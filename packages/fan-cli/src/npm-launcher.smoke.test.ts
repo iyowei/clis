@@ -237,7 +237,7 @@ describe('npm 启动器 · 产物自证与工作目录隔离', () => {
     try {
       writeFakeDist(
         pkg,
-        'process.stdout.write(`ARGV1=${process.argv[1]}|ISO=${process.env.CLIS_BUN_ISOLATED ?? ""}\\n`);\n',
+        'process.stdout.write(`ARGV1=${process.argv[1]}|ENTRY=${process.env.CLIS_ENTRY_ARGV1 ?? ""}|ISO=${process.env.CLIS_BUN_ISOLATED ?? ""}\\n`);\n',
       );
 
       const nodeExec = resolveRunnerExec('node');
@@ -254,6 +254,7 @@ describe('npm 启动器 · 产物自证与工作目录隔离', () => {
 
       const bunEnv = stripPathEnv(isolatedEnv());
       delete bunEnv.CLIS_BUN_ISOLATED;
+      delete bunEnv.CLIS_ENTRY_ARGV1;
       const bunRes = spawnSync(process.execPath, [pkg.launcher], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -261,6 +262,7 @@ describe('npm 启动器 · 产物自证与工作目录隔离', () => {
         timeout: 20_000,
       });
       expect(bunRes.status, bunRes.stderr).toBe(0);
+      expect(bunRes.stdout).toContain(`ENTRY=${pkg.launcher}`);
       expect(bunRes.stdout).toContain('ISO=1');
     } finally {
       pkg.cleanup();

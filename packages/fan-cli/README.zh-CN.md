@@ -124,10 +124,11 @@ fan lang zh
 fan lang system
 fan status --lang en
 
-# 查看版本 / 帮助或检查更新
+# 查看版本 / 帮助或自更新 (全局态原地升级; 源码软链态自动卸载软链并重装全局最新版)
 fan --version
 fan --help
 fan update --check
+fan update
 ```
 
 > **中英双语支持**: `fan` 默认按操作系统首选语言自动展示 (`system`), 也支持通过 `fan lang <system|en|zh>` 独立持久化语言偏好 (`~/.config/fan/lang.json`), 或通过 `--lang <system|en|zh>`、`FAN_LANG`、`CLIS_LANG` 单次覆盖。

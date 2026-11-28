@@ -124,10 +124,11 @@ fan lang zh
 fan lang system
 fan status --lang en
 
-# Print version / help, or check self-update
+# Print version / help, or self-update (global installs update in place; source dev symlinks unlink and switch to global)
 fan --version
 fan --help
 fan update --check
+fan update
 ```
 
 > **Language**: `fan` automatically detects your macOS system UI language (`system` by default) and supports independent per-tool customization via `fan lang <system|en|zh>` (`~/.config/fan/lang.json`), per-run `--lang <system|en|zh>`, or `FAN_LANG` / `CLIS_LANG`.
