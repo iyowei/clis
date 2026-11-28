@@ -26,6 +26,8 @@ if [ ! -f "$ENTRY" ]; then
   exit 1
 fi
 
+export CLIS_ENTRY_ARGV1="${CLIS_ENTRY_ARGV1:-$0}"
+
 if command -v bun >/dev/null 2>&1; then
   if [ ! -f "$BUNFIG" ]; then
     printf 'wake: 缺少启动器隔离配置 (%s), 为防工作目录 bunfig.toml 劫持已拒绝执行\n' "$BUNFIG" >&2

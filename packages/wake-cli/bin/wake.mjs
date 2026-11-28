@@ -197,9 +197,15 @@ const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
     const ignoreSigint = () => {};
     process.on('SIGINT', ignoreSigint);
+    const entryArgv1 = process.env.CLIS_ENTRY_ARGV1 || process.argv[1] || '';
+    const childEnv = {
+      ...process.env,
+      ...(entryArgv1 !== '' ? { CLIS_ENTRY_ARGV1: entryArgv1 } : {}),
+      ...(extraEnv ?? {}),
+    };
     const child = spawn(command, args, {
       stdio: 'inherit',
-      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+      env: childEnv,
     });
     let settled = false;
     const finish = (cb) => {
