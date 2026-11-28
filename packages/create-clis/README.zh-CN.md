@@ -89,7 +89,7 @@ npm create clis -- my-tool --tier core
 - **`-V`, `--version`**: 打印版本号;
 - **`-h`, `--help`**: 打印帮助;
 - **`create-clis lang [system|en|zh]`**: 查看或独立保存显示语言偏好 (`~/.config/create-clis/lang.json` / `%APPDATA%\create-clis\lang.json`);
-- **`create-clis update [--check] [--pm <管理器>] [--registry <url>] [--force] [--verbose]`**: 一键脚本独立安装或全局安装 (bun / npm / pnpm / yarn / volta) 场景下自动识别安装来源并原地自更新 (`--check` 仅检查)。
+- **`create-clis update [--check] [--pm <管理器>] [--registry <url>] [--force] [--verbose]`**: 一键脚本独立安装或全局安装 (bun / npm / pnpm / yarn / volta) 场景下自动识别安装来源并原地自更新; 经外部源码开发软链 (`~/.local/bin` / `bun link` / `npm link`) 运行时自动卸载软链并切换安装全局最新版 (`--check` 仅检查)。
 
 经 `npm create` 调用时, 旗标要写在 `--` 后面 (`npm create clis -- --tier core`), 该首层 `--` 由 npm 按生态约定剥离; 生成器自身也支持 `--` 终止选项解析, 将其后的参数视作目标目录 (用于逃逸以 `-` 开头或名为 `update` 的目录参数, 如 `create-clis -- update`)。各变量的取值在收集那一刻就校验 (项目名 kebab-case、bin 名命令行可用、scope / owner / 仓库地址形态), 不合法当场给原因。
 

@@ -41,6 +41,8 @@ resolve_exec() {
   return 1
 }
 
+export CLIS_ENTRY_ARGV1="${CLIS_ENTRY_ARGV1:-$0}"
+
 if bun_bin=$(resolve_exec bun); then
   if [ ! -f "$root/bin/bunfig.toml" ]; then
     echo "create-clis: 缺少启动器隔离配置 (bin/bunfig.toml), 为防工作目录 bunfig.toml 劫持已拒绝执行。" >&2
