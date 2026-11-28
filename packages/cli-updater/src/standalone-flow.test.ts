@@ -111,7 +111,12 @@ function setupStandaloneTree(opts: {
 
 afterEach(() => {
   while (tempRoots.length > 0) {
-    rmSync(tempRoots.pop()!, { recursive: true, force: true });
+    rmSync(tempRoots.pop()!, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 });
 
@@ -136,6 +141,8 @@ describe('standalone 脚本安装态 self-update 闭环', () => {
       },
       io,
       deps: {
+        env: {},
+        homeDir: tree.dataDir,
         fetchLatest: async () => ({
           ok: true,
           version: '1.5.0',
@@ -202,6 +209,8 @@ describe('standalone 脚本安装态 self-update 闭环', () => {
       },
       io,
       deps: {
+        env: {},
+        homeDir: tree.dataDir,
         fetchLatest: async () => ({
           ok: true,
           version: '1.5.0',
@@ -295,6 +304,7 @@ describe('standalone 依赖补装、完整性拒止与失败回滚', () => {
       io: failIo,
       deps: {
         env: { CREATE_CLIS_REGISTRY: 'https://mock.registry.local' },
+        homeDir: tree.dataDir,
         fetchLatest: async (_pkg, reg) => ({
           ok: true,
           version: '1.6.0',
@@ -359,6 +369,8 @@ describe('standalone 依赖补装、完整性拒止与失败回滚', () => {
       },
       io,
       deps: {
+        env: {},
+        homeDir: tree.dataDir,
         fetchLatest: async () => ({
           ok: true,
           version: '1.5.0',
