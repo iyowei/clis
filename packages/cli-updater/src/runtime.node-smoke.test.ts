@@ -14,7 +14,10 @@ const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_ENTRY = join(PKG_ROOT, 'dist', 'index.js');
 
 const HAS_NODE =
-  spawnSync('node', ['--version'], { stdio: 'ignore' }).status === 0;
+  spawnSync('node', ['--version'], {
+    stdio: 'ignore',
+    timeout: 20_000,
+  }).status === 0;
 
 describe('cli-updater 双运行时冒烟 (Node.js 加载 dist/index.js)', () => {
   test.skipIf(!HAS_NODE)(
@@ -52,8 +55,10 @@ describe('cli-updater 双运行时冒烟 (Node.js 加载 dist/index.js)', () => 
       `;
       const res = spawnSync('node', ['--input-type=module', '-e', script], {
         encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 20_000,
       });
-      expect(res.status, res.stderr).toBe(0);
+      expect(res.status, `${res.error?.message ?? ''}\n${res.stderr}`).toBe(0);
       const out = JSON.parse(res.stdout) as Record<string, unknown>;
       expect(out).toEqual({
         ok: true,
