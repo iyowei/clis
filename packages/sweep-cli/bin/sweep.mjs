@@ -213,9 +213,21 @@ const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
     const ignoreSigint = () => {};
     process.on('SIGINT', ignoreSigint);
+    // 把最初入口 symlink/script 路径透传给子运行时, 供 cli-updater 识别源码软链装态
+    const entryArgv1 = process.env.CLIS_ENTRY_ARGV1 || process.argv[1] || '';
+    const childEnv =
+      entryArgv1 !== '' || extraEnv
+        ? {
+            ...process.env,
+            ...(entryArgv1 !== ''
+              ? { CLIS_ENTRY_ARGV1: entryArgv1 }
+              : undefined),
+            ...extraEnv,
+          }
+        : process.env;
     const child = spawn(command, args, {
       stdio: 'inherit',
-      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+      env: childEnv,
     });
     let settled = false;
     const finish = (cb) => {
