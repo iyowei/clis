@@ -68,8 +68,15 @@ export function probeYarnVersion(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
   spawnFn: SpawnLike = spawnSync as unknown as SpawnLike,
+  isFile: (path: string) => boolean = defaultIsFile,
 ): string | null {
-  const invocation = resolvePmInvocation('yarn', ['--version'], platform, env);
+  const invocation = resolvePmInvocation(
+    'yarn',
+    ['--version'],
+    platform,
+    env,
+    isFile,
+  );
   if (invocation === null) return null;
   return withIsolatedCwd((cwd) =>
     runIsolatedProbe(cwd, invocation, env, spawnFn),

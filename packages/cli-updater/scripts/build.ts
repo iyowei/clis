@@ -54,9 +54,12 @@ const INTERNAL_DTS_FILES: readonly string[] = [
   'config-parse.d.ts',
   'non-global-flow.d.ts',
   'remote-dispatch.d.ts',
+  'source-cleanup.d.ts',
+  'source-link-ops.d.ts',
   'standalone-flow.d.ts',
   'update-flow.d.ts',
   'update-helpers.d.ts',
+  'upgrade-errors.d.ts',
   'windows-exec.d.ts',
 ];
 

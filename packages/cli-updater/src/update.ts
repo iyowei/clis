@@ -5,7 +5,7 @@
  * 默认采用异步静默捕获 (64 KiB 尾部上限防 OOM) + TTY 实时旋转进度接管等待期,
  * 成功收敛单行汇总、失败自动展开净化后的底层尾部日志, 传 `--verbose` 可切回实时透传。
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,7 +29,10 @@ import {
   type UpgradePlanExecutor,
 } from './exec-async.ts';
 import { type CommandSpec, type SpawnLike } from './executor.ts';
-import { handleNonGlobalOrigin } from './non-global-flow.ts';
+import {
+  emitUpdateOriginHeader,
+  handleNonGlobalOrigin,
+} from './non-global-flow.ts';
 import {
   type FetchLike,
   type FetchVersionResult,
@@ -41,6 +44,13 @@ import {
   dispatchRemoteVersion,
   handleFetchFailure,
 } from './remote-dispatch.ts';
+import {
+  type SourceDevLink,
+  createSourceLinkOps,
+  findShadowSourceLinksInPath,
+  findSourceDevSymlinks,
+  resolveDefaultPmForSource,
+} from './source-cleanup.ts';
 import { type UpdateSpinner, createUpdateSpinner } from './spinner.ts';
 import {
   type ColorChannels,
@@ -49,12 +59,7 @@ import {
   extractRegistryHost,
   stderrSupportsSpinner,
 } from './ui.ts';
-import {
-  describeOrigin,
-  resolveOrigin,
-  sanitize,
-  warnCrossPmOverride,
-} from './update-helpers.ts';
+import { resolveOrigin, sanitize } from './update-helpers.ts';
 
 export { type UpgradePlanExecutor } from './exec-async.ts';
 
@@ -102,6 +107,15 @@ export interface SelfUpdateRunOptions {
     pathExists?: (path: string) => boolean;
     isFile?: (path: string) => boolean;
     readText?: (path: string) => string | null;
+    isSymlink?: (path: string) => boolean;
+    readlink?: (path: string) => string | null;
+    realpath?: (path: string) => string;
+    unlink?: (path: string) => void;
+    symlink?: (
+      target: string,
+      path: string,
+      kind?: 'bin' | 'package-dir',
+    ) => void;
     fetchFn?: FetchLike;
     fetchLatest?: (
       packageName: string,
@@ -121,7 +135,10 @@ export interface SelfUpdateRunOptions {
 }
 
 /** 从 CLI 入口模块 URL 向上定位包根目录并读取 package.json 元数据 */
-export function readPackageMeta(entryMetaUrl: string): PackageMeta {
+export function readPackageMeta(
+  entryMetaUrl: string,
+  locale: Locale = 'zh',
+): PackageMeta {
   const entryPath = fileURLToPath(entryMetaUrl);
   // 源码态 src/cli.ts 与打包态 dist/cli.js 均位于包根下一级目录
   const rawPackageRoot = dirname(dirname(entryPath));
@@ -133,7 +150,13 @@ export function readPackageMeta(entryMetaUrl: string): PackageMeta {
     private?: unknown;
   };
   if (typeof parsed.name !== 'string' || parsed.name === '') {
-    throw new Error(`无法从 ${pkgPath} 读取合法包名`);
+    throw new Error(
+      t(
+        locale,
+        `无法从 ${pkgPath} 读取合法包名`,
+        `Invalid package name in ${pkgPath}`,
+      ),
+    );
   }
   const version =
     typeof parsed.version === 'string' && parsed.version !== ''
@@ -183,7 +206,7 @@ function loadPackageMetaOrThrow(
 ): PackageMeta {
   if (options.meta !== undefined) return options.meta;
   if (options.entryMetaUrl !== undefined) {
-    return readPackageMeta(options.entryMetaUrl);
+    return readPackageMeta(options.entryMetaUrl, locale);
   }
   throw new Error(
     t(
@@ -192,6 +215,80 @@ function loadPackageMetaOrThrow(
       'Missing entryMetaUrl or meta for package resolution',
     ),
   );
+}
+
+function resolveUpdateTargetState(input: {
+  meta: PackageMeta;
+  binName: string;
+  explicitPm: PackageManager | undefined;
+  deps: NonNullable<SelfUpdateRunOptions['deps']>;
+}): {
+  origin: ReturnType<typeof resolveOrigin>;
+  devLinks: SourceDevLink[];
+  shadowLinks: string[];
+  isSourceSymlink: boolean;
+  globalPm: PackageManager | undefined;
+  targetPm: PackageManager | undefined;
+} {
+  const { meta, binName, explicitPm, deps } = input;
+  const origin = resolveOrigin(meta, deps);
+  const platform = deps.platform ?? process.platform;
+  const env = deps.env ?? process.env;
+  const entryArg =
+    deps.argvEntry ??
+    (typeof env.CLIS_ENTRY_ARGV1 === 'string' && env.CLIS_ENTRY_ARGV1 !== ''
+      ? env.CLIS_ENTRY_ARGV1
+      : process.argv[1]);
+  const linkOps = createSourceLinkOps(platform, deps);
+  const globalRoots =
+    deps.probeRoots !== undefined ? deps.probeRoots() : undefined;
+  const devLinks =
+    origin.kind === 'source'
+      ? findSourceDevSymlinks({
+          binName,
+          meta,
+          argvEntry: entryArg,
+          platform,
+          env,
+          homeDir: deps.homeDir,
+          globalRoots,
+          ops: linkOps,
+        })
+      : [];
+  const shadowLinks =
+    origin.kind === 'global'
+      ? findShadowSourceLinksInPath({
+          binName,
+          platform,
+          env,
+          ops: linkOps,
+          pathExists: deps.pathExists ?? existsSync,
+        })
+      : [];
+  const isSourceSymlink = origin.kind === 'source' && devLinks.length > 0;
+  const globalPm: PackageManager | undefined =
+    origin.kind === 'global' ? origin.pm : undefined;
+  const detectedPm: PackageManager | undefined =
+    globalPm ??
+    (isSourceSymlink
+      ? resolveDefaultPmForSource({
+          devLinks,
+          platform,
+          env,
+          homeDir: deps.homeDir,
+          isFile: deps.isFile,
+          probeYarn: deps.probeYarn,
+          spawnFn: deps.spawnFn,
+        })
+      : undefined);
+  return {
+    origin,
+    devLinks,
+    shadowLinks,
+    isSourceSymlink,
+    globalPm,
+    targetPm: explicitPm ?? detectedPm,
+  };
 }
 
 export async function runSelfUpdate(
@@ -275,10 +372,13 @@ export async function runSelfUpdate(
 
   io.out(ui.header(options.binName));
 
-  const origin = resolveOrigin(meta, deps);
-  const detectedPm: PackageManager | undefined =
-    origin.kind === 'global' ? origin.pm : undefined;
-  const targetPm: PackageManager | undefined = opts.pm ?? detectedPm;
+  const { origin, devLinks, shadowLinks, isSourceSymlink, globalPm, targetPm } =
+    resolveUpdateTargetState({
+      meta,
+      binName: options.binName,
+      explicitPm: opts.pm,
+      deps,
+    });
 
   const registry = resolveRegistry({
     packageName: meta.name,
@@ -310,10 +410,13 @@ export async function runSelfUpdate(
     });
   };
 
-  // 非全局受管场景且用户未显式 --pm 覆盖: 安全告知对应更新路径, 不盲目装全局造成双份冲突
+  // 非全局受管场景 (纯源码无软链、未发布私有源码软链未指明源/PM、临时运行、项目本地依赖): 安全告知更新路径
+  const skipSourceUpgradeForPrivate =
+    meta.isPrivate === true && opts.registry === undefined;
   if (
     opts.pm === undefined &&
-    (origin.kind === 'source' ||
+    ((origin.kind === 'source' &&
+      (!isSourceSymlink || skipSourceUpgradeForPrivate)) ||
       origin.kind === 'ephemeral' ||
       origin.kind === 'local-project')
   ) {
@@ -330,25 +433,29 @@ export async function runSelfUpdate(
     });
   }
 
-  io.out(
-    ui.kv(
-      t(locale, '当前版本', 'Current'),
-      `${meta.name}@${meta.version}`,
-      'bold',
-    ),
-  );
-  io.out(
-    ui.kv(t(locale, '安装方式', 'Origin'), describeOrigin(origin, locale)),
-  );
-  if (opts.pm !== undefined && opts.pm !== detectedPm) {
+  emitUpdateOriginHeader({
+    meta,
+    origin,
+    devLinks,
+    isSourceSymlink,
+    isCheck: opts.check,
+    globalPm,
+    explicitPm: opts.pm,
+    targetPm,
+    io,
+    ui,
+    locale,
+  });
+  if (shadowLinks.length > 0) {
     io.out(
-      ui.kv(
-        t(locale, '目标安装器', 'Target PM'),
-        t(locale, `${opts.pm} (经 --pm 手动指定)`, `${opts.pm} (via --pm)`),
-        'cyan',
+      ui.warn(
+        t(
+          locale,
+          `提示: PATH 中仍检测到源码软链 (${sanitize(shadowLinks.join(', '))}), 若已切回全局版可手动移除以避免路径干扰。`,
+          `Note: Source symlink(s) still present in PATH (${sanitize(shadowLinks.join(', '))}); remove manually if no longer needed.`,
+        ),
       ),
     );
-    warnCrossPmOverride(origin, opts.pm, io, ui, locale);
   }
 
   spinner.start(
@@ -368,6 +475,7 @@ export async function runSelfUpdate(
       meta,
       origin,
       targetPm,
+      devLinks,
       registry,
       remote,
       opts,
@@ -385,6 +493,7 @@ export async function runSelfUpdate(
     meta,
     origin,
     targetPm,
+    devLinks,
     remote,
     opts,
     io,

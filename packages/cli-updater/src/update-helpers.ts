@@ -2,6 +2,7 @@
  * `runSelfUpdate` 流程辅助函数: 来源文案、跨 PM 阴影警示、动态实查复核与升级后轻复核 (中英双语)。
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { posix, win32 } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
 
@@ -18,10 +19,11 @@ import {
   safeRealpath,
 } from './detect.ts';
 import {
-  type SpawnLike,
-  probeGlobalRoots,
-  resolveExecutableInPath,
-} from './executor.ts';
+  defaultIsFile,
+  isLocalNodeModulesBinDir,
+  parseAbsolutePathDirs,
+} from './exec-core.ts';
+import { type SpawnLike, probeGlobalRoots } from './executor.ts';
 import { compareSemver } from './semver.ts';
 import { type UpdateUi, createUpdateUi, sanitizeText } from './ui.ts';
 
@@ -59,7 +61,11 @@ export interface PostUpgradeCheckInput {
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
   readText?: (path: string) => string | null;
+  pathExists?: (path: string) => boolean;
   isFile?: (path: string) => boolean;
+  realpath?: (path: string) => string;
+  devLinksRemoved?: boolean;
+  postUnlinkedPaths?: readonly string[];
   io: UpdateIORef;
   ui?: UpdateUi;
   locale?: Locale;
@@ -148,6 +154,7 @@ function translateOriginReason(reason: string): string {
 export function describeOrigin(
   origin: InstallOrigin,
   locale: Locale = 'zh',
+  isSourceSymlink = false,
 ): string {
   if (locale === 'en') {
     switch (origin.kind) {
@@ -158,7 +165,9 @@ export function describeOrigin(
       case 'ephemeral':
         return `${origin.runner} temporary run (${translateOriginReason(origin.reason)})`;
       case 'source':
-        return `local source checkout (${origin.packageRoot})`;
+        return isSourceSymlink
+          ? `local source symlink (${origin.packageRoot})`
+          : `local source checkout (${origin.packageRoot})`;
       case 'local-project':
         return `local project dependency (${origin.projectDir})`;
       case 'unknown':
@@ -173,7 +182,9 @@ export function describeOrigin(
     case 'ephemeral':
       return `${origin.runner} 临时运行 (${origin.reason})`;
     case 'source':
-      return `本地源码开发态 (${origin.packageRoot})`;
+      return isSourceSymlink
+        ? `本地源码软链态 (${origin.packageRoot})`
+        : `本地源码开发态 (${origin.packageRoot})`;
     case 'local-project':
       return `项目本地依赖 (${origin.projectDir})`;
     case 'unknown':
@@ -218,7 +229,7 @@ export function warnCrossPmOverride(
       ui.warn(
         t(
           locale,
-          `注意: 当前运行在本地源码工作树 (${sanitize(origin.packageRoot)}), 通过 ${targetPm} 全局安装会产生独立全局副本, 请核对 PATH 优先级避免版本阴影!`,
+          `注意: 当前运行在本地源码工作树 (${sanitize(origin.packageRoot)}), 通过 ${targetPm} 全局安装会另装一份全局副本, 请注意与本地源码运行方式区分避免版本阴影!`,
           `Note: Running from local source (${sanitize(origin.packageRoot)}); installing globally via ${targetPm} creates a separate global copy.`,
         ),
       ),
@@ -295,74 +306,122 @@ export function resolveOrigin(
   return firstPass;
 }
 
+function resolveExecutableSkippingLocalBin(
+  binName: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  isFile: (path: string) => boolean,
+): { path: string } | null {
+  const dirs = parseAbsolutePathDirs(env, platform);
+  const pathImpl = platform === 'win32' ? win32 : posix;
+  const exts = platform === 'win32' ? ['.exe', '.com', '.cmd', '.bat'] : [''];
+  for (const dir of dirs) {
+    if (isLocalNodeModulesBinDir(dir)) continue;
+    for (const ext of exts) {
+      const candidate = pathImpl.join(dir, `${binName}${ext}`);
+      if (isFile(candidate)) return { path: candidate };
+    }
+  }
+  return null;
+}
+
 export function verifyPostUpgrade(input: PostUpgradeCheckInput): void {
   const locale = input.locale ?? 'zh';
   const ui =
     input.ui ?? createUpdateUi({ stdout: false, stderr: false }, locale);
   const readText = input.readText ?? defaultReadText;
-  const pkgText = readText(joinForPath(input.meta.packageRoot, 'package.json'));
+  const realpathFn = input.realpath ?? safeRealpath;
   let unchangedAtOldRoot = false;
 
-  if (pkgText !== null) {
-    try {
-      const parsed = JSON.parse(pkgText) as { version?: unknown };
-      const afterVersion =
-        typeof parsed.version === 'string' ? parsed.version : undefined;
-      const expectedHigher =
-        input.targetSpec !== 'latest' &&
-        compareSemver(input.meta.version, input.targetSpec) === -1;
-      if (
-        expectedHigher &&
-        afterVersion !== undefined &&
-        afterVersion === input.meta.version
-      ) {
-        unchangedAtOldRoot = true;
-        input.io.out(
-          ui.warn(
-            t(
-              locale,
-              `提示: 原安装目录 (${sanitize(input.meta.packageRoot)}) 的版本仍为 ${formatVersionLabel(sanitize(afterVersion))}, 新版本可能安装到了其他位置, 请运行 ${sanitize(input.binName)} --version 核查。`,
-              `Note: Version in ${sanitize(input.meta.packageRoot)} is still ${formatVersionLabel(sanitize(afterVersion))}; verify active binary with '${sanitize(input.binName)} --version'.`,
+  // 仅全球包安装来源 (origin.kind === 'global') 期望对比原安装目录 package.json 版本变化;
+  // 源码/临时执行/项目依赖均不改写原位置版本
+  if (input.devLinksRemoved !== true && input.origin.kind === 'global') {
+    const pkgText = readText(
+      joinForPath(input.meta.packageRoot, 'package.json'),
+    );
+    if (pkgText !== null) {
+      try {
+        const parsed = JSON.parse(pkgText) as { version?: unknown };
+        const afterVersion =
+          typeof parsed.version === 'string' ? parsed.version : undefined;
+        const expectedHigher =
+          input.targetSpec !== 'latest' &&
+          compareSemver(input.meta.version, input.targetSpec) === -1;
+        if (
+          expectedHigher &&
+          afterVersion !== undefined &&
+          afterVersion === input.meta.version
+        ) {
+          unchangedAtOldRoot = true;
+          input.io.out(
+            ui.warn(
+              t(
+                locale,
+                `提示: 原安装目录 (${sanitize(input.meta.packageRoot)}) 的版本仍为 ${formatVersionLabel(sanitize(afterVersion))}, 新版本可能安装到了其他位置, 请运行 ${sanitize(input.binName)} --version 核查。`,
+                `Note: Version in ${sanitize(input.meta.packageRoot)} is still ${formatVersionLabel(sanitize(afterVersion))}; verify active binary with '${sanitize(input.binName)} --version'.`,
+              ),
             ),
-          ),
-        );
+          );
+        }
+      } catch {
+        // package.json 不可解析时不干扰成功结果
       }
-    } catch {
-      // package.json 不可解析时不干扰成功结果
     }
   }
 
-  const resolvedBin = resolveExecutableInPath(
+  const normalizeKey = (p: string): string => {
+    const clean = p.replaceAll('\\', '/');
+    return input.platform === 'win32' ? clean.toLowerCase() : clean;
+  };
+  const postUnlinked = input.postUnlinkedPaths ?? [];
+  const postUnlinkedSet =
+    postUnlinked.length > 0 ? new Set(postUnlinked.map(normalizeKey)) : null;
+  const baseIsFile = input.isFile ?? defaultIsFile;
+  const effectiveIsFile =
+    postUnlinkedSet !== null
+      ? (p: string): boolean =>
+          !postUnlinkedSet.has(normalizeKey(p)) && baseIsFile(p)
+      : baseIsFile;
+
+  const resolvedBin = resolveExecutableSkippingLocalBin(
     input.binName,
     input.platform,
     input.env,
-    input.isFile,
+    effectiveIsFile,
   );
-  if (resolvedBin === null) return;
-
-  const resolvedReal = safeRealpath(resolvedBin.path);
-  const oldGlobalPm =
-    input.origin.kind === 'global' && input.origin.pm !== input.targetPm
-      ? input.origin.pm
-      : null;
-  const isCrossGlobal = oldGlobalPm !== null;
-  const pointsToOldRoot = isWithinDir(resolvedReal, input.meta.packageRoot);
-
-  let pointsToOldPm = false;
-  if (oldGlobalPm !== null) {
-    const binOrigin = detectInstallOriginFromPath({
-      packageRoot: resolvedReal,
-      rawPaths: [resolvedBin.path],
-      env: input.env,
-      pathExists: () => false,
-    });
-    pointsToOldPm = binOrigin.kind === 'global' && binOrigin.pm === oldGlobalPm;
+  if (resolvedBin === null) {
+    if (input.devLinksRemoved === true) {
+      input.io.out(
+        ui.warn(
+          t(
+            locale,
+            `提示: 源码软链已卸载, 但当前 PATH 中未找到 ${sanitize(input.binName)}, 请确认 ${input.targetPm} 全局 bin 目录已加入 PATH。`,
+            `Note: Source symlink(s) unlinked, but '${sanitize(input.binName)}' was not found in PATH; ensure ${input.targetPm}'s global bin directory is in PATH.`,
+          ),
+        ),
+      );
+    }
+    return;
   }
 
+  const resolvedReal = realpathFn(resolvedBin.path);
+  const binOrigin = detectInstallOriginFromPath({
+    packageRoot: resolvedReal,
+    rawPaths: [resolvedBin.path],
+    env: input.env,
+    pathExists: input.pathExists ?? existsSync,
+  });
+  const pointsToOldRoot = isWithinDir(resolvedReal, input.meta.packageRoot);
+  const mismatchPm =
+    binOrigin.kind === 'global' && binOrigin.pm !== input.targetPm;
+  const shadowedBySourceOrStandalone =
+    binOrigin.kind === 'source' || binOrigin.kind === 'standalone';
+
   if (
-    pointsToOldPm ||
-    (pointsToOldRoot &&
-      (isCrossGlobal || input.origin.kind === 'source' || unchangedAtOldRoot))
+    pointsToOldRoot ||
+    mismatchPm ||
+    shadowedBySourceOrStandalone ||
+    unchangedAtOldRoot
   ) {
     input.io.out(
       ui.warn(
@@ -370,6 +429,19 @@ export function verifyPostUpgrade(input: PostUpgradeCheckInput): void {
           locale,
           `提示: 当前 PATH 中的 ${sanitize(input.binName)} 仍指向旧路径 (${sanitize(resolvedBin.path)}), 可能遮蔽 ${input.targetPm} 新安装的版本, 请检查 PATH 优先级。`,
           `Note: '${sanitize(input.binName)}' in PATH still resolves to ${sanitize(resolvedBin.path)}, which may shadow the ${input.targetPm} install.`,
+        ),
+      ),
+    );
+    return;
+  }
+
+  if (postUnlinked.length > 0 && input.platform !== 'win32') {
+    input.io.out(
+      ui.hint(
+        t(
+          locale,
+          '若当前终端仍缓存旧路径, 请执行 hash -r (bash/zsh) 或 rehash (zsh) 刷新命令缓存。',
+          "If your shell still caches the old path, run 'hash -r' or 'rehash'.",
         ),
       ),
     );

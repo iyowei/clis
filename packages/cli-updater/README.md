@@ -6,7 +6,7 @@
 
 ## 核心能力与安全防线
 
-- **跨安装器识别**: 按磁盘真实落位路径自动识别全局安装 (`bun`、`npm`、`pnpm`、`yarn`、`volta`)、一键脚本独立安装 (`standalone`: 通过应用根下 `.clis-install.json` 识别, 在线下载 tarball 并校验 SRI SHA-512 / SHA-1 安全解包与 `dependencies` 补装后原子切换目录)、临时执行源 (`npx` / `bunx` / `pnpm dlx` / `yarn dlx` / `deno`)、业务项目本地依赖 (`local-project`: 宿主目录含 `package.json` 的本地 `node_modules` 依赖, 默认拒绝静默改写业务项目锁文件并按锁文件给出项目级升级命令) 及本地源码工作树;
+- **跨安装器识别**: 按磁盘真实落位路径自动识别全局安装 (`bun`、`npm`、`pnpm`、`yarn`、`volta`)、一键脚本独立安装 (`standalone`: 通过应用根下 `.clis-install.json` 识别, 在线下载 tarball 并校验 SRI SHA-512 / SHA-1 安全解包与 `dependencies` 补装后原子切换目录)、临时执行源 (`npx` / `bunx` / `pnpm dlx` / `yarn dlx` / `deno`)、业务项目本地依赖 (`local-project`: 宿主目录含 `package.json` 的本地 `node_modules` 依赖, 默认拒绝静默改写业务项目锁文件并按锁文件给出项目级升级命令)、本地源码软链态 (自动探测并安全卸载 `~/.local/bin`、`bun link`、`npm link` 等外部源码软链后转装全局最新版, 失败自动回滚) 及无软链本地源码工作树;
 - **家目录源配置按管理器分流**: 严格按目标包管理器读取家目录源与同源鉴权配置 (`bun` 优先读取 `~/.bunfig.toml` 并回退 `~/.npmrc`; `npm` / `pnpm` / `yarn` / `volta` 仅读取 `~/.npmrc`, 绝不混读 `~/.bunfig.toml`; 未确定管理器时优先 `~/.npmrc` 回退 `~/.bunfig.toml`), 且绝不读取当前工作目录配置防劫持;
 - **隔离执行与子进程环境净化**: 子进程强制在独立临时空目录执行 (隔绝当前工作目录的 `.npmrc` / `.yarnrc.yml` / `bunfig.toml` / `package.json` 污染), 并通过 `buildIsolatedEnv` 剥离 `npm_execpath`、`npm_lifecycle_event`、`npm_lifecycle_script`、`npm_package_json`、`INIT_CWD` 等宿主生命周期残留变量 (探测子进程额外注入 `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` 防阻塞挂起); PATH 仅按绝对目录解析防 cwd 劫持; Windows 优先直调 `node.exe` + JS 入口规避 `.cmd` 壳层风险;
 - **静默捕获与进度接管**: 默认异步捕获 (64 KiB 环形尾部防 OOM) + TTY 旋转流光 (`renderShimmerText` 跑马灯) 指示器, 失败展开净化后的底层日志, 传 `--verbose` 实时透传原始输出。

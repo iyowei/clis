@@ -56,8 +56,16 @@ function firstNonEmptyEnv(
   return '';
 }
 
+/** 判断目录是否为工作区/项目局部 node_modules/.bin (不视作用户全局 CLI 安装源) */
+export function isLocalNodeModulesBinDir(dir: string): boolean {
+  const folded = dir.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+  return (
+    folded.endsWith('/node_modules/.bin') || folded === 'node_modules/.bin'
+  );
+}
+
 /** 切分 PATH 并剔除空白、包裹引号与相对路径 (防当前目录与盘根相对路径劫持) */
-function parseAbsolutePathDirs(
+export function parseAbsolutePathDirs(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
 ): string[] {

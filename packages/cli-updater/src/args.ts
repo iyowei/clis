@@ -301,10 +301,7 @@ export function formatUpdateHelp(
         'Detection',
         'Resolved from real package path on disk, runtime-independent',
       ],
-      [
-        'Safety',
-        'Never overwrites npx/bunx/dlx runs, source trees, or local deps',
-      ],
+      ['Safety', 'Skips npx/dlx/local deps; unlinks source links on switch'],
       [
         'Isolation',
         'Runs in a clean temp directory with lifecycle env vars stripped',
@@ -370,7 +367,7 @@ export function formatUpdateHelp(
     ],
     [
       '安全边界',
-      'npx / bunx / dlx 临时运行、本地源码态或项目本地 node_modules 依赖均不盲目覆盖全局或改写锁文件',
+      'npx / bunx / dlx 与项目本地依赖均不盲目覆盖; 源码软链态将卸载软链并转全局安装',
     ],
     [
       '环境隔离',
@@ -399,7 +396,7 @@ export function formatUpdateHelp(
   return [
     '',
     `  ${badge}  ${bold(`自更新工具`)} ${dim(`(${safePkg})`)}`,
-    `  ${dim('自动识别当前安装来源 (一键脚本独立安装 / bun / npm / pnpm / yarn / volta) 并原地升级。')}`,
+    `  ${dim('自动识别当前安装来源 (一键脚本独立安装 / bun / npm / pnpm / yarn / volta) 并升级或切换至全局安装。')}`,
     `  ${dim('────────────────────────────────────────────────────────────────────────────')}`,
     '',
     `  ${section('用法')}`,

@@ -3,7 +3,8 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 
-import { type InstallOrigin } from './detect.ts';
+import { type InstallOrigin, type PackageManager } from './detect.ts';
+import { formatUpgradeDisplayCommand } from './executor.ts';
 import { type FetchVersionResult } from './registry.ts';
 import { compareSemver } from './semver.ts';
 import { type UpdateSpinner } from './spinner.ts';
@@ -15,7 +16,172 @@ import {
   ephemeralHintCommand,
   localProjectHintCommand,
   sanitize,
+  warnCrossPmOverride,
 } from './update-helpers.ts';
+
+export function emitUpdateOriginHeader(input: {
+  meta: PackageMetaRef;
+  origin: InstallOrigin;
+  devLinks: ReadonlyArray<{ path: string }>;
+  isSourceSymlink: boolean;
+  isCheck?: boolean;
+  globalPm: PackageManager | undefined;
+  explicitPm: PackageManager | undefined;
+  targetPm: PackageManager | undefined;
+  io: UpdateIORef;
+  ui: UpdateUi;
+  locale: Locale;
+}): void {
+  const {
+    meta,
+    origin,
+    devLinks,
+    isSourceSymlink,
+    isCheck = false,
+    globalPm,
+    explicitPm,
+    targetPm,
+    io,
+    ui,
+    locale,
+  } = input;
+  io.out(
+    ui.kv(
+      t(locale, '当前版本', 'Current'),
+      `${meta.name}@${meta.version}`,
+      'bold',
+    ),
+  );
+  io.out(
+    ui.kv(
+      t(locale, '安装方式', 'Origin'),
+      describeOrigin(origin, locale, isSourceSymlink),
+    ),
+  );
+  if (isSourceSymlink) {
+    io.out(
+      ui.kv(
+        t(locale, '源码软链', 'Source Links'),
+        devLinks.map((l) => sanitize(l.path)).join(', '),
+      ),
+    );
+  }
+  if (explicitPm !== undefined && explicitPm !== globalPm) {
+    io.out(
+      ui.kv(
+        t(locale, '目标安装器', 'Target PM'),
+        t(
+          locale,
+          `${explicitPm} (经 --pm 手动指定)`,
+          `${explicitPm} (via --pm)`,
+        ),
+        'cyan',
+      ),
+    );
+    if (!isSourceSymlink) {
+      warnCrossPmOverride(origin, explicitPm, io, ui, locale);
+    }
+  } else if (isSourceSymlink && targetPm !== undefined) {
+    io.out(
+      ui.kv(
+        t(
+          locale,
+          isCheck ? '拟用安装器' : '目标安装器',
+          isCheck ? 'Planned PM' : 'Target PM',
+        ),
+        t(
+          locale,
+          `${targetPm} (卸载源码软链后全局安装)`,
+          `${targetPm} (unlink source link & install globally)`,
+        ),
+        'cyan',
+      ),
+    );
+  }
+}
+
+export function emitCheckUpgradeHint(input: {
+  binName: string;
+  metaName: string;
+  origin: InstallOrigin;
+  targetPm: PackageManager | undefined;
+  remoteVersion: string;
+  explicitRegistry?: string;
+  isSourceSymlink: boolean;
+  isOriginTransition: boolean;
+  needForce: boolean;
+  io: UpdateIORef;
+  ui: UpdateUi;
+  locale: Locale;
+}): number {
+  const {
+    binName,
+    metaName,
+    origin,
+    targetPm,
+    remoteVersion,
+    explicitRegistry,
+    isSourceSymlink,
+    isOriginTransition,
+    needForce,
+    io,
+    ui,
+    locale,
+  } = input;
+  const forceSuffix = needForce ? ' --force' : '';
+  if (origin.kind === 'standalone' && targetPm === undefined) {
+    io.out(
+      ui.hint(
+        t(
+          locale,
+          `运行 ${sanitize(binName)} update${forceSuffix} 即可在线升级 (独立脚本安装)`,
+          `Run '${sanitize(binName)} update${forceSuffix}' to upgrade (standalone install)`,
+        ),
+      ),
+    );
+    return 0;
+  }
+  if (targetPm !== undefined) {
+    const cmd = formatUpgradeDisplayCommand(
+      targetPm,
+      metaName,
+      remoteVersion,
+      explicitRegistry,
+    );
+    let hintMsg: string;
+    if (isSourceSymlink) {
+      hintMsg = t(
+        locale,
+        `运行 ${sanitize(binName)} update${forceSuffix} 将卸载源码软链并安装全局版 (${sanitize(cmd)})`,
+        `Run '${sanitize(binName)} update${forceSuffix}' to unlink source symlink(s) and install globally (${sanitize(cmd)})`,
+      );
+    } else if (isOriginTransition) {
+      hintMsg = t(
+        locale,
+        `运行命令即可安装全局版: ${sanitize(cmd)}`,
+        `Run to install globally: ${sanitize(cmd)}`,
+      );
+    } else {
+      hintMsg = t(
+        locale,
+        `运行 ${sanitize(binName)} update${forceSuffix} 即可${needForce ? '强制重装' : '升级'} (将执行: ${sanitize(cmd)})`,
+        `Run '${sanitize(binName)} update${forceSuffix}' to ${needForce ? 'reinstall' : 'upgrade'} (${sanitize(cmd)})`,
+      );
+    }
+    io.out(ui.hint(hintMsg));
+    return 0;
+  }
+  io.out(
+    ui.hint(
+      t(
+        locale,
+        `未能自动识别安装器, 升级请运行: ${sanitize(binName)} update --pm <bun|npm|pnpm|yarn|volta>`,
+        `Package manager could not be auto-detected; upgrade with: ${sanitize(binName)} update --pm <bun|npm|pnpm|yarn|volta>`,
+      ),
+    ),
+  );
+  return 0;
+}
 
 export async function handleNonGlobalOrigin(ctx: {
   meta: PackageMetaRef;
