@@ -166,15 +166,45 @@ describe('CLI 端到端行为 (源码直跑)', () => {
     expect(revHelpUpdate.status).toBe(0);
     expect(revHelpUpdate.stdout).toContain('update');
 
-    const updSrc = spawnSync(
-      'bun',
-      [cliEntry, 'update', '--check', '--registry', 'http://127.0.0.1:1'],
-      {
-        encoding: 'utf8',
-      },
-    );
-    expect(updSrc.status).toBe(0);
-    expect(updSrc.stdout).toContain('本地源码工作树');
+    const isoHome = mkdtempSync(join(tmpdir(), 'codd-upd-src-home-'));
+    try {
+      const updSrc = spawnSync(
+        'bun',
+        [cliEntry, 'update', '--check', '--registry', 'http://127.0.0.1:1'],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 20_000,
+          env: {
+            ...process.env,
+            PATH: dirname(process.execPath),
+            HOME: isoHome,
+            USERPROFILE: isoHome,
+            APPDATA: join(isoHome, 'AppData', 'Roaming'),
+            LOCALAPPDATA: join(isoHome, 'AppData', 'Local'),
+            XDG_CONFIG_HOME: join(isoHome, '.config'),
+            BUN_INSTALL: join(isoHome, '.bun'),
+            BUN_INSTALL_GLOBAL_DIR: '',
+            NPM_CONFIG_PREFIX: '',
+            npm_config_prefix: '',
+            PNPM_HOME: '',
+            CLIS_TEST_OS_LOCALE: 'zh-CN',
+          },
+        },
+      );
+      expect(
+        updSrc.status,
+        `${updSrc.error?.message ?? ''}\n${updSrc.stderr}`,
+      ).toBe(0);
+      expect(updSrc.stdout).toContain('本地源码工作树');
+    } finally {
+      rmSync(isoHome, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
+    }
   }, 30_000);
 
   test('--init-schema 首次创建 .gitignore 并明确提示, 二次运行跳过且明确提示; --dry-run 零落盘', () => {
