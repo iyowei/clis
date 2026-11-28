@@ -44,6 +44,8 @@ find_in_abs_path() {
   return 1
 }
 
+export CLIS_ENTRY_ARGV1="${CLIS_ENTRY_ARGV1:-$0}"
+
 bun_bin=$(find_in_abs_path bun) && {
   if [ ! -f "$root/bin/bunfig.toml" ]; then
     echo "codd: 缺少隔离配置文件 (bin/bunfig.toml), 已拒绝启动以防工作目录配置污染" >&2
