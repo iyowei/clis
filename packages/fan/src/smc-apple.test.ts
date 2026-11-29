@@ -88,6 +88,39 @@ describe('createAppleSmcTransport (注入)', () => {
     expect(calls[1]?.args[0]).toBe(MACOS_PYTHON3_BIN);
   });
 
+  test('支持新格式 { fans, hotspotTempC } 返回并缓存芯片温度', () => {
+    const payload = JSON.stringify({
+      fans: [
+        {
+          index: 0,
+          actualRpm: 2500,
+          targetRpm: 2500,
+          minRpm: 1350,
+          maxRpm: 6250,
+          mode: 'manual',
+          percent: 23.5,
+        },
+      ],
+      hotspotTempC: 54.6,
+    });
+    const transport = createAppleSmcTransport({
+      platform: 'darwin',
+      geteuid: () => 501,
+      exists: () => true,
+      spawnSyncFn: (() => ({
+        pid: 1,
+        output: ['', payload, ''],
+        stdout: payload,
+        stderr: '',
+        status: 0,
+        signal: null,
+      })) as never,
+    });
+    const fans = transport.readFans();
+    expect(fans).toHaveLength(1);
+    expect(transport.readHotspotTempC?.()).toBe(54.6);
+  });
+
   test('只读超时 (ETIMEDOUT) 转换为结构化 SMC_UNAVAILABLE', () => {
     const transport = createAppleSmcTransport({
       platform: 'darwin',

@@ -64,32 +64,6 @@ cf.CFRunLoopAddTimer.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void
 export const DAEMON_THERMAL_CORE_PY = `
 TEMP_BOOST_START = 65.0
 TEMP_BOOST_FULL = 92.0
-SMC_DIE_TEMP_KEYS = (
-    "Tp00",
-    "Tp01",
-    "Tp04",
-    "Tp05",
-    "Tp08",
-    "Tp09",
-    "Tp0C",
-    "Tp0D",
-    "Te00",
-    "Te04",
-    "Te05",
-    "Tg00",
-    "Tg04",
-    "Tg05",
-    "Tg08",
-    "Tg0C",
-    "Tg0D",
-    "TC0D",
-    "TC0E",
-    "TC0F",
-    "TC0P",
-    "TC1C",
-    "TG0D",
-    "TG0P",
-)
 HID_DIE_TOKENS = ("tdie", "pacc", "eacc", "gpu mtr", "soc mtr")
 
 
@@ -206,51 +180,13 @@ def read_hid_die_temp():
     return best
 
 
-def discover_smc_temp_keys(conn):
-    found = []
-    seen = set()
-    total = read_key_opt(conn, "#KEY")
-    if total is not None and int(total) > 0:
-        for idx in range(int(total)):
-            q = SMCKeyData()
-            q.data8 = K_SMC_GET_KEY_FROM_INDEX
-            q.data32 = idx
-            out = smc_call_raw(conn, q)
-            if out.result != 0 or not out.key:
-                continue
-            name = unfoucc(out.key)
-            if name in seen or not name.startswith(("Tp", "Te", "Tg", "TC", "TG")):
-                continue
-            info = key_info_opt(conn, name)
-            if info is not None and info[0] in ("flt ", "sp78"):
-                seen.add(name)
-                found.append(name)
-    for cand in SMC_DIE_TEMP_KEYS:
-        if cand in seen:
-            continue
-        info = key_info_opt(conn, cand)
-        if info is not None and info[0] in ("flt ", "sp78"):
-            seen.add(cand)
-            found.append(cand)
-    return tuple(found)
-
-
 def read_hotspot_temp(conn, thermal_state):
     keys = thermal_state["smc_temp_keys"]
     if keys is None:
         keys = discover_smc_temp_keys(conn)
         thermal_state["smc_temp_keys"] = keys
 
-    best = None
-    for k in keys:
-        try:
-            val = read_key_opt(conn, k)
-        except Exception:
-            val = None
-        if val is not None and 0.0 <= float(val) <= 125.0:
-            fval = float(val)
-            if best is None or fval > best:
-                best = fval
+    best = read_smc_hotspot_temp(conn, keys)
     if best is not None:
         return best
     return read_hid_die_temp()

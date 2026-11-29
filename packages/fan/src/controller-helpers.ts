@@ -114,8 +114,17 @@ export function buildReport(
         '检测到 Macs Fan Control 正在后台运行, 它可能会在数秒内覆写手动设置的 SMC 转速',
     });
   }
+  const rawTemp = transport.readHotspotTempC?.();
+  const hotspotTempC =
+    typeof rawTemp === 'number' &&
+    Number.isFinite(rawTemp) &&
+    rawTemp > 0 &&
+    rawTemp <= 125
+      ? Math.round(rawTemp * 10) / 10
+      : undefined;
   const report: FanStatusReport = {
     fans,
+    ...(hotspotTempC !== undefined ? { hotspotTempC } : {}),
     macsFanControlRunning,
     warnings,
   };

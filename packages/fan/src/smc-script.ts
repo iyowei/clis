@@ -330,6 +330,91 @@ def sync_ftst_if_all_auto(conn, count):
                 write_key(conn, "Ftst", 0)
             except Exception:
                 pass
+
+
+SMC_DIE_TEMP_KEYS = (
+    "Tp00",
+    "Tp01",
+    "Tp04",
+    "Tp05",
+    "Tp08",
+    "Tp09",
+    "Tp0C",
+    "Tp0D",
+    "Te00",
+    "Te04",
+    "Te05",
+    "Tg00",
+    "Tg04",
+    "Tg05",
+    "Tg08",
+    "Tg0C",
+    "Tg0D",
+    "TC0D",
+    "TC0E",
+    "TC0F",
+    "TC0P",
+    "TC1C",
+    "TG0D",
+    "TG0P",
+)
+
+
+def discover_smc_temp_keys(conn):
+    found = []
+    seen = set()
+    total = read_key_opt(conn, "#KEY")
+    if total is not None and int(total) > 0:
+        for idx in range(int(total)):
+            q = SMCKeyData()
+            q.data8 = K_SMC_GET_KEY_FROM_INDEX
+            q.data32 = idx
+            out = smc_call_raw(conn, q)
+            if out.result != 0 or not out.key:
+                continue
+            name = unfoucc(out.key)
+            if name in seen or not name.startswith(("Tp", "Te", "Tg", "TC", "TG")):
+                continue
+            info = key_info_opt(conn, name)
+            if info is not None and info[0] in ("flt ", "sp78"):
+                seen.add(name)
+                found.append(name)
+    for cand in SMC_DIE_TEMP_KEYS:
+        if cand in seen:
+            continue
+        info = key_info_opt(conn, cand)
+        if info is not None and info[0] in ("flt ", "sp78"):
+            seen.add(cand)
+            found.append(cand)
+    return tuple(found)
+
+
+def read_smc_hotspot_temp(conn, keys=None):
+    scan_keys = SMC_DIE_TEMP_KEYS if keys is None else keys
+    best = None
+    for k in scan_keys:
+        try:
+            val = read_key_opt(conn, k)
+        except Exception:
+            val = None
+        if val is not None and 0.0 <= float(val) <= 125.0:
+            fval = float(val)
+            if best is None or fval > best:
+                best = fval
+    if best is None and keys is None:
+        discovered = discover_smc_temp_keys(conn)
+        for k in discovered:
+            if k in SMC_DIE_TEMP_KEYS:
+                continue
+            try:
+                val = read_key_opt(conn, k)
+            except Exception:
+                val = None
+            if val is not None and 0.0 <= float(val) <= 125.0:
+                fval = float(val)
+                if best is None or fval > best:
+                    best = fval
+    return best
 `;
 
 export const SMC_PY_SCRIPT = `
@@ -417,7 +502,15 @@ try:
                 wait_state(conn, idx, "manual", tg)
         if saw_auto:
             sync_ftst_if_all_auto(conn, count)
-    sys.stdout.write(json.dumps(read_all(conn)))
+    fans = read_all(conn)
+    if req.get("includeTemp"):
+        temp = read_smc_hotspot_temp(conn)
+        sys.stdout.write(json.dumps({
+            "fans": fans,
+            "hotspotTempC": round(temp, 1) if temp is not None else None,
+        }))
+    else:
+        sys.stdout.write(json.dumps(fans))
 except Exception as exc:
     sys.stderr.write(f"{exc}\\n")
     sys.exit(1)

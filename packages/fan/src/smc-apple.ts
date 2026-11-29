@@ -46,7 +46,12 @@ function assertSupportedHost(
   }
 }
 
-function parseFansOutput(raw: string): FanInfo[] {
+interface ParsedSmcOutput {
+  fans: FanInfo[];
+  hotspotTempC?: number;
+}
+
+function parseSmcOutput(raw: string): ParsedSmcOutput {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -63,22 +68,40 @@ function parseFansOutput(raw: string): FanInfo[] {
       },
     );
   }
-  if (!Array.isArray(parsed)) {
-    throw new FanError('SMC_COMMAND_FAILED', 'AppleSMC 返回格式异常 (非数组)', {
-      details: {
-        reason: 'smc_command_failed',
-        detail: 'Unexpected non-array response from AppleSMC',
-      },
-    });
+  if (Array.isArray(parsed)) {
+    return { fans: parsed as FanInfo[] };
   }
-  return parsed as FanInfo[];
+  if (
+    parsed !== null &&
+    typeof parsed === 'object' &&
+    Array.isArray((parsed as { fans?: unknown }).fans)
+  ) {
+    const obj = parsed as { fans: FanInfo[]; hotspotTempC?: unknown };
+    const temp =
+      typeof obj.hotspotTempC === 'number' &&
+      Number.isFinite(obj.hotspotTempC) &&
+      obj.hotspotTempC > 0 &&
+      obj.hotspotTempC <= 125
+        ? obj.hotspotTempC
+        : undefined;
+    return {
+      fans: obj.fans,
+      ...(temp !== undefined ? { hotspotTempC: temp } : {}),
+    };
+  }
+  throw new FanError('SMC_COMMAND_FAILED', 'AppleSMC 返回格式异常 (非数组)', {
+    details: {
+      reason: 'smc_command_failed',
+      detail: 'Unexpected non-array response from AppleSMC',
+    },
+  });
 }
 
 function runSmcPayload(
   payload: unknown,
   elevate: boolean,
   deps: Required<AppleSmcDeps>,
-): FanInfo[] {
+): ParsedSmcOutput {
   assertSupportedHost(deps.platform, deps.python3Bin, deps.exists);
   const serialized = JSON.stringify(payload);
   const needsSudo = elevate && deps.geteuid() !== 0;
@@ -162,7 +185,7 @@ function runSmcPayload(
       },
     );
   }
-  return parseFansOutput(result.stdout ?? '');
+  return parseSmcOutput(result.stdout ?? '');
 }
 
 /** 创建基于 macOS `AppleSMC` 的 `FanTransport` 实例 */
@@ -182,13 +205,25 @@ export function createAppleSmcTransport(
     readTimeoutMs: overrides.readTimeoutMs ?? 10_000,
     writeTimeoutMs: overrides.writeTimeoutMs ?? 30_000,
   };
+  let lastHotspotTempC: number | undefined;
 
   return {
     readFans(): FanInfo[] {
-      return runSmcPayload({ op: 'read' }, false, deps);
+      const out = runSmcPayload({ op: 'read', includeTemp: true }, false, deps);
+      lastHotspotTempC = out.hotspotTempC;
+      return out.fans;
     },
     applyWrites(requests: readonly FanWriteRequest[]): FanInfo[] {
-      return runSmcPayload({ op: 'write', requests }, true, deps);
+      const out = runSmcPayload(
+        { op: 'write', requests, includeTemp: true },
+        true,
+        deps,
+      );
+      lastHotspotTempC = out.hotspotTempC;
+      return out.fans;
+    },
+    readHotspotTempC(): number | undefined {
+      return lastHotspotTempC;
     },
     isMacsFanControlRunning(): boolean {
       if (deps.platform !== 'darwin' || !deps.exists(deps.pgrepBin)) {

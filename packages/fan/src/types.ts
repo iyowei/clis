@@ -80,6 +80,8 @@ export interface PersistDaemonSyncResult {
 /** 查询或变更操作后的统一返回结构 */
 export interface FanStatusReport {
   fans: FanInfo[];
+  /** 当前芯片/核心热点温度 (°C, 仅在硬件传感器可读且正常时附带) */
+  hotspotTempC?: number;
   macsFanControlRunning: boolean;
   warnings: FanWarning[];
   persisted?: FanPersistedState | null;
@@ -97,6 +99,8 @@ export interface FanTransport {
   readFans(): FanInfo[];
   applyWrites(requests: readonly FanWriteRequest[]): FanInfo[];
   isMacsFanControlRunning(): boolean;
+  /** 可选读取最近一次采样到的芯片热点温度 (°C, 不可用时返回 undefined) */
+  readHotspotTempC?(): number | undefined;
 }
 
 /** 可注入的持久化状态存储接口 */
