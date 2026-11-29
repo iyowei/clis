@@ -32,7 +32,7 @@
     },
     "packages/codd-cli": {
       "name": "@iyowei/codd-cli",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "bin": {
         "codd": "bin/codd.mjs",
       },
@@ -44,7 +44,7 @@
     },
     "packages/create-clis": {
       "name": "create-clis",
-      "version": "1.6.0",
+      "version": "1.8.0",
       "bin": {
         "create-clis": "bin/create-clis.mjs",
       },
@@ -59,18 +59,18 @@
     },
     "packages/fan": {
       "name": "@iyowei/fan",
-      "version": "1.1.0",
+      "version": "1.2.0",
     },
     "packages/fan-cli": {
       "name": "@iyowei/fan-cli",
-      "version": "1.4.0",
+      "version": "1.6.0",
       "bin": {
         "fan": "bin/fan.mjs",
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/fan": "1.1.0",
+        "@iyowei/fan": "1.2.0",
       },
     },
     "packages/sweep": {
