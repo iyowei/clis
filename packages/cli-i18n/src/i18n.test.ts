@@ -332,6 +332,24 @@ describe('按工具独立持久化、四层优先级与 lang 子命令', () => {
             `${binName}/${locale} 长XDG超宽: ${line}`,
           ).toBeLessThanOrEqual(80);
         }
+
+        const longWinHelp = formatLangHelp({
+          binName,
+          envVarName: `${binName.toUpperCase()}_LANG`,
+          configPath: `C:\\Users\\runneradmin\\AppData\\Local\\Temp\\very-long-dir\\AppData\\Roaming\\${binName}\\lang.json`,
+          homedir: 'C:\\Users\\other',
+          locale,
+          color: false,
+          supportsJson: true,
+        });
+        expect(longWinHelp).not.toContain('..././');
+        expect(longWinHelp).toContain(`${binName}\\lang.json`);
+        for (const line of longWinHelp.split('\n')) {
+          expect(
+            displayWidth(line),
+            `${binName}/${locale} 长Windows路径超宽: ${line}`,
+          ).toBeLessThanOrEqual(80);
+        }
       }
     }
   });

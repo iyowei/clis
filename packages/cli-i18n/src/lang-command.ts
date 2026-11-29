@@ -2,7 +2,6 @@
  * 统一 `<cli> lang [system|en|zh]` 子命令编排与 Apple HIG 风格双语视图渲染。
  */
 import { homedir as osHomedir } from 'node:os';
-import { posix } from 'node:path';
 
 import { parseLangPreference } from './detect.ts';
 import {
@@ -45,8 +44,13 @@ function detectColors(env: Record<string, string | undefined>): {
 }
 
 function shortenHomePath(filePath: string, home: string): string {
-  if (home !== '' && filePath.startsWith(`${home}/`)) {
-    return `~${filePath.slice(home.length)}`;
+  const normHome = home.replace(/[\\/]+$/, '');
+  if (
+    normHome !== '' &&
+    filePath.startsWith(normHome) &&
+    (filePath[normHome.length] === '/' || filePath[normHome.length] === '\\')
+  ) {
+    return `~${filePath.slice(normHome.length)}`;
   }
   return filePath;
 }
@@ -108,13 +112,19 @@ export function formatLangHelp(options: {
     if (4 + prefixCols + displayWidth(safeCfg) + suffixCols <= 80) {
       return safeCfg;
     }
-    const base = posix.basename(safeCfg);
-    const parent = posix.basename(posix.dirname(safeCfg));
-    const xdgForm = `$XDG_CONFIG_HOME/${parent}/${base}`;
-    if (4 + prefixCols + displayWidth(xdgForm) + suffixCols <= 80) {
-      return xdgForm;
+    const isWinPath = safeCfg.includes('\\');
+    const sep = isWinPath ? '\\' : '/';
+    const segments = safeCfg.split(/[\\/]+/).filter(Boolean);
+    const base = segments.at(-1) ?? safeCfg;
+    const parent = segments.at(-2) ?? '';
+    const tail = parent !== '' ? `${parent}${sep}${base}` : base;
+    const compactEnv = isWinPath
+      ? `%APPDATA%\\${tail}`
+      : `$XDG_CONFIG_HOME/${tail}`;
+    if (4 + prefixCols + displayWidth(compactEnv) + suffixCols <= 80) {
+      return compactEnv;
     }
-    return `.../${parent}/${base}`;
+    return `...${sep}${tail}`;
   };
   const precedenceCfg = compactPrecedenceCfg();
   const cmdDefault = `${safeBin} lang`;

@@ -70,9 +70,9 @@ function createStubTransport(): FanTransport {
   };
 }
 
-async function runIsolated(argv: string[], color = false) {
-  const home = mkdtempSync(join(tmpdir(), 'fan-inv-'));
-  tempDirs.push(home);
+async function runIsolated(argv: string[], color = false, sharedHome?: string) {
+  const home = sharedHome ?? mkdtempSync(join(tmpdir(), 'fan-inv-'));
+  if (sharedHome === undefined) tempDirs.push(home);
   const out: string[] = [];
   const err: string[] = [];
   const code = await runCli(argv, {
@@ -139,15 +139,34 @@ describe('fan-cli 命令语法不变量矩阵', () => {
   });
 
   test('全部 9 个子命令满足: 4 向帮助对称、80 列收口、1;34 蓝标题无 ANSI 退化与 -V/--json 透传', async () => {
+    const sharedHome = mkdtempSync(join(tmpdir(), 'fan-inv-sym-'));
+    tempDirs.push(sharedHome);
     for (const locale of ['zh', 'en'] as const) {
       for (const sub of ALL_SUBCOMMANDS) {
-        const direct = await runIsolated([sub, '--help', '--lang', locale]);
-        const shortH = await runIsolated([sub, '-h', '--lang', locale]);
-        const prefix = await runIsolated(['--help', sub, '--lang', locale]);
-        const prefixShort = await runIsolated(['-h', sub, '--lang', locale]);
+        const direct = await runIsolated(
+          [sub, '--help', '--lang', locale],
+          false,
+          sharedHome,
+        );
+        const shortH = await runIsolated(
+          [sub, '-h', '--lang', locale],
+          false,
+          sharedHome,
+        );
+        const prefix = await runIsolated(
+          ['--help', sub, '--lang', locale],
+          false,
+          sharedHome,
+        );
+        const prefixShort = await runIsolated(
+          ['-h', sub, '--lang', locale],
+          false,
+          sharedHome,
+        );
         const colored = await runIsolated(
           [sub, '--help', '--lang', locale],
           true,
+          sharedHome,
         );
         expect(direct.code, `${sub}/${locale} direct help`).toBe(0);
         expect(shortH.code, `${sub}/${locale} -h help`).toBe(0);
