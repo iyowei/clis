@@ -1,3 +1,10 @@
+# @iyowei/fan-cli [1.6.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.5.1...@iyowei/fan-cli@1.6.0) (2026-11-29)
+
+
+### Features
+
+* 在 fan-cli 启动器透传 CLIS_ENTRY_ARGV1 入口路径 ([d06d338](https://github.com/iyowei/clis/commit/d06d33844fc4c9b027725161306c5e7d4a9aa76f))
+
 ## @iyowei/fan-cli [1.5.1](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.5.0...@iyowei/fan-cli@1.5.1) (2026-11-27)
 
 
