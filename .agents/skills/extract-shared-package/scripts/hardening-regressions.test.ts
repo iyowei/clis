@@ -362,3 +362,77 @@ describe('Slice 2 拓扑发现、路径安全围栏与本质预审加固回归�
     );
   });
 });
+
+describe('Pass 2 · Slice 1 模板插值深度与闭包捕获精准度回归测试', () => {
+  const dummyPkg: WorkspacePackageNode = {
+    name: '@rb/r7',
+    dir: 'packages/r7',
+    language: 'ts-bun',
+    kind: 'cli',
+    layer: 'cli',
+    domainId: 'domain:packages/r7',
+    isPrivate: true,
+    hasBin: true,
+    internalDeps: [],
+    externalDeps: [],
+  };
+
+  test('[R7-1/R7-2] 模板插值 ${ 不截断表达式箭头/对象类型/let 声明; semi:false 表达式箭头后同行外赋值不误报; 嵌套函数含对象参数/返回类型正确检出捕获', () => {
+    const tplArrow = [
+      'export const formatTag = (a: string, b: number) =>',
+      '  `${a.trim().toLowerCase()}-` +',
+      '  `${b + 1}-${a.length}`',
+      'export type RouteSpec = {',
+      '  url: `https://${string}/${string}`;',
+      '  extra: Record<string, unknown>;',
+      '}',
+      'export function withTplLet(name: string): number {',
+      '  let label = `hi ${name}`, acc = 0;',
+      '  [1, 2].forEach(() => { acc += 1; });',
+      '  return label.length + acc;',
+      '}',
+    ].join('\n');
+    const r1 = analyzeSourceFile(dummyPkg, 'packages/r7/src/tpl.ts', tplArrow);
+    const fnTag = r1.symbols.find((s) => s.name === 'formatTag')!;
+    expect(fnTag.endLine).toBe(3);
+    const routeType = r1.symbols.find((s) => s.name === 'RouteSpec')!;
+    expect(routeType.rustReadiness.hazards).toContain('unbounded-record');
+    const tplLet = r1.symbols.find((s) => s.name === 'withTplLet')!;
+    expect(tplLet.rustReadiness.hazards).toContain('mut-closure-capture');
+
+    const noSemiPure = [
+      'export function runPure(): number {',
+      '  let acc = 0',
+      '  const noop = (n: number) => n + 1',
+      '  acc += noop(1)',
+      '  return acc',
+      '}',
+      'export function readProp(cfg: { Proxy: boolean }): boolean {',
+      '  return cfg.Proxy',
+      '}',
+    ].join('\n');
+    const r2 = analyzeSourceFile(dummyPkg, 'packages/r7/src/p.ts', noSemiPure);
+    const pureFn = r2.symbols.find((s) => s.name === 'runPure')!;
+    expect(pureFn.rustReadiness.hazards).not.toContain('mut-closure-capture');
+    const propFn = r2.symbols.find((s) => s.name === 'readProp')!;
+    expect(propFn.rustReadiness.hazards).not.toContain('meta-programming');
+
+    const nestedObjRet = [
+      'export function outer(): number {',
+      '  let x = 0;',
+      '  function inner(opts = { step: 1 }): { a: number } {',
+      '    x += opts.step;',
+      '    return { a: x };',
+      '  }',
+      '  return inner().a;',
+      '}',
+    ].join('\n');
+    const r3 = analyzeSourceFile(
+      dummyPkg,
+      'packages/r7/src/n.ts',
+      nestedObjRet,
+    );
+    const outerFn = r3.symbols.find((s) => s.name === 'outer')!;
+    expect(outerFn.rustReadiness.hazards).toContain('mut-closure-capture');
+  });
+});

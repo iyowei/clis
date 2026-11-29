@@ -116,7 +116,7 @@ function findTypeAliasEnd(
   for (let k = typeKwIdx + 1; k < tokens.length; k += 1) {
     const t = tokens[k]!;
     const pv = t.kind === 'punct' ? t.value : '';
-    if (pv === '(' || pv === '{' || pv === '[') depth += 1;
+    if (pv === '(' || pv === '{' || pv === '${' || pv === '[') depth += 1;
     else if (pv === ')' || pv === '}' || pv === ']')
       depth = Math.max(0, depth - 1);
     else if (pv === '<') angle += 1;

@@ -80,7 +80,7 @@ function findExprBodyEnd(
   for (let k = startIdx; k < tokens.length; k += 1) {
     const t = tokens[k]!;
     const pv = t.kind === 'punct' ? t.value : '';
-    if (pv === '(' || pv === '{' || pv === '[') depth += 1;
+    if (pv === '(' || pv === '{' || pv === '${' || pv === '[') depth += 1;
     else if (pv === ')' || pv === '}' || pv === ']') {
       if (depth === 0) return Math.max(startIdx, k - 1);
       depth -= 1;
@@ -113,7 +113,7 @@ export function tryExtractArrowOrFnExpr(
   while (eqIdx < ctx.tokens.length) {
     const t = ctx.tokens[eqIdx]!;
     const pv = t.kind === 'punct' ? t.value : '';
-    if (pv === '(' || pv === '{' || pv === '[') depth += 1;
+    if (pv === '(' || pv === '{' || pv === '${' || pv === '[') depth += 1;
     else if (pv === ')' || pv === '}' || pv === ']')
       depth = Math.max(0, depth - 1);
     else if (depth === 0 && pv === '=') break;
@@ -173,7 +173,7 @@ export function tryExtractArrowOrFnExpr(
   while (scan < ctx.tokens.length) {
     const t = ctx.tokens[scan]!;
     const pv = t.kind === 'punct' ? t.value : '';
-    if (pv === '(' || pv === '{' || pv === '[') bDepth += 1;
+    if (pv === '(' || pv === '{' || pv === '${' || pv === '[') bDepth += 1;
     else if (pv === ')' || pv === '}' || pv === ']')
       bDepth = Math.max(0, bDepth - 1);
     else if (pv === '<') angle += 1;
