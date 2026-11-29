@@ -1,3 +1,10 @@
+## @iyowei/codd-cli [1.6.1](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.6.0...@iyowei/codd-cli@1.6.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* 在全仓安装器与各 CLI 启动器保留前置选项分隔符透传 ([17c3bc4](https://github.com/iyowei/clis/commit/17c3bc487193b8230afdd0b40b7261a37c224c8a))
+
 # @iyowei/codd-cli [1.6.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.5.1...@iyowei/codd-cli@1.6.0) (2026-11-29)
 
 
