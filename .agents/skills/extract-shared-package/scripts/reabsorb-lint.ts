@@ -198,6 +198,8 @@ function collectModuleFiles(
     `${stem}.test.tsx`,
     `${stem}.test.mts`,
     `${stem}.spec.ts`,
+    `${stem}.spec.tsx`,
+    `${stem}.spec.mts`,
   ];
   if (!companionTests.some((t) => existsSync(join(dirname(intoAbs), t)))) {
     violations.push(

@@ -155,7 +155,8 @@ export function checkRootDocRegistrations(
     const docAbs = join(repoRoot, docFile);
     if (!existsSync(docAbs)) continue;
     const text = readFileSync(docAbs, 'utf8');
-    if (!pkgNameRe.test(text) && !pkgDirRe.test(text)) {
+    const stripped = stripFencedCode(text);
+    if (!pkgNameRe.test(stripped) && !pkgDirRe.test(stripped)) {
       violations.push(`${docFile} 尚未登记共享库 ${pkgName}`);
       continue;
     }

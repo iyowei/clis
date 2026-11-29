@@ -174,7 +174,11 @@ function checkWorkspaceMountAndConsumers(
 ): void {
   const rootTsconfigPath = join(repoRoot, 'tsconfig.json');
   if (existsSync(rootTsconfigPath) && pkgName !== '') {
-    if (!readFileSync(rootTsconfigPath, 'utf8').includes(`"${pkgName}"`)) {
+    const rootTsText = readFileSync(rootTsconfigPath, 'utf8');
+    if (
+      /"paths"\s*:/.test(rootTsText) &&
+      !rootTsText.includes(`"${pkgName}"`)
+    ) {
       violations.push(`根 tsconfig.json paths 尚未登记 "${pkgName}"`);
     }
   }

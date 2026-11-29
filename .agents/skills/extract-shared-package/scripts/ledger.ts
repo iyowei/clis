@@ -443,7 +443,14 @@ export function rollbackRoundCheckpoint(
     }
     if (/\.(?:ts|tsx|mts)$/.test(safeInto)) {
       const stem = safeInto.replace(/\.(?:ts|tsx|mts)$/, '');
-      for (const ext of ['.test.ts', '.test.tsx', '.test.mts', '.spec.ts']) {
+      for (const ext of [
+        '.test.ts',
+        '.test.tsx',
+        '.test.mts',
+        '.spec.ts',
+        '.spec.tsx',
+        '.spec.mts',
+      ]) {
         const testAbs = join(checkpoint.repoRoot, `${stem}${ext}`);
         if (existsSync(testAbs)) rmSync(testAbs, { force: true });
       }

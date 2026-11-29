@@ -9,6 +9,7 @@ import {
   expandWorkspaceDirs,
   walkPackageSourceFiles,
 } from './fs-utils.ts';
+import { lintExtractedPackage } from './package-lint.ts';
 import { buildWorkspaceGraph, classifyPackageKind } from './workspace-graph.ts';
 
 const tmpRoots: string[] = [];
@@ -162,5 +163,69 @@ describe('Pass 2 · Slice 3 reabsorb 直连消费方路由精度 [R9]', () => {
     expect(report.nextAction.suggestedCommand).toContain(
       '--into "packages/foo-core/src/old-util"',
     );
+  });
+});
+
+describe('Pass 2 · Slice 4 通用 monorepo tsconfig 与文档围栏防线 [R10]', () => {
+  test('[R10-1] 根 tsconfig.json 未使用 paths 时不误报; docs/README.md 仅在代码块内提及包名不得算作有效登记', () => {
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'no-paths-mono',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      // 通用 monorepo 根 tsconfig.json 无 paths 字段
+      'tsconfig.json': {
+        compilerOptions: { strict: true, target: 'ESNext' },
+      },
+      'node_modules/@gen/str-pad/package.json': { name: '@gen/str-pad' },
+      'packages/str-pad/package.json': {
+        name: '@gen/str-pad',
+        version: '1.0.0',
+        private: true,
+        clisRole: 'shared-lib',
+        type: 'module',
+        sideEffects: false,
+        files: ['dist'],
+        main: './dist/index.js',
+        types: './dist/index.d.ts',
+        exports: {
+          '.': { types: './dist/index.d.ts', default: './dist/index.js' },
+        },
+        scripts: { build: 'x', typecheck: 'y', test: 'z' },
+      },
+      'packages/str-pad/tsconfig.build.json': {
+        compilerOptions: { paths: {}, noEmitOnError: true },
+      },
+      'packages/str-pad/README.md': '# @gen/str-pad\nPad strings.\n',
+      'packages/str-pad/src/index.ts':
+        'export const pad = (s: string): string => s;\n',
+      'packages/str-pad/src/index.test.ts': 'export {};\n',
+    });
+
+    const ok = lintExtractedPackage(
+      repo,
+      buildWorkspaceGraph(repo),
+      'packages/str-pad',
+    );
+    expect(ok).toEqual({ passed: true, violations: [] });
+
+    // docs/README.md 仅在代码块内出现包名 (即便子包有 docs/README.md 跳过链接校验) 必须仍判未登记
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    mkdirSync(join(repo, 'packages/str-pad/docs'), { recursive: true });
+    writeFileSync(join(repo, 'packages/str-pad/docs/README.md'), '# Docs\n');
+    writeFileSync(
+      join(repo, 'docs/README.md'),
+      '# Index\n```text\n@gen/str-pad\npackages/str-pad\n```\n',
+    );
+    const fencedOnly = lintExtractedPackage(
+      repo,
+      buildWorkspaceGraph(repo),
+      'packages/str-pad',
+    );
+    expect(fencedOnly.passed).toBe(false);
+    expect(
+      fencedOnly.violations.some((v) => v.includes('docs/README.md 尚未登记')),
+    ).toBe(true);
   });
 });
