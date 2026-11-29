@@ -1,3 +1,10 @@
+# @iyowei/codd-cli [1.6.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.5.1...@iyowei/codd-cli@1.6.0) (2026-11-29)
+
+
+### Features
+
+* 在 codd-cli 启动器透传 CLIS_ENTRY_ARGV1 入口路径 ([c0df03d](https://github.com/iyowei/clis/commit/c0df03de37a9cfb389651886c957edd2494e082a))
+
 ## @iyowei/codd-cli [1.5.1](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.5.0...@iyowei/codd-cli@1.5.1) (2026-11-27)
 
 
