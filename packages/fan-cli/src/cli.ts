@@ -7,7 +7,6 @@ import { readFileSync } from 'node:fs';
 import {
   type Locale,
   resolveCliLocale,
-  runLangCommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
@@ -25,17 +24,20 @@ import {
   ensurePersistDaemon,
   getPersistDaemonStatus,
   installPersistDaemon,
+  isFanError,
   uninstallPersistDaemon,
 } from '@iyowei/fan';
 
 import { type CliOptions, parseArgs } from './args.ts';
+import { emitCliError, localizeFanError } from './cli-errors.ts';
 import {
   getActionTitle,
   getPersistTitle,
-  localizeFanError,
   renderWithLiveSettle,
   runWatchLoop,
 } from './cli-helpers.ts';
+import { handleLangSubcommand } from './cli-lang.ts';
+import { GITHUB_URL } from './help-catalog.ts';
 import { helpText } from './help.ts';
 import { paint, renderPersistStatus, renderReport } from './render.ts';
 
@@ -137,35 +139,163 @@ function executeControllerAction(
   return controller.apply();
 }
 
-function handleLangSubcommand(ctx: {
+async function runControllerFlow(ctx: {
   options: CliOptions;
-  locale: Locale;
   deps: CliDeps;
   env: Record<string, string | undefined>;
-  color: { stdout: boolean; stderr: boolean };
+  hostPlatform: NodeJS.Platform;
+  persistOps: PersistDaemonOps;
+  ensureFromOps: () => PersistDaemonSyncResult;
+  stdoutColor: boolean;
+  locale: Locale;
   out: (line: string) => void;
-  err: (line: string) => void;
-}): Promise<number> | number {
-  const { options, locale, deps, env, color, out, err } = ctx;
-  const langStripped = stripLangArgs(options.langArgs ?? [], {
-    fallbackLocale: locale,
-  });
-  if (langStripped.error !== undefined) {
-    err(langStripped.error);
-    return 1;
-  }
-  return runLangCommand({
-    toolName: 'fan',
-    binName: 'fan',
-    argv: langStripped.argv,
-    flag: langStripped.lang,
-    color,
+}): Promise<number> {
+  const {
+    options,
+    deps,
     env,
-    homedir: deps.homedir,
-    platform: deps.platform,
+    hostPlatform,
+    persistOps,
+    ensureFromOps,
+    stdoutColor,
+    locale,
     out,
-    err,
+  } = ctx;
+
+  if (options.command === 'persist') {
+    const action = options.persistAction ?? 'status';
+    const daemonStatus = runPersistAction(persistOps, action);
+    out(
+      renderPersistStatus(daemonStatus, {
+        color: stdoutColor,
+        json: options.json,
+        title: getPersistTitle(action, locale),
+        locale,
+      }),
+    );
+    return 0;
+  }
+
+  const isDarwinHost = hostPlatform === 'darwin';
+  const shouldManageDaemon =
+    deps.persistOps !== undefined ||
+    (deps.transport === undefined && isDarwinHost);
+  const resolvedTransport =
+    deps.transport ?? createAppleSmcTransport({ platform: hostPlatform });
+  const resolvedStateStore =
+    deps.stateStore ??
+    (deps.transport === undefined && isDarwinHost
+      ? createMacOsFanStateStore({ platform: hostPlatform, env })
+      : undefined);
+  const controller = createFanController({
+    transport: resolvedTransport,
+    stateStore: resolvedStateStore,
+    ensureDaemon: shouldManageDaemon ? ensureFromOps : false,
+    platform: hostPlatform,
   });
+
+  if (options.command === 'status' && options.watchSeconds !== undefined) {
+    return await runWatchLoop({
+      controller,
+      fanIndex: options.fanIndex,
+      intervalSec: options.watchSeconds,
+      color: stdoutColor,
+      json: options.json,
+      locale,
+      out,
+      watchStdoutPipe: deps.out === undefined,
+    });
+  }
+
+  const report = executeControllerAction(controller, options);
+  const isEmptyApply =
+    options.command === 'apply' &&
+    (report.persisted === null ||
+      report.persisted === undefined ||
+      Object.keys(report.persisted.fans).length === 0);
+  const title = isEmptyApply
+    ? t(locale, '暂无已存预设', 'No Saved Preset')
+    : getActionTitle(options.command, locale, {
+        fixed: options.fixed,
+        once: options.once,
+      });
+  const isMutatingTuneCmd =
+    options.command === 'set' ||
+    options.command === 'max' ||
+    options.command === 'min' ||
+    options.command === 'auto' ||
+    (options.command === 'apply' && !isEmptyApply);
+  const shouldLiveSettle =
+    !options.json &&
+    isMutatingTuneCmd &&
+    (deps.liveSettle ?? (deps.out === undefined && stdoutColor));
+
+  if (shouldLiveSettle) {
+    const writeRaw =
+      deps.rawWrite ??
+      (deps.out !== undefined
+        ? (chunk: string) =>
+            deps.out!(chunk.endsWith('\n') ? chunk.slice(0, -1) : chunk)
+        : (chunk: string) => process.stdout.write(chunk));
+    const columns =
+      deps.rawWrite === undefined &&
+      deps.out === undefined &&
+      process.stdout.isTTY === true
+        ? process.stdout.columns
+        : undefined;
+    await renderWithLiveSettle({
+      initialReport: report,
+      controller,
+      fanIndex: options.fanIndex,
+      color: stdoutColor,
+      locale,
+      title,
+      writeRaw,
+      intervalMs: deps.settleIntervalMs ?? 80,
+      maxMs: deps.settleMaxMs,
+      columns,
+    });
+    return 0;
+  }
+
+  out(
+    renderReport(report, {
+      color: stdoutColor,
+      json: options.json,
+      title,
+      locale,
+    }),
+  );
+  return 0;
+}
+
+function detectAttemptedSubcommand(
+  argv: readonly string[],
+): string | undefined {
+  const known = new Set([
+    'status',
+    'set',
+    'max',
+    'min',
+    'auto',
+    'apply',
+    'persist',
+    'lang',
+    'update',
+  ]);
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]!;
+    if (tok === '--fan' || tok === '--lang') {
+      const next = argv[i + 1];
+      if (next !== undefined && (!next.startsWith('-') || /^-\d/.test(next))) {
+        i += 1;
+      }
+      continue;
+    }
+    if (tok === '--' || tok.startsWith('-')) continue;
+    if (known.has(tok)) return tok;
+  }
+  return undefined;
 }
 
 /** 执行单次 CLI 调用 (可注入 `transport` / `stateStore` / `persistOps` / `locale` 供单测直测) */
@@ -177,6 +307,9 @@ export async function runCli(
   const colors = defaultColors(env);
   const stdoutColor = deps.stdoutColor ?? colors.stdout;
   const stderrColor = deps.stderrColor ?? colors.stderr;
+  const dashIdx = argv.indexOf('--');
+  const preDash = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
+  const wantJsonRaw = preDash.includes('--json');
   const out = deps.out ?? ((line: string) => process.stdout.write(`${line}\n`));
   const err =
     deps.err ??
@@ -188,7 +321,6 @@ export async function runCli(
   const baseLocale = resolveFanLocale(deps, env);
   const peeked = stripLangArgs(argv, {
     fallbackLocale: baseLocale,
-    valueFlags: new Set(['--fan']),
   });
   const preLocale =
     peeked.lang !== undefined
@@ -197,37 +329,59 @@ export async function runCli(
 
   const parsed = parseArgs(argv, preLocale);
   if (!parsed.ok) {
-    err(
-      t(
-        preLocale,
-        `参数错误: ${parsed.message} (用 --help 查看用法)`,
-        `Invalid argument: ${parsed.message} (run 'fan --help' for usage)`,
-      ),
+    const attemptedSub = detectAttemptedSubcommand(argv);
+    const helpCmd = attemptedSub ? `fan ${attemptedSub} --help` : 'fan --help';
+    const msg = t(
+      preLocale,
+      `参数错误: ${parsed.message} (用 ${helpCmd} 查看用法)`,
+      `Invalid argument: ${parsed.message} (run '${helpCmd}' for usage)`,
     );
+    emitCliError(deps.err, stderrColor, wantJsonRaw, 'INVALID_ARGUMENT', msg);
     return 1;
   }
 
   const { options } = parsed;
   const locale = resolveFanLocale(deps, env, options.lang);
+  const emitJsonError = (code: string, message: string) =>
+    emitCliError(deps.err, stderrColor, options.json, code, message);
+
+  if (options.version) {
+    const ver = deps.version ?? readCliVersion();
+    out(
+      options.json ? JSON.stringify({ ok: true, version: ver }, null, 2) : ver,
+    );
+    return 0;
+  }
 
   if (options.command === 'lang') {
     return handleLangSubcommand({
       options,
       locale,
-      deps,
+      homedir: deps.homedir,
+      platform: deps.platform,
+      docsUrl: GITHUB_URL,
       env,
       color: { stdout: stdoutColor, stderr: stderrColor },
       out,
       err,
+      emitJsonError,
     });
   }
-
-  if (options.version) {
-    out(deps.version ?? readCliVersion());
-    return 0;
-  }
   if (options.help) {
-    out(helpText(stdoutColor, locale));
+    const dashDashIdx = argv.indexOf('--');
+    const preDash = dashDashIdx === -1 ? argv : argv.slice(0, dashDashIdx);
+    const explicitSub =
+      options.command === 'status' && !preDash.includes('status')
+        ? undefined
+        : options.command;
+    const text = helpText(
+      options.json ? false : stdoutColor,
+      locale,
+      explicitSub,
+    );
+    out(
+      options.json ? JSON.stringify({ ok: true, help: text }, null, 2) : text,
+    );
     return 0;
   }
 
@@ -262,8 +416,13 @@ export async function runCli(
       return await runSelfUpdate({
         binName: 'fan',
         toolName: 'fan',
+        docsUrl: GITHUB_URL,
         entryMetaUrl: import.meta.url,
         argv: options.updateArgs ?? [],
+        json: options.json,
+        ...(deps.out !== undefined || deps.err !== undefined
+          ? { io: { out, err } }
+          : {}),
         color: { stdout: stdoutColor, stderr: stderrColor },
         deps: {
           env: env as NodeJS.ProcessEnv,
@@ -273,115 +432,32 @@ export async function runCli(
       });
     }
 
-    if (options.command === 'persist') {
-      const action = options.persistAction ?? 'status';
-      const daemonStatus = runPersistAction(persistOps, action);
-      out(
-        renderPersistStatus(daemonStatus, {
-          color: stdoutColor,
-          json: options.json,
-          title: getPersistTitle(action, locale),
-          locale,
-        }),
-      );
-      return 0;
-    }
-
-    const isDarwinHost = hostPlatform === 'darwin';
-    const shouldManageDaemon =
-      deps.persistOps !== undefined ||
-      (deps.transport === undefined && isDarwinHost);
-    const resolvedTransport =
-      deps.transport ?? createAppleSmcTransport({ platform: hostPlatform });
-    const resolvedStateStore =
-      deps.stateStore ??
-      (deps.transport === undefined && isDarwinHost
-        ? createMacOsFanStateStore({ platform: hostPlatform, env })
-        : undefined);
-    const controller = createFanController({
-      transport: resolvedTransport,
-      stateStore: resolvedStateStore,
-      ensureDaemon: shouldManageDaemon ? ensureFromOps : false,
-      platform: hostPlatform,
+    return await runControllerFlow({
+      options,
+      deps,
+      env,
+      hostPlatform,
+      persistOps,
+      ensureFromOps,
+      stdoutColor,
+      locale,
+      out,
     });
-
-    if (options.command === 'status' && options.watchSeconds !== undefined) {
-      return await runWatchLoop({
-        controller,
-        fanIndex: options.fanIndex,
-        intervalSec: options.watchSeconds,
-        color: stdoutColor,
-        locale,
-        out,
-      });
-    }
-
-    const report = executeControllerAction(controller, options);
-    const isEmptyApply =
-      options.command === 'apply' &&
-      (report.persisted === null ||
-        report.persisted === undefined ||
-        Object.keys(report.persisted.fans).length === 0);
-    const title = isEmptyApply
-      ? t(locale, '暂无已存预设', 'No Saved Preset')
-      : getActionTitle(options.command, locale, {
-          fixed: options.fixed,
-          once: options.once,
-        });
-    const isMutatingTuneCmd =
-      options.command === 'set' ||
-      options.command === 'max' ||
-      options.command === 'min' ||
-      options.command === 'auto' ||
-      (options.command === 'apply' && !isEmptyApply);
-    const shouldLiveSettle =
-      !options.json &&
-      isMutatingTuneCmd &&
-      (deps.liveSettle ?? (deps.out === undefined && stdoutColor));
-
-    if (shouldLiveSettle) {
-      const writeRaw =
-        deps.rawWrite ??
-        (deps.out !== undefined
-          ? (chunk: string) =>
-              deps.out!(chunk.endsWith('\n') ? chunk.slice(0, -1) : chunk)
-          : (chunk: string) => process.stdout.write(chunk));
-      const columns =
-        deps.rawWrite === undefined &&
-        deps.out === undefined &&
-        process.stdout.isTTY === true
-          ? process.stdout.columns
-          : undefined;
-      await renderWithLiveSettle({
-        initialReport: report,
-        controller,
-        fanIndex: options.fanIndex,
-        color: stdoutColor,
-        locale,
-        title,
-        writeRaw,
-        intervalMs: deps.settleIntervalMs ?? 80,
-        maxMs: deps.settleMaxMs,
-        columns,
-      });
-      return 0;
-    }
-
-    out(
-      renderReport(report, {
-        color: stdoutColor,
-        json: options.json,
-        title,
-        locale,
-      }),
-    );
-    return 0;
   } catch (error) {
-    err(localizeFanError(error, locale, hostPlatform));
+    const localized = localizeFanError(error, locale, hostPlatform);
+    const code = isFanError(error) ? error.code : 'COMMAND_FAILED';
+    emitJsonError(code, localized);
     return 1;
   }
 }
 
 if (import.meta.main) {
+  process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+    if (error?.code === 'EPIPE') {
+      process.exitCode = 0;
+      return;
+    }
+    throw error;
+  });
   process.exitCode = await runCli(process.argv.slice(2));
 }

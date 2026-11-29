@@ -19,6 +19,8 @@ import {
   renderWatchLine,
 } from './render.ts';
 
+export { localizeFanError } from './cli-errors.ts';
+
 function formatTime(): string {
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, '0');
@@ -36,30 +38,70 @@ function isInterruptedPoll(error: unknown, interrupted: boolean): boolean {
   );
 }
 
+function isEpipeError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'EPIPE'
+  );
+}
+
 export async function runWatchLoop(options: {
   controller: FanController;
   fanIndex: number | undefined;
   intervalSec: number;
   color: boolean;
+  json?: boolean;
   locale: Locale;
   out: (line: string) => void;
+  /** 仅真实 CLI 标准输出流启用 EPIPE/关流监听 (测试注入 mock out 时可关闭) */
+  watchStdoutPipe?: boolean;
 }): Promise<number> {
-  const { controller, fanIndex, intervalSec, color, locale, out } = options;
-  const intervalMs = Math.max(200, Math.round(intervalSec * 1000));
+  const {
+    controller,
+    fanIndex,
+    intervalSec,
+    color,
+    json,
+    locale,
+    out,
+    watchStdoutPipe = true,
+  } = options;
+  const intervalMs = Math.max(100, Math.round(intervalSec * 1000));
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wake: (() => void) | undefined;
-  const onSigint = () => {
+  const stopLoop = () => {
     stopped = true;
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
-    wake?.();
+    const resolve = wake;
+    wake = undefined;
+    resolve?.();
   };
-  process.on('SIGINT', onSigint);
+  const onStdoutError = (error: unknown) => {
+    if (isEpipeError(error)) {
+      stopLoop();
+      return;
+    }
+    throw error instanceof Error ? error : new Error(String(error));
+  };
+  process.on('SIGINT', stopLoop);
+  if (watchStdoutPipe) {
+    process.on('SIGPIPE', stopLoop);
+    process.stdout.on('error', onStdoutError);
+    process.stdout.on('close', stopLoop);
+  }
   try {
     while (!stopped) {
+      if (
+        watchStdoutPipe &&
+        (process.stdout.destroyed || process.stdout.writableEnded)
+      ) {
+        break;
+      }
       let report: FanStatusReport;
       try {
         report = controller.status({ fanIndex });
@@ -67,8 +109,26 @@ export async function runWatchLoop(options: {
         if (isInterruptedPoll(error, stopped)) break;
         throw error;
       }
-      out(renderWatchLine(report, formatTime(), color, locale));
-      if (stopped) break;
+      try {
+        out(
+          json === true
+            ? JSON.stringify({ timestamp: new Date().toISOString(), ...report })
+            : renderWatchLine(report, formatTime(), color, locale),
+        );
+      } catch (error) {
+        if (isEpipeError(error)) {
+          stopLoop();
+          break;
+        }
+        throw error;
+      }
+      if (
+        stopped ||
+        (watchStdoutPipe &&
+          (process.stdout.destroyed || process.stdout.writableEnded))
+      ) {
+        break;
+      }
       await new Promise<void>((resolve) => {
         wake = resolve;
         timer = setTimeout(() => {
@@ -80,7 +140,12 @@ export async function runWatchLoop(options: {
     }
   } finally {
     if (timer !== undefined) clearTimeout(timer);
-    process.off('SIGINT', onSigint);
+    process.off('SIGINT', stopLoop);
+    if (watchStdoutPipe) {
+      process.off('SIGPIPE', stopLoop);
+      process.stdout.off('error', onStdoutError);
+      process.stdout.off('close', stopLoop);
+    }
   }
   return 0;
 }
@@ -122,49 +187,6 @@ export function getPersistTitle(
       return t(locale, '已卸载持久化守护服务', 'Persistence Daemon Removed');
     default:
       return t(locale, '持久化守护状态', 'Persistence Daemon');
-  }
-}
-
-export function localizeFanError(
-  error: unknown,
-  locale: Locale,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const msg = error instanceof Error ? error.message : String(error);
-  if (locale === 'zh' || !isFanError(error)) return msg;
-  switch (error.code) {
-    case 'UNSUPPORTED_PLATFORM': {
-      const m = /\((?:当前平台|当前):\s*([^)]+)\)/.exec(msg);
-      const current = m !== null ? m[1] : platform;
-      return `macOS AppleSMC fan control is only supported on macOS (current: ${current})`;
-    }
-    case 'PERMISSION_DENIED':
-      return 'Administrator privileges required (sudo authentication cancelled or denied)';
-    case 'INVALID_FAN_INDEX': {
-      const m = /(\d+).*\(可用范围:\s*([^)]+)\)/.exec(msg);
-      if (m !== null) {
-        return `Invalid fan index ${m[1]} (available: ${m[2]})`;
-      }
-      return msg.replace('无效的风扇编号', 'Invalid fan index');
-    }
-    case 'INVALID_SPEED': {
-      const rangeMatch =
-        /目标转速\s+(\d+)\s+RPM\s+超出允许范围\s+(\d+-\d+)/.exec(msg);
-      if (rangeMatch !== null) {
-        return `Target speed ${rangeMatch[1]} RPM is outside allowed range ${rangeMatch[2]} RPM`;
-      }
-      return `Invalid speed specification (${msg})`;
-    }
-    case 'SMC_UNAVAILABLE':
-      return msg === '未检测到受控风扇'
-        ? 'No controllable fans detected via AppleSMC'
-        : `AppleSMC unavailable: ${msg}`;
-    case 'SMC_COMMAND_FAILED':
-      return `AppleSMC command failed: ${msg}`;
-    case 'DAEMON_FAILED':
-      return `LaunchDaemon operation failed: ${msg}`;
-    case 'STATE_CORRUPT':
-      return `Corrupted fan state file: ${msg}`;
   }
 }
 

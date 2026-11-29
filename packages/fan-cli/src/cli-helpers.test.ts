@@ -329,4 +329,66 @@ describe('cli-helpers 本地化与 watch 中断', () => {
     expect(finalFrame).not.toContain('已开启全速模式');
     expect(finalFrame).toContain('手动转速已被切回自动温控');
   });
+
+  test('runWatchLoop 支持 json=true 逐行输出 NDJSON 遥测帧', async () => {
+    const lines: string[] = [];
+    const timer = setTimeout(() => {
+      process.emit('SIGINT', 'SIGINT');
+    }, 30);
+    try {
+      const code = await runWatchLoop({
+        controller: {
+          status: () => ({
+            fans: [
+              {
+                index: 0,
+                actualRpm: 2200,
+                targetRpm: 2200,
+                minRpm: 1350,
+                maxRpm: 6250,
+                mode: 'manual',
+                percent: 17.3,
+              },
+            ],
+            hotspotTempC: 51.4,
+            macsFanControlRunning: false,
+            warnings: [],
+          }),
+          set: () => {
+            throw new Error('unused');
+          },
+          max: () => {
+            throw new Error('unused');
+          },
+          min: () => {
+            throw new Error('unused');
+          },
+          auto: () => {
+            throw new Error('unused');
+          },
+          apply: () => {
+            throw new Error('unused');
+          },
+        },
+        fanIndex: undefined,
+        intervalSec: 30,
+        color: false,
+        json: true,
+        locale: 'zh',
+        out: (line) => lines.push(line),
+      });
+      expect(code).toBe(0);
+      expect(lines.length).toBeGreaterThanOrEqual(1);
+      const parsed = JSON.parse(lines[0]!) as {
+        timestamp: string;
+        hotspotTempC: number;
+        fans: unknown[];
+      };
+      expect(typeof parsed.timestamp).toBe('string');
+      expect(parsed.hotspotTempC).toBe(51.4);
+      expect(parsed.fans).toHaveLength(1);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 });

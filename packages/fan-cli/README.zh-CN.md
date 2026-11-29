@@ -12,17 +12,23 @@
 
 本 CLI 是套在 API 主包 [`@iyowei/fan`](https://www.npmjs.com/package/@iyowei/fan) 外层的参数解析与终端渲染薄壳。若需在脚本或自动化中编程调用, 请直接使用 `@iyowei/fan`。
 
+> **核心术语速览**:
+>
+> - **AppleSMC**: Mac 主板上负责传感器与风扇控制的硬件控制器 (仅 macOS 可用)。
+> - **LaunchDaemon**: macOS 系统级后台守护进程 (`com.iyowei.fan`), 负责开机与睡眠/开盖后恢复预设转速。
+> - **保底下限 vs `--fixed`**: 默认模式下 `fan set` / `fan min` 设的是最低保底转速 (高于 `65°C` 自动温控提速, 降温回落); 加上 `--fixed` 则锁死恒定转速。
+
 ## 运行要求
 
-- **双运行时**: 有 Bun 优先走 Bun, 否则回退 Node.js (`>= 22.18.0`)。
-- **宿主机**: 具备 AppleSMC (`IOKit`) 与 `/usr/bin/python3` 的 macOS; 写入子命令 (`set` / `max` / `min` / `auto` / `apply`) 与守护安装卸载在非 root 下会调用 `/usr/bin/sudo` 提权 (`status` 与 `persist status` 只读无需 `sudo`)。
+- **双运行时与装包差异**: `install.sh` 一键脚本、仓内 `bin/fan` 启动器与 `bunx @iyowei/fan-cli` 均可在纯 Bun 或纯 Node.js (`>= 22.18.0`) 环境下直接运行 (`bunx` 直接由 Bun 执行入口, 不经 OS shebang); 而 `npx` 以及 `npm install -g` / `bun install -g` 全局装包生成的符号链接指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需由 OS 内核先拉起宿主 `node` (`engines.node >= 22.18.0`; 进入后若存在 Bun 会自动切入 Bun), 纯 Bun 无 Node 的 Mac 请用「1. 一键脚本安装」、「2. `bunx`」或「4. 本地源码运行」。
+- **宿主机**: 具备 AppleSMC (`IOKit`) 与 `/usr/bin/python3` 的 macOS (全新系统如未安装 Xcode Command Line Tools, 首次调用可能提示安装, 可先执行 `xcode-select --install`); 写入子命令 (`set` / `max` / `min` / `auto` / `apply`) 与守护安装卸载在非 root 下会调用 `/usr/bin/sudo` 提权 (`status` 与 `persist status` 只读无需 `sudo`)。
 - **零第三方运行时依赖**。
 
 ## 安装
 
 ### 1. 一键脚本安装 (macOS, 无需预装 Node / Bun)
 
-自动探测本机 `bun` 或 `node >= 22.18.0`; 若均未安装, 默认下载校验后装入 `~/.local/share/clis/runtime` 隔离私有 Bun (不污染全局环境)。无法直连海外网络时可显式传 `--installer-url`、`--bun-url`、`--registry`、`--from-tarball`, 或设环境变量 `FAN_INSTALLER_URL` / `FAN_BUN_URL` / `FAN_REGISTRY`:
+自动探测本机 `bun` 或 `node >= 22.18.0`; 若均未安装, 默认下载校验后装入 `~/.local/share/clis/runtime` 隔离私有 Bun (不污染全局环境) 并生成无需 Node 的 `~/.local/bin/fan` 启动入口。外网脚本通过仓内 [install.sh](https://github.com/iyowei/clis/blob/main/packages/fan-cli/install.sh) 转发至仓根主安装器 (`--installer-url` 指定主安装器镜像); 无法直连海外网络时可显式传 `--installer-url`、`--bun-url`、`--registry`、`--from-tarball`, 或设环境变量 `FAN_INSTALLER_URL` / `FAN_BUN_URL` / `FAN_REGISTRY`:
 
 ```shell
 # 使用 curl
@@ -37,7 +43,7 @@ wget \
   https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/install.sh \
   | sh
 
-# 自定义远程下载地址
+# 自定义远程下载地址 (将入口包装脚本、仓根主安装器、Bun 与 npm 源均切换至镜像)
 curl \
   -fsSL \
   https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/install.sh \
@@ -54,20 +60,23 @@ curl \
 ### 2. 免安装体验
 
 ```shell
-# 使用 bun
+# 使用 bun (纯 Bun 无 Node 可直接运行)
 bunx @iyowei/fan-cli
 
-# 使用 node
+# 使用 node (需宿主具备 node >= 22.18.0)
 npx @iyowei/fan-cli
 ```
 
 ### 3. 全局安装 (日常使用推荐)
 
+> **注意**: 通过 `npm install -g` 或 `bun install -g` 全局装包生成的软链指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需宿主 `PATH` 中有 `node` (`>= 22.18.0`); 纯 Bun 无 Node 的 Mac 请直接用上方「1. 一键脚本安装」。此外, 执行 `fan set` / `fan max` / `fan min` 时会自动安装并同步 `LaunchDaemon`, 下方 `fan persist install` 仅用于提前安装或手动修复守护服务。
+
 ```shell
+# 注意: npm / bun install -g 产生的全局入口依赖 node 引导 (bin/fan.mjs shebang)
 npm install -g @iyowei/fan-cli
 bun install -g @iyowei/fan-cli
 
-# 推荐: 安装开机及睡眠唤醒自动恢复守护服务 (LaunchDaemon)
+# 可选: 预先安装或修复开机及睡眠唤醒恢复守护 (LaunchDaemon)
 fan persist install
 ```
 
@@ -88,13 +97,13 @@ ln -sf "$PWD/packages/fan-cli/bin/fan" ~/.local/bin/fan
 fan
 fan status
 
-# 每 1 秒持续刷新实时转速 (Ctrl+C 退出)
+# 每 1 秒持续刷新实时转速 (支持 0.1–3600 秒如 `1` 或 `1s`, Ctrl+C 退出; 加 `--json` 输出逐行 NDJSON)
 fan status -w 1
 
-# 以 JSON 格式输出状态
+# 以 JSON 格式输出状态 (同时支持 status / persist / lang / update 与结构化报错)
 fan status --json
 
-# 设定转速保底下限并默认持久化记住 (低温稳守下限, 高温自动提速, 开机与唤醒恢复)
+# 设定转速保底下限并默认持久化记住 (支持 3000 / 3000rpm 或 60%; 0% 仍为最低起转而非停转)
 fan set 3000
 fan set 60%
 fan set --fan 0 60%
@@ -103,19 +112,24 @@ fan min
 # 可选: 锁定恒定转速, 不随温度自动提速
 fan set 3000 --fixed
 
-# 开启全速模式或恢复系统自动温控 (默认持久化记住)
+# 开启全速模式或恢复系统自动温控 (空闲降至 0 RPM 停转, 并覆盖手动预设)
 fan max
 fan auto
 
-# 仅本次生效, 不改写持久化配置 (唤醒前不会被守护覆写)
+# 仅本次生效 (固定转速无高温提速), 不改写持久化配置 (唤醒前不会被守护覆写)
 fan set 50% --once
 fan max --no-save
 
-# 立即应用已记住的配置, 或管理开机/唤醒恢复守护
+# 立即应用已记住的配置, 或管理开机/唤醒恢复守护 (查看系统路径与曲线说明可运行 fan set --help / fan persist --help)
 fan apply
 fan persist status
 fan persist install
 fan persist uninstall
+
+# 彻底恢复出厂自动温控并移除后台守护与配置 (可选删除遗留配置与日志)
+fan auto && fan persist uninstall
+sudo rm -rf "/Library/Application Support/iyowei-fan" /var/log/iyowei-fan.log
+rm -f ~/.config/fan/lang.json
 
 # 查看或设置显示语言 (默认 system 自动跟随 macOS 系统语言, 支持自定义固定为 en 或 zh)
 fan lang
@@ -135,10 +149,26 @@ fan update
 
 > **说明**: 使用本工具无需安装 `Macs Fan Control` 等第三方风扇软件; 只需直接执行 `fan set 3000`、`fan set 60%`、`fan max` 或 `fan auto` 即可改写并默认持久化系统风扇设定。执行持久化 `set` / `max` / `min` 时会自动确保内置 `LaunchDaemon` (`com.iyowei.fan`) 已安装并同步至最新脚本: `set` 与 `min` 默认采用保底下限策略 (核心温度超过 `65°C` 需要更大散热风量时自动平滑拉高转速, 降温后回落并死守设定下限), 无外接屏合盖、系统睡眠及无用户活跃的后台 `DarkWake` 期间自动将风扇切回 `auto` 停转 (外接显示器合盖桌面模式与亮屏会话空闲息屏均保留转速), 开机与唤醒/开盖时按 `state.json` 恢复, 且自动识别并避让 `--once` 临时设定。如果本机之前装过并仍在后台运行第三方固定预设, 先退出对应软件即可避免冲突覆写。
 
+> **--json 输出与 `--` 参数约定**:
+>
+> - **成功 (`stdout`, 退出码 `0`)**: `status` 与调速命令 (`set` / `max` / `min` / `auto` / `apply`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`, 写操作另带 `didPersist` / `daemonAction`), `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `logPath` / `state` 及可选 `stateError`); 工具与元命令 (`lang` / `update` / `-V` / `--help`) 返回 `{ ok: true, ... }`。
+> - **失败 (`stderr`, 退出码 `1`)**: 统一输出 `{ ok: false, error: { code, message } }`。
+> - **`--` 结束选项解析**: 支持标准 POSIX `--` 将后续 token 作为位置参数处理 (如 `fan set -- 3000`); 源码态试跑建议通过 `./packages/fan-cli/bin/fan` 调用, 以免直接 `bun src/cli.ts --` 时首个 `--` 被 Bun 自身消费。
+
 ## 退出码
 
 - `0`: 成功 (`status` / `set` / `max` / `min` / `auto` / `apply` / `persist` / `lang` / `update` / `--version` / `--help`)
 - `1`: 失败 (参数非法、非 macOS 平台、SMC/守护异常或 `sudo` 提权被拒)
+
+## 遵循的社区最佳实践
+
+`fan` 遵循社区公认的五项 CLI 规范:
+
+- **[clig.dev](https://clig.dev)**: `stdout`/`stderr` 分流、支持子命令专项 `--help` (`fan set --help` / `fan persist --help`)、面向误操作的纠错引导, 以及全局一致的 `--json` (含 `-w --json` NDJSON 流与 JSON 错误输出)。
+- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长旗标 (`--no-save` / `--fixed`) 与稳定 `0` / `1` 退出码。
+- **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 降级, 纯文本与着色版字符骨架逐字等价。
+- **XDG Base Directory**: 语言偏好存于 `$XDG_CONFIG_HOME/fan/lang.json` (`~/.config/fan/lang.json`), 独立运行时隔离于 `~/.local/share/clis/runtime`。
+- **12-Factor CLI**: 在 [`@iyowei/fan`](https://www.npmjs.com/package/@iyowei/fan) API 主包外保持 CLI 薄壳职责, 默认输出克制, 优先级链清晰 (`--lang` > `FAN_LANG` > `CLIS_LANG` > `lang.json` > 系统语言)。
 
 ## 开发与文档
 
