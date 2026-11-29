@@ -24,7 +24,7 @@ describe('helpText', () => {
       '\u001b[2m查看风扇当前转速、范围与控制模式 (默认动作)\u001b[0m',
     );
     expect(colored).toContain(
-      '\u001b[2m成功 (含 status/set/max/min/auto/apply/persist/lang/update/-V/-h)\u001b[0m',
+      '\u001b[2m成功 (含全部子命令、-V/--version 与 -h/--help)\u001b[0m',
     );
     for (const token of [
       'status',
@@ -126,5 +126,44 @@ describe('helpText', () => {
       columnsSeen.add(leftWidth + match![2]!.length);
     }
     expect(columnsSeen.size).toBe(1);
+  });
+
+  test('全部子命令专项与主 helpText 在中英文下严格 <= 80 显示列且去色等价', () => {
+    for (const locale of ['zh', 'en'] as const) {
+      for (const line of helpText(false, locale).split('\n')) {
+        expect(displayWidth(line), `主帮助超宽: ${line}`).toBeLessThanOrEqual(
+          80,
+        );
+      }
+      for (const sub of [
+        'status',
+        'set',
+        'max',
+        'min',
+        'auto',
+        'apply',
+        'persist',
+      ] as const) {
+        const plain = helpText(false, locale, sub);
+        const colored = helpText(true, locale, sub);
+        expect(plain).not.toContain('\u001B');
+        expect(stripAnsi(colored)).toBe(plain);
+        expect(plain).toContain(`FAN ${sub.toUpperCase()}`);
+        for (const line of plain.split('\n')) {
+          expect(
+            displayWidth(line),
+            `${sub}/${locale} 超宽: ${line}`,
+          ).toBeLessThanOrEqual(80);
+        }
+      }
+    }
+    expect(helpText(false, 'zh', 'persist')).toContain('com.iyowei.fan.plist');
+    expect(helpText(false, 'zh', 'persist')).toContain('state.json');
+    expect(helpText(false, 'zh', 'set')).toContain('0%');
+    expect(helpText(false, 'zh', 'status')).not.toContain('  子命令\n');
+    for (const sub of ['min', 'max', 'auto'] as const) {
+      expect(helpText(false, 'en', sub)).toContain('--lang');
+      expect(helpText(false, 'zh', sub)).toContain('--lang');
+    }
   });
 });

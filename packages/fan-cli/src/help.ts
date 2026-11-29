@@ -6,14 +6,16 @@
  * 所有两栏分区 (子命令 / 选项 / 示例 / 环境与持久化 / 退出码) 共用同一 `descCol`, 彻底杜绝右栏参差不齐与 80+ 列溢出。
  */
 import {
+  HELP_RULE,
   type Locale,
   alignHelpRow,
   computeHelpDescColumn,
-  t,
+  createHelpStyles,
+  formatExitAndDocsSection,
 } from '@iyowei/cli-i18n';
 
+import type { FanSubcommand } from './args.ts';
 import {
-  CATALOG_EN,
   CATALOG_ZH,
   type ExampleRow,
   GITHUB_URL,
@@ -21,11 +23,10 @@ import {
   type NoteRow,
   type OptionRow,
 } from './help-catalog.ts';
-import { BAR_BLOCK, displayWidth, paint } from './render.ts';
+import { resolveSubcommandCatalog } from './help-subcommands.ts';
+import { BAR_BLOCK, displayWidth } from './render.ts';
 
 export { displayWidth };
-
-const RULE_WIDTH = 76;
 
 function examplePlainParts(row: ExampleRow): string[] {
   return [row.cmd, ...(row.tail ?? []).map(([, value]) => value)];
@@ -48,17 +49,17 @@ function computeDescColumn(cat: HelpCatalog): number {
 
 export const HELP_DESC_COL = computeDescColumn(CATALOG_ZH);
 
-export function helpText(color: boolean, locale: Locale = 'zh'): string {
-  const cat = t(locale, CATALOG_ZH, CATALOG_EN);
+export function helpText(
+  color: boolean,
+  locale: Locale = 'zh',
+  subcommand?: FanSubcommand,
+): string {
+  const { cat, badgeLabel } = resolveSubcommandCatalog(subcommand, locale);
   const descCol = computeDescColumn(cat);
+  const baseStyles = createHelpStyles(color);
   const s = {
-    badge: (text: string) => paint(`${BAR_BLOCK} ${text} `, '1;7', color),
-    section: (text: string) => paint(text, '1;34', color),
-    bold: (text: string) => paint(text, '1', color),
-    dim: (text: string) => paint(text, '2', color),
-    token: (text: string) => paint(text, '36', color),
-    green: (text: string) => paint(text, '1;32', color),
-    red: (text: string) => paint(text, '1;31', color),
+    ...baseStyles,
+    badge: (text: string) => baseStyles.badge(`${BAR_BLOCK} ${text} `),
   };
 
   const alignRow = (styledLeft: string, plainLeft: string, desc: string) =>
@@ -101,21 +102,31 @@ export function helpText(color: boolean, locale: Locale = 'zh'): string {
   const formatNote = (row: NoteRow) =>
     alignRow(styleNoteLabel(row), row.label, s.dim(row.desc));
 
+  const exitAndDocs = formatExitAndDocsSection({
+    locale,
+    color,
+    descCol,
+    exitZeroDesc: cat.exitCodes[0]!.desc,
+    exitOneDesc: cat.exitCodes[1]!.desc,
+    docsUrl: GITHUB_URL,
+    exitSectionTitle: cat.sections.exitCodes,
+    docsSectionTitle: cat.sections.docs,
+  });
+
   return [
     '',
-    `  ${s.badge('FAN')}  ${s.bold(cat.subtitle)}`,
+    `  ${s.badge(badgeLabel)}  ${s.bold(cat.subtitle)}`,
     `  ${s.dim(cat.summary)}`,
-    `  ${s.dim('─'.repeat(RULE_WIDTH))}`,
+    `  ${s.dim(HELP_RULE)}`,
     '',
     `  ${s.section(cat.sections.usage)}`,
     `    ${s.bold('fan')} ${s.dim(cat.usageArgs[0])}`,
     `    ${s.bold('fan')} ${s.dim(cat.usageArgs[1])}`,
     '',
-    `  ${s.section(cat.sections.subcommands)}`,
-    ...commandRows,
-    '',
+    ...(commandRows.length > 0
+      ? [`  ${s.section(cat.sections.subcommands)}`, ...commandRows, '']
+      : []),
     `  ${s.section(cat.sections.options)}`,
-    ...commandRows.slice(0, 0),
     ...cat.options.map(formatOpt),
     '',
     ...cat.metaOptions.map(formatOpt),
@@ -126,11 +137,6 @@ export function helpText(color: boolean, locale: Locale = 'zh'): string {
     `  ${s.section(cat.sections.notes)}`,
     ...cat.envNotes.map(formatNote),
     '',
-    `  ${s.section(cat.sections.exitCodes)}`,
-    ...cat.exitCodes.map(formatNote),
-    '',
-    `  ${s.section(cat.sections.docs)}`,
-    `    ${s.token(GITHUB_URL)}`,
-    '',
+    ...exitAndDocs,
   ].join('\n');
 }

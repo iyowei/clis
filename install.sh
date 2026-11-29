@@ -166,7 +166,7 @@ prompt_tool_if_needed() {
   if [ -z "${CI:-}" ] && [ -z "${CLIS_NON_INTERACTIVE:-}" ] && [ "$ASSUME_YES" -eq 0 ]; then
     if [ -t 0 ]; then
       printf '\n请选择要安装的 CLI 工具:\n'
-      printf '  1) fan          (macOS 风扇、温度与功耗控制)\n'
+      printf '  1) fan          (macOS 风扇查看与手动控制)\n'
       printf '  2) codd         (全栈开发环境编排器)\n'
       printf '  3) create-clis  (monorepo 包脚手架生成)\n'
       printf '  4) sweep        (多技术栈磁盘清理器)\n'
@@ -175,7 +175,7 @@ prompt_tool_if_needed() {
       read -r _choice || true
     elif [ -r /dev/tty ]; then
       printf '\n请选择要安装的 CLI 工具:\n' >/dev/tty
-      printf '  1) fan          (macOS 风扇、温度与功耗控制)\n' >/dev/tty
+      printf '  1) fan          (macOS 风扇查看与手动控制)\n' >/dev/tty
       printf '  2) codd         (全栈开发环境编排器)\n' >/dev/tty
       printf '  3) create-clis  (monorepo 包脚手架生成)\n' >/dev/tty
       printf '  4) sweep        (多技术栈磁盘清理器)\n' >/dev/tty

@@ -52,7 +52,7 @@ export const GITHUB_URL =
 export const CATALOG_ZH: HelpCatalog = {
   subtitle: 'macOS 风扇查看与手动控制器',
   summary:
-    '直接读写 AppleSMC 风扇键 (FNum/F*Ac/F*Tg/F*md), 合盖/睡眠自动停转, 开盖与重启自动恢复。',
+    '读取并调节 Mac 风扇转速; 合盖/睡眠自动恢复系统温控, 开盖与重启自动还原。',
   usageArgs: ['[选项]', '<子命令> [参数] [选项]'],
   sections: {
     usage: '用法',
@@ -70,8 +70,8 @@ export const CATALOG_ZH: HelpCatalog = {
       desc: '设定转速下限 (如 3000 或 60%, 高温自动提速, 默认记住)',
     },
     { name: 'max', desc: '切换手动模式并拉满至最高转速 (默认记住)' },
-    { name: 'min', desc: '设定最低起转下限 (高温自动提速, 默认记住)' },
-    { name: 'auto', desc: '恢复系统自动温控模式 (默认记住并覆盖手动配置)' },
+    { name: 'min', desc: '设定最低起转转速 (维持最低转速不停转; 停转用 auto)' },
+    { name: 'auto', desc: '恢复系统自动温控 (空闲可停转, 默认记住并覆盖配置)' },
     { name: 'apply', desc: '立即按已记住的持久化配置恢复全部风扇转速' },
     {
       name: 'persist [action]',
@@ -95,7 +95,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       flag: '--once, --no-save',
-      desc: '仅本次生效, 不写入持久化配置 (守护稍后也不会覆写)',
+      desc: '仅本次临时固定转速 (不触发高温提速), 不改写预设',
     },
     { flag: '--json', desc: '以 JSON 格式输出结果 (便于脚本集成)' },
     {
@@ -111,7 +111,7 @@ export const CATALOG_ZH: HelpCatalog = {
   ],
   metaOptions: [
     { flag: '-V, --version', desc: '显示当前版本号' },
-    { flag: '-h, --help', desc: '显示本帮助' },
+    { flag: '-h, --help', desc: '显示本帮助 (fan <子命令> --help 看专项)' },
   ],
   examples: [
     { cmd: 'fan', desc: '查看所有风扇当前转速与模式' },
@@ -168,34 +168,38 @@ export const CATALOG_ZH: HelpCatalog = {
   envNotes: [
     {
       label: '自动记住',
-      desc: 'set/max/min/auto 默认保存至 state.json; 传 --once 仅本次生效',
+      desc: 'set/max/min/auto 写入 state.json; --once 仅本次有效',
     },
     {
       label: '保底温控',
-      desc: 'set/min 默认作保底下限: 低温稳守阈值, 升温自动提速, 降温回落',
+      desc: 'set/min 作下限: 65°C 起随核心升温提速, 降温回落',
     },
     {
       label: '守护联动',
-      desc: '自动同步后台守护: 无外接屏合盖或睡眠切回 auto, 开盖/重启恢复',
+      desc: '保存 preset 自动装好守护; persist install 可预先修复',
+    },
+    {
+      label: '彻底恢复',
+      desc: 'fan auto && fan persist uninstall 移除守护与手动',
     },
     {
       label: '提权边界',
-      desc: '仅写入、apply 与守护安装经 /usr/bin/sudo 提权; 查询无需 sudo',
+      desc: '写转速、apply 与装卸守护调 sudo; 查询类无需提权',
     },
     {
       label: '语言偏好',
-      desc: '默认跟随系统语言; fan lang <system|en|zh> 独立保存至 ~/.config/fan/lang.json',
+      desc: '跟随系统; fan lang <mode> 存 ~/.config/fan/lang.json',
     },
     {
       label: '输出降级',
-      desc: '设置 NO_COLOR、TERM=dumb 或非 TTY 时自动输出无 ANSI 纯文本',
+      desc: 'NO_COLOR、TERM=dumb 或非 TTY 自动关闭 ANSI 着色',
     },
   ],
   exitCodes: [
     {
       label: '0',
       tone: 'green',
-      desc: '成功 (含 status/set/max/min/auto/apply/persist/lang/update/-V/-h)',
+      desc: '成功 (含全部子命令、-V/--version 与 -h/--help)',
     },
     {
       label: '1',
@@ -229,8 +233,11 @@ export const CATALOG_EN: HelpCatalog = {
       desc: 'Set RPM/percent floor (auto-ramps when hot, saved)',
     },
     { name: 'max', desc: 'Switch to manual full speed and save preset' },
-    { name: 'min', desc: 'Set minimum RPM floor (auto-ramps when hot, saved)' },
-    { name: 'auto', desc: 'Restore macOS automatic thermal control' },
+    { name: 'min', desc: 'Set minimum spinning floor (never stops; use auto)' },
+    {
+      name: 'auto',
+      desc: 'Restore macOS auto thermal control (allows idle stop)',
+    },
     { name: 'apply', desc: 'Re-apply saved preset across all fans' },
     {
       name: 'persist [action]',
@@ -242,7 +249,7 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       name: 'update',
-      desc: 'Upgrade CLI via detected installer (--check only)',
+      desc: 'Upgrade CLI via installer (pass --check to inspect)',
     },
   ],
   options: [
@@ -257,7 +264,7 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       flag: '--once, --no-save',
-      desc: 'Apply once without updating saved preset',
+      desc: 'Apply once at fixed RPM (no boost) without saving',
     },
     { flag: '--json', desc: 'Emit structured JSON for scripting' },
     {
@@ -273,7 +280,7 @@ export const CATALOG_EN: HelpCatalog = {
   ],
   metaOptions: [
     { flag: '-V, --version', desc: 'Print current version' },
-    { flag: '-h, --help', desc: 'Show this help message' },
+    { flag: '-h, --help', desc: 'Show this help (or fan <command> --help)' },
   ],
   examples: [
     { cmd: 'fan', desc: 'Show current speed and mode for all fans' },
@@ -330,15 +337,19 @@ export const CATALOG_EN: HelpCatalog = {
   envNotes: [
     {
       label: 'Presets',
-      desc: 'set/max/min/auto save to state.json; --once skips save',
+      desc: 'set/max/min/auto save to state.json (--once skips)',
     },
     {
       label: 'Floor Boost',
-      desc: 'set/min hold floor RPM and auto-ramp when SoC heats up',
+      desc: 'set/min hold floor and ramp smoothly (65°C..92°C)',
     },
     {
       label: 'Sleep Sync',
-      desc: 'Releases on lid close/sleep; restores on wake & boot',
+      desc: 'Auto-installed on save (persist install pre-enables)',
+    },
+    {
+      label: 'Full Reset',
+      desc: 'Run fan auto then fan persist uninstall to reset all',
     },
     {
       label: 'Privileges',
