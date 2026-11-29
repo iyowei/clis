@@ -57,6 +57,27 @@ function computeInternalClosureCount(
   return visited.size;
 }
 
+function isClusterUnchanged(
+  cluster: SimilarityCluster,
+  rec: ExtractLedger['records'][number],
+): boolean {
+  const currentDigests = buildMemberDigests(cluster);
+  return (
+    rec.distinctDomains === cluster.distinctDomainCount &&
+    Object.entries(currentDigests).every(
+      ([k, v]) => rec.memberDigests[k] === v,
+    ) &&
+    Object.keys(rec.memberDigests).length === Object.keys(currentDigests).length
+  );
+}
+
+function compareClusters(a: SimilarityCluster, b: SimilarityCluster): number {
+  return (
+    b.priorityScore - a.priorityScore ||
+    a.fingerprint.localeCompare(b.fingerprint)
+  );
+}
+
 function applyLedgerSuppression(
   clusters: readonly SimilarityCluster[],
   ledger: ExtractLedger,
@@ -74,15 +95,7 @@ function applyLedgerSuppression(
       continue;
     }
 
-    const currentDigests = buildMemberDigests(cluster);
-    const unchanged =
-      rec.distinctDomains === cluster.distinctDomainCount &&
-      Object.entries(currentDigests).every(
-        ([k, v]) => rec.memberDigests[k] === v,
-      ) &&
-      Object.keys(rec.memberDigests).length ===
-        Object.keys(currentDigests).length;
-
+    const unchanged = isClusterUnchanged(cluster, rec);
     if (rec.status === 'accepted') {
       const allConsumersLinked =
         rec.packageName !== undefined &&
@@ -116,8 +129,38 @@ function applyLedgerSuppression(
     }
   }
 
-  active.sort((a, b) => b.priorityScore - a.priorityScore);
-  suppressed.sort((a, b) => b.priorityScore - a.priorityScore);
+  active.sort(compareClusters);
+  suppressed.sort(compareClusters);
+  return { active, suppressed };
+}
+
+function suppressRejectedResidues(
+  residues: readonly SimilarityCluster[],
+  ledger: ExtractLedger,
+): { active: SimilarityCluster[]; suppressed: SimilarityCluster[] } {
+  const byFp = new Map(ledger.records.map((r) => [r.fingerprint, r]));
+  const active: SimilarityCluster[] = [];
+  const suppressed: SimilarityCluster[] = [];
+
+  for (const residue of residues) {
+    const rec = byFp.get(residue.fingerprint);
+    if (
+      rec !== undefined &&
+      (rec.status === 'rejected' || rec.status === 'deferred') &&
+      isClusterUnchanged(residue, rec)
+    ) {
+      suppressed.push({
+        ...residue,
+        suppressed: true,
+        suppressReason: `${rec.status}: ${rec.reason}`,
+      });
+    } else {
+      active.push(residue);
+    }
+  }
+
+  active.sort(compareClusters);
+  suppressed.sort(compareClusters);
   return { active, suppressed };
 }
 
@@ -137,6 +180,13 @@ function buildNextActionRoute(
       reason: `发现工作区依赖方向或环违规: ${graph.existingViolations[0]}`,
     };
   }
+  if (shouldStop) {
+    return {
+      kind: 'stop',
+      suggestedCommand: `${cliBase} summary`,
+      reason: stopReason,
+    };
+  }
   const firstReabsorb = activeReabsorbable[0];
   if (firstReabsorb !== undefined) {
     if (firstReabsorb.status === 'dead-unused') {
@@ -152,7 +202,8 @@ function buildNextActionRoute(
     const consumerPkg = graph.packages.find(
       (p) => p.name === firstReabsorb.transitiveBusinessConsumers[0],
     );
-    const shortStem = firstReabsorb.pkgDir.replace(/^packages\//, '');
+    const shortStem =
+      firstReabsorb.pkgDir.split('/').pop() ?? firstReabsorb.pkgDir;
     const hintInto =
       consumerPkg !== undefined
         ? `${consumerPkg.dir}/src/${shortStem}`
@@ -168,14 +219,20 @@ function buildNextActionRoute(
   }
   const firstResidue = migrationResidues[0];
   if (firstResidue !== undefined) {
+    const consumerMember =
+      firstResidue.members.find((m) => m.layer !== 'shared-lib') ??
+      firstResidue.members[0];
+    const targetDir = consumerMember?.pkgDir ?? 'packages';
     return {
       kind: 'cleanup-residue',
+      targetPkgName: consumerMember?.pkgName,
+      targetDir,
       targetFingerprint: firstResidue.fingerprint,
-      suggestedCommand: `${cliBase} begin-round --mode residue --name "residue-${firstResidue.fingerprint}" --dir "${firstResidue.members[0]?.pkgDir ?? 'packages'}"`,
+      suggestedCommand: `${cliBase} begin-round --mode residue --name "residue-${firstResidue.fingerprint}" --dir "${targetDir}"`,
       reason: '发现新共享库上线后消费方残留的同构旧实现, 应先清理迁移残余',
     };
   }
-  if (shouldStop || activeClusters.length === 0) {
+  if (activeClusters.length === 0) {
     return {
       kind: 'stop',
       suggestedCommand: `${cliBase} summary`,
@@ -233,7 +290,10 @@ export function scanWorkspace(
     for (const relFile of files) {
       const parsed = parsedByFile.get(relFile)!;
       const closureCount = computeInternalClosureCount(relFile, relGraph);
-      const cutCost = closureCount + parsed.internalTypeImports.length;
+      const unresolvedTypeImports = parsed.internalTypeImports.filter(
+        (spec) => resolveRelativeModuleTarget(relFile, spec, fileSet) === null,
+      ).length;
+      const cutCost = closureCount + unresolvedTypeImports;
       cutCostByFile.set(relFile, cutCost);
 
       for (const sym of parsed.symbols) allSymbols.push(sym);
@@ -270,13 +330,20 @@ export function scanWorkspace(
     ...collectCapabilityClusters(allFileProfiles, fileDigests),
   ];
 
-  const { extractionCandidates, migrationResidues } =
+  const { extractionCandidates, migrationResidues: rawResidues } =
     partitionMigrationResidues(rawClusters, graph, ledger);
-  const { active, suppressed } = applyLedgerSuppression(
+  const residueSuppression = suppressRejectedResidues(rawResidues, ledger);
+  const migrationResidues = residueSuppression.active;
+  const candidateSuppression = applyLedgerSuppression(
     extractionCandidates,
     ledger,
     graph,
   );
+  const active = candidateSuppression.active;
+  const suppressed = [
+    ...candidateSuppression.suppressed,
+    ...residueSuppression.suppressed,
+  ].sort(compareClusters);
   const degeneratedLibs = collectDegeneratedLibs(
     graph,
     allFileProfiles,

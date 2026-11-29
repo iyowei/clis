@@ -106,7 +106,11 @@ export function buildExtractSummary(
 
   const rustReadinessAlerts = report.files
     .filter((f) => !f.isInfra && f.rustReadiness.grade === 'low')
-    .sort((a, b) => a.rustReadiness.score - b.rustReadiness.score)
+    .sort(
+      (a, b) =>
+        a.rustReadiness.score - b.rustReadiness.score ||
+        a.file.localeCompare(b.file),
+    )
     .slice(0, 15)
     .map((f) => ({
       file: f.file,

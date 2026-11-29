@@ -20,6 +20,41 @@ import type {
   SymbolUnit,
 } from './types.ts';
 
+function sortClusterMembers(members: ClusterMember[]): ClusterMember[] {
+  return members.sort(
+    (a, b) =>
+      a.file.localeCompare(b.file) ||
+      a.symbolName.localeCompare(b.symbolName) ||
+      a.startLine - b.startLine,
+  );
+}
+
+function collectConnectedComponents(
+  n: number,
+  adj: ReadonlyMap<number, readonly number[]>,
+): number[][] {
+  const visited = new Set<number>();
+  const comps: number[][] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (visited.has(i) || !adj.has(i)) continue;
+    const comp: number[] = [];
+    const queue: number[] = [i];
+    visited.add(i);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      comp.push(cur);
+      for (const next of adj.get(cur) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    comps.push(comp);
+  }
+  return comps;
+}
+
 /** 聚合跨独立产品域的函数级克隆 */
 export function collectFunctionCloneClusters(
   symbols: readonly SymbolUnit[],
@@ -56,25 +91,8 @@ export function collectFunctionCloneClusters(
     }
   }
 
-  const visited = new Set<number>();
   const clusters: SimilarityCluster[] = [];
-
-  for (let i = 0; i < n; i += 1) {
-    if (visited.has(i) || !adj.has(i)) continue;
-    const comp: number[] = [];
-    const queue: number[] = [i];
-    visited.add(i);
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      comp.push(cur);
-      for (const next of adj.get(cur) ?? []) {
-        if (!visited.has(next)) {
-          visited.add(next);
-          queue.push(next);
-        }
-      }
-    }
-
+  for (const comp of collectConnectedComponents(n, adj)) {
     for (const dense of splitDenseCliques(
       comp,
       edgeSims,
@@ -87,23 +105,25 @@ export function collectFunctionCloneClusters(
 
       const avgSim = pairAvgSim(dense, edgeSims, 0.5);
       const kind = avgSim >= 0.99 ? 'exact-clone' : 'structural-clone';
-      const members: ClusterMember[] = units.map((u) => ({
-        pkgName: u.pkgName,
-        pkgDir: u.pkgDir,
-        domainId: u.domainId,
-        layer: u.layer,
-        file: u.file,
-        isInfra: u.isInfra,
-        symbolName: u.name,
-        startLine: u.startLine,
-        endLine: u.endLine,
-        sloc: u.sloc,
-        rawDigest: u.rawDigest,
-        cutCost: cutCostByFile.get(u.file) ?? u.relativeImports.length,
-        rustReadinessScore: u.rustReadiness.score,
-        sideEffects: u.sideEffects,
-        builtins: u.builtins,
-      }));
+      const members: ClusterMember[] = sortClusterMembers(
+        units.map((u) => ({
+          pkgName: u.pkgName,
+          pkgDir: u.pkgDir,
+          domainId: u.domainId,
+          layer: u.layer,
+          file: u.file,
+          isInfra: u.isInfra,
+          symbolName: u.name,
+          startLine: u.startLine,
+          endLine: u.endLine,
+          sloc: u.sloc,
+          rawDigest: u.rawDigest,
+          cutCost: cutCostByFile.get(u.file) ?? u.relativeImports.length,
+          rustReadinessScore: u.rustReadiness.score,
+          sideEffects: u.sideEffects,
+          builtins: u.builtins,
+        })),
+      );
 
       const isInfraOnly = isEffectiveInfraOnly(members);
       const commonBuiltins = units[0]!.builtins.filter((b) =>
@@ -167,24 +187,8 @@ export function collectFileCloneClusters(
     }
   }
 
-  const visited = new Set<number>();
   const clusters: SimilarityCluster[] = [];
-  for (let i = 0; i < n; i += 1) {
-    if (visited.has(i) || !adj.has(i)) continue;
-    const comp: number[] = [];
-    const queue = [i];
-    visited.add(i);
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      comp.push(cur);
-      for (const next of adj.get(cur) ?? []) {
-        if (!visited.has(next)) {
-          visited.add(next);
-          queue.push(next);
-        }
-      }
-    }
-
+  for (const comp of collectConnectedComponents(n, adj)) {
     for (const dense of splitDenseCliques(
       comp,
       edgeSims,
@@ -196,23 +200,25 @@ export function collectFileCloneClusters(
       if (domainSet.size < 2) continue;
 
       const avgSim = pairAvgSim(dense, edgeSims, 0.45);
-      const members: ClusterMember[] = group.map((g) => ({
-        pkgName: g.pkgName,
-        pkgDir: g.pkgDir,
-        domainId: g.domainId,
-        layer: g.layer,
-        file: g.file,
-        isInfra: g.isInfra,
-        symbolName: `<file-body:${g.file.split('/').pop()!}>`,
-        startLine: 1,
-        endLine: g.sloc,
-        sloc: g.sloc,
-        rawDigest: fileDigests.get(g.file) ?? '',
-        cutCost: g.cutCost,
-        rustReadinessScore: g.rustReadiness.score,
-        sideEffects: g.sideEffects,
-        builtins: g.builtins,
-      }));
+      const members: ClusterMember[] = sortClusterMembers(
+        group.map((g) => ({
+          pkgName: g.pkgName,
+          pkgDir: g.pkgDir,
+          domainId: g.domainId,
+          layer: g.layer,
+          file: g.file,
+          isInfra: g.isInfra,
+          symbolName: `<file-body:${g.file.split('/').pop()!}>`,
+          startLine: 1,
+          endLine: g.sloc,
+          sloc: g.sloc,
+          rawDigest: fileDigests.get(g.file) ?? '',
+          cutCost: g.cutCost,
+          rustReadinessScore: g.rustReadiness.score,
+          sideEffects: g.sideEffects,
+          builtins: g.builtins,
+        })),
+      );
       const isInfraOnly = isEffectiveInfraOnly(members);
       clusters.push({
         fingerprint: clusterFingerprint(
@@ -243,13 +249,22 @@ export function collectFileCloneClusters(
   return clusters;
 }
 
-/** 聚合跨包同构文件模式 (仅跳过纯出口与纯类型文件; 要求均值 >= 0.30 且公共 Shingle >= 6 防误报) */
+/** 聚合跨包同构文件模式 (仅跳过纯出口与纯类型文件; 经紧密团拆分防无关同名文件稀释或误拖) */
 export function collectFilenameAlignedClusters(
   files: readonly FileProfile[],
   fileDigests: ReadonlyMap<string, string>,
 ): SimilarityCluster[] {
   const byStem = new Map<string, FileProfile[]>();
-  const ignoredNames = new Set(['index.ts', 'types.ts']);
+  const ignoredNames = new Set([
+    'index.ts',
+    'index.mts',
+    'index.tsx',
+    'index.js',
+    'index.mjs',
+    'index.jsx',
+    'types.ts',
+    'types.mts',
+  ]);
 
   for (const fp of files) {
     const base = fp.file.split('/').pop()!;
@@ -261,12 +276,8 @@ export function collectFilenameAlignedClusters(
 
   const clusters: SimilarityCluster[] = [];
   for (const [base, group] of byStem.entries()) {
-    const domainSet = new Set(group.map((g) => g.domainId));
-    if (domainSet.size < 2) continue;
-
-    let maxPairInter = 0;
-    let simSum = 0;
-    let pairCount = 0;
+    const adj = new Map<number, number[]>();
+    const edgeSims = new Map<string, number>();
     for (let i = 0; i < group.length; i += 1) {
       for (let j = i + 1; j < group.length; j += 1) {
         if (group[i]!.domainId === group[j]!.domainId) continue;
@@ -274,57 +285,70 @@ export function collectFilenameAlignedClusters(
           group[i]!.fileShingles,
           group[j]!.fileShingles,
         );
-        simSum += m.jaccard;
-        pairCount += 1;
-        if (m.intersection > maxPairInter) maxPairInter = m.intersection;
+        if (m.jaccard < 0.3 || m.intersection < 6) continue;
+        (adj.get(i) ?? (adj.set(i, []), adj.get(i)!)).push(j);
+        (adj.get(j) ?? (adj.set(j, []), adj.get(j)!)).push(i);
+        edgeSims.set(`${i}-${j}`, m.jaccard);
       }
     }
-    const avgSim =
-      pairCount === 0 ? 0 : Math.round((simSum / pairCount) * 100) / 100;
-    if (avgSim < 0.3 || maxPairInter < 6) continue;
 
-    const members: ClusterMember[] = group.map((g) => ({
-      pkgName: g.pkgName,
-      pkgDir: g.pkgDir,
-      domainId: g.domainId,
-      layer: g.layer,
-      file: g.file,
-      isInfra: g.isInfra,
-      symbolName: `<file:${base}>`,
-      startLine: 1,
-      endLine: g.sloc,
-      sloc: g.sloc,
-      rawDigest: fileDigests.get(g.file) ?? '',
-      cutCost: g.cutCost,
-      rustReadinessScore: g.rustReadiness.score,
-      sideEffects: g.sideEffects,
-      builtins: g.builtins,
-    }));
-    const isInfraOnly = isEffectiveInfraOnly(members);
-    clusters.push({
-      fingerprint: clusterFingerprint(
-        'filename-aligned',
-        group.map((g) => g.file),
-      ),
-      kind: 'filename-aligned',
-      similarity: avgSim,
-      priorityScore: computePriorityScore(
-        'filename-aligned',
-        domainSet.size,
-        members,
-        avgSim,
-        isInfraOnly,
-      ),
-      isInfraOnly,
-      distinctPackageCount: new Set(group.map((g) => g.pkgName)).size,
-      distinctDomainCount: domainSet.size,
-      sharedLayers: [...new Set(group.map((g) => g.layer))].sort(),
-      commonBuiltins: group[0]!.builtins.filter((b) =>
-        group.every((g) => g.builtins.includes(b)),
-      ),
-      members,
-      suppressed: false,
-    });
+    for (const comp of collectConnectedComponents(group.length, adj)) {
+      for (const dense of splitDenseCliques(
+        comp,
+        edgeSims,
+        adj,
+        (idx) => group[idx]!.fileShingles,
+      )) {
+        const sub = dense.map((idx) => group[idx]!);
+        const domainSet = new Set(sub.map((g) => g.domainId));
+        if (domainSet.size < 2) continue;
+        const avgSim = pairAvgSim(dense, edgeSims, 0.3);
+        const members: ClusterMember[] = sortClusterMembers(
+          sub.map((g) => ({
+            pkgName: g.pkgName,
+            pkgDir: g.pkgDir,
+            domainId: g.domainId,
+            layer: g.layer,
+            file: g.file,
+            isInfra: g.isInfra,
+            symbolName: `<file:${base}>`,
+            startLine: 1,
+            endLine: g.sloc,
+            sloc: g.sloc,
+            rawDigest: fileDigests.get(g.file) ?? '',
+            cutCost: g.cutCost,
+            rustReadinessScore: g.rustReadiness.score,
+            sideEffects: g.sideEffects,
+            builtins: g.builtins,
+          })),
+        );
+        const isInfraOnly = isEffectiveInfraOnly(members);
+        clusters.push({
+          fingerprint: clusterFingerprint(
+            'filename-aligned',
+            sub.map((g) => g.file),
+          ),
+          kind: 'filename-aligned',
+          similarity: avgSim,
+          priorityScore: computePriorityScore(
+            'filename-aligned',
+            domainSet.size,
+            members,
+            avgSim,
+            isInfraOnly,
+          ),
+          isInfraOnly,
+          distinctPackageCount: new Set(sub.map((g) => g.pkgName)).size,
+          distinctDomainCount: domainSet.size,
+          sharedLayers: [...new Set(sub.map((g) => g.layer))].sort(),
+          commonBuiltins: sub[0]!.builtins.filter((b) =>
+            sub.every((g) => g.builtins.includes(b)),
+          ),
+          members,
+          suppressed: false,
+        });
+      }
+    }
   }
 
   return clusters;
@@ -365,23 +389,25 @@ export function collectCapabilityClusters(
   for (const [sig, group] of bySignature.entries()) {
     const domainSet = new Set(group.map((g) => g.domainId));
     if (domainSet.size < 2) continue;
-    const members: ClusterMember[] = group.map((g) => ({
-      pkgName: g.pkgName,
-      pkgDir: g.pkgDir,
-      domainId: g.domainId,
-      layer: g.layer,
-      file: g.file,
-      isInfra: g.isInfra,
-      symbolName: `<capability:${sig}>`,
-      startLine: 1,
-      endLine: g.sloc,
-      sloc: g.sloc,
-      rawDigest: fileDigests.get(g.file) ?? '',
-      cutCost: g.cutCost,
-      rustReadinessScore: g.rustReadiness.score,
-      sideEffects: g.sideEffects,
-      builtins: g.builtins,
-    }));
+    const members: ClusterMember[] = sortClusterMembers(
+      group.map((g) => ({
+        pkgName: g.pkgName,
+        pkgDir: g.pkgDir,
+        domainId: g.domainId,
+        layer: g.layer,
+        file: g.file,
+        isInfra: g.isInfra,
+        symbolName: `<capability:${sig}>`,
+        startLine: 1,
+        endLine: g.sloc,
+        sloc: g.sloc,
+        rawDigest: fileDigests.get(g.file) ?? '',
+        cutCost: g.cutCost,
+        rustReadinessScore: g.rustReadiness.score,
+        sideEffects: g.sideEffects,
+        builtins: g.builtins,
+      })),
+    );
     const isInfraOnly = isEffectiveInfraOnly(members);
     clusters.push({
       fingerprint: clusterFingerprint(
