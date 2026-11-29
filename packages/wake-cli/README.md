@@ -178,6 +178,16 @@ wake update --check
 
 - Default config location: `~/.config/wake/config.json` on macOS/Linux, `%APPDATA%\wake\config.json` on Windows (override via `--config` or `WAKE_CONFIG`).
 
+## Standards & Best Practices
+
+`wake` follows five community CLI standards:
+
+- **[clig.dev](https://clig.dev)**: read-only `doctor` diagnostics, non-interactive `BatchMode=yes` relay readiness, `--yes` / `--force` script flags, and actionable error messages.
+- **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `--` end-of-options, and `kebab-case` flags (`--local-only`, `--no-local-fallback`).
+- **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and non-TTY plain-text fallback.
+- **XDG Base Directory**: stores target config and language settings under `$XDG_CONFIG_HOME/wake/` (`~/.config/wake/` or `%APPDATA%\wake\`) and standalone runtime under `~/.local/share/clis/runtime`.
+- **12-Factor CLI**: thin CLI shell over `@iyowei/wake`, quiet defaults, and explicit precedence (`--config` / `--lang` > `WAKE_CONFIG` / `WAKE_LANG` > `CLIS_LANG` > XDG config).
+
 ## Documentation
 
 - [Engineering documentation index](https://github.com/iyowei/clis/blob/main/docs/README.md)

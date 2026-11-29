@@ -189,6 +189,16 @@ Config path resolution priority: `--config <path>` > `SWEEP_CONFIG` > platform d
 
 For the complete threat model and honest residual-risk ledger, see [Safety Guardrails](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/designs/safety-guardrails.md).
 
+## Standards & Best Practices
+
+`sweep` follows five community CLI standards:
+
+- **[clig.dev](https://clig.dev)**: preview-by-default safety (`--yes` required for mutations), strict non-TTY prompt refusal, `stdout` vs. `stderr` separation, and actionable guidance.
+- **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--older-than`), and clean `0` / `1` exit codes.
+- **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and non-TTY plain-text fallback without relying on color alone.
+- **XDG Base Directory**: stores v2 config under `$XDG_CONFIG_HOME/sweep/config.json` (`~/.config/sweep/config.json` or `%APPDATA%\sweep\config.json`), Linux Trash under `$XDG_DATA_HOME/Trash`, and standalone runtime under `~/.local/share/clis/runtime`.
+- **12-Factor CLI**: thin CLI shell over `@iyowei/sweep`, quiet defaults, and explicit precedence (`--config` > `SWEEP_CONFIG` > XDG config path).
+
 ## Development & Documentation
 
 - [Development guide](https://github.com/iyowei/clis/blob/main/docs/development.md)

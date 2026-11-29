@@ -182,6 +182,16 @@ codd update
 - **`./dist/<prefix>-<name>-<fingerprint>/`**: Self-contained runtime bundle ready to `rsync` to your target Linux/macOS server or apply to Kubernetes (embedded `chart/`).
 - **`./.codd-state/`**: Mode `0700` local state directory (auto-protected with an internal `.gitignore`) locking your instance fingerprint, passwords, and ready-to-use MongoDB connection URIs (`*.credentials.txt`).
 
+## Standards & Best Practices
+
+`codd` follows five community CLI standards:
+
+- **[clig.dev](https://clig.dev)**: `stdout` vs. `stderr` separation, interactive wizard with non-TTY safe defaults (`init` / `--dry-run`), `-h` / `--help` everywhere, and actionable validation feedback.
+- **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `--` end-of-options (e.g. `codd -- -staging.json`), and standard `0` / `1` / `130` exit codes.
+- **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and independent `stdout`/`stderr` `isTTY` checks without relying on color alone.
+- **XDG Base Directory**: stores language settings in `$XDG_CONFIG_HOME/codd/lang.json` (`~/.config/codd/lang.json` or `%APPDATA%\codd\lang.json`) and standalone runtime in `~/.local/share/clis/runtime`.
+- **12-Factor CLI**: thin CLI shell over `@iyowei/codd`, clean defaults, and explicit precedence (`--lang` > `CODD_LANG` > `CLIS_LANG` > `lang.json` > OS locale).
+
 ## Development
 
 Environment setup, common commands, dual-runtime verification, and commit hooks: see the [development guide](https://github.com/iyowei/clis/blob/main/docs/development.md).

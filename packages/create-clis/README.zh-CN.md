@@ -121,6 +121,16 @@ npm create clis -- my-tool --tier core
 
 每个发布出去的版本都先自证过一遍: 拿它生成一个完整项目、装好依赖、把生成物的整套闸门链跑到全绿, 才允许发布。
 
+## 遵循的社区最佳实践
+
+`create-clis` 遵循社区公认的五项 CLI 规范:
+
+- **[clig.dev](https://clig.dev)**: 交互提示与 `--yes` 自动化双通道并行、非 TTY 安全防挂死、`stdout`/`stderr` 分流与当场精准校验反馈。
+- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、通过 `--` 终止选项解析 (`create-clis -- update`) 及 `kebab-case` 长选项 (`--no-git` / `--no-install`)。
+- **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 纯文本降级。
+- **XDG Base Directory**: 语言偏好存于 `$XDG_CONFIG_HOME/create-clis/lang.json` (`~/.config/create-clis/lang.json` / `%APPDATA%\create-clis\lang.json`), 独立运行时隔离于 `~/.local/share/clis/runtime`。
+- **12-Factor CLI**: 默认输出简洁干净, 生成仓库默认践行 API 主包 + CLI 薄壳分离, 明确配置优先级 (`--lang` > `CREATE_CLIS_LANG` > `CLIS_LANG` > `lang.json` > 系统语言)。
+
 ## 开发
 
 包脚本:

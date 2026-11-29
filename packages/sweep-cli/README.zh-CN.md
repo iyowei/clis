@@ -190,6 +190,16 @@ sweep --help
 
 完整安全模型与残余风险账目见 [安全防护保障](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/designs/safety-guardrails.md)。
 
+## 遵循的社区最佳实践
+
+`sweep` 遵循社区公认的五项 CLI 规范:
+
+- **[clig.dev](https://clig.dev)**: 默认仅安全预览 (显式传 `--yes` 才清理)、非 TTY 无配置直接拒行并指引、`stdout`/`stderr` 分流与清晰错误修复提示。
+- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长选项 (`--older-than`) 与一致 `0` / `1` 退出码。
+- **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 纯文本降级, 关键状态不单靠颜色传递。
+- **XDG Base Directory**: v2 配置默认存于 `$XDG_CONFIG_HOME/sweep/config.json` (`~/.config/sweep/config.json` / `%APPDATA%\sweep\config.json`), Linux 回收站走 `$XDG_DATA_HOME/Trash`, 独立运行时隔离于 `~/.local/share/clis/runtime`。
+- **12-Factor CLI**: 基于 [`@iyowei/sweep`](https://github.com/iyowei/clis/blob/main/packages/sweep/README.zh-CN.md) API 主包构建薄壳 CLI, 默认输出克制, 优先级链清晰 (`--config` > `SWEEP_CONFIG` > XDG 默认路径)。
+
 ## 开发与文档
 
 - [开发指南](https://github.com/iyowei/clis/blob/main/docs/development.md)

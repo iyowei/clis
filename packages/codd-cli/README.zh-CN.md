@@ -182,6 +182,16 @@ codd update
 - **`./dist/<前缀>-<实例名>-<指纹>/`**: 剔除文档与测试的纯净运行包, 可直接 `rsync` 推至目标 Linux/macOS 服务器执行 `make tune-host && make up`, 或在 K8s 管控机执行内嵌 `chart/` 的 `deploy.sh`。
 - **`./.codd-state/`**: 权限 `0700` 的本机状态锁目录 (自动内建 `.gitignore` 防误提交入库), 持久化锁定唯一指纹、高强度口令与开箱即用的数据库连接串 (`*.credentials.txt`)。
 
+## 遵循的社区最佳实践
+
+`codd` 遵循社区公认的五项 CLI 规范:
+
+- **[clig.dev](https://clig.dev)**: `stdout`/`stderr` 分流、面向人类的 4 步交互向导兼顾非 TTY / `--dry-run` 自动化安全、完整的 `--help` 与即时输入校验反馈。
+- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、通过 `--` 终止选项解析 (如 `codd -- -staging.json`) 以及清晰退出码 (`0` / `1` / `130`)。
+- **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与双流各自 `isTTY` 自动去色降级。
+- **XDG Base Directory**: 语言偏好存于 `$XDG_CONFIG_HOME/codd/lang.json` (`~/.config/codd/lang.json` / `%APPDATA%\codd\lang.json`), 独立运行时隔离于 `~/.local/share/clis/runtime`。
+- **12-Factor CLI**: 基于 [`@iyowei/codd`](https://www.npmjs.com/package/@iyowei/codd) API 主包构建 CLI 薄壳, 默认静默简洁, 明确的配置优先级 (`--lang` > `CODD_LANG` > `CLIS_LANG` > `lang.json` > 系统语言)。
+
 ## 开发
 
 环境准备、常用命令、双运行时验证与提交钩子, 见 [开发指南](https://github.com/iyowei/clis/blob/main/docs/development.md)。

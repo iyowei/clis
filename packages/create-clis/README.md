@@ -121,6 +121,16 @@ Generation runs in a fixed order: collect the variables â†’ copy the snapshot â†
 
 A published version is proof, not a promise: it generated a complete project, installed its dependencies, and ran that project's entire gate chain green before it was allowed out.
 
+## Standards & Best Practices
+
+`create-clis` follows five community CLI standards:
+
+- **[clig.dev](https://clig.dev)**: interactive prompts paired with `--yes` automation, non-TTY safe behavior, `stdout`/`stderr` separation, and spot-on validation feedback.
+- **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `--` end-of-options parsing (`create-clis -- update`), and `kebab-case` flags (`--no-git`, `--no-install`).
+- **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and non-TTY plain-text fallback.
+- **XDG Base Directory**: stores language settings in `$XDG_CONFIG_HOME/create-clis/lang.json` (`~/.config/create-clis/lang.json` or `%APPDATA%\create-clis\lang.json`) and standalone runtime in `~/.local/share/clis/runtime`.
+- **12-Factor CLI**: clean default output, generated repos follow symmetric API + thin CLI separation, and explicit precedence (`--lang` > `CREATE_CLIS_LANG` > `CLIS_LANG` > `lang.json` > OS locale).
+
 ## Development
 
 Package scripts:

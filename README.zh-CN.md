@@ -82,6 +82,16 @@ irm `
   | iex
 ```
 
+## 遵循的社区标准与最佳实践
+
+本仓所有 CLI 工具均遵循社区公认的五项核心规范:
+
+1. **Command Line Interface Guidelines ([clig.dev](https://clig.dev))**: 以人为本的终端排版与交互、严格区分 `stdout` (主数据/JSON) 与 `stderr` (错误/进度指示)、任意位置响应 `-h` / `--help` 并前置常用示例、可操作的高可读错误提示、非 TTY 下自动停用动态动画与交互阻塞。
+2. **POSIX 工具约定与 GNU 编码规范**: 统一的短选项 (`-h` / `-V`) 与 `kebab-case` 长选项 (`--help` / `--version` / `--dry-run`)、支持 `--` 终止选项解析、清晰可预期的退出码 (`0` / `1` / `130`)。
+3. **`NO_COLOR` ([no-color.org](https://no-color.org))**: 只要检测到非空 `NO_COLOR` (并结合 `TERM=dumb` 与 `stdout`/`stderr` 各自独立的 `isTTY` 判断), 即彻底剥离 ANSI 转义序列; 同时配合 `✓` / `!` / `✗` 文本符号, 不单靠颜色表达关键状态。
+4. **XDG Base Directory 规范**: 在 macOS / Linux 下按 `$XDG_CONFIG_HOME` (`~/.config/<tool>/`) 存放各工具独立配置、按 `$XDG_DATA_HOME` (`~/.local/share/clis/runtime`) 隔离私有运行时 (Windows 同步回退至 `%APPDATA%` / `%LOCALAPPDATA%`), 不在家目录根部散落点文件。
+5. **12-Factor CLI Apps**: 业务核心下沉至无副作用的可编程 API 包 (`@iyowei/<name>`), CLI 包 (`@iyowei/<name>-cli`) 仅保留薄壳装配与渲染; 默认输出简洁克制, 坚持明确的覆盖优先级链 (`命令行旗标 > 工具专属环境变量 > 全局套系环境变量 > 持久化配置 > 默认值`)。
+
 ## 文档
 
 - [工程技术文档总索引](docs/README.md): 仓库级入口 (集合仓治理、脚手架设计、仓级 ADR 与全部包文档入口);

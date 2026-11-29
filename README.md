@@ -82,6 +82,16 @@ irm `
   | iex
 ```
 
+## CLI Design Standards
+
+Every CLI in this repository follows five established community standards:
+
+1. **Command Line Interface Guidelines ([clig.dev](https://clig.dev))**: human-first terminal output, strict `stdout` (data/JSON) vs. `stderr` (errors/spinners) separation, `-h` / `--help` everywhere with real examples, actionable error messages, non-TTY animation degradation, and safe non-interactive rejection instead of hanging on prompts.
+2. **POSIX Utility Conventions & GNU Coding Standards**: predictable short flags (`-h` / `-V`) and `kebab-case` long options (`--help` / `--version` / `--dry-run`), `--` end-of-options support where operands may look like flags or subcommands, and consistent exit codes (`0` / `1` / `130`).
+3. **`NO_COLOR` ([no-color.org](https://no-color.org))**: honors any non-empty `NO_COLOR` value (along with `TERM=dumb` and independent `stdout`/`stderr` `isTTY` checks) to emit plain text without ANSI escapes, pairing glyphs (`✓` / `!` / `✗`) with text so semantics never rely on color alone.
+4. **XDG Base Directory Specification**: stores per-tool configs under `$XDG_CONFIG_HOME` (`~/.config/<tool>/`) and isolated runtimes under `$XDG_DATA_HOME` (`~/.local/share/clis/runtime`) on macOS/Linux (falling back to `%APPDATA%` / `%LOCALAPPDATA%` on Windows), keeping `$HOME` free of stray dotfiles.
+5. **12-Factor CLI Apps**: decouples each tool into a pure programmable API (`@iyowei/<name>`) wrapped by a thin CLI shell (`@iyowei/<name>-cli`), keeps default output clean and quiet, and enforces explicit config precedence (`flags > <TOOL>_* env > CLIS_* env > persisted config > defaults`).
+
 ## Documentation
 
 - [Engineering documentation index](docs/README.md): repository-level governance, scaffolding design, repo ADRs, and links to every package's docs;

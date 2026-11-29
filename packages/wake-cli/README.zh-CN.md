@@ -187,6 +187,16 @@ wake update --check
 
 - 配置文件默认位置: POSIX 在 `~/.config/wake/config.json`, Windows 在 `%APPDATA%\wake\config.json` (也可传 `--config <path>` 或设 `WAKE_CONFIG` 环境变量覆盖)。
 
+## 遵循的社区最佳实践
+
+`wake` 遵循社区公认的五项 CLI 规范:
+
+- **[clig.dev](https://clig.dev)**: 只读 `doctor` 体检、`BatchMode=yes` 无交互中继兼容、`--yes` / `--force` 脚本化支持与高可读故障排错提示。
+- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`--` 终止选项解析与 `kebab-case` 长选项 (`--local-only` / `--no-local-fallback`)。
+- **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 纯文本降级。
+- **XDG Base Directory**: 目标配置与语言偏好分别存于 `$XDG_CONFIG_HOME/wake/` (`~/.config/wake/` / `%APPDATA%\wake\`), 独立运行时隔离于 `~/.local/share/clis/runtime`。
+- **12-Factor CLI**: 基于 [`@iyowei/wake`](https://github.com/iyowei/clis/blob/main/packages/wake/README.zh-CN.md) API 主包构建 CLI 薄壳, 默认输出干净, 覆盖优先级清晰 (`--config`/`--lang` > `WAKE_CONFIG`/`WAKE_LANG` > `CLIS_LANG` > XDG 配置)。
+
 ## 文档入口
 
 - [工程技术文档总索引](https://github.com/iyowei/clis/blob/main/docs/README.md)
