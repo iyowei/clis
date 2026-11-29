@@ -1,3 +1,10 @@
+## @iyowei/fan [1.3.1](https://github.com/iyowei/clis/compare/@iyowei/fan@1.3.0...@iyowei/fan@1.3.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* 同步 @iyowei/fan 发布白名单并补充真实 pack 对齐校验 ([afc81d8](https://github.com/iyowei/clis/commit/afc81d83e146acba2d7a7b4c39a323a42d0ebbcb))
+
 # @iyowei/fan [1.3.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.2.0...@iyowei/fan@1.3.0) (2026-11-29)
 
 
