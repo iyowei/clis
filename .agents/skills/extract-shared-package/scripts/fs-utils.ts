@@ -7,6 +7,7 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
+  statSync,
 } from 'node:fs';
 import {
   dirname,
@@ -22,7 +23,12 @@ import type { SimilarityCluster } from './types.ts';
 
 const WIN_DRIVE_OR_UNC_RE = /^(?:[a-zA-Z]:|\\\\)/;
 
-function resolveRealTargetPath(targetAbs: string): string {
+const MAX_SYMLINK_HOPS = 16;
+
+function resolveRealTargetPath(targetAbs: string, hops = 0): string {
+  if (hops > MAX_SYMLINK_HOPS) {
+    throw new Error(`路径越界拒绝 (符号链接层级过深或存在循环): ${targetAbs}`);
+  }
   const tail: string[] = [];
   let cursor = targetAbs;
   while (true) {
@@ -35,9 +41,13 @@ function resolveRealTargetPath(targetAbs: string): string {
       if (st.isSymbolicLink()) {
         const linkTarget = readlinkSync(cursor);
         const resolved = resolve(dirname(cursor), linkTarget);
-        return tail.length === 0 ? resolved : join(resolved, ...tail.reverse());
+        const realDest = resolveRealTargetPath(resolved, hops + 1);
+        return tail.length === 0 ? realDest : join(realDest, ...tail.reverse());
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('路径越界拒绝')) {
+        throw err;
+      }
       // 节点尚不存在, 继续向上寻找最深已存在祖先
     }
     const parent = dirname(cursor);
@@ -110,17 +120,8 @@ const SKIP_DIRS = new Set([
   'mutants',
 ]);
 
-const SKIP_PROD_SUFFIXES = [
-  '.test.ts',
-  '.test.tsx',
-  '.test.js',
-  '.test.mjs',
-  '.fixtures.ts',
-  '.smoke.ts',
-  '.node-smoke.ts',
-  '.d.ts',
-  '.d.mts',
-];
+const SKIP_PROD_SUFFIX_RE =
+  /(?:\.(?:test|spec)\.(?:ts|tsx|mts|js|jsx|mjs)|\.(?:fixtures|smoke|node-smoke)\.ts|\.d\.m?ts)$/;
 
 export function isInfraPath(relPath: string): boolean {
   return (
@@ -133,7 +134,7 @@ export function isInfraPath(relPath: string): boolean {
 export function isProductionSourceFile(relPath: string): boolean {
   const ext = extname(relPath);
   if (!PROD_EXTS.has(ext)) return false;
-  return !SKIP_PROD_SUFFIXES.some((s) => relPath.endsWith(s));
+  return !SKIP_PROD_SUFFIX_RE.test(relPath);
 }
 
 /** 递归遍历指定子目录下全部生产脚本 (用于 analyzer 与 package-lint 共享) */
@@ -240,6 +241,11 @@ function matchWorkspaceSegments(
   const seg = segments[segIdx]!;
   const curAbs = curRel === '' ? repoRoot : join(repoRoot, curRel);
   if (!existsSync(curAbs)) return;
+  try {
+    if (!statSync(curAbs).isDirectory()) return;
+  } catch {
+    return;
+  }
 
   if (seg === '**') {
     matchWorkspaceSegments(repoRoot, curRel, segments, segIdx + 1, out);

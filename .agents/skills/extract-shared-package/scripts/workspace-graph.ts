@@ -64,11 +64,19 @@ function readDeps(manifest: Record<string, unknown>): {
   };
 }
 
+function hasExecutableBin(bin: unknown): boolean {
+  if (typeof bin === 'string') return bin.trim().length > 0;
+  if (bin !== null && typeof bin === 'object' && !Array.isArray(bin)) {
+    return Object.keys(bin as Record<string, unknown>).length > 0;
+  }
+  return false;
+}
+
 /** 确定性推导包分类 (与 docs/designs/package-classification.md 同源) */
 export function classifyPackageKind(
   manifest: Record<string, unknown>,
 ): PackageKind {
-  if (manifest.bin !== undefined) return 'cli';
+  if (hasExecutableBin(manifest.bin)) return 'cli';
   return manifest.private === true ? 'private-lib' : 'public-lib';
 }
 
@@ -353,7 +361,7 @@ export function buildWorkspaceGraph(repoRoot: string): WorkspaceGraph {
       layer,
       domainId,
       isPrivate: raw.manifest.private === true,
-      hasBin: raw.manifest.bin !== undefined,
+      hasBin: hasExecutableBin(raw.manifest.bin),
       isPublicTierLib: publicTierLibs.has(raw.name),
       internalDeps,
       runtimeInternalDeps,
