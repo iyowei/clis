@@ -29,15 +29,32 @@ describe('computePercent', () => {
 });
 
 describe('parseSpeedSpec', () => {
-  test('支持 RPM 数字串与百分比串', () => {
+  test('支持 RPM 数字串、rpm 后缀与百分比串', () => {
     expect(parseSpeedSpec('4000')).toEqual({ kind: 'rpm', rpm: 4000 });
+    expect(parseSpeedSpec('3000rpm')).toEqual({ kind: 'rpm', rpm: 3000 });
+    expect(parseSpeedSpec('3500 RPM')).toEqual({ kind: 'rpm', rpm: 3500 });
     expect(parseSpeedSpec(' 60% ')).toEqual({ kind: 'percent', percent: 60 });
     expect(parseSpeedSpec('0%')).toEqual({ kind: 'percent', percent: 0 });
     expect(parseSpeedSpec('100%')).toEqual({ kind: 'percent', percent: 100 });
   });
 
   test('拒绝空串、负数、NaN 与超界百分比', () => {
-    for (const bad of ['', '   ', '0', '-500', 'abc', '101%', '-1%', '%']) {
+    for (const bad of [
+      '',
+      '   ',
+      '0',
+      '0rpm',
+      '-500',
+      '-500rpm',
+      'rpm',
+      'abc',
+      '101%',
+      '-1%',
+      '%',
+      '+50',
+      '+500rpm',
+      '+25%',
+    ]) {
       try {
         parseSpeedSpec(bad);
         throw new Error(`Expected failure for ${bad}`);
@@ -50,7 +67,11 @@ describe('parseSpeedSpec', () => {
 });
 
 describe('resolveTargetRpm', () => {
-  test('百分比按单扇区间映射, 超单扇上限 RPM 自动限幅并标记 clamped', () => {
+  test('百分比按单扇区间映射, 小数 RPM 取整, 超单扇上限 RPM 自动限幅并标记 clamped', () => {
+    expect(resolveTargetRpm(FAN_0, { kind: 'rpm', rpm: 3000.5 })).toEqual({
+      targetRpm: 3001,
+      clamped: false,
+    });
     expect(resolveTargetRpm(FAN_0, { kind: 'percent', percent: 50 })).toEqual({
       targetRpm: 3800,
       clamped: false,

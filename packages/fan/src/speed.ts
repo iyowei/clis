@@ -17,7 +17,7 @@ export function computePercent(
   return Math.round(clamped * 10) / 10;
 }
 
-/** 解析字符串或结构化转速输入: 支持纯数字 RPM (如 `4000`) 与百分比 (如 `60%`) */
+/** 解析字符串或结构化转速输入: 支持纯数字 / `rpm` 后缀 (如 `4000`、`4000rpm`) 与百分比 (如 `60%`) */
 export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
   if (typeof input !== 'string') {
     if (input.kind === 'percent') {
@@ -46,8 +46,20 @@ export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
   if (trimmed === '') {
     throw new FanError('INVALID_SPEED', '转速不能为空');
   }
+  if (trimmed.startsWith('+')) {
+    throw new FanError(
+      'INVALID_SPEED',
+      `不支持相对增减写法 "${input}", 请直接指定目标 RPM 或百分比`,
+    );
+  }
   if (trimmed.endsWith('%')) {
     const rawPct = trimmed.slice(0, -1).trim();
+    if (rawPct.startsWith('+')) {
+      throw new FanError(
+        'INVALID_SPEED',
+        `不支持相对增减写法 "${input}", 请直接指定 0% 到 100%`,
+      );
+    }
     const pct = Number(rawPct);
     if (rawPct === '' || !Number.isFinite(pct) || pct < 0 || pct > 100) {
       throw new FanError(
@@ -58,14 +70,21 @@ export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
     return { kind: 'percent', percent: pct };
   }
 
-  const rpm = Number(trimmed);
+  const rawRpm = /rpm$/i.test(trimmed) ? trimmed.slice(0, -3).trim() : trimmed;
+  if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(rawRpm)) {
+    throw new FanError(
+      'INVALID_SPEED',
+      `无法识别的转速格式: ${input} (请输入正数 RPM 如 3000, 或百分比如 60%)`,
+    );
+  }
+  const rpm = Number(rawRpm);
   if (!Number.isFinite(rpm) || rpm <= 0) {
     throw new FanError('INVALID_SPEED', `RPM 必须为正数, 收到 ${input}`);
   }
   return { kind: 'rpm', rpm };
 }
 
-/** 根据目标风扇允许区间解析最终目标 RPM 与是否发生了跨风扇区间夹逼 */
+/** 根据目标风扇允许区间解析最终目标 RPM (统一取整) 与是否发生了跨风扇区间夹逼 */
 export function resolveTargetRpm(
   fan: FanInfo,
   spec: SpeedSpec,
@@ -74,9 +93,10 @@ export function resolveTargetRpm(
     const raw = fan.minRpm + (spec.percent / 100) * (fan.maxRpm - fan.minRpm);
     return { targetRpm: Math.round(raw), clamped: false };
   }
-  const clampedRpm = Math.max(fan.minRpm, Math.min(fan.maxRpm, spec.rpm));
+  const roundedSpec = Math.round(spec.rpm);
+  const clampedRpm = Math.max(fan.minRpm, Math.min(fan.maxRpm, roundedSpec));
   return {
     targetRpm: clampedRpm,
-    clamped: Math.abs(clampedRpm - spec.rpm) >= 1,
+    clamped: Math.abs(clampedRpm - roundedSpec) >= 1,
   };
 }
