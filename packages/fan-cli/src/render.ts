@@ -7,7 +7,6 @@
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
   type FanInfo,
-  type FanPersistedState,
   type FanStatusReport,
   type PersistDaemonStatus,
   computePercent,
@@ -18,8 +17,10 @@ import {
   NEUTRAL_BLOCK,
   appendSavedStrategyTag,
   displayWidth,
+  formatPersistedSummary,
   formatWarningMessage,
   headerLines,
+  isAllAutoPersisted,
   neutralLine,
   okNoteLine,
   padEndDisplay,
@@ -33,6 +34,7 @@ export {
   BAR_BLOCK,
   NEUTRAL_BLOCK,
   displayWidth,
+  formatPersistedSummary,
   headerLines,
   neutralLine,
   paint,
@@ -169,46 +171,6 @@ function formatFanLine(
   return `  ${label}  ${actual}  ${bar} ${pct}   ${modeStyled}   ${range}`;
 }
 
-function formatSingleEntry(
-  entry: FanPersistedState['fans'][string],
-  locale: Locale,
-): string {
-  if (entry.mode === 'auto') return t(locale, '自动', 'Auto');
-  return entry.kind === 'percent'
-    ? `${String(entry.value)}%`
-    : `${String(Math.round(entry.value))} RPM`;
-}
-
-export function formatPersistedSummary(
-  state: FanPersistedState | null | undefined,
-  locale: Locale = 'zh',
-): string | null {
-  if (state === null || state === undefined) return null;
-  const entries = Object.entries(state.fans).sort(([a], [b]) =>
-    a.localeCompare(b, 'en', { numeric: true }),
-  );
-  if (entries.length === 0) return null;
-  const labels = entries.map(([, entry]) => formatSingleEntry(entry, locale));
-  const allSame = labels.every((lbl) => lbl === labels[0]);
-  if (allSame) {
-    const autoToken = t(locale, '自动', 'Auto');
-    return labels[0] === autoToken
-      ? t(locale, '系统自动温控', 'Auto Thermal')
-      : labels[0]!;
-  }
-  return entries
-    .map(([idx, entry]) => `Fan ${idx}: ${formatSingleEntry(entry, locale)}`)
-    .join(' · ');
-}
-
-function isAllAutoPersisted(
-  state: FanPersistedState | null | undefined,
-): boolean {
-  if (state === null || state === undefined) return false;
-  const values = Object.values(state.fans);
-  return values.length > 0 && values.every((v) => v.mode === 'auto');
-}
-
 /** 渲染完整状态或控制结果 (人类可读仪表盘或 JSON) */
 export function renderReport(
   report: FanStatusReport,
@@ -243,6 +205,15 @@ export function renderReport(
   }
 
   const footers: string[] = [];
+  if (
+    typeof report.hotspotTempC === 'number' &&
+    Number.isFinite(report.hotspotTempC)
+  ) {
+    const tempStr = `${report.hotspotTempC.toFixed(1)}°C`;
+    const tempLabel =
+      locale === 'en' ? padEndDisplay('SoC Temp', 14) : '核心温度  ';
+    footers.push(neutralLine(`${tempLabel}${tempStr}`, options.color));
+  }
   if (report.didPersist === true) {
     const summary = formatPersistedSummary(report.persisted, locale);
     if (isAllAutoPersisted(report.persisted)) {
@@ -304,12 +275,9 @@ export function renderReport(
     const summary = formatPersistedSummary(report.persisted, locale);
     if (summary !== null) {
       const tagged = appendSavedStrategyTag(summary, report.persisted, locale);
-      footers.push(
-        neutralLine(
-          t(locale, `已存预设  ${tagged}`, `Saved preset  ${tagged}`),
-          options.color,
-        ),
-      );
+      const savedLabel =
+        locale === 'en' ? padEndDisplay('Saved Preset', 14) : '已存预设  ';
+      footers.push(neutralLine(`${savedLabel}${tagged}`, options.color));
     }
   }
 
@@ -480,5 +448,10 @@ export function renderWatchLine(
     return `${paint(`F${String(f.index)}`, '1', color)} ${rpm} ${bar} ${pct} (${tag})`;
   });
   const ts = paint(timestamp, '2', color);
-  return `  ${ts}   ${parts.join('   ·   ')}`;
+  const tempSuffix =
+    typeof report.hotspotTempC === 'number' &&
+    Number.isFinite(report.hotspotTempC)
+      ? `   ·   ${paint(`${String(Math.round(report.hotspotTempC))}°C`, '2', color)}`
+      : '';
+  return `  ${ts}   ${parts.join('   ·   ')}${tempSuffix}`;
 }

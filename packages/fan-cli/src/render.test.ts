@@ -272,15 +272,39 @@ describe('renderPersistStatus、告警本地化与 watch 行', () => {
     }
   });
 
-  test('json 模式输出合法 JSON, watch 行格式正确且着色降级一致', () => {
-    const jsonOut = renderReport(SAMPLE_REPORT, { color: false, json: true });
-    expect(JSON.parse(jsonOut)).toEqual(SAMPLE_REPORT);
-    const wPlain = renderWatchLine(SAMPLE_REPORT, '13:45:00', false);
-    const wColor = renderWatchLine(SAMPLE_REPORT, '13:45:00', true);
+  test('json 模式输出合法 JSON, watch 行格式正确、展示温度且着色降级一致', () => {
+    const withTemp = { ...SAMPLE_REPORT, hotspotTempC: 48.2 };
+    const jsonOut = renderReport(withTemp, { color: false, json: true });
+    expect(JSON.parse(jsonOut)).toEqual(withTemp);
+
+    const panelZh = renderReport(withTemp, {
+      color: false,
+      json: false,
+      locale: 'zh',
+    });
+    const panelEn = renderReport(withTemp, {
+      color: false,
+      json: false,
+      locale: 'en',
+    });
+    expect(panelZh).toContain('核心温度  48.2°C');
+    expect(panelEn).toContain('SoC Temp      48.2°C');
+    // 附带温度行不破坏原有 66 列标题和 Fan 行对齐
+    for (const line of panelZh
+      .split('\n')
+      .filter(
+        (l) => l.includes(`${BAR_BLOCK} FAN`) || l.startsWith('  Fan '),
+      )) {
+      expect(displayWidth(line)).toBe(66);
+    }
+
+    const wPlain = renderWatchLine(withTemp, '13:45:00', false);
+    const wColor = renderWatchLine(withTemp, '13:45:00', true);
     expect(stripAnsi(wColor)).toBe(wPlain);
     expect(wPlain).toContain('13:45:00');
     expect(wPlain).toContain('F0 6250 RPM');
     expect(wPlain).toContain('手动 6250');
     expect(wPlain).toContain('(自动)');
+    expect(wPlain).toContain('48°C');
   });
 });

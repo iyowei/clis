@@ -230,3 +230,43 @@ export function formatWarningMessage(
   }
   return warning.message;
 }
+
+function formatSingleEntry(
+  entry: FanPersistedState['fans'][string],
+  locale: Locale,
+): string {
+  if (entry.mode === 'auto') return t(locale, '自动', 'Auto');
+  return entry.kind === 'percent'
+    ? `${String(entry.value)}%`
+    : `${String(Math.round(entry.value))} RPM`;
+}
+
+export function formatPersistedSummary(
+  state: FanPersistedState | null | undefined,
+  locale: Locale = 'zh',
+): string | null {
+  if (state === null || state === undefined) return null;
+  const entries = Object.entries(state.fans).sort(([a], [b]) =>
+    a.localeCompare(b, 'en', { numeric: true }),
+  );
+  if (entries.length === 0) return null;
+  const labels = entries.map(([, entry]) => formatSingleEntry(entry, locale));
+  const allSame = labels.every((lbl) => lbl === labels[0]);
+  if (allSame) {
+    const autoToken = t(locale, '自动', 'Auto');
+    return labels[0] === autoToken
+      ? t(locale, '系统自动温控', 'Auto Thermal')
+      : labels[0]!;
+  }
+  return entries
+    .map(([idx, entry]) => `Fan ${idx}: ${formatSingleEntry(entry, locale)}`)
+    .join(' · ');
+}
+
+export function isAllAutoPersisted(
+  state: FanPersistedState | null | undefined,
+): boolean {
+  if (state === null || state === undefined) return false;
+  const values = Object.values(state.fans);
+  return values.length > 0 && values.every((v) => v.mode === 'auto');
+}
