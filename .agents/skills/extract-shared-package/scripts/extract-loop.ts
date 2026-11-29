@@ -1,7 +1,7 @@
 /**
  * extract-shared-package 主命令行编排入口 (单一权威 CLI 契约 + 事务校验 + 双向自均衡)。
  */
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { scanWorkspace } from './analyzer.ts';
@@ -169,12 +169,16 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
     modeRaw === 'residue'
       ? []
       : [
+          'bun.lock',
           'tsconfig.json',
           'packages/create-clis/scripts/template-manifest.ts',
           'README.md',
           'README.zh-CN.md',
           'docs/README.md',
-        ].filter((f) => existsSync(join(repoRoot, f)));
+        ].filter((f) => {
+          const abs = join(repoRoot, f);
+          return existsSync(abs) && statSync(abs).isFile();
+        });
 
   const touches = [
     ...new Set([...defaultTouches, ...splitCsv(getFlag(argv, '--touch'))]),

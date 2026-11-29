@@ -217,7 +217,7 @@ describe('P0 台账状态机与冷静期保护', () => {
     } finally {
       delete process.env.EXTRACT_LEDGER_PATH;
     }
-  });
+  }, 30_000);
 });
 
 describe('轮次事务锁、回滚、backup-file 与 verify-reabsorb 检查点防线', () => {
@@ -247,12 +247,11 @@ describe('轮次事务锁、回滚、backup-file 与 verify-reabsorb 检查点�
       );
 
       const intoRel = 'packages/one/src/shared-b';
-      const pJson = ['packages/one/package.json'];
       const cpRe = begin(
         repo,
         '@demo/shared-b',
         sbDir,
-        pJson,
+        ['packages/one/package.json'],
         'reabsorb',
         intoRel,
       );
@@ -274,12 +273,11 @@ describe('轮次事务锁、回滚、backup-file 与 verify-reabsorb 检查点�
 
       const cpBk = begin(repo, '@demo/n', 'packages/n', [], 'extract');
       const addRel = 'packages/one/src/added.ts';
-      expect(
-        exec(`backup-file|--round|${cpBk.roundId}|--file|${wRel}`).status,
-      ).toBe(0);
-      expect(
-        exec(`backup-file|--round|${cpBk.roundId}|--file|${addRel}`).status,
-      ).toBe(0);
+      for (const f of [wRel, addRel]) {
+        expect(
+          exec(`backup-file|--round|${cpBk.roundId}|--file|${f}`).status,
+        ).toBe(0);
+      }
       fs.writeFileSync(join(repo, wRel), 'MUTATED\n');
       fs.writeFileSync(join(repo, addRel), 'ADDED\n');
       ledgerMod.rollbackRoundCheckpoint(repo, cpBk.roundId);
@@ -290,7 +288,7 @@ describe('轮次事务锁、回滚、backup-file 与 verify-reabsorb 检查点�
     } finally {
       delete process.env.EXTRACT_LEDGER_PATH;
     }
-  });
+  }, 30_000);
 });
 
 describe('深层源码扫描、链接识别升级、未知旗标防线与词法细节修复', () => {
@@ -325,32 +323,22 @@ describe('深层源码扫描、链接识别升级、未知旗标防线与词法�
       '\n\n\n\n\nout',
     );
     const graph = buildWorkspaceGraph(repo);
-    expect(pkgLint.lintExtractedPackage(repo, graph, 'packages/u').passed).toBe(
-      false,
-    );
+    const lintU = () =>
+      pkgLint.lintExtractedPackage(repo, graph, 'packages/u').passed;
+    expect(lintU()).toBe(false);
     const foreign =
       '[u](https://github.com/other/foreign/blob/main/packages/u/README.md)';
-    expect(
-      pkgLint.hasMarkdownLinkToPkgReadme(
-        foreign,
-        'docs/README.md',
-        'packages/u',
-        repo,
-      ),
-    ).toBe(false);
+    const hasLink = pkgLint.hasMarkdownLinkToPkgReadme;
+    expect(hasLink(foreign, 'docs/README.md', 'packages/u', repo)).toBe(false);
 
     for (const href of [
       '/packages/u/README.md',
       'https://github.com/acme/orphan-guard/blob/main/packages/u/README.md',
       'https://github.com/acme/orphan-guard/tree/main/packages/u',
     ]) {
-      fs.writeFileSync(
-        join(repo, 'docs/README.md'),
-        `# Docs\n- \`@demo/u\`: [r](${href})\n`,
-      );
-      expect(
-        pkgLint.lintExtractedPackage(repo, graph, 'packages/u').passed,
-      ).toBe(true);
+      const docPath = join(repo, 'docs/README.md');
+      fs.writeFileSync(docPath, `# Docs\n- \`@demo/u\`: [r](${href})\n`);
+      expect(lintU()).toBe(true);
     }
 
     const gate = evaluateEssenceProposal(graph, {
@@ -383,7 +371,7 @@ describe('深层源码扫描、链接识别升级、未知旗标防线与词法�
     ).toBe(true);
     const rr = evaluateRustReadiness(tokenizeSource(src), ['pure'], true, true);
     expect(rr.hazards).toContain('mut-closure-capture');
-  });
+  }, 30_000);
 });
 
 describe('文档 CLI 示例与代码注册表 + output-contract.schema.json 递归同源校验', () => {
@@ -395,6 +383,7 @@ describe('文档 CLI 示例与代码注册表 + output-contract.schema.json 递�
       }
     }
     let matchedCount = 0;
+    const coveredCmds = new Set<string>();
     for (const rel of ['SKILL.md', 'references/lifecycle-and-scaffold.md']) {
       const docText = fs.readFileSync(join(SKILL_ROOT, rel), 'utf8');
       for (const m of docText.matchAll(
@@ -403,6 +392,7 @@ describe('文档 CLI 示例与代码注册表 + output-contract.schema.json 递�
         const [, subcmd = '', rest = ''] = m;
         if (subcmd === '<cmd>') continue;
         matchedCount += 1;
+        coveredCmds.add(subcmd);
         const spec = CLI_COMMAND_SPECS[subcmd]!;
         expect(spec, subcmd).toBeDefined();
         for (const reqFlag of spec.required)
@@ -413,6 +403,9 @@ describe('文档 CLI 示例与代码注册表 + output-contract.schema.json 递�
       }
     }
     expect(matchedCount).toBeGreaterThanOrEqual(8);
+    expect([...coveredCmds].sort()).toEqual(
+      Object.keys(CLI_COMMAND_SPECS).sort(),
+    );
 
     const dupCode =
       'export function sharedFormat(raw: string): string {\n  const parts = raw.trim().split(",");\n  const out: string[] = [];\n  for (const p of parts) { if (p.length > 0) out.push(p.toUpperCase()); }\n  return out.join("|");\n}\n';
@@ -456,15 +449,26 @@ describe('文档 CLI 示例与代码注册表 + output-contract.schema.json 递�
     expect((scanOut.degeneratedLibs as unknown[]).length).toBeGreaterThan(0);
     runJson(['scan', '--full'], 'scanFullEnvelope');
     const sumOut = runJson(['summary'], 'summaryOutput');
-    expect((sumOut.extractedPackages as unknown[]).length).toBe(1);
-    expect((sumOut.reabsorbedPackages as unknown[]).length).toBe(1);
-    expect((sumOut.rejectedOrDeferred as unknown[]).length).toBe(1);
-    expect((sumOut.coolingDownLibs as unknown[]).length).toBe(1);
-    const rsOut = runJson(['round-status'], 'roundStatusOutput');
-    expect(rsOut.hasActiveRound).toBe(false);
+    expect(
+      [
+        sumOut.extractedPackages,
+        sumOut.reabsorbedPackages,
+        sumOut.rejectedOrDeferred,
+        sumOut.coolingDownLibs,
+      ].map((x) => (x as unknown[]).length),
+    ).toEqual([1, 1, 1, 1]);
+    expect(runJson(['round-status'], 'roundStatusOutput').hasActiveRound).toBe(
+      false,
+    );
+    const bCmd =
+      'begin-round|--mode|extract|--name|@demo/new-x|--dir|packages/new-x';
+    expect(runLoop(miniRepo, bCmd, env).status).toBe(0);
+    const rsActive = runJson(['round-status'], 'roundStatusOutput');
+    expect(rsActive.hasActiveRound).toBe(true);
+    expect(rsActive.checkpoint).not.toBeNull();
     const ldg = ledgerMod.loadLedger(miniRepo);
     expect(
       buildExtractSummary(scanWorkspace(miniRepo, ldg), ldg).schemaVersion,
     ).toBe(1);
-  });
+  }, 30_000);
 });

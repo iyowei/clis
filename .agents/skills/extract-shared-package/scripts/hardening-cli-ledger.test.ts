@@ -318,7 +318,7 @@ describe('Slice 5 通用 CI 与 verify-round 契约防线 [R5-2]', () => {
     );
     expect(wrongCmd.status).toBe(1);
     expect(wrongCmd.stderr).toContain('verify-reabsorb');
-  });
+  }, 30_000);
 });
 
 describe('Slice 5 round-status 与 --help 单源契约 [R5-3]', () => {
@@ -404,5 +404,5 @@ describe('Slice 5 round-status 与 --help 单源契约 [R5-3]', () => {
     expect(orphan.hasActiveRound).toBe(true);
     expect(orphan.checkpointMissing).toBe(true);
     expect(orphan.checkpoint).toBeNull();
-  });
+  }, 30_000);
 });

@@ -1,7 +1,13 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -229,5 +235,189 @@ describe('Slice 6 端到端黑盒闭环、residue 台账隔离与错误格式化
     expect(summary.activeRoundId).toBeNull();
     expect(summary.extractedPackages).toEqual([]);
     expect(summary.nextAction.kind).toBe('stop');
-  });
+  }, 30_000);
+});
+
+describe('Slice 6 bun.lock 事务恢复与 reabsorb 黑盒闭环 [R12-2]', () => {
+  test('[R12-2] extract 回滚同步恢复 bun.lock; 完整 reabsorb 黑盒闭环 (scan->begin->round-status->verify-reabsorb->commit->summary)', () => {
+    const { repo, env } = makeIsolatedSandbox({
+      'package.json': {
+        name: 'e2e-reabsorb',
+        private: true,
+        workspaces: ['packages/*'],
+        scripts: { test: 'bun -e "process.exit(0)"' },
+      },
+      'bun.lock': '{"lockfileVersion":1,"workspaces":{"":{}}}\n',
+      'packages/old-pad/package.json': {
+        name: '@e2e/old-pad',
+        private: true,
+        clisRole: 'shared-lib',
+      },
+      'packages/old-pad/src/index.ts': [
+        'export function padText(raw: string, width: number): string {',
+        '  const clean = raw.trim();',
+        '  if (clean.length >= width) return clean;',
+        '  return clean + " ".repeat(width - clean.length);',
+        '}',
+        '',
+      ].join('\n'),
+      'packages/cli-a/package.json': {
+        name: '@e2e/cli-a',
+        bin: { a: 'bin/a.mjs' },
+        devDependencies: { '@e2e/old-pad': '1.0.0' },
+      },
+      'packages/cli-a/src/index.ts':
+        'import { padText } from "@e2e/old-pad"; export const out = padText("hi", 4);\n',
+    });
+
+    // 1) extract 模式开启自动备份 bun.lock, 回滚后 bun.lock 必须恢复原样
+    const origLock = readFileSync(join(repo, 'bun.lock'), 'utf8');
+    const bEx = runCli(
+      [
+        'begin-round',
+        '--mode',
+        'extract',
+        '--name',
+        '@e2e/tmp-lib',
+        '--dir',
+        'packages/tmp-lib',
+        '--repo',
+        repo,
+      ],
+      env,
+    );
+    expect(bEx.status, bEx.stderr).toBe(0);
+    const exCp = JSON.parse(bEx.stdout) as { roundId: string };
+    writeFileSync(join(repo, 'bun.lock'), '{"mutated":true}\n');
+    const rbEx = runCli(
+      ['rollback-round', '--round', exCp.roundId, '--repo', repo],
+      env,
+    );
+    expect(rbEx.status, rbEx.stderr).toBe(0);
+    expect(readFileSync(join(repo, 'bun.lock'), 'utf8')).toBe(origLock);
+
+    // 2) 完整 reabsorb 黑盒闭环
+    const s0 = runCli(['scan', '--cooldown-days', '0', '--repo', repo], env);
+    expect(s0.status, s0.stderr).toBe(0);
+    const parsedScan = JSON.parse(s0.stdout) as {
+      nextAction: { kind: string; targetFingerprint: string };
+    };
+    expect(parsedScan.nextAction.kind).toBe('reabsorb');
+    const degenFp = parsedScan.nextAction.targetFingerprint;
+
+    const bRe = runCli(
+      [
+        'begin-round',
+        '--mode',
+        'reabsorb',
+        '--name',
+        '@e2e/old-pad',
+        '--dir',
+        'packages/old-pad',
+        '--into',
+        'packages/cli-a/src/old-pad',
+        '--touch',
+        'packages/cli-a/package.json,packages/cli-a/src/index.ts',
+        '--repo',
+        repo,
+      ],
+      env,
+    );
+    expect(bRe.status, bRe.stderr).toBe(0);
+    const reCp = JSON.parse(bRe.stdout) as { roundId: string };
+
+    const stRes = runCli(['round-status', '--repo', repo], env);
+    expect(stRes.status, stRes.stderr).toBe(0);
+    const st = JSON.parse(stRes.stdout) as {
+      hasActiveRound: boolean;
+      checkpoint: {
+        mode: string;
+        reabsorbInto: string;
+        backedUpFiles: string[];
+      };
+    };
+    expect(st.hasActiveRound).toBe(true);
+    expect(st.checkpoint.mode).toBe('reabsorb');
+    expect(st.checkpoint.reabsorbInto).toBe('packages/cli-a/src/old-pad');
+    expect(st.checkpoint.backedUpFiles).toContain('bun.lock');
+
+    // 执行独立子目录内联迁移 + 删旧库
+    mkdirSync(join(repo, 'packages/cli-a/src/old-pad'), { recursive: true });
+    writeFileSync(
+      join(repo, 'packages/cli-a/src/old-pad/index.ts'),
+      readFileSync(join(repo, 'packages/old-pad/src/index.ts'), 'utf8'),
+    );
+    writeFileSync(
+      join(repo, 'packages/cli-a/src/old-pad/index.test.ts'),
+      'import { expect, test } from "bun:test"; test("ok", () => expect(1).toBe(1));\n',
+    );
+    writeFileSync(
+      join(repo, 'packages/cli-a/package.json'),
+      JSON.stringify({ name: '@e2e/cli-a', bin: { a: 'bin/a.mjs' } }, null, 2),
+    );
+    writeFileSync(
+      join(repo, 'packages/cli-a/src/index.ts'),
+      'import { padText } from "./old-pad/index.ts"; export const out = padText("hi", 4);\n',
+    );
+    rmSync(join(repo, 'packages/old-pad'), { recursive: true, force: true });
+
+    const vr = runCli(
+      [
+        'verify-reabsorb',
+        '--name',
+        '@e2e/old-pad',
+        '--dir',
+        'packages/old-pad',
+        '--into',
+        'packages/cli-a/src/old-pad',
+        '--round',
+        reCp.roundId,
+        '--repo',
+        repo,
+      ],
+      env,
+    );
+    expect(vr.status, vr.stderr).toBe(0);
+    expect(existsSync(join(repo, 'packages/old-pad'))).toBe(false);
+
+    const cm = runCli(
+      [
+        'commit-round',
+        '--mode',
+        'reabsorb',
+        '--fingerprint',
+        degenFp,
+        '--name',
+        '@e2e/old-pad',
+        '--reason',
+        '冷却满期独立内联回收至 cli-a',
+        '--round',
+        reCp.roundId,
+        '--repo',
+        repo,
+      ],
+      env,
+    );
+    expect(cm.status, cm.stderr).toBe(0);
+    expect(JSON.parse(cm.stdout)).toMatchObject({
+      ok: true,
+      status: 'reabsorbed',
+      roundsExecuted: 1,
+    });
+
+    const sumRes = runCli(['summary', '--repo', repo], env);
+    expect(sumRes.status, sumRes.stderr).toBe(0);
+    const sum = JSON.parse(sumRes.stdout) as {
+      activeRoundId: string | null;
+      reabsorbedPackages: Array<{ packageName: string }>;
+      coolingDownLibs: unknown[];
+      nextAction: { kind: string };
+    };
+    expect(sum.activeRoundId).toBeNull();
+    expect(sum.reabsorbedPackages.map((p) => p.packageName)).toEqual([
+      '@e2e/old-pad',
+    ]);
+    expect(sum.coolingDownLibs).toEqual([]);
+    expect(sum.nextAction.kind).toBe('stop');
+  }, 30_000);
 });
