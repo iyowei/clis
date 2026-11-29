@@ -1,3 +1,10 @@
+# create-clis [1.8.0](https://github.com/iyowei/clis/compare/create-clis@1.7.0...create-clis@1.8.0) (2026-11-29)
+
+
+### Features
+
+* 在 create-clis 启动器透传 CLIS_ENTRY_ARGV1 入口路径 ([fc7877f](https://github.com/iyowei/clis/commit/fc7877fbcdecd333fdeae1825b38a71e4a361d15))
+
 # create-clis [1.7.0](https://github.com/iyowei/clis/compare/create-clis@1.6.0...create-clis@1.7.0) (2026-11-27)
 
 
