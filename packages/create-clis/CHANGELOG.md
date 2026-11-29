@@ -1,3 +1,15 @@
+# create-clis [1.9.0](https://github.com/iyowei/clis/compare/create-clis@1.8.0...create-clis@1.9.0) (2026-11-29)
+
+
+### Bug Fixes
+
+* 在全仓安装器与各 CLI 启动器保留前置选项分隔符透传 ([17c3bc4](https://github.com/iyowei/clis/commit/17c3bc487193b8230afdd0b40b7261a37c224c8a))
+
+
+### Features
+
+* 新增跨工作区 CLI 契约一致性闸门脚本 ([ba50fef](https://github.com/iyowei/clis/commit/ba50fef7886f933be63a14e2a6409eabb52d8da5))
+
 # create-clis [1.8.0](https://github.com/iyowei/clis/compare/create-clis@1.7.0...create-clis@1.8.0) (2026-11-29)
 
 
