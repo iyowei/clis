@@ -208,6 +208,7 @@ describe('三入口解析形态 (静态钉住)', () => {
     expect(source).toContain('CLIS_BUN_ISOLATED=1');
     expect(source).toContain('--no-env-file');
     expect(source).toContain('bunfig.toml');
+    expect(source).toContain('set -- -- "$@"');
     expect(source).not.toMatch(/^\s*where\s/m);
   });
 
@@ -216,6 +217,7 @@ describe('三入口解析形态 (静态钉住)', () => {
 
     expect(source).toContain('set "RUNNER=%%~$PATH:I"');
     expect(source).toContain('"%RUNNER%" "%ENTRY%" %*');
+    expect(source).toContain('if "%~1"=="--"');
     expect(source).toContain('--no-env-file');
     expect(source).toContain('bunfig.toml');
     expect(source).toContain('sweep: bun or node not found in PATH');
@@ -236,6 +238,7 @@ describe('三入口解析形态 (静态钉住)', () => {
     expect(source).toContain('--no-env-file');
     expect(source).toContain('bunfig.toml');
     expect(source).toContain('CLIS_BUN_ISOLATED');
+    expect(source).toContain('bunArgs');
   });
 });
 

@@ -379,7 +379,13 @@ if (process.platform !== 'win32') {
       expect(mock.getRequestedUrls()).toContain(
         '/custom-mirror/clis-install.sh',
       );
-      expect(existsSync(join(root, 'bin2', 'codd'))).toBe(true);
+      const shimPath = join(root, 'bin2', 'codd');
+      expect(existsSync(shimPath)).toBe(true);
+      const shimText = readFileSync(shimPath, 'utf8');
+      expect(shimText).toContain('set -- -- "$@"');
+      expect(readFileSync(join(ROOT, 'install.ps1'), 'utf8')).toContain(
+        'CLIS_BUN_DASH',
+      );
     });
   });
 }

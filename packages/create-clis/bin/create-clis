@@ -49,6 +49,9 @@ if bun_bin=$(resolve_exec bun); then
     exit 1
   fi
   export CLIS_BUN_ISOLATED=1
+  if [ "${1:-}" = "--" ]; then
+    set -- -- "$@"
+  fi
   exec "$bun_bin" --config="$root/bin/bunfig.toml" --no-env-file "$root/bin/create-clis.mjs" "$@"
 fi
 

@@ -274,6 +274,8 @@ const main = async () => {
     process.exit(1);
   };
 
+  const bunArgs = (extra) => (extra[0] === '--' ? ['--', ...extra] : extra);
+
   if (typeof process.versions.bun === 'string') {
     ensureIsolatedBunfig();
     if (process.env.CLIS_BUN_ISOLATED === '1') {
@@ -286,7 +288,7 @@ const main = async () => {
         `--config=${isolatedBunfig}`,
         '--no-env-file',
         entry,
-        ...process.argv.slice(2),
+        ...bunArgs(process.argv.slice(2)),
       ],
       { CLIS_BUN_ISOLATED: '1' },
     );
@@ -305,7 +307,7 @@ const main = async () => {
         `--config=${isolatedBunfig}`,
         '--no-env-file',
         entry,
-        ...process.argv.slice(2),
+        ...bunArgs(process.argv.slice(2)),
       ],
       { CLIS_BUN_ISOLATED: '1' },
     );

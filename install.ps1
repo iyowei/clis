@@ -690,6 +690,9 @@ if not exist "%CLIS_BUNFIG%" (
   exit /b 1
 )
 
+set "CLIS_BUN_DASH="
+if "%~1"=="--" set "CLIS_BUN_DASH=-- "
+
 set "CLIS_SYS_BUN="
 for %%I in (bun.exe bun.com) do (
   if not defined CLIS_SYS_BUN (
@@ -702,7 +705,7 @@ if defined CLIS_SYS_BUN (
   "%CLIS_SYS_BUN%" --version >nul 2>nul
   if not errorlevel 1 (
     set "CLIS_BUN_ISOLATED=1"
-    "%CLIS_SYS_BUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %*
+    "%CLIS_SYS_BUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %CLIS_BUN_DASH%%*
     exit /b %ERRORLEVEL%
   )
 )
@@ -727,7 +730,7 @@ if exist "%CLIS_PRIVATE_BUN%" (
   "%CLIS_PRIVATE_BUN%" --version >nul 2>nul
   if not errorlevel 1 (
     set "CLIS_BUN_ISOLATED=1"
-    "%CLIS_PRIVATE_BUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %*
+    "%CLIS_PRIVATE_BUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %CLIS_BUN_DASH%%*
     exit /b %ERRORLEVEL%
   )
 )

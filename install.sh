@@ -1136,6 +1136,9 @@ fi
 if _sys_bun=\$(find_abs_bin bun); then
   if "\$_sys_bun" --version >/dev/null 2>&1; then
     export CLIS_BUN_ISOLATED=1
+    if [ "\${1:-}" = "--" ]; then
+      set -- -- "\$@"
+    fi
     exec "\$_sys_bun" "--config=\$BUNFIG" --no-env-file "\$ENTRY" "\$@"
   fi
 fi
@@ -1148,6 +1151,9 @@ fi
 
 if [ -f "\$PRIVATE_BUN" ] && [ -x "\$PRIVATE_BUN" ] && "\$PRIVATE_BUN" --version >/dev/null 2>&1; then
   export CLIS_BUN_ISOLATED=1
+  if [ "\${1:-}" = "--" ]; then
+    set -- -- "\$@"
+  fi
   exec "\$PRIVATE_BUN" "--config=\$BUNFIG" --no-env-file "\$ENTRY" "\$@"
 fi
 

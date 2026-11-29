@@ -274,6 +274,8 @@ const main = async () => {
     process.exit(1);
   };
 
+  const bunArgs = (extra) => (extra[0] === '--' ? ['--', ...extra] : extra);
+
   // 当前已是 Bun: 隔离态直接同进程 import, 非隔离态直接用 process.execPath 重派隔离态 Bun (不扫 PATH)
   if (typeof process.versions.bun === 'string') {
     ensureIsolatedBunfig();
@@ -287,7 +289,7 @@ const main = async () => {
         `--config=${isolatedBunfig}`,
         '--no-env-file',
         entry,
-        ...process.argv.slice(2),
+        ...bunArgs(process.argv.slice(2)),
       ],
       { CLIS_BUN_ISOLATED: '1' },
     );
@@ -304,7 +306,7 @@ const main = async () => {
         `--config=${isolatedBunfig}`,
         '--no-env-file',
         entry,
-        ...process.argv.slice(2),
+        ...bunArgs(process.argv.slice(2)),
       ],
       { CLIS_BUN_ISOLATED: '1' },
     );

@@ -51,7 +51,11 @@ bun_bin=$(find_in_abs_path bun) && {
     echo "codd: 缺少隔离配置文件 (bin/bunfig.toml), 已拒绝启动以防工作目录配置污染" >&2
     exit 1
   fi
-  CLIS_BUN_ISOLATED=1 exec "$bun_bin" --config="$root/bin/bunfig.toml" --no-env-file "$root/bin/codd.mjs" "$@"
+  export CLIS_BUN_ISOLATED=1
+  if [ "${1:-}" = "--" ]; then
+    set -- -- "$@"
+  fi
+  exec "$bun_bin" --config="$root/bin/bunfig.toml" --no-env-file "$root/bin/codd.mjs" "$@"
 }
 
 node_bin=$(find_in_abs_path node) && {

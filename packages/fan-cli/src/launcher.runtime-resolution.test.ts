@@ -86,15 +86,18 @@ describe('三入口静态防线与 POSIX 实跑对照', () => {
     expect(sh).toContain('find_abs_exec');
     expect(sh).toContain('CLIS_BUN_ISOLATED=1');
     expect(sh).toContain('bunfig.toml');
+    expect(sh).toContain('set -- -- "$@"');
 
     const cmd = readLauncher('bin/fan.cmd');
     expect(cmd).toContain('set "RUNNER=%%~$PATH:I"');
     expect(cmd).toContain('--no-env-file');
+    expect(cmd).toContain('if "%~1"=="--"');
 
     const mjs = readLauncher('bin/fan.mjs');
     expect(mjs).toContain('resolveWin32Executables');
     expect(mjs).toContain('resolvePosixExecutables');
     expect(mjs).toContain('CLIS_BUN_ISOLATED');
+    expect(mjs).toContain('bunArgs');
   });
 
   test('bin/fan 在 PATH=":$PATH" 下绝不执行 cwd 中的恶意 ./bun', () => {
@@ -117,6 +120,18 @@ describe('三入口静态防线与 POSIX 实跑对照', () => {
       );
       expect(res.status, res.stderr).toBe(0);
       expect(res.stdout).not.toContain('CWD_HIJACKED');
+
+      const dashHelp = spawnSync(
+        '/bin/sh',
+        [join(ROOT, 'bin', 'fan'), '--', '--help'],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 20_000,
+        },
+      );
+      expect(dashHelp.status).toBe(1);
+      expect(dashHelp.stderr).toContain('--help');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

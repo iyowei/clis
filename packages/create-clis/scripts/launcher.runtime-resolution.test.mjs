@@ -262,6 +262,7 @@ describe('三入口解析形态 (静态钉住)', () => {
     expect(source).toContain('-gt 40');
     expect(source).toContain('CDPATH=');
     expect(source).toContain('CLIS_BUN_ISOLATED=1');
+    expect(source).toContain('set -- -- "$@"');
     expect(source).not.toContain('command -v');
     expect(source).not.toMatch(/^\s*where\s/m);
   });
@@ -272,6 +273,7 @@ describe('三入口解析形态 (静态钉住)', () => {
     expect(source).toContain('set "RUNNER=%%~$PATH:I"');
     expect(source).toContain('if defined RUNNER set "IS_BUN=1"');
     expect(source).toContain('if defined IS_BUN set "CLIS_BUN_ISOLATED=1"');
+    expect(source).toContain('if "%~1"=="--"');
     expect(source).toContain(
       'if defined IS_BUN "%RUNNER%" "--config=%BUNFIG%" --no-env-file "%ENTRY%" %*',
     );
@@ -302,6 +304,7 @@ describe('三入口解析形态 (静态钉住)', () => {
     expect(source).toContain('process.kill(process.pid, result.signal)');
     expect(source).toContain('bunfig.toml');
     expect(source).toContain('--no-env-file');
+    expect(source).toContain('bunArgs');
 
     if (existsSync(join(ROOT, 'dist', 'create-clis.js'))) {
       const env = { ...process.env };
