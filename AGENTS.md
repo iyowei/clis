@@ -25,6 +25,7 @@ This block is written and re-added by `turbo` before repository-scoped commands 
 - 默认双包范式与三类包判定见 [包分类与发布协议](docs/designs/package-classification.md); 包间依赖方向由 `scripts/lint-dependency-direction.ts` 物理强制 ([依赖方向纪律](docs/designs/dependency-direction.md));
 - 通用多技术栈清理器双包为 `packages/sweep` (`@iyowei/sweep`) 与 `packages/sweep-cli` (`@iyowei/sweep-cli`, 命令 `sweep`, 配置环境变量 `SWEEP_CONFIG`, 默认路径 `~/.config/sweep/config.json`, 当前均标 `"private": true` 隔离于自动发布链之外);
 - **工程闸门链**: 只有一份步骤清单, 就是 `scripts/ci.ts` (本地全链、pre-push、CI 与 Release 前置门禁共用; Release 获批后额外经 `--only npm-trust` 跑 OIDC 凭据预检, 见 [开发指南](docs/development.md)「发布」章);
+- **跨工作区 CLI 契约与共享原语**: 工作区全部带 `bin` 的 CLI 包均受 [lint-cli-contracts.ts](scripts/lint-cli-contracts.ts) (`scripts/ci.ts` 的 `lint:cli` 并行闸门) 物理约束, 具体契约项以该脚本为准; 通用帮助视觉原语 (`HELP_RULE` / `createHelpStyles` / `formatExitAndDocsSection`) 由 `@iyowei/cli-i18n` 单源导出, `update` 带值旗标 (`UPDATE_VALUE_FLAGS`) 由 `@iyowei/cli-updater` 单源导出;
 - **仓内确定性工程技能 (`.agents/skills/`)**: [determinism-audit](.agents/skills/determinism-audit/SKILL.md) (技能确定性审计)、[extract-shared-package](.agents/skills/extract-shared-package/SKILL.md) (跨包共享库提炼与退化回收闭环) 与 [perf-loop](.agents/skills/perf-loop/SKILL.md) (多维度性能调优闭环);
 - 提交信息与发布链约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -35,9 +36,11 @@ This block is written and re-added by `turbo` before repository-scoped commands 
 1. **禁止隐式绑定宿主机路径风味与平台门控 (防本地 macOS 绿、Windows/Linux 红)**:
    - 纯函数与单测一旦构造固定路径样例 (如 `/Users/demo/...` 或 `C:\Users\demo\...`), 必须显式传入对应的路径风味 (`POSIX_STYLE` / `WIN32_STYLE` 或 `path.posix` / `path.win32`), 且解耦后的 `platform` 参数必须同时管住内部的 `fileURLToPath(..., { windows })` 与 `resolve`, 严禁表面注入 `platform` 却在内部继续隐式读取宿主默认 `process.platform`;
    - 仅特定 OS 支持的硬件或守护能力 (如 macOS AppleSMC / `LaunchDaemon`), 业务入口必须允许通过参数注入 (`platform` / `transport` / `persistOps`) 解耦宿主平台判定, 真实宿主机黑盒测试须按平台条件守卫 (`process.platform === 'darwin'`);
+   - 对运行期动态路径 (如 `os.homedir()` / `APPDATA` 派生路径) 做裁剪、缩写或家目录前缀折叠时, 严禁调用 `path.posix.basename` / `path.posix.dirname` 或仅按 `/` 切分拼接, 必须按 `[\\/]+` 切分或显式按宿主平台风味 (`path.posix` / `path.win32`) 处理;
 2. **隔离家目录必须覆盖 Windows 全套环境变量与大小写回退**:
    - Windows 下 `os.homedir()` 读 `USERPROFILE`, 应用配置读 `APPDATA` / `LOCALAPPDATA`, 且环境变量名存在 `PATH`/`Path`、`ComSpec`/`COMSPEC` 差异 (空串不得阻断备选变量回退);
    - 任何单测或 E2E 子进程重写 `HOME` 隔离配置状态时, 必须同步设置 `USERPROFILE: home`、`APPDATA: join(home, 'AppData', 'Roaming')`、`LOCALAPPDATA: join(home, 'AppData', 'Local')` 与 `XDG_CONFIG_HOME: join(home, '.config')`, 严防穿透 runner 真实目录或跨测试文件串扰;
+   - 等价性对比单测 (如 `--help` / `-h` 输出一致性校验) 若输出含隔离家目录派生路径及其截断片段, 多次对比调用必须复用同一隔离家目录, 严禁对各自 `mkdtempSync` 随机目录产生的输出直接做全文本相等断言;
 3. **敬畏 CI 冷启动 VM 与高并发 I/O 开销 (严禁裸奔 5000ms 默认超时)**:
    - GitHub Actions 虚拟机无热缓存且 `turbo run test` 多包并发争抢 3~4 核 CPU: macOS `/usr/bin/make` 等 `xcrun` 代理壳层在隔离空 `HOME` 下首次冷启动扫描 Xcode 可能超过 `5s`, `hdiutil`、`npm pack`、多轮子进程 E2E 同样存在秒级波动;
    - 测试调用系统工具时优先直调原生二进制 (如存在时优先取 `/Library/Developer/CommandLineTools/usr/bin/make`) 或注入内存桩; 凡派生外部进程的单测与钩子必须显式声明充裕超时 (`20_000`~`60_000ms`), `spawnSync` 必须带 `timeout` 与非交互 `stdio` (`stdin: 'ignore'`) 防止挂死;
