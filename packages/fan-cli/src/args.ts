@@ -3,23 +3,26 @@
  * 支持 `status` / `set <speed>` / `max` / `min` / `auto` / `apply` / `persist [status|install|uninstall]` /
  * `lang [system|en|zh]` / `update` 子命令, 以及 `--fan` / `--once` / `--json` / `-w` / `--lang` / `-V` / `-h`。
  */
-import {
-  type LangPreference,
-  type Locale,
-  parseLangPreference,
-  t,
-} from '@iyowei/cli-i18n';
+import { type LangPreference, type Locale, t } from '@iyowei/cli-i18n';
 
-export type FanSubcommand =
-  | 'status'
-  | 'set'
-  | 'max'
-  | 'min'
-  | 'auto'
-  | 'apply'
-  | 'persist'
-  | 'lang'
-  | 'update';
+import {
+  type FanSubcommand,
+  consumeLangOption,
+  isFlagToken,
+  parseFanIndexValue,
+  parseWatchInterval,
+  unexpectedTokenMessage,
+  validateCommandConstraints,
+} from './args-hints.ts';
+import {
+  ALL_SUBCOMMANDS,
+  NATIVE_SUBCOMMANDS,
+  SUBCOMMAND_SPECS,
+  isPassthroughSubcommand,
+} from './command-spec.ts';
+
+export type { FanSubcommand };
+export { ALL_SUBCOMMANDS, NATIVE_SUBCOMMANDS as SUBCOMMANDS, SUBCOMMAND_SPECS };
 
 export type PersistAction = 'status' | 'install' | 'uninstall';
 
@@ -42,197 +45,187 @@ export interface CliOptions {
 export type ParseResult =
   { ok: true; options: CliOptions } | { ok: false; message: string };
 
-const SUBCOMMANDS: ReadonlySet<string> = new Set([
-  'status',
-  'set',
-  'max',
-  'min',
-  'auto',
-  'apply',
-  'persist',
-]);
-
 const PERSIST_ACTIONS: ReadonlySet<string> = new Set([
   'status',
   'install',
   'uninstall',
 ]);
 
-const MUTATING_COMMANDS: ReadonlySet<FanSubcommand> = new Set([
-  'set',
-  'max',
-  'min',
-  'auto',
-]);
-
-function parseFanIndex(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const val = Number(trimmed);
-  return Number.isSafeInteger(val) && val >= 0 ? val : null;
-}
-
-function parseWatchInterval(raw: string): number | null {
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num < 0.1 || num > 3600) return null;
-  return num;
-}
-
-function isFlagToken(token: string): boolean {
-  return (
-    token === '-h' ||
-    token === '--help' ||
-    token === '-V' ||
-    token === '--version' ||
-    token === '--fixed' ||
-    token === '--once' ||
-    token === '--no-save' ||
-    token === '--json' ||
-    token === '--fan' ||
-    token.startsWith('--fan=') ||
-    token === '-w' ||
-    token === '--watch' ||
-    token.startsWith('--watch=') ||
-    token === '--lang' ||
-    token.startsWith('--lang=')
-  );
-}
-
-function parseLangValue(
-  raw: string,
+function parseEarlyPassthrough(
+  argv: readonly string[],
   locale: Locale,
-): { ok: true; value: LangPreference } | { ok: false; message: string } {
-  const parsed = parseLangPreference(raw);
-  if (parsed === null) {
-    return {
-      ok: false,
-      message: t(
-        locale,
-        `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
-        `Invalid --lang value "${raw}" (expected: system | en | zh)`,
-      ),
-    };
-  }
-  return { ok: true, value: parsed };
-}
+): ParseResult | null {
+  let lang: LangPreference | undefined;
+  let json = false;
+  let help = false;
+  let version = false;
+  let afterRootDash = false;
+  let i = 0;
 
-function parseFanIndexValue(
-  raw: string,
-  locale: Locale,
-): { ok: true; value: number } | { ok: false; message: string } {
-  const parsed = parseFanIndex(raw);
-  if (parsed === null) {
-    return {
-      ok: false,
-      message: t(locale, `无效的风扇编号: ${raw}`, `Invalid fan index: ${raw}`),
-    };
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg === '--') {
+      afterRootDash = true;
+      i += 1;
+      break;
+    }
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+      i += 1;
+      continue;
+    }
+    if (arg === '-V' || arg === '--version') {
+      version = true;
+      i += 1;
+      continue;
+    }
+    if (arg === '--json') {
+      json = true;
+      i += 1;
+      continue;
+    }
+    const langTok = consumeLangOption(argv, i, locale);
+    if (langTok.matched) {
+      if (!langTok.ok) return { ok: false, message: langTok.message };
+      if ('missing' in langTok) return null;
+      lang = langTok.value;
+      i = langTok.nextIndex;
+      continue;
+    }
+    break;
   }
-  return { ok: true, value: parsed };
-}
 
-function validateCommandConstraints(input: {
-  resolvedCommand: FanSubcommand;
-  speed: string | undefined;
-  watchSeconds: number | undefined;
-  fixed: boolean;
-  once: boolean;
-  fanIndex: number | undefined;
-  locale: Locale;
-}): string | null {
-  const {
-    resolvedCommand,
-    speed,
-    watchSeconds,
-    fixed,
-    once,
-    fanIndex,
-    locale,
-  } = input;
-  if (resolvedCommand === 'set' && speed === undefined) {
-    return t(
-      locale,
-      'set 子命令缺少目标转速 (例如 fan set 3000 或 fan set 60%)',
-      "Missing target speed for 'set' (e.g. fan set 3000 or fan set 60%)",
-    );
-  }
-  if (fixed && resolvedCommand !== 'set' && resolvedCommand !== 'min') {
-    return t(
-      locale,
-      '--fixed 仅支持用于 set 或 min',
-      '--fixed can only be used with set or min',
-    );
-  }
-  if (watchSeconds !== undefined && resolvedCommand !== 'status') {
-    return t(
-      locale,
-      '--watch 仅支持与 status 配合使用',
-      '--watch can only be used with status',
-    );
-  }
-  if (once && !MUTATING_COMMANDS.has(resolvedCommand)) {
-    return t(
-      locale,
-      '--once / --no-save 仅支持用于 set / max / min / auto',
-      '--once / --no-save can only be used with set, max, min, or auto',
-    );
-  }
-  if (
-    fanIndex !== undefined &&
-    (resolvedCommand === 'apply' || resolvedCommand === 'persist')
-  ) {
-    return t(
-      locale,
-      `--fan 不适用于 ${resolvedCommand} 子命令`,
-      `--fan cannot be used with '${resolvedCommand}'`,
-    );
-  }
-  return null;
-}
+  const head = argv[i];
+  if (!isPassthroughSubcommand(head)) return null;
 
-function unexpectedTokenMessage(
-  arg: string,
-  command: FanSubcommand | undefined,
-  locale: Locale,
-): string {
-  if (arg.startsWith('-')) {
-    return t(locale, `未知选项: ${arg}`, `Unknown option: ${arg}`);
+  const passthroughValueFlags = SUBCOMMAND_SPECS[head].passthroughValueFlags;
+  const rest = argv.slice(i + 1);
+  const forwarded: string[] = [];
+  let afterDashDash = afterRootDash;
+  let j = 0;
+  while (j < rest.length) {
+    const tok = rest[j]!;
+    if (!afterDashDash && tok === '--') {
+      afterDashDash = true;
+      forwarded.push(tok);
+      j += 1;
+      continue;
+    }
+    const prevExpectsValue =
+      !afterDashDash &&
+      j > 0 &&
+      (passthroughValueFlags?.has(rest[j - 1]!) ?? false);
+    if (prevExpectsValue) {
+      forwarded.push(tok);
+      j += 1;
+      continue;
+    }
+    if (!afterDashDash && (tok === '-V' || tok === '--version')) {
+      version = true;
+      j += 1;
+      continue;
+    }
+    if (!afterDashDash && tok === '--json') {
+      json = true;
+      j += 1;
+      continue;
+    }
+    forwarded.push(tok);
+    j += 1;
   }
-  if (command === undefined) {
-    return t(locale, `未知子命令: ${arg}`, `Unknown subcommand: ${arg}`);
+  if (afterRootDash && forwarded[0] !== '--') {
+    forwarded.unshift('--');
   }
-  return t(locale, `多余的参数: ${arg}`, `Unexpected argument: ${arg}`);
-}
+  if (help && !afterRootDash) {
+    forwarded.unshift('--help');
+  }
+  if (lang !== undefined) {
+    forwarded.unshift('--lang', lang);
+  }
 
-function parseEarlyPassthrough(argv: readonly string[]): ParseResult | null {
-  if (argv[0] === 'update') {
+  if (head === 'update') {
     return {
       ok: true,
       options: {
         command: 'update',
         fixed: false,
         once: false,
-        json: false,
-        updateArgs: argv.slice(1),
+        json,
+        ...(lang !== undefined ? { lang } : {}),
+        updateArgs: forwarded,
         help: false,
-        version: false,
+        version,
       },
     };
   }
-  if (argv[0] === 'lang') {
-    return {
-      ok: true,
-      options: {
-        command: 'lang',
-        fixed: false,
-        once: false,
-        json: false,
-        langArgs: argv.slice(1),
-        help: false,
-        version: false,
-      },
-    };
+  return {
+    ok: true,
+    options: {
+      command: 'lang',
+      fixed: false,
+      once: false,
+      json,
+      ...(lang !== undefined ? { lang } : {}),
+      langArgs: forwarded,
+      help: false,
+      version,
+    },
+  };
+}
+
+interface PositionalParseState {
+  command: FanSubcommand | undefined;
+  speed: string | undefined;
+  persistAction: PersistAction | undefined;
+}
+
+function invalidWatchError(raw: string, locale: Locale): string {
+  return t(
+    locale,
+    `无效的轮询间隔: ${raw} (支持 0.1–3600 秒, 如 -w 1 或 -w 1s)`,
+    `Invalid watch interval: ${raw} (expected 0.1–3600 seconds, e.g. -w 1 or -w 1s)`,
+  );
+}
+
+function consumePositionalToken(
+  token: string,
+  state: PositionalParseState,
+  afterDashDash: boolean,
+  locale: Locale,
+): string | null {
+  if (state.command === undefined && NATIVE_SUBCOMMANDS.has(token)) {
+    state.command = token as FanSubcommand;
+    return null;
   }
-  return null;
+  const spec =
+    state.command !== undefined ? SUBCOMMAND_SPECS[state.command] : undefined;
+  const canTakeSpeed =
+    afterDashDash || !token.startsWith('-') || /^-\d/.test(token);
+  if (
+    spec?.requiresSpeed === true &&
+    state.speed === undefined &&
+    canTakeSpeed
+  ) {
+    state.speed = token;
+    return null;
+  }
+  const canTakePersist = afterDashDash || !token.startsWith('-');
+  if (
+    spec?.acceptsPersistAction === true &&
+    state.persistAction === undefined &&
+    canTakePersist
+  ) {
+    if (!PERSIST_ACTIONS.has(token)) {
+      return t(
+        locale,
+        `persist 子命令不支持动作 ${token} (可选: status / install / uninstall)`,
+        `Unsupported 'persist' action "${token}" (expected: status | install | uninstall)`,
+      );
+    }
+    state.persistAction = token as PersistAction;
+    return null;
+  }
+  return unexpectedTokenMessage(token, state.command, locale, afterDashDash);
 }
 
 /** 解析命令行参数为强类型 `CliOptions` */
@@ -240,12 +233,14 @@ export function parseArgs(
   argv: readonly string[],
   locale: Locale = 'zh',
 ): ParseResult {
-  const early = parseEarlyPassthrough(argv);
+  const early = parseEarlyPassthrough(argv, locale);
   if (early !== null) return early;
 
-  let command: FanSubcommand | undefined;
-  let speed: string | undefined;
-  let persistAction: PersistAction | undefined;
+  const pos: PositionalParseState = {
+    command: undefined,
+    speed: undefined,
+    persistAction: undefined,
+  };
   let fanIndex: number | undefined;
   let fixed = false;
   let once = false;
@@ -269,30 +264,31 @@ export function parseArgs(
       once = true;
     } else if (arg === '--json') {
       json = true;
-    } else if (arg === '--lang') {
-      const next = argv[i + 1];
-      if (next === undefined || next === '' || next.startsWith('-')) {
-        return {
-          ok: false,
-          message: t(
-            locale,
-            '参数 --lang 缺少取值 (可选值: system | en | zh)',
-            'Option --lang requires a value (expected: system | en | zh)',
-          ),
-        };
+    } else if (arg === '--lang' || arg.startsWith('--lang=')) {
+      const langTok = consumeLangOption(argv, i, locale);
+      if (langTok.matched) {
+        if (!langTok.ok) return { ok: false, message: langTok.message };
+        if ('missing' in langTok) {
+          return {
+            ok: false,
+            message: t(
+              locale,
+              '参数 --lang 缺少取值 (可选值: system | en | zh)',
+              'Option --lang requires a value (expected: system | en | zh)',
+            ),
+          };
+        }
+        lang = langTok.value;
+        i = langTok.nextIndex;
+        continue;
       }
-      const res = parseLangValue(next, locale);
-      if (!res.ok) return res;
-      lang = res.value;
-      i += 2;
-      continue;
-    } else if (arg.startsWith('--lang=')) {
-      const res = parseLangValue(arg.slice('--lang='.length), locale);
-      if (!res.ok) return res;
-      lang = res.value;
     } else if (arg === '--fan') {
       const next = argv[i + 1];
-      if (next === undefined) {
+      if (
+        next === undefined ||
+        next === '' ||
+        (next.startsWith('-') && !/^-\d/.test(next))
+      ) {
         return {
           ok: false,
           message: t(
@@ -311,101 +307,72 @@ export function parseArgs(
       const res = parseFanIndexValue(arg.slice('--fan='.length), locale);
       if (!res.ok) return res;
       fanIndex = res.value;
+    } else if (arg === '--') {
+      for (let restIdx = i + 1; restIdx < argv.length; restIdx += 1) {
+        const err = consumePositionalToken(argv[restIdx]!, pos, true, locale);
+        if (err !== null) return { ok: false, message: err };
+      }
+      break;
     } else if (arg === '-w' || arg === '--watch') {
       const next = argv[i + 1];
-      if (next !== undefined && !SUBCOMMANDS.has(next) && !isFlagToken(next)) {
+      const looksLikeOption =
+        next !== undefined && next.startsWith('-') && !/^-\d/.test(next);
+      if (
+        next !== undefined &&
+        !NATIVE_SUBCOMMANDS.has(next) &&
+        !isPassthroughSubcommand(next) &&
+        !looksLikeOption &&
+        !isFlagToken(next)
+      ) {
         const parsedWatch = parseWatchInterval(next);
         if (parsedWatch !== null) {
           watchSeconds = parsedWatch;
           i += 2;
           continue;
         }
-        if (/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(next)) {
-          return {
-            ok: false,
-            message: t(
-              locale,
-              `无效的轮询间隔: ${next}`,
-              `Invalid watch interval: ${next}`,
-            ),
-          };
-        }
+        return { ok: false, message: invalidWatchError(next, locale) };
       }
       watchSeconds = 1.0;
     } else if (arg.startsWith('--watch=')) {
       const raw = arg.slice('--watch='.length);
       const parsed = parseWatchInterval(raw);
       if (parsed === null) {
-        return {
-          ok: false,
-          message: t(
-            locale,
-            `无效的轮询间隔: ${raw}`,
-            `Invalid watch interval: ${raw}`,
-          ),
-        };
+        return { ok: false, message: invalidWatchError(raw, locale) };
       }
       watchSeconds = parsed;
-    } else if (arg === 'update' || arg === 'lang') {
-      if (!hasHelpFlag) {
-        return {
-          ok: false,
-          message:
-            arg === 'update'
-              ? t(
-                  locale,
-                  'update 必须作为首个子命令使用 (用法: fan update [--check])',
-                  "'update' must be the first subcommand (usage: fan update [--check])",
-                )
-              : t(
-                  locale,
-                  'lang 必须作为首个子命令使用 (用法: fan lang [system|en|zh])',
-                  "'lang' must be the first subcommand (usage: fan lang [system|en|zh])",
-                ),
-        };
-      }
-    } else if (command === undefined && SUBCOMMANDS.has(arg)) {
-      command = arg as FanSubcommand;
-    } else if (
-      command === 'set' &&
-      speed === undefined &&
-      (!arg.startsWith('-') || /^-\d/.test(arg))
-    ) {
-      speed = arg;
-    } else if (
-      command === 'persist' &&
-      persistAction === undefined &&
-      !arg.startsWith('-')
-    ) {
-      if (!PERSIST_ACTIONS.has(arg)) {
-        return {
-          ok: false,
-          message: t(
-            locale,
-            `persist 子命令不支持动作 ${arg} (可选: status / install / uninstall)`,
-            `Unsupported 'persist' action "${arg}" (expected: status | install | uninstall)`,
-          ),
-        };
-      }
-      persistAction = arg as PersistAction;
-    } else {
+    } else if (isPassthroughSubcommand(arg) && !hasHelpFlag) {
       return {
         ok: false,
-        message: unexpectedTokenMessage(arg, command, locale),
+        message:
+          arg === 'update'
+            ? t(
+                locale,
+                'update 必须作为首个子命令使用 (用法: fan update [--check])',
+                "'update' must be the first subcommand (usage: fan update [--check])",
+              )
+            : t(
+                locale,
+                'lang 必须作为首个子命令使用 (用法: fan lang [system|en|zh])',
+                "'lang' must be the first subcommand (usage: fan lang [system|en|zh])",
+              ),
       };
+    } else if (!isPassthroughSubcommand(arg)) {
+      const err = consumePositionalToken(arg, pos, false, locale);
+      if (err !== null) return { ok: false, message: err };
     }
     i += 1;
   }
 
-  const resolvedCommand = command ?? 'status';
-  if (resolvedCommand === 'persist' && persistAction === undefined) {
-    persistAction = 'status';
-  }
+  const resolvedCommand = pos.command ?? 'status';
+  const persistAction =
+    resolvedCommand === 'persist' && pos.persistAction === undefined
+      ? 'status'
+      : pos.persistAction;
 
   if (!help && !version) {
     const constraintErr = validateCommandConstraints({
       resolvedCommand,
-      speed,
+      speed: pos.speed,
       watchSeconds,
       fixed,
       once,
@@ -419,7 +386,7 @@ export function parseArgs(
     ok: true,
     options: {
       command: resolvedCommand,
-      speed,
+      speed: pos.speed,
       persistAction,
       fanIndex,
       fixed,

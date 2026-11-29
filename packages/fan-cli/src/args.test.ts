@@ -71,13 +71,15 @@ describe('parseArgs 正常路由', () => {
     });
   });
 
-  test('支持 -w / --watch 缺省间隔与自定义秒数', () => {
+  test('支持 -w / --watch 缺省间隔、s 单位后缀与自定义秒数', () => {
     expectParsed(['status', '-w'], { watchSeconds: 1 });
+    expectParsed(['status', '-w', '1s'], { watchSeconds: 1 });
+    expectParsed(['status', '--watch=0.5s'], { watchSeconds: 0.5 });
     expectParsed(['status', '--watch=0.5'], { watchSeconds: 0.5 });
     expectParsed(['-w', '2'], { watchSeconds: 2 });
   });
 
-  test('支持 update 透传与 -V / -h', () => {
+  test('支持前置 --lang / --json 透传到 update 与 lang 子命令', () => {
     expect(parseArgs(['update', '--check'])).toEqual({
       ok: true,
       options: {
@@ -86,6 +88,32 @@ describe('parseArgs 正常路由', () => {
         once: false,
         json: false,
         updateArgs: ['--check'],
+        help: false,
+        version: false,
+      },
+    });
+    expect(parseArgs(['--lang', 'en', 'update', '--check', '--json'])).toEqual({
+      ok: true,
+      options: {
+        command: 'update',
+        fixed: false,
+        once: false,
+        json: true,
+        lang: 'en',
+        updateArgs: ['--lang', 'en', '--check'],
+        help: false,
+        version: false,
+      },
+    });
+    expect(parseArgs(['--lang=en', 'lang', '--json'])).toEqual({
+      ok: true,
+      options: {
+        command: 'lang',
+        fixed: false,
+        once: false,
+        json: true,
+        lang: 'en',
+        langArgs: ['--lang', 'en'],
         help: false,
         version: false,
       },
@@ -100,10 +128,40 @@ describe('parseArgs 正常路由', () => {
       ok: true,
       options: { help: true },
     });
+    expect(parseArgs(['lang', '--version'])).toMatchObject({
+      ok: true,
+      options: { command: 'lang', version: true },
+    });
+    expect(parseArgs(['update', '-V'])).toMatchObject({
+      ok: true,
+      options: { command: 'update', version: true },
+    });
+    expect(parseArgs(['lang', '--', '--version'])).toMatchObject({
+      ok: true,
+      options: { command: 'lang', version: false },
+    });
   });
 });
 
 describe('parseArgs 错误拦截', () => {
+  test('对新手高频误输入给出指向正确子命令的提示', () => {
+    const stop = parseArgs(['stop']);
+    expect(stop.ok).toBe(false);
+    if (!stop.ok) expect(stop.message).toContain('fan auto');
+
+    const full = parseArgs(['full']);
+    expect(full.ok).toBe(false);
+    if (!full.ok) expect(full.message).toContain('fan max');
+
+    const pct = parseArgs(['60%']);
+    expect(pct.ok).toBe(false);
+    if (!pct.ok) expect(pct.message).toContain('fan set 60%');
+
+    const enStop = parseArgs(['reset'], 'en');
+    expect(enStop.ok).toBe(false);
+    if (!enStop.ok) expect(enStop.message).toContain('fan auto');
+  });
+
   test('拒绝缺失转速、未知选项、无效组合 (--once / --fan / --watch / persist) 与非首位置 update', () => {
     expect(parseArgs(['set']).ok).toBe(false);
     expect(parseArgs(['max', '-w']).ok).toBe(false);
@@ -130,5 +188,42 @@ describe('parseArgs 错误拦截', () => {
 
     // 负数转速参数应作为 speed 交给转速校验, 而非误报未知选项
     expectParsed(['set', '-100'], { command: 'set', speed: '-100' });
+
+    // POSIX -- 结束符将后续参数按位置参数解析, 且 -w / --watch= 非法间隔提示统一
+    expectParsed(['set', '--', '3000'], { command: 'set', speed: '3000' });
+    expectParsed(['set', '--', '-100'], { command: 'set', speed: '-100' });
+    const badWatchShort = parseArgs(['status', '-w', '500ms']);
+    const badWatchEq = parseArgs(['status', '--watch=500ms']);
+    expect(badWatchShort).toEqual(badWatchEq);
+    expect(badWatchShort.ok).toBe(false);
+    if (!badWatchShort.ok) {
+      expect(badWatchShort.message).toContain('0.1');
+    }
+    expectParsed(['status', '-w', '--'], {
+      command: 'status',
+      watchSeconds: 1,
+    });
+    expect(parseArgs(['status', '-w', '--', 'extra']).ok).toBe(false);
+    const badPreWatch = parseArgs(['-w', 'abc']);
+    expect(badPreWatch.ok).toBe(false);
+    if (!badPreWatch.ok) {
+      expect(badPreWatch.message).toContain('0.1');
+    }
+    const statusWatchUnknownOpt = parseArgs(['status', '-w', '--foo']);
+    expect(statusWatchUnknownOpt.ok).toBe(false);
+    if (!statusWatchUnknownOpt.ok) {
+      expect(statusWatchUnknownOpt.message).toContain('--foo');
+      expect(statusWatchUnknownOpt.message).not.toContain('0.1');
+    }
+    const fanMissingHelp = parseArgs(['status', '--fan', '--help'], 'en');
+    expect(fanMissingHelp.ok).toBe(false);
+    if (!fanMissingHelp.ok) {
+      expect(fanMissingHelp.message).toContain('requires a fan index');
+    }
+    const fanNegIndex = parseArgs(['status', '--fan', '-1'], 'en');
+    expect(fanNegIndex.ok).toBe(false);
+    if (!fanNegIndex.ok) {
+      expect(fanNegIndex.message).toContain('Invalid fan index: -1');
+    }
   });
 });
