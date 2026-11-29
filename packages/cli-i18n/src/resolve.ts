@@ -57,7 +57,18 @@ export function resolveLangConfigPath(options: {
       'lang.json',
     );
   }
-  return posix.join(home, '.config', options.toolName, 'lang.json');
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim();
+  const honorXdg =
+    xdgConfig !== undefined &&
+    xdgConfig !== '' &&
+    xdgConfig.startsWith('/') &&
+    (options.homedir === undefined ||
+      xdgConfig === home ||
+      xdgConfig.startsWith(`${home}/`));
+  const configRoot = honorXdg
+    ? posix.normalize(xdgConfig)
+    : posix.join(home, '.config');
+  return posix.join(configRoot, options.toolName, 'lang.json');
 }
 
 /** 读取已保存的语言偏好; 文件不存在或损坏时安全返回 `null` (视为默认 `'system'`) */
@@ -99,7 +110,7 @@ export function resolveCliLocale(
     resolveLangConfigPath({
       toolName: options.toolName,
       platform,
-      homedir: home,
+      homedir: options.homedir,
       env,
     });
   const system =

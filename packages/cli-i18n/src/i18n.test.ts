@@ -18,6 +18,7 @@ import {
   padStartDisplay,
   parseLangPreference,
   resolveCliLocale,
+  resolveLangConfigPath,
   runLangCommand,
   stripLangArgs,
 } from './index.ts';
@@ -310,5 +311,23 @@ describe('按工具独立持久化、四层优先级与 lang 子命令', () => {
         expect(cols.size, `${binName}/${locale} 右栏未对齐`).toBe(1);
       }
     }
+  });
+
+  test('resolveLangConfigPath 在 POSIX 下遵循 XDG_CONFIG_HOME 且兼容隔离单测 homedir', () => {
+    expect(
+      resolveLangConfigPath({
+        toolName: 'fan',
+        platform: 'darwin',
+        env: { XDG_CONFIG_HOME: '/tmp/xdg-cfg' },
+      }),
+    ).toBe('/tmp/xdg-cfg/fan/lang.json');
+    expect(
+      resolveLangConfigPath({
+        toolName: 'fan',
+        platform: 'darwin',
+        homedir: '/Users/alice',
+        env: { XDG_CONFIG_HOME: '/Users/alice/.xdg' },
+      }),
+    ).toBe('/Users/alice/.xdg/fan/lang.json');
   });
 });
