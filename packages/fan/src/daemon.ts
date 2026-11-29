@@ -121,12 +121,14 @@ function assertDarwin(
     throw new FanError(
       'UNSUPPORTED_PLATFORM',
       `macOS LaunchDaemon 仅支持 darwin 平台 (当前: ${platform})`,
+      { details: { reason: 'unsupported_platform', platform } },
     );
   }
   if (!existsFn(python3Bin)) {
     throw new FanError(
       'SMC_UNAVAILABLE',
       `缺少系统 Python 运行时 (${python3Bin})`,
+      { details: { reason: 'missing_python', path: python3Bin } },
     );
   }
 }
@@ -256,6 +258,7 @@ function runPrivilegedPython(
     throw new FanError(
       'PERMISSION_DENIED',
       `管理 LaunchDaemon 需要 root 权限, 但找不到 ${paths.sudoBin}`,
+      { details: { reason: 'missing_sudo', path: paths.sudoBin } },
     );
   }
   const cmd = isRoot ? paths.python3Bin : paths.sudoBin;
@@ -272,18 +275,31 @@ function runPrivilegedPython(
     throw new FanError(
       'DAEMON_FAILED',
       `执行 ${cmd} 失败: ${res.error.message}`,
-      { cause: res.error },
+      {
+        cause: res.error,
+        details: {
+          reason: 'daemon_failed',
+          detail: `${cmd}: ${res.error.message}`,
+        },
+      },
     );
   }
   if (res.status !== 0) {
     const msg = (res.stderr ?? '').trim();
+    const denied = !isRoot && /password|sudoers|terminal/i.test(msg);
     throw new FanError(
-      !isRoot && /password|sudoers|terminal/i.test(msg)
-        ? 'PERMISSION_DENIED'
-        : 'DAEMON_FAILED',
+      denied ? 'PERMISSION_DENIED' : 'DAEMON_FAILED',
       msg !== ''
         ? msg
         : `操作 LaunchDaemon 失败 (退出码 ${String(res.status)})`,
+      {
+        details: denied
+          ? { reason: 'sudo_denied', detail: msg }
+          : {
+              reason: 'daemon_failed',
+              detail: msg !== '' ? msg : `exit code ${String(res.status)}`,
+            },
+      },
     );
   }
 }

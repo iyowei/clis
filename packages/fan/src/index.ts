@@ -16,7 +16,13 @@ export {
   installPersistDaemon,
   uninstallPersistDaemon,
 } from './daemon.ts';
-export { type FanErrorCode, FanError, isFanError } from './errors.ts';
+export {
+  type FanErrorCode,
+  type FanErrorDetails,
+  type FanErrorOptions,
+  FanError,
+  isFanError,
+} from './errors.ts';
 export {
   type AppleSmcDeps,
   MACOS_PGREP_BIN,

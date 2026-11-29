@@ -38,7 +38,7 @@ describe('parseSpeedSpec', () => {
     expect(parseSpeedSpec('100%')).toEqual({ kind: 'percent', percent: 100 });
   });
 
-  test('拒绝空串、负数、NaN 与超界百分比', () => {
+  test('拒绝空串、负数、NaN 与超界百分比并附带结构化 details', () => {
     for (const bad of [
       '',
       '   ',
@@ -51,16 +51,38 @@ describe('parseSpeedSpec', () => {
       '101%',
       '-1%',
       '%',
-      '+50',
-      '+500rpm',
-      '+25%',
     ]) {
       try {
         parseSpeedSpec(bad);
         throw new Error(`Expected failure for ${bad}`);
       } catch (err) {
         expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('INVALID_SPEED');
+        if (isFanError(err)) {
+          expect(err.code).toBe('INVALID_SPEED');
+          expect(err.details?.reason).toBeDefined();
+        }
+      }
+    }
+
+    for (const rel of ['+50', '+500rpm', '+25%']) {
+      try {
+        parseSpeedSpec(rel);
+        throw new Error(`Expected relative rejection for ${rel}`);
+      } catch (err) {
+        expect(isFanError(err) && err.details?.reason).toBe(
+          'relative_speed_unsupported',
+        );
+      }
+    }
+
+    for (const malformed of ['abc', 'rpm']) {
+      try {
+        parseSpeedSpec(malformed);
+        throw new Error(`Expected invalid_speed_format for ${malformed}`);
+      } catch (err) {
+        expect(isFanError(err) && err.details?.reason).toBe(
+          'invalid_speed_format',
+        );
       }
     }
   });

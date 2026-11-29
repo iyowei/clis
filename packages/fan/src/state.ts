@@ -55,6 +55,13 @@ export function readPersistedState(
     throw new FanError(
       'STATE_CORRUPT',
       `持久化状态路径不得为符号链接: ${statePath}`,
+      {
+        details: {
+          reason: 'state_corrupt',
+          path: statePath,
+          detail: 'symlink',
+        },
+      },
     );
   }
   let parsed: unknown;
@@ -64,11 +71,24 @@ export function readPersistedState(
     throw new FanError(
       'STATE_CORRUPT',
       `持久化状态文件损坏 (非合法 JSON): ${statePath}`,
-      { cause: error },
+      {
+        cause: error,
+        details: {
+          reason: 'state_corrupt',
+          path: statePath,
+          detail: 'invalid JSON',
+        },
+      },
     );
   }
   if (parsed === null || typeof parsed !== 'object') {
-    throw new FanError('STATE_CORRUPT', `持久化状态格式异常: ${statePath}`);
+    throw new FanError('STATE_CORRUPT', `持久化状态格式异常: ${statePath}`, {
+      details: {
+        reason: 'state_corrupt',
+        path: statePath,
+        detail: 'expected object',
+      },
+    });
   }
   const obj = parsed as Record<string, unknown>;
   if (
@@ -80,6 +100,13 @@ export function readPersistedState(
     throw new FanError(
       'STATE_CORRUPT',
       `持久化状态版本或字段不合法: ${statePath}`,
+      {
+        details: {
+          reason: 'state_corrupt',
+          path: statePath,
+          detail: 'unsupported schema',
+        },
+      },
     );
   }
   const cleanFans: Record<string, PersistedFanEntry> = Object.create(
@@ -90,6 +117,13 @@ export function readPersistedState(
       throw new FanError(
         'STATE_CORRUPT',
         `持久化状态中风扇 ${k} 条目不合法: ${statePath}`,
+        {
+          details: {
+            reason: 'state_corrupt',
+            path: statePath,
+            detail: `invalid fan entry '${k}'`,
+          },
+        },
       );
     }
     cleanFans[k] = v;
@@ -123,12 +157,25 @@ export function mergePersistedState(
 function assertNoSymlinkPath(statePath: string): void {
   const parent = dirname(statePath);
   if (existsSync(parent) && lstatSync(parent).isSymbolicLink()) {
-    throw new FanError('STATE_CORRUPT', `持久化目录不得为符号链接: ${parent}`);
+    throw new FanError('STATE_CORRUPT', `持久化目录不得为符号链接: ${parent}`, {
+      details: {
+        reason: 'state_corrupt',
+        path: parent,
+        detail: 'symlink directory',
+      },
+    });
   }
   if (existsSync(statePath) && lstatSync(statePath).isSymbolicLink()) {
     throw new FanError(
       'STATE_CORRUPT',
       `持久化状态文件不得为符号链接: ${statePath}`,
+      {
+        details: {
+          reason: 'state_corrupt',
+          path: statePath,
+          detail: 'symlink',
+        },
+      },
     );
   }
 }
@@ -245,6 +292,7 @@ export function createMacOsFanStateStore(
         throw new FanError(
           'PERMISSION_DENIED',
           `写入持久化状态需要 root 权限, 但找不到 ${sudoBin}`,
+          { details: { reason: 'missing_sudo', path: sudoBin } },
         );
       }
       // 保留 stdin='inherit' 供 sudo 交互式密码/Touch ID 提示, 内容经 argv 传递 (无机密)
@@ -261,16 +309,26 @@ export function createMacOsFanStateStore(
         throw new FanError(
           'DAEMON_FAILED',
           `写入持久化状态进程失败: ${res.error.message}`,
-          { cause: res.error },
+          {
+            cause: res.error,
+            details: { reason: 'daemon_failed', detail: res.error.message },
+          },
         );
       }
       if (res.status !== 0) {
         const msg = (res.stderr ?? '').trim();
+        const denied = /password|sudoers|terminal/i.test(msg);
         throw new FanError(
-          /password|sudoers|terminal/i.test(msg)
-            ? 'PERMISSION_DENIED'
-            : 'DAEMON_FAILED',
+          denied ? 'PERMISSION_DENIED' : 'DAEMON_FAILED',
           msg !== '' ? msg : `写入持久化状态失败: ${statePath}`,
+          {
+            details: denied
+              ? { reason: 'sudo_denied', detail: msg }
+              : {
+                  reason: 'daemon_failed',
+                  detail: msg !== '' ? msg : `Failed to write ${statePath}`,
+                },
+          },
         );
       }
     },

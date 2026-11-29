@@ -34,12 +34,14 @@ function assertSupportedHost(
     throw new FanError(
       'UNSUPPORTED_PLATFORM',
       `fan 仅支持 macOS AppleSMC (当前平台: ${platform})`,
+      { details: { reason: 'unsupported_platform', platform } },
     );
   }
   if (!exists(python3Bin)) {
     throw new FanError(
       'SMC_UNAVAILABLE',
       `缺少系统 Python 运行时 (${python3Bin}), 无法访问 AppleSMC`,
+      { details: { reason: 'missing_python', path: python3Bin } },
     );
   }
 }
@@ -52,11 +54,22 @@ function parseFansOutput(raw: string): FanInfo[] {
     throw new FanError(
       'SMC_COMMAND_FAILED',
       `AppleSMC 返回了无效 JSON: ${raw.trim() || '(empty)'}`,
-      { cause: error },
+      {
+        cause: error,
+        details: {
+          reason: 'smc_command_failed',
+          detail: `Invalid JSON: ${raw.trim() || '(empty)'}`,
+        },
+      },
     );
   }
   if (!Array.isArray(parsed)) {
-    throw new FanError('SMC_COMMAND_FAILED', 'AppleSMC 返回格式异常 (非数组)');
+    throw new FanError('SMC_COMMAND_FAILED', 'AppleSMC 返回格式异常 (非数组)', {
+      details: {
+        reason: 'smc_command_failed',
+        detail: 'Unexpected non-array response from AppleSMC',
+      },
+    });
   }
   return parsed as FanInfo[];
 }
@@ -74,6 +87,7 @@ function runSmcPayload(
     throw new FanError(
       'PERMISSION_DENIED',
       `修改风扇转速需要 root 权限, 但找不到 ${deps.sudoBin}`,
+      { details: { reason: 'missing_sudo', path: deps.sudoBin } },
     );
   }
 
@@ -100,7 +114,15 @@ function runSmcPayload(
       isTimeout
         ? `${elevate ? '写入' : '读取'} AppleSMC 超时 (${timeoutMs}ms)`
         : `执行 ${command} 失败: ${result.error.message}`,
-      { cause: result.error },
+      {
+        cause: result.error,
+        details: isTimeout
+          ? { reason: 'smc_timeout', timeoutMs, elevate }
+          : {
+              reason: 'smc_command_failed',
+              detail: `${command}: ${result.error.message}`,
+            },
+      },
     );
   }
   if (result.status !== 0) {
@@ -114,9 +136,14 @@ function runSmcPayload(
       throw new FanError(
         'PERMISSION_DENIED',
         `sudo 提权失败: ${detail || '需要交互输入管理员密码'}`,
+        { details: { reason: 'sudo_denied', detail } },
       );
     }
     const code = result.status === 2 ? 'SMC_UNAVAILABLE' : 'SMC_COMMAND_FAILED';
+    const exitDetail =
+      result.signal !== null
+        ? `signal ${result.signal}`
+        : `exit code ${String(result.status)}`;
     const reason =
       result.signal !== null
         ? `信号 ${result.signal}`
@@ -124,6 +151,15 @@ function runSmcPayload(
     throw new FanError(
       code,
       detail !== '' ? detail : `AppleSMC 调用失败 (${reason})`,
+      {
+        details: {
+          reason:
+            code === 'SMC_UNAVAILABLE'
+              ? 'smc_service_unavailable'
+              : 'smc_command_failed',
+          detail: detail !== '' ? detail : exitDetail,
+        },
+      },
     );
   }
   return parseFansOutput(result.stdout ?? '');
