@@ -8,14 +8,18 @@
  * 5. 检查独立模块不含消费方业务专有词泄漏, 且保留配套独立单元测试 (*.test.ts)。
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, normalize, relative, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 
 import {
   deriveDomainLeakTerms,
   findMatchedTerms,
   stripSourceComments,
 } from './domain-terms.ts';
-import { resolveRelativeModuleTarget, walkTsFiles } from './fs-utils.ts';
+import {
+  resolveRelativeModuleTarget,
+  walkFilesUnder,
+  walkTsFiles,
+} from './fs-utils.ts';
 import { extractModuleSpecifiers } from './import-parser.ts';
 import { countSloc, tokenizeSource } from './lexer.ts';
 import type { WorkspaceGraph, WorkspacePackageNode } from './types.ts';
@@ -55,6 +59,9 @@ function findOwningConsumerPackage(
   );
 }
 
+const TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|mts|js|mjs)$/;
+const CODE_FILE_RE = /\.(?:ts|tsx|mts|js|jsx|mjs)$/;
+
 function verifyStaticCleanup(
   repoRoot: string,
   graph: WorkspaceGraph,
@@ -62,8 +69,20 @@ function verifyStaticCleanup(
   oldPkgDir: string,
   violations: string[],
 ): void {
-  if (existsSync(join(repoRoot, oldPkgDir))) {
-    violations.push(`被回收旧包目录仍未移除: ${oldPkgDir}`);
+  const cleanOldDir = oldPkgDir
+    .replaceAll('\\', '/')
+    .replace(/^\.\//, '')
+    .replace(/\/+$/, '');
+  if (existsSync(join(repoRoot, cleanOldDir))) {
+    violations.push(`被回收旧包目录仍未移除: ${cleanOldDir}`);
+  }
+  if (
+    oldPkgName !== '' &&
+    existsSync(join(repoRoot, 'node_modules', ...oldPkgName.split('/')))
+  ) {
+    violations.push(
+      `node_modules/${oldPkgName} 仍残留旧包工作区链接, 请执行 bun install 清理`,
+    );
   }
   const cleanupFiles = [
     'tsconfig.json',
@@ -72,8 +91,13 @@ function verifyStaticCleanup(
     'README.zh-CN.md',
     'docs/README.md',
   ];
+  const escapeRe = (s: string): string =>
+    s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pkgNameBoundaryRe = new RegExp(
-    `(?:^|[^a-zA-Z0-9_/-])${oldPkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-zA-Z0-9_-])`,
+    `(?:^|[^a-zA-Z0-9_/-])${escapeRe(oldPkgName)}(?:$|[^a-zA-Z0-9_-])`,
+  );
+  const pkgDirBoundaryRe = new RegExp(
+    `(?:^|[^a-zA-Z0-9_-])${escapeRe(cleanOldDir)}(?:$|/|[^a-zA-Z0-9_-])`,
   );
   for (const cfgFile of cleanupFiles) {
     const abs = join(repoRoot, cfgFile);
@@ -81,11 +105,11 @@ function verifyStaticCleanup(
     const text = readFileSync(abs, 'utf8');
     if (
       text.includes(`"${oldPkgName}"`) ||
-      text.includes(`${oldPkgDir}/`) ||
-      pkgNameBoundaryRe.test(text)
+      pkgNameBoundaryRe.test(text) ||
+      pkgDirBoundaryRe.test(text)
     ) {
       violations.push(
-        `${cfgFile} 仍残留被回收包引用 (${oldPkgName} / ${oldPkgDir})`,
+        `${cfgFile} 仍残留被回收包引用 (${oldPkgName} / ${cleanOldDir})`,
       );
     }
   }
@@ -95,8 +119,15 @@ function verifyStaticCleanup(
         `${pkg.dir}/package.json 仍残留对已回收包 ${oldPkgName} 的依赖`,
       );
     }
-    const pkgSrcRel = `${pkg.dir}/src`;
-    for (const relFile of walkTsFiles(repoRoot, pkgSrcRel)) {
+    const allCodeFiles = walkFilesUnder(
+      repoRoot,
+      pkg.dir,
+      (rel) =>
+        CODE_FILE_RE.test(rel) &&
+        !rel.endsWith('.d.ts') &&
+        !rel.endsWith('.d.mts'),
+    );
+    for (const relFile of allCodeFiles) {
       const specs = extractModuleSpecifiers(
         tokenizeSource(readFileSync(join(repoRoot, relFile), 'utf8')),
       );
@@ -136,8 +167,8 @@ function collectModuleFiles(
       );
     }
     const allTsRel = walkTsFiles(repoRoot, intoRel);
-    const prodFilesRel = allTsRel.filter((f) => !f.endsWith('.test.ts'));
-    const testFilesRel = allTsRel.filter((f) => f.endsWith('.test.ts'));
+    const prodFilesRel = allTsRel.filter((f) => !TEST_FILE_RE.test(f));
+    const testFilesRel = allTsRel.filter((f) => TEST_FILE_RE.test(f));
     if (!existsSync(join(intoAbs, 'index.ts'))) {
       violations.push(
         `独立子目录模式必须提供统一出口门面: ${intoRel}/index.ts`,
@@ -152,16 +183,25 @@ function collectModuleFiles(
   }
 
   const fileName = intoRel.split('/').pop() ?? '';
-  const stem = fileName.replace(/\.(?:ts|mts)$/, '');
+  if (TEST_FILE_RE.test(fileName)) {
+    violations.push(`独立回收目标不得为测试文件: ${intoRel}`);
+    return { isDirectory: false, prodFilesRel: [], moduleBoundaryRel: intoRel };
+  }
+  const stem = fileName.replace(/\.(?:ts|tsx|mts|js|mjs)$/, '');
   if (GENERIC_MIXIN_STEMS.has(stem)) {
     violations.push(
       `禁止将回收代码混入既有入口或泛化文件 (${intoRel}), 请落盘为独立子目录或独立命名模块`,
     );
   }
-  const companionTestAbs = join(dirname(intoAbs), `${stem}.test.ts`);
-  if (!existsSync(companionTestAbs)) {
+  const companionTests = [
+    `${stem}.test.ts`,
+    `${stem}.test.tsx`,
+    `${stem}.test.mts`,
+    `${stem}.spec.ts`,
+  ];
+  if (!companionTests.some((t) => existsSync(join(dirname(intoAbs), t)))) {
     violations.push(
-      `单文件独立回收模块 ${intoRel} 须同级保留配套单元测试 ${dirname(intoRel)}/${stem}.test.ts`,
+      `单文件独立回收模块 ${intoRel} 须同级保留配套单元测试 ${posix.dirname(intoRel)}/${stem}.test.ts`,
     );
   }
   return {
@@ -202,12 +242,16 @@ function verifyModuleIsolationAndReferences(
         ownerAllFiles,
       );
       const boundaryPrefix = `${collected.moduleBoundaryRel}/`;
-      const escapesBoundary =
+      const unresolvedRel =
         resolvedRel === null
           ? relative(
               resolve(repoRoot, collected.moduleBoundaryRel),
               resolve(dirname(join(repoRoot, prodRel)), spec),
-            ).startsWith('..')
+            ).replaceAll('\\', '/')
+          : '';
+      const escapesBoundary =
+        resolvedRel === null
+          ? unresolvedRel === '..' || unresolvedRel.startsWith('../')
           : !resolvedRel.startsWith(boundaryPrefix);
       if (escapesBoundary) {
         violations.push(
@@ -231,7 +275,7 @@ function verifyModuleIsolationAndReferences(
   const boundaryPrefix = `${collected.moduleBoundaryRel}/`;
   const outsideProdRel = walkTsFiles(repoRoot, `${ownerPkg.dir}/src`).filter(
     (rel) => {
-      if (rel.endsWith('.test.ts')) return false;
+      if (TEST_FILE_RE.test(rel)) return false;
       return collected.isDirectory
         ? !rel.startsWith(boundaryPrefix) && rel !== collected.moduleBoundaryRel
         : rel !== collected.moduleBoundaryRel;
@@ -297,8 +341,8 @@ export function lintReabsorbedTarget(
     return { passed: false, violations };
   }
 
-  const intoRel = normalize(options.intoPath.trim())
-    .replaceAll('\\', '/')
+  const intoRel = posix
+    .normalize(options.intoPath.trim().replaceAll('\\', '/'))
     .replace(/\/+$/, '');
   const ownerPkg = findOwningConsumerPackage(graph, intoRel);
   if (ownerPkg === undefined) {

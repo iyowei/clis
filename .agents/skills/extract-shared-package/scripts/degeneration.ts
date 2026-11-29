@@ -59,7 +59,7 @@ export function partitionMigrationResidues(
     });
     const sharedLibNames = new Set(sharedLibMembers.map((m) => m.pkgName));
 
-    // 仅当存在「已由本流程接受抽出的新库」与业务侧非脚手架克隆, 或 exact-clone 来自共享库公共入口 src/index.ts 且消费方已依赖它时才判迁移残余
+    // 仅当存在「已由本流程接受抽出的新库」与业务侧非脚手架克隆, 或 exact-clone 来自共享库 src/ 源码且消费方已依赖它时才判迁移残余
     const isEcho = cluster.members.some((m) => {
       if (m.isInfra || sharedLibNames.has(m.pkgName)) return false;
       const node = pkgByName.get(m.pkgName);
@@ -69,7 +69,7 @@ export function partitionMigrationResidues(
           !libMember.isInfra &&
           (acceptedLibNames.has(libMember.pkgName) ||
             (cluster.kind === 'exact-clone' &&
-              libMember.file.endsWith('/src/index.ts') &&
+              libMember.file.startsWith(`${libMember.pkgDir}/src/`) &&
               node.internalDeps.includes(libMember.pkgName))),
       );
     });

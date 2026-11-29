@@ -5,7 +5,13 @@ import { dirname, join } from 'node:path';
 
 import { scanWorkspace } from './analyzer.ts';
 import { resolveHomeTmpBase } from './ledger.ts';
+import {
+  hasMarkdownLinkToPkgReadme,
+  lintExtractedPackage,
+} from './package-lint.ts';
+import { lintReabsorbedTarget } from './reabsorb-lint.ts';
 import type { ExtractLedger } from './types.ts';
+import { buildWorkspaceGraph } from './workspace-graph.ts';
 
 const tmpRoots: string[] = [];
 
@@ -235,5 +241,176 @@ describe('Slice 3 聚类、路由、残余抑制与 cutCost 加固回归测试',
     )!;
     expect(tsFile.cutCost).toBe(1);
     expect(dtsFile.cutCost).toBe(1);
+  });
+});
+
+describe('Slice 4 退化残余、package-lint 与 reabsorb-lint 加固回归测试', () => {
+  test('[R4-1] package-lint 捕获损坏 JSON、全字段 semver 校验、防 docs 子串误放行与支持带标题/非 main 分支 Markdown 链接', () => {
+    expect(
+      hasMarkdownLinkToPkgReadme(
+        'See [Width](../packages/tty-width/README.md "TTY width docs")',
+        'docs/README.md',
+        'packages/tty-width',
+      ),
+    ).toBe(true);
+    expect(
+      hasMarkdownLinkToPkgReadme(
+        'See [Width](https://github.com/acme/repo/blob/master/packages/tty-width/README.md)',
+        'docs/README.md',
+        'packages/tty-width',
+      ),
+    ).toBe(false); // 仓库不匹配时仍应拒绝
+    const ghRepo = makeSandboxRepo({
+      'package.json': {
+        name: 'repo',
+        private: true,
+        repository: 'https://github.com/acme/repo.git',
+        workspaces: ['packages/*'],
+      },
+      'docs/README.md':
+        '# Docs\n- [@acme/cli-i18n](../packages/cli-i18n/README.md)\n',
+      'tsconfig.json': {
+        compilerOptions: {
+          paths: { '@acme/cli': ['./packages/cli/src/index.ts'] },
+        },
+      },
+      'node_modules/@acme/cli/package.json': { name: '@acme/cli' },
+      'packages/cli/package.json': {
+        name: '@acme/cli',
+        version: '1.0.0',
+        private: true,
+        clisRole: 'shared-lib',
+        type: 'module',
+        sideEffects: false,
+        files: ['dist'],
+        main: './dist/index.js',
+        types: './dist/index.d.ts',
+        exports: {
+          '.': { types: './dist/index.d.ts', default: './dist/index.js' },
+        },
+        scripts: { build: 'x', typecheck: 'y', test: 'z' },
+      },
+      'packages/cli/tsconfig.build.json': '{ invalid json',
+      'packages/cli/README.md': '# @acme/cli\nPure.\n',
+      'packages/cli/src/index.ts': 'export const ok = 1;\n',
+      'packages/cli/src/index.test.tsx': 'export {};\n',
+      'packages/app/package.json': {
+        name: '@acme/app',
+        bin: { app: 'bin/a.mjs' },
+        dependencies: { '@acme/cli': '1.0.0' },
+        devDependencies: { '@acme/cli': '^1.0.0' },
+      },
+    });
+    expect(
+      hasMarkdownLinkToPkgReadme(
+        'See [Width](https://github.com/acme/repo/blob/master/packages/tty-width/README.md)',
+        'docs/README.md',
+        'packages/tty-width',
+        ghRepo,
+      ),
+    ).toBe(true);
+
+    const lintRes = lintExtractedPackage(
+      ghRepo,
+      buildWorkspaceGraph(ghRepo),
+      'packages/cli',
+    );
+    expect(lintRes.passed).toBe(false);
+    expect(lintRes.violations.some((v) => v.includes('JSON 解析失败'))).toBe(
+      true,
+    );
+    expect(
+      lintRes.violations.some((v) => v.includes('docs/README.md 尚未登记')),
+    ).toBe(true);
+    expect(lintRes.violations.some((v) => v.includes('精确 semver'))).toBe(
+      true,
+    );
+    expect(lintRes.violations.some((v) => v.includes('独立单元测试'))).toBe(
+      false,
+    );
+  });
+
+  test('[R4-2] reabsorb-lint 拦 bin/*.mjs 与 scripts/*.ts 残留导入、node_modules 残留与无尾斜杠文档残留', () => {
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'reabsorb-deep',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'docs/README.md': '# Docs\nRef: [old](../packages/old-lib)\n',
+      'node_modules/@demo/old-lib/package.json': { name: '@demo/old-lib' },
+      'packages/app/package.json': {
+        name: '@demo/app',
+        bin: { app: 'bin/app.mjs' },
+      },
+      'packages/app/bin/app.mjs':
+        '#!/usr/bin/env node\nimport { x } from "@demo/old-lib";\nconsole.log(x);\n',
+      'packages/app/scripts/build.ts':
+        'import { y } from "@demo/old-lib/sub";\nexport const b = y;\n',
+      'packages/app/src/index.ts': 'export const ok = 1;\n',
+    });
+    const res = lintReabsorbedTarget(
+      repo,
+      buildWorkspaceGraph(repo),
+      '@demo/old-lib',
+      'packages/old-lib',
+      { unused: true },
+    );
+    expect(res.passed).toBe(false);
+    expect(res.violations.some((v) => v.includes('bin/app.mjs'))).toBe(true);
+    expect(res.violations.some((v) => v.includes('scripts/build.ts'))).toBe(
+      true,
+    );
+    expect(res.violations.some((v) => v.includes('node_modules'))).toBe(true);
+    expect(res.violations.some((v) => v.includes('docs/README.md'))).toBe(true);
+  });
+
+  test('[R4-3] 多文件既有共享库 (src/<mod>.ts) 与已依赖消费方的精确克隆可被识别为 migration-residue', () => {
+    const helperCode = `
+      export function normalizeSlug(raw: string, maxLen: number): string {
+        const trimmed = raw.trim().toLowerCase();
+        const clean = trimmed.replace(/[^a-z0-9]+/g, '-');
+        if (clean.length === 0) return 'item';
+        const bounded = clean.slice(0, Math.max(1, maxLen));
+        return bounded.replace(/^-|-$/g, '');
+      }
+    `;
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'multi-file-echo',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'packages/slug-lib/package.json': {
+        name: '@demo/slug-lib',
+        private: true,
+        clisRole: 'shared-lib',
+      },
+      'packages/slug-lib/src/index.ts':
+        'export { normalizeSlug } from "./slug.ts";\n',
+      'packages/slug-lib/src/slug.ts': helperCode,
+      'packages/cli-a/package.json': {
+        name: '@demo/cli-a',
+        bin: { a: 'bin/a.mjs' },
+        devDependencies: { '@demo/slug-lib': '1.0.0' },
+      },
+      'packages/cli-a/src/local.ts': helperCode,
+      'packages/cli-b/package.json': {
+        name: '@demo/cli-b',
+        bin: { b: 'bin/b.mjs' },
+        devDependencies: { '@demo/slug-lib': '1.0.0' },
+      },
+      'packages/cli-b/src/index.ts':
+        'import { normalizeSlug } from "@demo/slug-lib"; export const s = normalizeSlug("x", 8);\n',
+    });
+
+    const report = scanWorkspace(repo, {
+      schemaVersion: 1,
+      roundsExecuted: 0,
+      records: [],
+    });
+    expect(report.migrationResidues.length).toBeGreaterThan(0);
+    expect(report.nextAction.kind).toBe('cleanup-residue');
+    expect(report.nextAction.targetDir).toBe('packages/cli-a');
   });
 });
