@@ -7,9 +7,10 @@
  * - 提供传递可达业务产品域计算 (computeTransitiveConsumerDomains), 用于识别退化共享库与防止中间库误回收;
  * - 提供假想新包加入后的依赖方向 / 环依赖 / public-lib 链深 (<= 2) 确定性预检。
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { expandWorkspaceDirs } from './fs-utils.ts';
 import type {
   PackageKind,
   PackageLayer,
@@ -71,42 +72,41 @@ export function classifyPackageKind(
   return manifest.private === true ? 'private-lib' : 'public-lib';
 }
 
+function parseManifestJson(manifestPath: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as unknown;
+    if (
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error('顶层必须为 JSON 对象');
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    throw new Error(
+      `工作区 package.json 解析失败 (${manifestPath}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 function listRawPackages(repoRoot: string): RawPackage[] {
   const rootPkgPath = join(repoRoot, 'package.json');
   if (!existsSync(rootPkgPath)) {
     throw new Error(`未找到根 package.json: ${rootPkgPath}`);
   }
-  const rootManifest = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
-    workspaces?: unknown;
-  };
-  const patterns = Array.isArray(rootManifest.workspaces)
-    ? rootManifest.workspaces
-    : [];
+  const rootManifest = parseManifestJson(rootPkgPath);
+  const dirs = expandWorkspaceDirs(repoRoot, rootManifest.workspaces);
   const packages: RawPackage[] = [];
 
-  for (const pattern of patterns) {
-    if (typeof pattern !== 'string') continue;
-    const match = pattern.match(/^([^/*]+)\/\*$/);
-    if (match === null) continue;
-    const parent = match[1]!;
-    const parentAbs = join(repoRoot, parent);
-    if (!existsSync(parentAbs)) continue;
-
-    const entries = readdirSync(parentAbs, { withFileTypes: true }).sort(
-      (a, b) => a.name.localeCompare(b.name),
-    );
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const dir = `${parent}/${entry.name}`;
-      const manifestPath = join(repoRoot, dir, 'package.json');
-      if (!existsSync(manifestPath)) continue;
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
-        string,
-        unknown
-      >;
-      if (typeof manifest.name !== 'string') continue;
-      packages.push({ name: manifest.name, dir, manifest });
+  for (const dir of dirs) {
+    const manifestPath = join(repoRoot, dir, 'package.json');
+    if (!existsSync(manifestPath)) continue;
+    const manifest = parseManifestJson(manifestPath);
+    if (typeof manifest.name !== 'string' || manifest.name.trim() === '') {
+      continue;
     }
+    packages.push({ name: manifest.name, dir, manifest });
   }
 
   return packages.sort((a, b) => a.dir.localeCompare(b.dir));
@@ -255,9 +255,7 @@ export function buildWorkspaceGraph(repoRoot: string): WorkspaceGraph {
     if (raw.manifest.clisRole === 'shared-lib') return true;
     if (kinds.get(raw.name) === 'cli') return false;
     if (hasSymmetricCli(raw)) return false;
-    return (
-      raw.manifest.private === true && (cliInDegree.get(raw.name) ?? 0) > 1
-    );
+    return (cliInDegree.get(raw.name) ?? 0) > 1;
   };
 
   const domainMap = new Map<string, string>();
@@ -278,16 +276,16 @@ export function buildWorkspaceGraph(repoRoot: string): WorkspaceGraph {
           !isSharedLibForPairing(t),
       );
 
-    if (apiCandidates.length === 0) {
+    const symmetric = apiCandidates.find(
+      (t) => raw.name === `${t.name}-cli` || raw.dir === `${t.dir}-cli`,
+    );
+    const unownedCandidates = apiCandidates.filter((t) => !hasSymmetricCli(t));
+    const primaryApi = symmetric ?? unownedCandidates[0];
+    if (primaryApi === undefined) {
       layerMap.set(raw.name, 'cli');
       domainMap.set(raw.name, `domain:${raw.dir}`);
       continue;
     }
-
-    const symmetric = apiCandidates.find(
-      (t) => raw.name === `${t.name}-cli` || raw.dir === `${t.dir}-cli`,
-    );
-    const primaryApi = symmetric ?? apiCandidates[0]!;
     productApiNames.add(primaryApi.name);
     const domainId = `domain:${primaryApi.dir}`;
     domainMap.set(raw.name, domainId);
@@ -459,7 +457,10 @@ export function simulateNewLibraryExtraction(
   kinds.set(newPkgName, newPkgKind);
   if (newPkgKind === 'public-lib') publicTierLibs.add(newPkgName);
   adj.set(newPkgName, [...newPkgInternalDeps]);
-  runtimeAdj.set(newPkgName, new Set());
+  runtimeAdj.set(
+    newPkgName,
+    newPkgKind === 'public-lib' ? new Set(newPkgInternalDeps) : new Set(),
+  );
 
   return validateDependencyGraph(kinds, adj, { runtimeAdj, publicTierLibs });
 }

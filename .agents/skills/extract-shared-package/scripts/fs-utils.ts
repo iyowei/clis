@@ -1,20 +1,53 @@
 /**
  * 共享文件枚举、相对路径解析、指纹快照与基础设施路径判定工具 (单向底盘, 无循环引用)。
  */
-import { existsSync, readdirSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+} from 'node:fs';
 import {
   dirname,
   extname,
   isAbsolute,
   join,
-  normalize,
+  posix,
   relative,
   resolve,
 } from 'node:path';
 
 import type { SimilarityCluster } from './types.ts';
 
-/** 强制检验目标路径严格位于 repoRoot 内部, 彻底杜绝 ../ 越界删改外部目录 */
+const WIN_DRIVE_OR_UNC_RE = /^(?:[a-zA-Z]:|\\\\)/;
+
+function resolveRealTargetPath(targetAbs: string): string {
+  const tail: string[] = [];
+  let cursor = targetAbs;
+  while (true) {
+    if (existsSync(cursor)) {
+      const base = realpathSync(cursor);
+      return tail.length === 0 ? base : join(base, ...tail.reverse());
+    }
+    try {
+      const st = lstatSync(cursor);
+      if (st.isSymbolicLink()) {
+        const linkTarget = readlinkSync(cursor);
+        const resolved = resolve(dirname(cursor), linkTarget);
+        return tail.length === 0 ? resolved : join(resolved, ...tail.reverse());
+      }
+    } catch {
+      // 节点尚不存在, 继续向上寻找最深已存在祖先
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return targetAbs;
+    tail.push(cursor.slice(parent.length).replace(/^[\\/]+/, ''));
+    cursor = parent;
+  }
+}
+
+/** 强制检验目标路径严格位于 repoRoot 内部, 彻底杜绝 ../ 与符号链接越界删改外部目录 */
 export function assertInsideRepo(
   repoRoot: string,
   relPath: string,
@@ -22,16 +55,40 @@ export function assertInsideRepo(
 ): string {
   const rootAbs = resolve(repoRoot);
   const cleaned = relPath.trim();
-  if (cleaned === '' || isAbsolute(cleaned)) {
+  if (
+    cleaned === '' ||
+    isAbsolute(cleaned) ||
+    WIN_DRIVE_OR_UNC_RE.test(cleaned)
+  ) {
     throw new Error(
       `路径越界拒绝 (${label}): 必须为仓库内相对路径, 收到 "${relPath}"`,
     );
   }
   const targetAbs = resolve(rootAbs, cleaned);
   const rel = relative(rootAbs, targetAbs).replaceAll('\\', '/');
-  if (rel === '' || rel === '.' || rel === '..' || rel.startsWith('../')) {
+  if (
+    rel === '' ||
+    rel === '.' ||
+    rel === '..' ||
+    rel.startsWith('../') ||
+    isAbsolute(rel)
+  ) {
     throw new Error(
       `路径越界拒绝 (${label}): "${relPath}" 试图脱离仓库根目录 ${rootAbs}`,
+    );
+  }
+  const realRoot = existsSync(rootAbs) ? realpathSync(rootAbs) : rootAbs;
+  const realTarget = resolveRealTargetPath(targetAbs);
+  const realRel = relative(realRoot, realTarget).replaceAll('\\', '/');
+  if (
+    realRel === '' ||
+    realRel === '.' ||
+    realRel === '..' ||
+    realRel.startsWith('../') ||
+    isAbsolute(realRel)
+  ) {
+    throw new Error(
+      `路径越界拒绝 (${label}): "${relPath}" 经符号链接指向仓库根目录 ${realRoot} 之外`,
     );
   }
   return rel;
@@ -95,6 +152,7 @@ export function walkFilesUnder(
         if (!SKIP_DIRS.has(entry.name)) walk(join(dir, entry.name));
         continue;
       }
+      if (!entry.isFile()) continue;
       const abs = join(dir, entry.name);
       const rel = relative(repoRoot, abs).replaceAll('\\', '/');
       if (filterFn(rel)) out.push(rel);
@@ -115,28 +173,149 @@ export function walkTsFiles(repoRoot: string, relDir: string): string[] {
   return walkFilesUnder(repoRoot, relDir, (rel) => TS_EXTS.has(extname(rel)));
 }
 
-/** 将相对导入解析到仓内真实存在的文件 (兼容 ESM `.js -> .ts` 与省略扩展名/目录索引) */
+/** 将相对导入解析到仓内真实存在的文件 (兼容 POSIX 风格、目录尾斜杠、ESM `.js/.jsx -> .ts/.tsx` 与目录索引) */
 export function resolveRelativeModuleTarget(
   fromRepoRel: string,
   specifier: string,
   candidateFiles: ReadonlySet<string>,
 ): string | null {
-  const baseDir = dirname(fromRepoRel);
-  const raw = normalize(join(baseDir, specifier)).replaceAll('\\', '/');
+  const baseDir = posix.dirname(fromRepoRel.replaceAll('\\', '/'));
+  const raw = posix
+    .normalize(posix.join(baseDir, specifier.replaceAll('\\', '/')))
+    .replace(/\/+$/, '');
   if (candidateFiles.has(raw)) return raw;
 
-  if (raw.endsWith('.js') || raw.endsWith('.mjs')) {
-    const stem = raw.slice(0, raw.endsWith('.mjs') ? -4 : -3);
-    for (const tsExt of ['.ts', '.tsx', '.mts']) {
+  if (raw.endsWith('.js') || raw.endsWith('.mjs') || raw.endsWith('.jsx')) {
+    const extLen = raw.endsWith('.js') ? 3 : 4;
+    const stem = raw.slice(0, -extLen);
+    const tsExts = raw.endsWith('.jsx')
+      ? ['.tsx', '.ts']
+      : ['.ts', '.tsx', '.mts'];
+    for (const tsExt of tsExts) {
       if (candidateFiles.has(`${stem}${tsExt}`)) return `${stem}${tsExt}`;
     }
   }
 
-  for (const ext of ['.ts', '.mts', '.js', '.mjs', '/index.ts', '/index.js']) {
+  for (const ext of [
+    '.ts',
+    '.tsx',
+    '.mts',
+    '.js',
+    '.jsx',
+    '.mjs',
+    '/index.ts',
+    '/index.tsx',
+    '/index.mts',
+    '/index.js',
+    '/index.jsx',
+    '/index.mjs',
+  ]) {
     const candidate = `${raw}${ext}`;
     if (candidateFiles.has(candidate)) return candidate;
   }
   return null;
+}
+
+function segmentToRegex(seg: string): RegExp {
+  const escaped = seg
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replaceAll('*', '[^/]*')
+    .replaceAll('?', '[^/]');
+  return new RegExp(`^${escaped}$`);
+}
+
+function matchWorkspaceSegments(
+  repoRoot: string,
+  curRel: string,
+  segments: readonly string[],
+  segIdx: number,
+  out: Set<string>,
+): void {
+  if (segIdx >= segments.length) {
+    if (curRel !== '' && existsSync(join(repoRoot, curRel, 'package.json'))) {
+      out.add(curRel);
+    }
+    return;
+  }
+  const seg = segments[segIdx]!;
+  const curAbs = curRel === '' ? repoRoot : join(repoRoot, curRel);
+  if (!existsSync(curAbs)) return;
+
+  if (seg === '**') {
+    matchWorkspaceSegments(repoRoot, curRel, segments, segIdx + 1, out);
+    for (const entry of readdirSync(curAbs, { withFileTypes: true })) {
+      if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) continue;
+      if (entry.name.startsWith('.')) continue;
+      const nextRel = curRel === '' ? entry.name : `${curRel}/${entry.name}`;
+      matchWorkspaceSegments(repoRoot, nextRel, segments, segIdx, out);
+    }
+    return;
+  }
+
+  if (!seg.includes('*') && !seg.includes('?')) {
+    const nextRel = curRel === '' ? seg : `${curRel}/${seg}`;
+    if (existsSync(join(repoRoot, nextRel))) {
+      matchWorkspaceSegments(repoRoot, nextRel, segments, segIdx + 1, out);
+    }
+    return;
+  }
+
+  const re = segmentToRegex(seg);
+  for (const entry of readdirSync(curAbs, { withFileTypes: true })) {
+    if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) continue;
+    if (entry.name.startsWith('.')) continue;
+    if (!re.test(entry.name)) continue;
+    const nextRel = curRel === '' ? entry.name : `${curRel}/${entry.name}`;
+    matchWorkspaceSegments(repoRoot, nextRel, segments, segIdx + 1, out);
+  }
+}
+
+function normalizeWorkspacePattern(raw: string): string[] | null {
+  const trimmed = raw
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/^\.\//, '')
+    .replace(/\/+$/, '');
+  if (trimmed === '' || trimmed.startsWith('/')) return null;
+  const segments = trimmed.split('/').filter((s) => s !== '' && s !== '.');
+  if (segments.length === 0 || segments.some((s) => s === '..')) return null;
+  return segments;
+}
+
+/** 解析根 package.json workspaces (支持数组、{ packages } 对象、多级通配、显式目录与 ! 排除规则) */
+export function expandWorkspaceDirs(
+  repoRoot: string,
+  rawWorkspaces: unknown,
+): string[] {
+  let rawPatterns: unknown[] = [];
+  if (Array.isArray(rawWorkspaces)) {
+    rawPatterns = rawWorkspaces;
+  } else if (
+    rawWorkspaces !== null &&
+    typeof rawWorkspaces === 'object' &&
+    Array.isArray((rawWorkspaces as Record<string, unknown>).packages)
+  ) {
+    rawPatterns = (rawWorkspaces as { packages: unknown[] }).packages;
+  }
+
+  const included = new Set<string>();
+  const excluded = new Set<string>();
+  for (const item of rawPatterns) {
+    if (typeof item !== 'string') continue;
+    const isNegated = item.trim().startsWith('!');
+    const pattern = isNegated ? item.trim().slice(1) : item;
+    const segments = normalizeWorkspacePattern(pattern);
+    if (segments === null) continue;
+    matchWorkspaceSegments(
+      repoRoot,
+      '',
+      segments,
+      0,
+      isNegated ? excluded : included,
+    );
+  }
+
+  return [...included].filter((d) => !excluded.has(d)).sort();
 }
 
 /** 构造用于台账抑制判定的统一成员摘要快照 */

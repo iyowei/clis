@@ -91,13 +91,28 @@ export function evaluateEssenceProposal(
   const violations: string[] = [];
   const warnings: string[] = [];
   const byName = new Map(graph.packages.map((p) => [p.name, p]));
-  const consumerNodes = input.consumers
+  const uniqueConsumers = [...new Set(input.consumers)];
+  const consumerNodes = uniqueConsumers
     .map((c) => byName.get(c))
     .filter((n): n is NonNullable<typeof n> => n !== undefined);
 
-  if (consumerNodes.length !== input.consumers.length) {
-    const missing = input.consumers.filter((c) => !byName.has(c));
+  if (consumerNodes.length !== uniqueConsumers.length) {
+    const missing = uniqueConsumers.filter((c) => !byName.has(c));
     violations.push(`存在未知消费包: ${missing.join(', ')}`);
+  }
+
+  if (byName.has(input.packageName)) {
+    violations.push(
+      `包名已存在于当前工作区: ${input.packageName} (禁止覆盖既有包, 若要归入既有库请走残余清理或手动迁入)`,
+    );
+  }
+
+  const uniqueInternalDeps = [...new Set(input.internalDeps ?? [])];
+  const unknownInternalDeps = uniqueInternalDeps.filter(
+    (d) => d !== input.packageName && !byName.has(d),
+  );
+  if (unknownInternalDeps.length > 0) {
+    violations.push(`存在未知内部依赖: ${unknownInternalDeps.join(', ')}`);
   }
 
   // 业务消费域仅统计 CLI / API 层产品包, 不允许 shared-lib 自算一个独立产品域凑数
@@ -158,6 +173,7 @@ export function evaluateEssenceProposal(
   for (const sym of input.exportedSymbols) {
     const symWords = sym
       .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
       .replace(/[_-]+/g, ' ')
       .toLowerCase()
       .split(/\s+/);
@@ -189,8 +205,8 @@ export function evaluateEssenceProposal(
     graph,
     input.packageName,
     targetKind,
-    input.consumers,
-    input.internalDeps ?? [],
+    uniqueConsumers,
+    uniqueInternalDeps,
   );
   for (const v of depViolations) violations.push(`依赖拓扑违规: ${v}`);
 

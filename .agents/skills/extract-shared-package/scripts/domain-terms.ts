@@ -64,14 +64,18 @@ export function deriveDomainLeakTerms(graph: WorkspaceGraph): string[] {
 
   for (const pkg of graph.packages) {
     if (pkg.layer === 'shared-lib') continue;
-    const shortDir = pkg.dir.replace(/^packages\//, '');
+    const shortDir = pkg.dir.split('/').pop() ?? pkg.dir;
     const stem = shortDir.replace(/-cli$/, '');
-    if (stem.length >= 4) terms.add(stem.toLowerCase());
+    const stemLower = stem.toLowerCase();
+    if (stemLower.length >= 4 && !GENERIC_PACKAGE_PARTS.has(stemLower)) {
+      terms.add(stemLower);
+    }
 
     const parts = stem.split('-').filter((p) => p.length > 0);
     for (const part of parts) {
-      if (part.length >= 4 && !GENERIC_PACKAGE_PARTS.has(part)) {
-        terms.add(part.toLowerCase());
+      const partLower = part.toLowerCase();
+      if (partLower.length >= 4 && !GENERIC_PACKAGE_PARTS.has(partLower)) {
+        terms.add(partLower);
       }
     }
     for (let i = 1; i + 1 < parts.length; i += 1) {
@@ -134,7 +138,7 @@ export function stripReadmeAllowedRefs(
     for (const pkg of graph.packages) {
       allowed.add(pkg.name);
       allowed.add(pkg.dir);
-      const shortDir = pkg.dir.replace(/^packages\//, '');
+      const shortDir = pkg.dir.split('/').pop() ?? pkg.dir;
       allowed.add(`dist/${shortDir}.js`);
     }
   }

@@ -1,9 +1,52 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { deriveDomainLeakTerms } from './domain-terms.ts';
+import { evaluateEssenceProposal } from './essence-gate.ts';
+import {
+  assertInsideRepo,
+  resolveRelativeModuleTarget,
+  walkPackageSourceFiles,
+} from './fs-utils.ts';
 import { extractImports, extractModuleSpecifiers } from './import-parser.ts';
 import { tokenizeSource } from './lexer.ts';
 import { analyzeSourceFile } from './tokenizer.ts';
 import type { WorkspacePackageNode } from './types.ts';
+import {
+  buildWorkspaceGraph,
+  simulateNewLibraryExtraction,
+} from './workspace-graph.ts';
+
+const tmpRoots: string[] = [];
+
+function makeSandboxRepo(files: Record<string, unknown>): string {
+  const home = process.env.HOME ?? process.env.USERPROFILE ?? '.';
+  const dir = join(
+    home,
+    'tmp',
+    `extract-harden-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+  mkdirSync(dir, { recursive: true });
+  tmpRoots.push(dir);
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(dir, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(
+      abs,
+      typeof content === 'string' ? content : JSON.stringify(content, null, 2),
+      'utf8',
+    );
+  }
+  return dir;
+}
+
+afterAll(() => {
+  for (const dir of tmpRoots) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('Slice 1 词法/导入/符号与 Rust 评分加固回归测试', () => {
   const dummyPkg: WorkspacePackageNode = {
@@ -149,5 +192,172 @@ export function parseLoose(v: string | any, m: Map<string, any>): number {
     const fn = unionRes.symbols.find((s) => s.name === 'parseLoose')!;
     expect(fn.rustReadiness.hazards).toContain('any-type');
     expect(fn.rustReadiness.hazards).toContain('mut-closure-capture');
+  });
+});
+
+describe('Slice 2 拓扑发现、路径安全围栏与本质预审加固回归测试', () => {
+  test('[R2-1] workspaces 对象/嵌套通配/显式路径/排除规则生效; 公开共享库不导致多 CLI 域名坍塌; domain-terms 泛化路径与去泛词', () => {
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'multi-layout',
+        private: true,
+        workspaces: {
+          packages: [
+            'apps/*',
+            'libs/nested/*',
+            'tools/extra-cli',
+            '!apps/ignored-cli',
+          ],
+        },
+      },
+      'apps/alpha-cli/package.json': {
+        name: '@demo/alpha-cli',
+        bin: { alpha: 'bin/a.mjs' },
+        dependencies: { '@demo/pub-shared': '1.0.0' },
+      },
+      'apps/beta-cli/package.json': {
+        name: '@demo/beta-cli',
+        bin: { beta: 'bin/b.mjs' },
+        dependencies: { '@demo/pub-shared': '1.0.0' },
+      },
+      'apps/ignored-cli/package.json': {
+        name: '@demo/ignored-cli',
+        bin: { ign: 'bin/i.mjs' },
+      },
+      'libs/nested/pub-shared/package.json': {
+        name: '@demo/pub-shared',
+        version: '1.0.0',
+      },
+      'tools/extra-cli/package.json': {
+        name: '@demo/extra-cli',
+        bin: { extra: 'bin/e.mjs' },
+      },
+      'apps/core-cli/package.json': {
+        name: '@demo/core-cli',
+        bin: { core: 'bin/c.mjs' },
+      },
+    });
+
+    const graph = buildWorkspaceGraph(repo);
+    const names = graph.packages.map((p) => p.name);
+    expect(names).toContain('@demo/alpha-cli');
+    expect(names).toContain('@demo/beta-cli');
+    expect(names).toContain('@demo/pub-shared');
+    expect(names).toContain('@demo/extra-cli');
+    expect(names).not.toContain('@demo/ignored-cli');
+
+    const alpha = graph.packages.find((p) => p.name === '@demo/alpha-cli')!;
+    const beta = graph.packages.find((p) => p.name === '@demo/beta-cli')!;
+    const pubShared = graph.packages.find(
+      (p) => p.name === '@demo/pub-shared',
+    )!;
+    expect(alpha.domainId).not.toBe(beta.domainId);
+    expect(pubShared.layer).toBe('shared-lib');
+    expect(graph.layerDomainCounts.cli).toBe(4);
+
+    const terms = deriveDomainLeakTerms(graph);
+    expect(terms).toContain('alpha');
+    expect(terms).toContain('extra');
+    expect(terms.some((t) => t.includes('/'))).toBe(false);
+    expect(terms).not.toContain('core');
+  });
+
+  test('[R2-2] assertInsideRepo 拦截仓外软链与盘符路径; walkFilesUnder 跳过悬空软链; 相对解析兼容目录尾斜杠与 tsx/jsx', () => {
+    const outside = makeSandboxRepo({ 'secret.txt': 'do-not-touch' });
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'path-guard',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'packages/a/package.json': { name: '@demo/a' },
+      'packages/a/src/index.ts': 'export const a = 1;\n',
+    });
+
+    const escapeLink = join(repo, 'packages/escape');
+    symlinkSync(
+      outside,
+      escapeLink,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    expect(() =>
+      assertInsideRepo(repo, 'packages/escape/secret.txt', '--file'),
+    ).toThrow(/越界/);
+    expect(() =>
+      assertInsideRepo(repo, 'C:\\Windows\\System32\\cmd.exe', '--file'),
+    ).toThrow(/越界/);
+
+    if (process.platform !== 'win32') {
+      const brokenLink = join(repo, 'packages/a/src/broken.ts');
+      symlinkSync(join(repo, 'packages/a/src/does-not-exist.ts'), brokenLink);
+      expect(walkPackageSourceFiles(repo, 'packages/a')).toEqual([
+        'packages/a/src/index.ts',
+      ]);
+    }
+
+    const files = new Set([
+      'packages/a/src/sub/index.ts',
+      'packages/a/src/view.tsx',
+      'packages/a/src/panel/index.tsx',
+    ]);
+    expect(
+      resolveRelativeModuleTarget('packages/a/src/sub/use.ts', './', files),
+    ).toBe('packages/a/src/sub/index.ts');
+    expect(
+      resolveRelativeModuleTarget('packages/a/src/app.ts', './view.jsx', files),
+    ).toBe('packages/a/src/view.tsx');
+    expect(
+      resolveRelativeModuleTarget('packages/a/src/app.ts', './panel', files),
+    ).toBe('packages/a/src/panel/index.tsx');
+  });
+
+  test('[R2-3] essence-gate 拦截重名既有包、未知内部依赖、缩写垃圾桶符号与去重消费方; public-lib 模拟校验运行期私库依赖', () => {
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'gate-harden',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'packages/a-cli/package.json': {
+        name: '@demo/a-cli',
+        bin: { a: 'bin/a.mjs' },
+      },
+      'packages/b-cli/package.json': {
+        name: '@demo/b-cli',
+        bin: { b: 'bin/b.mjs' },
+      },
+      'packages/priv-core/package.json': {
+        name: '@demo/priv-core',
+        private: true,
+        clisRole: 'shared-lib',
+      },
+    });
+    const graph = buildWorkspaceGraph(repo);
+
+    const dupName = evaluateEssenceProposal(graph, {
+      packageName: '@demo/priv-core',
+      description: 'Deterministic terminal width calculator primitive',
+      consumers: ['@demo/a-cli', '@demo/a-cli', '@demo/b-cli'],
+      exportedSymbols: ['ANSIHelper'],
+      internalDeps: ['@demo/nonexistent-dep'],
+    });
+    expect(dupName.passed).toBe(false);
+    expect(dupName.metrics.distinctConsumers).toBe(2);
+    expect(dupName.violations.some((v) => v.includes('已存在'))).toBe(true);
+    expect(dupName.violations.some((v) => v.includes('未知内部依赖'))).toBe(
+      true,
+    );
+    expect(dupName.violations.some((v) => v.includes('ANSIHelper'))).toBe(true);
+
+    const pubOnPriv = simulateNewLibraryExtraction(
+      graph,
+      '@demo/new-pub',
+      'public-lib',
+      ['@demo/a-cli', '@demo/b-cli'],
+      ['@demo/priv-core'],
+    );
+    expect(pubOnPriv.some((v) => v.includes('运行期依赖仓内私有库'))).toBe(
+      true,
+    );
   });
 });
