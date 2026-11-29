@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "extract-shared-package Output Contract",
-  "description": "Standard JSON Schema validating stdout JSON structures emitted by `extract-loop.ts scan` (default summary envelope and `--full` envelope) and `extract-loop.ts summary`.",
+  "description": "Standard JSON Schema validating stdout JSON structures emitted by `extract-loop.ts scan` (default summary envelope and `--full` envelope), `extract-loop.ts summary`, and `extract-loop.ts round-status`.",
   "oneOf": [
     { "$ref": "#/$defs/scanEnvelope" },
     { "$ref": "#/$defs/scanFullEnvelope" },
-    { "$ref": "#/$defs/summaryOutput" }
+    { "$ref": "#/$defs/summaryOutput" },
+    { "$ref": "#/$defs/roundStatusOutput" }
   ],
   "$defs": {
     "packageLayer": {
@@ -594,6 +595,60 @@
         "rustReadinessAlerts": {
           "type": "array",
           "items": { "$ref": "#/$defs/rustReadinessAlertItem" }
+        }
+      }
+    },
+    "roundStatusCheckpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "roundId",
+        "mode",
+        "roundNumber",
+        "candidatePkgName",
+        "candidateDir",
+        "reabsorbInto",
+        "startedAt",
+        "backedUpFiles"
+      ],
+      "properties": {
+        "roundId": { "type": "string" },
+        "mode": {
+          "type": "string",
+          "enum": ["extract", "reabsorb", "residue"]
+        },
+        "roundNumber": { "type": "integer", "minimum": 1 },
+        "candidatePkgName": { "type": "string" },
+        "candidateDir": { "type": "string" },
+        "reabsorbInto": { "type": ["string", "null"] },
+        "startedAt": { "type": "string" },
+        "backedUpFiles": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "roundStatusOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "repoRoot",
+        "roundsExecuted",
+        "hasActiveRound",
+        "activeRoundId",
+        "checkpointMissing",
+        "checkpoint"
+      ],
+      "properties": {
+        "schemaVersion": { "type": "integer" },
+        "repoRoot": { "type": "string" },
+        "roundsExecuted": { "type": "integer", "minimum": 0 },
+        "hasActiveRound": { "type": "boolean" },
+        "activeRoundId": { "type": ["string", "null"] },
+        "checkpointMissing": { "type": "boolean" },
+        "checkpoint": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/roundStatusCheckpoint" }
+          ]
         }
       }
     }

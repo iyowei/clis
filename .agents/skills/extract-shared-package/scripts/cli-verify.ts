@@ -1,0 +1,162 @@
+/**
+ * 轮次验证子命令执行器 (`verify-round` / `verify-reabsorb`)。
+ */
+import {
+  assertInsideRepo,
+  assertReabsorbCheckpointMatch,
+  assertRoundCheckpointMatch,
+  formatCliUsage as formatUsage,
+  getFlag,
+  hasFlag,
+  runWorkspaceCiVerify,
+  writeOut,
+} from './cli-helpers.ts';
+import { lintExtractedPackage } from './package-lint.ts';
+import { lintReabsorbedTarget } from './reabsorb-lint.ts';
+import { buildWorkspaceGraph } from './workspace-graph.ts';
+
+export function cmdVerifyRound(
+  argv: readonly string[],
+  repoRoot: string,
+): void {
+  const rawDir = getFlag(argv, '--dir');
+  const roundId = getFlag(argv, '--round');
+  const modeRaw = getFlag(argv, '--mode');
+  if (!rawDir) {
+    process.stderr.write(`${formatUsage('verify-round')}\n`);
+    process.exit(2);
+  }
+  const dir = assertInsideRepo(repoRoot, rawDir, '--dir');
+
+  if (modeRaw !== undefined && modeRaw !== 'extract' && modeRaw !== 'residue') {
+    process.stderr.write(
+      `verify-round 不支持的 --mode "${modeRaw}", 仅允许 extract | residue\n`,
+    );
+    process.exit(2);
+  }
+
+  let effectiveMode: 'extract' | 'residue' =
+    modeRaw === 'residue' ? 'residue' : 'extract';
+  if (roundId !== undefined) {
+    const cpMode = assertRoundCheckpointMatch(repoRoot, roundId, {
+      expectedDir: dir,
+    });
+    if (cpMode === 'reabsorb') {
+      process.stderr.write(
+        `轮次 ${roundId} 为 reabsorb 模式, 请改用 verify-reabsorb\n`,
+      );
+      process.exit(1);
+    }
+    if (modeRaw !== undefined && modeRaw !== cpMode) {
+      process.stderr.write(
+        `活跃轮次 ${roundId} 模式 (${cpMode}) 与验证参数 --mode ${modeRaw} 不一致\n`,
+      );
+      process.exit(1);
+    }
+    effectiveMode = cpMode;
+  }
+
+  const graph = buildWorkspaceGraph(repoRoot);
+  if (effectiveMode === 'extract') {
+    const staticLint = lintExtractedPackage(repoRoot, graph, dir, {
+      verifyPack: false,
+    });
+    if (!staticLint.passed) {
+      writeOut({
+        ok: false,
+        phase: 'essence-lint',
+        violations: staticLint.violations,
+      });
+      process.exit(1);
+    }
+  }
+
+  if (hasFlag(argv, '--skip-ci')) {
+    writeOut({ ok: true, phase: `${effectiveMode}-lint-only`, dir });
+    return;
+  }
+
+  runWorkspaceCiVerify(repoRoot, 'verify-round');
+
+  if (effectiveMode === 'extract') {
+    const packLint = lintExtractedPackage(repoRoot, graph, dir, {
+      verifyPack: true,
+    });
+    if (!packLint.passed) {
+      writeOut({
+        ok: false,
+        phase: 'npm-pack-dry-run',
+        violations: packLint.violations,
+      });
+      process.exit(1);
+    }
+  }
+
+  writeOut({
+    ok: true,
+    phase:
+      effectiveMode === 'residue'
+        ? 'residue-ci-verified'
+        : 'full-ci-and-pack-verify',
+    dir,
+  });
+}
+
+export function cmdVerifyReabsorb(
+  argv: readonly string[],
+  repoRoot: string,
+): void {
+  const name = getFlag(argv, '--name');
+  const rawDir = getFlag(argv, '--dir');
+  const roundId = getFlag(argv, '--round');
+  const intoPath = getFlag(argv, '--into');
+  const unused = hasFlag(argv, '--unused');
+  if (!name || !rawDir) {
+    process.stderr.write(`${formatUsage('verify-reabsorb')}\n`);
+    process.exit(2);
+  }
+  if (unused && intoPath !== undefined) {
+    process.stderr.write(
+      '参数冲突: --unused (零消费者退役) 与 --into (独立内联目标) 不得同时使用\n',
+    );
+    process.exit(2);
+  }
+  const dir = assertInsideRepo(repoRoot, rawDir, '--dir');
+  const safeInto =
+    intoPath !== undefined
+      ? assertInsideRepo(repoRoot, intoPath, '--into')
+      : undefined;
+
+  assertReabsorbCheckpointMatch(repoRoot, {
+    roundId,
+    expectedPkgName: name,
+    expectedDir: dir,
+    intoPath: safeInto,
+  });
+
+  const graph = buildWorkspaceGraph(repoRoot);
+  const lint = lintReabsorbedTarget(repoRoot, graph, name, dir, {
+    intoPath: safeInto,
+    unused,
+  });
+  if (!lint.passed) {
+    writeOut({
+      ok: false,
+      phase: 'reabsorb-module-lint',
+      violations: lint.violations,
+    });
+    process.exit(1);
+  }
+
+  if (!hasFlag(argv, '--skip-ci')) {
+    runWorkspaceCiVerify(repoRoot, 'verify-reabsorb');
+  }
+  writeOut({
+    ok: true,
+    phase: 'reabsorb-verified',
+    name,
+    dir,
+    into: safeInto ?? null,
+    unused,
+  });
+}

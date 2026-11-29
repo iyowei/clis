@@ -457,6 +457,8 @@ describe('文档 CLI 示例与代码注册表 + output-contract.schema.json 递�
     expect((sumOut.reabsorbedPackages as unknown[]).length).toBe(1);
     expect((sumOut.rejectedOrDeferred as unknown[]).length).toBe(1);
     expect((sumOut.coolingDownLibs as unknown[]).length).toBe(1);
+    const rsOut = runJson(['round-status'], 'roundStatusOutput');
+    expect(rsOut.hasActiveRound).toBe(false);
     const ldg = ledgerMod.loadLedger(miniRepo);
     expect(
       buildExtractSummary(scanWorkspace(miniRepo, ldg), ldg).schemaVersion,

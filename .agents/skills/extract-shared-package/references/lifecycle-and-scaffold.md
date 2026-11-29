@@ -1,6 +1,11 @@
 # 新建规格、残余清理与退化回收命令全册
 
-本手册为落盘格式与命令行参数清单的**单一事实来源**, 所有命令均以仓根 (或传 `--repo <dir>`) 调用 [extract-loop.ts](../scripts/extract-loop.ts)。
+本手册为落盘格式与命令行参数清单的**单一事实来源**, 所有命令均以仓根 (或传 `--repo <dir>`) 调用 [extract-loop.ts](../scripts/extract-loop.ts), 顶层及任意子命令均支持 `--help` / `-h` 输出单源用法; 执行前后可用 `round-status` 只读检查当前活跃轮次锁与检查点备份清单:
+
+```shell
+# 只读核查当前活跃轮次锁、检查点与已备份文件 (不重扫全仓)
+bun .agents/skills/extract-shared-package/scripts/extract-loop.ts round-status
+```
 
 ---
 

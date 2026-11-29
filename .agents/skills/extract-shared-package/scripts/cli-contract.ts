@@ -13,6 +13,8 @@ export const CLI_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   '--full',
   '--skip-ci',
   '--unused',
+  '--help',
+  '-h',
 ]);
 
 export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
@@ -72,5 +74,10 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
     required: ['--round'],
     optional: ['--repo'],
     summary: '精确回滚并解锁轮次检查点',
+  },
+  'round-status': {
+    required: [],
+    optional: ['--repo'],
+    summary: '只读查看当前活跃轮次锁、检查点备份清单与孤儿锁状态',
   },
 };

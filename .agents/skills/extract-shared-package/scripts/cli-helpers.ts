@@ -9,7 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { scanWorkspace } from './analyzer.ts';
 import { CLI_BOOLEAN_FLAGS, CLI_COMMAND_SPECS } from './cli-contract.ts';
 import { assertInsideRepo } from './fs-utils.ts';
-import { getLastScanPath, loadCheckpoint, loadLedger } from './ledger.ts';
+import {
+  checkpointFilePath,
+  getLastScanPath,
+  loadCheckpoint,
+  loadLedger,
+} from './ledger.ts';
 import type { RoundCheckpoint, ScanReport } from './types.ts';
 
 export { assertInsideRepo };
@@ -22,6 +27,119 @@ export function formatCliUsage(cmd: string): string {
   const req = spec.required.map((f) => `${f} <val>`).join(' ');
   const opt = spec.optional.map((f) => `[${f}]`).join(' ');
   return `用法: ${cmd} ${req} ${opt}`.trim();
+}
+
+export function formatCliHelp(cmd?: string): string {
+  if (cmd !== undefined && CLI_COMMAND_SPECS[cmd] !== undefined) {
+    const spec = CLI_COMMAND_SPECS[cmd]!;
+    return `${formatCliUsage(cmd)}\n说明: ${spec.summary}\n`;
+  }
+  const lines = [
+    '用法: extract-loop.ts <command> [options]  (可用 --help / -h 查看帮助)',
+    '',
+    '可用命令:',
+  ];
+  for (const [name, spec] of Object.entries(CLI_COMMAND_SPECS)) {
+    lines.push(`  ${name.padEnd(18)} ${spec.summary}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/** 处理顶层或子命令级 --help / -h (命中时写 stdout 并返回 true) */
+export function maybeHandleHelp(cmd: string, rest: readonly string[]): boolean {
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    const target = rest[0];
+    process.stdout.write(
+      formatCliHelp(
+        target !== undefined && CLI_COMMAND_SPECS[target] !== undefined
+          ? target
+          : undefined,
+      ),
+    );
+    return true;
+  }
+  if (
+    CLI_COMMAND_SPECS[cmd] !== undefined &&
+    (rest.includes('--help') || rest.includes('-h'))
+  ) {
+    process.stdout.write(formatCliHelp(cmd));
+    return true;
+  }
+  return false;
+}
+
+/** 只读检查当前仓库活跃轮次锁、检查点备份清单与孤儿锁状态 */
+export function inspectRoundStatus(repoRoot: string): {
+  schemaVersion: number;
+  repoRoot: string;
+  roundsExecuted: number;
+  hasActiveRound: boolean;
+  activeRoundId: string | null;
+  checkpointMissing: boolean;
+  checkpoint: {
+    roundId: string;
+    mode: 'extract' | 'reabsorb' | 'residue';
+    roundNumber: number;
+    candidatePkgName: string;
+    candidateDir: string;
+    reabsorbInto: string | null;
+    startedAt: string;
+    backedUpFiles: string[];
+  } | null;
+} {
+  const ledger = loadLedger(repoRoot);
+  const absRoot = resolve(repoRoot);
+  const activeId = ledger.activeRoundId;
+  const base = {
+    schemaVersion: 1,
+    repoRoot: absRoot,
+    roundsExecuted: ledger.roundsExecuted,
+  };
+  if (activeId === undefined) {
+    return {
+      ...base,
+      hasActiveRound: false,
+      activeRoundId: null,
+      checkpointMissing: false,
+      checkpoint: null,
+    };
+  }
+  const cpPath = checkpointFilePath(repoRoot, activeId);
+  if (!existsSync(cpPath)) {
+    return {
+      ...base,
+      hasActiveRound: true,
+      activeRoundId: activeId,
+      checkpointMissing: true,
+      checkpoint: null,
+    };
+  }
+  const cp = loadCheckpoint(repoRoot, activeId);
+  if (cp.committed === true || cp.rolledBack === true) {
+    return {
+      ...base,
+      hasActiveRound: false,
+      activeRoundId: null,
+      checkpointMissing: false,
+      checkpoint: null,
+    };
+  }
+  return {
+    ...base,
+    hasActiveRound: true,
+    activeRoundId: cp.roundId,
+    checkpointMissing: false,
+    checkpoint: {
+      roundId: cp.roundId,
+      mode: cp.mode,
+      roundNumber: cp.roundNumber,
+      candidatePkgName: cp.candidatePkgName,
+      candidateDir: cp.candidateDir,
+      reabsorbInto: cp.reabsorbInto ?? null,
+      startedAt: cp.startedAt,
+      backedUpFiles: cp.backups.map((b) => b.relPath).sort(),
+    },
+  };
 }
 
 /** 基于 CLI_COMMAND_SPECS[cmd] 统一拦截未知 --* 旗标、多余位置参数与带值旗标漏值 */
@@ -247,7 +365,14 @@ export function resolveRepoRoot(argv: readonly string[]): string {
         const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
           workspaces?: unknown;
         };
-        if (Array.isArray(parsed.workspaces)) return cur;
+        const hasWorkspaces =
+          Array.isArray(parsed.workspaces) ||
+          (parsed.workspaces !== null &&
+            typeof parsed.workspaces === 'object' &&
+            Array.isArray(
+              (parsed.workspaces as Record<string, unknown>).packages,
+            ));
+        if (hasWorkspaces) return cur;
       } catch {
         // 忽略无效清单继续向上定位
       }
@@ -282,18 +407,64 @@ export function loadCachedOrScan(repoRoot: string): ScanReport {
   return scanWorkspace(repoRoot, loadLedger(repoRoot));
 }
 
+function runStepOrExit(
+  repoRoot: string,
+  phaseLabel: string,
+  args: readonly string[],
+): void {
+  const ci = spawnSync('bun', args, {
+    cwd: repoRoot,
+    timeout: 300_000,
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  if (ci.status !== 0) {
+    const errDetail = ci.error?.message ? ` (${ci.error.message})` : '';
+    process.stderr.write(
+      `\n${phaseLabel}: bun ${args.join(' ')} 退出码 ${ci.status ?? 1}${errDetail}\n`,
+    );
+    process.exit(ci.status ?? 1);
+  }
+}
+
 export function runWorkspaceCiVerify(
   repoRoot: string,
   phaseLabel: string,
 ): void {
-  const ci = spawnSync('bun', ['scripts/ci.ts', '--verify'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  });
-  if (ci.status !== 0) {
+  if (existsSync(join(repoRoot, 'scripts/ci.ts'))) {
+    runStepOrExit(repoRoot, phaseLabel, ['scripts/ci.ts', '--verify']);
+    return;
+  }
+  const rootPkgPath = join(repoRoot, 'package.json');
+  if (!existsSync(rootPkgPath)) return;
+  let scripts: Record<string, unknown> = {};
+  try {
+    const raw = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
+      scripts?: unknown;
+    };
+    if (
+      raw.scripts !== null &&
+      typeof raw.scripts === 'object' &&
+      !Array.isArray(raw.scripts)
+    ) {
+      scripts = raw.scripts as Record<string, unknown>;
+    }
+  } catch {
+    return;
+  }
+  if (typeof scripts.ci === 'string') {
+    runStepOrExit(repoRoot, phaseLabel, ['run', 'ci']);
+    return;
+  }
+  const fallbackOrder = ['typecheck', 'build', 'test'].filter(
+    (name) => typeof scripts[name] === 'string',
+  );
+  if (fallbackOrder.length === 0) {
     process.stderr.write(
-      `\n${phaseLabel}: scripts/ci.ts --verify 退出码 ${ci.status ?? 1}\n`,
+      `${phaseLabel}: 未发现 scripts/ci.ts 或根 package.json ci/typecheck/build/test 脚本, 跳过自动 CI\n`,
     );
-    process.exit(ci.status ?? 1);
+    return;
+  }
+  for (const scriptName of fallbackOrder) {
+    runStepOrExit(repoRoot, phaseLabel, ['run', scriptName]);
   }
 }

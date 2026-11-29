@@ -11,6 +11,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -25,8 +26,10 @@ import type {
   RoundCheckpoint,
 } from './types.ts';
 
+const VALID_ROUND_ID_RE = /^[a-zA-Z0-9._-]+$/;
+
 export function resolveHomeTmpBase(repoRoot: string): string {
-  const home = process.env.HOME ?? process.env.USERPROFILE;
+  const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim();
   if (!home) {
     throw new Error('无法定位用户 HOME 目录 (禁止使用系统级 /tmp)');
   }
@@ -78,7 +81,15 @@ export function saveLedger(repoRoot: string, ledger: ExtractLedger): void {
   writeFileSync(path, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
 }
 
-function checkpointFilePath(repoRoot: string, roundId: string): string {
+export function checkpointFilePath(repoRoot: string, roundId: string): string {
+  if (
+    !VALID_ROUND_ID_RE.test(roundId) ||
+    roundId === '.' ||
+    roundId === '..' ||
+    roundId.includes('..')
+  ) {
+    throw new Error(`非法轮次编号 (${roundId}): 仅允许字母、数字与 ._-`);
+  }
   return join(resolveHomeTmpBase(repoRoot), 'rounds', `${roundId}.json`);
 }
 
@@ -148,6 +159,17 @@ export function upsertLedgerRecord(
   );
   nextRecords.push(record);
 
+  let nextWatches = ledger.degenerationWatches;
+  if (
+    record.status === 'reabsorbed' &&
+    record.packageName !== undefined &&
+    nextWatches !== undefined &&
+    nextWatches[record.packageName] !== undefined
+  ) {
+    nextWatches = { ...nextWatches };
+    delete nextWatches[record.packageName];
+  }
+
   const updated: ExtractLedger = {
     schemaVersion: 1,
     roundsExecuted: incrementRound
@@ -155,7 +177,7 @@ export function upsertLedgerRecord(
       : ledger.roundsExecuted,
     activeRoundId: nextActiveRoundId,
     records: nextRecords,
-    degenerationWatches: ledger.degenerationWatches,
+    degenerationWatches: nextWatches,
   };
   saveLedger(repoRoot, updated);
   return updated;
@@ -250,6 +272,16 @@ export function beginRoundCheckpoint(
   const safeTouches = preBackupRelPaths.map((p) =>
     assertInsideRepo(repoRoot, p, '--touch'),
   );
+  if (mode === 'extract' && existsSync(join(repoRoot, safeCandidateDir))) {
+    throw new Error(
+      `新建目标目录已存在 (${safeCandidateDir}), extract 模式禁止覆盖既有目录 (残余清理请用 --mode residue, 退化回收请用 --mode reabsorb)`,
+    );
+  }
+  if (mode === 'reabsorb' && !existsSync(join(repoRoot, safeCandidateDir))) {
+    throw new Error(
+      `待回收旧包目录不存在 (${safeCandidateDir}), 无法建立无损回滚快照`,
+    );
+  }
 
   const ledger = loadLedger(repoRoot);
   if (ledger.activeRoundId !== undefined) {
@@ -266,7 +298,8 @@ export function beginRoundCheckpoint(
 
   const roundNumber = ledger.roundsExecuted + 1;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const roundId = `r${roundNumber}-${mode}-${stamp}`;
+  const suffix = Math.random().toString(36).slice(2, 6);
+  const roundId = `r${roundNumber}-${mode}-${stamp}-${suffix}`;
   const base = resolveHomeTmpBase(repoRoot);
   const snapshotDir = join(base, 'snapshots', roundId);
   mkdirSync(snapshotDir, { recursive: true });
@@ -307,6 +340,11 @@ export function recordFileBackup(
   checkpoint: RoundCheckpoint,
   relPath: string,
 ): void {
+  if (checkpoint.committed === true || checkpoint.rolledBack === true) {
+    throw new Error(
+      `轮次 ${checkpoint.roundId} 已结束 (committed/rolledBack), 禁止追加备份`,
+    );
+  }
   const normalized = assertInsideRepo(
     checkpoint.repoRoot,
     relPath,
@@ -319,6 +357,11 @@ export function recordFileBackup(
     checkpoint.backups.push({ relPath: normalized, existed: false });
     saveCheckpoint(checkpoint);
     return;
+  }
+  if (statSync(abs).isDirectory()) {
+    throw new Error(
+      `backup-file 仅支持备份单个文件, 不支持目录: ${normalized}`,
+    );
   }
 
   const backupAbsPath = join(checkpoint.snapshotDir, normalized);
@@ -344,6 +387,9 @@ export function rollbackRoundCheckpoint(
   const checkpoint = loadCheckpoint(repoRoot, roundId);
   if (checkpoint.committed === true) {
     throw new Error(`轮次 ${roundId} 已提交完成, 禁止再回滚`);
+  }
+  if (checkpoint.rolledBack === true) {
+    throw new Error(`轮次 ${roundId} 已回滚过, 禁止重复回滚以免覆盖后续改动`);
   }
 
   const restoredFiles: string[] = [];
@@ -395,12 +441,12 @@ export function rollbackRoundCheckpoint(
       rmSync(intoAbs, { recursive: true, force: true });
       removedReabsorbInto = safeInto;
     }
-    if (safeInto.endsWith('.ts')) {
-      const testAbs = join(
-        checkpoint.repoRoot,
-        safeInto.replace(/\.ts$/, '.test.ts'),
-      );
-      if (existsSync(testAbs)) rmSync(testAbs, { force: true });
+    if (/\.(?:ts|tsx|mts)$/.test(safeInto)) {
+      const stem = safeInto.replace(/\.(?:ts|tsx|mts)$/, '');
+      for (const ext of ['.test.ts', '.test.tsx', '.test.mts', '.spec.ts']) {
+        const testAbs = join(checkpoint.repoRoot, `${stem}${ext}`);
+        if (existsSync(testAbs)) rmSync(testAbs, { force: true });
+      }
     }
   }
 
