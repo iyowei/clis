@@ -82,6 +82,7 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
     'scripts/lib/tmp-root.ts',
     'scripts/lib/workspace.ts',
     'scripts/lib/workspace.test.ts',
+    'scripts/lint-cli-contracts.ts',
     'scripts/lint-dependency-direction.ts',
     'scripts/lint-dependency-direction.test.ts',
     'scripts/lint-stray-backups.ts',

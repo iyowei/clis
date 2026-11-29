@@ -96,6 +96,12 @@ const STEPS: Readonly<Record<string, Step>> = {
     args: ['scripts/lint-dependency-direction.ts'],
     parallel: true,
   },
+  'lint:cli': {
+    command: 'bun',
+    args: ['scripts/lint-cli-contracts.ts'],
+    isolatedHome: true,
+    parallel: true,
+  },
   'lint:coverage': {
     command: 'bun',
     args: ['scripts/transcription/validate-coverage.ts'],
@@ -164,6 +170,7 @@ const VERIFY_GROUP: readonly string[] = [
   'lint:refs',
   'lint:examples',
   'lint:deps',
+  'lint:cli',
   'lint:coverage',
   'lint:mutants',
   'fuzz',

@@ -1,0 +1,316 @@
+/**
+ * 仓库级 CLI 契约一致性闸门 (跨工作区全部带 `bin` 的 CLI 包):
+ * 由 `listWorkspacePackages` 自动发现工作区全部 CLI, 校验以下长期不漂移契约:
+ * 1. 版本契约: `-V` / `--version` 均返回 exit 0 且输出与 package.json version 一致;
+ * 2. 帮助对称与降级: `--help` ≡ `-h` (exit 0, 非空, NO_COLOR=1 时零 ANSI 转义);
+ * 3. 共享子命令 (`cli-i18n` / `cli-updater`): 自动检测依赖并在中英文下核验
+ *    `lang --help` / `update --help` 均 <= 80 显示列、含统一退出码分区且零 ANSI;
+ * 4. 启动器防吞参数: `bin/*.mjs` 与配对 shell/`.cmd` 包装显式转发前置 `--`。
+ *
+ * 用法: bun scripts/lint-cli-contracts.ts
+ * 退出码: 0 全绿; 1 存在契约漂移或缺失。
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { makeTmpRoot } from './lib/tmp-root.ts';
+import {
+  type WorkspacePackage,
+  listDeclaredDeps,
+  listWorkspacePackages,
+} from './lib/workspace.ts';
+import { REPO_ROOT } from './lint-doc-shared.ts';
+
+const ESC = String.fromCharCode(0x1b);
+const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*m`);
+
+function isFullWidthCodePoint(code: number): boolean {
+  return (
+    code === 0x3000 ||
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2329 && code <= 0x232a) ||
+    (code >= 0x2e80 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe10 && code <= 0xfe19) ||
+    (code >= 0xfe30 && code <= 0xfe6f) ||
+    (code >= 0xff01 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    (code >= 0x1f300 && code <= 0x1faff) ||
+    (code >= 0x20000 && code <= 0x2fffd) ||
+    (code >= 0x30000 && code <= 0x3fffd)
+  );
+}
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 32 || (code >= 0x7f && code <= 0x9f)) continue;
+    width += isFullWidthCodePoint(code) ? 2 : 1;
+  }
+  return width;
+}
+
+function resolveBinEntries(pkg: WorkspacePackage): Array<[string, string]> {
+  const raw = pkg.manifest.bin;
+  if (typeof raw === 'string') {
+    const fallbackName = pkg.name.includes('/')
+      ? pkg.name.split('/')[1]!
+      : pkg.name;
+    return [[fallbackName, raw]];
+  }
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+    return Object.entries(raw as Record<string, unknown>)
+      .filter((pair): pair is [string, string] => typeof pair[1] === 'string')
+      .sort(([a], [b]) => a.localeCompare(b));
+  }
+  return [];
+}
+
+function buildIsolatedEnv(home: string): Record<string, string | undefined> {
+  return {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: join(home, 'AppData', 'Local'),
+    XDG_CONFIG_HOME: join(home, '.config'),
+    NO_COLOR: '1',
+    TERM: 'dumb',
+    LC_ALL: 'C',
+    CI_SKIP_UPDATE_CHECK: '1',
+  };
+}
+
+function runBin(
+  entryAbsPath: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+): { status: number | null; stdout: string; stderr: string; error?: string } {
+  const res = spawnSync(process.execPath, [entryAbsPath, ...args], {
+    cwd: REPO_ROOT,
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 20_000,
+  });
+  return {
+    status: res.status,
+    stdout: res.stdout ?? '',
+    stderr: res.stderr ?? '',
+    error: res.error?.message,
+  };
+}
+
+function checkHelpOutput(
+  label: string,
+  entryAbsPath: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  options: { maxCols?: number; requireExitCodes?: boolean },
+  violations: string[],
+): string | null {
+  const res = runBin(entryAbsPath, args, env);
+  if (res.status !== 0) {
+    violations.push(
+      `${label} (${args.join(' ')}): expected exit 0, got ${String(res.status)} (${res.error ?? res.stderr.trim()})`,
+    );
+    return null;
+  }
+  if (res.stderr.trim() !== '') {
+    violations.push(
+      `${label} (${args.join(' ')}): unexpected stderr: ${res.stderr.trim()}`,
+    );
+  }
+  if (ANSI_RE.test(res.stdout)) {
+    violations.push(
+      `${label} (${args.join(' ')}): leaked ANSI under NO_COLOR=1`,
+    );
+  }
+  if (options.requireExitCodes === true) {
+    if (!/(Exit Codes|退出码)/.test(res.stdout)) {
+      violations.push(
+        `${label} (${args.join(' ')}): missing Exit Codes section`,
+      );
+    }
+  }
+  if (options.maxCols !== undefined) {
+    for (const line of res.stdout.split('\n')) {
+      const w = displayWidth(line);
+      if (w > options.maxCols) {
+        violations.push(
+          `${label} (${args.join(' ')}): line width ${w} > ${options.maxCols}: ${line}`,
+        );
+      }
+    }
+  }
+  return res.stdout;
+}
+
+function checkLauncherForwarding(
+  root: string,
+  pkgDir: string,
+  binRel: string,
+  violations: string[],
+): void {
+  const mjsPath = join(root, pkgDir, binRel);
+  if (!existsSync(mjsPath)) {
+    violations.push(`${pkgDir}: missing bin entry ${binRel}`);
+    return;
+  }
+  const mjsSrc = readFileSync(mjsPath, 'utf8');
+  if (!mjsSrc.includes("'--'") && !mjsSrc.includes('"--"')) {
+    violations.push(
+      `${pkgDir}/${binRel}: missing Bun leading '--' preservation`,
+    );
+  }
+  const base = binRel.replace(/\.mjs$/, '');
+  const shPath = join(root, pkgDir, base);
+  if (existsSync(shPath)) {
+    const shSrc = readFileSync(shPath, 'utf8');
+    if (!shSrc.includes('set -- -- ')) {
+      violations.push(
+        `${pkgDir}/${base}: POSIX launcher missing 'set -- --' guard`,
+      );
+    }
+  }
+  const cmdPath = join(root, pkgDir, `${base}.cmd`);
+  if (existsSync(cmdPath)) {
+    const cmdSrc = readFileSync(cmdPath, 'utf8');
+    if (!cmdSrc.includes('"%~1"=="--"')) {
+      violations.push(
+        `${pkgDir}/${base}.cmd: Windows shim missing "%~1"=="--" '--' guard`,
+      );
+    }
+  }
+}
+
+function verifyBinEntry(options: {
+  root: string;
+  pkg: WorkspacePackage;
+  binName: string;
+  binRel: string;
+  version: string;
+  hasI18n: boolean;
+  hasUpdater: boolean;
+  env: Record<string, string | undefined>;
+  violations: string[];
+}): void {
+  const {
+    root,
+    pkg,
+    binName,
+    binRel,
+    version,
+    hasI18n,
+    hasUpdater,
+    env,
+    violations,
+  } = options;
+  const label = `${pkg.name} (${binName})`;
+  checkLauncherForwarding(root, pkg.dir, binRel, violations);
+  const entryAbs = join(root, pkg.dir, binRel);
+
+  for (const vFlag of ['-V', '--version'] as const) {
+    const res = runBin(entryAbs, [vFlag], env);
+    if (res.status !== 0 || res.stdout.trim() !== version) {
+      violations.push(
+        `${label} (${vFlag}): expected exit 0 & version "${version}", got ${String(res.status)} & "${res.stdout.trim()}"`,
+      );
+    }
+  }
+
+  const longHelp = checkHelpOutput(
+    label,
+    entryAbs,
+    ['--help'],
+    env,
+    {},
+    violations,
+  );
+  const shortHelp = checkHelpOutput(
+    label,
+    entryAbs,
+    ['-h'],
+    env,
+    {},
+    violations,
+  );
+  if (longHelp !== null && shortHelp !== null && longHelp !== shortHelp) {
+    violations.push(`${label}: --help output differs from -h`);
+  }
+
+  const sharedHelpSubs = [
+    ...(hasI18n ? ['lang'] : []),
+    ...(hasUpdater ? ['update'] : []),
+  ];
+  for (const sub of sharedHelpSubs) {
+    for (const loc of ['zh', 'en'] as const) {
+      checkHelpOutput(
+        label,
+        entryAbs,
+        [sub, '--help', '--lang', loc],
+        env,
+        { maxCols: 80, requireExitCodes: true },
+        violations,
+      );
+    }
+  }
+}
+
+export function lintCliContracts(root: string = REPO_ROOT): string[] {
+  const violations: string[] = [];
+  const packages = listWorkspacePackages(root);
+  const cliPackages = packages.filter((p) => resolveBinEntries(p).length > 0);
+  if (cliPackages.length === 0) return violations;
+
+  const tmpHome = makeTmpRoot('lint-cli-contracts-');
+  const env = buildIsolatedEnv(tmpHome);
+  try {
+    for (const pkg of cliPackages) {
+      const version =
+        typeof pkg.manifest.version === 'string' ? pkg.manifest.version : '';
+      const deps = listDeclaredDeps(pkg);
+      const hasI18n = deps.some(
+        (d) => d === 'cli-i18n' || d.endsWith('/cli-i18n'),
+      );
+      const hasUpdater = deps.some(
+        (d) => d === 'cli-updater' || d.endsWith('/cli-updater'),
+      );
+      for (const [binName, binRel] of resolveBinEntries(pkg)) {
+        verifyBinEntry({
+          root,
+          pkg,
+          binName,
+          binRel,
+          version,
+          hasI18n,
+          hasUpdater,
+          env,
+          violations,
+        });
+      }
+    }
+  } finally {
+    rmSync(tmpHome, { recursive: true, force: true });
+  }
+
+  return violations;
+}
+
+function main(): void {
+  const violations = lintCliContracts();
+  if (violations.length === 0) {
+    process.stdout.write('仓库 CLI 契约一致性闸门全绿 ✓\n');
+    return;
+  }
+  process.stderr.write(`检出 ${violations.length} 项 CLI 契约违规:\n`);
+  for (const v of violations) {
+    process.stderr.write(`  - ${v}\n`);
+  }
+  process.exitCode = 1;
+}
+
+if (import.meta.main) main();
