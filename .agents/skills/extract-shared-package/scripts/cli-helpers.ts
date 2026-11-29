@@ -1,8 +1,13 @@
 /**
  * CLI 参数严格解析、未知旗标防线、路径安全围栏、仓库根查找与多签名平衡拆分助手。
  */
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -292,7 +297,7 @@ export function splitCsv(raw: string | undefined): string[] {
     .filter((s) => s.length > 0);
 }
 
-/** 平衡括号拆分多签名 (支持多次传 --signatures、分号/竖线或括号外顶层逗号) */
+/** 平衡括号拆分多签名 (支持多次传 --signatures、分号/竖线或括号外顶层逗号; 忽略引号与 => 箭头) */
 export function collectSignatureArgs(argv: readonly string[]): string[] {
   const rawChunks: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
@@ -305,9 +310,29 @@ export function collectSignatureArgs(argv: readonly string[]): string[] {
   for (const chunk of rawChunks) {
     let cur = '';
     let depth = 0;
-    for (const ch of chunk) {
+    let quote: '"' | "'" | '' = '';
+    for (let i = 0; i < chunk.length; i += 1) {
+      const ch = chunk[i]!;
+      if (quote !== '') {
+        cur += ch;
+        if (ch === '\\' && i + 1 < chunk.length) {
+          i += 1;
+          cur += chunk[i]!;
+        } else if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
       if (ch === '(' || ch === '<' || ch === '{' || ch === '[') depth += 1;
-      else if (ch === ')' || ch === '>' || ch === '}' || ch === ']') {
+      else if (
+        ch === ')' ||
+        ch === '}' ||
+        ch === ']' ||
+        (ch === '>' && chunk[i - 1] !== '=')
+      ) {
         depth = Math.max(0, depth - 1);
       }
       if (depth === 0 && (ch === ';' || ch === '|' || ch === ',')) {
@@ -355,7 +380,11 @@ export function parseStrictNonNegativeInt(
 export function resolveRepoRoot(argv: readonly string[]): string {
   const explicit = getFlag(argv, '--repo');
   if (explicit !== undefined && explicit.trim() !== '') {
-    return resolve(explicit.trim());
+    const target = resolve(explicit.trim());
+    if (!existsSync(target) || !statSync(target).isDirectory()) {
+      throw new Error(`指定的 --repo 目录不存在或非目录: ${target}`);
+    }
+    return target;
   }
   let cur = resolve(process.cwd());
   for (let i = 0; i < 8; i += 1) {
@@ -405,66 +434,4 @@ export function loadCachedOrScan(repoRoot: string): ScanReport {
     }
   }
   return scanWorkspace(repoRoot, loadLedger(repoRoot));
-}
-
-function runStepOrExit(
-  repoRoot: string,
-  phaseLabel: string,
-  args: readonly string[],
-): void {
-  const ci = spawnSync('bun', args, {
-    cwd: repoRoot,
-    timeout: 300_000,
-    stdio: ['ignore', 'inherit', 'inherit'],
-  });
-  if (ci.status !== 0) {
-    const errDetail = ci.error?.message ? ` (${ci.error.message})` : '';
-    process.stderr.write(
-      `\n${phaseLabel}: bun ${args.join(' ')} 退出码 ${ci.status ?? 1}${errDetail}\n`,
-    );
-    process.exit(ci.status ?? 1);
-  }
-}
-
-export function runWorkspaceCiVerify(
-  repoRoot: string,
-  phaseLabel: string,
-): void {
-  if (existsSync(join(repoRoot, 'scripts/ci.ts'))) {
-    runStepOrExit(repoRoot, phaseLabel, ['scripts/ci.ts', '--verify']);
-    return;
-  }
-  const rootPkgPath = join(repoRoot, 'package.json');
-  if (!existsSync(rootPkgPath)) return;
-  let scripts: Record<string, unknown> = {};
-  try {
-    const raw = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
-      scripts?: unknown;
-    };
-    if (
-      raw.scripts !== null &&
-      typeof raw.scripts === 'object' &&
-      !Array.isArray(raw.scripts)
-    ) {
-      scripts = raw.scripts as Record<string, unknown>;
-    }
-  } catch {
-    return;
-  }
-  if (typeof scripts.ci === 'string') {
-    runStepOrExit(repoRoot, phaseLabel, ['run', 'ci']);
-    return;
-  }
-  const fallbackOrder = ['typecheck', 'build', 'test'].filter(
-    (name) => typeof scripts[name] === 'string',
-  );
-  if (fallbackOrder.length === 0) {
-    process.stderr.write(
-      `${phaseLabel}: 未发现 scripts/ci.ts 或根 package.json ci/typecheck/build/test 脚本, 跳过自动 CI\n`,
-    );
-    return;
-  }
-  for (const scriptName of fallbackOrder) {
-    runStepOrExit(repoRoot, phaseLabel, ['run', scriptName]);
-  }
 }

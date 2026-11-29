@@ -1,6 +1,10 @@
 /**
- * 轮次验证子命令执行器 (`verify-round` / `verify-reabsorb`)。
+ * 轮次验证子命令执行器 (`verify-round` / `verify-reabsorb`) 与通用仓库 CI 验证调度器。
  */
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import {
   assertInsideRepo,
   assertReabsorbCheckpointMatch,
@@ -8,13 +12,74 @@ import {
   formatCliUsage as formatUsage,
   getFlag,
   hasFlag,
-  runWorkspaceCiVerify,
   writeOut,
 } from './cli-helpers.ts';
 import { loadCheckpoint, loadLedger } from './ledger.ts';
 import { lintExtractedPackage } from './package-lint.ts';
 import { lintReabsorbedTarget } from './reabsorb-lint.ts';
 import { buildWorkspaceGraph } from './workspace-graph.ts';
+
+function runStepOrExit(
+  repoRoot: string,
+  phaseLabel: string,
+  args: readonly string[],
+): void {
+  const ci = spawnSync('bun', args, {
+    cwd: repoRoot,
+    timeout: 300_000,
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  if (ci.status !== 0) {
+    const errDetail = ci.error?.message ? ` (${ci.error.message})` : '';
+    process.stderr.write(
+      `\n${phaseLabel}: bun ${args.join(' ')} 退出码 ${ci.status ?? 1}${errDetail}\n`,
+    );
+    process.exit(ci.status ?? 1);
+  }
+}
+
+export function runWorkspaceCiVerify(
+  repoRoot: string,
+  phaseLabel: string,
+): void {
+  if (existsSync(join(repoRoot, 'scripts/ci.ts'))) {
+    runStepOrExit(repoRoot, phaseLabel, ['scripts/ci.ts', '--verify']);
+    return;
+  }
+  const rootPkgPath = join(repoRoot, 'package.json');
+  if (!existsSync(rootPkgPath)) return;
+  let scripts: Record<string, unknown> = {};
+  try {
+    const raw = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
+      scripts?: unknown;
+    };
+    if (
+      raw.scripts !== null &&
+      typeof raw.scripts === 'object' &&
+      !Array.isArray(raw.scripts)
+    ) {
+      scripts = raw.scripts as Record<string, unknown>;
+    }
+  } catch {
+    return;
+  }
+  if (typeof scripts.ci === 'string') {
+    runStepOrExit(repoRoot, phaseLabel, ['run', 'ci']);
+    return;
+  }
+  const fallbackOrder = ['typecheck', 'build', 'test'].filter(
+    (name) => typeof scripts[name] === 'string',
+  );
+  if (fallbackOrder.length === 0) {
+    process.stderr.write(
+      `${phaseLabel}: 未发现 scripts/ci.ts 或根 package.json ci/typecheck/build/test 脚本, 跳过自动 CI\n`,
+    );
+    return;
+  }
+  for (const scriptName of fallbackOrder) {
+    runStepOrExit(repoRoot, phaseLabel, ['run', scriptName]);
+  }
+}
 
 function resolveActiveVerifyRoundId(
   repoRoot: string,

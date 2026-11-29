@@ -8,16 +8,23 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
-import { sha256Short } from './fingerprint.ts';
 import { assertInsideRepo } from './fs-utils.ts';
+import {
+  checkpointFilePath,
+  getLastScanPath,
+  getLedgerPath,
+  loadCheckpoint,
+  loadLedger,
+  resolveHomeTmpBase,
+  saveCheckpoint,
+  saveLedger,
+} from './ledger-store.ts';
 import type {
   DegeneratedLibFinding,
   DegenerationWatch,
@@ -26,107 +33,15 @@ import type {
   RoundCheckpoint,
 } from './types.ts';
 
-const VALID_ROUND_ID_RE = /^[a-zA-Z0-9._-]+$/;
-
-export function resolveHomeTmpBase(repoRoot: string): string {
-  const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim();
-  if (!home) {
-    throw new Error('无法定位用户 HOME 目录 (禁止使用系统级 /tmp)');
-  }
-  const repoHash = sha256Short(resolve(repoRoot), 10);
-  return join(home, 'tmp', 'extract-shared-package', repoHash);
-}
-
-export function getLedgerPath(repoRoot: string): string {
-  const override = process.env.EXTRACT_LEDGER_PATH;
-  if (override !== undefined && override.trim() !== '') {
-    return override.trim();
-  }
-  return join(resolveHomeTmpBase(repoRoot), 'ledger.json');
-}
-
-export function getLastScanPath(repoRoot: string): string {
-  return join(resolveHomeTmpBase(repoRoot), 'last-scan.json');
-}
-
-export function loadLedger(repoRoot: string): ExtractLedger {
-  const path = getLedgerPath(repoRoot);
-  if (!existsSync(path)) {
-    return { schemaVersion: 1, roundsExecuted: 0, records: [] };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
-  } catch (err) {
-    throw new Error(
-      `台账文件损坏 (${path}): ${err instanceof Error ? err.message : String(err)}, 请检查修复或删除该临时台账重建`,
-    );
-  }
-  if (
-    parsed === null ||
-    typeof parsed !== 'object' ||
-    !Array.isArray((parsed as ExtractLedger).records) ||
-    typeof (parsed as ExtractLedger).roundsExecuted !== 'number'
-  ) {
-    throw new Error(
-      `台账格式异常 (${path}): 缺少合法的 records 或 roundsExecuted 字段`,
-    );
-  }
-  return parsed as ExtractLedger;
-}
-
-export function saveLedger(repoRoot: string, ledger: ExtractLedger): void {
-  const path = getLedgerPath(repoRoot);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
-}
-
-export function checkpointFilePath(repoRoot: string, roundId: string): string {
-  if (
-    !VALID_ROUND_ID_RE.test(roundId) ||
-    roundId === '.' ||
-    roundId === '..' ||
-    roundId.includes('..')
-  ) {
-    throw new Error(`非法轮次编号 (${roundId}): 仅允许字母、数字与 ._-`);
-  }
-  return join(resolveHomeTmpBase(repoRoot), 'rounds', `${roundId}.json`);
-}
-
-export function loadCheckpoint(
-  repoRoot: string,
-  roundId: string,
-): RoundCheckpoint {
-  const p = checkpointFilePath(repoRoot, roundId);
-  if (!existsSync(p)) {
-    throw new Error(`未找到轮次检查点: ${roundId}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(p, 'utf8'));
-  } catch (err) {
-    throw new Error(
-      `轮次检查点文件损坏 (${p}): ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  if (
-    parsed === null ||
-    typeof parsed !== 'object' ||
-    !Array.isArray((parsed as RoundCheckpoint).backups) ||
-    typeof (parsed as RoundCheckpoint).mode !== 'string'
-  ) {
-    throw new Error(`轮次检查点结构异常 (${p})`);
-  }
-  return parsed as RoundCheckpoint;
-}
-
-function saveCheckpoint(checkpoint: RoundCheckpoint): void {
-  writeFileSync(
-    checkpointFilePath(checkpoint.repoRoot, checkpoint.roundId),
-    `${JSON.stringify(checkpoint, null, 2)}\n`,
-    'utf8',
-  );
-}
+export {
+  checkpointFilePath,
+  getLastScanPath,
+  getLedgerPath,
+  loadCheckpoint,
+  loadLedger,
+  resolveHomeTmpBase,
+  saveLedger,
+};
 
 /** 写入台账记录: 严密保留既有冷静期 watches, 并在提交完成时校验/核销活跃轮次状态 */
 export function upsertLedgerRecord(
@@ -246,10 +161,18 @@ function collectDirFiles(repoRoot: string, dirRel: string): string[] {
   const out: string[] = [];
   const walk = (cur: string): void => {
     for (const entry of readdirSync(cur, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      if (
+        entry.name === 'node_modules' ||
+        entry.name === 'dist' ||
+        entry.name === '.git'
+      ) {
+        continue;
+      }
       const abs = join(cur, entry.name);
       if (entry.isDirectory()) walk(abs);
-      else out.push(relative(repoRoot, abs).replaceAll('\\', '/'));
+      else if (entry.isFile()) {
+        out.push(relative(repoRoot, abs).replaceAll('\\', '/'));
+      }
     }
   };
   walk(absDir);
@@ -277,10 +200,13 @@ export function beginRoundCheckpoint(
       `新建目标目录已存在 (${safeCandidateDir}), extract 模式禁止覆盖既有目录 (残余清理请用 --mode residue, 退化回收请用 --mode reabsorb)`,
     );
   }
-  if (mode === 'reabsorb' && !existsSync(join(repoRoot, safeCandidateDir))) {
-    throw new Error(
-      `待回收旧包目录不存在 (${safeCandidateDir}), 无法建立无损回滚快照`,
-    );
+  if (mode === 'reabsorb') {
+    const candAbs = join(repoRoot, safeCandidateDir);
+    if (!existsSync(candAbs) || !statSync(candAbs).isDirectory()) {
+      throw new Error(
+        `待回收旧包目录不存在或非目录 (${safeCandidateDir}), 无法建立无损回滚快照`,
+      );
+    }
   }
 
   const ledger = loadLedger(repoRoot);
@@ -296,6 +222,16 @@ export function beginRoundCheckpoint(
     }
   }
 
+  const extraReabsorbFiles =
+    mode === 'reabsorb' ? collectDirFiles(repoRoot, safeCandidateDir) : [];
+  const allTargets = [...new Set([...safeTouches, ...extraReabsorbFiles])];
+  for (const relPath of allTargets) {
+    const abs = join(repoRoot, relPath);
+    if (existsSync(abs) && statSync(abs).isDirectory()) {
+      throw new Error(`--touch 仅支持备份单个文件, 不支持目录: ${relPath}`);
+    }
+  }
+
   const roundNumber = ledger.roundsExecuted + 1;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const suffix = Math.random().toString(36).slice(2, 6);
@@ -304,10 +240,6 @@ export function beginRoundCheckpoint(
   const snapshotDir = join(base, 'snapshots', roundId);
   mkdirSync(snapshotDir, { recursive: true });
   mkdirSync(join(base, 'rounds'), { recursive: true });
-
-  const extraReabsorbFiles =
-    mode === 'reabsorb' ? collectDirFiles(repoRoot, safeCandidateDir) : [];
-  const allTargets = [...new Set([...safeTouches, ...extraReabsorbFiles])];
 
   const intoPreExisted =
     safeInto !== undefined ? existsSync(join(repoRoot, safeInto)) : false;
@@ -390,6 +322,40 @@ export function rollbackRoundCheckpoint(
   }
   if (checkpoint.rolledBack === true) {
     throw new Error(`轮次 ${roundId} 已回滚过, 禁止重复回滚以免覆盖后续改动`);
+  }
+
+  // 原子前置校验: 先验证所有目标路径围栏与备份快照完整性, 再改写工作区文件防半回滚
+  for (const entry of checkpoint.backups) {
+    assertInsideRepo(checkpoint.repoRoot, entry.relPath, 'rollback-entry');
+    if (
+      entry.existed &&
+      (entry.backupAbsPath === undefined ||
+        !existsSync(entry.backupAbsPath) ||
+        !statSync(entry.backupAbsPath).isFile())
+    ) {
+      throw new Error(
+        `回滚中止: 备份快照缺失或已损坏 (${entry.relPath} -> ${entry.backupAbsPath ?? '未记录'})`,
+      );
+    }
+  }
+  if (checkpoint.mode === 'extract') {
+    assertInsideRepo(
+      checkpoint.repoRoot,
+      checkpoint.candidateDir,
+      'rollback-candidateDir',
+    );
+  }
+  if (
+    checkpoint.mode === 'reabsorb' &&
+    checkpoint.reabsorbInto !== undefined &&
+    checkpoint.reabsorbInto !== '' &&
+    checkpoint.reabsorbIntoPreExisted === false
+  ) {
+    assertInsideRepo(
+      checkpoint.repoRoot,
+      checkpoint.reabsorbInto,
+      'rollback-reabsorbInto',
+    );
   }
 
   const restoredFiles: string[] = [];

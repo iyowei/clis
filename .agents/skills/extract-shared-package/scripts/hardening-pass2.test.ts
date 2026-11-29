@@ -1,14 +1,28 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { scanWorkspace } from './analyzer.ts';
+import { collectSignatureArgs, resolveRepoRoot } from './cli-helpers.ts';
 import {
   assertInsideRepo,
   expandWorkspaceDirs,
   walkPackageSourceFiles,
 } from './fs-utils.ts';
+import {
+  beginRoundCheckpoint,
+  resolveHomeTmpBase,
+  rollbackRoundCheckpoint,
+} from './ledger.ts';
 import { lintExtractedPackage } from './package-lint.ts';
 import { buildWorkspaceGraph, classifyPackageKind } from './workspace-graph.ts';
 
@@ -39,6 +53,7 @@ function makeSandboxRepo(files: Record<string, unknown>): string {
 afterAll(() => {
   for (const dir of tmpRoots) {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(resolveHomeTmpBase(dir), { recursive: true, force: true });
   }
 });
 
@@ -227,5 +242,117 @@ describe('Pass 2 · Slice 4 通用 monorepo tsconfig 与文档围栏防线 [R10]
     expect(
       fencedOnly.violations.some((v) => v.includes('docs/README.md 尚未登记')),
     ).toBe(true);
+  });
+});
+
+describe('Pass 2 · Slice 5 签名箭头解析、事务原子性与 --repo 校验 [R11]', () => {
+  test('[R11-1] collectSignatureArgs 不被回调箭头 => 错减括号深度, 且忽略引号内分隔符', () => {
+    expect(
+      collectSignatureArgs([
+        '--signatures',
+        'mapItems(cb: (x: number) => void, init: string); sep: ","; joinWith(d: "," | ";", xs: string[])',
+      ]),
+    ).toEqual([
+      'mapItems(cb: (x: number) => void, init: string)',
+      'sep: ","',
+      'joinWith(d: "," | ";", xs: string[])',
+    ]);
+    expect(
+      collectSignatureArgs([
+        '--signatures',
+        'onEvent(fn: (e: string) => boolean | undefined, flag: boolean)',
+      ]),
+    ).toEqual([
+      'onEvent(fn: (e: string) => boolean | undefined, flag: boolean)',
+    ]);
+  });
+
+  test('[R11-2] beginRoundCheckpoint 预检目录/软链无残留快照, rollbackRoundCheckpoint 快照缺失前拒不半回滚', () => {
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'p2-tx',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'packages/old/package.json': {
+        name: '@p2/old',
+        private: true,
+        clisRole: 'shared-lib',
+      },
+      'packages/old/src/index.ts': 'export const old = 1;\n',
+      'packages/a/package.json': { name: '@p2/a', bin: { a: 'bin/a.mjs' } },
+      'packages/a/src/f1.ts': 'export const f1 = 1;\n',
+      'packages/a/src/f2.ts': 'export const f2 = 2;\n',
+    });
+    const ledgerPath = join(repo, '.tmp-ledger.json');
+    process.env.EXTRACT_LEDGER_PATH = ledgerPath;
+    try {
+      // 1) --touch 含目录时必须前置失败, 不得在 ~/tmp 留下孤儿快照或 rounds/*.json
+      expect(() =>
+        beginRoundCheckpoint(
+          repo,
+          '@p2/new-lib',
+          'packages/new-lib',
+          ['packages/a/src/f1.ts', 'packages/a/src'],
+          'extract',
+        ),
+      ).toThrow(/目录/);
+      const roundsDir = join(resolveHomeTmpBase(repo), 'rounds');
+      expect(existsSync(roundsDir) ? readdirSync(roundsDir) : []).toEqual([]);
+
+      // 2) reabsorb --dir 指向普通文件时必须前置失败而非 ENOTDIR 裸崩
+      expect(() =>
+        beginRoundCheckpoint(
+          repo,
+          '@p2/old',
+          'packages/old/src/index.ts',
+          [],
+          'reabsorb',
+        ),
+      ).toThrow(/目录/);
+
+      // 3) reabsorb 包内存在目录软链时 collectDirFiles 跳过非普通文件不崩溃
+      if (process.platform !== 'win32') {
+        symlinkSync(
+          join(repo, 'packages/a/src'),
+          join(repo, 'packages/old/linked-dir'),
+        );
+      }
+      const cpRe = beginRoundCheckpoint(
+        repo,
+        '@p2/old',
+        'packages/old',
+        ['packages/a/src/f1.ts', 'packages/a/src/f2.ts'],
+        'reabsorb',
+      );
+      writeFileSync(join(repo, 'packages/a/src/f1.ts'), 'MUTATED_F1\n');
+      writeFileSync(join(repo, 'packages/a/src/f2.ts'), 'MUTATED_F2\n');
+
+      // 4) 删除 f2 快照后执行 rollback, 必须前置校验失败且不得已先改写 f1 导致半回滚
+      const f2Backup = cpRe.backups.find(
+        (b) => b.relPath === 'packages/a/src/f2.ts',
+      )?.backupAbsPath;
+      expect(f2Backup).toBeDefined();
+      rmSync(f2Backup!, { force: true });
+      expect(() => rollbackRoundCheckpoint(repo, cpRe.roundId)).toThrow(/快照/);
+      expect(readFileSync(join(repo, 'packages/a/src/f1.ts'), 'utf8')).toBe(
+        'MUTATED_F1\n',
+      );
+    } finally {
+      delete process.env.EXTRACT_LEDGER_PATH;
+    }
+  });
+
+  test('[R11-3] resolveRepoRoot 显式 --repo 指向不存在路径或文件时明确报错', () => {
+    const repo = makeSandboxRepo({
+      'package.json': { name: 'p2-repo-check', private: true },
+    });
+    expect(() =>
+      resolveRepoRoot(['--repo', join(repo, 'does-not-exist')]),
+    ).toThrow(/--repo/);
+    expect(() =>
+      resolveRepoRoot(['--repo', join(repo, 'package.json')]),
+    ).toThrow(/--repo/);
+    expect(resolveRepoRoot(['--repo', repo])).toBe(repo);
   });
 });
