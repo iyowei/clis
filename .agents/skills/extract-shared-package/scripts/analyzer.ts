@@ -203,8 +203,13 @@ function buildNextActionRoute(
         reason: firstReabsorb.reason,
       };
     }
+    const directBusinessConsumer = firstReabsorb.directConsumers.find((name) =>
+      firstReabsorb.transitiveBusinessConsumers.includes(name),
+    );
+    const preferredConsumerName =
+      directBusinessConsumer ?? firstReabsorb.transitiveBusinessConsumers[0];
     const consumerPkg = graph.packages.find(
-      (p) => p.name === firstReabsorb.transitiveBusinessConsumers[0],
+      (p) => p.name === preferredConsumerName,
     );
     const shortStem =
       firstReabsorb.pkgDir.split('/').pop() ?? firstReabsorb.pkgDir;
@@ -292,7 +297,8 @@ export function scanWorkspace(
     }
 
     for (const relFile of files) {
-      const parsed = parsedByFile.get(relFile)!;
+      const parsed = parsedByFile.get(relFile);
+      if (parsed === undefined) continue;
       const closureCount = computeInternalClosureCount(relFile, relGraph);
       const unresolvedTypeImports = parsed.internalTypeImports.filter(
         (spec) => resolveRelativeModuleTarget(relFile, spec, fileSet) === null,

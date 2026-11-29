@@ -3,6 +3,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { scanWorkspace } from './analyzer.ts';
 import {
   assertInsideRepo,
   expandWorkspaceDirs,
@@ -119,5 +120,47 @@ describe('Pass 2 · Slice 2 文件底盘、软链多跳逃逸与 bin 分类加�
     expect(node.kind).toBe('private-lib');
     expect(node.hasBin).toBe(false);
     expect(node.layer).toBe('shared-lib');
+  });
+});
+
+describe('Pass 2 · Slice 3 reabsorb 直连消费方路由精度 [R9]', () => {
+  test('[R9-1] 双包同域下 cli 字典序早于 api 时, reabsorb 推荐 --into 优先指向直接依赖旧库的业务包而非间接 CLI', () => {
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'p2-reabsorb-target',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'packages/old-util/package.json': {
+        name: '@p2/old-util',
+        private: true,
+        clisRole: 'shared-lib',
+      },
+      'packages/old-util/src/index.ts': 'export const old = 1;\n',
+      // 注意 @p2/foo-cli 字典序早于 @p2/foo-core, 但只有 @p2/foo-core 直接依赖 @p2/old-util
+      'packages/foo-core/package.json': {
+        name: '@p2/foo-core',
+        version: '1.0.0',
+        devDependencies: { '@p2/old-util': '1.0.0' },
+      },
+      'packages/foo-core/src/index.ts': 'export const core = 1;\n',
+      'packages/foo-cli/package.json': {
+        name: '@p2/foo-cli',
+        bin: { foo: 'bin/foo.mjs' },
+        devDependencies: { '@p2/foo-core': '1.0.0' },
+      },
+      'packages/foo-cli/src/index.ts': 'export const cli = 1;\n',
+    });
+
+    const report = scanWorkspace(
+      repo,
+      { schemaVersion: 1, roundsExecuted: 0, records: [] },
+      10,
+      { cooldownDays: 0 },
+    );
+    expect(report.nextAction.kind).toBe('reabsorb');
+    expect(report.nextAction.suggestedCommand).toContain(
+      '--into "packages/foo-core/src/old-util"',
+    );
   });
 });
