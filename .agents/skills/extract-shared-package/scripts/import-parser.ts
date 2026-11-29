@@ -11,7 +11,8 @@ export function isImportDeclarationStart(
 ): boolean {
   const tok = tokens[idx]!;
   if (tok.kind !== 'keyword' || tok.value !== 'import') return false;
-  if (tokens[idx + 1]?.value === '(') return false;
+  const nextVal = tokens[idx + 1]?.value;
+  if (nextVal === '(' || nextVal === '.') return false;
   const prev = tokens[idx - 1];
   if (prev !== undefined && PROP_KEY_PREV_TOKENS.has(prev.value)) return false;
   return true;
@@ -33,6 +34,12 @@ function areAllNamedSpecifiersTypeOnly(
     if (expectHead) {
       sawAny = true;
       if (val !== 'type') return false;
+      const next = tokens[k + 1];
+      const nextIsName =
+        next !== undefined &&
+        (next.kind === 'ident' || next.kind === 'keyword') &&
+        (next.value !== 'as' || tokens[k + 2]?.value === 'as');
+      if (!nextIsName) return false;
       expectHead = false;
     }
   }
@@ -41,6 +48,7 @@ function areAllNamedSpecifiersTypeOnly(
 
 function resolveFromSpecifier(
   tokens: readonly ScannedToken[],
+  importIdx: number,
   fromIdx: number,
   isTypeOnly: boolean,
   openBraceIdx: number,
@@ -50,7 +58,7 @@ function resolveFromSpecifier(
   if (specTok?.kind !== 'string') return null;
   const allInlineType =
     !isTypeOnly &&
-    openBraceIdx >= 0 &&
+    openBraceIdx === importIdx + 1 &&
     closeBraceIdx > openBraceIdx &&
     areAllNamedSpecifiersTypeOnly(tokens, openBraceIdx, closeBraceIdx);
   return { specifier: specTok.value, isTypeOnly: isTypeOnly || allInlineType };
@@ -85,6 +93,7 @@ export function extractImports(
       if (cur.kind === 'keyword' && cur.value === 'from' && !inBraces) {
         const parsed = resolveFromSpecifier(
           tokens,
+          i,
           j,
           isTypeOnly,
           openBraceIdx,
@@ -128,8 +137,12 @@ export function extractModuleSpecifiers(
     if (
       tok.kind === 'keyword' &&
       tok.value === 'import' &&
+      tokens[i - 1]?.value !== '.' &&
+      tokens[i - 1]?.value !== '?.' &&
       tokens[i + 1]?.value === '(' &&
-      tokens[i + 2]?.kind === 'string'
+      tokens[i + 2]?.kind === 'string' &&
+      tokens[i + 2]!.value !== '<tpl>' &&
+      tokens[i + 3]?.value !== '${'
     ) {
       specs.add(tokens[i + 2]!.value);
       i += 2;

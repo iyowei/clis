@@ -211,6 +211,10 @@ const MULTI_OPS = new Set([
   '===',
   '!==',
   '...',
+  '**=',
+  '&&=',
+  '||=',
+  '??=',
   '=>',
   '==',
   '!=',
@@ -223,6 +227,12 @@ const MULTI_OPS = new Set([
   '+=',
   '-=',
   '*=',
+  '/=',
+  '%=',
+  '&=',
+  '|=',
+  '^=',
+  '**',
   '++',
   '--',
 ]);
@@ -238,6 +248,11 @@ export function tokenizeSource(
   let braceDepth = 0;
   let line = 1;
   let i = 0;
+
+  if (source.startsWith('#!')) {
+    i = 2;
+    while (i < source.length && source[i] !== '\n') i += 1;
+  }
 
   while (i < source.length) {
     const ch = source[i]!;
@@ -288,7 +303,7 @@ export function tokenizeSource(
       const seg = scanTemplateSegment(source, i + 1, line);
       tokens.push({
         kind: 'string',
-        value: preserveTpl ? seg.text : '<tpl>',
+        value: preserveTpl || !seg.enteredExpr ? seg.text : '<tpl>',
         line,
       });
       line = seg.line;
@@ -378,7 +393,7 @@ export function countSloc(source: string): number {
       if (!trimmed.includes('*/')) inBlockComment = true;
       continue;
     }
-    if (trimmed.startsWith('//')) continue;
+    if (trimmed.startsWith('//') || trimmed.startsWith('#!')) continue;
     count += 1;
   }
   return count;

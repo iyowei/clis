@@ -219,7 +219,7 @@ export function buildFunctionUnit(
   const sliceText = ctx.sourceLines.slice(startLine - 1, endLine).join('\n');
   const fullTokens = ctx.tokens.slice(spec.declStartIdx, bodyEnd + 1);
   const bodyTokens = ctx.tokens.slice(spec.bodyStartIdx, bodyEnd + 1);
-  const sideEffects = detectSideEffects(sliceText, ctx.builtins);
+  const sideEffects = detectSideEffects(sliceText, ctx.builtins, fullTokens);
   const rustReadiness = evaluateRustReadiness(
     fullTokens,
     sideEffects,

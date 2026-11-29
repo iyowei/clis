@@ -35,6 +35,28 @@ export const NON_METHOD_KEYWORDS = new Set([
   'throw',
 ]);
 
+const NON_METHOD_PREV_TOKENS = new Set([
+  '=',
+  '.',
+  '?.',
+  ':',
+  ',',
+  '(',
+  '[',
+  'return',
+  'new',
+  'await',
+  'typeof',
+  '&&',
+  '||',
+  '??',
+  '?',
+  '+',
+  '-',
+  '/',
+  '!',
+]);
+
 export const TOP_LEVEL_DECL_KW = new Set([
   'export',
   'import',
@@ -345,6 +367,9 @@ export function extractClassAndMethods(
     }
     if (mDepth !== 0 || tok.kind !== 'ident') continue;
     if (CLASS_MODIFIERS.has(tok.value) || NON_METHOD_KEYWORDS.has(tok.value))
+      continue;
+    const prevTok = ctx.tokens[i - 1];
+    if (prevTok !== undefined && NON_METHOD_PREV_TOKENS.has(prevTok.value))
       continue;
 
     const afterName = skipGenericArgs(ctx.tokens, i + 1);

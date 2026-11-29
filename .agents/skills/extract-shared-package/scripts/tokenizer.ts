@@ -89,6 +89,23 @@ function findImportStatementEnd(
   return tokens.length - 1;
 }
 
+function findInterfaceBodyOpen(
+  tokens: readonly ScannedToken[],
+  startIdx: number,
+): number {
+  let angle = 0;
+  let cur = startIdx;
+  while (cur < tokens.length) {
+    const dt = tokens[cur]!;
+    const dpv = dt.kind === 'punct' ? dt.value : '';
+    if (dpv === '<') angle += 1;
+    else if (dpv === '>' && angle > 0) angle -= 1;
+    else if (angle === 0 && dpv === '{') return cur;
+    cur += 1;
+  }
+  return cur;
+}
+
 function findTypeAliasEnd(
   tokens: readonly ScannedToken[],
   typeKwIdx: number,
@@ -171,20 +188,26 @@ export function analyzeSourceFile(
   const relativeImports = new Set<string>();
   const internalTypeImports = new Set<string>();
 
-  for (const imp of imports) {
-    if (imp.specifier.startsWith('node:')) builtins.add(imp.specifier);
-    else if (imp.specifier.startsWith('.')) {
-      relativeImports.add(imp.specifier);
-      if (imp.isTypeOnly) internalTypeImports.add(imp.specifier);
-    } else {
-      const parts = imp.specifier.split('/');
+  const classifySpecifier = (spec: string): void => {
+    if (spec === '') return;
+    if (spec.startsWith('node:')) builtins.add(spec);
+    else if (spec.startsWith('.')) relativeImports.add(spec);
+    else {
+      const parts = spec.split('/');
       externalDeps.add(
-        imp.specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!,
+        spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!,
       );
+    }
+  };
+
+  for (const imp of imports) {
+    classifySpecifier(imp.specifier);
+    if (imp.specifier.startsWith('.') && imp.isTypeOnly) {
+      internalTypeImports.add(imp.specifier);
     }
   }
   for (const spec of extractModuleSpecifiers(tokens)) {
-    if (spec.startsWith('.')) relativeImports.add(spec);
+    classifySpecifier(spec);
   }
 
   const isInfra = isInfraPath(relFile);
@@ -269,14 +292,17 @@ export function analyzeSourceFile(
       const nameTok = tokens[i + 1];
       let declEnd = i + 2;
       if (tok.value === 'interface') {
-        while (declEnd < tokens.length && tokens[declEnd]!.value !== '{')
-          declEnd += 1;
+        declEnd = findInterfaceBodyOpen(tokens, declEnd);
         if (declEnd < tokens.length)
           declEnd = findMatchingBrace(tokens, declEnd);
       } else {
         declEnd = findTypeAliasEnd(tokens, i);
       }
       if (nameTok !== undefined && nameTok.kind === 'ident') {
+        const endLine = tokens[declEnd]?.line ?? tok.line;
+        const declText = ctx.sourceLines
+          .slice(tok.line - 1, endLine)
+          .join('\n');
         symbols.push({
           id: `${pkg.name}::${relFile}#${nameTok.value}@${tok.line}`,
           pkgName: pkg.name,
@@ -289,8 +315,8 @@ export function analyzeSourceFile(
           exported: true,
           isInfra,
           startLine: tok.line,
-          endLine: tok.line,
-          sloc: 1,
+          endLine,
+          sloc: Math.max(1, countSloc(declText)),
           paramCount: 0,
           hasExplicitReturnType: true,
           rawDigest: sha256Short(`${tok.value}:${nameTok.value}`),
@@ -313,7 +339,7 @@ export function analyzeSourceFile(
   }
 
   const fileFingerprints = buildNormalizedShingles(execTokens);
-  const sideEffects = detectSideEffects(content, ctx.builtins);
+  const sideEffects = detectSideEffects(content, ctx.builtins, tokens);
   return {
     sloc: countSloc(content),
     imports,
