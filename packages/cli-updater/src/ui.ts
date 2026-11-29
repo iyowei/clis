@@ -268,7 +268,7 @@ export function createUpdateUi(
 ): UpdateUi {
   const out = color.stdout;
   const err = color.stderr;
-  const labelCols = locale === 'en' ? 14 : KV_LABEL_COLS;
+  const labelCols = locale === 'en' ? 15 : KV_LABEL_COLS;
 
   return {
     header(binName: string): string {

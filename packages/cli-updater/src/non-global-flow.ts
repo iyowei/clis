@@ -274,7 +274,7 @@ export async function handleNonGlobalOrigin(ctx: {
         t(
           locale,
           '当前运行在本地源码工作树, 不通过包管理器覆盖。',
-          'Running from local source checkout; skipped package manager install.',
+          'Running from local source checkout; skipped global install.',
         ),
       ),
     );

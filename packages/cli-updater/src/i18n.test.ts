@@ -9,18 +9,21 @@ import { displayWidth } from '@iyowei/cli-i18n';
 import { formatUpdateHelp, runSelfUpdate } from './index.ts';
 
 describe('cli-updater 中英双语支持', () => {
-  test('formatUpdateHelp 在中英文下所有两栏分区右栏左对齐到同一垂直列线且英文行宽 <= 88', () => {
+  test('formatUpdateHelp 在中英文下所有两栏分区右栏左对齐到同一垂直列线且行宽 <= 80', () => {
     for (const locale of ['zh', 'en'] as const) {
       const help = formatUpdateHelp('fan', '@iyowei/fan-cli', false, locale);
       const alignedSections = new Set(
-        locale === 'zh' ? ['选项', '说明'] : ['Options', 'Notes'],
+        locale === 'zh'
+          ? ['选项', '说明', '退出码']
+          : ['Options', 'Notes', 'Exit Codes'],
       );
       let section = '';
       const cols = new Set<number>();
       for (const line of help.split('\n')) {
-        if (locale === 'en') {
-          expect(line.length).toBeLessThanOrEqual(88);
-        }
+        expect(
+          displayWidth(line),
+          `${locale} 超宽: ${line}`,
+        ).toBeLessThanOrEqual(80);
         const trimmed = line.trim();
         if (/^  \S/.test(line)) {
           section = trimmed;
@@ -36,6 +39,7 @@ describe('cli-updater 中英双语支持', () => {
 
     const helpEn = formatUpdateHelp('fan', '@iyowei/fan-cli', false, 'en');
     expect(helpEn).toContain('Self-Update (@iyowei/fan-cli)');
+    expect(helpEn).toContain('--json');
     expect(helpEn).toContain('--lang <lang>');
     expect(helpEn).toContain('Usage');
     expect(helpEn).toContain('Options');
@@ -79,5 +83,78 @@ describe('cli-updater 中英双语支持', () => {
     expect(out).toContain('bun global install (Bun global directory (~/.bun))');
     expect(out).toContain('Update available: v1.0.0 → v1.2.0');
     expect(out).toContain("Run 'fan update' to upgrade");
+  });
+
+  test('runSelfUpdate json=true 输出结构化 JSON 且非法参数附带 update --help 提示', async () => {
+    const outLines: string[] = [];
+    const errLines: string[] = [];
+    const code = await runSelfUpdate({
+      binName: 'fan',
+      argv: ['--check', '--lang', 'en'],
+      json: true,
+      meta: {
+        name: '@iyowei/fan-cli',
+        version: '1.0.0',
+        isPrivate: false,
+        rawPackageRoot:
+          '/Users/me/.bun/install/global/node_modules/@iyowei/fan-cli',
+        packageRoot:
+          '/Users/me/.bun/install/global/node_modules/@iyowei/fan-cli',
+      },
+      io: {
+        out: (l) => outLines.push(l),
+        err: (l) => errLines.push(l),
+      },
+      deps: {
+        env: { CLIS_TEST_OS_LOCALE: 'zh-CN' },
+        pathExists: () => false,
+        fetchLatest: async (_pkg, registry) => ({
+          ok: true,
+          version: '1.6.0',
+          registry,
+        }),
+      },
+    });
+    expect(code).toBe(0);
+    expect(errLines).toEqual([]);
+    expect(JSON.parse(outLines.join('\n'))).toMatchObject({
+      ok: true,
+      checkOnly: true,
+      packageName: '@iyowei/fan-cli',
+      currentVersion: '1.0.0',
+      latestVersion: '1.6.0',
+      updateAvailable: true,
+      origin: 'global',
+      packageManager: 'bun',
+    });
+
+    const badErrs: string[] = [];
+    const badCode = await runSelfUpdate({
+      binName: 'fan',
+      argv: ['--pm', 'invalid'],
+      json: true,
+      io: { out: () => {}, err: (l) => badErrs.push(l) },
+      deps: { env: { CLIS_TEST_OS_LOCALE: 'zh-CN' } },
+    });
+    expect(badCode).toBe(1);
+    const badParsed = JSON.parse(badErrs[0]!) as {
+      ok: boolean;
+      error: { message: string };
+    };
+    expect(badParsed.ok).toBe(false);
+    expect(badParsed.error.message).toContain('fan update --help');
+
+    const dashErrs: string[] = [];
+    const dashCode = await runSelfUpdate({
+      binName: 'fan',
+      argv: ['--lang', 'en', '--', '--check'],
+      json: true,
+      io: { out: () => {}, err: (l) => dashErrs.push(l) },
+      deps: { env: { CLIS_TEST_OS_LOCALE: 'zh-CN' } },
+    });
+    expect(dashCode).toBe(1);
+    expect(JSON.parse(dashErrs[0]!).error.message).toContain(
+      'Unexpected argument: --check',
+    );
   });
 });

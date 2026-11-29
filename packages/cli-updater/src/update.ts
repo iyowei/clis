@@ -5,23 +5,10 @@
  * 默认采用异步静默捕获 (64 KiB 尾部上限防 OOM) + TTY 实时旋转进度接管等待期,
  * 成功收敛单行汇总、失败自动展开净化后的底层尾部日志, 传 `--verbose` 可切回实时透传。
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-import {
-  type Locale,
-  resolveCliLocale,
-  stripLangArgs,
-  t,
-} from '@iyowei/cli-i18n';
+import { type Locale, stripLangArgs, t } from '@iyowei/cli-i18n';
 
 import { formatUpdateHelp, parseUpdateArgs } from './args.ts';
-import {
-  type GlobalRootMap,
-  type PackageManager,
-  safeRealpath,
-} from './detect.ts';
+import { type GlobalRootMap } from './detect.ts';
 import {
   type ExecuteUpgradeAsyncOptions,
   type ExecuteUpgradeResult,
@@ -44,13 +31,6 @@ import {
   dispatchRemoteVersion,
   handleFetchFailure,
 } from './remote-dispatch.ts';
-import {
-  type SourceDevLink,
-  createSourceLinkOps,
-  findShadowSourceLinksInPath,
-  findSourceDevSymlinks,
-  resolveDefaultPmForSource,
-} from './source-cleanup.ts';
 import { type UpdateSpinner, createUpdateSpinner } from './spinner.ts';
 import {
   type ColorChannels,
@@ -58,9 +38,18 @@ import {
   detectColorChannels,
   extractRegistryHost,
   stderrSupportsSpinner,
+  stripAnsi,
 } from './ui.ts';
-import { resolveOrigin, sanitize } from './update-helpers.ts';
+import { sanitize } from './update-helpers.ts';
+import {
+  formatSelfUpdateJsonResult,
+  loadPackageMetaOrThrow,
+  readPackageMeta,
+  resolveUpdateLocale,
+  resolveUpdateTargetState,
+} from './update-json.ts';
 
+export { readPackageMeta };
 export { type UpgradePlanExecutor } from './exec-async.ts';
 
 /** 当前 CLI 包的基本元数据 */
@@ -86,10 +75,14 @@ export interface SelfUpdateRunOptions {
   binName: string;
   /** 工具配置名 (用于读取对应工具独立的 lang.json 偏好, 缺省取 binName) */
   toolName?: string;
+  /** 可选文档与源码链接 (在 update --help 底部展示) */
+  docsUrl?: string;
   /** 显式指定本次自更新界面语言 (覆盖自动解析) */
   locale?: Locale;
   /** CLI 入口模块的 import.meta.url (用于定位相邻 package.json 与包目录) */
   entryMetaUrl?: string;
+  /** 以结构化 JSON 格式输出自更新检查/执行结果 */
+  json?: boolean;
   /** 若调用方已读好包元数据可直接传入 (测试或自定义布局) */
   meta?: PackageMeta;
   /** `update` 子命令之后的参数数组 */
@@ -134,241 +127,37 @@ export interface SelfUpdateRunOptions {
   };
 }
 
-/** 从 CLI 入口模块 URL 向上定位包根目录并读取 package.json 元数据 */
-export function readPackageMeta(
-  entryMetaUrl: string,
-  locale: Locale = 'zh',
-): PackageMeta {
-  const entryPath = fileURLToPath(entryMetaUrl);
-  // 源码态 src/cli.ts 与打包态 dist/cli.js 均位于包根下一级目录
-  const rawPackageRoot = dirname(dirname(entryPath));
-  const packageRoot = safeRealpath(rawPackageRoot);
-  const pkgPath = join(packageRoot, 'package.json');
-  const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
-    name?: unknown;
-    version?: unknown;
-    private?: unknown;
-  };
-  if (typeof parsed.name !== 'string' || parsed.name === '') {
-    throw new Error(
-      t(
-        locale,
-        `无法从 ${pkgPath} 读取合法包名`,
-        `Invalid package name in ${pkgPath}`,
-      ),
-    );
-  }
-  const version =
-    typeof parsed.version === 'string' && parsed.version !== ''
-      ? parsed.version
-      : '0.0.0';
-  return {
-    name: parsed.name,
-    version,
-    isPrivate: parsed.private === true,
-    rawPackageRoot,
-    packageRoot,
-  };
-}
-
-/**
- * 统一 CLI 自更新入口 (返回进程退出码: 0 成功 / 已最新 / 仅检查; 1 失败 / 未发布 / 无法确定安装器)。
- *
- * ### 数据流转示例
- * ```text
- * Input:  { binName: 'sweep', entryMetaUrl, argv: ['--check'] }
- * 步骤 1: parseUpdateArgs + readPackageMeta (--help 直接渲染并退 0)
- * 步骤 2: resolveOrigin (路径快路径 + 可选全局根实查) -> 确定 targetPm (opts.pm 优先)
- * 步骤 3: resolveRegistry (显式 > env > 按 pm 查家目录配置 > 官方源)
- * 步骤 4: 非全局受管且未指定 --pm -> handleNonGlobalOrigin 安全指引后退 0
- * 步骤 5: fetchLatestVersion (+可选同源 Bearer) -> 失败走 handleFetchFailure, 成功走 dispatchRemoteVersion
- * Output: 进程退出码 (0 / 1)
- * ```
- */
-function resolveUpdateLocale(
-  options: SelfUpdateRunOptions,
-  flag?: 'system' | 'en' | 'zh',
-): Locale {
-  if (options.locale !== undefined) return options.locale;
-  const deps = options.deps ?? {};
-  return resolveCliLocale({
-    toolName: options.toolName ?? options.binName,
-    flag,
-    platform: deps.platform,
-    homedir: deps.homeDir,
-    env: deps.env,
-  }).locale;
-}
-
-function loadPackageMetaOrThrow(
-  options: SelfUpdateRunOptions,
-  locale: Locale,
-): PackageMeta {
-  if (options.meta !== undefined) return options.meta;
-  if (options.entryMetaUrl !== undefined) {
-    return readPackageMeta(options.entryMetaUrl, locale);
-  }
-  throw new Error(
-    t(
-      locale,
-      '缺少 entryMetaUrl 或 meta, 无法定位当前包信息',
-      'Missing entryMetaUrl or meta for package resolution',
-    ),
-  );
-}
-
-function resolveUpdateTargetState(input: {
+async function executeUpdateFlow(ctx: {
+  options: SelfUpdateRunOptions;
+  opts: ReturnType<typeof parseUpdateArgs> & { ok: true };
   meta: PackageMeta;
-  binName: string;
-  explicitPm: PackageManager | undefined;
+  locale: Locale;
+  ui: ReturnType<typeof createUpdateUi>;
+  io: UpdateIO;
+  rawIo: UpdateIO;
+  color: ColorChannels;
+  spinner: UpdateSpinner;
+  jsonMode: boolean;
+  capturedOut: readonly string[];
+  capturedErr: readonly string[];
   deps: NonNullable<SelfUpdateRunOptions['deps']>;
-}): {
-  origin: ReturnType<typeof resolveOrigin>;
-  devLinks: SourceDevLink[];
-  shadowLinks: string[];
-  isSourceSymlink: boolean;
-  globalPm: PackageManager | undefined;
-  targetPm: PackageManager | undefined;
-} {
-  const { meta, binName, explicitPm, deps } = input;
-  const origin = resolveOrigin(meta, deps);
-  const platform = deps.platform ?? process.platform;
-  const env = deps.env ?? process.env;
-  const entryArg =
-    deps.argvEntry ??
-    (typeof env.CLIS_ENTRY_ARGV1 === 'string' && env.CLIS_ENTRY_ARGV1 !== ''
-      ? env.CLIS_ENTRY_ARGV1
-      : process.argv[1]);
-  const linkOps = createSourceLinkOps(platform, deps);
-  const globalRoots =
-    deps.probeRoots !== undefined ? deps.probeRoots() : undefined;
-  const devLinks =
-    origin.kind === 'source'
-      ? findSourceDevSymlinks({
-          binName,
-          meta,
-          argvEntry: entryArg,
-          platform,
-          env,
-          homeDir: deps.homeDir,
-          globalRoots,
-          ops: linkOps,
-        })
-      : [];
-  const shadowLinks =
-    origin.kind === 'global'
-      ? findShadowSourceLinksInPath({
-          binName,
-          platform,
-          env,
-          ops: linkOps,
-          pathExists: deps.pathExists ?? existsSync,
-        })
-      : [];
-  const isSourceSymlink = origin.kind === 'source' && devLinks.length > 0;
-  const globalPm: PackageManager | undefined =
-    origin.kind === 'global' ? origin.pm : undefined;
-  const detectedPm: PackageManager | undefined =
-    globalPm ??
-    (isSourceSymlink
-      ? resolveDefaultPmForSource({
-          devLinks,
-          platform,
-          env,
-          homeDir: deps.homeDir,
-          isFile: deps.isFile,
-          probeYarn: deps.probeYarn,
-          spawnFn: deps.spawnFn,
-        })
-      : undefined);
-  return {
-    origin,
-    devLinks,
-    shadowLinks,
-    isSourceSymlink,
-    globalPm,
-    targetPm: explicitPm ?? detectedPm,
-  };
-}
-
-export async function runSelfUpdate(
-  options: SelfUpdateRunOptions,
-): Promise<number> {
-  const usingDefaultIo = options.io === undefined;
-  const io: UpdateIO = options.io ?? {
-    out: (line) => process.stdout.write(`${line}\n`),
-    err: (line) => process.stderr.write(`${line}\n`),
-  };
-  const deps = options.deps ?? {};
-  const color: ColorChannels =
-    options.color ??
-    (usingDefaultIo
-      ? detectColorChannels(deps.env)
-      : { stdout: false, stderr: false });
-
-  const baseLocale = resolveUpdateLocale(options);
-  const peeked = stripLangArgs(options.argv, {
-    fallbackLocale: baseLocale,
-    valueFlags: new Set(['--pm', '--registry']),
-  });
-  const preLocale =
-    peeked.lang !== undefined
-      ? resolveUpdateLocale(options, peeked.lang)
-      : baseLocale;
-
-  const parsed = parseUpdateArgs(options.argv, preLocale);
-  if (!parsed.ok) {
-    const errUi = createUpdateUi(color, preLocale);
-    io.err(
-      errUi.error(
-        t(
-          preLocale,
-          `参数错误: ${parsed.message}`,
-          `Invalid argument: ${parsed.message}`,
-        ),
-      ),
-    );
-    return 1;
-  }
+}): Promise<number> {
+  const {
+    options,
+    opts: parsed,
+    meta,
+    locale,
+    ui,
+    io,
+    rawIo,
+    color,
+    spinner,
+    jsonMode,
+    capturedOut,
+    capturedErr,
+    deps,
+  } = ctx;
   const opts = parsed.options;
-  const locale = resolveUpdateLocale(options, opts.lang);
-  const ui = createUpdateUi(color, locale);
-
-  let meta: PackageMeta;
-  try {
-    meta = loadPackageMetaOrThrow(options, locale);
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    io.err(
-      ui.error(
-        t(
-          locale,
-          `读取当前包信息失败: ${sanitize(msg)}`,
-          `Failed to read package metadata: ${sanitize(msg)}`,
-        ),
-      ),
-    );
-    return 1;
-  }
-
-  if (opts.help) {
-    for (const line of formatUpdateHelp(
-      options.binName,
-      meta.name,
-      color.stdout,
-      locale,
-    ).split('\n')) {
-      io.out(line);
-    }
-    return 0;
-  }
-
-  const spinner =
-    deps.spinner ??
-    createUpdateSpinner({
-      enabled: usingDefaultIo && stderrSupportsSpinner(deps.env),
-      color: color.stderr,
-    });
 
   io.out(ui.header(options.binName));
 
@@ -390,27 +179,47 @@ export async function runSelfUpdate(
     readText: deps.readText,
   });
 
-  const fetchVersion = (reg: string): Promise<FetchVersionResult> => {
-    if (deps.fetchLatest !== undefined) {
-      return deps.fetchLatest(meta.name, reg);
-    }
-    const authToken = resolveRegistryAuthToken({
-      packageName: meta.name,
-      registry: reg,
-      pm: targetPm,
-      env: deps.env,
-      homeDir: deps.homeDir,
-      readText: deps.readText,
-    });
-    return fetchLatestVersion({
-      packageName: meta.name,
-      registry: reg,
-      authToken,
-      locale,
-    });
+  let latestRemote: FetchVersionResult | undefined;
+  const fetchVersion = async (reg: string): Promise<FetchVersionResult> => {
+    const res =
+      deps.fetchLatest !== undefined
+        ? await deps.fetchLatest(meta.name, reg)
+        : await fetchLatestVersion({
+            packageName: meta.name,
+            registry: reg,
+            authToken: resolveRegistryAuthToken({
+              packageName: meta.name,
+              registry: reg,
+              pm: targetPm,
+              env: deps.env,
+              homeDir: deps.homeDir,
+              readText: deps.readText,
+            }),
+            locale,
+          });
+    latestRemote = res;
+    return res;
   };
 
-  // 非全局受管场景 (纯源码无软链、未发布私有源码软链未指明源/PM、临时运行、项目本地依赖): 安全告知更新路径
+  const finalize = (exitCode: number): number => {
+    if (!jsonMode) return exitCode;
+    const formatted = formatSelfUpdateJsonResult(exitCode, {
+      checkOnly: opts.check,
+      packageName: meta.name,
+      currentVersion: meta.version,
+      origin,
+      targetPm,
+      isSourceSymlink,
+      registry,
+      latestRemote,
+      capturedOut,
+      capturedErr,
+    });
+    if (formatted.channel === 'err') rawIo.err(formatted.payload);
+    else rawIo.out(formatted.payload);
+    return exitCode;
+  };
+
   const skipSourceUpgradeForPrivate =
     meta.isPrivate === true && opts.registry === undefined;
   if (
@@ -420,17 +229,19 @@ export async function runSelfUpdate(
       origin.kind === 'ephemeral' ||
       origin.kind === 'local-project')
   ) {
-    return await handleNonGlobalOrigin({
-      meta,
-      origin,
-      hasExplicitRegistry: opts.registry !== undefined,
-      io,
-      ui,
-      spinner,
-      fetchVersion,
-      registry,
-      locale,
-    });
+    return finalize(
+      await handleNonGlobalOrigin({
+        meta,
+        origin,
+        hasExplicitRegistry: opts.registry !== undefined,
+        io,
+        ui,
+        spinner,
+        fetchVersion,
+        registry,
+        locale,
+      }),
+    );
   }
 
   emitUpdateOriginHeader({
@@ -470,13 +281,33 @@ export async function runSelfUpdate(
   }
 
   if (!remote.ok) {
-    return await handleFetchFailure({
+    return finalize(
+      await handleFetchFailure({
+        binName: options.binName,
+        meta,
+        origin,
+        targetPm,
+        devLinks,
+        registry,
+        remote,
+        opts,
+        io,
+        color,
+        ui,
+        spinner,
+        deps,
+        locale,
+      }),
+    );
+  }
+
+  return finalize(
+    await dispatchRemoteVersion({
       binName: options.binName,
       meta,
       origin,
       targetPm,
       devLinks,
-      registry,
       remote,
       opts,
       io,
@@ -485,22 +316,131 @@ export async function runSelfUpdate(
       spinner,
       deps,
       locale,
-    });
+    }),
+  );
+}
+
+export async function runSelfUpdate(
+  options: SelfUpdateRunOptions,
+): Promise<number> {
+  const usingDefaultIo = options.io === undefined;
+  const rawIo: UpdateIO = options.io ?? {
+    out: (line) => process.stdout.write(`${line}\n`),
+    err: (line) => process.stderr.write(`${line}\n`),
+  };
+  const jsonMode = options.json === true;
+  const capturedOut: string[] = [];
+  const capturedErr: string[] = [];
+  const io: UpdateIO = jsonMode
+    ? {
+        out: (line) => capturedOut.push(stripAnsi(line)),
+        err: (line) => capturedErr.push(stripAnsi(line)),
+      }
+    : rawIo;
+  const deps = options.deps ?? {};
+  const color: ColorChannels = jsonMode
+    ? { stdout: false, stderr: false }
+    : (options.color ??
+      (usingDefaultIo
+        ? detectColorChannels(deps.env)
+        : { stdout: false, stderr: false }));
+
+  const baseLocale = resolveUpdateLocale(options);
+  const peeked = stripLangArgs(options.argv, {
+    fallbackLocale: baseLocale,
+    valueFlags: new Set(['--pm', '--registry']),
+  });
+  const preLocale =
+    peeked.lang !== undefined
+      ? resolveUpdateLocale(options, peeked.lang)
+      : baseLocale;
+
+  const parsed = parseUpdateArgs(options.argv, preLocale, options.binName);
+  if (!parsed.ok) {
+    const msg = t(
+      preLocale,
+      `参数错误: ${parsed.message}`,
+      `Invalid argument: ${parsed.message}`,
+    );
+    if (jsonMode) {
+      rawIo.err(
+        JSON.stringify({
+          ok: false,
+          error: { code: 'INVALID_ARGUMENT', message: msg },
+        }),
+      );
+      return 1;
+    }
+    const errUi = createUpdateUi(color, preLocale);
+    io.err(errUi.error(msg));
+    return 1;
+  }
+  const opts = parsed.options;
+  const locale = resolveUpdateLocale(options, opts.lang);
+  const ui = createUpdateUi(color, locale);
+
+  let meta: PackageMeta;
+  try {
+    meta = loadPackageMetaOrThrow(options, locale);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    const errMsg = t(
+      locale,
+      `读取当前包信息失败: ${sanitize(msg)}`,
+      `Failed to read package metadata: ${sanitize(msg)}`,
+    );
+    if (jsonMode) {
+      rawIo.err(
+        JSON.stringify({
+          ok: false,
+          error: { code: 'PACKAGE_META_FAILED', message: errMsg },
+        }),
+      );
+      return 1;
+    }
+    io.err(ui.error(errMsg));
+    return 1;
   }
 
-  return await dispatchRemoteVersion({
-    binName: options.binName,
+  if (opts.help) {
+    const helpStr = formatUpdateHelp(
+      options.binName,
+      meta.name,
+      color.stdout,
+      locale,
+      options.docsUrl,
+    );
+    if (jsonMode) {
+      rawIo.out(JSON.stringify({ ok: true, help: helpStr }, null, 2));
+      return 0;
+    }
+    for (const line of helpStr.split('\n')) {
+      io.out(line);
+    }
+    return 0;
+  }
+
+  const spinner = jsonMode
+    ? createUpdateSpinner({ enabled: false, color: false })
+    : (deps.spinner ??
+      createUpdateSpinner({
+        enabled: usingDefaultIo && stderrSupportsSpinner(deps.env),
+        color: color.stderr,
+      }));
+
+  return executeUpdateFlow({
+    options,
+    opts: parsed,
     meta,
-    origin,
-    targetPm,
-    devLinks,
-    remote,
-    opts,
-    io,
-    color,
-    ui,
-    spinner,
-    deps,
     locale,
+    ui,
+    io,
+    rawIo,
+    color,
+    spinner,
+    jsonMode,
+    capturedOut,
+    capturedErr,
+    deps,
   });
 }

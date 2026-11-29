@@ -7,6 +7,7 @@
 export {
   type ParseUpdateOutcome,
   type UpdateOptions,
+  UPDATE_VALUE_FLAGS,
   formatUpdateHelp,
   parseUpdateArgs,
 } from './args.ts';

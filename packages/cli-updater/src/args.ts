@@ -4,17 +4,24 @@
  * 支持旗标: `--check` / `--force` / `--verbose` / `--pm <pm>` / `--registry <url>` / `-h, --help`。
  */
 import {
+  HELP_BAR_BLOCK,
+  HELP_RULE,
   type LangPreference,
   type Locale,
   alignHelpRow,
   computeHelpDescColumn,
+  createHelpStyles,
+  formatExitAndDocsSection,
   parseLangPreference,
   t,
 } from '@iyowei/cli-i18n';
 
 import { type PackageManager, SUPPORTED_PACKAGE_MANAGERS } from './detect.ts';
 import { isValidRegistryUrl } from './semver.ts';
-import { BAR_BLOCK, paint, sanitizeText } from './ui.ts';
+import { sanitizeText } from './ui.ts';
+
+/** `update` 子命令中吃值的全部旗标清单 (供 CLI 外壳透传 parser 单源引用, 防遗漏) */
+export const UPDATE_VALUE_FLAGS = ['--pm', '--registry', '--lang'] as const;
 
 /** `update` 子命令解析结果 */
 export interface UpdateOptions {
@@ -108,6 +115,7 @@ function nextValueToken(argv: readonly string[], index: number): string | null {
 export function parseUpdateArgs(
   argv: readonly string[],
   locale: Locale = 'zh',
+  binName?: string,
 ): ParseUpdateOutcome {
   const options: UpdateOptions = {
     check: false,
@@ -116,9 +124,27 @@ export function parseUpdateArgs(
     help: false,
   };
   const pmList = SUPPORTED_PACKAGE_MANAGERS.join(' | ');
+  const helpCmd =
+    binName !== undefined && binName.trim() !== ''
+      ? `${sanitizeText(binName)} update --help`
+      : 'update --help';
+  const usageError = (message: string): ParseUpdateOutcome => ({
+    ok: false,
+    message: `${message} ${t(locale, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
+  });
 
+  let afterDashDash = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
+    if (!afterDashDash && arg === '--') {
+      afterDashDash = true;
+      continue;
+    }
+    if (afterDashDash || !arg.startsWith('-')) {
+      return usageError(
+        t(locale, `多余的参数: ${arg}`, `Unexpected argument: ${arg}`),
+      );
+    }
     if (arg === '--help' || arg === '-h') {
       options.help = true;
       continue;
@@ -138,110 +164,103 @@ export function parseUpdateArgs(
     if (arg === '--pm') {
       const val = nextValueToken(argv, i);
       if (val === null) {
-        return {
-          ok: false,
-          message: t(
+        return usageError(
+          t(
             locale,
             `参数 --pm 缺少取值 (可选值: ${pmList})`,
             `Option --pm requires a value (expected: ${pmList})`,
           ),
-        };
+        );
       }
       const err = applyPm(options, val, locale);
-      if (err !== null) return { ok: false, message: err };
+      if (err !== null) return usageError(err);
       i += 1;
       continue;
     }
     if (arg.startsWith('--pm=')) {
       const val = arg.slice('--pm='.length);
       if (val === '') {
-        return {
-          ok: false,
-          message: t(
+        return usageError(
+          t(
             locale,
             `参数 --pm 缺少取值 (可选值: ${pmList})`,
             `Option --pm requires a value (expected: ${pmList})`,
           ),
-        };
+        );
       }
       const err = applyPm(options, val, locale);
-      if (err !== null) return { ok: false, message: err };
+      if (err !== null) return usageError(err);
       continue;
     }
     if (arg === '--registry') {
       const val = nextValueToken(argv, i);
       if (val === null) {
-        return {
-          ok: false,
-          message: t(
+        return usageError(
+          t(
             locale,
             '参数 --registry 缺少取值',
             'Option --registry requires a URL value',
           ),
-        };
+        );
       }
       const err = applyRegistry(options, val, locale);
-      if (err !== null) return { ok: false, message: err };
+      if (err !== null) return usageError(err);
       i += 1;
       continue;
     }
     if (arg.startsWith('--registry=')) {
       const val = arg.slice('--registry='.length);
       if (val === '') {
-        return {
-          ok: false,
-          message: t(
+        return usageError(
+          t(
             locale,
             '参数 --registry 缺少取值',
             'Option --registry requires a URL value',
           ),
-        };
+        );
       }
       const err = applyRegistry(options, val, locale);
-      if (err !== null) return { ok: false, message: err };
+      if (err !== null) return usageError(err);
       continue;
     }
     if (arg === '--lang') {
       const val = nextValueToken(argv, i);
       if (val === null) {
-        return {
-          ok: false,
-          message: t(
+        return usageError(
+          t(
             locale,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
-        };
+        );
       }
       const err = applyLang(options, val, locale);
-      if (err !== null) return { ok: false, message: err };
+      if (err !== null) return usageError(err);
       i += 1;
       continue;
     }
     if (arg.startsWith('--lang=')) {
       const val = arg.slice('--lang='.length);
       if (val === '') {
-        return {
-          ok: false,
-          message: t(
+        return usageError(
+          t(
             locale,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
-        };
+        );
       }
       const err = applyLang(options, val, locale);
-      if (err !== null) return { ok: false, message: err };
+      if (err !== null) return usageError(err);
       continue;
     }
-    return {
-      ok: false,
-      message: t(
+    return usageError(
+      t(
         locale,
-        `子命令 update 不支持参数: ${arg} (用 update --help 查看用法)`,
-        `Unknown option for 'update': ${arg} (run 'update --help' for usage)`,
+        `子命令 update 不支持参数: ${arg}`,
+        `Unknown option for 'update': ${arg}`,
       ),
-    };
+    );
   }
 
   return { ok: true, options };
@@ -256,134 +275,87 @@ export function formatUpdateHelp(
   packageName: string,
   color = false,
   locale: Locale = 'zh',
+  docsUrl?: string,
 ): string {
   const safeBin = sanitizeText(binName);
   const safePkg = sanitizeText(packageName);
-  const badge = paint(
-    `${BAR_BLOCK} ${safeBin.toUpperCase()} UPDATE `,
-    '1;7',
-    color,
-  );
-  const bold = (s: string): string => paint(s, '1', color);
-  const dim = (s: string): string => paint(s, '2', color);
-  const section = (s: string): string => paint(s, '1;34', color);
-  const token = (s: string): string => paint(s, '36', color);
+  const {
+    badge: makeBadge,
+    bold,
+    dim,
+    section,
+    token,
+  } = createHelpStyles(color);
+  const badge = makeBadge(`${HELP_BAR_BLOCK} ${safeBin.toUpperCase()} UPDATE `);
   const pmList = SUPPORTED_PACKAGE_MANAGERS.join(' | ');
-
-  if (locale === 'en') {
-    const options: ReadonlyArray<
-      readonly [string, string | undefined, string]
-    > = [
-      [
-        '--check',
-        undefined,
-        'Check latest version and install origin without upgrading',
-      ],
-      ['--pm', '<manager>', `Override package manager (${pmList})`],
-      ['--registry', '<url>', 'Use a custom npm registry URL for this run'],
-      [
-        '--force',
-        undefined,
-        'Reinstall latest version even if already up to date',
-      ],
-      [
-        '--verbose',
-        undefined,
-        'Stream raw package manager output (default: quiet spinner)',
-      ],
-      ['--lang', '<lang>', 'Display language for this run (system | en | zh)'],
-    ];
-    const metaOptions: ReadonlyArray<
-      readonly [string, string | undefined, string]
-    > = [['-h, --help', undefined, 'Show this help message']];
-    const notes: ReadonlyArray<readonly [string, string]> = [
-      [
-        'Detection',
-        'Resolved from real package path on disk, runtime-independent',
-      ],
-      ['Safety', 'Skips npx/dlx/local deps; unlinks source links on switch'],
-      [
-        'Isolation',
-        'Runs in a clean temp directory with lifecycle env vars stripped',
-      ],
-      [
-        'Registry',
-        'Reads ~/.bunfig.toml (bun) or ~/.npmrc; defaults to npmjs.org',
-      ],
-    ];
-    // 全页两栏区 (选项 + 说明) 统一计算同一个 `descCol`
-    const descCol = computeHelpDescColumn([
-      ...options.map(([f, a]) => (a === undefined ? f : `${f} ${a}`)),
-      ...metaOptions.map(([f, a]) => (a === undefined ? f : `${f} ${a}`)),
-      ...notes.map(([k]) => k),
-    ]);
-    const optLine = ([f, a, d]: readonly [
-      string,
-      string | undefined,
-      string,
-    ]): string => {
-      const plain = a === undefined ? f : `${f} ${a}`;
-      const styled = a === undefined ? token(f) : `${token(f)} ${dim(a)}`;
-      return alignHelpRow(styled, plain, dim(d), descCol);
-    };
-
-    return [
-      '',
-      `  ${badge}  ${bold('Self-Update')} ${dim(`(${safePkg})`)}`,
-      `  ${dim('Detects install origin (script / bun / npm / pnpm / yarn / volta) and upgrades.')}`,
-      `  ${dim('────────────────────────────────────────────────────────────────────────────')}`,
-      '',
-      `  ${section('Usage')}`,
-      `    ${bold(`${safeBin} update`)} ${dim('[options]')}`,
-      '',
-      `  ${section('Options')}`,
-      ...options.map(optLine),
-      '',
-      ...metaOptions.map(optLine),
-      '',
-      `  ${section('Notes')}`,
-      ...notes.map(([k, d]) => alignHelpRow(bold(k), k, dim(d), descCol)),
-      '',
-    ].join('\n');
-  }
-
-  const optionsZh: ReadonlyArray<
+  const zh = locale !== 'en';
+  const options: ReadonlyArray<readonly [string, string | undefined, string]> =
+    zh
+      ? [
+          ['--check', undefined, '仅检查最新版本与当前安装方式, 不执行更新'],
+          ['--pm', '<管理器>', `指定包管理器 (${pmList})`],
+          ['--registry', '<url>', '临时指定本次查询与更新所用的 npm registry'],
+          ['--force', undefined, '即使已是最新版本仍强制重新安装'],
+          ['--verbose', undefined, '实时显示包管理器原始输出 (默认静默接管)'],
+          ['--json', undefined, '以 JSON 格式输出更新检查或升级结果'],
+          ['--lang', '<语言>', '临时指定本次显示语言 (system | en | zh)'],
+        ]
+      : [
+          [
+            '--check',
+            undefined,
+            'Check latest version and install origin without upgrading',
+          ],
+          ['--pm', '<manager>', `Package manager (${pmList})`],
+          ['--registry', '<url>', 'Use a custom npm registry URL for this run'],
+          [
+            '--force',
+            undefined,
+            'Reinstall latest version even if already up to date',
+          ],
+          [
+            '--verbose',
+            undefined,
+            'Stream raw package manager output (default: quiet)',
+          ],
+          ['--json', undefined, 'Emit update status or result as JSON'],
+          [
+            '--lang',
+            '<lang>',
+            'Display language for this run (system | en | zh)',
+          ],
+        ];
+  const metaOptions: ReadonlyArray<
     readonly [string, string | undefined, string]
-  > = [
-    ['--check', undefined, '仅检查最新版本与当前安装方式, 不执行更新'],
-    ['--pm', '<管理器>', `手动指定更新所用的包管理器 (${pmList})`],
-    ['--registry', '<url>', '临时指定本次查询与更新所用的 npm registry'],
-    ['--force', undefined, '即使已是最新版本仍强制重新安装'],
-    ['--verbose', undefined, '实时显示包管理器原始输出 (默认静默接管进度)'],
-    ['--lang', '<语言>', '临时指定本次显示语言 (system | en | zh)'],
-  ];
-  const metaZh: ReadonlyArray<readonly [string, string | undefined, string]> = [
-    ['-h, --help', undefined, '显示本帮助'],
-  ];
-  const notesZh: ReadonlyArray<readonly [string, string]> = [
-    [
-      '识别依据',
-      '按当前包在磁盘上的真实落位路径判定, 不受 bun / node 运行时切换影响',
-    ],
-    [
-      '安全边界',
-      'npx / bunx / dlx 与项目本地依赖均不盲目覆盖; 源码软链态将卸载软链并转全局安装',
-    ],
-    [
-      '环境隔离',
-      '更新子进程在独立临时空目录执行并剥离宿主 npm 生命周期残留变量, 隔绝 cwd 配置干扰',
-    ],
-    [
-      '镜像源',
-      '按目标管理器读取家目录源配置 (bun 优先 ~/.bunfig.toml 回退 ~/.npmrc, 其余仅读 ~/.npmrc), 缺省官方源',
-    ],
-  ];
+  > = [['-h, --help', undefined, zh ? '显示本帮助' : 'Show this help message']];
+  const notes: ReadonlyArray<readonly [string, string]> = zh
+    ? [
+        ['识别依据', '按磁盘真实落位路径判定, 不受 bun/node 切换影响'],
+        ['安全边界', 'npx/dlx/本地依赖不覆盖; 源码软链卸载转全局安装'],
+        ['环境隔离', '更新子进程运行于空临时目录, 隔离 cwd 配置干扰'],
+        ['镜像源', '读 ~/.bunfig.toml (bun) 或 ~/.npmrc, 缺省官方源'],
+      ]
+    : [
+        [
+          'Detection',
+          'Resolved from package path on disk, runtime-independent',
+        ],
+        ['Safety', 'Skips npx/dlx/local; unlinks source links on switch'],
+        [
+          'Isolation',
+          'Runs in clean temp dir with lifecycle env vars stripped',
+        ],
+        [
+          'Registry',
+          'Reads ~/.bunfig.toml (bun) or ~/.npmrc; default npmjs.org',
+        ],
+      ];
   const descCol = computeHelpDescColumn([
-    ...optionsZh.map(([f, a]) => (a === undefined ? f : `${f} ${a}`)),
-    ...metaZh.map(([f, a]) => (a === undefined ? f : `${f} ${a}`)),
-    ...notesZh.map(([k]) => k),
+    ...options.map(([f, a]) => (a === undefined ? f : `${f} ${a}`)),
+    ...metaOptions.map(([f, a]) => (a === undefined ? f : `${f} ${a}`)),
+    ...notes.map(([k]) => k),
   ]);
-  const optLineZh = ([f, a, d]: readonly [
+  const optLine = ([f, a, d]: readonly [
     string,
     string | undefined,
     string,
@@ -392,23 +364,36 @@ export function formatUpdateHelp(
     const styled = a === undefined ? token(f) : `${token(f)} ${dim(a)}`;
     return alignHelpRow(styled, plain, dim(d), descCol);
   };
+  const exitAndDocs = formatExitAndDocsSection({
+    locale: zh ? 'zh' : 'en',
+    color,
+    descCol,
+    exitZeroDesc: zh
+      ? '成功 (含 --check 与 -h/--help)'
+      : 'Success (including --check and --help)',
+    exitOneDesc: zh
+      ? '失败 (参数非法、网络或更新出错)'
+      : 'Error (invalid args, network, or upgrade error)',
+    docsUrl: docsUrl !== undefined ? sanitizeText(docsUrl) : undefined,
+  });
 
   return [
     '',
-    `  ${badge}  ${bold(`自更新工具`)} ${dim(`(${safePkg})`)}`,
-    `  ${dim('自动识别当前安装来源 (一键脚本独立安装 / bun / npm / pnpm / yarn / volta) 并升级或切换至全局安装。')}`,
-    `  ${dim('────────────────────────────────────────────────────────────────────────────')}`,
+    `  ${badge}  ${bold(zh ? '自更新工具' : 'Self-Update')} ${dim(`(${safePkg})`)}`,
+    `  ${dim(zh ? '自动识别安装来源 (一键脚本 / bun / npm / pnpm / yarn / volta) 并升级。' : 'Auto-detects install origin (script / bun / npm / pnpm / yarn / volta).')}`,
+    `  ${dim(HELP_RULE)}`,
     '',
-    `  ${section('用法')}`,
-    `    ${bold(`${safeBin} update`)} ${dim('[选项]')}`,
+    `  ${section(zh ? '用法' : 'Usage')}`,
+    `    ${bold(`${safeBin} update`)} ${dim(zh ? '[选项]' : '[options]')}`,
     '',
-    `  ${section('选项')}`,
-    ...optionsZh.map(optLineZh),
+    `  ${section(zh ? '选项' : 'Options')}`,
+    ...options.map(optLine),
     '',
-    ...metaZh.map(optLineZh),
+    ...metaOptions.map(optLine),
     '',
-    `  ${section('说明')}`,
-    ...notesZh.map(([k, d]) => alignHelpRow(bold(k), k, dim(d), descCol)),
+    `  ${section(zh ? '说明' : 'Notes')}`,
+    ...notes.map(([k, d]) => alignHelpRow(bold(k), k, dim(d), descCol)),
     '',
+    ...exitAndDocs,
   ].join('\n');
 }
