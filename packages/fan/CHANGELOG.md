@@ -1,3 +1,12 @@
+# @iyowei/fan [1.3.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.2.0...@iyowei/fan@1.3.0) (2026-11-29)
+
+
+### Features
+
+* 为 FanError 增加结构化 details 字段以支持精细错误分类 ([3fad4fa](https://github.com/iyowei/clis/commit/3fad4faef1fd46a7f13030b0417b7ae886593a15))
+* 在 fan 核心采集并返回芯片热点温度 ([ce8dfcc](https://github.com/iyowei/clis/commit/ce8dfcc596cd100012aaf2874ce25d317d6477d9))
+* 在 fan 转速解析支持 rpm 后缀与小数取整并拦截相对写法 ([45f45b0](https://github.com/iyowei/clis/commit/45f45b0ee6dd89511c1a7d2128719e10b581481e))
+
 # @iyowei/fan [1.2.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.1.0...@iyowei/fan@1.2.0) (2026-11-27)
 
 
