@@ -7,6 +7,15 @@ export {
   type DetectSystemLocaleOptions,
   parseLangPreference,
 } from './detect.ts';
+export {
+  HELP_BAR_BLOCK,
+  HELP_RULE,
+  HELP_RULE_WIDTH,
+  type HelpStyles,
+  createHelpStyles,
+  formatExitAndDocsSection,
+  paintHelp,
+} from './help-primitives.ts';
 export { formatLangHelp, runLangCommand } from './lang-command.ts';
 export {
   alignHelpRow,

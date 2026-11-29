@@ -72,6 +72,10 @@ export interface LangCommandOptions extends ResolveLocaleOptions {
   color?: { stdout: boolean; stderr: boolean };
   /** 参数错误时的退出码 (默认 1; 像 `fan` 这类区分用法错误的 CLI 可传 2) */
   invalidExitCode?: number;
+  /** 是否在 lang --help 中列出 --json 选项 */
+  supportsJson?: boolean;
+  /** 可选文档与源码链接 (在 lang --help 底部展示) */
+  docsUrl?: string;
   /** 标准输出写行钩子 */
   out?: (line: string) => void;
   /** 标准错误写行钩子 */

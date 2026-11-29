@@ -2,8 +2,16 @@
  * 统一 `<cli> lang [system|en|zh]` 子命令编排与 Apple HIG 风格双语视图渲染。
  */
 import { homedir as osHomedir } from 'node:os';
+import { posix } from 'node:path';
 
 import { parseLangPreference } from './detect.ts';
+import {
+  HELP_BAR_BLOCK,
+  HELP_RULE,
+  createHelpStyles,
+  formatExitAndDocsSection,
+  paintHelp,
+} from './help-primitives.ts';
 import {
   alignHelpRow,
   computeHelpDescColumn,
@@ -19,14 +27,7 @@ import type {
   ResolvedLocale,
 } from './types.ts';
 
-const ESC = String.fromCharCode(0x1b);
-const BAR_BLOCK = '▍';
 const CONTROL_CHAR_RE = /\p{Cc}/gu;
-
-function paint(text: string, sgr: string, enabled: boolean): string {
-  if (!enabled || text === '') return text;
-  return `${ESC}[${sgr}m${text}${ESC}[0m`;
-}
 
 function sanitizeInline(raw: string): string {
   return raw.replace(CONTROL_CHAR_RE, ' ').replace(/\s+/g, ' ').trim();
@@ -86,6 +87,8 @@ export function formatLangHelp(options: {
   locale: Locale;
   color?: boolean;
   homedir?: string;
+  supportsJson?: boolean;
+  docsUrl?: string;
 }): string {
   const color = options.color ?? false;
   const { locale } = options;
@@ -93,35 +96,65 @@ export function formatLangHelp(options: {
   const safeCfg = sanitizeInline(
     shortenHomePath(options.configPath, options.homedir ?? osHomedir()),
   );
-  const badge = paint(
-    `${BAR_BLOCK} ${safeBin.toUpperCase()} LANG `,
-    '1;7',
-    color,
-  );
-  const bold = (s: string): string => paint(s, '1', color);
-  const dim = (s: string): string => paint(s, '2', color);
-  const cyan = (s: string): string => paint(s, '36', color);
+  const s = createHelpStyles(color);
+  const badge = s.badge(`${HELP_BAR_BLOCK} ${safeBin.toUpperCase()} LANG `);
+  const { bold, dim, section, token: cyan } = s;
 
+  const compactPrecedenceCfg = (): string => {
+    const prefixCols = displayWidth(
+      `--lang > ${options.envVarName} > CLIS_LANG > `,
+    );
+    const suffixCols = locale === 'zh' ? 7 : 5;
+    if (4 + prefixCols + displayWidth(safeCfg) + suffixCols <= 80) {
+      return safeCfg;
+    }
+    const base = posix.basename(safeCfg);
+    const parent = posix.basename(posix.dirname(safeCfg));
+    const xdgForm = `$XDG_CONFIG_HOME/${parent}/${base}`;
+    if (4 + prefixCols + displayWidth(xdgForm) + suffixCols <= 80) {
+      return xdgForm;
+    }
+    return `.../${parent}/${base}`;
+  };
+  const precedenceCfg = compactPrecedenceCfg();
   const cmdDefault = `${safeBin} lang`;
   const cmdSet = `${safeBin} lang <system|en|zh>`;
-  // 全页两栏区 (用法 + 可选值) 统一使用同一个 `descCol` 右栏起始列线
   const descCol = computeHelpDescColumn([
     cmdDefault,
     cmdSet,
     'system',
     'en',
     'zh',
+    '--lang <lang>',
+    '-h, --help',
+    ...(options.supportsJson === true ? ['--json'] : []),
   ]);
   const row = (styledLeft: string, plainLeft: string, desc: string): string =>
     alignHelpRow(styledLeft, plainLeft, desc, descCol);
 
-  if (locale === 'zh') {
+  const rule = dim(HELP_RULE);
+  const zh = locale === 'zh';
+  const exitAndDocs = formatExitAndDocsSection({
+    locale,
+    color,
+    descCol,
+    exitZeroDesc: zh
+      ? '成功 (含正常执行与 -h/--help)'
+      : 'Success (command completed or --help)',
+    exitOneDesc: zh
+      ? '失败 (参数非法、配置或执行错误)'
+      : 'Error (invalid arguments or runtime error)',
+    docsUrl: options.docsUrl,
+  });
+
+  if (zh) {
     return [
       '',
       `  ${badge}  ${bold('界面语言设置')}`,
-      `  ${dim(`查看或切换 ${safeBin} 的显示语言 (各 CLI 独立保存, 默认跟随操作系统语言)。`)}`,
+      `  ${dim(`查看或切换 ${safeBin} 显示语言 (独立保存, 默认跟随系统)。`)}`,
+      `  ${rule}`,
       '',
-      `  ${dim('用法')}`,
+      `  ${section('用法')}`,
       row(bold(cmdDefault), cmdDefault, dim('查看当前生效语言与配置来源')),
       row(
         `${bold(cmdDefault)} ${cyan('<system|en|zh>')}`,
@@ -129,23 +162,36 @@ export function formatLangHelp(options: {
         dim('保存该工具的默认显示语言'),
       ),
       '',
-      `  ${dim('可选值')}`,
+      `  ${section('可选值')}`,
       row(cyan('system'), 'system', '跟随操作系统首选语言 (默认)'),
       row(cyan('en'), 'en', '固定使用英文界面 (即使系统语言为中文)'),
       row(cyan('zh'), 'zh', '固定使用简体中文界面'),
       '',
-      `  ${dim('优先级')}`,
-      `    ${cyan('--lang')} > ${cyan(options.envVarName)} > ${cyan('CLIS_LANG')} > ${dim(safeCfg)}`,
+      `  ${section('选项')}`,
+      ...(options.supportsJson === true
+        ? [row(cyan('--json'), '--json', dim('以 JSON 格式输出结果'))]
+        : []),
+      row(
+        cyan('--lang <lang>'),
+        '--lang <lang>',
+        dim('单次覆盖语言 (system | en | zh)'),
+      ),
+      row(cyan('-h, --help'), '-h, --help', dim('显示本帮助')),
       '',
+      `  ${section('优先级')}`,
+      `    ${cyan('--lang')} > ${cyan(options.envVarName)} > ${cyan('CLIS_LANG')} > ${dim(precedenceCfg)} > ${dim('系统')}`,
+      '',
+      ...exitAndDocs,
     ].join('\n');
   }
 
   return [
     '',
     `  ${badge}  ${bold('Display Language')}`,
-    `  ${dim(`Inspect or customize the display language for ${safeBin} (stored per tool, defaults to system).`)}`,
+    `  ${dim(`Inspect or set display language for ${safeBin} (saved per tool).`)}`,
+    `  ${rule}`,
     '',
-    `  ${dim('Usage')}`,
+    `  ${section('Usage')}`,
     row(
       bold(cmdDefault),
       cmdDefault,
@@ -157,14 +203,26 @@ export function formatLangHelp(options: {
       dim('Save persistent language preference'),
     ),
     '',
-    `  ${dim('Values')}`,
-    row(cyan('system'), 'system', 'Follow operating system language (default)'),
-    row(cyan('en'), 'en', 'Always display in English (overrides Chinese OS)'),
+    `  ${section('Values')}`,
+    row(cyan('system'), 'system', 'Follow OS language (default)'),
+    row(cyan('en'), 'en', 'Always display in English'),
     row(cyan('zh'), 'zh', 'Always display in Simplified Chinese'),
     '',
-    `  ${dim('Precedence')}`,
-    `    ${cyan('--lang')} > ${cyan(options.envVarName)} > ${cyan('CLIS_LANG')} > ${dim(safeCfg)}`,
+    `  ${section('Options')}`,
+    ...(options.supportsJson === true
+      ? [row(cyan('--json'), '--json', dim('Emit JSON result'))]
+      : []),
+    row(
+      cyan('--lang <lang>'),
+      '--lang <lang>',
+      dim('Override language for this run'),
+    ),
+    row(cyan('-h, --help'), '-h, --help', dim('Show this help')),
     '',
+    `  ${section('Precedence')}`,
+    `    ${cyan('--lang')} > ${cyan(options.envVarName)} > ${cyan('CLIS_LANG')} > ${dim(precedenceCfg)} > ${dim('OS')}`,
+    '',
+    ...exitAndDocs,
   ].join('\n');
 }
 
@@ -214,11 +272,14 @@ function renderLangDashboard(options: {
   const { binName, resolved, updatedTo, color, home } = options;
   const { locale } = resolved;
   const safeBin = sanitizeInline(binName);
-  const badge = paint(`${BAR_BLOCK} ${safeBin.toUpperCase()} `, '1;7', color);
-  const bold = (s: string): string => paint(s, '1', color);
-  const dim = (s: string): string => paint(s, '2', color);
-  const cyan = (s: string): string => paint(s, '36', color);
-  const green = (s: string): string => paint(s, '32', color);
+  const {
+    badge: makeBadge,
+    bold,
+    dim,
+    token: cyan,
+    green,
+  } = createHelpStyles(color);
+  const badge = makeBadge(`${HELP_BAR_BLOCK} ${safeBin.toUpperCase()} `);
 
   const title = resolveDashboardTitle(locale, updatedTo);
 
@@ -235,7 +296,7 @@ function renderLangDashboard(options: {
 
   const rows = [
     '',
-    ` ${badge}  ${bold(title)}`,
+    `  ${badge}  ${bold(title)}`,
     '',
     kv(t(locale, '当前生效', 'Active'), bold(formatLocaleName(locale))),
     kv(t(locale, '自定义项', 'Preference'), prefText),
@@ -250,7 +311,7 @@ function renderLangDashboard(options: {
       updatedTo,
       resolved.system.locale,
     );
-    rows.push(` ${green('✓')} ${dim(summary)}`);
+    rows.push(`  ${green('✓')} ${dim(summary)}`);
   } else {
     rows.push(
       `  ${dim(
@@ -278,14 +339,20 @@ export function runLangCommand(options: LangCommandOptions): number {
     options.err ??
     ((line: string) => {
       const safe = sanitizeInline(line);
-      const prefix = colors.stderr ? `${paint('✗', '1;31', true)} ` : '';
+      const prefix = colors.stderr ? `${paintHelp('✗', '1;31', true)} ` : '';
       process.stderr.write(`${prefix}${safe}\n`);
     });
 
   const current = resolveCliLocale(options);
-  const args = options.argv;
+  const dashIdx = options.argv.indexOf('--');
+  const preDash =
+    dashIdx === -1 ? options.argv : options.argv.slice(0, dashIdx);
+  const args =
+    dashIdx === -1
+      ? options.argv
+      : [...preDash, ...options.argv.slice(dashIdx + 1)];
 
-  if (args.includes('--help') || args.includes('-h')) {
+  if (preDash.includes('--help') || preDash.includes('-h')) {
     out(
       formatLangHelp({
         binName: options.binName,
@@ -294,6 +361,8 @@ export function runLangCommand(options: LangCommandOptions): number {
         locale: current.locale,
         color: colors.stdout,
         homedir: home,
+        supportsJson: options.supportsJson,
+        docsUrl: options.docsUrl,
       }),
     );
     return 0;

@@ -291,9 +291,12 @@ describe('按工具独立持久化、四层优先级与 lang 子命令', () => {
           configPath: `/tmp/${binName}/lang.json`,
           locale,
           color: false,
+          supportsJson: binName === 'fan',
         });
         const alignedHeadings = new Set(
-          locale === 'zh' ? ['用法', '可选值'] : ['Usage', 'Values'],
+          locale === 'zh'
+            ? ['用法', '可选值', '选项', '退出码']
+            : ['Usage', 'Values', 'Options', 'Exit Codes'],
         );
         let section = '';
         const cols = new Set<number>();
@@ -309,6 +312,26 @@ describe('按工具独立持久化、四层优先级与 lang 子命令', () => {
           cols.add(displayWidth(m![1]!.slice(4)) + m![2]!.length);
         }
         expect(cols.size, `${binName}/${locale} 右栏未对齐`).toBe(1);
+        for (const line of text.split('\n')) {
+          expect(
+            displayWidth(line),
+            `${binName}/${locale} 超宽: ${line}`,
+          ).toBeLessThanOrEqual(80);
+        }
+        const longXdgHelp = formatLangHelp({
+          binName,
+          envVarName: `${binName.toUpperCase()}_LANG`,
+          configPath: `/var/folders/long/temp/xdg/${binName}/lang.json`,
+          locale,
+          color: false,
+          supportsJson: true,
+        });
+        for (const line of longXdgHelp.split('\n')) {
+          expect(
+            displayWidth(line),
+            `${binName}/${locale} 长XDG超宽: ${line}`,
+          ).toBeLessThanOrEqual(80);
+        }
       }
     }
   });
