@@ -43,11 +43,15 @@ export function detectColorChannels(
   };
 }
 
-/** 判定 stderr 是否适合渲染动态 TTY Spinner (仅真终端且非 dumb 模式) */
+/** 判定 stderr 是否适合渲染动态 TTY Spinner (仅真终端且未启用 NO_COLOR / dumb) */
 export function stderrSupportsSpinner(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return process.stderr.isTTY === true && env.TERM?.toLowerCase() !== 'dumb';
+  return (
+    !env.NO_COLOR &&
+    process.stderr.isTTY === true &&
+    env.TERM?.toLowerCase() !== 'dumb'
+  );
 }
 
 /** 施加受控标准 ANSI SGR 样式 (enabled=false 时原样返回零 ANSI) */
