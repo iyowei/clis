@@ -11,9 +11,28 @@ import {
   runWorkspaceCiVerify,
   writeOut,
 } from './cli-helpers.ts';
+import { loadCheckpoint, loadLedger } from './ledger.ts';
 import { lintExtractedPackage } from './package-lint.ts';
 import { lintReabsorbedTarget } from './reabsorb-lint.ts';
 import { buildWorkspaceGraph } from './workspace-graph.ts';
+
+function resolveActiveVerifyRoundId(
+  repoRoot: string,
+  explicitRoundId?: string,
+): string | undefined {
+  if (explicitRoundId !== undefined) return explicitRoundId;
+  const ledger = loadLedger(repoRoot);
+  if (ledger.activeRoundId === undefined) return undefined;
+  try {
+    const activeCp = loadCheckpoint(repoRoot, ledger.activeRoundId);
+    if (activeCp.committed === true || activeCp.rolledBack === true) {
+      return undefined;
+    }
+    return ledger.activeRoundId;
+  } catch {
+    return undefined;
+  }
+}
 
 export function cmdVerifyRound(
   argv: readonly string[],
@@ -37,19 +56,20 @@ export function cmdVerifyRound(
 
   let effectiveMode: 'extract' | 'residue' =
     modeRaw === 'residue' ? 'residue' : 'extract';
-  if (roundId !== undefined) {
-    const cpMode = assertRoundCheckpointMatch(repoRoot, roundId, {
+  const targetRoundId = resolveActiveVerifyRoundId(repoRoot, roundId);
+  if (targetRoundId !== undefined) {
+    const cpMode = assertRoundCheckpointMatch(repoRoot, targetRoundId, {
       expectedDir: dir,
     });
     if (cpMode === 'reabsorb') {
       process.stderr.write(
-        `轮次 ${roundId} 为 reabsorb 模式, 请改用 verify-reabsorb\n`,
+        `轮次 ${targetRoundId} 为 reabsorb 模式, 请改用 verify-reabsorb\n`,
       );
       process.exit(1);
     }
     if (modeRaw !== undefined && modeRaw !== cpMode) {
       process.stderr.write(
-        `活跃轮次 ${roundId} 模式 (${cpMode}) 与验证参数 --mode ${modeRaw} 不一致\n`,
+        `活跃轮次 ${targetRoundId} 模式 (${cpMode}) 与验证参数 --mode ${modeRaw} 不一致\n`,
       );
       process.exit(1);
     }

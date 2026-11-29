@@ -90,7 +90,11 @@ function applyLedgerSuppression(
 
   for (const cluster of clusters) {
     const rec = byFp.get(cluster.fingerprint);
-    if (rec === undefined || rec.status === 'reabsorbed') {
+    if (
+      rec === undefined ||
+      rec.status === 'reabsorbed' ||
+      rec.status === 'cleaned'
+    ) {
       active.push(cluster);
       continue;
     }

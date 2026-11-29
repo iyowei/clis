@@ -149,6 +149,12 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
     process.exit(2);
   }
   const intoPath = getFlag(argv, '--into');
+  if (intoPath !== undefined && modeRaw !== 'reabsorb') {
+    process.stderr.write(
+      '参数冲突: --into 仅允许与 --mode reabsorb 搭配使用\n',
+    );
+    process.exit(2);
+  }
   if (!name || !dir) {
     process.stderr.write(`${formatUsage('begin-round')}\n`);
     process.exit(2);
@@ -227,7 +233,12 @@ function cmdCommitRound(argv: readonly string[], repoRoot: string): void {
     });
   }
 
-  const status = modeRaw === 'reabsorb' ? 'reabsorbed' : 'accepted';
+  const statusByMode = {
+    extract: 'accepted',
+    reabsorb: 'reabsorbed',
+    residue: 'cleaned',
+  } as const;
+  const status = statusByMode[modeRaw];
   let memberDigests: Record<string, string> = {};
   let distinctDomains = 0;
 
@@ -356,11 +367,18 @@ const COMMAND_HANDLERS: Record<
 };
 
 function main(): void {
-  const [cmd = '', ...rest] = process.argv.slice(2);
-  if (maybeHandleHelp(cmd, rest)) return;
-  assertValidCliFlags(cmd, rest);
-  const repoRoot = resolveRepoRoot(rest);
-  COMMAND_HANDLERS[cmd]!(rest, repoRoot);
+  try {
+    const [cmd = '', ...rest] = process.argv.slice(2);
+    if (maybeHandleHelp(cmd, rest)) return;
+    assertValidCliFlags(cmd, rest);
+    const repoRoot = resolveRepoRoot(rest);
+    COMMAND_HANDLERS[cmd]!(rest, repoRoot);
+  } catch (err) {
+    process.stderr.write(
+      `${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    process.exit(1);
+  }
 }
 
 if (import.meta.main) main();

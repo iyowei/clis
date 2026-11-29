@@ -104,7 +104,8 @@ function assertValidBySchema(val: unknown, n: SchemaNode, at = '$'): void {
 }
 
 function makeSandboxRepo(files: Record<string, string>): string {
-  const home = process.env.HOME ?? process.env.USERPROFILE ?? '.';
+  const home =
+    process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || '.';
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const dir = join(home, 'tmp', `extract-contract-test-${id}`);
   fs.mkdirSync(dir, { recursive: true });
@@ -124,6 +125,8 @@ function runLoop(
   const args = typeof cmd === 'string' ? cmd.split('|') : cmd;
   const res = spawnSync('bun', [LOOP_CLI, ...args, '--repo', repo], {
     encoding: 'utf8',
+    timeout: 30_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...env },
   });
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };

@@ -26,7 +26,8 @@ import { buildWorkspaceGraph } from './workspace-graph.ts';
 const tmpRoots: string[] = [];
 
 function makeSandboxRepo(files: Record<string, string>): string {
-  const home = process.env.HOME ?? process.env.USERPROFILE ?? '.';
+  const home =
+    process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || '.';
   const dir = join(
     home,
     'tmp',

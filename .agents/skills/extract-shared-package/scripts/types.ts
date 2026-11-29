@@ -285,7 +285,7 @@ export interface EssenceGateResult {
 /** 否决/采纳/回收台账记录 */
 export interface LedgerRecord {
   fingerprint: string;
-  status: 'accepted' | 'rejected' | 'deferred' | 'reabsorbed';
+  status: 'accepted' | 'rejected' | 'deferred' | 'reabsorbed' | 'cleaned';
   packageName?: string;
   reason: string;
   /** 成员内容哈希与消费域快照: 一旦对应源码或消费域变更, 抑制自动失效 */
