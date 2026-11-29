@@ -1,3 +1,24 @@
+# @iyowei/fan-cli [1.7.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.6.0...@iyowei/fan-cli@1.7.0) (2026-11-29)
+
+
+### Bug Fixes
+
+* 兼容 cli-i18n 帮助路径压缩的 Windows 反斜杠分隔并消除测试目录名抖动 ([4d0b9e7](https://github.com/iyowei/clis/commit/4d0b9e7463656132a47ca242baa45ebc4429af97))
+* 在全仓安装器与各 CLI 启动器保留前置选项分隔符透传 ([17c3bc4](https://github.com/iyowei/clis/commit/17c3bc487193b8230afdd0b40b7261a37c224c8a))
+
+
+### Features
+
+* 为 fan-cli 接入全局 JSON 输出、结构化错误与断管退出 ([297c7e1](https://github.com/iyowei/clis/commit/297c7e19f4ade6384ea0630b36641cedd75d2e0c))
+* 为 fan-cli 新增子命令专项帮助并统一帮助渲染风格 ([48b80a7](https://github.com/iyowei/clis/commit/48b80a7a45c3374a531dc87b8a990fdfa26b5452))
+* 在 fan-cli 状态面板与监控流中展示芯片热点温度 ([795301a](https://github.com/iyowei/clis/commit/795301a60713b8aaa1efdd2d293ded89537f36da))
+* 完善 fan-cli 参数解析、新手纠错引导与选项边界 ([34289e9](https://github.com/iyowei/clis/commit/34289e9e2418daad4f5db56bec2342e7b47cc142))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.3.1
+
 # @iyowei/fan-cli [1.6.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.5.1...@iyowei/fan-cli@1.6.0) (2026-11-29)
 
 
