@@ -1,0 +1,135 @@
+import { describe, expect, test } from 'bun:test';
+
+import {
+  scanRepoCrossPlatformIssues,
+  scanSourceForCrossPlatformIssues,
+} from './lint-cross-platform.ts';
+
+describe('lint-cross-platform 跨平台 CI 红线静态闸门', () => {
+  test('拦截 Windows cmd.exe/ComSpec 传 ["/c", ...] 未启用 windowsVerbatimArguments, 放行安全写法与普通路径数组', () => {
+    const bad = [
+      "const shellBin = isWin ? (process.env.ComSpec ?? 'cmd.exe') : '/bin/sh';",
+      "const shellArgs = isWin ? ['/c', cmdText] : ['-c', cmdText];",
+      'spawnSync(shellBin, shellArgs, { timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] });',
+    ].join('\n');
+    const badFindings = scanSourceForCrossPlatformIssues('scripts/bad.ts', bad);
+    expect(badFindings.map((f) => f.rule)).toContain('win32-cmd-verbatim');
+    expect(badFindings.map((f) => f.rule)).toContain('env-empty-fallback');
+
+    const safe = [
+      "const comspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || 'cmd.exe';",
+      'spawnSync(comspec, ["/d", "/s", "/c", `"${cmdText}"`], {',
+      '  timeout: 30_000,',
+      '  windowsVerbatimArguments: true,',
+      '  stdio: ["ignore", "pipe", "pipe"],',
+      '});',
+    ].join('\n');
+    expect(scanSourceForCrossPlatformIssues('scripts/safe.ts', safe)).toEqual(
+      [],
+    );
+
+    const pathList = "const chunks = [['/a', '/b'], ['/c']];\n";
+    expect(
+      scanSourceForCrossPlatformIssues('scripts/paths.test.ts', pathList),
+    ).toEqual([]);
+  });
+
+  test('拦截空串短路回退、对运行期家目录调 posix 路径函数、及子进程测试漏设 USERPROFILE', () => {
+    const envBad =
+      'const home = process.env.HOME ?? process.env.USERPROFILE;\n';
+    expect(
+      scanSourceForCrossPlatformIssues('src/a.ts', envBad).map((f) => f.rule),
+    ).toEqual(['env-empty-fallback']);
+
+    const posixBad = 'const base = posix.basename(homedir());\n';
+    expect(
+      scanSourceForCrossPlatformIssues('src/b.ts', posixBad).map((f) => f.rule),
+    ).toEqual(['posix-on-runtime-home']);
+
+    const testMissingUserProfile = [
+      "import { spawnSync } from 'node:child_process';",
+      'spawnSync("bun", ["-v"], {',
+      '  env: {',
+      '    ...process.env,',
+      '    HOME: tmpHome,',
+      '  },',
+      '});',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'src/c.test.ts',
+        testMissingUserProfile,
+      ).map((f) => f.rule),
+    ).toEqual(['isolated-home-win32']);
+
+    const testComplete = [
+      "import { spawnSync } from 'node:child_process';",
+      'spawnSync("bun", ["-v"], {',
+      '  env: {',
+      '    ...process.env,',
+      '    HOME: tmpHome,',
+      '    USERPROFILE: tmpHome,',
+      '  },',
+      '});',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/c.test.ts', testComplete),
+    ).toEqual([]);
+  });
+
+  test('拦截裸 spawn npm/make、测试 python -c 动态大脚本、以及平台解耦语境漏传 windows 的 fileURLToPath', () => {
+    const bareNpm = 'spawnSync("npm", ["pack"], { encoding: "utf8" });\n';
+    expect(
+      scanSourceForCrossPlatformIssues('scripts/pack.ts', bareNpm).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['win32-bare-cmd-shim']);
+
+    const bareMake = 'spawnSync("make", ["-n", "all"], { timeout: 20_000 });\n';
+    expect(
+      scanSourceForCrossPlatformIssues('src/m.test.ts', bareMake).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['darwin-usr-bin-make']);
+
+    const bigPython =
+      'spawnSync("python3", ["-c", harnessScript], { timeout: 20_000 });\n';
+    expect(
+      scanSourceForCrossPlatformIssues('src/p.test.ts', bigPython).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['python-inline-arg']);
+
+    const tinyPythonProbe =
+      'spawnSync(TEST_PYTHON3, ["-c", "import sys; print(1)"], { timeout: 5000 });\n';
+    expect(
+      scanSourceForCrossPlatformIssues('src/p.test.ts', tinyPythonProbe),
+    ).toEqual([]);
+
+    const badFileUrl = [
+      'function resolveEntry(url: string, platform: NodeJS.Platform) {',
+      '  const isWin = platform === "win32";',
+      '  return fileURLToPath(url);',
+      '}',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/entry.ts', badFileUrl).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['win32-fileurltopath-host']);
+
+    const goodFileUrl = [
+      'function resolveEntry(url: string, platform: NodeJS.Platform) {',
+      '  const isWin = platform === "win32";',
+      '  return fileURLToPath(url, { windows: isWin });',
+      '}',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/entry.ts', goodFileUrl),
+    ).toEqual([]);
+  });
+
+  test('全仓扫描零跨平台 CI 红线违规', () => {
+    expect(scanRepoCrossPlatformIssues()).toEqual([]);
+  });
+});

@@ -122,6 +122,16 @@ const STEPS: Readonly<Record<string, Step>> = {
     args: ['scripts/lint-stray-backups.ts'],
     parallel: true,
   },
+  'lint:platform': {
+    command: 'bun',
+    args: ['scripts/lint-cross-platform.ts'],
+    parallel: true,
+  },
+  'lint:lockfile': {
+    command: 'bun',
+    args: ['scripts/lint-lockfile.ts'],
+    parallel: true,
+  },
   // 发布凭据预检 (OIDC 换证): 发布特有, 不进任何组, 仅 Release 的 release job (获批后)
   // 经 `--only npm-trust` 调用; 非 OIDC 环境下手动跑时脚本自行跳过。
   'npm-trust': {
@@ -175,6 +185,8 @@ const VERIFY_GROUP: readonly string[] = [
   'lint:mutants',
   'fuzz',
   'lint:backups',
+  'lint:platform',
+  'lint:lockfile',
   'conformance:portable',
 ];
 
@@ -254,19 +266,40 @@ function prependNodeBinDirToPath(
   env.PATH = current === '' ? nodeBinDir : `${nodeBinDir}${sep}${current}`;
 }
 
+/** 按大小写无关覆盖环境变量键 (消除 Windows 环境块重键) */
+function setEnvCaseInsensitive(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  value: string,
+): void {
+  const upper = key.toUpperCase();
+  for (const existing of Object.keys(env)) {
+    if (existing.toUpperCase() === upper) delete env[existing];
+  }
+  env[key] = value;
+}
+
 /** 组装单步环境变量 (可选叠加隔离 HOME / XDG / AppData / Turbo 配置路径与步骤专有 env) */
 function buildStepEnv(step: Step, home: string | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...step.env };
   prependNodeBinDirToPath(env, resolveHostNodeBinDir());
   if (home !== undefined) {
     const configDir = join(home, '.config');
-    env.HOME = home;
-    env.USERPROFILE = home;
-    env.XDG_CONFIG_HOME = configDir;
-    env.APPDATA = join(home, 'AppData', 'Roaming');
-    env.LOCALAPPDATA = join(home, 'AppData', 'Local');
-    env.TURBO_CONFIG_DIR_PATH = join(configDir, 'turborepo');
-    env.VERCEL_CONFIG_DIR_PATH = join(configDir, 'vercel');
+    setEnvCaseInsensitive(env, 'HOME', home);
+    setEnvCaseInsensitive(env, 'USERPROFILE', home);
+    setEnvCaseInsensitive(env, 'XDG_CONFIG_HOME', configDir);
+    setEnvCaseInsensitive(env, 'APPDATA', join(home, 'AppData', 'Roaming'));
+    setEnvCaseInsensitive(env, 'LOCALAPPDATA', join(home, 'AppData', 'Local'));
+    setEnvCaseInsensitive(
+      env,
+      'TURBO_CONFIG_DIR_PATH',
+      join(configDir, 'turborepo'),
+    );
+    setEnvCaseInsensitive(
+      env,
+      'VERCEL_CONFIG_DIR_PATH',
+      join(configDir, 'vercel'),
+    );
   }
   return env;
 }
@@ -310,14 +343,27 @@ interface ParallelResult {
   stderr: string;
 }
 
-/** 异步执行单条只读并行步骤并收集输出 */
+/** 异步执行单条只读并行步骤并收集输出 (同步兑现 isolatedHome 并在结束时清理) */
 function spawnParallelStep(name: string): Promise<ParallelResult> {
   const step = STEPS[name]!;
   const args = typeof step.args === 'function' ? step.args() : step.args;
+  const home = step.isolatedHome === true ? makeTmpRoot('ci-home-') : undefined;
+  if (home !== undefined) prepareIsolatedHome(home);
+  let cleaned = false;
+  const cleanup = (): void => {
+    if (cleaned || home === undefined) return;
+    cleaned = true;
+    fs.rmSync(home, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
+  };
   return new Promise((resolve) => {
     const child = spawn(step.command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: buildStepEnv(step, undefined),
+      env: buildStepEnv(step, home),
     });
     let stdout = '';
     let stderr = '';
@@ -330,6 +376,7 @@ function spawnParallelStep(name: string): Promise<ParallelResult> {
       stderr += chunk;
     });
     child.on('error', (error) => {
+      cleanup();
       resolve({
         name,
         status: 1,
@@ -338,6 +385,7 @@ function spawnParallelStep(name: string): Promise<ParallelResult> {
       });
     });
     child.on('close', (code) => {
+      cleanup();
       resolve({ name, status: code ?? 1, stdout, stderr });
     });
   });

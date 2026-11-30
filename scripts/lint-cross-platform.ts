@@ -1,0 +1,364 @@
+/**
+ * 跨平台 CI 稳定性静态闸门 (将 GitHub Actions 真实踩坑固化为本地 pre-push 物理拦截):
+ * 触发方: `scripts/ci.ts` (`lint:platform` 并行只读闸门) 或手动执行。
+ *
+ * 规则清单 (对应 AGENTS.md「GitHub Actions 跨平台稳定性防线」):
+ * - win32-cmd-verbatim:      禁止向 cmd.exe / ComSpec 传裸 ['/c', ...] 或漏传 windowsVerbatimArguments: true;
+ * - env-empty-fallback:      禁止 HOME ?? USERPROFILE 或 ComSpec ?? 未用 .trim() 处理空串与大小写回退;
+ * - posix-on-runtime-home:   禁止对 os.homedir() / USERPROFILE / APPDATA / LOCALAPPDATA 派生路径调 posix.basename/dirname;
+ * - isolated-home-win32:     派生子进程的测试覆写 HOME 隔离环境时须同步覆盖 USERPROFILE;
+ * - win32-bare-cmd-shim:     禁止直接 spawn("npm"|"npx"|"pnpm"|"yarn") 而不经 .cmd/shell 处理 (Windows ENOENT);
+ * - darwin-usr-bin-make:     禁止测试直接调用 make 或 /usr/bin/make (macOS CI 空 HOME 下 xcrun 扫描超时);
+ * - python-inline-arg:       禁止测试向 python -c 传入变量、模板或大段脚本 (Windows CreateProcessW 32KB 上限);
+ * - win32-fileurltopath-host: 含 platform / win32 语境调用 fileURLToPath(url) 须显式传 { windows }。
+ *
+ * 用法: bun scripts/lint-cross-platform.ts
+ * 退出码: 0 全绿; 1 检出违规 (逐条输出规则号、路径与行号)。
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { REPO_ROOT, walkFiles } from './lint-doc-shared.ts';
+
+export type CrossPlatformRuleId =
+  | 'win32-cmd-verbatim'
+  | 'env-empty-fallback'
+  | 'posix-on-runtime-home'
+  | 'isolated-home-win32'
+  | 'win32-bare-cmd-shim'
+  | 'darwin-usr-bin-make'
+  | 'python-inline-arg'
+  | 'win32-fileurltopath-host';
+
+export interface CrossPlatformFinding {
+  rule: CrossPlatformRuleId;
+  file: string;
+  line: number;
+  message: string;
+}
+
+interface LineContext {
+  relFile: string;
+  lines: readonly string[];
+  idx: number;
+  lineNo: number;
+  codeNoComment: string;
+  codeNoStrings: string;
+  isTest: boolean;
+  fileSpawnsSubprocess: boolean;
+  fileHasCltMake: boolean;
+}
+
+const CODE_EXTS = ['.ts', '.mts', '.mjs', '.js'] as const;
+const TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|mts|mjs|js)$/;
+const IGNORED_PATH_PARTS: ReadonlySet<string> = new Set([
+  'scripts/lint-cross-platform.ts',
+  'scripts/lint-cross-platform.test.ts',
+  '.agents/skills/harden-loop/scripts/surface-scanner.ts',
+  '.agents/skills/harden-loop/scripts/surface-scanner.test.ts',
+]);
+
+function stripLineComment(line: string): string {
+  let quote: '"' | "'" | '`' | '' = '';
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (quote !== '') {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '/' && line[i + 1] === '/') return line.slice(0, i);
+  }
+  return line;
+}
+
+function stripQuotedStrings(code: string): string {
+  return code
+    .replace(/'(?:\\.|[^'\\])*'/g, "''")
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/`(?:\\.|[^`\\])*`/g, '``');
+}
+
+function hasRuleIgnore(
+  lines: readonly string[],
+  idx: number,
+  rule: CrossPlatformRuleId,
+): boolean {
+  const cur = lines[idx] ?? '';
+  const prev = lines[idx - 1] ?? '';
+  const marker = `xp-lint-ignore: ${rule}`;
+  return cur.includes(marker) || prev.includes(marker);
+}
+
+function sliceWindow(
+  lines: readonly string[],
+  idx: number,
+  before: number,
+  after: number,
+): string {
+  return lines
+    .slice(Math.max(0, idx - before), Math.min(lines.length, idx + after))
+    .join('\n');
+}
+
+/** 规则组 1: cmd.exe 转义、环境变量回退、运行期家目录路径风味与子进程 HOME 隔离 */
+function checkCoreRules(
+  ctx: LineContext,
+  findings: CrossPlatformFinding[],
+): void {
+  const { relFile, lines, idx, lineNo, codeNoComment, codeNoStrings } = ctx;
+
+  // 1. win32-cmd-verbatim
+  if (
+    !hasRuleIgnore(lines, idx, 'win32-cmd-verbatim') &&
+    /\[\s*['"]\/c['"]\s*,/.test(codeNoComment)
+  ) {
+    const winText = sliceWindow(lines, idx, 8, 18);
+    const isCmdCtx =
+      /\b(?:cmd\.exe|ComSpec|COMSPEC|shellBin|shellArgs|win32)\b/i.test(
+        winText,
+      );
+    if (isCmdCtx && !/\bwindowsVerbatimArguments\s*:\s*true\b/.test(winText)) {
+      findings.push({
+        rule: 'win32-cmd-verbatim',
+        file: relFile,
+        line: lineNo,
+        message:
+          '向 Windows cmd.exe/ComSpec 传 ["/c", ...] 时必须改用 ["/d", "/s", "/c", `"${cmd}"`] 并设 windowsVerbatimArguments: true, 否则含双引号命令会被转义为 \\" 导致静默失效',
+      });
+    }
+  }
+
+  // 2. env-empty-fallback
+  if (!hasRuleIgnore(lines, idx, 'env-empty-fallback')) {
+    const homeFallback =
+      /(?:process\.)?env\.HOME\s*\?\?\s*(?:process\.)?env\.USERPROFILE/.test(
+        codeNoStrings,
+      ) && !codeNoStrings.includes('.trim()');
+    const comspecFallback =
+      /(?:process\.)?env\.ComSpec\s*\?\?/.test(codeNoStrings) &&
+      (!codeNoStrings.includes('COMSPEC') ||
+        !codeNoStrings.includes('.trim()'));
+    if (homeFallback || comspecFallback) {
+      findings.push({
+        rule: 'env-empty-fallback',
+        file: relFile,
+        line: lineNo,
+        message:
+          '读取 HOME / ComSpec 环境变量禁止直接用 ?? 回退 (空串 "" 会阻断回退且须兼容 COMSPEC 大小写), 请用 env.X?.trim() || fallback',
+      });
+    }
+  }
+
+  // 3. posix-on-runtime-home
+  if (
+    !hasRuleIgnore(lines, idx, 'posix-on-runtime-home') &&
+    /\bposix\.(?:basename|dirname)\s*\([^)]*(?:homedir\s*\(|USERPROFILE|APPDATA|LOCALAPPDATA)/.test(
+      codeNoStrings,
+    )
+  ) {
+    findings.push({
+      rule: 'posix-on-runtime-home',
+      file: relFile,
+      line: lineNo,
+      message:
+        '对运行期家目录或 APPDATA 派生路径禁止调用 path.posix.basename/dirname, 请按 [\\\\/]+ 切分或按平台风味处理',
+    });
+  }
+
+  // 4. isolated-home-win32
+  if (
+    ctx.isTest &&
+    ctx.fileSpawnsSubprocess &&
+    !hasRuleIgnore(lines, idx, 'isolated-home-win32') &&
+    /^\s*HOME\s*:\s*(?!string\b|undefined\b)/.test(codeNoComment)
+  ) {
+    const envWin = sliceWindow(lines, idx, 10, 12);
+    const isPosixShellOnly = /['"](?:sh|bash)['"]|install\.sh/.test(envWin);
+    if (!isPosixShellOnly && !/\bUSERPROFILE\b/.test(envWin)) {
+      findings.push({
+        rule: 'isolated-home-win32',
+        file: relFile,
+        line: lineNo,
+        message:
+          '派生子进程的测试覆写 HOME 隔离环境时必须同步设置 USERPROFILE (及 APPDATA/LOCALAPPDATA/XDG_CONFIG_HOME), 防 Windows 下穿透真实家目录',
+      });
+    }
+  }
+}
+
+/** 规则组 2: Windows .cmd 裸调用、macOS xcrun make、python -c 大脚本与 fileURLToPath 平台耦合 */
+function checkExtendedRules(
+  ctx: LineContext,
+  findings: CrossPlatformFinding[],
+): void {
+  const { relFile, lines, idx, lineNo, codeNoComment, codeNoStrings } = ctx;
+
+  // 5. win32-bare-cmd-shim: 直接 spawn npm/npx/pnpm/yarn 缺 shell 处理
+  if (
+    !hasRuleIgnore(lines, idx, 'win32-bare-cmd-shim') &&
+    /\b(?:spawnSync|execFileSync|spawn)\s*\(\s*['"](?:npm|npx|pnpm|yarn)['"]/.test(
+      codeNoComment,
+    )
+  ) {
+    const callWin = sliceWindow(lines, idx, 0, 10);
+    if (!/\bshell\s*:\s*true\b/.test(callWin)) {
+      findings.push({
+        rule: 'win32-bare-cmd-shim',
+        file: relFile,
+        line: lineNo,
+        message:
+          '直接 spawn("npm"|"npx"|"pnpm"|"yarn") 在 Windows 上因 .cmd 壳层会 ENOENT 失败, 请改用 resolveNpmCommand 或经 ComSpec 处理',
+      });
+    }
+  }
+
+  // 6. darwin-usr-bin-make: 测试直接调 make / /usr/bin/make
+  if (
+    ctx.isTest &&
+    !hasRuleIgnore(lines, idx, 'darwin-usr-bin-make') &&
+    (/\b(?:spawnSync|execFileSync|spawn)\s*\(\s*['"](?:\/usr\/bin\/)?make['"]/.test(
+      codeNoComment,
+    ) ||
+      (!ctx.fileHasCltMake && /['"]\/usr\/bin\/make['"]/.test(codeNoComment)))
+  ) {
+    findings.push({
+      rule: 'darwin-usr-bin-make',
+      file: relFile,
+      line: lineNo,
+      message:
+        '测试禁止直接调用 make 或 /usr/bin/make (macOS CI 隔离 HOME 下 xcrun 代理冷启动可能超时), 请优先使用 /Library/Developer/CommandLineTools/usr/bin/make 或注入桩',
+    });
+  }
+
+  // 7. python-inline-arg: 测试向 python -c 传入变量、模板或超长脚本
+  if (ctx.isTest && !hasRuleIgnore(lines, idx, 'python-inline-arg')) {
+    const pyArgMatch = codeNoComment.match(/['"]-c['"]\s*,\s*([^,\]]+)/);
+    if (pyArgMatch !== null) {
+      const pyWin = sliceWindow(lines, idx, 2, 3);
+      if (/\b(?:python3?|TEST_PYTHON3?|python3Bin)\b/i.test(pyWin)) {
+        const argExpr = pyArgMatch[1]!.trim();
+        const isTinyLiteral =
+          /^'[^']{0,120}'$/.test(argExpr) || /^"[^"]{0,120}"$/.test(argExpr);
+        if (!isTinyLiteral) {
+          findings.push({
+            rule: 'python-inline-arg',
+            file: relFile,
+            line: lineNo,
+            message:
+              '测试禁止向 python -c 传入变量、模板或大段脚本 (Windows CreateProcessW 命令行上限 32,767 字符会静默返回 status: null), 请写入临时脚本文件或经 stdin 传递',
+          });
+        }
+      }
+    }
+  }
+
+  // 8. win32-fileurltopath-host: 平台解耦语境下调用 fileURLToPath 未显式传 { windows }
+  if (!hasRuleIgnore(lines, idx, 'win32-fileurltopath-host')) {
+    const fupMatch = codeNoStrings.match(/\bfileURLToPath\s*\(([^)]+)\)/);
+    if (fupMatch !== null) {
+      const argsText = fupMatch[1]!;
+      const usesMetaUrl = /\bimport\.meta\.url\b/.test(argsText);
+      const hasSecondArg = argsText.includes(',');
+      if (!usesMetaUrl && !hasSecondArg) {
+        const ctxWin = sliceWindow(lines, idx, 15, 10);
+        if (/\b(?:platform|win32|isWin|isWinUrl)\b/.test(ctxWin)) {
+          findings.push({
+            rule: 'win32-fileurltopath-host',
+            file: relFile,
+            line: lineNo,
+            message:
+              '在含平台注入/Windows 分支的逻辑中调用 fileURLToPath(url) 必须显式传 { windows: ... }, 严禁隐式绑定宿主机 process.platform',
+          });
+        }
+      }
+    }
+  }
+}
+
+/** 扫描单份源码文本并返回跨平台红线违规项 (纯函数, 便于单测直接覆盖) */
+export function scanSourceForCrossPlatformIssues(
+  relFile: string,
+  content: string,
+): CrossPlatformFinding[] {
+  const findings: CrossPlatformFinding[] = [];
+  const lines = content.split('\n');
+  const isTest = TEST_FILE_RE.test(relFile);
+  const fileSpawnsSubprocess = /\b(?:spawnSync|execFileSync|spawn)\s*\(/.test(
+    content,
+  );
+  const fileHasCltMake = content.includes('CommandLineTools/usr/bin/make');
+  let inBlockComment = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i]!;
+    const trimmed = raw.trim();
+    if (inBlockComment) {
+      if (trimmed.includes('*/')) inBlockComment = false;
+      continue;
+    }
+    if (trimmed.startsWith('/*')) {
+      if (!trimmed.includes('*/')) inBlockComment = true;
+      continue;
+    }
+    if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
+
+    const codeNoComment = stripLineComment(raw);
+    const codeNoStrings = stripQuotedStrings(codeNoComment);
+    const ctx: LineContext = {
+      relFile,
+      lines,
+      idx: i,
+      lineNo: i + 1,
+      codeNoComment,
+      codeNoStrings,
+      isTest,
+      fileSpawnsSubprocess,
+      fileHasCltMake,
+    };
+    checkCoreRules(ctx, findings);
+    checkExtendedRules(ctx, findings);
+  }
+
+  return findings;
+}
+
+/** 扫描仓库全部脚本与源码 (跳过 dist / assets / template-skeletons / 类型声明) */
+export function scanRepoCrossPlatformIssues(
+  root: string = REPO_ROOT,
+): CrossPlatformFinding[] {
+  const files = walkFiles(root, CODE_EXTS).filter(
+    (rel) =>
+      !rel.endsWith('.d.ts') &&
+      !rel.endsWith('.d.mts') &&
+      !IGNORED_PATH_PARTS.has(rel),
+  );
+  const findings: CrossPlatformFinding[] = [];
+  for (const rel of files) {
+    const content = readFileSync(join(root, rel), 'utf8');
+    findings.push(...scanSourceForCrossPlatformIssues(rel, content));
+  }
+  return findings;
+}
+
+function main(): void {
+  const findings = scanRepoCrossPlatformIssues();
+  if (findings.length === 0) {
+    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (8 项红线规则零违规)\n');
+    return;
+  }
+  process.stderr.write(`检出 ${findings.length} 项跨平台 CI 红线违规:\n`);
+  for (const f of findings) {
+    process.stderr.write(`  [${f.rule}] ${f.file}:${f.line} — ${f.message}\n`);
+  }
+  process.exitCode = 1;
+}
+
+if (import.meta.main) main();

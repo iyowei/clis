@@ -25,7 +25,8 @@
     "conformance": "bun scripts/transcription/run-conformance.ts",
     "fuzz": "bun scripts/transcription/run-diff-fuzz.ts --all-products",
     "fuzz:diff": "bun scripts/transcription/run-diff-fuzz.ts --all-products --api-target \"node scripts/transcription/api-harness.ts\"",
-    "ci": "bun scripts/ci.ts"
+    "ci": "bun scripts/ci.ts",
+    "ci:remote": "bun scripts/ci-remote.ts"
   },
   "devDependencies": {
     "@lidofinance/multi-semantic-release": "1.0.3",
