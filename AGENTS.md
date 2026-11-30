@@ -48,5 +48,6 @@ This block is written and re-added by `turbo` before repository-scoped commands 
 4. **消除环境隐式状态依赖 (Locale / TTY / 外网 / 本机配置)**:
    - CI runner 默认无 TTY、英文或 `C.UTF-8` locale 且公网受限: 涉及多语言文案或系统命令输出 (`du` 等) 的测试必须显式固定语言环境 (如 `CLIS_TEST_OS_LOCALE` / `LC_ALL`), 屏蔽开发者本机 `~/.config/<tool>/` 真实配置干扰, 且单测严禁依赖真实外网请求;
 5. **严守 `--frozen-lockfile` 与脚手架清单联动**:
-   - CI 全任务强制执行 `bun install --frozen-lockfile`: 每次新增/修改任意 `package.json` 或拉取 `semantic-release` 自动回推的 `chore(release): ... [skip ci]` 版本提交后, 必须执行 `bun install` 校验并同步提交 `bun.lock`;
-   - 新增仓内包、顶层配置或文档时, 必须同步登记 `packages/create-clis/scripts/template-manifest.ts` 与 `docs/README.md` 入链, 并遵守仓库中文工程文档半角标点规范 (跑通 `bun scripts/lint-doc-references.ts`)。
+   - CI 全任务强制执行 `bun install --frozen-lockfile`: 每次新增/修改任意 `package.json` 或拉取 `semantic-release` 自动回推的 `chore(release): ... [skip ci]` 版本提交后, 必须执行 `bun install` 校验并同步提交 `bun.lock`; 即使 `.github/workflows/release.yml` 的 `release` 任务失败, 只要 `@semantic-release/git` 已先推入版本提交与 tag, 推送修复前也必须先 `git fetch` 并轨并同法校准 `bun.lock`, 同时为对应包补一条 `fix:` / `chore:` 提交以触发补发;
+   - 新增仓内包、顶层配置或文档时, 必须同步登记 `packages/create-clis/scripts/template-manifest.ts` 与 `docs/README.md` 入链, 并遵守仓库中文工程文档半角标点规范 (跑通 `bun scripts/lint-doc-references.ts`);
+   - 拆分或增删库包导出模块 `.d.ts` 或构建产物时, 必须同步更新对应包 `scripts/verify-release.ts` 或 `scripts/release-artifact.ts` 中的发行白名单, 且在 `scripts/verify-release.test.ts` 中调用 `scripts/lib/release-verify.ts` 的 `readPackFiles` 对齐真实 `npm pack` 清单, 仅在缺 `dist` 或 `CI_SKIP_PACK_TEST=1` 时跳过, 确保白名单漂移在 `checks` 阶段即被拦截, 严防拖到 `release` 打标后才失败。
