@@ -129,6 +129,9 @@ export function tryExtractArrowOrFnExpr(
     ctx.tokens[cur]?.value === 'function'
   ) {
     cur += 1;
+    if (ctx.tokens[cur]?.kind === 'punct' && ctx.tokens[cur]?.value === '*') {
+      cur += 1;
+    }
     if (ctx.tokens[cur]?.kind === 'ident') cur += 1;
     cur = skipGenericArgs(ctx.tokens, cur);
     if (ctx.tokens[cur]?.value !== '(')

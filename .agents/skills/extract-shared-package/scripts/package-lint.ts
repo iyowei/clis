@@ -1,7 +1,6 @@
 /**
  * 落盘新包社区级规范、仓级挂载、消费方构建隔离与真实打包干跑体检器。
  */
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -18,6 +17,7 @@ import {
 } from './domain-terms.ts';
 import { PACKAGE_NAME_RE } from './essence-gate.ts';
 import { walkFilesUnder, walkPackageSourceFiles } from './fs-utils.ts';
+import { verifyNpmPackDryRun } from './pack-verify.ts';
 import type { WorkspaceGraph } from './types.ts';
 
 export { hasMarkdownLinkToPkgReadme, stripFencedCode };
@@ -300,10 +300,12 @@ function checkWorkspaceMountAndConsumers(
   );
   if (existsSync(tmPath)) {
     const tmText = readFileSync(tmPath, 'utf8');
-    const normalizedDir = pkgDirRel.endsWith('/') ? pkgDirRel : `${pkgDirRel}/`;
-    if (!tmText.includes(normalizedDir) && !tmText.includes(pkgDirRel)) {
+    const cleanTmDir = pkgDirRel.replace(/^\.\//, '').replace(/\/+$/, '');
+    const escapedTmDir = cleanTmDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const tmEntryRe = new RegExp(`['"\`]${escapedTmDir}/?['"\`]`);
+    if (!tmEntryRe.test(tmText)) {
       violations.push(
-        `packages/create-clis/scripts/template-manifest.ts 尚未登记 ${normalizedDir}`,
+        `packages/create-clis/scripts/template-manifest.ts 尚未登记 ${cleanTmDir}/`,
       );
     }
   }
@@ -348,46 +350,6 @@ function checkWorkspaceMountAndConsumers(
     if (existsSync(consumerBuildCfg)) {
       hasValidBuildTsconfig(consumerBuildCfg, node.dir, violations);
     }
-  }
-}
-
-function verifyNpmPackDryRun(
-  pkgAbs: string,
-  pkgDirRel: string,
-  violations: string[],
-): void {
-  const res = spawnSync('npm', ['pack', '--dry-run', '--json'], {
-    cwd: pkgAbs,
-    encoding: 'utf8',
-    shell: process.platform === 'win32',
-    timeout: 60_000,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  if (res.status !== 0) {
-    const errMsg = (res.error?.message ?? res.stderr ?? '').trim();
-    violations.push(`${pkgDirRel} npm pack --dry-run 执行失败: ${errMsg}`);
-    return;
-  }
-  try {
-    const parsed = JSON.parse(res.stdout) as Array<{
-      files?: Array<{ path?: string }>;
-    }>;
-    const packed = (parsed[0]?.files ?? [])
-      .map((f) => f.path)
-      .filter((p): p is string => typeof p === 'string');
-    const hasJs = packed.some(
-      (p) => p.startsWith('dist/') && p.endsWith('.js'),
-    );
-    const hasDts = packed.some(
-      (p) => p.startsWith('dist/') && p.endsWith('.d.ts'),
-    );
-    if (!hasJs || !hasDts) {
-      violations.push(
-        `${pkgDirRel} npm pack --dry-run 产物缺少 dist/*.js 或 dist/*.d.ts (实际打包: ${packed.join(', ')})`,
-      );
-    }
-  } catch {
-    violations.push(`${pkgDirRel} npm pack --dry-run JSON 输出解析失败`);
   }
 }
 
