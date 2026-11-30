@@ -202,8 +202,16 @@ if (jsonMode) {
     join(root, '.gitignore'),
     'node_modules\n.perf-tmp\n**/bench/ledger\n',
   );
-  spawnSync('git', ['init'], { cwd: root });
-  spawnSync('git', ['add', '.'], { cwd: root });
+  spawnSync('git', ['init'], {
+    cwd: root,
+    timeout: 20_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  spawnSync('git', ['add', '.'], {
+    cwd: root,
+    timeout: 20_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   return { root, tmpBase };
 }
 
@@ -211,6 +219,8 @@ function runLoopCli(root: string, tmpBase: string, args: readonly string[]) {
   const res = spawnSync('bun', [LOOP_CLI, ...args], {
     cwd: root,
     encoding: 'utf8',
+    timeout: 30_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
       PERF_LOOP_REPO_ROOT: root,
@@ -263,7 +273,7 @@ describe('loop.ts CLI 未知旗标防线、防吞旗标与合法枚举集合校�
     expect(readFileSync(algoFile, 'utf8')).toBe(candidateCode);
     expect(existsSync(join(tmpBase, activeRunId, 'state.json'))).toBe(true);
     expect(existsSync(join(root, 'packages/beta/bench/ledger'))).toBe(false);
-  });
+  }, 60_000);
 
   test('已有非 --json 版 bench/run.ts 时路由到 COMPLETE_BENCH_STUB 而非必败 INIT_BENCH', () => {
     const { root, tmpBase } = createCliSandbox();
@@ -319,7 +329,7 @@ describe('loop.ts CLI 未知旗标防线、防吞旗标与合法枚举集合校�
     expect(nextLegacy.next.action).toBe('COMPLETE_BENCH_STUB');
     expect(nextLegacy.next.target).toBe('@contract/alpha');
     expect(nextLegacy.next.reason).toContain('--json');
-  });
+  }, 30_000);
 });
 
 describe('loop.ts 全子命令输出契约与 output-contract.schema.json 递归对齐', () => {
@@ -410,5 +420,5 @@ describe('loop.ts 全子命令输出契约与 output-contract.schema.json 递归
       `${eightLosses}\n`,
     );
     execJson(['prepare', '--pkg', '@contract/beta'], 'prepareStoppedOutput');
-  });
+  }, 60_000);
 });

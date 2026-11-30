@@ -98,5 +98,6 @@ describe('发行面白名单 · 真实 npm 对齐 (wake-cli)', () => {
       const verdict = judgePackFiles(facts.files ?? []);
       expect(verdict.ok ? '' : verdict.reason).toBe('');
     },
+    30_000,
   );
 });

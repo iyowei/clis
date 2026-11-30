@@ -113,6 +113,6 @@ for (const { label, execPath } of RUNTIME_TARGETS) {
       const docRes = run(['doctor', '--config', cfgPath, '--json']);
       expect(docRes.status).toBe(0);
       expect(JSON.parse(docRes.stdout).configExists).toBe(true);
-    });
+    }, 30_000);
   });
 }

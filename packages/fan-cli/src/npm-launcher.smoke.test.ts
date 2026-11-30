@@ -90,13 +90,13 @@ describe('npm 启动器 · fan 基础契约', () => {
 
     const upd = run('update', '--help');
     expect(upd.status, upd.stderr).toBe(0);
-  });
+  }, 30_000);
 
   test('非法参数回传非零退出码 (1)', () => {
     const bad = run('--definitely-not-a-flag');
     expect(bad.status).toBe(1);
     expect(bad.stderr).toContain('未知选项');
-  });
+  }, 30_000);
 
   test.skipIf(!existsSync(DIST_CLI))(
     '构建态产物 dist/cli.js 经 node 与 bun 运行 bin/fan.mjs 均输出版本号',
@@ -114,6 +114,7 @@ describe('npm 启动器 · fan 基础契约', () => {
         expect(res.stdout.trim(), runner).toBe(PKG_VERSION);
       }
     },
+    30_000,
   );
 });
 

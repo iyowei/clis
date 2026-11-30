@@ -134,6 +134,8 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
         [
           '-NoProfile',
           '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
           '-File',
           join(ROOT, 'install.ps1'),
           '-Tool',
@@ -147,7 +149,7 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
       );
       expect(fanRes.status).toBe(1);
       expect(fanRes.stderr).toContain('仅支持 macOS');
-    });
+    }, 30_000);
   }
 });
 

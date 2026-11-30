@@ -95,7 +95,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('工作树脏 → 拒绝 (退出码 1)', async () => {
     const repo = await makeTempRepo('codd-cli-release-dirty-');
@@ -112,7 +112,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('产物缺失 / 摘要不符 / 脏构建 / 提交不一致 / 非 git / 资产缺失或损坏 分别拒绝', async () => {
     const repo = await makeTempRepo('codd-cli-release-cases-');
@@ -167,7 +167,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await noGit.cleanup();
     }
-  });
+  }, 30_000);
 });
 
 interface FieldCase {

@@ -219,17 +219,17 @@ describe('CLI 端到端行为 (源码直跑)', () => {
       expect(existsSync(join(workDir, 'deploy-2c2g.json'))).toBe(true);
       expect(existsSync(join(workDir, '.gitignore'))).toBe(true);
       expect(init1.stdout).toContain('已创建');
-      expect(init1.stdout).toContain('.gitignore');
+      // printAlert 按终端宽度自动折行, Windows 长临时路径会把 .gitignore 折成两行, 去除续行缩进再断言
+      expect(init1.stdout.replace(/\r?\n[ \t]+/g, '')).toContain('.gitignore');
 
       const init2 = spawnSync('bun', [cliEntry, '--init-schema'], {
         cwd: workDir,
         encoding: 'utf8',
       });
       expect(init2.status).toBe(0);
-      // printAlert 按终端宽度自动折行, Windows 长临时路径会把提示词折成两行, 折叠空白再断言
-      expect(init2.stdout.replace(/\s+/g, ' ')).toContain(
-        '.gitignore 已存在, 已跳过写入',
-      );
+      expect(
+        init2.stdout.replace(/\r?\n[ \t]+/g, '').replace(/\s+/g, ' '),
+      ).toContain('.gitignore 已存在, 已跳过写入');
 
       const dryRes = spawnSync(
         'bun',

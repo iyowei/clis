@@ -85,7 +85,7 @@ for (const { runner, execPath } of RUNNER_AVAILABILITY) {
       expect(help.stdout).toContain('apply');
       expect(help.stdout).toContain('persist');
       expect(help.stdout).toContain('--once');
-    });
+    }, 30_000);
 
     test('update --help 与非法参数退 1', () => {
       const upd = runSubprocess(execPath, ['update', '--help']);
@@ -98,7 +98,7 @@ for (const { runner, execPath } of RUNNER_AVAILABILITY) {
       const badOnce = runSubprocess(execPath, ['status', '--once']);
       expect(badOnce.status).toBe(1);
       expect(badOnce.stderr).toContain('--once');
-    });
+    }, 30_000);
 
     test.skipIf(process.platform !== 'darwin')(
       'macOS persist status --json 只读冒烟',

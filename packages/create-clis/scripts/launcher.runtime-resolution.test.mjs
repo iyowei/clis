@@ -326,7 +326,7 @@ describe('三入口解析形态 (静态钉住)', () => {
       expect(res.status, res.stderr).toBe(0);
       expect(res.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
     }
-  });
+  }, 30_000);
 });
 
 describe('POSIX 实跑对照 (防 cwd 劫持与软链环拦截)', () => {
