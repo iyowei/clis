@@ -124,23 +124,38 @@ export function assertInsideRepo(
   return rel;
 }
 
-/** 构造覆盖 POSIX + Windows 全套变量的隔离家目录环境 */
+/** 构造覆盖 POSIX + Windows 全套变量的隔离家目录环境 (清理大小写冲突键并预建 AppData 子目录) */
 export function buildIsolatedEnv(
   isolatedHome: string,
   extra: Record<string, string> = {},
+  baseEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  mkdirSync(isolatedHome, { recursive: true });
-  return {
-    ...(process.env as Record<string, string>),
+  const xdgConfig = join(isolatedHome, '.config');
+  const appData = join(isolatedHome, 'AppData', 'Roaming');
+  const localAppData = join(isolatedHome, 'AppData', 'Local');
+  mkdirSync(xdgConfig, { recursive: true });
+  mkdirSync(appData, { recursive: true });
+  mkdirSync(localAppData, { recursive: true });
+
+  const overrides: Record<string, string> = {
     HOME: isolatedHome,
     USERPROFILE: isolatedHome,
-    XDG_CONFIG_HOME: join(isolatedHome, '.config'),
-    APPDATA: join(isolatedHome, 'AppData', 'Roaming'),
-    LOCALAPPDATA: join(isolatedHome, 'AppData', 'Local'),
+    XDG_CONFIG_HOME: xdgConfig,
+    APPDATA: appData,
+    LOCALAPPDATA: localAppData,
     LC_ALL: 'C',
     LANG: 'C',
     ...extra,
   };
+  const overrideUpper = new Set(
+    Object.keys(overrides).map((k) => k.toUpperCase()),
+  );
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (v === undefined || overrideUpper.has(k.toUpperCase())) continue;
+    env[k] = v;
+  }
+  return { ...env, ...overrides };
 }
 
 /** 创建临时隔离目录, 并在回调后自动清理 */

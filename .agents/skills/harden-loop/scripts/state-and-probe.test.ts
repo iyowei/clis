@@ -1,9 +1,16 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { buildIsolatedEnv } from './fs-guard.ts';
 import {
   getLedgerFilePath,
   getRoundFilePath,
@@ -16,7 +23,11 @@ import {
   runScanCommand,
   runStatusCommand,
 } from './planner.ts';
-import { runDisposeSurface, runRecordProbe } from './probe-runner.ts';
+import {
+  buildProbeShellInvocation,
+  runDisposeSurface,
+  runRecordProbe,
+} from './probe-runner.ts';
 
 const created: string[] = [];
 
@@ -143,7 +154,10 @@ describe('harden-loop 磁盘状态机、反伪收敛门禁与指纹锁解封', (
         note: 'verify isolated home execution',
       });
       expect(probeRes.receipt.passedExpectation).toBe(true);
-      expect(probeRes.receipt.stdoutExcerpt).toContain('harden-probe-');
+      expect(
+        probeRes.receipt.stdoutExcerpt,
+        `exit=${probeRes.receipt.exitCode} stderr=${probeRes.receipt.stderrExcerpt}`,
+      ).toContain('harden-probe-');
 
       // 改绑为 VERIFIED_SAFE + 有效 probeId
       const disp = runDisposeSurface({
@@ -243,5 +257,56 @@ describe('harden-loop 磁盘状态机、反伪收敛门禁与指纹锁解封', (
     } finally {
       restoreTmpBase(prev);
     }
+  }, 30_000);
+});
+
+describe('harden-loop 跨平台 shell 与隔离环境单测', () => {
+  test('跨平台探针 shell 构造与隔离环境键大小写去重 (防 Windows cmd.exe 双引号转义失效)', () => {
+    const winInv = buildProbeShellInvocation(
+      'bun -e "console.log(process.env.HOME)"',
+      'win32',
+      { ComSpec: '  ', COMSPEC: 'C:\\Windows\\System32\\cmd.exe' },
+    );
+    expect(winInv).toEqual({
+      bin: 'C:\\Windows\\System32\\cmd.exe',
+      args: ['/d', '/s', '/c', '"bun -e "console.log(process.env.HOME)""'],
+      windowsVerbatimArguments: true,
+    });
+
+    const winFallback = buildProbeShellInvocation('echo ok', 'win32', {});
+    expect(winFallback.bin).toBe('cmd.exe');
+    expect(winFallback.windowsVerbatimArguments).toBe(true);
+
+    const posixInv = buildProbeShellInvocation(
+      'bun -e "console.log(1)"',
+      'darwin',
+      {},
+    );
+    expect(posixInv).toEqual({
+      bin: '/bin/sh',
+      args: ['-c', 'bun -e "console.log(1)"'],
+    });
+
+    const isoHome = join(mkdtempSync(join(tmpdir(), 'hl-iso-')), 'h');
+    created.push(dirname(isoHome));
+    const env = buildIsolatedEnv(
+      isoHome,
+      { CUSTOM_FLAG: '1' },
+      {
+        Home: '/old-home',
+        UserProfile: 'C:\\Old',
+        AppData: 'C:\\OldApp',
+        Path: 'C:\\bin',
+      },
+    );
+    expect(env.HOME).toBe(isoHome);
+    expect(env.USERPROFILE).toBe(isoHome);
+    expect('Home' in env).toBe(false);
+    expect('UserProfile' in env).toBe(false);
+    expect('AppData' in env).toBe(false);
+    expect(env.Path).toBe('C:\\bin');
+    expect(env.CUSTOM_FLAG).toBe('1');
+    expect(existsSync(join(isoHome, 'AppData', 'Roaming'))).toBe(true);
+    expect(existsSync(join(isoHome, 'AppData', 'Local'))).toBe(true);
   });
 });

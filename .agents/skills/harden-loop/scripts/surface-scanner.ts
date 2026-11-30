@@ -197,9 +197,10 @@ function scanProdFileSurfaces(
       }
     }
 
-    // 5. 跨平台红线: HOME ?? USERPROFILE 未处理空串
+    // 5. 跨平台红线: HOME ?? USERPROFILE 或 ComSpec ?? 未处理空串与大小写回退
     if (
-      /process\.env\.HOME\s*\?\?\s*process\.env\.USERPROFILE/.test(code) &&
+      (/process\.env\.HOME\s*\?\?\s*process\.env\.USERPROFILE/.test(code) ||
+        /\bComSpec\s*\?\?/.test(code)) &&
       !code.includes('.trim()')
     ) {
       out.push(
@@ -210,12 +211,40 @@ function scanProdFileSurfaces(
           file: relFile,
           line: lineNo,
           endLine: lineNo,
-          anchorKey: `home-empty-fallback:${lineNo}`,
-          summary: `第 ${lineNo} 行使用 HOME ?? USERPROFILE 未处理空串 HOME="", Windows CI 下可能穿透或拼出相对路径`,
-          suggestedProbe: `设置 HOME="" 且 USERPROFILE=<tmp> 实测 ${relFile}:${lineNo} 是否正确回退 USERPROFILE`,
+          anchorKey: `env-empty-fallback:${lineNo}`,
+          summary: `第 ${lineNo} 行使用 ?? 回退 HOME/ComSpec 未处理空串 "" 或大小写变体 (COMSPEC), Windows CI 下易失效`,
+          suggestedProbe: `设置空串环境变量与大小写变体实测 ${relFile}:${lineNo} 的回退逻辑`,
           fileSha256: fileSha,
         }),
       );
+    }
+
+    // 5b. 跨平台红线: Windows cmd.exe / ComSpec 传 /c 未启 windowsVerbatimArguments
+    if (/\[\s*['"]\/c['"]\s*,/.test(lines[i]!)) {
+      const winCtx = lines
+        .slice(Math.max(0, i - 8), Math.min(lines.length, i + 18))
+        .join('\n');
+      if (
+        /\b(?:cmd\.exe|ComSpec|COMSPEC|shellBin|shellArgs|win32)\b/i.test(
+          winCtx,
+        ) &&
+        !/\bwindowsVerbatimArguments\s*:\s*true\b/.test(winCtx)
+      ) {
+        out.push(
+          makeSurface({
+            sliceIndex,
+            category: 'CROSS_PLATFORM_REDLINE',
+            severity: 'high',
+            file: relFile,
+            line: lineNo,
+            endLine: Math.min(lines.length, lineNo + 8),
+            anchorKey: `win32-cmd-verbatim:${lineNo}`,
+            summary: `第 ${lineNo} 行向 cmd.exe/ComSpec 传递 ['/c', ...] 但未启用 /d /s /c + windowsVerbatimArguments: true, Windows 下双引号会被转义为 \\" 导致命令静默失效`,
+            suggestedProbe: `以 platform='win32' 实测含双引号的命令字符串是否经 /d /s /c + windowsVerbatimArguments: true 透传`,
+            fileSha256: fileSha,
+          }),
+        );
+      }
     }
 
     // 6. 跨平台红线: spawnSync / execFileSync 缺 timeout / stdio / Windows shell

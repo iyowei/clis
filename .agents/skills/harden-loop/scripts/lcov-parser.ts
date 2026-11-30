@@ -26,7 +26,12 @@ export function parseLcovUncoveredBlocks(
     if (line.startsWith('SF:')) {
       const rawPath = line.slice(3).replaceAll('\\', '/');
       const normRoot = `${repoRoot.replaceAll('\\', '/').replace(/\/+$/, '')}/`;
-      currentFile = rawPath.startsWith(normRoot)
+      const isWinRoot = /^[a-zA-Z]:\//.test(normRoot);
+      const hasRootPrefix = isWinRoot
+        ? rawPath.slice(0, normRoot.length).toLowerCase() ===
+          normRoot.toLowerCase()
+        : rawPath.startsWith(normRoot);
+      currentFile = hasRootPrefix
         ? rawPath.slice(normRoot.length)
         : rawPath.replace(/^\.\//, '');
       if (!byFile.has(currentFile)) byFile.set(currentFile, []);

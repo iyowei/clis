@@ -82,7 +82,7 @@ export function runCliFuzzProbes(
         cwd: repoRoot,
         encoding: 'utf8',
         env,
-        timeout: 10_000,
+        timeout: 20_000,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;

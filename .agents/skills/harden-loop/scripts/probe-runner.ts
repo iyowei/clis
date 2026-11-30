@@ -56,6 +56,32 @@ export interface RecordProbeInput {
   note: string;
 }
 
+export interface ProbeShellInvocation {
+  bin: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+}
+
+/** 构造跨平台探针 shell 调用: Windows 必须走 ComSpec /d /s /c + windowsVerbatimArguments 防双引号被转义成 \" */
+export function buildProbeShellInvocation(
+  cmdText: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): ProbeShellInvocation {
+  if (platform === 'win32') {
+    const comspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || 'cmd.exe';
+    return {
+      bin: comspec,
+      args: ['/d', '/s', '/c', `"${cmdText}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return {
+    bin: '/bin/sh',
+    args: ['-c', cmdText],
+  };
+}
+
 /** 在隔离家目录中真实执行对抗探针并持久化回执 */
 export function runRecordProbe(input: RecordProbeInput): {
   ok: true;
@@ -121,25 +147,32 @@ export function runRecordProbe(input: RecordProbeInput): {
       });
       exitCode = res.status;
       stdout = res.stdout ?? '';
-      stderr = res.stderr ?? res.error?.message ?? '';
+      stderr =
+        res.stderr && res.stderr.trim() !== ''
+          ? res.stderr
+          : (res.error?.message ?? '');
     } else {
       mode = 'cmd';
       const cmdText = input.cmd!.trim();
       commandOrPath = cmdText;
       contentSha = sha256Hex(cmdText, 16);
-      const isWin = process.platform === 'win32';
-      const shellBin = isWin ? (process.env.ComSpec ?? 'cmd.exe') : '/bin/sh';
-      const shellArgs = isWin ? ['/c', cmdText] : ['-c', cmdText];
-      const res = spawnSync(shellBin, shellArgs, {
+      const inv = buildProbeShellInvocation(cmdText, process.platform, env);
+      const res = spawnSync(inv.bin, inv.args, {
         cwd: input.repoRoot,
         encoding: 'utf8',
         env,
         timeout: 30_000,
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...(inv.windowsVerbatimArguments === true
+          ? { windowsVerbatimArguments: true }
+          : {}),
       });
       exitCode = res.status;
       stdout = res.stdout ?? '';
-      stderr = res.stderr ?? res.error?.message ?? '';
+      stderr =
+        res.stderr && res.stderr.trim() !== ''
+          ? res.stderr
+          : (res.error?.message ?? '');
     }
   });
 

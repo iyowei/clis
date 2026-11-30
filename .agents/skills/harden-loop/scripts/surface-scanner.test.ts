@@ -82,6 +82,19 @@ describe('harden-loop 路径围栏与 LCOV 解析器', () => {
     expect(blocks.length).toBe(2);
     expect(blocks[0]).toEqual({ startLine: 30, endLine: 35, zeroCount: 6 });
     expect(blocks[1]).toEqual({ startLine: 10, endLine: 13, zeroCount: 4 });
+
+    // Windows 盘符大小写差异 (d:\repo vs D:\repo) 也能正确剥离根前缀
+    const winLcov = [
+      'SF:d:\\a\\clis\\pkg\\src\\win.ts',
+      'DA:1,0',
+      'DA:2,0',
+      'DA:3,0',
+      'end_of_record',
+    ].join('\n');
+    const winParsed = parseLcovUncoveredBlocks(winLcov, 'D:\\a\\clis');
+    expect(winParsed.get('pkg/src/win.ts')).toEqual([
+      { startLine: 1, endLine: 3, zeroCount: 3 },
+    ]);
   });
 });
 
