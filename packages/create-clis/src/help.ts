@@ -10,19 +10,25 @@ import {
   alignHelpRow,
   computeHelpDescColumn,
 } from '@iyowei/cli-i18n';
-
-type ColorToken = readonly [rgb: string, c256: string];
+import {
+  type ColorPair,
+  detectLightTerminal,
+  paintFg,
+  paintFgOnBg,
+  supportsStreamColor,
+  supportsTrueColor,
+} from '@iyowei/tty-color';
 
 interface HelpPalette {
-  primary: ColorToken;
-  secondary: ColorToken;
-  tertiary: ColorToken;
-  separator: ColorToken;
-  blue: ColorToken;
-  cyan: ColorToken;
+  primary: ColorPair;
+  secondary: ColorPair;
+  tertiary: ColorPair;
+  separator: ColorPair;
+  blue: ColorPair;
+  cyan: ColorPair;
 }
 
-const WHITE: ColorToken = ['255;255;255', '255'];
+const WHITE: ColorPair = ['255;255;255', '255'];
 
 const DARK_PALETTE: HelpPalette = {
   primary: ['245;245;247', '255'],
@@ -42,50 +48,18 @@ const LIGHT_PALETTE: HelpPalette = {
   cyan: ['0;102;204', '26'],
 };
 
-const TRUECOLOR_TERMS = ['iterm', 'vscode', 'ghostty', 'warp', 'wezterm'];
-
-function supportsTrueColor(): boolean {
-  if (process.env.WT_SESSION) return true;
-  const ct = (process.env.COLORTERM ?? '').toLowerCase();
-  if (ct.includes('truecolor') || ct.includes('24bit')) return true;
-  const termProg = (process.env.TERM_PROGRAM ?? '').toLowerCase();
-  return TRUECOLOR_TERMS.some((term) => termProg.includes(term));
-}
-
-function isLightTerminal(): boolean {
-  const fgbg = process.env.COLORFGBG;
-  if (!fgbg) return false;
-  const parts = fgbg.split(';');
-  const bg = Number(parts[parts.length - 1]);
-  return Number.isFinite(bg) && bg >= 7 && bg !== 8;
-}
-
 /** 判定 stdout 是否允许着色 (尊重 NO_COLOR / TERM=dumb / 非 TTY) */
 export function stdoutSupportsColor(): boolean {
-  return (
-    process.stdout.isTTY === true &&
-    !process.env.NO_COLOR &&
-    process.env.TERM?.toLowerCase() !== 'dumb'
-  );
+  return supportsStreamColor(process.stdout);
 }
 
 function createStyler(color: boolean) {
-  const theme = isLightTerminal() ? LIGHT_PALETTE : DARK_PALETTE;
+  const theme = detectLightTerminal() ? LIGHT_PALETTE : DARK_PALETTE;
   const trueColor = color && supportsTrueColor();
-  const fg = (tok: ColorToken, text: string, bold = false): string => {
-    if (!color) return text;
-    const b = bold ? '1;' : '';
-    return trueColor
-      ? `\u001b[${b}38;2;${tok[0]}m${text}\u001b[0m`
-      : `\u001b[${b}38;5;${tok[1]}m${text}\u001b[0m`;
-  };
-  const badge = (text: string): string => {
-    const label = ` ${text} `;
-    if (!color) return label;
-    return trueColor
-      ? `\u001b[1;38;2;${WHITE[0]};48;2;${theme.blue[0]}m${label}\u001b[0m`
-      : `\u001b[1;38;5;${WHITE[1]};48;5;${theme.blue[1]}m${label}\u001b[0m`;
-  };
+  const fg = (tok: ColorPair, text: string, bold = false): string =>
+    paintFg(tok, text, color, trueColor, bold);
+  const badge = (text: string): string =>
+    paintFgOnBg(WHITE, theme.blue, ` ${text} `, color, trueColor, true);
   return {
     badge,
     title: (s: string) => fg(theme.primary, s, true),
