@@ -2,13 +2,13 @@
  * `@iyowei/fan-cli` 实时轮询、物理转速爬升原地追踪与双语错误转换辅助。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
-import { renderShimmerText } from '@iyowei/cli-updater';
 import {
   type FanController,
   type FanInfo,
   type FanStatusReport,
   isFanError,
 } from '@iyowei/fan';
+import { renderShimmerText, spinnerFrameAt } from '@iyowei/tty-spinner';
 
 import {
   SETTLE_TOLERANCE_RPM,
@@ -221,7 +221,6 @@ function mergeReportWarnings(
   return merged;
 }
 
-const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const AUTO_PLATEAU_LIMIT = 12;
 const AUTO_PLATEAU_DELTA_RPM = 20;
 const MANUAL_PLATEAU_LIMIT = 12;
@@ -335,7 +334,7 @@ export async function renderWithLiveSettle(options: {
   const hasAutoSpinning = () =>
     current.fans.some((f) => f.mode === 'auto' && Math.round(f.actualRpm) > 0);
   const spinHint = () => {
-    const glyph = SPINNER_FRAMES[tick % SPINNER_FRAMES.length]!;
+    const glyph = spinnerFrameAt(tick);
     const activeMsg = hasAutoSpinning()
       ? t(locale, '正在等待风扇降速停转…', 'Waiting for fans to spin down…')
       : t(

@@ -3,6 +3,10 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import type { FanInfo, FanPersistedState, FanWarning } from '@iyowei/fan';
+import { paintSgr as paint } from '@iyowei/tty-color';
+import { displayWidth, padEndDisplay } from '@iyowei/tty-width';
+
+export { displayWidth, padEndDisplay, paint };
 
 export const BAR_BLOCK = '▍';
 export const NEUTRAL_BLOCK = '░';
@@ -21,10 +25,6 @@ const GRADIENT_STOPS: readonly (readonly [number, Rgb])[] = [
   [1.0, [251, 113, 133]],
 ];
 const EMPTY_CELL_RGB: Rgb = [68, 75, 89];
-
-export function paint(text: string, sgr: string, color: boolean): string {
-  return color ? `\u001B[${sgr}m${text}\u001B[0m` : text;
-}
 
 function paintRgb(text: string, [r, g, b]: Rgb, color: boolean): string {
   return color
@@ -47,39 +47,6 @@ function interpolateGaugeColor(ratio: number): Rgb {
     }
   }
   return GRADIENT_STOPS[GRADIENT_STOPS.length - 1]![1];
-}
-
-function isFullWidthCodePoint(code: number): boolean {
-  return (
-    code === 0x3000 ||
-    (code >= 0x1100 && code <= 0x115f) ||
-    (code >= 0x2329 && code <= 0x232a) ||
-    (code >= 0x2e80 && code <= 0xa4cf) ||
-    (code >= 0xac00 && code <= 0xd7a3) ||
-    (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xfe10 && code <= 0xfe19) ||
-    (code >= 0xfe30 && code <= 0xfe6f) ||
-    (code >= 0xff01 && code <= 0xff60) ||
-    (code >= 0xffe0 && code <= 0xffe6) ||
-    (code >= 0x1f300 && code <= 0x1faff) ||
-    (code >= 0x20000 && code <= 0x2fffd) ||
-    (code >= 0x30000 && code <= 0x3fffd)
-  );
-}
-
-/** 计算纯文本字符串在终端中的精确显示列宽 (东亚全角计 2 列, ASCII 计 1 列) */
-export function displayWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (code < 32 || (code >= 0x7f && code <= 0x9f)) continue;
-    width += isFullWidthCodePoint(code) ? 2 : 1;
-  }
-  return width;
-}
-
-export function padEndDisplay(text: string, targetWidth: number): string {
-  return text + ' '.repeat(Math.max(0, targetWidth - displayWidth(text)));
 }
 
 /** 渲染顶部品牌胶囊页眉 (以负空间留白代替横贯分割线, 右端与风扇范围列严格对齐) */

@@ -27,6 +27,7 @@ import {
   isFanError,
   uninstallPersistDaemon,
 } from '@iyowei/fan';
+import { detectColorChannels } from '@iyowei/tty-color';
 
 import { type CliOptions, parseArgs } from './args.ts';
 import { emitCliError, localizeFanError } from './cli-errors.ts';
@@ -66,17 +67,6 @@ export interface CliDeps {
   liveSettle?: boolean;
   settleIntervalMs?: number;
   settleMaxMs?: number;
-}
-
-function defaultColors(env: Record<string, string | undefined>): {
-  stdout: boolean;
-  stderr: boolean;
-} {
-  const allowed = !env.NO_COLOR && env.TERM?.toLowerCase() !== 'dumb';
-  return {
-    stdout: allowed && process.stdout.isTTY === true,
-    stderr: allowed && process.stderr.isTTY === true,
-  };
 }
 
 function readCliVersion(): string {
@@ -304,7 +294,7 @@ export async function runCli(
   deps: CliDeps = {},
 ): Promise<number> {
   const env = deps.env ?? process.env;
-  const colors = defaultColors(env);
+  const colors = detectColorChannels(env);
   const stdoutColor = deps.stdoutColor ?? colors.stdout;
   const stderrColor = deps.stderrColor ?? colors.stderr;
   const dashIdx = argv.indexOf('--');
