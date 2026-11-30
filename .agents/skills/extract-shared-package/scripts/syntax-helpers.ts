@@ -49,6 +49,20 @@ const TYPE_PREFIX_TOKENS = new Set([
 
 const TYPE_CONTINUATION_NEXT = new Set(['?', '|', '&', '=>', '>']);
 
+const RETURN_TYPE_STOP_KEYWORDS = new Set([
+  'export',
+  'import',
+  'function',
+  'class',
+  'const',
+  'let',
+  'var',
+  'interface',
+  'type',
+  'enum',
+  'async',
+]);
+
 export function findMatchingBrace(
   tokens: readonly ScannedToken[],
   openIdx: number,
@@ -164,6 +178,7 @@ export function findFunctionBodyStart(
   closeParenIdx: number,
 ): number {
   let pos = closeParenIdx + 1;
+  const closeParenLine = tokens[closeParenIdx]?.line ?? 0;
   let parenDepth = 0;
   let bracketDepth = 0;
   let braceDepth = 0;
@@ -179,6 +194,15 @@ export function findFunctionBodyStart(
       angleDepth === 0;
 
     if (atTop && pv === ';') return -1;
+    if (
+      atTop &&
+      tok.line > closeParenLine &&
+      tok.kind === 'keyword' &&
+      RETURN_TYPE_STOP_KEYWORDS.has(tok.value) &&
+      (tok.value !== 'import' || tokens[pos + 1]?.value !== '(')
+    ) {
+      return -1;
+    }
     if (atTop && pv === '{') {
       const prev = tokens[pos - 1]?.value ?? '';
       if (!TYPE_PREFIX_TOKENS.has(prev)) return pos;

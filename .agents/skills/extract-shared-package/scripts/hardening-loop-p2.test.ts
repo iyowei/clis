@@ -367,3 +367,66 @@ describe('Harden-Loop Round 10 Slice 4 加固测试 [HL-R10]', () => {
     expect(okViolations).toEqual([]);
   }, 30_000);
 });
+
+describe('Harden-Loop Round 11 Slice 5 加固测试 [HL-R11]', () => {
+  test('[HL-R11-1] findFunctionBodyStart 在 semi:false 下遇到 declare function 与函数重载不跨行吞并后续函数, 且保留多行 import() 返回类型', () => {
+    const dummyPkg = {
+      name: '@hl/r11',
+      dir: 'packages/r11',
+      language: 'ts-bun' as const,
+      kind: 'cli' as const,
+      layer: 'cli' as const,
+      domainId: 'domain:packages/r11',
+      isPrivate: true,
+      hasBin: true,
+      internalDeps: [],
+      externalDeps: [],
+    };
+    const declareCode = [
+      'declare function nativeCheck(x: string): boolean',
+      'export function realHelper(input: string, trim: boolean): string {',
+      '  const out = trim ? input.trim() : input',
+      '  return out.toLowerCase()',
+      '}',
+    ].join('\n');
+    const declareRes = analyzeSourceFile(
+      dummyPkg,
+      'packages/r11/src/a.ts',
+      declareCode,
+    );
+    expect(
+      declareRes.symbols.map((s) => `${s.name}:${s.exported}:${s.paramCount}`),
+    ).toEqual(['realHelper:true:2']);
+
+    const overloadCode = [
+      'export function formatId(x: string): { ok: boolean }',
+      'export function formatId(x: number, pad: number): { ok: boolean }',
+      'export function formatId(x: string | number, pad = 0): { ok: boolean } {',
+      '  const s = String(x).padStart(pad, "0")',
+      '  return { ok: s.length > 0 }',
+      '}',
+    ].join('\n');
+    const overloadRes = analyzeSourceFile(
+      dummyPkg,
+      'packages/r11/src/b.ts',
+      overloadCode,
+    );
+    expect(overloadRes.symbols).toHaveLength(1);
+    expect(overloadRes.symbols[0]?.name).toBe('formatId');
+    expect(overloadRes.symbols[0]?.paramCount).toBe(2);
+    expect(overloadRes.symbols[0]?.startLine).toBe(3);
+
+    const importTypeCode = [
+      'export function loadCfg(path: string):',
+      "  import('./cfg.ts').AppConfig {",
+      '  return { path } as unknown as import("./cfg.ts").AppConfig',
+      '}',
+    ].join('\n');
+    const importTypeRes = analyzeSourceFile(
+      dummyPkg,
+      'packages/r11/src/c.ts',
+      importTypeCode,
+    );
+    expect(importTypeRes.symbols.map((s) => s.name)).toEqual(['loadCfg']);
+  });
+});
