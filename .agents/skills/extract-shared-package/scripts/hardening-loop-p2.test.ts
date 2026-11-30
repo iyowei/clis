@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 
 import { scanWorkspace } from './analyzer.ts';
 import { tokenizeSource } from './lexer.ts';
+import { parseNpmPackJson, verifyNpmPackDryRun } from './pack-verify.ts';
 import { lintExtractedPackage } from './package-lint.ts';
 import { lintReabsorbedTarget } from './reabsorb-lint.ts';
 import { evaluateRustReadiness } from './rust-readiness.ts';
@@ -288,4 +289,81 @@ describe('Harden-Loop Slice 5 回归测试 [HL-R5]', () => {
     expect(sideRes.relativeImports).toEqual(['./poly1.ts', './poly2.ts']);
     expect(sideRes.symbols.map((s) => s.name)).toEqual(['afterSide']);
   });
+});
+
+describe('Harden-Loop Round 10 Slice 4 加固测试 [HL-R10]', () => {
+  test('[HL-R10-1] semi:false 下 declare const / 缺失初始化式的 const 不得吞并后续导出箭头函数', () => {
+    const dummyPkg = {
+      name: '@hl/r10',
+      dir: 'packages/r10',
+      language: 'ts-bun' as const,
+      kind: 'cli' as const,
+      layer: 'cli' as const,
+      domainId: 'domain:packages/r10',
+      isPrivate: true,
+      hasBin: true,
+      internalDeps: [],
+      externalDeps: [],
+    };
+    const code = [
+      'declare const __VERSION__: string',
+      'export declare const __BUILD_META__: { tag: string }',
+      'export const computeHash = (input: string): string => {',
+      '  const clean = input.trim()',
+      '  return clean.toLowerCase()',
+      '}',
+      'const orphanTyped: Record<string, (v: number) => string>',
+      'export const formatLabel = (raw: string): string => {',
+      '  return raw.trim()',
+      '}',
+    ].join('\n');
+    const res = analyzeSourceFile(dummyPkg, 'packages/r10/src/a.ts', code);
+    expect(res.symbols.map((s) => `${s.name}:${s.exported}`)).toEqual([
+      'computeHash:true',
+      'formatLabel:true',
+    ]);
+  });
+
+  test('[HL-R10-2] pack-verify 规范化 Windows 反斜杠、容错异常 npm JSON 并保留双通道错误诊断', () => {
+    const winParsed = parseNpmPackJson(
+      JSON.stringify([
+        {
+          files: [
+            { path: '.\\dist\\index.js' },
+            { path: 'dist\\index.d.ts' },
+            { path: 'package.json' },
+          ],
+        },
+      ]),
+    );
+    expect(winParsed).toEqual({
+      files: ['dist/index.js', 'dist/index.d.ts', 'package.json'],
+    });
+    expect(parseNpmPackJson('not-json').files).toBeNull();
+    expect(parseNpmPackJson('[]').files).toBeNull();
+    expect(parseNpmPackJson('[{}]').files).toBeNull();
+
+    const brokenPkg = makeSandboxRepo({
+      'package.json': '{ invalid json',
+    });
+    const badViolations: string[] = [];
+    verifyNpmPackDryRun(brokenPkg, 'packages/broken', badViolations);
+    expect(badViolations).toHaveLength(1);
+    expect(badViolations[0]).toContain('npm:');
+    expect(badViolations[0]).toContain('bun:');
+    expect(badViolations[0]!.endsWith(': ')).toBe(false);
+
+    const validPkg = makeSandboxRepo({
+      'package.json': {
+        name: '@hl/r10-valid',
+        version: '0.1.0',
+        files: ['dist'],
+      },
+      'dist/index.js': 'export const ok = 1;\n',
+      'dist/index.d.ts': 'export declare const ok: number;\n',
+    });
+    const okViolations: string[] = [];
+    verifyNpmPackDryRun(validPkg, 'packages/valid', okViolations);
+    expect(okViolations).toEqual([]);
+  }, 30_000);
 });

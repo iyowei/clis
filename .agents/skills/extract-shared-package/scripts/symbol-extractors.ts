@@ -103,6 +103,12 @@ export function tryExtractArrowOrFnExpr(
   constIdx: number,
   exported: boolean,
 ): { unit: SymbolUnit | null; nextIndex: number } {
+  if (
+    ctx.tokens[constIdx - 1]?.kind === 'ident' &&
+    ctx.tokens[constIdx - 1]?.value === 'declare'
+  ) {
+    return { unit: null, nextIndex: constIdx };
+  }
   const nameTok = ctx.tokens[constIdx + 1];
   if (nameTok === undefined || nameTok.kind !== 'ident') {
     return { unit: null, nextIndex: constIdx };
@@ -110,6 +116,7 @@ export function tryExtractArrowOrFnExpr(
 
   let eqIdx = constIdx + 2;
   let depth = 0;
+  const declLine = ctx.tokens[constIdx]!.line;
   while (eqIdx < ctx.tokens.length) {
     const t = ctx.tokens[eqIdx]!;
     const pv = t.kind === 'punct' ? t.value : '';
@@ -118,6 +125,14 @@ export function tryExtractArrowOrFnExpr(
       depth = Math.max(0, depth - 1);
     else if (depth === 0 && pv === '=') break;
     else if (depth === 0 && pv === ';') return { unit: null, nextIndex: eqIdx };
+    else if (
+      depth === 0 &&
+      t.line > declLine &&
+      t.kind === 'keyword' &&
+      TOP_LEVEL_DECL_KW.has(t.value)
+    ) {
+      return { unit: null, nextIndex: eqIdx - 1 };
+    }
     eqIdx += 1;
   }
   if (eqIdx >= ctx.tokens.length) return { unit: null, nextIndex: constIdx };
