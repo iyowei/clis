@@ -1,3 +1,10 @@
+# create-clis [1.10.0](https://github.com/iyowei/clis/compare/create-clis@1.9.0...create-clis@1.10.0) (2026-11-30)
+
+
+### Features
+
+* 新增跨平台与锁文件静态闸门及 SSH 真机 CI 预演入口 ([6370b97](https://github.com/iyowei/clis/commit/6370b97a1aef5fb37869682e987d7b2cf5609647))
+
 # create-clis [1.9.0](https://github.com/iyowei/clis/compare/create-clis@1.8.0...create-clis@1.9.0) (2026-11-29)
 
 
