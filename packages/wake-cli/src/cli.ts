@@ -12,6 +12,7 @@ import {
   t,
 } from '@iyowei/cli-i18n';
 import { runSelfUpdate } from '@iyowei/cli-updater';
+import { detectColorChannels } from '@iyowei/tty-color';
 import {
   type WakeDeps,
   diagnoseWake,
@@ -40,15 +41,6 @@ export interface WakeCliRuntimeHooks {
   isInteractive?: () => boolean;
   colorChannels?: () => { stdout: boolean; stderr: boolean };
   version?: string;
-}
-
-function defaultColorChannels(): { stdout: boolean; stderr: boolean } {
-  const allowed =
-    !process.env.NO_COLOR && process.env.TERM?.toLowerCase() !== 'dumb';
-  return {
-    stdout: allowed && process.stdout.isTTY === true,
-    stderr: allowed && process.stderr.isTTY === true,
-  };
 }
 
 function readPackageVersion(): string {
@@ -84,7 +76,7 @@ export async function runWakeCli(
     hooks.err ?? ((line: string) => process.stderr.write(`${line}\n`));
   const stderrWrite =
     hooks.stderrWrite ?? ((chunk: string) => process.stderr.write(chunk));
-  const colors = hooks.colorChannels?.() ?? defaultColorChannels();
+  const colors = hooks.colorChannels?.() ?? detectColorChannels();
   const interactive =
     hooks.isInteractive ??
     (() => process.stdin.isTTY === true && process.stdout.isTTY === true);

@@ -2,7 +2,7 @@
  * `@iyowei/wake-cli` 双语视图渲染与错误本地化: 覆盖唤醒结果、目标清单、环境诊断及 SGR 流光等待态。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
-import { renderShimmerText } from '@iyowei/cli-updater';
+import { renderShimmerText, spinnerFrameAt } from '@iyowei/tty-spinner';
 import {
   type WakeConfig,
   type WakeDoctorReport,
@@ -328,8 +328,6 @@ export function renderDoctorReport(
   return lines.join('\n');
 }
 
-const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-
 /** 将等待上线进度事件渲染为单行流光指示文本 (含无颜色纯文本回退) */
 export function renderProgressLine(
   event: WakeProgressEvent,
@@ -337,7 +335,7 @@ export function renderProgressLine(
   color: boolean,
   locale: Locale,
 ): string {
-  const glyph = paint(SPINNER[tick % SPINNER.length]!, '36', color);
+  const glyph = paint(spinnerFrameAt(tick), '36', color);
   if (event.phase === 'precheck') {
     const msg = t(
       locale,
