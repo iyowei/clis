@@ -3,10 +3,10 @@
  * 全仓 CLI 及共享子命令 (`lang` / `update` / 产品子命令) 共用同一套 SGR 样式、分隔线与收尾区块 (`退出码` + `文档与源码`),
  * 彻底消除各包与各子命令间的帮助结构漂移。
  */
+import { paintSgr } from '@iyowei/tty-color';
+
 import { alignHelpRow, t } from './resolve.ts';
 import type { Locale } from './types.ts';
-
-const ESC = String.fromCharCode(0x1b);
 
 export const HELP_BAR_BLOCK = '▍';
 export const HELP_RULE_WIDTH = 76;
@@ -24,8 +24,7 @@ export interface HelpStyles {
 
 /** 施加受控标准 ANSI SGR 样式 (`enabled=false` 时零 ANSI 透出) */
 export function paintHelp(text: string, sgr: string, enabled: boolean): string {
-  if (!enabled || text === '') return text;
-  return `${ESC}[${sgr}m${text}${ESC}[0m`;
+  return paintSgr(text, sgr, enabled);
 }
 
 /** 生成统一 HELP 页字体与色彩调色板 (`section` 统一为 `1;34` 蓝标题) */

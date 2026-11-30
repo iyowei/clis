@@ -3,6 +3,8 @@
  */
 import { homedir as osHomedir } from 'node:os';
 
+import { detectColorChannels } from '@iyowei/tty-color';
+
 import { parseLangPreference } from './detect.ts';
 import {
   HELP_BAR_BLOCK,
@@ -30,17 +32,6 @@ const CONTROL_CHAR_RE = /\p{Cc}/gu;
 
 function sanitizeInline(raw: string): string {
   return raw.replace(CONTROL_CHAR_RE, ' ').replace(/\s+/g, ' ').trim();
-}
-
-function detectColors(env: Record<string, string | undefined>): {
-  stdout: boolean;
-  stderr: boolean;
-} {
-  const allowed = !env.NO_COLOR && env.TERM?.toLowerCase() !== 'dumb';
-  return {
-    stdout: allowed && process.stdout.isTTY === true,
-    stderr: allowed && process.stderr.isTTY === true,
-  };
 }
 
 function shortenHomePath(filePath: string, home: string): string {
@@ -341,7 +332,7 @@ function renderLangDashboard(options: {
 export function runLangCommand(options: LangCommandOptions): number {
   const env = options.env ?? process.env;
   const home = options.homedir ?? env.HOME ?? osHomedir();
-  const colors = options.color ?? detectColors(env);
+  const colors = options.color ?? detectColorChannels(env);
   const invalidCode = options.invalidExitCode ?? 1;
   const out =
     options.out ?? ((line: string) => process.stdout.write(`${line}\n`));

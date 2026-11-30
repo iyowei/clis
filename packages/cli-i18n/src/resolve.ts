@@ -5,6 +5,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir as osHomedir } from 'node:os';
 import { dirname, posix, win32 } from 'node:path';
 
+import {
+  displayWidth,
+  padEndDisplay,
+  padStartDisplay,
+} from '@iyowei/tty-width';
+
 import { detectSystemLocale, parseLangPreference } from './detect.ts';
 import type {
   LangPreference,
@@ -13,12 +19,7 @@ import type {
   ResolvedLocale,
 } from './types.ts';
 
-const ESC = String.fromCharCode(0x1b);
-const BEL = String.fromCharCode(0x07);
-const ANSI_ESCAPE_RE = new RegExp(
-  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[@-Z\\\\-_])`,
-  'g',
-);
+export { displayWidth, padEndDisplay, padStartDisplay };
 
 /** 由工具名派生专属语言环境变量名 (`fan` -> `FAN_LANG`, `create-clis` -> `CREATE_CLIS_LANG`) */
 export function defaultToolLangEnvVar(toolName: string): string {
@@ -270,35 +271,6 @@ export function stripLangArgs(
 /** 轻量双语选择器 (`t(locale, '中文', 'English')`) */
 export function t<T>(locale: Locale, zh: T, en: T): T {
   return locale === 'zh' ? zh : en;
-}
-
-/** 计算剥除 ANSI 转义后的终端显示列宽 (CJK 与常见全角符号计 2 列) */
-export function displayWidth(text: string): number {
-  const plain = text.replace(ANSI_ESCAPE_RE, '');
-  let width = 0;
-  for (const ch of plain) {
-    const code = ch.codePointAt(0) ?? 0;
-    const wide =
-      (code >= 0x1100 && code <= 0x115f) ||
-      (code >= 0x2e80 && code <= 0xa4cf) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xff00 && code <= 0xff60);
-    width += wide ? 2 : 1;
-  }
-  return width;
-}
-
-/** 按终端真实显示列宽右侧补空格 */
-export function padEndDisplay(text: string, targetCols: number): string {
-  const pad = Math.max(0, targetCols - displayWidth(text));
-  return pad > 0 ? `${text}${' '.repeat(pad)}` : text;
-}
-
-/** 按终端真实显示列宽左侧补空格 */
-export function padStartDisplay(text: string, targetCols: number): string {
-  const pad = Math.max(0, targetCols - displayWidth(text));
-  return pad > 0 ? `${' '.repeat(pad)}${text}` : text;
 }
 
 /**
