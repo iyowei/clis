@@ -333,10 +333,16 @@ export function detectMutClosureCapture(
       prev?.value !== '.' &&
       prev?.value !== '?.'
     ) {
-      const captured = declaredLets.some(
-        (d) => d.name === tok.value && d.declDepth < activeClosureDepth,
-      );
-      if (!captured) continue;
+      let innermostDeclDepth = -1;
+      for (let k = declaredLets.length - 1; k >= 0; k -= 1) {
+        if (declaredLets[k]!.name === tok.value) {
+          innermostDeclDepth = declaredLets[k]!.declDepth;
+          break;
+        }
+      }
+      if (innermostDeclDepth < 0 || innermostDeclDepth >= activeClosureDepth) {
+        continue;
+      }
       if (
         (next?.kind === 'punct' && MUT_ASSIGN_OPS.has(next.value)) ||
         (prev?.kind === 'punct' &&

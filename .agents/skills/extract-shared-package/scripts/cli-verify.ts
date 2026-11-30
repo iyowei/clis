@@ -50,18 +50,23 @@ export function runWorkspaceCiVerify(
   if (!existsSync(rootPkgPath)) return;
   let scripts: Record<string, unknown> = {};
   try {
-    const raw = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
-      scripts?: unknown;
-    };
-    if (
-      raw.scripts !== null &&
-      typeof raw.scripts === 'object' &&
-      !Array.isArray(raw.scripts)
-    ) {
-      scripts = raw.scripts as Record<string, unknown>;
+    const raw = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as unknown;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('根节点不是 JSON 对象');
     }
-  } catch {
-    return;
+    const rawScripts = (raw as { scripts?: unknown }).scripts;
+    if (
+      rawScripts !== null &&
+      typeof rawScripts === 'object' &&
+      !Array.isArray(rawScripts)
+    ) {
+      scripts = rawScripts as Record<string, unknown>;
+    }
+  } catch (err) {
+    process.stderr.write(
+      `${phaseLabel}: 根 package.json 解析失败 (${err instanceof Error ? err.message : String(err)}), 无法执行自动 CI 验证\n`,
+    );
+    process.exit(1);
   }
   if (typeof scripts.ci === 'string') {
     runStepOrExit(repoRoot, phaseLabel, ['run', 'ci']);

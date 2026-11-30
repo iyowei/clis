@@ -100,15 +100,14 @@ export function inspectRoundStatus(repoRoot: string): {
     repoRoot: absRoot,
     roundsExecuted: ledger.roundsExecuted,
   };
-  if (activeId === undefined) {
-    return {
-      ...base,
-      hasActiveRound: false,
-      activeRoundId: null,
-      checkpointMissing: false,
-      checkpoint: null,
-    };
-  }
+  const idle = {
+    ...base,
+    hasActiveRound: false,
+    activeRoundId: null,
+    checkpointMissing: false,
+    checkpoint: null,
+  };
+  if (activeId === undefined) return idle;
   const cpPath = checkpointFilePath(repoRoot, activeId);
   if (!existsSync(cpPath)) {
     return {
@@ -120,15 +119,7 @@ export function inspectRoundStatus(repoRoot: string): {
     };
   }
   const cp = loadCheckpoint(repoRoot, activeId);
-  if (cp.committed === true || cp.rolledBack === true) {
-    return {
-      ...base,
-      hasActiveRound: false,
-      activeRoundId: null,
-      checkpointMissing: false,
-      checkpoint: null,
-    };
-  }
+  if (cp.committed === true || cp.rolledBack === true) return idle;
   return {
     ...base,
     hasActiveRound: true,
@@ -147,7 +138,13 @@ export function inspectRoundStatus(repoRoot: string): {
   };
 }
 
-/** 基于 CLI_COMMAND_SPECS[cmd] 统一拦截未知 --* 旗标、多余位置参数与带值旗标漏值 */
+const OPTIONAL_EMPTY_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--internal-deps',
+  '--signatures',
+  '--touch',
+]);
+
+/** 基于 CLI_COMMAND_SPECS[cmd] 统一拦截未知 --* 旗标、重复单值旗标、多余位置参数与空值/漏值 */
 export function assertValidCliFlags(
   cmd: string,
   argv: readonly string[],
@@ -158,6 +155,7 @@ export function assertValidCliFlags(
     process.exit(2);
   }
   const allowed = new Set([...spec.required, ...spec.optional]);
+  const seenValueFlags = new Set<string>();
   for (let i = 0; i < argv.length;) {
     const token = argv[i]!;
     if (!allowed.has(token)) {
@@ -169,8 +167,19 @@ export function assertValidCliFlags(
       i += 1;
       continue;
     }
+    if (token !== '--signatures' && seenValueFlags.has(token)) {
+      process.stderr.write(
+        `参数错误: 旗标 ${token} 重复传入\n${formatCliUsage(cmd)}\n`,
+      );
+      process.exit(2);
+    }
+    seenValueFlags.add(token);
     const val = argv[i + 1];
-    if (val === undefined || val.startsWith('--')) {
+    if (
+      val === undefined ||
+      val.startsWith('--') ||
+      (val.trim() === '' && !OPTIONAL_EMPTY_VALUE_FLAGS.has(token))
+    ) {
       process.stderr.write(
         `参数错误: ${token} 缺少有效取值\n${formatCliUsage(cmd)}\n`,
       );
@@ -375,7 +384,10 @@ export function parseStrictNonNegativeInt(
 
 export function resolveRepoRoot(argv: readonly string[]): string {
   const explicit = getFlag(argv, '--repo');
-  if (explicit !== undefined && explicit.trim() !== '') {
+  if (argv.includes('--repo')) {
+    if (explicit === undefined || explicit.trim() === '') {
+      throw new Error('指定的 --repo 不能为空');
+    }
     const target = resolve(explicit.trim());
     if (!existsSync(target) || !statSync(target).isDirectory()) {
       throw new Error(`指定的 --repo 目录不存在或非目录: ${target}`);

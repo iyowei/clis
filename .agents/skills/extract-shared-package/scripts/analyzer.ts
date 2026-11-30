@@ -375,7 +375,10 @@ export function scanWorkspace(
       : '';
   let shouldStop = false;
   let stopReason = `存在待审校跨包本质复用或减法回收候选${coolingNote}`;
-  if (ledger.roundsExecuted >= maxRoundsAllowed) {
+  if (graph.existingViolations.length > 0) {
+    shouldStop = true;
+    stopReason = `发现工作区依赖方向或环违规, 停止自动操作: ${graph.existingViolations[0]}`;
+  } else if (ledger.roundsExecuted >= maxRoundsAllowed) {
     shouldStop = true;
     stopReason = `已达到单次连续执行安全检查点上限 (${maxRoundsAllowed} 轮), 请确认后传入更大 --max-rounds 继续`;
   } else if (
