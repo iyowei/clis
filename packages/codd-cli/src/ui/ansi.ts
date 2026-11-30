@@ -6,46 +6,50 @@
  */
 import { stderr, stdin, stdout } from 'node:process';
 
+import {
+  isLightBackgroundEnv,
+  paintFg,
+  paintFgOnBg,
+  supportsStreamColor,
+  supportsTrueColor,
+} from '@iyowei/tty-color';
+import {
+  charWidth,
+  countPhysicalLines as countPhysicalLinesForCols,
+  displayWidth,
+  padEndDisplay,
+  stripAnsi,
+  truncateDisplay,
+  wrapDisplay,
+  wrapMultiline,
+} from '@iyowei/tty-width';
+
+export {
+  charWidth,
+  displayWidth,
+  padEndDisplay,
+  stripAnsi,
+  truncateDisplay,
+  wrapDisplay,
+  wrapMultiline,
+};
+
 export const SUMMARY_LABEL_COL = 16;
 
-const hasStreamColor = (stream: { isTTY?: boolean }): boolean =>
-  Boolean(stream.isTTY) &&
-  !process.env.NO_COLOR &&
-  process.env.TERM?.toLowerCase() !== 'dumb';
-
 export const hasColor = (stream: { isTTY?: boolean } = stdout): boolean =>
-  hasStreamColor(stream);
+  supportsStreamColor(stream);
 
-export const hasStderrColor = (): boolean => hasStreamColor(stderr);
+export const hasStderrColor = (): boolean => supportsStreamColor(stderr);
 
 export const isInteractive = (): boolean =>
   Boolean(stdin.isTTY && stdout.isTTY) &&
   process.env.TERM?.toLowerCase() !== 'dumb';
 
-// Apple Terminal.app 仅支持 256 色, 不支持 24-bit TrueColor, 不列入真彩白名单
-const TRUECOLOR_TERMS = ['iterm', 'vscode', 'ghostty', 'warp', 'wezterm'];
-
-export const isTrueColor = (): boolean => {
-  if (process.env.WT_SESSION) return true;
-  const ct = (process.env.COLORTERM || '').toLowerCase();
-  if (ct.includes('truecolor') || ct.includes('24bit')) return true;
-  const termProg = (process.env.TERM_PROGRAM || '').toLowerCase();
-  return TRUECOLOR_TERMS.some((item) => termProg.includes(item));
-};
+export const isTrueColor = (): boolean => supportsTrueColor();
 
 /** 自动感知浅色与深色终端背景 (支持 CODD_THEME=light|dark 与标准 COLORFGBG 环境变量) */
-export const detectLightTerminal = (): boolean => {
-  const explicit = (process.env.CODD_THEME || '').toLowerCase();
-  if (explicit === 'light') return true;
-  if (explicit === 'dark') return false;
-  const fgbg = process.env.COLORFGBG;
-  if (fgbg) {
-    const parts = fgbg.split(';');
-    const bg = Number(parts[parts.length - 1]);
-    if (Number.isFinite(bg) && bg >= 7 && bg !== 8) return true;
-  }
-  return false;
-};
+export const detectLightTerminal = (): boolean =>
+  isLightBackgroundEnv(process.env, process.env.CODD_THEME);
 
 export interface SemanticTheme {
   labelPrimary: [string, string];
@@ -99,99 +103,24 @@ export const currentTheme = (): SemanticTheme =>
   detectLightTerminal() ? LIGHT_THEME : DARK_THEME;
 
 export const fg = (
-  [rgb, c256]: [string, string],
+  pair: [string, string],
   text: string,
   bold = false,
   colorEnabled = hasColor(),
-): string => {
-  if (!colorEnabled) return text;
-  const b = bold ? '1;' : '';
-  return isTrueColor()
-    ? `\x1b[${b}38;2;${rgb}m${text}\x1b[0m`
-    : `\x1b[${b}38;5;${c256}m${text}\x1b[0m`;
-};
+): string => paintFg(pair, text, colorEnabled, isTrueColor(), bold);
 
 const fgOnBg = (
-  [fgRgb, fg256]: [string, string],
-  [bgRgb, bg256]: [string, string],
+  fgPair: [string, string],
+  bgPair: [string, string],
   text: string,
   bold = false,
-): string => {
-  if (!hasColor()) return text;
-  const b = bold ? '1;' : '';
-  return isTrueColor()
-    ? `\x1b[${b}38;2;${fgRgb};48;2;${bgRgb}m${text}\x1b[0m`
-    : `\x1b[${b}38;5;${fg256};48;5;${bg256}m${text}\x1b[0m`;
-};
-
-const ANSI_CSI_RE = new RegExp(
-  `${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`,
-  'g',
-);
-const ZERO_WIDTH_UNICODE_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
-
-export const stripAnsi = (str: string): string => str.replace(ANSI_CSI_RE, '');
-
-const isZeroWidthCodePoint = (ch: string, code: number): boolean =>
-  code < 32 ||
-  (code >= 0x7f && code <= 0x9f) ||
-  code === 0x00ad ||
-  code === 0x2060 ||
-  code === 0xfeff ||
-  (code >= 0x200b && code <= 0x200f) ||
-  (code >= 0xfe00 && code <= 0xfe0f) ||
-  (code >= 0xe0100 && code <= 0xe01ef) ||
-  ZERO_WIDTH_UNICODE_RE.test(ch);
-
-const isFullWidthCodePoint = (code: number): boolean =>
-  code === 0x3000 ||
-  (code >= 0x1100 && code <= 0x115f) ||
-  (code >= 0x2329 && code <= 0x232a) ||
-  (code >= 0x2e80 && code <= 0xa4cf) ||
-  (code >= 0xac00 && code <= 0xd7a3) ||
-  (code >= 0xf900 && code <= 0xfaff) ||
-  (code >= 0xfe10 && code <= 0xfe19) ||
-  (code >= 0xfe30 && code <= 0xfe6f) ||
-  (code >= 0xff01 && code <= 0xff60) ||
-  (code >= 0xffe0 && code <= 0xffe6) ||
-  (code >= 0x1f300 && code <= 0x1faff) ||
-  (code >= 0x20000 && code <= 0x2fffd) ||
-  (code >= 0x30000 && code <= 0x3fffd);
-
-export const charWidth = (ch: string): number => {
-  const code = ch.codePointAt(0) ?? 0;
-  if (isZeroWidthCodePoint(ch, code)) return 0;
-  return isFullWidthCodePoint(code) ? 2 : 1;
-};
-
-/** 计算包含全角 CJK 字符、扩展 B+、半角片假名与零宽组合符的精确终端显示列宽 */
-export const displayWidth = (str: string): number => {
-  const plain = stripAnsi(str);
-  let w = 0;
-  for (const ch of plain) {
-    w += charWidth(ch);
-  }
-  return w;
-};
+): string => paintFgOnBg(fgPair, bgPair, text, hasColor(), isTrueColor(), bold);
 
 /** 统计一组输出行在给定终端列宽下实际占用的物理终端行数 (含软折行) */
 export const countPhysicalLines = (
   lines: readonly string[],
   termCols = getTermCols(),
-): number => {
-  const cols = Math.max(1, termCols);
-  let total = 0;
-  for (const line of lines) {
-    const w = displayWidth(line);
-    total += w === 0 ? 1 : Math.ceil(w / cols);
-  }
-  return total;
-};
-
-export const padEndDisplay = (str: string, width: number): string => {
-  const diff = width - displayWidth(str);
-  return diff > 0 ? `${str}${' '.repeat(diff)}` : str;
-};
+): number => countPhysicalLinesForCols(lines, termCols);
 
 /** 将含局部前景色的行铺满统一表面底色, 保证整条选中带或输入槽右侧边缘笔直齐整 */
 export const paintSurface = (
@@ -283,99 +212,4 @@ export const getBoxWidth = (min = 58, max = 88): number => {
   const hardCap = Math.max(20, getTermCols() - 4);
   const boundedMin = Math.min(min, hardCap);
   return Math.min(max, Math.max(boundedMin, hardCap));
-};
-
-/** 按终端显示宽度安全裁剪纯文本, 末尾补省略号 */
-export const truncateDisplay = (
-  plainText: string,
-  maxWidth: number,
-): string => {
-  if (maxWidth <= 0) return '';
-  if (displayWidth(plainText) <= maxWidth) return plainText;
-  if (maxWidth === 1) return '…';
-  let out = '';
-  let w = 0;
-  for (const ch of plainText) {
-    const cw = charWidth(ch);
-    if (w + cw > maxWidth - 1) break;
-    out += ch;
-    w += cw;
-  }
-  return `${out}…`;
-};
-
-const BREAK_CHARS = new Set([' ', '/', ',']);
-
-interface LineScanResult {
-  end: number;
-  lastBreak: number;
-}
-
-const scanLineSegment = (
-  chars: string[],
-  start: number,
-  maxWidth: number,
-): LineScanResult => {
-  let w = 0;
-  let end = start;
-  let lastBreak = -1;
-  while (end < chars.length) {
-    const ch = chars[end]!;
-    const cw = charWidth(ch);
-    if (w + cw > maxWidth) {
-      // 单个全角字符已超 maxWidth 时强制前进一步, 防止死循环
-      if (end === start) end += 1;
-      break;
-    }
-    w += cw;
-    if (BREAK_CHARS.has(ch)) {
-      lastBreak = end;
-    }
-    end += 1;
-  }
-  return { end, lastBreak };
-};
-
-/** 按显示宽度优先在空格、逗号或路径分隔符处折行, 避免英文单词与路径被腰斩 */
-export const wrapDisplay = (plainText: string, maxWidth: number): string[] => {
-  if (maxWidth <= 4) return [truncateDisplay(plainText, Math.max(1, maxWidth))];
-  if (displayWidth(plainText) <= maxWidth) return [plainText];
-
-  const chars = [...plainText];
-  const lines: string[] = [];
-  let start = 0;
-
-  while (start < chars.length) {
-    const { end, lastBreak } = scanLineSegment(chars, start, maxWidth);
-    if (end >= chars.length) {
-      lines.push(chars.slice(start).join('').trimEnd());
-      break;
-    }
-    if (lastBreak > start) {
-      const slice = chars
-        .slice(start, lastBreak + 1)
-        .join('')
-        .trimEnd();
-      lines.push(slice || chars.slice(start, end).join(''));
-      start = lastBreak + 1;
-      while (start < chars.length && chars[start] === ' ') {
-        start += 1;
-      }
-    } else {
-      lines.push(chars.slice(start, end).join(''));
-      start = end;
-    }
-  }
-
-  return lines.length > 0 ? lines : [''];
-};
-
-/** 先按换行符分段, 再对每段按显示宽度安全折行 */
-export const wrapMultiline = (text: string, maxWidth: number): string[] => {
-  const segments = text.split(/\r?\n/);
-  const lines: string[] = [];
-  for (const seg of segments) {
-    lines.push(...wrapDisplay(seg, maxWidth));
-  }
-  return lines.length > 0 ? lines : [''];
 };
