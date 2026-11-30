@@ -12,6 +12,9 @@ import { detectMutClosureCapture } from './closure-capture.ts';
 import { hasMarkdownLinkToPkgReadme } from './doc-link-lint.ts';
 import { deriveDomainLeakTerms } from './domain-terms.ts';
 import { evaluateEssenceProposal } from './essence-gate.ts';
+import { detectSideEffects } from './fingerprint.ts';
+import { expandWorkspaceDirs, walkFilesUnder } from './fs-utils.ts';
+import { extractImports } from './import-parser.ts';
 import { tokenizeSource } from './lexer.ts';
 import { buildWorkspaceGraph } from './workspace-graph.ts';
 
@@ -409,5 +412,38 @@ describe('Harden-Loop Slice 2 回归测试 [HL-R2]', () => {
     expect(report.clusters.some((c) => c.kind === 'capability-cluster')).toBe(
       true,
     );
+  });
+});
+
+describe('Harden-Loop Slice 3 回归测试 [HL-R3]', () => {
+  test('[HL-R3-1] 未闭合块注释不泄漏尾字符、import type 默认值导入不误判为纯类型、walkFilesUnder 遇普通文件不抛 ENOTDIR', () => {
+    expect(
+      tokenizeSource('const a = 1; /* unterminated x').map((t) => t.value),
+    ).toEqual(['const', 'a', '=', '1', ';']);
+    expect(tokenizeSource('/* z')).toEqual([]);
+
+    const impVal = extractImports(
+      tokenizeSource("import type from './val.ts';\nimport './side.ts';"),
+    );
+    expect(impVal).toEqual([
+      { specifier: './val.ts', isTypeOnly: false },
+      { specifier: './side.ts', isTypeOnly: false },
+    ]);
+
+    expect(
+      detectSideEffects(
+        'Bun.spawnSync(["echo"]); process.stdout.write("x");',
+        [],
+      ),
+    ).toEqual(['process', 'tty']);
+
+    const repo = makeSandboxRepo({
+      'README.md': '# doc\n',
+      'packages/nested/sub/package.json': { name: '@hl/sub' },
+    });
+    expect(walkFilesUnder(repo, 'README.md', () => true)).toEqual([]);
+    expect(expandWorkspaceDirs(repo, ['packages/**'])).toEqual([
+      'packages/nested/sub',
+    ]);
   });
 });

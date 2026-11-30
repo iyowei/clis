@@ -281,7 +281,7 @@ export function tokenizeSource(
     }
     if (ch === '/' && next === '*') {
       i += 2;
-      while (i < source.length - 1) {
+      while (i < source.length) {
         if (source[i] === '\n') line += 1;
         if (source[i] === '*' && source[i + 1] === '/') {
           i += 2;

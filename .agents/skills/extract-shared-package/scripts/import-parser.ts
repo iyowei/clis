@@ -72,7 +72,10 @@ export function extractImports(
   for (let i = 0; i < tokens.length; i += 1) {
     if (!isImportDeclarationStart(tokens, i)) continue;
 
-    const isTypeOnly = tokens[i + 1]?.value === 'type';
+    const isTypeOnly =
+      tokens[i + 1]?.value === 'type' &&
+      tokens[i + 2]?.value !== 'from' &&
+      tokens[i + 2]?.value !== ',';
     let inBraces = false;
     let openBraceIdx = -1;
     let closeBraceIdx = -1;

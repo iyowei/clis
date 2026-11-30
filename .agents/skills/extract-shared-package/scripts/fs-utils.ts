@@ -151,7 +151,7 @@ export function walkFilesUnder(
 ): string[] {
   const out: string[] = [];
   const startAbs = join(repoRoot, rootRelDir);
-  if (!existsSync(startAbs)) return out;
+  if (!existsSync(startAbs) || !statSync(startAbs).isDirectory()) return out;
 
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {

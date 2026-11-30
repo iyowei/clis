@@ -157,7 +157,7 @@ export function syncDegenerationWatches(
 function collectDirFiles(repoRoot: string, dirRel: string): string[] {
   const safeRel = assertInsideRepo(repoRoot, dirRel, 'collectDirFiles');
   const absDir = join(repoRoot, safeRel);
-  if (!existsSync(absDir)) return [];
+  if (!existsSync(absDir) || !statSync(absDir).isDirectory()) return [];
   const out: string[] = [];
   const walk = (cur: string): void => {
     for (const entry of readdirSync(cur, { withFileTypes: true })) {
