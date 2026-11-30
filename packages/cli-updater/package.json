@@ -23,7 +23,10 @@
     "node": ">=22.18.0"
   },
   "devDependencies": {
-    "@iyowei/cli-i18n": "1.0.0"
+    "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/tty-color": "1.0.0",
+    "@iyowei/tty-spinner": "1.0.0",
+    "@iyowei/tty-width": "1.0.0"
   },
   "scripts": {
     "build": "bun scripts/build.ts",

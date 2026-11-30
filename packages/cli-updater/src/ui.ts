@@ -6,21 +6,29 @@
  * 非 TTY / NO_COLOR / TERM=dumb 下自动降级为零 ANSI 纯文本且字符骨架逐字等价。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
+import {
+  type ColorChannels,
+  detectColorChannels,
+  paintSgr as paint,
+  supportsStreamColor,
+} from '@iyowei/tty-color';
+import {
+  type ShimmerSgrPalette,
+  formatElapsedMs,
+  renderShimmerText,
+} from '@iyowei/tty-spinner';
+import { displayWidth, stripAnsi } from '@iyowei/tty-width';
 
-/** stdout 与 stderr 各自独立的着色开关 (任一通道重定向为非 TTY 时互不串色) */
-export interface ColorChannels {
-  stdout: boolean;
-  stderr: boolean;
-}
-
-const ESC = String.fromCharCode(0x1b);
-const BEL = String.fromCharCode(0x07);
-
-/** 匹配 ANSI CSI (含 SGR) / OSC / 双字节转义序列 (用于净化子进程捕获日志与去色校验) */
-const ANSI_ESCAPE_RE = new RegExp(
-  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[@-Z\\\\-_])`,
-  'g',
-);
+export {
+  type ColorChannels,
+  type ShimmerSgrPalette,
+  detectColorChannels,
+  displayWidth,
+  formatElapsedMs,
+  paint,
+  renderShimmerText,
+  stripAnsi,
+};
 
 /** 匹配 bidi 视觉反转、零宽字符与 BOM (防止外部文本伪造或错位终端内容) */
 const BIDI_AND_ZERO_WIDTH_RE =
@@ -32,37 +40,11 @@ const CONTROL_CHAR_RE = /\p{Cc}/gu;
 /** 顶栏色块前缀 (与 sweep 主视图同源) */
 export const BAR_BLOCK = '▍';
 
-/** 判定当前进程 stdout / stderr 是否允许着色 (尊重 NO_COLOR 与 TERM=dumb) */
-export function detectColorChannels(
-  env: NodeJS.ProcessEnv = process.env,
-): ColorChannels {
-  const allowed = !env.NO_COLOR && env.TERM?.toLowerCase() !== 'dumb';
-  return {
-    stdout: allowed && process.stdout.isTTY === true,
-    stderr: allowed && process.stderr.isTTY === true,
-  };
-}
-
 /** 判定 stderr 是否适合渲染动态 TTY Spinner (仅真终端且未启用 NO_COLOR / dumb) */
 export function stderrSupportsSpinner(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return (
-    !env.NO_COLOR &&
-    process.stderr.isTTY === true &&
-    env.TERM?.toLowerCase() !== 'dumb'
-  );
-}
-
-/** 施加受控标准 ANSI SGR 样式 (enabled=false 时原样返回零 ANSI) */
-export function paint(text: string, sgr: string, enabled: boolean): string {
-  if (!enabled || text === '') return text;
-  return `${ESC}[${sgr}m${text}${ESC}[0m`;
-}
-
-/** 剥除全部 ANSI 转义序列 (用于去色等价断言与子进程日志清洗) */
-export function stripAnsi(text: string): string {
-  return text.replace(ANSI_ESCAPE_RE, '');
+  return supportsStreamColor(process.stderr, env);
 }
 
 /**
@@ -127,18 +109,6 @@ export function sanitizeMultilineTail(
   return { lines: kept, clipped };
 }
 
-/** 格式化已用耗时 (>= 100ms 显示一位小数秒; 更短或缺失返回空串) */
-export function formatElapsedMs(elapsedMs: number | undefined): string {
-  if (
-    elapsedMs === undefined ||
-    !Number.isFinite(elapsedMs) ||
-    elapsedMs < 100
-  ) {
-    return '';
-  }
-  return `${(elapsedMs / 1000).toFixed(1)}s`;
-}
-
 /** 从 registry URL 提取紧凑主机名供进度条展示 (解析失败返回空串) */
 export function extractRegistryHost(registry: string): string {
   try {
@@ -146,89 +116,6 @@ export function extractRegistryHost(registry: string): string {
   } catch {
     return '';
   }
-}
-
-/** 计算单行中文/ASCII 混合文本的终端显示列宽 (CJK 与常见全角按 2 列) */
-export function displayWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    const wide =
-      (code >= 0x1100 && code <= 0x115f) ||
-      (code >= 0x2e80 && code <= 0xa4cf) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xff00 && code <= 0xff60);
-    width += wide ? 2 : 1;
-  }
-  return width;
-}
-
-/** 跑马灯流光渐进调色配置 (仅使用标准 ANSI SGR, 零 24-bit RGB 硬编码) */
-export interface ShimmerSgrPalette {
-  /** 静默背景字符 SGR (默认 `'2'` 压暗灰) */
-  base: string;
-  /** 光斑过渡边缘 SGR (默认 `'34'` 柔和蓝) */
-  shoulder: string;
-  /** 光斑高光核心 SGR (默认 `'1;94'` 亮蓝加粗) */
-  peak: string;
-}
-
-const DEFAULT_SHIMMER_PALETTE: ShimmerSgrPalette = {
-  base: '2',
-  shoulder: '34',
-  peak: '1;94',
-};
-
-/**
- * 跑马灯流光渲染 (零 24-bit RGB 硬编码, `enabled=false` 时原样返回零 ANSI 文本):
- * 按终端显示列宽推进光斑中心使中英文保持视觉等速平滑扫过, 合并连续同色片段减少控制符开销。
- */
-export function renderShimmerText(
-  text: string,
-  step: number,
-  enabled: boolean,
-  palette: ShimmerSgrPalette = DEFAULT_SHIMMER_PALETTE,
-): string {
-  if (!enabled || text === '') return text;
-  const chars = Array.from(text);
-  const widths = chars.map((ch) => Math.max(1, displayWidth(ch)));
-  const starts: number[] = [];
-  let totalWidth = 0;
-  for (const w of widths) {
-    starts.push(totalWidth);
-    totalWidth += w;
-  }
-
-  const pauseCols = 6;
-  const cycle = Math.max(1, totalWidth + pauseCols);
-  const pos = ((Math.trunc(step) % cycle) + cycle) % cycle;
-  const centerCol = pos - 1;
-
-  const pickSgr = (colCenter: number): string => {
-    const dist = Math.abs(colCenter - centerCol);
-    if (dist <= 1.1) return palette.peak;
-    if (dist <= 2.6) return palette.shoulder;
-    return palette.base;
-  };
-
-  const parts: string[] = [];
-  let runSgr = '';
-  let runText = '';
-  for (let i = 0; i < chars.length; i += 1) {
-    const ch = chars[i]!;
-    const colCenter = starts[i]! + widths[i]! / 2;
-    const sgr = pickSgr(colCenter);
-    if (sgr === runSgr) {
-      runText += ch;
-    } else {
-      if (runText !== '') parts.push(paint(runText, runSgr, true));
-      runSgr = sgr;
-      runText = ch;
-    }
-  }
-  if (runText !== '') parts.push(paint(runText, runSgr, true));
-  return parts.join('');
 }
 
 const KV_LABEL_COLS = 10;
