@@ -10,6 +10,7 @@ import { lintExtractedPackage } from './package-lint.ts';
 import { lintReabsorbedTarget } from './reabsorb-lint.ts';
 import { evaluateRustReadiness } from './rust-readiness.ts';
 import { buildExtractSummary } from './summary.ts';
+import { findFunctionBodyStart } from './syntax-helpers.ts';
 import { analyzeSourceFile } from './tokenizer.ts';
 import { buildWorkspaceGraph } from './workspace-graph.ts';
 
@@ -236,5 +237,55 @@ describe('Harden-Loop Slice 4 回归测试 [HL-R4]', () => {
     expect(sum.extractedPackages).toHaveLength(1);
     expect(sum.reabsorbedPackages).toHaveLength(1);
     expect(sum.rustReadinessAlerts.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Harden-Loop Slice 5 回归测试 [HL-R5]', () => {
+  test('[HL-R5-1] buildWorkspaceGraph 拦截工作区重复包名与损坏清单; 覆盖副作用 import 与关键词属性返回类型定位', () => {
+    const dupRepo = makeSandboxRepo({
+      'package.json': {
+        name: 'hl-r5-dup',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'packages/one/package.json': { name: '@hl/same', bin: { a: 'a.js' } },
+      'packages/two/package.json': { name: '@hl/same', private: true },
+    });
+    expect(() => buildWorkspaceGraph(dupRepo)).toThrow(/重复包名.*@hl\/same/);
+
+    const badRepo = makeSandboxRepo({
+      'package.json': '{ invalid',
+    });
+    expect(() => buildWorkspaceGraph(badRepo)).toThrow(
+      /package\.json 解析失败/,
+    );
+
+    const fnToks = tokenizeSource(
+      'export function buildCfg(x: number): { default: string; ok: boolean } { return { default: String(x), ok: true }; }',
+    );
+    const closeParen = fnToks.findIndex((t) => t.value === ')');
+    const bodyIdx = findFunctionBodyStart(fnToks, closeParen);
+    expect(fnToks[bodyIdx]?.value).toBe('{');
+    expect(fnToks[bodyIdx + 1]?.value).toBe('return');
+
+    const dummyPkg = {
+      name: '@hl/a',
+      dir: 'packages/a',
+      language: 'ts-bun' as const,
+      kind: 'cli' as const,
+      layer: 'cli' as const,
+      domainId: 'domain:packages/a',
+      isPrivate: true,
+      hasBin: true,
+      internalDeps: [],
+      externalDeps: [],
+    };
+    const sideRes = analyzeSourceFile(
+      dummyPkg,
+      'packages/a/src/side.ts',
+      "import './poly1.ts';\nimport './poly2.ts'\nexport function afterSide(n: number): number { return n + 1; }\n",
+    );
+    expect(sideRes.relativeImports).toEqual(['./poly1.ts', './poly2.ts']);
+    expect(sideRes.symbols.map((s) => s.name)).toEqual(['afterSide']);
   });
 });

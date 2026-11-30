@@ -108,6 +108,7 @@ function listRawPackages(repoRoot: string): RawPackage[] {
   const rootManifest = parseManifestJson(rootPkgPath);
   const dirs = expandWorkspaceDirs(repoRoot, rootManifest.workspaces);
   const packages: RawPackage[] = [];
+  const seenNames = new Map<string, string>();
 
   for (const dir of dirs) {
     const manifestPath = join(repoRoot, dir, 'package.json');
@@ -116,6 +117,13 @@ function listRawPackages(repoRoot: string): RawPackage[] {
     if (typeof manifest.name !== 'string' || manifest.name.trim() === '') {
       continue;
     }
+    const prevDir = seenNames.get(manifest.name);
+    if (prevDir !== undefined) {
+      throw new Error(
+        `工作区存在重复包名 "${manifest.name}": ${prevDir} 与 ${dir}`,
+      );
+    }
+    seenNames.set(manifest.name, dir);
     packages.push({ name: manifest.name, dir, manifest });
   }
 
