@@ -25,6 +25,7 @@
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。
 - **`@iyowei/tty-width` (仓内私有共享库)**: 零依赖纯函数终端可见列宽计算、ANSI 转义剥离、定宽对齐、安全裁剪与折行原语库 (源码位于 `packages/tty-width/`, 不对外发布; 见 [README](../packages/tty-width/README.md))。
 - **`@iyowei/tty-color` (仓内私有共享库)**: 零依赖终端色彩能力探测、TTY / `NO_COLOR` / `TERM=dumb` 降级与 ANSI SGR 样式适配器 (源码位于 `packages/tty-color/`, 不对外发布; 见 [README](../packages/tty-color/README.md))。
+- **`@iyowei/tty-spinner` (仓内私有共享库)**: 零依赖 TTY Braille 进度旋转控制器、流光文本渲染器与耗时格式化原语库 (源码位于 `packages/tty-spinner/`, 不对外发布; 见 [README](../packages/tty-spinner/README.md))。
 
 ## 仓库级决策 (ADR)
 
