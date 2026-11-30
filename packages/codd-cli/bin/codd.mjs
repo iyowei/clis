@@ -202,7 +202,7 @@ const execChildRuntime = (command, args, extraEnv) =>
     const childEnv = {
       ...process.env,
       ...(entryArgv1 !== '' ? { CLIS_ENTRY_ARGV1: entryArgv1 } : {}),
-      ...(extraEnv ?? {}),
+      ...extraEnv,
     };
     const child = spawn(command, args, {
       stdio: 'inherit',
