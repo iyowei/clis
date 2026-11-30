@@ -24,11 +24,28 @@ const GENERIC_PACKAGE_PARTS = new Set([
   'workspaces',
 ]);
 
-function readJsonRecord(absPath: string): Record<string, unknown> | null {
+function readJsonRecord(
+  absPath: string,
+  label: string,
+  strict = false,
+): Record<string, unknown> | null {
   if (!existsSync(absPath)) return null;
   try {
-    return JSON.parse(readFileSync(absPath, 'utf8')) as Record<string, unknown>;
-  } catch {
+    const parsed = JSON.parse(readFileSync(absPath, 'utf8')) as unknown;
+    if (
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error('根节点不是 JSON 对象');
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (strict) {
+      throw new Error(
+        `配置文件 ${label} 解析失败 (${err instanceof Error ? err.message : String(err)})`,
+      );
+    }
     return null;
   }
 }
@@ -43,7 +60,10 @@ export function deriveDomainLeakTerms(graph: WorkspaceGraph): string[] {
     }
   }
 
-  const rootPkg = readJsonRecord(join(graph.repoRoot, 'package.json'));
+  const rootPkg = readJsonRecord(
+    join(graph.repoRoot, 'package.json'),
+    'package.json',
+  );
   if (typeof rootPkg?.name === 'string' && rootPkg.name.length >= 4) {
     const rootLower = rootPkg.name.toLowerCase();
     if (!scopeNames.has(rootLower) && !GENERIC_PACKAGE_PARTS.has(rootLower)) {
@@ -53,6 +73,8 @@ export function deriveDomainLeakTerms(graph: WorkspaceGraph): string[] {
 
   const extraCfg = readJsonRecord(
     join(graph.repoRoot, '.extract-shared-package.json'),
+    '.extract-shared-package.json',
+    true,
   );
   if (Array.isArray(extraCfg?.domainTerms)) {
     for (const item of extraCfg.domainTerms) {

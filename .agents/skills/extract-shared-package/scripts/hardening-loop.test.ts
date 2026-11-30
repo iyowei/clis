@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { scanWorkspace } from './analyzer.ts';
 import { resolveRepoRoot } from './cli-helpers.ts';
 import { detectMutClosureCapture } from './closure-capture.ts';
+import { hasMarkdownLinkToPkgReadme } from './doc-link-lint.ts';
+import { deriveDomainLeakTerms } from './domain-terms.ts';
+import { evaluateEssenceProposal } from './essence-gate.ts';
 import { tokenizeSource } from './lexer.ts';
+import { buildWorkspaceGraph } from './workspace-graph.ts';
 
 const tmpRoots: string[] = [];
 const SKILL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -260,5 +264,150 @@ describe('Harden-Loop Slice 1 回归测试 [HL-R1]', () => {
         ),
       ),
     ).toBe(false);
+  });
+});
+
+describe('Harden-Loop Slice 2 回归测试 [HL-R2]', () => {
+  test('[HL-R2-1] 损坏或非对象 .extract-shared-package.json 必须抛错防领域词防线静默失效; 覆盖自定义领域词、简写仓库与本质预审泄漏/告警', () => {
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'hl-r2',
+        private: true,
+        repository: 'acme/hl-r2-repo',
+        workspaces: ['packages/*'],
+      },
+      '.extract-shared-package.json': {
+        domainTerms: ['SecretWidget', '  ', 'ab'],
+      },
+      'packages/alpha/package.json': {
+        name: '@hl/alpha',
+        bin: { a: 'bin/a.mjs' },
+      },
+      'packages/beta/package.json': {
+        name: '@hl/beta',
+        bin: { b: 'bin/b.mjs' },
+      },
+    });
+    const graph = buildWorkspaceGraph(repo);
+    const terms = deriveDomainLeakTerms(graph);
+    expect(terms).toContain('secretwidget');
+    expect(terms).not.toContain('ab');
+
+    expect(
+      hasMarkdownLinkToPkgReadme(
+        '[u](https://github.com/acme/hl-r2-repo/blob/main/packages/u/README.md)',
+        'docs/README.md',
+        'packages/u',
+        repo,
+      ),
+    ).toBe(true);
+
+    const leaked = evaluateEssenceProposal(graph, {
+      packageName: '@hl/alpha-pad',
+      description: 'Pad strings and format output cleanly',
+      consumers: ['@hl/alpha', '@hl/beta'],
+      exportedSymbols: ['parseBetaValue'],
+    });
+    expect(leaked.passed).toBe(false);
+    expect(leaked.violations.some((v) => v.includes('包名泄漏'))).toBe(true);
+    expect(leaked.violations.some((v) => v.includes('parseBetaValue'))).toBe(
+      true,
+    );
+    expect(leaked.warnings.length).toBeGreaterThan(0);
+
+    writeFileSync(
+      join(repo, '.extract-shared-package.json'),
+      '{ "domainTerms": ["SecretWidget",] }',
+      'utf8',
+    );
+    expect(() => deriveDomainLeakTerms(graph)).toThrow(
+      /\.extract-shared-package\.json 解析失败/,
+    );
+
+    writeFileSync(join(repo, '.extract-shared-package.json'), 'null', 'utf8');
+    expect(() => deriveDomainLeakTerms(graph)).toThrow(/根节点不是 JSON 对象/);
+  });
+
+  test('[HL-R2-2] capability-cluster 仅共享 Node 内置模块导入、无代码克隆时不得劫持为 migration-residue / cleanup-residue', () => {
+    const repo = makeSandboxRepo({
+      'package.json': {
+        name: 'hl-cap-echo',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'packages/exec-lib/package.json': {
+        name: '@hl/exec-lib',
+        private: true,
+        clisRole: 'shared-lib',
+      },
+      'packages/app-a/package.json': {
+        name: '@hl/app-a',
+        bin: { a: 'bin/a.mjs' },
+        devDependencies: { '@hl/exec-lib': '1.0.0' },
+      },
+      'packages/app-b/package.json': {
+        name: '@hl/app-b',
+        bin: { b: 'bin/b.mjs' },
+        devDependencies: { '@hl/exec-lib': '1.0.0' },
+      },
+      'packages/exec-lib/src/index.ts': [
+        "import { createHash } from 'node:crypto';",
+        "import { readFileSync } from 'node:fs';",
+        'export function sha256File(p: string): string {',
+        '  const buf = readFileSync(p);',
+        "  const h = createHash('sha256');",
+        '  h.update(buf);',
+        "  const hex = h.digest('hex');",
+        "  if (hex.length === 0) return '0';",
+        '  if (hex.length > 64) return hex.slice(0, 64);',
+        "  if (hex.startsWith('00')) return hex.toUpperCase();",
+        "  if (hex.endsWith('ff')) return hex.toLowerCase();",
+        '  return hex.trim();',
+        '}',
+        "export const ALGO = 'sha256';",
+        'export const VERSION = 1;',
+        "export const EMPTY_HASH = 'e3b0c442';",
+      ].join('\n'),
+      'packages/app-a/src/token.ts': [
+        "import { randomBytes } from 'node:crypto';",
+        "import { writeFileSync } from 'node:fs';",
+        'export function writeSessionToken(dest: string, bytes: number): number {',
+        '  let size = bytes;',
+        '  if (size < 8) size = 8;',
+        '  if (size > 128) size = 128;',
+        '  const raw = randomBytes(size);',
+        "  const encoded = raw.toString('base64url');",
+        '  const payload = JSON.stringify({ token: encoded, issued: Date.now() });',
+        "  writeFileSync(dest, payload, 'utf8');",
+        '  let checksum = 0;',
+        '  for (let i = 0; i < encoded.length; i += 1) {',
+        '    checksum += encoded.charCodeAt(i);',
+        '  }',
+        '  return checksum;',
+        '}',
+      ].join('\n'),
+      'packages/app-b/src/index.ts': 'export const b = 1;\n',
+    });
+
+    const report = scanWorkspace(repo, {
+      schemaVersion: 1,
+      roundsExecuted: 1,
+      records: [
+        {
+          fingerprint: 'fp-prev',
+          status: 'accepted',
+          packageName: '@hl/exec-lib',
+          reason: 'extracted',
+          memberDigests: {},
+          distinctDomains: 2,
+          recordedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    expect(report.migrationResidues).toHaveLength(0);
+    expect(report.nextAction.kind).not.toBe('cleanup-residue');
+    expect(report.clusters.some((c) => c.kind === 'capability-cluster')).toBe(
+      true,
+    );
   });
 });

@@ -48,7 +48,7 @@ export function partitionMigrationResidues(
   const migrationResidues: SimilarityCluster[] = [];
 
   for (const cluster of clusters) {
-    if (cluster.isInfraOnly) {
+    if (cluster.isInfraOnly || cluster.kind === 'capability-cluster') {
       extractionCandidates.push(cluster);
       continue;
     }
