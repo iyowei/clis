@@ -1,3 +1,12 @@
+# create-clis [1.11.0](https://github.com/iyowei/clis/compare/create-clis@1.10.0...create-clis@1.11.0) (2026-11-30)
+
+
+### Features
+
+* 新增 '@iyowei/tty-color' 终端色彩探测与样式共享库 ([a00af8c](https://github.com/iyowei/clis/commit/a00af8c6472f8d50e4964201842639bec64e0c2a))
+* 新增 '@iyowei/tty-spinner' 终端进度旋转与流光渲染共享库 ([38bc015](https://github.com/iyowei/clis/commit/38bc01595a54b167e3a2c85385d68c25c8d478ca))
+* 新增 '@iyowei/tty-width' 终端列宽与排版原语共享库 ([7f4fdfd](https://github.com/iyowei/clis/commit/7f4fdfdb95e453fbc0f5a4a4d0ba7645208b7f85))
+
 # create-clis [1.10.0](https://github.com/iyowei/clis/compare/create-clis@1.9.0...create-clis@1.10.0) (2026-11-30)
 
 
