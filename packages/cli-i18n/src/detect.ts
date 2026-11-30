@@ -268,22 +268,28 @@ export function detectSystemLocale(
   const home = options.homedir ?? realHome;
   const allowSubprocess =
     options.allowSubprocess ?? options.homedir === undefined;
+  const testFallback = hostTestFallback();
 
   if (platform === 'darwin') {
+    if (options.homedir === undefined && testFallback !== null) {
+      return detectFromEnvVars(env) ?? testFallback;
+    }
     return (
       detectMacOsPreferred(home, allowSubprocess && home === realHome) ??
       detectFromEnvVars(env) ??
-      hostTestFallback() ??
+      testFallback ??
       detectFromIntl() ?? { locale: 'en', rawTag: 'en', method: 'fallback' }
     );
   }
 
   if (platform === 'win32') {
+    if (testFallback !== null) {
+      return detectFromEnvVars(env) ?? testFallback;
+    }
     const winRes = allowSubprocess ? detectWindowsUiLanguage() : null;
     return (
       winRes ??
       detectFromEnvVars(env) ??
-      hostTestFallback() ??
       detectFromIntl() ?? {
         locale: 'en',
         rawTag: 'en',
@@ -292,10 +298,13 @@ export function detectSystemLocale(
     );
   }
 
+  if (options.etcDir === undefined && testFallback !== null) {
+    return detectFromEnvVars(env) ?? testFallback;
+  }
   return (
     detectFromEnvVars(env) ??
     detectFromLinuxLocaleConf(options.etcDir) ??
-    hostTestFallback() ??
+    testFallback ??
     detectFromIntl() ?? { locale: 'en', rawTag: 'en', method: 'fallback' }
   );
 }

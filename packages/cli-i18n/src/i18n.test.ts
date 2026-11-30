@@ -372,3 +372,38 @@ describe('按工具独立持久化、四层优先级与 lang 子命令', () => {
     ).toBe('/Users/alice/.xdg/fan/lang.json');
   });
 });
+
+describe('CLIS_TEST_OS_LOCALE 预载隔离边界', () => {
+  test('CLIS_TEST_OS_LOCALE 预载隔离下, env={} 不穿透宿主机 /etc/default/locale 或 OS UI 语言', () => {
+    const prev = process.env.CLIS_TEST_OS_LOCALE;
+    process.env.CLIS_TEST_OS_LOCALE = 'zh-CN';
+    try {
+      for (const platform of ['linux', 'darwin', 'win32'] as const) {
+        expect(detectSystemLocale({ platform, env: {} })).toEqual({
+          locale: 'zh',
+          rawTag: 'zh-CN',
+          method: 'test-override',
+        });
+        expect(
+          detectSystemLocale({ platform, env: { LANG: 'en_US.UTF-8' } }).locale,
+        ).toBe('en');
+      }
+      const etcDir = makeTempDir();
+      writeFileSync(join(etcDir, 'locale.conf'), 'LANG="en_US.UTF-8"\n');
+      expect(
+        detectSystemLocale({
+          platform: 'linux',
+          etcDir,
+          env: { LANG: 'C.UTF-8' },
+        }),
+      ).toEqual({
+        locale: 'en',
+        rawTag: 'en_US.UTF-8',
+        method: 'linux-conf',
+      });
+    } finally {
+      if (prev === undefined) delete process.env.CLIS_TEST_OS_LOCALE;
+      else process.env.CLIS_TEST_OS_LOCALE = prev;
+    }
+  });
+});

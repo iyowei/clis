@@ -6,4 +6,4 @@
  */
 process.env.CLIS_TEST_OS_LOCALE ??= 'zh-CN';
 process.env.CLIS_TEST_REAL_HOME ??=
-  process.env.HOME ?? process.env.USERPROFILE ?? '';
+  process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || '';

@@ -120,7 +120,8 @@ function printUsage(): void {
 }
 
 function writeArchiveReport(report: ProbeReport): string {
-  const home = process.env.HOME ?? process.env.USERPROFILE ?? homedir();
+  const home =
+    process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || homedir();
   const archiveDir = join(home, 'tmp', 'determinism-audit');
   mkdirSync(archiveDir, { recursive: true });
   const safeName = report.skillName.replace(/[^a-zA-Z0-9._-]/g, '_');

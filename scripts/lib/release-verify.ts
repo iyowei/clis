@@ -325,7 +325,7 @@ export const resolveWin32BatchInvocation = (
   if (!/\.(?:cmd|bat)$/i.test(executable)) {
     return { command: executable, args: [...args] };
   }
-  const comspec = env.ComSpec ?? env.COMSPEC ?? 'cmd.exe';
+  const comspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || 'cmd.exe';
   return {
     command: comspec,
     args: ['/d', '/s', '/c', buildWin32BatchCommandLine(executable, args)],
