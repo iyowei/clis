@@ -23,10 +23,10 @@ import {
   resolveConfigPath,
   summarizeReport,
 } from '@iyowei/sweep';
+import { type ColorChannels, detectColorChannels } from '@iyowei/tty-color';
 
 import { type CliOptions, parseArgs } from './args.ts';
 import {
-  type ColorChannels,
   collectNameNotes,
   handleInitCommand,
   reportConfig,
@@ -52,15 +52,6 @@ const runtimeLabel = `${RUNTIME_NAME} ${
   (process.versions as Record<string, string | undefined>)[RUNTIME_NAME] ??
   'unknown'
 }`;
-
-function colorChannels(): ColorChannels {
-  const allowed =
-    !process.env.NO_COLOR && process.env.TERM?.toLowerCase() !== 'dumb';
-  return {
-    stdout: allowed && process.stdout.isTTY === true,
-    stderr: allowed && process.stderr.isTTY === true,
-  };
-}
 
 function interactive(): boolean {
   return process.stdin.isTTY === true && process.stdout.isTTY === true;
@@ -232,7 +223,7 @@ async function sweep(
 }
 
 async function main(): Promise<number> {
-  const colors = colorChannels();
+  const colors = detectColorChannels();
   const rawArgv = process.argv.slice(2);
   const home = homedir();
 

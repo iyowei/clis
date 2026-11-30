@@ -15,6 +15,7 @@ import {
   firstSymlinkOnTarget,
   loadResolvedConfig,
 } from '@iyowei/sweep';
+import { type ColorChannels } from '@iyowei/tty-color';
 
 import {
   type InitResult,
@@ -25,10 +26,7 @@ import {
 import { runMigrationFlow } from './migrate-cli.ts';
 import { bannerLine, neutralLine, sanitizeLine } from './render.ts';
 
-export interface ColorChannels {
-  stdout: boolean;
-  stderr: boolean;
-}
+export type { ColorChannels };
 
 export async function pathExists(path: string): Promise<boolean> {
   try {

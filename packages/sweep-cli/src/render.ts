@@ -14,9 +14,16 @@ import {
   nativeStyle,
   sanitizeLine,
 } from '@iyowei/sweep';
+import { paintSgr as paint } from '@iyowei/tty-color';
+import {
+  displayWidth,
+  padEndDisplay as padEnd,
+  padStartDisplay as padStart,
+} from '@iyowei/tty-width';
 
 // 展示辅助三件现居 API 包 (display.ts, OF-14 的唯一实现); 本行转出, 供本包消费方沿用既有写法
 export { formatBytes, sanitizeLine, sanitizeOutputLine } from '@iyowei/sweep';
+export { paint };
 
 /**
  * 渲染条目: 单个清理目标在清单上的呈现契约 (由 `outcome.ts` 自 `@iyowei/sweep` 领域产物映射而来)。
@@ -310,13 +317,6 @@ function tierOf(bytes: number): { block: string; sgr: string } {
   return { block: '▒', sgr: '36' };
 }
 
-/**
- * 着色: color 为 false 时原样返回 (降级开关: 非 TTY / NO_COLOR 下输出零 ANSI 转义码,
- * 且行结构、列对齐与全部信息与着色版逐字等价); 导出供 `cli.ts` / `help.ts` / `progress.ts` 等同源复用。
- */
-export const paint = (text: string, sgr: string, color: boolean): string =>
-  color ? `\u001b[${sgr}m${text}\u001b[0m` : text;
-
 /** 合计: 只累加已测到的条目 (未测到按 0 计, 不贡献总量; 全未测到时即 0 B) */
 const sum = (rows: RenderEntry[]): number =>
   rows.reduce((total, row) => total + (row.bytes ?? 0), 0);
@@ -400,53 +400,4 @@ function displayPath(
     dir = stripped === '' ? style.ops.sep : stripped;
   }
   return shortenPath(dir, style, home);
-}
-
-/** 按显示宽度左对齐 (补齐尾部空格) */
-const padEnd = (text: string, width: number): string =>
-  text + ' '.repeat(Math.max(0, width - displayWidth(text)));
-
-/** 按显示宽度右对齐 (补齐前导空格) */
-const padStart = (text: string, width: number): string =>
-  ' '.repeat(Math.max(0, width - displayWidth(text))) + text;
-
-/** 零宽组合标记 / 包围标记 (Unicode Mn / Me): 终端占 0 列 */
-const ZERO_WIDTH_MARK_RE = /[\p{Mn}\p{Me}]/u;
-
-/**
- * 终端显示列宽: 零宽标记 (\p{Mn}/\p{Me}/ZWJ/变体选择符) 按 0 列计,
- * 汉字 (含扩展 B+) / 全角标点 / 韩文 / 常用宽 Emoji 按 2 列计, 其余按 1 列。
- * 只覆盖常见全角区间, 不求穷尽 East Asian Width 全表 (紧凑对齐够用即止)。
- */
-function displayWidth(text: string): number {
-  let width = 0;
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0;
-    if (
-      code === 0x200d ||
-      code === 0xfe0e ||
-      code === 0xfe0f ||
-      ZERO_WIDTH_MARK_RE.test(char)
-    ) {
-      continue;
-    }
-    width += isFullWidth(code) ? 2 : 1;
-  }
-  return width;
-}
-
-function isFullWidth(code: number): boolean {
-  return (
-    (code >= 0x1100 && code <= 0x115f) ||
-    (code >= 0x2e80 && code <= 0xa4cf) ||
-    (code >= 0xac00 && code <= 0xd7a3) ||
-    (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xfe30 && code <= 0xfe6f) ||
-    (code >= 0xff00 && code <= 0xff60) ||
-    (code >= 0xffe0 && code <= 0xffe6) ||
-    (code >= 0x1f300 && code <= 0x1f64f) ||
-    (code >= 0x1f680 && code <= 0x1f6ff) ||
-    (code >= 0x1f900 && code <= 0x1faff) ||
-    (code >= 0x20000 && code <= 0x3fffd)
-  );
 }

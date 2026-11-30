@@ -1,27 +1,20 @@
 /**
  * TTY 实时进度指示器 (走 stderr): 上游由 `cli.ts` 挂载到 `@iyowei/sweep` 的 `onProgress` 回调,
- * 下游复用 `render.ts` 的 `paint` (色盘: `36` 青点阵 + `1` 粗白阶段 + `2` 压暗计数/耗时)。
- * 红线: `enabled=false` (非 TTY / `TERM=dumb`) 恒 0 字节输出; 单行按终端列宽截断防软折行残影;
- * 告警插队前 `suspend()` 擦行暂停帧刷新, `stop()` 幂等清行不留残影。
+ * 底层帧循环、流光文本、列宽截断与擦行生命周期统一委托 `@iyowei/tty-spinner`。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
-import { renderShimmerText } from '@iyowei/cli-updater';
 import {
   type SweepPhase,
   type SweepProgressEvent,
   formatBytes,
 } from '@iyowei/sweep';
+import {
+  type SpinnerTimerHandle,
+  createTtySpinner,
+  formatElapsedMs,
+} from '@iyowei/tty-spinner';
 
-import { paint } from './render.ts';
-
-/** 顺滑 Braille 点阵旋转帧 (80ms/帧) */
-const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
-const FRAME_INTERVAL_MS = 80;
-const CLEAR_LINE = '\r\u001b[2K';
-
-export interface TimerHandle {
-  unref?: () => void;
-}
+export type TimerHandle = SpinnerTimerHandle;
 
 export interface SweepProgressOptions {
   /** 是否启用动态进度 (调用方按 stderr.isTTY && TERM !== 'dumb' 判定; false 时恒零输出) */
@@ -66,40 +59,6 @@ interface ProgressState {
   failed: number;
 }
 
-/** 计算单字符显示列宽 (CJK 与常见全角按 2 列, 其余按 1 列) */
-function charDisplayWidth(ch: string): number {
-  const code = ch.codePointAt(0) ?? 0;
-  const wide =
-    (code >= 0x1100 && code <= 0x115f) ||
-    (code >= 0x2e80 && code <= 0xa4cf) ||
-    (code >= 0xac00 && code <= 0xd7a3) ||
-    (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xff00 && code <= 0xff60);
-  return wide ? 2 : 1;
-}
-
-/** 按终端显示列宽安全截断纯文本 (防单行超宽触发软折行导致 \r\x1b[2K 擦不净) */
-function clipLine(text: string, maxCols: number): string {
-  if (maxCols <= 1) return '';
-  let width = 0;
-  let out = '';
-  for (const ch of text) {
-    const cw = charDisplayWidth(ch);
-    if (width + cw > maxCols) {
-      return out.length > 0 ? `${out.slice(0, -1)}…` : '';
-    }
-    out += ch;
-    width += cw;
-  }
-  return out;
-}
-
-/** 格式化已用耗时 (>= 100ms 起显示一位小数秒, 短于 100ms 省略防闪烁) */
-function formatElapsed(elapsedMs: number): string {
-  if (elapsedMs < 100) return '';
-  return `${(elapsedMs / 1000).toFixed(1)}s`;
-}
-
 /** 按当前阶段与实时计数构造 (动作词, 辅助细节) */
 function describeState(
   state: ProgressState,
@@ -107,7 +66,7 @@ function describeState(
   elapsedMs: number,
   locale: Locale,
 ): { action: string; detail: string } {
-  const elapsed = formatElapsed(elapsedMs);
+  const elapsed = formatElapsedMs(elapsedMs);
   const parts: string[] = [];
   let action = t(locale, '扫描中', 'Scanning');
 
@@ -181,17 +140,7 @@ function describeState(
 /**
  * 创建 TTY 实时进度指示器 (`enabled=false` 时全部方法返回无副作用空操作):
  * 维护阶段与实时计数 (`hits` / `measured` / `measuredBytes` / `skipped` / `removed` / `failed`),
- * 每 80ms 旋转点阵帧 (`timer.unref?.()` 防阻塞退出), 并在 `update` 收到事件时即时重绘当前行。
- *
- * ### 数据流转示例
- * ```text
- * Input  : createSweepProgress({ enabled: true, color: false, rootCount: 2 })
- * 步骤 1 : start() -> 立即写 stderr "\r\x1b[2K  ⠋ 扫描中 · 2 个根", 启动 80ms 定时器
- * 步骤 2 : update({ kind: 'hit' }) -> "扫描中 · 已发现 1 处"; update(phase='measure') + measured(50MB) -> "统计体积 · 1/1 处 · 50 MB"
- * 步骤 3 : warning 插队前 suspend() 停定时器并写 "\r\x1b[2K" 擦行 -> 输出告警 -> resume() 重绘并重启定时器
- * 步骤 4 : stop() -> 停定时器并擦除当前行 (幂等, 退出后 stderr 零残影)
- * Output : SweepProgress 控制句柄 { start, update, suspend, resume, stop }
- * ```
+ * 经 `@iyowei/tty-spinner` 驱动 80ms 旋转帧与告警插队擦行。
  */
 export function createSweepProgress(
   options: SweepProgressOptions,
@@ -206,19 +155,6 @@ export function createSweepProgress(
     };
   }
 
-  const write =
-    options.write ?? ((chunk: string) => process.stderr.write(chunk));
-  const columns = options.columns ?? (() => process.stderr.columns || 80);
-  const now = options.now ?? (() => Date.now());
-  const setTimer =
-    options.setTimer ??
-    ((fn: () => void, ms: number): TimerHandle => setInterval(fn, ms));
-  const clearTimer =
-    options.clearTimer ??
-    ((handle: TimerHandle) => {
-      clearInterval(handle as ReturnType<typeof setInterval>);
-    });
-
   const state: ProgressState = {
     phase: 'scan',
     hits: 0,
@@ -229,78 +165,30 @@ export function createSweepProgress(
     failed: 0,
   };
 
+  const spinner = createTtySpinner({
+    enabled: options.enabled,
+    color: options.color,
+    write: options.write,
+    columns: options.columns,
+    now: options.now,
+    setTimer: options.setTimer,
+    clearTimer: options.clearTimer,
+    resolveText: (elapsedMs) =>
+      describeState(
+        state,
+        options.rootCount,
+        elapsedMs,
+        options.locale ?? 'zh',
+      ),
+  });
+
   let active = false;
-  let suspended = false;
-  let visible = false;
-  let frameIndex = 0;
-  let startedAt = 0;
-  let timer: TimerHandle | undefined;
-
-  const renderFrame = (): void => {
-    if (!active || suspended) return;
-    const frame = FRAMES[frameIndex % FRAMES.length]!;
-    const { action, detail } = describeState(
-      state,
-      options.rootCount,
-      now() - startedAt,
-      options.locale ?? 'zh',
-    );
-    const maxCols = Math.max(12, columns() - 1);
-    const prefixPlain = `  ${frame} `;
-    const bodyPlain = detail === '' ? action : `${action} · ${detail}`;
-    const fittedBody = clipLine(bodyPlain, maxCols - 4);
-    const splitIdx = fittedBody.indexOf(' · ');
-    const actionPart =
-      splitIdx === -1 ? fittedBody : fittedBody.slice(0, splitIdx);
-    const detailPart = splitIdx === -1 ? '' : fittedBody.slice(splitIdx);
-    const styledAction = renderShimmerText(
-      actionPart,
-      frameIndex,
-      options.color,
-    );
-    const styledBody =
-      detailPart === ''
-        ? styledAction
-        : `${styledAction}${paint(detailPart, '2', options.color)}`;
-    const styledFrame = paint(frame, '36', options.color);
-    const line =
-      prefixPlain.length <= maxCols
-        ? `  ${styledFrame} ${styledBody}`
-        : styledBody;
-    write(`${CLEAR_LINE}${line}`);
-    visible = true;
-  };
-
-  const clearIfVisible = (): void => {
-    if (!visible) return;
-    write(CLEAR_LINE);
-    visible = false;
-  };
-
-  const startTimer = (): void => {
-    if (timer !== undefined) return;
-    timer = setTimer(() => {
-      frameIndex += 1;
-      renderFrame();
-    }, FRAME_INTERVAL_MS);
-    timer.unref?.();
-  };
-
-  const stopTimer = (): void => {
-    if (timer === undefined) return;
-    clearTimer(timer);
-    timer = undefined;
-  };
 
   return {
     start() {
       if (active) return;
       active = true;
-      suspended = false;
-      startedAt = now();
-      frameIndex = 0;
-      renderFrame();
-      startTimer();
+      spinner.start();
     },
     update(event: SweepProgressEvent) {
       if (!active) return;
@@ -333,26 +221,18 @@ export function createSweepProgress(
         case 'warning':
           return;
       }
-      renderFrame();
+      spinner.refresh();
     },
     suspend() {
-      if (!active || suspended) return;
-      suspended = true;
-      stopTimer();
-      clearIfVisible();
+      spinner.suspend();
     },
     resume() {
-      if (!active || !suspended) return;
-      suspended = false;
-      renderFrame();
-      startTimer();
+      spinner.resume();
     },
     stop() {
       if (!active) return;
       active = false;
-      suspended = false;
-      stopTimer();
-      clearIfVisible();
+      spinner.stop();
     },
   };
 }
