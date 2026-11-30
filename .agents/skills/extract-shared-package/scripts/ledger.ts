@@ -179,6 +179,30 @@ function collectDirFiles(repoRoot: string, dirRel: string): string[] {
   return out.sort();
 }
 
+const COMPANION_TEST_EXTS = [
+  '.test.ts',
+  '.test.tsx',
+  '.test.mts',
+  '.spec.ts',
+  '.spec.tsx',
+  '.spec.mts',
+] as const;
+
+function collectExistingCompanionTests(
+  repoRoot: string,
+  safeInto: string | undefined,
+): string[] {
+  if (safeInto === undefined || !/\.(?:ts|tsx|mts)$/.test(safeInto)) return [];
+  const stem = safeInto.replace(/\.(?:ts|tsx|mts)$/, '');
+  const out: string[] = [];
+  for (const ext of COMPANION_TEST_EXTS) {
+    const rel = `${stem}${ext}`;
+    const abs = join(repoRoot, rel);
+    if (existsSync(abs) && statSync(abs).isFile()) out.push(rel);
+  }
+  return out;
+}
+
 export function beginRoundCheckpoint(
   repoRoot: string,
   candidatePkgName: string,
@@ -223,7 +247,12 @@ export function beginRoundCheckpoint(
   }
 
   const extraReabsorbFiles =
-    mode === 'reabsorb' ? collectDirFiles(repoRoot, safeCandidateDir) : [];
+    mode === 'reabsorb'
+      ? [
+          ...collectDirFiles(repoRoot, safeCandidateDir),
+          ...collectExistingCompanionTests(repoRoot, safeInto),
+        ]
+      : [];
   const allTargets = [...new Set([...safeTouches, ...extraReabsorbFiles])];
   for (const relPath of allTargets) {
     const abs = join(repoRoot, relPath);
@@ -408,16 +437,12 @@ export function rollbackRoundCheckpoint(
       removedReabsorbInto = safeInto;
     }
     if (/\.(?:ts|tsx|mts)$/.test(safeInto)) {
+      const backedUpPaths = new Set(checkpoint.backups.map((b) => b.relPath));
       const stem = safeInto.replace(/\.(?:ts|tsx|mts)$/, '');
-      for (const ext of [
-        '.test.ts',
-        '.test.tsx',
-        '.test.mts',
-        '.spec.ts',
-        '.spec.tsx',
-        '.spec.mts',
-      ]) {
-        const testAbs = join(checkpoint.repoRoot, `${stem}${ext}`);
+      for (const ext of COMPANION_TEST_EXTS) {
+        const testRel = `${stem}${ext}`;
+        if (backedUpPaths.has(testRel)) continue;
+        const testAbs = join(checkpoint.repoRoot, testRel);
         if (existsSync(testAbs)) rmSync(testAbs, { force: true });
       }
     }

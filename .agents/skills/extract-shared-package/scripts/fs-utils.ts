@@ -21,7 +21,7 @@ import {
 
 import type { SimilarityCluster } from './types.ts';
 
-const WIN_DRIVE_OR_UNC_RE = /^(?:[a-zA-Z]:|\\\\)/;
+const WIN_DRIVE_OR_UNC_RE = /^(?:[a-zA-Z]:|[\\/])/;
 
 const MAX_SYMLINK_HOPS = 16;
 
@@ -40,7 +40,12 @@ function resolveRealTargetPath(targetAbs: string, hops = 0): string {
       const st = lstatSync(cursor);
       if (st.isSymbolicLink()) {
         const linkTarget = readlinkSync(cursor);
-        const resolved = resolve(dirname(cursor), linkTarget);
+        const parentDir = dirname(cursor);
+        const realParent =
+          parentDir === cursor
+            ? parentDir
+            : resolveRealTargetPath(parentDir, hops + 1);
+        const resolved = resolve(realParent, linkTarget);
         const realDest = resolveRealTargetPath(resolved, hops + 1);
         return tail.length === 0 ? realDest : join(realDest, ...tail.reverse());
       }
@@ -74,7 +79,8 @@ export function assertInsideRepo(
       `路径越界拒绝 (${label}): 必须为仓库内相对路径, 收到 "${relPath}"`,
     );
   }
-  const targetAbs = resolve(rootAbs, cleaned);
+  const normalizedInput = cleaned.replaceAll('\\', '/');
+  const targetAbs = resolve(rootAbs, normalizedInput);
   const rel = relative(rootAbs, targetAbs).replaceAll('\\', '/');
   if (
     rel === '' ||

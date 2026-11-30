@@ -60,7 +60,71 @@ function findOwningConsumerPackage(
 }
 
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|mts|js|mjs)$/;
-const CODE_FILE_RE = /\.(?:ts|tsx|mts|js|jsx|mjs)$/;
+const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+function checkRootWorkspaceEntry(
+  repoRoot: string,
+  cleanOldDir: string,
+  violations: string[],
+): void {
+  const rootPkgPath = join(repoRoot, 'package.json');
+  if (!existsSync(rootPkgPath)) return;
+  try {
+    const raw = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
+      workspaces?: unknown;
+    };
+    let list: unknown[] = [];
+    if (Array.isArray(raw.workspaces)) {
+      list = raw.workspaces;
+    } else if (
+      raw.workspaces !== null &&
+      typeof raw.workspaces === 'object' &&
+      Array.isArray((raw.workspaces as Record<string, unknown>).packages)
+    ) {
+      list = (raw.workspaces as { packages: unknown[] }).packages;
+    }
+    const hit = list.some(
+      (item) =>
+        typeof item === 'string' &&
+        item
+          .trim()
+          .replaceAll('\\', '/')
+          .replace(/^\.\//, '')
+          .replace(/\/+$/, '') === cleanOldDir,
+    );
+    if (hit) {
+      violations.push(
+        `根 package.json workspaces 仍残留显式旧包目录条目 "${cleanOldDir}"`,
+      );
+    }
+  } catch {
+    // 忽略非合法根清单
+  }
+}
+
+function scanCodeDirForOldImport(
+  repoRoot: string,
+  dirRel: string,
+  oldPkgName: string,
+  violations: string[],
+): void {
+  const allCodeFiles = walkFilesUnder(
+    repoRoot,
+    dirRel,
+    (rel) =>
+      CODE_FILE_RE.test(rel) &&
+      !rel.endsWith('.d.ts') &&
+      !rel.endsWith('.d.mts'),
+  );
+  for (const relFile of allCodeFiles) {
+    const specs = extractModuleSpecifiers(
+      tokenizeSource(readFileSync(join(repoRoot, relFile), 'utf8')),
+    );
+    if (specs.some((s) => s === oldPkgName || s.startsWith(`${oldPkgName}/`))) {
+      violations.push(`${relFile} 仍残留旧包导入 ${oldPkgName}`);
+    }
+  }
+}
 
 function verifyStaticCleanup(
   repoRoot: string,
@@ -113,30 +177,17 @@ function verifyStaticCleanup(
       );
     }
   }
+  checkRootWorkspaceEntry(repoRoot, cleanOldDir, violations);
+  if (existsSync(join(repoRoot, 'scripts'))) {
+    scanCodeDirForOldImport(repoRoot, 'scripts', oldPkgName, violations);
+  }
   for (const pkg of graph.packages) {
     if (pkg.internalDeps.includes(oldPkgName)) {
       violations.push(
         `${pkg.dir}/package.json 仍残留对已回收包 ${oldPkgName} 的依赖`,
       );
     }
-    const allCodeFiles = walkFilesUnder(
-      repoRoot,
-      pkg.dir,
-      (rel) =>
-        CODE_FILE_RE.test(rel) &&
-        !rel.endsWith('.d.ts') &&
-        !rel.endsWith('.d.mts'),
-    );
-    for (const relFile of allCodeFiles) {
-      const specs = extractModuleSpecifiers(
-        tokenizeSource(readFileSync(join(repoRoot, relFile), 'utf8')),
-      );
-      if (
-        specs.some((s) => s === oldPkgName || s.startsWith(`${oldPkgName}/`))
-      ) {
-        violations.push(`${relFile} 仍残留旧包导入 ${oldPkgName}`);
-      }
-    }
+    scanCodeDirForOldImport(repoRoot, pkg.dir, oldPkgName, violations);
   }
 }
 
@@ -231,6 +282,12 @@ function verifyModuleIsolationAndReferences(
 
     const specs = extractModuleSpecifiers(tokenizeSource(content));
     for (const spec of specs) {
+      if (spec === ownerPkg.name || spec.startsWith(`${ownerPkg.name}/`)) {
+        violations.push(
+          `回收子模块发生反向耦合逃逸: ${prodRel} 通过包名反向引用宿主消费包 "${spec}" (必须维持零 cutCost 独立境界)`,
+        );
+        continue;
+      }
       if (!spec.startsWith('.')) continue;
       if (!collected.isDirectory) {
         violations.push(

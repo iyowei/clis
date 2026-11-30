@@ -14,7 +14,7 @@ import {
   hasFlag,
   writeOut,
 } from './cli-helpers.ts';
-import { loadCheckpoint, loadLedger } from './ledger.ts';
+import { checkpointFilePath, loadCheckpoint, loadLedger } from './ledger.ts';
 import { lintExtractedPackage } from './package-lint.ts';
 import { lintReabsorbedTarget } from './reabsorb-lint.ts';
 import { buildWorkspaceGraph } from './workspace-graph.ts';
@@ -88,24 +88,23 @@ function resolveActiveVerifyRoundId(
   if (explicitRoundId !== undefined) return explicitRoundId;
   const ledger = loadLedger(repoRoot);
   if (ledger.activeRoundId === undefined) return undefined;
-  try {
-    const activeCp = loadCheckpoint(repoRoot, ledger.activeRoundId);
-    if (activeCp.committed === true || activeCp.rolledBack === true) {
-      return undefined;
-    }
-    return ledger.activeRoundId;
-  } catch {
+  if (!existsSync(checkpointFilePath(repoRoot, ledger.activeRoundId))) {
     return undefined;
   }
+  const activeCp = loadCheckpoint(repoRoot, ledger.activeRoundId);
+  if (activeCp.committed === true || activeCp.rolledBack === true) {
+    return undefined;
+  }
+  return ledger.activeRoundId;
 }
 
 export function cmdVerifyRound(
   argv: readonly string[],
   repoRoot: string,
 ): void {
-  const rawDir = getFlag(argv, '--dir');
-  const roundId = getFlag(argv, '--round');
-  const modeRaw = getFlag(argv, '--mode');
+  const rawDir = getFlag(argv, '--dir')?.trim();
+  const roundId = getFlag(argv, '--round')?.trim();
+  const modeRaw = getFlag(argv, '--mode')?.trim();
   if (!rawDir) {
     process.stderr.write(`${formatUsage('verify-round')}\n`);
     process.exit(2);
@@ -191,16 +190,16 @@ export function cmdVerifyReabsorb(
   argv: readonly string[],
   repoRoot: string,
 ): void {
-  const name = getFlag(argv, '--name');
-  const rawDir = getFlag(argv, '--dir');
-  const roundId = getFlag(argv, '--round');
-  const intoPath = getFlag(argv, '--into');
+  const name = getFlag(argv, '--name')?.trim();
+  const rawDir = getFlag(argv, '--dir')?.trim();
+  const roundId = getFlag(argv, '--round')?.trim();
+  const intoPath = getFlag(argv, '--into')?.trim();
   const unused = hasFlag(argv, '--unused');
   if (!name || !rawDir) {
     process.stderr.write(`${formatUsage('verify-reabsorb')}\n`);
     process.exit(2);
   }
-  if (unused && intoPath !== undefined) {
+  if (unused && intoPath !== undefined && intoPath !== '') {
     process.stderr.write(
       '参数冲突: --unused (零消费者退役) 与 --into (独立内联目标) 不得同时使用\n',
     );
@@ -208,7 +207,7 @@ export function cmdVerifyReabsorb(
   }
   const dir = assertInsideRepo(repoRoot, rawDir, '--dir');
   const safeInto =
-    intoPath !== undefined
+    intoPath !== undefined && intoPath !== ''
       ? assertInsideRepo(repoRoot, intoPath, '--into')
       : undefined;
 

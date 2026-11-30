@@ -247,12 +247,8 @@ export function assertReabsorbCheckpointMatch(
   if (targetRoundId === undefined) {
     const ledger = loadLedger(repoRoot);
     if (ledger.activeRoundId === undefined) return;
-    let activeCp: RoundCheckpoint;
-    try {
-      activeCp = loadCheckpoint(repoRoot, ledger.activeRoundId);
-    } catch {
-      return;
-    }
+    if (!existsSync(checkpointFilePath(repoRoot, ledger.activeRoundId))) return;
+    const activeCp = loadCheckpointOrExit(repoRoot, ledger.activeRoundId);
     if (activeCp.committed === true || activeCp.rolledBack === true) return;
     targetRoundId = ledger.activeRoundId;
   }

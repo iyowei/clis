@@ -103,8 +103,8 @@ function cmdSummary(argv: readonly string[], repoRoot: string): void {
 }
 
 function cmdCheckProposal(argv: readonly string[], repoRoot: string): void {
-  const packageName = getFlag(argv, '--name');
-  const description = getFlag(argv, '--description');
+  const packageName = getFlag(argv, '--name')?.trim();
+  const description = getFlag(argv, '--description')?.trim();
   const consumers = splitCsv(getFlag(argv, '--consumers'));
   const exportedSymbols = splitCsv(getFlag(argv, '--exports'));
   const internalDeps = splitCsv(getFlag(argv, '--internal-deps'));
@@ -135,9 +135,9 @@ function cmdCheckProposal(argv: readonly string[], repoRoot: string): void {
 }
 
 function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
-  const name = getFlag(argv, '--name');
-  const dir = getFlag(argv, '--dir');
-  const modeRaw = getFlag(argv, '--mode') ?? 'extract';
+  const name = getFlag(argv, '--name')?.trim();
+  const dir = getFlag(argv, '--dir')?.trim();
+  const modeRaw = (getFlag(argv, '--mode') ?? 'extract').trim();
   if (
     modeRaw !== 'extract' &&
     modeRaw !== 'reabsorb' &&
@@ -148,8 +148,8 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
     );
     process.exit(2);
   }
-  const intoPath = getFlag(argv, '--into');
-  if (intoPath !== undefined && modeRaw !== 'reabsorb') {
+  const intoPath = getFlag(argv, '--into')?.trim();
+  if (intoPath !== undefined && intoPath !== '' && modeRaw !== 'reabsorb') {
     process.stderr.write(
       '参数冲突: --into 仅允许与 --mode reabsorb 搭配使用\n',
     );
@@ -161,7 +161,7 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
   }
   const safeDir = assertInsideRepo(repoRoot, dir, '--dir');
   const safeInto =
-    intoPath !== undefined
+    intoPath !== undefined && intoPath !== ''
       ? assertInsideRepo(repoRoot, intoPath, '--into')
       : undefined;
 
@@ -169,6 +169,7 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
     modeRaw === 'residue'
       ? []
       : [
+          'package.json',
           'bun.lock',
           'tsconfig.json',
           'packages/create-clis/scripts/template-manifest.ts',
@@ -195,8 +196,8 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
 }
 
 function cmdBackupFile(argv: readonly string[], repoRoot: string): void {
-  const roundId = getFlag(argv, '--round');
-  const file = getFlag(argv, '--file');
+  const roundId = getFlag(argv, '--round')?.trim();
+  const file = getFlag(argv, '--file')?.trim();
   if (!roundId || !file) {
     process.stderr.write(`${formatUsage('backup-file')}\n`);
     process.exit(2);
@@ -208,11 +209,11 @@ function cmdBackupFile(argv: readonly string[], repoRoot: string): void {
 }
 
 function cmdCommitRound(argv: readonly string[], repoRoot: string): void {
-  const fingerprint = getFlag(argv, '--fingerprint');
-  const name = getFlag(argv, '--name');
-  const reason = getFlag(argv, '--reason');
-  const roundId = getFlag(argv, '--round');
-  const modeRaw = getFlag(argv, '--mode') ?? 'extract';
+  const fingerprint = getFlag(argv, '--fingerprint')?.trim();
+  const name = getFlag(argv, '--name')?.trim();
+  const reason = getFlag(argv, '--reason')?.trim();
+  const roundId = getFlag(argv, '--round')?.trim();
+  const modeRaw = (getFlag(argv, '--mode') ?? 'extract').trim();
   if (!fingerprint || !name || !reason) {
     process.stderr.write(`${formatUsage('commit-round')}\n`);
     process.exit(2);
@@ -276,9 +277,9 @@ function cmdCommitRound(argv: readonly string[], repoRoot: string): void {
 }
 
 function cmdReject(argv: readonly string[], repoRoot: string): void {
-  const fingerprint = getFlag(argv, '--fingerprint');
-  const reason = getFlag(argv, '--reason');
-  const statusRaw = getFlag(argv, '--status') ?? 'rejected';
+  const fingerprint = getFlag(argv, '--fingerprint')?.trim();
+  const reason = getFlag(argv, '--reason')?.trim();
+  const statusRaw = (getFlag(argv, '--status') ?? 'rejected').trim();
   if (!fingerprint || !reason) {
     process.stderr.write(`${formatUsage('reject')}\n`);
     process.exit(2);
@@ -340,7 +341,7 @@ function cmdReject(argv: readonly string[], repoRoot: string): void {
 }
 
 function cmdRollbackRound(argv: readonly string[], repoRoot: string): void {
-  const roundId = getFlag(argv, '--round');
+  const roundId = getFlag(argv, '--round')?.trim();
   if (!roundId) {
     process.stderr.write(`${formatUsage('rollback-round')}\n`);
     process.exit(2);

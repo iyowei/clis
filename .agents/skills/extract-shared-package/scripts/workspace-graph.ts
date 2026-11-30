@@ -67,7 +67,9 @@ function readDeps(manifest: Record<string, unknown>): {
 function hasExecutableBin(bin: unknown): boolean {
   if (typeof bin === 'string') return bin.trim().length > 0;
   if (bin !== null && typeof bin === 'object' && !Array.isArray(bin)) {
-    return Object.keys(bin as Record<string, unknown>).length > 0;
+    return Object.values(bin as Record<string, unknown>).some(
+      (v) => typeof v === 'string' && v.trim().length > 0,
+    );
   }
   return false;
 }

@@ -36,7 +36,8 @@ const MULTI_DUTY_CONNECTORS: readonly RegExp[] = [
   /兼/,
 ];
 
-const PACKAGE_NAME_RE = /^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9-]*$/;
+export const PACKAGE_NAME_RE =
+  /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 
 /** 计算业务消费方所属主职责层下的最低独立产品域门槛 (D<=3 要求全覆盖, D>=4 至少 3) */
 export function computeMinRequiredDomains(
@@ -135,7 +136,7 @@ export function evaluateEssenceProposal(
   }
 
   const barePkgName = input.packageName.replace(/^@[^/]+\//, '');
-  const pkgSegments = barePkgName.split('-');
+  const pkgSegments = barePkgName.split(/[-_.]+/);
   for (const junk of JUNK_BAG_WORDS) {
     if (pkgSegments.includes(junk)) {
       violations.push(`包名含垃圾桶/泛化命名词 "${junk}": 必须按行为本质命名`);

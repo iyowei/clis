@@ -127,7 +127,7 @@ export function extractImports(
   return imports;
 }
 
-/** 联合提取全部静态 import、re-export (`export { ... } from '...'` / `export * from '...'`) 与动态 `import('...')` */
+/** 联合提取全部静态 import、re-export (`export { ... } from '...'` / `export * from '...'`)、动态 `import('...')` 与 `require('...')` */
 export function extractModuleSpecifiers(
   tokens: readonly ScannedToken[],
 ): string[] {
@@ -147,6 +147,31 @@ export function extractModuleSpecifiers(
       specs.add(tokens[i + 2]!.value);
       i += 2;
       continue;
+    }
+    if (
+      tok.kind === 'ident' &&
+      tok.value === 'require' &&
+      tokens[i - 1]?.value !== '.' &&
+      tokens[i - 1]?.value !== '?.'
+    ) {
+      let argBase = i + 1;
+      if (
+        tokens[argBase]?.value === '.' &&
+        tokens[argBase + 1]?.kind === 'ident' &&
+        tokens[argBase + 1]?.value === 'resolve'
+      ) {
+        argBase += 2;
+      }
+      if (
+        tokens[argBase]?.value === '(' &&
+        tokens[argBase + 1]?.kind === 'string' &&
+        tokens[argBase + 1]!.value !== '<tpl>' &&
+        tokens[argBase + 2]?.value !== '${'
+      ) {
+        specs.add(tokens[argBase + 1]!.value);
+        i = argBase + 1;
+        continue;
+      }
     }
     if (tok.kind !== 'keyword' || tok.value !== 'export') continue;
     let cur = i + 1;
@@ -169,7 +194,8 @@ export function extractModuleSpecifiers(
         cur > i + 1 &&
         t.kind === 'keyword' &&
         t.value !== 'type' &&
-        t.value !== 'as'
+        t.value !== 'as' &&
+        t.value !== 'default'
       ) {
         break;
       }

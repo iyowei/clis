@@ -83,9 +83,15 @@ const REGEX_PREV_KEYWORDS = new Set([
 
 const NON_REGEX_PREV_PUNCTS = new Set([')', ']', '}', '++', '--']);
 
-function isRegexAllowedAfter(prev: ScannedToken | undefined): boolean {
+function isRegexAllowedAfter(
+  prev: ScannedToken | undefined,
+  prevPrev: ScannedToken | undefined,
+): boolean {
   if (prev === undefined) return true;
-  if (prev.kind === 'keyword') return REGEX_PREV_KEYWORDS.has(prev.value);
+  if (prev.kind === 'keyword') {
+    if (prevPrev?.value === '.' || prevPrev?.value === '?.') return false;
+    return REGEX_PREV_KEYWORDS.has(prev.value);
+  }
   if (prev.kind === 'punct') return !NON_REGEX_PREV_PUNCTS.has(prev.value);
   return false;
 }
@@ -249,8 +255,9 @@ export function tokenizeSource(
   let line = 1;
   let i = 0;
 
-  if (source.startsWith('#!')) {
-    i = 2;
+  if (source.startsWith('\uFEFF')) i = 1;
+  if (source.startsWith('#!', i)) {
+    i += 2;
     while (i < source.length && source[i] !== '\n') i += 1;
   }
 
@@ -284,7 +291,10 @@ export function tokenizeSource(
       }
       continue;
     }
-    if (ch === '/' && isRegexAllowedAfter(tokens[tokens.length - 1])) {
+    if (
+      ch === '/' &&
+      isRegexAllowedAfter(tokens[tokens.length - 1], tokens[tokens.length - 2])
+    ) {
       const rx = scanRegexLiteral(source, i, line);
       if (rx !== null) {
         tokens.push({ kind: 'regex', value: rx.value, line: rx.line });
@@ -382,7 +392,8 @@ export function tokenizeSource(
 export function countSloc(source: string): number {
   let count = 0;
   let inBlockComment = false;
-  for (const rawLine of source.split('\n')) {
+  const cleanSource = source.startsWith('\uFEFF') ? source.slice(1) : source;
+  for (const rawLine of cleanSource.split('\n')) {
     const trimmed = rawLine.trim();
     if (trimmed === '') continue;
     if (inBlockComment) {

@@ -166,7 +166,8 @@ function findReExportEnd(tokens: readonly ScannedToken[], idx: number): number {
       cur > idx + 1 &&
       t.kind === 'keyword' &&
       t.value !== 'type' &&
-      t.value !== 'as'
+      t.value !== 'as' &&
+      t.value !== 'default'
     ) {
       return -1;
     }

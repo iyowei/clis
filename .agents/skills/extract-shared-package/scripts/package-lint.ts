@@ -16,6 +16,7 @@ import {
   stripReadmeAllowedRefs,
   stripSourceComments,
 } from './domain-terms.ts';
+import { PACKAGE_NAME_RE } from './essence-gate.ts';
 import { walkFilesUnder, walkPackageSourceFiles } from './fs-utils.ts';
 import type { WorkspaceGraph } from './types.ts';
 
@@ -94,11 +95,121 @@ function isDistArtifactPath(p: unknown, ext: '.js' | '.d.ts'): boolean {
   return clean.startsWith('dist/') && clean.endsWith(ext);
 }
 
+function collectExportConditionTargets(
+  entry: unknown,
+  depth = 0,
+): { hasJs: boolean; hasTypes: boolean; hasInvalidLeaf: boolean } {
+  if (depth > 3 || !isPlainObj(entry)) {
+    return { hasJs: false, hasTypes: false, hasInvalidLeaf: false };
+  }
+  let hasJs = false;
+  let hasTypes = false;
+  let hasInvalidLeaf = false;
+  for (const jsKey of ['default', 'import'] as const) {
+    if (typeof entry[jsKey] === 'string') {
+      if (isDistArtifactPath(entry[jsKey], '.js')) hasJs = true;
+      else hasInvalidLeaf = true;
+    }
+  }
+  if (typeof entry.types === 'string') {
+    if (isDistArtifactPath(entry.types, '.d.ts')) hasTypes = true;
+    else hasInvalidLeaf = true;
+  }
+  for (const key of ['import', 'default', 'bun', 'node'] as const) {
+    if (isPlainObj(entry[key])) {
+      const nested = collectExportConditionTargets(entry[key], depth + 1);
+      hasJs = hasJs || nested.hasJs;
+      hasTypes = hasTypes || nested.hasTypes;
+      hasInvalidLeaf = hasInvalidLeaf || nested.hasInvalidLeaf;
+    }
+  }
+  return { hasJs, hasTypes, hasInvalidLeaf };
+}
+
+function stripJsoncComments(raw: string): string {
+  let out = '';
+  let inStr = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    const next = raw[i + 1] ?? '';
+    if (inStr) {
+      out += ch;
+      if (ch === '\\' && i + 1 < raw.length) {
+        i += 1;
+        out += raw[i]!;
+      } else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i += 1;
+      if (i < raw.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length - 1 && !(raw[i] === '*' && raw[i + 1] === '/')) {
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function checkRootTsconfigPaths(
+  rootTsconfigPath: string,
+  pkgName: string,
+  violations: string[],
+): void {
+  if (!existsSync(rootTsconfigPath) || pkgName === '') return;
+  const stripped = stripJsoncComments(readFileSync(rootTsconfigPath, 'utf8'));
+  const cleanJson = stripped.replace(/,\s*([}\]])/g, '$1');
+  try {
+    const parsed = JSON.parse(cleanJson) as unknown;
+    const compilerOptions =
+      isPlainObj(parsed) && isPlainObj(parsed.compilerOptions)
+        ? parsed.compilerOptions
+        : undefined;
+    const paths = compilerOptions?.paths;
+    if (!isPlainObj(paths) || Object.keys(paths).length === 0) return;
+    const matched = Object.keys(paths).some((k) => {
+      if (k === pkgName) return true;
+      const star = k.indexOf('*');
+      if (star < 0) return false;
+      return (
+        pkgName.length >= k.length - 1 &&
+        pkgName.startsWith(k.slice(0, star)) &&
+        pkgName.endsWith(k.slice(star + 1))
+      );
+    });
+    if (!matched) {
+      violations.push(`根 tsconfig.json paths 尚未登记 "${pkgName}"`);
+    }
+  } catch {
+    if (/"paths"\s*:/.test(stripped) && !stripped.includes(`"${pkgName}"`)) {
+      violations.push(`根 tsconfig.json paths 尚未登记 "${pkgName}"`);
+    }
+  }
+}
+
 function checkExportsAndManifest(
   pkgDirRel: string,
   manifest: Record<string, unknown>,
   violations: string[],
 ): void {
+  const pkgName = typeof manifest.name === 'string' ? manifest.name.trim() : '';
+  if (pkgName === '' || !PACKAGE_NAME_RE.test(pkgName)) {
+    violations.push(
+      `${pkgDirRel}/package.json 必须声明符合 npm 规范的非空 name 字段 (当前 "${pkgName}")`,
+    );
+  }
   if (manifest.private !== true) {
     violations.push(`${pkgDirRel}/package.json 必须默认标为 "private": true`);
   }
@@ -133,12 +244,13 @@ function checkExportsAndManifest(
       `${pkgDirRel}/package.json exports["."] 须为包含 types 与 default/import 产物路径的对象`,
     );
   } else {
-    if (!isDistArtifactPath(rootExp.default ?? rootExp.import, '.js')) {
+    const targets = collectExportConditionTargets(rootExp);
+    if (!targets.hasJs || targets.hasInvalidLeaf) {
       violations.push(
         `${pkgDirRel}/package.json exports["."] 的 default/import 须指向 dist/*.js 构建产物`,
       );
     }
-    if (!isDistArtifactPath(rootExp.types, '.d.ts')) {
+    if (!targets.hasTypes) {
       violations.push(
         `${pkgDirRel}/package.json exports["."].types 须指向 dist/*.d.ts 声明产物`,
       );
@@ -172,16 +284,7 @@ function checkWorkspaceMountAndConsumers(
   isPrivate: boolean,
   violations: string[],
 ): void {
-  const rootTsconfigPath = join(repoRoot, 'tsconfig.json');
-  if (existsSync(rootTsconfigPath) && pkgName !== '') {
-    const rootTsText = readFileSync(rootTsconfigPath, 'utf8');
-    if (
-      /"paths"\s*:/.test(rootTsText) &&
-      !rootTsText.includes(`"${pkgName}"`)
-    ) {
-      violations.push(`根 tsconfig.json paths 尚未登记 "${pkgName}"`);
-    }
-  }
+  checkRootTsconfigPaths(join(repoRoot, 'tsconfig.json'), pkgName, violations);
   if (
     pkgName !== '' &&
     !existsSync(join(repoRoot, 'node_modules', ...pkgName.split('/')))
@@ -308,7 +411,7 @@ export function lintExtractedPackage(
     violations,
   );
   if (manifest === null) return { passed: false, violations };
-  const pkgName = typeof manifest.name === 'string' ? manifest.name : '';
+  const pkgName = typeof manifest.name === 'string' ? manifest.name.trim() : '';
 
   checkExportsAndManifest(pkgDirRel, manifest, violations);
   hasValidBuildTsconfig(
