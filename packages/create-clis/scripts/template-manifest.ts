@@ -283,6 +283,10 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
     'packages/tty-width/',
     '本仓多 CLI 共享终端显示列宽与 ANSI 剥离私有库; 生成物示例包保持最小 greet 骨架, 不进模板',
   ),
+  exclInfra(
+    'packages/tty-color/',
+    '本仓多 CLI 共享终端色彩能力探测与 ANSI SGR 样式适配私有库; 生成物示例包保持最小 greet 骨架, 不进模板',
+  ),
   excl(
     'packages/codd/',
     'MongoDB 模板化装配 API 主包与文档 (本仓领域工具); 不进模板',

@@ -18,7 +18,8 @@
       "@iyowei/wake": ["./packages/wake/src/index.ts"],
       "@iyowei/cli-updater": ["./packages/cli-updater/src/index.ts"],
       "@iyowei/cli-i18n": ["./packages/cli-i18n/src/index.ts"],
-      "@iyowei/tty-width": ["./packages/tty-width/src/index.ts"]
+      "@iyowei/tty-width": ["./packages/tty-width/src/index.ts"],
+      "@iyowei/tty-color": ["./packages/tty-color/src/index.ts"]
     },
 
     "strict": true,
