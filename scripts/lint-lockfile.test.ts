@@ -1,10 +1,18 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { resolveNpmCommand } from './lib/release-verify.ts';
 import { REPO_ROOT } from './lint-doc-shared.ts';
 import { checkLockfileConsistency } from './lint-lockfile.ts';
 
@@ -150,5 +158,59 @@ describe('lint-lockfile 锁文件一致性闸门', () => {
         field: 'workspace',
       }),
     ]);
+  }, 30_000);
+
+  test('仓库根 .npmrc 与发布工作流均禁用 npm lockfile 与 workspaces-update, 子包 npm version 离线不触发 ETARGET', () => {
+    const npmrcText = readFileSync(join(REPO_ROOT, '.npmrc'), 'utf8');
+    expect(npmrcText).toMatch(/^\s*package-lock\s*=\s*false\s*$/m);
+    expect(npmrcText).toMatch(/^\s*workspaces-update\s*=\s*false\s*$/m);
+
+    const releaseYmlPath = join(REPO_ROOT, '.github/workflows/release.yml');
+    if (existsSync(releaseYmlPath)) {
+      const releaseYml = readFileSync(releaseYmlPath, 'utf8');
+      expect(releaseYml).toContain("npm_config_package_lock: 'false'");
+      expect(releaseYml).toContain("npm_config_workspaces_update: 'false'");
+    }
+
+    // 真实复现场景: beta 精确钉死未发布的 alpha@1.4.0, 在 alpha 内执行 npm version 1.4.1
+    // 使用仓库根 .npmrc 时不得触发 Arborist reify / 联网 ETARGET, 也不得产出 package-lock.json
+    const root = makeWorkspace();
+    writeFileSync(join(root, '.npmrc'), npmrcText);
+    writeFileSync(
+      join(root, 'packages', 'alpha', 'package.json'),
+      JSON.stringify({ name: '@demo/alpha', version: '1.4.0' }, null, 2),
+    );
+    mkdirSync(join(root, 'packages', 'beta'), { recursive: true });
+    writeFileSync(
+      join(root, 'packages', 'beta', 'package.json'),
+      JSON.stringify(
+        {
+          name: '@demo/beta',
+          version: '1.0.0',
+          devDependencies: { '@demo/alpha': '1.4.0' },
+        },
+        null,
+        2,
+      ),
+    );
+    const inv = resolveNpmCommand([
+      'version',
+      '1.4.1',
+      '--no-git-tag-version',
+      '--allow-same-version',
+    ]);
+    const res = spawnSync(inv.command, inv.args, {
+      cwd: join(root, 'packages', 'alpha'),
+      encoding: 'utf8',
+      timeout: 20_000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsVerbatimArguments: inv.windowsVerbatimArguments,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(existsSync(join(root, 'package-lock.json'))).toBe(false);
+    const updated = JSON.parse(
+      readFileSync(join(root, 'packages', 'alpha', 'package.json'), 'utf8'),
+    ) as { version: string };
+    expect(updated.version).toBe('1.4.1');
   }, 30_000);
 });
