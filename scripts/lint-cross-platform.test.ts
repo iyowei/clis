@@ -101,7 +101,7 @@ describe('lint-cross-platform 跨平台 CI 红线静态闸门', () => {
     ).toEqual(['python-inline-arg']);
 
     const tinyPythonProbe =
-      'spawnSync(TEST_PYTHON3, ["-c", "import sys; print(1)"], { timeout: 5000 });\n';
+      'spawnSync(TEST_PYTHON3, ["-c", "import sys; print(1)"], { timeout: 20_000 });\n';
     expect(
       scanSourceForCrossPlatformIssues('src/p.test.ts', tinyPythonProbe),
     ).toEqual([]);
@@ -157,7 +157,9 @@ describe('lint-cross-platform 跨平台 CI 红线静态闸门', () => {
       scanSourceForCrossPlatformIssues('src/init.test.ts', safePtyInit),
     ).toEqual([]);
   });
+});
 
+describe('lint-cross-platform 跨平台测试超时闸门与全仓基线', () => {
   test('拦截扩展超时或重夹具测试文件中未显式设超时的 I/O 生命周期钩子', () => {
     const badHooks = [
       "import { afterAll, afterEach, test } from 'bun:test';",
@@ -198,6 +200,37 @@ describe('lint-cross-platform 跨平台 CI 红线静态闸门', () => {
     ].join('\n');
     expect(
       scanSourceForCrossPlatformIssues('src/safe.test.ts', safeHooks),
+    ).toEqual([]);
+  });
+
+  test('拦截测试与测试夹具中低于 10_000ms 的 spawnSync/execFileSync 子进程超时', () => {
+    const shortProbe =
+      'spawnSync(TEST_PYTHON3, ["-c", "import sys; print(1)"], { timeout: 5_000 });\n';
+    expect(
+      scanSourceForCrossPlatformIssues('src/ipc.fixtures.ts', shortProbe).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['test-subprocess-timeout']);
+
+    const shortTest = [
+      'spawnSync("/usr/bin/python3", ["-c", "import ctypes"], {',
+      '  stdio: ["ignore", "pipe", "pipe"],',
+      '  timeout: 3000,',
+      '});',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/e2e.test.ts', shortTest).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['test-subprocess-timeout']);
+
+    const safeAndIgnored = [
+      'spawnSync(TEST_PYTHON3, ["-c", "import sys; print(1)"], { timeout: 20_000 });',
+      '// xp-lint-ignore: test-subprocess-timeout',
+      'spawnSync(TEST_PYTHON3, ["-c", "import time; time.sleep(5)"], { timeout: 200 });',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/safe.test.ts', safeAndIgnored),
     ).toEqual([]);
   });
 
