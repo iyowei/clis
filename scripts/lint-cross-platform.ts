@@ -11,7 +11,8 @@
  * - darwin-usr-bin-make:     禁止测试直接调用 make 或 /usr/bin/make (macOS CI 空 HOME 下 xcrun 扫描超时);
  * - python-inline-arg:       禁止测试向 python -c 传入变量、模板或大段脚本 (Windows CreateProcessW 32KB 上限);
  * - win32-fileurltopath-host: 含 platform / win32 语境调用 fileURLToPath(url) 须显式传 { windows };
- * - pty-wizard-unisolated-probe: 经 PTY 驱动交互式 init 向导的测试须通过 PATH 桩目录隔离宿主外部探测命令 (如 macOS VM live ARP 网关)。
+ * - pty-wizard-unisolated-probe: 经 PTY 驱动交互式 init 向导的测试须通过 PATH 桩目录隔离宿主外部探测命令 (如 macOS VM live ARP 网关);
+ * - test-hook-timeout:       含扩展超时/重夹具文件的 I/O 或子进程测试钩子 (beforeEach/afterEach/beforeAll/afterAll) 须显式设 >=10_000ms 超时 (防 Bun 默认 5s 超时)。
  *
  * 用法: bun scripts/lint-cross-platform.ts
  * 退出码: 0 全绿; 1 检出违规 (逐条输出规则号、路径与行号)。
@@ -30,7 +31,8 @@ export type CrossPlatformRuleId =
   | 'darwin-usr-bin-make'
   | 'python-inline-arg'
   | 'win32-fileurltopath-host'
-  | 'pty-wizard-unisolated-probe';
+  | 'pty-wizard-unisolated-probe'
+  | 'test-hook-timeout';
 
 export interface CrossPlatformFinding {
   rule: CrossPlatformRuleId;
@@ -309,6 +311,113 @@ function checkExtendedRules(
   }
 }
 
+const HOOK_CALL_RE = /\b(beforeEach|afterEach|beforeAll|afterAll)\s*\(/;
+const HOOK_IO_RE =
+  /\b(?:rmSync|rm|rmdirSync|rmdir|mkdirSync|mkdir|writeFileSync|writeFile|cleanup|detachWithRetry|makeWorkspace|spawnSync|execFileSync|spawn|hdiutil)\b/;
+const EXTENDED_TEST_TIMEOUT_RE =
+  /,\s*(?:1\d_?000|[2-9]\d_?000|[1-6]\d\d_?000|[A-Z0-9_]*TIMEOUT[A-Z0-9_]*)\s*,?\s*\)/;
+const HEAVY_FIXTURE_RE = /\b(?:makeWideTree|hdiutil)\b/;
+
+function sliceHookArg2(
+  lines: readonly string[],
+  comma: { line: number; col: number },
+  endLine: number,
+  closeCol: number,
+): string {
+  const slice = lines.slice(comma.line, endLine + 1);
+  slice[0] = slice[0]!.slice(comma.col + 1);
+  const last = slice.length - 1;
+  const endTrim = comma.line === endLine ? closeCol - comma.col - 1 : closeCol;
+  slice[last] = slice[last]!.slice(0, Math.max(0, endTrim));
+  return slice
+    .map((line) => stripLineComment(line))
+    .join('\n')
+    .replace(/,\s*$/, '')
+    .trim();
+}
+
+function scanHookCall(
+  lines: readonly string[],
+  startIdx: number,
+  openCol: number,
+): { bodyText: string; arg2Text: string } {
+  let depth = 0;
+  let commaAt: { line: number; col: number } | null = null;
+  const parts: string[] = [];
+
+  for (let j = startIdx; j < lines.length; j += 1) {
+    const clean = stripQuotedStrings(stripLineComment(lines[j]!));
+    const colStart = j === startIdx ? openCol : 0;
+    parts.push(clean.slice(colStart));
+    for (let k = colStart; k < clean.length; k += 1) {
+      const ch = clean[k]!;
+      if (ch === '(') depth += 1;
+      else if (ch === ',' && depth === 1 && commaAt === null)
+        commaAt = { line: j, col: k };
+      else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) {
+          return {
+            bodyText: parts.join('\n'),
+            arg2Text:
+              commaAt === null ? '' : sliceHookArg2(lines, commaAt, j, k),
+          };
+        }
+      }
+    }
+  }
+  return { bodyText: parts.join('\n'), arg2Text: '' };
+}
+
+function checkTestHookTimeouts(
+  relFile: string,
+  content: string,
+  lines: readonly string[],
+  findings: CrossPlatformFinding[],
+): void {
+  if (
+    !EXTENDED_TEST_TIMEOUT_RE.test(content) &&
+    !HEAVY_FIXTURE_RE.test(content)
+  )
+    return;
+
+  let inBlockComment = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (inBlockComment) {
+      if (trimmed.includes('*/')) inBlockComment = false;
+      continue;
+    }
+    if (trimmed.startsWith('/*')) {
+      if (!trimmed.includes('*/')) inBlockComment = true;
+      continue;
+    }
+    if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
+
+    const clean = stripQuotedStrings(stripLineComment(lines[i]!));
+    const match = clean.match(HOOK_CALL_RE);
+    if (match === null || hasRuleIgnore(lines, i, 'test-hook-timeout'))
+      continue;
+
+    const openCol = match.index! + match[1]!.length;
+    const { bodyText, arg2Text } = scanHookCall(lines, i, openCol);
+    if (!HOOK_IO_RE.test(bodyText)) continue;
+
+    const validTimeout =
+      /TIMEOUT/i.test(arg2Text) ||
+      (/^\d[\d_]*$/.test(arg2Text) &&
+        Number(arg2Text.replaceAll('_', '')) >= 10_000);
+    if (!validTimeout) {
+      findings.push({
+        rule: 'test-hook-timeout',
+        file: relFile,
+        line: i + 1,
+        message: `${match[1]} 执行文件系统清理/子进程操作且所在测试含扩展超时或重夹具, 须显式传入 >= 10_000ms 超时参数 (防 CI 并发下命中 Bun 5s 默认钩子超时)`,
+      });
+    }
+  }
+}
+
 /** 扫描单份源码文本并返回跨平台红线违规项 (纯函数, 便于单测直接覆盖) */
 export function scanSourceForCrossPlatformIssues(
   relFile: string,
@@ -357,6 +466,7 @@ export function scanSourceForCrossPlatformIssues(
     checkCoreRules(ctx, findings);
     checkExtendedRules(ctx, findings);
   }
+  if (isTest) checkTestHookTimeouts(relFile, content, lines, findings);
 
   return findings;
 }
@@ -382,7 +492,7 @@ export function scanRepoCrossPlatformIssues(
 function main(): void {
   const findings = scanRepoCrossPlatformIssues();
   if (findings.length === 0) {
-    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (9 项红线规则零违规)\n');
+    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (10 项红线规则零违规)\n');
     return;
   }
   process.stderr.write(`检出 ${findings.length} 项跨平台 CI 红线违规:\n`);

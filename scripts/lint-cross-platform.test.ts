@@ -158,6 +158,49 @@ describe('lint-cross-platform 跨平台 CI 红线静态闸门', () => {
     ).toEqual([]);
   });
 
+  test('拦截扩展超时或重夹具测试文件中未显式设超时的 I/O 生命周期钩子', () => {
+    const badHooks = [
+      "import { afterAll, afterEach, test } from 'bun:test';",
+      'afterEach(async () => { await cleanup(); });',
+      'afterAll(() =>',
+      '  rmSync(root, {',
+      '    recursive: true,',
+      '    force: true,',
+      '  }),',
+      ');',
+      "test('deep tree', async () => {}, 20_000);",
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/robustness.test.ts', badHooks).map(
+        (f) => [f.rule, f.line],
+      ),
+    ).toEqual([
+      ['test-hook-timeout', 2],
+      ['test-hook-timeout', 3],
+    ]);
+
+    const shortHook = [
+      'afterEach(() => rmSync(root, { recursive: true, force: true }), 5_000);',
+      "test('slow', async () => {}, 20_000);",
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/slow.test.ts', shortHook).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['test-hook-timeout']);
+
+    const safeHooks = [
+      'const TIMEOUT_MS = 30_000;',
+      'afterEach(cleanup, 20_000);',
+      'afterAll(() => rmSync(root, RM_OPTS), TIMEOUT_MS);',
+      'afterAll(() => { mock.stop(); });',
+      "test('deep tree', async () => {}, 20_000);",
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/safe.test.ts', safeHooks),
+    ).toEqual([]);
+  });
+
   test('全仓扫描零跨平台 CI 红线违规', () => {
     expect(scanRepoCrossPlatformIssues()).toEqual([]);
   });

@@ -31,11 +31,11 @@ This block is written and re-added by `turbo` before repository-scoped commands 
 
 ## GitHub Actions 跨平台稳定性防线 (AI Agent 必守)
 
-> 远端 CI (`.github/workflows/ci.yml`) 同时在 `ubuntu-latest`、`windows-latest`、`macos-latest` 冷启动虚拟机下并发验证。所有可机检红线均已由 `scripts/ci.ts` 及配套静态闸门物理强制 (`lint:platform` 9 项跨平台红线见 [lint-cross-platform.ts](scripts/lint-cross-platform.ts)、`lint:lockfile` 锁文件同步见 [lint-lockfile.ts](scripts/lint-lockfile.ts)、`lint:refs` 文档入链与排版见 [lint-doc-references.ts](scripts/lint-doc-references.ts)、脚手架全仓登记见 `template-manifest.test.ts`、`npm pack` 发行白名单见各包 `verify-release.test.ts` 与 `readPackFiles`, 运行时隔离 `HOME` 与宿主机 `arp`/`ip` 诱饵见 [ci.ts](scripts/ci.ts)), 具体规则以各闸门源码为准, 此处不复述。每次远端 CI 出现新类型跨平台失败, 先根治再直接沉淀规则进 `scripts/ci.ts` 或静态闸门, 下方仅保留尚未静态化的跨 OS 语义与运维约定:
+> 远端 CI (`.github/workflows/ci.yml`) 同时在 `ubuntu-latest`、`windows-latest`、`macos-latest` 冷启动虚拟机下并发验证。所有可机检红线均已由 `scripts/ci.ts` 及配套静态闸门物理强制 (`lint:platform` 10 项跨平台红线见 [lint-cross-platform.ts](scripts/lint-cross-platform.ts)、`lint:lockfile` 锁文件同步见 [lint-lockfile.ts](scripts/lint-lockfile.ts)、`lint:refs` 文档入链与排版见 [lint-doc-references.ts](scripts/lint-doc-references.ts)、脚手架全仓登记见 `template-manifest.test.ts`、`npm pack` 发行白名单见各包 `verify-release.test.ts` 与 `readPackFiles`, 运行时隔离 `HOME` 与宿主机 `arp`/`ip` 诱饵见 [ci.ts](scripts/ci.ts)), 具体规则以各闸门源码为准, 此处不复述。每次远端 CI 出现新类型跨平台失败, 先根治再直接沉淀规则进 `scripts/ci.ts` 或静态闸门, 下方仅保留尚未静态化的跨 OS 语义与运维约定:
 
 1. **纯函数路径风味与平台解耦 (防本地 macOS 绿、Linux/Windows 红)**:
    - 纯函数与单测构造固定路径样例 (如 `/Users/demo/...` 或 `C:\Users\demo\...`) 时显式传 `POSIX_STYLE`/`WIN32_STYLE` 或 `path.posix`/`path.win32`, `platform` 参数须贯穿内部所有平台逻辑, Windows 盘符前缀 (如 LCOV `SF:`) 做大小写无关比对; OS 专属硬件/守护入口 (`AppleSMC` / `LaunchDaemon`) 须可注入解耦 (`platform`/`transport`/`persistOps`), 宿主机黑盒测试按 `process.platform` 守卫;
 2. **子进程时延、隔离对比与无外网约束**:
-   - 并发 3~4 核冷启动 VM 易超默认 `5s`, 外部进程与钩子显式设充裕超时 (`20_000`~`60_000ms`) 与 `stdin: 'ignore'`; 对比 `--help`/`-h` 等含隔离家目录路径的多次输出须复用同一隔离目录; 单测严禁依赖真实外网请求;
+   - 并发 3~4 核冷启动 VM 易超默认 `5s`, 外部进程显式设充裕超时 (`20_000`~`60_000ms`) 与 `stdin: 'ignore'`; 对比 `--help`/`-h` 等含隔离家目录路径的多次输出须复用同一隔离目录; 单测严禁依赖真实外网请求;
 3. **Release 半途失败后的并轨收口 (CI 无法代做的 git 运维)**:
    - 若 `.github/workflows/release.yml` 在 `@semantic-release/git` 已推入版本提交/tag 后失败, 推送修复前须先 `git fetch` 并轨再经 `bun install` 校准 `bun.lock`, 并为对应包补一条 `fix:`/`chore:` 提交触发补发。
