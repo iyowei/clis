@@ -44,7 +44,7 @@ const PERSIST_ZH: HelpCatalog = {
   ],
   envNotes: [
     { label: '数据目录', desc: '/Library/Application Support/iyowei-fan' },
-    { label: '核心文件', desc: 'state.json (预设) / fan-daemon.py (守护)' },
+    { label: '核心文件', desc: 'state.json / fan-daemon.py / fan.sock (IPC)' },
     { label: '系统服务', desc: '/Library/LaunchDaemons/com.iyowei.fan.plist' },
     { label: '运行日志', desc: '/var/log/iyowei-fan.log' },
   ],
@@ -90,7 +90,7 @@ const PERSIST_EN: HelpCatalog = {
     { label: 'Data Dir', desc: '/Library/Application Support/iyowei-fan' },
     {
       label: 'Core Files',
-      desc: 'state.json (preset) & fan-daemon.py (daemon)',
+      desc: 'state.json / fan-daemon.py / fan.sock (local IPC)',
     },
     { label: 'Plist', desc: '/Library/LaunchDaemons/com.iyowei.fan.plist' },
     { label: 'Log', desc: '/var/log/iyowei-fan.log' },

@@ -168,6 +168,12 @@ export function localizeFanError(
       return `Administrator privileges are required, but ${d.path ?? '/usr/bin/sudo'} was not found`;
     case 'sudo_denied':
       return 'Administrator privileges required (sudo authentication cancelled or denied)';
+    case 'ipc_unavailable':
+      return `Local daemon IPC socket is unavailable${d.detail ? `: ${d.detail}` : ''}`;
+    case 'ipc_untrusted':
+      return `Refused untrusted daemon IPC socket${d.path ? ` (${d.path})` : ''}${d.detail ? `: ${d.detail}` : ''}`;
+    case 'ipc_unauthorized':
+      return `Daemon IPC rejected unauthorized caller${d.detail ? `: ${d.detail}` : ''}`;
     case 'daemon_failed':
       return `LaunchDaemon operation failed${d.detail ? `: ${d.detail}` : ''}`;
     case 'state_corrupt':

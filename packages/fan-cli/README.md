@@ -23,7 +23,7 @@ This CLI is a thin parsing and rendering shell over [`@iyowei/fan`](https://www.
 ## Requirements
 
 - **Runtime & install paths**: `install.sh`, the repository POSIX wrapper `bin/fan`, and `bunx @iyowei/fan-cli` work with Bun alone or Node.js (`>= 22.18.0`) — `bunx` executes `bin/fan.mjs` directly under Bun without kernel shebang resolution. By contrast, `npx` and global installs (`npm install -g` / `bun install -g`) symlink `bin/fan.mjs` (`#!/usr/bin/env node`), requiring `node` (`engines.node >= 22.18.0`) on `PATH` for the kernel to bootstrap before switching to Bun; on pure-Bun Macs without Node, use `install.sh` (Section 1), `bunx` (Section 2), or symlink `bin/fan` (Section 4).
-- **Host platform**: macOS with AppleSMC (`IOKit`) and `/usr/bin/python3` (if Xcode Command Line Tools is not installed on a fresh Mac, run `xcode-select --install` first); write subcommands (`set`, `max`, `min`, `auto`, `apply`) and daemon install/uninstall invoke `/usr/bin/sudo` when not already root (`status` and `persist status` are read-only without `sudo`).
+- **Host platform**: macOS with AppleSMC (`IOKit`) and `/usr/bin/python3` (if Xcode Command Line Tools is not installed on a fresh Mac, run `xcode-select --install` first); `status` and `persist status` are read-only without `sudo`, and your first persisted write (`set`, `max`, `min`) or `persist install` elevates once via `/usr/bin/sudo` to start the root `LaunchDaemon`. Once running, `set`, `max`, `min`, `auto`, `--once`, and `apply` talk to a restricted local Unix domain socket (`/Library/Application Support/iyowei-fan/fan.sock`, allowlisted validated commands only, mutual UID/root verification) with no repeated `sudo` prompts (falling back to `/usr/bin/sudo` only if the daemon is not installed).
 - **Zero third-party runtime dependencies**.
 
 ## Installation
@@ -153,7 +153,7 @@ fan update
 
 > **`--json` shapes & `--` separator**:
 >
-> - **Success (`stdout`, exit `0`)**: `status` and mutation commands (`set`, `max`, `min`, `auto`, `apply`) return `FanStatusReport` (`fans`, `hotspotTempC`, `macsFanControlRunning`, `warnings`, `persisted`, plus `didPersist` / `daemonAction` on mutations); `-w --json` streams `{ timestamp, ...FanStatusReport }` JSON lines (NDJSON). `persist` returns `PersistDaemonStatus` (`installed`, `running`, `label`, `plistPath`, `daemonScriptPath`, `statePath`, `logPath`, `state`, plus optional `stateError`). Utility/meta commands (`lang`, `update`, `-V/--version`, `--help`) return `{ ok: true, ... }`.
+> - **Success (`stdout`, exit `0`)**: `status` and mutation commands (`set`, `max`, `min`, `auto`, `apply`) return `FanStatusReport` (`fans`, `hotspotTempC`, `macsFanControlRunning`, `warnings`, `persisted`, plus `didPersist` / `daemonAction` on mutations); `-w --json` streams `{ timestamp, ...FanStatusReport }` JSON lines (NDJSON). `persist` returns `PersistDaemonStatus` (`installed`, `running`, `label`, `plistPath`, `daemonScriptPath`, `statePath`, `socketPath`, `ipcReady`, `logPath`, `state`, plus optional `stateError`). Utility/meta commands (`lang`, `update`, `-V/--version`, `--help`) return `{ ok: true, ... }`.
 > - **Failure (`stderr`, exit `1`)**: always emits `{ ok: false, error: { code, message } }`.
 > - **POSIX `--`**: supported to end option parsing before positional tokens (e.g. `fan set -- 3000`); when running locally from source, invoke `./packages/fan-cli/bin/fan` so Bun itself does not strip a root leading `--`.
 

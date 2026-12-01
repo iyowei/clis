@@ -23,7 +23,7 @@
 ## 运行要求
 
 - **双运行时与装包差异**: `install.sh` 一键脚本、仓内 `bin/fan` 启动器与 `bunx @iyowei/fan-cli` 均可在纯 Bun 或纯 Node.js (`>= 22.18.0`) 环境下直接运行 (`bunx` 直接由 Bun 执行入口, 不经 OS shebang); 而 `npx` 以及 `npm install -g` / `bun install -g` 全局装包生成的符号链接指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需由 OS 内核先拉起宿主 `node` (`engines.node >= 22.18.0`; 进入后若存在 Bun 会自动切入 Bun), 纯 Bun 无 Node 的 Mac 请用「1. 一键脚本安装」、「2. `bunx`」或「4. 本地源码运行」。
-- **宿主机**: 具备 AppleSMC (`IOKit`) 与 `/usr/bin/python3` 的 macOS (全新系统如未安装 Xcode Command Line Tools, 首次调用可能提示安装, 可先执行 `xcode-select --install`); 写入子命令 (`set` / `max` / `min` / `auto` / `apply`) 与守护安装卸载在非 root 下会调用 `/usr/bin/sudo` 提权 (`status` 与 `persist status` 只读无需 `sudo`)。
+- **宿主机**: 具备 AppleSMC (`IOKit`) 与 `/usr/bin/python3` 的 macOS (全新系统如未安装 Xcode Command Line Tools, 首次调用可能提示安装, 可先执行 `xcode-select --install`); `status` 与 `persist status` 只读无需 `sudo`, 首次持久化写入 (`set` / `max` / `min`) 或 `persist install` 仅通过 1 次 `/usr/bin/sudo` 启用常驻 root `LaunchDaemon`, 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 仅放行边界校验后的白名单调速指令, 双向属主与 `getpeereid` 认证) 免重复 `sudo` 执行 (未装守护时按需回退 `/usr/bin/sudo`)。
 - **零第三方运行时依赖**。
 
 ## 安装
@@ -153,7 +153,7 @@ fan update
 
 > **--json 输出与 `--` 参数约定**:
 >
-> - **成功 (`stdout`, 退出码 `0`)**: `status` 与调速命令 (`set` / `max` / `min` / `auto` / `apply`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`, 写操作另带 `didPersist` / `daemonAction`), `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `logPath` / `state` 及可选 `stateError`); 工具与元命令 (`lang` / `update` / `-V` / `--help`) 返回 `{ ok: true, ... }`。
+> - **成功 (`stdout`, 退出码 `0`)**: `status` 与调速命令 (`set` / `max` / `min` / `auto` / `apply`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`, 写操作另带 `didPersist` / `daemonAction`), `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `socketPath` / `ipcReady` / `logPath` / `state` 及可选 `stateError`); 工具与元命令 (`lang` / `update` / `-V` / `--help`) 返回 `{ ok: true, ... }`。
 > - **失败 (`stderr`, 退出码 `1`)**: 统一输出 `{ ok: false, error: { code, message } }`。
 > - **`--` 结束选项解析**: 支持标准 POSIX `--` 将后续 token 作为位置参数处理 (如 `fan set -- 3000`); 源码态试跑建议通过 `./packages/fan-cli/bin/fan` 调用, 以免直接 `bun src/cli.ts --` 时首个 `--` 被 Bun 自身消费。
 

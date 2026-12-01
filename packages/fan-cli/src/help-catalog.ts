@@ -184,7 +184,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       label: '提权边界',
-      desc: '写转速、apply 与装卸守护调 sudo; 查询类无需提权',
+      desc: '首次写转速/装守护走 sudo; 守护就绪后走本地 IPC 免密',
     },
     {
       label: '语言偏好',
@@ -353,7 +353,7 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       label: 'Privileges',
-      desc: 'Only writes, apply, and daemon setup prompt for sudo',
+      desc: 'sudo once to start daemon; writes then use local IPC',
     },
     {
       label: 'Language',

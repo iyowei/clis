@@ -355,6 +355,29 @@ export function renderPersistStatus(
       ? `${dot} ${status.installed ? 'Installed' : 'Not installed'} · ${status.running ? 'Running' : 'Stopped'} (${status.label})`
       : `${dot} ${status.installed ? '已安装' : '未安装'} · ${status.running ? '运行中' : '未运行'} (${status.label})`;
 
+  const ipcRow: readonly [string, string, boolean?][] =
+    status.socketPath !== undefined
+      ? [
+          [
+            locale === 'en' ? 'Local IPC' : '本地通道',
+            `${
+              status.ipcReady === true
+                ? paint('●', '32', options.color)
+                : paint('○', '2', options.color)
+            } ${
+              status.ipcReady === true
+                ? t(
+                    locale,
+                    '就绪 (免 sudo 写入)',
+                    'Ready (passwordless writes)',
+                  )
+                : t(locale, '未就绪', 'Inactive')
+            } · ${paint(status.socketPath, '2', options.color)}`,
+            true,
+          ],
+        ]
+      : [];
+
   const rows: readonly [string, string, boolean?][] =
     locale === 'en'
       ? [
@@ -364,6 +387,7 @@ export function renderPersistStatus(
             'Power Policy',
             'Floor auto-boost · Auto on lid/sleep · Wake restore',
           ],
+          ...ipcRow,
           ['State File', status.statePath],
           ['Daemon Script', status.daemonScriptPath],
           ['Launchd Plist', status.plistPath],
@@ -373,6 +397,7 @@ export function renderPersistStatus(
           ['运行状态', stateLabel, true],
           ['已存预设', stateSummary],
           ['守护策略', '保底下限高温提速 · 合盖/睡眠停转 · 唤醒恢复'],
+          ...ipcRow,
           ['状态文件', status.statePath],
           ['守护脚本', status.daemonScriptPath],
           ['服务配置', status.plistPath],

@@ -238,6 +238,33 @@ describe('renderPersistStatus、告警本地化与 watch 行', () => {
     expect(corruptZh).toContain('状态文件异常');
     expect(corruptEn).toContain('Corrupted / unreadable');
     expect(corruptEn).toContain('State file error');
+
+    const withIpc: PersistDaemonStatus = {
+      ...status,
+      socketPath: '/Library/Application Support/iyowei-fan/fan.sock',
+      ipcReady: true,
+    };
+    const ipcZhPlain = renderPersistStatus(withIpc, {
+      color: false,
+      json: false,
+      locale: 'zh',
+    });
+    const ipcZhColor = renderPersistStatus(withIpc, {
+      color: true,
+      json: false,
+      locale: 'zh',
+    });
+    expect(stripAnsi(ipcZhColor)).toBe(ipcZhPlain);
+    expect(ipcZhPlain).toContain('本地通道');
+    expect(ipcZhPlain).toContain('就绪 (免 sudo 写入)');
+    expect(ipcZhPlain).toContain('fan.sock');
+
+    const ipcEnPlain = renderPersistStatus(
+      { ...withIpc, ipcReady: false },
+      { color: false, json: false, locale: 'en' },
+    );
+    expect(ipcEnPlain).toContain('Local IPC');
+    expect(ipcEnPlain).toContain('Inactive');
   });
 
   test('STATE_CORRUPT 与 EXTERNAL_AUTO_OVERRIDE 告警支持中英文渲染且列宽受控', () => {

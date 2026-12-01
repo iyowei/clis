@@ -1,0 +1,190 @@
+/**
+ * `@iyowei/fan-cli` 本地守护 IPC 路由与 fail-closed 双语错误回归测试。
+ */
+import { describe, expect, test } from 'bun:test';
+
+import {
+  type FanDaemonIpc,
+  FanError,
+  type FanInfo,
+  type FanPersistedState,
+  type FanStateStore,
+  type FanTransport,
+  type PersistDaemonStatus,
+} from '@iyowei/fan';
+
+import { type PersistDaemonOps, runCli } from './cli.ts';
+
+function makeFans(mode: 'auto' | 'manual', targetRpm: number): FanInfo[] {
+  return [
+    {
+      index: 0,
+      actualRpm: targetRpm,
+      targetRpm,
+      minRpm: 1350,
+      maxRpm: 6250,
+      mode,
+      percent: mode === 'auto' ? 0 : 100,
+    },
+  ];
+}
+
+function makeStubPersistOps(): PersistDaemonOps {
+  const status: PersistDaemonStatus = {
+    installed: true,
+    running: true,
+    label: 'com.iyowei.fan',
+    plistPath: '/stub/com.iyowei.fan.plist',
+    daemonScriptPath: '/stub/fan-daemon.py',
+    statePath: '/stub/state.json',
+    socketPath: '/stub/fan.sock',
+    ipcReady: true,
+    logPath: '/stub/fan.log',
+    state: null,
+  };
+  return {
+    getStatus: () => status,
+    install: () => status,
+    uninstall: () => ({ ...status, installed: false, running: false }),
+    ensure: () => ({ status, action: 'unchanged' }),
+  };
+}
+
+describe('fan-cli 本地守护 IPC 路由与 fail-closed 错误面', () => {
+  test('daemonIpc 就绪时 max / auto / set --once 全部经 IPC 完成且零直连 sudo 写入', async () => {
+    let curFans = makeFans('auto', 0);
+    let saved: FanPersistedState | null = null;
+    const ipcCalls: Array<{ persist: boolean; kinds: string[] }> = [];
+
+    const transport: FanTransport = {
+      readFans: () => curFans.map((f) => ({ ...f })),
+      applyWrites() {
+        throw new Error('Must not call direct sudo transport when IPC ready');
+      },
+      isMacsFanControlRunning: () => false,
+    };
+    const stateStore: FanStateStore = {
+      path: '/stub/state.json',
+      read: () => saved,
+      write() {
+        throw new Error('Must not call direct sudo stateStore when IPC ready');
+      },
+    };
+    const daemonIpc: FanDaemonIpc = {
+      socketPath: '/stub/fan.sock',
+      ping: () => true,
+      waitReady: () => true,
+      mutate(input) {
+        ipcCalls.push({
+          persist: input.persist,
+          kinds: input.requests.map((r) => r.kind),
+        });
+        const first = input.requests[0]!;
+        curFans =
+          first.kind === 'auto'
+            ? makeFans('auto', 0)
+            : makeFans('manual', first.targetRpm);
+        if (input.persist && input.updates !== undefined) {
+          saved = {
+            version: 1,
+            updatedAt: '2026-12-01T00:00:00Z',
+            fans: { ...saved?.fans, ...input.updates },
+          };
+        }
+        return {
+          fans: curFans,
+          hotspotTempC: 55.2,
+          persisted: input.persist ? saved : undefined,
+          didPersist: input.persist,
+        };
+      },
+    };
+
+    const run = async (argv: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(argv, {
+        transport,
+        stateStore,
+        daemonIpc,
+        persistOps: makeStubPersistOps(),
+        platform: 'darwin',
+        locale: 'en',
+        stdoutColor: false,
+        stderrColor: false,
+        liveSettle: false,
+        out: (line) => out.push(line),
+        err: (line) => err.push(line),
+      });
+      return { code, out: out.join('\n'), err: err.join('\n') };
+    };
+
+    const maxRes = await run(['max', '--json']);
+    expect(maxRes.code).toBe(0);
+    expect(JSON.parse(maxRes.out).didPersist).toBe(true);
+
+    const autoRes = await run(['auto', '--json']);
+    expect(autoRes.code).toBe(0);
+    expect(JSON.parse(autoRes.out).fans[0].mode).toBe('auto');
+
+    const onceRes = await run(['set', '4000', '--once', '--json']);
+    expect(onceRes.code).toBe(0);
+    expect(JSON.parse(onceRes.out).didPersist).toBe(false);
+
+    expect(ipcCalls).toEqual([
+      { persist: true, kinds: ['manual'] },
+      { persist: true, kinds: ['auto'] },
+      { persist: false, kinds: ['manual'] },
+    ]);
+  });
+
+  test('IPC 安全校验失败 (ipc_untrusted / ipc_unauthorized) 时 fail-closed 退 1 并输出双语结构化错误', async () => {
+    const transport: FanTransport = {
+      readFans: () => makeFans('auto', 0),
+      applyWrites() {
+        throw new Error('Must not fall back to sudo on ipc_untrusted');
+      },
+      isMacsFanControlRunning: () => false,
+    };
+    const badIpc: FanDaemonIpc = {
+      socketPath: '/tmp/rogue.sock',
+      ping: () => false,
+      waitReady: () => false,
+      mutate() {
+        throw new FanError(
+          'PERMISSION_DENIED',
+          '拒绝非 root 套接字: /tmp/rogue.sock',
+          {
+            details: {
+              reason: 'ipc_untrusted',
+              path: '/tmp/rogue.sock',
+              detail: 'untrusted socket ownership/mode',
+            },
+          },
+        );
+      },
+    };
+
+    const errEn: string[] = [];
+    const codeEn = await runCli(['auto', '--once', '--json'], {
+      transport,
+      daemonIpc: badIpc,
+      persistOps: makeStubPersistOps(),
+      platform: 'darwin',
+      locale: 'en',
+      stdoutColor: false,
+      stderrColor: false,
+      out: () => {},
+      err: (line) => errEn.push(line),
+    });
+    expect(codeEn).toBe(1);
+    const parsedEn = JSON.parse(errEn.join('\n')) as {
+      ok: boolean;
+      error: { code: string; message: string };
+    };
+    expect(parsedEn.ok).toBe(false);
+    expect(parsedEn.error.code).toBe('PERMISSION_DENIED');
+    expect(parsedEn.error.message).toContain('Refused untrusted daemon IPC');
+    expect(parsedEn.error.message).toContain('/tmp/rogue.sock');
+  });
+});

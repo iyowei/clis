@@ -13,6 +13,7 @@ import {
 import { runSelfUpdate } from '@iyowei/cli-updater';
 import {
   type FanController,
+  type FanDaemonIpc,
   type FanStateStore,
   type FanStatusReport,
   type FanTransport,
@@ -20,6 +21,7 @@ import {
   type PersistDaemonSyncResult,
   createAppleSmcTransport,
   createFanController,
+  createMacOsDaemonIpc,
   createMacOsFanStateStore,
   ensurePersistDaemon,
   getPersistDaemonStatus,
@@ -56,6 +58,7 @@ export interface PersistDaemonOps {
 export interface CliDeps {
   transport?: FanTransport;
   stateStore?: FanStateStore;
+  daemonIpc?: FanDaemonIpc | false;
   persistOps?: PersistDaemonOps;
   stdoutColor?: boolean;
   stderrColor?: boolean;
@@ -181,9 +184,16 @@ async function runControllerFlow(ctx: {
     (deps.transport === undefined && isDarwinHost
       ? createMacOsFanStateStore({ platform: hostPlatform, env })
       : undefined);
+  let resolvedDaemonIpc: FanDaemonIpc | false = false;
+  if (deps.daemonIpc !== undefined) {
+    resolvedDaemonIpc = deps.daemonIpc;
+  } else if (deps.transport === undefined && isDarwinHost) {
+    resolvedDaemonIpc = createMacOsDaemonIpc({ platform: hostPlatform, env });
+  }
   const controller = createFanController({
     transport: resolvedTransport,
     stateStore: resolvedStateStore,
+    daemonIpc: resolvedDaemonIpc,
     ensureDaemon: shouldManageDaemon ? ensureFromOps : false,
     platform: hostPlatform,
   });
