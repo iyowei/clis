@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Ffan)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](https://github.com/iyowei/clis/blob/main/packages/fan/README.zh-CN.md)
 
 Programmable API for reading and manually controlling Apple Silicon / Mac fan speeds via AppleSMC IOKit with zero third-party runtime dependencies, requiring no Macs Fan Control installation. Mutating operations (`set`, `max`, `min`, `auto`) automatically persist target configurations to `/Library/Application Support/iyowei-fan/state.json` by default (unless `persist: false`), and persistent manual speed commands (`set`, `max`, `min` without `persist: false`) automatically ensure the `com.iyowei.fan` `LaunchDaemon` is installed and up to date: `set` and `min` act as a **minimum speed floor** by default (automatically ramping fans higher when SoC temperatures rise and returning to your floor as it cools; pass `fixed: true` to lock a constant RPM), while releasing fans back to system `auto` on lid close (without an external display), system sleep, and background `DarkWake`, then restoring saved speeds on lid open / wake and boot.
 

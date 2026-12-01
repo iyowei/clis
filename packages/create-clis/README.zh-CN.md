@@ -3,7 +3,7 @@
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
 [![npm](https://img.shields.io/npm/v/create-clis)](https://www.npmjs.com/package/create-clis)
 
-[English](README.md) | **中文**
+[English](https://github.com/iyowei/clis/blob/main/packages/create-clis/README.md) | **中文**
 
 从本仓骨架的泛化快照生成一个独立的新 clis 集合仓: 带能力档位与通用词汇, 开箱就是一条全绿的 CI。
 

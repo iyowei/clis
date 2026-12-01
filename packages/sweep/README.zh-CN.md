@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Fsweep)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-[English](README.md) | **中文**
+[English](https://github.com/iyowei/clis/blob/main/packages/sweep/README.md) | **中文**
 
 通用工作区级多技术栈清理器的可编程 API: 扫描、项目锚定核验、体积核算、三端零依赖回收站与安全删除, 覆盖 Node.js、Rust、Python、Java、C/C++ 构建与缓存产物、系统元数据垃圾文件以及自定义规则, 且全程零第三方运行时依赖。CLI 包 ([`@iyowei/sweep-cli`](https://www.npmjs.com/package/@iyowei/sweep-cli), 命令 `sweep`) 只是套在这套 API 外面的渲染与交互薄壳。
 

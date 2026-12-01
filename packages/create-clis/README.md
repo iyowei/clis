@@ -3,7 +3,7 @@
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
 [![npm](https://img.shields.io/npm/v/create-clis)](https://www.npmjs.com/package/create-clis)
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](https://github.com/iyowei/clis/blob/main/packages/create-clis/README.zh-CN.md)
 
 Scaffold a standalone clis collection repository from the clis skeleton snapshot: capability tiers, generic vocabulary, and a green CI out of the box.
 

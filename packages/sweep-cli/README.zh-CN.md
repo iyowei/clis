@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Fsweep-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-[English](README.md) | **中文**
+[English](https://github.com/iyowei/clis/blob/main/packages/sweep-cli/README.md) | **中文**
 
 通用工作区级多技术栈清理工具 (`sweep`): 一次扫描多个工作区根目录, 统一识别 Node.js、Rust、Python、Java、C/C++ 构建与依赖产物、系统元数据垃圾文件以及你的自定义规则, 先预览体积与动作, 确认后再安全移入回收站或批量删除。
 

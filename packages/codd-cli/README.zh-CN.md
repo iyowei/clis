@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/@iyowei/codd-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-[English](README.md) | **中文**
+[English](https://github.com/iyowei/clis/blob/main/packages/codd-cli/README.md) | **中文**
 
 模板化 MongoDB 9.0 高性能部署装配 CLI (`codd`), 面向 Podman (Linux / macOS) 与 Kubernetes (Helm): 根据服务器 CPU、内存、硬盘与读写特征确定性推导缓存、连接数、oplog、全链路压缩与句柄上限, 一键导出干净、自包含且 100% 零命名冲突的上线部署包。
 

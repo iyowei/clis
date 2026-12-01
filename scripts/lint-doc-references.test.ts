@@ -110,20 +110,25 @@ describe('相对链接', () => {
     );
   });
 
-  test('包根 README 禁止逃出包目录的相对链接 (防 npm 404); 包内链接与 GitHub URL 放行', () => {
+  test('包根 README 禁止逃出包目录的相对链接与相对 README 语言链接 (防 npmjs 404/误跳根仓); 完整 GitHub URL 放行', () => {
     const root = makeRoot({
       'docs/guide.md': '# Guide\n',
+      'packages/demo/LICENSE': 'MIT\n',
       'packages/demo/README.md': [
         '[外逃](../../docs/guide.md)',
-        '[包内](README.zh-CN.md)',
+        '[相对中文](README.zh-CN.md)',
+        '[协议](LICENSE)',
+        '[中文](https://github.com/iyowei/clis/blob/main/packages/demo/README.zh-CN.md)',
         '[绝对](https://github.com/iyowei/clis/blob/main/docs/guide.md)',
       ].join('\n'),
       'packages/demo/README.zh-CN.md': '# 中文\n',
     });
     const issues = findAllIssues(root).filter((f) => f.kind === 'link');
-    expect(issues).toHaveLength(1);
-    expect(issues[0]!.file).toBe('packages/demo/README.md');
-    expect(issues[0]!.reference).toBe('../../docs/guide.md');
+    expect(issues).toHaveLength(2);
+    expect(issues.map((i) => i.reference)).toEqual([
+      '../../docs/guide.md',
+      'README.zh-CN.md',
+    ]);
   });
 
   test('包根 README 指向未纳入 package.json files 的包内文档亮红灯, npm 强制项与白名单项放行', () => {
@@ -136,7 +141,7 @@ describe('相对链接', () => {
       'packages/demo/README.zh-CN.md': '# 中文\n',
       'packages/demo/docs/README.md': '# 内部文档\n',
       'packages/demo/README.md': [
-        '[中文](README.zh-CN.md)',
+        '[中文](https://github.com/iyowei/clis/blob/main/packages/demo/README.zh-CN.md)',
         '[协议](LICENSE)',
         '[未发布文档](docs/README.md)',
       ].join('\n'),

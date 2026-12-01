@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Fwake)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-[English](README.md) | **中文**
+[English](https://github.com/iyowei/clis/blob/main/packages/wake/README.md) | **中文**
 
 零第三方依赖的双运行时 Wake-on-LAN 可编程 API, 内置真实局域网 IPv4 子网过滤广播、按序故障转移的无 shell 注入 SSH 中继、TCP 就绪轮询及跨平台 ARP 邻接表发现。
 

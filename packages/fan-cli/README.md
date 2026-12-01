@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Ffan-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](https://github.com/iyowei/clis/blob/main/packages/fan-cli/README.zh-CN.md)
 
 Command-line tool (`fan`) to inspect and control Apple Silicon / Mac fan speeds via AppleSMC IOKit with zero third-party runtime dependencies. **No need to install Macs Fan Control or any GUI fan utility**; just run `fan set 3000` or `fan max` to tune system fan speeds directly. By default, `fan set` and `fan min` persist your target as a **minimum speed floor** (holding at least that RPM while automatically ramping higher when CPU/GPU temperatures rise, or pass `--fixed` to lock a constant RPM) and ensure the built-in `LaunchDaemon` is active so fans return to system `auto` (stop spinning) when closing the lid without an external display or entering sleep, then restore on lid open / wake and reboot (pass `--once` for temporary overrides).
 

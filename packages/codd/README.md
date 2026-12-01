@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/@iyowei/codd)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](https://github.com/iyowei/clis/blob/main/packages/codd/README.zh-CN.md)
 
 Programmable API and template assets for template-driven MongoDB 9.0 provisioning on Podman (Linux / macOS) and Kubernetes (Helm): deterministic hardware sizing formulas, strict manifest validation, and 100% collision-free fingerprint isolation.
 

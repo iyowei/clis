@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Fsweep)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](https://github.com/iyowei/clis/blob/main/packages/sweep/README.zh-CN.md)
 
 Programmable API for general-purpose, workspace-level multi-toolchain cleanup: scan, anchor-verify, measure, move to trash, or safely delete artifacts across Node.js, Rust, Python, Java, C/C++, OS junk files, and custom rules, all with zero third-party runtime dependencies. The CLI package ([`@iyowei/sweep-cli`](https://www.npmjs.com/package/@iyowei/sweep-cli), command `sweep`) is a thin interactive shell over this API.
 

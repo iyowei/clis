@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Ffan-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-[English](README.md) | **中文**
+[English](https://github.com/iyowei/clis/blob/main/packages/fan-cli/README.md) | **中文**
 
 用于查看与控制 Apple Silicon / Mac 风扇转速的命令行工具 (`fan`), 直接通过 AppleSMC IOKit 读写风扇键, 零第三方运行时依赖。**无需安装 Macs Fan Control 等第三方 GUI 软件**, 只需直接执行 `fan set 3000`、`fan max` 或 `fan auto` 即可设置并恢复系统风扇转速。调速操作**默认持久化保存** (`--once` 可临时生效不保存) 并自动确保内置守护服务就绪: **`fan set` 与 `fan min` 默认作为「保底下限」(平时不低于设定阈值, 芯片升温需要更快风量时自动提速, 降温后回落; 传 `--fixed` 可锁死恒定转速), 无外接屏合盖或进入睡眠时自动交还系统 `auto` 停转 (外接显示器合盖办公保留转速), 开盖/唤醒与开机重启后自动恢复**。
 

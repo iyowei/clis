@@ -55,6 +55,7 @@ const NATURAL_DOC_RE =
 const NPM_ALWAYS_RE =
   /^(?:package\.json|readme(?:\.[^/]+)?|license(?:\.[^/]+)?|licence(?:\.[^/]+)?|changelog(?:\.[^/]+)?|history(?:\.[^/]+)?|changes(?:\.[^/]+)?)$/i;
 const PKG_README_RE = /^packages\/[^/]+\/README(?:\.[^/]+)?\.md$/;
+const SIBLING_README_RE = /^README(?:\.[^/]+)?\.md$/i;
 const TYPO_EXEMPT_RE = /^(?:CHANGELOG|CODE_OF_CONDUCT|.*\/CHANGELOG)\.md$/;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const TYPO_GLOBAL_RE = /\u2014\u2014|\u2014|[\uff0c\uff1a\uff1b\uff08\uff09]/g;
@@ -175,6 +176,9 @@ function checkPkgReadmeTarget(
   const relPkg = relative(pkgRootAbs, target).replaceAll('\\', '/');
   if (decoded.startsWith('/') || relPkg.startsWith('..')) {
     return '包根 README 禁止逃出包根的相对链接 (请用 GitHub URL)';
+  }
+  if (SIBLING_README_RE.test(relPkg)) {
+    return '包根 README 禁止使用相对 README 链接 (npmjs.com 会误跳至仓库根目录, 请改用完整 GitHub URL)';
   }
   return isPublishedInPkg(relPkg, readPkgWhitelist(pkgRootAbs))
     ? null

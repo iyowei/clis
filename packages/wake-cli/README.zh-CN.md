@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Fwake-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-[English](README.md) | **中文**
+[English](https://github.com/iyowei/clis/blob/main/packages/wake-cli/README.md) | **中文**
 
 `wake` 是一个跨平台远程开机命令行工具 (`Wake-on-LAN`, 简称 `WoL`), 零第三方运行时依赖。不管你和目标电脑在不在同一个路由器下面, 它都能帮你把睡着或关机的电脑叫醒, 并自动等到对方 SSH / 指定端口通了才返回。
 

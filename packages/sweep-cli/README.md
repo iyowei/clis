@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Fsweep-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](https://github.com/iyowei/clis/blob/main/packages/sweep-cli/README.zh-CN.md)
 
 A general-purpose, workspace-level multi-toolchain cleaner (`sweep`): scan multiple roots in one pass for Node.js, Rust, Python, Java, C/C++ build artifacts and caches, OS junk files, and your own custom rules; preview first with sizes, then safely move to trash or delete in bulk.
 

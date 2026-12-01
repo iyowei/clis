@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/@iyowei/codd)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-[English](README.md) | **中文**
+[English](https://github.com/iyowei/clis/blob/main/packages/codd/README.md) | **中文**
 
 模板化 MongoDB 9.0 部署装配的可编程 API 与模板资产包, 面向 Podman (Linux / macOS) 与 Kubernetes (Helm): 根据硬件规格确定性推算 WiredTiger 缓存、连接数、oplog、全链路压缩与句柄上限, 输出 100% 零命名冲突的自包含部署包。
 

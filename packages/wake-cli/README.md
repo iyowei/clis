@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Fwake-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](https://github.com/iyowei/clis/blob/main/packages/wake-cli/README.zh-CN.md)
 
 `wake` is a cross-platform Wake-on-LAN (`WoL`) CLI with zero third-party runtime dependencies. It wakes sleeping or powered-off computers on your local network or across subnets via always-on SSH jump hosts (`--relay`), and waits until SSH or any chosen TCP port responds before returning.
 

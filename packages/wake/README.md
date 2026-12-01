@@ -6,7 +6,7 @@
 ![node](https://img.shields.io/node/v/%40iyowei%2Fwake)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](https://github.com/iyowei/clis/blob/main/packages/wake/README.zh-CN.md)
 
 Zero-dependency, dual-runtime Wake-on-LAN programmable API featuring subnet-aware local IPv4 UDP broadcast selection, ordered SSH relay failover (using strict argument allowlisting with zero shell interpolation), TCP readiness polling, and cross-platform ARP neighbor discovery.
 
