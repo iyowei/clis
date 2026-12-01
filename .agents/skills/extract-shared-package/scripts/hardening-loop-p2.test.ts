@@ -36,7 +36,7 @@ afterAll(() => {
   for (const dir of tmpRoots) {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('Harden-Loop Slice 4 回归测试 [HL-R4]', () => {
   test('[HL-R4-1] package-lint 拦截 template-manifest 前缀子串误放行, 且 verifyPack 在隔离环境回退 bun pm pack 并检出缺失 .d.ts', () => {

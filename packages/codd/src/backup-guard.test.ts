@@ -59,7 +59,7 @@ afterEach(() => {
       retryDelay: 50,
     });
   }
-});
+}, 30_000);
 
 describe('备份四重磁盘防爆守卫 (lib.ts)', () => {
   test('cleanStalePartials 仅清理超过阈值的僵尸 .partial, 保留活跃半成品与正常归档', async () => {

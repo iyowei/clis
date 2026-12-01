@@ -44,7 +44,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'fan-daemon-test-'));

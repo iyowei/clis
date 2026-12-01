@@ -37,12 +37,12 @@ buildTemplate({
   original: ORIGINAL,
 });
 
-afterAll(() => rmSync(TEMPLATE_ROOT, RM_OPTS));
+afterAll(() => rmSync(TEMPLATE_ROOT, RM_OPTS), TIMEOUT_MS);
 
 const createdRoots: string[] = [];
 afterEach(() => {
   for (const root of createdRoots.splice(0)) rmSync(root, RM_OPTS);
-});
+}, TIMEOUT_MS);
 
 function makeTarget(label: string): string {
   const root = makeTmpRoot(`create-clis-gen-${label}-`);

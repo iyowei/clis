@@ -73,7 +73,7 @@ afterAll(() => {
   for (const dir of tmpRoots) {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('Slice 6 端到端黑盒闭环、residue 台账隔离与错误格式化 [R6-1]', () => {
   test('[R6-1] residue 提交写 status=cleaned 不污染 extractedPackages; 省 --round 时 verify-round 自动校验活跃检查点; 禁 --into 混用与裸栈报错', () => {

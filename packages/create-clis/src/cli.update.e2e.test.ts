@@ -33,14 +33,16 @@ afterEach(() => {
       retryDelay: 100,
     });
   }
-});
-afterAll(() =>
-  rmSync(TEMPLATE_ROOT, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 100,
-  }),
+}, 30_000);
+afterAll(
+  () =>
+    rmSync(TEMPLATE_ROOT, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    }),
+  30_000,
 );
 
 describe('create-clis 版本与 update 子命令', () => {

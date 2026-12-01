@@ -49,7 +49,7 @@ afterEach(() => {
   for (const d of tempDirs.splice(0)) {
     rmSync(d, { recursive: true, force: true });
   }
-});
+}, 20_000);
 
 function createStubTransport(): FanTransport {
   const sample: FanInfo = {

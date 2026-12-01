@@ -32,7 +32,7 @@ const realpathNative = realpathSync.native ?? realpathSync;
 const ISOLATED_HOME = mkdtempSync(join(tmpdir(), 'wake-smoke-home-'));
 afterAll(() => {
   rmSync(ISOLATED_HOME, { recursive: true, force: true });
-});
+}, 30_000);
 
 function isolatedEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {

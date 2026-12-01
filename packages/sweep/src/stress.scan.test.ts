@@ -111,7 +111,7 @@ describe('长跑压力 [scan-prune / scan-parallel]', () => {
 
   afterAll(async () => {
     await workspace.cleanup();
-  });
+  }, TEST_TIMEOUT_MS);
 
   test(
     '两候选在中等规模下命中一致且全程不崩',

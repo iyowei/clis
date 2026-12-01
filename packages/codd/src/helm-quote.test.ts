@@ -29,7 +29,7 @@ afterEach(() => {
       retryDelay: 50,
     });
   }
-});
+}, 30_000);
 
 describe('Helm 模板数字/布尔 releaseName 引号防护', () => {
   test("releaseName='2026' 与 releaseName='true' 生成产物中模板全含 | quote 且 values 字段带引号", () => {

@@ -60,7 +60,7 @@ afterEach(async () => {
   modeRestores.length = 0;
   await Promise.all(workspaces.map((workspace) => workspace.cleanup()));
   workspaces.length = 0;
-});
+}, 30_000);
 
 /** 只探存在性, 不抛 */
 const exists = (p: string) =>

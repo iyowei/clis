@@ -76,13 +76,15 @@ buildTemplate({
   original: ORIGINAL,
 });
 
-afterAll(() =>
-  rmSync(TEMPLATE_ROOT, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 100,
-  }),
+afterAll(
+  () =>
+    rmSync(TEMPLATE_ROOT, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    }),
+  TIMEOUT_MS,
 );
 
 /** 变量零残留判据 (与引擎同源): 五个占位形态 + 裸 slug 组合形态 */
@@ -118,7 +120,7 @@ afterEach(() => {
       retryDelay: 100,
     });
   }
-});
+}, TIMEOUT_MS);
 
 /** 建一个用例工作区: home 作为隔离 HOME, target 作为生成目标 (basename 即项目名) */
 function makeCase(label: string): { home: string; target: string } {

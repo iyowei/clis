@@ -35,7 +35,7 @@ function makeRoot(files: Record<string, string>): string {
 }
 afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
-});
+}, 30_000);
 
 describe('extractTsBlocks', () => {
   test('取出 ```ts 块并给出内容首行行号 (1 起), 支持列表缩进与四反引号开围栏', () => {

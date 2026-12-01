@@ -27,7 +27,7 @@ const PKG_VERSION = (
 const ISOLATED_HOME = mkdtempSync(join(tmpdir(), 'wake-e2e-home-'));
 afterAll(() => {
   rmSync(ISOLATED_HOME, { recursive: true, force: true });
-});
+}, 30_000);
 
 function buildEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {

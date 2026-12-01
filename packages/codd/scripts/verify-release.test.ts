@@ -77,7 +77,7 @@ describe('模板资产构建与 .d.ts 后处理', () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
-  });
+  }, 30_000);
 
   test('toPosixPath 统一反斜杠为 POSIX 分隔符, buildCoddAssets 转换隐藏载体并产出清单', () => {
     expect(toPosixPath('podman\\.env.tmpl')).toBe('podman/.env.tmpl');
@@ -299,7 +299,7 @@ describe('collectFacts 临时仓库集成采集', () => {
         maxRetries: 5,
         retryDelay: 100,
       });
-  });
+  }, 30_000);
 
   test('临时仓库能正确读取 git 事实、entry 摘要、递归 .d.ts 命中与 pack 清单', () => {
     const root = mkdtempSync(join(tmpdir(), 'codd-api-facts-'));

@@ -32,7 +32,7 @@ const isRoot =
   (typeof process.getuid === 'function' && process.getuid() === 0);
 
 const { make, cleanup } = createWorkspaceTracker();
-afterEach(cleanup);
+afterEach(cleanup, PTY_TEST_TIMEOUT_MS);
 
 /** 预览 / 参数 / 安全闸面 (无 pty 依赖) 的用例组, 逐 runner 注册 */
 function definePreviewCases(runner: string, available: boolean): void {

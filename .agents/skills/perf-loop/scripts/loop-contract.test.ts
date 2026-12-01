@@ -49,7 +49,7 @@ const createdRoots: string[] = [];
 
 afterAll(() => {
   for (const dir of createdRoots) rmSync(dir, { recursive: true, force: true });
-});
+}, 30_000);
 
 function validateObj(
   obj: Record<string, unknown>,

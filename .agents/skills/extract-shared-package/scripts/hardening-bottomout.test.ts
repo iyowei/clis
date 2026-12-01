@@ -60,7 +60,7 @@ afterAll(() => {
   for (const dir of createdRoots) {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('验底红军加固回归测试 [BO-1 ~ BO-2]', () => {
   test('[BO-1] assertInsideRepo 封死仓外软链目录内的相对悬空软链逃逸与反斜杠穿越', () => {

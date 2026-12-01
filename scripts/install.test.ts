@@ -29,7 +29,7 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同', () => {
   test('所有带 bin 的工作区 CLI 包均提供独立前缀封装与完整自定义 URL 支持', () => {

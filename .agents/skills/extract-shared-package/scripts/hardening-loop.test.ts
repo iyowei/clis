@@ -79,7 +79,7 @@ afterAll(() => {
   for (const dir of tmpRoots) {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('Harden-Loop Slice 1 回归测试 [HL-R1]', () => {
   test('[HL-R1-1] runWorkspaceCiVerify 遇损坏或非对象根 package.json 必须非零失败而非静默放行', () => {

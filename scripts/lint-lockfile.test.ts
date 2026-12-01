@@ -64,7 +64,7 @@ afterEach(() => {
       retryDelay: 100,
     });
   }
-});
+}, 30_000);
 
 describe('lint-lockfile 锁文件一致性闸门', () => {
   test('真实仓库 bun.lock 与全部工作区 package.json 一致', () => {

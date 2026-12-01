@@ -24,7 +24,7 @@ import {
 } from './cli.e2e.fixtures.ts';
 
 const { make, cleanup } = createWorkspaceTracker();
-afterEach(cleanup);
+afterEach(cleanup, PTY_TEST_TIMEOUT_MS);
 
 function seedExistingConfig(
   home: string,

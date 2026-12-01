@@ -41,7 +41,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('fan-daemon.py 温控边界对抗回归', () => {
   test.skipIf(TEST_PYTHON3 === null)(

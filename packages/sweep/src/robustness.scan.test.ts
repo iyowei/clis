@@ -38,7 +38,7 @@ async function make(spec: WorkspaceSpec): Promise<Workspace> {
 afterEach(async () => {
   await Promise.all(workspaces.map((workspace) => workspace.cleanup()));
   workspaces.length = 0;
-});
+}, 30_000);
 
 for (const scanner of candidates) {
   describe(`鲁棒性 [${scanner.name}]`, () => {

@@ -164,7 +164,7 @@ afterAll(() => {
       force: true,
     });
   }
-});
+}, 30_000);
 
 describe('P0 台账状态机与冷静期保护', () => {
   test('[P0-1/P0-4] upsertLedgerRecord 保留 degenerationWatches, 且已 accepted 消费方全接入时抑制旧簇', () => {

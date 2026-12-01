@@ -80,7 +80,7 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
-});
+}, PTY_TIMEOUT_MS);
 
 function buildIsolatedEnv(
   home: string,

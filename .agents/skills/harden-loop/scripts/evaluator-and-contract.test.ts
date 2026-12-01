@@ -195,7 +195,7 @@ function validateSchema(
 
 afterAll(() => {
   for (const d of created) rmSync(d, { recursive: true, force: true });
-});
+}, 30_000);
 
 describe('harden-loop evaluate 先红后绿、越界拦截、回滚与原子提交 E2E', () => {
   test('拦截假回归测试 (先红后绿失败 + 第 2 次自动回滚), 真实修复通过先红后绿且原子提交不碰 AGENTS.md', () => {

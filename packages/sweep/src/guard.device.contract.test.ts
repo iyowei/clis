@@ -33,7 +33,7 @@ async function make(spec: WorkspaceSpec): Promise<Workspace> {
 afterEach(async () => {
   await Promise.all(workspaces.map((workspace) => workspace.cleanup()));
   workspaces.length = 0;
-});
+}, 30_000);
 
 /** 设备号探针的注入工厂 (纯函数): 记录调用序列, 未登记路径返回 null */
 function makeProbe(devices: Record<string, number>): {

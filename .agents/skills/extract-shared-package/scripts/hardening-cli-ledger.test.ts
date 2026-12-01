@@ -71,7 +71,7 @@ afterAll(() => {
     rmSync(dir, { recursive: true, force: true });
     rmSync(resolveHomeTmpBase(dir), { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('Slice 5 事务检查点防线 [R5-1]', () => {
   test('[R5-1] 事务防误删已有目录、禁二次回滚、禁向已闭轮次补备份、禁目录备份、防 roundId 穿越与空 HOME 回退', () => {

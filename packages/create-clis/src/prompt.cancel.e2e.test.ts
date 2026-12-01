@@ -44,7 +44,7 @@ afterEach(() => {
   while (tempRoots.length > 0) {
     rmSync(tempRoots.pop()!, { recursive: true, force: true });
   }
-});
+}, PTY_TIMEOUT_MS);
 
 function buildEnv(home: string): Record<string, string> {
   const blocked = new Set([

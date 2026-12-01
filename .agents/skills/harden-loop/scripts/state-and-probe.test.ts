@@ -65,7 +65,7 @@ function restoreTmpBase(prev: string | undefined): void {
 
 afterAll(() => {
   for (const d of created) rmSync(d, { recursive: true, force: true });
-});
+}, 30_000);
 
 describe('harden-loop 磁盘状态机、反伪收敛门禁与指纹锁解封', () => {
   test('物理阻止无探针关轮、阻止未核销攻击面关轮、实跑隔离探针后推进 cleanStreak 至 CONVERGED', () => {
