@@ -19,7 +19,7 @@ import {
 
 export const PACKAGE_ROOT = resolve(import.meta.dir, '..');
 
-/** 发行包 (`npm pack`) 15 项白名单: 4 个根元文件 + `dist/index.js` + `dist/manifest.json` + 9 个公开 `.d.ts` */
+/** 发行包 (`npm pack`) 16 项白名单: 4 个根元文件 + `dist/index.js` + `dist/manifest.json` + 10 个公开 `.d.ts` */
 export const PACK_FILES_EXPECTED: readonly string[] = [
   'LICENSE',
   'README.md',
@@ -31,6 +31,7 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'dist/errors.d.ts',
   'dist/index.d.ts',
   'dist/index.js',
+  'dist/ipc.d.ts',
   'dist/manifest.json',
   'dist/smc-apple.d.ts',
   'dist/speed.d.ts',

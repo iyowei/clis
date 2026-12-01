@@ -24,6 +24,14 @@ export {
   isFanError,
 } from './errors.ts';
 export {
+  DEFAULT_DAEMON_SOCKET_PATH,
+  IPC_PROTOCOL_VERSION,
+  type MacOsDaemonIpcDeps,
+  createMacOsDaemonIpc,
+  isIpcUnavailableError,
+  resolveDaemonSocketPath,
+} from './ipc.ts';
+export {
   type AppleSmcDeps,
   MACOS_PGREP_BIN,
   MACOS_PYTHON3_BIN,
@@ -42,6 +50,9 @@ export {
 export type {
   FanController,
   FanControllerOptions,
+  FanDaemonIpc,
+  FanDaemonIpcMutateInput,
+  FanDaemonIpcMutateResult,
   FanInfo,
   FanMode,
   FanPersistedState,

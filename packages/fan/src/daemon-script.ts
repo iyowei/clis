@@ -9,24 +9,42 @@
  *    纯 `auto` / `--fixed` / `100%` 期间零 SMC 轮询, 且自动识别并尊重 `--once` 临时设定;
  * 4. 复用 `SMC_PY_STRUCTS_AND_CORE`, 统一兼容 Apple M5 (`F*md`)、M1–M4/T2 (`F*Md` + `Ftst`) 与经典 Intel (`FS! `)。
  */
+import { DAEMON_IPC_CORE_PY } from './daemon-ipc-script.ts';
 import {
+  DAEMON_POWER_CTYPES_PY,
   DAEMON_THERMAL_CORE_PY,
   DAEMON_THERMAL_CTYPES_PY,
 } from './daemon-thermal-script.ts';
 import { SMC_PY_STRUCTS_AND_CORE } from './smc-script.ts';
 
-function daemonPreamble(escapedStatePath: string): string {
+function daemonPreamble(
+  escapedStatePath: string,
+  escapedSocketPath: string,
+): string {
   return `#!/usr/bin/python3
-"""LaunchDaemon for @iyowei/fan: restores SMC fan speeds and releases to auto on clamshell/sleep."""
+"""LaunchDaemon for @iyowei/fan: restores SMC fan speeds, releases to auto on sleep, and serves local IPC."""
 
 import ctypes
+try:
+    import grp
+except ImportError:
+    grp = None
 import json
+import math
 import os
+try:
+    import pwd
+except ImportError:
+    pwd = None
+import socket
+import stat as stat_mod
 import struct
 import sys
+import threading
 import time
 
 STATE_PATH = ${escapedStatePath}
+SOCKET_PATH = ${escapedSocketPath}
 IOKIT_PATH = "/System/Library/Frameworks/IOKit.framework/IOKit"
 CF_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 LIBC_PATH = "/usr/lib/libc.dylib"
@@ -36,88 +54,7 @@ K_IO_MSG_SYSTEM_WILL_SLEEP = 0xE0000280
 K_IO_MSG_SYSTEM_HAS_POWERED_ON = 0xE0000300
 K_CF_STRING_ENCODING_UTF8 = 0x08000100
 ${SMC_PY_STRUCTS_AND_CORE}
-
-iokit = ctypes.CDLL(IOKIT_PATH)
-cf = ctypes.CDLL(CF_PATH)
-libc = ctypes.CDLL(LIBC_PATH)
-
-iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]
-iokit.IOServiceMatching.restype = ctypes.c_void_p
-iokit.IOServiceGetMatchingService.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
-iokit.IOServiceGetMatchingService.restype = ctypes.c_uint32
-iokit.IOServiceOpen.argtypes = [
-    ctypes.c_uint32,
-    ctypes.c_uint32,
-    ctypes.c_uint32,
-    ctypes.POINTER(ctypes.c_uint32),
-]
-iokit.IOServiceOpen.restype = ctypes.c_int32
-iokit.IOServiceClose.argtypes = [ctypes.c_uint32]
-iokit.IOObjectRelease.argtypes = [ctypes.c_uint32]
-iokit.IOConnectCallStructMethod.argtypes = [
-    ctypes.c_uint32,
-    ctypes.c_uint32,
-    ctypes.c_void_p,
-    ctypes.c_size_t,
-    ctypes.c_void_p,
-    ctypes.POINTER(ctypes.c_size_t),
-]
-iokit.IOConnectCallStructMethod.restype = ctypes.c_int32
-iokit.IORegistryEntryCreateCFProperty.argtypes = [
-    ctypes.c_uint32,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-    ctypes.c_uint32,
-]
-iokit.IORegistryEntryCreateCFProperty.restype = ctypes.c_void_p
-
-POWER_CB = ctypes.CFUNCTYPE(
-    None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p
-)
-INTEREST_CB = ctypes.CFUNCTYPE(
-    None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p
-)
-
-iokit.IORegisterForSystemPower.argtypes = [
-    ctypes.c_void_p,
-    ctypes.POINTER(ctypes.c_void_p),
-    POWER_CB,
-    ctypes.POINTER(ctypes.c_uint32),
-]
-iokit.IORegisterForSystemPower.restype = ctypes.c_uint32
-iokit.IOAllowPowerChange.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
-iokit.IOAllowPowerChange.restype = ctypes.c_int32
-iokit.IONotificationPortCreate.argtypes = [ctypes.c_uint32]
-iokit.IONotificationPortCreate.restype = ctypes.c_void_p
-iokit.IONotificationPortGetRunLoopSource.argtypes = [ctypes.c_void_p]
-iokit.IONotificationPortGetRunLoopSource.restype = ctypes.c_void_p
-iokit.IOServiceAddInterestNotification.argtypes = [
-    ctypes.c_void_p,
-    ctypes.c_uint32,
-    ctypes.c_char_p,
-    INTEREST_CB,
-    ctypes.c_void_p,
-    ctypes.POINTER(ctypes.c_uint32),
-]
-iokit.IOServiceAddInterestNotification.restype = ctypes.c_int32
-
-cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
-cf.CFRunLoopAddSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-cf.CFRunLoopRun.restype = None
-cf.CFStringCreateWithCString.argtypes = [
-    ctypes.c_void_p,
-    ctypes.c_char_p,
-    ctypes.c_uint32,
-]
-cf.CFStringCreateWithCString.restype = ctypes.c_void_p
-cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
-cf.CFBooleanGetValue.restype = ctypes.c_bool
-cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
-cf.CFGetTypeID.restype = ctypes.c_ulong
-cf.CFBooleanGetTypeID.argtypes = []
-cf.CFBooleanGetTypeID.restype = ctypes.c_ulong
-cf.CFRelease.argtypes = [ctypes.c_void_p]
-libc.mach_task_self.restype = ctypes.c_uint32
+${DAEMON_POWER_CTYPES_PY}
 ${DAEMON_THERMAL_CTYPES_PY}
 K_CF_RUN_LOOP_DEFAULT_MODE = ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
 `;
@@ -315,8 +252,12 @@ def create_power_reconciler(
     pm_svc,
     apply_fn=apply_saved_state,
     release_fn=release_manual_fans_to_auto,
+    smc_lock=None,
 ):
+    import threading
+
     thermal_state = create_thermal_state()
+    lock = smc_lock if smc_lock is not None else threading.Lock()
     runtime = {
         "system_sleeping": False,
         "dark_wake": is_initial_dark_wake(pm_svc),
@@ -329,6 +270,17 @@ def create_power_reconciler(
         )[0]
     )
 
+    def run_locked(fn, *args, timeout=None):
+        if timeout is None:
+            with lock:
+                return fn(*args)
+        acquired = lock.acquire(timeout=timeout)
+        try:
+            return fn(*args)
+        finally:
+            if acquired:
+                lock.release()
+
     def boot():
         init_suspend, init_reason = should_suspend_fans(
             pm_svc, False, runtime["dark_wake"]
@@ -336,9 +288,9 @@ def create_power_reconciler(
         runtime["suspended"] = init_suspend
         if init_suspend:
             reset_thermal_runtime(thermal_state)
-            release_fn(f"boot-{init_reason}")
+            run_locked(release_fn, f"boot-{init_reason}")
         else:
-            apply_fn("boot", should_abort_restore, thermal_state)
+            run_locked(apply_fn, "boot", should_abort_restore, thermal_state)
 
     def reconcile(trigger, force_check_on_wake=False):
         if runtime["dark_wake"] and is_promoted_to_full_wake(pm_svc):
@@ -349,13 +301,13 @@ def create_power_reconciler(
         if want_suspend and not runtime["suspended"]:
             runtime["suspended"] = True
             reset_thermal_runtime(thermal_state)
-            release_fn(f"{trigger}:{reason}")
+            run_locked(release_fn, f"{trigger}:{reason}", timeout=3.0)
         elif not want_suspend and runtime["suspended"]:
             runtime["suspended"] = False
-            apply_fn(trigger, should_abort_restore, thermal_state)
+            run_locked(apply_fn, trigger, should_abort_restore, thermal_state)
         elif want_suspend and force_check_on_wake:
             reset_thermal_runtime(thermal_state)
-            release_fn(f"{trigger}:{reason}")
+            run_locked(release_fn, f"{trigger}:{reason}", timeout=3.0)
 
     def handle_will_sleep():
         runtime["system_sleeping"] = True
@@ -375,11 +327,16 @@ def create_power_reconciler(
 
     def handle_thermal_tick():
         if not runtime["system_sleeping"] and not runtime["suspended"]:
-            run_thermal_floor_tick(thermal_state, load_state)
+            if lock.acquire(blocking=False):
+                try:
+                    run_thermal_floor_tick(thermal_state, load_state)
+                finally:
+                    lock.release()
 
     return {
         "runtime": runtime,
         "thermal": thermal_state,
+        "lock": lock,
         "boot": boot,
         "reconcile": reconcile,
         "handle_will_sleep": handle_will_sleep,
@@ -391,7 +348,7 @@ def create_power_reconciler(
 
 const DAEMON_ENTRYPOINT = `
 def main():
-    log(f"fan-daemon started (state={STATE_PATH})")
+    log(f"fan-daemon started (state={STATE_PATH}, socket={SOCKET_PATH})")
     pm_svc = iokit.IOServiceGetMatchingService(
         0, iokit.IOServiceMatching(b"IOPMrootDomain")
     )
@@ -400,6 +357,11 @@ def main():
     ctrl = create_power_reconciler(pm_svc)
     runtime = ctrl["runtime"]
     ctrl["boot"]()
+    try:
+        start_ipc_server(SOCKET_PATH, ctrl["thermal"], ctrl["lock"])
+        log(f"ipc server listening on {SOCKET_PATH}")
+    except Exception as exc:
+        log(f"warning: failed to start IPC server on {SOCKET_PATH}: {exc}")
 
     @POWER_CB
     def on_power(_refcon, _service, msg_type, msg_arg):
@@ -495,10 +457,14 @@ export const DAEMON_CORE_PY = [
   DAEMON_LOOP,
 ].join('\n');
 
-export function buildDaemonPythonScript(statePath: string): string {
+export function buildDaemonPythonScript(
+  statePath: string,
+  socketPath = '/Library/Application Support/iyowei-fan/fan.sock',
+): string {
   return [
-    daemonPreamble(JSON.stringify(statePath)),
+    daemonPreamble(JSON.stringify(statePath), JSON.stringify(socketPath)),
     DAEMON_CORE_PY,
+    DAEMON_IPC_CORE_PY,
     DAEMON_ENTRYPOINT,
   ].join('\n');
 }

@@ -2,8 +2,10 @@
  * `@iyowei/fan` 控制器内部辅助: 目标筛选、持久化回滚、守护同步与状态快照拼装。
  */
 import { FanError, isFanError } from './errors.ts';
+import { isIpcUnavailableError } from './ipc.ts';
 import { mergePersistedState } from './state.ts';
 import type {
+  FanDaemonIpc,
   FanInfo,
   FanPersistedState,
   FanStateStore,
@@ -19,6 +21,7 @@ export interface MutationDeps {
   transport: FanTransport;
   stateStore: FanStateStore | undefined;
   ensureDaemon: (() => { action: PersistDaemonAction }) | undefined;
+  daemonIpc?: FanDaemonIpc;
 }
 
 export function selectTargets(
@@ -103,6 +106,7 @@ export function buildReport(
     persisted?: FanPersistedState | null;
     didPersist?: boolean;
     daemonAction?: PersistDaemonAction;
+    hotspotTempC?: number;
   } = {},
 ): FanStatusReport {
   const macsFanControlRunning = transport.isMacsFanControlRunning();
@@ -114,7 +118,7 @@ export function buildReport(
         '检测到 Macs Fan Control 正在后台运行, 它可能会在数秒内覆写手动设置的 SMC 转速',
     });
   }
-  const rawTemp = transport.readHotspotTempC?.();
+  const rawTemp = options.hotspotTempC ?? transport.readHotspotTempC?.();
   const hotspotTempC =
     typeof rawTemp === 'number' &&
     Number.isFinite(rawTemp) &&
@@ -197,6 +201,32 @@ function syncDaemonSafe(
   }
 }
 
+function tryDaemonIpcMutation(
+  daemonIpc: FanDaemonIpc,
+  input: {
+    requests: readonly FanWriteRequest[];
+    updates: Readonly<Record<string, PersistedFanEntry>>;
+    shouldPersist: boolean;
+    waitBeforeMutate: boolean;
+  },
+) {
+  if (input.waitBeforeMutate) {
+    daemonIpc.waitReady(3_000);
+  }
+  try {
+    return daemonIpc.mutate({
+      requests: input.requests,
+      persist: input.shouldPersist,
+      ...(input.shouldPersist ? { updates: input.updates } : {}),
+    });
+  } catch (error) {
+    if (isIpcUnavailableError(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export function executeMutation(
   deps: MutationDeps,
   input: {
@@ -209,12 +239,49 @@ export function executeMutation(
     extraWarnings?: FanWarning[];
   },
 ): FanStatusReport {
-  const { transport, stateStore, ensureDaemon } = deps;
+  const { transport, stateStore, ensureDaemon, daemonIpc } = deps;
   const shouldPersist = input.persist !== false && stateStore !== undefined;
   const existingState = shouldPersist ? stateStore.read() : null;
+  const warnings = [...(input.extraWarnings ?? [])];
+
+  let preSyncedDaemonAction: PersistDaemonAction | undefined;
+  if (daemonIpc !== undefined) {
+    const inspected = shouldPersist
+      ? { persisted: existingState }
+      : inspectPersisted(stateStore);
+    if (!shouldPersist && inspected.warning !== undefined) {
+      warnings.push(inspected.warning);
+    }
+    if (input.syncDaemon && shouldPersist) {
+      preSyncedDaemonAction = syncDaemonSafe(ensureDaemon);
+    }
+    const ipcResult = tryDaemonIpcMutation(daemonIpc, {
+      requests: input.requests,
+      updates: input.updates,
+      shouldPersist,
+      waitBeforeMutate:
+        preSyncedDaemonAction === 'installed' ||
+        preSyncedDaemonAction === 'updated',
+    });
+    if (ipcResult !== null) {
+      return buildReport(
+        filterFans(ipcResult.fans, input.fanIndex),
+        transport,
+        {
+          extraWarnings: warnings,
+          persisted: shouldPersist
+            ? (ipcResult.persisted ?? null)
+            : inspected.persisted,
+          didPersist: ipcResult.didPersist,
+          daemonAction: preSyncedDaemonAction,
+          hotspotTempC: ipcResult.hotspotTempC,
+        },
+      );
+    }
+  }
+
   const updated = transport.applyWrites(input.requests);
 
-  const warnings = [...(input.extraWarnings ?? [])];
   let persisted: FanPersistedState | null;
   let didPersist = false;
   if (shouldPersist) {
@@ -230,15 +297,24 @@ export function executeMutation(
   } else {
     const inspected = inspectPersisted(stateStore);
     persisted = inspected.persisted;
-    if (inspected.warning !== undefined) warnings.push(inspected.warning);
+    if (
+      inspected.warning !== undefined &&
+      !warnings.some((w) => w.code === inspected.warning!.code)
+    ) {
+      warnings.push(inspected.warning);
+    }
   }
 
   const daemonAction =
-    input.syncDaemon && shouldPersist
+    preSyncedDaemonAction ??
+    (input.syncDaemon && shouldPersist
       ? syncDaemonSafe(ensureDaemon)
-      : undefined;
+      : undefined);
   let finalFans = updated;
-  if (daemonAction === 'installed' || daemonAction === 'updated') {
+  if (
+    preSyncedDaemonAction === undefined &&
+    (daemonAction === 'installed' || daemonAction === 'updated')
+  ) {
     const postDaemonFans = transport.readFans();
     const drifted = input.requests.some((req) => {
       const fan = postDaemonFans.find((item) => item.index === req.fanIndex);

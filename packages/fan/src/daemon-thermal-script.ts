@@ -10,6 +10,53 @@
  * 4. 自动识别未改写 `state.json` 的 `--once` 临时覆盖 (`detached` 集合), 绝不在会话中途覆写 `--once` 设定。
  */
 
+export const DAEMON_POWER_CTYPES_PY = `
+iokit = ctypes.CDLL(IOKIT_PATH)
+cf = ctypes.CDLL(CF_PATH)
+libc = ctypes.CDLL(LIBC_PATH)
+
+iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]
+iokit.IOServiceMatching.restype = ctypes.c_void_p
+iokit.IOServiceGetMatchingService.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+iokit.IOServiceGetMatchingService.restype = ctypes.c_uint32
+iokit.IOServiceOpen.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+iokit.IOServiceOpen.restype = ctypes.c_int32
+iokit.IOServiceClose.argtypes = [ctypes.c_uint32]
+iokit.IOObjectRelease.argtypes = [ctypes.c_uint32]
+iokit.IOConnectCallStructMethod.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)]
+iokit.IOConnectCallStructMethod.restype = ctypes.c_int32
+iokit.IORegistryEntryCreateCFProperty.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+iokit.IORegistryEntryCreateCFProperty.restype = ctypes.c_void_p
+
+POWER_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+INTEREST_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+
+iokit.IORegisterForSystemPower.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), POWER_CB, ctypes.POINTER(ctypes.c_uint32)]
+iokit.IORegisterForSystemPower.restype = ctypes.c_uint32
+iokit.IOAllowPowerChange.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+iokit.IOAllowPowerChange.restype = ctypes.c_int32
+iokit.IONotificationPortCreate.argtypes = [ctypes.c_uint32]
+iokit.IONotificationPortCreate.restype = ctypes.c_void_p
+iokit.IONotificationPortGetRunLoopSource.argtypes = [ctypes.c_void_p]
+iokit.IONotificationPortGetRunLoopSource.restype = ctypes.c_void_p
+iokit.IOServiceAddInterestNotification.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, INTEREST_CB, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+iokit.IOServiceAddInterestNotification.restype = ctypes.c_int32
+
+cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
+cf.CFRunLoopAddSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+cf.CFRunLoopRun.restype = None
+cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+cf.CFBooleanGetValue.restype = ctypes.c_bool
+cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+cf.CFGetTypeID.restype = ctypes.c_ulong
+cf.CFBooleanGetTypeID.argtypes = []
+cf.CFBooleanGetTypeID.restype = ctypes.c_ulong
+cf.CFRelease.argtypes = [ctypes.c_void_p]
+libc.mach_task_self.restype = ctypes.c_uint32
+`;
+
 export const DAEMON_THERMAL_CTYPES_PY = `
 K_IOHID_EVENT_TYPE_TEMP = 15
 K_IOHID_TEMP_LEVEL_FIELD = 983040

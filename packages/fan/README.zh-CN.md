@@ -15,7 +15,7 @@
 ## 运行要求
 
 - **双运行时**: 支持 Bun 或 Node.js (`>= 22.18.0`)。
-- **宿主机**: 具备 AppleSMC (`IOKit`) 与系统 `/usr/bin/python3` 的 macOS; 写入操作 (`set` / `max` / `min` / `auto` / `apply`) 与守护安装会在非 root 下调用 `/usr/bin/sudo` 提权。
+- **宿主机**: 具备 AppleSMC (`IOKit`) 与系统 `/usr/bin/python3` 的 macOS; 首次持久化写入 (`set` / `max` / `min`) 或装卸守护经 1 次 `/usr/bin/sudo` 启动 root `LaunchDaemon`, 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 白名单指令 + 双向对端校验) 免重复 `sudo` 完成 (未装守护时按需回退 `/usr/bin/sudo`)。
 - **零第三方运行时依赖**: 仅使用 `node:` 内置模块与 macOS 系统框架。
 
 ## 安装

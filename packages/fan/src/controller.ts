@@ -11,12 +11,14 @@ import {
 } from './controller-helpers.ts';
 import { ensurePersistDaemon } from './daemon.ts';
 import { FanError } from './errors.ts';
+import { createMacOsDaemonIpc, isIpcUnavailableError } from './ipc.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
 import { parseSpeedSpec, resolveTargetRpm } from './speed.ts';
 import { createMacOsFanStateStore } from './state.ts';
 import type {
   FanController,
   FanControllerOptions,
+  FanDaemonIpc,
   FanStatusReport,
   FanWarning,
   FanWriteRequest,
@@ -29,10 +31,7 @@ import type {
   TargetFanOptions,
 } from './types.ts';
 
-/** 创建风扇控制器 (默认直连 macOS AppleSMC 与系统级状态存储; 传自定义 `transport` 时不碰磁盘除非显式传 `stateStore`) */
-export function createFanController(
-  options: FanControllerOptions = {},
-): FanController {
+function resolveControllerDeps(options: FanControllerOptions): MutationDeps {
   const hostPlatform = options.platform ?? process.platform;
   const transport =
     options.transport ?? createAppleSmcTransport({ platform: hostPlatform });
@@ -55,7 +54,23 @@ export function createFanController(
         });
     }
   }
-  const mutationDeps: MutationDeps = { transport, stateStore, ensureDaemon };
+  let daemonIpc: FanDaemonIpc | undefined;
+  if (options.daemonIpc !== false) {
+    if (options.daemonIpc !== undefined) {
+      daemonIpc = options.daemonIpc;
+    } else if (isRealDarwinDefault) {
+      daemonIpc = createMacOsDaemonIpc({ platform: hostPlatform });
+    }
+  }
+  return { transport, stateStore, ensureDaemon, daemonIpc };
+}
+
+/** 创建风扇控制器 (默认直连 macOS AppleSMC 与系统级状态存储; 传自定义 `transport` 时不碰磁盘除非显式传 `stateStore`) */
+export function createFanController(
+  options: FanControllerOptions = {},
+): FanController {
+  const mutationDeps = resolveControllerDeps(options);
+  const { transport, stateStore, daemonIpc } = mutationDeps;
 
   return {
     status(opts: TargetFanOptions = {}): FanStatusReport {
@@ -234,6 +249,24 @@ export function createFanController(
             : { kind: 'rpm', rpm: entry.value };
         const { targetRpm } = resolveTargetRpm(fan, spec);
         requests.push({ kind: 'manual', fanIndex: fan.index, targetRpm });
+      }
+
+      if (requests.length > 0 && daemonIpc !== undefined) {
+        try {
+          const ipcResult = daemonIpc.mutate({
+            requests,
+            persist: false,
+            reattach: true,
+          });
+          return buildReport(ipcResult.fans, transport, {
+            persisted,
+            hotspotTempC: ipcResult.hotspotTempC,
+          });
+        } catch (error) {
+          if (!isIpcUnavailableError(error)) {
+            throw error;
+          }
+        }
       }
 
       const resultFans =

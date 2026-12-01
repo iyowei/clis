@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 
 import { buildDaemonPythonScript } from './daemon-script.ts';
 import { FanError } from './errors.ts';
+import { createMacOsDaemonIpc, resolveDaemonSocketPath } from './ipc.ts';
 import { MACOS_PYTHON3_BIN, MACOS_SUDO_BIN } from './smc-apple.ts';
 import { SMC_PY_STRUCTS_AND_CORE } from './smc-script.ts';
 import {
@@ -26,6 +27,7 @@ export interface DaemonPaths {
   plistPath?: string;
   daemonScriptPath?: string;
   statePath?: string;
+  socketPath?: string;
   logPath?: string;
   python3Bin?: string;
   sudoBin?: string;
@@ -35,6 +37,7 @@ export interface DaemonPaths {
   geteuid?: () => number;
   exists?: (path: string) => boolean;
   spawnSyncFn?: typeof spawnSync;
+  probeIpc?: (socketPath: string) => boolean;
   statusTimeoutMs?: number;
   writeTimeoutMs?: number;
 }
@@ -97,6 +100,7 @@ function resolvePaths(opts: DaemonPaths = {}) {
       (envStatePath !== undefined && envStatePath !== ''
         ? envStatePath
         : DEFAULT_FAN_STATE_PATH),
+    socketPath: resolveDaemonSocketPath(opts.socketPath, env),
     logPath: opts.logPath ?? DEFAULT_DAEMON_LOG_PATH,
     python3Bin: opts.python3Bin ?? MACOS_PYTHON3_BIN,
     sudoBin: opts.sudoBin ?? MACOS_SUDO_BIN,
@@ -157,6 +161,20 @@ export function getPersistDaemonStatus(
     state = null;
     stateError = error instanceof Error ? error.message : String(error);
   }
+  let ipcReady = false;
+  if (running && paths.platform === 'darwin') {
+    if (opts.probeIpc !== undefined) {
+      ipcReady = opts.probeIpc(paths.socketPath);
+    } else if (paths.exists(paths.socketPath)) {
+      ipcReady = createMacOsDaemonIpc({
+        socketPath: paths.socketPath,
+        platform: paths.platform,
+        python3Bin: paths.python3Bin,
+        exists: paths.exists,
+        spawnSyncFn: paths.spawnSyncFn,
+      }).ping();
+    }
+  }
   return {
     installed,
     running,
@@ -164,6 +182,8 @@ export function getPersistDaemonStatus(
     plistPath: paths.plistPath,
     daemonScriptPath: paths.daemonScriptPath,
     statePath: paths.statePath,
+    socketPath: paths.socketPath,
+    ipcReady,
     logPath: paths.logPath,
     state,
     ...(stateError !== undefined ? { stateError } : {}),
@@ -203,12 +223,18 @@ if res.returncode != 0:
 `;
 
 const UNINSTALL_DAEMON_PY = `
-import ctypes, os, struct, subprocess, sys, time
-plist_path, script_path, label, launchctl = sys.argv[1:5]
+import ctypes, os, stat, struct, subprocess, sys, time
+plist_path, script_path, label, launchctl, socket_path = sys.argv[1:6]
 subprocess.run([launchctl, "bootout", f"system/{label}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 for path in (plist_path, script_path):
     if os.path.exists(path) and not os.path.islink(path):
         os.remove(path)
+try:
+    st = os.lstat(socket_path)
+    if not stat.S_ISLNK(st.st_mode) and stat.S_ISSOCK(st.st_mode):
+        os.unlink(socket_path)
+except OSError:
+    pass
 
 # 卸载守护后尽力将处于 manual 的风扇归还系统 auto 并复位 Ftst, 防失去守护看管后滞留低速
 iokit_path = "/System/Library/Frameworks/IOKit.framework/IOKit"
@@ -310,7 +336,7 @@ export function installPersistDaemon(
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
   assertDarwin(paths.platform, paths.python3Bin, paths.exists);
-  const daemonBody = buildDaemonPythonScript(paths.statePath);
+  const daemonBody = buildDaemonPythonScript(paths.statePath, paths.socketPath);
   const plistBody = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
     python3Bin: paths.python3Bin,
@@ -325,6 +351,14 @@ export function installPersistDaemon(
     FAN_DAEMON_LABEL,
     paths.launchctlBin,
   ]);
+  if (opts.probeIpc === undefined && opts.spawnSyncFn === undefined) {
+    createMacOsDaemonIpc({
+      socketPath: paths.socketPath,
+      platform: paths.platform,
+      python3Bin: paths.python3Bin,
+      exists: paths.exists,
+    }).waitReady(2_000);
+  }
   return getPersistDaemonStatus(opts);
 }
 
@@ -339,6 +373,7 @@ export function uninstallPersistDaemon(
     paths.daemonScriptPath,
     FAN_DAEMON_LABEL,
     paths.launchctlBin,
+    paths.socketPath,
   ]);
   return getPersistDaemonStatus(opts);
 }
@@ -368,7 +403,10 @@ export function ensurePersistDaemon(
   const paths = resolvePaths(opts);
   assertDarwin(paths.platform, paths.python3Bin, paths.exists);
 
-  const expectedScript = buildDaemonPythonScript(paths.statePath);
+  const expectedScript = buildDaemonPythonScript(
+    paths.statePath,
+    paths.socketPath,
+  );
   const expectedPlist = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
     python3Bin: paths.python3Bin,

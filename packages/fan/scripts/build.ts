@@ -13,8 +13,10 @@ const ROOT = join(import.meta.dir, '..');
 const DIST = join(ROOT, 'dist');
 
 const INTERNAL_DTS_FILES: readonly string[] = [
+  'daemon-ipc-script.d.ts',
   'daemon-script.d.ts',
   'daemon-thermal-script.d.ts',
+  'ipc-client-script.d.ts',
   'smc-script.d.ts',
 ];
 

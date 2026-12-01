@@ -110,6 +110,31 @@ export interface FanStateStore {
   write(state: FanPersistedState): void;
 }
 
+/** 经受控本地 Unix Domain Socket 向 root 守护下发白名单写指令的参数 */
+export interface FanDaemonIpcMutateInput {
+  requests: readonly FanWriteRequest[];
+  persist: boolean;
+  updates?: Readonly<Record<string, PersistedFanEntry>>;
+  /** `persist === false` 时是否解除受影响风扇的临时 `--once` 脱离状态 (供 `fan apply` 使用) */
+  reattach?: boolean;
+}
+
+/** root 守护处理完单次 IPC 写指令后的返回快照 */
+export interface FanDaemonIpcMutateResult {
+  fans: FanInfo[];
+  hotspotTempC?: number;
+  persisted?: FanPersistedState | null;
+  didPersist: boolean;
+}
+
+/** 可注入的本地守护 Unix Domain Socket IPC 客户端接口 */
+export interface FanDaemonIpc {
+  readonly socketPath: string;
+  ping(): boolean;
+  waitReady(timeoutMs?: number): boolean;
+  mutate(input: FanDaemonIpcMutateInput): FanDaemonIpcMutateResult;
+}
+
 /** 开机与唤醒持久化守护服务状态 */
 export interface PersistDaemonStatus {
   installed: boolean;
@@ -119,6 +144,10 @@ export interface PersistDaemonStatus {
   daemonScriptPath: string;
   statePath: string;
   logPath: string;
+  /** 本地 IPC Unix Domain Socket 路径 */
+  socketPath?: string;
+  /** 本地 IPC 通道是否就绪且通过安全校验 (免重复 sudo 写入) */
+  ipcReady?: boolean;
   state: FanPersistedState | null;
   /** 读取持久化状态失败时的错误说明 (文件损坏或遇符号链接) */
   stateError?: string;
@@ -128,6 +157,8 @@ export interface PersistDaemonStatus {
 export interface FanControllerOptions {
   transport?: FanTransport;
   stateStore?: FanStateStore;
+  /** 可注入的本地守护 Unix Domain Socket IPC 客户端 (传 false 禁用 IPC, 默认在真机 darwin 启用) */
+  daemonIpc?: FanDaemonIpc | false;
   /** 持久化手动设定转速 (set/max/min 且 persist !== false) 时自动确保后台守护就绪并同步至最新脚本 (传 false 禁用) */
   ensureDaemon?: (() => PersistDaemonSyncResult) | false;
   /** 宿主平台覆盖 (供跨平台测试注入, 默认取 `process.platform`) */
