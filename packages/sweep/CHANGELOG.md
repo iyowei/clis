@@ -1,3 +1,26 @@
+# @iyowei/sweep 1.0.0 (2026-12-01)
+
+
+### Bug Fixes
+
+* **sweep,sweep-cli:** 修复 Windows 迁移单测 env 透传与 macOS du UTF-8 locale ([69fcec7](https://github.com/iyowei/clis/commit/69fcec7e8300a1d31e7794770ed50afee8eee1fa))
+* 修正 Windows 临时目录安装树误判与跨平台路径归一 ([d4831ce](https://github.com/iyowei/clis/commit/d4831ce1a6f6ca0ab6e476d1858f4b68b6e88f9c))
+* 前移 presets/rules 校验至构造期并统一回收站结果桶语义 ([7bc67aa](https://github.com/iyowei/clis/commit/7bc67aadd99f99b6b26d9157d3c41f8e32fc945a))
+* 基准脚本 JSON 模式静默进度并修正参数取值误判 ([3736d6b](https://github.com/iyowei/clis/commit/3736d6b453b004f7b18dfe54042003eb99a5b2b5))
+* 收紧 .gradle 特批边界并阻断自定义规则借道 ([f64068d](https://github.com/iyowei/clis/commit/f64068d98f3f4b3ad1759ea26fd21d6ada419623))
+* 统一全仓 CLI 帮助页右栏单轴线左对齐并补齐对齐测试 ([7f90ddf](https://github.com/iyowei/clis/commit/7f90ddfe8ec883bc9ed11a289b743082b41a0a48))
+* 统一回收站并发消失复核并隔离 errno 类型 ([7de0855](https://github.com/iyowei/clis/commit/7de085543fc5dac307f8459c835b2c4be0b74fec))
+
+
+### Features
+
+* **sweep:** prepare public npm release ([d58e63d](https://github.com/iyowei/clis/commit/d58e63d81ffb311cf20b2dc75782c1a4c6a4db0f))
+* 为 sweep-cli 帮助信息补充文档与源码地址 ([538f60f](https://github.com/iyowei/clis/commit/538f60fd58a411934ce23ed209be4041a010094c))
+* 变异清单与探针注册表外置为包级协议资产 ([64ebcb7](https://github.com/iyowei/clis/commit/64ebcb72617b26b867b67ea33572e2fcb7534074))
+* 扩展 corpus 断言原语并新增 9 条语料 ([e7a82f8](https://github.com/iyowei/clis/commit/e7a82f837ac6691d16c3d3c0283a9f0fd6fc7591))
+* 新增 cli-i18n 共享库并为全仓 CLI 接入中英双语与系统语言自适应 ([c6432d2](https://github.com/iyowei/clis/commit/c6432d2ce0d4f64b5fc8462ff6aa7c574d5fb64b))
+* 新增四个 fuzz 目标覆盖规则与安全闸导出 ([2876e2b](https://github.com/iyowei/clis/commit/2876e2b0d2edfe7405ae499bf1d34070773eb92a))
+
 # Changelog (`@iyowei/sweep`)
 
 > **包名演进说明**: `@iyowei/sweep` 承继自 `@iyowei/sweep-node-modules` 并演进为通用多技术栈工作区清理器 (配置 v2 / 6 大预设 / 自定义 `rules` / 三端零依赖 `trash`, `1.0.0` 起公开分发; 决策见 [ADR 0021](docs/adrs/0021-sweep-general-cleaner-evolution.md))。以下保留原包历史发布记录供追溯。
