@@ -5,17 +5,17 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { Workspace } from '@iyowei/sweep/testing';
-
 import {
-  CLI,
+  PTY_TEST_TIMEOUT_MS,
   RUNNER_AVAILABILITY,
   createWorkspaceTracker,
+  emptyHome,
+  ptyAvailable,
   runCli,
+  runPty,
   writeConfig,
 } from './cli.e2e.fixtures.ts';
 
@@ -31,97 +31,8 @@ const isRoot =
   process.platform === 'win32' ||
   (typeof process.getuid === 'function' && process.getuid() === 0);
 
-/** 伪终端冒烟可用性: 经 script 分配 pty (BSD 形式, 实测仅 darwin 可靠), 探针失败即 skip */
-const ptyAvailable =
-  process.platform === 'darwin' &&
-  spawnSync('script', ['-q', '/dev/null', 'true'], { timeout: 10_000 })
-    .status === 0;
-
-/** 伪终端冒烟超时: 向导死锁或子进程不退一律判失败, 不无限等待 */
-const PTY_TIMEOUT_MS = 20_000;
-
-/** 伪终端用例自身的时间上限 (向导三问 + 预览远低于此值) */
-const PTY_TEST_TIMEOUT_MS = 30_000;
-
-const delay = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
 const { make, cleanup } = createWorkspaceTracker();
 afterEach(cleanup);
-
-/** 空家目录: 平台默认配置路径 (HOME/.config/...) 因此保证 absent, 「无配置」类用例不受宿主影响 */
-function emptyHome(workspace: Workspace): string {
-  const home = join(workspace.root, '.home');
-  mkdirSync(home, { recursive: true });
-  return home;
-}
-
-/**
- * 驱动伪终端: script 分配 pty, 见到提示再投喂下一条 (整段投喂实测不可靠 —— script 会把 stdin 的
- * EOF 透传成 pty 的 EOT, readline 立即折算取消), stdin 全程开口, 收尾等子进程自行退出。
- * stdout / stderr 经 pty 合流, 调用方按合并文本断言。
- */
-async function runPty(
-  runner: string,
-  args: string[],
-  answers: { prompt: string; input: string }[],
-  options: { cwd: string; env: Record<string, string> },
-): Promise<{ output: string; status: number | null }> {
-  const env: Record<string, string> = {
-    ...(process.env as Record<string, string>),
-  };
-  delete env.SWEEP_CONFIG;
-  delete env.SWEEP_NM_CONFIG;
-  Object.assign(env, options.env, { NO_COLOR: '1' });
-
-  // script 的 stdin 须是真管道: Bun 的 spawn 给的是 socketpair, BSD script 对其 tcgetattr 直接报错,
-  // 故经 sh 的 `cat | script` 转一手 (cat 即读即转, 无缓冲延迟, 实测)
-  const child = spawn(
-    'sh',
-    ['-c', 'cat | script -q /dev/null "$@"', 'sh', runner, CLI, ...args],
-    {
-      cwd: options.cwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    },
-  );
-
-  let output = '';
-  child.stdout.on('data', (chunk: Buffer) => {
-    output += chunk.toString();
-  });
-  child.stderr.on('data', (chunk: Buffer) => {
-    output += chunk.toString();
-  });
-
-  const deadline = Date.now() + PTY_TIMEOUT_MS;
-  for (const step of answers) {
-    while (!output.includes(step.prompt)) {
-      if (Date.now() > deadline) {
-        child.kill('SIGKILL');
-        throw new Error(
-          `伪终端冒烟超时 (未见提示 ${step.prompt}), 已收输出: ${output}`,
-        );
-      }
-      await delay(20);
-    }
-    child.stdin.write(step.input);
-  }
-
-  // 问答已结束: 关 stdin 让中转的 cat 收尾退出, 管道整体收口 (此时 EOF 不再影响向导)
-  child.stdin.end();
-
-  const status = await Promise.race([
-    new Promise<number | null>((resolve) => {
-      child.on('exit', (code) => resolve(code));
-    }),
-    delay(PTY_TIMEOUT_MS).then(() => {
-      child.kill('SIGKILL');
-      return null;
-    }),
-  ]);
-  return { output, status };
-}
 
 /** 预览 / 参数 / 安全闸面 (无 pty 依赖) 的用例组, 逐 runner 注册 */
 function definePreviewCases(runner: string, available: boolean): void {

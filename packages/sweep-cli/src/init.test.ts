@@ -338,6 +338,7 @@ describe('runInit: 前置配置路径检查与落盘前 TOCTOU 复检 (SWEEPCLI-
         l.includes('配置路径锚点链上有符号链接: /var/evil[2Jlink'),
       ),
     ).toBe(true);
+    expect(linkCase.prints).toContain('  ░ 未写入配置');
     expect(linkCase.prints.some((l) => l.includes('\u001b'))).toBe(false);
   });
 
@@ -362,7 +363,7 @@ describe('runInit: 前置配置路径检查与落盘前 TOCTOU 复检 (SWEEPCLI-
 });
 
 describe('runInit: cancelled 与 declined-overwrite 路径', () => {
-  test('Q1 / Q2 / 确认被拒均返回 cancelled 且不落盘', async () => {
+  test('Q1 / Q2 / 确认被拒均返回 cancelled 且带留白与警示前缀 (支持自定义取消提示)', async () => {
     for (const script of [
       { asks: [null] },
       { asks: ['/root', null] },
@@ -371,8 +372,16 @@ describe('runInit: cancelled 与 declined-overwrite 路径', () => {
       const { deps, writes, prints } = makeDeps(script);
       expect(await runInit(deps)).toEqual({ state: 'cancelled' });
       expect(writes).toHaveLength(0);
-      expect(prints).toContain('已取消, 未写入配置');
+      expect(prints.slice(-2)).toEqual(['', '  ! 已取消, 未写入配置']);
     }
+
+    const withCustom = makeDeps({ asks: [null] });
+    withCustom.deps.cancelNote = '已取消, 未写入配置 · 本次未执行清理';
+    expect(await runInit(withCustom.deps)).toEqual({ state: 'cancelled' });
+    expect(withCustom.prints.slice(-2)).toEqual([
+      '',
+      '  ! 已取消, 未写入配置 · 本次未执行清理',
+    ]);
   });
 
   test('拒绝覆盖 (默认否): 不落盘, 不再提问, finally 调 io.close', async () => {
@@ -385,7 +394,7 @@ describe('runInit: cancelled 与 declined-overwrite 路径', () => {
     expect(result).toEqual({ state: 'declined-overwrite' });
     expect(writes).toHaveLength(0);
     expect(askCalls).toHaveLength(0);
-    expect(prints).toEqual(['▍ SWEEP  初始化向导']);
+    expect(prints).toEqual(['▍ SWEEP  初始化向导', '']);
     expect(getCloseCalls()).toBe(1);
   });
 });
@@ -428,6 +437,7 @@ describe('runInitDefault (`sweep init --default`)', () => {
       state: 'declined-overwrite',
     });
     expect(declined.writes).toHaveLength(0);
+    expect(declined.prints).toEqual(['▍ SWEEP  初始化配置', '']);
 
     const accepted = makeDefaultDeps({
       exists: true,
@@ -437,6 +447,9 @@ describe('runInitDefault (`sweep init --default`)', () => {
     const res = await runInitDefault(accepted.deps);
     expect(res.state).toBe('written');
     expect(accepted.writes).toHaveLength(1);
+    expect(
+      accepted.prints.filter((line) => line.startsWith('▍ SWEEP')),
+    ).toHaveLength(1);
     expectSummaryWithoutRawJson(accepted.prints);
   });
 

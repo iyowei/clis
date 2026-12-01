@@ -58,6 +58,7 @@ export function runWizard(
   stdoutColor: boolean,
   home: string,
   locale: Locale = 'zh',
+  notes?: { cancelNote?: string; unwrittenNote?: string },
 ): Promise<InitResult> {
   return runInit({
     configPath,
@@ -70,6 +71,12 @@ export function runWizard(
     writeFile: writeConfigFile,
     home,
     locale,
+    ...(notes?.cancelNote !== undefined
+      ? { cancelNote: notes.cancelNote }
+      : {}),
+    ...(notes?.unwrittenNote !== undefined
+      ? { unwrittenNote: notes.unwrittenNote }
+      : {}),
     io: createReadlineIO(stdoutColor),
   });
 }
@@ -184,7 +191,13 @@ export async function handleInitCommand(params: {
         ),
       );
     } else if (result.state === 'declined-overwrite') {
-      print(t(locale, '配置未变更', 'Configuration unchanged'));
+      print('');
+      print(
+        neutralLine(
+          t(locale, '配置未变更', 'Configuration unchanged'),
+          colors.stdout,
+        ),
+      );
     }
     return 0;
   }
@@ -208,7 +221,13 @@ export async function handleInitCommand(params: {
       ),
     );
   } else if (result.state === 'declined-overwrite') {
-    print(t(locale, '配置未变更', 'Configuration unchanged'));
+    print('');
+    print(
+      neutralLine(
+        t(locale, '配置未变更', 'Configuration unchanged'),
+        colors.stdout,
+      ),
+    );
   }
   return 0;
 }
@@ -278,7 +297,18 @@ export async function resolveActiveConfig(params: {
     return { state: 'abort', exitCode: 1 };
   }
 
-  const result = await runWizard(resolved.path, colors.stdout, home, locale);
+  const result = await runWizard(resolved.path, colors.stdout, home, locale, {
+    cancelNote: t(
+      locale,
+      '已取消, 未写入配置 · 本次未执行清理',
+      'Cancelled; configuration was not written · no cleanup performed',
+    ),
+    unwrittenNote: t(
+      locale,
+      '配置未写入, 本次未执行清理',
+      'Configuration was not written; no cleanup performed',
+    ),
+  });
   if (result.state === 'written' && result.config !== undefined) {
     return {
       state: 'ready',
@@ -288,13 +318,19 @@ export async function resolveActiveConfig(params: {
     };
   }
 
-  print(
-    t(
-      locale,
-      '配置未写入, 本次未执行清理',
-      'Configuration was not saved; no cleanup performed',
-    ),
-  );
+  if (result.state === 'declined-overwrite') {
+    print('');
+    print(
+      neutralLine(
+        t(
+          locale,
+          '配置未变更, 本次未执行清理',
+          'Configuration unchanged; no cleanup performed',
+        ),
+        colors.stdout,
+      ),
+    );
+  }
   return { state: 'abort', exitCode: 0 };
 }
 

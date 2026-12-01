@@ -19,6 +19,7 @@ import {
   type SweepPlan,
   type SweepProgressEvent,
   createSweeper,
+  isSweepErrorCode,
   mergeNames,
   resolveConfigPath,
   summarizeReport,
@@ -45,7 +46,13 @@ import {
   toRenderEntry,
 } from './outcome.ts';
 import { createSweepProgress } from './progress.ts';
-import { paint, render, sanitizeOutputLine } from './render.ts';
+import {
+  neutralLine,
+  paint,
+  render,
+  sanitizeOutputLine,
+  statusWarnLine,
+} from './render.ts';
 
 const RUNTIME_NAME = typeof Bun === 'undefined' ? 'node' : 'bun';
 const runtimeLabel = `${RUNTIME_NAME} ${
@@ -64,12 +71,45 @@ function print(line: string): void {
 function warn(line: string, stderrColor: boolean): void {
   const text = sanitizeOutputLine(line);
   process.stderr.write(
-    stderrColor ? `${paint('✗', '31', stderrColor)} ${text}\n` : `${text}\n`,
+    stderrColor ? `${paint('✗', '1;31', stderrColor)} ${text}\n` : `${text}\n`,
   );
 }
 
 function notice(line: string): void {
   process.stderr.write(`${sanitizeOutputLine(line)}\n`);
+}
+
+function emitCancelLine(line: string, stderrColor: boolean): void {
+  const clear = process.stderr.isTTY === true ? '\r\u001b[2K' : '';
+  process.stderr.write(
+    `${clear}${statusWarnLine(sanitizeOutputLine(line), stderrColor)}\n`,
+  );
+}
+
+async function runWithInterrupt<T>(
+  progress: ReturnType<typeof createSweepProgress>,
+  onInterrupted: () => void,
+  execute: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let sigintCount = 0;
+  const onSigint = (): void => {
+    sigintCount += 1;
+    onInterrupted();
+    progress.stop();
+    if (sigintCount >= 2) {
+      if (process.stderr.isTTY === true) process.stderr.write('\n');
+      process.exit(130);
+    }
+    controller.abort();
+  };
+  process.on('SIGINT', onSigint);
+  try {
+    return await execute(controller.signal);
+  } finally {
+    process.off('SIGINT', onSigint);
+    progress.stop();
+  }
 }
 
 function readCliVersion(): string {
@@ -114,7 +154,9 @@ async function sweep(
     locale,
   });
 
+  let interrupted = false;
   const onProgress = (event: SweepProgressEvent): void => {
+    if (interrupted) return;
     if (event.kind === 'warning') {
       progress.suspend();
       warn(
@@ -136,13 +178,49 @@ async function sweep(
       locale,
     );
 
+  const reportCancelled = (error: unknown): number => {
+    if (isSweepErrorCode(error, 'CANCELLED')) {
+      const partial = error.details?.partial;
+      if (partial !== undefined) {
+        const doneCount =
+          partial.removed.length +
+          partial.trashed.length +
+          partial.missing.length;
+        const failCount = partial.failed.length;
+        if (doneCount > 0 || failCount > 0) {
+          emitCancelLine(
+            t(
+              locale,
+              `已取消清理 (中断前已完成 ${doneCount} 处 · 失败 ${failCount} 处, 其余保持未动)`,
+              `Cleanup cancelled (${doneCount} completed · ${failCount} failed; remaining untouched)`,
+            ),
+            colors.stderr,
+          );
+          return 130;
+        }
+      }
+      emitCancelLine(
+        t(locale, '已取消, 未执行任何清理', 'Cancelled; no cleanup performed'),
+        colors.stderr,
+      );
+      return 130;
+    }
+    throw error;
+  };
+
   if (!options.yes) {
     progress.start();
     let plan: SweepPlan;
     try {
-      plan = await sweeper.plan({ onProgress });
-    } finally {
-      progress.stop();
+      plan = await runWithInterrupt(
+        progress,
+        () => {
+          interrupted = true;
+        },
+        (signal) => sweeper.plan({ onProgress, signal }),
+      );
+    } catch (error) {
+      return reportCancelled(error);
     }
     print(
       render({
@@ -163,9 +241,15 @@ async function sweep(
   progress.start();
   let report: Awaited<ReturnType<typeof sweeper.run>>;
   try {
-    report = await sweeper.run({ onProgress });
-  } finally {
-    progress.stop();
+    report = await runWithInterrupt(
+      progress,
+      () => {
+        interrupted = true;
+      },
+      (signal) => sweeper.run({ onProgress, signal }),
+    );
+  } catch (error) {
+    return reportCancelled(error);
   }
 
   if (report.status === 'rejected') {
@@ -178,7 +262,11 @@ async function sweep(
       ),
       colors.stderr,
     );
-    for (const item of rejected) notice(`  ${item.target} (${item.message})`);
+    for (const item of rejected) {
+      process.stderr.write(
+        `${neutralLine(sanitizeOutputLine(`${item.target} (${item.message})`), colors.stderr)}\n`,
+      );
+    }
     return 1;
   }
 
@@ -208,12 +296,15 @@ async function sweep(
       ),
       colors.stderr,
     );
-    notice(
-      t(
-        locale,
-        `  本轮未执行删除: ${unattempted} 处`,
-        `  Targets left untouched: ${unattempted}`,
-      ),
+    process.stderr.write(
+      `${neutralLine(
+        t(
+          locale,
+          `本轮未执行删除: ${unattempted} 处`,
+          `Targets left untouched: ${unattempted}`,
+        ),
+        colors.stderr,
+      )}\n`,
     );
   }
 
@@ -358,13 +449,21 @@ async function main(): Promise<number> {
 
     const freshConfig = resolved.source === 'wizard';
     if (freshConfig && options.yes) {
-      notice(
-        t(
-          locale,
-          '首次配置已生成; 本轮先预览, 复核后可再运行 --yes 执行',
-          'Initial configuration created; showing preview first. Rerun with --yes to clean',
-        ),
+      process.stderr.write(
+        `\n${statusWarnLine(
+          t(
+            locale,
+            '首次配置已生成; 本轮先预览, 复核后可再运行 --yes 执行',
+            'Initial configuration created; showing preview first. Rerun with --yes to clean',
+          ),
+          colors.stderr,
+        )}\n\n`,
       );
+    } else if (
+      freshConfig ||
+      (resolved.source === 'migrated' && interactive())
+    ) {
+      print('');
     }
 
     return await sweep(

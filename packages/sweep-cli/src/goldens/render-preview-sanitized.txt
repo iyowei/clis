@@ -1,4 +1,4 @@
-[1;7m▍ SWEEP  预览 · 1 个根: ~/workspace/development[0m
+[1;7m▍ SWEEP [0m [1m预览 · 1 个根: ~/workspace/development[0m
   [31m█[0m 4.6 GB  [1macme-web     [0m    [2m~/workspace/development/acme-web[0m
   [33m▓[0m 366 MB  [1mdata-pipeline[0m    [2m~/workspace/development/data-pipeline[0m
   [36m▒[0m  86 MB  [1mdocs-site    [0m    [2m~/workspace/development/docs-site[0m

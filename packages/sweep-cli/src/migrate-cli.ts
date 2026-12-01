@@ -23,6 +23,7 @@ import {
   inferPathStyle,
   neutralLine,
   shortenHome,
+  statusWarnLine,
 } from './render.ts';
 
 export type MigrationFlowResult =
@@ -203,22 +204,28 @@ async function runInteractiveMigration(
       ),
     );
 
+    io.print('');
     const confirmed = await io.confirm(
       t(locale, '确认执行配置迁移?', 'Proceed with migration?'),
       true,
     );
     if (!confirmed) {
+      io.print('');
       io.print(
-        t(
-          locale,
-          '已取消, 未迁移配置',
-          'Cancelled; configuration was not migrated',
+        statusWarnLine(
+          t(
+            locale,
+            '已取消, 未迁移配置',
+            'Cancelled; configuration was not migrated',
+          ),
+          colors.stdout,
         ),
       );
       return { state: 'cancelled' };
     }
 
     const applied = await applyMigration(detected, { now: options.now });
+    io.print('');
     const summaryLines = renderConfigSummary({
       configPath: applied.targetPath,
       config: applied.config,

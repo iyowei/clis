@@ -69,6 +69,9 @@ export function createReadlineIO(color: boolean): InitIO {
     created.on('close', () => {
       ended = true;
       if (pending === null) return;
+      if (!aborted && process.stdout.isTTY === true) {
+        process.stdout.write('\n');
+      }
       const resolve = pending;
       pending = null;
       setStdinRef(false);
@@ -107,15 +110,18 @@ export function createReadlineIO(color: boolean): InitIO {
   return {
     color,
     ask(question, hint) {
-      const prompt =
-        hint === undefined
-          ? `  ${question} `
-          : `  ${question} [${paint(hint, '2', color)}] `;
-      return readLine(prompt);
+      const glyph = paint('?', '36', color);
+      const q = paint(question, '1', color);
+      const hintSuffix =
+        hint === undefined ? '' : ` ${paint(`[${hint}]`, '2', color)}`;
+      const colon = paint(':', '2', color);
+      return readLine(`  ${glyph} ${q}${hintSuffix}${colon} `);
     },
     async confirm(question, defaultYes) {
+      const glyph = paint('?', '36', color);
+      const q = paint(question, '1', color);
       const mark = paint(defaultYes ? '(Y/n)' : '(y/N)', '2', color);
-      const answer = await readLine(`  ${question} ${mark} `);
+      const answer = await readLine(`  ${glyph} ${q} ${mark} `);
       if (answer === null) return false;
       const normalized = answer.trim().toLowerCase();
       if (normalized === '') return defaultYes;

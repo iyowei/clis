@@ -196,7 +196,7 @@ describe('runMigrationFlow · TTY 确认与取消流程', () => {
     });
 
     expect(result).toEqual({ state: 'cancelled' });
-    expect(ioStub.prints).toContain('已取消, 未迁移配置');
+    expect(ioStub.prints.slice(-2)).toEqual(['', '  ! 已取消, 未迁移配置']);
     expect(existsSync(resolved.path)).toBe(false);
     expect(readFileSync(legacy, 'utf8')).toBe(v1Text);
     expect(

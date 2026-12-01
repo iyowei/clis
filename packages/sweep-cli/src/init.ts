@@ -31,9 +31,10 @@ import {
   bannerLine,
   inferPathStyle,
   neutralLine,
-  paint,
   sanitizeLine,
   shortenHome,
+  statusErrorLine,
+  statusWarnLine,
 } from './render.ts';
 
 export { type InitIO, createReadlineIO } from './init-io.ts';
@@ -51,6 +52,10 @@ export interface InitDeps {
   home?: string;
   platform?: NodeJS.Platform;
   locale?: Locale;
+  /** 取消时的自定义终态说明 (如主流程自动拉起向导时附带未执行清理说明) */
+  cancelNote?: string;
+  /** 路径校验拒绝未写入时的补充中性提示 */
+  unwrittenNote?: string;
   io: InitIO;
 }
 
@@ -96,6 +101,7 @@ export async function runInitDefault(
   );
   if (!targetOk) return { state: 'conflict' };
 
+  let bannerPrinted = false;
   if (await configExists(configPath)) {
     if (!deps.interactive || deps.confirmOverwrite === undefined) {
       warn(
@@ -107,6 +113,9 @@ export async function runInitDefault(
       );
       return { state: 'conflict' };
     }
+    print(bannerLine(t(locale, '初始化配置', 'Initialize Config'), color));
+    print('');
+    bannerPrinted = true;
     const overwrite = await deps.confirmOverwrite(configPath);
     if (!overwrite) return { state: 'declined-overwrite' };
   }
@@ -122,7 +131,11 @@ export async function runInitDefault(
   };
 
   await writeFile(configPath, `${JSON.stringify(stored, null, 2)}\n`);
-  print(bannerLine(t(locale, '初始化配置', 'Initialize Config'), color));
+  if (!bannerPrinted) {
+    print(bannerLine(t(locale, '初始化配置', 'Initialize Config'), color));
+  } else {
+    print('');
+  }
   for (const line of renderConfigSummary({
     configPath,
     config,
@@ -170,21 +183,38 @@ async function promptValidRoots(
     }
     for (const path of missing) {
       io.print(
-        `  ${paint('✗', '31', color)} ${t(locale, `根不存在: ${sanitizeLine(path)}`, `Root does not exist: ${sanitizeLine(path)}`)}`,
+        statusErrorLine(
+          t(
+            locale,
+            `根不存在: ${sanitizeLine(path)}`,
+            `Root does not exist: ${sanitizeLine(path)}`,
+          ),
+          color,
+        ),
       );
     }
     for (const path of notDir) {
       io.print(
-        `  ${paint('✗', '31', color)} ${t(locale, `根不是目录: ${sanitizeLine(path)}`, `Root is not a directory: ${sanitizeLine(path)}`)}`,
+        statusErrorLine(
+          t(
+            locale,
+            `根不是目录: ${sanitizeLine(path)}`,
+            `Root is not a directory: ${sanitizeLine(path)}`,
+          ),
+          color,
+        ),
       );
     }
     for (const item of symlinked) {
       io.print(
-        `  ${paint('✗', '31', color)} ${t(
-          locale,
-          `根锚点链上有符号链接: ${sanitizeLine(item.link)} (根: ${sanitizeLine(item.root)}); 删除侧要求真实路径, 请改写为不含符号链接的形态`,
-          `Root contains symlink on anchor chain: ${sanitizeLine(item.link)} (root: ${sanitizeLine(item.root)}); use a real directory path`,
-        )}`,
+        statusErrorLine(
+          t(
+            locale,
+            `根锚点链上有符号链接: ${sanitizeLine(item.link)} (根: ${sanitizeLine(item.root)}); 删除侧要求真实路径, 请改写为不含符号链接的形态`,
+            `Root contains symlink on anchor chain: ${sanitizeLine(item.link)} (root: ${sanitizeLine(item.root)}); use a real directory path`,
+          ),
+          color,
+        ),
       );
     }
   }
@@ -215,11 +245,14 @@ async function promptValidPresets(
     );
     if (parsedPresets.ok) return parsedPresets.presets;
     io.print(
-      `  ${paint('✗', '31', color)} ${t(
-        locale,
-        `未知预设: ${parsedPresets.invalid.map(sanitizeLine).join(', ')} (可选: ${PRESET_NAMES.join(', ')})`,
-        `Unknown preset(s): ${parsedPresets.invalid.map(sanitizeLine).join(', ')} (available: ${PRESET_NAMES.join(', ')})`,
-      )}`,
+      statusErrorLine(
+        t(
+          locale,
+          `未知预设: ${parsedPresets.invalid.map(sanitizeLine).join(', ')} (可选: ${PRESET_NAMES.join(', ')})`,
+          `Unknown preset(s): ${parsedPresets.invalid.map(sanitizeLine).join(', ')} (available: ${PRESET_NAMES.join(', ')})`,
+        ),
+        color,
+      ),
     );
   }
 }
@@ -232,11 +265,16 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   const home = deps.home ?? homedir();
 
   const cancelled = (): InitResult => {
+    io.print('');
     io.print(
-      t(
-        locale,
-        '已取消, 未写入配置',
-        'Cancelled; configuration was not written',
+      statusWarnLine(
+        deps.cancelNote ??
+          t(
+            locale,
+            '已取消, 未写入配置',
+            'Cancelled; configuration was not written',
+          ),
+        color,
       ),
     );
     return { state: 'cancelled' };
@@ -247,15 +285,25 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
       configPath,
       deps.configIsDirectory,
       firstSymlinkOnTarget,
-      (msg) => io.print(`  ${paint('✗', '31', color)} ${msg}`),
+      (msg) => io.print(statusErrorLine(msg, color)),
       locale,
     );
 
   try {
     io.print(bannerLine(t(locale, '初始化向导', 'Setup Wizard'), color));
-    if (!(await checkTarget())) return cancelled();
+    if (!(await checkTarget())) {
+      io.print(
+        neutralLine(
+          deps.unwrittenNote ??
+            t(locale, '未写入配置', 'Configuration was not written'),
+          color,
+        ),
+      );
+      return { state: 'cancelled' };
+    }
 
     if (await configExists(configPath)) {
+      io.print('');
       const overwrite = await io.confirm(
         t(
           locale,
@@ -277,6 +325,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
         color,
       ),
     );
+    io.print('');
 
     const roots = await promptValidRoots(deps, home, locale);
     if (roots === null) return cancelled();
@@ -298,11 +347,14 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     const exclude = excludeExplicit ? customExclude : [...DEFAULT_EXCLUDE];
     for (const bad of exclude.filter(hasPathSeparator)) {
       io.print(
-        `  ${paint('!', '33', color)} ${t(
-          locale,
-          `排除名含路径分隔符, 不会命中任何目录 (请填写单级目录名): ${sanitizeLine(bad)}`,
-          `Exclude entry contains path separator and will never match (use bare dir name): ${sanitizeLine(bad)}`,
-        )}`,
+        statusWarnLine(
+          t(
+            locale,
+            `排除名含路径分隔符, 不会命中任何目录 (请填写单级目录名): ${sanitizeLine(bad)}`,
+            `Exclude entry contains path separator and will never match (use bare dir name): ${sanitizeLine(bad)}`,
+          ),
+          color,
+        ),
       );
     }
 
@@ -318,15 +370,19 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     const include = parseNameList(includeAnswer, []);
     for (const bad of include.filter(hasPathSeparator)) {
       io.print(
-        `  ${paint('!', '33', color)} ${t(
-          locale,
-          `包含名含路径分隔符, 不会命中任何目录 (请填写单级目录名): ${sanitizeLine(bad)}`,
-          `Include entry contains path separator and will never match (use bare dir name): ${sanitizeLine(bad)}`,
-        )}`,
+        statusWarnLine(
+          t(
+            locale,
+            `包含名含路径分隔符, 不会命中任何目录 (请填写单级目录名): ${sanitizeLine(bad)}`,
+            `Include entry contains path separator and will never match (use bare dir name): ${sanitizeLine(bad)}`,
+          ),
+          color,
+        ),
       );
     }
 
     const presetCount = Object.keys(presets).length;
+    io.print('');
     io.print(
       neutralLine(
         t(
@@ -369,6 +425,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     };
     await writeFile(configPath, `${JSON.stringify(stored, null, 2)}\n`);
 
+    io.print('');
     for (const line of renderConfigSummary({
       configPath,
       config,

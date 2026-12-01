@@ -72,15 +72,23 @@ const NEUTRAL_TIER = { block: NEUTRAL_BLOCK, sgr: '2' };
 const ROOT_LIST_LIMIT = 3;
 
 /**
- * 顶栏行: 反色加粗 (SGR 1;7) 的 `▍ SWEEP` + 两空格 + 本次动作自述。
- * 清单 / config / init / migrate 共用同一构造 (`help.ts` 仅复用 `BAR_BLOCK`); suffix 由调用方自负净化。
+ * 顶栏行: 反色加粗 (SGR 1;7) 的 `▍ SWEEP ` 徽章 + 空格 + 加粗本次动作自述。
+ * 清单 / config / init / migrate / help 共用同一反色徽章口径 (无色降级态严格保留 `'▍ SWEEP  ' + suffix` 逐字不变)。
  */
 export const bannerLine = (suffix: string, color: boolean): string =>
-  paint(`${BAR_BLOCK} ${BANNER}  ${suffix}`, '1;7', color);
+  `${paint(`${BAR_BLOCK} ${BANNER} `, '1;7', color)} ${paint(suffix, '1', color)}`;
 
 /** 中性提示行: 缩进 2 + 中性块 + 整行压暗 (色块视觉规范里的说明性行, 不打断顶栏与主体的紧邻关系) */
 export const neutralLine = (text: string, color: boolean): string =>
   `  ${paint(`${NEUTRAL_BLOCK} ${text}`, '2', color)}`;
+
+/** 警示/取消状态行: 缩进 2 + 粗黄 `!` + 警示正文 (用于取消、未写入或温和提醒, 与 `✗` 报错区分) */
+export const statusWarnLine = (text: string, color: boolean): string =>
+  `  ${paint('!', '1;33', color)} ${paint(text, '33', color)}`;
+
+/** 失败状态行 (区块内): 缩进 2 + 粗红 `✗` + 报错内容 */
+export const statusErrorLine = (text: string, color: boolean): string =>
+  `  ${paint('✗', '1;31', color)} ${text}`;
 
 /**
  * 体积档位阈值 (绝对阈值, 不做分位数动态计算; 已按真实工作区实测重标, 设计: cli-surface.md「体积档位与阈值」)。

@@ -115,7 +115,9 @@ export function renderConfigSummary(options: ConfigSummaryOptions): string[] {
   const lines: string[] = [];
 
   const shownPath = sanitizeLine(shortenHome(configPath, home, style));
-  lines.push(`  ${heading}: ${shownPath}  ${paint('✓', '32', color)}`);
+  lines.push(
+    `  ${paint(`${heading}:`, '1', color)} ${shownPath}  ${paint('✓', '1;32', color)}`,
+  );
 
   if (options.backupPath !== undefined) {
     const shownBackup = sanitizeLine(
