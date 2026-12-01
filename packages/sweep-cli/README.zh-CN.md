@@ -1,17 +1,16 @@
 # @iyowei/sweep-cli
 
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
-![private](https://img.shields.io/badge/npm-private%20workspace%20package-lightgrey)
-![node](https://img.shields.io/badge/node-%3E%3D22.18.0-339933)
+[![npm version](https://img.shields.io/npm/v/@iyowei/sweep-cli)](https://www.npmjs.com/package/@iyowei/sweep-cli)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/sweep-cli)](https://www.npmjs.com/package/@iyowei/sweep-cli)
+![node](https://img.shields.io/node/v/%40iyowei%2Fsweep-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
 [English](README.md) | **中文**
 
 通用工作区级多技术栈清理工具 (`sweep`): 一次扫描多个工作区根目录, 统一识别 Node.js、Rust、Python、Java、C/C++ 构建与依赖产物、系统元数据垃圾文件以及你的自定义规则, 先预览体积与动作, 确认后再安全移入回收站或批量删除。
 
-> **仓内私有演进包声明**: `@iyowei/sweep-cli` 及其 API 主包 [`@iyowei/sweep`](https://github.com/iyowei/clis/blob/main/packages/sweep/README.zh-CN.md) 当前显式标记 `"private": true`, 处于仓内独立演进打磨阶段, 不在公开 npm 自动发布链中 (详见 [ADR 0021](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md))。请通过下方源码检出方式配置和使用。
-
-本 CLI 是套在 API 主包 `@iyowei/sweep` 外面的渲染与交互薄壳。若需在自己的脚本、编辑器插件或自动化流程中编程调用, 请直接使用 `@iyowei/sweep`。
+本 CLI 是套在 API 主包 [`@iyowei/sweep`](https://www.npmjs.com/package/@iyowei/sweep) 外面的渲染与交互薄壳。若需在自己的脚本、编辑器插件或自动化流程中编程调用, 请直接使用 `@iyowei/sweep`。
 
 ## 运行要求
 
@@ -19,18 +18,90 @@
 - **零第三方运行时依赖**: 仅使用 `node:` / `bun:` 运行时内置能力, 含三端回收站通道在内无任何外部依赖或预编译二进制 (见 [ADR 0003](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0003-zero-runtime-deps.md) 与 [ADR 0023](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0023-zero-dep-cross-platform-trash.md))。
 - **跨平台**: 支持 macOS、Linux 与 Windows (见 [ADR 0007](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0007-platform-portability.md))。实测边界说明: macOS 回收站与 Linux 纯 TypeScript XDG Trash 协议逻辑已在本机实测; Windows 宿主机真机 PowerShell 回收站执行与真实 Linux 桌面集成仅经桩/逻辑测试验证, 尚未在目标宿主机真机实测。
 
-## 从源码使用
+## 安装
 
-当前 `@iyowei/sweep-cli` 为仓内私有包 (`"private": true`), 直接从仓库检出使用:
+### 1. 一键脚本安装 (无需预装 Node / Bun)
+
+自动探测系统 `bun` 或 `node >= 22.18.0`; 若均缺失则自动安装隔离私有 Bun。无法直连海外网络时可显式传 `--installer-url`、`--bun-url`、`--registry`、`--from-tarball`, 或设环境变量 `SWEEP_INSTALLER_URL` / `SWEEP_BUN_URL` / `SWEEP_REGISTRY`:
+
+**macOS / Linux**:
+
+```shell
+# 使用 curl
+curl \
+  -fsSL \
+  https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.sh \
+  | sh
+
+# 使用 wget
+wget \
+  -qO- \
+  https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.sh \
+  | sh
+
+# 自定义远程下载地址
+curl \
+  -fsSL \
+  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.sh \
+  | sh \
+    -s -- \
+    --installer-url \
+      https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.sh \
+    --bun-url \
+      https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download \
+    --registry \
+      https://registry.npmmirror.com
+```
+
+**Windows (PowerShell)**:
+
+```powershell
+# 默认官方源安装
+irm `
+  https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.ps1 `
+  | iex
+
+# 自定义远程下载地址
+$env:SWEEP_INSTALLER_URL = "https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.ps1"
+$env:SWEEP_BUN_URL = "https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download"
+$env:SWEEP_REGISTRY = "https://registry.npmmirror.com"
+irm `
+  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.ps1 `
+  | iex
+```
+
+### 2. 免安装体验
+
+```shell
+# 使用 bun
+bunx @iyowei/sweep-cli
+
+# 使用 node
+npx @iyowei/sweep-cli
+```
+
+### 3. 全局安装 (日常使用推荐)
+
+```shell
+npm install -g @iyowei/sweep-cli
+bun install -g @iyowei/sweep-cli
+```
+
+### 4. 本地源码运行 (开发或纯 Bun 无 Node 环境)
 
 **macOS / Linux**:
 
 ```shell
 cd "<克隆位置>/clis"
 bun install && bun run build
-
-chmod +x packages/sweep-cli/bin/sweep
+chmod +x packages/sweep-cli/bin/sweep packages/sweep-cli/bin/sweep.mjs
 ln -sf "$PWD/packages/sweep-cli/bin/sweep" ~/.local/bin/sweep
+```
+
+也可在 shell 配置中设置化名:
+
+```shell
+alias sweep="/path/to/clis/packages/sweep-cli/bin/sweep"
 ```
 
 **Windows** (PowerShell):
@@ -46,22 +117,6 @@ $bin = "$env:USERPROFILE\tools\clis\packages\sweep-cli\bin"
 ```
 
 - 源码启动器 (`bin/sweep` / `bin/sweep.cmd`) 会优先选用 Bun; 仅安装 Node.js (`>= 22.18.0`) 时需先执行 `bun install && bun run build` 以产出已构建产物。
-
-> **一键脚本安装入口**: 包内已预置 `packages/sweep-cli/install.sh` (macOS / Linux) 与 `packages/sweep-cli/install.ps1` (Windows PowerShell), 自动探测本机 `bun` / `node >= 22.18.0` 或下载隔离私有 Bun; 当前包未公开发布 (`private: true`) 时支持经 `--from-tarball <path|url>` 或私有 `--registry` / `SWEEP_REGISTRY` 安装, 发布后可直接 `curl ... | sh` / `irm ... | iex`:
->
-> ```shell
-> # macOS / Linux (公开发布前通过本地压缩包安装)
-> ./packages/sweep-cli/install.sh \
->   --from-tarball \
->     ./sweep-cli.tgz
-> ```
->
-> ```powershell
-> # Windows PowerShell
-> .\packages\sweep-cli\install.ps1 `
->   -FromTarball `
->     .\sweep-cli.tgz
-> ```
 
 ## 使用
 
@@ -106,7 +161,7 @@ sweep --version
 sweep --help
 ```
 
-> 另提供 `sweep update` / `sweep update --check` 自更新子命令 (待公开分发后用于自动识别包管理器升级)。显示语言默认 `system` 自动跟随操作系统语言, 支持通过 `sweep lang <system|en|zh>` 独立持久化 (`~/.config/sweep/lang.json` / `%APPDATA%\sweep\lang.json`) 或经 `--lang`、`SWEEP_LANG`、`CLIS_LANG` 覆盖。
+> 另提供 `sweep update` / `sweep update --check` 自更新子命令 (自动识别当前包管理器升级到最新版)。显示语言默认 `system` 自动跟随操作系统语言, 支持通过 `sweep lang <system|en|zh>` 独立持久化 (`~/.config/sweep/lang.json` / `%APPDATA%\sweep\lang.json`) 或经 `--lang`、`SWEEP_LANG`、`CLIS_LANG` 覆盖。
 
 交互终端下顶栏尾部会标注当前实际运行时 (如 `bun 1.4.5`); 非 TTY、设置 `NO_COLOR` 或 `TERM=dumb` 时自动降级为无着色纯文本。
 

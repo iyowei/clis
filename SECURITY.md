@@ -5,7 +5,7 @@
 Security fixes are released as new versions; only the latest published release of each published package is supported:
 
 - `create-clis`: the monorepo collection scaffold CLI;
-- `@iyowei/sweep-cli` / `@iyowei/sweep`: the `sweep` general multi-toolchain workspace cleaner CLI and programmable API (currently pre-release / `private: true`, tracked on `main`);
+- `@iyowei/sweep-cli` / `@iyowei/sweep`: the `sweep` general multi-toolchain workspace cleaner CLI and programmable API;
 - `@iyowei/codd-cli` / `@iyowei/codd`: the MongoDB 9.0 provisioning CLI and programmable API.
 - `@iyowei/fan-cli` / `@iyowei/fan`: the macOS AppleSMC fan control CLI and programmable API.
 - `@iyowei/wake-cli` / `@iyowei/wake`: the subnet-aware Wake-on-LAN and SSH relay CLI and programmable API.

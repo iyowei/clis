@@ -20,8 +20,8 @@ Look for issues labeled `good first issue` to get started.
 The repository is a monorepo whose packages live under `packages/`:
 
 - `packages/create-clis`: the collection scaffolding generator, published as `create-clis`.
-- `packages/sweep-cli`: the `sweep` multi-toolchain workspace cleaner CLI (`@iyowei/sweep-cli`, pre-release `private: true`).
-- `packages/sweep`: the programmable API behind `sweep` (`@iyowei/sweep`, pre-release `private: true`).
+- `packages/sweep-cli`: the `sweep` multi-toolchain workspace cleaner CLI, published as `@iyowei/sweep-cli`.
+- `packages/sweep`: the programmable API behind `sweep`, published as `@iyowei/sweep`.
 - `packages/codd-cli`: the `codd` MongoDB 9.0 provisioning CLI, published as `@iyowei/codd-cli`.
 - `packages/codd`: the programmable API and template asset package behind `codd`, published as `@iyowei/codd`.
 - `packages/fan-cli`: the `fan` Apple Silicon / Mac fan control CLI, published as `@iyowei/fan-cli`.

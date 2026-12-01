@@ -1,20 +1,19 @@
 # @iyowei/sweep
 
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
-![private](https://img.shields.io/badge/npm-private%20workspace%20package-lightgrey)
-![node](https://img.shields.io/badge/node-%3E%3D22.18.0-339933)
+[![npm version](https://img.shields.io/npm/v/@iyowei/sweep)](https://www.npmjs.com/package/@iyowei/sweep)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/sweep)](https://www.npmjs.com/package/@iyowei/sweep)
+![node](https://img.shields.io/node/v/%40iyowei%2Fsweep)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
 [English](README.md) | **中文**
 
-通用工作区级多技术栈清理器的可编程 API: 扫描、项目锚定核验、体积核算、三端零依赖回收站与安全删除, 覆盖 Node.js、Rust、Python、Java、C/C++ 构建与缓存产物、系统元数据垃圾文件以及自定义规则, 且全程零第三方运行时依赖。CLI 包 ([`@iyowei/sweep-cli`](https://github.com/iyowei/clis/blob/main/packages/sweep-cli/README.zh-CN.md), 命令 `sweep`) 只是套在这套 API 外面的渲染与交互薄壳。
-
-> **仓内私有演进包声明**: `@iyowei/sweep` 与 `@iyowei/sweep-cli` 当前显式标记 `"private": true`, 在仓内演进打磨阶段不纳入公开 npm 自动发布链 (详见 [ADR 0021](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md))。在仓库内作为 workspace 依赖直接引用。
+通用工作区级多技术栈清理器的可编程 API: 扫描、项目锚定核验、体积核算、三端零依赖回收站与安全删除, 覆盖 Node.js、Rust、Python、Java、C/C++ 构建与缓存产物、系统元数据垃圾文件以及自定义规则, 且全程零第三方运行时依赖。CLI 包 ([`@iyowei/sweep-cli`](https://www.npmjs.com/package/@iyowei/sweep-cli), 命令 `sweep`) 只是套在这套 API 外面的渲染与交互薄壳。
 
 ## 目录
 
 - [运行要求](#运行要求)
-- [仓内使用](#仓内使用)
+- [安装](#安装)
 - [快速上手](#快速上手)
 - [两级导出面](#两级导出面)
 - [编排层](#编排层)
@@ -33,15 +32,14 @@
 - **跨平台**: 支持 macOS、Linux 与 Windows (见 [ADR 0007](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0007-platform-portability.md))。实测边界说明: macOS 回收站与 Linux 纯 TypeScript XDG Trash 协议逻辑已在本机实测; Windows 宿主机真机 PowerShell 回收站执行与真实 Linux 桌面集成仅经桩/逻辑测试验证, 尚未在目标宿主机真机实测。
 - 源码为 TypeScript, 构建产物含编译后 JS 与 `.d.ts` 类型声明 (`dist/`)。
 
-## 仓内使用
-
-本包位于 monorepo 的 `packages/sweep` 目录 (`"private": true`, 纯库无 `bin`)。在纯 Node.js 环境中导入前先执行构建:
+## 安装
 
 ```shell
-bun install && bun run build
+npm install @iyowei/sweep
+bun add @iyowei/sweep
 ```
 
-如需交互式命令行工具 (`sweep`), 见 [`@iyowei/sweep-cli`](https://github.com/iyowei/clis/blob/main/packages/sweep-cli/README.zh-CN.md)。
+如需交互式命令行工具 (`sweep`), 请安装配套包 [`@iyowei/sweep-cli`](https://www.npmjs.com/package/@iyowei/sweep-cli)。
 
 ## 快速上手
 

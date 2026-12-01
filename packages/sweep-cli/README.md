@@ -1,17 +1,16 @@
 # @iyowei/sweep-cli
 
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
-![private](https://img.shields.io/badge/npm-private%20workspace%20package-lightgrey)
-![node](https://img.shields.io/badge/node-%3E%3D22.18.0-339933)
+[![npm version](https://img.shields.io/npm/v/@iyowei/sweep-cli)](https://www.npmjs.com/package/@iyowei/sweep-cli)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/sweep-cli)](https://www.npmjs.com/package/@iyowei/sweep-cli)
+![node](https://img.shields.io/node/v/%40iyowei%2Fsweep-cli)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
 **English** | [中文](README.zh-CN.md)
 
 A general-purpose, workspace-level multi-toolchain cleaner (`sweep`): scan multiple roots in one pass for Node.js, Rust, Python, Java, C/C++ build artifacts and caches, OS junk files, and your own custom rules; preview first with sizes, then safely move to trash or delete in bulk.
 
-> **Private workspace package**: `@iyowei/sweep-cli` and its core library [`@iyowei/sweep`](https://github.com/iyowei/clis/blob/main/packages/sweep/README.md) are currently marked `"private": true` while evolving inside this monorepo and are excluded from the public npm release pipeline (see [ADR 0021](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md)). Install and run from a source checkout below.
-
-The CLI is a thin interactive and rendering shell over `@iyowei/sweep`. For programmatic use inside scripts, editors, or automation pipelines, import `@iyowei/sweep` directly.
+This CLI is a thin interactive and rendering shell over the programmable API package [`@iyowei/sweep`](https://www.npmjs.com/package/@iyowei/sweep). For programmatic use inside scripts, editors, or automation pipelines, import `@iyowei/sweep` directly.
 
 ## Requirements
 
@@ -19,18 +18,90 @@ The CLI is a thin interactive and rendering shell over `@iyowei/sweep`. For prog
 - **Zero third-party runtime dependencies**: built-in `node:` / `bun:` modules only, including cross-platform trash channels (see [ADR 0003](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0003-zero-runtime-deps.md) and [ADR 0023](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0023-zero-dep-cross-platform-trash.md)).
 - **Cross-platform**: macOS, Linux, and Windows (see [ADR 0007](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0007-platform-portability.md)). Note: macOS trash and Linux pure-TypeScript XDG Trash logic are verified locally; Windows Recycle Bin PowerShell execution and real Linux desktop integration are verified via stub/logic tests and have not yet been executed on target host machines.
 
-## Setup from source
+## Installation
 
-Because `@iyowei/sweep-cli` is currently a private workspace package (`"private": true`), run it directly from a clone of the repository:
+### 1. One-click script (no Node / Bun prerequisite)
+
+Automatically picks existing `bun` or `node >= 22.18.0`, or installs an isolated private Bun runtime. Supports custom remote URLs via `--installer-url`, `--bun-url`, `--registry`, `--from-tarball`, or `SWEEP_*` environment variables:
+
+**macOS / Linux**:
+
+```shell
+# with curl
+curl \
+  -fsSL \
+  https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.sh \
+  | sh
+
+# with wget
+wget \
+  -qO- \
+  https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.sh \
+  | sh
+
+# with custom remote URLs
+curl \
+  -fsSL \
+  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.sh \
+  | sh \
+    -s -- \
+    --installer-url \
+      https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.sh \
+    --bun-url \
+      https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download \
+    --registry \
+      https://registry.npmmirror.com
+```
+
+**Windows (PowerShell)**:
+
+```powershell
+# default
+irm `
+  https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.ps1 `
+  | iex
+
+# with custom remote URLs
+$env:SWEEP_INSTALLER_URL = "https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.ps1"
+$env:SWEEP_BUN_URL = "https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download"
+$env:SWEEP_REGISTRY = "https://registry.npmmirror.com"
+irm `
+  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.ps1 `
+  | iex
+```
+
+### 2. Zero install (quick trial)
+
+```shell
+# with bun
+bunx @iyowei/sweep-cli
+
+# with node
+npx @iyowei/sweep-cli
+```
+
+### 3. Global install (recommended)
+
+```shell
+npm install -g @iyowei/sweep-cli
+bun install -g @iyowei/sweep-cli
+```
+
+### 4. From source (development or bun-only without node)
 
 **macOS / Linux**:
 
 ```shell
 cd "<your clone>/clis"
 bun install && bun run build
-
-chmod +x packages/sweep-cli/bin/sweep
+chmod +x packages/sweep-cli/bin/sweep packages/sweep-cli/bin/sweep.mjs
 ln -sf "$PWD/packages/sweep-cli/bin/sweep" ~/.local/bin/sweep
+```
+
+Or define a shell alias pointing to the launcher:
+
+```shell
+alias sweep="/path/to/clis/packages/sweep-cli/bin/sweep"
 ```
 
 **Windows** (PowerShell):
@@ -46,22 +117,6 @@ $bin = "$env:USERPROFILE\tools\clis\packages\sweep-cli\bin"
 ```
 
 - **Bun or Node**: the source launcher (`bin/sweep` / `bin/sweep.cmd`) automatically picks Bun when available and falls back to Node.js (`>= 22.18.0`) using built artifacts (`bun install && bun run build`).
-
-> **One-click script installer**: Once `@iyowei/sweep-cli` is published (or via `--registry` / `SWEEP_REGISTRY` / `--from-tarball <path|url>`), `packages/sweep-cli/install.sh` (macOS / Linux) and `packages/sweep-cli/install.ps1` (Windows) detect `bun` / `node >= 22.18.0` or install an isolated private Bun automatically:
->
-> ```shell
-> # macOS / Linux (from a local tarball before public npm release)
-> ./packages/sweep-cli/install.sh \
->   --from-tarball \
->     ./sweep-cli.tgz
-> ```
->
-> ```powershell
-> # Windows PowerShell
-> .\packages\sweep-cli\install.ps1 `
->   -FromTarball `
->     .\sweep-cli.tgz
-> ```
 
 ## Usage
 
@@ -106,7 +161,7 @@ sweep --version
 sweep --help
 ```
 
-> Subcommand `sweep update` / `sweep update --check` is also available for package-manager self-upgrade once published. Display language defaults to `system` (detecting your OS UI language) and can be customized independently via `sweep lang <system|en|zh>` (`~/.config/sweep/lang.json` / `%APPDATA%\sweep\lang.json`), `--lang <system|en|zh>`, or `SWEEP_LANG` / `CLIS_LANG`.
+> Subcommand `sweep update` / `sweep update --check` is also available for package-manager self-upgrade. Display language defaults to `system` (detecting your OS UI language) and can be customized independently via `sweep lang <system|en|zh>` (`~/.config/sweep/lang.json` / `%APPDATA%\sweep\lang.json`), `--lang <system|en|zh>`, or `SWEEP_LANG` / `CLIS_LANG`.
 
 On interactive terminals, the header displays the active runtime (e.g. `bun 1.4.5`); non-TTY output omits it and disables ANSI color (also honoring `NO_COLOR` and `TERM=dumb`).
 

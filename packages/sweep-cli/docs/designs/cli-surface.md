@@ -18,6 +18,7 @@
 | 2026-11-20 | 依 [ADR 0021](../../../sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../../../sweep/docs/adrs/0024-cli-init-migrate-and-summary-display.md) 演进为通用清理命令 `sweep` (`@iyowei/sweep-cli`, 当前 `"private": true`): 新增 `init --default` 与 `migrate` 子命令、无配置非 TTY 硬报错拒盲扫、`init`/`migrate` 落盘改用 `▍ SWEEP` 模板化结构摘要 (标注 `[TRASH]`/`[DELETE]`, 严禁吐原始 JSON 全文)、预览与执行清单标注 `[TRASH]` 并在执行汇总统计回收站分桶计数 |
 
 | 2026-11-26 | 接入 `@iyowei/cli-i18n` 全链路中英双语 (`zh` / `en`): 新增 `sweep lang [system\|en\|zh]` 子命令、`--lang <system\|en\|zh>` 全局旗标与 `SWEEP_LANG` / `CLIS_LANG` 环境变量, 独立持久化于 `~/.config/sweep/lang.json` (默认 `system` 自动跟随操作系统真实 UI 语言) |
+| 2026-12-01 | 解除 `@iyowei/sweep-cli` 的 `"private": true` 隔离, 接入公开 npm 发布链 |
 
 ## 命令面
 
@@ -39,7 +40,7 @@ sweep --version / -V        显示版本号
 sweep --help / -h           显示帮助
 ```
 
-- **包名与唯一命令** ([ADR 0021](../../../sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md)): 集合仓 `iyowei/clis`; CLI 包名 `@iyowei/sweep-cli` (对应 API 主包 `@iyowei/sweep`), 唯一可执行命令为 `sweep`。两包当前标记 `"private": true`, 在仓内演进打磨, 不在公开 npm 发布链。
+- **包名与唯一命令** ([ADR 0021](../../../sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md)): 集合仓 `iyowei/clis`; CLI 包名 `@iyowei/sweep-cli` (对应 API 主包 `@iyowei/sweep`), 唯一可执行命令为 `sweep`, 已解除 `"private": true` 隔离并接入公开 npm 发布链。
 - **子命令互斥校验 (`args.ts`)**: `--default` 仅允许配合 `init` 使用; `init` / `migrate` / `config` 拒绝混用 `--yes` / `--force` / `--exclude` / `--include`; `update` 必须位于参数首位并把后续参数透传给 `@iyowei/cli-updater`; 重复 `--config` 一律报错。
 - **`--force` 边界**: 仅放行「疑似安装树」进入清理批 (见 [删除安全闸](../../../sweep/docs/designs/deletion-guard.md)「语义闸」), 绝不放宽安全闸五不变量, 也不放行跨设备目标或未测到体积的目标。
 - **`config` 子命令 vs `--config` 旗标**: `sweep config` 报告当前生效来源 (`--config 指定` / `环境变量 SWEEP_CONFIG` / `平台默认`)、完整路径与存在状态 (恒退 0, 不存在算报告事实); 帮助页的「默认配置」行仅展示平台默认路径并提示覆盖用户运行 `sweep config`。

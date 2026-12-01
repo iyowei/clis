@@ -2,7 +2,7 @@
 
 > 文档类型: 包级文档入口 (两级分层的规则见[文档分层协议](../../../docs/designs/docs-layering.md))
 
-`@iyowei/sweep-cli` 提供 `sweep` 命令 ([ADR 0021](../../sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md))。CLI 包是 API 主包 (`@iyowei/sweep`) 的渲染与交互薄壳 (参数解析 → 配置初始化/无损迁移 → 调 API → 摘要与清单渲染 → 退出码收口), 业务逻辑全在 API 主包里。当前标记 `"private": true`, 在仓内演进打磨。用法见[包 README](../README.md) / [中文 README](../README.zh-CN.md)。
+`@iyowei/sweep-cli` 提供 `sweep` 命令 ([ADR 0021](../../sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md))。CLI 包是 API 主包 (`@iyowei/sweep`) 的渲染与交互薄壳 (参数解析 → 配置初始化/无损迁移 → 调 API → 摘要与清单渲染 → 退出码收口), 业务逻辑全在 API 主包里。用法见[包 README](../README.md) / [中文 README](../README.zh-CN.md)。
 
 ## 包内文档
 

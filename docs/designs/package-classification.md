@@ -8,11 +8,11 @@
 
 本仓每个包都恰好属于下面三类之一 (全部由 `package.json` 确定性字段推导, 无人工维护分类表):
 
-| 类别           | 判定依据 (确定性字段)                                                                       | 发布              | 例子                                                                              |
-| -------------- | ------------------------------------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------- |
-| **CLI 工具**   | `package.json` 有 `bin` 字段                                                                | 非 private 发 npm | `create-clis` / `@iyowei/codd-cli` / `@iyowei/sweep-cli` (待首发 `private: true`) |
-| **公开库**     | 没有 `bin`, 且非 `"private": true` (或暂标 `private: true` 且无 `"clisRole": "shared-lib"`) | 发 npm            | `@iyowei/codd` / `@iyowei/sweep` (待首发 `private: true`)                         |
-| **仓内私有库** | 没有 `bin`, 自身标 `"private": true` 且显式声明 `"clisRole": "shared-lib"`                  | 不发 npm          | `@iyowei/cli-updater`                                                             |
+| 类别           | 判定依据 (确定性字段)                                                                       | 发布              | 例子                                                     |
+| -------------- | ------------------------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------- |
+| **CLI 工具**   | `package.json` 有 `bin` 字段                                                                | 非 private 发 npm | `create-clis` / `@iyowei/codd-cli` / `@iyowei/sweep-cli` |
+| **公开库**     | 没有 `bin`, 且非 `"private": true` (或暂标 `private: true` 且无 `"clisRole": "shared-lib"`) | 发 npm            | `@iyowei/codd` / `@iyowei/sweep`                         |
+| **仓内私有库** | 没有 `bin`, 自身标 `"private": true` 且显式声明 `"clisRole": "shared-lib"`                  | 不发 npm          | `@iyowei/cli-updater`                                    |
 
 > **待首发隔离与共享私库消歧边界**:
 >
@@ -56,3 +56,4 @@
 | 2026-11-19 | 确立默认双包工具范式 (API 主包 + CLI 薄壳包), 泛化待首发包边界, 去除对特定产品的反向外链耦合                |
 | 2026-11-20 | 同步 `@iyowei/sweep` / `@iyowei/sweep-cli` 命名与待首发 `private: true` 隔离状态                            |
 | 2026-11-21 | 移除已发布的 `@iyowei/codd` / `@iyowei/codd-cli` 待首发标注, 纠正「补打首发 tag」过时表述并补齐覆盖台账闸门 |
+| 2026-12-01 | 移除 `@iyowei/sweep` / `@iyowei/sweep-cli` 待首发 `private: true` 标注, 准备首次公开发布                    |

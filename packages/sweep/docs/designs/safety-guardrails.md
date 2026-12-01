@@ -432,7 +432,7 @@
 
 **F10. 分发产物自证来源: 启动器用产物前先与随附清单对账摘要, 不符即拒收 (不静默换源码)**
 
-- 依据: `bin/sweep.mjs` 的 `artifactProblem`; 测试 `src/npm-launcher.smoke.test.ts`; ADR 0009 补记。(注: 两包当前标 `"private": true`, 在首发前与公开 npm 发布链隔离, 自证机制保留就绪。)
+- 依据: `bin/sweep.mjs` 的 `artifactProblem`; 测试 `src/npm-launcher.smoke.test.ts`; ADR 0009 补记。(注: 自证机制随 `prepublishOnly` 启用并覆盖公开 npm 发布链。)
 
 **F11. 发布闸门: 干净检出 + 本提交构建的产物 + 清单自洽 + 发行包白名单相符, 四者齐备才放行发布**
 
@@ -522,7 +522,7 @@
 9. **提交闸门的质量账**: 提交闸门只覆盖本机已装的运行时 (缺 node 时 node 侧用例静默跳过而整体仍全绿); 转写验收现由 pre-push 与 CI 自动双跑 (conformance 双 target), 不再依赖手动。
    - 依据: ADR 0005 的「代价」; `docs/development.md` 的「运行时双跑」。
    - 不进 README 的理由: 维护者视角的质量账目。
-10. **私有演进隔离与发布闸门残留口**: `@iyowei/sweep` 与 `@iyowei/sweep-cli` 当前标记 `"private": true` 暂隔离公开 npm 发布链 (ADR 0021); 发布闸门挂在 `prepublishOnly`, 仅在仓目录发布时触发 (`npm pack` 与 `npm publish <tarball>` 不经该钩子)。
+10. **发布闸门残留口**: `@iyowei/sweep` 与 `@iyowei/sweep-cli` 已解除 `"private": true` 隔离并接入公开 npm 发布链; 发布闸门挂在 `prepublishOnly`, 仅在仓目录发布时触发 (`npm pack` 与 `npm publish <tarball>` 不经该钩子)。
     - 依据: ADR 0009 补记第 4 条; ADR 0021; `scripts/verify-release.ts`。
     - 不进 README 的理由: 面向发布者的操作限制。
 11. **模板化配置摘要替代原始 JSON 回显 (历史缺口已关闭)**: 早期向导落盘后直接输出未净化原始 JSON 全文曾留有 OF-14 排除项; 按 ADR 0024, `init` / `init --default` / `migrate` 现已改为输出结构化摘要模板且全部路径与规则名统一走 OF-14 单源净化, 原有未净化回显暴露面已消除。

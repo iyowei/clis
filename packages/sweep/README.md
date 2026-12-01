@@ -1,20 +1,19 @@
 # @iyowei/sweep
 
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
-![private](https://img.shields.io/badge/npm-private%20workspace%20package-lightgrey)
-![node](https://img.shields.io/badge/node-%3E%3D22.18.0-339933)
+[![npm version](https://img.shields.io/npm/v/@iyowei/sweep)](https://www.npmjs.com/package/@iyowei/sweep)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/sweep)](https://www.npmjs.com/package/@iyowei/sweep)
+![node](https://img.shields.io/node/v/%40iyowei%2Fsweep)
 ![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
 **English** | [中文](README.zh-CN.md)
 
-Programmable API for general-purpose, workspace-level multi-toolchain cleanup: scan, anchor-verify, measure, move to trash, or safely delete artifacts across Node.js, Rust, Python, Java, C/C++, OS junk files, and custom rules, all with zero third-party runtime dependencies. The CLI package ([`@iyowei/sweep-cli`](https://github.com/iyowei/clis/blob/main/packages/sweep-cli/README.md), command `sweep`) is a thin interactive shell over this API.
-
-> **Private workspace package**: `@iyowei/sweep` and `@iyowei/sweep-cli` are currently marked `"private": true` inside this monorepo and are excluded from the public npm release pipeline while the v2 API and cross-platform trash stack mature (see [ADR 0021](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md)). Consume via workspace dependency inside the repository.
+Programmable API for general-purpose, workspace-level multi-toolchain cleanup: scan, anchor-verify, measure, move to trash, or safely delete artifacts across Node.js, Rust, Python, Java, C/C++, OS junk files, and custom rules, all with zero third-party runtime dependencies. The CLI package ([`@iyowei/sweep-cli`](https://www.npmjs.com/package/@iyowei/sweep-cli), command `sweep`) is a thin interactive shell over this API.
 
 ## Contents
 
 - [Requirements](#requirements)
-- [Workspace usage](#workspace-usage)
+- [Installation](#installation)
 - [Quick start](#quick-start)
 - [Two export layers](#two-export-layers)
 - [Orchestration layer](#orchestration-layer)
@@ -33,15 +32,14 @@ Programmable API for general-purpose, workspace-level multi-toolchain cleanup: s
 - **Cross-platform**: macOS, Linux, and Windows (see [ADR 0007](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0007-platform-portability.md)). Verification boundary: macOS trash and Linux pure-TypeScript XDG Trash logic are verified locally; Windows host Recycle Bin PowerShell execution and real Linux desktop integration are verified via stub/logic tests and have not yet been executed on target host machines.
 - Written in TypeScript; compiled JavaScript and `.d.ts` declarations are built into `dist/`.
 
-## Workspace usage
-
-Within this monorepo (`packages/sweep`), reference `@iyowei/sweep` as a workspace package (`"private": true`, no `bin`). Build artifacts before importing from plain Node.js:
+## Installation
 
 ```shell
-bun install && bun run build
+npm install @iyowei/sweep
+bun add @iyowei/sweep
 ```
 
-For the command-line tool (`sweep`), see [`@iyowei/sweep-cli`](https://github.com/iyowei/clis/blob/main/packages/sweep-cli/README.md).
+For the command-line tool (`sweep`), install [`@iyowei/sweep-cli`](https://www.npmjs.com/package/@iyowei/sweep-cli).
 
 ## Quick start
 

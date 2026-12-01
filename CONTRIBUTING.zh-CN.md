@@ -20,8 +20,8 @@
 本仓库是一个 monorepo, 各个包位于 `packages/` 下:
 
 - `packages/create-clis`: 集合仓生成器, 发布为 `create-clis`。
-- `packages/sweep-cli`: `sweep` 通用多技术栈工作区清理命令行工具 (`@iyowei/sweep-cli`, 待首发 `private: true`)。
-- `packages/sweep`: `sweep` 的可编程 API 包 (`@iyowei/sweep`, 待首发 `private: true`)。
+- `packages/sweep-cli`: `sweep` 通用多技术栈工作区清理命令行工具, 发布为 `@iyowei/sweep-cli`。
+- `packages/sweep`: `sweep` 的可编程 API 包, 发布为 `@iyowei/sweep`。
 - `packages/codd-cli`: `codd` 模板化 MongoDB 9.0 部署装配 CLI, 发布为 `@iyowei/codd-cli`。
 - `packages/codd`: `codd` 的可编程 API 与模板资产包, 发布为 `@iyowei/codd`。
 - `packages/fan-cli`: `fan` Apple Silicon / Mac 风扇控制命令行工具, 发布为 `@iyowei/fan-cli`。

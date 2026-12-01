@@ -16,6 +16,7 @@
 | 2026-09-30 | 按 [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) 拆分为 API 主包 + CLI 薄壳双包架构                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 2026-11-19 | 按 [ADR 0019](../../../../docs/adrs/0019-two-tier-package-owned-docs.md) 实施两级文档分层, 产品设计、转写契约与产品 ADR 收归 API 主包                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 2026-11-20 | 按 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 演进为通用工作区多技术栈清理器 `@iyowei/sweep` / `@iyowei/sweep-cli` (`sweep`): 配置 v2、6 大锚定预设、自定义规则、32 项三端家目录护栏、零依赖三端回收站 (失败绝不降级永久删除)、无损迁移、无配置非 TTY 拒盲扫与模板化摘要展示; 两包标 `"private": true` 在仓内独立演进                                                                                                                                                              |
+| 2026-12-01 | 解除 `@iyowei/sweep` / `@iyowei/sweep-cli` 的 `"private": true` 隔离, 接入公开 npm 发布链                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ## 分册索引
 
@@ -27,7 +28,7 @@
 
 - 一次扫描多个工作区根目录, 按配置 v2 统一识别 6 大内置技术栈预设 (`node`、`rust`、`python`、`java`、`cpp`、`os-junk`, 均受强制项目锚定保护) 与用户自定义规则 (`rules`, 缺省走回收站), 先预览体积与生效动作, 确认后再安全移入系统回收站或批量永久删除;
 - 与单项目构建工具自身的 `clean` 命令分层共存: 单项目工具面向「进入单个项目清自己的产物」, `sweep` 面向「站在工作区层面跨几十个多语言项目一次性盘点与回收空间」;
-- **演进态隔离**: 当前 `@iyowei/sweep` 与 `@iyowei/sweep-cli` 均在 `package.json` 显式标记 `"private": true`, 在首发定型前与公开 npm 自动发布链隔离, 不再维护旧包名过渡别名。
+- **公开发布态**: `@iyowei/sweep` 与 `@iyowei/sweep-cli` 已解除 `"private": true` 隔离并接入公开 npm 发布链 (历史隔离阶段见 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md)), 不再维护旧包名过渡别名。
 
 成功标准:
 
