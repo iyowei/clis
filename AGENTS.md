@@ -31,24 +31,11 @@ This block is written and re-added by `turbo` before repository-scoped commands 
 
 ## GitHub Actions 跨平台稳定性防线 (AI Agent 必守)
 
-> 本地 `pre-push` 仅在单一开发宿主机 (常驻热缓存的 macOS) 执行, 而远端 CI (`.github/workflows/ci.yml`) 同时在 `ubuntu-latest`、`windows-latest`、`macos-latest` 冷启动虚拟机与隔离空 `HOME` 下并发验证。所有代码与测试改动提交前必须逐条自检以下五道红线, 并受 [lint-cross-platform.ts](scripts/lint-cross-platform.ts) (`lint:platform` 并行闸门) 与 [lint-lockfile.ts](scripts/lint-lockfile.ts) (`lint:lockfile` 并行闸门) 物理拦截 (每次远端 CI 出现新类型跨平台失败, 都须先根治再沉淀规则进静态闸门, 防止同类错误二次登台):
+> 远端 CI (`.github/workflows/ci.yml`) 同时在 `ubuntu-latest`、`windows-latest`、`macos-latest` 冷启动虚拟机下并发验证。所有可机检红线均已由 `scripts/ci.ts` 及配套静态闸门物理强制 (`lint:platform` 9 项跨平台红线见 [lint-cross-platform.ts](scripts/lint-cross-platform.ts)、`lint:lockfile` 锁文件同步见 [lint-lockfile.ts](scripts/lint-lockfile.ts)、`lint:refs` 文档入链与排版见 [lint-doc-references.ts](scripts/lint-doc-references.ts)、脚手架全仓登记见 `template-manifest.test.ts`、`npm pack` 发行白名单见各包 `verify-release.test.ts` 与 `readPackFiles`, 运行时隔离 `HOME` 与宿主机 `arp`/`ip` 诱饵见 [ci.ts](scripts/ci.ts)), 具体规则以各闸门源码为准, 此处不复述。每次远端 CI 出现新类型跨平台失败, 先根治再直接沉淀规则进 `scripts/ci.ts` 或静态闸门, 下方仅保留尚未静态化的跨 OS 语义与运维约定:
 
-1. **禁止隐式绑定宿主机路径风味与平台门控 (防本地 macOS 绿、Windows/Linux 红)**:
-   - 纯函数与单测一旦构造固定路径样例 (如 `/Users/demo/...` 或 `C:\Users\demo\...`), 必须显式传入对应的路径风味 (`POSIX_STYLE` / `WIN32_STYLE` 或 `path.posix` / `path.win32`), 且解耦后的 `platform` 参数必须同时管住内部的 `fileURLToPath(..., { windows })` 与 `resolve`, 严禁表面注入 `platform` 却在内部继续隐式读取宿主默认 `process.platform`;
-   - 仅特定 OS 支持的硬件或守护能力 (如 macOS AppleSMC / `LaunchDaemon`), 业务入口必须允许通过参数注入 (`platform` / `transport` / `persistOps`) 解耦宿主平台判定, 真实宿主机黑盒测试须按平台条件守卫 (`process.platform === 'darwin'`);
-   - 对运行期动态路径 (如 `os.homedir()` / `APPDATA` 派生路径) 做裁剪、缩写或家目录前缀折叠时, 严禁调用 `path.posix.basename` / `path.posix.dirname` 或仅按 `/` 切分拼接, 必须按 `[\\/]+` 切分或显式按宿主平台风味 (`path.posix` / `path.win32`) 处理; Windows 下盘符大小写可能不一致 (`d:\...` vs `D:\...`), 剥离根前缀 (如 LCOV `SF:`) 时须对盘符前缀做大小写无关比对;
-2. **隔离家目录必须覆盖 Windows 全套环境变量与大小写回退**:
-   - Windows 下 `os.homedir()` 读 `USERPROFILE`, 应用配置读 `APPDATA` / `LOCALAPPDATA`, 且环境变量名存在 `PATH`/`Path`、`ComSpec`/`COMSPEC` 差异 (空串不得阻断备选变量回退, 一律用 `env.X?.trim() || fallback` 禁止裸 `??`);
-   - 任何单测或 E2E 子进程重写 `HOME` 隔离配置状态时, 必须同步设置 `USERPROFILE: home`、`APPDATA: join(home, 'AppData', 'Roaming')`、`LOCALAPPDATA: join(home, 'AppData', 'Local')` 与 `XDG_CONFIG_HOME: join(home, '.config')`, 预建 `AppData/Roaming` 与 `AppData/Local` 目录, 并在克隆 `process.env` 时按大小写无关去重被覆写的键, 严防穿透 runner 真实目录或 Windows 环境块重键;
-   - 等价性对比单测 (如 `--help` / `-h` 输出一致性校验) 若输出含隔离家目录派生路径及其截断片段, 多次对比调用必须复用同一隔离家目录, 严禁对各自 `mkdtempSync` 随机目录产生的输出直接做全文本相等断言;
-3. **敬畏 CI 冷启动 VM、高并发 I/O 与 Windows `cmd.exe` 转义陷阱 (严禁裸奔 5000ms 默认超时)**:
-   - GitHub Actions 虚拟机无热缓存且 `turbo run test` 多包并发争抢 3~4 核 CPU: macOS `/usr/bin/make` 等 `xcrun` 代理壳层在隔离空 `HOME` 下首次冷启动扫描 Xcode 可能超过 `5s`, `hdiutil`、`npm pack`、多轮子进程 E2E 同样存在秒级波动;
-   - 测试调用系统工具时优先直调原生二进制 (如存在时优先取 `/Library/Developer/CommandLineTools/usr/bin/make`) 或注入内存桩; 凡派生外部进程的单测与钩子必须显式声明充裕超时 (`20_000`~`60_000ms`), `spawnSync` 必须带 `timeout` 与非交互 `stdio` (`stdin: 'ignore'`) 防止挂死;
-   - **Windows 禁止裸调 `spawnSync(ComSpec, ['/c', cmdText])`**: 缺 `windowsVerbatimArguments: true` 时, Node/Bun 会按 MSVCRT 规则将 `cmdText` 内部双引号转义为 `\"`, 而 `cmd.exe /c` 不解析 `\"` 会原样透传给子进程 (例如 `bun -e "console.log(1)"` 会变成求值裸字符串字面量, 退出码 `0` 却静默输出空串); 凡必须在 Windows 经 `cmd.exe` 执行字符串命令或 `.cmd/.bat`, 必须统一用 `ComSpec?.trim() || COMSPEC?.trim() || 'cmd.exe'` + `['/d', '/s', '/c', \`"${cmdText}"\`]`+`windowsVerbatimArguments: true`, 并抽出纯函数对 `platform: 'win32'` 做跨平台单测锁定;
-   - 严禁向跨平台子进程命令行传递大段动态文本 (如 `python3 -c <大脚本>` 或超长 argv): Windows `CreateProcessW` 整条命令行上限仅 `32,767` 字符, 超限会在拉起子进程前直接返回 `status: null`; 大段测试脚手架统一写入临时脚本文件或经 `stdin` 传递, 并在失败断言同时打印 `res.error?.message` 与 `res.stderr`;
-4. **消除环境隐式状态依赖 (Locale / TTY / 外网 / 本机配置)**:
-   - CI runner 默认无 TTY、英文或 `C.UTF-8` locale 且公网受限: 涉及多语言文案或系统命令输出 (`du` 等) 的测试必须显式固定语言环境 (如 `CLIS_TEST_OS_LOCALE` / `LC_ALL`), 屏蔽开发者本机 `~/.config/<tool>/` 真实配置干扰, 且单测严禁依赖真实外网请求;
-5. **严守 `--frozen-lockfile` 与脚手架清单联动**:
-   - CI 全任务强制执行 `bun install --frozen-lockfile` (本地由 [lint-lockfile.ts](scripts/lint-lockfile.ts) 离线预检): 每次新增/修改任意 `package.json` 或拉取 `semantic-release` 自动回推的 `chore(release): ... [skip ci]` 版本提交后, 必须执行 `bun install` 校验并同步提交 `bun.lock`; 即使 `.github/workflows/release.yml` 的 `release` 任务失败, 只要 `@semantic-release/git` 已先推入版本提交与 tag, 推送修复前也必须先 `git fetch` 并轨并同法校准 `bun.lock`, 同时为对应包补一条 `fix:` / `chore:` 提交以触发补发;
-   - 新增仓内包、顶层配置或文档时, 必须同步登记 `packages/create-clis/scripts/template-manifest.ts` 与 `docs/README.md` 入链, 并遵守仓库中文工程文档半角标点规范 (跑通 `bun scripts/lint-doc-references.ts`);
-   - 拆分或增删库包导出模块 `.d.ts` 或构建产物时, 必须同步更新对应包 `scripts/verify-release.ts` 或 `scripts/release-artifact.ts` 中的发行白名单, 且在 `scripts/verify-release.test.ts` 中调用 `scripts/lib/release-verify.ts` 的 `readPackFiles` 对齐真实 `npm pack` 清单, 仅在缺 `dist` 或 `CI_SKIP_PACK_TEST=1` 时跳过, 确保白名单漂移在 `checks` 阶段即被拦截, 严防拖到 `release` 打标后才失败。
+1. **纯函数路径风味与平台解耦 (防本地 macOS 绿、Linux/Windows 红)**:
+   - 纯函数与单测构造固定路径样例 (如 `/Users/demo/...` 或 `C:\Users\demo\...`) 时显式传 `POSIX_STYLE`/`WIN32_STYLE` 或 `path.posix`/`path.win32`, `platform` 参数须贯穿内部所有平台逻辑, Windows 盘符前缀 (如 LCOV `SF:`) 做大小写无关比对; OS 专属硬件/守护入口 (`AppleSMC` / `LaunchDaemon`) 须可注入解耦 (`platform`/`transport`/`persistOps`), 宿主机黑盒测试按 `process.platform` 守卫;
+2. **子进程时延、隔离对比与无外网约束**:
+   - 并发 3~4 核冷启动 VM 易超默认 `5s`, 外部进程与钩子显式设充裕超时 (`20_000`~`60_000ms`) 与 `stdin: 'ignore'`; 对比 `--help`/`-h` 等含隔离家目录路径的多次输出须复用同一隔离目录; 单测严禁依赖真实外网请求;
+3. **Release 半途失败后的并轨收口 (CI 无法代做的 git 运维)**:
+   - 若 `.github/workflows/release.yml` 在 `@semantic-release/git` 已推入版本提交/tag 后失败, 推送修复前须先 `git fetch` 并轨再经 `bun install` 校准 `bun.lock`, 并为对应包补一条 `fix:`/`chore:` 提交触发补发。
