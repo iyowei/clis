@@ -176,6 +176,15 @@ describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真',
       expect(applyRes.fans.every((f) => f.mode === 'auto')).toBe(true);
       expect(daemon.readTrace().detached).toEqual([]);
 
+      // 裸命令名 (如 Linux CI 上的 'python3') 须走 PATH 解析, 不被 existsSync('python3') 误拦
+      const bareCmdIpc = createMacOsDaemonIpc({
+        socketPath,
+        platform: process.platform,
+        python3Bin: 'python3',
+        requireRootSocket: false,
+      });
+      expect(bareCmdIpc.ping()).toBe(true);
+
       expect(sudoCalls).toEqual([]);
     },
     30_000,

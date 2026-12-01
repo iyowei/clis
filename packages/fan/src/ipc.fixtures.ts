@@ -3,9 +3,12 @@
  */
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -29,14 +32,21 @@ export function resolveIpcTestPython3(): string | null {
     if (bin.startsWith('/') && !existsSync(bin)) continue;
     const res = spawnSync(
       bin,
-      ['-c', 'import ctypes, json, socket, struct, threading; print("ok")'],
+      [
+        '-c',
+        'import ctypes, json, socket, struct, sys, threading; print(sys.executable)',
+      ],
       {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 5_000,
+        timeout: 20_000,
       },
     );
-    if (res.status === 0 && res.stdout.trim() === 'ok') {
+    if (res.status === 0) {
+      const resolved = res.stdout.trim();
+      if (resolved !== '' && existsSync(resolved)) {
+        return resolved;
+      }
       return bin;
     }
   }
@@ -235,7 +245,10 @@ export function createIpcTestSandbox(
   const liveProcs: ChildProcess[] = [];
 
   function makeShortTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'fi-'));
+    const baseDir = existsSync('/tmp')
+      ? realpathSync('/tmp')
+      : realpathSync(tmpdir());
+    const dir = mkdtempSync(join(baseDir, 'fi-'));
     tempDirs.push(dir);
     return dir;
   }
@@ -248,6 +261,7 @@ export function createIpcTestSandbox(
   }): LiveFakeDaemon {
     const tracePath = join(options.dir, 'daemon-trace.json');
     const scriptPath = join(options.dir, 'fake-ipc-daemon.py');
+    const stderrPath = join(options.dir, 'daemon-stderr.log');
     writeFileSync(
       scriptPath,
       buildFakeDaemonPy({
@@ -258,10 +272,25 @@ export function createIpcTestSandbox(
       }),
       'utf8',
     );
-    const proc = spawn(python3Bin!, [scriptPath], {
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
+    const stderrFd = openSync(stderrPath, 'w');
+    let proc: ChildProcess;
+    try {
+      proc = spawn(python3Bin!, [scriptPath], {
+        stdio: ['ignore', 'ignore', stderrFd],
+      });
+    } finally {
+      closeSync(stderrFd);
+    }
     liveProcs.push(proc);
+
+    const readStderrDiag = (): string => {
+      try {
+        const text = readFileSync(stderrPath, 'utf8').trim();
+        return text !== '' ? ` | stderr=${text}` : '';
+      } catch {
+        return '';
+      }
+    };
 
     if (options.rejectPeer !== true) {
       const probe = createMacOsDaemonIpc({
@@ -269,21 +298,22 @@ export function createIpcTestSandbox(
         platform: process.platform,
         python3Bin: python3Bin!,
         requireRootSocket: false,
+        pingTimeoutMs: 5_000,
       });
-      if (!probe.waitReady(5_000)) {
+      if (!probe.waitReady(15_000)) {
         throw new Error(
-          `Fake IPC daemon failed to start at ${options.socketPath}`,
+          `Fake IPC daemon failed to start at ${options.socketPath} (python3=${python3Bin}, exit=${String(proc.exitCode)}, signal=${String(proc.signalCode)})${readStderrDiag()}`,
         );
       }
     } else {
-      const deadline = Date.now() + 5_000;
+      const deadline = Date.now() + 15_000;
       const waitBuf = new Int32Array(new SharedArrayBuffer(4));
       while (!existsSync(options.socketPath) && Date.now() < deadline) {
         Atomics.wait(waitBuf, 0, 0, 25);
       }
       if (!existsSync(options.socketPath)) {
         throw new Error(
-          `Reject-peer IPC daemon socket missing: ${options.socketPath}`,
+          `Reject-peer IPC daemon socket missing: ${options.socketPath} (python3=${python3Bin}, exit=${String(proc.exitCode)})${readStderrDiag()}`,
         );
       }
     }

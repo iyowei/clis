@@ -6,6 +6,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
 import {
   FanError,
@@ -182,7 +183,11 @@ export function createMacOsDaemonIpc(
         },
       );
     }
-    if (!existsFn(python3Bin)) {
+    const isPathSpec =
+      isAbsolute(python3Bin) ||
+      python3Bin.includes('/') ||
+      python3Bin.includes('\\');
+    if ((deps.exists !== undefined || isPathSpec) && !existsFn(python3Bin)) {
       throw new FanError(
         'DAEMON_FAILED',
         `缺少 Python 运行时 (${python3Bin})`,
