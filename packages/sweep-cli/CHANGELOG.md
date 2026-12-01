@@ -1,3 +1,35 @@
+# @iyowei/sweep-cli 1.0.0 (2026-12-01)
+
+
+### Bug Fixes
+
+* --exclude 仅点名 .gradle 时关闭预设放行 ([d9d012e](https://github.com/iyowei/clis/commit/d9d012ecbe87831e782d52605ff744b3a609ea80))
+* init 向导默认扫描根改用配置默认根 ([554ea16](https://github.com/iyowei/clis/commit/554ea163db0a57197789d6f9a5284bd8a8b3d4a7))
+* **sweep,sweep-cli:** 修复 Windows 迁移单测 env 透传与 macOS du UTF-8 locale ([69fcec7](https://github.com/iyowei/clis/commit/69fcec7e8300a1d31e7794770ed50afee8eee1fa))
+* 修复跨包启动器 win32 下空 PATH 未回退读取 Path 的问题 ([1c0c716](https://github.com/iyowei/clis/commit/1c0c7165c5b807d8bb463ef5aeb6a8db7c2d3954))
+* 加固 CLI 启动器隔离校验与入口判定 ([10e24df](https://github.com/iyowei/clis/commit/10e24df3da4e583034da568a7dfb46888dc30b9f))
+* 在全仓安装器与各 CLI 启动器保留前置选项分隔符透传 ([17c3bc4](https://github.com/iyowei/clis/commit/17c3bc487193b8230afdd0b40b7261a37c224c8a))
+* 按路径风味渲染配置摘要与向导回显 ([935fe7a](https://github.com/iyowei/clis/commit/935fe7a029647d17ebf899f55a7997ab45e82033))
+* 显式 migrate 前复核配置可加载 ([d46698c](https://github.com/iyowei/clis/commit/d46698c5ade002bee8313c372874c9c770a1f534))
+* 统一全仓 CLI 帮助页右栏单轴线左对齐并补齐对齐测试 ([7f90ddf](https://github.com/iyowei/clis/commit/7f90ddfe8ec883bc9ed11a289b743082b41a0a48))
+* 统一各 CLI 帮助面板的章节高亮与说明压暗层级 ([fa343a3](https://github.com/iyowei/clis/commit/fa343a3008404fb7f690440ed30f490a0cb40cbb))
+* 解耦启动器 'isEntry' 宿主平台依赖并补齐双端单测 ([44c8f29](https://github.com/iyowei/clis/commit/44c8f29277c0f93efa83dfb65147aae8eaee2380))
+
+
+### Features
+
+* **sweep:** prepare public npm release ([d58e63d](https://github.com/iyowei/clis/commit/d58e63d81ffb311cf20b2dc75782c1a4c6a4db0f))
+* 为 CLI 进度指示器引入标准 SGR 流光跑马灯渲染 ([bdfb04a](https://github.com/iyowei/clis/commit/bdfb04a9d5543578756e43ba9870187ec34341c4))
+* 为 sweep-cli 帮助信息补充文档与源码地址 ([538f60f](https://github.com/iyowei/clis/commit/538f60fd58a411934ce23ed209be4041a010094c))
+* 在 sweep-cli 启动器透传 CLIS_ENTRY_ARGV1 入口路径 ([3b19787](https://github.com/iyowei/clis/commit/3b197872fff9a3d07570ab0dfa30453920d97ba5))
+* 新增 cli-i18n 共享库并为全仓 CLI 接入中英双语与系统语言自适应 ([c6432d2](https://github.com/iyowei/clis/commit/c6432d2ce0d4f64b5fc8462ff6aa7c574d5fb64b))
+* 新增跨平台一键安装脚本与各 CLI 独立安装入口 ([59fc608](https://github.com/iyowei/clis/commit/59fc608b82984519e15c9a5aad455dee68a01822))
+
+
+### Dependencies
+
+* **@iyowei/sweep:** upgraded to 1.0.0
+
 # Changelog (`@iyowei/sweep-cli`)
 
 > **包名演进说明**: `@iyowei/sweep-cli` (命令 `sweep`) 承继自 `@iyowei/sweep-node-modules-cli` (`sweep-nm`) 并演进为通用多技术栈工作区清理命令行工具 (`1.0.0` 起公开分发; 决策见 [ADR 0021](../sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md))。以下保留原包历史发布记录供追溯。
