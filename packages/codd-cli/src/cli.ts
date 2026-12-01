@@ -146,12 +146,12 @@ const main = async (): Promise<number> => {
     return 0;
   } catch (err) {
     if (isPromptCancelledError(err)) {
-      stderr.write('\n');
+      stdout.write('\n');
       printAlert(
-        'err',
+        'warn',
         err.message || ct('已取消配置向导', 'Wizard cancelled'),
       );
-      stderr.write('\n');
+      stdout.write('\n');
       return 130;
     }
     const msg = err instanceof Error ? err.message : String(err);
