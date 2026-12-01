@@ -140,6 +140,8 @@ export interface WakeTargetOptions extends WakePathContext {
   rounds?: number;
   /** 进度回调 */
   onProgress?: (event: WakeProgressEvent) => void;
+  /** 可选取消信号 (中断探测与等待轮询并抛 `CANCELLED`) */
+  signal?: AbortSignal;
 }
 
 /** 唤醒主流程结果报告 */
@@ -199,6 +201,7 @@ export interface WakeNetworkDeps {
     host: string,
     port: number,
     timeoutMs: number,
+    signal?: AbortSignal,
   ) => Promise<TcpProbeResult>;
   discoverNeighbors?: () => Promise<ArpNeighborEntry[]>;
 }

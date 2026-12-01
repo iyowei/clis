@@ -8,7 +8,12 @@ import {
   resolveWakeConfigPath,
   tryLoadWakeConfig,
 } from './config.ts';
-import { WakeError } from './errors.ts';
+import {
+  WakeError,
+  raceWithAbort,
+  sleepCancelable,
+  throwIfAborted,
+} from './errors.ts';
 import {
   normalizeMacList,
   validateBroadcastIpv4,
@@ -197,7 +202,7 @@ async function dispatchOnce(
   plan: ResolvedWakePlan,
   deps: WakeDeps,
   onProgress: WakeTargetOptions['onProgress'],
-  options: { roundsOverride?: number } = {},
+  options: { roundsOverride?: number; signal?: AbortSignal } = {},
 ): Promise<DispatchOutcome> {
   const relayAttempts: RelayAttempt[] = [];
   const warnings: WakeWarning[] = [];
@@ -212,6 +217,7 @@ async function dispatchOnce(
   });
 
   for (let i = 0; i < plan.relays.length; i += 1) {
+    throwIfAborted(options.signal);
     const relay = plan.relays[i]!;
     onProgress?.({
       phase: 'relay',
@@ -219,11 +225,15 @@ async function dispatchOnce(
       index: i + 1,
       total: plan.relays.length,
     });
-    const res = await remoteDispatch({
-      relay,
-      remoteArgs,
-      timeoutMs: plan.relayTimeoutMs,
-    });
+    const res = await raceWithAbort(
+      remoteDispatch({
+        relay,
+        remoteArgs,
+        timeoutMs: plan.relayTimeoutMs,
+      }),
+      options.signal,
+    );
+    throwIfAborted(options.signal);
     relayAttempts.push({
       relay,
       ok: res.ok,
@@ -321,22 +331,27 @@ export async function wakeTarget(
   options: WakeTargetOptions,
   deps: WakeDeps = {},
 ): Promise<WakeReport> {
+  const signal = options.signal;
+  throwIfAborted(signal);
+
   const now = deps.clock?.now ?? (() => Date.now());
-  const sleep =
-    deps.clock?.sleep ??
-    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const probeTcp = deps.network?.probeTcp ?? probeTcpPort;
   const startMs = now();
 
   const plan = resolveWakePlan(options);
 
   if (plan.host !== undefined && !plan.force) {
+    throwIfAborted(signal);
     options.onProgress?.({
       phase: 'precheck',
       host: plan.host,
       port: plan.port,
     });
-    const probe = await probeTcp(plan.host, plan.port, 1_200);
+    const probe = await raceWithAbort(
+      probeTcp(plan.host, plan.port, 1_200, signal),
+      signal,
+    );
+    throwIfAborted(signal);
     if (probe.reachable) {
       return {
         target: plan.targetLabel,
@@ -355,7 +370,11 @@ export async function wakeTarget(
     }
   }
 
-  const initial = await dispatchOnce(plan, deps, options.onProgress);
+  throwIfAborted(signal);
+  const initial = await dispatchOnce(plan, deps, options.onProgress, {
+    signal,
+  });
+  throwIfAborted(signal);
   const allWarnings = [...initial.warnings];
   const allAttempts = [...initial.relayAttempts];
   let totalPackets = initial.packetsSent;
@@ -385,8 +404,13 @@ export async function wakeTarget(
   let attempt = 0;
 
   while (now() - startMs < plan.waitTimeoutMs) {
+    throwIfAborted(signal);
     attempt += 1;
-    const probe = await probeTcp(plan.host, plan.port, 1_000);
+    const probe = await raceWithAbort(
+      probeTcp(plan.host, plan.port, 1_000, signal),
+      signal,
+    );
+    throwIfAborted(signal);
     const elapsedMs = Math.max(0, now() - startMs);
     if (probe.reachable) {
       return {
@@ -416,6 +440,7 @@ export async function wakeTarget(
     });
 
     if (now() >= nextReburstAt && plan.reburstIntervalMs > 0) {
+      throwIfAborted(signal);
       try {
         const reburst = await dispatchOnce(
           {
@@ -424,13 +449,14 @@ export async function wakeTarget(
           },
           deps,
           undefined,
-          { roundsOverride: 1 },
+          { roundsOverride: 1, signal },
         );
         totalPackets += reburst.packetsSent;
         lastMethod = reburst.method;
         if (reburst.activeRelay !== undefined)
           activeRelay = reburst.activeRelay;
-      } catch {
+      } catch (err) {
+        if (err instanceof WakeError && err.code === 'CANCELLED') throw err;
         // 周期补发失败不中断等待轮询
       }
       nextReburstAt = now() + plan.reburstIntervalMs;
@@ -438,7 +464,11 @@ export async function wakeTarget(
 
     const remainingMs = plan.waitTimeoutMs - (now() - startMs);
     if (remainingMs <= 0) break;
-    await sleep(Math.min(plan.pollIntervalMs, remainingMs));
+    await sleepCancelable(
+      deps.clock?.sleep,
+      Math.min(plan.pollIntervalMs, remainingMs),
+      signal,
+    );
   }
 
   return {

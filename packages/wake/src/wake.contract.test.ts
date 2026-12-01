@@ -259,3 +259,51 @@ describe('@iyowei/wake 核心唤醒契约', () => {
     expect(report.packetsSent).toBe(burstCount * 4);
   });
 });
+
+describe('@iyowei/wake 取消信号契约', () => {
+  test('AbortSignal 在等待轮询期间中止时立即抛 CANCELLED 且不继续补发', async () => {
+    const controller = new AbortController();
+    let bursts = 0;
+
+    let caught: unknown;
+    try {
+      await wakeTarget(
+        {
+          macs: ['00:11:22:33:44:55'],
+          host: '192.0.2.10',
+          wait: true,
+          waitTimeoutMs: 60_000,
+          pollIntervalMs: 5_000,
+          localOnly: true,
+          signal: controller.signal,
+          onProgress: (ev) => {
+            if (ev.phase === 'waiting') controller.abort();
+          },
+        },
+        {
+          network: {
+            listInterfaces: () => SAMPLE_IFACES,
+            probeTcp: async () => ({ reachable: false, latencyMs: 5 }),
+            sendUdpBurst: async (opts) => {
+              bursts += 1;
+              return {
+                packetsSent: 2,
+                destinations: [...opts.destinations],
+                sourceAddresses: [...opts.sourceAddresses],
+                warnings: [],
+              };
+            },
+          },
+        },
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(isWakeError(caught)).toBe(true);
+    if (isWakeError(caught)) {
+      expect(caught.code).toBe('CANCELLED');
+    }
+    expect(bursts).toBe(1);
+  });
+});

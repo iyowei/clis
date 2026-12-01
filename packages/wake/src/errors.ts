@@ -16,7 +16,8 @@ export type WakeErrorCode =
   | 'INVALID_BROADCAST'
   | 'INVALID_RELAY'
   | 'NETWORK_FAILED'
-  | 'RELAY_FAILED';
+  | 'RELAY_FAILED'
+  | 'CANCELLED';
 
 /** 唤醒流程结构化错误 */
 export class WakeError extends Error {
@@ -32,4 +33,65 @@ export class WakeError extends Error {
 /** 判别未知异常是否为 `WakeError` */
 export function isWakeError(value: unknown): value is WakeError {
   return value instanceof WakeError;
+}
+
+/** 若 `signal` 已中止则立即抛 `WakeError('CANCELLED')` */
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted === true) {
+    throw new WakeError('CANCELLED', '操作已取消');
+  }
+}
+
+/** 将异步操作与 `AbortSignal` 竞速, 中止时立即拒绝为 `WakeError('CANCELLED')` */
+export async function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  throwIfAborted(signal);
+  if (signal === undefined) return await promise;
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = (): void =>
+      reject(new WakeError('CANCELLED', '操作已取消'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    void promise
+      .then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (error: unknown) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      )
+      .catch(() => {});
+  });
+}
+
+/** 支持取消的等待延迟: 默认走可清除的 `setTimeout`, 注入自定义 `sleep` 时经 `raceWithAbort` 中断 */
+export async function sleepCancelable(
+  customSleep: ((ms: number) => Promise<void>) | undefined,
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  throwIfAborted(signal);
+  if (customSleep !== undefined) {
+    await raceWithAbort(customSleep(ms), signal);
+    return;
+  }
+  if (signal === undefined) {
+    await new Promise<void>((resolve) => setTimeout(resolve, ms));
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new WakeError('CANCELLED', '操作已取消'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }

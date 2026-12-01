@@ -22,9 +22,9 @@
 
 ## 3. 公开 API
 
-- `wakeTarget(options, deps?)`: 执行预检 -> 中继故障转移或本机广播 -> 可选就绪轮询与周期补发, 返回 `WakeReport` (`already-online` / `dispatched` / `woken` / `timeout`)。
+- `wakeTarget(options, deps?)`: 执行预检 -> 中继故障转移或本机广播 -> 可选就绪轮询与周期补发, 支持 `options.signal` (`AbortSignal`) 即时中断并返回/抛出 `CANCELLED`, 正常返回 `WakeReport` (`already-online` / `dispatched` / `woken` / `timeout`)。
 - `diagnoseWake(options?, deps?)`: 严格只读环境体检 (`config`、`interfaces`、目标 TCP 连通性、SSH 中继可用性), 绝不发出魔术包。
 - `loadWakeConfig` / `tryLoadWakeConfig` / `saveWakeConfig` / `upsertWakeTarget` / `removeWakeTarget`: 带 `0o600` 权限与符号链接防逃逸保护的原子配置管理。
 - `normalizeMac` / `normalizeMacList` / `buildMagicPacket` / `computeBroadcastIpv4` / `sameIpv4Subnet`: 102 字节标准魔术包及纯算术 IPv4 子网运算。
 - `listLocalLanInterfaces` / `resolveBroadcastTargets` / `sendUdpMagicBurst` / `probeTcpPort` / `discoverArpNeighbors`: 底层网卡过滤、UDP 突刺、TCP 握手探测及 ARP 邻接表解析。
-- `WakeError` / `isWakeError`: 结构化错误类 (`CONFIG_ABSENT` / `CONFIG_READ_FAILED` / `CONFIG_INVALID` / `CONFIG_WRITE_FAILED` / `TARGET_NOT_FOUND` / `INVALID_TARGET` / `INVALID_MAC` / `INVALID_HOST` / `INVALID_PORT` / `INVALID_BROADCAST` / `INVALID_RELAY` / `NETWORK_FAILED` / `RELAY_FAILED`)。
+- `WakeError` / `isWakeError`: 结构化错误类 (`CONFIG_ABSENT` / `CONFIG_READ_FAILED` / `CONFIG_INVALID` / `CONFIG_WRITE_FAILED` / `TARGET_NOT_FOUND` / `INVALID_TARGET` / `INVALID_MAC` / `INVALID_HOST` / `INVALID_PORT` / `INVALID_BROADCAST` / `INVALID_RELAY` / `NETWORK_FAILED` / `RELAY_FAILED` / `CANCELLED`)。

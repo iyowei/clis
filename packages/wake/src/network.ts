@@ -293,13 +293,21 @@ export async function sendUdpMagicBurst(options: {
   };
 }
 
-/** 轻量级 TCP 握手探测目标端口是否已上线 (零 timer 泄漏) */
+/** 探测目标主机 TCP 端口连通性 (纯连通握手, 不读写业务数据) */
 export function probeTcpPort(
   host: string,
   port: number,
   timeoutMs = 1_200,
+  signal?: AbortSignal,
 ): Promise<TcpProbeResult> {
   const start = Date.now();
+  if (signal?.aborted === true) {
+    return Promise.resolve({
+      reachable: false,
+      latencyMs: 0,
+      reason: 'ABORTED',
+    });
+  }
   return new Promise((resolve) => {
     let settled = false;
     const socket = createConnection({ host, port });
@@ -308,6 +316,7 @@ export function probeTcpPort(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       socket.removeAllListeners();
       try {
         socket.destroy();
@@ -320,6 +329,9 @@ export function probeTcpPort(
         ...(reason !== undefined ? { reason } : {}),
       });
     };
+
+    const onAbort = (): void => finish(false, 'ABORTED');
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     const timer = setTimeout(
       () => {
