@@ -25,7 +25,7 @@ export interface HelpCatalog {
   notes: ReadonlyArray<{ label: string; desc: string }>;
   exitCodes: ReadonlyArray<{
     label: string;
-    tone: 'green' | 'red';
+    tone: 'green' | 'amber' | 'red';
     desc: string;
   }>;
 }
@@ -190,6 +190,11 @@ export const CATALOG_ZH: HelpCatalog = {
       label: '1',
       tone: 'red',
       desc: '参数无效、等待开机超时、缺配置文件或跳板机与本地发包全失败',
+    },
+    {
+      label: '130',
+      tone: 'amber',
+      desc: '已取消 (Ctrl+C 中断等待上线)',
     },
   ],
 };
@@ -372,6 +377,11 @@ export const CATALOG_EN: HelpCatalog = {
       label: '1',
       tone: 'red',
       desc: 'Validation error, timeout, missing config, or dispatch failure',
+    },
+    {
+      label: '130',
+      tone: 'amber',
+      desc: 'Cancelled (Ctrl+C interrupted wait polling)',
     },
   ],
 };

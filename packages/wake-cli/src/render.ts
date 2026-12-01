@@ -406,5 +406,7 @@ export function localizeWakeError(error: unknown, locale: Locale): string {
       return `Network dispatch failed: ${msg}`;
     case 'RELAY_FAILED':
       return `SSH relay dispatch failed: ${msg}`;
+    case 'CANCELLED':
+      return 'Wake wait cancelled';
   }
 }

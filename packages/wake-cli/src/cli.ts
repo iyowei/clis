@@ -16,6 +16,7 @@ import { detectColorChannels } from '@iyowei/tty-color';
 import {
   type WakeDeps,
   diagnoseWake,
+  isWakeError,
   resolveWakeConfigPath,
   tryLoadWakeConfig,
   wakeTarget,
@@ -24,7 +25,11 @@ import {
 import { VALUE_FLAGS, parseArgs } from './args.ts';
 import { helpText } from './help.ts';
 import { runInitCommand } from './init.ts';
-import { paint, sanitizeOutputLine } from './render-primitives.ts';
+import {
+  paint,
+  sanitizeOutputLine,
+  statusWarnLine,
+} from './render-primitives.ts';
 import {
   localizeWakeError,
   renderDoctorReport,
@@ -62,10 +67,147 @@ function printErr(
   err: (line: string) => void,
 ): void {
   const clean = sanitizeOutputLine(message);
-  err(stderrColor ? `${paint('✗', '31', stderrColor)} ${clean}` : clean);
+  err(stderrColor ? `${paint('✗', '1;31', stderrColor)} ${clean}` : clean);
 }
 
-/** 运行 `wake` CLI 并返回标准退出码 (`0` / `1`) */
+async function runWithWakeInterrupt<T>(
+  stderrWrite: (chunk: string) => void,
+  onInterrupt: () => void,
+  execute: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let sigintCount = 0;
+  const onSigint = (): void => {
+    sigintCount += 1;
+    onInterrupt();
+    if (sigintCount >= 2) {
+      if (process.stderr.isTTY === true) stderrWrite('\n');
+      process.exit(130);
+    }
+    controller.abort();
+  };
+  process.on('SIGINT', onSigint);
+  try {
+    return await execute(controller.signal);
+  } finally {
+    process.off('SIGINT', onSigint);
+  }
+}
+
+async function executeWakeFlow(params: {
+  opts: ReturnType<typeof parseArgs> extends infer P
+    ? P extends { ok: true; options: infer O }
+      ? O
+      : never
+    : never;
+  locale: Locale;
+  colors: { stdout: boolean; stderr: boolean };
+  out: (line: string) => void;
+  err: (line: string) => void;
+  stderrWrite: (chunk: string) => void;
+  deps?: WakeDeps;
+}): Promise<number> {
+  const { opts, locale, colors, out, err, stderrWrite, deps } = params;
+  const showLiveProgress = !opts.json && colors.stderr;
+  let tick = 0;
+  let wroteProgress = false;
+  let interrupted = false;
+
+  let report: Awaited<ReturnType<typeof wakeTarget>>;
+  try {
+    report = await runWithWakeInterrupt(
+      stderrWrite,
+      () => {
+        interrupted = true;
+        if (wroteProgress) {
+          stderrWrite('\r\u001B[2K');
+          wroteProgress = false;
+        }
+      },
+      (signal) =>
+        wakeTarget(
+          {
+            ...(opts.target !== undefined ? { target: opts.target } : {}),
+            ...(opts.configPath !== undefined
+              ? { configPath: opts.configPath }
+              : {}),
+            ...(opts.macs.length > 0 ? { macs: opts.macs } : {}),
+            ...(opts.host !== undefined ? { host: opts.host } : {}),
+            ...(opts.port !== undefined ? { port: opts.port } : {}),
+            ...(opts.broadcast.length > 0 ? { broadcast: opts.broadcast } : {}),
+            ...(opts.relays.length > 0 ? { relays: opts.relays } : {}),
+            wait: opts.wait,
+            ...(opts.waitTimeoutMs !== undefined
+              ? { waitTimeoutMs: opts.waitTimeoutMs }
+              : {}),
+            localOnly: opts.localOnly,
+            noLocalFallback: opts.noLocalFallback,
+            force: opts.force,
+            signal,
+            onProgress: showLiveProgress
+              ? (event) => {
+                  if (interrupted) return;
+                  tick += 1;
+                  wroteProgress = true;
+                  stderrWrite(
+                    `\r\u001B[2K${renderProgressLine(event, tick, colors.stderr, locale)}`,
+                  );
+                }
+              : undefined,
+          },
+          deps,
+        ),
+    );
+  } catch (error) {
+    if (isWakeError(error) && error.code === 'CANCELLED') {
+      if (!opts.json) {
+        const prefix = process.stderr.isTTY === true ? '\n' : '';
+        stderrWrite(
+          `\r\u001B[2K${prefix}${statusWarnLine(
+            t(
+              locale,
+              '已取消等待上线 (Ctrl+C 中断)',
+              'Wait cancelled (interrupted via Ctrl+C)',
+            ),
+            colors.stderr,
+          )}\n`,
+        );
+      }
+      return 130;
+    }
+    throw error;
+  }
+
+  if (wroteProgress) {
+    stderrWrite('\r\u001B[2K');
+  }
+
+  out(
+    renderWakeReport(report, {
+      color: colors.stdout,
+      json: opts.json,
+      locale,
+    }),
+  );
+
+  if (report.status === 'timeout') {
+    if (!opts.json) {
+      printErr(
+        t(
+          locale,
+          '已发送魔术包但目标在超时窗口内未响应 TCP 就绪探测',
+          'Magic packet dispatched but target did not become reachable before timeout',
+        ),
+        colors.stderr,
+        err,
+      );
+    }
+    return 1;
+  }
+  return 0;
+}
+
+/** 运行 `wake` CLI 并返回标准退出码 (`0` / `1` / `130`) */
 export async function runWakeCli(
   rawArgv: readonly string[],
   hooks: WakeCliRuntimeHooks = {},
@@ -178,6 +320,7 @@ export async function runWakeCli(
         cli: opts,
         locale,
         color: colors.stdout,
+        stderrColor: colors.stderr,
         interactive: interactive(),
         out,
         err,
@@ -187,68 +330,15 @@ export async function runWakeCli(
       });
     }
 
-    const showLiveProgress = !opts.json && colors.stderr;
-    let tick = 0;
-    let wroteProgress = false;
-
-    const report = await wakeTarget(
-      {
-        ...(opts.target !== undefined ? { target: opts.target } : {}),
-        ...(opts.configPath !== undefined
-          ? { configPath: opts.configPath }
-          : {}),
-        ...(opts.macs.length > 0 ? { macs: opts.macs } : {}),
-        ...(opts.host !== undefined ? { host: opts.host } : {}),
-        ...(opts.port !== undefined ? { port: opts.port } : {}),
-        ...(opts.broadcast.length > 0 ? { broadcast: opts.broadcast } : {}),
-        ...(opts.relays.length > 0 ? { relays: opts.relays } : {}),
-        wait: opts.wait,
-        ...(opts.waitTimeoutMs !== undefined
-          ? { waitTimeoutMs: opts.waitTimeoutMs }
-          : {}),
-        localOnly: opts.localOnly,
-        noLocalFallback: opts.noLocalFallback,
-        force: opts.force,
-        onProgress: showLiveProgress
-          ? (event) => {
-              tick += 1;
-              wroteProgress = true;
-              stderrWrite(
-                `\r\u001B[2K${renderProgressLine(event, tick, colors.stderr, locale)}`,
-              );
-            }
-          : undefined,
-      },
-      hooks.deps,
-    );
-
-    if (wroteProgress) {
-      stderrWrite('\r\u001B[2K');
-    }
-
-    out(
-      renderWakeReport(report, {
-        color: colors.stdout,
-        json: opts.json,
-        locale,
-      }),
-    );
-
-    if (report.status === 'timeout') {
-      if (!opts.json) {
-        printErr(
-          t(
-            locale,
-            '已发送魔术包但目标在超时窗口内未响应 TCP 就绪探测',
-            'Magic packet dispatched but target did not become reachable before timeout',
-          ),
-          colors.stderr,
-          err,
-        );
-      }
-      return 1;
-    }
-    return 0;
+    return await executeWakeFlow({
+      opts,
+      locale,
+      colors,
+      out,
+      err,
+      stderrWrite,
+      deps: hooks.deps,
+    });
   } catch (error) {
     printErr(localizeWakeError(error, locale), colors.stderr, err);
     return 1;

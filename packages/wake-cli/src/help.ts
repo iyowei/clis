@@ -134,7 +134,9 @@ export function helpText(
 
   lines.push(heading(c.sections.exitCodes));
   for (const item of c.exitCodes) {
-    const sgr = item.tone === 'green' ? '1;32' : '1;31';
+    let sgr = '1;31';
+    if (item.tone === 'green') sgr = '1;32';
+    else if (item.tone === 'amber') sgr = '1;33';
     lines.push(
       alignHelpRow(
         paint(item.label, sgr, color),

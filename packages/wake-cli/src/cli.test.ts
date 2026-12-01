@@ -181,3 +181,68 @@ describe('wake-cli 顶层命令编排', () => {
     expect(updOut.join('\n')).toContain('WAKE');
   });
 });
+
+describe('wake-cli 运行期 SIGINT 取消', () => {
+  test('wake 等待上线期间收到 SIGINT 立即停等清行并返回退出码 130', async () => {
+    const dir = allocDir();
+    const cfgPath = join(dir, 'wake', 'config.json');
+    expect(
+      await runWakeCli(
+        [
+          'init',
+          '--config',
+          cfgPath,
+          '--name',
+          'nas',
+          '--mac',
+          'aa:bb:cc:dd:ee:ff',
+          '--host',
+          '192.0.2.99',
+          '--yes',
+        ],
+        {
+          isInteractive: () => false,
+          colorChannels: () => ({ stdout: false, stderr: false }),
+          out: () => {},
+          err: () => {},
+        },
+      ),
+    ).toBe(0);
+
+    const out: string[] = [];
+    const stderrChunks: string[] = [];
+    const code = await runWakeCli(
+      ['nas', '--config', cfgPath, '-t', '30', '--lang', 'zh'],
+      {
+        colorChannels: () => ({ stdout: false, stderr: true }),
+        out: (l) => out.push(l),
+        stderrWrite: (chunk) => stderrChunks.push(chunk),
+        deps: {
+          clock: {
+            now: () => 0,
+            sleep: async () => {
+              process.emit('SIGINT', 'SIGINT');
+              await new Promise((r) => setTimeout(r, 50));
+            },
+          },
+          network: {
+            listInterfaces: () => [],
+            sendUdpBurst: async () => ({
+              packetsSent: 1,
+              destinations: ['255.255.255.255'],
+              sourceAddresses: [],
+              warnings: [],
+            }),
+            probeTcp: async () => ({ reachable: false, latencyMs: 1 }),
+          },
+        },
+      },
+    );
+
+    expect(code).toBe(130);
+    expect(out).toEqual([]);
+    const errText = stderrChunks.join('');
+    expect(errText).toContain('\r\u001B[2K');
+    expect(errText).toContain('已取消等待上线');
+  });
+});
