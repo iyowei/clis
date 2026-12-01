@@ -22,7 +22,7 @@ function resolveTestPython3(): string | null {
     const res = spawnSync(bin, ['-c', 'import ctypes, struct; print("ok")'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 5000,
+      timeout: 20_000,
     });
     if (res.status === 0 && res.stdout.trim() === 'ok') {
       return bin;

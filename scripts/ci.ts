@@ -254,7 +254,7 @@ function resolveHostNodeBinDir(): string | null {
     ['-e', 'process.stdout.write(process.execPath)'],
     {
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: 20_000,
     },
   );
   if (probe.status === 0) {

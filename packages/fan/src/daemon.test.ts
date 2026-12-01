@@ -27,7 +27,7 @@ function resolveTestPython3(): string | null {
       {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 5_000,
+        timeout: 20_000,
       },
     );
     if (res.status === 0 && res.stdout.trim() === 'ok') {

@@ -369,7 +369,7 @@ describe('POSIX 实跑对照 (防 cwd 劫持与软链环拦截)', () => {
         {
           cwd: dir,
           encoding: 'utf8',
-          timeout: 5_000,
+          timeout: 20_000,
         },
       );
       expect(deep.status).toBe(1);

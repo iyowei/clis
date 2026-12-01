@@ -121,7 +121,7 @@ for (const { runner, execPath } of RUNNER_AVAILABILITY) {
       existsSync('/usr/bin/python3') &&
       spawnSync('/usr/bin/python3', ['-c', 'import ctypes'], {
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 3000,
+        timeout: 20_000,
       }).status === 0;
 
     test.skipIf(!canReadAppleSmc)(

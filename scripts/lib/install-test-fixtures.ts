@@ -213,14 +213,14 @@ export function makeCliFixtureTgz(opts: {
 export function resolveHostNode22Plus(): string | undefined {
   const cand = spawnSync('node', ['-p', 'process.execPath'], {
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 20_000,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (cand.status !== 0) return undefined;
   const exe = cand.stdout.trim();
   const ver = spawnSync(exe, ['-p', 'process.versions.node'], {
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 20_000,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const [maj, min] = ver.stdout.trim().split('.').map(Number);
