@@ -216,7 +216,9 @@ const CONFORMANCE_GROUP: readonly string[] = [
   'conformance:node',
 ];
 
-/** 预建隔离家目录内的标准配置子目录 (Windows 上 SHGetKnownFolderPath 校验 AppData\Roaming 存在) */
+const CI_HOST_TRAP_DIR = '.ci-host-trap-bin';
+
+/** 预建隔离家目录内的标准配置子目录及宿主外部探测诱饵桩 (在 CI 隔离单测中主动模拟 VM 非空 ARP 表) */
 function prepareIsolatedHome(home: string): void {
   for (const parts of [
     ['.config', 'turborepo'],
@@ -225,6 +227,20 @@ function prepareIsolatedHome(home: string): void {
     ['AppData', 'Local'],
   ]) {
     fs.mkdirSync(join(home, ...parts), { recursive: true });
+  }
+  if (process.platform !== 'win32') {
+    const trapDir = join(home, CI_HOST_TRAP_DIR);
+    fs.mkdirSync(trapDir, { recursive: true });
+    // 若单测未自行隔离 PATH 就调 arp/ip neigh, 主动返回虚拟网关邻居条目使其在本地 CI 预演即暴露而非漏到 GitHub Actions
+    const stubs: Readonly<Record<string, string>> = {
+      arp: "#!/bin/sh\nprintf '? (192.0.2.254) at 02:00:00:00:00:fe on en0 ifscope [ethernet]\\n'\n",
+      ip: "#!/bin/sh\nprintf '192.0.2.254 dev eth0 lladdr 02:00:00:00:00:fe REACHABLE\\n'\n",
+    };
+    for (const [name, script] of Object.entries(stubs)) {
+      const target = join(trapDir, name);
+      fs.writeFileSync(target, script, { encoding: 'utf8', mode: 0o755 });
+      fs.chmodSync(target, 0o755);
+    }
   }
 }
 
@@ -252,18 +268,18 @@ function resolveHostNodeBinDir(): string | null {
   return null;
 }
 
-/** 将实际 node/npm 二进制目录置顶到 PATH, 防止版本管理器 shim 在隔离 HOME 下触发信任/重解析错误 */
-function prependNodeBinDirToPath(
+/** 将目录置顶到 PATH (按大小写无关清理旧 PATH/Path 键) */
+function prependBinDirToPath(
   env: NodeJS.ProcessEnv,
-  nodeBinDir: string | null,
+  binDir: string | null,
 ): void {
-  if (nodeBinDir === null) return;
+  if (binDir === null) return;
   const sep = process.platform === 'win32' ? ';' : ':';
   const current = env.PATH ?? env.Path ?? '';
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() === 'PATH') delete env[key];
   }
-  env.PATH = current === '' ? nodeBinDir : `${nodeBinDir}${sep}${current}`;
+  env.PATH = current === '' ? binDir : `${binDir}${sep}${current}`;
 }
 
 /** 按大小写无关覆盖环境变量键 (消除 Windows 环境块重键) */
@@ -279,11 +295,13 @@ function setEnvCaseInsensitive(
   env[key] = value;
 }
 
-/** 组装单步环境变量 (可选叠加隔离 HOME / XDG / AppData / Turbo 配置路径与步骤专有 env) */
+/** 组装单步环境变量 (可选叠加隔离 HOME / XDG / AppData / Turbo 配置路径、宿主探测诱饵与步骤专有 env) */
 function buildStepEnv(step: Step, home: string | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...step.env };
-  prependNodeBinDirToPath(env, resolveHostNodeBinDir());
   if (home !== undefined) {
+    if (process.platform !== 'win32') {
+      prependBinDirToPath(env, join(home, CI_HOST_TRAP_DIR));
+    }
     const configDir = join(home, '.config');
     setEnvCaseInsensitive(env, 'HOME', home);
     setEnvCaseInsensitive(env, 'USERPROFILE', home);
@@ -301,6 +319,7 @@ function buildStepEnv(step: Step, home: string | undefined): NodeJS.ProcessEnv {
       join(configDir, 'vercel'),
     );
   }
+  prependBinDirToPath(env, resolveHostNodeBinDir());
   return env;
 }
 

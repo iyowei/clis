@@ -10,7 +10,8 @@
  * - win32-bare-cmd-shim:     禁止直接 spawn("npm"|"npx"|"pnpm"|"yarn") 而不经 .cmd/shell 处理 (Windows ENOENT);
  * - darwin-usr-bin-make:     禁止测试直接调用 make 或 /usr/bin/make (macOS CI 空 HOME 下 xcrun 扫描超时);
  * - python-inline-arg:       禁止测试向 python -c 传入变量、模板或大段脚本 (Windows CreateProcessW 32KB 上限);
- * - win32-fileurltopath-host: 含 platform / win32 语境调用 fileURLToPath(url) 须显式传 { windows }。
+ * - win32-fileurltopath-host: 含 platform / win32 语境调用 fileURLToPath(url) 须显式传 { windows };
+ * - pty-wizard-unisolated-probe: 经 PTY 驱动交互式 init 向导的测试须通过 PATH 桩目录隔离宿主外部探测命令 (如 macOS VM live ARP 网关)。
  *
  * 用法: bun scripts/lint-cross-platform.ts
  * 退出码: 0 全绿; 1 检出违规 (逐条输出规则号、路径与行号)。
@@ -28,7 +29,8 @@ export type CrossPlatformRuleId =
   | 'win32-bare-cmd-shim'
   | 'darwin-usr-bin-make'
   | 'python-inline-arg'
-  | 'win32-fileurltopath-host';
+  | 'win32-fileurltopath-host'
+  | 'pty-wizard-unisolated-probe';
 
 export interface CrossPlatformFinding {
   rule: CrossPlatformRuleId;
@@ -47,6 +49,8 @@ interface LineContext {
   isTest: boolean;
   fileSpawnsSubprocess: boolean;
   fileHasCltMake: boolean;
+  fileUsesPtyScript: boolean;
+  fileIsolatesPath: boolean;
 }
 
 const CODE_EXTS = ['.ts', '.mts', '.mjs', '.js'] as const;
@@ -281,6 +285,28 @@ function checkExtendedRules(
       }
     }
   }
+
+  // 9. pty-wizard-unisolated-probe: PTY 测试驱动 ['init'] 向导未隔离 PATH (如 CI VM 实时 ARP 表注入额外交互步)
+  if (
+    ctx.isTest &&
+    ctx.fileUsesPtyScript &&
+    !ctx.fileIsolatesPath &&
+    !hasRuleIgnore(lines, idx, 'pty-wizard-unisolated-probe') &&
+    /\b(?:runPty\w*|spawnSync|spawn)\s*\(/.test(codeNoComment)
+  ) {
+    const ptyCallWin = sliceWindow(lines, idx, 0, 6);
+    const stmtEnd = ptyCallWin.indexOf(';');
+    const callStmt = stmtEnd === -1 ? ptyCallWin : ptyCallWin.slice(0, stmtEnd);
+    if (/\[\s*['"]init['"]/.test(callStmt)) {
+      findings.push({
+        rule: 'pty-wizard-unisolated-probe',
+        file: relFile,
+        line: lineNo,
+        message:
+          'PTY 端到端测试驱动 init 交互向导时必须通过 PATH 前置沙箱桩目录隔离外部探测命令 (如 arp/ip), 严禁依赖 CI runner 实时内核网络状态',
+      });
+    }
+  }
 }
 
 /** 扫描单份源码文本并返回跨平台红线违规项 (纯函数, 便于单测直接覆盖) */
@@ -295,6 +321,9 @@ export function scanSourceForCrossPlatformIssues(
     content,
   );
   const fileHasCltMake = content.includes('CommandLineTools/usr/bin/make');
+  const fileUsesPtyScript =
+    /['"]script['"]/.test(content) && content.includes('/dev/null');
+  const fileIsolatesPath = /\benv\.PATH\b|^\s*PATH\s*:/m.test(content);
   let inBlockComment = false;
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -322,6 +351,8 @@ export function scanSourceForCrossPlatformIssues(
       isTest,
       fileSpawnsSubprocess,
       fileHasCltMake,
+      fileUsesPtyScript,
+      fileIsolatesPath,
     };
     checkCoreRules(ctx, findings);
     checkExtendedRules(ctx, findings);
@@ -351,7 +382,7 @@ export function scanRepoCrossPlatformIssues(
 function main(): void {
   const findings = scanRepoCrossPlatformIssues();
   if (findings.length === 0) {
-    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (8 项红线规则零违规)\n');
+    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (9 项红线规则零违规)\n');
     return;
   }
   process.stderr.write(`检出 ${findings.length} 项跨平台 CI 红线违规:\n`);

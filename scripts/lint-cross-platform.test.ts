@@ -129,6 +129,35 @@ describe('lint-cross-platform 跨平台 CI 红线静态闸门', () => {
     ).toEqual([]);
   });
 
+  test('拦截 PTY 驱动 init 向导未通过 PATH 隔离宿主外部探测命令', () => {
+    const badPtyInit = [
+      "import { spawn } from 'node:child_process';",
+      "const ok = spawnSync('script', ['-q', '/dev/null', 'true']).status === 0;",
+      'function runPtyInit(execPath: string, home: string) {',
+      '  return spawn("sh", ["-c", "cat | script -q /dev/null"], {',
+      '    env: { ...process.env, HOME: home, USERPROFILE: home },',
+      '  });',
+      '}',
+      "runPtyInit(process.execPath, ['init'], [], tmpHome);",
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/init.test.ts', badPtyInit).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['pty-wizard-unisolated-probe']);
+
+    const safePtyInit = [
+      "import { spawn } from 'node:child_process';",
+      "const ok = spawnSync('script', ['-q', '/dev/null', 'true']).status === 0;",
+      'const env: Record<string, string> = { HOME: tmpHome, USERPROFILE: tmpHome };',
+      'env.PATH = `${binDir}:${process.env.PATH ?? ""}`;',
+      "runPtyInit(process.execPath, ['init'], [], env);",
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/init.test.ts', safePtyInit),
+    ).toEqual([]);
+  });
+
   test('全仓扫描零跨平台 CI 红线违规', () => {
     expect(scanRepoCrossPlatformIssues()).toEqual([]);
   });
