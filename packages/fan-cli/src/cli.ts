@@ -30,7 +30,11 @@ import {
 import { detectColorChannels } from '@iyowei/tty-color';
 
 import { type CliOptions, parseArgs } from './args.ts';
-import { emitCliError, localizeFanError } from './cli-errors.ts';
+import {
+  emitCliError,
+  formatCliErrorLine,
+  localizeFanError,
+} from './cli-errors.ts';
 import {
   getActionTitle,
   getPersistTitle,
@@ -40,7 +44,7 @@ import {
 import { handleLangSubcommand } from './cli-lang.ts';
 import { GITHUB_URL } from './help-catalog.ts';
 import { helpText } from './help.ts';
-import { paint, renderPersistStatus, renderReport } from './render.ts';
+import { renderPersistStatus, renderReport } from './render.ts';
 
 export interface PersistDaemonOps {
   getStatus: () => PersistDaemonStatus;
@@ -304,9 +308,7 @@ export async function runCli(
   const err =
     deps.err ??
     ((line: string) =>
-      process.stderr.write(
-        stderrColor ? `${paint('✗', '31', true)} ${line}\n` : `${line}\n`,
-      ));
+      process.stderr.write(`${formatCliErrorLine(line, stderrColor)}\n`));
 
   const baseLocale = resolveFanLocale(deps, env);
   const peeked = stripLangArgs(argv, {

@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test';
 
 import type { FanStatusReport, PersistDaemonStatus } from '@iyowei/fan';
 
+import { formatCliErrorLine } from './cli-errors.ts';
 import {
   BAR_BLOCK,
   displayWidth,
@@ -306,5 +307,12 @@ describe('renderPersistStatus、告警本地化与 watch 行', () => {
     expect(wPlain).toContain('手动 6250');
     expect(wPlain).toContain('(自动)');
     expect(wPlain).toContain('48°C');
+  });
+
+  test('formatCliErrorLine 着色版带 2 空格缩进与粗红 ✗, 降级版输出纯文本', () => {
+    expect(formatCliErrorLine('参数无效', true)).toBe(
+      '  \u001B[1;31m✗\u001B[0m 参数无效',
+    );
+    expect(formatCliErrorLine('参数无效', false)).toBe('参数无效');
   });
 });

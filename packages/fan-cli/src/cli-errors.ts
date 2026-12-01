@@ -6,6 +6,13 @@ import { isFanError } from '@iyowei/fan';
 
 import { paint } from './render.ts';
 
+export function formatCliErrorLine(
+  message: string,
+  stderrColor: boolean,
+): string {
+  return stderrColor ? `  ${paint('✗', '1;31', true)} ${message}` : message;
+}
+
 export function emitCliError(
   errFn: ((line: string) => void) | undefined,
   stderrColor: boolean,
@@ -26,9 +33,7 @@ export function emitCliError(
     errFn(message);
     return;
   }
-  process.stderr.write(
-    stderrColor ? `${paint('✗', '31', true)} ${message}\n` : `${message}\n`,
-  );
+  process.stderr.write(`${formatCliErrorLine(message, stderrColor)}\n`);
 }
 
 function isZeroSpeedToken(raw: string | undefined): boolean {
