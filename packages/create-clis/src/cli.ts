@@ -12,6 +12,7 @@ import {
   t,
 } from '@iyowei/cli-i18n';
 import { readPackageMeta, runSelfUpdate } from '@iyowei/cli-updater';
+import { detectColorChannels, paintSgr } from '@iyowei/tty-color';
 
 import {
   type GenerateHooks,
@@ -100,6 +101,11 @@ function localizeGenerateError(error: unknown, locale: Locale): string {
 
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
+  const colors = detectColorChannels();
+  const errLine = (msg: string): void => {
+    const prefix = colors.stderr ? `${paintSgr('✗', '1;31', true)} ` : '  ✗ ';
+    process.stderr.write(`${colors.stderr ? `  ${prefix}` : prefix}${msg}\n`);
+  };
   const baseLocale = resolveCliLocale({ toolName: 'create-clis' }).locale;
 
   if (argv[0] === 'lang') {
@@ -107,7 +113,7 @@ async function main(): Promise<number> {
       fallbackLocale: baseLocale,
     });
     if (stripped.error !== undefined) {
-      process.stderr.write(`${stripped.error}\n`);
+      errLine(stripped.error);
       return 1;
     }
     return runLangCommand({
@@ -128,8 +134,8 @@ async function main(): Promise<number> {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(
-        t(baseLocale, `更新失败: ${message}\n`, `Update failed: ${message}\n`),
+      errLine(
+        t(baseLocale, `更新失败: ${message}`, `Update failed: ${message}`),
       );
       return 1;
     }
@@ -153,11 +159,11 @@ async function main(): Promise<number> {
 
   const parsed = parseFlags(argv, preLocale);
   if ('error' in parsed) {
-    process.stderr.write(
+    errLine(
       t(
         preLocale,
-        `参数错误: ${parsed.error}\n`,
-        `Invalid argument: ${parsed.error}\n`,
+        `参数错误: ${parsed.error}`,
+        `Invalid argument: ${parsed.error}`,
       ),
     );
     return 1;
@@ -183,21 +189,30 @@ async function main(): Promise<number> {
       assertTargetAvailable(precheckDir);
     } catch (error) {
       const message = localizeGenerateError(error, locale);
-      process.stderr.write(
-        t(locale, `生成失败: ${message}\n`, `Scaffold failed: ${message}\n`),
-      );
+      errLine(t(locale, `生成失败: ${message}`, `Scaffold failed: ${message}`));
       return 1;
     }
   }
 
   const env: Environment = { gitUserName: readGitUserName() };
-  const outcome = await askAll(createPromptIO(), env, parsed, locale);
+  const outcome = await askAll(
+    createPromptIO(colors.stdout),
+    env,
+    parsed,
+    locale,
+  );
   if (outcome.state === 'cancelled') {
-    process.stdout.write(t(locale, '已取消\n', 'Cancelled\n'));
+    process.stdout.write(
+      `\n  ${paintSgr('!', '1;33', colors.stdout)} ${paintSgr(
+        t(locale, '已取消, 未生成项目', 'Cancelled; no files generated'),
+        '33',
+        colors.stdout,
+      )}\n`,
+    );
     return 1;
   }
   if (outcome.state === 'error') {
-    process.stderr.write(`${outcome.error}\n`);
+    errLine(outcome.error);
     return 1;
   }
 
@@ -205,12 +220,22 @@ async function main(): Promise<number> {
   const targetDir = resolve(process.cwd(), parsed.dir ?? vocabulary.name);
   const tier = parsed.tier ?? DEFAULT_TIER;
 
+  const badge = paintSgr('▍ CREATE-CLIS ', '1;7', colors.stdout);
+  if (parsed.yes) {
+    process.stdout.write(
+      `${badge} ${paintSgr(t(locale, '生成项目', 'Scaffold Project'), '1', colors.stdout)}\n`,
+    );
+  }
   process.stdout.write(
-    t(
-      locale,
-      `create-clis: 生成 ${vocabulary.name} → ${targetDir}\n`,
-      `create-clis: Scaffolding ${vocabulary.name} → ${targetDir}\n`,
-    ),
+    `\n  ${paintSgr(
+      `░ ${t(
+        locale,
+        `生成 ${vocabulary.name} → ${targetDir}`,
+        `Scaffolding ${vocabulary.name} → ${targetDir}`,
+      )}`,
+      '2',
+      colors.stdout,
+    )}\n`,
   );
   try {
     const { executed } = await generateProject({
@@ -224,19 +249,23 @@ async function main(): Promise<number> {
     });
     if (executed.length > 0) {
       process.stdout.write(
-        t(
+        `  ${paintSgr('✓', '1;32', colors.stdout)} ${t(
           locale,
-          `收尾已执行: ${executed.join(', ')}\n`,
-          `Completed hooks: ${executed.join(', ')}\n`,
-        ),
+          `收尾已执行: ${executed.join(', ')}`,
+          `Completed hooks: ${executed.join(', ')}`,
+        )}\n`,
       );
     }
     process.stdout.write(
-      t(
-        locale,
-        `已生成: ${targetDir} (档位: ${tier})\n`,
-        `Generated: ${targetDir} (tier: ${tier})\n`,
-      ),
+      `  ${paintSgr('✓', '1;32', colors.stdout)} ${paintSgr(
+        t(
+          locale,
+          `已生成: ${targetDir} (档位: ${tier})`,
+          `Generated: ${targetDir} (tier: ${tier})`,
+        ),
+        '1',
+        colors.stdout,
+      )}\n`,
     );
     process.stdout.write(
       `${nextSteps(targetDir, parsed.install, tier, vocabulary.name, locale)}\n`,
@@ -244,16 +273,18 @@ async function main(): Promise<number> {
     return 0;
   } catch (error) {
     const message = localizeGenerateError(error, locale);
-    process.stderr.write(
-      t(locale, `生成失败: ${message}\n`, `Scaffold failed: ${message}\n`),
-    );
+    errLine(t(locale, `生成失败: ${message}`, `Scaffold failed: ${message}`));
     if (!(error instanceof TargetRejectedError) && existsSync(targetDir)) {
       process.stderr.write(
-        t(
-          locale,
-          `半成品目录已保留: ${targetDir} (未自动清理, 可自行查看或删除)\n`,
-          `Partial directory preserved: ${targetDir} (inspect or remove manually)\n`,
-        ),
+        `  ${paintSgr('!', '1;33', colors.stderr)} ${paintSgr(
+          t(
+            locale,
+            `半成品目录已保留: ${targetDir} (未自动清理, 可自行查看或删除)`,
+            `Partial directory preserved: ${targetDir} (inspect or remove manually)`,
+          ),
+          '33',
+          colors.stderr,
+        )}\n`,
       );
     }
     return 1;

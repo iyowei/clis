@@ -4,6 +4,7 @@
 import { type Interface, createInterface } from 'node:readline/promises';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
+import { paintSgr } from '@iyowei/tty-color';
 
 import { type Vocabulary } from './render.ts';
 import {
@@ -23,6 +24,7 @@ export interface PromptIO {
   ask(question: string, hint?: string): Promise<string | null>;
   print(line: string): void;
   close?: () => void;
+  color?: boolean;
 }
 
 export type AskOutcome =
@@ -53,15 +55,15 @@ async function askValidated(
       io.print(
         t(
           locale,
-          `  ✗ ${question} 必填, 不能留空`,
-          `  ✗ ${question} is required`,
+          `  ${paintSgr('✗', '1;31', io.color === true)} ${question} 必填, 不能留空`,
+          `  ${paintSgr('✗', '1;31', io.color === true)} ${question} is required`,
         ),
       );
       continue;
     }
     const error = validate(value);
     if (error === null) return value;
-    io.print(`  ✗ ${error}`);
+    io.print(`  ${paintSgr('✗', '1;31', io.color === true)} ${error}`);
   }
 }
 
@@ -102,13 +104,34 @@ export async function askAll(
         ? rawSuggested
         : undefined;
 
-    io.print(
-      t(
-        locale,
-        'create-clis: 依次回答以下问题 (方括号内为默认值, 回车采用)',
-        'create-clis: Answer the prompts below (press Enter to accept defaults in brackets)',
-      ),
-    );
+    const willPrompt =
+      (seedName ?? usableSuggested) === undefined ||
+      seedScope === undefined ||
+      seedBin === undefined ||
+      seedOwner === undefined ||
+      seedRepo === undefined;
+    if (willPrompt) {
+      const c = io.color === true;
+      io.print(
+        `${paintSgr('▍ CREATE-CLIS ', '1;7', c)} ${paintSgr(
+          t(locale, '新建 CLI 仓库', 'New CLI Workspace'),
+          '1',
+          c,
+        )}`,
+      );
+      io.print(
+        `  ${paintSgr(
+          `░ ${t(
+            locale,
+            '依次回答以下问题 (方括号内为默认值, 回车采用)',
+            'Answer the prompts below (press Enter to accept defaults in brackets)',
+          )}`,
+          '2',
+          c,
+        )}`,
+      );
+      io.print('');
+    }
 
     let name = seedName ?? usableSuggested;
     if (name === undefined) {
@@ -213,16 +236,24 @@ export async function askAll(
   }
 }
 
-export function createPromptIO(): PromptIO {
+export function createPromptIO(color = false): PromptIO {
   const buffered: string[] = [];
   let rl: Interface | null = null;
   let ended = false;
+  let aborted = false;
   let pending: ((line: string | null) => void) | null = null;
 
   function setStdinRef(shouldRef: boolean): void {
     const fn = shouldRef ? process.stdin.ref : process.stdin.unref;
     if (typeof fn === 'function') fn.call(process.stdin);
   }
+
+  const onSigint = (): void => {
+    aborted = true;
+    buffered.length = 0;
+    if (process.stdout.isTTY === true) process.stdout.write('\n');
+    rl?.close();
+  };
 
   function ensure(): Interface {
     if (rl !== null) return rl;
@@ -244,21 +275,25 @@ export function createPromptIO(): PromptIO {
     created.on('close', () => {
       ended = true;
       if (pending === null) return;
+      if (!aborted && process.stdout.isTTY === true) {
+        process.stdout.write('\n');
+      }
       const resolve = pending;
       pending = null;
       setStdinRef(false);
       resolve(null);
     });
-    created.on('SIGINT', () => created.close());
+    created.on('SIGINT', onSigint);
     rl = created;
     return created;
   }
 
   function readLine(prompt: string): Promise<string | null> {
+    if (aborted) return Promise.resolve(null);
     if (ended) {
       const bufferedLine = buffered.shift();
       if (bufferedLine === undefined) return Promise.resolve(null);
-      process.stdout.write(prompt);
+      process.stdout.write(`${prompt}\n`);
       return Promise.resolve(bufferedLine);
     }
 
@@ -267,7 +302,10 @@ export function createPromptIO(): PromptIO {
     created.prompt();
 
     const ready = buffered.shift();
-    if (ready !== undefined) return Promise.resolve(ready);
+    if (ready !== undefined) {
+      process.stdout.write('\n');
+      return Promise.resolve(ready);
+    }
 
     setStdinRef(true);
     return new Promise((resolve) => {
@@ -276,10 +314,14 @@ export function createPromptIO(): PromptIO {
   }
 
   return {
+    color,
     ask(question, hint) {
-      const prompt =
-        hint === undefined ? `  ${question} ` : `  ${question} [${hint}] `;
-      return readLine(prompt);
+      const glyph = paintSgr('?', '36', color);
+      const q = paintSgr(question, '1', color);
+      const hintSuffix =
+        hint === undefined ? '' : ` ${paintSgr(`[${hint}]`, '2', color)}`;
+      const colon = paintSgr(':', '2', color);
+      return readLine(`  ${glyph} ${q}${hintSuffix}${colon} `);
     },
     print(line) {
       process.stdout.write(`${line}\n`);
@@ -287,11 +329,11 @@ export function createPromptIO(): PromptIO {
     close() {
       ended = true;
       buffered.length = 0;
-      if (rl !== null) {
-        const current = rl;
-        rl = null;
-        current.close();
-      }
+      if (rl === null) return;
+      const current = rl;
+      rl = null;
+      current.off('SIGINT', onSigint);
+      current.close();
       setStdinRef(false);
     },
   };
