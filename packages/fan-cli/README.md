@@ -12,6 +12,8 @@ Command-line tool (`fan`) to inspect and control Apple Silicon / Mac fan speeds 
 
 This CLI is a thin parsing and rendering shell over [`@iyowei/fan`](https://www.npmjs.com/package/@iyowei/fan). For programmatic use in scripts or automation pipelines, import `@iyowei/fan` directly.
 
+![fan-cli demo](https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/docs/assets/demo.gif)
+
 > **Quick Glossary**:
 >
 > - **AppleSMC**: Apple's System Management Controller on the logic board that exposes temperature sensors and fan controls on macOS.

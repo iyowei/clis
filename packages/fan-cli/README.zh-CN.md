@@ -12,6 +12,8 @@
 
 本 CLI 是套在 API 主包 [`@iyowei/fan`](https://www.npmjs.com/package/@iyowei/fan) 外层的参数解析与终端渲染薄壳。若需在脚本或自动化中编程调用, 请直接使用 `@iyowei/fan`。
 
+![fan-cli 演示](https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/docs/assets/demo.gif)
+
 > **核心术语速览**:
 >
 > - **AppleSMC**: Mac 主板上负责传感器与风扇控制的硬件控制器 (仅 macOS 可用)。
