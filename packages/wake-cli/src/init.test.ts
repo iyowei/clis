@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 
 import { spawn, spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseArgs } from './args.ts';
@@ -48,13 +49,31 @@ const RUNNER_EXECS = RUNNERS.map((runner) => ({
 
 const tempDirs: string[] = [];
 
-function allocSandbox(): { root: string; home: string } {
+function allocSandbox(arpStdout = ''): {
+  root: string;
+  home: string;
+  binDir: string;
+} {
   const root = mkdtempSync(join(tmpdir(), 'wake-init-test-'));
   tempDirs.push(root);
   const home = join(root, '.home');
+  const binDir = join(root, '.bin');
   mkdirSync(join(home, 'AppData', 'Roaming'), { recursive: true });
   mkdirSync(join(home, 'AppData', 'Local'), { recursive: true });
-  return { root, home };
+  mkdirSync(binDir, { recursive: true });
+
+  // 隔离宿主机实时 ARP / ip neigh 内核表, 防止 CI 虚拟机桥接网关条目注入额外向导提问导致 PTY 超时
+  const arpFixture = join(binDir, 'arp-stdout.txt');
+  writeFileSync(arpFixture, arpStdout, 'utf8');
+  for (const binName of ['arp', 'ip']) {
+    const stubPath = join(binDir, binName);
+    writeFileSync(stubPath, `#!/bin/sh\ncat "${arpFixture}"\n`, {
+      encoding: 'utf8',
+      mode: 0o755,
+    });
+    chmodSync(stubPath, 0o755);
+  }
+  return { root, home, binDir };
 }
 
 afterEach(() => {
@@ -63,7 +82,10 @@ afterEach(() => {
   }
 });
 
-function buildIsolatedEnv(home: string): Record<string, string> {
+function buildIsolatedEnv(
+  home: string,
+  binDir?: string,
+): Record<string, string> {
   const blocked = new Set([
     'WAKE_CONFIG',
     'WAKE_LANG',
@@ -74,12 +96,16 @@ function buildIsolatedEnv(home: string): Record<string, string> {
     'LOCALAPPDATA',
     'XDG_CONFIG_HOME',
     'HOME',
+    'PATH',
   ]);
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined || blocked.has(k.toUpperCase())) continue;
     env[k] = v;
   }
+  const hostPath =
+    process.env.PATH?.trim() || process.env.Path?.trim() || '/usr/bin:/bin';
+  env.PATH = binDir ? `${binDir}${delimiter}${hostPath}` : hostPath;
   env.HOME = home;
   env.USERPROFILE = home;
   env.APPDATA = join(home, 'AppData', 'Roaming');
@@ -95,13 +121,14 @@ async function runPtyInit(
   args: string[],
   answers: Array<{ prompt: string; input: string }>,
   home: string,
+  binDir?: string,
 ): Promise<{ output: string; status: number | null }> {
   const child = spawn(
     'sh',
     ['-c', 'cat | script -q /dev/null "$@"', 'sh', execPath, CLI_PATH, ...args],
     {
       cwd: home,
-      env: buildIsolatedEnv(home),
+      env: buildIsolatedEnv(home, binDir),
       stdio: ['pipe', 'pipe', 'pipe'],
     },
   );
@@ -277,12 +304,13 @@ for (const { runner, execPath } of RUNNER_EXECS) {
       test.skipIf(execPath === null || !ptyAvailable)(
         `按 ${label} 取消: 换行呼吸 + 警示终态、无原始异常文本且退出 0`,
         async () => {
-          const { home } = allocSandbox();
+          const { home, binDir } = allocSandbox();
           const { output, status } = await runPtyInit(
             execPath!,
             ['init'],
             [{ prompt: '[默认: workstation]:', input }],
             home,
+            binDir,
           );
 
           expect(status).toBe(0);
@@ -300,5 +328,34 @@ for (const { runner, execPath } of RUNNER_EXECS) {
         PTY_TEST_TIMEOUT_MS,
       );
     }
+
+    test.skipIf(execPath === null || !ptyAvailable)(
+      '存在隔离 ARP 邻接记录时按回车跳过后再按 Ctrl+C 取消仍平滑退出 0',
+      async () => {
+        const { home, binDir } = allocSandbox(
+          '? (192.0.2.10) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]\n',
+        );
+        const { output, status } = await runPtyInit(
+          execPath!,
+          ['init'],
+          [
+            { prompt: '[回车跳过]:', input: '\n' },
+            { prompt: '[默认: workstation]:', input: '\u0003' },
+          ],
+          home,
+          binDir,
+        );
+
+        expect(status).toBe(0);
+        expect(output).toContain('192.0.2.10');
+        expect(output).toContain('? 选择编号 [回车跳过]:');
+        expect(output).toContain('? 目标别名 [默认: workstation]:');
+        expect(output).toContain('  ! 已取消, 未保存配置');
+        expect(existsSync(join(home, '.config', 'wake', 'config.json'))).toBe(
+          false,
+        );
+      },
+      PTY_TEST_TIMEOUT_MS,
+    );
   });
 }
