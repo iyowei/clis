@@ -21,59 +21,45 @@ import { makeTmpRoot } from './lib/tmp-root.ts';
 import { listWorkspacePackages } from './lib/workspace.ts';
 import { REPO_ROOT, walkFiles } from './lint-doc-shared.ts';
 
-/** 一个被采集到的 ts 代码块 */
 export interface TsBlock {
   file: string;
-  /** 块内容首行的行号 (1 起) */
   startLine: number;
   content: string;
 }
 
-/** 被核对的一个 CLI 目标 */
 export interface CliTarget {
-  /** 命令名 (package.json 的 bin 字段声明的可执行名) */
   binName: string;
-  /** 包名 (供 bunx/npx <pkgName> 映射回 binName) */
   packageName?: string;
-  /** CLI 源码入口相对仓库根路径 */
   entryPath: string;
 }
 
-/** 从文本提取的带命令名的 shell 示例 */
 export interface NamedShellCommand {
   binName: string;
   command: string;
 }
 
-/** 词边界匹配: 防止 --yes 被 --yes-all 或子串误放行 */
+const escapeRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 export function hasHelpToken(helpText: string, token: string): boolean {
   return new RegExp(
     `(?<![A-Za-z0-9_-])${escapeRegex(token)}(?![A-Za-z0-9_-])`,
   ).test(helpText);
 }
 
-/**
- * 判断某 CLI 的 --help 文本是否应把首位置词当作子命令核对:
- * - 若用法行声明了通用位置参数 (如 `[目标目录]` / `[dir]` / `<dir>`), 首个裸词可能是用户输入目录名, 跳过子命令误判;
- * - 否则当 help 文本存在子命令面时, 严格核对首个纯小写标识符子命令。
- */
 export function cliHasSubcommands(binName: string, helpText: string): boolean {
   const escaped = escapeRegex(binName);
-  if (
-    new RegExp(
-      `${escaped}\\s+(?:\\[|<)(?:目标目录|目录|路径|项目|dir|path|target|project|name)(?:\\]|>)`,
-      'i',
-    ).test(helpText)
-  ) {
-    return false;
-  }
+  const posRe = new RegExp(
+    `${escaped}\\s+(?:\\[|<)(?:目标目录|目录|路径|项目|dir|path|target|project|name)(?:\\]|>)`,
+    'i',
+  );
+  if (posRe.test(helpText)) return false;
   if (/(?:^|\n)\s*(?:子命令|Commands?)\s*[:：]?/i.test(helpText)) return true;
   return new RegExp(`(?:^|\\n)\\s*${escaped}\\s+[a-z][a-z0-9-]*(?:\\s|$)`).test(
     helpText,
   );
 }
 
-/** 提取全文的 ```ts 块 (支持列表缩进围栏并按开围栏长度闭合; startLine 指向内容首行) */
 export function extractTsBlocks(content: string, file = '<inline>'): TsBlock[] {
   const blocks: TsBlock[] = [];
   const lines = content.split('\n');
@@ -97,25 +83,16 @@ export function extractTsBlocks(content: string, file = '<inline>'): TsBlock[] {
         indentLen > 0
           ? rawLines.map((l) => l.replace(new RegExp(`^ {1,${indentLen}}`), ''))
           : rawLines;
-      blocks.push({
-        file,
-        startLine: start + 1,
-        content: dedented.join('\n'),
-      });
+      blocks.push({ file, startLine: start + 1, content: dedented.join('\n') });
       start = null;
     }
   }
   return blocks;
 }
 
-/** 自足判据: 块内出现行首 import 语句 (片段块依赖上文变量, 不参与编译) */
 export function isSelfContained(block: string): boolean {
   return /^\s*import\b/m.test(block);
 }
-
-/** 构造命令名前缀正则 (转义正则元字符) */
-const escapeRegex = (value: string): string =>
-  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * 提取 shell/bash/sh 块中以指定命令名或 `bunx`/`npx` 包装开头的命令行 (跳过注释行)。
@@ -131,17 +108,11 @@ export function extractNamedShellCommands(
     binName,
     re: new RegExp(`^${escapeRegex(binName)}(?:\\s|$)`),
   }));
-  const runnerMap = new Map<string, string>();
-  for (const binName of cliNames) runnerMap.set(binName, binName);
-  if (aliases !== undefined) {
-    for (const [alias, binName] of aliases.entries()) {
-      runnerMap.set(alias, binName);
-    }
-  }
+  const runnerMap = new Map<string, string>(cliNames.map((b) => [b, b]));
+  for (const [alias, binName] of aliases ?? []) runnerMap.set(alias, binName);
   const commands: NamedShellCommand[] = [];
-  const lines = content.split('\n');
   let shellFenceLen: number | null = null;
-  for (const line of lines) {
+  for (const line of content.split('\n')) {
     if (shellFenceLen === null) {
       const open = /^\s*(`{3,})(?:shell|bash|sh)\s*$/.exec(line);
       if (open !== null) shellFenceLen = open[1]!.length;
@@ -154,24 +125,23 @@ export function extractNamedShellCommands(
     }
     const trimmed = line.trim();
     if (trimmed === '' || trimmed.startsWith('#')) continue;
-    let matched = false;
-    for (const { binName, re } of directPatterns) {
-      if (re.test(trimmed)) {
-        commands.push({ binName, command: trimmed });
-        matched = true;
-        break;
-      }
+    const direct = directPatterns.find(({ re }) => re.test(trimmed));
+    if (direct !== undefined) {
+      commands.push({ binName: direct.binName, command: trimmed });
+      continue;
     }
-    if (matched) continue;
     const runnerMatch = /^(?:bunx|npx)\s+(?:-[A-Za-z]+\s+)*([^\s]+)(.*)$/.exec(
       trimmed,
     );
-    if (runnerMatch === null) continue;
-    const rawTarget = runnerMatch[1]!.replace(/@[^/]+$/, '');
-    const mappedBin = runnerMap.get(rawTarget);
+    const mappedBin =
+      runnerMatch !== null
+        ? runnerMap.get(runnerMatch[1]!.replace(/@[^/]+$/, ''))
+        : undefined;
     if (mappedBin !== undefined) {
-      const rest = runnerMatch[2] ?? '';
-      commands.push({ binName: mappedBin, command: `${mappedBin}${rest}` });
+      commands.push({
+        binName: mappedBin,
+        command: `${mappedBin}${runnerMatch![2] ?? ''}`,
+      });
     }
   }
   return commands;
@@ -330,47 +300,37 @@ export function checkTsExamples(root: string = REPO_ROOT): {
     }
     writeFileSync(
       join(tmp, 'tsconfig.json'),
-      `${JSON.stringify(
-        {
-          extends: join(root, 'tsconfig.json'),
-          compilerOptions: {
-            noEmit: true,
-            typeRoots: [join(root, 'node_modules', '@types')],
-          },
-          include: ['./*.ts'],
+      `${JSON.stringify({
+        extends: join(root, 'tsconfig.json'),
+        compilerOptions: {
+          noEmit: true,
+          typeRoots: [join(root, 'node_modules', '@types')],
         },
-        null,
-        2,
-      )}\n`,
+        include: ['./*.ts'],
+      })}\n`,
     );
     const rootTsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
     const repoTsc = join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
     const localTsc = existsSync(rootTsc) ? rootTsc : repoTsc;
+    const tscArgs = ['-p', join(tmp, 'tsconfig.json')];
     const result = existsSync(localTsc)
-      ? spawnSync(
-          process.execPath,
-          [localTsc, '-p', join(tmp, 'tsconfig.json')],
-          { cwd: root, encoding: 'utf8' },
-        )
-      : spawnSync(
-          'bun',
-          ['x', '--no-install', 'tsc', '-p', join(tmp, 'tsconfig.json')],
-          { cwd: root, encoding: 'utf8' },
-        );
+      ? spawnSync(process.execPath, [localTsc, ...tscArgs], {
+          cwd: root,
+          encoding: 'utf8',
+        })
+      : spawnSync('bun', ['x', '--no-install', 'tsc', ...tscArgs], {
+          cwd: root,
+          encoding: 'utf8',
+        });
     const combinedOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     if (result.error !== undefined) {
-      return {
-        real: [`tsc 执行失败: ${result.error.message}`],
-        fragments: [],
-      };
+      return { real: [`tsc 执行失败: ${result.error.message}`], fragments: [] };
     }
     const perBlock = parseTscErrors(combinedOutput);
     if (result.status !== 0 && perBlock.size === 0) {
-      const snippet = combinedOutput.trim().slice(0, 300);
+      const snippet = combinedOutput.trim().slice(0, 300) || '(无输出)';
       return {
-        real: [
-          `tsc 异常退出 (exit ${String(result.status)}): ${snippet || '(无输出)'}`,
-        ],
+        real: [`tsc 异常退出 (exit ${String(result.status)}): ${snippet}`],
         fragments: [],
       };
     }
@@ -397,7 +357,7 @@ export function checkTsExamples(root: string = REPO_ROOT): {
         );
       } else if (kind === 'real') {
         const detail = blockLines
-          .map((line) => line.replace(/^.*block-\d+\.ts/, '行内'))
+          .map((l) => l.replace(/^.*block-\d+\.ts/, '行内'))
           .join('; ');
         real.push(`${at} :: ${detail}`);
       }
@@ -415,11 +375,7 @@ export function checkTsExamples(root: string = REPO_ROOT): {
 
 /** 从 package.json 的 bin 字段提取可执行命令名列表 */
 function extractBinNames(pkgName: string, binField: unknown): string[] {
-  if (typeof binField === 'string') {
-    return [
-      pkgName.includes('/') ? pkgName.slice(pkgName.indexOf('/') + 1) : pkgName,
-    ];
-  }
+  if (typeof binField === 'string') return [pkgName.split('/').pop()!];
   if (binField !== null && typeof binField === 'object') {
     return Object.keys(binField as Record<string, unknown>);
   }
@@ -468,8 +424,11 @@ export function checkCliExamples(root: string = REPO_ROOT): string[] {
   if (targets.length === 0) return [];
 
   const missing: string[] = [];
-  const helpByBin = new Map<string, string>();
-  const subcommandFlagByBin = new Map<string, boolean>();
+  const cliMeta = new Map<
+    string,
+    { help: string; entry: string; hasSub: boolean }
+  >();
+  const subHelpCache = new Map<string, string>();
   const aliases = new Map<string, string>();
   for (const target of targets) {
     const help = spawnSync('bun', [join(root, target.entryPath), '--help'], {
@@ -483,34 +442,65 @@ export function checkCliExamples(root: string = REPO_ROOT): string[] {
       continue;
     }
     const text = `${help.stdout ?? ''}\n${help.stderr ?? ''}`;
-    helpByBin.set(target.binName, text);
-    subcommandFlagByBin.set(
-      target.binName,
-      cliHasSubcommands(target.binName, text),
-    );
+    cliMeta.set(target.binName, {
+      help: text,
+      entry: target.entryPath,
+      hasSub: cliHasSubcommands(target.binName, text),
+    });
     if (target.packageName !== undefined) {
       aliases.set(target.packageName, target.binName);
     }
   }
 
-  const cliNames = [...helpByBin.keys()];
+  const getSubHelp = (binName: string, sub: string): string => {
+    const key = `${binName}:${sub}`;
+    if (subHelpCache.has(key)) return subHelpCache.get(key)!;
+    const entry = cliMeta.get(binName)?.entry;
+    if (entry === undefined) return '';
+    const res = spawnSync('bun', [join(root, entry), sub, '--help'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 20_000,
+    });
+    const out =
+      res.status === 0 ? `${res.stdout ?? ''}\n${res.stderr ?? ''}` : '';
+    subHelpCache.set(key, out);
+    return out;
+  };
+
+  const cliNames = [...cliMeta.keys()];
   if (cliNames.length === 0) return missing;
 
   for (const file of walkFiles(root, ['.md'])) {
-    const content = readFileSync(join(root, file), 'utf8');
-    for (const { binName, command } of extractNamedShellCommands(
-      content,
+    const cmds = extractNamedShellCommands(
+      readFileSync(join(root, file), 'utf8'),
       cliNames,
       aliases,
-    )) {
-      const helpText = helpByBin.get(binName)!;
-      const checkSub = subcommandFlagByBin.get(binName) === true;
-      for (const token of extractCommandTokens(command, checkSub)) {
-        if (!hasHelpToken(helpText, token)) {
-          missing.push(
-            `${file} :: 命令 "${command}" 的 ${token} 在 ${binName} --help 输出中不存在`,
-          );
+    );
+    for (const { binName, command } of cmds) {
+      const { help: helpText, hasSub } = cliMeta.get(binName)!;
+      const tokens = extractCommandTokens(command, hasSub);
+      const first = tokens[0];
+      const subToken =
+        hasSub &&
+        first &&
+        !first.startsWith('-') &&
+        hasHelpToken(helpText, first)
+          ? first
+          : undefined;
+      for (const token of tokens) {
+        if (hasHelpToken(helpText, token)) continue;
+        if (
+          subToken &&
+          token.startsWith('-') &&
+          hasHelpToken(getSubHelp(binName, subToken), token)
+        ) {
+          continue;
         }
+        missing.push(
+          `${file} :: 命令 "${command}" 的 ${token} 在 ${binName} --help 输出中不存在`,
+        );
       }
     }
   }

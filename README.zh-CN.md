@@ -36,7 +36,7 @@ brew install iyowei/tap/codd    # macOS / Linux
 
 ## 一键安装
 
-各 CLI 均支持跨平台一键脚本安装 (**macOS / Linux / Windows**), 无需用户预先安装 Node.js 或 Bun: 脚本优先探测系统 `bun` 或 `node >= 22.18.0`, 未满足时默认下载并校验 (SHA-256) 官方 Bun 至隔离目录 (`~/.local/share/clis/runtime` 或 `%LOCALAPPDATA%\clis\runtime`), 不污染全局环境, 并支持通过 `<cli> update` 在线升级或 `--uninstall` 清理卸载。
+各 CLI 均支持跨平台一键脚本安装 (**macOS / Linux / Windows**), 无需用户预先安装 Node.js 或 Bun: 脚本优先探测系统 `bun` 或 `node >= 22.18.0`, 未满足时默认下载并校验 (SHA-256) 官方 Bun 至隔离目录 (`~/.local/share/clis/runtime` 或 `%LOCALAPPDATA%\clis\runtime`), 不污染全局环境; 且每个 CLI 均内置 `<cli> update` 在线升级与 `<cli> uninstall` 自卸载 (覆盖 Homebrew / 一键脚本 / 各包管理器, 默认彻底清理本体与配置, 支持 `--dry-run` 预览及 `--keep-config` 等精细保留选项)。
 
 **macOS / Linux (`curl` 或 `wget`)**:
 

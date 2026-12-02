@@ -4,11 +4,12 @@
  * 1. 版本契约: `-V` / `--version` 均返回 exit 0 且输出与 package.json version 一致;
  * 2. 帮助对称与降级: `--help` ≡ `-h` (exit 0, 非空, NO_COLOR=1 时零 ANSI 转义);
  * 3. 共享子命令 (`cli-i18n` / `cli-updater`): 自动检测依赖并在中英文下核验
- *    `lang --help` / `update --help` 均 <= 80 显示列、含统一退出码分区且零 ANSI;
+ *    `lang --help` / `update --help` / `uninstall --help` 均 <= 80 显示列、含统一退出码分区且零 ANSI;
  * 4. 启动器防吞参数: `bin/*.mjs` 与配对 shell/`.cmd` 包装显式转发前置 `--`;
  * 5. AI Agent 确定性 JSON 契约: `--help` 显式声明 `--json`, `--version --json` 输出
  *    `{ ok: true, version }`, 未知选项加 `--json` 退非零并在 `stderr` 输出
- *    `{ ok: false, error: { code, message } }`, 含 `cli-i18n` 时 `lang --json` 返回合法 JSON。
+ *    `{ ok: false, error: { code, message } }`, 含 `cli-i18n` 时 `lang --json` 返回合法 JSON,
+ *    含 `cli-updater` 时 `uninstall --help --json` 返回 `{ ok: true, help }` 且非交互 `uninstall --json` 返回结构化错误 JSON。
  *
  * 用法: bun scripts/lint-cli-contracts.ts
  * 退出码: 0 全绿; 1 存在契约漂移或缺失。
@@ -190,103 +191,148 @@ function checkLauncherForwarding(
   }
 }
 
+function assertJsonStdout(ctx: {
+  label: string;
+  entryAbs: string;
+  args: readonly string[];
+  env: Record<string, string | undefined>;
+  validate: (parsed: Record<string, unknown>) => boolean;
+  expectedDesc: string;
+  violations: string[];
+}): void {
+  const { label, entryAbs, args, env, validate, expectedDesc, violations } =
+    ctx;
+  const tag = `${label} (${args.join(' ')})`;
+  const res = runBin(entryAbs, args, env);
+  if (res.status !== 0 || res.stderr.trim() !== '') {
+    violations.push(
+      `${tag}: expected exit 0 & empty stderr, got exit ${String(res.status)} & stderr "${res.stderr.trim()}"`,
+    );
+    return;
+  }
+  try {
+    const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+    if (!validate(parsed)) {
+      violations.push(
+        `${tag}: expected ${expectedDesc}, got ${res.stdout.trim()}`,
+      );
+    }
+  } catch {
+    violations.push(`${tag}: stdout is not valid JSON: ${res.stdout.trim()}`);
+  }
+}
+
+function assertJsonStderrError(
+  label: string,
+  entryAbs: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  violations: string[],
+): void {
+  const tag = `${label} (${args.join(' ')})`;
+  const res = runBin(entryAbs, args, env);
+  if (res.status === 0 || res.stdout.trim() !== '') {
+    violations.push(
+      `${tag}: expected non-zero exit & empty stdout, got exit ${String(res.status)}`,
+    );
+    return;
+  }
+  if (ANSI_RE.test(res.stderr)) {
+    violations.push(`${tag}: leaked ANSI in stderr JSON`);
+    return;
+  }
+  try {
+    const parsed = JSON.parse(res.stderr) as {
+      ok?: unknown;
+      error?: { code?: unknown; message?: unknown };
+    };
+    if (
+      parsed.ok !== false ||
+      typeof parsed.error?.code !== 'string' ||
+      parsed.error.code.trim() === '' ||
+      typeof parsed.error?.message !== 'string' ||
+      parsed.error.message.trim() === ''
+    ) {
+      violations.push(
+        `${tag}: expected { ok: false, error: { code, message } }, got ${res.stderr.trim()}`,
+      );
+    }
+  } catch {
+    violations.push(`${tag}: stderr is not valid JSON: ${res.stderr.trim()}`);
+  }
+}
+
 function checkAgentJsonContract(options: {
   label: string;
   entryAbs: string;
   version: string;
   hasI18n: boolean;
+  hasUpdater: boolean;
   longHelp: string | null;
   env: Record<string, string | undefined>;
   violations: string[];
 }): void {
-  const { label, entryAbs, version, hasI18n, longHelp, env, violations } =
-    options;
+  const {
+    label,
+    entryAbs,
+    version,
+    hasI18n,
+    hasUpdater,
+    longHelp,
+    env,
+    violations,
+  } = options;
   if (longHelp !== null && !longHelp.includes('--json')) {
     violations.push(`${label} (--help): missing --json option documentation`);
   }
 
-  const verRes = runBin(entryAbs, ['--version', '--json'], env);
-  if (verRes.status !== 0 || verRes.stderr.trim() !== '') {
-    violations.push(
-      `${label} (--version --json): expected exit 0 & empty stderr, got exit ${String(verRes.status)} & stderr "${verRes.stderr.trim()}"`,
-    );
-  } else {
-    try {
-      const parsed = JSON.parse(verRes.stdout) as {
-        ok?: unknown;
-        version?: unknown;
-      };
-      if (parsed.ok !== true || parsed.version !== version) {
-        violations.push(
-          `${label} (--version --json): expected { ok: true, version: "${version}" }, got ${verRes.stdout.trim()}`,
-        );
-      }
-    } catch {
-      violations.push(
-        `${label} (--version --json): stdout is not valid JSON: ${verRes.stdout.trim()}`,
-      );
-    }
-  }
-
-  const errRes = runBin(entryAbs, ['--unknown-contract-probe', '--json'], env);
-  if (errRes.status === 0 || errRes.stdout.trim() !== '') {
-    violations.push(
-      `${label} (--unknown-contract-probe --json): expected non-zero exit & empty stdout, got exit ${String(errRes.status)}`,
-    );
-  } else if (ANSI_RE.test(errRes.stderr)) {
-    violations.push(
-      `${label} (--unknown-contract-probe --json): leaked ANSI in stderr JSON`,
-    );
-  } else {
-    try {
-      const parsed = JSON.parse(errRes.stderr) as {
-        ok?: unknown;
-        error?: { code?: unknown; message?: unknown };
-      };
-      if (
-        parsed.ok !== false ||
-        typeof parsed.error?.code !== 'string' ||
-        parsed.error.code.trim() === '' ||
-        typeof parsed.error?.message !== 'string' ||
-        parsed.error.message.trim() === ''
-      ) {
-        violations.push(
-          `${label} (--unknown-contract-probe --json): expected { ok: false, error: { code, message } }, got ${errRes.stderr.trim()}`,
-        );
-      }
-    } catch {
-      violations.push(
-        `${label} (--unknown-contract-probe --json): stderr is not valid JSON: ${errRes.stderr.trim()}`,
-      );
-    }
-  }
+  assertJsonStdout({
+    label,
+    entryAbs,
+    args: ['--version', '--json'],
+    env,
+    validate: (p) => p.ok === true && p.version === version,
+    expectedDesc: `{ ok: true, version: "${version}" }`,
+    violations,
+  });
+  assertJsonStderrError(
+    label,
+    entryAbs,
+    ['--unknown-contract-probe', '--json'],
+    env,
+    violations,
+  );
 
   if (hasI18n) {
-    const langRes = runBin(entryAbs, ['lang', '--json'], env);
-    if (langRes.status !== 0 || langRes.stderr.trim() !== '') {
-      violations.push(
-        `${label} (lang --json): expected exit 0 & empty stderr, got exit ${String(langRes.status)} & stderr "${langRes.stderr.trim()}"`,
-      );
-    } else {
-      try {
-        const parsed = JSON.parse(langRes.stdout) as {
-          ok?: unknown;
-          locale?: unknown;
-        };
-        if (
-          parsed.ok !== true ||
-          (parsed.locale !== 'zh' && parsed.locale !== 'en')
-        ) {
-          violations.push(
-            `${label} (lang --json): expected { ok: true, locale }, got ${langRes.stdout.trim()}`,
-          );
-        }
-      } catch {
-        violations.push(
-          `${label} (lang --json): stdout is not valid JSON: ${langRes.stdout.trim()}`,
-        );
-      }
-    }
+    assertJsonStdout({
+      label,
+      entryAbs,
+      args: ['lang', '--json'],
+      env,
+      validate: (p) =>
+        p.ok === true && (p.locale === 'zh' || p.locale === 'en'),
+      expectedDesc: '{ ok: true, locale }',
+      violations,
+    });
+  }
+  if (hasUpdater) {
+    assertJsonStdout({
+      label,
+      entryAbs,
+      args: ['uninstall', '--help', '--json'],
+      env,
+      validate: (p) =>
+        p.ok === true && typeof p.help === 'string' && p.help.trim() !== '',
+      expectedDesc: '{ ok: true, help }',
+      violations,
+    });
+    assertJsonStderrError(
+      label,
+      entryAbs,
+      ['uninstall', '--json'],
+      env,
+      violations,
+    );
   }
 }
 
@@ -347,7 +393,7 @@ function verifyBinEntry(options: {
 
   const sharedHelpSubs = [
     ...(hasI18n ? ['lang'] : []),
-    ...(hasUpdater ? ['update'] : []),
+    ...(hasUpdater ? ['update', 'uninstall'] : []),
   ];
   for (const sub of sharedHelpSubs) {
     for (const loc of ['zh', 'en'] as const) {
@@ -367,6 +413,7 @@ function verifyBinEntry(options: {
     entryAbs,
     version,
     hasI18n,
+    hasUpdater,
     longHelp,
     env,
     violations,

@@ -36,7 +36,7 @@ brew install iyowei/tap/codd    # macOS / Linux
 
 ## One-Click Install
 
-Each CLI tool supports cross-platform one-click installation (**macOS, Linux, Windows**) without requiring pre-installed Node.js or Bun. The installer checks `PATH` for `bun` or `node >= 22.18.0`; if missing, it automatically downloads an isolated private Bun binary (SHA-256 verified) under `~/.local/share/clis/runtime` (or `%LOCALAPPDATA%\clis\runtime`) without modifying your global environment, and supports `<cli> update` and `--uninstall`.
+Each CLI tool supports cross-platform one-click installation (**macOS, Linux, Windows**) without requiring pre-installed Node.js or Bun. The installer checks `PATH` for `bun` or `node >= 22.18.0`; if missing, it automatically downloads an isolated private Bun binary (SHA-256 verified) under `~/.local/share/clis/runtime` (or `%LOCALAPPDATA%\clis\runtime`) without modifying your global environment. Every CLI also ships built-in `<cli> update` and `<cli> uninstall` (clean full removal by default across Homebrew, standalone scripts, and package managers, with `--dry-run` and `--keep-config` / per-tool retention flags).
 
 **macOS / Linux (`curl` or `wget`)**:
 
