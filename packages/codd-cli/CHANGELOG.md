@@ -1,3 +1,10 @@
+# @iyowei/codd-cli [1.8.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.7.0...@iyowei/codd-cli@1.8.0) (2026-12-02)
+
+
+### Features
+
+* 为 codd-cli 接入 uninstall 子命令 ([93467a0](https://github.com/iyowei/clis/commit/93467a0e141ab58665ab454b73fd7798aedb0ceb))
+
 # @iyowei/codd-cli [1.7.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.6.3...@iyowei/codd-cli@1.7.0) (2026-12-02)
 
 
