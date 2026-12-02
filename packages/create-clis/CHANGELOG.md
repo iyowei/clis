@@ -1,3 +1,10 @@
+# create-clis [1.12.0](https://github.com/iyowei/clis/compare/create-clis@1.11.2...create-clis@1.12.0) (2026-12-02)
+
+
+### Features
+
+* 为 create-clis 与模板骨架统一 --json 结构化输出契约 ([0612ccb](https://github.com/iyowei/clis/commit/0612ccbdca133fd9cfc3d785fa3244e0b0161c44))
+
 ## create-clis [1.11.2](https://github.com/iyowei/clis/compare/create-clis@1.11.1...create-clis@1.11.2) (2026-12-02)
 
 
