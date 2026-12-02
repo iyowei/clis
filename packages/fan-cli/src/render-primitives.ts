@@ -55,6 +55,7 @@ export function headerLines(
   rightTag: string,
   color: boolean,
   locale: Locale = 'zh',
+  rightTagStyled?: string,
 ): string[] {
   const panelWidth = locale === 'en' ? PANEL_WIDTH_EN : PANEL_WIDTH_ZH;
   const badgePlain = `${BAR_BLOCK} ${BANNER} `;
@@ -63,8 +64,33 @@ export function headerLines(
     2,
     panelWidth - displayWidth(leftPlain) - displayWidth(rightTag),
   );
-  const head = `  ${paint(badgePlain, '1;7', color)}  ${paint(title, '1', color)}${' '.repeat(gap)}${paint(rightTag, '2', color)}`;
+  const renderedRight = rightTagStyled ?? paint(rightTag, '2', color);
+  const head = `  ${paint(badgePlain, '1;7', color)}  ${paint(title, '1', color)}${' '.repeat(gap)}${renderedRight}`;
   return [head, ''];
+}
+
+/** 构造页眉右侧芯片温区与硬件来源标签 (按 <65°C 绿 / 65-82°C 黄 / >=82°C 红分级着色) */
+export function formatHeaderTempTag(
+  hotspotTempC: number | undefined,
+  color: boolean,
+  locale: Locale = 'zh',
+): { plain: string; styled: string } {
+  if (typeof hotspotTempC !== 'number' || !Number.isFinite(hotspotTempC)) {
+    return { plain: 'AppleSMC', styled: paint('AppleSMC', '2', color) };
+  }
+  const tempStr = `${hotspotTempC.toFixed(1)}°C`;
+  const prefix = locale === 'en' ? 'SoC ' : '核心 ';
+  const suffix = ' · AppleSMC';
+  let tempSgr = '32';
+  if (hotspotTempC >= 82) {
+    tempSgr = '1;31';
+  } else if (hotspotTempC >= 65) {
+    tempSgr = '33';
+  }
+  return {
+    plain: `${prefix}${tempStr}${suffix}`,
+    styled: `${paint(prefix, '2', color)}${paint(tempStr, tempSgr, color)}${paint(suffix, '2', color)}`,
+  };
 }
 
 export function neutralLine(text: string, color: boolean): string {
@@ -171,6 +197,34 @@ export function appendSavedStrategyTag(
   return summary;
 }
 
+const FAN_STATE_DETAIL_EN: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /^持久化目录不得为符号链接:\s*(.+)$/,
+    'state directory must not be a symlink: $1',
+  ],
+  [
+    /^持久化状态(?:文件|路径)不得为符号链接:\s*(.+)$/,
+    'state file must not be a symlink: $1',
+  ],
+  [/^持久化状态文件损坏 \(非合法 JSON\):\s*(.+)$/, 'invalid JSON in $1'],
+  [/^持久化状态格式异常:\s*(.+)$/, 'invalid state shape in $1'],
+  [
+    /^持久化状态版本或字段不合法:\s*(.+)$/,
+    'invalid state version or fields in $1',
+  ],
+  [
+    /^持久化状态中风扇 (\S+) 条目不合法:\s*(.+)$/,
+    'invalid entry for fan $1 in $2',
+  ],
+];
+
+export function localizeFanStateDetailEn(detail: string): string {
+  for (const [pattern, replacement] of FAN_STATE_DETAIL_EN) {
+    if (pattern.test(detail)) return detail.replace(pattern, replacement);
+  }
+  return detail;
+}
+
 export function formatWarningMessage(
   warning: FanWarning,
   fans: readonly FanInfo[],
@@ -190,7 +244,7 @@ export function formatWarningMessage(
     }
   }
   if (warning.code === 'STATE_CORRUPT') {
-    return `Persisted state file is corrupted or unreadable (${warning.message})`;
+    return `Persisted state file is corrupted or unreadable (${localizeFanStateDetailEn(warning.message)})`;
   }
   if (warning.code === 'EXTERNAL_AUTO_OVERRIDE') {
     return 'Manual speed was reverted to auto (check lid or fan apps)';

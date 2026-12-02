@@ -17,6 +17,7 @@ import {
   NEUTRAL_BLOCK,
   appendSavedStrategyTag,
   displayWidth,
+  formatHeaderTempTag,
   formatPersistedSummary,
   formatWarningMessage,
   headerLines,
@@ -34,6 +35,7 @@ export {
   BAR_BLOCK,
   NEUTRAL_BLOCK,
   displayWidth,
+  formatHeaderTempTag,
   formatPersistedSummary,
   headerLines,
   neutralLine,
@@ -189,13 +191,19 @@ export function renderReport(
   }
   const locale = options.locale ?? 'zh';
   const defaultTitle = t(locale, '风扇状态', 'Fan Status');
+  const rightTag = formatHeaderTempTag(
+    report.hotspotTempC,
+    options.color,
+    locale,
+  );
   const lines: string[] = [
     '',
     ...headerLines(
       options.title ?? defaultTitle,
-      'AppleSMC',
+      rightTag.plain,
       options.color,
       locale,
+      rightTag.styled,
     ),
   ];
   for (const fan of report.fans) {
@@ -205,15 +213,6 @@ export function renderReport(
   }
 
   const footers: string[] = [];
-  if (
-    typeof report.hotspotTempC === 'number' &&
-    Number.isFinite(report.hotspotTempC)
-  ) {
-    const tempStr = `${report.hotspotTempC.toFixed(1)}°C`;
-    const tempLabel =
-      locale === 'en' ? padEndDisplay('SoC Temp', 14) : '核心温度  ';
-    footers.push(neutralLine(`${tempLabel}${tempStr}`, options.color));
-  }
   if (report.didPersist === true) {
     const summary = formatPersistedSummary(report.persisted, locale);
     if (isAllAutoPersisted(report.persisted)) {

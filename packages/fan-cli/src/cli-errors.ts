@@ -4,6 +4,7 @@
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { isFanError } from '@iyowei/fan';
 
+import { localizeFanStateDetailEn } from './render-primitives.ts';
 import { paint } from './render.ts';
 
 export function formatCliErrorLine(
@@ -180,6 +181,18 @@ export function localizeFanError(
       return `Corrupted fan state file${d.path ? ` (${d.path})` : ''}${d.detail ? `: ${d.detail}` : ''}`;
   }
 
+  const daemonSyncMatch =
+    /^硬件与持久化配置已更新, 但后台守护同步失败:\s*(.*)$/.exec(msg);
+  if (daemonSyncMatch !== null) {
+    const inner = localizeFanStateDetailEn(daemonSyncMatch[1]!)
+      .replace(/^sudo 提权失败:\s*/, 'sudo authentication failed: ')
+      .replace(
+        /需要交互输入管理员密码/g,
+        'interactive administrator password required',
+      );
+    return `Hardware & saved state updated, but background daemon sync failed: ${inner}`;
+  }
+
   switch (error.code) {
     case 'UNSUPPORTED_PLATFORM': {
       const m = /\((?:当前平台|当前):\s*([^)]+)\)/.exec(msg);
@@ -202,8 +215,8 @@ export function localizeFanError(
     case 'SMC_COMMAND_FAILED':
       return `AppleSMC command failed: ${msg}`;
     case 'DAEMON_FAILED':
-      return `LaunchDaemon operation failed: ${msg}`;
+      return `LaunchDaemon operation failed: ${localizeFanStateDetailEn(msg)}`;
     case 'STATE_CORRUPT':
-      return `Corrupted fan state file: ${msg}`;
+      return `Corrupted fan state file: ${localizeFanStateDetailEn(msg)}`;
   }
 }

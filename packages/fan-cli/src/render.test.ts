@@ -310,20 +310,56 @@ describe('renderPersistStatus、告警本地化与 watch 行', () => {
       json: false,
       locale: 'zh',
     });
+    const panelZhColor = renderReport(withTemp, {
+      color: true,
+      json: false,
+      locale: 'zh',
+    });
     const panelEn = renderReport(withTemp, {
       color: false,
       json: false,
       locale: 'en',
     });
-    expect(panelZh).toContain('核心温度  48.2°C');
-    expect(panelEn).toContain('SoC Temp      48.2°C');
-    // 附带温度行不破坏原有 66 列标题和 Fan 行对齐
+    const panelEnColor = renderReport(withTemp, {
+      color: true,
+      json: false,
+      locale: 'en',
+    });
+    expect(stripAnsi(panelZhColor)).toBe(panelZh);
+    expect(stripAnsi(panelEnColor)).toBe(panelEn);
+    // 温度收进页眉右侧, 底部回执区不再混入核心温度行
+    expect(panelZh).toContain('核心 48.2°C · AppleSMC');
+    expect(panelZh).not.toContain('核心温度');
+    expect(panelEn).toContain('SoC 48.2°C · AppleSMC');
+    expect(panelEn).not.toContain('SoC Temp');
+    // 三档温区着色 (<65 绿 32 / 65-82 黄 33 / >=82 红 1;31)
+    expect(panelZhColor).toContain('\u001B[32m48.2°C\u001B[0m');
+    expect(
+      renderReport(
+        { ...SAMPLE_REPORT, hotspotTempC: 72.5 },
+        { color: true, json: false, locale: 'zh' },
+      ),
+    ).toContain('\u001B[33m72.5°C\u001B[0m');
+    expect(
+      renderReport(
+        { ...SAMPLE_REPORT, hotspotTempC: 88.0 },
+        { color: true, json: false, locale: 'zh' },
+      ),
+    ).toContain('\u001B[1;31m88.0°C\u001B[0m');
+    // 附带温度页眉不破坏原有 66 列 (中) / 69 列 (英) 标题和 Fan 行对齐
     for (const line of panelZh
       .split('\n')
       .filter(
         (l) => l.includes(`${BAR_BLOCK} FAN`) || l.startsWith('  Fan '),
       )) {
       expect(displayWidth(line)).toBe(66);
+    }
+    for (const line of panelEn
+      .split('\n')
+      .filter(
+        (l) => l.includes(`${BAR_BLOCK} FAN`) || l.startsWith('  Fan '),
+      )) {
+      expect(displayWidth(line)).toBe(69);
     }
 
     const wPlain = renderWatchLine(withTemp, '13:45:00', false);

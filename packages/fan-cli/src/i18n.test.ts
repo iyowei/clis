@@ -276,5 +276,32 @@ describe('fan-cli 英文 Apple 级等宽栅格与双语切换', () => {
         'linux',
       ),
     ).toContain('current: linux');
+
+    const cjkRe = /[\u4e00-\u9fff]/;
+    const cnCorrupt = renderReport(
+      {
+        ...report,
+        warnings: [
+          {
+            code: 'STATE_CORRUPT',
+            message:
+              '持久化状态文件损坏 (非合法 JSON): /Library/Application Support/iyowei-fan/state.json',
+          },
+        ],
+      },
+      { color: false, json: false, locale: 'en' },
+    );
+    expect(cnCorrupt).toContain('invalid JSON in /Library/Application Support');
+    expect(cnCorrupt).not.toMatch(cjkRe);
+
+    const cnSyncErr = localizeFanError(
+      new FanError(
+        'DAEMON_FAILED',
+        '硬件与持久化配置已更新, 但后台守护同步失败: sudo 提权失败: 需要交互输入管理员密码',
+      ),
+      'en',
+    );
+    expect(cnSyncErr).toContain('background daemon sync failed');
+    expect(cnSyncErr).not.toMatch(cjkRe);
   });
 });
