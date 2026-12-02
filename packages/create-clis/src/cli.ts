@@ -5,7 +5,9 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import {
+  type LangPreference,
   type Locale,
+  parseLangPreference,
   resolveCliLocale,
   runLangCommand,
   stripLangArgs,
@@ -99,6 +101,63 @@ function localizeGenerateError(error: unknown, locale: Locale): string {
   return msg;
 }
 
+function stripLeadingLangFlags(
+  argv: readonly string[],
+  fallbackLocale: Locale,
+): { rest: string[]; lang?: LangPreference; error?: string } {
+  let i = 0;
+  let lang: LangPreference | undefined;
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg === '--lang') {
+      const next = argv[i + 1];
+      if (next === undefined || next.trim() === '' || next.startsWith('-')) {
+        return {
+          rest: argv.slice(i),
+          error: t(
+            fallbackLocale,
+            '参数 --lang 缺少取值 (可选值: system | en | zh)',
+            'Option --lang requires a value (expected: system | en | zh)',
+          ),
+        };
+      }
+      const parsed = parseLangPreference(next);
+      if (parsed === null) {
+        return {
+          rest: argv.slice(i),
+          error: t(
+            fallbackLocale,
+            `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
+            `Invalid --lang value "${next}" (expected: system | en | zh)`,
+          ),
+        };
+      }
+      lang = parsed;
+      i += 2;
+      continue;
+    }
+    if (arg.startsWith('--lang=')) {
+      const raw = arg.slice('--lang='.length);
+      const parsed = parseLangPreference(raw);
+      if (parsed === null) {
+        return {
+          rest: argv.slice(i),
+          error: t(
+            fallbackLocale,
+            `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
+            `Invalid --lang value "${raw}" (expected: system | en | zh)`,
+          ),
+        };
+      }
+      lang = parsed;
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return { rest: argv.slice(i), ...(lang !== undefined ? { lang } : {}) };
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   const colors = detectColorChannels();
@@ -107,10 +166,16 @@ async function main(): Promise<number> {
     process.stderr.write(`${colors.stderr ? `  ${prefix}` : prefix}${msg}\n`);
   };
   const baseLocale = resolveCliLocale({ toolName: 'create-clis' }).locale;
+  const leading = stripLeadingLangFlags(argv, baseLocale);
 
-  if (argv[0] === 'lang') {
-    const stripped = stripLangArgs(argv.slice(1), {
-      fallbackLocale: baseLocale,
+  if (leading.error === undefined && leading.rest[0] === 'lang') {
+    const leadingLocale =
+      leading.lang !== undefined
+        ? resolveCliLocale({ toolName: 'create-clis', flag: leading.lang })
+            .locale
+        : baseLocale;
+    const stripped = stripLangArgs(leading.rest.slice(1), {
+      fallbackLocale: leadingLocale,
     });
     if (stripped.error !== undefined) {
       errLine(stripped.error);
@@ -120,22 +185,32 @@ async function main(): Promise<number> {
       toolName: 'create-clis',
       binName: 'create-clis',
       argv: stripped.argv,
-      flag: stripped.lang,
+      flag: stripped.lang ?? leading.lang,
     });
   }
 
-  if (argv[0] === 'update') {
+  if (leading.error === undefined && leading.rest[0] === 'update') {
+    const leadingLocale =
+      leading.lang !== undefined
+        ? resolveCliLocale({ toolName: 'create-clis', flag: leading.lang })
+            .locale
+        : undefined;
     try {
       return await runSelfUpdate({
         binName: 'create-clis',
         toolName: 'create-clis',
         entryMetaUrl: import.meta.url,
-        argv: argv.slice(1),
+        argv: leading.rest.slice(1),
+        ...(leadingLocale !== undefined ? { locale: leadingLocale } : {}),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       errLine(
-        t(baseLocale, `更新失败: ${message}`, `Update failed: ${message}`),
+        t(
+          leadingLocale ?? baseLocale,
+          `更新失败: ${message}`,
+          `Update failed: ${message}`,
+        ),
       );
       return 1;
     }

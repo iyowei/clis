@@ -99,8 +99,29 @@ describe('create-clis 英文排版与独立语言偏好', () => {
     const r4 = spawnSync('bun', [CLI, '--help', '--lang', 'zh'], {
       encoding: 'utf8',
       env: baseEnv,
+      timeout: 20_000,
     });
     expect(r4.status).toBe(0);
     expect(r4.stdout).toContain('clis 集合仓脚手架');
+
+    // 前置 --lang 路由到 update / lang 子命令帮助页且零中文泄漏
+    const cjkRe = /[\u4e00-\u9fff]/;
+    const rUpd = spawnSync('bun', [CLI, '--lang', 'en', 'update', '--help'], {
+      encoding: 'utf8',
+      env: baseEnv,
+      timeout: 20_000,
+    });
+    expect(rUpd.status).toBe(0);
+    expect(rUpd.stdout).toContain('CREATE-CLIS UPDATE');
+    expect(rUpd.stdout).not.toMatch(cjkRe);
+
+    const rLang = spawnSync('bun', [CLI, '--lang', 'en', 'lang', '--help'], {
+      encoding: 'utf8',
+      env: baseEnv,
+      timeout: 20_000,
+    });
+    expect(rLang.status).toBe(0);
+    expect(rLang.stdout).toContain('CREATE-CLIS LANG');
+    expect(rLang.stdout).not.toMatch(cjkRe);
   });
 });
