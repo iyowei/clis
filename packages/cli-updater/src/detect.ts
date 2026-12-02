@@ -31,6 +31,7 @@ export {
 export {
   STANDALONE_MARKER_FILE,
   type StandaloneInstallMarker,
+  type StandaloneOrigin,
   parseStandaloneInstallMarker,
 } from './standalone-marker.ts';
 

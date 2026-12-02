@@ -22,6 +22,7 @@ export {
   type ProjectPackageManager,
   STANDALONE_MARKER_FILE,
   type StandaloneInstallMarker,
+  type StandaloneOrigin,
   SUPPORTED_PACKAGE_MANAGERS,
   detectInstallOriginFromPath,
   isWithinDir,
@@ -118,3 +119,31 @@ export {
   readPackageMeta,
   runSelfUpdate,
 } from './update.ts';
+export {
+  type FormatUninstallHelpOptions,
+  type ParseUninstallConfig,
+  type ParseUninstallOutcome,
+  UNINSTALL_VALUE_FLAGS,
+  type UninstallKeepFlagSpec,
+  type UninstallOptions,
+  formatUninstallHelp,
+  parseUninstallArgs,
+} from './uninstall-args.ts';
+export {
+  type StandaloneCleanupTargets,
+  buildHomebrewUninstallPlan,
+  buildPmUninstallPlan,
+  computeStandaloneCleanupTargets,
+  findRemainingBinsInPath,
+  formatPmUninstallCommand,
+  isSafeRemovableConfigDir,
+  resolveToolConfigDir,
+} from './uninstall-plan.ts';
+export {
+  type SelfUninstallRunOptions,
+  type UninstallConfirmResult,
+  type UninstallExtraHooks,
+  type UninstallHookCleanupResult,
+  type UninstallHookPlanItem,
+  runSelfUninstall,
+} from './uninstall.ts';

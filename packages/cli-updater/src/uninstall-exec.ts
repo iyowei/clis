@@ -1,0 +1,307 @@
+/**
+ * 自卸载副作用执行原语: 交互确认、包管理器 / Homebrew 隔离命令执行、
+ * 一键脚本目录与私有 runtime 回收、XDG 配置目录安全清理。
+ */
+import { existsSync, readdirSync, rmSync, rmdirSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+import { type Locale, t } from '@iyowei/cli-i18n';
+
+import {
+  type StandaloneOrigin,
+  isWithinDir,
+  normalizeSlashes,
+} from './detect.ts';
+import {
+  type ExecuteUpgradeAsyncOptions,
+  type ExecuteUpgradeResult,
+  type SpawnAsyncLike,
+  type UpgradePlanExecutor,
+  executeUpgradePlanAsync,
+} from './exec-async.ts';
+import {
+  type CommandSpec,
+  type SpawnLike,
+  executeUpgradePlan,
+} from './executor.ts';
+import { type UpdateSpinner } from './spinner.ts';
+import {
+  type ColorChannels,
+  type UpdateUi,
+  formatElapsedMs,
+  paint,
+  sanitizeMultilineTail,
+} from './ui.ts';
+import {
+  computeStandaloneCleanupTargets,
+  isSafeRemovableConfigDir,
+} from './uninstall-plan.ts';
+import { type UpdateIORef, sanitize } from './update-helpers.ts';
+
+/** 交互确认返回值 */
+export type ConfirmResult = 'yes' | 'no' | 'cancelled';
+
+/** 卸载文件系统操作接口 (可注入以支持零副作用单测) */
+export interface UninstallFsOps {
+  pathExists: (path: string) => boolean;
+  listDir: (dir: string) => string[];
+  rmFile: (path: string) => void;
+  rmDirRecursive: (path: string) => void;
+  rmEmptyDir: (path: string) => void;
+}
+
+export function createDefaultUninstallFsOps(overrides?: {
+  pathExists?: (path: string) => boolean;
+  listDir?: (dir: string) => string[];
+  rmFile?: (path: string) => void;
+  rmDirRecursive?: (path: string) => void;
+  rmEmptyDir?: (path: string) => void;
+}): UninstallFsOps {
+  return {
+    pathExists: overrides?.pathExists ?? existsSync,
+    listDir:
+      overrides?.listDir ??
+      ((dir) => {
+        try {
+          return readdirSync(dir);
+        } catch {
+          return [];
+        }
+      }),
+    rmFile:
+      overrides?.rmFile ??
+      ((path) => {
+        rmSync(path, { force: true });
+      }),
+    rmDirRecursive:
+      overrides?.rmDirRecursive ??
+      ((path) => {
+        rmSync(path, { recursive: true, force: true });
+      }),
+    rmEmptyDir:
+      overrides?.rmEmptyDir ??
+      ((path) => {
+        try {
+          rmdirSync(path);
+        } catch {
+          // 目录非空或无权限时静默跳过
+        }
+      }),
+  };
+}
+
+/** 终端交互确认 (`[y/N]`, 默认拒绝; Ctrl+C 或 EOF 平滑返回 cancelled) */
+export function defaultPromptUninstallConfirm(
+  question: string,
+): Promise<ConfirmResult> {
+  return new Promise((resolve) => {
+    const rl = createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    let settled = false;
+    const finish = (value: ConfirmResult): void => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(value);
+    };
+    rl.on('SIGINT', () => {
+      process.stdout.write('\n');
+      finish('cancelled');
+    });
+    rl.on('close', () => {
+      finish('cancelled');
+    });
+    rl.question(question, (answer) => {
+      const norm = answer.trim().toLowerCase();
+      finish(norm === 'y' || norm === 'yes' ? 'yes' : 'no');
+    });
+  });
+}
+
+/** 执行一键独立脚本安装的清理 (删除命令入口、应用目录, 末项时安全回收私有 runtime) */
+export function executeStandaloneUninstall(
+  origin: StandaloneOrigin,
+  fsOps: UninstallFsOps,
+  locale: Locale,
+): { removedPaths: string[]; warnings: string[] } {
+  const targets = computeStandaloneCleanupTargets(
+    origin,
+    fsOps.listDir,
+    fsOps.pathExists,
+  );
+  const removedPaths: string[] = [];
+  const warnings: string[] = [];
+
+  if (fsOps.pathExists(targets.binPath)) {
+    fsOps.rmFile(targets.binPath);
+    removedPaths.push(targets.binPath);
+  }
+
+  if (
+    isWithinDir(targets.appDir, targets.dataDir) &&
+    normalizeSlashes(targets.appDir).toLowerCase() !==
+      normalizeSlashes(targets.dataDir).toLowerCase() &&
+    fsOps.pathExists(targets.appDir)
+  ) {
+    fsOps.rmDirRecursive(targets.appDir);
+    removedPaths.push(targets.appDir);
+  }
+
+  if (targets.willRemoveRuntime) {
+    fsOps.rmEmptyDir(targets.appsDir);
+    try {
+      fsOps.rmDirRecursive(targets.runtimeDir);
+      removedPaths.push(targets.runtimeDir);
+      fsOps.rmEmptyDir(targets.dataDir);
+    } catch {
+      warnings.push(
+        t(
+          locale,
+          `私有运行时正被当前进程占用, 退出后可手动删除: ${targets.runtimeDir}`,
+          `Private runtime is busy during self-exit; remove manually if desired: ${targets.runtimeDir}`,
+        ),
+      );
+    }
+  }
+
+  return { removedPaths, warnings };
+}
+
+/** 安全删除工具标准配置目录 (拒绝根目录、空路径或家目录本体) */
+export function removeToolConfigDir(input: {
+  configDir: string;
+  toolName: string;
+  homeDir?: string;
+  fsOps: UninstallFsOps;
+}): { removed: boolean } {
+  if (
+    !isSafeRemovableConfigDir(input.configDir, input.toolName, input.homeDir)
+  ) {
+    return { removed: false };
+  }
+  if (!input.fsOps.pathExists(input.configDir)) {
+    return { removed: false };
+  }
+  input.fsOps.rmDirRecursive(input.configDir);
+  return { removed: true };
+}
+
+/** 隔离执行包管理器 / Homebrew 卸载命令 (复用 cli-updater 异步捕获与 TTY Spinner) */
+export async function executeUninstallCommand(ctx: {
+  label: string;
+  plan: CommandSpec;
+  verbose: boolean;
+  io: UpdateIORef;
+  color: ColorChannels;
+  ui: UpdateUi;
+  spinner: UpdateSpinner;
+  locale: Locale;
+  deps: {
+    env?: NodeJS.ProcessEnv;
+    execPlan?: UpgradePlanExecutor;
+    execPlanAsync?: (
+      plan: CommandSpec,
+      options?: ExecuteUpgradeAsyncOptions,
+    ) => Promise<ExecuteUpgradeResult>;
+    spawnFn?: SpawnLike;
+    spawnAsync?: SpawnAsyncLike;
+  };
+}): Promise<{ ok: true; durationMs: number } | { ok: false; message: string }> {
+  const { label, plan, verbose, io, color, ui, spinner, locale, deps } = ctx;
+  const startedAt = Date.now();
+  let result: ExecuteUpgradeResult;
+
+  if (deps.execPlan !== undefined) {
+    const syncRes = await deps.execPlan(plan);
+    result = {
+      status: syncRes.status,
+      signal: syncRes.signal,
+      error: syncRes.error,
+      capturedOutput: syncRes.capturedOutput ?? '',
+      truncated: syncRes.truncated ?? false,
+      durationMs: syncRes.durationMs ?? Math.max(0, Date.now() - startedAt),
+    };
+  } else if (verbose) {
+    io.out(
+      ui.body(
+        t(
+          locale,
+          `正在执行: ${paint(sanitize(plan.displayCommand), '36', color.stdout)}`,
+          `Running: ${paint(sanitize(plan.displayCommand), '36', color.stdout)}`,
+        ),
+      ),
+    );
+    const syncRes = executeUpgradePlan(plan, deps.env, deps.spawnFn);
+    result = {
+      status: syncRes.status,
+      signal: syncRes.signal,
+      error: syncRes.error,
+      capturedOutput: '',
+      truncated: false,
+      durationMs: Math.max(0, Date.now() - startedAt),
+    };
+  } else {
+    spinner.start(
+      t(locale, `正在通过 ${label} 卸载`, `Uninstalling via ${label}`),
+    );
+    try {
+      const asyncRunner = deps.execPlanAsync ?? executeUpgradePlanAsync;
+      result = await asyncRunner(plan, {
+        env: deps.env,
+        spawnAsync: deps.spawnAsync,
+      });
+    } finally {
+      spinner.stop();
+    }
+  }
+
+  const elapsedMs = result.durationMs ?? Math.max(0, Date.now() - startedAt);
+  if (
+    result.error === undefined &&
+    result.signal == null &&
+    result.status === 0
+  ) {
+    return { ok: true, durationMs: elapsedMs };
+  }
+
+  let reason: string;
+  if (result.error !== undefined) {
+    reason = sanitize(result.error.message);
+  } else if (result.signal != null) {
+    reason = t(
+      locale,
+      `卸载进程被信号中止 (${result.signal})`,
+      `Uninstall terminated by signal (${result.signal})`,
+    );
+  } else {
+    reason = t(
+      locale,
+      `${label} 卸载失败 (退出码 ${result.status ?? 'unknown'}, 用时 ${formatElapsedMs(elapsedMs)})`,
+      `${label} uninstall failed (exit code ${result.status ?? 'unknown'}, elapsed ${formatElapsedMs(elapsedMs)})`,
+    );
+  }
+
+  io.err(ui.error(reason));
+  const captured = result.capturedOutput ?? '';
+  if (captured.trim() !== '') {
+    const tail = sanitizeMultilineTail(captured);
+    if (tail.lines.length > 0) {
+      io.err(ui.errorHint(t(locale, '最近输出摘要:', 'Recent output tail:')));
+      for (const line of tail.lines) {
+        io.err(ui.errorLogLine(line));
+      }
+    }
+  }
+  io.err(
+    ui.errorHint(
+      t(
+        locale,
+        `可手动执行: ${sanitize(plan.displayCommand)}`,
+        `Try manually: ${sanitize(plan.displayCommand)}`,
+      ),
+    ),
+  );
+  return { ok: false, message: reason };
+}

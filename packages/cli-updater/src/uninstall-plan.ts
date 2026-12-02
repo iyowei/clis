@@ -1,0 +1,328 @@
+/**
+ * 跨安装来源卸载计划构造 (纯函数 / 仅只读探针):
+ * 支持 Homebrew (`brew uninstall`)、五大全局包管理器 (`bun`/`npm`/`pnpm`/`yarn`/`volta`)、
+ * 一键独立脚本 (删除入口、应用目录及末项时回收私有 runtime) 以及 XDG 配置目录定位与 PATH 残影复查。
+ */
+import { posix, win32 } from 'node:path';
+
+import { type Locale, resolveLangConfigPath, t } from '@iyowei/cli-i18n';
+
+import {
+  type HomebrewOrigin,
+  type PackageManager,
+  type StandaloneOrigin,
+  isWithinDir,
+  joinForPath,
+  normalizeSlashes,
+} from './detect.ts';
+import {
+  defaultIsFile,
+  isLocalNodeModulesBinDir,
+  isYarnBerryVersion,
+  parseAbsolutePathDirs,
+  resolveExecutableInPath,
+  resolvePmInvocation,
+} from './exec-core.ts';
+import { type CommandSpec, type UpgradePlanOutcome } from './executor.ts';
+import { isValidPackageName } from './semver.ts';
+
+const SAFE_FORMULA_REF_RE =
+  /^(?:[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9@._+-]{0,127}$/i;
+
+/** 计算工具的标准 XDG / Windows 配置目录 (`~/.config/<tool>` 或 `%APPDATA%\<tool>`) */
+export function resolveToolConfigDir(options: {
+  toolName: string;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): string {
+  const platform = options.platform ?? process.platform;
+  const langPath = resolveLangConfigPath({
+    toolName: options.toolName,
+    platform,
+    homedir: options.homeDir,
+    env: options.env,
+  });
+  return platform === 'win32'
+    ? win32.dirname(langPath)
+    : posix.dirname(langPath);
+}
+
+/** 校验待删除目录是否安全 (严禁根目录、空路径或用户家目录本体) */
+export function isSafeRemovableConfigDir(
+  configDir: string,
+  toolName: string,
+  homeDir?: string,
+): boolean {
+  const norm = normalizeSlashes(configDir).trim();
+  if (norm === '' || norm === '/' || /^[A-Za-z]:$/i.test(norm)) return false;
+  if (norm.split('/').includes('..')) return false;
+  if (homeDir !== undefined && homeDir.trim() !== '') {
+    if (norm.toLowerCase() === normalizeSlashes(homeDir).trim().toLowerCase()) {
+      return false;
+    }
+  }
+  const base = norm.split('/').at(-1) ?? '';
+  return base.toLowerCase() === toolName.trim().toLowerCase();
+}
+
+/** 构造面向人类展示与复制的全局包管理器卸载命令 */
+export function formatPmUninstallCommand(
+  pm: PackageManager,
+  packageName: string,
+): string {
+  switch (pm) {
+    case 'bun':
+      return `bun remove -g ${packageName}`;
+    case 'npm':
+      return `npm uninstall -g ${packageName}`;
+    case 'pnpm':
+      return `pnpm remove -g ${packageName}`;
+    case 'yarn':
+      return `yarn global remove ${packageName}`;
+    case 'volta':
+      return `volta uninstall ${packageName}`;
+  }
+}
+
+function buildPmUninstallArgs(
+  pm: PackageManager,
+  packageName: string,
+): string[] {
+  switch (pm) {
+    case 'bun':
+      return ['remove', '-g', packageName];
+    case 'npm':
+      return ['uninstall', '-g', packageName];
+    case 'pnpm':
+      return ['remove', '-g', packageName];
+    case 'yarn':
+      return ['global', 'remove', packageName];
+    case 'volta':
+      return ['uninstall', packageName];
+  }
+}
+
+/** 构造五大全局包管理器卸载计划 (零 shell 拼接, 含 Yarn Berry 拦截与强输入校验) */
+export function buildPmUninstallPlan(input: {
+  pm: PackageManager;
+  packageName: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  isFile?: (path: string) => boolean;
+  yarnVersion?: string | null;
+  locale?: Locale;
+}): UpgradePlanOutcome {
+  const locale = input.locale ?? 'zh';
+  if (!isValidPackageName(input.packageName)) {
+    return {
+      ok: false,
+      reason: t(
+        locale,
+        `非法包名: ${input.packageName}`,
+        `Invalid package name: ${input.packageName}`,
+      ),
+    };
+  }
+  const platform = input.platform ?? process.platform;
+  const env = input.env ?? process.env;
+  const isFile = input.isFile ?? defaultIsFile;
+  const displayCommand = formatPmUninstallCommand(input.pm, input.packageName);
+
+  if (input.pm === 'yarn' && isYarnBerryVersion(input.yarnVersion ?? null)) {
+    return {
+      ok: false,
+      reason: t(
+        locale,
+        `当前环境的 Yarn (${input.yarnVersion?.trim()}) 为 v2+ (Berry), 官方已移除 yarn global remove 命令, 请改用 --pm bun / --pm npm / --pm pnpm`,
+        `Yarn (${input.yarnVersion?.trim()}) is v2+ (Berry), which removed 'yarn global remove'; rerun with --pm bun, --pm npm, or --pm pnpm`,
+      ),
+    };
+  }
+
+  const pmArgs = buildPmUninstallArgs(input.pm, input.packageName);
+  const invocation = resolvePmInvocation(
+    input.pm,
+    pmArgs,
+    platform,
+    env,
+    isFile,
+  );
+  if (invocation === null) {
+    return {
+      ok: false,
+      reason: t(
+        locale,
+        `当前 PATH 中未找到 ${input.pm} 可执行文件, 无法自动执行卸载`,
+        `${input.pm} executable was not found in PATH`,
+      ),
+      fallbackCommand: displayCommand,
+    };
+  }
+
+  const plan: CommandSpec = {
+    command: invocation.command,
+    args: invocation.args,
+    displayCommand,
+    ...(invocation.windowsVerbatimArguments === true
+      ? { windowsVerbatimArguments: true }
+      : {}),
+  };
+  return { ok: true, plan };
+}
+
+/** 构造 Homebrew 卸载计划 (`brew uninstall <formulaRef>`, 优先 `<prefix>/bin/brew`) */
+export function buildHomebrewUninstallPlan(input: {
+  origin: HomebrewOrigin;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  isFile?: (path: string) => boolean;
+  locale?: Locale;
+}): UpgradePlanOutcome {
+  const locale = input.locale ?? 'zh';
+  const { formulaRef, prefix } = input.origin;
+  if (
+    formulaRef === '' ||
+    formulaRef.includes('..') ||
+    !SAFE_FORMULA_REF_RE.test(formulaRef)
+  ) {
+    return {
+      ok: false,
+      reason: t(
+        locale,
+        `非法 Homebrew Formula 名称: ${formulaRef}`,
+        `Invalid Homebrew formula reference: ${formulaRef}`,
+      ),
+    };
+  }
+
+  const platform = input.platform ?? process.platform;
+  const env = input.env ?? process.env;
+  const isFile = input.isFile ?? defaultIsFile;
+  const displayCommand = `brew uninstall ${formulaRef}`;
+
+  const prefixBrew = joinForPath(prefix, 'bin', 'brew');
+  let brewCommand: string | null = isFile(prefixBrew) ? prefixBrew : null;
+  if (brewCommand === null) {
+    const found = resolveExecutableInPath('brew', platform, env, isFile);
+    brewCommand = found !== null ? found.path : null;
+  }
+
+  if (brewCommand === null) {
+    return {
+      ok: false,
+      reason: t(
+        locale,
+        '当前环境未找到 brew 可执行文件, 无法自动执行 Homebrew 卸载',
+        'brew executable was not found in PATH or Homebrew prefix',
+      ),
+      fallbackCommand: displayCommand,
+    };
+  }
+
+  return {
+    ok: true,
+    plan: {
+      command: brewCommand,
+      args: ['uninstall', formulaRef],
+      displayCommand,
+    },
+  };
+}
+
+/** 一键脚本安装的清理目标清单 */
+export interface StandaloneCleanupTargets {
+  binPath: string;
+  appDir: string;
+  appsDir: string;
+  runtimeDir: string;
+  dataDir: string;
+  willRemoveRuntime: boolean;
+}
+
+function dirnameForPath(rawPath: string): string {
+  const isWin =
+    /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath) || rawPath.includes('\\');
+  return isWin ? win32.dirname(rawPath) : posix.dirname(rawPath);
+}
+
+function basenameForPath(rawPath: string): string {
+  const isWin =
+    /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath) || rawPath.includes('\\');
+  return isWin ? win32.basename(rawPath) : posix.basename(rawPath);
+}
+
+/** 计算一键独立脚本安装的待删文件/目录 (若已无其余同源工具则一并回收共享私有 runtime) */
+export function computeStandaloneCleanupTargets(
+  origin: StandaloneOrigin,
+  listDir: (dir: string) => string[],
+  pathExists: (path: string) => boolean,
+): StandaloneCleanupTargets {
+  const appsDir = dirnameForPath(origin.appDir);
+  const selfName = basenameForPath(origin.appDir).toLowerCase();
+  let hasOtherApps = false;
+  if (
+    isWithinDir(appsDir, origin.dataDir) &&
+    normalizeSlashes(appsDir).toLowerCase() !==
+      normalizeSlashes(origin.dataDir).toLowerCase()
+  ) {
+    for (const entry of listDir(appsDir)) {
+      if (entry.toLowerCase() !== selfName) {
+        hasOtherApps = true;
+        break;
+      }
+    }
+  }
+  const willRemoveRuntime =
+    !hasOtherApps &&
+    isWithinDir(origin.runtimeDir, origin.dataDir) &&
+    pathExists(origin.runtimeDir);
+
+  return {
+    binPath: origin.binPath,
+    appDir: origin.appDir,
+    appsDir,
+    runtimeDir: origin.runtimeDir,
+    dataDir: origin.dataDir,
+    willRemoveRuntime,
+  };
+}
+
+/** 卸载后复查 PATH 中是否仍残留其他渠道安装的同名命令 (如同时装过 bun 与 Homebrew) */
+export function findRemainingBinsInPath(input: {
+  binName: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  isFile?: (path: string) => boolean;
+}): string[] {
+  const platform = input.platform ?? process.platform;
+  const env = input.env ?? process.env;
+  const isFile = input.isFile ?? defaultIsFile;
+  const dirs = parseAbsolutePathDirs(env, platform);
+  const candidates =
+    platform === 'win32'
+      ? [
+          `${input.binName}.cmd`,
+          `${input.binName}.exe`,
+          `${input.binName}.ps1`,
+          input.binName,
+        ]
+      : [input.binName];
+  const seen = new Set<string>();
+  const found: string[] = [];
+
+  for (const dir of dirs) {
+    if (isLocalNodeModulesBinDir(dir)) continue;
+    for (const name of candidates) {
+      const full = joinForPath(dir, name);
+      const key = platform === 'win32' ? full.toLowerCase() : full;
+      if (seen.has(key)) continue;
+      if (isFile(full)) {
+        seen.add(key);
+        found.push(full);
+        break;
+      }
+    }
+  }
+  return found;
+}
