@@ -1,3 +1,11 @@
+## @iyowei/codd-cli [1.6.3](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.6.2...@iyowei/codd-cli@1.6.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* 修复 codd 前置 --lang 参数无法路由至子命令的问题 ([976cd11](https://github.com/iyowei/clis/commit/976cd110c1c9861e499334da5873ec5bdfecc7b6))
+* 补齐 codd 核心错误在英文模式下的本地化映射 ([d07b241](https://github.com/iyowei/clis/commit/d07b24105291973b401ddaefef81a5847d7fead8))
+
 ## @iyowei/codd-cli [1.6.2](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.6.1...@iyowei/codd-cli@1.6.2) (2026-12-02)
 
 
