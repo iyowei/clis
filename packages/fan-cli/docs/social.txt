@@ -1,0 +1,309 @@
+# fan (@iyowei/fan-cli) 多平台社区发布文案
+
+## 共享素材与事实口径
+
+所有平台共用以下链接和事实，对外表述保持一致、克制、不夸大：
+
+- 仓库主页：https://github.com/iyowei/clis
+- 子包主页：https://github.com/iyowei/clis/tree/main/packages/fan-cli
+- Homebrew Tap：https://github.com/iyowei/homebrew-tap
+- CLI npm 包：https://www.npmjs.com/package/@iyowei/fan-cli
+- API 主包：https://www.npmjs.com/package/@iyowei/fan
+- 演示动图：https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/docs/assets/demo.gif
+- 开源协议：MIT
+
+核心已实现特性：
+
+1. 直接通过 macOS AppleSMC IOKit 与系统 `/usr/bin/python3` 读取温度与控制风扇转速，零第三方运行时依赖，无需安装 Macs Fan Control 等常驻 GUI 软件。
+2. `fan set` 与 `fan min` 默认采用保底下限策略，平时守住设定下限，核心温度高于 65°C 时平滑自动提速、降温回落；传 `--fixed` 可锁死恒定转速，传 `--once` 可临时生效不保存。
+3. 持久化写入会自动启用内置 `LaunchDaemon`（`com.iyowei.fan`）：无外接显示器合盖、进入睡眠与后台 DarkWake 自动交还系统 `auto` 停转，外接屏合盖办公保留转速，开盖、唤醒与重启后自动恢复。
+4. 仅首次持久化写入或安装守护时经一次 `/usr/bin/sudo` 提权，后续调速命令全部走受控本地 Unix Domain Socket（`/Library/Application Support/iyowei-fan/fan.sock`，白名单指令与双向 UID/root 校验），免重复输入密码。
+5. 支持 Homebrew（`brew install iyowei/tap/fan`）、一键脚本安装（无 Node/Bun 时自动隔离私有 Bun）与 npm/bun 全局安装；支持中英双语自动跟随系统、`--json` 与 `-w --json` NDJSON 流、`NO_COLOR` 降级、内置 `fan update` 自更新及升级后守护同步。
+6. 核心逻辑沉淀在可编程 API 包 `@iyowei/fan`，CLI 与 API 分层解耦。
+
+## HelloGitHub（521xueweihan/HelloGitHub 自荐 Issue）
+
+主推标题：`fan - 零依赖的 macOS AppleSMC 命令行风扇控制工具`
+
+备选标题：
+- `@iyowei/fan-cli - 无需 GUI 的 Mac 命令行风扇调速工具`
+- `clis/fan - 用命令行直接控制 Apple Silicon / Mac 风扇转速`
+
+下面正文可直接填入 HelloGitHub 的项目自荐模板对应字段：
+
+### 项目地址
+
+https://github.com/iyowei/clis
+
+`fan` 子包直达页面：https://github.com/iyowei/clis/tree/main/packages/fan-cli
+
+### 类别
+
+TypeScript / JavaScript（单选下拉选「JavaScript」或「其它」）
+
+### 项目标题
+
+fan - 零依赖的 macOS AppleSMC 命令行风扇控制工具
+
+### 项目描述
+
+一款面向 Apple Silicon / Mac 的命令行风扇查看与调速工具，直接调用系统 AppleSMC IOKit 读写转速，零第三方运行时依赖，无需安装 Macs Fan Control 等常驻 GUI 软件。支持保底下限智能温控、合盖/休眠自动停转与开机唤醒恢复，首装内置守护后日常调速免重复输入 sudo。
+
+### 推荐理由
+
+1. 零第三方依赖，摆脱常驻 GUI：仅依赖 macOS 内置框架与系统 `/usr/bin/python3` 直调 AppleSMC IOKit，命令行一行 `fan set 3000`、`fan max` 或 `fan auto` 即可查看核心温度并调速。
+2. 默认保底下限与休眠保护兼顾静音和安全：`fan set` 与 `fan min` 默认作为最低转速下限，高于 65°C 自动平滑提速、降温回落，也可加 `--fixed` 锁恒定转速或 `--once` 临时生效；无外接显示器合盖、进入睡眠与后台 DarkWake 期间自动交还系统 `auto` 停转，外接屏合盖办公保留转速，开盖/唤醒与重启后自动恢复。
+3. 一次提权，后续免重复 sudo：首次持久化写入时仅提权一次安装系统级 `LaunchDaemon`（`com.iyowei.fan`），之后所有调速命令均经受控本地 Unix Domain Socket 执行（白名单指令与双向 UID/root 校验）。
+4. 完善的现代 CLI 体验：支持中英双语自动跟随系统语言、实时刷新监控（`fan status -w 1`）、全局结构化 `--json` / `-w --json` NDJSON 流输出、`NO_COLOR` 降级、Homebrew 与一键脚本安装及 `fan update` 自更新。
+5. CLI 与 API 解耦：核心能力沉淀在可编程 API 包 `@iyowei/fan`，方便接入自定义脚本或自动化工作流。
+
+### 示例代码
+
+```shell
+# 通过 Homebrew 安装（macOS）
+brew install iyowei/tap/fan
+
+# 或使用一键脚本安装（无需预装 Node / Bun）
+curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/install.sh | sh
+
+# 查看当前风扇转速与核心温度
+fan
+fan status -w 1
+
+# 设定 3000 RPM 或 60% 保底下限，或开启全速 / 恢复自动温控
+fan set 3000
+fan set 60%
+fan max
+fan auto
+```
+
+### 效果演示
+
+![fan-cli demo](https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/docs/assets/demo.gif)
+
+注：HelloGitHub 审核更偏好单一聚焦仓库，当前 `iyowei/clis` 为多工具合集仓，建议保留子包链接方便审稿人直接看到 `fan` 的文档与动图。
+
+## X (Twitter)
+
+发布建议：直接把 `packages/fan-cli/docs/assets/demo.gif`（或转为 MP4）作为原生媒体上传到首条推文，原生动图/视频在信息流里的展示权重明显高于纯外链卡片；标签控制在 2 到 3 个以内。
+
+### 英文单贴（直接附 demo.gif）
+
+I didn't want a menu-bar GUI running in the background just to keep my MacBook cool, so I built `fan` — a zero-dependency CLI that talks straight to macOS AppleSMC via IOKit.
+
+- `brew install iyowei/tap/fan`
+- `fan set 3000` / `fan max` / `fan auto`
+- Speed floor by default (ramps above 65°C)
+- Auto-stops on lid close or sleep, restores on wake and reboot
+- Prompts for sudo once to install the LaunchDaemon, then runs passwordless over a local Unix socket
+
+https://github.com/iyowei/clis/tree/main/packages/fan-cli #macOS #AppleSilicon #CLI
+
+### 英文 Thread（1+2 结构，更适合冷启动账号）
+
+第一条（附 demo.gif）：
+
+Built a zero-dependency CLI (`fan`) to control Apple Silicon / Mac fan speeds directly via AppleSMC IOKit — no Macs Fan Control or background GUI needed.
+
+Install with `brew install iyowei/tap/fan`, then run:
+`fan set 3000`
+`fan max`
+`fan auto`
+
+Details & repo below.
+
+第二条：
+
+A few design details I cared about:
+
+- Speed floor by default: holds at least your target RPM while still ramping smoothly above 65°C (`--fixed` locks constant RPM).
+- Sleep and lid-close safety: hands fans back to macOS `auto` on lid close (unless using an external display), sleep, and DarkWake, then restores on wake/reboot.
+- One-time sudo: the root LaunchDaemon exposes a local Unix socket with strict command allowlisting and peer UID verification.
+
+第三条：
+
+Also supports `--json` and `-w --json` NDJSON streaming, `NO_COLOR`, a zero-prereq shell installer, and a standalone programmable API (`@iyowei/fan`).
+
+Try without installing: `bunx @iyowei/fan-cli`
+Code & docs: https://github.com/iyowei/clis/tree/main/packages/fan-cli
+
+### 中文单贴（附 demo.gif）
+
+不想为了调 Mac 风扇在后台常驻一个 GUI 软件，写了个零依赖命令行工具 `fan`，直接调 AppleSMC IOKit 读写温度和转速：
+
+- `brew install iyowei/tap/fan` 一行安装
+- `fan set 3000` / `fan max` / `fan auto`
+- 默认保底下限模式，高于 65°C 自动平滑提速，也可 `--fixed` 锁恒定
+- 无外接屏合盖、睡眠和 DarkWake 自动停转，开盖和重启自动恢复
+- 仅首次提权装守护，后续走本地 Unix Socket 免重复输 sudo
+
+开源地址：https://github.com/iyowei/clis/tree/main/packages/fan-cli
+
+## Hacker News (Show HN)
+
+发布建议：URL 直接填 `https://github.com/iyowei/clis/tree/main/packages/fan-cli`，让读者一步落到带演示动图的 `fan-cli` 主页。标题保持在 80 字符以内，避免感叹号和营销措辞；发帖后立即回复下面这条克制型的作者说明（推荐北京时间周二至周四 21:00–23:30 发布）。
+
+主推标题：
+
+Show HN: Fan – Control Apple Silicon fan speeds via AppleSMC from the CLI
+
+备选标题：
+
+Show HN: Zero-dependency CLI for macOS AppleSMC fan control and IPC
+
+作者首条评论：
+
+Hi HN,
+
+I built `fan` because I wanted deterministic, scriptable fan control on my Mac without running a persistent GUI app like Macs Fan Control.
+
+A few engineering decisions behind it:
+
+1. Direct AppleSMC access, zero third-party runtime deps: It talks to AppleSMC through IOKit using macOS's built-in `/usr/bin/python3` and system frameworks. Read commands (`fan`, `fan status -w 1`) require no privileges.
+2. Safe defaults (speed floor and sleep handling): `fan set 3000` and `fan min` set a minimum RPM floor rather than locking fans at a low speed — if the hotspot crosses 65°C, the built-in LaunchDaemon smoothly ramps fans up and cools back down. On lid close without an external display, sleep, or DarkWake, it hands fans back to macOS `auto` so they don't keep spinning in a backpack, and restores your preset on wake or reboot (`--fixed` locks a constant RPM; `--once` applies temporarily without persisting).
+3. Single sudo via restricted Unix socket: The first persisted write elevates once to install the root `LaunchDaemon` (`com.iyowei.fan`). Subsequent writes (`set`, `max`, `min`, `auto`, `apply`) go over `/Library/Application Support/iyowei-fan/fan.sock` with a strict command allowlist, bounds checks, root ownership checks, and `getpeereid` verification — no repeated sudo prompts and no shell execution in the daemon.
+4. Decoupled API + CLI: The core logic lives in `@iyowei/fan` (programmable TypeScript API), wrapped by a thin CLI shell (`@iyowei/fan-cli`) supporting `--json`, `-w --json` NDJSON streams, `NO_COLOR`, Homebrew (`brew install iyowei/tap/fan`), and Bun/Node >= 22.18.
+
+Trade-offs and limitations to be upfront about:
+
+- macOS only (requires AppleSMC and `/usr/bin/python3` via Xcode Command Line Tools).
+- It lives inside my personal CLI monorepo (`iyowei/clis`) alongside a few other tools, though `@iyowei/fan` and `@iyowei/fan-cli` are published independently on npm and via Homebrew tap.
+
+Happy to answer questions about AppleSMC keys, sleep/DarkWake handling, or the Unix socket daemon design.
+
+## Reddit
+
+发布建议：不要同一天把完全相同的文字群发到多个板块，按板块受众拆开侧重点；发帖前注意勾选对应的 Self-Promotion / Open Source Flair。
+
+### r/macapps 或 r/macOS（Mac 用户日常痛点视角）
+
+标题：
+
+I built a free, open-source CLI (`fan`) to control Mac / Apple Silicon fan speeds without running a menu-bar GUI
+
+正文：
+
+If you ever wanted to spin up your Mac's fans before a heavy build or render without keeping Macs Fan Control or another GUI app running in the menu bar, I built a lightweight CLI tool for that: **fan** (`@iyowei/fan-cli`).
+
+Demo: https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/docs/assets/demo.gif
+GitHub: https://github.com/iyowei/clis/tree/main/packages/fan-cli
+
+What it does:
+
+- Read sensors without sudo: `fan` or `fan status -w 1` shows live RPM, target speed, allowed range, and hotspot temperature.
+- Set a safe speed floor by default: `fan set 3000` or `fan set 60%` holds at least that RPM while automatically ramping higher if temperatures go above 65°C (pass `--fixed` for a constant RPM, or `--once` for a temporary override).
+- Handles sleep, lid close, and reboot cleanly: installs a small `LaunchDaemon` on your first persisted write. Closing the lid without an external display, entering sleep, or DarkWake automatically hands control back to macOS `auto` so fans stop spinning, then restores your preset on wake or reboot. Clamshell mode with an external display keeps your fan setting.
+- No repeated password prompts: after the one-time LaunchDaemon setup, subsequent commands talk over a local allowlisted Unix socket without asking for `sudo` every time.
+- Zero third-party runtime dependencies, MIT licensed.
+
+Install via Homebrew:
+
+```shell
+brew install iyowei/tap/fan
+```
+
+Or one-click install without Homebrew/Node/Bun:
+
+```shell
+curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/install.sh | sh
+```
+
+Would love feedback from other Apple Silicon / Mac users, especially across different MacBook Pro, Mac Studio, and Mac mini models.
+
+### r/commandline（终端工作流与工程规范视角）
+
+标题：
+
+fan – A zero-dependency macOS AppleSMC fan controller CLI with NDJSON streaming and Unix-socket daemon IPC
+
+正文：
+
+Built a CLI for inspecting and controlling Mac fan speeds directly from the terminal via AppleSMC IOKit — no GUI app required.
+
+Repo & demo GIF: https://github.com/iyowei/clis/tree/main/packages/fan-cli
+
+Highlights for terminal and scripting workflows:
+
+- `fan status -w 1 --json` emits newline-delimited JSON (NDJSON) for piping into `jq`, status bars, or monitoring scripts.
+- Strict `stdout` (data/JSON) vs `stderr` (errors/status), `NO_COLOR` and `TERM=dumb` support, POSIX `--` handling, predictable `0`/`1` exit codes.
+- Default minimum speed floor (`fan set 3000` / `fan set 60%`) with >65°C thermal ramp-up; `--fixed` for constant RPM; `--once` for non-persisted overrides.
+- Built-in `LaunchDaemon` with local Unix domain socket IPC (allowlisted commands and peer UID/root verification), so only the first persisted write prompts for `sudo`; releases back to macOS `auto` on lid close, sleep, or DarkWake and restores on wake/reboot.
+- Zero third-party runtime dependencies; also usable programmatically via `@iyowei/fan`.
+
+Install:
+
+```shell
+brew install iyowei/tap/fan
+# or quick trial without installing
+bunx @iyowei/fan-cli status
+```
+
+## Awesome Lists（PR 条目与描述模板）
+
+提交建议：提 PR 前先核对目标仓库的 `CONTRIBUTING.md`、分类顺序（多数要求按字母排序）以及句末标点规范，建议在第一波社区反馈稳定后提交。
+
+### 各仓库候选单行条目
+
+`jaywcjlove/awesome-mac`（Command Line Tools / System）：
+
+- [fan](https://github.com/iyowei/clis/tree/main/packages/fan-cli) - Zero-dependency CLI to inspect and control Mac / Apple Silicon fan speeds via AppleSMC IOKit with sleep/wake persistence.
+
+`agarrharr/awesome-cli-apps`（macOS / System）：
+
+- [fan](https://github.com/iyowei/clis/tree/main/packages/fan-cli) - Inspect and control Apple Silicon / Mac fan speeds via AppleSMC IOKit with sleep/wake daemon persistence.
+
+`awesome-bun` / `awesome-nodejs`（Utilities / CLI）：
+
+- [@iyowei/fan-cli](https://github.com/iyowei/clis/tree/main/packages/fan-cli) - Zero-dependency macOS AppleSMC fan speed controller CLI with LaunchDaemon persistence and `--json` / NDJSON output.
+
+### 通用 PR 标题与正文
+
+PR 标题：
+
+Add fan (@iyowei/fan-cli) to macOS CLI tools
+
+PR 描述：
+
+- Project: `fan` (`@iyowei/fan-cli`)
+- Link: https://github.com/iyowei/clis/tree/main/packages/fan-cli
+- Summary: A zero-dependency, MIT-licensed macOS CLI for inspecting temperatures and controlling Apple Silicon / Mac fan speeds directly via AppleSMC IOKit, with automatic sleep/lid-close protection, wake/reboot restoration, Homebrew distribution (`brew install iyowei/tap/fan`), demo GIF, bilingual docs, and a standalone programmable API (`@iyowei/fan`).
+
+## V2EX（/go/apple 或 /go/share）
+
+标题：
+
+写了款零依赖的 Mac 命令行风扇控制工具 fan，不用装 Macs Fan Control 了
+
+正文：
+
+平时编译或跑重负载时想提前把 Mac 风扇转速拉起来，但又不想在菜单栏常驻一个 GUI 风扇软件，干脆用 TypeScript 写了个零依赖命令行工具 `fan`，直接调用 AppleSMC IOKit 读写温度和转速。
+
+主要特点：
+
+- 查转速和核心温度免 sudo：`fan` 或 `fan status -w 1` 实时刷新，也支持 `--json` 与 `-w --json` 方便接脚本。
+- 默认保底下限策略：`fan set 3000` 或 `fan set 60%` 会守住最低转速，芯片温度超过 65°C 自动平滑提速、降温回落；想锁死恒定可加 `--fixed`，临时生效加 `--once`。
+- 合盖与休眠自动停转，唤醒和开机恢复：内置 `LaunchDaemon`，无外接显示器合盖、睡眠和后台 DarkWake 会交还系统 `auto` 停转，外接屏合盖办公保留转速。
+- 只输一次 sudo：首次持久化写入装好守护后，后续调速全部走受控本地 Unix Socket（白名单指令与双向 UID 校验），不用每次输密码。
+- 支持 Homebrew 直接安装，也提供国内镜像友好的一键脚本（没装 Node / Bun 会自动隔离装好私有 Bun）。
+
+演示动图和文档：https://github.com/iyowei/clis/tree/main/packages/fan-cli
+
+安装命令（macOS）：
+
+```shell
+brew install iyowei/tap/fan
+```
+
+或者通过一键脚本安装 / 免装体验：
+
+```shell
+curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/install.sh | sh
+bunx @iyowei/fan-cli
+```
+
+欢迎 MacBook Pro、Mac Studio、Mac mini 坛友试用拍砖，有问题直接提 Issue。
+
+## 发布节奏与自检
+
+1. 建议先在浏览器确认 `demo.gif` 链接和 `brew install iyowei/tap/fan` 均可正常访问。
+2. 推荐先发 V2EX、Reddit 和 X 收集第一波真机反馈，修完高频边界问题后再发 Hacker News (Show HN)、HelloGitHub 和 Awesome Lists PR。
