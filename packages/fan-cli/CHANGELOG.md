@@ -1,3 +1,11 @@
+# @iyowei/fan-cli [1.9.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.8.0...@iyowei/fan-cli@1.9.0) (2026-12-02)
+
+
+### Features
+
+* 为 fan 新增 persist sync 动作与升级后守护自动同步 ([9bb0629](https://github.com/iyowei/clis/commit/9bb062943a2d52171feeaafce2d1e509834448cc))
+* 调整 fan 页眉核心温度展示并补齐英文状态错误渲染 ([7293ee9](https://github.com/iyowei/clis/commit/7293ee9351b797b5712f09443e7ce3687c9abeb9))
+
 # @iyowei/fan-cli [1.8.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.7.0...@iyowei/fan-cli@1.8.0) (2026-12-02)
 
 
