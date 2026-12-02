@@ -1,3 +1,10 @@
+# @iyowei/sweep-cli [1.2.0](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.1.0...@iyowei/sweep-cli@1.2.0) (2026-12-02)
+
+
+### Features
+
+* 为 sweep-cli 接入 uninstall 子命令 ([75eac38](https://github.com/iyowei/clis/commit/75eac385303e112c638591390d523974c234f328))
+
 # @iyowei/sweep-cli [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.0.2...@iyowei/sweep-cli@1.1.0) (2026-12-02)
 
 
