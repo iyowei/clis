@@ -19,6 +19,15 @@ const GENERIC_PACKAGE_PARTS = new Set([
   'pkg',
   'cli',
   'clis',
+  'api',
+  'sdk',
+  'bin',
+  'src',
+  'kit',
+  'dev',
+  'web',
+  'ops',
+  'sys',
   'monorepo',
   'workspace',
   'workspaces',
@@ -89,7 +98,8 @@ export function deriveDomainLeakTerms(graph: WorkspaceGraph): string[] {
     const shortDir = pkg.dir.split('/').pop() ?? pkg.dir;
     const stem = shortDir.replace(/-cli$/, '');
     const stemLower = stem.toLowerCase();
-    if (stemLower.length >= 4 && !GENERIC_PACKAGE_PARTS.has(stemLower)) {
+    // 3 字母短业务产品名 (如 fan / wol) 也须纳入防泄漏词表, 仅跳过 GENERIC_PACKAGE_PARTS 通用容器词
+    if (stemLower.length >= 3 && !GENERIC_PACKAGE_PARTS.has(stemLower)) {
       terms.add(stemLower);
     }
 

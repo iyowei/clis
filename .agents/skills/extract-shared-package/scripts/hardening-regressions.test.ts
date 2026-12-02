@@ -261,6 +261,28 @@ describe('Slice 2 拓扑发现、路径安全围栏与本质预审加固回归�
     expect(terms).toContain('extra');
     expect(terms.some((t) => t.includes('/'))).toBe(false);
     expect(terms).not.toContain('core');
+
+    // 3 字母短产品名 (如 fan) 必须纳入防泄漏词表, 通用 3 字母容器词 (api / kit) 保持豁免
+    const shortRepo = makeSandboxRepo({
+      'package.json': {
+        name: 'short-stem',
+        private: true,
+        workspaces: ['packages/*'],
+      },
+      'packages/fan-cli/package.json': {
+        name: '@demo/fan-cli',
+        bin: { fan: 'bin/fan.mjs' },
+      },
+      'packages/api-cli/package.json': {
+        name: '@demo/api-cli',
+        bin: { api: 'bin/api.mjs' },
+      },
+      'packages/kit/package.json': { name: '@demo/kit' },
+    });
+    const shortTerms = deriveDomainLeakTerms(buildWorkspaceGraph(shortRepo));
+    expect(shortTerms).toContain('fan');
+    expect(shortTerms).not.toContain('api');
+    expect(shortTerms).not.toContain('kit');
   });
 
   test('[R2-2] assertInsideRepo 拦截仓外软链与盘符路径; walkFilesUnder 跳过悬空软链; 相对解析兼容目录尾斜杠与 tsx/jsx', () => {

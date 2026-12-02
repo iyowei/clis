@@ -9,7 +9,9 @@ bun .agents/skills/extract-shared-package/scripts/extract-loop.ts round-status
 
 ---
 
-## 一、新建 `"private": true` 共享库规格 (加法模式 `--mode extract`)
+## 一、新建 `"private": true` 零业务通用共享库规格 (加法模式 `--mode extract`)
+
+> 本节规格专用于**零业务概念的通用共享库** (`"clisRole": "shared-lib"`)。如待抽离对象承载跨包业务领域概念 (无法剥离为零业务原语), 须先征得用户确认是否抽离, 并在包名 (如显式带业务域标识 `@scope/<domain>-*`)、角色标注及文档中与通用基础库清晰区隔, 不可直接套用通用 `cli-*`/`tty-*` 命名空间。
 
 ### 1. 目录与 `package.json` 标准模板
 
