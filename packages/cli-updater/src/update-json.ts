@@ -80,7 +80,7 @@ export function resolveUpdateLocale(
   },
   flag?: 'system' | 'en' | 'zh',
 ): Locale {
-  if (options.locale !== undefined) return options.locale;
+  if (flag === undefined && options.locale !== undefined) return options.locale;
   const deps = options.deps ?? {};
   return resolveCliLocale({
     toolName: options.toolName ?? options.binName,
