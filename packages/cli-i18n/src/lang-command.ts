@@ -346,43 +346,62 @@ export function runLangCommand(options: LangCommandOptions): number {
 
   const current = resolveCliLocale(options);
   const dashIdx = options.argv.indexOf('--');
-  const preDash =
+  const rawPreDash =
     dashIdx === -1 ? options.argv : options.argv.slice(0, dashIdx);
-  const args =
-    dashIdx === -1
-      ? options.argv
-      : [...preDash, ...options.argv.slice(dashIdx + 1)];
+  const postDash = dashIdx === -1 ? [] : options.argv.slice(dashIdx + 1);
+  const wantJson = options.json === true || rawPreDash.includes('--json');
+  const preDash = rawPreDash.filter((tok) => tok !== '--json');
+  const args = [...preDash, ...postDash];
+
+  const emitErr = (code: string, message: string): void => {
+    if (wantJson) {
+      const payload = JSON.stringify({ ok: false, error: { code, message } });
+      if (options.err !== undefined) {
+        options.err(payload);
+      } else {
+        process.stderr.write(`${payload}\n`);
+      }
+      return;
+    }
+    err(message);
+  };
 
   if (preDash.includes('--help') || preDash.includes('-h')) {
-    out(
-      formatLangHelp({
-        binName: options.binName,
-        envVarName: current.envVarName,
-        configPath: current.configPath,
-        locale: current.locale,
-        color: colors.stdout,
-        homedir: home,
-        supportsJson: options.supportsJson,
-        docsUrl: options.docsUrl,
-      }),
-    );
+    const help = formatLangHelp({
+      binName: options.binName,
+      envVarName: current.envVarName,
+      configPath: current.configPath,
+      locale: current.locale,
+      color: wantJson ? false : colors.stdout,
+      homedir: home,
+      supportsJson: options.supportsJson,
+      docsUrl: options.docsUrl,
+    });
+    out(wantJson ? JSON.stringify({ ok: true, help }, null, 2) : help);
     return 0;
   }
 
   if (args.length === 0) {
     out(
-      renderLangDashboard({
-        binName: options.binName,
-        resolved: current,
-        color: colors.stdout,
-        home,
-      }),
+      wantJson
+        ? JSON.stringify(
+            { ok: true, tool: options.toolName, ...current },
+            null,
+            2,
+          )
+        : renderLangDashboard({
+            binName: options.binName,
+            resolved: current,
+            color: colors.stdout,
+            home,
+          }),
     );
     return 0;
   }
 
   if (args.length > 1) {
-    err(
+    emitErr(
+      'INVALID_ARGUMENT',
       t(
         current.locale,
         `子命令 lang 至多接受 1 个参数 (用法: ${options.binName} lang [system|en|zh])`,
@@ -395,7 +414,8 @@ export function runLangCommand(options: LangCommandOptions): number {
   const rawTarget = args[0]!;
   const target = parseLangPreference(rawTarget);
   if (target === null) {
-    err(
+    emitErr(
+      'INVALID_ARGUMENT',
       t(
         current.locale,
         `不支持的语言选项 "${rawTarget}" (可选值: system | en | zh)`,
@@ -409,7 +429,8 @@ export function runLangCommand(options: LangCommandOptions): number {
     writePersistedLang(current.configPath, target);
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    err(
+    emitErr(
+      'CONFIG_WRITE_FAILED',
       t(
         current.locale,
         `写入语言配置失败 (${current.configPath}): ${msg}`,
@@ -431,13 +452,25 @@ export function runLangCommand(options: LangCommandOptions): number {
   });
 
   out(
-    renderLangDashboard({
-      binName: options.binName,
-      resolved: updated,
-      updatedTo: target,
-      color: colors.stdout,
-      home,
-    }),
+    wantJson
+      ? JSON.stringify(
+          {
+            ok: true,
+            updated: true,
+            tool: options.toolName,
+            savedPreference: target,
+            ...updated,
+          },
+          null,
+          2,
+        )
+      : renderLangDashboard({
+          binName: options.binName,
+          resolved: updated,
+          updatedTo: target,
+          color: colors.stdout,
+          home,
+        }),
   );
   return 0;
 }

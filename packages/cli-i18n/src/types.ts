@@ -74,6 +74,8 @@ export interface LangCommandOptions extends ResolveLocaleOptions {
   invalidExitCode?: number;
   /** 是否在 lang --help 中列出 --json 选项 */
   supportsJson?: boolean;
+  /** 以结构化 JSON 格式输出结果与错误 (等同于在 argv 中传入 --json) */
+  json?: boolean;
   /** 可选文档与源码链接 (在 lang --help 底部展示) */
   docsUrl?: string;
   /** 标准输出写行钩子 */

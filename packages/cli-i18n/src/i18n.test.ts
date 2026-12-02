@@ -373,6 +373,67 @@ describe('按工具独立持久化、四层优先级与 lang 子命令', () => {
   });
 });
 
+describe('runLangCommand --json 结构化输出', () => {
+  test('runLangCommand 原生支持 --json 查询、保存与结构化报错', () => {
+    const home = makeTempDir();
+    const out1: string[] = [];
+    const err1: string[] = [];
+    const code1 = runLangCommand({
+      toolName: 'demo',
+      binName: 'demo',
+      argv: ['--json'],
+      supportsJson: true,
+      homedir: home,
+      env: { CLIS_TEST_OS_LOCALE: 'zh-CN' },
+      out: (l) => out1.push(l),
+      err: (l) => err1.push(l),
+    });
+    expect(code1).toBe(0);
+    expect(err1).toEqual([]);
+    expect(JSON.parse(out1.join('\n'))).toMatchObject({
+      ok: true,
+      tool: 'demo',
+      locale: 'zh',
+    });
+
+    const out2: string[] = [];
+    const code2 = runLangCommand({
+      toolName: 'demo',
+      binName: 'demo',
+      argv: ['en', '--json'],
+      supportsJson: true,
+      homedir: home,
+      env: { CLIS_TEST_OS_LOCALE: 'zh-CN' },
+      out: (l) => out2.push(l),
+      err: () => {},
+    });
+    expect(code2).toBe(0);
+    expect(JSON.parse(out2.join('\n'))).toMatchObject({
+      ok: true,
+      updated: true,
+      savedPreference: 'en',
+      locale: 'en',
+    });
+
+    const err3: string[] = [];
+    const code3 = runLangCommand({
+      toolName: 'demo',
+      binName: 'demo',
+      argv: ['jp', '--json'],
+      supportsJson: true,
+      homedir: home,
+      env: { CLIS_TEST_OS_LOCALE: 'zh-CN' },
+      out: () => {},
+      err: (l) => err3.push(l),
+    });
+    expect(code3).toBe(1);
+    expect(JSON.parse(err3.join('\n'))).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_ARGUMENT' },
+    });
+  });
+});
+
 describe('CLIS_TEST_OS_LOCALE 预载隔离边界', () => {
   test('CLIS_TEST_OS_LOCALE 预载隔离下, env={} 不穿透宿主机 /etc/default/locale 或 OS UI 语言', () => {
     const prev = process.env.CLIS_TEST_OS_LOCALE;
