@@ -1,3 +1,10 @@
+## @iyowei/sweep-cli [1.0.2](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.0.1...@iyowei/sweep-cli@1.0.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* 补齐 sweep 英文模式告警与各类失败原因本地化 ([aa4ac94](https://github.com/iyowei/clis/commit/aa4ac94a58ade3eb17d2a17dc2715baaf2dcd7da))
+
 ## @iyowei/sweep-cli [1.0.1](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.0.0...@iyowei/sweep-cli@1.0.1) (2026-12-02)
 
 
