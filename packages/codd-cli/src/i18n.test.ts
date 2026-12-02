@@ -131,6 +131,39 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
     expect(rMissing.stderr).toContain('Manifest file not found');
     expect(rMissing.stderr).not.toMatch(cjkRe);
 
+    // 统一 --json 契约: init / --dry-run / 错误结构化 JSON
+    const rInitJson = spawnSync('bun', [CLI, 'init', '--json'], {
+      cwd: work,
+      encoding: 'utf8',
+      env,
+      timeout: 20_000,
+    });
+    expect(rInitJson.status).toBe(0);
+    expect(JSON.parse(rInitJson.stdout)).toMatchObject({ ok: true });
+
+    const rDryJson = spawnSync(
+      'bun',
+      [CLI, 'deploy-2c2g.json', '--dry-run', '--json'],
+      { cwd: work, encoding: 'utf8', env, timeout: 20_000 },
+    );
+    expect(rDryJson.status).toBe(0);
+    expect(JSON.parse(rDryJson.stdout)).toMatchObject({
+      ok: true,
+      dryRun: true,
+      mode: 'single',
+    });
+
+    const rErrJson = spawnSync(
+      'bun',
+      [CLI, '--lang', 'en', join(work, 'missing-manifest.json'), '--json'],
+      { cwd: work, encoding: 'utf8', env, timeout: 20_000 },
+    );
+    expect(rErrJson.status).toBe(1);
+    expect(JSON.parse(rErrJson.stderr)).toMatchObject({
+      ok: false,
+      error: { code: 'CONFIG_ERROR' },
+    });
+
     const alignedChecks: ReadonlyArray<{
       stdout: string;
       sections: string[];

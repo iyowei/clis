@@ -13,10 +13,12 @@ import {
 } from '@iyowei/cli-i18n';
 import { runSelfUpdate } from '@iyowei/cli-updater';
 import {
+  ConfigError,
   type DeployManifest,
   generateBundle,
   readPackageVersion,
 } from '@iyowei/codd';
+import { stripAnsi } from '@iyowei/tty-width';
 
 import { parseCliArgs } from './args.ts';
 import {
@@ -24,7 +26,12 @@ import {
   printBundleOutcome,
   printUsage,
 } from './cli-views.ts';
-import { ct, localizeCoddError, setCoddLocale } from './i18n.ts';
+import {
+  ct,
+  localizeCoddError,
+  localizeCoddWarning,
+  setCoddLocale,
+} from './i18n.ts';
 import { hasColor, hasStderrColor } from './ui/ansi.ts';
 import {
   isPromptCancelledError,
@@ -34,8 +41,42 @@ import {
 } from './ui/index.ts';
 import { runWizard } from './wizard.ts';
 
+const capturePlainUsage = (locale: 'zh' | 'en'): string => {
+  const lines: string[] = [];
+  const origLog = console.log;
+  console.log = (...args: unknown[]) => {
+    lines.push(stripAnsi(args.map((a) => String(a)).join(' ')));
+  };
+  try {
+    printUsage(locale);
+  } finally {
+    console.log = origLog;
+  }
+  return lines.join('\n');
+};
+
+const emitCoddError = (
+  message: string,
+  wantJson: boolean,
+  code = 'CONFIG_ERROR',
+): void => {
+  if (wantJson) {
+    stderr.write(
+      `${JSON.stringify({ ok: false, error: { code, message } })}\n`,
+    );
+    return;
+  }
+  stderr.write('\n');
+  printAlert('err', message);
+  stderr.write('\n');
+};
+
 const main = async (): Promise<number> => {
   const rawArgv = process.argv.slice(2);
+  const dashIdx = rawArgv.indexOf('--');
+  const preDashRaw = dashIdx === -1 ? rawArgv : rawArgv.slice(0, dashIdx);
+  let wantJson = preDashRaw.includes('--json');
+
   const baseLocale = resolveCliLocale({ toolName: 'codd' }).locale;
   const peeked = stripLangArgs(rawArgv, {
     fallbackLocale: baseLocale,
@@ -49,6 +90,7 @@ const main = async (): Promise<number> => {
 
   try {
     const opts = parseCliArgs(rawArgv, preLocale);
+    wantJson = opts.json;
     const locale = resolveCliLocale({
       toolName: 'codd',
       flag: opts.lang,
@@ -60,9 +102,7 @@ const main = async (): Promise<number> => {
         fallbackLocale: locale,
       });
       if (stripped.error !== undefined) {
-        stderr.write('\n');
-        printAlert('err', stripped.error);
-        stderr.write('\n');
+        emitCoddError(stripped.error, opts.json, 'INVALID_ARGUMENT');
         return 1;
       }
       return runLangCommand({
@@ -70,16 +110,29 @@ const main = async (): Promise<number> => {
         binName: 'codd',
         argv: stripped.argv,
         flag: stripped.lang ?? opts.lang,
+        supportsJson: true,
+        json: opts.json,
         color: { stdout: hasColor(), stderr: hasStderrColor() },
       });
     }
 
     if (opts.version) {
-      stdout.write(`${readPackageVersion(import.meta.url)}\n`);
+      const version = readPackageVersion(import.meta.url);
+      stdout.write(
+        opts.json
+          ? `${JSON.stringify({ ok: true, version }, null, 2)}\n`
+          : `${version}\n`,
+      );
       return 0;
     }
     if (opts.help) {
-      printUsage(locale);
+      if (opts.json) {
+        stdout.write(
+          `${JSON.stringify({ ok: true, help: capturePlainUsage(locale) }, null, 2)}\n`,
+        );
+      } else {
+        printUsage(locale);
+      }
       return 0;
     }
     if (opts.update) {
@@ -88,13 +141,14 @@ const main = async (): Promise<number> => {
         toolName: 'codd',
         entryMetaUrl: import.meta.url,
         argv: opts.updateArgs ?? [],
+        json: opts.json,
         ...(opts.lang !== undefined ? { locale } : {}),
       });
     }
 
     const workDir = resolve(process.cwd());
     if (opts.initSchema) {
-      exportSchemaAndSample(workDir, import.meta.url);
+      exportSchemaAndSample(workDir, import.meta.url, opts.json);
       return 0;
     }
 
@@ -107,9 +161,18 @@ const main = async (): Promise<number> => {
         stdin.isTTY &&
         stdout.isTTY);
 
+    if (usingWizard && opts.json) {
+      throw new ConfigError(
+        ct(
+          '--json 模式不支持交互向导, 请显式传入清单路径 (如 codd deploy.json --json) 或先运行 codd init --json',
+          "Interactive wizard is disabled under --json; pass a manifest path (e.g. 'codd deploy.json --json') or run 'codd init --json' first",
+        ),
+      );
+    }
+
     if (usingWizard) {
       manifest = await runWizard(workDir, opts.manifestPath, opts.dryRun);
-    } else {
+    } else if (!opts.json) {
       printHeader(
         opts.dryRun
           ? ct(
@@ -139,6 +202,29 @@ const main = async (): Promise<number> => {
       dryRun: opts.dryRun,
     });
 
+    if (opts.json) {
+      stdout.write(
+        `${JSON.stringify(
+          {
+            ok: true,
+            dryRun: opts.dryRun,
+            deployId: res.deployId,
+            mode: res.mode,
+            fingerprint: res.fingerprint,
+            sizing: res.sizing,
+            bundleDirs: res.bundleDirs,
+            backupDirs: res.backupDirs,
+            stateFile: res.stateFile,
+            credentialsFile: res.credentialsFile,
+            warnings: res.warnings.map((w) => localizeCoddWarning(w, locale)),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      return 0;
+    }
+
     if (!usingWizard) {
       printFormulaCard(res.sizing.hardwareSummary, res.sizing.steps);
     }
@@ -147,18 +233,19 @@ const main = async (): Promise<number> => {
     return 0;
   } catch (err) {
     if (isPromptCancelledError(err)) {
-      stdout.write('\n');
-      printAlert(
-        'warn',
-        err.message || ct('已取消配置向导', 'Wizard cancelled'),
-      );
-      stdout.write('\n');
+      const msg = err.message || ct('已取消配置向导', 'Wizard cancelled');
+      if (wantJson) {
+        emitCoddError(msg, true, 'CANCELLED');
+      } else {
+        stdout.write('\n');
+        printAlert('warn', msg);
+        stdout.write('\n');
+      }
       return 130;
     }
     const msg = err instanceof Error ? err.message : String(err);
-    stderr.write('\n');
-    printAlert('err', localizeCoddError(msg));
-    stderr.write('\n');
+    const code = err instanceof ConfigError ? 'CONFIG_ERROR' : 'CODD_ERROR';
+    emitCoddError(localizeCoddError(msg), wantJson, code);
     return 1;
   }
 };

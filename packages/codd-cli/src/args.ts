@@ -15,6 +15,7 @@ export interface CliFlags {
   rotate: RotateMode;
   newFingerprint: boolean;
   dryRun: boolean;
+  json: boolean;
   wizard: boolean;
   initSchema: boolean;
   lang?: LangPreference;
@@ -130,11 +131,17 @@ const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
 const extractLeadingLang = (
   argv: string[],
   locale: Locale,
-): { rest: string[]; lang?: LangPreference } => {
+): { rest: string[]; lang?: LangPreference; json: boolean } => {
   let i = 0;
   let lang: LangPreference | undefined;
+  let json = false;
   while (i < argv.length) {
     const arg = argv[i]!;
+    if (arg === '--json') {
+      json = true;
+      i += 1;
+      continue;
+    }
     if (arg === '--lang') {
       const next = argv[i + 1];
       if (next === undefined || next.trim() === '' || next.startsWith('-')) {
@@ -178,7 +185,23 @@ const extractLeadingLang = (
     }
     break;
   }
-  return { rest: argv.slice(i), ...(lang !== undefined ? { lang } : {}) };
+  return { rest: argv.slice(i), json, ...(lang !== undefined ? { lang } : {}) };
+};
+
+const peelJsonFromSubArgs = (
+  args: string[],
+  leadingJson: boolean,
+): { json: boolean; clean: string[] } => {
+  const dashIdx = args.indexOf('--');
+  const preDash = dashIdx === -1 ? args : args.slice(0, dashIdx);
+  const postDash = dashIdx === -1 ? [] : args.slice(dashIdx);
+  const json = leadingJson || preDash.includes('--json');
+  return {
+    json,
+    clean: json
+      ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
+      : args,
+  };
 };
 
 export const parseCliArgs = (
@@ -189,6 +212,7 @@ export const parseCliArgs = (
     rotate: 'none',
     newFingerprint: false,
     dryRun: false,
+    json: false,
     wizard: false,
     initSchema: false,
     update: false,
@@ -198,15 +222,19 @@ export const parseCliArgs = (
 
   const leading = extractLeadingLang(argv, locale);
   if (leading.rest[0] === 'update') {
+    const peeled = peelJsonFromSubArgs(leading.rest.slice(1), leading.json);
     flags.update = true;
-    flags.updateArgs = leading.rest.slice(1);
+    flags.json = peeled.json;
+    flags.updateArgs = peeled.clean;
     if (leading.lang !== undefined) flags.lang = leading.lang;
     return flags;
   }
 
   if (leading.rest[0] === 'lang') {
+    const peeled = peelJsonFromSubArgs(leading.rest.slice(1), leading.json);
     flags.langSubcommand = true;
-    flags.langArgs = leading.rest.slice(1);
+    flags.json = peeled.json;
+    flags.langArgs = peeled.clean;
     if (leading.lang !== undefined) flags.lang = leading.lang;
     return flags;
   }
@@ -266,6 +294,8 @@ export const parseCliArgs = (
       flags.initSchema = true;
     } else if (arg === '--dry-run') {
       flags.dryRun = true;
+    } else if (arg === '--json') {
+      flags.json = true;
     } else if (arg === '--new-fingerprint') {
       flags.newFingerprint = true;
     } else if (arg === '--rotate-all') {

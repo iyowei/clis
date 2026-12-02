@@ -119,6 +119,7 @@ export const printUsage = (locale: Locale): void => {
           'Mint a fresh fingerprint for side-by-side deploys',
         ],
         ['--dry-run', 'Validate manifest and preview sizing (no writes)'],
+        ['--json', 'Emit structured JSON output (for scripts & agents)'],
         ['--init-schema', 'Alias for codd init (export schema & starter)'],
         [
           '--lang',
@@ -138,6 +139,7 @@ export const printUsage = (locale: Locale): void => {
         ['--rotate-all', '轮换含 root 在内的全部密码与密钥 (全新部署前)'],
         ['--new-fingerprint', '生成全新的实例唯一指纹 (同机并行部署新一套库)'],
         ['--dry-run', '只检查配置并预览参数配比, 不写入任何磁盘文件'],
+        ['--json', '以结构化 JSON 格式输出结果 (便于脚本与 AI 集成)'],
         ['--init-schema', '与 codd init 等效, 导出 Schema 与参考模板'],
         ['--lang', '单次覆盖显示语言 (system | en | zh)', '<语言>'],
         ['--', '终止选项解析, 其后按清单路径处理 (如 -- -a.json)'],
@@ -251,10 +253,19 @@ export const printUsage = (locale: Locale): void => {
   console.log('');
 };
 
+export interface InitExportResult {
+  schemaFile: string;
+  sampleFile: string;
+  sampleCreated: boolean;
+  gitignoreFile: string;
+  gitignoreCreated: boolean;
+}
+
 export const exportSchemaAndSample = (
   workDir: string,
   entryMetaUrl: string,
-): void => {
+  json = false,
+): InitExportResult => {
   const schemaTplDir = join(
     resolveTemplateRoot(undefined, entryMetaUrl),
     'schema',
@@ -277,6 +288,20 @@ export const exportSchemaAndSample = (
       'utf8',
     );
     gitignoreCreated = true;
+  }
+
+  const result: InitExportResult = {
+    schemaFile: dstSchema,
+    sampleFile: dstSample,
+    sampleCreated,
+    gitignoreFile: gitignorePath,
+    gitignoreCreated,
+  };
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: true, ...result }, null, 2)}\n`,
+    );
+    return result;
   }
 
   printHeader(
@@ -323,6 +348,7 @@ export const exportSchemaAndSample = (
     );
   }
   console.log('');
+  return result;
 };
 
 export const printBundleOutcome = (
