@@ -31,6 +31,7 @@ import type {
   ExtractLedger,
   LedgerRecord,
   RoundCheckpoint,
+  RoundMode,
 } from './types.ts';
 
 export {
@@ -194,13 +195,37 @@ function collectExistingCompanionTests(
 ): string[] {
   if (safeInto === undefined || !/\.(?:ts|tsx|mts)$/.test(safeInto)) return [];
   const stem = safeInto.replace(/\.(?:ts|tsx|mts)$/, '');
-  const out: string[] = [];
-  for (const ext of COMPANION_TEST_EXTS) {
-    const rel = `${stem}${ext}`;
+  return COMPANION_TEST_EXTS.map((ext) => `${stem}${ext}`).filter((rel) => {
     const abs = join(repoRoot, rel);
-    if (existsSync(abs) && statSync(abs).isFile()) out.push(rel);
+    return existsSync(abs) && statSync(abs).isFile();
+  });
+}
+
+function assertExistingSourceDirs(
+  repoRoot: string,
+  mode: RoundMode,
+  safeCandidateDir: string,
+  safeSources: readonly string[],
+): void {
+  if (mode === 'extract' && existsSync(join(repoRoot, safeCandidateDir))) {
+    throw new Error(
+      `新建目标目录已存在 (${safeCandidateDir}), extract 模式禁止覆盖既有目录`,
+    );
   }
-  return out;
+  if (mode === 'consolidate' && safeSources.length < 2) {
+    throw new Error(
+      'consolidate 模式须通过 --sources 传入至少 2 个待整合的既有私库目录',
+    );
+  }
+  let requiredDirs: readonly string[] = [];
+  if (mode === 'reabsorb') requiredDirs = [safeCandidateDir];
+  else if (mode === 'consolidate') requiredDirs = safeSources;
+  for (const dir of requiredDirs) {
+    const abs = join(repoRoot, dir);
+    if (!existsSync(abs) || !statSync(abs).isDirectory()) {
+      throw new Error(`源包目录不存在或非目录 (${dir}), 无法建立无损回滚快照`);
+    }
+  }
 }
 
 export function beginRoundCheckpoint(
@@ -208,30 +233,27 @@ export function beginRoundCheckpoint(
   candidatePkgName: string,
   candidateDir: string,
   preBackupRelPaths: readonly string[],
-  mode: 'extract' | 'reabsorb' | 'residue' = 'extract',
-  reabsorbInto?: string,
+  mode: RoundMode = 'extract',
+  extra?:
+    string | { reabsorbInto?: string; consolidateSources?: readonly string[] },
 ): RoundCheckpoint {
   const safeCandidateDir = assertInsideRepo(repoRoot, candidateDir, '--dir');
-  let safeInto: string | undefined;
-  if (reabsorbInto !== undefined && reabsorbInto.trim() !== '') {
-    safeInto = assertInsideRepo(repoRoot, reabsorbInto, '--into');
-  }
+  const rawInto = typeof extra === 'string' ? extra : extra?.reabsorbInto;
+  const rawSources =
+    typeof extra === 'object' ? (extra.consolidateSources ?? []) : [];
+  const safeInto =
+    rawInto !== undefined && rawInto.trim() !== ''
+      ? assertInsideRepo(repoRoot, rawInto, '--into')
+      : undefined;
+  const safeSources = [
+    ...new Set(
+      rawSources.map((s) => assertInsideRepo(repoRoot, s, '--sources')),
+    ),
+  ];
   const safeTouches = preBackupRelPaths.map((p) =>
     assertInsideRepo(repoRoot, p, '--touch'),
   );
-  if (mode === 'extract' && existsSync(join(repoRoot, safeCandidateDir))) {
-    throw new Error(
-      `新建目标目录已存在 (${safeCandidateDir}), extract 模式禁止覆盖既有目录 (残余清理请用 --mode residue, 退化回收请用 --mode reabsorb)`,
-    );
-  }
-  if (mode === 'reabsorb') {
-    const candAbs = join(repoRoot, safeCandidateDir);
-    if (!existsSync(candAbs) || !statSync(candAbs).isDirectory()) {
-      throw new Error(
-        `待回收旧包目录不存在或非目录 (${safeCandidateDir}), 无法建立无损回滚快照`,
-      );
-    }
-  }
+  assertExistingSourceDirs(repoRoot, mode, safeCandidateDir, safeSources);
 
   const ledger = loadLedger(repoRoot);
   if (ledger.activeRoundId !== undefined) {
@@ -246,14 +268,20 @@ export function beginRoundCheckpoint(
     }
   }
 
-  const extraReabsorbFiles =
-    mode === 'reabsorb'
-      ? [
-          ...collectDirFiles(repoRoot, safeCandidateDir),
-          ...collectExistingCompanionTests(repoRoot, safeInto),
-        ]
-      : [];
-  const allTargets = [...new Set([...safeTouches, ...extraReabsorbFiles])];
+  const targetPreExisted = existsSync(join(repoRoot, safeCandidateDir));
+  let extraModeFiles: string[] = [];
+  if (mode === 'reabsorb') {
+    extraModeFiles = [
+      ...collectDirFiles(repoRoot, safeCandidateDir),
+      ...collectExistingCompanionTests(repoRoot, safeInto),
+    ];
+  } else if (mode === 'consolidate') {
+    extraModeFiles = [
+      ...safeSources.flatMap((s) => collectDirFiles(repoRoot, s)),
+      ...(targetPreExisted ? collectDirFiles(repoRoot, safeCandidateDir) : []),
+    ];
+  }
+  const allTargets = [...new Set([...safeTouches, ...extraModeFiles])];
   for (const relPath of allTargets) {
     const abs = join(repoRoot, relPath);
     if (existsSync(abs) && statSync(abs).isDirectory()) {
@@ -281,6 +309,8 @@ export function beginRoundCheckpoint(
     candidateDir: safeCandidateDir,
     reabsorbInto: safeInto,
     reabsorbIntoPreExisted: intoPreExisted,
+    ...(safeSources.length > 0 ? { consolidateSources: safeSources } : {}),
+    ...(mode === 'consolidate' ? { targetPreExisted } : {}),
     startedAt: new Date().toISOString(),
     repoRoot: resolve(repoRoot),
     snapshotDir,
@@ -367,24 +397,19 @@ export function rollbackRoundCheckpoint(
       );
     }
   }
-  if (checkpoint.mode === 'extract') {
-    assertInsideRepo(
-      checkpoint.repoRoot,
-      checkpoint.candidateDir,
-      'rollback-candidateDir',
-    );
-  }
-  if (
+  const removeCandidate =
+    checkpoint.mode === 'extract' ||
+    (checkpoint.mode === 'consolidate' &&
+      checkpoint.targetPreExisted === false);
+  const removeInto =
     checkpoint.mode === 'reabsorb' &&
-    checkpoint.reabsorbInto !== undefined &&
-    checkpoint.reabsorbInto !== '' &&
-    checkpoint.reabsorbIntoPreExisted === false
-  ) {
-    assertInsideRepo(
-      checkpoint.repoRoot,
-      checkpoint.reabsorbInto,
-      'rollback-reabsorbInto',
-    );
+    Boolean(checkpoint.reabsorbInto) &&
+    checkpoint.reabsorbIntoPreExisted === false;
+  if (removeCandidate) {
+    assertInsideRepo(checkpoint.repoRoot, checkpoint.candidateDir, 'rollback');
+  }
+  if (removeInto) {
+    assertInsideRepo(checkpoint.repoRoot, checkpoint.reabsorbInto!, 'rollback');
   }
 
   const restoredFiles: string[] = [];
@@ -406,7 +431,7 @@ export function rollbackRoundCheckpoint(
   }
 
   let removedDir = '';
-  if (checkpoint.mode === 'extract') {
+  if (removeCandidate) {
     const safeCandidate = assertInsideRepo(
       checkpoint.repoRoot,
       checkpoint.candidateDir,
@@ -420,15 +445,10 @@ export function rollbackRoundCheckpoint(
   }
 
   let removedReabsorbInto = '';
-  if (
-    checkpoint.mode === 'reabsorb' &&
-    checkpoint.reabsorbInto !== undefined &&
-    checkpoint.reabsorbInto !== '' &&
-    checkpoint.reabsorbIntoPreExisted === false
-  ) {
+  if (removeInto) {
     const safeInto = assertInsideRepo(
       checkpoint.repoRoot,
-      checkpoint.reabsorbInto,
+      checkpoint.reabsorbInto!,
       'rollback-reabsorbInto',
     );
     const intoAbs = join(checkpoint.repoRoot, safeInto);
@@ -437,13 +457,13 @@ export function rollbackRoundCheckpoint(
       removedReabsorbInto = safeInto;
     }
     if (/\.(?:ts|tsx|mts)$/.test(safeInto)) {
-      const backedUpPaths = new Set(checkpoint.backups.map((b) => b.relPath));
+      const backedUp = new Set(checkpoint.backups.map((b) => b.relPath));
       const stem = safeInto.replace(/\.(?:ts|tsx|mts)$/, '');
       for (const ext of COMPANION_TEST_EXTS) {
         const testRel = `${stem}${ext}`;
-        if (backedUpPaths.has(testRel)) continue;
-        const testAbs = join(checkpoint.repoRoot, testRel);
-        if (existsSync(testAbs)) rmSync(testAbs, { force: true });
+        if (!backedUp.has(testRel)) {
+          rmSync(join(checkpoint.repoRoot, testRel), { force: true });
+        }
       }
     }
   }

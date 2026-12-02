@@ -22,6 +22,7 @@ import {
   writeOut,
 } from './cli-helpers.ts';
 import { cmdVerifyReabsorb, cmdVerifyRound } from './cli-verify.ts';
+import { buildConsolidationMemberDigests } from './consolidation.ts';
 import { evaluateEssenceProposal } from './essence-gate.ts';
 import { buildMemberDigests } from './fs-utils.ts';
 import {
@@ -77,6 +78,7 @@ function cmdScan(argv: readonly string[], repoRoot: string): void {
     nextAction: report.nextAction,
     convergence: report.convergence,
     degeneratedLibs: report.degeneratedLibs,
+    consolidationCandidates: report.consolidationCandidates,
     migrationResidues: report.migrationResidues,
     topClusters: report.clusters.slice(0, 15),
     suppressedCount: report.suppressed.length,
@@ -141,17 +143,25 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
   if (
     modeRaw !== 'extract' &&
     modeRaw !== 'reabsorb' &&
-    modeRaw !== 'residue'
+    modeRaw !== 'residue' &&
+    modeRaw !== 'consolidate'
   ) {
     process.stderr.write(
-      `不支持的 --mode "${modeRaw}", 仅允许 extract | reabsorb | residue\n`,
+      `不支持的 --mode "${modeRaw}", 仅允许 extract | reabsorb | residue | consolidate\n`,
     );
     process.exit(2);
   }
   const intoPath = getFlag(argv, '--into')?.trim();
+  const sources = splitCsv(getFlag(argv, '--sources'));
   if (intoPath !== undefined && intoPath !== '' && modeRaw !== 'reabsorb') {
     process.stderr.write(
       '参数冲突: --into 仅允许与 --mode reabsorb 搭配使用\n',
+    );
+    process.exit(2);
+  }
+  if (sources.length > 0 && modeRaw !== 'consolidate') {
+    process.stderr.write(
+      '参数冲突: --sources 仅允许与 --mode consolidate 搭配使用\n',
     );
     process.exit(2);
   }
@@ -164,6 +174,9 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
     intoPath !== undefined && intoPath !== ''
       ? assertInsideRepo(repoRoot, intoPath, '--into')
       : undefined;
+  const safeSources = sources.map((s) =>
+    assertInsideRepo(repoRoot, s, '--sources'),
+  );
 
   const defaultTouches =
     modeRaw === 'residue'
@@ -190,7 +203,9 @@ function cmdBeginRound(argv: readonly string[], repoRoot: string): void {
     safeDir,
     touches,
     modeRaw,
-    safeInto,
+    modeRaw === 'consolidate'
+      ? { consolidateSources: safeSources }
+      : { reabsorbInto: safeInto },
   );
   writeOut(cp);
 }
@@ -221,10 +236,11 @@ function cmdCommitRound(argv: readonly string[], repoRoot: string): void {
   if (
     modeRaw !== 'extract' &&
     modeRaw !== 'reabsorb' &&
-    modeRaw !== 'residue'
+    modeRaw !== 'residue' &&
+    modeRaw !== 'consolidate'
   ) {
     process.stderr.write(
-      `不支持的 --mode "${modeRaw}", 仅允许 extract | reabsorb | residue\n`,
+      `不支持的 --mode "${modeRaw}", 仅允许 extract | reabsorb | residue | consolidate\n`,
     );
     process.exit(2);
   }
@@ -242,6 +258,7 @@ function cmdCommitRound(argv: readonly string[], repoRoot: string): void {
     extract: 'accepted',
     reabsorb: 'reabsorbed',
     residue: 'cleaned',
+    consolidate: 'consolidated',
   } as const;
   const status = statusByMode[modeRaw];
   let memberDigests: Record<string, string> = {};
@@ -302,8 +319,15 @@ function cmdReject(argv: readonly string[], repoRoot: string): void {
   const degenMatch = report.degeneratedLibs.find(
     (d) => d.fingerprint === fingerprint,
   );
+  const consMatch = report.consolidationCandidates.find(
+    (c) => c.fingerprint === fingerprint,
+  );
 
-  if (clusterMatch === undefined && degenMatch === undefined) {
+  if (
+    clusterMatch === undefined &&
+    degenMatch === undefined &&
+    consMatch === undefined
+  ) {
     process.stderr.write(
       `未在当前扫仓报告找到匹配指纹: ${fingerprint}, 拒绝写入空台账\n`,
     );
@@ -322,6 +346,10 @@ function cmdReject(argv: readonly string[], repoRoot: string): void {
     distinctDomains = degenMatch.transitiveConsumerDomains.length;
     memberDigests[degenMatch.pkgName] =
       degenMatch.transitiveBusinessConsumers.join(',');
+  } else if (consMatch !== undefined) {
+    packageName = consMatch.members.map((m) => m.pkgName).join('+');
+    distinctDomains = consMatch.members.length;
+    memberDigests = buildConsolidationMemberDigests(consMatch);
   }
 
   const updated = upsertLedgerRecord(

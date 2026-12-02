@@ -126,7 +126,7 @@ function scanCodeDirForOldImport(
   }
 }
 
-function verifyStaticCleanup(
+export function verifyStaticCleanup(
   repoRoot: string,
   graph: WorkspaceGraph,
   oldPkgName: string,

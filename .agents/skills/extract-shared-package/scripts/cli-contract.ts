@@ -28,7 +28,7 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
       '--full',
     ],
     summary:
-      '全量扫描仓库双向拓扑、克隆、迁移残余、退化冷静期与 nextAction 路由',
+      '全量扫描仓库双向拓扑、克隆、迁移残余、退化冷静期、收口前包整合候选与 nextAction 路由',
   },
   summary: {
     required: [],
@@ -42,7 +42,7 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
   },
   'begin-round': {
     required: ['--name', '--dir'],
-    optional: ['--repo', '--mode', '--into', '--touch'],
+    optional: ['--repo', '--mode', '--into', '--sources', '--touch'],
     summary: '开启单轮事务备份检查点并占用活跃轮次锁',
   },
   'backup-file': {
@@ -52,8 +52,8 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
   },
   'verify-round': {
     required: ['--dir'],
-    optional: ['--repo', '--round', '--mode', '--skip-ci'],
-    summary: '验证抽包规范 / 残余清理与全仓 CI + npm pack',
+    optional: ['--repo', '--round', '--mode', '--sources', '--skip-ci'],
+    summary: '验证抽包规范 / 残余清理 / 整合合并与全仓 CI + npm pack',
   },
   'verify-reabsorb': {
     required: ['--name', '--dir'],
@@ -68,7 +68,8 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
   reject: {
     required: ['--fingerprint', '--reason'],
     optional: ['--repo', '--status'],
-    summary: '按实时扫描指纹将候选簇或退化库记入 rejected / deferred 台账',
+    summary:
+      '按实时扫描指纹将候选簇、退化库或整合候选记入 rejected / deferred 台账',
   },
   'rollback-round': {
     required: ['--round'],

@@ -191,6 +191,37 @@ export interface DegeneratedLibFinding {
   reason: string;
 }
 
+/** 收口前包拓扑整合模式 (同域微库聚合 / 多子路径出口包 / 父库吸收子叶库) */
+export type ConsolidationPattern =
+  'cohesive-family-merge' | 'subpath-family-package' | 'parent-absorbs-leaf';
+
+/** 参与包拓扑整合评估的单个私有共享库画像 */
+export interface ConsolidationMember {
+  pkgName: string;
+  pkgDir: string;
+  srcSloc: number;
+  fileCount: number;
+  directConsumerCount: number;
+  sideEffects: SideEffectTag[];
+  internalSharedDeps: string[];
+}
+
+/** 收口前包拓扑整合候选 (防止过度碎片化导致包装税超过隔离收益) */
+export interface ConsolidationCandidate {
+  fingerprint: string;
+  pattern: ConsolidationPattern;
+  members: ConsolidationMember[];
+  totalSrcSloc: number;
+  avgConsumerJaccard: number;
+  intraEdgeCount: number;
+  sharedPrefix: string | null;
+  sideEffectTierMixed: boolean;
+  redundantShellCount: number;
+  suppressed: boolean;
+  suppressReason?: string;
+  reason: string;
+}
+
 /** 扫描完成后推荐 AI 下一步唯一路由动作 */
 export interface ScanNextAction {
   kind:
@@ -199,7 +230,8 @@ export interface ScanNextAction {
     | 'reabsorb'
     | 'cleanup-unused'
     | 'cleanup-residue'
-    | 'extract-or-triage';
+    | 'extract-or-triage'
+    | 'consolidate-or-triage';
   targetPkgName?: string;
   targetDir?: string;
   targetFingerprint?: string;
@@ -233,6 +265,7 @@ export interface ScanReport {
     degeneratedLibCount: number;
     coolingDownLibCount: number;
     reabsorbableLibCount: number;
+    consolidationCandidateCount: number;
   };
   /** 活跃候选抽离簇 (按 priorityScore 降序) */
   clusters: SimilarityCluster[];
@@ -240,6 +273,8 @@ export interface ScanReport {
   migrationResidues: SimilarityCluster[];
   /** 退化/闲置共享库清单 (先减法回收再加法抽包) */
   degeneratedLibs: DegeneratedLibFinding[];
+  /** 收口前包拓扑整合候选 (检出可合并/子路径聚合/父库吸收的袖珍微库组) */
+  consolidationCandidates: ConsolidationCandidate[];
   /** 被否决台账抑制的候选簇 */
   suppressed: SimilarityCluster[];
   /** 文件级切割代价与 Rust 画像明细 */
@@ -282,10 +317,16 @@ export interface EssenceGateResult {
   };
 }
 
-/** 否决/采纳/回收台账记录 */
+/** 否决/采纳/回收/整合台账记录 */
 export interface LedgerRecord {
   fingerprint: string;
-  status: 'accepted' | 'rejected' | 'deferred' | 'reabsorbed' | 'cleaned';
+  status:
+    | 'accepted'
+    | 'rejected'
+    | 'deferred'
+    | 'reabsorbed'
+    | 'cleaned'
+    | 'consolidated';
   packageName?: string;
   reason: string;
   /** 成员内容哈希与消费域快照: 一旦对应源码或消费域变更, 抑制自动失效 */
@@ -319,15 +360,20 @@ export interface RoundBackupEntry {
   backupAbsPath?: string;
 }
 
+/** 单轮运行模式 */
+export type RoundMode = 'extract' | 'reabsorb' | 'residue' | 'consolidate';
+
 /** 单轮运行时检查点 */
 export interface RoundCheckpoint {
   roundId: string;
-  mode: 'extract' | 'reabsorb' | 'residue';
+  mode: RoundMode;
   roundNumber: number;
   candidatePkgName: string;
   candidateDir: string;
   reabsorbInto?: string;
   reabsorbIntoPreExisted?: boolean;
+  consolidateSources?: string[];
+  targetPreExisted?: boolean;
   committed?: boolean;
   rolledBack?: boolean;
   startedAt: string;

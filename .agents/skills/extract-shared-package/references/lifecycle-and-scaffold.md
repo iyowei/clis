@@ -44,7 +44,7 @@ packages/<name>/
 - `scripts/build.ts`: 参考同仓构建脚本, 清理 `dist/` → `bun build src/index.ts --target=node --outfile=dist/index.js` → `tsc -p tsconfig.build.json` → 将 `dist/**/*.d.ts` 相对 `.ts` 引用归一化为 `.js`。
 - **仓级登记与消费切换** (若当前仓库包含以下配置文件):
   1. 根 `tsconfig.json` `compilerOptions.paths` 新增 `"@iyowei/<name>": ["./packages/<name>/src/index.ts"]`;
-  2. `packages/create-clis/scripts/template-manifest.ts` 用 `exclInfra('packages/<name>/', '<本质说明>')` 登记;
+  2. 若 `packages/create-clis/scripts/template-manifest.ts` 仍使用含 `exclude` 的全仓登记模式, 用 `exclInfra('packages/<name>/', '<本质说明>')` 登记 (若已反转成纯白名单则无需登记);
   3. 在 `docs/README.md` 补一行共享库说明 (private 仓内共享库不必写入根目录 `README.md` / `README.zh-CN.md`; 仅非 private 的公开库才同步登记根目录 `README*.md`), 且当新包存在 `README.md` (无独立 `docs/README.md`) 时, `docs/README.md` (及公开包的根 `README*.md`) 须包含指向该包 `README` 的 Markdown 链接 (如 `[README](../packages/<name>/README.md)`), 防止产生零入链孤儿文档;
   4. 各消费包写精确版本号 `"1.0.0"` (禁止 `workspace:*` / `^` / `~` / `file:`): 由于新抽离共享库标 `"private": true` (`private-lib`), 根据仓库 `docs/designs/dependency-direction.md` 与 `scripts/lint-dependency-direction.ts`, 不仅打包为单文件的 CLI 消费包须写入 `devDependencies` (维持零运行时依赖), **公开库 / 双包 API 主包在构建期打包私有共享库时也必须写入 `devDependencies` (严禁写入运行期 `dependencies` / `peerDependencies` / `optionalDependencies`, 否则发布 npm 后无法解析且会被 `lint:deps` 拦截)**, 仅同为仓内不发布的私有库间引用可按需写入 `dependencies` 或 `devDependencies`; **删净原重复函数**, 执行 `bun install && bun fmt` 后再跑 `verify-round`。
 
@@ -117,4 +117,32 @@ bun .agents/skills/extract-shared-package/scripts/extract-loop.ts commit-round -
 
 # 4b) 验证失败无损复原整座旧库并清除消费包半成品
 bun .agents/skills/extract-shared-package/scripts/extract-loop.ts rollback-round --round "<roundId>"
+```
+
+---
+
+## 四、收口前包拓扑整合与合并 (`--mode consolidate`)
+
+当 `nextAction.kind === 'consolidate-or-triage'` 时, 按 [essence-rubric.md](essence-rubric.md) §四 评估该组袖珍微库应采用「同域扁平聚合 / 多子路径 exports / 父库吸收子叶库 / 保持独立 (`reject`)」中的哪一种:
+
+- **新建统一家族私库** (`--dir` 为新目录, 如 `packages/cli-tty`, `--sources` 为全部待合并旧库目录 `packages/tty-color,packages/tty-width,packages/tty-spinner`): 事务检查点会自动备份全部 `--sources` 目录内的文件, 失败执行 `rollback-round` 时无损还原全部旧库并删除新建目标目录;
+- **父库吸收子叶库** (`--dir` 为既有父库目录, `--sources` 同时包含父库与被吸收子叶库目录): 检查点会备份父库与子叶库全部文件, 验证时仅要求非目标目录的已退役子叶库彻底清理零残留。
+
+```shell
+# 1) 开启 consolidate 原子备份 (--sources 传逗号分隔的全部待整合旧私库目录)
+bun .agents/skills/extract-shared-package/scripts/extract-loop.ts begin-round --mode consolidate --name "@iyowei/<target>" --dir "packages/<target>" --sources "packages/<old1>,packages/<old2>" --touch "<consumerPkg1,consumerFiles>"
+
+# 2) 按正交子模块整合并迁入目标包、切换消费方 package.json 与 import、同步根 tsconfig.json 与 docs/README.md、删除旧源包目录、跑 bun install && bun fmt
+
+# 3) 校验旧源包零残留 + 目标包规范 + 全仓 CI 与 npm pack
+bun .agents/skills/extract-shared-package/scripts/extract-loop.ts verify-round --mode consolidate --dir "packages/<target>" --sources "packages/<old1>,packages/<old2>" --round "<roundId>"
+
+# 4a) 全绿后提交关闭轮次
+bun .agents/skills/extract-shared-package/scripts/extract-loop.ts commit-round --fingerprint "<consFp>" --name "@iyowei/<target>" --reason "收口前整合过度碎片化的同域袖珍微库" --mode consolidate --round "<roundId>"
+
+# 4b) 验证失败无损复原全部旧库并清理半成品目标目录
+bun .agents/skills/extract-shared-package/scripts/extract-loop.ts rollback-round --round "<roundId>"
+
+# 4c) 若核实各库应保持独立 (正交职责 / 独立发布计划 / Rust crate 边界), 直接记入台账抑制
+bun .agents/skills/extract-shared-package/scripts/extract-loop.ts reject --fingerprint "<consFp>" --status rejected --reason "<保持独立依据>"
 ```

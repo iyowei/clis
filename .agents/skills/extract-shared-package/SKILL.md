@@ -19,7 +19,7 @@ description: >-
 
 ## 执行铁律
 
-1. **单轮单动作**: 每轮只处置 1 项动作 (到期回收、残余清理或新建 1 个 `"private": true` 社区规格库); 事务检查点会锁定同一时刻仅 1 个活跃轮次, 动工先传完整 `--touch` (含待改消费包 `package.json` 与源码), 中途新增改动调 `backup-file`, 随时可用 `round-status` 只读核查活跃轮次锁与备份清单。
+1. **单轮单动作**: 每轮只处置 1 项动作 (到期回收、残余清理、新建 1 个 `"private": true` 社区规格库或收口前整合 1 组过度碎片化的袖珍私库); 事务检查点会锁定同一时刻仅 1 个活跃轮次, 动工先传完整 `--touch` (含待改消费包 `package.json` 与源码), 中途新增改动调 `backup-file`, 随时可用 `round-status` 只读核查活跃轮次锁与备份清单。
 2. **禁止脑补源码与忽略启动器**: 任何裁决前必先实读完整源码; 刻意保持零依赖的入口启动器 (`bin/*.mjs`) 与纯脚手架不抽进共享运行时包, 直接 `reject`。
 3. **遵循 `nextAction` 优先路由**: 减法回收与残余清理优先于加法新建。
 4. **通用共享库必须绝对「零业务概念」; 业务概念抽离须先询问用户并显式区分**:
@@ -42,10 +42,13 @@ bun .agents/skills/extract-shared-package/scripts/extract-loop.ts scan
 - **`extract-or-triage`**: 对高优 `topClusters` 按序实读源码, 依 [essence-rubric.md](references/essence-rubric.md) 评估:
   - 不值得或属故意隔离 (如无依赖 `bin/*.mjs` 启动器): `reject --fingerprint "<fp>" --status rejected --reason "<依据>"`, 换下一簇;
   - 值得抽离: 提炼单一社区命题与纯核/宿主 I/O 边界 → `check-proposal` → `begin-round --mode extract` → 落盘并执行 `bun install && bun fmt` → `verify-round` → `commit-round` (失败修一次仍挂则 `rollback-round` + `reject --status deferred`), 回到 `scan`。
+- **`consolidate-or-triage`** (收口前全局包拓扑整合审视): 当抽离、残余清理与退化回收全部排空后, `scan` 会对全部活跃 `"private": true` 共享库做一次整体粒度复盘, 检出「包装税 > 隔离收益」的袖珍微库簇 (`cohesive-family-merge` / `subpath-family-package`) 或仅服务单一父库的叶微库 (`parent-absorbs-leaf`)。依 [essence-rubric.md](references/essence-rubric.md) §四 逐组裁决:
+  - 确实属同一内聚技术子域且合并不会演变成垃圾桶包或引入依赖污染: 选定「同域扁平聚合 / 多子路径 exports / 父库内联吸收」之一 → `begin-round --mode consolidate --sources "<old1,old2>"` → 整合迁入、切换消费方导入并删除旧包 → `bun install && bun fmt` → `verify-round --mode consolidate` → `commit-round --mode consolidate`, 回到 `scan`;
+  - 若各库正交、将独立发布或需保持独立 Rust crate 边界: `reject --fingerprint "<consFp>" --status rejected --reason "<保持独立依据>"`, 换下一组直至收敛。
 - **`stop`**: 运行汇总脚本直接生成收尾汇报素材:
 
 ```shell
 bun .agents/skills/extract-shared-package/scripts/extract-loop.ts summary
 ```
 
-依 `summary` 输出向用户汇总: 本轮抽离的新库 (`extractedPackages`)、已完成回收的退化私库 (`reabsorbedPackages`)、观察中未到期私库 (`coolingDownLibs`)、公开孤立库警示 (`orphanedPublicLibs`)、合理否决记录 (`rejectedOrDeferred`) 与低 Rust 就绪度重构备忘 (`rustReadinessAlerts`)。
+依 `summary` 输出向用户汇总: 本轮抽离的新库 (`extractedPackages`)、已完成回收的退化私库 (`reabsorbedPackages`)、已完成合并整合的私库 (`consolidatedPackages`)、待人工关注整合项 (`pendingConsolidations`)、观察中未到期私库 (`coolingDownLibs`)、公开孤立库警示 (`orphanedPublicLibs`)、合理否决记录 (`rejectedOrDeferred`) 与低 Rust 就绪度重构备忘 (`rustReadinessAlerts`)。

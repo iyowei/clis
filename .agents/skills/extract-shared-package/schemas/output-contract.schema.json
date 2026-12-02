@@ -39,7 +39,8 @@
         "migrationResidueCount",
         "degeneratedLibCount",
         "coolingDownLibCount",
-        "reabsorbableLibCount"
+        "reabsorbableLibCount",
+        "consolidationCandidateCount"
       ],
       "properties": {
         "totalPackages": { "type": "integer", "minimum": 0 },
@@ -50,7 +51,8 @@
         "migrationResidueCount": { "type": "integer", "minimum": 0 },
         "degeneratedLibCount": { "type": "integer", "minimum": 0 },
         "coolingDownLibCount": { "type": "integer", "minimum": 0 },
-        "reabsorbableLibCount": { "type": "integer", "minimum": 0 }
+        "reabsorbableLibCount": { "type": "integer", "minimum": 0 },
+        "consolidationCandidateCount": { "type": "integer", "minimum": 0 }
       }
     },
     "layerDomainCounts": {
@@ -157,7 +159,8 @@
             "reabsorb",
             "cleanup-unused",
             "cleanup-residue",
-            "extract-or-triage"
+            "extract-or-triage",
+            "consolidate-or-triage"
           ]
         },
         "targetPkgName": { "type": "string" },
@@ -387,6 +390,90 @@
         "reason": { "type": "string" }
       }
     },
+    "consolidationMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pkgName",
+        "pkgDir",
+        "srcSloc",
+        "fileCount",
+        "directConsumerCount",
+        "sideEffects",
+        "internalSharedDeps"
+      ],
+      "properties": {
+        "pkgName": { "type": "string" },
+        "pkgDir": { "type": "string" },
+        "srcSloc": { "type": "integer", "minimum": 0 },
+        "fileCount": { "type": "integer", "minimum": 0 },
+        "directConsumerCount": { "type": "integer", "minimum": 0 },
+        "sideEffects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/sideEffectTag" }
+        },
+        "internalSharedDeps": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "consolidationCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fingerprint",
+        "pattern",
+        "members",
+        "totalSrcSloc",
+        "avgConsumerJaccard",
+        "intraEdgeCount",
+        "sharedPrefix",
+        "sideEffectTierMixed",
+        "redundantShellCount",
+        "suppressed",
+        "reason"
+      ],
+      "properties": {
+        "fingerprint": { "type": "string" },
+        "pattern": {
+          "type": "string",
+          "enum": [
+            "cohesive-family-merge",
+            "subpath-family-package",
+            "parent-absorbs-leaf"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/consolidationMember" }
+        },
+        "totalSrcSloc": { "type": "integer", "minimum": 0 },
+        "avgConsumerJaccard": { "type": "number", "minimum": 0 },
+        "intraEdgeCount": { "type": "integer", "minimum": 0 },
+        "sharedPrefix": { "type": ["string", "null"] },
+        "sideEffectTierMixed": { "type": "boolean" },
+        "redundantShellCount": { "type": "integer", "minimum": 1 },
+        "suppressed": { "type": "boolean" },
+        "suppressReason": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    "pendingConsolidationItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fingerprint",
+        "pattern",
+        "members",
+        "totalSrcSloc",
+        "reason"
+      ],
+      "properties": {
+        "fingerprint": { "type": "string" },
+        "pattern": { "type": "string" },
+        "members": { "type": "array", "items": { "type": "string" } },
+        "totalSrcSloc": { "type": "integer", "minimum": 0 },
+        "reason": { "type": "string" }
+      }
+    },
     "scanReport": {
       "type": "object",
       "additionalProperties": false,
@@ -399,6 +486,7 @@
         "clusters",
         "migrationResidues",
         "degeneratedLibs",
+        "consolidationCandidates",
         "suppressed",
         "files",
         "nextAction",
@@ -421,6 +509,10 @@
         "degeneratedLibs": {
           "type": "array",
           "items": { "$ref": "#/$defs/degeneratedLibFinding" }
+        },
+        "consolidationCandidates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/consolidationCandidate" }
         },
         "suppressed": {
           "type": "array",
@@ -446,6 +538,7 @@
         "nextAction",
         "convergence",
         "degeneratedLibs",
+        "consolidationCandidates",
         "migrationResidues",
         "topClusters",
         "suppressedCount"
@@ -461,6 +554,10 @@
         "degeneratedLibs": {
           "type": "array",
           "items": { "$ref": "#/$defs/degeneratedLibFinding" }
+        },
+        "consolidationCandidates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/consolidationCandidate" }
         },
         "migrationResidues": {
           "type": "array",
@@ -559,6 +656,8 @@
         "nextAction",
         "extractedPackages",
         "reabsorbedPackages",
+        "consolidatedPackages",
+        "pendingConsolidations",
         "rejectedOrDeferred",
         "coolingDownLibs",
         "orphanedPublicLibs",
@@ -579,6 +678,14 @@
         "reabsorbedPackages": {
           "type": "array",
           "items": { "$ref": "#/$defs/ledgerPackageItem" }
+        },
+        "consolidatedPackages": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ledgerPackageItem" }
+        },
+        "pendingConsolidations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pendingConsolidationItem" }
         },
         "rejectedOrDeferred": {
           "type": "array",
@@ -608,6 +715,7 @@
         "candidatePkgName",
         "candidateDir",
         "reabsorbInto",
+        "consolidateSources",
         "startedAt",
         "backedUpFiles"
       ],
@@ -615,12 +723,16 @@
         "roundId": { "type": "string" },
         "mode": {
           "type": "string",
-          "enum": ["extract", "reabsorb", "residue"]
+          "enum": ["extract", "reabsorb", "residue", "consolidate"]
         },
         "roundNumber": { "type": "integer", "minimum": 1 },
         "candidatePkgName": { "type": "string" },
         "candidateDir": { "type": "string" },
         "reabsorbInto": { "type": ["string", "null"] },
+        "consolidateSources": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "startedAt": { "type": "string" },
         "backedUpFiles": { "type": "array", "items": { "type": "string" } }
       }

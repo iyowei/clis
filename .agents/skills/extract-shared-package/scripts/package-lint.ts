@@ -300,13 +300,19 @@ function checkWorkspaceMountAndConsumers(
   );
   if (existsSync(tmPath)) {
     const tmText = readFileSync(tmPath, 'utf8');
-    const cleanTmDir = pkgDirRel.replace(/^\.\//, '').replace(/\/+$/, '');
-    const escapedTmDir = cleanTmDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const tmEntryRe = new RegExp(`['"\`]${escapedTmDir}/?['"\`]`);
-    if (!tmEntryRe.test(tmText)) {
-      violations.push(
-        `packages/create-clis/scripts/template-manifest.ts 尚未登记 ${cleanTmDir}/`,
-      );
+    // 纯白名单骨架清单仅列出入模骨架文件, 新增私有共享库无需登记排除条目
+    const isPureAllowlist =
+      /\btype\s+Disposition\s*=/.test(tmText) &&
+      !/['"]exclude['"]/.test(tmText);
+    if (!isPureAllowlist) {
+      const cleanTmDir = pkgDirRel.replace(/^\.\//, '').replace(/\/+$/, '');
+      const escapedTmDir = cleanTmDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const tmEntryRe = new RegExp(`['"\`]${escapedTmDir}/?['"\`]`);
+      if (!tmEntryRe.test(tmText)) {
+        violations.push(
+          `packages/create-clis/scripts/template-manifest.ts 尚未登记 ${cleanTmDir}/`,
+        );
+      }
     }
   }
   if (pkgName === '') return;

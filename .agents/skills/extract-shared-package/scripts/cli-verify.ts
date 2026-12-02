@@ -12,11 +12,13 @@ import {
   formatCliUsage as formatUsage,
   getFlag,
   hasFlag,
+  splitCsv,
   writeOut,
 } from './cli-helpers.ts';
 import { checkpointFilePath, loadCheckpoint, loadLedger } from './ledger.ts';
 import { lintExtractedPackage } from './package-lint.ts';
-import { lintReabsorbedTarget } from './reabsorb-lint.ts';
+import { lintReabsorbedTarget, verifyStaticCleanup } from './reabsorb-lint.ts';
+import type { RoundMode } from './types.ts';
 import { buildWorkspaceGraph } from './workspace-graph.ts';
 
 function runStepOrExit(
@@ -103,6 +105,29 @@ function resolveActiveVerifyRoundId(
   return ledger.activeRoundId;
 }
 
+function readBackedUpPkgName(
+  repoRoot: string,
+  roundId: string | undefined,
+  srcDir: string,
+): string {
+  if (roundId === undefined) return '';
+  try {
+    const cp = loadCheckpoint(repoRoot, roundId);
+    const entry = cp.backups.find(
+      (b) => b.relPath === `${srcDir}/package.json`,
+    );
+    if (entry?.backupAbsPath !== undefined && existsSync(entry.backupAbsPath)) {
+      const parsed = JSON.parse(readFileSync(entry.backupAbsPath, 'utf8')) as {
+        name?: unknown;
+      };
+      if (typeof parsed.name === 'string') return parsed.name;
+    }
+  } catch {
+    // 忽略无法读取的旧快照
+  }
+  return '';
+}
+
 export function cmdVerifyRound(
   argv: readonly string[],
   repoRoot: string,
@@ -110,22 +135,29 @@ export function cmdVerifyRound(
   const rawDir = getFlag(argv, '--dir')?.trim();
   const roundId = getFlag(argv, '--round')?.trim();
   const modeRaw = getFlag(argv, '--mode')?.trim();
+  const explicitSources = splitCsv(getFlag(argv, '--sources'));
   if (!rawDir) {
     process.stderr.write(`${formatUsage('verify-round')}\n`);
     process.exit(2);
   }
   const dir = assertInsideRepo(repoRoot, rawDir, '--dir');
 
-  if (modeRaw !== undefined && modeRaw !== 'extract' && modeRaw !== 'residue') {
+  if (
+    modeRaw !== undefined &&
+    modeRaw !== 'extract' &&
+    modeRaw !== 'residue' &&
+    modeRaw !== 'consolidate'
+  ) {
     process.stderr.write(
-      `verify-round 不支持的 --mode "${modeRaw}", 仅允许 extract | residue\n`,
+      `verify-round 不支持的 --mode "${modeRaw}", 仅允许 extract | residue | consolidate\n`,
     );
     process.exit(2);
   }
 
-  let effectiveMode: 'extract' | 'residue' =
-    modeRaw === 'residue' ? 'residue' : 'extract';
+  let effectiveMode: Exclude<RoundMode, 'reabsorb'> =
+    modeRaw === 'residue' || modeRaw === 'consolidate' ? modeRaw : 'extract';
   const targetRoundId = resolveActiveVerifyRoundId(repoRoot, roundId);
+  let cpSources: string[] = [];
   if (targetRoundId !== undefined) {
     const cpMode = assertRoundCheckpointMatch(repoRoot, targetRoundId, {
       expectedDir: dir,
@@ -143,18 +175,37 @@ export function cmdVerifyRound(
       process.exit(1);
     }
     effectiveMode = cpMode;
+    cpSources =
+      loadCheckpoint(repoRoot, targetRoundId).consolidateSources ?? [];
   }
 
   const graph = buildWorkspaceGraph(repoRoot);
-  if (effectiveMode === 'extract') {
+  if (effectiveMode === 'extract' || effectiveMode === 'consolidate') {
     const staticLint = lintExtractedPackage(repoRoot, graph, dir, {
       verifyPack: false,
     });
-    if (!staticLint.passed) {
+    const violations = [...staticLint.violations];
+    if (effectiveMode === 'consolidate') {
+      const sources = (
+        explicitSources.length > 0 ? explicitSources : cpSources
+      ).map((s) => assertInsideRepo(repoRoot, s, '--sources'));
+      const retiredSources = sources.filter((s) => s !== dir);
+      if (retiredSources.length === 0) {
+        violations.push(
+          'consolidate 模式须至少提供 1 个已退役的旧源包目录 (--sources 或活跃检查点记录)',
+        );
+      }
+      for (const oldDir of retiredSources) {
+        const oldName = readBackedUpPkgName(repoRoot, targetRoundId, oldDir);
+        verifyStaticCleanup(repoRoot, graph, oldName, oldDir, violations);
+      }
+    }
+    if (violations.length > 0) {
       writeOut({
         ok: false,
-        phase: 'essence-lint',
-        violations: staticLint.violations,
+        phase:
+          effectiveMode === 'consolidate' ? 'consolidate-lint' : 'essence-lint',
+        violations,
       });
       process.exit(1);
     }
@@ -167,7 +218,7 @@ export function cmdVerifyRound(
 
   runWorkspaceCiVerify(repoRoot, 'verify-round');
 
-  if (effectiveMode === 'extract') {
+  if (effectiveMode === 'extract' || effectiveMode === 'consolidate') {
     const packLint = lintExtractedPackage(repoRoot, graph, dir, {
       verifyPack: true,
     });
@@ -181,12 +232,14 @@ export function cmdVerifyRound(
     }
   }
 
+  const phaseByMode = {
+    residue: 'residue-ci-verified',
+    consolidate: 'consolidate-ci-and-pack-verify',
+    extract: 'full-ci-and-pack-verify',
+  } as const;
   writeOut({
     ok: true,
-    phase:
-      effectiveMode === 'residue'
-        ? 'residue-ci-verified'
-        : 'full-ci-and-pack-verify',
+    phase: phaseByMode[effectiveMode],
     dir,
   });
 }

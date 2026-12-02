@@ -23,6 +23,19 @@ export interface ExtractSummaryReport {
     reason: string;
     recordedAt: string;
   }>;
+  consolidatedPackages: Array<{
+    packageName: string;
+    fingerprint: string;
+    reason: string;
+    recordedAt: string;
+  }>;
+  pendingConsolidations: Array<{
+    fingerprint: string;
+    pattern: string;
+    members: string[];
+    totalSrcSloc: number;
+    reason: string;
+  }>;
   rejectedOrDeferred: Array<{
     fingerprint: string;
     status: 'rejected' | 'deferred';
@@ -71,6 +84,25 @@ export function buildExtractSummary(
       fingerprint: r.fingerprint,
       reason: r.reason,
       recordedAt: r.recordedAt,
+    }));
+
+  const consolidatedPackages = ledger.records
+    .filter((r) => r.status === 'consolidated' && r.packageName !== undefined)
+    .map((r) => ({
+      packageName: r.packageName!,
+      fingerprint: r.fingerprint,
+      reason: r.reason,
+      recordedAt: r.recordedAt,
+    }));
+
+  const pendingConsolidations = report.consolidationCandidates
+    .filter((c) => !c.suppressed)
+    .map((c) => ({
+      fingerprint: c.fingerprint,
+      pattern: c.pattern,
+      members: c.members.map((m) => m.pkgName),
+      totalSrcSloc: c.totalSrcSloc,
+      reason: c.reason,
     }));
 
   const rejectedOrDeferred = ledger.records
@@ -130,6 +162,8 @@ export function buildExtractSummary(
     nextAction: report.nextAction,
     extractedPackages,
     reabsorbedPackages,
+    consolidatedPackages,
+    pendingConsolidations,
     rejectedOrDeferred,
     coolingDownLibs,
     orphanedPublicLibs,

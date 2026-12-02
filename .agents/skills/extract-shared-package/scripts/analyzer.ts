@@ -14,6 +14,7 @@ import {
   collectFilenameAlignedClusters,
   collectFunctionCloneClusters,
 } from './clustering.ts';
+import { collectConsolidationCandidates } from './consolidation.ts';
 import {
   collectDegeneratedLibs,
   partitionMigrationResidues,
@@ -27,6 +28,7 @@ import {
 } from './fs-utils.ts';
 import { analyzeSourceFile } from './tokenizer.ts';
 import type {
+  ConsolidationCandidate,
   DegeneratedLibFinding,
   ExtractLedger,
   FileProfile,
@@ -168,14 +170,24 @@ function suppressRejectedResidues(
   return { active, suppressed };
 }
 
-function buildNextActionRoute(
-  graph: WorkspaceGraph,
-  activeReabsorbable: readonly DegeneratedLibFinding[],
-  migrationResidues: readonly SimilarityCluster[],
-  activeClusters: readonly SimilarityCluster[],
-  shouldStop: boolean,
-  stopReason: string,
-): ScanNextAction {
+function buildNextActionRoute(ctx: {
+  graph: WorkspaceGraph;
+  activeReabsorbable: readonly DegeneratedLibFinding[];
+  migrationResidues: readonly SimilarityCluster[];
+  activeClusters: readonly SimilarityCluster[];
+  activeConsolidations: readonly ConsolidationCandidate[];
+  shouldStop: boolean;
+  stopReason: string;
+}): ScanNextAction {
+  const {
+    graph,
+    activeReabsorbable,
+    migrationResidues,
+    activeClusters,
+    activeConsolidations,
+    shouldStop,
+    stopReason,
+  } = ctx;
   const cliBase =
     'bun .agents/skills/extract-shared-package/scripts/extract-loop.ts';
   if (graph.existingViolations.length > 0) {
@@ -241,20 +253,32 @@ function buildNextActionRoute(
       reason: '发现新共享库上线后消费方残留的同构旧实现, 应先清理迁移残余',
     };
   }
-  if (activeClusters.length === 0) {
+  if (activeClusters.length > 0) {
+    const topProd =
+      activeClusters.find((c) => !c.isInfraOnly) ?? activeClusters[0]!;
     return {
-      kind: 'stop',
-      suggestedCommand: `${cliBase} summary`,
-      reason: stopReason,
+      kind: 'extract-or-triage',
+      targetFingerprint: topProd.fingerprint,
+      suggestedCommand: `${cliBase} reject --fingerprint "${topProd.fingerprint}" --status rejected --reason "<若判定不该抽离请填写依据>"`,
+      reason: `优先审校高优先级候选簇 ${topProd.fingerprint} (${topProd.kind}, domains=${topProd.distinctDomainCount}, score=${topProd.priorityScore})`,
     };
   }
-  const topProd =
-    activeClusters.find((c) => !c.isInfraOnly) ?? activeClusters[0]!;
+  const firstCons = activeConsolidations[0];
+  if (firstCons !== undefined) {
+    const sourceDirs = firstCons.members.map((m) => m.pkgDir).join(',');
+    return {
+      kind: 'consolidate-or-triage',
+      targetPkgName: firstCons.members[0]?.pkgName,
+      targetDir: firstCons.members[0]?.pkgDir,
+      targetFingerprint: firstCons.fingerprint,
+      suggestedCommand: `${cliBase} begin-round --mode consolidate --name "@scope/<consolidated>" --dir "packages/<consolidated>" --sources "${sourceDirs}"`,
+      reason: firstCons.reason,
+    };
+  }
   return {
-    kind: 'extract-or-triage',
-    targetFingerprint: topProd.fingerprint,
-    suggestedCommand: `${cliBase} reject --fingerprint "${topProd.fingerprint}" --status rejected --reason "<若判定不该抽离请填写依据>"`,
-    reason: `优先审校高优先级候选簇 ${topProd.fingerprint} (${topProd.kind}, domains=${topProd.distinctDomainCount}, score=${topProd.priorityScore})`,
+    kind: 'stop',
+    suggestedCommand: `${cliBase} summary`,
+    reason: stopReason,
   };
 }
 
@@ -360,6 +384,12 @@ export function scanWorkspace(
     ledger,
     options,
   );
+  const consolidationCandidates = collectConsolidationCandidates(
+    repoRoot,
+    graph,
+    allFileProfiles,
+    ledger,
+  );
   const coolingDownLibs = degeneratedLibs.filter(
     (d) => !d.suppressed && d.status === 'cooling-down',
   );
@@ -368,13 +398,16 @@ export function scanWorkspace(
       !d.suppressed &&
       (d.status === 'reabsorb-candidate' || d.status === 'dead-unused'),
   );
+  const activeConsolidations = consolidationCandidates.filter(
+    (c) => !c.suppressed,
+  );
 
   const coolingNote =
     coolingDownLibs.length > 0
       ? ` (另有 ${coolingDownLibs.length} 个私库处于冷却观察期, 暂不动手)`
       : '';
   let shouldStop = false;
-  let stopReason = `存在待审校跨包本质复用或减法回收候选${coolingNote}`;
+  let stopReason = `存在待审校跨包本质复用、减法回收或收口前包整合候选${coolingNote}`;
   if (graph.existingViolations.length > 0) {
     shouldStop = true;
     stopReason = `发现工作区依赖方向或环违规, 停止自动操作: ${graph.existingViolations[0]}`;
@@ -384,20 +417,22 @@ export function scanWorkspace(
   } else if (
     active.length === 0 &&
     migrationResidues.length === 0 &&
-    activeReabsorbable.length === 0
+    activeReabsorbable.length === 0 &&
+    activeConsolidations.length === 0
   ) {
     shouldStop = true;
-    stopReason = `全仓既无活跃跨独立域本质复用候选, 也无待清理迁移残余或已满冷却期的退化私库, 双向闭环自然收敛结束${coolingNote}`;
+    stopReason = `全仓既无活跃跨独立域本质复用候选, 也无待清理迁移残余、已满冷却期退化私库或可整合袖珍微库组, 闭环自然收敛结束${coolingNote}`;
   }
 
-  const nextAction = buildNextActionRoute(
+  const nextAction = buildNextActionRoute({
     graph,
     activeReabsorbable,
     migrationResidues,
-    active,
+    activeClusters: active,
+    activeConsolidations,
     shouldStop,
     stopReason,
-  );
+  });
 
   return {
     schemaVersion: 1,
@@ -414,10 +449,12 @@ export function scanWorkspace(
       degeneratedLibCount: degeneratedLibs.length,
       coolingDownLibCount: coolingDownLibs.length,
       reabsorbableLibCount: activeReabsorbable.length,
+      consolidationCandidateCount: activeConsolidations.length,
     },
     clusters: active,
     migrationResidues,
     degeneratedLibs,
+    consolidationCandidates,
     suppressed,
     files: allFileProfiles,
     nextAction,

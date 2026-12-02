@@ -20,7 +20,7 @@ import {
   loadCheckpoint,
   loadLedger,
 } from './ledger.ts';
-import type { RoundCheckpoint, ScanReport } from './types.ts';
+import type { RoundCheckpoint, RoundMode, ScanReport } from './types.ts';
 
 export { assertInsideRepo };
 
@@ -83,11 +83,12 @@ export function inspectRoundStatus(repoRoot: string): {
   checkpointMissing: boolean;
   checkpoint: {
     roundId: string;
-    mode: 'extract' | 'reabsorb' | 'residue';
+    mode: RoundMode;
     roundNumber: number;
     candidatePkgName: string;
     candidateDir: string;
     reabsorbInto: string | null;
+    consolidateSources: string[];
     startedAt: string;
     backedUpFiles: string[];
   } | null;
@@ -132,6 +133,7 @@ export function inspectRoundStatus(repoRoot: string): {
       candidatePkgName: cp.candidatePkgName,
       candidateDir: cp.candidateDir,
       reabsorbInto: cp.reabsorbInto ?? null,
+      consolidateSources: cp.consolidateSources ?? [],
       startedAt: cp.startedAt,
       backedUpFiles: cp.backups.map((b) => b.relPath).sort(),
     },
@@ -207,11 +209,11 @@ export function assertRoundCheckpointMatch(
   repoRoot: string,
   roundId: string,
   opts: {
-    expectedMode?: 'extract' | 'reabsorb' | 'residue';
+    expectedMode?: RoundMode;
     expectedDir?: string;
     expectedPkgName?: string;
   },
-): 'extract' | 'reabsorb' | 'residue' {
+): RoundMode {
   const cp = loadCheckpointOrExit(repoRoot, roundId);
   if (cp.committed === true || cp.rolledBack === true) {
     process.stderr.write(`轮次 ${roundId} 已结束 (committed/rolledBack)\n`);
