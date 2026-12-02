@@ -94,9 +94,32 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
       cwd: work,
       encoding: 'utf8',
       env,
+      timeout: 20_000,
     });
     expect(rOverride.status).toBe(0);
     expect(rOverride.stdout).toContain('MongoDB 部署配置生成器');
+
+    // 前置 --lang 路由到 update / lang 子命令帮助页且零中文泄漏
+    const cjkRe = /[\u4e00-\u9fff]/;
+    const rUpd = spawnSync('bun', [CLI, '--lang', 'en', 'update', '--help'], {
+      cwd: work,
+      encoding: 'utf8',
+      env,
+      timeout: 20_000,
+    });
+    expect(rUpd.status).toBe(0);
+    expect(rUpd.stdout).toContain('CODD UPDATE');
+    expect(rUpd.stdout).not.toMatch(cjkRe);
+
+    const rLang = spawnSync('bun', [CLI, '--lang', 'en', 'lang', '--help'], {
+      cwd: work,
+      encoding: 'utf8',
+      env,
+      timeout: 20_000,
+    });
+    expect(rLang.status).toBe(0);
+    expect(rLang.stdout).toContain('CODD LANG');
+    expect(rLang.stdout).not.toMatch(cjkRe);
 
     const alignedChecks: ReadonlyArray<{
       stdout: string;

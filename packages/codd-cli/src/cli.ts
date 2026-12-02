@@ -69,7 +69,7 @@ const main = async (): Promise<number> => {
         toolName: 'codd',
         binName: 'codd',
         argv: stripped.argv,
-        flag: stripped.lang,
+        flag: stripped.lang ?? opts.lang,
         color: { stdout: hasColor(), stderr: hasStderrColor() },
       });
     }
@@ -88,6 +88,7 @@ const main = async (): Promise<number> => {
         toolName: 'codd',
         entryMetaUrl: import.meta.url,
         argv: opts.updateArgs ?? [],
+        ...(opts.lang !== undefined ? { locale } : {}),
       });
     }
 

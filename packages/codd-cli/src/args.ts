@@ -127,6 +127,60 @@ const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
   }
 };
 
+const extractLeadingLang = (
+  argv: string[],
+  locale: Locale,
+): { rest: string[]; lang?: LangPreference } => {
+  let i = 0;
+  let lang: LangPreference | undefined;
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg === '--lang') {
+      const next = argv[i + 1];
+      if (next === undefined || next.trim() === '' || next.startsWith('-')) {
+        throw new ConfigError(
+          t(
+            locale,
+            '参数 --lang 缺少取值 (可选值: system | en | zh)',
+            'Option --lang requires a value (expected: system | en | zh)',
+          ),
+        );
+      }
+      const parsed = parseLangPreference(next);
+      if (parsed === null) {
+        throw new ConfigError(
+          t(
+            locale,
+            `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
+            `Invalid --lang value "${next}" (expected: system | en | zh)`,
+          ),
+        );
+      }
+      lang = parsed;
+      i += 2;
+      continue;
+    }
+    if (arg.startsWith('--lang=')) {
+      const raw = takeInlineValue(arg, '--lang=', locale);
+      const parsed = parseLangPreference(raw);
+      if (parsed === null) {
+        throw new ConfigError(
+          t(
+            locale,
+            `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
+            `Invalid --lang value "${raw}" (expected: system | en | zh)`,
+          ),
+        );
+      }
+      lang = parsed;
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return { rest: argv.slice(i), ...(lang !== undefined ? { lang } : {}) };
+};
+
 export const parseCliArgs = (
   argv: string[],
   locale: Locale = 'zh',
@@ -142,15 +196,18 @@ export const parseCliArgs = (
     version: false,
   };
 
-  if (argv[0] === 'update') {
+  const leading = extractLeadingLang(argv, locale);
+  if (leading.rest[0] === 'update') {
     flags.update = true;
-    flags.updateArgs = argv.slice(1);
+    flags.updateArgs = leading.rest.slice(1);
+    if (leading.lang !== undefined) flags.lang = leading.lang;
     return flags;
   }
 
-  if (argv[0] === 'lang') {
+  if (leading.rest[0] === 'lang') {
     flags.langSubcommand = true;
-    flags.langArgs = argv.slice(1);
+    flags.langArgs = leading.rest.slice(1);
+    if (leading.lang !== undefined) flags.lang = leading.lang;
     return flags;
   }
 
