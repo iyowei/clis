@@ -135,6 +135,10 @@ function platformConfigPath(
         : home;
     return win32.join(base, 'AppData', 'Roaming', dirName, 'config.json');
   }
+  const xdg = env.XDG_CONFIG_HOME?.trim();
+  if (xdg !== undefined && xdg.startsWith('/')) {
+    return posix.join(xdg, dirName, 'config.json');
+  }
   return posix.join(home, '.config', dirName, 'config.json');
 }
 

@@ -96,6 +96,26 @@ describe('config v2 契约: 路径定位与常量', () => {
     });
     expect(
       resolveConfigPath({
+        platform: 'linux',
+        homedir: '/home/u',
+        env: { XDG_CONFIG_HOME: '/custom/xdg' },
+      }),
+    ).toEqual({
+      path: '/custom/xdg/sweep/config.json',
+      source: 'platform-default',
+    });
+    expect(
+      resolveConfigPath({
+        platform: 'darwin',
+        homedir: '/Users/u',
+        env: { XDG_CONFIG_HOME: 'relative/ignored' },
+      }),
+    ).toEqual({
+      path: '/Users/u/.config/sweep/config.json',
+      source: 'platform-default',
+    });
+    expect(
+      resolveConfigPath({
         platform: 'win32',
         homedir: 'C:\\Users\\u',
         env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' },
