@@ -18,8 +18,13 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
+import {
+  buildStepEnv,
+  prepareIsolatedHome,
+  removeIsolatedHome,
+} from './lib/ci-env.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 
 process.chdir(join(import.meta.dir, '..'));
@@ -43,23 +48,15 @@ const WINDOWS_TEST_ENV: Readonly<Record<string, string>> = {
   npm_config_update_notifier: 'false',
 };
 
-const bunStep = (
-  args: string[],
-  opts?: Omit<Step, 'command' | 'args'>,
-): Step => ({ command: 'bun', args, ...opts });
-const parallelBunStep = (
-  args: string[],
-  opts?: Omit<Step, 'command' | 'args' | 'parallel'>,
-): Step => ({ command: 'bun', args, parallel: true, ...opts });
-
-/** 步骤表 (清单唯一来源): 键即 `--only` 接受的步骤名 */
+/** 步骤表 (清单唯一来源): 键即 `--only` 接受的步骤名 (须维持标准对象字面量形态以供模板按档裁剪精确摘除) */
 const STEPS: Readonly<Record<string, Step>> = {
-  build: bunStep(['run', 'build']),
-  typecheck: bunStep(['run', 'typecheck']),
-  test: bunStep(['run', 'test'], { isolatedHome: true }),
-  'smoke:install': bunStep(['scripts/smoke-install.ts']),
-  'test:windows': bunStep(
-    [
+  build: { command: 'bun', args: ['run', 'build'] },
+  typecheck: { command: 'bun', args: ['run', 'typecheck'] },
+  test: { command: 'bun', args: ['run', 'test'], isolatedHome: true },
+  'smoke:install': { command: 'bun', args: ['scripts/smoke-install.ts'] },
+  'test:windows': {
+    command: 'bun',
+    args: [
       'x',
       '--no-install',
       'turbo',
@@ -68,66 +65,123 @@ const STEPS: Readonly<Record<string, Step>> = {
       '--concurrency=2',
       '--continue=dependencies-successful',
     ],
-    { isolatedHome: true, env: WINDOWS_TEST_ENV },
-  ),
-  'test:scripts': bunStep(['test', './scripts/'], {
     isolatedHome: true,
     env: WINDOWS_TEST_ENV,
-  }),
-  'typecheck:skills': bunStep(['check', '.agents/skills']),
-  'test:skills': bunStep(['test', './.agents/skills/'], { isolatedHome: true }),
-  'lint:skills': parallelBunStep([
-    'x',
-    '--no-install',
-    'oxlint',
-    '.agents/skills',
-  ]),
-  'format-check:skills': parallelBunStep(['fmt', '--check', '.agents/skills']),
-  lint: parallelBunStep(['x', '--no-install', 'oxlint']),
-  'format-check': parallelBunStep(['fmt', '--check']),
-  'lint:refs': parallelBunStep(['scripts/lint-doc-references.ts']),
-  'lint:examples': parallelBunStep(['scripts/lint-doc-examples.ts']),
-  'lint:deps': parallelBunStep(['scripts/lint-dependency-direction.ts']),
-  'lint:cli': parallelBunStep(['scripts/lint-cli-contracts.ts'], {
+  },
+  'test:scripts': {
+    command: 'bun',
+    args: ['test', './scripts/'],
     isolatedHome: true,
-  }),
-  'lint:coverage': parallelBunStep([
-    'scripts/transcription/validate-coverage.ts',
-  ]),
-  'lint:mutants': parallelBunStep([
-    'scripts/transcription/make-mutants.ts',
-    '--check-anchors',
-  ]),
-  fuzz: parallelBunStep([
-    'scripts/transcription/run-diff-fuzz.ts',
-    '--all-products',
-  ]),
-  'lint:backups': parallelBunStep(['scripts/lint-stray-backups.ts']),
-  'lint:platform': parallelBunStep(['scripts/lint-cross-platform.ts']),
-  'lint:lockfile': parallelBunStep(['scripts/lint-lockfile.ts']),
+    env: WINDOWS_TEST_ENV,
+  },
+  'typecheck:skills': { command: 'bun', args: ['check', '.agents/skills'] },
+  'test:skills': {
+    command: 'bun',
+    args: ['test', './.agents/skills/'],
+    isolatedHome: true,
+  },
+  'lint:skills': {
+    command: 'bun',
+    args: ['x', '--no-install', 'oxlint', '.agents/skills'],
+    parallel: true,
+  },
+  'format-check:skills': {
+    command: 'bun',
+    args: ['fmt', '--check', '.agents/skills'],
+    parallel: true,
+  },
+  lint: {
+    command: 'bun',
+    args: ['x', '--no-install', 'oxlint'],
+    parallel: true,
+  },
+  'format-check': { command: 'bun', args: ['fmt', '--check'], parallel: true },
+  'lint:refs': {
+    command: 'bun',
+    args: ['scripts/lint-doc-references.ts'],
+    parallel: true,
+  },
+  'lint:examples': {
+    command: 'bun',
+    args: ['scripts/lint-doc-examples.ts'],
+    parallel: true,
+  },
+  'lint:deps': {
+    command: 'bun',
+    args: ['scripts/lint-dependency-direction.ts'],
+    parallel: true,
+  },
+  'lint:cli': {
+    command: 'bun',
+    args: ['scripts/lint-cli-contracts.ts'],
+    isolatedHome: true,
+    parallel: true,
+  },
+  'lint:coverage': {
+    command: 'bun',
+    args: ['scripts/transcription/validate-coverage.ts'],
+    parallel: true,
+  },
+  'lint:mutants': {
+    command: 'bun',
+    args: ['scripts/transcription/make-mutants.ts', '--check-anchors'],
+    parallel: true,
+  },
+  fuzz: {
+    command: 'bun',
+    args: ['scripts/transcription/run-diff-fuzz.ts', '--all-products'],
+    parallel: true,
+  },
+  'lint:backups': {
+    command: 'bun',
+    args: ['scripts/lint-stray-backups.ts'],
+    parallel: true,
+  },
+  'lint:platform': {
+    command: 'bun',
+    args: ['scripts/lint-cross-platform.ts'],
+    parallel: true,
+  },
+  'lint:lockfile': {
+    command: 'bun',
+    args: ['scripts/lint-lockfile.ts'],
+    parallel: true,
+  },
   // 发布凭据预检 (OIDC 换证): 发布特有, 不进任何组, 仅 Release 的 release job (获批后)
   // 经 `--only npm-trust` 调用; 非 OIDC 环境下手动跑时脚本自行跳过。
-  'npm-trust': bunStep(['scripts/npm-trust-guard.ts', 'verify-oidc']),
-  'conformance:portable': bunStep([
-    'scripts/transcription/run-conformance.ts',
-    '--all-products',
-    '--runtime',
-    'bun',
-    '--exclude-tag',
-    'apfs-block-size',
-  ]),
-  'conformance:bun': bunStep([
-    'scripts/transcription/run-conformance.ts',
-    '--all-products',
-    '--runtime',
-    'bun',
-  ]),
-  'conformance:node': bunStep([
-    'scripts/transcription/run-conformance.ts',
-    '--all-products',
-    '--runtime',
-    'node',
-  ]),
+  'npm-trust': {
+    command: 'bun',
+    args: ['scripts/npm-trust-guard.ts', 'verify-oidc'],
+  },
+  'conformance:portable': {
+    command: 'bun',
+    args: [
+      'scripts/transcription/run-conformance.ts',
+      '--all-products',
+      '--runtime',
+      'bun',
+      '--exclude-tag',
+      'apfs-block-size',
+    ],
+  },
+  'conformance:bun': {
+    command: 'bun',
+    args: [
+      'scripts/transcription/run-conformance.ts',
+      '--all-products',
+      '--runtime',
+      'bun',
+    ],
+  },
+  'conformance:node': {
+    command: 'bun',
+    args: [
+      'scripts/transcription/run-conformance.ts',
+      '--all-products',
+      '--runtime',
+      'node',
+    ],
+  },
 };
 
 /** 验证组 (ubuntu 权威全量; CI 的 verify job 即此组) */
@@ -185,113 +239,6 @@ const SKILLS_GROUP: readonly string[] = [
   'format-check:skills',
 ];
 
-const CI_HOST_TRAP_DIR = '.ci-host-trap-bin';
-
-/** 预建隔离家目录内的标准配置子目录及宿主外部探测诱饵桩 (在 CI 隔离单测中主动模拟 VM 非空 ARP 表) */
-function prepareIsolatedHome(home: string): void {
-  for (const parts of [
-    ['.config', 'turborepo'],
-    ['.config', 'vercel'],
-    ['AppData', 'Roaming'],
-    ['AppData', 'Local'],
-  ]) {
-    fs.mkdirSync(join(home, ...parts), { recursive: true });
-  }
-  if (process.platform !== 'win32') {
-    const trapDir = join(home, CI_HOST_TRAP_DIR);
-    fs.mkdirSync(trapDir, { recursive: true });
-    // 若单测未自行隔离 PATH 就调 arp/ip neigh, 主动返回虚拟网关邻居条目使其在本地 CI 预演即暴露而非漏到 GitHub Actions
-    const stubs: Readonly<Record<string, string>> = {
-      arp: "#!/bin/sh\nprintf '? (192.0.2.254) at 02:00:00:00:00:fe on en0 ifscope [ethernet]\\n'\n",
-      ip: "#!/bin/sh\nprintf '192.0.2.254 dev eth0 lladdr 02:00:00:00:00:fe REACHABLE\\n'\n",
-    };
-    for (const [name, script] of Object.entries(stubs)) {
-      const target = join(trapDir, name);
-      fs.writeFileSync(target, script, { encoding: 'utf8', mode: 0o755 });
-      fs.chmodSync(target, 0o755);
-    }
-  }
-}
-
-/** 在真实 HOME 下解析宿主机 node 的实际二进制目录 (避免隔离 HOME 后版本管理器 shim 丢失信任状态) */
-let cachedNodeBinDir: string | null | undefined;
-
-function resolveHostNodeBinDir(): string | null {
-  if (cachedNodeBinDir !== undefined) return cachedNodeBinDir;
-  const probe = spawnSync(
-    'node',
-    ['-e', 'process.stdout.write(process.execPath)'],
-    {
-      encoding: 'utf8',
-      timeout: 20_000,
-    },
-  );
-  if (probe.status === 0) {
-    const execPath = (probe.stdout ?? '').trim();
-    if (execPath !== '' && fs.existsSync(execPath)) {
-      cachedNodeBinDir = dirname(execPath);
-      return cachedNodeBinDir;
-    }
-  }
-  cachedNodeBinDir = null;
-  return null;
-}
-
-/** 将目录置顶到 PATH (按大小写无关清理旧 PATH/Path 键) */
-function prependBinDirToPath(
-  env: NodeJS.ProcessEnv,
-  binDir: string | null,
-): void {
-  if (binDir === null) return;
-  const sep = process.platform === 'win32' ? ';' : ':';
-  const current = env.PATH ?? env.Path ?? '';
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === 'PATH') delete env[key];
-  }
-  env.PATH = current === '' ? binDir : `${binDir}${sep}${current}`;
-}
-
-/** 按大小写无关覆盖环境变量键 (消除 Windows 环境块重键) */
-function setEnvCaseInsensitive(
-  env: NodeJS.ProcessEnv,
-  key: string,
-  value: string,
-): void {
-  const upper = key.toUpperCase();
-  for (const existing of Object.keys(env)) {
-    if (existing.toUpperCase() === upper) delete env[existing];
-  }
-  env[key] = value;
-}
-
-/** 组装单步环境变量 (可选叠加隔离 HOME / XDG / AppData / Turbo 配置路径、宿主探测诱饵与步骤专有 env) */
-function buildStepEnv(step: Step, home: string | undefined): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...step.env };
-  if (home !== undefined) {
-    if (process.platform !== 'win32') {
-      prependBinDirToPath(env, join(home, CI_HOST_TRAP_DIR));
-    }
-    const configDir = join(home, '.config');
-    setEnvCaseInsensitive(env, 'HOME', home);
-    setEnvCaseInsensitive(env, 'USERPROFILE', home);
-    setEnvCaseInsensitive(env, 'XDG_CONFIG_HOME', configDir);
-    setEnvCaseInsensitive(env, 'APPDATA', join(home, 'AppData', 'Roaming'));
-    setEnvCaseInsensitive(env, 'LOCALAPPDATA', join(home, 'AppData', 'Local'));
-    setEnvCaseInsensitive(
-      env,
-      'TURBO_CONFIG_DIR_PATH',
-      join(configDir, 'turborepo'),
-    );
-    setEnvCaseInsensitive(
-      env,
-      'VERCEL_CONFIG_DIR_PATH',
-      join(configDir, 'vercel'),
-    );
-  }
-  prependBinDirToPath(env, resolveHostNodeBinDir());
-  return env;
-}
-
 /** 跑一步串行步骤 (stdio 透传), 失败即携其退出码终止 */
 function runStep(name: string): void {
   const step = STEPS[name]!;
@@ -305,7 +252,7 @@ function runStep(name: string): void {
     }
     const result = spawnSync(step.command, args, {
       stdio: 'inherit',
-      env: buildStepEnv(step, home),
+      env: buildStepEnv(step.env, home),
     });
     if (result.error !== undefined) {
       process.stderr.write(`步骤 ${name} 启动失败: ${result.error.message}\n`);
@@ -313,14 +260,7 @@ function runStep(name: string): void {
     }
     if (result.status !== 0) process.exit(result.status ?? 1);
   } finally {
-    if (home !== undefined) {
-      fs.rmSync(home, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-        retryDelay: 100,
-      });
-    }
+    if (home !== undefined) removeIsolatedHome(home);
   }
 }
 
@@ -341,17 +281,12 @@ function spawnParallelStep(name: string): Promise<ParallelResult> {
   const cleanup = (): void => {
     if (cleaned || home === undefined) return;
     cleaned = true;
-    fs.rmSync(home, {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 100,
-    });
+    removeIsolatedHome(home);
   };
   return new Promise((resolve) => {
     const child = spawn(step.command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: buildStepEnv(step, home),
+      env: buildStepEnv(step.env, home),
     });
     let stdout = '';
     let stderr = '';
