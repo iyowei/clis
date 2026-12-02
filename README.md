@@ -12,7 +12,7 @@ This repo started as a place to keep small utilities for repetitive daily tasks.
 
 In practice, this feels a lot like putting AI as a natural-language layer on top of Apple's `osascript`. Instead of writing walls of prompts to micromanage every step, or wrapping every tool in a long-running MCP server, I put the deterministic work into solid CLIs and add just a thin slice of Skills on top. That pushes AI cleanly up to the natural-language control layer, and it works remarkably well. It pays off on overhead too: loading a stack of MCP tool schemas into every turn burns context tokens whether the model calls them or not, and gives me extra background servers to babysit. With a CLI, an agent just runs `--help` when it actually needs a tool. Just as important, humans and agents share the exact same interface: I can read what the model ran, replay it verbatim, or drop it straight into a shell script or CI job instead of maintaining a separate black-box protocol for AI.
 
-Safety is the main reason. Telling a model in a prompt to be careful is never enough on its own, so I enforce the hard limits in the tools themselves. Before `sweep` touches disk, its 6 built-in presets verify project anchors, reject symlinks, default to a dry preview until `--yes` is passed, and move files to the OS trash without ever falling back to permanent deletion on failure. `codd` forbids hand-written `overrides` in `deploy.json`, derives cache sizes, connection limits, and oplog sizing strictly from hardware formulas, locks an instance fingerprint to prevent name collisions, and supports `--dry-run` checks before writing artifacts. `fan` enforces a `65°C` thermal speed floor that ramps automatically under load, routes post-setup speed changes through a local Unix socket (protocol `v=1` with a strict allowlist) so a running root daemon removes repeated `sudo` prompts, and outputs `--json` for live streams and structured errors.
+Safety is the main reason. Telling a model in a prompt to be careful is never enough on its own, so I enforce the hard limits in the tools themselves. Before `sweep` touches disk, its 6 built-in presets verify project anchors, reject symlinks, and default to a dry preview until `--yes` is passed (built-in build-artifact presets delete directly by default and can be switched to `action: "trash"`, while custom `rules` default to the OS trash, and trash mode never falls back to permanent deletion on failure). `codd` forbids hand-written `overrides` in `deploy.json`, derives cache sizes, connection limits, and oplog sizing strictly from hardware formulas, locks an instance fingerprint to prevent name collisions, and supports `--dry-run` checks before writing artifacts. `fan` enforces a `65°C` thermal speed floor that ramps automatically under load, routes post-setup speed changes through a local Unix socket (protocol `v=1` with a strict allowlist) so a running root daemon removes repeated `sudo` prompts, and outputs `--json` for live streams and structured errors.
 
 The other two tools follow the same line. `wake` keeps its `doctor` probe strictly read-only alongside `--json` and non-interactive `--yes` / `--no-wait` flags, while `create-clis` scaffolds repos non-interactively via `--yes`, `--tier`, `--no-git`, and `--no-install`, refuses to overwrite non-empty directories, and runs built-in leftover and formatting checks before finishing. Every CLI in this workspace exposes uniform `--json` output and structured error payloads verified by `lint:cli`. That split is also codified in this repo's `.agents/skills/determinism-audit` (an engineering audit skill that separates deterministic script steps from model reasoning): leave probabilistic reasoning to the AI, and hand deterministic execution to the CLI.
 
@@ -63,16 +63,16 @@ curl \
     -s -- \
     --tool codd
 
-# with custom remote URLs
+# with custom remote URLs (use only a self-hosted or trusted mirror: payloads and checksums share this base URL)
 curl \
   -fsSL \
-  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/codd-cli/install.sh \
+  https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/codd-cli/install.sh \
   | sh \
     -s -- \
     --installer-url \
-      https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.sh \
+      https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/install.sh \
     --bun-url \
-      https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download \
+      https://mirror.example.com/https://github.com/oven-sh/bun/releases/latest/download \
     --registry \
       https://registry.npmmirror.com
 ```
@@ -93,12 +93,12 @@ irm `
   https://raw.githubusercontent.com/iyowei/clis/main/install.ps1 `
   | iex
 
-# with custom remote URLs
-$env:CODD_INSTALLER_URL = "https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.ps1"
-$env:CODD_BUN_URL = "https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download"
+# with custom remote URLs (use only a self-hosted or trusted mirror)
+$env:CODD_INSTALLER_URL = "https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/install.ps1"
+$env:CODD_BUN_URL = "https://mirror.example.com/https://github.com/oven-sh/bun/releases/latest/download"
 $env:CODD_REGISTRY = "https://registry.npmmirror.com"
 irm `
-  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/codd-cli/install.ps1 `
+  https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/codd-cli/install.ps1 `
   | iex
 ```
 

@@ -276,6 +276,8 @@ export function computeStandaloneCleanupTargets(
   const willRemoveRuntime =
     !hasOtherApps &&
     isWithinDir(origin.runtimeDir, origin.dataDir) &&
+    normalizeSlashes(origin.runtimeDir).toLowerCase() !==
+      normalizeSlashes(origin.dataDir).toLowerCase() &&
     pathExists(origin.runtimeDir);
 
   return {

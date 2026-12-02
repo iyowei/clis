@@ -50,13 +50,13 @@ wget \
 # 自定义远程下载地址
 curl \
   -fsSL \
-  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.sh \
+  https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.sh \
   | sh \
     -s -- \
     --installer-url \
-      https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.sh \
+      https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/install.sh \
     --bun-url \
-      https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download \
+      https://mirror.example.com/https://github.com/oven-sh/bun/releases/latest/download \
     --registry \
       https://registry.npmmirror.com
 ```
@@ -70,11 +70,11 @@ irm `
   | iex
 
 # 自定义远程下载地址
-$env:SWEEP_INSTALLER_URL = "https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.ps1"
-$env:SWEEP_BUN_URL = "https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download"
+$env:SWEEP_INSTALLER_URL = "https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/install.ps1"
+$env:SWEEP_BUN_URL = "https://mirror.example.com/https://github.com/oven-sh/bun/releases/latest/download"
 $env:SWEEP_REGISTRY = "https://registry.npmmirror.com"
 irm `
-  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.ps1 `
+  https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/sweep-cli/install.ps1 `
   | iex
 ```
 

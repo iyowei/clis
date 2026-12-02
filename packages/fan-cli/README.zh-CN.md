@@ -56,13 +56,13 @@ wget \
 # 自定义远程下载地址 (将入口包装脚本、仓根主安装器、Bun 与 npm 源均切换至镜像)
 curl \
   -fsSL \
-  https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/install.sh \
+  https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/fan-cli/install.sh \
   | sh \
     -s -- \
     --installer-url \
-      https://gh-proxy.com/https://raw.githubusercontent.com/iyowei/clis/main/install.sh \
+      https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/install.sh \
     --bun-url \
-      https://gh-proxy.com/https://github.com/oven-sh/bun/releases/latest/download \
+      https://mirror.example.com/https://github.com/oven-sh/bun/releases/latest/download \
     --registry \
       https://registry.npmmirror.com
 ```

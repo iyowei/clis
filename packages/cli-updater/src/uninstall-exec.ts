@@ -145,8 +145,26 @@ export function executeStandaloneUninstall(
       normalizeSlashes(targets.dataDir).toLowerCase() &&
     fsOps.pathExists(targets.appDir)
   ) {
-    fsOps.rmDirRecursive(targets.appDir);
-    removedPaths.push(targets.appDir);
+    try {
+      fsOps.rmDirRecursive(targets.appDir);
+      removedPaths.push(targets.appDir);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+        warnings.push(
+          t(
+            locale,
+            `应用目录正被其他进程占用 (${code}), 关闭占用终端后可手动删除: ${targets.appDir}`,
+            `App directory is locked (${code}); close active terminals and remove manually: ${targets.appDir}`,
+          ),
+        );
+      } else {
+        throw err;
+      }
+    }
   }
 
   if (targets.willRemoveRuntime) {

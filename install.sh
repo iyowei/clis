@@ -17,21 +17,75 @@ FROM_TARBALL=""
 EXPLICIT_NO_PATH=""
 UNINSTALL=0
 ASSUME_YES=0
+LANG_ARG="${CLIS_LANG:-}"
+IS_EN=0
+
+resolve_installer_lang() {
+  _raw_lang="${LANG_ARG:-${LC_ALL:-${LANG:-}}}"
+  case "$_raw_lang" in
+    en|en_*|en-*|EN|EN_*|EN-*) IS_EN=1 ;;
+    *) IS_EN=0 ;;
+  esac
+}
+
+resolve_installer_lang
 
 say() {
   printf '%s\n' "$*"
 }
 
 warn() {
-  printf '警告: %s\n' "$*" >&2
+  if [ "$IS_EN" -eq 1 ]; then
+    printf 'Warning: %s\n' "$*" >&2
+  else
+    printf '警告: %s\n' "$*" >&2
+  fi
 }
 
 die() {
-  printf '错误: %s\n' "$*" >&2
+  if [ "$IS_EN" -eq 1 ]; then
+    printf 'Error: %s\n' "$*" >&2
+  else
+    printf '错误: %s\n' "$*" >&2
+  fi
   exit 1
 }
 
 print_help() {
+  if [ "$IS_EN" -eq 1 ]; then
+    cat <<'EOF'
+clis unified one-click installer (macOS / Linux)
+
+Usage:
+  install.sh [tool] [options]
+  curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/install.sh | sh -s -- codd
+
+Supported tools:
+  codd         @iyowei/codd-cli      Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
+  create-clis  create-clis           Standalone clis collection repository scaffolder
+  sweep        @iyowei/sweep-cli     Multi-toolchain workspace cleaner
+  fan          @iyowei/fan-cli       macOS AppleSMC fan monitor & controller (macOS only)
+  wake         @iyowei/wake-cli      Subnet-aware Wake-on-LAN & SSH relay CLI
+
+Options:
+  --tool <name>             CLI tool to install (or pass as first positional arg, e.g. install.sh codd)
+  --version <ver>           Target CLI version or dist-tag (default: latest)
+  --installer-url <url>     Custom URL for the unified installer script (used by per-tool wrappers)
+  --bun-url <url>           Custom private Bun download URL (.zip URL / release dir / {file} template)
+  --registry <url>          Custom npm registry URL for CLI & deps (default: https://registry.npmjs.org)
+  --from-tarball <path|url> Skip registry and install from a local .tgz or direct tarball URL
+  --no-path                 Skip PATH guidance output
+  --uninstall               Uninstall the specified tool (delegates to `<cli> uninstall --yes` when available)
+  --lang <zh|en>            Installer output language (default: auto from CLIS_LANG / LANG)
+  -y, --yes                 Non-interactive confirmation
+  -h, --help                Show this help message
+
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+  <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
+  <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
+EOF
+    return 0
+  fi
   cat <<'EOF'
 clis 统一一键安装脚本 (macOS / Linux)
 
@@ -40,8 +94,8 @@ clis 统一一键安装脚本 (macOS / Linux)
   curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/install.sh | sh -s -- codd
 
 支持工具:
-  codd         @iyowei/codd-cli      全栈开发环境自动编排器 (Podman / K8s / Helm / MongoDB)
-  create-clis  create-clis           生成标准化 TypeScript + Bun CLI 仓库
+  codd         @iyowei/codd-cli      模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
+  create-clis  create-clis           独立 clis 集合仓脚手架生成器
   sweep        @iyowei/sweep-cli     通用多技术栈工作区清理器
   fan          @iyowei/fan-cli       macOS 风扇查看与手动控制器 (仅 macOS)
   wake         @iyowei/wake-cli      跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
@@ -54,13 +108,14 @@ clis 统一一键安装脚本 (macOS / Linux)
   --registry <url>          自定义 npm 软件源地址, 用于下载目标 CLI 及依赖 (默认: https://registry.npmjs.org)
   --from-tarball <path|url> 跳过 npm 源, 直接从本地 .tgz 文件或下载直链安装目标 CLI 压缩包 (如 npm pack 产物)
   --no-path                 跳过 PATH 配置引导提示
-  --uninstall               卸载指定工具 (所有工具全部卸载后自动清理私有 Bun)
+  --uninstall               卸载指定工具 (优先委托 `<cli> uninstall --yes` 完整清理守护与配置)
+  --lang <zh|en>            安装脚本界面语言 (默认按 CLIS_LANG / LANG 自动检测)
   -y, --yes                 非交互自动确认
   -h, --help                显示此帮助信息
 
 环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
   <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
-  <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH
+  <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
 EOF
 }
 
@@ -133,6 +188,17 @@ parse_args() {
         UNINSTALL=1
         shift
         ;;
+      --lang)
+        [ "$#" -ge 2 ] || die "--lang requires a value (zh | en)"
+        LANG_ARG="$2"
+        resolve_installer_lang
+        shift 2
+        ;;
+      --lang=*)
+        LANG_ARG="${1#--lang=}"
+        resolve_installer_lang
+        shift
+        ;;
       -y|--yes)
         ASSUME_YES=1
         shift
@@ -164,42 +230,68 @@ prompt_tool_if_needed() {
   [ -n "$TOOL_ARG" ] && return 0
 
   if [ -z "${CI:-}" ] && [ -z "${CLIS_NON_INTERACTIVE:-}" ] && [ "$ASSUME_YES" -eq 0 ]; then
+    _tty_out=""
     if [ -t 0 ]; then
-      printf '\n请选择要安装的 CLI 工具:\n'
-      printf '  1) fan          (macOS 风扇查看与手动控制)\n'
-      printf '  2) codd         (全栈开发环境编排器)\n'
-      printf '  3) create-clis  (monorepo 包脚手架生成)\n'
-      printf '  4) sweep        (多技术栈磁盘清理器)\n'
-      printf '  5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)\n'
-      printf '输入序号 [1-5]: '
-      read -r _choice || true
+      _tty_out="stdout"
     elif [ -r /dev/tty ]; then
-      printf '\n请选择要安装的 CLI 工具:\n' >/dev/tty
-      printf '  1) fan          (macOS 风扇查看与手动控制)\n' >/dev/tty
-      printf '  2) codd         (全栈开发环境编排器)\n' >/dev/tty
-      printf '  3) create-clis  (monorepo 包脚手架生成)\n' >/dev/tty
-      printf '  4) sweep        (多技术栈磁盘清理器)\n' >/dev/tty
-      printf '  5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)\n' >/dev/tty
-      printf '输入序号 [1-5]: ' >/dev/tty
-      read -r _choice </dev/tty || true
+      _tty_out="/dev/tty"
+    fi
+
+    if [ -n "$_tty_out" ]; then
+      if [ "$IS_EN" -eq 1 ]; then
+        _menu_text="
+Select a CLI tool to install:
+  1) codd         (Template-driven MongoDB 9.0 provisioning generator)
+  2) create-clis  (Standalone clis collection repository scaffolder)
+  3) sweep        (Multi-toolchain workspace cleaner)
+  4) fan          (macOS AppleSMC fan monitor & controller)
+  5) wake         (Subnet-aware Wake-on-LAN & SSH relay CLI)
+Enter choice [1-5]: "
+      else
+        _menu_text="
+请选择要安装的 CLI 工具:
+  1) codd         (模板化 MongoDB 9.0 部署装配器)
+  2) create-clis  (独立 clis 集合仓脚手架生成器)
+  3) sweep        (多技术栈工作区清理器)
+  4) fan          (macOS 风扇查看与手动控制)
+  5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)
+输入序号 [1-5]: "
+      fi
+      if [ "$_tty_out" = "stdout" ]; then
+        printf '%s' "$_menu_text"
+        read -r _choice || true
+      else
+        printf '%s' "$_menu_text" >/dev/tty
+        read -r _choice </dev/tty || true
+      fi
     else
       _choice=""
     fi
 
     case "${_choice:-}" in
-      1|fan) TOOL_ARG="fan" ;;
-      2|codd) TOOL_ARG="codd" ;;
-      3|create-clis) TOOL_ARG="create-clis" ;;
-      4|sweep) TOOL_ARG="sweep" ;;
+      1|codd) TOOL_ARG="codd" ;;
+      2|create-clis) TOOL_ARG="create-clis" ;;
+      3|sweep) TOOL_ARG="sweep" ;;
+      4|fan) TOOL_ARG="fan" ;;
       5|wake) TOOL_ARG="wake" ;;
       "") ;;
-      *) die "无效选择: $_choice" ;;
+      *)
+        if [ "$IS_EN" -eq 1 ]; then
+          die "Invalid selection: $_choice"
+        else
+          die "无效选择: $_choice"
+        fi
+        ;;
     esac
   fi
 
   if [ -z "$TOOL_ARG" ]; then
     _hint_url="${EXPLICIT_INSTALLER_URL:-${CLIS_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}}"
-    die "未指定工具名称。请传 --tool <fan|codd|create-clis|sweep|wake>，例如:
+    if [ "$IS_EN" -eq 1 ]; then
+      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake>, for example:
+  curl -fsSL ${_hint_url} | sh -s -- --tool codd"
+    fi
+    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake>, 例如:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
   fi
 }
@@ -679,25 +771,7 @@ extract_zip_file() {
   _zip="$1"
   _dest="$2"
   mkdir -p "$_dest"
-  if command -v unzip >/dev/null 2>&1; then
-    if _entries=$(unzip -Z1 "$_zip" 2>/dev/null); then
-      _old_ifs="$IFS"
-      IFS='
-'
-      for _entry in $_entries; do
-        case "$_entry" in
-          /*|\\*|..|../*|*/../*|*/..|*"\\.."*|*"..\\"*)
-            IFS="$_old_ifs"
-            die "拒绝不安全的 Bun 压缩包路径条目: $_entry"
-            ;;
-        esac
-      done
-      IFS="$_old_ifs"
-    fi
-    unzip -q -o "$_zip" -d "$_dest"
-  elif [ "$HOST_OS" = "darwin" ] && command -v ditto >/dev/null 2>&1; then
-    ditto -x -k "$_zip" "$_dest"
-  elif command -v python3 >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import zipfile' >/dev/null 2>&1; then
     python3 -c '
 import os, sys, zipfile
 zpath, dest = sys.argv[1], os.path.realpath(sys.argv[2])
@@ -715,10 +789,48 @@ with zipfile.ZipFile(zpath) as zf:
             raise RuntimeError("Zip-Slip blocked: " + info.filename)
     zf.extractall(dest)
 ' "$_zip" "$_dest"
+  elif command -v unzip >/dev/null 2>&1; then
+    _listing=$(unzip -Z -l "$_zip" 2>/dev/null || true)
+    if printf '%s\n' "$_listing" | awk '$1 ~ /^l/ { found=1; exit 0 } END { exit !found }'; then
+      die "拒绝包含符号链接条目的 Bun 压缩包"
+    fi
+    _entries=$(unzip -Z1 "$_zip" 2>/dev/null || true)
+    [ -n "$_entries" ] || die "无法预检 Bun 压缩包条目清单"
+    _old_ifs="$IFS"
+    IFS='
+'
+    for _entry in $_entries; do
+      case "$_entry" in
+        /*|\\*|..|../*|*/../*|*/..|*"\\.."*|*"..\\"*)
+          IFS="$_old_ifs"
+          die "拒绝不安全的 Bun 压缩包路径条目: $_entry"
+          ;;
+      esac
+    done
+    IFS="$_old_ifs"
+    unzip -q -o "$_zip" -d "$_dest"
   elif command -v tar >/dev/null 2>&1; then
+    _tar_v=$(tar -tvf "$_zip" 2>/dev/null || true)
+    if printf '%s\n' "$_tar_v" | awk '$1 ~ /^[lh]/ { found=1; exit 0 } END { exit !found }'; then
+      die "拒绝包含符号链接/硬链接条目的 Bun 压缩包"
+    fi
+    _tar_entries=$(tar -tf "$_zip" 2>/dev/null || true)
+    [ -n "$_tar_entries" ] || die "无法预检 Bun 压缩包条目清单"
+    _old_ifs="$IFS"
+    IFS='
+'
+    for _entry in $_tar_entries; do
+      case "$_entry" in
+        /*|\\*|..|../*|*/../*|*/..|*"\\.."*|*"..\\"*)
+          IFS="$_old_ifs"
+          die "拒绝不安全的 Bun 压缩包路径条目: $_entry"
+          ;;
+      esac
+    done
+    IFS="$_old_ifs"
     tar -xf "$_zip" -C "$_dest"
   else
-    die "系统缺少 unzip / ditto / python3 / tar, 无法解压 $_zip"
+    die "系统缺少 python3 / unzip / tar, 无法安全预检并解压 $_zip"
   fi
   _found_link=$(find "$_dest" -type l 2>/dev/null | head -n 1 || true)
   if [ -n "$_found_link" ]; then
@@ -952,14 +1064,15 @@ const checksumOk = (h) => {
 };
 const parsePax = (d) => {
   const out = {};
-  const txt = Buffer.from(d).toString("utf8");
   let c = 0;
-  while (c < txt.length) {
-    const sp = txt.indexOf(" ", c);
-    if (sp <= c) break;
-    const len = Number.parseInt(txt.slice(c, sp), 10);
-    if (!Number.isFinite(len) || len <= 0) break;
-    const rec = txt.slice(sp + 1, c + len);
+  while (c < d.length) {
+    let sp = c;
+    while (sp < d.length && d[sp] !== 0x20) sp += 1;
+    if (sp <= c || sp >= d.length) break;
+    const len = Number.parseInt(Buffer.from(d.subarray(c, sp)).toString("ascii"), 10);
+    if (!Number.isFinite(len) || len <= sp - c + 1) break;
+    const end = Math.min(d.length, c + len);
+    const rec = Buffer.from(d.subarray(sp + 1, end)).toString("utf8");
     const eq = rec.indexOf("=");
     if (eq > 0) out[rec.slice(0, eq)] = rec.slice(eq + 1).replace(/\n$/, "");
     c += len;
@@ -1043,15 +1156,16 @@ if (
   throw new Error("压缩包结构不完整 (缺少 bin/" + entryFile + ", bin/bunfig.toml 或 dist/" + distFile + ")");
 }
 const manifestPath = path.join(absRoot, "dist", "manifest.json");
-if (fs.existsSync(manifestPath)) {
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  if (!manifest || manifest.schemaVersion !== 1 || typeof manifest.cliSha256 !== "string") {
-    throw new Error("产物清单 dist/manifest.json 格式无效");
-  }
-  const actualCliSha = crypto.createHash("sha256").update(fs.readFileSync(distTarget)).digest("hex");
-  if (actualCliSha !== manifest.cliSha256) {
-    throw new Error("产物 dist/" + distFile + " SHA-256 与 dist/manifest.json 不符");
-  }
+if (!fs.existsSync(manifestPath)) {
+  throw new Error("压缩包缺少必需产物清单 dist/manifest.json");
+}
+const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+if (!manifest || manifest.schemaVersion !== 1 || typeof manifest.cliSha256 !== "string") {
+  throw new Error("产物清单 dist/manifest.json 格式无效");
+}
+const actualCliSha = crypto.createHash("sha256").update(fs.readFileSync(distTarget)).digest("hex");
+if (actualCliSha !== manifest.cliSha256) {
+  throw new Error("产物 dist/" + distFile + " SHA-256 与 dist/manifest.json 不符");
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
@@ -1166,6 +1280,18 @@ EOF
 }
 
 perform_uninstall() {
+  # 优先委托已安装 CLI 自带的 `<cli> uninstall --yes`, 确保同步清理守护进程 (如 fan LaunchDaemon) 与 ~/.config/<tool>
+  if [ -x "$BIN_PATH" ] && [ -f "$APP_DIR/.clis-install.json" ]; then
+    if "$BIN_PATH" uninstall --yes && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
+      return 0
+    fi
+    if [ "$IS_EN" -eq 1 ]; then
+      warn "Delegated '$BIN_NAME uninstall --yes' did not remove all install files; falling back to direct file cleanup (user configs or background daemons may require manual cleanup)."
+    else
+      warn "委托执行 $BIN_NAME uninstall --yes 未完成清理, 回退为直接清理安装文件 (用户配置或后台守护可能需要手动清理)。"
+    fi
+  fi
+
   _removed=0
   if [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then
     rm -f "$BIN_PATH"

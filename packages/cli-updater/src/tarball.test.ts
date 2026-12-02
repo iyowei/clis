@@ -15,12 +15,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
+import { parseStandaloneInstallMarker } from './standalone-marker.ts';
 import {
   downloadAndVerifyTarball,
   extractNpmTarball,
   verifyExtractedCliBundle,
   verifyTarballDigest,
 } from './tarball.ts';
+import { computeStandaloneCleanupTargets } from './uninstall-plan.ts';
 
 interface BuildTarInputEntry {
   name: string;
@@ -264,6 +266,93 @@ describe('extractNpmTarball 安全解包', () => {
     const badDir = makeTempDir();
     extractNpmTarball(badTgz, badDir);
     expect(verifyExtractedCliBundle(badDir, 'create-clis').ok).toBe(false);
+
+    // 缺失 dist/manifest.json 必须拒绝 (防省略清单旁路)
+    const noManifestTgz = buildTestTgz([
+      { name: 'package/dist/create-clis.js', content: cliCode },
+    ]);
+    const noManifestDir = makeTempDir();
+    extractNpmTarball(noManifestTgz, noManifestDir);
+    expect(verifyExtractedCliBundle(noManifestDir, 'create-clis')).toEqual({
+      ok: false,
+      reason: 'missing dist/manifest.json',
+    });
+  });
+
+  test('PAX 多字节 UTF-8 路径按字节偏移切片不损坏后续记录', () => {
+    const utf8Path = 'package/dist/中文目录/路径-测试.txt';
+    const paxPayload = Buffer.concat([
+      encodePaxRecord('path', utf8Path),
+      encodePaxRecord('size', '9'),
+    ]);
+    const chunks = [
+      writeTarHeader({
+        name: 'PaxHeader/utf8',
+        size: paxPayload.length,
+        type: 'x',
+        mode: 0o644,
+      }),
+      padTarBlock(paxPayload),
+      writeTarHeader({
+        name: 'package/dist/fallback.txt',
+        size: 0,
+        type: '0',
+        mode: 0o644,
+      }),
+      padTarBlock(Buffer.from('utf8-pass', 'utf8')),
+      Buffer.alloc(1024, 0),
+    ];
+    const dest = makeTempDir();
+    extractNpmTarball(gzipSync(Buffer.concat(chunks)), dest);
+    expect(
+      readFileSync(join(dest, 'dist', '中文目录', '路径-测试.txt'), 'utf8'),
+    ).toBe('utf8-pass');
+  });
+
+  test('standalone-marker 校验 binPath 文件名匹配 tool 且禁止 runtimeDir === dataDir', () => {
+    const base = {
+      schemaVersion: 1,
+      method: 'script',
+      tool: 'codd',
+      packageName: '@iyowei/codd-cli',
+      dataDir: '/Users/demo/.local/share/clis',
+      appDir: '/Users/demo/.local/share/clis/apps/codd',
+      runtimeDir: '/Users/demo/.local/share/clis/runtime',
+      binPath: '/Users/demo/.local/bin/codd',
+    };
+    expect(parseStandaloneInstallMarker(JSON.stringify(base))).not.toBeNull();
+    expect(
+      parseStandaloneInstallMarker(
+        JSON.stringify({ ...base, binPath: '/Users/demo/.bashrc' }),
+      ),
+    ).toBeNull();
+    expect(
+      parseStandaloneInstallMarker(
+        JSON.stringify({ ...base, runtimeDir: base.dataDir }),
+      ),
+    ).toBeNull();
+    expect(
+      parseStandaloneInstallMarker(
+        JSON.stringify({ ...base, appDir: base.dataDir }),
+      ),
+    ).toBeNull();
+
+    const targets = computeStandaloneCleanupTargets(
+      {
+        kind: 'standalone',
+        tool: 'codd',
+        packageName: '@iyowei/codd-cli',
+        dataDir: base.dataDir,
+        appDir: base.appDir,
+        runtimeDir: base.dataDir,
+        binPath: base.binPath,
+        packageRoot: base.appDir,
+        reason: 'standalone',
+      },
+      () => [],
+      () => true,
+    );
+    expect(targets.willRemoveRuntime).toBe(false);
   });
 });
 
@@ -295,5 +384,23 @@ describe('verifyTarballDigest 与 downloadAndVerifyTarball', () => {
     });
     expect(crossOriginDl.ok).toBe(true);
     expect(capturedAuth).toBeNull();
+
+    // 流式读取超限时提前中断并返回 invalid-response (不依赖全量 arrayBuffer 缓冲)
+    let chunksPulled = 0;
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(64));
+      },
+    });
+    const overLimit = await downloadAndVerifyTarball({
+      tarballUrl: 'https://cdn.example.com/huge.tgz',
+      integrity: sha512,
+      maxBytes: 100,
+      fetchFn: async () => new Response(hugeStream, { status: 200 }),
+    });
+    expect(overLimit.ok).toBe(false);
+    if (!overLimit.ok) expect(overLimit.code).toBe('invalid-response');
+    expect(chunksPulled).toBeLessThanOrEqual(3);
   });
 });

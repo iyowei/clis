@@ -77,11 +77,24 @@ function normalizeCanonicalPath(rawPath: string): string {
   return resolved.replaceAll('\\', '/').replace(/\/+$/, '');
 }
 
-function isSubPathOrEqual(childPath: string, parentPath: string): boolean {
+function isStrictSubPath(childPath: string, parentPath: string): boolean {
   const child = normalizeCanonicalPath(childPath).toLowerCase();
   const parent = normalizeCanonicalPath(parentPath).toLowerCase();
-  if (child === '' || parent === '') return false;
-  return child === parent || child.startsWith(`${parent}/`);
+  if (child === '' || parent === '' || child === parent) return false;
+  return child.startsWith(`${parent}/`);
+}
+
+function isExpectedBinName(binPath: string, tool: string): boolean {
+  const norm = normalizeCanonicalPath(binPath);
+  const slash = norm.lastIndexOf('/');
+  const base = (slash >= 0 ? norm.slice(slash + 1) : norm).toLowerCase();
+  const expected = tool.toLowerCase();
+  return (
+    base === expected ||
+    base === `${expected}.cmd` ||
+    base === `${expected}.bat` ||
+    base === `${expected}.exe`
+  );
 }
 
 function hasTraversalSegment(rawPath: string): boolean {
@@ -128,8 +141,9 @@ export function parseStandaloneInstallMarker(
   const paths = [dataDir, appDir, runtimeDir, binPath];
   if (
     paths.some((p) => !isAbsoluteAnyFlavor(p) || hasTraversalSegment(p)) ||
-    !isSubPathOrEqual(appDir, dataDir) ||
-    !isSubPathOrEqual(runtimeDir, dataDir)
+    !isStrictSubPath(appDir, dataDir) ||
+    !isStrictSubPath(runtimeDir, dataDir) ||
+    !isExpectedBinName(binPath, tool)
   ) {
     return null;
   }

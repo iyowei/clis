@@ -162,12 +162,18 @@ describe('standalone 脚本安装态 self-update 闭环', () => {
       packageName: '@iyowei/codd-cli',
       version: '1.4.0',
     });
+    const cliCode = 'console.log("codd-1.5.0");\n';
+    const cliSha = createHash('sha256').update(cliCode).digest('hex');
     const tgz = buildMinimalTgz({
       'package.json': JSON.stringify({
         name: '@iyowei/codd-cli',
         version: '1.5.0',
       }),
-      'dist/cli.js': 'console.log("codd-1.5.0");\n',
+      'dist/cli.js': cliCode,
+      'dist/manifest.json': JSON.stringify({
+        schemaVersion: 1,
+        cliSha256: cliSha,
+      }),
       'bin/bunfig.toml': 'telemetry = false\n',
     });
     const integrity = `sha512-${createHash('sha512').update(tgz).digest('base64')}`;

@@ -364,10 +364,23 @@ export async function performStandaloneUpgrade(
     try {
       renameWithRetry(stagingDir, meta.packageRoot);
     } catch (swapError) {
+      let rollbackOk = false;
       try {
         renameWithRetry(backupDir, meta.packageRoot);
+        rollbackOk = true;
       } catch {
-        // 回滚失败交由外层错误信息暴露
+        rollbackOk = false;
+      }
+      if (!rollbackOk) {
+        const swapMsg =
+          swapError instanceof Error ? swapError.message : String(swapError);
+        throw new Error(
+          t(
+            locale,
+            `${swapMsg}; 自动回滚亦失败, 旧版本完整备份保留于 ${backupDir}, 请手动移回 ${meta.packageRoot}`,
+            `${swapMsg}; automatic rollback also failed — previous backup is preserved at ${backupDir}, move it back to ${meta.packageRoot}`,
+          ),
+        );
       }
       throw swapError;
     }

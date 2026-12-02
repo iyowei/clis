@@ -23,13 +23,61 @@ param(
   [switch]$NoPath,
   [switch]$Uninstall,
   [switch]$Yes,
+  [string]$Lang = '',
   [Alias('h')]
   [switch]$Help
 )
 
 $ErrorActionPreference = 'Stop'
 
+$rawLang = if (-not [string]::IsNullOrWhiteSpace($Lang)) {
+  $Lang.Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:CLIS_LANG)) {
+  $env:CLIS_LANG.Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:LC_ALL)) {
+  $env:LC_ALL.Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:LANG)) {
+  $env:LANG.Trim()
+} else {
+  ''
+}
+$script:IsEn = ($rawLang -match '^(?i)en($|[_.-])')
+
 function Write-Help {
+  if ($script:IsEn) {
+    @'
+clis unified one-click installer (Windows PowerShell)
+
+Usage:
+  .\install.ps1 [options]
+  $env:CLIS_TOOL="codd"; irm https://raw.githubusercontent.com/iyowei/clis/main/install.ps1 | iex
+
+Supported tools:
+  codd         @iyowei/codd-cli      Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
+  create-clis  create-clis           Standalone clis collection repository scaffolder
+  sweep        @iyowei/sweep-cli     Multi-toolchain workspace cleaner
+  fan          @iyowei/fan-cli       macOS only (exits with unsupported platform message on Windows)
+  wake         @iyowei/wake-cli      Subnet-aware Wake-on-LAN & SSH relay CLI
+
+Options:
+  -Tool <name>                CLI tool to install (or set CLIS_TOOL env var)
+  -Version <ver>              Target CLI version or dist-tag (default: latest)
+  -InstallerUrl <url>         Custom URL for the unified installer script (used by per-tool wrappers)
+  -BunUrl <url>               Custom private Bun download URL (.zip URL / release dir / {file} template)
+  -Registry <url>             Custom npm registry URL for CLI & deps (default: https://registry.npmjs.org)
+  -FromTarball <path|url>     Skip registry and install from a local .tgz or direct tarball URL
+  -NoPath                     Skip updating user PATH
+  -Uninstall                  Uninstall the specified tool (delegates to `<cli> uninstall --yes` when available)
+  -Lang <zh|en>               Installer output language (default: auto from CLIS_LANG / LANG)
+  -Yes                        Non-interactive confirmation
+  -Help                       Show this help message
+
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+  <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
+  <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
+'@ | Write-Output
+    return
+  }
   @'
 clis 统一一键安装脚本 (Windows PowerShell)
 
@@ -38,9 +86,9 @@ clis 统一一键安装脚本 (Windows PowerShell)
   $env:CLIS_TOOL="codd"; irm https://raw.githubusercontent.com/iyowei/clis/main/install.ps1 | iex
 
 支持工具:
-  codd         @iyowei/codd-cli      全栈开发环境自动编排器 (Podman / K8s / Helm / MongoDB)
-  create-clis  create-clis           在 iyowei/clis 仓内生成标准化 TypeScript + Bun CLI 包
-  sweep        @iyowei/sweep-cli     通用多技术栈磁盘清理与缓存治理器
+  codd         @iyowei/codd-cli      模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
+  create-clis  create-clis           独立 clis 集合仓脚手架生成器
+  sweep        @iyowei/sweep-cli     通用多技术栈工作区清理器
   fan          @iyowei/fan-cli       仅支持 macOS (Windows 将直接提示不支持并中止)
   wake         @iyowei/wake-cli      跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
 
@@ -52,19 +100,24 @@ clis 统一一键安装脚本 (Windows PowerShell)
   -Registry <url>             自定义 npm 软件源地址, 用于下载目标 CLI 及依赖 (默认: https://registry.npmjs.org)
   -FromTarball <path|url>     跳过 npm 源, 直接从本地 .tgz 文件或下载直链安装目标 CLI 压缩包 (如 npm pack 产物)
   -NoPath                     跳过写入用户环境变量 PATH
-  -Uninstall                  卸载指定工具 (所有工具清空后同步回收私有 Bun)
+  -Uninstall                  卸载指定工具 (优先委托 `<cli> uninstall --yes` 完整清理配置)
+  -Lang <zh|en>               安装脚本界面语言 (默认按 CLIS_LANG / LANG 自动检测)
   -Yes                        非交互自动确认
   -Help                       显示帮助
 
 环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
   <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
-  <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH
+  <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
 '@ | Write-Output
 }
 
 function Fail-Install {
   param([string]$Message)
-  [Console]::Error.WriteLine("错误: $Message")
+  if ($script:IsEn) {
+    [Console]::Error.WriteLine("Error: $Message")
+  } else {
+    [Console]::Error.WriteLine("错误: $Message")
+  }
   exit 1
 }
 
@@ -168,13 +221,23 @@ function Prompt-ToolIfNeeded {
     try {
       if ($Host.UI -and $Host.UI.RawUI) {
         Write-Host ''
-        Write-Host '请选择要安装的 CLI 工具:'
-        Write-Host '  1) codd         (全栈开发环境编排器)'
-        Write-Host '  2) create-clis  (monorepo 包脚手架生成)'
-        Write-Host '  3) sweep        (多技术栈磁盘清理器)'
-        Write-Host '  4) fan          (仅 macOS 可用)'
-        Write-Host '  5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)'
-        $choice = Read-Host '输入序号 [1-5]'
+        if ($script:IsEn) {
+          Write-Host 'Select a CLI tool to install:'
+          Write-Host '  1) codd         (Template-driven MongoDB 9.0 provisioning generator)'
+          Write-Host '  2) create-clis  (Standalone clis collection repository scaffolder)'
+          Write-Host '  3) sweep        (Multi-toolchain workspace cleaner)'
+          Write-Host '  4) fan          (macOS only)'
+          Write-Host '  5) wake         (Subnet-aware Wake-on-LAN & SSH relay CLI)'
+          $choice = Read-Host 'Enter choice [1-5]'
+        } else {
+          Write-Host '请选择要安装的 CLI 工具:'
+          Write-Host '  1) codd         (模板化 MongoDB 9.0 部署装配器)'
+          Write-Host '  2) create-clis  (独立 clis 集合仓脚手架生成器)'
+          Write-Host '  3) sweep        (多技术栈工作区清理器)'
+          Write-Host '  4) fan          (仅 macOS 可用)'
+          Write-Host '  5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)'
+          $choice = Read-Host '输入序号 [1-5]'
+        }
         switch ($choice.Trim()) {
           '1' { return 'codd' }
           'codd' { return 'codd' }
@@ -435,9 +498,45 @@ function Install-PrivateBun {
     Fail-Install "私有 Bun 下载包 SHA-256 校验失败 (期望: $expectedSha, 实际: $actualSha)"
   }
 
-  Write-Output '✓ Bun SHA-256 校验通过, 正在解压...'
+  Write-Output '✓ Bun SHA-256 校验通过, 正在安全预检并解压...'
   $unpackDir = Join-Path $dlDir 'unpacked'
-  Expand-Archive -LiteralPath $zipPath -DestinationPath $unpackDir -Force
+  New-Item -ItemType Directory -Path $unpackDir -Force | Out-Null
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $unpackFull = [System.IO.Path]::GetFullPath($unpackDir)
+  if (-not $unpackFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+    $unpackFull += [System.IO.Path]::DirectorySeparatorChar
+  }
+  $zipArchive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+  try {
+    foreach ($entry in $zipArchive.Entries) {
+      $normName = $entry.FullName.Replace('\', '/')
+      if ($normName.StartsWith('/') -or ($normName -match '^[A-Za-z]:') -or (($normName -split '/') -contains '..')) {
+        Fail-Install "拒绝不安全的 Bun 压缩包路径条目: $($entry.FullName)"
+      }
+      $unixMode = (($entry.ExternalAttributes -shr 16) -band 0xF000)
+      if ($unixMode -eq 0xA000) {
+        Fail-Install "拒绝包含符号链接条目的 Bun 压缩包: $($entry.FullName)"
+      }
+      $destPath = [System.IO.Path]::GetFullPath((Join-Path $unpackDir $entry.FullName))
+      if (-not $destPath.StartsWith($unpackFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Fail-Install "Zip-Slip 拦截: $($entry.FullName)"
+      }
+    }
+    foreach ($entry in $zipArchive.Entries) {
+      $destPath = [System.IO.Path]::GetFullPath((Join-Path $unpackDir $entry.FullName))
+      if ($entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\')) {
+        New-Item -ItemType Directory -Path $destPath -Force | Out-Null
+        continue
+      }
+      $parentDir = [System.IO.Path]::GetDirectoryName($destPath)
+      if ($parentDir) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+      }
+      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+    }
+  } finally {
+    $zipArchive.Dispose()
+  }
   $reparseHit = Get-ChildItem -LiteralPath $unpackDir -Recurse -Force -ErrorAction SilentlyContinue |
     Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint } |
     Select-Object -First 1
@@ -554,14 +653,15 @@ const checksumOk = (h) => {
 };
 const parsePax = (d) => {
   const out = {};
-  const txt = Buffer.from(d).toString("utf8");
   let c = 0;
-  while (c < txt.length) {
-    const sp = txt.indexOf(" ", c);
-    if (sp <= c) break;
-    const len = Number.parseInt(txt.slice(c, sp), 10);
-    if (!Number.isFinite(len) || len <= 0) break;
-    const rec = txt.slice(sp + 1, c + len);
+  while (c < d.length) {
+    let sp = c;
+    while (sp < d.length && d[sp] !== 0x20) sp += 1;
+    if (sp <= c || sp >= d.length) break;
+    const len = Number.parseInt(Buffer.from(d.subarray(c, sp)).toString("ascii"), 10);
+    if (!Number.isFinite(len) || len <= sp - c + 1) break;
+    const end = Math.min(d.length, c + len);
+    const rec = Buffer.from(d.subarray(sp + 1, end)).toString("utf8");
     const eq = rec.indexOf("=");
     if (eq > 0) out[rec.slice(0, eq)] = rec.slice(eq + 1).replace(/\n$/, "");
     c += len;
@@ -645,15 +745,16 @@ if (
   throw new Error("Incomplete CLI package archive (missing bin/" + entryFile + ", bin/bunfig.toml, or dist/" + distFile + ")");
 }
 const manifestPath = path.join(absRoot, "dist", "manifest.json");
-if (fs.existsSync(manifestPath)) {
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  if (!manifest || manifest.schemaVersion !== 1 || typeof manifest.cliSha256 !== "string") {
-    throw new Error("Invalid dist/manifest.json schema");
-  }
-  const actualCliSha = crypto.createHash("sha256").update(fs.readFileSync(distTarget)).digest("hex");
-  if (actualCliSha !== manifest.cliSha256) {
-    throw new Error("Artifact SHA-256 mismatch with dist/manifest.json");
-  }
+if (!fs.existsSync(manifestPath)) {
+  throw new Error("Missing required dist/manifest.json in tarball");
+}
+const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+if (!manifest || manifest.schemaVersion !== 1 || typeof manifest.cliSha256 !== "string") {
+  throw new Error("Invalid dist/manifest.json schema");
+}
+const actualCliSha = crypto.createHash("sha256").update(fs.readFileSync(distTarget)).digest("hex");
+if (actualCliSha !== manifest.cliSha256) {
+  throw new Error("Artifact SHA-256 mismatch with dist/manifest.json");
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
@@ -882,6 +983,14 @@ function Invoke-ClisInstall {
   $BinPath = Join-Path $BinDir "$($spec.BinName).cmd"
 
   if ($Uninstall) {
+    $markerFile = Join-Path $AppDir '.clis-install.json'
+    if ((Test-Path -LiteralPath $BinPath -PathType Leaf) -and (Test-Path -LiteralPath $markerFile -PathType Leaf)) {
+      & $BinPath uninstall --yes
+      if ($LASTEXITCODE -eq 0 -and (-not (Test-Path -LiteralPath $AppDir)) -and (-not (Test-Path -LiteralPath $BinPath))) {
+        exit 0
+      }
+      [Console]::Error.WriteLine("警告: 委托执行 $($spec.BinName) uninstall --yes 未完成清理, 回退为直接清理安装文件。")
+    }
     $removed = $false
     if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
       Remove-Item -LiteralPath $BinPath -Force

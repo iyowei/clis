@@ -326,6 +326,58 @@ export function verifyTarballDigest(
   };
 }
 
+async function readResponseWithLimit(
+  response: Response,
+  maxBytes: number,
+  locale: Locale,
+): Promise<
+  | { ok: true; bytes: Buffer }
+  | { ok: false; code: 'invalid-response'; message: string }
+> {
+  const overLimit = (size: number) => ({
+    ok: false as const,
+    code: 'invalid-response' as const,
+    message: t(
+      locale,
+      `安装包体积超出安全上限 (${size} > ${maxBytes} 字节)`,
+      `Tarball size exceeds limit (${size} > ${maxBytes} bytes)`,
+    ),
+  });
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declaredLen = Number.parseInt(contentLengthHeader.trim(), 10);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return overLimit(declaredLen);
+    }
+  }
+  if (response.body === null || typeof response.body.getReader !== 'function') {
+    const rawBuf = Buffer.from(await response.arrayBuffer());
+    return rawBuf.length > maxBytes
+      ? overLimit(rawBuf.length)
+      : { ok: true, bytes: rawBuf };
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return overLimit(totalBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return { ok: true, bytes: Buffer.concat(chunks, totalBytes) };
+}
+
 /** 下载 tarball 并完成签名摘要校验 (仅同源附带 authToken, 绝不跨域名泄漏) */
 export async function downloadAndVerifyTarball(input: {
   tarballUrl: string;
@@ -408,18 +460,9 @@ export async function downloadAndVerifyTarball(input: {
     };
   }
 
-  const rawBuf = Buffer.from(await response.arrayBuffer());
-  if (rawBuf.length > maxBytes) {
-    return {
-      ok: false,
-      code: 'invalid-response',
-      message: t(
-        locale,
-        `安装包体积超出安全上限 (${rawBuf.length} > ${maxBytes} 字节)`,
-        `Tarball size exceeds limit (${rawBuf.length} > ${maxBytes} bytes)`,
-      ),
-    };
-  }
+  const bodyRes = await readResponseWithLimit(response, maxBytes, locale);
+  if (!bodyRes.ok) return bodyRes;
+  const rawBuf = bodyRes.bytes;
 
   const digestCheck = verifyTarballDigest(
     rawBuf,

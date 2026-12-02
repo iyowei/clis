@@ -73,14 +73,22 @@ function isZeroBlock(block: Uint8Array): boolean {
 
 function parsePaxRecords(data: Uint8Array): Record<string, string> {
   const out: Record<string, string> = {};
-  const text = Buffer.from(data).toString('utf8');
   let cursor = 0;
-  while (cursor < text.length) {
-    const spaceIdx = text.indexOf(' ', cursor);
-    if (spaceIdx <= cursor) break;
-    const recLen = Number.parseInt(text.slice(cursor, spaceIdx), 10);
-    if (!Number.isFinite(recLen) || recLen <= 0) break;
-    const record = text.slice(spaceIdx + 1, cursor + recLen);
+  while (cursor < data.length) {
+    let spaceIdx = cursor;
+    while (spaceIdx < data.length && data[spaceIdx] !== 0x20) {
+      spaceIdx += 1;
+    }
+    if (spaceIdx <= cursor || spaceIdx >= data.length) break;
+    const lenText = Buffer.from(data.subarray(cursor, spaceIdx)).toString(
+      'ascii',
+    );
+    const recLen = Number.parseInt(lenText, 10);
+    if (!Number.isFinite(recLen) || recLen <= spaceIdx - cursor + 1) break;
+    const recEnd = Math.min(data.length, cursor + recLen);
+    const record = Buffer.from(data.subarray(spaceIdx + 1, recEnd)).toString(
+      'utf8',
+    );
     const eqIdx = record.indexOf('=');
     if (eqIdx > 0) {
       const key = record.slice(0, eqIdx);
@@ -315,30 +323,31 @@ export function verifyExtractedCliBundle(
   }
 
   const manifestPath = join(absRoot, 'dist', 'manifest.json');
-  if (existsSync(manifestPath)) {
-    try {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-        schemaVersion?: unknown;
-        cliSha256?: unknown;
-      };
-      if (
-        manifest.schemaVersion !== 1 ||
-        typeof manifest.cliSha256 !== 'string'
-      ) {
-        return { ok: false, reason: 'invalid dist/manifest.json schema' };
-      }
-      const actualSha = createHash('sha256')
-        .update(readFileSync(join(absRoot, 'dist', matchedBundle)))
-        .digest('hex');
-      if (actualSha !== manifest.cliSha256) {
-        return {
-          ok: false,
-          reason: `dist/${matchedBundle} SHA-256 mismatch with dist/manifest.json`,
-        };
-      }
-    } catch {
-      return { ok: false, reason: 'corrupt dist/manifest.json' };
+  if (!existsSync(manifestPath)) {
+    return { ok: false, reason: 'missing dist/manifest.json' };
+  }
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      schemaVersion?: unknown;
+      cliSha256?: unknown;
+    };
+    if (
+      manifest.schemaVersion !== 1 ||
+      typeof manifest.cliSha256 !== 'string'
+    ) {
+      return { ok: false, reason: 'invalid dist/manifest.json schema' };
     }
+    const actualSha = createHash('sha256')
+      .update(readFileSync(join(absRoot, 'dist', matchedBundle)))
+      .digest('hex');
+    if (actualSha !== manifest.cliSha256) {
+      return {
+        ok: false,
+        reason: `dist/${matchedBundle} SHA-256 mismatch with dist/manifest.json`,
+      };
+    }
+  } catch {
+    return { ok: false, reason: 'corrupt dist/manifest.json' };
   }
 
   return { ok: true, bundleRel: `dist/${matchedBundle}` };
