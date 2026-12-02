@@ -1,3 +1,10 @@
+# create-clis [1.13.0](https://github.com/iyowei/clis/compare/create-clis@1.12.0...create-clis@1.13.0) (2026-12-02)
+
+
+### Features
+
+* 为 create-clis 接入 uninstall 子命令并校准产物体积上限 ([aad015f](https://github.com/iyowei/clis/commit/aad015fc96015546b606b9bb3f590da2b6d9f8b8))
+
 # create-clis [1.12.0](https://github.com/iyowei/clis/compare/create-clis@1.11.2...create-clis@1.12.0) (2026-12-02)
 
 
