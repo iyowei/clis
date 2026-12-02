@@ -256,6 +256,22 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
     '本仓一键安装 E2E 测试夹具; 随 install.sh / install.ps1 不进脚手架模板',
   ),
   excl(
+    '.github/workflows/homebrew-tap.yml',
+    '本仓 iyowei/homebrew-tap 自动同步工作流; 不进脚手架模板',
+  ),
+  excl(
+    'scripts/homebrew-formula.ts',
+    '本仓 iyowei/homebrew-tap Formula 生成与同步脚本; 不进脚手架模板',
+  ),
+  excl(
+    'scripts/homebrew-formula.test.ts',
+    '本仓 Homebrew Formula 生成核心单测; 不进脚手架模板',
+  ),
+  excl(
+    'scripts/lib/homebrew-formula-core.ts',
+    '本仓 Homebrew Formula 确定性渲染与资格盘点核心; 不进脚手架模板',
+  ),
+  excl(
     'packages/sweep-cli/install.sh',
     '本仓 sweep 产品独立一键安装封装; 不进脚手架模板',
   ),

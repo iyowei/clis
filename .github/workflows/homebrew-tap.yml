@@ -1,0 +1,73 @@
+name: Sync Homebrew Tap
+
+on:
+  workflow_run:
+    workflows: ['CI & Release']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (generate and print diff without pushing)'
+        required: false
+        default: false
+        type: boolean
+      tool:
+        description: 'Optional single CLI tool name (e.g. fan / sweep / codd)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-tap-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check HOMEBREW_TAP_TOKEN availability
+        id: guard
+        env:
+          HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" != "true" ]; then
+              echo "ERROR: secrets.HOMEBREW_TAP_TOKEN is not configured." >&2
+              exit 1
+            fi
+            echo "HOMEBREW_TAP_TOKEN not configured; skipping Homebrew tap sync."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.guard.outputs.skip != 'true'
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.guard.outputs.skip != 'true'
+        with:
+          bun-version-file: package.json
+
+      - name: Sync Homebrew formulas to iyowei/homebrew-tap
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          args=(sync --tap-repo iyowei/homebrew-tap --verify-ruby)
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "${{ inputs.tool }}" ]; then
+            args+=(--tool "${{ inputs.tool }}")
+          fi
+          bun scripts/homebrew-formula.ts "${args[@]}"

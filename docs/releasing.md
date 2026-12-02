@@ -196,3 +196,28 @@ npm view @iyowei/<cli-pkg> version dist-tags --registry=https://registry.npmjs.o
 | 推送 `main` 后 `release` job 被跳过未进审批       | `.github/workflows/release.yml` 的 `checks` (`verify-windows` 等) 未全绿                     | 点进失败的 `checks` job 查看具体报错 (即使是其它 workspace 包的兼容用例挂红也会阻塞整条发布链)                                                |
 | `npm pack` 打包多出 `README*.bak` 或备份文件      | npm 会强制打包包根目录的 `README*` / `LICENSE*` 文件                                         | 备份一律放在仓库外 `~/tmp/repo_backups/`, 切勿留在 `packages/*/` 下 (`bun run lint:backups` 会拦截)                                           |
 | `prepare` 阶段 `npm version` 报 `ETARGET`         | npm v11 默认 `workspaces-update=true` 在子包升版后触发 Arborist reify 拉取兄弟包精确钉死版本 | 保持根 `.npmrc` 的 `workspaces-update=false` 与 `release.yml` 的 `npm_config_workspaces_update: 'false'` (`lint-lockfile.test.ts` 已常驻守护) |
+
+---
+
+## 6. Homebrew Tap (`iyowei/homebrew-tap`) 初始化与自动同步
+
+本仓采用「轻量 npm tarball + `depends_on "bun"`」分发模式 (不打几十 MB 单二进制, 零依赖 CLI 在 Homebrew 沙箱内全离线安装), 通过 [homebrew-formula.ts](../scripts/homebrew-formula.ts) 与 [.github/workflows/homebrew-tap.yml](../.github/workflows/homebrew-tap.yml) 维持与 npm 发版的单向同步:
+
+1. **查看当前符合资格的 CLI 包** (自动筛选已公开发布且零运行期依赖的 CLI, 如 `fan` / `sweep` / `codd`; 待 `wake` 首发后自动纳入):
+   ```shell
+   bun scripts/homebrew-formula.ts list
+   ```
+2. **本地生成并校核 Formula 语法** (拉取 npm 最新 `.tgz`, 校验 SRI/SHA-1 后算 SHA-256 并跑 `ruby -c`; 加 `--from-local` 可零网络离线预览):
+   ```shell
+   bun scripts/homebrew-formula.ts generate --out-dir /tmp/homebrew-tap-preview --with-readme --verify-ruby
+   ```
+3. **一次性初始化远端 Tap 仓库与自动同步**:
+   - 在 GitHub 创建公开仓库 `iyowei/homebrew-tap` (默认分支 `main`);
+   - 生成仅对 `iyowei/homebrew-tap` 有 `Contents: Read and write` 权限的 Fine-grained PAT, 写入本仓 `iyowei/clis` 的 Actions Secret `HOMEBREW_TAP_TOKEN`;
+   - 手动在 GitHub Actions 触发 `Sync Homebrew Tap` (`workflow_dispatch`), 或在本机执行:
+     ```shell
+     HOMEBREW_TAP_TOKEN=<token> bun scripts/homebrew-formula.ts sync --tap-repo iyowei/homebrew-tap --verify-ruby
+     ```
+   - 配置完成后, 每次 `CI & Release` 发版成功时 `.github/workflows/homebrew-tap.yml` 会自动同步最新 Formula 至 `iyowei/homebrew-tap` (无版本变化零提交; 未配 `HOMEBREW_TAP_TOKEN` 时自动跳过不阻断 CI)。
+4. **终端用户自更新协同**:
+   - 经 Homebrew 安装的 CLI 在运行 `<cli> update` 时, 内联的 `@iyowei/cli-updater` 会自动识别 Cellar 路径并读取 `INSTALL_RECEIPT.json` 内的 `source.tap`, 执行 `brew upgrade <tap>/<formula>` (强制重装为 `brew reinstall`) 并在升级后经 `opt/<formula>/libexec/package.json` 核验生效版本。
