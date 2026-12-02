@@ -123,8 +123,9 @@ npm create clis -- my-tool --tier core
 
 ## 遵循的社区最佳实践
 
-`create-clis` 遵循社区公认的五项 CLI 规范:
+`create-clis` 遵循以下六项 CLI 规范:
 
+- **AI Agent 友好与确定性执行**: 支持 `--yes` 零交互生成、`--tier` / `--no-git` / `--no-install` 显式控制以及结构化 `--json` 输出与错误载荷, 拒绝覆盖已存在且非空的目录; 生成流程内置原仓词汇残留扫描与格式化自检, 失败保留现场并返回非零退出码。
 - **[clig.dev](https://clig.dev)**: 交互提示与 `--yes` 自动化双通道并行、非 TTY 安全防挂死、`stdout`/`stderr` 分流与当场精准校验反馈。
 - **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、通过 `--` 终止选项解析 (`create-clis -- update`) 及 `kebab-case` 长选项 (`--no-git` / `--no-install`)。
 - **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 纯文本降级。

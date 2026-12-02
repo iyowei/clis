@@ -123,8 +123,9 @@ A published version is proof, not a promise: it generated a complete project, in
 
 ## Standards & Best Practices
 
-`create-clis` follows five community CLI standards:
+`create-clis` follows six CLI standards:
 
+- **AI-Agent Friendly & Deterministic Execution**: supports zero-prompt scaffolding via `--yes` along with `--tier`, `--no-git`, `--no-install`, and structured `--json` output and error payloads; refuses to overwrite existing non-empty directories, and runs built-in leftover and formatting checks before finishing, leaving partial output intact with a non-zero exit code on failure.
 - **[clig.dev](https://clig.dev)**: interactive prompts paired with `--yes` automation, non-TTY safe behavior, `stdout`/`stderr` separation, and spot-on validation feedback.
 - **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `--` end-of-options parsing (`create-clis -- update`), and `kebab-case` flags (`--no-git`, `--no-install`).
 - **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and non-TTY plain-text fallback.

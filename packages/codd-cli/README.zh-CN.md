@@ -20,7 +20,15 @@
 
 ## 安装
 
-### 1. 一键脚本安装 (无需预装 Node / Bun)
+### 1. Homebrew (macOS / Linux)
+
+通过官方 Tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) 安装, 自动关联 Homebrew `bun` 运行时:
+
+```shell
+brew install iyowei/tap/codd
+```
+
+### 2. 一键脚本安装 (无需预装 Node / Bun)
 
 自动探测系统 `bun` 或 `node >= 22.18.0`; 若均缺失则自动安装隔离私有 Bun。无法直连海外网络时可显式传 `--installer-url`、`--bun-url`、`--registry`、`--from-tarball`, 或设环境变量 `CODD_INSTALLER_URL` / `CODD_BUN_URL` / `CODD_REGISTRY`:
 
@@ -70,7 +78,7 @@ irm `
   | iex
 ```
 
-### 2. 免安装体验
+### 3. 免安装体验
 
 ```shell
 # 使用 bun
@@ -80,14 +88,14 @@ bunx @iyowei/codd-cli
 npx @iyowei/codd-cli
 ```
 
-### 3. 全局安装 (日常使用推荐)
+### 4. 全局安装 (npm / bun)
 
 ```shell
 npm install -g @iyowei/codd-cli
 bun install -g @iyowei/codd-cli
 ```
 
-### 4. 本地源码运行 (开发或纯 Bun 无 Node 环境)
+### 5. 本地源码运行 (开发或纯 Bun 无 Node 环境)
 
 **macOS / Linux**:
 
@@ -184,8 +192,9 @@ codd update
 
 ## 遵循的社区最佳实践
 
-`codd` 遵循社区公认的五项 CLI 规范:
+`codd` 遵循以下六项 CLI 规范:
 
+- **AI Agent 友好与确定性执行**: 禁止在 `deploy.json` 手写 `overrides`, 缓存、连接数与 oplog 全由硬件公式确定性算出; 自动绑定唯一实例指纹防重名冲突; 支持清单驱动的非交互生成、`--dry-run` 落盘前校验、结构化 `--json` 输出与错误载荷, 退出码明确, 也可直接调用 `@iyowei/codd` 可编程 API。
 - **[clig.dev](https://clig.dev)**: `stdout`/`stderr` 分流、面向人类的 4 步交互向导兼顾非 TTY / `--dry-run` 自动化安全、完整的 `--help` 与即时输入校验反馈。
 - **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、通过 `--` 终止选项解析 (如 `codd -- -staging.json`) 以及清晰退出码 (`0` / `1` / `130`)。
 - **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与双流各自 `isTTY` 自动去色降级。

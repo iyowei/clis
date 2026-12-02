@@ -20,7 +20,15 @@ This package is a thin CLI shell (argument parser, interactive 4-step terminal w
 
 ## Installation
 
-### 1. One-click script (no Node / Bun prerequisite)
+### 1. Homebrew (macOS / Linux)
+
+Installs from the official tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) using Homebrew's `bun` runtime:
+
+```shell
+brew install iyowei/tap/codd
+```
+
+### 2. One-click script (no Node / Bun prerequisite)
 
 Automatically picks existing `bun` or `node >= 22.18.0`, or installs an isolated private Bun runtime. Supports custom remote URLs via `--installer-url`, `--bun-url`, `--registry`, `--from-tarball`, or `CODD_*` environment variables:
 
@@ -70,7 +78,7 @@ irm `
   | iex
 ```
 
-### 2. Zero install (quick trial)
+### 3. Zero install (quick trial)
 
 ```shell
 # with bun
@@ -80,14 +88,14 @@ bunx @iyowei/codd-cli
 npx @iyowei/codd-cli
 ```
 
-### 3. Global install (recommended)
+### 4. Global install (npm / bun)
 
 ```shell
 npm install -g @iyowei/codd-cli
 bun install -g @iyowei/codd-cli
 ```
 
-### 4. From source (development or bun-only without node)
+### 5. From source (development or bun-only without node)
 
 **macOS / Linux**:
 
@@ -184,8 +192,9 @@ codd update
 
 ## Standards & Best Practices
 
-`codd` follows five community CLI standards:
+`codd` follows six CLI standards:
 
+- **AI-Agent Friendly & Deterministic Execution**: forbids hand-written `overrides` in `deploy.json`, deriving cache, connection, and oplog settings strictly from hardware formulas; binds a unique instance fingerprint to prevent name collisions; supports non-interactive manifest runs, `--dry-run` validation before writing files, structured `--json` output and error payloads, predictable exit codes, and direct programmatic use via `@iyowei/codd`.
 - **[clig.dev](https://clig.dev)**: `stdout` vs. `stderr` separation, interactive wizard with non-TTY safe defaults (`init` / `--dry-run`), `-h` / `--help` everywhere, and actionable validation feedback.
 - **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `--` end-of-options (e.g. `codd -- -staging.json`), and standard `0` / `1` / `130` exit codes.
 - **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and independent `stdout`/`stderr` `isTTY` checks without relying on color alone.

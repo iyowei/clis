@@ -20,7 +20,15 @@ This CLI is a thin interactive and rendering shell over the programmable API pac
 
 ## Installation
 
-### 1. One-click script (no Node / Bun prerequisite)
+### 1. Homebrew (macOS / Linux)
+
+Installs from the official tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) using Homebrew's `bun` runtime:
+
+```shell
+brew install iyowei/tap/sweep
+```
+
+### 2. One-click script (no Node / Bun prerequisite)
 
 Automatically picks existing `bun` or `node >= 22.18.0`, or installs an isolated private Bun runtime. Supports custom remote URLs via `--installer-url`, `--bun-url`, `--registry`, `--from-tarball`, or `SWEEP_*` environment variables:
 
@@ -70,7 +78,7 @@ irm `
   | iex
 ```
 
-### 2. Zero install (quick trial)
+### 3. Zero install (quick trial)
 
 ```shell
 # with bun
@@ -80,14 +88,14 @@ bunx @iyowei/sweep-cli
 npx @iyowei/sweep-cli
 ```
 
-### 3. Global install (recommended)
+### 4. Global install (npm / bun)
 
 ```shell
 npm install -g @iyowei/sweep-cli
 bun install -g @iyowei/sweep-cli
 ```
 
-### 4. From source (development or bun-only without node)
+### 5. From source (development or bun-only without node)
 
 **macOS / Linux**:
 
@@ -246,8 +254,9 @@ For the complete threat model and honest residual-risk ledger, see [Safety Guard
 
 ## Standards & Best Practices
 
-`sweep` follows five community CLI standards:
+`sweep` follows six CLI standards:
 
+- **AI-Agent Friendly & Deterministic Execution**: all 6 built-in presets verify project anchors and reject symlinks, defaulting to dry preview until `--yes` is passed; rules move targets to the OS trash and never downgrade to permanent deletion on failure; supports structured `--json` output and error payloads, predictable exit codes, and the `@iyowei/sweep` programmable API.
 - **[clig.dev](https://clig.dev)**: preview-by-default safety (`--yes` required for mutations), strict non-TTY prompt refusal, `stdout` vs. `stderr` separation, and actionable guidance.
 - **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--older-than`), and clean `0` / `1` exit codes.
 - **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and non-TTY plain-text fallback without relying on color alone.

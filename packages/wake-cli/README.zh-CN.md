@@ -189,8 +189,9 @@ wake update --check
 
 ## 遵循的社区最佳实践
 
-`wake` 遵循社区公认的五项 CLI 规范:
+`wake` 遵循以下六项 CLI 规范:
 
+- **AI Agent 友好与确定性执行**: 提供严格只读的 `doctor` 诊断探针、结构化 `--json` 输出与错误载荷, 排查状态零写入副作用; 支持 `--yes` / `--no-wait` 免交互参数与明确退出码, 跳板机链路走 `BatchMode=yes` 防密码弹窗卡死, 也可直接通过 `@iyowei/wake` 编程调用。
 - **[clig.dev](https://clig.dev)**: 只读 `doctor` 体检、`BatchMode=yes` 无交互中继兼容、`--yes` / `--force` 脚本化支持与高可读故障排错提示。
 - **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`--` 终止选项解析与 `kebab-case` 长选项 (`--local-only` / `--no-local-fallback`)。
 - **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 纯文本降级。

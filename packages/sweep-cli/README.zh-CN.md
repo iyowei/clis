@@ -20,7 +20,15 @@
 
 ## 安装
 
-### 1. 一键脚本安装 (无需预装 Node / Bun)
+### 1. Homebrew (macOS / Linux)
+
+通过官方 Tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) 安装, 自动关联 Homebrew `bun` 运行时:
+
+```shell
+brew install iyowei/tap/sweep
+```
+
+### 2. 一键脚本安装 (无需预装 Node / Bun)
 
 自动探测系统 `bun` 或 `node >= 22.18.0`; 若均缺失则自动安装隔离私有 Bun。无法直连海外网络时可显式传 `--installer-url`、`--bun-url`、`--registry`、`--from-tarball`, 或设环境变量 `SWEEP_INSTALLER_URL` / `SWEEP_BUN_URL` / `SWEEP_REGISTRY`:
 
@@ -70,7 +78,7 @@ irm `
   | iex
 ```
 
-### 2. 免安装体验
+### 3. 免安装体验
 
 ```shell
 # 使用 bun
@@ -80,14 +88,14 @@ bunx @iyowei/sweep-cli
 npx @iyowei/sweep-cli
 ```
 
-### 3. 全局安装 (日常使用推荐)
+### 4. 全局安装 (npm / bun)
 
 ```shell
 npm install -g @iyowei/sweep-cli
 bun install -g @iyowei/sweep-cli
 ```
 
-### 4. 本地源码运行 (开发或纯 Bun 无 Node 环境)
+### 5. 本地源码运行 (开发或纯 Bun 无 Node 环境)
 
 **macOS / Linux**:
 
@@ -247,8 +255,9 @@ sweep --help
 
 ## 遵循的社区最佳实践
 
-`sweep` 遵循社区公认的五项 CLI 规范:
+`sweep` 遵循以下六项 CLI 规范:
 
+- **AI Agent 友好与确定性执行**: 6 类预设均校验项目锚点防误删并拒绝符号链接, 默认预览且须显式传 `--yes` 才执行清理; 规则默认移入回收站且失败绝不降级永久删除; 支持结构化 `--json` 输出与错误载荷, 配合明确退出码与 `@iyowei/sweep` 可编程 API, 把防误删护栏写死在代码中。
 - **[clig.dev](https://clig.dev)**: 默认仅安全预览 (显式传 `--yes` 才清理)、非 TTY 无配置直接拒行并指引、`stdout`/`stderr` 分流与清晰错误修复提示。
 - **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长选项 (`--older-than`) 与一致 `0` / `1` 退出码。
 - **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 纯文本降级, 关键状态不单靠颜色传递。

@@ -4,7 +4,17 @@
 
 **English** | [中文](README.zh-CN.md)
 
-A collection of command-line tools for my day-to-day development, managed as a monorepo — each tool ships as a symmetric pair of a programmable API package (`@iyowei/<name>`) and a thin CLI package (`@iyowei/<name>-cli`). All packages live under `packages/`, with docs starting from each package's `README.md`.
+A monorepo of command-line tools I build for my own day-to-day work and use as a deterministic execution layer for AI agents. Each tool ships as a symmetric pair: a programmable API package (`@iyowei/<name>`) and a thin CLI package (`@iyowei/<name>-cli`). All packages live under `packages/`, with docs starting from each package's `README.md`.
+
+## Why CLIs
+
+This repo started as a place to keep small utilities for repetitive daily tasks. The more I worked with AI coding agents, the clearer one boundary became: language models are good at reasoning, breaking down problems, and drafting plans, but I do not want a probabilistic model improvising on actions that have to be exact, like deleting files, generating configs, or controlling hardware. Those jobs need a deterministic layer with hard guardrails.
+
+In practice, this feels a lot like putting AI as a natural-language layer on top of Apple's `osascript`. Instead of writing walls of prompts to micromanage every step, or wrapping every tool in a long-running MCP server, I put the deterministic work into solid CLIs and add just a thin slice of Skills on top. That pushes AI cleanly up to the natural-language control layer, and it works remarkably well. It pays off on overhead too: loading a stack of MCP tool schemas into every turn burns context tokens whether the model calls them or not, and gives me extra background servers to babysit. With a CLI, an agent just runs `--help` when it actually needs a tool. Just as important, humans and agents share the exact same interface: I can read what the model ran, replay it verbatim, or drop it straight into a shell script or CI job instead of maintaining a separate black-box protocol for AI.
+
+Safety is the main reason. Telling a model in a prompt to be careful is never enough on its own, so I enforce the hard limits in the tools themselves. Before `sweep` touches disk, its 6 built-in presets verify project anchors, reject symlinks, default to a dry preview until `--yes` is passed, and move files to the OS trash without ever falling back to permanent deletion on failure. `codd` forbids hand-written `overrides` in `deploy.json`, derives cache sizes, connection limits, and oplog sizing strictly from hardware formulas, locks an instance fingerprint to prevent name collisions, and supports `--dry-run` checks before writing artifacts. `fan` enforces a `65°C` thermal speed floor that ramps automatically under load, routes post-setup speed changes through a local Unix socket (protocol `v=1` with a strict allowlist) so a running root daemon removes repeated `sudo` prompts, and outputs `--json` for live streams and structured errors.
+
+The other two tools follow the same line. `wake` keeps its `doctor` probe strictly read-only alongside `--json` and non-interactive `--yes` / `--no-wait` flags, while `create-clis` scaffolds repos non-interactively via `--yes`, `--tier`, `--no-git`, and `--no-install`, refuses to overwrite non-empty directories, and runs built-in leftover and formatting checks before finishing. Every CLI in this workspace exposes uniform `--json` output and structured error payloads verified by `lint:cli`. That split is also codified in this repo's `.agents/skills/determinism-audit` (an engineering audit skill that separates deterministic script steps from model reasoning): leave probabilistic reasoning to the AI, and hand deterministic execution to the CLI.
 
 ## Packages
 
@@ -13,6 +23,16 @@ A collection of command-line tools for my day-to-day development, managed as a m
 - **`@iyowei/codd-cli`**: the `codd` command-line tool, a template-driven MongoDB 9.0 provisioning generator for Podman (Linux & macOS) and Kubernetes (Helm) with an interactive terminal wizard and collision-free deployment bundles; usage is documented in its [README](packages/codd-cli/README.md) (programmatic API: [`@iyowei/codd`](packages/codd/README.md)).
 - **`@iyowei/fan-cli`**: the `fan` command-line tool for reading and manually controlling Apple Silicon / Mac fan speeds via AppleSMC IOKit with persistence across reboots and wakeups and zero third-party runtime dependencies; usage is documented in its [README](packages/fan-cli/README.md) (programmatic API: [`@iyowei/fan`](packages/fan/README.md)).
 - **`@iyowei/wake-cli`**: the `wake` command-line tool for subnet-aware Wake-on-LAN magic packets and ordered SSH relay failover with zero third-party runtime dependencies; usage is documented in its [README](packages/wake-cli/README.md) (programmatic API: [`@iyowei/wake`](packages/wake/README.md)).
+
+## Homebrew (macOS / Linux)
+
+Published zero-dependency CLI tools (`fan`, `sweep`, `codd`) are also available via the official Homebrew tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)):
+
+```shell
+brew install iyowei/tap/fan     # macOS only
+brew install iyowei/tap/sweep   # macOS / Linux
+brew install iyowei/tap/codd    # macOS / Linux
+```
 
 ## One-Click Install
 
@@ -84,13 +104,14 @@ irm `
 
 ## CLI Design Standards
 
-Every CLI in this repository follows five established community standards:
+Every CLI in this repository is built around six standards:
 
-1. **Command Line Interface Guidelines ([clig.dev](https://clig.dev))**: human-first terminal output, strict `stdout` (data/JSON) vs. `stderr` (errors/spinners) separation, `-h` / `--help` everywhere with real examples, actionable error messages, non-TTY animation degradation, and safe non-interactive rejection instead of hanging on prompts.
-2. **POSIX Utility Conventions & GNU Coding Standards**: predictable short flags (`-h` / `-V`) and `kebab-case` long options (`--help` / `--version` / `--dry-run`), `--` end-of-options support where operands may look like flags or subcommands, and consistent exit codes (`0` / `1` / `130`).
-3. **`NO_COLOR` ([no-color.org](https://no-color.org))**: honors any non-empty `NO_COLOR` value (along with `TERM=dumb` and independent `stdout`/`stderr` `isTTY` checks) to emit plain text without ANSI escapes, pairing glyphs (`✓` / `!` / `✗`) with text so semantics never rely on color alone.
-4. **XDG Base Directory Specification**: stores per-tool configs under `$XDG_CONFIG_HOME` (`~/.config/<tool>/`) and isolated runtimes under `$XDG_DATA_HOME` (`~/.local/share/clis/runtime`) on macOS/Linux (falling back to `%APPDATA%` / `%LOCALAPPDATA%` on Windows), keeping `$HOME` free of stray dotfiles.
-5. **12-Factor CLI Apps**: decouples each tool into a pure programmable API (`@iyowei/<name>`) wrapped by a thin CLI shell (`@iyowei/<name>-cli`), keeps default output clean and quiet, and enforces explicit config precedence (`flags > <TOOL>_* env > CLIS_* env > persisted config > defaults`).
+1. **AI-Agent Friendly & Deterministic Execution**: designed for both humans and agents; mutations accept non-interactive flags (`--yes`, manifest files, or explicit options) and refuse to hang without a TTY; destructive or system-level flows default to previews, read-only probes, or `--dry-run`, with safety guardrails enforced in code rather than prompts; exits with predictable status codes, exposes uniform `--json` output and structured `stderr` error payloads (`{ ok: false, error: { code, message } }`, enforced by `lint:cli`), and pairs with a symmetric `@iyowei/<name>` programmable API.
+2. **Command Line Interface Guidelines ([clig.dev](https://clig.dev))**: human-first terminal output, strict `stdout` (data/JSON) vs. `stderr` (errors/spinners) separation, `-h` / `--help` everywhere with real examples, actionable error messages, non-TTY animation degradation, and safe non-interactive rejection instead of hanging on prompts.
+3. **POSIX Utility Conventions & GNU Coding Standards**: predictable short flags (`-h` / `-V`) and `kebab-case` long options (`--help` / `--version` / `--dry-run`), `--` end-of-options support where operands may look like flags or subcommands, and consistent exit codes (`0` / `1` / `130`).
+4. **`NO_COLOR` ([no-color.org](https://no-color.org))**: honors any non-empty `NO_COLOR` value (along with `TERM=dumb` and independent `stdout`/`stderr` `isTTY` checks) to emit plain text without ANSI escapes, pairing glyphs (`✓` / `!` / `✗`) with text so semantics never rely on color alone.
+5. **XDG Base Directory Specification**: stores per-tool configs under `$XDG_CONFIG_HOME` (`~/.config/<tool>/`) and isolated runtimes under `$XDG_DATA_HOME` (`~/.local/share/clis/runtime`) on macOS/Linux (falling back to `%APPDATA%` / `%LOCALAPPDATA%` on Windows), keeping `$HOME` free of stray dotfiles.
+6. **12-Factor CLI Apps**: decouples each tool into a pure programmable API (`@iyowei/<name>`) wrapped by a thin CLI shell (`@iyowei/<name>-cli`), keeps default output clean and quiet, and enforces explicit config precedence (`flags > <TOOL>_* env > CLIS_* env > persisted config > defaults`).
 
 ## Documentation
 

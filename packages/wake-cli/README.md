@@ -180,8 +180,9 @@ wake update --check
 
 ## Standards & Best Practices
 
-`wake` follows five community CLI standards:
+`wake` follows six CLI standards:
 
+- **AI-Agent Friendly & Deterministic Execution**: pairs a strictly read-only `doctor` probe with structured `--json` output and error payloads for side-effect-free diagnostics; supports non-interactive `--yes` and `--no-wait` flags, `BatchMode=yes` SSH relays that never hang on password prompts, predictable exit codes, and direct programmatic use via `@iyowei/wake`.
 - **[clig.dev](https://clig.dev)**: read-only `doctor` diagnostics, non-interactive `BatchMode=yes` relay readiness, `--yes` / `--force` script flags, and actionable error messages.
 - **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `--` end-of-options, and `kebab-case` flags (`--local-only`, `--no-local-fallback`).
 - **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and non-TTY plain-text fallback.
