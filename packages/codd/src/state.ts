@@ -30,6 +30,13 @@ const STATE_ALNUM_RE = /^[A-Za-z0-9]+$/;
 const STATE_KEYFILE_RE = /^[A-Za-z0-9+/=]{16,1024}$/;
 const STATE_DB_RE = /^[A-Za-z0-9_-]{1,63}$/;
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const WIN32_RENAME_DELAYS_MS = [25, 75, 150, 300] as const;
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+const sleepSync = (ms: number): void => {
+  if (ms <= 0) return;
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+};
 
 export const randomAlnumSecret = (bytes = 12): string =>
   randomBytes(bytes).toString('hex');
@@ -40,7 +47,8 @@ export const randomKeyFile = (): string =>
   randomBytes(756).toString('base64').replace(/\s+/g, '');
 
 const renameAtomically = (tmpPath: string, targetPath: string): void => {
-  const maxAttempts = process.platform === 'win32' ? 3 : 1;
+  const maxAttempts =
+    process.platform === 'win32' ? WIN32_RENAME_DELAYS_MS.length + 1 : 1;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
       renameSync(tmpPath, targetPath);
@@ -55,7 +63,7 @@ const renameAtomically = (tmpPath: string, targetPath: string): void => {
         RETRYABLE_RENAME_CODES.has(code) &&
         attempt < maxAttempts - 1;
       if (!canRetry) throw err;
-      rmSync(targetPath, { force: true });
+      sleepSync(WIN32_RENAME_DELAYS_MS[attempt] ?? 100);
     }
   }
 };
@@ -96,26 +104,65 @@ export const writeSecretFile = (
   }
 };
 
-/**
- * 在状态文件同目录加排他锁 (${stateFile}.lock, wx 模式), 防止多进程并发改写状态与交付包。
- */
-export const withStateLock = <T>(stateFile: string, fn: () => T): T => {
-  const lockPath = `${stateFile}.lock`;
-  let fd: number;
+const parseLockPid = (lockPath: string): number | null => {
   try {
-    fd = openSync(lockPath, 'wx', 0o600);
+    const raw = readFileSync(lockPath, 'utf8');
+    const match = /^pid=(\d+)$/m.exec(raw);
+    if (match === null) return null;
+    const pid = Number(match[1]);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+};
+
+const isProcessAlive = (pid: number): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
   } catch (err) {
     const code =
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code)
         : '';
-    if (code === 'EEXIST') {
+    return code === 'EPERM';
+  }
+};
+
+const acquireLockFd = (lockPath: string): number => {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return openSync(lockPath, 'wx', 0o600);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code !== 'EEXIST') throw err;
+      const ownerPid = parseLockPid(lockPath);
+      if (attempt === 0 && ownerPid !== null && !isProcessAlive(ownerPid)) {
+        rmSync(lockPath, { force: true });
+        continue;
+      }
+      const ownerHint = ownerPid !== null ? ` (pid=${String(ownerPid)})` : '';
       throw new ConfigError(
-        `检测到并发写锁 ${lockPath}, 可能有另一个 codd 进程正在运行 (若确认无并发进程, 请手动删除该锁文件后重试)`,
+        `检测到并发写锁 ${lockPath}${ownerHint}, 可能有另一个 codd 进程正在运行 (若确认无并发进程, 请手动删除该锁文件后重试)`,
       );
     }
-    throw err;
   }
+  throw new ConfigError(
+    `检测到并发写锁 ${lockPath}, 可能有另一个 codd 进程正在运行 (若确认无并发进程, 请手动删除该锁文件后重试)`,
+  );
+};
+
+/**
+ * 在状态文件同目录加排他锁 (${stateFile}.lock, wx 模式), 防止多进程并发改写状态与交付包。
+ * 自动识别已退出进程的陈旧死锁并回收, 且在写锁元数据失败时清理锁文件防泄漏。
+ */
+export const withStateLock = <T>(stateFile: string, fn: () => T): T => {
+  const lockPath = `${stateFile}.lock`;
+  const fd = acquireLockFd(lockPath);
 
   try {
     writeFileSync(
@@ -123,9 +170,16 @@ export const withStateLock = <T>(stateFile: string, fn: () => T): T => {
       `pid=${process.pid}\ncreatedAt=${new Date().toISOString()}\n`,
       'utf8',
     );
-  } finally {
-    closeSync(fd);
+  } catch (err) {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore close failure on error path
+    }
+    rmSync(lockPath, { force: true });
+    throw err;
   }
+  closeSync(fd);
 
   try {
     return fn();

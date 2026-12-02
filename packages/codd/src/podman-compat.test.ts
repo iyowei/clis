@@ -5,13 +5,24 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { formatUploadNextStep } from './emit-podman-helpers.ts';
 import {
+  ConfigError,
+  type DeployManifest,
+  TemplateRenderError,
   digitalRoot,
   generateBundle,
   recommendSafePort,
@@ -284,6 +295,73 @@ describe('digitalRoot 与数根 3/6/9 安全 5 位端口推荐', () => {
         nodes: [{ os: 'linux', backupDir: '/home/ops/srv/backups' }],
       });
       expect(warnings).toEqual([]);
+    }
+  });
+
+  test('staging 原子发布: 渲染中途失败时完整保留旧部署包与旧 state.json 且自动回收陈旧死锁', () => {
+    const work = makeTempDir();
+    const tplCopy = join(work, 'tpl');
+    cpSync(SOURCE_TEMPLATE_ROOT, tplCopy, { recursive: true });
+
+    const manifest: DeployManifest = {
+      mode: 'single',
+      name: 'atomic',
+      apps: [{ db: 'app', user: 'appu' }],
+      nodes: [{ os: 'linux', backupDir: '/home/ops/bak' }],
+    };
+    const first = generateBundle({
+      workDir: work,
+      templateDir: tplCopy,
+      manifest,
+    });
+    const envBefore = readFileSync(join(first.bundleDirs[0]!, '.env'), 'utf8');
+    const stateBefore = readFileSync(first.stateFile, 'utf8');
+
+    writeFileSync(join(tplCopy, 'podman/.env.tmpl'), '{{UNKNOWN_VAR}}', 'utf8');
+    expect(() =>
+      generateBundle({
+        workDir: work,
+        templateDir: tplCopy,
+        manifest,
+        rotate: 'all',
+      }),
+    ).toThrow(TemplateRenderError);
+    expect(readFileSync(join(first.bundleDirs[0]!, '.env'), 'utf8')).toBe(
+      envBefore,
+    );
+    expect(readFileSync(first.stateFile, 'utf8')).toBe(stateBefore);
+    expect(
+      readdirSync(join(work, 'dist')).some((n) => n.startsWith('.codd-')),
+    ).toBe(false);
+
+    cpSync(
+      join(SOURCE_TEMPLATE_ROOT, 'podman/.env.tmpl'),
+      join(tplCopy, 'podman/.env.tmpl'),
+    );
+    writeFileSync(
+      `${first.stateFile}.lock`,
+      'pid=99999999\ncreatedAt=2026-01-01T00:00:00.000Z\n',
+      'utf8',
+    );
+    const recovered = generateBundle({
+      workDir: work,
+      templateDir: tplCopy,
+      manifest,
+    });
+    expect(recovered.fingerprint).toBe(first.fingerprint);
+    expect(existsSync(`${first.stateFile}.lock`)).toBe(false);
+
+    writeFileSync(
+      `${first.stateFile}.lock`,
+      `pid=${process.pid}\ncreatedAt=2026-01-01T00:00:00.000Z\n`,
+      'utf8',
+    );
+    try {
+      expect(() =>
+        generateBundle({ workDir: work, templateDir: tplCopy, manifest }),
+      ).toThrow(ConfigError);
+    } finally {
+      rmSync(`${first.stateFile}.lock`, { force: true });
     }
   });
 });

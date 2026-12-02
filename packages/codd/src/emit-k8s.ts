@@ -23,6 +23,7 @@ import type { DeployManifest, GenerateState } from './types.ts';
 export interface K8sEmitContext {
   helmTplDir: string;
   outDir: string;
+  stagingOutDir?: string;
   deployId: string;
   manifest: DeployManifest;
   sizing: ComputedSizing;
@@ -143,11 +144,17 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
     ? `${releaseName}-k8s`
     : `${releaseName}-${state.fingerprint}-k8s`;
   const k8sDir = join(outDir, k8sDirName);
-  rmSync(k8sDir, { recursive: true, force: true });
-  mkdirSync(k8sDir, { recursive: true });
+  const writeDir =
+    ctx.stagingOutDir !== undefined
+      ? join(ctx.stagingOutDir, k8sDirName)
+      : k8sDir;
+  if (ctx.stagingOutDir === undefined) {
+    rmSync(writeDir, { recursive: true, force: true });
+  }
+  mkdirSync(writeDir, { recursive: true });
   ctx.bundleDirs.push(k8sDir);
 
-  copyPortableHelmChart(helmTplDir, join(k8sDir, 'chart'));
+  copyPortableHelmChart(helmTplDir, join(writeDir, 'chart'));
 
   const valuesRendered = renderTemplate(
     'values.generated.yaml.tmpl',
@@ -220,9 +227,9 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
     },
   );
 
-  writeLf(join(k8sDir, 'values.generated.yaml'), valuesRendered);
-  writeSecretFile(join(k8sDir, 'create-secret.sh'), secretRendered, 0o700);
-  writeSecretFile(join(k8sDir, 'deploy.sh'), deployRendered, 0o700);
+  writeLf(join(writeDir, 'values.generated.yaml'), valuesRendered);
+  writeSecretFile(join(writeDir, 'create-secret.sh'), secretRendered, 0o700);
+  writeSecretFile(join(writeDir, 'deploy.sh'), deployRendered, 0o700);
 
   if (replicaCount === 1) {
     ctx.credLines.push('# K8s 单副本集群内连接串:');

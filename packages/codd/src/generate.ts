@@ -6,8 +6,15 @@
  * 相对 `workDir` 解析; 缺省 `hardware` 回退 2C/2G/32G 并记告警; `dryRun` 不加锁不写盘,
  * 正式生成在 `withStateLock` 排他锁内执行并以 `0600` 原子写状态与凭证文件。
  */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 
 import { resolveTemplateRoot } from './assets.ts';
 import { emitK8sBundle } from './emit-k8s.ts';
@@ -125,6 +132,124 @@ const buildBaseCredLines = (
  * Output: GenerateResult { deployId, mode, fingerprint, sizing, bundleDirs, backupDirs, stateFile, credentialsFile, warnings, nextSteps }
  * ```
  */
+interface SwappedBundleEntry {
+  targetDir: string;
+  backupDir: string;
+  hadPrevious: boolean;
+}
+
+const rollbackSwappedBundles = (
+  swapped: readonly SwappedBundleEntry[],
+): void => {
+  for (let i = swapped.length - 1; i >= 0; i -= 1) {
+    const item = swapped[i]!;
+    try {
+      if (existsSync(item.targetDir)) {
+        rmSync(item.targetDir, { recursive: true, force: true });
+      }
+      if (item.hadPrevious && existsSync(item.backupDir)) {
+        renameSync(item.backupDir, item.targetDir);
+      }
+    } catch {
+      // 尽力回滚其余目录
+    }
+  }
+};
+
+const restoreSecretFileBestEffort = (
+  filePath: string,
+  prevRaw: string | null,
+): void => {
+  try {
+    if (prevRaw !== null) {
+      writeSecretFile(filePath, prevRaw, 0o600);
+    } else {
+      rmSync(filePath, { force: true });
+    }
+  } catch {
+    // 尽力恢复原状态或凭证文件
+  }
+};
+
+const swapSingleBundle = (
+  stagedDir: string,
+  targetDir: string,
+  backupDir: string,
+): SwappedBundleEntry => {
+  const hadPrevious = existsSync(targetDir);
+  if (hadPrevious) renameSync(targetDir, backupDir);
+  try {
+    renameSync(stagedDir, targetDir);
+  } catch (err) {
+    if (hadPrevious && existsSync(backupDir) && !existsSync(targetDir)) {
+      try {
+        renameSync(backupDir, targetDir);
+      } catch {
+        // 尽力回滚单个目录
+      }
+    }
+    throw err;
+  }
+  return { targetDir, backupDir, hadPrevious };
+};
+
+const commitStagedBundles = (opts: {
+  stagingOutDir: string;
+  outDir: string;
+  bundleDirs: readonly string[];
+  stateFile: string;
+  credentialsFile: string;
+  prevStateRaw: string | null;
+  prevCredsRaw: string | null;
+  nextStateRaw: string;
+  nextCredsRaw: string;
+}): void => {
+  const {
+    stagingOutDir,
+    outDir,
+    bundleDirs,
+    stateFile,
+    credentialsFile,
+    prevStateRaw,
+    prevCredsRaw,
+    nextStateRaw,
+    nextCredsRaw,
+  } = opts;
+  const backupOutDir = join(
+    outDir,
+    `.codd-backup-${process.pid}-${randomBytes(6).toString('hex')}`,
+  );
+  mkdirSync(backupOutDir, { recursive: true });
+  const swapped: SwappedBundleEntry[] = [];
+  let wroteState = false;
+  let wroteCreds = false;
+
+  try {
+    writeSecretFile(stateFile, nextStateRaw, 0o600);
+    wroteState = true;
+    writeSecretFile(credentialsFile, nextCredsRaw, 0o600);
+    wroteCreds = true;
+
+    for (const targetDir of bundleDirs) {
+      const dirName = basename(targetDir);
+      swapped.push(
+        swapSingleBundle(
+          join(stagingOutDir, dirName),
+          targetDir,
+          join(backupOutDir, dirName),
+        ),
+      );
+    }
+  } catch (err) {
+    rollbackSwappedBundles(swapped);
+    if (wroteState) restoreSecretFileBestEffort(stateFile, prevStateRaw);
+    if (wroteCreds) restoreSecretFileBestEffort(credentialsFile, prevCredsRaw);
+    throw err;
+  } finally {
+    rmSync(backupOutDir, { recursive: true, force: true });
+  }
+};
+
 export const generateBundle = (
   options: GenerateOptions = {},
 ): GenerateResult => {
@@ -214,42 +339,67 @@ export const generateBundle = (
       state,
     );
 
-    if (manifest.mode === 'single' || manifest.mode === 'replica-set') {
-      emitPodmanBundles({
-        podmanTplDir,
-        outDir,
-        deployId,
-        manifest,
-        hw,
-        sizing,
-        state,
-        backupDirs,
-        bundleDirs,
-        credLines,
-        nextSteps,
-        warnings,
-      });
-    } else {
-      emitK8sBundle({
-        helmTplDir: join(templateRoot, 'helm'),
-        outDir,
-        deployId,
-        manifest,
-        sizing,
-        state,
-        bundleDirs,
-        credLines,
-        nextSteps,
-      });
-    }
-
-    credLines.push(
-      '',
-      '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
-      '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
+    const prevStateRaw = hadPrevState ? readFileSync(stateFile, 'utf8') : null;
+    const prevCredsRaw = existsSync(credentialsFile)
+      ? readFileSync(credentialsFile, 'utf8')
+      : null;
+    const stagingOutDir = join(
+      outDir,
+      `.codd-staging-${process.pid}-${randomBytes(6).toString('hex')}`,
     );
-    writeSecretFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, 0o600);
-    writeSecretFile(credentialsFile, `${credLines.join('\n')}\n`, 0o600);
+    mkdirSync(stagingOutDir, { recursive: true });
+
+    try {
+      if (manifest.mode === 'single' || manifest.mode === 'replica-set') {
+        emitPodmanBundles({
+          podmanTplDir,
+          outDir,
+          stagingOutDir,
+          deployId,
+          manifest,
+          hw,
+          sizing,
+          state,
+          backupDirs,
+          bundleDirs,
+          credLines,
+          nextSteps,
+          warnings,
+        });
+      } else {
+        emitK8sBundle({
+          helmTplDir: join(templateRoot, 'helm'),
+          outDir,
+          stagingOutDir,
+          deployId,
+          manifest,
+          sizing,
+          state,
+          bundleDirs,
+          credLines,
+          nextSteps,
+        });
+      }
+
+      credLines.push(
+        '',
+        '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
+        '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
+      );
+      commitStagedBundles({
+        stagingOutDir,
+        outDir,
+        bundleDirs,
+        stateFile,
+        credentialsFile,
+        prevStateRaw,
+        prevCredsRaw,
+        nextStateRaw: `${JSON.stringify(state, null, 2)}\n`,
+        nextCredsRaw: `${credLines.join('\n')}\n`,
+      });
+    } finally {
+      rmSync(stagingOutDir, { recursive: true, force: true });
+    }
 
     if (process.platform === 'win32') {
       warnings.push(

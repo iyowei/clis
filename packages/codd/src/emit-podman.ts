@@ -59,6 +59,7 @@ interface ToolsPackageManifest {
 export interface PodmanEmitContext {
   podmanTplDir: string;
   outDir: string;
+  stagingOutDir?: string;
   deployId: string;
   manifest: DeployManifest;
   hw: HardwareSpec;
@@ -120,14 +121,20 @@ const emitSinglePodmanNode = (opts: {
       ? `${stackPrefix}-${manifest.name}-${state.fingerprint}`
       : `${stackPrefix}-${manifest.name}-${state.fingerprint}-${node.nodeName}`;
   const bundleDir = join(outDir, dirName);
-  rmSync(bundleDir, { recursive: true, force: true });
-  mkdirSync(bundleDir, { recursive: true });
+  const writeDir =
+    ctx.stagingOutDir !== undefined
+      ? join(ctx.stagingOutDir, dirName)
+      : bundleDir;
+  if (ctx.stagingOutDir === undefined) {
+    rmSync(writeDir, { recursive: true, force: true });
+  }
+  mkdirSync(writeDir, { recursive: true });
   ctx.bundleDirs.push(bundleDir);
 
   for (const f of STATIC_PODMAN_FILES) {
-    writeLfFile(join(bundleDir, f), readTemplateFile(podmanTplDir, f));
+    writeLfFile(join(writeDir, f), readTemplateFile(podmanTplDir, f));
   }
-  chmodSync(join(bundleDir, 'tune-linux-host.sh'), 0o755);
+  chmodSync(join(writeDir, 'tune-linux-host.sh'), 0o755);
 
   const peers = resolvedNodes.filter((_, j) => j !== idx);
   const rsRole = idx === 0 ? 'primary' : 'secondary';
@@ -232,17 +239,17 @@ const emitSinglePodmanNode = (opts: {
     BACKUP_DIR: node.isolatedBackupDir,
   });
 
-  writeLfFile(join(bundleDir, 'podman-compose.yml'), composeRendered);
-  writeLfFile(join(bundleDir, 'mongod.conf'), mongodRendered);
-  writeLfFile(join(bundleDir, 'Makefile'), tpls.makeRendered);
-  writeLfFile(join(bundleDir, 'package.json'), tpls.toolsPkg);
-  writeLfFile(join(bundleDir, 'bun.lock'), tpls.toolsLock);
-  writeSecretFile(join(bundleDir, '.env'), envRendered, 0o600);
+  writeLfFile(join(writeDir, 'podman-compose.yml'), composeRendered);
+  writeLfFile(join(writeDir, 'mongod.conf'), mongodRendered);
+  writeLfFile(join(writeDir, 'Makefile'), tpls.makeRendered);
+  writeLfFile(join(writeDir, 'package.json'), tpls.toolsPkg);
+  writeLfFile(join(writeDir, 'bun.lock'), tpls.toolsLock);
+  writeSecretFile(join(writeDir, '.env'), envRendered, 0o600);
 
   if (node.os === 'macos') {
     emitMacosPlist({
       node,
-      bundleDir,
+      bundleDir: writeDir,
       dirName,
       stackPrefix,
       manifestName: manifest.name,

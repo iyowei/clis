@@ -295,7 +295,7 @@ describe('CODD-P0-5 & P0-8: 状态校验、空 keyFile 保护与排他锁', () =
     });
     expect(rRot.warnings.some((w) => w.includes('--rotate-all'))).toBe(true);
 
-    writeFileSync(`${r1.stateFile}.lock`, 'pid=99999\n', 'utf8');
+    writeFileSync(`${r1.stateFile}.lock`, `pid=${process.pid}\n`, 'utf8');
     expect(() =>
       generateBundle({
         workDir: dir,
@@ -463,6 +463,8 @@ describe('CODD-P0-9 ~ P0-11 & P1-2 ~ P1-4: 无 argv 漏密、模板锚点与跨�
     expect(stsYaml).toContain('kill -0 "$PID"');
     expect(stsYaml).toContain('$fixResources');
     expect(stsYaml).toContain('$bootstrapResources');
+    expect(stsYaml).toContain('.codd-root-bootstrapped');
+    expect(stsYaml).not.toContain('WiredTiger.wt');
 
     const initCm = readFileSync(
       join(SOURCE_TEMPLATE_ROOT, 'helm/templates/init-configmap.yaml'),

@@ -125,8 +125,9 @@ spec:
                   exit 0
                   ;;
               esac
-              if [ -f /data/db/WiredTiger.wt ]; then
-                echo ">>> [Bootstrap] 数据卷已初始化, 跳过重复引导"
+              BOOTSTRAP_MARKER="/data/db/.codd-root-bootstrapped"
+              if [ -f "$BOOTSTRAP_MARKER" ]; then
+                echo ">>> [Bootstrap] 数据卷已完成 root 引导, 跳过重复引导"
                 exit 0
               fi
 
@@ -165,6 +166,8 @@ spec:
 
               mongosh --port "$MONGO_PORT" --quiet --eval "db.getSiblingDB('admin').shutdownServer()"
               wait "$PID"
+              printf 'bootstrapped\n' > "${BOOTSTRAP_MARKER}.tmp"
+              mv -f "${BOOTSTRAP_MARKER}.tmp" "$BOOTSTRAP_MARKER"
               echo ">>> [Bootstrap] Done."
           volumeMounts:
             - name: data
