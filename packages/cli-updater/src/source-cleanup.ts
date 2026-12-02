@@ -354,6 +354,40 @@ export function findShadowSourceLinksInPath(input: {
   return hits;
 }
 
+/** 自动清理全局态 PATH 中遗留的本地源码软链 (二次校验确为指向含 src/cli.ts 源码仓的软链, 绝不误删真实安装) */
+export function cleanupShadowSourceLinksInPath(input: {
+  shadowLinks: readonly string[];
+  platform: NodeJS.Platform;
+  ops: SourceLinkOps;
+  pathExists: (path: string) => boolean;
+}): { unlinked: string[]; failed: Array<{ path: string; reason: string }> } {
+  const { shadowLinks, platform, ops, pathExists } = input;
+  const pathImpl = platform === 'win32' ? win32 : posix;
+  const unlinked: string[] = [];
+  const failed: Array<{ path: string; reason: string }> = [];
+  for (const cand of shadowLinks) {
+    if (!ops.isSymlink(cand)) continue;
+    const targetReal = ops.realpath(cand);
+    const pkgRoot = pathImpl.dirname(pathImpl.dirname(targetReal));
+    if (
+      targetReal.replaceAll('\\', '/').includes('/node_modules/') ||
+      !pathExists(joinForPath(pkgRoot, 'src', 'cli.ts'))
+    ) {
+      continue;
+    }
+    try {
+      ops.unlink(cand);
+      unlinked.push(cand);
+    } catch (error) {
+      failed.push({
+        path: cand,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return { unlinked, failed };
+}
+
 function isPmAvailableForGlobalInstall(
   pm: PackageManager,
   platform: NodeJS.Platform,

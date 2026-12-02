@@ -19,6 +19,7 @@ import { type CommandSpec, type SpawnLike } from './executor.ts';
 import {
   emitUpdateOriginHeader,
   handleNonGlobalOrigin,
+  handleShadowSourceLinks,
 } from './non-global-flow.ts';
 import {
   type FetchLike,
@@ -257,17 +258,15 @@ async function executeUpdateFlow(ctx: {
     ui,
     locale,
   });
-  if (shadowLinks.length > 0) {
-    io.out(
-      ui.warn(
-        t(
-          locale,
-          `提示: PATH 中仍检测到源码软链 (${sanitize(shadowLinks.join(', '))}), 若已切回全局版可手动移除以避免路径干扰。`,
-          `Note: Source symlink(s) still present in PATH (${sanitize(shadowLinks.join(', '))}); remove manually if no longer needed.`,
-        ),
-      ),
-    );
-  }
+  handleShadowSourceLinks({
+    binName: options.binName,
+    shadowLinks,
+    checkOnly: opts.check,
+    deps,
+    io,
+    ui,
+    locale,
+  });
 
   spinner.start(
     t(locale, '正在检查最新版本', 'Checking latest version'),

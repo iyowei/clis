@@ -1,12 +1,19 @@
 /**
  * 非全局受管安装来源 (`source` / `ephemeral` / `local-project`) 的安全指引分支 (中英双语)。
  */
+import { existsSync } from 'node:fs';
+
 import { type Locale, t } from '@iyowei/cli-i18n';
 
 import { type InstallOrigin, type PackageManager } from './detect.ts';
 import { formatUpgradeDisplayCommand } from './executor.ts';
 import { type FetchVersionResult } from './registry.ts';
 import { compareSemver } from './semver.ts';
+import {
+  type SourceLinkDeps,
+  cleanupShadowSourceLinksInPath,
+  createSourceLinkOps,
+} from './source-cleanup.ts';
 import { type UpdateSpinner } from './spinner.ts';
 import { type UpdateUi, createUpdateUi, extractRegistryHost } from './ui.ts';
 import {
@@ -351,4 +358,62 @@ export async function handleNonGlobalOrigin(ctx: {
     ),
   );
   return 0;
+}
+
+/** 处理全局态 PATH 中的遗留源码软链: `--check` 只读提示, 真实升级自动清理 */
+export function handleShadowSourceLinks(ctx: {
+  binName: string;
+  shadowLinks: readonly string[];
+  checkOnly: boolean;
+  deps: SourceLinkDeps & {
+    platform?: NodeJS.Platform;
+    pathExists?: (path: string) => boolean;
+  };
+  io: UpdateIORef;
+  ui: UpdateUi;
+  locale: Locale;
+}): void {
+  const { binName, shadowLinks, checkOnly, deps, io, ui, locale } = ctx;
+  if (shadowLinks.length === 0) return;
+  if (checkOnly) {
+    io.out(
+      ui.warn(
+        t(
+          locale,
+          `提示: PATH 中仍检测到源码软链 (${sanitize(shadowLinks.join(', '))}), 运行 ${sanitize(binName)} update 将自动清理。`,
+          `Note: Source symlink(s) still present in PATH (${sanitize(shadowLinks.join(', '))}); run '${sanitize(binName)} update' to clean up automatically.`,
+        ),
+      ),
+    );
+    return;
+  }
+  const shadowPlatform = deps.platform ?? process.platform;
+  const cleaned = cleanupShadowSourceLinksInPath({
+    shadowLinks,
+    platform: shadowPlatform,
+    ops: createSourceLinkOps(shadowPlatform, deps),
+    pathExists: deps.pathExists ?? existsSync,
+  });
+  if (cleaned.unlinked.length > 0) {
+    io.out(
+      ui.success(
+        t(
+          locale,
+          `已自动清理遗留源码软链 (${sanitize(cleaned.unlinked.join(', '))})`,
+          `Cleaned up leftover source symlink(s) (${sanitize(cleaned.unlinked.join(', '))})`,
+        ),
+      ),
+    );
+  }
+  for (const fail of cleaned.failed) {
+    io.out(
+      ui.warn(
+        t(
+          locale,
+          `提示: 遗留源码软链未能自动移除 (${sanitize(fail.path)}: ${sanitize(fail.reason)}), 请手动移除以避免路径干扰。`,
+          `Note: Could not remove leftover source symlink (${sanitize(fail.path)}: ${sanitize(fail.reason)}); remove manually if needed.`,
+        ),
+      ),
+    );
+  }
 }
