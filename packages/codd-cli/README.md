@@ -147,9 +147,11 @@ codd deploy-prod.json --rotate
 # stop option parsing with -- for manifest paths starting with '-'
 codd -- -staging.json
 
-# self-update (automatically detects bun / npm / pnpm / yarn / volta)
+# self-update or uninstall cleanly (auto-detects Homebrew / standalone / bun / npm / pnpm / yarn / volta)
 codd update --check
 codd update
+codd uninstall --dry-run
+codd uninstall
 ```
 
 ## Commands and flags
@@ -160,6 +162,7 @@ codd update
 | `codd init` / `--init-schema`    | Export `deploy.schema.json`, `deploy-2c2g.json`, and safe `.gitignore` into the current directory                                         |
 | `codd lang [system\|en\|zh]`     | Show or save display language preference (`~/.config/codd/lang.json` / `%APPDATA%\codd\lang.json`; defaults to `system`)                  |
 | `codd update`                    | Self-update via the active PM or switch source dev symlinks to a global install (`--check`, `--pm`, `--registry`, `--force`, `--verbose`) |
+| `codd uninstall`                 | Cleanly uninstall CLI & config (`--dry-run`, `--keep-config`, `-y/--yes`, `--pm`, `--verbose`, `--json`)                                  |
 | `codd [manifest.json]`           | Generate deployment bundle(s) from the specified JSON manifest (defaults to `./deploy.json`)                                              |
 | `-c`, `--config <path>`          | Explicit path to the JSON manifest file                                                                                                   |
 | `-o`, `--out <dir>`              | Output directory for generated deployment bundles (defaults to `./dist`)                                                                  |
@@ -174,8 +177,8 @@ codd update
 
 ## Exit codes
 
-- `0`: Completed successfully (including `--help`, `--version`, `init`, `--dry-run`, and `update` when up-to-date, `--check`, or upgraded).
-- `1`: Argument error, manifest validation error, `update` failure, corrupted state file, or I/O error.
+- `0`: Completed successfully (including `--help`, `--version`, `init`, `--dry-run`, `update`, and `uninstall`).
+- `1`: Argument error, manifest validation error, `update`/`uninstall` failure, corrupted state file, or I/O error.
 - `130`: Interactive wizard cancelled by the user (`Ctrl+C` or closed stdin).
 
 ## Environment variables

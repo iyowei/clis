@@ -147,9 +147,11 @@ codd deploy-prod.json --rotate
 # 通过 -- 终止旗标解析, 读取以短横线开头的清单文件名
 codd -- -staging.json
 
-# 自更新 (自动识别 bun / npm / pnpm / yarn / volta 等安装器)
+# 自更新或彻底卸载 (自动识别 Homebrew / 一键脚本 / bun / npm / pnpm / yarn / volta)
 codd update --check
 codd update
+codd uninstall --dry-run
+codd uninstall
 ```
 
 ## 命令与选项
@@ -160,6 +162,7 @@ codd update
 | `codd init` / `--init-schema`    | 在当前目录导出 `deploy.schema.json`、`deploy-2c2g.json` 与安全 `.gitignore`                                                  |
 | `codd lang [system\|en\|zh]`     | 查看或独立保存显示语言偏好 (`~/.config/codd/lang.json` / `%APPDATA%\codd\lang.json`, 默认 `system`)                          |
 | `codd update`                    | 自动识别当前安装器升级到最新版, 源码软链态自动卸载并转全局重装 (`--check` / `--pm` / `--registry` / `--force` / `--verbose`) |
+| `codd uninstall`                 | 彻底卸载 CLI 与默认配置目录 (`--dry-run` / `--keep-config` / `-y` / `--pm` / `--verbose` / `--json`)                         |
 | `codd [配置文件.json]`           | 按指定 JSON 清单生成部署包 (不传默认读取 `./deploy.json`)                                                                    |
 | `-c`, `--config <文件路径>`      | 显式指定 JSON 配置文件路径 (与位置参数等效)                                                                                  |
 | `-o`, `--out <输出目录>`         | 指定部署安装包的导出目录 (默认 `./dist`)                                                                                     |
@@ -174,8 +177,8 @@ codd update
 
 ## 退出码
 
-- `0`: 成功完成 (含 `--help`、`--version`、`init`、`--dry-run` 及 `update` 检查/升级完成)。
-- `1`: 参数错误、清单校验失败、`update` 失败、状态文件损坏或磁盘读写失败。
+- `0`: 成功完成 (含 `--help`、`--version`、`init`、`--dry-run`、`update` 及 `uninstall`)。
+- `1`: 参数错误、清单校验失败、`update`/`uninstall` 失败、状态文件损坏或磁盘读写失败。
 - `130`: 交互式向导被用户取消 (`Ctrl+C` 或输入流提前关闭)。
 
 ## 环境变量

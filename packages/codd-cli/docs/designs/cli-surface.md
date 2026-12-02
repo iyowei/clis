@@ -11,7 +11,8 @@
 codd wizard                    打开 4 步交互式配置向导 (等效于 -i / --wizard)
 codd init                      导出 deploy.schema.json、deploy-2c2g.json 与安全 .gitignore (等效于 --init-schema)
 codd lang [system|en|zh]       查看或独立持久化显示语言偏好 (默认 system 自动跟随操作系统语言)
-codd update                    自动识别当前安装来源 (一键脚本独立安装 / bun / npm / pnpm / yarn / volta) 升级到最新版 (支持 --check / --pm / --registry / --force / --verbose)
+codd update                    自动识别当前安装来源 (Homebrew / 一键脚本独立安装 / bun / npm / pnpm / yarn / volta) 升级到最新版 (支持 --check / --pm / --registry / --force / --verbose)
+codd uninstall                 彻底卸载 CLI 与默认配置目录 (支持 --dry-run / --keep-config / -y / --pm / --verbose / --json)
 codd [配置文件.json]            按指定 JSON 清单生成部署包 (缺省读 ./deploy.json)
 codd -c, --config <路径>       显式指定 JSON 清单文件路径 (与位置参数互斥)
 codd -o, --out <目录>          指定部署包输出目录 (缺省 ./dist)
@@ -27,7 +28,7 @@ codd -h, --help                输出帮助说明
 
 ### 参数解析规则 (`src/args.ts`)
 
-- `update` 首位透传与帮助兼容: `argv[0] === 'update'` 时将其后参数原样透传给 `@iyowei/cli-updater` 独立解析 (`--check` / `--force` / `--pm <name>` / `--registry <url>` / `--verbose` / `-h, --help`); 非首位出现 `update` 时, 若 `--` 前携带 `-h` / `--help` (如 `codd --help update`) 友好返回 `help: true` 并退出码 `0`, 否则报错提示 `codd update [--check | --force | --pm <name> | --registry <url> | --verbose]` 并退出码 `1`。
+- `update` / `uninstall` 首位透传与帮助兼容: 首位出现 `update` 或 `uninstall` (允许前置 `--lang` / `--json`) 时将其后参数原样透传给 `@iyowei/cli-updater` 独立解析; 非首位出现时, 若 `--` 前携带 `-h` / `--help` (如 `codd --help update`) 友好返回 `help: true` 并退出码 `0`, 否则报错提示正确用法并退出码 `1`。
 - `init` (`--init-schema`) 互斥规则: 仅用于导出 Schema 与参考清单, 禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`--out`、`--rotate` / `--rotate-all`、`--new-fingerprint` 同时使用 (携带 `-h` / `--help` 或 `-V` / `--version` 时优先输出帮助/版本)。
 - `-c` / `--config` 与 `-o` / `--out` 必须携带非空且不以 `-` 开头的取值; 缺值或紧跟另一旗标 (如 `codd -c --dry-run`) 立即报错并退出码 `1`。
 - `--config=` 与 `--out=` 若等号后为空串同样报错拒绝。
@@ -56,11 +57,11 @@ codd -h, --help                输出帮助说明
 
 ## 退出码
 
-| 退出码 | 含义                                                                                          |
-| ------ | --------------------------------------------------------------------------------------------- |
-| `0`    | 成功完成 (`--help`、`--version`、`init`、`--dry-run`、`update` 检查/升级完成、正常生成部署包) |
-| `1`    | 任一错误 (参数解析错误、清单校验/注入拦截、`update` 失败、状态文件损坏、模板缺失或 I/O 失败)  |
-| `130`  | 交互向导被用户取消 (`Ctrl+C` 或 stdin 提前关闭)                                               |
+| 退出码 | 含义                                                                                                     |
+| ------ | -------------------------------------------------------------------------------------------------------- |
+| `0`    | 成功完成 (`--help`、`--version`、`init`、`--dry-run`、`update`、`uninstall`、正常生成部署包)             |
+| `1`    | 任一错误 (参数解析错误、清单校验/注入拦截、`update`/`uninstall` 失败、状态文件损坏、模板缺失或 I/O 失败) |
+| `130`  | 交互向导被用户取消 (`Ctrl+C` 或 stdin 提前关闭)                                                          |
 
 ## 环境变量
 

@@ -96,12 +96,14 @@ export const printUsage = (locale: Locale): void => {
         ['init', 'Export schema, 2C2G starter manifest & .gitignore'],
         ['lang', 'Show or save display language (system | en | zh)'],
         ['update', 'Upgrade CLI via detected installer (--check only)'],
+        ['uninstall', 'Remove CLI and config (--dry-run / --keep-config)'],
       ]
     : [
         ['wizard', '启动 4 步交互式向导生成安装包 (同 -i / --wizard)'],
         ['init', '导出 deploy.schema.json、参考清单与 .gitignore'],
         ['lang', '查看/设置显示语言 (system | en | zh, 默认 system)'],
         ['update', '自动识别安装器升级到最新版 (--check 仅检查)'],
+        ['uninstall', '彻底卸载 CLI 与配置 (--dry-run 预览 / --keep-config)'],
       ];
 
   const options: ReadonlyArray<HelpRowInput> = isEn

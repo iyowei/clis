@@ -23,6 +23,8 @@ export interface CliFlags {
   langArgs?: string[];
   update: boolean;
   updateArgs?: string[];
+  uninstall: boolean;
+  uninstallArgs?: string[];
   help: boolean;
   version: boolean;
 }
@@ -216,6 +218,7 @@ export const parseCliArgs = (
     wizard: false,
     initSchema: false,
     update: false,
+    uninstall: false,
     help: false,
     version: false,
   };
@@ -226,6 +229,15 @@ export const parseCliArgs = (
     flags.update = true;
     flags.json = peeled.json;
     flags.updateArgs = peeled.clean;
+    if (leading.lang !== undefined) flags.lang = leading.lang;
+    return flags;
+  }
+
+  if (leading.rest[0] === 'uninstall') {
+    const peeled = peelJsonFromSubArgs(leading.rest.slice(1), leading.json);
+    flags.uninstall = true;
+    flags.json = peeled.json;
+    flags.uninstallArgs = peeled.clean;
     if (leading.lang !== undefined) flags.lang = leading.lang;
     return flags;
   }
@@ -264,25 +276,33 @@ export const parseCliArgs = (
       i += 1;
       continue;
     }
-    if (arg === 'update' || arg === 'lang') {
+    if (arg === 'update' || arg === 'uninstall' || arg === 'lang') {
       if (hasHelpFlag) {
         flags.help = true;
         i += 1;
         continue;
       }
-      throw new ConfigError(
-        arg === 'update'
-          ? t(
-              locale,
-              'update 必须作为首个子命令使用 (正确用法: codd update [--check | --force | --pm <name> | --registry <url> | --verbose])',
-              "'update' must be the first subcommand (usage: codd update [--check | --force | --pm <name> | --registry <url> | --verbose])",
-            )
-          : t(
-              locale,
-              'lang 必须作为首个子命令使用 (正确用法: codd lang [system|en|zh])',
-              "'lang' must be the first subcommand (usage: codd lang [system|en|zh])",
-            ),
-      );
+      let message: string;
+      if (arg === 'update') {
+        message = t(
+          locale,
+          'update 必须作为首个子命令使用 (正确用法: codd update [--check | --force | --pm <name> | --registry <url> | --verbose])',
+          "'update' must be the first subcommand (usage: codd update [--check | --force | --pm <name> | --registry <url> | --verbose])",
+        );
+      } else if (arg === 'uninstall') {
+        message = t(
+          locale,
+          'uninstall 必须作为首个子命令使用 (正确用法: codd uninstall [--dry-run | --keep-config | --yes])',
+          "'uninstall' must be the first subcommand (usage: codd uninstall [--dry-run | --keep-config | --yes])",
+        );
+      } else {
+        message = t(
+          locale,
+          'lang 必须作为首个子命令使用 (正确用法: codd lang [system|en|zh])',
+          "'lang' must be the first subcommand (usage: codd lang [system|en|zh])",
+        );
+      }
+      throw new ConfigError(message);
     }
     if (arg === '--help' || arg === '-h') {
       flags.help = true;

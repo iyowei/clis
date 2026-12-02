@@ -37,6 +37,7 @@ describe('parseCliArgs 参数解析', () => {
       wizard: false,
       initSchema: false,
       update: false,
+      uninstall: false,
       json: false,
       help: false,
       version: false,

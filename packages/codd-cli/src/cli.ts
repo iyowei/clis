@@ -11,7 +11,7 @@ import {
   runLangCommand,
   stripLangArgs,
 } from '@iyowei/cli-i18n';
-import { runSelfUpdate } from '@iyowei/cli-updater';
+import { runSelfUninstall, runSelfUpdate } from '@iyowei/cli-updater';
 import {
   ConfigError,
   type DeployManifest,
@@ -139,8 +139,20 @@ const main = async (): Promise<number> => {
       return await runSelfUpdate({
         binName: 'codd',
         toolName: 'codd',
+        docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/codd-cli',
         entryMetaUrl: import.meta.url,
         argv: opts.updateArgs ?? [],
+        json: opts.json,
+        ...(opts.lang !== undefined ? { locale } : {}),
+      });
+    }
+    if (opts.uninstall) {
+      return await runSelfUninstall({
+        binName: 'codd',
+        toolName: 'codd',
+        docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/codd-cli',
+        entryMetaUrl: import.meta.url,
+        argv: opts.uninstallArgs ?? [],
         json: opts.json,
         ...(opts.lang !== undefined ? { locale } : {}),
       });
