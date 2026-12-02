@@ -57,6 +57,10 @@ export const CATALOG_ZH: HelpCatalog = {
       name: 'update',
       desc: '检查或升级 wake 到最新版 (--check 只检查不更新)',
     },
+    {
+      name: 'uninstall',
+      desc: '彻底卸载 wake 与配置 (--dry-run 预览 / --keep-config)',
+    },
   ],
   options: [
     {
@@ -237,6 +241,10 @@ export const CATALOG_EN: HelpCatalog = {
     {
       name: 'update',
       desc: 'Upgrade CLI to latest version (--check only)',
+    },
+    {
+      name: 'uninstall',
+      desc: 'Remove CLI and config (--dry-run / --keep-config)',
     },
   ],
   options: [

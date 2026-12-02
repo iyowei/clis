@@ -180,9 +180,10 @@ wake list
 wake workstation --local-only
 wake workstation --no-local-fallback
 
-# 切换显示语言或在线检查更新
+# 切换显示语言、在线检查更新或彻底卸载
 wake lang zh
 wake update --check
+wake uninstall --dry-run
 ```
 
 - 配置文件默认位置: POSIX 在 `~/.config/wake/config.json`, Windows 在 `%APPDATA%\wake\config.json` (也可传 `--config <path>` 或设 `WAKE_CONFIG` 环境变量覆盖)。

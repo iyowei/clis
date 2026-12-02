@@ -14,7 +14,7 @@ import {
 import { localizeWakeError } from './localize.ts';
 
 export type WakeSubcommand =
-  'wake' | 'list' | 'init' | 'doctor' | 'lang' | 'update';
+  'wake' | 'list' | 'init' | 'doctor' | 'lang' | 'update' | 'uninstall';
 
 export interface CliOptions {
   command: WakeSubcommand;
@@ -37,6 +37,7 @@ export interface CliOptions {
   lang?: LangPreference;
   langArgs?: string[];
   updateArgs?: string[];
+  uninstallArgs?: string[];
   help: boolean;
   version: boolean;
 }
@@ -88,6 +89,7 @@ const SUBCOMMANDS: ReadonlySet<string> = new Set([
   'doctor',
   'lang',
   'update',
+  'uninstall',
 ]);
 
 interface MutableParseState {
@@ -168,8 +170,7 @@ function parseEarlyPassthrough(argv: readonly string[]): ParseResult | null {
     start += 1;
   }
   const head = argv[start];
-  if (head !== 'update' && head !== 'lang') return null;
-  const isUpdate = head === 'update';
+  if (head !== 'update' && head !== 'uninstall' && head !== 'lang') return null;
   const rest = argv.slice(start + 1);
   const dashIdx = rest.indexOf('--');
   const preDash = dashIdx === -1 ? rest : rest.slice(0, dashIdx);
@@ -178,6 +179,10 @@ function parseEarlyPassthrough(argv: readonly string[]): ParseResult | null {
   const cleanRest = hasJson
     ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
     : rest;
+  let subArgs: Partial<CliOptions>;
+  if (head === 'update') subArgs = { updateArgs: cleanRest };
+  else if (head === 'uninstall') subArgs = { uninstallArgs: cleanRest };
+  else subArgs = { langArgs: cleanRest };
   return {
     ok: true,
     options: {
@@ -194,7 +199,7 @@ function parseEarlyPassthrough(argv: readonly string[]): ParseResult | null {
       yes: false,
       help: false,
       version: false,
-      ...(isUpdate ? { updateArgs: cleanRest } : { langArgs: cleanRest }),
+      ...subArgs,
     },
   };
 }

@@ -171,9 +171,10 @@ wake list
 wake workstation --local-only
 wake workstation --no-local-fallback
 
-# Switch language or check for updates
+# Switch language, check for updates, or uninstall cleanly
 wake lang en
 wake update --check
+wake uninstall --dry-run
 ```
 
 - Default config location: `~/.config/wake/config.json` on macOS/Linux, `%APPDATA%\wake\config.json` on Windows (override via `--config` or `WAKE_CONFIG`).
