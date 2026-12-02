@@ -1,3 +1,15 @@
+# @iyowei/fan [1.5.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.4.0...@iyowei/fan@1.5.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* 修复 fan 本地 IPC 服务端早关时客户端丢失错误回执的竞态 ([cfc33bf](https://github.com/iyowei/clis/commit/cfc33bf06a283c3af9ec5524e81fea45c0c4d479))
+
+
+### Features
+
+* 为 fan 守护卸载增加状态目录彻底清理选项 ([9a909c0](https://github.com/iyowei/clis/commit/9a909c0fce68871f1f8f9bcfeb8af89a75b877a2))
+
 # @iyowei/fan [1.4.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.3.1...@iyowei/fan@1.4.0) (2026-12-02)
 
 
