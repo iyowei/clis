@@ -10,7 +10,10 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
-import type { SelfUpdateRunOptions } from '@iyowei/cli-updater';
+import type {
+  SelfUninstallRunOptions,
+  SelfUpdateRunOptions,
+} from '@iyowei/cli-updater';
 import {
   type FanController,
   type FanDaemonIpc,
@@ -33,6 +36,7 @@ import { detectColorChannels } from '@iyowei/tty-color';
 
 import { type CliOptions, parseArgs } from './args.ts';
 import {
+  detectAttemptedSubcommand,
   emitCliError,
   formatCliErrorLine,
   localizeFanError,
@@ -48,13 +52,14 @@ import { helpText } from './help.ts';
 import { renderReport } from './render.ts';
 import {
   handlePersistSubcommand,
+  handleUninstallSubcommand,
   handleUpdateSubcommand,
 } from './update-daemon-sync.ts';
 
 export interface PersistDaemonOps {
   getStatus: () => PersistDaemonStatus;
   install: () => PersistDaemonStatus;
-  uninstall: () => PersistDaemonStatus;
+  uninstall: (purgeState?: boolean) => PersistDaemonStatus;
   ensure?: () => PersistDaemonSyncResult;
 }
 
@@ -64,6 +69,7 @@ export interface CliDeps {
   daemonIpc?: FanDaemonIpc | false;
   persistOps?: PersistDaemonOps;
   runSelfUpdateFn?: (options: SelfUpdateRunOptions) => Promise<number>;
+  runSelfUninstallFn?: (options: SelfUninstallRunOptions) => Promise<number>;
   syncDaemonAfterUpdate?: () => PersistDaemonSyncResult;
   stdoutColor?: boolean;
   stderrColor?: boolean;
@@ -269,35 +275,6 @@ async function runControllerFlow(ctx: {
   return 0;
 }
 
-function detectAttemptedSubcommand(
-  argv: readonly string[],
-): string | undefined {
-  const known = new Set([
-    'status',
-    'set',
-    'max',
-    'min',
-    'auto',
-    'apply',
-    'persist',
-    'lang',
-    'update',
-  ]);
-  for (let i = 0; i < argv.length; i += 1) {
-    const tok = argv[i]!;
-    if (tok === '--fan' || tok === '--lang') {
-      const next = argv[i + 1];
-      if (next !== undefined && (!next.startsWith('-') || /^-\d/.test(next))) {
-        i += 1;
-      }
-      continue;
-    }
-    if (tok === '--' || tok.startsWith('-')) continue;
-    if (known.has(tok)) return tok;
-  }
-  return undefined;
-}
-
 /** 执行单次 CLI 调用 (可注入 `transport` / `stateStore` / `persistOps` / `locale` 供单测直测) */
 export async function runCli(
   argv: readonly string[],
@@ -394,7 +371,12 @@ export async function runCli(
   const persistOps: PersistDaemonOps = deps.persistOps ?? {
     getStatus: () => getPersistDaemonStatus(daemonPaths),
     install: () => installPersistDaemon(daemonPaths),
-    uninstall: () => uninstallPersistDaemon(daemonPaths),
+    uninstall: (purgeState) =>
+      uninstallPersistDaemon(
+        purgeState === true
+          ? { ...daemonPaths, purgeState: true }
+          : daemonPaths,
+      ),
     ensure: () => ensurePersistDaemon(daemonPaths),
   };
 
@@ -429,6 +411,26 @@ export async function runCli(
         ensureInProcess: ensureFromOps,
         preferInProcess: deps.persistOps !== undefined,
         customSync: deps.syncDaemonAfterUpdate,
+      });
+    }
+
+    if (options.command === 'uninstall') {
+      return await handleUninstallSubcommand({
+        uninstallArgs: options.uninstallArgs ?? [],
+        jsonMode: options.json,
+        entryMetaUrl: import.meta.url,
+        hostPlatform,
+        env,
+        homedir: deps.homedir,
+        stdoutColor,
+        stderrColor,
+        locale,
+        hasCustomIo: deps.out !== undefined || deps.err !== undefined,
+        out,
+        err,
+        runSelfUninstallFn: deps.runSelfUninstallFn,
+        getStatus: () => persistOps.getStatus(),
+        uninstallDaemon: (purgeState) => persistOps.uninstall(purgeState),
       });
     }
 

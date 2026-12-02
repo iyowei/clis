@@ -3,7 +3,7 @@
  * 统一定义全部子命令的路由分类、允许旗标集合、透传吃值旗标与位置参数形态,
  * 供 `args.ts`、`args-hints.ts` 与正交不变量测试共享, 从架构上杜绝子命令间漂移与边缘漏检。
  */
-import { UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
+import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 
 export type FanSubcommand =
   | 'status'
@@ -14,7 +14,8 @@ export type FanSubcommand =
   | 'apply'
   | 'persist'
   | 'lang'
-  | 'update';
+  | 'update'
+  | 'uninstall';
 
 export type NativeOptionFlag =
   | '--fan'
@@ -96,6 +97,11 @@ export const SUBCOMMAND_SPECS: Readonly<Record<FanSubcommand, SubcommandSpec>> =
       allowedFlags: flags(),
       passthroughValueFlags: new Set(UPDATE_VALUE_FLAGS),
     },
+    uninstall: {
+      kind: 'passthrough',
+      allowedFlags: flags(),
+      passthroughValueFlags: new Set(UNINSTALL_VALUE_FLAGS),
+    },
   };
 
 export const ALL_SUBCOMMANDS = Object.keys(
@@ -108,7 +114,7 @@ export const NATIVE_SUBCOMMANDS: ReadonlySet<string> = new Set(
 
 export function isPassthroughSubcommand(
   token: string | undefined,
-): token is 'lang' | 'update' {
+): token is 'lang' | 'update' | 'uninstall' {
   return (
     token !== undefined &&
     token in SUBCOMMAND_SPECS &&

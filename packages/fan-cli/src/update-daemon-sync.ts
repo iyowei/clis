@@ -9,7 +9,13 @@ import { existsSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
-import { type SelfUpdateRunOptions, runSelfUpdate } from '@iyowei/cli-updater';
+import {
+  type SelfUninstallRunOptions,
+  type SelfUpdateRunOptions,
+  type UninstallKeepFlagSpec,
+  runSelfUninstall,
+  runSelfUpdate,
+} from '@iyowei/cli-updater';
 import type { PersistDaemonStatus, PersistDaemonSyncResult } from '@iyowei/fan';
 
 import { getPersistTitle } from './cli-helpers.ts';
@@ -206,6 +212,111 @@ export async function handleUpdateSubcommand(input: {
     customSync: input.customSync,
   });
   return code;
+}
+
+const FAN_KEEP_DAEMON_FLAG: UninstallKeepFlagSpec = {
+  key: 'daemon',
+  flag: '--keep-daemon',
+  descZh: '保留后台守护与状态 (换装渠道免 sudo)',
+  descEn: 'Keep background daemon and state',
+};
+
+/** 统一编排 `fan uninstall` (默认彻底卸载本体 + 后台守护/状态 + 配置目录, 支持 --keep-daemon / --keep-config) */
+export async function handleUninstallSubcommand(input: {
+  uninstallArgs: readonly string[];
+  jsonMode: boolean;
+  entryMetaUrl: string;
+  hostPlatform: NodeJS.Platform;
+  env: Record<string, string | undefined>;
+  homedir?: string;
+  stdoutColor: boolean;
+  stderrColor: boolean;
+  locale: Locale;
+  hasCustomIo: boolean;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  runSelfUninstallFn?: (options: SelfUninstallRunOptions) => Promise<number>;
+  getStatus: () => PersistDaemonStatus;
+  uninstallDaemon: (purgeState: boolean) => PersistDaemonStatus;
+}): Promise<number> {
+  const selfUninstaller = input.runSelfUninstallFn ?? runSelfUninstall;
+  return await selfUninstaller({
+    binName: 'fan',
+    toolName: 'fan',
+    docsUrl: GITHUB_URL,
+    locale: input.locale,
+    entryMetaUrl: input.entryMetaUrl,
+    argv: input.uninstallArgs,
+    json: input.jsonMode,
+    ...(input.hasCustomIo ? { io: { out: input.out, err: input.err } } : {}),
+    color: { stdout: input.stdoutColor, stderr: input.stderrColor },
+    hooks: {
+      keepFlags: [FAN_KEEP_DAEMON_FLAG],
+      defaultSummaryZh: '默认卸载本体、后台守护与持久化状态及配置目录',
+      defaultSummaryEn: 'Removes CLI, LaunchDaemon, state, and tool config dir',
+      inspect: ({ keptFlags, keepConfig, locale }) => {
+        if (input.hostPlatform !== 'darwin' || keptFlags.has('daemon')) {
+          return [];
+        }
+        let status: PersistDaemonStatus;
+        try {
+          status = input.getStatus();
+        } catch {
+          return [];
+        }
+        if (!status.installed && !status.running) return [];
+        const paths = keepConfig
+          ? [status.plistPath, status.daemonScriptPath]
+          : [status.plistPath, status.daemonScriptPath, status.statePath];
+        return [
+          {
+            id: 'launch-daemon',
+            label: keepConfig
+              ? t(
+                  locale,
+                  '后台守护 (com.iyowei.fan, 停止并恢复系统自动风扇)',
+                  'LaunchDaemon (com.iyowei.fan, unload & restore auto fan)',
+                )
+              : t(
+                  locale,
+                  '后台守护与持久化状态 (com.iyowei.fan, 恢复系统自动风扇)',
+                  'LaunchDaemon & saved state (com.iyowei.fan, restore auto fan)',
+                ),
+            paths,
+            requiresElevation: true,
+          },
+        ];
+      },
+      cleanup: ({ keptFlags, keepConfig, locale }) => {
+        if (input.hostPlatform !== 'darwin' || keptFlags.has('daemon')) {
+          return { removed: [] };
+        }
+        const status = input.getStatus();
+        if (!status.installed && !status.running) return { removed: [] };
+        input.uninstallDaemon(!keepConfig);
+        return {
+          removed: [
+            keepConfig
+              ? t(
+                  locale,
+                  '已卸载后台守护 (com.iyowei.fan) 并恢复系统自动风扇',
+                  'Unloaded LaunchDaemon (com.iyowei.fan) and restored auto fan',
+                )
+              : t(
+                  locale,
+                  '已彻底卸载后台守护、清理状态文件并恢复系统自动风扇',
+                  'Removed LaunchDaemon, state files, and restored auto fan',
+                ),
+          ],
+        };
+      },
+    },
+    deps: {
+      env: input.env as NodeJS.ProcessEnv,
+      homeDir: input.homedir,
+      platform: input.hostPlatform,
+    },
+  });
 }
 
 /** 统一编排 `fan persist [status|install|sync|uninstall]` 动作 */

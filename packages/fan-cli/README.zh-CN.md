@@ -137,10 +137,10 @@ fan persist install
 fan persist sync
 fan persist uninstall
 
-# 彻底恢复出厂自动温控并移除后台守护与配置 (可选删除遗留配置与日志)
-fan auto && fan persist uninstall
-sudo rm -rf "/Library/Application Support/iyowei-fan" /var/log/iyowei-fan.log
-rm -f ~/.config/fan/lang.json
+# 彻底卸载 fan (默认一并卸 CLI 本体、后台守护、状态文件与 ~/.config/fan; 支持预览与按需保留)
+fan uninstall --dry-run
+fan uninstall
+fan uninstall --keep-daemon --keep-config  # 仅换装安装渠道时保留守护与偏好 (免 sudo)
 
 # 查看或设置显示语言 (默认 system 自动跟随 macOS 系统语言, 支持自定义固定为 en 或 zh)
 fan lang
@@ -162,13 +162,13 @@ fan update
 
 > **--json 输出与 `--` 参数约定**:
 >
-> - **成功 (`stdout`, 退出码 `0`)**: `status` 与调速命令 (`set` / `max` / `min` / `auto` / `apply`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`, 写操作另带 `didPersist` / `daemonAction`), `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `socketPath` / `ipcReady` / `logPath` / `state` 及可选 `stateError`); 工具与元命令 (`lang` / `update` / `-V` / `--help`) 返回 `{ ok: true, ... }`。
+> - **成功 (`stdout`, 退出码 `0`)**: `status` 与调速命令 (`set` / `max` / `min` / `auto` / `apply`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`, 写操作另带 `didPersist` / `daemonAction`), `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `socketPath` / `ipcReady` / `logPath` / `state` 及可选 `stateError`); 工具与元命令 (`lang` / `update` / `uninstall` / `-V` / `--help`) 返回 `{ ok: true, ... }`。
 > - **失败 (`stderr`, 退出码 `1`)**: 统一输出 `{ ok: false, error: { code, message } }`。
 > - **`--` 结束选项解析**: 支持标准 POSIX `--` 将后续 token 作为位置参数处理 (如 `fan set -- 3000`); 源码态试跑建议通过 `./packages/fan-cli/bin/fan` 调用, 以免直接 `bun src/cli.ts --` 时首个 `--` 被 Bun 自身消费。
 
 ## 退出码
 
-- `0`: 成功 (`status` / `set` / `max` / `min` / `auto` / `apply` / `persist` / `lang` / `update` / `--version` / `--help`)
+- `0`: 成功 (`status` / `set` / `max` / `min` / `auto` / `apply` / `persist` / `lang` / `update` / `uninstall` / `--version` / `--help`)
 - `1`: 失败 (参数非法、非 macOS 平台、SMC/守护异常或 `sudo` 提权被拒)
 
 ## 遵循的社区最佳实践

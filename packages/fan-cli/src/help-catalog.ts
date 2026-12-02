@@ -82,6 +82,10 @@ export const CATALOG_ZH: HelpCatalog = {
       desc: '查看或设置界面语言 (system | en | zh, 默认 system)',
     },
     { name: 'update', desc: '自动识别安装器升级到最新版 (--check 仅检查)' },
+    {
+      name: 'uninstall',
+      desc: '彻底卸载 CLI、后台守护与配置 (--dry-run 预览)',
+    },
   ],
   options: [
     {
@@ -250,6 +254,10 @@ export const CATALOG_EN: HelpCatalog = {
     {
       name: 'update',
       desc: 'Upgrade CLI via installer (pass --check to inspect)',
+    },
+    {
+      name: 'uninstall',
+      desc: 'Remove CLI, daemon, and config (--dry-run to preview)',
     },
   ],
   options: [

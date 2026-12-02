@@ -137,10 +137,10 @@ fan persist install
 fan persist sync
 fan persist uninstall
 
-# Full reset back to stock macOS control & cleanup
-fan auto && fan persist uninstall
-sudo rm -rf "/Library/Application Support/iyowei-fan" /var/log/iyowei-fan.log
-rm -f ~/.config/fan/lang.json
+# Full uninstall (removes CLI, LaunchDaemon, saved state, and ~/.config/fan by default; preview or keep selectively)
+fan uninstall --dry-run
+fan uninstall
+fan uninstall --keep-daemon --keep-config  # switch install channel cleanly without sudo
 
 # Switch display language (defaults to `system`, following macOS preferred language)
 fan lang
@@ -162,13 +162,13 @@ fan update
 
 > **`--json` shapes & `--` separator**:
 >
-> - **Success (`stdout`, exit `0`)**: `status` and mutation commands (`set`, `max`, `min`, `auto`, `apply`) return `FanStatusReport` (`fans`, `hotspotTempC`, `macsFanControlRunning`, `warnings`, `persisted`, plus `didPersist` / `daemonAction` on mutations); `-w --json` streams `{ timestamp, ...FanStatusReport }` JSON lines (NDJSON). `persist` returns `PersistDaemonStatus` (`installed`, `running`, `label`, `plistPath`, `daemonScriptPath`, `statePath`, `socketPath`, `ipcReady`, `logPath`, `state`, plus optional `stateError`). Utility/meta commands (`lang`, `update`, `-V/--version`, `--help`) return `{ ok: true, ... }`.
+> - **Success (`stdout`, exit `0`)**: `status` and mutation commands (`set`, `max`, `min`, `auto`, `apply`) return `FanStatusReport` (`fans`, `hotspotTempC`, `macsFanControlRunning`, `warnings`, `persisted`, plus `didPersist` / `daemonAction` on mutations); `-w --json` streams `{ timestamp, ...FanStatusReport }` JSON lines (NDJSON). `persist` returns `PersistDaemonStatus` (`installed`, `running`, `label`, `plistPath`, `daemonScriptPath`, `statePath`, `socketPath`, `ipcReady`, `logPath`, `state`, plus optional `stateError`). Utility/meta commands (`lang`, `update`, `uninstall`, `-V/--version`, `--help`) return `{ ok: true, ... }`.
 > - **Failure (`stderr`, exit `1`)**: always emits `{ ok: false, error: { code, message } }`.
 > - **POSIX `--`**: supported to end option parsing before positional tokens (e.g. `fan set -- 3000`); when running locally from source, invoke `./packages/fan-cli/bin/fan` so Bun itself does not strip a root leading `--`.
 
 ## Exit codes
 
-- `0`: success (`status`, `set`, `max`, `min`, `auto`, `apply`, `persist`, `lang`, `update`, `--version`, `--help`).
+- `0`: success (`status`, `set`, `max`, `min`, `auto`, `apply`, `persist`, `lang`, `update`, `uninstall`, `--version`, `--help`).
 - `1`: failure (invalid arguments, unsupported platform, SMC/daemon failure, or `sudo` permission denied).
 
 ## Standards & Best Practices

@@ -220,3 +220,33 @@ export function localizeFanError(
       return `Corrupted fan state file: ${localizeFanStateDetailEn(msg)}`;
   }
 }
+
+export function detectAttemptedSubcommand(
+  argv: readonly string[],
+): string | undefined {
+  const known = new Set([
+    'status',
+    'set',
+    'max',
+    'min',
+    'auto',
+    'apply',
+    'persist',
+    'lang',
+    'update',
+    'uninstall',
+  ]);
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]!;
+    if (tok === '--fan' || tok === '--lang') {
+      const next = argv[i + 1];
+      if (next !== undefined && (!next.startsWith('-') || /^-\d/.test(next))) {
+        i += 1;
+      }
+      continue;
+    }
+    if (tok === '--' || tok.startsWith('-')) continue;
+    if (known.has(tok)) return tok;
+  }
+  return undefined;
+}

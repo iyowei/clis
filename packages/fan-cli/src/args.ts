@@ -38,6 +38,7 @@ export interface CliOptions {
   lang?: LangPreference;
   langArgs?: string[];
   updateArgs?: string[];
+  uninstallArgs?: string[];
   help: boolean;
   version: boolean;
 }
@@ -154,6 +155,21 @@ function parseEarlyPassthrough(
         json,
         ...(lang !== undefined ? { lang } : {}),
         updateArgs: forwarded,
+        help: false,
+        version,
+      },
+    };
+  }
+  if (head === 'uninstall') {
+    return {
+      ok: true,
+      options: {
+        command: 'uninstall',
+        fixed: false,
+        once: false,
+        json,
+        ...(lang !== undefined ? { lang } : {}),
+        uninstallArgs: forwarded,
         help: false,
         version,
       },
@@ -341,23 +357,40 @@ export function parseArgs(
         return { ok: false, message: invalidWatchError(raw, locale) };
       }
       watchSeconds = parsed;
-    } else if (isPassthroughSubcommand(arg) && !hasHelpFlag) {
-      return {
-        ok: false,
-        message:
-          arg === 'update'
-            ? t(
-                locale,
-                'update 必须作为首个子命令使用 (用法: fan update [--check])',
-                "'update' must be the first subcommand (usage: fan update [--check])",
-              )
-            : t(
-                locale,
-                'lang 必须作为首个子命令使用 (用法: fan lang [system|en|zh])',
-                "'lang' must be the first subcommand (usage: fan lang [system|en|zh])",
-              ),
-      };
-    } else if (!isPassthroughSubcommand(arg)) {
+    } else if (
+      isPassthroughSubcommand(arg) &&
+      !hasHelpFlag &&
+      !(
+        pos.command === 'persist' &&
+        arg === 'uninstall' &&
+        pos.persistAction === undefined
+      )
+    ) {
+      let message: string;
+      if (arg === 'update') {
+        message = t(
+          locale,
+          'update 必须作为首个子命令使用 (用法: fan update [--check])',
+          "'update' must be the first subcommand (usage: fan update [--check])",
+        );
+      } else if (arg === 'uninstall') {
+        message = t(
+          locale,
+          'uninstall 必须作为首个子命令使用 (用法: fan uninstall [--dry-run])',
+          "'uninstall' must be the first subcommand (usage: fan uninstall [--dry-run])",
+        );
+      } else {
+        message = t(
+          locale,
+          'lang 必须作为首个子命令使用 (用法: fan lang [system|en|zh])',
+          "'lang' must be the first subcommand (usage: fan lang [system|en|zh])",
+        );
+      }
+      return { ok: false, message };
+    } else if (
+      !isPassthroughSubcommand(arg) ||
+      (pos.command === 'persist' && arg === 'uninstall')
+    ) {
       const err = consumePositionalToken(arg, pos, false, locale);
       if (err !== null) return { ok: false, message: err };
     }

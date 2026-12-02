@@ -301,3 +301,77 @@ describe('fan persist sync 与 fan update 升级后守护自动同步', () => {
     expect(failOut.join('\n')).toContain('暂未完成同步');
   });
 });
+
+describe('fan uninstall 守护钩子联动', () => {
+  test('默认彻底清理传 purgeState=true, --keep-config 保留状态, --keep-daemon 零触碰守护', async () => {
+    const calls: Array<{ purgeState?: boolean }> = [];
+    const runHook = async (
+      argv: string[],
+      keepDaemon: boolean,
+      keepConfig: boolean,
+    ) => {
+      let inspectedCount = 0;
+      const code = await runCli(argv, {
+        platform: 'darwin',
+        locale: 'zh',
+        stdoutColor: false,
+        stderrColor: false,
+        out: () => {},
+        err: () => {},
+        persistOps: {
+          ...makeStubPersistOps(),
+          uninstall: (purgeState) => {
+            calls.push({ purgeState });
+            return {
+              ...makeStubPersistOps().getStatus(),
+              installed: false,
+              running: false,
+            };
+          },
+        },
+        runSelfUninstallFn: async (opts) => {
+          expect(opts.hooks?.keepFlags?.map((f) => f.flag)).toEqual([
+            '--keep-daemon',
+          ]);
+          const keptFlags = new Set(keepDaemon ? ['daemon'] : []);
+          const items =
+            (await opts.hooks?.inspect?.({
+              keptFlags,
+              keepConfig,
+              locale: 'zh',
+            })) ?? [];
+          inspectedCount = items.length;
+          await opts.hooks?.cleanup?.({
+            keptFlags,
+            keepConfig,
+            json: true,
+            locale: 'zh',
+          });
+          return 0;
+        },
+      });
+      return { code, inspectedCount };
+    };
+
+    const r1 = await runHook(['uninstall', '--yes'], false, false);
+    expect(r1).toEqual({ code: 0, inspectedCount: 1 });
+    expect(calls.at(-1)).toEqual({ purgeState: true });
+
+    const r2 = await runHook(
+      ['uninstall', '--yes', '--keep-config'],
+      false,
+      true,
+    );
+    expect(r2).toEqual({ code: 0, inspectedCount: 1 });
+    expect(calls.at(-1)).toEqual({ purgeState: false });
+
+    const before = calls.length;
+    const r3 = await runHook(
+      ['uninstall', '--yes', '--keep-daemon'],
+      true,
+      false,
+    );
+    expect(r3).toEqual({ code: 0, inspectedCount: 0 });
+    expect(calls.length).toBe(before);
+  });
+});
