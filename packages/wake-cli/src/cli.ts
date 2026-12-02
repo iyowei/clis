@@ -65,8 +65,14 @@ function printErr(
   message: string,
   stderrColor: boolean,
   err: (line: string) => void,
+  json = false,
+  code = 'WAKE_ERROR',
 ): void {
   const clean = sanitizeOutputLine(message);
+  if (json) {
+    err(JSON.stringify({ ok: false, error: { code, message: clean } }));
+    return;
+  }
   err(stderrColor ? `${paint('✗', '1;31', stderrColor)} ${clean}` : clean);
 }
 
@@ -224,13 +230,23 @@ export async function runWakeCli(
     (() => process.stdin.isTTY === true && process.stdout.isTTY === true);
   const version = hooks.version ?? readPackageVersion();
 
+  const dashIdx = rawArgv.indexOf('--');
+  const preDashRaw = dashIdx === -1 ? rawArgv : rawArgv.slice(0, dashIdx);
+  const wantJsonRaw = preDashRaw.includes('--json');
+
   const preLocale = resolveCliLocale({ toolName: 'wake' });
   const stripped = stripLangArgs(rawArgv, {
     fallbackLocale: preLocale.locale,
     valueFlags: VALUE_FLAGS,
   });
   if (stripped.error !== undefined) {
-    printErr(stripped.error, colors.stderr, err);
+    printErr(
+      stripped.error,
+      colors.stderr,
+      err,
+      wantJsonRaw,
+      'INVALID_ARGUMENT',
+    );
     return 1;
   }
 
@@ -242,18 +258,25 @@ export async function runWakeCli(
 
   const parsed = parseArgs(stripped.argv, locale);
   if (!parsed.ok) {
-    printErr(parsed.message, colors.stderr, err);
+    printErr(
+      parsed.message,
+      colors.stderr,
+      err,
+      wantJsonRaw,
+      'INVALID_ARGUMENT',
+    );
     return 1;
   }
 
   const opts = parsed.options;
 
   if (opts.version) {
-    out(version);
+    out(opts.json ? JSON.stringify({ ok: true, version }, null, 2) : version);
     return 0;
   }
   if (opts.help) {
-    out(helpText(version, colors.stdout, locale));
+    const text = helpText(version, opts.json ? false : colors.stdout, locale);
+    out(opts.json ? JSON.stringify({ ok: true, help: text }, null, 2) : text);
     return 0;
   }
 
@@ -263,6 +286,8 @@ export async function runWakeCli(
       binName: 'wake',
       argv: opts.langArgs ?? [],
       flag: stripped.lang,
+      supportsJson: true,
+      json: opts.json,
       color: colors,
       out,
       err,
@@ -275,6 +300,7 @@ export async function runWakeCli(
       toolName: 'wake',
       entryMetaUrl: import.meta.url,
       argv: opts.updateArgs ?? [],
+      json: opts.json,
       locale,
       io: { out, err },
       color: colors,
@@ -340,7 +366,14 @@ export async function runWakeCli(
       deps: hooks.deps,
     });
   } catch (error) {
-    printErr(localizeWakeError(error, locale), colors.stderr, err);
+    const code = isWakeError(error) ? error.code : 'WAKE_ERROR';
+    printErr(
+      localizeWakeError(error, locale),
+      colors.stderr,
+      err,
+      opts.json,
+      code,
+    );
     return 1;
   }
 }

@@ -161,12 +161,27 @@ function parseTimeoutMs(raw: string, locale: Locale): number | string {
 }
 
 function parseEarlyPassthrough(argv: readonly string[]): ParseResult | null {
-  if (argv[0] !== 'update' && argv[0] !== 'lang') return null;
-  const isUpdate = argv[0] === 'update';
+  let start = 0;
+  let leadingJson = false;
+  while (start < argv.length && argv[start] === '--json') {
+    leadingJson = true;
+    start += 1;
+  }
+  const head = argv[start];
+  if (head !== 'update' && head !== 'lang') return null;
+  const isUpdate = head === 'update';
+  const rest = argv.slice(start + 1);
+  const dashIdx = rest.indexOf('--');
+  const preDash = dashIdx === -1 ? rest : rest.slice(0, dashIdx);
+  const postDash = dashIdx === -1 ? [] : rest.slice(dashIdx);
+  const hasJson = leadingJson || preDash.includes('--json');
+  const cleanRest = hasJson
+    ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
+    : rest;
   return {
     ok: true,
     options: {
-      command: argv[0],
+      command: head,
       macs: [],
       broadcast: [],
       relays: [],
@@ -174,14 +189,12 @@ function parseEarlyPassthrough(argv: readonly string[]): ParseResult | null {
       localOnly: false,
       noLocalFallback: false,
       force: false,
-      json: false,
+      json: hasJson,
       setDefault: false,
       yes: false,
       help: false,
       version: false,
-      ...(isUpdate
-        ? { updateArgs: argv.slice(1) }
-        : { langArgs: argv.slice(1) }),
+      ...(isUpdate ? { updateArgs: cleanRest } : { langArgs: cleanRest }),
     },
   };
 }

@@ -310,5 +310,32 @@ describe('wake-cli 运行期 SIGINT 取消', () => {
     expect(rendered).toContain('SSH jump host timed out');
     expect(rendered).toContain('fell back to local LAN UDP broadcast');
     expect(rendered).not.toMatch(cjkRe);
+
+    // 统一 --json 契约: --version --json / lang --json / 报错结构化 JSON
+    const verJsonOut: string[] = [];
+    expect(
+      await runWakeCli(['--version', '--json'], {
+        version: '0.1.0',
+        colorChannels: () => ({ stdout: false, stderr: false }),
+        out: (l) => verJsonOut.push(l),
+      }),
+    ).toBe(0);
+    expect(JSON.parse(verJsonOut.join('\n'))).toEqual({
+      ok: true,
+      version: '0.1.0',
+    });
+
+    const errJsonOut: string[] = [];
+    expect(
+      await runWakeCli(['--lang', 'en', '--mac', 'invalid', '--json'], {
+        colorChannels: () => ({ stdout: false, stderr: false }),
+        out: () => {},
+        err: (l) => errJsonOut.push(l),
+      }),
+    ).toBe(1);
+    expect(JSON.parse(errJsonOut.join('\n'))).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_ARGUMENT' },
+    });
   });
 });

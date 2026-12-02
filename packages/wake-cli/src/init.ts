@@ -314,13 +314,19 @@ export async function runInitCommand(options: {
         ? { waitTimeoutMs: cli.waitTimeoutMs }
         : {}),
     };
-  } else if (!interactive) {
+  } else if (!interactive || cli.json) {
+    const msg = t(
+      locale,
+      '非交互或 --json 模式下执行 wake init 必须同时提供 --name <target> 与 --mac <mac>',
+      'Non-interactive or --json wake init requires --name <target> and --mac <mac>',
+    );
     err(
-      t(
-        locale,
-        '非交互模式下执行 wake init 必须同时提供 --name <target> 与 --mac <mac>',
-        'Non-interactive wake init requires --name <target> and --mac <mac>',
-      ),
+      cli.json
+        ? JSON.stringify({
+            ok: false,
+            error: { code: 'INVALID_ARGUMENT', message: msg },
+          })
+        : msg,
     );
     return 1;
   } else {
