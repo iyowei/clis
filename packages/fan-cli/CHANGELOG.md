@@ -1,3 +1,10 @@
+# @iyowei/fan-cli [1.10.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.9.0...@iyowei/fan-cli@1.10.0) (2026-12-02)
+
+
+### Features
+
+* 为 fan-cli 集成 Homebrew 自更新并更新双语安装文档 ([1abe538](https://github.com/iyowei/clis/commit/1abe538a0b8f09939bb80d53489ecaa9ffc98062))
+
 # @iyowei/fan-cli [1.9.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.8.0...@iyowei/fan-cli@1.9.0) (2026-12-02)
 
 
