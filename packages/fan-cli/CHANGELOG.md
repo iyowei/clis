@@ -1,3 +1,21 @@
+# @iyowei/fan-cli [1.8.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.7.0...@iyowei/fan-cli@1.8.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* 将各包 README 切换链接改为完整 GitHub URL 并补充校验 ([9f84906](https://github.com/iyowei/clis/commit/9f849061ba7576b97b2d23ed8584f4ac338d3abd))
+* 统一 fan 标准错误输出为 2 空格缩进与粗红叉号前缀 ([380559d](https://github.com/iyowei/clis/commit/380559df9163bb3b3c4353e5ca7d3b936fbddcc9))
+
+
+### Features
+
+* 为 @iyowei/fan-cli 接入本地守护 IPC 通道与状态展示 ([1e6f49c](https://github.com/iyowei/clis/commit/1e6f49c8a7b81ea63a79e6c8df389f6e5310d5c2))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.4.0
+
 # @iyowei/fan-cli [1.7.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.6.0...@iyowei/fan-cli@1.7.0) (2026-11-29)
 
 
