@@ -411,17 +411,23 @@ export function verifyPostUpgrade(input: PostUpgradeCheckInput): void {
     env: input.env,
     pathExists: input.pathExists ?? existsSync,
   });
+  const isSamePmInPlace =
+    input.origin.kind === 'global' && input.origin.pm === input.targetPm;
   const pointsToOldRoot = isWithinDir(resolvedReal, input.meta.packageRoot);
+  // 同包管理器原地升级 (如 bun -> bun) 会直接覆写原目录, resolvedReal 落在原目录内且版本已推进属正常终态;
+  // 仅跨源/跨包管理器切换或原目录版本未变化时, 指向旧根才构成 PATH 遮蔽
+  const pointsToStaleOldRoot =
+    pointsToOldRoot && (!isSamePmInPlace || unchangedAtOldRoot);
   const mismatchPm =
     binOrigin.kind === 'global' && binOrigin.pm !== input.targetPm;
   const shadowedBySourceOrStandalone =
     binOrigin.kind === 'source' || binOrigin.kind === 'standalone';
 
   if (
-    pointsToOldRoot ||
+    pointsToStaleOldRoot ||
     mismatchPm ||
     shadowedBySourceOrStandalone ||
-    unchangedAtOldRoot
+    (!isSamePmInPlace && unchangedAtOldRoot)
   ) {
     input.io.out(
       ui.warn(
