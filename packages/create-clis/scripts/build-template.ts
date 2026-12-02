@@ -1,6 +1,6 @@
 /**
- * 模板快照构建链: 读骨架清单 (template-manifest) → 按四类处置产出 assets/template/ →
- * 三条构建自检 (清单完整性 / 泛化零残留 / 排除包路径零泄漏) → 落资产清单 assets/manifest.json。
+ * 模板快照构建链: 读骨架纯白名单 (template-manifest) → 按三类处置产出 assets/template/ →
+ * 三条构建自检 (清单完整性 / 泛化零残留 / 非模板包路径零泄漏) → 落资产清单 assets/manifest.json。
  *
  * 权限透传: 落盘时保留源文件/骨架文件原有 mode (+x 可执行位不丢失)。
  */
@@ -63,7 +63,7 @@ export interface BuildTemplateOptions {
   original: Vocabulary;
   manifest?: readonly ManifestEntry[];
   skeletonRoot?: string;
-  /** 额外禁止在生成模板内容里出现的私密/私有包词面 (缺省按 manifest 中 exclude 的 packages/* 自动派生) */
+  /** 额外禁止在生成模板内容里出现的私密/私有包词面 (缺省按 repoRoot/packages/* 自动派生非模板包禁词) */
   forbiddenLiterals?: readonly string[];
 }
 
@@ -79,35 +79,75 @@ interface PlannedFile {
 const escapeRegExp = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** 从清单中自动派生「被排除的非模板包」路径禁词 (如 packages/codd、packages/create-clis) */
-export function deriveExcludedPackageTerms(
+/** 提取白名单清单引用的模板载体包目录 (如 packages/sweep、packages/sweep-cli) */
+function deriveCarrierPackageDirs(
   manifest: readonly ManifestEntry[],
-): string[] {
-  const terms = new Set<string>();
+): Set<string> {
+  const dirs = new Set<string>();
   for (const entry of manifest) {
-    if (entry.disposition !== 'exclude') continue;
-    const match = entry.path.match(/^(packages\/[^/]+)\/?$/);
-    if (match) terms.add(match[1]!);
+    const match = entry.path.match(/^(packages\/[^/]+)(?:\/|$)/);
+    if (match) dirs.add(match[1]!);
   }
-  return [...terms].sort();
+  return dirs;
 }
 
-/** 从清单中自动派生「被排除的非模板包」短名边界正则 (仅针对 domain 领域产品包, 跳过 infra 通用基础设施包防误杀英文常用词) */
+interface NonTemplatePackageInfo {
+  dir: string;
+  shortName: string;
+  isSharedLib: boolean;
+}
+
+/** 扫描 repoRoot/packages/* 自动发现非模板载体包 (无需在白名单中手工维护排除表) */
+function discoverNonTemplatePackages(
+  repoRoot: string,
+  manifest: readonly ManifestEntry[],
+): NonTemplatePackageInfo[] {
+  const packagesRoot = join(repoRoot, 'packages');
+  if (!existsSync(packagesRoot) || !statSync(packagesRoot).isDirectory()) {
+    return [];
+  }
+  const carriers = deriveCarrierPackageDirs(manifest);
+  const out: NonTemplatePackageInfo[] = [];
+  for (const entry of readdirSync(packagesRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = `packages/${entry.name}`;
+    if (carriers.has(dir)) continue;
+    let isSharedLib = false;
+    const pkgJsonPath = join(packagesRoot, entry.name, 'package.json');
+    if (existsSync(pkgJsonPath) && statSync(pkgJsonPath).isFile()) {
+      try {
+        const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
+          clisRole?: unknown;
+        };
+        isSharedLib = parsed.clisRole === 'shared-lib';
+      } catch {
+        // 非法或无 package.json 的目录按领域包口径严格兜底
+      }
+    }
+    out.push({ dir, shortName: entry.name, isSharedLib });
+  }
+  return out.sort((a, b) => a.dir.localeCompare(b.dir));
+}
+
+/** 从磁盘 packages/* 自动派生「非模板包」路径禁词 (如 packages/codd、packages/create-clis、packages/cli-tty) */
+export function deriveExcludedPackageTerms(
+  repoRoot: string,
+  manifest: readonly ManifestEntry[],
+): string[] {
+  return discoverNonTemplatePackages(repoRoot, manifest).map((p) => p.dir);
+}
+
+/** 从磁盘 packages/* 自动派生「非模板业务产品包」短名边界正则 (自动跳过 clisRole === 'shared-lib' 的共享库防误杀英文词) */
 export function deriveExcludedShortNamePatterns(
+  repoRoot: string,
   manifest: readonly ManifestEntry[],
 ): { term: string; pattern: RegExp }[] {
-  const shortNames = new Set<string>();
-  for (const entry of manifest) {
-    if (entry.disposition !== 'exclude' || entry.leakScope === 'infra') {
-      continue;
-    }
-    const match = entry.path.match(/^packages\/([^/]+)\/?$/);
-    if (match) shortNames.add(match[1]!);
-  }
-  return [...shortNames].sort().map((term) => ({
-    term,
-    pattern: new RegExp(`\\b${escapeRegExp(term)}\\b`),
-  }));
+  return discoverNonTemplatePackages(repoRoot, manifest)
+    .filter((p) => !p.isSharedLib)
+    .map((p) => ({
+      term: p.shortName,
+      pattern: new RegExp(`\\b${escapeRegExp(p.shortName)}\\b`),
+    }));
 }
 
 /** 目录走查 (相对路径用 `/` 连接, 排序稳定; 只收文件) */
@@ -134,7 +174,7 @@ export function buildTemplate(
   const manifest = options.manifest ?? TEMPLATE_MANIFEST;
   const skeletonRoot = options.skeletonRoot ?? DEFAULT_SKELETON_ROOT;
   const forbiddenTerms = options.forbiddenLiterals ?? [
-    ...deriveExcludedPackageTerms(manifest),
+    ...deriveExcludedPackageTerms(repoRoot, manifest),
     'registry.npmmirror.com',
     'sweep-lab',
     'docs/sweep/',
@@ -142,7 +182,7 @@ export function buildTemplate(
   const forbiddenPatterns =
     options.forbiddenLiterals !== undefined
       ? []
-      : deriveExcludedShortNamePatterns(manifest);
+      : deriveExcludedShortNamePatterns(repoRoot, manifest);
 
   // 1. 逐条处置: 计划产出 (输出相对路径 → 字节 + 权限 mode), 路径一并泛化; 撞车即抛
   const planned = new Map<string, PlannedFile>();
@@ -162,7 +202,6 @@ export function buildTemplate(
   };
 
   for (const entry of manifest) {
-    if (entry.disposition === 'exclude') continue;
     const outPath = renderTemplate(entry.path, placeholder, original);
     const before = planned.size;
 

@@ -1,5 +1,5 @@
 /**
- * 模板快照构建链单测: 四类处置行为 / 真实清单全量对账 / Turbo 缓存输入与骨架共享配置物理同步守卫。
+ * 模板快照构建链单测: 纯白名单三类处置行为 / 真实清单全量对账 / Turbo 缓存输入与骨架共享配置物理同步守卫。
  * (假仓库构建自检见同目录 `build-template-infra.test.ts`, 分文件以守 max-lines 门禁。)
  */
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -38,12 +38,11 @@ const FIXTURE_ORIGINAL: Vocabulary = {
   author: 'DemoAuthor',
 };
 
-/** 夹具清单: 四类处置各一条, 且 generalize 与 reset 的路径都带项目名 (路径泛化面) */
+/** 夹具白名单: 三类入模处置各一条, 仓库中的 src/ 未入白名单即自动忽略 */
 const FIXTURE_MANIFEST: readonly ManifestEntry[] = [
   { path: 'conf/a.conf', disposition: 'snapshot' },
   { path: 'demo-app.json', disposition: 'generalize' },
   { path: 'README.md', disposition: 'reset', note: '夹具: 换骨架' },
-  { path: 'src/', disposition: 'exclude', note: '夹具: 不进模板' },
 ];
 
 /** 夹具骨架内容 (模板占位形态; 构建期原样搬运) */
@@ -96,8 +95,8 @@ const setupFixture = (): {
   return { repoRoot, skeletonRoot, outDir };
 };
 
-describe('buildTemplate 四类处置', () => {
-  test('snapshot 原样 / generalize 替换 / reset 换骨架 / exclude 不出现', () => {
+describe('buildTemplate 纯白名单三类处置', () => {
+  test('snapshot 原样 / generalize 替换 / reset 换骨架 / 未入白名单文件自动忽略', () => {
     const base = setupFixture();
     const { files } = buildTemplate({
       repoRoot: base.repoRoot,
@@ -334,10 +333,9 @@ describe('真实清单集成: 全量产出', () => {
     }
   });
 
-  test('清单完整性: 非 exclude 条目逐条落位 (真实清单全量对账)', () => {
+  test('清单完整性: 白名单条目逐条落位 (真实清单全量对账)', () => {
     const { files } = buildReal();
     for (const entry of TEMPLATE_MANIFEST) {
-      if (entry.disposition === 'exclude') continue;
       const expected = toCarrierPath(
         renderTemplate(entry.path, TEMPLATE_VOCABULARY, ORIGINAL),
       );

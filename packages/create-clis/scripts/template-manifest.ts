@@ -1,11 +1,13 @@
 /**
- * 骨架清单登记表: 模板快照机制的唯一点 (设计见 docs/designs/scaffold-template-snapshot.md)。
+ * 骨架白名单登记表: 模板快照机制的唯一入模清单 (设计见 docs/designs/scaffold-template-snapshot.md)。
  *
- * 四类处置:
+ * 采用「纯白名单」口径: 仅声明新建零业务 clis 工程骨架所需的最小核心文件, 其余仓内业务产品、
+ * 私有共享库、仓级运维脚本、历史 ADR 与 `.agents/` 技能均默认不入模, 无需登记排除条目。
+ *
+ * 三类入模处置:
  * - snapshot:   与项目名和领域无关的机制/配置文件, 原样进模板;
  * - generalize: 含原项目复合词汇形态的机制文件, 构建期替换为模板变量后进模板;
- * - reset:      槽位文件或含多产品本仓专属排除项的根配置, 改取 scripts/template-skeletons/ 干净骨架;
- * - exclude:    本仓领域产品、历史 ADR 与生成器自身, 不进模板 (且 packages/<pkg>/ 自动派生为构建禁词)。
+ * - reset:      槽位文件或含多产品本仓专属排除项的根配置, 改取 scripts/template-skeletons/ 干净骨架。
  */
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,17 +18,15 @@ export const REPO_ROOT = resolve(
   '../../..',
 );
 
-/** 条目处置: 原样快照 / 泛化替换 / 重置为骨架 / 排除不进模板 */
-export type Disposition = 'snapshot' | 'generalize' | 'reset' | 'exclude';
+/** 条目处置: 原样快照 / 泛化替换 / 重置为骨架 */
+export type Disposition = 'snapshot' | 'generalize' | 'reset';
 
 export interface ManifestEntry {
   /** 相对仓库根的路径; 目录条目以 `/` 收尾 */
   path: string;
   disposition: Disposition;
-  /** 判定依据 (reset / exclude 必填) */
+  /** 判定依据 (reset 必填) */
   note?: string;
-  /** exclude 包禁词作用域: domain 派生短名禁词 (默认); infra 仅防 packages/<pkg> 完整路径泄漏 */
-  leakScope?: 'domain' | 'infra';
 }
 
 const snap = (path: string): ManifestEntry => ({
@@ -41,17 +41,6 @@ const rst = (path: string, note: string): ManifestEntry => ({
   path,
   disposition: 'reset',
   note,
-});
-const excl = (path: string, note: string): ManifestEntry => ({
-  path,
-  disposition: 'exclude',
-  note,
-});
-const exclInfra = (path: string, note: string): ManifestEntry => ({
-  path,
-  disposition: 'exclude',
-  note,
-  leakScope: 'infra',
 });
 
 export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
@@ -234,136 +223,5 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
   rst(
     'packages/sweep-cli/src/',
     '换最小 greet CLI 薄壳与通用启动器自证单测骨架',
-  ),
-
-  // exclude: 本仓私有包、领域内容与历史记录 (packages/* 自动派生构建期禁词)
-  excl('install.sh', '本仓多产品一键安装脚本; 不进脚手架模板'),
-  excl('install.ps1', '本仓 Windows 一键安装脚本; 不进脚手架模板'),
-  excl(
-    'scripts/install.test.ts',
-    '本仓一键安装 E2E 测试; 随 install.sh / install.ps1 不进脚手架模板',
-  ),
-  excl(
-    'scripts/install-flows.test.ts',
-    '本仓一键安装产品与自定义源 E2E 测试; 随 install.sh / install.ps1 不进脚手架模板',
-  ),
-  excl(
-    'scripts/install-guards.test.ts',
-    '本仓一键安装非静默冲突与提示机制 E2E 测试; 随 install.sh / install.ps1 不进脚手架模板',
-  ),
-  excl(
-    'scripts/lib/install-test-fixtures.ts',
-    '本仓一键安装 E2E 测试夹具; 随 install.sh / install.ps1 不进脚手架模板',
-  ),
-  excl(
-    '.github/workflows/homebrew-tap.yml',
-    '本仓 iyowei/homebrew-tap 自动同步工作流; 不进脚手架模板',
-  ),
-  excl(
-    'scripts/homebrew-formula.ts',
-    '本仓 iyowei/homebrew-tap Formula 生成与同步脚本; 不进脚手架模板',
-  ),
-  excl(
-    'scripts/homebrew-formula.test.ts',
-    '本仓 Homebrew Formula 生成核心单测; 不进脚手架模板',
-  ),
-  excl(
-    'scripts/lib/homebrew-formula-core.ts',
-    '本仓 Homebrew Formula 确定性渲染与资格盘点核心; 不进脚手架模板',
-  ),
-  excl(
-    'scripts/lib/homebrew-npm-fetch.ts',
-    '本仓 Homebrew 同步 npm 新版可见性屏障与重试拉取器; 不进脚手架模板',
-  ),
-  excl(
-    'packages/sweep-cli/install.sh',
-    '本仓 sweep 产品独立一键安装封装; 不进脚手架模板',
-  ),
-  excl(
-    'packages/sweep-cli/install.ps1',
-    '本仓 sweep 产品 Windows 独立一键安装封装; 不进脚手架模板',
-  ),
-  excl('.agents/', '本仓 AI 工作流 Skill 与确定性性能引擎; 不进脚手架模板'),
-  excl('.mailmap', '维护者个人提交映射; 不进模板'),
-  excl('bun.lock', '锁文件生成物; 新项目 bun install 重建'),
-  excl(
-    'docs/releasing.md',
-    '本仓 npm 发布与新包首发操作指南 (绑定 iyowei/clis 实操路径; 模板骨架已在 development.md 收口简版发布说明)',
-  ),
-  excl('packages/create-clis/', '生成器自身; 生成物不含生成器'),
-  exclInfra(
-    'packages/cli-updater/',
-    '本仓多 CLI 共享自更新私有库; 生成物示例包保持最小 greet 骨架, 不进模板',
-  ),
-  exclInfra(
-    'packages/cli-i18n/',
-    '本仓多 CLI 共享双语与系统语言探测私有库; 生成物示例包保持最小 greet 骨架, 不进模板',
-  ),
-  exclInfra(
-    'packages/tty-width/',
-    '本仓多 CLI 共享终端显示列宽与 ANSI 剥离私有库; 生成物示例包保持最小 greet 骨架, 不进模板',
-  ),
-  exclInfra(
-    'packages/tty-color/',
-    '本仓多 CLI 共享终端色彩能力探测与 ANSI SGR 样式适配私有库; 生成物示例包保持最小 greet 骨架, 不进模板',
-  ),
-  exclInfra(
-    'packages/tty-spinner/',
-    '本仓多 CLI 共享 TTY Braille 旋转进度与流光渲染私有库; 生成物示例包保持最小 greet 骨架, 不进模板',
-  ),
-  excl(
-    'packages/codd/',
-    'MongoDB 模板化装配 API 主包与文档 (本仓领域工具); 不进模板',
-  ),
-  excl(
-    'packages/codd-cli/',
-    'MongoDB 模板化装配 CLI 包 (本仓领域工具); 不进模板',
-  ),
-  excl(
-    'packages/fan/',
-    'macOS AppleSMC 风扇控制 API 主包与文档 (本仓领域工具); 不进模板',
-  ),
-  excl(
-    'packages/fan-cli/',
-    'macOS AppleSMC 风扇控制 CLI 包 (本仓领域工具); 不进模板',
-  ),
-  excl(
-    'packages/wake/',
-    '跨网段 Wake-on-LAN 远程唤醒 API 主包与文档 (本仓领域工具); 不进模板',
-  ),
-  excl(
-    'packages/wake-cli/',
-    '跨网段 Wake-on-LAN 远程唤醒 CLI 包 (本仓领域工具); 不进模板',
-  ),
-  ...[
-    'docs/adrs/0005-engineering-gates-and-hooks.md',
-    'docs/adrs/0006-dual-runtime-bun-first.md',
-    'docs/adrs/0009-npm-distribution-form.md',
-    'docs/adrs/0010-dual-package-monorepo.md',
-    'docs/adrs/0011-docs-and-adr-layering.md',
-    'docs/adrs/0019-two-tier-package-owned-docs.md',
-    'docs/adrs/0020-bun-native-fmt-and-typecheck.md',
-  ].map((p) => excl(p, '本仓历史 ADR')),
-  ...[
-    'docs/designs/collection-positioning.md',
-    'docs/designs/package-classification.md',
-    'docs/designs/dependency-direction.md',
-    'docs/designs/docs-layering.md',
-    'docs/designs/capability-tiers.md',
-    'docs/designs/collection-relocation.md',
-    'docs/designs/scaffold-package.md',
-    'docs/designs/scaffold-contract.md',
-    'docs/designs/scaffold-template-snapshot.md',
-  ].map((p) => excl(p, '本仓治理与脚手架设计')),
-  excl('packages/sweep/bench/', 'sweep 领域基准'),
-  excl(
-    'packages/sweep/docs/README.md',
-    'sweep 包级文档索引; 示例包按 ADR 0019 按需建 docs/README.md, 不预置空壳',
-  ),
-  excl('packages/sweep/docs/adrs/', 'sweep 产品 ADR; 不进模板'),
-  excl('packages/sweep/docs/designs/', 'sweep 领域设计文档; 不进模板'),
-  excl(
-    'packages/sweep-cli/docs/',
-    'sweep CLI 领域设计与包级索引; 示例包按 ADR 0019 按需建 docs/, 不预置空壳',
   ),
 ];

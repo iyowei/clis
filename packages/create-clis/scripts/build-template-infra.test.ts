@@ -31,7 +31,6 @@ const FIXTURE_MANIFEST: readonly ManifestEntry[] = [
   { path: 'conf/a.conf', disposition: 'snapshot' },
   { path: 'demo-app.json', disposition: 'generalize' },
   { path: 'README.md', disposition: 'reset', note: '夹具: 换骨架' },
-  { path: 'src/', disposition: 'exclude', note: '夹具: 不进模板' },
 ];
 
 const createdRoots: string[] = [];
@@ -133,36 +132,41 @@ describe('构建自检: 任一不过即抛错', () => {
     expect(() => buildTemplate(fixtureOpts(base, manifest))).toThrow(/重复/);
   });
 
-  test('禁词与排除包短名边界自检: 拦截 sweep-lab / docs/sweep/ 与排除包短名, 不误伤超集词', () => {
-    const manifestWithExcluded: readonly ManifestEntry[] = [
-      ...FIXTURE_MANIFEST,
-      { path: 'packages/secret/', disposition: 'exclude', note: '私有包' },
-    ];
+  test('禁词与非模板包短名边界自检: 自动发现磁盘 packages/* 拦截业务短名与 sweep-lab / docs/sweep/, 不误伤超集词', () => {
+    const addSecretPkg = (repoRoot: string): void => {
+      mkdirSync(join(repoRoot, 'packages/secret'), { recursive: true });
+      writeFileSync(
+        join(repoRoot, 'packages/secret/package.json'),
+        '{"name":"@demo/secret"}\n',
+      );
+    };
     for (const leaked of [
       'user=sweep-lab\n',
       'see docs/sweep/guide.md\n',
       'cli: secret --help\n',
     ]) {
       const base = setupFixture();
+      addSecretPkg(base.repoRoot);
       writeFileSync(join(base.repoRoot, 'conf/a.conf'), leaked);
       expect(() =>
         buildTemplate({
           repoRoot: base.repoRoot,
           outDir: base.outDir,
           original: FIXTURE_ORIGINAL,
-          manifest: manifestWithExcluded,
+          manifest: FIXTURE_MANIFEST,
           skeletonRoot: base.skeletonRoot,
         }),
       ).toThrow(/泄漏本仓/);
     }
     const clean = setupFixture();
+    addSecretPkg(clean.repoRoot);
     writeFileSync(join(clean.repoRoot, 'conf/a.conf'), 'mode=secretive\n');
     expect(() =>
       buildTemplate({
         repoRoot: clean.repoRoot,
         outDir: clean.outDir,
         original: FIXTURE_ORIGINAL,
-        manifest: manifestWithExcluded,
+        manifest: FIXTURE_MANIFEST,
         skeletonRoot: clean.skeletonRoot,
       }),
     ).not.toThrow();
@@ -182,6 +186,10 @@ function setupInfraFixture(): {
   const outDir = join(root, 'assets', 'template');
   mkdirSync(join(repoRoot, 'conf'), { recursive: true });
   mkdirSync(join(repoRoot, 'packages/spinner'), { recursive: true });
+  writeFileSync(
+    join(repoRoot, 'packages/spinner/package.json'),
+    '{"name":"@demo/spinner","private":true,"clisRole":"shared-lib"}\n',
+  );
   writeFileSync(join(repoRoot, 'packages/spinner/index.ts'), 'export {};\n');
   mkdirSync(dirname(join(skeletonRoot, 'README.md')), { recursive: true });
   writeFileSync(join(skeletonRoot, 'README.md'), '# {{NAME}}\n');
@@ -192,17 +200,11 @@ function setupInfraFixture(): {
     manifest: [
       { path: 'conf/a.conf', disposition: 'snapshot' },
       { path: 'README.md', disposition: 'reset', note: '骨架' },
-      {
-        path: 'packages/spinner/',
-        disposition: 'exclude',
-        note: '通用共享库',
-        leakScope: 'infra',
-      },
     ],
   };
 }
 
-describe('buildTemplate leakScope=infra 隔离自检', () => {
+describe('buildTemplate shared-lib 隔离自检', () => {
   test('不派生裸短名黑名单误杀英文注释词 spinner', () => {
     const base = setupInfraFixture();
     writeFileSync(
