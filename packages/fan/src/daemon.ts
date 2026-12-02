@@ -225,8 +225,14 @@ if res.returncode != 0:
 const UNINSTALL_DAEMON_PY = `
 import ctypes, os, stat, struct, subprocess, sys, time
 plist_path, script_path, label, launchctl, socket_path = sys.argv[1:6]
+purge_flag = sys.argv[6] if len(sys.argv) > 6 else "0"
+state_path = sys.argv[7] if len(sys.argv) > 7 else ""
+log_path = sys.argv[8] if len(sys.argv) > 8 else ""
 subprocess.run([launchctl, "bootout", f"system/{label}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-for path in (plist_path, script_path):
+targets = [plist_path, script_path]
+if purge_flag == "1":
+    targets.extend([p for p in (state_path, log_path) if p])
+for path in targets:
     if os.path.exists(path) and not os.path.islink(path):
         os.remove(path)
 try:
@@ -235,6 +241,13 @@ try:
         os.unlink(socket_path)
 except OSError:
     pass
+if purge_flag == "1":
+    try:
+        support_dir = os.path.dirname(script_path)
+        if support_dir and os.path.isdir(support_dir) and not os.path.islink(support_dir):
+            os.rmdir(support_dir)
+    except OSError:
+        pass
 
 # 卸载守护后尽力将处于 manual 的风扇归还系统 auto 并复位 Ftst, 防失去守护看管后滞留低速
 iokit_path = "/System/Library/Frameworks/IOKit.framework/IOKit"
@@ -362,19 +375,21 @@ export function installPersistDaemon(
   return getPersistDaemonStatus(opts);
 }
 
-/** 停止并卸载开机/睡眠唤醒恢复 `LaunchDaemon` */
+/** 停止并卸载开机/睡眠唤醒恢复 `LaunchDaemon` (传 purgeState=true 时同步清除持久化状态与日志目录) */
 export function uninstallPersistDaemon(
-  opts: DaemonPaths = {},
+  opts: DaemonPaths & { purgeState?: boolean } = {},
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
   assertDarwin(paths.platform, paths.python3Bin, paths.exists);
-  runPrivilegedPython(paths, UNINSTALL_DAEMON_PY, [
+  const args = [
     paths.plistPath,
     paths.daemonScriptPath,
     FAN_DAEMON_LABEL,
     paths.launchctlBin,
     paths.socketPath,
-  ]);
+    ...(opts.purgeState === true ? ['1', paths.statePath, paths.logPath] : []),
+  ];
+  runPrivilegedPython(paths, UNINSTALL_DAEMON_PY, args);
   return getPersistDaemonStatus(opts);
 }
 
