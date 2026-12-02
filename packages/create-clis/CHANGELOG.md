@@ -1,3 +1,11 @@
+## create-clis [1.11.2](https://github.com/iyowei/clis/compare/create-clis@1.11.1...create-clis@1.11.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* 修复 create-clis 前置 --lang 无法路由至子命令的问题 ([1aed4d2](https://github.com/iyowei/clis/commit/1aed4d23b899e984a46b9947c86363bccf96a075))
+* 补齐 create-clis 脚手架收尾钩子与错误的英文输出 ([4ac1073](https://github.com/iyowei/clis/commit/4ac1073cf15d03d6f44b99f98967c22c7b975476))
+
 ## create-clis [1.11.1](https://github.com/iyowei/clis/compare/create-clis@1.11.0...create-clis@1.11.1) (2026-12-02)
 
 
