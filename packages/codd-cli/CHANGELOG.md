@@ -1,3 +1,16 @@
+## @iyowei/codd-cli [1.6.2](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.6.1...@iyowei/codd-cli@1.6.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* 将 codd 向导取消提示由红色报错调整为橙黄警示字形 ([79fe12a](https://github.com/iyowei/clis/commit/79fe12ad482525f4ea37c56997eba88b25edfc23))
+* 将各包 README 切换链接改为完整 GitHub URL 并补充校验 ([9f84906](https://github.com/iyowei/clis/commit/9f849061ba7576b97b2d23ed8584f4ac338d3abd))
+
+
+### Dependencies
+
+* **@iyowei/codd:** upgraded to 1.4.1
+
 ## @iyowei/codd-cli [1.6.1](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.6.0...@iyowei/codd-cli@1.6.1) (2026-11-29)
 
 
