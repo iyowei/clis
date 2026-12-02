@@ -121,6 +121,16 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
     expect(rLang.stdout).toContain('CODD LANG');
     expect(rLang.stdout).not.toMatch(cjkRe);
 
+    // 缺失清单与非法 JSON 在英文模式下零中文泄漏
+    const rMissing = spawnSync(
+      'bun',
+      [CLI, '--lang', 'en', join(work, 'missing-manifest.json')],
+      { cwd: work, encoding: 'utf8', env, timeout: 20_000 },
+    );
+    expect(rMissing.status).toBe(1);
+    expect(rMissing.stderr).toContain('Manifest file not found');
+    expect(rMissing.stderr).not.toMatch(cjkRe);
+
     const alignedChecks: ReadonlyArray<{
       stdout: string;
       sections: string[];
