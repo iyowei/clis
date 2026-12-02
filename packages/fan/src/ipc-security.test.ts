@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { createFanController } from './controller.ts';
 import { DAEMON_IPC_CORE_PY } from './daemon-ipc-script.ts';
 import { isFanError } from './errors.ts';
+import { IPC_CLIENT_PY } from './ipc-client-script.ts';
 import {
   DUAL_IPC_FANS,
   createIpcTestSandbox,
@@ -243,7 +244,7 @@ describe('本地守护 IPC 服务端白名单、状态与对端认证对抗', ()
           { name: '空帧', raw: '__EMPTY__' },
           {
             name: '超大载荷 (> 16 KiB) 反 DoS',
-            raw: `${'A'.repeat(20_000)}\n`,
+            raw: `${'A'.repeat(65_536)}\n`,
           },
         ];
 
@@ -340,6 +341,26 @@ describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫',
         }
       }
       expect(unauthDaemon.readTrace().writes).toBe(0);
+      // 模拟服务端早关导致 client sendall 遇 EPIPE 时仍完整读取 PERMISSION_DENIED 回执
+      const epipeClientPath = join(unauthDir, 'epipe-client.py');
+      writeFileSync(
+        epipeClientPath,
+        `import sys\nsys.argv = [${JSON.stringify(epipeClientPath)}, ${JSON.stringify(unauthSock)}, "X" * 65536, "2000", "0"]\n${IPC_CLIENT_PY}`,
+        'utf8',
+      );
+      const epipeProbe = spawnSync(TEST_PYTHON3!, [epipeClientPath], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 20_000,
+      });
+      expect(epipeProbe.status).toBe(0);
+      const epipeParsed = JSON.parse(epipeProbe.stdout.trim()) as Record<
+        string,
+        unknown
+      >;
+      expect(epipeParsed.ok).toBe(false);
+      expect(epipeParsed.code).toBe('PERMISSION_DENIED');
+      expect(epipeParsed.reason).toBe('ipc_unauthorized');
 
       // 4) bind_ipc_socket 遇普通文件或符号链接必须拒绝并保留原文件不误删
       const bindDir = sandbox.makeShortTempDir();

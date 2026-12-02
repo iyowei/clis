@@ -78,11 +78,22 @@ try:
     sock.connect(sock_path)
     if require_root and not check_peer_is_root(sock):
         fail("PERMISSION_DENIED", "ipc_untrusted", f"IPC 对端进程非 root, 拒绝发送写指令: {sock_path}", path=sock_path, detail="peer is not root")
-    sock.sendall((payload_text + "\\n").encode("utf-8"))
+    write_err = None
+    try:
+        sock.sendall((payload_text + "\\n").encode("utf-8"))
+    except OSError as exc:
+        if exc.errno not in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN):
+            raise
+        write_err = exc
     chunks = []
     total = 0
     while True:
-        chunk = sock.recv(4096)
+        try:
+            chunk = sock.recv(4096)
+        except OSError as exc:
+            if chunks and exc.errno == errno.ECONNRESET:
+                break
+            raise
         if not chunk:
             break
         total += len(chunk)
@@ -93,6 +104,8 @@ try:
             break
     raw = b"".join(chunks).split(b"\\n", 1)[0].strip()
     if not raw:
+        if write_err is not None:
+            raise write_err
         fail("DAEMON_FAILED", "ipc_unavailable", "IPC 守护提前关闭连接", path=sock_path)
     sys.stdout.write(raw.decode("utf-8"))
 except PermissionError as exc:

@@ -434,6 +434,10 @@ def ipc_handle_connection(conn_sock, thermal_state, smc_lock, auth_fn=ipc_is_aut
             pass
     finally:
         try:
+            conn_sock.shutdown(socket.SHUT_WR)
+        except Exception:
+            pass
+        try:
             conn_sock.close()
         except Exception:
             pass

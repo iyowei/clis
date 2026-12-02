@@ -345,16 +345,29 @@ export function createIpcTestSandbox(
     writeFileSync(
       clientPath,
       `
-import socket, sys
+import errno, socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(3.0)
 s.connect(sys.argv[1])
 if sys.argv[2] != "__EMPTY__":
-    s.sendall(sys.argv[2].encode("utf-8"))
-s.shutdown(socket.SHUT_WR)
+    try:
+        s.sendall(sys.argv[2].encode("utf-8"))
+    except OSError as exc:
+        if exc.errno not in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN):
+            raise
+try:
+    s.shutdown(socket.SHUT_WR)
+except OSError as exc:
+    if exc.errno not in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN):
+        raise
 chunks = []
 while True:
-    c = s.recv(4096)
+    try:
+        c = s.recv(4096)
+    except OSError as exc:
+        if chunks and exc.errno == errno.ECONNRESET:
+            break
+        raise
     if not c:
         break
     chunks.append(c)
