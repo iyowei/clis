@@ -16,6 +16,11 @@ import {
   writeConfig,
 } from './cli.e2e.fixtures.ts';
 import { helpText } from './help.ts';
+import {
+  localizeSweepReason,
+  localizeSweepWarningText,
+} from './i18n-messages.ts';
+import { toRenderEntry } from './outcome.ts';
 import { render } from './render.ts';
 
 const tmpDirs: string[] = [];
@@ -115,6 +120,47 @@ describe('sweep-cli 英文排版与独立语言切换', () => {
       ],
     });
     expect(winPreview).toContain('▍ SWEEP  Preview · 1 root: ~\\dev');
+  });
+
+  test('英文模式下扫描告警、安装树归因、安全复核与迁移失败原因零中文泄漏', () => {
+    const cjkRe = /[\u4e00-\u9fff]/;
+    const samples = [
+      localizeSweepWarningText('根不存在, 已跳过: /tmp/missing', 'en'),
+      localizeSweepWarningText('目录不可读, 已跳过: /tmp/secret', 'en'),
+      localizeSweepWarningText(
+        '体积统计失败 (权限不足, 无法读取): /tmp/a',
+        'en',
+      ),
+      localizeSweepReason('位于 .bun 安装树目录', 'en'),
+      localizeSweepReason('安全复核失败 (根被替换为符号链接): /tmp/x', 'en'),
+      localizeSweepReason(
+        '移入回收站失败 (EACCES) (目标: /tmp/a; 已保留原文件, 未执行永久删除)',
+        'en',
+      ),
+      localizeSweepReason('包含无法自动无损迁移的未知字段: foo', 'en'),
+    ];
+    for (const s of samples) {
+      expect(s).not.toMatch(cjkRe);
+    }
+    const entry = toRenderEntry(
+      {
+        target: '/Users/demo/.bun/cache/node_modules',
+        project: '/Users/demo/.bun/cache',
+        root: '/Users/demo',
+        source: { kind: 'preset', name: 'node' },
+        entryKind: 'dir',
+        action: 'delete',
+        inBatch: false,
+        kind: 'suspect-install-tree',
+        kindReason: '位于 .bun (家目录下的隐藏目录)',
+        bytes: undefined,
+        unmeasuredReason: '权限不足, 无法读取',
+      },
+      'en',
+    );
+    expect(entry.note).toContain('Suspect install tree: inside .bun');
+    expect(entry.note).toContain('Size check failed: permission denied');
+    expect(entry.note).not.toMatch(cjkRe);
   });
 
   const bunAvailable =

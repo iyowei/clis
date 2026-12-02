@@ -37,6 +37,7 @@ import { helpText } from './help.ts';
 import {
   localizePlanTrailer,
   localizeSweepError,
+  localizeSweepReason,
   localizeSweepWarningText,
 } from './i18n-messages.ts';
 import { runMigrationFlow } from './migrate-cli.ts';
@@ -263,8 +264,9 @@ async function sweep(
       colors.stderr,
     );
     for (const item of rejected) {
+      const reason = localizeSweepReason(item.message, locale);
       process.stderr.write(
-        `${neutralLine(sanitizeOutputLine(`${item.target} (${item.message})`), colors.stderr)}\n`,
+        `${neutralLine(sanitizeOutputLine(`${item.target} (${reason})`), colors.stderr)}\n`,
       );
     }
     return 1;
@@ -288,12 +290,9 @@ async function sweep(
   const summary = summarizeReport(report);
   if (report.removal?.aborted !== undefined) {
     const unattempted = abortedUnattemptedCount(report, summary);
+    const reason = localizeSweepReason(report.removal.aborted.message, locale);
     warn(
-      t(
-        locale,
-        `整批中止: ${report.removal.aborted.message}`,
-        `Batch aborted: ${report.removal.aborted.message}`,
-      ),
+      t(locale, `整批中止: ${reason}`, `Batch aborted: ${reason}`),
       colors.stderr,
     );
     process.stderr.write(

@@ -16,7 +16,7 @@ import {
 } from '@iyowei/sweep';
 
 import { renderConfigSummary } from './config-summary.ts';
-import { localizeSweepError } from './i18n-messages.ts';
+import { localizeSweepError, localizeSweepReason } from './i18n-messages.ts';
 import { type InitIO, createReadlineIO } from './init-io.ts';
 import {
   bannerLine,
@@ -281,11 +281,12 @@ export async function runMigrationFlow(
   }
 
   if (detected.state === 'unsupported') {
+    const reason = localizeSweepReason(detected.reason, locale);
     warn(
       t(
         locale,
-        `配置无法自动迁移 (${detected.sourcePath}): ${detected.reason}`,
-        `Cannot auto-migrate configuration (${detected.sourcePath}): ${detected.reason}`,
+        `配置无法自动迁移 (${detected.sourcePath}): ${reason}`,
+        `Cannot auto-migrate configuration (${detected.sourcePath}): ${reason}`,
       ),
     );
     return { state: 'error' };
