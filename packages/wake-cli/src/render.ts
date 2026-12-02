@@ -8,9 +8,14 @@ import {
   type WakeDoctorReport,
   type WakeProgressEvent,
   type WakeReport,
-  isWakeError,
 } from '@iyowei/wake';
 
+import {
+  localizeRelayReason,
+  localizeWakeError,
+  localizeWakeMessage,
+  localizeWakeWarning,
+} from './localize.ts';
 import {
   displayWidth,
   padDisplay,
@@ -18,6 +23,8 @@ import {
   renderHeader,
   sanitizeOutputLine,
 } from './render-primitives.ts';
+
+export { localizeWakeError };
 
 function localizeStatusText(
   status: WakeReport['status'],
@@ -121,7 +128,7 @@ export function renderWakeReport(
   for (const attempt of report.relayAttempts) {
     if (attempt.ok) continue;
     const msg = sanitizeOutputLine(
-      `${attempt.relay}: ${attempt.reason ?? t(locale, '未响应', 'failed')}`,
+      `${attempt.relay}: ${localizeRelayReason(attempt.reason, locale)}`,
     );
     lines.push(
       `  ${paint('!', '33', color)} ${paint(t(locale, '跳板机切换:', 'Jump host failover:'), '33', color)} ${msg}`,
@@ -129,7 +136,7 @@ export function renderWakeReport(
   }
   for (const warn of report.warnings) {
     lines.push(
-      `  ${paint('!', '33', color)} ${sanitizeOutputLine(warn.message)}`,
+      `  ${paint('!', '33', color)} ${localizeWakeWarning(warn, locale)}`,
     );
   }
 
@@ -209,7 +216,7 @@ function formatConfigState(
     );
   }
   if (report.configError !== undefined) {
-    return paint(sanitizeOutputLine(report.configError), '31', color);
+    return paint(localizeWakeMessage(report.configError, locale), '31', color);
   }
   return paint(t(locale, '正常', 'OK'), '32', color);
 }
@@ -308,6 +315,10 @@ export function renderDoctorReport(
     );
     for (const r of report.relays) {
       const badge = formatRelayBadge(r, color);
+      const fallbackStatus =
+        r.reason !== undefined
+          ? localizeWakeMessage(r.reason, locale)
+          : t(locale, '远端未安装 wake', 'remote wake unavailable');
       const status =
         r.reachable && r.remoteWakeAvailable
           ? t(
@@ -315,10 +326,7 @@ export function renderDoctorReport(
               `可用 (wake ${sanitizeOutputLine(r.remoteWakeVersion ?? '')})`,
               `ready (wake ${sanitizeOutputLine(r.remoteWakeVersion ?? '')})`,
             )
-          : sanitizeOutputLine(
-              r.reason ??
-                t(locale, '远端未安装 wake', 'remote wake unavailable'),
-            );
+          : fallbackStatus;
       lines.push(
         `    ${badge} ${sanitizeOutputLine(r.relay)}  ${paint(status, '2', color)}`,
       );
@@ -368,45 +376,4 @@ export function renderProgressLine(
     `Waiting for ${sanitizeOutputLine(event.host)}:${String(event.port)} (${sec}s / ${maxSec}s)…`,
   );
   return `${glyph} ${renderShimmerText(msg, tick, color)}`;
-}
-
-/** 将 `WakeError` 与未知异常本地化为可读错误文本 */
-export function localizeWakeError(error: unknown, locale: Locale): string {
-  if (!isWakeError(error)) {
-    return sanitizeOutputLine(
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-  const msg = sanitizeOutputLine(error.message);
-  if (locale === 'zh') return msg;
-  switch (error.code) {
-    case 'CONFIG_ABSENT':
-      return 'Wake configuration file not found (run wake init or pass --mac)';
-    case 'CONFIG_READ_FAILED':
-      return `Failed to read wake configuration: ${msg}`;
-    case 'CONFIG_INVALID':
-      return `Invalid wake configuration: ${msg}`;
-    case 'CONFIG_WRITE_FAILED':
-      return `Failed to write wake configuration: ${msg}`;
-    case 'TARGET_NOT_FOUND':
-      return `Wake target not found: ${msg}`;
-    case 'INVALID_TARGET':
-      return `Invalid target name: ${msg}`;
-    case 'INVALID_MAC':
-      return `Invalid MAC address: ${msg}`;
-    case 'INVALID_HOST':
-      return `Invalid host address: ${msg}`;
-    case 'INVALID_PORT':
-      return `Invalid TCP port: ${msg}`;
-    case 'INVALID_BROADCAST':
-      return `Invalid broadcast IPv4 address: ${msg}`;
-    case 'INVALID_RELAY':
-      return `Invalid SSH relay identifier: ${msg}`;
-    case 'NETWORK_FAILED':
-      return `Network dispatch failed: ${msg}`;
-    case 'RELAY_FAILED':
-      return `SSH relay dispatch failed: ${msg}`;
-    case 'CANCELLED':
-      return 'Wake wait cancelled';
-  }
 }

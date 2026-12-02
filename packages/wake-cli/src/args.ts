@@ -11,6 +11,8 @@ import {
   validateTargetName,
 } from '@iyowei/wake';
 
+import { localizeWakeError } from './localize.ts';
+
 export type WakeSubcommand =
   'wake' | 'list' | 'init' | 'doctor' | 'lang' | 'update';
 
@@ -277,7 +279,7 @@ function applyValueFlag(
     state.name = validateTargetName(value);
     return null;
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return localizeWakeError(error, locale);
   }
 }
 
@@ -303,7 +305,7 @@ function consumePositional(
     state.target = validateTargetName(rawArg);
     return null;
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return localizeWakeError(error, locale);
   }
 }
 
@@ -409,7 +411,7 @@ export function parseArgs(
     } catch (error) {
       return {
         ok: false,
-        message: error instanceof Error ? error.message : String(error),
+        message: localizeWakeError(error, locale),
       };
     }
   }

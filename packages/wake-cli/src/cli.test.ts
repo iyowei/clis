@@ -245,4 +245,70 @@ describe('wake-cli 运行期 SIGINT 取消', () => {
     expect(errText).toContain('\r\u001B[2K');
     expect(errText).toContain('已取消等待上线');
   });
+
+  test('--lang en 模式下参数校验、告警与中继失败原因零中文泄漏', async () => {
+    const cjkRe = /[\u4e00-\u9fff]/;
+    const errMac: string[] = [];
+    const codeMac = await runWakeCli(['--lang', 'en', '--mac', 'invalid'], {
+      colorChannels: () => ({ stdout: false, stderr: false }),
+      out: () => {},
+      err: (l) => errMac.push(l),
+    });
+    expect(codeMac).toBe(1);
+    expect(errMac.join('\n')).toContain('Invalid MAC address');
+    expect(errMac.join('\n')).not.toMatch(cjkRe);
+
+    const errPort: string[] = [];
+    const codePort = await runWakeCli(['--lang', 'en', '--port', '99999'], {
+      colorChannels: () => ({ stdout: false, stderr: false }),
+      out: () => {},
+      err: (l) => errPort.push(l),
+    });
+    expect(codePort).toBe(1);
+    expect(errPort.join('\n')).toContain('Invalid TCP port');
+    expect(errPort.join('\n')).not.toMatch(cjkRe);
+
+    const outFallback: string[] = [];
+    const codeFallback = await runWakeCli(
+      [
+        '--lang',
+        'en',
+        '--mac',
+        '00:11:22:33:44:55',
+        '--host',
+        '192.0.2.50',
+        '--relay',
+        'bastion-1',
+        '--no-wait',
+      ],
+      {
+        colorChannels: () => ({ stdout: false, stderr: false }),
+        out: (l) => outFallback.push(l),
+        err: () => {},
+        deps: {
+          network: {
+            listInterfaces: () => [],
+            probeTcp: async () => ({ reachable: false, latencyMs: 1 }),
+            sendUdpBurst: async () => ({
+              packetsSent: 1,
+              destinations: ['255.255.255.255'],
+              sourceAddresses: [],
+              warnings: [],
+            }),
+          },
+          relay: {
+            dispatchViaRelay: async () => ({
+              ok: false,
+              reason: 'SSH 中继响应超时',
+            }),
+          },
+        },
+      },
+    );
+    expect(codeFallback).toBe(0);
+    const rendered = outFallback.join('\n');
+    expect(rendered).toContain('SSH jump host timed out');
+    expect(rendered).toContain('fell back to local LAN UDP broadcast');
+    expect(rendered).not.toMatch(cjkRe);
+  });
 });
