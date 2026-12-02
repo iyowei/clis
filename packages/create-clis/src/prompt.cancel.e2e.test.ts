@@ -154,7 +154,11 @@ for (const { runner, execPath } of RUNNER_EXECS) {
           expect(output).toContain('▍ CREATE-CLIS  新建 CLI 仓库');
           expect(output).toContain('? scope [回车跳过');
           expect(output).toContain('  ! 已取消, 未生成项目');
-          expect(output).toMatch(
+          // macOS BSD script(1) 在管道 EOF 瞬间可能由 PTY 驱动回显自擦除的 "^D\b\b", 剥除该零宽控制回显后再校验呼吸空行
+          const visibleOutput = output
+            .replaceAll('^D\b\b', '')
+            .replaceAll('^C\b\b', '');
+          expect(visibleOutput).toMatch(
             /如 @me\)\][^\r\n]*\r?\n\s*\r?\n  ! 已取消, 未生成项目/,
           );
           expect(existsSync(target)).toBe(false);

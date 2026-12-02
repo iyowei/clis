@@ -318,7 +318,11 @@ for (const { runner, execPath } of RUNNER_EXECS) {
           expect(output).toContain('? 目标别名 [默认: workstation]:');
           expect(output).toContain('  ! 已取消, 未保存配置');
           expect(output).not.toContain('The operation was aborted');
-          expect(output).toMatch(
+          // macOS BSD script(1) 在管道 EOF 瞬间可能由 PTY 驱动回显自擦除的 "^D\b\b", 剥除该零宽控制回显后再校验呼吸空行
+          const visibleOutput = output
+            .replaceAll('^D\b\b', '')
+            .replaceAll('^C\b\b', '');
+          expect(visibleOutput).toMatch(
             /\[默认: workstation\][^\r\n]*\r?\n\s*\r?\n  ! 已取消, 未保存配置/,
           );
           expect(existsSync(join(home, '.config', 'wake', 'config.json'))).toBe(
