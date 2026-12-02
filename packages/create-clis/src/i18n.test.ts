@@ -4,13 +4,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { displayWidth } from '@iyowei/cli-i18n';
 
+import { createGitInitHook, createInstallHook } from './generate.ts';
 import { formatHelpText } from './help.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
@@ -123,5 +124,32 @@ describe('create-clis 英文排版与独立语言偏好', () => {
     expect(rLang.status).toBe(0);
     expect(rLang.stdout).toContain('CREATE-CLIS LANG');
     expect(rLang.stdout).not.toMatch(cjkRe);
+
+    // 非空目录拒绝错误在英文模式下零中文残留
+    const nonEmptyDir = join(home, 'occupied');
+    mkdirSync(nonEmptyDir, { recursive: true });
+    writeFileSync(join(nonEmptyDir, 'README.md'), '# occupied\n', 'utf8');
+    const rNonEmpty = spawnSync(
+      'bun',
+      [CLI, '--lang', 'en', '--yes', '--owner', 'demo', nonEmptyDir],
+      { encoding: 'utf8', env: baseEnv, timeout: 20_000 },
+    );
+    expect(rNonEmpty.status).toBe(1);
+    expect(rNonEmpty.stderr).toContain('already exists and is not empty');
+    expect(rNonEmpty.stderr).not.toMatch(cjkRe);
+
+    // 英文收尾钩子错误零中文泄漏
+    const enoent = Object.assign(new Error('not found'), { code: 'ENOENT' });
+    const failingSpawner = () => ({
+      status: null,
+      signal: null,
+      error: enoent,
+    });
+    const noFallback = () => null;
+    const runGit = () => createGitInitHook(failingSpawner, 'en')('/tmp/demo');
+    const runInstall = () =>
+      createInstallHook(failingSpawner, noFallback, 'en')('/tmp/demo');
+    expect(runGit).toThrow(/git executable not found/);
+    expect(runInstall).toThrow(/bun executable not found/);
   });
 });

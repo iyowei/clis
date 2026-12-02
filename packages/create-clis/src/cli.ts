@@ -37,10 +37,12 @@ import {
   readGitUserName,
 } from './variables.ts';
 
-function buildHooks(options: CliOptions): GenerateHooks {
+function buildHooks(options: CliOptions, locale: Locale): GenerateHooks {
   const hooks: GenerateHooks = {};
-  if (options.git) hooks.gitInit = createGitInitHook();
-  if (options.install) hooks.install = createInstallHook();
+  if (options.git) hooks.gitInit = createGitInitHook(undefined, locale);
+  if (options.install) {
+    hooks.install = createInstallHook(undefined, undefined, locale);
+  }
   return hooks;
 }
 
@@ -92,6 +94,10 @@ function localizeGenerateError(error: unknown, locale: Locale): string {
       .replace(
         /^目标目录已存在且非空:\s*/,
         'Target directory already exists and is not empty: ',
+      )
+      .replace(
+        /\(不覆盖已有目录;\s*请换一个目录或先清空\)$/,
+        '(existing directories are never overwritten; choose another path or empty it first)',
       )
       .replace(
         /^目标路径已存在且不是目录:\s*/,
@@ -320,14 +326,17 @@ async function main(): Promise<number> {
       vocabulary,
       tier,
       original: ORIGINAL,
-      hooks: buildHooks(parsed),
+      hooks: buildHooks(parsed, locale),
     });
     if (executed.length > 0) {
+      const displayExecuted = executed.map((step) =>
+        step === '依赖安装' ? t(locale, '依赖安装', 'bun install') : step,
+      );
       process.stdout.write(
         `  ${paintSgr('✓', '1;32', colors.stdout)} ${t(
           locale,
-          `收尾已执行: ${executed.join(', ')}`,
-          `Completed hooks: ${executed.join(', ')}`,
+          `收尾已执行: ${displayExecuted.join(', ')}`,
+          `Completed hooks: ${displayExecuted.join(', ')}`,
         )}\n`,
       );
     }
