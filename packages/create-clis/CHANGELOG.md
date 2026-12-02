@@ -1,3 +1,11 @@
+## create-clis [1.11.1](https://github.com/iyowei/clis/compare/create-clis@1.11.0...create-clis@1.11.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* 将各包 README 切换链接改为完整 GitHub URL 并补充校验 ([9f84906](https://github.com/iyowei/clis/commit/9f849061ba7576b97b2d23ed8584f4ac338d3abd))
+* 统一脚手架交互提问层级并补全 EOF 换行与警示取消终态 ([40a34a2](https://github.com/iyowei/clis/commit/40a34a2d5c3f1975f2771f6045ef8609491bc048))
+
 # create-clis [1.11.0](https://github.com/iyowei/clis/compare/create-clis@1.10.0...create-clis@1.11.0) (2026-11-30)
 
 
