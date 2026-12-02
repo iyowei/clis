@@ -1,3 +1,16 @@
+# @iyowei/fan [1.4.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.3.1...@iyowei/fan@1.4.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* 修复 @iyowei/fan 守护 IPC 裸命令名路径误检并加固夹具 ([ef878c0](https://github.com/iyowei/clis/commit/ef878c0af659bba72e2ce17531950973f9c0df59))
+* 将各包 README 切换链接改为完整 GitHub URL 并补充校验 ([9f84906](https://github.com/iyowei/clis/commit/9f849061ba7576b97b2d23ed8584f4ac338d3abd))
+
+
+### Features
+
+* 为 @iyowei/fan 新增受控本地守护 Unix Socket IPC 能力 ([859ac07](https://github.com/iyowei/clis/commit/859ac071c7ce9bd97011bb2715fba86cc7948168))
+
 ## @iyowei/fan [1.3.1](https://github.com/iyowei/clis/compare/@iyowei/fan@1.3.0...@iyowei/fan@1.3.1) (2026-11-29)
 
 
