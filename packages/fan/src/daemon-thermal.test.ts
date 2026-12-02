@@ -171,7 +171,24 @@ assert 0 not in ctrl["thermal"]["detached"]
 assert read_key(None, "F0Tg") == 3000.0
 assert read_key(None, "F1Tg") == 2500.0
 
-# 4) 全 auto 持久化配置在 boot 时归还残留 manual 风扇回 auto
+# 4) 连续失温 (温度传感器失联 >= MAX_CONSECUTIVE_TEMP_MISSES) 必须清空旧 EMA 并释放回 auto, 传感器恢复后自动重接管
+saved_tg1c = store.pop("Tg1C")
+for _ in range(MAX_CONSECUTIVE_TEMP_MISSES):
+    ctrl["handle_thermal_tick"]()
+assert ctrl["thermal"]["ema_temp"] is None
+assert ctrl["thermal"]["temp_fail_safe_released"] is True
+assert read_fan_mode(None, 0) == "auto"
+assert read_fan_mode(None, 1) == "auto"
+
+store["Tg1C"] = saved_tg1c
+ctrl["handle_thermal_tick"]()
+assert ctrl["thermal"]["temp_fail_safe_released"] is False
+assert read_fan_mode(None, 0) == "manual"
+assert read_fan_mode(None, 1) == "manual"
+assert read_key(None, "F0Tg") == 3000.0
+assert read_key(None, "F1Tg") == 2500.0
+
+# 5) 全 auto 持久化配置在 boot 时归还残留 manual 风扇回 auto
 with open(STATE_PATH, "w", encoding="utf-8") as fh:
     json.dump({
         "version": 1,

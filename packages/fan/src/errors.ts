@@ -30,6 +30,7 @@ export interface FanErrorDetails {
     | 'speed_out_of_range'
     | 'missing_sudo'
     | 'sudo_denied'
+    | 'untrusted_env_path'
     | 'ipc_unavailable'
     | 'ipc_untrusted'
     | 'ipc_unauthorized'

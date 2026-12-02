@@ -5,7 +5,7 @@
  * - 通过 `listWorkspacePackages` 自动扫描仓内全部带 `bin` 的 CLI 包;
  * - 仅纳入「已公开发布 (`private !== true`) 且运行期零第三方依赖 (`listRuntimeDeps === []`)」的 CLI 包:
  *   Homebrew macOS 沙箱在 `def install` 阶段禁止联网拉依赖, 零依赖自包含产物可直接离线安装;
- * - 未首发包 (如 `@iyowei/wake-cli`) 与带运行期外部依赖的脚手架 (`create-clis`) 自动跳过并报告原因,
+ * - 未首发包 (`private: true`) 与带运行期外部依赖的脚手架 (`create-clis`) 自动跳过并报告原因,
  *   待包移除 `"private": true` 首发后自动纳管, 零硬编码版本号漂移。
  */
 import { createHash } from 'node:crypto';
@@ -44,6 +44,7 @@ export const HOMEBREW_TOOL_CATALOG: Readonly<
     desc: 'Inspect and control Mac fan speeds via AppleSMC IOKit',
     macosOnly: true,
     caveats: [
+      'fan requires macOS /usr/bin/python3 (on a fresh Mac, run `xcode-select --install` first).',
       'fan reads AppleSMC sensors directly without sudo.',
       'Your first persisted write (`fan set`, `fan max`, or `fan min`) elevates once via sudo',
       'to install the background LaunchDaemon (`com.iyowei.fan`) for reboot and wake restore.',

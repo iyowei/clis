@@ -12,6 +12,7 @@ import type { FanInfo, FanTransport, FanWriteRequest } from './types.ts';
 export const MACOS_PYTHON3_BIN = '/usr/bin/python3';
 export const MACOS_SUDO_BIN = '/usr/bin/sudo';
 export const MACOS_PGREP_BIN = '/usr/bin/pgrep';
+export const MACOS_XCODE_SELECT_BIN = '/usr/bin/xcode-select';
 
 export interface AppleSmcDeps {
   platform?: NodeJS.Platform;
@@ -21,14 +22,19 @@ export interface AppleSmcDeps {
   geteuid?: () => number;
   exists?: (path: string) => boolean;
   spawnSyncFn?: typeof spawnSync;
+  isPythonStub?: () => boolean;
   readTimeoutMs?: number;
   writeTimeoutMs?: number;
 }
+
+const CLT_STUB_DETAIL_RE =
+  /xcode-select|command line developer tools|invalid active developer path/i;
 
 function assertSupportedHost(
   platform: NodeJS.Platform,
   python3Bin: string,
   exists: (path: string) => boolean,
+  isPythonStub: () => boolean,
 ): void {
   if (platform !== 'darwin') {
     throw new FanError(
@@ -42,6 +48,20 @@ function assertSupportedHost(
       'SMC_UNAVAILABLE',
       `缺少系统 Python 运行时 (${python3Bin}), 无法访问 AppleSMC`,
       { details: { reason: 'missing_python', path: python3Bin } },
+    );
+  }
+  if (isPythonStub()) {
+    throw new FanError(
+      'SMC_UNAVAILABLE',
+      `检测到 ${python3Bin} 为未安装 Xcode Command Line Tools 的占位桩, 请先运行 \`xcode-select --install\``,
+      {
+        details: {
+          reason: 'missing_python',
+          path: python3Bin,
+          detail:
+            'Xcode Command Line Tools not installed; run `xcode-select --install` first',
+        },
+      },
     );
   }
 }
@@ -102,7 +122,12 @@ function runSmcPayload(
   elevate: boolean,
   deps: Required<AppleSmcDeps>,
 ): ParsedSmcOutput {
-  assertSupportedHost(deps.platform, deps.python3Bin, deps.exists);
+  assertSupportedHost(
+    deps.platform,
+    deps.python3Bin,
+    deps.exists,
+    deps.isPythonStub,
+  );
   const serialized = JSON.stringify(payload);
   const needsSudo = elevate && deps.geteuid() !== 0;
 
@@ -150,6 +175,20 @@ function runSmcPayload(
   }
   if (result.status !== 0) {
     const detail = (result.stderr ?? '').trim();
+    if (CLT_STUB_DETAIL_RE.test(detail)) {
+      throw new FanError(
+        'SMC_UNAVAILABLE',
+        `系统 ${deps.python3Bin} 需要先安装 Xcode Command Line Tools, 请运行 \`xcode-select --install\``,
+        {
+          details: {
+            reason: 'missing_python',
+            path: deps.python3Bin,
+            detail:
+              'Xcode Command Line Tools not installed; run `xcode-select --install` first',
+          },
+        },
+      );
+    }
     if (
       needsSudo &&
       /password is required|a terminal is required|not in the sudoers|incorrect password/i.test(
@@ -192,16 +231,41 @@ function runSmcPayload(
 export function createAppleSmcTransport(
   overrides: AppleSmcDeps = {},
 ): FanTransport {
+  const platform = overrides.platform ?? process.platform;
+  const python3Bin = overrides.python3Bin ?? MACOS_PYTHON3_BIN;
+  const existsFn = overrides.exists ?? existsSync;
+  let cachedStubState: boolean | null = null;
+  const defaultIsPythonStub = (): boolean => {
+    if (
+      platform !== 'darwin' ||
+      python3Bin !== MACOS_PYTHON3_BIN ||
+      overrides.spawnSyncFn !== undefined
+    ) {
+      return false;
+    }
+    if (cachedStubState !== null) return cachedStubState;
+    if (!existsFn(MACOS_XCODE_SELECT_BIN)) {
+      cachedStubState = false;
+      return false;
+    }
+    const probe = spawnSync(MACOS_XCODE_SELECT_BIN, ['-p'], {
+      stdio: 'ignore',
+      timeout: 2_000,
+    });
+    cachedStubState = probe.error === undefined && probe.status !== 0;
+    return cachedStubState;
+  };
   const deps: Required<AppleSmcDeps> = {
-    platform: overrides.platform ?? process.platform,
-    python3Bin: overrides.python3Bin ?? MACOS_PYTHON3_BIN,
+    platform,
+    python3Bin,
     sudoBin: overrides.sudoBin ?? MACOS_SUDO_BIN,
     pgrepBin: overrides.pgrepBin ?? MACOS_PGREP_BIN,
     geteuid:
       overrides.geteuid ??
       (() => (typeof process.geteuid === 'function' ? process.geteuid() : -1)),
-    exists: overrides.exists ?? existsSync,
+    exists: existsFn,
     spawnSyncFn: overrides.spawnSyncFn ?? spawnSync,
+    isPythonStub: overrides.isPythonStub ?? defaultIsPythonStub,
     readTimeoutMs: overrides.readTimeoutMs ?? 10_000,
     writeTimeoutMs: overrides.writeTimeoutMs ?? 30_000,
   };

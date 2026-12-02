@@ -36,6 +36,7 @@ try:
     import pwd
 except ImportError:
     pwd = None
+import signal
 import socket
 import stat as stat_mod
 import struct
@@ -333,6 +334,11 @@ def create_power_reconciler(
                 finally:
                     lock.release()
 
+    def handle_shutdown(reason="shutdown"):
+        runtime["suspended"] = True
+        reset_thermal_runtime(thermal_state)
+        run_locked(release_fn, reason, timeout=3.0)
+
     return {
         "runtime": runtime,
         "thermal": thermal_state,
@@ -343,6 +349,7 @@ def create_power_reconciler(
         "handle_powered_on": handle_powered_on,
         "handle_interest": handle_interest,
         "handle_thermal_tick": handle_thermal_tick,
+        "handle_shutdown": handle_shutdown,
     }
 `;
 
@@ -357,8 +364,21 @@ def main():
     ctrl = create_power_reconciler(pm_svc)
     runtime = ctrl["runtime"]
     ctrl["boot"]()
+    shutdown_event, ipc_stop_event = threading.Event(), threading.Event()
+    shutdown_sig, run_loop_ref, ipc_thread = [0], [None], None
+
+    def on_shutdown(signum, _frame):
+        shutdown_sig[0] = signum
+        shutdown_event.set()
+        ipc_stop_event.set()
+        if run_loop_ref[0]:
+            try: cf.CFRunLoopStop(run_loop_ref[0])
+            except Exception: pass
+
+    signal.signal(signal.SIGTERM, on_shutdown)
+    signal.signal(signal.SIGINT, on_shutdown)
     try:
-        start_ipc_server(SOCKET_PATH, ctrl["thermal"], ctrl["lock"])
+        _, ipc_thread = start_ipc_server(SOCKET_PATH, ctrl["thermal"], ctrl["lock"], stop_event=ipc_stop_event)
         log(f"ipc server listening on {SOCKET_PATH}")
     except Exception as exc:
         log(f"warning: failed to start IPC server on {SOCKET_PATH}: {exc}")
@@ -403,6 +423,7 @@ def main():
     runtime["root_port"] = root_port
 
     run_loop = cf.CFRunLoopGetCurrent()
+    run_loop_ref[0] = run_loop
     cf.CFRunLoopAddSource(
         run_loop,
         iokit.IONotificationPortGetRunLoopSource(notify_port),
@@ -443,7 +464,25 @@ def main():
             else:
                 log(f"IOServiceAddInterestNotification failed: {hex(kr)}")
 
-    cf.CFRunLoopRun()
+    try:
+        while not shutdown_event.is_set():
+            cf.CFRunLoopRunInMode(K_CF_RUN_LOOP_DEFAULT_MODE, 0.5, False)
+    finally:
+        ipc_stop_event.set()
+        if ipc_thread is not None:
+            try: ipc_thread.join(timeout=1.5)
+            except Exception: pass
+        try:
+            ctrl["handle_shutdown"](f"signal-{shutdown_sig[0]}" if shutdown_sig[0] else "shutdown")
+        except Exception as exc:
+            log(f"shutdown release error: {exc}")
+        try:
+            st = os.lstat(SOCKET_PATH)
+            if not stat_mod.S_ISLNK(st.st_mode) and stat_mod.S_ISSOCK(st.st_mode):
+                os.unlink(SOCKET_PATH)
+        except OSError:
+            pass
+        log("fan-daemon exited cleanly")
 
 
 if __name__ == "__main__":

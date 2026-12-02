@@ -197,6 +197,49 @@ describe('createAppleSmcTransport (注入)', () => {
     expect(optsSeen[1]?.timeout).toBe(4321);
     expect(optsSeen[1]?.stdio).toBe('ignore');
   });
+
+  test('检测到未装 Xcode CLT 占位桩或 stderr 提示时抛出结构化 SMC_UNAVAILABLE', () => {
+    const stubTransport = createAppleSmcTransport({
+      platform: 'darwin',
+      exists: () => true,
+      isPythonStub: () => true,
+    });
+    try {
+      stubTransport.readFans();
+      throw new Error('Expected SMC_UNAVAILABLE for CLT stub');
+    } catch (err) {
+      expect(isFanError(err)).toBe(true);
+      if (isFanError(err)) {
+        expect(err.code).toBe('SMC_UNAVAILABLE');
+        expect(err.details?.reason).toBe('missing_python');
+        expect(err.message).toContain('xcode-select --install');
+      }
+    }
+
+    const stderrTransport = createAppleSmcTransport({
+      platform: 'darwin',
+      exists: () => true,
+      isPythonStub: () => false,
+      spawnSyncFn: (() => ({
+        pid: 1,
+        output: ['', '', 'xcode-select: note: No developer tools were found.'],
+        stdout: '',
+        stderr: 'xcode-select: note: No developer tools were found.',
+        status: 1,
+        signal: null,
+      })) as never,
+    });
+    try {
+      stderrTransport.readFans();
+      throw new Error('Expected SMC_UNAVAILABLE for xcode-select stderr');
+    } catch (err) {
+      expect(isFanError(err)).toBe(true);
+      if (isFanError(err)) {
+        expect(err.code).toBe('SMC_UNAVAILABLE');
+        expect(err.details?.reason).toBe('missing_python');
+      }
+    }
+  });
 });
 
 describe('SMC_PY_STRUCTS_AND_CORE 跨代协议仿真 (M5 / M1-M2 / M3-M4 Ftst / Intel FS! / 无风扇)', () => {

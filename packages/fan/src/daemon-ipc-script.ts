@@ -400,12 +400,18 @@ def ipc_send_json(conn_sock, obj):
 
 def ipc_handle_connection(conn_sock, thermal_state, smc_lock, auth_fn=ipc_is_authorized_peer):
     try:
+        deadline = time.monotonic() + IPC_CONN_TIMEOUT_SEC
         conn_sock.settimeout(IPC_CONN_TIMEOUT_SEC)
         if not auth_fn(conn_sock):
             ipc_send_json(conn_sock, ipc_err("PERMISSION_DENIED", "ipc_unauthorized", "未授权的本地 IPC 调用方"))
             return
         chunks, total = [], 0
         while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                ipc_send_json(conn_sock, ipc_err("DAEMON_FAILED", "daemon_failed", "IPC request timed out"))
+                return
+            conn_sock.settimeout(rem)
             chunk = conn_sock.recv(4096)
             if not chunk:
                 break
@@ -433,14 +439,9 @@ def ipc_handle_connection(conn_sock, thermal_state, smc_lock, auth_fn=ipc_is_aut
         except Exception:
             pass
     finally:
-        try:
-            conn_sock.shutdown(socket.SHUT_WR)
-        except Exception:
-            pass
-        try:
-            conn_sock.close()
-        except Exception:
-            pass
+        for fn in (lambda: conn_sock.shutdown(socket.SHUT_WR), conn_sock.close):
+            try: fn()
+            except Exception: pass
 
 
 def bind_ipc_socket(socket_path):

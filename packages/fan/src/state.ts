@@ -181,7 +181,7 @@ function assertNoSymlinkPath(statePath: string): void {
 }
 
 const PRIVILEGED_WRITE_PY = `
-import os, sys
+import os, secrets, sys
 path = sys.argv[1]
 content = sys.argv[2]
 parent = os.path.dirname(path)
@@ -189,16 +189,30 @@ if os.path.islink(parent) or os.path.islink(path):
     sys.stderr.write(f"Refusing symlink path: {path}\\n")
     sys.exit(1)
 os.makedirs(parent, mode=0o755, exist_ok=True)
-if hasattr(os, "geteuid") and os.geteuid() == 0:
+is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+if is_root:
     os.chown(parent, 0, 0)
 os.chmod(parent, 0o755)
-tmp = f"{path}.tmp.{os.getpid()}"
-with open(tmp, "w", encoding="utf-8") as fh:
-    fh.write(content)
-if hasattr(os, "geteuid") and os.geteuid() == 0:
-    os.chown(tmp, 0, 0)
-os.chmod(tmp, 0o644)
-os.replace(tmp, path)
+tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+if hasattr(os, "O_NOFOLLOW"):
+    flags |= os.O_NOFOLLOW
+fd = os.open(tmp, flags, 0o644)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
+        fh.flush()
+        os.fsync(fh.fileno())
+    if is_root:
+        os.chown(tmp, 0, 0)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 `;
 
 function nearestExistingAncestor(
@@ -255,6 +269,10 @@ export function createMacOsFanStateStore(
 ): FanStateStore {
   const env = deps.env ?? process.env;
   const rawEnvPath = env.FAN_STATE_PATH?.trim();
+  const statePathFromEnv =
+    deps.statePath === undefined &&
+    rawEnvPath !== undefined &&
+    rawEnvPath !== '';
   const statePath =
     deps.statePath ??
     (rawEnvPath !== undefined && rawEnvPath !== ''
@@ -276,12 +294,22 @@ export function createMacOsFanStateStore(
       return readPersistedState(statePath);
     },
     write(state: FanPersistedState): void {
-      assertNoSymlinkPath(statePath);
       const serialized = `${JSON.stringify(state, null, 2)}\n`;
+      const isRoot = geteuid() === 0;
+      const directWritable = canWriteDirectly(statePath, geteuid, existsFn);
       if (
-        canWriteDirectly(statePath, geteuid, existsFn) ||
-        platform !== 'darwin'
+        statePathFromEnv &&
+        statePath !== DEFAULT_FAN_STATE_PATH &&
+        (isRoot || (!directWritable && platform === 'darwin'))
       ) {
+        throw new FanError(
+          'PERMISSION_DENIED',
+          `特权写入路径禁止通过环境变量 FAN_STATE_PATH 覆写 (${statePath})`,
+          { details: { reason: 'untrusted_env_path', path: statePath } },
+        );
+      }
+      assertNoSymlinkPath(statePath);
+      if (directWritable || platform !== 'darwin') {
         mkdirSync(dirname(statePath), { recursive: true, mode: 0o755 });
         const tmp = `${statePath}.tmp.${String(process.pid)}`;
         writeFileSync(tmp, serialized, { encoding: 'utf8', mode: 0o644 });

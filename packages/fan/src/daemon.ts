@@ -7,7 +7,11 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 
 import { buildDaemonPythonScript } from './daemon-script.ts';
 import { FanError } from './errors.ts';
-import { createMacOsDaemonIpc, resolveDaemonSocketPath } from './ipc.ts';
+import {
+  DEFAULT_DAEMON_SOCKET_PATH,
+  createMacOsDaemonIpc,
+  resolveDaemonSocketPath,
+} from './ipc.ts';
 import { MACOS_PYTHON3_BIN, MACOS_SUDO_BIN } from './smc-apple.ts';
 import { SMC_PY_STRUCTS_AND_CORE } from './smc-script.ts';
 import {
@@ -91,16 +95,15 @@ export function buildLaunchDaemonPlist(options: {
 
 function resolvePaths(opts: DaemonPaths = {}) {
   const env = opts.env ?? process.env;
-  const envStatePath = env.FAN_STATE_PATH?.trim();
+  const envState = env.FAN_STATE_PATH?.trim() || undefined;
+  const envSock = env.FAN_SOCKET_PATH?.trim() || undefined;
   return {
     plistPath: opts.plistPath ?? DEFAULT_PLIST_PATH,
     daemonScriptPath: opts.daemonScriptPath ?? DEFAULT_DAEMON_SCRIPT_PATH,
-    statePath:
-      opts.statePath ??
-      (envStatePath !== undefined && envStatePath !== ''
-        ? envStatePath
-        : DEFAULT_FAN_STATE_PATH),
+    statePath: opts.statePath ?? envState ?? DEFAULT_FAN_STATE_PATH,
     socketPath: resolveDaemonSocketPath(opts.socketPath, env),
+    statePathFromEnv: opts.statePath === undefined && envState !== undefined,
+    socketPathFromEnv: !opts.socketPath?.trim() && envSock !== undefined,
     logPath: opts.logPath ?? DEFAULT_DAEMON_LOG_PATH,
     python3Bin: opts.python3Bin ?? MACOS_PYTHON3_BIN,
     sudoBin: opts.sudoBin ?? MACOS_SUDO_BIN,
@@ -114,6 +117,27 @@ function resolvePaths(opts: DaemonPaths = {}) {
     statusTimeoutMs: opts.statusTimeoutMs ?? 5_000,
     writeTimeoutMs: opts.writeTimeoutMs ?? 30_000,
   };
+}
+
+function assertTrustedPrivilegedPaths(
+  paths: ReturnType<typeof resolvePaths>,
+): void {
+  const reject = (varName: string, actual: string): never => {
+    throw new FanError(
+      'PERMISSION_DENIED',
+      `特权守护操作禁止通过环境变量 ${varName} 覆写路径 (${actual})`,
+      { details: { reason: 'untrusted_env_path', path: actual } },
+    );
+  };
+  if (paths.statePathFromEnv && paths.statePath !== DEFAULT_FAN_STATE_PATH) {
+    reject('FAN_STATE_PATH', paths.statePath);
+  }
+  if (
+    paths.socketPathFromEnv &&
+    paths.socketPath !== DEFAULT_DAEMON_SOCKET_PATH
+  ) {
+    reject('FAN_SOCKET_PATH', paths.socketPath);
+  }
 }
 
 function assertDarwin(
@@ -191,7 +215,7 @@ export function getPersistDaemonStatus(
 }
 
 const INSTALL_DAEMON_PY = `
-import os, subprocess, sys
+import os, secrets, subprocess, sys
 plist_path, plist_body, script_path, script_body, label, launchctl = sys.argv[1:7]
 is_root = hasattr(os, "geteuid") and os.geteuid() == 0
 for path in (plist_path, script_path):
@@ -205,13 +229,18 @@ for path in (plist_path, script_path):
     os.chmod(parent, 0o755)
 
 def atomic_write(path, text, mode):
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    if is_root:
-        os.chown(tmp, 0, 0)
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text); fh.flush(); os.fsync(fh.fileno())
+        if is_root: os.chown(tmp, 0, 0)
+        os.chmod(tmp, mode); os.replace(tmp, path)
+    except Exception:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
 
 atomic_write(script_path, script_body, 0o755)
 atomic_write(plist_path, plist_body, 0o644)
@@ -233,6 +262,9 @@ targets = [plist_path, script_path]
 if purge_flag == "1":
     targets.extend([p for p in (state_path, log_path) if p])
 for path in targets:
+    parent = os.path.dirname(path)
+    if parent and os.path.islink(parent):
+        continue
     if os.path.exists(path) and not os.path.islink(path):
         os.remove(path)
 try:
@@ -349,6 +381,7 @@ export function installPersistDaemon(
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
   assertDarwin(paths.platform, paths.python3Bin, paths.exists);
+  assertTrustedPrivilegedPaths(paths);
   const daemonBody = buildDaemonPythonScript(paths.statePath, paths.socketPath);
   const plistBody = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
@@ -381,6 +414,7 @@ export function uninstallPersistDaemon(
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
   assertDarwin(paths.platform, paths.python3Bin, paths.exists);
+  assertTrustedPrivilegedPaths(paths);
   const args = [
     paths.plistPath,
     paths.daemonScriptPath,

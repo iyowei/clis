@@ -45,6 +45,10 @@ iokit.IOServiceAddInterestNotification.restype = ctypes.c_int32
 cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
 cf.CFRunLoopAddSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 cf.CFRunLoopRun.restype = None
+cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+cf.CFRunLoopRunInMode.restype = ctypes.c_int32
+cf.CFRunLoopStop.argtypes = [ctypes.c_void_p]
+cf.CFRunLoopStop.restype = None
 cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
 cf.CFStringCreateWithCString.restype = ctypes.c_void_p
 cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
@@ -111,6 +115,7 @@ cf.CFRunLoopAddTimer.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void
 export const DAEMON_THERMAL_CORE_PY = `
 TEMP_BOOST_START = 65.0
 TEMP_BOOST_FULL = 92.0
+MAX_CONSECUTIVE_TEMP_MISSES = 4
 HID_DIE_TOKENS = ("tdie", "pacc", "eacc", "gpu mtr", "soc mtr")
 
 
@@ -120,6 +125,8 @@ def create_thermal_state():
         "cfg": None,
         "smc_temp_keys": None,
         "ema_temp": None,
+        "temp_miss_count": 0,
+        "temp_fail_safe_released": False,
         "last_targets": {},
         "detached": set(),
     }
@@ -127,6 +134,8 @@ def create_thermal_state():
 
 def reset_thermal_runtime(thermal_state):
     thermal_state["ema_temp"] = None
+    thermal_state["temp_miss_count"] = 0
+    thermal_state["temp_fail_safe_released"] = False
     thermal_state["last_targets"].clear()
     thermal_state["detached"].clear()
 
@@ -242,7 +251,14 @@ def read_hotspot_temp(conn, thermal_state):
 def update_ema_temp(thermal_state, raw_temp):
     prev = thermal_state["ema_temp"]
     if raw_temp is None:
+        misses = int(thermal_state.get("temp_miss_count", 0)) + 1
+        thermal_state["temp_miss_count"] = misses
+        if misses >= MAX_CONSECUTIVE_TEMP_MISSES:
+            thermal_state["ema_temp"] = None
+            return None
         return prev
+    thermal_state["temp_miss_count"] = 0
+    thermal_state["temp_fail_safe_released"] = False
     if prev is None:
         thermal_state["ema_temp"] = float(raw_temp)
     elif raw_temp > prev:
@@ -276,6 +292,8 @@ def run_thermal_floor_tick(thermal_state, load_state_fn):
         is_floor_entry(v) for v in cfg.values()
     ):
         thermal_state["ema_temp"] = None
+        thermal_state["temp_miss_count"] = 0
+        thermal_state["temp_fail_safe_released"] = False
         return
 
     conn = None
@@ -283,7 +301,30 @@ def run_thermal_floor_tick(thermal_state, load_state_fn):
         conn = smc_open()
         count = read_fan_count(conn)
         raw_temp = read_hotspot_temp(conn, thermal_state)
+        was_fail_safe = bool(thermal_state.get("temp_fail_safe_released", False))
         ema_temp = update_ema_temp(thermal_state, raw_temp)
+        if (
+            raw_temp is None
+            and int(thermal_state.get("temp_miss_count", 0))
+            >= MAX_CONSECUTIVE_TEMP_MISSES
+        ):
+            if not was_fail_safe:
+                released = 0
+                for idx in range(count):
+                    entry = cfg.get(str(idx))
+                    if not is_floor_entry(entry) or idx in thermal_state["detached"]:
+                        continue
+                    if read_fan_mode(conn, idx) == "manual":
+                        set_fan_mode(conn, idx, False)
+                        thermal_state["last_targets"].pop(idx, None)
+                        released += 1
+                sync_ftst_if_all_auto(conn, count)
+                thermal_state["temp_fail_safe_released"] = True
+                log(
+                    f"warning: temperature sensor unavailable for {thermal_state['temp_miss_count']} ticks; "
+                    f"released {released} floor-managed fan(s) to auto"
+                )
+            return
         for idx in range(count):
             entry = cfg.get(str(idx))
             if not is_floor_entry(entry):
@@ -306,8 +347,9 @@ def run_thermal_floor_tick(thermal_state, load_state_fn):
                     thermal_state["detached"].discard(idx)
                 else:
                     continue
-            elif cur_mode != "manual" or (
-                cur_tg is not None and abs(float(cur_tg) - expected) > 35.0
+            elif not was_fail_safe and (
+                cur_mode != "manual"
+                or (cur_tg is not None and abs(float(cur_tg) - expected) > 35.0)
             ):
                 thermal_state["detached"].add(idx)
                 continue
@@ -316,7 +358,7 @@ def run_thermal_floor_tick(thermal_state, load_state_fn):
             cur_val = float(cur_tg) if cur_tg is not None else -1.0
             at_edge = desired <= floor_rpm or desired >= int(mx + 0.5)
             deadband = 5.0 if at_edge else 60.0
-            if abs(desired - cur_val) >= deadband:
+            if was_fail_safe or cur_mode != "manual" or abs(desired - cur_val) >= deadband:
                 set_fan_mode(conn, idx, True)
                 write_key(conn, f"F{idx}Tg", float(desired))
                 thermal_state["last_targets"][idx] = desired

@@ -152,7 +152,9 @@ export function localizeFanError(
     case 'unsupported_platform':
       return `macOS AppleSMC fan control is only supported on macOS (current: ${d.platform ?? platform})`;
     case 'missing_python':
-      return `Required macOS Python runtime is missing (${d.path ?? '/usr/bin/python3'}), cannot access AppleSMC`;
+      return d.detail !== undefined && d.detail !== ''
+        ? `Required macOS Python runtime is unavailable (${d.path ?? '/usr/bin/python3'}): ${d.detail}`
+        : `Required macOS Python runtime is missing (${d.path ?? '/usr/bin/python3'}), cannot access AppleSMC`;
     case 'smc_service_unavailable':
       return `AppleSMC unavailable${d.detail ? `: ${d.detail}` : ''}`;
     case 'smc_timeout':
@@ -169,6 +171,8 @@ export function localizeFanError(
       return `Administrator privileges are required, but ${d.path ?? '/usr/bin/sudo'} was not found`;
     case 'sudo_denied':
       return 'Administrator privileges required (sudo authentication cancelled or denied)';
+    case 'untrusted_env_path':
+      return `Refused untrusted environment path override in privileged operation${d.path ? ` (${d.path})` : ''}`;
     case 'ipc_unavailable':
       return `Local daemon IPC socket is unavailable${d.detail ? `: ${d.detail}` : ''}`;
     case 'ipc_untrusted':

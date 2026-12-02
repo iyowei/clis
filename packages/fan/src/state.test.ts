@@ -360,3 +360,81 @@ describe('@iyowei/fan LaunchDaemon 与守护生命周期', () => {
     });
   });
 });
+
+describe('@iyowei/fan 特权路径环境变量防绕过', () => {
+  test('特权写入与守护安装/卸载拒绝通过 FAN_STATE_PATH / FAN_SOCKET_PATH 覆写路径', () => {
+    const sample = mergePersistedState(
+      null,
+      { '0': { mode: 'manual', kind: 'percent', value: 40 } },
+      '2026-12-02T00:00:00.000Z',
+    );
+    let spawned = false;
+    const store = createMacOsFanStateStore({
+      platform: 'darwin',
+      env: { FAN_STATE_PATH: '/etc/evil-target' },
+      geteuid: () => 501,
+      exists: () => false,
+      spawnSyncFn: (() => {
+        spawned = true;
+        throw new Error('must not invoke sudo');
+      }) as never,
+    });
+    try {
+      store.write(sample);
+      throw new Error('Expected PERMISSION_DENIED for FAN_STATE_PATH override');
+    } catch (err) {
+      expect(isFanError(err)).toBe(true);
+      if (isFanError(err)) {
+        expect(err.code).toBe('PERMISSION_DENIED');
+        expect(err.details?.reason).toBe('untrusted_env_path');
+      }
+    }
+    expect(spawned).toBe(false);
+
+    for (const run of [
+      () =>
+        installPersistDaemon({
+          platform: 'darwin',
+          env: { FAN_STATE_PATH: '/etc/evil-state' },
+          exists: () => true,
+          spawnSyncFn: (() => {
+            spawned = true;
+            throw new Error('must not invoke sudo');
+          }) as never,
+        }),
+      () =>
+        uninstallPersistDaemon({
+          platform: 'darwin',
+          purgeState: true,
+          env: { FAN_STATE_PATH: '/etc/evil-state' },
+          exists: () => true,
+          spawnSyncFn: (() => {
+            spawned = true;
+            throw new Error('must not invoke sudo');
+          }) as never,
+        }),
+      () =>
+        installPersistDaemon({
+          platform: 'darwin',
+          env: { FAN_SOCKET_PATH: '/tmp/evil.sock' },
+          exists: () => true,
+          spawnSyncFn: (() => {
+            spawned = true;
+            throw new Error('must not invoke sudo');
+          }) as never,
+        }),
+    ]) {
+      try {
+        run();
+        throw new Error('Expected PERMISSION_DENIED');
+      } catch (err) {
+        expect(isFanError(err)).toBe(true);
+        if (isFanError(err)) {
+          expect(err.code).toBe('PERMISSION_DENIED');
+          expect(err.details?.reason).toBe('untrusted_env_path');
+        }
+      }
+    }
+    expect(spawned).toBe(false);
+  });
+});

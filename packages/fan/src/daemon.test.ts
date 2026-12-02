@@ -209,6 +209,12 @@ assert read_fan_mode(None, 0) == "manual"
 assert read_fan_mode(None, 1) == "manual"
 assert read_key(None, "F0Tg") == 6250.0
 assert read_key(None, "F1Tg") == 6750.0
+
+# 5) 守护收到 SIGTERM/SIGINT 退出时必须通过 handle_shutdown 将手动风扇归还 auto
+ctrl["handle_shutdown"]("signal-15")
+assert ctrl["runtime"]["suspended"] is True
+assert read_fan_mode(None, 0) == "auto"
+assert read_fan_mode(None, 1) == "auto"
 print("DAEMON_STATE_MACHINE_OK")
 `;
 
