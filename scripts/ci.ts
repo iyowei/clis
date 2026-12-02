@@ -8,11 +8,12 @@
  * - `--verify-windows` Windows OS 兼容组: build -> 限并发 test:windows -> test:scripts -> smoke:install;
  * - `--verify-macos`   macOS OS 兼容组: build -> test -> smoke:install;
  * - `--conformance`    验收组 (语料为 macOS 口径): build -> conformance (bun + node 双 target);
+ * - `--skills`         仓内工程技能组 (仅 .agents/skills/** 变更时按需触发): typecheck / test / lint / format-check;
  * - (无旗标)           全链 = 验证组 + 验收组 (重复步骤去重);
  * - `--only <step>`    单步执行 (步骤名见 `--help`);
  * - `--help`           列出步骤与分组。
  *
- * 用法: bun scripts/ci.ts [--verify | --verify-windows | --verify-macos | --conformance | --only <step> | --help]
+ * 用法: bun scripts/ci.ts [--verify | --verify-windows | --verify-macos | --conformance | --skills | --only <step> | --help]
  * 退出码: 0 全绿; 2 参数非法; 其余为首个失败步骤的退出码。
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -42,15 +43,23 @@ const WINDOWS_TEST_ENV: Readonly<Record<string, string>> = {
   npm_config_update_notifier: 'false',
 };
 
+const bunStep = (
+  args: string[],
+  opts?: Omit<Step, 'command' | 'args'>,
+): Step => ({ command: 'bun', args, ...opts });
+const parallelBunStep = (
+  args: string[],
+  opts?: Omit<Step, 'command' | 'args' | 'parallel'>,
+): Step => ({ command: 'bun', args, parallel: true, ...opts });
+
 /** 步骤表 (清单唯一来源): 键即 `--only` 接受的步骤名 */
 const STEPS: Readonly<Record<string, Step>> = {
-  build: { command: 'bun', args: ['run', 'build'] },
-  typecheck: { command: 'bun', args: ['run', 'typecheck'] },
-  test: { command: 'bun', args: ['run', 'test'], isolatedHome: true },
-  'smoke:install': { command: 'bun', args: ['scripts/smoke-install.ts'] },
-  'test:windows': {
-    command: 'bun',
-    args: [
+  build: bunStep(['run', 'build']),
+  typecheck: bunStep(['run', 'typecheck']),
+  test: bunStep(['run', 'test'], { isolatedHome: true }),
+  'smoke:install': bunStep(['scripts/smoke-install.ts']),
+  'test:windows': bunStep(
+    [
       'x',
       '--no-install',
       'turbo',
@@ -59,114 +68,66 @@ const STEPS: Readonly<Record<string, Step>> = {
       '--concurrency=2',
       '--continue=dependencies-successful',
     ],
+    { isolatedHome: true, env: WINDOWS_TEST_ENV },
+  ),
+  'test:scripts': bunStep(['test', './scripts/'], {
     isolatedHome: true,
     env: WINDOWS_TEST_ENV,
-  },
-  'test:scripts': {
-    command: 'bun',
-    args: () =>
-      fs.existsSync('.agents/skills')
-        ? ['test', 'scripts/', './.agents/skills/']
-        : ['test', 'scripts/'],
+  }),
+  'typecheck:skills': bunStep(['check', '.agents/skills']),
+  'test:skills': bunStep(['test', './.agents/skills/'], { isolatedHome: true }),
+  'lint:skills': parallelBunStep([
+    'x',
+    '--no-install',
+    'oxlint',
+    '.agents/skills',
+  ]),
+  'format-check:skills': parallelBunStep(['fmt', '--check', '.agents/skills']),
+  lint: parallelBunStep(['x', '--no-install', 'oxlint']),
+  'format-check': parallelBunStep(['fmt', '--check']),
+  'lint:refs': parallelBunStep(['scripts/lint-doc-references.ts']),
+  'lint:examples': parallelBunStep(['scripts/lint-doc-examples.ts']),
+  'lint:deps': parallelBunStep(['scripts/lint-dependency-direction.ts']),
+  'lint:cli': parallelBunStep(['scripts/lint-cli-contracts.ts'], {
     isolatedHome: true,
-    env: WINDOWS_TEST_ENV,
-  },
-  lint: {
-    command: 'bun',
-    args: ['x', '--no-install', 'oxlint'],
-    parallel: true,
-  },
-  'format-check': {
-    command: 'bun',
-    args: ['fmt', '--check'],
-    parallel: true,
-  },
-  'lint:refs': {
-    command: 'bun',
-    args: ['scripts/lint-doc-references.ts'],
-    parallel: true,
-  },
-  'lint:examples': {
-    command: 'bun',
-    args: ['scripts/lint-doc-examples.ts'],
-    parallel: true,
-  },
-  'lint:deps': {
-    command: 'bun',
-    args: ['scripts/lint-dependency-direction.ts'],
-    parallel: true,
-  },
-  'lint:cli': {
-    command: 'bun',
-    args: ['scripts/lint-cli-contracts.ts'],
-    isolatedHome: true,
-    parallel: true,
-  },
-  'lint:coverage': {
-    command: 'bun',
-    args: ['scripts/transcription/validate-coverage.ts'],
-    parallel: true,
-  },
-  'lint:mutants': {
-    command: 'bun',
-    args: ['scripts/transcription/make-mutants.ts', '--check-anchors'],
-    parallel: true,
-  },
-  fuzz: {
-    command: 'bun',
-    args: ['scripts/transcription/run-diff-fuzz.ts', '--all-products'],
-    parallel: true,
-  },
-  'lint:backups': {
-    command: 'bun',
-    args: ['scripts/lint-stray-backups.ts'],
-    parallel: true,
-  },
-  'lint:platform': {
-    command: 'bun',
-    args: ['scripts/lint-cross-platform.ts'],
-    parallel: true,
-  },
-  'lint:lockfile': {
-    command: 'bun',
-    args: ['scripts/lint-lockfile.ts'],
-    parallel: true,
-  },
+  }),
+  'lint:coverage': parallelBunStep([
+    'scripts/transcription/validate-coverage.ts',
+  ]),
+  'lint:mutants': parallelBunStep([
+    'scripts/transcription/make-mutants.ts',
+    '--check-anchors',
+  ]),
+  fuzz: parallelBunStep([
+    'scripts/transcription/run-diff-fuzz.ts',
+    '--all-products',
+  ]),
+  'lint:backups': parallelBunStep(['scripts/lint-stray-backups.ts']),
+  'lint:platform': parallelBunStep(['scripts/lint-cross-platform.ts']),
+  'lint:lockfile': parallelBunStep(['scripts/lint-lockfile.ts']),
   // 发布凭据预检 (OIDC 换证): 发布特有, 不进任何组, 仅 Release 的 release job (获批后)
   // 经 `--only npm-trust` 调用; 非 OIDC 环境下手动跑时脚本自行跳过。
-  'npm-trust': {
-    command: 'bun',
-    args: ['scripts/npm-trust-guard.ts', 'verify-oidc'],
-  },
-  'conformance:portable': {
-    command: 'bun',
-    args: [
-      'scripts/transcription/run-conformance.ts',
-      '--all-products',
-      '--runtime',
-      'bun',
-      '--exclude-tag',
-      'apfs-block-size',
-    ],
-  },
-  'conformance:bun': {
-    command: 'bun',
-    args: [
-      'scripts/transcription/run-conformance.ts',
-      '--all-products',
-      '--runtime',
-      'bun',
-    ],
-  },
-  'conformance:node': {
-    command: 'bun',
-    args: [
-      'scripts/transcription/run-conformance.ts',
-      '--all-products',
-      '--runtime',
-      'node',
-    ],
-  },
+  'npm-trust': bunStep(['scripts/npm-trust-guard.ts', 'verify-oidc']),
+  'conformance:portable': bunStep([
+    'scripts/transcription/run-conformance.ts',
+    '--all-products',
+    '--runtime',
+    'bun',
+    '--exclude-tag',
+    'apfs-block-size',
+  ]),
+  'conformance:bun': bunStep([
+    'scripts/transcription/run-conformance.ts',
+    '--all-products',
+    '--runtime',
+    'bun',
+  ]),
+  'conformance:node': bunStep([
+    'scripts/transcription/run-conformance.ts',
+    '--all-products',
+    '--runtime',
+    'node',
+  ]),
 };
 
 /** 验证组 (ubuntu 权威全量; CI 的 verify job 即此组) */
@@ -214,6 +175,14 @@ const CONFORMANCE_GROUP: readonly string[] = [
   'build',
   'conformance:bun',
   'conformance:node',
+];
+
+/** 仓内工程技能验证组 (仅 .agents/skills/** 变更时由 skills.yml 或本地 `bun run ci:skills` 触发) */
+const SKILLS_GROUP: readonly string[] = [
+  'typecheck:skills',
+  'test:skills',
+  'lint:skills',
+  'format-check:skills',
 ];
 
 const CI_HOST_TRAP_DIR = '.ci-host-trap-bin';
@@ -463,6 +432,7 @@ const HELP_TEXT = [
   '  --verify-windows   Windows 兼容组: ' + VERIFY_WINDOWS_GROUP.join(' → '),
   '  --verify-macos     macOS 兼容组: ' + VERIFY_MACOS_GROUP.join(' → '),
   '  --conformance      验收组 (macOS 口径): ' + CONFORMANCE_GROUP.join(' → '),
+  '  --skills           仓内工程技能组 (按需): ' + SKILLS_GROUP.join(' → '),
   '  (无旗标)           全链 = 验证组 + 验收组 (去重)',
   '  --only <step>      单步执行',
   '  --help             本帮助',
@@ -481,7 +451,8 @@ function resolveSteps(argv: string[]): string[] {
       arg === '--verify' ||
       arg === '--verify-windows' ||
       arg === '--verify-macos' ||
-      arg === '--conformance'
+      arg === '--conformance' ||
+      arg === '--skills'
     ) {
       modes.push(arg);
       continue;
@@ -514,6 +485,13 @@ function resolveSteps(argv: string[]): string[] {
   if (modes[0] === '--verify-windows') return [...VERIFY_WINDOWS_GROUP];
   if (modes[0] === '--verify-macos') return [...VERIFY_MACOS_GROUP];
   if (modes[0] === '--conformance') return [...CONFORMANCE_GROUP];
+  if (modes[0] === '--skills') {
+    if (!fs.existsSync('.agents/skills')) {
+      process.stdout.write('当前仓库无 .agents/skills 目录, 跳过技能验证组\n');
+      return [];
+    }
+    return [...SKILLS_GROUP];
+  }
   // 全链: 验证组 + 验收组中未出现过的步骤 (build 去重)
   return [
     ...VERIFY_GROUP,

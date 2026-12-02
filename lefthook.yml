@@ -2,7 +2,8 @@
 #
 # 分层策略:
 #   pre-commit 增量门禁: bun fmt / oxlint 只扫暂存文件; type-check 例外,
-#               不传 {staged_files}, 跑全项目 typecheck (覆盖各包、根 scripts/ 与 .agents/skills);
+#               不传 {staged_files}, 跑业务项目 typecheck (覆盖各包与根 scripts/);
+#               仅当 .agents/** TS/JS 文件进入暂存时额外触发 type-check-skills;
 #               bun fmt 格式化后自动重暂存
 #   pre-push   全量门禁: rebase / merge / cherry-pick 重放提交不触发 pre-commit,
 #               push 是代码外流的唯一必经闸门, 在此全量只读兜底
@@ -13,10 +14,16 @@ assert_lefthook_installed: true
 pre-commit:
   parallel: false
   commands:
-    # TypeScript 类型检查 (全仓包 + 根 scripts/ + .agents/skills, 单源复用根 package.json typecheck)
+    # TypeScript 类型检查 (全仓包 + 根 scripts/, 单源复用根 package.json typecheck)
     type-check:
       glob: '*.{ts,tsx,mts,mjs,js,cjs}'
+      exclude: '.agents/**'
       run: bun run typecheck
+
+    # 仅在 .agents/** 脚本改动时触发技能目录类型检查, 避免日常业务提交承受额外扫描开销
+    type-check-skills:
+      glob: '.agents/**/*.{ts,tsx,mts,mjs,js,cjs}'
+      run: bun run typecheck:skills
 
     # JS/TS (含 .mts / .mjs / .js / .cjs): bun fmt 格式化后自动重暂存, 再 oxlint
     fmt-js:

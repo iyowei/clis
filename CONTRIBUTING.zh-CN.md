@@ -54,8 +54,11 @@ bun install
 在仓库根目录执行:
 
 ```shell
-# 类型检查 (bun check, 经 turbo 编排全仓各包并检查根 scripts/ 与 .agents/skills/)
+# 类型检查 (bun check, 经 turbo 编排全仓各包并检查根 scripts/)
 bun run typecheck
+
+# 仓内工程技能全套检查 (仅在改动 .agents/** 时按需执行)
+bun run ci:skills
 
 # 代码检查 (oxlint); `bun run lint:fix` 会自动修复
 bun run lint
@@ -63,7 +66,7 @@ bun run lint
 # 格式化 (bun fmt)
 bun run format
 
-# 单元测试: 契约 / 鲁棒性 / 双运行时 e2e / 冒烟测试 / 根 scripts 与仓内 skills
+# 单元测试: 契约 / 鲁棒性 / 双运行时 e2e / 冒烟测试与根 scripts
 bun run test
 
 # 基准测试

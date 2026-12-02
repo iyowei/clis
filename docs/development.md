@@ -18,8 +18,11 @@ bun install
 以下命令除注明外均在仓库根执行:
 
 ```shell
-# 类型检查 (bun check; 经 turbo 编排全仓各包并校验根 scripts/ 与 .agents/skills/, 边界见 ADR 0020)
+# 类型检查 (bun check; 经 turbo 编排全仓各包并校验根 scripts/, 边界见 ADR 0020)
 bun run typecheck
+
+# 仓内工程技能全套门禁 (仅改动 .agents/skills/** 时按需跑, CI 由 skills.yml 按路径触发)
+bun run ci:skills
 
 # 代码检查 (oxlint)
 bun run lint
@@ -27,7 +30,7 @@ bun run lint
 # 格式化 (bun fmt; 读根 .prettierrc 与 .prettierignore)
 bun run format
 
-# 单元测试 (契约 / 鲁棒 / 压测 / 双载体 e2e / 伪终端冒烟 / 启动器冒烟 / 模板回归等; 经 turbo 编排全部工作区包 + 根 scripts/ + .agents/skills/)
+# 单元测试 (契约 / 鲁棒 / 压测 / 双载体 e2e / 伪终端冒烟 / 启动器冒烟 / 模板回归等; 经 turbo 编排全部工作区包 + 根 scripts/)
 bun run test
 
 # 直通形态: 不走 turbo (不自动触发 ^build 前置, 且默认跳过 . 开头的隐藏目录如 .agents/, 适合已构建后单测快速排障)
