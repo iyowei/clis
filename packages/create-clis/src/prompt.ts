@@ -4,7 +4,7 @@
 import { type Interface, createInterface } from 'node:readline/promises';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
-import { paintSgr } from '@iyowei/tty-color';
+import { paintSgr } from '@iyowei/cli-tty';
 
 import { type Vocabulary } from './render.ts';
 import {

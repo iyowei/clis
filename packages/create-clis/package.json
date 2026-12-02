@@ -57,7 +57,7 @@
   },
   "devDependencies": {
     "@iyowei/cli-i18n": "1.0.0",
-    "@iyowei/cli-updater": "1.0.0",
-    "@iyowei/tty-color": "1.0.0"
+    "@iyowei/cli-tty": "1.0.0",
+    "@iyowei/cli-updater": "1.0.0"
   }
 }

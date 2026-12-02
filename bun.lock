@@ -19,18 +19,19 @@
       "name": "@iyowei/cli-i18n",
       "version": "1.0.0",
       "devDependencies": {
-        "@iyowei/tty-color": "1.0.0",
-        "@iyowei/tty-width": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
       },
+    },
+    "packages/cli-tty": {
+      "name": "@iyowei/cli-tty",
+      "version": "1.0.0",
     },
     "packages/cli-updater": {
       "name": "@iyowei/cli-updater",
       "version": "1.0.0",
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
-        "@iyowei/tty-color": "1.0.0",
-        "@iyowei/tty-spinner": "1.0.0",
-        "@iyowei/tty-width": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
       },
     },
     "packages/codd": {
@@ -39,21 +40,20 @@
     },
     "packages/codd-cli": {
       "name": "@iyowei/codd-cli",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "bin": {
         "codd": "bin/codd.mjs",
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
         "@iyowei/codd": "1.4.1",
-        "@iyowei/tty-color": "1.0.0",
-        "@iyowei/tty-width": "1.0.0",
       },
     },
     "packages/create-clis": {
       "name": "create-clis",
-      "version": "1.12.0",
+      "version": "1.13.0",
       "bin": {
         "create-clis": "bin/create-clis.mjs",
       },
@@ -63,27 +63,25 @@
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/tty-color": "1.0.0",
       },
     },
     "packages/fan": {
       "name": "@iyowei/fan",
-      "version": "1.4.0",
+      "version": "1.5.0",
     },
     "packages/fan-cli": {
       "name": "@iyowei/fan-cli",
-      "version": "1.10.0",
+      "version": "1.11.0",
       "bin": {
         "fan": "bin/fan.mjs",
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/fan": "1.4.0",
-        "@iyowei/tty-color": "1.0.0",
-        "@iyowei/tty-spinner": "1.0.0",
-        "@iyowei/tty-width": "1.0.0",
+        "@iyowei/fan": "1.5.0",
       },
     },
     "packages/sweep": {
@@ -92,34 +90,16 @@
     },
     "packages/sweep-cli": {
       "name": "@iyowei/sweep-cli",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "bin": {
         "sweep": "bin/sweep.mjs",
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
         "@iyowei/sweep": "1.0.1",
-        "@iyowei/tty-color": "1.0.0",
-        "@iyowei/tty-spinner": "1.0.0",
-        "@iyowei/tty-width": "1.0.0",
       },
-    },
-    "packages/tty-color": {
-      "name": "@iyowei/tty-color",
-      "version": "1.0.0",
-    },
-    "packages/tty-spinner": {
-      "name": "@iyowei/tty-spinner",
-      "version": "1.0.0",
-      "devDependencies": {
-        "@iyowei/tty-color": "1.0.0",
-        "@iyowei/tty-width": "1.0.0",
-      },
-    },
-    "packages/tty-width": {
-      "name": "@iyowei/tty-width",
-      "version": "1.0.0",
     },
     "packages/wake": {
       "name": "@iyowei/wake",
@@ -133,10 +113,8 @@
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/tty-color": "1.0.0",
-        "@iyowei/tty-spinner": "1.0.0",
-        "@iyowei/tty-width": "1.0.0",
         "@iyowei/wake": "1.0.0",
       },
     },
@@ -174,6 +152,8 @@
 
     "@iyowei/cli-i18n": ["@iyowei/cli-i18n@workspace:packages/cli-i18n"],
 
+    "@iyowei/cli-tty": ["@iyowei/cli-tty@workspace:packages/cli-tty"],
+
     "@iyowei/cli-updater": ["@iyowei/cli-updater@workspace:packages/cli-updater"],
 
     "@iyowei/codd": ["@iyowei/codd@workspace:packages/codd"],
@@ -187,12 +167,6 @@
     "@iyowei/sweep": ["@iyowei/sweep@workspace:packages/sweep"],
 
     "@iyowei/sweep-cli": ["@iyowei/sweep-cli@workspace:packages/sweep-cli"],
-
-    "@iyowei/tty-color": ["@iyowei/tty-color@workspace:packages/tty-color"],
-
-    "@iyowei/tty-spinner": ["@iyowei/tty-spinner@workspace:packages/tty-spinner"],
-
-    "@iyowei/tty-width": ["@iyowei/tty-width@workspace:packages/tty-width"],
 
     "@iyowei/wake": ["@iyowei/wake@workspace:packages/wake"],
 

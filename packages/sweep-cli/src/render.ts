@@ -6,6 +6,12 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
+  displayWidth,
+  padEndDisplay as padEnd,
+  padStartDisplay as padStart,
+  paintSgr as paint,
+} from '@iyowei/cli-tty';
+import {
   type CleanupAction,
   POSIX_STYLE,
   type PathStyle,
@@ -14,12 +20,6 @@ import {
   nativeStyle,
   sanitizeLine,
 } from '@iyowei/sweep';
-import { paintSgr as paint } from '@iyowei/tty-color';
-import {
-  displayWidth,
-  padEndDisplay as padEnd,
-  padStartDisplay as padStart,
-} from '@iyowei/tty-width';
 
 // 展示辅助三件现居 API 包 (display.ts, OF-14 的唯一实现); 本行转出, 供本包消费方沿用既有写法
 export { formatBytes, sanitizeLine, sanitizeOutputLine } from '@iyowei/sweep';

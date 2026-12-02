@@ -3,7 +3,7 @@
  */
 import { homedir as osHomedir } from 'node:os';
 
-import { detectColorChannels } from '@iyowei/tty-color';
+import { detectColorChannels } from '@iyowei/cli-tty';
 
 import { parseLangPreference } from './detect.ts';
 import {

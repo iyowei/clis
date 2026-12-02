@@ -1,9 +1,9 @@
 {
-  "name": "@iyowei/tty-color",
+  "name": "@iyowei/cli-tty",
   "version": "1.0.0",
   "private": true,
   "clisRole": "shared-lib",
-  "description": "Zero-dependency terminal color capability detection, TTY/NO_COLOR downgrade, ANSI SGR styling adapter.",
+  "description": "Zero-dependency terminal display width, color capability detection, ANSI SGR styling, and Braille spinner primitives.",
   "author": "iTonyYo (https://github.com/iTonyYo)",
   "license": "MIT",
   "type": "module",

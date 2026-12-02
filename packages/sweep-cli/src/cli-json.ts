@@ -2,13 +2,13 @@
  * `@iyowei/sweep-cli` 结构化 JSON 输出与错误格式化原语 (面向脚本与 AI Agent)。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
+import type { ColorChannels } from '@iyowei/cli-tty';
 import {
   isWithinDir,
   runSelfUninstall,
   runSelfUpdate,
 } from '@iyowei/cli-updater';
 import type { SweepPlan, SweepReport, SweepSummary } from '@iyowei/sweep';
-import type { ColorChannels } from '@iyowei/tty-color';
 
 import { localizePlanTrailer, localizeSweepReason } from './i18n-messages.ts';
 import { abortedUnattemptedCount, toExecuteEntry } from './outcome.ts';

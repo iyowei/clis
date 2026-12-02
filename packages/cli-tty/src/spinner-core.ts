@@ -1,8 +1,8 @@
 /**
  * TTY Braille 点阵旋转帧、流光文本渲染与耗时格式化纯核 (100% 纯函数, 零宿主 I/O)。
  */
-import { paintSgr } from '@iyowei/tty-color';
-import { displayWidth, truncateDisplay } from '@iyowei/tty-width';
+import { paintSgr } from './color-core.ts';
+import { displayWidth, truncateDisplay } from './width.ts';
 
 /** 顺滑 Braille 点阵旋转帧序列 */
 export const BRAILLE_SPINNER_FRAMES: readonly string[] = [

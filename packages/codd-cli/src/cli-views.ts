@@ -57,7 +57,7 @@ const printHelpRows = (
   descCol: number,
   defaultTone: HelpLeftTone = 'mono',
 ): void => {
-  const maxWidth = Math.min(96, Math.max(52, getTermCols()));
+  const maxWidth = Math.min(80, Math.max(52, getTermCols()));
   const descWidth = Math.max(24, maxWidth - descCol - 4);
   for (const [token, desc, arg, tone] of rows) {
     const plainLeft = arg === undefined ? token : `${token} ${arg}`;

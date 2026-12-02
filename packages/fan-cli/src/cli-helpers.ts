@@ -2,13 +2,13 @@
  * `@iyowei/fan-cli` 实时轮询、物理转速爬升原地追踪与双语错误转换辅助。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
+import { renderShimmerText, spinnerFrameAt } from '@iyowei/cli-tty';
 import {
   type FanController,
   type FanInfo,
   type FanStatusReport,
   isFanError,
 } from '@iyowei/fan';
-import { renderShimmerText, spinnerFrameAt } from '@iyowei/tty-spinner';
 
 import {
   SETTLE_TOLERANCE_RPM,

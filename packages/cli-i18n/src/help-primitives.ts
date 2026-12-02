@@ -3,7 +3,7 @@
  * 全仓 CLI 及共享子命令 (`lang` / `update` / 产品子命令) 共用同一套 SGR 样式、分隔线与收尾区块 (`退出码` + `文档与源码`),
  * 彻底消除各包与各子命令间的帮助结构漂移。
  */
-import { paintSgr } from '@iyowei/tty-color';
+import { paintSgr } from '@iyowei/cli-tty';
 
 import { alignHelpRow, t } from './resolve.ts';
 import type { Locale } from './types.ts';

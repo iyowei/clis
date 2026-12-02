@@ -9,6 +9,14 @@ import {
 } from '@iyowei/cli-i18n';
 import { ConfigError, type RotateMode } from '@iyowei/codd';
 
+/** CLI 参数解析错误 (继承 `ConfigError` 保持既有捕获兼容, 但 JSON 错误码统一收口为 `INVALID_ARGUMENT`) */
+export class CliArgError extends ConfigError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CliArgError';
+  }
+}
+
 export interface CliFlags {
   manifestPath?: string;
   outDir?: string;
@@ -37,7 +45,7 @@ const takeFlagValue = (
 ): string => {
   const next = argv[index + 1];
   if (next === undefined || next.trim() === '' || next.startsWith('-')) {
-    throw new ConfigError(
+    throw new CliArgError(
       t(
         locale,
         `参数 ${flag} 缺少取值 (正确用法: ${flag} <路径>), 请运行 codd --help 查看说明`,
@@ -55,7 +63,7 @@ const takeInlineValue = (
 ): string => {
   const val = arg.slice(prefix.length);
   if (val.trim() === '') {
-    throw new ConfigError(
+    throw new CliArgError(
       t(
         locale,
         `参数 ${prefix.slice(0, -1)} 缺少取值`,
@@ -73,7 +81,7 @@ const assignManifestPath = (
   locale: Locale,
 ): void => {
   if (token.trim() === '') {
-    throw new ConfigError(
+    throw new CliArgError(
       t(
         locale,
         `${source} 不能为空字符串, 请提供有效的 JSON 清单路径`,
@@ -82,7 +90,7 @@ const assignManifestPath = (
     );
   }
   if (flags.manifestPath !== undefined) {
-    throw new ConfigError(
+    throw new CliArgError(
       t(
         locale,
         `重复指定配置文件路径「${token}」(已指定「${flags.manifestPath}」), 请仅指定一份清单或运行 codd --help 查看用法`,
@@ -96,7 +104,7 @@ const assignManifestPath = (
 const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
   if (flags.help || flags.version) return;
   if (flags.initSchema && flags.wizard) {
-    throw new ConfigError(
+    throw new CliArgError(
       t(
         locale,
         'init 与 wizard 为互斥子命令, 请分别执行 codd init 或 codd wizard',
@@ -105,7 +113,7 @@ const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
     );
   }
   if (flags.initSchema && flags.manifestPath !== undefined) {
-    throw new ConfigError(
+    throw new CliArgError(
       t(
         locale,
         `init 子命令仅用于导出参考模板, 不能与清单路径「${flags.manifestPath}」同时使用`,
@@ -120,7 +128,7 @@ const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
       flags.rotate !== 'none' ||
       flags.newFingerprint)
   ) {
-    throw new ConfigError(
+    throw new CliArgError(
       t(
         locale,
         'init 子命令会直接导出 schema/参考清单, 不支持与 --dry-run / --out / --rotate / --new-fingerprint 组合使用',
@@ -147,7 +155,7 @@ const extractLeadingLang = (
     if (arg === '--lang') {
       const next = argv[i + 1];
       if (next === undefined || next.trim() === '' || next.startsWith('-')) {
-        throw new ConfigError(
+        throw new CliArgError(
           t(
             locale,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
@@ -157,7 +165,7 @@ const extractLeadingLang = (
       }
       const parsed = parseLangPreference(next);
       if (parsed === null) {
-        throw new ConfigError(
+        throw new CliArgError(
           t(
             locale,
             `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
@@ -173,7 +181,7 @@ const extractLeadingLang = (
       const raw = takeInlineValue(arg, '--lang=', locale);
       const parsed = parseLangPreference(raw);
       if (parsed === null) {
-        throw new ConfigError(
+        throw new CliArgError(
           t(
             locale,
             `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
@@ -302,7 +310,7 @@ export const parseCliArgs = (
           "'lang' must be the first subcommand (usage: codd lang [system|en|zh])",
         );
       }
-      throw new ConfigError(message);
+      throw new CliArgError(message);
     }
     if (arg === '--help' || arg === '-h') {
       flags.help = true;
@@ -325,7 +333,7 @@ export const parseCliArgs = (
     } else if (arg === '--lang') {
       const next = argv[i + 1];
       if (next === undefined || next.trim() === '' || next.startsWith('-')) {
-        throw new ConfigError(
+        throw new CliArgError(
           t(
             locale,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
@@ -335,7 +343,7 @@ export const parseCliArgs = (
       }
       const parsed = parseLangPreference(next);
       if (parsed === null) {
-        throw new ConfigError(
+        throw new CliArgError(
           t(
             locale,
             `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
@@ -349,7 +357,7 @@ export const parseCliArgs = (
       const raw = takeInlineValue(arg, '--lang=', locale);
       const parsed = parseLangPreference(raw);
       if (parsed === null) {
-        throw new ConfigError(
+        throw new CliArgError(
           t(
             locale,
             `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
@@ -379,7 +387,7 @@ export const parseCliArgs = (
     } else if (arg.startsWith('--out=')) {
       flags.outDir = takeInlineValue(arg, '--out=', locale);
     } else if (arg.startsWith('-')) {
-      throw new ConfigError(
+      throw new CliArgError(
         t(
           locale,
           `未知选项「${arg}」, 请运行 codd --help 查看支持的命令与参数`,

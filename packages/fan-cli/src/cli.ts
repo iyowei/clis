@@ -10,6 +10,7 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
+import { detectColorChannels } from '@iyowei/cli-tty';
 import type {
   SelfUninstallRunOptions,
   SelfUpdateRunOptions,
@@ -32,7 +33,6 @@ import {
   isFanError,
   uninstallPersistDaemon,
 } from '@iyowei/fan';
-import { detectColorChannels } from '@iyowei/tty-color';
 
 import { type CliOptions, parseArgs } from './args.ts';
 import {

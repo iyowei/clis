@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { displayWidth } from '@iyowei/tty-width';
+import { displayWidth } from '@iyowei/cli-tty';
 
 import {
   type PackageMeta,

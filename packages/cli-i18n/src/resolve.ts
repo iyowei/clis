@@ -5,11 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir as osHomedir } from 'node:os';
 import { dirname, posix, win32 } from 'node:path';
 
-import {
-  displayWidth,
-  padEndDisplay,
-  padStartDisplay,
-} from '@iyowei/tty-width';
+import { displayWidth, padEndDisplay, padStartDisplay } from '@iyowei/cli-tty';
 
 import { detectSystemLocale, parseLangPreference } from './detect.ts';
 import type {

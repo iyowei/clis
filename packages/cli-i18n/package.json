@@ -23,8 +23,7 @@
     "node": ">=22.18.0"
   },
   "devDependencies": {
-    "@iyowei/tty-color": "1.0.0",
-    "@iyowei/tty-width": "1.0.0"
+    "@iyowei/cli-tty": "1.0.0"
   },
   "scripts": {
     "build": "bun scripts/build.ts",

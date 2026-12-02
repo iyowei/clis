@@ -1,6 +1,5 @@
 /**
- * `@iyowei/tty-width` 单元测试: 覆盖 ANSI 剥离、东亚全半角/CJK 扩展 B/零宽组合符列宽、
- * 对齐补白、代理对安全裁剪、边界感知折行与物理行数统计。
+ * `@iyowei/cli-tty` 显示列宽与折行单元测试。
  */
 import { describe, expect, test } from 'bun:test';
 

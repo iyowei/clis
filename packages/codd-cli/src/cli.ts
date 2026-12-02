@@ -11,16 +11,21 @@ import {
   runLangCommand,
   stripLangArgs,
 } from '@iyowei/cli-i18n';
-import { runSelfUninstall, runSelfUpdate } from '@iyowei/cli-updater';
+import { stripAnsi } from '@iyowei/cli-tty';
+import {
+  UNINSTALL_VALUE_FLAGS,
+  UPDATE_VALUE_FLAGS,
+  runSelfUninstall,
+  runSelfUpdate,
+} from '@iyowei/cli-updater';
 import {
   ConfigError,
   type DeployManifest,
   generateBundle,
   readPackageVersion,
 } from '@iyowei/codd';
-import { stripAnsi } from '@iyowei/tty-width';
 
-import { parseCliArgs } from './args.ts';
+import { CliArgError, parseCliArgs } from './args.ts';
 import {
   exportSchemaAndSample,
   printBundleOutcome,
@@ -80,7 +85,14 @@ const main = async (): Promise<number> => {
   const baseLocale = resolveCliLocale({ toolName: 'codd' }).locale;
   const peeked = stripLangArgs(rawArgv, {
     fallbackLocale: baseLocale,
-    valueFlags: new Set(['-c', '--config', '-o', '--out']),
+    valueFlags: new Set([
+      '-c',
+      '--config',
+      '-o',
+      '--out',
+      ...UPDATE_VALUE_FLAGS,
+      ...UNINSTALL_VALUE_FLAGS,
+    ]),
   });
   const preLocale =
     peeked.lang !== undefined
@@ -256,7 +268,9 @@ const main = async (): Promise<number> => {
       return 130;
     }
     const msg = err instanceof Error ? err.message : String(err);
-    const code = err instanceof ConfigError ? 'CONFIG_ERROR' : 'CODD_ERROR';
+    let code = 'CODD_ERROR';
+    if (err instanceof CliArgError) code = 'INVALID_ARGUMENT';
+    else if (err instanceof ConfigError) code = 'CONFIG_ERROR';
     emitCoddError(localizeCoddError(msg), wantJson, code);
     return 1;
   }

@@ -1,6 +1,5 @@
 /**
- * `@iyowei/tty-color` 单元测试: 覆盖 NO_COLOR/TERM=dumb 降级、双通道独立 TTY 判定、
- * TrueColor/256 色探测、明暗背景检测与 SGR/RGB/256 样式渲染。
+ * `@iyowei/cli-tty` 色彩能力探测与样式渲染单元测试。
  */
 import { describe, expect, test } from 'bun:test';
 

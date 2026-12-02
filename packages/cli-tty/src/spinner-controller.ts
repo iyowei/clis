@@ -9,7 +9,7 @@ import {
   type ShimmerSgrPalette,
   formatElapsedMs,
   formatSpinnerLine,
-} from './core.ts';
+} from './spinner-core.ts';
 
 /** 定时器句柄抽象 (支持可选 `unref()` 防阻塞进程退出) */
 export interface SpinnerTimerHandle {

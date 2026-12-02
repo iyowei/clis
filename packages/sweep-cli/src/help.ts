@@ -7,9 +7,12 @@
  * 折行续行同样缩进到 `4 + descCol` 列, 禁止各分组单独设定列宽导致右栏参差不齐。
  */
 import {
+  HELP_BAR_BLOCK,
+  HELP_RULE,
   type Locale,
   alignHelpRow,
   computeHelpDescColumn,
+  createHelpStyles,
   displayWidth,
 } from '@iyowei/cli-i18n';
 import { resolveConfigPath } from '@iyowei/sweep';
@@ -19,23 +22,18 @@ import {
   type SweepHelpCatalog,
   buildSweepHelpCatalog,
 } from './help-catalog.ts';
-import { BAR_BLOCK, paint, sanitizeLine } from './render.ts';
+import { sanitizeLine } from './render.ts';
 
-const RULE_WIDTH = 76;
 const MAX_LINE_COLS = 80;
 const LINE_INDENT = '    ';
 const GITHUB_URL =
   'https://github.com/iyowei/clis/tree/main/packages/sweep-cli';
 
 function createStyler(color: boolean) {
+  const base = createHelpStyles(color);
   return {
-    badge: (text: string) => paint(`${BAR_BLOCK} ${text} `, '1;7', color),
-    bold: (s: string) => paint(s, '1', color),
-    dim: (s: string) => paint(s, '2', color),
-    section: (s: string) => paint(s, '1;34', color),
-    token: (s: string) => paint(s, '36', color),
-    green: (s: string) => paint(s, '1;32', color),
-    red: (s: string) => paint(s, '1;31', color),
+    ...base,
+    badge: (text: string) => base.badge(`${HELP_BAR_BLOCK} ${text} `),
   };
 }
 
@@ -160,9 +158,9 @@ function renderOptions(
 export function helpText(color: boolean, locale: Locale = 'zh'): string {
   const configPath = sanitizeLine(resolveConfigPath({ env: {} }).path);
   const cat = buildSweepHelpCatalog(locale, configPath);
-  const s = createStyler(color);
   const descCol = computeDescColumn(cat);
   const maxRightCols = MAX_LINE_COLS - LINE_INDENT.length - descCol;
+  const s = createStyler(color);
   const contIndent = ' '.repeat(LINE_INDENT.length + descCol);
 
   const commandRows = cat.subcommands.flatMap((row) =>
@@ -223,7 +221,7 @@ export function helpText(color: boolean, locale: Locale = 'zh'): string {
     '',
     `  ${s.badge('SWEEP')}  ${s.bold(cat.subtitle)}`,
     `  ${s.dim(cat.summary)}`,
-    `  ${s.dim('─'.repeat(RULE_WIDTH))}`,
+    `  ${s.dim(HELP_RULE)}`,
     '',
     `  ${s.section(cat.sections.usage)}`,
     `    ${s.bold('sweep')} ${s.dim(cat.usageArgs[0])}`,

@@ -141,8 +141,11 @@ function checkHelpOutput(
     }
   }
   if (options.maxCols !== undefined) {
+    const home = env.HOME;
     for (const line of res.stdout.split('\n')) {
-      const w = displayWidth(line);
+      const normalized =
+        home !== undefined && home !== '' ? line.replaceAll(home, '~') : line;
+      const w = displayWidth(normalized);
       if (w > options.maxCols) {
         violations.push(
           `${label} (${args.join(' ')}): line width ${w} > ${options.maxCols}: ${line}`,
@@ -228,6 +231,7 @@ function assertJsonStderrError(
   args: readonly string[],
   env: Record<string, string | undefined>,
   violations: string[],
+  expectedCode?: string,
 ): void {
   const tag = `${label} (${args.join(' ')})`;
   const res = runBin(entryAbs, args, env);
@@ -255,6 +259,12 @@ function assertJsonStderrError(
     ) {
       violations.push(
         `${tag}: expected { ok: false, error: { code, message } }, got ${res.stderr.trim()}`,
+      );
+      return;
+    }
+    if (expectedCode !== undefined && parsed.error.code !== expectedCode) {
+      violations.push(
+        `${tag}: expected error.code "${expectedCode}", got "${parsed.error.code}"`,
       );
     }
   } catch {
@@ -301,6 +311,7 @@ function checkAgentJsonContract(options: {
     ['--unknown-contract-probe', '--json'],
     env,
     violations,
+    'INVALID_ARGUMENT',
   );
 
   if (hasI18n) {
@@ -371,40 +382,21 @@ function verifyBinEntry(options: {
     }
   }
 
-  const longHelp = checkHelpOutput(
-    label,
-    entryAbs,
-    ['--help'],
-    env,
-    {},
-    violations,
-  );
-  const shortHelp = checkHelpOutput(
-    label,
-    entryAbs,
-    ['-h'],
-    env,
-    {},
-    violations,
-  );
+  const helpOpts = { maxCols: 80, requireExitCodes: true };
+  const checkHelp = (args: readonly string[]) =>
+    checkHelpOutput(label, entryAbs, args, env, helpOpts, violations);
+  const longHelp = checkHelp(['--help']);
+  const shortHelp = checkHelp(['-h']);
   if (longHelp !== null && shortHelp !== null && longHelp !== shortHelp) {
     violations.push(`${label}: --help output differs from -h`);
   }
-
-  const sharedHelpSubs = [
-    ...(hasI18n ? ['lang'] : []),
-    ...(hasUpdater ? ['update', 'uninstall'] : []),
+  const localizedHelpCmds: Array<readonly string[]> = [
+    ...(hasI18n ? [[], ['lang']] : []),
+    ...(hasUpdater ? [['update'], ['uninstall']] : []),
   ];
-  for (const sub of sharedHelpSubs) {
+  for (const prefix of localizedHelpCmds) {
     for (const loc of ['zh', 'en'] as const) {
-      checkHelpOutput(
-        label,
-        entryAbs,
-        [sub, '--help', '--lang', loc],
-        env,
-        { maxCols: 80, requireExitCodes: true },
-        violations,
-      );
+      checkHelp([...prefix, '--help', '--lang', loc]);
     }
   }
 

@@ -6,9 +6,11 @@
  * 禁止各分区单独设置列宽导致右侧说明呈锯齿状错落。
  */
 import {
+  HELP_RULE,
   type Locale,
   alignHelpRow,
   computeHelpDescColumn,
+  createHelpStyles,
 } from '@iyowei/cli-i18n';
 import {
   type ColorPair,
@@ -17,7 +19,7 @@ import {
   paintFgOnBg,
   supportsStreamColor,
   supportsTrueColor,
-} from '@iyowei/tty-color';
+} from '@iyowei/cli-tty';
 
 interface HelpPalette {
   primary: ColorPair;
@@ -186,7 +188,6 @@ const META_OPTIONS_EN: readonly OptionRow[] = [
   { flag: '-h, --help', desc: 'Show this help message' },
 ];
 
-const RULE_WIDTH = 76;
 const GITHUB_URL =
   'https://github.com/iyowei/clis/tree/main/packages/create-clis';
 
@@ -247,6 +248,18 @@ export function formatHelpText(color: boolean, locale: Locale = 'zh'): string {
         ],
       ];
 
+  const exitCodes: ReadonlyArray<readonly [string, 'green' | 'red', string]> =
+    isEn
+      ? [
+          ['0', 'green', 'Scaffolded project, help, version, or subcommand ok'],
+          ['1', 'red', 'Invalid arguments, non-empty target dir, or I/O error'],
+        ]
+      : [
+          ['0', 'green', '成功 (生成项目、帮助、版本或子命令执行完成)'],
+          ['1', 'red', '失败 (参数无效、目标目录非空、取消或写入失败)'],
+        ];
+  const sgr = createHelpStyles(color);
+
   const descCol = computeHelpDescColumn([
     ...commands.map(([name]) => name),
     ...varOpts.map((r) =>
@@ -259,13 +272,14 @@ export function formatHelpText(color: boolean, locale: Locale = 'zh'): string {
       r.arg === undefined ? r.flag : `${r.flag} ${r.arg}`,
     ),
     ...notes.map(([label]) => label),
+    ...exitCodes.map(([code]) => code),
   ]);
 
   return [
     '',
     `  ${s.badge('CREATE-CLIS')}  ${s.title(isEn ? 'CLI Monorepo Scaffolder' : 'clis 集合仓脚手架')}`,
     `  ${s.muted(isEn ? 'Scaffold a standalone dual-package CLI monorepo with green CI out of the box.' : '从 clis 集合仓骨架快照生成独立的新双包集合仓, 带能力档位与全绿 CI。')}`,
-    `  ${s.rule('─'.repeat(RULE_WIDTH))}`,
+    `  ${s.rule(HELP_RULE)}`,
     '',
     `  ${s.section(isEn ? 'Usage' : '用法')}`,
     `    ${s.title('create-clis')} ${s.dim(isEn ? '[dir] [options]' : '[目录] [选项]')}`,
@@ -287,6 +301,16 @@ export function formatHelpText(color: boolean, locale: Locale = 'zh'): string {
     `  ${s.section(isEn ? 'Notes' : '说明')}`,
     ...notes.map(([label, desc]) =>
       alignHelpRow(s.primary(label), label, s.muted(desc), descCol),
+    ),
+    '',
+    `  ${s.section(isEn ? 'Exit Codes' : '退出码')}`,
+    ...exitCodes.map(([code, tone, desc]) =>
+      alignHelpRow(
+        tone === 'green' ? sgr.green(code) : sgr.red(code),
+        code,
+        s.muted(desc),
+        descCol,
+      ),
     ),
     '',
     `  ${s.section(isEn ? 'Docs & Source' : '文档与源码')}`,

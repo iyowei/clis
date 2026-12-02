@@ -13,6 +13,8 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
+import { type ColorChannels, detectColorChannels } from '@iyowei/cli-tty';
+import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import {
   type Config,
   type SweepPlan,
@@ -24,7 +26,6 @@ import {
   resolveConfigPath,
   summarizeReport,
 } from '@iyowei/sweep';
-import { type ColorChannels, detectColorChannels } from '@iyowei/tty-color';
 
 import { type CliOptions, parseArgs } from './args.ts';
 import {
@@ -269,7 +270,13 @@ async function main(): Promise<number> {
   }).locale;
   const peeked = stripLangArgs(rawArgv, {
     fallbackLocale: baseLocale,
-    valueFlags: new Set(['--exclude', '--include', '--config']),
+    valueFlags: new Set([
+      '--exclude',
+      '--include',
+      '--config',
+      ...UPDATE_VALUE_FLAGS,
+      ...UNINSTALL_VALUE_FLAGS,
+    ]),
   });
   const preLocale =
     peeked.lang !== undefined

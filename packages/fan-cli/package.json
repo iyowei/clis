@@ -43,11 +43,9 @@
   },
   "devDependencies": {
     "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/cli-tty": "1.0.0",
     "@iyowei/cli-updater": "1.0.0",
-    "@iyowei/fan": "1.5.0",
-    "@iyowei/tty-color": "1.0.0",
-    "@iyowei/tty-spinner": "1.0.0",
-    "@iyowei/tty-width": "1.0.0"
+    "@iyowei/fan": "1.5.0"
   },
   "scripts": {
     "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",

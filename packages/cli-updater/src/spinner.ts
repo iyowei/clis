@@ -1,8 +1,8 @@
 /**
- * 自更新 TTY 实时进度指示器 (薄适配层, 底层委托 `@iyowei/tty-spinner`):
+ * 自更新 TTY 实时进度指示器 (薄适配层, 底层委托 `@iyowei/cli-tty`):
  * 接管「检查远端版本」与「静默执行包管理器升级」两段等待期, 结束后彻底擦除不留残影。
  */
-import { type SpinnerTimerHandle, createTtySpinner } from '@iyowei/tty-spinner';
+import { type SpinnerTimerHandle, createTtySpinner } from '@iyowei/cli-tty';
 
 export type { SpinnerTimerHandle };
 

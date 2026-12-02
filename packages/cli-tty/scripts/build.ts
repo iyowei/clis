@@ -1,5 +1,5 @@
 /**
- * 终端显示列宽共享库构建脚本:
+ * `@iyowei/cli-tty` 共享库构建脚本:
  * 清产物 -> bun build 出 ESM 产物 -> tsc 出类型声明 -> d.ts .ts 后缀归一化。
  */
 import { spawnSync } from 'node:child_process';
@@ -24,7 +24,7 @@ function runOrExit(command: string, args: readonly string[]): void {
   const result = spawnSync(command, args, { stdio: 'inherit' });
   if (result.error !== undefined) {
     process.stderr.write(
-      `tty-width build: 执行 ${command} 失败: ${result.error.message}\n`,
+      `cli-tty build: 执行 ${command} 失败: ${result.error.message}\n`,
     );
     process.exit(1);
   }

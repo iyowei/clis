@@ -10,8 +10,12 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
-import { readPackageMeta } from '@iyowei/cli-updater';
-import { detectColorChannels, paintSgr } from '@iyowei/tty-color';
+import { detectColorChannels, paintSgr } from '@iyowei/cli-tty';
+import {
+  UNINSTALL_VALUE_FLAGS,
+  UPDATE_VALUE_FLAGS,
+  readPackageMeta,
+} from '@iyowei/cli-updater';
 
 import {
   localizeGenerateError,
@@ -225,6 +229,8 @@ async function main(): Promise<number> {
       '--owner',
       '--repo',
       '--tier',
+      ...UPDATE_VALUE_FLAGS,
+      ...UNINSTALL_VALUE_FLAGS,
     ]),
   });
   const preLocale =

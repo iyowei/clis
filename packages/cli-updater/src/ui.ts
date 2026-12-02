@@ -8,16 +8,15 @@
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
   type ColorChannels,
-  detectColorChannels,
-  paintSgr as paint,
-  supportsStreamColor,
-} from '@iyowei/tty-color';
-import {
   type ShimmerSgrPalette,
+  detectColorChannels,
+  displayWidth,
   formatElapsedMs,
+  paintSgr as paint,
   renderShimmerText,
-} from '@iyowei/tty-spinner';
-import { displayWidth, stripAnsi } from '@iyowei/tty-width';
+  stripAnsi,
+  supportsStreamColor,
+} from '@iyowei/cli-tty';
 
 export {
   type ColorChannels,

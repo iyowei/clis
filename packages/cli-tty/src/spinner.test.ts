@@ -1,20 +1,19 @@
 /**
- * `@iyowei/tty-spinner` 单元测试: 覆盖旋转帧循环、耗时格式化、流光文本关色等价、
- * 窄屏安全裁剪与控制器全生命周期 (start / setText / refresh / suspend / resume / stop)。
+ * `@iyowei/cli-tty` Braille 旋转进度控制器与流光渲染单元测试。
  */
 import { describe, expect, test } from 'bun:test';
-
-import { displayWidth, stripAnsi } from '@iyowei/tty-width';
 
 import {
   BRAILLE_SPINNER_FRAMES,
   CLEAR_LINE_SEQ,
   type SpinnerTimerHandle,
   createTtySpinner,
+  displayWidth,
   formatElapsedMs,
   formatSpinnerLine,
   renderShimmerText,
   spinnerFrameAt,
+  stripAnsi,
 } from './index.ts';
 
 describe('纯渲染核', () => {

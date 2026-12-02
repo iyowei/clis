@@ -5,6 +5,7 @@ import { lstat, mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
+import { type ColorChannels } from '@iyowei/cli-tty';
 import {
   type Config,
   type ConfigSource,
@@ -15,7 +16,6 @@ import {
   firstSymlinkOnTarget,
   loadResolvedConfig,
 } from '@iyowei/sweep';
-import { type ColorChannels } from '@iyowei/tty-color';
 
 import {
   type InitResult,

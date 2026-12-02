@@ -1,18 +1,18 @@
 /**
  * TTY 实时进度指示器 (走 stderr): 上游由 `cli.ts` 挂载到 `@iyowei/sweep` 的 `onProgress` 回调,
- * 底层帧循环、流光文本、列宽截断与擦行生命周期统一委托 `@iyowei/tty-spinner`。
+ * 底层帧循环、流光文本、列宽截断与擦行生命周期统一委托 `@iyowei/cli-tty`。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
+import {
+  type SpinnerTimerHandle,
+  createTtySpinner,
+  formatElapsedMs,
+} from '@iyowei/cli-tty';
 import {
   type SweepPhase,
   type SweepProgressEvent,
   formatBytes,
 } from '@iyowei/sweep';
-import {
-  type SpinnerTimerHandle,
-  createTtySpinner,
-  formatElapsedMs,
-} from '@iyowei/tty-spinner';
 
 export type TimerHandle = SpinnerTimerHandle;
 
@@ -140,7 +140,7 @@ function describeState(
 /**
  * 创建 TTY 实时进度指示器 (`enabled=false` 时全部方法返回无副作用空操作):
  * 维护阶段与实时计数 (`hits` / `measured` / `measuredBytes` / `skipped` / `removed` / `failed`),
- * 经 `@iyowei/tty-spinner` 驱动 80ms 旋转帧与告警插队擦行。
+ * 经 `@iyowei/cli-tty` 驱动 80ms 旋转帧与告警插队擦行。
  */
 export function createSweepProgress(
   options: SweepProgressOptions,

@@ -7,22 +7,20 @@
 import { stderr, stdin, stdout } from 'node:process';
 
 import {
-  isLightBackgroundEnv,
-  paintFg,
-  paintFgOnBg,
-  supportsStreamColor,
-  supportsTrueColor,
-} from '@iyowei/tty-color';
-import {
   charWidth,
   countPhysicalLines as countPhysicalLinesForCols,
   displayWidth,
+  isLightBackgroundEnv,
   padEndDisplay,
+  paintFg,
+  paintFgOnBg,
   stripAnsi,
+  supportsStreamColor,
+  supportsTrueColor,
   truncateDisplay,
   wrapDisplay,
   wrapMultiline,
-} from '@iyowei/tty-width';
+} from '@iyowei/cli-tty';
 
 export {
   charWidth,

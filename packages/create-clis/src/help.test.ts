@@ -20,6 +20,7 @@ describe('create-clis formatHelpText', () => {
       '模板变量',
       '生成选项',
       '说明',
+      '退出码',
       '文档与源码',
     ]) {
       expect(plain).toContain(`  ${sec}\n`);
@@ -54,8 +55,14 @@ describe('create-clis formatHelpText', () => {
     expect(stripAnsi(colored)).toBe(plain);
   });
 
-  test('所有两栏分区 (子命令 / 模板变量 / 生成选项 / 说明) 右侧左对齐到同一垂直列线', () => {
-    const alignedSections = new Set(['子命令', '模板变量', '生成选项', '说明']);
+  test('所有两栏分区 (子命令 / 模板变量 / 生成选项 / 说明 / 退出码) 右侧左对齐到同一垂直列线', () => {
+    const alignedSections = new Set([
+      '子命令',
+      '模板变量',
+      '生成选项',
+      '说明',
+      '退出码',
+    ]);
     let section = '';
     const cols = new Set<number>();
     for (const line of formatHelpText(false).split('\n')) {

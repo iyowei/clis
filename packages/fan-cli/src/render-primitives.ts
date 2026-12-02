@@ -2,9 +2,12 @@
  * `@iyowei/fan-cli` 终端原子样式、列宽度量与渐变进度块渲染原语。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
+import {
+  displayWidth,
+  padEndDisplay,
+  paintSgr as paint,
+} from '@iyowei/cli-tty';
 import type { FanInfo, FanPersistedState, FanWarning } from '@iyowei/fan';
-import { paintSgr as paint } from '@iyowei/tty-color';
-import { displayWidth, padEndDisplay } from '@iyowei/tty-width';
 
 export { displayWidth, padEndDisplay, paint };
 

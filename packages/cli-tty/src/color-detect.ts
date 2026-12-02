@@ -1,5 +1,5 @@
 /**
- * 宿主进程环境与 TTY 流探测薄适配层 (委派纯核 `core.ts` 执行全部判定逻辑)。
+ * 宿主进程环境与 TTY 流探测薄适配层 (委派纯核 `color-core.ts` 执行全部判定逻辑)。
  */
 import {
   type ColorChannels,
@@ -9,7 +9,7 @@ import {
   isLightBackgroundEnv,
   isTrueColorEnv,
   resolveColorChannels,
-} from './core.ts';
+} from './color-core.ts';
 
 /** 探测当前进程 stdout / stderr 各自是否允许着色 (可注入 env / tty 覆盖以供无副作用单测) */
 export function detectColorChannels(
