@@ -272,6 +272,10 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
     '本仓 Homebrew Formula 确定性渲染与资格盘点核心; 不进脚手架模板',
   ),
   excl(
+    'scripts/lib/homebrew-npm-fetch.ts',
+    '本仓 Homebrew 同步 npm 新版可见性屏障与重试拉取器; 不进脚手架模板',
+  ),
+  excl(
     'packages/sweep-cli/install.sh',
     '本仓 sweep 产品独立一键安装封装; 不进脚手架模板',
   ),

@@ -23,17 +23,19 @@ import {
   type DiscoveredHomebrewCli,
   type HomebrewFormulaSpec,
   buildNpmTarballUrl,
-  computeSha256Hex,
   discoverHomebrewClis,
   renderHomebrewFormula,
   renderTapReadme,
-  verifyTarballIntegrityOrShasum,
 } from './lib/homebrew-formula-core.ts';
+import {
+  DEFAULT_WAIT_TIMEOUT_MS,
+  buildFormulaSpec,
+  resolvePublishedFormulaSpec,
+} from './lib/homebrew-npm-fetch.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PLACEHOLDER_SHA256 = '0'.repeat(64);
-const FETCH_TIMEOUT_MS = 20_000;
 
 interface CliFlags {
   subcommand: 'list' | 'generate' | 'sync' | 'help';
@@ -42,6 +44,8 @@ interface CliFlags {
   registry: string;
   tapRepo: string;
   branch: string;
+  waitSeconds: number;
+  allowStale: boolean;
   fromLocal: boolean;
   withReadme: boolean;
   verifyRuby: boolean;
@@ -63,6 +67,8 @@ const HELP_TEXT = [
   `  --registry <url>      npm registry 地址 (默认 ${DEFAULT_NPM_REGISTRY})`,
   `  --tap-repo <o/r>      Homebrew Tap GitHub 仓库 (默认 ${DEFAULT_TAP_REPO})`,
   '  --branch <name>       Tap 目标分支 (默认 main)',
+  `  --wait-seconds <sec>  等待 npm 可见 >= 工作区版本的最长秒数 (默认 ${DEFAULT_WAIT_TIMEOUT_MS / 1000})`,
+  '  --allow-stale         允许 npm /latest 低于工作区版本 (跳过新版可见性屏障)',
   '  --from-local          离线模式: 使用工作区版本与占位 SHA-256 生成 (本地预览/语法校验)',
   '  --with-readme         同步在输出目录根生成 Tap README.md',
   '  --verify-ruby         对生成的每个 .rb 文件调用 ruby -c 执行语法检查',
@@ -78,6 +84,8 @@ function parseFlags(argv: readonly string[]): CliFlags {
     registry: DEFAULT_NPM_REGISTRY,
     tapRepo: DEFAULT_TAP_REPO,
     branch: 'main',
+    waitSeconds: DEFAULT_WAIT_TIMEOUT_MS / 1000,
+    allowStale: false,
     fromLocal: false,
     withReadme: false,
     verifyRuby: false,
@@ -99,8 +107,17 @@ function parseFlags(argv: readonly string[]): CliFlags {
   flags.subcommand = first;
 
   const boolMap: Readonly<
-    Record<string, 'fromLocal' | 'withReadme' | 'verifyRuby' | 'dryRun' | 'ssh'>
+    Record<
+      string,
+      | 'allowStale'
+      | 'fromLocal'
+      | 'withReadme'
+      | 'verifyRuby'
+      | 'dryRun'
+      | 'ssh'
+    >
   > = {
+    '--allow-stale': 'allowStale',
     '--from-local': 'fromLocal',
     '--with-readme': 'withReadme',
     '--verify-ruby': 'verifyRuby',
@@ -128,6 +145,16 @@ function parseFlags(argv: readonly string[]): CliFlags {
       flags[boolKey] = true;
       continue;
     }
+    if (arg === '--wait-seconds') {
+      const raw = argv[i + 1];
+      const num = raw !== undefined ? Number(raw) : Number.NaN;
+      if (!Number.isFinite(num) || num < 0) {
+        throw new Error(`选项 --wait-seconds 需要非负数字: "${raw ?? ''}"`);
+      }
+      flags.waitSeconds = num;
+      i += 1;
+      continue;
+    }
     const valKey = valMap[arg];
     if (valKey !== undefined) {
       const val = argv[i + 1];
@@ -141,72 +168,6 @@ function parseFlags(argv: readonly string[]): CliFlags {
     throw new Error(`未知参数: ${arg}`);
   }
   return flags;
-}
-
-function toFormulaSpec(
-  cli: DiscoveredHomebrewCli,
-  version: string,
-  tarballUrl: string,
-  sha256: string,
-): HomebrewFormulaSpec {
-  return {
-    formula: cli.formula,
-    packageName: cli.packageName,
-    version,
-    desc: cli.desc,
-    homepage: cli.homepage,
-    tarballUrl,
-    sha256,
-    license: cli.license,
-    binRel: cli.binRel,
-    macosOnly: cli.macosOnly,
-    ...(cli.caveats !== undefined ? { caveats: cli.caveats } : {}),
-    testHelpMatch: cli.testHelpMatch,
-  };
-}
-
-async function resolvePublishedFormulaSpec(
-  cli: DiscoveredHomebrewCli,
-  registry: string,
-): Promise<HomebrewFormulaSpec> {
-  const base = registry.replace(/\/+$/, '');
-  const metaUrl = `${base}/${encodeURIComponent(cli.packageName)}/latest`;
-  const metaRes = await fetch(metaUrl, {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!metaRes.ok) {
-    throw new Error(
-      `查询 ${cli.packageName}@latest 失败 (HTTP ${metaRes.status}, ${metaUrl})`,
-    );
-  }
-  const meta = (await metaRes.json()) as {
-    version?: unknown;
-    dist?: { tarball?: unknown; integrity?: unknown; shasum?: unknown };
-  };
-  const version = typeof meta.version === 'string' ? meta.version.trim() : '';
-  const tarballUrl =
-    typeof meta.dist?.tarball === 'string'
-      ? meta.dist.tarball.trim()
-      : buildNpmTarballUrl(cli.packageName, version, base);
-  if (version === '' || !/^https?:\/\//i.test(tarballUrl)) {
-    throw new Error(`npm 元数据缺少合法 version 或 tarball (${metaUrl})`);
-  }
-
-  const dlRes = await fetch(tarballUrl, {
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!dlRes.ok) {
-    throw new Error(`下载 ${tarballUrl} 失败 (HTTP ${dlRes.status})`);
-  }
-  const bytes = new Uint8Array(await dlRes.arrayBuffer());
-  verifyTarballIntegrityOrShasum(
-    bytes,
-    typeof meta.dist?.integrity === 'string' ? meta.dist.integrity : undefined,
-    typeof meta.dist?.shasum === 'string' ? meta.dist.shasum : undefined,
-    `${cli.packageName}@${version}`,
-  );
-  return toFormulaSpec(cli, version, tarballUrl, computeSha256Hex(bytes));
 }
 
 function verifyRubySyntax(files: readonly string[]): void {
@@ -265,20 +226,28 @@ function runGit(
 
 async function resolveSpecs(
   targets: readonly DiscoveredHomebrewCli[],
-  registry: string,
+  flags: CliFlags,
   fromLocal: boolean,
 ): Promise<HomebrewFormulaSpec[]> {
   const specs: HomebrewFormulaSpec[] = [];
   for (const cli of targets) {
     specs.push(
       fromLocal
-        ? toFormulaSpec(
+        ? buildFormulaSpec(
             cli,
             cli.workspaceVersion,
-            buildNpmTarballUrl(cli.packageName, cli.workspaceVersion, registry),
+            buildNpmTarballUrl(
+              cli.packageName,
+              cli.workspaceVersion,
+              flags.registry,
+            ),
             PLACEHOLDER_SHA256,
           )
-        : await resolvePublishedFormulaSpec(cli, registry),
+        : await resolvePublishedFormulaSpec(cli, {
+            registry: flags.registry,
+            requireWorkspaceVersion: !flags.allowStale,
+            waitTimeoutMs: flags.waitSeconds * 1000,
+          }),
     );
   }
   return specs;
@@ -286,7 +255,7 @@ async function resolveSpecs(
 
 async function runGenerate(flags: CliFlags): Promise<void> {
   const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);
-  const specs = await resolveSpecs(targets, flags.registry, flags.fromLocal);
+  const specs = await resolveSpecs(targets, flags, flags.fromLocal);
 
   if (flags.outDir === undefined) {
     const tmpDir = flags.verifyRuby
@@ -345,7 +314,7 @@ async function runSync(flags: CliFlags): Promise<void> {
     throw new Error(`非法 --tap-repo 参数: "${flags.tapRepo}"`);
   }
   const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);
-  const specs = await resolveSpecs(targets, flags.registry, false);
+  const specs = await resolveSpecs(targets, flags, false);
   const token = process.env.HOMEBREW_TAP_TOKEN?.trim();
   let remoteUrl = flags.ssh
     ? `git@github.com:${flags.tapRepo}.git`
