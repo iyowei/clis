@@ -10,7 +10,7 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
-import { runSelfUpdate } from '@iyowei/cli-updater';
+import { runSelfUninstall, runSelfUpdate } from '@iyowei/cli-updater';
 
 import { TargetRejectedError } from './generate.ts';
 import { type Tier } from './tier.ts';
@@ -204,6 +204,8 @@ export async function tryHandleSubcommand(ctx: {
       return await runSelfUpdate({
         binName: 'create-clis',
         toolName: 'create-clis',
+        docsUrl:
+          'https://github.com/iyowei/clis/tree/main/packages/create-clis',
         entryMetaUrl,
         argv: peeled.clean,
         json: peeled.json,
@@ -218,6 +220,39 @@ export async function tryHandleSubcommand(ctx: {
           `Update failed: ${message}`,
         ),
         'UPDATE_FAILED',
+        peeled.json,
+      );
+      return 1;
+    }
+  }
+
+  if (leading.rest[0] === 'uninstall') {
+    const peeled = peelSubJson(leading.rest.slice(1), leading.json);
+    const leadingLocale =
+      leading.lang !== undefined
+        ? resolveCliLocale({ toolName: 'create-clis', flag: leading.lang })
+            .locale
+        : undefined;
+    try {
+      return await runSelfUninstall({
+        binName: 'create-clis',
+        toolName: 'create-clis',
+        docsUrl:
+          'https://github.com/iyowei/clis/tree/main/packages/create-clis',
+        entryMetaUrl,
+        argv: peeled.clean,
+        json: peeled.json,
+        ...(leadingLocale !== undefined ? { locale: leadingLocale } : {}),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      emitErr(
+        t(
+          leadingLocale ?? baseLocale,
+          `卸载失败: ${message}`,
+          `Uninstall failed: ${message}`,
+        ),
+        'UNINSTALL_FAILED',
         peeled.json,
       );
       return 1;
