@@ -35,25 +35,25 @@
     },
     "packages/codd": {
       "name": "@iyowei/codd",
-      "version": "1.4.0",
+      "version": "1.4.1",
     },
     "packages/codd-cli": {
       "name": "@iyowei/codd-cli",
-      "version": "1.6.1",
+      "version": "1.6.2",
       "bin": {
         "codd": "bin/codd.mjs",
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/codd": "1.4.0",
+        "@iyowei/codd": "1.4.1",
         "@iyowei/tty-color": "1.0.0",
         "@iyowei/tty-width": "1.0.0",
       },
     },
     "packages/create-clis": {
       "name": "create-clis",
-      "version": "1.11.0",
+      "version": "1.11.1",
       "bin": {
         "create-clis": "bin/create-clis.mjs",
       },
@@ -69,18 +69,18 @@
     },
     "packages/fan": {
       "name": "@iyowei/fan",
-      "version": "1.3.1",
+      "version": "1.4.0",
     },
     "packages/fan-cli": {
       "name": "@iyowei/fan-cli",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "bin": {
         "fan": "bin/fan.mjs",
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/fan": "1.3.1",
+        "@iyowei/fan": "1.4.0",
         "@iyowei/tty-color": "1.0.0",
         "@iyowei/tty-spinner": "1.0.0",
         "@iyowei/tty-width": "1.0.0",
@@ -88,18 +88,18 @@
     },
     "packages/sweep": {
       "name": "@iyowei/sweep",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "packages/sweep-cli": {
       "name": "@iyowei/sweep-cli",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "bin": {
         "sweep": "bin/sweep.mjs",
       },
       "devDependencies": {
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/sweep": "1.0.0",
+        "@iyowei/sweep": "1.0.1",
         "@iyowei/tty-color": "1.0.0",
         "@iyowei/tty-spinner": "1.0.0",
         "@iyowei/tty-width": "1.0.0",
