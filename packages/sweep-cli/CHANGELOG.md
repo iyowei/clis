@@ -1,3 +1,10 @@
+# @iyowei/sweep-cli [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.0.2...@iyowei/sweep-cli@1.1.0) (2026-12-02)
+
+
+### Features
+
+* 为 sweep-cli 统一 --json 结构化输出与非交互错误契约 ([969db54](https://github.com/iyowei/clis/commit/969db54c78364bea424ee280a043688bb1030b52))
+
 ## @iyowei/sweep-cli [1.0.2](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.0.1...@iyowei/sweep-cli@1.0.2) (2026-12-02)
 
 
