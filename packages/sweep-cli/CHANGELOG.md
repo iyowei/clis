@@ -1,3 +1,16 @@
+## @iyowei/sweep-cli [1.0.1](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.0.0...@iyowei/sweep-cli@1.0.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* 将各包 README 切换链接改为完整 GitHub URL 并补充校验 ([9f84906](https://github.com/iyowei/clis/commit/9f849061ba7576b97b2d23ed8584f4ac338d3abd))
+* 打磨 sweep 全交互状态排版、取消态与运行期中断提示 ([efd8e3e](https://github.com/iyowei/clis/commit/efd8e3e4952f7ae03f3ce4ece52793970b3093e1))
+
+
+### Dependencies
+
+* **@iyowei/sweep:** upgraded to 1.0.1
+
 # @iyowei/sweep-cli 1.0.0 (2026-12-01)
 
 

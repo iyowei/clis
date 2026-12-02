@@ -1,6 +1,6 @@
 {
   "name": "@iyowei/sweep-cli",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "CLI to find and clean build artifacts, dependency caches, OS junk, and custom rules across multiple workspace roots: preview first, trash or delete safely with zero runtime dependencies. 工作区级多技术栈清理工具。",
   "keywords": [
     "cli",
@@ -56,7 +56,7 @@
   "devDependencies": {
     "@iyowei/cli-i18n": "1.0.0",
     "@iyowei/cli-updater": "1.0.0",
-    "@iyowei/sweep": "1.0.0",
+    "@iyowei/sweep": "1.0.1",
     "@iyowei/tty-color": "1.0.0",
     "@iyowei/tty-spinner": "1.0.0",
     "@iyowei/tty-width": "1.0.0"
