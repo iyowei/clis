@@ -1,3 +1,15 @@
+# @iyowei/fan-cli [1.11.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.10.0...@iyowei/fan-cli@1.11.0) (2026-12-02)
+
+
+### Features
+
+* 为 fan-cli 接入 uninstall 子命令与守护清理钩子 ([b71c7ab](https://github.com/iyowei/clis/commit/b71c7ab58c46cb0e915e30663282290fb3913443))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.5.0
+
 # @iyowei/fan-cli [1.10.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.9.0...@iyowei/fan-cli@1.10.0) (2026-12-02)
 
 
