@@ -1,3 +1,10 @@
+# @iyowei/codd-cli [1.7.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.6.3...@iyowei/codd-cli@1.7.0) (2026-12-02)
+
+
+### Features
+
+* 为 codd-cli 统一 --json 结构化输出与非交互错误契约 ([e0abe73](https://github.com/iyowei/clis/commit/e0abe7343a1ba04db3dfe2a70732447b91644619))
+
 ## @iyowei/codd-cli [1.6.3](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.6.2...@iyowei/codd-cli@1.6.3) (2026-12-02)
 
 
