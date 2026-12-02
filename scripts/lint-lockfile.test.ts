@@ -14,7 +14,10 @@ import { join } from 'node:path';
 
 import { resolveNpmCommand } from './lib/release-verify.ts';
 import { REPO_ROOT } from './lint-doc-shared.ts';
-import { checkLockfileConsistency } from './lint-lockfile.ts';
+import {
+  checkLockfileConsistency,
+  checkReleaseNpmIsolation,
+} from './lint-lockfile.ts';
 
 const tmpDirs: string[] = [];
 
@@ -161,21 +164,35 @@ describe('lint-lockfile 锁文件一致性闸门', () => {
   }, 30_000);
 
   test('仓库根 .npmrc 与发布工作流均禁用 npm lockfile 与 workspaces-update, 子包 npm version 离线不触发 ETARGET', () => {
-    const npmrcText = readFileSync(join(REPO_ROOT, '.npmrc'), 'utf8');
-    expect(npmrcText).toMatch(/^\s*package-lock\s*=\s*false\s*$/m);
-    expect(npmrcText).toMatch(/^\s*workspaces-update\s*=\s*false\s*$/m);
+    expect(checkReleaseNpmIsolation(REPO_ROOT)).toEqual([]);
 
-    const releaseYmlPath = join(REPO_ROOT, '.github/workflows/release.yml');
-    if (existsSync(releaseYmlPath)) {
-      const releaseYml = readFileSync(releaseYmlPath, 'utf8');
-      expect(releaseYml).toContain("npm_config_package_lock: 'false'");
-      expect(releaseYml).toContain("npm_config_workspaces_update: 'false'");
-    }
+    // 负向校验: 缺失 .npmrc / 缺项 / 缺 release.yml 环境变量兜底均被静态闸门检出
+    const badRoot = makeWorkspace();
+    expect(checkReleaseNpmIsolation(badRoot)[0]?.field).toBe('.npmrc');
+    writeFileSync(join(badRoot, '.npmrc'), 'package-lock=false\n');
+    expect(checkReleaseNpmIsolation(badRoot)[0]?.message).toContain(
+      'workspaces-update=false',
+    );
+    mkdirSync(join(badRoot, '.github', 'workflows'), { recursive: true });
+    writeFileSync(
+      join(badRoot, '.github', 'workflows', 'release.yml'),
+      "env:\n  npm_config_package_lock: 'false'\n",
+    );
+    expect(
+      checkReleaseNpmIsolation(badRoot).some(
+        (i) =>
+          i.field === '.github/workflows/release.yml' &&
+          i.message.includes('npm_config_workspaces_update'),
+      ),
+    ).toBe(true);
 
-    // 真实复现场景: beta 精确钉死未发布的 alpha@1.4.0, 在 alpha 内执行 npm version 1.4.1
-    // 使用仓库根 .npmrc 时不得触发 Arborist reify / 联网 ETARGET, 也不得产出 package-lock.json
+    // 真实复现场景: beta 精确钉死未发布的 alpha@1.4.0, 剥离宿主 npm_config_* 并挂空 --userconfig
+    // (1:1 对齐 @semantic-release/npm prepare), 验证仓库根 .npmrc 单独即可阻断 ETARGET 且零 package-lock.json
     const root = makeWorkspace();
+    const npmrcText = readFileSync(join(REPO_ROOT, '.npmrc'), 'utf8');
+    const emptyUserConfig = join(root, '.empty-userconfig');
     writeFileSync(join(root, '.npmrc'), npmrcText);
+    writeFileSync(emptyUserConfig, '');
     writeFileSync(
       join(root, 'packages', 'alpha', 'package.json'),
       JSON.stringify({ name: '@demo/alpha', version: '1.4.0' }, null, 2),
@@ -193,14 +210,21 @@ describe('lint-lockfile 锁文件一致性闸门', () => {
         2,
       ),
     );
+    const cleanEnv: NodeJS.ProcessEnv = { NO_UPDATE_NOTIFIER: '1' };
+    for (const [k, v] of Object.entries(process.env)) {
+      if (!/^npm_config_/i.test(k)) cleanEnv[k] = v;
+    }
     const inv = resolveNpmCommand([
       'version',
       '1.4.1',
+      '--userconfig',
+      emptyUserConfig,
       '--no-git-tag-version',
       '--allow-same-version',
     ]);
     const res = spawnSync(inv.command, inv.args, {
       cwd: join(root, 'packages', 'alpha'),
+      env: cleanEnv,
       encoding: 'utf8',
       timeout: 20_000,
       stdio: ['ignore', 'pipe', 'pipe'],

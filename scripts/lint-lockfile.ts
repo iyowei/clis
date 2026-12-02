@@ -198,23 +198,79 @@ export function checkLockfileConsistency(
   return issues;
 }
 
+/** 校验根 `.npmrc` 与 `.github/workflows/release.yml` 禁用 npm lockfile 与 workspaces-update (防发布升版触发 ETARGET) */
+export function checkReleaseNpmIsolation(
+  root: string = REPO_ROOT,
+): LockfileIssue[] {
+  const issues: LockfileIssue[] = [];
+  const npmrcPath = join(root, '.npmrc');
+  if (!existsSync(npmrcPath)) {
+    issues.push({
+      workspace: '<root>',
+      field: '.npmrc',
+      message:
+        '缺少仓库根 .npmrc (须声明 package-lock=false 与 workspaces-update=false)',
+    });
+  } else {
+    const npmrcText = readFileSync(npmrcPath, 'utf8');
+    if (!/^\s*package-lock\s*=\s*false\s*$/m.test(npmrcText)) {
+      issues.push({
+        workspace: '<root>',
+        field: '.npmrc',
+        message:
+          '缺少 package-lock=false (防 npm 操作产出脏 package-lock.json)',
+      });
+    }
+    if (!/^\s*workspaces-update\s*=\s*false\s*$/m.test(npmrcText)) {
+      issues.push({
+        workspace: '<root>',
+        field: '.npmrc',
+        message:
+          '缺少 workspaces-update=false (防 npm v11 子包升版触发 Arborist reify / ETARGET)',
+      });
+    }
+  }
+
+  const releaseYmlPath = join(root, '.github', 'workflows', 'release.yml');
+  if (existsSync(releaseYmlPath)) {
+    const releaseYml = readFileSync(releaseYmlPath, 'utf8');
+    if (!releaseYml.includes("npm_config_package_lock: 'false'")) {
+      issues.push({
+        workspace: '<root>',
+        field: '.github/workflows/release.yml',
+        message: "缺少 npm_config_package_lock: 'false' 环境变量兜底",
+      });
+    }
+    if (!releaseYml.includes("npm_config_workspaces_update: 'false'")) {
+      issues.push({
+        workspace: '<root>',
+        field: '.github/workflows/release.yml',
+        message: "缺少 npm_config_workspaces_update: 'false' 环境变量兜底",
+      });
+    }
+  }
+  return issues;
+}
+
 function main(): void {
-  const issues = checkLockfileConsistency();
+  const issues = [...checkLockfileConsistency(), ...checkReleaseNpmIsolation()];
   if (issues.length === 0) {
     process.stdout.write(
-      '锁文件一致性闸门全绿 ✓ (bun.lock 与全部工作区 package.json 同步)\n',
+      '锁文件一致性闸门全绿 ✓ (bun.lock 与全部工作区 package.json 及 npm 发布隔离配置同步)\n',
     );
     return;
   }
   process.stderr.write(
-    `检出 ${issues.length} 项 bun.lock 漂移 (CI 的 bun install --frozen-lockfile 将失败):\n`,
+    `检出 ${issues.length} 项锁文件或 npm 发布隔离配置违规:\n`,
   );
   for (const item of issues) {
     process.stderr.write(
       `  [${item.workspace}] ${item.field} — ${item.message}\n`,
     );
   }
-  process.stderr.write('处置: 执行 bun install 刷新 bun.lock 后重新提交。\n');
+  process.stderr.write(
+    '处置: 锁文件漂移请执行 bun install 刷新 bun.lock; npm 配置缺失请补齐 .npmrc / release.yml 后重试。\n',
+  );
   process.exitCode = 1;
 }
 
