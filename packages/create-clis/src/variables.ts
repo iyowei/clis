@@ -26,6 +26,7 @@ export interface CliOptions {
   git: boolean;
   install: boolean;
   yes: boolean;
+  json?: boolean;
   help?: boolean;
   version?: boolean;
   dir?: string;
@@ -175,6 +176,9 @@ export function parseFlags(
   locale: Locale = 'zh',
 ): CliOptions | { error: string } {
   const options: CliOptions = { git: true, install: true, yes: false };
+  const dashPos = argv.indexOf('--');
+  const preDashTokens = dashPos === -1 ? argv : argv.slice(0, dashPos);
+  const hasPreDashJson = preDashTokens.includes('--json');
   let afterDashDash = false;
   let unescapedSubcommandDir: 'update' | 'lang' | undefined;
 
@@ -209,6 +213,7 @@ export function parseFlags(
     }
     if (token === '-V') {
       options.version = true;
+      if (hasPreDashJson) options.json = true;
       return options;
     }
 
@@ -242,10 +247,16 @@ export function parseFlags(
         continue;
       }
       options.version = true;
+      if (hasPreDashJson) options.json = true;
       return options;
     }
 
-    if (flag === '--yes' || flag === '--no-git' || flag === '--no-install') {
+    if (
+      flag === '--yes' ||
+      flag === '--no-git' ||
+      flag === '--no-install' ||
+      flag === '--json'
+    ) {
       if (inline !== undefined) {
         return {
           error: t(
@@ -257,7 +268,8 @@ export function parseFlags(
       }
       if (flag === '--yes') options.yes = true;
       else if (flag === '--no-git') options.git = false;
-      else options.install = false;
+      else if (flag === '--no-install') options.install = false;
+      else options.json = true;
       continue;
     }
 

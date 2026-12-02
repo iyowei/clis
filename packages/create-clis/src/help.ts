@@ -147,6 +147,10 @@ const CONTROL_OPTIONS_ZH: readonly OptionRow[] = [
     arg: '<语言>',
     desc: '单次覆盖显示语言 (system | en | zh)',
   },
+  {
+    flag: '--json',
+    desc: '以结构化 JSON 格式输出 (需配合 --yes 免交互)',
+  },
 ];
 
 const CONTROL_OPTIONS_EN: readonly OptionRow[] = [
@@ -165,6 +169,10 @@ const CONTROL_OPTIONS_EN: readonly OptionRow[] = [
     flag: '--lang',
     arg: '<lang>',
     desc: 'Override language for this run (system | en | zh)',
+  },
+  {
+    flag: '--json',
+    desc: 'Emit structured JSON output (requires --yes)',
   },
 ];
 

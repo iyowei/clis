@@ -151,5 +151,25 @@ describe('create-clis 英文排版与独立语言偏好', () => {
       createInstallHook(failingSpawner, noFallback, 'en')('/tmp/demo');
     expect(runGit).toThrow(/git executable not found/);
     expect(runInstall).toThrow(/bun executable not found/);
+
+    // 统一 --json 契约: --version --json / lang --json / 无 --yes 拒绝 JSON
+    const rVerJson = spawnSync('bun', [CLI, '--version', '--json'], {
+      encoding: 'utf8',
+      env: baseEnv,
+      timeout: 20_000,
+    });
+    expect(rVerJson.status).toBe(0);
+    expect(JSON.parse(rVerJson.stdout)).toMatchObject({ ok: true });
+
+    const rNeedYes = spawnSync('bun', [CLI, '--lang', 'en', '--json'], {
+      encoding: 'utf8',
+      env: baseEnv,
+      timeout: 20_000,
+    });
+    expect(rNeedYes.status).toBe(1);
+    expect(JSON.parse(rNeedYes.stderr)).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_ARGUMENT' },
+    });
   });
 });

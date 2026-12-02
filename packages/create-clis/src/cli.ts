@@ -1,21 +1,23 @@
 /**
- * create-clis CLI 进程入口 (支持中英双语、操作系统语言自动探测与独立 `lang` 偏好持久化)。
+ * create-clis CLI 进程入口 (支持中英双语、统一 `--json` 结构化输出与独立 `lang` 偏好持久化)。
  */
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import {
-  type LangPreference,
   type Locale,
-  parseLangPreference,
   resolveCliLocale,
-  runLangCommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
-import { readPackageMeta, runSelfUpdate } from '@iyowei/cli-updater';
+import { readPackageMeta } from '@iyowei/cli-updater';
 import { detectColorChannels, paintSgr } from '@iyowei/tty-color';
 
+import {
+  localizeGenerateError,
+  nextSteps,
+  tryHandleSubcommand,
+} from './cli-helpers.ts';
 import {
   type GenerateHooks,
   TargetRejectedError,
@@ -27,7 +29,6 @@ import {
 import { formatHelpText, stdoutSupportsColor } from './help.ts';
 import { askAll, createPromptIO } from './prompt.ts';
 import { ORIGINAL, defaultTemplateDir } from './template-snapshot.ts';
-import { type Tier } from './tier.ts';
 import {
   type CliOptions,
   DEFAULT_TIER,
@@ -41,240 +42,24 @@ function buildHooks(options: CliOptions, locale: Locale): GenerateHooks {
   const hooks: GenerateHooks = {};
   if (options.git) hooks.gitInit = createGitInitHook(undefined, locale);
   if (options.install) {
-    hooks.install = createInstallHook(undefined, undefined, locale);
+    hooks.install = createInstallHook(
+      undefined,
+      undefined,
+      locale,
+      options.json === true,
+    );
   }
   return hooks;
 }
 
-function nextSteps(
-  targetDir: string,
-  installed: boolean,
-  tier: Tier,
-  projectName: string,
-  locale: Locale,
-): string {
-  if (locale === 'en') {
-    const lines = ['', 'Next steps:', `  cd ${targetDir}`];
-    if (!installed) lines.push('  bun install         # install dependencies');
-    lines.push('  bun run ci          # verify all checks pass');
-    if (tier === 'full') {
-      lines.push(
-        "  # 'full' tier includes a minimal greet protocol & corpus (bun run ci & fuzz:diff green);",
-      );
-      lines.push(
-        `  # update packages/${projectName}/docs/protocol/ when replacing sample code`,
-      );
-    }
-    lines.push(
-      '  Start reading from docs/README.md to customize your repository.',
-    );
-    return lines.join('\n');
-  }
-
-  const lines = ['', '下一步:', `  cd ${targetDir}`];
-  if (!installed) lines.push('  bun install         # 安装依赖');
-  lines.push('  bun run ci          # 验证全绿');
-  if (tier === 'full') {
-    lines.push(
-      '  # full 档已内置最小 greet 协议与语料, 开箱 bun run ci 与 bun run fuzz:diff 全绿;',
-    );
-    lines.push(
-      `  # 替换业务代码时同步更新 packages/${projectName}/docs/protocol/ 即可`,
-    );
-  }
-  lines.push('  然后从 docs/README.md (文档总索引) 读起, 开始改造。');
-  return lines.join('\n');
-}
-
-function localizeGenerateError(error: unknown, locale: Locale): string {
-  const msg = error instanceof Error ? error.message : String(error);
-  if (locale === 'zh') return msg;
-  if (error instanceof TargetRejectedError) {
-    return msg
-      .replace(
-        /^目标目录已存在且非空:\s*/,
-        'Target directory already exists and is not empty: ',
-      )
-      .replace(
-        /\(不覆盖已有目录;\s*请换一个目录或先清空\)$/,
-        '(existing directories are never overwritten; choose another path or empty it first)',
-      )
-      .replace(
-        /^目标路径已存在且不是目录:\s*/,
-        'Target path already exists and is not a directory: ',
-      );
-  }
-  return msg;
-}
-
-function stripLeadingLangFlags(
-  argv: readonly string[],
-  fallbackLocale: Locale,
-): { rest: string[]; lang?: LangPreference; error?: string } {
-  let i = 0;
-  let lang: LangPreference | undefined;
-  while (i < argv.length) {
-    const arg = argv[i]!;
-    if (arg === '--lang') {
-      const next = argv[i + 1];
-      if (next === undefined || next.trim() === '' || next.startsWith('-')) {
-        return {
-          rest: argv.slice(i),
-          error: t(
-            fallbackLocale,
-            '参数 --lang 缺少取值 (可选值: system | en | zh)',
-            'Option --lang requires a value (expected: system | en | zh)',
-          ),
-        };
-      }
-      const parsed = parseLangPreference(next);
-      if (parsed === null) {
-        return {
-          rest: argv.slice(i),
-          error: t(
-            fallbackLocale,
-            `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
-            `Invalid --lang value "${next}" (expected: system | en | zh)`,
-          ),
-        };
-      }
-      lang = parsed;
-      i += 2;
-      continue;
-    }
-    if (arg.startsWith('--lang=')) {
-      const raw = arg.slice('--lang='.length);
-      const parsed = parseLangPreference(raw);
-      if (parsed === null) {
-        return {
-          rest: argv.slice(i),
-          error: t(
-            fallbackLocale,
-            `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
-            `Invalid --lang value "${raw}" (expected: system | en | zh)`,
-          ),
-        };
-      }
-      lang = parsed;
-      i += 1;
-      continue;
-    }
-    break;
-  }
-  return { rest: argv.slice(i), ...(lang !== undefined ? { lang } : {}) };
-}
-
-async function main(): Promise<number> {
-  const argv = process.argv.slice(2);
-  const colors = detectColorChannels();
-  const errLine = (msg: string): void => {
-    const prefix = colors.stderr ? `${paintSgr('✗', '1;31', true)} ` : '  ✗ ';
-    process.stderr.write(`${colors.stderr ? `  ${prefix}` : prefix}${msg}\n`);
-  };
-  const baseLocale = resolveCliLocale({ toolName: 'create-clis' }).locale;
-  const leading = stripLeadingLangFlags(argv, baseLocale);
-
-  if (leading.error === undefined && leading.rest[0] === 'lang') {
-    const leadingLocale =
-      leading.lang !== undefined
-        ? resolveCliLocale({ toolName: 'create-clis', flag: leading.lang })
-            .locale
-        : baseLocale;
-    const stripped = stripLangArgs(leading.rest.slice(1), {
-      fallbackLocale: leadingLocale,
-    });
-    if (stripped.error !== undefined) {
-      errLine(stripped.error);
-      return 1;
-    }
-    return runLangCommand({
-      toolName: 'create-clis',
-      binName: 'create-clis',
-      argv: stripped.argv,
-      flag: stripped.lang ?? leading.lang,
-    });
-  }
-
-  if (leading.error === undefined && leading.rest[0] === 'update') {
-    const leadingLocale =
-      leading.lang !== undefined
-        ? resolveCliLocale({ toolName: 'create-clis', flag: leading.lang })
-            .locale
-        : undefined;
-    try {
-      return await runSelfUpdate({
-        binName: 'create-clis',
-        toolName: 'create-clis',
-        entryMetaUrl: import.meta.url,
-        argv: leading.rest.slice(1),
-        ...(leadingLocale !== undefined ? { locale: leadingLocale } : {}),
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      errLine(
-        t(
-          leadingLocale ?? baseLocale,
-          `更新失败: ${message}`,
-          `Update failed: ${message}`,
-        ),
-      );
-      return 1;
-    }
-  }
-
-  const peeked = stripLangArgs(argv, {
-    fallbackLocale: baseLocale,
-    valueFlags: new Set([
-      '--name',
-      '--scope',
-      '--bin',
-      '--owner',
-      '--repo',
-      '--tier',
-    ]),
-  });
-  const preLocale =
-    peeked.lang !== undefined
-      ? resolveCliLocale({ toolName: 'create-clis', flag: peeked.lang }).locale
-      : baseLocale;
-
-  const parsed = parseFlags(argv, preLocale);
-  if ('error' in parsed) {
-    errLine(
-      t(
-        preLocale,
-        `参数错误: ${parsed.error}`,
-        `Invalid argument: ${parsed.error}`,
-      ),
-    );
-    return 1;
-  }
-
-  const locale = resolveCliLocale({
-    toolName: 'create-clis',
-    flag: parsed.lang,
-  }).locale;
-
-  if (parsed.version) {
-    process.stdout.write(`${readPackageMeta(import.meta.url).version}\n`);
-    return 0;
-  }
-  if (parsed.help) {
-    process.stdout.write(`${formatHelpText(stdoutSupportsColor(), locale)}\n`);
-    return 0;
-  }
-
-  if (parsed.dir !== undefined) {
-    const precheckDir = resolve(process.cwd(), parsed.dir);
-    try {
-      assertTargetAvailable(precheckDir);
-    } catch (error) {
-      const message = localizeGenerateError(error, locale);
-      errLine(t(locale, `生成失败: ${message}`, `Scaffold failed: ${message}`));
-      return 1;
-    }
-  }
-
+async function runScaffold(ctx: {
+  parsed: CliOptions;
+  locale: Locale;
+  wantJson: boolean;
+  colors: { stdout: boolean; stderr: boolean };
+  emitErr: (msg: string, code: string, json: boolean) => void;
+}): Promise<number> {
+  const { parsed, locale, wantJson, colors, emitErr } = ctx;
   const env: Environment = { gitUserName: readGitUserName() };
   const outcome = await askAll(
     createPromptIO(colors.stdout),
@@ -283,41 +68,49 @@ async function main(): Promise<number> {
     locale,
   );
   if (outcome.state === 'cancelled') {
-    process.stdout.write(
-      `\n  ${paintSgr('!', '1;33', colors.stdout)} ${paintSgr(
-        t(locale, '已取消, 未生成项目', 'Cancelled; no files generated'),
-        '33',
-        colors.stdout,
-      )}\n`,
+    const cancelMsg = t(
+      locale,
+      '已取消, 未生成项目',
+      'Cancelled; no files generated',
     );
+    if (wantJson) {
+      emitErr(cancelMsg, 'CANCELLED', true);
+    } else {
+      process.stdout.write(
+        `\n  ${paintSgr('!', '1;33', colors.stdout)} ${paintSgr(cancelMsg, '33', colors.stdout)}\n`,
+      );
+    }
     return 1;
   }
   if (outcome.state === 'error') {
-    errLine(outcome.error);
+    emitErr(outcome.error, 'INVALID_ARGUMENT', wantJson);
     return 1;
   }
 
-  const vocabulary = outcome.vocabulary;
+  const { vocabulary } = outcome;
   const targetDir = resolve(process.cwd(), parsed.dir ?? vocabulary.name);
   const tier = parsed.tier ?? DEFAULT_TIER;
 
-  const badge = paintSgr('▍ CREATE-CLIS ', '1;7', colors.stdout);
-  if (parsed.yes) {
+  if (!wantJson) {
+    const badge = paintSgr('▍ CREATE-CLIS ', '1;7', colors.stdout);
+    if (parsed.yes) {
+      process.stdout.write(
+        `${badge} ${paintSgr(t(locale, '生成项目', 'Scaffold Project'), '1', colors.stdout)}\n`,
+      );
+    }
     process.stdout.write(
-      `${badge} ${paintSgr(t(locale, '生成项目', 'Scaffold Project'), '1', colors.stdout)}\n`,
+      `\n  ${paintSgr(
+        `░ ${t(
+          locale,
+          `生成 ${vocabulary.name} → ${targetDir}`,
+          `Scaffolding ${vocabulary.name} → ${targetDir}`,
+        )}`,
+        '2',
+        colors.stdout,
+      )}\n`,
     );
   }
-  process.stdout.write(
-    `\n  ${paintSgr(
-      `░ ${t(
-        locale,
-        `生成 ${vocabulary.name} → ${targetDir}`,
-        `Scaffolding ${vocabulary.name} → ${targetDir}`,
-      )}`,
-      '2',
-      colors.stdout,
-    )}\n`,
-  );
+
   try {
     const { executed } = await generateProject({
       templateDir:
@@ -328,10 +121,20 @@ async function main(): Promise<number> {
       original: ORIGINAL,
       hooks: buildHooks(parsed, locale),
     });
-    if (executed.length > 0) {
-      const displayExecuted = executed.map((step) =>
-        step === '依赖安装' ? t(locale, '依赖安装', 'bun install') : step,
+    const displayExecuted = executed.map((step) =>
+      step === '依赖安装' ? t(locale, '依赖安装', 'bun install') : step,
+    );
+    if (wantJson) {
+      process.stdout.write(
+        `${JSON.stringify(
+          { ok: true, targetDir, tier, vocabulary, executed: displayExecuted },
+          null,
+          2,
+        )}\n`,
       );
+      return 0;
+    }
+    if (executed.length > 0) {
       process.stdout.write(
         `  ${paintSgr('✓', '1;32', colors.stdout)} ${t(
           locale,
@@ -357,8 +160,20 @@ async function main(): Promise<number> {
     return 0;
   } catch (error) {
     const message = localizeGenerateError(error, locale);
-    errLine(t(locale, `生成失败: ${message}`, `Scaffold failed: ${message}`));
-    if (!(error instanceof TargetRejectedError) && existsSync(targetDir)) {
+    const code =
+      error instanceof TargetRejectedError
+        ? 'TARGET_REJECTED'
+        : 'SCAFFOLD_ERROR';
+    emitErr(
+      t(locale, `生成失败: ${message}`, `Scaffold failed: ${message}`),
+      code,
+      wantJson,
+    );
+    if (
+      !wantJson &&
+      !(error instanceof TargetRejectedError) &&
+      existsSync(targetDir)
+    ) {
       process.stderr.write(
         `  ${paintSgr('!', '1;33', colors.stderr)} ${paintSgr(
           t(
@@ -373,6 +188,121 @@ async function main(): Promise<number> {
     }
     return 1;
   }
+}
+
+async function main(): Promise<number> {
+  const argv = process.argv.slice(2);
+  const dashIdx = argv.indexOf('--');
+  const preDashRaw = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
+  const wantJsonRaw = preDashRaw.includes('--json');
+  const colors = detectColorChannels();
+  const emitErr = (msg: string, code: string, json: boolean): void => {
+    if (json) {
+      process.stderr.write(
+        `${JSON.stringify({ ok: false, error: { code, message: msg } })}\n`,
+      );
+      return;
+    }
+    const prefix = colors.stderr ? `${paintSgr('✗', '1;31', true)} ` : '  ✗ ';
+    process.stderr.write(`${colors.stderr ? `  ${prefix}` : prefix}${msg}\n`);
+  };
+  const baseLocale = resolveCliLocale({ toolName: 'create-clis' }).locale;
+
+  const subExit = await tryHandleSubcommand({
+    argv,
+    baseLocale,
+    entryMetaUrl: import.meta.url,
+    emitErr,
+  });
+  if (subExit !== null) return subExit;
+
+  const peeked = stripLangArgs(argv, {
+    fallbackLocale: baseLocale,
+    valueFlags: new Set([
+      '--name',
+      '--scope',
+      '--bin',
+      '--owner',
+      '--repo',
+      '--tier',
+    ]),
+  });
+  const preLocale =
+    peeked.lang !== undefined
+      ? resolveCliLocale({ toolName: 'create-clis', flag: peeked.lang }).locale
+      : baseLocale;
+
+  const parsed = parseFlags(argv, preLocale);
+  if ('error' in parsed) {
+    emitErr(
+      t(
+        preLocale,
+        `参数错误: ${parsed.error}`,
+        `Invalid argument: ${parsed.error}`,
+      ),
+      'INVALID_ARGUMENT',
+      wantJsonRaw,
+    );
+    return 1;
+  }
+
+  const wantJson = parsed.json === true;
+  const locale = resolveCliLocale({
+    toolName: 'create-clis',
+    flag: parsed.lang,
+  }).locale;
+
+  if (parsed.version) {
+    const version = readPackageMeta(import.meta.url).version;
+    process.stdout.write(
+      wantJson
+        ? `${JSON.stringify({ ok: true, version }, null, 2)}\n`
+        : `${version}\n`,
+    );
+    return 0;
+  }
+  if (parsed.help) {
+    const help = formatHelpText(
+      wantJson ? false : stdoutSupportsColor(),
+      locale,
+    );
+    process.stdout.write(
+      wantJson
+        ? `${JSON.stringify({ ok: true, help }, null, 2)}\n`
+        : `${help}\n`,
+    );
+    return 0;
+  }
+
+  if (wantJson && !parsed.yes) {
+    emitErr(
+      t(
+        locale,
+        '--json 模式必须同时传入 --yes 以避免交互阻塞 (示例: create-clis my-tool --yes --json)',
+        "Option --json requires --yes to stay non-interactive (e.g. 'create-clis my-tool --yes --json')",
+      ),
+      'INVALID_ARGUMENT',
+      true,
+    );
+    return 1;
+  }
+
+  if (parsed.dir !== undefined) {
+    const precheckDir = resolve(process.cwd(), parsed.dir);
+    try {
+      assertTargetAvailable(precheckDir);
+    } catch (error) {
+      const message = localizeGenerateError(error, locale);
+      emitErr(
+        t(locale, `生成失败: ${message}`, `Scaffold failed: ${message}`),
+        'TARGET_REJECTED',
+        wantJson,
+      );
+      return 1;
+    }
+  }
+
+  return await runScaffold({ parsed, locale, wantJson, colors, emitErr });
 }
 
 process.exitCode = await main();

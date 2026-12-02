@@ -12,10 +12,11 @@ import { greet } from '{{SCOPE}}/{{NAME}}';
 const HELP_TEXT = [
   '{{BIN_NAME}}: 示例命令行工具 (模板骨架)',
   '',
-  '用法: {{BIN_NAME}} [--name <名字>] [--version] [--help]',
+  '用法: {{BIN_NAME}} [--name <名字>] [--json] [--version] [--help]',
   '',
   '选项:',
   '  --name <名字>   要问候的名字 (缺省 world)',
+  '  --json          以结构化 JSON 格式输出 (便于脚本与 AI 集成)',
   '  -V, --version   打印当前版本号',
   '  -h, --help      打印本帮助',
 ].join('\n');
@@ -34,43 +35,84 @@ const readCliVersion = (): string => {
   }
 };
 
-/** 解析最小示例参数: 支持 --version / -V、--help / -h 与 --name <名字> (演示最小解析, 替换时按需扩展) */
+/** 解析最小示例参数: 支持 --version / -V、--help / -h、--json 与 --name <名字> */
 const parseArgs = (
   argv: readonly string[],
-): { help: boolean; version: boolean; who: string } => {
+):
+  | { ok: true; help: boolean; version: boolean; json: boolean; who: string }
+  | { ok: false; json: boolean; message: string } => {
   let help = false;
   let version = false;
+  let json = false;
   let who = 'world';
+  let errorMessage: string | undefined;
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === undefined) continue;
     if (arg === '--') break;
     if (arg === '--version' || arg === '-V') version = true;
     else if (arg === '--help' || arg === '-h') help = true;
+    else if (arg === '--json') json = true;
     else if (arg === '--name') {
       const next = argv[i + 1];
-      if (next !== undefined) {
+      if (next === undefined) {
+        errorMessage ??= '参数 --name 缺少取值';
+      } else {
         who = next;
         i += 1;
       }
-    } else if (arg?.startsWith('--name=')) {
+    } else if (arg.startsWith('--name=')) {
       const value = arg.slice('--name='.length);
-      if (value.length > 0) who = value;
+      if (value.length === 0) {
+        errorMessage ??= '参数 --name 缺少取值';
+      } else {
+        who = value;
+      }
+    } else if (arg.startsWith('-')) {
+      errorMessage ??= `未知选项: ${arg}`;
     }
   }
-  return { help, version, who };
+  if (errorMessage !== undefined) {
+    return { ok: false, json, message: errorMessage };
+  }
+  return { ok: true, help, version, json, who };
 };
 
 const main = (): number => {
-  const { help, version, who } = parseArgs(process.argv.slice(2));
+  const parsed = parseArgs(process.argv.slice(2));
+  if (!parsed.ok) {
+    if (parsed.json) {
+      process.stderr.write(
+        `${JSON.stringify({ ok: false, error: { code: 'INVALID_ARGUMENT', message: parsed.message } })}\n`,
+      );
+    } else {
+      process.stderr.write(`${parsed.message}\n`);
+    }
+    return 1;
+  }
+  const { help, version, json, who } = parsed;
   if (version) {
-    process.stdout.write(`${readCliVersion()}\n`);
+    const ver = readCliVersion();
+    process.stdout.write(
+      json ? `${JSON.stringify({ ok: true, version: ver }, null, 2)}\n` : `${ver}\n`,
+    );
     return 0;
   }
   if (help) {
-    process.stdout.write(`${HELP_TEXT}\n`);
+    process.stdout.write(
+      json
+        ? `${JSON.stringify({ ok: true, help: HELP_TEXT }, null, 2)}\n`
+        : `${HELP_TEXT}\n`,
+    );
     return 0;
   }
-  process.stdout.write(`${greet({ who })}\n`);
+  const greeting = greet({ who });
+  process.stdout.write(
+    json
+      ? `${JSON.stringify({ ok: true, greeting }, null, 2)}\n`
+      : `${greeting}\n`,
+  );
   return 0;
 };
 

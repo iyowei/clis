@@ -163,7 +163,7 @@ export type HookSpawner = (
   options: {
     cwd: string;
     encoding?: 'utf8';
-    stdio?: 'inherit';
+    stdio?: 'inherit' | ['ignore', 'ignore', 'inherit'];
     env: Record<string, string>;
     windowsVerbatimArguments?: boolean;
   },
@@ -283,15 +283,20 @@ export function createInstallHook(
   spawner: HookSpawner = defaultSpawner,
   fallbackResolver: () => string | null = () => resolveFallbackBunExecutable(),
   locale: Locale = 'zh',
+  silentStdout = false,
 ): (targetDir: string) => void {
   return (targetDir) => {
-    process.stdout.write(
+    const noticeStream = silentStdout ? process.stderr : process.stdout;
+    noticeStream.write(
       t(
         locale,
         '  安装依赖 (bun install) ...\n',
         '  Installing dependencies (bun install) ...\n',
       ),
     );
+    const stdioMode: 'inherit' | ['ignore', 'ignore', 'inherit'] = silentStdout
+      ? ['ignore', 'ignore', 'inherit']
+      : 'inherit';
     const env = cleanInstallEnv();
     const resolved = resolveHookCommand('bun', {
       pathEnv: env.PATH ?? env.Path ?? '',
@@ -305,7 +310,7 @@ export function createInstallHook(
         };
     let result = spawner(invocation.command, invocation.args, {
       cwd: targetDir,
-      stdio: 'inherit',
+      stdio: stdioMode,
       env,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
@@ -317,7 +322,7 @@ export function createInstallHook(
       if (fallbackBun !== null && fallbackBun !== invocation.command) {
         result = spawner(fallbackBun, ['install'], {
           cwd: targetDir,
-          stdio: 'inherit',
+          stdio: stdioMode,
           env,
           windowsVerbatimArguments: false,
         });
