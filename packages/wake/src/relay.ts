@@ -7,6 +7,8 @@
  * 3. `BatchMode=yes` 保证无人值守或离线场景快速故障转移, 绝不挂起等待密码输入。
  */
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
 
 import { sanitizeLine } from './display.ts';
 import {
@@ -20,12 +22,58 @@ import {
 import type { WakeDoctorRelayResult } from './types.ts';
 
 const SAFE_REMOTE_TOKEN_RE = /^[a-zA-Z0-9._:@-]+$/;
+const SAFE_REMOTE_BIN_RE = /^[a-zA-Z0-9._/@~-]+$/;
 
 function assertSafeRemoteToken(token: string, context: string): string {
   if (!SAFE_REMOTE_TOKEN_RE.test(token)) {
     throw new Error(`拒绝不安全的远程 SSH 参数 (${context}): ${token}`);
   }
   return token;
+}
+
+function assertSafeRemoteCommand(bin: string): string {
+  const trimmed = bin.trim();
+  if (
+    trimmed === '' ||
+    trimmed.startsWith('-') ||
+    trimmed.includes('..') ||
+    !SAFE_REMOTE_BIN_RE.test(trimmed)
+  ) {
+    throw new Error(`拒绝不安全的远端 wake 可执行路径: ${bin}`);
+  }
+  return trimmed;
+}
+
+export function resolveAbsoluteBinary(
+  name: string,
+  standardPaths: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const isWin = platform === 'win32';
+  const rawPath = process.env.PATH ?? process.env.Path ?? '';
+  const suffixes = isWin ? ['.exe', '.cmd', ''] : [''];
+  for (const dir of rawPath.split(delimiter)) {
+    const clean = dir.trim().replace(/^"|"$/g, '');
+    if (clean === '' || !isAbsolute(clean)) continue;
+    for (const ext of suffixes) {
+      const candidate = join(clean, `${name}${ext}`);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  for (const fallback of standardPaths) {
+    if (existsSync(fallback)) return fallback;
+  }
+  return name;
+}
+
+function resolveSshBinary(): string {
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
+    return resolveAbsoluteBinary('ssh', [
+      join(sysRoot, 'System32', 'OpenSSH', 'ssh.exe'),
+    ]);
+  }
+  return resolveAbsoluteBinary('ssh', ['/usr/bin/ssh', '/usr/local/bin/ssh']);
 }
 
 /** 构造发往中继节点上 `wake` 的安全命令行参数列表 */
@@ -35,8 +83,10 @@ export function buildRemoteWakeArgs(options: {
   host?: string;
   port?: number;
   broadcast?: readonly string[];
+  remoteWakeBin?: string;
 }): string[] {
-  const args: string[] = ['wake'];
+  const remoteBin = assertSafeRemoteCommand(options.remoteWakeBin ?? 'wake');
+  const args: string[] = [remoteBin];
 
   if (options.macs !== undefined && options.macs.length > 0) {
     const cleanMacs = normalizeMacList(options.macs);
@@ -83,9 +133,15 @@ function runSshExec(
   timeoutMs: number,
 ): Promise<ExecResult> {
   const safeRelay = validateSafeRelay(relay);
-  const safeArgs = remoteArgs.map((arg) =>
-    assertSafeRemoteToken(arg, 'remoteArg'),
-  );
+  if (remoteArgs.length === 0) {
+    throw new Error('远端 SSH 命令不能为空');
+  }
+  const safeArgs = [
+    assertSafeRemoteCommand(remoteArgs[0]!),
+    ...remoteArgs
+      .slice(1)
+      .map((arg) => assertSafeRemoteToken(arg, 'remoteArg')),
+  ];
   const connectSec = Math.max(2, Math.min(15, Math.ceil(timeoutMs / 1000)));
   const sshArgs = [
     '-o',
@@ -101,9 +157,10 @@ function runSshExec(
     ...safeArgs,
   ];
 
+  const sshBin = resolveSshBinary();
   return new Promise((resolve) => {
     execFile(
-      'ssh',
+      sshBin,
       sshArgs,
       {
         encoding: 'utf8',
@@ -144,6 +201,59 @@ function extractRelayReason(res: ExecResult): string {
   return `SSH 退出码 ${String(res.code)}`;
 }
 
+/** 严格解析远端 `wake --json` 输出: 非法 JSON 或 `ok !== true` 一律判为失败防假阳性 */
+export function parseRelayWakeOutput(stdout: string): {
+  ok: boolean;
+  packetsSent?: number;
+  destinations?: string[];
+  reason?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    const preview = sanitizeLine(stdout);
+    return {
+      ok: false,
+      reason:
+        preview !== ''
+          ? `远端 wake 返回了无效 JSON: ${preview}`
+          : '远端 wake 未返回合法 JSON 响应',
+    };
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, reason: '远端 wake JSON 响应格式异常 (非对象)' };
+  }
+  const obj = parsed as {
+    ok?: unknown;
+    packetsSent?: unknown;
+    destinations?: unknown;
+    error?: { message?: unknown };
+  };
+  if (obj.ok !== true) {
+    const errMsg =
+      typeof obj.error?.message === 'string'
+        ? sanitizeLine(obj.error.message)
+        : '';
+    return {
+      ok: false,
+      reason: errMsg !== '' ? errMsg : '远端 wake 报告执行失败 (ok !== true)',
+    };
+  }
+  const packetsSent =
+    typeof obj.packetsSent === 'number' && Number.isFinite(obj.packetsSent)
+      ? obj.packetsSent
+      : 1;
+  const destinations = Array.isArray(obj.destinations)
+    ? obj.destinations.filter((d): d is string => typeof d === 'string')
+    : [];
+  return {
+    ok: true,
+    packetsSent,
+    destinations,
+  };
+}
+
 /** 通过指定 SSH 中继执行一次无等待的本地 WoL 唤醒 */
 export async function runSshRelayWake(options: {
   relay: string;
@@ -163,39 +273,19 @@ export async function runSshRelayWake(options: {
   if (res.code !== 0) {
     return { ok: false, reason: extractRelayReason(res) };
   }
-
-  try {
-    const parsed = JSON.parse(res.stdout) as {
-      packetsSent?: unknown;
-      destinations?: unknown;
-    };
-    const packetsSent =
-      typeof parsed.packetsSent === 'number' ? parsed.packetsSent : 1;
-    const destinations = Array.isArray(parsed.destinations)
-      ? parsed.destinations.filter((d): d is string => typeof d === 'string')
-      : [];
-    return {
-      ok: true,
-      packetsSent,
-      destinations,
-    };
-  } catch {
-    return {
-      ok: true,
-      packetsSent: 1,
-      destinations: [],
-    };
-  }
+  return parseRelayWakeOutput(res.stdout);
 }
 
 /** 探测单个 SSH 中继的连通性与远端 `wake` CLI 安装状态 */
 export async function probeSshRelay(options: {
   relay: string;
   timeoutMs: number;
+  remoteWakeBin?: string;
 }): Promise<WakeDoctorRelayResult> {
+  const remoteBin = assertSafeRemoteCommand(options.remoteWakeBin ?? 'wake');
   const res = await runSshExec(
     options.relay,
-    ['wake', '-V'],
+    [remoteBin, '-V'],
     options.timeoutMs,
   );
   if (res.code === 0) {

@@ -2,7 +2,7 @@
  * `@iyowei/wake-cli` 双语视图渲染与错误本地化: 覆盖唤醒结果、目标清单、环境诊断及 SGR 流光等待态。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
-import { renderShimmerText, spinnerFrameAt } from '@iyowei/tty-spinner';
+import { renderShimmerText, spinnerFrameAt } from '@iyowei/cli-tty';
 import {
   type WakeConfig,
   type WakeDoctorReport,

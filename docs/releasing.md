@@ -203,7 +203,7 @@ npm view @iyowei/<cli-pkg> version dist-tags --registry=https://registry.npmjs.o
 
 本仓采用「轻量 npm tarball + `depends_on "bun"`」分发模式 (不打几十 MB 单二进制, 零依赖 CLI 在 Homebrew 沙箱内全离线安装), 通过 [homebrew-formula.ts](../scripts/homebrew-formula.ts) 与 [.github/workflows/homebrew-tap.yml](../.github/workflows/homebrew-tap.yml) 维持与 npm 发版的单向同步:
 
-1. **查看当前符合资格的 CLI 包** (自动筛选已公开发布且零运行期依赖的 CLI, 如 `fan` / `sweep` / `codd`; 待 `wake` 首发后自动纳入):
+1. **查看当前符合资格的 CLI 包** (自动筛选已公开发布且零运行期依赖的 CLI, 如 `fan` / `sweep` / `codd` / `wake`):
    ```shell
    bun scripts/homebrew-formula.ts list
    ```

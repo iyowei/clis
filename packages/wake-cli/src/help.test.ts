@@ -23,6 +23,11 @@ function collectRightColumnStarts(
       continue;
     }
     if (!alignedSections.has(currentSection) || trimmed === '') continue;
+    const contMatch = /^( {5,})(\S.*)$/.exec(line);
+    if (contMatch !== null) {
+      cols.add(contMatch[1]!.length - 4);
+      continue;
+    }
     const match = /^(    .+?)( {2,})(\S.*)$/.exec(line);
     expect(match, `未匹配到两栏结构: ${line}`).not.toBeNull();
     const leftWidth = displayWidth(match![1]!.slice(4));
@@ -77,23 +82,25 @@ describe('wake-cli helpText', () => {
     expect(stripAnsi(colored)).toBe(en);
   });
 
-  test('中英文帮助全部两栏分区 (含使用须知/退出码/文档与源码) 右侧左对齐到同一垂直列线', () => {
+  test('中英文帮助全部两栏分区右侧左对齐到同一垂直列线且全行 <= 80 显示列', () => {
+    for (const loc of ['zh', 'en'] as const) {
+      const text = helpText('1.0.0', false, loc);
+      for (const line of text.split('\n')) {
+        expect(
+          displayWidth(line),
+          `[${loc}] 超 80 列 (${displayWidth(line)}): ${line}`,
+        ).toBeLessThanOrEqual(80);
+      }
+    }
     const zhCols = collectRightColumnStarts(
       helpText('1.0.0', false, 'zh'),
-      new Set(['子命令', '选项', '示例', '使用须知', '退出码', '文档与源码']),
+      new Set(['子命令', '选项', '示例', '使用须知', '退出码']),
     );
     expect(zhCols.size).toBe(1);
 
     const enCols = collectRightColumnStarts(
       helpText('1.0.0', false, 'en'),
-      new Set([
-        'Commands',
-        'Options',
-        'Examples',
-        'Notes',
-        'Exit Codes',
-        'Docs & Source',
-      ]),
+      new Set(['Commands', 'Options', 'Examples', 'Notes', 'Exit Codes']),
     );
     expect(enCols.size).toBe(1);
   });

@@ -32,6 +32,7 @@ interface ResolvedDoctorConfig {
   port?: number;
   relaysToTest: string[];
   relayTimeoutMs: number;
+  remoteWakeBin?: string;
 }
 
 function collectAllConfiguredRelays(targets: WakeConfig['targets']): string[] {
@@ -95,6 +96,9 @@ function resolveDoctorConfig(
       port: validatePort(hit.target.port, 22),
       relaysToTest: [...(hit.target.relays ?? [])],
       relayTimeoutMs: hit.target.relayTimeoutMs ?? relayTimeoutMs,
+      ...(hit.target.remoteWakeBin !== undefined
+        ? { remoteWakeBin: hit.target.remoteWakeBin }
+        : {}),
     };
   } catch (error) {
     return {
@@ -132,7 +136,13 @@ export async function diagnoseWake(
   for (const rawRelay of resolved.relaysToTest) {
     const relay = validateSafeRelay(rawRelay);
     relays.push(
-      await probeRelay({ relay, timeoutMs: resolved.relayTimeoutMs }),
+      await probeRelay({
+        relay,
+        timeoutMs: resolved.relayTimeoutMs,
+        ...(resolved.remoteWakeBin !== undefined
+          ? { remoteWakeBin: resolved.remoteWakeBin }
+          : {}),
+      }),
     );
   }
 

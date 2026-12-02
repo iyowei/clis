@@ -2,6 +2,7 @@
  * `@iyowei/wake-cli` 参数解析器: 支持目标名、直发参数、只读子命令 (`list` / `doctor`)、配置向导 (`init`)、`lang` 与 `update`。
  */
 import { type LangPreference, type Locale, t } from '@iyowei/cli-i18n';
+import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import {
   normalizeMacList,
   validateBroadcastIpv4,
@@ -63,6 +64,8 @@ export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--timeout',
   '--name',
   '--lang',
+  ...UPDATE_VALUE_FLAGS,
+  ...UNINSTALL_VALUE_FLAGS,
 ]);
 
 const VALUE_OPT_NAMES: ReadonlySet<string> = new Set([

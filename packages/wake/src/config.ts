@@ -189,6 +189,30 @@ function normalizeTargetEntry(name: string, raw: unknown): WakeTargetConfig {
     120_000,
   );
 
+  let remoteWakeBin: string | undefined;
+  if (raw.remoteWakeBin !== undefined) {
+    if (typeof raw.remoteWakeBin !== 'string') {
+      throw new WakeError(
+        'CONFIG_INVALID',
+        `目标 "${name}" 的 remoteWakeBin 须为字符串`,
+      );
+    }
+    const trimmed = raw.remoteWakeBin.trim();
+    if (trimmed !== '') {
+      if (
+        trimmed.startsWith('-') ||
+        trimmed.includes('..') ||
+        !/^[a-zA-Z0-9._/@~-]+$/.test(trimmed)
+      ) {
+        throw new WakeError(
+          'CONFIG_INVALID',
+          `目标 "${name}" 的 remoteWakeBin 含非法字符: ${trimmed}`,
+        );
+      }
+      remoteWakeBin = trimmed;
+    }
+  }
+
   let note: string | undefined;
   if (raw.note !== undefined) {
     if (typeof raw.note !== 'string') {
@@ -209,6 +233,7 @@ function normalizeTargetEntry(name: string, raw: unknown): WakeTargetConfig {
     ...(relays !== undefined && relays.length > 0 ? { relays } : {}),
     ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
     ...(relayTimeoutMs !== undefined ? { relayTimeoutMs } : {}),
+    ...(remoteWakeBin !== undefined ? { remoteWakeBin } : {}),
     ...(note !== undefined ? { note } : {}),
   };
 }

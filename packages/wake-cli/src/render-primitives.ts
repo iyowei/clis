@@ -1,8 +1,11 @@
 /**
  * `@iyowei/wake-cli` 终端渲染基础设施: 标准 ANSI SGR 着色、中英文混排显示宽度计算与状态徽章。
  */
-import { paintSgr as paint } from '@iyowei/tty-color';
-import { displayWidth, padEndDisplay } from '@iyowei/tty-width';
+import {
+  displayWidth,
+  padEndDisplay,
+  paintSgr as paint,
+} from '@iyowei/cli-tty';
 import { sanitizeLine } from '@iyowei/wake';
 
 export const BAR_BLOCK = '▍';

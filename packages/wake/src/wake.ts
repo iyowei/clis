@@ -50,6 +50,7 @@ interface ResolvedWakePlan {
   wait: boolean;
   waitTimeoutMs: number;
   relayTimeoutMs: number;
+  remoteWakeBin?: string;
   pollIntervalMs: number;
   reburstIntervalMs: number;
   localOnly: boolean;
@@ -179,6 +180,7 @@ function resolveWakePlan(options: WakeTargetOptions): ResolvedWakePlan {
       options.relayTimeoutMs ??
       configEntry?.relayTimeoutMs ??
       DEFAULT_RELAY_TIMEOUT_MS,
+    remoteWakeBin: options.remoteWakeBin ?? configEntry?.remoteWakeBin,
     pollIntervalMs: options.pollIntervalMs ?? 1_000,
     reburstIntervalMs: options.reburstIntervalMs ?? 15_000,
     localOnly: options.localOnly === true,
@@ -210,10 +212,11 @@ async function dispatchOnce(
   const remoteDispatch = deps.relay?.dispatchViaRelay ?? runSshRelayWake;
   const remoteArgs = buildRemoteWakeArgs({
     targetName: plan.configTargetName,
-    ...(plan.hasExplicitMacs ? { macs: plan.macs } : {}),
-    ...(plan.host !== undefined ? { host: plan.host } : {}),
+    macs: plan.hasExplicitMacs ? plan.macs : undefined,
+    host: plan.host,
     port: plan.port,
     broadcast: plan.broadcast,
+    remoteWakeBin: plan.remoteWakeBin,
   });
 
   for (let i = 0; i < plan.relays.length; i += 1) {

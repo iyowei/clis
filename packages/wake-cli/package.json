@@ -1,7 +1,6 @@
 {
   "name": "@iyowei/wake-cli",
   "version": "1.0.0",
-  "private": true,
   "description": "Zero-dependency dual-runtime CLI for Wake-on-LAN with subnet-aware UDP broadcast and SSH relay failover",
   "keywords": [
     "cli",
@@ -42,19 +41,21 @@
   "engines": {
     "node": ">=22.18.0"
   },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "devDependencies": {
     "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/cli-tty": "1.0.0",
     "@iyowei/cli-updater": "1.0.0",
-    "@iyowei/tty-color": "1.0.0",
-    "@iyowei/tty-spinner": "1.0.0",
-    "@iyowei/tty-width": "1.0.0",
     "@iyowei/wake": "1.0.0"
   },
   "scripts": {
-    "build": "rm -rf dist && bun build src/cli.ts --target=node --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
     "prepublishOnly": "bun run build && bun run verify:release",
     "verify:release": "bun scripts/verify-release.ts",
     "typecheck": "bun check",
-    "test": "bun test"
+    "test": "bun test --preload ../cli-i18n/test-preload.ts"
   }
 }

@@ -9,6 +9,8 @@ import { join } from 'node:path';
 
 import { saveWakeConfig } from './config-write.ts';
 import { diagnoseWake } from './doctor.ts';
+import { listLocalLanInterfaces } from './network.ts';
+import { buildRemoteWakeArgs, parseRelayWakeOutput } from './relay.ts';
 
 const dirs: string[] = [];
 
@@ -111,5 +113,80 @@ describe('@iyowei/wake diagnoseWake', () => {
         reason: 'SSH 响应超时',
       },
     ]);
+  });
+
+  test('中继输出严检 JSON 与 ok===true、支持 remoteWakeBin 且过滤 Windows/VM 虚拟网卡', () => {
+    expect(parseRelayWakeOutput('not-json').ok).toBe(false);
+    expect(
+      parseRelayWakeOutput('{"ok":false,"error":{"message":"boom"}}'),
+    ).toEqual({
+      ok: false,
+      reason: 'boom',
+    });
+    expect(
+      parseRelayWakeOutput(
+        '{"ok":true,"packetsSent":4,"destinations":["192.0.2.255"]}',
+      ),
+    ).toEqual({
+      ok: true,
+      packetsSent: 4,
+      destinations: ['192.0.2.255'],
+    });
+
+    const args = buildRemoteWakeArgs({
+      targetName: 'nas',
+      remoteWakeBin: '/opt/homebrew/bin/wake',
+    });
+    expect(args[0]).toBe('/opt/homebrew/bin/wake');
+    expect(() =>
+      buildRemoteWakeArgs({ targetName: 'nas', remoteWakeBin: '-oEvil' }),
+    ).toThrow();
+    expect(() =>
+      buildRemoteWakeArgs({
+        targetName: 'nas',
+        remoteWakeBin: 'wake;id',
+      }),
+    ).toThrow();
+
+    const ifaces = listLocalLanInterfaces(() => ({
+      'vEthernet (WSL)': [
+        {
+          address: '172.24.0.1',
+          netmask: '255.255.240.0',
+          family: 'IPv4',
+          mac: '00:15:5d:00:00:01',
+          internal: false,
+          cidr: '172.24.0.1/20',
+        },
+      ],
+      'VMware Network Adapter VMnet8': [
+        {
+          address: '192.168.100.1',
+          netmask: '255.255.255.0',
+          family: 'IPv4',
+          mac: '00:50:56:00:00:08',
+          internal: false,
+          cidr: '192.168.100.1/24',
+        },
+      ],
+      Ethernet: [
+        {
+          address: '192.0.2.10',
+          netmask: '255.255.255.0',
+          family: 'IPv4',
+          mac: '00:11:22:33:44:55',
+          internal: false,
+          cidr: '192.0.2.10/24',
+        },
+      ],
+    }));
+    expect(ifaces[0]?.name).toBe('Ethernet');
+    expect(ifaces[0]?.isVirtual).toBe(false);
+    expect(ifaces.find((i) => i.name === 'vEthernet (WSL)')?.isVirtual).toBe(
+      true,
+    );
+    expect(ifaces.find((i) => i.name.startsWith('VMware'))?.isVirtual).toBe(
+      true,
+    );
   });
 });

@@ -1,28 +1,33 @@
 /**
- * `@iyowei/wake-cli` 双语帮助页渲染器 (与 `fan-cli` / `sweep-cli` 同源的 Apple HIG 分层结构与 SGR 色盘)。
+ * `@iyowei/wake-cli` 双语帮助页渲染器 (与 `fan-cli` / `sweep-cli` 同源的 Apple HIG 分层结构与 SGR 色盘, 严格 <= 80 列)。
  *
  * 排版红线 (全仓所有 CLI 强制遵循):
- * 所有两栏分区 (子命令 / 选项 / 示例 / 使用须知 / 退出码 / 文档与源码中的键值行) 必须先汇总左侧文本,
+ * 所有两栏分区 (子命令 / 选项 / 示例 / 使用须知 / 退出码) 必须先汇总左侧文本,
  * 通过 `computeHelpDescColumn` 按终端显示宽度 (`CJK=2, ASCII=1`) 计算全页唯一的右栏左边界 `descCol`,
- * 再由 `alignHelpRow` 统一对齐输出, 严禁按区块各自对齐导致右栏文字呈锯齿状错落。
+ * 再由 `alignHelpRow` 统一对齐输出, 折行续行同样对齐到 `4 + descCol` 列。
  */
 import {
+  HELP_BAR_BLOCK,
+  HELP_RULE,
   type Locale,
   alignHelpRow,
   computeHelpDescColumn,
+  createHelpStyles,
 } from '@iyowei/cli-i18n';
+import { wrapDisplay } from '@iyowei/cli-tty';
 
 import { CATALOG_EN, CATALOG_ZH, type HelpCatalog } from './help-catalog.ts';
-import { BAR_BLOCK, paint } from './render-primitives.ts';
+import { paint } from './render-primitives.ts';
 
 const GITHUB_URL = 'https://github.com/iyowei/clis/tree/main/packages/wake-cli';
-const RULE_WIDTH = 76;
+const MAX_LINE_COLS = 80;
+const LINE_INDENT = '    ';
 
 function examplePlainParts(item: HelpCatalog['examples'][number]): string[] {
   return [item.cmd, ...(item.tail ?? []).map(([, val]) => val)];
 }
 
-/** 汇总全页两栏区左侧宽度并计算统一右栏左边缘列线 (确保子命令/选项/示例/须知/退出码/文档链接严格对齐) */
+/** 汇总全页两栏区左侧宽度并计算统一右栏左边缘列线 */
 function computeDescColumn(cat: HelpCatalog): number {
   return computeHelpDescColumn([
     ...cat.subcommands.map((s) => s.name),
@@ -32,62 +37,95 @@ function computeDescColumn(cat: HelpCatalog): number {
     ...cat.examples.map((ex) => examplePlainParts(ex).join(' ')),
     ...cat.notes.map((n) => n.label),
     ...cat.exitCodes.map((e) => e.label),
-    'GitHub:',
-    'Docs:',
   ]);
 }
 
-function renderExampleLine(
+function formatWrappedRow(
+  styledLeft: string,
+  plainLeft: string,
+  desc: string,
+  descCol: number,
+  maxRightCols: number,
+  paintDesc: (s: string) => string,
+): string[] {
+  const wrapped = wrapDisplay(desc, maxRightCols);
+  const first = alignHelpRow(
+    styledLeft,
+    plainLeft,
+    paintDesc(wrapped[0] ?? ''),
+    descCol,
+    LINE_INDENT,
+  );
+  if (wrapped.length <= 1) return [first];
+  const contIndent = ' '.repeat(LINE_INDENT.length + descCol);
+  return [
+    first,
+    ...wrapped.slice(1).map((ln) => `${contIndent}${paintDesc(ln)}`),
+  ];
+}
+
+function renderExampleLines(
   item: HelpCatalog['examples'][number],
   color: boolean,
   descCol: number,
-): string {
+  maxRightCols: number,
+  dim: (s: string) => string,
+): string[] {
   const plain = examplePlainParts(item).join(' ');
   const parts = [paint(item.cmd, '1', color)];
   for (const [kind, val] of item.tail ?? []) {
     parts.push(paint(val, kind === 'arg' ? '36' : '2', color));
   }
-  return alignHelpRow(
+  return formatWrappedRow(
     parts.join(' '),
     plain,
-    paint(item.desc, '2', color),
+    item.desc,
     descCol,
+    maxRightCols,
+    dim,
   );
 }
 
-/** 渲染双语 CLI 分层帮助面板 */
+/** 渲染双语 CLI 分层帮助面板 (中英文均严守 <= 80 显示列) */
 export function helpText(
   version: string,
   color: boolean,
   locale: Locale = 'zh',
 ): string {
   const c = locale === 'zh' ? CATALOG_ZH : CATALOG_EN;
+  const s = createHelpStyles(color);
   const descCol = computeDescColumn(c);
-  const heading = (title: string): string => `  ${paint(title, '1;34', color)}`;
+  const maxRightCols = Math.max(
+    24,
+    MAX_LINE_COLS - LINE_INDENT.length - descCol,
+  );
+  const heading = (title: string): string => `  ${s.section(title)}`;
   const lines: string[] = [''];
 
-  const badge = paint(`${BAR_BLOCK} WAKE `, '1;7', color);
-  lines.push(
-    `  ${badge}  ${paint(c.subtitle, '1', color)} ${paint(`v${version}`, '2', color)}`,
-  );
-  lines.push(`  ${paint(c.summary, '2', color)}`);
-  lines.push(`  ${paint('─'.repeat(RULE_WIDTH), '2', color)}`);
+  const badge = s.badge(`${HELP_BAR_BLOCK} WAKE `);
+  lines.push(`  ${badge}  ${s.bold(c.subtitle)} ${s.dim(`v${version}`)}`);
+  for (const summaryLine of wrapDisplay(c.summary, MAX_LINE_COLS - 2)) {
+    lines.push(`  ${s.dim(summaryLine)}`);
+  }
+  lines.push(`  ${s.dim(HELP_RULE)}`);
   lines.push('');
 
   lines.push(heading(c.sections.usage));
   for (const u of c.usageArgs) {
-    lines.push(`    ${paint('wake', '1', color)} ${paint(u, '2', color)}`);
+    lines.push(`    ${s.bold('wake')} ${s.dim(u)}`);
   }
   lines.push('');
 
   lines.push(heading(c.sections.subcommands));
   for (const item of c.subcommands) {
     lines.push(
-      alignHelpRow(
-        paint(item.name, '36', color),
+      ...formatWrappedRow(
+        s.token(item.name),
         item.name,
-        paint(item.desc, '2', color),
+        item.desc,
         descCol,
+        maxRightCols,
+        s.dim,
       ),
     );
   }
@@ -97,17 +135,17 @@ export function helpText(
   for (const item of c.options) {
     const plainLeft =
       item.arg !== undefined ? `${item.flag} ${item.arg}` : item.flag;
-    const flagStyled = paint(item.flag, '36', color);
+    const flagStyled = s.token(item.flag);
     const styledLeft =
-      item.arg !== undefined
-        ? `${flagStyled} ${paint(item.arg, '2', color)}`
-        : flagStyled;
+      item.arg !== undefined ? `${flagStyled} ${s.dim(item.arg)}` : flagStyled;
     lines.push(
-      alignHelpRow(
+      ...formatWrappedRow(
         styledLeft,
         plainLeft,
-        paint(item.desc, '2', color),
+        item.desc,
         descCol,
+        maxRightCols,
+        s.dim,
       ),
     );
   }
@@ -115,18 +153,22 @@ export function helpText(
 
   lines.push(heading(c.sections.examples));
   for (const item of c.examples) {
-    lines.push(renderExampleLine(item, color, descCol));
+    lines.push(
+      ...renderExampleLines(item, color, descCol, maxRightCols, s.dim),
+    );
   }
   lines.push('');
 
   lines.push(heading(c.sections.notes));
   for (const item of c.notes) {
     lines.push(
-      alignHelpRow(
+      ...formatWrappedRow(
         paint(item.label, '33', color),
         item.label,
-        paint(item.desc, '2', color),
+        item.desc,
         descCol,
+        maxRightCols,
+        s.dim,
       ),
     );
   }
@@ -134,15 +176,18 @@ export function helpText(
 
   lines.push(heading(c.sections.exitCodes));
   for (const item of c.exitCodes) {
-    let sgr = '1;31';
-    if (item.tone === 'green') sgr = '1;32';
-    else if (item.tone === 'amber') sgr = '1;33';
+    let styledCode = s.red(item.label);
+    if (item.tone === 'green') styledCode = s.green(item.label);
+    else if (item.tone === 'amber')
+      styledCode = paint(item.label, '1;33', color);
     lines.push(
-      alignHelpRow(
-        paint(item.label, sgr, color),
+      ...formatWrappedRow(
+        styledCode,
         item.label,
-        paint(item.desc, '2', color),
+        item.desc,
         descCol,
+        maxRightCols,
+        s.dim,
       ),
     );
   }
@@ -154,22 +199,8 @@ export function helpText(
       : 'https://github.com/iyowei/clis/blob/main/packages/wake-cli/README.md';
 
   lines.push(heading(c.sections.docs));
-  lines.push(
-    alignHelpRow(
-      paint('GitHub:', '2', color),
-      'GitHub:',
-      paint(GITHUB_URL, '36', color),
-      descCol,
-    ),
-  );
-  lines.push(
-    alignHelpRow(
-      paint('Docs:', '2', color),
-      'Docs:',
-      paint(docsUrl, '36', color),
-      descCol,
-    ),
-  );
+  lines.push(`    ${s.token(GITHUB_URL)}`);
+  lines.push(`    ${s.token(docsUrl)}`);
   lines.push('');
 
   return lines.join('\n');

@@ -11,12 +11,12 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
+import { detectColorChannels } from '@iyowei/cli-tty';
 import {
   isWithinDir,
   runSelfUninstall,
   runSelfUpdate,
 } from '@iyowei/cli-updater';
-import { detectColorChannels } from '@iyowei/tty-color';
 import {
   type WakeDeps,
   diagnoseWake,

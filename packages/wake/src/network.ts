@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { createConnection } from 'node:net';
 import { networkInterfaces } from 'node:os';
+import { join } from 'node:path';
 
 import { WakeError } from './errors.ts';
 import {
@@ -15,6 +16,7 @@ import {
   parseIpv4Octets,
   sameIpv4Subnet,
 } from './magic.ts';
+import { resolveAbsoluteBinary } from './relay.ts';
 import type {
   ArpNeighborEntry,
   LocalLanInterface,
@@ -22,26 +24,10 @@ import type {
   UdpBurstResult,
 } from './types.ts';
 
-const VIRTUAL_IFACE_PREFIXES = [
-  'utun',
-  'tun',
-  'tap',
-  'wg',
-  'tailscale',
-  'zt',
-  'docker',
-  'br-',
-  'veth',
-  'vmnet',
-  'vboxnet',
-  'virbr',
-  'lo',
-  'gif',
-  'stf',
-  'llw',
-  'awdl',
-  'meta',
-];
+const VIRTUAL_IFACE_PREFIXES =
+  'utun tun tap wg tailscale zt docker br- veth vethernet hyper-v vmnet vmware vboxnet virtualbox zerotier virbr lo gif stf llw awdl meta'.split(
+    ' ',
+  );
 
 const BROADCAST_PORTS = [9, 7] as const;
 
@@ -466,6 +452,23 @@ export function parseArpTableOutput(raw: string): ArpNeighborEntry[] {
   return entries;
 }
 
+function resolveSystemNetworkBin(
+  name: 'ip' | 'arp',
+  platform: NodeJS.Platform,
+): string {
+  let fallbacks: readonly string[];
+  if (platform === 'win32') {
+    fallbacks = [
+      join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', `${name}.exe`),
+    ];
+  } else if (name === 'ip') {
+    fallbacks = ['/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip', '/bin/ip'];
+  } else {
+    fallbacks = ['/usr/sbin/arp', '/sbin/arp', '/usr/bin/arp', '/bin/arp'];
+  }
+  return resolveAbsoluteBinary(name, fallbacks, platform);
+}
+
 /** 读取本机 ARP 邻接表发现近期通信过的局域网主机 */
 export async function discoverArpNeighbors(
   options: { platform?: NodeJS.Platform; timeoutMs?: number } = {},
@@ -474,14 +477,16 @@ export async function discoverArpNeighbors(
   const timeoutMs = options.timeoutMs ?? 2_500;
 
   if (platform === 'linux') {
-    const ipRes = await execNoShell('ip', ['-4', 'neigh', 'show'], timeoutMs);
+    const ipBin = resolveSystemNetworkBin('ip', platform);
+    const ipRes = await execNoShell(ipBin, ['-4', 'neigh', 'show'], timeoutMs);
     if (ipRes.ok && ipRes.stdout.trim() !== '') {
       return parseArpTableOutput(ipRes.stdout);
     }
   }
 
   const arpArgs = platform === 'win32' ? ['-a'] : ['-an'];
-  const arpRes = await execNoShell('arp', arpArgs, timeoutMs);
+  const arpBin = resolveSystemNetworkBin('arp', platform);
+  const arpRes = await execNoShell(arpBin, arpArgs, timeoutMs);
   if (arpRes.ok && arpRes.stdout.trim() !== '') {
     return parseArpTableOutput(arpRes.stdout);
   }

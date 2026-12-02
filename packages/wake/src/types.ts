@@ -18,6 +18,8 @@ export interface WakeTargetConfig {
   waitTimeoutMs?: number;
   /** 单个 SSH 中继连接与执行超时毫秒数 (缺省 10_000) */
   relayTimeoutMs?: number;
+  /** 可选远端中继节点上的 `wake` 可执行路径 (缺省 `wake`, 适配非登录 SSH PATH 场景) */
+  remoteWakeBin?: string;
   /** 可选备注说明 */
   note?: string;
 }
@@ -124,6 +126,8 @@ export interface WakeTargetOptions extends WakePathContext {
   waitTimeoutMs?: number;
   /** 单个中继超时毫秒数 (缺省来自配置或 10_000) */
   relayTimeoutMs?: number;
+  /** 覆盖远端中继节点上的 `wake` 可执行路径 (缺省来自配置或 `wake`) */
+  remoteWakeBin?: string;
   /** 等待期间轮询间隔毫秒数 (缺省 1_000) */
   pollIntervalMs?: number;
   /** 等待期间补发魔术包间隔毫秒数 (缺省 15_000) */
@@ -221,6 +225,7 @@ export interface WakeRelayDeps {
   probeRelay?: (options: {
     relay: string;
     timeoutMs: number;
+    remoteWakeBin?: string;
   }) => Promise<WakeDoctorRelayResult>;
 }
 

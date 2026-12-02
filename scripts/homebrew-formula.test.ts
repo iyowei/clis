@@ -73,15 +73,12 @@ describe('homebrew-formula-core 纯函数契约', () => {
     expect(byName.get('sweep')?.eligible).toBe(true);
     expect(byName.get('sweep')?.macosOnly).toBe(false);
     expect(byName.get('codd')?.eligible).toBe(true);
+    expect(byName.get('wake')?.eligible).toBe(true);
+    expect(byName.get('wake')?.macosOnly).toBe(false);
 
     const createClis = byName.get('create-clis');
     expect(createClis?.eligible).toBe(false);
     expect(createClis?.skipReason).toContain('运行期外部依赖');
-
-    const wake = byName.get('wake');
-    if (wake !== undefined && !wake.eligible) {
-      expect(wake.skipReason).toContain('private: true');
-    }
   });
 
   test('renderHomebrewFormula 产出含 bun 隔离包装、前置 -- 保护与 caveats 的 Ruby 公式', () => {

@@ -149,7 +149,7 @@ export const CATALOG_ZH: HelpCatalog = {
     {
       cmd: 'wake',
       tail: [
-        ['flag', '--mac'],
+        ['flag', '-m'],
         ['arg', '00:11:22:33:44:55'],
       ],
       desc: '不写配置直接按 MAC 临时开机',
@@ -334,7 +334,7 @@ export const CATALOG_EN: HelpCatalog = {
     {
       cmd: 'wake',
       tail: [
-        ['flag', '--mac'],
+        ['flag', '-m'],
         ['arg', '00:11:22:33:44:55'],
       ],
       desc: 'Ad-hoc wake by MAC without a config file',
