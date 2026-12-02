@@ -22,13 +22,21 @@
 
 ## 运行要求
 
-- **双运行时与装包差异**: `install.sh` 一键脚本、仓内 `bin/fan` 启动器与 `bunx @iyowei/fan-cli` 均可在纯 Bun 或纯 Node.js (`>= 22.18.0`) 环境下直接运行 (`bunx` 直接由 Bun 执行入口, 不经 OS shebang); 而 `npx` 以及 `npm install -g` / `bun install -g` 全局装包生成的符号链接指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需由 OS 内核先拉起宿主 `node` (`engines.node >= 22.18.0`; 进入后若存在 Bun 会自动切入 Bun), 纯 Bun 无 Node 的 Mac 请用「1. 一键脚本安装」、「2. `bunx`」或「4. 本地源码运行」。
+- **双运行时与装包差异**: Homebrew、`install.sh` 一键脚本、仓内 `bin/fan` 启动器与 `bunx @iyowei/fan-cli` 均可在纯 Bun 或纯 Node.js (`>= 22.18.0`) 环境下直接运行 (`bunx` 直接由 Bun 执行入口, 不经 OS shebang); 而 `npx` 以及 `npm install -g` / `bun install -g` 全局装包生成的符号链接指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需由 OS 内核先拉起宿主 `node` (`engines.node >= 22.18.0`; 进入后若存在 Bun 会自动切入 Bun), 纯 Bun 无 Node 的 Mac 请用「1. Homebrew」、「2. 一键脚本安装」、「3. `bunx`」或「5. 本地源码运行」。
 - **宿主机**: 具备 AppleSMC (`IOKit`) 与 `/usr/bin/python3` 的 macOS (全新系统如未安装 Xcode Command Line Tools, 首次调用可能提示安装, 可先执行 `xcode-select --install`); `status` 与 `persist status` 只读无需 `sudo`, 首次持久化写入 (`set` / `max` / `min`) 或 `persist install` 仅通过 1 次 `/usr/bin/sudo` 启用常驻 root `LaunchDaemon`, 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 仅放行边界校验后的白名单调速指令, 双向属主与 `getpeereid` 认证) 免重复 `sudo` 执行 (未装守护时按需回退 `/usr/bin/sudo`)。
 - **零第三方运行时依赖**。
 
 ## 安装
 
-### 1. 一键脚本安装 (macOS, 无需预装 Node / Bun)
+### 1. Homebrew (macOS 推荐)
+
+通过官方 Tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) 安装, 自动关联 Homebrew `bun` 运行时并生成免 Node 启动入口:
+
+```shell
+brew install iyowei/tap/fan
+```
+
+### 2. 一键脚本安装 (macOS, 无需预装 Node / Bun)
 
 自动探测本机 `bun` 或 `node >= 22.18.0`; 若均未安装, 默认下载校验后装入 `~/.local/share/clis/runtime` 隔离私有 Bun (不污染全局环境) 并生成无需 Node 的 `~/.local/bin/fan` 启动入口。外网脚本通过仓内 [install.sh](https://github.com/iyowei/clis/blob/main/packages/fan-cli/install.sh) 转发至仓根主安装器 (`--installer-url` 指定主安装器镜像); 无法直连海外网络时可显式传 `--installer-url`、`--bun-url`、`--registry`、`--from-tarball`, 或设环境变量 `FAN_INSTALLER_URL` / `FAN_BUN_URL` / `FAN_REGISTRY`:
 
@@ -59,7 +67,7 @@ curl \
       https://registry.npmmirror.com
 ```
 
-### 2. 免安装体验
+### 3. 免安装体验
 
 ```shell
 # 使用 bun (纯 Bun 无 Node 可直接运行)
@@ -69,9 +77,9 @@ bunx @iyowei/fan-cli
 npx @iyowei/fan-cli
 ```
 
-### 3. 全局安装 (日常使用推荐)
+### 4. 全局安装 (npm / bun)
 
-> **注意**: 通过 `npm install -g` 或 `bun install -g` 全局装包生成的软链指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需宿主 `PATH` 中有 `node` (`>= 22.18.0`); 纯 Bun 无 Node 的 Mac 请直接用上方「1. 一键脚本安装」。此外, 执行 `fan set` / `fan max` / `fan min` 时会自动安装并同步 `LaunchDaemon`, 下方 `fan persist install` 仅用于提前安装或手动修复守护服务。
+> **注意**: 通过 `npm install -g` 或 `bun install -g` 全局装包生成的软链指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需宿主 `PATH` 中有 `node` (`>= 22.18.0`); 纯 Bun 无 Node 的 Mac 请使用上方 Homebrew 或一键脚本安装。此外, 执行 `fan set` / `fan max` / `fan min` 时会自动安装并同步 `LaunchDaemon`, 下方 `fan persist install` 仅用于提前安装或手动修复守护服务。
 
 ```shell
 # 注意: npm / bun install -g 产生的全局入口依赖 node 引导 (bin/fan.mjs shebang)
@@ -82,7 +90,7 @@ bun install -g @iyowei/fan-cli
 fan persist install
 ```
 
-### 4. 本地源码运行 (开发或纯 Bun 无 Node 环境)
+### 5. 本地源码运行 (开发或纯 Bun 无 Node 环境)
 
 ```shell
 cd "<克隆位置>/clis"
@@ -165,8 +173,9 @@ fan update
 
 ## 遵循的社区最佳实践
 
-`fan` 遵循社区公认的五项 CLI 规范:
+`fan` 遵循以下六项 CLI 规范:
 
+- **AI Agent 友好与确定性执行**: 读状态、实时监控与报错全链路支持结构化 `--json` (含 `-w --json` NDJSON 流与统一错误 JSON); 调速默认启用 `65°C` 温控保底下限自动提速防过热; root 守护就绪后经本地 Unix Socket IPC (协议 `v=1` 严格白名单) 免 `sudo` 非交互执行, 配合 `@iyowei/fan` 可编程 API 保持行为一致。
 - **[clig.dev](https://clig.dev)**: `stdout`/`stderr` 分流、支持子命令专项 `--help` (`fan set --help` / `fan persist --help`)、面向误操作的纠错引导, 以及全局一致的 `--json` (含 `-w --json` NDJSON 流与 JSON 错误输出)。
 - **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长旗标 (`--no-save` / `--fixed`) 与稳定 `0` / `1` 退出码。
 - **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 降级, 纯文本与着色版字符骨架逐字等价。

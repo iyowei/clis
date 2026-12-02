@@ -22,13 +22,21 @@ This CLI is a thin parsing and rendering shell over [`@iyowei/fan`](https://www.
 
 ## Requirements
 
-- **Runtime & install paths**: `install.sh`, the repository POSIX wrapper `bin/fan`, and `bunx @iyowei/fan-cli` work with Bun alone or Node.js (`>= 22.18.0`) — `bunx` executes `bin/fan.mjs` directly under Bun without kernel shebang resolution. By contrast, `npx` and global installs (`npm install -g` / `bun install -g`) symlink `bin/fan.mjs` (`#!/usr/bin/env node`), requiring `node` (`engines.node >= 22.18.0`) on `PATH` for the kernel to bootstrap before switching to Bun; on pure-Bun Macs without Node, use `install.sh` (Section 1), `bunx` (Section 2), or symlink `bin/fan` (Section 4).
+- **Runtime & install paths**: Homebrew, `install.sh`, the repository POSIX wrapper `bin/fan`, and `bunx @iyowei/fan-cli` work with Bun alone or Node.js (`>= 22.18.0`) — `bunx` executes `bin/fan.mjs` directly under Bun without kernel shebang resolution. By contrast, `npx` and global installs (`npm install -g` / `bun install -g`) symlink `bin/fan.mjs` (`#!/usr/bin/env node`), requiring `node` (`engines.node >= 22.18.0`) on `PATH` for the kernel to bootstrap before switching to Bun; on pure-Bun Macs without Node, use Homebrew (Section 1), `install.sh` (Section 2), `bunx` (Section 3), or symlink `bin/fan` (Section 5).
 - **Host platform**: macOS with AppleSMC (`IOKit`) and `/usr/bin/python3` (if Xcode Command Line Tools is not installed on a fresh Mac, run `xcode-select --install` first); `status` and `persist status` are read-only without `sudo`, and your first persisted write (`set`, `max`, `min`) or `persist install` elevates once via `/usr/bin/sudo` to start the root `LaunchDaemon`. Once running, `set`, `max`, `min`, `auto`, `--once`, and `apply` talk to a restricted local Unix domain socket (`/Library/Application Support/iyowei-fan/fan.sock`, allowlisted validated commands only, mutual UID/root verification) with no repeated `sudo` prompts (falling back to `/usr/bin/sudo` only if the daemon is not installed).
 - **Zero third-party runtime dependencies**.
 
 ## Installation
 
-### 1. One-click script (macOS, no Node / Bun prerequisite)
+### 1. Homebrew (macOS, recommended)
+
+Installs from the official tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) using Homebrew's `bun` runtime with a Node-free wrapper:
+
+```shell
+brew install iyowei/tap/fan
+```
+
+### 2. One-click script (macOS, no Node / Bun prerequisite)
 
 Detects existing `bun` or `node >= 22.18.0` automatically; falls back to an isolated private Bun runtime under `~/.local/share/clis/runtime` and creates a Node-free wrapper at `~/.local/bin/fan`. The package stub [install.sh](https://github.com/iyowei/clis/blob/main/packages/fan-cli/install.sh) delegates to the repository root installer (`--installer-url` overrides the root installer URL); supports `--installer-url`, `--bun-url`, `--registry`, `--from-tarball`, or `FAN_*` environment variables:
 
@@ -59,7 +67,7 @@ curl \
       https://registry.npmmirror.com
 ```
 
-### 2. Zero install (quick trial)
+### 3. Zero install (quick trial)
 
 ```shell
 # with bun (works on pure-Bun Macs without Node)
@@ -69,9 +77,9 @@ bunx @iyowei/fan-cli
 npx @iyowei/fan-cli
 ```
 
-### 3. Global install (recommended)
+### 4. Global install (npm / bun)
 
-> **Note**: Package-manager global installs (`npm` / `bun install -g`) symlink `bin/fan.mjs` (`#!/usr/bin/env node`), which requires `node` (`>= 22.18.0`) on `PATH` (use Section 1 `install.sh` on pure-Bun hosts without Node). Persisted `fan set` / `max` / `min` commands automatically install and sync the `LaunchDaemon`; `fan persist install` below is optional for pre-installation or manual repair.
+> **Note**: Package-manager global installs (`npm` / `bun install -g`) symlink `bin/fan.mjs` (`#!/usr/bin/env node`), which requires `node` (`>= 22.18.0`) on `PATH` (use Homebrew or `install.sh` above on pure-Bun hosts without Node). Persisted `fan set` / `max` / `min` commands automatically install and sync the `LaunchDaemon`; `fan persist install` below is optional for pre-installation or manual repair.
 
 ```shell
 # Note: global npm / bun install -g symlinks require node on PATH to trigger bin/fan.mjs
@@ -82,7 +90,7 @@ bun install -g @iyowei/fan-cli
 fan persist install
 ```
 
-### 4. From source (development or bun-only without node)
+### 5. From source (development or bun-only without node)
 
 ```shell
 cd "<your clone>/clis"
@@ -165,8 +173,9 @@ fan update
 
 ## Standards & Best Practices
 
-`fan` follows five community CLI standards:
+`fan` follows six CLI standards:
 
+- **AI-Agent Friendly & Deterministic Execution**: structured `--json` output across status, `-w --json` NDJSON streams, and error payloads (`{ ok: false, error: { code, message } }`); thermal-safe `65°C` speed floor with automatic ramping by default; non-interactive speed control without repeated `sudo` once the root daemon is ready, routed over a local Unix socket (`v=1` strict allowlist) and backed by the `@iyowei/fan` API.
 - **[clig.dev](https://clig.dev)**: `stdout` vs. `stderr` separation, subcommand `--help` (`fan set --help`, `fan persist --help`), actionable hints for common mistakes, and `--json` (including NDJSON `--watch` streams and JSON error payloads).
 - **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--no-save`, `--fixed`), and predictable `0` / `1` exit codes.
 - **[`NO_COLOR`](https://no-color.org)**: disables ANSI escapes on non-empty `NO_COLOR`, `TERM=dumb`, or non-TTY streams while keeping plain-text parity.
