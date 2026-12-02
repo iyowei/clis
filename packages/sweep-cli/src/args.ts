@@ -11,10 +11,10 @@ import {
 } from '@iyowei/cli-i18n';
 
 export type CliCommand =
-  'sweep' | 'init' | 'config' | 'migrate' | 'lang' | 'update';
+  'sweep' | 'init' | 'config' | 'migrate' | 'lang' | 'update' | 'uninstall';
 
 export interface CliOptions {
-  /** 子命令: 缺省为清理流程, init 初始化, config 查看配置, migrate 迁移, lang 语言偏好, update 自更新 */
+  /** 子命令: 缺省为清理流程, init 初始化, config 查看配置, migrate 迁移, lang 语言偏好, update 自更新, uninstall 自卸载 */
   command: CliCommand;
   /** 执行清理 (缺省为预览) */
   yes: boolean;
@@ -36,6 +36,8 @@ export interface CliOptions {
   langArgs?: string[];
   /** `update` 子命令透传参数 (由 @iyowei/cli-updater 统一解析) */
   updateArgs?: string[];
+  /** `uninstall` 子命令透传参数 (由 @iyowei/cli-updater 统一解析) */
+  uninstallArgs?: string[];
   help: boolean;
   version: boolean;
 }
@@ -165,6 +167,24 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
       },
     };
   }
+  if (argv[0] === 'uninstall') {
+    const peeled = peelSubJson(argv.slice(1));
+    return {
+      ok: true,
+      options: {
+        command: 'uninstall',
+        yes: false,
+        force: false,
+        defaultConfig: false,
+        exclude: [],
+        include: [],
+        json: peeled.json,
+        uninstallArgs: peeled.clean,
+        help: false,
+        version: false,
+      },
+    };
+  }
   if (argv[0] === 'lang') {
     const peeled = peelSubJson(argv.slice(1));
     return {
@@ -274,6 +294,16 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
         locale,
         '子命令 update 必须位于参数首位 (用法: sweep update [选项])',
         "Subcommand 'update' must come first (usage: sweep update [options])",
+      ),
+    };
+  }
+  if (positionals.includes('uninstall')) {
+    return {
+      ok: false,
+      message: t(
+        locale,
+        '子命令 uninstall 必须位于参数首位 (用法: sweep uninstall [选项])',
+        "Subcommand 'uninstall' must come first (usage: sweep uninstall [options])",
       ),
     };
   }

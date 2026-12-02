@@ -169,13 +169,13 @@ sweep --version
 sweep --help
 ```
 
-> 另提供 `sweep update` / `sweep update --check` 自更新子命令 (自动识别当前包管理器升级到最新版)。显示语言默认 `system` 自动跟随操作系统语言, 支持通过 `sweep lang <system|en|zh>` 独立持久化 (`~/.config/sweep/lang.json` / `%APPDATA%\sweep\lang.json`) 或经 `--lang`、`SWEEP_LANG`、`CLIS_LANG` 覆盖。
+> 另提供 `sweep update` (`--check`) 自更新与 `sweep uninstall` (`--dry-run` / `--keep-config` / `-y` / `--json`) 彻底自卸载子命令 (覆盖 Homebrew、一键脚本与各包管理器)。显示语言默认 `system` 自动跟随操作系统语言, 支持通过 `sweep lang <system|en|zh>` 独立持久化 (`~/.config/sweep/lang.json` / `%APPDATA%\sweep\lang.json`) 或经 `--lang`、`SWEEP_LANG`、`CLIS_LANG` 覆盖。
 
 交互终端下顶栏尾部会标注当前实际运行时 (如 `bun 1.4.5`); 非 TTY、设置 `NO_COLOR` 或 `TERM=dumb` 时自动降级为无着色纯文本。
 
 ## 退出码
 
-- `0`: 成功 (预览、空结果、`init`、`migrate`、`config`、`update`、`--version`、`--help`)。
+- `0`: 成功 (预览、空结果、`init`、`migrate`、`config`、`update`、`uninstall`、`--version`、`--help`)。
 - `1`: 失败 (删除或回收站失败、整批中止、安全闸整批拒绝、存在跳过或未尝试条目、无配置非 TTY 拒绝执行、配置损坏或无法无损迁移、参数错误)。
 
 ## 配置 (v2)

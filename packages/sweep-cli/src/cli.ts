@@ -13,7 +13,6 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
-import { runSelfUpdate } from '@iyowei/cli-updater';
 import {
   type Config,
   type SweepPlan,
@@ -38,6 +37,7 @@ import {
   emitSweepRunOutcome,
   formatSweepErrorJson,
   formatSweepPlanJson,
+  runSweepUpdaterSubcommand,
 } from './cli-json.ts';
 import { helpText } from './help.ts';
 import {
@@ -344,14 +344,16 @@ async function main(): Promise<number> {
   let activeConfigPath: string | undefined;
 
   try {
-    if (options.command === 'update') {
-      return await runSelfUpdate({
-        binName: 'sweep',
-        toolName: 'sweep',
-        entryMetaUrl: import.meta.url,
-        argv: options.updateArgs ?? [],
+    if (options.command === 'update' || options.command === 'uninstall') {
+      return await runSweepUpdaterSubcommand({
+        command: options.command,
+        args:
+          options.command === 'update'
+            ? (options.updateArgs ?? [])
+            : (options.uninstallArgs ?? []),
         json: options.json,
-        color: colors,
+        entryMetaUrl: import.meta.url,
+        colors,
       });
     }
 

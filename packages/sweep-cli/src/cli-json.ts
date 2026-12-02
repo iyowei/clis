@@ -2,11 +2,58 @@
  * `@iyowei/sweep-cli` 结构化 JSON 输出与错误格式化原语 (面向脚本与 AI Agent)。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
+import {
+  isWithinDir,
+  runSelfUninstall,
+  runSelfUpdate,
+} from '@iyowei/cli-updater';
 import type { SweepPlan, SweepReport, SweepSummary } from '@iyowei/sweep';
+import type { ColorChannels } from '@iyowei/tty-color';
 
 import { localizePlanTrailer, localizeSweepReason } from './i18n-messages.ts';
 import { abortedUnattemptedCount, toExecuteEntry } from './outcome.ts';
 import { neutralLine, render, sanitizeOutputLine } from './render.ts';
+
+export async function runSweepUpdaterSubcommand(ctx: {
+  command: 'update' | 'uninstall';
+  args: readonly string[];
+  json: boolean;
+  entryMetaUrl: string;
+  colors: ColorChannels;
+}): Promise<number> {
+  const docsUrl = 'https://github.com/iyowei/clis/tree/main/packages/sweep-cli';
+  if (ctx.command === 'update') {
+    return await runSelfUpdate({
+      binName: 'sweep',
+      toolName: 'sweep',
+      docsUrl,
+      entryMetaUrl: ctx.entryMetaUrl,
+      argv: ctx.args,
+      json: ctx.json,
+      color: ctx.colors,
+    });
+  }
+  return await runSelfUninstall({
+    binName: 'sweep',
+    toolName: 'sweep',
+    docsUrl,
+    entryMetaUrl: ctx.entryMetaUrl,
+    argv: ctx.args,
+    json: ctx.json,
+    color: ctx.colors,
+    hooks: {
+      externalConfigNote: ({ configDir, locale }) => {
+        const custom = process.env.SWEEP_CONFIG?.trim();
+        if (!custom || isWithinDir(custom, configDir)) return null;
+        return t(
+          locale,
+          `环境变量 SWEEP_CONFIG 指向外部文件 (${custom}), 默认不会删除`,
+          `SWEEP_CONFIG points outside the config dir (${custom}); leaving it untouched`,
+        );
+      },
+    },
+  });
+}
 
 export function formatSweepErrorJson(code: string, message: string): string {
   return JSON.stringify({

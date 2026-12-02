@@ -169,13 +169,13 @@ sweep --version
 sweep --help
 ```
 
-> Subcommand `sweep update` / `sweep update --check` is also available for package-manager self-upgrade. Display language defaults to `system` (detecting your OS UI language) and can be customized independently via `sweep lang <system|en|zh>` (`~/.config/sweep/lang.json` / `%APPDATA%\sweep\lang.json`), `--lang <system|en|zh>`, or `SWEEP_LANG` / `CLIS_LANG`.
+> Subcommands `sweep update` (`--check`) and `sweep uninstall` (`--dry-run`, `--keep-config`, `-y/--yes`, `--json`) are also available for self-upgrade and full clean removal across Homebrew, standalone script, and package managers. Display language defaults to `system` (detecting your OS UI language) and can be customized independently via `sweep lang <system|en|zh>` (`~/.config/sweep/lang.json` / `%APPDATA%\sweep\lang.json`), `--lang <system|en|zh>`, or `SWEEP_LANG` / `CLIS_LANG`.
 
 On interactive terminals, the header displays the active runtime (e.g. `bun 1.4.5`); non-TTY output omits it and disables ANSI color (also honoring `NO_COLOR` and `TERM=dumb`).
 
 ## Exit codes
 
-- `0`: success (preview, empty result, `init`, `migrate`, `config`, `update`, `--version`, `--help`).
+- `0`: success (preview, empty result, `init`, `migrate`, `config`, `update`, `uninstall`, `--version`, `--help`).
 - `1`: failure (removal or trash failure, batch abort, whole-batch guard rejection, skipped/unattempted targets, missing config in non-TTY mode, broken/unmigratable config, or invalid arguments).
 
 ## Configuration (v2)

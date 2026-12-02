@@ -36,12 +36,13 @@ sweep migrate               无损迁移旧版 v1 配置到 v2 (写前自动备�
 sweep config                查看实际生效的配置: 来源 + 路径 + 文件状态 (恒退 0)
 sweep lang [system|en|zh]   查看或持久化显示语言偏好 (默认 system 跟随系统语言)
 sweep update                自更新: 自动识别安装器升级到最新版 (--check 仅检查)
+sweep uninstall             彻底卸载 CLI 与配置 (--dry-run 仅预览 / --keep-config 保留配置)
 sweep --version / -V        显示版本号
 sweep --help / -h           显示帮助
 ```
 
 - **包名与唯一命令** ([ADR 0021](../../../sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md)): 集合仓 `iyowei/clis`; CLI 包名 `@iyowei/sweep-cli` (对应 API 主包 `@iyowei/sweep`), 唯一可执行命令为 `sweep`, 已解除 `"private": true` 隔离并接入公开 npm 发布链。
-- **子命令互斥校验 (`args.ts`)**: `--default` 仅允许配合 `init` 使用; `init` / `migrate` / `config` 拒绝混用 `--yes` / `--force` / `--exclude` / `--include`; `update` 必须位于参数首位并把后续参数透传给 `@iyowei/cli-updater`; 重复 `--config` 一律报错。
+- **子命令互斥校验 (`args.ts`)**: `--default` 仅允许配合 `init` 使用; `init` / `migrate` / `config` 拒绝混用 `--yes` / `--force` / `--exclude` / `--include`; `update` / `uninstall` 必须位于参数首位 (允许前置 `--lang` / `--json`) 并把后续参数透传给 `@iyowei/cli-updater`; 重复 `--config` 一律报错。
 - **`--force` 边界**: 仅放行「疑似安装树」进入清理批 (见 [删除安全闸](../../../sweep/docs/designs/deletion-guard.md)「语义闸」), 绝不放宽安全闸五不变量, 也不放行跨设备目标或未测到体积的目标。
 - **`config` 子命令 vs `--config` 旗标**: `sweep config` 报告当前生效来源 (`--config 指定` / `环境变量 SWEEP_CONFIG` / `平台默认`)、完整路径与存在状态 (恒退 0, 不存在算报告事实); 帮助页的「默认配置」行仅展示平台默认路径并提示覆盖用户运行 `sweep config`。
 - 完整配置 v2 规则、初始化与无损迁移细节见 [ADR 0022](../../../sweep/docs/adrs/0022-config-v2-presets-and-rules.md)、[ADR 0024](../../../sweep/docs/adrs/0024-cli-init-migrate-and-summary-display.md) 与 [配置与初始化](../../../sweep/docs/designs/config-and-initialization.md)。
@@ -50,7 +51,7 @@ sweep --help / -h           显示帮助
 
 | 码  | 含义                                                                                                                              |
 | --- | --------------------------------------------------------------------------------------------------------------------------------- |
-| 0   | 成功 (预览、空结果、`init`、`migrate`、`config`、`update`、`--help` / `-h`、`--version` / `-V`)                                   |
+| 0   | 成功 (预览、空结果、`init`、`migrate`、`config`、`lang`、`update`、`uninstall`、`--help` / `-h`、`--version` / `-V`)              |
 | 1   | 任一失败 (删除或回收站失败 / 整批中止 / 安全闸整批拒绝 / 存在跳过或未尝试目标 / 无配置非 TTY / 配置损坏或无法无损迁移 / 参数错误) |
 
 ## 输出规格 (视觉规范: 紧凑式 + 色块)

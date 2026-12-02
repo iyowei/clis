@@ -91,6 +91,10 @@ function buildCatalogEn(configPath: string): SweepHelpCatalog {
         name: 'update',
         desc: 'Upgrade CLI via detected installer (--check only)',
       },
+      {
+        name: 'uninstall',
+        desc: 'Remove CLI and config (--dry-run / --keep-config)',
+      },
     ],
     actionOptions: [
       {
@@ -227,6 +231,10 @@ function buildCatalogZh(configPath: string): SweepHelpCatalog {
         desc: '查看或设置显示语言 (system | en | zh, 默认 system)',
       },
       { name: 'update', desc: '自动识别安装器升级到最新版 (--check 仅检查)' },
+      {
+        name: 'uninstall',
+        desc: '彻底卸载 CLI 与配置 (--dry-run 仅预览)',
+      },
     ],
     actionOptions: [
       { flag: '--yes', desc: '执行清理 (默认仅预览, 零副作用)' },
