@@ -210,6 +210,31 @@ describe('sweep-cli 英文排版与独立语言切换', () => {
       });
       expect(r5.status).toBe(0);
       expect(r5.stdout).toContain('配置 · 来源: --config 指定');
+
+      // 统一 --json 契约: config / 预览 / 未知参数报错 JSON
+      const rCfgJson = runCli('bun', ['config', '--config', cfg, '--json'], {
+        env,
+      });
+      expect(rCfgJson.status).toBe(0);
+      expect(JSON.parse(rCfgJson.stdout)).toMatchObject({
+        ok: true,
+        source: 'flag',
+        exists: true,
+      });
+
+      const rPrevJson = runCli('bun', ['--config', cfg, '--json'], { env });
+      expect(rPrevJson.status).toBe(0);
+      expect(JSON.parse(rPrevJson.stdout)).toMatchObject({
+        ok: true,
+        mode: 'preview',
+      });
+
+      const rBadJson = runCli('bun', ['--bogus-json-flag', '--json'], { env });
+      expect(rBadJson.status).toBe(1);
+      expect(JSON.parse(rBadJson.stderr)).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_ARGUMENT' },
+      });
     },
   );
 });

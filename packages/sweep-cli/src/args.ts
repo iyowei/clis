@@ -30,6 +30,8 @@ export interface CliOptions {
   config?: string;
   /** `--lang` 单次语言覆盖 */
   lang?: LangPreference;
+  /** 以结构化 JSON 格式输出 (面向脚本与 AI Agent) */
+  json: boolean;
   /** `lang` 子命令参数 */
   langArgs?: string[];
   /** `update` 子命令透传参数 (由 @iyowei/cli-updater 统一解析) */
@@ -131,8 +133,22 @@ function validateSubcommandFlags(
   return null;
 }
 
+function peelSubJson(args: string[]): { json: boolean; clean: string[] } {
+  const dashIdx = args.indexOf('--');
+  const preDash = dashIdx === -1 ? args : args.slice(0, dashIdx);
+  const postDash = dashIdx === -1 ? [] : args.slice(dashIdx);
+  const json = preDash.includes('--json');
+  return {
+    json,
+    clean: json
+      ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
+      : args,
+  };
+}
+
 export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
   if (argv[0] === 'update') {
+    const peeled = peelSubJson(argv.slice(1));
     return {
       ok: true,
       options: {
@@ -142,13 +158,15 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
         defaultConfig: false,
         exclude: [],
         include: [],
-        updateArgs: argv.slice(1),
+        json: peeled.json,
+        updateArgs: peeled.clean,
         help: false,
         version: false,
       },
     };
   }
   if (argv[0] === 'lang') {
+    const peeled = peelSubJson(argv.slice(1));
     return {
       ok: true,
       options: {
@@ -158,7 +176,8 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
         defaultConfig: false,
         exclude: [],
         include: [],
-        langArgs: argv.slice(1),
+        json: peeled.json,
+        langArgs: peeled.clean,
         help: false,
         version: false,
       },
@@ -172,6 +191,7 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
     defaultConfig: false,
     exclude: [],
     include: [],
+    json: false,
     help: false,
     version: false,
   };
@@ -190,6 +210,10 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
     }
     if (arg === '--default') {
       options.defaultConfig = true;
+      continue;
+    }
+    if (arg === '--json') {
+      options.json = true;
       continue;
     }
     if (arg === '--help' || arg === '-h') {

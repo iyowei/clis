@@ -125,6 +125,10 @@ function buildCatalogEn(configPath: string): SweepHelpCatalog {
         arg: '<lang>',
         desc: 'Override language for this run (system | en | zh)',
       },
+      {
+        flag: '--json',
+        desc: 'Emit structured JSON output (for scripts & agents)',
+      },
     ],
     metaOptions: [
       { flag: '-V, --version', desc: 'Print current version' },
@@ -247,6 +251,10 @@ function buildCatalogZh(configPath: string): SweepHelpCatalog {
         flag: '--lang',
         arg: '<lang>',
         desc: '单次覆盖显示语言 (system | en | zh)',
+      },
+      {
+        flag: '--json',
+        desc: '以结构化 JSON 格式输出结果 (便于脚本与 AI 集成)',
       },
     ],
     metaOptions: [

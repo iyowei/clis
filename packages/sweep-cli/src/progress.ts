@@ -236,3 +236,30 @@ export function createSweepProgress(
     },
   };
 }
+
+/** 挂接 SIGINT 中断信号并在收尾时幂等停止进度条; 连按两次 SIGINT 立即以 130 退出。 */
+export async function runWithInterrupt<T>(
+  progress: SweepProgress,
+  onInterrupted: () => void,
+  execute: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let sigintCount = 0;
+  const onSigint = (): void => {
+    sigintCount += 1;
+    onInterrupted();
+    progress.stop();
+    if (sigintCount >= 2) {
+      if (process.stderr.isTTY === true) process.stderr.write('\n');
+      process.exit(130);
+    }
+    controller.abort();
+  };
+  process.on('SIGINT', onSigint);
+  try {
+    return await execute(controller.signal);
+  } finally {
+    process.off('SIGINT', onSigint);
+    progress.stop();
+  }
+}

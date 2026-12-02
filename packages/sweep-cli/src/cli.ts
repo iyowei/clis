@@ -19,6 +19,7 @@ import {
   type SweepPlan,
   type SweepProgressEvent,
   createSweeper,
+  isSweepError,
   isSweepErrorCode,
   mergeNames,
   resolveConfigPath,
@@ -33,27 +34,21 @@ import {
   reportConfig,
   resolveActiveConfig,
 } from './cli-commands.ts';
+import {
+  emitSweepRunOutcome,
+  formatSweepErrorJson,
+  formatSweepPlanJson,
+} from './cli-json.ts';
 import { helpText } from './help.ts';
 import {
   localizePlanTrailer,
   localizeSweepError,
-  localizeSweepReason,
   localizeSweepWarningText,
 } from './i18n-messages.ts';
 import { runMigrationFlow } from './migrate-cli.ts';
-import {
-  abortedUnattemptedCount,
-  toExecuteEntry,
-  toRenderEntry,
-} from './outcome.ts';
-import { createSweepProgress } from './progress.ts';
-import {
-  neutralLine,
-  paint,
-  render,
-  sanitizeOutputLine,
-  statusWarnLine,
-} from './render.ts';
+import { toRenderEntry } from './outcome.ts';
+import { createSweepProgress, runWithInterrupt } from './progress.ts';
+import { paint, render, sanitizeOutputLine, statusWarnLine } from './render.ts';
 
 const RUNTIME_NAME = typeof Bun === 'undefined' ? 'node' : 'bun';
 const runtimeLabel = `${RUNTIME_NAME} ${
@@ -69,7 +64,16 @@ function print(line: string): void {
   process.stdout.write(`${line}\n`);
 }
 
-function warn(line: string, stderrColor: boolean): void {
+function warn(
+  line: string,
+  stderrColor: boolean,
+  json = false,
+  code = 'SWEEP_ERROR',
+): void {
+  if (json) {
+    process.stderr.write(`${formatSweepErrorJson(code, line)}\n`);
+    return;
+  }
   const text = sanitizeOutputLine(line);
   process.stderr.write(
     stderrColor ? `${paint('✗', '1;31', stderrColor)} ${text}\n` : `${text}\n`,
@@ -85,32 +89,6 @@ function emitCancelLine(line: string, stderrColor: boolean): void {
   process.stderr.write(
     `${clear}${statusWarnLine(sanitizeOutputLine(line), stderrColor)}\n`,
   );
-}
-
-async function runWithInterrupt<T>(
-  progress: ReturnType<typeof createSweepProgress>,
-  onInterrupted: () => void,
-  execute: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const controller = new AbortController();
-  let sigintCount = 0;
-  const onSigint = (): void => {
-    sigintCount += 1;
-    onInterrupted();
-    progress.stop();
-    if (sigintCount >= 2) {
-      if (process.stderr.isTTY === true) process.stderr.write('\n');
-      process.exit(130);
-    }
-    controller.abort();
-  };
-  process.on('SIGINT', onSigint);
-  try {
-    return await execute(controller.signal);
-  } finally {
-    process.off('SIGINT', onSigint);
-    progress.stop();
-  }
 }
 
 function readCliVersion(): string {
@@ -148,6 +126,7 @@ async function sweep(
   const runtime = process.stdout.isTTY === true ? runtimeLabel : undefined;
   const progress = createSweepProgress({
     enabled:
+      !options.json &&
       process.stderr.isTTY === true &&
       process.env.TERM?.toLowerCase() !== 'dumb',
     color: colors.stderr,
@@ -155,15 +134,18 @@ async function sweep(
     locale,
   });
 
+  const collectedWarnings: string[] = [];
   let interrupted = false;
   const onProgress = (event: SweepProgressEvent): void => {
     if (interrupted) return;
     if (event.kind === 'warning') {
+      const msg = localizeSweepWarningText(event.warning.message, locale);
+      if (options.json) {
+        collectedWarnings.push(msg);
+        return;
+      }
       progress.suspend();
-      warn(
-        localizeSweepWarningText(event.warning.message, locale),
-        colors.stderr,
-      );
+      warn(msg, colors.stderr);
       progress.resume();
       return;
     }
@@ -223,6 +205,10 @@ async function sweep(
     } catch (error) {
       return reportCancelled(error);
     }
+    if (options.json) {
+      print(formatSweepPlanJson(plan, collectedWarnings, locale));
+      return 0;
+    }
     print(
       render({
         mode: 'preview',
@@ -253,68 +239,28 @@ async function sweep(
     return reportCancelled(error);
   }
 
-  if (report.status === 'rejected') {
-    const rejected = report.validation?.rejected ?? [];
-    warn(
-      t(
-        locale,
-        `整批拒绝: ${rejected.length} 个目标未通过安全闸, 未执行任何删除`,
-        `Batch rejected: ${rejected.length} target(s) failed safety guard; nothing was deleted`,
-      ),
-      colors.stderr,
-    );
-    for (const item of rejected) {
-      const reason = localizeSweepReason(item.message, locale);
-      process.stderr.write(
-        `${neutralLine(sanitizeOutputLine(`${item.target} (${reason})`), colors.stderr)}\n`,
-      );
-    }
-    return 1;
-  }
-
-  print(
-    render({
-      mode: 'execute',
-      roots: report.plan.roots,
-      entries: report.entries.map((e) => toExecuteEntry(e, locale)),
-      color: colors.stdout,
-      home,
-      releasedBytes: report.releasedBytes,
-      notes: nameNotesOf(report.plan),
-      runtime,
-      trailer: localizePlanTrailer(report.plan.trailer, locale),
-      locale,
-    }),
-  );
-
-  const summary = summarizeReport(report);
-  if (report.removal?.aborted !== undefined) {
-    const unattempted = abortedUnattemptedCount(report, summary);
-    const reason = localizeSweepReason(report.removal.aborted.message, locale);
-    warn(
-      t(locale, `整批中止: ${reason}`, `Batch aborted: ${reason}`),
-      colors.stderr,
-    );
-    process.stderr.write(
-      `${neutralLine(
-        t(
-          locale,
-          `本轮未执行删除: ${unattempted} 处`,
-          `Targets left untouched: ${unattempted}`,
-        ),
-        colors.stderr,
-      )}\n`,
-    );
-  }
-
-  return summary.failed === 0 && summary.unprocessed === 0 && !summary.aborted
-    ? 0
-    : 1;
+  return emitSweepRunOutcome({
+    report,
+    summary: summarizeReport(report),
+    collectedWarnings,
+    json: options.json,
+    stdoutColor: colors.stdout,
+    stderrColor: colors.stderr,
+    home,
+    notes: nameNotesOf(report.plan),
+    runtime,
+    locale,
+    print,
+    warn: (line) => warn(line, colors.stderr),
+  });
 }
 
 async function main(): Promise<number> {
   const colors = detectColorChannels();
   const rawArgv = process.argv.slice(2);
+  const dashIdx = rawArgv.indexOf('--');
+  const preDashRaw = dashIdx === -1 ? rawArgv : rawArgv.slice(0, dashIdx);
+  const wantJsonRaw = preDashRaw.includes('--json');
   const home = homedir();
 
   const baseLocale = resolveCliLocale({
@@ -343,6 +289,8 @@ async function main(): Promise<number> {
         `Invalid argument: ${parsed.message} (run 'sweep --help' for usage)`,
       ),
       colors.stderr,
+      wantJsonRaw,
+      'INVALID_ARGUMENT',
     );
     return 1;
   }
@@ -353,13 +301,15 @@ async function main(): Promise<number> {
     flag: options.lang,
     homedir: home,
   }).locale;
+  const emitErr = (line: string, code = 'SWEEP_ERROR') =>
+    warn(line, colors.stderr, options.json, code);
 
   if (options.command === 'lang') {
     const stripped = stripLangArgs(options.langArgs ?? [], {
       fallbackLocale: locale,
     });
     if (stripped.error !== undefined) {
-      warn(stripped.error, colors.stderr);
+      emitErr(stripped.error, 'INVALID_ARGUMENT');
       return 1;
     }
     return runLangCommand({
@@ -367,19 +317,27 @@ async function main(): Promise<number> {
       binName: 'sweep',
       argv: stripped.argv,
       flag: stripped.lang,
+      supportsJson: true,
+      json: options.json,
       color: colors,
       homedir: home,
       out: print,
-      err: (line) => warn(line, colors.stderr),
+      err: options.json
+        ? (line) => process.stderr.write(`${line}\n`)
+        : (line) => warn(line, colors.stderr),
     });
   }
 
   if (options.version) {
-    print(readCliVersion());
+    const version = readCliVersion();
+    print(
+      options.json ? JSON.stringify({ ok: true, version }, null, 2) : version,
+    );
     return 0;
   }
   if (options.help) {
-    print(helpText(colors.stdout, locale));
+    const help = helpText(options.json ? false : colors.stdout, locale);
+    print(options.json ? JSON.stringify({ ok: true, help }, null, 2) : help);
     return 0;
   }
 
@@ -392,6 +350,7 @@ async function main(): Promise<number> {
         toolName: 'sweep',
         entryMetaUrl: import.meta.url,
         argv: options.updateArgs ?? [],
+        json: options.json,
         color: colors,
       });
     }
@@ -406,12 +365,13 @@ async function main(): Promise<number> {
       return await handleInitCommand({
         configPath: resolvedPath.path,
         defaultConfig: options.defaultConfig,
-        interactive: interactive(),
+        interactive: interactive() && !options.json,
+        json: options.json,
         colors,
         home,
         locale,
         print,
-        warn: (line) => warn(line, colors.stderr),
+        warn: (line) => emitErr(line, 'CONFIG_ERROR'),
       });
     }
 
@@ -419,19 +379,41 @@ async function main(): Promise<number> {
       const outcome = await runMigrationFlow({
         resolved: resolvedPath,
         explicit: true,
-        interactive: interactive(),
+        interactive: interactive() && !options.json,
         colors,
         home,
         locale,
-        print,
-        warn: (line) => warn(line, colors.stderr),
-        notice,
+        print: options.json ? () => {} : print,
+        warn: (line) => emitErr(line, 'CONFIG_MIGRATION_FAILED'),
+        notice: options.json ? () => {} : notice,
       });
-      return outcome.state === 'error' ? 1 : 0;
+      if (outcome.state === 'error') return 1;
+      if (options.json) {
+        print(
+          JSON.stringify(
+            {
+              ok: true,
+              state: outcome.state,
+              ...(outcome.state === 'migrated'
+                ? { backupPath: outcome.backupPath, config: outcome.config }
+                : {}),
+            },
+            null,
+            2,
+          ),
+        );
+      }
+      return 0;
     }
 
     if (options.command === 'config') {
-      return await reportConfig(resolvedPath, colors.stdout, print, locale);
+      return await reportConfig(
+        resolvedPath,
+        colors.stdout,
+        print,
+        locale,
+        options.json,
+      );
     }
 
     const resolved = await resolveActiveConfig({
@@ -439,10 +421,10 @@ async function main(): Promise<number> {
       colors,
       home,
       locale,
-      interactive: interactive(),
-      print,
-      warn: (line) => warn(line, colors.stderr),
-      notice,
+      interactive: interactive() && !options.json,
+      print: options.json ? () => {} : print,
+      warn: (line) => emitErr(line, 'CONFIG_ABSENT'),
+      notice: options.json ? () => {} : notice,
     });
     if (resolved.state === 'abort') return resolved.exitCode;
 
@@ -459,8 +441,8 @@ async function main(): Promise<number> {
         )}\n\n`,
       );
     } else if (
-      freshConfig ||
-      (resolved.source === 'migrated' && interactive())
+      !options.json &&
+      (freshConfig || (resolved.source === 'migrated' && interactive()))
     ) {
       print('');
     }
@@ -474,7 +456,8 @@ async function main(): Promise<number> {
       locale,
     );
   } catch (error) {
-    warn(localizeSweepError(error, activeConfigPath, locale), colors.stderr);
+    const code = isSweepError(error) ? error.code : 'SWEEP_ERROR';
+    emitErr(localizeSweepError(error, activeConfigPath, locale), code);
     return 1;
   }
 }

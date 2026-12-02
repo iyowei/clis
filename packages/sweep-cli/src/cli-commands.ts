@@ -98,8 +98,19 @@ export async function reportConfig(
   stdoutColor: boolean,
   print: (line: string) => void,
   locale: Locale = 'zh',
+  json = false,
 ): Promise<number> {
   const exists = await pathExists(resolved.path);
+  if (json) {
+    print(
+      JSON.stringify(
+        { ok: true, source: resolved.source, path: resolved.path, exists },
+        null,
+        2,
+      ),
+    );
+    return 0;
+  }
   const srcLabel =
     locale === 'en'
       ? SOURCE_LABELS_EN[resolved.source]
@@ -141,6 +152,7 @@ export async function handleInitCommand(params: {
   configPath: string;
   defaultConfig: boolean;
   interactive: boolean;
+  json?: boolean;
   colors: ColorChannels;
   home: string;
   locale?: Locale;
@@ -149,6 +161,7 @@ export async function handleInitCommand(params: {
 }): Promise<number> {
   const { configPath, defaultConfig, interactive, colors, home, print, warn } =
     params;
+  const json = params.json === true;
   const locale = params.locale ?? 'zh';
 
   if (defaultConfig) {
@@ -160,29 +173,45 @@ export async function handleInitCommand(params: {
       writeFile: writeConfigFile,
       home,
       locale,
-      interactive,
+      interactive: interactive && !json,
       color: colors.stdout,
-      print,
+      print: json ? () => {} : print,
       warn,
-      confirmOverwrite: interactive
-        ? async (path) => {
-            const io = createReadlineIO(colors.stdout);
-            try {
-              return await io.confirm(
-                t(
-                  locale,
-                  `配置已存在 (${sanitizeLine(path)}), 是否覆盖?`,
-                  `Config already exists (${sanitizeLine(path)}). Overwrite?`,
-                ),
-                false,
-              );
-            } finally {
-              io.close?.();
+      confirmOverwrite:
+        interactive && !json
+          ? async (path) => {
+              const io = createReadlineIO(colors.stdout);
+              try {
+                return await io.confirm(
+                  t(
+                    locale,
+                    `配置已存在 (${sanitizeLine(path)}), 是否覆盖?`,
+                    `Config already exists (${sanitizeLine(path)}). Overwrite?`,
+                  ),
+                  false,
+                );
+              } finally {
+                io.close?.();
+              }
             }
-          }
-        : undefined,
+          : undefined,
     });
     if (result.state === 'conflict') return 1;
+    if (json) {
+      print(
+        JSON.stringify(
+          {
+            ok: true,
+            state: result.state,
+            configPath,
+            ...(result.state === 'written' ? { config: result.config } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      return 0;
+    }
     if (result.state === 'written') {
       print(
         neutralLine(
@@ -202,7 +231,7 @@ export async function handleInitCommand(params: {
     return 0;
   }
 
-  if (!interactive) {
+  if (!interactive || json) {
     warn(
       t(
         locale,
