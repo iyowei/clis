@@ -10,7 +10,7 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
-import { runSelfUpdate } from '@iyowei/cli-updater';
+import type { SelfUpdateRunOptions } from '@iyowei/cli-updater';
 import {
   type FanController,
   type FanDaemonIpc,
@@ -39,14 +39,17 @@ import {
 } from './cli-errors.ts';
 import {
   getActionTitle,
-  getPersistTitle,
   renderWithLiveSettle,
   runWatchLoop,
 } from './cli-helpers.ts';
 import { handleLangSubcommand } from './cli-lang.ts';
 import { GITHUB_URL } from './help-catalog.ts';
 import { helpText } from './help.ts';
-import { renderPersistStatus, renderReport } from './render.ts';
+import { renderReport } from './render.ts';
+import {
+  handlePersistSubcommand,
+  handleUpdateSubcommand,
+} from './update-daemon-sync.ts';
 
 export interface PersistDaemonOps {
   getStatus: () => PersistDaemonStatus;
@@ -60,6 +63,8 @@ export interface CliDeps {
   stateStore?: FanStateStore;
   daemonIpc?: FanDaemonIpc | false;
   persistOps?: PersistDaemonOps;
+  runSelfUpdateFn?: (options: SelfUpdateRunOptions) => Promise<number>;
+  syncDaemonAfterUpdate?: () => PersistDaemonSyncResult;
   stdoutColor?: boolean;
   stderrColor?: boolean;
   out?: (line: string) => void;
@@ -87,15 +92,6 @@ function readCliVersion(): string {
   } catch {
     return 'unknown';
   }
-}
-
-function runPersistAction(
-  persistOps: PersistDaemonOps,
-  action: 'status' | 'install' | 'uninstall',
-): PersistDaemonStatus {
-  if (action === 'install') return persistOps.install();
-  if (action === 'uninstall') return persistOps.uninstall();
-  return persistOps.getStatus();
 }
 
 function resolveFanLocale(
@@ -160,17 +156,17 @@ async function runControllerFlow(ctx: {
   } = ctx;
 
   if (options.command === 'persist') {
-    const action = options.persistAction ?? 'status';
-    const daemonStatus = runPersistAction(persistOps, action);
-    out(
-      renderPersistStatus(daemonStatus, {
-        color: stdoutColor,
-        json: options.json,
-        title: getPersistTitle(action, locale),
-        locale,
-      }),
-    );
-    return 0;
+    return handlePersistSubcommand({
+      action: options.persistAction ?? 'status',
+      getStatus: () => persistOps.getStatus(),
+      install: () => persistOps.install(),
+      uninstall: () => persistOps.uninstall(),
+      ensure: ensureFromOps,
+      json: options.json,
+      stdoutColor,
+      locale,
+      out,
+    });
   }
 
   const isDarwinHost = hostPlatform === 'darwin';
@@ -415,22 +411,24 @@ export async function runCli(
 
   try {
     if (options.command === 'update') {
-      return await runSelfUpdate({
-        binName: 'fan',
-        toolName: 'fan',
-        docsUrl: GITHUB_URL,
+      return await handleUpdateSubcommand({
+        updateArgs: options.updateArgs ?? [],
+        jsonMode: options.json,
         entryMetaUrl: import.meta.url,
-        argv: options.updateArgs ?? [],
-        json: options.json,
-        ...(deps.out !== undefined || deps.err !== undefined
-          ? { io: { out, err } }
-          : {}),
-        color: { stdout: stdoutColor, stderr: stderrColor },
-        deps: {
-          env: env as NodeJS.ProcessEnv,
-          homeDir: deps.homedir,
-          platform: hostPlatform,
-        },
+        hostPlatform,
+        env,
+        homedir: deps.homedir,
+        stdoutColor,
+        stderrColor,
+        locale,
+        hasCustomIo: deps.out !== undefined || deps.err !== undefined,
+        out,
+        err,
+        runSelfUpdateFn: deps.runSelfUpdateFn,
+        getStatus: () => persistOps.getStatus(),
+        ensureInProcess: ensureFromOps,
+        preferInProcess: deps.persistOps !== undefined,
+        customSync: deps.syncDaemonAfterUpdate,
       });
     }
 

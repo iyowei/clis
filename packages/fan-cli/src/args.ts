@@ -24,7 +24,7 @@ import {
 export type { FanSubcommand };
 export { ALL_SUBCOMMANDS, NATIVE_SUBCOMMANDS as SUBCOMMANDS, SUBCOMMAND_SPECS };
 
-export type PersistAction = 'status' | 'install' | 'uninstall';
+export type PersistAction = 'status' | 'install' | 'sync' | 'uninstall';
 
 export interface CliOptions {
   command: FanSubcommand;
@@ -48,6 +48,7 @@ export type ParseResult =
 const PERSIST_ACTIONS: ReadonlySet<string> = new Set([
   'status',
   'install',
+  'sync',
   'uninstall',
 ]);
 
@@ -218,8 +219,8 @@ function consumePositionalToken(
     if (!PERSIST_ACTIONS.has(token)) {
       return t(
         locale,
-        `persist 子命令不支持动作 ${token} (可选: status / install / uninstall)`,
-        `Unsupported 'persist' action "${token}" (expected: status | install | uninstall)`,
+        `persist 子命令不支持动作 ${token} (可选: status / install / sync / uninstall)`,
+        `Unsupported 'persist' action "${token}" (expected: status | install | sync | uninstall)`,
       );
     }
     state.persistAction = token as PersistAction;

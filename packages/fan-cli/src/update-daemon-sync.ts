@@ -1,0 +1,255 @@
+/**
+ * `fan update` 完成后自动同步已安装的 macOS `LaunchDaemon` (`com.iyowei.fan`):
+ * - 仅在 macOS、升级非只读 (`--check`/`-h`/`--help`) 且系统已安装守护时触发;
+ * - 优先拉起刚安装完成的新版本 `fan persist sync --json`, 经 `ensurePersistDaemon()` 按脚本/plist 摘要比对:
+ *   未变化时零 `sudo` 静默跳过, 守护脚本有更新时自动重载并输出单行确认; 同步异常时不破坏已成功的 `fan update` 退出码。
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
+
+import { type Locale, t } from '@iyowei/cli-i18n';
+import { type SelfUpdateRunOptions, runSelfUpdate } from '@iyowei/cli-updater';
+import type { PersistDaemonStatus, PersistDaemonSyncResult } from '@iyowei/fan';
+
+import { getPersistTitle } from './cli-helpers.ts';
+import { GITHUB_URL } from './help-catalog.ts';
+import { paint, renderPersistStatus } from './render.ts';
+
+export interface PostUpdateDaemonSyncInput {
+  exitCode: number;
+  updateArgs: readonly string[];
+  jsonMode: boolean;
+  hostPlatform: NodeJS.Platform;
+  env: Record<string, string | undefined>;
+  stdoutColor: boolean;
+  locale: Locale;
+  out: (line: string) => void;
+  getStatus: () => PersistDaemonStatus;
+  ensureInProcess: () => PersistDaemonSyncResult;
+  preferInProcess: boolean;
+  customSync?: () => PersistDaemonSyncResult;
+}
+
+export function isReadOnlyUpdateArgs(args: readonly string[]): boolean {
+  for (const arg of args) {
+    if (arg === '--') break;
+    if (arg === '--check' || arg === '-h' || arg === '--help') return true;
+  }
+  return false;
+}
+
+function isLocalNodeModulesBin(dir: string): boolean {
+  return /(?:^|[\\/])node_modules[\\/]\.bin$/i.test(dir.replace(/[\\/]+$/, ''));
+}
+
+function resolveInstalledFanBin(
+  env: Record<string, string | undefined>,
+): string | null {
+  const pathVal = env.PATH ?? '';
+  for (const rawDir of pathVal.split(delimiter)) {
+    const dir = rawDir.trim();
+    if (dir === '' || !isAbsolute(dir) || isLocalNodeModulesBin(dir)) continue;
+    const candidate = join(dir, 'fan');
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // ignore unreadable path entry
+    }
+  }
+  return null;
+}
+
+function invokeFreshBinarySync(
+  env: Record<string, string | undefined>,
+): { ok: true; action: PersistDaemonSyncResult['action'] } | { ok: false } {
+  const fanBin = resolveInstalledFanBin(env);
+  if (fanBin === null) return { ok: false };
+  const res = spawnSync(fanBin, ['persist', 'sync', '--json'], {
+    encoding: 'utf8',
+    stdio: ['inherit', 'pipe', 'pipe'],
+    timeout: 60_000,
+    env: env as NodeJS.ProcessEnv,
+  });
+  if (res.error !== undefined || res.status !== 0) return { ok: false };
+  try {
+    const parsed = JSON.parse((res.stdout ?? '').trim()) as {
+      action?: unknown;
+    };
+    if (
+      parsed.action === 'installed' ||
+      parsed.action === 'updated' ||
+      parsed.action === 'unchanged'
+    ) {
+      return { ok: true, action: parsed.action };
+    }
+  } catch {
+    // ignore malformed output
+  }
+  return { ok: false };
+}
+
+/** 升级成功后按需自动同步后台守护进程 (零噪声、非致命、永不覆盖已成功的升级退出码) */
+export function syncInstalledDaemonAfterUpdate(
+  input: PostUpdateDaemonSyncInput,
+): void {
+  if (
+    input.exitCode !== 0 ||
+    input.hostPlatform !== 'darwin' ||
+    isReadOnlyUpdateArgs(input.updateArgs)
+  ) {
+    return;
+  }
+
+  let installed = false;
+  try {
+    installed = input.getStatus().installed;
+  } catch {
+    return;
+  }
+  if (!installed) return;
+
+  let outcome:
+    { ok: true; action: PersistDaemonSyncResult['action'] } | { ok: false };
+  try {
+    if (input.customSync !== undefined) {
+      outcome = { ok: true, action: input.customSync().action };
+    } else if (input.preferInProcess) {
+      outcome = { ok: true, action: input.ensureInProcess().action };
+    } else {
+      outcome = invokeFreshBinarySync(input.env);
+    }
+  } catch {
+    outcome = { ok: false };
+  }
+
+  if (input.jsonMode) return;
+
+  if (!outcome.ok) {
+    input.out(
+      paint(
+        t(
+          input.locale,
+          '提示: 已安装后台守护 (com.iyowei.fan) 暂未完成同步, 下次调速写入或运行 fan persist sync 将自动对齐。',
+          "Note: Installed daemon (com.iyowei.fan) could not sync now; next write or 'fan persist sync' will align it.",
+        ),
+        '33',
+        input.stdoutColor,
+      ),
+    );
+    return;
+  }
+
+  if (outcome.action === 'updated' || outcome.action === 'installed') {
+    const check = paint('✓', '32', input.stdoutColor);
+    input.out(
+      t(
+        input.locale,
+        `已自动同步后台守护进程 (com.iyowei.fan) ${check}`,
+        `Synced background daemon (com.iyowei.fan) ${check}`,
+      ),
+    );
+  }
+}
+
+/** 统一编排 `fan update` 与升级后的后台守护按需同步 */
+export async function handleUpdateSubcommand(input: {
+  updateArgs: readonly string[];
+  jsonMode: boolean;
+  entryMetaUrl: string;
+  hostPlatform: NodeJS.Platform;
+  env: Record<string, string | undefined>;
+  homedir?: string;
+  stdoutColor: boolean;
+  stderrColor: boolean;
+  locale: Locale;
+  hasCustomIo: boolean;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  runSelfUpdateFn?: (options: SelfUpdateRunOptions) => Promise<number>;
+  getStatus: () => PersistDaemonStatus;
+  ensureInProcess: () => PersistDaemonSyncResult;
+  preferInProcess: boolean;
+  customSync?: () => PersistDaemonSyncResult;
+}): Promise<number> {
+  const selfUpdater = input.runSelfUpdateFn ?? runSelfUpdate;
+  const code = await selfUpdater({
+    binName: 'fan',
+    toolName: 'fan',
+    docsUrl: GITHUB_URL,
+    locale: input.locale,
+    entryMetaUrl: input.entryMetaUrl,
+    argv: input.updateArgs,
+    json: input.jsonMode,
+    ...(input.hasCustomIo ? { io: { out: input.out, err: input.err } } : {}),
+    color: { stdout: input.stdoutColor, stderr: input.stderrColor },
+    deps: {
+      env: input.env as NodeJS.ProcessEnv,
+      homeDir: input.homedir,
+      platform: input.hostPlatform,
+    },
+  });
+  syncInstalledDaemonAfterUpdate({
+    exitCode: code,
+    updateArgs: input.updateArgs,
+    jsonMode: input.jsonMode,
+    hostPlatform: input.hostPlatform,
+    env: input.env,
+    stdoutColor: input.stdoutColor,
+    locale: input.locale,
+    out: input.out,
+    getStatus: input.getStatus,
+    ensureInProcess: input.ensureInProcess,
+    preferInProcess: input.preferInProcess,
+    customSync: input.customSync,
+  });
+  return code;
+}
+
+/** 统一编排 `fan persist [status|install|sync|uninstall]` 动作 */
+export function handlePersistSubcommand(ctx: {
+  action: 'status' | 'install' | 'sync' | 'uninstall';
+  getStatus: () => PersistDaemonStatus;
+  install: () => PersistDaemonStatus;
+  uninstall: () => PersistDaemonStatus;
+  ensure: () => PersistDaemonSyncResult;
+  json: boolean;
+  stdoutColor: boolean;
+  locale: Locale;
+  out: (line: string) => void;
+}): number {
+  const { action, json, stdoutColor, locale, out } = ctx;
+  if (action === 'sync') {
+    const synced = ctx.ensure();
+    out(
+      json
+        ? JSON.stringify({ ...synced.status, action: synced.action }, null, 2)
+        : renderPersistStatus(synced.status, {
+            color: stdoutColor,
+            json: false,
+            title: getPersistTitle('sync', locale),
+            locale,
+          }),
+    );
+    return 0;
+  }
+  let daemonStatus: PersistDaemonStatus;
+  if (action === 'install') {
+    daemonStatus = ctx.install();
+  } else if (action === 'uninstall') {
+    daemonStatus = ctx.uninstall();
+  } else {
+    daemonStatus = ctx.getStatus();
+  }
+  out(
+    renderPersistStatus(daemonStatus, {
+      color: stdoutColor,
+      json,
+      title: getPersistTitle(action, locale),
+      locale,
+    }),
+  );
+  return 0;
+}

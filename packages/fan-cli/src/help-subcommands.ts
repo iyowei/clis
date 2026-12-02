@@ -10,7 +10,7 @@ import { resolveSimpleSubcommandCatalog } from './help-subcommands-simple.ts';
 const PERSIST_ZH: HelpCatalog = {
   subtitle: '持久化守护服务管理 (LaunchDaemon)',
   summary: '管理开机与睡眠/开盖自动恢复服务 (持久化 set/max/min 会自动安装)。',
-  usageArgs: ['persist [status|install|uninstall]', 'persist [选项]'],
+  usageArgs: ['persist [status|install|sync|uninstall]', 'persist [选项]'],
   sections: {
     usage: '用法',
     subcommands: '动作',
@@ -23,6 +23,7 @@ const PERSIST_ZH: HelpCatalog = {
   subcommands: [
     { name: 'status', desc: '查看守护状态与文件路径 (默认, 无需 sudo)' },
     { name: 'install', desc: '安装或修复守护脚本并启动服务 (需 sudo)' },
+    { name: 'sync', desc: '按需幂等同步守护脚本 (未变更时零 sudo)' },
     { name: 'uninstall', desc: '卸载守护并切回 auto (state.json 预设保留)' },
   ],
   options: [
@@ -55,7 +56,7 @@ const PERSIST_EN: HelpCatalog = {
   subtitle: 'Persistence Daemon (LaunchDaemon)',
   summary:
     'Manages boot/wake restore service (auto-installed on persisted set/max/min).',
-  usageArgs: ['persist [status|install|uninstall]', 'persist [options]'],
+  usageArgs: ['persist [status|install|sync|uninstall]', 'persist [options]'],
   sections: {
     usage: 'Usage',
     subcommands: 'Actions',
@@ -68,6 +69,7 @@ const PERSIST_EN: HelpCatalog = {
   subcommands: [
     { name: 'status', desc: 'Show install/run status and paths (no sudo)' },
     { name: 'install', desc: 'Install/repair daemon and load service (sudo)' },
+    { name: 'sync', desc: 'Idempotently sync daemon if changed (0 sudo ok)' },
     {
       name: 'uninstall',
       desc: 'Unload daemon & release fans (keeps state.json)',

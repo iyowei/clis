@@ -188,3 +188,116 @@ describe('fan-cli 本地守护 IPC 路由与 fail-closed 错误面', () => {
     expect(parsedEn.error.message).toContain('/tmp/rogue.sock');
   });
 });
+
+describe('fan persist sync 与 fan update 升级后守护自动同步', () => {
+  test('persist sync --json 返回 action, update 在已装守护且变更时自动同步、未变更静默、未装或 --check 不触碰、失败非致命', async () => {
+    const syncOut: string[] = [];
+    const syncCode = await runCli(['persist', 'sync', '--json'], {
+      persistOps: makeStubPersistOps(),
+      platform: 'darwin',
+      locale: 'zh',
+      stdoutColor: false,
+      stderrColor: false,
+      out: (l) => syncOut.push(l),
+      err: () => {},
+    });
+    expect(syncCode).toBe(0);
+    expect(JSON.parse(syncOut.join('\n')).action).toBe('unchanged');
+
+    // 1. 已安装守护且守护脚本有变更 -> 自动同步并输出确认
+    let ensureCalls = 0;
+    const updOut: string[] = [];
+    const stubStatus = makeStubPersistOps().getStatus();
+    const updCode = await runCli(['update'], {
+      platform: 'darwin',
+      locale: 'zh',
+      stdoutColor: false,
+      stderrColor: false,
+      out: (l) => updOut.push(l),
+      err: () => {},
+      runSelfUpdateFn: async () => 0,
+      persistOps: {
+        ...makeStubPersistOps(),
+        ensure: () => {
+          ensureCalls += 1;
+          return { action: 'updated', status: stubStatus };
+        },
+      },
+    });
+    expect(updCode).toBe(0);
+    expect(ensureCalls).toBe(1);
+    expect(updOut.join('\n')).toContain('已自动同步后台守护进程');
+
+    // 2. 已安装守护但无变更 -> 零噪声静默
+    const quietOut: string[] = [];
+    const quietCode = await runCli(['update'], {
+      platform: 'darwin',
+      locale: 'zh',
+      stdoutColor: false,
+      stderrColor: false,
+      out: (l) => quietOut.push(l),
+      err: () => {},
+      runSelfUpdateFn: async () => 0,
+      persistOps: makeStubPersistOps(),
+    });
+    expect(quietCode).toBe(0);
+    expect(quietOut).toEqual([]);
+
+    // 3. --check 或未安装守护 -> 完全不触碰同步
+    let untouched = 0;
+    await runCli(['update', '--check'], {
+      platform: 'darwin',
+      locale: 'zh',
+      stdoutColor: false,
+      stderrColor: false,
+      out: () => {},
+      err: () => {},
+      runSelfUpdateFn: async () => 0,
+      persistOps: {
+        ...makeStubPersistOps(),
+        ensure: () => {
+          untouched += 1;
+          return { action: 'updated', status: stubStatus };
+        },
+      },
+    });
+    await runCli(['update'], {
+      platform: 'darwin',
+      locale: 'zh',
+      stdoutColor: false,
+      stderrColor: false,
+      out: () => {},
+      err: () => {},
+      runSelfUpdateFn: async () => 0,
+      persistOps: {
+        ...makeStubPersistOps(),
+        getStatus: () => ({ ...stubStatus, installed: false, running: false }),
+        ensure: () => {
+          untouched += 1;
+          return { action: 'installed', status: stubStatus };
+        },
+      },
+    });
+    expect(untouched).toBe(0);
+
+    // 4. 守护同步失败 (如取消 sudo) -> 非致命, 仍返回退出码 0 并给温和提示
+    const failOut: string[] = [];
+    const failCode = await runCli(['update'], {
+      platform: 'darwin',
+      locale: 'zh',
+      stdoutColor: false,
+      stderrColor: false,
+      out: (l) => failOut.push(l),
+      err: () => {},
+      runSelfUpdateFn: async () => 0,
+      persistOps: {
+        ...makeStubPersistOps(),
+        ensure: () => {
+          throw new Error('sudo cancelled');
+        },
+      },
+    });
+    expect(failCode).toBe(0);
+    expect(failOut.join('\n')).toContain('暂未完成同步');
+  });
+});

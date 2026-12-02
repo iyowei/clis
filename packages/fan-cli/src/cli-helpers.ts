@@ -177,12 +177,14 @@ export function getActionTitle(
 }
 
 export function getPersistTitle(
-  action: 'status' | 'install' | 'uninstall',
+  action: 'status' | 'install' | 'sync' | 'uninstall',
   locale: Locale,
 ): string {
   switch (action) {
     case 'install':
       return t(locale, '已安装持久化守护服务', 'Persistence Daemon Installed');
+    case 'sync':
+      return t(locale, '已同步持久化守护服务', 'Persistence Daemon Synced');
     case 'uninstall':
       return t(locale, '已卸载持久化守护服务', 'Persistence Daemon Removed');
     default:

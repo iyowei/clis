@@ -65,6 +65,11 @@ describe('parseArgs 正常路由', () => {
       persistAction: 'install',
       json: true,
     });
+    expectParsed(['persist', 'sync', '--json'], {
+      command: 'persist',
+      persistAction: 'sync',
+      json: true,
+    });
     expectParsed(['persist', 'uninstall'], {
       command: 'persist',
       persistAction: 'uninstall',

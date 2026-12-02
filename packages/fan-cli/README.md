@@ -126,6 +126,7 @@ fan max --no-save
 fan apply
 fan persist status
 fan persist install
+fan persist sync
 fan persist uninstall
 
 # Full reset back to stock macOS control & cleanup
@@ -140,7 +141,7 @@ fan lang zh
 fan lang system
 fan status --lang en
 
-# Print version / help, or self-update (global installs update in place; source dev symlinks unlink and switch to global)
+# Print version / help, or self-update (auto-syncs installed LaunchDaemon when needed)
 fan --version
 fan --help
 fan update --check
@@ -149,7 +150,7 @@ fan update
 
 > **Language**: `fan` automatically detects your macOS system UI language (`system` by default) and supports independent per-tool customization via `fan lang <system|en|zh>` (`~/.config/fan/lang.json`), per-run `--lang <system|en|zh>`, or `FAN_LANG` / `CLIS_LANG`.
 
-> **Tip**: No third-party fan app (such as `Macs Fan Control`) is required. Running `fan set` / `fan max` / `fan min` persists your preset by default and keeps the `com.iyowei.fan` `LaunchDaemon` installed and synced: `set` and `min` act as a thermal-safe speed floor by default (ramping above your floor when SoC die temperatures exceed `65°C` and gliding back down to your floor as it cools), releases fans to `auto` on non-docked lid close, sleep, and headless `DarkWake` (preserving speeds in docked external-display clamshell mode), restores `state.json` on boot and full wake / lid open, and respects `--once` temporary overrides. If you previously installed a GUI fan controller and left it running in the background with a fixed preset, quit it first so it does not overwrite `fan` CLI targets.
+> **Tip**: No third-party fan app (such as `Macs Fan Control`) is required. Running `fan set` / `fan max` / `fan min` / `fan auto` persists your preset by default and keeps the `com.iyowei.fan` `LaunchDaemon` installed and synced: `set` and `min` act as a thermal-safe speed floor by default (ramping above your floor when SoC die temperatures exceed `65°C` and gliding back down to your floor as it cools), releases fans to `auto` on non-docked lid close, sleep, and headless `DarkWake` (preserving speeds in docked external-display clamshell mode), restores `state.json` on boot and full wake / lid open, and respects `--once` temporary overrides. If you previously installed a GUI fan controller and left it running in the background with a fixed preset, quit it first so it does not overwrite `fan` CLI targets.
 
 > **`--json` shapes & `--` separator**:
 >

@@ -126,6 +126,7 @@ fan max --no-save
 fan apply
 fan persist status
 fan persist install
+fan persist sync
 fan persist uninstall
 
 # 彻底恢复出厂自动温控并移除后台守护与配置 (可选删除遗留配置与日志)
@@ -140,7 +141,7 @@ fan lang zh
 fan lang system
 fan status --lang en
 
-# 查看版本 / 帮助或自更新 (全局态原地升级; 源码软链态自动卸载软链并重装全局最新版)
+# 查看版本 / 帮助或自更新 (全局态原地升级并自动同步已装守护; 源码软链态自动卸载软链并重装全局最新版)
 fan --version
 fan --help
 fan update --check

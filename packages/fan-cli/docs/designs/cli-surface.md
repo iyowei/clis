@@ -11,9 +11,9 @@
 - `fan min`: 将目标风扇设为各自最小起转下限 (`minRpm`, 保持最低转速运转而不会停转; 停转恢复请用 `fan auto`; 默认保底下限并随高温自动提速, 传 `--fixed` 锁定最低转速), 默认自动记住并确保后台守护就绪。
 - `fan auto`: 将目标风扇恢复为系统自动温控 (空闲可降至 `0 RPM` 停转; 按代际重置 `F{i}md` / `F{i}Md` + `Ftst` 或 `FS! `), 并更新持久化状态为 `auto`。
 - `fan apply`: 立即读取 `/Library/Application Support/iyowei-fan/state.json` 并应用至全部对应风扇。
-- `fan persist [status|install|uninstall]`: 查看、安装或卸载系统级 `LaunchDaemon` (`com.iyowei.fan`), 负责开机/唤醒恢复、合盖/睡眠自动停转与受控本地 Unix Socket IPC (`/Library/Application Support/iyowei-fan/fan.sock`, 守护就绪后日常调速免重复 `sudo`; `fan persist --help` 附带完整系统路径与卸载清理流程)。
+- `fan persist [status|install|sync|uninstall]`: 查看、安装、按需幂等同步或卸载系统级 `LaunchDaemon` (`com.iyowei.fan`), 负责开机/唤醒恢复、合盖/睡眠自动停转与受控本地 Unix Socket IPC (`/Library/Application Support/iyowei-fan/fan.sock`, 守护就绪后日常调速免重复 `sudo`; `fan persist --help` 附带完整系统路径与卸载清理流程)。
 - `fan lang [system|en|zh]`: 查看或独立持久化 `fan` 的显示语言偏好 (`~/.config/fan/lang.json`, 默认 `system` 自动探测 macOS 系统首选语言; 支持前置 `--lang` 与 `--json`)。
-- `fan update`: 委托 `@iyowei/cli-updater` 执行跨包管理器自更新 (支持前置 `--lang` 与 `--json`)。
+- `fan update`: 委托 `@iyowei/cli-updater` 执行跨包管理器自更新 (支持前置 `--lang` 与 `--json`; 真实升级完成后自动清理遗留源码软链, 且在 macOS 已装守护时自动按需同步后台守护脚本)。
 
 ## 2. 选项
 
