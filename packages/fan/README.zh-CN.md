@@ -46,6 +46,18 @@ try {
 }
 ```
 
+## 公开 API 概览
+
+| 导出                                                                                                 | 用途                                                                                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createFanController(options?)`                                                                      | 创建带 `status` / `set` / `max` / `min` / `auto` / `apply` 的控制器 (可注入 `transport` / `stateStore` / `daemonIpc` / `ensureDaemon` / `platform`; 守护 IPC 就绪时免密走本地 Socket, 持久化写入前先校验 `state.json`, 异常 Socket 严格 fail-closed) |
+| `createAppleSmcTransport(overrides?)`                                                                | 基于 `/usr/bin/python3` 与 `/usr/bin/sudo` 的 macOS AppleSMC IOKit 底层传输                                                                                                                                                                          |
+| `createMacOsDaemonIpc(deps?)` / `resolveDaemonSocketPath` / `isIpcUnavailableError`                  | 面向 root `LaunchDaemon` 的免密本地 Unix Domain Socket IPC 客户端 (协议 `v=1` 严格白名单、root 属主与 `getpeereid` 双向验真)                                                                                                                         |
+| `readPersistedState` / `mergePersistedState` / `createMacOsFanStateStore`                            | 拒绝符号链接的 `state.json` v1 读写原语与 macOS root 共享存储                                                                                                                                                                                        |
+| `ensurePersistDaemon` / `getPersistDaemonStatus` / `installPersistDaemon` / `uninstallPersistDaemon` | 幂等同步与管理 `com.iyowei.fan` `LaunchDaemon` 及本地 IPC Socket (合盖/睡眠停转 + 开机/唤醒恢复; 暴露 `socketPath` / `ipcReady` / `stateError`)                                                                                                      |
+| `parseSpeedSpec(input)` / `resolveTargetRpm(fan, spec)` / `computePercent(...)`                      | 纯函数转速/百分比解析、限幅与区间换算                                                                                                                                                                                                                |
+| `FanError` / `isFanError(value)`                                                                     | 结构化领域错误与 `FanErrorCode` (`UNSUPPORTED_PLATFORM` / `SMC_UNAVAILABLE` / `SMC_COMMAND_FAILED` / `INVALID_FAN_INDEX` / `INVALID_SPEED` / `PERMISSION_DENIED` / `STATE_CORRUPT` / `DAEMON_FAILED`)                                                |
+
 ## 文档入口
 
 - [开发指南](https://github.com/iyowei/clis/blob/main/docs/development.md)
