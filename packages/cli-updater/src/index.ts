@@ -15,6 +15,8 @@ export {
   type DetectOriginInput,
   type EphemeralRunner,
   type GlobalRootMap,
+  HOMEBREW_RECEIPT_FILE,
+  type HomebrewOrigin,
   type InstallOrigin,
   type PackageManager,
   type ProjectPackageManager,
@@ -24,6 +26,7 @@ export {
   detectInstallOriginFromPath,
   isWithinDir,
   normalizeSlashes,
+  parseHomebrewReceiptTap,
   parseStandaloneInstallMarker,
   safeRealpath,
 } from './detect.ts';

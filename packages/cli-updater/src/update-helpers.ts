@@ -48,6 +48,7 @@ export interface OriginResolveDeps {
   pathExists?: (path: string) => boolean;
   isFile?: (path: string) => boolean;
   readText?: (path: string) => string | null;
+  realpath?: (path: string) => string;
   probeRoots?: () => GlobalRootMap;
   spawnFn?: SpawnLike;
 }
@@ -140,6 +141,7 @@ const ORIGIN_REASON_EN: Readonly<Record<string, string>> = {
   '位于 pnpm dlx 临时缓存目录': 'pnpm dlx cache',
   '位于 yarn dlx 临时执行目录': 'yarn dlx cache',
   '位于 Deno npm 缓存目录 (/deno/npm/)': 'Deno npm cache (/deno/npm/)',
+  '命中 Homebrew Cellar 安装目录': 'Homebrew Cellar directory',
 };
 
 function translateOriginReason(reason: string): string {
@@ -162,6 +164,8 @@ export function describeOrigin(
         return `${origin.pm} global install (${translateOriginReason(origin.reason)})`;
       case 'standalone':
         return `standalone script install (${origin.packageRoot})`;
+      case 'homebrew':
+        return `Homebrew (${origin.formulaRef})`;
       case 'ephemeral':
         return `${origin.runner} temporary run (${translateOriginReason(origin.reason)})`;
       case 'source':
@@ -179,6 +183,8 @@ export function describeOrigin(
       return `${origin.pm} 全局安装 (${origin.reason})`;
     case 'standalone':
       return `独立脚本安装 (${origin.packageRoot})`;
+    case 'homebrew':
+      return `Homebrew 安装 (${origin.formulaRef})`;
     case 'ephemeral':
       return `${origin.runner} 临时运行 (${origin.reason})`;
     case 'source':
@@ -219,6 +225,18 @@ export function warnCrossPmOverride(
           locale,
           `注意: 当前运行在独立脚本安装目录 (${sanitize(origin.packageRoot)}), 通过 ${targetPm} 全局安装会产生独立全局副本, 请核对 PATH 优先级避免版本阴影!`,
           `Note: Currently installed via standalone script (${sanitize(origin.packageRoot)}); installing globally via ${targetPm} creates a separate global copy.`,
+        ),
+      ),
+    );
+    return;
+  }
+  if (origin.kind === 'homebrew') {
+    io.out(
+      ui.warn(
+        t(
+          locale,
+          `注意: 当前命令实际由 Homebrew 安装 (${sanitize(origin.formulaRef)}), 改用 ${targetPm} 全局安装会产生双份副本, PATH 靠前的副本可能遮蔽新版本!`,
+          `Note: Currently installed via Homebrew (${sanitize(origin.formulaRef)}); installing globally via ${targetPm} creates a second copy that may be shadowed in PATH.`,
         ),
       ),
     );
@@ -268,6 +286,7 @@ export function resolveOrigin(
     env,
     pathExists,
     readText: deps.readText,
+    realpath: deps.realpath,
   });
 
   const needsDynamicProbe =
@@ -421,7 +440,9 @@ export function verifyPostUpgrade(input: PostUpgradeCheckInput): void {
   const mismatchPm =
     binOrigin.kind === 'global' && binOrigin.pm !== input.targetPm;
   const shadowedBySourceOrStandalone =
-    binOrigin.kind === 'source' || binOrigin.kind === 'standalone';
+    binOrigin.kind === 'source' ||
+    binOrigin.kind === 'standalone' ||
+    binOrigin.kind === 'homebrew';
 
   if (
     pointsToStaleOldRoot ||

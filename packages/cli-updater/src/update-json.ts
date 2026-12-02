@@ -176,7 +176,7 @@ export function resolveUpdateTargetState(input: TargetStateInput): {
         })
       : [];
   const shadowLinks =
-    origin.kind === 'global'
+    origin.kind === 'global' || origin.kind === 'homebrew'
       ? findShadowSourceLinksInPath({
           binName,
           platform,
@@ -239,6 +239,11 @@ export function formatSelfUpdateJsonResult(
   const messages = ctx.capturedOut.map((l) => l.trim()).filter((l) => l !== '');
   const errors = ctx.capturedErr.map((l) => l.trim()).filter((l) => l !== '');
 
+  const homebrewMeta =
+    ctx.origin.kind === 'homebrew'
+      ? { homebrewFormula: ctx.origin.formulaRef }
+      : {};
+
   if (exitCode !== 0) {
     return {
       channel: 'err',
@@ -252,6 +257,7 @@ export function formatSelfUpdateJsonResult(
         packageName: ctx.packageName,
         currentVersion: ctx.currentVersion,
         origin: ctx.origin.kind,
+        ...homebrewMeta,
         packageManager: ctx.targetPm ?? null,
         registry: resolvedReg,
         messages,
@@ -271,6 +277,7 @@ export function formatSelfUpdateJsonResult(
         ...(latestVersion !== undefined ? { latestVersion } : {}),
         ...(updateAvailable !== undefined ? { updateAvailable } : {}),
         origin: ctx.origin.kind,
+        ...homebrewMeta,
         packageManager: ctx.targetPm ?? null,
         isSourceSymlink: ctx.isSourceSymlink,
         registry: resolvedReg,

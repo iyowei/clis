@@ -6,6 +6,10 @@ import { type Locale, t } from '@iyowei/cli-i18n';
 import { type UpdateOptions } from './args.ts';
 import { type InstallOrigin, type PackageManager } from './detect.ts';
 import { formatUpgradeDisplayCommand } from './executor.ts';
+import {
+  formatHomebrewUpgradeCommand,
+  performHomebrewUpgrade,
+} from './homebrew-flow.ts';
 import { emitCheckUpgradeHint } from './non-global-flow.ts';
 import { type FetchVersionResult } from './registry.ts';
 import { compareSemver } from './semver.ts';
@@ -21,7 +25,7 @@ import {
   sanitize,
 } from './update-helpers.ts';
 
-export async function handleFetchFailure(ctx: {
+export interface FetchFailureContext {
   binName: string;
   meta: PackageMetaRef;
   origin: InstallOrigin;
@@ -36,32 +40,15 @@ export async function handleFetchFailure(ctx: {
   spinner: UpdateSpinner;
   deps: UpgradeFlowDeps;
   locale: Locale;
-}): Promise<number> {
-  const {
-    binName,
-    meta,
-    origin,
-    targetPm,
-    devLinks,
-    registry,
-    remote,
-    opts,
-    io,
-    color,
-    ui,
-    spinner,
-    deps,
-    locale,
-  } = ctx;
+}
 
-  const canForceOffline =
-    opts.force && !opts.check && remote.code !== 'not-found';
+async function tryForceOfflineUpgrade(
+  ctx: FetchFailureContext,
+): Promise<number | null> {
+  const { meta, origin, targetPm, remote, opts, io, ui, locale } = ctx;
+  if (!opts.force || opts.check || remote.code === 'not-found') return null;
 
-  if (
-    canForceOffline &&
-    origin.kind === 'standalone' &&
-    opts.pm === undefined
-  ) {
+  const warnFetch = (): void => {
     io.err(
       ui.error(
         t(
@@ -71,6 +58,10 @@ export async function handleFetchFailure(ctx: {
         ),
       ),
     );
+  };
+
+  if (origin.kind === 'standalone' && opts.pm === undefined) {
+    warnFetch();
     io.out(
       ui.body(
         t(
@@ -81,31 +72,33 @@ export async function handleFetchFailure(ctx: {
       ),
     );
     return await performStandaloneUpgrade({
-      binName,
-      meta,
+      ...ctx,
       origin,
       targetVersion: 'latest',
-      registry,
-      opts,
-      io,
-      color,
-      ui,
-      spinner,
-      deps,
-      locale,
     });
   }
 
-  if (canForceOffline && targetPm !== undefined) {
-    io.err(
-      ui.error(
+  if (origin.kind === 'homebrew' && opts.pm === undefined) {
+    warnFetch();
+    io.out(
+      ui.body(
         t(
           locale,
-          `警示: 远端版本查询失败 (${sanitize(remote.message)})`,
-          `Warning: Version check failed (${sanitize(remote.message)})`,
+          `强制重装模式 (--force): 跳过远端版本校验, 将直接通过 Homebrew 升级 ${sanitize(origin.formulaRef)}`,
+          `Force mode (--force): Skipping version check and upgrading ${sanitize(origin.formulaRef)} via Homebrew`,
         ),
       ),
     );
+    return await performHomebrewUpgrade({
+      ...ctx,
+      origin,
+      targetVersion: 'latest',
+      hasUpdate: true,
+    });
+  }
+
+  if (targetPm !== undefined) {
+    warnFetch();
     io.out(
       ui.body(
         t(
@@ -115,22 +108,20 @@ export async function handleFetchFailure(ctx: {
         ),
       ),
     );
-    return await performUpgrade({
-      binName,
-      meta,
-      origin,
-      targetPm,
-      targetSpec: 'latest',
-      devLinks,
-      opts,
-      io,
-      color,
-      ui,
-      spinner,
-      deps,
-      locale,
-    });
+    return await performUpgrade({ ...ctx, targetPm, targetSpec: 'latest' });
   }
+
+  return null;
+}
+
+export async function handleFetchFailure(
+  ctx: FetchFailureContext,
+): Promise<number> {
+  const offlineCode = await tryForceOfflineUpgrade(ctx);
+  if (offlineCode !== null) return offlineCode;
+
+  const { meta, origin, targetPm, registry, remote, opts, io, ui, locale } =
+    ctx;
 
   if (remote.code === 'not-found') {
     const privSuffix = meta.isPrivate
@@ -178,19 +169,24 @@ export async function handleFetchFailure(ctx: {
     );
   }
 
-  if (targetPm !== undefined) {
-    const cmd = formatUpgradeDisplayCommand(
+  let manualCmd: string | undefined;
+  if (origin.kind === 'homebrew' && targetPm === undefined) {
+    manualCmd = formatHomebrewUpgradeCommand(origin.formulaRef, false);
+  } else if (targetPm !== undefined) {
+    manualCmd = formatUpgradeDisplayCommand(
       targetPm,
       meta.name,
       'latest',
       opts.registry,
     );
+  }
+  if (manualCmd !== undefined) {
     io.err(
       ui.errorHint(
         t(
           locale,
-          `可稍后重试或手动执行: ${cmd}`,
-          `Retry later or run manually: ${cmd}`,
+          `可稍后重试或手动执行: ${manualCmd}`,
+          `Retry later or run manually: ${manualCmd}`,
         ),
       ),
     );
@@ -407,6 +403,23 @@ export async function dispatchRemoteVersion(ctx: {
       origin,
       targetVersion: remote.version,
       registry: remote.registry,
+      opts,
+      io,
+      color,
+      ui,
+      spinner,
+      deps,
+      locale,
+    });
+  }
+
+  if (origin.kind === 'homebrew' && targetPm === undefined) {
+    return await performHomebrewUpgrade({
+      binName,
+      meta,
+      origin,
+      targetVersion: remote.version,
+      hasUpdate,
       opts,
       io,
       color,

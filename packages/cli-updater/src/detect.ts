@@ -10,11 +10,24 @@ import { existsSync, realpathSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 
 import {
+  type HomebrewOrigin,
+  resolveHomebrewOrigin,
+} from './homebrew-origin.ts';
+import {
+  EPHEMERAL_PATH_RULES,
+  GLOBAL_PATH_SIGNATURES,
+} from './origin-signatures.ts';
+import {
   type StandaloneOrigin,
   readTextOrNull,
   resolveStandaloneOrigin,
 } from './standalone-marker.ts';
 
+export {
+  HOMEBREW_RECEIPT_FILE,
+  type HomebrewOrigin,
+  parseHomebrewReceiptTap,
+} from './homebrew-origin.ts';
 export {
   STANDALONE_MARKER_FILE,
   type StandaloneInstallMarker,
@@ -48,6 +61,7 @@ export type InstallOrigin =
       packageRoot: string;
     }
   | StandaloneOrigin
+  | HomebrewOrigin
   | {
       kind: 'ephemeral';
       runner: EphemeralRunner;
@@ -159,30 +173,22 @@ function detectEphemeral(
   candidates: readonly string[],
   packageRoot: string,
 ): InstallOrigin | null {
-  const hit = (runner: EphemeralRunner, reason: string): InstallOrigin => ({
-    kind: 'ephemeral',
-    runner,
-    reason,
-    packageRoot,
-  });
   for (const p of candidates) {
-    if (p.includes('/_npx/')) return hit('npx', '位于 npx 临时缓存目录 (_npx)');
-    if (p.includes('/bunx-')) return hit('bunx', '位于 bunx 临时执行目录');
-    if (
-      p.includes('/pnpm/dlx/') ||
-      p.includes('/pnpm-cache/dlx/') ||
-      p.includes('/pnpm-dlx/')
-    ) {
-      return hit('pnpm-dlx', '位于 pnpm dlx 临时缓存目录');
+    for (const [runner, markers, reason] of EPHEMERAL_PATH_RULES) {
+      if (markers.some((m) => p.includes(m))) {
+        return { kind: 'ephemeral', runner, reason, packageRoot };
+      }
     }
     if (
       (p.includes('/xfs-') && p.includes('/dlx-')) ||
       (p.includes('/berry/cache/') && p.includes('/dlx'))
     ) {
-      return hit('yarn-dlx', '位于 yarn dlx 临时执行目录');
-    }
-    if (p.includes('/deno/npm/')) {
-      return hit('deno', '位于 Deno npm 缓存目录 (/deno/npm/)');
+      return {
+        kind: 'ephemeral',
+        runner: 'yarn-dlx',
+        reason: '位于 yarn dlx 临时执行目录',
+        packageRoot,
+      };
     }
   }
   return null;
@@ -214,22 +220,20 @@ function buildEnvRootRules(
     ],
     ['pnpm', env.PNPM_HOME, '位于环境变量 PNPM_HOME 目录内'],
   ];
-
   for (const [pm, rawRoot, reason] of directSpecs) {
     if (rawRoot === undefined || rawRoot.trim() === '') continue;
     const roots = expandRootVariants(rawRoot, realpath);
     if (roots.length > 0) rules.push({ pm, roots, reason });
   }
-
   const npmPrefix =
     env.NPM_CONFIG_PREFIX?.trim() || env.npm_config_prefix?.trim();
   if (npmPrefix !== undefined && npmPrefix !== '') {
-    const npmRoots: string[] = [];
-    for (const base of expandRootVariants(npmPrefix, realpath)) {
+    const npmRoots = expandRootVariants(npmPrefix, realpath).flatMap((base) => {
       const norm = normalizeSlashes(base);
-      if (norm === '') continue;
-      npmRoots.push(`${norm}/lib/node_modules`, `${norm}/node_modules`);
-    }
+      return norm === ''
+        ? []
+        : [`${norm}/lib/node_modules`, `${norm}/node_modules`];
+    });
     if (npmRoots.length > 0) {
       rules.push({
         pm: 'npm',
@@ -238,7 +242,6 @@ function buildEnvRootRules(
       });
     }
   }
-
   return rules;
 }
 
@@ -265,69 +268,6 @@ function detectFromEnvRoots(
   }
   return null;
 }
-
-/** 各包管理器标准全局路径片段表 (全 OS 折叠小写形态) */
-const GLOBAL_PATH_SIGNATURES: readonly (readonly [
-  PackageManager,
-  readonly string[],
-  string,
-])[] = [
-  [
-    'volta',
-    ['/.volta/tools/', '/volta/tools/', '/.volta/bin/', '/volta/bin/'],
-    '命中 Volta 全局工具安装目录',
-  ],
-  [
-    'bun',
-    ['/.bun/install/global/', '/.bun/bin/'],
-    '命中 Bun 全局安装目录 (~/.bun)',
-  ],
-  [
-    'pnpm',
-    [
-      '/pnpm/global/',
-      '/library/pnpm/global/',
-      '/.local/share/pnpm/global/',
-      '/appdata/local/pnpm/global/',
-      '/pnpm-global/',
-    ],
-    '命中 pnpm 全局安装目录',
-  ],
-  [
-    'yarn',
-    [
-      '/.config/yarn/global/',
-      '/yarn/data/global/',
-      '/yarn/config/global/',
-      '/yarn/global/',
-      '/.yarn/global/',
-    ],
-    '命中 Yarn 全局安装目录',
-  ],
-  [
-    'npm',
-    [
-      '/appdata/roaming/npm/node_modules/',
-      '/usr/local/lib/node_modules/',
-      '/usr/lib/node_modules/',
-      '/opt/homebrew/lib/node_modules/',
-      '/.nvm/versions/node/',
-      '/nvm4w/',
-      '/fnm/node-versions/',
-      '/.fnm/node-versions/',
-      '/fnm_multishells/',
-      '/.asdf/installs/nodejs/',
-      '/.local/share/mise/installs/node/',
-      '/.mise/installs/node/',
-      '/mise/installs/node/',
-      '/.nodenv/versions/',
-      '/.n/lib/node_modules/',
-      '/program files/nodejs/node_modules/',
-      '/scoop/apps/nodejs/',
-    ],
-    '命中 npm 全局安装目录',
-  ],
-];
 
 /** 依据各 OS 标准全局路径特征匹配 (外层按候选优先级, 内层遍历各 PM) */
 function detectFromStandardPaths(
@@ -487,6 +427,18 @@ export function detectInstallOriginFromPath(
     if (standalone !== null) return standalone;
   }
 
+  // 1c. Homebrew Formula 安装态 (<cellar>/<formula>/<version>/..., 含 INSTALL_RECEIPT.json 识别 tap)
+  const homebrew = resolveHomebrewOrigin({
+    rawPackageRoot: input.packageRoot,
+    normalizedRoot: packageRoot,
+    rawCandidates: input.rawPaths,
+    env,
+    readText,
+    realpath,
+    joinPath: joinForPath,
+  });
+  if (homebrew !== null) return homebrew;
+
   // 2. 临时一次性运行器 (npx / bunx / pnpm dlx / yarn dlx / deno)
   const ephemeral = detectEphemeral(
     [foldedRoot, ...rawCandidates],
@@ -494,23 +446,17 @@ export function detectInstallOriginFromPath(
   );
   if (ephemeral !== null) return ephemeral;
 
-  // 3. 高可信真实包根优先跑完 env → standard → globalRoots
-  const fromRoot = detectGlobalForCandidates([foldedRoot], {
+  // 3-4. 先高可信包根, 未命中再回退低可信 rawPaths / argv[1]
+  const globalCtx = {
     env,
     globalRoots: input.globalRoots,
     packageRoot,
     realpath,
-  });
-  if (fromRoot !== null) return fromRoot;
-
-  // 4. 仅当高可信包根未命中时, 再以低可信 rawPaths / argv[1] 兜底判定
-  const fromRaw = detectGlobalForCandidates(rawCandidates, {
-    env,
-    globalRoots: input.globalRoots,
-    packageRoot,
-    realpath,
-  });
-  if (fromRaw !== null) return fromRaw;
+  };
+  const fromGlobal =
+    detectGlobalForCandidates([foldedRoot], globalCtx) ??
+    detectGlobalForCandidates(rawCandidates, globalCtx);
+  if (fromGlobal !== null) return fromGlobal;
 
   // 5. `<prefix>/lib/node_modules/` 启发式兜底 (位于动态实查之后)
   const fromHeuristic = detectFromLibNodeModulesHeuristic(

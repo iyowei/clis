@@ -52,7 +52,9 @@ runOrExit('bun', [
 
 const INTERNAL_DTS_FILES: readonly string[] = [
   'config-parse.d.ts',
+  'homebrew-flow.d.ts',
   'non-global-flow.d.ts',
+  'origin-signatures.d.ts',
   'remote-dispatch.d.ts',
   'source-cleanup.d.ts',
   'source-link-ops.d.ts',

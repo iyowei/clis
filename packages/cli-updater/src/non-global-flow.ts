@@ -7,6 +7,7 @@ import { type Locale, t } from '@iyowei/cli-i18n';
 
 import { type InstallOrigin, type PackageManager } from './detect.ts';
 import { formatUpgradeDisplayCommand } from './executor.ts';
+import { formatHomebrewUpgradeCommand } from './homebrew-flow.ts';
 import { type FetchVersionResult } from './registry.ts';
 import { compareSemver } from './semver.ts';
 import {
@@ -143,6 +144,19 @@ export function emitCheckUpgradeHint(input: {
           locale,
           `运行 ${sanitize(binName)} update${forceSuffix} 即可在线升级 (独立脚本安装)`,
           `Run '${sanitize(binName)} update${forceSuffix}' to upgrade (standalone install)`,
+        ),
+      ),
+    );
+    return 0;
+  }
+  if (origin.kind === 'homebrew' && targetPm === undefined) {
+    const cmd = formatHomebrewUpgradeCommand(origin.formulaRef, needForce);
+    io.out(
+      ui.hint(
+        t(
+          locale,
+          `运行 ${sanitize(binName)} update${forceSuffix} 即可${needForce ? '强制重装' : '升级'} (将执行: ${sanitize(cmd)})`,
+          `Run '${sanitize(binName)} update${forceSuffix}' to ${needForce ? 'reinstall' : 'upgrade'} (${sanitize(cmd)})`,
         ),
       ),
     );

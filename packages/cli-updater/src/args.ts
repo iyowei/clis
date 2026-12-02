@@ -380,7 +380,7 @@ export function formatUpdateHelp(
   return [
     '',
     `  ${badge}  ${bold(zh ? '自更新工具' : 'Self-Update')} ${dim(`(${safePkg})`)}`,
-    `  ${dim(zh ? '自动识别安装来源 (一键脚本 / bun / npm / pnpm / yarn / volta) 并升级。' : 'Auto-detects install origin (script / bun / npm / pnpm / yarn / volta).')}`,
+    `  ${dim(zh ? '自动识别安装源 (脚本 / Homebrew / bun / npm / pnpm / yarn / volta) 并升级。' : 'Auto-detects origin (script / Homebrew / bun / npm / pnpm / yarn / volta).')}`,
     `  ${dim(HELP_RULE)}`,
     '',
     `  ${section(zh ? '用法' : 'Usage')}`,
