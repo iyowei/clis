@@ -1,3 +1,10 @@
+## @iyowei/codd [1.4.1](https://github.com/iyowei/clis/compare/@iyowei/codd@1.4.0...@iyowei/codd@1.4.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* 将各包 README 切换链接改为完整 GitHub URL 并补充校验 ([9f84906](https://github.com/iyowei/clis/commit/9f849061ba7576b97b2d23ed8584f4ac338d3abd))
+
 # @iyowei/codd [1.4.0](https://github.com/iyowei/clis/compare/@iyowei/codd@1.3.0...@iyowei/codd@1.4.0) (2026-11-25)
 
 
