@@ -4,17 +4,17 @@
 import { describe, expect, test } from 'bun:test';
 
 import { parseGlobalDirFromBunfig, stripTomlComment } from './config-parse.ts';
+import type { ProbeGlobalRootsOptions } from './executor.ts';
+import type { UpgradePlanExecutor } from './index.ts';
 import {
   DEFAULT_REGISTRY,
-  type ProbeGlobalRootsOptions,
   type ResolveRegistryAuthInput,
-  type UpgradePlanExecutor,
   fetchLatestVersion,
   parseRegistryFromBunfig,
   parseRegistryFromNpmrc,
   resolveRegistry,
   resolveRegistryAuthToken,
-} from './index.ts';
+} from './registry.ts';
 
 describe('~/.npmrc 与 ~/.bunfig.toml 解析', () => {
   test('~/.npmrc 优先匹配 scoped registry, 否则取全局 registry', () => {

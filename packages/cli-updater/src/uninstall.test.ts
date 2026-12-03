@@ -7,17 +7,15 @@ import { describe, expect, test } from 'bun:test';
 
 import { displayWidth } from '@iyowei/cli-tty';
 
+import { STANDALONE_MARKER_FILE } from './detect.ts';
+import { type PackageMeta, runSelfUninstall } from './index.ts';
+import { formatUninstallHelp, parseUninstallArgs } from './uninstall-args.ts';
 import {
-  type PackageMeta,
-  STANDALONE_MARKER_FILE,
   buildHomebrewUninstallPlan,
   buildPmUninstallPlan,
   computeStandaloneCleanupTargets,
-  formatUninstallHelp,
   isSafeRemovableConfigDir,
-  parseUninstallArgs,
-  runSelfUninstall,
-} from './index.ts';
+} from './uninstall-plan.ts';
 
 function makeMeta(pkgRoot: string, name = '@iyowei/fan-cli'): PackageMeta {
   return {

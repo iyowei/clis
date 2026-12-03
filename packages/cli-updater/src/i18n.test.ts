@@ -6,7 +6,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { displayWidth } from '@iyowei/cli-i18n';
 
-import { formatUpdateHelp, runSelfUpdate } from './index.ts';
+import { formatUpdateHelp } from './args.ts';
+import { runSelfUpdate } from './index.ts';
 
 describe('cli-updater 中英双语支持', () => {
   test('formatUpdateHelp 在中英文下所有两栏分区右栏左对齐到同一垂直列线且行宽 <= 80', () => {
