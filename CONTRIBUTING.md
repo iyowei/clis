@@ -28,9 +28,11 @@ The repository is a monorepo whose packages live under `packages/`:
 - `packages/fan`: the programmable API behind `fan`, published as `@iyowei/fan`.
 - `packages/wake-cli`: the `wake` subnet-aware Wake-on-LAN & SSH relay CLI, published as `@iyowei/wake-cli`.
 - `packages/wake`: the programmable API behind `wake`, published as `@iyowei/wake`.
-- `packages/cli-updater`: zero-dependency cross-package-manager self-update engine bundled into every CLI's `update` subcommand (`@iyowei/cli-updater`, internal shared library, `private: true`).
+- `packages/cli-updater`: zero-dependency cross-package-manager self-update and uninstall engine bundled into every CLI's `update` and `uninstall` subcommands (`@iyowei/cli-updater`, internal shared library, `private: true`).
+- `packages/cli-i18n`: zero-dependency bilingual (`zh` / `en`) locale resolution, OS UI language detection, and shared help visual primitives (`@iyowei/cli-i18n`, internal shared library, `private: true`).
+- `packages/cli-tty`: zero-dependency terminal display width, color capability, ANSI SGR styling, and Braille spinner primitives (`@iyowei/cli-tty`, internal shared library, `private: true`).
 
-turbo orchestrates the build, typecheck, and test tasks across all workspace packages. The code treats bun and node as first-class runtimes (bun when available, node otherwise, identical behavior), runs on Windows, macOS, and Linux, and keeps runtime dependencies minimal (zero third-party runtime dependencies for `sweep` and `codd`; `prettier` only for `create-clis` scaffold formatting).
+turbo orchestrates the build, typecheck, and test tasks across all workspace packages. The code treats bun and node as first-class runtimes (bun when available, node otherwise, identical behavior), runs on Windows, macOS, and Linux, and keeps runtime dependencies minimal (zero third-party runtime dependencies for `sweep`, `codd`, `fan`, and `wake`; `prettier` only for `create-clis` scaffold formatting).
 
 ## Development setup
 
@@ -116,7 +118,7 @@ bun run build && node packages/sweep-cli/src/cli.ts
 
 - Fill in the pull request template and keep the pull request focused on one topic.
 - Link the issue it addresses; for larger changes, that issue is where the approach was discussed.
-- CI runs the full check suite on every pull request: build, typecheck, tests, lint, formatting, and repo governance gates on Ubuntu (`verify`), Windows OS compatibility tests on Windows (`verify-windows`), plus the conformance suite on macOS against both bun and node (`conformance`).
+- CI runs the full check suite on every pull request: build, typecheck, tests, lint, formatting, and repo governance gates on Ubuntu (`verify`), OS compatibility suites on Windows (`verify-windows`) and macOS (`verify-macos`), plus the conformance suite on macOS against both bun and node (`conformance`).
 - Do not bump versions or edit changelogs; releases are automated from `main` (semantic-release, behind a maintainer approval gate).
 
 ## Documentation

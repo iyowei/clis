@@ -40,7 +40,7 @@
     },
     "packages/codd-cli": {
       "name": "@iyowei/codd-cli",
-      "version": "1.8.0",
+      "version": "1.8.1",
       "bin": {
         "codd": "bin/codd.mjs",
       },
@@ -48,12 +48,12 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/codd": "1.4.1",
+        "@iyowei/codd": "1.4.2",
       },
     },
     "packages/create-clis": {
       "name": "create-clis",
-      "version": "1.13.1",
+      "version": "1.13.2",
       "bin": {
         "create-clis": "bin/create-clis.mjs",
       },
@@ -73,7 +73,7 @@
     },
     "packages/fan-cli": {
       "name": "@iyowei/fan-cli",
-      "version": "1.11.0",
+      "version": "1.11.1",
       "bin": {
         "fan": "bin/fan.mjs",
       },
@@ -81,7 +81,7 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/fan": "1.5.0",
+        "@iyowei/fan": "1.5.1",
       },
     },
     "packages/sweep": {
@@ -90,7 +90,7 @@
     },
     "packages/sweep-cli": {
       "name": "@iyowei/sweep-cli",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "bin": {
         "sweep": "bin/sweep.mjs",
       },
@@ -98,7 +98,7 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/sweep": "1.0.1",
+        "@iyowei/sweep": "1.0.2",
       },
     },
     "packages/wake": {
@@ -855,12 +855,6 @@
     "yoctocolors": ["yoctocolors@2.2.0", "https://registry.npmmirror.com/yoctocolors/-/yoctocolors-2.2.0.tgz", {}, "sha512-xYqdZFUK/VYazNl/oCDYN+3WloWQwMfZxBoiNt6qNyk+xfOdi598muWE42rNZFp1kNOiqW936q5RhUdnpqElSg=="],
 
     "@actions/http-client/undici": ["undici@6.29.1", "https://registry.npmmirror.com/undici/-/undici-6.29.1.tgz", {}, "sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA=="],
-
-    "@iyowei/codd-cli/@iyowei/codd": ["@iyowei/codd@1.4.1", "", {}, "sha512-y4BLqrsJX1dE5xIMzktfHwfAtP45ywqwR9CC8gldpH+hF0vMtnzCiNo9/d+NFc3u4SgBSK+eEb3OFB0BGY9HvQ=="],
-
-    "@iyowei/fan-cli/@iyowei/fan": ["@iyowei/fan@1.5.0", "", {}, "sha512-sFPkhstWTcxgbHpK1hx3yCFsfu7jHmGnIZyVA8JFpVDq0iGevn6tjayw5sR4BLZLF14JepGlFlnST9S+iMWvEg=="],
-
-    "@iyowei/sweep-cli/@iyowei/sweep": ["@iyowei/sweep@1.0.1", "", {}, "sha512-YoRZb5j7H8CyO8r2E2grL2o2d75Mkf7VbYduQ2PeiLafKPs1BGjtPQEK5M7yKjgMYMYZ2/RoFv7OBBAiYOYPSA=="],
 
     "@octokit/plugin-paginate-rest/@octokit/types": ["@octokit/types@17.0.0", "https://registry.npmmirror.com/@octokit/types/-/types-17.0.0.tgz", { "dependencies": { "@octokit/openapi-types": "^28.0.0" } }, "sha512-ByP1v7YL5SMveFPP7+sj0/ZuWCOOg/Chs4NafOMpq6WNIM/hdGY0S7C0TCGDBWu1aGmOxmUIhMx3cO+IdwYZ1Q=="],
 

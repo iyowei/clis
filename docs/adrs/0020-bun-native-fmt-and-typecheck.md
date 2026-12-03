@@ -70,6 +70,8 @@
 4. `bun fmt --check --log-level=error --no-error-on-unmatched-pattern <ignored>`: 仅暂存 `.prettierignore` 忽略文件时退出码 `0`, 不误拦提交;
 5. 全量 `bun run ci`、`bun run ci -- --verify-windows` 与 `packages/create-clis heavy-smoke` (隔离装包 + 生成物零 Prettier 依赖跑通 `bun run ci`) 全绿。
 
+> **修订指引 (2026-12-03)**: 本文记述 2026-11-20 决策时的 6 包工作区快照; 随集合仓演进至 12 包 (含 `@iyowei/fan{,-cli}`、`@iyowei/wake{,-cli}` 与仓内私有库 `cli-i18n`/`cli-tty`), 所有新包均沿用本决策的 `bun fmt` + `bun check` + `tsc --emitDeclarationOnly` 分层; `.agents/skills` 的类型检查与测试已解耦至独立入口 `bun run ci:skills` (`.github/workflows/skills.yml`), 不再绑定在日常业务 `bun run typecheck` 内。
+
 **关联引用**
 
 - 分层门禁框架与 lefthook 守卫见 [ADR 0005](0005-engineering-gates-and-hooks.md) (本文修订其第 2、3 条的工具实现, 保留其分层框架决策)。

@@ -28,9 +28,11 @@
 - `packages/fan`: `fan` 的可编程 API 包, 发布为 `@iyowei/fan`。
 - `packages/wake-cli`: `wake` 跨网段 Wake-on-LAN 远程唤醒命令行工具, 发布为 `@iyowei/wake-cli`。
 - `packages/wake`: `wake` 的可编程 API 包, 发布为 `@iyowei/wake`。
-- `packages/cli-updater`: 零外部依赖的跨包管理器自更新引擎, 内联打包进各 CLI 的 `update` 子命令 (`@iyowei/cli-updater`, 仓内私有共享库, `private: true`)。
+- `packages/cli-updater`: 零外部依赖的跨包管理器自更新与卸载引擎, 内联打包进各 CLI 的 `update` 与 `uninstall` 子命令 (`@iyowei/cli-updater`, 仓内私有共享库, `private: true`)。
+- `packages/cli-i18n`: 零外部依赖的中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测与通用帮助视觉原语 (`@iyowei/cli-i18n`, 仓内私有共享库, `private: true`)。
+- `packages/cli-tty`: 零外部依赖的终端列宽、色彩能力探测、ANSI SGR 样式与 Braille 进度旋转器原语 (`@iyowei/cli-tty`, 仓内私有共享库, `private: true`)。
 
-turbo 跨工作区各包编排构建、类型检查与测试任务。代码对 bun 与 node 一视同仁 (有 bun 走 bun, 否则走 node, 行为一致), 支持 Windows / macOS / Linux; 运行时依赖极简 (`sweep` 与 `codd` 全线零第三方运行时依赖, `create-clis` 仅携带 `prettier` 用于生成物格式化)。
+turbo 跨工作区各包编排构建、类型检查与测试任务。代码对 bun 与 node 一视同仁 (有 bun 走 bun, 否则走 node, 行为一致), 支持 Windows / macOS / Linux; 运行时依赖极简 (`sweep`、`codd`、`fan` 与 `wake` 全线零第三方运行时依赖, `create-clis` 仅携带 `prettier` 用于生成物格式化)。
 
 ## 环境准备
 
@@ -116,7 +118,7 @@ bun run build && node packages/sweep-cli/src/cli.ts
 
 - 填好 pull request 模板, 并保持单一主题。
 - 关联对应的 issue; 改动较大时, 方案就是在那个 issue 里讨论的。
-- CI 在每个 pull request 上跑三路全套检查: 在 Ubuntu 上执行全量 build / typecheck / test / lint / 格式与治理检查 (`verify`), 在 Windows 上执行 OS 兼容专项测试 (`verify-windows`), 外加在 macOS 上对 bun 与 node 两个载体跑转写契约套件 (`conformance`)。
+- CI 在每个 pull request 上跑多路全套检查: 在 Ubuntu 上执行全量 build / typecheck / test / lint / 格式与治理检查 (`verify`), 在 Windows (`verify-windows`) 与 macOS (`verify-macos`) 上执行平台兼容专项测试, 外加在 macOS 上对 bun 与 node 两个载体跑转写契约套件 (`conformance`)。
 - 不要升版本号, 也不要改 changelog; 发布从 `main` 自动进行 (semantic-release, 带维护者审批闸门)。
 
 ## 文档
