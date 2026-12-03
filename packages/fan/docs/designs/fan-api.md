@@ -35,3 +35,9 @@
 - `ensurePersistDaemon` / `getPersistDaemonStatus` / `installPersistDaemon` / `uninstallPersistDaemon` / `buildLaunchDaemonPlist`: 管理并幂等同步 `/Library/LaunchDaemons/com.iyowei.fan.plist` 守护服务与本地 IPC 套接字 (`PersistDaemonStatus` 暴露 `socketPath` / `ipcReady`, 并在读取 `state.json` 失败时通过 `stateError` 暴露诊断信息)。
 - `parseSpeedSpec` / `resolveTargetRpm` / `computePercent`: 纯函数转速解析与区间夹逼。
 - `FanError` / `isFanError`: 统一结构化错误, 错误码包括 `UNSUPPORTED_PLATFORM`、`SMC_UNAVAILABLE`、`SMC_COMMAND_FAILED`、`INVALID_FAN_INDEX`、`INVALID_SPEED`、`PERMISSION_DENIED`、`STATE_CORRUPT`、`DAEMON_FAILED`。
+
+## 4. 关联专篇
+
+- [电源状态机与保底下限温控设计](power-and-thermal-control.md): `LaunchDaemon` 电源状态机、`floor` 保底曲线 `0.35*x + 0.65*x^2`、非对称 EMA、`--once` `detached` 避让与 4 次失温 fail-safe;
+- [本地守护 IPC 与状态存储安全设计](daemon-ipc-and-state-security.md): `fan.sock` `v=1` 白名单协议、`getpeereid` 双向验真、16 KiB / 2.0s Slowloris 防护、fail-closed 与 `state.json` 原子校验/硬件回滚;
+- [ADR 0026](../adrs/0026-native-macos-c-helper.md): 为什么用纯 C11 Universal Mach-O 助手取代 `/usr/bin/python3`。
