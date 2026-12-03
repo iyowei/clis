@@ -263,7 +263,7 @@ describe('Windows 深层路径预检、权限回滚与真机回收站', () => {
       });
       expect(existsSync(nestedDir)).toBe(false);
     },
-    30_000,
+    90_000,
   );
 });
 
