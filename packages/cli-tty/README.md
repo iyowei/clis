@@ -14,6 +14,9 @@ Zero-dependency terminal display width, color capability detection, ANSI SGR sty
 - **TTY Braille spinner & shimmer (`src/spinner-core.ts` pure core + `src/spinner-controller.ts` injectable controller)**:
   - `BRAILLE_SPINNER_FRAMES`, `DEFAULT_SPINNER_INTERVAL_MS`, `CLEAR_LINE_SEQ`, `DEFAULT_SHIMMER_PALETTE`
   - `spinnerFrameAt`, `formatElapsedMs`, `renderShimmerText`, `formatSpinnerLine`, `createTtySpinner`
+- **Interactive readline & confirmation (`src/readline-session.ts`)**:
+  - `createReadlineSession`, `parseConfirmAnswer`, `promptConfirmOnce`
+  - Types: `ConfirmPromptResult`, `ReadlineSession`, `ReadlineSessionOptions`
 
 ## Design Notes
 
