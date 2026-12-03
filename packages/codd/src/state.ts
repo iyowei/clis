@@ -19,6 +19,7 @@ import {
 import { basename, dirname, join } from 'node:path';
 
 import { type CoddLocale, loc } from './locale.ts';
+import { assertSafeStateDir, assertSafeStateFile } from './state-guard.ts';
 import {
   ConfigError,
   type DeployManifest,
@@ -77,7 +78,9 @@ export const writeSecretFile = (
   filePath: string,
   content: string,
   mode = 0o600,
+  locale?: CoddLocale,
 ): void => {
+  assertSafeStateFile(filePath, locale);
   const normalized = content.replaceAll('\r\n', '\n');
   const dir = dirname(filePath);
   const tmpName = `.${basename(filePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
@@ -206,7 +209,11 @@ export const withStateLock = <T>(
  * 创建 .codd-state/ 状态目录并收紧 0700 权限, 同时自动写入内建 .gitignore (*),
  * 确保用户在任何外部业务 Git 仓库运行 codd 时都不会把明文凭证误提交入库。
  */
-export const prepareStateDir = (stateDir: string): void => {
+export const prepareStateDir = (
+  stateDir: string,
+  locale?: CoddLocale,
+): void => {
+  assertSafeStateDir(stateDir, locale);
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   chmodSync(stateDir, 0o700);
   const gitignorePath = join(stateDir, '.gitignore');
@@ -315,6 +322,7 @@ const readPreviousState = (
   stateFile: string,
   locale?: CoddLocale,
 ): Partial<GenerateState> => {
+  assertSafeStateFile(stateFile, locale);
   if (!existsSync(stateFile)) return {};
   let parsed: unknown;
   try {

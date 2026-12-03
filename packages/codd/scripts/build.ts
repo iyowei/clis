@@ -21,6 +21,7 @@ export const INTERNAL_DTS_FILES: readonly string[] = [
   'emit-podman.d.ts',
   'emit-podman-helpers.d.ts',
   'formulas-text.d.ts',
+  'state-guard.d.ts',
   'validate-nodes.d.ts',
   'validate-primitives.d.ts',
   'validate-sections.d.ts',
