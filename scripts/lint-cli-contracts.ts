@@ -33,22 +33,27 @@ import { REPO_ROOT } from './lint-doc-shared.ts';
 
 const ESC = String.fromCharCode(0x1b);
 const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*m`);
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+const FULL_WIDTH_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x1100, 0x115f],
+  [0x2329, 0x232a],
+  [0x2e80, 0xa4cf],
+  [0xac00, 0xd7a3],
+  [0xf900, 0xfaff],
+  [0xfe10, 0xfe19],
+  [0xfe30, 0xfe6f],
+  [0xff01, 0xff60],
+  [0xffe0, 0xffe6],
+  [0x1f300, 0x1faff],
+  [0x20000, 0x2fffd],
+  [0x30000, 0x3fffd],
+];
 
 function isFullWidthCodePoint(code: number): boolean {
   return (
     code === 0x3000 ||
-    (code >= 0x1100 && code <= 0x115f) ||
-    (code >= 0x2329 && code <= 0x232a) ||
-    (code >= 0x2e80 && code <= 0xa4cf) ||
-    (code >= 0xac00 && code <= 0xd7a3) ||
-    (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xfe10 && code <= 0xfe19) ||
-    (code >= 0xfe30 && code <= 0xfe6f) ||
-    (code >= 0xff01 && code <= 0xff60) ||
-    (code >= 0xffe0 && code <= 0xffe6) ||
-    (code >= 0x1f300 && code <= 0x1faff) ||
-    (code >= 0x20000 && code <= 0x2fffd) ||
-    (code >= 0x30000 && code <= 0x3fffd)
+    FULL_WIDTH_RANGES.some(([lo, hi]) => code >= lo && code <= hi)
   );
 }
 
@@ -118,7 +123,11 @@ function checkHelpOutput(
   entryAbsPath: string,
   args: readonly string[],
   env: Record<string, string | undefined>,
-  options: { maxCols?: number; requireExitCodes?: boolean },
+  options: {
+    maxCols?: number;
+    requireExitCodes?: boolean;
+    forbidCjk?: boolean;
+  },
   violations: string[],
 ): string | null {
   const res = runBin(entryAbsPath, args, env);
@@ -128,32 +137,30 @@ function checkHelpOutput(
     );
     return null;
   }
+  const tag = `${label} (${args.join(' ')})`;
   if (res.stderr.trim() !== '') {
-    violations.push(
-      `${label} (${args.join(' ')}): unexpected stderr: ${res.stderr.trim()}`,
-    );
+    violations.push(`${tag}: unexpected stderr: ${res.stderr.trim()}`);
   }
   if (ANSI_RE.test(res.stdout)) {
-    violations.push(
-      `${label} (${args.join(' ')}): leaked ANSI under NO_COLOR=1`,
-    );
+    violations.push(`${tag}: leaked ANSI under NO_COLOR=1`);
   }
-  if (options.requireExitCodes === true) {
-    if (!/(Exit Codes|退出码)/.test(res.stdout)) {
-      violations.push(
-        `${label} (${args.join(' ')}): missing Exit Codes section`,
-      );
-    }
+  if (options.forbidCjk === true && CJK_RE.test(res.stdout)) {
+    violations.push(`${tag}: leaked CJK characters in English mode`);
+  }
+  if (
+    options.requireExitCodes === true &&
+    !/(Exit Codes|退出码)/.test(res.stdout)
+  ) {
+    violations.push(`${tag}: missing Exit Codes section`);
   }
   if (options.maxCols !== undefined) {
     const home = env.HOME;
     for (const line of res.stdout.split('\n')) {
-      const normalized =
-        home !== undefined && home !== '' ? line.replaceAll(home, '~') : line;
+      const normalized = home ? line.replaceAll(home, '~') : line;
       const w = displayWidth(normalized);
       if (w > options.maxCols) {
         violations.push(
-          `${label} (${args.join(' ')}): line width ${w} > ${options.maxCols}: ${line}`,
+          `${tag}: line width ${w} > ${options.maxCols}: ${line}`,
         );
       }
     }
@@ -236,14 +243,17 @@ function assertJsonStdout(ctx: {
   }
 }
 
-function assertJsonStderrError(
-  label: string,
-  entryAbs: string,
-  args: readonly string[],
-  env: Record<string, string | undefined>,
-  violations: string[],
-  expectedCode?: string,
-): void {
+function assertJsonStderrError(ctx: {
+  label: string;
+  entryAbs: string;
+  args: readonly string[];
+  env: Record<string, string | undefined>;
+  violations: string[];
+  expectedCode?: string;
+  forbidCjk?: boolean;
+}): void {
+  const { label, entryAbs, args, env, violations, expectedCode, forbidCjk } =
+    ctx;
   const tag = `${label} (${args.join(' ')})`;
   const res = runBin(entryAbs, args, env);
   if (res.status === 0 || res.stdout.trim() !== '') {
@@ -256,26 +266,29 @@ function assertJsonStderrError(
     violations.push(`${tag}: leaked ANSI in stderr JSON`);
     return;
   }
+  if (forbidCjk === true && CJK_RE.test(res.stderr)) {
+    violations.push(`${tag}: leaked CJK characters in English JSON error`);
+  }
   try {
     const parsed = JSON.parse(res.stderr) as {
       ok?: unknown;
       error?: { code?: unknown; message?: unknown };
     };
-    if (
-      parsed.ok !== false ||
-      typeof parsed.error?.code !== 'string' ||
-      parsed.error.code.trim() === '' ||
-      typeof parsed.error?.message !== 'string' ||
-      parsed.error.message.trim() === ''
-    ) {
+    const valid =
+      parsed.ok === false &&
+      typeof parsed.error?.code === 'string' &&
+      parsed.error.code.trim() !== '' &&
+      typeof parsed.error?.message === 'string' &&
+      parsed.error.message.trim() !== '';
+    if (!valid) {
       violations.push(
         `${tag}: expected { ok: false, error: { code, message } }, got ${res.stderr.trim()}`,
       );
       return;
     }
-    if (expectedCode !== undefined && parsed.error.code !== expectedCode) {
+    if (expectedCode !== undefined && parsed.error?.code !== expectedCode) {
       violations.push(
-        `${tag}: expected error.code "${expectedCode}", got "${parsed.error.code}"`,
+        `${tag}: expected error.code "${expectedCode}", got "${String(parsed.error?.code)}"`,
       );
     }
   } catch {
@@ -283,7 +296,7 @@ function assertJsonStderrError(
   }
 }
 
-function checkAgentJsonContract(options: {
+function checkAgentJsonContract(opts: {
   label: string;
   entryAbs: string;
   version: string;
@@ -293,72 +306,62 @@ function checkAgentJsonContract(options: {
   env: Record<string, string | undefined>;
   violations: string[];
 }): void {
-  const {
-    label,
-    entryAbs,
-    version,
-    hasI18n,
-    hasUpdater,
-    longHelp,
-    env,
-    violations,
-  } = options;
-  if (longHelp !== null && !longHelp.includes('--json')) {
-    violations.push(`${label} (--help): missing --json option documentation`);
+  const base = {
+    label: opts.label,
+    entryAbs: opts.entryAbs,
+    env: opts.env,
+    violations: opts.violations,
+  };
+  if (opts.longHelp !== null && !opts.longHelp.includes('--json')) {
+    opts.violations.push(
+      `${opts.label} (--help): missing --json option documentation`,
+    );
   }
-
   assertJsonStdout({
-    label,
-    entryAbs,
+    ...base,
     args: ['--version', '--json'],
-    env,
-    validate: (p) => p.ok === true && p.version === version,
-    expectedDesc: `{ ok: true, version: "${version}" }`,
-    violations,
+    validate: (p) => p.ok === true && p.version === opts.version,
+    expectedDesc: `{ ok: true, version: "${opts.version}" }`,
   });
-  assertJsonStderrError(
-    label,
-    entryAbs,
-    ['--unknown-contract-probe', '--json'],
-    env,
-    violations,
-    'INVALID_ARGUMENT',
-  );
-
-  if (hasI18n) {
+  assertJsonStderrError({
+    ...base,
+    args: ['--unknown-contract-probe', '--json'],
+    expectedCode: 'INVALID_ARGUMENT',
+  });
+  if (opts.hasI18n) {
+    assertJsonStderrError({
+      ...base,
+      args: ['--unknown-contract-probe', '--lang', 'en', '--json'],
+      expectedCode: 'INVALID_ARGUMENT',
+      forbidCjk: true,
+    });
     assertJsonStdout({
-      label,
-      entryAbs,
+      ...base,
       args: ['lang', '--json'],
-      env,
       validate: (p) =>
         p.ok === true && (p.locale === 'zh' || p.locale === 'en'),
       expectedDesc: '{ ok: true, locale }',
-      violations,
     });
   }
-  if (hasUpdater) {
+  if (opts.hasUpdater) {
     assertJsonStdout({
-      label,
-      entryAbs,
+      ...base,
       args: ['uninstall', '--help', '--json'],
-      env,
       validate: (p) =>
         p.ok === true && typeof p.help === 'string' && p.help.trim() !== '',
       expectedDesc: '{ ok: true, help }',
-      violations,
     });
-    assertJsonStderrError(
-      label,
-      entryAbs,
-      ['uninstall', '--json'],
-      env,
-      violations,
-    );
+    assertJsonStderrError({
+      ...base,
+      args: opts.hasI18n
+        ? ['uninstall', '--lang', 'en', '--json']
+        : ['uninstall', '--json'],
+      forbidCjk: opts.hasI18n,
+    });
   }
 }
 
-function verifyBinEntry(options: {
+function verifyBinEntry(opts: {
   root: string;
   pkg: WorkspacePackage;
   binName: string;
@@ -369,58 +372,50 @@ function verifyBinEntry(options: {
   env: Record<string, string | undefined>;
   violations: string[];
 }): void {
-  const {
-    root,
-    pkg,
-    binName,
-    binRel,
-    version,
-    hasI18n,
-    hasUpdater,
-    env,
-    violations,
-  } = options;
-  const label = `${pkg.name} (${binName})`;
-  checkLauncherConventions(root, pkg, binName, binRel, violations);
-  const entryAbs = join(root, pkg.dir, binRel);
+  const label = `${opts.pkg.name} (${opts.binName})`;
+  checkLauncherConventions(
+    opts.root,
+    opts.pkg,
+    opts.binName,
+    opts.binRel,
+    opts.violations,
+  );
+  const entryAbs = join(opts.root, opts.pkg.dir, opts.binRel);
 
   for (const vFlag of ['-V', '--version'] as const) {
-    const res = runBin(entryAbs, [vFlag], env);
-    if (res.status !== 0 || res.stdout.trim() !== version) {
-      violations.push(
-        `${label} (${vFlag}): expected exit 0 & version "${version}", got ${String(res.status)} & "${res.stdout.trim()}"`,
+    const res = runBin(entryAbs, [vFlag], opts.env);
+    if (res.status !== 0 || res.stdout.trim() !== opts.version) {
+      opts.violations.push(
+        `${label} (${vFlag}): expected exit 0 & version "${opts.version}", got ${String(res.status)} & "${res.stdout.trim()}"`,
       );
     }
   }
 
   const helpOpts = { maxCols: 80, requireExitCodes: true };
-  const checkHelp = (args: readonly string[]) =>
-    checkHelpOutput(label, entryAbs, args, env, helpOpts, violations);
+  const checkHelp = (args: readonly string[], forbidCjk = false) =>
+    checkHelpOutput(
+      label,
+      entryAbs,
+      args,
+      opts.env,
+      { ...helpOpts, forbidCjk },
+      opts.violations,
+    );
   const longHelp = checkHelp(['--help']);
   const shortHelp = checkHelp(['-h']);
   if (longHelp !== null && shortHelp !== null && longHelp !== shortHelp) {
-    violations.push(`${label}: --help output differs from -h`);
+    opts.violations.push(`${label}: --help output differs from -h`);
   }
   const localizedHelpCmds: Array<readonly string[]> = [
-    ...(hasI18n ? [[], ['lang']] : []),
-    ...(hasUpdater ? [['update'], ['uninstall']] : []),
+    ...(opts.hasI18n ? [[], ['lang']] : []),
+    ...(opts.hasUpdater ? [['update'], ['uninstall']] : []),
   ];
   for (const prefix of localizedHelpCmds) {
     for (const loc of ['zh', 'en'] as const) {
-      checkHelp([...prefix, '--help', '--lang', loc]);
+      checkHelp([...prefix, '--help', '--lang', loc], loc === 'en');
     }
   }
-
-  checkAgentJsonContract({
-    label,
-    entryAbs,
-    version,
-    hasI18n,
-    hasUpdater,
-    longHelp,
-    env,
-    violations,
-  });
+  checkAgentJsonContract({ ...opts, label, entryAbs, longHelp });
 }
 
 export function lintCliContracts(root: string = REPO_ROOT): string[] {
