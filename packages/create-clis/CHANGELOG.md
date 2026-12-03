@@ -1,3 +1,10 @@
+## create-clis [1.13.1](https://github.com/iyowei/clis/compare/create-clis@1.13.0...create-clis@1.13.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* 拆分 ci-env 辅助模块以维持 scripts/ci.ts 步骤字面量形态供模板裁剪 ([dc1eefe](https://github.com/iyowei/clis/commit/dc1eefe82f3155b7ed5454443e81f4e1f42f138f))
+
 # create-clis [1.13.0](https://github.com/iyowei/clis/compare/create-clis@1.12.0...create-clis@1.13.0) (2026-12-02)
 
 
