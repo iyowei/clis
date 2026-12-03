@@ -10,9 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { extractMacPreferredLanguage } from './bplist.ts';
+import { classifyLocaleTag, detectSystemLocale } from './detect.ts';
 import {
-  classifyLocaleTag,
-  detectSystemLocale,
   displayWidth,
   padEndDisplay,
   padStartDisplay,
