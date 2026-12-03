@@ -33,13 +33,7 @@
     }
   },
   "files": [
-    "dist/index.js",
-    "dist/**/*.d.ts",
-    "dist/manifest.json",
-    "README.md",
-    "README.zh-CN.md",
-    "LICENSE",
-    "CHANGELOG.md"
+    "dist"
   ],
   "engines": {
     "node": ">=22.18.0"

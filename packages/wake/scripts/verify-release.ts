@@ -21,7 +21,6 @@ export const PACKAGE_ROOT = resolve(import.meta.dir, '..');
 
 /** 发行包 (`npm pack`) 文件白名单 (`relay.d.ts` 已由 `build.ts` 清理) */
 export const PACK_FILES_EXPECTED: readonly string[] = [
-  'CHANGELOG.md',
   'LICENSE',
   'README.md',
   'README.zh-CN.md',
