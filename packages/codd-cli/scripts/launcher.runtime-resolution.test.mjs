@@ -184,8 +184,8 @@ describe('三入口与独立隔离配置静态形态钉住', () => {
     const source = readLauncher('bin/codd');
     expect(source).toContain('CDPATH=');
     expect(source).toContain('while [ -L "$target" ]');
-    expect(source).toContain('-ge 40');
-    expect(source).toContain('find_in_abs_path');
+    expect(source).toContain('-gt 40');
+    expect(source).toContain('find_abs_exec');
     expect(source).toContain('CLIS_BUN_ISOLATED=1');
     expect(source).toContain('$root/bin/bunfig.toml');
     expect(source).not.toContain('command -v');

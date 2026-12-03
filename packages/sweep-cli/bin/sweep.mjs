@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
- * CLI 启动器 (bin 入口): 承接三类入口形态 (npm 分发 `dist/cli.js` / 仓内开发回退 `src/cli.ts` /
- * 单测直导导出函数), 挑选运行时 (Bun 优先, 其次 Node >= 22.18) 后启动真实入口。
+ * CLI 启动器 (@iyowei/sweep-cli): 承接 npm 分发 `dist/cli.js` / 仓内开发回退 `src/cli.ts` / 单测直导导出函数,
+ * 挑选运行时 (Bun 优先, 其次 Node >= 22.18) 后启动真实入口。
  *
  * 安全防线与进程模型:
  * 1. 防 cwd 劫持: win32 与 POSIX 均只从 PATH 绝对路径解析可执行文件 (win32 严判盘符或 UNC 绝对路径并仅认
  *    `.com`/`.exe`, 拦截 Git Bash 注入的 `/usr/bin` 盘根相对路径), 绝不从当前工作目录解析同名 bun/node;
  * 2. Bun 工作目录配置隔离: 选中 Bun 时强制附加 `--config=<pkg>/bin/bunfig.toml` 与 `--no-env-file`
  *    (隔离配置缺失即报错拒绝, 不静默退回无隔离态), 并透传 `CLIS_BUN_ISOLATED=1`;
- * 3. 产物自证: `dist/cli.js` 存在时先与 `dist/manifest.json` 校验 `schemaVersion === 1` 与 SHA-256,
- *    不符即拒执行 (即便 `src/cli.ts` 同在亦不静默绕过);
+ * 3. 产物自证: `dist/cli.js` 与 `dist/manifest.json` 校验 `schemaVersion === 1` 与 SHA-256,
+ *    不符即拒执行;
  * 4. 零多余派生 + 信号收口: 当前已是隔离 Bun 或合格 Node (且无 Bun 可切) 时直接同进程 `import` 入口;
  *    跨运行时切换以异步 `spawn` 派发, 运行期父进程忽略 SIGINT 防孤儿, 子进程退出后解挂并透传信号或退出码。
  */
@@ -135,7 +135,7 @@ export const pickRuntime = ({
   return null;
 };
 
-/** 产物自证: 核对 dist/cli.js 与 dist/manifest.json 的摘要是否同源 */
+/** 产物自证: 核对 dist/${CLI_FILE} 与 dist/manifest.json 的摘要是否同源 */
 const artifactProblem = (distDir) => {
   const manifestPath = join(distDir, MANIFEST_FILE);
   if (!existsSync(manifestPath)) return `缺少产物清单 (dist/${MANIFEST_FILE})`;
@@ -213,7 +213,7 @@ const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
     const ignoreSigint = () => {};
     process.on('SIGINT', ignoreSigint);
-    // 把最初入口 symlink/script 路径透传给子运行时, 供 cli-updater 识别源码软链装态
+    // 把最初入口 symlink/script 路径透传给子运行时, 供更新引擎识别源码软链装态
     const entryArgv1 = process.env.CLIS_ENTRY_ARGV1 || process.argv[1] || '';
     const childEnv =
       entryArgv1 !== '' || extraEnv
@@ -239,7 +239,8 @@ const runChild = (command, args, extraEnv) =>
     };
     child.once('error', (error) => {
       finish(() => {
-        process.stderr.write(`sweep: 启动运行时失败 (${error.message})\n`);
+        const msg = `sweep: 启动运行时失败 (${error.message})\n`;
+        process.stderr.write(msg);
         process.exit(1);
       });
     });
@@ -258,25 +259,7 @@ const runChild = (command, args, extraEnv) =>
     });
   });
 
-/**
- * 启动器主流程: 入口定位与产物自证 -> 运行时分流 (隔离 Bun / 合格 Node / 旧 Node 探 PATH) -> 执行真实入口。
- *
- * ### 数据流转示例
- * ```text
- * Case A (npm 分发态, Node 22 启动且 PATH 存在 Bun):
- *   Input  : process.versions.node = '22.18.0', dist/cli.js + dist/manifest.json 存在
- *   步骤 1 : artifactProblem(distDir) 校验 manifest schemaVersion=1 且 cliSha256 == sha256(dist/cli.js) -> null (通过)
- *   步骤 2 : 非 Bun 进程且当前 Node 合格 -> pickRuntime({ names: ['bun'] }) 仅从 PATH 绝对目录命中 /opt/homebrew/bin/bun
- *   步骤 3 : ensureIsolatedBunfig() 确认 bin/bunfig.toml 存在 -> runChild 派生隔离态 Bun (CLIS_BUN_ISOLATED=1)
- *   Output : 子进程以隔离态 Bun 加载 dist/cli.js, 父进程透传退出码或信号
- *
- * Case B (仓内开发态, 无 dist/cli.js, 隔离态 Bun 或纯合格 Node):
- *   Input  : hasBuilt = false, hasSource = true, entry = src/cli.ts
- *   步骤 1 : 跳过 artifactProblem -> 若已在 CLIS_BUN_ISOLATED=1 或合格 Node 且 PATH 无 Bun
- *   步骤 2 : 零额外派生, 直接 await import(pathToFileURL(entry).href)
- *   Output : 同进程执行 src/cli.ts
- * ```
- */
+/** 启动器主流程: 入口定位与产物自证 -> 运行时分流 (隔离 Bun / 合格 Node / 旧 Node 探 PATH) -> 执行真实入口 */
 const main = async () => {
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   const distDir = join(root, 'dist');

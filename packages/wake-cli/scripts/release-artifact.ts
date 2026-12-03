@@ -34,13 +34,10 @@ export const MANIFEST_FILE = 'manifest.json';
 
 /** 发行包 (`npm pack`) 严格白名单 */
 export const PACK_FILES_EXPECTED: readonly string[] = [
-  'CHANGELOG.md',
   'LICENSE',
   'README.md',
   'README.zh-CN.md',
   'bin/bunfig.toml',
-  'bin/wake',
-  'bin/wake.cmd',
   'bin/wake.mjs',
   'dist/cli.js',
   'dist/manifest.json',

@@ -1,3 +1,5 @@
-# CLI 启动器隔离配置: 禁止自动加载当前工作目录的 bunfig.toml (防 preload 劫持与坏配置崩溃) 与 .env
-preload = []
+# 启动器运行时隔离配置 (单源统一生成):
+# 1. 禁止读取调用方工作目录的 .env* 环境变量文件;
+# 2. 清空 preload, 防止当前目录 bunfig.toml 注入任意预加载脚本。
 env = false
+preload = []

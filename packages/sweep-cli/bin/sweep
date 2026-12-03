@@ -1,9 +1,10 @@
 #!/bin/sh
-# sweep 启动器 (POSIX): 挑选运行时 (Bun 优先, 其次 Node) 后 exec 真实入口。
-# 经 ~/.local/bin/sweep 软链调用; 循环 readlink 解析多级符号链接 (40 跳上限防环)。
-# 按 `:` 仅扫描 PATH 中以 `/` 开头的绝对目录, 跳过空段与相对目录防当前目录劫持。
-# 选中 Bun 时强制附加 --config="$root/bin/bunfig.toml" --no-env-file 并透传 CLIS_BUN_ISOLATED=1。
+# sweep 启动器 (POSIX): 仅从绝对 PATH 目录安全挑选运行时 (Bun 优先, 其次 Node) 后交给 bin/sweep.mjs。
+# - 清空 CDPATH 防切目录; 循环 readlink 解析符号链接 (40 跳上限防死循环)
+# - 仅扫描 PATH 中 `/` 开头绝对目录, 跳过空段与相对目录防当前目录 ./bun 劫持
+# - 选中 Bun 时强制附加 --config="$root/bin/bunfig.toml" --no-env-file 并透传 CLIS_BUN_ISOLATED=1
 
+CDPATH=
 target=$0
 hops=0
 while [ -L "$target" ]; do
@@ -57,5 +58,5 @@ if node_bin=$(find_abs_exec node); then
   exec "$node_bin" "$root/bin/sweep.mjs" "$@"
 fi
 
-echo "sweep: 未找到 bun 或 node, 请至少安装其一" >&2
+echo "sweep: bun or node not found in PATH" >&2
 exit 1

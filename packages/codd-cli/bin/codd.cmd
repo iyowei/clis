@@ -1,6 +1,7 @@
 @echo off
-rem codd launcher (Windows): prefer bun, fallback to node, then hand off to bin/codd.mjs.
-rem Uses PATH expansion modifier to avoid cwd lookup; sets IS_BUN and CLIS_BUN_ISOLATED only when bun is resolved.
+rem codd 启动器 (Windows): 挑选运行时 (Bun 优先, 其次 Node) 后启动真实入口。
+rem 全程只用单行 if 判定 (不用标签与括号块), 防回退 Node 时误传 Bun 参数。
+rem 使用 for 的 PATH 展开修饰符 (仅在 PATH 条目内查找, 避免 cmd 默认优先搜索当前工作目录)。
 setlocal
 set "ROOT=%~dp0.."
 set "ENTRY=%ROOT%\bin\codd.mjs"

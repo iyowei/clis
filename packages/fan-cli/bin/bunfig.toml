@@ -1,3 +1,5 @@
-# fan CLI 运行时隔离配置: 防止调用方工作目录中的损坏 bunfig.toml、.env 或 preload 干扰 CLI 启动
+# 启动器运行时隔离配置 (单源统一生成):
+# 1. 禁止读取调用方工作目录的 .env* 环境变量文件;
+# 2. 清空 preload, 防止当前目录 bunfig.toml 注入任意预加载脚本。
 env = false
 preload = []

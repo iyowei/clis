@@ -1,13 +1,16 @@
 #!/bin/sh
-# create-clis 启动器 (POSIX): 仅按 `/` 开头绝对 PATH 解析运行时 (Bun 优先, 其次 Node),
-# 解析符号链接 (上限 40 跳防循环), 选中 Bun 时强制附加隔离配置并透传 CLIS_BUN_ISOLATED=1。
+# create-clis 启动器 (POSIX): 仅从绝对 PATH 目录安全挑选运行时 (Bun 优先, 其次 Node) 后交给 bin/create-clis.mjs。
+# - 清空 CDPATH 防切目录; 循环 readlink 解析符号链接 (40 跳上限防死循环)
+# - 仅扫描 PATH 中 `/` 开头绝对目录, 跳过空段与相对目录防当前目录 ./bun 劫持
+# - 选中 Bun 时强制附加 --config="$root/bin/bunfig.toml" --no-env-file 并透传 CLIS_BUN_ISOLATED=1
 
+CDPATH=
 target=$0
 hops=0
 while [ -L "$target" ]; do
   hops=$((hops + 1))
   if [ "$hops" -gt 40 ]; then
-    echo "create-clis: 启动器符号链接层级过深 (> 40 跳), 疑似存在循环链接" >&2
+    echo "create-clis: 符号链接解析超过 40 跳上限, 已中止" >&2
     exit 1
   fi
   link=$(readlink "$target" 2>/dev/null) || break
@@ -18,34 +21,30 @@ while [ -L "$target" ]; do
 done
 root=$(CDPATH= cd -- "$(dirname "$target")/.." && pwd)
 
-resolve_exec() {
-  name=$1
-  old_ifs=$IFS
-  IFS=:
-  set -f
-  for dir in $PATH; do
+find_abs_exec() {
+  cmd=$1
+  rest="${PATH:-}:"
+  while [ -n "$rest" ]; do
+    dir=${rest%%:*}
+    rest=${rest#*:}
     case "$dir" in
       /*)
-        candidate="${dir%/}/$name"
-        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-          set +f
-          IFS=$old_ifs
-          printf '%s\n' "$candidate"
+        cand="${dir%/}/$cmd"
+        if [ -f "$cand" ] && [ -x "$cand" ]; then
+          printf '%s\n' "$cand"
           return 0
         fi
         ;;
     esac
   done
-  set +f
-  IFS=$old_ifs
   return 1
 }
 
 export CLIS_ENTRY_ARGV1="${CLIS_ENTRY_ARGV1:-$0}"
 
-if bun_bin=$(resolve_exec bun); then
+if bun_bin=$(find_abs_exec bun); then
   if [ ! -f "$root/bin/bunfig.toml" ]; then
-    echo "create-clis: 缺少启动器隔离配置 (bin/bunfig.toml), 为防工作目录 bunfig.toml 劫持已拒绝执行。" >&2
+    echo "create-clis: 缺少启动器隔离配置 (bin/bunfig.toml), 为防工作目录 bunfig.toml 劫持已拒绝执行" >&2
     exit 1
   fi
   export CLIS_BUN_ISOLATED=1
@@ -55,9 +54,9 @@ if bun_bin=$(resolve_exec bun); then
   exec "$bun_bin" --config="$root/bin/bunfig.toml" --no-env-file "$root/bin/create-clis.mjs" "$@"
 fi
 
-if node_bin=$(resolve_exec node); then
+if node_bin=$(find_abs_exec node); then
   exec "$node_bin" "$root/bin/create-clis.mjs" "$@"
 fi
 
-echo "create-clis: 未找到 bun 或 node, 请至少安装其一" >&2
+echo "create-clis: bun or node not found in PATH" >&2
 exit 1

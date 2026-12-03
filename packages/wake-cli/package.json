@@ -1,7 +1,7 @@
 {
   "name": "@iyowei/wake-cli",
   "version": "1.0.0",
-  "description": "Zero-dependency dual-runtime CLI for Wake-on-LAN with subnet-aware UDP broadcast and SSH relay failover",
+  "description": "Zero-dependency dual-runtime CLI for Wake-on-LAN with subnet-aware UDP broadcast and SSH relay failover. 零依赖双运行时子网感知局域网唤醒与 SSH 中继命令行工具。",
   "keywords": [
     "cli",
     "wol",
@@ -27,16 +27,9 @@
     "wake": "bin/wake.mjs"
   },
   "files": [
-    "bin/wake",
-    "bin/wake.cmd",
     "bin/wake.mjs",
     "bin/bunfig.toml",
-    "dist/cli.js",
-    "dist/manifest.json",
-    "README.md",
-    "README.zh-CN.md",
-    "LICENSE",
-    "CHANGELOG.md"
+    "dist"
   ],
   "engines": {
     "node": ">=22.18.0"

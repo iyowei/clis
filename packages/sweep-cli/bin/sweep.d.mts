@@ -1,7 +1,6 @@
 /**
- * bin/sweep.mjs 的类型投影: 分发入口是纯 JS (node 直跑, 不进 tsc 编译面), 此声明只为让
- * src/launcher.runtime-resolution.test.ts 能带类型地 import 其中的导出。
- * 签名与实现须同步; 实现本体与语义说明见 bin/sweep.mjs。
+ * bin/sweep.mjs 的类型投影: 分发入口是纯 JS (node 直跑, 不进 tsc 编译面),
+ * 此声明供单测带类型地导入导出函数; 签名与单源启动器模板保持同步。
  */
 export declare const isSupportedNodeVersion: (rawVersion: unknown) => boolean;
 

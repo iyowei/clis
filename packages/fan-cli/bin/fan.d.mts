@@ -1,5 +1,6 @@
 /**
- * bin/fan.mjs 的类型投影: 供 `src/launcher.runtime-resolution.test.ts` 带类型地导入测试。
+ * bin/fan.mjs 的类型投影: 分发入口是纯 JS (node 直跑, 不进 tsc 编译面),
+ * 此声明供单测带类型地导入导出函数; 签名与单源启动器模板保持同步。
  */
 export declare const isSupportedNodeVersion: (rawVersion: unknown) => boolean;
 

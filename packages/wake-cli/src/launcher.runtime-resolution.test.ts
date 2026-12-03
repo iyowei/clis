@@ -1,7 +1,19 @@
 /**
- * `bin/wake.mjs` 运行时解析与路径边界纯函数单测。
+ * `bin/wake`、`bin/wake.cmd`、`bin/wake.mjs` 运行时解析与路径防劫持单测。
  */
 import { describe, expect, test } from 'bun:test';
+
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   isEntry,
@@ -85,5 +97,79 @@ describe('wake 启动器纯函数运行时挑选', () => {
     expect(
       isEntry('C:\\Repo\\wake.mjs', 'file:///c:/repo/wake.mjs', 'linux'),
     ).toBe(false);
+  });
+});
+
+const ROOT = join(import.meta.dir, '..');
+const readLauncher = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
+
+describe('wake 三入口安全形态与 POSIX 防劫持实跑', () => {
+  test('bin/wake、bin/wake.cmd、bin/wake.mjs 具备 40 跳软链上限、绝对 PATH 扫描与 bunfig 隔离', () => {
+    const sh = readLauncher('bin/wake');
+    expect(sh).toContain('find_abs_exec');
+    expect(sh).toContain('-gt 40');
+    expect(sh).toContain('CDPATH=');
+    expect(sh).toContain('CLIS_BUN_ISOLATED=1');
+    expect(sh).toContain('bunfig.toml');
+    expect(sh).toContain('set -- -- "$@"');
+    expect(sh).not.toContain('command -v');
+
+    const cmd = readLauncher('bin/wake.cmd');
+    expect(cmd).toContain('set "RUNNER=%%~$PATH:I"');
+    expect(cmd).toContain('--no-env-file');
+    expect(cmd).toContain('if "%~1"=="--"');
+
+    const mjs = readLauncher('bin/wake.mjs');
+    expect(mjs).toContain('resolveWin32Executables');
+    expect(mjs).toContain('resolvePosixExecutables');
+    expect(mjs).toContain('CLIS_BUN_ISOLATED');
+    expect(mjs).toContain('bunArgs');
+  });
+
+  test('bin/wake 在 PATH=":$PATH" 与 PATH=".:$PATH" 下绝不执行 cwd 中的恶意 ./bun 且拦截软链死循环', () => {
+    if (process.platform === 'win32') return;
+    const dir = mkdtempSync(join(tmpdir(), 'wake-probe-'));
+    const evil = join(dir, 'bun');
+    writeFileSync(evil, '#!/bin/sh\necho CWD_HIJACKED\nexit 99\n');
+    chmodSync(evil, 0o755);
+    try {
+      for (const badPath of [
+        `:${process.env.PATH ?? ''}`,
+        `.:${process.env.PATH ?? ''}`,
+      ]) {
+        const res = spawnSync(
+          '/bin/sh',
+          [join(ROOT, 'bin', 'wake'), '--version'],
+          {
+            cwd: dir,
+            env: { ...process.env, PATH: badPath },
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            timeout: 20_000,
+          },
+        );
+        expect(res.status, res.stderr).toBe(0);
+        expect(res.stdout).not.toContain('CWD_HIJACKED');
+      }
+
+      const loopA = join(dir, 'loop-a');
+      const loopB = join(dir, 'loop-b');
+      symlinkSync(loopB, loopA);
+      symlinkSync(loopA, loopB);
+      const loopRes = spawnSync(
+        '/bin/sh',
+        ['-c', readLauncher('bin/wake'), loopA, '--version'],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 20_000,
+        },
+      );
+      expect(loopRes.status).toBe(1);
+      expect(loopRes.stderr).toContain('40');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

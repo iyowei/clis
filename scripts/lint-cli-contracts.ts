@@ -19,6 +19,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
+import {
+  deriveLauncherSpec,
+  expectedLauncherFiles,
+} from './lib/launcher-template.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 import {
   type WorkspacePackage,
@@ -157,39 +161,45 @@ function checkHelpOutput(
   return res.stdout;
 }
 
-function checkLauncherForwarding(
+function checkLauncherConventions(
   root: string,
-  pkgDir: string,
+  pkg: WorkspacePackage,
+  binName: string,
   binRel: string,
   violations: string[],
 ): void {
-  const mjsPath = join(root, pkgDir, binRel);
-  if (!existsSync(mjsPath)) {
-    violations.push(`${pkgDir}: missing bin entry ${binRel}`);
-    return;
-  }
-  const mjsSrc = readFileSync(mjsPath, 'utf8');
-  if (!mjsSrc.includes("'--'") && !mjsSrc.includes('"--"')) {
-    violations.push(
-      `${pkgDir}/${binRel}: missing Bun leading '--' preservation`,
+  const pkgDir = pkg.dir;
+  if (Array.isArray(pkg.manifest.files)) {
+    const files = new Set(
+      pkg.manifest.files.filter((x): x is string => typeof x === 'string'),
     );
-  }
-  const base = binRel.replace(/\.mjs$/, '');
-  const shPath = join(root, pkgDir, base);
-  if (existsSync(shPath)) {
-    const shSrc = readFileSync(shPath, 'utf8');
-    if (!shSrc.includes('set -- -- ')) {
+    if (!files.has(binRel)) {
+      violations.push(`${pkg.name}: package.json files missing "${binRel}"`);
+    }
+    if (!files.has('bin/bunfig.toml')) {
       violations.push(
-        `${pkgDir}/${base}: POSIX launcher missing 'set -- --' guard`,
+        `${pkg.name}: package.json files missing "bin/bunfig.toml"`,
       );
     }
+    for (const leaked of [`bin/${binName}`, `bin/${binName}.cmd`]) {
+      if (files.has(leaked)) {
+        violations.push(
+          `${pkg.name}: package.json files must not publish raw wrapper "${leaked}"`,
+        );
+      }
+    }
   }
-  const cmdPath = join(root, pkgDir, `${base}.cmd`);
-  if (existsSync(cmdPath)) {
-    const cmdSrc = readFileSync(cmdPath, 'utf8');
-    if (!cmdSrc.includes('"%~1"=="--"')) {
+  const spec = deriveLauncherSpec(pkg, binName);
+  for (const expected of expectedLauncherFiles(spec)) {
+    const abs = join(root, pkgDir, expected.relPath);
+    if (!existsSync(abs)) {
+      violations.push(`${pkgDir}: missing launcher file ${expected.relPath}`);
+      continue;
+    }
+    const actual = readFileSync(abs, 'utf8').replaceAll('\r\n', '\n');
+    if (actual !== expected.content) {
       violations.push(
-        `${pkgDir}/${base}.cmd: Windows shim missing "%~1"=="--" '--' guard`,
+        `${pkgDir}/${expected.relPath}: drifted from single-source launcher template (run bun scripts/generate-launchers.ts)`,
       );
     }
   }
@@ -371,7 +381,7 @@ function verifyBinEntry(options: {
     violations,
   } = options;
   const label = `${pkg.name} (${binName})`;
-  checkLauncherForwarding(root, pkg.dir, binRel, violations);
+  checkLauncherConventions(root, pkg, binName, binRel, violations);
   const entryAbs = join(root, pkg.dir, binRel);
 
   for (const vFlag of ['-V', '--version'] as const) {

@@ -257,7 +257,7 @@ describe('三入口解析形态 (静态钉住)', () => {
   test('sh 启动器: 仅按绝对 PATH 扫描、软链 40 跳上限、CDPATH 隔离并透传 CLIS_BUN_ISOLATED=1', () => {
     const source = readLauncher('bin/create-clis');
 
-    expect(source).toContain('IFS=:');
+    expect(source).toContain('find_abs_exec');
     expect(source).toContain('/*)');
     expect(source).toContain('-gt 40');
     expect(source).toContain('CDPATH=');
@@ -301,7 +301,7 @@ describe('三入口解析形态 (静态钉住)', () => {
     expect(source).toContain('process.execPath');
     expect(source).toContain('realpathSync.native ?? realpathSync');
     expect(source).toContain('pathToFileURL(entry).href');
-    expect(source).toContain('process.kill(process.pid, result.signal)');
+    expect(source).toContain('process.kill(process.pid, signal)');
     expect(source).toContain('bunfig.toml');
     expect(source).toContain('--no-env-file');
     expect(source).toContain('bunArgs');

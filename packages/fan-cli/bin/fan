@@ -1,9 +1,11 @@
 #!/bin/sh
-# fan 启动器 (POSIX): 仅从绝对 PATH 目录挑选运行时 (Bun 优先, 其次 Node) 后交给 bin/fan.mjs。
-# 经 ~/.local/bin/fan 软链调用; 限制 40 跳防环; 清空 CDPATH 防切目录; 隔离 cwd bunfig.toml 与 .env。
+# fan 启动器 (POSIX): 仅从绝对 PATH 目录安全挑选运行时 (Bun 优先, 其次 Node) 后交给 bin/fan.mjs。
+# - 清空 CDPATH 防切目录; 循环 readlink 解析符号链接 (40 跳上限防死循环)
+# - 仅扫描 PATH 中 `/` 开头绝对目录, 跳过空段与相对目录防当前目录 ./bun 劫持
+# - 选中 Bun 时强制附加 --config="$root/bin/bunfig.toml" --no-env-file 并透传 CLIS_BUN_ISOLATED=1
 
 CDPATH=
-target="$0"
+target=$0
 hops=0
 while [ -L "$target" ]; do
   hops=$((hops + 1))
@@ -13,7 +15,7 @@ while [ -L "$target" ]; do
   fi
   link=$(readlink "$target" 2>/dev/null) || break
   case "$link" in
-    /*) target="$link" ;;
+    /*) target=$link ;;
     *) target="$(dirname "$target")/$link" ;;
   esac
 done
@@ -56,5 +58,5 @@ if node_bin=$(find_abs_exec node); then
   exec "$node_bin" "$root/bin/fan.mjs" "$@"
 fi
 
-echo "fan: 未找到 bun 或 node, 请至少安装其一" >&2
+echo "fan: bun or node not found in PATH" >&2
 exit 1

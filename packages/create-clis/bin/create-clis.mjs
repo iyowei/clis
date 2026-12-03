@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 /**
- * npm 安装与壳脚本委托入口: 挑选运行时 (Bun 优先, 其次 Node >= 22.18.0) 后启动真实入口 (只认构建产物)。
+ * CLI 启动器 (create-clis): 承接 npm 分发 `dist/create-clis.js` (仅认构建产物) / 单测直导导出函数,
+ * 挑选运行时 (Bun 优先, 其次 Node >= 22.18) 后启动真实入口。
  *
- * 安全与进程模型防线:
- * 1. 运行时解析防劫持: 本入口与 POSIX `bin/create-clis` 显式跳过 PATH 空段与相对条目 (win32 严格按盘符/UNC
- *    绝对路径正则过滤 PATH, 拦截 `/usr/bin` 盘根相对路径并逐候选 probe; POSIX 仅按 `/` 开头绝对 PATH 解析);
- *    配套 `bin/create-clis.cmd` 经 `%%~$PATH:I` 仅搜 PATH 而不默认搜当前目录, 再交由本入口复核;
- * 2. Bun 工作目录配置隔离: 选中 Bun 时强制附加 --config=<pkg>/bin/bunfig.toml 与
- *    --no-env-file (缺失隔离配置即拒绝); 经壳启动器透传 CLIS_BUN_ISOLATED=1 且当前已是 Bun 时同进程 import;
- * 3. 纯 Node 同进程零套娃: 无可用 Bun 且当前 Node >= 22.18.0 时直接同进程 import, 跨运行时切换时异步 spawn
- *    并隔离父进程 SIGINT 防孤儿进程, 信号终止按 POSIX 语义自杀回传;
- * 4. 产物自证: 执行 dist/create-clis.js 前必先与 dist/manifest.json 校验 SHA-256。
+ * 安全防线与进程模型:
+ * 1. 防 cwd 劫持: win32 与 POSIX 均只从 PATH 绝对路径解析可执行文件 (win32 严判盘符或 UNC 绝对路径并仅认
+ *    `.com`/`.exe`, 拦截 Git Bash 注入的 `/usr/bin` 盘根相对路径), 绝不从当前工作目录解析同名 bun/node;
+ * 2. Bun 工作目录配置隔离: 选中 Bun 时强制附加 `--config=<pkg>/bin/bunfig.toml` 与 `--no-env-file`
+ *    (隔离配置缺失即报错拒绝, 不静默退回无隔离态), 并透传 `CLIS_BUN_ISOLATED=1`;
+ * 3. 产物自证: `dist/create-clis.js` 与 `dist/manifest.json` 校验 `schemaVersion === 1` 与 SHA-256,
+ *    不符即拒执行;
+ * 4. 零多余派生 + 信号收口: 当前已是隔离 Bun 或合格 Node (且无 Bun 可切) 时直接同进程 `import` 入口;
+ *    跨运行时切换以异步 `spawn` 派发, 运行期父进程忽略 SIGINT 防孤儿, 子进程退出后解挂并透传信号或退出码。
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -29,7 +30,7 @@ const MIN_NODE_MINOR = 18;
 export const isSupportedNodeVersion = (rawVersion) => {
   if (typeof rawVersion !== 'string') return false;
   const match = /^v?(\d+)\.(\d+)/.exec(rawVersion.trim());
-  if (!match) return false;
+  if (match === null) return false;
   const major = Number(match[1]);
   const minor = Number(match[2]);
   return (
@@ -38,11 +39,13 @@ export const isSupportedNodeVersion = (rawVersion) => {
   );
 };
 
+/** 判定解析出的运行时是否为 Bun */
 const isBunRuntime = (runtime) => {
   const name = basename(runtime).toLowerCase();
   return name === 'bun' || name === 'bun.exe' || name === 'bun.com';
 };
 
+/** 探测命令是否可执行 (Bun 看退出码 0, Node 另校验 >= 22.18.0) */
 const available = (command) => {
   const res = spawnSync(command, ['--version'], {
     encoding: 'utf8',
@@ -53,26 +56,28 @@ const available = (command) => {
   return isSupportedNodeVersion(res.stdout);
 };
 
-const isFileAt = (filePath) => {
+/** 路径处是否为普通文件 */
+const isFileAt = (path) => {
   try {
-    return statSync(filePath).isFile();
+    return statSync(path).isFile();
   } catch {
     return false;
   }
 };
 
+/** 在 PATH 中解析命令的全部候选绝对路径 (win32 语义), 严格拦截空、相对与盘根相对条目并去重 */
 export const resolveWin32Executables = (name, pathEnv, fileProbe) => {
   const found = [];
   const seen = new Set();
   for (const raw of pathEnv.split(';')) {
     const trimmed = raw.trim();
-    const dir =
+    const unquoted =
       trimmed.length > 1 && trimmed.startsWith('"') && trimmed.endsWith('"')
         ? trimmed.slice(1, -1).trim()
         : trimmed;
-    if (dir === '' || !WIN32_ABS_DIR_RE.test(dir)) continue;
+    if (unquoted === '' || !WIN32_ABS_DIR_RE.test(unquoted)) continue;
     for (const ext of WIN32_EXEC_EXTS) {
-      const candidate = win32.join(dir, name + ext);
+      const candidate = win32.join(unquoted, name + ext);
       const key = candidate.toLowerCase();
       if (seen.has(key)) continue;
       if (fileProbe(candidate)) {
@@ -84,6 +89,7 @@ export const resolveWin32Executables = (name, pathEnv, fileProbe) => {
   return found;
 };
 
+/** 在 PATH 中解析命令的全部候选绝对路径 (POSIX 语义), 跳过空与相对条目并去重 */
 export const resolvePosixExecutables = (name, pathEnv, fileProbe) => {
   const found = [];
   const seen = new Set();
@@ -109,6 +115,7 @@ const defaultPathEnv = (platform) => {
   return '';
 };
 
+/** 挑选运行时: 缺省 Bun 优先、其次 Node (>= 22.18); 皆无则 null */
 export const pickRuntime = ({
   platform = process.platform,
   pathEnv = defaultPathEnv(platform),
@@ -128,6 +135,7 @@ export const pickRuntime = ({
   return null;
 };
 
+/** 产物自证: 核对 dist/${CLI_FILE} 与 dist/manifest.json 的摘要是否同源 */
 const artifactProblem = (distDir) => {
   const manifestPath = join(distDir, MANIFEST_FILE);
   if (!existsSync(manifestPath)) return `缺少产物清单 (dist/${MANIFEST_FILE})`;
@@ -186,6 +194,7 @@ const normalizeEntryPath = (p, platform = process.platform) => {
   return platform === 'win32' ? normalized.toLowerCase() : normalized;
 };
 
+/** 本文件是否作为入口被直接执行 (双端 resolve + realpath.native 归一 + win32 大小写折叠) */
 export const isEntry = (
   entryArg = process.argv[1],
   selfUrl = import.meta.url,
@@ -199,73 +208,79 @@ export const isEntry = (
   );
 };
 
-/** 跨运行时异步派生并隔离父进程 SIGINT, settled 防重入, 防止 Ctrl+C 先杀父进程留下孤儿进程 */
+/** 跨运行时异步派生子进程: 运行期父进程忽略 SIGINT 防孤儿, settled 防重入, close 后透传信号或退出码 */
 const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
-    const onSigint = () => {};
-    process.on('SIGINT', onSigint);
+    const ignoreSigint = () => {};
+    process.on('SIGINT', ignoreSigint);
+    // 把最初入口 symlink/script 路径透传给子运行时, 供更新引擎识别源码软链装态
     const entryArgv1 = process.env.CLIS_ENTRY_ARGV1 || process.argv[1] || '';
-    const childEnv = {
-      ...process.env,
-      ...(entryArgv1 !== '' ? { CLIS_ENTRY_ARGV1: entryArgv1 } : {}),
-      ...extraEnv,
-    };
+    const childEnv =
+      entryArgv1 !== '' || extraEnv
+        ? {
+            ...process.env,
+            ...(entryArgv1 !== ''
+              ? { CLIS_ENTRY_ARGV1: entryArgv1 }
+              : undefined),
+            ...extraEnv,
+          }
+        : process.env;
     const child = spawn(command, args, {
       stdio: 'inherit',
       env: childEnv,
     });
     let settled = false;
-    const finish = (result) => {
+    const finish = (cb) => {
       if (settled) return;
       settled = true;
-      process.off('SIGINT', onSigint);
-      resolveExit(result);
+      process.off('SIGINT', ignoreSigint);
+      cb();
+      resolveExit();
     };
     child.once('error', (error) => {
-      process.stderr.write(`create-clis: 启动运行时失败 (${error.message})\n`);
-      finish({ status: 1, signal: null });
+      finish(() => {
+        const msg = `create-clis: 启动运行时失败 (${error.message})\n`;
+        process.stderr.write(msg);
+        process.exit(1);
+      });
     });
     child.once('close', (code, signal) => {
-      finish({ status: code, signal });
+      finish(() => {
+        if (signal) {
+          try {
+            process.kill(process.pid, signal);
+          } catch {
+            process.exit(1);
+          }
+          return;
+        }
+        process.exit(code ?? 1);
+      });
     });
   });
 
-const finishChild = (result) => {
-  if (result.signal) {
-    try {
-      process.kill(process.pid, result.signal);
-    } catch {
-      process.exit(1);
-    }
-    return;
-  }
-  process.exit(result.status ?? 1);
-};
-
+/** 启动器主流程: 入口定位与产物自证 -> 运行时分流 (隔离 Bun / 合格 Node / 旧 Node 探 PATH) -> 执行真实入口 */
 const main = async () => {
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   const distDir = join(root, 'dist');
   const entry = join(distDir, CLI_FILE);
-  const isolatedBunfig = join(root, 'bin', 'bunfig.toml');
-
   if (!existsSync(entry)) {
     process.stderr.write(
       `create-clis: 缺少产物 (dist/${CLI_FILE} 不存在), 本入口只认构建产物, 无源码回退。\n` +
-        '  处置: 重装本包换一份完好分发 (npm install -g create-clis);' +
-        ' 本仓开发态请先跑构建 (bun run build)。\n',
+        '  处置: 重装本包换一份完好分发 (npm install -g create-clis); 本仓开发态请先执行 bun run build。\n',
     );
     process.exit(1);
   }
+
   const problem = artifactProblem(distDir);
   if (problem !== null) {
     process.stderr.write(
       `create-clis: ${problem}, 已拒绝执行该产物 (无法证明它与构建清单同源)。\n` +
-        '  处置: 重装本包换一份完好分发 (npm install -g create-clis);' +
-        ' 重装无效则说明该版本包有缺陷, 需发布者重新构建后再发。\n',
+        '  处置: 重装本包换一份完好分发 (npm install -g create-clis); 重装无效则说明该版本包有缺陷, 需发布者重新构建后再发。\n',
     );
     process.exit(1);
   }
-
+  const isolatedBunfig = join(root, 'bin', 'bunfig.toml');
   const ensureIsolatedBunfig = () => {
     if (existsSync(isolatedBunfig)) return;
     process.stderr.write(
@@ -283,7 +298,7 @@ const main = async () => {
       await import(pathToFileURL(entry).href);
       return;
     }
-    const result = await runChild(
+    await runChild(
       process.execPath,
       [
         `--config=${isolatedBunfig}`,
@@ -293,15 +308,19 @@ const main = async () => {
       ],
       { CLIS_BUN_ISOLATED: '1' },
     );
-    finishChild(result);
     return;
   }
 
-  const bunRuntime = pickRuntime({ names: ['bun'] });
-  if (bunRuntime !== null) {
+  const isCurrentNodeSupported = isSupportedNodeVersion(process.versions.node);
+
+  // 当前进程已是合格 Node 时仅探 Bun: 命中切 Bun, 未命中直接同进程 import (零额外派生)
+  const runtime = pickRuntime(
+    isCurrentNodeSupported ? { names: ['bun'] } : undefined,
+  );
+  if (runtime !== null && isBunRuntime(runtime)) {
     ensureIsolatedBunfig();
-    const result = await runChild(
-      bunRuntime,
+    await runChild(
+      runtime,
       [
         `--config=${isolatedBunfig}`,
         '--no-env-file',
@@ -310,23 +329,16 @@ const main = async () => {
       ],
       { CLIS_BUN_ISOLATED: '1' },
     );
-    finishChild(result);
     return;
   }
 
-  // 无 Bun 时: 若当前 Node 满足 >= 22.18.0 则同进程加载产物 (消除 3 进程套娃并保留原始 argv)
-  if (isSupportedNodeVersion(process.versions.node)) {
+  if (isCurrentNodeSupported) {
     await import(pathToFileURL(entry).href);
     return;
   }
 
-  const nodeRuntime = pickRuntime({ names: ['node'] });
-  if (nodeRuntime !== null) {
-    const result = await runChild(nodeRuntime, [
-      entry,
-      ...process.argv.slice(2),
-    ]);
-    finishChild(result);
+  if (runtime !== null) {
+    await runChild(runtime, [entry, ...process.argv.slice(2)]);
     return;
   }
 

@@ -31,7 +31,7 @@ export const PACKAGE_ROOT = resolve(
 );
 
 export const CLI_FILE = 'create-clis.js';
-/** 产物单文件体积上限 (256 KiB): 防止未来重构漏掉 --external 重新内联 prettier 等重依赖 */
+/** 产物单文件体积上限 (512 KiB): 防止未来重构漏掉 --external 重新内联 prettier 等重依赖 */
 export const MAX_CLI_BUNDLE_BYTES = 512 * 1024;
 export const MANIFEST_FILE = 'manifest.json';
 export const MANIFEST_SCHEMA_VERSION = 1;

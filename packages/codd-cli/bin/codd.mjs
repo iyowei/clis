@@ -1,15 +1,22 @@
 #!/usr/bin/env node
 /**
- * npm / bun / pnpm / yarn 通用分发启动器 (@iyowei/codd-cli):
- * 1) shebang 固定为 node 以确保四大包管理器在 Unix 与 Windows 下均生成兼容 shim/软链;
- * 2) 按绝对 PATH 安全挑选运行时 (Bun 优先, Node >= 22.18 回退, 严判盘符/UNC 绝对路径防劫持);
- * 3) 对 dist/cli.js 执行 dist/manifest.json SHA-256 摘要自证, 校验独立隔离配置 bin/bunfig.toml;
- * 4) 同运行时且已隔离时直接同进程 import 执行 (零多余派生); 跨运行时走异步 spawn + SIGINT 隔离。
+ * CLI 启动器 (@iyowei/codd-cli): 承接 npm 分发 `dist/cli.js` (仅认构建产物) / 单测直导导出函数,
+ * 挑选运行时 (Bun 优先, 其次 Node >= 22.18) 后启动真实入口。
+ *
+ * 安全防线与进程模型:
+ * 1. 防 cwd 劫持: win32 与 POSIX 均只从 PATH 绝对路径解析可执行文件 (win32 严判盘符或 UNC 绝对路径并仅认
+ *    `.com`/`.exe`, 拦截 Git Bash 注入的 `/usr/bin` 盘根相对路径), 绝不从当前工作目录解析同名 bun/node;
+ * 2. Bun 工作目录配置隔离: 选中 Bun 时强制附加 `--config=<pkg>/bin/bunfig.toml` 与 `--no-env-file`
+ *    (隔离配置缺失即报错拒绝, 不静默退回无隔离态), 并透传 `CLIS_BUN_ISOLATED=1`;
+ * 3. 产物自证: `dist/cli.js` 与 `dist/manifest.json` 校验 `schemaVersion === 1` 与 SHA-256,
+ *    不符即拒执行;
+ * 4. 零多余派生 + 信号收口: 当前已是隔离 Bun 或合格 Node (且无 Bun 可切) 时直接同进程 `import` 入口;
+ *    跨运行时切换以异步 `spawn` 派发, 运行期父进程忽略 SIGINT 防孤儿, 子进程退出后解挂并透传信号或退出码。
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, posix, resolve, win32 } from 'node:path';
+import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const CLI_FILE = 'cli.js';
@@ -18,34 +25,38 @@ const WIN32_EXEC_EXTS = ['.com', '.exe'];
 const WIN32_ABS_DIR_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\]+\\[^\\]+)/;
 const MIN_NODE_MAJOR = 22;
 const MIN_NODE_MINOR = 18;
-const BUN_ISOLATED_ENV = 'CLIS_BUN_ISOLATED';
 
 /** 校验 Node.js 版本是否满足 >= 22.18.0 下限 */
 export const isSupportedNodeVersion = (rawVersion) => {
   if (typeof rawVersion !== 'string') return false;
-  const m = /^v?(\d+)\.(\d+)/.exec(rawVersion.trim());
-  if (!m) return false;
-  const major = Number(m[1]);
-  const minor = Number(m[2]);
+  const match = /^v?(\d+)\.(\d+)/.exec(rawVersion.trim());
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
   return (
     major > MIN_NODE_MAJOR ||
     (major === MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR)
   );
 };
 
-const isBunExecutable = (command) =>
-  /(?:^|[/\\])bun(?:\.(?:exe|com))?$/i.test(command);
+/** 判定解析出的运行时是否为 Bun */
+const isBunRuntime = (runtime) => {
+  const name = basename(runtime).toLowerCase();
+  return name === 'bun' || name === 'bun.exe' || name === 'bun.com';
+};
 
+/** 探测命令是否可执行 (Bun 看退出码 0, Node 另校验 >= 22.18.0) */
 const available = (command) => {
   const res = spawnSync(command, ['--version'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   if (res.status !== 0) return false;
-  if (isBunExecutable(command)) return true;
+  if (isBunRuntime(command)) return true;
   return isSupportedNodeVersion(res.stdout);
 };
 
+/** 路径处是否为普通文件 */
 const isFileAt = (path) => {
   try {
     return statSync(path).isFile();
@@ -54,19 +65,19 @@ const isFileAt = (path) => {
   }
 };
 
-/** 仅接受带盘符 (C:\...) 或 UNC (\\host\share) 绝对目录, 排除 /usr/bin 盘根相对路径劫持, 返回全部候选 */
+/** 在 PATH 中解析命令的全部候选绝对路径 (win32 语义), 严格拦截空、相对与盘根相对条目并去重 */
 export const resolveWin32Executables = (name, pathEnv, fileProbe) => {
   const found = [];
   const seen = new Set();
   for (const raw of pathEnv.split(';')) {
     const trimmed = raw.trim();
-    const dir =
+    const unquoted =
       trimmed.length > 1 && trimmed.startsWith('"') && trimmed.endsWith('"')
         ? trimmed.slice(1, -1).trim()
         : trimmed;
-    if (dir === '' || !WIN32_ABS_DIR_RE.test(dir)) continue;
+    if (unquoted === '' || !WIN32_ABS_DIR_RE.test(unquoted)) continue;
     for (const ext of WIN32_EXEC_EXTS) {
-      const candidate = win32.join(dir, name + ext);
+      const candidate = win32.join(unquoted, name + ext);
       const key = candidate.toLowerCase();
       if (seen.has(key)) continue;
       if (fileProbe(candidate)) {
@@ -78,6 +89,7 @@ export const resolveWin32Executables = (name, pathEnv, fileProbe) => {
   return found;
 };
 
+/** 在 PATH 中解析命令的全部候选绝对路径 (POSIX 语义), 跳过空与相对条目并去重 */
 export const resolvePosixExecutables = (name, pathEnv, fileProbe) => {
   const found = [];
   const seen = new Set();
@@ -103,6 +115,7 @@ const defaultPathEnv = (platform) => {
   return '';
 };
 
+/** 挑选运行时: 缺省 Bun 优先、其次 Node (>= 22.18); 皆无则 null */
 export const pickRuntime = ({
   platform = process.platform,
   pathEnv = defaultPathEnv(platform),
@@ -122,6 +135,7 @@ export const pickRuntime = ({
   return null;
 };
 
+/** 产物自证: 核对 dist/${CLI_FILE} 与 dist/manifest.json 的摘要是否同源 */
 const artifactProblem = (distDir) => {
   const manifestPath = join(distDir, MANIFEST_FILE);
   if (!existsSync(manifestPath)) return `缺少产物清单 (dist/${MANIFEST_FILE})`;
@@ -164,22 +178,23 @@ const fileUrlToFsPath = (url) => {
 };
 
 const normalizeEntryPath = (p, platform = process.platform) => {
-  let resolved = resolve(p);
+  let normalized = resolve(p);
   if (platform !== 'win32' && p.startsWith('/')) {
-    resolved = posix.resolve(p);
+    normalized = posix.resolve(p);
   } else if (WIN32_PATH_RE.test(p)) {
-    resolved = win32.resolve(p);
+    normalized = win32.resolve(p);
   }
   if (platform === process.platform) {
     try {
-      resolved = realpath(resolved);
+      normalized = realpath(normalized);
     } catch {
       // realpath 不可用时保留规范绝对路径做字面比对
     }
   }
-  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return platform === 'win32' ? normalized.toLowerCase() : normalized;
 };
 
+/** 本文件是否作为入口被直接执行 (双端 resolve + realpath.native 归一 + win32 大小写折叠) */
 export const isEntry = (
   entryArg = process.argv[1],
   selfUrl = import.meta.url,
@@ -193,17 +208,23 @@ export const isEntry = (
   );
 };
 
-/** 跨运行时异步派生子进程: 挂起父进程 SIGINT 防 Ctrl+C 杀父留孤儿, 完整透传信号与退出码 */
-const execChildRuntime = (command, args, extraEnv) =>
+/** 跨运行时异步派生子进程: 运行期父进程忽略 SIGINT 防孤儿, settled 防重入, close 后透传信号或退出码 */
+const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
     const ignoreSigint = () => {};
     process.on('SIGINT', ignoreSigint);
+    // 把最初入口 symlink/script 路径透传给子运行时, 供更新引擎识别源码软链装态
     const entryArgv1 = process.env.CLIS_ENTRY_ARGV1 || process.argv[1] || '';
-    const childEnv = {
-      ...process.env,
-      ...(entryArgv1 !== '' ? { CLIS_ENTRY_ARGV1: entryArgv1 } : {}),
-      ...extraEnv,
-    };
+    const childEnv =
+      entryArgv1 !== '' || extraEnv
+        ? {
+            ...process.env,
+            ...(entryArgv1 !== ''
+              ? { CLIS_ENTRY_ARGV1: entryArgv1 }
+              : undefined),
+            ...extraEnv,
+          }
+        : process.env;
     const child = spawn(command, args, {
       stdio: 'inherit',
       env: childEnv,
@@ -216,11 +237,10 @@ const execChildRuntime = (command, args, extraEnv) =>
       cb();
       resolveExit();
     };
-    child.once('error', (err) => {
+    child.once('error', (error) => {
       finish(() => {
-        process.stderr.write(
-          `codd: 启动运行时失败 (${command}): ${err.message}\n`,
-        );
+        const msg = `codd: 启动运行时失败 (${error.message})\n`;
+        process.stderr.write(msg);
         process.exit(1);
       });
     });
@@ -239,46 +259,46 @@ const execChildRuntime = (command, args, extraEnv) =>
     });
   });
 
+/** 启动器主流程: 入口定位与产物自证 -> 运行时分流 (隔离 Bun / 合格 Node / 旧 Node 探 PATH) -> 执行真实入口 */
 const main = async () => {
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   const distDir = join(root, 'dist');
   const entry = join(distDir, CLI_FILE);
-  const isolatedBunfig = join(root, 'bin', 'bunfig.toml');
-
   if (!existsSync(entry)) {
     process.stderr.write(
-      `codd: 缺少产物 (dist/${CLI_FILE} 不存在), 本入口只认构建产物。\n` +
-        '  处置: 重装本包 (@iyowei/codd-cli); 本仓开发态请先跑构建 (bun run build)。\n',
+      `codd: 缺少产物 (dist/${CLI_FILE} 不存在), 本入口只认构建产物, 无源码回退。\n` +
+        '  处置: 重装本包换一份完好分发 (npm install -g @iyowei/codd-cli); 本仓开发态请先执行 bun run build。\n',
     );
     process.exit(1);
   }
+
   const problem = artifactProblem(distDir);
   if (problem !== null) {
     process.stderr.write(
-      `codd: ${problem}, 已拒绝执行该产物。\n` +
-        '  处置: 重装本包换一份完好分发, 或在仓库根执行 bun run build 重建产物。\n',
+      `codd: ${problem}, 已拒绝执行该产物 (无法证明它与构建清单同源)。\n` +
+        '  处置: 重装本包换一份完好分发 (npm install -g @iyowei/codd-cli); 重装无效则说明该版本包有缺陷, 需发布者重新构建后再发。\n',
     );
     process.exit(1);
   }
+  const isolatedBunfig = join(root, 'bin', 'bunfig.toml');
   const ensureIsolatedBunfig = () => {
     if (existsSync(isolatedBunfig)) return;
     process.stderr.write(
-      'codd: 缺少隔离配置文件 (bin/bunfig.toml), 已拒绝启动以防工作目录配置污染。\n' +
-        '  处置: 重装本包 (@iyowei/codd-cli) 或恢复包内 bin/bunfig.toml。\n',
+      'codd: 缺少启动器隔离配置 (bin/bunfig.toml), 为防工作目录 bunfig.toml 劫持已拒绝执行。\n',
     );
     process.exit(1);
   };
 
   const bunArgs = (extra) => (extra[0] === '--' ? ['--', ...extra] : extra);
 
-  // 当前已是 Bun 且已处于隔离启动态 (CLIS_BUN_ISOLATED=1): 同进程直载, 零二次派生
+  // 当前已是 Bun: 隔离态直接同进程 import, 非隔离态直接用 process.execPath 重派隔离态 Bun (不扫 PATH)
   if (typeof process.versions.bun === 'string') {
     ensureIsolatedBunfig();
-    if (process.env[BUN_ISOLATED_ENV] === '1') {
+    if (process.env.CLIS_BUN_ISOLATED === '1') {
       await import(pathToFileURL(entry).href);
       return;
     }
-    await execChildRuntime(
+    await runChild(
       process.execPath,
       [
         `--config=${isolatedBunfig}`,
@@ -286,37 +306,39 @@ const main = async () => {
         entry,
         ...bunArgs(process.argv.slice(2)),
       ],
-      { [BUN_ISOLATED_ENV]: '1' },
+      { CLIS_BUN_ISOLATED: '1' },
     );
     return;
   }
 
-  // 当前是 Node: 若本机满足 >= 22.18, 仅探 PATH 中 bun (免去多余 node --version 子进程)
-  const currentNodeOk = isSupportedNodeVersion(process.versions.node);
-  const bunRuntime = pickRuntime({ names: ['bun'] });
-  if (bunRuntime !== null && isBunExecutable(bunRuntime)) {
+  const isCurrentNodeSupported = isSupportedNodeVersion(process.versions.node);
+
+  // 当前进程已是合格 Node 时仅探 Bun: 命中切 Bun, 未命中直接同进程 import (零额外派生)
+  const runtime = pickRuntime(
+    isCurrentNodeSupported ? { names: ['bun'] } : undefined,
+  );
+  if (runtime !== null && isBunRuntime(runtime)) {
     ensureIsolatedBunfig();
-    await execChildRuntime(
-      bunRuntime,
+    await runChild(
+      runtime,
       [
         `--config=${isolatedBunfig}`,
         '--no-env-file',
         entry,
         ...bunArgs(process.argv.slice(2)),
       ],
-      { [BUN_ISOLATED_ENV]: '1' },
+      { CLIS_BUN_ISOLATED: '1' },
     );
     return;
   }
 
-  if (currentNodeOk) {
+  if (isCurrentNodeSupported) {
     await import(pathToFileURL(entry).href);
     return;
   }
 
-  const nodeRuntime = pickRuntime({ names: ['node'] });
-  if (nodeRuntime !== null) {
-    await execChildRuntime(nodeRuntime, [entry, ...process.argv.slice(2)]);
+  if (runtime !== null) {
+    await runChild(runtime, [entry, ...process.argv.slice(2)]);
     return;
   }
 

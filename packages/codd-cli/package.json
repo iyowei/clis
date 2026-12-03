@@ -29,6 +29,9 @@
     "url": "https://github.com/iyowei/clis/issues"
   },
   "type": "module",
+  "clisLauncher": {
+    "sourceFallback": false
+  },
   "bin": {
     "codd": "bin/codd.mjs"
   },
