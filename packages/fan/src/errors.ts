@@ -15,6 +15,7 @@ export type FanErrorCode =
 export interface FanErrorDetails {
   reason?:
     | 'unsupported_platform'
+    | 'missing_helper'
     | 'missing_python'
     | 'smc_service_unavailable'
     | 'smc_timeout'

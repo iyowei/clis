@@ -35,6 +35,7 @@
     }
   },
   "files": [
+    "assets",
     "dist"
   ],
   "engines": {
@@ -46,6 +47,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
+    "build:native": "bun scripts/build-native.ts",
     "typecheck": "bun check",
     "test": "bun test",
     "verify:release": "bun scripts/verify-release.ts",

@@ -19,6 +19,8 @@
     ".turbo/",
     "packages/create-clis/assets/",
     "packages/codd/assets/",
-    "packages/codd-cli/assets/"
+    "packages/codd-cli/assets/",
+    "packages/fan/assets/",
+    "packages/fan-cli/assets/"
   ]
 }

@@ -1,5 +1,7 @@
 /**
- * 本地守护 Unix Domain Socket IPC 真实仿真测试夹具 (仅测试使用, 不进公开 API 产物)。
+ * 本地守护 Unix Domain Socket IPC 与原生 C 测试夹具 (仅测试使用, 不进公开 API 产物):
+ * 在 macOS 上用系统 clang 编译 `native/tests/test_harness.c` (仅测试期开启 `-DFAN_TEST_BUILD`,
+ * 生产 `fan-helper` 二进制零测试桩), 零 Python 依赖驱动真实 `fan-helper ipc-client` 与 `ipc.c` 服务端。
  */
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import {
@@ -10,47 +12,92 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { DAEMON_IPC_CORE_PY } from './daemon-ipc-script.ts';
-import { DAEMON_CORE_PY } from './daemon-script.ts';
 import { createMacOsDaemonIpc } from './ipc.ts';
-import { MACOS_PYTHON3_BIN } from './smc-apple.ts';
-import { SMC_PY_STRUCTS_AND_CORE } from './smc-script.ts';
+import { resolveNativeHelperPath } from './native-helper.ts';
 import type { FanInfo } from './types.ts';
 
-export function resolveIpcTestPython3(): string | null {
-  if (process.platform === 'win32') return null;
-  const candidates =
-    process.platform === 'darwin'
-      ? [MACOS_PYTHON3_BIN, 'python3']
-      : ['python3'];
-  for (const bin of candidates) {
-    if (bin.startsWith('/') && !existsSync(bin)) continue;
-    const res = spawnSync(
-      bin,
-      [
-        '-c',
-        'import ctypes, json, socket, struct, sys, threading; print(sys.executable)',
-      ],
-      {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 20_000,
-      },
-    );
-    if (res.status === 0) {
-      const resolved = res.stdout.trim();
-      if (resolved !== '' && existsSync(resolved)) {
-        return resolved;
-      }
-      return bin;
-    }
+const NATIVE_DIR = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'native',
+);
+
+const NATIVE_C_MODULES = [
+  'json_mini.c',
+  'smc.c',
+  'state_fs.c',
+  'thermal.c',
+  'ipc.c',
+  'daemon.c',
+] as const;
+
+let cachedHarnessBin: string | null | undefined;
+let cachedHarnessDir: string | null = null;
+
+/** 在 macOS 上按需编译原生 C 测试驱动 (`-DFAN_TEST_BUILD -Wall -Wextra -Werror`), 非 macOS 返回 `null` */
+export function resolveNativeTestHarness(): string | null {
+  if (cachedHarnessBin !== undefined) return cachedHarnessBin;
+  if (process.platform !== 'darwin') {
+    cachedHarnessBin = null;
+    return null;
   }
-  return null;
+  const probe = spawnSync('clang', ['--version'], {
+    stdio: 'ignore',
+    timeout: 20_000,
+  });
+  if (probe.error !== undefined || probe.status !== 0) {
+    cachedHarnessBin = null;
+    return null;
+  }
+  const buildDir = mkdtempSync(join(tmpdir(), 'fan-native-harness-'));
+  const binPath = join(buildDir, 'fan-test-harness');
+  const sources = [
+    ...NATIVE_C_MODULES.map((f) => join(NATIVE_DIR, f)),
+    join(NATIVE_DIR, 'tests', 'test_harness.c'),
+  ];
+  const cc = spawnSync(
+    'clang',
+    [
+      '-std=c11',
+      '-O2',
+      '-Wall',
+      '-Wextra',
+      '-Werror',
+      '-DFAN_TEST_BUILD',
+      ...sources,
+      '-framework',
+      'IOKit',
+      '-framework',
+      'CoreFoundation',
+      '-lpthread',
+      '-o',
+      binPath,
+    ],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 },
+  );
+  if (cc.error !== undefined || cc.status !== 0) {
+    rmSync(buildDir, { recursive: true, force: true });
+    throw new Error(
+      `编译原生 C 测试驱动失败: ${cc.error?.message ?? cc.stderr}`,
+    );
+  }
+  cachedHarnessDir = buildDir;
+  cachedHarnessBin = binPath;
+  process.once('exit', () => {
+    if (cachedHarnessDir !== null) {
+      try {
+        rmSync(cachedHarnessDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup errors at exit
+      }
+    }
+  });
+  return cachedHarnessBin;
 }
 
 export const DUAL_IPC_FANS: readonly FanInfo[] = [
@@ -105,141 +152,8 @@ export interface IpcTestSandbox {
   cleanup: () => void;
 }
 
-function buildFakeDaemonPy(options: {
-  statePath: string;
-  socketPath: string;
-  tracePath: string;
-  rejectPeer: boolean;
-}): string {
-  return `
-import ctypes, json, math, os, signal, socket, stat as stat_mod, struct, sys, threading, time
-try:
-    import grp
-except ImportError:
-    grp = None
-try:
-    import pwd
-except ImportError:
-    pwd = None
-
-STATE_PATH = ${JSON.stringify(options.statePath)}
-SOCKET_PATH = ${JSON.stringify(options.socketPath)}
-TRACE_PATH = ${JSON.stringify(options.tracePath)}
-
-class FakeLibC:
-    pass
-
-libc = ctypes.CDLL("/usr/lib/libc.dylib") if sys.platform == "darwin" else FakeLibC()
-
-${SMC_PY_STRUCTS_AND_CORE}
-${DAEMON_CORE_PY}
-${DAEMON_IPC_CORE_PY}
-
-class FakeConn:
-    value = 1
-
-class FakeIOKit:
-    def IOServiceClose(self, _conn):
-        pass
-
-iokit = FakeIOKit()
-
-class FakeSMC:
-    def __init__(self):
-        self.write_count = 0
-        self.store = {
-            "FNum": ("ui8 ", b"\\x02"),
-            "Ftst": ("ui8 ", b"\\x00"),
-            "F0Md": ("ui8 ", b"\\x00"),
-            "F1Md": ("ui8 ", b"\\x00"),
-            "F0Mn": ("flt ", struct.pack("<f", 1350.0)),
-            "F0Mx": ("flt ", struct.pack("<f", 6250.0)),
-            "F0Ac": ("flt ", struct.pack("<f", 1350.0)),
-            "F0Tg": ("flt ", struct.pack("<f", 1350.0)),
-            "F1Mn": ("flt ", struct.pack("<f", 1350.0)),
-            "F1Mx": ("flt ", struct.pack("<f", 6750.0)),
-            "F1Ac": ("flt ", struct.pack("<f", 1350.0)),
-            "F1Tg": ("flt ", struct.pack("<f", 1350.0)),
-            "Tp01": ("flt ", struct.pack("<f", 58.4)),
-        }
-
-    def call_raw(self, _conn, inp):
-        out = SMCKeyData()
-        k = unfoucc(inp.key)
-        if k not in self.store:
-            out.result = K_SMC_KEY_NOT_FOUND
-            return out
-        dt, raw = self.store[k]
-        if inp.data8 == K_SMC_GET_KEY_INFO:
-            out.result = 0
-            out.keyInfo.dataType = fourcc(dt)
-            out.keyInfo.dataSize = len(raw)
-            return out
-        if inp.data8 == K_SMC_READ_KEY:
-            out.result = 0
-            for i, b in enumerate(raw):
-                out.bytes[i] = b
-            return out
-        if inp.data8 == K_SMC_WRITE_KEY:
-            self.write_count += 1
-            sz = inp.keyInfo.dataSize
-            payload = bytes(inp.bytes[:sz])
-            self.store[k] = (dt, payload)
-            if k == "F0Tg":
-                self.store["F0Ac"] = (dt, payload)
-            elif k == "F1Tg":
-                self.store["F1Ac"] = (dt, payload)
-            out.result = 0
-            return out
-        raise RuntimeError(f"unexpected op {inp.data8}")
-
-SMC_MODE_STABILIZE_SEC = 0.0
-fake_smc = FakeSMC()
-smc_call_raw = fake_smc.call_raw
-smc_open = lambda: FakeConn()
-thermal_state = create_thermal_state()
-smc_lock = threading.Lock()
-stop_event = threading.Event()
-
-def write_trace():
-    snap = {
-        "writes": fake_smc.write_count,
-        "detached": sorted(list(thermal_state["detached"])),
-        "fans": {
-            "0": {"mode": read_fan_mode(None, 0), "target": float(read_key(None, "F0Tg"))},
-            "1": {"mode": read_fan_mode(None, 1), "target": float(read_key(None, "F1Tg"))},
-        },
-    }
-    tmp = f"{TRACE_PATH}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(snap, fh)
-    os.replace(tmp, TRACE_PATH)
-
-orig_dispatch = ipc_dispatch_request
-def wrapped_dispatch(req, ts, lk):
-    res = orig_dispatch(req, ts, lk)
-    write_trace()
-    return res
-
-ipc_dispatch_request = wrapped_dispatch
-write_trace()
-
-auth_fn = (lambda _s: False) if ${options.rejectPeer ? 'True' : 'False'} else ipc_is_authorized_peer
-srv, thread = start_ipc_server(SOCKET_PATH, thermal_state, smc_lock, stop_event=stop_event, auth_fn=auth_fn)
-
-def handle_sig(_signum, _frame):
-    stop_event.set()
-
-signal.signal(signal.SIGTERM, handle_sig)
-signal.signal(signal.SIGINT, handle_sig)
-while not stop_event.is_set():
-    time.sleep(0.05)
-thread.join(timeout=1.0)
-`;
-}
-
 export function createIpcTestSandbox(
-  python3Bin: string | null,
+  harnessBin: string | null,
 ): IpcTestSandbox {
   const tempDirs: string[] = [];
   const liveProcs: ChildProcess[] = [];
@@ -260,24 +174,21 @@ export function createIpcTestSandbox(
     rejectPeer?: boolean;
   }): LiveFakeDaemon {
     const tracePath = join(options.dir, 'daemon-trace.json');
-    const scriptPath = join(options.dir, 'fake-ipc-daemon.py');
     const stderrPath = join(options.dir, 'daemon-stderr.log');
-    writeFileSync(
-      scriptPath,
-      buildFakeDaemonPy({
-        statePath: options.statePath,
-        socketPath: options.socketPath,
-        tracePath,
-        rejectPeer: options.rejectPeer === true,
-      }),
-      'utf8',
-    );
     const stderrFd = openSync(stderrPath, 'w');
     let proc: ChildProcess;
     try {
-      proc = spawn(python3Bin!, [scriptPath], {
-        stdio: ['ignore', 'ignore', stderrFd],
-      });
+      proc = spawn(
+        harnessBin!,
+        [
+          'mock-ipc',
+          options.socketPath,
+          options.statePath,
+          tracePath,
+          options.rejectPeer === true ? '1' : '0',
+        ],
+        { stdio: ['ignore', 'ignore', stderrFd] },
+      );
     } finally {
       closeSync(stderrFd);
     }
@@ -295,14 +206,14 @@ export function createIpcTestSandbox(
     if (options.rejectPeer !== true) {
       const probe = createMacOsDaemonIpc({
         socketPath: options.socketPath,
-        platform: process.platform,
-        python3Bin: python3Bin!,
+        platform: 'darwin',
+        helperBin: resolveNativeHelperPath(),
         requireRootSocket: false,
         pingTimeoutMs: 5_000,
       });
       if (!probe.waitReady(15_000)) {
         throw new Error(
-          `Fake IPC daemon failed to start at ${options.socketPath} (python3=${python3Bin}, exit=${String(proc.exitCode)}, signal=${String(proc.signalCode)})${readStderrDiag()}`,
+          `Fake IPC daemon failed to start at ${options.socketPath} (exit=${String(proc.exitCode)}, signal=${String(proc.signalCode)})${readStderrDiag()}`,
         );
       }
     } else {
@@ -313,7 +224,7 @@ export function createIpcTestSandbox(
       }
       if (!existsSync(options.socketPath)) {
         throw new Error(
-          `Reject-peer IPC daemon socket missing: ${options.socketPath} (python3=${python3Bin}, exit=${String(proc.exitCode)})${readStderrDiag()}`,
+          `Reject-peer IPC daemon socket missing: ${options.socketPath} (exit=${String(proc.exitCode)})${readStderrDiag()}`,
         );
       }
     }
@@ -340,46 +251,10 @@ export function createIpcTestSandbox(
     socketPath: string,
     rawText: string,
   ): Record<string, unknown> {
-    const dir = makeShortTempDir();
-    const clientPath = join(dir, 'raw-client.py');
-    writeFileSync(
-      clientPath,
-      `
-import errno, socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(3.0)
-s.connect(sys.argv[1])
-if sys.argv[2] != "__EMPTY__":
-    try:
-        s.sendall(sys.argv[2].encode("utf-8"))
-    except OSError as exc:
-        if exc.errno not in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN):
-            raise
-try:
-    s.shutdown(socket.SHUT_WR)
-except OSError as exc:
-    if exc.errno not in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN):
-        raise
-chunks = []
-while True:
-    try:
-        c = s.recv(4096)
-    except OSError as exc:
-        if chunks and exc.errno == errno.ECONNRESET:
-            break
-        raise
-    if not c:
-        break
-    chunks.append(c)
-s.close()
-sys.stdout.write(b"".join(chunks).decode("utf-8", "replace"))
-`,
-      'utf8',
-    );
-    const res = spawnSync(python3Bin!, [clientPath, socketPath, rawText], {
+    const res = spawnSync(harnessBin!, ['raw-client', socketPath, rawText], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 10_000,
+      timeout: 20_000,
     });
     if (res.status !== 0) {
       throw new Error(`raw socket client failed: ${res.stderr}`);

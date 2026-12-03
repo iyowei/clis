@@ -1,6 +1,7 @@
 /**
  * `@iyowei/fan` 本地守护 Unix Domain Socket IPC 同步客户端:
- * - 免 `sudo` 向常驻 root `LaunchDaemon` (`com.iyowei.fan`) 发送受白名单约束的调速与持久化指令;
+ * - 免 `sudo` 经原生 Universal Mach-O 助手 (`fan-helper ipc-client`) 向常驻 root `LaunchDaemon` (`com.iyowei.fan`)
+ *   发送受白名单约束的调速与持久化指令;
  * - 生产模式下强制双向校验 (客户端验父目录与套接字非软链、确为 `S_ISSOCK`、归属 `root`、非全局可写,
  *   并在连接后经 `getpeereid` 复核对端确为 `uid=0`), 安全校验失败一律 fail-closed 抛 `PERMISSION_DENIED`, 绝不静默降级。
  */
@@ -14,8 +15,7 @@ import {
   type FanErrorDetails,
   isFanError,
 } from './errors.ts';
-import { IPC_CLIENT_PY } from './ipc-client-script.ts';
-import { MACOS_PYTHON3_BIN } from './smc-apple.ts';
+import { resolveNativeHelperPath } from './native-helper.ts';
 import { DEFAULT_FAN_DIR } from './state.ts';
 import type {
   FanDaemonIpc,
@@ -42,6 +42,9 @@ const VALID_ERROR_CODES: ReadonlySet<string> = new Set<FanErrorCode>([
 export interface MacOsDaemonIpcDeps {
   socketPath?: string;
   platform?: NodeJS.Platform;
+  /** 原生 `fan-helper` 绝对路径覆写 */
+  helperBin?: string;
+  /** @deprecated 不再使用, 保留可选字段以兼容旧调用方 */
   python3Bin?: string;
   env?: Record<string, string | undefined>;
   exists?: (path: string) => boolean;
@@ -158,7 +161,7 @@ export function createMacOsDaemonIpc(
   const env = deps.env ?? process.env;
   const socketPath = resolveDaemonSocketPath(deps.socketPath, env);
   const platform = deps.platform ?? process.platform;
-  const python3Bin = deps.python3Bin ?? MACOS_PYTHON3_BIN;
+  const helperBin = deps.helperBin ?? resolveNativeHelperPath();
   const existsFn = deps.exists ?? existsSync;
   const spawnSyncFn = deps.spawnSyncFn ?? spawnSync;
   const requireRootSocket = deps.requireRootSocket ?? true;
@@ -170,7 +173,7 @@ export function createMacOsDaemonIpc(
     payload: Record<string, unknown>,
     timeoutMs: number,
   ): Record<string, unknown> {
-    if (platform !== 'darwin' && platform !== 'linux') {
+    if (platform !== 'darwin') {
       throw new FanError(
         'DAEMON_FAILED',
         `当前平台不支持本地 Unix Socket IPC (${platform})`,
@@ -184,28 +187,27 @@ export function createMacOsDaemonIpc(
       );
     }
     const isPathSpec =
-      isAbsolute(python3Bin) ||
-      python3Bin.includes('/') ||
-      python3Bin.includes('\\');
-    if ((deps.exists !== undefined || isPathSpec) && !existsFn(python3Bin)) {
+      isAbsolute(helperBin) ||
+      helperBin.includes('/') ||
+      helperBin.includes('\\');
+    if ((deps.exists !== undefined || isPathSpec) && !existsFn(helperBin)) {
       throw new FanError(
         'DAEMON_FAILED',
-        `缺少 Python 运行时 (${python3Bin})`,
+        `缺少原生 AppleSMC 助手 (${helperBin})`,
         {
           details: {
             reason: 'ipc_unavailable',
-            path: python3Bin,
-            detail: 'missing python3',
+            path: helperBin,
+            detail: 'missing fan-helper',
           },
         },
       );
     }
 
     const res = spawnSyncFn(
-      python3Bin,
+      helperBin,
       [
-        '-c',
-        IPC_CLIENT_PY,
+        'ipc-client',
         socketPath,
         JSON.stringify(payload),
         String(timeoutMs),

@@ -1,24 +1,31 @@
 /**
  * `@iyowei/fan` API 包构建脚本:
- * 清 `dist/` -> `bun build` 出 `dist/index.js` -> `tsc` 出 `.d.ts` -> 剔除内部 `smc-script.d.ts` -> 改写 `.ts` specifier -> 写 `dist/manifest.json`。
+ * 校验原生助手完整性 -> 同步 `assets/bin/fan-helper` (`0755`) -> 清 `dist/` -> `bun build` 出 `dist/index.js`
+ * -> `tsc` 出 `.d.ts` -> 改写 `.ts` specifier -> 写 `dist/manifest.json`。
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { cleanGitEnv } from '../../../scripts/lib/git-env.ts';
+import {
+  NATIVE_HELPER_BIN,
+  verifyNativeHelperIntegrity,
+} from './build-native.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const DIST = join(ROOT, 'dist');
-
-const INTERNAL_DTS_FILES: readonly string[] = [
-  'daemon-ipc-script.d.ts',
-  'daemon-script.d.ts',
-  'daemon-thermal-script.d.ts',
-  'ipc-client-script.d.ts',
-  'smc-script.d.ts',
-];
+const ASSETS_BIN_DIR = join(ROOT, 'assets', 'bin');
+const ASSETS_HELPER_BIN = join(ASSETS_BIN_DIR, 'fan-helper');
 
 function collectDtsFiles(dir: string): string[] {
   const out: string[] = [];
@@ -28,6 +35,21 @@ function collectDtsFiles(dir: string): string[] {
     else if (entry.isFile() && entry.name.endsWith('.d.ts')) out.push(abs);
   }
   return out;
+}
+
+const nativeVerdict = verifyNativeHelperIntegrity();
+if (!nativeVerdict.ok) {
+  process.stderr.write(`构建失败: ${nativeVerdict.reason}\n`);
+  process.exit(1);
+}
+
+rmSync(join(ROOT, 'assets'), { recursive: true, force: true });
+mkdirSync(ASSETS_BIN_DIR, { recursive: true });
+copyFileSync(NATIVE_HELPER_BIN, ASSETS_HELPER_BIN);
+try {
+  chmodSync(ASSETS_HELPER_BIN, 0o755);
+} catch {
+  // Windows 不依赖 POSIX chmod 位
 }
 
 rmSync(DIST, { recursive: true, force: true });
@@ -61,13 +83,6 @@ if (types.error !== undefined || types.status !== 0) {
   process.exit(types.status ?? 1);
 }
 
-for (const file of INTERNAL_DTS_FILES) {
-  rmSync(join(DIST, file), { force: true });
-}
-
-const internalStems = INTERNAL_DTS_FILES.map((f) =>
-  f.slice(0, -'.d.ts'.length),
-);
 for (const path of collectDtsFiles(DIST)) {
   const before = readFileSync(path, 'utf8');
   const after = before
@@ -75,16 +90,6 @@ for (const path of collectDtsFiles(DIST)) {
     .replace(/(import\s+['"])(\.[^'"]+)\.ts(['"])/g, '$1$2.js$3')
     .replace(/(import\(\s*['"])(\.[^'"]+)\.ts(['"]\s*\))/g, '$1$2.js$3');
   if (after !== before) writeFileSync(path, after);
-  for (const stem of internalStems) {
-    if (
-      new RegExp(`['"]\\.(?:\\.|[^'"]*)?/${stem}\\.(?:js|ts)['"]`).test(after)
-    ) {
-      process.stderr.write(
-        `构建失败: ${path} 仍引用了被排除的内部模块 ${stem}\n`,
-      );
-      process.exit(1);
-    }
-  }
 }
 
 const gitText = (args: string[]): string | null => {

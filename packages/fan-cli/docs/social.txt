@@ -306,7 +306,7 @@ Hi HN,
 
 I wrote `fan` (`@iyowei/fan-cli`) because I wanted to spin up my MacBook's fans before long builds without keeping a menu-bar app running in the background.
 
-Reading sensors (`fan` or `fan status -w 1`) needs no privileges and talks straight to AppleSMC via IOKit using macOS's built-in `/usr/bin/python3` and system frameworks, with no third-party runtime dependencies.
+Reading sensors (`fan` or `fan status -w 1`) needs no privileges and talks straight to AppleSMC via IOKit using a bundled ~220 KB Universal Mach-O C helper (`arm64` + `x86_64`) linked only against macOS system frameworks, with zero Python, Xcode Command Line Tools, or third-party runtime dependencies.
 
 The two failure modes I cared most about were cooking the machine by forgetting a low manual setting, and leaving fans running after closing the lid into a backpack. By default, `fan set` and `fan min` act as a minimum RPM floor rather than a hard cap: if the hotspot passes 65°C, the daemon smoothly ramps fans up and cools back down afterward (`--fixed` locks a constant RPM; `--once` applies temporarily without saving). On lid close without an external display, sleep, or DarkWake, it hands control back to macOS `auto` and restores your preset on wake or reboot. Clamshell mode with an external monitor keeps the configured speed.
 
@@ -315,7 +315,7 @@ To avoid typing `sudo` on every tweak, the first persisted write elevates once t
 The core logic lives in a standalone TypeScript package (`@iyowei/fan`), and the CLI adds `--json` / `-w --json` NDJSON streaming, `NO_COLOR`, Homebrew (`brew install iyowei/tap/fan`), Bun or Node >= 22.18 support, an install script that bootstraps an isolated private Bun if needed, and `fan update`.
 
 A few caveats up front:
-- macOS only: requires AppleSMC and `/usr/bin/python3` from Xcode Command Line Tools.
+- macOS only: requires AppleSMC (Apple Silicon or Intel Mac; zero Python or Xcode Command Line Tools dependency).
 - It currently lives inside my personal CLI monorepo (`iyowei/clis`), though `@iyowei/fan` and `@iyowei/fan-cli` are published independently on npm and through my Homebrew tap.
 
 Curious to hear how it behaves across different MacBook Pro, Mac Studio, and Mac mini models, or if anyone spots edge cases in the DarkWake and Unix socket handling.

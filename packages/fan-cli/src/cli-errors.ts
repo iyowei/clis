@@ -151,10 +151,12 @@ export function localizeFanError(
   switch (d?.reason) {
     case 'unsupported_platform':
       return `macOS AppleSMC fan control is only supported on macOS (current: ${d.platform ?? platform})`;
+    case 'missing_helper':
+      return `Native AppleSMC helper binary is missing (${d.path ?? 'assets/bin/fan-helper'}); reinstall @iyowei/fan-cli or @iyowei/fan`;
     case 'missing_python':
       return d.detail !== undefined && d.detail !== ''
-        ? `Required macOS Python runtime is unavailable (${d.path ?? '/usr/bin/python3'}): ${d.detail}`
-        : `Required macOS Python runtime is missing (${d.path ?? '/usr/bin/python3'}), cannot access AppleSMC`;
+        ? `Required macOS runtime helper is unavailable (${d.path ?? 'fan-helper'}): ${d.detail}`
+        : `Required macOS runtime helper is missing (${d.path ?? 'fan-helper'}), cannot access AppleSMC`;
     case 'smc_service_unavailable':
       return `AppleSMC unavailable${d.detail ? `: ${d.detail}` : ''}`;
     case 'smc_timeout':

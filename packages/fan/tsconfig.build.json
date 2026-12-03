@@ -10,13 +10,5 @@
     "outDir": "dist"
   },
   "include": ["src"],
-  "exclude": [
-    "src/**/*.test.ts",
-    "src/**/*.fixtures.ts",
-    "src/daemon-ipc-script.ts",
-    "src/daemon-script.ts",
-    "src/daemon-thermal-script.ts",
-    "src/ipc-client-script.ts",
-    "src/smc-script.ts"
-  ]
+  "exclude": ["src/**/*.test.ts", "src/**/*.fixtures.ts"]
 }

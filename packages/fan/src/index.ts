@@ -1,6 +1,6 @@
 /**
  * `@iyowei/fan` 可编程 API 唯一公开导出入口。
- * 供 `@iyowei/fan-cli` 与外部自动化脚本调用, 内部实现模块 `smc-script` / `daemon-script` 严禁经此暴露。
+ * 供 `@iyowei/fan-cli` 与外部自动化脚本调用。
  */
 export { createFanController } from './controller.ts';
 export {
@@ -9,6 +9,7 @@ export {
   DEFAULT_PLIST_PATH,
   type DaemonPaths,
   FAN_DAEMON_LABEL,
+  LEGACY_DAEMON_SCRIPT_PATH,
   MACOS_LAUNCHCTL_BIN,
   buildLaunchDaemonPlist,
   ensurePersistDaemon,
@@ -31,6 +32,10 @@ export {
   isIpcUnavailableError,
   resolveDaemonSocketPath,
 } from './ipc.ts';
+export {
+  FAN_HELPER_BIN_NAME,
+  resolveNativeHelperPath,
+} from './native-helper.ts';
 export {
   type AppleSmcDeps,
   MACOS_PGREP_BIN,

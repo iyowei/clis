@@ -160,7 +160,7 @@ const daemonStatus = (installed: boolean): PersistDaemonStatus => ({
   running: installed,
   label: 'com.iyowei.fan',
   plistPath: '/Library/LaunchDaemons/com.iyowei.fan.plist',
-  daemonScriptPath: '/Library/Application Support/iyowei-fan/fan-daemon.py',
+  daemonScriptPath: '/Library/Application Support/iyowei-fan/fan-helper',
   statePath: stateStore.path,
   logPath: '/var/log/iyowei-fan.log',
   state: sim.persisted,

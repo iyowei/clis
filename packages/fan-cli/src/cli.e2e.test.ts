@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveNativeHelperPath } from '@iyowei/fan';
+
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 const CLI_VERSION = (
   JSON.parse(
@@ -117,12 +119,7 @@ for (const { runner, execPath } of RUNNER_AVAILABILITY) {
     );
 
     const canReadAppleSmc =
-      process.platform === 'darwin' &&
-      existsSync('/usr/bin/python3') &&
-      spawnSync('/usr/bin/python3', ['-c', 'import ctypes'], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 20_000,
-      }).status === 0;
+      process.platform === 'darwin' && existsSync(resolveNativeHelperPath());
 
     test.skipIf(!canReadAppleSmc)(
       'macOS 真机 status --json 只读冒烟 (无物理 SMC 宿主机保持结构化报错)',

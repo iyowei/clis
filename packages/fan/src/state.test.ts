@@ -1,10 +1,11 @@
 /**
- * `@iyowei/fan` 持久化状态读写与 LaunchDaemon 辅助单元测试。
+ * `@iyowei/fan` 持久化状态读写、原生 LaunchDaemon 辅助与特权路径环境变量防绕过测试。
  */
 import { describe, expect, test } from 'bun:test';
 
 import {
   chmodSync,
+  copyFileSync,
   mkdtempSync,
   rmSync,
   symlinkSync,
@@ -13,7 +14,6 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { buildDaemonPythonScript } from './daemon-script.ts';
 import {
   FAN_DAEMON_LABEL,
   buildLaunchDaemonPlist,
@@ -38,7 +38,7 @@ function withTempDir(fn: (dir: string) => void): void {
   }
 }
 
-describe('@iyowei/fan 持久化状态与守护构建', () => {
+describe('@iyowei/fan 持久化状态读写与合并', () => {
   test('readPersistedState 与 mergePersistedState 覆盖读写与合并', () => {
     withTempDir((dir) => {
       const statePath = join(dir, 'state.json');
@@ -77,93 +77,55 @@ describe('@iyowei/fan 持久化状态与守护构建', () => {
       writeFileSync(real, '{"version":1,"updatedAt":"","fans":{}}', 'utf8');
       symlinkSync(real, link);
 
-      try {
-        readPersistedState(link);
-        throw new Error('Expected STATE_CORRUPT for symlink');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
-      }
-
-      const bad = join(dir, 'bad.json');
-      writeFileSync(bad, '{broken-json', 'utf8');
-      try {
-        readPersistedState(bad);
-        throw new Error('Expected STATE_CORRUPT for bad JSON');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
-      }
-
-      const badVer = join(dir, 'bad-ver.json');
-      writeFileSync(badVer, '{"version":99,"fans":{}}', 'utf8');
-      try {
-        readPersistedState(badVer);
-        throw new Error('Expected STATE_CORRUPT for bad version');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
-      }
-
-      const badRange = join(dir, 'bad-range.json');
-      writeFileSync(
-        badRange,
-        JSON.stringify({
-          version: 1,
-          updatedAt: '',
-          fans: { '0': { mode: 'manual', kind: 'percent', value: 150 } },
-        }),
-        'utf8',
-      );
-      try {
-        readPersistedState(badRange);
-        throw new Error('Expected STATE_CORRUPT for out-of-range percent');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
-      }
-
-      const badZeroRpm = join(dir, 'bad-rpm.json');
-      writeFileSync(
-        badZeroRpm,
-        JSON.stringify({
-          version: 1,
-          updatedAt: '',
-          fans: { '0': { mode: 'manual', kind: 'rpm', value: 0 } },
-        }),
-        'utf8',
-      );
-      try {
-        readPersistedState(badZeroRpm);
-        throw new Error('Expected STATE_CORRUPT for zero rpm');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
-      }
-
-      const badStrategy = join(dir, 'bad-strategy.json');
-      writeFileSync(
-        badStrategy,
-        JSON.stringify({
-          version: 1,
-          updatedAt: '',
-          fans: {
-            '0': {
-              mode: 'manual',
-              kind: 'rpm',
-              value: 3000,
-              strategy: 'invalid',
+      const badFiles: Array<[string, string, string | null]> = [
+        ['symlink', link, null],
+        ['bad-json', join(dir, 'bad.json'), '{broken-json'],
+        ['bad-ver', join(dir, 'bad-ver.json'), '{"version":99,"fans":{}}'],
+        [
+          'bad-range',
+          join(dir, 'bad-range.json'),
+          JSON.stringify({
+            version: 1,
+            updatedAt: '',
+            fans: { '0': { mode: 'manual', kind: 'percent', value: 150 } },
+          }),
+        ],
+        [
+          'bad-rpm',
+          join(dir, 'bad-rpm.json'),
+          JSON.stringify({
+            version: 1,
+            updatedAt: '',
+            fans: { '0': { mode: 'manual', kind: 'rpm', value: 0 } },
+          }),
+        ],
+        [
+          'bad-strategy',
+          join(dir, 'bad-strategy.json'),
+          JSON.stringify({
+            version: 1,
+            updatedAt: '',
+            fans: {
+              '0': {
+                mode: 'manual',
+                kind: 'rpm',
+                value: 3000,
+                strategy: 'invalid',
+              },
             },
-          },
-        }),
-        'utf8',
-      );
-      try {
-        readPersistedState(badStrategy);
-        throw new Error('Expected STATE_CORRUPT for invalid strategy');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
+          }),
+        ],
+      ];
+
+      for (const [label, target, body] of badFiles) {
+        if (body !== null) writeFileSync(target, body, 'utf8');
+        try {
+          readPersistedState(target);
+          throw new Error(`Expected STATE_CORRUPT for ${label}`);
+        } catch (err) {
+          expect(isFanError(err)).toBe(true);
+          if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
+        }
       }
     });
   });
@@ -193,60 +155,51 @@ describe('@iyowei/fan 持久化状态与守护构建', () => {
   });
 });
 
-describe('@iyowei/fan LaunchDaemon 与守护生命周期', () => {
-  test('buildLaunchDaemonPlist 与 buildDaemonPythonScript 生成合法内容', () => {
+describe('@iyowei/fan LaunchDaemon plist 与平台守卫', () => {
+  test('buildLaunchDaemonPlist 直接启动原生 fan-helper daemon, 零 python3', () => {
     const plist = buildLaunchDaemonPlist({
       label: FAN_DAEMON_LABEL,
-      python3Bin: '/usr/bin/python3',
-      daemonScriptPath: '/Library/Application Support/iyowei-fan/fan-daemon.py',
+      daemonScriptPath: '/Library/Application Support/iyowei-fan/fan-helper',
+      statePath: '/Library/Application Support/iyowei-fan/state.json',
+      socketPath: '/Library/Application Support/iyowei-fan/fan.sock',
       logPath: '/var/log/iyowei-fan.log',
     });
     expect(plist).toContain(`<string>${FAN_DAEMON_LABEL}</string>`);
+    expect(plist).toContain(
+      '<string>/Library/Application Support/iyowei-fan/fan-helper</string>',
+    );
+    expect(plist).toContain('<string>daemon</string>');
+    expect(plist).toContain('<string>--state</string>');
+    expect(plist).toContain('<string>--socket</string>');
+    expect(plist).not.toContain('python3');
     expect(plist).toContain('<key>RunAtLoad</key>');
     expect(plist).toContain('<key>KeepAlive</key>');
-    expect(plist).toContain('<true/>');
-
-    const py = buildDaemonPythonScript(
-      '/Library/Application Support/iyowei-fan/state.json',
-    );
-    expect(py).toContain('IORegisterForSystemPower');
-    expect(py).toContain('IOAllowPowerChange');
-    expect(py).toContain('IOServiceAddInterestNotification');
-    expect(py).toContain('AppleClamshellState');
-    expect(py).toContain('AppleClamshellCausesSleep');
-    expect(py).toContain('IOPMUserTriggeredFullWake');
-    expect(py).toContain('release_manual_fans_to_auto');
-    expect(py).toContain('0xE0000270');
-    expect(py).toContain('0xE0000280');
-    expect(py).toContain('0xE0000300');
   });
 
-  test('ensurePersistDaemon 在已运行且脚本/plist 一致时免 sudo 短路返回 unchanged', () => {
+  test('ensurePersistDaemon 在二进制与 plist 逐字节一致时免 sudo 短路返回 unchanged', () => {
     if (process.platform === 'win32') return;
     withTempDir((dir) => {
       const plistPath = join(dir, 'com.iyowei.fan.plist');
-      const daemonScriptPath = join(dir, 'fan-daemon.py');
+      const daemonScriptPath = join(dir, 'fan-helper');
       const statePath = join(dir, 'state.json');
+      const socketPath = join(dir, 'fan.sock');
       const logPath = join(dir, 'iyowei-fan.log');
-      const fakePython = join(dir, 'fake-python3');
+      const fakeHelper = join(dir, 'packaged-fan-helper');
       const fakeLaunchctl = join(dir, 'fake-launchctl');
 
-      writeFileSync(fakePython, '#!/bin/sh\nexit 0\n', 'utf8');
-      chmodSync(fakePython, 0o755);
+      writeFileSync(fakeHelper, 'UNIVERSAL_HELPER_BYTES_V1', 'utf8');
+      chmodSync(fakeHelper, 0o755);
+      copyFileSync(fakeHelper, daemonScriptPath);
       writeFileSync(fakeLaunchctl, '#!/bin/sh\nexit 0\n', 'utf8');
       chmodSync(fakeLaunchctl, 0o755);
 
       writeFileSync(
-        daemonScriptPath,
-        buildDaemonPythonScript(statePath),
-        'utf8',
-      );
-      writeFileSync(
         plistPath,
         buildLaunchDaemonPlist({
           label: FAN_DAEMON_LABEL,
-          python3Bin: fakePython,
           daemonScriptPath,
+          statePath,
+          socketPath,
           logPath,
         }),
         'utf8',
@@ -257,10 +210,12 @@ describe('@iyowei/fan LaunchDaemon 与守护生命周期', () => {
         plistPath,
         daemonScriptPath,
         statePath,
+        socketPath,
         logPath,
-        python3Bin: fakePython,
+        helperBin: fakeHelper,
         launchctlBin: fakeLaunchctl,
         sudoBin: join(dir, 'missing-sudo-must-not-be-called'),
+        probeIpc: () => true,
       });
       expect(sync.action).toBe('unchanged');
       expect(sync.status.installed).toBe(true);
@@ -268,10 +223,10 @@ describe('@iyowei/fan LaunchDaemon 与守护生命周期', () => {
     });
   });
 
-  test('getPersistDaemonStatus 与非 darwin 平台守卫', () => {
+  test('getPersistDaemonStatus 与非 darwin / 缺 helper 平台守卫', () => {
     withTempDir((dir) => {
       const plistPath = join(dir, 'com.iyowei.fan.plist');
-      const daemonScriptPath = join(dir, 'fan-daemon.py');
+      const daemonScriptPath = join(dir, 'fan-helper');
       const statePath = join(dir, 'state.json');
 
       const missing = getPersistDaemonStatus({
@@ -285,7 +240,7 @@ describe('@iyowei/fan LaunchDaemon 与守护生命周期', () => {
       expect(missing.state).toBeNull();
 
       writeFileSync(plistPath, '<plist/>', 'utf8');
-      writeFileSync(daemonScriptPath, '#!/usr/bin/python3\n', 'utf8');
+      writeFileSync(daemonScriptPath, 'bin', 'utf8');
       writeFileSync(
         statePath,
         JSON.stringify({
@@ -309,31 +264,29 @@ describe('@iyowei/fan LaunchDaemon 与守护生命周期', () => {
         value: 30,
       });
 
-      try {
-        installPersistDaemon({
-          platform: 'linux',
-          plistPath,
-          daemonScriptPath,
-        });
-        throw new Error('Expected UNSUPPORTED_PLATFORM');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('UNSUPPORTED_PLATFORM');
+      for (const fn of [
+        () =>
+          installPersistDaemon({
+            platform: 'linux',
+            plistPath,
+            daemonScriptPath,
+          }),
+        () =>
+          uninstallPersistDaemon({
+            platform: 'linux',
+            plistPath,
+            daemonScriptPath,
+          }),
+      ]) {
+        try {
+          fn();
+          throw new Error('Expected UNSUPPORTED_PLATFORM');
+        } catch (err) {
+          expect(isFanError(err)).toBe(true);
+          if (isFanError(err)) expect(err.code).toBe('UNSUPPORTED_PLATFORM');
+        }
       }
 
-      try {
-        uninstallPersistDaemon({
-          platform: 'linux',
-          plistPath,
-          daemonScriptPath,
-        });
-        throw new Error('Expected UNSUPPORTED_PLATFORM');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('UNSUPPORTED_PLATFORM');
-      }
-
-      // 损坏的 state.json 在 getPersistDaemonStatus 中必须暴露 stateError 而非静默掩盖
       writeFileSync(statePath, '{broken', 'utf8');
       const corruptStatus = getPersistDaemonStatus({
         plistPath,
@@ -344,18 +297,20 @@ describe('@iyowei/fan LaunchDaemon 与守护生命周期', () => {
       expect(corruptStatus.state).toBeNull();
       expect(corruptStatus.stateError).toContain('损坏');
 
-      // uninstallPersistDaemon 在 darwin 下缺少 python3Bin 时抛 SMC_UNAVAILABLE
       try {
         uninstallPersistDaemon({
           platform: 'darwin',
-          python3Bin: join(dir, 'missing-python3'),
+          helperBin: join(dir, 'missing-fan-helper'),
           plistPath,
           daemonScriptPath,
         });
         throw new Error('Expected SMC_UNAVAILABLE');
       } catch (err) {
         expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('SMC_UNAVAILABLE');
+        if (isFanError(err)) {
+          expect(err.code).toBe('SMC_UNAVAILABLE');
+          expect(err.details?.reason).toBe('missing_helper');
+        }
       }
     });
   });

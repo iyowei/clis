@@ -1,19 +1,24 @@
 /**
  * macOS `LaunchDaemon` 管理 (`com.iyowei.fan`):
- * 安装、卸载与状态查询开机及睡眠唤醒自动恢复服务。
+ * 安装、卸载、无损升级迁移 (旧版 Python `fan-daemon.py` -> 原生 Universal Mach-O `fan-helper`)
+ * 与状态查询开机及睡眠唤醒自动恢复服务。
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
-import { buildDaemonPythonScript } from './daemon-script.ts';
 import { FanError } from './errors.ts';
 import {
   DEFAULT_DAEMON_SOCKET_PATH,
   createMacOsDaemonIpc,
   resolveDaemonSocketPath,
 } from './ipc.ts';
-import { MACOS_PYTHON3_BIN, MACOS_SUDO_BIN } from './smc-apple.ts';
-import { SMC_PY_STRUCTS_AND_CORE } from './smc-script.ts';
+import {
+  FAN_HELPER_BIN_NAME,
+  resolveNativeHelperPath,
+  sha256FileSafe,
+} from './native-helper.ts';
+import { MACOS_SUDO_BIN } from './smc-apple.ts';
 import {
   DEFAULT_FAN_DIR,
   DEFAULT_FAN_STATE_PATH,
@@ -22,7 +27,8 @@ import {
 import type { PersistDaemonStatus, PersistDaemonSyncResult } from './types.ts';
 
 export const FAN_DAEMON_LABEL = 'com.iyowei.fan';
-export const DEFAULT_DAEMON_SCRIPT_PATH = `${DEFAULT_FAN_DIR}/fan-daemon.py`;
+export const DEFAULT_DAEMON_SCRIPT_PATH = `${DEFAULT_FAN_DIR}/${FAN_HELPER_BIN_NAME}`;
+export const LEGACY_DAEMON_SCRIPT_PATH = `${DEFAULT_FAN_DIR}/fan-daemon.py`;
 export const DEFAULT_PLIST_PATH = `/Library/LaunchDaemons/${FAN_DAEMON_LABEL}.plist`;
 export const DEFAULT_DAEMON_LOG_PATH = '/var/log/iyowei-fan.log';
 export const MACOS_LAUNCHCTL_BIN = '/bin/launchctl';
@@ -33,6 +39,9 @@ export interface DaemonPaths {
   statePath?: string;
   socketPath?: string;
   logPath?: string;
+  /** 随包分发的原生 `fan-helper` 源二进制路径覆写 */
+  helperBin?: string;
+  /** @deprecated 不再使用, 保留可选字段以兼容旧调用方 */
   python3Bin?: string;
   sudoBin?: string;
   launchctlBin?: string;
@@ -55,18 +64,22 @@ function escapeXml(value: string): string {
     .replaceAll("'", '&apos;');
 }
 
-/** 生成 `/Library/LaunchDaemons/com.iyowei.fan.plist` 内容 */
+/** 生成 `/Library/LaunchDaemons/com.iyowei.fan.plist` 内容 (直接启动原生 `fan-helper daemon`) */
 export function buildLaunchDaemonPlist(options: {
   label?: string;
-  python3Bin?: string;
   daemonScriptPath?: string;
+  statePath?: string;
+  socketPath?: string;
   logPath?: string;
+  /** @deprecated 不再使用, 保留可选字段以兼容旧调用方 */
+  python3Bin?: string;
 }): string {
   const label = escapeXml(options.label ?? FAN_DAEMON_LABEL);
-  const py = escapeXml(options.python3Bin ?? MACOS_PYTHON3_BIN);
-  const script = escapeXml(
+  const helper = escapeXml(
     options.daemonScriptPath ?? DEFAULT_DAEMON_SCRIPT_PATH,
   );
+  const state = escapeXml(options.statePath ?? DEFAULT_FAN_STATE_PATH);
+  const sock = escapeXml(options.socketPath ?? DEFAULT_DAEMON_SOCKET_PATH);
   const log = escapeXml(options.logPath ?? DEFAULT_DAEMON_LOG_PATH);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -77,8 +90,12 @@ export function buildLaunchDaemonPlist(options: {
   <string>${label}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${py}</string>
-    <string>${script}</string>
+    <string>${helper}</string>
+    <string>daemon</string>
+    <string>--state</string>
+    <string>${state}</string>
+    <string>--socket</string>
+    <string>${sock}</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -93,6 +110,11 @@ export function buildLaunchDaemonPlist(options: {
 `;
 }
 
+function resolveLegacyDaemonPath(daemonScriptPath: string): string | null {
+  const candidate = join(dirname(daemonScriptPath), 'fan-daemon.py');
+  return candidate !== daemonScriptPath ? candidate : null;
+}
+
 function resolvePaths(opts: DaemonPaths = {}) {
   const env = opts.env ?? process.env;
   const envState = env.FAN_STATE_PATH?.trim() || undefined;
@@ -105,7 +127,7 @@ function resolvePaths(opts: DaemonPaths = {}) {
     statePathFromEnv: opts.statePath === undefined && envState !== undefined,
     socketPathFromEnv: !opts.socketPath?.trim() && envSock !== undefined,
     logPath: opts.logPath ?? DEFAULT_DAEMON_LOG_PATH,
-    python3Bin: opts.python3Bin ?? MACOS_PYTHON3_BIN,
+    helperBin: opts.helperBin ?? resolveNativeHelperPath(),
     sudoBin: opts.sudoBin ?? MACOS_SUDO_BIN,
     launchctlBin: opts.launchctlBin ?? MACOS_LAUNCHCTL_BIN,
     platform: opts.platform ?? process.platform,
@@ -140,9 +162,9 @@ function assertTrustedPrivilegedPaths(
   }
 }
 
-function assertDarwin(
+function assertDarwinHelper(
   platform: NodeJS.Platform,
-  python3Bin: string,
+  helperBin: string,
   existsFn: (path: string) => boolean,
 ): void {
   if (platform !== 'darwin') {
@@ -152,22 +174,24 @@ function assertDarwin(
       { details: { reason: 'unsupported_platform', platform } },
     );
   }
-  if (!existsFn(python3Bin)) {
+  if (!existsFn(helperBin)) {
     throw new FanError(
       'SMC_UNAVAILABLE',
-      `缺少系统 Python 运行时 (${python3Bin})`,
-      { details: { reason: 'missing_python', path: python3Bin } },
+      `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+      { details: { reason: 'missing_helper', path: helperBin } },
     );
   }
 }
 
-/** 查询开机与睡眠唤醒持久化守护服务状态 (只读, 无需 sudo) */
+/** 查询开机与睡眠唤醒持久化守护服务状态 (只读, 无需 sudo; 兼容识别旧版 `fan-daemon.py` 安装态) */
 export function getPersistDaemonStatus(
   opts: DaemonPaths = {},
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
-  const installed =
-    paths.exists(paths.plistPath) && paths.exists(paths.daemonScriptPath);
+  const legacyPyPath = resolveLegacyDaemonPath(paths.daemonScriptPath);
+  const hasHelper = paths.exists(paths.daemonScriptPath);
+  const hasLegacy = legacyPyPath !== null && paths.exists(legacyPyPath);
+  const installed = paths.exists(paths.plistPath) && (hasHelper || hasLegacy);
   let running = false;
   if (paths.platform === 'darwin' && paths.exists(paths.launchctlBin)) {
     const res = paths.spawnSyncFn(
@@ -193,7 +217,7 @@ export function getPersistDaemonStatus(
       ipcReady = createMacOsDaemonIpc({
         socketPath: paths.socketPath,
         platform: paths.platform,
-        python3Bin: paths.python3Bin,
+        helperBin: paths.helperBin,
         exists: paths.exists,
         spawnSyncFn: paths.spawnSyncFn,
       }).ping();
@@ -214,114 +238,9 @@ export function getPersistDaemonStatus(
   };
 }
 
-const INSTALL_DAEMON_PY = `
-import os, secrets, subprocess, sys
-plist_path, plist_body, script_path, script_body, label, launchctl = sys.argv[1:7]
-is_root = hasattr(os, "geteuid") and os.geteuid() == 0
-for path in (plist_path, script_path):
-    parent = os.path.dirname(path)
-    if os.path.islink(parent) or os.path.islink(path):
-        sys.stderr.write(f"Refusing symlink path: {path}\\n")
-        sys.exit(1)
-    os.makedirs(parent, mode=0o755, exist_ok=True)
-    if is_root:
-        os.chown(parent, 0, 0)
-    os.chmod(parent, 0o755)
-
-def atomic_write(path, text, mode):
-    tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(tmp, flags, mode)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text); fh.flush(); os.fsync(fh.fileno())
-        if is_root: os.chown(tmp, 0, 0)
-        os.chmod(tmp, mode); os.replace(tmp, path)
-    except Exception:
-        try: os.unlink(tmp)
-        except OSError: pass
-        raise
-
-atomic_write(script_path, script_body, 0o755)
-atomic_write(plist_path, plist_body, 0o644)
-subprocess.run([launchctl, "bootout", f"system/{label}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-res = subprocess.run([launchctl, "bootstrap", "system", plist_path], capture_output=True, text=True)
-if res.returncode != 0:
-    sys.stderr.write(res.stderr or f"launchctl bootstrap failed ({res.returncode})\\n")
-    sys.exit(res.returncode)
-`;
-
-const UNINSTALL_DAEMON_PY = `
-import ctypes, os, stat, struct, subprocess, sys, time
-plist_path, script_path, label, launchctl, socket_path = sys.argv[1:6]
-purge_flag = sys.argv[6] if len(sys.argv) > 6 else "0"
-state_path = sys.argv[7] if len(sys.argv) > 7 else ""
-log_path = sys.argv[8] if len(sys.argv) > 8 else ""
-subprocess.run([launchctl, "bootout", f"system/{label}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-targets = [plist_path, script_path]
-if purge_flag == "1":
-    targets.extend([p for p in (state_path, log_path) if p])
-for path in targets:
-    parent = os.path.dirname(path)
-    if parent and os.path.islink(parent):
-        continue
-    if os.path.exists(path) and not os.path.islink(path):
-        os.remove(path)
-try:
-    st = os.lstat(socket_path)
-    if not stat.S_ISLNK(st.st_mode) and stat.S_ISSOCK(st.st_mode):
-        os.unlink(socket_path)
-except OSError:
-    pass
-if purge_flag == "1":
-    try:
-        support_dir = os.path.dirname(script_path)
-        if support_dir and os.path.isdir(support_dir) and not os.path.islink(support_dir):
-            os.rmdir(support_dir)
-    except OSError:
-        pass
-
-# 卸载守护后尽力将处于 manual 的风扇归还系统 auto 并复位 Ftst, 防失去守护看管后滞留低速
-iokit_path = "/System/Library/Frameworks/IOKit.framework/IOKit"
-if os.path.exists(iokit_path):
-    try:
-        iokit = ctypes.CDLL(iokit_path)
-        libc = ctypes.CDLL("/usr/lib/libc.dylib")
-        iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]
-        iokit.IOServiceMatching.restype = ctypes.c_void_p
-        iokit.IOServiceGetMatchingService.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
-        iokit.IOServiceGetMatchingService.restype = ctypes.c_uint32
-        iokit.IOServiceOpen.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
-        iokit.IOServiceOpen.restype = ctypes.c_int32
-        iokit.IOServiceClose.argtypes = [ctypes.c_uint32]
-        iokit.IOObjectRelease.argtypes = [ctypes.c_uint32]
-        iokit.IOConnectCallStructMethod.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)]
-        iokit.IOConnectCallStructMethod.restype = ctypes.c_int32
-        libc.mach_task_self.restype = ctypes.c_uint32
-${SMC_PY_STRUCTS_AND_CORE.split('\n')
-  .map((line) => (line === '' ? '' : `        ${line}`))
-  .join('\n')}
-        svc = iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b"AppleSMC"))
-        if svc:
-            conn = ctypes.c_uint32(0)
-            kr = iokit.IOServiceOpen(svc, libc.mach_task_self(), 0, ctypes.byref(conn))
-            iokit.IOObjectRelease(svc)
-            if kr == 0:
-                try:
-                    cnt = read_fan_count(conn)
-                    for idx in range(cnt):
-                        if read_fan_mode(conn, idx) == "manual":
-                            set_fan_mode(conn, idx, False)
-                    sync_ftst_if_all_auto(conn, cnt)
-                finally:
-                    iokit.IOServiceClose(conn)
-    except Exception:
-        pass
-`;
-
-function runPrivilegedPython(
+function runPrivilegedHelper(
   paths: ReturnType<typeof resolvePaths>,
-  script: string,
+  subcommand: 'install-daemon' | 'uninstall-daemon',
   args: string[],
 ): void {
   const isRoot = paths.geteuid() === 0;
@@ -332,10 +251,10 @@ function runPrivilegedPython(
       { details: { reason: 'missing_sudo', path: paths.sudoBin } },
     );
   }
-  const cmd = isRoot ? paths.python3Bin : paths.sudoBin;
+  const cmd = isRoot ? paths.helperBin : paths.sudoBin;
   const cmdArgs = isRoot
-    ? ['-c', script, ...args]
-    : [paths.python3Bin, '-c', script, ...args];
+    ? [subcommand, ...args]
+    : [paths.helperBin, subcommand, ...args];
   // 保留 stdin='inherit' 供 sudo 交互式密码/Touch ID 提示, 内容经 argv 传递 (无机密)
   const res = paths.spawnSyncFn(cmd, cmdArgs, {
     encoding: 'utf8',
@@ -375,25 +294,24 @@ function runPrivilegedPython(
   }
 }
 
-/** 安装并立即启动开机/睡眠唤醒恢复 `LaunchDaemon` */
+/** 安装并立即启动开机/睡眠唤醒恢复 `LaunchDaemon` (若存在旧版 `fan-daemon.py` 一并清理迁移) */
 export function installPersistDaemon(
   opts: DaemonPaths = {},
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
-  assertDarwin(paths.platform, paths.python3Bin, paths.exists);
+  assertDarwinHelper(paths.platform, paths.helperBin, paths.exists);
   assertTrustedPrivilegedPaths(paths);
-  const daemonBody = buildDaemonPythonScript(paths.statePath, paths.socketPath);
   const plistBody = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
-    python3Bin: paths.python3Bin,
     daemonScriptPath: paths.daemonScriptPath,
+    statePath: paths.statePath,
+    socketPath: paths.socketPath,
     logPath: paths.logPath,
   });
-  runPrivilegedPython(paths, INSTALL_DAEMON_PY, [
+  runPrivilegedHelper(paths, 'install-daemon', [
     paths.plistPath,
     plistBody,
     paths.daemonScriptPath,
-    daemonBody,
     FAN_DAEMON_LABEL,
     paths.launchctlBin,
   ]);
@@ -401,7 +319,7 @@ export function installPersistDaemon(
     createMacOsDaemonIpc({
       socketPath: paths.socketPath,
       platform: paths.platform,
-      python3Bin: paths.python3Bin,
+      helperBin: paths.helperBin,
       exists: paths.exists,
     }).waitReady(2_000);
   }
@@ -413,7 +331,7 @@ export function uninstallPersistDaemon(
   opts: DaemonPaths & { purgeState?: boolean } = {},
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
-  assertDarwin(paths.platform, paths.python3Bin, paths.exists);
+  assertDarwinHelper(paths.platform, paths.helperBin, paths.exists);
   assertTrustedPrivilegedPaths(paths);
   const args = [
     paths.plistPath,
@@ -423,7 +341,7 @@ export function uninstallPersistDaemon(
     paths.socketPath,
     ...(opts.purgeState === true ? ['1', paths.statePath, paths.logPath] : []),
   ];
-  runPrivilegedPython(paths, UNINSTALL_DAEMON_PY, args);
+  runPrivilegedHelper(paths, 'uninstall-daemon', args);
   return getPersistDaemonStatus(opts);
 }
 
@@ -442,42 +360,49 @@ function readSafeText(
 }
 
 /**
- * 幂等确保 `LaunchDaemon` 已安装、运行且脚本/plist 与当前版本完全一致:
- * - 若已安装、正在运行且磁盘脚本与 plist 逐字节匹配, 免 `sudo` 直接返回 `action: 'unchanged'`;
- * - 若未安装、未运行或守护模板已升级, 自动安装/重载并返回 `'installed'` 或 `'updated'`。
+ * 幂等确保 `LaunchDaemon` 已安装、运行且原生二进制/plist 与当前版本逐字节一致:
+ * - 若已安装、正在运行、已装 `fan-helper` 摘要与当前包内二进制一致、plist 一致且无遗留 `fan-daemon.py`,
+ *   免 `sudo` 直接返回 `action: 'unchanged'`;
+ * - 若未安装、未运行、二进制或 plist 已升级、或仍为旧版 Python `fan-daemon.py`,
+ *   自动安装/迁移重载并返回 `'installed'` 或 `'updated'`。
  */
 export function ensurePersistDaemon(
   opts: DaemonPaths = {},
 ): PersistDaemonSyncResult {
   const paths = resolvePaths(opts);
-  assertDarwin(paths.platform, paths.python3Bin, paths.exists);
+  assertDarwinHelper(paths.platform, paths.helperBin, paths.exists);
 
-  const expectedScript = buildDaemonPythonScript(
-    paths.statePath,
-    paths.socketPath,
-  );
   const expectedPlist = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
-    python3Bin: paths.python3Bin,
     daemonScriptPath: paths.daemonScriptPath,
+    statePath: paths.statePath,
+    socketPath: paths.socketPath,
     logPath: paths.logPath,
   });
 
-  const currentScript = readSafeText(paths.daemonScriptPath, paths.exists);
+  const expectedBinSha = sha256FileSafe(paths.helperBin, paths.exists);
+  const currentBinSha = sha256FileSafe(paths.daemonScriptPath, paths.exists);
   const currentPlist = readSafeText(paths.plistPath, paths.exists);
+  const legacyPyPath = resolveLegacyDaemonPath(paths.daemonScriptPath);
+  const hasLegacyPy = legacyPyPath !== null && paths.exists(legacyPyPath);
   const currentStatus = getPersistDaemonStatus(opts);
 
   if (
     currentStatus.installed &&
     currentStatus.running &&
-    currentScript === expectedScript &&
-    currentPlist === expectedPlist
+    expectedBinSha !== null &&
+    currentBinSha === expectedBinSha &&
+    currentPlist === expectedPlist &&
+    !hasLegacyPy
   ) {
     return { status: currentStatus, action: 'unchanged' };
   }
 
   const existedBefore =
-    currentScript !== null || currentPlist !== null || currentStatus.installed;
+    currentBinSha !== null ||
+    currentPlist !== null ||
+    hasLegacyPy ||
+    currentStatus.installed;
   const nextStatus = installPersistDaemon(opts);
   return {
     status: nextStatus,

@@ -51,6 +51,8 @@
     "packages/create-clis/scripts/template-skeletons/**",
     "packages/codd/assets/**",
     "packages/codd/template/**",
-    "packages/codd-cli/assets/**"
+    "packages/codd-cli/assets/**",
+    "packages/fan/assets/**",
+    "packages/fan-cli/assets/**"
   ]
 }

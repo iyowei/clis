@@ -65,7 +65,7 @@ describe('@iyowei/fan verify-release', () => {
     const extra = judgeRelease({
       ...cleanFacts(),
       pack: {
-        files: [...PACK_FILES_EXPECTED, 'dist/smc-script.d.ts'],
+        files: [...PACK_FILES_EXPECTED, 'dist/extra-internal.d.ts'],
         issue: null,
       },
     });

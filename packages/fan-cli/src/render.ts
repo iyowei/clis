@@ -388,7 +388,7 @@ export function renderPersistStatus(
           ],
           ...ipcRow,
           ['State File', status.statePath],
-          ['Daemon Script', status.daemonScriptPath],
+          ['Daemon Binary', status.daemonScriptPath],
           ['Launchd Plist', status.plistPath],
           ['Log File', status.logPath],
         ]
@@ -398,7 +398,7 @@ export function renderPersistStatus(
           ['守护策略', '保底下限高温提速 · 合盖/睡眠停转 · 唤醒恢复'],
           ...ipcRow,
           ['状态文件', status.statePath],
-          ['守护脚本', status.daemonScriptPath],
+          ['守护程序', status.daemonScriptPath],
           ['服务配置', status.plistPath],
           ['运行日志', status.logPath],
         ];

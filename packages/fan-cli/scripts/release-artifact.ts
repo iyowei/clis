@@ -35,6 +35,7 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'LICENSE',
   'README.md',
   'README.zh-CN.md',
+  'assets/bin/fan-helper',
   'bin/bunfig.toml',
   'bin/fan.mjs',
   'dist/cli.js',

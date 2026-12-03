@@ -19,12 +19,12 @@ import {
 
 export const PACKAGE_ROOT = resolve(import.meta.dir, '..');
 
-/** 发行包 (`npm pack`) 16 项白名单: 4 个根元文件 + `dist/index.js` + `dist/manifest.json` + 10 个公开 `.d.ts` */
+/** 发行包 (`npm pack`) 18 项白名单: 4 个根元文件 + 原生助手 `assets/bin/fan-helper` + `dist/index.js` + `dist/manifest.json` + 11 个公开 `.d.ts` */
 export const PACK_FILES_EXPECTED: readonly string[] = [
   'LICENSE',
   'README.md',
   'README.zh-CN.md',
-  'package.json',
+  'assets/bin/fan-helper',
   'dist/controller-helpers.d.ts',
   'dist/controller.d.ts',
   'dist/daemon.d.ts',
@@ -33,10 +33,12 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'dist/index.js',
   'dist/ipc.d.ts',
   'dist/manifest.json',
+  'dist/native-helper.d.ts',
   'dist/smc-apple.d.ts',
   'dist/speed.d.ts',
   'dist/state.d.ts',
   'dist/types.d.ts',
+  'package.json',
 ];
 
 const PROFILE: VerifyProfile = {

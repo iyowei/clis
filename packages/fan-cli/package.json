@@ -30,6 +30,7 @@
     "fan": "bin/fan.mjs"
   },
   "files": [
+    "assets",
     "bin/fan.mjs",
     "bin/bunfig.toml",
     "dist"
@@ -48,7 +49,7 @@
     "@iyowei/fan": "1.5.1"
   },
   "scripts": {
-    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "build": "bun scripts/sync-assets.ts && bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
     "prepublishOnly": "npm run build && npm run verify:release",
     "verify:release": "bun scripts/verify-release.ts",
     "typecheck": "bun check",

@@ -1,40 +1,51 @@
 /**
- * macOS `AppleSMC` 真实硬件传输实现 (仅在 `darwin` 上通过 `/usr/bin/python3` 与 `/usr/bin/sudo` 调用 `IOKit`)。
+ * macOS `AppleSMC` 真实硬件传输实现:
+ * 仅在 `darwin` 上经随包分发的原生 Universal Mach-O 助手 (`fan-helper`, `arm64 + x86_64`) 与 `/usr/bin/sudo` 调用 `IOKit`。
  * 绝不使用裸命令名执行系统工具, 防 `PATH` / `cwd` 劫持; 非 macOS 平台显式抛出 `UNSUPPORTED_PLATFORM`。
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 import { FanError } from './errors.ts';
-import { SMC_PY_SCRIPT } from './smc-script.ts';
+import { resolveNativeHelperPath } from './native-helper.ts';
 import type { FanInfo, FanTransport, FanWriteRequest } from './types.ts';
 
+/** @deprecated 不再依赖系统 Python; 仅保留导出以维持 1.x 向后兼容 */
 export const MACOS_PYTHON3_BIN = '/usr/bin/python3';
 export const MACOS_SUDO_BIN = '/usr/bin/sudo';
 export const MACOS_PGREP_BIN = '/usr/bin/pgrep';
-export const MACOS_XCODE_SELECT_BIN = '/usr/bin/xcode-select';
 
 export interface AppleSmcDeps {
   platform?: NodeJS.Platform;
+  /** 原生 `fan-helper` 绝对路径覆写 (默认自动解析随包分发的 `assets/bin/fan-helper`) */
+  helperBin?: string;
+  /** @deprecated 不再使用, 保留可选字段以兼容旧调用方 */
   python3Bin?: string;
   sudoBin?: string;
   pgrepBin?: string;
   geteuid?: () => number;
   exists?: (path: string) => boolean;
   spawnSyncFn?: typeof spawnSync;
-  isPythonStub?: () => boolean;
   readTimeoutMs?: number;
   writeTimeoutMs?: number;
 }
 
-const CLT_STUB_DETAIL_RE =
-  /xcode-select|command line developer tools|invalid active developer path/i;
+interface ResolvedAppleSmcDeps {
+  platform: NodeJS.Platform;
+  helperBin: string;
+  sudoBin: string;
+  pgrepBin: string;
+  geteuid: () => number;
+  exists: (path: string) => boolean;
+  spawnSyncFn: typeof spawnSync;
+  readTimeoutMs: number;
+  writeTimeoutMs: number;
+}
 
 function assertSupportedHost(
   platform: NodeJS.Platform,
-  python3Bin: string,
+  helperBin: string,
   exists: (path: string) => boolean,
-  isPythonStub: () => boolean,
 ): void {
   if (platform !== 'darwin') {
     throw new FanError(
@@ -43,25 +54,11 @@ function assertSupportedHost(
       { details: { reason: 'unsupported_platform', platform } },
     );
   }
-  if (!exists(python3Bin)) {
+  if (!exists(helperBin)) {
     throw new FanError(
       'SMC_UNAVAILABLE',
-      `缺少系统 Python 运行时 (${python3Bin}), 无法访问 AppleSMC`,
-      { details: { reason: 'missing_python', path: python3Bin } },
-    );
-  }
-  if (isPythonStub()) {
-    throw new FanError(
-      'SMC_UNAVAILABLE',
-      `检测到 ${python3Bin} 为未安装 Xcode Command Line Tools 的占位桩, 请先运行 \`xcode-select --install\``,
-      {
-        details: {
-          reason: 'missing_python',
-          path: python3Bin,
-          detail:
-            'Xcode Command Line Tools not installed; run `xcode-select --install` first',
-        },
-      },
+      `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+      { details: { reason: 'missing_helper', path: helperBin } },
     );
   }
 }
@@ -120,14 +117,9 @@ function parseSmcOutput(raw: string): ParsedSmcOutput {
 function runSmcPayload(
   payload: unknown,
   elevate: boolean,
-  deps: Required<AppleSmcDeps>,
+  deps: ResolvedAppleSmcDeps,
 ): ParsedSmcOutput {
-  assertSupportedHost(
-    deps.platform,
-    deps.python3Bin,
-    deps.exists,
-    deps.isPythonStub,
-  );
+  assertSupportedHost(deps.platform, deps.helperBin, deps.exists);
   const serialized = JSON.stringify(payload);
   const needsSudo = elevate && deps.geteuid() !== 0;
 
@@ -139,10 +131,10 @@ function runSmcPayload(
     );
   }
 
-  const command = needsSudo ? deps.sudoBin : deps.python3Bin;
+  const command = needsSudo ? deps.sudoBin : deps.helperBin;
   const args = needsSudo
-    ? [deps.python3Bin, '-c', SMC_PY_SCRIPT, serialized]
-    : ['-c', SMC_PY_SCRIPT, serialized];
+    ? [deps.helperBin, 'smc', serialized]
+    : ['smc', serialized];
 
   const timeoutMs = elevate ? deps.writeTimeoutMs : deps.readTimeoutMs;
   const result = deps.spawnSyncFn(command, args, {
@@ -175,20 +167,6 @@ function runSmcPayload(
   }
   if (result.status !== 0) {
     const detail = (result.stderr ?? '').trim();
-    if (CLT_STUB_DETAIL_RE.test(detail)) {
-      throw new FanError(
-        'SMC_UNAVAILABLE',
-        `系统 ${deps.python3Bin} 需要先安装 Xcode Command Line Tools, 请运行 \`xcode-select --install\``,
-        {
-          details: {
-            reason: 'missing_python',
-            path: deps.python3Bin,
-            detail:
-              'Xcode Command Line Tools not installed; run `xcode-select --install` first',
-          },
-        },
-      );
-    }
     if (
       needsSudo &&
       /password is required|a terminal is required|not in the sudoers|incorrect password/i.test(
@@ -231,33 +209,10 @@ function runSmcPayload(
 export function createAppleSmcTransport(
   overrides: AppleSmcDeps = {},
 ): FanTransport {
-  const platform = overrides.platform ?? process.platform;
-  const python3Bin = overrides.python3Bin ?? MACOS_PYTHON3_BIN;
   const existsFn = overrides.exists ?? existsSync;
-  let cachedStubState: boolean | null = null;
-  const defaultIsPythonStub = (): boolean => {
-    if (
-      platform !== 'darwin' ||
-      python3Bin !== MACOS_PYTHON3_BIN ||
-      overrides.spawnSyncFn !== undefined
-    ) {
-      return false;
-    }
-    if (cachedStubState !== null) return cachedStubState;
-    if (!existsFn(MACOS_XCODE_SELECT_BIN)) {
-      cachedStubState = false;
-      return false;
-    }
-    const probe = spawnSync(MACOS_XCODE_SELECT_BIN, ['-p'], {
-      stdio: 'ignore',
-      timeout: 2_000,
-    });
-    cachedStubState = probe.error === undefined && probe.status !== 0;
-    return cachedStubState;
-  };
-  const deps: Required<AppleSmcDeps> = {
-    platform,
-    python3Bin,
+  const deps: ResolvedAppleSmcDeps = {
+    platform: overrides.platform ?? process.platform,
+    helperBin: overrides.helperBin ?? resolveNativeHelperPath(),
     sudoBin: overrides.sudoBin ?? MACOS_SUDO_BIN,
     pgrepBin: overrides.pgrepBin ?? MACOS_PGREP_BIN,
     geteuid:
@@ -265,7 +220,6 @@ export function createAppleSmcTransport(
       (() => (typeof process.geteuid === 'function' ? process.geteuid() : -1)),
     exists: existsFn,
     spawnSyncFn: overrides.spawnSyncFn ?? spawnSync,
-    isPythonStub: overrides.isPythonStub ?? defaultIsPythonStub,
     readTimeoutMs: overrides.readTimeoutMs ?? 10_000,
     writeTimeoutMs: overrides.writeTimeoutMs ?? 30_000,
   };

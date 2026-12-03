@@ -1,8 +1,8 @@
 /**
- * 本地守护 Unix Domain Socket IPC 反向对抗与 fail-closed 安全边界测试:
+ * 本地守护 Unix Domain Socket IPC 反向对抗与 fail-closed 安全边界测试 (原生 C 服务端 + 真实 fan-helper ipc-client):
  * - 客户端拒绝符号链接套接字/父目录、普通文件冒充套接字、以及生产模式下非 root 伪造套接字 (且绝不静默降级到 sudo);
  * - 服务端拦截 14 类注入/越界/伪造协议/超大载荷攻击, 零 SMC 写污染且守护存活;
- * - 损坏或符号链接 state.json 前置拦截、未授权对端拒连、启动 bind_ipc_socket 拒绝篡改普通文件与符号链接。
+ * - 损坏或符号链接 state.json 前置拦截、未授权对端拒连 (含 64 KiB EPIPE 早关)、启动 bind 拒绝篡改普通文件与符号链接。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
@@ -11,25 +11,25 @@ import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createFanController } from './controller.ts';
-import { DAEMON_IPC_CORE_PY } from './daemon-ipc-script.ts';
 import { isFanError } from './errors.ts';
-import { IPC_CLIENT_PY } from './ipc-client-script.ts';
 import {
   DUAL_IPC_FANS,
   createIpcTestSandbox,
-  resolveIpcTestPython3,
+  resolveNativeTestHarness,
 } from './ipc.fixtures.ts';
 import { createMacOsDaemonIpc } from './ipc.ts';
+import { resolveNativeHelperPath } from './native-helper.ts';
 
-const TEST_PYTHON3 = resolveIpcTestPython3();
-const sandbox = createIpcTestSandbox(TEST_PYTHON3);
+const NATIVE_HARNESS = resolveNativeTestHarness();
+const NATIVE_HELPER = resolveNativeHelperPath();
+const sandbox = createIpcTestSandbox(NATIVE_HARNESS);
 
 afterEach(() => {
   sandbox.cleanup();
 }, 30_000);
 
 describe('本地守护 IPC 客户端 fail-closed 信任边界对抗', () => {
-  test.skipIf(TEST_PYTHON3 === null)(
+  test.skipIf(NATIVE_HARNESS === null)(
     '拒绝非 root 伪造套接字、符号链接套接字/父目录与普通文件冒充, 且绝不静默回退 sudo',
     () => {
       const dir = sandbox.makeShortTempDir();
@@ -37,14 +37,13 @@ describe('本地守护 IPC 客户端 fail-closed 信任边界对抗', () => {
       const statePath = join(dir, 'state.json');
       sandbox.startFakeIpcDaemon({ dir, socketPath: realSock, statePath });
 
-      // 1) 生产默认 requireRootSocket=true 面对普通用户伪造套接字 -> 必须 fail-closed
       const isNonRoot =
         typeof process.geteuid === 'function' && process.geteuid() !== 0;
       if (isNonRoot) {
         const prodClient = createMacOsDaemonIpc({
           env: { FAN_SOCKET_PATH: realSock },
-          platform: process.platform,
-          python3Bin: TEST_PYTHON3!,
+          platform: 'darwin',
+          helperBin: NATIVE_HELPER,
         });
         expect(prodClient.ping()).toBe(false);
         try {
@@ -62,14 +61,13 @@ describe('本地守护 IPC 客户端 fail-closed 信任边界对抗', () => {
         }
       }
 
-      // 2) 符号链接套接字 -> fail-closed 且控制器绝不回退直连 sudo
       const linkSock = join(dir, 'link.sock');
       symlinkSync(realSock, linkSock);
       let fallbackTouched = false;
       const untrustedClient = createMacOsDaemonIpc({
         socketPath: linkSock,
-        platform: process.platform,
-        python3Bin: TEST_PYTHON3!,
+        platform: 'darwin',
+        helperBin: NATIVE_HELPER,
         requireRootSocket: false,
       });
       const fan = createFanController({
@@ -97,7 +95,6 @@ describe('本地守护 IPC 客户端 fail-closed 信任边界对抗', () => {
       }
       expect(fallbackTouched).toBe(false);
 
-      // 3) 符号链接父目录与普通文件冒充套接字 -> 全部 ipc_untrusted
       const linkDir = join(dir, 'dir-link');
       symlinkSync(dir, linkDir);
       const regularFile = join(dir, 'not-a-socket.sock');
@@ -105,8 +102,8 @@ describe('本地守护 IPC 客户端 fail-closed 信任边界对抗', () => {
       for (const badPath of [join(linkDir, 'real.sock'), regularFile]) {
         const client = createMacOsDaemonIpc({
           socketPath: badPath,
-          platform: process.platform,
-          python3Bin: TEST_PYTHON3!,
+          platform: 'darwin',
+          helperBin: NATIVE_HELPER,
           requireRootSocket: false,
         });
         try {
@@ -129,7 +126,7 @@ describe('本地守护 IPC 客户端 fail-closed 信任边界对抗', () => {
 });
 
 describe('本地守护 IPC 服务端白名单、状态与对端认证对抗', () => {
-  test.skipIf(TEST_PYTHON3 === null)(
+  test.skipIf(NATIVE_HARNESS === null)(
     '拒绝 14 类注入/越界/伪造/超大载荷攻击, 零 SMC 写污染且守护持续存活',
     () => {
       const dir = sandbox.makeShortTempDir();
@@ -259,11 +256,10 @@ describe('本地守护 IPC 服务端白名单、状态与对端认证对抗', ()
       }
       expect(daemon.readTrace().writes).toBe(0);
 
-      // 守护在 14 轮攻击之后仍健康响应
       const client = createMacOsDaemonIpc({
         socketPath,
-        platform: process.platform,
-        python3Bin: TEST_PYTHON3!,
+        platform: 'darwin',
+        helperBin: NATIVE_HELPER,
         requireRootSocket: false,
       });
       expect(client.ping()).toBe(true);
@@ -273,10 +269,9 @@ describe('本地守护 IPC 服务端白名单、状态与对端认证对抗', ()
 });
 
 describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫', () => {
-  test.skipIf(TEST_PYTHON3 === null)(
-    '损坏或软链 state.json 前置拒写、未授权对端拦截、bind_ipc_socket 不破坏普通文件与符号链接',
+  test.skipIf(NATIVE_HARNESS === null)(
+    '损坏或软链 state.json 前置拒写、未授权对端拦截、bind 拒绝破坏普通文件与符号链接',
     () => {
-      // 1) 损坏 state.json -> STATE_CORRUPT 且零 SMC 写
       const dir = sandbox.makeShortTempDir();
       const socketPath = join(dir, 'fan.sock');
       const statePath = join(dir, 'state.json');
@@ -294,7 +289,6 @@ describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫',
       expect(corruptResp.code).toBe('STATE_CORRUPT');
       expect(daemon.readTrace().writes).toBe(0);
 
-      // 2) 软链 state.json -> STATE_CORRUPT, 零 SMC 写且诱饵目标文件不被篡改
       const symDir = sandbox.makeShortTempDir();
       const decoyPath = join(symDir, 'decoy.txt');
       const symStatePath = join(symDir, 'state.json');
@@ -312,7 +306,6 @@ describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫',
       expect(symDaemon.readTrace().writes).toBe(0);
       expect(readFileSync(decoyPath, 'utf8')).toBe('DO_NOT_OVERWRITE');
 
-      // 3) 未授权对端 (模拟 nobody/_www) -> PERMISSION_DENIED (ipc_unauthorized)
       const unauthDir = sandbox.makeShortTempDir();
       const unauthSock = join(unauthDir, 'fan.sock');
       const unauthDaemon = sandbox.startFakeIpcDaemon({
@@ -323,8 +316,8 @@ describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫',
       });
       const unauthClient = createMacOsDaemonIpc({
         socketPath: unauthSock,
-        platform: process.platform,
-        python3Bin: TEST_PYTHON3!,
+        platform: 'darwin',
+        helperBin: NATIVE_HELPER,
         requireRootSocket: false,
       });
       try {
@@ -341,18 +334,17 @@ describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫',
         }
       }
       expect(unauthDaemon.readTrace().writes).toBe(0);
-      // 模拟服务端早关导致 client sendall 遇 EPIPE 时仍完整读取 PERMISSION_DENIED 回执
-      const epipeClientPath = join(unauthDir, 'epipe-client.py');
-      writeFileSync(
-        epipeClientPath,
-        `import sys\nsys.argv = [${JSON.stringify(epipeClientPath)}, ${JSON.stringify(unauthSock)}, "X" * 65536, "2000", "0"]\n${IPC_CLIENT_PY}`,
-        'utf8',
+
+      // 服务端早关导致 client send 遇 EPIPE 时仍完整读取 PERMISSION_DENIED 回执
+      const epipeProbe = spawnSync(
+        NATIVE_HELPER,
+        ['ipc-client', unauthSock, 'X'.repeat(65_536), '2000', '0'],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 20_000,
+        },
       );
-      const epipeProbe = spawnSync(TEST_PYTHON3!, [epipeClientPath], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 20_000,
-      });
       expect(epipeProbe.status).toBe(0);
       const epipeParsed = JSON.parse(epipeProbe.stdout.trim()) as Record<
         string,
@@ -362,41 +354,20 @@ describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫',
       expect(epipeParsed.code).toBe('PERMISSION_DENIED');
       expect(epipeParsed.reason).toBe('ipc_unauthorized');
 
-      // 4) bind_ipc_socket 遇普通文件或符号链接必须拒绝并保留原文件不误删
       const bindDir = sandbox.makeShortTempDir();
       const guardFile = join(bindDir, 'precious.sock');
       writeFileSync(guardFile, 'KEEP_ME', 'utf8');
       const guardLink = join(bindDir, 'link.sock');
       symlinkSync(guardFile, guardLink);
-      const probeScript = join(bindDir, 'bind-guard.py');
-      writeFileSync(
-        probeScript,
-        `
-import json, math, os, socket, stat as stat_mod, struct, sys, threading, time
-try:
-    import grp
-except ImportError:
-    grp = None
-try:
-    import pwd
-except ImportError:
-    pwd = None
-${DAEMON_IPC_CORE_PY}
-for p in (${JSON.stringify(guardFile)}, ${JSON.stringify(guardLink)}):
-    try:
-        bind_ipc_socket(p)
-        raise AssertionError(f"Expected refusal for {p}")
-    except RuntimeError as exc:
-        assert "Refusing" in str(exc), str(exc)
-print("GUARD_OK")
-`,
-        'utf8',
+      const res = spawnSync(
+        NATIVE_HARNESS!,
+        ['bind-guard', guardFile, guardLink],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 20_000,
+        },
       );
-      const res = spawnSync(TEST_PYTHON3!, [probeScript], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 10_000,
-      });
       expect(res.status, res.stderr).toBe(0);
       expect(res.stdout.trim()).toBe('GUARD_OK');
       expect(existsSync(guardFile)).toBe(true);

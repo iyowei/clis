@@ -22,8 +22,8 @@ const PERSIST_ZH: HelpCatalog = {
   },
   subcommands: [
     { name: 'status', desc: '查看守护状态与文件路径 (默认, 无需 sudo)' },
-    { name: 'install', desc: '安装或修复守护脚本并启动服务 (需 sudo)' },
-    { name: 'sync', desc: '按需幂等同步守护脚本 (未变更时零 sudo)' },
+    { name: 'install', desc: '安装或修复原生守护并启动服务 (需 sudo)' },
+    { name: 'sync', desc: '按需幂等同步原生守护 (未变更时零 sudo)' },
     { name: 'uninstall', desc: '卸载守护并切回 auto (state.json 预设保留)' },
   ],
   options: [
@@ -45,7 +45,7 @@ const PERSIST_ZH: HelpCatalog = {
   ],
   envNotes: [
     { label: '数据目录', desc: '/Library/Application Support/iyowei-fan' },
-    { label: '核心文件', desc: 'state.json / fan-daemon.py / fan.sock (IPC)' },
+    { label: '核心文件', desc: 'state.json / fan-helper / fan.sock (IPC)' },
     { label: '系统服务', desc: '/Library/LaunchDaemons/com.iyowei.fan.plist' },
     { label: '运行日志', desc: '/var/log/iyowei-fan.log' },
   ],
@@ -92,7 +92,7 @@ const PERSIST_EN: HelpCatalog = {
     { label: 'Data Dir', desc: '/Library/Application Support/iyowei-fan' },
     {
       label: 'Core Files',
-      desc: 'state.json / fan-daemon.py / fan.sock (local IPC)',
+      desc: 'state.json / fan-helper / fan.sock (local IPC)',
     },
     { label: 'Plist', desc: '/Library/LaunchDaemons/com.iyowei.fan.plist' },
     { label: 'Log', desc: '/var/log/iyowei-fan.log' },

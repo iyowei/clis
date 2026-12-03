@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "arches": [
+    "arm64",
+    "x86_64"
+  ],
+  "sourceFiles": [
+    "daemon.c",
+    "daemon.h",
+    "ipc.c",
+    "ipc.h",
+    "json_mini.c",
+    "json_mini.h",
+    "main.c",
+    "smc.c",
+    "smc.h",
+    "state_fs.c",
+    "state_fs.h",
+    "thermal.c",
+    "thermal.h"
+  ],
+  "sourceSha256": "68dc81a04b8c6dcb2827be0a5a2173990ecf02618523563002b41a03d19b271d",
+  "binarySha256": "185bae5b6704e20f96701da95b57ad3ded8b5776b1686c8ee5b59a3bd4ee9d55",
+  "binaryBytes": 225400
+}

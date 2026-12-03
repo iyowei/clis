@@ -23,7 +23,7 @@
 ## 运行要求
 
 - **双运行时与装包差异**: Homebrew、`install.sh` 一键脚本、仓内 `bin/fan` 启动器与 `bunx @iyowei/fan-cli` 均可在纯 Bun 或纯 Node.js (`>= 22.18.0`) 环境下直接运行 (`bunx` 直接由 Bun 执行入口, 不经 OS shebang); 而 `npx` 以及 `npm install -g` / `bun install -g` 全局装包生成的符号链接指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需由 OS 内核先拉起宿主 `node` (`engines.node >= 22.18.0`; 进入后若存在 Bun 会自动切入 Bun), 纯 Bun 无 Node 的 Mac 请用「1. Homebrew」、「2. 一键脚本安装」、「3. `bunx`」或「5. 本地源码运行」。
-- **宿主机**: 具备 AppleSMC (`IOKit`) 与 `/usr/bin/python3` 的 macOS (全新系统如未安装 Xcode Command Line Tools, 首次调用可能提示安装, 可先执行 `xcode-select --install`); `status` 与 `persist status` 只读无需 `sudo`, 首次持久化写入 (`set` / `max` / `min`) 或 `persist install` 仅通过 1 次 `/usr/bin/sudo` 启用常驻 root `LaunchDaemon`, 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 仅放行边界校验后的白名单调速指令, 双向属主与 `getpeereid` 认证) 免重复 `sudo` 执行 (未装守护时按需回退 `/usr/bin/sudo`)。
+- **宿主机**: 具备 AppleSMC (`IOKit`) 的 macOS (`arm64` / `x86_64`), 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖**; `status` 与 `persist status` 只读无需 `sudo`, 首次持久化写入 (`set` / `max` / `min`) 或 `persist install` 仅通过 1 次 `/usr/bin/sudo` 启用常驻 root `LaunchDaemon` (从旧版 Python 守护升级时 `fan update` 或 `fan persist sync` 会自动无损切换并清理旧脚本), 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 仅放行边界校验后的白名单调速指令, 双向属主与 `getpeereid` 认证) 免重复 `sudo` 执行 (未装守护时按需回退 `/usr/bin/sudo`)。
 - **零第三方运行时依赖**。
 
 ## 安装

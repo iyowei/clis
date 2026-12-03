@@ -1,6 +1,6 @@
 /**
  * 持久化预设状态读写 (`state.json` v1):
- * 支持安全无符号链接写盘、跨风扇条目合并, 并在非 root 用户调用时通过 `/usr/bin/sudo /usr/bin/python3`
+ * 支持安全无符号链接写盘、跨风扇条目合并, 并在非 root 用户调用时通过 `/usr/bin/sudo <fan-helper> write-state`
  * 以 `0755`/`0644` 权限写入系统目录, 使普通用户与开机 `LaunchDaemon` 共享同一份状态源。
  */
 import { spawnSync } from 'node:child_process';
@@ -16,7 +16,8 @@ import {
 import { dirname, join } from 'node:path';
 
 import { FanError } from './errors.ts';
-import { MACOS_PYTHON3_BIN, MACOS_SUDO_BIN } from './smc-apple.ts';
+import { resolveNativeHelperPath } from './native-helper.ts';
+import { MACOS_SUDO_BIN } from './smc-apple.ts';
 import type {
   FanPersistedState,
   FanStateStore,
@@ -180,41 +181,6 @@ function assertNoSymlinkPath(statePath: string): void {
   }
 }
 
-const PRIVILEGED_WRITE_PY = `
-import os, secrets, sys
-path = sys.argv[1]
-content = sys.argv[2]
-parent = os.path.dirname(path)
-if os.path.islink(parent) or os.path.islink(path):
-    sys.stderr.write(f"Refusing symlink path: {path}\\n")
-    sys.exit(1)
-os.makedirs(parent, mode=0o755, exist_ok=True)
-is_root = hasattr(os, "geteuid") and os.geteuid() == 0
-if is_root:
-    os.chown(parent, 0, 0)
-os.chmod(parent, 0o755)
-tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
-flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-if hasattr(os, "O_NOFOLLOW"):
-    flags |= os.O_NOFOLLOW
-fd = os.open(tmp, flags, 0o644)
-try:
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(content)
-        fh.flush()
-        os.fsync(fh.fileno())
-    if is_root:
-        os.chown(tmp, 0, 0)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
-except Exception:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    raise
-`;
-
 function nearestExistingAncestor(
   targetDir: string,
   existsFn: (path: string) => boolean,
@@ -254,6 +220,9 @@ function canWriteDirectly(
 export interface MacOsStateStoreDeps {
   statePath?: string;
   platform?: NodeJS.Platform;
+  /** 原生 `fan-helper` 绝对路径覆写 */
+  helperBin?: string;
+  /** @deprecated 不再使用, 保留可选字段以兼容旧调用方 */
   python3Bin?: string;
   sudoBin?: string;
   env?: Record<string, string | undefined>;
@@ -263,7 +232,7 @@ export interface MacOsStateStoreDeps {
   writeTimeoutMs?: number;
 }
 
-/** 创建默认 macOS 状态存储 (读免提权; 写目录受 root 保护时自动经 `/usr/bin/sudo` 原子落盘) */
+/** 创建默认 macOS 状态存储 (读免提权; 写目录受 root 保护时自动经 `/usr/bin/sudo` 调用原生助手原子落盘) */
 export function createMacOsFanStateStore(
   deps: MacOsStateStoreDeps = {},
 ): FanStateStore {
@@ -279,7 +248,7 @@ export function createMacOsFanStateStore(
       ? rawEnvPath
       : DEFAULT_FAN_STATE_PATH);
   const platform = deps.platform ?? process.platform;
-  const python3Bin = deps.python3Bin ?? MACOS_PYTHON3_BIN;
+  const helperBin = deps.helperBin ?? resolveNativeHelperPath();
   const sudoBin = deps.sudoBin ?? MACOS_SUDO_BIN;
   const geteuid =
     deps.geteuid ??
@@ -323,10 +292,17 @@ export function createMacOsFanStateStore(
           { details: { reason: 'missing_sudo', path: sudoBin } },
         );
       }
+      if (!existsFn(helperBin)) {
+        throw new FanError(
+          'SMC_UNAVAILABLE',
+          `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+          { details: { reason: 'missing_helper', path: helperBin } },
+        );
+      }
       // 保留 stdin='inherit' 供 sudo 交互式密码/Touch ID 提示, 内容经 argv 传递 (无机密)
       const res = spawnSyncFn(
         sudoBin,
-        [python3Bin, '-c', PRIVILEGED_WRITE_PY, statePath, serialized],
+        [helperBin, 'write-state', statePath, serialized],
         {
           encoding: 'utf8',
           stdio: ['inherit', 'pipe', 'pipe'],

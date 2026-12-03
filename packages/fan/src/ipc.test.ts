@@ -1,5 +1,5 @@
 /**
- * 本地守护 Unix Domain Socket IPC 正向全链路、单次 sudo 冷启动与通道降级测试:
+ * 本地守护 Unix Domain Socket IPC 正向全链路、单次 sudo 冷启动、跨平台契约与通道降级测试:
  * - 在强制要求密码的 sudo 诱饵下, 守护就绪后 set/max/min/auto/--once/apply 全程 0 次 sudo 写入;
  * - 冷启动首次写入模拟 timestamp_timeout=0 非免密 sudo: 仅 1 次 sudo 装守护, 第 2 次即拒仍完整成功;
  * - 套接字缺失或陈旧死链时准确归类为 ipc_unavailable 并安全回退暴露 sudo_denied。
@@ -15,15 +15,17 @@ import {
   DUAL_IPC_FANS,
   type LiveFakeDaemon,
   createIpcTestSandbox,
-  resolveIpcTestPython3,
+  resolveNativeTestHarness,
 } from './ipc.fixtures.ts';
 import { createMacOsDaemonIpc, isIpcUnavailableError } from './ipc.ts';
+import { resolveNativeHelperPath } from './native-helper.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
 import { createMacOsFanStateStore } from './state.ts';
 import type { FanInfo, PersistDaemonStatus } from './types.ts';
 
-const TEST_PYTHON3 = resolveIpcTestPython3();
-const sandbox = createIpcTestSandbox(TEST_PYTHON3);
+const NATIVE_HARNESS = resolveNativeTestHarness();
+const NATIVE_HELPER = resolveNativeHelperPath();
+const sandbox = createIpcTestSandbox(NATIVE_HARNESS);
 
 afterEach(() => {
   sandbox.cleanup();
@@ -39,7 +41,7 @@ function makeDaemonStatus(
     running: true,
     label: 'com.iyowei.fan',
     plistPath: join(dir, 'plist'),
-    daemonScriptPath: join(dir, 'daemon.py'),
+    daemonScriptPath: join(dir, 'fan-helper'),
     statePath,
     socketPath,
     ipcReady: true,
@@ -62,8 +64,49 @@ function readFansFromDaemon(daemon: LiveFakeDaemon | null): FanInfo[] {
   });
 }
 
+describe('createMacOsDaemonIpc 跨平台参数与协议解码契约', () => {
+  test('非 darwin 平台或缺失 helper 归类为 ipc_unavailable, 注入调用传 ipc-client 子命令', () => {
+    const linuxIpc = createMacOsDaemonIpc({ platform: 'linux' });
+    expect(linuxIpc.ping()).toBe(false);
+    try {
+      linuxIpc.mutate({
+        requests: [{ kind: 'auto', fanIndex: 0 }],
+        persist: false,
+      });
+      throw new Error('Expected ipc_unavailable on linux');
+    } catch (err) {
+      expect(isIpcUnavailableError(err)).toBe(true);
+    }
+
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const mocked = createMacOsDaemonIpc({
+      platform: 'darwin',
+      socketPath: '/stub/fan.sock',
+      helperBin: '/stub/fan-helper',
+      exists: () => true,
+      spawnSyncFn: ((cmd: string, args: string[]) => {
+        calls.push({ cmd, args: [...args] });
+        const out = JSON.stringify({ ok: true, v: 1, pid: 42 });
+        return {
+          pid: 1,
+          output: ['', out, ''],
+          stdout: out,
+          stderr: '',
+          status: 0,
+          signal: null,
+        };
+      }) as never,
+    });
+    expect(mocked.ping()).toBe(true);
+    expect(calls[0]?.cmd).toBe('/stub/fan-helper');
+    expect(calls[0]?.args[0]).toBe('ipc-client');
+    expect(calls[0]?.args[1]).toBe('/stub/fan.sock');
+    expect(calls[0]?.args[4]).toBe('1');
+  });
+});
+
 describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真', () => {
-  test.skipIf(TEST_PYTHON3 === null)(
+  test.skipIf(NATIVE_HARNESS === null)(
     '在强制要求密码的 sudo 诱饵下, 守护就绪后 set/max/min/auto/--once/apply 全程 0 次 sudo 写入',
     () => {
       const dir = sandbox.makeShortTempDir();
@@ -82,7 +125,7 @@ describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真',
 
       const transport = createAppleSmcTransport({
         platform: 'darwin',
-        python3Bin: TEST_PYTHON3!,
+        helperBin: NATIVE_HELPER,
         sudoBin: blockedSudoBin,
         geteuid: () => 501,
         spawnSyncFn: ((cmd: string, args: string[]) => {
@@ -132,8 +175,8 @@ describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真',
 
       const ipc = createMacOsDaemonIpc({
         socketPath,
-        platform: process.platform,
-        python3Bin: TEST_PYTHON3!,
+        platform: 'darwin',
+        helperBin: NATIVE_HELPER,
         requireRootSocket: false,
       });
 
@@ -176,21 +219,12 @@ describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真',
       expect(applyRes.fans.every((f) => f.mode === 'auto')).toBe(true);
       expect(daemon.readTrace().detached).toEqual([]);
 
-      // 裸命令名 (如 Linux CI 上的 'python3') 须走 PATH 解析, 不被 existsSync('python3') 误拦
-      const bareCmdIpc = createMacOsDaemonIpc({
-        socketPath,
-        platform: process.platform,
-        python3Bin: 'python3',
-        requireRootSocket: false,
-      });
-      expect(bareCmdIpc.ping()).toBe(true);
-
       expect(sudoCalls).toEqual([]);
     },
     30_000,
   );
 
-  test.skipIf(TEST_PYTHON3 === null)(
+  test.skipIf(NATIVE_HARNESS === null)(
     '冷启动首次写入 (模拟 timestamp_timeout=0 非免密 sudo): 全程仅 1 次 sudo 装守护, 第 2 次即阻断仍完整成功',
     () => {
       const dir = sandbox.makeShortTempDir();
@@ -202,8 +236,8 @@ describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真',
 
       const ipc = createMacOsDaemonIpc({
         socketPath,
-        platform: process.platform,
-        python3Bin: TEST_PYTHON3!,
+        platform: 'darwin',
+        helperBin: NATIVE_HELPER,
         requireRootSocket: false,
       });
 
@@ -278,15 +312,15 @@ describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真',
 });
 
 describe('本地守护 IPC 缺席与死链降级守卫', () => {
-  test.skipIf(TEST_PYTHON3 === null)(
+  test.skipIf(NATIVE_HARNESS === null)(
     '套接字缺失或陈旧死链时准确判为 ipc_unavailable, fan auto/--once 安全回退并暴露 sudo_denied',
     () => {
       const dir = sandbox.makeShortTempDir();
       const missingSock = join(dir, 'absent.sock');
       const ipc = createMacOsDaemonIpc({
         socketPath: missingSock,
-        platform: process.platform,
-        python3Bin: TEST_PYTHON3!,
+        platform: 'darwin',
+        helperBin: NATIVE_HELPER,
         requireRootSocket: false,
       });
       expect(ipc.ping()).toBe(false);
@@ -334,8 +368,8 @@ describe('本地守护 IPC 缺席与死链降级守卫', () => {
       Atomics.wait(waitBuf, 0, 0, 150);
       const deadClient = createMacOsDaemonIpc({
         socketPath: deadSock,
-        platform: process.platform,
-        python3Bin: TEST_PYTHON3!,
+        platform: 'darwin',
+        helperBin: NATIVE_HELPER,
         requireRootSocket: false,
       });
       try {
