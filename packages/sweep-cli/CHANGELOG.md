@@ -1,3 +1,16 @@
+## @iyowei/sweep-cli [1.2.2](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.2.1...@iyowei/sweep-cli@1.2.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* 修复各发布包与模板定位字段并新增 lint:cli 契约检查 ([04c0a4c](https://github.com/iyowei/clis/commit/04c0a4c13d952672b33e65665b2575bc82212bf6))
+* 单源化 CLI 启动器并修复 wake-cli 打包与防劫持缺陷 ([6b18803](https://github.com/iyowei/clis/commit/6b1880382b23a1a748cce24decf3fe025b9a9b1c))
+
+
+### Dependencies
+
+* **@iyowei/sweep:** upgraded to 1.0.3
+
 ## @iyowei/sweep-cli [1.2.1](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.2.0...@iyowei/sweep-cli@1.2.1) (2026-12-03)
 
 

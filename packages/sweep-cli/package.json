@@ -1,6 +1,6 @@
 {
   "name": "@iyowei/sweep-cli",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "CLI to find and clean build artifacts, dependency caches, OS junk, and custom rules across multiple workspace roots: preview first, trash or delete safely with zero runtime dependencies. 工作区级多技术栈清理工具。",
   "keywords": [
     "cli",
@@ -58,7 +58,7 @@
     "@iyowei/cli-i18n": "1.0.0",
     "@iyowei/cli-tty": "1.0.0",
     "@iyowei/cli-updater": "1.0.0",
-    "@iyowei/sweep": "1.0.2"
+    "@iyowei/sweep": "1.0.3"
   },
   "scripts": {
     "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
