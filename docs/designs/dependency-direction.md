@@ -20,7 +20,7 @@
 
 - 公开库 → CLI 工具 (库不得反向依赖工具);
 - 仓内私有库 → CLI 工具 (同上);
-- 公开库 → 仓内私有库 (运行期 `dependencies` / `peerDependencies` / `optionalDependencies`): 公开库发布到 npm 后, 下游消费者无法解析未发布的仓内私有库; 仅构建期零外部依赖打包的场景可置于 `devDependencies`;
+- 公开库 / CLI 工具 → 仓内私有库 (运行期 `dependencies` / `peerDependencies` / `optionalDependencies`): 公开包发布到 npm 后, 下游消费者无法解析未发布的仓内私有库; 仅构建期零外部依赖打包的场景可置于 `devDependencies`;
 - CLI 工具 ↔ CLI 工具 (工具之间禁止互相依赖, 出现共享需求时把共享部分**抽成一个库**)。
 
 除上述「公开库构建期 `devDependencies`」例外外, 规则对 `dependencies`、`devDependencies`、`peerDependencies` 与 `optionalDependencies` 一视同仁: 测试期的跨工具引用同样禁止。
@@ -46,3 +46,4 @@
 | ---------- | -------------------------------------------------------------------------------------------------- |
 | 2026-09-30 | 初稿: 允许/禁止矩阵、理由、执行机制与例外路径                                                      |
 | 2026-11-21 | 补齐 `peerDependencies` / `optionalDependencies`、禁止公开库运行期依赖仓内私有库与私有库间无环规则 |
+| 2026-12-03 | Rule 5 补齐 CLI 包运行期禁依仓内私有库 (`fromKind === 'cli'`), 阻断发布后无法解析私库风险          |

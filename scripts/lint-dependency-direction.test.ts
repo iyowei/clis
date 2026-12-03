@@ -147,9 +147,19 @@ describe('checkDependencyDirection · 私有库与待首发双包主包', () => 
         name: '@x/pub-ok',
         devDependencies: { '@x/priv': '1.0.0' },
       },
+      'packages/app-bad-cli/package.json': {
+        name: '@x/app-bad-cli',
+        bin: { app: 'bin/app.mjs' },
+        dependencies: { '@x/priv': '1.0.0' },
+      },
+      'packages/app-ok-cli/package.json': {
+        name: '@x/app-ok-cli',
+        bin: { appok: 'bin/appok.mjs' },
+        devDependencies: { '@x/priv': '1.0.0' },
+      },
     });
     const violations = checkDependencyDirection(bad);
-    expect(violations).toHaveLength(2);
+    expect(violations).toHaveLength(3);
     expect(violations.every((v) => v.includes('运行期依赖仓内私有库'))).toBe(
       true,
     );

@@ -12,7 +12,7 @@
  * 2. 禁止 cli -> cli (工具之间不得互相依赖; 共享需求抽库, 四类字段一视同仁)
  * 3. 禁止自依赖与任何环依赖 (有向无环图)
  * 4. 禁止公开库层级 (含暂标 private 的双包主包) 依赖链深度 > 2 (即边数 > 2, 超过 3 个公开库串联)
- * 5. 禁止公开库层级在运行期 (dependencies / peerDependencies / optionalDependencies) 依赖仓内私有库 (仅构建期打包须放 devDependencies)
+ * 5. 禁止公开库层级与 CLI 包在运行期 (dependencies / peerDependencies / optionalDependencies) 依赖仓内私有库 (仅构建期打包须放 devDependencies)
  *
  * 用法: bun scripts/lint-dependency-direction.ts
  * 退出码: 0 全绿; 1 存在违规。
@@ -92,13 +92,13 @@ export function checkDependencyDirection(root: string = REPO_ROOT): string[] {
           `禁止库反向依赖 CLI: ${pkg.name} [${fromKind}] → ${dep} [cli]`,
         );
       } else if (
-        isPublicTierLib(pkg.name) &&
+        (fromKind === 'cli' || isPublicTierLib(pkg.name)) &&
         toKind === 'private-lib' &&
         !isPublicTierLib(dep) &&
         runtimeInternalDeps.has(dep)
       ) {
         violations.push(
-          `禁止公开库在运行期依赖仓内私有库: ${pkg.name} [${fromKind}] → ${dep} [private-lib] (发布到 npm 后无法解析; 如仅构建期打包请移至 devDependencies)`,
+          `禁止公开包/CLI 在运行期依赖仓内私有库: ${pkg.name} [${fromKind}] → ${dep} [private-lib] (发布到 npm 后无法解析; 如仅构建期打包请移至 devDependencies)`,
         );
       }
     }
