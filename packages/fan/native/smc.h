@@ -6,6 +6,7 @@
 #define FAN_SMC_H
 
 #include <IOKit/IOKitLib.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -14,6 +15,8 @@
 
 #define SMC_MAX_FANS 16
 #define SMC_MAX_TEMP_KEYS 256
+
+void smc_set_abort_flag(const atomic_bool *flag);
 
 typedef struct {
   int index;
@@ -46,17 +49,21 @@ void smc_close(io_connect_t conn);
 
 int smc_read_fan_count(io_connect_t conn);
 bool smc_read_key_opt(io_connect_t conn, const char *key, double *out_val);
-bool smc_read_key(io_connect_t conn, const char *key, double *out_val, char *err_buf, size_t err_cap);
+bool smc_read_key(io_connect_t conn, const char *key, double *out_val, char *err_buf,
+                  size_t err_cap);
 bool smc_write_key(io_connect_t conn, const char *key, double val, char *err_buf, size_t err_cap);
 
 bool smc_is_fan_manual(io_connect_t conn, int idx);
 bool smc_set_fan_mode(io_connect_t conn, int idx, bool manual, char *err_buf, size_t err_cap);
 void smc_sync_ftst_if_all_auto(io_connect_t conn, int count);
 
-bool smc_read_fan_snapshot(io_connect_t conn, int idx, smc_fan_snapshot_t *out, char *err_buf, size_t err_cap);
-void smc_wait_state(io_connect_t conn, int idx, bool manual, bool has_target, double target_rpm, double timeout_sec);
+bool smc_read_fan_snapshot(io_connect_t conn, int idx, smc_fan_snapshot_t *out, char *err_buf,
+                           size_t err_cap);
+void smc_wait_state(io_connect_t conn, int idx, bool manual, bool has_target, double target_rpm,
+                    double timeout_sec);
 
-bool smc_apply_writes(io_connect_t conn, const smc_write_req_t *reqs, size_t count, char *err_buf, size_t err_cap);
+bool smc_apply_writes(io_connect_t conn, const smc_write_req_t *reqs, size_t count, char *err_buf,
+                      size_t err_cap);
 void smc_release_all_manual(io_connect_t conn, char *summary_buf, size_t summary_cap);
 
 void smc_discover_temp_keys(io_connect_t conn, smc_temp_key_cache_t *cache);
@@ -116,7 +123,8 @@ typedef struct {
 
 typedef int (*fan_test_smc_open_fn)(io_connect_t *out_conn, char *err_buf, size_t err_cap);
 typedef void (*fan_test_smc_close_fn)(io_connect_t conn);
-typedef bool (*fan_test_smc_call_raw_fn)(io_connect_t conn, const smc_key_data_t *inp, smc_key_data_t *out, char *err_buf, size_t err_cap);
+typedef bool (*fan_test_smc_call_raw_fn)(io_connect_t conn, const smc_key_data_t *inp,
+                                         smc_key_data_t *out, char *err_buf, size_t err_cap);
 
 extern fan_test_smc_open_fn g_test_smc_open;
 extern fan_test_smc_close_fn g_test_smc_close;

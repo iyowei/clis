@@ -166,6 +166,32 @@ function buildNativeHelper(): void {
   }
   chmodSync(NATIVE_HELPER_BIN, 0o755);
 
+  // 对 arm64 + x86_64 两个切片统一做 ad-hoc 签名并验签, 防止 strip 破坏签名或 x86_64 未签名
+  const signed = spawnSync(
+    'codesign',
+    ['--force', '--sign', '-', NATIVE_HELPER_BIN],
+    {
+      stdio: 'inherit',
+      timeout: 30_000,
+    },
+  );
+  if (signed.error !== undefined || signed.status !== 0) {
+    process.stderr.write('codesign ad-hoc 签名失败\n');
+    process.exit(signed.status ?? 1);
+  }
+  const verifiedSign = spawnSync(
+    'codesign',
+    ['--verify', '--strict', NATIVE_HELPER_BIN],
+    {
+      stdio: 'inherit',
+      timeout: 20_000,
+    },
+  );
+  if (verifiedSign.error !== undefined || verifiedSign.status !== 0) {
+    process.stderr.write('codesign --verify 校验失败\n');
+    process.exit(verifiedSign.status ?? 1);
+  }
+
   const lipo = spawnSync('lipo', ['-info', NATIVE_HELPER_BIN], {
     encoding: 'utf8',
     timeout: 20_000,

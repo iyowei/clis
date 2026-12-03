@@ -25,7 +25,7 @@ typedef struct {
   const char *socket_path;
   io_service_t pm_svc;
   io_connect_t root_port;
-  bool system_sleeping;
+  atomic_bool system_sleeping;
   bool dark_wake;
   bool suspended;
   thermal_state_t thermal;
@@ -33,14 +33,16 @@ typedef struct {
 } daemon_ctx_t;
 
 static atomic_bool g_shutdown_flag = false;
+static atomic_bool g_smc_interrupt_flag = false;
 static atomic_int g_shutdown_sig = 0;
-static int g_sig_pipe[2] = {-1, -1};
+static atomic_int g_sig_pipe[2] = {-1, -1};
 
 static void on_shutdown_signal(int signum) {
   int saved = errno;
   atomic_store(&g_shutdown_sig, signum);
   atomic_store(&g_shutdown_flag, true);
-  int wfd = g_sig_pipe[1];
+  atomic_store(&g_smc_interrupt_flag, true);
+  int wfd = atomic_load(&g_sig_pipe[1]);
   if (wfd >= 0) {
     uint8_t b = 1;
     ssize_t n = write(wfd, &b, 1);
@@ -49,12 +51,20 @@ static void on_shutdown_signal(int signum) {
   errno = saved;
 }
 
+static void close_sig_pipe(void) {
+  for (int i = 0; i < 2; i++) {
+    int fd = atomic_exchange(&g_sig_pipe[i], -1);
+    if (fd >= 0) close(fd);
+  }
+}
+
 static void on_sig_pipe_cb(CFFileDescriptorRef f, CFOptionFlags callBackTypes, void *info) {
   (void)callBackTypes;
   CFRunLoopRef rl = (CFRunLoopRef)info;
   int fd = CFFileDescriptorGetNativeDescriptor(f);
   uint8_t buf[64];
-  while (fd >= 0 && read(fd, buf, sizeof(buf)) > 0) {}
+  while (fd >= 0 && read(fd, buf, sizeof(buf)) > 0) {
+  }
   if (rl != NULL) CFRunLoopStop(rl);
 }
 
@@ -98,7 +108,8 @@ static bool is_promoted_to_full_wake(io_service_t pm_svc) {
   return read_pm_bool(pm_svc, CFSTR("IOPMUserTriggeredFullWake")) == 1;
 }
 
-static bool should_suspend_fans(io_service_t pm_svc, bool system_sleeping, bool dark_wake, const char **out_reason) {
+static bool should_suspend_fans(io_service_t pm_svc, bool system_sleeping, bool dark_wake,
+                                const char **out_reason) {
   if (system_sleeping) {
     if (out_reason) *out_reason = "system-sleep";
     return true;
@@ -160,18 +171,25 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
 
   bool has_floor = state_has_any_floor(&cfg);
   for (int attempt = 0; attempt < 10; attempt++) {
-    if (should_suspend_fans(ctx->pm_svc, ctx->system_sleeping, ctx->dark_wake, NULL)) {
+    if (atomic_load(&g_shutdown_flag)) return;
+    pthread_mutex_lock(&ctx->smc_lock);
+    if (should_suspend_fans(ctx->pm_svc, atomic_load(&ctx->system_sleeping), ctx->dark_wake,
+                            NULL)) {
       char abort_reason[128];
       snprintf(abort_reason, sizeof(abort_reason), "%s-abort", reason);
       fan_log("%s: aborted restore because system entered sleep/clamshell", reason);
       release_manual_fans_to_auto(abort_reason);
+      pthread_mutex_unlock(&ctx->smc_lock);
       return;
     }
     io_connect_t conn = 0;
     char err[256] = {0};
     if (smc_open(&conn, err, sizeof(err)) != 0) {
-      if (attempt == 9) fan_log("%s: SMC apply failed after retries: %s", reason, err);
-      else fan_sleep_sec(0.5);
+      pthread_mutex_unlock(&ctx->smc_lock);
+      if (attempt == 9)
+        fan_log("%s: SMC apply failed after retries: %s", reason, err);
+      else
+        fan_sleep_sec(0.5);
       continue;
     }
     int count = smc_read_fan_count(conn);
@@ -182,8 +200,8 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
       bool has_raw = read_best_hotspot_temp(conn, &ctx->thermal.temp_cache, &raw_t);
       has_ema = update_ema_temp(&ctx->thermal, has_raw, raw_t, &ema_temp);
     }
-    char applied[256] = {0};
-    size_t apos = 0;
+    strbuf_t applied;
+    sb_init(&applied);
     bool any_auto = false;
     bool failed = false;
 
@@ -197,22 +215,25 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
             break;
           }
           any_auto = true;
-          apos += (size_t)snprintf(applied + apos, sizeof(applied) - apos, "%sF%d=auto", apos > 0 ? ", " : "", idx);
+          sb_appendf(&applied, "%sF%d=auto", applied.len > 0 ? ", " : "", idx);
         }
         continue;
       }
       if (e->mode != FAN_ENTRY_MANUAL) continue;
       char kmn[8], kmx[8], ktg[8];
-      snprintf(kmn, sizeof(kmn), "F%dMn", idx);
-      snprintf(kmx, sizeof(kmx), "F%dMx", idx);
-      snprintf(ktg, sizeof(ktg), "F%dTg", idx);
+      snprintf(kmn, sizeof(kmn), "F%XMn", idx);
+      snprintf(kmx, sizeof(kmx), "F%XMx", idx);
+      snprintf(ktg, sizeof(ktg), "F%XTg", idx);
       double mn = 0.0, mx = 0.0;
-      if (!smc_read_key(conn, kmn, &mn, err, sizeof(err)) || !smc_read_key(conn, kmx, &mx, err, sizeof(err))) {
+      if (!smc_read_key(conn, kmn, &mn, err, sizeof(err)) ||
+          !smc_read_key(conn, kmx, &mx, err, sizeof(err))) {
         failed = true;
         break;
       }
       int base_rpm = resolve_entry_base_rpm(e, mn, mx);
-      int target = is_floor_entry(e) ? compute_floor_boost_rpm((double)base_rpm, mn, mx, has_ema, ema_temp) : base_rpm;
+      int target = is_floor_entry(e)
+                       ? compute_floor_boost_rpm((double)base_rpm, mn, mx, has_ema, ema_temp)
+                       : base_rpm;
       ctx->thermal.has_last_target[idx] = true;
       ctx->thermal.last_targets[idx] = (double)target;
 
@@ -220,22 +241,39 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
       double cur_tg = 0.0;
       bool has_tg = smc_read_key_opt(conn, ktg, &cur_tg);
       if (!cur_manual || !has_tg || fabs(cur_tg - (double)target) >= 1.0) {
-        if (!smc_set_fan_mode(conn, idx, true, err, sizeof(err)) || !smc_write_key(conn, ktg, (double)target, err, sizeof(err))) {
+        if (!smc_set_fan_mode(conn, idx, true, err, sizeof(err)) ||
+            !smc_write_key(conn, ktg, (double)target, err, sizeof(err))) {
           failed = true;
           break;
         }
-        apos += (size_t)snprintf(applied + apos, sizeof(applied) - apos, "%sF%d=%dRPM", apos > 0 ? ", " : "", idx, target);
+        sb_appendf(&applied, "%sF%d=%dRPM", applied.len > 0 ? ", " : "", idx, target);
       }
     }
     if (!failed && any_auto) smc_sync_ftst_if_all_auto(conn, count);
     smc_close(conn);
+    pthread_mutex_unlock(&ctx->smc_lock);
     if (!failed) {
-      if (applied[0] != '\0') fan_log("%s: applied %s", reason, applied);
+      if (!applied.oom && applied.data != NULL && applied.len > 0) {
+        fan_log("%s: applied %s", reason, applied.data);
+      }
+      sb_free(&applied);
       return;
     }
-    if (attempt == 9) fan_log("%s: SMC apply failed after retries: %s", reason, err);
-    else fan_sleep_sec(0.5);
+    sb_free(&applied);
+    if (attempt == 9)
+      fan_log("%s: SMC apply failed after retries: %s", reason, err);
+    else
+      fan_sleep_sec(0.5);
   }
+}
+
+static bool lock_smc_bounded(pthread_mutex_t *lock, double timeout_sec) {
+  double deadline = fan_monotonic_sec() + timeout_sec;
+  while (pthread_mutex_trylock(lock) != 0) {
+    if (fan_monotonic_sec() >= deadline) return false;
+    fan_sleep_sec(0.02);
+  }
+  return true;
 }
 
 static void daemon_reconcile(daemon_ctx_t *ctx, const char *trigger, bool force_check_on_wake) {
@@ -243,20 +281,28 @@ static void daemon_reconcile(daemon_ctx_t *ctx, const char *trigger, bool force_
     ctx->dark_wake = false;
   }
   const char *reason = "active";
-  bool want_suspend = should_suspend_fans(ctx->pm_svc, ctx->system_sleeping, ctx->dark_wake, &reason);
+  bool sleeping = atomic_load(&ctx->system_sleeping);
+  bool want_suspend = should_suspend_fans(ctx->pm_svc, sleeping, ctx->dark_wake, &reason);
   if (want_suspend && !ctx->suspended) {
     ctx->suspended = true;
     thermal_state_reset_runtime(&ctx->thermal);
     char tag[128];
     snprintf(tag, sizeof(tag), "%s:%s", trigger, reason);
-    pthread_mutex_lock(&ctx->smc_lock);
-    release_manual_fans_to_auto(tag);
-    pthread_mutex_unlock(&ctx->smc_lock);
+    if (sleeping) {
+      if (lock_smc_bounded(&ctx->smc_lock, 1.5)) {
+        release_manual_fans_to_auto(tag);
+        pthread_mutex_unlock(&ctx->smc_lock);
+      } else {
+        fan_log("%s: timed out acquiring SMC lock before sleep", tag);
+      }
+    } else {
+      pthread_mutex_lock(&ctx->smc_lock);
+      release_manual_fans_to_auto(tag);
+      pthread_mutex_unlock(&ctx->smc_lock);
+    }
   } else if (!want_suspend && ctx->suspended) {
     ctx->suspended = false;
-    pthread_mutex_lock(&ctx->smc_lock);
     apply_saved_state(ctx, trigger);
-    pthread_mutex_unlock(&ctx->smc_lock);
   } else if (want_suspend && force_check_on_wake) {
     thermal_state_reset_runtime(&ctx->thermal);
     char tag[128];
@@ -273,12 +319,14 @@ static void on_power_cb(void *refcon, io_service_t service, natural_t msg_type, 
   if (msg_type == kIOMessageCanSystemSleep) {
     IOAllowPowerChange(ctx->root_port, (long)msg_arg);
   } else if (msg_type == kIOMessageSystemWillSleep) {
-    ctx->system_sleeping = true;
+    atomic_store(&ctx->system_sleeping, true);
+    atomic_store(&g_smc_interrupt_flag, true);
     ctx->dark_wake = false;
     daemon_reconcile(ctx, "sleep", false);
     IOAllowPowerChange(ctx->root_port, (long)msg_arg);
   } else if (msg_type == kIOMessageSystemHasPoweredOn) {
-    ctx->system_sleeping = false;
+    atomic_store(&ctx->system_sleeping, false);
+    if (!atomic_load(&g_shutdown_flag)) atomic_store(&g_smc_interrupt_flag, false);
     fan_sleep_sec(0.5);
     ctx->dark_wake = is_initial_dark_wake(ctx->pm_svc);
     daemon_reconcile(ctx, "wake", true);
@@ -290,7 +338,7 @@ static void on_interest_cb(void *refcon, io_service_t service, natural_t msg_typ
   (void)msg_type;
   (void)msg_arg;
   daemon_ctx_t *ctx = (daemon_ctx_t *)refcon;
-  if (!ctx->system_sleeping) {
+  if (!atomic_load(&ctx->system_sleeping)) {
     daemon_reconcile(ctx, "pm-state", false);
   }
 }
@@ -298,7 +346,7 @@ static void on_interest_cb(void *refcon, io_service_t service, natural_t msg_typ
 static void on_thermal_timer_cb(CFRunLoopTimerRef timer, void *info) {
   (void)timer;
   daemon_ctx_t *ctx = (daemon_ctx_t *)info;
-  if (ctx->system_sleeping || ctx->suspended) return;
+  if (atomic_load(&ctx->system_sleeping) || ctx->suspended) return;
   if (pthread_mutex_trylock(&ctx->smc_lock) == 0) {
     run_thermal_floor_tick(&ctx->thermal, ctx->state_path);
     pthread_mutex_unlock(&ctx->smc_lock);
@@ -331,22 +379,24 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
     release_manual_fans_to_auto(tag);
     pthread_mutex_unlock(&ctx.smc_lock);
   } else {
-    pthread_mutex_lock(&ctx.smc_lock);
     apply_saved_state(&ctx, "boot");
-    pthread_mutex_unlock(&ctx.smc_lock);
   }
 
   atomic_store(&g_shutdown_flag, false);
+  atomic_store(&g_smc_interrupt_flag, false);
   atomic_store(&g_shutdown_sig, 0);
-  if (pipe(g_sig_pipe) == 0) {
+  smc_set_abort_flag(&g_smc_interrupt_flag);
+  int pfd[2] = {-1, -1};
+  if (pipe(pfd) == 0) {
     for (int i = 0; i < 2; i++) {
-      (void)fcntl(g_sig_pipe[i], F_SETFD, FD_CLOEXEC);
-      int fl = fcntl(g_sig_pipe[i], F_GETFL, 0);
-      if (fl >= 0) (void)fcntl(g_sig_pipe[i], F_SETFL, fl | O_NONBLOCK);
+      (void)fcntl(pfd[i], F_SETFD, FD_CLOEXEC);
+      int fl = fcntl(pfd[i], F_GETFL, 0);
+      if (fl >= 0) (void)fcntl(pfd[i], F_SETFL, fl | O_NONBLOCK);
+      atomic_store(&g_sig_pipe[i], pfd[i]);
     }
   } else {
-    g_sig_pipe[0] = -1;
-    g_sig_pipe[1] = -1;
+    atomic_store(&g_sig_pipe[0], -1);
+    atomic_store(&g_sig_pipe[1], -1);
   }
   struct sigaction sa;
   memset(&sa, 0, sizeof(sa));
@@ -356,7 +406,10 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
 
   ipc_server_t ipc_srv;
   char ipc_err[256] = {0};
-  if (ipc_server_start(&ipc_srv, socket_path, state_path, &ctx.thermal, &ctx.smc_lock, &g_shutdown_flag, ipc_err, sizeof(ipc_err))) {
+  bool ipc_was_started =
+      ipc_server_start(&ipc_srv, socket_path, state_path, &ctx.thermal, &ctx.smc_lock,
+                       &g_shutdown_flag, ipc_err, sizeof(ipc_err));
+  if (ipc_was_started) {
     fan_log("ipc server listening on %s", socket_path);
   } else {
     fan_log("warning: failed to start IPC server on %s: %s", socket_path, ipc_err);
@@ -367,6 +420,8 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
   ctx.root_port = IORegisterForSystemPower(&ctx, &notify_port, on_power_cb, &power_notifier);
   if (!ctx.root_port || notify_port == NULL) {
     fan_log("IORegisterForSystemPower failed; exiting");
+    smc_set_abort_flag(NULL);
+    close_sig_pipe();
     ipc_server_stop(&ipc_srv);
     if (ctx.pm_svc) IOObjectRelease(ctx.pm_svc);
     pthread_mutex_destroy(&ctx.smc_lock);
@@ -376,9 +431,10 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
   CFRunLoopRef run_loop = CFRunLoopGetCurrent();
   CFFileDescriptorRef sig_fd = NULL;
   CFRunLoopSourceRef sig_src = NULL;
-  if (g_sig_pipe[0] >= 0) {
+  int sig_rfd = atomic_load(&g_sig_pipe[0]);
+  if (sig_rfd >= 0) {
     CFFileDescriptorContext fd_ctx = {0, run_loop, NULL, NULL, NULL};
-    sig_fd = CFFileDescriptorCreate(kCFAllocatorDefault, g_sig_pipe[0], false, on_sig_pipe_cb, &fd_ctx);
+    sig_fd = CFFileDescriptorCreate(kCFAllocatorDefault, sig_rfd, false, on_sig_pipe_cb, &fd_ctx);
     if (sig_fd != NULL) {
       CFFileDescriptorEnableCallBacks(sig_fd, kCFFileDescriptorReadCallBack);
       sig_src = CFFileDescriptorCreateRunLoopSource(kCFAllocatorDefault, sig_fd, 0);
@@ -387,19 +443,15 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
       }
     }
   }
-  CFRunLoopAddSource(run_loop, IONotificationPortGetRunLoopSource(notify_port), kCFRunLoopDefaultMode);
+  CFRunLoopAddSource(run_loop, IONotificationPortGetRunLoopSource(notify_port),
+                     kCFRunLoopDefaultMode);
 
   CFRunLoopTimerContext timer_ctx;
   memset(&timer_ctx, 0, sizeof(timer_ctx));
   timer_ctx.info = &ctx;
-  CFRunLoopTimerRef timer = CFRunLoopTimerCreate(
-      kCFAllocatorDefault,
-      CFAbsoluteTimeGetCurrent() + THERMAL_POLL_SEC,
-      THERMAL_POLL_SEC,
-      0,
-      0,
-      on_thermal_timer_cb,
-      &timer_ctx);
+  CFRunLoopTimerRef timer =
+      CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + THERMAL_POLL_SEC,
+                           THERMAL_POLL_SEC, 0, 0, on_thermal_timer_cb, &timer_ctx);
   if (timer != NULL) {
     CFRunLoopAddTimer(run_loop, timer, kCFRunLoopDefaultMode);
   }
@@ -412,7 +464,8 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
       kern_return_t kr = IOServiceAddInterestNotification(
           interest_port, ctx.pm_svc, kIOGeneralInterest, on_interest_cb, &ctx, &interest_notifier);
       if (kr == KERN_SUCCESS) {
-        CFRunLoopAddSource(run_loop, IONotificationPortGetRunLoopSource(interest_port), kCFRunLoopDefaultMode);
+        CFRunLoopAddSource(run_loop, IONotificationPortGetRunLoopSource(interest_port),
+                           kCFRunLoopDefaultMode);
       } else {
         fan_log("IOServiceAddInterestNotification failed: 0x%x", (unsigned)kr);
       }
@@ -431,28 +484,28 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
     CFFileDescriptorInvalidate(sig_fd);
     CFRelease(sig_fd);
   }
-  for (int i = 0; i < 2; i++) {
-    if (g_sig_pipe[i] >= 0) {
-      close(g_sig_pipe[i]);
-      g_sig_pipe[i] = -1;
-    }
-  }
+  close_sig_pipe();
   ipc_server_stop(&ipc_srv);
 
   int sig = atomic_load(&g_shutdown_sig);
   char sreason[64];
-  if (sig != 0) snprintf(sreason, sizeof(sreason), "signal-%d", sig);
-  else snprintf(sreason, sizeof(sreason), "shutdown");
+  if (sig != 0)
+    snprintf(sreason, sizeof(sreason), "signal-%d", sig);
+  else
+    snprintf(sreason, sizeof(sreason), "shutdown");
   ctx.suspended = true;
   thermal_state_reset_runtime(&ctx.thermal);
   pthread_mutex_lock(&ctx.smc_lock);
   release_manual_fans_to_auto(sreason);
   pthread_mutex_unlock(&ctx.smc_lock);
 
-  struct stat sst;
-  if (lstat(socket_path, &sst) == 0 && !S_ISLNK(sst.st_mode) && S_ISSOCK(sst.st_mode)) {
-    (void)unlink(socket_path);
+  if (ipc_was_started) {
+    struct stat sst;
+    if (lstat(socket_path, &sst) == 0 && !S_ISLNK(sst.st_mode) && S_ISSOCK(sst.st_mode)) {
+      (void)unlink(socket_path);
+    }
   }
+  smc_set_abort_flag(NULL);
 
   if (timer != NULL) {
     CFRunLoopTimerInvalidate(timer);
@@ -506,23 +559,23 @@ void fan_test_daemon_boot(fan_test_daemon_handle_t *h) {
 }
 
 void fan_test_daemon_interest(fan_test_daemon_handle_t *h) {
-  if (!h->ctx.system_sleeping) daemon_reconcile(&h->ctx, "pm-state", false);
+  if (!atomic_load(&h->ctx.system_sleeping)) daemon_reconcile(&h->ctx, "pm-state", false);
 }
 
 void fan_test_daemon_will_sleep(fan_test_daemon_handle_t *h) {
-  h->ctx.system_sleeping = true;
+  atomic_store(&h->ctx.system_sleeping, true);
   h->ctx.dark_wake = false;
   daemon_reconcile(&h->ctx, "sleep", false);
 }
 
 void fan_test_daemon_powered_on(fan_test_daemon_handle_t *h) {
-  h->ctx.system_sleeping = false;
+  atomic_store(&h->ctx.system_sleeping, false);
   h->ctx.dark_wake = is_initial_dark_wake(h->ctx.pm_svc);
   daemon_reconcile(&h->ctx, "wake", true);
 }
 
 void fan_test_daemon_thermal_tick(fan_test_daemon_handle_t *h) {
-  if (h->ctx.system_sleeping || h->ctx.suspended) return;
+  if (atomic_load(&h->ctx.system_sleeping) || h->ctx.suspended) return;
   run_thermal_floor_tick(&h->ctx.thermal, h->ctx.state_path);
 }
 
@@ -532,7 +585,13 @@ void fan_test_daemon_shutdown(fan_test_daemon_handle_t *h, const char *reason) {
   release_manual_fans_to_auto(reason);
 }
 
-bool fan_test_daemon_is_dark_wake(const fan_test_daemon_handle_t *h) { return h->ctx.dark_wake; }
-bool fan_test_daemon_is_suspended(const fan_test_daemon_handle_t *h) { return h->ctx.suspended; }
-const thermal_state_t *fan_test_daemon_thermal(const fan_test_daemon_handle_t *h) { return &h->ctx.thermal; }
+bool fan_test_daemon_is_dark_wake(const fan_test_daemon_handle_t *h) {
+  return h->ctx.dark_wake;
+}
+bool fan_test_daemon_is_suspended(const fan_test_daemon_handle_t *h) {
+  return h->ctx.suspended;
+}
+const thermal_state_t *fan_test_daemon_thermal(const fan_test_daemon_handle_t *h) {
+  return &h->ctx.thermal;
+}
 #endif

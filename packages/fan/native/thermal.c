@@ -95,7 +95,8 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
     ts->mtime_ns = cur_mtime;
     fan_persisted_state_t next_cfg;
     bool exists = false;
-    if (cur_has_mtime && read_and_validate_state(state_path, &next_cfg, &exists, NULL, 0, NULL, 0) && exists) {
+    if (cur_has_mtime &&
+        read_and_validate_state(state_path, &next_cfg, &exists, NULL, 0, NULL, 0) && exists) {
       ts->cfg = next_cfg;
       ts->has_cfg = true;
     } else {
@@ -105,7 +106,8 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
     for (int i = 0; i < SMC_MAX_FANS; i++) {
       bool p_in = prev_has_cfg && prev_cfg.present[i];
       bool n_in = ts->has_cfg && ts->cfg.present[i];
-      if (p_in != n_in || (p_in && n_in && !state_entry_equal(&prev_cfg.entries[i], &ts->cfg.entries[i]))) {
+      if (p_in != n_in ||
+          (p_in && n_in && !state_entry_equal(&prev_cfg.entries[i], &ts->cfg.entries[i]))) {
         ts->has_last_target[i] = false;
         ts->detached[i] = false;
       }
@@ -149,7 +151,8 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
       }
       smc_sync_ftst_if_all_auto(conn, count);
       ts->temp_fail_safe_released = true;
-      fan_log("warning: temperature sensor unavailable for %d ticks; released %d floor-managed fan(s) to auto",
+      fan_log("warning: temperature sensor unavailable for %d ticks; released %d floor-managed "
+              "fan(s) to auto",
               ts->temp_miss_count, released);
     }
     smc_close(conn);
@@ -188,7 +191,8 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
     bool at_edge = (desired <= floor_rpm) || (desired >= (int)(mx + 0.5));
     double deadband = at_edge ? 5.0 : 60.0;
     if (was_fail_safe || !cur_manual || fabs((double)desired - cur_val) >= deadband) {
-      if (smc_set_fan_mode(conn, idx, true, NULL, 0) && smc_write_key(conn, ktg, (double)desired, NULL, 0)) {
+      if (smc_set_fan_mode(conn, idx, true, NULL, 0) &&
+          smc_write_key(conn, ktg, (double)desired, NULL, 0)) {
         ts->has_last_target[idx] = true;
         ts->last_targets[idx] = (double)desired;
       }

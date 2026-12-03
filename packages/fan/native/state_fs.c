@@ -66,7 +66,8 @@ bool path_has_symlink_ancestor(const char *path, char *bad_path, size_t bad_cap)
       if (cur[0] != '\0') {
         struct stat st;
         if (lstat(cur, &st) == 0 && S_ISLNK(st.st_mode)) {
-          bool is_sys_link = (strcmp(cur, "/var") == 0 || strcmp(cur, "/tmp") == 0 || strcmp(cur, "/etc") == 0);
+          bool is_sys_link =
+              (strcmp(cur, "/var") == 0 || strcmp(cur, "/tmp") == 0 || strcmp(cur, "/etc") == 0);
           if (!is_sys_link) {
             if (bad_path != NULL && bad_cap > 0) snprintf(bad_path, bad_cap, "%s", cur);
             return true;
@@ -92,7 +93,8 @@ bool ensure_dir_secure(const char *dir, mode_t mode, char *err_buf, size_t err_c
     return false;
   }
   memcpy(cur, dir, len + 1);
-  while (len > 1 && cur[len - 1] == '/') cur[--len] = '\0';
+  while (len > 1 && cur[len - 1] == '/')
+    cur[--len] = '\0';
 
   /* Check target directory itself is not a symlink */
   if (path_is_symlink(cur)) {
@@ -109,15 +111,18 @@ bool ensure_dir_secure(const char *dir, mode_t mode, char *err_buf, size_t err_c
         if (lstat(cur, &st) == 0) {
           if (S_ISLNK(st.st_mode)) {
             /* Allow standard macOS root symlinks like /var -> /private/var, /tmp -> /private/tmp */
-            bool is_sys_link = (strcmp(cur, "/var") == 0 || strcmp(cur, "/tmp") == 0 || strcmp(cur, "/etc") == 0);
+            bool is_sys_link =
+                (strcmp(cur, "/var") == 0 || strcmp(cur, "/tmp") == 0 || strcmp(cur, "/etc") == 0);
             if (!is_sys_link) {
-              if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink directory: %s", cur);
+              if (err_buf && err_cap)
+                snprintf(err_buf, err_cap, "Refusing symlink directory: %s", cur);
               return false;
             }
           }
         } else if (errno == ENOENT) {
           if (mkdir(cur, mode) != 0 && errno != EEXIST) {
-            if (err_buf && err_cap) snprintf(err_buf, err_cap, "mkdir(%s) failed: %s", cur, strerror(errno));
+            if (err_buf && err_cap)
+              snprintf(err_buf, err_cap, "mkdir(%s) failed: %s", cur, strerror(errno));
             return false;
           }
         }
@@ -127,7 +132,8 @@ bool ensure_dir_secure(const char *dir, mode_t mode, char *err_buf, size_t err_c
   }
   struct stat st;
   if (lstat(cur, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing non-directory or symlink: %s", cur);
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "Refusing non-directory or symlink: %s", cur);
     return false;
   }
   if (geteuid() == 0) {
@@ -151,7 +157,8 @@ static bool write_all_fd(int fd, const void *buf, size_t len) {
   return true;
 }
 
-bool atomic_write_bytes(const char *path, const void *buf, size_t len, mode_t mode, char *err_buf, size_t err_cap) {
+bool atomic_write_bytes(const char *path, const void *buf, size_t len, mode_t mode, char *err_buf,
+                        size_t err_cap) {
   if (parent_or_self_is_symlink(path)) {
     if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink path: %s", path);
     return false;
@@ -163,8 +170,8 @@ bool atomic_write_bytes(const char *path, const void *buf, size_t len, mode_t mo
   uint8_t rnd[6];
   arc4random_buf(rnd, sizeof(rnd));
   char tmp[4200];
-  snprintf(tmp, sizeof(tmp), "%s.tmp.%d.%02x%02x%02x%02x%02x%02x",
-           path, (int)getpid(), rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5]);
+  snprintf(tmp, sizeof(tmp), "%s.tmp.%d.%02x%02x%02x%02x%02x%02x", path, (int)getpid(), rnd[0],
+           rnd[1], rnd[2], rnd[3], rnd[4], rnd[5]);
 
   int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
   if (fd < 0) {
@@ -185,13 +192,15 @@ bool atomic_write_bytes(const char *path, const void *buf, size_t len, mode_t mo
   }
   if (!ok) {
     unlink(tmp);
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "write(%s) failed: %s", tmp, strerror(saved_errno));
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "write(%s) failed: %s", tmp, strerror(saved_errno));
     return false;
   }
   if (rename(tmp, path) != 0) {
     saved_errno = errno;
     unlink(tmp);
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "rename(%s -> %s) failed: %s", tmp, path, strerror(saved_errno));
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "rename(%s -> %s) failed: %s", tmp, path, strerror(saved_errno));
     return false;
   }
   return true;
@@ -228,9 +237,12 @@ bool parse_persisted_entry_json(const json_val_t *v, fan_persisted_entry_t *out)
   if (sv != NULL && sv->type != JSON_NULL) {
     const char *s = json_as_str(sv);
     if (s == NULL) return false;
-    if (strcmp(s, "floor") == 0) out->strategy = FAN_STRAT_FLOOR;
-    else if (strcmp(s, "fixed") == 0) out->strategy = FAN_STRAT_FIXED;
-    else return false;
+    if (strcmp(s, "floor") == 0)
+      out->strategy = FAN_STRAT_FLOOR;
+    else if (strcmp(s, "fixed") == 0)
+      out->strategy = FAN_STRAT_FIXED;
+    else
+      return false;
   } else {
     out->strategy = FAN_STRAT_UNSET;
   }
@@ -274,7 +286,9 @@ static bool parse_canonical_fan_key(const char *k, int *out_idx) {
   return true;
 }
 
-bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out, bool *out_exists, char *err_code, size_t err_code_cap, char *err_msg, size_t err_msg_cap) {
+bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out, bool *out_exists,
+                             char *err_code, size_t err_code_cap, char *err_msg,
+                             size_t err_msg_cap) {
   memset(out, 0, sizeof(*out));
   if (out_exists != NULL) *out_exists = false;
   char bad_link[4096] = {0};
@@ -286,26 +300,44 @@ bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out,
     }
     return false;
   }
-  struct stat st;
-  if (lstat(state_path, &st) != 0) {
+  int fd = open(state_path, O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) {
     if (errno == ENOENT) return true;
     if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
-    if (err_msg) snprintf(err_msg, err_msg_cap, "无法读取持久化状态: %s (%s)", state_path, strerror(errno));
+    if (err_msg) {
+      if (errno == ELOOP) {
+        snprintf(err_msg, err_msg_cap, "持久化状态文件不得为符号链接: %s", state_path);
+      } else {
+        snprintf(err_msg, err_msg_cap, "无法读取持久化状态: %s (%s)", state_path, strerror(errno));
+      }
+    }
     return false;
   }
-  if (S_ISLNK(st.st_mode)) {
+  struct stat st;
+  if (fstat(fd, &st) != 0) {
+    int e = errno;
+    close(fd);
     if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
-    if (err_msg) snprintf(err_msg, err_msg_cap, "持久化状态文件不得为符号链接: %s", state_path);
+    if (err_msg)
+      snprintf(err_msg, err_msg_cap, "无法读取持久化状态: %s (%s)", state_path, strerror(e));
+    return false;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    close(fd);
+    if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
+    if (err_msg) snprintf(err_msg, err_msg_cap, "持久化状态文件非常规文件: %s", state_path);
     return false;
   }
   if (out_exists != NULL) *out_exists = true;
   if (st.st_size <= 0 || st.st_size > 65536) {
+    close(fd);
     if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
     if (err_msg) snprintf(err_msg, err_msg_cap, "持久化状态文件损坏 (大小异常): %s", state_path);
     return false;
   }
-  FILE *fp = fopen(state_path, "rb");
+  FILE *fp = fdopen(fd, "rb");
   if (fp == NULL) {
+    close(fd);
     if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
     if (err_msg) snprintf(err_msg, err_msg_cap, "无法打开持久化状态: %s", state_path);
     return false;
@@ -331,8 +363,8 @@ bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out,
   }
   int64_t ver = 0;
   const json_val_t *fans = json_obj_get(root, "fans");
-  if (!json_as_int64(json_obj_get(root, "version"), &ver) || ver != 1 ||
-      fans == NULL || fans->type != JSON_OBJECT) {
+  if (!json_as_int64(json_obj_get(root, "version"), &ver) || ver != 1 || fans == NULL ||
+      fans->type != JSON_OBJECT) {
     json_free(root);
     if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
     if (err_msg) snprintf(err_msg, err_msg_cap, "持久化状态版本或字段不合法: %s", state_path);
@@ -345,10 +377,12 @@ bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out,
     const char *k = fans->u.obj.entries[i].key;
     int idx = -1;
     fan_persisted_entry_t entry;
-    if (!parse_canonical_fan_key(k, &idx) || !parse_persisted_entry_json(fans->u.obj.entries[i].val, &entry)) {
+    if (!parse_canonical_fan_key(k, &idx) ||
+        !parse_persisted_entry_json(fans->u.obj.entries[i].val, &entry)) {
       json_free(root);
       if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
-      if (err_msg) snprintf(err_msg, err_msg_cap, "持久化状态中风扇 %s 条目不合法: %s", k, state_path);
+      if (err_msg)
+        snprintf(err_msg, err_msg_cap, "持久化状态中风扇 %s 条目不合法: %s", k, state_path);
       return false;
     }
     out->present[idx] = true;
@@ -431,7 +465,8 @@ void serialize_persisted_state(const fan_persisted_state_t *st, strbuf_t *sb, bo
   sb_append(sb, "}}");
 }
 
-bool write_persisted_state_atomic(const char *state_path, const fan_persisted_state_t *st, char *err_buf, size_t err_cap) {
+bool write_persisted_state_atomic(const char *state_path, const fan_persisted_state_t *st,
+                                  char *err_buf, size_t err_cap) {
   strbuf_t sb;
   sb_init(&sb);
   serialize_persisted_state(st, &sb, true);
@@ -445,7 +480,8 @@ bool write_persisted_state_atomic(const char *state_path, const fan_persisted_st
   return ok;
 }
 
-static int run_child_quiet(const char *bin, char *const argv[], bool capture_err, char *err_buf, size_t err_cap) {
+static int run_child_quiet(const char *bin, char *const argv[], bool capture_err, char *err_buf,
+                           size_t err_cap) {
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
   int devnull = open("/dev/null", O_WRONLY);
@@ -465,7 +501,8 @@ static int run_child_quiet(const char *bin, char *const argv[], bool capture_err
   if (pipefd[1] >= 0) close(pipefd[1]);
   if (rc != 0) {
     if (pipefd[0] >= 0) close(pipefd[0]);
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "posix_spawn(%s) failed: %s", bin, strerror(rc));
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "posix_spawn(%s) failed: %s", bin, strerror(rc));
     return -1;
   }
   if (pipefd[0] >= 0) {
@@ -481,7 +518,8 @@ static int run_child_quiet(const char *bin, char *const argv[], bool capture_err
     close(pipefd[0]);
   }
   int status = 0;
-  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
   return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
@@ -509,7 +547,8 @@ static bool copy_self_binary(const char *dest_path, char *err_buf, size_t err_ca
   }
   FILE *fp = fopen(self_real, "rb");
   if (fp == NULL) {
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Cannot read self binary: %s", strerror(errno));
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "Cannot read self binary: %s", strerror(errno));
     return false;
   }
   size_t blen = (size_t)src_st.st_size;
@@ -533,9 +572,7 @@ static bool copy_self_binary(const char *dest_path, char *err_buf, size_t err_ca
 
 static void remove_if_regular_non_symlink(const char *path) {
   if (path == NULL || path[0] == '\0') return;
-  char parent[4096];
-  get_parent_dir(path, parent, sizeof(parent));
-  if (path_is_symlink(parent)) return;
+  if (path_has_symlink_ancestor(path, NULL, 0)) return;
   struct stat st;
   if (lstat(path, &st) == 0 && !S_ISLNK(st.st_mode) && !S_ISDIR(st.st_mode)) {
     (void)unlink(path);
@@ -551,7 +588,8 @@ int cmd_write_state(const char *state_path, const char *content) {
   return 0;
 }
 
-static bool read_optional_regular_file(const char *path, uint8_t **out_buf, size_t *out_len, bool *out_existed, char *err_buf, size_t err_cap) {
+static bool read_optional_regular_file(const char *path, uint8_t **out_buf, size_t *out_len,
+                                       bool *out_existed, char *err_buf, size_t err_cap) {
   *out_buf = NULL;
   *out_len = 0;
   *out_existed = false;
@@ -559,23 +597,41 @@ static bool read_optional_regular_file(const char *path, uint8_t **out_buf, size
     if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink path: %s", path);
     return false;
   }
-  struct stat st;
-  if (lstat(path, &st) != 0) {
+  int fd = open(path, O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) {
     if (errno == ENOENT) return true;
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "lstat(%s) failed: %s", path, strerror(errno));
+    if (err_buf && err_cap) {
+      if (errno == ELOOP) {
+        snprintf(err_buf, err_cap, "Refusing symlink at: %s", path);
+      } else {
+        snprintf(err_buf, err_cap, "open(%s) failed: %s", path, strerror(errno));
+      }
+    }
     return false;
   }
-  if (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)) {
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink or directory at: %s", path);
+  struct stat st;
+  if (fstat(fd, &st) != 0) {
+    int e = errno;
+    close(fd);
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "fstat(%s) failed: %s", path, strerror(e));
+    return false;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    close(fd);
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "Refusing symlink or directory at: %s", path);
     return false;
   }
   if (st.st_size < 0 || st.st_size > 16 * 1024 * 1024) {
+    close(fd);
     if (err_buf && err_cap) snprintf(err_buf, err_cap, "File size out of bounds: %s", path);
     return false;
   }
-  FILE *fp = fopen(path, "rb");
+  FILE *fp = fdopen(fd, "rb");
   if (fp == NULL) {
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "fopen(%s) failed: %s", path, strerror(errno));
+    int e = errno;
+    close(fd);
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "fdopen(%s) failed: %s", path, strerror(e));
     return false;
   }
   size_t sz = (size_t)st.st_size;
@@ -598,7 +654,8 @@ static bool read_optional_regular_file(const char *path, uint8_t **out_buf, size
   return true;
 }
 
-static void restore_optional_regular_file(const char *path, bool existed, const uint8_t *buf, size_t len, mode_t mode) {
+static void restore_optional_regular_file(const char *path, bool existed, const uint8_t *buf,
+                                          size_t len, mode_t mode) {
   if (existed) {
     (void)atomic_write_bytes(path, buf != NULL ? buf : (const uint8_t *)"", len, mode, NULL, 0);
   } else {
@@ -606,7 +663,55 @@ static void restore_optional_regular_file(const char *path, bool existed, const 
   }
 }
 
-int cmd_install_daemon(const char *plist_path, const char *plist_body, const char *dest_helper_path, const char *label, const char *launchctl_bin) {
+static bool launchd_service_loaded(const char *launchctl_bin, const char *domain_target) {
+  char *print_argv[] = {(char *)launchctl_bin, "print", (char *)domain_target, NULL};
+  return run_child_quiet(launchctl_bin, print_argv, false, NULL, 0) == 0;
+}
+
+static void wait_launchd_unloaded(const char *launchctl_bin, const char *domain_target,
+                                  double timeout_sec) {
+  double deadline = fan_monotonic_sec() + timeout_sec;
+  while (launchd_service_loaded(launchctl_bin, domain_target)) {
+    if (fan_monotonic_sec() >= deadline) break;
+    fan_sleep_sec(0.1);
+  }
+}
+
+static int bootstrap_daemon_with_retry(const char *launchctl_bin, const char *domain_target,
+                                       const char *plist_path, char *lerr, size_t lerr_cap) {
+  char *enable_argv[] = {(char *)launchctl_bin, "enable", (char *)domain_target, NULL};
+  char *bootstrap_argv[] = {(char *)launchctl_bin, "bootstrap", "system", (char *)plist_path, NULL};
+  char *bootout_argv[] = {(char *)launchctl_bin, "bootout", (char *)domain_target, NULL};
+  char *bootout_plist_argv[] = {(char *)launchctl_bin, "bootout", "system", (char *)plist_path,
+                                NULL};
+  char *kickstart_argv[] = {(char *)launchctl_bin, "kickstart", "-k", (char *)domain_target, NULL};
+
+  int rc = 1;
+  for (int attempt = 0; attempt < 6; attempt++) {
+    (void)run_child_quiet(launchctl_bin, enable_argv, false, NULL, 0);
+    if (lerr != NULL && lerr_cap > 0) lerr[0] = '\0';
+    rc = run_child_quiet(launchctl_bin, bootstrap_argv, true, lerr, lerr_cap);
+    if (rc == 0) return 0;
+    if (rc == 37) {
+      if (run_child_quiet(launchctl_bin, kickstart_argv, false, NULL, 0) == 0) return 0;
+    }
+    bool transient_eio = (rc == 5 || (lerr != NULL && strstr(lerr, "Input/output error") != NULL));
+    if (!transient_eio || attempt == 5) break;
+    if (launchd_service_loaded(launchctl_bin, domain_target)) {
+      (void)run_child_quiet(launchctl_bin, bootout_argv, false, NULL, 0);
+      wait_launchd_unloaded(launchctl_bin, domain_target, 1.5);
+      if (launchd_service_loaded(launchctl_bin, domain_target)) {
+        (void)run_child_quiet(launchctl_bin, bootout_plist_argv, false, NULL, 0);
+        wait_launchd_unloaded(launchctl_bin, domain_target, 1.5);
+      }
+    }
+    fan_sleep_sec(0.2 * (double)(attempt + 1));
+  }
+  return rc;
+}
+
+int cmd_install_daemon(const char *plist_path, const char *plist_body, const char *dest_helper_path,
+                       const char *label, const char *launchctl_bin) {
   char err[512] = {0};
   uint8_t *prev_helper = NULL;
   size_t prev_helper_len = 0;
@@ -615,8 +720,10 @@ int cmd_install_daemon(const char *plist_path, const char *plist_body, const cha
   size_t prev_plist_len = 0;
   bool prev_plist_existed = false;
 
-  if (!read_optional_regular_file(dest_helper_path, &prev_helper, &prev_helper_len, &prev_helper_existed, err, sizeof(err)) ||
-      !read_optional_regular_file(plist_path, &prev_plist, &prev_plist_len, &prev_plist_existed, err, sizeof(err))) {
+  if (!read_optional_regular_file(dest_helper_path, &prev_helper, &prev_helper_len,
+                                  &prev_helper_existed, err, sizeof(err)) ||
+      !read_optional_regular_file(plist_path, &prev_plist, &prev_plist_len, &prev_plist_existed,
+                                  err, sizeof(err))) {
     free(prev_helper);
     free(prev_plist);
     fprintf(stderr, "%s\n", err);
@@ -629,25 +736,49 @@ int cmd_install_daemon(const char *plist_path, const char *plist_body, const cha
     fprintf(stderr, "%s\n", err);
     return 1;
   }
+
+  char domain_target[256];
+  snprintf(domain_target, sizeof(domain_target), "system/%s", label);
+  bool was_loaded = launchd_service_loaded(launchctl_bin, domain_target);
+  char *bootout_argv[] = {(char *)launchctl_bin, "bootout", domain_target, NULL};
+  (void)run_child_quiet(launchctl_bin, bootout_argv, false, NULL, 0);
+  wait_launchd_unloaded(launchctl_bin, domain_target, 5.0);
+  if (prev_plist_existed && launchd_service_loaded(launchctl_bin, domain_target)) {
+    char *bootout_plist_argv[] = {(char *)launchctl_bin, "bootout", "system", (char *)plist_path,
+                                  NULL};
+    (void)run_child_quiet(launchctl_bin, bootout_plist_argv, false, NULL, 0);
+    wait_launchd_unloaded(launchctl_bin, domain_target, 2.0);
+  }
+  if (was_loaded) {
+    /* Give launchd a short grace window to release its domain slot after process exit. */
+    fan_sleep_sec(0.15);
+  }
+
   if (!atomic_write_bytes(plist_path, plist_body, strlen(plist_body), 0644, err, sizeof(err))) {
-    restore_optional_regular_file(dest_helper_path, prev_helper_existed, prev_helper, prev_helper_len, 0555);
+    restore_optional_regular_file(dest_helper_path, prev_helper_existed, prev_helper,
+                                  prev_helper_len, 0555);
+    if (prev_plist_existed && was_loaded) {
+      (void)bootstrap_daemon_with_retry(launchctl_bin, domain_target, plist_path, NULL, 0);
+    }
     free(prev_helper);
     free(prev_plist);
     fprintf(stderr, "%s\n", err);
     return 1;
   }
 
-  char domain_target[256];
-  snprintf(domain_target, sizeof(domain_target), "system/%s", label);
-  char *bootout_argv[] = {(char *)launchctl_bin, "bootout", domain_target, NULL};
-  (void)run_child_quiet(launchctl_bin, bootout_argv, false, NULL, 0);
-
-  char *bootstrap_argv[] = {(char *)launchctl_bin, "bootstrap", "system", (char *)plist_path, NULL};
   char lerr[512] = {0};
-  int rc = run_child_quiet(launchctl_bin, bootstrap_argv, true, lerr, sizeof(lerr));
+  int rc =
+      bootstrap_daemon_with_retry(launchctl_bin, domain_target, plist_path, lerr, sizeof(lerr));
   if (rc != 0) {
     restore_optional_regular_file(plist_path, prev_plist_existed, prev_plist, prev_plist_len, 0644);
-    restore_optional_regular_file(dest_helper_path, prev_helper_existed, prev_helper, prev_helper_len, 0555);
+    restore_optional_regular_file(dest_helper_path, prev_helper_existed, prev_helper,
+                                  prev_helper_len, 0555);
+    if (prev_plist_existed) {
+      /* Re-bootstrap restored previous plist (including legacy fan-daemon.py) so daemon stays
+       * active. */
+      wait_launchd_unloaded(launchctl_bin, domain_target, 2.0);
+      (void)bootstrap_daemon_with_retry(launchctl_bin, domain_target, plist_path, NULL, 0);
+    }
     free(prev_helper);
     free(prev_plist);
     fprintf(stderr, "%s\n", lerr[0] != '\0' ? lerr : "launchctl bootstrap failed");
@@ -668,7 +799,9 @@ int cmd_install_daemon(const char *plist_path, const char *plist_body, const cha
   return 0;
 }
 
-int cmd_uninstall_daemon(const char *plist_path, const char *dest_helper_path, const char *label, const char *launchctl_bin, const char *socket_path, bool purge, const char *state_path, const char *log_path) {
+int cmd_uninstall_daemon(const char *plist_path, const char *dest_helper_path, const char *label,
+                         const char *launchctl_bin, const char *socket_path, bool purge,
+                         const char *state_path, const char *log_path) {
   char domain_target[256];
   snprintf(domain_target, sizeof(domain_target), "system/%s", label);
   char *bootout_argv[] = {(char *)launchctl_bin, "bootout", domain_target, NULL};

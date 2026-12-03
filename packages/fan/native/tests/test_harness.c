@@ -1,18 +1,20 @@
 /*
  * Comprehensive native C test harness for `@iyowei/fan` (compiled with -DFAN_TEST_BUILD).
- * Exercises the exact production C modules (smc.c, daemon.c, thermal.c, ipc.c, state_fs.c, json_mini.c)
- * with injectable FakeSMC and FakePM hooks, with zero Python dependency.
+ * Exercises the exact production C modules (smc.c, daemon.c, thermal.c, ipc.c, state_fs.c,
+ * json_mini.c) with injectable FakeSMC and FakePM hooks, with zero Python dependency.
  *
  * Subcommands:
- *   smc-matrix                     -> M5 / M1-M2 delayed+stuck / M3-M4 Ftst / Intel FS!+fpe2 / Air 0-fan
- *   power-state-machine <state>    -> USB-C FullWake, idle display, clamshell ext/int, sleep->DarkWake->FullWake, SIGTERM
- *   thermal-floor <state>          -> 48C Tf06 ignore, 86C boost, 94C max, 45C floor hold, --once detach, --fixed zero-poll
- *   thermal-edge <state>           -> 11.5C Tg1C discovery, high-temp --once, single-fan update, 4-miss fail-safe, all-auto
- *   bind-guard <file> <symlink>    -> ipc_server_start refuses regular file & symlink without clobbering
- *   dir-guard <mid> <leaf> <ok>    -> ensure_dir_secure refuses mid/leaf symlinks, allows normal nested dir
+ *   smc-matrix                     -> M5 / M1-M2 delayed+stuck / M3-M4 Ftst / Intel FS!+fpe2 / Air
+ * 0-fan power-state-machine <state>    -> USB-C FullWake, idle display, clamshell ext/int,
+ * sleep->DarkWake->FullWake, SIGTERM thermal-floor <state>          -> 48C Tf06 ignore, 86C boost,
+ * 94C max, 45C floor hold, --once detach, --fixed zero-poll thermal-edge <state>           -> 11.5C
+ * Tg1C discovery, high-temp --once, single-fan update, 4-miss fail-safe, all-auto bind-guard <file>
+ * <symlink>    -> ipc_server_start refuses regular file & symlink without clobbering dir-guard
+ * <mid> <leaf> <ok>    -> ensure_dir_secure refuses mid/leaf symlinks, allows normal nested dir
  *   mock-ipc <sock> <state> <trace> [reject-peer:0|1]
- *                                  -> runs real ipc.c server backed by FakeSMC, updating <trace> after every request
- *   raw-client <sock> <payload>    -> sends raw payload (or "__EMPTY__") over AF_UNIX and prints response JSON
+ *                                  -> runs real ipc.c server backed by FakeSMC, updating <trace>
+ * after every request raw-client <sock> <payload>    -> sends raw payload (or "__EMPTY__") over
+ * AF_UNIX and prints response JSON
  */
 #include <errno.h>
 #include <math.h>
@@ -98,8 +100,12 @@ static void fake_del(const char *key) {
   }
 }
 
-static void fake_set_u8(const char *k, uint8_t v) { fake_set(k, "ui8 ", &v, 1); }
-static void fake_set_flt(const char *k, float v) { fake_set(k, "flt ", &v, 4); }
+static void fake_set_u8(const char *k, uint8_t v) {
+  fake_set(k, "ui8 ", &v, 1);
+}
+static void fake_set_flt(const char *k, float v) {
+  fake_set(k, "flt ", &v, 4);
+}
 static void fake_set_u32_be(const char *k, uint32_t v) {
   uint8_t b[4] = {(uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
   fake_set(k, "ui32", b, 4);
@@ -118,9 +124,12 @@ static int fake_smc_open(io_connect_t *out_conn, char *err_buf, size_t err_cap) 
   return 0;
 }
 
-static void fake_smc_close(io_connect_t conn) { (void)conn; }
+static void fake_smc_close(io_connect_t conn) {
+  (void)conn;
+}
 
-static bool fake_smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_key_data_t *out, char *err_buf, size_t err_cap) {
+static bool fake_smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_key_data_t *out,
+                              char *err_buf, size_t err_cap) {
   (void)conn;
   (void)err_buf;
   (void)err_cap;
@@ -182,7 +191,8 @@ static bool fake_smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_
     }
     memcpy(e->data, inp->bytes, sz);
     e->sz = sz;
-    if (g_fake.stale_reads_after_write > 0 && strlen(k) == 4 && strcmp(k + 2, "Md") == 0 && inp->bytes[0] == 1) {
+    if (g_fake.stale_reads_after_write > 0 && strlen(k) == 4 && strcmp(k + 2, "Md") == 0 &&
+        inp->bytes[0] == 1) {
       g_fake.stale_reads_left = g_fake.stale_reads_after_write;
     }
     if (g_fake.lock_with_ftst && strcmp(k, "Ftst") == 0) {
@@ -190,15 +200,18 @@ static bool fake_smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_
         g_fake.pending_unlock_writes = g_fake.unlock_delay_writes;
       } else if (inp->bytes[0] == 0) {
         for (size_t i = 0; i < g_fake.count; i++) {
-          if (strlen(g_fake.kv[i].key) == 4 && strcmp(g_fake.kv[i].key + 2, "Md") == 0 && g_fake.kv[i].data[0] == 0) {
+          if (strlen(g_fake.kv[i].key) == 4 && strcmp(g_fake.kv[i].key + 2, "Md") == 0 &&
+              g_fake.kv[i].data[0] == 0) {
             g_fake.kv[i].data[0] = 3;
           }
         }
       }
     }
     if (g_fake.mirror_tg_to_ac) {
-      if (strcmp(k, "F0Tg") == 0) fake_set("F0Ac", e->dt, inp->bytes, sz);
-      else if (strcmp(k, "F1Tg") == 0) fake_set("F1Ac", e->dt, inp->bytes, sz);
+      if (strcmp(k, "F0Tg") == 0)
+        fake_set("F0Ac", e->dt, inp->bytes, sz);
+      else if (strcmp(k, "F1Tg") == 0)
+        fake_set("F1Ac", e->dt, inp->bytes, sz);
     }
     out->result = 0;
     return true;
@@ -218,7 +231,10 @@ static int fail(const char *msg) {
   return 1;
 }
 
-#define CHECK(cond, msg) do { if (!(cond)) return fail(msg); } while (0)
+#define CHECK(cond, msg)                                                                           \
+  do {                                                                                             \
+    if (!(cond)) return fail(msg);                                                                 \
+  } while (0)
 
 static int run_smc_matrix(void) {
   bind_fake_smc();
@@ -292,12 +308,14 @@ static int run_smc_matrix(void) {
   fake_set_fpe2("F0Tg", 2000.0);
   double val = 0.0;
   CHECK(!smc_is_fan_manual(1, 0), "intel init auto");
-  CHECK(smc_read_key(1, "F0Tg", &val, err, sizeof(err)) && fabs(val - 2000.0) < 1e-6, "intel read fpe2");
+  CHECK(smc_read_key(1, "F0Tg", &val, err, sizeof(err)) && fabs(val - 2000.0) < 1e-6,
+        "intel read fpe2");
   CHECK(smc_set_fan_mode(1, 0, true, err, sizeof(err)), "intel f0 manual");
   CHECK(smc_set_fan_mode(1, 1, true, err, sizeof(err)), "intel f1 manual");
   CHECK(fake_find("FS! ")->data[0] == 0 && fake_find("FS! ")->data[1] == 3, "intel FS! 0x0003");
   CHECK(smc_write_key(1, "F0Tg", 3250.5, err, sizeof(err)), "intel write fpe2");
-  CHECK(smc_read_key(1, "F0Tg", &val, err, sizeof(err)) && fabs(val - 3250.5) < 1e-6, "intel verify fpe2");
+  CHECK(smc_read_key(1, "F0Tg", &val, err, sizeof(err)) && fabs(val - 3250.5) < 1e-6,
+        "intel verify fpe2");
   CHECK(smc_set_fan_mode(1, 0, false, err, sizeof(err)), "intel f0 auto");
   CHECK(fake_find("FS! ")->data[1] == 2, "intel FS! 0x0002");
   CHECK(!smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "intel mixed mode");
@@ -357,7 +375,8 @@ static int run_power_state_machine(const char *state_path) {
   fan_test_daemon_interest(h);
   CHECK(!fan_test_daemon_is_suspended(h) && smc_is_fan_manual(1, 0), "idle display keeps manual");
 
-  /* 3) Clamshell with external display (CausesSleep=0) stays manual; unplug (CausesSleep=1) -> auto */
+  /* 3) Clamshell with external display (CausesSleep=0) stays manual; unplug (CausesSleep=1) -> auto
+   */
   g_pm_user_active = 1;
   g_pm_clamshell = 1;
   g_pm_causes_sleep = 0;
@@ -366,13 +385,15 @@ static int run_power_state_machine(const char *state_path) {
 
   g_pm_causes_sleep = 1;
   fan_test_daemon_interest(h);
-  CHECK(fan_test_daemon_is_suspended(h) && !smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "unplug clamshell auto");
+  CHECK(fan_test_daemon_is_suspended(h) && !smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1),
+        "unplug clamshell auto");
 
   /* Open lid -> restore full speed */
   g_pm_clamshell = 0;
   g_pm_causes_sleep = 0;
   fan_test_daemon_interest(h);
-  CHECK(!fan_test_daemon_is_suspended(h) && smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "lid open restores");
+  CHECK(!fan_test_daemon_is_suspended(h) && smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1),
+        "lid open restores");
 
   /* 4) Sleep -> headless DarkWake -> force-release -> user FullWake promotion */
   fan_test_daemon_will_sleep(h);
@@ -381,7 +402,8 @@ static int run_power_state_machine(const char *state_path) {
   g_pm_full_wake = 0;
   g_pm_user_active = 0;
   fan_test_daemon_powered_on(h);
-  CHECK(fan_test_daemon_is_dark_wake(h) && fan_test_daemon_is_suspended(h), "dark wake stays suspended");
+  CHECK(fan_test_daemon_is_dark_wake(h) && fan_test_daemon_is_suspended(h),
+        "dark wake stays suspended");
   CHECK(!smc_is_fan_manual(1, 0), "dark wake auto");
 
   char err[128] = {0};
@@ -399,7 +421,8 @@ static int run_power_state_machine(const char *state_path) {
 
   /* 5) SIGTERM shutdown releases to auto */
   fan_test_daemon_shutdown(h, "signal-15");
-  CHECK(fan_test_daemon_is_suspended(h) && !smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "shutdown auto");
+  CHECK(fan_test_daemon_is_suspended(h) && !smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1),
+        "shutdown auto");
   fan_test_daemon_destroy(h);
 
   puts("DAEMON_STATE_MACHINE_OK");
@@ -441,12 +464,14 @@ static int run_thermal_floor(const char *state_path) {
 
   /* 2) 86C boosts >4000; 94C hits max */
   fake_set_flt("Tp00", 86.0f);
-  for (int i = 0; i < 4; i++) fan_test_daemon_thermal_tick(h);
+  for (int i = 0; i < 4; i++)
+    fan_test_daemon_thermal_tick(h);
   CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && tg0 > 4000.0, "86C f0 > 4000");
   CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && tg1 > tg0, "86C f1 > f0");
 
   fake_set_flt("Tp00", 94.0f);
-  for (int i = 0; i < 4; i++) fan_test_daemon_thermal_tick(h);
+  for (int i = 0; i < 4; i++)
+    fan_test_daemon_thermal_tick(h);
   CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 6250.0) < 1.0, "94C f0 6250");
   CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 6750.0) < 1.0, "94C f1 6750");
 
@@ -464,8 +489,10 @@ static int run_thermal_floor(const char *state_path) {
   fake_set_flt("Tp00", 50.0f);
   fan_test_daemon_thermal_tick(h);
   CHECK(fan_test_daemon_thermal(h)->detached[0], "f0 detached");
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 5200.0) < 1.0, "f0 stays 5200");
-  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 3000.0) < 1.0, "f1 stays 3000");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 5200.0) < 1.0,
+        "f0 stays 5200");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 3000.0) < 1.0,
+        "f1 stays 3000");
 
   /* 5) Switch to --fixed preset (new mtime): 95C triggers zero SMC opens & holds 3000 */
   smc_write_key(1, "F0Tg", 3000.0, err, sizeof(err));
@@ -473,14 +500,16 @@ static int run_thermal_floor(const char *state_path) {
       "{\"version\":1,\"updatedAt\":\"2026-11-27T03:25:00.000Z\",\"fans\":{"
       "\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":3000,\"strategy\":\"fixed\"},"
       "\"1\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":3000,\"strategy\":\"fixed\"}}}\n";
-  CHECK(atomic_write_bytes(state_path, fixed_json, strlen(fixed_json), 0644, err, sizeof(err)), "write fixed state");
+  CHECK(atomic_write_bytes(state_path, fixed_json, strlen(fixed_json), 0644, err, sizeof(err)),
+        "write fixed state");
   struct timeval tvs[2] = {{2000000000, 0}, {2000000000, 0}};
   utimes(state_path, tvs);
   int before_opens = g_fake.open_count;
   fake_set_flt("Tp00", 95.0f);
   fan_test_daemon_thermal_tick(h);
   CHECK(g_fake.open_count == before_opens, "fixed zero SMC poll");
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0, "fixed holds 3000");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0,
+        "fixed holds 3000");
 
   fan_test_daemon_destroy(h);
   puts("THERMAL_FLOOR_LOOP_OK");
@@ -518,17 +547,22 @@ static int run_thermal_edge(const char *state_path) {
   /* 1) Cold start 11.5C dynamically discovers Tg1C (ignores Tf06), then 94C ramps to max */
   fan_test_daemon_handle_t *h = fan_test_daemon_create(state_path, 1);
   fan_test_daemon_boot(h);
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0, "11.5C boot 3000");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0,
+        "11.5C boot 3000");
   fake_set_flt("Tg1C", 94.0f);
-  for (int i = 0; i < 7; i++) fan_test_daemon_thermal_tick(h);
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 6250.0) < 1.0, "Tg1C 94C f0 6250");
-  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 6750.0) < 1.0, "Tg1C 94C f1 6750");
+  for (int i = 0; i < 7; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 6250.0) < 1.0,
+        "Tg1C 94C f0 6250");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 6750.0) < 1.0,
+        "Tg1C 94C f1 6750");
 
   /* 2) Under high temp, --once sets Fan 1 back to 3000 -> detached */
   smc_write_key(1, "F1Tg", 3000.0, err, sizeof(err));
   fan_test_daemon_thermal_tick(h);
   CHECK(fan_test_daemon_thermal(h)->detached[1], "f1 detached");
-  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 3000.0) < 1.0, "f1 stays 3000");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 3000.0) < 1.0,
+        "f1 stays 3000");
 
   /* 3) Persisted update changes only Fan 1 -> sibling Fan 0 is NOT falsely detached */
   smc_write_key(1, "F1Tg", 2500.0, err, sizeof(err));
@@ -536,18 +570,24 @@ static int run_thermal_edge(const char *state_path) {
       "{\"version\":1,\"updatedAt\":\"2026-11-27T03:31:00.000Z\",\"fans\":{"
       "\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":3000,\"strategy\":\"floor\"},"
       "\"1\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":2500,\"strategy\":\"floor\"}}}\n";
-  CHECK(atomic_write_bytes(state_path, upd_json, strlen(upd_json), 0644, err, sizeof(err)), "write upd state");
+  CHECK(atomic_write_bytes(state_path, upd_json, strlen(upd_json), 0644, err, sizeof(err)),
+        "write upd state");
   struct timeval tvs1[2] = {{2000001000, 0}, {2000001000, 0}};
   utimes(state_path, tvs1);
   fake_set_flt("Tg1C", 42.0f);
-  for (int i = 0; i < 25; i++) fan_test_daemon_thermal_tick(h);
+  for (int i = 0; i < 25; i++)
+    fan_test_daemon_thermal_tick(h);
   CHECK(!fan_test_daemon_thermal(h)->detached[0], "f0 not detached");
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0, "f0 returns 3000");
-  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 2500.0) < 1.0, "f1 returns 2500");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0,
+        "f0 returns 3000");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 2500.0) < 1.0,
+        "f1 returns 2500");
 
-  /* 4) Consecutive sensor loss >= MAX_CONSECUTIVE_TEMP_MISSES -> clear EMA & fail-safe auto, then recover */
+  /* 4) Consecutive sensor loss >= MAX_CONSECUTIVE_TEMP_MISSES -> clear EMA & fail-safe auto, then
+   * recover */
   fake_del("Tg1C");
-  for (int i = 0; i < MAX_CONSECUTIVE_TEMP_MISSES; i++) fan_test_daemon_thermal_tick(h);
+  for (int i = 0; i < MAX_CONSECUTIVE_TEMP_MISSES; i++)
+    fan_test_daemon_thermal_tick(h);
   CHECK(!fan_test_daemon_thermal(h)->has_ema, "ema cleared");
   CHECK(fan_test_daemon_thermal(h)->temp_fail_safe_released, "fail-safe released");
   CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "fail-safe fans auto");
@@ -556,15 +596,17 @@ static int run_thermal_edge(const char *state_path) {
   fan_test_daemon_thermal_tick(h);
   CHECK(!fan_test_daemon_thermal(h)->temp_fail_safe_released, "fail-safe recovered");
   CHECK(smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "recovered manual");
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0, "recovered f0 3000");
-  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 2500.0) < 1.0, "recovered f1 2500");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0,
+        "recovered f0 3000");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 2500.0) < 1.0,
+        "recovered f1 2500");
   fan_test_daemon_destroy(h);
 
   /* 5) All-auto saved state releases manual fans on boot */
-  const char *auto_json =
-      "{\"version\":1,\"updatedAt\":\"2026-11-27T03:32:00.000Z\",\"fans\":{"
-      "\"0\":{\"mode\":\"auto\"},\"1\":{\"mode\":\"auto\"}}}\n";
-  CHECK(atomic_write_bytes(state_path, auto_json, strlen(auto_json), 0644, err, sizeof(err)), "write auto state");
+  const char *auto_json = "{\"version\":1,\"updatedAt\":\"2026-11-27T03:32:00.000Z\",\"fans\":{"
+                          "\"0\":{\"mode\":\"auto\"},\"1\":{\"mode\":\"auto\"}}}\n";
+  CHECK(atomic_write_bytes(state_path, auto_json, strlen(auto_json), 0644, err, sizeof(err)),
+        "write auto state");
   struct timeval tvs2[2] = {{2000002000, 0}, {2000002000, 0}};
   utimes(state_path, tvs2);
   fan_test_daemon_handle_t *h2 = fan_test_daemon_create(state_path, 1);
@@ -584,10 +626,14 @@ static int run_bind_guard(const char *regular_path, const char *symlink_path) {
   ipc_server_t srv;
   char err[256] = {0};
 
-  CHECK(!ipc_server_start(&srv, regular_path, "/tmp/unused.json", &ts, &lk, &stop, err, sizeof(err)), "refuse regular file");
+  CHECK(
+      !ipc_server_start(&srv, regular_path, "/tmp/unused.json", &ts, &lk, &stop, err, sizeof(err)),
+      "refuse regular file");
   CHECK(strstr(err, "Refusing") != NULL, "regular file err contains Refusing");
   err[0] = '\0';
-  CHECK(!ipc_server_start(&srv, symlink_path, "/tmp/unused.json", &ts, &lk, &stop, err, sizeof(err)), "refuse symlink");
+  CHECK(
+      !ipc_server_start(&srv, symlink_path, "/tmp/unused.json", &ts, &lk, &stop, err, sizeof(err)),
+      "refuse symlink");
   CHECK(strstr(err, "Refusing") != NULL, "symlink err contains Refusing");
 
   pthread_mutex_destroy(&lk);
@@ -595,9 +641,11 @@ static int run_bind_guard(const char *regular_path, const char *symlink_path) {
   return 0;
 }
 
-static int run_dir_guard(const char *mid_symlink_subpath, const char *leaf_symlink_path, const char *ok_dir) {
+static int run_dir_guard(const char *mid_symlink_subpath, const char *leaf_symlink_path,
+                         const char *ok_dir) {
   char err[256] = {0};
-  CHECK(!ensure_dir_secure(mid_symlink_subpath, 0755, err, sizeof(err)), "refuse intermediate symlink");
+  CHECK(!ensure_dir_secure(mid_symlink_subpath, 0755, err, sizeof(err)),
+        "refuse intermediate symlink");
   CHECK(strstr(err, "Refusing") != NULL, "mid symlink err contains Refusing");
   err[0] = '\0';
   CHECK(!ensure_dir_secure(leaf_symlink_path, 0755, err, sizeof(err)), "refuse leaf symlink");
@@ -614,7 +662,10 @@ typedef struct {
 } trace_ctx_t;
 
 static atomic_bool g_mock_stop = false;
-static void on_mock_sig(int sig) { (void)sig; atomic_store(&g_mock_stop, true); }
+static void on_mock_sig(int sig) {
+  (void)sig;
+  atomic_store(&g_mock_stop, true);
+}
 
 static void write_mock_trace(void *ud) {
   trace_ctx_t *tc = (trace_ctx_t *)ud;
@@ -632,14 +683,16 @@ static void write_mock_trace(void *ud) {
     sb_appendf(&sb, "%d", i);
   }
   sb_appendf(&sb,
-      "],\"fans\":{\"0\":{\"mode\":\"%s\",\"target\":%.1f},\"1\":{\"mode\":\"%s\",\"target\":%.1f}}}\n",
-      smc_is_fan_manual(1, 0) ? "manual" : "auto", tg0,
-      smc_is_fan_manual(1, 1) ? "manual" : "auto", tg1);
+             "],\"fans\":{\"0\":{\"mode\":\"%s\",\"target\":%.1f},\"1\":{\"mode\":\"%s\","
+             "\"target\":%.1f}}}\n",
+             smc_is_fan_manual(1, 0) ? "manual" : "auto", tg0,
+             smc_is_fan_manual(1, 1) ? "manual" : "auto", tg1);
   (void)atomic_write_bytes(tc->trace_path, sb.data, sb.len, 0644, NULL, 0);
   sb_free(&sb);
 }
 
-static int run_mock_ipc(const char *sock_path, const char *state_path, const char *trace_path, bool reject_peer) {
+static int run_mock_ipc(const char *sock_path, const char *state_path, const char *trace_path,
+                        bool reject_peer) {
   signal(SIGPIPE, SIG_IGN);
   signal(SIGTERM, on_mock_sig);
   signal(SIGINT, on_mock_sig);
@@ -726,14 +779,30 @@ static int run_raw_client(const char *sock_path, const char *payload) {
 }
 
 static int run_hardening_guards(const char *work_dir) {
-  /* 1) idx=10 mode key length >= 6 without truncation ("F10m") */
+  /* 1) idx=10 uses single hex digit FourCC ("FAmd", "FAMn", "FAMx") without 5-byte key collision */
   bind_fake_smc();
   fake_reset();
   fake_set_u8("FNum", 11);
-  fake_set_u8("F10m", 1); /* fourcc of "F10md" is first 4 bytes; ensure snprintf does not fail */
+  fake_set_u8("FAmd", 1);
+  fake_set_flt("FAMn", 1200.0f);
+  fake_set_flt("FAMx", 5000.0f);
+  fake_set_flt("FAAc", 2000.0f);
+  fake_set_flt("FATg", 2000.0f);
   CHECK(smc_read_fan_count(1) == 11, "11 fan count bounded by SMC_MAX_FANS");
   char err[256] = {0};
+  smc_fan_snapshot_t snap10;
+  CHECK(smc_read_fan_snapshot(1, 10, &snap10, err, sizeof(err)) &&
+            fabs(snap10.min_rpm - 1200.0) < 1.0 && fabs(snap10.max_rpm - 5000.0) < 1.0,
+        "idx=10 snapshot distinguishes FAMn and FAMx");
   CHECK(smc_set_fan_mode(1, 10, false, err, sizeof(err)), "set idx=10 auto succeeds");
+
+  /* 1b) Reject non-finite SMC float and NUL byte in JSON string */
+  fake_set_flt("F0Ac", NAN);
+  double bad_flt = 0.0;
+  CHECK(!smc_read_key(1, "F0Ac", &bad_flt, err, sizeof(err)), "reject NaN SMC float");
+  char jerr[128] = {0};
+  CHECK(json_parse("{\"a\":\"x\\u0000y\"}", 16, jerr, sizeof(jerr)) == NULL,
+        "reject \\u0000 in JSON string");
 
   /* 2) Partial multi-fan hardware rollback via smc_apply_writes failure in ipc.c */
   fake_reset();
@@ -759,20 +828,22 @@ static int run_hardening_guards(const char *work_dir) {
   pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
   atomic_bool stop = false;
   ipc_server_t srv;
-  CHECK(ipc_server_start(&srv, sock_path, state_path, &ts, &lk, &stop, err, sizeof(err)), "start harden ipc");
+  CHECK(ipc_server_start(&srv, sock_path, state_path, &ts, &lk, &stop, err, sizeof(err)),
+        "start harden ipc");
   g_fake.fail_write_key = "F1Tg";
-  int c_rc = cmd_ipc_client(
-      sock_path,
-      "{\"v\":1,\"op\":\"mutate\",\"persist\":false,\"reattach\":false,\"requests\":[{\"fanIndex\":0,\"kind\":\"manual\",\"targetRpm\":4000},{\"fanIndex\":1,\"kind\":\"manual\",\"targetRpm\":4000}]}",
-      2000.0,
-      false);
+  int c_rc = cmd_ipc_client(sock_path,
+                            "{\"v\":1,\"op\":\"mutate\",\"persist\":false,\"reattach\":false,"
+                            "\"requests\":[{\"fanIndex\":0,\"kind\":\"manual\",\"targetRpm\":4000},"
+                            "{\"fanIndex\":1,\"kind\":\"manual\",\"targetRpm\":4000}]}",
+                            2000.0, false);
   CHECK(c_rc == 0, "ipc client exits 0 with structured error");
   g_fake.fail_write_key = NULL;
   CHECK(g_fake.write_count >= 4, "fan 0 wrote and rolled back via smc_apply_writes");
   CHECK(smc_is_fan_manual(1, 0), "fan 0 remains manual");
   CHECK(!smc_is_fan_manual(1, 1), "fan 1 rolled back to auto");
   double tg0 = 0.0;
-  CHECK(smc_read_key_opt(1, "F0Tg", &tg0) && fabs(tg0 - 2200.0) < 1.0, "fan 0 F0Tg rolled back to 2200");
+  CHECK(smc_read_key_opt(1, "F0Tg", &tg0) && fabs(tg0 - 2200.0) < 1.0,
+        "fan 0 F0Tg rolled back to 2200");
   ipc_server_stop(&srv);
   pthread_mutex_destroy(&lk);
 
@@ -790,9 +861,12 @@ static int run_hardening_guards(const char *work_dir) {
   fan_persisted_state_t pst;
   bool exists = false;
   char ecode[64] = {0}, emsg[256] = {0};
-  CHECK(!read_and_validate_state(deep_state, &pst, &exists, ecode, sizeof(ecode), emsg, sizeof(emsg)), "reject ancestor symlink in state");
+  CHECK(
+      !read_and_validate_state(deep_state, &pst, &exists, ecode, sizeof(ecode), emsg, sizeof(emsg)),
+      "reject ancestor symlink in state");
   CHECK(strcmp(ecode, "STATE_CORRUPT") == 0, "ancestor symlink state code STATE_CORRUPT");
-  CHECK(cmd_ipc_client(deep_sock, "{\"v\":1,\"op\":\"ping\"}", 500.0, false) == 0, "ancestor symlink ipc returns structured error");
+  CHECK(cmd_ipc_client(deep_sock, "{\"v\":1,\"op\":\"ping\"}", 500.0, false) == 0,
+        "ancestor symlink ipc returns structured error");
 
   /* 4) cmd_install_daemon rollback preserves fan-daemon.py & prior files on launchctl failure */
   char sup_dir[4096], helper_dst[4096], plist_dst[4096], legacy_py[4096], bad_lc[4096], ok_lc[4096];
@@ -803,15 +877,46 @@ static int run_hardening_guards(const char *work_dir) {
   snprintf(legacy_py, sizeof(legacy_py), "%s/fan-daemon.py", sup_dir);
   snprintf(bad_lc, sizeof(bad_lc), "%s/bad-launchctl.sh", work_dir);
   snprintf(ok_lc, sizeof(ok_lc), "%s/ok-launchctl.sh", work_dir);
-  CHECK(atomic_write_bytes(helper_dst, "OLD_HELPER", 10, 0555, err, sizeof(err)), "seed old helper");
+  CHECK(atomic_write_bytes(helper_dst, "OLD_HELPER", 10, 0555, err, sizeof(err)),
+        "seed old helper");
   CHECK(atomic_write_bytes(plist_dst, "OLD_PLIST", 9, 0644, err, sizeof(err)), "seed old plist");
   CHECK(atomic_write_bytes(legacy_py, "OLD_PY", 6, 0644, err, sizeof(err)), "seed legacy py");
-  const char *bad_sh = "#!/bin/sh\nif [ \"$1\" = \"bootstrap\" ]; then exit 42; fi\nexit 0\n";
-  const char *ok_sh = "#!/bin/sh\nexit 0\n";
-  CHECK(atomic_write_bytes(bad_lc, bad_sh, strlen(bad_sh), 0755, err, sizeof(err)), "write bad launchctl");
-  CHECK(atomic_write_bytes(ok_lc, ok_sh, strlen(ok_sh), 0755, err, sizeof(err)), "write ok launchctl");
+  char lc_log[4096], retry_cnt[4096], retry_lc[4096];
+  snprintf(lc_log, sizeof(lc_log), "%s/launchctl.log", work_dir);
+  snprintf(retry_cnt, sizeof(retry_cnt), "%s/retry.cnt", work_dir);
+  snprintf(retry_lc, sizeof(retry_lc), "%s/retry-launchctl.sh", work_dir);
+  char bad_sh[1024];
+  snprintf(bad_sh, sizeof(bad_sh),
+           "#!/bin/sh\nif [ \"$1\" = \"print\" ]; then exit 113; fi\nprintf '%%s\\n' \"$1\" >> "
+           "'%s'\nif [ \"$1\" = \"bootstrap\" ]; then\n  if grep -q 'NEW_PLIST' \"$3\" "
+           "2>/dev/null; then exit 42; fi\nfi\nexit 0\n",
+           lc_log);
+  char retry_sh[1024];
+  snprintf(retry_sh, sizeof(retry_sh),
+           "#!/bin/sh\nif [ \"$1\" = \"print\" ]; then exit 113; fi\nif [ \"$1\" = \"bootstrap\" "
+           "]; then\n  c=0; [ -f '%s' ] && c=$(cat '%s')\n  c=$((c + 1)); printf '%%s' \"$c\" > "
+           "'%s'\n  if [ \"$c\" -lt 3 ]; then echo 'Bootstrap failed: 5: Input/output error' >&2; "
+           "exit 5; fi\nfi\nexit 0\n",
+           retry_cnt, retry_cnt, retry_cnt);
+  const char *ok_sh = "#!/bin/sh\nif [ \"$1\" = \"print\" ]; then exit 113; fi\nexit 0\n";
+  CHECK(atomic_write_bytes(bad_lc, bad_sh, strlen(bad_sh), 0755, err, sizeof(err)),
+        "write bad launchctl");
+  CHECK(atomic_write_bytes(retry_lc, retry_sh, strlen(retry_sh), 0755, err, sizeof(err)),
+        "write retry launchctl");
+  CHECK(atomic_write_bytes(ok_lc, ok_sh, strlen(ok_sh), 0755, err, sizeof(err)),
+        "write ok launchctl");
 
-  CHECK(cmd_install_daemon(plist_dst, "NEW_PLIST", helper_dst, "com.iyowei.fan", bad_lc) != 0, "install fails when bootstrap fails");
+  CHECK(cmd_install_daemon(plist_dst, "NEW_PLIST", helper_dst, "com.iyowei.fan", bad_lc) != 0,
+        "install fails when bootstrap fails");
+  FILE *f_log = fopen(lc_log, "rb");
+  CHECK(f_log != NULL, "launchctl log exists");
+  if (f_log) {
+    char lbuf[256] = {0};
+    size_t ln = fread(lbuf, 1, sizeof(lbuf) - 1, f_log);
+    fclose(f_log);
+    CHECK(ln > 0 && strstr(lbuf, "bootout\nenable\nbootstrap\nenable\nbootstrap\n") != NULL,
+          "rollback re-bootstraps restored previous plist");
+  }
   FILE *f_py = fopen(legacy_py, "rb");
   CHECK(f_py != NULL, "fan-daemon.py preserved on bootstrap failure");
   if (f_py) fclose(f_py);
@@ -824,9 +929,19 @@ static int run_hardening_guards(const char *work_dir) {
     CHECK(pn == 9 && strcmp(pbuf, "OLD_PLIST") == 0, "old plist contents preserved");
   }
 
-  CHECK(cmd_install_daemon(plist_dst, "NEW_PLIST", helper_dst, "com.iyowei.fan", ok_lc) == 0, "install succeeds when bootstrap succeeds");
+  /* 4b) Transient EIO (5) during launchd bootout teardown retries and succeeds transparently */
+  CHECK(cmd_install_daemon(plist_dst, "NEW_PLIST", helper_dst, "com.iyowei.fan", retry_lc) == 0,
+        "install retries transient bootstrap EIO 5 and succeeds");
   struct stat st_py;
-  CHECK(lstat(legacy_py, &st_py) != 0 && errno == ENOENT, "fan-daemon.py deleted after bootstrap succeeds");
+  CHECK(lstat(legacy_py, &st_py) != 0 && errno == ENOENT,
+        "fan-daemon.py deleted after retried bootstrap succeeds");
+
+  /* Re-seed legacy_py and verify direct ok_lc path as well */
+  CHECK(atomic_write_bytes(legacy_py, "OLD_PY", 6, 0644, err, sizeof(err)), "re-seed legacy py");
+  CHECK(cmd_install_daemon(plist_dst, "NEW_PLIST", helper_dst, "com.iyowei.fan", ok_lc) == 0,
+        "install succeeds when bootstrap succeeds");
+  CHECK(lstat(legacy_py, &st_py) != 0 && errno == ENOENT,
+        "fan-daemon.py deleted after bootstrap succeeds");
 
   puts("HARDENING_OK");
   return 0;

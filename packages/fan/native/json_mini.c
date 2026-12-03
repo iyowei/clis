@@ -45,22 +45,20 @@ static json_val_t *alloc_val(json_type_t t) {
 void json_free(json_val_t *v) {
   if (v == NULL) return;
   switch (v->type) {
-    case JSON_STRING:
-      free(v->u.s.ptr);
-      break;
-    case JSON_ARRAY:
-      for (size_t i = 0; i < v->u.arr.len; i++) json_free(v->u.arr.items[i]);
-      free(v->u.arr.items);
-      break;
-    case JSON_OBJECT:
-      for (size_t i = 0; i < v->u.obj.len; i++) {
-        free(v->u.obj.entries[i].key);
-        json_free(v->u.obj.entries[i].val);
-      }
-      free(v->u.obj.entries);
-      break;
-    default:
-      break;
+  case JSON_STRING: free(v->u.s.ptr); break;
+  case JSON_ARRAY:
+    for (size_t i = 0; i < v->u.arr.len; i++)
+      json_free(v->u.arr.items[i]);
+    free(v->u.arr.items);
+    break;
+  case JSON_OBJECT:
+    for (size_t i = 0; i < v->u.obj.len; i++) {
+      free(v->u.obj.entries[i].key);
+      json_free(v->u.obj.entries[i].val);
+    }
+    free(v->u.obj.entries);
+    break;
+  default: break;
   }
   free(v);
 }
@@ -138,50 +136,54 @@ static char *parse_string_raw(parser_t *p, size_t *out_len) {
     }
     char e = p->src[p->pos++];
     switch (e) {
-      case '"': sb_append_char(&sb, '"'); break;
-      case '\\': sb_append_char(&sb, '\\'); break;
-      case '/': sb_append_char(&sb, '/'); break;
-      case 'b': sb_append_char(&sb, '\b'); break;
-      case 'f': sb_append_char(&sb, '\f'); break;
-      case 'n': sb_append_char(&sb, '\n'); break;
-      case 'r': sb_append_char(&sb, '\r'); break;
-      case 't': sb_append_char(&sb, '\t'); break;
-      case 'u': {
-        uint32_t u1 = 0;
-        if (!parse_hex4(p, &u1)) {
-          sb_free(&sb);
-          set_err(p, "invalid \\u escape");
-          return NULL;
-        }
-        if (u1 >= 0xD800u && u1 <= 0xDBFFu) {
-          if (p->pos + 2 <= p->len && p->src[p->pos] == '\\' && p->src[p->pos + 1] == 'u') {
-            p->pos += 2;
-            uint32_t u2 = 0;
-            if (!parse_hex4(p, &u2) || u2 < 0xDC00u || u2 > 0xDFFFu) {
-              sb_free(&sb);
-              set_err(p, "invalid surrogate pair");
-              return NULL;
-            }
-            uint32_t cp = 0x10000u + (((u1 - 0xD800u) << 10) | (u2 - 0xDC00u));
-            sb_append_utf8(&sb, cp);
-          } else {
+    case '"': sb_append_char(&sb, '"'); break;
+    case '\\': sb_append_char(&sb, '\\'); break;
+    case '/': sb_append_char(&sb, '/'); break;
+    case 'b': sb_append_char(&sb, '\b'); break;
+    case 'f': sb_append_char(&sb, '\f'); break;
+    case 'n': sb_append_char(&sb, '\n'); break;
+    case 'r': sb_append_char(&sb, '\r'); break;
+    case 't': sb_append_char(&sb, '\t'); break;
+    case 'u': {
+      uint32_t u1 = 0;
+      if (!parse_hex4(p, &u1)) {
+        sb_free(&sb);
+        set_err(p, "invalid \\u escape");
+        return NULL;
+      }
+      if (u1 >= 0xD800u && u1 <= 0xDBFFu) {
+        if (p->pos + 2 <= p->len && p->src[p->pos] == '\\' && p->src[p->pos + 1] == 'u') {
+          p->pos += 2;
+          uint32_t u2 = 0;
+          if (!parse_hex4(p, &u2) || u2 < 0xDC00u || u2 > 0xDFFFu) {
             sb_free(&sb);
-            set_err(p, "unpaired high surrogate");
+            set_err(p, "invalid surrogate pair");
             return NULL;
           }
-        } else if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
-          sb_free(&sb);
-          set_err(p, "unpaired low surrogate");
-          return NULL;
+          uint32_t cp = 0x10000u + (((u1 - 0xD800u) << 10) | (u2 - 0xDC00u));
+          sb_append_utf8(&sb, cp);
         } else {
-          sb_append_utf8(&sb, u1);
+          sb_free(&sb);
+          set_err(p, "unpaired high surrogate");
+          return NULL;
         }
-        break;
-      }
-      default:
+      } else if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
         sb_free(&sb);
-        set_err(p, "invalid escape sequence");
+        set_err(p, "unpaired low surrogate");
         return NULL;
+      } else if (u1 == 0u) {
+        sb_free(&sb);
+        set_err(p, "NUL byte not allowed in JSON string");
+        return NULL;
+      } else {
+        sb_append_utf8(&sb, u1);
+      }
+      break;
+    }
+    default:
+      sb_free(&sb);
+      set_err(p, "invalid escape sequence");
+      return NULL;
     }
   }
   sb_free(&sb);
@@ -202,7 +204,8 @@ static json_val_t *parse_number(parser_t *p) {
   if (p->src[p->pos] == '0') {
     p->pos++;
   } else if (p->src[p->pos] >= '1' && p->src[p->pos] <= '9') {
-    while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos])) p->pos++;
+    while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos]))
+      p->pos++;
   } else {
     set_err(p, "invalid number");
     return NULL;
@@ -214,7 +217,8 @@ static json_val_t *parse_number(parser_t *p) {
       set_err(p, "invalid fraction");
       return NULL;
     }
-    while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos])) p->pos++;
+    while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos]))
+      p->pos++;
   }
   if (p->pos < p->len && (p->src[p->pos] == 'e' || p->src[p->pos] == 'E')) {
     is_float = true;
@@ -224,7 +228,8 @@ static json_val_t *parse_number(parser_t *p) {
       set_err(p, "invalid exponent");
       return NULL;
     }
-    while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos])) p->pos++;
+    while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos]))
+      p->pos++;
   }
   size_t nlen = p->pos - start;
   if (nlen >= 128) {
@@ -283,6 +288,7 @@ static json_val_t *parse_array(parser_t *p, int depth) {
         set_err(p, "out of memory");
         return NULL;
       }
+      memset(ni + arr->u.arr.cap, 0, (ncap - arr->u.arr.cap) * sizeof(json_val_t *));
       arr->u.arr.items = ni;
       arr->u.arr.cap = ncap;
     }
@@ -337,7 +343,7 @@ static json_val_t *parse_object(parser_t *p, int depth) {
     /* Duplicate key overwrites previous value (matching JSON.parse / python json.loads). */
     bool replaced = false;
     for (size_t i = 0; i < obj->u.obj.len; i++) {
-      if (strcmp(obj->u.obj.entries[i].key, key) == 0) {
+      if (obj->u.obj.entries[i].key != NULL && strcmp(obj->u.obj.entries[i].key, key) == 0) {
         json_free(obj->u.obj.entries[i].val);
         obj->u.obj.entries[i].val = val;
         free(key);
@@ -356,6 +362,7 @@ static json_val_t *parse_object(parser_t *p, int depth) {
           set_err(p, "out of memory");
           return NULL;
         }
+        memset(ne + obj->u.obj.cap, 0, (ncap - obj->u.obj.cap) * sizeof(json_kv_t));
         obj->u.obj.entries = ne;
         obj->u.obj.cap = ncap;
       }
@@ -567,20 +574,20 @@ void sb_append_json_str(strbuf_t *sb, const char *s) {
     for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
       unsigned char c = *p;
       switch (c) {
-        case '"': sb_append(sb, "\\\""); break;
-        case '\\': sb_append(sb, "\\\\"); break;
-        case '\b': sb_append(sb, "\\b"); break;
-        case '\f': sb_append(sb, "\\f"); break;
-        case '\n': sb_append(sb, "\\n"); break;
-        case '\r': sb_append(sb, "\\r"); break;
-        case '\t': sb_append(sb, "\\t"); break;
-        default:
-          if (c < 0x20u) {
-            sb_appendf(sb, "\\u%04x", (unsigned)c);
-          } else {
-            sb_append_char(sb, (char)c);
-          }
-          break;
+      case '"': sb_append(sb, "\\\""); break;
+      case '\\': sb_append(sb, "\\\\"); break;
+      case '\b': sb_append(sb, "\\b"); break;
+      case '\f': sb_append(sb, "\\f"); break;
+      case '\n': sb_append(sb, "\\n"); break;
+      case '\r': sb_append(sb, "\\r"); break;
+      case '\t': sb_append(sb, "\\t"); break;
+      default:
+        if (c < 0x20u) {
+          sb_appendf(sb, "\\u%04x", (unsigned)c);
+        } else {
+          sb_append_char(sb, (char)c);
+        }
+        break;
       }
     }
   }

@@ -4,7 +4,9 @@
 import { describe, expect, test } from 'bun:test';
 
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { verifyNativeHelperIntegrity } from '../scripts/build-native.ts';
 import { isFanError } from './errors.ts';
@@ -267,5 +269,58 @@ describe('原生 fan-helper 自检与 AppleSMC 真机只读冒烟 (仅 macOS)', 
       }
     },
     20_000,
+  );
+
+  test.skipIf(process.platform !== 'darwin')(
+    '从当前 native/*.c (含 main.c) 现场重编原生助手并通过 ASan/UBSan self-test 溯源验真',
+    () => {
+      const nativeDir = join(import.meta.dir, '..', 'native');
+      const cFiles = readdirSync(nativeDir)
+        .filter((f) => f.endsWith('.c'))
+        .sort()
+        .map((f) => join(nativeDir, f));
+      const outDir = mkdtempSync(join(tmpdir(), 'fan-helper-provenance-'));
+      const outBin = join(outDir, 'fan-helper-check');
+      try {
+        const cc = spawnSync(
+          'clang',
+          [
+            '-std=c11',
+            '-O1',
+            '-g',
+            '-fno-omit-frame-pointer',
+            '-fsanitize=address,undefined',
+            '-Wall',
+            '-Wextra',
+            '-Werror',
+            ...cFiles,
+            '-framework',
+            'IOKit',
+            '-framework',
+            'CoreFoundation',
+            '-lpthread',
+            '-o',
+            outBin,
+          ],
+          {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            timeout: 60_000,
+          },
+        );
+        expect(cc.status, cc.stderr).toBe(0);
+
+        const st = spawnSync(outBin, ['self-test'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 20_000,
+        });
+        expect(st.status, st.stderr).toBe(0);
+        expect(JSON.parse(st.stdout.trim())).toMatchObject({ ok: true });
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
+      }
+    },
+    60_000,
   );
 });

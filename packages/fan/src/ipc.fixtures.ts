@@ -39,7 +39,7 @@ const NATIVE_C_MODULES = [
 let cachedHarnessBin: string | null | undefined;
 let cachedHarnessDir: string | null = null;
 
-/** 在 macOS 上按需编译原生 C 测试驱动 (`-DFAN_TEST_BUILD -Wall -Wextra -Werror`), 非 macOS 返回 `null` */
+/** 在 macOS 上按需编译原生 C 测试驱动 (`-DFAN_TEST_BUILD -Wall -Wextra -Werror -fsanitize=address,undefined`), 非 macOS 返回 `null` */
 export function resolveNativeTestHarness(): string | null {
   if (cachedHarnessBin !== undefined) return cachedHarnessBin;
   if (process.platform !== 'darwin') {
@@ -64,7 +64,10 @@ export function resolveNativeTestHarness(): string | null {
     'clang',
     [
       '-std=c11',
-      '-O2',
+      '-O1',
+      '-g',
+      '-fno-omit-frame-pointer',
+      '-fsanitize=address,undefined',
       '-Wall',
       '-Wextra',
       '-Werror',

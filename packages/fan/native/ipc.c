@@ -26,7 +26,10 @@ void (*g_test_ipc_on_dispatch)(void *ud) = NULL;
 void *g_test_ipc_on_dispatch_ud = NULL;
 #endif
 
-static void build_ipc_err(strbuf_t *sb, const char *code, const char *reason, const char *msg, const char *path, const char *detail, const char *received, bool has_min, int min_rpm, bool has_max, int max_rpm, bool has_fidx, int fidx, bool has_midx, int midx) {
+static void build_ipc_err(strbuf_t *sb, const char *code, const char *reason, const char *msg,
+                          const char *path, const char *detail, const char *received, bool has_min,
+                          int min_rpm, bool has_max, int max_rpm, bool has_fidx, int fidx,
+                          bool has_midx, int midx) {
   sb_append(sb, "{\"ok\":false,\"code\":");
   sb_append_json_str(sb, code);
   sb_append(sb, ",\"reason\":");
@@ -145,11 +148,30 @@ typedef struct {
   fan_persisted_entry_t updates[SMC_MAX_FANS];
 } validated_mutate_t;
 
-static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *out, strbuf_t *err_sb) {
+static bool parse_strict_fan_key(const char *k, int *out_idx) {
+  if (k == NULL || k[0] == '\0') return false;
+  if (k[0] == '0') {
+    if (k[1] != '\0') return false;
+    *out_idx = 0;
+    return true;
+  }
+  int val = 0;
+  for (size_t i = 0; k[i] != '\0'; i++) {
+    if (k[i] < '0' || k[i] > '9') return false;
+    val = val * 10 + (k[i] - '0');
+    if (val >= SMC_MAX_FANS) return false;
+  }
+  *out_idx = val;
+  return true;
+}
+
+static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *out,
+                                    strbuf_t *err_sb) {
   memset(out, 0, sizeof(*out));
   const json_val_t *pv = json_obj_get(req, "persist");
   if (pv == NULL || pv->type != JSON_BOOL) {
-    build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "IPC mutate requires boolean persist");
+    build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                     "IPC mutate requires boolean persist");
     return false;
   }
   out->persist = pv->u.b;
@@ -157,15 +179,18 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
   const json_val_t *rv = json_obj_get(req, "reattach");
   if (rv != NULL) {
     if (rv->type != JSON_BOOL || (rv->u.b && out->persist)) {
-      build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "IPC mutate reattach flag is invalid");
+      build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                       "IPC mutate reattach flag is invalid");
       return false;
     }
     out->reattach = rv->u.b;
   }
 
   const json_val_t *arr = json_obj_get(req, "requests");
-  if (arr == NULL || arr->type != JSON_ARRAY || arr->u.arr.len == 0 || arr->u.arr.len > SMC_MAX_FANS) {
-    build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "IPC mutate requires 1..16 requests");
+  if (arr == NULL || arr->type != JSON_ARRAY || arr->u.arr.len == 0 ||
+      arr->u.arr.len > SMC_MAX_FANS) {
+    build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                     "IPC mutate requires 1..16 requests");
     return false;
   }
 
@@ -177,7 +202,8 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
   for (size_t i = 0; i < arr->u.arr.len; i++) {
     const json_val_t *item = arr->u.arr.items[i];
     if (item == NULL || item->type != JSON_OBJECT) {
-      build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "IPC request entry must be object");
+      build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                       "IPC request entry must be object");
       return false;
     }
     int64_t fidx = -1;
@@ -185,8 +211,9 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
     if (!json_as_int64(fv, &fidx) || fidx < 0 || fidx >= SMC_MAX_FANS) {
       char msg[128];
       snprintf(msg, sizeof(msg), "无效的风扇编号 %lld", (long long)fidx);
-      build_ipc_err(err_sb, "INVALID_FAN_INDEX", "invalid_fan_index", msg, NULL, NULL, NULL,
-                    false, 0, false, 0, fv != NULL && fv->type == JSON_NUMBER && fv->u.n.is_int, (int)fidx, false, 0);
+      build_ipc_err(err_sb, "INVALID_FAN_INDEX", "invalid_fan_index", msg, NULL, NULL, NULL, false,
+                    0, false, 0, fv != NULL && fv->type == JSON_NUMBER && fv->u.n.is_int, (int)fidx,
+                    false, 0);
       return false;
     }
     if (seen[fidx]) {
@@ -204,7 +231,8 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
     out->reqs[out->req_count].fan_index = (int)fidx;
     if (strcmp(kind, "auto") == 0) {
       if (!json_obj_has_only_keys(item, k_auto, 2) || item->u.obj.len != 2) {
-        build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "Unexpected keys in auto request");
+        build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                         "Unexpected keys in auto request");
         return false;
       }
       out->reqs[out->req_count].is_manual = false;
@@ -212,7 +240,8 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
       req_is_manual[fidx] = false;
     } else if (strcmp(kind, "manual") == 0) {
       if (!json_obj_has_only_keys(item, k_manual, 3) || item->u.obj.len != 3) {
-        build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "Unexpected keys in manual request");
+        build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                         "Unexpected keys in manual request");
         return false;
       }
       double rpm = 0.0;
@@ -220,8 +249,8 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
         char msg[128], rbuf[64];
         snprintf(rbuf, sizeof(rbuf), "%.2f", rpm);
         snprintf(msg, sizeof(msg), "RPM 必须为正数 (收到 %s)", rbuf);
-        build_ipc_err(err_sb, "INVALID_SPEED", "invalid_rpm", msg, NULL, NULL, rbuf,
-                      false, 0, false, 0, false, 0, false, 0);
+        build_ipc_err(err_sb, "INVALID_SPEED", "invalid_rpm", msg, NULL, NULL, rbuf, false, 0,
+                      false, 0, false, 0, false, 0);
         return false;
       }
       out->reqs[out->req_count].is_manual = true;
@@ -239,15 +268,16 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
   const json_val_t *upds = json_obj_get(req, "updates");
   if (out->persist) {
     if (upds == NULL || upds->type != JSON_OBJECT || upds->u.obj.len == 0) {
-      build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "IPC persist=true requires non-empty updates");
+      build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                       "IPC persist=true requires non-empty updates");
       return false;
     }
     for (size_t i = 0; i < upds->u.obj.len; i++) {
       const char *k = upds->u.obj.entries[i].key;
-      char *endp = NULL;
-      long idx = strtol(k, &endp, 10);
-      if (k[0] == '\0' || endp == NULL || *endp != '\0' || idx < 0 || idx >= SMC_MAX_FANS || !seen[idx]) {
-        build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "IPC updates keys must match requests");
+      int idx = -1;
+      if (!parse_strict_fan_key(k, &idx) || !seen[idx]) {
+        build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                         "IPC updates keys must match requests");
         return false;
       }
       fan_persisted_entry_t entry;
@@ -271,7 +301,8 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
       out->updates[idx] = entry;
     }
   } else if (upds != NULL && upds->type != JSON_NULL) {
-    build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed", "IPC persist=false must not include updates");
+    build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                     "IPC persist=false must not include updates");
     return false;
   }
   return true;
@@ -284,8 +315,8 @@ static void build_speed_out_of_range(strbuf_t *sb, double rpm, double mn, double
   char msg[160], rec[32];
   snprintf(rec, sizeof(rec), "%d", r_int);
   snprintf(msg, sizeof(msg), "目标转速 %d RPM 超出允许范围 %d-%d", r_int, mn_int, mx_int);
-  build_ipc_err(sb, "INVALID_SPEED", "speed_out_of_range", msg, NULL, NULL, rec,
-                true, mn_int, true, mx_int, false, 0, false, 0);
+  build_ipc_err(sb, "INVALID_SPEED", "speed_out_of_range", msg, NULL, NULL, rec, true, mn_int, true,
+                mx_int, false, 0, false, 0);
 }
 
 static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *resp) {
@@ -297,47 +328,55 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
     return;
   }
 
+  io_connect_t conn = 0;
+  bool conn_open = false;
+  bool success = false;
   fan_persisted_state_t existing;
+  fan_persisted_state_t merged;
   memset(&existing, 0, sizeof(existing));
+  memset(&merged, 0, sizeof(merged));
+  smc_fan_snapshot_t after[SMC_MAX_FANS];
+  int count = 0;
+  double temp_c = 0.0;
+  bool has_temp = false;
+
   if (v.persist) {
     char ec[64] = {0}, em[512] = {0};
-    if (!read_and_validate_state(srv->state_path, &existing, NULL, ec, sizeof(ec), em, sizeof(em))) {
-      pthread_mutex_unlock(srv->smc_lock);
-      build_ipc_err(resp, ec[0] ? ec : "STATE_CORRUPT", "state_corrupt", em[0] ? em : "状态文件异常",
-                    srv->state_path, NULL, NULL, false, 0, false, 0, false, 0, false, 0);
-      return;
+    if (!read_and_validate_state(srv->state_path, &existing, NULL, ec, sizeof(ec), em,
+                                 sizeof(em))) {
+      build_ipc_err(resp, ec[0] ? ec : "STATE_CORRUPT", "state_corrupt",
+                    em[0] ? em : "状态文件异常", srv->state_path, NULL, NULL, false, 0, false, 0,
+                    false, 0, false, 0);
+      goto cleanup;
     }
   }
 
   if (srv->mock_smc) {
     /* Self-test mock hardware mode (2 fans, 1200..6000 RPM) without touching AppleSMC */
-    smc_fan_snapshot_t snaps[2] = {
-        {0, 2400.0, 2400.0, 1200.0, 6000.0, false, 25.0},
-        {1, 2400.0, 2400.0, 1200.0, 6000.0, false, 25.0},
-    };
+    count = 2;
+    after[0] = (smc_fan_snapshot_t){0, 2400.0, 2400.0, 1200.0, 6000.0, false, 25.0};
+    after[1] = (smc_fan_snapshot_t){1, 2400.0, 2400.0, 1200.0, 6000.0, false, 25.0};
     for (size_t i = 0; i < v.req_count; i++) {
       int idx = v.reqs[i].fan_index;
       if (idx < 0 || idx >= 2) {
         char msg[128];
         snprintf(msg, sizeof(msg), "无效的风扇编号 %d (可用范围: 0..1)", idx);
-        pthread_mutex_unlock(srv->smc_lock);
-        build_ipc_err(resp, "INVALID_FAN_INDEX", "invalid_fan_index", msg, NULL, NULL, NULL,
-                      false, 0, false, 0, true, idx, true, 1);
-        return;
+        build_ipc_err(resp, "INVALID_FAN_INDEX", "invalid_fan_index", msg, NULL, NULL, NULL, false,
+                      0, false, 0, true, idx, true, 1);
+        goto cleanup;
       }
       if (v.reqs[i].is_manual) {
         if (v.reqs[i].target_rpm < 1199.0 || v.reqs[i].target_rpm > 6001.0) {
-          pthread_mutex_unlock(srv->smc_lock);
           build_speed_out_of_range(resp, v.reqs[i].target_rpm, 1200.0, 6000.0);
-          return;
+          goto cleanup;
         }
-        snaps[idx].is_manual = true;
-        snaps[idx].target_rpm = v.reqs[i].target_rpm;
-        snaps[idx].actual_rpm = v.reqs[i].target_rpm;
-        snaps[idx].percent = (snaps[idx].actual_rpm - 1200.0) / 4800.0 * 100.0;
+        after[idx].is_manual = true;
+        after[idx].target_rpm = v.reqs[i].target_rpm;
+        after[idx].actual_rpm = v.reqs[i].target_rpm;
+        after[idx].percent = (after[idx].actual_rpm - 1200.0) / 4800.0 * 100.0;
       }
     }
-    fan_persisted_state_t merged = existing;
+    merged = existing;
     if (v.persist) {
       format_utc_iso8601(merged.updated_at);
       for (int i = 0; i < SMC_MAX_FANS; i++) {
@@ -350,38 +389,28 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       if (!write_persisted_state_atomic(srv->state_path, &merged, werr, sizeof(werr))) {
         char msg[384];
         snprintf(msg, sizeof(msg), "写入持久化状态失败: %s (已回滚硬件风扇状态)", werr);
-        pthread_mutex_unlock(srv->smc_lock);
         build_simple_err(resp, "DAEMON_FAILED", "daemon_failed", msg);
-        return;
+        goto cleanup;
       }
     }
-    pthread_mutex_unlock(srv->smc_lock);
-    sb_append(resp, "{\"ok\":true,\"fans\":");
-    sb_append_fans_array(resp, snaps, 2);
-    sb_appendf(resp, ",\"didPersist\":%s,\"hotspotTempC\":52.5", v.persist ? "true" : "false");
-    if (v.persist) {
-      sb_append(resp, ",\"persisted\":");
-      serialize_persisted_state(&merged, resp, false);
-    }
-    sb_append_char(resp, '}');
-    return;
+    has_temp = true;
+    temp_c = 52.5;
+    success = true;
+    goto cleanup;
   }
 
-  io_connect_t conn = 0;
   char err[256] = {0};
   if (smc_open(&conn, err, sizeof(err)) != 0) {
-    pthread_mutex_unlock(srv->smc_lock);
-    build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", err, NULL, err, NULL,
-                  false, 0, false, 0, false, 0, false, 0);
-    return;
+    build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", err, NULL, err, NULL, false, 0,
+                  false, 0, false, 0, false, 0);
+    goto cleanup;
   }
+  conn_open = true;
 
-  int count = smc_read_fan_count(conn);
+  count = smc_read_fan_count(conn);
   if (count <= 0) {
-    smc_close(conn);
-    pthread_mutex_unlock(srv->smc_lock);
     build_simple_err(resp, "SMC_UNAVAILABLE", "no_fans", "未检测到受控风扇");
-    return;
+    goto cleanup;
   }
 
   smc_write_req_t bounded[SMC_MAX_FANS];
@@ -391,21 +420,17 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
     if (idx < 0 || idx >= count) {
       char msg[128];
       snprintf(msg, sizeof(msg), "无效的风扇编号 %d (可用范围: 0..%d)", idx, count - 1);
-      smc_close(conn);
-      pthread_mutex_unlock(srv->smc_lock);
-      build_ipc_err(resp, "INVALID_FAN_INDEX", "invalid_fan_index", msg, NULL, NULL, NULL,
-                    false, 0, false, 0, true, idx, true, count - 1);
-      return;
+      build_ipc_err(resp, "INVALID_FAN_INDEX", "invalid_fan_index", msg, NULL, NULL, NULL, false, 0,
+                    false, 0, true, idx, true, count - 1);
+      goto cleanup;
     }
     smc_fan_snapshot_t psnap;
     if (!smc_read_fan_snapshot(conn, idx, &psnap, err, sizeof(err))) {
       char msg[320];
       snprintf(msg, sizeof(msg), "AppleSMC 写入失败: %s", err);
-      smc_close(conn);
-      pthread_mutex_unlock(srv->smc_lock);
-      build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL,
-                    false, 0, false, 0, false, 0, false, 0);
-      return;
+      build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL, false,
+                    0, false, 0, false, 0, false, 0);
+      goto cleanup;
     }
     prev[i].fan_index = idx;
     prev[i].is_manual = psnap.is_manual;
@@ -417,18 +442,15 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
     }
     double mn = psnap.min_rpm, mx = psnap.max_rpm, rpm = v.reqs[i].target_rpm;
     if (rpm < mn - 1.0 || rpm > mx + 1.0) {
-      smc_close(conn);
-      pthread_mutex_unlock(srv->smc_lock);
       build_speed_out_of_range(resp, rpm, mn, mx);
-      return;
+      goto cleanup;
     }
-    if (v.persist && v.has_update[idx] && v.updates[idx].mode == FAN_ENTRY_MANUAL && v.updates[idx].kind == FAN_KIND_RPM) {
+    if (v.persist && v.has_update[idx] && v.updates[idx].mode == FAN_ENTRY_MANUAL &&
+        v.updates[idx].kind == FAN_KIND_RPM) {
       double uval = v.updates[idx].value;
       if (uval < mn - 1.0 || uval > mx + 1.0) {
-        smc_close(conn);
-        pthread_mutex_unlock(srv->smc_lock);
         build_speed_out_of_range(resp, uval, mn, mx);
-        return;
+        goto cleanup;
       }
       if (uval < mn) uval = mn;
       if (uval > mx) uval = mx;
@@ -449,29 +471,31 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
     } else {
       snprintf(msg, sizeof(msg), "AppleSMC 写入失败: %s (硬件回滚失败: %s)", err, rberr);
     }
-    smc_close(conn);
-    pthread_mutex_unlock(srv->smc_lock);
-    build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL,
-                  false, 0, false, 0, false, 0, false, 0);
-    return;
+    build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL, false, 0,
+                  false, 0, false, 0, false, 0);
+    goto cleanup;
   }
 
-  smc_fan_snapshot_t after[SMC_MAX_FANS];
   for (int i = 0; i < count; i++) {
     if (!smc_read_fan_snapshot(conn, i, &after[i], err, sizeof(err))) {
-      char msg[320];
-      snprintf(msg, sizeof(msg), "AppleSMC 读取失败: %s", err);
-      smc_close(conn);
-      pthread_mutex_unlock(srv->smc_lock);
-      build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL,
-                    false, 0, false, 0, false, 0, false, 0);
-      return;
+      char rberr[256] = {0};
+      bool rb_ok = smc_apply_writes(conn, prev, v.req_count, rberr, sizeof(rberr));
+      char msg[600];
+      if (rb_ok) {
+        snprintf(msg, sizeof(msg), "AppleSMC 读取失败: %s (已回滚硬件风扇状态)", err);
+      } else {
+        snprintf(msg, sizeof(msg), "AppleSMC 读取失败: %s (硬件回滚失败: %s)", err, rberr);
+      }
+      build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL, false,
+                    0, false, 0, false, 0, false, 0);
+      goto cleanup;
     }
   }
-  double temp_c = 0.0;
-  bool has_temp = read_best_hotspot_temp(conn, srv->thermal ? &srv->thermal->temp_cache : NULL, &temp_c) && temp_c > 0.0 && temp_c <= 125.0;
+  has_temp =
+      read_best_hotspot_temp(conn, srv->thermal ? &srv->thermal->temp_cache : NULL, &temp_c) &&
+      temp_c > 0.0 && temp_c <= 125.0;
 
-  fan_persisted_state_t merged = existing;
+  merged = existing;
   if (v.persist) {
     format_utc_iso8601(merged.updated_at);
     for (int i = 0; i < SMC_MAX_FANS; i++) {
@@ -484,16 +508,15 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
     if (!write_persisted_state_atomic(srv->state_path, &merged, werr, sizeof(werr))) {
       char rberr[256] = {0};
       bool rb_ok = smc_apply_writes(conn, prev, v.req_count, rberr, sizeof(rberr));
-      smc_close(conn);
-      pthread_mutex_unlock(srv->smc_lock);
       char msg[600];
       if (rb_ok) {
         snprintf(msg, sizeof(msg), "写入持久化状态失败: %s (已回滚硬件风扇状态)", werr);
       } else {
-        snprintf(msg, sizeof(msg), "写入持久化状态失败: %s (硬件转速已改变但回滚失败: %s)", werr, rberr);
+        snprintf(msg, sizeof(msg), "写入持久化状态失败: %s (硬件转速已改变但回滚失败: %s)", werr,
+                 rberr);
       }
       build_simple_err(resp, "DAEMON_FAILED", "daemon_failed", msg);
-      return;
+      goto cleanup;
     }
     if (srv->thermal != NULL) {
       int64_t mns = 0;
@@ -528,9 +551,12 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       }
     }
   }
+  success = true;
 
-  smc_close(conn);
+cleanup:
+  if (conn_open) smc_close(conn);
   pthread_mutex_unlock(srv->smc_lock);
+  if (!success) return;
 
   sb_append(resp, "{\"ok\":true,\"fans\":");
   sb_append_fans_array(resp, after, (size_t)count);
@@ -553,7 +579,8 @@ static void dispatch_request(ipc_server_t *srv, const json_val_t *req, strbuf_t 
     return;
   }
   if (!json_obj_has_only_keys(req, k_top, 6)) {
-    build_simple_err(resp, "DAEMON_FAILED", "daemon_failed", "IPC payload contains disallowed keys");
+    build_simple_err(resp, "DAEMON_FAILED", "daemon_failed",
+                     "IPC payload contains disallowed keys");
     return;
   }
   int64_t ver = 0;
@@ -658,7 +685,8 @@ static void handle_connection(ipc_server_t *srv, int cfd) {
     buf[--rlen] = '\0';
   }
   const char *start = buf;
-  while (*start == ' ' || *start == '\t') start++;
+  while (*start == ' ' || *start == '\t')
+    start++;
 
   if (*start == '\0') {
     build_simple_err(&resp, "DAEMON_FAILED", "daemon_failed", "Empty IPC request");
@@ -709,7 +737,9 @@ static void *ipc_server_thread(void *arg) {
   return NULL;
 }
 
-bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *state_path, thermal_state_t *thermal, pthread_mutex_t *smc_lock, atomic_bool *stop_flag, char *err_buf, size_t err_cap) {
+bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *state_path,
+                      thermal_state_t *thermal, pthread_mutex_t *smc_lock, atomic_bool *stop_flag,
+                      char *err_buf, size_t err_cap) {
   memset(srv, 0, sizeof(*srv));
   srv->listen_fd = -1;
   snprintf(srv->socket_path, sizeof(srv->socket_path), "%s", socket_path);
@@ -719,7 +749,8 @@ bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *st
   srv->stop_flag = stop_flag;
 
   if (parent_or_self_is_symlink(socket_path)) {
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink IPC socket path: %s", socket_path);
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "Refusing symlink IPC socket path: %s", socket_path);
     return false;
   }
   char parent_tmp[4096];
@@ -730,7 +761,8 @@ bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *st
   struct stat st;
   if (lstat(socket_path, &st) == 0) {
     if (!S_ISSOCK(st.st_mode)) {
-      if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing non-socket path: %s", socket_path);
+      if (err_buf && err_cap)
+        snprintf(err_buf, err_cap, "Refusing non-socket path: %s", socket_path);
       return false;
     }
     (void)unlink(socket_path);
@@ -757,7 +789,8 @@ bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *st
   umask(old_mask);
   if (brc != 0) {
     close(fd);
-    if (err_buf && err_cap) snprintf(err_buf, err_cap, "bind(%s) failed: %s", socket_path, strerror(berrno));
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "bind(%s) failed: %s", socket_path, strerror(berrno));
     return false;
   }
 
@@ -801,7 +834,8 @@ void ipc_server_stop(ipc_server_t *srv) {
   srv->started = false;
 }
 
-static int print_client_fail(const char *code, const char *reason, const char *msg, const char *path, const char *detail) {
+static int print_client_fail(const char *code, const char *reason, const char *msg,
+                             const char *path, const char *detail) {
   strbuf_t sb;
   sb_init(&sb);
   build_ipc_err(&sb, code, reason, msg, path, detail, NULL, false, 0, false, 0, false, 0, false, 0);
@@ -810,7 +844,8 @@ static int print_client_fail(const char *code, const char *reason, const char *m
   return 0;
 }
 
-int cmd_ipc_client(const char *socket_path, const char *payload_text, double timeout_ms, bool require_root) {
+int cmd_ipc_client(const char *socket_path, const char *payload_text, double timeout_ms,
+                   bool require_root) {
   double timeout_sec = timeout_ms / 1000.0;
   if (timeout_sec < 0.05) timeout_sec = 0.05;
 
@@ -839,12 +874,14 @@ int cmd_ipc_client(const char *socket_path, const char *payload_text, double tim
   if (S_ISLNK(pst.st_mode) || !S_ISDIR(pst.st_mode)) {
     char msg[512];
     snprintf(msg, sizeof(msg), "拒绝不可信的 IPC 父目录 (符号链接或非目录): %s", parent);
-    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, parent, "symlink or non-dir parent");
+    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, parent,
+                             "symlink or non-dir parent");
   }
   if (require_root && (pst.st_uid != 0 || (pst.st_mode & 0002) != 0)) {
     char msg[512];
     snprintf(msg, sizeof(msg), "拒绝非 root 或全局可写的 IPC 父目录: %s", parent);
-    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, parent, "untrusted parent ownership/mode");
+    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, parent,
+                             "untrusted parent ownership/mode");
   }
 
   struct stat sst;
@@ -860,25 +897,29 @@ int cmd_ipc_client(const char *socket_path, const char *payload_text, double tim
   if (S_ISLNK(sst.st_mode) || !S_ISSOCK(sst.st_mode)) {
     char msg[512];
     snprintf(msg, sizeof(msg), "拒绝不可信的 IPC 路径 (符号链接或非套接字): %s", socket_path);
-    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, socket_path, "symlink or non-socket");
+    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, socket_path,
+                             "symlink or non-socket");
   }
   if (require_root && (sst.st_uid != 0 || (sst.st_mode & 0002) != 0)) {
     char msg[512];
     snprintf(msg, sizeof(msg), "拒绝非 root 或全局可写的 IPC 套接字: %s", socket_path);
-    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, socket_path, "untrusted socket ownership/mode");
+    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, socket_path,
+                             "untrusted socket ownership/mode");
   }
 
   struct sockaddr_un addr;
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
   if (strlen(socket_path) >= sizeof(addr.sun_path)) {
-    return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "IPC 套接字路径过长", socket_path, "path too long");
+    return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "IPC 套接字路径过长", socket_path,
+                             "path too long");
   }
   snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", socket_path);
 
   int fd = socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) {
-    return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "无法创建 Unix Socket", socket_path, strerror(errno));
+    return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "无法创建 Unix Socket",
+                             socket_path, strerror(errno));
   }
   int nosig = 1;
   (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
@@ -894,8 +935,10 @@ int cmd_ipc_client(const char *socket_path, const char *payload_text, double tim
     close(fd);
     char msg[512];
     if (ce == EACCES || ce == EPERM) {
-      snprintf(msg, sizeof(msg), "无权限访问本地守护 IPC 套接字 (%s): %s", socket_path, strerror(ce));
-      return print_client_fail("PERMISSION_DENIED", "ipc_unauthorized", msg, socket_path, strerror(ce));
+      snprintf(msg, sizeof(msg), "无权限访问本地守护 IPC 套接字 (%s): %s", socket_path,
+               strerror(ce));
+      return print_client_fail("PERMISSION_DENIED", "ipc_unauthorized", msg, socket_path,
+                               strerror(ce));
     }
     snprintf(msg, sizeof(msg), "无法连接本地守护 IPC (%s): %s", socket_path, strerror(ce));
     return print_client_fail("DAEMON_FAILED", "ipc_unavailable", msg, socket_path, strerror(ce));
@@ -908,7 +951,8 @@ int cmd_ipc_client(const char *socket_path, const char *payload_text, double tim
       close(fd);
       char msg[512];
       snprintf(msg, sizeof(msg), "IPC 对端进程非 root, 拒绝发送写指令: %s", socket_path);
-      return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, socket_path, "peer is not root");
+      return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, socket_path,
+                               "peer is not root");
     }
   }
 
@@ -917,6 +961,12 @@ int cmd_ipc_client(const char *socket_path, const char *payload_text, double tim
   sb_init(&send_sb);
   sb_append(&send_sb, payload_text);
   sb_append_char(&send_sb, '\n');
+  if (send_sb.oom || send_sb.data == NULL) {
+    sb_free(&send_sb);
+    close(fd);
+    return print_client_fail("DAEMON_FAILED", "ipc_unavailable",
+                             "发送本地守护 IPC 请求失败 (内存不足)", socket_path, "out of memory");
+  }
   bool write_ok = send_all_deadline(fd, send_sb.data, send_sb.len, deadline);
   int write_errno = errno;
   sb_free(&send_sb);
@@ -927,7 +977,8 @@ int cmd_ipc_client(const char *socket_path, const char *payload_text, double tim
     double rem = deadline - fan_monotonic_sec();
     if (rem <= 0.0) {
       close(fd);
-      return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "本地守护 IPC 响应超时", socket_path, "timeout");
+      return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "本地守护 IPC 响应超时",
+                               socket_path, "timeout");
     }
     struct pollfd pfd = {fd, POLLIN, 0};
     int ms = (int)(rem * 1000.0);
@@ -939,7 +990,8 @@ int cmd_ipc_client(const char *socket_path, const char *payload_text, double tim
     }
     if (pr == 0) {
       close(fd);
-      return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "本地守护 IPC 响应超时", socket_path, "timeout");
+      return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "本地守护 IPC 响应超时",
+                               socket_path, "timeout");
     }
     ssize_t n = recv(fd, rbuf + rtotal, sizeof(rbuf) - 1 - rtotal, 0);
     if (n < 0) {
@@ -957,9 +1009,11 @@ int cmd_ipc_client(const char *socket_path, const char *payload_text, double tim
   if (nl != NULL) *nl = '\0';
   if (rbuf[0] == '\0') {
     if (!write_ok) {
-      return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "发送本地守护 IPC 请求失败", socket_path, strerror(write_errno));
+      return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "发送本地守护 IPC 请求失败",
+                               socket_path, strerror(write_errno));
     }
-    return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "本地守护 IPC 返回为空", socket_path, "empty response");
+    return print_client_fail("DAEMON_FAILED", "ipc_unavailable", "本地守护 IPC 返回为空",
+                             socket_path, "empty response");
   }
   fwrite(rbuf, 1, strlen(rbuf), stdout);
   return 0;

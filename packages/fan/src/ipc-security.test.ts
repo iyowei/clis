@@ -237,6 +237,30 @@ describe('本地守护 IPC 服务端白名单、状态与对端认证对抗', ()
               updates: { '0': { mode: 'auto' } },
             })}\n`,
           },
+          {
+            name: 'updates 键含前导空格 (" 0")',
+            raw: `${JSON.stringify({
+              v: 1,
+              op: 'mutate',
+              requests: [{ kind: 'auto', fanIndex: 0 }],
+              persist: true,
+              updates: { ' 0': { mode: 'auto' } },
+            })}\n`,
+          },
+          {
+            name: 'updates 键含前导零 ("00")',
+            raw: `${JSON.stringify({
+              v: 1,
+              op: 'mutate',
+              requests: [{ kind: 'auto', fanIndex: 0 }],
+              persist: true,
+              updates: { '00': { mode: 'auto' } },
+            })}\n`,
+          },
+          {
+            name: 'JSON 字符串注入 \\u0000',
+            raw: '{"v":1,"op":"ping\\u0000extra"}\n',
+          },
           { name: '非法 JSON 截断帧', raw: '{not-valid-json\n' },
           { name: '空帧', raw: '__EMPTY__' },
           {

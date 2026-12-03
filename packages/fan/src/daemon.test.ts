@@ -203,7 +203,11 @@ describe('旧版 Python fan-daemon.py 无损迁移与原生安装/卸载沙箱',
       const logPath = join(dir, 'iyowei-fan.log');
       const stubLaunchctl = join(dir, 'stub-launchctl');
 
-      writeFileSync(stubLaunchctl, '#!/bin/sh\nexit 0\n', 'utf8');
+      writeFileSync(
+        stubLaunchctl,
+        '#!/bin/sh\nif [ "$1" = "print" ]; then exit 113; fi\nexit 0\n',
+        'utf8',
+      );
       chmodSync(stubLaunchctl, 0o755);
 
       const ws = spawnSync(

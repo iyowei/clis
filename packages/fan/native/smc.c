@@ -79,9 +79,8 @@ _Static_assert(offsetof(smc_key_data_t, data32) == 44, "data32 offset must be 44
 _Static_assert(offsetof(smc_key_data_t, bytes) == 48, "bytes offset must be 48");
 
 static const char *const SMC_DIE_TEMP_KEYS[] = {
-    "Tp00", "Tp01", "Tp04", "Tp05", "Tp08", "Tp09", "Tp0C", "Tp0D",
-    "Te00", "Te04", "Te05", "Tg00", "Tg04", "Tg05", "Tg08", "Tg0C",
-    "Tg0D", "TC0D", "TC0E", "TC0F", "TC0P", "TC1C", "TG0D", "TG0P",
+    "Tp00", "Tp01", "Tp04", "Tp05", "Tp08", "Tp09", "Tp0C", "Tp0D", "Te00", "Te04", "Te05", "Tg00",
+    "Tg04", "Tg05", "Tg08", "Tg0C", "Tg0D", "TC0D", "TC0E", "TC0F", "TC0P", "TC1C", "TG0D", "TG0P",
 };
 #define SMC_DIE_TEMP_KEY_COUNT (sizeof(SMC_DIE_TEMP_KEYS) / sizeof(SMC_DIE_TEMP_KEYS[0]))
 
@@ -106,10 +105,8 @@ void fan_sleep_sec(double sec) {
 }
 
 uint32_t smc_fourcc(const char *k) {
-  return ((uint32_t)(uint8_t)k[0] << 24) |
-         ((uint32_t)(uint8_t)k[1] << 16) |
-         ((uint32_t)(uint8_t)k[2] << 8) |
-         ((uint32_t)(uint8_t)k[3]);
+  return ((uint32_t)(uint8_t)k[0] << 24) | ((uint32_t)(uint8_t)k[1] << 16) |
+         ((uint32_t)(uint8_t)k[2] << 8) | ((uint32_t)(uint8_t)k[3]);
 }
 
 void smc_unfourcc(uint32_t v, char out[5]) {
@@ -126,7 +123,8 @@ int smc_open(io_connect_t *out_conn, char *err_buf, size_t err_cap) {
 #endif
   CFMutableDictionaryRef matching = IOServiceMatching("AppleSMC");
   if (matching == NULL) {
-    if (err_buf != NULL && err_cap > 0) snprintf(err_buf, err_cap, "IOServiceMatching(AppleSMC) failed");
+    if (err_buf != NULL && err_cap > 0)
+      snprintf(err_buf, err_cap, "IOServiceMatching(AppleSMC) failed");
     return 2;
   }
   io_service_t svc = IOServiceGetMatchingService(0, matching);
@@ -157,7 +155,8 @@ void smc_close(io_connect_t conn) {
   if (conn != 0) IOServiceClose(conn);
 }
 
-static bool smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_key_data_t *out, char *err_buf, size_t err_cap) {
+static bool smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_key_data_t *out,
+                         char *err_buf, size_t err_cap) {
 #ifdef FAN_TEST_BUILD
   if (g_test_smc_call_raw != NULL) {
     memset(out, 0, sizeof(*out));
@@ -166,8 +165,8 @@ static bool smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_key_d
 #endif
   memset(out, 0, sizeof(*out));
   size_t out_sz = sizeof(*out);
-  kern_return_t kr = IOConnectCallStructMethod(
-      conn, K_SMC_HANDLE_YIELD, inp, sizeof(*inp), out, &out_sz);
+  kern_return_t kr =
+      IOConnectCallStructMethod(conn, K_SMC_HANDLE_YIELD, inp, sizeof(*inp), out, &out_sz);
   if (kr != KERN_SUCCESS) {
     if (err_buf != NULL && err_cap > 0) {
       snprintf(err_buf, err_cap, "IOConnectCallStructMethod failed: 0x%x", (unsigned)kr);
@@ -177,14 +176,16 @@ static bool smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_key_d
   return true;
 }
 
-static bool smc_key_info_opt(io_connect_t conn, const char *k, char dt_out[5], uint32_t *sz_out, char *err_buf, size_t err_cap) {
+static bool smc_key_info_opt(io_connect_t conn, const char *k, char dt_out[5], uint32_t *sz_out,
+                             char *err_buf, size_t err_cap) {
   smc_key_data_t inp;
   memset(&inp, 0, sizeof(inp));
   inp.key = smc_fourcc(k);
   inp.data8 = K_SMC_GET_KEY_INFO;
   smc_key_data_t out;
   if (!smc_call_raw(conn, &inp, &out, err_buf, err_cap)) return false;
-  if (out.result == K_SMC_KEY_NOT_FOUND || out.key_info.data_size == 0 || out.key_info.data_size > 32) {
+  if (out.result == K_SMC_KEY_NOT_FOUND || out.key_info.data_size == 0 ||
+      out.key_info.data_size > 32) {
     return false;
   }
   if (out.result != 0) {
@@ -198,10 +199,27 @@ static bool smc_key_info_opt(io_connect_t conn, const char *k, char dt_out[5], u
   return true;
 }
 
-static bool decode_smc_bytes(const char *k, const char *dt, uint32_t sz, const uint8_t *raw, double *out_val, char *err_buf, size_t err_cap) {
+static const atomic_bool *g_smc_abort_flag = NULL;
+
+void smc_set_abort_flag(const atomic_bool *flag) {
+  g_smc_abort_flag = flag;
+}
+
+static bool smc_is_aborted(void) {
+  return g_smc_abort_flag != NULL && atomic_load(g_smc_abort_flag);
+}
+
+static bool decode_smc_bytes(const char *k, const char *dt, uint32_t sz, const uint8_t *raw,
+                             double *out_val, char *err_buf, size_t err_cap) {
   if (strcmp(dt, "flt ") == 0 && sz == 4) {
     float f = 0.0f;
     memcpy(&f, raw, 4);
+    if (!isfinite(f)) {
+      if (err_buf != NULL && err_cap > 0) {
+        snprintf(err_buf, err_cap, "Non-finite SMC float value for key=%s", k);
+      }
+      return false;
+    }
     *out_val = (double)f;
     return true;
   }
@@ -219,13 +237,16 @@ static bool decode_smc_bytes(const char *k, const char *dt, uint32_t sz, const u
     *out_val = (double)raw[0];
     return true;
   }
-  if ((strcmp(dt, "ui16") == 0 || strcmp(dt, "hex_") == 0 || strcmp(dt, "{fds") == 0 || strcmp(dt, "[ui8") == 0) && (sz == 1 || sz == 2)) {
+  if ((strcmp(dt, "ui16") == 0 || strcmp(dt, "hex_") == 0 || strcmp(dt, "{fds") == 0 ||
+       strcmp(dt, "[ui8") == 0) &&
+      (sz == 1 || sz == 2)) {
     uint32_t u = (sz == 1) ? raw[0] : (uint32_t)(((uint32_t)raw[0] << 8) | raw[1]);
     *out_val = (double)u;
     return true;
   }
   if (strcmp(dt, "ui32") == 0 && sz == 4) {
-    uint32_t u = ((uint32_t)raw[0] << 24) | ((uint32_t)raw[1] << 16) | ((uint32_t)raw[2] << 8) | raw[3];
+    uint32_t u =
+        ((uint32_t)raw[0] << 24) | ((uint32_t)raw[1] << 16) | ((uint32_t)raw[2] << 8) | raw[3];
     *out_val = (double)u;
     return true;
   }
@@ -235,7 +256,8 @@ static bool decode_smc_bytes(const char *k, const char *dt, uint32_t sz, const u
   return false;
 }
 
-static bool encode_smc_bytes(const char *k, const char *dt, uint32_t sz, double val, uint8_t out_bytes[32], char *err_buf, size_t err_cap) {
+static bool encode_smc_bytes(const char *k, const char *dt, uint32_t sz, double val,
+                             uint8_t out_bytes[32], char *err_buf, size_t err_cap) {
   memset(out_bytes, 0, 32);
   if (strcmp(dt, "flt ") == 0 && sz == 4) {
     float f = (float)val;
@@ -262,7 +284,9 @@ static bool encode_smc_bytes(const char *k, const char *dt, uint32_t sz, double 
     out_bytes[0] = (uint8_t)((long long)val & 0xFF);
     return true;
   }
-  if ((strcmp(dt, "ui16") == 0 || strcmp(dt, "hex_") == 0 || strcmp(dt, "{fds") == 0 || strcmp(dt, "[ui8") == 0) && (sz == 1 || sz == 2)) {
+  if ((strcmp(dt, "ui16") == 0 || strcmp(dt, "hex_") == 0 || strcmp(dt, "{fds") == 0 ||
+       strcmp(dt, "[ui8") == 0) &&
+      (sz == 1 || sz == 2)) {
     uint32_t u = (uint32_t)((long long)val);
     if (sz == 1) {
       out_bytes[0] = (uint8_t)(u & 0xFFu);
@@ -301,7 +325,8 @@ bool smc_read_key_opt(io_connect_t conn, const char *key, double *out_val) {
   return decode_smc_bytes(key, dt, sz, out.bytes, out_val, NULL, 0);
 }
 
-bool smc_read_key(io_connect_t conn, const char *key, double *out_val, char *err_buf, size_t err_cap) {
+bool smc_read_key(io_connect_t conn, const char *key, double *out_val, char *err_buf,
+                  size_t err_cap) {
   char dt[5];
   uint32_t sz = 0;
   if (!smc_key_info_opt(conn, key, dt, &sz, err_buf, err_cap)) {
@@ -364,9 +389,9 @@ int smc_read_fan_count(io_connect_t conn) {
 static bool resolve_mode_key(io_connect_t conn, int idx, char out_key[8]) {
   char dt[5];
   uint32_t sz = 0;
-  snprintf(out_key, 8, "F%dmd", idx);
+  snprintf(out_key, 8, "F%Xmd", idx);
   if (smc_key_info_opt(conn, out_key, dt, &sz, NULL, 0)) return true;
-  snprintf(out_key, 8, "F%dMd", idx);
+  snprintf(out_key, 8, "F%XMd", idx);
   if (smc_key_info_opt(conn, out_key, dt, &sz, NULL, 0)) return true;
   out_key[0] = '\0';
   return false;
@@ -385,11 +410,14 @@ bool smc_is_fan_manual(io_connect_t conn, int idx) {
   return false;
 }
 
-static bool wait_direct_mode_manual(io_connect_t conn, const char *mk, double timeout_sec, char *err_buf, size_t err_cap) {
+static bool wait_direct_mode_manual(io_connect_t conn, const char *mk, double timeout_sec,
+                                    char *err_buf, size_t err_cap) {
   double deadline = fan_monotonic_sec() + timeout_sec;
   while (fan_monotonic_sec() < deadline) {
+    if (smc_is_aborted()) return false;
     if (!smc_write_key(conn, mk, 1.0, err_buf, err_cap)) return false;
     for (int i = 0; i < 5; i++) {
+      if (smc_is_aborted()) return false;
       double cur = 0.0;
       if (smc_read_key_opt(conn, mk, &cur) && (int)cur == 1) {
         fan_sleep_sec(SMC_MODE_STABILIZE_SEC);
@@ -405,7 +433,8 @@ static bool wait_direct_mode_manual(io_connect_t conn, const char *mk, double ti
   return false;
 }
 
-static bool unlock_and_write_mode_manual(io_connect_t conn, const char *mk, char *err_buf, size_t err_cap) {
+static bool unlock_and_write_mode_manual(io_connect_t conn, const char *mk, char *err_buf,
+                                         size_t err_cap) {
   char dt[5];
   uint32_t sz = 0;
   if (!smc_key_info_opt(conn, "Ftst", dt, &sz, NULL, 0)) return false;
@@ -413,6 +442,11 @@ static bool unlock_and_write_mode_manual(io_connect_t conn, const char *mk, char
   double deadline = fan_monotonic_sec() + 8.0;
   char last_err[256] = {0};
   while (fan_monotonic_sec() < deadline) {
+    if (smc_is_aborted()) {
+      if (err_buf != NULL && err_cap > 0)
+        snprintf(err_buf, err_cap, "SMC unlock aborted for power/shutdown");
+      return false;
+    }
     char tmp_err[256] = {0};
     if (smc_write_key(conn, mk, 1.0, tmp_err, sizeof(tmp_err))) {
       double cur = 0.0;
@@ -469,8 +503,9 @@ bool smc_set_fan_mode(io_connect_t conn, int idx, bool manual, char *err_buf, si
           } else {
             double after = -1.0;
             bool ok_after = smc_read_key_opt(conn, mk, &after);
-            snprintf(err_buf, err_cap, "SMC failed to switch %s to manual mode for fan %d (readback=%s%.0f)",
-                     mk, idx, ok_after ? "" : "none/", ok_after ? after : 0.0);
+            snprintf(err_buf, err_cap,
+                     "SMC failed to switch %s to manual mode for fan %d (readback=%s%.0f)", mk, idx,
+                     ok_after ? "" : "none/", ok_after ? after : 0.0);
           }
         }
         return false;
@@ -482,7 +517,8 @@ bool smc_set_fan_mode(io_connect_t conn, int idx, bool manual, char *err_buf, si
       return smc_write_key(conn, "FS! ", (double)(((int)mask) | (1 << idx)), err_buf, err_cap);
     }
     if (err_buf != NULL && err_cap > 0) {
-      snprintf(err_buf, err_cap, "SMC fan mode key not found for fan %d (tried F%dmd, F%dMd, FS! )", idx, idx, idx);
+      snprintf(err_buf, err_cap, "SMC fan mode key not found for fan %d (tried F%dmd, F%dMd, FS! )",
+               idx, idx, idx);
     }
     return false;
   }
@@ -511,7 +547,8 @@ bool smc_set_fan_mode(io_connect_t conn, int idx, bool manual, char *err_buf, si
   }
   if (!handled) {
     if (err_buf != NULL && err_cap > 0) {
-      snprintf(err_buf, err_cap, "SMC fan mode key not found for fan %d (tried F%dmd, F%dMd, FS! )", idx, idx, idx);
+      snprintf(err_buf, err_cap, "SMC fan mode key not found for fan %d (tried F%dmd, F%dMd, FS! )",
+               idx, idx, idx);
     }
     return false;
   }
@@ -531,16 +568,17 @@ void smc_sync_ftst_if_all_auto(io_connect_t conn, int count) {
   }
 }
 
-bool smc_read_fan_snapshot(io_connect_t conn, int idx, smc_fan_snapshot_t *out, char *err_buf, size_t err_cap) {
+bool smc_read_fan_snapshot(io_connect_t conn, int idx, smc_fan_snapshot_t *out, char *err_buf,
+                           size_t err_cap) {
   char key[8];
   double mn = 0.0, mx = 0.0, ac = 0.0, tg = 0.0;
-  snprintf(key, sizeof(key), "F%dMn", idx);
+  snprintf(key, sizeof(key), "F%XMn", idx);
   if (!smc_read_key(conn, key, &mn, err_buf, err_cap)) return false;
-  snprintf(key, sizeof(key), "F%dMx", idx);
+  snprintf(key, sizeof(key), "F%XMx", idx);
   if (!smc_read_key(conn, key, &mx, err_buf, err_cap)) return false;
-  snprintf(key, sizeof(key), "F%dAc", idx);
+  snprintf(key, sizeof(key), "F%XAc", idx);
   if (!smc_read_key(conn, key, &ac, err_buf, err_cap)) return false;
-  snprintf(key, sizeof(key), "F%dTg", idx);
+  snprintf(key, sizeof(key), "F%XTg", idx);
   if (!smc_read_key_opt(conn, key, &tg)) tg = ac;
   bool manual = smc_is_fan_manual(conn, idx);
   double span = mx - mn;
@@ -560,9 +598,11 @@ bool smc_read_fan_snapshot(io_connect_t conn, int idx, smc_fan_snapshot_t *out, 
   return true;
 }
 
-void smc_wait_state(io_connect_t conn, int idx, bool manual, bool has_target, double target_rpm, double timeout_sec) {
+void smc_wait_state(io_connect_t conn, int idx, bool manual, bool has_target, double target_rpm,
+                    double timeout_sec) {
   double deadline = fan_monotonic_sec() + timeout_sec;
   while (fan_monotonic_sec() < deadline) {
+    if (smc_is_aborted()) return;
     smc_fan_snapshot_t snap;
     if (smc_read_fan_snapshot(conn, idx, &snap, NULL, 0)) {
       if (snap.is_manual == manual && (!has_target || fabs(snap.target_rpm - target_rpm) < 5.0)) {
@@ -573,7 +613,8 @@ void smc_wait_state(io_connect_t conn, int idx, bool manual, bool has_target, do
   }
 }
 
-bool smc_apply_writes(io_connect_t conn, const smc_write_req_t *reqs, size_t count, char *err_buf, size_t err_cap) {
+bool smc_apply_writes(io_connect_t conn, const smc_write_req_t *reqs, size_t count, char *err_buf,
+                      size_t err_cap) {
   int fan_count = smc_read_fan_count(conn);
   bool saw_auto = false;
   for (size_t i = 0; i < count; i++) {
@@ -584,7 +625,7 @@ bool smc_apply_writes(io_connect_t conn, const smc_write_req_t *reqs, size_t cou
       smc_wait_state(conn, idx, false, false, 0.0, 1.0);
     } else {
       char key[8];
-      snprintf(key, sizeof(key), "F%dTg", idx);
+      snprintf(key, sizeof(key), "F%XTg", idx);
       if (!smc_set_fan_mode(conn, idx, true, err_buf, err_cap)) return false;
       if (!smc_write_key(conn, key, reqs[i].target_rpm, err_buf, err_cap)) return false;
       smc_wait_state(conn, idx, true, true, reqs[i].target_rpm, 1.0);
@@ -600,8 +641,14 @@ void smc_release_all_manual(io_connect_t conn, char *summary_buf, size_t summary
   size_t pos = 0;
   for (int idx = 0; idx < count; idx++) {
     if (smc_is_fan_manual(conn, idx)) {
-      if (smc_set_fan_mode(conn, idx, false, NULL, 0) && summary_buf != NULL && pos + 16 < summary_cap) {
-        pos += (size_t)snprintf(summary_buf + pos, summary_cap - pos, "%sF%d=auto", pos > 0 ? ", " : "", idx);
+      if (smc_set_fan_mode(conn, idx, false, NULL, 0) && summary_buf != NULL &&
+          pos + 16 < summary_cap) {
+        int written =
+            snprintf(summary_buf + pos, summary_cap - pos, "%sF%d=auto", pos > 0 ? ", " : "", idx);
+        if (written > 0) {
+          size_t adv = (size_t)written;
+          pos = (adv < summary_cap - pos) ? (pos + adv) : (summary_cap - 1);
+        }
       }
     }
   }
@@ -857,7 +904,8 @@ int cmd_smc(const char *json_payload) {
       const json_val_t *item = arr->u.arr.items[i];
       int64_t idx = -1;
       const char *kind = json_as_str(json_obj_get(item, "kind"));
-      if (!json_as_int64(json_obj_get(item, "fanIndex"), &idx) || idx < 0 || idx >= SMC_MAX_FANS || kind == NULL) {
+      if (!json_as_int64(json_obj_get(item, "fanIndex"), &idx) || idx < 0 || idx >= SMC_MAX_FANS ||
+          kind == NULL) {
         fprintf(stderr, "Invalid SMC write request item\n");
         json_free(req);
         return 1;
@@ -892,13 +940,46 @@ int cmd_smc(const char *json_payload) {
     return open_rc;
   }
 
-  if (wcount > 0 && !smc_apply_writes(conn, wreqs, wcount, err, sizeof(err))) {
-    smc_close(conn);
-    fprintf(stderr, "%s\n", err);
-    return 1;
+  int fcount = smc_read_fan_count(conn);
+  if (wcount > 0) {
+    smc_write_req_t bounded[SMC_MAX_FANS];
+    smc_write_req_t prev[SMC_MAX_FANS];
+    for (size_t i = 0; i < wcount; i++) {
+      int idx = wreqs[i].fan_index;
+      if (idx < 0 || idx >= fcount) {
+        smc_close(conn);
+        fprintf(stderr, "Invalid fan index %d (available: 0..%d)\n", idx,
+                fcount > 0 ? fcount - 1 : 0);
+        return 1;
+      }
+      smc_fan_snapshot_t psnap;
+      if (!smc_read_fan_snapshot(conn, idx, &psnap, err, sizeof(err))) {
+        smc_close(conn);
+        fprintf(stderr, "%s\n", err);
+        return 1;
+      }
+      prev[i].fan_index = idx;
+      prev[i].is_manual = psnap.is_manual;
+      prev[i].target_rpm = psnap.target_rpm;
+      bounded[i] = wreqs[i];
+      if (wreqs[i].is_manual) {
+        double mn = psnap.min_rpm, mx = psnap.max_rpm, rpm = wreqs[i].target_rpm;
+        if (rpm < mn - 1.0 || rpm > mx + 1.0) {
+          smc_close(conn);
+          fprintf(stderr, "Target RPM %.0f out of allowed range %.0f-%.0f\n", rpm, mn, mx);
+          return 1;
+        }
+        bounded[i].target_rpm = rpm < mn ? mn : (rpm > mx ? mx : rpm);
+      }
+    }
+    if (!smc_apply_writes(conn, bounded, wcount, err, sizeof(err))) {
+      (void)smc_apply_writes(conn, prev, wcount, NULL, 0);
+      smc_close(conn);
+      fprintf(stderr, "%s\n", err);
+      return 1;
+    }
   }
 
-  int fcount = smc_read_fan_count(conn);
   smc_fan_snapshot_t snaps[SMC_MAX_FANS];
   for (int i = 0; i < fcount; i++) {
     if (!smc_read_fan_snapshot(conn, i, &snaps[i], err, sizeof(err))) {

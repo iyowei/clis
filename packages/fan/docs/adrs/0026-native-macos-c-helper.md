@@ -32,16 +32,16 @@
 
 1. **纯 C11 Universal Mach-O 助手 (`fan-helper`, `arm64 + x86_64`)**:
    - 在 `packages/fan/native/` 以零第三方依赖 C11 实现 6 个内聚模块 (`json_mini`、`smc`、`state_fs`、`thermal`、`ipc`、`daemon`) 与 `main.c`, 仅链接 macOS 系统 `IOKit.framework`、`CoreFoundation.framework` 与 `libpthread`;
-   - 经 `packages/fan/scripts/build-native.ts` 以 `-std=c11 -O2 -Wall -Wextra -Werror -mmacosx-version-min=12.0 -arch arm64 -arch x86_64` 编译并 `strip -x`, 产出约 220 KB 的 Universal 二进制 `packages/fan/native/bin/fan-helper`, 同目录记录源码与产物 SHA-256 清单 `fan-helper.meta.json`;
+   - 经 `packages/fan/scripts/build-native.ts` 以 `-std=c11 -O2 -Wall -Wextra -Werror -mmacosx-version-min=12.0 -arch arm64 -arch x86_64` 编译、`strip -x` 并执行 `codesign --force --sign -` 与 `codesign --verify --strict` 双架构 ad-hoc 验签, 产出约 250 KB 的 Universal 二进制 `packages/fan/native/bin/fan-helper`, 同目录记录源码与产物 SHA-256 清单 `fan-helper.meta.json`;
    - `packages/fan/scripts/build.ts` 与 `packages/fan-cli/scripts/sync-assets.ts` 在构建期跨平台校验 SHA-256 一致性 (防修改 C 源码漏重编) 并拷贝至各自 `assets/bin/fan-helper` (`0755`) 随 npm tarball 离线分发; 运行期由 `resolveNativeHelperPath()` 按 `import.meta.url` 向上解析 (不读不受信任环境变量, 封闭 `sudo` 边界)。
 2. **协议与存量守护零停机无损迁移**:
    - 保持 `state.json` (`v1`) 与本地 Unix Domain Socket IPC (`v=1`, `root:admin 0660`, `getpeereid` 双向验真, 16 KiB 限额, 2.0s 防 Slowloris 截止时间) 线协议 100% 向后兼容;
    - `LaunchDaemon` 路径升级为 `/Library/Application Support/iyowei-fan/fan-helper` (`0555`, `root:wheel`), plist 直接以 `[fan-helper, 'daemon', '--state', ..., '--socket', ...]` 启动;
-   - `getPersistDaemonStatus()` 兼容识别旧版 `fan-daemon.py` 安装态, `ensurePersistDaemon()` 在检测到二进制/plist 不一致或存在遗留 `fan-daemon.py` 时自动触发 `install-daemon` 原子部署 `fan-helper`、清理 `fan-daemon.py` 并重载 `com.iyowei.fan` (`action: 'updated'`);
-   - 存量用户执行 `fan update` 时, 旧版 CLI 的 `syncInstalledDaemonAfterUpdate` 拉起刚装好的新版 `fan persist sync --json` 自动完成切换; 即便用户走 `brew upgrade` / `npm i -g` 或跳过当次 `sudo`, 新版 C IPC 客户端仍可直连运行中的旧守护, 下次持久化调速或 `fan persist sync` 自动收口。
+   - `getPersistDaemonStatus()` 兼容识别旧版 `fan-daemon.py` 安装态, `ensurePersistDaemon()` 在检测到二进制/plist 不一致或存在遗留 `fan-daemon.py` 时经 `onBeforeElevate` 提前告知用户并自动触发 `install-daemon` 原子部署 `fan-helper`, 先 `launchctl bootout` 并轮询 `launchctl print` 等待旧守护彻底退出后再写入新 plist、`launchctl enable` 与带指数退避重试的 `launchctl bootstrap` (失败时回滚并重新拉起旧 plist, 仅成功后才删除旧版 `fan-daemon.py`);
+   - 存量用户执行 `fan update` 时, 旧版 CLI 的 `syncInstalledDaemonAfterUpdate` 拉起刚装好的新版 `fan persist sync --json` 自动完成切换; 即便用户走 `brew upgrade` / `npm i -g` 或某次预同步失败, 新版 C IPC 客户端仍可直连运行中的旧守护完成当次调速并在面板底部给出 `DAEMON_SYNC_FAILED` 温和提示, 下次持久化调速或 `fan persist sync` 自动收口。
 3. **测试与质量门禁**:
    - 跨平台 (Linux / Windows / macOS) 均校验 `verifyNativeHelperIntegrity()` 与 TS 传输/状态/守护/IPC 契约;
-   - macOS 上以 `-DFAN_TEST_BUILD -Wall -Wextra -Werror` 编译独立测试驱动 `native/tests/test_harness.c` (生产二进制零测试桩), 完整回归 5 代 SMC 协议矩阵 (M5 `F*md` / M1-M2 `F*Md` / M3-M4 `Ftst` / Intel `FS! ` + `fpe2` / 无风扇 Air)、电源状态机 (USB-C FullWake / DarkWake / 合盖 / SIGTERM)、保底下限温控闭环 (含 `Tf06` 免疫与 4 次失温 fail-safe) 及 14 类 IPC 对抗攻击与 EPIPE 场景。
+   - macOS 上以 `-DFAN_TEST_BUILD -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer` 编译独立测试驱动 `native/tests/test_harness.c` (生产二进制零测试桩), 并另行全量编译含 `main.c` 在内的全部生产源码运行 ASan/UBSan `self-test` 做源码溯源验真, 完整回归 5 代 SMC 协议矩阵 (M5 `F*md` / M1-M2 `F*Md` / M3-M4 `Ftst` / Intel `FS! ` + `fpe2` / 无风扇 Air)、电源状态机 (USB-C FullWake / DarkWake / 合盖 / SIGTERM)、保底下限温控闭环 (含 `Tf06` 免疫与 4 次失温 fail-safe)、`launchctl bootstrap` 错误码 5 重试与回滚、以及 IPC 对抗攻击与 EPIPE 场景。
 
 ## 后果与权衡取舍 (Consequences & Trade-offs)
 

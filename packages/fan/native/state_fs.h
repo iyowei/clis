@@ -47,19 +47,26 @@ bool path_is_symlink(const char *path);
 bool path_has_symlink_ancestor(const char *path, char *bad_path, size_t bad_cap);
 bool parent_or_self_is_symlink(const char *path);
 bool ensure_dir_secure(const char *dir, mode_t mode, char *err_buf, size_t err_cap);
-bool atomic_write_bytes(const char *path, const void *buf, size_t len, mode_t mode, char *err_buf, size_t err_cap);
+bool atomic_write_bytes(const char *path, const void *buf, size_t len, mode_t mode, char *err_buf,
+                        size_t err_cap);
 bool stat_mtime_ns(const char *path, int64_t *out_ns);
 
 bool parse_persisted_entry_json(const json_val_t *v, fan_persisted_entry_t *out);
 bool state_entry_equal(const fan_persisted_entry_t *a, const fan_persisted_entry_t *b);
-bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out, bool *out_exists, char *err_code, size_t err_code_cap, char *err_msg, size_t err_msg_cap);
+bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out, bool *out_exists,
+                             char *err_code, size_t err_code_cap, char *err_msg,
+                             size_t err_msg_cap);
 void serialize_persisted_state(const fan_persisted_state_t *st, strbuf_t *sb, bool pretty);
-bool write_persisted_state_atomic(const char *state_path, const fan_persisted_state_t *st, char *err_buf, size_t err_cap);
+bool write_persisted_state_atomic(const char *state_path, const fan_persisted_state_t *st,
+                                  char *err_buf, size_t err_cap);
 void format_utc_iso8601(char out[64]);
 
 /* CLI subcommands */
 int cmd_write_state(const char *state_path, const char *content);
-int cmd_install_daemon(const char *plist_path, const char *plist_body, const char *dest_helper_path, const char *label, const char *launchctl_bin);
-int cmd_uninstall_daemon(const char *plist_path, const char *dest_helper_path, const char *label, const char *launchctl_bin, const char *socket_path, bool purge, const char *state_path, const char *log_path);
+int cmd_install_daemon(const char *plist_path, const char *plist_body, const char *dest_helper_path,
+                       const char *label, const char *launchctl_bin);
+int cmd_uninstall_daemon(const char *plist_path, const char *dest_helper_path, const char *label,
+                         const char *launchctl_bin, const char *socket_path, bool purge,
+                         const char *state_path, const char *log_path);
 
 #endif

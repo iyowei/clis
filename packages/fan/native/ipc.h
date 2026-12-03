@@ -36,10 +36,14 @@ extern void (*g_test_ipc_on_dispatch)(void *ud);
 extern void *g_test_ipc_on_dispatch_ud;
 #endif
 
-bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *state_path, thermal_state_t *thermal, pthread_mutex_t *smc_lock, atomic_bool *stop_flag, char *err_buf, size_t err_cap);
+bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *state_path,
+                      thermal_state_t *thermal, pthread_mutex_t *smc_lock, atomic_bool *stop_flag,
+                      char *err_buf, size_t err_cap);
 void ipc_server_stop(ipc_server_t *srv);
 
-/* CLI subcommand: `fan-helper ipc-client <socket-path> <json-payload> <timeout-ms> <require-root:0|1>` */
-int cmd_ipc_client(const char *socket_path, const char *payload_text, double timeout_ms, bool require_root);
+/* CLI subcommand: `fan-helper ipc-client <socket-path> <json-payload> <timeout-ms>
+ * <require-root:0|1>` */
+int cmd_ipc_client(const char *socket_path, const char *payload_text, double timeout_ms,
+                   bool require_root);
 
 #endif

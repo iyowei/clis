@@ -8,9 +8,9 @@
 int cmd_daemon(const char *state_path, const char *socket_path);
 
 #ifdef FAN_TEST_BUILD
+#include "thermal.h"
 #include <IOKit/IOKitLib.h>
 #include <stdbool.h>
-#include "thermal.h"
 
 extern int (*g_test_read_pm_bool)(io_service_t pm_svc, const char *key_cstr);
 

@@ -43,28 +43,37 @@ static int run_self_test(void) {
   int64_t iv = 0;
   double dv = 0.0;
   if (!json_as_int64(json_obj_get(v, "v"), &iv) || iv != 1) return assert_fail("json_as_int64");
-  if (json_as_int64(json_obj_get(v, "rpm"), &iv)) return assert_fail("float must not parse as int64");
-  if (!json_as_double(json_obj_get(v, "rpm"), &dv) || fabs(dv - 3200.5) > 1e-6) return assert_fail("json_as_double");
+  if (json_as_int64(json_obj_get(v, "rpm"), &iv))
+    return assert_fail("float must not parse as int64");
+  if (!json_as_double(json_obj_get(v, "rpm"), &dv) || fabs(dv - 3200.5) > 1e-6)
+    return assert_fail("json_as_double");
   const char *sv = json_as_str(json_obj_get(v, "s"));
   if (sv == NULL || strcmp(sv, "hi\n\"ok\"") != 0) return assert_fail("json string escapes");
   json_free(v);
 
   /* 3. Thermal curve & EMA rising/falling + 4-miss fail-safe */
-  if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 65.0) != 2400) return assert_fail("boost at 65C");
-  if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 92.0) != 6000) return assert_fail("boost at 92C");
+  if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 65.0) != 2400)
+    return assert_fail("boost at 65C");
+  if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 92.0) != 6000)
+    return assert_fail("boost at 92C");
   int mid = compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 80.0);
   if (mid <= 2400 || mid >= 6000) return assert_fail("boost at 80C");
 
   thermal_state_t ts;
   thermal_state_init(&ts);
   double ema = 0.0;
-  if (!update_ema_temp(&ts, true, 50.0, &ema) || fabs(ema - 50.0) > 1e-6) return assert_fail("ema init");
-  if (!update_ema_temp(&ts, true, 70.0, &ema) || fabs(ema - 61.0) > 1e-6) return assert_fail("ema rise 0.55");
-  if (!update_ema_temp(&ts, true, 51.0, &ema) || fabs(ema - 58.5) > 1e-6) return assert_fail("ema fall 0.25");
+  if (!update_ema_temp(&ts, true, 50.0, &ema) || fabs(ema - 50.0) > 1e-6)
+    return assert_fail("ema init");
+  if (!update_ema_temp(&ts, true, 70.0, &ema) || fabs(ema - 61.0) > 1e-6)
+    return assert_fail("ema rise 0.55");
+  if (!update_ema_temp(&ts, true, 51.0, &ema) || fabs(ema - 58.5) > 1e-6)
+    return assert_fail("ema fall 0.25");
   for (int i = 0; i < 3; i++) {
-    if (!update_ema_temp(&ts, false, 0.0, &ema) || fabs(ema - 58.5) > 1e-6) return assert_fail("ema transient miss holds");
+    if (!update_ema_temp(&ts, false, 0.0, &ema) || fabs(ema - 58.5) > 1e-6)
+      return assert_fail("ema transient miss holds");
   }
-  if (update_ema_temp(&ts, false, 0.0, &ema)) return assert_fail("ema 4th miss must fail-safe to none");
+  if (update_ema_temp(&ts, false, 0.0, &ema))
+    return assert_fail("ema 4th miss must fail-safe to none");
 
   /* 4. Live Unix socket mock IPC server + client + anti-Slowloris + allowlist */
   char dir_tmpl[] = "/tmp/fan-helper-selftest-XXXXXX";
@@ -92,7 +101,9 @@ static int run_self_test(void) {
 
   const char *tests[] = {
       "{\"v\":1,\"op\":\"ping\"}\n",
-      "{\"v\":1,\"op\":\"mutate\",\"requests\":[{\"kind\":\"manual\",\"fanIndex\":0,\"targetRpm\":3200}],\"persist\":true,\"updates\":{\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":3200,\"strategy\":\"floor\"}}}\n",
+      "{\"v\":1,\"op\":\"mutate\",\"requests\":[{\"kind\":\"manual\",\"fanIndex\":0,\"targetRpm\":"
+      "3200}],\"persist\":true,\"updates\":{\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":"
+      "3200,\"strategy\":\"floor\"}}}\n",
       "{\"v\":1,\"op\":\"ping\",\"extra\":1}\n",
   };
   const char *expects[] = {
@@ -120,7 +131,8 @@ static int run_self_test(void) {
   /* Verify state.json was persisted atomically and validates */
   fan_persisted_state_t loaded;
   bool exists = false;
-  if (!read_and_validate_state(state_path, &loaded, &exists, NULL, 0, NULL, 0) || !exists || !loaded.present[0] || loaded.entries[0].mode != FAN_ENTRY_MANUAL) {
+  if (!read_and_validate_state(state_path, &loaded, &exists, NULL, 0, NULL, 0) || !exists ||
+      !loaded.present[0] || loaded.entries[0].mode != FAN_ENTRY_MANUAL) {
     ipc_server_stop(&srv);
     return assert_fail("persisted state verification");
   }
@@ -138,7 +150,9 @@ static int run_self_test(void) {
 int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
   if (argc < 2) {
-    fprintf(stderr, "Usage: fan-helper <smc|ipc-client|write-state|install-daemon|uninstall-daemon|daemon|self-test|version> ...\n");
+    fprintf(stderr, "Usage: fan-helper "
+                    "<smc|ipc-client|write-state|install-daemon|uninstall-daemon|daemon|self-test|"
+                    "version> ...\n");
     return 2;
   }
   const char *cmd = argv[1];
@@ -165,7 +179,8 @@ int main(int argc, char **argv) {
   }
   if (strcmp(cmd, "ipc-client") == 0) {
     if (argc != 6) {
-      fprintf(stderr, "Usage: fan-helper ipc-client <socket-path> <json-payload> <timeout-ms> <require-root:0|1>\n");
+      fprintf(stderr, "Usage: fan-helper ipc-client <socket-path> <json-payload> <timeout-ms> "
+                      "<require-root:0|1>\n");
       return 1;
     }
     return cmd_ipc_client(argv[2], argv[3], strtod(argv[4], NULL), strcmp(argv[5], "1") == 0);
@@ -179,20 +194,23 @@ int main(int argc, char **argv) {
   }
   if (strcmp(cmd, "install-daemon") == 0) {
     if (argc != 7) {
-      fprintf(stderr, "Usage: fan-helper install-daemon <plist-path> <plist-body> <dest-helper-path> <label> <launchctl-bin>\n");
+      fprintf(stderr, "Usage: fan-helper install-daemon <plist-path> <plist-body> "
+                      "<dest-helper-path> <label> <launchctl-bin>\n");
       return 1;
     }
     return cmd_install_daemon(argv[2], argv[3], argv[4], argv[5], argv[6]);
   }
   if (strcmp(cmd, "uninstall-daemon") == 0) {
     if (argc < 7) {
-      fprintf(stderr, "Usage: fan-helper uninstall-daemon <plist-path> <dest-helper-path> <label> <launchctl-bin> <socket-path> [purge:0|1] [state-path] [log-path]\n");
+      fprintf(stderr, "Usage: fan-helper uninstall-daemon <plist-path> <dest-helper-path> <label> "
+                      "<launchctl-bin> <socket-path> [purge:0|1] [state-path] [log-path]\n");
       return 1;
     }
     bool purge = (argc >= 8 && strcmp(argv[7], "1") == 0);
     const char *st_path = argc >= 9 ? argv[8] : "";
     const char *lg_path = argc >= 10 ? argv[9] : "";
-    return cmd_uninstall_daemon(argv[2], argv[3], argv[4], argv[5], argv[6], purge, st_path, lg_path);
+    return cmd_uninstall_daemon(argv[2], argv[3], argv[4], argv[5], argv[6], purge, st_path,
+                                lg_path);
   }
   if (strcmp(cmd, "daemon") == 0) {
     const char *st_path = "/Library/Application Support/iyowei-fan/state.json";
