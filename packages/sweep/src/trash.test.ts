@@ -2,7 +2,7 @@
  * 零依赖跨平台回收站 (`trash`) 专项测试:
  * - macOS: 桩测 `/usr/bin/trash -s` 与缺失降级 `/usr/bin/osascript` (argv 防注入, 不污染宿主机真实废纸篓);
  * - Linux: 纯 TS Freedesktop XDG Trash 真实文件系统实测 (files/ + info/*.trashinfo + 重名冲突 + EXDEV 清理);
- * - Windows: 纯桩测试 (仅经桩/逻辑测试, 未在 Windows 真机实测);
+ * - Windows: 确定性桩测试 (Windows 宿主机真机 PowerShell 回收站实测另见 `trash-platform.test.ts`);
  * - 红线 2 反证: 三端失败经 removeTargets / removeBatch / createSweeper().run() 断言磁盘原文件 100% 完好、绝不降级 rm。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -70,7 +70,7 @@ describe('trash 工具纯函数', () => {
       join('/home/u', '.local', 'share', 'Trash'),
     );
     expect(
-      resolveWindowsPowerShell({ SystemRoot: 'D:\\Windows' }, () => true),
+      resolveWindowsPowerShell({ SystemRoot: '  D:\\Windows  ' }, () => true),
     ).toBe('D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
     expect(resolveWindowsPowerShell({}, () => false)).toBeNull();
   });
@@ -264,7 +264,7 @@ describe('trash Linux XDG Trash (真实文件系统实测)', () => {
   });
 });
 
-describe('trash Windows 桩测试 (仅经桩/逻辑测试, 未在 Windows 真机实测)', () => {
+describe('trash Windows 桩测试 (真机实测见 trash-platform.test.ts)', () => {
   test('路径 >= 260 字符前置拦截, 零调用 PowerShell', async () => {
     let execCalled = false;
     const exact260 = `C:\\${'a'.repeat(WIN32_TRASH_MAX_PATH - 3)}`;

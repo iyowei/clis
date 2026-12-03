@@ -229,7 +229,13 @@ async function resolveTopDirTrash(
       const userSub = join(sharedRoot, String(uid));
       await deps.mkdir(userSub, { recursive: true, mode: 0o700 });
       const subStat = await deps.lstat(userSub);
-      if (!subStat.isSymbolicLink() && subStat.isDirectory()) {
+      const subOwnedByUser =
+        typeof subStat.uid !== 'number' || subStat.uid === uid;
+      if (
+        !subStat.isSymbolicLink() &&
+        subStat.isDirectory() &&
+        subOwnedByUser
+      ) {
         return userSub;
       }
     }
@@ -237,11 +243,15 @@ async function resolveTopDirTrash(
     // 管理员共享目录不存在或无权访问, 按规范回退 Method (2)
   }
 
-  // Method (2): 用户自建 $topdir/.Trash-$uid (0700, 严禁跟随软链)
+  // Method (2): 用户自建 $topdir/.Trash-$uid (0700, 严禁跟随软链或使用他人属主目录)
   const personalRoot = join(topDir, `.Trash-${uid}`);
   try {
     const existing = await deps.lstat(personalRoot);
-    if (existing.isSymbolicLink() || !existing.isDirectory()) return null;
+    const ownedByUser =
+      typeof existing.uid !== 'number' || existing.uid === uid;
+    if (existing.isSymbolicLink() || !existing.isDirectory() || !ownedByUser) {
+      return null;
+    }
     return personalRoot;
   } catch (error) {
     if ((error as { code?: string }).code !== 'ENOENT') return null;

@@ -110,6 +110,7 @@ export const defaultExecFile: TrashExecFn = (file, args, env) =>
         windowsHide: true,
         env: env ?? process.env,
         maxBuffer: 1024 * 1024,
+        timeout: 30_000,
       },
       (error, stdout, stderr) => {
         if (error !== null) {
@@ -181,7 +182,9 @@ async function trashMacos(
   }
 
   if (deps.existsSync(MACOS_TRASH_BIN)) {
-    const res = await deps.execFile(MACOS_TRASH_BIN, ['-s', target]);
+    // Apple /usr/bin/trash 将 "--" 当作字面文件名, 对以 "-" 开头的相对路径补 "./" 防误解析为旗标
+    const safeTarget = target.startsWith('-') ? `./${target}` : target;
+    const res = await deps.execFile(MACOS_TRASH_BIN, ['-s', safeTarget]);
     if (res.code === 0 && res.error === undefined) {
       return { ok: true, target, backend: 'macos-trash' };
     }
@@ -375,7 +378,7 @@ export function resolveWindowsPowerShell(
   env: NodeJS.ProcessEnv,
   existsSync: (path: string) => boolean,
 ): string | null {
-  const sysRoot = env.SystemRoot ?? env.WINDIR ?? 'C:\\Windows';
+  const sysRoot = env.SystemRoot?.trim() || env.WINDIR?.trim() || 'C:\\Windows';
   const builtin = win32.join(
     sysRoot,
     'System32',

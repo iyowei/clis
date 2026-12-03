@@ -111,9 +111,11 @@ export function compileNameMatcher(pattern: string): (name: string) => boolean {
   if (!pattern.includes('*') && !pattern.includes('?')) {
     return (name: string): boolean => name === pattern;
   }
+  // 折叠连续 '*' 防多次通配导致正则回溯放大
+  const collapsed = pattern.replace(/\*+/g, '*');
   let regexText = '^';
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!;
+  for (let i = 0; i < collapsed.length; i += 1) {
+    const ch = collapsed[i]!;
     if (ch === '*') {
       regexText += '.*';
     } else if (ch === '?') {
