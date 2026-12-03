@@ -14,6 +14,7 @@ EXPLICIT_INSTALLER_URL=""
 EXPLICIT_BUN_URL=""
 EXPLICIT_REGISTRY=""
 FROM_TARBALL=""
+TARBALL_SHA256=""
 EXPLICIT_NO_PATH=""
 UNINSTALL=0
 ASSUME_YES=0
@@ -74,6 +75,7 @@ Options:
   --bun-url <url>           Custom private Bun download URL (.zip URL / release dir / {file} template)
   --registry <url>          Custom npm registry URL for CLI & deps (default: https://registry.npmjs.org)
   --from-tarball <path|url> Skip registry and install from a local .tgz or direct tarball URL
+  --tarball-sha256 <hex>    Expected SHA-256 hex digest for --from-tarball package archive
   --no-path                 Skip PATH guidance output
   --uninstall               Uninstall the specified tool (delegates to `<cli> uninstall --yes` when available)
   --lang <zh|en>            Installer output language (default: auto from CLIS_LANG / LANG)
@@ -107,6 +109,7 @@ clis 统一一键安装脚本 (macOS / Linux)
   --bun-url <url>           自定义私有 Bun 运行时下载地址 (支持 .zip 完整直链 / Release 目录 / {file} 模板)
   --registry <url>          自定义 npm 软件源地址, 用于下载目标 CLI 及依赖 (默认: https://registry.npmjs.org)
   --from-tarball <path|url> 跳过 npm 源, 直接从本地 .tgz 文件或下载直链安装目标 CLI 压缩包 (如 npm pack 产物)
+  --tarball-sha256 <hex>    搭配 --from-tarball 校验外层压缩包的 SHA-256 十六进制摘要
   --no-path                 跳过 PATH 配置引导提示
   --uninstall               卸载指定工具 (优先委托 `<cli> uninstall --yes` 完整清理守护与配置)
   --lang <zh|en>            安装脚本界面语言 (默认按 CLIS_LANG / LANG 自动检测)
@@ -178,6 +181,15 @@ parse_args() {
         ;;
       --from-tarball=*)
         FROM_TARBALL="${1#--from-tarball=}"
+        shift
+        ;;
+      --tarball-sha256)
+        [ "$#" -ge 2 ] || die "--tarball-sha256 需要参数值"
+        TARBALL_SHA256="$2"
+        shift 2
+        ;;
+      --tarball-sha256=*)
+        TARBALL_SHA256="${1#--tarball-sha256=}"
         shift
         ;;
       --no-path)
@@ -454,10 +466,19 @@ replace_file_token() {
 
 validate_inputs() {
   if [ "$UNINSTALL" -eq 1 ]; then
-    if [ -n "$EXPLICIT_VERSION" ] || [ -n "$FROM_TARBALL" ] || [ -n "$EXPLICIT_BUN_URL" ] || [ -n "$EXPLICIT_REGISTRY" ]; then
-      die "参数冲突: --uninstall 仅用于卸载, 不能与 --version / --from-tarball / --bun-url / --registry 同时使用"
+    if [ -n "$EXPLICIT_VERSION" ] || [ -n "$FROM_TARBALL" ] || [ -n "$TARBALL_SHA256" ] || [ -n "$EXPLICIT_BUN_URL" ] || [ -n "$EXPLICIT_REGISTRY" ]; then
+      die "参数冲突: --uninstall 仅用于卸载, 不能与 --version / --from-tarball / --tarball-sha256 / --bun-url / --registry 同时使用"
     fi
     return 0
+  fi
+
+  if [ -n "$TARBALL_SHA256" ]; then
+    [ -n "$FROM_TARBALL" ] || die "参数冲突: --tarball-sha256 仅可配合 --from-tarball 使用"
+    TARBALL_SHA256=$(printf '%s' "$TARBALL_SHA256" | tr '[:upper:]' '[:lower:]')
+    case "$TARBALL_SHA256" in
+      *[!0-9a-f]*) die "非法的 --tarball-sha256 摘要 (须为 64 位十六进制 SHA-256)" ;;
+    esac
+    [ "${#TARBALL_SHA256}" -eq 64 ] || die "非法的 --tarball-sha256 摘要长度 (期望 64 位十六进制)"
   fi
 
   _env_ver=$(get_tool_env VERSION)
@@ -523,6 +544,9 @@ validate_inputs() {
         [ -f "$FROM_TARBALL" ] || die "指定的本地 tarball 不存在: $FROM_TARBALL"
         ;;
     esac
+    if [ -z "$TARBALL_SHA256" ]; then
+      warn "注意: 未提供 --tarball-sha256, 仅校验压缩包内自携清单 (不校验外层 tarball 来源摘要)"
+    fi
   fi
 }
 
@@ -598,7 +622,14 @@ http_download_with_status() {
 
   if [ "$DL_TOOL" = "curl" ]; then
     if [ "${CURL_PROTO_OK:-0}" -eq 1 ]; then
-      _code=$(curl -sS -L --proto '=http,https' --proto-redir '=http,https' --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
+      case "$_url" in
+        https://*)
+          _code=$(curl -sS -L --proto '=https' --proto-redir '=https' --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
+          ;;
+        *)
+          _code=$(curl -sS -L --proto '=http,https' --proto-redir '=http,https' --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
+          ;;
+      esac
     else
       _code=$(curl -sS -L --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
     fi
@@ -983,6 +1014,7 @@ verify_and_extract_tarball_js() {
   _expected_pkg="$5"
   _entry_file="$6"
   _dist_file="$7"
+  _expected_sha256="${8:-}"
 
   "$ACTIVE_JS_RUNTIME" -e '
 const crypto = require("node:crypto");
@@ -994,13 +1026,22 @@ const MAX_TGZ_BYTES = 64 * 1024 * 1024;
 const MAX_TAR_BYTES = 256 * 1024 * 1024;
 const MAX_ENTRIES = 20000;
 
-const [tgzPath, destDir, integrity, shasum, expectedPkg, entryFile, distFile] = process.argv.slice(1);
+const [tgzPath, destDir, integrity, shasum, expectedPkg, entryFile, distFile, expectedSha256] = process.argv.slice(1);
 const st = fs.statSync(tgzPath);
 if (st.size > MAX_TGZ_BYTES) {
   console.error("压缩包体积超出 64 MiB 安全上限 (" + st.size + " bytes)");
   process.exit(3);
 }
 const bytes = fs.readFileSync(tgzPath);
+
+if (expectedSha256) {
+  const exp = Buffer.from(expectedSha256, "hex");
+  const act = crypto.createHash("sha256").update(bytes).digest();
+  if (exp.length !== act.length || !crypto.timingSafeEqual(exp, act)) {
+    console.error("Tarball sha256 校验失败");
+    process.exit(3);
+  }
+}
 
 if (integrity || shasum) {
   let verified = false;
@@ -1169,7 +1210,7 @@ if (actualCliSha !== manifest.cliSha256) {
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
-' "$_tgz" "$_dest" "$_integrity" "$_shasum" "$_expected_pkg" "$_entry_file" "$_dist_file"
+' "$_tgz" "$_dest" "$_integrity" "$_shasum" "$_expected_pkg" "$_entry_file" "$_dist_file" "$_expected_sha256"
 }
 
 write_marker_file() {
@@ -1427,7 +1468,7 @@ main() {
   _backup_dir="$APPS_DIR/.backup-${BIN_NAME}.$$.$(date +%s 2>/dev/null || printf 0)"
   rm -rf "$_backup_dir"
 
-  _extract_info=$(verify_and_extract_tarball_js "$_tgz_file" "$_staging_dir" "$_pkg_integrity" "$_pkg_shasum" "$PKG_NAME" "$ENTRY_FILE" "$DIST_FILE") || {
+  _extract_info=$(verify_and_extract_tarball_js "$_tgz_file" "$_staging_dir" "$_pkg_integrity" "$_pkg_shasum" "$PKG_NAME" "$ENTRY_FILE" "$DIST_FILE" "$TARBALL_SHA256") || {
     rm -rf "$_staging_dir"
     die "校验或解包 $PKG_NAME 失败"
   }
@@ -1513,9 +1554,6 @@ main() {
     say "  运行引擎: 系统 $ACTIVE_RUNTIME_KIND ($ACTIVE_JS_RUNTIME)"
   fi
   say "  后续升级: $BIN_NAME update"
-  if [ "$TOOL_KEY" = "fan" ] && [ "$HOST_OS" = "darwin" ]; then
-    say "  macOS 提示: 首次读取 AppleSMC 硬件传感器需系统 Xcode Command Line Tools 的 /usr/bin/python3 支持。"
-  fi
   check_path_guidance
 }
 

@@ -10,7 +10,11 @@ import { join } from 'node:path';
 import { saveWakeConfig } from './config-write.ts';
 import { diagnoseWake } from './doctor.ts';
 import { listLocalLanInterfaces } from './network.ts';
-import { buildRemoteWakeArgs, parseRelayWakeOutput } from './relay.ts';
+import {
+  buildRemoteWakeArgs,
+  parseRelayWakeOutput,
+  resolveAbsoluteBinary,
+} from './relay.ts';
 
 const dirs: string[] = [];
 
@@ -188,5 +192,32 @@ describe('@iyowei/wake diagnoseWake', () => {
     expect(ifaces.find((i) => i.name.startsWith('VMware'))?.isVirtual).toBe(
       true,
     );
+  });
+
+  test('resolveAbsoluteBinary 优先采用固定系统路径再回退安全绝对 PATH', () => {
+    const existing = new Set(['/tmp/evil/ssh', '/usr/bin/ssh']);
+    expect(
+      resolveAbsoluteBinary('ssh', ['/usr/bin/ssh'], 'linux', {
+        pathEnv: '/tmp/evil:/usr/bin',
+        exists: (p) => existing.has(p),
+      }),
+    ).toBe('/usr/bin/ssh');
+
+    const fallbackOnly = new Set(['/opt/homebrew/bin/ssh']);
+    expect(
+      resolveAbsoluteBinary('ssh', ['/usr/bin/ssh'], 'darwin', {
+        pathEnv: '.:relative:/opt/homebrew/bin',
+        exists: (p) => fallbackOnly.has(p),
+      }),
+    ).toBe('/opt/homebrew/bin/ssh');
+
+    const sandboxArp = new Set(['/tmp/sandbox/arp', '/usr/sbin/arp']);
+    expect(
+      resolveAbsoluteBinary('arp', ['/usr/sbin/arp'], 'darwin', {
+        pathEnv: './rel:/tmp/sandbox',
+        exists: (p) => sandboxArp.has(p),
+        preferStandardFirst: false,
+      }),
+    ).toBe('/tmp/sandbox/arp');
   });
 });

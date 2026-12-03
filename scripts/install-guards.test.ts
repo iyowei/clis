@@ -3,6 +3,7 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -373,6 +374,81 @@ if (process.platform !== 'win32') {
         expect(checkRes.status).toBe(0);
         expect(checkRes.stdout).toContain('独立脚本安装');
       }
+    });
+  });
+
+  describe('POSIX install.sh --tarball-sha256 与防降级守卫', () => {
+    test('--tarball-sha256 支持外层校验、拒绝篡改包并严格限制 HTTPS 不降级重定向', async () => {
+      const root = allocTmp('clis-e2e-sha256-');
+      const home = join(root, 'home');
+      mkdirSync(home, { recursive: true });
+      const bunBin = buildHermeticPosixBin(root, { includeRealBun: true });
+      const realTgz = join(root, 'sweep.tgz');
+      const tgzBytes = mock.getFixtureTgz('sweep');
+      writeFileSync(realTgz, tgzBytes);
+      const validSha = createHash('sha256').update(tgzBytes).digest('hex');
+
+      const commonEnv = {
+        HOME: home,
+        PATH: bunBin,
+        CLIS_INSTALL_HOME: join(root, 'data'),
+        CLIS_BIN_DIR: join(root, 'bin'),
+        CLIS_NON_INTERACTIVE: '1',
+      };
+
+      const badSha = await runAsync(
+        'sh',
+        [
+          join(ROOT, 'install.sh'),
+          '--tool',
+          'sweep',
+          '--from-tarball',
+          realTgz,
+          '--tarball-sha256',
+          '0'.repeat(64),
+          '--no-path',
+        ],
+        { timeoutMs: 20_000, env: commonEnv },
+      );
+      expect(badSha.status).not.toBe(0);
+
+      const noFrom = await runAsync(
+        'sh',
+        [
+          join(ROOT, 'install.sh'),
+          '--tool',
+          'sweep',
+          '--tarball-sha256',
+          validSha,
+          '--no-path',
+        ],
+        { timeoutMs: 10_000, env: commonEnv },
+      );
+      expect(noFrom.status).not.toBe(0);
+      expect(noFrom.stderr).toContain('--from-tarball');
+
+      const okSha = await runAsync(
+        'sh',
+        [
+          join(ROOT, 'install.sh'),
+          '--tool',
+          'sweep',
+          '--from-tarball',
+          realTgz,
+          '--tarball-sha256',
+          validSha,
+          '--no-path',
+        ],
+        { timeoutMs: 30_000, env: commonEnv },
+      );
+      expect(okSha.status, okSha.stderr).toBe(0);
+      expect(okSha.stderr).not.toContain('未提供 --tarball-sha256');
+
+      const shText = readFileSync(join(ROOT, 'install.sh'), 'utf8');
+      expect(shText).toContain("--proto '=https' --proto-redir '=https'");
+      const ps1Text = readFileSync(join(ROOT, 'install.ps1'), 'utf8');
+      expect(ps1Text).toContain('$TarballSha256');
+      expect(ps1Text).toContain('$delegatedDone');
     });
   });
 }

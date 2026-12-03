@@ -8,7 +8,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { posix, win32 } from 'node:path';
 
 import { sanitizeLine } from './display.ts';
 import {
@@ -48,20 +48,42 @@ export function resolveAbsoluteBinary(
   name: string,
   standardPaths: readonly string[],
   platform: NodeJS.Platform = process.platform,
+  deps?: {
+    pathEnv?: string;
+    exists?: (p: string) => boolean;
+    preferStandardFirst?: boolean;
+  },
 ): string {
-  const isWin = platform === 'win32';
-  const rawPath = process.env.PATH ?? process.env.Path ?? '';
-  const suffixes = isWin ? ['.exe', '.cmd', ''] : [''];
-  for (const dir of rawPath.split(delimiter)) {
-    const clean = dir.trim().replace(/^"|"$/g, '');
-    if (clean === '' || !isAbsolute(clean)) continue;
-    for (const ext of suffixes) {
-      const candidate = join(clean, `${name}${ext}`);
-      if (existsSync(candidate)) return candidate;
+  const probe = deps?.exists ?? existsSync;
+  const preferStandard = deps?.preferStandardFirst !== false;
+  const findStandard = (): string | null => {
+    for (const standard of standardPaths) {
+      if (probe(standard)) return standard;
     }
-  }
-  for (const fallback of standardPaths) {
-    if (existsSync(fallback)) return fallback;
+    return null;
+  };
+  const findInPath = (): string | null => {
+    const isWin = platform === 'win32';
+    const rawPath = deps?.pathEnv ?? process.env.PATH ?? process.env.Path ?? '';
+    const pathSep = isWin ? ';' : ':';
+    const pathApi = isWin ? win32 : posix;
+    const suffixes = isWin ? ['.exe', '.cmd', ''] : [''];
+    for (const dir of rawPath.split(pathSep)) {
+      const clean = dir.trim().replace(/^"|"$/g, '');
+      if (clean === '' || !pathApi.isAbsolute(clean)) continue;
+      for (const ext of suffixes) {
+        const candidate = pathApi.join(clean, `${name}${ext}`);
+        if (probe(candidate)) return candidate;
+      }
+    }
+    return null;
+  };
+  const ordered = preferStandard
+    ? [findStandard, findInPath]
+    : [findInPath, findStandard];
+  for (const step of ordered) {
+    const found = step();
+    if (found !== null) return found;
   }
   return name;
 }
@@ -70,7 +92,7 @@ function resolveSshBinary(): string {
   if (process.platform === 'win32') {
     const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
     return resolveAbsoluteBinary('ssh', [
-      join(sysRoot, 'System32', 'OpenSSH', 'ssh.exe'),
+      win32.join(sysRoot, 'System32', 'OpenSSH', 'ssh.exe'),
     ]);
   }
   return resolveAbsoluteBinary('ssh', ['/usr/bin/ssh', '/usr/local/bin/ssh']);

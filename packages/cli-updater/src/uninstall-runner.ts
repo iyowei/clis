@@ -36,6 +36,80 @@ function formatErrJson(code: string, message: string): string {
   });
 }
 
+function buildPartialCleanupNote(
+  locale: Locale,
+  removedExtra: readonly string[],
+): string {
+  if (removedExtra.length === 0) return '';
+  return t(
+    locale,
+    ` (注意: 以下扩展项已先期清理: ${removedExtra.join(', ')})`,
+    ` (Note: pre-cleanup already removed: ${removedExtra.join(', ')})`,
+  );
+}
+
+function failUninstallAfterHooks(params: {
+  message: string;
+  removedExtra: readonly string[];
+  locale: Locale;
+  jsonMode: boolean;
+  rawIo: UpdateIO;
+  ui: UpdateUi;
+  printError: boolean;
+}): number {
+  const { message, removedExtra, locale, jsonMode, rawIo, ui, printError } =
+    params;
+  const extraNote = buildPartialCleanupNote(locale, removedExtra);
+  if (jsonMode) {
+    rawIo.err(formatErrJson('UNINSTALL_FAILED', `${message}${extraNote}`));
+    return 1;
+  }
+  if (printError) rawIo.err(ui.error(message));
+  if (extraNote !== '') rawIo.err(ui.warn(sanitize(extraNote.trim())));
+  return 1;
+}
+
+async function runCleanupHookPhase(params: {
+  hooks: SelfUninstallRunOptions['hooks'];
+  keptFlags: readonly string[];
+  keepConfig: boolean;
+  jsonMode: boolean;
+  locale: Locale;
+  rawIo: UpdateIO;
+  ui: UpdateUi;
+  warnings: string[];
+}): Promise<{ ok: true; removedExtra: string[] } | { ok: false }> {
+  const {
+    hooks,
+    keptFlags,
+    keepConfig,
+    jsonMode,
+    locale,
+    rawIo,
+    ui,
+    warnings,
+  } = params;
+  if (hooks?.cleanup === undefined) return { ok: true, removedExtra: [] };
+  try {
+    const hookRes = await hooks.cleanup({
+      keptFlags: new Set(keptFlags),
+      keepConfig,
+      json: jsonMode,
+      locale,
+    });
+    if (hookRes.warnings !== undefined) warnings.push(...hookRes.warnings);
+    if (!jsonMode) {
+      for (const item of hookRes.removed) rawIo.out(ui.success(sanitize(item)));
+    }
+    return { ok: true, removedExtra: hookRes.removed };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (jsonMode) rawIo.err(formatErrJson('UNINSTALL_HOOK_FAILED', msg));
+    else rawIo.err(ui.error(msg));
+    return { ok: false };
+  }
+}
+
 export async function executeUninstallSteps(ctx: {
   options: SelfUninstallRunOptions;
   opts: UninstallOptions;
@@ -74,33 +148,19 @@ export async function executeUninstallSteps(ctx: {
     env,
     deps,
   } = ctx;
-  const emitJsonErr = (code: string, message: string): number => {
-    rawIo.err(formatErrJson(code, message));
-    return 1;
-  };
   const warnings: string[] = [];
-  let removedExtra: string[] = [];
-
-  if (options.hooks?.cleanup !== undefined) {
-    try {
-      const hookRes = await options.hooks.cleanup({
-        keptFlags: new Set(opts.keptFlags),
-        keepConfig: opts.keepConfig,
-        json: jsonMode,
-        locale,
-      });
-      removedExtra = hookRes.removed;
-      if (hookRes.warnings !== undefined) warnings.push(...hookRes.warnings);
-      if (!jsonMode) {
-        for (const item of removedExtra) rawIo.out(ui.success(sanitize(item)));
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (jsonMode) return emitJsonErr('UNINSTALL_HOOK_FAILED', msg);
-      rawIo.err(ui.error(msg));
-      return 1;
-    }
-  }
+  const hookPhase = await runCleanupHookPhase({
+    hooks: options.hooks,
+    keptFlags: opts.keptFlags,
+    keepConfig: opts.keepConfig,
+    jsonMode,
+    locale,
+    rawIo,
+    ui,
+    warnings,
+  });
+  if (!hookPhase.ok) return 1;
+  const { removedExtra } = hookPhase;
 
   const ioForExec: UpdateIO = jsonMode
     ? { out: () => {}, err: () => {} }
@@ -139,9 +199,15 @@ export async function executeUninstallSteps(ctx: {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (jsonMode) return emitJsonErr('UNINSTALL_FAILED', msg);
-      rawIo.err(ui.error(msg));
-      return 1;
+      return failUninstallAfterHooks({
+        message: msg,
+        removedExtra,
+        locale,
+        jsonMode,
+        rawIo,
+        ui,
+        printError: true,
+      });
     }
   } else {
     const execRes = await executeUninstallCommand({
@@ -156,8 +222,15 @@ export async function executeUninstallSteps(ctx: {
       deps,
     });
     if (!execRes.ok) {
-      if (jsonMode) return emitJsonErr('UNINSTALL_FAILED', execRes.message);
-      return 1;
+      return failUninstallAfterHooks({
+        message: execRes.message,
+        removedExtra,
+        locale,
+        jsonMode,
+        rawIo,
+        ui,
+        printError: false,
+      });
     }
     if (!jsonMode) {
       rawIo.out(

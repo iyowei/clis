@@ -466,7 +466,10 @@ function resolveSystemNetworkBin(
   } else {
     fallbacks = ['/usr/sbin/arp', '/sbin/arp', '/usr/bin/arp', '/bin/arp'];
   }
-  return resolveAbsoluteBinary(name, fallbacks, platform);
+  // ip/arp 优先遵循过滤后的绝对 PATH 目录 (保障 CI/PTY 沙箱桩与用户工具链可覆写, 同时拒绝相对条目), 未命中再回退固定系统路径
+  return resolveAbsoluteBinary(name, fallbacks, platform, {
+    preferStandardFirst: false,
+  });
 }
 
 /** 读取本机 ARP 邻接表发现近期通信过的局域网主机 */

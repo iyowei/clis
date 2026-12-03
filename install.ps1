@@ -18,6 +18,7 @@ param(
   [string]$BunUrl = '',
   [string]$Registry = '',
   [string]$FromTarball = '',
+  [string]$TarballSha256 = '',
   [string]$DataDir = '',
   [string]$BinDir = '',
   [switch]$NoPath,
@@ -66,6 +67,7 @@ Options:
   -BunUrl <url>               Custom private Bun download URL (.zip URL / release dir / {file} template)
   -Registry <url>             Custom npm registry URL for CLI & deps (default: https://registry.npmjs.org)
   -FromTarball <path|url>     Skip registry and install from a local .tgz or direct tarball URL
+  -TarballSha256 <hex>        Expected SHA-256 hex digest for -FromTarball archive
   -NoPath                     Skip updating user PATH
   -Uninstall                  Uninstall the specified tool (delegates to `<cli> uninstall --yes` when available)
   -Lang <zh|en>               Installer output language (default: auto from CLIS_LANG / LANG)
@@ -99,6 +101,7 @@ clis 统一一键安装脚本 (Windows PowerShell)
   -BunUrl <url>               自定义私有 Bun 运行时下载地址 (.zip 完整直链 / Release 目录 / {file} 模板)
   -Registry <url>             自定义 npm 软件源地址, 用于下载目标 CLI 及依赖 (默认: https://registry.npmjs.org)
   -FromTarball <path|url>     跳过 npm 源, 直接从本地 .tgz 文件或下载直链安装目标 CLI 压缩包 (如 npm pack 产物)
+  -TarballSha256 <hex>        搭配 -FromTarball 校验外层压缩包的 SHA-256 十六进制摘要
   -NoPath                     跳过写入用户环境变量 PATH
   -Uninstall                  卸载指定工具 (优先委托 `<cli> uninstall --yes` 完整清理配置)
   -Lang <zh|en>               安装脚本界面语言 (默认按 CLIS_LANG / LANG 自动检测)
@@ -583,13 +586,25 @@ const MAX_TGZ_BYTES = 64 * 1024 * 1024;
 const MAX_TAR_BYTES = 256 * 1024 * 1024;
 const MAX_ENTRIES = 20000;
 
-const [tgzPath, destDir, integrity, shasum, expectedPkg, entryFile, distFile] = process.argv.slice(2);
+const [tgzPath, destDir, expectedPkg, entryFile, distFile] = process.argv.slice(2);
+const integrity = (process.env.CLIS_EXTRACT_INTEGRITY || "").trim();
+const shasum = (process.env.CLIS_EXTRACT_SHASUM || "").trim();
+const expectedSha256 = (process.env.CLIS_EXTRACT_SHA256 || "").trim();
 const st = fs.statSync(tgzPath);
 if (st.size > MAX_TGZ_BYTES) {
   console.error("Tarball exceeds 64 MiB safety limit (" + st.size + " bytes)");
   process.exit(3);
 }
 const bytes = fs.readFileSync(tgzPath);
+
+if (expectedSha256) {
+  const exp = Buffer.from(expectedSha256, "hex");
+  const act = crypto.createHash("sha256").update(bytes).digest();
+  if (exp.length !== act.length || !crypto.timingSafeEqual(exp, act)) {
+    console.error("Tarball sha256 integrity check failed");
+    process.exit(3);
+  }
+}
 
 if (integrity || shasum) {
   let verified = false;
@@ -892,10 +907,20 @@ function Invoke-ClisInstall {
   }
 
   if ($Uninstall) {
-    if ((-not [string]::IsNullOrWhiteSpace($Version)) -or (-not [string]::IsNullOrWhiteSpace($FromTarball)) -or (-not [string]::IsNullOrWhiteSpace($BunUrl)) -or (-not [string]::IsNullOrWhiteSpace($Registry))) {
-      Fail-Install '参数冲突: -Uninstall 仅用于卸载, 不能与 -Version / -FromTarball / -BunUrl / -Registry 同时使用'
+    if ((-not [string]::IsNullOrWhiteSpace($Version)) -or (-not [string]::IsNullOrWhiteSpace($FromTarball)) -or (-not [string]::IsNullOrWhiteSpace($TarballSha256)) -or (-not [string]::IsNullOrWhiteSpace($BunUrl)) -or (-not [string]::IsNullOrWhiteSpace($Registry))) {
+      Fail-Install '参数冲突: -Uninstall 仅用于卸载, 不能与 -Version / -FromTarball / -TarballSha256 / -BunUrl / -Registry 同时使用'
     }
   } else {
+    $tarballSha256Val = ''
+    if (-not [string]::IsNullOrWhiteSpace($TarballSha256)) {
+      if ([string]::IsNullOrWhiteSpace($FromTarball)) {
+        Fail-Install '参数冲突: -TarballSha256 仅可配合 -FromTarball 使用'
+      }
+      $tarballSha256Val = $TarballSha256.Trim().ToLowerInvariant()
+      if ($tarballSha256Val -notmatch '^[0-9a-f]{64}$') {
+        Fail-Install '非法的 -TarballSha256 摘要 (须为 64 位十六进制 SHA-256)'
+      }
+    }
     $envInstaller = Get-ToolEnv -EnvPrefix $prefix -Suffix 'INSTALLER_URL'
     $scriptUrlVal = if (-not [string]::IsNullOrWhiteSpace($InstallerUrl)) { $InstallerUrl.Trim() } elseif ($envInstaller) { $envInstaller } else { 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1' }
     Assert-HttpUrl -FlagName '-InstallerUrl' -UrlValue $scriptUrlVal
@@ -947,6 +972,9 @@ function Invoke-ClisInstall {
       } elseif (-not (Test-Path -LiteralPath $FromTarball -PathType Leaf)) {
         Fail-Install "指定的本地 tarball 不存在: $FromTarball"
       }
+      if ([string]::IsNullOrWhiteSpace($tarballSha256Val)) {
+        [Console]::Error.WriteLine('警告: 未提供 -TarballSha256, 仅校验压缩包内自携清单 (不校验外层 tarball 来源摘要)')
+      }
     }
   }
 
@@ -984,37 +1012,75 @@ function Invoke-ClisInstall {
 
   if ($Uninstall) {
     $markerFile = Join-Path $AppDir '.clis-install.json'
+    $delegatedDone = $false
     if ((Test-Path -LiteralPath $BinPath -PathType Leaf) -and (Test-Path -LiteralPath $markerFile -PathType Leaf)) {
-      & $BinPath uninstall --yes
-      if ($LASTEXITCODE -eq 0 -and (-not (Test-Path -LiteralPath $AppDir)) -and (-not (Test-Path -LiteralPath $BinPath))) {
-        exit 0
+      $entryScript = Join-Path $AppDir "bin\$($spec.EntryFile)"
+      $bunfigFile = Join-Path $AppDir 'bin\bunfig.toml'
+      $unRt = Detect-ExistingRuntime -RuntimeDir $RuntimeDir -ExplicitBunUrl ''
+      if ((Test-Path -LiteralPath $entryScript -PathType Leaf) -and $unRt.ActiveRuntime) {
+        # 直调运行时跑 uninstall 入口, 避免 cmd.exe 壳在 .cmd 自删后重读批处理触发「找不到文件」误返退出码 1
+        if (($unRt.ActiveKind -like '*-bun') -and (Test-Path -LiteralPath $bunfigFile -PathType Leaf)) {
+          $env:CLIS_BUN_ISOLATED = '1'
+          try {
+            & $unRt.ActiveRuntime "--config=$bunfigFile" --no-env-file $entryScript uninstall --yes
+          } finally {
+            Remove-Item -Path 'Env:CLIS_BUN_ISOLATED' -ErrorAction SilentlyContinue
+          }
+        } else {
+          & $unRt.ActiveRuntime $entryScript uninstall --yes
+        }
+      } else {
+        & $BinPath uninstall --yes
       }
-      [Console]::Error.WriteLine("警告: 委托执行 $($spec.BinName) uninstall --yes 未完成清理, 回退为直接清理安装文件。")
+      if ($LASTEXITCODE -eq 0 -and (-not (Test-Path -LiteralPath $AppDir)) -and (-not (Test-Path -LiteralPath $BinPath))) {
+        $delegatedDone = $true
+      } else {
+        [Console]::Error.WriteLine("警告: 委托执行 $($spec.BinName) uninstall --yes 未完成清理, 回退为直接清理安装文件。")
+      }
     }
-    $removed = $false
-    if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
-      Remove-Item -LiteralPath $BinPath -Force
-      Write-Output "✓ 已删除命令入口: $BinPath"
-      $removed = $true
+    $removed = $delegatedDone
+    if (-not $delegatedDone) {
+      if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
+        Remove-Item -LiteralPath $BinPath -Force
+        Write-Output "✓ 已删除命令入口: $BinPath"
+        $removed = $true
+      }
+      if (Test-Path -LiteralPath $AppDir -PathType Container) {
+        Remove-Item -LiteralPath $AppDir -Recurse -Force
+        Write-Output "✓ 已删除应用目录: $AppDir"
+        $removed = $true
+      }
     }
-    if (Test-Path -LiteralPath $AppDir -PathType Container) {
-      Remove-Item -LiteralPath $AppDir -Recurse -Force
-      Write-Output "✓ 已删除应用目录: $AppDir"
-      $removed = $true
-    }
+    $shouldCleanRuntime = $false
     if (Test-Path -LiteralPath $AppsDir -PathType Container) {
       $left = Get-ChildItem -LiteralPath $AppsDir -Force | Select-Object -First 1
       if (-not $left) {
         Remove-Item -LiteralPath $AppsDir -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $RuntimeDir -PathType Container) {
-          Remove-Item -LiteralPath $RuntimeDir -Recurse -Force
-          Write-Output "✓ 已回收不再使用的私有隔离 Bun 运行时: $RuntimeDir"
-        }
-        Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
+        $shouldCleanRuntime = $true
       }
-    } elseif (Test-Path -LiteralPath $RuntimeDir -PathType Container) {
-      Remove-Item -LiteralPath $RuntimeDir -Recurse -Force
+    } else {
+      $shouldCleanRuntime = $true
+    }
+    if ($shouldCleanRuntime -and (Test-Path -LiteralPath $RuntimeDir -PathType Container)) {
+      for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        try {
+          Remove-Item -LiteralPath $RuntimeDir -Recurse -Force -ErrorAction Stop
+          Write-Output "✓ 已回收不再使用的私有隔离 Bun 运行时: $RuntimeDir"
+          break
+        } catch {
+          if ($attempt -eq 4) {
+            [Console]::Error.WriteLine("警告: 私有运行时暂无法删除 ($RuntimeDir): $($_.Exception.Message)")
+          } else {
+            Start-Sleep -Milliseconds 150
+          }
+        }
+      }
       Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
+    } elseif ($shouldCleanRuntime) {
+      Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
+    }
+    if ($delegatedDone) {
+      exit 0
     }
     if (-not $removed) {
       Write-Output "$($spec.BinName) 尚未通过一键脚本安装在 $AppDir / $BinPath"
@@ -1103,8 +1169,16 @@ function Invoke-ClisInstall {
 
     $extractJs = Join-Path $tmpRoot 'extract.cjs'
     Write-ExtractScript -ScriptPath $extractJs
-    $extractLines = & $rt.ActiveRuntime $extractJs $tgzFile $stagingDir $integrity $shasum $spec.PackageName $spec.EntryFile $spec.DistFile
-    if ($LASTEXITCODE -ne 0) {
+    $env:CLIS_EXTRACT_INTEGRITY = $integrity
+    $env:CLIS_EXTRACT_SHASUM = $shasum
+    $env:CLIS_EXTRACT_SHA256 = $tarballSha256Val
+    try {
+      $extractLines = & $rt.ActiveRuntime $extractJs $tgzFile $stagingDir $spec.PackageName $spec.EntryFile $spec.DistFile
+      $extractExit = $LASTEXITCODE
+    } finally {
+      Remove-Item -Path 'Env:CLIS_EXTRACT_INTEGRITY', 'Env:CLIS_EXTRACT_SHASUM', 'Env:CLIS_EXTRACT_SHA256' -ErrorAction SilentlyContinue
+    }
+    if ($extractExit -ne 0) {
       Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
       Fail-Install "校验或解包 $($spec.PackageName) 失败"
     }

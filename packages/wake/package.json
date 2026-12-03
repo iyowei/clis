@@ -1,7 +1,7 @@
 {
   "name": "@iyowei/wake",
   "version": "1.0.0",
-  "description": "Zero-dependency dual-runtime Wake-on-LAN API with subnet-aware UDP broadcast and SSH relay failover",
+  "description": "Zero-dependency dual-runtime Wake-on-LAN API with subnet-aware UDP broadcast and SSH relay failover. 零依赖双运行时子网感知局域网唤醒可编程 API。",
   "keywords": [
     "wol",
     "wake-on-lan",

@@ -432,5 +432,32 @@ describe('runSelfUninstall 执行链路与钩子保护', () => {
       ok: false,
       error: { code: 'UNINSTALL_HOOK_FAILED' },
     });
+
+    const partialErr: string[] = [];
+    const partialCode = await runSelfUninstall({
+      binName: 'fan',
+      meta: makeMeta(
+        '/Users/demo/.bun/install/global/node_modules/@iyowei/fan-cli',
+      ),
+      argv: ['--yes', '--json'],
+      hooks: {
+        cleanup: () => ({ removed: ['Uninstalled System Service'] }),
+      },
+      io: { out: () => {}, err: (l) => partialErr.push(l) },
+      deps: {
+        platform: 'darwin',
+        homeDir: '/Users/demo',
+        env: { HOME: '/Users/demo', PATH: '/Users/demo/.bun/bin' },
+        isFile: (p) => p === '/Users/demo/.bun/bin/bun',
+        pathExists: () => false,
+        execPlan: () => ({ status: 1, stderr: 'EACCES permission denied' }),
+      },
+    });
+    expect(partialCode).toBe(1);
+    const parsedPartial = JSON.parse(partialErr.join('\n')) as {
+      error: { code: string; message: string };
+    };
+    expect(parsedPartial.error.code).toBe('UNINSTALL_FAILED');
+    expect(parsedPartial.error.message).toContain('Uninstalled System Service');
   });
 });
