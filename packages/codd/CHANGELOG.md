@@ -1,3 +1,11 @@
+## @iyowei/codd [1.4.3](https://github.com/iyowei/clis/compare/@iyowei/codd@1.4.2...@iyowei/codd@1.4.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* 修复各发布包与模板定位字段并新增 lint:cli 契约检查 ([04c0a4c](https://github.com/iyowei/clis/commit/04c0a4c13d952672b33e65665b2575bc82212bf6))
+* 加固 codd K8s existingSecret 占位与 Podman 临时凭据目录 ([d5fe8dd](https://github.com/iyowei/clis/commit/d5fe8ddc317e013afd61c33ccc3dc6aa0afb91bd))
+
 ## @iyowei/codd [1.4.2](https://github.com/iyowei/clis/compare/@iyowei/codd@1.4.1...@iyowei/codd@1.4.2) (2026-12-03)
 
 
