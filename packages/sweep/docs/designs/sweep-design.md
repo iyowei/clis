@@ -1,7 +1,7 @@
 # sweep 设计总纲
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-09-23 (2026-11-20 演进升级)
+> **日期**: 2026-09-23 (2026-12-03 演进升级)
 > **决策者**: 沈委
 > **标签**: [工程, 架构]
 > **影响范围**: [全项目]
@@ -17,6 +17,7 @@
 | 2026-11-19 | 按 [ADR 0019](../../../../docs/adrs/0019-two-tier-package-owned-docs.md) 实施两级文档分层, 产品设计、转写契约与产品 ADR 收归 API 主包                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 2026-11-20 | 按 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 演进为通用工作区多技术栈清理器 `@iyowei/sweep` / `@iyowei/sweep-cli` (`sweep`): 配置 v2、6 大锚定预设、自定义规则、32 项三端家目录护栏、零依赖三端回收站 (失败绝不降级永久删除)、无损迁移、无配置非 TTY 拒盲扫与模板化摘要展示; 两包标 `"private": true` 在仓内独立演进                                                                                                                                                              |
 | 2026-12-01 | 解除 `@iyowei/sweep` / `@iyowei/sweep-cli` 的 `"private": true` 隔离, 接入公开 npm 发布链                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 2026-12-03 | 依仓级 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md) 接入统一 `--json` 结构化输出与错误载荷契约, 从 YAGNI 清单移除 CLI `--json` 排除项                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ## 分册索引
 
@@ -34,6 +35,7 @@
 
 - **正确与锚定防误删**: 扫描不漏不重, 通用构建目录名 (`target`、`build`、`venv`、`node_modules`、`.gradle`) 必须通过项目锚点校验方纳入目标, 删除/回收站动作仅命中经安全闸核验的目标;
 - **失败响亮与回收站铁律**: 任何清理失败、回收站故障、整批中止、配置缺失 (非 TTY) 或损坏均以非零退出码与清晰汇总报出; 回收站失败严禁静默降级为永久删除 ([ADR 0023](../adrs/0023-zero-dep-cross-platform-trash.md));
+- **人机统一与结构化 `--json` 输出**: 依据仓级 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md), CLI 正式支持 `--json` 结构化输出 (`stdout` 输出预览/执行结果与元命令载荷, `stderr` 统一输出 `{ ok: false, error: { code, message } }`), 让脚本、AI Agent 与终端交互共用同一份确定性命令面 (载荷规格见 [命令面与输出](../../../sweep-cli/docs/designs/cli-surface.md)); 需要进程内编程调用时直接使用 `@iyowei/sweep` 可编程 API;
 - **零运行时依赖**: 全部运行时代码 (含三端回收站通道) 仅依赖 `node:` / `bun:` 内置能力与相对模块 ([ADR 0003](../adrs/0003-zero-runtime-deps.md));
 - **可移植**: 支持 macOS、Linux 与 Windows, 双运行时 (Bun 优先, Node `>= 22.18.0` 兼容, 见 [ADR 0006](../../../../docs/adrs/0006-dual-runtime-bun-first.md) / [ADR 0007](../adrs/0007-platform-portability.md));
 - **够用就停**: 坚持双包极简架构 (不再拆第三个私有包), 明确不做边界见第四节。
@@ -67,7 +69,8 @@ packages/sweep/
 
 packages/sweep-cli/
 ├── src/
-│   ├── cli.ts / cli-commands.ts / args.ts  # 入口编排、子命令分发 (init/migrate/config/update) 与参数解析
+│   ├── cli.ts / cli-commands.ts / args.ts / cli-json.ts
+│   │                       # 入口编排、子命令分发 (init/migrate/config/lang/update/uninstall)、参数解析与 JSON 载荷格式化
 │   ├── init.ts / init-io.ts                # 交互式初始化向导与 init --default (含双阶段锚点校验)
 │   ├── migrate-cli.ts / config-summary.ts  # 迁移流编排与 ▍ SWEEP 模板化配置摘要展示 (禁原始 JSON)
 │   ├── render.ts / progress.ts / help.ts / outcome.ts
@@ -104,7 +107,6 @@ packages/sweep-cli/
 
 - 交互式 TUI 多选勾选界面;
 - 基于活跃度/热度的智能推荐删除;
-- `--json` 等 CLI 机器输出 (程序化集成请直接使用 `@iyowei/sweep` 可编程 API);
 - 体积阈值过滤;
 - 引入任何第三方运行时依赖或预编译平台二进制;
 - 在 `@iyowei/sweep` 与 `@iyowei/sweep-cli` 之外另拆第三个内部引擎包。
@@ -113,5 +115,5 @@ packages/sweep-cli/
 
 - 历史演进基线: [ADR 0001](../adrs/0001-workspace-level-cleaner.md) / [ADR 0002](../adrs/0002-fixed-config-and-preview-execution.md) / [ADR 0003](../adrs/0003-zero-runtime-deps.md) / [ADR 0004](../adrs/0004-config-initialization-wizard.md) / [ADR 0007](../adrs/0007-platform-portability.md) / [ADR 0008](../adrs/0008-transcription-kit.md)
 - 多技术栈通用清理器演进决策: [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) / [ADR 0022](../adrs/0022-config-v2-presets-and-rules.md) / [ADR 0023](../adrs/0023-zero-dep-cross-platform-trash.md) / [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md)
-- 仓库级治理与工程基座: [ADR 0005](../../../../docs/adrs/0005-engineering-gates-and-hooks.md) / [ADR 0006](../../../../docs/adrs/0006-dual-runtime-bun-first.md) / [ADR 0009](../../../../docs/adrs/0009-npm-distribution-form.md) / [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) / [ADR 0019](../../../../docs/adrs/0019-two-tier-package-owned-docs.md)
+- 仓库级治理与工程基座: [ADR 0005](../../../../docs/adrs/0005-engineering-gates-and-hooks.md) / [ADR 0006](../../../../docs/adrs/0006-dual-runtime-bun-first.md) / [ADR 0009](../../../../docs/adrs/0009-npm-distribution-form.md) / [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) / [ADR 0019](../../../../docs/adrs/0019-two-tier-package-owned-docs.md) / [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md)
 - 工程闸门以仓库根 `lefthook.yml`、`.oxlintrc.json`、`.prettierrc` 为准; 文档体系见 [docs/README](../../../../docs/README.md)。

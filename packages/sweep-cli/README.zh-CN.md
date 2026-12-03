@@ -175,7 +175,7 @@ sweep --help
 
 ## 退出码
 
-- `0`: 成功 (预览、空结果、`init`、`migrate`、`config`、`update`、`uninstall`、`--version`、`--help`)。
+- `0`: 成功 (预览、空结果、`init`、`migrate`、`config`、`lang`、`update`、`uninstall`、`--version`、`--help`)。
 - `1`: 失败 (删除或回收站失败、整批中止、安全闸整批拒绝、存在跳过或未尝试条目、无配置非 TTY 拒绝执行、配置损坏或无法无损迁移、参数错误)。
 
 ## 配置 (v2)
@@ -245,7 +245,7 @@ sweep --help
 - **默认只预览**: 必须显式传入 `--yes` 才执行清理; `--force` 仅放行疑似安装树, 不放宽安全闸不变量也不放行跨设备目标。
 - **零依赖三端回收站, 失败绝不降级永久删除 ([ADR 0023](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0023-zero-dep-cross-platform-trash.md))**:
   - **macOS**: 优先调用系统绝对路径 `/usr/bin/trash -s <path>`; 缺失时降级 `/usr/bin/osascript` 通过 `on run argv` 传参通知 Finder (严禁字符串插值防注入)。
-  - **Linux**: 纯 TypeScript 实现 Freedesktop XDG Trash 1.0 (`$XDG_DATA_HOME/Trash` 或 `~/.local/share/Trash`, `wx` 独占创建 `.trashinfo` 防并发碰撞并按 `.2`/`.3` 避让重名, 原子 `rename` 移入 `files/`, 跨设备 `EXDEV` 失败清理占位且绝不跨盘复制再删)。
+  - **Linux**: 纯 TypeScript 实现 Freedesktop XDG Trash 1.0 (`$XDG_DATA_HOME/Trash` 或 `~/.local/share/Trash`, `wx` 独占创建 `.trashinfo` 防并发碰撞并按 `.2`/`.3` 避让重名, 原子 `rename` 移入 `files/`, 跨挂载点 `EXDEV` 时依规范回退 `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid`, 仍失败则清理占位且绝不跨盘复制再删)。
   - **Windows**: 前置拦截长度 `>= 260` 字符路径 (`WIN32_TRASH_MAX_PATH`), 递归剥离只读属性后经系统绝对路径 `powershell.exe -NoProfile -NonInteractive` 调用 `Microsoft.VisualBasic.FileIO.FileSystem`, 通过环境变量传参防注入。
   - **铁律红线**: 任一平台回收站失败时原文件 100% 保持不动, 记入失败桶 `TRASH_FAILED` (`partialRisk: false`) 且 CLI 退出码为 `1`, **严禁在任何分支静默降级为 `fs.rm`**。
 - **泛化五不变量安全闸与删前逐级复核**: 拦截非法末段 (空段 / `.` / `..` / `.git` / `*` / 尾斜杠)、越出根范围、文件系统根与家目录本体、符号链接根锚点链及重复 realpath; 任一目标被拒即整批零清理; 执行每条清理前自根向下逐级 `lstat` 复核防中途替换。
@@ -259,7 +259,7 @@ sweep --help
 
 - **AI Agent 友好与确定性执行**: 6 类预设均校验项目锚点防误删并拒绝符号链接, 默认预览且须显式传 `--yes` 才执行清理; 规则默认移入回收站且失败绝不降级永久删除; 支持结构化 `--json` 输出与错误载荷, 配合明确退出码与 `@iyowei/sweep` 可编程 API, 把防误删护栏写死在代码中。
 - **[clig.dev](https://clig.dev)**: 默认仅安全预览 (显式传 `--yes` 才清理)、非 TTY 无配置直接拒行并指引、`stdout`/`stderr` 分流与清晰错误修复提示。
-- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长选项 (`--older-than`) 与一致 `0` / `1` 退出码。
+- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长选项 (`--exclude` / `--include` / `--config`, 规则保留天数通过配置 `rules[].olderThanDays` 设定) 与一致 `0` / `1` 退出码。
 - **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 纯文本降级, 关键状态不单靠颜色传递。
 - **XDG Base Directory**: v2 配置默认存于 `$XDG_CONFIG_HOME/sweep/config.json` (`~/.config/sweep/config.json` / `%APPDATA%\sweep\config.json`), Linux 回收站走 `$XDG_DATA_HOME/Trash`, 独立运行时隔离于 `~/.local/share/clis/runtime`。
 - **12-Factor CLI**: 基于 [`@iyowei/sweep`](https://github.com/iyowei/clis/blob/main/packages/sweep/README.zh-CN.md) API 主包构建薄壳 CLI, 默认输出克制, 优先级链清晰 (`--config` > `SWEEP_CONFIG` > XDG 默认路径)。

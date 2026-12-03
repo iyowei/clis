@@ -52,6 +52,9 @@ bun run fuzz:diff
 # 本地 CI 预演 (步骤集合唯一来源见 scripts/ci.ts: 与 GitHub Actions 的 verify + conformance 同集合; pre-push 钩子按同集合自动执行)
 bun run ci
 
+# 跨主机真机 CI 预演 (按需经 SSH 同步干净工作区快照到真实 Windows / Linux / macOS 宿主机跑 scripts/ci.ts; 亦支持 REMOTE_CI_HOSTS)
+bun run ci:remote -- --host <win-host> --host <linux-host>
+
 # 构建全部包发布产物: 各 API 包 bundle + 类型声明 + 清单, 各 CLI 包单文件 + 清单, 以及模板资产 (assets/)
 bun run build
 
@@ -66,7 +69,7 @@ bun run safe-install
 
 > 可逐条命令照做的首发 / 日常发布操作步骤见 [npm 发布与新包首发操作指南](releasing.md); 下文记录发布链机制、OIDC 设计缘由与历史排障复盘。
 
-主路径是 CI 自动链 (`.github/workflows/release.yml`): 推送到 `main` 后, `checks` job 直接通过 `workflow_call` 复用 `.github/workflows/ci.yml` 的四路检查 (`verify` Linux 权威全量 / `verify-windows` Windows OS 兼容 / `verify-macos` macOS OS 兼容 / `conformance` macOS 金样本验收, 消除 `main` 推送双跑并把三平台兼容与真实装包冒烟正式纳入发版硬门禁), 通过后 `release` job 停在 `environment: release` 的人工批准闸门外, 批准即由 Lido multi-semantic-release 执行发布; npm 侧走 OIDC Trusted Publishing, 不设 token、无 OTP, 自动带 provenance 签名, 完成后打 tag 并建 GitHub Release。版本语义按提交判定 (angular 预设): `feat` 提 minor, `fix` 提 patch。发布链覆盖非 private 双包与生成器包: API 包自 2026-09-29 公开面收口 (`packages/sweep/docs/designs/api-surface.md` §9 Q17) 起纳入同链发布 (尚未首发或重构中的待首发包以包自身 `"private": true` 隔离, 见 [ADR 0021](../packages/sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md); 生成器包 `create-clis` 以及 `@iyowei/codd` / `@iyowei/codd-cli`、`@iyowei/sweep` / `@iyowei/sweep-cli` 等双包均按下方「新包首发路径」解除隔离并进入自动链)。
+主路径是 CI 自动链 (`.github/workflows/release.yml`): 推送到 `main` 后, `checks` job 直接通过 `workflow_call` 复用 `.github/workflows/ci.yml` 的四路检查 (`verify` Linux 权威全量 / `verify-windows` Windows OS 兼容 / `verify-macos` macOS OS 兼容 / `conformance` macOS 金样本验收, 消除 `main` 推送双跑并把三平台兼容性与真实装包冒烟正式纳入发版硬门禁), 通过后 `release` job 停在 `environment: release` 的人工批准闸门外, 批准即由 Lido multi-semantic-release 执行发布; npm 侧走 OIDC Trusted Publishing, 不设 token、无 OTP, 自动带 provenance 签名, 完成后打 tag 并建 GitHub Release。版本语义按提交判定 (angular 预设): `feat` 提 minor, `fix` 提 patch。发布链覆盖非 private 双包与生成器包: API 包自 2026-09-29 公开面收口 (`packages/sweep/docs/designs/api-surface.md` §9 Q17) 起纳入同链发布 (尚未首发或重构中的待首发包以包自身 `"private": true` 隔离, 见 [ADR 0021](../packages/sweep/docs/adrs/0021-sweep-general-cleaner-evolution.md); 生成器包 `create-clis` 以及 `@iyowei/codd` / `@iyowei/codd-cli`、`@iyowei/sweep` / `@iyowei/sweep-cli` 等双包均按下方「新包首发路径」解除隔离并进入自动链)。
 
 OIDC 免密发布有一处仓库外依赖: npm 侧的 Trusted Publisher 登记表。换证时 npm 拿 GitHub OIDC 令牌与登记逐字段核对 (repository / workflow 文件名 / environment), 全对才发短期凭证; 仓库改名、换 workflow 文件名、换 environment 名都不会自动跟改登记, 且已存登记不支持就地修改, 只能 revoke 后重建。2026-09-30, 仓库由旧单产品仓名改名为 `iyowei/clis`: 仓内引用 (徽章、两包 `package.json` 的 `repository` 字段、链接) 随改名提交同步了, npm 侧登记还留在旧仓库名上; 改名前的发布 run 还是绿的 (正常发出 0.5.1 与 0.3.0), 改名后每轮 Release run 都在 `release` job 的 npm 认证处失败, 报的却是误导性的 `ENONPMTOKEN No npm token specified` (OIDC 换证被拒后回落到 token 检查所致, 报错不指明真因); 失败自动建 issue 的通道又因仓库缺 `semantic-release` label 报 422, 真错因被掩埋。
 
@@ -101,8 +104,8 @@ bun run build && bun run conformance -- --all-products --runtime node
 
 由 lefthook 把关 (操作级细节以仓库根 `lefthook.yml` 为准):
 
-- **pre-commit** (增量): `bun fmt` 重暂存 + oxlint 扫暂存文件; 类型检查例外, 跑全项目 `bun run typecheck` (`bun check`, 见 [ADR 0020](adrs/0020-bun-native-fmt-and-typecheck.md))
-- **pre-push** (全量): 单条调用 `bun scripts/ci.ts` (全链 = 验证组 + 验收组); 步骤集合的单一事实来源在 `scripts/ci.ts`, CI 四路 job (`--verify` / `--verify-windows` / `--verify-macos` / `--conformance`) 与 Release 前置门禁 (`workflow_call` 复用 `ci.yml`) 共用同一套步骤定义 (Release 的 `release` job 获批后另加一步发布凭据预检, 见「发布」章; `bun scripts/ci.ts --help` 可查看步骤与分组)
+- **pre-commit** (增量): `bun fmt` 重暂存 + oxlint 扫暂存文件; 类型检查例外, 跑全项目 `bun run typecheck` (`bun check`, 见 [ADR 0020](adrs/0020-bun-native-fmt-and-typecheck.md)), 且主 `type-check` 显式 `exclude: '.agents/**'`, 仅在改动 `.agents/**` 脚本时才触发独立的 `type-check-skills` (`bun run typecheck:skills`)
+- **pre-push** (全量): 单条调用 `bun scripts/ci.ts` (全链 = 验证组 + 验收组); 步骤集合的单一事实来源在 `scripts/ci.ts`, CI 四路 job (`--verify` / `--verify-windows` / `--verify-macos` / `--conformance`) 与 Release 前置门禁 (`workflow_call` 复用 `ci.yml`) 共用同一套步骤定义 (Release 的 `release` job 获批后另加一步发布凭据预检, 见「发布」章; `bun scripts/ci.ts --help` 可查看步骤与分组)。日常全链与这四路业务 CI 刻意不包含 `.agents/skills/`, 仓内工程技能的 `typecheck:skills` / `test:skills` / `lint:skills` / `format-check:skills` 收口在独立分组 `bun run ci:skills` (`scripts/ci.ts --skills`) 与独立的 `.github/workflows/skills.yml` (仅 `.agents/**` 变更时触发)
 
 > 本地预演全绿不等于 CI 会绿: `bun scripts/ci.ts` 只覆盖「同一台机器 + 命令清单」两个维度, CI 是唯一在「干净环境 + 全部配置 + 真实时序」下运行的地方; 后三样恰是本地预演的全盲区, 全绿给的是虚假的安全感。
 
@@ -113,7 +116,7 @@ bun run build && bun run conformance -- --all-products --runtime node
 - **并发时序**: 一条契约测试断言在并发下取值漂动, 时绿时红; semrel 往 main 推送版本提交被拒, 成因是两次 push 之间, 旧 run 被批准时分支已前进。
 - **仓库外状态** (跨平台登记): 仓库改名 (2026-09-30) 是平台动作, 不进 git diff; npm 侧 Trusted Publisher 登记在仓库外, 本地预演全盲, 改名后每轮 Release 都在 npm 认证处报出误导性的 `ENONPMTOKEN`。
 
-对应的防线均已落地: test 步骤改在隔离 HOME 下执行 (临时家目录经 `scripts/lib/tmp-root.ts` 的 `makeTmpRoot` 创建, 2026-09-30), 「本机常备而 CI 缺失」的环境态依赖不再被本地状态掩盖, 这类盲区本地预演即可抓住; `ci.yml` 的四路验证与验收步骤全部经 `scripts/ci.ts` 单源调用 (`--verify` / `--verify-windows` / `--verify-macos` / `--conformance`), `release.yml` 直接 `uses: ./.github/workflows/ci.yml` 复用, yaml 里不再出现字面命令路径或重复 job 定义; `release.yml` 有 `concurrency` 排队, 并发漂动的断言已改为取批次序最前触发条; 仓库外登记的核对已由发布链预检把守 (Release 的 `release` job 在获批后先跑 `npm-trust` 步), 失配当场点名, 细节见「发布」章。
+对应的防线均已落地: test 步骤改在隔离 HOME 下执行 (临时家目录经 `scripts/lib/tmp-root.ts` 的 `makeTmpRoot` 创建, 2026-09-30), 「本机常备而 CI 缺失」的环境态依赖不再被本地状态掩盖, 这类盲区本地预演即可抓住; `ci.yml` 的四路验证与验收步骤全部经 `scripts/ci.ts` 单源调用 (`--verify` / `--verify-windows` / `--verify-macos` / `--conformance`), `release.yml` 直接 `uses: ./.github/workflows/ci.yml` 复用, yaml 里不再出现字面命令路径或重复 job 定义; `release.yml` 有 `concurrency` 排队, 并发漂动的断言已改为取批次序最前触发条; 仓库外登记的核对已由发布链预检把守 (Release 的 `release` job 在获批后先跑 `npm-trust` 步), 失配当场点名, 细节见「发布」章; 跨平台静态防线 (`scripts/lint-cross-platform.ts` 11 项红线与 `scripts/lint-lockfile.ts`) 也已常驻 `verify` 与 `pre-push`, 单机模拟不了的 Windows / Linux 真机环境差异在推送前可按需通过 `bun run ci:remote -- --host <ssh-host>` 同步工作区快照实机预演 (完整防线、诱饵隔离、远端预演与技能边界设计见 [跨平台 CI 防线与远端真机预演](designs/cross-platform-ci-and-remote-precheck.md))。
 
 推前自检因此有四条: 写测试与脚本时不要假设本机常备状态 (家目录、已有产物、PATH 上的工具), 这类假设会在隔离 HOME 的 test 步骤当场暴露; 闸门步骤的增删只动 `scripts/ci.ts` 一处, 不往 workflow yaml 里写字面命令; push 连发时以最后一个 run 为准, 时绿时红的用例按并发缺陷处理, 修断言而非重跑; 遇到改名、换 workflow 文件名、换 environment 名这类平台动作时, npm 侧登记不会自动跟改, 顺手跑一次 `bun scripts/npm-trust-guard.ts check` 对账, 失配就 `fix`。
 
@@ -122,8 +125,9 @@ bun run build && bun run conformance -- --all-products --runtime node
 ## 相关文档
 
 - [工程技术文档总索引](README.md)
-- [npm 发布与新包首发操作指南](releasing.md): 日常迭代发版、新包 `0.0.0-stage` 起步发布与排错手册
+- [npm 发布与新包首发操作指南](releasing.md): 日常迭代发版、新包 `0.0.1-stage` 起步发布与排错手册
 - [设计文档索引](designs/README.md): 设计总纲与各分册
+- [跨平台 CI 防线与远端真机预演](designs/cross-platform-ci-and-remote-precheck.md): 11 条跨平台静态红线、单源 CI 四路分工、隔离 HOME 诱饵、`ci:remote` 真机预演与 `.agents/skills/` 隔离边界
 - [架构决策记录](adrs/README.md): 仓级工程 ADR
 - [跨语言转写基建](conformance/README.md): 全仓共享转写纪律、对抗评审指令、TS 暗坑核查表与目标语言通用模板
 - [sweep 转写契约套件](../packages/sweep/docs/protocol/README.md): 编号行为契约、金样本语料与模糊测试目标清单

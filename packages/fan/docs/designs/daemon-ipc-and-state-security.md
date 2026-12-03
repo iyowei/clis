@@ -22,7 +22,7 @@
 只校验报文内容还不够, 客户端和服务端必须互相验明正身:
 
 - **服务端验客户端 (`is_authorized_peer`)**: 收到连接后立刻调用 macOS 的 `getpeereid(fd, &peer_uid, &peer_gid)` 查询对端进程的有效 UID 和 GID。守护以 `root` 运行时, 只放行 `peer_uid == 0` (root 自身) 或属于 `admin` 管理员组的本地用户 (通过 `getgrnam("admin")` 与 `getgrouplist` 核对); 套接字文件权限设为 `root:admin` `0660`, 普通非管理员账户连 `connect()` 都过不去。
-- **客户端验服务端 (`cmd_ipc_client`)**: 在 `require_root` 为真 (生产模式硬性开启, 不可通过环境变量关闭) 时, 客户端在 `connect()` 之前先用 `lstat` 核查父目录和 `fan.sock` 本身: 必须是真实目录和 `S_ISSOCK` 套接字, 拒绝符号链接, 属主必须是 `uid == 0` 且不能有全局可写位 (`mode & 0002 == 0`)。`connect()` 成功后, 再调一次 `getpeereid` 确认对端确确实实是 `uid == 0` 的进程, 才把指令发出去。
+- **客户端验服务端 (`cmd_ipc_client`)**: 在 `require_root` 为真 (生产模式硬性开启, 不可通过环境变量关闭) 时, 客户端在 `connect()` 之前会先调用 `path_has_symlink_ancestor` 自根向下排查 `fan.sock` 全部祖先路径组件是否含符号链接 (仅豁免 macOS 标准根软链 `/var`、`/tmp`、`/etc`), 再用 `lstat` 核查父目录和 `fan.sock` 本身: 必须是真实目录和 `S_ISSOCK` 套接字, 拒绝符号链接, 属主必须是 `uid == 0` 且不能有全局可写位 (`mode & 0002 == 0`)。`connect()` 成功后, 再调一次 `getpeereid` 确认对端确确实实是 `uid == 0` 的进程, 才把指令发出去。
 
 ## 16 KiB / 2.0s Slowloris 防护与 fail-closed
 
@@ -37,12 +37,14 @@
 
 持久化状态文件位于 `/Library/Application Support/iyowei-fan/state.json` (`v1`), 由 TS 侧 (`packages/fan/src/state.ts`) 与 C 侧 (`packages/fan/native/state_fs.c`) 共同维护同一套校验语义:
 
-1. **防符号链接攻击**: 无论读还是写, 先用 `lstat` 检查父目录与 `state.json` 本身, 发现符号链接直接抛 `STATE_CORRUPT` 拒绝操作;
+1. **防符号链接攻击**: 无论读还是写, TS 侧 (`readPersistedState` / `assertNoSymlinkPath`) 与 C 侧 (`read_and_validate_state` / `atomic_write_bytes` / `path_has_symlink_ancestor` / `ensure_dir_secure`) 均自根向下对**全部祖先中间路径组件**及目标自身逐一执行 `lstat` 符号链接检查 (仅豁免 macOS 标准根软链 `/var`、`/tmp`、`/etc`, C 侧临时文件亦通过 `O_NOFOLLOW` 打开), 发现符号链接即拒绝操作 (读盘及 TS 侧校验直接抛 `STATE_CORRUPT`), 从源头堵住路径中途被软链掉包;
 2. **前置损坏拦截**: 执行持久化写操作 (`set` / `max` / `min` / `auto`) 前先读盘合并现有状态。如果磁盘上的 `state.json` 已经损坏 (非法 JSON、schema 版本不对或条目超限), 直接拒绝写入, 不动硬件也不覆盖旧文件; 只读 `status` 或临时 `--once` (`persist: false`) 则正常返回硬件读数并附带 `STATE_CORRUPT` 告警;
-3. **原子落盘与失败回滚**: 写盘时先写同目录临时文件, 设好 `0644` 权限再原子 `rename` 覆盖目标文件。如果硬件写入 (`SMC` 调速) 已经成功, 但紧接着写 `state.json` 失败且错误不是 `PERMISSION_DENIED`, 无论 TS 控制器还是 C IPC 服务端都会立即拿写入前保存的风扇快照 (`prev[]`) 做一次尽最大努力的硬件回滚, 并抛出明确说明回滚结果 (已回滚或回滚失败) 的错误, 避免出现"风扇已经锁速, 状态文件里却没记上"的分裂状态。
+3. **原子落盘与失败回滚**: 写盘时先写同目录临时文件, 设好 `0644` 权限再原子 `rename` 覆盖目标文件。如果多风扇 `AppleSMC` 写入半途失败 (C 侧 `handle_mutate`), 或硬件写入已经成功但紧接着写 `state.json` 失败且错误不是 `PERMISSION_DENIED`, 无论 TS 控制器还是 C IPC 服务端都会立即拿写入前保存的风扇快照 (`prev[]`) 做一次尽最大努力的硬件回滚, 并抛出明确说明回滚结果 (已回滚或回滚失败) 的错误, 避免出现"风扇已经锁速, 状态文件里却没记上"的分裂状态。
 
 ## 修订记录
 
-| 日期       | 修订说明                                                                            |
-| ---------- | ----------------------------------------------------------------------------------- |
-| 2026-12-03 | 初版: 依据 `native/ipc.c`、`src/ipc.ts`、`src/state.ts` 与 `src/controller.ts` 整理 |
+| 日期       | 修订说明                                                                               |
+| ---------- | -------------------------------------------------------------------------------------- |
+| 2026-12-03 | 初版: 依据 `native/ipc.c`、`src/ipc.ts`、`src/state.ts` 与 `src/controller.ts` 整理    |
+| 2026-12-03 | 补充 `native/state_fs.c` (`ensure_dir_secure`) 对全部祖先中间路径组件的符号链接检查    |
+| 2026-12-03 | 同步 TS 侧 `assertNoSymlinkPath` 与 C 侧 IPC 客户端全祖先软链检查及 SMC 半途写失败回滚 |

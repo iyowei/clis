@@ -26,12 +26,13 @@ The other two tools follow the same line. `wake` keeps its `doctor` probe strict
 
 ## Homebrew (macOS / Linux)
 
-Published zero-dependency CLI tools (`fan`, `sweep`, `codd`) are also available via the official Homebrew tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)):
+Published zero-dependency CLI tools (`fan`, `sweep`, `codd`, `wake`) are also available via the official Homebrew tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)):
 
 ```shell
 brew install iyowei/tap/fan     # macOS only
 brew install iyowei/tap/sweep   # macOS / Linux
 brew install iyowei/tap/codd    # macOS / Linux
+brew install iyowei/tap/wake    # macOS / Linux
 ```
 
 ## One-Click Install
@@ -40,7 +41,7 @@ Each CLI tool supports cross-platform one-click installation (**macOS, Linux, Wi
 
 **macOS / Linux (`curl` or `wget`)**:
 
-Supports custom remote URLs via `--installer-url`, `--bun-url`, `--registry`, `--from-tarball`, or per-tool `CODD_*` / `CREATE_CLIS_*` / `SWEEP_*` / `FAN_*` environment variables:
+Supports custom remote URLs via `--installer-url`, `--bun-url`, `--registry`, `--from-tarball`, or per-tool `CODD_*` / `CREATE_CLIS_*` / `SWEEP_*` / `FAN_*` / `WAKE_*` environment variables:
 
 ```shell
 # install a tool directly with curl (codd | create-clis | fan | sweep | wake)
@@ -79,7 +80,7 @@ curl \
 
 **Windows (PowerShell)**:
 
-Supports per-tool environment variables (`CODD_*` / `CREATE_CLIS_*` / `SWEEP_*` / `FAN_*`) or `-InstallerUrl`, `-BunUrl`, `-Registry`, `-FromTarball`:
+Supports per-tool environment variables (`CODD_*` / `CREATE_CLIS_*` / `SWEEP_*` / `FAN_*` / `WAKE_*`) or `-InstallerUrl`, `-BunUrl`, `-Registry`, `-FromTarball`:
 
 ```powershell
 # install a tool directly
@@ -121,3 +122,4 @@ Every CLI in this repository is built around six standards:
 - [codd docs](packages/codd/docs/README.md): hardware sizing formulas, Podman & Kubernetes runbooks, visual board (`BOARD.html`), and product ADRs;
 - [fan docs](packages/fan/docs/README.md): AppleSMC key contracts, API surface, and CLI surface (`packages/fan-cli/docs/README.md`).
 - [wake docs](packages/wake/docs/README.md): Wake-on-LAN API surface, SSH relay architecture ADR, and CLI surface (`packages/wake-cli/docs/README.md`).
+- Repo-internal governance skills (`.agents/skills/`): maintainer-only deterministic workflow skills and self-tests (`determinism-audit`, `extract-shared-package`, `harden-loop`, `perf-loop`), excluded from npm packages and `create-clis` scaffolds and verified independently via `bun run ci:skills` (`skills.yml`).

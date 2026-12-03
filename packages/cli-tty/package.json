@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "clisRole": "shared-lib",
-  "description": "Zero-dependency terminal display width, color capability detection, ANSI SGR styling, and Braille spinner primitives.",
+  "description": "Zero-dependency terminal display width, color capability detection, ANSI SGR styling, Braille spinner, and interactive readline prompt primitives.",
   "author": "iTonyYo (https://github.com/iTonyYo)",
   "license": "MIT",
   "type": "module",

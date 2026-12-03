@@ -1,7 +1,7 @@
 # 转写双面覆盖: 套件迁回仓库根, 补齐 API 面黑盒验收
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-09-30
+> **日期**: 2026-09-30 (2026-12-03 同步注记)
 > **决策者**: 沈委
 > **父文档**: [设计总纲](sweep-design.md)
 >
@@ -16,6 +16,7 @@
 | 2026-09-30 | 套件去向经复审修订: 由 API 包改为仓库根 (归属判据改「随服务对象」; ADR 0010 的表述经补记修订), 其余设计不变                                                                                                              |
 | 2026-11-20 | 随 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 同步双包路径 (`packages/sweep` / `packages/sweep-cli`) 与演进后双面语料坐标            |
 | 2026-11-21 | 跨包通用转写纪律、对抗评审、TS 暗坑核查表与 Rust 通用模板升维至仓级 [`docs/conformance/`](../../../../docs/conformance/README.md); `packages/sweep/docs/protocol/prompts/transcribe-rust.md` 收口为 `sweep` 专属领域补充 |
+| 2026-12-03 | 同步 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md): 明确 `sweep` 产品 CLI `--json` 已随全仓契约落地, 转写验收仍排除「用 CLI `--json` 替代 API harness」                                 |
 
 ---
 
@@ -151,11 +152,11 @@ bun / node 两个 runtime 都要跑 (与 CLI 面同一套; node 载体按现有�
 被排除的两条备选与理由如下 (由 [ADR 0008](../adrs/0008-transcription-kit.md) 补记记录):
 
 - 排除「runner 直接 import TS」: 因为绑死 TS, 与转写的语言中立目的脱节;
-- 排除「CLI 加 `--json` 模式间接验」: 因为那是产品功能变更, 且覆盖不了 CLI 用不到的 API 面。
+- 排除「用 CLI `--json` 替代 API harness 间接验收 API 面」: `sweep` 产品本身的 `--json` 机器输出已随全仓统一 CLI 契约 ([ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md)) 正式落地, 但转写验收仍不以 CLI `--json` 替代 API harness, 因为它覆盖不了非 CLI 消费的 API 面。
 
 ## 10. 明确不做 (YAGNI)
 
-- 不做 CLI `--json` 机器模式 (产品功能变更, 已排除);
+- 不以 CLI `--json` 替代 API harness 作为 API 面转写验收通道 (产品 CLI 的 `--json` 已随 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md) 正式落地, 与转写验收正交);
 - 不铺「允许演化」面 (中文措辞类) 的语料;
 - 不为 API 面验收新建第二套件 (机制单源, 一份套件双面覆盖);
 - 不硬造探针表达不了的不可黑盒面 (登记豁免)。

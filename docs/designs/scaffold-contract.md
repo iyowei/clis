@@ -42,9 +42,13 @@
 
 ## 旗标汇总
 
-`--name` `--scope` `--bin` `--owner` `--repo` `--tier` `--no-git` `--no-install` `--yes` (其余项取默认值、零交互; 需已通过位置参数 `[dir]` 或 `--name` 提供目标名, 且具备可从 git 全局 `user.name` 自动推导或经 `--owner` 显式传入的合规 GitHub owner)、`--lang <system|en|zh>` (单次覆盖显示语言, 另支持 `CREATE_CLIS_LANG` / `CLIS_LANG`) 与 `--version` / `-V`、`--help` / `-h`; 另提供子命令 `create-clis lang [system|en|zh]` (独立持久化显示语言偏好至 `~/.config/create-clis/lang.json` / `%APPDATA%\create-clis\lang.json`, 默认 `system` 跟随操作系统语言) 与 `create-clis update [--check] [--pm <管理器>] [--registry <url>] [--force] [--verbose]` 支持全局安装场景自动识别安装器原地自更新。
+`--name` `--scope` `--bin` `--owner` `--repo` `--tier` `--no-git` `--no-install` `--yes` (其余项取默认值、零交互; 需已通过位置参数 `[dir]` 或 `--name` 提供目标名, 且具备可从 git 全局 `user.name` 自动推导或经 `--owner` 显式传入的合规 GitHub owner)、`--lang <system|en|zh>` (单次覆盖显示语言, 另支持 `CREATE_CLIS_LANG` / `CLIS_LANG`)、`--json` (全局结构化 JSON 输出支持: 脚手架生成时须配合 `--yes` 避免交互阻塞, 且 `--version` / `--help` 与子命令均支持, 失败时向 stderr 输出 `{ ok: false, error: { code, message } }` 并退非零) 与 `--version` / `-V`、`--help` / `-h`; 另提供三个子命令,
 
-经 `npm create` 调用时, 旗标要写在 `--` 后面 (`npm create clis -- --name x`), 这是 npm 生态的既有行为 (由包管理器吞掉第一道 `--`); 生成器自身同样支持 `--` 终止选项解析, 用于逃逸以 `-` 开头或与 `update` 同名的目标目录 (如 `create-clis -- update`)。
+- `create-clis lang [system|en|zh] [--json]`: 独立持久化显示语言偏好至 `~/.config/create-clis/lang.json` / `%APPDATA%\create-clis\lang.json`, 默认 `system` 跟随操作系统语言;
+- `create-clis update [--check] [--pm <管理器>] [--registry <url>] [--force] [--verbose] [--json]`: 支持全局安装场景自动识别安装器原地自更新 (同时接受 `--lang <system|en|zh>`);
+- `create-clis uninstall [--dry-run] [--keep-config] [-y/--yes] [--pm <管理器>] [--verbose] [--json]`: 自动识别安装源彻底卸载 CLI 与配置目录 (非 TTY 或带 `--json` 执行须传 `-y` / `--yes`, 拒绝自卸载源码检出、`npx`/`bunx` 与本地项目依赖, 同时接受 `--lang <system|en|zh>`)。
+
+经 `npm create` 调用时, 旗标要写在 `--` 后面 (`npm create clis -- --name x`), 这是 npm 生态的既有行为 (由包管理器吞掉第一道 `--`); 生成器自身同样支持 `--` 终止选项解析, 用于逃逸以 `-` 开头或与 `lang` / `update` / `uninstall` 同名的目标目录 (如 `create-clis -- update` 或 `create-clis -- uninstall`)。
 
 ## 失败处理
 
@@ -53,8 +57,9 @@
 
 ## 修订记录
 
-| 日期       | 修订                                                              |
-| ---------- | ----------------------------------------------------------------- |
-| 2026-09-30 | 初稿: 命令形态、五变量、档位、流程与失败处理                      |
-| 2026-10-01 | 流程补载体还原与格式化收口两步, 自检前置于收尾                    |
-| 2026-11-22 | 同步格式化收口与 `bun fmt --check` 对齐说明及 `update` 子命令契约 |
+| 日期       | 修订                                                                                                           |
+| ---------- | -------------------------------------------------------------------------------------------------------------- |
+| 2026-09-30 | 初稿: 命令形态、五变量、档位、流程与失败处理                                                                   |
+| 2026-10-01 | 流程补载体还原与格式化收口两步, 自检前置于收尾                                                                 |
+| 2026-11-22 | 同步格式化收口与 `bun fmt --check` 对齐说明及 `update` 子命令契约                                              |
+| 2026-12-03 | 旗标汇总补全 `uninstall` 子命令与全局 `--json` 输出支持, `--` 逃逸示例同步覆盖 `lang` / `update` / `uninstall` |

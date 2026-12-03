@@ -175,7 +175,7 @@ On interactive terminals, the header displays the active runtime (e.g. `bun 1.4.
 
 ## Exit codes
 
-- `0`: success (preview, empty result, `init`, `migrate`, `config`, `update`, `uninstall`, `--version`, `--help`).
+- `0`: success (preview, empty result, `init`, `migrate`, `config`, `lang`, `update`, `uninstall`, `--version`, `--help`).
 - `1`: failure (removal or trash failure, batch abort, whole-batch guard rejection, skipped/unattempted targets, missing config in non-TTY mode, broken/unmigratable config, or invalid arguments).
 
 ## Configuration (v2)
@@ -244,7 +244,7 @@ Config path resolution priority: `--config <path>` > `SWEEP_CONFIG` > platform d
 - **Preview by default**: `--yes` is required to execute any cleanup; `--force` only releases suspected install trees and never relaxes guard invariants or cross-device protection.
 - **Zero-dependency cross-platform trash that never downgrades to permanent delete ([ADR 0023](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0023-zero-dep-cross-platform-trash.md))**:
   - **macOS**: `/usr/bin/trash -s <path>` (absolute path); falls back to `/usr/bin/osascript` via `on run argv` (never string-interpolates paths) if `/usr/bin/trash` is absent.
-  - **Linux**: pure TypeScript Freedesktop XDG Trash 1.0 (`$XDG_DATA_HOME/Trash` or `~/.local/share/Trash`, atomic `wx` `.trashinfo` reservation with `.2`/`.3` deduplication, atomic `rename`, cleans up placeholder on `EXDEV` without cross-device copy-delete).
+  - **Linux**: pure TypeScript Freedesktop XDG Trash 1.0 (`$XDG_DATA_HOME/Trash` or `~/.local/share/Trash`, atomic `wx` `.trashinfo` reservation with `.2`/`.3` deduplication, atomic `rename`, cross-mount `EXDEV` fallback to `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid`, and cleans up placeholder on failure without cross-device copy-delete).
   - **Windows**: pre-rejects paths `>= 260` characters (`WIN32_TRASH_MAX_PATH`), strips `Read-Only` attributes, and invokes system `powershell.exe -NoProfile -NonInteractive` with `Microsoft.VisualBasic.FileIO.FileSystem` passing the path via environment variable.
   - **Hard red line**: if any trash channel fails, the original file/directory remains untouched on disk, the entry is recorded under `failed` with `TRASH_FAILED` (`partialRisk: false`), and CLI exits `1` (it **never** falls back to `fs.rm`).
 - **Generalized five-invariant guard & per-component re-check**: rejects malformed leaves (empty, `.`, `..`, `.git`, `*`, trailing separators), targets outside declared roots, filesystem roots and home body, symlinked root anchor chains, and duplicate realpaths; a single rejection aborts the whole batch with zero cleanup. Before each deletion or trash move, the owning root chain and every parent component are `lstat`-verified.
@@ -258,7 +258,7 @@ For the complete threat model and honest residual-risk ledger, see [Safety Guard
 
 - **AI-Agent Friendly & Deterministic Execution**: all 6 built-in presets verify project anchors and reject symlinks, defaulting to dry preview until `--yes` is passed; rules move targets to the OS trash and never downgrade to permanent deletion on failure; supports structured `--json` output and error payloads, predictable exit codes, and the `@iyowei/sweep` programmable API.
 - **[clig.dev](https://clig.dev)**: preview-by-default safety (`--yes` required for mutations), strict non-TTY prompt refusal, `stdout` vs. `stderr` separation, and actionable guidance.
-- **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--older-than`), and clean `0` / `1` exit codes.
+- **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--exclude`, `--include`, `--config`; per-rule age filters are configured via `rules[].olderThanDays`), and clean `0` / `1` exit codes.
 - **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and non-TTY plain-text fallback without relying on color alone.
 - **XDG Base Directory**: stores v2 config under `$XDG_CONFIG_HOME/sweep/config.json` (`~/.config/sweep/config.json` or `%APPDATA%\sweep\config.json`), Linux Trash under `$XDG_DATA_HOME/Trash`, and standalone runtime under `~/.local/share/clis/runtime`.
 - **12-Factor CLI**: thin CLI shell over `@iyowei/sweep`, quiet defaults, and explicit precedence (`--config` > `SWEEP_CONFIG` > XDG config path).

@@ -23,15 +23,15 @@
   - CLI 薄壳包 (`@iyowei/wake-cli`, `packages/wake-cli`, 命令 `wake`): [CLI 包文档入口](../packages/wake-cli/docs/README.md) (命令面、选项与退出码契约)。
 - **`@iyowei/cli-updater` (仓内私有共享库)**: 为仓内全部 CLI 提供统一 `update` 自更新与 `uninstall` 卸载引擎 (跨一键脚本 / Homebrew / `bun` / `npm` / `pnpm` / `yarn` / `volta` 识别安装源并隔离执行更新或清理, 源码位于 `packages/cli-updater/`, 不对外发布; 见 [包级文档入口](../packages/cli-updater/docs/README.md) / [README](../packages/cli-updater/README.md))。
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。
-- **`@iyowei/cli-tty` (仓内私有共享库)**: 零依赖终端显示列宽与折行、色彩能力探测与 ANSI SGR 样式、Braille 进度旋转器与流光渲染统一原语库 (源码位于 `packages/cli-tty/`, 不对外发布; 见 [README](../packages/cli-tty/README.md))。
+- **`@iyowei/cli-tty` (仓内私有共享库)**: 零依赖终端显示列宽与折行、色彩能力探测与 ANSI SGR 样式、Braille 进度旋转器与流光渲染以及交互式 `readline` 确认会话 (`readline-session`) 统一原语库 (源码位于 `packages/cli-tty/`, 不对外发布; 见 [README](../packages/cli-tty/README.md))。
 
 ## 仓库级决策 (ADR)
 
-- [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构与文档分层等仓级重大决策。
+- [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构、文档分层、跨 CLI 契约 ([ADR 0028](adrs/0028-cross-cli-contract-and-json-envelope.md)) 与一键安装 / Homebrew 分发 ([ADR 0029](adrs/0029-unified-installer-and-homebrew-distribution.md)) 等仓级重大决策。
 
 ## 仓库级设计 (治理、脚手架与跨语言转写)
 
-- [设计文档索引 (按推荐阅读顺序)](designs/README.md): 集合仓定位、包分类、依赖方向、文档分层、能力分档、脚手架机制与技术债台账。
+- [设计文档索引 (按推荐阅读顺序)](designs/README.md): 集合仓定位、包分类、依赖方向、文档分层、能力分档、脚手架机制、跨平台统一安装器、Homebrew Tap 分发管线、跨平台 CI 防线与技术债台账。
 - [跨语言转写基建 (`docs/conformance/`)](conformance/README.md): 面向全仓所有包的通用转写纪律、对抗评审指令、TS 跨语言暗坑核查表、Rust 通用模板与确定性双面验收 / 差分模糊测试工作流。
 
 ## 开发与协作

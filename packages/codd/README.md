@@ -107,4 +107,4 @@ Environment setup, monorepo scripts, and CI gates: see the [development guide](h
 - [Engineering documentation index](https://github.com/iyowei/clis/blob/main/docs/README.md)
 - [codd documentation & ADRs](https://github.com/iyowei/clis/blob/main/packages/codd/docs/README.md)
 - [Generator & formulas design](https://github.com/iyowei/clis/blob/main/packages/codd/docs/designs/generator-and-formulas.md)
-- [CLI companion package (`@iyowei/codd-cli`)](https://github.com/iyowei/clis/tree/main/packages/codd-cli)
+- [CLI companion package (`@iyowei/codd-cli`)](https://github.com/iyowei/clis/blob/main/packages/codd-cli/README.md)

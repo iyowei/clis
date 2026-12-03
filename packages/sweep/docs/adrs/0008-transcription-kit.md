@@ -72,3 +72,7 @@
 2. **机制决策与排除备选**: 采纳「通用 JSON 调用协议 harness」; 排除两条: 「验收器直接 import TS」(把验收绑死在 TS 上, 和转写的目标脱节) 和「CLI 加 `--json` 模式间接验收」(属于产品功能变更, 而且验不了 CLI 不消费的 API 面)。
 3. **套件移回仓库根**: 套件从 CLI 包移回仓库根 (`scripts/conformance/` 与 `docs/sweep/protocol/` 都在根下); 判断依据是「服务对象」: 它服务两个包, 也服务未来的多语言重写, 属仓库级设施; [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) 里「随能力进 API 包」的表述, 已由它的修订指引重新裁定。
 4. **实证回退两则**: EC-04 与 BC-26 的「API 黑盒」标注, 经语料实证后各自回退 (realpath 化之后, 「只删链接」这个命题没法用黑盒方式验证; 退出码的验收归 CLI 包)。
+
+## 演进注记 (2026-12-03)
+
+第 2 条补记中「转写验收不走 CLI `--json` 替代 API harness」的边界依然有效: `sweep` 的 API 面转写验收仍通过语言中立的 API harness 协议执行, 不以 CLI 输出间接覆盖非 CLI 消费的可编程接口。同时, `sweep` 产品 CLI 本身面向人类脚本与 AI Agent 的 `--json` 结构化输出与错误载荷已由仓级 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md) 统一确立并正式落地。

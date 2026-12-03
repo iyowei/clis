@@ -2452,7 +2452,7 @@
               </div>
               <div class="row">
                 <span>最大入站连接</span>
-                <b>clamp((RAM-WT)×80, 100, 5000)</b>
+                <b>clamp(floor50((RAM-WT)×80), 100, 5000)</b>
               </div>
               <div class="row">
                 <span>expectedAppConnections</span>

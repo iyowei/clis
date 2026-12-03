@@ -13,7 +13,7 @@
 - `fan apply`: 立即读取 `/Library/Application Support/iyowei-fan/state.json` 并应用至全部对应风扇。
 - `fan persist [status|install|sync|uninstall]`: 查看、安装、按需幂等同步或卸载系统级 `LaunchDaemon` (`com.iyowei.fan`), 负责开机/唤醒恢复、合盖/睡眠自动停转与受控本地 Unix Socket IPC (`/Library/Application Support/iyowei-fan/fan.sock`, 守护就绪后日常调速免重复 `sudo`; `fan persist --help` 附带完整系统路径与卸载清理流程)。
 - `fan lang [system|en|zh]`: 查看或独立持久化 `fan` 的显示语言偏好 (`~/.config/fan/lang.json`, 默认 `system` 自动探测 macOS 系统首选语言; 支持前置 `--lang` 与 `--json`)。
-- `fan update`: 委托 `@iyowei/cli-updater` 执行跨包管理器自更新 (支持前置 `--lang` 与 `--json`; 真实升级完成后自动清理遗留源码软链, 且在 macOS 已装守护时自动按需同步后台守护脚本)。
+- `fan update`: 委托 `@iyowei/cli-updater` 执行跨包管理器自更新 (支持前置 `--lang` 与 `--json`; 真实升级完成后自动清理遗留源码软链, 且在 macOS 已装守护时自动按需同步原生 `LaunchDaemon` 守护 (`fan-helper`) 与 `plist`)。
 - `fan uninstall`: 委托 `@iyowei/cli-updater` 通用自卸载引擎, 通过 `fan-cli` 自有声明式钩子默认彻底卸载 `com.iyowei.fan` 守护并恢复系统自动温控、清理 `/Library/Application Support/iyowei-fan`、卸载 CLI 本体 (Homebrew / 一键脚本 / 各包管理器) 与 `~/.config/fan`; 支持 `--dry-run`、`--keep-daemon`、`--keep-config`、`-y/--yes`、`--pm`、`--verbose`、`--lang`、`--json`。
 
 ## 2. 选项

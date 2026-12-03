@@ -38,7 +38,8 @@
 2. **Linux (`linux`) 纯 TypeScript Freedesktop XDG Trash 实现**:
    - 回收站根目录按 XDG 规范取 `${XDG_DATA_HOME}/Trash` (未设或非绝对路径时回退 `${HOME}/.local/share/Trash`), 确保 `files/` 与 `info/` 存在;
    - **冲突与并发安全**: 以独占创建 (`O_CREAT | O_EXCL` / `flag: 'wx'`) 抢占 `info/<name>.trashinfo` (同名冲突时按 `<name>.2`, `<name>.3`, ... 递增生成唯一名), 写入符合规范的 `[Trash Info]\nPath=<URI 编码路径>\nDeletionDate=<YYYY-MM-DDTHH:MM:SS>\n` 后执行原子 `rename(target, files/<uniqueName>)`;
-   - 若 `rename` 失败 (含跨文件系统 `EXDEV` 或权限不足), 清理刚创建的占位 `.trashinfo` 并上报失败, **不执行跨盘复制+删原文件**, 原文件保持不动。
+   - 若主 XDG 回收站 (`$XDG_DATA_HOME/Trash` 或 `~/.local/share/Trash`) 因跨文件系统返回 `EXDEV`, 按 Freedesktop Trash 1.0 沿目标祖先链定位所在挂载点 `$topdir`, 依次探测 `$topdir/.Trash/$uid` (要求存在且非软链、带 sticky bit) 与 `$topdir/.Trash-$uid` (`0700` 目录且非软链), 仍将 `.trashinfo` 中 `Path` 记为相对 `$topdir` 的 URI 编码路径并执行原子 `rename`;
+   - 若 `$topdir` 回收站同样不可用或 `rename` 再次失败 (含 `EXDEV` / `EACCES`), 清理刚创建的占位 `.trashinfo` 并上报失败 (`TRASH_FAILED`), **严禁跨盘复制+删原文件**, 原文件保持不动。
 3. **Windows (`win32`) PowerShell + VisualBasic FileSystem 通道**:
    - **超 260 字符路径前置拦截**: `target.length >= 260` (传统 Win32 Shell / `FileSystem` 的 `MAX_PATH` 上限) 时直接拒绝并报错跳过, 不调用 PowerShell, 也不降级删除;
    - **剥离 `Read-Only` 属性**: 移入回收站前清理目标 (文件或目录树内项) 的只读位, 防止 `FileSystem` 报权限拒绝;
@@ -68,7 +69,7 @@
 **验证方式**
 
 1. macOS 本机集成测试: 验证 `/usr/bin/trash -s` 与 `osascript` 降级分支 (经桩) 及特殊字符路径安全;
-2. Linux XDG Trash 端到端文件系统测试: 验证 `files/` 移动、`info/*.trashinfo` 格式与 URL 编码、重名 `.2`/`.3` 冲突处理、`EXDEV` 失败清理占位且原文件不动;
+2. Linux XDG Trash 端到端文件系统测试: 验证 `files/` 移动、`info/*.trashinfo` 格式与 URL 编码、重名 `.2`/`.3` 冲突处理、跨挂载点 `EXDEV` 时 `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid` 回退与不可用时失败清理占位且原文件不动;
 3. Windows 桩测试: 验证 `>= 260` 字符前置拦截、只读属性剥离、`FileSystem` 文件/目录分流与环境变量传参防注入 (显式标注未在 Windows 真机实测);
 4. **红线反证测试**: 注入三端 `trash` 失败, 断言磁盘原文件依然存在、零调用 `fs.rm`、结果落 `failed` (`TRASH_FAILED`) 且 CLI 退出码为 1。
 
@@ -77,3 +78,9 @@
 - 零运行时依赖底线: [ADR 0003](0003-zero-runtime-deps.md);
 - 三平台可移植基线: [ADR 0007](0007-platform-portability.md);
 - 动作分流与配置 v2: [ADR 0022](0022-config-v2-presets-and-rules.md)。
+
+## 修订记录
+
+| 日期       | 修订                                                                                                                        |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-03 | 补充 Linux 跨挂载点 `EXDEV` 时依 Freedesktop Trash 1.0 回退 `$topdir/.Trash/$uid` 与 `$topdir/.Trash-$uid` 的行为与验证描述 |

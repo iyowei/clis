@@ -34,9 +34,19 @@
 
 ## 安装
 
-### 1. 一键脚本安装 (macOS / Linux / Windows, 无需预装 Node / Bun)
+### 1. Homebrew (macOS / Linux)
 
-脚本会自动检查本机现有的 `bun` 或 `node >= 22.18.0`; 都没有时会在 `~/.local/share/clis/runtime` 安装一份不污染系统的私有 Bun:
+通过官方 Tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) 安装, 自动关联 Homebrew `bun` 运行时,
+
+```shell
+brew install iyowei/tap/wake
+```
+
+### 2. 一键脚本安装 (macOS / Linux / Windows, 无需预装 Node / Bun)
+
+脚本会自动检查本机现有的 `bun` 或 `node >= 22.18.0`; 都没有时会在 `~/.local/share/clis/runtime` (Windows 下为 `%LOCALAPPDATA%\clis\runtime`) 安装一份不污染系统的私有 Bun。无法直连海外网络时可显式传 `--installer-url`、`--bun-url`、`--registry`、`--from-tarball`, 或设置环境变量 `WAKE_INSTALLER_URL` / `WAKE_BUN_URL` / `WAKE_REGISTRY`。
+
+**macOS / Linux (`curl`)**:
 
 ```shell
 # macOS / Linux (curl)
@@ -59,14 +69,31 @@ curl \
       https://registry.npmmirror.com
 ```
 
-### 2. 全局安装 (已装 npm / bun)
+**Windows (PowerShell)**:
+
+```powershell
+# 默认官方源安装
+irm `
+  https://raw.githubusercontent.com/iyowei/clis/main/packages/wake-cli/install.ps1 `
+  | iex
+
+# 自定义远程下载地址 (支持 WAKE_INSTALLER_URL / WAKE_BUN_URL / WAKE_REGISTRY)
+$env:WAKE_INSTALLER_URL = "https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/install.ps1"
+$env:WAKE_BUN_URL = "https://mirror.example.com/https://github.com/oven-sh/bun/releases/latest/download"
+$env:WAKE_REGISTRY = "https://registry.npmmirror.com"
+irm `
+  https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/wake-cli/install.ps1 `
+  | iex
+```
+
+### 3. 全局安装 (已装 npm / bun)
 
 ```shell
 npm install -g @iyowei/wake-cli
 bun install -g @iyowei/wake-cli
 ```
 
-### 3. 免安装试跑
+### 4. 免安装试跑
 
 ```shell
 bunx @iyowei/wake-cli --help

@@ -1,0 +1,121 @@
+# 跨平台 CI 防线与远端真机预演
+
+## 目录
+
+- [1. 本地全绿上 CI 照挂的真实原因](#1-本地全绿上-ci-照挂的真实原因)
+- [2. 把 GitHub Actions 踩坑压成 11 条静态红线](#2-把-github-actions-踩坑压成-11-条静态红线)
+- [3. 锁文件对齐与 OIDC 发布凭据前置拦截](#3-锁文件对齐与-oidc-发布凭据前置拦截)
+- [4. 单源步骤清单与四路 CI 分工](#4-单源步骤清单与四路-ci-分工)
+- [5. 隔离 HOME 与宿主机探测诱饵](#5-隔离-home-与宿主机探测诱饵)
+- [6. 为什么还要远端真机预演](#6-为什么还要远端真机预演)
+- [7. 工程技能目录的隔离边界](#7-工程技能目录的隔离边界)
+
+## 1. 本地全绿上 CI 照挂的真实原因
+
+写测试和脚本的人都在 macOS 上顺手了, 机器里常备 `~/tmp` 目录, 全局装着常用命令, 刚构建好的 `dist/` 产物也一直躺在磁盘上。2026-09-29 到 30 这两天, 本地 `bun run ci` 跑得一片绿, 一推到 GitHub Actions 却连环翻车:
+
+- **本机常备状态遮住了环境前提**: 转写验收的 Node 目标按 `exports` 去找 API 包的 `dist/`, 当时 `conformance` 任务没有先跑 `build`, 57 条验收全数报 `ERR_MODULE_NOT_FOUND`; 更隐蔽的是 `~/tmp` 目录, 本地机器上一直都在, GitHub Actions 虚拟机刚拉起来的空家目录下根本没有 `~/tmp`, 6 处调用点直接调 `mkdtemp` 集体报 `ENOENT`。
+- **命令清单各写各的**: 当时步骤表散落在 `package.json`、`scripts/ci.ts`、`lefthook.yml` 和工作流配置里, yaml 里写死的路径多带了一层包目录, 推上去才报错找不到模块。
+- **跨系统底层契约完全不同**: 推到 `windows-latest` 和 `ubuntu-latest` 后, 各种操作系统细节轮流现形, 比如 Windows `cmd.exe` 把命令里的双引号吞掉、直接 `spawn('npm')` 因 `.cmd` 包装找不到文件, 以及 macOS 虚拟机空家目录下调系统 `make` 拖死超时。
+- **仓库外状态不会进代码差异**: 2026-09-30 仓库改名为 `iyowei/clis`, 代码和文档里的引用全跟着提交改完了, 但 npm 官方源登记的可信发布配置还指着旧仓库名, 每次发布都报出一个误导性的 `ENONPMTOKEN`。
+
+这几次事故逼出了一条简单的工程铁律: 本地跑全绿只是在同一台 macOS 上对着同一堆既有缓存自嗨, 不能靠人脑记规矩防重演。凡是能被脚本静态扫描或环境隔离抓出来的坑, 一律写死进本地物理闸门; 本地硬件和内核无论如何模拟不出来的差异, 推送前直接通过 SSH 扔到真实 Windows 和 Linux 宿主机跑一遍。
+
+## 2. 把 GitHub Actions 踩坑压成 11 条静态红线
+
+很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 上真摔过的 11 类坑钉死在本地。
+
+其中有三类坑哪怕老手也很容易大意踩中:
+
+- **Windows 的引号吞字 (`win32-cmd-verbatim`)**: 调 Windows 的 `cmd.exe` 或 `ComSpec` 时顺手传入 `['/c', ...]` 却漏掉 `windowsVerbatimArguments: true`, Node 默认转义会把命令里的双引号改写成 `\"`, 命令不会立刻崩, 而是带着错乱的参数静默跑偏, 必须统一改用 ``['/d', '/s', '/c', `"${cmd}"`]`` 并打开原样传参开关。
+- **macOS 代理扫描超时 (`darwin-usr-bin-make`)**: 测试里想跑一下 `make`, 随手写个 `make` 或 `/usr/bin/make`, 本地机器因为早就装好命令行工具、路径也在缓存里, 毫秒级就过了; 到了 macOS 隔离 `HOME` 的冷启动虚拟机上, `/usr/bin/make` 其实是交给 `xcrun` (macOS 定位 Xcode 命令行工具的代理跳板程序) 分发的空壳, 冷启动下会满系统扫描工具链导致直接卡超时, 必须改调 `/Library/Developer/CommandLineTools/usr/bin/make` 或走依赖注入桩。
+- **Windows 命令行字符天花板 (`python-inline-arg`)**: Windows 底层创建进程的原生接口 `CreateProcessW` 整条命令行上限只有 32,767 个字符。测试要是用模板往 `python -c` 里塞大段内联代码, 在 POSIX 上跑得好好的, 到 Windows 一旦撑破上限就会以 `status: null` 静默崩溃, 所以超过 120 字符的内联字面量以外的动态参数一律禁传, 改写进临时文件或走标准输入。
+
+除了这三条最反直觉的写法, 完整 11 条红线覆盖了从环境变量回退、路径切分、`shim` (包管理器生成的命令包装入口, 在 POSIX 下是软链或脚本, Windows 下则是 `.cmd` 与 `.ps1` 包装文件) 到并发超时余量的全链路拦截,
+
+| 规则号                        | 拦截对象                                        | 真实踩坑诱因                                                |
+| ----------------------------- | ----------------------------------------------- | ----------------------------------------------------------- |
+| `win32-cmd-verbatim`          | `cmd.exe` / `ComSpec` 传裸 `['/c', ...]`        | 双引号被转义成 `\"` 导致参数静默失效                        |
+| `env-empty-fallback`          | 直接用 `??` 回退 `HOME` 或 `ComSpec`            | 空串 `""` 截断回退, 且 Windows 环境块大小写 `COMSPEC` 混用  |
+| `posix-on-runtime-home`       | 对运行期家目录或 `APPDATA` 调 `path.posix`      | Windows 反斜杠路径切不开, 须按 `[\\/]+` 或注入风味处理      |
+| `isolated-home-win32`         | 子进程测试只覆写 `HOME` 未覆写 `USERPROFILE`    | Windows 下子进程绕过 `HOME` 穿透回真实用户目录              |
+| `win32-bare-cmd-shim`         | 直接 `spawn` 裸 `npm` / `npx` / `pnpm` / `yarn` | Windows 上它们都是 `.cmd` 包装脚本, 不经解析直接报 `ENOENT` |
+| `darwin-usr-bin-make`         | 测试直调 `make` 或 `/usr/bin/make`              | 隔离 `HOME` 下触发 `xcrun` 代理冷启动扫路径超时             |
+| `python-inline-arg`           | 测试向 `python -c` 传变量或大段内联脚本         | 撞穿 Windows `CreateProcessW` 32,767 字符上限静默挂死       |
+| `win32-fileurltopath-host`    | 跨平台分支调 `fileURLToPath` 未传 `{ windows }` | 测试结果偷偷绑死在宿主机 `process.platform` 上              |
+| `pty-wizard-unisolated-probe` | 伪终端 `init` 测试未隔离 `PATH`                 | 跑出虚拟机自带网卡的实时 ARP 邻居表, 导致本地与 CI 漂移     |
+| `test-hook-timeout`           | 含重夹具测试的清理钩子未设扩展超时              | 并发下文件清理撞穿 Bun 默认 5s 钩子超时限制                 |
+| `test-subprocess-timeout`     | 测试与夹具中子进程超时低于 `10_000` ms          | 3~4 核冷启动 CI 虚拟机跑外部进程轻易超过 5s 抖动红灯        |
+
+确实有些跨平台语义暂时没法靠文本规则静态拦住, 比如单测构建固定路径样例时必须显式传递 `POSIX_STYLE` / `WIN32_STYLE` 并让 `platform` 参数贯穿内部逻辑, Windows 下对比 `LCOV` (行覆盖率标准报告格式, 源码行以 `SF:` 开头) 路径前缀要忽略盘符大小写, 以及把 `AppleSMC` 与 `LaunchDaemon` 一类系统专属接口解耦成可注入参数等, 这些都收口在 [AGENTS.md](../../AGENTS.md) 的防线清单里作为编码纪律人工守住。
+
+## 3. 锁文件对齐与 OIDC 发布凭据前置拦截
+
+跨平台失配之外, 依赖锁文件和发布认证是另外两块极易造成「本地没事、线上爆掉」的盲区, 现在分别由 `scripts/lint-lockfile.ts` 和 `scripts/npm-trust-guard.ts` 把守。
+
+GitHub Actions 上每个任务装依赖都强制带 `--frozen-lockfile`。以前改了某个子包的 `package.json` 依赖或版本号, 或者刚拉回 `@semantic-release/git` 推上主分支的升版提交却忘了补跑 `bun install`, 本地开发环境还能凑合跑绿, 一推上去立刻被锁文件冻结卡死。`scripts/lint-lockfile.ts` 在 5ms 内纯离线读取根 `bun.lock` 与全部工作区 `package.json`, 逐包比对 `name`、`version`、`bin` 以及四组依赖字典, 漏登记或版本漂移当场拦下来。同一份脚本还顺带盯着发布期的 npm 隔离配置, 检查根 `.npmrc` 与 [.github/workflows/release.yml](../../.github/workflows/release.yml) 是否同时锁死了 `package-lock=false` 与 `workspaces-update=false`。npm v11 默认开启 `workspaces-update=true`, 发布期间在子包里跑 `npm version` 会顺手吐出 `package-lock.json` 弄脏干净工作树, 甚至触发 Arborist 去远端拉兄弟包精确版本引爆 `ETARGET`。
+
+发布凭据的问题更绕。本仓不往 GitHub Secrets 里放长期有效的 `NPM_TOKEN`, 而是走 npm 的 **Trusted Publisher** (可信发布方机制) 搭配 **OIDC** (OpenID Connect 开放身份协议): 每次发布由 GitHub Actions 向 npm 申请一张只管当次发布的短期凭证, npm 那边会逐字核对 `repository`、工作流文件名 `release.yml` 和部署环境名 `release`。仓库改名或改配置名都不会自动同步 npm 后台的登记表, 且旧登记不能就地修改。2026-09-30 改名踩坑后, 我们把 [npm-trust-guard.ts](../../scripts/npm-trust-guard.ts) 拆成了线上预检与本地修复两条路,
+
+- **CI 预检 (`verify-oidc`)**: 放在 `release.yml` 的 `release` job 批准之后、发布之前, 由 `bun run ci -- --only npm-trust` 触发。脚本拿 GitHub OIDC 令牌对仓内每个非 `private` 包试换一次短期凭证 (换完当场丢弃, 不打印不落盘), 失配就立刻点名是哪个包没对上, 不让 `semantic-release` 报出误导人的 `ENONPMTOKEN`。这个步骤必须和发版同在带 `environment: release` 声明的 job 里, 2026-10-01 实测放进没有环境声明的 `verify` job 会被 npm 返回误导性的 404。
+- **本地对账与修复 (`check` / `fix`)**: 跑 `bun scripts/npm-trust-guard.ts check` 只读核对, 发现漂移就跑 `bun scripts/npm-trust-guard.ts fix`。因为 npm 查询和修补可信发布方强制要求双 TTY 交互来完成浏览器网页二次认证, 脚本通过伪终端包装执行 `npm trust list`, 校验旧登记 ID 白名单后 `revoke` 并以最小权限 `--allow-publish` 重建, 再重读复查直到完全一致。
+
+## 4. 单源步骤清单与四路 CI 分工
+
+防线一多, 最怕规则清单在本地脚本、Git 钩子和 CI 配置之间来回分叉。现在全仓只留 [scripts/ci.ts](../../scripts/ci.ts) 一份步骤表作为单一事实来源, 手动 `bun run ci`、`.git/hooks/pre-push`、[.github/workflows/ci.yml](../../.github/workflows/ci.yml) 的四个任务以及 [.github/workflows/release.yml](../../.github/workflows/release.yml) 全部经由 `scripts/ci.ts` 调度, 不再往 yaml 文件里硬编码第二份命令。
+
+执行引擎本身也做了动静分离: `build`、`typecheck`、`test`、`smoke:install` 等带写盘或强依赖的步骤严格串行; 碰到连续声明了 `parallel: true` 的 12 项只读闸门 (`lint`、`format-check`、`lint:refs`、`lint:examples`、`lint:deps`、`lint:cli`、`lint:coverage`、`lint:mutants`、`fuzz`、`lint:backups`、`lint:platform`、`lint:lockfile`), `runSteps` 会自动整批并发跑完, 再按原声明顺序回放输出并在首个失败处截断退出。
+
+到了 GitHub Actions 上, 四个并行检查任务各有各的物理职责, 并不盲目在三套系统上重跑所有相同任务,
+
+- **`verify` (`ubuntu-latest`, `--verify`)**: Linux 权威全量底座。顺序跑通 `build`、`typecheck`、`test`、`smoke:install` (跨 `npm install -g` 与 `bun add` 的真实 `.tgz` 装包冒烟, 并在故意放置损坏 `bunfig.toml` 与恶意 `preload` 劫持文件的临时工作目录里分别用 Bun+Node 和剥离 `bun` 后的纯 Node 实测 `--version` 与 `--help`) 和 12 项并行只读闸门, 末尾挂 `conformance:portable` 跳过对磁盘块统计敏感的条目。
+- **`verify-windows` (`windows-latest`, `--verify-windows`)**: 专盯 Windows 路径分隔符、`.cmd`/`.ps1` `shim` 与文件系统句柄锁。上机先给工作区、临时目录和 `.bun` 缓存加上 Windows Defender 排除路径防止实时扫盘拖慢, 再用 `turbo run test --concurrency=2` 限并发配合 `CI_SKIP_PACK_TEST=1` 跳过已在 Linux 校验过的包内重复 `npm pack` 消耗, 最后串行跑 `test:scripts` 与完整跨包管理器 `smoke:install`。
+- **`verify-macos` (`macos-latest`, `--verify-macos`)**: 专测苹果平台特有机理、原生辅助构建与三端统一装包冒烟, 跑通 `build`、`test` 与 `smoke:install`。
+- **`conformance` (`macos-latest`, `--conformance`)**: 转写一致性全量双运行时 (`bun` 与 `node`) 金样本验收。这个任务不能跟 `verify` 混在 Linux 上跑, 因为金样本语料是在 macOS APFS 上录制的, 同一个测试目录在 APFS 下按 `du` 算占用 `8 KB`, 到了 Linux ext4 因目录节点计法变成 `12 KB`。把 `conformance` 留给 macOS 虚拟机并前置 `build` (因为 Node 不读 `tsconfig.json` 的 `paths`, 必须按 `exports` 解析各 API 包的 `dist/`), 才能做到与语料环境同源。
+
+`release.yml` 的 `checks` 直接通过 `workflow_call` 复用整套 `ci.yml`, 这样推送 `main` 时既不触发重复双跑, 又把 Windows 与 macOS 的真实装包验证纳入发版前置硬门; 同时把 `concurrency` 锁在 `release` 任务层级而非工作流顶层, 防止前一个待人工批准的发布单把后续推送的三平台检查堵死在排队里。
+
+## 5. 隔离 HOME 与宿主机探测诱饵
+
+既然 2026-09-30 已经证明「本地常备环境会掩盖真实缺陷」, 那么本地跑测试时就得主动把自己装进跟 CI 一样一无所有的沙箱。在 `scripts/ci.ts` 里, `test`、`test:windows`、`test:scripts`、`test:skills` 与 `lint:cli` 全部启用了 `isolatedHome: true`, 启动前由 [scripts/lib/tmp-root.ts](../../scripts/lib/tmp-root.ts) 的 `makeTmpRoot` 与 [scripts/lib/ci-env.ts](../../scripts/lib/ci-env.ts) 的环境组装器搭出一座干净却暗藏陷阱的隔离家目录:
+
+1. **先建父目录防 `ENOENT`**: 过去测试假设 `~/tmp` 永远存在, 一上空虚拟机就崩。现在所有临时根目录统一归口 `makeTmpRoot`, 在 `~/tmp` 缺失时先 `mkdirSync(..., { recursive: true })` 补建再建独占沙箱目录。
+2. **全套平台目录与大小写无关覆写**: `prepareIsolatedHome` 预建 `.config/turborepo`、`.config/vercel`、`AppData/Roaming` 和 `AppData/Local`, `buildStepEnv` 随后通过 `setEnvCaseInsensitive` 清理掉 Windows 环境块中可能重复的大小写环境变量键, 同步覆写 `HOME`、`USERPROFILE`、`XDG_CONFIG_HOME`、`APPDATA`、`LOCALAPPDATA`、`TURBO_CONFIG_DIR_PATH` 与 `VERCEL_CONFIG_DIR_PATH`。
+3. **置顶真实 `node` 路径保住 `PATH`**: 切空 `HOME` 之后, 如果开发机用 `nvm` / `fnm` / `volta` 一类版本管理器的 `shim`, 子进程切去空家目录就会丢失版本号配置直接报错。`resolveHostNodeBinDir` 在切换环境前先把真实 `node` 可执行文件所在目录解析出来置顶到 `PATH`, 避开空家目录让版本管理器失灵。
+4. **POSIX 宿主机探测诱饵桩**: 非 Windows 环境下, `prepareIsolatedHome` 会在隔离家目录的 `.ci-host-trap-bin` 下写入假的 `arp` 和 `ip` 脚本并置顶到 `PATH`。要是哪个交互向导端到端测试忘了自己隔绝 `PATH` 就调起外部网络探测, 诱饵脚本立刻回传虚拟网关条目 (`192.0.2.254` / `02:00:00:00:00:fe`), 把原本会溜去云端虚拟机才偶发翻车的宿主网络依赖当场在本地炸出来。
+
+子进程退场后, `removeIsolatedHome` 统一带着 `maxRetries: 5, retryDelay: 100` 清理沙箱目录, 专门吃掉 Windows 进程退出瞬间偶发的文件句柄占用延迟。
+
+## 6. 为什么还要远端真机预演
+
+静态扫描和隔离沙箱已经挡掉了九成常见错, 可本地这台 macOS 终究骗不了内核差异: 比如 `cmd.exe` 的实际边界、Windows Defender 实时扫盘引起的锁竞争、真机 `npm install -g` 落盘的 `.cmd` 垫片, 以及 Linux XDG 回收站跨文件系统表现, 单机上怎么测都只是逻辑自证。若每改一次跨平台代码都要 `git push` 拿 GitHub Actions 当试错机, 来回一趟几分钟, 提交历史还会被修修补补的试错提交塞满。
+
+[scripts/ci-remote.ts](../../scripts/ci-remote.ts) (`bun run ci:remote`) 把这步真机验证提前到了推送之前。`scripts/ci-remote.ts` 跟纯函数核心 [scripts/lib/ci-remote-core.ts](../../scripts/lib/ci-remote-core.ts) 配合工作:
+
+- **不写死任何私人节点**: 主机别名全靠 `--host <ssh-host>` 或环境变量 `REMOTE_CI_HOSTS` 注入, 仓库源码零泄漏个人基础设施信息。
+- **探测先行, 缺环境立刻停**: 连上远端第一件事是探测 OS 类型、家目录、`bun`、`node`、`git` 与 `tar` 版本。一旦远端 `node` 低于根 `package.json` 要求的 `engines.node` 或缺工具链, 立刻报错退 1 绝不假绿; 只想验机器连通性与执行计划可以加 `--dry-run`。
+- **增量传输与干净视图重建**: 通过 `git ls-files -co --exclude-standard -z` 采出已跟踪与未忽略的新文件 (排除 `.DS_Store` 和已删项, 天然绕过 `node_modules`、`dist`、`.turbo` 与 `assets`), 打成 `.tar.gz` 流式解包到远端 `<HOME>/.cache/remote-ci/<repoName>`。预备目录时刻意保留远端 `node_modules` 与 `.turbo` 缓存只清旧代码 (需要等价冷启动可加 `--clean`), 接着原地 `git init` 并做一次单提交把工作树变成干净态, 避免校验干净工作树的 `verify:release` 类用例因快照传输而报错, 再按需跑 `bun install --frozen-lockfile` 与对应系统分组 (`auto` 模式下 Windows 跑 `--verify-windows`、Linux 跑 `--verify`、macOS 跑 `--verify-macos`)。
+- **免疫 Windows `cmd.exe` 转义**: 连向 Windows 宿主机时, 所有探测、清目录和拉起 `ci.ts` 的 PowerShell 脚本全部经过 `encodePowerShellCommand` 编成 UTF-16LE Base64 再交给 `pwsh -NoProfile -NonInteractive -EncodedCommand` 执行, 默认缓存路径也主动转成正斜杠以兼容 Windows 自带 `bsdtar`, 彻底绕开 SSH 默认 shell 对引号和反斜杠的二次绞杀。
+
+## 7. 工程技能目录的隔离边界
+
+除了服务业务产品的 `packages/*`, 仓库里还有一块独立区域 `.agents/skills/`, 里面住着 `determinism-audit`、`extract-shared-package`、`harden-loop` 与 `perf-loop` 这四个确定性工程治理技能, 各自带着 TypeScript 脚本和单元测试。`.agents/skills/` 如果直接并进日常业务流水线会拖慢每次提交, 也绝对不该被脚手架生成到别人的新仓库里, 靠四道硬边界与主业务线切开:
+
+1. **业务门禁不陪跑**: 日常 `scripts/ci.ts` 的 `--verify`、`--verify-windows`、`--verify-macos` 和 `--conformance` 都不包含技能测试, [lefthook.yml](../../lefthook.yml) 的 `pre-commit` 主 `type-check` 也显式配置了 `exclude: '.agents/**'`。只有提交触及 `.agents/**` 时, 本地的 `type-check-skills` 钩子、手动 `bun run ci:skills` (`scripts/ci.ts --skills`) 以及按 `paths: ['.agents/**']` 触发的独立工作流 [.github/workflows/skills.yml](../../.github/workflows/skills.yml) 才会跑起 `typecheck:skills`、`test:skills`、`lint:skills` 与 `format-check:skills`。
+2. **显式测试发现口径**: Bun 的默认 `bun test` 会自动忽略 `.` 开头的隐藏目录, 所以 `test:skills` 必须显式把路径指给 `bun test ./.agents/skills/`。同时 `ci.ts --skills` 在磁盘没有 `.agents/skills` 目录时会直接放行跳过, 不影响下游仓库。
+3. **防自扫死循环**: `scripts/lint-cross-platform.ts` 会把同为静态特征扫描器的 `.agents/skills/harden-loop/scripts/surface-scanner*.ts` 放进豁免集合, 免得专门检测违规字面的扫描脚本误伤自己。
+4. **模板白名单零带出**: `create-clis` 的骨架列表 [packages/create-clis/scripts/template-manifest.ts](../../packages/create-clis/scripts/template-manifest.ts) 采用纯白名单制, 原生不包含 `.agents/` 与 `.github/workflows/skills.yml`, 配套的 `template-manifest.test.ts` 还通过零业务边界断言把 `.agents/` 和 `skills.yml` 列入禁入前缀, 确保本仓私有开发工具链不会混进生成的新项目。
+
+能靠静态扫描抓出来的写进红线, 能靠隔离 `HOME` 暴露的放进本地预演, 只有真机才跑得出的内核与包管理器行为推送前交给 `ci:remote` 去跑一趟。少一道靠人脑记忆, 本地全绿就多一分跟线上对齐的把握。
+
+---
+
+> 文档类型: 仓库级设计
+> 适用对象: 本仓维护者与 AI Agent
+> 前置: [开发指南](../development.md)、[npm 发布与新包首发操作指南](../releasing.md)、[包分类与发布协议](package-classification.md)、[模板快照机制](scaffold-template-snapshot.md)
+
+## 修订记录
+
+| 日期       | 修订                                                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-03 | 初稿: 整理 11 条跨平台静态红线、锁文件与 OIDC 预检、单源 `scripts/ci.ts` 四路分工、隔离 `HOME` 诱饵、`ci:remote` 真机预演与 `.agents/skills/` 隔离边界 |

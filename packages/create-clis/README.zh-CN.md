@@ -86,10 +86,11 @@ npm create clis -- my-tool --tier core
 - **`--no-install`**: 跳过依赖安装 (默认执行);
 - **`--yes`**: 全部取默认值, 零交互 (须提供 `[dir]` 或 `--name`, 且当 `git config user.name` 未配置或含空格 / 非 ASCII 时须传合规 `--owner`);
 - **`--lang <system|en|zh>`**: 单次覆盖显示语言 (另支持环境变量 `CREATE_CLIS_LANG` / `CLIS_LANG`; 默认 `system` 自动跟随操作系统语言);
+- **`--json`**: 以结构化 JSON 格式输出至 `stdout` 并将错误载荷输出至 `stderr` (生成脚手架时须配合 `--yes` 避免交互阻塞);
 - **`-V`, `--version`**: 打印版本号;
 - **`-h`, `--help`**: 打印帮助;
 - **`create-clis lang [system|en|zh]`**: 查看或独立保存显示语言偏好 (`~/.config/create-clis/lang.json` / `%APPDATA%\create-clis\lang.json`);
-- **`create-clis update [--check] [--pm <管理器>] [--registry <url>] [--force] [--verbose]`**: 一键脚本独立安装或全局安装 (bun / npm / pnpm / yarn / volta) 场景下自动识别安装来源并原地自更新; 经外部源码开发软链 (`~/.local/bin` / `bun link` / `npm link`) 运行时自动卸载软链并切换安装全局最新版 (`--check` 仅检查);
+- **`create-clis update [--check] [--pm <管理器>] [--registry <url>] [--force] [--verbose] [--json]`**: 一键脚本独立安装或全局安装 (bun / npm / pnpm / yarn / volta) 场景下自动识别安装来源并原地自更新; 经外部源码开发软链 (`~/.local/bin` / `bun link` / `npm link`) 运行时自动卸载软链并切换安装全局最新版 (`--check` 仅检查);
 - **`create-clis uninstall [--dry-run] [--keep-config] [-y] [--pm <管理器>] [--verbose] [--json]`**: 自动识别安装来源 (Homebrew / 一键脚本 / bun / npm / pnpm / yarn / volta), 默认彻底卸载本体并清理 `~/.config/create-clis` (`--dry-run` 仅预览, `--keep-config` 保留语言等配置)。
 
 经 `npm create` 调用时, 旗标要写在 `--` 后面 (`npm create clis -- --tier core`), 该首层 `--` 由 npm 按生态约定剥离; 生成器自身也支持 `--` 终止选项解析, 将其后的参数视作目标目录 (用于逃逸以 `-` 开头或名为 `update` / `uninstall` 的目录参数, 如 `create-clis -- update`)。各变量的取值在收集那一刻就校验 (项目名 kebab-case、bin 名命令行可用、scope / owner / 仓库地址形态), 不合法当场给原因。
@@ -138,7 +139,7 @@ npm create clis -- my-tool --tier core
 包脚本:
 
 - `bun run build`: 一次产出两份东西: 模板资产 (`assets/template/`, 由骨架清单从本仓构建) 与可执行产物 (`dist/`, 含启动器对账用的清单);
-- `bun run verify:release`: 发布前置校验: 干净检出、产物出自本提交、清单自洽、`dist/create-clis.js` 单文件 `256 KiB` 体积上限门禁、以及发行面包内文件与白名单相符;
+- `bun run verify:release`: 发布前置校验: 干净检出、产物出自本提交、清单自洽、`dist/create-clis.js` 单文件 `512 KiB` 体积上限门禁、以及发行面包内文件与白名单相符;
 - `bun run heavy-smoke`: 重量级冒烟: 对已校验的不可变包执行 `npm pack` 并在独立隔离目录以 `npm install --omit=dev` 装包, 通过装好的入口验收三场景: 场景 A 生成默认 `standard` 档完整项目并跑通其全套 `bun run ci`, 场景 B 生成带 `--scope` 的 `core` 档项目并校验裁剪结构与中性构建脚本, 场景 C 生成 `full` 档项目并跑通其全套 `bun run ci` 与 `bun run fuzz:diff`。
 
 `prepublishOnly` 按序串起三者, 发布出去的版本因此自带一份证明: 它生成的项目是绿的。设计与契约文档 (生成器包设计 / 契约 / 档位 / 快照机制) 都在 [docs/designs/](https://github.com/iyowei/clis/tree/main/docs/designs) 下。

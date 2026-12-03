@@ -32,9 +32,19 @@ When a desktop or server sleeps or shuts down, its OS and IP stack are usually u
 
 ## Installation
 
-### 1. One-click script (macOS / Linux / Windows, no Node / Bun required)
+### 1. Homebrew (macOS / Linux)
 
-Detects existing `bun` or `node >= 22.18.0`; falls back to an isolated private Bun runtime under `~/.local/share/clis/runtime`:
+Installs from the official tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) using Homebrew's `bun` runtime:
+
+```shell
+brew install iyowei/tap/wake
+```
+
+### 2. One-click script (macOS / Linux / Windows, no Node / Bun required)
+
+Detects existing `bun` or `node >= 22.18.0`; falls back to an isolated private Bun runtime under `~/.local/share/clis/runtime` (or `%LOCALAPPDATA%\clis\runtime` on Windows). Supports custom remote URLs via `--installer-url`, `--bun-url`, `--registry`, `--from-tarball`, or `WAKE_INSTALLER_URL` / `WAKE_BUN_URL` / `WAKE_REGISTRY`.
+
+**macOS / Linux (`curl`)**:
 
 ```shell
 # macOS / Linux (curl)
@@ -57,14 +67,31 @@ curl \
       https://registry.npmmirror.com
 ```
 
-### 2. Global install
+**Windows (PowerShell)**:
+
+```powershell
+# Default
+irm `
+  https://raw.githubusercontent.com/iyowei/clis/main/packages/wake-cli/install.ps1 `
+  | iex
+
+# Custom mirrors
+$env:WAKE_INSTALLER_URL = "https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/install.ps1"
+$env:WAKE_BUN_URL = "https://mirror.example.com/https://github.com/oven-sh/bun/releases/latest/download"
+$env:WAKE_REGISTRY = "https://registry.npmmirror.com"
+irm `
+  https://mirror.example.com/https://raw.githubusercontent.com/iyowei/clis/main/packages/wake-cli/install.ps1 `
+  | iex
+```
+
+### 3. Global install
 
 ```shell
 npm install -g @iyowei/wake-cli
 bun install -g @iyowei/wake-cli
 ```
 
-### 3. Zero install
+### 4. Zero install
 
 ```shell
 bunx @iyowei/wake-cli --help

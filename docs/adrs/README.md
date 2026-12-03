@@ -12,12 +12,14 @@
 >   - `fan` 产品 ADR (`0026`): 见 [packages/fan/docs/README.md](../../packages/fan/docs/README.md) (目录 [packages/fan/docs/adrs/](../../packages/fan/docs/adrs/))
 >   - `cli-updater` 包级 ADR (`0027`): 见 [packages/cli-updater/docs/README.md](../../packages/cli-updater/docs/README.md) (目录 [packages/cli-updater/docs/adrs/](../../packages/cli-updater/docs/adrs/))
 
-| 编号                                         | 标题                                              | 状态   | 日期       |
-| -------------------------------------------- | ------------------------------------------------- | ------ | ---------- |
-| [0005](0005-engineering-gates-and-hooks.md)  | 工程闸门与提交钩子                                | 已接受 | 2026-09-23 |
-| [0006](0006-dual-runtime-bun-first.md)       | 双运行时支持与 Bun 优先的 API 策略                | 已接受 | 2026-09-23 |
-| [0009](0009-npm-distribution-form.md)        | npm 分发形态                                      | 已接受 | 2026-09-23 |
-| [0010](0010-dual-package-monorepo.md)        | 双包 monorepo 结构与可编程 API                    | 已接受 | 2026-09-29 |
-| [0011](0011-docs-and-adr-layering.md)        | 文档与 ADR 的仓库级 / 包级两级分层                | 已取代 | 2026-09-30 |
-| [0019](0019-two-tier-package-owned-docs.md)  | 回归极简两级文档分层与默认双包工具范式            | 已接受 | 2026-11-19 |
-| [0020](0020-bun-native-fmt-and-typecheck.md) | 采用 Bun 原生格式化与类型检查并明确工具链保留边界 | 已接受 | 2026-11-20 |
+| 编号                                                        | 标题                                              | 状态   | 日期       |
+| ----------------------------------------------------------- | ------------------------------------------------- | ------ | ---------- |
+| [0005](0005-engineering-gates-and-hooks.md)                 | 工程闸门与提交钩子                                | 已接受 | 2026-09-23 |
+| [0006](0006-dual-runtime-bun-first.md)                      | 双运行时支持与 Bun 优先的 API 策略                | 已接受 | 2026-09-23 |
+| [0009](0009-npm-distribution-form.md)                       | npm 分发形态                                      | 已接受 | 2026-09-23 |
+| [0010](0010-dual-package-monorepo.md)                       | 双包 monorepo 结构与可编程 API                    | 已接受 | 2026-09-29 |
+| [0011](0011-docs-and-adr-layering.md)                       | 文档与 ADR 的仓库级 / 包级两级分层                | 已取代 | 2026-09-30 |
+| [0019](0019-two-tier-package-owned-docs.md)                 | 回归极简两级文档分层与默认双包工具范式            | 已接受 | 2026-11-19 |
+| [0020](0020-bun-native-fmt-and-typecheck.md)                | 采用 Bun 原生格式化与类型检查并明确工具链保留边界 | 已接受 | 2026-11-20 |
+| [0028](0028-cross-cli-contract-and-json-envelope.md)        | 统一跨 CLI 公共契约与分级 JSON 输出信封           | 已接受 | 2026-12-03 |
+| [0029](0029-unified-installer-and-homebrew-distribution.md) | 零前置一键安装与轻量 Homebrew 分发策略            | 已接受 | 2026-12-03 |

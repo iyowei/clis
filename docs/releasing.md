@@ -8,7 +8,7 @@
 
 ## 1. 两条发布路径总览
 
-本仓使用 `.github/workflows/release.yml` + `@lidofinance/multi-semantic-release` + npm **OIDC Trusted Publishing** 免密钥自动发布 (不长期存放 `NPM_TOKEN`), 在每次发布前先复用 `.github/workflows/ci.yml` 的全套三平台门禁 (`verify` Linux / `verify-windows` Windows / `conformance` macOS), 通过后需人工在 GitHub Actions `environment: release` 批准才会触发发版。
+本仓使用 `.github/workflows/release.yml` + `@lidofinance/multi-semantic-release` + npm **OIDC Trusted Publishing** 免密钥自动发布 (不长期存放 `NPM_TOKEN`), 在每次发布前先复用 `.github/workflows/ci.yml` 的全套四路门禁 (`verify` Linux / `verify-windows` Windows / `verify-macos` macOS / `conformance` macOS), 通过后需人工在 GitHub Actions `environment: release` 批准才会触发发版。
 
 按包是否已经在 npm 上存在过, 分两条路径:
 
@@ -32,7 +32,7 @@
 
 ## 3. 路径 A: 日常版本迭代发布
 
-适用于已经在 npm 上完成首发的非 `private` 包 (例如 `@iyowei/codd`、`@iyowei/codd-cli`、`create-clis` 及完成首发后的 `@iyowei/fan` / `@iyowei/fan-cli`):
+适用于已经在 npm 上完成首发的非 `private` 包 (例如 `@iyowei/codd` / `@iyowei/codd-cli`、`@iyowei/sweep` / `@iyowei/sweep-cli`、`@iyowei/fan` / `@iyowei/fan-cli`、`@iyowei/wake` / `@iyowei/wake-cli` 与 `create-clis`):
 
 1. **按 Conventional Commits 编写提交**:
    - `fix(...)`: 触发 patch 升级 (`1.0.0 -> 1.0.1`)
@@ -51,7 +51,7 @@
    (本仓 `lefthook.yml` 会在 `pre-push` 自动再跑一遍 `bun scripts/ci.ts`。)
 4. **GitHub Actions 批准**:
    - 打开仓库 GitHub **Actions** -> 找到本次推送对应的 `CI & Release` run;
-   - 等待 `checks` (`verify` / `verify-windows` / `conformance`) 全部通过;
+   - 等待 `checks` (`verify` / `verify-windows` / `verify-macos` / `conformance`) 全部通过;
    - 进入 `release` job -> 点击 **Review deployments** -> 勾选 `release` -> **Approve and deploy**;
    - 批准后自动完成: `npm-trust` OIDC 预检 -> `prepublishOnly` (`build && verify:release`) -> npm 发布 (带 provenance 签名) -> 打 `<pkg>@<version>` git tag -> 建 GitHub Release -> 回写 `CHANGELOG.md`。
 
@@ -173,7 +173,7 @@ git push origin main
 
 推送后到 GitHub Actions `CI & Release` 观察:
 
-1. `checks` 三个前置 job (`verify` / `verify-windows` / `conformance`) 全绿;
+1. `checks` 四个前置 job (`verify` / `verify-windows` / `verify-macos` / `conformance`) 全绿;
 2. 在 `release` job 处点击 **Review deployments -> Approve and deploy**;
 3. 等待 `npm-trust` 与 `Release (multi-semantic-release, OIDC)` 完成;
 4. 验证正式版本已切换为 `1.0.0`:
@@ -202,7 +202,7 @@ npm view @iyowei/<cli-pkg> version dist-tags --registry=https://registry.npmjs.o
 
 ## 6. Homebrew Tap (`iyowei/homebrew-tap`) 初始化与自动同步
 
-本仓采用「轻量 npm tarball + `depends_on "bun"`」分发模式 (不打几十 MB 单二进制, 零依赖 CLI 在 Homebrew 沙箱内全离线安装), 通过 [homebrew-formula.ts](../scripts/homebrew-formula.ts) 与 [.github/workflows/homebrew-tap.yml](../.github/workflows/homebrew-tap.yml) 维持与 npm 发版的单向同步:
+本仓采用「轻量 npm tarball + `depends_on "bun"`」分发模式 (不打几十 MB 单二进制, 零依赖 CLI 在 Homebrew 沙箱内全离线安装), 通过 [homebrew-formula.ts](../scripts/homebrew-formula.ts) 与 [.github/workflows/homebrew-tap.yml](../.github/workflows/homebrew-tap.yml) 维持与 npm 发版的单向同步 (管线设计见 [Homebrew Tap 分发管线](designs/homebrew-tap-pipeline.md)):
 
 1. **查看当前符合资格的 CLI 包** (自动筛选已公开发布且零运行期依赖的 CLI, 如 `fan` / `sweep` / `codd` / `wake`):
    ```shell

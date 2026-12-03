@@ -86,10 +86,11 @@ The remaining flags:
 - **`--no-install`**: skip dependency install (runs by default);
 - **`--yes`**: all defaults, zero interaction (requires `[dir]` or `--name`, plus `--owner` if `git config user.name` is unset or contains spaces / non-ASCII characters);
 - **`--lang <system|en|zh>`**: override display language for this invocation (also supports `CREATE_CLIS_LANG` / `CLIS_LANG`; defaults to `system` following your OS UI language);
+- **`--json`**: emit structured JSON to `stdout` and error payloads to `stderr` (requires `--yes` when scaffolding to prevent interactive blocking);
 - **`-V`, `--version`**: print version;
 - **`-h`, `--help`**: print help;
 - **`create-clis lang [system|en|zh]`**: inspect or save your independent display language preference (`~/.config/create-clis/lang.json` / `%APPDATA%\create-clis\lang.json`);
-- **`create-clis update [--check] [--pm <pm>] [--registry <url>] [--force] [--verbose]`**: when installed via the standalone one-click script or globally via bun / npm / pnpm / yarn / volta, detect the install origin and self-update in place; when invoked via external source dev symlinks (such as `~/.local/bin/create-clis`, `bun link`, or `npm link`), automatically unlink them and install the latest published global version (`--check` inspects safely);
+- **`create-clis update [--check] [--pm <pm>] [--registry <url>] [--force] [--verbose] [--json]`**: when installed via the standalone one-click script or globally via bun / npm / pnpm / yarn / volta, detect the install origin and self-update in place; when invoked via external source dev symlinks (such as `~/.local/bin/create-clis`, `bun link`, or `npm link`), automatically unlink them and install the latest published global version (`--check` inspects safely);
 - **`create-clis uninstall [--dry-run] [--keep-config] [-y] [--pm <pm>] [--verbose] [--json]`**: auto-detect install origin (Homebrew / standalone script / bun / npm / pnpm / yarn / volta) and cleanly remove the CLI binary and `~/.config/create-clis` (`--dry-run` previews without deleting; `--keep-config` preserves preferences).
 
 Under `npm create`, flags go after `--` (`npm create clis -- --tier core`), where npm strips that first `--` as standard npm behavior. The generator itself also supports `--` to stop option parsing and treat a following argument as the target directory (escaping directory names starting with `-` or named `update` / `uninstall`, e.g. `create-clis -- update`). Values are validated the moment they are collected (kebab-case name, command-safe bin name, well-formed scope, owner, and repo URL), failing on the spot with the reason.
@@ -138,7 +139,7 @@ A published version is proof, not a promise: it generated a complete project, in
 Package scripts:
 
 - `bun run build`: emits both artifacts: the template assets (`assets/template/`, built from this repo by the skeleton manifest) and the executable bundle (`dist/`, with the manifest the launcher reconciles it against);
-- `bun run verify:release`: the pre-release check: clean checkout, artifacts built from this commit, manifest consistency, the `256 KiB` bundle size cap on `dist/create-clis.js`, and the packed tarball matching the file whitelist;
+- `bun run verify:release`: the pre-release check: clean checkout, artifacts built from this commit, manifest consistency, the `512 KiB` bundle size cap on `dist/create-clis.js`, and the packed tarball matching the file whitelist;
 - `bun run heavy-smoke`: the heavyweight smoke: packs the already-verified immutable package via `npm pack`, installs it in an isolated temporary directory (`npm install --omit=dev`), and exercises three scenarios through the installed binary: Scenario A generates a default `standard`-tier project and runs its entire `bun run ci` green, Scenario B generates a scoped `core`-tier project and verifies its pruned structure and neutral build scripts, and Scenario C generates a `full`-tier project and runs both `bun run ci` and `bun run fuzz:diff` green.
 
 `prepublishOnly` strings the three together, so every published version carries its own proof: the project it generates is green. The design docs (package design / contract / tiers / snapshot mechanism) are all in [docs/designs/](https://github.com/iyowei/clis/tree/main/docs/designs).

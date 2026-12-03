@@ -1,7 +1,7 @@
 # 架构总览: 程序设计范式与代价
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-09-24 (2026-11-20 演进同步)
+> **日期**: 2026-09-24 (2026-12-03 演进同步)
 > **决策者**: 沈委
 > **父文档**: [设计总纲](sweep-design.md)
 >
@@ -16,6 +16,7 @@
 | 2026-09-24 | 初稿: 归纳本仓的程序设计范式与代价; 补记「候选间一致」对撞套件与大档阈值重标 (512 MiB)                                                                                                                                                                                                                                                                                                |
 | 2026-09-27 | 工序模块列举补 `skip.ts` (设备边界落地)                                                                                                                                                                                                                                                                                                                                               |
 | 2026-11-20 | 依 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 同步通用工作区多技术栈清理器 `@iyowei/sweep` / `@iyowei/sweep-cli` 双包结构: 纳入声明式预设注册表 (`presets.ts`)、规则编译 (`rules.ts`)、零依赖三端回收站 (`trash.ts` + `TrashDeps` 注入)、无损迁移 (`migrate.ts`) 与摘要模板 (`config-summary.ts`) |
+| 2026-12-03 | 依仓级 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md) 更新设计原则中的 YAGNI 边界, 纳入全仓统一 `--json` 结构化输出契约                                                                                                                                                                                                                               |
 
 `sweep` 干的活很清晰: 站在工作区层面, 跨多个根目录统一找出 Node.js、Rust、Python、Java、C/C++ 的构建与依赖产物、系统元数据垃圾文件以及自定义规则命中的目标, 量出体积, 确认后安全移入回收站或批量删除。
 
@@ -91,7 +92,7 @@ packages/sweep/src/
 ## 设计原则: 代码里读得出的信条
 
 1. **纯函数优先与显式边界**: 路径判定 (`guard.ts`)、预设名校验、规则通配编译 (`rules.ts`)、语义分类 (`classify.ts`)、结果汇总 (`summary.ts`)、配置转换 (`convertV1ToV2`) 与摘要渲染 (`config-summary.ts`) 全部保持纯函数或可注入依赖, 副作用集中收口在明确边界。
-2. **克制与演进边界 (YAGNI)**: 当多语言工作区清理成为真实高频诉求时, 才通过 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 升级为通用清理器; 依然坚定不做交互勾选 TUI、启发式活跃度删除、`--json` CLI 开关、第三方运行时依赖以及第三个私有包。
+2. **克制与演进边界 (YAGNI)**: 当多语言工作区清理成为真实高频诉求时, 才通过 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 升级为通用清理器, 并通过 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md) 纳入全仓统一的 `--json` 结构化输出契约; 依然坚定不做交互勾选 TUI、启发式活跃度删除、第三方运行时依赖以及第三个私有包。
 3. **失败响亮与保守默认**: 预览是默认态, 非 TTY 无配置直接报错拒盲扫, 回收站失败严禁静默降级 `fs.rm`, 名单拼错必在 stderr 告警, 写配置迁移前强制备份原文件, 任一异常或未处理目标均以退出码 `1` 响亮告之。
 
 ## 契约优先: 先定尺子, 再写实现
