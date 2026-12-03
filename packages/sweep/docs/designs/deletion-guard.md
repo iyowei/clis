@@ -85,7 +85,7 @@
 - **回收站平台边界与 `[证据缺口]`**:
   - 旧版 macOS 降级 `/usr/bin/osascript` 依赖图形会话与 Finder 自动化权限, 无头环境会失败并安全保留原文件;
   - Windows 下长度 `>= 260` 字符的路径无法经传统 Shell `FileSystem` 进回收站, 须改为 `action: "delete"` 或缩短路径;
-  - **真机实测边界**: macOS 回收站与 Linux 纯 TS XDG Trash 协议逻辑已在本机实测; **Windows 宿主机真机回收站行为 (PowerShell / `Microsoft.VisualBasic.FileIO.FileSystem` / 只读剥离 / 260 字符边界) 以及真实 Linux 桌面集成仅经桩/逻辑测试验证, 尚未在目标宿主机真机实测**。
+  - **真机实测边界**: macOS 回收站、Linux XDG Trash 与 Windows 宿主机 PowerShell 回收站 (`Microsoft.VisualBasic.FileIO.FileSystem` / 只读剥离 / 260 字符拦截) 均已纳入三平台 CI 矩阵 (`macos-latest` / `ubuntu-latest` / `windows-latest`) 的 `trash-platform.test.ts` 真机实测; 仅 Linux 图形桌面文件管理器回收站还原 UI 集成仍属桌面环境范畴。
 - **`rm` 阶段 ENOENT 的 Bun 内部归因**: 已用本体 `lstat` 复核彻底兜底 (EC-07), Bun 内部为何把子项消失记成顶层 `lstat` 未查证运行时源码, 登记为未核事实。
 
 ## 错误与边界

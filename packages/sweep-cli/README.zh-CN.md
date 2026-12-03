@@ -16,7 +16,7 @@
 
 - **双运行时**: 有 Bun 优先走 Bun, 否则回退 Node.js (`>= 22.18.0`, 行为一致, Bun 启动更快; 见 [ADR 0006](https://github.com/iyowei/clis/blob/main/docs/adrs/0006-dual-runtime-bun-first.md))。
 - **零第三方运行时依赖**: 仅使用 `node:` / `bun:` 运行时内置能力, 含三端回收站通道在内无任何外部依赖或预编译二进制 (见 [ADR 0003](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0003-zero-runtime-deps.md) 与 [ADR 0023](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0023-zero-dep-cross-platform-trash.md))。
-- **跨平台**: 支持 macOS、Linux 与 Windows (见 [ADR 0007](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0007-platform-portability.md))。实测边界说明: macOS 回收站与 Linux 纯 TypeScript XDG Trash 协议逻辑已在本机实测; Windows 宿主机真机 PowerShell 回收站执行与真实 Linux 桌面集成仅经桩/逻辑测试验证, 尚未在目标宿主机真机实测。
+- **跨平台**: 支持 macOS、Linux 与 Windows (见 [ADR 0007](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0007-platform-portability.md))。三端回收站路径已由 CI 跨平台矩阵 (`macos-latest` / `ubuntu-latest` / `windows-latest`) 的 `trash-platform.test.ts` 持续真机实测验证。
 
 ## 安装
 

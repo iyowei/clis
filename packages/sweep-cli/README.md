@@ -16,7 +16,7 @@ This CLI is a thin interactive and rendering shell over the programmable API pac
 
 - **Dual runtime**: Bun when available, Node.js (`>= 22.18.0`) otherwise (identical behavior; Bun starts faster; see [ADR 0006](https://github.com/iyowei/clis/blob/main/docs/adrs/0006-dual-runtime-bun-first.md)).
 - **Zero third-party runtime dependencies**: built-in `node:` / `bun:` modules only, including cross-platform trash channels (see [ADR 0003](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0003-zero-runtime-deps.md) and [ADR 0023](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0023-zero-dep-cross-platform-trash.md)).
-- **Cross-platform**: macOS, Linux, and Windows (see [ADR 0007](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0007-platform-portability.md)). Note: macOS trash and Linux pure-TypeScript XDG Trash logic are verified locally; Windows Recycle Bin PowerShell execution and real Linux desktop integration are verified via stub/logic tests and have not yet been executed on target host machines.
+- **Cross-platform**: macOS, Linux, and Windows (see [ADR 0007](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0007-platform-portability.md)). Native trash paths are continuously verified across `macos-latest`, `ubuntu-latest`, and `windows-latest` CI runners (`trash-platform.test.ts`).
 
 ## Installation
 

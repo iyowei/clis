@@ -247,7 +247,7 @@
 **C11. 启动器与回收站调用排除当前工作目录与脚本注入 (防被扫目录劫持或路径字符注入)**
 
 - 依据: 契约 EC-08; ADR 0007 / ADR 0023; `bin/sweep.mjs` 的 `resolveWin32Executables` (按 PATH 解析绝对路径, 跳过空条目/相对条目/盘根相对条目) 与 `bin/sweep.cmd` 的 PATH 展开修饰符; `src/trash.ts` 固定绝对路径调用 `/usr/bin/trash`、`/usr/bin/osascript` (经 `on run argv` 传参) 与 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` (经环境变量 `$env:SWEEP_TRASH_TARGET` 传参); 测试 `src/launcher.runtime-resolution.test.ts`。
-- 边界: `bin/sweep.mjs` 已有 Windows CI 覆盖; 源码检出 `.cmd` 启动器与 Windows 宿主机真机 PowerShell 回收站未在目标宿主机实跑 (见 G 节)。
+- 边界: `bin/sweep.mjs` 与 Windows 宿主机 PowerShell 回收站均已有 Windows CI (`windows-latest`) 真机覆盖; 源码检出 `.cmd` 启动器未纳入独立实跑 (见 G 节)。
 
 ## D. 保守默认
 
@@ -516,7 +516,7 @@
 7. **残余风险登记**: 安全复核与删除之间仍有微秒级窗口、同型真目录换位不可识别、持续振荡可低成本触发整批中止 (fail-safe 方向) 等负面事实。属诚实账而非保障点, 精确措辞另立小节 (见下「已知残余风险」)。
    - 依据: `deletion-guard.md` 的「残余风险」。
    - 不进 README 的理由: 负面事实且用户无法据以行动, 写进用户面须另设段落精确措辞。
-8. **跨平台真机验证边界 (`[证据缺口]`)**: CI 常驻 Windows 任务 (`verify-windows`, `windows-latest`) 覆盖构建、双包核心测试与 `bin/sweep.mjs`; 源码检出用的 `bin/sweep.cmd` 未纳入独立实跑; 此外按 ADR 0023, macOS 回收站与 Linux 纯 TS XDG Trash 协议逻辑已在本机实测, **Windows 宿主机真机 PowerShell 回收站 (`Microsoft.VisualBasic.FileIO.FileSystem` / 只读剥离 / 260 字符边界) 与真实 Linux 桌面集成仅经桩/逻辑测试覆盖, 尚未在目标宿主机真机实测**。
+8. **跨平台真机验证边界**: CI 常驻三平台任务 (`verify` / `verify-windows` / `verify-macos`) 已覆盖构建、双包核心测试、`bin/sweep.mjs` 与三端原生回收站真机实测 (`trash-platform.test.ts`, 含 Windows PowerShell `FileSystem` / 只读剥离 / 260 字符拦截); 源码检出用的 `bin/sweep.cmd` 与 Linux 图形桌面文件管理器 UI 集成不属无头 CI 范畴。
    - 依据: `.github/workflows/ci.yml` 的 `verify-windows` job; ADR 0007 / ADR 0023; `src/trash.ts`。
    - 不进 README 的理由: 细粒度 CI 覆盖边界属工程内部账目; 用户面作结论性披露。
 9. **提交闸门的质量账**: 提交闸门只覆盖本机已装的运行时 (缺 node 时 node 侧用例静默跳过而整体仍全绿); 转写验收现由 pre-push 与 CI 自动双跑 (conformance 双 target), 不再依赖手动。

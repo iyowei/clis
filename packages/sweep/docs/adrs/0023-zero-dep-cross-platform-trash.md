@@ -49,7 +49,7 @@
    - `trash` 执行前同样经过与 `delete` 完全一致的安全闸五不变量、根锚点链复核与逐级组件 `lstat` 复核。
 5. **依赖注入与实测边界登记**:
    - 全部系统调用 (`spawn`、文件系统操作、平台与环境变量) 均经 `TrashDeps` 可注入, 供三端确定性单测覆盖;
-   - **`[证据缺口]` 登记**: macOS 路径与 Linux 纯 TS XDG Trash 协议逻辑可在本机实测; **Windows 宿主机真机回收站行为 (PowerShell / `Microsoft.VisualBasic.FileIO.FileSystem` / 只读剥离 / 260 字符边界) 以及真实 Linux 发行版宿主机桌面集成, 仅经桩/逻辑测试, 未在目标宿主机真机实测**。
+   - **三平台 CI 真机验证**: macOS 路径、Linux XDG Trash 与 Windows 宿主机 PowerShell 回收站 (`Microsoft.VisualBasic.FileIO.FileSystem` / 只读剥离 / 260 字符边界) 均已由 `packages/sweep/src/trash-platform.test.ts` 在 `macos-latest`、`ubuntu-latest`、`windows-latest` CI 矩阵持续真机实测。
 
 ## 后果与权衡取舍 (Consequences & Trade-offs)
 
@@ -70,7 +70,7 @@
 
 1. macOS 本机集成测试: 验证 `/usr/bin/trash -s` 与 `osascript` 降级分支 (经桩) 及特殊字符路径安全;
 2. Linux XDG Trash 端到端文件系统测试: 验证 `files/` 移动、`info/*.trashinfo` 格式与 URL 编码、重名 `.2`/`.3` 冲突处理、跨挂载点 `EXDEV` 时 `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid` 回退与不可用时失败清理占位且原文件不动;
-3. Windows 桩测试: 验证 `>= 260` 字符前置拦截、只读属性剥离、`FileSystem` 文件/目录分流与环境变量传参防注入 (显式标注未在 Windows 真机实测);
+3. Windows 桩与真机测试: 桩测试验证 `>= 260` 字符前置拦截、只读属性剥离、`FileSystem` 文件/目录分流与环境变量传参防注入; `trash-platform.test.ts` 在 `windows-latest` CI 真机执行真实 PowerShell 回收站实测;
 4. **红线反证测试**: 注入三端 `trash` 失败, 断言磁盘原文件依然存在、零调用 `fs.rm`、结果落 `failed` (`TRASH_FAILED`) 且 CLI 退出码为 1。
 
 **关联引用**
@@ -84,3 +84,4 @@
 | 日期       | 修订                                                                                                                        |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
 | 2026-12-03 | 补充 Linux 跨挂载点 `EXDEV` 时依 Freedesktop Trash 1.0 回退 `$topdir/.Trash/$uid` 与 `$topdir/.Trash-$uid` 的行为与验证描述 |
+| 2026-12-04 | 销账历史 Windows 回收站未真机实测缺口声明 (`trash-platform.test.ts` 已在 `windows-latest` CI 持续真机实测)                  |

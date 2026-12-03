@@ -99,7 +99,7 @@ packages/sweep-cli/
 | 配置与无损迁移 | 配置与初始化 | `v1→v2` 写前备份 `config.json.YYYYMMDD_HHMMSS.modified`、仅启 `node`、非 TTY 无损自动/非无损硬拒             |
 | CLI 初始化交互 | 命令面与输出 | 无配置非 TTY 硬报错退 1 (拒盲扫)、`init --default` 覆盖保护、摘要模板展示且零原始 JSON 全文刷屏              |
 
-实测边界声明 ([ADR 0023](../adrs/0023-zero-dep-cross-platform-trash.md)): macOS 回收站路径与 Linux 纯 TypeScript XDG Trash 协议逻辑在本机实测; **Windows 宿主机真机 PowerShell 回收站行为及真实 Linux 桌面集成仅经桩/逻辑测试验证, 尚未在目标宿主机真机实测**。
+实测边界声明 ([ADR 0023](../adrs/0023-zero-dep-cross-platform-trash.md)): macOS 回收站、Linux XDG Trash 协议与 Windows 宿主机 PowerShell 回收站均已在三平台 CI (`trash-platform.test.ts`) 持续真机实测。
 
 全量用例以实时命令 `bun run test` 为准 (覆盖 Bun 与 Node 双运行时单测、契约与端到端冒烟); 历史跨语言转写验收套件说明见 [ADR 0008](../adrs/0008-transcription-kit.md)。
 
