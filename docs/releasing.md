@@ -133,7 +133,7 @@ git commit -am "chore: temp 0.0.1-stage bootstrap"
 (cd packages/<cli-pkg> && npm publish --tag stage --access public --registry=https://registry.npmjs.org/)
 
 # 4. 删除临时 worktree, 回到干净的 main
-cd /Users/iyowei/workspace/self/development/clis
+cd <repo-root>
 git worktree remove --force /tmp/clis-stage
 ```
 

@@ -39,7 +39,8 @@ turbo orchestrates the build, typecheck, and test tasks across all workspace pac
 Prerequisites: bun and node.
 
 - bun is the development toolchain and package manager; the repository pins its version through `packageManager`.
-- node, >= 22.18.0, is required as well. The test suite runs against both runtimes, and a runtime that is not installed is skipped silently, so a one-runtime setup leaves half of that suite unexercised.
+- `node`, >= 22.18.0, is required as well. The test suite runs against both runtimes, and a runtime that is not installed is skipped silently, so a one-runtime setup leaves half of that suite unexercised.
+- Recompiling `@iyowei/fan`'s native C helper (`packages/fan/native/*.c` via `bun packages/fan/scripts/build-native.ts`) requires macOS with Apple `clang` (`IOKit`/`CoreFoundation`); Linux and Windows contributors can still install, typecheck, and run all pure-JS/TS tests and SHA-256 integrity verification (`--verify`).
 - A few housekeeping files ride along: `.nvmrc` pins the node major for version managers, `.mailmap` canonicalizes commit identities, `.gitattributes` enforces LF line endings in the repository, and `.vscode/` carries the shared editor setup (launch configurations, tasks, and recommended extensions).
 
 ```shell

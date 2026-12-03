@@ -40,6 +40,7 @@ turbo 跨工作区各包编排构建、类型检查与测试任务。代码对 b
 
 - bun 是开发工具链与包管理器, 仓库通过 `packageManager` 固定其版本。
 - node 同样必需, 版本 >= 22.18.0。测试套件会在两个运行时上都跑, 机器上没装的运行时会被静默跳过, 所以只装一个运行时的机器, 套件有一半不会跑。
+- 重编 `@iyowei/fan` 原生 C 助手 (`packages/fan/native/*.c`, 通过 `bun packages/fan/scripts/build-native.ts`) 需要 macOS 与 Apple `clang` (`IOKit`/`CoreFoundation`); Linux 与 Windows 贡献者仍可正常安装依赖、跑通类型检查、纯 TS 单测与 SHA-256 完整性校验 (`--verify`)。
 - 另外还有几份配套文件, 跟着仓库一起维护: `.nvmrc` 固定 node 主版本 (供版本管理器读取), `.mailmap` 统一提交者身份, `.gitattributes` 强制仓库内用 LF 换行, `.vscode/` 放着共享的编辑器配置 (启动配置、任务、推荐扩展)。
 
 ```shell

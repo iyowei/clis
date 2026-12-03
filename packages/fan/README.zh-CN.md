@@ -15,7 +15,7 @@
 ## 运行要求
 
 - **双运行时**: 支持 Bun 或 Node.js (`>= 22.18.0`)。
-- **宿主机**: 具备 AppleSMC (`IOKit`) 的 macOS (`arm64` / `x86_64`), 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖**; 首次持久化写入 (`set` / `max` / `min`) 或装卸守护经 1 次 `/usr/bin/sudo` 启动 root `LaunchDaemon`, 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 白名单指令 + 双向对端校验) 免重复 `sudo` 完成 (未装守护时按需回退 `/usr/bin/sudo`)。
+- **宿主机**: 具备 AppleSMC (`IOKit`) 的 macOS (`arm64` / `x86_64`), 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖** (从源码重编 `native/*.c` 需 macOS + Apple `clang`, 非 macOS 主机仍可正常安装与运行单测及完整性校验); 首次持久化写入 (`set` / `max` / `min`) 或装卸守护经 1 次 `/usr/bin/sudo` 启动 root `LaunchDaemon`, 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 白名单指令 + 双向对端校验) 免重复 `sudo` 完成 (未装守护时按需回退 `/usr/bin/sudo`)。
 - **零第三方运行时依赖**: 仅使用 `node:` 内置模块与 macOS 系统框架。
 
 ## 安装

@@ -21,7 +21,7 @@
     "url": "https://github.com/iyowei/clis/issues"
   },
   "license": "MIT",
-  "author": "iTonyYo",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -50,7 +50,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
-    "prepublishOnly": "bun run build && bun run verify:release",
+    "prepublishOnly": "npm run build && npm run verify:release",
     "verify:release": "bun scripts/verify-release.ts",
     "typecheck": "bun check",
     "test": "bun test"

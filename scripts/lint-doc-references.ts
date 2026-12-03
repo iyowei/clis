@@ -17,7 +17,7 @@ import { REPO_ROOT, walkFiles } from './lint-doc-shared.ts';
 export interface RefFinding {
   file: string;
   line: number;
-  kind: 'link' | 'section' | 'adr' | 'orphan' | 'typography';
+  kind: 'link' | 'section' | 'adr' | 'orphan' | 'typography' | 'local-path';
   reference: string;
   message: string;
 }
@@ -59,6 +59,8 @@ const SIBLING_README_RE = /^README(?:\.[^/]+)?\.md$/i;
 const TYPO_EXEMPT_RE = /^(?:CHANGELOG|CODE_OF_CONDUCT|.*\/CHANGELOG)\.md$/;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const TYPO_GLOBAL_RE = /\u2014\u2014|\u2014|[\uff0c\uff1a\uff1b\uff08\uff09]/g;
+const LOCAL_HOME_PATH_RE =
+  /(?:\/(?:Users|home)\/iyowei|[A-Za-z]:\\Users\\iyowei)(?=[/\\]|$)/g;
 const INLINE_LINK_RE = /\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g;
 const REF_DEF_RE = /^\s*\[[^\]^][^\]]*\]:\s*(\S+)/;
 
@@ -253,6 +255,19 @@ function scanRepoLinks(
   const findings: RefFinding[] = [];
   for (const file of docFiles) {
     const rawText = readFileSync(join(root, file), 'utf8');
+    for (const [idx, rawLine] of rawText.split('\n').entries()) {
+      for (const m of rawLine.matchAll(LOCAL_HOME_PATH_RE)) {
+        findings.push(
+          issue(
+            file,
+            idx + 1,
+            'local-path',
+            m[0],
+            '文档禁止硬编码本机个人家目录绝对路径, 请改用 <repo-root> 或占位路径',
+          ),
+        );
+      }
+    }
     const lines = stripHtmlComments(stripFencedCode(rawText)).split('\n');
     docLines.set(file, lines);
     for (const [idx, line] of lines.entries()) {
