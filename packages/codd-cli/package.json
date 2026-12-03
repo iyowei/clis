@@ -21,9 +21,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iyowei/clis.git"
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/codd-cli"
   },
-  "homepage": "https://github.com/iyowei/clis#readme",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/codd-cli#readme",
   "bugs": {
     "url": "https://github.com/iyowei/clis/issues"
   },

@@ -342,8 +342,9 @@ function defineWiringCases(runner: string, available: boolean): void {
         expect(rootPkg).toContain('"name": "proj-monorepo"');
         expect(rootPkg).toContain('"author": "demo-user');
         const apiPkg = readAt(target, 'packages/proj/package.json');
+        expect(apiPkg).toContain('"directory": "packages/proj"');
         expect(apiPkg).toContain(
-          '"homepage": "https://github.com/demo-user/proj#readme"',
+          '"homepage": "https://github.com/demo-user/proj/tree/main/packages/proj#readme"',
         );
       },
       TIMEOUT_MS,

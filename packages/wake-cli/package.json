@@ -11,7 +11,7 @@
     "bun",
     "node"
   ],
-  "homepage": "https://github.com/iyowei/clis/tree/main/packages/wake-cli",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/wake-cli#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/iyowei/clis.git",

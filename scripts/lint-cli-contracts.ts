@@ -9,7 +9,8 @@
  * 5. AI Agent 确定性 JSON 契约: `--help` 显式声明 `--json`, `--version --json` 输出
  *    `{ ok: true, version }`, 未知选项加 `--json` 退非零并在 `stderr` 输出
  *    `{ ok: false, error: { code, message } }`, 含 `cli-i18n` 时 `lang --json` 返回合法 JSON,
- *    含 `cli-updater` 时 `uninstall --help --json` 返回 `{ ok: true, help }` 且非交互 `uninstall --json` 返回结构化错误 JSON。
+ *    含 `cli-updater` 时 `uninstall --help --json` 返回 `{ ok: true, help }` 且非交互 `uninstall --json` 返回结构化错误 JSON;
+ * 6. npm 发布包定位契约: 全部非 `private` 包须声明 `repository.directory === pkg.dir` 且 `homepage` 指向自身包目录 (严禁指向仓库根)。
  *
  * 用法: bun scripts/lint-cli-contracts.ts
  * 退出码: 0 全绿; 1 存在契约漂移或缺失。
@@ -415,6 +416,17 @@ function verifyBinEntry(options: {
 export function lintCliContracts(root: string = REPO_ROOT): string[] {
   const violations: string[] = [];
   const packages = listWorkspacePackages(root);
+  for (const pkg of packages) {
+    if (pkg.manifest.private === true) continue;
+    const repo = pkg.manifest.repository as { directory?: unknown } | undefined;
+    if (repo?.directory !== pkg.dir) {
+      violations.push(`${pkg.name}: repository.directory !== "${pkg.dir}"`);
+    }
+    const hp = pkg.manifest.homepage;
+    if (typeof hp !== 'string' || !hp.includes(`/${pkg.dir}`)) {
+      violations.push(`${pkg.name}: homepage must include "/${pkg.dir}"`);
+    }
+  }
   const cliPackages = packages.filter((p) => resolveBinEntries(p).length > 0);
   if (cliPackages.length === 0) return violations;
 

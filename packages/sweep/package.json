@@ -22,9 +22,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iyowei/clis.git"
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/sweep"
   },
-  "homepage": "https://github.com/iyowei/clis#readme",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/sweep#readme",
   "bugs": {
     "url": "https://github.com/iyowei/clis/issues"
   },

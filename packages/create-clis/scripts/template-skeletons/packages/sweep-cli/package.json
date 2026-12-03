@@ -14,9 +14,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+{{REPO_URL}}.git"
+    "url": "git+{{REPO_URL}}.git",
+    "directory": "packages/{{NAME}}-cli"
   },
-  "homepage": "{{REPO_URL}}#readme",
+  "homepage": "{{REPO_URL}}/tree/main/packages/{{NAME}}-cli#readme",
   "bugs": {
     "url": "{{REPO_URL}}/issues"
   },
