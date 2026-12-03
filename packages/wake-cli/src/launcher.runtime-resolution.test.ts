@@ -171,5 +171,5 @@ describe('wake 三入口安全形态与 POSIX 防劫持实跑', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

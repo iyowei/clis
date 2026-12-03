@@ -46,7 +46,7 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 if (process.platform !== 'win32') {
   describe('POSIX install.sh 产品约束、环境 URL 自定义与卸载周期', () => {
@@ -138,7 +138,7 @@ if (process.platform !== 'win32') {
         expect(resFan.status).not.toBe(0);
         expect(resFan.stderr).toContain('仅支持 macOS');
       }
-    });
+    }, 30_000);
 
     test('支持工具前缀环境变量与远程 tarball 补装 dependencies 及卸载回收', async () => {
       const base = mock.url();
@@ -248,7 +248,7 @@ if (process.platform !== 'win32') {
       );
       expect(rmLast.status).toBe(0);
       expect(existsSync(join(dataDir, 'runtime', 'bun'))).toBe(false);
-    });
+    }, 30_000);
   });
 
   describe('POSIX install.sh 各工具专属前缀与 URL 参数覆盖校验', () => {

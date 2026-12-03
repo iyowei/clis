@@ -294,7 +294,7 @@ describe('npm 启动器 · 产物自证', () => {
     const nodePathRes = spawnSync(
       'node',
       ['-e', 'process.stdout.write(process.execPath)'],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', timeout: 20_000 },
     );
     if (nodePathRes.status !== 0) return;
     const nodeExecPath = nodePathRes.stdout.trim();
@@ -313,6 +313,7 @@ describe('npm 启动器 · 产物自证', () => {
       const res = spawnSync(nodeExecPath, [pkg.launcher, '--help'], {
         encoding: 'utf8',
         env: emptyPathEnv,
+        timeout: 20_000,
       });
 
       expect(res.status, res.stderr).toBe(0);
@@ -338,6 +339,7 @@ describe('npm 启动器 · 产物自证', () => {
       const res = spawnSync(process.execPath, [pkg.launcher, '--help'], {
         encoding: 'utf8',
         env,
+        timeout: 20_000,
       });
 
       expect(res.status, res.stderr).toBe(0);

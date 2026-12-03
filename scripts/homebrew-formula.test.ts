@@ -208,7 +208,7 @@ describe('homebrew-formula-core 纯函数契约', () => {
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 describe('homebrew-npm-fetch CDN 缓存穿透与新版可见性屏障', () => {

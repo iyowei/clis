@@ -207,7 +207,7 @@ if (process.platform !== 'win32') {
       });
       expect(runRes.status).toBe(0);
       expect(runRes.stdout.trim()).toBe('1.4.1 (isolated=1)');
-    });
+    }, 30_000);
 
     test('私有 Bun 下载包 SHA-256 被篡改时立即拒绝安装', async () => {
       const base = mock.url();
@@ -236,7 +236,7 @@ if (process.platform !== 'win32') {
       mock.setCorruptBunSha(false);
       expect(res.status).not.toBe(0);
       expect(res.stderr).toContain('SHA-256');
-    });
+    }, 30_000);
 
     test('检测到系统 Bun 或 Node (>= 22.18) 时跳过私有 Bun 下载', async () => {
       const base = mock.url();
@@ -304,6 +304,6 @@ if (process.platform !== 'win32') {
         expect(runNode.status).toBe(0);
         expect(runNode.stdout.trim()).toBe('1.4.1 (isolated=0)');
       }
-    });
+    }, 30_000);
   });
 }

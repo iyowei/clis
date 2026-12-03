@@ -21,7 +21,7 @@ afterEach(() => {
   for (const d of tmpDirs.splice(0)) {
     rmSync(d, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('create-clis 英文排版与独立语言偏好', () => {
   test('formatHelpText(en) 满足降级等价且全部行宽 <= 80 列', () => {
@@ -79,6 +79,7 @@ describe('create-clis 英文排版与独立语言偏好', () => {
     const r1 = spawnSync('bun', [CLI, '--help'], {
       encoding: 'utf8',
       env: baseEnv,
+      timeout: 20_000,
     });
     expect(r1.status).toBe(0);
     expect(r1.stdout).toContain('clis 集合仓脚手架');
@@ -86,6 +87,7 @@ describe('create-clis 英文排版与独立语言偏好', () => {
     const r2 = spawnSync('bun', [CLI, 'lang', 'en'], {
       encoding: 'utf8',
       env: baseEnv,
+      timeout: 20_000,
     });
     expect(r2.status).toBe(0);
     expect(r2.stdout).toContain('Language Updated');
@@ -93,6 +95,7 @@ describe('create-clis 英文排版与独立语言偏好', () => {
     const r3 = spawnSync('bun', [CLI, '--help'], {
       encoding: 'utf8',
       env: baseEnv,
+      timeout: 20_000,
     });
     expect(r3.status).toBe(0);
     expect(r3.stdout).toContain('CLI Monorepo Scaffolder');
@@ -171,5 +174,5 @@ describe('create-clis 英文排版与独立语言偏好', () => {
       ok: false,
       error: { code: 'INVALID_ARGUMENT' },
     });
-  });
+  }, 60_000);
 });

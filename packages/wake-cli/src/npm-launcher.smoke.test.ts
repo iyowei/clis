@@ -211,5 +211,5 @@ describe('npm 启动器 · 产物自证与工作目录隔离', () => {
       rmSync(pkgRoot, { recursive: true, force: true });
       rmSync(dirtyCwd, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

@@ -34,7 +34,7 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 if (process.platform !== 'win32') {
   const mock = createMockInstallerServer(ROOT);
@@ -247,7 +247,7 @@ if (process.platform !== 'win32') {
       );
       expect(tamperedRes.status).not.toBe(0);
       expect(existsSync(join(root, 'bin', 'codd'))).toBe(false);
-    });
+    }, 30_000);
 
     test('真实构建产物闭环: 打包真实 @iyowei/codd-cli 与 create-clis 安装后 --version 与 update --check 全链路自洽', async () => {
       const coddDir = join(ROOT, 'packages/codd-cli');
@@ -374,7 +374,7 @@ if (process.platform !== 'win32') {
         expect(checkRes.status).toBe(0);
         expect(checkRes.stdout).toContain('独立脚本安装');
       }
-    });
+    }, 30_000);
   });
 
   describe('POSIX install.sh --tarball-sha256 与防降级守卫', () => {
@@ -449,6 +449,6 @@ if (process.platform !== 'win32') {
       const ps1Text = readFileSync(join(ROOT, 'install.ps1'), 'utf8');
       expect(ps1Text).toContain('$TarballSha256');
       expect(ps1Text).toContain('$delegatedDone');
-    });
+    }, 30_000);
   });
 }

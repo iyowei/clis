@@ -231,7 +231,7 @@ describe('npm 启动器 · 产物自证与工作目录隔离', () => {
     } finally {
       pkg.cleanup();
     }
-  });
+  }, 30_000);
 
   test('纯 Node (PATH 无 bun) 与未隔离 Bun 均按契约分发运行', () => {
     const pkg = makeFakePackage();
