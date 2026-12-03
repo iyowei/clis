@@ -1,3 +1,11 @@
+## @iyowei/wake [1.0.1](https://github.com/iyowei/clis/compare/@iyowei/wake@1.0.0...@iyowei/wake@1.0.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* 修复各发布包与模板定位字段并新增 lint:cli 契约检查 ([04c0a4c](https://github.com/iyowei/clis/commit/04c0a4c13d952672b33e65665b2575bc82212bf6))
+* 加固 wake 二进制解析、卸载部分清理报错与安装脚本摘要校验 ([cceee99](https://github.com/iyowei/clis/commit/cceee99d2a469dab3c4b2e53dfad383dc912f22e))
+
 # @iyowei/wake 1.0.0 (2026-12-03)
 
 
