@@ -191,24 +191,6 @@ const main = async (): Promise<number> => {
 
     if (usingWizard) {
       manifest = await runWizard(workDir, opts.manifestPath, opts.dryRun);
-    } else if (!opts.json) {
-      printHeader(
-        opts.dryRun
-          ? ct(
-              'MongoDB 配置校验与参数预览',
-              'Dry-Run Configuration & Sizing Preview',
-            )
-          : ct('MongoDB 部署包生成', 'MongoDB Deployment Bundle'),
-        opts.dryRun
-          ? ct(
-              '已读取配置文件并完成干跑校验与参数测算 (不会写出任何磁盘文件)。',
-              'Validated manifest and computed hardware sizing (no files written to disk).',
-            )
-          : ct(
-              '已读取配置文件并自动为你测算参数与生成唯一实例指纹。',
-              'Loaded manifest, computed sizing parameters, and bound collision-free fingerprint.',
-            ),
-      );
     }
 
     const res = generateBundle({
@@ -246,6 +228,23 @@ const main = async (): Promise<number> => {
     }
 
     if (!usingWizard) {
+      printHeader(
+        opts.dryRun
+          ? ct(
+              'MongoDB 配置校验与参数预览',
+              'Dry-Run Configuration & Sizing Preview',
+            )
+          : ct('MongoDB 部署包生成', 'MongoDB Deployment Bundle'),
+        opts.dryRun
+          ? ct(
+              '已读取配置文件并完成干跑校验与参数测算 (不会写出任何磁盘文件)。',
+              'Validated manifest and computed hardware sizing (no files written to disk).',
+            )
+          : ct(
+              '已读取配置文件并自动为你测算参数与生成唯一实例指纹。',
+              'Loaded manifest, computed sizing parameters, and bound collision-free fingerprint.',
+            ),
+      );
       printFormulaCard(res.sizing.hardwareSummary, res.sizing.steps);
     }
 

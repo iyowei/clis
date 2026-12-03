@@ -34,4 +34,21 @@ describe('codd wizard 取消态与退出码 130', () => {
       rmSync(workDir, { recursive: true, force: true });
     }
   });
+
+  test('缺失清单失败时绝不先向 stdout 吐出「已读取配置文件」成功顶栏', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'codd-missing-header-'));
+    try {
+      const res = spawnSync('bun', [CLI_ENTRY, 'missing.json', '--dry-run'], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: { ...process.env, NO_COLOR: '1', CLIS_TEST_OS_LOCALE: 'zh-CN' },
+        timeout: 15_000,
+      });
+      expect(res.status).toBe(1);
+      expect(res.stdout.trim()).toBe('');
+      expect(res.stderr).toContain('找不到清单文件');
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });
