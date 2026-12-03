@@ -12,16 +12,18 @@
 - **隔离执行与子进程环境净化**: 子进程强制在独立临时空目录执行 (隔绝当前工作目录的 `.npmrc` / `.yarnrc.yml` / `bunfig.toml` / `package.json` 污染), 并通过 `buildIsolatedEnv` 剥离 `npm_execpath`、`npm_lifecycle_event`、`npm_lifecycle_script`、`npm_package_json`、`INIT_CWD` 等宿主生命周期残留变量 (探测子进程额外注入 `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` 防阻塞挂起); PATH 仅按绝对目录解析防 cwd 劫持; Windows 优先直调 `node.exe` + JS 入口规避 `.cmd` 壳层风险;
 - **静默捕获与进度接管**: 默认异步捕获 (64 KiB 环形尾部防 OOM) + TTY 旋转流光 (`renderShimmerText` 跑马灯) 指示器, 失败展开净化后的底层日志, 传 `--verbose` 实时透传原始输出。
 
-## 主要导出
+## 公开导出 (`src/index.ts`)
 
-入口为 `src/index.ts` (编译产物 `dist/index.js` + `dist/index.d.ts`, 完整公开导出符号与常量以 `src/index.ts` 为准):
+入口为 `src/index.ts` (编译产物 `dist/index.js` + `dist/index.d.ts`), 仅暴露 6 个值导出与 10 个稳定类型 (内部来源探测、tarball 解包与进程隔离实现不从顶层 barrel 泄漏; 详细设计见 [包级文档入口](https://github.com/iyowei/clis/blob/main/packages/cli-updater/docs/README.md) 与 [仓库文档总索引](https://github.com/iyowei/clis/blob/main/docs/README.md)):
 
-- `runSelfUpdate(options)` / `readPackageMeta`: `update` 子命令主编排入口与包元数据解析;
-- `parseUpdateArgs` / `formatUpdateHelp` / `UPDATE_VALUE_FLAGS`: `update` 参数解析、带值旗标与帮助文案;
-- `runSelfUninstall(options)` / `parseUninstallArgs` / `formatUninstallHelp` / `UNINSTALL_VALUE_FLAGS`: `uninstall` 自卸载主编排、参数解析与帮助文案;
-- `detectInstallOriginFromPath` / `parseHomebrewReceiptTap` / `parseStandaloneInstallMarker` / `probeGlobalRoots` / `buildUpgradePlan` / `buildIsolatedEnv` / `executeUpgradePlan` / `executeUpgradePlanAsync`: 来源探测、Homebrew 回执与独立安装标记解析、全局根实查与隔离升级原语;
-- `fetchTarballMetadata` / `verifyTarballDigest` / `downloadAndVerifyTarball` / `extractNpmTarball`: 独立脚本安装态原生 tarball 下载、完整性校验与防 Zip-Slip USTAR 解包;
-- `fetchLatestVersion` / `resolveRegistry` / `resolveRegistryAuthToken` / `compareSemver` / `renderShimmerText`: 远端版本查询、同源鉴权凭据提取、SemVer 比较与终端流光效果渲染。
+- **值导出 (6)**:
+  - `runSelfUpdate(options)` / `readPackageMeta`: `update` 子命令主编排入口与包元数据解析;
+  - `UPDATE_VALUE_FLAGS`: `update` 子命令带值旗标集合;
+  - `runSelfUninstall(options)` / `UNINSTALL_VALUE_FLAGS`: `uninstall` 自卸载主编排入口与带值旗标集合;
+  - `isWithinDir(child, parent)`: 跨平台路径边界归属判定原语。
+- **类型导出 (10)**:
+  - 更新编排: `PackageMeta`、`SelfUpdateRunOptions`、`UpdateIO`、`UpgradePlanExecutor`;
+  - 卸载编排与钩子: `UninstallKeepFlagSpec`、`SelfUninstallRunOptions`、`UninstallConfirmResult`、`UninstallExtraHooks`、`UninstallHookCleanupResult`、`UninstallHookPlanItem`。
 
 ## 环境变量
 
