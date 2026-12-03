@@ -13,3 +13,16 @@
    - **macOS**: 直接零子进程解析 `~/Library/Preferences/.GlobalPreferences.plist` (`bplist00` 二进制与 XML 双格式) 中的 `AppleLanguages` / `AppleLocale`, 避免被终端常见的默认 `LANG=en_US.UTF-8` 误判;
    - **Windows**: 读取注册表 `HKCU\Control Panel\Desktop\PreferredUILanguages` / `LocaleName`, 回退 `Intl`;
    - **Linux**: 按 `LC_ALL` > `LC_MESSAGES` > `LANG` 读取, 遇 `C` / `C.UTF-8` / `POSIX` 时回退读取 `/etc/locale.conf` 或 `/etc/default/locale`。
+
+## 公开导出 (`src/index.ts`)
+
+- **语言探测与解析 (`src/detect.ts` / `src/resolve.ts`)**:
+  - `resolveCliLocale`、`stripLangArgs`、`t`、`detectSystemLocale`、`classifyLocaleTag`、`parseLangPreference`;
+  - `readPersistedLang`、`writePersistedLang`、`resolveLangConfigPath`、`defaultToolLangEnvVar`;
+  - 帮助排版与列宽辅助: `alignHelpRow`、`computeHelpDescColumn`、`displayWidth`、`padEndDisplay`、`padStartDisplay`。
+- **`lang` 子命令 (`src/lang-command.ts`)**:
+  - `runLangCommand`、`formatLangHelp`。
+- **帮助视觉原语 (`src/help-primitives.ts`)**:
+  - `HELP_BAR_BLOCK`、`HELP_RULE`、`HELP_RULE_WIDTH`、`createHelpStyles`、`formatExitAndDocsSection`、`paintHelp` (单源统一全仓 CLI 帮助页分割线、配色与「退出码 / 文档」尾段)。
+- **类型导出 (`src/types.ts` 等)**:
+  - `Locale`、`LangPreference`、`LangSource`、`DetectedSystemLocale`、`DetectSystemLocaleOptions`、`ResolveLocaleOptions`、`ResolvedLocale`、`StripLangResult`、`LangCommandOptions`、`HelpStyles`。
