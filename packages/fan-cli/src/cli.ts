@@ -39,7 +39,9 @@ import {
   detectAttemptedSubcommand,
   emitCliError,
   formatCliErrorLine,
+  formatDaemonElevateNotice,
   localizeFanError,
+  resolveFanErrorHint,
 } from './cli-errors.ts';
 import {
   getActionTitle,
@@ -176,28 +178,25 @@ async function runControllerFlow(ctx: {
   }
 
   const isDarwinHost = hostPlatform === 'darwin';
-  const shouldManageDaemon =
-    deps.persistOps !== undefined ||
-    (deps.transport === undefined && isDarwinHost);
+  const useDefaultDarwin = deps.transport === undefined && isDarwinHost;
+  const shouldManageDaemon = deps.persistOps !== undefined || useDefaultDarwin;
+  const darwinDeps = { platform: hostPlatform, env, locale };
   const resolvedTransport =
-    deps.transport ?? createAppleSmcTransport({ platform: hostPlatform });
+    deps.transport ??
+    createAppleSmcTransport({ platform: hostPlatform, locale });
   const resolvedStateStore =
     deps.stateStore ??
-    (deps.transport === undefined && isDarwinHost
-      ? createMacOsFanStateStore({ platform: hostPlatform, env })
-      : undefined);
-  let resolvedDaemonIpc: FanDaemonIpc | false = false;
-  if (deps.daemonIpc !== undefined) {
-    resolvedDaemonIpc = deps.daemonIpc;
-  } else if (deps.transport === undefined && isDarwinHost) {
-    resolvedDaemonIpc = createMacOsDaemonIpc({ platform: hostPlatform, env });
-  }
+    (useDefaultDarwin ? createMacOsFanStateStore(darwinDeps) : undefined);
+  const resolvedDaemonIpc: FanDaemonIpc | false =
+    deps.daemonIpc ??
+    (useDefaultDarwin ? createMacOsDaemonIpc(darwinDeps) : false);
   const controller = createFanController({
     transport: resolvedTransport,
     stateStore: resolvedStateStore,
     daemonIpc: resolvedDaemonIpc,
     ensureDaemon: shouldManageDaemon ? ensureFromOps : false,
     platform: hostPlatform,
+    locale,
   });
 
   if (options.command === 'status' && options.watchSeconds !== undefined) {
@@ -317,8 +316,8 @@ export async function runCli(
 
   const { options } = parsed;
   const locale = resolveFanLocale(deps, env, options.lang);
-  const emitJsonError = (code: string, message: string) =>
-    emitCliError(deps.err, stderrColor, options.json, code, message);
+  const emitJsonError = (code: string, message: string, hint?: string) =>
+    emitCliError(deps.err, stderrColor, options.json, code, message, hint);
 
   if (options.version) {
     const ver = deps.version ?? readCliVersion();
@@ -361,12 +360,22 @@ export async function runCli(
   }
 
   const hostPlatform = deps.platform ?? process.platform;
+  const onBeforeElevate =
+    !options.json && deps.err === undefined && hostPlatform === 'darwin'
+      ? (reason: Parameters<typeof formatDaemonElevateNotice>[0]) => {
+          process.stderr.write(
+            `${formatDaemonElevateNotice(reason, locale, stderrColor)}\n`,
+          );
+        }
+      : undefined;
   const daemonPaths = {
     platform: hostPlatform,
     env,
+    locale,
     ...(deps.stateStore !== undefined
       ? { statePath: deps.stateStore.path }
       : {}),
+    ...(onBeforeElevate !== undefined ? { onBeforeElevate } : {}),
   };
   const persistOps: PersistDaemonOps = deps.persistOps ?? {
     getStatus: () => getPersistDaemonStatus(daemonPaths),
@@ -448,7 +457,8 @@ export async function runCli(
   } catch (error) {
     const localized = localizeFanError(error, locale, hostPlatform);
     const code = isFanError(error) ? error.code : 'COMMAND_FAILED';
-    emitJsonError(code, localized);
+    const hint = resolveFanErrorHint(error, locale);
+    emitJsonError(code, localized, hint);
     return 1;
   }
 }

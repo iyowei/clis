@@ -7,7 +7,7 @@ import {
   padEndDisplay,
   paintSgr as paint,
 } from '@iyowei/cli-tty';
-import type { FanInfo, FanPersistedState, FanWarning } from '@iyowei/fan';
+import type { FanPersistedState, FanWarning } from '@iyowei/fan';
 
 export { displayWidth, padEndDisplay, paint };
 
@@ -108,6 +108,10 @@ export function warnNoteLine(text: string, color: boolean): string {
   return `  ${paint('!', '33', color)} ${paint(text, '33', color)}`;
 }
 
+export function hintNoteLine(text: string, color: boolean): string {
+  return `    ${paint('→', '2', color)} ${paint(text, '2', color)}`;
+}
+
 export function renderGaugeBar(
   percent: number,
   cells: number,
@@ -200,57 +204,45 @@ export function appendSavedStrategyTag(
   return summary;
 }
 
-const FAN_STATE_DETAIL_EN: ReadonlyArray<readonly [RegExp, string]> = [
-  [
-    /^持久化目录不得为符号链接:\s*(.+)$/,
-    'state directory must not be a symlink: $1',
-  ],
-  [
-    /^持久化状态(?:文件|路径)不得为符号链接:\s*(.+)$/,
-    'state file must not be a symlink: $1',
-  ],
-  [/^持久化状态文件损坏 \(非合法 JSON\):\s*(.+)$/, 'invalid JSON in $1'],
-  [/^持久化状态格式异常:\s*(.+)$/, 'invalid state shape in $1'],
-  [
-    /^持久化状态版本或字段不合法:\s*(.+)$/,
-    'invalid state version or fields in $1',
-  ],
-  [
-    /^持久化状态中风扇 (\S+) 条目不合法:\s*(.+)$/,
-    'invalid entry for fan $1 in $2',
-  ],
-];
-
-export function localizeFanStateDetailEn(detail: string): string {
-  for (const [pattern, replacement] of FAN_STATE_DETAIL_EN) {
-    if (pattern.test(detail)) return detail.replace(pattern, replacement);
+export function renderWarningLines(
+  warning: FanWarning,
+  locale: Locale,
+  color: boolean,
+): string[] {
+  if (warning.code === 'DAEMON_SYNC_FAILED') {
+    const head =
+      warning.detail !== undefined && warning.detail !== ''
+        ? t(
+            locale,
+            `后台守护暂未完成同步 · ${warning.detail}`,
+            `Background daemon sync skipped · ${warning.detail}`,
+          )
+        : warning.message;
+    return [
+      warnNoteLine(head, color),
+      hintNoteLine(
+        t(
+          locale,
+          '运行 fan persist sync 重新同步',
+          "Run 'fan persist sync' to retry",
+        ),
+        color,
+      ),
+    ];
   }
-  return detail;
+  return [warnNoteLine(formatWarningMessage(warning, locale), color)];
 }
 
 export function formatWarningMessage(
   warning: FanWarning,
-  fans: readonly FanInfo[],
   locale: Locale,
 ): string {
-  if (locale === 'zh') return warning.message;
-  if (warning.code === 'MACS_FAN_CONTROL_RUNNING') {
-    if (warning.message.includes('检测到 Macs Fan Control')) {
-      return 'Macs Fan Control is running in the background and may override manual SMC speeds';
-    }
-    return warning.message;
-  }
-  if (warning.code === 'FAN_CLAMPED' && warning.fanIndex !== undefined) {
-    const fan = fans.find((f) => f.index === warning.fanIndex);
-    if (fan !== undefined) {
-      return `Fan ${String(fan.index)} target clamped to ${String(Math.round(fan.targetRpm))} RPM (allowed ${String(Math.round(fan.minRpm))}-${String(Math.round(fan.maxRpm))})`;
-    }
-  }
-  if (warning.code === 'STATE_CORRUPT') {
-    return `Persisted state file is corrupted or unreadable (${localizeFanStateDetailEn(warning.message)})`;
-  }
-  if (warning.code === 'EXTERNAL_AUTO_OVERRIDE') {
-    return 'Manual speed was reverted to auto (check lid or fan apps)';
+  if (
+    warning.code === 'STATE_CORRUPT' &&
+    locale === 'en' &&
+    !warning.message.startsWith('Persisted state')
+  ) {
+    return `Persisted state file is corrupted or unreadable (${warning.message})`;
   }
   return warning.message;
 }

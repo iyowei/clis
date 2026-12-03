@@ -33,6 +33,11 @@ export {
   resolveDaemonSocketPath,
 } from './ipc.ts';
 export {
+  type FanLocale,
+  formatFanErrorFromDetails,
+  formatSystemErrorDetail,
+} from './locale.ts';
+export {
   FAN_HELPER_BIN_NAME,
   resolveNativeHelperPath,
 } from './native-helper.ts';
@@ -53,6 +58,7 @@ export {
   readPersistedState,
 } from './state.ts';
 export type {
+  DaemonSyncReason,
   FanController,
   FanControllerOptions,
   FanDaemonIpc,

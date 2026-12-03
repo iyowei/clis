@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +15,8 @@ import {
   type FanStateStore,
   type FanStatusReport,
   type FanTransport,
+  createFanController,
+  createMacOsFanStateStore,
 } from '@iyowei/fan';
 
 import { localizeFanError } from './cli-helpers.ts';
@@ -124,7 +126,7 @@ describe('fan-cli 英文 Apple 级等宽栅格与双语切换', () => {
         {
           code: 'MACS_FAN_CONTROL_RUNNING',
           message:
-            '检测到 Macs Fan Control 正在后台运行, 它可能会在数秒内覆写手动设置的 SMC 转速',
+            'Macs Fan Control is running in the background and may override manual SMC speeds',
         },
       ],
       didPersist: true,
@@ -239,7 +241,9 @@ describe('fan-cli 英文 Apple 级等宽栅格与双语切换', () => {
     ).toBe(0);
     expect(out4.join('\n')).toContain('风扇状态');
   });
+});
 
+describe('fan-cli 英文告警与错误原生双语映射', () => {
   test('英文 STATE_CORRUPT 警告渲染与 localizeFanError 映射一致', () => {
     const report: FanStatusReport = {
       fans: [
@@ -278,30 +282,43 @@ describe('fan-cli 英文 Apple 级等宽栅格与双语切换', () => {
     ).toContain('current: linux');
 
     const cjkRe = /[\u4e00-\u9fff]/;
-    const cnCorrupt = renderReport(
-      {
-        ...report,
-        warnings: [
-          {
-            code: 'STATE_CORRUPT',
-            message:
-              '持久化状态文件损坏 (非合法 JSON): /Library/Application Support/iyowei-fan/state.json',
-          },
-        ],
-      },
-      { color: false, json: false, locale: 'en' },
-    );
-    expect(cnCorrupt).toContain('invalid JSON in /Library/Application Support');
-    expect(cnCorrupt).not.toMatch(cjkRe);
+    const home = makeTempHome();
+    const corruptPath = join(home, 'state.json');
+    writeFileSync(corruptPath, '{broken-json', 'utf8');
+    const realEnController = createFanController({
+      transport: makeStub().transport,
+      stateStore: createMacOsFanStateStore({
+        statePath: corruptPath,
+        locale: 'en',
+      }),
+      locale: 'en',
+    });
+    const enCorruptReport = realEnController.status();
+    const enCorruptRendered = renderReport(enCorruptReport, {
+      color: false,
+      json: false,
+      locale: 'en',
+    });
+    expect(enCorruptRendered).toContain('invalid JSON');
+    expect(enCorruptRendered).not.toMatch(cjkRe);
 
-    const cnSyncErr = localizeFanError(
-      new FanError(
-        'DAEMON_FAILED',
-        '硬件与持久化配置已更新, 但后台守护同步失败: sudo 提权失败: 需要交互输入管理员密码',
-      ),
-      'en',
-    );
-    expect(cnSyncErr).toContain('background daemon sync failed');
-    expect(cnSyncErr).not.toMatch(cjkRe);
+    const syncFailController = createFanController({
+      transport: makeStub().transport,
+      stateStore: makeStub().stateStore,
+      locale: 'en',
+      ensureDaemon: () => {
+        throw new FanError('PERMISSION_DENIED', 'sudo denied', {
+          details: { reason: 'sudo_denied', detail: 'a password is required' },
+        });
+      },
+    });
+    try {
+      syncFailController.max();
+      throw new Error('Expected daemon sync error');
+    } catch (err) {
+      const enSyncErr = localizeFanError(err, 'en');
+      expect(enSyncErr).toContain('background daemon sync failed');
+      expect(enSyncErr).not.toMatch(cjkRe);
+    }
   });
 });

@@ -1,11 +1,62 @@
 /**
- * `@iyowei/fan-cli` CLI 错误标准化输出与双语转速错误引导格式化。
+ * `@iyowei/fan-cli` CLI 错误标准化输出与基于结构化 `FanError.code`/`details.reason` 的动作引导格式化。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
-import { isFanError } from '@iyowei/fan';
+import {
+  type DaemonSyncReason,
+  type FanErrorDetails,
+  formatFanErrorFromDetails,
+  formatSystemErrorDetail,
+  isFanError,
+} from '@iyowei/fan';
 
-import { localizeFanStateDetailEn } from './render-primitives.ts';
+import { hintNoteLine, neutralLine } from './render-primitives.ts';
 import { paint } from './render.ts';
+
+export function formatDaemonElevateNotice(
+  reason: DaemonSyncReason,
+  locale: Locale,
+  color: boolean,
+): string {
+  switch (reason) {
+    case 'migrate-legacy':
+      return neutralLine(
+        t(
+          locale,
+          '检测到旧版后台守护 (Python), 正在迁移至原生服务 (com.iyowei.fan) · 需要管理员权限…',
+          'Upgrading legacy Python daemon to native helper (com.iyowei.fan) · Administrator privileges required…',
+        ),
+        color,
+      );
+    case 'upgrade':
+      return neutralLine(
+        t(
+          locale,
+          '检测到后台守护有新版本, 正在同步 (com.iyowei.fan) · 需要管理员权限…',
+          'Background daemon update available, syncing (com.iyowei.fan) · Administrator privileges required…',
+        ),
+        color,
+      );
+    case 'install':
+      return neutralLine(
+        t(
+          locale,
+          '首次启用后台守护 (com.iyowei.fan), 需要管理员权限…',
+          'Setting up background daemon (com.iyowei.fan), administrator privileges required…',
+        ),
+        color,
+      );
+    case 'restart':
+      return neutralLine(
+        t(
+          locale,
+          '后台守护未运行, 正在恢复启动 (com.iyowei.fan) · 需要管理员权限…',
+          'Background daemon is stopped, restarting (com.iyowei.fan) · Administrator privileges required…',
+        ),
+        color,
+      );
+  }
+}
 
 export function formatCliErrorLine(
   message: string,
@@ -14,15 +65,50 @@ export function formatCliErrorLine(
   return stderrColor ? `  ${paint('✗', '1;31', true)} ${message}` : message;
 }
 
+export function formatCliErrorBlock(
+  message: string,
+  stderrColor: boolean,
+  hint?: string,
+): string {
+  const head = formatCliErrorLine(message, stderrColor);
+  if (hint === undefined || hint === '') {
+    return stderrColor ? `\n${head}\n` : head;
+  }
+  const sub = stderrColor ? hintNoteLine(hint, true) : `  -> ${hint}`;
+  return stderrColor ? `\n${head}\n${sub}\n` : `${head}\n${sub}`;
+}
+
+export function resolveFanErrorHint(
+  error: unknown,
+  locale: Locale,
+): string | undefined {
+  if (!isFanError(error)) return undefined;
+  if (
+    error.code === 'DAEMON_FAILED' ||
+    error.details?.reason === 'daemon_sync_failed'
+  ) {
+    return t(
+      locale,
+      '运行 fan persist sync 重新同步后台守护',
+      "Run 'fan persist sync' to retry daemon sync",
+    );
+  }
+  return undefined;
+}
+
 export function emitCliError(
   errFn: ((line: string) => void) | undefined,
   stderrColor: boolean,
   wantJson: boolean,
   code: string,
   message: string,
+  hint?: string,
 ): void {
   if (wantJson) {
-    const payload = JSON.stringify({ ok: false, error: { code, message } });
+    const payload = JSON.stringify({
+      ok: false,
+      error: { code, message, ...(hint !== undefined ? { hint } : {}) },
+    });
     if (errFn !== undefined) {
       errFn(payload);
     } else {
@@ -34,7 +120,7 @@ export function emitCliError(
     errFn(message);
     return;
   }
-  process.stderr.write(`${formatCliErrorLine(message, stderrColor)}\n`);
+  process.stderr.write(`${formatCliErrorBlock(message, stderrColor, hint)}\n`);
 }
 
 function isZeroSpeedToken(raw: string | undefined): boolean {
@@ -43,33 +129,63 @@ function isZeroSpeedToken(raw: string | undefined): boolean {
   return cleaned !== '' && Number(cleaned) === 0;
 }
 
-function formatOutOfRangeHint(
-  received: string,
-  minRpm: number,
-  maxRpm: number,
+function hasNonPathCjk(message: string, path?: string): boolean {
+  const withoutPath =
+    path !== undefined && path !== '' ? message.replaceAll(path, '') : message;
+  return /[\u4e00-\u9fff]/.test(withoutPath);
+}
+
+function appendSpeedCliHint(
+  baseMessage: string,
+  details: FanErrorDetails | undefined,
   locale: Locale,
-  rawMsg: string,
 ): string {
-  const num = Number(received);
-  if (!Number.isFinite(num)) return rawMsg;
-  if (num > maxRpm) {
-    return locale === 'zh'
-      ? `${rawMsg} (拉满最高转速请用 fan max)`
-      : `Target speed ${received} RPM is outside allowed range ${String(minRpm)}-${String(maxRpm)} RPM (use 'fan max' for full speed)`;
+  if (details === undefined) return baseMessage;
+  if (details.reason === 'relative_speed_unsupported') {
+    return t(
+      locale,
+      `${baseMessage} (如 fan set 3000 或 fan set 60%)`,
+      `${baseMessage} (e.g. 'fan set 3000' or 'fan set 60%')`,
+    );
   }
-  if (num >= 1 && num <= 100 && num < minRpm) {
-    return locale === 'zh'
-      ? `${rawMsg} (若想按百分比设置请加 %, 如 fan set ${received}%; 停转请用 fan auto)`
-      : `Target speed ${received} RPM is outside allowed range ${String(minRpm)}-${String(maxRpm)} RPM (add '%' for percent e.g. 'fan set ${received}%', or use 'fan auto' to spin down)`;
+  if (
+    details.reason === 'speed_out_of_range' &&
+    details.received !== undefined
+  ) {
+    const num = Number(details.received);
+    const minRpm = details.minRpm ?? 0;
+    const maxRpm = details.maxRpm ?? 0;
+    if (!Number.isFinite(num)) return baseMessage;
+    if (num > maxRpm) {
+      return t(
+        locale,
+        `${baseMessage} (拉满最高转速请用 fan max)`,
+        `${baseMessage} (use 'fan max' for full speed)`,
+      );
+    }
+    if (num >= 1 && num <= 100 && num < minRpm) {
+      return t(
+        locale,
+        `${baseMessage} (若想按百分比设置请加 %, 如 fan set ${details.received}%; 停转请用 fan auto)`,
+        `${baseMessage} (add '%' for percent e.g. 'fan set ${details.received}%', or use 'fan auto' to spin down)`,
+      );
+    }
+    if (num < minRpm) {
+      return t(
+        locale,
+        `${baseMessage} (最低保底请用 fan min, 停转请用 fan auto)`,
+        `${baseMessage} (use 'fan min' for minimum floor, or 'fan auto' to spin down)`,
+      );
+    }
   }
-  if (num < minRpm) {
-    return locale === 'zh'
-      ? `${rawMsg} (最低保底请用 fan min, 停转请用 fan auto)`
-      : `Target speed ${received} RPM is outside allowed range ${String(minRpm)}-${String(maxRpm)} RPM (use 'fan min' for minimum floor, or 'fan auto' to spin down)`;
+  if (details.reason === 'invalid_rpm' && isZeroSpeedToken(details.received)) {
+    return t(
+      locale,
+      `${baseMessage} (停转请用 fan auto; 最低保底请用 fan min, 加 --fixed 才锁定恒速)`,
+      `${baseMessage} (use 'fan auto' to spin down, or 'fan min' for minimum speed floor, add --fixed to lock constant RPM)`,
+    );
   }
-  return locale === 'zh'
-    ? rawMsg
-    : `Target speed ${received} RPM is outside allowed range ${String(minRpm)}-${String(maxRpm)} RPM`;
+  return baseMessage;
 }
 
 export function localizeFanError(
@@ -82,148 +198,46 @@ export function localizeFanError(
   const d = error.details;
 
   if (error.code === 'INVALID_SPEED') {
-    if (d?.reason === 'relative_speed_unsupported') {
-      const received = d.received ?? '';
-      return t(
-        locale,
-        `不支持相对增减写法 "${received}", 请直接指定目标 RPM 或百分比 (如 fan set 3000 或 fan set 60%)`,
-        `Relative speed "${received}" is not supported; pass an absolute RPM or percentage (e.g. 'fan set 3000' or 'fan set 60%')`,
-      );
-    }
-    if (d?.reason === 'invalid_speed_format') {
-      const received = d.received ?? '';
-      return t(
-        locale,
-        `无法识别的转速格式: ${received} (请输入正数 RPM 如 3000, 或百分比如 60%)`,
-        `Unrecognized speed format: ${received} (pass positive RPM like 3000, or percentage like 60%)`,
-      );
-    }
-    if (d?.reason === 'speed_out_of_range' && d.received !== undefined) {
-      return formatOutOfRangeHint(
-        d.received,
-        d.minRpm ?? 0,
-        d.maxRpm ?? 0,
-        locale,
-        msg,
-      );
-    }
-    const rangeMatch =
-      /目标转速\s+(\d+)\s+RPM\s+超出允许范围\s+(\d+)-(\d+)/.exec(msg);
-    if (rangeMatch !== null) {
-      return formatOutOfRangeHint(
-        rangeMatch[1]!,
-        Number(rangeMatch[2]),
-        Number(rangeMatch[3]),
-        locale,
-        msg,
-      );
-    }
-    if (d?.reason === 'invalid_rpm' || msg.startsWith('RPM 必须为正数')) {
-      const received =
-        d?.received ?? (/收到\s+(.+)$/.exec(msg)?.[1] ?? '').trim();
-      const isZero = isZeroSpeedToken(received);
-      if (locale === 'zh') {
-        return isZero
-          ? `${msg} (停转请用 fan auto; 最低保底请用 fan min, 加 --fixed 才锁定恒速)`
-          : msg;
-      }
-      return isZero
-        ? `RPM must be a positive number (received ${received}; use 'fan auto' to spin down, or 'fan min' for minimum speed floor, add --fixed to lock constant RPM)`
-        : `RPM must be a positive number${received ? ` (received ${received})` : ''}`;
-    }
-    if (locale === 'zh') return msg;
-    if (d?.reason === 'empty_speed' || msg === '转速不能为空') {
-      return 'Target speed cannot be empty';
-    }
-    if (
-      d?.reason === 'invalid_percent' ||
-      msg.startsWith('百分比必须在 0% 到 100% 之间')
-    ) {
-      const received =
-        d?.received ?? (/收到\s+(.+)$/.exec(msg)?.[1] ?? '').trim();
-      return `Percentage must be between 0% and 100%${received ? ` (received ${received})` : ''}`;
-    }
-    return `Invalid speed specification (${msg})`;
+    const base =
+      locale === 'en' && d?.reason !== undefined && hasNonPathCjk(msg, d.path)
+        ? (formatFanErrorFromDetails(d, 'en') ?? msg)
+        : msg;
+    return appendSpeedCliHint(base, d, locale);
   }
 
-  if (locale === 'zh') return msg;
-
-  switch (d?.reason) {
-    case 'unsupported_platform':
-      return `macOS AppleSMC fan control is only supported on macOS (current: ${d.platform ?? platform})`;
-    case 'missing_helper':
-      return `Native AppleSMC helper binary is missing (${d.path ?? 'assets/bin/fan-helper'}); reinstall @iyowei/fan-cli or @iyowei/fan`;
-    case 'missing_python':
-      return d.detail !== undefined && d.detail !== ''
-        ? `Required macOS runtime helper is unavailable (${d.path ?? 'fan-helper'}): ${d.detail}`
-        : `Required macOS runtime helper is missing (${d.path ?? 'fan-helper'}), cannot access AppleSMC`;
-    case 'smc_service_unavailable':
-      return `AppleSMC unavailable${d.detail ? `: ${d.detail}` : ''}`;
-    case 'smc_timeout':
-      return `Timed out ${d.elevate ? 'writing to' : 'reading from'} AppleSMC (${String(d.timeoutMs ?? 10_000)}ms)`;
-    case 'smc_command_failed':
-      return `AppleSMC command failed${d.detail ? `: ${d.detail}` : ''}`;
-    case 'no_fans':
-      return 'No controllable fans detected via AppleSMC';
-    case 'invalid_fan_index':
-      return `Invalid fan index ${String(d.fanIndex ?? '')} (available: 0..${String(d.maxIndex ?? 0)})`;
-    case 'fan_not_found':
-      return `Fan ${String(d.fanIndex ?? '')} not found`;
-    case 'missing_sudo':
-      return `Administrator privileges are required, but ${d.path ?? '/usr/bin/sudo'} was not found`;
-    case 'sudo_denied':
-      return 'Administrator privileges required (sudo authentication cancelled or denied)';
-    case 'untrusted_env_path':
-      return `Refused untrusted environment path override in privileged operation${d.path ? ` (${d.path})` : ''}`;
-    case 'ipc_unavailable':
-      return `Local daemon IPC socket is unavailable${d.detail ? `: ${d.detail}` : ''}`;
-    case 'ipc_untrusted':
-      return `Refused untrusted daemon IPC socket${d.path ? ` (${d.path})` : ''}${d.detail ? `: ${d.detail}` : ''}`;
-    case 'ipc_unauthorized':
-      return `Daemon IPC rejected unauthorized caller${d.detail ? `: ${d.detail}` : ''}`;
-    case 'daemon_failed':
-      return `LaunchDaemon operation failed${d.detail ? `: ${d.detail}` : ''}`;
-    case 'state_corrupt':
-      return `Corrupted fan state file${d.path ? ` (${d.path})` : ''}${d.detail ? `: ${d.detail}` : ''}`;
+  if (locale === 'zh') {
+    return msg;
   }
 
-  const daemonSyncMatch =
-    /^硬件与持久化配置已更新, 但后台守护同步失败:\s*(.*)$/.exec(msg);
-  if (daemonSyncMatch !== null) {
-    const inner = localizeFanStateDetailEn(daemonSyncMatch[1]!)
-      .replace(/^sudo 提权失败:\s*/, 'sudo authentication failed: ')
-      .replace(
-        /需要交互输入管理员密码/g,
-        'interactive administrator password required',
-      );
-    return `Hardware & saved state updated, but background daemon sync failed: ${inner}`;
+  if (d?.reason !== undefined) {
+    if (hasNonPathCjk(msg, d.path)) {
+      return formatFanErrorFromDetails(d, 'en') ?? msg;
+    }
+    return msg;
   }
 
   switch (error.code) {
-    case 'UNSUPPORTED_PLATFORM': {
-      const m = /\((?:当前平台|当前):\s*([^)]+)\)/.exec(msg);
-      const current = m !== null ? m[1] : platform;
-      return `macOS AppleSMC fan control is only supported on macOS (current: ${current})`;
-    }
+    case 'UNSUPPORTED_PLATFORM':
+      return msg.includes('current:')
+        ? msg
+        : `macOS AppleSMC fan control is only supported on macOS (current: ${platform})`;
     case 'PERMISSION_DENIED':
-      return 'Administrator privileges required (sudo authentication cancelled or denied)';
-    case 'INVALID_FAN_INDEX': {
-      const m = /(\d+).*\(可用范围:\s*([^)]+)\)/.exec(msg);
-      if (m !== null) {
-        return `Invalid fan index ${m[1]} (available: ${m[2]})`;
-      }
-      return msg.replace('无效的风扇编号', 'Invalid fan index');
-    }
-    case 'SMC_UNAVAILABLE':
-      return msg === '未检测到受控风扇'
-        ? 'No controllable fans detected via AppleSMC'
-        : `AppleSMC unavailable: ${msg}`;
-    case 'SMC_COMMAND_FAILED':
-      return `AppleSMC command failed: ${msg}`;
-    case 'DAEMON_FAILED':
-      return `LaunchDaemon operation failed: ${localizeFanStateDetailEn(msg)}`;
+      return msg.startsWith('Administrator') ||
+        msg.startsWith('Refused') ||
+        msg.startsWith('Daemon IPC')
+        ? msg
+        : 'Administrator privileges required (sudo authentication cancelled or denied)';
     case 'STATE_CORRUPT':
-      return `Corrupted fan state file: ${localizeFanStateDetailEn(msg)}`;
+      return msg.startsWith('Corrupted') || msg.startsWith('Persisted')
+        ? msg
+        : `Corrupted fan state file: ${msg}`;
+    case 'DAEMON_FAILED':
+      return msg.startsWith('LaunchDaemon') ||
+        msg.startsWith('Hardware & saved state')
+        ? msg
+        : `LaunchDaemon operation failed: ${formatSystemErrorDetail(msg, 'en')}`;
+    default:
+      return msg;
   }
 }
 

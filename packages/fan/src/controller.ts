@@ -12,6 +12,7 @@ import {
 import { ensurePersistDaemon } from './daemon.ts';
 import { FanError } from './errors.ts';
 import { createMacOsDaemonIpc, isIpcUnavailableError } from './ipc.ts';
+import { type FanLocale, loc } from './locale.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
 import { parseSpeedSpec, resolveTargetRpm } from './speed.ts';
 import { createMacOsFanStateStore } from './state.ts';
@@ -19,6 +20,7 @@ import type {
   FanController,
   FanControllerOptions,
   FanDaemonIpc,
+  FanInfo,
   FanStatusReport,
   FanWarning,
   FanWriteRequest,
@@ -33,14 +35,16 @@ import type {
 
 function resolveControllerDeps(options: FanControllerOptions): MutationDeps {
   const hostPlatform = options.platform ?? process.platform;
+  const locale = options.locale;
   const transport =
-    options.transport ?? createAppleSmcTransport({ platform: hostPlatform });
+    options.transport ??
+    createAppleSmcTransport({ platform: hostPlatform, locale });
   const isRealDarwinDefault =
     options.transport === undefined && hostPlatform === 'darwin';
   const stateStore =
     options.stateStore ??
     (isRealDarwinDefault
-      ? createMacOsFanStateStore({ platform: hostPlatform })
+      ? createMacOsFanStateStore({ platform: hostPlatform, locale })
       : undefined);
   let ensureDaemon: (() => { action: PersistDaemonAction }) | undefined;
   if (options.ensureDaemon !== false) {
@@ -51,6 +55,7 @@ function resolveControllerDeps(options: FanControllerOptions): MutationDeps {
         ensurePersistDaemon({
           ...(stateStore !== undefined ? { statePath: stateStore.path } : {}),
           platform: hostPlatform,
+          locale,
         });
     }
   }
@@ -59,10 +64,74 @@ function resolveControllerDeps(options: FanControllerOptions): MutationDeps {
     if (options.daemonIpc !== undefined) {
       daemonIpc = options.daemonIpc;
     } else if (isRealDarwinDefault) {
-      daemonIpc = createMacOsDaemonIpc({ platform: hostPlatform });
+      daemonIpc = createMacOsDaemonIpc({ platform: hostPlatform, locale });
     }
   }
-  return { transport, stateStore, ensureDaemon, daemonIpc };
+  return { transport, stateStore, ensureDaemon, daemonIpc, locale };
+}
+
+function buildSetPlan(
+  targets: readonly FanInfo[],
+  spec: SpeedSpec,
+  strategy: ManualControlStrategy,
+  locale: FanLocale | undefined,
+): {
+  warnings: FanWarning[];
+  requests: FanWriteRequest[];
+  updates: Record<string, PersistedFanEntry>;
+} {
+  if (spec.kind === 'rpm') {
+    const minAllowed = Math.round(Math.min(...targets.map((f) => f.minRpm)));
+    const maxAllowed = Math.round(Math.max(...targets.map((f) => f.maxRpm)));
+    const roundedInput = Math.round(spec.rpm);
+    if (roundedInput < minAllowed || roundedInput > maxAllowed) {
+      throw new FanError(
+        'INVALID_SPEED',
+        loc(
+          locale,
+          `目标转速 ${String(roundedInput)} RPM 超出允许范围 ${String(minAllowed)}-${String(maxAllowed)}`,
+          `Target speed ${String(roundedInput)} RPM is outside allowed range ${String(minAllowed)}-${String(maxAllowed)} RPM`,
+        ),
+        {
+          details: {
+            reason: 'speed_out_of_range',
+            received: String(roundedInput),
+            minRpm: minAllowed,
+            maxRpm: maxAllowed,
+          },
+        },
+      );
+    }
+  }
+
+  const warnings: FanWarning[] = [];
+  const requests: FanWriteRequest[] = [];
+  const updates: Record<string, PersistedFanEntry> = {};
+
+  for (const fan of targets) {
+    const { targetRpm, clamped } = resolveTargetRpm(fan, spec);
+    if (clamped) {
+      const roundedTarget = String(Math.round(targetRpm));
+      const roundedMin = String(Math.round(fan.minRpm));
+      const roundedMax = String(Math.round(fan.maxRpm));
+      warnings.push({
+        code: 'FAN_CLAMPED',
+        fanIndex: fan.index,
+        message: loc(
+          locale,
+          `风扇 ${String(fan.index)} 目标转速已限幅至 ${roundedTarget} RPM (允许范围 ${roundedMin}-${roundedMax})`,
+          `Fan ${String(fan.index)} target clamped to ${roundedTarget} RPM (allowed ${roundedMin}-${roundedMax})`,
+        ),
+      });
+    }
+    requests.push({ kind: 'manual', fanIndex: fan.index, targetRpm });
+    updates[String(fan.index)] =
+      spec.kind === 'percent'
+        ? { mode: 'manual', kind: 'percent', value: spec.percent, strategy }
+        : { mode: 'manual', kind: 'rpm', value: targetRpm, strategy };
+  }
+
+  return { warnings, requests, updates };
 }
 
 /** 创建风扇控制器 (默认直连 macOS AppleSMC 与系统级状态存储; 传自定义 `transport` 时不碰磁盘除非显式传 `stateStore`) */
@@ -70,69 +139,32 @@ export function createFanController(
   options: FanControllerOptions = {},
 ): FanController {
   const mutationDeps = resolveControllerDeps(options);
-  const { transport, stateStore, daemonIpc } = mutationDeps;
+  const { transport, stateStore, daemonIpc, locale } = mutationDeps;
 
   return {
     status(opts: TargetFanOptions = {}): FanStatusReport {
       const allFans = transport.readFans();
-      const selected = selectTargets(allFans, opts.fanIndex);
+      const selected = selectTargets(allFans, opts.fanIndex, locale);
       const { persisted, warning } = inspectPersisted(stateStore);
       return buildReport(selected, transport, {
         extraWarnings: warning !== undefined ? [warning] : undefined,
         persisted,
+        locale,
       });
     },
 
     set(opts: SetSpeedOptions): FanStatusReport {
-      const spec = parseSpeedSpec(opts.speed);
+      const spec = parseSpeedSpec(opts.speed, locale);
       const allFans = transport.readFans();
-      const targets = selectTargets(allFans, opts.fanIndex);
-
-      if (spec.kind === 'rpm') {
-        const minAllowed = Math.round(
-          Math.min(...targets.map((fan) => fan.minRpm)),
-        );
-        const maxAllowed = Math.round(
-          Math.max(...targets.map((fan) => fan.maxRpm)),
-        );
-        const roundedInput = Math.round(spec.rpm);
-        if (roundedInput < minAllowed || roundedInput > maxAllowed) {
-          throw new FanError(
-            'INVALID_SPEED',
-            `目标转速 ${String(roundedInput)} RPM 超出允许范围 ${String(minAllowed)}-${String(maxAllowed)}`,
-            {
-              details: {
-                reason: 'speed_out_of_range',
-                received: String(roundedInput),
-                minRpm: minAllowed,
-                maxRpm: maxAllowed,
-              },
-            },
-          );
-        }
-      }
-
+      const targets = selectTargets(allFans, opts.fanIndex, locale);
       const strategy: ManualControlStrategy =
         opts.fixed === true ? 'fixed' : 'floor';
-      const warnings: FanWarning[] = [];
-      const requests: FanWriteRequest[] = [];
-      const updates: Record<string, PersistedFanEntry> = {};
-
-      for (const fan of targets) {
-        const { targetRpm, clamped } = resolveTargetRpm(fan, spec);
-        if (clamped) {
-          warnings.push({
-            code: 'FAN_CLAMPED',
-            fanIndex: fan.index,
-            message: `风扇 ${String(fan.index)} 目标转速已限幅至 ${String(Math.round(targetRpm))} RPM (允许范围 ${String(Math.round(fan.minRpm))}-${String(Math.round(fan.maxRpm))})`,
-          });
-        }
-        requests.push({ kind: 'manual', fanIndex: fan.index, targetRpm });
-        updates[String(fan.index)] =
-          spec.kind === 'percent'
-            ? { mode: 'manual', kind: 'percent', value: spec.percent, strategy }
-            : { mode: 'manual', kind: 'rpm', value: targetRpm, strategy };
-      }
+      const { warnings, requests, updates } = buildSetPlan(
+        targets,
+        spec,
+        strategy,
+        locale,
+      );
 
       return executeMutation(mutationDeps, {
         targets,
@@ -147,7 +179,7 @@ export function createFanController(
 
     max(opts: TargetFanOptions = {}): FanStatusReport {
       const allFans = transport.readFans();
-      const targets = selectTargets(allFans, opts.fanIndex);
+      const targets = selectTargets(allFans, opts.fanIndex, locale);
       const requests: FanWriteRequest[] = [];
       const updates: Record<string, PersistedFanEntry> = {};
 
@@ -177,7 +209,7 @@ export function createFanController(
 
     min(opts: MinFanOptions = {}): FanStatusReport {
       const allFans = transport.readFans();
-      const targets = selectTargets(allFans, opts.fanIndex);
+      const targets = selectTargets(allFans, opts.fanIndex, locale);
       const strategy: ManualControlStrategy =
         opts.fixed === true ? 'fixed' : 'floor';
       const requests: FanWriteRequest[] = [];
@@ -209,7 +241,7 @@ export function createFanController(
 
     auto(opts: TargetFanOptions = {}): FanStatusReport {
       const allFans = transport.readFans();
-      const targets = selectTargets(allFans, opts.fanIndex);
+      const targets = selectTargets(allFans, opts.fanIndex, locale);
       const requests: FanWriteRequest[] = [];
       const updates: Record<string, PersistedFanEntry> = {};
 
@@ -232,7 +264,7 @@ export function createFanController(
       const persisted = stateStore?.read() ?? null;
       const allFans = transport.readFans();
       if (persisted === null || Object.keys(persisted.fans).length === 0) {
-        return buildReport(allFans, transport, { persisted });
+        return buildReport(allFans, transport, { persisted, locale });
       }
 
       const requests: FanWriteRequest[] = [];
@@ -261,6 +293,7 @@ export function createFanController(
           return buildReport(ipcResult.fans, transport, {
             persisted,
             hotspotTempC: ipcResult.hotspotTempC,
+            locale,
           });
         } catch (error) {
           if (!isIpcUnavailableError(error)) {
@@ -271,7 +304,7 @@ export function createFanController(
 
       const resultFans =
         requests.length > 0 ? transport.applyWrites(requests) : allFans;
-      return buildReport(resultFans, transport, { persisted });
+      return buildReport(resultFans, transport, { persisted, locale });
     },
   };
 }

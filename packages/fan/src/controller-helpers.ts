@@ -3,6 +3,7 @@
  */
 import { FanError, isFanError } from './errors.ts';
 import { isIpcUnavailableError } from './ipc.ts';
+import { type FanLocale, formatSystemErrorDetail, loc } from './locale.ts';
 import { mergePersistedState } from './state.ts';
 import type {
   FanDaemonIpc,
@@ -20,40 +21,53 @@ import type {
 export interface MutationDeps {
   transport: FanTransport;
   stateStore: FanStateStore | undefined;
-  ensureDaemon: (() => { action: PersistDaemonAction }) | undefined;
+  ensureDaemon:
+    | (() => { action: PersistDaemonAction; migratedFromLegacy?: boolean })
+    | undefined;
   daemonIpc?: FanDaemonIpc;
+  locale?: FanLocale;
 }
 
 export function selectTargets(
   fans: readonly FanInfo[],
   fanIndex: number | undefined,
+  locale?: FanLocale,
 ): FanInfo[] {
   if (fans.length === 0) {
-    throw new FanError('SMC_UNAVAILABLE', '未检测到受控风扇', {
-      details: { reason: 'no_fans' },
-    });
+    throw new FanError(
+      'SMC_UNAVAILABLE',
+      loc(
+        locale,
+        '未检测到受控风扇',
+        'No controllable fans detected via AppleSMC',
+      ),
+      { details: { reason: 'no_fans' } },
+    );
   }
   if (fanIndex === undefined) {
     return [...fans];
   }
   if (!Number.isInteger(fanIndex) || fanIndex < 0 || fanIndex >= fans.length) {
+    const maxIdx = fans.length - 1;
     throw new FanError(
       'INVALID_FAN_INDEX',
-      `无效的风扇编号 ${String(fanIndex)} (可用范围: 0..${String(fans.length - 1)})`,
-      {
-        details: {
-          reason: 'invalid_fan_index',
-          fanIndex,
-          maxIndex: fans.length - 1,
-        },
-      },
+      loc(
+        locale,
+        `无效的风扇编号 ${String(fanIndex)} (可用范围: 0..${String(maxIdx)})`,
+        `Invalid fan index ${String(fanIndex)} (available: 0..${String(maxIdx)})`,
+      ),
+      { details: { reason: 'invalid_fan_index', fanIndex, maxIndex: maxIdx } },
     );
   }
   const target = fans.find((fan) => fan.index === fanIndex);
   if (target === undefined) {
     throw new FanError(
       'INVALID_FAN_INDEX',
-      `未找到编号为 ${String(fanIndex)} 的风扇`,
+      loc(
+        locale,
+        `未找到编号为 ${String(fanIndex)} 的风扇`,
+        `Fan ${String(fanIndex)} not found`,
+      ),
       { details: { reason: 'fan_not_found', fanIndex } },
     );
   }
@@ -63,20 +77,20 @@ export function selectTargets(
 export function filterFans(
   fans: readonly FanInfo[],
   fanIndex: number | undefined,
+  locale?: FanLocale,
 ): FanInfo[] {
   if (fanIndex === undefined) return [...fans];
   const found = fans.filter((fan) => fan.index === fanIndex);
   if (found.length === 0) {
+    const maxIdx = fans.length - 1;
     throw new FanError(
       'INVALID_FAN_INDEX',
-      `无效的风扇编号 ${String(fanIndex)} (可用范围: 0..${String(fans.length - 1)})`,
-      {
-        details: {
-          reason: 'invalid_fan_index',
-          fanIndex,
-          maxIndex: fans.length - 1,
-        },
-      },
+      loc(
+        locale,
+        `无效的风扇编号 ${String(fanIndex)} (可用范围: 0..${String(maxIdx)})`,
+        `Invalid fan index ${String(fanIndex)} (available: 0..${String(maxIdx)})`,
+      ),
+      { details: { reason: 'invalid_fan_index', fanIndex, maxIndex: maxIdx } },
     );
   }
   return found;
@@ -106,7 +120,9 @@ export function buildReport(
     persisted?: FanPersistedState | null;
     didPersist?: boolean;
     daemonAction?: PersistDaemonAction;
+    daemonMigratedFromLegacy?: boolean;
     hotspotTempC?: number;
+    locale?: FanLocale;
   } = {},
 ): FanStatusReport {
   const macsFanControlRunning = transport.isMacsFanControlRunning();
@@ -114,8 +130,11 @@ export function buildReport(
   if (macsFanControlRunning) {
     warnings.push({
       code: 'MACS_FAN_CONTROL_RUNNING',
-      message:
+      message: loc(
+        options.locale,
         '检测到 Macs Fan Control 正在后台运行, 它可能会在数秒内覆写手动设置的 SMC 转速',
+        'Macs Fan Control is running in the background and may override manual SMC speeds',
+      ),
     });
   }
   const rawTemp = options.hotspotTempC ?? transport.readHotspotTempC?.();
@@ -132,14 +151,13 @@ export function buildReport(
     macsFanControlRunning,
     warnings,
   };
-  if (options.persisted !== undefined) {
-    report.persisted = options.persisted;
-  }
-  if (options.didPersist !== undefined) {
-    report.didPersist = options.didPersist;
-  }
+  if (options.persisted !== undefined) report.persisted = options.persisted;
+  if (options.didPersist !== undefined) report.didPersist = options.didPersist;
   if (options.daemonAction !== undefined) {
     report.daemonAction = options.daemonAction;
+  }
+  if (options.daemonMigratedFromLegacy === true) {
+    report.daemonMigratedFromLegacy = true;
   }
   return report;
 }
@@ -152,12 +170,46 @@ function buildRollbackRequests(targets: readonly FanInfo[]): FanWriteRequest[] {
   );
 }
 
+function extractDaemonSyncDetail(error: unknown, locale?: FanLocale): string {
+  if (isFanError(error)) {
+    if (error.details?.reason === 'sudo_denied') {
+      return loc(
+        locale,
+        '管理员权限未通过或已取消',
+        'administrator authentication cancelled or denied',
+      );
+    }
+    if (error.details?.detail !== undefined && error.details.detail !== '') {
+      return formatSystemErrorDetail(error.details.detail, locale);
+    }
+  }
+  return formatSystemErrorDetail(
+    error instanceof Error ? error.message : String(error),
+    locale,
+  );
+}
+
+function throwDaemonSyncError(error: unknown, locale?: FanLocale): never {
+  const detail = extractDaemonSyncDetail(error, locale);
+  const code = isFanError(error) ? error.code : 'DAEMON_FAILED';
+  throw new FanError(
+    code,
+    loc(
+      locale,
+      `硬件与持久化配置已更新, 但后台守护同步失败: ${detail}`,
+      `Hardware & saved state updated, but background daemon sync failed: ${detail}`,
+    ),
+    { cause: error, details: { reason: 'daemon_sync_failed', detail } },
+  );
+}
+
 function persistWithRollback(
   store: FanStateStore,
   existing: FanPersistedState | null,
   updates: Readonly<Record<string, PersistedFanEntry>>,
   transport: FanTransport,
   targets: readonly FanInfo[],
+  locale?: FanLocale,
 ): { persisted: FanPersistedState; didPersist: boolean } {
   try {
     const next = mergePersistedState(existing, updates);
@@ -166,38 +218,76 @@ function persistWithRollback(
   } catch (error) {
     const isPermDenied =
       isFanError(error) && error.code === 'PERMISSION_DENIED';
-    let rollbackNote = '';
+    let rollbackNote: string;
+    let rollbackStatus: 'rolled_back' | 'rollback_failed' | 'unpersisted';
     if (!isPermDenied) {
       try {
         transport.applyWrites(buildRollbackRequests(targets));
-        rollbackNote = ' (已回滚硬件风扇状态)';
+        rollbackStatus = 'rolled_back';
+        rollbackNote = loc(
+          locale,
+          ' (已回滚硬件风扇状态)',
+          ' (hardware fan state rolled back)',
+        );
       } catch (rbErr) {
         const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
-        rollbackNote = ` (硬件转速已改变但回滚失败: ${rbMsg})`;
+        rollbackStatus = 'rollback_failed';
+        rollbackNote = loc(
+          locale,
+          ` (硬件转速已改变但回滚失败: ${rbMsg})`,
+          ` (hardware fan speed changed and rollback failed: ${rbMsg})`,
+        );
       }
     } else {
-      rollbackNote = ' (硬件转速已改变但持久化提权失败, 未写入配置)';
+      rollbackStatus = 'unpersisted';
+      rollbackNote = loc(
+        locale,
+        ' (硬件转速已改变但持久化提权失败, 未写入配置)',
+        ' (hardware fan speed changed but privileged persistence failed; preset not saved)',
+      );
     }
     const baseMsg = error instanceof Error ? error.message : String(error);
     const code = isFanError(error) ? error.code : 'DAEMON_FAILED';
-    throw new FanError(code, `${baseMsg}${rollbackNote}`, { cause: error });
+    const baseDetails = isFanError(error) ? error.details : undefined;
+    throw new FanError(code, `${baseMsg}${rollbackNote}`, {
+      cause: error,
+      details: { ...baseDetails, rollbackStatus },
+    });
   }
 }
 
 function syncDaemonSafe(
-  ensureDaemon: (() => { action: PersistDaemonAction }) | undefined,
-): PersistDaemonAction | undefined {
+  ensureDaemon:
+    | (() => { action: PersistDaemonAction; migratedFromLegacy?: boolean })
+    | undefined,
+  locale?: FanLocale,
+): { action: PersistDaemonAction; migratedFromLegacy?: boolean } | undefined {
   if (ensureDaemon === undefined) return undefined;
   try {
-    return ensureDaemon().action;
+    return ensureDaemon();
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    const code = isFanError(error) ? error.code : 'DAEMON_FAILED';
-    throw new FanError(
-      code,
-      `硬件与持久化配置已更新, 但后台守护同步失败: ${msg}`,
-      { cause: error },
-    );
+    throwDaemonSyncError(error, locale);
+  }
+}
+
+function tryPreSyncDaemon(
+  ensureDaemon:
+    | (() => { action: PersistDaemonAction; migratedFromLegacy?: boolean })
+    | undefined,
+): {
+  action?: PersistDaemonAction;
+  migratedFromLegacy?: boolean;
+  error?: unknown;
+} {
+  if (ensureDaemon === undefined) return {};
+  try {
+    const synced = ensureDaemon();
+    return {
+      action: synced.action,
+      migratedFromLegacy: synced.migratedFromLegacy,
+    };
+  } catch (error) {
+    return { error };
   }
 }
 
@@ -239,12 +329,14 @@ export function executeMutation(
     extraWarnings?: FanWarning[];
   },
 ): FanStatusReport {
-  const { transport, stateStore, ensureDaemon, daemonIpc } = deps;
+  const { transport, stateStore, ensureDaemon, daemonIpc, locale } = deps;
   const shouldPersist = input.persist !== false && stateStore !== undefined;
   const existingState = shouldPersist ? stateStore.read() : null;
   const warnings = [...(input.extraWarnings ?? [])];
 
   let preSyncedDaemonAction: PersistDaemonAction | undefined;
+  let preSyncedMigrated: boolean | undefined;
+  let preSyncError: unknown;
   if (daemonIpc !== undefined) {
     const inspected = shouldPersist
       ? { persisted: existingState }
@@ -253,7 +345,10 @@ export function executeMutation(
       warnings.push(inspected.warning);
     }
     if (input.syncDaemon && shouldPersist) {
-      preSyncedDaemonAction = syncDaemonSafe(ensureDaemon);
+      const pre = tryPreSyncDaemon(ensureDaemon);
+      preSyncedDaemonAction = pre.action;
+      preSyncedMigrated = pre.migratedFromLegacy;
+      preSyncError = pre.error;
     }
     const ipcResult = tryDaemonIpcMutation(daemonIpc, {
       requests: input.requests,
@@ -264,8 +359,20 @@ export function executeMutation(
         preSyncedDaemonAction === 'updated',
     });
     if (ipcResult !== null) {
+      if (preSyncError !== undefined) {
+        const detail = extractDaemonSyncDetail(preSyncError, locale);
+        warnings.push({
+          code: 'DAEMON_SYNC_FAILED',
+          message: loc(
+            locale,
+            `后台守护暂未完成版本同步 (${detail})`,
+            `Background daemon sync skipped (${detail})`,
+          ),
+          detail,
+        });
+      }
       return buildReport(
-        filterFans(ipcResult.fans, input.fanIndex),
+        filterFans(ipcResult.fans, input.fanIndex, locale),
         transport,
         {
           extraWarnings: warnings,
@@ -274,9 +381,14 @@ export function executeMutation(
             : inspected.persisted,
           didPersist: ipcResult.didPersist,
           daemonAction: preSyncedDaemonAction,
+          daemonMigratedFromLegacy: preSyncedMigrated,
           hotspotTempC: ipcResult.hotspotTempC,
+          locale,
         },
       );
+    }
+    if (isFanError(preSyncError) && preSyncError.code === 'PERMISSION_DENIED') {
+      throw preSyncError;
     }
   }
 
@@ -291,6 +403,7 @@ export function executeMutation(
       input.updates,
       transport,
       input.targets,
+      locale,
     );
     persisted = saved.persisted;
     didPersist = saved.didPersist;
@@ -305,11 +418,16 @@ export function executeMutation(
     }
   }
 
-  const daemonAction =
-    preSyncedDaemonAction ??
-    (input.syncDaemon && shouldPersist
-      ? syncDaemonSafe(ensureDaemon)
-      : undefined);
+  if (preSyncError !== undefined && input.syncDaemon && shouldPersist) {
+    throwDaemonSyncError(preSyncError, locale);
+  }
+  const postSync =
+    preSyncedDaemonAction === undefined && input.syncDaemon && shouldPersist
+      ? syncDaemonSafe(ensureDaemon, locale)
+      : undefined;
+  const daemonAction = preSyncedDaemonAction ?? postSync?.action;
+  const daemonMigratedFromLegacy =
+    preSyncedMigrated ?? postSync?.migratedFromLegacy;
   let finalFans = updated;
   if (
     preSyncedDaemonAction === undefined &&
@@ -337,10 +455,12 @@ export function executeMutation(
       ? transport.applyWrites(input.requests)
       : postDaemonFans;
   }
-  return buildReport(filterFans(finalFans, input.fanIndex), transport, {
+  return buildReport(filterFans(finalFans, input.fanIndex, locale), transport, {
     extraWarnings: warnings,
     persisted,
     didPersist,
     daemonAction,
+    daemonMigratedFromLegacy,
+    locale,
   });
 }

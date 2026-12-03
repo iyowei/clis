@@ -3,9 +3,20 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import type { FanStatusReport, PersistDaemonStatus } from '@iyowei/fan';
+import {
+  FanError,
+  type FanStatusReport,
+  type PersistDaemonStatus,
+  formatSystemErrorDetail,
+} from '@iyowei/fan';
 
-import { formatCliErrorLine } from './cli-errors.ts';
+import {
+  formatCliErrorBlock,
+  formatCliErrorLine,
+  formatDaemonElevateNotice,
+  localizeFanError,
+  resolveFanErrorHint,
+} from './cli-errors.ts';
 import {
   BAR_BLOCK,
   displayWidth,
@@ -268,7 +279,7 @@ describe('renderPersistStatus、告警本地化与 watch 行', () => {
   });
 
   test('STATE_CORRUPT 与 EXTERNAL_AUTO_OVERRIDE 告警支持中英文渲染且列宽受控', () => {
-    const withCorrupt = {
+    const withCorruptZh = {
       ...SAMPLE_REPORT,
       warnings: [
         {
@@ -281,20 +292,34 @@ describe('renderPersistStatus、告警本地化与 watch 行', () => {
         },
       ],
     };
-    const zhOut = renderReport(withCorrupt, {
+    const withCorruptEn = {
+      ...SAMPLE_REPORT,
+      warnings: [
+        {
+          code: 'STATE_CORRUPT' as const,
+          message: 'Persisted state file is corrupted (invalid JSON)',
+        },
+        {
+          code: 'EXTERNAL_AUTO_OVERRIDE' as const,
+          message: 'Manual speed was reverted to auto (check lid or fan apps)',
+        },
+      ],
+    };
+    const zhOut = renderReport(withCorruptZh, {
       color: false,
       json: false,
       locale: 'zh',
     });
-    const enOut = renderReport(withCorrupt, {
+    const enOut = renderReport(withCorruptEn, {
       color: false,
       json: false,
       locale: 'en',
     });
     expect(zhOut).toContain('持久化状态文件损坏');
     expect(zhOut).toContain('手动转速已被切回自动温控');
-    expect(enOut).toContain('Persisted state file is corrupted or unreadable');
+    expect(enOut).toContain('Persisted state file is corrupted');
     expect(enOut).toContain('Manual speed was reverted to auto');
+    expect(enOut).not.toMatch(/[\u4e00-\u9fff]/);
     for (const line of zhOut.split('\n')) {
       expect(displayWidth(line)).toBeLessThanOrEqual(72);
     }
@@ -371,11 +396,65 @@ describe('renderPersistStatus、告警本地化与 watch 行', () => {
     expect(wPlain).toContain('(自动)');
     expect(wPlain).toContain('48°C');
   });
+});
 
-  test('formatCliErrorLine 着色版带 2 空格缩进与粗红 ✗, 降级版输出纯文本', () => {
+describe('formatCliErrorBlock 与守护迁移渲染', () => {
+  test('formatCliErrorLine / formatCliErrorBlock / 守护迁移与 DAEMON_SYNC_FAILED 优雅渲染', () => {
     expect(formatCliErrorLine('参数无效', true)).toBe(
       '  \u001B[1;31m✗\u001B[0m 参数无效',
     );
     expect(formatCliErrorLine('参数无效', false)).toBe('参数无效');
+    expect(
+      stripAnsi(formatCliErrorBlock('同步失败', true, '运行 fan persist sync')),
+    ).toBe('\n  ✗ 同步失败\n    → 运行 fan persist sync\n');
+    expect(formatDaemonElevateNotice('migrate-legacy', 'zh', false)).toContain(
+      '迁移至原生服务',
+    );
+    expect(formatDaemonElevateNotice('migrate-legacy', 'en', false)).toContain(
+      'Upgrading legacy Python daemon',
+    );
+
+    const detailZh = formatSystemErrorDetail(
+      'Bootstrap failed: 5: Input/output error',
+      'zh',
+    );
+    const detailEn = formatSystemErrorDetail(
+      'Bootstrap failed: 5: Input/output error',
+      'en',
+    );
+    const migrated = renderReport(
+      {
+        ...SAMPLE_REPORT,
+        daemonAction: 'updated',
+        daemonMigratedFromLegacy: true,
+        warnings: [
+          {
+            code: 'DAEMON_SYNC_FAILED',
+            message: `后台守护暂未完成版本同步 (${detailZh})`,
+            detail: detailZh,
+          },
+        ],
+      },
+      { color: false, json: false, locale: 'zh' },
+    );
+    expect(migrated).toContain('已无损迁移后台守护至原生服务');
+    expect(migrated).toContain('错误码 5');
+    expect(migrated).toContain('→ 运行 fan persist sync 重新同步');
+
+    const err5Zh = new FanError(
+      'DAEMON_FAILED',
+      `硬件与持久化配置已更新, 但后台守护同步失败: ${detailZh}`,
+      { details: { reason: 'daemon_sync_failed', detail: detailZh } },
+    );
+    const err5En = new FanError(
+      'DAEMON_FAILED',
+      `Hardware & saved state updated, but background daemon sync failed: ${detailEn}`,
+      { details: { reason: 'daemon_sync_failed', detail: detailEn } },
+    );
+    expect(localizeFanError(err5Zh, 'zh')).toContain('错误码 5');
+    expect(localizeFanError(err5En, 'en')).toContain('code 5');
+    expect(localizeFanError(err5En, 'en')).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(resolveFanErrorHint(err5Zh, 'zh')).toContain('fan persist sync');
+    expect(resolveFanErrorHint(err5En, 'en')).toContain('fan persist sync');
   });
 });

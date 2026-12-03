@@ -28,7 +28,7 @@
 
 ## 3. 公开 API
 
-- `createFanController(options?)`: 返回 `{ status, set, max, min, auto, apply }` (其中 `set` / `min` 支持 `fixed?: boolean`, 默认 `false` 对应 `ManualControlStrategy = 'floor'`), 所有方法返回结构化 `FanStatusReport` (`{ fans, macsFanControlRunning, warnings, persisted?, didPersist?, daemonAction? }`, 其中 `warnings[].code` 含 `FAN_CLAMPED` / `MACS_FAN_CONTROL_RUNNING` / `STATE_CORRUPT` / `EXTERNAL_AUTO_OVERRIDE`)。
+- `createFanController(options?)`: 返回 `{ status, set, max, min, auto, apply }` (其中 `set` / `min` 支持 `fixed?: boolean`, 默认 `false` 对应 `ManualControlStrategy = 'floor'`), 所有方法返回结构化 `FanStatusReport` (`{ fans, macsFanControlRunning, warnings, persisted?, didPersist?, daemonAction?, daemonMigratedFromLegacy? }`, 其中 `warnings[].code` 含 `FAN_CLAMPED` / `MACS_FAN_CONTROL_RUNNING` / `STATE_CORRUPT` / `EXTERNAL_AUTO_OVERRIDE` / `DAEMON_SYNC_FAILED`)。
 - `createAppleSmcTransport(overrides?)`: 默认通过随包原生 Universal Mach-O 助手 (`fan-helper`) 与 `/usr/bin/sudo` 调用 macOS `IOKit` 访问 `AppleSMC` (`resolveNativeHelperPath` / `FAN_HELPER_BIN_NAME` 定位内置二进制)。
 - `createMacOsDaemonIpc(deps?)` / `resolveDaemonSocketPath` / `isIpcUnavailableError` / `DEFAULT_DAEMON_SOCKET_PATH`: 免 `sudo` 的受控 Unix Domain Socket 同步 IPC 客户端 (`v=1` 封闭白名单协议 + 双向属主/对端 `getpeereid` 认证 + fail-closed 安全拦截)。
 - `readPersistedState` / `mergePersistedState` / `createMacOsFanStateStore`: 无符号链接校验、跨风扇合并读写 `/Library/Application Support/iyowei-fan/state.json` (`v1`)。

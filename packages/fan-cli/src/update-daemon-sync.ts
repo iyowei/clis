@@ -20,7 +20,8 @@ import type { PersistDaemonStatus, PersistDaemonSyncResult } from '@iyowei/fan';
 
 import { getPersistTitle } from './cli-helpers.ts';
 import { GITHUB_URL } from './help-catalog.ts';
-import { paint, renderPersistStatus } from './render.ts';
+import { hintNoteLine, okNoteLine, warnNoteLine } from './render-primitives.ts';
+import { renderPersistStatus } from './render.ts';
 
 export interface PostUpdateDaemonSyncInput {
   exitCode: number;
@@ -152,26 +153,37 @@ export function syncInstalledDaemonAfterUpdate(
 
   if (!outcome.ok) {
     input.out(
-      paint(
-        t(
-          input.locale,
-          '提示: 已安装后台守护 (com.iyowei.fan) 暂未完成同步, 下次调速写入或运行 fan persist sync 将自动对齐。',
-          "Note: Installed daemon (com.iyowei.fan) could not sync now; next write or 'fan persist sync' will align it.",
+      [
+        warnNoteLine(
+          t(
+            input.locale,
+            '已安装后台守护 (com.iyowei.fan) 暂未完成同步',
+            'Installed background daemon (com.iyowei.fan) could not sync now',
+          ),
+          input.stdoutColor,
         ),
-        '33',
-        input.stdoutColor,
-      ),
+        hintNoteLine(
+          t(
+            input.locale,
+            '下次调速写入或运行 fan persist sync 将自动对齐',
+            "Next write or 'fan persist sync' will align it automatically",
+          ),
+          input.stdoutColor,
+        ),
+      ].join('\n'),
     );
     return;
   }
 
   if (outcome.action === 'updated' || outcome.action === 'installed') {
-    const check = paint('✓', '32', input.stdoutColor);
     input.out(
-      t(
-        input.locale,
-        `已自动同步后台守护进程 (com.iyowei.fan) ${check}`,
-        `Synced background daemon (com.iyowei.fan) ${check}`,
+      okNoteLine(
+        t(
+          input.locale,
+          '已自动同步后台守护进程 (com.iyowei.fan)',
+          'Synced background daemon (com.iyowei.fan)',
+        ),
+        input.stdoutColor,
       ),
     );
   }

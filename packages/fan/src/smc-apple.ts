@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 import { FanError } from './errors.ts';
+import { type FanLocale, loc } from './locale.ts';
 import { resolveNativeHelperPath } from './native-helper.ts';
 import type { FanInfo, FanTransport, FanWriteRequest } from './types.ts';
 
@@ -28,6 +29,7 @@ export interface AppleSmcDeps {
   spawnSyncFn?: typeof spawnSync;
   readTimeoutMs?: number;
   writeTimeoutMs?: number;
+  locale?: FanLocale;
 }
 
 interface ResolvedAppleSmcDeps {
@@ -40,24 +42,34 @@ interface ResolvedAppleSmcDeps {
   spawnSyncFn: typeof spawnSync;
   readTimeoutMs: number;
   writeTimeoutMs: number;
+  locale: FanLocale | undefined;
 }
 
 function assertSupportedHost(
   platform: NodeJS.Platform,
   helperBin: string,
   exists: (path: string) => boolean,
+  locale: FanLocale | undefined,
 ): void {
   if (platform !== 'darwin') {
     throw new FanError(
       'UNSUPPORTED_PLATFORM',
-      `fan 仅支持 macOS AppleSMC (当前平台: ${platform})`,
+      loc(
+        locale,
+        `fan 仅支持 macOS AppleSMC (当前平台: ${platform})`,
+        `macOS AppleSMC fan control is only supported on macOS (current: ${platform})`,
+      ),
       { details: { reason: 'unsupported_platform', platform } },
     );
   }
   if (!exists(helperBin)) {
     throw new FanError(
       'SMC_UNAVAILABLE',
-      `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+      loc(
+        locale,
+        `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+        `Native AppleSMC helper binary is missing (${helperBin}); reinstall @iyowei/fan-cli or @iyowei/fan`,
+      ),
       { details: { reason: 'missing_helper', path: helperBin } },
     );
   }
@@ -68,14 +80,21 @@ interface ParsedSmcOutput {
   hotspotTempC?: number;
 }
 
-function parseSmcOutput(raw: string): ParsedSmcOutput {
+function parseSmcOutput(
+  raw: string,
+  locale: FanLocale | undefined,
+): ParsedSmcOutput {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
     throw new FanError(
       'SMC_COMMAND_FAILED',
-      `AppleSMC 返回了无效 JSON: ${raw.trim() || '(empty)'}`,
+      loc(
+        locale,
+        `AppleSMC 返回了无效 JSON: ${raw.trim() || '(empty)'}`,
+        `AppleSMC returned invalid JSON: ${raw.trim() || '(empty)'}`,
+      ),
       {
         cause: error,
         details: {
@@ -106,12 +125,20 @@ function parseSmcOutput(raw: string): ParsedSmcOutput {
       ...(temp !== undefined ? { hotspotTempC: temp } : {}),
     };
   }
-  throw new FanError('SMC_COMMAND_FAILED', 'AppleSMC 返回格式异常 (非数组)', {
-    details: {
-      reason: 'smc_command_failed',
-      detail: 'Unexpected non-array response from AppleSMC',
+  throw new FanError(
+    'SMC_COMMAND_FAILED',
+    loc(
+      locale,
+      'AppleSMC 返回格式异常 (非数组)',
+      'AppleSMC returned unexpected response shape',
+    ),
+    {
+      details: {
+        reason: 'smc_command_failed',
+        detail: 'Unexpected non-array response from AppleSMC',
+      },
     },
-  });
+  );
 }
 
 function runSmcPayload(
@@ -119,14 +146,18 @@ function runSmcPayload(
   elevate: boolean,
   deps: ResolvedAppleSmcDeps,
 ): ParsedSmcOutput {
-  assertSupportedHost(deps.platform, deps.helperBin, deps.exists);
+  assertSupportedHost(deps.platform, deps.helperBin, deps.exists, deps.locale);
   const serialized = JSON.stringify(payload);
   const needsSudo = elevate && deps.geteuid() !== 0;
 
   if (needsSudo && !deps.exists(deps.sudoBin)) {
     throw new FanError(
       'PERMISSION_DENIED',
-      `修改风扇转速需要 root 权限, 但找不到 ${deps.sudoBin}`,
+      loc(
+        deps.locale,
+        `修改风扇转速需要 root 权限, 但找不到 ${deps.sudoBin}`,
+        `Administrator privileges are required to change fan speed, but ${deps.sudoBin} was not found`,
+      ),
       { details: { reason: 'missing_sudo', path: deps.sudoBin } },
     );
   }
@@ -152,8 +183,16 @@ function runSmcPayload(
     throw new FanError(
       isTimeout ? 'SMC_UNAVAILABLE' : 'SMC_COMMAND_FAILED',
       isTimeout
-        ? `${elevate ? '写入' : '读取'} AppleSMC 超时 (${timeoutMs}ms)`
-        : `执行 ${command} 失败: ${result.error.message}`,
+        ? loc(
+            deps.locale,
+            `${elevate ? '写入' : '读取'} AppleSMC 超时 (${timeoutMs}ms)`,
+            `Timed out ${elevate ? 'writing to' : 'reading from'} AppleSMC (${timeoutMs}ms)`,
+          )
+        : loc(
+            deps.locale,
+            `执行 ${command} 失败: ${result.error.message}`,
+            `Failed to execute ${command}: ${result.error.message}`,
+          ),
       {
         cause: result.error,
         details: isTimeout
@@ -175,7 +214,11 @@ function runSmcPayload(
     ) {
       throw new FanError(
         'PERMISSION_DENIED',
-        `sudo 提权失败: ${detail || '需要交互输入管理员密码'}`,
+        loc(
+          deps.locale,
+          `sudo 提权失败: ${detail || '需要交互输入管理员密码'}`,
+          'Administrator privileges required (sudo authentication cancelled or denied)',
+        ),
         { details: { reason: 'sudo_denied', detail } },
       );
     }
@@ -184,13 +227,23 @@ function runSmcPayload(
       result.signal !== null
         ? `signal ${result.signal}`
         : `exit code ${String(result.status)}`;
-    const reason =
+    const reasonZh =
       result.signal !== null
         ? `信号 ${result.signal}`
         : `退出码 ${String(result.status)}`;
+    const enPrefix =
+      code === 'SMC_UNAVAILABLE'
+        ? 'AppleSMC unavailable'
+        : 'AppleSMC command failed';
     throw new FanError(
       code,
-      detail !== '' ? detail : `AppleSMC 调用失败 (${reason})`,
+      loc(
+        deps.locale,
+        detail !== '' ? detail : `AppleSMC 调用失败 (${reasonZh})`,
+        detail !== ''
+          ? `${enPrefix}: ${detail}`
+          : `${enPrefix} (${exitDetail})`,
+      ),
       {
         details: {
           reason:
@@ -202,7 +255,7 @@ function runSmcPayload(
       },
     );
   }
-  return parseSmcOutput(result.stdout ?? '');
+  return parseSmcOutput(result.stdout ?? '', deps.locale);
 }
 
 /** 创建基于 macOS `AppleSMC` 的 `FanTransport` 实例 */
@@ -222,6 +275,7 @@ export function createAppleSmcTransport(
     spawnSyncFn: overrides.spawnSyncFn ?? spawnSync,
     readTimeoutMs: overrides.readTimeoutMs ?? 10_000,
     writeTimeoutMs: overrides.writeTimeoutMs ?? 30_000,
+    locale: overrides.locale,
   };
   let lastHotspotTempC: number | undefined;
 

@@ -2,6 +2,7 @@
  * 纯函数转速规格解析、限幅与百分比换算 (零 IO, 跨平台可单测)。
  */
 import { FanError } from './errors.ts';
+import { type FanLocale, loc } from './locale.ts';
 import type { FanInfo, SpeedSpec } from './types.ts';
 
 /** 计算当前实际转速在 `[minRpm, maxRpm]` 区间内的百分比 (保留 1 位小数, 夹逼到 `0..100`) */
@@ -18,7 +19,10 @@ export function computePercent(
 }
 
 /** 解析字符串或结构化转速输入: 支持纯数字 / `rpm` 后缀 (如 `4000`、`4000rpm`) 与百分比 (如 `60%`) */
-export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
+export function parseSpeedSpec(
+  input: string | SpeedSpec,
+  locale?: FanLocale,
+): SpeedSpec {
   if (typeof input !== 'string') {
     if (input.kind === 'percent') {
       if (
@@ -28,7 +32,11 @@ export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
       ) {
         throw new FanError(
           'INVALID_SPEED',
-          `百分比必须在 0% 到 100% 之间, 收到 ${String(input.percent)}`,
+          loc(
+            locale,
+            `百分比必须在 0% 到 100% 之间, 收到 ${String(input.percent)}`,
+            `Percentage must be between 0% and 100%, received ${String(input.percent)}`,
+          ),
           {
             details: {
               reason: 'invalid_percent',
@@ -42,7 +50,11 @@ export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
     if (!Number.isFinite(input.rpm) || input.rpm <= 0) {
       throw new FanError(
         'INVALID_SPEED',
-        `RPM 必须为正数, 收到 ${String(input.rpm)}`,
+        loc(
+          locale,
+          `RPM 必须为正数, 收到 ${String(input.rpm)}`,
+          `RPM must be a positive number, received ${String(input.rpm)}`,
+        ),
         {
           details: {
             reason: 'invalid_rpm',
@@ -56,14 +68,22 @@ export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
 
   const trimmed = input.trim();
   if (trimmed === '') {
-    throw new FanError('INVALID_SPEED', '转速不能为空', {
-      details: { reason: 'empty_speed' },
-    });
+    throw new FanError(
+      'INVALID_SPEED',
+      loc(locale, '转速不能为空', 'Target speed cannot be empty'),
+      {
+        details: { reason: 'empty_speed' },
+      },
+    );
   }
   if (trimmed.startsWith('+')) {
     throw new FanError(
       'INVALID_SPEED',
-      `不支持相对增减写法 "${input}", 请直接指定目标 RPM 或百分比`,
+      loc(
+        locale,
+        `不支持相对增减写法 "${input}", 请直接指定目标 RPM 或百分比`,
+        `Relative speed "${input}" is not supported; pass an absolute RPM or percentage`,
+      ),
       { details: { reason: 'relative_speed_unsupported', received: input } },
     );
   }
@@ -72,7 +92,11 @@ export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
     if (rawPct.startsWith('+')) {
       throw new FanError(
         'INVALID_SPEED',
-        `不支持相对增减写法 "${input}", 请直接指定 0% 到 100%`,
+        loc(
+          locale,
+          `不支持相对增减写法 "${input}", 请直接指定 0% 到 100%`,
+          `Relative speed "${input}" is not supported; pass an absolute percentage from 0% to 100%`,
+        ),
         { details: { reason: 'relative_speed_unsupported', received: input } },
       );
     }
@@ -80,7 +104,11 @@ export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
     if (rawPct === '' || !Number.isFinite(pct) || pct < 0 || pct > 100) {
       throw new FanError(
         'INVALID_SPEED',
-        `百分比必须在 0% 到 100% 之间, 收到 ${input}`,
+        loc(
+          locale,
+          `百分比必须在 0% 到 100% 之间, 收到 ${input}`,
+          `Percentage must be between 0% and 100%, received ${input}`,
+        ),
         { details: { reason: 'invalid_percent', received: input } },
       );
     }
@@ -91,15 +119,27 @@ export function parseSpeedSpec(input: string | SpeedSpec): SpeedSpec {
   if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(rawRpm)) {
     throw new FanError(
       'INVALID_SPEED',
-      `无法识别的转速格式: ${input} (请输入正数 RPM 如 3000, 或百分比如 60%)`,
+      loc(
+        locale,
+        `无法识别的转速格式: ${input} (请输入正数 RPM 如 3000, 或百分比如 60%)`,
+        `Unrecognized speed format: ${input} (pass positive RPM like 3000, or percentage like 60%)`,
+      ),
       { details: { reason: 'invalid_speed_format', received: input } },
     );
   }
   const rpm = Number(rawRpm);
   if (!Number.isFinite(rpm) || rpm <= 0) {
-    throw new FanError('INVALID_SPEED', `RPM 必须为正数, 收到 ${input}`, {
-      details: { reason: 'invalid_rpm', received: input },
-    });
+    throw new FanError(
+      'INVALID_SPEED',
+      loc(
+        locale,
+        `RPM 必须为正数, 收到 ${input}`,
+        `RPM must be a positive number, received ${input}`,
+      ),
+      {
+        details: { reason: 'invalid_rpm', received: input },
+      },
+    );
   }
   return { kind: 'rpm', rpm };
 }

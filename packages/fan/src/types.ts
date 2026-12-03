@@ -1,6 +1,8 @@
 /**
  * `@iyowei/fan` 公共领域类型、持久化契约与传输抽象 (纯类型声明, 零运行时副作用)。
  */
+import type { FanLocale } from './locale.ts';
+
 export type FanMode = 'auto' | 'manual';
 
 /** 手动转速控制策略: `'floor'` 表示保底下限 (高温时允许守护自动提速), `'fixed'` 表示锁死固定转速 */
@@ -41,9 +43,12 @@ export interface FanWarning {
     | 'FAN_CLAMPED'
     | 'MACS_FAN_CONTROL_RUNNING'
     | 'STATE_CORRUPT'
-    | 'EXTERNAL_AUTO_OVERRIDE';
+    | 'EXTERNAL_AUTO_OVERRIDE'
+    | 'DAEMON_SYNC_FAILED';
   message: string;
   fanIndex?: number;
+  /** 可选结构化明细 (供渲染层避免从 message 正则拆解) */
+  detail?: string;
 }
 
 /** 转速设定目标 (绝对 RPM 或 `[min, max]` 区间百分比) */
@@ -71,10 +76,16 @@ export interface SetSpeedOptions extends MinFanOptions {
 /** 守护同步动作结果 */
 export type PersistDaemonAction = 'unchanged' | 'installed' | 'updated';
 
+/** 触发后台守护提权同步的原因 (供 CLI 在 sudo 密码提示前向用户温和说明) */
+export type DaemonSyncReason =
+  'install' | 'migrate-legacy' | 'upgrade' | 'restart';
+
 /** 确保守护服务已安装且脚本为最新版的返回结果 */
 export interface PersistDaemonSyncResult {
   status: PersistDaemonStatus;
   action: PersistDaemonAction;
+  /** 是否刚完成旧版 Python `fan-daemon.py` 到原生 `fan-helper` 的无损迁移 */
+  migratedFromLegacy?: boolean;
 }
 
 /** 查询或变更操作后的统一返回结构 */
@@ -87,6 +98,7 @@ export interface FanStatusReport {
   persisted?: FanPersistedState | null;
   didPersist?: boolean;
   daemonAction?: PersistDaemonAction;
+  daemonMigratedFromLegacy?: boolean;
 }
 
 /** 单次写入动作 (用于批处理底层 AppleSMC 调用) */
@@ -163,6 +175,8 @@ export interface FanControllerOptions {
   ensureDaemon?: (() => PersistDaemonSyncResult) | false;
   /** 宿主平台覆盖 (供跨平台测试注入, 默认取 `process.platform`) */
   platform?: NodeJS.Platform;
+  /** 错误、告警与状态明细输出语言 (默认 `'zh'`) */
+  locale?: FanLocale;
 }
 
 /** 编排层风扇控制器接口 */

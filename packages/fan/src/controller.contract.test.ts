@@ -437,4 +437,80 @@ describe('createFanController 状态异常与回滚契约', () => {
     expect(transport.readFans().every((f) => f.mode === 'manual')).toBe(true);
     expect(saved).not.toBeNull();
   });
+
+  test('预同步守护失败但既有 IPC 守护存活时优雅完成调速并附 DAEMON_SYNC_FAILED 告警; 取消 sudo 且无 IPC 时不重复提权', () => {
+    const { transport, writes } = makeFakeTransport(DUAL_FANS, false);
+    const stateStore = makeMemoryStateStore();
+    const okIpc = {
+      socketPath: '/stub/fan.sock',
+      ping: () => true,
+      waitReady: () => true,
+      mutate: () => ({
+        fans: DUAL_FANS.map((f) => ({
+          ...f,
+          mode: 'manual' as const,
+          targetRpm: f.maxRpm,
+          actualRpm: f.maxRpm,
+          percent: 100,
+        })),
+        persisted: {
+          version: 1 as const,
+          updatedAt: '2026-12-03T00:00:00Z',
+          fans: {
+            '0': {
+              mode: 'manual' as const,
+              kind: 'percent' as const,
+              value: 100,
+            },
+            '1': {
+              mode: 'manual' as const,
+              kind: 'percent' as const,
+              value: 100,
+            },
+          },
+        },
+        didPersist: true,
+      }),
+    };
+    const fanFallback = createFanController({
+      transport,
+      stateStore,
+      daemonIpc: okIpc,
+      ensureDaemon: () => {
+        throw new FanError(
+          'DAEMON_FAILED',
+          'Bootstrap failed: 5: Input/output error',
+        );
+      },
+    });
+    const report = fanFallback.max();
+    expect(report.didPersist).toBe(true);
+    expect(report.fans.every((f) => f.mode === 'manual')).toBe(true);
+    expect(report.warnings.some((w) => w.code === 'DAEMON_SYNC_FAILED')).toBe(
+      true,
+    );
+    expect(writes).toHaveLength(0);
+
+    // 取消 sudo 且无可用 IPC 时直接抛 PERMISSION_DENIED, 不再二次调用 transport.applyWrites
+    const downIpc = {
+      socketPath: '/stub/down.sock',
+      ping: () => false,
+      waitReady: () => false,
+      mutate: () => {
+        throw new FanError('DAEMON_FAILED', 'ipc down', {
+          details: { reason: 'ipc_unavailable' },
+        });
+      },
+    };
+    const fanDenied = createFanController({
+      transport,
+      stateStore,
+      daemonIpc: downIpc,
+      ensureDaemon: () => {
+        throw new FanError('PERMISSION_DENIED', 'sudo denied');
+      },
+    });
+    expect(() => fanDenied.max()).toThrow('sudo denied');
+    expect(writes).toHaveLength(0);
+  });
 });

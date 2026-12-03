@@ -19,7 +19,6 @@ import {
   displayWidth,
   formatHeaderTempTag,
   formatPersistedSummary,
-  formatWarningMessage,
   headerLines,
   isAllAutoPersisted,
   neutralLine,
@@ -28,6 +27,7 @@ import {
   paint,
   renderGaugeBar,
   renderStrategyNoteLine,
+  renderWarningLines,
   warnNoteLine,
 } from './render-primitives.ts';
 
@@ -294,23 +294,24 @@ export function renderReport(
   } else if (report.daemonAction === 'updated') {
     footers.push(
       okNoteLine(
-        t(
-          locale,
-          '已同步更新后台守护 (com.iyowei.fan)',
-          'Synced background daemon (com.iyowei.fan)',
-        ),
+        report.daemonMigratedFromLegacy === true
+          ? t(
+              locale,
+              '已无损迁移后台守护至原生服务 (com.iyowei.fan)',
+              'Migrated background daemon to native helper (com.iyowei.fan)',
+            )
+          : t(
+              locale,
+              '已同步更新后台守护 (com.iyowei.fan)',
+              'Synced background daemon (com.iyowei.fan)',
+            ),
         options.color,
       ),
     );
   }
 
   for (const warning of report.warnings) {
-    footers.push(
-      warnNoteLine(
-        formatWarningMessage(warning, report.fans, locale),
-        options.color,
-      ),
-    );
+    footers.push(...renderWarningLines(warning, locale, options.color));
   }
   if (options.extraHint !== undefined) {
     footers.push(

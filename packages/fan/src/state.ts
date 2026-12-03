@@ -4,18 +4,23 @@
  * 以 `0755`/`0644` 权限写入系统目录, 使普通用户与开机 `LaunchDaemon` 共享同一份状态源。
  */
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { FanError } from './errors.ts';
+import { type FanLocale, loc } from './locale.ts';
 import { resolveNativeHelperPath } from './native-helper.ts';
 import { MACOS_SUDO_BIN } from './smc-apple.ts';
 import type {
@@ -50,8 +55,9 @@ function isValidEntry(value: unknown): value is PersistedFanEntry {
 /** 从磁盘读取并校验 `state.json` v1; 不存在返回 `null`, 损坏或遇符号链接抛 `STATE_CORRUPT` */
 export function readPersistedState(
   statePath: string,
+  locale?: FanLocale,
 ): FanPersistedState | null {
-  assertNoSymlinkPath(statePath);
+  assertNoSymlinkPath(statePath, locale);
   if (!existsSync(statePath)) return null;
   let parsed: unknown;
   try {
@@ -59,7 +65,11 @@ export function readPersistedState(
   } catch (error) {
     throw new FanError(
       'STATE_CORRUPT',
-      `持久化状态文件损坏 (非合法 JSON): ${statePath}`,
+      loc(
+        locale,
+        `持久化状态文件损坏 (非合法 JSON): ${statePath}`,
+        `Persisted state file is corrupted (invalid JSON): ${statePath}`,
+      ),
       {
         cause: error,
         details: {
@@ -71,13 +81,21 @@ export function readPersistedState(
     );
   }
   if (parsed === null || typeof parsed !== 'object') {
-    throw new FanError('STATE_CORRUPT', `持久化状态格式异常: ${statePath}`, {
-      details: {
-        reason: 'state_corrupt',
-        path: statePath,
-        detail: 'expected object',
+    throw new FanError(
+      'STATE_CORRUPT',
+      loc(
+        locale,
+        `持久化状态格式异常: ${statePath}`,
+        `Persisted state file format is invalid: ${statePath}`,
+      ),
+      {
+        details: {
+          reason: 'state_corrupt',
+          path: statePath,
+          detail: 'expected object',
+        },
       },
-    });
+    );
   }
   const obj = parsed as Record<string, unknown>;
   if (
@@ -88,7 +106,11 @@ export function readPersistedState(
   ) {
     throw new FanError(
       'STATE_CORRUPT',
-      `持久化状态版本或字段不合法: ${statePath}`,
+      loc(
+        locale,
+        `持久化状态版本或字段不合法: ${statePath}`,
+        `Persisted state file schema or fields are invalid: ${statePath}`,
+      ),
       {
         details: {
           reason: 'state_corrupt',
@@ -105,7 +127,11 @@ export function readPersistedState(
     if (!/^(?:0|[1-9]\d*)$/.test(k) || !isValidEntry(v)) {
       throw new FanError(
         'STATE_CORRUPT',
-        `持久化状态中风扇 ${k} 条目不合法: ${statePath}`,
+        loc(
+          locale,
+          `持久化状态中风扇 ${k} 条目不合法: ${statePath}`,
+          `Persisted state file has invalid entry for fan ${k}: ${statePath}`,
+        ),
         {
           details: {
             reason: 'state_corrupt',
@@ -145,7 +171,7 @@ export function mergePersistedState(
 
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
-function assertNoSymlinkPath(statePath: string): void {
+function assertNoSymlinkPath(statePath: string, locale?: FanLocale): void {
   const abs = resolve(statePath);
   const chain: string[] = [];
   let cur = abs;
@@ -164,8 +190,16 @@ function assertNoSymlinkPath(statePath: string): void {
       throw new FanError(
         'STATE_CORRUPT',
         isLeaf
-          ? `持久化状态文件不得为符号链接: ${statePath}`
-          : `持久化路径或祖先目录不得为符号链接: ${segment}`,
+          ? loc(
+              locale,
+              `持久化状态文件不得为符号链接: ${statePath}`,
+              `Persisted state file must not be a symlink: ${statePath}`,
+            )
+          : loc(
+              locale,
+              `持久化路径或祖先目录不得为符号链接: ${segment}`,
+              `Persisted state path or ancestor directory must not be a symlink: ${segment}`,
+            ),
         {
           details: {
             reason: 'state_corrupt',
@@ -176,8 +210,6 @@ function assertNoSymlinkPath(statePath: string): void {
       );
     }
   }
-  // 无条件核对目标自身 basename
-  if (basename(statePath) === '') return;
 }
 
 function nearestExistingAncestor(
@@ -203,10 +235,10 @@ function canWriteDirectly(
   if (probeDir === null) return false;
   const probe = join(
     probeDir,
-    `.write-probe-${String(process.pid)}-${String(Date.now())}`,
+    `.write-probe-${String(process.pid)}-${randomBytes(6).toString('hex')}`,
   );
   try {
-    writeFileSync(probe, '');
+    writeFileSync(probe, '', { flag: 'wx', mode: 0o600 });
     renameSync(probe, probe);
     return true;
   } catch {
@@ -229,6 +261,7 @@ export interface MacOsStateStoreDeps {
   exists?: (path: string) => boolean;
   spawnSyncFn?: typeof spawnSync;
   writeTimeoutMs?: number;
+  locale?: FanLocale;
 }
 
 /** 创建默认 macOS 状态存储 (读免提权; 写目录受 root 保护时自动经 `/usr/bin/sudo` 调用原生助手原子落盘) */
@@ -255,11 +288,12 @@ export function createMacOsFanStateStore(
   const existsFn = deps.exists ?? existsSync;
   const spawnSyncFn = deps.spawnSyncFn ?? spawnSync;
   const writeTimeoutMs = deps.writeTimeoutMs ?? 30_000;
+  const locale = deps.locale;
 
   return {
     path: statePath,
     read(): FanPersistedState | null {
-      return readPersistedState(statePath);
+      return readPersistedState(statePath, locale);
     },
     write(state: FanPersistedState): void {
       const serialized = `${JSON.stringify(state, null, 2)}\n`;
@@ -272,29 +306,56 @@ export function createMacOsFanStateStore(
       ) {
         throw new FanError(
           'PERMISSION_DENIED',
-          `特权写入路径禁止通过环境变量 FAN_STATE_PATH 覆写 (${statePath})`,
+          loc(
+            locale,
+            `特权写入路径禁止通过环境变量 FAN_STATE_PATH 覆写 (${statePath})`,
+            `Refused untrusted FAN_STATE_PATH environment override in privileged write (${statePath})`,
+          ),
           { details: { reason: 'untrusted_env_path', path: statePath } },
         );
       }
-      assertNoSymlinkPath(statePath);
+      assertNoSymlinkPath(statePath, locale);
       if (directWritable || platform !== 'darwin') {
         mkdirSync(dirname(statePath), { recursive: true, mode: 0o755 });
-        const tmp = `${statePath}.tmp.${String(process.pid)}`;
-        writeFileSync(tmp, serialized, { encoding: 'utf8', mode: 0o644 });
-        renameSync(tmp, statePath);
+        const tmp = `${statePath}.tmp.${String(process.pid)}.${randomBytes(6).toString('hex')}`;
+        try {
+          writeFileSync(tmp, serialized, {
+            encoding: 'utf8',
+            flag: 'wx',
+            mode: 0o644,
+          });
+          const fd = openSync(tmp, 'r');
+          try {
+            fsyncSync(fd);
+          } finally {
+            closeSync(fd);
+          }
+          renameSync(tmp, statePath);
+        } catch (error) {
+          rmSync(tmp, { force: true });
+          throw error;
+        }
         return;
       }
       if (!existsFn(sudoBin)) {
         throw new FanError(
           'PERMISSION_DENIED',
-          `写入持久化状态需要 root 权限, 但找不到 ${sudoBin}`,
+          loc(
+            locale,
+            `写入持久化状态需要 root 权限, 但找不到 ${sudoBin}`,
+            `Administrator privileges are required to write persisted state, but ${sudoBin} was not found`,
+          ),
           { details: { reason: 'missing_sudo', path: sudoBin } },
         );
       }
       if (!existsFn(helperBin)) {
         throw new FanError(
           'SMC_UNAVAILABLE',
-          `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+          loc(
+            locale,
+            `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+            `Native AppleSMC helper binary is missing (${helperBin}); reinstall @iyowei/fan-cli or @iyowei/fan`,
+          ),
           { details: { reason: 'missing_helper', path: helperBin } },
         );
       }
@@ -311,7 +372,11 @@ export function createMacOsFanStateStore(
       if (res.error !== undefined) {
         throw new FanError(
           'DAEMON_FAILED',
-          `写入持久化状态进程失败: ${res.error.message}`,
+          loc(
+            locale,
+            `写入持久化状态进程失败: ${res.error.message}`,
+            `Failed to spawn helper while writing persisted state: ${res.error.message}`,
+          ),
           {
             cause: res.error,
             details: { reason: 'daemon_failed', detail: res.error.message },
@@ -323,7 +388,19 @@ export function createMacOsFanStateStore(
         const denied = /password|sudoers|terminal/i.test(msg);
         throw new FanError(
           denied ? 'PERMISSION_DENIED' : 'DAEMON_FAILED',
-          msg !== '' ? msg : `写入持久化状态失败: ${statePath}`,
+          denied
+            ? loc(
+                locale,
+                msg !== '' ? msg : `写入持久化状态需要管理员权限: ${statePath}`,
+                'Administrator privileges required (sudo authentication cancelled or denied)',
+              )
+            : loc(
+                locale,
+                msg !== '' ? msg : `写入持久化状态失败: ${statePath}`,
+                msg !== ''
+                  ? `Failed to write persisted state: ${msg}`
+                  : `Failed to write persisted state: ${statePath}`,
+              ),
           {
             details: denied
               ? { reason: 'sudo_denied', detail: msg }

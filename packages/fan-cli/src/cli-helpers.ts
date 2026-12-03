@@ -34,7 +34,9 @@ function isInterruptedPoll(error: unknown, interrupted: boolean): boolean {
   return (
     isFanError(error) &&
     error.code === 'SMC_COMMAND_FAILED' &&
-    /SIGINT|KeyboardInterrupt|退出码 130/i.test(error.message)
+    /SIGINT|KeyboardInterrupt|退出码 130|exit code 130/i.test(
+      `${error.message} ${error.details?.detail ?? ''}`,
+    )
   );
 }
 
@@ -228,8 +230,6 @@ const AUTO_PLATEAU_DELTA_RPM = 20;
 const MANUAL_PLATEAU_LIMIT = 12;
 const MANUAL_PLATEAU_DELTA_RPM = 10;
 const MANUAL_PLATEAU_MS = 3_500;
-const EXTERNAL_AUTO_WARNING_ZH =
-  '手动转速已被切回自动温控 (请检查合盖状态或其他温控软件)';
 
 function hasExternalOverride(
   initial: FanStatusReport,
@@ -244,7 +244,10 @@ function hasExternalOverride(
   });
 }
 
-function withExternalAutoWarning(report: FanStatusReport): FanStatusReport {
+function withExternalAutoWarning(
+  report: FanStatusReport,
+  locale: Locale,
+): FanStatusReport {
   if (report.warnings.some((w) => w.code === 'EXTERNAL_AUTO_OVERRIDE')) {
     return report;
   }
@@ -254,7 +257,11 @@ function withExternalAutoWarning(report: FanStatusReport): FanStatusReport {
       ...report.warnings,
       {
         code: 'EXTERNAL_AUTO_OVERRIDE',
-        message: EXTERNAL_AUTO_WARNING_ZH,
+        message: t(
+          locale,
+          '手动转速已被切回自动温控 (请检查合盖状态或其他温控软件)',
+          'Manual speed was reverted to auto (check lid or fan apps)',
+        ),
       },
     ],
   };
@@ -405,7 +412,7 @@ export async function renderWithLiveSettle(options: {
         warnings: mergeReportWarnings(initialReport, latest),
       };
       if (hasExternalOverride(initialReport, current)) {
-        current = withExternalAutoWarning(current);
+        current = withExternalAutoWarning(current, locale);
         finalTitle = t(locale, '已切回自动温控', 'Reverted to Auto Thermal');
         break;
       }

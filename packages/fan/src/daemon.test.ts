@@ -183,10 +183,36 @@ describe('旧版 Python fan-daemon.py 无损迁移与原生安装/卸载沙箱',
       }) as never,
     });
     expect(res.action).toBe('updated');
+    expect(res.migratedFromLegacy).toBe(true);
     const installCall = calls.find((c) => c.args[0] === 'install-daemon');
     expect(installCall?.cmd).toBe(fakeHelper);
     expect(installCall?.args[1]).toBe(plistPath);
     expect(installCall?.args[3]).toBe(daemonScriptPath);
+
+    // 非 root 迁移前应触发一次 onBeforeElevate('migrate-legacy')
+    const reasons: string[] = [];
+    ensurePersistDaemon({
+      platform: 'darwin',
+      helperBin: fakeHelper,
+      daemonScriptPath,
+      plistPath,
+      statePath,
+      socketPath,
+      geteuid: () => 501,
+      sudoBin: '/usr/bin/sudo',
+      launchctlBin: '/bin/launchctl',
+      probeIpc: () => false,
+      onBeforeElevate: (r) => reasons.push(r),
+      spawnSyncFn: (() => ({
+        pid: 1,
+        output: ['', '', ''],
+        stdout: '',
+        stderr: '',
+        status: 0,
+        signal: null,
+      })) as never,
+    });
+    expect(reasons).toEqual(['migrate-legacy']);
   });
 
   test.skipIf(process.platform !== 'darwin')(

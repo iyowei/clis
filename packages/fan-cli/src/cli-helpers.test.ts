@@ -232,7 +232,8 @@ describe('cli-helpers 本地化与 watch 中断', () => {
 
     const errPlatform = new FanError(
       'UNSUPPORTED_PLATFORM',
-      '仅支持 macOS (当前: freebsd)',
+      'macOS AppleSMC fan control is only supported on macOS (current: freebsd)',
+      { details: { reason: 'unsupported_platform', platform: 'freebsd' } },
     );
     expect(localizeFanError(errPlatform, 'en', 'darwin')).toContain(
       'current: freebsd',

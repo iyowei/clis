@@ -13,6 +13,7 @@ import {
   createMacOsDaemonIpc,
   resolveDaemonSocketPath,
 } from './ipc.ts';
+import { type FanLocale, formatSystemErrorDetail, loc } from './locale.ts';
 import {
   FAN_HELPER_BIN_NAME,
   resolveNativeHelperPath,
@@ -24,7 +25,11 @@ import {
   DEFAULT_FAN_STATE_PATH,
   readPersistedState,
 } from './state.ts';
-import type { PersistDaemonStatus, PersistDaemonSyncResult } from './types.ts';
+import type {
+  DaemonSyncReason,
+  PersistDaemonStatus,
+  PersistDaemonSyncResult,
+} from './types.ts';
 
 export const FAN_DAEMON_LABEL = 'com.iyowei.fan';
 export const DEFAULT_DAEMON_SCRIPT_PATH = `${DEFAULT_FAN_DIR}/${FAN_HELPER_BIN_NAME}`;
@@ -51,8 +56,11 @@ export interface DaemonPaths {
   exists?: (path: string) => boolean;
   spawnSyncFn?: typeof spawnSync;
   probeIpc?: (socketPath: string) => boolean;
+  /** 仅在非 root 且确需触发 sudo 同步守护前回调一次, 供 CLI 给出温和提示 */
+  onBeforeElevate?: (reason: DaemonSyncReason) => void;
   statusTimeoutMs?: number;
   writeTimeoutMs?: number;
+  locale?: FanLocale;
 }
 
 function escapeXml(value: string): string {
@@ -138,6 +146,7 @@ function resolvePaths(opts: DaemonPaths = {}) {
     spawnSyncFn: opts.spawnSyncFn ?? spawnSync,
     statusTimeoutMs: opts.statusTimeoutMs ?? 5_000,
     writeTimeoutMs: opts.writeTimeoutMs ?? 30_000,
+    locale: opts.locale,
   };
 }
 
@@ -147,7 +156,11 @@ function assertTrustedPrivilegedPaths(
   const reject = (varName: string, actual: string): never => {
     throw new FanError(
       'PERMISSION_DENIED',
-      `特权守护操作禁止通过环境变量 ${varName} 覆写路径 (${actual})`,
+      loc(
+        paths.locale,
+        `特权守护操作禁止通过环境变量 ${varName} 覆写路径 (${actual})`,
+        `Refused untrusted ${varName} environment override in privileged daemon operation (${actual})`,
+      ),
       { details: { reason: 'untrusted_env_path', path: actual } },
     );
   };
@@ -166,18 +179,27 @@ function assertDarwinHelper(
   platform: NodeJS.Platform,
   helperBin: string,
   existsFn: (path: string) => boolean,
+  locale?: FanLocale,
 ): void {
   if (platform !== 'darwin') {
     throw new FanError(
       'UNSUPPORTED_PLATFORM',
-      `macOS LaunchDaemon 仅支持 darwin 平台 (当前: ${platform})`,
+      loc(
+        locale,
+        `macOS LaunchDaemon 仅支持 darwin 平台 (当前: ${platform})`,
+        `macOS LaunchDaemon is only supported on macOS (current: ${platform})`,
+      ),
       { details: { reason: 'unsupported_platform', platform } },
     );
   }
   if (!existsFn(helperBin)) {
     throw new FanError(
       'SMC_UNAVAILABLE',
-      `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+      loc(
+        locale,
+        `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+        `Native AppleSMC helper binary is missing (${helperBin}); reinstall @iyowei/fan-cli or @iyowei/fan`,
+      ),
       { details: { reason: 'missing_helper', path: helperBin } },
     );
   }
@@ -204,7 +226,7 @@ export function getPersistDaemonStatus(
   let state = null;
   let stateError: string | undefined;
   try {
-    state = readPersistedState(paths.statePath);
+    state = readPersistedState(paths.statePath, paths.locale);
   } catch (error) {
     state = null;
     stateError = error instanceof Error ? error.message : String(error);
@@ -220,6 +242,7 @@ export function getPersistDaemonStatus(
         helperBin: paths.helperBin,
         exists: paths.exists,
         spawnSyncFn: paths.spawnSyncFn,
+        locale: paths.locale,
       }).ping();
     }
   }
@@ -247,7 +270,11 @@ function runPrivilegedHelper(
   if (!isRoot && !paths.exists(paths.sudoBin)) {
     throw new FanError(
       'PERMISSION_DENIED',
-      `管理 LaunchDaemon 需要 root 权限, 但找不到 ${paths.sudoBin}`,
+      loc(
+        paths.locale,
+        `管理 LaunchDaemon 需要 root 权限, 但找不到 ${paths.sudoBin}`,
+        `Administrator privileges are required to manage LaunchDaemon, but ${paths.sudoBin} was not found`,
+      ),
       { details: { reason: 'missing_sudo', path: paths.sudoBin } },
     );
   }
@@ -264,7 +291,11 @@ function runPrivilegedHelper(
   if (res.error !== undefined) {
     throw new FanError(
       'DAEMON_FAILED',
-      `执行 ${cmd} 失败: ${res.error.message}`,
+      loc(
+        paths.locale,
+        `执行 ${cmd} 失败: ${res.error.message}`,
+        `Failed to execute ${cmd}: ${res.error.message}`,
+      ),
       {
         cause: res.error,
         details: {
@@ -275,20 +306,38 @@ function runPrivilegedHelper(
     );
   }
   if (res.status !== 0) {
-    const msg = (res.stderr ?? '').trim();
-    const denied = !isRoot && /password|sudoers|terminal/i.test(msg);
+    const rawMsg = (res.stderr ?? '').trim();
+    const denied = !isRoot && /password|sudoers|terminal/i.test(rawMsg);
+    if (denied) {
+      throw new FanError(
+        'PERMISSION_DENIED',
+        loc(
+          paths.locale,
+          rawMsg !== '' ? rawMsg : '管理员权限未通过或已取消',
+          'Administrator privileges required (sudo authentication cancelled or denied)',
+        ),
+        { details: { reason: 'sudo_denied', detail: rawMsg } },
+      );
+    }
+    const friendly =
+      rawMsg !== '' ? formatSystemErrorDetail(rawMsg, paths.locale) : '';
     throw new FanError(
-      denied ? 'PERMISSION_DENIED' : 'DAEMON_FAILED',
-      msg !== ''
-        ? msg
-        : `操作 LaunchDaemon 失败 (退出码 ${String(res.status)})`,
+      'DAEMON_FAILED',
+      loc(
+        paths.locale,
+        friendly !== ''
+          ? friendly
+          : `操作 LaunchDaemon 失败 (退出码 ${String(res.status)})`,
+        friendly !== ''
+          ? `LaunchDaemon operation failed: ${friendly}`
+          : `LaunchDaemon operation failed (exit code ${String(res.status)})`,
+      ),
       {
-        details: denied
-          ? { reason: 'sudo_denied', detail: msg }
-          : {
-              reason: 'daemon_failed',
-              detail: msg !== '' ? msg : `exit code ${String(res.status)}`,
-            },
+        details: {
+          reason: 'daemon_failed',
+          detail:
+            friendly !== '' ? friendly : `exit code ${String(res.status)}`,
+        },
       },
     );
   }
@@ -299,7 +348,12 @@ export function installPersistDaemon(
   opts: DaemonPaths = {},
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
-  assertDarwinHelper(paths.platform, paths.helperBin, paths.exists);
+  assertDarwinHelper(
+    paths.platform,
+    paths.helperBin,
+    paths.exists,
+    paths.locale,
+  );
   assertTrustedPrivilegedPaths(paths);
   const plistBody = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
@@ -321,7 +375,8 @@ export function installPersistDaemon(
       platform: paths.platform,
       helperBin: paths.helperBin,
       exists: paths.exists,
-    }).waitReady(2_000);
+      locale: paths.locale,
+    }).waitReady(3_000);
   }
   return getPersistDaemonStatus(opts);
 }
@@ -331,7 +386,12 @@ export function uninstallPersistDaemon(
   opts: DaemonPaths & { purgeState?: boolean } = {},
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
-  assertDarwinHelper(paths.platform, paths.helperBin, paths.exists);
+  assertDarwinHelper(
+    paths.platform,
+    paths.helperBin,
+    paths.exists,
+    paths.locale,
+  );
   assertTrustedPrivilegedPaths(paths);
   const args = [
     paths.plistPath,
@@ -370,7 +430,12 @@ export function ensurePersistDaemon(
   opts: DaemonPaths = {},
 ): PersistDaemonSyncResult {
   const paths = resolvePaths(opts);
-  assertDarwinHelper(paths.platform, paths.helperBin, paths.exists);
+  assertDarwinHelper(
+    paths.platform,
+    paths.helperBin,
+    paths.exists,
+    paths.locale,
+  );
 
   const expectedPlist = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
@@ -403,9 +468,24 @@ export function ensurePersistDaemon(
     currentPlist !== null ||
     hasLegacyPy ||
     currentStatus.installed;
+  if (opts.onBeforeElevate !== undefined && paths.geteuid() !== 0) {
+    let reason: DaemonSyncReason = 'restart';
+    if (hasLegacyPy) {
+      reason = 'migrate-legacy';
+    } else if (!existedBefore) {
+      reason = 'install';
+    } else if (
+      currentBinSha !== expectedBinSha ||
+      currentPlist !== expectedPlist
+    ) {
+      reason = 'upgrade';
+    }
+    opts.onBeforeElevate(reason);
+  }
   const nextStatus = installPersistDaemon(opts);
   return {
     status: nextStatus,
     action: existedBefore ? 'updated' : 'installed',
+    ...(hasLegacyPy ? { migratedFromLegacy: true } : {}),
   };
 }

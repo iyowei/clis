@@ -15,6 +15,7 @@ import {
   type FanErrorDetails,
   isFanError,
 } from './errors.ts';
+import { type FanLocale, formatFanErrorFromDetails, loc } from './locale.ts';
 import { resolveNativeHelperPath } from './native-helper.ts';
 import { DEFAULT_FAN_DIR } from './state.ts';
 import type {
@@ -54,6 +55,7 @@ export interface MacOsDaemonIpcDeps {
   pingTimeoutMs?: number;
   mutateTimeoutMs?: number;
   sleepSync?: (ms: number) => void;
+  locale?: FanLocale;
 }
 
 /** 解析本地守护 IPC 套接字路径 (优先显式入参 -> `FAN_SOCKET_PATH` -> 默认 `/Library/Application Support/iyowei-fan/fan.sock`) */
@@ -101,16 +103,25 @@ function buildErrorDetails(obj: Record<string, unknown>): FanErrorDetails {
 function parseRawIpcResponse(
   stdout: string,
   socketPath: string,
+  locale?: FanLocale,
 ): Record<string, unknown> {
   const trimmed = stdout.trim();
   if (trimmed === '') {
-    throw new FanError('DAEMON_FAILED', `守护 IPC 返回为空: ${socketPath}`, {
-      details: {
-        reason: 'ipc_unavailable',
-        path: socketPath,
-        detail: 'empty IPC response',
+    throw new FanError(
+      'DAEMON_FAILED',
+      loc(
+        locale,
+        `守护 IPC 返回为空: ${socketPath}`,
+        `Daemon IPC returned empty response: ${socketPath}`,
+      ),
+      {
+        details: {
+          reason: 'ipc_unavailable',
+          path: socketPath,
+          detail: 'empty IPC response',
+        },
       },
-    });
+    );
   }
   let parsed: unknown;
   try {
@@ -118,7 +129,11 @@ function parseRawIpcResponse(
   } catch (error) {
     throw new FanError(
       'DAEMON_FAILED',
-      `守护 IPC 返回非法 JSON: ${socketPath}`,
+      loc(
+        locale,
+        `守护 IPC 返回非法 JSON: ${socketPath}`,
+        `Daemon IPC returned invalid JSON: ${socketPath}`,
+      ),
       {
         cause: error,
         details: {
@@ -132,7 +147,11 @@ function parseRawIpcResponse(
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new FanError(
       'DAEMON_FAILED',
-      `守护 IPC 返回格式异常: ${socketPath}`,
+      loc(
+        locale,
+        `守护 IPC 返回格式异常: ${socketPath}`,
+        `Daemon IPC returned unexpected response shape: ${socketPath}`,
+      ),
       {
         details: {
           reason: 'daemon_failed',
@@ -145,6 +164,29 @@ function parseRawIpcResponse(
   return parsed as Record<string, unknown>;
 }
 
+function resolveIpcErrorMessage(
+  code: FanErrorCode,
+  details: FanErrorDetails,
+  rawMessage: unknown,
+  locale: FanLocale | undefined,
+): string {
+  if (locale !== 'en') {
+    return typeof rawMessage === 'string' && rawMessage !== ''
+      ? rawMessage
+      : `守护 IPC 请求被拒绝 (${code})`;
+  }
+  const fromDetails = formatFanErrorFromDetails(details, 'en');
+  if (fromDetails !== undefined) return fromDetails;
+  if (
+    typeof rawMessage === 'string' &&
+    rawMessage !== '' &&
+    !/[\u4e00-\u9fff]/.test(rawMessage)
+  ) {
+    return rawMessage;
+  }
+  return `Daemon IPC request rejected (${code})`;
+}
+
 /** 判别错误是否为可安全回退直连 sudo 的「IPC 通道未就绪」状态 (绝不含安全拒绝或硬件/配置错误) */
 export function isIpcUnavailableError(error: unknown): boolean {
   return (
@@ -152,6 +194,49 @@ export function isIpcUnavailableError(error: unknown): boolean {
     error.code === 'DAEMON_FAILED' &&
     error.details?.reason === 'ipc_unavailable'
   );
+}
+
+function parseMutateResponse(
+  obj: Record<string, unknown>,
+  socketPath: string,
+  locale?: FanLocale,
+): FanDaemonIpcMutateResult {
+  if (!Array.isArray(obj.fans)) {
+    throw new FanError(
+      'DAEMON_FAILED',
+      loc(
+        locale,
+        '守护 IPC 响应缺少 fans 列表',
+        'Daemon IPC response is missing fans array',
+      ),
+      {
+        details: {
+          reason: 'daemon_failed',
+          path: socketPath,
+          detail: 'missing fans array in IPC response',
+        },
+      },
+    );
+  }
+  const temp =
+    typeof obj.hotspotTempC === 'number' &&
+    Number.isFinite(obj.hotspotTempC) &&
+    obj.hotspotTempC > 0 &&
+    obj.hotspotTempC <= 125
+      ? obj.hotspotTempC
+      : undefined;
+  const persisted =
+    obj.persisted !== undefined &&
+    obj.persisted !== null &&
+    typeof obj.persisted === 'object'
+      ? (obj.persisted as FanPersistedState)
+      : undefined;
+  return {
+    fans: obj.fans as FanInfo[],
+    ...(temp !== undefined ? { hotspotTempC: temp } : {}),
+    ...(persisted !== undefined ? { persisted } : {}),
+    didPersist: obj.didPersist === true,
+  };
 }
 
 /** 创建基于受控 Unix Domain Socket 的本地守护同步 IPC 客户端 */
@@ -168,6 +253,7 @@ export function createMacOsDaemonIpc(
   const pingTimeoutMs = deps.pingTimeoutMs ?? 1_500;
   const mutateTimeoutMs = deps.mutateTimeoutMs ?? 20_000;
   const sleepSync = deps.sleepSync ?? defaultSleepSync;
+  const locale = deps.locale;
 
   function sendRaw(
     payload: Record<string, unknown>,
@@ -176,7 +262,11 @@ export function createMacOsDaemonIpc(
     if (platform !== 'darwin') {
       throw new FanError(
         'DAEMON_FAILED',
-        `当前平台不支持本地 Unix Socket IPC (${platform})`,
+        loc(
+          locale,
+          `当前平台不支持本地 Unix Socket IPC (${platform})`,
+          `Local Unix Socket IPC is not supported on this platform (${platform})`,
+        ),
         {
           details: {
             reason: 'ipc_unavailable',
@@ -193,7 +283,11 @@ export function createMacOsDaemonIpc(
     if ((deps.exists !== undefined || isPathSpec) && !existsFn(helperBin)) {
       throw new FanError(
         'DAEMON_FAILED',
-        `缺少原生 AppleSMC 助手 (${helperBin})`,
+        loc(
+          locale,
+          `缺少原生 AppleSMC 助手 (${helperBin})`,
+          `Native AppleSMC helper binary is missing (${helperBin})`,
+        ),
         {
           details: {
             reason: 'ipc_unavailable',
@@ -223,7 +317,11 @@ export function createMacOsDaemonIpc(
     if (res.error !== undefined) {
       throw new FanError(
         'DAEMON_FAILED',
-        `调用守护 IPC 客户端失败: ${res.error.message}`,
+        loc(
+          locale,
+          `调用守护 IPC 客户端失败: ${res.error.message}`,
+          `Failed to invoke daemon IPC client: ${res.error.message}`,
+        ),
         {
           cause: res.error,
           details: {
@@ -238,9 +336,15 @@ export function createMacOsDaemonIpc(
       const stderr = (res.stderr ?? '').trim();
       throw new FanError(
         'DAEMON_FAILED',
-        stderr !== ''
-          ? `守护 IPC 客户端异常退出: ${stderr}`
-          : `守护 IPC 客户端异常退出 (${String(res.status)})`,
+        loc(
+          locale,
+          stderr !== ''
+            ? `守护 IPC 客户端异常退出: ${stderr}`
+            : `守护 IPC 客户端异常退出 (${String(res.status)})`,
+          stderr !== ''
+            ? `Daemon IPC client exited abnormally: ${stderr}`
+            : `Daemon IPC client exited abnormally (exit code ${String(res.status)})`,
+        ),
         {
           details: {
             reason: 'daemon_failed',
@@ -251,16 +355,17 @@ export function createMacOsDaemonIpc(
       );
     }
 
-    const obj = parseRawIpcResponse(res.stdout ?? '', socketPath);
+    const obj = parseRawIpcResponse(res.stdout ?? '', socketPath, locale);
     if (obj.ok !== true) {
       const code = toFanErrorCode(obj.code);
-      const message =
-        typeof obj.message === 'string' && obj.message !== ''
-          ? obj.message
-          : `守护 IPC 请求被拒绝 (${code})`;
-      throw new FanError(code, message, {
-        details: buildErrorDetails(obj),
-      });
+      const details = buildErrorDetails(obj);
+      const message = resolveIpcErrorMessage(
+        code,
+        details,
+        obj.message,
+        locale,
+      );
+      throw new FanError(code, message, { details });
     }
     return obj;
   }
@@ -299,34 +404,7 @@ export function createMacOsDaemonIpc(
       ...(!input.persist && input.reattach === true ? { reattach: true } : {}),
     };
     const obj = sendRaw(payload, mutateTimeoutMs);
-    if (!Array.isArray(obj.fans)) {
-      throw new FanError('DAEMON_FAILED', '守护 IPC 响应缺少 fans 列表', {
-        details: {
-          reason: 'daemon_failed',
-          path: socketPath,
-          detail: 'missing fans array in IPC response',
-        },
-      });
-    }
-    const temp =
-      typeof obj.hotspotTempC === 'number' &&
-      Number.isFinite(obj.hotspotTempC) &&
-      obj.hotspotTempC > 0 &&
-      obj.hotspotTempC <= 125
-        ? obj.hotspotTempC
-        : undefined;
-    const persisted =
-      obj.persisted !== undefined &&
-      obj.persisted !== null &&
-      typeof obj.persisted === 'object'
-        ? (obj.persisted as FanPersistedState)
-        : undefined;
-    return {
-      fans: obj.fans as FanInfo[],
-      ...(temp !== undefined ? { hotspotTempC: temp } : {}),
-      ...(persisted !== undefined ? { persisted } : {}),
-      didPersist: obj.didPersist === true,
-    };
+    return parseMutateResponse(obj, socketPath, locale);
   }
 
   return {
