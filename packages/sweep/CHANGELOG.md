@@ -1,3 +1,10 @@
+## @iyowei/sweep [1.0.2](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.0.1...@iyowei/sweep@1.0.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* 让 sweep 在 POSIX 下遵循 XDG_CONFIG_HOME 默认配置路径 ([64fd4e5](https://github.com/iyowei/clis/commit/64fd4e53a59321f6f08250464fb75b24b763fa31))
+
 ## @iyowei/sweep [1.0.1](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.0.0...@iyowei/sweep@1.0.1) (2026-12-02)
 
 
