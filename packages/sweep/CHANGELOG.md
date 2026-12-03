@@ -1,3 +1,11 @@
+## @iyowei/sweep [1.0.3](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.0.2...@iyowei/sweep@1.0.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* 修复各发布包与模板定位字段并新增 lint:cli 契约检查 ([04c0a4c](https://github.com/iyowei/clis/commit/04c0a4c13d952672b33e65665b2575bc82212bf6))
+* 加固 sweep 跨平台回收站与配置迁移并移除 runtime 死代码 ([b7619a9](https://github.com/iyowei/clis/commit/b7619a9bd0cfa67c3e94c97449d48af5dbcd614b))
+
 ## @iyowei/sweep [1.0.2](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.0.1...@iyowei/sweep@1.0.2) (2026-12-03)
 
 
