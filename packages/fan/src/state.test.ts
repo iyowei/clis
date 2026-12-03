@@ -6,6 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   chmodSync,
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   rmSync,
   symlinkSync,
@@ -391,5 +392,34 @@ describe('@iyowei/fan 特权路径环境变量防绕过', () => {
       }
     }
     expect(spawned).toBe(false);
+  });
+
+  test('readPersistedState 与 write 均拒绝上层祖先目录符号链接', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fan-state-anc-'));
+    try {
+      const realRoot = join(dir, 'real-root');
+      const linkRoot = join(dir, 'link-root');
+      const nested = join(realRoot, 'nested');
+      chmodSync(dir, 0o755);
+      mkdirSync(nested, { recursive: true });
+      symlinkSync(realRoot, linkRoot);
+      const target = join(linkRoot, 'nested', 'state.json');
+      writeFileSync(
+        join(nested, 'state.json'),
+        '{"version":1,"updatedAt":"","fans":{}}',
+        'utf8',
+      );
+      expect(() => readPersistedState(target)).toThrow(/祖先目录|符号链接/);
+      const store = createMacOsFanStateStore({ statePath: target });
+      expect(() =>
+        store.write({
+          version: 1,
+          updatedAt: '2026-12-03T00:00:00Z',
+          fans: { '0': { mode: 'auto' } },
+        }),
+      ).toThrow(/祖先目录|符号链接/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

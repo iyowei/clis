@@ -396,6 +396,20 @@ describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫',
       expect(dirRes.stdout.trim()).toBe('DIR_GUARD_OK');
       expect(existsSync(join(dirTarget, 'nested'))).toBe(false);
       expect(existsSync(join(bindDir, 'safe-ok', 'nested'))).toBe(true);
+
+      const hardenDir = sandbox.makeShortTempDir();
+      const hardenRes = spawnSync(
+        NATIVE_HARNESS!,
+        ['hardening-guards', hardenDir],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 20_000,
+        },
+      );
+      expect(hardenRes.status, hardenRes.stderr).toBe(0);
+      expect(hardenRes.stdout).toContain('已回滚硬件风扇状态');
+      expect(hardenRes.stdout).toContain('HARDENING_OK');
     },
     30_000,
   );

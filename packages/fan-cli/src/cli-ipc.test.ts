@@ -3,6 +3,10 @@
  */
 import { describe, expect, test } from 'bun:test';
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import {
   type FanDaemonIpc,
   FanError,
@@ -14,6 +18,7 @@ import {
 } from '@iyowei/fan';
 
 import { type PersistDaemonOps, runCli } from './cli.ts';
+import { resolveInstalledFanBin } from './update-daemon-sync.ts';
 
 function makeFans(mode: 'auto' | 'manual', targetRpm: number): FanInfo[] {
   return [
@@ -299,6 +304,28 @@ describe('fan persist sync 与 fan update 升级后守护自动同步', () => {
     });
     expect(failCode).toBe(0);
     expect(failOut.join('\n')).toContain('暂未完成同步');
+  });
+
+  test('resolveInstalledFanBin 在未入 PATH 时优先解析 entryHint 或 sibling bin/fan', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fan-entry-hint-'));
+    try {
+      const binDir = join(dir, 'custom-bin');
+      mkdirSync(binDir, { recursive: true });
+      const directFan = join(binDir, 'fan');
+      const mjsFan = join(binDir, 'fan.mjs');
+      writeFileSync(directFan, '#!/bin/sh\n');
+      writeFileSync(mjsFan, '#!/usr/bin/env node\n');
+      expect(resolveInstalledFanBin({ PATH: '' }, directFan)).toBe(directFan);
+      expect(resolveInstalledFanBin({ PATH: '' }, mjsFan)).toBe(directFan);
+      expect(
+        resolveInstalledFanBin(
+          { PATH: '' },
+          join(dir, 'node_modules', '.bin', 'fan'),
+        ),
+      ).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

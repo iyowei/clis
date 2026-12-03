@@ -361,19 +361,19 @@ int smc_read_fan_count(io_connect_t conn) {
   return n;
 }
 
-static bool resolve_mode_key(io_connect_t conn, int idx, char out_key[5]) {
+static bool resolve_mode_key(io_connect_t conn, int idx, char out_key[8]) {
   char dt[5];
   uint32_t sz = 0;
-  snprintf(out_key, 5, "F%dmd", idx);
+  snprintf(out_key, 8, "F%dmd", idx);
   if (smc_key_info_opt(conn, out_key, dt, &sz, NULL, 0)) return true;
-  snprintf(out_key, 5, "F%dMd", idx);
+  snprintf(out_key, 8, "F%dMd", idx);
   if (smc_key_info_opt(conn, out_key, dt, &sz, NULL, 0)) return true;
   out_key[0] = '\0';
   return false;
 }
 
 bool smc_is_fan_manual(io_connect_t conn, int idx) {
-  char mk[5];
+  char mk[8];
   if (resolve_mode_key(conn, idx, mk)) {
     double md = 0.0;
     if (smc_read_key_opt(conn, mk, &md) && (int)md == 1) return true;
@@ -435,7 +435,7 @@ static bool unlock_and_write_mode_manual(io_connect_t conn, const char *mk, char
 }
 
 bool smc_set_fan_mode(io_connect_t conn, int idx, bool manual, char *err_buf, size_t err_cap) {
-  char mk[5];
+  char mk[8];
   bool has_mk = resolve_mode_key(conn, idx, mk);
   char dt[5];
   uint32_t sz = 0;

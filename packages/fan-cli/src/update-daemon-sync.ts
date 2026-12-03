@@ -6,7 +6,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
@@ -49,29 +49,45 @@ function isLocalNodeModulesBin(dir: string): boolean {
   return /(?:^|[\\/])node_modules[\\/]\.bin$/i.test(dir.replace(/[\\/]+$/, ''));
 }
 
-function resolveInstalledFanBin(
+function isUsableFanBin(candidate: string): boolean {
+  if (!isAbsolute(candidate) || isLocalNodeModulesBin(dirname(candidate))) {
+    return false;
+  }
+  try {
+    return existsSync(candidate) && statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveInstalledFanBin(
   env: Record<string, string | undefined>,
+  entryHint?: string,
 ): string | null {
+  const hint = entryHint?.trim();
+  if (hint !== undefined && hint !== '' && isAbsolute(hint)) {
+    const base = basename(hint);
+    if (base === 'fan' && isUsableFanBin(hint)) return hint;
+    if (base === 'fan.mjs') {
+      const sibling = join(dirname(hint), 'fan');
+      if (isUsableFanBin(sibling)) return sibling;
+    }
+  }
   const pathVal = env.PATH ?? '';
   for (const rawDir of pathVal.split(delimiter)) {
     const dir = rawDir.trim();
     if (dir === '' || !isAbsolute(dir) || isLocalNodeModulesBin(dir)) continue;
     const candidate = join(dir, 'fan');
-    try {
-      if (existsSync(candidate) && statSync(candidate).isFile()) {
-        return candidate;
-      }
-    } catch {
-      // ignore unreadable path entry
-    }
+    if (isUsableFanBin(candidate)) return candidate;
   }
   return null;
 }
 
 function invokeFreshBinarySync(
   env: Record<string, string | undefined>,
+  entryHint?: string,
 ): { ok: true; action: PersistDaemonSyncResult['action'] } | { ok: false } {
-  const fanBin = resolveInstalledFanBin(env);
+  const fanBin = resolveInstalledFanBin(env, entryHint);
   if (fanBin === null) return { ok: false };
   const res = spawnSync(fanBin, ['persist', 'sync', '--json'], {
     encoding: 'utf8',
@@ -125,7 +141,8 @@ export function syncInstalledDaemonAfterUpdate(
     } else if (input.preferInProcess) {
       outcome = { ok: true, action: input.ensureInProcess().action };
     } else {
-      outcome = invokeFreshBinarySync(input.env);
+      const entryHint = input.env.CLIS_ENTRY_ARGV1 ?? process.argv[1];
+      outcome = invokeFreshBinarySync(input.env, entryHint);
     }
   } catch {
     outcome = { ok: false };

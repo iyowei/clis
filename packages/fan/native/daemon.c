@@ -3,6 +3,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -32,14 +34,28 @@ typedef struct {
 
 static atomic_bool g_shutdown_flag = false;
 static atomic_int g_shutdown_sig = 0;
-static CFRunLoopRef g_run_loop = NULL;
+static int g_sig_pipe[2] = {-1, -1};
 
 static void on_shutdown_signal(int signum) {
+  int saved = errno;
   atomic_store(&g_shutdown_sig, signum);
   atomic_store(&g_shutdown_flag, true);
-  if (g_run_loop != NULL) {
-    CFRunLoopStop(g_run_loop);
+  int wfd = g_sig_pipe[1];
+  if (wfd >= 0) {
+    uint8_t b = 1;
+    ssize_t n = write(wfd, &b, 1);
+    (void)n;
   }
+  errno = saved;
+}
+
+static void on_sig_pipe_cb(CFFileDescriptorRef f, CFOptionFlags callBackTypes, void *info) {
+  (void)callBackTypes;
+  CFRunLoopRef rl = (CFRunLoopRef)info;
+  int fd = CFFileDescriptorGetNativeDescriptor(f);
+  uint8_t buf[64];
+  while (fd >= 0 && read(fd, buf, sizeof(buf)) > 0) {}
+  if (rl != NULL) CFRunLoopStop(rl);
 }
 
 /* Returns -1 if missing/non-bool, 0 if false, 1 if true. */
@@ -322,6 +338,16 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
 
   atomic_store(&g_shutdown_flag, false);
   atomic_store(&g_shutdown_sig, 0);
+  if (pipe(g_sig_pipe) == 0) {
+    for (int i = 0; i < 2; i++) {
+      (void)fcntl(g_sig_pipe[i], F_SETFD, FD_CLOEXEC);
+      int fl = fcntl(g_sig_pipe[i], F_GETFL, 0);
+      if (fl >= 0) (void)fcntl(g_sig_pipe[i], F_SETFL, fl | O_NONBLOCK);
+    }
+  } else {
+    g_sig_pipe[0] = -1;
+    g_sig_pipe[1] = -1;
+  }
   struct sigaction sa;
   memset(&sa, 0, sizeof(sa));
   sa.sa_handler = on_shutdown_signal;
@@ -348,7 +374,19 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
   }
 
   CFRunLoopRef run_loop = CFRunLoopGetCurrent();
-  g_run_loop = run_loop;
+  CFFileDescriptorRef sig_fd = NULL;
+  CFRunLoopSourceRef sig_src = NULL;
+  if (g_sig_pipe[0] >= 0) {
+    CFFileDescriptorContext fd_ctx = {0, run_loop, NULL, NULL, NULL};
+    sig_fd = CFFileDescriptorCreate(kCFAllocatorDefault, g_sig_pipe[0], false, on_sig_pipe_cb, &fd_ctx);
+    if (sig_fd != NULL) {
+      CFFileDescriptorEnableCallBacks(sig_fd, kCFFileDescriptorReadCallBack);
+      sig_src = CFFileDescriptorCreateRunLoopSource(kCFAllocatorDefault, sig_fd, 0);
+      if (sig_src != NULL) {
+        CFRunLoopAddSource(run_loop, sig_src, kCFRunLoopDefaultMode);
+      }
+    }
+  }
   CFRunLoopAddSource(run_loop, IONotificationPortGetRunLoopSource(notify_port), kCFRunLoopDefaultMode);
 
   CFRunLoopTimerContext timer_ctx;
@@ -385,7 +423,20 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
   }
 
-  g_run_loop = NULL;
+  if (sig_src != NULL) {
+    CFRunLoopSourceInvalidate(sig_src);
+    CFRelease(sig_src);
+  }
+  if (sig_fd != NULL) {
+    CFFileDescriptorInvalidate(sig_fd);
+    CFRelease(sig_fd);
+  }
+  for (int i = 0; i < 2; i++) {
+    if (g_sig_pipe[i] >= 0) {
+      close(g_sig_pipe[i]);
+      g_sig_pipe[i] = -1;
+    }
+  }
   ipc_server_stop(&ipc_srv);
 
   int sig = atomic_load(&g_shutdown_sig);

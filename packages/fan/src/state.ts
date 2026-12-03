@@ -13,7 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { FanError } from './errors.ts';
 import { resolveNativeHelperPath } from './native-helper.ts';
@@ -51,20 +51,8 @@ function isValidEntry(value: unknown): value is PersistedFanEntry {
 export function readPersistedState(
   statePath: string,
 ): FanPersistedState | null {
+  assertNoSymlinkPath(statePath);
   if (!existsSync(statePath)) return null;
-  if (lstatSync(statePath).isSymbolicLink()) {
-    throw new FanError(
-      'STATE_CORRUPT',
-      `持久化状态路径不得为符号链接: ${statePath}`,
-      {
-        details: {
-          reason: 'state_corrupt',
-          path: statePath,
-          detail: 'symlink',
-        },
-      },
-    );
-  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(statePath, 'utf8'));
@@ -155,30 +143,41 @@ export function mergePersistedState(
   };
 }
 
+const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+
 function assertNoSymlinkPath(statePath: string): void {
-  const parent = dirname(statePath);
-  if (existsSync(parent) && lstatSync(parent).isSymbolicLink()) {
-    throw new FanError('STATE_CORRUPT', `持久化目录不得为符号链接: ${parent}`, {
-      details: {
-        reason: 'state_corrupt',
-        path: parent,
-        detail: 'symlink directory',
-      },
-    });
+  const abs = resolve(statePath);
+  const chain: string[] = [];
+  let cur = abs;
+  while (true) {
+    chain.push(cur);
+    const up = dirname(cur);
+    if (up === cur) break;
+    cur = up;
   }
-  if (existsSync(statePath) && lstatSync(statePath).isSymbolicLink()) {
-    throw new FanError(
-      'STATE_CORRUPT',
-      `持久化状态文件不得为符号链接: ${statePath}`,
-      {
-        details: {
-          reason: 'state_corrupt',
-          path: statePath,
-          detail: 'symlink',
+  chain.reverse();
+  for (const segment of chain) {
+    if (MACOS_SYS_ROOT_LINKS.has(segment)) continue;
+    if (!existsSync(segment)) continue;
+    if (lstatSync(segment).isSymbolicLink()) {
+      const isLeaf = segment === abs;
+      throw new FanError(
+        'STATE_CORRUPT',
+        isLeaf
+          ? `持久化状态文件不得为符号链接: ${statePath}`
+          : `持久化路径或祖先目录不得为符号链接: ${segment}`,
+        {
+          details: {
+            reason: 'state_corrupt',
+            path: segment,
+            detail: isLeaf ? 'symlink' : 'symlink ancestor',
+          },
         },
-      },
-    );
+      );
+    }
   }
+  // 无条件核对目标自身 basename
+  if (basename(statePath) === '') return;
 }
 
 function nearestExistingAncestor(

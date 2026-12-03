@@ -58,6 +58,7 @@ typedef struct {
   int write_count;
   int open_count;
   bool mirror_tg_to_ac;
+  const char *fail_write_key;
   const char *idx_keys[16];
   size_t idx_key_count;
 } fake_smc_t;
@@ -158,6 +159,13 @@ static bool fake_smc_call_raw(io_connect_t conn, const smc_key_data_t *inp, smc_
   }
   if (inp->data8 == K_SMC_WRITE_KEY) {
     g_fake.write_count++;
+    if (g_fake.fail_write_key != NULL && strcmp(k, g_fake.fail_write_key) == 0) {
+      if (err_buf != NULL && err_cap > 0) {
+        snprintf(err_buf, err_cap, "injected SMC write failure on %s", k);
+      }
+      out->result = 130;
+      return false;
+    }
     uint32_t sz = inp->key_info.data_size;
     if (sz > 32) sz = 32;
     if (g_fake.lock_with_ftst && strlen(k) == 4 && strcmp(k + 2, "Md") == 0) {
@@ -717,6 +725,113 @@ static int run_raw_client(const char *sock_path, const char *payload) {
   return 0;
 }
 
+static int run_hardening_guards(const char *work_dir) {
+  /* 1) idx=10 mode key length >= 6 without truncation ("F10m") */
+  bind_fake_smc();
+  fake_reset();
+  fake_set_u8("FNum", 11);
+  fake_set_u8("F10m", 1); /* fourcc of "F10md" is first 4 bytes; ensure snprintf does not fail */
+  CHECK(smc_read_fan_count(1) == 11, "11 fan count bounded by SMC_MAX_FANS");
+  char err[256] = {0};
+  CHECK(smc_set_fan_mode(1, 10, false, err, sizeof(err)), "set idx=10 auto succeeds");
+
+  /* 2) Partial multi-fan hardware rollback via smc_apply_writes failure in ipc.c */
+  fake_reset();
+  g_fake.mirror_tg_to_ac = true;
+  fake_set_u8("FNum", 2);
+  fake_set_u8("F0Md", 1);
+  fake_set_u8("F1Md", 0);
+  fake_set_flt("F0Mn", 1350.0f);
+  fake_set_flt("F0Mx", 6250.0f);
+  fake_set_flt("F0Ac", 2200.0f);
+  fake_set_flt("F0Tg", 2200.0f);
+  fake_set_flt("F1Mn", 1350.0f);
+  fake_set_flt("F1Mx", 6750.0f);
+  fake_set_flt("F1Ac", 1350.0f);
+  fake_set_flt("F1Tg", 1350.0f);
+  fake_set_flt("Tp01", 55.0f);
+
+  char sock_path[4096], state_path[4096];
+  snprintf(sock_path, sizeof(sock_path), "%s/h.sock", work_dir);
+  snprintf(state_path, sizeof(state_path), "%s/state.json", work_dir);
+  thermal_state_t ts;
+  thermal_state_init(&ts);
+  pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
+  atomic_bool stop = false;
+  ipc_server_t srv;
+  CHECK(ipc_server_start(&srv, sock_path, state_path, &ts, &lk, &stop, err, sizeof(err)), "start harden ipc");
+  g_fake.fail_write_key = "F1Tg";
+  int c_rc = cmd_ipc_client(
+      sock_path,
+      "{\"v\":1,\"op\":\"mutate\",\"persist\":false,\"reattach\":false,\"requests\":[{\"fanIndex\":0,\"kind\":\"manual\",\"targetRpm\":4000},{\"fanIndex\":1,\"kind\":\"manual\",\"targetRpm\":4000}]}",
+      2000.0,
+      false);
+  CHECK(c_rc == 0, "ipc client exits 0 with structured error");
+  g_fake.fail_write_key = NULL;
+  CHECK(g_fake.write_count >= 4, "fan 0 wrote and rolled back via smc_apply_writes");
+  CHECK(smc_is_fan_manual(1, 0), "fan 0 remains manual");
+  CHECK(!smc_is_fan_manual(1, 1), "fan 1 rolled back to auto");
+  double tg0 = 0.0;
+  CHECK(smc_read_key_opt(1, "F0Tg", &tg0) && fabs(tg0 - 2200.0) < 1.0, "fan 0 F0Tg rolled back to 2200");
+  ipc_server_stop(&srv);
+  pthread_mutex_destroy(&lk);
+
+  /* 3) Ancestor symlink check on read_and_validate_state & cmd_ipc_client */
+  char real_dir[4096], sym_parent[4096], deep_state[4096], deep_sock[4096];
+  snprintf(real_dir, sizeof(real_dir), "%s/real-anc", work_dir);
+  snprintf(sym_parent, sizeof(sym_parent), "%s/sym-anc", work_dir);
+  mkdir(real_dir, 0755);
+  char sub_dir[4096];
+  snprintf(sub_dir, sizeof(sub_dir), "%s/sub", real_dir);
+  mkdir(sub_dir, 0755);
+  symlink(real_dir, sym_parent);
+  snprintf(deep_state, sizeof(deep_state), "%s/sub/state.json", sym_parent);
+  snprintf(deep_sock, sizeof(deep_sock), "%s/sub/fan.sock", sym_parent);
+  fan_persisted_state_t pst;
+  bool exists = false;
+  char ecode[64] = {0}, emsg[256] = {0};
+  CHECK(!read_and_validate_state(deep_state, &pst, &exists, ecode, sizeof(ecode), emsg, sizeof(emsg)), "reject ancestor symlink in state");
+  CHECK(strcmp(ecode, "STATE_CORRUPT") == 0, "ancestor symlink state code STATE_CORRUPT");
+  CHECK(cmd_ipc_client(deep_sock, "{\"v\":1,\"op\":\"ping\"}", 500.0, false) == 0, "ancestor symlink ipc returns structured error");
+
+  /* 4) cmd_install_daemon rollback preserves fan-daemon.py & prior files on launchctl failure */
+  char sup_dir[4096], helper_dst[4096], plist_dst[4096], legacy_py[4096], bad_lc[4096], ok_lc[4096];
+  snprintf(sup_dir, sizeof(sup_dir), "%s/sup", work_dir);
+  mkdir(sup_dir, 0755);
+  snprintf(helper_dst, sizeof(helper_dst), "%s/fan-helper", sup_dir);
+  snprintf(plist_dst, sizeof(plist_dst), "%s/com.iyowei.fan.plist", sup_dir);
+  snprintf(legacy_py, sizeof(legacy_py), "%s/fan-daemon.py", sup_dir);
+  snprintf(bad_lc, sizeof(bad_lc), "%s/bad-launchctl.sh", work_dir);
+  snprintf(ok_lc, sizeof(ok_lc), "%s/ok-launchctl.sh", work_dir);
+  CHECK(atomic_write_bytes(helper_dst, "OLD_HELPER", 10, 0555, err, sizeof(err)), "seed old helper");
+  CHECK(atomic_write_bytes(plist_dst, "OLD_PLIST", 9, 0644, err, sizeof(err)), "seed old plist");
+  CHECK(atomic_write_bytes(legacy_py, "OLD_PY", 6, 0644, err, sizeof(err)), "seed legacy py");
+  const char *bad_sh = "#!/bin/sh\nif [ \"$1\" = \"bootstrap\" ]; then exit 42; fi\nexit 0\n";
+  const char *ok_sh = "#!/bin/sh\nexit 0\n";
+  CHECK(atomic_write_bytes(bad_lc, bad_sh, strlen(bad_sh), 0755, err, sizeof(err)), "write bad launchctl");
+  CHECK(atomic_write_bytes(ok_lc, ok_sh, strlen(ok_sh), 0755, err, sizeof(err)), "write ok launchctl");
+
+  CHECK(cmd_install_daemon(plist_dst, "NEW_PLIST", helper_dst, "com.iyowei.fan", bad_lc) != 0, "install fails when bootstrap fails");
+  FILE *f_py = fopen(legacy_py, "rb");
+  CHECK(f_py != NULL, "fan-daemon.py preserved on bootstrap failure");
+  if (f_py) fclose(f_py);
+  char pbuf[32] = {0};
+  FILE *f_pl = fopen(plist_dst, "rb");
+  CHECK(f_pl != NULL, "old plist restored");
+  if (f_pl) {
+    size_t pn = fread(pbuf, 1, sizeof(pbuf) - 1, f_pl);
+    fclose(f_pl);
+    CHECK(pn == 9 && strcmp(pbuf, "OLD_PLIST") == 0, "old plist contents preserved");
+  }
+
+  CHECK(cmd_install_daemon(plist_dst, "NEW_PLIST", helper_dst, "com.iyowei.fan", ok_lc) == 0, "install succeeds when bootstrap succeeds");
+  struct stat st_py;
+  CHECK(lstat(legacy_py, &st_py) != 0 && errno == ENOENT, "fan-daemon.py deleted after bootstrap succeeds");
+
+  puts("HARDENING_OK");
+  return 0;
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) return 2;
   const char *cmd = argv[1];
@@ -730,6 +845,7 @@ int main(int argc, char **argv) {
     return run_mock_ipc(argv[2], argv[3], argv[4], argc >= 6 && strcmp(argv[5], "1") == 0);
   }
   if (strcmp(cmd, "raw-client") == 0 && argc == 4) return run_raw_client(argv[2], argv[3]);
+  if (strcmp(cmd, "hardening-guards") == 0 && argc == 3) return run_hardening_guards(argv[2]);
   fprintf(stderr, "Unknown harness command: %s\n", cmd);
   return 2;
 }

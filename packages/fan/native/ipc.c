@@ -112,11 +112,25 @@ static bool is_authorized_peer(int fd) {
       if (strcmp(*m, pw->pw_name) == 0) return true;
     }
   }
-  int groups[64];
+  int stack_groups[64];
   int ngroups = 64;
-  if (getgrouplist(pw->pw_name, (int)pw->pw_gid, groups, &ngroups) >= 0) {
+  if (getgrouplist(pw->pw_name, (int)pw->pw_gid, stack_groups, &ngroups) >= 0) {
     for (int i = 0; i < ngroups; i++) {
-      if ((gid_t)groups[i] == admin_grp->gr_gid) return true;
+      if ((gid_t)stack_groups[i] == admin_grp->gr_gid) return true;
+    }
+  } else if (ngroups > 64 && ngroups <= 4096) {
+    int *dyn = calloc((size_t)ngroups, sizeof(int));
+    if (dyn != NULL) {
+      int actual = ngroups;
+      if (getgrouplist(pw->pw_name, (int)pw->pw_gid, dyn, &actual) >= 0) {
+        for (int i = 0; i < actual; i++) {
+          if ((gid_t)dyn[i] == admin_grp->gr_gid) {
+            free(dyn);
+            return true;
+          }
+        }
+      }
+      free(dyn);
     }
   }
   return false;
@@ -427,8 +441,14 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
   }
 
   if (!smc_apply_writes(conn, bounded, v.req_count, err, sizeof(err))) {
-    char msg[320];
-    snprintf(msg, sizeof(msg), "AppleSMC 写入失败: %s", err);
+    char rberr[256] = {0};
+    bool rb_ok = smc_apply_writes(conn, prev, v.req_count, rberr, sizeof(rberr));
+    char msg[600];
+    if (rb_ok) {
+      snprintf(msg, sizeof(msg), "AppleSMC 写入失败: %s (已回滚硬件风扇状态)", err);
+    } else {
+      snprintf(msg, sizeof(msg), "AppleSMC 写入失败: %s (硬件回滚失败: %s)", err, rberr);
+    }
     smc_close(conn);
     pthread_mutex_unlock(srv->smc_lock);
     build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL,
@@ -793,6 +813,14 @@ static int print_client_fail(const char *code, const char *reason, const char *m
 int cmd_ipc_client(const char *socket_path, const char *payload_text, double timeout_ms, bool require_root) {
   double timeout_sec = timeout_ms / 1000.0;
   if (timeout_sec < 0.05) timeout_sec = 0.05;
+
+  char bad_ancestor[4096] = {0};
+  if (path_has_symlink_ancestor(socket_path, bad_ancestor, sizeof(bad_ancestor))) {
+    char msg[512];
+    const char *bad = bad_ancestor[0] != '\0' ? bad_ancestor : socket_path;
+    snprintf(msg, sizeof(msg), "拒绝不可信的 IPC 路径或符号链接祖先目录: %s", bad);
+    return print_client_fail("PERMISSION_DENIED", "ipc_untrusted", msg, bad, "symlink ancestor");
+  }
 
   char parent_buf[4096];
   snprintf(parent_buf, sizeof(parent_buf), "%s", socket_path);

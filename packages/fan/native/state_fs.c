@@ -50,10 +50,37 @@ static void get_parent_dir(const char *path, char *out, size_t out_cap) {
   snprintf(out, out_cap, "%s", d != NULL ? d : ".");
 }
 
+bool path_has_symlink_ancestor(const char *path, char *bad_path, size_t bad_cap) {
+  if (path == NULL || path[0] == '\0') return false;
+  char cur[4096];
+  size_t len = strlen(path);
+  if (len >= sizeof(cur)) {
+    if (bad_path != NULL && bad_cap > 0) snprintf(bad_path, bad_cap, "%s", path);
+    return true;
+  }
+  memcpy(cur, path, len + 1);
+  for (size_t i = 1; i <= len; i++) {
+    if (cur[i] == '/' || cur[i] == '\0') {
+      char saved = cur[i];
+      cur[i] = '\0';
+      if (cur[0] != '\0') {
+        struct stat st;
+        if (lstat(cur, &st) == 0 && S_ISLNK(st.st_mode)) {
+          bool is_sys_link = (strcmp(cur, "/var") == 0 || strcmp(cur, "/tmp") == 0 || strcmp(cur, "/etc") == 0);
+          if (!is_sys_link) {
+            if (bad_path != NULL && bad_cap > 0) snprintf(bad_path, bad_cap, "%s", cur);
+            return true;
+          }
+        }
+      }
+      cur[i] = saved;
+    }
+  }
+  return false;
+}
+
 bool parent_or_self_is_symlink(const char *path) {
-  char parent[4096];
-  get_parent_dir(path, parent, sizeof(parent));
-  return path_is_symlink(parent) || path_is_symlink(path);
+  return path_has_symlink_ancestor(path, NULL, 0);
 }
 
 bool ensure_dir_secure(const char *dir, mode_t mode, char *err_buf, size_t err_cap) {
@@ -250,11 +277,13 @@ static bool parse_canonical_fan_key(const char *k, int *out_idx) {
 bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out, bool *out_exists, char *err_code, size_t err_code_cap, char *err_msg, size_t err_msg_cap) {
   memset(out, 0, sizeof(*out));
   if (out_exists != NULL) *out_exists = false;
-  char parent[4096];
-  get_parent_dir(state_path, parent, sizeof(parent));
-  if (path_is_symlink(parent)) {
+  char bad_link[4096] = {0};
+  if (path_has_symlink_ancestor(state_path, bad_link, sizeof(bad_link))) {
     if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
-    if (err_msg) snprintf(err_msg, err_msg_cap, "持久化目录不得为符号链接: %s", parent);
+    if (err_msg) {
+      snprintf(err_msg, err_msg_cap, "持久化路径或祖先目录不得为符号链接: %s",
+               bad_link[0] != '\0' ? bad_link : state_path);
+    }
     return false;
   }
   struct stat st;
@@ -522,23 +551,90 @@ int cmd_write_state(const char *state_path, const char *content) {
   return 0;
 }
 
+static bool read_optional_regular_file(const char *path, uint8_t **out_buf, size_t *out_len, bool *out_existed, char *err_buf, size_t err_cap) {
+  *out_buf = NULL;
+  *out_len = 0;
+  *out_existed = false;
+  if (path_has_symlink_ancestor(path, NULL, 0)) {
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink path: %s", path);
+    return false;
+  }
+  struct stat st;
+  if (lstat(path, &st) != 0) {
+    if (errno == ENOENT) return true;
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "lstat(%s) failed: %s", path, strerror(errno));
+    return false;
+  }
+  if (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)) {
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink or directory at: %s", path);
+    return false;
+  }
+  if (st.st_size < 0 || st.st_size > 16 * 1024 * 1024) {
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "File size out of bounds: %s", path);
+    return false;
+  }
+  FILE *fp = fopen(path, "rb");
+  if (fp == NULL) {
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "fopen(%s) failed: %s", path, strerror(errno));
+    return false;
+  }
+  size_t sz = (size_t)st.st_size;
+  uint8_t *buf = sz > 0 ? malloc(sz) : NULL;
+  if (sz > 0 && buf == NULL) {
+    fclose(fp);
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "out of memory reading backup %s", path);
+    return false;
+  }
+  size_t got = sz > 0 ? fread(buf, 1, sz, fp) : 0;
+  fclose(fp);
+  if (got != sz) {
+    free(buf);
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "short read backing up %s", path);
+    return false;
+  }
+  *out_buf = buf;
+  *out_len = sz;
+  *out_existed = true;
+  return true;
+}
+
+static void restore_optional_regular_file(const char *path, bool existed, const uint8_t *buf, size_t len, mode_t mode) {
+  if (existed) {
+    (void)atomic_write_bytes(path, buf != NULL ? buf : (const uint8_t *)"", len, mode, NULL, 0);
+  } else {
+    remove_if_regular_non_symlink(path);
+  }
+}
+
 int cmd_install_daemon(const char *plist_path, const char *plist_body, const char *dest_helper_path, const char *label, const char *launchctl_bin) {
   char err[512] = {0};
+  uint8_t *prev_helper = NULL;
+  size_t prev_helper_len = 0;
+  bool prev_helper_existed = false;
+  uint8_t *prev_plist = NULL;
+  size_t prev_plist_len = 0;
+  bool prev_plist_existed = false;
+
+  if (!read_optional_regular_file(dest_helper_path, &prev_helper, &prev_helper_len, &prev_helper_existed, err, sizeof(err)) ||
+      !read_optional_regular_file(plist_path, &prev_plist, &prev_plist_len, &prev_plist_existed, err, sizeof(err))) {
+    free(prev_helper);
+    free(prev_plist);
+    fprintf(stderr, "%s\n", err);
+    return 1;
+  }
+
   if (!copy_self_binary(dest_helper_path, err, sizeof(err))) {
+    free(prev_helper);
+    free(prev_plist);
     fprintf(stderr, "%s\n", err);
     return 1;
   }
   if (!atomic_write_bytes(plist_path, plist_body, strlen(plist_body), 0644, err, sizeof(err))) {
+    restore_optional_regular_file(dest_helper_path, prev_helper_existed, prev_helper, prev_helper_len, 0555);
+    free(prev_helper);
+    free(prev_plist);
     fprintf(stderr, "%s\n", err);
     return 1;
-  }
-  /* Clean up legacy Python daemon script on upgrade if present in same support dir. */
-  char support_dir[4096];
-  get_parent_dir(dest_helper_path, support_dir, sizeof(support_dir));
-  char legacy_py[4200];
-  snprintf(legacy_py, sizeof(legacy_py), "%s/fan-daemon.py", support_dir);
-  if (strcmp(legacy_py, dest_helper_path) != 0) {
-    remove_if_regular_non_symlink(legacy_py);
   }
 
   char domain_target[256];
@@ -550,8 +646,24 @@ int cmd_install_daemon(const char *plist_path, const char *plist_body, const cha
   char lerr[512] = {0};
   int rc = run_child_quiet(launchctl_bin, bootstrap_argv, true, lerr, sizeof(lerr));
   if (rc != 0) {
+    restore_optional_regular_file(plist_path, prev_plist_existed, prev_plist, prev_plist_len, 0644);
+    restore_optional_regular_file(dest_helper_path, prev_helper_existed, prev_helper, prev_helper_len, 0555);
+    free(prev_helper);
+    free(prev_plist);
     fprintf(stderr, "%s\n", lerr[0] != '\0' ? lerr : "launchctl bootstrap failed");
     return rc > 0 ? rc : 1;
+  }
+
+  free(prev_helper);
+  free(prev_plist);
+
+  /* Clean up legacy Python daemon script ONLY after launchctl bootstrap succeeds. */
+  char support_dir[4096];
+  get_parent_dir(dest_helper_path, support_dir, sizeof(support_dir));
+  char legacy_py[4200];
+  snprintf(legacy_py, sizeof(legacy_py), "%s/fan-daemon.py", support_dir);
+  if (strcmp(legacy_py, dest_helper_path) != 0) {
+    remove_if_regular_non_symlink(legacy_py);
   }
   return 0;
 }

@@ -44,6 +44,7 @@ typedef struct {
 
 void fan_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 bool path_is_symlink(const char *path);
+bool path_has_symlink_ancestor(const char *path, char *bad_path, size_t bad_cap);
 bool parent_or_self_is_symlink(const char *path);
 bool ensure_dir_secure(const char *dir, mode_t mode, char *err_buf, size_t err_cap);
 bool atomic_write_bytes(const char *path, const void *buf, size_t len, mode_t mode, char *err_buf, size_t err_cap);
