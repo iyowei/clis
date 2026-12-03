@@ -1,3 +1,11 @@
+## create-clis [1.13.3](https://github.com/iyowei/clis/compare/create-clis@1.13.2...create-clis@1.13.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* 修复各发布包与模板定位字段并新增 lint:cli 契约检查 ([04c0a4c](https://github.com/iyowei/clis/commit/04c0a4c13d952672b33e65665b2575bc82212bf6))
+* 单源化 CLI 启动器并修复 wake-cli 打包与防劫持缺陷 ([6b18803](https://github.com/iyowei/clis/commit/6b1880382b23a1a748cce24decf3fe025b9a9b1c))
+
 ## create-clis [1.13.2](https://github.com/iyowei/clis/compare/create-clis@1.13.1...create-clis@1.13.2) (2026-12-03)
 
 
