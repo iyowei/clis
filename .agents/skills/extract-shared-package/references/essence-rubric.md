@@ -39,7 +39,7 @@
 1. **强边界拆分**: 将纯数据计算内核与宿主副作用 (`fs`、`child_process`、`tty`、`env`、`http`) 通过依赖注入接口参数彻底分离 (`ioBoundaryMixed === false`)。
 2. **明确静态类型代数结构**: 禁 `any`、禁用 `Record<string, unknown>` 动态字典与开放索引, 改用判别联合 (`enum`) 或确定字段接口 (`struct`), 所有导出函数带显式参数与返回类型。
 3. **显式控制流与状态**: 避免无类型自由 `throw` (改 `Result` 返回联合) 与多层嵌套闭包原地改写外层 `let` 状态 (改状态对象方法或纯数据转换); 若为树/图递归结构, 显式注明索引池或 `Box` 边界。
-4. **保持独立闭环可验收**: 便于未来用 TS 或 Rust 实现后直接接入 [scripts/transcription/](../../../../scripts/transcription/) 做等价行为契约验证。
+4. **保持独立闭环可验收**: 便于未来用 TS 或 Rust 实现后直接接入 [scripts/conformance/](../../../../scripts/conformance/) 做等价行为契约验证。
 
 ## 四、收口前包拓扑整合审视 (`consolidate-or-triage`: 治过度碎片化, 守反垃圾桶红线)
 

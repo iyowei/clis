@@ -119,17 +119,17 @@ const STEPS: Readonly<Record<string, Step>> = {
   },
   'lint:coverage': {
     command: 'bun',
-    args: ['scripts/transcription/validate-coverage.ts'],
+    args: ['scripts/conformance/validate-coverage.ts'],
     parallel: true,
   },
   'lint:mutants': {
     command: 'bun',
-    args: ['scripts/transcription/make-mutants.ts', '--check-anchors'],
+    args: ['scripts/conformance/make-mutants.ts', '--check-anchors'],
     parallel: true,
   },
   fuzz: {
     command: 'bun',
-    args: ['scripts/transcription/run-diff-fuzz.ts', '--all-products'],
+    args: ['scripts/conformance/run-diff-fuzz.ts', '--all-products'],
     parallel: true,
   },
   'lint:backups': {
@@ -156,7 +156,7 @@ const STEPS: Readonly<Record<string, Step>> = {
   'conformance:portable': {
     command: 'bun',
     args: [
-      'scripts/transcription/run-conformance.ts',
+      'scripts/conformance/run-conformance.ts',
       '--all-products',
       '--runtime',
       'bun',
@@ -167,7 +167,7 @@ const STEPS: Readonly<Record<string, Step>> = {
   'conformance:bun': {
     command: 'bun',
     args: [
-      'scripts/transcription/run-conformance.ts',
+      'scripts/conformance/run-conformance.ts',
       '--all-products',
       '--runtime',
       'bun',
@@ -176,7 +176,7 @@ const STEPS: Readonly<Record<string, Step>> = {
   'conformance:node': {
     command: 'bun',
     args: [
-      'scripts/transcription/run-conformance.ts',
+      'scripts/conformance/run-conformance.ts',
       '--all-products',
       '--runtime',
       'node',

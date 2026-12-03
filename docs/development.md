@@ -43,7 +43,7 @@ bun run bench
 bun run ci -- --conformance
 
 # 转写一致性验收 (验任意外部目标语言产物时同时传 --target 与 --api-target; 失败可加 --emit-failures ~/tmp/failures)
-bun run conformance -- --target "bun packages/sweep-cli/src/cli.ts" --api-target "bun scripts/transcription/api-harness.ts"
+bun run conformance -- --target "bun packages/sweep-cli/src/cli.ts" --api-target "bun scripts/conformance/api-harness.ts"
 
 # 差分模糊测试: 本仓参考实现不变量自检 (目标清单以各包 fuzz-targets.json 为准) 与 Bun vs Node 双运行时差分比对
 bun run fuzz
@@ -125,5 +125,5 @@ bun run build && bun run conformance -- --all-products --runtime node
 - [npm 发布与新包首发操作指南](releasing.md): 日常迭代发版、新包 `0.0.0-stage` 起步发布与排错手册
 - [设计文档索引](designs/README.md): 设计总纲与各分册
 - [架构决策记录](adrs/README.md): 仓级工程 ADR
-- [跨语言转写基建](transcription/README.md): 全仓共享转写纪律、对抗评审指令、TS 暗坑核查表与目标语言通用模板
+- [跨语言转写基建](conformance/README.md): 全仓共享转写纪律、对抗评审指令、TS 暗坑核查表与目标语言通用模板
 - [sweep 转写契约套件](../packages/sweep/docs/protocol/README.md): 编号行为契约、金样本语料与模糊测试目标清单

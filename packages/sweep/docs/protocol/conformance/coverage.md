@@ -1,7 +1,7 @@
 # 覆盖表与变异自证
 
 > 判据 (见 [套件门面](../README.md)「维护规则」): 每条语料 `specRefs` 非空且指向真实条款; 产出「契约条款 × 语料」覆盖表, 未被覆盖的条款要么补语料, 要么在第二节显式登记豁免与替代护栏。
-> **派生声明**: 本表第一部分由 `corpus/*.json` 的 `specRefs` 机械汇总对齐 (当前全集 105 条 = 66 条 CLI 语料 + 39 条 API 语料), 权威在语料与 [行为契约](../behavior-contract.md), 由确定性闸门 `bun scripts/transcription/validate-coverage.ts` 执行三角对账 (零悬空引用 / 零漏登记)。历史分轮变更流水由 git 提交历史承载, 本文件只保留当前权威口径。
+> **派生声明**: 本表第一部分由 `corpus/*.json` 的 `specRefs` 机械汇总对齐 (当前全集 105 条 = 66 条 CLI 语料 + 39 条 API 语料), 权威在语料与 [行为契约](../behavior-contract.md), 由确定性闸门 `bun scripts/conformance/validate-coverage.ts` 执行三角对账 (零悬空引用 / 零漏登记)。历史分轮变更流水由 git 提交历史承载, 本文件只保留当前权威口径。
 
 ## 一、条款 × 语料覆盖
 
@@ -106,7 +106,7 @@
 
 ## 三、变异自证 (CLI / API 三态矩阵)
 
-经 `bun scripts/transcription/make-mutants.ts` 从包级 `conformance/mutants.json` 驱动生成独立副本并注入单点缺陷, 逐一对全量语料跑验收器 (`expectCaughtBy` 取三态: `both` / `cli` / `api`); 补丁锚点唯一性由 `lint:mutants` (`--check-anchors`) 纳入 CI 门禁。
+经 `bun scripts/conformance/make-mutants.ts` 从包级 `conformance/mutants.json` 驱动生成独立副本并注入单点缺陷, 逐一对全量语料跑验收器 (`expectCaughtBy` 取三态: `both` / `cli` / `api`); 补丁锚点唯一性由 `lint:mutants` (`--check-anchors`) 纳入 CI 门禁。
 
 | mutant (注入缺陷)                                                        | 预期面 | 锚点文件                    |
 | ------------------------------------------------------------------------ | ------ | --------------------------- |

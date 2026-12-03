@@ -20,7 +20,7 @@
         "$TURBO_ROOT$/CODE_OF_CONDUCT.md",
         "$TURBO_ROOT$/LICENSE",
         "$TURBO_ROOT$/tsconfig.json",
-        "$TURBO_ROOT$/docs/transcription/**",
+        "$TURBO_ROOT$/docs/conformance/**",
         "$TURBO_ROOT$/lefthook.yml",
         "$TURBO_ROOT$/packages/sweep/LICENSE",
         "$TURBO_ROOT$/packages/sweep/scripts/verify-release.test.ts",
@@ -29,7 +29,7 @@
         "$TURBO_ROOT$/packages/sweep-cli/bin/**",
         "$TURBO_ROOT$/packages/sweep-cli/scripts/**",
         "$TURBO_ROOT$/scripts/**",
-        "!$TURBO_ROOT$/scripts/transcription/mutants/**"
+        "!$TURBO_ROOT$/scripts/conformance/mutants/**"
       ]
     }
   }

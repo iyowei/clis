@@ -55,7 +55,7 @@
 
 **代价**
 
-- 既有 `docs/sweep/` 与 `docs/codd/` 需一次性迁入对应主包 `packages/*/docs/`, 并同步更新仓内文档与 `scripts/transcription/` 的相对路径;
+- 既有 `docs/sweep/` 与 `docs/codd/` 需一次性迁入对应主包 `packages/*/docs/`, 并同步更新仓内文档与 `scripts/conformance/` 的相对路径;
 - 双包产品的产品级 ADR 统一归主包 (API 包) 持有, CLI 薄壳包的少量交互决策 (如历史 ADR 0004) 仍留在主包产品决策全集中, 通过包内入口互链定位。
 
 ## 验证方式与关联引用 (Validation & References)

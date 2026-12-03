@@ -24,9 +24,9 @@
     "test": "turbo run test && bun test ./scripts/",
     "test:skills": "bun test ./.agents/skills/",
     "bench": "turbo run bench",
-    "conformance": "bun scripts/transcription/run-conformance.ts",
-    "fuzz": "bun scripts/transcription/run-diff-fuzz.ts --all-products",
-    "fuzz:diff": "bun scripts/transcription/run-diff-fuzz.ts --all-products --api-target \"node scripts/transcription/api-harness.ts\"",
+    "conformance": "bun scripts/conformance/run-conformance.ts",
+    "fuzz": "bun scripts/conformance/run-diff-fuzz.ts --all-products",
+    "fuzz:diff": "bun scripts/conformance/run-diff-fuzz.ts --all-products --api-target \"node scripts/conformance/api-harness.ts\"",
     "ci": "bun scripts/ci.ts",
     "ci:skills": "bun scripts/ci.ts --skills",
     "ci:remote": "bun scripts/ci-remote.ts"

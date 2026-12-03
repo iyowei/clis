@@ -198,12 +198,12 @@ function expectCoreStructure(target: string): void {
   // 载体还原 (TD-05 的生成侧半边): 随包载体名一个都不许漏进生成物 (单行 for 体为行数余量)
   for (const carrier of ['_gitignore', '_npmrc'])
     expect(existsSync(join(target, carrier)), carrier).toBe(false);
-  expect(existsSync(join(target, 'scripts/transcription'))).toBe(false);
-  expect(existsSync(join(target, 'docs/transcription'))).toBe(false);
+  expect(existsSync(join(target, 'scripts/conformance'))).toBe(false);
+  expect(existsSync(join(target, 'docs/conformance'))).toBe(false);
   expect(existsSync(join(target, 'packages/demo-tool/docs'))).toBe(false);
   expect(existsSync(join(target, 'docs/designs/tech-debt.md'))).toBe(false);
   expect(readAt(target, 'docs/README.md')).not.toContain(
-    'transcription/README.md',
+    'conformance/README.md',
   );
   expect(readAt(target, 'docs/README.md')).not.toContain('coverage.md');
   expect(readAt(target, '.github/PULL_REQUEST_TEMPLATE.md')).not.toContain(
@@ -220,7 +220,7 @@ function expectCoreStructure(target: string): void {
     expect(
       readAt(target, cfg),
       `${cfg} 不应残留 transcription 路径`,
-    ).not.toContain('scripts/transcription/');
+    ).not.toContain('scripts/conformance/');
   }
 }
 
@@ -436,15 +436,15 @@ function defineFlagCases(runner: string, available: boolean): void {
         );
 
         expect(result.status, `应退 0: ${result.stderr}`).toBe(0);
-        const kitFile = 'scripts/transcription/run-conformance.ts';
+        const kitFile = 'scripts/conformance/run-conformance.ts';
         expect(has(target, kitFile)).toBe(true);
-        expect(has(target, 'docs/transcription/README.md')).toBe(true);
+        expect(has(target, 'docs/conformance/README.md')).toBe(true);
         expect(
           has(target, 'packages/demo-tool/docs/protocol/behavior-contract.md'),
         ).toBe(true);
         expect(has(target, 'docs/designs/tech-debt.md')).toBe(true);
         const fullDocsIndex = readAt(target, 'docs/README.md');
-        expect(fullDocsIndex).toContain('transcription/README.md');
+        expect(fullDocsIndex).toContain('conformance/README.md');
         expect(fullDocsIndex).toContain(
           '../packages/demo-tool/docs/protocol/behavior-contract.md',
         );
@@ -461,11 +461,11 @@ function defineFlagCases(runner: string, available: boolean): void {
         if (runner === 'bun') {
           for (const cmd of [
             ['scripts/lint-doc-references.ts'],
-            ['scripts/transcription/validate-coverage.ts'],
-            ['scripts/transcription/make-mutants.ts', '--check-anchors'],
-            ['scripts/transcription/run-diff-fuzz.ts', '--all-products'],
+            ['scripts/conformance/validate-coverage.ts'],
+            ['scripts/conformance/make-mutants.ts', '--check-anchors'],
+            ['scripts/conformance/run-diff-fuzz.ts', '--all-products'],
             [
-              'scripts/transcription/run-conformance.ts',
+              'scripts/conformance/run-conformance.ts',
               '--all-products',
               '--runtime',
               'bun',
@@ -493,12 +493,12 @@ function defineFlagCases(runner: string, available: boolean): void {
         const result = runYes(runner, target, home, NO_HOOKS);
 
         expect(result.status, `应退 0: ${result.stderr}`).toBe(0);
-        expect(has(target, 'scripts/transcription')).toBe(false);
-        expect(has(target, 'docs/transcription')).toBe(false);
+        expect(has(target, 'scripts/conformance')).toBe(false);
+        expect(has(target, 'docs/conformance')).toBe(false);
         expect(has(target, 'packages/proj/docs')).toBe(false);
         expect(has(target, 'docs/designs/tech-debt.md')).toBe(true);
         expect(readAt(target, 'docs/README.md')).not.toContain(
-          'transcription/README.md',
+          'conformance/README.md',
         );
         expect(
           readAt(target, '.github/PULL_REQUEST_TEMPLATE.md'),

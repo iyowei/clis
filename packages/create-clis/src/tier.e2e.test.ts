@@ -45,29 +45,29 @@ function expectMutantConfigsState(dir: string, present: boolean): void {
   for (const rel of MUTANT_CONFIG_CARRIERS) {
     const text = readFileSync(join(dir, rel), 'utf8');
     if (present) {
-      expect(text, `${rel} 应含 scripts/transcription/mutants`).toContain(
-        'scripts/transcription/mutants',
+      expect(text, `${rel} 应含 scripts/conformance/mutants`).toContain(
+        'scripts/conformance/mutants',
       );
     } else {
-      expect(text, `${rel} 不得残留 scripts/transcription/`).not.toContain(
-        'scripts/transcription/',
+      expect(text, `${rel} 不得残留 scripts/conformance/`).not.toContain(
+        'scripts/conformance/',
       );
     }
   }
 }
 
 function assertFullTier(fullDir: string): void {
-  expect(
-    existsSync(join(fullDir, 'scripts/transcription/api-harness.ts')),
-  ).toBe(true);
-  expect(existsSync(join(fullDir, 'docs/transcription/README.md'))).toBe(true);
+  expect(existsSync(join(fullDir, 'scripts/conformance/api-harness.ts'))).toBe(
+    true,
+  );
+  expect(existsSync(join(fullDir, 'docs/conformance/README.md'))).toBe(true);
   expect(
     existsSync(
       join(fullDir, 'packages/{{NAME}}/docs/protocol/behavior-contract.md'),
     ),
   ).toBe(true);
   const fullDocsReadme = readFileSync(join(fullDir, 'docs/README.md'), 'utf8');
-  expect(fullDocsReadme).toContain('transcription/README.md');
+  expect(fullDocsReadme).toContain('conformance/README.md');
   expect(fullDocsReadme).toContain(
     '../packages/{{NAME}}/docs/protocol/behavior-contract.md',
   );
@@ -112,14 +112,14 @@ function assertFullTier(fullDir: string): void {
 }
 
 function assertStandardTier(standardDir: string): void {
-  expect(existsSync(join(standardDir, 'scripts/transcription'))).toBe(false);
-  expect(existsSync(join(standardDir, 'docs/transcription'))).toBe(false);
+  expect(existsSync(join(standardDir, 'scripts/conformance'))).toBe(false);
+  expect(existsSync(join(standardDir, 'docs/conformance'))).toBe(false);
   expect(existsSync(join(standardDir, 'packages/{{NAME}}/docs'))).toBe(false);
   const stdDocsReadme = readFileSync(
     join(standardDir, 'docs/README.md'),
     'utf8',
   );
-  expect(stdDocsReadme).not.toContain('transcription/README.md');
+  expect(stdDocsReadme).not.toContain('conformance/README.md');
   expect(stdDocsReadme).not.toContain('behavior-contract.md');
   expect(stdDocsReadme).not.toContain('coverage.md');
   expectMutantConfigsState(standardDir, false);
@@ -180,11 +180,11 @@ function assertStandardTier(standardDir: string): void {
 }
 
 function assertCoreTier(coreDir: string): void {
-  expect(existsSync(join(coreDir, 'scripts/transcription'))).toBe(false);
-  expect(existsSync(join(coreDir, 'docs/transcription'))).toBe(false);
+  expect(existsSync(join(coreDir, 'scripts/conformance'))).toBe(false);
+  expect(existsSync(join(coreDir, 'docs/conformance'))).toBe(false);
   expect(existsSync(join(coreDir, 'packages/{{NAME}}/docs'))).toBe(false);
   const coreDocsReadme = readFileSync(join(coreDir, 'docs/README.md'), 'utf8');
-  expect(coreDocsReadme).not.toContain('transcription/README.md');
+  expect(coreDocsReadme).not.toContain('conformance/README.md');
   expect(coreDocsReadme).not.toContain('behavior-contract.md');
   expect(coreDocsReadme).not.toContain('coverage.md');
   expectMutantConfigsState(coreDir, false);

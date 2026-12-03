@@ -26,7 +26,7 @@ const mutantsDir = join(root, 'scripts', 'transcription', 'mutants');
 if (existsSync(mutantsDir)) {
   for (const entry of readdirSync(mutantsDir, { withFileTypes: true })) {
     if (entry.isDirectory() && entry.name.startsWith('gen-')) {
-      targets.push(`scripts/transcription/mutants/${entry.name}`);
+      targets.push(`scripts/conformance/mutants/${entry.name}`);
     }
   }
 }

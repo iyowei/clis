@@ -31,7 +31,7 @@
 
 **依据怎么读**: 依据只写到「文件 + 函数 / 契约条款」这一级, 不写行号, 行号随代码漂移, 写进文档即过期。名词对照:
 
-- 实现: 两包 `src/` 下的模块文件 (归属见上「路径约定」); 启动器在 CLI 包 `bin/`; 发布脚本在 CLI 包 `scripts/`, 转写套件在仓库根 `scripts/transcription/`。
+- 实现: 两包 `src/` 下的模块文件 (归属见上「路径约定」); 启动器在 CLI 包 `bin/`; 发布脚本在 CLI 包 `scripts/`, 转写套件在仓库根 `scripts/conformance/`。
 - 契约: `packages/sweep/docs/protocol/behavior-contract.md` 的编号条款 (BC / OF / EC 三族); 语料名指 `packages/sweep/docs/protocol/conformance/corpus/` 下的金样本用例。
 - 设计文档: 分册 (`deletion-guard.md` / `install-tree-hardening.md` / `scan-and-size.md` / `config-and-initialization.md` / `architecture-overview.md` 在 `packages/sweep/docs/designs/`; `cli-surface.md` 在 CLI 包 `packages/sweep-cli/docs/designs/`); 平台、发布与演进决策在仓库级 `docs/adrs/` 与 API 主包 `packages/sweep/docs/adrs/` (`0001..0004`, `0007..0008`, `0021..0024`)。
 - 覆盖表: 条款与语料的对照见 `packages/sweep/docs/protocol/conformance/coverage.md`。

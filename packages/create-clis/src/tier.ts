@@ -40,8 +40,8 @@ export interface RemoveRule {
 }
 
 /** 增强档机制件目录 (转写契约套件 + 仓级通用转写文档 + 示例包协议目录) */
-const CONFORMANCE_KIT_DIR = 'scripts/transcription/';
-const CONFORMANCE_DOCS_DIR = 'docs/transcription/';
+const CONFORMANCE_KIT_DIR = 'scripts/conformance/';
+const CONFORMANCE_DOCS_DIR = 'docs/conformance/';
 const CONFORMANCE_PROTOCOL_DIR = 'packages/{{NAME}}/docs/';
 
 /** 标准档装备: 技术债登记册 + 依赖方向闸门及其单测 */
@@ -134,12 +134,12 @@ export function removeRulesFor(tier: Tier): RemoveRule {
  * ```text
  * Input:  targetDir = '<模板副本根>'
  *         rules = removeRulesFor('standard')
- *               = { deletePaths: ['scripts/transcription/'],
+ *               = { deletePaths: ['scripts/conformance/'],
  *                   ciSteps: ['lint:coverage', 'conformance:bun', 'conformance:node'],
  *                   packageScripts: ['conformance'],
  *                   workflowJobs: ['conformance'] }
  * Step 1: 全量前置校验 + 内存干跑
- *         - 核验 `scripts/transcription/` 存在且覆盖被摘步骤/脚本引用的全部 `scripts/...` 载体
+ *         - 核验 `scripts/conformance/` 存在且覆盖被摘步骤/脚本引用的全部 `scripts/...` 载体
  *         - pruneCiSource 摘除 3 个 STEPS 条目、组引用、空 CONFORMANCE_GROUP 及孤儿载体并验证括号配平
  *         - prunePackageScripts 摘除根 package.json 的 `conformance` 脚本并核对保留脚本无损
  *         - pruneWorkflowJobs 摘除 ci.yml / release.yml 的 `conformance` job 及 `needs` 引用并验证零残留

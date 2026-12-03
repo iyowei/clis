@@ -293,7 +293,7 @@ export function pruneWorkflowConformanceComments(
   return out;
 }
 
-const TRANSCRIPTION_PATH_PREFIX = 'scripts/transcription/';
+const TRANSCRIPTION_PATH_PREFIX = 'scripts/conformance/';
 
 const JSON_ARRAY_CONFIGS: readonly (readonly [file: string, field: string])[] =
   [
@@ -362,7 +362,7 @@ function pruneBunfigIgnore(source: string, prefix: string): string {
   return `${out.replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
-/** 增强档降级时同步摘除根配置族中指向 `scripts/transcription/` (含 `mutants`) 的死路径条目 */
+/** 增强档降级时同步摘除根配置族中指向 `scripts/conformance/` (含 `mutants`) 的死路径条目 */
 export function planConformanceConfigPrunes(
   targetDir: string,
   deletePaths: readonly string[],

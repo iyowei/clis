@@ -5,17 +5,17 @@
 > **决策者**: 沈委
 > **父文档**: [设计总纲](sweep-design.md)
 >
-> 用途: 讲清两件事: 一是套件迁回 (从 CLI 包搬回仓库根 `scripts/transcription/`, 恢复 [ADR 0008](../adrs/0008-transcription-kit.md) 的原始套件结构; [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) 的「随能力进 API 包」表述经补记重新裁定), 二是 API 面黑盒验收机制的落地设计 (会话式 harness 协议、语料 schema 扩展、契约与覆盖体系升级)。两件事做完, API 面与 CLI 面合起来就是双面覆盖。
+> 用途: 讲清两件事: 一是套件迁回 (从 CLI 包搬回仓库根 `scripts/conformance/`, 恢复 [ADR 0008](../adrs/0008-transcription-kit.md) 的原始套件结构; [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) 的「随能力进 API 包」表述经补记重新裁定), 二是 API 面黑盒验收机制的落地设计 (会话式 harness 协议、语料 schema 扩展、契约与覆盖体系升级)。两件事做完, API 面与 CLI 面合起来就是双面覆盖。
 > 范围: 本文只管「套件迁回、API 面验收机制与双面覆盖的落地」; 行为语义以 [行为契约](../protocol/behavior-contract.md) 为准, API 面形状见 [可编程 API 面](api-surface.md); 它 §3.4 留下的 3 条「新增条款 (待登记)」, 登记义务由本设计接下。
 
 ## 修订记录
 
-| 日期       | 修订                                                                                                                                                                                                                         |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-09-30 | 初稿: 套件放 API 包、API 面验收机制 (会话式 harness 协议)、契约三档口径、四波执行                                                                                                                                            |
-| 2026-09-30 | 套件去向经复审修订: 由 API 包改为仓库根 (归属判据改「随服务对象」; ADR 0010 的表述经补记修订), 其余设计不变                                                                                                                  |
-| 2026-11-20 | 随 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 同步双包路径 (`packages/sweep` / `packages/sweep-cli`) 与演进后双面语料坐标                |
-| 2026-11-21 | 跨包通用转写纪律、对抗评审、TS 暗坑核查表与 Rust 通用模板升维至仓级 [`docs/transcription/`](../../../../docs/transcription/README.md); `packages/sweep/docs/protocol/prompts/transcribe-rust.md` 收口为 `sweep` 专属领域补充 |
+| 日期       | 修订                                                                                                                                                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-09-30 | 初稿: 套件放 API 包、API 面验收机制 (会话式 harness 协议)、契约三档口径、四波执行                                                                                                                                        |
+| 2026-09-30 | 套件去向经复审修订: 由 API 包改为仓库根 (归属判据改「随服务对象」; ADR 0010 的表述经补记修订), 其余设计不变                                                                                                              |
+| 2026-11-20 | 随 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 同步双包路径 (`packages/sweep` / `packages/sweep-cli`) 与演进后双面语料坐标            |
+| 2026-11-21 | 跨包通用转写纪律、对抗评审、TS 暗坑核查表与 Rust 通用模板升维至仓级 [`docs/conformance/`](../../../../docs/conformance/README.md); `packages/sweep/docs/protocol/prompts/transcribe-rust.md` 收口为 `sweep` 专属领域补充 |
 
 ---
 
@@ -25,7 +25,7 @@
 
 ### 1.1 归属岔口: ADR 0010 明说进 API 包, 迁移提交却落在了 CLI 包
 
-[ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) (09-29 10:24 落盘) 明文写「既有成果随能力进 API 包: 九轮安全审计收敛与转写契约套件的归属随包边界明确」与「转写契约套件随能力进 API 包」; 但约 33 分钟后的迁移提交 4fec13f (10:57) 把套件落在了 CLI 包的 `scripts/transcription/` 目录下, 执行与决策不符, 此后也无人察觉。2026-09-30 复审时给这个岔口重新裁定了归属: 跟「服务对象」走, 不跟「被验能力的位置」走, 套件迁回仓库根 (见 §2 拍板第 1 条)。
+[ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) (09-29 10:24 落盘) 明文写「既有成果随能力进 API 包: 九轮安全审计收敛与转写契约套件的归属随包边界明确」与「转写契约套件随能力进 API 包」; 但约 33 分钟后的迁移提交 4fec13f (10:57) 把套件落在了 CLI 包的 `scripts/conformance/` 目录下, 执行与决策不符, 此后也无人察觉。2026-09-30 复审时给这个岔口重新裁定了归属: 跟「服务对象」走, 不跟「被验能力的位置」走, 套件迁回仓库根 (见 §2 拍板第 1 条)。
 
 ### 1.2 覆盖缺口: 57 条语料只验收 CLI 黑盒面
 
@@ -39,7 +39,7 @@
 
 决策者 2026-09-30 拍板:
 
-1. 套件迁回仓库根 `scripts/transcription/`: 归属判据是「服务对象」(两个包和将来的多语言重写都要用它, 属仓库级设施), 不再是「被验能力的位置」(双面验收横跨两个包的职责, 那个判据无解);
+1. 套件迁回仓库根 `scripts/conformance/`: 归属判据是「服务对象」(两个包和将来的多语言重写都要用它, 属仓库级设施), 不再是「被验能力的位置」(双面验收横跨两个包的职责, 那个判据无解);
 2. 补 API 面验收 (机制和冻结面语料一次到位; 「冻结面」就是 [可编程 API 面](api-surface.md) §2.8 稳定性分级里的「冻结」与「冻结但允许新增可选字段」两档, 与「允许演化」面 (中文措辞类, 不铺语料) 相对);
 3. 双面覆盖 (套件只有一份、机制单源, CLI 面 57 条语料照跑不缩水, API 面新增);
 4. 全项目文档的漂移修复并入执行波次。
@@ -48,7 +48,7 @@
 
 ### 3.1 搬迁动作: 整体迁移 (逻辑零改动, 只有一处路径常量要调小)
 
-- 套件整体用 `git mv` 从 CLI 包 `scripts/transcription/` 迁回仓库根 `scripts/transcription/` (保留 git 历史), 协议文档按 [ADR 0019](../../../../docs/adrs/0019-two-tier-package-owned-docs.md) 收归 API 主包 `packages/sweep/docs/protocol/`;
+- 套件整体用 `git mv` 从 CLI 包 `scripts/conformance/` 迁回仓库根 `scripts/conformance/` (保留 git 历史), 协议文档按 [ADR 0019](../../../../docs/adrs/0019-two-tier-package-owned-docs.md) 收归 API 主包 `packages/sweep/docs/protocol/`;
 - 脚本内部的路径计算: 回到仓库根后, 上溯仓库根的级数从 4 级减到 2 级 (只动这一处常量), 其余逻辑零改动;
 - mutant 生成器照旧复制两个包的源码 (只有 REPO_ROOT 的上溯级数跟着变小)。
 
@@ -143,7 +143,7 @@ bun / node 两个 runtime 都要跑 (与 CLI 面同一套; node 载体按现有�
 ## 8. 决策文档处置
 
 - 设计文档 = 本次沉淀的这一份;
-- [ADR 0008](../adrs/0008-transcription-kit.md) 补记记录本轮决策 (API 面验收机制 + harness 协议 + 排除备选的理由, 见 §9「取舍与排除备选」); ADR 0008 的套件结构描述 (`docs/sweep/protocol/` + `scripts/transcription/`) 迁回后恢复正确, 无需改动;
+- [ADR 0008](../adrs/0008-transcription-kit.md) 补记记录本轮决策 (API 面验收机制 + harness 协议 + 排除备选的理由, 见 §9「取舍与排除备选」); ADR 0008 的套件结构描述 (`docs/sweep/protocol/` + `scripts/conformance/`) 迁回后恢复正确, 无需改动;
 - [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) 补记: 套件归属重新裁定为仓库根, 判据从「随能力」更新为「随服务对象」(双面验收横跨两个包的职责, 原判据无解), 前提变更原因写清。
 
 ## 9. 取舍与排除备选

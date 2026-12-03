@@ -21,9 +21,9 @@
     "format": "bun fmt",
     "format-check": "bun fmt --check",
     "test": "turbo run test && bun test ./scripts/",
-    "conformance": "bun scripts/transcription/run-conformance.ts",
-    "fuzz": "bun scripts/transcription/run-diff-fuzz.ts --all-products",
-    "fuzz:diff": "bun scripts/transcription/run-diff-fuzz.ts --all-products --api-target \"node scripts/transcription/api-harness.ts\"",
+    "conformance": "bun scripts/conformance/run-conformance.ts",
+    "fuzz": "bun scripts/conformance/run-diff-fuzz.ts --all-products",
+    "fuzz:diff": "bun scripts/conformance/run-diff-fuzz.ts --all-products --api-target \"node scripts/conformance/api-harness.ts\"",
     "ci": "bun scripts/ci.ts"
   },
   "devDependencies": {

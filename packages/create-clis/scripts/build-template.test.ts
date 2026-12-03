@@ -286,9 +286,9 @@ describe('真实清单集成: 全量产出', () => {
       readFileSync(join(outDir, 'tsconfig.json'), 'utf8'),
     ) as { exclude: string[] };
     expect(rootTsConfig.exclude).toContain('**/dist');
-    expect(rootTsConfig.exclude).toContain('scripts/transcription/mutants');
+    expect(rootTsConfig.exclude).toContain('scripts/conformance/mutants');
     const gitignoreCarrier = readFileSync(join(outDir, '_gitignore'), 'utf8');
-    expect(gitignoreCarrier).toContain('scripts/transcription/mutants/gen-*/');
+    expect(gitignoreCarrier).toContain('scripts/conformance/mutants/gen-*/');
     expect(gitignoreCarrier).toContain('.vscode/*');
     expect(gitignoreCarrier).toContain('!.vscode/settings.json');
   });
@@ -431,7 +431,7 @@ describe('骨架与 Turbo 缓存物理对账守卫', () => {
       return matched;
     };
 
-    expect(isCoveredByRootInputs('scripts/transcription/mutants/m1/x.ts')).toBe(
+    expect(isCoveredByRootInputs('scripts/conformance/mutants/m1/x.ts')).toBe(
       false,
     );
     expect(isCoveredByRootInputs('UNDECLARED_ROOT_FILE.txt')).toBe(false);

@@ -2,11 +2,11 @@
 
 > 通用基线 (全量继承, 不在此重复):
 >
-> - [仓级跨语言转写总入口](../../../../../docs/transcription/README.md)
-> - [转写实施纪律 (角色边界 / 反敷衍红线 / 试跑闸门 / `release` 全量验收)](../../../../../docs/transcription/common-discipline.md)
-> - [对抗评审指令 (1 写 + 2 审 + 1 修)](../../../../../docs/transcription/adversarial-reviewer.md)
-> - [TS 跨语言「形似神异」暗坑核查表](../../../../../docs/transcription/ts-porting-pitfalls.md)
-> - [Rust 通用转写模板](../../../../../docs/transcription/target-rust.md)
+> - [仓级跨语言转写总入口](../../../../../docs/conformance/README.md)
+> - [转写实施纪律 (角色边界 / 反敷衍红线 / 试跑闸门 / `release` 全量验收)](../../../../../docs/conformance/common-discipline.md)
+> - [对抗评审指令 (1 写 + 2 审 + 1 修)](../../../../../docs/conformance/adversarial-reviewer.md)
+> - [TS 跨语言「形似神异」暗坑核查表](../../../../../docs/conformance/ts-porting-pitfalls.md)
+> - [Rust 通用转写模板](../../../../../docs/conformance/target-rust.md)
 >
 > 本文件只补充 **`sweep` 独有的领域行为对照、试跑模块组合与变异自证清单**。与 [行为契约](../behavior-contract.md) 冲突时, 一律以行为契约为准。
 
@@ -19,7 +19,7 @@
   3. `packages/sweep/src/trash.ts` (`encodeXdgTrashPath` / `moveToTrash`: 跨平台系统 IO 与失败不降级红线)
 - `sweep` 专属验收基线:
   - 双面验收: `bun scripts/ci.ts --conformance` (须全集零跳过 `fullRunVerified: true`, 连续 3 次一致)
-  - 差分模糊测试: `bun scripts/transcription/run-diff-fuzz.ts --targets packages/sweep/docs/protocol/conformance/fuzz-targets.json --api-target "<release harness>"`
+  - 差分模糊测试: `bun scripts/conformance/run-diff-fuzz.ts --targets packages/sweep/docs/protocol/conformance/fuzz-targets.json --api-target "<release harness>"`
   - 变异自证清单 (权威清单见 [`conformance/mutants.json`](../conformance/mutants.json), 经 `make-mutants.ts` 驱动): `prune-negated` / `exit-swallowed` / `sort-missing` / `exclude-silent` / `message-removed` / `size-unit-wrong` / `size-gone-dropped` / `terminal-event-dropped` / `trash-fallback-delete` / `preset-anchor-bypassed` / `rule-default-delete` / `migrate-skip-backup`
 
 ## 二、`sweep` 领域行为面对照表 (逐条实施, 不得留空)

@@ -47,16 +47,16 @@ const STEPS: Readonly<Record<string, Step>> = {
   // 台账对账闸门: 契约 / 语料 / 豁免三方对账 (增强档; 注释随条目一并摘除)
   'lint:coverage': {
     command: 'bun',
-    args: ['scripts/transcription/validate-coverage.ts'],
+    args: ['scripts/conformance/validate-coverage.ts'],
   },
   'conformance:bun': {
     command: 'bun',
     args: [
-      'scripts/transcription/run-conformance.ts',
+      'scripts/conformance/run-conformance.ts',
       '--target',
       \`bun \${CLI_SRC}\`,
       '--api-target',
-      'bun scripts/transcription/api-harness.ts',
+      'bun scripts/conformance/api-harness.ts',
     ],
   },
 };
@@ -145,7 +145,7 @@ const FIXTURE_PACKAGE_JSON = `{
   "name": "demo-monorepo",
   "scripts": {
     "build": "turbo run build",
-    "conformance": "bun scripts/transcription/run-conformance.ts",
+    "conformance": "bun scripts/conformance/run-conformance.ts",
     "ci": "bun scripts/ci.ts"
   }
 }
@@ -161,7 +161,7 @@ afterEach(() => {
 const setupCiFixture = (): string => {
   const root = makeTmpRoot('create-clis-tier-');
   createdRoots.push(root);
-  mkdirSync(join(root, 'scripts/transcription'), { recursive: true });
+  mkdirSync(join(root, 'scripts/conformance'), { recursive: true });
   writeFileSync(join(root, 'scripts/ci.ts'), FIXTURE_CI_TS);
   writeFileSync(join(root, 'package.json'), FIXTURE_PACKAGE_JSON);
   for (const carrier of [
@@ -169,10 +169,7 @@ const setupCiFixture = (): string => {
     'run-conformance.ts',
     'api-harness.ts',
   ]) {
-    writeFileSync(
-      join(root, 'scripts/transcription', carrier),
-      '// 夹具载体\n',
-    );
+    writeFileSync(join(root, 'scripts/conformance', carrier), '// 夹具载体\n');
   }
   return root;
 };
@@ -187,8 +184,8 @@ describe('removeRulesFor 三档规则面', () => {
 
     const standard = removeRulesFor('standard');
     // 增强档机制件 (conformance 套件、仓级转写文档与示例包协议目录) 与对应步骤 / workflow job
-    expect(standard.deletePaths).toContain('scripts/transcription/');
-    expect(standard.deletePaths).toContain('docs/transcription/');
+    expect(standard.deletePaths).toContain('scripts/conformance/');
+    expect(standard.deletePaths).toContain('docs/conformance/');
     expect(standard.deletePaths).toContain('packages/{{NAME}}/docs/');
     expect(standard.ciSteps).toContain('lint:coverage');
     expect(standard.ciSteps).toContain('lint:mutants');
@@ -246,7 +243,7 @@ describe('pruneTemplate 步骤声明手术', () => {
   test('指定步骤名从 STEPS 表与组数组一并消失, 其它内容原样', () => {
     const root = setupCiFixture();
     pruneTemplate(root, {
-      deletePaths: ['scripts/transcription/'],
+      deletePaths: ['scripts/conformance/'],
       ciSteps: ['lint:coverage', 'conformance:bun'],
       packageScripts: [],
     });
@@ -280,7 +277,7 @@ describe('pruneTemplate 步骤声明手术', () => {
     const orphanStep = setupCiFixture();
     expect(() =>
       pruneTemplate(orphanStep, {
-        deletePaths: ['scripts/transcription/'],
+        deletePaths: ['scripts/conformance/'],
         ciSteps: ['lint:backups'],
         packageScripts: [],
       }),
@@ -291,16 +288,14 @@ describe('pruneTemplate 步骤声明手术', () => {
       FIXTURE_CI_TS,
     );
     expect(
-      existsSync(
-        join(orphanStep, 'scripts/transcription/validate-coverage.ts'),
-      ),
+      existsSync(join(orphanStep, 'scripts/conformance/validate-coverage.ts')),
     ).toBe(true);
   });
 
   test('载体声明仍有其它消费者时保留 (判据是「摘后无引用」, 不是「见块就摘」)', () => {
     const root = makeTmpRoot('create-clis-tier-shared-');
     createdRoots.push(root);
-    mkdirSync(join(root, 'scripts/transcription'), { recursive: true });
+    mkdirSync(join(root, 'scripts/conformance'), { recursive: true });
     // 把 CLI 坐标的消费点搬到保留步骤上: 坐标块不再只服务被摘步骤
     writeFileSync(
       join(root, 'scripts/ci.ts'),
@@ -311,13 +306,13 @@ describe('pruneTemplate 步骤声明手术', () => {
     );
     for (const carrier of ['validate-coverage.ts', 'run-conformance.ts']) {
       writeFileSync(
-        join(root, 'scripts/transcription', carrier),
+        join(root, 'scripts/conformance', carrier),
         '// 夹具载体\n',
       );
     }
 
     pruneTemplate(root, {
-      deletePaths: ['scripts/transcription/'],
+      deletePaths: ['scripts/conformance/'],
       ciSteps: ['lint:coverage', 'conformance:bun'],
       packageScripts: [],
     });
@@ -335,7 +330,7 @@ describe('pruneTemplate 脚本声明手术', () => {
   test('指定脚本名从根 package.json 消失, 其余脚本原样', () => {
     const root = setupCiFixture();
     pruneTemplate(root, {
-      deletePaths: ['scripts/transcription/'],
+      deletePaths: ['scripts/conformance/'],
       ciSteps: [],
       packageScripts: ['conformance'],
     });
@@ -357,7 +352,7 @@ describe('pruneTemplate 脚本声明手术', () => {
     const missingScript = setupCiFixture();
     expect(() =>
       pruneTemplate(missingScript, {
-        deletePaths: ['scripts/transcription/'],
+        deletePaths: ['scripts/conformance/'],
         ciSteps: [],
         packageScripts: ['lint'],
       }),
@@ -381,7 +376,7 @@ describe('pruneTemplate 脚本声明手术', () => {
 });
 
 describe('pruneTemplate 配置族 mutants 路径与 release.yml 注释同步清理', () => {
-  test('摘除 scripts/transcription/ 时同步清理根配置族与 release.yml 注释残留', () => {
+  test('摘除 scripts/conformance/ 时同步清理根配置族与 release.yml 注释残留', () => {
     const root = setupCiFixture();
     mkdirSync(join(root, '.github/workflows'), { recursive: true });
     const files: Record<string, string> = {
@@ -394,22 +389,22 @@ describe('pruneTemplate 配置族 mutants 路径与 release.yml 注释同步清�
         '  # 又避免前一次待审批的 waiting run 把后续 main 推送的 checks 三平台 CI 卡死在 pending。\n' +
         '  release:\n    needs: checks\n    runs-on: ubuntu-latest\n',
       'tsconfig.json':
-        '{"exclude": ["dist", "node_modules", "scripts/transcription/mutants"]}\n',
+        '{"exclude": ["dist", "node_modules", "scripts/conformance/mutants"]}\n',
       '.oxlintrc.json':
-        '{"ignorePatterns": ["**/dist/**", "scripts/transcription/mutants/**"]}\n',
+        '{"ignorePatterns": ["**/dist/**", "scripts/conformance/mutants/**"]}\n',
       '.gitignorerc.json':
-        '{"custom": ["package-lock.json", "scripts/transcription/mutants/gen-*/", ".turbo/"]}\n',
-      '.prettierignore': 'dist\nscripts/transcription/mutants\n',
-      '.gitignore': 'node_modules/\nscripts/transcription/mutants/gen-*/\n',
+        '{"custom": ["package-lock.json", "scripts/conformance/mutants/gen-*/", ".turbo/"]}\n',
+      '.prettierignore': 'dist\nscripts/conformance/mutants\n',
+      '.gitignore': 'node_modules/\nscripts/conformance/mutants/gen-*/\n',
       'bunfig.toml':
-        '[install]\nlinker = "hoisted"\n\n[test]\npathIgnorePatterns = ["scripts/transcription/mutants/**"]\n',
+        '[install]\nlinker = "hoisted"\n\n[test]\npathIgnorePatterns = ["scripts/conformance/mutants/**"]\n',
     };
     for (const [rel, content] of Object.entries(files)) {
       writeFileSync(join(root, rel), content);
     }
 
     pruneTemplate(root, {
-      deletePaths: ['scripts/transcription/'],
+      deletePaths: ['scripts/conformance/'],
       ciSteps: ['lint:coverage', 'conformance:bun'],
       packageScripts: ['conformance'],
       workflowJobs: ['conformance'],
@@ -424,7 +419,7 @@ describe('pruneTemplate 配置族 mutants 路径与 release.yml 注释同步清�
       'bunfig.toml',
     ]) {
       expect(readFileSync(join(root, rel), 'utf8'), rel).not.toContain(
-        'scripts/transcription/',
+        'scripts/conformance/',
       );
     }
     expect(readFileSync(join(root, 'bunfig.toml'), 'utf8')).not.toContain(
@@ -443,10 +438,10 @@ describe('pruneTemplate 配置族 mutants 路径与 release.yml 注释同步清�
     const root = setupCiFixture();
     writeFileSync(
       join(root, 'bunfig.toml'),
-      '[test]\ntimeout = 5000\npathIgnorePatterns = ["fixtures/**", "scripts/transcription/mutants/**"]\n',
+      '[test]\ntimeout = 5000\npathIgnorePatterns = ["fixtures/**", "scripts/conformance/mutants/**"]\n',
     );
     pruneTemplate(root, {
-      deletePaths: ['scripts/transcription/'],
+      deletePaths: ['scripts/conformance/'],
       ciSteps: [],
       packageScripts: [],
     });
@@ -454,7 +449,7 @@ describe('pruneTemplate 配置族 mutants 路径与 release.yml 注释同步清�
     expect(bunfig).toContain('[test]');
     expect(bunfig).toContain('timeout = 5000');
     expect(bunfig).toContain('pathIgnorePatterns = ["fixtures/**"]');
-    expect(bunfig).not.toContain('scripts/transcription/');
+    expect(bunfig).not.toContain('scripts/conformance/');
   });
 });
 
@@ -472,7 +467,7 @@ describe('pruneTemplate 设计文档索引 tech-debt.md 联动裁剪 (R2-3 #4)',
 
     const stdRoot = setupDesigns(readme3Col);
     pruneTemplate(stdRoot, {
-      deletePaths: ['scripts/transcription/'],
+      deletePaths: ['scripts/conformance/'],
       ciSteps: ['lint:coverage', 'conformance:bun'],
       packageScripts: ['conformance'],
     });
@@ -483,7 +478,7 @@ describe('pruneTemplate 设计文档索引 tech-debt.md 联动裁剪 (R2-3 #4)',
 
     const coreRoot = setupDesigns(readme3Col);
     pruneTemplate(coreRoot, {
-      deletePaths: ['scripts/transcription/', 'docs/designs/tech-debt.md'],
+      deletePaths: ['scripts/conformance/', 'docs/designs/tech-debt.md'],
       ciSteps: ['lint:coverage', 'conformance:bun'],
       packageScripts: ['conformance'],
     });

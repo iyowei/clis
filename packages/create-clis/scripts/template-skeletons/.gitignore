@@ -20,4 +20,4 @@ Thumbs.db
 package-lock.json
 *.modified
 *.deleted
-scripts/transcription/mutants/gen-*/
+scripts/conformance/mutants/gen-*/

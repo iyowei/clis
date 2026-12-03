@@ -46,6 +46,6 @@
   "ignorePatterns": [
     "**/dist/**",
     "**/node_modules/**",
-    "scripts/transcription/mutants/**"
+    "scripts/conformance/mutants/**"
   ]
 }

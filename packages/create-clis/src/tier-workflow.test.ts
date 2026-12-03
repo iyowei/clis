@@ -173,9 +173,9 @@ describe('pruneTemplate workflow 校验与 codeChars 词法边界 (CREATE-P0-5)'
   test('codeChars 正确处理模板插值嵌套与正则字面量, resolveConformanceCliSrc 摘除不耦合中文 JSDoc', () => {
     const root = makeTmpRoot('create-clis-lexer-');
     createdRoots.push(root);
-    mkdirSync(join(root, 'scripts/transcription'), { recursive: true });
+    mkdirSync(join(root, 'scripts/conformance'), { recursive: true });
     writeFileSync(
-      join(root, 'scripts/transcription/run-conformance.ts'),
+      join(root, 'scripts/conformance/run-conformance.ts'),
       '// stub\n',
     );
     const ciSource = [
@@ -193,7 +193,7 @@ describe('pruneTemplate workflow 校验与 codeChars 词法边界 (CREATE-P0-5)'
       "  build: { command: 'bun', args: ['run', 'build'] },",
       "  'conformance:bun': {",
       "    command: 'bun',",
-      "    args: () => ['scripts/transcription/run-conformance.ts', `${resolveConformanceCliSrc()}`],",
+      "    args: () => ['scripts/conformance/run-conformance.ts', `${resolveConformanceCliSrc()}`],",
       '  },',
       '};',
       '',
@@ -206,7 +206,7 @@ describe('pruneTemplate workflow 校验与 codeChars 词法边界 (CREATE-P0-5)'
     writeFileSync(join(root, 'scripts/ci.ts'), ciSource);
 
     pruneTemplate(root, {
-      deletePaths: ['scripts/transcription/'],
+      deletePaths: ['scripts/conformance/'],
       ciSteps: ['conformance:bun'],
       packageScripts: [],
     });

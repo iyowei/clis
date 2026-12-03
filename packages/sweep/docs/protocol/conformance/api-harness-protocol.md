@@ -2,11 +2,11 @@
 
 > 用途: 定义「把被测 API 变成黑盒可执行命令」的契约: api 用例 (语料里 `kind: "api"` 的那些) 靠这份协议调用任意语言的实现, 验收行为是否等价。跟 CLI 用例「被测命令是参数」是一个道理: harness 只是一条可执行命令, 验收器 (`run-conformance.ts`) 零改动就能验收新语言的实现。
 > 权威: 字段语义以 [`corpus.schema.json`](corpus.schema.json) 为准; 本文件是协议的规范正文, 管指令 / 输出 / 探针 / 实现者契约四个部分; 决策依据见 [ADR 0008](../../adrs/0008-transcription-kit.md) 与「转写双面覆盖」设计。
-> 参考实现: `scripts/transcription/api-harness.ts` (TypeScript); 被测方也可以自己写一份等价的 harness, 唯一的约束就是这份协议。
+> 参考实现: `scripts/conformance/api-harness.ts` (TypeScript); 被测方也可以自己写一份等价的 harness, 唯一的约束就是这份协议。
 
 ## 1. 定位与调用形态
 
-- harness 就是一条可执行命令: 不带参数, 从 **stdin** 读入调用指令 JSON, 把结果 JSON 写到 **stdout** (本仓参考实现 `scripts/transcription/api-harness.ts` 额外支持可选 `--product <dir>` 供多产品自动发现传入, 独立目标语言实现保持无参启动即可)。
+- harness 就是一条可执行命令: 不带参数, 从 **stdin** 读入调用指令 JSON, 把结果 JSON 写到 **stdout** (本仓参考实现 `scripts/conformance/api-harness.ts` 额外支持可选 `--product <dir>` 供多产品自动发现传入, 独立目标语言实现保持无参启动即可)。
 - 运行环境和 CLI 用例一样: 验收器启动它时, 环境变量只给最小白名单, 工作目录设为 fixture 目录 (用例自己的增量见 `env` 字段)。
 - 双运行时要求: bun 与 node (≥ 22.18, 类型剥离直接跑) 都要能跑, 跟套件其余部分的双运行时纪律一致。
 
@@ -37,7 +37,7 @@
 
 ### 2.1 批量扩展 (可选, 供差分模糊测试加速)
 
-在差分模糊测试 (`scripts/transcription/run-diff-fuzz.ts`) 场景下, 单次启动执行数百组纯函数调用时, harness 可选支持在 stdin 顶层接收 `batch` 数组:
+在差分模糊测试 (`scripts/conformance/run-diff-fuzz.ts`) 场景下, 单次启动执行数百组纯函数调用时, harness 可选支持在 stdin 顶层接收 `batch` 数组:
 
 ```json
 {

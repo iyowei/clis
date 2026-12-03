@@ -264,7 +264,7 @@ async function runHooks(
  *                     vocabulary: { name: 'my-tool', ..., binName: 'my-tool' }, tier: 'core',
  *                     original: ORIGINAL, hooks: { gitInit: fn } }
  * Step 1: assertTargetAvailable('/work/my-tool') -> cpSync 快照 -> restoreCarrierNames (_gitignore/_npmrc 还原)
- * Step 2: pruneTemplate(core) 删 transcription/、tech-debt.md、lint-dependency-direction.{ts,test.ts},
+ * Step 2: pruneTemplate(core) 删 conformance/、tech-debt.md、lint-dependency-direction.{ts,test.ts},
  *         同步摘除 ci.ts 的 conformance 与 lint:deps 步骤、根 package.json 的 conformance 脚本与 workflow 的 conformance job
  * Step 3: substituteVocabulary 代入用户词汇 -> formatTree 跑 prettier -> assertNoResidual 零残留自检
  * Step 4: runHooks 执行 gitInit -> executed = ['git init']

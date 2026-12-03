@@ -108,8 +108,8 @@ export const verifyCoreScopedProject = (
   if (!verifyCarrierRestored(target)) return false;
 
   for (const removed of [
-    'scripts/transcription',
-    'docs/transcription',
+    'scripts/conformance',
+    'docs/conformance',
     `packages/${coreProjectName}/docs`,
     'docs/designs/tech-debt.md',
     'scripts/lint-dependency-direction.ts',
