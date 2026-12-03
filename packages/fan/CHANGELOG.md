@@ -1,3 +1,10 @@
+## @iyowei/fan [1.5.1](https://github.com/iyowei/clis/compare/@iyowei/fan@1.5.0...@iyowei/fan@1.5.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* 加固 fan 提权持久化、守护进程容错与 Xcode CLT 检测 ([531ad0d](https://github.com/iyowei/clis/commit/531ad0d87760a63f594ad1f2e03e2fb01ed99a0a))
+
 # @iyowei/fan [1.5.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.4.0...@iyowei/fan@1.5.0) (2026-12-02)
 
 
