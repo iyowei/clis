@@ -1,3 +1,11 @@
+## @iyowei/fan-cli [1.11.1](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.11.0...@iyowei/fan-cli@1.11.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* 加固 fan 提权持久化、守护进程容错与 Xcode CLT 检测 ([531ad0d](https://github.com/iyowei/clis/commit/531ad0d87760a63f594ad1f2e03e2fb01ed99a0a))
+* 加固一键安装脚本与 cli-updater 解压校验并清除示例硬编码代理 ([5d92696](https://github.com/iyowei/clis/commit/5d926965f6a53912845193d2c27b2bc211f07d7c))
+
 # @iyowei/fan-cli [1.11.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.10.0...@iyowei/fan-cli@1.11.0) (2026-12-02)
 
 
