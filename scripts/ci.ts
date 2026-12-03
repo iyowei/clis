@@ -107,6 +107,12 @@ const STEPS: Readonly<Record<string, Step>> = {
     parallel: true,
     whenExists: 'tools.manifest.json',
   },
+  'lint:c': {
+    command: 'bun',
+    args: ['scripts/lint-native-c.ts', '--check'],
+    parallel: true,
+    whenExists: 'scripts/lint-native-c.ts',
+  },
   'lint:backups': {
     command: 'bun',
     args: ['scripts/lint-stray-backups.ts'],
@@ -143,6 +149,7 @@ const VERIFY_GROUP: readonly string[] = [
   'lint:deps',
   'lint:cli',
   'lint:tools',
+  'lint:c',
   'lint:backups',
   'lint:platform',
   'lint:lockfile',
@@ -161,6 +168,7 @@ const VERIFY_MACOS_GROUP: readonly string[] = [
   'build',
   'test',
   'smoke:install',
+  'lint:c',
 ];
 
 /** 跑一步串行步骤 (stdio 透传), 失败即携其退出码终止 */

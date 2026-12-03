@@ -37,6 +37,13 @@ pre-commit:
       run: bun fmt --log-level=error --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
 
+    # 原生 C11 (仅仓内存在 scripts/lint-native-c.ts 时触发, 脚手架新仓自动跳过)
+    fmt-c:
+      glob: '*.{c,h}'
+      run: >-
+        bun -e "import { existsSync } from 'node:fs'; import { spawnSync } from 'node:child_process'; if (existsSync('scripts/lint-native-c.ts')) process.exit(spawnSync('bun', ['scripts/lint-native-c.ts', '--format'], { stdio: 'inherit' }).status ?? 1);"
+      stage_fixed: true
+
 pre-push:
   parallel: false
   commands:
