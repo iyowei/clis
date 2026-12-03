@@ -13,7 +13,7 @@
 按包是否已经在 npm 上存在过, 分两条路径:
 
 - **路径 A (日常迭代发布)**: 包已发过至少一版 (如已发过 `1.0.0` 且 Trusted Publisher 已对齐 `iyowei/clis`), 只需按 Conventional Commits 提交并推送 `main`, 批准 GitHub Actions 即可。
-- **路径 B (新包或双包首次公开发布)**: 包从未发上 npm (`npm view <pkg>` 返回 `E404`)。由于 npm 不允许对尚不存在的包预登记 Trusted Publisher, 且 `semantic-release` 首次发布固定取 `1.0.0`, 必须先手工发一次 `0.0.0-stage` 起步版 + 登记 Trusted Publisher, 再交由自动链发出正式 `1.0.0`。
+- **路径 B (新包或双包首次公开发布)**: 包从未发上 npm (`npm view <pkg>` 返回 `E404`)。由于 npm 不允许对尚不存在的包预登记 Trusted Publisher, 且 `semantic-release` 首次发布固定取 `1.0.0`, 必须先手工发一次 `0.0.1-stage` 起步版 + 登记 Trusted Publisher, 再交由自动链发出正式 `1.0.0`。
 
 > **重要**: `@iyowei/cli-updater` 这类标有 `"private": true` 与 `"clisRole": "shared-lib"` 的仓内私有共享库永远不走本指南, 不得移除 `"private": true`。
 
@@ -103,11 +103,11 @@ npm whoami --registry=https://registry.npmjs.org/
 
 > 说明: npm CLI 默认官方源域名就是 `https://registry.npmjs.org/` (`www.npmjs.com` 是网页站点域名)。各包 `publishConfig.registry` 与 [npm-trust-guard.ts](../scripts/npm-trust-guard.ts) 的 OIDC audience 均绑定 `registry.npmjs.org`, 请直接按该地址登录。
 
-### 4.4 通过临时干净 Worktree 发布 `0.0.0-stage` 起步版
+### 4.4 通过临时干净 Worktree 发布 `0.0.1-stage` 起步版
 
 为什么必须这样做:
 
-- `semantic-release` 首次发布固定发布 `1.0.0` (不支持自定义起始版本)。如果人工先发 `1.0.0` 且不打 tag, 自动链会因 npm 拒绝覆盖已发布的 `1.0.0` 而失败; 如果先发 `0.0.0-stage` 到 `stage` dist-tag, 既让包名在 npm 上建档成功, 又不会占用 `1.0.0` 与 `latest`!
+- `semantic-release` 首次发布固定发布 `1.0.0` (不支持自定义起始版本)。如果人工先发 `1.0.0` 且不打 tag, 自动链会因 npm 拒绝覆盖已发布的 `1.0.0` 而失败; 如果先发 `0.0.1-stage` 到 `stage` dist-tag, 既让包名在 npm 上建档成功, 又不会占用 `1.0.0`! (注意: npm 异步首发审核管道会在后台自动占用 `0.0.0-stage` 作为内部占位版本, 手工提交 `0.0.0-stage` 会被 `E403 You cannot publish using the version: 0.0.0-stage` 拒绝, 故起步版须用 `0.0.1-stage`; 首次发布返回 `202 Accepted` 后约需 1~3 分钟异步审核完成才可登记 Trusted Publisher。)
 - 各包的 `prepublishOnly` 会执行 `verify:release`, 严格要求当前 git 工作树彻底干净且 `dist/manifest.json` 与当前 `HEAD` 一致。直接在 `main` 临时改版本号会导致工作树变脏被拒发, 改用临时分离 `worktree` 最稳妥:
 
 ```shell
@@ -116,17 +116,17 @@ git worktree add --detach /tmp/clis-stage HEAD
 cd /tmp/clis-stage
 bun install --frozen-lockfile
 
-# 2. 仅在该临时 worktree 中把待首发包的 version 改为 0.0.0-stage 并做本地临时提交
+# 2. 仅在该临时 worktree 中把待首发包的 version 改为 0.0.1-stage 并做本地临时提交
 #    以 <pkg1> 与 <pkg2> 替换为实际包目录, 例如 packages/fan 与 packages/fan-cli
 node -e '
 const fs = require("node:fs");
 for (const p of ["packages/<api-pkg>/package.json", "packages/<cli-pkg>/package.json"]) {
   const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
-  pkg.version = "0.0.0-stage";
+  pkg.version = "0.0.1-stage";
   fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
 }
 '
-git commit -am "chore: temp 0.0.0-stage bootstrap"
+git commit -am "chore: temp 0.0.1-stage bootstrap"
 
 # 3. 依次发布起步版 (触发各自 prepublishOnly 全套验证), 不打任何 git tag
 (cd packages/<api-pkg> && npm publish --tag stage --access public --registry=https://registry.npmjs.org/)
@@ -137,7 +137,7 @@ cd /Users/iyowei/workspace/self/development/clis
 git worktree remove --force /tmp/clis-stage
 ```
 
-> 切勿在 git 仓库为 `0.0.0-stage` 创建或推送任何 git tag (`docs/development.md` §发布 已验证补 tag 交接会干扰版本计算)。
+> 切勿在 git 仓库为 `0.0.1-stage` 创建或推送任何 git tag (`docs/development.md` §发布 已验证补 tag 交接会干扰版本计算)。
 
 ### 4.5 登记 npm Trusted Publisher (OIDC)
 
@@ -189,7 +189,8 @@ npm view @iyowei/<cli-pkg> version dist-tags --registry=https://registry.npmjs.o
 
 | 现象 / 报错                                       | 真因                                                                                         | 处置方式                                                                                                                                      |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm trust github` 报 404                         | 目标包名还从未在 npm 发布过                                                                  | 先按 `4.4` 发一版 `0.0.0-stage` 再执行 `npm trust github`                                                                                     |
+| `npm trust github` 报 404                         | 目标包名还从未在 npm 发布过或刚发完仍在异步审核中                                            | 先按 `4.4` 发一版 `0.0.1-stage` 并等 1~3 分钟异步审核完成后再执行 `npm trust github`                                                          |
+| `npm publish` 报 `E403 ... version: 0.0.0-stage`  | npm 异步首发审核管道将 `0.0.0-stage` 保留为内部占位版本                                      | 改用 `0.0.1-stage` 发布到 `--tag stage` (见 `4.4`)                                                                                            |
 | `verify:release` 拒发: `工作树不干净` / 摘要不符  | 工作区有未提交改动或 `dist/manifest.json` 指向旧 commit                                      | 保证发布前所有改动已提交, 或使用 `4.4` 临时干净 `worktree` 方案                                                                               |
 | `npm adduser` 后 `npm publish` 仍报 `ENEEDAUTH`   | 登录时的 `--registry` 与包 `publishConfig.registry` 域名不一致 (`.com`/`.org`)               | 统一使用 `--registry=https://registry.npmjs.org/` 登录并确认 `~/.npmrc` 存在对应条目                                                          |
 | `release` job 报 `npm-trust` 失败或 `ENONPMTOKEN` | 仓库改名、workflow 文件名或 `environment` 与 npm 侧登记不一致, 或漏配包登记                  | 在本机跑 `bun scripts/npm-trust-guard.ts check` 查看差异, 或按提示跑 `bun scripts/npm-trust-guard.ts fix` 修复                                |
