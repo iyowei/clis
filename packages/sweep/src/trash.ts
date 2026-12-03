@@ -18,7 +18,32 @@ import {
   writeFile as fsWriteFile,
 } from 'node:fs/promises';
 import { homedir as osHomedir } from 'node:os';
-import { basename, isAbsolute, join, win32 } from 'node:path';
+import { join, win32 } from 'node:path';
+
+import {
+  encodeXdgTrashPath as encodeXdgTrashPathImpl,
+  formatTrashDeletionDate as formatTrashDeletionDateImpl,
+  resolveXdgTrashDir as resolveXdgTrashDirImpl,
+  trashLinuxXdg,
+} from './trash-linux.ts';
+
+/** 解析 Linux FreeDesktop XDG 回收站目录 */
+export function resolveXdgTrashDir(
+  env: Record<string, string | undefined> = process.env,
+  home: string = osHomedir(),
+): string {
+  return resolveXdgTrashDirImpl(env, home);
+}
+
+/** 格式化 FreeDesktop `.trashinfo` `DeletionDate` (`YYYY-MM-DDTHH:MM:SS`) */
+export function formatTrashDeletionDate(date: Date = new Date()): string {
+  return formatTrashDeletionDateImpl(date);
+}
+
+/** 按 RFC 3986 / FreeDesktop Trash 1.0 规范对 `.trashinfo` 的 `Path=` 做百分号编码 */
+export function encodeXdgTrashPath(absPath: string): string {
+  return encodeXdgTrashPathImpl(absPath);
+}
 
 /** Windows Shell / VisualBasic FileSystem 的传统 MAX_PATH 上限 (含末尾 NUL 对应 >= 260 拦截) */
 export const WIN32_TRASH_MAX_PATH = 260;
@@ -69,6 +94,7 @@ export interface TrashDeps {
   writeFile?: typeof fsWriteFile;
   rename?: typeof fsRename;
   unlink?: typeof fsUnlink;
+  getuid?: () => number;
 }
 
 export const defaultExecFile: TrashExecFn = (file, args, env) =>
@@ -121,35 +147,6 @@ function failTrash(
   };
 }
 
-/** 按 Freedesktop Trash Specification 1.0 对路径做 RFC 2396 URI 编码 (保留 `/`) */
-export function encodeXdgTrashPath(targetPath: string): string {
-  return targetPath
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
-}
-
-/** 格式化 XDG `.trashinfo` 规定的本地 DeletionDate (`YYYY-MM-DDTHH:MM:SS`) */
-export function formatTrashDeletionDate(date: Date): string {
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-  );
-}
-
-/** 解析 Linux XDG Trash 根目录 (`$XDG_DATA_HOME/Trash`, 缺省 `~/.local/share/Trash`) */
-export function resolveXdgTrashDir(
-  env: NodeJS.ProcessEnv,
-  home: string,
-): string {
-  const xdg = env.XDG_DATA_HOME?.trim();
-  if (xdg !== undefined && xdg !== '' && isAbsolute(xdg)) {
-    return join(xdg, 'Trash');
-  }
-  return join(home, '.local', 'share', 'Trash');
-}
-
 /** macOS: 优先 `/usr/bin/trash -s`, 旧系统缺失时降级 `/usr/bin/osascript` 通知 Finder (argv 传参防注入) */
 async function trashMacos(
   target: string,
@@ -199,140 +196,120 @@ async function trashMacos(
   return failTrash(target, `osascript Finder: ${reason}`, res.error?.code);
 }
 
-/** Linux: 纯 TS Freedesktop XDG Trash 实现 (`files/` + `info/*.trashinfo` + 原子占位同名冲突处理) */
-async function trashLinuxXdg(
-  target: string,
-  deps: Required<
-    Pick<
-      TrashDeps,
-      | 'env'
-      | 'homedir'
-      | 'now'
-      | 'mkdir'
-      | 'writeFile'
-      | 'rename'
-      | 'unlink'
-      | 'lstat'
-    >
-  >,
-): Promise<TrashOutcome> {
-  // 确认目标存在 (用 lstat 不跟随软链)
-  try {
-    await deps.lstat(target);
-  } catch (error) {
-    const code = (error as { code?: string }).code;
-    return failTrash(target, `目标不可访问 (${code ?? 'UNKNOWN'})`, code);
-  }
-
-  const trashRoot = resolveXdgTrashDir(deps.env, deps.homedir());
-  const filesDir = join(trashRoot, 'files');
-  const infoDir = join(trashRoot, 'info');
-
-  try {
-    await deps.mkdir(filesDir, { recursive: true });
-    await deps.mkdir(infoDir, { recursive: true });
-  } catch (error) {
-    const code = (error as { code?: string }).code;
-    return failTrash(
-      target,
-      `无法创建 XDG 回收站目录 ${trashRoot} (${code ?? (error as Error).message})`,
-      code,
-    );
-  }
-
-  const base = basename(target);
-  const infoContent =
-    '[Trash Info]\n' +
-    `Path=${encodeXdgTrashPath(target)}\n` +
-    `DeletionDate=${formatTrashDeletionDate(deps.now())}\n`;
-
-  let uniqueName: string | null = null;
-  let infoPath: string | null = null;
-
-  for (let attempt = 1; attempt <= 10_000; attempt += 1) {
-    const candidate = attempt === 1 ? base : `${base}.${attempt}`;
-    const candidateInfo = join(infoDir, `${candidate}.trashinfo`);
-    const candidateFile = join(filesDir, candidate);
-
-    // 若 files/ 下已有孤立同名残留, 直接跳过递增序号避免覆盖
-    let fileOccupied = false;
-    try {
-      await deps.lstat(candidateFile);
-      fileOccupied = true;
-    } catch {
-      fileOccupied = false;
-    }
-    if (fileOccupied) continue;
-
-    try {
-      await deps.writeFile(candidateInfo, infoContent, {
-        encoding: 'utf8',
-        flag: 'wx',
-      });
-      uniqueName = candidate;
-      infoPath = candidateInfo;
-      break;
-    } catch (error) {
-      const code = (error as { code?: string }).code;
-      if (code === 'EEXIST') continue;
-      return failTrash(
-        target,
-        `写入 trashinfo 失败 (${code ?? (error as Error).message})`,
-        code,
-      );
-    }
-  }
-
-  if (uniqueName === null || infoPath === null) {
-    return failTrash(target, 'XDG 回收站同名冲突超出重试上限');
-  }
-
-  const destPath = join(filesDir, uniqueName);
-  try {
-    await deps.rename(target, destPath);
-    return { ok: true, target, backend: 'linux-xdg-trash' };
-  } catch (error) {
-    // rename 失败 (如 EXDEV 跨设备 / EACCES): 清理刚占位的空 .trashinfo, 原文件严禁删动!
-    await deps.unlink(infoPath).catch(() => {});
-    const code = (error as { code?: string }).code;
-    const hint =
-      code === 'EXDEV'
-        ? 'EXDEV: 跨文件系统无法原子移入 XDG 回收站'
-        : `${code ?? 'UNKNOWN'}: ${(error as Error).message}`;
-    return failTrash(target, hint, code);
-  }
+interface Win32EntryPlan {
+  path: string;
+  isDir: boolean;
+  originalMode?: number;
 }
 
-/** 递归剥离目标 (文件或目录树, 不跟随符号链接) 的只读属性, 便于 Windows 回收站接收 */
-async function stripReadOnlyAttributes(
+/**
+ * 单遍预扫 Windows 目录树 (不跟随符号链接):
+ * 1) 对根路径及全部深层子路径核验 `< 260` 字符上限, 任一超长即前置阻断且零权限修改;
+ * 2) 收集待剥离只读属性的条目及原始 mode, 便于仅在进入 PowerShell 通道后按需修改并在失败时回滚权限。
+ */
+async function planWindowsTrashTree(
   rootTarget: string,
-  deps: Required<Pick<TrashDeps, 'lstat' | 'readdir' | 'chmod'>>,
-): Promise<void> {
-  const stack: string[] = [rootTarget];
+  deps: Required<Pick<TrashDeps, 'lstat' | 'readdir'>>,
+): Promise<
+  | { ok: true; isDir: boolean; entries: Win32EntryPlan[] }
+  | { ok: false; detail: string; errno?: string }
+> {
+  if (rootTarget.length >= WIN32_TRASH_MAX_PATH) {
+    return {
+      ok: false,
+      detail: `路径长度 ${rootTarget.length} 达到或超过 Windows 回收站 ${WIN32_TRASH_MAX_PATH} 字符限制`,
+      errno: 'ENAMETOOLONG',
+    };
+  }
+
+  let rootStat;
+  try {
+    rootStat = await deps.lstat(rootTarget);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    return {
+      ok: false,
+      detail: `目标不可访问 (${code ?? 'UNKNOWN'})`,
+      errno: code,
+    };
+  }
+
+  const rootIsDir = rootStat.isDirectory();
+  if (rootStat.isSymbolicLink()) {
+    return { ok: true, isDir: false, entries: [] };
+  }
+
+  const joiner = rootTarget.includes('\\') ? win32.join : join;
+  const entries: Win32EntryPlan[] = [
+    {
+      path: rootTarget,
+      isDir: rootIsDir,
+      ...(typeof rootStat.mode === 'number'
+        ? { originalMode: rootStat.mode }
+        : {}),
+    },
+  ];
+  const stack: string[] = rootIsDir ? [rootTarget] : [];
+
   while (stack.length > 0) {
     const current = stack.pop()!;
-    let st;
+    let children;
     try {
-      st = await deps.lstat(current);
+      children = await deps.readdir(current, { withFileTypes: true });
     } catch {
       continue;
     }
-    if (st.isSymbolicLink()) continue;
-    await deps.chmod(current, st.isDirectory() ? 0o777 : 0o666).catch(() => {});
-    if (st.isDirectory()) {
-      let entries;
+    for (const child of children) {
+      if (child.isSymbolicLink()) continue;
+      const childPath = joiner(current, child.name);
+      if (childPath.length >= WIN32_TRASH_MAX_PATH) {
+        return {
+          ok: false,
+          detail: `深层子路径长度 ${childPath.length} 达到或超过 Windows 回收站 ${WIN32_TRASH_MAX_PATH} 字符限制 (${childPath})`,
+          errno: 'ENAMETOOLONG',
+        };
+      }
+      let st;
       try {
-        entries = await deps.readdir(current, { withFileTypes: true });
+        st = await deps.lstat(childPath);
       } catch {
         continue;
       }
-      for (const entry of entries) {
-        if (!entry.isSymbolicLink()) {
-          stack.push(join(current, entry.name));
-        }
-      }
+      if (st.isSymbolicLink()) continue;
+      const childIsDir = st.isDirectory();
+      entries.push({
+        path: childPath,
+        isDir: childIsDir,
+        ...(typeof st.mode === 'number' ? { originalMode: st.mode } : {}),
+      });
+      if (childIsDir) stack.push(childPath);
     }
   }
+
+  return { ok: true, isDir: rootIsDir, entries };
+}
+
+/** 仅对确含只读位 (或桩测试未提供 mode) 的条目剥离只读属性, 并返回已修改记录以便失败时回滚 */
+async function stripReadOnlyPlanned(
+  entries: readonly Win32EntryPlan[],
+  chmod: Required<Pick<TrashDeps, 'chmod'>>['chmod'],
+): Promise<Array<{ path: string; originalMode: number }>> {
+  const mutated: Array<{ path: string; originalMode: number }> = [];
+  for (const item of entries) {
+    const mode = item.originalMode;
+    // mode === undefined 兼容轻量桩测试; 真实 FS 仅在缺少写权限位时才 chmod, 避免无谓改权
+    const needsChmod = mode === undefined || Math.floor(mode / 0o200) % 2 === 0;
+    if (!needsChmod) continue;
+    try {
+      await chmod(item.path, item.isDir ? 0o777 : 0o666);
+      if (mode !== undefined) {
+        mutated.push({ path: item.path, originalMode: mode % 0o10000 });
+      }
+    } catch {
+      // 忽略单条 chmod 失败, 交由后续回收站通道判定
+    }
+  }
+  return mutated;
 }
 
 /** 解析 Windows 系统 PowerShell 绝对路径 (避免裸名从被扫 cwd 劫持) */
@@ -353,8 +330,8 @@ export function resolveWindowsPowerShell(
 }
 
 /**
- * Windows: 超 260 字符路径前置拦截 + 剥离 Read-Only + PowerShell 调用 Microsoft.VisualBasic.FileIO.FileSystem。
- * 注意: 本分支未在 Windows 宿主机真机实测, 须依赖桩/逻辑测试覆盖并在交付说明显式标注。
+ * Windows: 全树深层 < 260 字符前置拦截 + PowerShell 存在性校验 + 最小化剥离 Read-Only (失败回滚原权限)
+ * + PowerShell 调用 Microsoft.VisualBasic.FileIO.FileSystem 移入回收站。
  */
 async function trashWindows(
   target: string,
@@ -365,21 +342,9 @@ async function trashWindows(
     >
   >,
 ): Promise<TrashOutcome> {
-  if (target.length >= WIN32_TRASH_MAX_PATH) {
-    return failTrash(
-      target,
-      `路径长度 ${target.length} 达到或超过 Windows 回收站 ${WIN32_TRASH_MAX_PATH} 字符限制`,
-      'ENAMETOOLONG',
-    );
-  }
-
-  let isDir = false;
-  try {
-    const st = await deps.lstat(target);
-    isDir = st.isDirectory();
-  } catch (error) {
-    const code = (error as { code?: string }).code;
-    return failTrash(target, `目标不可访问 (${code ?? 'UNKNOWN'})`, code);
+  const planned = await planWindowsTrashTree(target, deps);
+  if (!planned.ok) {
+    return failTrash(target, planned.detail, planned.errno);
   }
 
   const psBin = resolveWindowsPowerShell(deps.env, deps.existsSync);
@@ -391,9 +356,9 @@ async function trashWindows(
     );
   }
 
-  await stripReadOnlyAttributes(target, deps);
+  const mutated = await stripReadOnlyPlanned(planned.entries, deps.chmod);
 
-  const method = isDir ? 'DeleteDirectory' : 'DeleteFile';
+  const method = planned.isDir ? 'DeleteDirectory' : 'DeleteFile';
   const command =
     'Add-Type -AssemblyName Microsoft.VisualBasic; ' +
     `[Microsoft.VisualBasic.FileIO.FileSystem]::${method}(` +
@@ -406,6 +371,11 @@ async function trashWindows(
   );
   if (res.code === 0 && res.error === undefined) {
     return { ok: true, target, backend: 'win32-powershell-vb' };
+  }
+  // 回收站失败时尽力恢复此前被放宽写权限的条目, 维持磁盘原态
+  for (let i = mutated.length - 1; i >= 0; i -= 1) {
+    const rec = mutated[i]!;
+    await deps.chmod(rec.path, rec.originalMode).catch(() => {});
   }
   const reason =
     res.stderr.trim() || res.error?.message || `退出码 ${String(res.code)}`;
@@ -452,6 +422,7 @@ export async function moveToTrash(
     writeFile: injected.writeFile ?? fsWriteFile,
     rename: injected.rename ?? fsRename,
     unlink: injected.unlink ?? fsUnlink,
+    getuid: injected.getuid ?? (() => process.getuid?.() ?? -1),
   };
 
   if (platform === 'darwin') {

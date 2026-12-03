@@ -17,13 +17,13 @@
     "src/delete-review.ts",
     "src/fixtures.ts",
     "src/guard-device.ts",
-    "src/runtime.ts",
     "src/scan-match.ts",
     "src/scan-native.ts",
     "src/scan-prune.ts",
     "src/scan-roots.ts",
     "src/size-du-parse.ts",
     "src/stale.ts",
-    "src/sweep-options.ts"
+    "src/sweep-options.ts",
+    "src/trash-linux.ts"
   ]
 }

@@ -75,7 +75,7 @@
 | `src/delete.ts`                                               | API 包          | 改动 (失败结构化)                                                                                                     |
 | `src/skip.ts`                                                 | API 包          | 改动 (入参与 `RenderEntry` 解耦, `suspect` 改必填, 新增构造器, 见 §5.2)                                               |
 | `src/presets.ts` / `src/rules.ts`                             | API 主包        | 新增 (6 大内置锚定预设注册表、自定义规则安全校验与简单通配编译器, ADR 0022)                                           |
-| `src/trash.ts`                                                | API 主包        | 新增 (零第三方依赖三端回收站通道与失败不强删铁律, ADR 0023)                                                           |
+| `src/trash.ts` / `src/trash-linux.ts`                         | API 主包        | 新增 (零第三方依赖三端回收站通道、Linux 跨挂载点 FreeDesktop 1.0 支持与失败不强删铁律, ADR 0023)                      |
 | `src/config.ts` / `src/config-validate.ts` / `src/migrate.ts` | API 主包        | 升级 (配置 v2、32 项三端默认排除护栏与无损 `v1→v2` 迁移原语; 编排层不自动调用, ADR 0022)                              |
 | `src/types.ts` / `src/codes.ts` / `src/errors.ts`             | API 主包        | 演进 (增补 `CleanupAction` / `EntryKind` / `PresetName` / `HitSource` / `trashed` 与新错误码)                         |
 | `src/render.ts` / `src/config-summary.ts` / `src/progress.ts` | CLI 薄壳包      | 视觉渲染、模板化配置摘要与 `stderr` TTY 进度留 CLI; `formatBytes` / `sanitizeLine` / `sanitizeOutputLine` 归 API 主包 |
@@ -83,8 +83,7 @@
 | `src/cli.ts` 的 `sweep()` 私有编排 (575 至 679 行)            | API 包 (编排层) | 新增 (提升为 `createSweeper(...).plan()` / `.run()`)                                                                  |
 | `src/cli.ts` 的私有 `trustRoots()`                            | API 包          | 新增 (提升为 `toTrustRoots`, 逻辑逐字不动)                                                                            |
 | `src/cli.ts` 的 `toEntries` 前半 (hits + size → 逐条状态)     | API 包          | 新增 (提升为 `toSkipCandidates` 与编排层的条目构造, 见 §7.8)                                                          |
-| `src/cli.ts` 的 `parseArgs` / `collectNameNotes` / 退出码判定 | CLI 包          | 复用 (参数解析与相关文案都归 CLI)                                                                                     |
-| `src/runtime.ts`                                              | API 包内部依赖  | 不导出 (属实现细节; 生产链路已无使用方, 现仅自测引用; 调用方想要运行时自述, 自己取一行 `process.versions` 即可)       |
+| `src/cli.ts` 的 `parseArgs` / `collectNameNotes` / 退出码判定 | CLI 包          | 复用 (参数解析与相关文案都归 CLI; 早期 `src/runtime.ts` 已随双运行时统一至 `node:` 标准 API 后移除)                   |
 
 ### 2.2 原语层 (一): 读侧
 

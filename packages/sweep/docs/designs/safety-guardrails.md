@@ -3,7 +3,7 @@
 > 定位: 面向想深挖的用户与未来维护者的参考文档, 完整记录这套工具的安全防护保障点与内部账目。
 > 与 CLI 包 README 的关系: CLI 包 README 的安全防护节从本文裁剪而来 (挑出分量重的条目, 写成面向用户的功能细节); 本文是全量版。
 > 权威: 行为语义以包级设计文档 (`packages/sweep/docs/designs/` 与 `packages/sweep-cli/docs/designs/`)、包级 ADR (`0001..0004` / `0007..0008` / `0021..0024`) 与 `packages/sweep/docs/protocol/behavior-contract.md` 的编号条款为准; 本文是面向读者的一份整理稿, 依据都在写作时对照实现核验过。
-> 路径约定: 下文「依据」中的 `src/xxx.ts` 为简写。归属 CLI 包 (`packages/sweep-cli/src/`) 的是 `cli.ts` / `cli-commands.ts` / `args.ts` / `render.ts` / `config-summary.ts` / `progress.ts` / `help.ts` / `init.ts` / `init-io.ts` / `migrate-cli.ts` / `outcome.ts`; 其余 (`guard.ts` / `guard-device.ts` / `scan-parallel.ts` / `scan-match.ts` / `scan-roots.ts` / `presets.ts` / `rules.ts` / `trash.ts` / `delete.ts` / `delete-review.ts` / `config.ts` / `config-validate.ts` / `migrate.ts` / `size-du.ts` / `size.ts` / `size-js.ts` / `skip.ts` / `classify.ts` / `stale.ts` / `summary.ts` / `types.ts` / `codes.ts` / `errors.ts` / `scan.ts` / `runtime.ts` / `display.ts` / `sweep.ts`) 归 API 主包 (`packages/sweep/src/`)。
+> 路径约定: 下文「依据」中的 `src/xxx.ts` 为简写。归属 CLI 包 (`packages/sweep-cli/src/`) 的是 `cli.ts` / `cli-commands.ts` / `args.ts` / `render.ts` / `config-summary.ts` / `progress.ts` / `help.ts` / `init.ts` / `init-io.ts` / `migrate-cli.ts` / `outcome.ts`; 其余 (`guard.ts` / `guard-device.ts` / `scan-parallel.ts` / `scan-match.ts` / `scan-roots.ts` / `presets.ts` / `rules.ts` / `trash.ts` / `trash-linux.ts` / `delete.ts` / `delete-review.ts` / `config.ts` / `config-validate.ts` / `migrate.ts` / `size-du.ts` / `size.ts` / `size-js.ts` / `skip.ts` / `classify.ts` / `stale.ts` / `summary.ts` / `types.ts` / `codes.ts` / `errors.ts` / `scan.ts` / `display.ts` / `sweep.ts`) 归 API 主包 (`packages/sweep/src/`)。
 
 ## 目录
 

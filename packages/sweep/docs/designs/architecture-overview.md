@@ -49,11 +49,11 @@ packages/sweep/src/
   size.ts → size-{du,js}.ts            门面与多实现候选层
   classify.ts / guard.ts / guard-device.ts / skip.ts / stale.ts
                                        语义闸、泛化五不变量、设备边界与跳过集册
-  trash.ts / delete.ts / delete-review.ts
-                                       零依赖三端回收站 (失败不强删) 与 4 路并发复核删除
+  trash.ts / trash-linux.ts / delete.ts / delete-review.ts
+                                       零依赖三端回收站 (含 Linux 跨挂载点与失败不强删) 与 4 路并发复核删除
 ```
 
-每层只解决一个问题。编排层解决「流程怎么串」; 门面层 (`scan.ts` / `size.ts`) 解决「对外暴露哪个胜出候选」; 候选层解决「同一接口由哪种算法落地」; 工序模块 (`presets.ts` / `rules.ts` / `guard.ts` / `trash.ts` / `migrate.ts` 等) 各自收口一项正交职责, 彼此间只在必要处共享单源原语 (例如扫描与安全闸共用 `guard.ts` 的 `dedupeKey`, 确保同一路径在不同大小写或符号链接写法下两处结论绝不打架)。早期的双运行时差异适配层 `runtime.ts` 在实测 Bun 与 Node 对 `node:` 标准 API 行为一致后已退出生产链路, 仅保留供兼容性自测。
+每层只解决一个问题。编排层解决「流程怎么串」; 门面层 (`scan.ts` / `size.ts`) 解决「对外暴露哪个胜出候选」; 候选层解决「同一接口由哪种算法落地」; 工序模块 (`presets.ts` / `rules.ts` / `guard.ts` / `trash.ts` / `migrate.ts` 等) 各自收口一项正交职责, 彼此间只在必要处共享单源原语 (例如扫描与安全闸共用 `guard.ts` 的 `dedupeKey`, 确保同一路径在不同大小写或符号链接写法下两处结论绝不打架)。早期的双运行时差异适配层在实测 Bun 与 Node 对 `node:` 标准 API 行为一致后已彻底移除。
 
 ## 候选制: 由数据裁定
 

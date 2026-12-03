@@ -26,7 +26,6 @@ const INTERNAL_DTS_FILES: readonly string[] = [
   'config-validate.d.ts',
   'delete-review.d.ts',
   'guard-device.d.ts',
-  'runtime.d.ts',
   'scan-match.d.ts',
   'scan-native.d.ts',
   'scan-parallel.d.ts',
@@ -37,6 +36,7 @@ const INTERNAL_DTS_FILES: readonly string[] = [
   'size-js.d.ts',
   'stale.d.ts',
   'sweep-options.d.ts',
+  'trash-linux.d.ts',
 ];
 
 /** 递归收集目录下全部 .d.ts 文件的绝对路径 */

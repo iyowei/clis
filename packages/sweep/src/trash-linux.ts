@@ -1,0 +1,279 @@
+/**
+ * Linux Freedesktop.org Trash Specification 1.0 实现 (内部模块, 由 `trash.ts` 委托):
+ * - 优先尝试用户主回收站 (`$XDG_DATA_HOME/Trash` 或 `~/.local/share/Trash`), `Path=` 写绝对路径;
+ * - 若因跨挂载点/独立数据盘返回 `EXDEV`, 沿父目录向上定位 `$topdir` 挂载根,
+ *   按规范依次尝试 `$topdir/.Trash/$uid` (要求已存在、非软链、置 sticky bit `01000`) 与 `$topdir/.Trash-$uid` (`0700`),
+ *   其中 `.trashinfo` 的 `Path=` 按规范记为相对 `$topdir` 的编码路径;
+ * - 任何路径失败均清理空 `.trashinfo` 并返回 `TRASH_FAILED`, 绝不触动原文件或降级 `fs.rm`。
+ */
+import type { Stats } from 'node:fs';
+import { basename, dirname, isAbsolute, join, posix } from 'node:path';
+
+import type { TrashDeps, TrashOutcome } from './trash.ts';
+
+/** Linux 通道所需的最小依赖子集 */
+export type LinuxTrashDeps = Required<
+  Pick<
+    TrashDeps,
+    | 'env'
+    | 'homedir'
+    | 'now'
+    | 'mkdir'
+    | 'writeFile'
+    | 'rename'
+    | 'unlink'
+    | 'lstat'
+  >
+> & {
+  getuid: () => number;
+};
+
+/** 按 Freedesktop Trash Specification 1.0 对路径做 RFC 2396 URI 编码 (保留 `/`) */
+export function encodeXdgTrashPath(targetPath: string): string {
+  return targetPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
+/** 格式化 XDG `.trashinfo` 规定的本地 DeletionDate (`YYYY-MM-DDTHH:MM:SS`) */
+export function formatTrashDeletionDate(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  );
+}
+
+/** 解析 Linux XDG Trash 根目录 (`$XDG_DATA_HOME/Trash`, 缺省 `~/.local/share/Trash`) */
+export function resolveXdgTrashDir(
+  env: NodeJS.ProcessEnv,
+  home: string,
+): string {
+  const xdg = env.XDG_DATA_HOME?.trim();
+  if (xdg !== undefined && xdg !== '' && isAbsolute(xdg)) {
+    return join(xdg, 'Trash');
+  }
+  return join(home, '.local', 'share', 'Trash');
+}
+
+function failLinuxTrash(
+  target: string,
+  detail: string,
+  errno?: string,
+): TrashOutcome {
+  return {
+    ok: false,
+    target,
+    code: 'TRASH_FAILED',
+    message: `移入回收站失败 (${detail}) (目标: ${target}; 已保留原文件, 未执行永久删除)`,
+    ...(typeof errno === 'string' && errno !== '' ? { errno } : {}),
+  };
+}
+
+/** 在指定回收站根目录下完成原子 `.trashinfo` 占位与 `rename` 移入 */
+async function moveIntoTrashDir(
+  target: string,
+  trashRoot: string,
+  recordedPath: string,
+  backend: string,
+  deps: LinuxTrashDeps,
+): Promise<TrashOutcome> {
+  const filesDir = join(trashRoot, 'files');
+  const infoDir = join(trashRoot, 'info');
+
+  try {
+    await deps.mkdir(filesDir, { recursive: true });
+    await deps.mkdir(infoDir, { recursive: true });
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    return failLinuxTrash(
+      target,
+      `无法创建 XDG 回收站目录 ${trashRoot} (${code ?? (error as Error).message})`,
+      code,
+    );
+  }
+
+  const base = basename(target);
+  const infoContent =
+    '[Trash Info]\n' +
+    `Path=${encodeXdgTrashPath(recordedPath)}\n` +
+    `DeletionDate=${formatTrashDeletionDate(deps.now())}\n`;
+
+  let uniqueName: string | null = null;
+  let infoPath: string | null = null;
+
+  for (let attempt = 1; attempt <= 10_000; attempt += 1) {
+    const candidate = attempt === 1 ? base : `${base}.${attempt}`;
+    const candidateInfo = join(infoDir, `${candidate}.trashinfo`);
+    const candidateFile = join(filesDir, candidate);
+
+    // 若 files/ 下已有孤立同名残留, 直接跳过递增序号避免覆盖
+    let fileOccupied = false;
+    try {
+      await deps.lstat(candidateFile);
+      fileOccupied = true;
+    } catch {
+      fileOccupied = false;
+    }
+    if (fileOccupied) continue;
+
+    try {
+      await deps.writeFile(candidateInfo, infoContent, {
+        encoding: 'utf8',
+        flag: 'wx',
+      });
+      uniqueName = candidate;
+      infoPath = candidateInfo;
+      break;
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === 'EEXIST') continue;
+      return failLinuxTrash(
+        target,
+        `写入 trashinfo 失败 (${code ?? (error as Error).message})`,
+        code,
+      );
+    }
+  }
+
+  if (uniqueName === null || infoPath === null) {
+    return failLinuxTrash(target, 'XDG 回收站同名冲突超出重试上限');
+  }
+
+  const destPath = join(filesDir, uniqueName);
+  try {
+    await deps.rename(target, destPath);
+    return { ok: true, target, backend };
+  } catch (error) {
+    // rename 失败 (如 EXDEV / EACCES): 清理刚占位的空 .trashinfo, 原文件严禁删动!
+    await deps.unlink(infoPath).catch(() => {});
+    const code = (error as { code?: string }).code;
+    const hint =
+      code === 'EXDEV'
+        ? 'EXDEV: 跨文件系统无法原子移入 XDG 回收站'
+        : `${code ?? 'UNKNOWN'}: ${(error as Error).message}`;
+    return failLinuxTrash(target, hint, code);
+  }
+}
+
+/** 沿目标祖先链定位所在文件系统的挂载点 `$topdir` (若无挂载边界或落回 `/` 返回 null) */
+async function findMountTopDir(
+  target: string,
+  targetDev: number,
+  deps: Pick<LinuxTrashDeps, 'lstat'>,
+): Promise<string | null> {
+  let current = dirname(target);
+  while (true) {
+    const parent = dirname(current);
+    if (parent === current) return null;
+    let parentStat: Stats;
+    try {
+      parentStat = await deps.lstat(parent);
+    } catch {
+      return null;
+    }
+    if (parentStat.dev !== targetDev) {
+      return current;
+    }
+    current = parent;
+  }
+}
+
+/** 按 Freedesktop Trash 1.0 选取 `$topdir` 下的可用回收站目录 (`.Trash/$uid` 优先, 否则 `.Trash-$uid`) */
+async function resolveTopDirTrash(
+  topDir: string,
+  uid: number,
+  deps: Pick<LinuxTrashDeps, 'lstat' | 'mkdir'>,
+): Promise<string | null> {
+  // Method (1): 管理员预建且带 sticky bit 的 $topdir/.Trash/$uid
+  const sharedRoot = join(topDir, '.Trash');
+  try {
+    const st = await deps.lstat(sharedRoot);
+    if (
+      !st.isSymbolicLink() &&
+      st.isDirectory() &&
+      Math.floor(st.mode / 0o1000) % 2 === 1
+    ) {
+      const userSub = join(sharedRoot, String(uid));
+      await deps.mkdir(userSub, { recursive: true, mode: 0o700 });
+      const subStat = await deps.lstat(userSub);
+      if (!subStat.isSymbolicLink() && subStat.isDirectory()) {
+        return userSub;
+      }
+    }
+  } catch {
+    // 管理员共享目录不存在或无权访问, 按规范回退 Method (2)
+  }
+
+  // Method (2): 用户自建 $topdir/.Trash-$uid (0700, 严禁跟随软链)
+  const personalRoot = join(topDir, `.Trash-${uid}`);
+  try {
+    const existing = await deps.lstat(personalRoot);
+    if (existing.isSymbolicLink() || !existing.isDirectory()) return null;
+    return personalRoot;
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'ENOENT') return null;
+  }
+  try {
+    await deps.mkdir(personalRoot, { mode: 0o700 });
+    return personalRoot;
+  } catch {
+    return null;
+  }
+}
+
+/** Linux: 纯 TS Freedesktop XDG Trash 1.0 实现 (含跨挂载点 `$topdir/.Trash-$uid` 回退) */
+export async function trashLinuxXdg(
+  target: string,
+  deps: LinuxTrashDeps,
+): Promise<TrashOutcome> {
+  let targetStat: Stats;
+  try {
+    targetStat = await deps.lstat(target);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    return failLinuxTrash(target, `目标不可访问 (${code ?? 'UNKNOWN'})`, code);
+  }
+
+  const homeTrashRoot = resolveXdgTrashDir(deps.env, deps.homedir());
+  const primary = await moveIntoTrashDir(
+    target,
+    homeTrashRoot,
+    target,
+    'linux-xdg-trash',
+    deps,
+  );
+  if (primary.ok || primary.errno !== 'EXDEV') {
+    return primary;
+  }
+
+  // 跨设备 EXDEV: 遵循 Freedesktop Trash 1.0 尝试目标挂载点的 $topdir 回收站
+  const uid = deps.getuid();
+  if (uid < 0 || typeof targetStat.dev !== 'number') {
+    return primary;
+  }
+  const topDir = await findMountTopDir(target, targetStat.dev, deps);
+  if (topDir === null) {
+    return primary;
+  }
+  const topTrashRoot = await resolveTopDirTrash(topDir, uid, deps);
+  if (topTrashRoot === null) {
+    return primary;
+  }
+  const relPath = posix.relative(
+    topDir.replaceAll('\\', '/'),
+    target.replaceAll('\\', '/'),
+  );
+  if (relPath === '' || relPath.startsWith('..') || relPath.startsWith('/')) {
+    return primary;
+  }
+
+  return moveIntoTrashDir(
+    target,
+    topTrashRoot,
+    relPath,
+    'linux-xdg-trash-topdir',
+    deps,
+  );
+}

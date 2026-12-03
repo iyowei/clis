@@ -7,7 +7,14 @@
  * 2. 100% 无损等价升版: v1 仅映射为 `presets: { node: {} }`, 严禁替用户悄悄激活其余 5 个预设;
  * 3. 含未知字段 / 未来版本 / 结构损坏时一律返回 `state: 'unsupported'`, 绝不静默丢字段 (由 CLI 在非 TTY 下拒跑)。
  */
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname, posix, win32 } from 'node:path';
 
 import type { PresetName } from './codes.ts';
@@ -249,6 +256,19 @@ export async function detectMigration(
     fromLegacyPath = true;
   }
 
+  if (fromLegacyPath) {
+    const sourceLink = await firstSymlinkOnTarget(sourcePath);
+    if (sourceLink !== null) {
+      return {
+        state: 'unsupported',
+        sourcePath,
+        targetPath: resolved.path,
+        fromLegacyPath,
+        reason: `旧配置路径包含符号链接 (${sourceLink}), 拒绝自动迁移`,
+      };
+    }
+  }
+
   let rawSource: string;
   try {
     rawSource = await readFile(sourcePath, 'utf8');
@@ -385,6 +405,15 @@ export async function applyMigration(
   plan: Extract<MigrationDetection, { state: 'migratable' }>,
   options: ApplyMigrationOptions = {},
 ): Promise<MigrationApplied> {
+  const sourceLink = await firstSymlinkOnTarget(plan.sourcePath);
+  if (sourceLink !== null) {
+    throw new SweepError(
+      'CONFIG_MIGRATION_FAILED',
+      `配置迁移被拒: 源配置路径锚点链包含符号链接 (${sourceLink})`,
+      { path: plan.targetPath },
+    );
+  }
+
   const targetLink = await firstSymlinkOnTarget(plan.targetPath);
   if (targetLink !== null) {
     throw new SweepError(
@@ -423,14 +452,20 @@ export async function applyMigration(
     );
   }
 
+  const tmpPath = `${plan.targetPath}.tmp.${process.pid}.${Date.now()}`;
   try {
     await mkdir(dirname(plan.targetPath), { recursive: true });
-    await writeFile(
-      plan.targetPath,
-      `${JSON.stringify(plan.stored, null, 2)}\n`,
-      'utf8',
-    );
+    const tmpLink = await firstSymlinkOnTarget(tmpPath);
+    if (tmpLink !== null) {
+      throw new Error(`临时路径包含符号链接 (${tmpLink})`);
+    }
+    await writeFile(tmpPath, `${JSON.stringify(plan.stored, null, 2)}\n`, {
+      encoding: 'utf8',
+      flag: 'wx',
+    });
+    await rename(tmpPath, plan.targetPath);
   } catch (error) {
+    await unlink(tmpPath).catch(() => {});
     throw new SweepError(
       'CONFIG_MIGRATION_FAILED',
       `配置迁移失败: 写入新配置失败 (${plan.targetPath}): ${(error as Error).message} (原配置已备份于 ${backupPath})`,

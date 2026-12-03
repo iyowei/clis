@@ -18,7 +18,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 
 import { removeBatch, removeTargets } from './delete.ts';
 import { summarizeReport } from './summary.ts';
@@ -303,8 +303,8 @@ describe('trash Windows 桩测试 (仅经桩/逻辑测试, 未在 Windows 真机
         isSymbolicLink: () => kind === 'link',
       }) as Stats;
 
-    const childFile = join(dirTarget, 'readonly.txt');
-    const childLink = join(dirTarget, 'link-out');
+    const childFile = win32.join(dirTarget, 'readonly.txt');
+    const childLink = win32.join(dirTarget, 'link-out');
 
     const baseDeps: TrashDeps = {
       platform: 'win32',

@@ -56,11 +56,11 @@ packages/sweep/
 │   │                       # 策略 A 双轨体积统计 (du 并发快路径 + 纯 JS 共享回调池)
 │   ├── classify.ts / guard.ts / guard-device.ts / skip.ts / stale.ts
 │   │                       # 语义闸、泛化五不变量安全闸、设备边界、跳过集册与 stale 窄例外
-│   ├── trash.ts            # 零依赖三端回收站 (macOS / Linux XDG / Windows PowerShell, 失败不强删)
+│   ├── trash.ts / trash-linux.ts        # 零依赖三端回收站 (macOS / Linux XDG + 跨挂载点 / Windows PowerShell, 失败不强删)
 │   ├── delete.ts / delete-review.ts     # 4 路并发清理执行器、链头与逐级组件 lstat 复核、四桶结果
 │   ├── sweep.ts / sweep-options.ts / summary.ts / display.ts
 │   │                       # 编排层 (plan/run)、选项校验、结果计数摘要与 OF-14 单源净化
-│   ├── fixtures.ts / runtime.ts         # 合成工作区夹具 / 运行时兼容自测模块
+│   ├── fixtures.ts                      # 合成工作区夹具
 │   └── *.test.ts           # 按模块与契约/鲁棒/压测维度组织的单测与冒烟
 ├── bench/                  # 基准与长跑压测套件 (run.ts / scan / size / real-workspace / stress)
 └── docs/                   # 产品设计分册、转写契约套件 (protocol/) 与产品 ADR (0001..0008, 0021..0024)
@@ -80,7 +80,7 @@ packages/sweep-cli/
 └── docs/                   # CLI 包文档入口与命令面设计 (cli-surface.md)
 ```
 
-双运行时说明 ([ADR 0006](../../../../docs/adrs/0006-dual-runtime-bun-first.md)): 生产链路已统一采用 `node:` 标准兼容 API (子进程走 `node:child_process`, 文件系统走 `node:fs` / `node:fs/promises`), 在 Bun 与 Node `>= 22.18.0` 上行为一致; 顶栏运行时自述由 CLI 直接读取 `process.versions` 呈现; `packages/sweep/src/runtime.ts` 保留供兼容性自测。
+双运行时说明 ([ADR 0006](../../../../docs/adrs/0006-dual-runtime-bun-first.md)): 生产链路已统一采用 `node:` 标准兼容 API (子进程走 `node:child_process`, 文件系统走 `node:fs` / `node:fs/promises`), 在 Bun 与 Node `>= 22.18.0` 上行为一致; 顶栏运行时自述由 CLI 直接读取 `process.versions` 呈现。
 
 ## 三、测试策略
 
