@@ -97,7 +97,7 @@ describe('workspace-ops 快照隔离、stub 拦截与源码地图', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('initBenchForPackage 生成的 stub 被探测拦截直到去掉 @perf-loop:stub 才就绪', () => {
     const root = makeTempRepo();
@@ -171,7 +171,7 @@ describe('workspace-ops 快照隔离、stub 拦截与源码地图', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('prepareIsolatedHome / buildIsolatedHomeEnv 对齐 CI 隔离目录, 且单包已存在 dist/ 时验证前自动重跑 build', () => {
     const root = makeTempRepo();
@@ -248,5 +248,5 @@ test('fresh dist + isolated home', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

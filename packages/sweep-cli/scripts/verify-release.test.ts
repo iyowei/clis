@@ -94,7 +94,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('工作树脏 → 拒绝 (退出码 1, 拒绝原因带未提交改动条数)', async () => {
     const repo = await makeTempRepo('cli-release-dirty-');
@@ -111,7 +111,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('产物缺失 → 拒绝 (退出码 1)', async () => {
     const repo = await makeTempRepo('cli-release-nocli-');
@@ -125,7 +125,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('产物被替换 (摘要不符) → 拒绝', async () => {
     const repo = await makeTempRepo('cli-release-swapped-');
@@ -142,7 +142,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('清单记录的是脏构建 → 拒绝', async () => {
     const repo = await makeTempRepo('cli-release-dirtybuild-');
@@ -156,7 +156,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('清单记录的提交与 HEAD 不一致 (构建后又有新提交) → 拒绝', async () => {
     const repo = await makeTempRepo('cli-release-stale-');
@@ -170,7 +170,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('非 git 目录 → 拒绝 (读不到 git 状态)', async () => {
     const temp = await makeTempDir('cli-release-nogit-');

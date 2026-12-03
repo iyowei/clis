@@ -175,7 +175,15 @@ function definePreviewCases(runner: string, available: boolean): void {
         expect(result.stdout).not.toContain('beta');
       },
     );
+  });
+}
 
+/** 写前护栏 / 参数校验 / 帮助与版本面的预览阶段用例组 */
+function defineFlagAndGuardPreviewCases(
+  runner: string,
+  available: boolean,
+): void {
+  describe(`cli e2e [${runner}] 预览与参数面`, () => {
     test.skipIf(!available)('--yes 执行: 目标删除且邻居完好', async () => {
       const workspace = await make({ projects: [{ dir: 'alpha' }] });
       const config = writeConfig(workspace, [workspace.root]);
@@ -227,6 +235,7 @@ function definePreviewCases(runner: string, available: boolean): void {
           expect(result.stderr).toContain('参数错误:');
         }
       },
+      PTY_TEST_TIMEOUT_MS,
     );
 
     test.skipIf(!available)(
@@ -249,13 +258,17 @@ function definePreviewCases(runner: string, available: boolean): void {
       },
     );
 
-    test.skipIf(!available)('--version / -V: 输出当前版本号并退 0', () => {
-      for (const flag of ['--version', '-V']) {
-        const result = runCli(runner, [flag]);
-        expect(result.status).toBe(0);
-        expect(result.stdout.trim()).toBe(CLI_VERSION);
-      }
-    });
+    test.skipIf(!available)(
+      '--version / -V: 输出当前版本号并退 0',
+      () => {
+        for (const flag of ['--version', '-V']) {
+          const result = runCli(runner, [flag]);
+          expect(result.status).toBe(0);
+          expect(result.stdout.trim()).toBe(CLI_VERSION);
+        }
+      },
+      PTY_TEST_TIMEOUT_MS,
+    );
 
     test.skipIf(!available)('init --yes: 互斥参数报错并退 1', () => {
       const result = runCli(runner, ['init', '--yes']);
@@ -339,6 +352,7 @@ function defineExecuteCases(runner: string, available: boolean): void {
           ).toBe(true);
         }
       },
+      PTY_TEST_TIMEOUT_MS,
     );
 
     test.skipIf(!available || !ptyAvailable)(
@@ -434,5 +448,6 @@ function defineExecuteCases(runner: string, available: boolean): void {
 
 for (const { runner, available } of RUNNER_AVAILABILITY) {
   definePreviewCases(runner, available);
+  defineFlagAndGuardPreviewCases(runner, available);
   defineExecuteCases(runner, available);
 }

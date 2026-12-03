@@ -109,7 +109,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('工作树脏 → 拒绝 (退出码 1, 拒绝原因带未提交改动条数)', async () => {
     const repo = await makeTempRepo('create-clis-release-dirty-');
@@ -126,7 +126,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('产物缺失 → 拒绝 (退出码 1)', async () => {
     const repo = await makeTempRepo('create-clis-release-noentry-');
@@ -140,7 +140,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('产物被替换 (摘要不符) → 拒绝', async () => {
     const repo = await makeTempRepo('create-clis-release-swapped-');
@@ -157,7 +157,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('清单记录的是脏构建 → 拒绝', async () => {
     const repo = await makeTempRepo('create-clis-release-dirtybuild-');
@@ -171,7 +171,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('清单记录的提交与 HEAD 不一致 (构建后又有新提交) → 拒绝', async () => {
     const repo = await makeTempRepo('create-clis-release-stale-');
@@ -185,7 +185,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('非 git 目录 → 拒绝 (读不到 git 状态)', async () => {
     const temp = await makeTempDir('create-clis-release-nogit-');
@@ -211,7 +211,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
   test('资产清单损坏 (JSON 不合法) → 拒绝', async () => {
     const repo = await makeTempRepo('create-clis-release-badassets-');
@@ -229,9 +229,9 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 
-  test('产物 dist/create-clis.js 体积超限 (> 256 KiB) → 拒绝 (防误内联重依赖回归)', async () => {
+  test('产物 dist/create-clis.js 体积超限 (> 512 KiB) → 拒绝 (防误内联重依赖回归)', async () => {
     const repo = await makeTempRepo('create-clis-release-oversize-');
     try {
       await stageTemplateAssets(repo.root);
@@ -251,7 +251,7 @@ describe('发布前置闸门 · 临时检出端到端', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 });
 
 /** 一条字段级拒绝用例: 以干净事实为基准注入一处病灶 */

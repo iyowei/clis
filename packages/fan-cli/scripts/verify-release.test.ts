@@ -83,7 +83,7 @@ describe('@iyowei/fan-cli verify-release', () => {
       pack: PACK_OK,
     });
     expect(bad.ok).toBe(false);
-  });
+  }, 30_000);
 });
 
 const hasDist = existsSync(join(PACKAGE_ROOT, 'dist'));

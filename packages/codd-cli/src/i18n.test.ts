@@ -18,7 +18,7 @@ afterEach(() => {
   for (const d of tmpDirs.splice(0)) {
     rmSync(d, { recursive: true, force: true });
   }
-});
+}, 20_000);
 
 function makeTempDir(): string {
   const dir = join(
@@ -47,6 +47,7 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
       cwd: work,
       encoding: 'utf8',
       env,
+      timeout: 20_000,
     });
     expect(r1.status).toBe(0);
     expect(r1.stdout).toContain('MongoDB 部署配置生成器');
@@ -55,6 +56,7 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
       cwd: work,
       encoding: 'utf8',
       env,
+      timeout: 20_000,
     });
     expect(r2.status).toBe(0);
     expect(r2.stdout).toContain('Language Updated');
@@ -63,6 +65,7 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
       cwd: work,
       encoding: 'utf8',
       env,
+      timeout: 20_000,
     });
     expect(r3.status).toBe(0);
     expect(r3.stdout).toContain('MongoDB 9.0 Provisioning Generator');
@@ -76,6 +79,7 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
       cwd: work,
       encoding: 'utf8',
       env,
+      timeout: 20_000,
     });
     expect(rInit.status).toBe(0);
     expect(rInit.stdout).toContain('Starter Templates Exported');
@@ -84,6 +88,7 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
       cwd: work,
       encoding: 'utf8',
       env,
+      timeout: 20_000,
     });
     expect(rDry.status).toBe(0);
     expect(rDry.stdout).toContain('Optimal Sizing Parameters');
@@ -199,5 +204,5 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
       }
       expect(cols.size).toBe(1);
     }
-  });
+  }, 60_000);
 });

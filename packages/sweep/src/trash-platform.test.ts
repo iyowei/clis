@@ -21,7 +21,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 import { resolveConfigPath } from './config.ts';
 import { applyMigration, detectMigration } from './migrate.ts';
@@ -62,7 +62,7 @@ describe('Linux 跨挂载点 $topdir 回收站与防线', () => {
       lstat: (async (p: unknown) => {
         const st = await lstat(String(p));
         const s = String(p);
-        const onDataDisk = s === mountTop || s.startsWith(`${mountTop}/`);
+        const onDataDisk = s === mountTop || s.startsWith(`${mountTop}${sep}`);
         return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
           dev: onDataDisk ? 2048 : 1,
         });
@@ -111,7 +111,7 @@ describe('Linux 跨挂载点 $topdir 回收站与防线', () => {
       lstat: (async (p: unknown) => {
         const st = await lstat(String(p));
         const s = String(p);
-        const onDataDisk = s === mountTop || s.startsWith(`${mountTop}/`);
+        const onDataDisk = s === mountTop || s.startsWith(`${mountTop}${sep}`);
         return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
           dev: onDataDisk ? 4096 : 1,
           mode: s === sharedTrash ? 0o41777 : st.mode,
@@ -137,7 +137,7 @@ describe('Linux 跨挂载点 $topdir 回收站与防线', () => {
     const decoy = join(root, 'decoy');
     await mkdir(evilMount, { recursive: true });
     await mkdir(decoy, { recursive: true });
-    await symlink(decoy, join(evilMount, '.Trash-501'));
+    await symlink(decoy, join(evilMount, '.Trash-501'), 'dir');
     const survivor = join(evilMount, 'keep.txt');
     await writeFile(survivor, 'safe', 'utf8');
 
@@ -149,7 +149,8 @@ describe('Linux 跨挂载点 $topdir 回收站与防线', () => {
       lstat: (async (p: unknown) => {
         const st = await lstat(String(p));
         const s = String(p);
-        const onDataDisk = s === evilMount || s.startsWith(`${evilMount}/`);
+        const onDataDisk =
+          s === evilMount || s.startsWith(`${evilMount}${sep}`);
         return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
           dev: onDataDisk ? 8192 : 1,
         });

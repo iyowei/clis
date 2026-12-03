@@ -66,5 +66,5 @@ describe('wake-cli 产物清单写入', () => {
     } finally {
       await repo.cleanup();
     }
-  });
+  }, 30_000);
 });

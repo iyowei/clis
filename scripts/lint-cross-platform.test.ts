@@ -232,6 +232,30 @@ describe('lint-cross-platform 跨平台测试超时闸门与全仓基线', () =>
     expect(
       scanSourceForCrossPlatformIssues('src/safe.test.ts', safeAndIgnored),
     ).toEqual([]);
+
+    const gitRepoNoTimeout = [
+      "test('git fixture', async () => {",
+      "  const repo = await makeTempRepo('demo-');",
+      '});',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'scripts/verify-release.test.ts',
+        gitRepoNoTimeout,
+      ).map((f) => f.rule),
+    ).toEqual(['test-subprocess-timeout']);
+
+    const gitRepoSafe = [
+      "test('git fixture', async () => {",
+      "  const repo = await makeTempRepo('demo-');",
+      '}, 30_000);',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'scripts/verify-release.test.ts',
+        gitRepoSafe,
+      ),
+    ).toEqual([]);
   });
 
   test('全仓扫描零跨平台 CI 红线违规', () => {

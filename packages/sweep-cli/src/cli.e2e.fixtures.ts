@@ -20,7 +20,7 @@ export const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 export const RUNNERS = ['bun', 'node'] as const;
 
 /** 统一子进程超时 (毫秒) */
-export const CLI_TIMEOUT_MS = 10_000;
+export const CLI_TIMEOUT_MS = 20_000;
 
 /** 伪终端冒烟可用性: 经 script 分配 pty (BSD 形式, 实测仅 darwin 可靠), 探针失败即 skip */
 export const ptyAvailable =
