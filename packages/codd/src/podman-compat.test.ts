@@ -364,4 +364,54 @@ describe('digitalRoot 与数根 3/6/9 安全 5 位端口推荐', () => {
       rmSync(`${first.stateFile}.lock`, { force: true });
     }
   });
+
+  test('podman 模板 lib.ts 校验 MONGO_HOST/MONGO_PORT/RS_NAME 且使用独享临时凭据文件', async () => {
+    const { buildMongoUri, mongoTarget, withTempToolConfig } =
+      await import('../template/podman/lib.ts');
+    const saved = {
+      MONGO_HOST: process.env.MONGO_HOST,
+      MONGO_PORT: process.env.MONGO_PORT,
+      RS_MEMBERS: process.env.RS_MEMBERS,
+      RS_NAME: process.env.RS_NAME,
+    };
+    try {
+      process.env.MONGO_HOST = 'bad host;id';
+      expect(() => mongoTarget()).toThrow('MONGO_HOST');
+      process.env.MONGO_HOST = 'mongo-1';
+      process.env.MONGO_PORT = '99999';
+      expect(() => mongoTarget()).toThrow('MONGO_PORT');
+      process.env.MONGO_PORT = '27117';
+      expect(mongoTarget()).toEqual({ host: 'mongo-1', port: '27117' });
+
+      process.env.RS_MEMBERS = 'm1:27117,m2:27117';
+      process.env.RS_NAME = 'rs0&evil=1';
+      expect(() => buildMongoUri('u', 'p')).toThrow('RS_NAME');
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+
+    let seenPath = '';
+    const res = await withTempToolConfig(
+      'codd-test',
+      'uri: mongodb://x\n',
+      async (p) => {
+        seenPath = p;
+        expect(existsSync(p)).toBe(true);
+        expect(readFileSync(p, 'utf8')).toBe('uri: mongodb://x\n');
+        return 42;
+      },
+    );
+    expect(res).toBe(42);
+    expect(seenPath).not.toBe('/tmp/mongodump.yml');
+    expect(existsSync(seenPath)).toBe(false);
+    expect(
+      readFileSync(join(SOURCE_TEMPLATE_ROOT, 'podman/backup.ts'), 'utf8'),
+    ).not.toContain('/tmp/mongodump.yml');
+    expect(
+      readFileSync(join(SOURCE_TEMPLATE_ROOT, 'podman/restore.ts'), 'utf8'),
+    ).not.toContain('/tmp/mongorestore.yml');
+  });
 });

@@ -9,7 +9,7 @@
  *   4) 总容量硬上限: 全目录物理占用超过 BACKUP_MAX_TOTAL_MB 时按最旧淘汰, 死守每库最新 1 份底线。
  * 失败时以非零退出码结束, 并清理半成品文件。
  */
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import {
@@ -31,6 +31,7 @@ import {
   stamp,
   toolConfigYaml,
   verifyGzip,
+  withTempToolConfig,
 } from './lib';
 
 const prune = async (dir: string, db: string, keep: number): Promise<void> => {
@@ -128,30 +129,23 @@ main(async () => {
     log(`已清理过期半成品备份 ${stale}`);
   }
 
-  const confFile = '/tmp/mongodump.yml';
-  try {
-    // 凭据只写进容器内的临时文件, 仅当前用户可读, 结束后删除
-    await writeFile(
-      confFile,
-      toolConfigYaml(user, password, 'secondaryPreferred'),
-      {
-        mode: 0o600,
-      },
-    );
-    for (const db of dbs) {
-      await backupOneDb(
-        db,
-        confFile,
-        weeklyDir,
-        keepDaily,
-        keepWeekly,
-        concurrency,
-        minFreeMb,
-      );
-    }
-  } finally {
-    await rm(confFile, { force: true });
-  }
+  await withTempToolConfig(
+    'codd-mongodump',
+    toolConfigYaml(user, password, 'secondaryPreferred'),
+    async (confFile) => {
+      for (const db of dbs) {
+        await backupOneDb(
+          db,
+          confFile,
+          weeklyDir,
+          keepDaily,
+          keepWeekly,
+          concurrency,
+          minFreeMb,
+        );
+      }
+    },
+  );
 
   if (maxTotalMb > 0) {
     const budget = await pruneByTotalBudget({

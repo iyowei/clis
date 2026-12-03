@@ -7,8 +7,6 @@
  * 用法: bun run restore.ts <备份文件名 | weekly/备份文件名> --yes
  * 支持根目录文件名或 weekly/<文件名> (仅传文件名且根目录无时自动回退查找 weekly/)。
  */
-import { rm, writeFile } from 'node:fs/promises';
-
 import {
   FatalError,
   log,
@@ -18,6 +16,7 @@ import {
   run,
   toolConfigYaml,
   verifyGzip,
+  withTempToolConfig,
 } from './lib';
 
 main(async () => {
@@ -37,21 +36,20 @@ main(async () => {
 
   const user = needAlnum('MONGO_INITDB_ROOT_USERNAME');
   const password = needAlnum('MONGO_INITDB_ROOT_PASSWORD');
-  const confFile = '/tmp/mongorestore.yml';
-
-  try {
-    await writeFile(confFile, toolConfigYaml(user, password), { mode: 0o600 });
-    log(`恢复 ${relPath} -> 目标库 ${db}`);
-    await run('mongorestore', [
-      `--config=${confFile}`,
-      `--archive=${file}`,
-      '--gzip',
-      '--drop',
-      `--nsInclude=${db}.*`,
-      '--quiet',
-    ]);
-  } finally {
-    await rm(confFile, { force: true });
-  }
+  await withTempToolConfig(
+    'codd-mongorestore',
+    toolConfigYaml(user, password),
+    async (confFile) => {
+      log(`恢复 ${relPath} -> 目标库 ${db}`);
+      await run('mongorestore', [
+        `--config=${confFile}`,
+        `--archive=${file}`,
+        '--gzip',
+        '--drop',
+        `--nsInclude=${db}.*`,
+        '--quiet',
+      ]);
+    },
+  );
   log(`恢复完成 [${db}]`);
 });

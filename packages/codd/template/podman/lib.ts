@@ -1,6 +1,17 @@
 import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { copyFile, link, readdir, rm, stat, statfs } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  link,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+  statfs,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -120,10 +131,27 @@ export const intEnv = (name: string, fallback: number, min = 1): number => {
   return n;
 };
 
-export const mongoTarget = () => ({
-  host: process.env.MONGO_HOST || 'mongo',
-  port: process.env.MONGO_PORT || '27117',
-});
+const SAFE_HOST_OR_RS_RE = /^[A-Za-z0-9._-]+$/;
+
+export const mongoTarget = () => {
+  const host = (process.env.MONGO_HOST || 'mongo').trim() || 'mongo';
+  if (!SAFE_HOST_OR_RS_RE.test(host)) {
+    throw new FatalError(
+      `MONGO_HOST 格式不合法 (仅允许字母/数字/._-): ${host}`,
+    );
+  }
+  const portRaw = (process.env.MONGO_PORT || '27117').trim() || '27117';
+  const portNum = Number(portRaw);
+  if (
+    !/^\d{1,5}$/.test(portRaw) ||
+    !Number.isInteger(portNum) ||
+    portNum < 1 ||
+    portNum > 65535
+  ) {
+    throw new FatalError(`MONGO_PORT 必须是 1~65535 的整数, 当前为 ${portRaw}`);
+  }
+  return { host, port: String(portNum) };
+};
 
 /** 解析多节点副本集成员列表 (RS_MEMBERS=host1:port,host2:port,...) */
 export const parseRsMembersList = (raw = process.env.RS_MEMBERS): string[] => {
@@ -157,6 +185,11 @@ export const buildMongoUri = (
   const rp = readPreference ? `&readPreference=${readPreference}` : '';
   if (members.length >= 2) {
     const rsName = (process.env.RS_NAME || 'rs0').trim() || 'rs0';
+    if (!SAFE_HOST_OR_RS_RE.test(rsName)) {
+      throw new FatalError(
+        `RS_NAME 格式不合法 (仅允许字母/数字/._-): ${rsName}`,
+      );
+    }
     return `mongodb://${user}:${password}@${members.join(',')}/?authSource=admin&replicaSet=${rsName}${rp}`;
   }
   const { host, port } = mongoTarget();
@@ -172,6 +205,26 @@ export const toolConfigYaml = (
   password: string,
   readPreference?: 'primaryPreferred' | 'secondaryPreferred',
 ): string => `uri: ${buildMongoUri(user, password, readPreference)}\n`;
+
+/**
+ * 在每次调用独享的 0700 临时目录下写入 0600 凭据配置文件并在结束时彻底删除,
+ * 避免手动与定时备份/恢复并发运行共用固定 /tmp/*.yml 时互相覆盖或误删凭据。
+ */
+export const withTempToolConfig = async <T>(
+  prefix: string,
+  yamlContent: string,
+  fn: (confFile: string) => Promise<T>,
+): Promise<T> => {
+  const dir = await mkdtemp(join(tmpdir(), `${prefix}-${process.pid}-`));
+  await chmod(dir, 0o700);
+  const confFile = join(dir, 'tool.yml');
+  try {
+    await writeFile(confFile, yamlContent, { mode: 0o600 });
+    return await fn(confFile);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+};
 
 /** 运行子进程, stdout 和 stderr 直通, 非零退出码时抛错 */
 export const run = (cmd: string, args: string[]): Promise<void> =>

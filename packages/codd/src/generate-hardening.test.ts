@@ -218,9 +218,21 @@ describe('CODD-P0-3 / P0-4 / P0-7: K8s existingSecret、指纹防截断与 YAML 
       'kubectl -n "prod" get secret "vault-managed-mongo" >/dev/null',
     );
     expect(existsSync(join(kDir, 'create-secret.sh'))).toBe(true);
-    expect(readFileSync(join(kDir, 'create-secret.sh'), 'utf8')).toContain(
-      'existingSecret',
+    const createSecret = readFileSync(join(kDir, 'create-secret.sh'), 'utf8');
+    expect(createSecret).toContain('existingSecret');
+    expect(createSecret).toContain('<REPLACE_WITH_ROOT_PASSWORD>');
+    expect(createSecret).toContain('<REPLACE_WITH_MONGODB_KEYFILE>');
+    const state = JSON.parse(readFileSync(res.stateFile, 'utf8')) as {
+      rootPassword: string;
+      keyFile: string;
+    };
+    expect(createSecret).not.toContain(state.rootPassword);
+    expect(createSecret).not.toContain(state.keyFile);
+    const statefulSet = readFileSync(
+      join(kDir, 'chart/templates/statefulset.yaml'),
+      'utf8',
     );
+    expect(statefulSet).toContain('medium: Memory');
     if (process.platform !== 'win32') {
       expect(spawnSync('sh', ['-n', join(kDir, 'deploy.sh')]).status).toBe(0);
     }
@@ -442,34 +454,23 @@ describe('CODD-P0-9 ~ P0-11 & P1-2 ~ P1-4: 无 argv 漏密、模板锚点与跨�
     ).toThrow(TemplateRenderError);
 
     expect(buildDrillDbName('a'.repeat(63)).length).toBeLessThanOrEqual(63);
-    const backupTs = readFileSync(
-      join(SOURCE_TEMPLATE_ROOT, 'podman/backup.ts'),
-      'utf8',
-    );
-    expect(backupTs).toContain('if (size === 0)');
-    const drillTs = readFileSync(
-      join(SOURCE_TEMPLATE_ROOT, 'podman/drill.ts'),
-      'utf8',
-    );
+    const readTpl = (rel: string) =>
+      readFileSync(join(SOURCE_TEMPLATE_ROOT, rel), 'utf8');
+    expect(readTpl('podman/backup.ts')).toContain('if (size === 0)');
+    const drillTs = readTpl('podman/drill.ts');
     expect(drillTs).toContain("{ type: 'collection' }");
     expect(drillTs).toContain("startsWith('system.')");
     expect(drillTs).not.toContain('27999');
 
-    const stsYaml = readFileSync(
-      join(SOURCE_TEMPLATE_ROOT, 'helm/templates/statefulset.yaml'),
-      'utf8',
-    );
+    const stsYaml = readTpl('helm/templates/statefulset.yaml');
     expect(stsYaml).toContain('set -euo pipefail');
     expect(stsYaml).toContain('kill -0 "$PID"');
     expect(stsYaml).toContain('$fixResources');
     expect(stsYaml).toContain('$bootstrapResources');
     expect(stsYaml).toContain('.codd-root-bootstrapped');
     expect(stsYaml).not.toContain('WiredTiger.wt');
-
-    const initCm = readFileSync(
-      join(SOURCE_TEMPLATE_ROOT, 'helm/templates/init-configmap.yaml'),
-      'utf8',
+    expect(readTpl('helm/templates/init-configmap.yaml')).toContain(
+      'encodeURIComponent',
     );
-    expect(initCm).toContain('encodeURIComponent');
   });
 });

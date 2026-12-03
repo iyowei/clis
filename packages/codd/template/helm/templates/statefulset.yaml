@@ -223,7 +223,8 @@ spec:
           secret:
             secretName: {{ $authSecret | quote }}
         - name: keyfile-storage
-          emptyDir: {}
+          emptyDir:
+            medium: Memory
   volumeClaimTemplates:
     - metadata:
         name: data

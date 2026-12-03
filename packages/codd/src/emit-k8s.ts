@@ -193,8 +193,15 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
   );
 
   const secretNotice = usesExistingSecret
-    ? '# 注意: 清单已显式指定 existingSecret, deploy.sh 不会自动执行本脚本 (仅保留供外部 Vault/ExternalSecrets 核对键名)。\n'
+    ? '# 注意: 清单已显式指定 existingSecret, deploy.sh 不会自动执行本脚本 (以下仅保留键名占位模板供外部 Vault/ExternalSecrets 核对, 不含明文口令)。\n'
     : '';
+  const extraAppsPlaceholder = manifest.apps
+    .slice(1)
+    .map(
+      (app) =>
+        `${app.db}:${app.user}:<REPLACE_WITH_${app.db.toUpperCase()}_PASSWORD>`,
+    )
+    .join(',');
   const secretRendered = renderTemplate(
     'create-secret.sh.tmpl',
     readTemplateFile(helmTplDir, 'create-secret.sh.tmpl'),
@@ -202,11 +209,19 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
       SECRET_NOTICE: secretNotice,
       NAMESPACE: ns,
       SECRET_NAME: secretName,
-      ROOT_PASSWORD: state.rootPassword,
-      APP_PASSWORD: state.appPasswords[primaryApp.db]!,
-      BACKUP_PASSWORD: state.backupPassword,
-      EXTRA_APPS: extraAppsStr,
-      KEY_FILE: state.keyFile,
+      ROOT_PASSWORD: usesExistingSecret
+        ? '<REPLACE_WITH_ROOT_PASSWORD>'
+        : state.rootPassword,
+      APP_PASSWORD: usesExistingSecret
+        ? '<REPLACE_WITH_APP_PASSWORD>'
+        : state.appPasswords[primaryApp.db]!,
+      BACKUP_PASSWORD: usesExistingSecret
+        ? '<REPLACE_WITH_BACKUP_PASSWORD>'
+        : state.backupPassword,
+      EXTRA_APPS: usesExistingSecret ? extraAppsPlaceholder : extraAppsStr,
+      KEY_FILE: usesExistingSecret
+        ? '<REPLACE_WITH_MONGODB_KEYFILE>'
+        : state.keyFile,
     },
   );
 
