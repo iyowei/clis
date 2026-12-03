@@ -247,7 +247,7 @@ async function sweep(
     stdoutColor: colors.stdout,
     stderrColor: colors.stderr,
     home,
-    notes: nameNotesOf(report.plan),
+    notes: options.json ? [] : nameNotesOf(report.plan),
     runtime,
     locale,
     print,
