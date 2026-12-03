@@ -1,6 +1,6 @@
 {
   "name": "@iyowei/wake-cli",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zero-dependency dual-runtime CLI for Wake-on-LAN with subnet-aware UDP broadcast and SSH relay failover. 零依赖双运行时子网感知局域网唤醒与 SSH 中继命令行工具。",
   "keywords": [
     "cli",
@@ -42,7 +42,7 @@
     "@iyowei/cli-i18n": "1.0.0",
     "@iyowei/cli-tty": "1.0.0",
     "@iyowei/cli-updater": "1.0.0",
-    "@iyowei/wake": "1.0.0"
+    "@iyowei/wake": "1.0.1"
   },
   "scripts": {
     "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
