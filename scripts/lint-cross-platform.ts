@@ -34,6 +34,7 @@ export type CrossPlatformRuleId =
   | 'python-inline-arg'
   | 'win32-fileurltopath-host'
   | 'pty-wizard-unisolated-probe'
+  | 'macos-pty-eof-echo'
   | 'test-hook-timeout'
   | 'test-subprocess-timeout';
 
@@ -56,6 +57,8 @@ interface LineContext {
   fileSpawnsSubprocess: boolean;
   fileHasCltMake: boolean;
   fileUsesPtyScript: boolean;
+  fileUsesPtyCancel: boolean;
+  fileNormalizesSlashes: boolean;
   fileIsolatesPath: boolean;
 }
 
@@ -139,6 +142,8 @@ const RULE_MESSAGES: Record<CrossPlatformRuleId, string> = {
     '在含平台注入/Windows 分支的逻辑中调用 fileURLToPath(url) 必须显式传 { windows: ... }, 严禁隐式绑定宿主机 process.platform',
   'pty-wizard-unisolated-probe':
     'PTY 端到端测试驱动 init 交互向导时必须通过 PATH 前置沙箱桩目录隔离外部探测命令 (如 arp/ip), 严禁依赖 CI runner 实时内核网络状态',
+  'macos-pty-eof-echo':
+    'macOS BSD script(1) 伪终端关闭管道瞬间会在换行间回显 "^D\\b\\b"/"^C\\b\\b", 校验 EOF/Ctrl+C 呼吸空行前必须剥除控制回显',
   'test-hook-timeout':
     '生命周期钩子执行文件系统清理/子进程操作且所在测试含扩展超时或重夹具, 须显式传入 >= 10_000ms 超时参数 (防 CI 并发下命中 Bun 5s 默认钩子超时)',
   'test-subprocess-timeout':
@@ -216,9 +221,12 @@ function checkCoreRules(
   // 3. posix-on-runtime-home
   if (
     !hasRuleIgnore(lines, idx, 'posix-on-runtime-home') &&
-    /\bposix\.(?:basename|dirname)\s*\([^)]*(?:homedir\s*\(|USERPROFILE|APPDATA|LOCALAPPDATA)/.test(
+    (/\bposix\.(?:basename|dirname)\s*\([^)]*(?:homedir\s*\(|USERPROFILE|APPDATA|LOCALAPPDATA)/.test(
       codeNoStrings,
-    )
+    ) ||
+      (ctx.isTest &&
+        !ctx.fileNormalizesSlashes &&
+        /\.startsWith\(\s*`\$\{[^}]+\}\/`\s*\)/.test(codeNoComment)))
   ) {
     pushRule(findings, ctx, 'posix-on-runtime-home');
   }
@@ -345,6 +353,26 @@ function checkExtendedRules(
       }
     }
   }
+
+  // 12. macos-pty-eof-echo
+  if (
+    ctx.isTest &&
+    ctx.fileUsesPtyScript &&
+    ctx.fileUsesPtyCancel &&
+    !hasRuleIgnore(lines, idx, 'macos-pty-eof-echo') &&
+    /\.toMatch\s*\(/.test(codeNoComment)
+  ) {
+    const matchCall = sliceWindow(lines, idx, 0, 3);
+    if (/\\r\?\\n\\s\*\\r\?\\n|\\n\\s\*\\n/.test(matchCall)) {
+      const guardWin = lines
+        .slice(Math.max(0, idx - 16), Math.min(lines.length, idx + 4))
+        .map((line) => stripLineComment(line))
+        .join('\n');
+      if (!/\^D(?:\\b|\\x08)/.test(guardWin)) {
+        pushRule(findings, ctx, 'macos-pty-eof-echo');
+      }
+    }
+  }
 }
 
 /** 扫描单份源码文本并返回跨平台红线违规项 (纯函数, 便于单测直接覆盖) */
@@ -361,7 +389,10 @@ export function scanSourceForCrossPlatformIssues(
   );
   const fileHasCltMake = content.includes('CommandLineTools/usr/bin/make');
   const fileUsesPtyScript =
-    /['"]script['"]/.test(content) && content.includes('/dev/null');
+    (/['"]script['"]/.test(content) && content.includes('/dev/null')) ||
+    /\brunPty\w*\s*\(/.test(content);
+  const fileUsesPtyCancel = /\\u000[34]|Ctrl\+[CD]/.test(content);
+  const fileNormalizesSlashes = content.includes("replaceAll('\\\\'");
   const fileIsolatesPath = /\benv\.PATH\b|^\s*PATH\s*:/m.test(content);
 
   iterateCodeLines(lines, (i, raw) => {
@@ -378,6 +409,8 @@ export function scanSourceForCrossPlatformIssues(
       fileSpawnsSubprocess,
       fileHasCltMake,
       fileUsesPtyScript,
+      fileUsesPtyCancel,
+      fileNormalizesSlashes,
       fileIsolatesPath,
     };
     checkCoreRules(ctx, findings);
@@ -421,7 +454,7 @@ export function scanRepoCrossPlatformIssues(
 function main(): void {
   const findings = scanRepoCrossPlatformIssues();
   if (findings.length === 0) {
-    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (11 项红线规则零违规)\n');
+    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (12 项红线规则零违规)\n');
     return;
   }
   process.stderr.write(`检出 ${findings.length} 项跨平台 CI 红线违规:\n`);

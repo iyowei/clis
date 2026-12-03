@@ -256,6 +256,113 @@ describe('lint-cross-platform 跨平台测试超时闸门与全仓基线', () =>
         gitRepoSafe,
       ),
     ).toEqual([]);
+
+    const winTrashLow = [
+      "test.skipIf(process.platform !== 'win32')(",
+      "  'win real trash',",
+      '  async () => {',
+      '    await moveToTrash(singleFile);',
+      '  },',
+      '  30_000,',
+      ');',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'src/trash-platform.test.ts',
+        winTrashLow,
+      ).map((f) => f.rule),
+    ).toEqual(['test-subprocess-timeout']);
+
+    const winTrashSafe = [
+      "test.skipIf(process.platform !== 'win32')(",
+      "  'win real trash',",
+      '  async () => {',
+      '    await moveToTrash(singleFile);',
+      '  },',
+      '  90_000,',
+      ');',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'src/trash-platform.test.ts',
+        winTrashSafe,
+      ),
+    ).toEqual([]);
+
+    const multiSpawnNoTimeout = [
+      "test('multi cli calls', () => {",
+      "  spawnSync('bun', ['--version']);",
+      "  spawnSync('bun', ['--help']);",
+      "  spawnSync('bun', ['lang', 'en']);",
+      '});',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'src/i18n.test.ts',
+        multiSpawnNoTimeout,
+      ).map((f) => f.rule),
+    ).toEqual(['test-subprocess-timeout']);
+
+    const multiSpawnSafe = [
+      "test('multi cli calls', () => {",
+      "  spawnSync('bun', ['--version']);",
+      "  spawnSync('bun', ['--help']);",
+      "  spawnSync('bun', ['lang', 'en']);",
+      '}, 30_000);',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/i18n.test.ts', multiSpawnSafe),
+    ).toEqual([]);
+  });
+
+  test('拦截 macOS BSD script(1) EOF 未剥除 ^D\\b\\b 回显及测试内硬编码正斜杠路径前缀', () => {
+    const rawPtyCancel = [
+      "const res = await runPty(runner, [], [{ prompt: '[默认: ~]:', input: '\\u0003' }]);",
+      'expect(res.output).toMatch(',
+      '  /\\[默认: ~\\][^\\r\\n]*\\r?\\n\\s*\\r?\\n  ! 已取消/,',
+      ');',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'src/cli.cancel.e2e.test.ts',
+        rawPtyCancel,
+      ).map((f) => f.rule),
+    ).toEqual(['macos-pty-eof-echo']);
+
+    const strippedPtyCancel = [
+      "const res = await runPty(runner, [], [{ prompt: '[默认: ~]:', input: '\\u0003' }]);",
+      "const visibleOutput = res.output.replaceAll('^D\\b\\b', '').replaceAll('^C\\b\\b', '');",
+      'expect(visibleOutput).toMatch(',
+      '  /\\[默认: ~\\][^\\r\\n]*\\r?\\n\\s*\\r?\\n  ! 已取消/,',
+      ');',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'src/cli.cancel.e2e.test.ts',
+        strippedPtyCancel,
+      ),
+    ).toEqual([]);
+
+    const badPrefixTest = [
+      'const onDataDisk = s === mountTop || s.',
+      'startsWith(`${mountTop',
+      '}/`);\n',
+    ].join('');
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'src/trash-platform.test.ts',
+        badPrefixTest,
+      ).map((f) => f.rule),
+    ).toEqual(['posix-on-runtime-home']);
+
+    const safePrefixTest =
+      'const onDataDisk = s === mountTop || s.startsWith(`${mountTop}${sep}`);\n';
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'src/trash-platform.test.ts',
+        safePrefixTest,
+      ),
+    ).toEqual([]);
   });
 
   test('全仓扫描零跨平台 CI 红线违规', () => {

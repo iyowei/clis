@@ -18,6 +18,6 @@
 | 8    | [生成器契约](scaffold-contract.md)                                       | 脚手架: 命令形态、五变量、档位、生成流程与失败处理                                                                                                       |
 | 9    | [跨平台统一安装器](unified-installer.md)                                 | 分发: 无前置三端一键脚本、共享隔离 Bun、防劫持垫片与卸载回收 ([ADR 0029](../adrs/0029-unified-installer-and-homebrew-distribution.md))                   |
 | 10   | [Homebrew Tap 分发管线](homebrew-tap-pipeline.md)                        | 分发: `npm tarball` + `depends_on "bun"` 自动准入发现、CDN 缓存穿透与 Tap 同步 ([ADR 0029](../adrs/0029-unified-installer-and-homebrew-distribution.md)) |
-| 11   | [跨平台 CI 防线与远端真机预演](cross-platform-ci-and-remote-precheck.md) | 工程防线: 11 条跨平台静态红线、锁文件与 OIDC 预检、单源 CI 四路分工、隔离 `HOME` 诱饵、`ci:remote` 与 `.agents/skills/` 边界                             |
+| 11   | [跨平台 CI 防线与远端真机预演](cross-platform-ci-and-remote-precheck.md) | 工程防线: 12 条跨平台静态红线、锁文件与 OIDC 预检、单源 CI 四路分工、隔离 `HOME` 诱饵、`ci:remote` 与 `.agents/skills/` 边界                             |
 | 12   | [重定位执行与验证](collection-relocation.md)                             | 落地归档: 三阶段重定位计划与发布链零受损验证清单                                                                                                         |
 | 13   | [技术债登记](tech-debt.md)                                               | 台账: 未偿债与偿付纪律 (编号与状态见文档内表格)                                                                                                          |
