@@ -38,6 +38,17 @@ describe('@iyowei/cli-tty readline-session', () => {
     expect(chunks.join('')).toContain('Q1: ');
   });
 
+  test('createReadlineSession 拒绝并发重叠的 ask() 调用以防首个 Promise 永久悬挂', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const session = createReadlineSession({ input, output });
+    const first = session.ask('Q1: ');
+    await expect(session.ask('Q2: ')).rejects.toThrow(/concurrent/i);
+    input.end('done\n');
+    expect(await first).toBe('done');
+    session.close();
+  });
+
   test('promptConfirmOnce 返回 yes / no / cancelled 三态', async () => {
     const yesIn = new PassThrough();
     const out1 = new PassThrough();

@@ -82,6 +82,11 @@ export function createReadlineSession(
 
   return {
     ask(prompt: string): Promise<string | null> {
+      if (pending !== null) {
+        return Promise.reject(
+          new Error('ReadlineSession.ask() does not support concurrent calls'),
+        );
+      }
       if (aborted) return Promise.resolve(null);
       if (ended) {
         const bufferedLine = buffered.shift();
