@@ -372,6 +372,30 @@ describe('本地守护 IPC 状态防护、对端认证与套接字绑定守卫',
       expect(res.stdout.trim()).toBe('GUARD_OK');
       expect(existsSync(guardFile)).toBe(true);
       expect(readFileSync(guardFile, 'utf8')).toBe('KEEP_ME');
+
+      const dirTarget = join(bindDir, 'real-target');
+      const dirMidLink = join(bindDir, 'mid-link');
+      symlinkSync(dirTarget, dirMidLink);
+      const dirLeafLink = join(bindDir, 'leaf-link');
+      symlinkSync(dirTarget, dirLeafLink);
+      const dirRes = spawnSync(
+        NATIVE_HARNESS!,
+        [
+          'dir-guard',
+          join(dirMidLink, 'nested', 'child'),
+          dirLeafLink,
+          join(bindDir, 'safe-ok', 'nested'),
+        ],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 20_000,
+        },
+      );
+      expect(dirRes.status, dirRes.stderr).toBe(0);
+      expect(dirRes.stdout.trim()).toBe('DIR_GUARD_OK');
+      expect(existsSync(join(dirTarget, 'nested'))).toBe(false);
+      expect(existsSync(join(bindDir, 'safe-ok', 'nested'))).toBe(true);
     },
     30_000,
   );

@@ -83,7 +83,7 @@ bool ensure_dir_secure(const char *dir, mode_t mode, char *err_buf, size_t err_c
           if (S_ISLNK(st.st_mode)) {
             /* Allow standard macOS root symlinks like /var -> /private/var, /tmp -> /private/tmp */
             bool is_sys_link = (strcmp(cur, "/var") == 0 || strcmp(cur, "/tmp") == 0 || strcmp(cur, "/etc") == 0);
-            if (!is_sys_link && saved == '\0') {
+            if (!is_sys_link) {
               if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink directory: %s", cur);
               return false;
             }

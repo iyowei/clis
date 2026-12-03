@@ -9,6 +9,7 @@
  *   thermal-floor <state>          -> 48C Tf06 ignore, 86C boost, 94C max, 45C floor hold, --once detach, --fixed zero-poll
  *   thermal-edge <state>           -> 11.5C Tg1C discovery, high-temp --once, single-fan update, 4-miss fail-safe, all-auto
  *   bind-guard <file> <symlink>    -> ipc_server_start refuses regular file & symlink without clobbering
+ *   dir-guard <mid> <leaf> <ok>    -> ensure_dir_secure refuses mid/leaf symlinks, allows normal nested dir
  *   mock-ipc <sock> <state> <trace> [reject-peer:0|1]
  *                                  -> runs real ipc.c server backed by FakeSMC, updating <trace> after every request
  *   raw-client <sock> <payload>    -> sends raw payload (or "__EMPTY__") over AF_UNIX and prints response JSON
@@ -586,6 +587,19 @@ static int run_bind_guard(const char *regular_path, const char *symlink_path) {
   return 0;
 }
 
+static int run_dir_guard(const char *mid_symlink_subpath, const char *leaf_symlink_path, const char *ok_dir) {
+  char err[256] = {0};
+  CHECK(!ensure_dir_secure(mid_symlink_subpath, 0755, err, sizeof(err)), "refuse intermediate symlink");
+  CHECK(strstr(err, "Refusing") != NULL, "mid symlink err contains Refusing");
+  err[0] = '\0';
+  CHECK(!ensure_dir_secure(leaf_symlink_path, 0755, err, sizeof(err)), "refuse leaf symlink");
+  CHECK(strstr(err, "Refusing") != NULL, "leaf symlink err contains Refusing");
+  err[0] = '\0';
+  CHECK(ensure_dir_secure(ok_dir, 0755, err, sizeof(err)), "allow normal nested directory");
+  puts("DIR_GUARD_OK");
+  return 0;
+}
+
 typedef struct {
   const char *trace_path;
   thermal_state_t *thermal;
@@ -711,6 +725,7 @@ int main(int argc, char **argv) {
   if (strcmp(cmd, "thermal-floor") == 0 && argc == 3) return run_thermal_floor(argv[2]);
   if (strcmp(cmd, "thermal-edge") == 0 && argc == 3) return run_thermal_edge(argv[2]);
   if (strcmp(cmd, "bind-guard") == 0 && argc == 4) return run_bind_guard(argv[2], argv[3]);
+  if (strcmp(cmd, "dir-guard") == 0 && argc == 5) return run_dir_guard(argv[2], argv[3], argv[4]);
   if (strcmp(cmd, "mock-ipc") == 0 && argc >= 5) {
     return run_mock_ipc(argv[2], argv[3], argv[4], argc >= 6 && strcmp(argv[5], "1") == 0);
   }
