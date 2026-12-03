@@ -1,3 +1,10 @@
+## create-clis [1.13.2](https://github.com/iyowei/clis/compare/create-clis@1.13.1...create-clis@1.13.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* 为 create-clis 模板骨架 CLI 帮助补齐退出码段落以通过 lint:cli ([e916636](https://github.com/iyowei/clis/commit/e91663686afcf6204a85d683c3a3cee4790d4e85))
+
 ## create-clis [1.13.1](https://github.com/iyowei/clis/compare/create-clis@1.13.0...create-clis@1.13.1) (2026-12-03)
 
 
