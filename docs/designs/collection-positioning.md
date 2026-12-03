@@ -26,7 +26,7 @@
 
 - 仓库: `iyowei/clis`;
 - 包 scope: `@iyowei/*` (工具与库一律入 scope);
-- 生成器包: 发布时不用 scope (原因与解除条件见[技术债登记](tech-debt.md))。
+- 生成器包: `create-*` 按 npm / bun `create` 生态惯例采用 unscoped 公开命名 (如 `create-clis`, 免 `@scope/` 解析问题且方便 `npm create clis` / `bun create clis` 直接调用; 已固化为永久命名契约)。
 
 ## 成功标准
 
@@ -48,3 +48,4 @@
 | 2026-11-20 | 同步双包命名 (`@iyowei/sweep` / `@iyowei/sweep-cli`)                                                           |
 | 2026-11-21 | 同步发布链闭环示例为现行非 private 可发布包 (`@iyowei/codd` 双包与 `create-clis`)                              |
 | 2026-12-02 | 补全「人机共用、为 AI Agent 提供确定性执行层」定位维度与全仓统一 `--json` 契约, 保持三层身份与明确不做边界不变 |
+| 2026-12-03 | 将生成器包 `create-*` unscoped 命名固化为永久发布契约 (对应 `TD-01` 结项归档)                                  |
