@@ -48,7 +48,7 @@ turbo 跨工作区各包编排构建、类型检查与测试任务。代码对 b
 bun install
 ```
 
-钩子在代码进门时把关 (pre-commit: 全项目 `bun check` 类型检查, 外加对暂存文件跑 `bun fmt` 与 oxlint), 推送前重跑一遍全量检查 (pre-push 只调用 `bun scripts/ci.ts` 这一条命令: 它是整套检查的唯一出处, 覆盖文档与仓库卫生的治理闸门, 以及双载体的转写契约套件)。机器上没有 lefthook 时, 钩子链会回退到经 bunx 取来的 pin 版。配置见 [lefthook.yml](lefthook.yml)。
+钩子在代码进门时把关 (pre-commit: 全项目 `bun check` 类型检查, 外加对暂存文件跑 `bun fmt`、oxlint 与 C11 `clang-format`), 推送前重跑一遍全量检查 (pre-push 只调用 `bun scripts/ci.ts` 这一条命令: 它是整套检查的唯一出处, 覆盖构建、类型检查、双运行时测试、跨包管理器装包冒烟、CLI/工具清单/原生 C 与文档卫生闸门)。机器上没有 lefthook 时, 钩子链会回退到经 bunx 取来的 pin 版。配置见 [lefthook.yml](lefthook.yml)。
 
 仓库的 `.gitignore` 由 fast-gitignore (`fgi`) 从 `.gitignorerc.json` 生成, 不要手改: 新增忽略规则写进这个配置的 `custom` 数组, 再在仓库根重跑 `fgi` (它会读取预设, 把 `.gitignore` 整个重新生成)。
 
@@ -60,43 +60,39 @@ bun install
 # 类型检查 (bun check, 经 turbo 编排全仓各包并检查根 scripts/)
 bun run typecheck
 
-# 仓内工程技能全套检查 (仅在改动 .agents/** 时按需执行)
-bun run ci:skills
-
 # 代码检查 (oxlint); `bun run lint:fix` 会自动修复
 bun run lint
 
-# 格式化 (bun fmt)
+# 格式化 (bun fmt) 与原生 C11 格式化/静态分析 (`packages/fan/native/`)
 bun run format
+bun run lint:c
+bun run format:c
 
-# 单元测试: 契约 / 鲁棒性 / 双运行时 e2e / 冒烟测试与根 scripts
+# 开发期单包快速测试回路
+bun test packages/<pkg>
+
+# 全量单元测试: 契约 / 鲁棒性 / 双运行时 e2e / 冒烟测试与根 scripts
 bun run test
 
-# 基准测试
-bun run bench
+# 从 tools.manifest.json 同步全仓安装器, 或一键新建工具双包
+bun run sync:tools
+bun run new:tool <name>
+
+# 本地运行完整 CI 门禁
+bun run ci
 
 # 构建全部包: API 产物与类型声明、CLI 单文件产物与清单、以及模板资产
 bun run build
 ```
 
-其余内容见 [开发指南](docs/development.md): 转写契约套件、发布闸门与运行时细节。开发指南和其他工程文档一样, 都是中文写的。
+其余内容见 [开发指南](docs/development.md): 发布闸门、跨平台校验与运行时细节。语言说明: 面向用户的各包 README 与 CLI 交互均提供中英双语 (`--lang zh` / `--lang en`), 仓内工程文档与提交历史以中文编写; 同样欢迎使用英文提交 issue 与 pull request。
 
 ## 双运行时纪律
 
-bun 与 node 上的行为必须一致: 只在其中一个上跑通的改动, 不算完成。注意两点:
+bun 与 node 上的行为必须一致: 只在其中一个上跑通的改动, 不算完成:
 
-- `bun run test` 会为每个运行时各注册一遍 e2e 用例, 但只为机器上装了的运行时注册; 缺的一侧静默跳过。想真正覆盖两侧, 就把两个运行时都装上。
-- 转写契约套件拿 CLI 与可编程 API 双面行为与金样本语料比对, 由 pre-push 钩子与 CI 自动执行, 且都在两个运行时上各跑一遍; 需要手工跑时, 对两个载体各跑一遍:
-
-```shell
-# 在 bun 运行时上跑全协议产品的双面 (CLI + API) 转写验收
-bun run conformance -- --all-products --runtime bun
-
-# 在 node 运行时上跑全协议产品的双面转写验收 (需先 bun run build: node 按 exports 解析到 API 包 dist)
-bun run build && bun run conformance -- --all-products --runtime node
-```
-
-若验收外部独立编译产物 (如跨语言重写二进制与独立 API harness), 请同时显式传入 `--target "<cli-cmd>"` 与 `--api-target "<api-harness-cmd>"`, 避免仅传 `--target` 时 API 语料仍回退跑在默认 Bun 参考 harness 上。
+- `bun run test` 会为本机已安装的运行时注册双运行时 e2e 用例; 缺少的一侧会静默跳过, 建议同时安装 `bun` 与 `node >= 22.18.0`。
+- 提交 pull request 前可运行 `bun run ci`, 一条命令完成构建、类型检查、测试、装包冒烟与全部静态/契约闸门预演。
 
 开发中想直接试 CLI, 可在 bun 上从源码直跑, 或构建工作区产物后在 node 上运行:
 
@@ -119,7 +115,7 @@ bun run build && node packages/sweep-cli/src/cli.ts
 
 - 填好 pull request 模板, 并保持单一主题。
 - 关联对应的 issue; 改动较大时, 方案就是在那个 issue 里讨论的。
-- CI 在每个 pull request 上跑多路全套检查: 在 Ubuntu 上执行全量 build / typecheck / test / lint / 格式与治理检查 (`verify`), 在 Windows (`verify-windows`) 与 macOS (`verify-macos`) 上执行平台兼容专项测试, 外加在 macOS 上对 bun 与 node 两个载体跑转写契约套件 (`conformance`)。
+- CI 在每个 pull request 上跑多路全套检查: 在 Ubuntu 上执行全量 build / typecheck / test / lint / 格式与治理检查 (`verify`), 在 Windows (`verify-windows`) 与 macOS (`verify-macos`, 含原生 C11 门禁) 上执行平台兼容专项测试。
 - 不要升版本号, 也不要改 changelog; 发布从 `main` 自动进行 (semantic-release, 带维护者审批闸门)。
 
 ## 文档

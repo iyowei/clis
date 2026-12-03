@@ -4,7 +4,7 @@
 
 **English** | [中文](README.zh-CN.md)
 
-A monorepo of command-line tools I build for my own day-to-day work and use as a deterministic execution layer for AI agents. Each tool ships as a symmetric pair: a programmable API package (`@iyowei/<name>`) and a thin CLI package (`@iyowei/<name>-cli`). All packages live under `packages/`, with docs starting from each package's `README.md`.
+A monorepo of command-line tools for day-to-day engineering workflows and deterministic execution by AI agents. Standalone tools default to a symmetric pair — a programmable API package (`@iyowei/<name>`) and a thin CLI package (`@iyowei/<name>-cli`) — alongside the public `create-clis` repository scaffolder. All packages live under `packages/`, with docs starting from each package's `README.md`.
 
 ## Why CLIs
 
@@ -14,7 +14,7 @@ In practice, this feels a lot like putting AI as a natural-language layer on top
 
 Safety is the main reason. Telling a model in a prompt to be careful is never enough on its own, so I enforce the hard limits in the tools themselves. Before `sweep` touches disk, its 6 built-in presets verify project anchors, reject symlinks, and default to a dry preview until `--yes` is passed (built-in build-artifact presets delete directly by default and can be switched to `action: "trash"`, while custom `rules` default to the OS trash, and trash mode never falls back to permanent deletion on failure). `codd` forbids hand-written `overrides` in `deploy.json`, derives cache sizes, connection limits, and oplog sizing strictly from hardware formulas, locks an instance fingerprint to prevent name collisions, and supports `--dry-run` checks before writing artifacts. `fan` enforces a `65°C` thermal speed floor that ramps automatically under load, routes post-setup speed changes through a local Unix socket (protocol `v=1` with a strict allowlist) so a running root daemon removes repeated `sudo` prompts, and outputs `--json` for live streams and structured errors.
 
-The other two tools follow the same line. `wake` keeps its `doctor` probe strictly read-only alongside `--json` and non-interactive `--yes` / `--no-wait` flags, while `create-clis` scaffolds repos non-interactively via `--yes`, `--tier`, `--no-git`, and `--no-install`, refuses to overwrite non-empty directories, and runs built-in leftover and formatting checks before finishing. Every CLI in this workspace exposes uniform `--json` output and structured error payloads verified by `lint:cli`. That split is also codified in this repo's `.agents/skills/determinism-audit` (an engineering audit skill that separates deterministic script steps from model reasoning): leave probabilistic reasoning to the AI, and hand deterministic execution to the CLI.
+The other two tools follow the same line. `wake` keeps its `doctor` probe strictly read-only alongside `--json` and non-interactive `--yes` / `--no-wait` flags, while `create-clis` scaffolds repos non-interactively via `--yes`, `--tier`, `--no-git`, and `--no-install`, refuses to overwrite non-empty directories, and runs built-in leftover and formatting checks before finishing. Every CLI in this workspace exposes uniform `--json` output, native bilingual (`zh` / `en`) errors, and structured error payloads verified by `lint:cli`: leave probabilistic reasoning to the AI, and hand deterministic execution to the CLI.
 
 ## Packages
 
@@ -80,7 +80,7 @@ curl \
 
 **Windows (PowerShell)**:
 
-Supports per-tool environment variables (`CODD_*` / `CREATE_CLIS_*` / `SWEEP_*` / `FAN_*` / `WAKE_*`) or `-InstallerUrl`, `-BunUrl`, `-Registry`, `-FromTarball`:
+Supports per-tool environment variables (`CODD_*` / `CREATE_CLIS_*` / `SWEEP_*` / `WAKE_*`; `fan` is macOS-only) or `-InstallerUrl`, `-BunUrl`, `-Registry`, `-FromTarball`:
 
 ```powershell
 # install a tool directly
@@ -118,8 +118,7 @@ Every CLI in this repository is built around six standards:
 
 - [Engineering documentation index](docs/README.md): repository-level governance, scaffolding design, repo ADRs, and links to every package's docs;
 - [Development guide](docs/development.md): environment setup, common commands, dual-runtime verification, release chain, and commit hooks;
-- [sweep docs](packages/sweep/docs/README.md): API surface, product designs, safety guardrails, transcription conformance kit, and product ADRs;
+- [sweep docs](packages/sweep/docs/README.md): API surface, product designs, safety guardrails, and product ADRs;
 - [codd docs](packages/codd/docs/README.md): hardware sizing formulas, Podman & Kubernetes runbooks, visual board (`BOARD.html`), and product ADRs;
-- [fan docs](packages/fan/docs/README.md): AppleSMC key contracts, API surface, and CLI surface (`packages/fan-cli/docs/README.md`).
+- [fan docs](packages/fan/docs/README.md): AppleSMC key contracts, API surface, and CLI surface (`packages/fan-cli/docs/README.md`);
 - [wake docs](packages/wake/docs/README.md): Wake-on-LAN API surface, SSH relay architecture ADR, and CLI surface (`packages/wake-cli/docs/README.md`).
-- Repo-internal governance skills (`.agents/skills/`): maintainer-only deterministic workflow skills and self-tests (`determinism-audit`, `extract-shared-package`, `harden-loop`, `perf-loop`), excluded from npm packages and `create-clis` scaffolds and verified independently via `bun run ci:skills` (`skills.yml`).

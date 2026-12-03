@@ -14,7 +14,7 @@
 
 最要紧还是安全护栏。靠提示词叮嘱模型别手滑总归靠不住, 真正的限制得直接写进代码里。比如清理构建产物的 `sweep`, 靠 6 类预设的项目锚点防误删, 遇到符号链接直接拒绝, 默认只预览、没传 `--yes` 绝不动手 (6 类内置构建产物预设默认直接删除、可在配置中改为 `action: "trash"`, 自定义 `rules` 默认进回收站, 且启用回收站后失败绝不降级为永久删除)。生成 MongoDB 配置同样不留乱改的口子: `codd` 禁掉了 `deploy.json` 里的手写 `overrides`, 缓存、连接数和 oplog 全由硬件公式算出来, 顺带绑定实例指纹防重名, 落盘前还能用 `--dry-run` 校验一遍。到了 Mac 风扇这边, `fan` 默认守住 `65°C` 保底下限自动提速, root 守护就绪后只经本地 Unix Socket (协议 `v=1` 严格白名单) 免 `sudo` 调速, 实时流和报错都支持 `--json`。
 
-剩下两个工具也是同一个路数: `wake` 把诊断做成严格只读的 `doctor` 探针, 配上 `--json` 和 `--yes` / `--no-wait`, 排查网络唤醒不会顺手改坏配置; `create-clis` 用 `--yes`、`--tier`、`--no-git` 和 `--no-install` 零交互建仓, 碰到非空目录直接拒写, 收尾前自己跑一遍残留与格式检查。全仓 CLI 统一支持结构化 `--json` 输出与错误载荷并由 `lint:cli` 闸门守住; 这套分工思路也收进了仓里的 `.agents/skills/determinism-audit` (本仓用于拆解人机工作流边界的工程审计技能): 能靠确定性程序写死的事, 全部交给 CLI, 概率推理留给 AI。
+剩下两个工具也是同一个路数: `wake` 把诊断做成严格只读的 `doctor` 探针, 配上 `--json` 和 `--yes` / `--no-wait`, 排查网络唤醒不会顺手改坏配置; `create-clis` 用 `--yes`、`--tier`、`--no-git` 和 `--no-install` 零交互建仓, 碰到非空目录直接拒写, 收尾前自己跑一遍残留与格式检查。全仓 CLI 统一支持原生双语 (`zh` / `en`)、结构化 `--json` 输出与错误载荷并由 `lint:cli` 闸门守住: 能靠确定性程序写死的事, 全部交给 CLI, 概率推理留给 AI。
 
 ## 包
 
@@ -80,7 +80,7 @@ curl \
 
 **Windows (PowerShell)**:
 
-支持各工具专属前缀环境变量 (`CODD_*` / `CREATE_CLIS_*` / `SWEEP_*` / `FAN_*` / `WAKE_*`), 本地调用亦支持 `-InstallerUrl`、`-BunUrl`、`-Registry`、`-FromTarball`:
+支持各工具专属前缀环境变量 (`CODD_*` / `CREATE_CLIS_*` / `SWEEP_*` / `WAKE_*`; `fan` 仅支持 macOS), 本地调用亦支持 `-InstallerUrl`、`-BunUrl`、`-Registry`、`-FromTarball`:
 
 ```powershell
 # 直接安装单工具
@@ -118,8 +118,7 @@ irm `
 
 - [工程技术文档总索引](docs/README.md): 仓库级入口 (集合仓治理、脚手架设计、仓级 ADR 与全部包文档入口);
 - [开发指南](docs/development.md): 环境准备、常用命令、双运行时验证、发布链与提交钩子;
-- [sweep 文档入口](packages/sweep/docs/README.md): API 契约、产品设计、安全防护总账、转写契约套件与产品 ADR;
+- [sweep 文档入口](packages/sweep/docs/README.md): API 契约、产品设计、安全防护总账与产品 ADR;
 - [codd 文档入口](packages/codd/docs/README.md): 公式设计、Podman / Kubernetes 部署运维分册、可视化看板 (`BOARD.html`) 与产品 ADR;
-- [fan 文档入口](packages/fan/docs/README.md): AppleSMC 键值契约、API 面设计与 CLI 命令面 ([fan-cli 文档](packages/fan-cli/docs/README.md))。
+- [fan 文档入口](packages/fan/docs/README.md): AppleSMC 键值契约、API 面设计与 CLI 命令面 ([fan-cli 文档](packages/fan-cli/docs/README.md));
 - [wake 文档入口](packages/wake/docs/README.md): 网络传输设计、架构 ADR 0025 与 CLI 命令面 ([wake-cli 文档](packages/wake-cli/docs/README.md))。
-- 仓内工程治理技能 (`.agents/skills/`): 仅面向仓库维护者的确定性研发工作流技能与自测套件 (`determinism-audit` / `extract-shared-package` / `harden-loop` / `perf-loop`), 不随任何 npm 包或 `create-clis` 模板发布, 由独立 CI (`bun run ci:skills` / `skills.yml`) 校验。

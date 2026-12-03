@@ -29,14 +29,12 @@
 
 - [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构、文档分层、跨 CLI 契约 ([ADR 0028](adrs/0028-cross-cli-contract-and-json-envelope.md)) 与一键安装 / Homebrew 分发 ([ADR 0029](adrs/0029-unified-installer-and-homebrew-distribution.md)) 等仓级重大决策。
 
-## 仓库级设计 (治理、脚手架与跨语言转写)
+## 仓库级设计 (治理与脚手架)
 
 - [设计文档索引 (按推荐阅读顺序)](designs/README.md): 集合仓定位、包分类、依赖方向、文档分层、能力分档、脚手架机制、跨平台统一安装器、Homebrew Tap 分发管线、跨平台 CI 防线与技术债台账。
-- [跨语言转写基建 (`docs/conformance/`)](conformance/README.md): 面向全仓所有包的通用转写纪律、对抗评审指令、TS 跨语言暗坑核查表、Rust 通用模板与确定性双面验收 / 差分模糊测试工作流。
 
 ## 开发与协作
 
 - [开发指南](development.md): 环境准备、常用命令、双运行时验证、发布链与提交钩子。
 - [npm 发布与新包首发操作指南](releasing.md): 日常迭代发版、新包 `0.0.1-stage` 起步发布、Trusted Publisher 登记与排错手册。
 - [贡献指南 (English)](../CONTRIBUTING.md) / [贡献指南 (中文)](../CONTRIBUTING.zh-CN.md) / [安全策略](../SECURITY.md)。
-- 仓内确定性工程技能 (`.agents/skills/`): [determinism-audit](../.agents/skills/determinism-audit/SKILL.md)、[extract-shared-package](../.agents/skills/extract-shared-package/SKILL.md)、[harden-loop](../.agents/skills/harden-loop/SKILL.md) 与 [perf-loop](../.agents/skills/perf-loop/SKILL.md)。
