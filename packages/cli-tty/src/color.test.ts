@@ -4,8 +4,6 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
-  detectColorChannels,
-  detectLightTerminal,
   isColorAllowedByEnv,
   isLightBackgroundEnv,
   isTrueColorEnv,
@@ -13,6 +11,10 @@ import {
   paintFgOnBg,
   paintSgr,
   resolveColorChannels,
+} from './color-core.ts';
+import {
+  detectColorChannels,
+  detectLightTerminal,
   supportsStreamColor,
   supportsTrueColor,
 } from './index.ts';

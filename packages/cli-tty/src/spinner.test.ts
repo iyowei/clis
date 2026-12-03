@@ -4,17 +4,19 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
-  BRAILLE_SPINNER_FRAMES,
-  CLEAR_LINE_SEQ,
   type SpinnerTimerHandle,
   createTtySpinner,
   displayWidth,
   formatElapsedMs,
-  formatSpinnerLine,
   renderShimmerText,
   spinnerFrameAt,
   stripAnsi,
 } from './index.ts';
+import {
+  BRAILLE_SPINNER_FRAMES,
+  CLEAR_LINE_SEQ,
+  formatSpinnerLine,
+} from './spinner-core.ts';
 
 describe('纯渲染核', () => {
   test('spinnerFrameAt 与 formatElapsedMs 覆盖正常与边界输入', () => {

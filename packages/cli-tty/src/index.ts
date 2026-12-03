@@ -6,13 +6,10 @@ export {
   type ColorEnv,
   type ColorPair,
   type TtyFlags,
-  isColorAllowedByEnv,
   isLightBackgroundEnv,
-  isTrueColorEnv,
   paintFg,
   paintFgOnBg,
   paintSgr,
-  resolveColorChannels,
 } from './color-core.ts';
 export {
   detectColorChannels,
@@ -36,14 +33,9 @@ export {
   createTtySpinner,
 } from './spinner-controller.ts';
 export {
-  BRAILLE_SPINNER_FRAMES,
-  CLEAR_LINE_SEQ,
-  DEFAULT_SHIMMER_PALETTE,
-  DEFAULT_SPINNER_INTERVAL_MS,
   type ShimmerSgrPalette,
   type SpinnerLineInput,
   formatElapsedMs,
-  formatSpinnerLine,
   renderShimmerText,
   spinnerFrameAt,
 } from './spinner-core.ts';
@@ -52,7 +44,6 @@ export {
   countPhysicalLines,
   displayWidth,
   isFullWidthCodePoint,
-  isZeroWidthCodePoint,
   padEndDisplay,
   padStartDisplay,
   stripAnsi,

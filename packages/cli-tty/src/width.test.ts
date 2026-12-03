@@ -8,7 +8,6 @@ import {
   countPhysicalLines,
   displayWidth,
   isFullWidthCodePoint,
-  isZeroWidthCodePoint,
   padEndDisplay,
   padStartDisplay,
   stripAnsi,
@@ -16,6 +15,7 @@ import {
   wrapDisplay,
   wrapMultiline,
 } from './index.ts';
+import { isZeroWidthCodePoint } from './width.ts';
 
 describe('stripAnsi', () => {
   test('剥离 CSI / SGR / OSC (BEL 与 ST) 与双字节转义序列', () => {
