@@ -15,6 +15,7 @@
  * 退出码: 0 全绿; 2 参数非法; 其余为首个失败步骤的退出码。
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -36,6 +37,8 @@ interface Step {
   env?: Readonly<Record<string, string>>;
   /** 纯只读无副作用闸门: 连续出现时自动并行执行, 输出按声明序回放 */
   parallel?: boolean;
+  /** 仅当该相对路径文件/目录存在时执行 (保障脚手架新仓快照本脚本时自动跳过仓级专属步骤) */
+  whenExists?: string;
 }
 
 /** Windows 兼容专项测试环境: 跳过已在 Linux 全量校验过的重复真机 npm pack, 禁用 npm 更新检查 */
@@ -98,6 +101,12 @@ const STEPS: Readonly<Record<string, Step>> = {
     isolatedHome: true,
     parallel: true,
   },
+  'lint:tools': {
+    command: 'bun',
+    args: ['scripts/sync-tools.ts', '--check'],
+    parallel: true,
+    whenExists: 'tools.manifest.json',
+  },
   'lint:backups': {
     command: 'bun',
     args: ['scripts/lint-stray-backups.ts'],
@@ -133,6 +142,7 @@ const VERIFY_GROUP: readonly string[] = [
   'lint:examples',
   'lint:deps',
   'lint:cli',
+  'lint:tools',
   'lint:backups',
   'lint:platform',
   'lint:lockfile',
@@ -156,6 +166,9 @@ const VERIFY_MACOS_GROUP: readonly string[] = [
 /** 跑一步串行步骤 (stdio 透传), 失败即携其退出码终止 */
 function runStep(name: string): void {
   const step = STEPS[name]!;
+  if (step.whenExists !== undefined && !existsSync(step.whenExists)) {
+    return;
+  }
   process.stdout.write(`\n=== ${name} ===\n`);
   const args = typeof step.args === 'function' ? step.args() : step.args;
   const home = step.isolatedHome === true ? makeTmpRoot('ci-home-') : undefined;
@@ -188,6 +201,9 @@ interface ParallelResult {
 /** 异步执行单条只读并行步骤并收集输出 (同步兑现 isolatedHome 并在结束时清理) */
 function spawnParallelStep(name: string): Promise<ParallelResult> {
   const step = STEPS[name]!;
+  if (step.whenExists !== undefined && !existsSync(step.whenExists)) {
+    return Promise.resolve({ name, status: 0, stdout: '', stderr: '' });
+  }
   const args = typeof step.args === 'function' ? step.args() : step.args;
   const home = step.isolatedHome === true ? makeTmpRoot('ci-home-') : undefined;
   if (home !== undefined) prepareIsolatedHome(home);

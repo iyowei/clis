@@ -54,11 +54,17 @@ Usage:
   $env:CLIS_TOOL="codd"; irm https://raw.githubusercontent.com/iyowei/clis/main/install.ps1 | iex
 
 Supported tools:
+'@ | Write-Output
+    # BEGIN:GENERATED_TOOLS_HELP_TOOLS_EN
+    @'
   codd         @iyowei/codd-cli      Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
   create-clis  create-clis           Standalone clis collection repository scaffolder
   sweep        @iyowei/sweep-cli     Multi-toolchain workspace cleaner
   fan          @iyowei/fan-cli       macOS only (exits with unsupported platform message on Windows)
   wake         @iyowei/wake-cli      Subnet-aware Wake-on-LAN & SSH relay CLI
+'@ | Write-Output
+    # END:GENERATED_TOOLS_HELP_TOOLS_EN
+    @'
 
 Options:
   -Tool <name>                CLI tool to install (or set CLIS_TOOL env var)
@@ -74,7 +80,13 @@ Options:
   -Yes                        Non-interactive confirmation
   -Help                       Show this help message
 
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+'@ | Write-Output
+    # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
+    @'
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+'@ | Write-Output
+    # END:GENERATED_TOOLS_HELP_ENV_EN
+    @'
   <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
   <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
 '@ | Write-Output
@@ -88,11 +100,17 @@ clis 统一一键安装脚本 (Windows PowerShell)
   $env:CLIS_TOOL="codd"; irm https://raw.githubusercontent.com/iyowei/clis/main/install.ps1 | iex
 
 支持工具:
+'@ | Write-Output
+  # BEGIN:GENERATED_TOOLS_HELP_TOOLS_ZH
+  @'
   codd         @iyowei/codd-cli      模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
   create-clis  create-clis           独立 clis 集合仓脚手架生成器
   sweep        @iyowei/sweep-cli     通用多技术栈工作区清理器
   fan          @iyowei/fan-cli       仅支持 macOS (Windows 将直接提示不支持并中止)
   wake         @iyowei/wake-cli      跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
+'@ | Write-Output
+  # END:GENERATED_TOOLS_HELP_TOOLS_ZH
+  @'
 
 选项:
   -Tool <name>                要安装的 CLI 工具名 (或设环境变量 CLIS_TOOL)
@@ -108,7 +126,13 @@ clis 统一一键安装脚本 (Windows PowerShell)
   -Yes                        非交互自动确认
   -Help                       显示帮助
 
-环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
+'@ | Write-Output
+  # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
+  @'
+环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
+'@ | Write-Output
+  # END:GENERATED_TOOLS_HELP_ENV_ZH
+  @'
   <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
   <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
 '@ | Write-Output
@@ -137,17 +161,7 @@ function Assert-HttpUrl {
 function Resolve-ToolSpec {
   param([string]$RawTool)
   switch ($RawTool) {
-    { $_ -in @('fan', 'fan-cli', '@iyowei/fan-cli') } {
-      return @{
-        Key = 'fan'
-        EnvPrefix = 'FAN'
-        PackageName = '@iyowei/fan-cli'
-        BinName = 'fan'
-        EntryFile = 'fan.mjs'
-        DistFile = 'cli.js'
-        OnlyOs = 'darwin'
-      }
-    }
+    # BEGIN:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
     { $_ -in @('codd', 'codd-cli', '@iyowei/codd-cli') } {
       return @{
         Key = 'codd'
@@ -181,6 +195,17 @@ function Resolve-ToolSpec {
         OnlyOs = 'all'
       }
     }
+    { $_ -in @('fan', 'fan-cli', '@iyowei/fan-cli') } {
+      return @{
+        Key = 'fan'
+        EnvPrefix = 'FAN'
+        PackageName = '@iyowei/fan-cli'
+        BinName = 'fan'
+        EntryFile = 'fan.mjs'
+        DistFile = 'cli.js'
+        OnlyOs = 'darwin'
+      }
+    }
     { $_ -in @('wake', 'wake-cli', '@iyowei/wake-cli') } {
       return @{
         Key = 'wake'
@@ -195,6 +220,7 @@ function Resolve-ToolSpec {
     default {
       Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake)"
     }
+    # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   }
 }
 
@@ -226,22 +252,27 @@ function Prompt-ToolIfNeeded {
         Write-Host ''
         if ($script:IsEn) {
           Write-Host 'Select a CLI tool to install:'
+          # BEGIN:GENERATED_TOOLS_MENU_EN
           Write-Host '  1) codd         (Template-driven MongoDB 9.0 provisioning generator)'
           Write-Host '  2) create-clis  (Standalone clis collection repository scaffolder)'
           Write-Host '  3) sweep        (Multi-toolchain workspace cleaner)'
           Write-Host '  4) fan          (macOS only)'
           Write-Host '  5) wake         (Subnet-aware Wake-on-LAN & SSH relay CLI)'
           $choice = Read-Host 'Enter choice [1-5]'
+          # END:GENERATED_TOOLS_MENU_EN
         } else {
           Write-Host '请选择要安装的 CLI 工具:'
+          # BEGIN:GENERATED_TOOLS_MENU_ZH
           Write-Host '  1) codd         (模板化 MongoDB 9.0 部署装配器)'
           Write-Host '  2) create-clis  (独立 clis 集合仓脚手架生成器)'
           Write-Host '  3) sweep        (多技术栈工作区清理器)'
           Write-Host '  4) fan          (仅 macOS 可用)'
           Write-Host '  5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)'
           $choice = Read-Host '输入序号 [1-5]'
+          # END:GENERATED_TOOLS_MENU_ZH
         }
         switch ($choice.Trim()) {
+          # BEGIN:GENERATED_TOOLS_MENU_SWITCH
           '1' { return 'codd' }
           'codd' { return 'codd' }
           '2' { return 'create-clis' }
@@ -252,6 +283,7 @@ function Prompt-ToolIfNeeded {
           'fan' { return 'fan' }
           '5' { return 'wake' }
           'wake' { return 'wake' }
+          # END:GENERATED_TOOLS_MENU_SWITCH
           default { Fail-Install "无效选择: $choice" }
         }
       }
@@ -447,6 +479,38 @@ function Find-ShaSumEntry {
   return ''
 }
 
+function Get-FinalResponseUri {
+  param($Response)
+  if ($null -eq $Response) { return $null }
+  try {
+    if ($Response.BaseResponse -and $Response.BaseResponse.ResponseUri) {
+      return $Response.BaseResponse.ResponseUri
+    }
+  } catch {}
+  try {
+    if ($Response.BaseResponse -and $Response.BaseResponse.RequestMessage -and $Response.BaseResponse.RequestMessage.RequestUri) {
+      return $Response.BaseResponse.RequestMessage.RequestUri
+    }
+  } catch {}
+  return $null
+}
+
+function Invoke-SafeWebDownload {
+  param(
+    [string]$Uri,
+    [string]$OutFile,
+    [int]$TimeoutSec = 180
+  )
+  $resp = Invoke-WebRequest -Uri $Uri -OutFile $OutFile -TimeoutSec $TimeoutSec -UseBasicParsing -PassThru
+  if ($Uri -like 'https://*') {
+    $finalUri = Get-FinalResponseUri -Response $resp
+    if ($null -ne $finalUri -and $finalUri.Scheme -ne 'https') {
+      if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+      throw "Refused HTTPS-to-$($finalUri.Scheme) downgrade redirect ($Uri -> $($finalUri.AbsoluteUri))"
+    }
+  }
+}
+
 function Install-PrivateBun {
   param([string]$RuntimeDir, [string]$TmpRoot, [string]$CustomBunUrl, [string]$BunVer, [string]$EnvPrefix)
   $zipName = Select-BunWindowsZip
@@ -467,7 +531,19 @@ function Install-PrivateBun {
       $cleanV = $BunVer.TrimStart('v')
       "https://github.com/oven-sh/bun/releases/download/bun-v$cleanV"
     } else {
-      'https://github.com/oven-sh/bun/releases/latest/download'
+      $latestTag = ''
+      try {
+        $latResp = Invoke-WebRequest -Uri 'https://github.com/oven-sh/bun/releases/latest' -TimeoutSec 20 -UseBasicParsing
+        $latUri = Get-FinalResponseUri -Response $latResp
+        if ($null -ne $latUri -and $latUri.Scheme -eq 'https' -and $latUri.AbsoluteUri -match '/releases/tag/(bun-v[^/?#]+)$') {
+          $latestTag = $Matches[1]
+        }
+      } catch {}
+      if ($latestTag) {
+        "https://github.com/oven-sh/bun/releases/download/$latestTag"
+      } else {
+        'https://github.com/oven-sh/bun/releases/latest/download'
+      }
     }
     $zipUrl = "$base/$zipName"
     $sumUrl = "$base/SHASUMS256.txt"
@@ -475,7 +551,7 @@ function Install-PrivateBun {
 
   try {
     Write-Output "→ 正在下载私有隔离 Bun 校验清单 ($sumUrl)..."
-    Invoke-WebRequest -Uri $sumUrl -OutFile $sumPath -TimeoutSec 30 -UseBasicParsing
+    Invoke-SafeWebDownload -Uri $sumUrl -OutFile $sumPath -TimeoutSec 30
     $sumText = Get-Content -LiteralPath $sumPath -Raw -Encoding UTF8
     $expectedSha = Find-ShaSumEntry -SumText $sumText -ZipName $zipName
   } catch {
@@ -491,7 +567,7 @@ function Install-PrivateBun {
   $zipPath = Join-Path $dlDir $zipName
   try {
     Write-Output "→ 正在下载私有隔离 Bun ($zipName): $zipUrl..."
-    Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -TimeoutSec 180 -UseBasicParsing
+    Invoke-SafeWebDownload -Uri $zipUrl -OutFile $zipPath -TimeoutSec 180
   } catch {
     Fail-Install "下载 $zipName 失败 ($zipUrl): $($_.Exception.Message)"
   }
@@ -608,19 +684,25 @@ if (expectedSha256) {
 
 if (integrity || shasum) {
   let verified = false;
+  let supportedIntegrityCount = 0;
+  let lastIntegrityAlgo = "";
   if (integrity) {
     for (const token of integrity.split(/\s+/).filter(Boolean)) {
       const idx = token.indexOf("-");
       if (idx <= 0) continue;
       const algo = token.slice(0, idx).toLowerCase();
       if (algo !== "sha512" && algo !== "sha256") continue;
+      supportedIntegrityCount += 1;
+      lastIntegrityAlgo = algo;
       const exp = Buffer.from(token.slice(idx + 1), "base64");
       const act = crypto.createHash(algo).update(bytes).digest();
       if (exp.length > 0 && exp.length === act.length && crypto.timingSafeEqual(exp, act)) {
         verified = true;
         break;
       }
-      console.error("Tarball " + algo + " integrity check failed");
+    }
+    if (!verified && supportedIntegrityCount > 0) {
+      console.error("Tarball " + lastIntegrityAlgo + " integrity check failed");
       process.exit(3);
     }
   }
@@ -784,7 +866,9 @@ function Write-WindowsCmdShim {
     [string]$AppDir,
     [string]$RuntimeDir,
     [string]$EntryFile,
-    [string]$BinName
+    [string]$BinName,
+    [string]$PinnedRuntime = '',
+    [string]$PinnedKind = ''
   )
   New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
   $cmdBody = @"
@@ -795,6 +879,8 @@ set "CLIS_APP_DIR=$AppDir"
 set "CLIS_ENTRY=%CLIS_APP_DIR%\bin\$EntryFile"
 set "CLIS_BUNFIG=%CLIS_APP_DIR%\bin\bunfig.toml"
 set "CLIS_PRIVATE_BUN=$RuntimeDir\bun.exe"
+set "CLIS_PINNED_RUNTIME=$PinnedRuntime"
+set "CLIS_PINNED_KIND=$PinnedKind"
 
 if not exist "%CLIS_ENTRY%" (
   >&2 echo ${BinName}: entry not found ^("%CLIS_ENTRY%"^). Please re-run installer.
@@ -807,7 +893,21 @@ if not exist "%CLIS_BUNFIG%" (
 )
 
 set "CLIS_BUN_DASH="
+if not defined CLIS_ENTRY_ARGV1 set "CLIS_ENTRY_ARGV1=%~f0"
 if "%~1"=="--" set "CLIS_BUN_DASH=-- "
+
+rem Fast path: pinned runtime from install time avoids per-call version probe subprocess
+if defined CLIS_PINNED_RUNTIME (
+  if exist "%CLIS_PINNED_RUNTIME%" (
+    if "%CLIS_PINNED_KIND%"=="system-node" (
+      "%CLIS_PINNED_RUNTIME%" "%CLIS_ENTRY%" %*
+      exit /b %ERRORLEVEL%
+    )
+    set "CLIS_BUN_ISOLATED=1"
+    "%CLIS_PINNED_RUNTIME%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %CLIS_BUN_DASH%%*
+    exit /b %ERRORLEVEL%
+  )
+)
 
 set "CLIS_SYS_BUN="
 for %%I in (bun.exe bun.com) do (
@@ -1114,7 +1214,7 @@ function Invoke-ClisInstall {
         $tgzFile = Join-Path $tmpRoot 'pkg.tgz'
         Write-Output "→ 正在从自定义直链下载压缩包: $FromTarball..."
         try {
-          Invoke-WebRequest -Uri $FromTarball -OutFile $tgzFile -TimeoutSec 180 -UseBasicParsing
+          Invoke-SafeWebDownload -Uri $FromTarball -OutFile $tgzFile -TimeoutSec 180
         } catch {
           Fail-Install "下载自定义 tarball 失败 ($FromTarball): $($_.Exception.Message)"
         }
@@ -1154,7 +1254,7 @@ function Invoke-ClisInstall {
       $tgzFile = Join-Path $tmpRoot 'pkg.tgz'
       Write-Output "→ 正在下载 $($spec.PackageName)@$($meta.version)..."
       try {
-        Invoke-WebRequest -Uri $tarballUrlStr -OutFile $tgzFile -TimeoutSec 180 -UseBasicParsing
+        Invoke-SafeWebDownload -Uri $tarballUrlStr -OutFile $tgzFile -TimeoutSec 180
       } catch {
         Fail-Install "下载安装包失败 ($tarballUrlStr): $($_.Exception.Message)"
       }
@@ -1259,7 +1359,7 @@ function Invoke-ClisInstall {
       Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 
-    Write-WindowsCmdShim -BinDir $BinDir -BinPath $BinPath -AppDir $AppDir -RuntimeDir $RuntimeDir -EntryFile $spec.EntryFile -BinName $spec.BinName
+    Write-WindowsCmdShim -BinDir $BinDir -BinPath $BinPath -AppDir $AppDir -RuntimeDir $RuntimeDir -EntryFile $spec.EntryFile -BinName $spec.BinName -PinnedRuntime $rt.ActiveRuntime -PinnedKind $rt.ActiveKind
 
     $skipPath = $NoPath.IsPresent -or ($envNoPath -in @('1', 'true', 'TRUE', 'yes', 'YES'))
     $pathAdded = Add-ToUserPathIfNeeded -BinDir $BinDir -SkipPathModify $skipPath

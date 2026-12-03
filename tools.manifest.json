@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "repo": "iyowei/clis",
+  "defaultBranch": "main",
+  "tools": [
+    {
+      "id": "codd",
+      "bin": "codd",
+      "package": "@iyowei/codd-cli",
+      "apiPackage": "@iyowei/codd",
+      "cliDir": "packages/codd-cli",
+      "apiDir": "packages/codd",
+      "envPrefix": "CODD",
+      "aliases": ["codd", "codd-cli", "@iyowei/codd-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "codd.mjs",
+      "distFile": "cli.js",
+      "descZh": "模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)",
+      "descEn": "Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)",
+      "menuDescZh": "模板化 MongoDB 9.0 部署装配器",
+      "menuDescEn": "Template-driven MongoDB 9.0 provisioning generator",
+      "homebrew": {
+        "desc": "Template-driven MongoDB 9.0 provisioning generator for Podman and Helm",
+        "macosOnly": false
+      }
+    },
+    {
+      "id": "create-clis",
+      "bin": "create-clis",
+      "package": "create-clis",
+      "cliDir": "packages/create-clis",
+      "envPrefix": "CREATE_CLIS",
+      "aliases": ["create-clis"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "create-clis.mjs",
+      "distFile": "create-clis.js",
+      "descZh": "独立 clis 集合仓脚手架生成器",
+      "descEn": "Standalone clis collection repository scaffolder",
+      "menuDescZh": "独立 clis 集合仓脚手架生成器",
+      "menuDescEn": "Standalone clis collection repository scaffolder"
+    },
+    {
+      "id": "sweep",
+      "bin": "sweep",
+      "package": "@iyowei/sweep-cli",
+      "apiPackage": "@iyowei/sweep",
+      "cliDir": "packages/sweep-cli",
+      "apiDir": "packages/sweep",
+      "envPrefix": "SWEEP",
+      "aliases": ["sweep", "sweep-cli", "@iyowei/sweep-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "sweep.mjs",
+      "distFile": "cli.js",
+      "descZh": "通用多技术栈工作区清理器",
+      "descEn": "Multi-toolchain workspace cleaner",
+      "menuDescZh": "多技术栈工作区清理器",
+      "menuDescEn": "Multi-toolchain workspace cleaner",
+      "homebrew": {
+        "desc": "Multi-toolchain workspace cleaner with safe trash support",
+        "macosOnly": false
+      }
+    },
+    {
+      "id": "fan",
+      "bin": "fan",
+      "package": "@iyowei/fan-cli",
+      "apiPackage": "@iyowei/fan",
+      "cliDir": "packages/fan-cli",
+      "apiDir": "packages/fan",
+      "envPrefix": "FAN",
+      "aliases": ["fan", "fan-cli", "@iyowei/fan-cli"],
+      "platforms": ["darwin"],
+      "entryFile": "fan.mjs",
+      "distFile": "cli.js",
+      "descZh": "macOS 风扇查看与手动控制器 (仅 macOS)",
+      "descEn": "macOS AppleSMC fan monitor & controller (macOS only)",
+      "menuDescZh": "macOS 风扇查看与手动控制",
+      "menuDescEn": "macOS AppleSMC fan monitor & controller",
+      "windowsDescZh": "仅支持 macOS (Windows 将直接提示不支持并中止)",
+      "windowsDescEn": "macOS only (exits with unsupported platform message on Windows)",
+      "windowsMenuDescZh": "仅 macOS 可用",
+      "windowsMenuDescEn": "macOS only",
+      "unsupportedOsReasonZh": "仅支持 macOS (需访问 AppleSMC 传感器与风扇硬件接口)",
+      "unsupportedOsReasonEn": "macOS only (requires AppleSMC sensor and fan hardware access)",
+      "homebrew": {
+        "desc": "Inspect and control Mac fan speeds via AppleSMC IOKit",
+        "macosOnly": true,
+        "caveats": "fan reads AppleSMC sensors directly without sudo (zero Python / Xcode CLT dependency).\nYour first persisted write (`fan set`, `fan max`, or `fan min`) elevates once via sudo\nto install the background LaunchDaemon (`com.iyowei.fan`) for reboot and wake restore.\nTo restore automatic fan control and remove the daemon before uninstalling, run:\n  fan auto && fan persist uninstall"
+      }
+    },
+    {
+      "id": "wake",
+      "bin": "wake",
+      "package": "@iyowei/wake-cli",
+      "apiPackage": "@iyowei/wake",
+      "cliDir": "packages/wake-cli",
+      "apiDir": "packages/wake",
+      "envPrefix": "WAKE",
+      "aliases": ["wake", "wake-cli", "@iyowei/wake-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "wake.mjs",
+      "distFile": "cli.js",
+      "descZh": "跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器",
+      "descEn": "Subnet-aware Wake-on-LAN & SSH relay CLI",
+      "menuDescZh": "跨网段 Wake-on-LAN 与 SSH 中继唤醒器",
+      "menuDescEn": "Subnet-aware Wake-on-LAN & SSH relay CLI",
+      "homebrew": {
+        "desc": "Subnet-aware Wake-on-LAN CLI with ordered SSH relay failover",
+        "macosOnly": false
+      }
+    }
+  ]
+}

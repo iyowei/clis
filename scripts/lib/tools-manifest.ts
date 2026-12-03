@@ -1,0 +1,247 @@
+/**
+ * 仓内 CLI 工具单一事实清单 (`tools.manifest.json`) 读取与强类型校验器。
+ * 供 `scripts/sync-tools.ts`、`scripts/new-tool.ts`、`scripts/lib/homebrew-formula-core.ts`
+ * 与 `scripts/install.test.ts` 共用, 消除新增工具时的多点手工登记摩擦。
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+export type SupportedPlatform = 'darwin' | 'linux' | 'win32';
+
+export interface ToolHomebrewSpec {
+  desc: string;
+  macosOnly?: boolean;
+  caveats?: string;
+  testHelpMatch?: string;
+}
+
+export interface ToolManifestEntry {
+  id: string;
+  bin: string;
+  package: string;
+  apiPackage?: string;
+  cliDir: string;
+  apiDir?: string;
+  envPrefix: string;
+  aliases: string[];
+  platforms: SupportedPlatform[];
+  entryFile: string;
+  distFile: string;
+  descZh: string;
+  descEn: string;
+  menuDescZh?: string;
+  menuDescEn?: string;
+  windowsDescZh?: string;
+  windowsDescEn?: string;
+  windowsMenuDescZh?: string;
+  windowsMenuDescEn?: string;
+  unsupportedOsReasonZh?: string;
+  unsupportedOsReasonEn?: string;
+  homebrew?: ToolHomebrewSpec;
+}
+
+export interface ToolsManifest {
+  schemaVersion: 1;
+  repo: string;
+  defaultBranch: string;
+  tools: ToolManifestEntry[];
+}
+
+export const TOOLS_MANIFEST_FILENAME = 'tools.manifest.json';
+const VALID_PLATFORMS = new Set<string>(['darwin', 'linux', 'win32']);
+const DEFAULT_ROOT = resolve(import.meta.dir, '../..');
+
+function assertNonEmptyString(
+  obj: Record<string, unknown>,
+  field: string,
+  label: string,
+): string {
+  const value = obj[field];
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`${label} 缺少非空字符串字段 "${field}"`);
+  }
+  return value.trim();
+}
+
+function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
+  const label = `tools[${idx}]`;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${label} 必须为对象`);
+  }
+  const o = raw as Record<string, unknown>;
+  const id = assertNonEmptyString(o, 'id', label);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {
+    throw new Error(`${label}.id 非法: "${id}"`);
+  }
+  const bin = assertNonEmptyString(o, 'bin', label);
+  const pkg = assertNonEmptyString(o, 'package', label);
+  const cliDir = assertNonEmptyString(o, 'cliDir', label);
+  const envPrefix = assertNonEmptyString(o, 'envPrefix', label);
+  if (!/^[A-Z][A-Z0-9_]*$/.test(envPrefix)) {
+    throw new Error(
+      `${label}.envPrefix 必须为全大写下划线标识: "${envPrefix}"`,
+    );
+  }
+  const entryFile = assertNonEmptyString(o, 'entryFile', label);
+  const distFile = assertNonEmptyString(o, 'distFile', label);
+  const descZh = assertNonEmptyString(o, 'descZh', label);
+  const descEn = assertNonEmptyString(o, 'descEn', label);
+
+  if (!Array.isArray(o.aliases) || o.aliases.length === 0) {
+    throw new Error(`${label}.aliases 必须为非空字符串数组`);
+  }
+  const aliases = o.aliases.map((item, i) => {
+    if (typeof item !== 'string' || item.trim() === '') {
+      throw new Error(`${label}.aliases[${i}] 必须为非空字符串`);
+    }
+    return item.trim();
+  });
+
+  if (!Array.isArray(o.platforms) || o.platforms.length === 0) {
+    throw new Error(`${label}.platforms 必须为非空平台数组`);
+  }
+  const platforms = o.platforms.map((item, i) => {
+    if (typeof item !== 'string' || !VALID_PLATFORMS.has(item)) {
+      throw new Error(`${label}.platforms[${i}] 非法平台: "${String(item)}"`);
+    }
+    return item as SupportedPlatform;
+  });
+
+  const optStr = (k: string): string | undefined =>
+    typeof o[k] === 'string' && o[k].trim() !== '' ? o[k].trim() : undefined;
+
+  let homebrew: ToolHomebrewSpec | undefined;
+  if (o.homebrew !== undefined) {
+    if (
+      o.homebrew === null ||
+      typeof o.homebrew !== 'object' ||
+      Array.isArray(o.homebrew)
+    ) {
+      throw new Error(`${label}.homebrew 必须为对象`);
+    }
+    const hb = o.homebrew as Record<string, unknown>;
+    homebrew = {
+      desc: assertNonEmptyString(hb, 'desc', `${label}.homebrew`),
+      ...(typeof hb.macosOnly === 'boolean' ? { macosOnly: hb.macosOnly } : {}),
+      ...(typeof hb.caveats === 'string' && hb.caveats.trim() !== ''
+        ? { caveats: hb.caveats }
+        : {}),
+      ...(typeof hb.testHelpMatch === 'string' && hb.testHelpMatch.trim() !== ''
+        ? { testHelpMatch: hb.testHelpMatch.trim() }
+        : {}),
+    };
+  }
+
+  return {
+    id,
+    bin,
+    package: pkg,
+    ...(optStr('apiPackage') !== undefined
+      ? { apiPackage: optStr('apiPackage') }
+      : {}),
+    cliDir,
+    ...(optStr('apiDir') !== undefined ? { apiDir: optStr('apiDir') } : {}),
+    envPrefix,
+    aliases,
+    platforms,
+    entryFile,
+    distFile,
+    descZh,
+    descEn,
+    ...(optStr('menuDescZh') !== undefined
+      ? { menuDescZh: optStr('menuDescZh') }
+      : {}),
+    ...(optStr('menuDescEn') !== undefined
+      ? { menuDescEn: optStr('menuDescEn') }
+      : {}),
+    ...(optStr('windowsDescZh') !== undefined
+      ? { windowsDescZh: optStr('windowsDescZh') }
+      : {}),
+    ...(optStr('windowsDescEn') !== undefined
+      ? { windowsDescEn: optStr('windowsDescEn') }
+      : {}),
+    ...(optStr('windowsMenuDescZh') !== undefined
+      ? { windowsMenuDescZh: optStr('windowsMenuDescZh') }
+      : {}),
+    ...(optStr('windowsMenuDescEn') !== undefined
+      ? { windowsMenuDescEn: optStr('windowsMenuDescEn') }
+      : {}),
+    ...(optStr('unsupportedOsReasonZh') !== undefined
+      ? { unsupportedOsReasonZh: optStr('unsupportedOsReasonZh') }
+      : {}),
+    ...(optStr('unsupportedOsReasonEn') !== undefined
+      ? { unsupportedOsReasonEn: optStr('unsupportedOsReasonEn') }
+      : {}),
+    ...(homebrew !== undefined ? { homebrew } : {}),
+  };
+}
+
+/** 校验并解析 tools.manifest.json 原始对象 */
+export function parseToolsManifest(raw: unknown): ToolsManifest {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${TOOLS_MANIFEST_FILENAME} 根节点必须为对象`);
+  }
+  const o = raw as Record<string, unknown>;
+  if (o.schemaVersion !== 1) {
+    throw new Error(
+      `${TOOLS_MANIFEST_FILENAME} 不支持的 schemaVersion: ${String(o.schemaVersion)}`,
+    );
+  }
+  const repo = assertNonEmptyString(o, 'repo', TOOLS_MANIFEST_FILENAME);
+  const defaultBranch = assertNonEmptyString(
+    o,
+    'defaultBranch',
+    TOOLS_MANIFEST_FILENAME,
+  );
+  if (!Array.isArray(o.tools)) {
+    throw new Error(`${TOOLS_MANIFEST_FILENAME}.tools 必须为数组`);
+  }
+  const tools = o.tools.map((entry, idx) => parseEntry(entry, idx));
+
+  const seenIds = new Set<string>();
+  const seenBins = new Set<string>();
+  const seenPrefixes = new Set<string>();
+  for (const t of tools) {
+    if (seenIds.has(t.id)) throw new Error(`重复的工具 id: ${t.id}`);
+    if (seenBins.has(t.bin)) throw new Error(`重复的命令名 bin: ${t.bin}`);
+    if (seenPrefixes.has(t.envPrefix)) {
+      throw new Error(`重复的环境变量前缀 envPrefix: ${t.envPrefix}`);
+    }
+    seenIds.add(t.id);
+    seenBins.add(t.bin);
+    seenPrefixes.add(t.envPrefix);
+  }
+
+  return { schemaVersion: 1, repo, defaultBranch, tools };
+}
+
+/** 读取仓库根的 `tools.manifest.json`; 若不存在返回 null */
+export function tryLoadToolsManifest(
+  repoRoot: string = DEFAULT_ROOT,
+): ToolsManifest | null {
+  const path = join(repoRoot, TOOLS_MANIFEST_FILENAME);
+  if (!existsSync(path)) return null;
+  const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  return parseToolsManifest(raw);
+}
+
+/** 读取并强制要求 `tools.manifest.json` 存在 */
+export function loadToolsManifest(
+  repoRoot: string = DEFAULT_ROOT,
+): ToolsManifest {
+  const manifest = tryLoadToolsManifest(repoRoot);
+  if (manifest === null) {
+    throw new Error(`缺少 ${join(repoRoot, TOOLS_MANIFEST_FILENAME)}`);
+  }
+  return manifest;
+}
+
+/** 是否仅支持 macOS */
+export function isMacOsOnlyTool(tool: ToolManifestEntry): boolean {
+  return tool.platforms.length === 1 && tool.platforms[0] === 'darwin';
+}
+
+/** 是否支持 Windows */
+export function supportsWindowsTool(tool: ToolManifestEntry): boolean {
+  return tool.platforms.includes('win32');
+}

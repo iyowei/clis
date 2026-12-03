@@ -86,8 +86,12 @@ fi
 _tmp=$(mktemp "${TMPDIR:-/tmp}/clis-${TOOL}.XXXXXX")
 trap 'rm -f "$_tmp"' EXIT INT TERM
 if command -v curl >/dev/null 2>&1; then
-  if curl --proto '=http,https' --proto-redir '=http,https' --version >/dev/null 2>&1; then
-    curl -fsSL --proto '=http,https' --proto-redir '=http,https' --connect-timeout 15 --max-time 60 "$INSTALLER_URL" -o "$_tmp" || {
+  _proto="=http,https"
+  case "$INSTALLER_URL" in
+    https://*) _proto="=https" ;;
+  esac
+  if curl --proto "$_proto" --proto-redir "$_proto" --version >/dev/null 2>&1; then
+    curl -fsSL --proto "$_proto" --proto-redir "$_proto" --connect-timeout 15 --max-time 60 "$INSTALLER_URL" -o "$_tmp" || {
       printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 CREATE_CLIS_INSTALLER_URL 自定义地址\n' "$INSTALLER_URL" >&2
       exit 1
     }
@@ -98,7 +102,12 @@ if command -v curl >/dev/null 2>&1; then
     }
   fi
 elif command -v wget >/dev/null 2>&1; then
-  wget -q -T 60 -O "$_tmp" "$INSTALLER_URL" || {
+  _wget_https=""
+  case "$INSTALLER_URL" in
+    https://*) _wget_https="--https-only" ;;
+  esac
+  # shellcheck disable=SC2086
+  wget -q $_wget_https -T 60 -O "$_tmp" "$INSTALLER_URL" || {
     printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 CREATE_CLIS_INSTALLER_URL 自定义地址\n' "$INSTALLER_URL" >&2
     exit 1
   }

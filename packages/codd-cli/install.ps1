@@ -83,7 +83,16 @@ try {
     Write-Output "→ 正在获取 $Tool 主安装脚本 ($InstallerUrl)..."
   }
   try {
-    $scriptText = (Invoke-WebRequest -Uri $InstallerUrl -TimeoutSec 30 -UseBasicParsing).Content
+    $resp = Invoke-WebRequest -Uri $InstallerUrl -TimeoutSec 30 -UseBasicParsing
+    if ($InstallerUrl -like 'https://*') {
+      $finalUri = $null
+      try { if ($resp.BaseResponse.ResponseUri) { $finalUri = $resp.BaseResponse.ResponseUri } } catch {}
+      try { if ($null -eq $finalUri -and $resp.BaseResponse.RequestMessage.RequestUri) { $finalUri = $resp.BaseResponse.RequestMessage.RequestUri } } catch {}
+      if ($null -ne $finalUri -and $finalUri.Scheme -ne 'https') {
+        throw "Refused HTTPS-to-$($finalUri.Scheme) downgrade redirect"
+      }
+    }
+    $scriptText = $resp.Content
   } catch {
     [Console]::Error.WriteLine("错误: 下载安装脚本失败 ($InstallerUrl)，可传 -InstallerUrl <url> 或设 CODD_INSTALLER_URL 自定义地址: $($_.Exception.Message)")
     exit 1

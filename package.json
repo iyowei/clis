@@ -20,6 +20,8 @@
     "lint:fix": "oxlint --fix",
     "format": "bun fmt",
     "format-check": "bun fmt --check",
+    "sync:tools": "bun scripts/sync-tools.ts",
+    "new:tool": "bun scripts/new-tool.ts",
     "test": "turbo run test && bun test ./scripts/",
     "bench": "turbo run bench",
     "ci": "bun scripts/ci.ts",

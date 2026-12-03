@@ -11,6 +11,11 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 import {
+  type ToolsManifest,
+  isMacOsOnlyTool,
+  tryLoadToolsManifest,
+} from './tools-manifest.ts';
+import {
   type WorkspacePackage,
   listRuntimeDeps,
   listWorkspacePackages,
@@ -37,33 +42,31 @@ export interface HomebrewToolProfile {
   testHelpMatch?: string;
 }
 
+/** 从 tools.manifest.json 派生 Homebrew 产品补充目录 (单一事实源, 零手工复制) */
+export function buildHomebrewCatalog(
+  manifest: ToolsManifest | null,
+): Readonly<Record<string, HomebrewToolProfile>> {
+  if (manifest === null) return {};
+  const catalog: Record<string, HomebrewToolProfile> = {};
+  for (const tool of manifest.tools) {
+    if (tool.homebrew === undefined) continue;
+    catalog[tool.bin] = {
+      desc: tool.homebrew.desc,
+      macosOnly: tool.homebrew.macosOnly ?? isMacOsOnlyTool(tool),
+      ...(tool.homebrew.caveats !== undefined
+        ? { caveats: tool.homebrew.caveats }
+        : {}),
+      ...(tool.homebrew.testHelpMatch !== undefined
+        ? { testHelpMatch: tool.homebrew.testHelpMatch }
+        : {}),
+    };
+  }
+  return catalog;
+}
+
 export const HOMEBREW_TOOL_CATALOG: Readonly<
   Record<string, HomebrewToolProfile>
-> = {
-  fan: {
-    desc: 'Inspect and control Mac fan speeds via AppleSMC IOKit',
-    macosOnly: true,
-    caveats: [
-      'fan reads AppleSMC sensors directly without sudo (zero Python / Xcode CLT dependency).',
-      'Your first persisted write (`fan set`, `fan max`, or `fan min`) elevates once via sudo',
-      'to install the background LaunchDaemon (`com.iyowei.fan`) for reboot and wake restore.',
-      'To restore automatic fan control and remove the daemon before uninstalling, run:',
-      '  fan auto && fan persist uninstall',
-    ].join('\n'),
-  },
-  sweep: {
-    desc: 'Multi-toolchain workspace cleaner with safe trash support',
-    macosOnly: false,
-  },
-  codd: {
-    desc: 'Template-driven MongoDB 9.0 provisioning generator for Podman and Helm',
-    macosOnly: false,
-  },
-  wake: {
-    desc: 'Subnet-aware Wake-on-LAN CLI with ordered SSH relay failover',
-    macosOnly: false,
-  },
-};
+> = buildHomebrewCatalog(tryLoadToolsManifest());
 
 /** 单个工作区 CLI 包的 Homebrew 资格盘点项 */
 export interface DiscoveredHomebrewCli {
@@ -253,6 +256,7 @@ export function discoverHomebrewClis(
   repoRoot: string,
 ): DiscoveredHomebrewCli[] {
   const pkgs = listWorkspacePackages(repoRoot);
+  const catalog = buildHomebrewCatalog(tryLoadToolsManifest(repoRoot));
   const out: DiscoveredHomebrewCli[] = [];
 
   for (const pkg of pkgs) {
@@ -271,7 +275,7 @@ export function discoverHomebrewClis(
       typeof pkg.manifest.description === 'string'
         ? pkg.manifest.description
         : '';
-    const profile = HOMEBREW_TOOL_CATALOG[bin.binName];
+    const profile = catalog[bin.binName];
     const desc = profile?.desc ?? sanitizeFormulaDesc(rawDesc, bin.binName);
     const homepage = `${REPO_GITHUB_BASE}/tree/main/${pkg.dir}`;
 

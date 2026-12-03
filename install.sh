@@ -62,11 +62,17 @@ Usage:
   curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/install.sh | sh -s -- codd
 
 Supported tools:
+EOF
+    # BEGIN:GENERATED_TOOLS_HELP_TOOLS_EN
+    cat <<'EOF'
   codd         @iyowei/codd-cli      Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
   create-clis  create-clis           Standalone clis collection repository scaffolder
   sweep        @iyowei/sweep-cli     Multi-toolchain workspace cleaner
   fan          @iyowei/fan-cli       macOS AppleSMC fan monitor & controller (macOS only)
   wake         @iyowei/wake-cli      Subnet-aware Wake-on-LAN & SSH relay CLI
+EOF
+    # END:GENERATED_TOOLS_HELP_TOOLS_EN
+    cat <<'EOF'
 
 Options:
   --tool <name>             CLI tool to install (or pass as first positional arg, e.g. install.sh codd)
@@ -82,7 +88,13 @@ Options:
   -y, --yes                 Non-interactive confirmation
   -h, --help                Show this help message
 
+EOF
+    # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
+    cat <<'EOF'
 Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+EOF
+    # END:GENERATED_TOOLS_HELP_ENV_EN
+    cat <<'EOF'
   <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
   <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
 EOF
@@ -96,11 +108,17 @@ clis 统一一键安装脚本 (macOS / Linux)
   curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/install.sh | sh -s -- codd
 
 支持工具:
+EOF
+  # BEGIN:GENERATED_TOOLS_HELP_TOOLS_ZH
+  cat <<'EOF'
   codd         @iyowei/codd-cli      模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
   create-clis  create-clis           独立 clis 集合仓脚手架生成器
   sweep        @iyowei/sweep-cli     通用多技术栈工作区清理器
   fan          @iyowei/fan-cli       macOS 风扇查看与手动控制器 (仅 macOS)
   wake         @iyowei/wake-cli      跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
+EOF
+  # END:GENERATED_TOOLS_HELP_TOOLS_ZH
+  cat <<'EOF'
 
 选项:
   --tool <name>             要安装的 CLI 工具名 (也可直接作为首参数, 如 install.sh codd)
@@ -116,7 +134,13 @@ clis 统一一键安装脚本 (macOS / Linux)
   -y, --yes                 非交互自动确认
   -h, --help                显示此帮助信息
 
+EOF
+  # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
+  cat <<'EOF'
 环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
+EOF
+  # END:GENERATED_TOOLS_HELP_ENV_ZH
+  cat <<'EOF'
   <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
   <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
 EOF
@@ -251,6 +275,7 @@ prompt_tool_if_needed() {
 
     if [ -n "$_tty_out" ]; then
       if [ "$IS_EN" -eq 1 ]; then
+        # BEGIN:GENERATED_TOOLS_MENU_EN
         _menu_text="
 Select a CLI tool to install:
   1) codd         (Template-driven MongoDB 9.0 provisioning generator)
@@ -259,7 +284,9 @@ Select a CLI tool to install:
   4) fan          (macOS AppleSMC fan monitor & controller)
   5) wake         (Subnet-aware Wake-on-LAN & SSH relay CLI)
 Enter choice [1-5]: "
+        # END:GENERATED_TOOLS_MENU_EN
       else
+        # BEGIN:GENERATED_TOOLS_MENU_ZH
         _menu_text="
 请选择要安装的 CLI 工具:
   1) codd         (模板化 MongoDB 9.0 部署装配器)
@@ -268,6 +295,7 @@ Enter choice [1-5]: "
   4) fan          (macOS 风扇查看与手动控制)
   5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)
 输入序号 [1-5]: "
+        # END:GENERATED_TOOLS_MENU_ZH
       fi
       if [ "$_tty_out" = "stdout" ]; then
         printf '%s' "$_menu_text"
@@ -281,11 +309,13 @@ Enter choice [1-5]: "
     fi
 
     case "${_choice:-}" in
+      # BEGIN:GENERATED_TOOLS_MENU_CASE
       1|codd) TOOL_ARG="codd" ;;
       2|create-clis) TOOL_ARG="create-clis" ;;
       3|sweep) TOOL_ARG="sweep" ;;
       4|fan) TOOL_ARG="fan" ;;
       5|wake) TOOL_ARG="wake" ;;
+      # END:GENERATED_TOOLS_MENU_CASE
       "") ;;
       *)
         if [ "$IS_EN" -eq 1 ]; then
@@ -300,25 +330,21 @@ Enter choice [1-5]: "
   if [ -z "$TOOL_ARG" ]; then
     _hint_url="${EXPLICIT_INSTALLER_URL:-${CLIS_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}}"
     if [ "$IS_EN" -eq 1 ]; then
+      # BEGIN:GENERATED_TOOLS_NO_TOOL_EN
       die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake>, for example:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
+      # END:GENERATED_TOOLS_NO_TOOL_EN
     fi
+    # BEGIN:GENERATED_TOOLS_NO_TOOL_ZH
     die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake>, 例如:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
+    # END:GENERATED_TOOLS_NO_TOOL_ZH
   fi
 }
 
 resolve_tool_spec() {
   case "$TOOL_ARG" in
-    fan|fan-cli|@iyowei/fan-cli)
-      TOOL_KEY="fan"
-      TOOL_PREFIX="FAN"
-      PKG_NAME="@iyowei/fan-cli"
-      BIN_NAME="fan"
-      ENTRY_FILE="fan.mjs"
-      DIST_FILE="cli.js"
-      ONLY_OS="darwin"
-      ;;
+    # BEGIN:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
     codd|codd-cli|@iyowei/codd-cli)
       TOOL_KEY="codd"
       TOOL_PREFIX="CODD"
@@ -346,6 +372,15 @@ resolve_tool_spec() {
       DIST_FILE="cli.js"
       ONLY_OS="all"
       ;;
+    fan|fan-cli|@iyowei/fan-cli)
+      TOOL_KEY="fan"
+      TOOL_PREFIX="FAN"
+      PKG_NAME="@iyowei/fan-cli"
+      BIN_NAME="fan"
+      ENTRY_FILE="fan.mjs"
+      DIST_FILE="cli.js"
+      ONLY_OS="darwin"
+      ;;
     wake|wake-cli|@iyowei/wake-cli)
       TOOL_KEY="wake"
       TOOL_PREFIX="WAKE"
@@ -356,54 +391,57 @@ resolve_tool_spec() {
       ONLY_OS="all"
       ;;
     *)
-      die "不支持的工具: $TOOL_ARG (可选: fan, codd, create-clis, sweep, wake)"
+      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake)"
       ;;
+    # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   esac
 }
 
 get_tool_env() {
   _suffix="$1"
   case "${TOOL_KEY}:${_suffix}" in
-    fan:INSTALLER_URL)           printf '%s' "${FAN_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
+    # BEGIN:GENERATED_TOOLS_GET_TOOL_ENV
     codd:INSTALLER_URL)          printf '%s' "${CODD_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
     create-clis:INSTALLER_URL)   printf '%s' "${CREATE_CLIS_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
     sweep:INSTALLER_URL)         printf '%s' "${SWEEP_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
+    fan:INSTALLER_URL)           printf '%s' "${FAN_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
     wake:INSTALLER_URL)          printf '%s' "${WAKE_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
-    fan:BUN_URL)                 printf '%s' "${FAN_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     codd:BUN_URL)                printf '%s' "${CODD_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     create-clis:BUN_URL)         printf '%s' "${CREATE_CLIS_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     sweep:BUN_URL)               printf '%s' "${SWEEP_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    fan:BUN_URL)                 printf '%s' "${FAN_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     wake:BUN_URL)                printf '%s' "${WAKE_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
-    fan:BUN_VERSION)             printf '%s' "${FAN_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     codd:BUN_VERSION)            printf '%s' "${CODD_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     create-clis:BUN_VERSION)     printf '%s' "${CREATE_CLIS_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     sweep:BUN_VERSION)           printf '%s' "${SWEEP_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    fan:BUN_VERSION)             printf '%s' "${FAN_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     wake:BUN_VERSION)            printf '%s' "${WAKE_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
-    fan:REGISTRY)                printf '%s' "${FAN_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     codd:REGISTRY)               printf '%s' "${CODD_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     create-clis:REGISTRY)        printf '%s' "${CREATE_CLIS_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     sweep:REGISTRY)              printf '%s' "${SWEEP_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    fan:REGISTRY)                printf '%s' "${FAN_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     wake:REGISTRY)               printf '%s' "${WAKE_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
-    fan:VERSION)                 printf '%s' "${FAN_VERSION:-${CLIS_VERSION:-}}" ;;
     codd:VERSION)                printf '%s' "${CODD_VERSION:-${CLIS_VERSION:-}}" ;;
     create-clis:VERSION)         printf '%s' "${CREATE_CLIS_VERSION:-${CLIS_VERSION:-}}" ;;
     sweep:VERSION)               printf '%s' "${SWEEP_VERSION:-${CLIS_VERSION:-}}" ;;
+    fan:VERSION)                 printf '%s' "${FAN_VERSION:-${CLIS_VERSION:-}}" ;;
     wake:VERSION)                printf '%s' "${WAKE_VERSION:-${CLIS_VERSION:-}}" ;;
-    fan:INSTALL_HOME)            printf '%s' "${FAN_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     codd:INSTALL_HOME)           printf '%s' "${CODD_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     create-clis:INSTALL_HOME)    printf '%s' "${CREATE_CLIS_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     sweep:INSTALL_HOME)          printf '%s' "${SWEEP_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    fan:INSTALL_HOME)            printf '%s' "${FAN_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     wake:INSTALL_HOME)           printf '%s' "${WAKE_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
-    fan:BIN_DIR)                 printf '%s' "${FAN_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     codd:BIN_DIR)                printf '%s' "${CODD_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     create-clis:BIN_DIR)         printf '%s' "${CREATE_CLIS_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     sweep:BIN_DIR)               printf '%s' "${SWEEP_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    fan:BIN_DIR)                 printf '%s' "${FAN_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     wake:BIN_DIR)                printf '%s' "${WAKE_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
-    fan:NO_MODIFY_PATH)          printf '%s' "${FAN_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     codd:NO_MODIFY_PATH)         printf '%s' "${CODD_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     create-clis:NO_MODIFY_PATH)  printf '%s' "${CREATE_CLIS_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     sweep:NO_MODIFY_PATH)        printf '%s' "${SWEEP_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    fan:NO_MODIFY_PATH)          printf '%s' "${FAN_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     wake:NO_MODIFY_PATH)         printf '%s' "${WAKE_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    # END:GENERATED_TOOLS_GET_TOOL_ENV
   esac
 }
 
@@ -640,7 +678,12 @@ http_download_with_status() {
     esac
   else
     _hdr_file="${_out}.hdr"
-    if wget -q -T "$_max_time" -S --header="Accept: $_accept" -O "$_out" "$_url" 2>"$_hdr_file"; then
+    _wget_https=""
+    case "$_url" in
+      https://*) _wget_https="--https-only" ;;
+    esac
+    # shellcheck disable=SC2086
+    if wget -q $_wget_https -T "$_max_time" -S --header="Accept: $_accept" -O "$_out" "$_url" 2>"$_hdr_file"; then
       printf '200' > "$_status_file"
       return 0
     fi
@@ -940,7 +983,23 @@ ensure_private_bun_installed() {
     if [ -n "$BUN_VERSION" ]; then
       _base="https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION#v}"
     else
-      _base="https://github.com/oven-sh/bun/releases/latest/download"
+      _latest_tag=""
+      if [ "$DL_TOOL" = "curl" ]; then
+        _eff=""
+        if [ "${CURL_PROTO_OK:-0}" -eq 1 ]; then
+          _eff=$(curl -sS -L --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/oven-sh/bun/releases/latest" 2>/dev/null || true)
+        else
+          _eff=$(curl -sS -L --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/oven-sh/bun/releases/latest" 2>/dev/null || true)
+        fi
+        case "$_eff" in
+          */releases/tag/bun-v*) _latest_tag="${_eff##*/releases/tag/}" ;;
+        esac
+      fi
+      if [ -n "$_latest_tag" ]; then
+        _base="https://github.com/oven-sh/bun/releases/download/${_latest_tag}"
+      else
+        _base="https://github.com/oven-sh/bun/releases/latest/download"
+      fi
     fi
     _zip_url="${_base}/${_zip_name}"
     _sum_url="${_base}/SHASUMS256.txt"
@@ -1045,19 +1104,25 @@ if (expectedSha256) {
 
 if (integrity || shasum) {
   let verified = false;
+  let supportedIntegrityCount = 0;
+  let lastIntegrityAlgo = "";
   if (integrity) {
     for (const token of integrity.split(/\s+/).filter(Boolean)) {
       const idx = token.indexOf("-");
       if (idx <= 0) continue;
       const algo = token.slice(0, idx).toLowerCase();
       if (algo !== "sha512" && algo !== "sha256") continue;
+      supportedIntegrityCount += 1;
+      lastIntegrityAlgo = algo;
       const exp = Buffer.from(token.slice(idx + 1), "base64");
       const act = crypto.createHash(algo).update(bytes).digest();
       if (exp.length > 0 && exp.length === act.length && crypto.timingSafeEqual(exp, act)) {
         verified = true;
         break;
       }
-      console.error("Tarball " + algo + " 完整性校验失败");
+    }
+    if (!verified && supportedIntegrityCount > 0) {
+      console.error("Tarball " + lastIntegrityAlgo + " 完整性校验失败");
       process.exit(3);
     }
   }
@@ -1245,7 +1310,9 @@ write_posix_shim() {
   _q_runtime=$(sh_single_quote "$RUNTIME_DIR")
   _q_entry=$(sh_single_quote "$ENTRY_FILE")
   _q_bin=$(sh_single_quote "$BIN_NAME")
-  _shim_tmp="$BIN_PATH.tmp.$$"
+  _q_pinned=$(sh_single_quote "$ACTIVE_JS_RUNTIME")
+  _q_pinned_kind=$(sh_single_quote "$ACTIVE_RUNTIME_KIND")
+  _shim_tmp=$(mktemp "$BIN_DIR/.${BIN_NAME}.shim.XXXXXX")
 
   cat > "$_shim_tmp" <<EOF
 #!/bin/sh
@@ -1257,6 +1324,8 @@ ENTRY="\$APP_DIR/bin/${_q_entry}"
 BUNFIG="\$APP_DIR/bin/bunfig.toml"
 PRIVATE_BUN="\$RUNTIME_DIR/bun"
 BIN_NAME='${_q_bin}'
+PINNED_RUNTIME='${_q_pinned}'
+PINNED_KIND='${_q_pinned_kind}'
 
 find_abs_bin() {
   _name="\$1"
@@ -1286,6 +1355,20 @@ fi
 if [ ! -f "\$BUNFIG" ]; then
   printf '%s\n' "\$BIN_NAME: 缺少隔离配置 (\$BUNFIG), 为防外部 bunfig.toml 劫持已拒绝执行。" >&2
   exit 1
+fi
+
+export CLIS_ENTRY_ARGV1="\${CLIS_ENTRY_ARGV1:-\$0}"
+
+# 快速路径: 安装期已钉死可用运行时绝对路径, 零子进程探测直接 exec; 若后续被卸载则透明回退动态探测
+if [ -n "\$PINNED_RUNTIME" ] && [ -f "\$PINNED_RUNTIME" ] && [ -x "\$PINNED_RUNTIME" ]; then
+  if [ "\$PINNED_KIND" = "system-node" ]; then
+    exec "\$PINNED_RUNTIME" "\$ENTRY" "\$@"
+  fi
+  export CLIS_BUN_ISOLATED=1
+  if [ "\${1:-}" = "--" ]; then
+    set -- -- "\$@"
+  fi
+  exec "\$PINNED_RUNTIME" "--config=\$BUNFIG" --no-env-file "\$ENTRY" "\$@"
 fi
 
 if _sys_bun=\$(find_abs_bin bun); then

@@ -15,6 +15,10 @@ import {
 } from './lib/install-test-fixtures.ts';
 import { resolveCliPackages } from './lib/smoke-install-paths.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
+import {
+  loadToolsManifest,
+  supportsWindowsTool,
+} from './lib/tools-manifest.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const tempDirs: string[] = [];
@@ -32,23 +36,18 @@ afterEach(() => {
 }, 30_000);
 
 describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同', () => {
-  test('所有带 bin 的工作区 CLI 包均提供独立前缀封装与完整自定义 URL 支持', () => {
+  test('所有带 bin 的工作区 CLI 包均与 tools.manifest.json 对齐并提供独立前缀封装或平台秒拒', () => {
     const cliPackages = resolveCliPackages(ROOT);
-    expect(cliPackages.length).toBeGreaterThanOrEqual(4);
-
-    const expectedPrefix: Record<string, string> = {
-      codd: 'CODD',
-      'create-clis': 'CREATE_CLIS',
-      fan: 'FAN',
-      sweep: 'SWEEP',
-      wake: 'WAKE',
-    };
+    const manifest = loadToolsManifest(ROOT);
+    const byBin = new Map(manifest.tools.map((t) => [t.bin, t]));
+    expect(cliPackages.length).toBe(manifest.tools.length);
 
     for (const target of cliPackages) {
       const binName = target.bins[0]?.name;
       expect(binName).toBeTruthy();
-      const prefix = expectedPrefix[binName!];
-      expect(prefix).toBeTruthy();
+      const spec = byBin.get(binName!);
+      expect(spec, `tools.manifest.json 缺少 ${binName}`).toBeDefined();
+      const prefix = spec!.envPrefix;
 
       const shPath = join(ROOT, target.pkg.dir, 'install.sh');
       const ps1Path = join(ROOT, target.pkg.dir, 'install.ps1');
@@ -65,14 +64,24 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
       expect(shText).toContain(`${prefix}_INSTALLER_URL`);
       expect(shText).not.toMatch(/(?:^|[^A-Z_])CLIS_INSTALLER_URL/);
       expect(shText).toContain('--installer-url');
+      expect(shText).toContain('https://*) _proto="=https"');
+      expect(shText).toContain('--https-only');
       expect(shText).not.toContain('gh-proxy.com');
       expect(shText).not.toContain('get.2sb.org');
       expect(ps1Text).toContain(`$Tool = '${binName}'`);
-      expect(ps1Text).toContain(`${prefix}_INSTALLER_URL`);
-      expect(ps1Text).not.toMatch(/(?:^|[^A-Z_])CLIS_INSTALLER_URL/);
-      expect(ps1Text).toContain('-InstallerUrl');
       expect(ps1Text).not.toContain('gh-proxy.com');
       expect(ps1Text).not.toContain('get.2sb.org');
+
+      if (supportsWindowsTool(spec!)) {
+        expect(ps1Text).toContain(`${prefix}_INSTALLER_URL`);
+        expect(ps1Text).not.toMatch(/(?:^|[^A-Z_])CLIS_INSTALLER_URL/);
+        expect(ps1Text).toContain('-InstallerUrl');
+      } else {
+        // 不支持 Windows 的平台专属工具 (如 fan) 必须零网络秒拒, 不拉取根 install.ps1
+        expect(ps1Text).not.toContain('Invoke-WebRequest');
+        expect(ps1Text).toContain('仅支持 macOS');
+        expect(ps1Text).toContain('exit 1');
+      }
 
       if (process.platform !== 'win32') {
         const res = spawnSync('sh', ['-n', shPath], {
@@ -87,20 +96,20 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
     const rootSh = readFileSync(join(ROOT, 'install.sh'), 'utf8');
     const rootPs1Raw = readFileSync(join(ROOT, 'install.ps1'));
     expect(rootSh).toContain('CLIS_BUN_ISOLATED=1');
+    expect(rootSh).toContain('PINNED_RUNTIME=');
     expect(rootSh).toContain('--installer-url');
     expect(rootSh).toContain('--bun-url');
     expect(rootSh).toContain('--registry');
     expect(rootSh).toContain('--from-tarball');
-    expect(rootSh).toContain('CODD_INSTALLER_URL');
-    expect(rootSh).toContain('FAN_INSTALLER_URL');
-    expect(rootSh).toContain('WAKE_INSTALLER_URL');
-    expect(rootSh).toContain('SWEEP_INSTALLER_URL');
-    expect(rootSh).toContain('CREATE_CLIS_INSTALLER_URL');
+    for (const tool of manifest.tools) {
+      expect(rootSh).toContain(`${tool.envPrefix}_INSTALLER_URL`);
+    }
     expect(rootSh).not.toContain('gh-proxy.com');
     expect(rootSh).not.toContain('get.2sb.org');
     expect(rootSh).not.toContain('registry.npmmirror.com');
     const rootPs1 = rootPs1Raw.toString('utf8').replace(/^\uFEFF/, '');
     expect(rootPs1).toContain('Write-Utf8NoBom');
+    expect(rootPs1).toContain('CLIS_PINNED_RUNTIME');
     expect(rootPs1).toContain('Tls12');
     expect(rootPs1).toContain('-InstallerUrl');
     expect(rootPs1).toContain('-BunUrl');
@@ -207,6 +216,13 @@ if (process.platform !== 'win32') {
       });
       expect(runRes.status).toBe(0);
       expect(runRes.stdout.trim()).toBe('1.4.1 (isolated=1)');
+      // 安装期钉死的运行时路径可绕过空 PATH 探测直达 exec
+      const runEmptyPath = await runAsync(join(binDir, 'codd'), ['--version'], {
+        timeoutMs: 20_000,
+        env: { HOME: home, PATH: '' },
+      });
+      expect(runEmptyPath.status).toBe(0);
+      expect(runEmptyPath.stdout.trim()).toBe('1.4.1 (isolated=1)');
     }, 30_000);
 
     test('私有 Bun 下载包 SHA-256 被篡改时立即拒绝安装', async () => {
