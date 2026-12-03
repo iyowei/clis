@@ -1,3 +1,10 @@
+## @iyowei/codd-cli [1.8.1](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.8.0...@iyowei/codd-cli@1.8.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* 加固一键安装脚本与 cli-updater 解压校验并清除示例硬编码代理 ([5d92696](https://github.com/iyowei/clis/commit/5d926965f6a53912845193d2c27b2bc211f07d7c))
+
 # @iyowei/codd-cli [1.8.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.7.0...@iyowei/codd-cli@1.8.0) (2026-12-02)
 
 
