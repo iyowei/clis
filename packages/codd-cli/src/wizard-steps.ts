@@ -53,12 +53,8 @@ export const validateAppsInput = (v: string): string | null => {
       );
     }
     const [db, user] = p as [string, string];
-    const err = validateAppInput({ db, user });
-    if (err) {
-      return getCoddLocale() === 'en'
-        ? `Invalid database/account (${db}:${user}): use lowercase letters, digits, _ or -`
-        : err;
-    }
+    const err = validateAppInput({ db, user }, getCoddLocale());
+    if (err) return err;
     if (seen.has(db)) {
       return ct(
         `数据库名「${db}」重复出现了两次, 每个库名需唯一`,
@@ -326,12 +322,8 @@ export const collectPodmanNodes = async (
             ),
       defaultVal: defIp,
       validate: (v) => {
-        const err = validateNodeBindIp(v, mode);
-        if (err) {
-          return getCoddLocale() === 'en'
-            ? `Invalid bind IP '${v}' for mode '${mode}'`
-            : err;
-        }
+        const err = validateNodeBindIp(v, mode, getCoddLocale());
+        if (err) return err;
         if (mode === 'replica-set' && usedBindIps.has(v)) {
           return ct(
             `IP「${v}」已被前一台节点使用, 三机副本集各节点必须填写互不相同的内网/WireGuard IP`,
@@ -362,13 +354,7 @@ export const collectPodmanNodes = async (
               `Absolute path on the target Linux host; automatically appends /mongo-${name}-<fp>`,
             ),
       defaultVal: defBackup,
-      validate: (v) => {
-        const err = validateSafeAbsPath(v, nodeOs);
-        if (err === null) return null;
-        return getCoddLocale() === 'en'
-          ? `Unsafe or invalid absolute backup path '${v}'`
-          : err;
-      },
+      validate: (v) => validateSafeAbsPath(v, nodeOs, getCoddLocale()),
     });
 
     const sshRaw = await askText({
@@ -393,17 +379,18 @@ export const collectPodmanNodes = async (
       validate: (v) => {
         if (!v) return null;
         try {
-          parseSshInput(v, ct('SSH 地址', 'SSH target'));
+          parseSshInput(v, ct('SSH 地址', 'SSH target'), getCoddLocale());
           return null;
         } catch (err) {
-          if (getCoddLocale() === 'en') {
-            return 'Invalid SSH target format';
-          }
-          return err instanceof Error ? err.message : 'SSH 地址格式不正确';
+          return err instanceof Error
+            ? err.message
+            : ct('SSH 地址格式不正确', 'Invalid SSH target format');
         }
       },
     });
-    const sshNormalized = sshRaw ? parseSshInput(sshRaw).normalized : '';
+    const sshNormalized = sshRaw
+      ? parseSshInput(sshRaw, 'sshTarget', getCoddLocale()).normalized
+      : '';
 
     nodes.push({
       name: defName,

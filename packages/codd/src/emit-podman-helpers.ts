@@ -6,6 +6,7 @@
 import { writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
+import { type CoddLocale, loc } from './locale.ts';
 import { renderTemplate } from './render.ts';
 import { deriveRemoteHome, resolveServerStackDir } from './ssh.ts';
 import type {
@@ -180,6 +181,7 @@ export const formatUploadNextStep = (opts: {
   remoteStackDir: string;
   parsedSsh: ParsedSshTarget | null;
   platform?: NodeJS.Platform;
+  locale?: CoddLocale;
 }): string => {
   const {
     nodeName,
@@ -188,6 +190,7 @@ export const formatUploadNextStep = (opts: {
     remoteStackDir,
     parsedSsh,
     platform = process.platform,
+    locale,
   } = opts;
   if (platform === 'win32') {
     const scpFlags: string[] = [];
@@ -200,9 +203,17 @@ export const formatUploadNextStep = (opts: {
     const optStr = scpFlags.length > 0 ? `${scpFlags.join(' ')} ` : '';
     if (parsedSsh) {
       const sshCmd = formatSshCommand(parsedSsh);
-      return `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteStackDir} && scp -r ${optStr}"${bundleDir}" "${parsedSsh.target}:${remoteStackDir}" (Windows 提示: 如在 Git Bash/WSL 中执行可改用 rsync)`;
+      return loc(
+        locale,
+        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteStackDir} && scp -r ${optStr}"${bundleDir}" "${parsedSsh.target}:${remoteStackDir}" (Windows 提示: 如在 Git Bash/WSL 中执行可改用 rsync)`,
+        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteStackDir} && scp -r ${optStr}"${bundleDir}" "${parsedSsh.target}:${remoteStackDir}" (Windows tip: use rsync in Git Bash/WSL)`,
+      );
     }
-    return `[${nodeName}/${rsRole}] scp -r ${optStr}"${bundleDir}" "<user@host>:${remoteStackDir}" (Windows 提示: 请先在目标机创建父目录, 如在 Git Bash/WSL 中执行可改用 rsync)`;
+    return loc(
+      locale,
+      `[${nodeName}/${rsRole}] scp -r ${optStr}"${bundleDir}" "<user@host>:${remoteStackDir}" (Windows 提示: 请先在目标机创建父目录, 如在 Git Bash/WSL 中执行可改用 rsync)`,
+      `[${nodeName}/${rsRole}] scp -r ${optStr}"${bundleDir}" "<user@host>:${remoteStackDir}" (Windows tip: create the parent directory on the target host first, or use rsync in Git Bash/WSL)`,
+    );
   }
 
   const dirArg = formatPosixDirArg(remoteStackDir);
@@ -221,24 +232,37 @@ export const formatSinglePostUploadSteps = (opts: {
   parsedSsh: ParsedSshTarget | null;
   os: NodeOs;
   fingerprint: string;
+  locale?: CoddLocale;
 }): string[] => {
-  const { remoteStackDir, parsedSsh, os, fingerprint } = opts;
+  const { remoteStackDir, parsedSsh, os, fingerprint, locale } = opts;
   const dirArg = formatPosixDirArg(remoteStackDir);
   const steps: string[] = [];
   if (parsedSsh) {
     const sshCmd = formatSshCommand(parsedSsh);
     steps.push(
-      `[启动与验证] ${sshCmd} 'cd ${dirArg} && make up && make status' (可选: 首次部署前执行 make tune-host 完成内核调优)`,
+      loc(
+        locale,
+        `[启动与验证] ${sshCmd} 'cd ${dirArg} && make up && make status' (可选: 首次部署前执行 make tune-host 完成内核调优)`,
+        `[Start & Verify] ${sshCmd} 'cd ${dirArg} && make up && make status' (optional: run make tune-host before first deploy for kernel tuning)`,
+      ),
     );
   } else {
     steps.push(
-      `[启动与验证] 登录目标服务器执行: cd ${dirArg} && make up && make status (可选: 首次部署前执行 make tune-host 完成内核调优)`,
+      loc(
+        locale,
+        `[启动与验证] 登录目标服务器执行: cd ${dirArg} && make up && make status (可选: 首次部署前执行 make tune-host 完成内核调优)`,
+        `[Start & Verify] On the target server run: cd ${dirArg} && make up && make status (optional: run make tune-host before first deploy for kernel tuning)`,
+      ),
     );
   }
   if (os === 'macos') {
     const plistFile = `com.codd.mongo-backup-${fingerprint}.plist`;
     steps.push(
-      `[macOS 定时备份 (可选)] 在目标 Mac 执行: mkdir -p ~/Library/LaunchAgents ~/srv/logs && cp ${dirArg}/${plistFile} ~/Library/LaunchAgents/ && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/${plistFile}`,
+      loc(
+        locale,
+        `[macOS 定时备份 (可选)] 在目标 Mac 执行: mkdir -p ~/Library/LaunchAgents ~/srv/logs && cp ${dirArg}/${plistFile} ~/Library/LaunchAgents/ && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/${plistFile}`,
+        `[macOS Scheduled Backup (optional)] On the target Mac run: mkdir -p ~/Library/LaunchAgents ~/srv/logs && cp ${dirArg}/${plistFile} ~/Library/LaunchAgents/ && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/${plistFile}`,
+      ),
     );
   }
   return steps;
@@ -254,6 +278,7 @@ export const emitMacosPlist = (opts: {
   fingerprint: string;
   plistTmpl: string;
   warnings: string[];
+  locale?: CoddLocale;
 }): void => {
   const {
     node,
@@ -264,12 +289,18 @@ export const emitMacosPlist = (opts: {
     fingerprint,
     plistTmpl,
     warnings,
+    locale,
   } = opts;
   const derivedHome = deriveRemoteHome(node.isolatedBackupDir, 'macos');
-  const home = derivedHome ?? '/Users/<用户名>';
+  const placeholder = loc(locale, '/Users/<用户名>', '/Users/<username>');
+  const home = derivedHome ?? placeholder;
   if (!derivedHome) {
     warnings.push(
-      `macOS 节点 ${node.nodeName} 无法从 backupDir (${node.isolatedBackupDir}) 推导用户名, .plist 中已写入占位符 /Users/<用户名>, 部署前请手动替换`,
+      loc(
+        locale,
+        `macOS 节点 ${node.nodeName} 无法从 backupDir (${node.isolatedBackupDir}) 推导用户名, .plist 中已写入占位符 ${placeholder}, 部署前请手动替换`,
+        `macOS node ${node.nodeName} could not infer a username from backupDir (${node.isolatedBackupDir}); wrote placeholder ${placeholder} into .plist — replace it manually before deploying`,
+      ),
     );
   }
   const stackDir = resolveServerStackDir(
@@ -294,12 +325,17 @@ export const emitMacosPlist = (opts: {
     !DEFAULT_MACOS_PLIST_PATHS.has(rawPodmanDir)
       ? `${escapeXml(rawPodmanDir)}:`
       : '';
-  const plistRendered = renderTemplate('mongo-backup.plist.tmpl', plistTmpl, {
-    FINGERPRINT: escapeXml(fingerprint),
-    PODMAN_PATH_PREFIX: podmanPathPrefix,
-    STACK_DIR: escapeXml(stackDir),
-    LOG_PATH: escapeXml(logPath),
-  });
+  const plistRendered = renderTemplate(
+    'mongo-backup.plist.tmpl',
+    plistTmpl,
+    {
+      FINGERPRINT: escapeXml(fingerprint),
+      PODMAN_PATH_PREFIX: podmanPathPrefix,
+      STACK_DIR: escapeXml(stackDir),
+      LOG_PATH: escapeXml(logPath),
+    },
+    locale,
+  );
   writeLfFile(
     join(bundleDir, `com.codd.mongo-backup-${fingerprint}.plist`),
     plistRendered,

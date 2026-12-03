@@ -18,6 +18,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
+import { type CoddLocale, loc } from './locale.ts';
 import {
   ConfigError,
   type DeployManifest,
@@ -130,7 +131,20 @@ const isProcessAlive = (pid: number): boolean => {
   }
 };
 
-const acquireLockFd = (lockPath: string): number => {
+const lockConflictError = (
+  lockPath: string,
+  ownerHint: string,
+  locale?: CoddLocale,
+): ConfigError =>
+  new ConfigError(
+    loc(
+      locale,
+      `检测到并发写锁 ${lockPath}${ownerHint}, 可能有另一个 codd 进程正在运行 (若确认无并发进程, 请手动删除该锁文件后重试)`,
+      `Concurrent write lock detected at ${lockPath}${ownerHint}; another codd process may be running (remove the lock file manually if stale and retry)`,
+    ),
+  );
+
+const acquireLockFd = (lockPath: string, locale?: CoddLocale): number => {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       return openSync(lockPath, 'wx', 0o600);
@@ -146,23 +160,23 @@ const acquireLockFd = (lockPath: string): number => {
         continue;
       }
       const ownerHint = ownerPid !== null ? ` (pid=${String(ownerPid)})` : '';
-      throw new ConfigError(
-        `检测到并发写锁 ${lockPath}${ownerHint}, 可能有另一个 codd 进程正在运行 (若确认无并发进程, 请手动删除该锁文件后重试)`,
-      );
+      throw lockConflictError(lockPath, ownerHint, locale);
     }
   }
-  throw new ConfigError(
-    `检测到并发写锁 ${lockPath}, 可能有另一个 codd 进程正在运行 (若确认无并发进程, 请手动删除该锁文件后重试)`,
-  );
+  throw lockConflictError(lockPath, '', locale);
 };
 
 /**
  * 在状态文件同目录加排他锁 (${stateFile}.lock, wx 模式), 防止多进程并发改写状态与交付包。
  * 自动识别已退出进程的陈旧死锁并回收, 且在写锁元数据失败时清理锁文件防泄漏。
  */
-export const withStateLock = <T>(stateFile: string, fn: () => T): T => {
+export const withStateLock = <T>(
+  stateFile: string,
+  fn: () => T,
+  locale?: CoddLocale,
+): T => {
   const lockPath = `${stateFile}.lock`;
-  const fd = acquireLockFd(lockPath);
+  const fd = acquireLockFd(lockPath, locale);
 
   try {
     writeFileSync(
@@ -216,10 +230,15 @@ const assertStateField = (
   ok: boolean,
   stateFile: string,
   field: string,
+  locale?: CoddLocale,
 ): void => {
   if (!ok) {
     throw new ConfigError(
-      `状态文件 ${stateFile} 字段 '${field}' 格式非法或已被篡改, 已拒绝加载`,
+      loc(
+        locale,
+        `状态文件 ${stateFile} 字段 '${field}' 格式非法或已被篡改, 已拒绝加载`,
+        `State file ${stateFile} field '${field}' is invalid or tampered; refused to load`,
+      ),
     );
   }
 };
@@ -227,6 +246,7 @@ const assertStateField = (
 const validatePreviousStateFields = (
   stateFile: string,
   raw: Record<string, unknown>,
+  locale?: CoddLocale,
 ): Partial<GenerateState> => {
   if (raw.fingerprint !== undefined) {
     assertStateField(
@@ -234,6 +254,7 @@ const validatePreviousStateFields = (
         FINGERPRINT_RE.test(raw.fingerprint),
       stateFile,
       'fingerprint',
+      locale,
     );
   }
 
@@ -252,6 +273,7 @@ const validatePreviousStateFields = (
           val !== 'CHANGE_ME',
         stateFile,
         key,
+        locale,
       );
     }
   }
@@ -261,6 +283,7 @@ const validatePreviousStateFields = (
       typeof raw.keyFile === 'string' && STATE_KEYFILE_RE.test(raw.keyFile),
       stateFile,
       'keyFile',
+      locale,
     );
   }
 
@@ -270,6 +293,7 @@ const validatePreviousStateFields = (
       apps !== null && typeof apps === 'object' && !Array.isArray(apps),
       stateFile,
       'appPasswords',
+      locale,
     );
     for (const [db, pwd] of Object.entries(apps as Record<string, unknown>)) {
       assertStateField(
@@ -279,6 +303,7 @@ const validatePreviousStateFields = (
           pwd !== 'CHANGE_ME',
         stateFile,
         `appPasswords.${db}`,
+        locale,
       );
     }
   }
@@ -286,7 +311,10 @@ const validatePreviousStateFields = (
   return raw as Partial<GenerateState>;
 };
 
-const readPreviousState = (stateFile: string): Partial<GenerateState> => {
+const readPreviousState = (
+  stateFile: string,
+  locale?: CoddLocale,
+): Partial<GenerateState> => {
   if (!existsSync(stateFile)) return {};
   let parsed: unknown;
   try {
@@ -294,15 +322,26 @@ const readPreviousState = (stateFile: string): Partial<GenerateState> => {
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new ConfigError(
-      `状态文件 ${stateFile} 损坏 (不是合法 JSON): ${detail}`,
+      loc(
+        locale,
+        `状态文件 ${stateFile} 损坏 (不是合法 JSON): ${detail}`,
+        `Corrupted state file ${stateFile} (invalid JSON): ${detail}`,
+      ),
     );
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new ConfigError(`状态文件 ${stateFile} 损坏 (顶层应为 JSON 对象)`);
+    throw new ConfigError(
+      loc(
+        locale,
+        `状态文件 ${stateFile} 损坏 (顶层应为 JSON 对象)`,
+        `Corrupted state file ${stateFile} (top level must be a JSON object)`,
+      ),
+    );
   }
   return validatePreviousStateFields(
     stateFile,
     parsed as Record<string, unknown>,
+    locale,
   );
 };
 
@@ -331,8 +370,9 @@ export const loadOrUpdateState = (
   manifest: DeployManifest,
   rotate: RotateMode,
   newFingerprint: boolean,
+  locale?: CoddLocale,
 ): GenerateState => {
-  const prev = readPreviousState(stateFile);
+  const prev = readPreviousState(stateFile, locale);
 
   const fingerprint = newFingerprint
     ? randomFingerprint()

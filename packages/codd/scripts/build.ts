@@ -20,6 +20,9 @@ export const INTERNAL_DTS_FILES: readonly string[] = [
   'emit-k8s.d.ts',
   'emit-podman.d.ts',
   'emit-podman-helpers.d.ts',
+  'formulas-text.d.ts',
+  'validate-nodes.d.ts',
+  'validate-primitives.d.ts',
   'validate-sections.d.ts',
 ];
 

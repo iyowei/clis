@@ -5,7 +5,7 @@ import { stderr, stdout } from 'node:process';
 
 import type { FormulaStep } from '@iyowei/codd';
 
-import { ct, localizeFormulaStep, localizeHardwareSummary } from '../i18n.ts';
+import { ct } from '../i18n.ts';
 import {
   SUMMARY_LABEL_COL,
   currentTheme,
@@ -206,21 +206,14 @@ export const formatFormulaCardLines = (
 ): string[] => {
   const safeBoxW = Math.max(20, boxW);
   const innerW = safeBoxW - 6;
-  const localizedSteps = steps.map((s) => localizeFormulaStep(s));
-  const localizedSummary = localizeHardwareSummary(hardwareSummary);
-  const labels = localizedSteps.map((s) =>
-    sanitizeSingleLine(s.label || s.key),
-  );
+  const labels = steps.map((s) => sanitizeSingleLine(s.label || s.key));
   const rawCol1 = Math.min(
     18,
     Math.max(...labels.map((l) => displayWidth(l)), 10),
   );
   const rawCol2 = Math.min(
     15,
-    Math.max(
-      ...localizedSteps.map((s) => displayWidth(sanitizeSingleLine(s.value))),
-      8,
-    ),
+    Math.max(...steps.map((s) => displayWidth(sanitizeSingleLine(s.value))), 8),
   );
   const minDescW = Math.min(12, Math.max(6, Math.floor(innerW * 0.35)));
   const maxColsBudget = Math.max(8, innerW - minDescW - 4);
@@ -235,7 +228,7 @@ export const formatFormulaCardLines = (
   const descW = Math.max(4, innerW - col1 - col2 - 4);
 
   const lines: string[] = [];
-  for (const s of localizedSteps) {
+  for (const s of steps) {
     const lblPlain = truncateDisplay(
       sanitizeSingleLine(s.label || s.key),
       col1,
@@ -254,7 +247,7 @@ export const formatFormulaCardLines = (
   }
   return formatBoxLines(
     ct('已为你自动测算最佳运行参数', 'Optimal Sizing Parameters'),
-    localizedSummary,
+    hardwareSummary,
     lines,
     2,
     safeBoxW,

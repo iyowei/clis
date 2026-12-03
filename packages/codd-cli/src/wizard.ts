@@ -15,7 +15,7 @@ import {
   recommendSafePort,
 } from '@iyowei/codd';
 
-import { ct } from './i18n.ts';
+import { ct, getCoddLocale } from './i18n.ts';
 import {
   askConfirm,
   askText,
@@ -270,7 +270,7 @@ export const runWizard = async (
     });
 
     const recommendedPort = recommendSafePort();
-    const recommendedPortRoot = digitalRoot(recommendedPort);
+    const recommendedPortRoot = digitalRoot(recommendedPort, getCoddLocale());
     const port = Number(
       await askText({
         label: ct('数据库监听哪个端口?', 'MongoDB listen port?'),
@@ -299,7 +299,7 @@ export const runWizard = async (
       ),
     );
     const hardware = await collectHardware();
-    const preview = computeSizing(hardware);
+    const preview = computeSizing(hardware, getCoddLocale());
     printFormulaCard(preview.hardwareSummary, preview.steps);
     console.log('');
 

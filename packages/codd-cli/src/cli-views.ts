@@ -15,7 +15,7 @@ import {
   resolveTemplateRoot,
 } from '@iyowei/codd';
 
-import { ct, localizeCoddWarning } from './i18n.ts';
+import { ct, getCoddLocale } from './i18n.ts';
 import { displayWidth, getTermCols } from './ui/ansi.ts';
 import {
   palette,
@@ -267,9 +267,10 @@ export const exportSchemaAndSample = (
   workDir: string,
   entryMetaUrl: string,
   json = false,
+  locale: Locale = getCoddLocale(),
 ): InitExportResult => {
   const schemaTplDir = join(
-    resolveTemplateRoot(undefined, entryMetaUrl),
+    resolveTemplateRoot(undefined, entryMetaUrl, locale),
     'schema',
   );
   const dstSchema = join(workDir, 'deploy.schema.json');
@@ -356,11 +357,10 @@ export const exportSchemaAndSample = (
 export const printBundleOutcome = (
   res: GenerateResult,
   dryRun: boolean,
-  locale: Locale,
 ): void => {
   for (const w of res.warnings) {
     console.log('');
-    printAlert('warn', localizeCoddWarning(w, locale));
+    printAlert('warn', w);
   }
 
   const summaryTitle = dryRun
@@ -434,15 +434,8 @@ export const printBundleOutcome = (
     )}`,
   );
   for (let idx = 0; idx < res.nextSteps.length; idx += 1) {
-    const stepText =
-      locale === 'en'
-        ? res.nextSteps[idx]!.replace(
-            /^干跑通过: 移除 --dry-run 后将在 /,
-            'Dry-run passed: remove --dry-run to generate bundle in ',
-          )
-        : res.nextSteps[idx]!;
     console.log(
-      `    ${palette.blue(`${idx + 1}.`, true)}  ${palette.mono(stepText)}`,
+      `    ${palette.blue(`${idx + 1}.`, true)}  ${palette.mono(res.nextSteps[idx]!)}`,
     );
   }
   if (!dryRun) {

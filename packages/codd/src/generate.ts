@@ -20,6 +20,7 @@ import { resolveTemplateRoot } from './assets.ts';
 import { emitK8sBundle } from './emit-k8s.ts';
 import { emitPodmanBundles } from './emit-podman.ts';
 import { type HardwareSpec, computeSizing } from './formulas.ts';
+import { type CoddLocale, loc } from './locale.ts';
 import { resolveServerBackupDir } from './ssh.ts';
 import {
   loadOrUpdateState,
@@ -44,6 +45,13 @@ const DEFAULT_HARDWARE: HardwareSpec = {
   workload: 'balanced',
 };
 
+const rotateAllWarning = (locale?: CoddLocale): string =>
+  loc(
+    locale,
+    '已启用 --rotate-all 重置管理员 root 密码与 keyFile, 若目标服务器已有运行中的数据库卷, 请勿直接重启覆盖, 应先在旧集群内完成改密或仅用于全新部署',
+    '--rotate-all resets the root password and keyFile; do not restart directly over an existing database volume — rotate credentials inside the running cluster first or use for fresh deployments only',
+  );
+
 const loadManifestInput = (
   workDir: string,
   options: GenerateOptions,
@@ -54,7 +62,11 @@ const loadManifestInput = (
   const manifestPath = resolve(workDir, options.manifestPath ?? 'deploy.json');
   if (!existsSync(manifestPath)) {
     throw new ConfigError(
-      `找不到清单文件 ${manifestPath}, 请运行 codd wizard 打开交互式向导、执行 codd init 导出模板, 或通过 manifest 选项直接传入清单对象`,
+      loc(
+        options.locale,
+        `找不到清单文件 ${manifestPath}, 请运行 codd wizard 打开交互式向导、执行 codd init 导出模板, 或通过 manifest 选项直接传入清单对象`,
+        `Manifest file not found: ${manifestPath}. Run 'codd wizard' for the interactive wizard, 'codd init' to export templates, or pass a manifest object.`,
+      ),
     );
   }
   try {
@@ -62,7 +74,11 @@ const loadManifestInput = (
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new ConfigError(
-      `解析 JSON 清单文件失败 (${manifestPath}): ${detail}`,
+      loc(
+        options.locale,
+        `解析 JSON 清单文件失败 (${manifestPath}): ${detail}`,
+        `Failed to parse JSON manifest (${manifestPath}): ${detail}`,
+      ),
     );
   }
 };
@@ -253,11 +269,16 @@ const commitStagedBundles = (opts: {
 export const generateBundle = (
   options: GenerateOptions = {},
 ): GenerateResult => {
+  const locale = options.locale;
   const workDir = resolve(options.workDir ?? options.rootDir ?? process.cwd());
   const resolvedTemplateOverride = options.templateDir
     ? resolve(workDir, options.templateDir)
     : undefined;
-  const templateRoot = resolveTemplateRoot(resolvedTemplateOverride);
+  const templateRoot = resolveTemplateRoot(
+    resolvedTemplateOverride,
+    import.meta.url,
+    locale,
+  );
   const podmanTplDir = join(templateRoot, 'podman');
 
   const outDir = resolve(workDir, options.outDir ?? 'dist');
@@ -265,14 +286,18 @@ export const generateBundle = (
   const rotate: RotateMode = options.rotate ?? 'none';
 
   const manifest = loadManifestInput(workDir, options);
-  const warnings = validateManifest(manifest);
+  const warnings = validateManifest(manifest, locale);
   const hw = manifest.hardware ?? DEFAULT_HARDWARE;
   if (!manifest.hardware) {
     warnings.push(
-      '未显式指定 hardware, 已采用通用 2C / 2G / 32G 起步基线推导参数',
+      loc(
+        locale,
+        '未显式指定 hardware, 已采用通用 2C / 2G / 32G 起步基线推导参数',
+        'hardware not specified; defaulted to the 2C / 2G / 32G starter baseline for sizing',
+      ),
     );
   }
-  const sizing = computeSizing(hw);
+  const sizing = computeSizing(hw, locale);
   warnings.push(...sizing.warnings);
 
   const deployId = `${manifest.mode}-${manifest.name}`;
@@ -284,15 +309,14 @@ export const generateBundle = (
   if (options.dryRun) {
     const hadPrevState = existsSync(stateFile);
     if (rotate === 'all' && hadPrevState) {
-      warnings.push(
-        '已启用 --rotate-all 重置管理员 root 密码与 keyFile, 若目标服务器已有运行中的数据库卷, 请勿直接重启覆盖, 应先在旧集群内完成改密或仅用于全新部署',
-      );
+      warnings.push(rotateAllWarning(locale));
     }
     const state = loadOrUpdateState(
       stateFile,
       manifest,
       rotate,
       Boolean(options.newFingerprint),
+      locale,
     );
     return {
       deployId,
@@ -304,120 +328,137 @@ export const generateBundle = (
       stateFile,
       credentialsFile,
       warnings,
-      nextSteps: ['--dry-run 校验与公式测算通过, 未写出文件'],
+      nextSteps: [
+        loc(
+          locale,
+          '--dry-run 校验与公式测算通过, 未写出文件',
+          '--dry-run validation and sizing preview passed; no files written',
+        ),
+      ],
     };
   }
 
   mkdirSync(outDir, { recursive: true });
   prepareStateDir(stateDir);
 
-  return withStateLock(stateFile, () => {
-    const hadPrevState = existsSync(stateFile);
-    if (rotate === 'all' && hadPrevState) {
-      warnings.push(
-        '已启用 --rotate-all 重置管理员 root 密码与 keyFile, 若目标服务器已有运行中的数据库卷, 请勿直接重启覆盖, 应先在旧集群内完成改密或仅用于全新部署',
+  return withStateLock(
+    stateFile,
+    () => {
+      const hadPrevState = existsSync(stateFile);
+      if (rotate === 'all' && hadPrevState) {
+        warnings.push(rotateAllWarning(locale));
+      }
+      const state = loadOrUpdateState(
+        stateFile,
+        manifest,
+        rotate,
+        Boolean(options.newFingerprint),
+        locale,
       );
-    }
-    const state = loadOrUpdateState(
-      stateFile,
-      manifest,
-      rotate,
-      Boolean(options.newFingerprint),
-    );
-    const bundleDirs: string[] = [];
-    const backupDirs = buildBackupDirs(
-      manifest,
-      stackPrefix,
-      state.fingerprint,
-    );
-    const nextSteps: string[] = [];
-    const credLines = buildBaseCredLines(
-      deployId,
-      port,
-      sizing,
-      manifest,
-      state,
-    );
+      const bundleDirs: string[] = [];
+      const backupDirs = buildBackupDirs(
+        manifest,
+        stackPrefix,
+        state.fingerprint,
+      );
+      const nextSteps: string[] = [];
+      const credLines = buildBaseCredLines(
+        deployId,
+        port,
+        sizing,
+        manifest,
+        state,
+      );
 
-    const prevStateRaw = hadPrevState ? readFileSync(stateFile, 'utf8') : null;
-    const prevCredsRaw = existsSync(credentialsFile)
-      ? readFileSync(credentialsFile, 'utf8')
-      : null;
-    const stagingOutDir = join(
-      outDir,
-      `.codd-staging-${process.pid}-${randomBytes(6).toString('hex')}`,
-    );
-    mkdirSync(stagingOutDir, { recursive: true });
+      const prevStateRaw = hadPrevState
+        ? readFileSync(stateFile, 'utf8')
+        : null;
+      const prevCredsRaw = existsSync(credentialsFile)
+        ? readFileSync(credentialsFile, 'utf8')
+        : null;
+      const stagingOutDir = join(
+        outDir,
+        `.codd-staging-${process.pid}-${randomBytes(6).toString('hex')}`,
+      );
+      mkdirSync(stagingOutDir, { recursive: true });
 
-    try {
-      if (manifest.mode === 'single' || manifest.mode === 'replica-set') {
-        emitPodmanBundles({
-          podmanTplDir,
-          outDir,
+      try {
+        if (manifest.mode === 'single' || manifest.mode === 'replica-set') {
+          emitPodmanBundles({
+            podmanTplDir,
+            outDir,
+            stagingOutDir,
+            deployId,
+            manifest,
+            hw,
+            sizing,
+            state,
+            backupDirs,
+            bundleDirs,
+            credLines,
+            nextSteps,
+            warnings,
+            locale,
+          });
+        } else {
+          emitK8sBundle({
+            helmTplDir: join(templateRoot, 'helm'),
+            outDir,
+            stagingOutDir,
+            deployId,
+            manifest,
+            sizing,
+            state,
+            bundleDirs,
+            credLines,
+            nextSteps,
+            locale,
+          });
+        }
+
+        credLines.push(
+          '',
+          '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
+          '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
+        );
+        commitStagedBundles({
           stagingOutDir,
-          deployId,
-          manifest,
-          hw,
-          sizing,
-          state,
-          backupDirs,
-          bundleDirs,
-          credLines,
-          nextSteps,
-          warnings,
-        });
-      } else {
-        emitK8sBundle({
-          helmTplDir: join(templateRoot, 'helm'),
           outDir,
-          stagingOutDir,
-          deployId,
-          manifest,
-          sizing,
-          state,
           bundleDirs,
-          credLines,
-          nextSteps,
+          stateFile,
+          credentialsFile,
+          prevStateRaw,
+          prevCredsRaw,
+          nextStateRaw: `${JSON.stringify(state, null, 2)}\n`,
+          nextCredsRaw: `${credLines.join('\n')}\n`,
         });
+      } finally {
+        rmSync(stagingOutDir, { recursive: true, force: true });
       }
 
-      credLines.push(
-        '',
-        '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
-        '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
-      );
-      commitStagedBundles({
-        stagingOutDir,
-        outDir,
+      if (process.platform === 'win32') {
+        warnings.push(
+          loc(
+            locale,
+            '当前在 Windows 环境写出敏感凭证文件 (.env / .codd-state / create-secret.sh), POSIX 0600/0700 权限不会在 NTFS 上强制生效, 请通过 icacls 核查目录 ACL 仅限当前用户访问',
+            'Sensitive credential files (.env / .codd-state / create-secret.sh) were written on Windows where POSIX 0600/0700 permissions are not enforced on NTFS; verify directory ACLs with icacls to restrict access to the current user',
+          ),
+        );
+      }
+
+      return {
+        deployId,
+        mode: manifest.mode,
+        fingerprint: state.fingerprint,
+        sizing,
         bundleDirs,
+        backupDirs,
         stateFile,
         credentialsFile,
-        prevStateRaw,
-        prevCredsRaw,
-        nextStateRaw: `${JSON.stringify(state, null, 2)}\n`,
-        nextCredsRaw: `${credLines.join('\n')}\n`,
-      });
-    } finally {
-      rmSync(stagingOutDir, { recursive: true, force: true });
-    }
-
-    if (process.platform === 'win32') {
-      warnings.push(
-        '当前在 Windows 环境写出敏感凭证文件 (.env / .codd-state / create-secret.sh), POSIX 0600/0700 权限不会在 NTFS 上强制生效, 请通过 icacls 核查目录 ACL 仅限当前用户访问',
-      );
-    }
-
-    return {
-      deployId,
-      mode: manifest.mode,
-      fingerprint: state.fingerprint,
-      sizing,
-      bundleDirs,
-      backupDirs,
-      stateFile,
-      credentialsFile,
-      warnings,
-      nextSteps,
-    };
-  });
+        warnings,
+        nextSteps,
+      };
+    },
+    locale,
+  );
 };

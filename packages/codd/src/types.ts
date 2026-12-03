@@ -4,6 +4,7 @@
  * 关键约束: 清单中的 `fingerprint` 与 `overrides` 禁止手写 (前者由 `.codd-state/` 锁存, 后者由硬件公式推导)。
  */
 import type { ComputedSizing, HardwareSpec } from './formulas.ts';
+import type { CoddLocale } from './locale.ts';
 
 export type DeployMode = 'single' | 'replica-set' | 'k8s-single' | 'k8s-rs';
 export type NodeOs = 'linux' | 'macos';
@@ -96,6 +97,8 @@ export interface GenerateOptions {
   rotate?: RotateMode;
   newFingerprint?: boolean;
   dryRun?: boolean;
+  /** 输出消息与推导说明语言 (`'zh'` 默认, `'en'` 原生英文) */
+  locale?: CoddLocale;
 }
 
 /** `generateBundle` 的汇总返回契约 (含推导公式、产物目录、备份目录、告警与后续步骤) */

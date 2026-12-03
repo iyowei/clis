@@ -20,6 +20,7 @@ import {
   writeLfFile,
 } from './emit-podman-helpers.ts';
 import type { ComputedSizing, HardwareSpec, WorkloadType } from './formulas.ts';
+import { type CoddLocale, loc } from './locale.ts';
 import { TemplateRenderError, renderTemplate } from './render.ts';
 import {
   deriveRemoteHome,
@@ -70,6 +71,7 @@ export interface PodmanEmitContext {
   credLines: string[];
   nextSteps: string[];
   warnings: string[];
+  locale?: CoddLocale;
 }
 
 interface PodmanTemplates {
@@ -196,48 +198,59 @@ const emitSinglePodmanNode = (opts: {
       TOP_NETWORKS_SECTION: net.topNetworksSection,
       MONGO_CLIENT_HOST: net.mongoClientHost,
     },
+    ctx.locale,
   );
-  const mongodRendered = renderTemplate('mongod.conf.tmpl', tpls.mongodTmpl, {
-    DEPLOY_ID: deployId,
-    NODE_NAME: node.nodeName,
-    BLOCK_COMPRESSOR_REASON: formatBlockCompressorReason(
-      sizing.workload,
-      sizing.blockCompressor,
-    ),
-    MAX_CONNS_FORMULA: `${sizing.maxIncomingConnections} (非缓存内存安全上限)`,
-    OPLOG_FORMULA: `${sizing.oplogSizeMb} MB (磁盘 ${hw.diskGb}G x ${sizing.workload})`,
-    BLOCK_COMPRESSOR: sizing.blockCompressor,
-    NET_BIND_LINE: buildMongodBindLine(networkMode, node.bindIp),
-    MAX_INCOMING_CONNECTIONS: sizing.maxIncomingConnections,
-    RS_NAME: rsName,
-    OPLOG_SIZE_MB: sizing.oplogSizeMb,
-    SLOW_OP_THRESHOLD_MS: sizing.slowOpThresholdMs,
-  });
-  const envRendered = renderTemplate('.env.tmpl', tpls.envTmpl, {
-    ...sharedVars,
-    MONGO_INITDB_ROOT_USERNAME: state.rootUsername,
-    MONGO_INITDB_ROOT_PASSWORD: state.rootPassword,
-    MONGO_APP_DATABASE: primaryApp.db,
-    MONGO_APP_USER: primaryApp.user,
-    MONGO_APP_PASSWORD: state.appPasswords[primaryApp.db]!,
-    MONGO_EXTRA_APPS: extraAppsStr,
-    MONGO_BACKUP_USER: state.backupUsername,
-    MONGO_BACKUP_PASSWORD: state.backupPassword,
-    RS_MEMBER_HOST: computeRsMemberHost({
-      manifest,
-      networkMode,
-      host: node.host,
-      port,
-      stackPrefix,
-      fingerprint: state.fingerprint,
-    }),
-    MONGO_KEYFILE: manifest.mode === 'replica-set' ? state.keyFile : '',
-    RS_SELF_HOST: manifest.mode === 'replica-set' ? node.host : '',
-    RS_MEMBERS: rsMembers,
-    RS_PEER_1: peers[0] ? `${peers[0].host}:${peers[0].bindIp}` : '',
-    RS_PEER_2: peers[1] ? `${peers[1].host}:${peers[1].bindIp}` : '',
-    BACKUP_DIR: node.isolatedBackupDir,
-  });
+  const mongodRendered = renderTemplate(
+    'mongod.conf.tmpl',
+    tpls.mongodTmpl,
+    {
+      DEPLOY_ID: deployId,
+      NODE_NAME: node.nodeName,
+      BLOCK_COMPRESSOR_REASON: formatBlockCompressorReason(
+        sizing.workload,
+        sizing.blockCompressor,
+      ),
+      MAX_CONNS_FORMULA: `${sizing.maxIncomingConnections} (非缓存内存安全上限)`,
+      OPLOG_FORMULA: `${sizing.oplogSizeMb} MB (磁盘 ${hw.diskGb}G x ${sizing.workload})`,
+      BLOCK_COMPRESSOR: sizing.blockCompressor,
+      NET_BIND_LINE: buildMongodBindLine(networkMode, node.bindIp),
+      MAX_INCOMING_CONNECTIONS: sizing.maxIncomingConnections,
+      RS_NAME: rsName,
+      OPLOG_SIZE_MB: sizing.oplogSizeMb,
+      SLOW_OP_THRESHOLD_MS: sizing.slowOpThresholdMs,
+    },
+    ctx.locale,
+  );
+  const envRendered = renderTemplate(
+    '.env.tmpl',
+    tpls.envTmpl,
+    {
+      ...sharedVars,
+      MONGO_INITDB_ROOT_USERNAME: state.rootUsername,
+      MONGO_INITDB_ROOT_PASSWORD: state.rootPassword,
+      MONGO_APP_DATABASE: primaryApp.db,
+      MONGO_APP_USER: primaryApp.user,
+      MONGO_APP_PASSWORD: state.appPasswords[primaryApp.db]!,
+      MONGO_EXTRA_APPS: extraAppsStr,
+      MONGO_BACKUP_USER: state.backupUsername,
+      MONGO_BACKUP_PASSWORD: state.backupPassword,
+      RS_MEMBER_HOST: computeRsMemberHost({
+        manifest,
+        networkMode,
+        host: node.host,
+        port,
+        stackPrefix,
+        fingerprint: state.fingerprint,
+      }),
+      MONGO_KEYFILE: manifest.mode === 'replica-set' ? state.keyFile : '',
+      RS_SELF_HOST: manifest.mode === 'replica-set' ? node.host : '',
+      RS_MEMBERS: rsMembers,
+      RS_PEER_1: peers[0] ? `${peers[0].host}:${peers[0].bindIp}` : '',
+      RS_PEER_2: peers[1] ? `${peers[1].host}:${peers[1].bindIp}` : '',
+      BACKUP_DIR: node.isolatedBackupDir,
+    },
+    ctx.locale,
+  );
 
   writeLfFile(join(writeDir, 'podman-compose.yml'), composeRendered);
   writeLfFile(join(writeDir, 'mongod.conf'), mongodRendered);
@@ -256,10 +269,13 @@ const emitSinglePodmanNode = (opts: {
       fingerprint: state.fingerprint,
       plistTmpl: tpls.plistTmpl,
       warnings: ctx.warnings,
+      locale: ctx.locale,
     });
   }
 
-  const parsedSsh = node.sshTarget ? parseSshInput(node.sshTarget) : null;
+  const parsedSsh = node.sshTarget
+    ? parseSshInput(node.sshTarget, 'sshTarget', ctx.locale)
+    : null;
   const remoteStackDir = node.stackDir
     ? resolveServerStackDir(
         node.stackDir,
@@ -277,6 +293,7 @@ const emitSinglePodmanNode = (opts: {
       bundleDir,
       remoteStackDir,
       parsedSsh,
+      locale: ctx.locale,
     }),
   );
   return { remoteStackDir, parsedSsh };
@@ -342,7 +359,11 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
   const rawToolsLock = readTemplateFile(podmanTplDir, 'tools.bun.lock');
   if (!TOOLS_LOCK_NAME_RE.test(rawToolsLock)) {
     throw new TemplateRenderError(
-      '模板 tools.bun.lock 缺少预期包名字段 "name": "codd", 无法替换为目标工具镜像名',
+      loc(
+        ctx.locale,
+        '模板 tools.bun.lock 缺少预期包名字段 "name": "codd", 无法替换为目标工具镜像名',
+        'Template tools.bun.lock is missing expected "name": "codd" field; cannot substitute tools image name',
+      ),
     );
   }
   const toolsLock = rawToolsLock.replace(
@@ -365,6 +386,7 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
         MONGO_PORT: port,
         MONGO_HOST_PORT: hostPort,
       },
+      ctx.locale,
     ),
     toolsPkg,
     toolsLock,
@@ -424,6 +446,7 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
         parsedSsh: primaryMeta.parsedSsh,
         os: primaryNode.os,
         fingerprint: state.fingerprint,
+        locale: ctx.locale,
       }),
     );
   } else {
@@ -437,7 +460,11 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
       );
     }
     ctx.nextSteps.push(
-      '先在两台 secondary 节点跑 make check-env && make up, 再在 primary 节点跑 make check-env && make up',
+      loc(
+        ctx.locale,
+        '先在两台 secondary 节点跑 make check-env && make up, 再在 primary 节点跑 make check-env && make up',
+        'Run make check-env && make up on both secondary nodes first, then on the primary node',
+      ),
     );
   }
 };

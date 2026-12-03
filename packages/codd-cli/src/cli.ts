@@ -31,12 +31,7 @@ import {
   printBundleOutcome,
   printUsage,
 } from './cli-views.ts';
-import {
-  ct,
-  localizeCoddError,
-  localizeCoddWarning,
-  setCoddLocale,
-} from './i18n.ts';
+import { ct, setCoddLocale } from './i18n.ts';
 import { hasColor, hasStderrColor } from './ui/ansi.ts';
 import {
   isPromptCancelledError,
@@ -172,7 +167,7 @@ const main = async (): Promise<number> => {
 
     const workDir = resolve(process.cwd());
     if (opts.initSchema) {
-      exportSchemaAndSample(workDir, import.meta.url, opts.json);
+      exportSchemaAndSample(workDir, import.meta.url, opts.json, locale);
       return 0;
     }
 
@@ -224,6 +219,7 @@ const main = async (): Promise<number> => {
       rotate: opts.rotate,
       newFingerprint: opts.newFingerprint,
       dryRun: opts.dryRun,
+      locale,
     });
 
     if (opts.json) {
@@ -240,7 +236,7 @@ const main = async (): Promise<number> => {
             backupDirs: res.backupDirs,
             stateFile: res.stateFile,
             credentialsFile: res.credentialsFile,
-            warnings: res.warnings.map((w) => localizeCoddWarning(w, locale)),
+            warnings: res.warnings,
           },
           null,
           2,
@@ -253,7 +249,7 @@ const main = async (): Promise<number> => {
       printFormulaCard(res.sizing.hardwareSummary, res.sizing.steps);
     }
 
-    printBundleOutcome(res, opts.dryRun, locale);
+    printBundleOutcome(res, opts.dryRun);
     return 0;
   } catch (err) {
     if (isPromptCancelledError(err)) {
@@ -271,7 +267,7 @@ const main = async (): Promise<number> => {
     let code = 'CODD_ERROR';
     if (err instanceof CliArgError) code = 'INVALID_ARGUMENT';
     else if (err instanceof ConfigError) code = 'CONFIG_ERROR';
-    emitCoddError(localizeCoddError(msg), wantJson, code);
+    emitCoddError(msg, wantJson, code);
     return 1;
   }
 };

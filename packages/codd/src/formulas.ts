@@ -6,6 +6,13 @@
  */
 import { randomInt } from 'node:crypto';
 
+import {
+  buildSizingPresentation,
+  formatConnectionCapWarning,
+  formatLowMemoryWarning,
+} from './formulas-text.ts';
+import { type CoddLocale, loc } from './locale.ts';
+
 export type WorkloadType = 'balanced' | 'write-heavy' | 'read-heavy';
 
 export interface HardwareSpec {
@@ -85,13 +92,10 @@ const OPLOG_DISK_RATIO: Record<WorkloadType, number> = {
   'read-heavy': 0.02,
 };
 
-const WORKLOAD_ZH: Record<WorkloadType, string> = {
-  balanced: '读写均衡',
-  'write-heavy': '高频写入',
-  'read-heavy': '高频读取',
-};
-
-const validateHardwareBounds = (hw: HardwareSpec): WorkloadType => {
+const validateHardwareBounds = (
+  hw: HardwareSpec,
+  locale?: CoddLocale,
+): WorkloadType => {
   const { cpuCores: cpuB, memoryGb: memB, diskGb: diskB } = HARDWARE_BOUNDS;
   if (
     !Number.isFinite(hw.cpuCores) ||
@@ -99,7 +103,11 @@ const validateHardwareBounds = (hw: HardwareSpec): WorkloadType => {
     hw.cpuCores > cpuB.max
   ) {
     throw new SizingError(
-      `hardware.cpuCores 须在 ${cpuB.min}-${cpuB.max} 核之间 (当前填了 ${hw.cpuCores}), 请填入正数核数如 2 或 4`,
+      loc(
+        locale,
+        `hardware.cpuCores 须在 ${cpuB.min}-${cpuB.max} 核之间 (当前填了 ${hw.cpuCores}), 请填入正数核数如 2 或 4`,
+        `hardware.cpuCores must be between ${cpuB.min} and ${cpuB.max} cores (got ${hw.cpuCores}); provide a positive core count such as 2 or 4`,
+      ),
     );
   }
   if (
@@ -108,7 +116,11 @@ const validateHardwareBounds = (hw: HardwareSpec): WorkloadType => {
     hw.memoryGb > memB.max
   ) {
     throw new SizingError(
-      `hardware.memoryGb 须在 ${memB.min}-${memB.max} GB 之间 (当前填了 ${hw.memoryGb}), 生产环境建议至少 2 GB`,
+      loc(
+        locale,
+        `hardware.memoryGb 须在 ${memB.min}-${memB.max} GB 之间 (当前填了 ${hw.memoryGb}), 生产环境建议至少 2 GB`,
+        `hardware.memoryGb must be between ${memB.min} and ${memB.max} GB (got ${hw.memoryGb}); at least 2 GB is recommended for production`,
+      ),
     );
   }
   if (
@@ -117,7 +129,11 @@ const validateHardwareBounds = (hw: HardwareSpec): WorkloadType => {
     hw.diskGb > diskB.max
   ) {
     throw new SizingError(
-      `hardware.diskGb 须在 ${diskB.min}-${diskB.max} GB 之间 (当前填了 ${hw.diskGb}), 请至少分配 ${diskB.min} GB 数据盘`,
+      loc(
+        locale,
+        `hardware.diskGb 须在 ${diskB.min}-${diskB.max} GB 之间 (当前填了 ${hw.diskGb}), 请至少分配 ${diskB.min} GB 数据盘`,
+        `hardware.diskGb must be between ${diskB.min} and ${diskB.max} GB (got ${hw.diskGb}); allocate at least ${diskB.min} GB for data`,
+      ),
     );
   }
   if (
@@ -126,7 +142,11 @@ const validateHardwareBounds = (hw: HardwareSpec): WorkloadType => {
       hw.expectedAppConnections < 1)
   ) {
     throw new SizingError(
-      `hardware.expectedAppConnections 须为 >= 1 的安全整数 (当前填了 ${String(hw.expectedAppConnections)})`,
+      loc(
+        locale,
+        `hardware.expectedAppConnections 须为 >= 1 的安全整数 (当前填了 ${String(hw.expectedAppConnections)})`,
+        `hardware.expectedAppConnections must be a safe integer >= 1 (got ${String(hw.expectedAppConnections)})`,
+      ),
     );
   }
   const workload: WorkloadType = hw.workload ?? 'balanced';
@@ -135,7 +155,11 @@ const validateHardwareBounds = (hw: HardwareSpec): WorkloadType => {
     !Object.hasOwn(OPLOG_DISK_RATIO, workload)
   ) {
     throw new SizingError(
-      `不支持的 workload 类型 "${String(workload)}", 可选值为 balanced, write-heavy 或 read-heavy`,
+      loc(
+        locale,
+        `不支持的 workload 类型 "${String(workload)}", 可选值为 balanced, write-heavy 或 read-heavy`,
+        `Unsupported workload type "${String(workload)}"; expected balanced, write-heavy, or read-heavy`,
+      ),
     );
   }
   return workload;
@@ -155,30 +179,6 @@ const resolveBlockCompressor = (
   return cpuLimit >= 2 ? 'zstd' : 'snappy';
 };
 
-const formatCompressorFormula = (
-  workload: WorkloadType,
-  cpuLimit: number,
-): string => {
-  if (workload === 'write-heavy') {
-    return '高频写入优先低开销 snappy 块压缩 + 协议压缩';
-  }
-  return cpuLimit >= 2
-    ? 'CPU >= 2 核启用 zstd 块压缩 + 协议压缩'
-    : '单核启用低开销 snappy + 协议压缩';
-};
-
-const formatCompressorPlainReason = (
-  workload: WorkloadType,
-  cpuLimit: number,
-): string => {
-  if (workload === 'write-heavy') {
-    return '高写入场景选用极速 snappy 减少压缩 CPU 抢占, 保住写入吞吐与低延迟';
-  }
-  return cpuLimit >= 2
-    ? '自动压缩落盘数据与网络传输包, 节省约 70% 硬盘空间与流量'
-    : '单核 CPU 采用轻量 snappy 压缩, 省空间且不卡 CPU';
-};
-
 interface MaxConnectionsResolution {
   maxIncomingConnections: number;
   formula: string;
@@ -189,6 +189,7 @@ const resolveMaxConnections = (
   wtCacheGb: number,
   expectedAppConnections: number | undefined,
   warnings: string[],
+  locale?: CoddLocale,
 ): MaxConnectionsResolution => {
   const nonCacheGb = Math.max(0.5, memGb - wtCacheGb);
   const baseMaxConns = clamp(floor50(nonCacheGb * 80), 100, 5000);
@@ -210,7 +211,12 @@ const resolveMaxConnections = (
     };
   }
   warnings.push(
-    `预期连接数 ${expectedAppConnections} 超出当前 ${memGb}G 内存的承受上限: 已自动保护性限制为 ${hardRamSafeCeiling} 个连接, 如需更高并发请调大 memoryGb 或收紧后端连接池 maxPoolSize`,
+    formatConnectionCapWarning(
+      expectedAppConnections,
+      memGb,
+      hardRamSafeCeiling,
+      locale,
+    ),
   );
   return {
     maxIncomingConnections: hardRamSafeCeiling,
@@ -232,13 +238,14 @@ const resolveMaxConnections = (
  * Output: ComputedSizing { wtCacheGb: 3.5, maxIncomingConnections: 350, oplogSizeMb: 3070, ..., steps: [6 项], warnings: [] }
  * ```
  */
-export const computeSizing = (hw: HardwareSpec): ComputedSizing => {
-  const workload = validateHardwareBounds(hw);
+export const computeSizing = (
+  hw: HardwareSpec,
+  locale?: CoddLocale,
+): ComputedSizing => {
+  const workload = validateHardwareBounds(hw, locale);
   const warnings: string[] = [];
   if (hw.memoryGb < 2) {
-    warnings.push(
-      `当前仅分配了 ${hw.memoryGb} GB 内存 (低于 2 GB 推荐值): 查询排序、并发超过 50 连接或执行 make drill 沙箱演练时易因内存不足触发 OOM, 建议至少升至 2 GB`,
-    );
+    warnings.push(formatLowMemoryWarning(hw.memoryGb, locale));
   }
 
   const cpuLimit = roundMilli(hw.cpuCores);
@@ -271,6 +278,7 @@ export const computeSizing = (hw: HardwareSpec): ComputedSizing => {
       wtCacheGb,
       hw.expectedAppConnections,
       warnings,
+      locale,
     );
 
   // 4) oplogSizeMB: 磁盘容量 * 负载系数, 保底 990MB (WiredTiger 官方下限), 封顶 51200MB (50GB)
@@ -298,56 +306,28 @@ export const computeSizing = (hw: HardwareSpec): ComputedSizing => {
   );
   const logMaxSize = hw.diskGb >= 100 ? '100m' : '50m';
 
-  const hardwareSummary = `${cpuLimit} 核 · ${memGb} GB 内存 · ${hw.diskGb} GB 硬盘 · ${WORKLOAD_ZH[workload]}`;
   const formulaSummary = `WT=${wtCacheGb}G, maxConns=${maxIncomingConnections}, oplog=${oplogSizeMb}MB, codec=${blockCompressor}, ulimit=${nofileUlimit}, grace=${stopGracePeriodSec}s`;
-
-  const steps: FormulaStep[] = [
-    {
-      key: 'WT_CACHE_GB',
-      label: '热数据内存缓存',
-      value: `${wtCacheGb} GB`,
-      formula: `max(0.25, ${wtRatio} x (${memGb}G - 1G))`,
-      plainReason: `留出 ${roundQuarter(memGb - wtCacheGb)} GB 余量给网络连接与查询排序, 防止内存爆满`,
-    },
-    {
-      key: 'MEMORY_RESERVATION',
-      label: '容器内存上限',
-      value: `${memGb} GB`,
-      formula:
-        memGb <= 2
-          ? `小内存保底 ${memoryReservationPodman} 软保护线`
-          : `软保护 ${memoryReservationPodman} / 硬上限 ${memoryLimitPodman}`,
-      plainReason: `平时用多少占多少, 最高不超过 ${memGb} GB (保底预留 ${memResGb} GB)`,
-    },
-    {
-      key: 'maxIncomingConnections',
-      label: '最大同时连接数',
-      value: `${maxIncomingConnections} 个`,
-      formula: maxConnsFormula,
-      plainReason: '按剩余内存折算的安全并发上限, 避免连接过多拖垮数据库',
-    },
-    {
-      key: 'oplogSizeMB',
-      label: '主从同步日志池',
-      value: `${oplogSizeMb} MB`,
-      formula: `clamp(${hw.diskGb}G x 1024 x ${(ratio * 100).toFixed(0)}%, 990, 51200)`,
-      plainReason: '记录最近的数据变更, 支持多表事务与从节点断线重连后自动追平',
-    },
-    {
-      key: 'blockCompressor',
-      label: '存储与网络压缩',
-      value: `${blockCompressor} 开启`,
-      formula: formatCompressorFormula(workload, cpuLimit),
-      plainReason: formatCompressorPlainReason(workload, cpuLimit),
-    },
-    {
-      key: 'ulimit / grace / slowOp',
-      label: '句柄上限与停机保护',
-      value: `${nofileUlimit} / ${stopGracePeriodSec}s`,
-      formula: `nofile=max(连接x4, 65536 官方>=64000 对齐 2^16), 停机窗口 ${stopGracePeriodSec}s`,
-      plainReason: `容器显式提升文件句柄至 ${nofileUlimit} (>=64000), 进程数继承宿主机合法上限以兼容 rootless Podman; 重启最多等 ${stopGracePeriodSec} 秒安全刷盘, 慢查询线 ${slowOpThresholdMs}ms`,
-    },
-  ];
+  const { hardwareSummary, steps } = buildSizingPresentation({
+    cpuLimit,
+    memGb,
+    diskGb: hw.diskGb,
+    memResGb,
+    memoryLimitPodman,
+    memoryReservationPodman,
+    wtRatio,
+    wtCacheGb,
+    nonCacheMarginGb: roundQuarter(memGb - wtCacheGb),
+    maxIncomingConnections,
+    maxConnsFormula,
+    oplogSizeMb,
+    oplogRatio: ratio,
+    blockCompressor,
+    slowOpThresholdMs,
+    nofileUlimit,
+    stopGracePeriodSec,
+    workload,
+    locale,
+  });
 
   return {
     cpuLimit,
@@ -398,9 +378,15 @@ const SAFE_PORT_CANDIDATES: readonly number[] = (() => {
 })();
 
 /** 计算正整数的十进制数根 (1-9), 如 digitalRoot(27117) === 9 */
-export const digitalRoot = (n: number): number => {
+export const digitalRoot = (n: number, locale?: CoddLocale): number => {
   if (!Number.isInteger(n) || n <= 0) {
-    throw new RangeError(`digitalRoot 仅支持正整数 (当前收到 ${String(n)})`);
+    throw new RangeError(
+      loc(
+        locale,
+        `digitalRoot 仅支持正整数 (当前收到 ${String(n)})`,
+        `digitalRoot only accepts positive integers (got ${String(n)})`,
+      ),
+    );
   }
   return 1 + ((n - 1) % 9);
 };

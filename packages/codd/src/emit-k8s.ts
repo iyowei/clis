@@ -16,6 +16,7 @@ import { join } from 'node:path';
 
 import { readTemplateFile, resolveTemplateFilePath } from './assets.ts';
 import type { ComputedSizing } from './formulas.ts';
+import { type CoddLocale, loc } from './locale.ts';
 import { renderTemplate } from './render.ts';
 import { writeSecretFile } from './state.ts';
 import type { DeployManifest, GenerateState } from './types.ts';
@@ -31,6 +32,7 @@ export interface K8sEmitContext {
   bundleDirs: string[];
   credLines: string[];
   nextSteps: string[];
+  locale?: CoddLocale;
 }
 
 const writeLf = (targetPath: string, content: string): void => {
@@ -190,6 +192,7 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
       OPLOG_SIZE_MB: sizing.oplogSizeMb,
       SLOW_OP_THRESHOLD_MS: sizing.slowOpThresholdMs,
     },
+    ctx.locale,
   );
 
   const secretNotice = usesExistingSecret
@@ -223,6 +226,7 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
         ? '<REPLACE_WITH_MONGODB_KEYFILE>'
         : state.keyFile,
     },
+    ctx.locale,
   );
 
   const secretStep = usesExistingSecret
@@ -240,6 +244,7 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
       RELEASE_NAME: releaseName,
       NAMESPACE: ns,
     },
+    ctx.locale,
   );
 
   writeLf(join(writeDir, 'values.generated.yaml'), valuesRendered);
@@ -270,7 +275,11 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
   const deployPath = join(k8sDir, 'deploy.sh');
   ctx.nextSteps.push(
     process.platform === 'win32'
-      ? `bash "${deployPath.replaceAll('\\', '/')}" (请在 Git Bash 或 WSL 中执行)`
+      ? loc(
+          ctx.locale,
+          `bash "${deployPath.replaceAll('\\', '/')}" (请在 Git Bash 或 WSL 中执行)`,
+          `bash "${deployPath.replaceAll('\\', '/')}" (run in Git Bash or WSL)`,
+        )
       : `bash "${deployPath}"`,
   );
 };

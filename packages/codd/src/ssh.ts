@@ -5,6 +5,7 @@
  */
 import { posix } from 'node:path';
 
+import { type CoddLocale, loc } from './locale.ts';
 import { ConfigError, type NodeOs, type ParsedSshTarget } from './types.ts';
 
 export const deriveRemoteHome = (
@@ -114,10 +115,20 @@ const SKIP_BOOL_FLAGS = /^-[46AaCfGgKkMNnqsTtVvXxYy]+$/;
 const SSH_TARGET_RE =
   /^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
-const parsePortValue = (rawPort: string, field: string): number => {
+const parsePortValue = (
+  rawPort: string,
+  field: string,
+  locale?: CoddLocale,
+): number => {
   const p = Number(rawPort);
   if (!Number.isInteger(p) || p < 1 || p > 65535) {
-    throw new ConfigError(`${field} 中的 SSH 端口号非法: '${rawPort}'`);
+    throw new ConfigError(
+      loc(
+        locale,
+        `${field} 中的 SSH 端口号非法: '${rawPort}'`,
+        `${field} has invalid SSH port: '${rawPort}'`,
+      ),
+    );
   }
   return p;
 };
@@ -133,6 +144,7 @@ const scanSshTokens = (
   tokens: string[],
   startIdx: number,
   field: string,
+  locale?: CoddLocale,
 ): SshScanState => {
   const state: SshScanState = { hosts: [] };
   let idx = startIdx;
@@ -142,18 +154,24 @@ const scanSshTokens = (
     const nextTok = tokens[idx + 1];
 
     if (tok === '-p' && nextTok !== undefined) {
-      state.port = parsePortValue(nextTok, field);
+      state.port = parsePortValue(nextTok, field, locale);
       idx += 2;
       continue;
     }
     if (/^-p\d+$/.test(tok)) {
-      state.port = parsePortValue(tok.slice(2), field);
+      state.port = parsePortValue(tok.slice(2), field, locale);
       idx += 1;
       continue;
     }
     if (tok === '-i' && nextTok !== undefined) {
       if (nextTok.startsWith('-') || !/^[A-Za-z0-9._/~-]+$/.test(nextTok)) {
-        throw new ConfigError(`${field} 中的私钥路径格式非法: '${nextTok}'`);
+        throw new ConfigError(
+          loc(
+            locale,
+            `${field} 中的私钥路径格式非法: '${nextTok}'`,
+            `${field} has invalid identity file path: '${nextTok}'`,
+          ),
+        );
       }
       state.identityFile = nextTok;
       idx += 2;
@@ -161,7 +179,13 @@ const scanSshTokens = (
     }
     if (tok === '-l' && nextTok !== undefined) {
       if (!/^[A-Za-z0-9._-]+$/.test(nextTok)) {
-        throw new ConfigError(`${field} 中的登录用户名非法: '${nextTok}'`);
+        throw new ConfigError(
+          loc(
+            locale,
+            `${field} 中的登录用户名非法: '${nextTok}'`,
+            `${field} has invalid SSH username: '${nextTok}'`,
+          ),
+        );
       }
       state.explicitUser = nextTok;
       idx += 2;
@@ -169,7 +193,11 @@ const scanSshTokens = (
     }
     if (UNSUPPORTED_SSH_CONFIG_FLAGS.has(tok)) {
       throw new ConfigError(
-        `${field} 不支持直接传递 ${tok} 参数 (会导致 rsync 跳转或配置文件丢失), 请在 ~/.ssh/config 中配置主机别名后直接填写别名`,
+        loc(
+          locale,
+          `${field} 不支持直接传递 ${tok} 参数 (会导致 rsync 跳转或配置文件丢失), 请在 ~/.ssh/config 中配置主机别名后直接填写别名`,
+          `${field} does not support passing ${tok} directly (breaks rsync jump or config resolution); define a host alias in ~/.ssh/config instead`,
+        ),
       );
     }
     if (SKIP_NEXT_ARG_FLAGS.has(tok) && nextTok !== undefined) {
@@ -182,7 +210,11 @@ const scanSshTokens = (
     }
     if (tok.startsWith('-')) {
       throw new ConfigError(
-        `${field} 包含不支持的参数 '${tok}', 请填写如 'ops@10.0.0.2' 或 SSH 主机别名`,
+        loc(
+          locale,
+          `${field} 包含不支持的参数 '${tok}', 请填写如 'ops@10.0.0.2' 或 SSH 主机别名`,
+          `${field} contains unsupported SSH option '${tok}'; provide 'ops@10.0.0.2' or an SSH host alias`,
+        ),
       );
     }
     state.hosts.push(tok);
@@ -210,23 +242,36 @@ const scanSshTokens = (
 export const parseSshInput = (
   raw: string,
   field = 'sshTarget',
+  locale?: CoddLocale,
 ): ParsedSshTarget => {
   const trimmed = raw.trim();
   if (!trimmed) {
-    throw new ConfigError(`${field} 不能为空`);
+    throw new ConfigError(
+      loc(locale, `${field} 不能为空`, `${field} cannot be empty`),
+    );
   }
   if (/[;|`$&()<>'"\\\n\r]/.test(trimmed)) {
-    throw new ConfigError(`${field} 包含非法特殊字符: '${raw}'`);
+    throw new ConfigError(
+      loc(
+        locale,
+        `${field} 包含非法特殊字符: '${raw}'`,
+        `${field} contains disallowed special characters: '${raw}'`,
+      ),
+    );
   }
 
   const tokens = trimmed.split(/\s+/).filter(Boolean);
   const startIdx = tokens[0]?.toLowerCase() === 'ssh' ? 1 : 0;
-  const scanned = scanSshTokens(tokens, startIdx, field);
+  const scanned = scanSshTokens(tokens, startIdx, field, locale);
 
   const hostToken = scanned.hosts[0];
   if (!hostToken) {
     throw new ConfigError(
-      `${field} 未识别到主机名或 IP, 请填写如 'ops@10.0.0.2' 或主机别名`,
+      loc(
+        locale,
+        `${field} 未识别到主机名或 IP, 请填写如 'ops@10.0.0.2' 或主机别名`,
+        `${field} did not contain a recognizable host or IP (e.g. 'ops@10.0.0.2' or SSH alias)`,
+      ),
     );
   }
   const target =
@@ -234,7 +279,13 @@ export const parseSshInput = (
       ? `${scanned.explicitUser}@${hostToken}`
       : hostToken;
   if (target.startsWith('-') || !SSH_TARGET_RE.test(target)) {
-    throw new ConfigError(`${field} 目标地址格式非法: '${target}'`);
+    throw new ConfigError(
+      loc(
+        locale,
+        `${field} 目标地址格式非法: '${target}'`,
+        `${field} has invalid target address: '${target}'`,
+      ),
+    );
   }
 
   const sshParts = ['ssh'];

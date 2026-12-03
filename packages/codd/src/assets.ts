@@ -7,6 +7,8 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { type CoddLocale, loc } from './locale.ts';
+
 /**
  * 真实模板文件名 -> 发行资产载体文件名映射 (单源定义, 构建与生成两端共用):
  * 防止 npm / yarn / pnpm / bun 打包或解包时剔除 .dockerignore / .helmignore / .env.tmpl。
@@ -57,6 +59,7 @@ export const resolvePackageRoot = (
 export const resolveTemplateRoot = (
   overrideDir?: string,
   moduleUrl: string = import.meta.url,
+  locale?: CoddLocale,
 ): string => {
   if (overrideDir) return resolve(overrideDir);
   const envDir = process.env.CODD_TEMPLATE_DIR?.trim();
@@ -72,7 +75,11 @@ export const resolveTemplateRoot = (
     return sourceTemplateDir;
   }
   throw new Error(
-    `找不到 codd 模板资产目录 (已检查 ${builtAssetsDir}), 请重新安装 @iyowei/codd 或执行 bun run build`,
+    loc(
+      locale,
+      `找不到 codd 模板资产目录 (已检查 ${builtAssetsDir}), 请重新安装 @iyowei/codd 或执行 bun run build`,
+      `Template assets directory not found (checked ${builtAssetsDir}); reinstall @iyowei/codd or run 'bun run build'`,
+    ),
   );
 };
 

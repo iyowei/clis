@@ -24,6 +24,7 @@ export {
   type WorkloadType,
 } from './formulas.ts';
 export { generateBundle } from './generate.ts';
+export { type CoddLocale } from './locale.ts';
 export { renderTemplate, TemplateRenderError } from './render.ts';
 export {
   deriveRemoteHome,

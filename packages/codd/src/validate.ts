@@ -4,6 +4,7 @@
  * 下游将 `k8s` 与 Podman `nodes` 子段校验委托给 `validate-sections.ts`。
  * 关键约束: 严禁手写 `fingerprint`/`overrides` 与白名单外字段; 硬错误抛 `ConfigError`, 软风险记入 `warnings[]`。
  */
+import { type CoddLocale, loc } from './locale.ts';
 import {
   type AppInput,
   ConfigError,
@@ -12,10 +13,20 @@ import {
   type NetworkMode,
   type NodeOs,
 } from './types.ts';
+import { validatePodmanNodesSection } from './validate-nodes.ts';
 import {
+  checkAllowedKeys,
+  checkDnsLabel,
+  checkIntRange,
+  hasPathTraversal,
+  isPlainObject,
+  isValidAlnum,
+} from './validate-primitives.ts';
+import {
+  validateAppsAndAuth,
   validateHardwareSection,
   validateK8sSection,
-  validatePodmanNodesSection,
+  validateScalarFields,
 } from './validate-sections.ts';
 
 const VALID_MODES = new Set(['single', 'replica-set', 'k8s-single', 'k8s-rs']);
@@ -50,15 +61,6 @@ const ALLOWED_KEYS = new Set([
   'nodes',
   'k8s',
 ]);
-const ALLOWED_APP_KEYS = new Set(['db', 'user', 'password']);
-const ALLOWED_AUTH_KEYS = new Set([
-  'rootUsername',
-  'rootPassword',
-  'backupUsername',
-  'backupPassword',
-  'keyFile',
-  'existingSecret',
-]);
 
 /** 合规 DNS-1123 标签: 首尾为小写字母或数字, 中间允许连字符 */
 export const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
@@ -70,103 +72,6 @@ export const ALNUM_RE = /^[A-Za-z0-9]+$/;
 export const DB_NAME_RE = /^[A-Za-z0-9_-]+$/;
 export const SAFE_ABS_PATH_RE =
   /^\/[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*\/?$/;
-
-const IMAGE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/;
-const IMAGE_TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
-const TZ_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+){0,2}$/;
-const RS_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
-const BASE64_KEYFILE_RE = /^[A-Za-z0-9+/=]+$/;
-
-const isPlainObject = (val: unknown): val is Record<string, unknown> =>
-  val !== null && typeof val === 'object' && !Array.isArray(val);
-
-const hasPathTraversal = (p: string): boolean => p.split('/').includes('..');
-
-const checkAllowedKeys = (
-  obj: Record<string, unknown>,
-  allowed: Set<string>,
-  scope: string,
-): void => {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) {
-      throw new ConfigError(`${scope} 包含不支持的字段: '${key}'`);
-    }
-  }
-};
-
-const isValidAlnum = (val: unknown): val is string =>
-  typeof val === 'string' &&
-  val.length > 0 &&
-  ALNUM_RE.test(val) &&
-  val !== 'CHANGE_ME';
-
-const checkAlnum = (val: unknown, label: string): string => {
-  if (!isValidAlnum(val)) {
-    throw new ConfigError(
-      `${label} 必须为非空字母数字字符串, 且不能为 CHANGE_ME`,
-    );
-  }
-  return val;
-};
-
-const checkIntRange = (
-  val: unknown,
-  min: number,
-  max: number,
-  label: string,
-): number => {
-  if (
-    typeof val !== 'number' ||
-    !Number.isInteger(val) ||
-    val < min ||
-    val > max
-  ) {
-    throw new ConfigError(
-      `${label} 必须为 ${min}-${max} 之间的整数, 当前为 ${String(val)}`,
-    );
-  }
-  return val;
-};
-
-const checkPattern = (
-  val: unknown,
-  re: RegExp,
-  label: string,
-  forbidDotDot = false,
-): string => {
-  if (
-    typeof val !== 'string' ||
-    !re.test(val) ||
-    (forbidDotDot && val.includes('..'))
-  ) {
-    throw new ConfigError(`${label} 格式非法或含不允许字符: '${String(val)}'`);
-  }
-  return val;
-};
-
-const checkDnsLabel = (val: unknown, label: string, maxLen: number): string => {
-  if (
-    typeof val !== 'string' ||
-    val.length === 0 ||
-    val.length > maxLen ||
-    !DNS_LABEL_RE.test(val)
-  ) {
-    throw new ConfigError(
-      `${label} 须为合规 DNS-1123 标签 (仅小写字母、数字和中间连字符, <= ${maxLen} 字符), 当前为 '${String(val)}'`,
-    );
-  }
-  return val;
-};
-
-const checkK8sResourceName = (val: unknown, label: string): void => {
-  if (typeof val !== 'string') throw new ConfigError(`${label} 必须为字符串`);
-  if (val === '') return;
-  if (val.length > 253 || !DNS_SUBDOMAIN_RE.test(val)) {
-    throw new ConfigError(
-      `${label} 须为合规 Kubernetes 资源名 (小写字母、数字、点或连字符, <= 253 字符), 当前为 '${val}'`,
-    );
-  }
-};
 
 /** 系统危险目录、伪文件系统与示例占位路径黑名单 (按精确路径段边界匹配, 宽松放行任意数据目录) */
 const COMMON_FORBIDDEN_ABS_PREFIXES: readonly string[] = [
@@ -209,6 +114,7 @@ const findForbiddenAbsPrefix = (
 export const validateSafeAbsPath = (
   val: unknown,
   nodeOs?: NodeOs,
+  locale?: CoddLocale,
 ): string | null => {
   if (
     typeof val !== 'string' ||
@@ -216,7 +122,11 @@ export const validateSafeAbsPath = (
     hasPathTraversal(val) ||
     val.includes('CHANGE_ME')
   ) {
-    return "必须是安全的绝对路径 (以 / 开头, 不含 '..'、空格、引号或 Shell 元字符, 且不含 CHANGE_ME)";
+    return loc(
+      locale,
+      "必须是安全的绝对路径 (以 / 开头, 不含 '..'、空格、引号或 Shell 元字符, 且不含 CHANGE_ME)",
+      "must be a safe absolute path starting with '/' (no '..', spaces, quotes, shell metacharacters, or CHANGE_ME)",
+    );
   }
   const normalized = val.replace(/\/+$/, '');
   const commonHit = findForbiddenAbsPrefix(
@@ -224,10 +134,18 @@ export const validateSafeAbsPath = (
     COMMON_FORBIDDEN_ABS_PREFIXES,
   );
   if (commonHit === '/path/to') {
-    return "不能使用示例占位路径 '/path/to', 请填写真实服务器绝对路径";
+    return loc(
+      locale,
+      "不能使用示例占位路径 '/path/to', 请填写真实服务器绝对路径",
+      "cannot use placeholder path '/path/to'; provide a real absolute path on the target server",
+    );
   }
   if (commonHit !== null) {
-    return `不能使用受保护的系统核心目录 '${commonHit}', 请改用数据目录 (如 /Users/...、/Volumes/...、/home/...、/opt/... 或 /var/...)`;
+    return loc(
+      locale,
+      `不能使用受保护的系统核心目录 '${commonHit}', 请改用数据目录 (如 /Users/...、/Volumes/...、/home/...、/opt/... 或 /var/...)`,
+      `cannot use protected system directory '${commonHit}'; choose a data directory (e.g. /Users/..., /Volumes/..., /home/..., /opt/..., or /var/...)`,
+    );
   }
   if (nodeOs === 'macos') {
     const macHit = findForbiddenAbsPrefix(
@@ -235,14 +153,21 @@ export const validateSafeAbsPath = (
       MACOS_FORBIDDEN_ABS_PREFIXES,
     );
     if (macHit !== null) {
-      return `macOS 节点路径不能位于系统核心目录 '${macHit}' 下, 请改用 /Users/...、/Volumes/... 或 /opt/... 等数据目录`;
+      return loc(
+        locale,
+        `macOS 节点路径不能位于系统核心目录 '${macHit}' 下, 请改用 /Users/...、/Volumes/... 或 /opt/... 等数据目录`,
+        `on macOS cannot be inside system directory '${macHit}'; use /Users/..., /Volumes/..., or /opt/...`,
+      );
     }
   }
   return null;
 };
 
 /** 细粒度校验单个业务库与账号配置 (供 CLI 向导与清单校验共用) */
-export const validateAppInput = (app: Partial<AppInput>): string | null => {
+export const validateAppInput = (
+  app: Partial<AppInput>,
+  locale?: CoddLocale,
+): string | null => {
   const db = app.db;
   if (
     typeof db !== 'string' ||
@@ -250,16 +175,32 @@ export const validateAppInput = (app: Partial<AppInput>): string | null => {
     db.length > 63 ||
     !DB_NAME_RE.test(db)
   ) {
-    return `业务库名 '${String(db)}' 非法 (仅允许字母、数字、下划线与连字符, 长度 1-63)`;
+    return loc(
+      locale,
+      `业务库名 '${String(db)}' 非法 (仅允许字母、数字、下划线与连字符, 长度 1-63)`,
+      `Invalid database name '${String(db)}' (1-63 chars: letters, digits, '_', '-')`,
+    );
   }
   if (RESERVED_DBS.has(db)) {
-    return `业务库名 '${db}' 使用了保留系统库名 (admin / local / config)`;
+    return loc(
+      locale,
+      `业务库名 '${db}' 使用了保留系统库名 (admin / local / config)`,
+      `Database name '${db}' is reserved (admin / local / config)`,
+    );
   }
-  if (!isValidAlnum(app.user)) {
-    return `业务库 '${db}' 的账号名必须为非空字母数字字符串, 且不能为 CHANGE_ME`;
+  if (!isValidAlnum(app.user, ALNUM_RE)) {
+    return loc(
+      locale,
+      `业务库 '${db}' 的账号名必须为非空字母数字字符串, 且不能为 CHANGE_ME`,
+      `Username for database '${db}' must be a non-empty alphanumeric string and not CHANGE_ME`,
+    );
   }
-  if (app.password !== undefined && !isValidAlnum(app.password)) {
-    return `业务库 '${db}' 的密码必须为非空字母数字字符串, 且不能为 CHANGE_ME`;
+  if (app.password !== undefined && !isValidAlnum(app.password, ALNUM_RE)) {
+    return loc(
+      locale,
+      `业务库 '${db}' 的密码必须为非空字母数字字符串, 且不能为 CHANGE_ME`,
+      `Password for database '${db}' must be a non-empty alphanumeric string and not CHANGE_ME`,
+    );
   }
   return null;
 };
@@ -268,15 +209,24 @@ export const validateAppInput = (app: Partial<AppInput>): string | null => {
 export const validateNodeBindIp = (
   bindIp: unknown,
   mode: DeployMode,
+  locale?: CoddLocale,
 ): string | null => {
   if (typeof bindIp !== 'string' || !IPV4_RE.test(bindIp)) {
-    return `bindIp 必须是合法 IPv4 地址, 当前为 '${String(bindIp)}'`;
+    return loc(
+      locale,
+      `bindIp 必须是合法 IPv4 地址, 当前为 '${String(bindIp)}'`,
+      `bindIp must be a valid IPv4 address (got '${String(bindIp)}')`,
+    );
   }
   if (
     mode === 'replica-set' &&
     (bindIp === '127.0.0.1' || bindIp === '0.0.0.0')
   ) {
-    return `replica-set 模式 bindIp 不能是 ${bindIp}, 请填私网或 WireGuard IP`;
+    return loc(
+      locale,
+      `replica-set 模式 bindIp 不能是 ${bindIp}, 请填私网或 WireGuard IP`,
+      `replica-set bindIp cannot be ${bindIp}; provide a private LAN or WireGuard IP`,
+    );
   }
   return null;
 };
@@ -317,6 +267,7 @@ const matchesUpperBound = (
 export const assertBunEngineCompatible = (
   requiredRange: string | undefined,
   currentBunVersion: string | undefined = process.versions.bun,
+  locale?: CoddLocale,
 ): void => {
   if (!requiredRange || !currentBunVersion) return;
   const trimmed = requiredRange.trim();
@@ -331,85 +282,12 @@ export const assertBunEngineCompatible = (
     compareSemver(cur, min) >= 0 && matchesUpperBound(prefix, cur, min);
   if (!ok) {
     throw new ConfigError(
-      `当前 Bun 版本 (${currentBunVersion}) 不满足引擎要求 (${requiredRange}), 请执行 bun upgrade 调整版本后再运行`,
+      loc(
+        locale,
+        `当前 Bun 版本 (${currentBunVersion}) 不满足引擎要求 (${requiredRange}), 请执行 bun upgrade 调整版本后再运行`,
+        `Current Bun version (${currentBunVersion}) does not satisfy engine requirement (${requiredRange}); run 'bun upgrade' before continuing`,
+      ),
     );
-  }
-};
-
-const validateScalarFields = (m: DeployManifest): void => {
-  if (m.imageName !== undefined)
-    checkPattern(m.imageName, IMAGE_REF_RE, 'imageName', true);
-  if (m.imageTag !== undefined)
-    checkPattern(m.imageTag, IMAGE_TAG_RE, 'imageTag');
-  if (m.bunImage !== undefined)
-    checkPattern(m.bunImage, IMAGE_REF_RE, 'bunImage', true);
-  if (m.tz !== undefined) checkPattern(m.tz, TZ_RE, 'tz');
-  if (m.rsName !== undefined) checkPattern(m.rsName, RS_NAME_RE, 'rsName');
-  for (const [k, min] of [
-    ['keepDaily', 1],
-    ['keepWeekly', 0],
-    ['backupMinFreeMb', 0],
-    ['backupMaxTotalMb', 0],
-  ] as const) {
-    if (m[k] !== undefined)
-      checkIntRange(m[k], min, Number.MAX_SAFE_INTEGER, k);
-  }
-  if (m.multiNetAlias !== undefined && typeof m.multiNetAlias !== 'boolean') {
-    throw new ConfigError('multiNetAlias 必须为布尔值 (true 或 false)');
-  }
-};
-
-const validateAppsAndAuth = (
-  apps: AppInput[],
-  auth: DeployManifest['auth'],
-): void => {
-  if (!Array.isArray(apps) || apps.length === 0) {
-    throw new ConfigError('apps 至少需要配置 1 个业务库');
-  }
-  const seenDbs = new Set<string>();
-  for (let i = 0; i < apps.length; i += 1) {
-    const app = apps[i];
-    if (!isPlainObject(app)) {
-      throw new ConfigError(`apps[${i}] 必须是 JSON 对象`);
-    }
-    checkAllowedKeys(app, ALLOWED_APP_KEYS, `apps[${i}]`);
-    const appErr = validateAppInput(app as Partial<AppInput>);
-    if (appErr) throw new ConfigError(appErr);
-    const db = (app as unknown as AppInput).db;
-    if (seenDbs.has(db)) {
-      throw new ConfigError(`apps 中存在重复数据库名: ${db}`);
-    }
-    seenDbs.add(db);
-  }
-
-  if (auth === undefined) return;
-  if (!isPlainObject(auth)) throw new ConfigError('auth 必须是 JSON 对象');
-  checkAllowedKeys(auth, ALLOWED_AUTH_KEYS, 'auth');
-
-  const authAlnumKeys = [
-    'rootUsername',
-    'rootPassword',
-    'backupUsername',
-    'backupPassword',
-  ] as const;
-  for (const key of authAlnumKeys) {
-    if (auth[key] !== undefined) checkAlnum(auth[key], `auth.${key}`);
-  }
-  if (auth.keyFile !== undefined) {
-    if (typeof auth.keyFile !== 'string') {
-      throw new ConfigError('auth.keyFile 必须是字符串');
-    }
-    if (
-      auth.keyFile !== '' &&
-      (!BASE64_KEYFILE_RE.test(auth.keyFile) ||
-        auth.keyFile.length < 16 ||
-        auth.keyFile.length > 1024)
-    ) {
-      throw new ConfigError('auth.keyFile 须为 16-1024 位单行 base64 字符串');
-    }
-  }
-  if (auth.existingSecret !== undefined) {
-    checkK8sResourceName(auth.existingSecret, 'auth.existingSecret');
   }
 };
 
@@ -430,73 +308,129 @@ const validateAppsAndAuth = (
  * Output: warnings = ['port=27017 位于默认扫描/保留/系统临时端口区间, 推荐使用 27117']
  * ```
  */
-export const validateManifest = (manifest: DeployManifest): string[] => {
+export const validateManifest = (
+  manifest: DeployManifest,
+  locale?: CoddLocale,
+): string[] => {
   const warnings: string[] = [];
   if (!isPlainObject(manifest)) {
-    throw new ConfigError('deploy.json 顶层必须是 JSON 对象');
+    throw new ConfigError(
+      loc(
+        locale,
+        'deploy.json 顶层必须是 JSON 对象',
+        'deploy.json root must be a JSON object',
+      ),
+    );
   }
   const rawObj = manifest as unknown as Record<string, unknown>;
   if ('fingerprint' in rawObj) {
     throw new ConfigError(
-      'fingerprint 由生成器自动生成并锁存 .codd-state/, 不得在 deploy.json 中配置 (确需换指纹请用 CLI 参数 --new-fingerprint)',
+      loc(
+        locale,
+        'fingerprint 由生成器自动生成并锁存 .codd-state/, 不得在 deploy.json 中配置 (确需换指纹请用 CLI 参数 --new-fingerprint)',
+        'fingerprint is managed automatically in .codd-state/ and cannot be set in deploy.json (use --new-fingerprint to regenerate)',
+      ),
     );
   }
   if ('overrides' in rawObj) {
     throw new ConfigError(
-      'overrides 不允许在 deploy.json 手写覆盖: 所有资源/缓存/连接/oplog 均须通过 hardware 公式自动推导',
+      loc(
+        locale,
+        'overrides 不允许在 deploy.json 手写覆盖: 所有资源/缓存/连接/oplog 均须通过 hardware 公式自动推导',
+        'overrides cannot be set manually in deploy.json; all sizing parameters are derived automatically from hardware',
+      ),
     );
   }
-  checkAllowedKeys(rawObj, ALLOWED_KEYS, 'deploy.json');
+  checkAllowedKeys(rawObj, ALLOWED_KEYS, 'deploy.json', locale);
   if (rawObj.$schema !== undefined && typeof rawObj.$schema !== 'string') {
-    throw new ConfigError('$schema 必须为字符串');
+    throw new ConfigError(
+      loc(locale, '$schema 必须为字符串', '$schema must be a string'),
+    );
   }
 
   if (typeof manifest.mode !== 'string' || !VALID_MODES.has(manifest.mode)) {
-    throw new ConfigError(`不支持的 mode: ${String(manifest.mode)}`);
+    throw new ConfigError(
+      loc(
+        locale,
+        `不支持的 mode: ${String(manifest.mode)}`,
+        `Unsupported mode: ${String(manifest.mode)}`,
+      ),
+    );
   }
-  checkDnsLabel(manifest.name, 'name', 32);
+  checkDnsLabel(manifest.name, 'name', 32, DNS_LABEL_RE, locale);
   if (manifest.stackPrefix !== undefined) {
-    checkDnsLabel(manifest.stackPrefix, 'stackPrefix', 32);
+    checkDnsLabel(
+      manifest.stackPrefix,
+      'stackPrefix',
+      32,
+      DNS_LABEL_RE,
+      locale,
+    );
   }
-  validateHardwareSection(manifest.hardware);
-  validateScalarFields(manifest);
+  validateHardwareSection(manifest.hardware, locale);
+  validateScalarFields(manifest, locale);
 
   const networkMode: NetworkMode = manifest.networkMode ?? 'bridge';
   if (networkMode !== 'bridge' && networkMode !== 'host') {
     throw new ConfigError(
-      `networkMode 只允许 bridge 或 host, 当前为 '${String(networkMode)}'`,
+      loc(
+        locale,
+        `networkMode 只允许 bridge 或 host, 当前为 '${String(networkMode)}'`,
+        `networkMode only allows bridge or host (got '${String(networkMode)}')`,
+      ),
     );
   }
 
-  const port = checkIntRange(manifest.port ?? 27117, 1024, 65535, 'port');
+  const port = checkIntRange(
+    manifest.port ?? 27117,
+    1024,
+    65535,
+    'port',
+    locale,
+  );
   const hostPort = checkIntRange(
     manifest.hostPort ?? port,
     1024,
     65535,
     'hostPort',
+    locale,
   );
   if (WARN_PORTS.has(port) || port >= 32768) {
     warnings.push(
-      `port=${port} 位于默认扫描/保留/系统临时端口区间, 推荐使用 27117`,
+      loc(
+        locale,
+        `port=${port} 位于默认扫描/保留/系统临时端口区间, 推荐使用 27117`,
+        `port=${port} is in a commonly scanned, reserved, or ephemeral port range; 27117 is recommended`,
+      ),
     );
   }
   if (hostPort !== port && manifest.mode === 'replica-set') {
-    throw new ConfigError('replica-set 模式下三机 hostPort 必须与 port 一致');
+    throw new ConfigError(
+      loc(
+        locale,
+        'replica-set 模式下三机 hostPort 必须与 port 一致',
+        'In replica-set mode, hostPort must match port on all nodes',
+      ),
+    );
   }
   if (hostPort !== port && networkMode === 'host') {
     throw new ConfigError(
-      'networkMode=host 下容器直接使用宿主机网络栈, hostPort 必须与 port 一致',
+      loc(
+        locale,
+        'networkMode=host 下容器直接使用宿主机网络栈, hostPort 必须与 port 一致',
+        'With networkMode=host, containers share the host network stack so hostPort must match port',
+      ),
     );
   }
 
-  validateAppsAndAuth(manifest.apps, manifest.auth);
   const sectionValidators = {
     dnsLabelRe: DNS_LABEL_RE,
     dnsSubdomainRe: DNS_SUBDOMAIN_RE,
-    validateSafeAbsPath,
-    validateNodeBindIp,
+    alnumRe: ALNUM_RE,
+    validateAppInput,
   };
-  validateK8sSection(manifest.k8s, sectionValidators);
+  validateAppsAndAuth(manifest.apps, manifest.auth, sectionValidators, locale);
+  validateK8sSection(manifest.k8s, sectionValidators, locale);
   if (
     manifest.mode === 'single' ||
     manifest.mode === 'replica-set' ||
@@ -509,7 +443,8 @@ export const validateManifest = (manifest: DeployManifest): string[] => {
       port,
       hostPort,
       warnings,
-      validators: sectionValidators,
+      validators: { validateSafeAbsPath, validateNodeBindIp },
+      locale,
     });
   }
 

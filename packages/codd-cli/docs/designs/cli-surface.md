@@ -63,7 +63,7 @@ codd -h, --help                输出帮助说明
 
 - **部署包生成与预览 (`generateBundle` JSON 输出)**: 传清单执行生成或加 `--dry-run` 预览时, 不渲染终端卡片, 向 `stdout` 输出:
   `{ ok: true, dryRun, deployId, mode, fingerprint, sizing, bundleDirs, backupDirs, stateFile, credentialsFile, warnings }`
-  其中 `warnings` 按当前 `locale` 经过 `localizeCoddWarning` 本地化, 返回退出码 `0`。
+  其中 `sizing` 与 `warnings` 均由 `@iyowei/codd` 按当前 `locale` 原生输出中英文, 返回退出码 `0`。
 - **`codd init --json`**: 导出模板与 `.gitignore` 后向 `stdout` 输出 `{ ok: true, schemaFile, sampleFile, sampleCreated, gitignoreFile, gitignoreCreated }`, 退 `0`。
 - **`--version --json` / `--help --json`**:
   - `-V` / `-v` / `--version --json`: 向 `stdout` 输出 `{ ok: true, version }`, 退 `0`;

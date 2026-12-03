@@ -12,6 +12,7 @@
   "include": [
     "src/index.ts",
     "src/assets.ts",
+    "src/locale.ts",
     "src/types.ts",
     "src/formulas.ts",
     "src/validate.ts",
