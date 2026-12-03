@@ -64,7 +64,11 @@ for (const { runner, available } of RUNNER_AVAILABILITY) {
           expect(output).toContain('? 扫描根 (逗号或空白分隔多个) [默认: ~]:');
           expect(output).toContain('  ! 已取消, 未写入配置 · 本次未执行清理');
           expect(output).not.toContain('配置未写入, 本次未执行清理');
-          expect(output).toMatch(
+          // macOS BSD script(1) 在管道 EOF 瞬间可能由 PTY 驱动回显自擦除的 "^D\b\b", 剥除该零宽控制回显后再校验呼吸空行
+          const visibleOutput = output
+            .replaceAll('^D\b\b', '')
+            .replaceAll('^C\b\b', '');
+          expect(visibleOutput).toMatch(
             /\[默认: ~\][^\r\n]*\r?\n\s*\r?\n  ! 已取消, 未写入配置 · 本次未执行清理/,
           );
           expect(
