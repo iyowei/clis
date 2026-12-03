@@ -20,7 +20,7 @@
 - **解压炸弹 (Gzip / Tar Bomb)**: 压缩包上限 `64 MiB` (`MAX_TARBALL_COMPRESSED_BYTES`), 解压后总字节上限 `256 MiB` (`MAX_TARBALL_UNCOMPRESSED_BYTES`), 文件条目上限 `20,000` (`MAX_TARBALL_ENTRY_COUNT`)。`gunzipSync` 也传入了 `maxOutputLength`, 在解压阶段就直接掐断超限流。
 - **Zip-Slip 路径穿越**: 每个条目的路径会剥离 npm tarball 默认的顶层 `package/` 目录, 拒绝 NUL 字节、拒绝以 `/` 或 Windows 盘符开头的绝对路径, 也拒绝任何包含 `..` 的段 (`sanitizeArchiveRelativePath`), 防止压缩包借 `../` 写到目标目录外面去。落盘前再做一次 `resolve(targetDir, relPath)` 前缀归属核对。
 - **链接逃逸**: 遇到符号链接 (`typeFlag === '2'`) 或硬链接 (`typeFlag === '1'`) 一律直接报错拒绝, 不给压缩包借软链跳出目标目录的机会。
-- **头部校验与产物自检**: 逐块验证 512 字节 tar 头的无符号校验和 (`verifyHeaderChecksum`), 兼容 `PAX` 扩展长文件名 (`typeFlag === 'x'` / `'g'`) 与 GNU 长路径 (`'L'`), 并保留原文件可执行权限位。解包完成后还会调用 `verifyExtractedCliBundle` 核对 `package.json` 与声明的 `bin` 入口确实存在。
+- **头部校验与产物自检**: 逐块验证 512 字节 tar 头的无符号校验和 (`verifyHeaderChecksum`), 兼容 `PAX` 扩展长文件名 (`typeFlag === 'x'` / `'g'`) 与 GNU 长路径 (`'L'`), 并保留原文件可执行权限位。解包完成后还会调用 `verifyExtractedCliBundle` 核对 `package.json`、声明的 `bin` 入口、隔离配置 `bin/bunfig.toml` 以及 `dist/manifest.json` 产物摘要确实匹配。
 
 ## 家目录源配置按管理器分流
 

@@ -263,6 +263,7 @@ describe('standalone 依赖补装、完整性拒止与失败回滚', () => {
         dependencies: { prettier: '3.9.9' },
       }),
       'bin/create-clis.mjs': '#!/usr/bin/env node\n',
+      'bin/bunfig.toml': 'preload = []\n',
       'dist/create-clis.js': cliJs,
       'dist/manifest.json': JSON.stringify({
         schemaVersion: 1,

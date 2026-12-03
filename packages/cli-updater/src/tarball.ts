@@ -271,12 +271,16 @@ export function verifyTarballDigest(
 ): { ok: true } | { ok: false; message: string } {
   if (integrity !== undefined) {
     const tokens = integrity.split(/\s+/).filter(Boolean);
+    let supportedCount = 0;
+    let lastAlgo = '';
     for (const token of tokens) {
       const dashIdx = token.indexOf('-');
       if (dashIdx <= 0) continue;
       const algo = token.slice(0, dashIdx).toLowerCase();
       const expectedB64 = token.slice(dashIdx + 1);
       if (algo !== 'sha512' && algo !== 'sha256') continue;
+      supportedCount += 1;
+      lastAlgo = algo;
       const expected = Buffer.from(expectedB64, 'base64');
       const actual = createHash(algo).update(bytes).digest();
       if (
@@ -286,12 +290,14 @@ export function verifyTarballDigest(
       ) {
         return { ok: true };
       }
+    }
+    if (supportedCount > 0) {
       return {
         ok: false,
         message: t(
           locale,
-          `Tarball ${algo} 完整性校验失败 (可能已损坏或被篡改)`,
-          `Tarball ${algo} integrity check failed`,
+          `Tarball ${lastAlgo} 完整性校验失败 (可能已损坏或被篡改)`,
+          `Tarball ${lastAlgo} integrity check failed`,
         ),
       };
     }

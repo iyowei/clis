@@ -304,6 +304,10 @@ export function verifyExtractedCliBundle(
     }
   }
 
+  if (!existsSync(join(absRoot, 'bin', 'bunfig.toml'))) {
+    return { ok: false, reason: 'missing bin/bunfig.toml' };
+  }
+
   const unscoped = packageName.includes('/')
     ? packageName.slice(packageName.indexOf('/') + 1)
     : packageName;

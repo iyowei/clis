@@ -239,6 +239,7 @@ describe('extractNpmTarball 安全解包', () => {
         }),
       },
       { name: 'package/bin/create-clis.mjs', content: '#!/usr/bin/env node\n' },
+      { name: 'package/bin/bunfig.toml', content: 'preload = []\n' },
       { name: 'package/dist/create-clis.js', content: cliCode },
       {
         name: 'package/dist/manifest.json',
@@ -267,8 +268,24 @@ describe('extractNpmTarball 安全解包', () => {
     extractNpmTarball(badTgz, badDir);
     expect(verifyExtractedCliBundle(badDir, 'create-clis').ok).toBe(false);
 
+    // 缺失 bin/bunfig.toml 必须拒绝 (防隔离配置缺失降级)
+    const noBunfigTgz = buildTestTgz([
+      { name: 'package/dist/create-clis.js', content: cliCode },
+      {
+        name: 'package/dist/manifest.json',
+        content: JSON.stringify({ schemaVersion: 1, cliSha256: goodSha }),
+      },
+    ]);
+    const noBunfigDir = makeTempDir();
+    extractNpmTarball(noBunfigTgz, noBunfigDir);
+    expect(verifyExtractedCliBundle(noBunfigDir, 'create-clis')).toEqual({
+      ok: false,
+      reason: 'missing bin/bunfig.toml',
+    });
+
     // 缺失 dist/manifest.json 必须拒绝 (防省略清单旁路)
     const noManifestTgz = buildTestTgz([
+      { name: 'package/bin/bunfig.toml', content: 'preload = []\n' },
       { name: 'package/dist/create-clis.js', content: cliCode },
     ]);
     const noManifestDir = makeTempDir();
@@ -278,7 +295,9 @@ describe('extractNpmTarball 安全解包', () => {
       reason: 'missing dist/manifest.json',
     });
   });
+});
 
+describe('extractNpmTarball · PAX UTF-8 与 standalone-marker 校验', () => {
   test('PAX 多字节 UTF-8 路径按字节偏移切片不损坏后续记录', () => {
     const utf8Path = 'package/dist/中文目录/路径-测试.txt';
     const paxPayload = Buffer.concat([
@@ -360,9 +379,18 @@ describe('verifyTarballDigest 与 downloadAndVerifyTarball', () => {
   test('同时支持 SRI sha512/sha256 与 shasum sha1, 篡改立即拦截', async () => {
     const payload = Buffer.from('tarball-sample-bytes', 'utf8');
     const sha512 = `sha512-${createHash('sha512').update(payload).digest('base64')}`;
+    const sha256 = `sha256-${createHash('sha256').update(payload).digest('base64')}`;
+    const badSha512 = `sha512-${createHash('sha512').update(Buffer.from('wrong')).digest('base64')}`;
+    const badSha256 = `sha256-${createHash('sha256').update(Buffer.from('wrong')).digest('base64')}`;
     const sha1 = createHash('sha1').update(payload).digest('hex');
 
     expect(verifyTarballDigest(payload, sha512, undefined).ok).toBe(true);
+    expect(
+      verifyTarballDigest(payload, `${badSha512} ${sha256}`, undefined).ok,
+    ).toBe(true);
+    expect(
+      verifyTarballDigest(payload, `${badSha512} ${badSha256}`, sha1).ok,
+    ).toBe(false);
     expect(verifyTarballDigest(payload, undefined, sha1).ok).toBe(true);
     expect(verifyTarballDigest(payload, undefined, undefined).ok).toBe(false);
 
