@@ -18,8 +18,12 @@ import {
   renderTapReadme,
   sanitizeFormulaDesc,
   toFormulaClassName,
+  verifyTarballIntegrityOrShasum,
 } from './lib/homebrew-formula-core.ts';
 import {
+  DEFAULT_TARBALL_SETTLE_MS,
+  DEFAULT_WAIT_TIMEOUT_MS,
+  appendCacheBuster,
   compareSemverVersion,
   isVersionAtLeast,
   resolvePublishedFormulaSpec,
@@ -36,6 +40,22 @@ describe('homebrew-formula-core 纯函数契约', () => {
     expect(toFormulaClassName('foo@2')).toBe('FooAT2');
     expect(() => toFormulaClassName('--evil')).toThrow();
     expect(() => toFormulaClassName('')).toThrow();
+  });
+
+  test('verifyTarballIntegrityOrShasum 遵循 W3C 多摘要 SRI 且不降级 SHA-1', () => {
+    const b = Buffer.from('homebrew-sample-tarball', 'utf8');
+    const ok256 = `sha256-${createHash('sha256').update(b).digest('base64')}`;
+    const bad512 = `sha512-${createHash('sha512').update(Buffer.from('bad')).digest('base64')}`;
+    const ok1 = createHash('sha1').update(b).digest('hex');
+    expect(() =>
+      verifyTarballIntegrityOrShasum(b, `${bad512} ${ok256}`, undefined, 'd'),
+    ).not.toThrow();
+    expect(() => verifyTarballIntegrityOrShasum(b, bad512, ok1, 'd')).toThrow(
+      /SRI/,
+    );
+    expect(() =>
+      verifyTarballIntegrityOrShasum(b, undefined, ok1, 'd'),
+    ).not.toThrow();
   });
 
   test('sanitizeFormulaDesc 满足 <= 80 字符、纯 ASCII、无首冠词与无句末句点', () => {
@@ -211,33 +231,33 @@ describe('homebrew-formula-core 纯函数契约', () => {
   }, 30_000);
 });
 
-describe('homebrew-npm-fetch CDN 缓存穿透与新版可见性屏障', () => {
-  const sampleCli: DiscoveredHomebrewCli = {
-    formula: 'fan',
-    packageName: '@iyowei/fan-cli',
-    dir: 'packages/fan-cli',
-    workspaceVersion: '1.10.0',
-    binRel: 'bin/fan.mjs',
-    license: 'MIT',
-    desc: 'Inspect and control Mac fan speeds via AppleSMC IOKit',
-    homepage: 'https://github.com/iyowei/clis/tree/main/packages/fan-cli',
-    macosOnly: true,
-    testHelpMatch: 'Usage',
-    eligible: true,
-  };
-  const tgzBytes = new TextEncoder().encode('fake-fan-1.10.0-tgz');
-  const tgzSha512 = `sha512-${createHash('sha512').update(tgzBytes).digest('base64')}`;
-  const tgzSha256 = computeSha256Hex(tgzBytes);
-  const metaJson = (version: string): string =>
-    JSON.stringify({
-      name: '@iyowei/fan-cli',
-      version,
-      dist: {
-        tarball: `https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-${version}.tgz`,
-        integrity: tgzSha512,
-      },
-    });
+const SAMPLE_CLI: DiscoveredHomebrewCli = {
+  formula: 'fan',
+  packageName: '@iyowei/fan-cli',
+  dir: 'packages/fan-cli',
+  workspaceVersion: '1.10.0',
+  binRel: 'bin/fan.mjs',
+  license: 'MIT',
+  desc: 'Inspect and control Mac fan speeds via AppleSMC IOKit',
+  homepage: 'https://github.com/iyowei/clis/tree/main/packages/fan-cli',
+  macosOnly: true,
+  testHelpMatch: 'Usage',
+  eligible: true,
+};
+const TGZ_BYTES = new TextEncoder().encode('fake-fan-1.10.0-tgz');
+const TGZ_SHA512 = `sha512-${createHash('sha512').update(TGZ_BYTES).digest('base64')}`;
+const TGZ_SHA256 = computeSha256Hex(TGZ_BYTES);
+const metaJson = (version: string): string =>
+  JSON.stringify({
+    name: '@iyowei/fan-cli',
+    version,
+    dist: {
+      tarball: `https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-${version}.tgz`,
+      integrity: TGZ_SHA512,
+    },
+  });
 
+describe('homebrew-npm-fetch CDN 缓存穿透与新版可见性屏障', () => {
   test('compareSemverVersion 与 isVersionAtLeast 正确处理标准版与预发布版', () => {
     expect(compareSemverVersion('1.9.0', '1.10.0')).toBe(-1);
     expect(compareSemverVersion('1.10.0', '1.10.0')).toBe(0);
@@ -250,7 +270,7 @@ describe('homebrew-npm-fetch CDN 缓存穿透与新版可见性屏障', () => {
   test('/latest 命中旧 CDN 缓存 (1.9.0) 时立即直查精确版本 /1.10.0 并校验 tarball', async () => {
     const requested: string[] = [];
     let sleeps = 0;
-    const spec = await resolvePublishedFormulaSpec(sampleCli, {
+    const spec = await resolvePublishedFormulaSpec(SAMPLE_CLI, {
       registry: 'https://registry.npmjs.org',
       waitTimeoutMs: 30_000,
       sleepFn: async () => {
@@ -266,52 +286,15 @@ describe('homebrew-npm-fetch CDN 缓存穿透与新版可见性屏障', () => {
           return new Response(metaJson('1.10.0'), { status: 200 });
         }
         if (url.endsWith('/fan-cli-1.10.0.tgz')) {
-          return new Response(tgzBytes, { status: 200 });
+          return new Response(TGZ_BYTES, { status: 200 });
         }
         return new Response('not found', { status: 404 });
       },
     });
     expect(spec.version).toBe('1.10.0');
-    expect(spec.sha256).toBe(tgzSha256);
+    expect(spec.sha256).toBe(TGZ_SHA256);
     expect(sleeps).toBe(0);
     expect(requested.some((u) => u.endsWith('/1.10.0'))).toBe(true);
-  });
-
-  test('元数据 404 与 tarball 503 短暂传播延迟时自动退避重试直至可见', async () => {
-    let now = 0;
-    let round = 0;
-    const logs: string[] = [];
-    const spec = await resolvePublishedFormulaSpec(sampleCli, {
-      registry: 'https://registry.npmjs.org',
-      waitTimeoutMs: 60_000,
-      retryIntervalMs: 5_000,
-      nowFn: () => now,
-      sleepFn: async (ms) => {
-        now += ms;
-      },
-      logFn: (l) => logs.push(l),
-      fetchFn: async (input) => {
-        const url = String(input);
-        if (url.endsWith('/latest')) {
-          round += 1;
-          return new Response(metaJson('1.9.0'), { status: 200 });
-        }
-        if (url.endsWith('/1.10.0')) {
-          return round === 1
-            ? new Response('not found', { status: 404 })
-            : new Response(metaJson('1.10.0'), { status: 200 });
-        }
-        if (url.endsWith('/fan-cli-1.10.0.tgz')) {
-          return round === 2
-            ? new Response('edge warming', { status: 503 })
-            : new Response(tgzBytes, { status: 200 });
-        }
-        return new Response('unexpected', { status: 500 });
-      },
-    });
-    expect(spec.version).toBe('1.10.0');
-    expect(round).toBe(3);
-    expect(logs.length).toBe(2);
   });
 
   test('超时仍仅见旧版本时显式抛错失败; --allow-stale 可显式放行旧 /latest', async () => {
@@ -322,13 +305,13 @@ describe('homebrew-npm-fetch CDN 缓存穿透与新版可见性屏障', () => {
         return new Response(metaJson('1.9.0'), { status: 200 });
       }
       if (url.endsWith('/fan-cli-1.9.0.tgz')) {
-        return new Response(tgzBytes, { status: 200 });
+        return new Response(TGZ_BYTES, { status: 200 });
       }
       return new Response('not found', { status: 404 });
     };
 
     await expect(
-      resolvePublishedFormulaSpec(sampleCli, {
+      resolvePublishedFormulaSpec(SAMPLE_CLI, {
         registry: 'https://registry.npmjs.org',
         waitTimeoutMs: 10_000,
         retryIntervalMs: 5_000,
@@ -341,11 +324,156 @@ describe('homebrew-npm-fetch CDN 缓存穿透与新版可见性屏障', () => {
       }),
     ).rejects.toThrow('等待 npm 发布可见超时');
 
-    const allowed = await resolvePublishedFormulaSpec(sampleCli, {
+    const allowed = await resolvePublishedFormulaSpec(SAMPLE_CLI, {
       registry: 'https://registry.npmjs.org',
       requireWorkspaceVersion: false,
       fetchFn: staleFetch,
     });
     expect(allowed.version).toBe('1.9.0');
+  });
+});
+
+describe('homebrew-npm-fetch tarball 缓冲与边缘 404 缓存穿透', () => {
+  test('默认超时覆盖 npm OIDC 异步落库与边缘负缓存窗口, appendCacheBuster 正确拼接参数', () => {
+    expect(DEFAULT_WAIT_TIMEOUT_MS).toBeGreaterThanOrEqual(420_000);
+    expect(DEFAULT_TARBALL_SETTLE_MS).toBeGreaterThan(0);
+    expect(
+      appendCacheBuster(
+        'https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-1.12.0.tgz',
+        '100-2',
+      ),
+    ).toBe(
+      'https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-1.12.0.tgz?_cb=100-2',
+    );
+    expect(
+      appendCacheBuster('https://example.com/a.tgz?foo=bar', '200-3'),
+    ).toBe('https://example.com/a.tgz?foo=bar&_cb=200-3');
+  });
+
+  test('元数据 404 与 tarball 503 短暂传播延迟时缓冲等待、锁定元数据并退避重试', async () => {
+    let now = 0;
+    let metaRound = 0;
+    let tgzRound = 0;
+    const sleeps: number[] = [];
+    const logs: string[] = [];
+    const tgzUrls: string[] = [];
+    const spec = await resolvePublishedFormulaSpec(SAMPLE_CLI, {
+      registry: 'https://registry.npmjs.org',
+      waitTimeoutMs: 60_000,
+      retryIntervalMs: 5_000,
+      tarballSettleMs: 3_000,
+      nowFn: () => now,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+        now += ms;
+      },
+      logFn: (l) => logs.push(l),
+      fetchFn: async (input) => {
+        const url = String(input);
+        const pathname = new URL(url).pathname;
+        if (pathname.endsWith('/latest')) {
+          metaRound += 1;
+          return new Response(metaJson('1.9.0'), { status: 200 });
+        }
+        if (pathname.endsWith('/1.10.0')) {
+          return metaRound === 1
+            ? new Response('not found', { status: 404 })
+            : new Response(metaJson('1.10.0'), { status: 200 });
+        }
+        if (pathname.endsWith('/fan-cli-1.10.0.tgz')) {
+          tgzRound += 1;
+          tgzUrls.push(url);
+          return tgzRound === 1
+            ? new Response('edge warming', { status: 503 })
+            : new Response(TGZ_BYTES, { status: 200 });
+        }
+        return new Response('unexpected', { status: 500 });
+      },
+    });
+    expect(spec.version).toBe('1.10.0');
+    expect(spec.tarballUrl).toBe(
+      'https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-1.10.0.tgz',
+    );
+    // 第 1 次元数据 404 休眠 5s, 第 2 次元数据刚可见后先缓冲 3s, 随后锁定元数据不再重复请求 /latest
+    expect(metaRound).toBe(2);
+    expect(tgzRound).toBe(2);
+    expect(sleeps).toEqual([5_000, 3_000, 5_000]);
+    expect(tgzUrls[0]).toBe(
+      'https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-1.10.0.tgz',
+    );
+    expect(tgzUrls[1]).toContain('?_cb=');
+    expect(logs.length).toBe(3);
+  });
+
+  test('.tgz 裸链命中边缘 404 负缓存时重试自动附加 _cb 穿透缓存, 返回 Formula URL 仍保持干净', async () => {
+    let now = 1_000;
+    const requested: string[] = [];
+    const spec = await resolvePublishedFormulaSpec(SAMPLE_CLI, {
+      registry: 'https://registry.npmjs.org',
+      waitTimeoutMs: 30_000,
+      retryIntervalMs: 5_000,
+      nowFn: () => now,
+      sleepFn: async (ms) => {
+        now += ms;
+      },
+      logFn: () => {},
+      fetchFn: async (input) => {
+        const url = String(input);
+        requested.push(url);
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith('/latest')) {
+          return new Response(metaJson('1.10.0'), { status: 200 });
+        }
+        if (parsed.pathname.endsWith('/fan-cli-1.10.0.tgz')) {
+          // 模拟 Cloudflare 对裸链持续返回 404 负缓存, 带 _cb 查询参数直达源站返回 200
+          return parsed.searchParams.has('_cb')
+            ? new Response(TGZ_BYTES, { status: 200 })
+            : new Response('cached 404', { status: 404 });
+        }
+        return new Response('unexpected', { status: 500 });
+      },
+    });
+    expect(spec.version).toBe('1.10.0');
+    expect(spec.sha256).toBe(TGZ_SHA256);
+    expect(spec.tarballUrl).toBe(
+      'https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-1.10.0.tgz',
+    );
+    expect(requested.filter((u) => u.endsWith('/latest')).length).toBe(1);
+    expect(requested.some((u) => u.includes('?_cb='))).toBe(true);
+  });
+
+  test('自定义镜像拒绝 _cb 查询参数 (HTTP 400/403) 时自动回退到干净 tarball URL', async () => {
+    let now = 0;
+    let bareCalls = 0;
+    const spec = await resolvePublishedFormulaSpec(SAMPLE_CLI, {
+      registry: 'https://registry.npmjs.org',
+      waitTimeoutMs: 30_000,
+      retryIntervalMs: 5_000,
+      nowFn: () => now,
+      sleepFn: async (ms) => {
+        now += ms;
+      },
+      logFn: () => {},
+      fetchFn: async (input) => {
+        const url = String(input);
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith('/latest')) {
+          return new Response(metaJson('1.10.0'), { status: 200 });
+        }
+        if (parsed.pathname.endsWith('/fan-cli-1.10.0.tgz')) {
+          if (parsed.searchParams.has('_cb')) {
+            return new Response('query not allowed', { status: 403 });
+          }
+          bareCalls += 1;
+          return bareCalls === 1
+            ? new Response('warming', { status: 404 })
+            : new Response(TGZ_BYTES, { status: 200 });
+        }
+        return new Response('unexpected', { status: 500 });
+      },
+    });
+    expect(spec.version).toBe('1.10.0');
+    expect(spec.sha256).toBe(TGZ_SHA256);
+    expect(bareCalls).toBe(2);
   });
 });

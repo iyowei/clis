@@ -219,6 +219,6 @@ npm view @iyowei/<cli-pkg> version dist-tags --registry=https://registry.npmjs.o
      ```shell
      HOMEBREW_TAP_TOKEN=<token> bun scripts/homebrew-formula.ts sync --tap-repo iyowei/homebrew-tap --verify-ruby
      ```
-   - 配置完成后, 每次 `CI & Release` 发版成功时 `.github/workflows/homebrew-tap.yml` 会显式检出最新 `main` 并自动同步最新 Formula 至 `iyowei/homebrew-tap` (内置 npm 新版可见性屏障: 以工作区 `package.json` 版本为下限, `/latest` 命中旧 CDN 缓存时直查精确版本 URL 并带退避重试至最长 180s, 确认新版元数据与 `.tgz` 均已可下载校验后才同步, 无版本变化零提交; 未配 `HOMEBREW_TAP_TOKEN` 时自动跳过不阻断 CI)。
+   - 配置完成后, 每次 `CI & Release` 发版成功时 `.github/workflows/homebrew-tap.yml` 会显式检出最新 `main` 并自动同步最新 Formula 至 `iyowei/homebrew-tap` (内置 npm 新版可见性屏障: 以工作区 `package.json` 版本为下限, `/latest` 命中旧 CDN 缓存时直查精确版本 URL 并锁定已就绪元数据, 元数据刚可见时短暂缓冲 `5s` 避开 tarball 复制竞态, `.tgz` 重试附加 `_cb` 缓存穿透参数绕过边缘 404 负缓存并退避重试至最长 `420s`, 确认新版元数据与 `.tgz` 均已可下载校验后才以干净 URL 同步, 无版本变化零提交; 未配 `HOMEBREW_TAP_TOKEN` 时自动跳过不阻断 CI)。
 4. **终端用户自更新协同**:
    - 经 Homebrew 安装的 CLI 在运行 `<cli> update` 时, 内联的 `@iyowei/cli-updater` 会自动识别 Cellar 路径并读取 `INSTALL_RECEIPT.json` 内的 `source.tap`, 执行 `brew upgrade <tap>/<formula>` (强制重装为 `brew reinstall`) 并在升级后经 `opt/<formula>/libexec/package.json` 核验生效版本。

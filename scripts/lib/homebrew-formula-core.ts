@@ -8,7 +8,7 @@
  * - 未首发包 (`private: true`) 与带运行期外部依赖的脚手架 (`create-clis`) 自动跳过并报告原因,
  *   待包移除 `"private": true` 首发后自动纳管, 零硬编码版本号漂移。
  */
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 
 import {
   type WorkspacePackage,
@@ -116,30 +116,48 @@ export function computeSha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-/** 校验下载的 npm tarball 是否匹配 registry 声明的 SRI (sha512/sha256) 或 SHA-1 shasum */
+/** 校验下载的 npm tarball 是否匹配 registry 声明的 SRI (sha512/sha256 多摘要) 或 SHA-1 shasum */
 export function verifyTarballIntegrityOrShasum(
   bytes: Uint8Array,
   integrity: string | undefined,
   shasum: string | undefined,
   label: string,
 ): void {
-  if (typeof integrity === 'string' && integrity.includes('-')) {
-    const dash = integrity.indexOf('-');
-    const algo = integrity.slice(0, dash);
-    if (algo === 'sha512' || algo === 'sha256') {
-      const actual = createHash(algo).update(bytes).digest('base64');
-      if (actual !== integrity.slice(dash + 1)) {
-        throw new Error(`${label} tarball SRI (${algo}) 校验不匹配`);
+  if (typeof integrity === 'string' && integrity.trim() !== '') {
+    const tokens = integrity.split(/\s+/).filter(Boolean);
+    let supportedCount = 0;
+    let lastAlgo = '';
+    for (const token of tokens) {
+      const dash = token.indexOf('-');
+      if (dash <= 0) continue;
+      const algo = token.slice(0, dash).toLowerCase();
+      if (algo !== 'sha512' && algo !== 'sha256') continue;
+      supportedCount += 1;
+      lastAlgo = algo;
+      const expected = Buffer.from(token.slice(dash + 1), 'base64');
+      const actual = createHash(algo).update(bytes).digest();
+      if (
+        expected.length > 0 &&
+        expected.length === actual.length &&
+        timingSafeEqual(expected, actual)
+      ) {
+        return;
       }
-      return;
+    }
+    if (supportedCount > 0) {
+      throw new Error(`${label} tarball SRI (${lastAlgo}) 校验不匹配`);
     }
   }
   if (typeof shasum === 'string' && /^[a-f0-9]{40}$/i.test(shasum)) {
-    const actual = createHash('sha1').update(bytes).digest('hex');
-    if (actual.toLowerCase() !== shasum.toLowerCase()) {
-      throw new Error(`${label} tarball SHA-1 校验不匹配`);
+    const expected = Buffer.from(shasum, 'hex');
+    const actual = createHash('sha1').update(bytes).digest();
+    if (
+      expected.length === actual.length &&
+      timingSafeEqual(expected, actual)
+    ) {
+      return;
     }
-    return;
+    throw new Error(`${label} tarball SHA-1 校验不匹配`);
   }
   throw new Error(`${label} 缺少有效的 dist.integrity 或 dist.shasum 校验信息`);
 }

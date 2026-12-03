@@ -68,12 +68,12 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 
 刚做完自动化触发时最容易掉进一个隐蔽竞态: `CI & Release` 这边刚宣布 `multi-semantic-release` 发布成功, 紧接着触发的 `Sync Homebrew Tap` 跑去查 `https://registry.npmjs.org/<pkg>/latest`, 结果 CDN (内容分发网络) 的边缘节点缓存还没刷新, 照旧吐回来昨天的旧版本号 `1.9.0`。如果生成脚本傻傻信了 `/latest`, 就会拿旧包算一遍 SHA-256 (一种用来校验文件一致性的 256 位哈希算法), 发现和 `homebrew-tap` 仓库里现有的公式一模一样, 然后高高兴兴地打印一句「已是最新, 无需提交」, 这次发版在 Homebrew 这边就悄无声息地漏掉了。
 
-更麻烦的是, 哪怕刚推上去的新元数据已经进了主库, 某些边缘节点的 `.tgz` 文件同步也可能慢几秒钟, 刚请求下去就遇到 `404` 或 `503`。所以 [scripts/lib/homebrew-npm-fetch.ts](../../scripts/lib/homebrew-npm-fetch.ts) 在真正算摘要之前摆了一道「版本可见性屏障」。这层屏障不是普通的失败重试, 也不是去刷新远端 CDN 缓存, 而是像发货验收时对照手里的出库单号 (`workspaceVersion`): 只要仓库刚吐出来的 `/latest` 还是旧单号, 就绕开公共大厅直接去查新单号专用窗口 (`/<pkg>/<workspaceVersion>`), 对不上单号宁可超时报错也不拿昨天的货顶替:
+更麻烦的是, npm OIDC 签发 provenance 后存在 2~3 分钟的异步落库延迟; 哪怕新元数据刚进主库, 边缘节点的 `.tgz` 文件复制往往还要再滞后 2~3 秒, 此时若立刻请求裸 `.tgz` 地址撞上 `404`, 还可能被 Cloudflare 边缘缓存数分钟 (客户端 `Cache-Control: no-cache` 请求头默认会被忽略)。所以 [scripts/lib/homebrew-npm-fetch.ts](../../scripts/lib/homebrew-npm-fetch.ts) 在真正算摘要之前摆了一道「版本可见性屏障」。这层屏障不是普通的失败重试, 也不是去刷新远端 CDN 缓存, 而是像发货验收时对照手里的出库单号 (`workspaceVersion`): 只要仓库刚吐出来的 `/latest` 还是旧单号, 就绕开公共大厅直接去查新单号专用窗口 (`/<pkg>/<workspaceVersion>`), 对不上单号宁可超时报错也不拿昨天的货顶替:
 
 1. **拿 `main` 分支工作区版本当硬下限**: `multi-semantic-release` 发版成功后会把各包递增完的新 `package.json` 版本号提交回 `main`。脚本先把这个 `workspaceVersion` 当成必须达到的门槛 (`isVersionAtLeast`)。
-2. **绕开 `/latest` 旧缓存直查精确版本**: 探测时所有 HTTP 请求都带上 `Cache-Control: no-cache` 与 `Pragma: no-cache` (单次请求超时 `DEFAULT_FETCH_TIMEOUT_MS = 20_000` ms)。先查 `/latest`, 如果返回的版本满足 `>= workspaceVersion` 就直接使用; 只要发现 `/latest` 还停在旧版本或短暂报错, 立刻改查精确版本号 URL `/<pkg>/<workspaceVersion>`, 这个全新 URL 路径天生没有旧边缘缓存。
-3. **先验官方完整性再本地重算 SHA-256**: 拿到新版元数据里的 `dist.tarball` 下载 `.tgz` 后, 先拿注册表声明的 `dist.integrity` (即 SRI 子资源完整性校验, 支持 `sha512`/`sha256`) 或回退 `dist.shasum` (SHA-1) 验真通过, 再在本地用 `computeSha256Hex` 算出要写进 Ruby 公式的 64 位 `sha256` 摘要。
-4. **遇传播延迟退避重试, 超时直接报错不凑合**: 如果精确版本元数据或 `.tgz` 下载碰到 `404`、`408`、`429` 或 `5xx` 这类瞬态传播延迟, 默认每隔 `10` 秒 (`DEFAULT_RETRY_INTERVAL_MS = 10_000` ms) 重试一次, 直到最长 `180` 秒 (`DEFAULT_WAIT_TIMEOUT_MS = 180_000` ms) 上限。超时还看不到新版就显式抛错让工作流亮红灯提醒重试, 绝不静默拿旧版本敷衍过去 (除非人工显式传入 `--allow-stale` 放行旧版)。
+2. **绕开 `/latest` 旧缓存直查精确版本并锁定元数据**: 探测时所有 HTTP 请求都带上 `Cache-Control: no-cache` 与 `Pragma: no-cache` (单次请求超时 `DEFAULT_FETCH_TIMEOUT_MS = 20_000` ms)。先查 `/latest`, 如果返回的版本满足 `>= workspaceVersion` 就直接使用; 只要发现 `/latest` 还停在旧版本或短暂报错, 立刻改查精确版本号 URL `/<pkg>/<workspaceVersion>`, 这个全新 URL 路径天生没有旧边缘缓存。新版元数据一旦拿到即在内存锁定, 后续 `.tgz` 重试不再重复轮询元数据。
+3. **元数据刚可见时短暂缓冲, 先验官方完整性再本地重算 SHA-256**: 若元数据是从缺失/旧版等待后刚刚变为可见, 首次拉取 `.tgz` 前会先缓冲 `5` 秒 (`DEFAULT_TARBALL_SETTLE_MS = 5_000` ms), 避开元数据与 tarball 复制的数秒竞态窗口、减少过早命中裸链 404 的概率。拿到新版元数据里的 `dist.tarball` 下载 `.tgz` 后, 先拿注册表声明的 `dist.integrity` (即 SRI 子资源完整性校验, 支持 `sha512`/`sha256`) 或回退 `dist.shasum` (SHA-1) 验真通过, 再在本地用 `computeSha256Hex` 算出要写进 Ruby 公式的 64 位 `sha256` 摘要。
+4. **遇传播延迟与边缘 404 负缓存退避穿透重试, 超时直接报错不凑合**: 如果精确版本元数据或 `.tgz` 下载碰到 `404`、`408`、`429` 或 `5xx` 这类瞬态传播延迟, 默认每隔 `10` 秒 (`DEFAULT_RETRY_INTERVAL_MS = 10_000` ms) 重试一次, 直到最长 `420` 秒 (`DEFAULT_WAIT_TIMEOUT_MS = 420_000` ms) 上限 (工作流作业超时同步放宽至 `20` 分钟)。`.tgz` 第 2 次及以后重试时会自动附加 `_cb` 缓存穿透查询参数 (`appendCacheBuster`) 绕过边缘 404 负缓存 (若自定义镜像源以 `400`/`403`/`405` 拒绝未知查询参数则自动回退到裸链, 写入 Ruby 公式的 `url` 始终保持干净原始地址)。超时还看不到新版就显式抛错让工作流亮红灯提醒重试, 绝不静默拿旧版本敷衍过去 (除非人工显式传入 `--allow-stale` 放行旧版)。
 
 ## 5. 怎么把公式安全写进仓库并且不踩并发
 
@@ -100,7 +100,7 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 3. **升级后核验 `opt/<formula>` 真实生效版本**: Homebrew 这边有时候 `brew upgrade` 跑完返回退出码 `0`, 实际却因为本地 `Tap` 缓存还没拉到刚刚发出的新配方、或者用户环境变量设了 `HOMEBREW_NO_AUTO_UPDATE`, 导致装完还停在旧版本。`@iyowei/cli-updater` 不会盲信退出码, 而是去读 `<prefix>/opt/<formula>/libexec/package.json` 的真实 `version`: 如果发现远端有新版而本地版本根本没动, 会明确提醒 `Tap` 可能尚未刷新, 并给出 `brew update && brew upgrade <tap>/<formula>` 命令。收尾还会再扫一遍 `PATH`, 如果在 Homebrew 目录前面还遮着以前通过 `npm` 或一键脚本装的同名命令 (`warnIfHomebrewBinShadowed`), 当场提醒以免升级完敲命令跑的还是旧副本。
 4. **卸载时先停守护、再卸公式、最后清配置**: 跑 `<cli> uninstall` 命中 Homebrew 来源时, `@iyowei/cli-updater` 照样严格遵循声明式钩子顺序: 先调工具专属钩子清理系统级资源 (比如 `fan` 先卸载 `LaunchDaemon`), 再执行 `brew uninstall <tap>/<formula>` 卸掉公式本体, 接着清理 `~/.config/<tool>` 标准配置 (除非传了 `--keep-config`), 最后复查 `PATH` 残影。
 
-配方发现、Ruby 语法离线自证 (`ruby -c`) 以及模拟 `/latest` 命中旧缓存、瞬态 404/503 重试、超时失败与 `--allow-stale` 放行的全套契约均已在 [scripts/homebrew-formula.test.ts](../../scripts/homebrew-formula.test.ts) 纳入自动化测试。整条链跑通后, 仓里平时发一次普通的 `feat` 或 `fix` 提交, `npm` 发布与 `iyowei/homebrew-tap` 公式更新就能一次顺着发版流水线自动对齐, 从发包、同步配方到用户在终端敲下自更新, 彻底告别人工搬运版本号和 SHA-256。
+配方发现、Ruby 语法离线自证 (`ruby -c`) 以及模拟 `/latest` 命中旧缓存、元数据锁定与 `tarballSettleMs` 缓冲、瞬态 404/503 重试、`_cb` 缓存穿透及严格镜像回退、超时失败与 `--allow-stale` 放行的全套契约均已在 [scripts/homebrew-formula.test.ts](../../scripts/homebrew-formula.test.ts) 纳入自动化测试。整条链跑通后, 仓里平时发一次普通的 `feat` 或 `fix` 提交, `npm` 发布与 `iyowei/homebrew-tap` 公式更新就能一次顺着发版流水线自动对齐, 从发包、同步配方到用户在终端敲下自更新, 彻底告别人工搬运版本号和 SHA-256。
 
 ---
 
@@ -109,6 +109,7 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 | 日期       | 修订                                                                                                                                                       |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2026-12-03 | 初稿: 轻量 npm tarball + `depends_on "bun"` 方案、自动准入发现、隔离 `libexec` 垫片、npm CDN 缓存绕过屏障、Tap 同步工作流与 `@iyowei/cli-updater` 对接设计 |
+| 2026-12-03 | 加固 npm 传播屏障: 锁定已就绪元数据、元数据刚可见后缓冲 `5s` 防撞 `.tgz` 复制竞态、`.tgz` 重试附加 `_cb` 穿透边缘 404 负缓存并将默认超时放宽至 `420s`      |
 
 ## 相关
 
