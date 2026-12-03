@@ -260,6 +260,115 @@ describe('@iyowei/wake 核心唤醒契约', () => {
   });
 });
 
+describe('@iyowei/wake 网络告警、IPv6 与周期补发边界', () => {
+  test('DNS 主机名不误报 LOCAL_SUBNET_MISMATCH, 透出 UDP 部分发送告警, 且 --local-only 支持带区号 IPv6', async () => {
+    const report = await wakeTarget(
+      {
+        macs: ['00:11:22:33:44:55'],
+        host: 'my-workstation.local',
+        localOnly: true,
+        wait: false,
+        force: true,
+      },
+      {
+        network: {
+          listInterfaces: () => SAMPLE_IFACES,
+          sendUdpBurst: async (opts) => ({
+            packetsSent: 2,
+            destinations: [...opts.destinations],
+            sourceAddresses: [...opts.sourceAddresses],
+            warnings: ['192.0.2.50 -> 255.255.255.255:9: EACCES'],
+          }),
+        },
+      },
+    );
+
+    expect(
+      report.warnings.some((w) => w.code === 'LOCAL_SUBNET_MISMATCH'),
+    ).toBe(false);
+    expect(report.warnings.some((w) => w.code === 'UDP_SEND_PARTIAL')).toBe(
+      true,
+    );
+
+    const ipv6Report = await wakeTarget(
+      {
+        macs: ['00:11:22:33:44:55'],
+        host: 'fe80::1%en0',
+        localOnly: true,
+        wait: false,
+        force: true,
+      },
+      {
+        network: {
+          listInterfaces: () => SAMPLE_IFACES,
+          sendUdpBurst: async (opts) => ({
+            packetsSent: 2,
+            destinations: [...opts.destinations],
+            sourceAddresses: [...opts.sourceAddresses],
+            warnings: [],
+          }),
+        },
+      },
+    );
+    expect(ipv6Report.status).toBe('dispatched');
+  });
+
+  test('周期补发时主中继瞬断可故障转移到备用中继, 全部失败回退本机时清空 activeRelay', async () => {
+    const configPath = makeConfigFile();
+    let nowMs = 0;
+    let callIdx = 0;
+    const calledRelays: string[] = [];
+
+    const report = await wakeTarget(
+      {
+        target: 'workstation',
+        configPath,
+        wait: true,
+        waitTimeoutMs: 2_500,
+        pollIntervalMs: 500,
+        reburstIntervalMs: 1_000,
+      },
+      {
+        clock: {
+          now: () => nowMs,
+          sleep: async (ms) => {
+            nowMs += ms;
+          },
+        },
+        network: {
+          listInterfaces: () => SAMPLE_IFACES,
+          probeTcp: async () => ({ reachable: false, latencyMs: 5 }),
+          sendUdpBurst: async (opts) => ({
+            packetsSent: 2,
+            destinations: [...opts.destinations],
+            sourceAddresses: [...opts.sourceAddresses],
+            warnings: [],
+          }),
+        },
+        relay: {
+          dispatchViaRelay: async ({ relay }) => {
+            callIdx += 1;
+            calledRelays.push(relay);
+            if (callIdx === 1) {
+              return {
+                ok: true,
+                packetsSent: 4,
+                destinations: ['192.0.2.255'],
+              };
+            }
+            return { ok: false, reason: 'down' };
+          },
+        },
+      },
+    );
+
+    expect(calledRelays).toContain('bastion-b');
+    expect(report.method).toBe('local');
+    expect(report.activeRelay).toBeUndefined();
+    expect(report.relayAttempts.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
 describe('@iyowei/wake 取消信号契约', () => {
   test('AbortSignal 在等待轮询期间中止时立即抛 CANCELLED 且不继续补发', async () => {
     const controller = new AbortController();

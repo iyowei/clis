@@ -3,6 +3,7 @@
  * 全程不使用位运算符, 严格遵守仓库静态规则。
  */
 import { WakeError } from './errors.ts';
+import { type WakeLocale, loc } from './locale.ts';
 
 const BARE_HEX_RE = /^[0-9a-fA-F]{12}$/;
 const TARGET_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -10,16 +11,23 @@ const UNSAFE_SHELL_RE = /[;&|$`<>\\()[\]{}!*?~'"\s]/;
 const CTRL_RE = /\p{Cc}/u;
 
 /** 归一化 MAC 地址为小写冒号分隔格式 (`aa:bb:cc:dd:ee:ff`) */
-export function normalizeMac(raw: string): string {
+export function normalizeMac(raw: string, locale?: WakeLocale): string {
   const trimmed = raw.trim();
   if (trimmed === '') {
-    throw new WakeError('INVALID_MAC', 'MAC 地址不能为空');
+    throw new WakeError(
+      'INVALID_MAC',
+      loc(locale, 'MAC 地址不能为空', 'MAC address cannot be empty'),
+    );
   }
   const stripped = trimmed.replace(/[:.-]/g, '');
   if (!BARE_HEX_RE.test(stripped)) {
     throw new WakeError(
       'INVALID_MAC',
-      `无效的 MAC 地址: ${trimmed} (期望 6 字节十六进制, 如 aa:bb:cc:dd:ee:ff)`,
+      loc(
+        locale,
+        `无效的 MAC 地址: ${trimmed} (期望 6 字节十六进制, 如 aa:bb:cc:dd:ee:ff)`,
+        `Invalid MAC address: ${trimmed} (expected 6 hex bytes, e.g. aa:bb:cc:dd:ee:ff)`,
+      ),
     );
   }
   const lower = stripped.toLowerCase();
@@ -31,31 +39,44 @@ export function normalizeMac(raw: string): string {
 }
 
 /** 批量去重并归一化 MAC 列表 (保持首次出现顺序) */
-export function normalizeMacList(rawMacs: readonly string[]): string[] {
+export function normalizeMacList(
+  rawMacs: readonly string[],
+  locale?: WakeLocale,
+): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const item of rawMacs) {
-    const normalized = normalizeMac(item);
+    const normalized = normalizeMac(item, locale);
     if (!seen.has(normalized)) {
       seen.add(normalized);
       out.push(normalized);
     }
   }
   if (out.length === 0) {
-    throw new WakeError('INVALID_MAC', '至少需要一个有效的 MAC 地址');
+    throw new WakeError(
+      'INVALID_MAC',
+      loc(
+        locale,
+        '至少需要一个有效的 MAC 地址',
+        'At least one valid MAC address is required',
+      ),
+    );
   }
   return out;
 }
 
 /** 将已归一化或合法的 MAC 解析为 6 字节数值数组 */
-export function macToBytes(raw: string): number[] {
-  const normalized = normalizeMac(raw);
+export function macToBytes(raw: string, locale?: WakeLocale): number[] {
+  const normalized = normalizeMac(raw, locale);
   return normalized.split(':').map((pair) => Number.parseInt(pair, 16));
 }
 
 /** 构造标准 AMD 102 字节 Wake-on-LAN 魔术包 (`6 x 0xff` + `16 x 6B MAC`) */
-export function buildMagicPacket(rawMac: string): Uint8Array {
-  const macBytes = macToBytes(rawMac);
+export function buildMagicPacket(
+  rawMac: string,
+  locale?: WakeLocale,
+): Uint8Array {
+  const macBytes = macToBytes(rawMac, locale);
   const packet = new Uint8Array(102);
   for (let i = 0; i < 6; i += 1) {
     packet[i] = 0xff;
@@ -150,19 +171,23 @@ export function sameIpv4Subnet(
 }
 
 /** 校验目标名称 (字母数字开头, 允许 `._-`, 最长 64) */
-export function validateTargetName(raw: string): string {
+export function validateTargetName(raw: string, locale?: WakeLocale): string {
   const trimmed = raw.trim();
   if (!TARGET_NAME_RE.test(trimmed)) {
     throw new WakeError(
       'INVALID_TARGET',
-      `无效的目标名称: ${raw.trim()} (仅允许字母数字开头及 . _ - 字符, 最长 64 位)`,
+      loc(
+        locale,
+        `无效的目标名称: ${trimmed} (仅允许字母数字开头及 . _ - 字符, 最长 64 位)`,
+        `Invalid target name: ${trimmed} (alphanumeric start, allowed . _ -, max 64 chars)`,
+      ),
     );
   }
   return trimmed;
 }
 
 /** 校验安全主机名或 IP 地址 (禁止前导 `-`、空白、控制字符与 shell 元字符) */
-export function validateSafeHost(raw: string): string {
+export function validateSafeHost(raw: string, locale?: WakeLocale): string {
   const trimmed = raw.trim();
   if (
     trimmed === '' ||
@@ -171,25 +196,39 @@ export function validateSafeHost(raw: string): string {
     CTRL_RE.test(trimmed) ||
     UNSAFE_SHELL_RE.test(trimmed)
   ) {
-    throw new WakeError('INVALID_HOST', `非法的主机地址: ${trimmed || '(空)'}`);
+    throw new WakeError(
+      'INVALID_HOST',
+      loc(
+        locale,
+        `非法的主机地址: ${trimmed || '(空)'}`,
+        `Invalid host address: ${trimmed || '(empty)'}`,
+      ),
+    );
   }
   return trimmed;
 }
 
 /** 校验显式广播地址 (必须为合法点分十进制 IPv4) */
-export function validateBroadcastIpv4(raw: string): string {
+export function validateBroadcastIpv4(
+  raw: string,
+  locale?: WakeLocale,
+): string {
   const trimmed = raw.trim();
   if (parseIpv4Octets(trimmed) === null) {
     throw new WakeError(
       'INVALID_BROADCAST',
-      `无效的 IPv4 广播地址: ${trimmed}`,
+      loc(
+        locale,
+        `无效的 IPv4 广播地址: ${trimmed}`,
+        `Invalid IPv4 broadcast address: ${trimmed}`,
+      ),
     );
   }
   return trimmed;
 }
 
 /** 校验安全 SSH 中继名称或 host (`user@host` / SSH alias / IP) */
-export function validateSafeRelay(raw: string): string {
+export function validateSafeRelay(raw: string, locale?: WakeLocale): string {
   const trimmed = raw.trim();
   if (
     trimmed === '' ||
@@ -201,20 +240,32 @@ export function validateSafeRelay(raw: string): string {
   ) {
     throw new WakeError(
       'INVALID_RELAY',
-      `非法的 SSH 中继标识: ${trimmed || '(空)'}`,
+      loc(
+        locale,
+        `非法的 SSH 中继标识: ${trimmed || '(空)'}`,
+        `Invalid SSH relay identifier: ${trimmed || '(empty)'}`,
+      ),
     );
   }
   return trimmed;
 }
 
 /** 校验 TCP 探测端口号 (`1..65535`) */
-export function validatePort(raw: unknown, fallback = 22): number {
+export function validatePort(
+  raw: unknown,
+  fallback = 22,
+  locale?: WakeLocale,
+): number {
   if (raw === undefined) return fallback;
   const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
   if (!Number.isInteger(num) || num < 1 || num > 65535) {
     throw new WakeError(
       'INVALID_PORT',
-      `无效的端口号: ${String(raw)} (期望 1-65535 整数)`,
+      loc(
+        locale,
+        `无效的端口号: ${String(raw)} (期望 1-65535 整数)`,
+        `Invalid TCP port: ${String(raw)} (expected integer 1-65535)`,
+      ),
     );
   }
   return num;

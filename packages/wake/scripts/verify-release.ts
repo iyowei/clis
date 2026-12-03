@@ -32,6 +32,7 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'dist/errors.d.ts',
   'dist/index.d.ts',
   'dist/index.js',
+  'dist/locale.d.ts',
   'dist/magic.d.ts',
   'dist/manifest.json',
   'dist/network.d.ts',

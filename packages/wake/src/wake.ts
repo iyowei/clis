@@ -14,8 +14,10 @@ import {
   sleepCancelable,
   throwIfAborted,
 } from './errors.ts';
+import { type WakeLocale, loc } from './locale.ts';
 import {
   normalizeMacList,
+  parseIpv4Octets,
   validateBroadcastIpv4,
   validatePort,
   validateSafeHost,
@@ -28,7 +30,7 @@ import {
   resolveBroadcastTargets,
   sendUdpMagicBurst,
 } from './network.ts';
-import { buildRemoteWakeArgs, runSshRelayWake } from './relay.ts';
+import { buildRemoteWakeArgs, dispatchViaRelayList } from './relay.ts';
 import type {
   RelayAttempt,
   WakeDeps,
@@ -58,15 +60,16 @@ interface ResolvedWakePlan {
   force: boolean;
   repeatPerDestination: number;
   rounds: number;
+  locale?: WakeLocale;
 }
 
-function mergeUniqueStrings(
-  base: readonly string[],
-  override: readonly string[],
-  normalize: (value: string) => string,
-): string[] {
-  if (override.length > 0) return override.map(normalize);
-  return base.map(normalize);
+function failWake(
+  code: WakeError['code'],
+  locale: WakeLocale | undefined,
+  zh: string,
+  en: string,
+): never {
+  throw new WakeError(code, loc(locale, zh, en));
 }
 
 function lookupConfiguredTarget(
@@ -74,16 +77,17 @@ function lookupConfiguredTarget(
   hasExplicitMacs: boolean,
   allowRemoteLookup: boolean,
 ): { name?: string; entry?: WakeTargetConfig } {
-  if (hasExplicitMacs && options.target === undefined) {
-    return {};
-  }
+  if (hasExplicitMacs && options.target === undefined) return {};
+  const { locale } = options;
   const configPath = resolveWakeConfigPath(options);
-  const maybeConfig = tryLoadWakeConfig(configPath);
+  const maybeConfig = tryLoadWakeConfig(configPath, locale);
   if (!maybeConfig.exists) {
     if (!hasExplicitMacs && !allowRemoteLookup) {
-      throw new WakeError(
+      failWake(
         'CONFIG_ABSENT',
+        locale,
         `未找到 wake 配置文件: ${configPath} (运行 wake init 创建, 或通过 --mac 直接指定 MAC 地址)`,
+        `Wake configuration file not found: ${configPath} (run 'wake init' or pass --mac)`,
       );
     }
     return {};
@@ -94,6 +98,7 @@ function lookupConfiguredTarget(
       const hit = resolveTargetFromConfig(
         maybeConfig.loaded.config,
         options.target,
+        locale,
       );
       return { name: hit.name, entry: hit.target };
     } catch (error) {
@@ -101,13 +106,17 @@ function lookupConfiguredTarget(
       throw error;
     }
   }
-
   if (hasExplicitMacs) return {};
-  const hit = resolveTargetFromConfig(maybeConfig.loaded.config);
+  const hit = resolveTargetFromConfig(
+    maybeConfig.loaded.config,
+    undefined,
+    locale,
+  );
   return { name: hit.name, entry: hit.target };
 }
 
 function resolveWakePlan(options: WakeTargetOptions): ResolvedWakePlan {
+  const { locale } = options;
   const hasExplicitMacs = options.macs !== undefined && options.macs.length > 0;
   const relaysOverride = options.relays ?? [];
   const allowRemoteLookup =
@@ -122,45 +131,38 @@ function resolveWakePlan(options: WakeTargetOptions): ResolvedWakePlan {
     allowRemoteLookup,
   );
 
-  let macs: string[] = [];
-  if (hasExplicitMacs) {
-    macs = normalizeMacList(options.macs!);
-  } else if (configEntry !== undefined) {
-    macs = normalizeMacList(configEntry.macs);
-  }
-
+  const rawMacs = hasExplicitMacs ? options.macs! : (configEntry?.macs ?? []);
+  const macs = rawMacs.length > 0 ? normalizeMacList(rawMacs, locale) : [];
   if (macs.length === 0 && !allowRemoteLookup) {
-    throw new WakeError('INVALID_MAC', '缺少有效的目标 MAC 地址');
+    failWake(
+      'INVALID_MAC',
+      locale,
+      '缺少有效的目标 MAC 地址',
+      'At least one valid MAC address is required',
+    );
   }
-
-  const targetLabel =
-    configName ??
-    (options.target !== undefined
-      ? validateTargetName(options.target)
-      : (macs[0] ?? 'ad-hoc'));
-
+  const validatedTarget =
+    options.target !== undefined
+      ? validateTargetName(options.target, locale)
+      : undefined;
+  const targetLabel = configName ?? validatedTarget ?? macs[0] ?? 'ad-hoc';
   const host =
     options.host !== undefined
-      ? validateSafeHost(options.host)
+      ? validateSafeHost(options.host, locale)
       : configEntry?.host;
-  const port = validatePort(options.port ?? configEntry?.port, 22);
-  const broadcast = mergeUniqueStrings(
-    configEntry?.broadcast ?? [],
-    options.broadcast ?? [],
-    validateBroadcastIpv4,
-  );
+  const port = validatePort(options.port ?? configEntry?.port, 22, locale);
+  const broadcast = (
+    (options.broadcast?.length ?? 0) > 0
+      ? options.broadcast!
+      : (configEntry?.broadcast ?? [])
+  ).map((v) => validateBroadcastIpv4(v, locale));
   const relays = options.localOnly
     ? []
-    : mergeUniqueStrings(
-        configEntry?.relays ?? [],
-        relaysOverride,
-        validateSafeRelay,
-      );
-
-  let configTargetName: string | undefined = configName;
-  if (configTargetName === undefined && options.target !== undefined) {
-    configTargetName = validateTargetName(options.target);
-  }
+    : (relaysOverride.length > 0
+        ? relaysOverride
+        : (configEntry?.relays ?? [])
+      ).map((v) => validateSafeRelay(v, locale));
+  const configTargetName = configName ?? validatedTarget;
 
   return {
     targetLabel,
@@ -188,6 +190,7 @@ function resolveWakePlan(options: WakeTargetOptions): ResolvedWakePlan {
     force: options.force === true,
     repeatPerDestination: options.repeatPerDestination ?? 2,
     rounds: options.rounds ?? 2,
+    ...(locale !== undefined ? { locale } : {}),
   };
 }
 
@@ -206,54 +209,36 @@ async function dispatchOnce(
   onProgress: WakeTargetOptions['onProgress'],
   options: { roundsOverride?: number; signal?: AbortSignal } = {},
 ): Promise<DispatchOutcome> {
+  const { locale } = plan;
   const relayAttempts: RelayAttempt[] = [];
   const warnings: WakeWarning[] = [];
 
-  const remoteDispatch = deps.relay?.dispatchViaRelay ?? runSshRelayWake;
-  const remoteArgs = buildRemoteWakeArgs({
-    targetName: plan.configTargetName,
-    macs: plan.hasExplicitMacs ? plan.macs : undefined,
-    host: plan.host,
-    port: plan.port,
-    broadcast: plan.broadcast,
-    remoteWakeBin: plan.remoteWakeBin,
-  });
-
-  for (let i = 0; i < plan.relays.length; i += 1) {
-    throwIfAborted(options.signal);
-    const relay = plan.relays[i]!;
-    onProgress?.({
-      phase: 'relay',
-      relay,
-      index: i + 1,
-      total: plan.relays.length,
+  if (plan.relays.length > 0) {
+    const remoteArgs = buildRemoteWakeArgs({
+      targetName: plan.configTargetName,
+      macs: plan.hasExplicitMacs ? plan.macs : undefined,
+      host: plan.host,
+      port: plan.port,
+      broadcast: plan.broadcast,
+      remoteWakeBin: plan.remoteWakeBin,
+      locale,
     });
-    const res = await raceWithAbort(
-      remoteDispatch({
-        relay,
-        remoteArgs,
-        timeoutMs: plan.relayTimeoutMs,
-      }),
-      options.signal,
-    );
-    throwIfAborted(options.signal);
-    relayAttempts.push({
-      relay,
-      ok: res.ok,
-      ...(res.packetsSent !== undefined
-        ? { packetsSent: res.packetsSent }
-        : {}),
-      ...(res.destinations !== undefined
-        ? { destinations: res.destinations }
-        : {}),
-      ...(res.reason !== undefined ? { reason: res.reason } : {}),
+    const relayed = await dispatchViaRelayList({
+      relays: plan.relays,
+      remoteArgs,
+      timeoutMs: plan.relayTimeoutMs,
+      dispatch: deps.relay?.dispatchViaRelay,
+      onProgress,
+      signal: options.signal,
+      locale,
     });
-    if (res.ok) {
+    relayAttempts.push(...relayed.relayAttempts);
+    if (relayed.activeRelay !== undefined) {
       return {
         method: 'relay',
-        activeRelay: relay,
-        packetsSent: res.packetsSent ?? 1,
-        destinations: res.destinations ?? [],
+        activeRelay: relayed.activeRelay,
+        packetsSent: relayed.packetsSent,
+        destinations: relayed.destinations,
         relayAttempts,
         warnings,
       };
@@ -261,65 +246,78 @@ async function dispatchOnce(
   }
 
   if (plan.relays.length > 0 && plan.noLocalFallback) {
+    const fallbackWord = loc(locale, '失败', 'failed');
     const reasons = relayAttempts
-      .map((a) => `${a.relay}: ${a.reason ?? '失败'}`)
+      .map((a) => `${a.relay}: ${a.reason ?? fallbackWord}`)
       .join('; ');
-    throw new WakeError(
+    failWake(
       'RELAY_FAILED',
+      locale,
       `全部 SSH 中继均失败且已禁用本机回退 (${reasons})`,
+      `All SSH jump hosts failed and local fallback is disabled (${reasons})`,
     );
   }
-
   if (!plan.hasExplicitMacs) {
-    throw new WakeError(
+    failWake(
       'RELAY_FAILED',
+      locale,
       'SSH 中继未成功且本地无对应 MAC 地址可供直接广播',
+      'SSH jump host dispatch failed and no local MAC address is available for broadcast',
     );
   }
-
   if (plan.relays.length > 0) {
     warnings.push({
       code: 'RELAY_FALLBACK',
-      message: '全部配置中继均不可达, 已自动降级为本机局域网 UDP 广播',
+      message: loc(
+        locale,
+        '全部配置中继均不可达, 已自动降级为本机局域网 UDP 广播',
+        'All configured jump hosts unreachable; fell back to local LAN UDP broadcast',
+      ),
     });
   }
 
-  const listIfaces = deps.network?.listInterfaces ?? listLocalLanInterfaces;
-  const interfaces = listIfaces();
   const { destinations, sourceAddresses, matchedSubnet } =
     resolveBroadcastTargets({
       ...(plan.host !== undefined ? { host: plan.host } : {}),
       explicitBroadcasts: plan.broadcast,
-      interfaces,
+      interfaces: (deps.network?.listInterfaces ?? listLocalLanInterfaces)(),
     });
-
   if (
     plan.host !== undefined &&
+    parseIpv4Octets(plan.host) !== null &&
     !matchedSubnet &&
     plan.broadcast.length === 0
   ) {
     warnings.push({
       code: 'LOCAL_SUBNET_MISMATCH',
-      message: `本机未检测到与 ${plan.host} 同网段的物理局域网接口, 已尝试广播地址 ${destinations.join(', ')}`,
+      message: loc(
+        locale,
+        `本机未检测到与 ${plan.host} 同网段的物理局域网接口, 已尝试广播地址 ${destinations.join(', ')}`,
+        `No local physical LAN interface matches subnet of ${plan.host}; broadcast sent to ${destinations.join(', ')}`,
+      ),
     });
   }
-
-  onProgress?.({
-    phase: 'local-burst',
-    round: 1,
-    destinations,
-  });
-
-  const sendBurst = deps.network?.sendUdpBurst ?? sendUdpMagicBurst;
-  const burst = await sendBurst({
+  onProgress?.({ phase: 'local-burst', round: 1, destinations });
+  const burst = await (deps.network?.sendUdpBurst ?? sendUdpMagicBurst)({
     macs: plan.macs,
     destinations,
     sourceAddresses,
     repeatPerDestination: plan.repeatPerDestination,
     rounds: options.roundsOverride ?? plan.rounds,
     roundIntervalMs: 350,
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    ...(locale !== undefined ? { locale } : {}),
   });
-
+  for (const udpWarn of burst.warnings) {
+    warnings.push({
+      code: 'UDP_SEND_PARTIAL',
+      message: loc(
+        locale,
+        `部分 UDP 广播发送失败: ${udpWarn}`,
+        `Partial UDP broadcast send failure: ${udpWarn}`,
+      ),
+    });
+  }
   return {
     method: 'local',
     packetsSent: burst.packetsSent,
@@ -334,17 +332,36 @@ export async function wakeTarget(
   options: WakeTargetOptions,
   deps: WakeDeps = {},
 ): Promise<WakeReport> {
-  const signal = options.signal;
-  throwIfAborted(signal);
+  const { signal, locale } = options;
+  throwIfAborted(signal, locale);
 
   const now = deps.clock?.now ?? (() => Date.now());
   const probeTcp = deps.network?.probeTcp ?? probeTcpPort;
   const startMs = now();
-
   const plan = resolveWakePlan(options);
 
+  const buildWakeReport = (
+    status: WakeReport['status'],
+    elapsedMs: number,
+    extra: Partial<WakeReport> = {},
+  ): WakeReport => ({
+    target: plan.targetLabel,
+    macs: plan.macs,
+    ...(plan.host !== undefined ? { host: plan.host } : {}),
+    port: plan.port,
+    status,
+    method: 'none',
+    packetsSent: 0,
+    destinations: [],
+    relayAttempts: [],
+    warnings: [],
+    elapsedMs,
+    dispatched: false,
+    ...extra,
+  });
+
   if (plan.host !== undefined && !plan.force) {
-    throwIfAborted(signal);
+    throwIfAborted(signal, locale);
     options.onProgress?.({
       phase: 'precheck',
       host: plan.host,
@@ -353,85 +370,61 @@ export async function wakeTarget(
     const probe = await raceWithAbort(
       probeTcp(plan.host, plan.port, 1_200, signal),
       signal,
+      locale,
     );
-    throwIfAborted(signal);
+    throwIfAborted(signal, locale);
     if (probe.reachable) {
-      return {
-        target: plan.targetLabel,
-        status: 'already-online',
-        method: 'none',
-        macs: plan.macs,
-        host: plan.host,
-        port: plan.port,
-        packetsSent: 0,
-        destinations: [],
-        relayAttempts: [],
-        warnings: [],
-        elapsedMs: Math.max(0, now() - startMs),
-        dispatched: false,
-      };
+      return buildWakeReport('already-online', Math.max(0, now() - startMs));
     }
   }
 
-  throwIfAborted(signal);
+  throwIfAborted(signal, locale);
   const initial = await dispatchOnce(plan, deps, options.onProgress, {
     signal,
   });
-  throwIfAborted(signal);
+  throwIfAborted(signal, locale);
   const allWarnings = [...initial.warnings];
   const allAttempts = [...initial.relayAttempts];
   let totalPackets = initial.packetsSent;
   let lastMethod = initial.method;
   let activeRelay = initial.activeRelay;
   const destinations = [...initial.destinations];
-
-  if (!plan.wait || plan.host === undefined) {
-    return {
-      target: plan.targetLabel,
-      status: 'dispatched',
+  const makeFinalReport = (
+    status: 'dispatched' | 'woken' | 'timeout',
+    elapsedMs: number,
+  ): WakeReport =>
+    buildWakeReport(status, elapsedMs, {
       method: lastMethod,
       ...(activeRelay !== undefined ? { activeRelay } : {}),
-      macs: plan.macs,
-      ...(plan.host !== undefined ? { host: plan.host } : {}),
-      port: plan.port,
       packetsSent: totalPackets,
       destinations,
       relayAttempts: allAttempts,
       warnings: allWarnings,
-      elapsedMs: Math.max(0, now() - startMs),
       dispatched: true,
-    };
+    });
+
+  if (plan.wait === false || plan.host === undefined) {
+    return makeFinalReport('dispatched', Math.max(0, now() - startMs));
   }
 
   let nextReburstAt = startMs + plan.reburstIntervalMs;
   let attempt = 0;
 
   while (now() - startMs < plan.waitTimeoutMs) {
-    throwIfAborted(signal);
+    throwIfAborted(signal, locale);
     attempt += 1;
-    const probe = await raceWithAbort(
-      probeTcp(plan.host, plan.port, 1_000, signal),
-      signal,
+    const probeBudgetMs = Math.min(
+      1_000,
+      Math.max(50, plan.waitTimeoutMs - (now() - startMs)),
     );
-    throwIfAborted(signal);
+    const probe = await raceWithAbort(
+      probeTcp(plan.host, plan.port, probeBudgetMs, signal),
+      signal,
+      locale,
+    );
+    throwIfAborted(signal, locale);
     const elapsedMs = Math.max(0, now() - startMs);
-    if (probe.reachable) {
-      return {
-        target: plan.targetLabel,
-        status: 'woken',
-        method: lastMethod,
-        ...(activeRelay !== undefined ? { activeRelay } : {}),
-        macs: plan.macs,
-        host: plan.host,
-        port: plan.port,
-        packetsSent: totalPackets,
-        destinations,
-        relayAttempts: allAttempts,
-        warnings: allWarnings,
-        elapsedMs,
-        dispatched: true,
-      };
-    }
+    if (probe.reachable) return makeFinalReport('woken', elapsedMs);
 
     options.onProgress?.({
       phase: 'waiting',
@@ -443,21 +436,24 @@ export async function wakeTarget(
     });
 
     if (now() >= nextReburstAt && plan.reburstIntervalMs > 0) {
-      throwIfAborted(signal);
+      throwIfAborted(signal, locale);
       try {
+        const reburstRelays =
+          activeRelay !== undefined
+            ? [activeRelay, ...plan.relays.filter((r) => r !== activeRelay)]
+            : plan.relays;
         const reburst = await dispatchOnce(
-          {
-            ...plan,
-            relays: activeRelay !== undefined ? [activeRelay] : plan.relays,
-          },
+          { ...plan, relays: reburstRelays },
           deps,
           undefined,
           { roundsOverride: 1, signal },
         );
         totalPackets += reburst.packetsSent;
         lastMethod = reburst.method;
-        if (reburst.activeRelay !== undefined)
-          activeRelay = reburst.activeRelay;
+        activeRelay =
+          reburst.method === 'relay' ? reburst.activeRelay : undefined;
+        allAttempts.push(...reburst.relayAttempts);
+        allWarnings.push(...reburst.warnings);
       } catch (err) {
         if (err instanceof WakeError && err.code === 'CANCELLED') throw err;
         // 周期补发失败不中断等待轮询
@@ -471,22 +467,9 @@ export async function wakeTarget(
       deps.clock?.sleep,
       Math.min(plan.pollIntervalMs, remainingMs),
       signal,
+      locale,
     );
   }
 
-  return {
-    target: plan.targetLabel,
-    status: 'timeout',
-    method: lastMethod,
-    ...(activeRelay !== undefined ? { activeRelay } : {}),
-    macs: plan.macs,
-    host: plan.host,
-    port: plan.port,
-    packetsSent: totalPackets,
-    destinations,
-    relayAttempts: allAttempts,
-    warnings: allWarnings,
-    elapsedMs: Math.max(0, now() - startMs),
-    dispatched: true,
-  };
+  return makeFinalReport('timeout', Math.max(0, now() - startMs));
 }

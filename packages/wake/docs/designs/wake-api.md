@@ -71,29 +71,29 @@
 
 - **`validateSafeHost` (`magic.ts`)**: 去除首尾空白后拒绝空串、以 `-` 开头 (拦截 SSH 选项注入)、长度超过 `253`、包含控制字符 (`\p{Cc}`) 或空白及 shell 元字符 (`[;&|$`<>\\()[\]{}!*?~'"\s]`), 失败抛 `WakeError('INVALID_HOST')`;
 - **`validateSafeRelay` (`magic.ts`)**: 在同样拦截空串、前导 `-` (限制总长 `<= 255`)、控制字符与 shell 元字符/空白的基础上, 进一步要求整体严格匹配 `/^[a-zA-Z0-9._:@-]+$/` (仅放行 SSH 别名、`user@host` 或点分十进制 IPv4), 失败抛 `WakeError('INVALID_RELAY')`;
-- **远端命令与实参再校验 (`relay.ts`)**: `assertSafeRemoteCommand()` 校验 `remoteWakeBin` (缺省 `'wake'`), 拒绝空串、前导 `-`、`..` 路径穿越与 `/^[a-zA-Z0-9._/@~-]+$/` 以外的字符; `assertSafeRemoteToken()` 用 `SAFE_REMOTE_TOKEN_RE = /^[a-zA-Z0-9._:@-]+$/` 复核传向远端的每个实参, 确保即使内部调用路径也不会透传危险符号。
+- **远端命令与实参再校验 (`relay.ts`)**: `assertSafeRemoteCommand()` 校验 `remoteWakeBin` (缺省 `'wake'`), 拒绝空串、前导 `-`、`..` 路径穿越、非前缀 `~/` 的波浪线以及 `/^[a-zA-Z0-9._/@-]+$/` 以外的字符; `assertSafeRemoteToken()` 用 `SAFE_REMOTE_TOKEN_RE = /^[a-zA-Z0-9._:@-]+$/` 复核传向远端的每个实参, 确保即使内部调用路径也不会透传危险符号。
 
-### 固定 `ssh -o BatchMode=yes` 参数白名单与禁 shell 拼接
+### 固定 `ssh -T -n -o BatchMode=yes` 参数白名单与禁 shell 拼接
 
-`runSshExec()` 先经 `resolveAbsoluteBinary` 定位 `ssh` 绝对路径 (优先检查系统标准路径: Windows 为 `%SystemRoot%\System32\OpenSSH\ssh.exe`, POSIX 为 `/usr/bin/ssh`、`/usr/local/bin/ssh`, 未命中再按绝对 `PATH` 目录回退解析), 全程直接调用 `execFile(sshBin, sshArgs, ...)` 而不经过任何 shell 拼接 (`execFile` 默认不启用 shell), 并锁定注入 `LC_ALL=C`、`LANG=C` 与 `windowsHide: true`。传给本地 `ssh` 的选项固定为白名单五段加上 `--` 选项结束符, 不允许从外部配置拼接任意 `-o` 选项,
+`runSshExec()` 先经 `resolveAbsoluteBinary` 定位 `ssh` 绝对路径 (优先检查系统标准路径: Windows 为 `%SystemRoot%\System32\OpenSSH\ssh.exe`, POSIX 为 `/usr/bin/ssh`、`/usr/local/bin/ssh`, 未命中再按绝对 `PATH` 目录回退解析), 全程直接调用 `execFile(sshBin, sshArgs, ...)` 而不经过任何 shell 拼接 (`execFile` 默认不启用 shell), 透传 `AbortSignal` 防取消后残留孤儿 `ssh` 进程, 并锁定注入 `LC_ALL=C`、`LANG=C` 与 `windowsHide: true`。传给本地 `ssh` 的选项固定为防交互与防转发白名单加上 `--` 选项结束符, 不允许从外部配置拼接任意 `-o` 选项,
 
 ```text
-ssh -o BatchMode=yes -o ConnectTimeout=<2..15> -o ServerAliveInterval=3 -o ServerAliveCountMax=2 -- <safeRelay> <remoteBin> ...
+ssh -T -n -o BatchMode=yes -o ClearAllForwardings=yes -o ForwardAgent=no -o ControlMaster=no -o ConnectTimeout=<2..15> -o ServerAliveInterval=3 -o ServerAliveCountMax=2 -- <safeRelay> <remoteBin> ...
 ```
 
-其中 `BatchMode=yes` 保证遇未配置免密或需要交互确认时立即失败而不挂死自动化流程; `ConnectTimeout` 按单中继 `timeoutMs` 向上取整秒数并钳制在 `2..15` 秒; `--` 放在 `safeRelay` 之前, 与 `validateSafeRelay` 构成双保险, 防止中继名被本地 `ssh` 误当作旗标。
+其中 `-T` / `-n` / `ClearAllForwardings=yes` / `ForwardAgent=no` / `ControlMaster=no` 防止用户 `~/.ssh/config` 里的伪终端、转发或复用配置污染 JSON 输出与扩大权限面; `BatchMode=yes` 保证遇未配置免密或需要交互确认时立即失败而不挂死自动化流程; `ConnectTimeout` 按单中继 `timeoutMs` 向上取整秒数并钳制在 `2..15` 秒; `--` 放在 `safeRelay` 之前, 与 `validateSafeRelay` 构成双保险, 防止中继名被本地 `ssh` 误当作旗标。
 
 ### 远端指令构造与有序故障转移协议
 
-`buildRemoteWakeArgs()` 根据本机掌握的目标信息构造远端 `wake` 命令,
+`buildRemoteWakeArgs()` 仅在 `plan.relays.length > 0` 时根据本机掌握的目标信息构造远端 `wake` 命令,
 
 - **本地已知 MAC (优先无状态直传)**: 传递归一化 `--mac` (支持多网卡重复传入) 以及可选 `--host`、`--port`、`--broadcast`, 让跳板机即使没有自己的 `config.json` 也能直接发包;
 - **本地无 MAC 且指定目标别名**: 当 `!localOnly`、提供 `target` 与 `--relay` 但本地未配置或未传入 MAC 时 (`allowRemoteLookup`), 改为传递 `<targetName>` 委托跳板机查询自身配置;
 - **固定远端运行模式**: 尾部固定追加 `--local-only --no-wait --force --json`, 强制跳板机只在自己所处局域网直发广播、跳过嵌套中继与在线短路、不阻塞等待开机并输出 JSON。
 
-拿到远端输出后, `parseRelayWakeOutput()` 严格把 `stdout` 解析为非数组 JSON 对象并要求 `obj.ok === true` (缺省 `packetsSent` 按 `1` 计, `destinations` 过滤为字符串数组); 只要命令退出码非 `0`、响应超时 (`killed === true`)、JSON 解析失败或 `ok !== true`, 一律判为本跳失败防假阳性。只读体检接口 `probeSshRelay()` (`wake doctor` 调用) 则通过 `runSshExec` 执行 `[remoteBin, '-V']`, 按退出码 `255` 与超时状态区分「SSH 本身不可达 (`reachable: false`)」和「SSH 已通但远端缺少 `wake` (`reachable: true, remoteWakeAvailable: false`)」。
+拿到远端输出后, `parseRelayWakeOutput()` 严格把 `stdout` 解析为非数组 JSON 对象, 同时兼容远端 `wake-cli --json` 实际吐出的裸 `WakeReport` 载荷 (`ok !== false`, 且 `(dispatched === true && status ∈ {'dispatched', 'woken'}) || status === 'already-online'`) 与传统 `{ ok: true }` 信封 (`already-online` 缺省 `packetsSent` 按 `0` 计, 其余按 `1` 计, `destinations` 过滤为字符串数组); 只要命令退出码非 `0`、响应超时、JSON 解析失败或未包含合法成功态, 一律判为本跳失败防假阳性。只读体检接口 `probeSshRelay()` (`wake doctor` 调用) 则通过 `runSshExec` 执行 `[remoteBin, '-V']`, 显式区分本地 `spawn` 失败 (`ENOENT`/`EACCES`)、超时、退出码 `255` (SSH 不可达, `reachable: false`) 与 SSH 已通但远端缺少 `wake` (`reachable: true, remoteWakeAvailable: false`)。
 
-执行层 `wake.ts` (`dispatchOnce`) 按 `plan.relays` 列表顺序逐一尝试中继 (`relayTimeoutMs` 缺省 `10_000` ms, 支持 `AbortSignal` 中断), 每台结果都写入 `relayAttempts[]`, 任一中继返回 `ok: true` 即刻采纳 (`method: 'relay'`, 记入 `activeRelay`), 后续等待上线期间的周期补发 (`reburstIntervalMs` 默认 `15_000` ms, 每轮 `1` 遍) 也优先复用该 `activeRelay`。若列表中全部中继均告失败:
+执行层 `wake.ts` (`dispatchOnce`) 按 `plan.relays` 列表顺序逐一尝试中继 (`relayTimeoutMs` 缺省 `10_000` ms, 透传 `AbortSignal`), 每台结果都写入 `relayAttempts[]`, 任一中继返回 `ok: true` 即刻采纳 (`method: 'relay'`, 记入 `activeRelay`), 后续等待上线期间的周期补发 (`reburstIntervalMs` 默认 `15_000` ms, 每轮 `1` 遍) 优先尝试 `activeRelay` 并保留其余中继作为故障转移队列, 回退本机时清空过期 `activeRelay` 并汇入补发记录与告警。若列表中全部中继均告失败:
 
 1. 若开启 `noLocalFallback`, 直接拼接全部失败原因抛出 `WakeError('RELAY_FAILED')`, 绝不偷发本机广播;
 2. 若本地不掌握目标 MAC (`!hasExplicitMacs`), 同样抛出 `WakeError('RELAY_FAILED')`;

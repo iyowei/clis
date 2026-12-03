@@ -2,6 +2,7 @@
  * `@iyowei/wake` 领域错误与错误码定义。
  * 所有可预期的配置、校验、网络与中继故障统一经 `WakeError` 抛出。
  */
+import { type WakeLocale, loc } from './locale.ts';
 
 export type WakeErrorCode =
   | 'CONFIG_ABSENT'
@@ -36,9 +37,15 @@ export function isWakeError(value: unknown): value is WakeError {
 }
 
 /** 若 `signal` 已中止则立即抛 `WakeError('CANCELLED')` */
-export function throwIfAborted(signal?: AbortSignal): void {
+export function throwIfAborted(
+  signal?: AbortSignal,
+  locale?: WakeLocale,
+): void {
   if (signal?.aborted === true) {
-    throw new WakeError('CANCELLED', '操作已取消');
+    throw new WakeError(
+      'CANCELLED',
+      loc(locale, '操作已取消', 'Operation cancelled'),
+    );
   }
 }
 
@@ -46,12 +53,18 @@ export function throwIfAborted(signal?: AbortSignal): void {
 export async function raceWithAbort<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
+  locale?: WakeLocale,
 ): Promise<T> {
-  throwIfAborted(signal);
+  throwIfAborted(signal, locale);
   if (signal === undefined) return await promise;
   return await new Promise<T>((resolve, reject) => {
     const onAbort = (): void =>
-      reject(new WakeError('CANCELLED', '操作已取消'));
+      reject(
+        new WakeError(
+          'CANCELLED',
+          loc(locale, '操作已取消', 'Operation cancelled'),
+        ),
+      );
     signal.addEventListener('abort', onAbort, { once: true });
     void promise
       .then(
@@ -73,10 +86,11 @@ export async function sleepCancelable(
   customSleep: ((ms: number) => Promise<void>) | undefined,
   ms: number,
   signal?: AbortSignal,
+  locale?: WakeLocale,
 ): Promise<void> {
-  throwIfAborted(signal);
+  throwIfAborted(signal, locale);
   if (customSleep !== undefined) {
-    await raceWithAbort(customSleep(ms), signal);
+    await raceWithAbort(customSleep(ms), signal, locale);
     return;
   }
   if (signal === undefined) {
@@ -86,7 +100,12 @@ export async function sleepCancelable(
   await new Promise<void>((resolve, reject) => {
     const onAbort = (): void => {
       clearTimeout(timer);
-      reject(new WakeError('CANCELLED', '操作已取消'));
+      reject(
+        new WakeError(
+          'CANCELLED',
+          loc(locale, '操作已取消', 'Operation cancelled'),
+        ),
+      );
     };
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', onAbort);

@@ -9,12 +9,13 @@ import { join } from 'node:path';
 
 import { saveWakeConfig } from './config-write.ts';
 import { diagnoseWake } from './doctor.ts';
-import { listLocalLanInterfaces } from './network.ts';
+import { listLocalLanInterfaces, parseArpTableOutput } from './network.ts';
 import {
   buildRemoteWakeArgs,
   parseRelayWakeOutput,
   resolveAbsoluteBinary,
 } from './relay.ts';
+import { wakeTarget } from './wake.ts';
 
 const dirs: string[] = [];
 
@@ -118,8 +119,10 @@ describe('@iyowei/wake diagnoseWake', () => {
       },
     ]);
   });
+});
 
-  test('中继输出严检 JSON 与 ok===true、支持 remoteWakeBin 且过滤 Windows/VM 虚拟网卡', () => {
+describe('@iyowei/wake 中继协议与网络解析契约', () => {
+  test('中继输出端到端兼容真实 WakeReport 与 { ok: true } 信封, 严格拦截异常/超时载荷与不安全路径', async () => {
     expect(parseRelayWakeOutput('not-json').ok).toBe(false);
     expect(
       parseRelayWakeOutput('{"ok":false,"error":{"message":"boom"}}'),
@@ -137,11 +140,67 @@ describe('@iyowei/wake diagnoseWake', () => {
       destinations: ['192.0.2.255'],
     });
 
+    // 真实 wakeTarget(..., { localOnly: true, wait: false }) 输出的裸 WakeReport JSON 必须通过解析
+    const liveReport = await wakeTarget(
+      {
+        macs: ['00:11:22:33:44:55'],
+        localOnly: true,
+        wait: false,
+        force: true,
+      },
+      {
+        network: {
+          listInterfaces: () => [
+            {
+              name: 'en0',
+              address: '192.0.2.50',
+              netmask: '255.255.255.0',
+              broadcast: '192.0.2.255',
+              isVirtual: false,
+            },
+          ],
+          sendUdpBurst: async (opts) => ({
+            packetsSent: 6,
+            destinations: [...opts.destinations],
+            sourceAddresses: [...opts.sourceAddresses],
+            warnings: [],
+          }),
+        },
+      },
+    );
+    expect(parseRelayWakeOutput(JSON.stringify(liveReport))).toEqual({
+      ok: true,
+      packetsSent: 6,
+      destinations: ['192.0.2.255', '255.255.255.255'],
+    });
+    expect(
+      parseRelayWakeOutput(
+        JSON.stringify({
+          ...liveReport,
+          status: 'already-online',
+          dispatched: false,
+          packetsSent: 0,
+        }),
+      ),
+    ).toEqual({
+      ok: true,
+      packetsSent: 0,
+      destinations: ['192.0.2.255', '255.255.255.255'],
+    });
+    expect(
+      parseRelayWakeOutput(
+        JSON.stringify({ ...liveReport, status: 'timeout', dispatched: true }),
+      ).ok,
+    ).toBe(false);
+
     const args = buildRemoteWakeArgs({
       targetName: 'nas',
-      remoteWakeBin: '/opt/homebrew/bin/wake',
+      remoteWakeBin: '~/.bun/bin/wake',
     });
-    expect(args[0]).toBe('/opt/homebrew/bin/wake');
+    expect(args[0]).toBe('~/.bun/bin/wake');
+    expect(() =>
+      buildRemoteWakeArgs({ targetName: 'nas', remoteWakeBin: '~root/wake' }),
+    ).toThrow();
     expect(() =>
       buildRemoteWakeArgs({ targetName: 'nas', remoteWakeBin: '-oEvil' }),
     ).toThrow();
@@ -151,6 +210,19 @@ describe('@iyowei/wake diagnoseWake', () => {
         remoteWakeBin: 'wake;id',
       }),
     ).toThrow();
+
+    // macOS/BSD arp -an 省略单字节前导零的 MAC 必须被补零保留
+    const arpEntries = parseArpTableOutput(
+      [
+        '? (192.0.2.10) at 0:11:22:3:44:5 on en0 ifscope [ethernet]',
+        '? (192.0.2.11) at a:b:c:d:e:f on en0 ifscope [ethernet]',
+        '? (192.0.2.12) at (incomplete) on en0 ifscope [ethernet]',
+      ].join('\n'),
+    );
+    expect(arpEntries).toEqual([
+      { ip: '192.0.2.10', mac: '00:11:22:03:44:05', iface: 'en0' },
+      { ip: '192.0.2.11', mac: '0a:0b:0c:0d:0e:0f', iface: 'en0' },
+    ]);
 
     const ifaces = listLocalLanInterfaces(() => ({
       'vEthernet (WSL)': [

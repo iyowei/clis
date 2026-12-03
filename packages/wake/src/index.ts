@@ -20,6 +20,7 @@ export {
 export { sanitizeLine } from './display.ts';
 export { type DiagnoseWakeOptions, diagnoseWake } from './doctor.ts';
 export { type WakeErrorCode, WakeError, isWakeError } from './errors.ts';
+export type { WakeLocale } from './locale.ts';
 export {
   buildMagicPacket,
   computeBroadcastIpv4,

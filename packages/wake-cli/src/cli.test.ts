@@ -297,9 +297,12 @@ describe('wake-cli 运行期 SIGINT 取消', () => {
             }),
           },
           relay: {
-            dispatchViaRelay: async () => ({
+            dispatchViaRelay: async ({ locale }) => ({
               ok: false,
-              reason: 'SSH 中继响应超时',
+              reason:
+                locale === 'en'
+                  ? 'SSH jump host timed out'
+                  : 'SSH 中继响应超时',
             }),
           },
         },

@@ -153,6 +153,7 @@ async function executeWakeFlow(params: {
             localOnly: opts.localOnly,
             noLocalFallback: opts.noLocalFallback,
             force: opts.force,
+            locale,
             signal,
             onProgress: showLiveProgress
               ? (event) => {
@@ -340,7 +341,7 @@ export async function runWakeCli(
   try {
     if (opts.command === 'list') {
       const cfgPath = resolveWakeConfigPath({ configPath: opts.configPath });
-      const maybe = tryLoadWakeConfig(cfgPath);
+      const maybe = tryLoadWakeConfig(cfgPath, locale);
       out(
         renderListReport(cfgPath, maybe.exists ? maybe.loaded.config : null, {
           color: colors.stdout,
@@ -358,6 +359,7 @@ export async function runWakeCli(
           ...(opts.configPath !== undefined
             ? { configPath: opts.configPath }
             : {}),
+          locale,
         },
         hooks.deps,
       );

@@ -11,38 +11,23 @@ import { existsSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 
 import { sanitizeLine } from './display.ts';
+import { WakeError, raceWithAbort, throwIfAborted } from './errors.ts';
+import { type WakeLocale, loc } from './locale.ts';
+import { validateSafeRelay } from './magic.ts';
 import {
-  normalizeMacList,
-  validateBroadcastIpv4,
-  validatePort,
-  validateSafeHost,
-  validateSafeRelay,
-  validateTargetName,
-} from './magic.ts';
-import type { WakeDoctorRelayResult } from './types.ts';
+  assertSafeRemoteCommand,
+  assertSafeRemoteToken,
+  buildRemoteWakeArgs,
+  parseRelayWakeOutput,
+} from './relay-protocol.ts';
+import type {
+  RelayAttempt,
+  WakeDoctorRelayResult,
+  WakeRelayDeps,
+  WakeTargetOptions,
+} from './types.ts';
 
-const SAFE_REMOTE_TOKEN_RE = /^[a-zA-Z0-9._:@-]+$/;
-const SAFE_REMOTE_BIN_RE = /^[a-zA-Z0-9._/@~-]+$/;
-
-function assertSafeRemoteToken(token: string, context: string): string {
-  if (!SAFE_REMOTE_TOKEN_RE.test(token)) {
-    throw new Error(`拒绝不安全的远程 SSH 参数 (${context}): ${token}`);
-  }
-  return token;
-}
-
-function assertSafeRemoteCommand(bin: string): string {
-  const trimmed = bin.trim();
-  if (
-    trimmed === '' ||
-    trimmed.startsWith('-') ||
-    trimmed.includes('..') ||
-    !SAFE_REMOTE_BIN_RE.test(trimmed)
-  ) {
-    throw new Error(`拒绝不安全的远端 wake 可执行路径: ${bin}`);
-  }
-  return trimmed;
-}
+export { buildRemoteWakeArgs, parseRelayWakeOutput };
 
 export function resolveAbsoluteBinary(
   name: string,
@@ -90,7 +75,7 @@ export function resolveAbsoluteBinary(
 
 function resolveSshBinary(): string {
   if (process.platform === 'win32') {
-    const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
+    const sysRoot = (process.env.SystemRoot ?? '').trim() || 'C:\\Windows';
     return resolveAbsoluteBinary('ssh', [
       win32.join(sysRoot, 'System32', 'OpenSSH', 'ssh.exe'),
     ]);
@@ -98,76 +83,61 @@ function resolveSshBinary(): string {
   return resolveAbsoluteBinary('ssh', ['/usr/bin/ssh', '/usr/local/bin/ssh']);
 }
 
-/** 构造发往中继节点上 `wake` 的安全命令行参数列表 */
-export function buildRemoteWakeArgs(options: {
-  targetName?: string;
-  macs?: readonly string[];
-  host?: string;
-  port?: number;
-  broadcast?: readonly string[];
-  remoteWakeBin?: string;
-}): string[] {
-  const remoteBin = assertSafeRemoteCommand(options.remoteWakeBin ?? 'wake');
-  const args: string[] = [remoteBin];
-
-  if (options.macs !== undefined && options.macs.length > 0) {
-    const cleanMacs = normalizeMacList(options.macs);
-    for (const mac of cleanMacs) {
-      args.push('--mac', assertSafeRemoteToken(mac, 'mac'));
-    }
-    if (options.host !== undefined) {
-      args.push(
-        '--host',
-        assertSafeRemoteToken(validateSafeHost(options.host), 'host'),
-      );
-    }
-    if (options.port !== undefined) {
-      args.push('--port', String(validatePort(options.port)));
-    }
-    for (const bcast of options.broadcast ?? []) {
-      args.push(
-        '--broadcast',
-        assertSafeRemoteToken(validateBroadcastIpv4(bcast), 'broadcast'),
-      );
-    }
-  } else if (options.targetName !== undefined) {
-    args.push(
-      assertSafeRemoteToken(validateTargetName(options.targetName), 'target'),
-    );
-  } else {
-    throw new Error('中继调用缺少目标名或 MAC 地址');
-  }
-
-  args.push('--local-only', '--no-wait', '--force', '--json');
-  return args;
-}
-
 interface ExecResult {
   code: number;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  spawnFailed: boolean;
+  aborted: boolean;
 }
 
 function runSshExec(
   relay: string,
   remoteArgs: readonly string[],
   timeoutMs: number,
+  signal?: AbortSignal,
+  locale?: WakeLocale,
 ): Promise<ExecResult> {
-  const safeRelay = validateSafeRelay(relay);
+  const safeRelay = validateSafeRelay(relay, locale);
   if (remoteArgs.length === 0) {
-    throw new Error('远端 SSH 命令不能为空');
+    throw new WakeError(
+      'RELAY_FAILED',
+      loc(
+        locale,
+        '远端 SSH 命令不能为空',
+        'Remote SSH command cannot be empty',
+      ),
+    );
+  }
+  if (signal?.aborted === true) {
+    return Promise.resolve({
+      code: 1,
+      stdout: '',
+      stderr: loc(locale, '操作已取消', 'Operation cancelled'),
+      timedOut: false,
+      spawnFailed: false,
+      aborted: true,
+    });
   }
   const safeArgs = [
-    assertSafeRemoteCommand(remoteArgs[0]!),
+    assertSafeRemoteCommand(remoteArgs[0]!, locale),
     ...remoteArgs
       .slice(1)
-      .map((arg) => assertSafeRemoteToken(arg, 'remoteArg')),
+      .map((arg) => assertSafeRemoteToken(arg, 'remoteArg', locale)),
   ];
   const connectSec = Math.max(2, Math.min(15, Math.ceil(timeoutMs / 1000)));
   const sshArgs = [
+    '-T',
+    '-n',
     '-o',
     'BatchMode=yes',
+    '-o',
+    'ClearAllForwardings=yes',
+    '-o',
+    'ForwardAgent=no',
+    '-o',
+    'ControlMaster=no',
     '-o',
     `ConnectTimeout=${String(connectSec)}`,
     '-o',
@@ -188,6 +158,7 @@ function runSshExec(
         encoding: 'utf8',
         timeout: timeoutMs,
         windowsHide: true,
+        ...(signal !== undefined ? { signal } : {}),
         env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
       },
       (error, stdout, stderr) => {
@@ -197,6 +168,8 @@ function runSshExec(
             stdout: stdout ?? '',
             stderr: stderr ?? '',
             timedOut: false,
+            spawnFailed: false,
+            aborted: false,
           });
           return;
         }
@@ -204,76 +177,36 @@ function runSshExec(
           killed?: boolean;
           code?: number | string;
         };
+        const aborted = signal?.aborted === true || errObj.code === 'ABORT_ERR';
+        const spawnFailed =
+          !aborted &&
+          typeof errObj.code === 'string' &&
+          errObj.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
         const numericCode = typeof errObj.code === 'number' ? errObj.code : 1;
         resolve({
           code: numericCode,
           stdout: stdout ?? '',
           stderr: stderr ?? errObj.message ?? '',
-          timedOut: errObj.killed === true,
+          timedOut: !aborted && errObj.killed === true,
+          spawnFailed,
+          aborted,
         });
       },
     );
   });
 }
 
-function extractRelayReason(res: ExecResult): string {
-  if (res.timedOut) return 'SSH 中继响应超时';
+function extractRelayReason(res: ExecResult, locale?: WakeLocale): string {
+  if (res.aborted) return loc(locale, '操作已取消', 'Operation cancelled');
+  if (res.timedOut)
+    return loc(locale, 'SSH 中继响应超时', 'SSH jump host timed out');
   const cleaned = sanitizeLine(res.stderr || res.stdout);
   if (cleaned !== '') return cleaned;
-  return `SSH 退出码 ${String(res.code)}`;
-}
-
-/** 严格解析远端 `wake --json` 输出: 非法 JSON 或 `ok !== true` 一律判为失败防假阳性 */
-export function parseRelayWakeOutput(stdout: string): {
-  ok: boolean;
-  packetsSent?: number;
-  destinations?: string[];
-  reason?: string;
-} {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    const preview = sanitizeLine(stdout);
-    return {
-      ok: false,
-      reason:
-        preview !== ''
-          ? `远端 wake 返回了无效 JSON: ${preview}`
-          : '远端 wake 未返回合法 JSON 响应',
-    };
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, reason: '远端 wake JSON 响应格式异常 (非对象)' };
-  }
-  const obj = parsed as {
-    ok?: unknown;
-    packetsSent?: unknown;
-    destinations?: unknown;
-    error?: { message?: unknown };
-  };
-  if (obj.ok !== true) {
-    const errMsg =
-      typeof obj.error?.message === 'string'
-        ? sanitizeLine(obj.error.message)
-        : '';
-    return {
-      ok: false,
-      reason: errMsg !== '' ? errMsg : '远端 wake 报告执行失败 (ok !== true)',
-    };
-  }
-  const packetsSent =
-    typeof obj.packetsSent === 'number' && Number.isFinite(obj.packetsSent)
-      ? obj.packetsSent
-      : 1;
-  const destinations = Array.isArray(obj.destinations)
-    ? obj.destinations.filter((d): d is string => typeof d === 'string')
-    : [];
-  return {
-    ok: true,
-    packetsSent,
-    destinations,
-  };
+  return loc(
+    locale,
+    `SSH 退出码 ${String(res.code)}`,
+    `SSH exited with code ${String(res.code)}`,
+  );
 }
 
 /** 通过指定 SSH 中继执行一次无等待的本地 WoL 唤醒 */
@@ -281,21 +214,32 @@ export async function runSshRelayWake(options: {
   relay: string;
   remoteArgs: readonly string[];
   timeoutMs: number;
+  signal?: AbortSignal;
+  locale?: WakeLocale;
 }): Promise<{
   ok: boolean;
   packetsSent?: number;
   destinations?: string[];
   reason?: string;
 }> {
+  const { locale } = options;
   const res = await runSshExec(
     options.relay,
     options.remoteArgs,
     options.timeoutMs,
+    options.signal,
+    locale,
   );
-  if (res.code !== 0) {
-    return { ok: false, reason: extractRelayReason(res) };
+  if (res.aborted) {
+    throw new WakeError(
+      'CANCELLED',
+      loc(locale, '操作已取消', 'Operation cancelled'),
+    );
   }
-  return parseRelayWakeOutput(res.stdout);
+  if (res.code !== 0) {
+    return { ok: false, reason: extractRelayReason(res, locale) };
+  }
+  return parseRelayWakeOutput(res.stdout, locale);
 }
 
 /** 探测单个 SSH 中继的连通性与远端 `wake` CLI 安装状态 */
@@ -303,13 +247,27 @@ export async function probeSshRelay(options: {
   relay: string;
   timeoutMs: number;
   remoteWakeBin?: string;
+  signal?: AbortSignal;
+  locale?: WakeLocale;
 }): Promise<WakeDoctorRelayResult> {
-  const remoteBin = assertSafeRemoteCommand(options.remoteWakeBin ?? 'wake');
+  const { locale } = options;
+  const remoteBin = assertSafeRemoteCommand(
+    options.remoteWakeBin ?? 'wake',
+    locale,
+  );
   const res = await runSshExec(
     options.relay,
     [remoteBin, '-V'],
     options.timeoutMs,
+    options.signal,
+    locale,
   );
+  if (res.aborted) {
+    throw new WakeError(
+      'CANCELLED',
+      loc(locale, '操作已取消', 'Operation cancelled'),
+    );
+  }
   if (res.code === 0) {
     const ver = sanitizeLine(res.stdout);
     return {
@@ -319,12 +277,74 @@ export async function probeSshRelay(options: {
       ...(ver !== '' ? { remoteWakeVersion: ver } : {}),
     };
   }
-  const reason = extractRelayReason(res);
-  const sshReachable = res.code !== 255 && !res.timedOut;
+  const reason = extractRelayReason(res, locale);
+  const sshReachable = !res.spawnFailed && !res.timedOut && res.code !== 255;
   return {
     relay: options.relay,
     reachable: sshReachable,
     remoteWakeAvailable: false,
     reason,
   };
+}
+
+/** 按顺序经配置的中继列表执行远程发包故障转移, 返回成功结果或全量尝试记录 */
+export async function dispatchViaRelayList(options: {
+  relays: readonly string[];
+  remoteArgs: readonly string[];
+  timeoutMs: number;
+  dispatch?: WakeRelayDeps['dispatchViaRelay'];
+  onProgress?: WakeTargetOptions['onProgress'];
+  signal?: AbortSignal;
+  locale?: WakeLocale;
+}): Promise<{
+  activeRelay?: string;
+  packetsSent: number;
+  destinations: string[];
+  relayAttempts: RelayAttempt[];
+}> {
+  const { locale } = options;
+  const remoteDispatch = options.dispatch ?? runSshRelayWake;
+  const relayAttempts: RelayAttempt[] = [];
+  for (let i = 0; i < options.relays.length; i += 1) {
+    throwIfAborted(options.signal, locale);
+    const relay = options.relays[i]!;
+    options.onProgress?.({
+      phase: 'relay',
+      relay,
+      index: i + 1,
+      total: options.relays.length,
+    });
+    const res = await raceWithAbort(
+      remoteDispatch({
+        relay,
+        remoteArgs: options.remoteArgs,
+        timeoutMs: options.timeoutMs,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        ...(locale !== undefined ? { locale } : {}),
+      }),
+      options.signal,
+      locale,
+    );
+    throwIfAborted(options.signal, locale);
+    relayAttempts.push({
+      relay,
+      ok: res.ok,
+      ...(res.packetsSent !== undefined
+        ? { packetsSent: res.packetsSent }
+        : {}),
+      ...(res.destinations !== undefined
+        ? { destinations: res.destinations }
+        : {}),
+      ...(res.reason !== undefined ? { reason: res.reason } : {}),
+    });
+    if (res.ok) {
+      return {
+        activeRelay: relay,
+        packetsSent: res.packetsSent ?? 1,
+        destinations: res.destinations ?? [],
+        relayAttempts,
+      };
+    }
+  }
+  return { packetsSent: 0, destinations: [], relayAttempts };
 }

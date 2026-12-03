@@ -13,7 +13,10 @@ const ROOT = join(import.meta.dir, '..');
 const DIST = join(ROOT, 'dist');
 
 /** 非公开内部实现模块产出的 `.d.ts` (不被公开入口引用, 从发行面剔除) */
-const INTERNAL_DTS_FILES: readonly string[] = ['relay.d.ts'];
+const INTERNAL_DTS_FILES: readonly string[] = [
+  'relay.d.ts',
+  'relay-protocol.d.ts',
+];
 
 function collectDtsFiles(dir: string): string[] {
   const out: string[] = [];

@@ -126,8 +126,18 @@ describe('wake-cli 双语视图渲染', () => {
     expect(progress).toContain('Waiting for 192.0.2.10:22');
   });
 
-  test('双语错误映射覆盖 WakeError', () => {
-    const err = new WakeError('CONFIG_ABSENT', 'missing');
-    expect(localizeWakeError(err, 'en')).toContain('not found');
+  test('双语错误净化保留原生本地化 WakeError 并为非 WakeError 提供兜底', () => {
+    const err = new WakeError(
+      'CONFIG_ABSENT',
+      '\u001B[31mWake configuration file not found\n',
+    );
+    expect(localizeWakeError(err, 'en')).toBe(
+      'Wake configuration file not found',
+    );
+    expect(localizeWakeError(new Error('socket hung up'), 'en')).toBe(
+      'socket hung up',
+    );
+    expect(localizeWakeError(new Error(''), 'en')).toBe('Unknown error');
+    expect(localizeWakeError(new Error(''), 'zh')).toBe('未知错误');
   });
 });

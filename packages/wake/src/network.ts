@@ -6,9 +6,10 @@ import { execFile } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { createConnection } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { join } from 'node:path';
+import { win32 } from 'node:path';
 
-import { WakeError } from './errors.ts';
+import { WakeError, sleepCancelable, throwIfAborted } from './errors.ts';
+import { type WakeLocale, loc } from './locale.ts';
 import {
   buildMagicPacket,
   computeBroadcastIpv4,
@@ -25,7 +26,7 @@ import type {
 } from './types.ts';
 
 const VIRTUAL_IFACE_PREFIXES =
-  'utun tun tap wg tailscale zt docker br- veth vethernet hyper-v vmnet vmware vboxnet virtualbox zerotier virbr lo gif stf llw awdl meta'.split(
+  'utun tun tap wg wireguard openvpn bridge tailscale zt docker br- veth vethernet hyper-v vmnet vmware vboxnet virtualbox zerotier virbr lo gif stf llw awdl meta'.split(
     ' ',
   );
 
@@ -136,25 +137,6 @@ function sendPacketAsync(
   });
 }
 
-async function trySendSinglePacket(
-  socket: ReturnType<typeof createSocket>,
-  packet: Uint8Array,
-  port: number,
-  dest: string,
-  sourceAddress: string | undefined,
-  warnings: string[],
-): Promise<boolean> {
-  try {
-    await sendPacketAsync(socket, packet, port, dest);
-    return true;
-  } catch (error) {
-    warnings.push(
-      `${sourceAddress ?? 'default'} -> ${dest}:${String(port)}: ${(error as Error).message}`,
-    );
-    return false;
-  }
-}
-
 async function sendOneRound(
   socket: ReturnType<typeof createSocket>,
   packets: readonly Uint8Array[],
@@ -165,22 +147,19 @@ async function sendOneRound(
   const tasks: Array<readonly [Uint8Array, string, number]> = [];
   for (const packet of packets) {
     for (const dest of destinations) {
-      for (const port of BROADCAST_PORTS) {
-        tasks.push([packet, dest, port]);
-      }
+      for (const port of BROADCAST_PORTS) tasks.push([packet, dest, port]);
     }
   }
   let sent = 0;
   for (const [packet, dest, port] of tasks) {
-    const ok = await trySendSinglePacket(
-      socket,
-      packet,
-      port,
-      dest,
-      sourceAddress,
-      warnings,
-    );
-    if (ok) sent += 1;
+    try {
+      await sendPacketAsync(socket, packet, port, dest);
+      sent += 1;
+    } catch (error) {
+      warnings.push(
+        `${sourceAddress ?? 'default'} -> ${dest}:${String(port)}: ${(error as Error).message}`,
+      );
+    }
   }
   return sent;
 }
@@ -195,11 +174,16 @@ async function sendBoundBurst(
   const warnings: string[] = [];
   let sent = 0;
 
+  const onRuntimeError = (err: Error): void => {
+    warnings.push(`${sourceAddress ?? 'default'}: ${err.message}`);
+  };
+
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once('error', reject);
       socket.bind(0, sourceAddress, () => {
         socket.removeListener('error', reject);
+        socket.on('error', onRuntimeError);
         resolve();
       });
     });
@@ -215,6 +199,7 @@ async function sendBoundBurst(
       );
     }
   } finally {
+    socket.removeListener('error', onRuntimeError);
     try {
       socket.close();
     } catch {
@@ -233,11 +218,22 @@ export async function sendUdpMagicBurst(options: {
   repeatPerDestination: number;
   rounds: number;
   roundIntervalMs: number;
+  signal?: AbortSignal;
+  locale?: WakeLocale;
 }): Promise<UdpBurstResult> {
+  const { locale } = options;
+  throwIfAborted(options.signal, locale);
   if (options.destinations.length === 0) {
-    throw new WakeError('NETWORK_FAILED', '未找到可用的 IPv4 广播目的地址');
+    throw new WakeError(
+      'NETWORK_FAILED',
+      loc(
+        locale,
+        '未找到可用的 IPv4 广播目的地址',
+        'No usable IPv4 broadcast destination found',
+      ),
+    );
   }
-  const packets = options.macs.map((mac) => buildMagicPacket(mac));
+  const packets = options.macs.map((mac) => buildMagicPacket(mac, locale));
   const sources: Array<string | undefined> =
     options.sourceAddresses.length > 0
       ? [...options.sourceAddresses]
@@ -247,27 +243,42 @@ export async function sendUdpMagicBurst(options: {
   const warnings: string[] = [];
 
   for (let round = 0; round < options.rounds; round += 1) {
+    throwIfAborted(options.signal, locale);
     for (const src of sources) {
-      const outcome = await sendBoundBurst(
-        packets,
-        options.destinations,
-        src,
-        options.repeatPerDestination,
-      );
-      totalSent += outcome.sent;
-      warnings.push(...outcome.warnings);
+      throwIfAborted(options.signal, locale);
+      try {
+        const outcome = await sendBoundBurst(
+          packets,
+          options.destinations,
+          src,
+          options.repeatPerDestination,
+        );
+        totalSent += outcome.sent;
+        warnings.push(...outcome.warnings);
+      } catch (error) {
+        warnings.push(`${src ?? 'default'} bind: ${(error as Error).message}`);
+      }
     }
     if (round + 1 < options.rounds && options.roundIntervalMs > 0) {
-      await new Promise<void>((resolve) =>
-        setTimeout(resolve, options.roundIntervalMs),
+      await sleepCancelable(
+        undefined,
+        options.roundIntervalMs,
+        options.signal,
+        locale,
       );
     }
   }
 
   if (totalSent === 0) {
+    const detail =
+      warnings[0] ?? loc(locale, '未知套接字错误', 'unknown socket error');
     throw new WakeError(
       'NETWORK_FAILED',
-      `UDP 魔术包发送全部失败 (${warnings[0] ?? '未知套接字错误'})`,
+      loc(
+        locale,
+        `UDP 魔术包发送全部失败 (${detail})`,
+        `All UDP magic packet sends failed (${detail})`,
+      ),
     );
   }
 
@@ -323,7 +334,7 @@ export function probeTcpPort(
       () => {
         finish(false, `timeout after ${String(timeoutMs)}ms`);
       },
-      Math.max(200, timeoutMs),
+      Math.max(50, timeoutMs),
     );
 
     socket.once('connect', () => finish(true));
@@ -359,12 +370,46 @@ function execNoShell(
   });
 }
 
+/** 补齐 macOS / BSD `arp -an` 省略前导零的十六进制分段 (如 `0:11:22:3:44:5` -> `00:11:22:03:44:05`) */
+function padColonSeparatedMac(raw: string): string {
+  const parts = raw.split(':');
+  if (parts.length !== 6) return raw;
+  if (!parts.every((part) => /^[0-9a-fA-F]{1,2}$/.test(part))) return raw;
+  return parts.map((part) => part.padStart(2, '0')).join(':');
+}
+
 function isUsefulNeighborMac(mac: string): boolean {
-  if (mac === '00:00:00:00:00:00' || mac === 'ff:ff:ff:ff:ff:ff') {
-    return false;
+  return (
+    mac !== '00:00:00:00:00:00' &&
+    mac !== 'ff:ff:ff:ff:ff:ff' &&
+    !mac.startsWith('01:00:5e:') &&
+    !mac.startsWith('33:33:')
+  );
+}
+
+function tryRecordNeighbor(
+  entries: ArpNeighborEntry[],
+  seen: Set<string>,
+  ip: string,
+  rawMac: string,
+  extra: { iface?: string; state?: string },
+): void {
+  if (parseIpv4Octets(ip) === null) return;
+  try {
+    const mac = normalizeMac(padColonSeparatedMac(rawMac));
+    if (!isUsefulNeighborMac(mac)) return;
+    const key = `${ip}|${mac}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({
+      ip,
+      mac,
+      ...(extra.iface !== undefined ? { iface: extra.iface } : {}),
+      ...(extra.state !== undefined ? { state: extra.state } : {}),
+    });
+  } catch {
+    // 忽略 `(incomplete)` 等非 6 字节 MAC 行
   }
-  if (mac.startsWith('01:00:5e:') || mac.startsWith('33:33:')) return false;
-  return true;
 }
 
 /** 解析 `ip -4 neigh show` 与 `arp -an` 输出 (纯确定性解析, 供 `wake init` 自动建议目标) */
@@ -377,75 +422,37 @@ export function parseArpTableOutput(raw: string): ArpNeighborEntry[] {
     if (trimmed === '') continue;
 
     // Linux `ip -4 neigh show`: 192.0.2.10 dev eth0 lladdr 00:11:22:33:44:55 REACHABLE
-    const ipNeighMatch =
+    const ipNeigh =
       /^(\d{1,3}(?:\.\d{1,3}){3})\s+dev\s+(\S+)\s+lladdr\s+([0-9a-fA-F:.-]+)(?:\s+(\S+))?/.exec(
         trimmed,
       );
-    if (ipNeighMatch !== null) {
-      const ip = ipNeighMatch[1]!;
-      const iface = ipNeighMatch[2]!;
-      const rawMac = ipNeighMatch[3]!;
-      const state = ipNeighMatch[4];
-      if (parseIpv4Octets(ip) === null) continue;
-      try {
-        const mac = normalizeMac(rawMac);
-        if (!isUsefulNeighborMac(mac)) continue;
-        const key = `${ip}|${mac}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        entries.push({
-          ip,
-          mac,
-          iface,
-          ...(state !== undefined ? { state } : {}),
-        });
-      } catch {
-        // 忽略格式异常的 MAC 行
-      }
+    if (ipNeigh !== null) {
+      tryRecordNeighbor(entries, seen, ipNeigh[1]!, ipNeigh[3]!, {
+        iface: ipNeigh[2]!,
+        state: ipNeigh[4],
+      });
       continue;
     }
 
     // macOS / BSD `arp -an`: ? (192.0.2.10) at 00:11:22:33:44:55 on en0 ifscope [ethernet]
-    const bsdArpMatch =
+    const bsdArp =
       /\((\d{1,3}(?:\.\d{1,3}){3})\)\s+at\s+([0-9a-fA-F:.-]+)\s+on\s+(\S+)/.exec(
         trimmed,
       );
-    if (bsdArpMatch !== null) {
-      const ip = bsdArpMatch[1]!;
-      const rawMac = bsdArpMatch[2]!;
-      const iface = bsdArpMatch[3]!;
-      if (parseIpv4Octets(ip) === null) continue;
-      try {
-        const mac = normalizeMac(rawMac);
-        if (!isUsefulNeighborMac(mac)) continue;
-        const key = `${ip}|${mac}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        entries.push({ ip, mac, iface });
-      } catch {
-        // 忽略 `(incomplete)` 等非 6 字节项
-      }
+    if (bsdArp !== null) {
+      tryRecordNeighbor(entries, seen, bsdArp[1]!, bsdArp[2]!, {
+        iface: bsdArp[3]!,
+      });
       continue;
     }
 
     // Windows `arp -a`:  192.0.2.10   00-11-22-33-44-55   dynamic
-    const winArpMatch =
+    const winArp =
       /^(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F-]{17})\s+(\S+)/.exec(trimmed);
-    if (winArpMatch !== null) {
-      const ip = winArpMatch[1]!;
-      const rawMac = winArpMatch[2]!;
-      const state = winArpMatch[3]!;
-      if (parseIpv4Octets(ip) === null) continue;
-      try {
-        const mac = normalizeMac(rawMac);
-        if (!isUsefulNeighborMac(mac)) continue;
-        const key = `${ip}|${mac}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        entries.push({ ip, mac, state });
-      } catch {
-        // 忽略异常条目
-      }
+    if (winArp !== null) {
+      tryRecordNeighbor(entries, seen, winArp[1]!, winArp[2]!, {
+        state: winArp[3]!,
+      });
     }
   }
 
@@ -458,9 +465,8 @@ function resolveSystemNetworkBin(
 ): string {
   let fallbacks: readonly string[];
   if (platform === 'win32') {
-    fallbacks = [
-      join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', `${name}.exe`),
-    ];
+    const sysRoot = (process.env.SystemRoot ?? '').trim() || 'C:\\Windows';
+    fallbacks = [win32.join(sysRoot, 'System32', `${name}.exe`)];
   } else if (name === 'ip') {
     fallbacks = ['/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip', '/bin/ip'];
   } else {

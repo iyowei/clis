@@ -13,7 +13,6 @@ import {
 import {
   localizeRelayReason,
   localizeWakeError,
-  localizeWakeMessage,
   localizeWakeWarning,
 } from './localize.ts';
 import {
@@ -135,9 +134,7 @@ export function renderWakeReport(
     );
   }
   for (const warn of report.warnings) {
-    lines.push(
-      `  ${paint('!', '33', color)} ${localizeWakeWarning(warn, locale)}`,
-    );
+    lines.push(`  ${paint('!', '33', color)} ${localizeWakeWarning(warn)}`);
   }
 
   return lines.join('\n');
@@ -216,7 +213,7 @@ function formatConfigState(
     );
   }
   if (report.configError !== undefined) {
-    return paint(localizeWakeMessage(report.configError, locale), '31', color);
+    return paint(sanitizeOutputLine(report.configError), '31', color);
   }
   return paint(t(locale, '正常', 'OK'), '32', color);
 }
@@ -317,7 +314,7 @@ export function renderDoctorReport(
       const badge = formatRelayBadge(r, color);
       const fallbackStatus =
         r.reason !== undefined
-          ? localizeWakeMessage(r.reason, locale)
+          ? sanitizeOutputLine(r.reason)
           : t(locale, '远端未安装 wake', 'remote wake unavailable');
       const status =
         r.reachable && r.remoteWakeAvailable

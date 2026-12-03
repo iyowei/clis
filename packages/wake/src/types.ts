@@ -1,6 +1,7 @@
 /**
  * `@iyowei/wake` 公共领域类型、配置契约与可注入传输接口 (纯类型声明, 零运行时副作用)。
  */
+import type { WakeLocale } from './locale.ts';
 
 /** 单个可唤醒目标设备配置 */
 export interface WakeTargetConfig {
@@ -88,7 +89,11 @@ export interface RelayAttempt {
 
 /** 唤醒警告条目 */
 export interface WakeWarning {
-  code: 'RELAY_FALLBACK' | 'LOCAL_SUBNET_MISMATCH' | 'ARP_UNAVAILABLE';
+  code:
+    | 'RELAY_FALLBACK'
+    | 'LOCAL_SUBNET_MISMATCH'
+    | 'ARP_UNAVAILABLE'
+    | 'UDP_SEND_PARTIAL';
   message: string;
 }
 
@@ -142,6 +147,8 @@ export interface WakeTargetOptions extends WakePathContext {
   repeatPerDestination?: number;
   /** 每轮发几遍间隔突刺 (缺省 2) */
   rounds?: number;
+  /** 错误、警告与中继诊断文案语言 (缺省 `'zh'`) */
+  locale?: WakeLocale;
   /** 进度回调 */
   onProgress?: (event: WakeProgressEvent) => void;
   /** 可选取消信号 (中断探测与等待轮询并抛 `CANCELLED`) */
@@ -200,6 +207,8 @@ export interface WakeNetworkDeps {
     repeatPerDestination: number;
     rounds: number;
     roundIntervalMs: number;
+    signal?: AbortSignal;
+    locale?: WakeLocale;
   }) => Promise<UdpBurstResult>;
   probeTcp?: (
     host: string,
@@ -216,6 +225,8 @@ export interface WakeRelayDeps {
     relay: string;
     remoteArgs: readonly string[];
     timeoutMs: number;
+    signal?: AbortSignal;
+    locale?: WakeLocale;
   }) => Promise<{
     ok: boolean;
     packetsSent?: number;
@@ -226,6 +237,8 @@ export interface WakeRelayDeps {
     relay: string;
     timeoutMs: number;
     remoteWakeBin?: string;
+    signal?: AbortSignal;
+    locale?: WakeLocale;
   }) => Promise<WakeDoctorRelayResult>;
 }
 

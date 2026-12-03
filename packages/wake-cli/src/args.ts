@@ -276,19 +276,19 @@ function applyValueFlag(
       return null;
     }
     if (flag === '-H' || flag === '--host') {
-      state.host = validateSafeHost(value);
+      state.host = validateSafeHost(value, locale);
       return null;
     }
     if (flag === '-p' || flag === '--port') {
-      state.port = validatePort(value);
+      state.port = validatePort(value, 22, locale);
       return null;
     }
     if (flag === '-b' || flag === '--broadcast') {
-      state.broadcast.push(validateBroadcastIpv4(value));
+      state.broadcast.push(validateBroadcastIpv4(value, locale));
       return null;
     }
     if (flag === '-r' || flag === '--relay') {
-      state.relays.push(validateSafeRelay(value));
+      state.relays.push(validateSafeRelay(value, locale));
       return null;
     }
     if (flag === '-t' || flag === '--timeout') {
@@ -297,7 +297,7 @@ function applyValueFlag(
       state.waitTimeoutMs = ms;
       return null;
     }
-    state.name = validateTargetName(value);
+    state.name = validateTargetName(value, locale);
     return null;
   } catch (error) {
     return localizeWakeError(error, locale);
@@ -323,7 +323,7 @@ function consumePositional(
   }
   if (state.command === undefined) state.command = 'wake';
   try {
-    state.target = validateTargetName(rawArg);
+    state.target = validateTargetName(rawArg, locale);
     return null;
   } catch (error) {
     return localizeWakeError(error, locale);
@@ -428,7 +428,7 @@ export function parseArgs(
   let normalizedMacs: string[] = [];
   if (state.macs.length > 0) {
     try {
-      normalizedMacs = normalizeMacList(state.macs);
+      normalizedMacs = normalizeMacList(state.macs, locale);
     } catch (error) {
       return {
         ok: false,

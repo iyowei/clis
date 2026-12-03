@@ -98,7 +98,7 @@ async function promptValidTargetName(
   locale: Locale,
 ): Promise<string | null> {
   const seeded = cli.name ?? cli.target;
-  if (seeded !== undefined) return validateTargetName(seeded);
+  if (seeded !== undefined) return validateTargetName(seeded, locale);
 
   for (;;) {
     const raw = await io.ask(
@@ -107,7 +107,7 @@ async function promptValidTargetName(
     );
     if (raw === null) return null;
     try {
-      return validateTargetName(raw.trim() || 'workstation');
+      return validateTargetName(raw.trim() || 'workstation', locale);
     } catch (error) {
       io.print(statusErrorLine(localizeWakeError(error, locale), io.color));
     }
@@ -143,7 +143,7 @@ async function promptValidMacs(
       continue;
     }
     try {
-      return normalizeMacList(rawList);
+      return normalizeMacList(rawList, locale);
     } catch (error) {
       io.print(statusErrorLine(localizeWakeError(error, locale), io.color));
     }
@@ -170,7 +170,7 @@ async function promptOptionalHost(
     const candidate = answer.trim() !== '' ? answer.trim() : cli.host;
     if (candidate === undefined || candidate === '') return undefined;
     try {
-      return validateSafeHost(candidate);
+      return validateSafeHost(candidate, locale);
     } catch (error) {
       io.print(statusErrorLine(localizeWakeError(error, locale), io.color));
     }
@@ -196,7 +196,7 @@ async function promptOptionalRelays(
     if (answer === null) return null;
     const rawRelays = answer.trim() !== '' ? splitCsv(answer) : [...cli.relays];
     try {
-      return rawRelays.map(validateSafeRelay);
+      return rawRelays.map((relay) => validateSafeRelay(relay, locale));
     } catch (error) {
       io.print(statusErrorLine(localizeWakeError(error, locale), io.color));
     }
@@ -224,7 +224,7 @@ async function promptInteractiveInit(options: {
 
   const allowOverwrite = cli.force || cli.yes;
   if (!allowOverwrite) {
-    const existing = tryLoadWakeConfig(configPath);
+    const existing = tryLoadWakeConfig(configPath, locale);
     if (
       existing.exists &&
       Object.hasOwn(existing.loaded.config.targets, targetName)
@@ -303,9 +303,9 @@ export async function runInitCommand(options: {
   let bannerPrinted = false;
 
   if (nonInteractiveReady) {
-    targetName = validateTargetName(resolvedName);
+    targetName = validateTargetName(resolvedName, locale);
     targetEntry = {
-      macs: normalizeMacList(cli.macs),
+      macs: normalizeMacList(cli.macs, locale),
       ...(cli.host !== undefined ? { host: cli.host } : {}),
       port: cli.port ?? 22,
       ...(cli.broadcast.length > 0 ? { broadcast: cli.broadcast } : {}),
@@ -380,6 +380,7 @@ export async function runInitCommand(options: {
   const saved = upsertWakeTarget(configPath, targetName, targetEntry, {
     setDefault,
     overwrite,
+    locale,
   });
 
   if (cli.json) {

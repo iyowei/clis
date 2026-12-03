@@ -7,6 +7,8 @@ import {
   resolveWakeConfigPath,
   tryLoadWakeConfig,
 } from './config.ts';
+import { throwIfAborted } from './errors.ts';
+import type { WakeLocale } from './locale.ts';
 import { validatePort, validateSafeRelay } from './magic.ts';
 import { listLocalLanInterfaces, probeTcpPort } from './network.ts';
 import { probeSshRelay } from './relay.ts';
@@ -21,6 +23,8 @@ import type {
 export interface DiagnoseWakeOptions extends WakePathContext {
   target?: string;
   relayTimeoutMs?: number;
+  signal?: AbortSignal;
+  locale?: WakeLocale;
 }
 
 interface ResolvedDoctorConfig {
@@ -50,9 +54,10 @@ function resolveDoctorConfig(
   options: DiagnoseWakeOptions,
 ): ResolvedDoctorConfig {
   const relayTimeoutMs = options.relayTimeoutMs ?? DEFAULT_RELAY_TIMEOUT_MS;
+  const { locale } = options;
   let loaded;
   try {
-    loaded = tryLoadWakeConfig(configPath);
+    loaded = tryLoadWakeConfig(configPath, locale);
   } catch (error) {
     return {
       configExists: true,
@@ -87,13 +92,13 @@ function resolveDoctorConfig(
   }
 
   try {
-    const hit = resolveTargetFromConfig(cfg, options.target);
+    const hit = resolveTargetFromConfig(cfg, options.target, locale);
     return {
       configExists: true,
       targetName: hit.name,
       targetFound: true,
       host: hit.target.host,
-      port: validatePort(hit.target.port, 22),
+      port: validatePort(hit.target.port, 22, locale),
       relaysToTest: [...(hit.target.relays ?? [])],
       relayTimeoutMs: hit.target.relayTimeoutMs ?? relayTimeoutMs,
       ...(hit.target.remoteWakeBin !== undefined
@@ -117,6 +122,8 @@ export async function diagnoseWake(
   options: DiagnoseWakeOptions = {},
   deps: WakeDeps = {},
 ): Promise<WakeDoctorReport> {
+  const { locale } = options;
+  throwIfAborted(options.signal, locale);
   const configPath = resolveWakeConfigPath(options);
   const listIfaces = deps.network?.listInterfaces ?? listLocalLanInterfaces;
   const interfaces = listIfaces();
@@ -125,8 +132,15 @@ export async function diagnoseWake(
   let targetReachable: boolean | undefined;
   let targetLatencyMs: number | undefined;
   if (resolved.host !== undefined) {
+    throwIfAborted(options.signal, locale);
     const probeTcp = deps.network?.probeTcp ?? probeTcpPort;
-    const probe = await probeTcp(resolved.host, resolved.port ?? 22, 1_500);
+    const probe = await probeTcp(
+      resolved.host,
+      resolved.port ?? 22,
+      1_500,
+      options.signal,
+    );
+    throwIfAborted(options.signal, locale);
     targetReachable = probe.reachable;
     targetLatencyMs = probe.latencyMs;
   }
@@ -134,7 +148,8 @@ export async function diagnoseWake(
   const probeRelay = deps.relay?.probeRelay ?? probeSshRelay;
   const relays: WakeDoctorRelayResult[] = [];
   for (const rawRelay of resolved.relaysToTest) {
-    const relay = validateSafeRelay(rawRelay);
+    throwIfAborted(options.signal, locale);
+    const relay = validateSafeRelay(rawRelay, locale);
     relays.push(
       await probeRelay({
         relay,
@@ -142,6 +157,8 @@ export async function diagnoseWake(
         ...(resolved.remoteWakeBin !== undefined
           ? { remoteWakeBin: resolved.remoteWakeBin }
           : {}),
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        ...(locale !== undefined ? { locale } : {}),
       }),
     );
   }
