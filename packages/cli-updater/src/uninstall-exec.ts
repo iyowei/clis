@@ -3,9 +3,9 @@
  * 一键脚本目录与私有 runtime 回收、XDG 配置目录安全清理。
  */
 import { existsSync, readdirSync, rmSync, rmdirSync } from 'node:fs';
-import { createInterface } from 'node:readline';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
+import { promptConfirmOnce } from '@iyowei/cli-tty';
 
 import {
   type StandaloneOrigin,
@@ -94,30 +94,7 @@ export function createDefaultUninstallFsOps(overrides?: {
 export function defaultPromptUninstallConfirm(
   question: string,
 ): Promise<ConfirmResult> {
-  return new Promise((resolve) => {
-    const rl = createInterface({
-      input: process.stdin,
-      output: process.stdout,
-    });
-    let settled = false;
-    const finish = (value: ConfirmResult): void => {
-      if (settled) return;
-      settled = true;
-      rl.close();
-      resolve(value);
-    };
-    rl.on('SIGINT', () => {
-      process.stdout.write('\n');
-      finish('cancelled');
-    });
-    rl.on('close', () => {
-      finish('cancelled');
-    });
-    rl.question(question, (answer) => {
-      const norm = answer.trim().toLowerCase();
-      finish(norm === 'y' || norm === 'yes' ? 'yes' : 'no');
-    });
-  });
+  return promptConfirmOnce(question);
 }
 
 /** 执行一键独立脚本安装的清理 (删除命令入口、应用目录, 末项时安全回收私有 runtime) */

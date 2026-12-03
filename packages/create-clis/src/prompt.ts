@@ -1,10 +1,8 @@
 /**
  * 交互收集 (支持中英双语提问与校验反馈): 无旗标 (或未给全) 时经 readline 逐问五个变量。
  */
-import { type Interface, createInterface } from 'node:readline/promises';
-
 import { type Locale, t } from '@iyowei/cli-i18n';
-import { paintSgr } from '@iyowei/cli-tty';
+import { createReadlineSession, paintSgr } from '@iyowei/cli-tty';
 
 import { type Vocabulary } from './render.ts';
 import {
@@ -237,81 +235,10 @@ export async function askAll(
 }
 
 export function createPromptIO(color = false): PromptIO {
-  const buffered: string[] = [];
-  let rl: Interface | null = null;
-  let ended = false;
-  let aborted = false;
-  let pending: ((line: string | null) => void) | null = null;
-
-  function setStdinRef(shouldRef: boolean): void {
-    const fn = shouldRef ? process.stdin.ref : process.stdin.unref;
-    if (typeof fn === 'function') fn.call(process.stdin);
-  }
-
-  const onSigint = (): void => {
-    aborted = true;
-    buffered.length = 0;
-    if (process.stdout.isTTY === true) process.stdout.write('\n');
-    rl?.close();
-  };
-
-  function ensure(): Interface {
-    if (rl !== null) return rl;
-
-    const created = createInterface({
-      input: process.stdin,
-      output: process.stdout,
-    });
-    created.on('line', (line) => {
-      if (pending === null) {
-        buffered.push(line);
-        return;
-      }
-      const resolve = pending;
-      pending = null;
-      setStdinRef(false);
-      resolve(line);
-    });
-    created.on('close', () => {
-      ended = true;
-      if (pending === null) return;
-      if (!aborted && process.stdout.isTTY === true) {
-        process.stdout.write('\n');
-      }
-      const resolve = pending;
-      pending = null;
-      setStdinRef(false);
-      resolve(null);
-    });
-    created.on('SIGINT', onSigint);
-    rl = created;
-    return created;
-  }
-
-  function readLine(prompt: string): Promise<string | null> {
-    if (aborted) return Promise.resolve(null);
-    if (ended) {
-      const bufferedLine = buffered.shift();
-      if (bufferedLine === undefined) return Promise.resolve(null);
-      process.stdout.write(`${prompt}\n`);
-      return Promise.resolve(bufferedLine);
-    }
-
-    const created = ensure();
-    created.setPrompt(prompt);
-    created.prompt();
-
-    const ready = buffered.shift();
-    if (ready !== undefined) {
-      process.stdout.write('\n');
-      return Promise.resolve(ready);
-    }
-
-    setStdinRef(true);
-    return new Promise((resolve) => {
-      pending = resolve;
-    });
-  }
+  const session = createReadlineSession({
+    input: process.stdin,
+    output: process.stdout,
+  });
 
   return {
     color,
@@ -321,20 +248,13 @@ export function createPromptIO(color = false): PromptIO {
       const hintSuffix =
         hint === undefined ? '' : ` ${paintSgr(`[${hint}]`, '2', color)}`;
       const colon = paintSgr(':', '2', color);
-      return readLine(`  ${glyph} ${q}${hintSuffix}${colon} `);
+      return session.ask(`  ${glyph} ${q}${hintSuffix}${colon} `);
     },
     print(line) {
       process.stdout.write(`${line}\n`);
     },
     close() {
-      ended = true;
-      buffered.length = 0;
-      if (rl === null) return;
-      const current = rl;
-      rl = null;
-      current.off('SIGINT', onSigint);
-      current.close();
-      setStdinRef(false);
+      session.close();
     },
   };
 }

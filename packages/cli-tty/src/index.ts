@@ -21,6 +21,14 @@ export {
   supportsTrueColor,
 } from './color-detect.ts';
 export {
+  type ConfirmPromptResult,
+  type ReadlineSession,
+  type ReadlineSessionOptions,
+  createReadlineSession,
+  parseConfirmAnswer,
+  promptConfirmOnce,
+} from './readline-session.ts';
+export {
   type SpinnerTimerHandle,
   type TtySpinner,
   type TtySpinnerFrameText,

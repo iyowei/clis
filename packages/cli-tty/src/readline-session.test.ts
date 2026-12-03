@@ -1,0 +1,63 @@
+import { describe, expect, test } from 'bun:test';
+
+import { PassThrough } from 'node:stream';
+
+import {
+  createReadlineSession,
+  parseConfirmAnswer,
+  promptConfirmOnce,
+} from './readline-session.ts';
+
+describe('@iyowei/cli-tty readline-session', () => {
+  test('parseConfirmAnswer 覆盖取消、空答默认与 y/yes/n 归一化', () => {
+    expect(parseConfirmAnswer(null, true)).toBeNull();
+    expect(parseConfirmAnswer(null, false)).toBeNull();
+    expect(parseConfirmAnswer('   ', true)).toBe(true);
+    expect(parseConfirmAnswer('', false)).toBe(false);
+    expect(parseConfirmAnswer('Y', false)).toBe(true);
+    expect(parseConfirmAnswer(' yes ', false)).toBe(true);
+    expect(parseConfirmAnswer('no', true)).toBe(false);
+  });
+
+  test('createReadlineSession 支持管道多行缓冲与 EOF 收敛为 null', async () => {
+    const input = new PassThrough();
+    const chunks: string[] = [];
+    const output = new PassThrough();
+    output.on('data', (chunk) => chunks.push(String(chunk)));
+
+    const session = createReadlineSession({ input, output });
+    const firstPromise = session.ask('Q1: ');
+    input.write('alpha\nbeta\n');
+    expect(await firstPromise).toBe('alpha');
+    expect(await session.ask('Q2: ')).toBe('beta');
+
+    const eofPromise = session.ask('Q3: ');
+    input.end();
+    expect(await eofPromise).toBeNull();
+    session.close();
+    expect(chunks.join('')).toContain('Q1: ');
+  });
+
+  test('promptConfirmOnce 返回 yes / no / cancelled 三态', async () => {
+    const yesIn = new PassThrough();
+    const out1 = new PassThrough();
+    const pYes = promptConfirmOnce('Proceed? ', { input: yesIn, output: out1 });
+    yesIn.end('yes\n');
+    expect(await pYes).toBe('yes');
+
+    const noIn = new PassThrough();
+    const out2 = new PassThrough();
+    const pNo = promptConfirmOnce('Proceed? ', { input: noIn, output: out2 });
+    noIn.end('\n');
+    expect(await pNo).toBe('no');
+
+    const eofIn = new PassThrough();
+    const out3 = new PassThrough();
+    const pCancel = promptConfirmOnce('Proceed? ', {
+      input: eofIn,
+      output: out3,
+    });
+    eofIn.end();
+    expect(await pCancel).toBe('cancelled');
+  });
+});
