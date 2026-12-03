@@ -1,3 +1,10 @@
+## @iyowei/codd [1.4.2](https://github.com/iyowei/clis/compare/@iyowei/codd@1.4.1...@iyowei/codd@1.4.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* 修复 codd 生成原子提交、陈旧锁自愈与 Helm 初始化哨兵 ([990f7ba](https://github.com/iyowei/clis/commit/990f7ba4149f16c9e3513b62c30d067d52ed5f50))
+
 ## @iyowei/codd [1.4.1](https://github.com/iyowei/clis/compare/@iyowei/codd@1.4.0...@iyowei/codd@1.4.1) (2026-12-02)
 
 
