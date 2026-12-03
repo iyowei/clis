@@ -14,7 +14,6 @@
     "package-lock.json",
     "*.modified",
     "*.deleted",
-    "scripts/conformance/mutants/gen-*/",
     ".turbo/"
   ]
 }

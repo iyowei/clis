@@ -18,22 +18,14 @@ import { type Tier } from './tier.ts';
 export function nextSteps(
   targetDir: string,
   installed: boolean,
-  tier: Tier,
-  projectName: string,
+  _tier: Tier,
+  _projectName: string,
   locale: Locale,
 ): string {
   if (locale === 'en') {
     const lines = ['', 'Next steps:', `  cd ${targetDir}`];
     if (!installed) lines.push('  bun install         # install dependencies');
     lines.push('  bun run ci          # verify all checks pass');
-    if (tier === 'full') {
-      lines.push(
-        "  # 'full' tier includes a minimal greet protocol & corpus (bun run ci & fuzz:diff green);",
-      );
-      lines.push(
-        `  # update packages/${projectName}/docs/protocol/ when replacing sample code`,
-      );
-    }
     lines.push(
       '  Start reading from docs/README.md to customize your repository.',
     );
@@ -43,14 +35,6 @@ export function nextSteps(
   const lines = ['', '下一步:', `  cd ${targetDir}`];
   if (!installed) lines.push('  bun install         # 安装依赖');
   lines.push('  bun run ci          # 验证全绿');
-  if (tier === 'full') {
-    lines.push(
-      '  # full 档已内置最小 greet 协议与语料, 开箱 bun run ci 与 bun run fuzz:diff 全绿;',
-    );
-    lines.push(
-      `  # 替换业务代码时同步更新 packages/${projectName}/docs/protocol/ 即可`,
-    );
-  }
   lines.push('  然后从 docs/README.md (文档总索引) 读起, 开始改造。');
   return lines.join('\n');
 }

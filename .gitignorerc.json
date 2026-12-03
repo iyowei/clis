@@ -15,7 +15,6 @@
     "*.modified",
     "*.deleted",
     "packages/sweep/bench/results/",
-    "scripts/conformance/mutants/gen-*/",
     ".turbo/",
     "packages/create-clis/assets/",
     "packages/codd/assets/",

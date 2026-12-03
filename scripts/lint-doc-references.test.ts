@@ -204,25 +204,7 @@ describe('§章节引用', () => {
     ).toHaveLength(0);
   });
 
-  test('别名解析: 窗口内出现通用协议别名即锁定目标文档, 非通用词不强绑', () => {
-    const lineContract = '见「行为契约」§2 的';
-    expect(
-      resolveSectionTarget(
-        lineContract,
-        lineContract.indexOf('§'),
-        'docs',
-        new Map(),
-      ),
-    ).toBe('packages/sweep/docs/protocol/behavior-contract.md');
-    const lineCoverage = '见「覆盖表」§1 的';
-    expect(
-      resolveSectionTarget(
-        lineCoverage,
-        lineCoverage.indexOf('§'),
-        'docs',
-        new Map(),
-      ),
-    ).toBe('packages/sweep/docs/protocol/conformance/coverage.md');
+  test('未配置通用协议别名时窗口内中文书名号词组不强绑外部目标', () => {
     const lineUnbound = '见「可编程 API 面」§5.1 的';
     expect(
       resolveSectionTarget(

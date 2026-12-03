@@ -98,14 +98,9 @@ GitHub Actions 上每个任务装依赖都强制带 `--frozen-lockfile`。以前
 - **增量传输与干净视图重建**: 通过 `git ls-files -co --exclude-standard -z` 采出已跟踪与未忽略的新文件 (排除 `.DS_Store` 和已删项, 天然绕过 `node_modules`、`dist`、`.turbo` 与 `assets`), 打成 `.tar.gz` 流式解包到远端 `<HOME>/.cache/remote-ci/<repoName>`。预备目录时刻意保留远端 `node_modules` 与 `.turbo` 缓存只清旧代码 (需要等价冷启动可加 `--clean`), 接着原地 `git init` 并做一次单提交把工作树变成干净态, 避免校验干净工作树的 `verify:release` 类用例因快照传输而报错, 再按需跑 `bun install --frozen-lockfile` 与对应系统分组 (`auto` 模式下 Windows 跑 `--verify-windows`、Linux 跑 `--verify`、macOS 跑 `--verify-macos`)。
 - **免疫 Windows `cmd.exe` 转义**: 连向 Windows 宿主机时, 所有探测、清目录和拉起 `ci.ts` 的 PowerShell 脚本全部经过 `encodePowerShellCommand` 编成 UTF-16LE Base64 再交给 `pwsh -NoProfile -NonInteractive -EncodedCommand` 执行, 默认缓存路径也主动转成正斜杠以兼容 Windows 自带 `bsdtar`, 彻底绕开 SSH 默认 shell 对引号和反斜杠的二次绞杀。
 
-## 7. 工程技能目录的隔离边界
+## 7. 通用研发技能与转写基建的外迁收敛 (2026-12-04)
 
-除了服务业务产品的 `packages/*`, 仓库里还有一块独立区域 `.agents/skills/`, 里面住着 `determinism-audit`、`extract-shared-package`、`harden-loop` 与 `perf-loop` 这四个确定性工程治理技能, 各自带着 TypeScript 脚本和单元测试。`.agents/skills/` 如果直接并进日常业务流水线会拖慢每次提交, 也绝对不该被脚手架生成到别人的新仓库里, 靠四道硬边界与主业务线切开:
-
-1. **业务门禁不陪跑**: 日常 `scripts/ci.ts` 的 `--verify`、`--verify-windows`、`--verify-macos` 和 `--conformance` 都不包含技能测试, [lefthook.yml](../../lefthook.yml) 的 `pre-commit` 主 `type-check` 也显式配置了 `exclude: '.agents/**'`。只有提交触及 `.agents/**` 时, 本地的 `type-check-skills` 钩子、手动 `bun run ci:skills` (`scripts/ci.ts --skills`) 以及按 `paths: ['.agents/**']` 触发的独立工作流 [.github/workflows/skills.yml](../../.github/workflows/skills.yml) 才会跑起 `typecheck:skills`、`test:skills`、`lint:skills` 与 `format-check:skills`。
-2. **显式测试发现口径**: Bun 的默认 `bun test` 会自动忽略 `.` 开头的隐藏目录, 所以 `test:skills` 必须显式把路径指给 `bun test ./.agents/skills/`。同时 `ci.ts --skills` 在磁盘没有 `.agents/skills` 目录时会直接放行跳过, 不影响下游仓库。
-3. **防自扫死循环**: `scripts/lint-cross-platform.ts` 会把同为静态特征扫描器的 `.agents/skills/harden-loop/scripts/surface-scanner*.ts` 放进豁免集合, 免得专门检测违规字面的扫描脚本误伤自己。
-4. **模板白名单零带出**: `create-clis` 的骨架列表 [packages/create-clis/scripts/template-manifest.ts](../../packages/create-clis/scripts/template-manifest.ts) 采用纯白名单制, 原生不包含 `.agents/` 与 `.github/workflows/skills.yml`, 配套的 `template-manifest.test.ts` 还通过零业务边界断言把 `.agents/` 和 `skills.yml` 列入禁入前缀, 确保本仓私有开发工具链不会混进生成的新项目。
+早先本仓曾内置 `.agents/skills/` (含 `determinism-audit`、`extract-shared-package`、`harden-loop`、`perf-loop`) 与跨语言转写 `conformance` 套件。2026-12-04 起上述跨项目通用工程资产已统一迁出至外部 `dotAI` 单源资产仓 (`code-transcribe` 及四项治理技能), 本仓仅保留面向业务产品交付的 `verify` / `verify-windows` / `verify-macos` 三路跨平台门禁与远端预演, 显著降低日常 CI 与维护成本。
 
 能靠静态扫描抓出来的写进红线, 能靠隔离 `HOME` 暴露的放进本地预演, 只有真机才跑得出的内核与包管理器行为推送前交给 `ci:remote` 去跑一趟。少一道靠人脑记忆, 本地全绿就多一分跟线上对齐的把握。
 

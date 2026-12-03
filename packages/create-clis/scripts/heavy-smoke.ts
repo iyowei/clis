@@ -4,8 +4,7 @@
  * 2) 在完全脱离本仓库 node_modules 继承链的独立临时目录执行 `npm install --omit=dev <tgz>`;
  * 3) 从隔离目录的 `node_modules/.bin/create-clis` (Windows 经装好的 `bin/create-clis.mjs`) 启动:
  *    - 场景 A: 生成默认 `standard` 档项目 → 依赖安装 → 跑通生成物完整 `bun run ci`;
- *    - 场景 B: 生成 `core` 档 + `--scope @smoke` 项目 → 验收裁剪结构、scoped 坐标与中性构建脚本;
- *    - 场景 C: 生成 `full` 档项目 → 依赖安装 → 跑通生成物完整 `bun run ci` (含双运行时 conformance / fuzz / lint:mutants) 与 `bun run fuzz:diff`。
+ *    - 场景 B: 生成 `core` 档 + `--scope @smoke` 项目 → 验收裁剪结构、scoped 坐标与中性构建脚本。
  *
  * 不可变原则: 本脚本位于 prepublishOnly 的 verify:release 之后, 严禁覆写包内 assets/ 与 dist/,
  * 只读取并验证即将随包发出的同一份 tarball 及其完整运行时依赖闭包 (含 --external prettier)。
@@ -37,7 +36,6 @@ import {
 
 const PROJECT_NAME = 'clis-smoke';
 const CORE_PROJECT_NAME = 'clis-core-smoke';
-const FULL_PROJECT_NAME = 'clis-full-smoke';
 const CORE_SCOPE = '@smoke';
 const PACK_TIMEOUT_MS = 3 * 60 * 1000;
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
@@ -200,7 +198,7 @@ const installIsolatedPackage = (
   return { command: binPath, prefixArgs: [] };
 };
 
-/** 经隔离入口生成指定档位示例项目 (复用于 standard / core / full 三场景) */
+/** 经隔离入口生成指定档位示例项目 (复用于 standard / core 两场景) */
 const runGenerate = (
   cli: { command: string; prefixArgs: string[] },
   workDir: string,
@@ -249,7 +247,6 @@ const main = (): number => {
   const cacheDir = join(workDir, 'npm-cache');
   const target = join(workDir, PROJECT_NAME);
   const coreTarget = join(workDir, CORE_PROJECT_NAME);
-  const fullTarget = join(workDir, FULL_PROJECT_NAME);
 
   // 2. 打包 tarball 并在独立隔离目录装包 (--omit=dev), 真实验收外部依赖闭包
   process.stdout.write(
@@ -324,32 +321,9 @@ const main = (): number => {
     return fail(workDir, 'core+scope 结构断言');
   }
 
-  // 7. 场景 C: 经隔离入口生成 full 档项目 (含依赖安装) → 跑通生成物完整 ci 与 fuzz:diff
-  process.stdout.write(
-    `\n=== heavy-smoke: 隔离入口生成 ${FULL_PROJECT_NAME} (full 增强档) → ${fullTarget} ===\n`,
-  );
-  if (
-    !runGenerate(cli, workDir, fullTarget, {
-      name: FULL_PROJECT_NAME,
-      tier: 'full',
-    })
-  ) {
-    return fail(workDir, 'full 档生成步 (含依赖安装)');
-  }
-  if (!verifyCarrierRestored(fullTarget)) {
-    return fail(workDir, 'full 档载体还原断言');
-  }
-  process.stdout.write('\n=== heavy-smoke: full 档生成物 bun run ci ===\n');
-  if (!run('bun', ['run', 'ci'], fullTarget, CI_TIMEOUT_MS)) {
-    return fail(workDir, 'full 档生成物 ci 步');
-  }
-  if (!run('bun', ['run', 'fuzz:diff'], fullTarget, CI_TIMEOUT_MS)) {
-    return fail(workDir, 'full 档生成物 fuzz:diff 步');
-  }
-
   rmSync(workDir, { recursive: true, force: true });
   process.stdout.write(
-    `\n重量级冒烟通过 ✓ (隔离装包 + standard / full 档 bun run ci 全绿 + core+scope 校验通过; 临时现场已清理)\n`,
+    `\n重量级冒烟通过 ✓ (隔离装包 + standard 档 bun run ci 全绿 + core+scope 校验通过; 临时现场已清理)\n`,
   );
   return 0;
 };

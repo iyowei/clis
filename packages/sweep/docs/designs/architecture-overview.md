@@ -97,7 +97,7 @@ packages/sweep/src/
 
 ## 契约优先: 先定尺子, 再写实现
 
-验收体系分三层: 代码单测与双运行时 e2e (含三端桩与红线反证)、语言中立的 CLI/API 双面黑盒金样本语料与变异自证 ([行为契约](../protocol/behavior-contract.md) / [转写双面覆盖](transcription-dual-surface.md) / [ADR 0008](../adrs/0008-transcription-kit.md)), 以及四组性能与压测基准 (`packages/sweep/bench/`)。覆盖不到的边界 (如 Windows 宿主机真机回收站执行、真实挂载竞态缝) 显式登记豁免与实测缺口, 绝不装作万能。
+验收体系分两层: 代码单测与双运行时 e2e (含三端桩与红线反证), 以及四组性能与压测基准 (`packages/sweep/bench/`); 跨语言转写一致性验收引擎已于 2026-12-04 独立迁入外部 `dotAI` 资产仓 ([ADR 0008](../adrs/0008-transcription-kit.md))。覆盖不到的边界 (如 Windows 宿主机真机回收站执行、真实挂载竞态缝) 显式登记豁免与实测缺口, 绝不装作万能。
 
 ## 代价: 这套结构的账单
 

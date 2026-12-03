@@ -101,7 +101,7 @@ packages/sweep-cli/
 
 实测边界声明 ([ADR 0023](../adrs/0023-zero-dep-cross-platform-trash.md)): macOS 回收站路径与 Linux 纯 TypeScript XDG Trash 协议逻辑在本机实测; **Windows 宿主机真机 PowerShell 回收站行为及真实 Linux 桌面集成仅经桩/逻辑测试验证, 尚未在目标宿主机真机实测**。
 
-全量用例与黑盒转写验收以实时命令为准: `bun test` 与 `bun run conformance -- --target "bun packages/sweep-cli/src/cli.ts"`, 详单见 [转写双面覆盖](transcription-dual-surface.md) 与 [转写契约套件](../protocol/README.md)。
+全量用例以实时命令 `bun run test` 为准 (覆盖 Bun 与 Node 双运行时单测、契约与端到端冒烟); 历史跨语言转写验收套件说明见 [ADR 0008](../adrs/0008-transcription-kit.md)。
 
 ## 四、明确不做 (YAGNI)
 

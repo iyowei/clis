@@ -57,58 +57,8 @@ function expectMutantConfigsState(dir: string, present: boolean): void {
 }
 
 function assertFullTier(fullDir: string): void {
-  expect(existsSync(join(fullDir, 'scripts/conformance/api-harness.ts'))).toBe(
-    true,
-  );
-  expect(existsSync(join(fullDir, 'docs/conformance/README.md'))).toBe(true);
-  expect(
-    existsSync(
-      join(fullDir, 'packages/{{NAME}}/docs/protocol/behavior-contract.md'),
-    ),
-  ).toBe(true);
-  const fullDocsReadme = readFileSync(join(fullDir, 'docs/README.md'), 'utf8');
-  expect(fullDocsReadme).toContain('conformance/README.md');
-  expect(fullDocsReadme).toContain(
-    '../packages/{{NAME}}/docs/protocol/behavior-contract.md',
-  );
-  expect(fullDocsReadme).toContain(
-    '../packages/{{NAME}}/docs/protocol/conformance/coverage.md',
-  );
-  expectMutantConfigsState(fullDir, true);
-  expect(
-    readFileSync(join(fullDir, '.github/PULL_REQUEST_TEMPLATE.md'), 'utf8'),
-  ).toContain('conformance suite');
-  expect(existsSync(join(fullDir, 'docs/designs/tech-debt.md'))).toBe(true);
-  expect(
-    readFileSync(join(fullDir, 'docs/designs/README.md'), 'utf8'),
-  ).toContain('[技术债登记](tech-debt.md)');
-  expect(
-    existsSync(
-      join(
-        fullDir,
-        'packages/{{NAME}}/docs/protocol/conformance/corpus.schema.json',
-      ),
-    ),
-  ).toBe(true);
-  const fullScripts = (
-    JSON.parse(readFileSync(join(fullDir, 'package.json'), 'utf8')) as {
-      scripts: Record<string, string>;
-    }
-  ).scripts;
-  expect(typeof fullScripts.conformance).toBe('string');
-  expect(typeof fullScripts.fuzz).toBe('string');
-  expect(typeof fullScripts['fuzz:diff']).toBe('string');
-  const fullHelp = spawnSync('bun', ['scripts/ci.ts', '--help'], {
-    cwd: fullDir,
-    encoding: 'utf8',
-  });
-  expect(fullHelp.status).toBe(0);
-  expect(fullHelp.stdout).toContain('--conformance');
-  expect(fullHelp.stdout).toContain('lint:mutants');
-  expect(fullHelp.stdout).toContain('fuzz');
-  expect(fullHelp.stdout).toContain('conformance:portable');
-  expect(fullHelp.stdout).toContain('conformance:bun');
-  expect(fullHelp.stdout).toContain('conformance:node');
+  // full 作为 standard 的向后兼容别名: 保留标准档装备, 无已迁出的 conformance 残留
+  assertStandardTier(fullDir);
 }
 
 function assertStandardTier(standardDir: string): void {

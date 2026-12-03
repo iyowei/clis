@@ -41,7 +41,6 @@
   // (template-skeletons、packages/codd/template; 工具链排除另见 .prettierignore / .oxlintrc.json / bunfig.toml)
   "exclude": [
     "**/dist",
-    "scripts/conformance/mutants",
     "packages/create-clis/assets",
     "packages/create-clis/scripts/template-skeletons",
     "packages/codd/assets",

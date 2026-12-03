@@ -18,12 +18,6 @@
 [设计文档索引](designs/README.md)
 仓库级设计 (仓库治理与脚手架) 的登记入口与推荐阅读顺序; 包级设计按需建在各包 `packages/<pkg>/docs/designs/` 内。
 
-## 转写协议
-
-**跨语言转写契约与验证套件**
-[转写纪律与套件索引](conformance/README.md)
-跨语言复刻共用纪律、对抗审阅清单与双面契约验证说明; 示例包的行为契约与覆盖台账见 [behavior-contract.md](../packages/{{NAME}}/docs/protocol/behavior-contract.md) 与 [coverage.md](../packages/{{NAME}}/docs/protocol/conformance/coverage.md)。
-
 ## 开发
 
 **开发指南**

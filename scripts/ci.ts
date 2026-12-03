@@ -4,20 +4,17 @@
  * 一律经本入口调用, 不再各自枚举。
  *
  * 分组:
- * - `--verify`         验证组 (ubuntu 权威全量): build -> typecheck -> test -> smoke:install -> 只读闸门并行 (+ 可移植验收);
+ * - `--verify`         验证组 (ubuntu 权威全量): build -> typecheck -> test -> smoke:install -> 只读闸门并行;
  * - `--verify-windows` Windows OS 兼容组: build -> 限并发 test:windows -> test:scripts -> smoke:install;
  * - `--verify-macos`   macOS OS 兼容组: build -> test -> smoke:install;
- * - `--conformance`    验收组 (语料为 macOS 口径): build -> conformance (bun + node 双 target);
- * - `--skills`         仓内工程技能组 (仅 .agents/skills/** 变更时按需触发): typecheck / test / lint / format-check;
- * - (无旗标)           全链 = 验证组 + 验收组 (重复步骤去重);
+ * - (无旗标)           全链 = 验证组;
  * - `--only <step>`    单步执行 (步骤名见 `--help`);
  * - `--help`           列出步骤与分组。
  *
- * 用法: bun scripts/ci.ts [--verify | --verify-windows | --verify-macos | --conformance | --skills | --only <step> | --help]
+ * 用法: bun scripts/ci.ts [--verify | --verify-windows | --verify-macos | --only <step> | --help]
  * 退出码: 0 全绿; 2 参数非法; 其余为首个失败步骤的退出码。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import * as fs from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -74,22 +71,6 @@ const STEPS: Readonly<Record<string, Step>> = {
     isolatedHome: true,
     env: WINDOWS_TEST_ENV,
   },
-  'typecheck:skills': { command: 'bun', args: ['check', '.agents/skills'] },
-  'test:skills': {
-    command: 'bun',
-    args: ['test', './.agents/skills/'],
-    isolatedHome: true,
-  },
-  'lint:skills': {
-    command: 'bun',
-    args: ['x', '--no-install', 'oxlint', '.agents/skills'],
-    parallel: true,
-  },
-  'format-check:skills': {
-    command: 'bun',
-    args: ['fmt', '--check', '.agents/skills'],
-    parallel: true,
-  },
   lint: {
     command: 'bun',
     args: ['x', '--no-install', 'oxlint'],
@@ -117,21 +98,6 @@ const STEPS: Readonly<Record<string, Step>> = {
     isolatedHome: true,
     parallel: true,
   },
-  'lint:coverage': {
-    command: 'bun',
-    args: ['scripts/conformance/validate-coverage.ts'],
-    parallel: true,
-  },
-  'lint:mutants': {
-    command: 'bun',
-    args: ['scripts/conformance/make-mutants.ts', '--check-anchors'],
-    parallel: true,
-  },
-  fuzz: {
-    command: 'bun',
-    args: ['scripts/conformance/run-diff-fuzz.ts', '--all-products'],
-    parallel: true,
-  },
   'lint:backups': {
     command: 'bun',
     args: ['scripts/lint-stray-backups.ts'],
@@ -153,35 +119,6 @@ const STEPS: Readonly<Record<string, Step>> = {
     command: 'bun',
     args: ['scripts/npm-trust-guard.ts', 'verify-oidc'],
   },
-  'conformance:portable': {
-    command: 'bun',
-    args: [
-      'scripts/conformance/run-conformance.ts',
-      '--all-products',
-      '--runtime',
-      'bun',
-      '--exclude-tag',
-      'apfs-block-size',
-    ],
-  },
-  'conformance:bun': {
-    command: 'bun',
-    args: [
-      'scripts/conformance/run-conformance.ts',
-      '--all-products',
-      '--runtime',
-      'bun',
-    ],
-  },
-  'conformance:node': {
-    command: 'bun',
-    args: [
-      'scripts/conformance/run-conformance.ts',
-      '--all-products',
-      '--runtime',
-      'node',
-    ],
-  },
 };
 
 /** 验证组 (ubuntu 权威全量; CI 的 verify job 即此组) */
@@ -196,13 +133,9 @@ const VERIFY_GROUP: readonly string[] = [
   'lint:examples',
   'lint:deps',
   'lint:cli',
-  'lint:coverage',
-  'lint:mutants',
-  'fuzz',
   'lint:backups',
   'lint:platform',
   'lint:lockfile',
-  'conformance:portable',
 ];
 
 /** Windows OS 兼容组 (跳过 OS 无关静态检查与已在 Linux 全量校验的并发包内 npm pack; 末尾串行执行跨包管理器装包冒烟) */
@@ -218,25 +151,6 @@ const VERIFY_MACOS_GROUP: readonly string[] = [
   'build',
   'test',
   'smoke:install',
-];
-
-/**
- * 验收组 (转写验收需 macOS 口径: 语料的 du 磁盘占用按 APFS 块分配录制)。
- * 组内含 build: node target 直跑 CLI 源码时按 exports 解析到 API 包 dist,
- * 而 node 不读 tsconfig paths (bun 独有), 无产物即全数 ERR_MODULE_NOT_FOUND。
- */
-const CONFORMANCE_GROUP: readonly string[] = [
-  'build',
-  'conformance:bun',
-  'conformance:node',
-];
-
-/** 仓内工程技能验证组 (仅 .agents/skills/** 变更时由 skills.yml 或本地 `bun run ci:skills` 触发) */
-const SKILLS_GROUP: readonly string[] = [
-  'typecheck:skills',
-  'test:skills',
-  'lint:skills',
-  'format-check:skills',
 ];
 
 /** 跑一步串行步骤 (stdio 透传), 失败即携其退出码终止 */
@@ -366,9 +280,7 @@ const HELP_TEXT = [
   '  --verify           验证组 (Linux 全量): ' + VERIFY_GROUP.join(' → '),
   '  --verify-windows   Windows 兼容组: ' + VERIFY_WINDOWS_GROUP.join(' → '),
   '  --verify-macos     macOS 兼容组: ' + VERIFY_MACOS_GROUP.join(' → '),
-  '  --conformance      验收组 (macOS 口径): ' + CONFORMANCE_GROUP.join(' → '),
-  '  --skills           仓内工程技能组 (按需): ' + SKILLS_GROUP.join(' → '),
-  '  (无旗标)           全链 = 验证组 + 验收组 (去重)',
+  '  (无旗标)           全链 = 验证组',
   '  --only <step>      单步执行',
   '  --help             本帮助',
   '',
@@ -385,9 +297,7 @@ function resolveSteps(argv: string[]): string[] {
     if (
       arg === '--verify' ||
       arg === '--verify-windows' ||
-      arg === '--verify-macos' ||
-      arg === '--conformance' ||
-      arg === '--skills'
+      arg === '--verify-macos'
     ) {
       modes.push(arg);
       continue;
@@ -419,19 +329,7 @@ function resolveSteps(argv: string[]): string[] {
   if (modes[0] === '--verify') return [...VERIFY_GROUP];
   if (modes[0] === '--verify-windows') return [...VERIFY_WINDOWS_GROUP];
   if (modes[0] === '--verify-macos') return [...VERIFY_MACOS_GROUP];
-  if (modes[0] === '--conformance') return [...CONFORMANCE_GROUP];
-  if (modes[0] === '--skills') {
-    if (!fs.existsSync('.agents/skills')) {
-      process.stdout.write('当前仓库无 .agents/skills 目录, 跳过技能验证组\n');
-      return [];
-    }
-    return [...SKILLS_GROUP];
-  }
-  // 全链: 验证组 + 验收组中未出现过的步骤 (build 去重)
-  return [
-    ...VERIFY_GROUP,
-    ...CONFORMANCE_GROUP.filter((name) => !VERIFY_GROUP.includes(name)),
-  ];
+  return [...VERIFY_GROUP];
 }
 
 if (process.argv.includes('--help')) {

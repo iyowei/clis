@@ -426,7 +426,7 @@ function defineFlagCases(runner: string, available: boolean): void {
     // 注: `--help` 的先行拦截与用法打印由 cli.smoke.test.ts 覆盖 (双载体秒级冒烟), 不在此重复
 
     test.skipIf(!available)(
-      'full 档: 增强档装备保留',
+      'full 档作为 standard 兼容别名: 保留标准档装备并零悬空脚本',
       () => {
         const { home, target } = makeCase('full');
         const result = runCli(
@@ -436,51 +436,22 @@ function defineFlagCases(runner: string, available: boolean): void {
         );
 
         expect(result.status, `应退 0: ${result.stderr}`).toBe(0);
-        const kitFile = 'scripts/conformance/run-conformance.ts';
-        expect(has(target, kitFile)).toBe(true);
-        expect(has(target, 'docs/conformance/README.md')).toBe(true);
-        expect(
-          has(target, 'packages/demo-tool/docs/protocol/behavior-contract.md'),
-        ).toBe(true);
+        expect(has(target, 'scripts/conformance')).toBe(false);
+        expect(has(target, 'docs/conformance')).toBe(false);
         expect(has(target, 'docs/designs/tech-debt.md')).toBe(true);
-        const fullDocsIndex = readAt(target, 'docs/README.md');
-        expect(fullDocsIndex).toContain('conformance/README.md');
-        expect(fullDocsIndex).toContain(
-          '../packages/demo-tool/docs/protocol/behavior-contract.md',
-        );
-        expect(fullDocsIndex).toContain(
-          '../packages/demo-tool/docs/protocol/conformance/coverage.md',
-        );
-        expect(result.stdout).toContain('packages/demo-tool/docs/protocol/');
-        expect(result.stdout).toContain('开箱');
-        expect(result.stdout).not.toContain('会红');
-        // 根包脚本零悬空 + 闸门清单仍可跑: 摘除面不越界 (full 档保留 conformance 套件)
         expectRootScriptsResolve(target);
         const help = ciHelpAt(target);
         expect(help.status, `full 档 ci --help 应退 0: ${help.stderr}`).toBe(0);
         if (runner === 'bun') {
-          for (const cmd of [
-            ['scripts/lint-doc-references.ts'],
-            ['scripts/conformance/validate-coverage.ts'],
-            ['scripts/conformance/make-mutants.ts', '--check-anchors'],
-            ['scripts/conformance/run-diff-fuzz.ts', '--all-products'],
-            [
-              'scripts/conformance/run-conformance.ts',
-              '--all-products',
-              '--runtime',
-              'bun',
-            ],
-          ]) {
-            const check = spawnSync('bun', cmd, {
-              cwd: target,
-              encoding: 'utf8',
-              timeout: TIMEOUT_MS,
-            });
-            expect(
-              check.status,
-              `full 档生成物直跑 ${cmd.join(' ')} 应退 0:\n${check.stdout}${check.stderr}`,
-            ).toBe(0);
-          }
+          const check = spawnSync('bun', ['scripts/lint-doc-references.ts'], {
+            cwd: target,
+            encoding: 'utf8',
+            timeout: TIMEOUT_MS,
+          });
+          expect(
+            check.status,
+            `full 档生成物直跑 lint-doc-references 应退 0:\n${check.stdout}${check.stderr}`,
+          ).toBe(0);
         }
       },
       TIMEOUT_MS,

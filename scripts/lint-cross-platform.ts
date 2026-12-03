@@ -69,8 +69,6 @@ const TEST_OR_FIXTURE_RE =
 const IGNORED_PATH_PARTS: ReadonlySet<string> = new Set([
   'scripts/lint-cross-platform.ts',
   'scripts/lint-cross-platform.test.ts',
-  '.agents/skills/harden-loop/scripts/surface-scanner.ts',
-  '.agents/skills/harden-loop/scripts/surface-scanner.test.ts',
 ]);
 
 function stripLineComment(line: string): string {

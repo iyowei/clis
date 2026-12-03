@@ -46,7 +46,6 @@
   "ignorePatterns": [
     "**/dist/**",
     "**/node_modules/**",
-    "scripts/conformance/mutants/**",
     "packages/create-clis/assets/**",
     "packages/create-clis/scripts/template-skeletons/**",
     "packages/codd/assets/**",

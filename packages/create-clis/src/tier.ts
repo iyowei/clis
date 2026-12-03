@@ -39,25 +39,14 @@ export interface RemoveRule {
   readonly workflowJobs?: readonly string[];
 }
 
-/** 增强档机制件目录 (转写契约套件 + 仓级通用转写文档 + 示例包协议目录) */
+/** 历史保留常量 (供单测自定义规则继续校验 conformance 摘除路径) */
 const CONFORMANCE_KIT_DIR = 'scripts/conformance/';
 const CONFORMANCE_DOCS_DIR = 'docs/conformance/';
-const CONFORMANCE_PROTOCOL_DIR = 'packages/{{NAME}}/docs/';
 
 /** 标准档装备: 技术债登记册 + 依赖方向闸门及其单测 */
 const TECH_DEBT_LEDGER = 'docs/designs/tech-debt.md';
 const DEP_DIRECTION_SCRIPT = 'scripts/lint-dependency-direction.ts';
 const DEP_DIRECTION_TEST = 'scripts/lint-dependency-direction.test.ts';
-
-/** 增强档 ci 步骤 */
-const CONFORMANCE_CI_STEPS: readonly string[] = [
-  'lint:coverage',
-  'lint:mutants',
-  'fuzz',
-  'conformance:portable',
-  'conformance:bun',
-  'conformance:node',
-];
 
 /** 标准档 ci 步骤 */
 const STANDARD_CI_STEPS: readonly string[] = ['lint:deps'];
@@ -68,21 +57,11 @@ const CI_SCRIPT = 'scripts/ci.ts';
 /** 根包清单 (脚本声明手术的对象): 模板根相对路径 */
 const ROOT_PACKAGE_JSON = 'package.json';
 
-/** GitHub Actions workflow 路径 (按需摘除 conformance job 防白烧 macOS runner) */
+/** GitHub Actions workflow 路径 */
 const WORKFLOW_FILES: readonly string[] = [
   '.github/workflows/ci.yml',
   '.github/workflows/release.yml',
 ];
-
-/** 增强档装备在根 `package.json` 里的脚本挂载 */
-const CONFORMANCE_PACKAGE_SCRIPTS: readonly string[] = [
-  'conformance',
-  'fuzz',
-  'fuzz:diff',
-];
-
-/** 增强档在 GitHub Actions 里对应的 job 名 */
-const CONFORMANCE_WORKFLOW_JOBS: readonly string[] = ['conformance'];
 
 const TIER_RULES: Readonly<Record<Tier, RemoveRule>> = {
   full: {
@@ -92,27 +71,16 @@ const TIER_RULES: Readonly<Record<Tier, RemoveRule>> = {
     workflowJobs: [],
   },
   standard: {
-    deletePaths: [
-      CONFORMANCE_KIT_DIR,
-      CONFORMANCE_DOCS_DIR,
-      CONFORMANCE_PROTOCOL_DIR,
-    ],
-    ciSteps: CONFORMANCE_CI_STEPS,
-    packageScripts: CONFORMANCE_PACKAGE_SCRIPTS,
-    workflowJobs: CONFORMANCE_WORKFLOW_JOBS,
+    deletePaths: [],
+    ciSteps: [],
+    packageScripts: [],
+    workflowJobs: [],
   },
   core: {
-    deletePaths: [
-      CONFORMANCE_KIT_DIR,
-      CONFORMANCE_DOCS_DIR,
-      CONFORMANCE_PROTOCOL_DIR,
-      TECH_DEBT_LEDGER,
-      DEP_DIRECTION_SCRIPT,
-      DEP_DIRECTION_TEST,
-    ],
-    ciSteps: [...CONFORMANCE_CI_STEPS, ...STANDARD_CI_STEPS],
-    packageScripts: CONFORMANCE_PACKAGE_SCRIPTS,
-    workflowJobs: CONFORMANCE_WORKFLOW_JOBS,
+    deletePaths: [TECH_DEBT_LEDGER, DEP_DIRECTION_SCRIPT, DEP_DIRECTION_TEST],
+    ciSteps: [...STANDARD_CI_STEPS],
+    packageScripts: [],
+    workflowJobs: [],
   },
 };
 

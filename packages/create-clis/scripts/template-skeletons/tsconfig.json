@@ -24,5 +24,5 @@
 
     "types": ["bun"]
   },
-  "exclude": ["**/dist", "node_modules", "scripts/conformance/mutants"]
+  "exclude": ["**/dist", "node_modules"]
 }

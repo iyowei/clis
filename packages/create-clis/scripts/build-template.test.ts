@@ -222,7 +222,6 @@ describe('真实清单集成: 全量产出', () => {
       'packages/{{NAME}}-cli/bin/{{BIN_NAME}}.mjs',
       'packages/{{NAME}}-cli/bin/{{BIN_NAME}}.d.mts',
       'packages/{{NAME}}/src/index.ts',
-      'packages/{{NAME}}/docs/protocol/conformance/corpus.schema.json',
       'packages/{{NAME}}/scripts/verify-release.ts',
       'packages/{{NAME}}-cli/src/cli.ts',
       'packages/{{NAME}}-cli/src/launcher.runtime-resolution.test.ts',
@@ -286,9 +285,9 @@ describe('真实清单集成: 全量产出', () => {
       readFileSync(join(outDir, 'tsconfig.json'), 'utf8'),
     ) as { exclude: string[] };
     expect(rootTsConfig.exclude).toContain('**/dist');
-    expect(rootTsConfig.exclude).toContain('scripts/conformance/mutants');
+    expect(rootTsConfig.exclude).not.toContain('scripts/conformance/mutants');
     const gitignoreCarrier = readFileSync(join(outDir, '_gitignore'), 'utf8');
-    expect(gitignoreCarrier).toContain('scripts/conformance/mutants/gen-*/');
+    expect(gitignoreCarrier).not.toContain('scripts/conformance/');
     expect(gitignoreCarrier).toContain('.vscode/*');
     expect(gitignoreCarrier).toContain('!.vscode/settings.json');
   });
@@ -431,9 +430,6 @@ describe('骨架与 Turbo 缓存物理对账守卫', () => {
       return matched;
     };
 
-    expect(isCoveredByRootInputs('scripts/conformance/mutants/m1/x.ts')).toBe(
-      false,
-    );
     expect(isCoveredByRootInputs('UNDECLARED_ROOT_FILE.txt')).toBe(false);
 
     const uncovered = TEMPLATE_MANIFEST.filter(
@@ -489,9 +485,6 @@ describe('骨架与 Turbo 缓存物理对账守卫', () => {
       'lint:fix',
       'format',
       'format-check',
-      'conformance',
-      'fuzz',
-      'fuzz:diff',
       'ci',
     ]) {
       expect(skeletonScripts[key], `package.json scripts.${key} 漂移`).toBe(

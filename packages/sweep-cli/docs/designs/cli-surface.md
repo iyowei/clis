@@ -70,7 +70,7 @@ sweep --help / -h           显示帮助
   █ 合计 3 处 · 5 GB   加 --yes 执行删除
 ```
 
-> **提示语契约注记**: 预览末行固定文案 `加 --yes 执行删除` 为 [行为契约](../../../sweep/docs/protocol/behavior-contract.md) OF-08 冻结字节契约, 实际执行时仍严格按每条命中的策略 (`trash` 移入回收站或 `delete` 永久删除) 分流。
+> **提示语契约注记**: 预览末行提示文案在 `--yes` 前保持明确指引, 实际执行时仍严格按每条命中的策略 (`trash` 移入回收站或 `delete` 永久删除) 分流。
 
 - **顶栏**: 反色 `▍ SWEEP` + 模式 (预览 / 执行) + 根数 (≤ 3 时列出缩写根路径) + 运行时自述 (如 `bun 1.4.5`, 仅真终端展示, 非 TTY 隐藏)。
 - **中性提示行 (`░`, 仅真终端)**: 展示名单命中回执等上下文说明; 名单拼写未命中告警走 stderr 并在顶栏之前呈现以示强调。
@@ -79,7 +79,7 @@ sweep --help / -h           显示帮助
   - 疑似安装树行: 保留 `node_modules` 末段, 行尾标注 `疑似安装树: <理由>`; 执行模式注 `已跳过 (加 --force 一并清理)`; 末行补中性说明 (`疑似安装树 N 处默认跳过 (加 --force 一并清理)`), 非 TTY 同样输出。
   - 跨设备行: 行尾标注 `跨设备: 根与目标之间有挂载点` 或 `跨设备: 目标本体即挂载点`, 末行按形态补对应解除指引 (非 TTY 同样输出)。
   - 未测到体积行: 保留为占位行 (`?` + 中性色块 + `体积统计失败: <原因>`), 不计入体积合计且绝不进清理批, 执行态计失败。
-- **单源净化 (OF-14)**: 所有磁盘路径、项目/目标名、自定义规则名、命令参数与错误原文进入 stdout / stderr 前均统一经 `@iyowei/sweep` 的 `sanitizeLine` / `sanitizeOutputLine` 净化; 名称被净化改写时行尾附「名字已净化显示」; 详规见 [行为契约](../../../sweep/docs/protocol/behavior-contract.md) OF-14。
+- **单源净化 (OF-14)**: 所有磁盘路径、项目/目标名、自定义规则名、命令参数与错误原文进入 stdout / stderr 前均统一经 `@iyowei/sweep` 的 `sanitizeLine` / `sanitizeOutputLine` 净化; 名称被净化改写时行尾附「名字已净化显示」。
 - **实时进度指示器 (`src/progress.ts`)**: 扫描 / 体积 / 安全复核 / 清理阶段在 `stderr` 实时刷新阶段、命中数与耗时, 告警插队前自动擦除、结束后零残影; 非 TTY / `TERM=dumb` 完全静默。
 
 ### 2. 体积档位与阈值
@@ -134,7 +134,7 @@ sweep --help / -h           显示帮助
 ### 5. 降级
 
 - 非 TTY / `NO_COLOR` / `TERM=dumb` → 纯文本 (空格对齐, 零 ANSI), `▍` / `░` / 档位块字符与行结构逐字保留 (仅剥离 SGR 色码);
-- 仅真终端专属元素 (清单顶栏运行时自述与名单回执、`stderr` 实时进度指示器、`init` 交互问答) 在非 TTY 下不以降级形式混入输出 (见 [ADR 0007](../../../sweep/docs/adrs/0007-platform-portability.md)、[行为契约](../../../sweep/docs/protocol/behavior-contract.md) 与 [覆盖表](../../../sweep/docs/protocol/conformance/coverage.md))。
+- 仅真终端专属元素 (清单顶栏运行时自述与名单回执、`stderr` 实时进度指示器、`init` 交互问答) 在非 TTY 下不以降级形式混入输出 (见 [ADR 0007](../../../sweep/docs/adrs/0007-platform-portability.md))。
 
 ### 6. 结构化 JSON 输出 (`--json`)
 

@@ -44,10 +44,7 @@ const REPO_URL_PREFIX = 'https://github.com/iyowei/clis';
 export const normalizeRepoPrefix = (url: string): string =>
   `${url.replace(/(?:\.git)?\/+$/i, '').replace(/\.git$/i, '')}/`;
 
-export const DOC_ALIASES: Readonly<Record<string, string>> = {
-  行为契约: 'packages/sweep/docs/protocol/behavior-contract.md',
-  覆盖表: 'packages/sweep/docs/protocol/conformance/coverage.md',
-};
+export const DOC_ALIASES: Readonly<Record<string, string>> = {};
 
 const ADR_EXEMPT_RE = /不存在|未创建|待创建|历史已删|历史不存在|历史编号/;
 const NATURAL_DOC_RE =

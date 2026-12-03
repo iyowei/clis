@@ -174,59 +174,30 @@ const setupCiFixture = (): string => {
   return root;
 };
 
-describe('removeRulesFor 三档规则面', () => {
-  test('standard 相对 full 删除增强档, 保留核心档与标准档', () => {
-    const full = removeRulesFor('full');
-    expect(full.deletePaths).toEqual([]);
-    expect(full.ciSteps).toEqual([]);
-    expect(full.packageScripts).toEqual([]);
-    expect(full.workflowJobs).toEqual([]);
+describe('removeRulesFor 档位规则面', () => {
+  test('standard 与兼容别名 full 均保留标准档与核心档且不含已迁出的 conformance', () => {
+    for (const tier of ['standard', 'full'] as const) {
+      const rule = removeRulesFor(tier);
+      expect(rule.deletePaths).toEqual([]);
+      expect(rule.ciSteps).toEqual([]);
+      expect(rule.packageScripts).toEqual([]);
+      expect(rule.workflowJobs).toEqual([]);
+    }
+  });
 
-    const standard = removeRulesFor('standard');
-    // 增强档机制件 (conformance 套件、仓级转写文档与示例包协议目录) 与对应步骤 / workflow job
-    expect(standard.deletePaths).toContain('scripts/conformance/');
-    expect(standard.deletePaths).toContain('docs/conformance/');
-    expect(standard.deletePaths).toContain('packages/{{NAME}}/docs/');
-    expect(standard.ciSteps).toContain('lint:coverage');
-    expect(standard.ciSteps).toContain('lint:mutants');
-    expect(standard.ciSteps).toContain('fuzz');
-    expect(standard.ciSteps).toContain('conformance:portable');
-    expect(standard.ciSteps).toContain('conformance:bun');
-    expect(standard.ciSteps).toContain('conformance:node');
-    expect(standard.workflowJobs).toContain('conformance');
-    // 增强档在根包上的脚本挂载 (载体随机制件摘除, 脚本不摘即悬空)
-    expect(standard.packageScripts).toContain('conformance');
-    expect(standard.packageScripts).toContain('fuzz');
-    expect(standard.packageScripts).toContain('fuzz:diff');
-    // 标准档装备 (技术债册子 + 依赖方向闸门) 是 core 才摘, standard 保留
-    expect(standard.deletePaths).not.toContain('docs/designs/tech-debt.md');
-    expect(standard.ciSteps).not.toContain('lint:deps');
-    // 核心档装备不得进删除面
+  test('core 摘除技术债册子与依赖方向闸门, 保留核心档机制件', () => {
+    const core = removeRulesFor('core');
+    expect(core.deletePaths).toContain('docs/designs/tech-debt.md');
+    expect(core.deletePaths).toContain('scripts/lint-dependency-direction.ts');
+    expect(core.ciSteps).toContain('lint:deps');
     for (const kept of [
       'scripts/ci.ts',
       'scripts/lib/workspace.ts',
       'scripts/lint-stray-backups.ts',
       'docs/README.md',
     ]) {
-      expect(standard.deletePaths).not.toContain(kept);
+      expect(core.deletePaths).not.toContain(kept);
     }
-  });
-
-  test('core 连标准档一并删除', () => {
-    const standard = removeRulesFor('standard');
-    const core = removeRulesFor('core');
-    for (const path of standard.deletePaths) {
-      expect(core.deletePaths).toContain(path);
-    }
-    for (const step of standard.ciSteps) {
-      expect(core.ciSteps).toContain(step);
-    }
-    for (const script of standard.packageScripts) {
-      expect(core.packageScripts).toContain(script);
-    }
-    expect(core.deletePaths).toContain('docs/designs/tech-debt.md');
-    expect(core.deletePaths).toContain('scripts/lint-dependency-direction.ts');
-    expect(core.ciSteps).toContain('lint:deps');
   });
 
   test('core 删除面不触及生成物骨架 (两包源码/清单与 ci.ts 摘除即打断模板)', () => {
@@ -234,7 +205,7 @@ describe('removeRulesFor 三档规则面', () => {
     const pkgDeletes = core.deletePaths.filter((path) =>
       path.startsWith('packages/'),
     );
-    expect(pkgDeletes).toEqual(['packages/{{NAME}}/docs/']);
+    expect(pkgDeletes).toEqual([]);
     expect(core.deletePaths).not.toContain('scripts/ci.ts');
   });
 });

@@ -1,11 +1,12 @@
 # ADR 0008: 转写契约套件
 
-> **状态**: 已接受 (Accepted)
+> **状态**: 已迁出 (Superseded / Migrated to dotAI)
 > **日期**: 2026-09-23
 > **决策者**: 沈委
 > **标签**: [工程]
 > **影响范围**: [全项目]
 > **修订 (2026-11-20)**: 套件随主包更名演进 ([ADR 0021](0021-sweep-general-cleaner-evolution.md)) 一并迁至 `packages/sweep/docs/protocol/`, 行为契约与语料按配置 v2、预设锚定、回收站与新初始化规范同步演进; 原文保留以存史。
+> **外迁注记 (2026-12-04)**: 跨语言转写一致性验收工具链、纪律、对抗评审指令与差分模糊测试引擎属于通用跨仓工程能力, 现已全量迁入外部通用 AI 资产仓 `dotAI` (`code-transcribe` skill/agent 与配套资源脚本), 本仓不再内嵌 `scripts/conformance/`、`docs/conformance/` 或 `packages/sweep/docs/protocol/` 语料与独立 macOS `conformance` CI 任务; 本文保留以存史。
 
 ## 上下文与问题 (Context & Problem)
 
@@ -62,13 +63,13 @@
 **关联引用**
 
 - 路径与入口形态见 [ADR 0007](0007-platform-portability.md); 零依赖约束见 [ADR 0003](0003-zero-runtime-deps.md)。
-- 套件总览与转写流程见 [protocol/README.md](../protocol/README.md)。
+- 历史套件总览 (`protocol/README.md`) 与转写双面覆盖设计 (`transcription-dual-surface.md`) 已于 2026-12-04 随工具链整体迁出至外部 `dotAI` 仓 (`code-transcribe`)。
 
 ## 补记 (API 面验收机制与套件移回仓库根, 2026-09-30)
 
-按「转写双面覆盖」设计 ([transcription-dual-surface.md](../designs/transcription-dual-surface.md)) 里的承诺, 补记如下:
+按历史「转写双面覆盖」设计 (`transcription-dual-surface.md`) 里的承诺, 补记如下:
 
-1. **双面覆盖**: 套件在 CLI 面 (现有金样本) 之外, 新增了 **API 面验收**: 按 [API harness 协议](../protocol/conformance/api-harness-protocol.md), 任意语言的实现提供一个 harness 可执行文件 (stdin 收调用指令 JSON, stdout 回结果 JSON; 含探针注册表), 验收器用 `--api-target` 参数接上它; 接法和 CLI 面的「被测命令是参数」一样, 被测对象都以参数形式传进来; 参考实现是 `scripts/conformance/api-harness.ts`; api 语料已就位 (首批 23 条, 复审清偿轮补 2 条, 现 25 条; 已登记进覆盖表)。
+1. **双面覆盖**: 套件在 CLI 面 (现有金样本) 之外, 新增了 **API 面验收**: 按 API harness 协议 (`protocol/conformance/api-harness-protocol.md`), 任意语言的实现提供一个 harness 可执行文件 (stdin 收调用指令 JSON, stdout 回结果 JSON; 含探针注册表), 验收器用 `--api-target` 参数接上它; 接法和 CLI 面的「被测命令是参数」一样, 被测对象都以参数形式传进来; 参考实现是 `scripts/conformance/api-harness.ts`; api 语料已就位 (首批 23 条, 复审清偿轮补 2 条, 现 25 条; 已登记进覆盖表)。
 2. **机制决策与排除备选**: 采纳「通用 JSON 调用协议 harness」; 排除两条: 「验收器直接 import TS」(把验收绑死在 TS 上, 和转写的目标脱节) 和「CLI 加 `--json` 模式间接验收」(属于产品功能变更, 而且验不了 CLI 不消费的 API 面)。
 3. **套件移回仓库根**: 套件从 CLI 包移回仓库根 (`scripts/conformance/` 与 `docs/sweep/protocol/` 都在根下); 判断依据是「服务对象」: 它服务两个包, 也服务未来的多语言重写, 属仓库级设施; [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) 里「随能力进 API 包」的表述, 已由它的修订指引重新裁定。
 4. **实证回退两则**: EC-04 与 BC-26 的「API 黑盒」标注, 经语料实证后各自回退 (realpath 化之后, 「只删链接」这个命题没法用黑盒方式验证; 退出码的验收归 CLI 包)。

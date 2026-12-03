@@ -14,7 +14,6 @@ linker = "hoisted"
 preload = ["./packages/cli-i18n/test-preload.ts"]
 pathIgnorePatterns = [
   "**/dist/**",
-  "scripts/conformance/mutants/**",
   "packages/create-clis/assets/**",
   "packages/create-clis/scripts/template-skeletons/**",
   "packages/codd/assets/**",
