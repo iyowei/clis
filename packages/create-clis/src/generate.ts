@@ -22,6 +22,7 @@ import {
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
+import type { Locale } from '@iyowei/cli-i18n';
 import type * as Prettier from 'prettier';
 
 import {
@@ -58,6 +59,8 @@ export interface GenerateOptions {
   original: Vocabulary;
   /** 收尾动作 (缺省 = 全部跳过) */
   hooks?: GenerateHooks;
+  /** 输出与错误消息语言 (缺省 zh, 向后兼容既有调用方) */
+  locale?: Locale;
 }
 
 export interface GenerateResult {
@@ -73,14 +76,23 @@ export interface GenerateResult {
 export class TargetRejectedError extends Error {}
 
 /** 目标目录可用性: 不存在即通过; 已存在且非空或非目录即拒绝 (无 --force, 覆盖风险远大于便利) */
-export function assertTargetAvailable(targetDir: string): void {
+export function assertTargetAvailable(
+  targetDir: string,
+  locale: Locale = 'zh',
+): void {
   if (!existsSync(targetDir)) return;
   if (!statSync(targetDir).isDirectory()) {
-    throw new TargetRejectedError(`目标路径已存在且不是目录: ${targetDir}`);
+    throw new TargetRejectedError(
+      locale === 'en'
+        ? `Target path already exists and is not a directory: ${targetDir}`
+        : `目标路径已存在且不是目录: ${targetDir}`,
+    );
   }
   if (readdirSync(targetDir).length > 0) {
     throw new TargetRejectedError(
-      `目标目录已存在且非空: ${targetDir} (不覆盖已有目录; 请换一个目录或先清空)`,
+      locale === 'en'
+        ? `Target directory already exists and is not empty: ${targetDir} (existing directories are never overwritten; choose another path or empty it first)`
+        : `目标目录已存在且非空: ${targetDir} (不覆盖已有目录; 请换一个目录或先清空)`,
     );
   }
 }
@@ -239,6 +251,7 @@ function assertNoResidual(
 async function runHooks(
   hooks: GenerateHooks,
   targetDir: string,
+  locale: Locale = 'zh',
 ): Promise<string[]> {
   const executed: string[] = [];
   if (hooks.gitInit !== undefined) {
@@ -247,7 +260,7 @@ async function runHooks(
   }
   if (hooks.install !== undefined) {
     await hooks.install(targetDir);
-    executed.push('依赖安装');
+    executed.push(locale === 'en' ? 'bun install' : '依赖安装');
   }
   return executed;
 }
@@ -275,8 +288,9 @@ export async function generateProject(
   options: GenerateOptions,
 ): Promise<GenerateResult> {
   const { templateDir, targetDir, vocabulary, tier, original } = options;
+  const locale = options.locale ?? 'zh';
 
-  assertTargetAvailable(targetDir);
+  assertTargetAvailable(targetDir, locale);
   cpSync(templateDir, targetDir, { recursive: true });
   restoreCarrierNames(targetDir);
   pruneTemplate(targetDir, removeRulesFor(tier));
@@ -284,7 +298,7 @@ export async function generateProject(
   await formatTree(targetDir);
   assertNoResidual(targetDir, vocabulary, original);
 
-  const executed = await runHooks(options.hooks ?? {}, targetDir);
+  const executed = await runHooks(options.hooks ?? {}, targetDir, locale);
   return { executed };
 }
 

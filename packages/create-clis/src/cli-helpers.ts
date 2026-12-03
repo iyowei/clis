@@ -12,7 +12,6 @@ import {
 } from '@iyowei/cli-i18n';
 import { runSelfUninstall, runSelfUpdate } from '@iyowei/cli-updater';
 
-import { TargetRejectedError } from './generate.ts';
 import { type Tier } from './tier.ts';
 
 export function nextSteps(
@@ -39,25 +38,11 @@ export function nextSteps(
   return lines.join('\n');
 }
 
-export function localizeGenerateError(error: unknown, locale: Locale): string {
-  const msg = error instanceof Error ? error.message : String(error);
-  if (locale === 'zh') return msg;
-  if (error instanceof TargetRejectedError) {
-    return msg
-      .replace(
-        /^目标目录已存在且非空:\s*/,
-        'Target directory already exists and is not empty: ',
-      )
-      .replace(
-        /\(不覆盖已有目录;\s*请换一个目录或先清空\)$/,
-        '(existing directories are never overwritten; choose another path or empty it first)',
-      )
-      .replace(
-        /^目标路径已存在且不是目录:\s*/,
-        'Target path already exists and is not a directory: ',
-      );
-  }
-  return msg;
+export function localizeGenerateError(
+  error: unknown,
+  _locale?: Locale,
+): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function stripLeadingFlags(

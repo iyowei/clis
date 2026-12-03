@@ -124,14 +124,12 @@ async function runScaffold(ctx: {
       tier,
       original: ORIGINAL,
       hooks: buildHooks(parsed, locale),
+      locale,
     });
-    const displayExecuted = executed.map((step) =>
-      step === '依赖安装' ? t(locale, '依赖安装', 'bun install') : step,
-    );
     if (wantJson) {
       process.stdout.write(
         `${JSON.stringify(
-          { ok: true, targetDir, tier, vocabulary, executed: displayExecuted },
+          { ok: true, targetDir, tier, vocabulary, executed },
           null,
           2,
         )}\n`,
@@ -142,8 +140,8 @@ async function runScaffold(ctx: {
       process.stdout.write(
         `  ${paintSgr('✓', '1;32', colors.stdout)} ${t(
           locale,
-          `收尾已执行: ${displayExecuted.join(', ')}`,
-          `Completed hooks: ${displayExecuted.join(', ')}`,
+          `收尾已执行: ${executed.join(', ')}`,
+          `Completed hooks: ${executed.join(', ')}`,
         )}\n`,
       );
     }
@@ -296,7 +294,7 @@ async function main(): Promise<number> {
   if (parsed.dir !== undefined) {
     const precheckDir = resolve(process.cwd(), parsed.dir);
     try {
-      assertTargetAvailable(precheckDir);
+      assertTargetAvailable(precheckDir, locale);
     } catch (error) {
       const message = localizeGenerateError(error, locale);
       emitErr(

@@ -141,6 +141,32 @@ describe('create-clis 英文排版与独立语言偏好', () => {
     expect(rNonEmpty.stderr).toContain('already exists and is not empty');
     expect(rNonEmpty.stderr).not.toMatch(cjkRe);
 
+    const rNonEmptyJson = spawnSync(
+      'bun',
+      [
+        CLI,
+        '--lang',
+        'en',
+        '--yes',
+        '--json',
+        '--owner',
+        'demo',
+        '--tier',
+        'core',
+        '--no-git',
+        '--no-install',
+        nonEmptyDir,
+      ],
+      { encoding: 'utf8', env: baseEnv, timeout: 20_000 },
+    );
+    expect(rNonEmptyJson.status).toBe(1);
+    expect(rNonEmptyJson.stdout).toBe('');
+    expect(rNonEmptyJson.stderr).not.toMatch(cjkRe);
+    expect(JSON.parse(rNonEmptyJson.stderr)).toMatchObject({
+      ok: false,
+      error: { code: 'TARGET_REJECTED' },
+    });
+
     // 英文收尾钩子错误零中文泄漏
     const enoent = Object.assign(new Error('not found'), { code: 'ENOENT' });
     const failingSpawner = () => ({
