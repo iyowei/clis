@@ -382,7 +382,7 @@ function defineWiringCases(runner: string, available: boolean): void {
     );
 
     test.skipIf(!available)(
-      '管道 stdin 立即 EOF: 折算取消, 提示后非零退出且无产物',
+      '管道 stdin 立即 EOF: 折算取消, 提示至 stderr 并以退出码 130 退出且无产物',
       () => {
         const { home, target } = makeCase('cancelled');
         const result = runCli(
@@ -391,8 +391,8 @@ function defineWiringCases(runner: string, available: boolean): void {
           { home, input: '' },
         );
 
-        expect(result.status).not.toBe(0);
-        expect(`${result.stdout}${result.stderr}`).toContain('已取消');
+        expect(result.status).toBe(130);
+        expect(result.stderr).toContain('已取消');
         expect(existsSync(target)).toBe(false);
       },
       TIMEOUT_MS,

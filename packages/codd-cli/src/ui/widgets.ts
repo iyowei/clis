@@ -322,11 +322,16 @@ const alertStyle = (
   return (s: string) => fg(currentTheme().labelPrimary, s, false, colorEnabled);
 };
 
-export const printAlert = (kind: 'ok' | 'warn' | 'err', msg: string): void => {
+export const printAlert = (
+  kind: 'ok' | 'warn' | 'err',
+  msg: string,
+  stream?: 'stdout' | 'stderr',
+): void => {
   const w = Math.max(12, getBoxWidth() - 6);
   const wrapped = wrapMultiline(msg, w);
-  const target = kind === 'err' ? stderr : stdout;
-  const colorEnabled = kind === 'err' ? hasStderrColor() : hasColor();
+  const useStderr = stream !== undefined ? stream === 'stderr' : kind === 'err';
+  const target = useStderr ? stderr : stdout;
+  const colorEnabled = useStderr ? hasStderrColor() : hasColor();
   const glyph = alertGlyph(kind, colorEnabled);
   const styleFn = alertStyle(kind, colorEnabled);
   target.write(`    ${glyph}  ${styleFn(wrapped[0] ?? '')}\n`);

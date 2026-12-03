@@ -257,9 +257,9 @@ const main = async (): Promise<number> => {
       if (wantJson) {
         emitCoddError(msg, true, 'CANCELLED');
       } else {
-        stdout.write('\n');
-        printAlert('warn', msg);
-        stdout.write('\n');
+        stderr.write('\n');
+        printAlert('warn', msg, 'stderr');
+        stderr.write('\n');
       }
       return 130;
     }

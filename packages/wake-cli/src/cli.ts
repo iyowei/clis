@@ -171,17 +171,17 @@ async function executeWakeFlow(params: {
     );
   } catch (error) {
     if (isWakeError(error) && error.code === 'CANCELLED') {
-      if (!opts.json) {
+      const cancelMsg = t(
+        locale,
+        '已取消等待上线 (Ctrl+C 中断)',
+        'Wait cancelled (interrupted via Ctrl+C)',
+      );
+      if (opts.json) {
+        printErr(cancelMsg, colors.stderr, err, true, 'CANCELLED');
+      } else {
         const prefix = process.stderr.isTTY === true ? '\n' : '';
         stderrWrite(
-          `\r\u001B[2K${prefix}${statusWarnLine(
-            t(
-              locale,
-              '已取消等待上线 (Ctrl+C 中断)',
-              'Wait cancelled (interrupted via Ctrl+C)',
-            ),
-            colors.stderr,
-          )}\n`,
+          `\r\u001B[2K${prefix}${statusWarnLine(cancelMsg, colors.stderr)}\n`,
         );
       }
       return 130;

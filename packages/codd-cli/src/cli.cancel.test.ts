@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const CLI_ENTRY = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
 describe('codd wizard 取消态与退出码 130', () => {
-  test('EOF 取消在 stdout 给出警示字形 `!` (无 `✕`) 并返回退出码 130', () => {
+  test('EOF 取消在 stderr 给出警示字形 `!` (无 `✕`) 并返回退出码 130', () => {
     const workDir = mkdtempSync(join(tmpdir(), 'codd-cancel-test-'));
     try {
       const res = spawnSync('bun', [CLI_ENTRY, 'wizard', '--dry-run'], {
@@ -25,10 +25,9 @@ describe('codd wizard 取消态与退出码 130', () => {
       });
 
       expect(res.status, res.stderr).toBe(130);
-      expect(res.stdout).toContain('!');
-      expect(res.stdout).toContain('已取消配置向导');
-      expect(res.stdout).not.toContain('✕');
-      expect(res.stderr.trim()).toBe('');
+      expect(res.stderr).toContain('!');
+      expect(res.stderr).toContain('已取消配置向导');
+      expect(res.stderr).not.toContain('✕');
       expect(existsSync(join(workDir, 'dist'))).toBe(false);
       expect(existsSync(join(workDir, '.codd-state'))).toBe(false);
     } finally {

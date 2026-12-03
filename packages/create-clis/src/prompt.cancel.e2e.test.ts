@@ -133,7 +133,7 @@ for (const { runner, execPath } of RUNNER_EXECS) {
       ['Ctrl+D (EOF)', '\u0004'],
     ] as const) {
       test.skipIf(execPath === null || !ptyAvailable)(
-        `交互提问按 ${label} 取消: 独立换行 + 警示终态、不落目录且退 1`,
+        `交互提问按 ${label} 取消: 独立换行 + 警示终态、不落目录且退 130`,
         async () => {
           const root = mkdtempSync(join(tmpdir(), 'create-clis-pty-'));
           tempRoots.push(root);
@@ -150,7 +150,7 @@ for (const { runner, execPath } of RUNNER_EXECS) {
             home,
           );
 
-          expect(status).toBe(1);
+          expect(status).toBe(130);
           expect(output).toContain('▍ CREATE-CLIS  新建 CLI 仓库');
           expect(output).toContain('? scope [回车跳过');
           expect(output).toContain('  ! 已取消, 未生成项目');

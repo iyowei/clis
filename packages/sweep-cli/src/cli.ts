@@ -162,6 +162,11 @@ async function sweep(
   const reportCancelled = (error: unknown): number => {
     if (isSweepErrorCode(error, 'CANCELLED')) {
       const partial = error.details?.partial;
+      let cancelMsg = t(
+        locale,
+        '已取消, 未执行任何清理',
+        'Cancelled; no cleanup performed',
+      );
       if (partial !== undefined) {
         const doneCount =
           partial.removed.length +
@@ -169,21 +174,18 @@ async function sweep(
           partial.missing.length;
         const failCount = partial.failed.length;
         if (doneCount > 0 || failCount > 0) {
-          emitCancelLine(
-            t(
-              locale,
-              `已取消清理 (中断前已完成 ${doneCount} 处 · 失败 ${failCount} 处, 其余保持未动)`,
-              `Cleanup cancelled (${doneCount} completed · ${failCount} failed; remaining untouched)`,
-            ),
-            colors.stderr,
+          cancelMsg = t(
+            locale,
+            `已取消清理 (中断前已完成 ${doneCount} 处 · 失败 ${failCount} 处, 其余保持未动)`,
+            `Cleanup cancelled (${doneCount} completed · ${failCount} failed; remaining untouched)`,
           );
-          return 130;
         }
       }
-      emitCancelLine(
-        t(locale, '已取消, 未执行任何清理', 'Cancelled; no cleanup performed'),
-        colors.stderr,
-      );
+      if (options.json) {
+        warn(cancelMsg, colors.stderr, true, 'CANCELLED');
+      } else {
+        emitCancelLine(cancelMsg, colors.stderr);
+      }
       return 130;
     }
     throw error;

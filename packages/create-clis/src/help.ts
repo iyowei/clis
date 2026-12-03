@@ -253,10 +253,12 @@ export function formatHelpText(color: boolean, locale: Locale = 'zh'): string {
       ? [
           ['0', 'green', 'Scaffolded project, help, version, or subcommand ok'],
           ['1', 'red', 'Invalid arguments, non-empty target dir, or I/O error'],
+          ['130', 'red', 'Cancelled by user (Ctrl+C / EOF)'],
         ]
       : [
           ['0', 'green', '成功 (生成项目、帮助、版本或子命令执行完成)'],
-          ['1', 'red', '失败 (参数无效、目标目录非空、取消或写入失败)'],
+          ['1', 'red', '失败 (参数无效、目标目录非空或写入失败)'],
+          ['130', 'red', '用户取消 (Ctrl+C / EOF)'],
         ];
   const sgr = createHelpStyles(color);
 

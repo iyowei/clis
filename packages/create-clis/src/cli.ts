@@ -80,11 +80,11 @@ async function runScaffold(ctx: {
     if (wantJson) {
       emitErr(cancelMsg, 'CANCELLED', true);
     } else {
-      process.stdout.write(
-        `\n  ${paintSgr('!', '1;33', colors.stdout)} ${paintSgr(cancelMsg, '33', colors.stdout)}\n`,
+      process.stderr.write(
+        `\n  ${paintSgr('!', '1;33', colors.stderr)} ${paintSgr(cancelMsg, '33', colors.stderr)}\n`,
       );
     }
-    return 1;
+    return 130;
   }
   if (outcome.state === 'error') {
     emitErr(outcome.error, 'INVALID_ARGUMENT', wantJson);
