@@ -13,7 +13,6 @@ import {
   summarizeReport,
 } from '@iyowei/sweep';
 
-import { localizeSweepReason } from './i18n-messages.ts';
 import type { RenderEntry } from './render.ts';
 
 export interface RemovalOutcome {
@@ -32,25 +31,21 @@ export function toRenderEntry(
   const notes: string[] = [];
   if (entry.action === 'trash') notes.push('[TRASH]');
   if (entry.kind === 'suspect-install-tree') {
-    const reason =
-      entry.kindReason !== undefined
-        ? localizeSweepReason(entry.kindReason, locale)
-        : '';
+    const reason = entry.kindReason ?? '';
     notes.push(
       t(locale, `疑似安装树: ${reason}`, `Suspect install tree: ${reason}`),
     );
   }
   if (entry.crossDevice !== undefined) {
-    notes.push(
-      locale === 'en'
-        ? `Cross-device mount (${entry.crossDevice})`
-        : crossDeviceNote(entry.crossDevice),
-    );
+    notes.push(crossDeviceNote(entry.crossDevice, locale));
   }
   if (entry.bytes === undefined && entry.unmeasuredReason !== undefined) {
-    const reason = localizeSweepReason(entry.unmeasuredReason, locale);
     notes.push(
-      t(locale, `体积统计失败: ${reason}`, `Size check failed: ${reason}`),
+      t(
+        locale,
+        `体积统计失败: ${entry.unmeasuredReason}`,
+        `Size check failed: ${entry.unmeasuredReason}`,
+      ),
     );
   }
   return {
@@ -78,15 +73,14 @@ export function outcomeResult(
     case 'failed':
       return {
         ok: false,
-        error: localizeSweepReason(outcome.failure.message, locale),
+        error: outcome.failure.message,
       };
     case 'skipped':
       return outcome.reason === 'unmeasured'
         ? { ok: false }
         : {
             ok: false,
-            error:
-              locale === 'en' ? `Skipped (${outcome.reason})` : entry.skipNote,
+            error: entry.skipNote,
           };
     case 'not-attempted':
       return {

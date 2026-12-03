@@ -16,6 +16,7 @@ import {
   hasSafeTargetLeaf,
   insideAnyRoot,
 } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 
 /** 常见错误码的人话映射, 未收录的码回落通用提示 */
 export const ERROR_HINTS: Record<string, string> = {
@@ -26,6 +27,14 @@ export const ERROR_HINTS: Record<string, string> = {
   EROFS: '目标位于只读文件系统',
 };
 
+const ERROR_HINTS_EN: Record<string, string> = {
+  EACCES: 'permission denied, refused to remove',
+  EPERM: 'operation not permitted',
+  EBUSY: 'target is busy',
+  ENOTEMPTY: 'directory not empty',
+  EROFS: 'target is on a read-only filesystem',
+};
+
 /** fs 错误对象的最小形态 (避免依赖 NodeJS 命名空间) */
 export interface FsError {
   code?: string;
@@ -33,13 +42,21 @@ export interface FsError {
 }
 
 /** 错误码到人话前缀 */
-export function describeCode(error: unknown): string {
+export function describeCode(error: unknown, locale?: SweepLocale): string {
   const fsError = error as FsError | null;
   const code = fsError?.code;
   if (typeof code !== 'string' || code === '') {
-    return `未知错误: ${fsError?.message ?? String(error)}`;
+    return loc(
+      locale,
+      `未知错误: ${fsError?.message ?? String(error)}`,
+      `Unknown error: ${fsError?.message ?? String(error)}`,
+    );
   }
-  return `${code}: ${ERROR_HINTS[code] ?? '删除未成功'}`;
+  const hint =
+    locale === 'en'
+      ? (ERROR_HINTS_EN[code] ?? 'removal failed')
+      : (ERROR_HINTS[code] ?? '删除未成功');
+  return `${code}: ${hint}`;
 }
 
 /** 复核阶段自身出错 (未尝试删除, 故不附「内容可能已残缺」提示) */
@@ -47,13 +64,27 @@ function describeReviewError(
   target: string,
   path: string,
   error: unknown,
+  locale?: SweepLocale,
 ): string {
-  return `安全复核未完成 (${describeCode(error)}) (目标: ${target}; 组件: ${path}; 未执行删除)`;
+  const detail = describeCode(error, locale);
+  return loc(
+    locale,
+    `安全复核未完成 (${detail}) (目标: ${target}; 组件: ${path}; 未执行删除)`,
+    `Safety re-check incomplete (${detail}) (target: ${target}; component: ${path}; not removed)`,
+  );
 }
 
 /** 复核时链上组件消失 (ENOENT) 的可读串 */
-function describeVanishedReview(target: string, path: string): string {
-  return `安全复核未完成 (ENOENT: 路径组件消失) (目标: ${target}; 组件: ${path}; 请复查目标是否仍存在; 未执行删除; 若目标确已不存在, 可忽略此条)`;
+function describeVanishedReview(
+  target: string,
+  path: string,
+  locale?: SweepLocale,
+): string {
+  return loc(
+    locale,
+    `安全复核未完成 (ENOENT: 路径组件消失) (目标: ${target}; 组件: ${path}; 请复查目标是否仍存在; 未执行删除; 若目标确已不存在, 可忽略此条)`,
+    `Safety re-check incomplete (ENOENT: path component vanished) (target: ${target}; component: ${path}; verify whether target still exists; not removed; ignore if already gone)`,
+  );
 }
 
 /** 信任根最小形态 (与 delete.ts 的 TrustRoot 同形, 避免循环依赖) */
@@ -120,21 +151,38 @@ function targetShapeViolation(
   target: string,
   style: PathStyle,
   allowGeneralTargets = false,
+  locale?: SweepLocale,
 ): string | null {
   if (target.endsWith('/') || target.endsWith('\\')) {
-    return `安全复核失败 (目标路径不得含尾分隔符): ${target}`;
+    return loc(
+      locale,
+      `安全复核失败 (目标路径不得含尾分隔符): ${target}`,
+      `Safety re-check failed (target path must not end with separator): ${target}`,
+    );
   }
   const segments =
     style.name === 'win32' ? target.split(/[\\/]+/) : target.split('/');
   if (segments.some((segment) => segment === '.' || segment === '..')) {
-    return `安全复核失败 (目标路径不得含相对段 . 或 ..): ${target}`;
+    return loc(
+      locale,
+      `安全复核失败 (目标路径不得含相对段 . 或 ..): ${target}`,
+      `Safety re-check failed (target path must not contain relative segment . or ..): ${target}`,
+    );
   }
   if (allowGeneralTargets) {
     if (!hasSafeTargetLeaf(target, style)) {
-      return `安全复核失败 (路径末段不合法): ${target}`;
+      return loc(
+        locale,
+        `安全复核失败 (路径末段不合法): ${target}`,
+        `Safety re-check failed (invalid target leaf name): ${target}`,
+      );
     }
   } else if (!hasNodeModulesLeaf(target, style)) {
-    return `安全复核失败 (路径末段不是 node_modules): ${target}`;
+    return loc(
+      locale,
+      `安全复核失败 (路径末段不是 node_modules): ${target}`,
+      `Safety re-check failed (target leaf name is not node_modules): ${target}`,
+    );
   }
   return null;
 }
@@ -193,13 +241,14 @@ async function probeChainConcurrently(
 function toReviewFailure(
   target: string,
   finding: Extract<ReviewFinding, { kind: 'vanished' | 'unverified' }>,
+  locale?: SweepLocale,
 ): ReviewFailure {
   if (finding.kind === 'vanished') {
     return {
       target,
       code: 'REVIEW_COMPONENT_VANISHED',
       errno: 'ENOENT',
-      message: describeVanishedReview(target, finding.path),
+      message: describeVanishedReview(target, finding.path, locale),
       partialRisk: false,
     };
   }
@@ -207,7 +256,7 @@ function toReviewFailure(
     target,
     code: 'REVIEW_UNVERIFIED',
     errno: (finding.error as FsError | null)?.code,
-    message: describeReviewError(target, finding.path, finding.error),
+    message: describeReviewError(target, finding.path, finding.error, locale),
     partialRisk: false,
   };
 }
@@ -225,8 +274,14 @@ export function resolveTargetRootSync(
   roots: readonly ReviewRoot[],
   style: PathStyle,
   allowGeneralTargets = false,
+  locale?: SweepLocale,
 ): SyncReviewResult {
-  const violation = targetShapeViolation(target, style, allowGeneralTargets);
+  const violation = targetShapeViolation(
+    target,
+    style,
+    allowGeneralTargets,
+    locale,
+  );
   if (violation !== null) {
     return {
       kind: 'aborted',
@@ -248,7 +303,11 @@ export function resolveTargetRootSync(
       aborted: {
         target,
         code: 'REVIEW_NOT_UNDER_ANY_ROOT',
-        message: `安全复核失败 (目标不在任何 roots 之下): ${target}`,
+        message: loc(
+          locale,
+          `安全复核失败 (目标不在任何 roots 之下): ${target}`,
+          `Safety re-check failed (target outside roots): ${target}`,
+        ),
         path: target,
       },
     };
@@ -275,6 +334,7 @@ export async function reviewPathOnDisk(
   target: string,
   root: ReviewRoot,
   style: PathStyle,
+  locale?: SweepLocale,
 ): Promise<PreRmReview> {
   const headChain = root.ancestorChain ?? rootAncestorChain(root, style);
   const tailChain = tailComponentChain(root.real, target, style);
@@ -290,18 +350,29 @@ export async function reviewPathOnDisk(
         const location =
           finding.path === root.configured
             ? root.configured
-            : `${finding.path} (根: ${root.configured})`;
+            : loc(
+                locale,
+                `${finding.path} (根: ${root.configured})`,
+                `${finding.path} (root: ${root.configured})`,
+              );
         return {
           kind: 'aborted',
           aborted: {
             target,
             code: 'REVIEW_HEAD_SYMLINK',
-            message: `安全复核失败 (根被替换为符号链接): ${location}`,
+            message: loc(
+              locale,
+              `安全复核失败 (根被替换为符号链接): ${location}`,
+              `Safety re-check failed (root replaced by symlink): ${location}`,
+            ),
             path: finding.path,
           },
         };
       }
-      return { kind: 'failed', failure: toReviewFailure(target, finding) };
+      return {
+        kind: 'failed',
+        failure: toReviewFailure(target, finding, locale),
+      };
     }
     if (finding.kind === 'unsafe') {
       return {
@@ -309,12 +380,19 @@ export async function reviewPathOnDisk(
         aborted: {
           target,
           code: 'REVIEW_COMPONENT_REPLACED',
-          message: `安全复核失败 (路径组件被替换): ${finding.path}`,
+          message: loc(
+            locale,
+            `安全复核失败 (路径组件被替换): ${finding.path}`,
+            `Safety re-check failed (path component replaced): ${finding.path}`,
+          ),
           path: finding.path,
         },
       };
     }
-    return { kind: 'failed', failure: toReviewFailure(target, finding) };
+    return {
+      kind: 'failed',
+      failure: toReviewFailure(target, finding, locale),
+    };
   }
 
   return { kind: 'ok' };

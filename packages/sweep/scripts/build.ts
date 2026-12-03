@@ -9,7 +9,7 @@
  * - Input: `src/index.ts` + `tsconfig.build.json` + git HEAD/status
  * - 流程: 1. 清 `dist/` -> 2. `bun build` 出 `dist/index.js` -> 3. `tsc` 出 `.d.ts` -> 3.5 删 14 个内部 `.d.ts`
  *   -> 4. 改写三种 `.ts` specifier 为 `.js` 并校验零内部模块泄漏 -> 5. 算 `index.js` sha256 写 `dist/manifest.json`
- * - Output: 仅含 `index.js`、`manifest.json` 与 18 个公开 `.d.ts` 的纯净 `dist/` 目录 (任一步失败即非零退出)
+ * - Output: 仅含 `index.js`、`manifest.json` 与 19 个公开 `.d.ts` 的纯净 `dist/` 目录 (任一步失败即非零退出)
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

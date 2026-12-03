@@ -10,7 +10,6 @@ import {
 } from '@iyowei/cli-updater';
 import type { SweepPlan, SweepReport, SweepSummary } from '@iyowei/sweep';
 
-import { localizePlanTrailer, localizeSweepReason } from './i18n-messages.ts';
 import { abortedUnattemptedCount, toExecuteEntry } from './outcome.ts';
 import { neutralLine, render, sanitizeOutputLine } from './render.ts';
 
@@ -107,7 +106,7 @@ export function emitSweepRunOutcome(ctx: {
             message: msg,
             rejected: rejected.map((item) => ({
               target: item.target,
-              message: localizeSweepReason(item.message, locale),
+              message: item.message,
             })),
           },
         })}\n`,
@@ -116,16 +115,15 @@ export function emitSweepRunOutcome(ctx: {
     }
     warn(msg);
     for (const item of rejected) {
-      const reason = localizeSweepReason(item.message, locale);
       process.stderr.write(
-        `${neutralLine(sanitizeOutputLine(`${item.target} (${reason})`), stderrColor)}\n`,
+        `${neutralLine(sanitizeOutputLine(`${item.target} (${item.message})`), stderrColor)}\n`,
       );
     }
     return 1;
   }
 
   if (json) {
-    print(formatSweepRunJson(report, summary, collectedWarnings, locale));
+    print(formatSweepRunJson(report, summary, collectedWarnings));
     return summary.failed === 0 && summary.unprocessed === 0 && !summary.aborted
       ? 0
       : 1;
@@ -141,14 +139,14 @@ export function emitSweepRunOutcome(ctx: {
       releasedBytes: report.releasedBytes,
       notes,
       runtime,
-      trailer: localizePlanTrailer(report.plan.trailer, locale),
+      trailer: report.plan.trailer,
       locale,
     }),
   );
 
   if (report.removal?.aborted !== undefined) {
     const unattempted = abortedUnattemptedCount(report, summary);
-    const reason = localizeSweepReason(report.removal.aborted.message, locale);
+    const reason = report.removal.aborted.message;
     warn(t(locale, `整批中止: ${reason}`, `Batch aborted: ${reason}`));
     process.stderr.write(
       `${neutralLine(
@@ -170,7 +168,6 @@ export function emitSweepRunOutcome(ctx: {
 export function formatSweepPlanJson(
   plan: SweepPlan,
   warnings: readonly string[],
-  locale: Locale,
 ): string {
   const totalBytes = plan.entries.reduce(
     (sum, entry) => sum + (entry.bytes ?? 0),
@@ -188,19 +185,18 @@ export function formatSweepPlanJson(
         root: e.root,
         action: e.action,
         kind: e.kind,
-        ...(e.kindReason !== undefined
-          ? { kindReason: localizeSweepReason(e.kindReason, locale) }
-          : {}),
+        ...(e.kindReason !== undefined ? { kindReason: e.kindReason } : {}),
         bytes: e.bytes ?? null,
         ...(e.unmeasuredReason !== undefined
-          ? {
-              unmeasuredReason: localizeSweepReason(e.unmeasuredReason, locale),
-            }
+          ? { unmeasuredReason: e.unmeasuredReason }
           : {}),
         ...(e.crossDevice !== undefined ? { crossDevice: e.crossDevice } : {}),
         inBatch: e.inBatch,
+        ...(e.skipReason !== undefined ? { skipReason: e.skipReason } : {}),
+        ...(e.skipNote !== undefined ? { skipNote: e.skipNote } : {}),
       })),
-      trailer: localizePlanTrailer(plan.trailer, locale) ?? [],
+      skipped: plan.skipped,
+      trailer: plan.trailer ?? [],
       warnings,
     },
     null,
@@ -212,7 +208,6 @@ export function formatSweepRunJson(
   report: SweepReport,
   summary: SweepSummary,
   warnings: readonly string[],
-  locale: Locale,
 ): string {
   return JSON.stringify(
     {
@@ -230,15 +225,7 @@ export function formatSweepRunJson(
         outcome: e.outcome,
       })),
       ...(report.removal?.aborted !== undefined
-        ? {
-            aborted: {
-              ...report.removal.aborted,
-              message: localizeSweepReason(
-                report.removal.aborted.message,
-                locale,
-              ),
-            },
-          }
+        ? { aborted: report.removal.aborted }
         : {}),
       warnings,
     },

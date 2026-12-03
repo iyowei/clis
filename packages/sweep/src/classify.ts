@@ -10,6 +10,7 @@ import { homedir } from 'node:os';
 
 import { DEFAULT_EXCLUDE } from './config.ts';
 import { type PathStyle, nativeStyle } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 
 /** 大小写折叠: 仅 win32 生效 (与 guard / render 的折叠约定同源, 保证三处对同一 PathStyle 的解读一致) */
 const fold = (text: string, style: PathStyle): string =>
@@ -41,6 +42,8 @@ export interface ClassifyOptions {
   style?: PathStyle;
   /** 家目录 (判定「位于家目录下的隐藏目录」用); 缺省 os.homedir(), 显式传 null 关闭该判定 */
   home?: string | null;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /**
@@ -69,6 +72,7 @@ export function classifyTarget(
 ): Classification {
   const style = options.style ?? nativeStyle();
   const homeOption = options.home === undefined ? homedir() : options.home;
+  const locale = options.locale;
 
   const normalizedTarget = style.ops.normalize(target);
   const parts = (
@@ -95,7 +99,11 @@ export function classifyTarget(
     if (INSTALL_TREE_SEGMENTS.has(lower))
       return {
         kind: 'suspect-install-tree',
-        reason: `位于 ${segment} 安装树目录`,
+        reason: loc(
+          locale,
+          `位于 ${segment} 安装树目录`,
+          `inside ${segment} install tree`,
+        ),
       };
   }
 
@@ -103,7 +111,11 @@ export function classifyTarget(
   if (parent !== undefined && parent.toLowerCase() === 'lib')
     return {
       kind: 'suspect-install-tree',
-      reason: '父目录为 lib, 形如版本管理器的 node 安装树',
+      reason: loc(
+        locale,
+        '父目录为 lib, 形如版本管理器的 node 安装树',
+        'parent is lib/ (looks like a version-managed Node install tree)',
+      ),
     };
 
   // 家目录下的隐藏目录: 取相对家目录的首段, 排除上溯 (..) 与跨盘绝对路径 (两者均说明目标不在家目录内)
@@ -125,7 +137,11 @@ export function classifyTarget(
     )
       return {
         kind: 'suspect-install-tree',
-        reason: `位于 ${first} (家目录下的隐藏目录)`,
+        reason: loc(
+          locale,
+          `位于 ${first} (家目录下的隐藏目录)`,
+          `inside ${first} (hidden directory under home)`,
+        ),
       };
   }
 

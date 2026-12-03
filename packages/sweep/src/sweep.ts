@@ -19,6 +19,7 @@ import {
   findCrossDeviceTargets,
   validateTargets,
 } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import { matchesAnyActivePresetLeaf } from './presets.ts';
 import { matchesAnyRuleLeaf } from './rules.ts';
 import { createScanner } from './scan.ts';
@@ -53,8 +54,16 @@ type ProgressSink = ((event: SweepProgressEvent) => void) | undefined;
 // 阶段推进 (phase 事件与取消边界检查)
 
 /** 阶段边界检查点的取消错误 (phase 取即将进入的阶段: 该阶段未完成) */
-const cancelledAt = (phase: SweepPhase): SweepError =>
-  new SweepError('CANCELLED', `清理在 ${phase} 阶段被取消`, { phase });
+const cancelledAt = (phase: SweepPhase, locale?: SweepLocale): SweepError =>
+  new SweepError(
+    'CANCELLED',
+    loc(
+      locale,
+      `清理在 ${phase} 阶段被取消`,
+      `Sweep cancelled during ${phase} phase`,
+    ),
+    { phase },
+  );
 
 /**
  * 阶段包装: 入口补一次取消检查 (§4.2 编排层「阶段切换处补一次」), 发 start 事件,
@@ -65,9 +74,10 @@ async function withPhase<T>(
   phase: SweepPhase,
   emit: ProgressSink,
   signal: AbortSignal | undefined,
+  locale: SweepLocale,
   work: () => T | Promise<T>,
 ): Promise<T> {
-  if (signal?.aborted) throw cancelledAt(phase);
+  if (signal?.aborted) throw cancelledAt(phase, locale);
   const startedAt = Date.now();
   emit?.({ kind: 'phase', phase, status: 'start' });
   const value = await work();
@@ -120,9 +130,10 @@ async function executePlan(
   hooks: RuntimeHooks = {},
 ): Promise<SweepPlan> {
   const emit = options?.onProgress;
+  const locale = options?.locale ?? resolved.locale;
   const roots = [...resolved.roots];
 
-  const scanResult = await withPhase('scan', emit, signal, async () => {
+  const scanResult = await withPhase('scan', emit, signal, locale, async () => {
     const result = await createScanner().scan({
       roots: [...roots],
       exclude: [...resolved.exclude],
@@ -134,6 +145,7 @@ async function executePlan(
       excludeExplicit: resolved.excludeExplicit,
       nowMs: hooks.nowMs,
       signal,
+      locale,
       onProgress: (event) => emit?.(event),
     });
     // 告警在阶段内逐条发出 (扫描段在前, 供面板在体积统计开始前就看到环境问题)
@@ -143,43 +155,62 @@ async function executePlan(
 
   const targets = scanResult.hits.map((hit) => hit.target);
 
-  const sizeResult = await withPhase('measure', emit, signal, async () => {
-    const result = await createSizer().measure(targets, {
-      signal,
-      onProgress: (event) => {
-        // gone (测量时已不存在) 不进编排事件面: 它不在计划任何桶里 (BC-13),
-        // 信号由 SIZE_TARGET_VANISHED 告警承载 (见文件头「实现时落定的细节」)
-        if (event.kind === 'gone') return;
-        emit?.(event);
-      },
-    });
-    for (const warning of result.warnings) emit?.({ kind: 'warning', warning });
-    return result;
-  });
-
-  const classifications = await withPhase('classify', emit, signal, () =>
-    scanResult.hits.map((hit) => {
-      const isNodePreset =
-        hit.source === undefined ||
-        (hit.source.kind === 'preset' && hit.source.name === 'node');
-      if (!isNodePreset) return { kind: 'project' } satisfies Classification;
-      return classifyTarget(hit.target, {
-        home: resolved.home,
-        style: resolved.style,
+  const sizeResult = await withPhase(
+    'measure',
+    emit,
+    signal,
+    locale,
+    async () => {
+      const result = await createSizer().measure(targets, {
+        signal,
+        locale,
+        onProgress: (event) => {
+          // gone (测量时已不存在) 不进编排事件面: 它不在计划任何桶里 (BC-13),
+          // 信号由 SIZE_TARGET_VANISHED 告警承载 (见文件头「实现时落定的细节」)
+          if (event.kind === 'gone') return;
+          emit?.(event);
+        },
       });
-    }),
+      for (const warning of result.warnings)
+        emit?.({ kind: 'warning', warning });
+      return result;
+    },
   );
 
-  const crossDevice = await withPhase('device', emit, signal, async () =>
-    crossDeviceIndex(
-      await findCrossDeviceTargets(targets, {
-        roots,
-        style: resolved.style,
+  const classifications = await withPhase(
+    'classify',
+    emit,
+    signal,
+    locale,
+    () =>
+      scanResult.hits.map((hit) => {
+        const isNodePreset =
+          hit.source === undefined ||
+          (hit.source.kind === 'preset' && hit.source.name === 'node');
+        if (!isNodePreset) return { kind: 'project' } satisfies Classification;
+        return classifyTarget(hit.target, {
+          home: resolved.home,
+          style: resolved.style,
+          locale,
+        });
       }),
-    ),
   );
 
-  return withPhase('plan', emit, signal, () => {
+  const crossDevice = await withPhase(
+    'device',
+    emit,
+    signal,
+    locale,
+    async () =>
+      crossDeviceIndex(
+        await findCrossDeviceTargets(targets, {
+          roots,
+          style: resolved.style,
+        }),
+      ),
+  );
+
+  return withPhase('plan', emit, signal, locale, () => {
     const policy = resolved.policy;
     const bytesOf = new Map(
       sizeResult.entries.map((entry): [string, number] => [
@@ -220,7 +251,7 @@ async function executePlan(
     const batch = deletionBatch(candidates, crossDevice, policy);
     // 跳过集册与批次同源同判定 (skip.ts 单源): skipped 与其 note 直接取集册产物,
     // 保证 SweepEntry.skipNote 与 plan.skipped[].note 恒等 (契约见 types.ts)
-    const book = collectSkips(candidates, crossDevice, policy);
+    const book = collectSkips(candidates, crossDevice, policy, locale);
     const noteOf = new Map(
       book.entries.map((item): [string, string] => [item.target, item.note]),
     );
@@ -379,6 +410,7 @@ async function executeRun(
   hooks: RuntimeHooks = {},
 ): Promise<SweepReport> {
   const emit = options?.onProgress;
+  const locale = options?.locale ?? resolved.locale;
   const startedAt = Date.now();
   const plan = await executePlan(resolved, options, signal, hooks);
 
@@ -409,7 +441,7 @@ async function executeRun(
     const allowedLeaf = (leaf: string): boolean =>
       matchesAnyActivePresetLeaf(leaf, resolved.presets) ||
       matchesAnyRuleLeaf(leaf, resolved.rules);
-    const raw = await withPhase('validate', emit, signal, () =>
+    const raw = await withPhase('validate', emit, signal, locale, () =>
       validateTargets(face, {
         roots: [...resolved.roots],
         home: resolved.home,
@@ -417,6 +449,7 @@ async function executeRun(
         signal,
         allowGeneralTargets: true,
         allowedLeaf,
+        locale,
       }),
     );
     // 陈旧容忍: 摘出的已消失目标单列 stale (窄例外见 splitStaleRejections);
@@ -443,7 +476,7 @@ async function executeRun(
         if (act !== undefined) actionByReal.set(real, act);
       }
 
-      removal = await withPhase('remove', emit, signal, async () =>
+      removal = await withPhase('remove', emit, signal, locale, async () =>
         removeTargets(raw.accepted, {
           roots: await toTrustRoots([...resolved.roots]),
           style: resolved.style,
@@ -451,6 +484,7 @@ async function executeRun(
           actions: actionByReal,
           allowGeneralTargets: true,
           trashDeps: hooks.trashDeps,
+          locale,
           onProgress: (event) => {
             // removed / trashed / missing 在编排事件面合并为一条 removed (outcome 区分); failed / aborted 同形透传
             if (

@@ -5,6 +5,8 @@
  * 红线: 不属于公开 API 面 (已在 tsconfig.build.json 与 scripts/build.ts 中排除出发行 .d.ts)。
  */
 import type { UnmeasuredCode } from './codes.ts';
+import { type SweepLocale, loc } from './locale.ts';
+import type { SweepWarning } from './types.ts';
 
 /**
  * 剥 stderr 行首的程序名前缀: 形态随实现与版本而异 (`du:` / `gdu:` /
@@ -18,33 +20,40 @@ export type DuFailure =
   | { missing: true; reason: string }
   | { missing: false; code: UnmeasuredCode; reason: string };
 
-/** 把 du 的英文错误短语转成中文人话原因与未测到码; 未知短语保留原文便于诊断 (已剥离 `du:` 前缀) */
-export function describeDuFailure(detail: string): DuFailure {
+/** 把 du 的英文错误短语转成对应语言人话原因与未测到码; 未知短语保留原文便于诊断 (已剥离 `du:` 前缀) */
+export function describeDuFailure(
+  detail: string,
+  locale?: SweepLocale,
+): DuFailure {
   if (/no such file or directory/i.test(detail))
-    return { missing: true, reason: '不存在' };
+    return { missing: true, reason: loc(locale, '不存在', 'does not exist') };
   if (/permission denied/i.test(detail))
     return {
       missing: false,
       code: 'SIZE_UNMEASURED_PERMISSION',
-      reason: '权限不足, 无法读取',
+      reason: loc(locale, '权限不足, 无法读取', 'permission denied'),
     };
   if (/not a directory/i.test(detail))
     return {
       missing: false,
       code: 'SIZE_UNMEASURED_NOT_DIR',
-      reason: '不是目录',
+      reason: loc(locale, '不是目录', 'not a directory'),
     };
   if (/too many levels of symbolic links/i.test(detail)) {
     return {
       missing: false,
       code: 'SIZE_UNMEASURED_LOOP',
-      reason: '符号链接层级过深',
+      reason: loc(
+        locale,
+        '符号链接层级过深',
+        'too many levels of symbolic links',
+      ),
     };
   }
   return {
     missing: false,
     code: 'SIZE_UNMEASURED_OTHER',
-    reason: `读取失败 (${detail})`,
+    reason: loc(locale, `读取失败 (${detail})`, `read failed (${detail})`),
   };
 }
 
@@ -280,10 +289,148 @@ export function assessDuOutput(
 }
 
 /** 一致性判定失败的形态归类 (人话短语; 只述形态, 不含路径) */
-export function describeDuAnomaly(assessment: DuOutputAssessment): string {
+export function describeDuAnomaly(
+  assessment: DuOutputAssessment,
+  locale?: SweepLocale,
+): string {
   const shapes: string[] = [];
-  if (assessment.duplicated) shapes.push('同一路径多行');
-  if (assessment.unexpected) shapes.push('含输入之外的路径');
-  if (shapes.length === 0) shapes.push('行数与输入不符');
+  if (assessment.duplicated) {
+    shapes.push(loc(locale, '同一路径多行', 'duplicate lines for same path'));
+  }
+  if (assessment.unexpected) {
+    shapes.push(
+      loc(locale, '含输入之外的路径', 'contains paths outside input'),
+    );
+  }
+  if (shapes.length === 0) {
+    shapes.push(loc(locale, '行数与输入不符', 'line count mismatches input'));
+  }
   return shapes.join(' / ');
+}
+
+export function formatDuUnavailableWarning(
+  spawnError: Error | null,
+  signal: NodeJS.Signals | null,
+  count: number,
+  locale?: SweepLocale,
+): string {
+  if (spawnError !== null) {
+    return loc(
+      locale,
+      `du 执行失败 (${spawnError.message}): 本批 ${count} 个目标的体积均未采信`,
+      `du execution failed (${spawnError.message}): skipped size for ${count} target(s) in batch`,
+    );
+  }
+  return loc(
+    locale,
+    `du 被信号 ${signal} 中止: 本批 ${count} 个目标的体积均未采信`,
+    `du terminated by signal ${signal}: skipped size for ${count} target(s) in batch`,
+  );
+}
+
+export function formatDuMismatchWarning(
+  assessment: DuOutputAssessment,
+  count: number,
+  locale?: SweepLocale,
+): string {
+  const anomaly = describeDuAnomaly(assessment, locale);
+  return loc(
+    locale,
+    `du 输出与输入集合不符 (${anomaly}): 本批 ${count} 个目标的体积均未采信`,
+    `du output mismatched input (${anomaly}): skipped size for ${count} target(s) in batch`,
+  );
+}
+
+export function formatSizeFailedWarning(
+  reason: string,
+  path: string,
+  locale?: SweepLocale,
+): string {
+  return loc(
+    locale,
+    `体积统计失败 (${reason}): ${path}`,
+    `Size check failed (${reason}): ${path}`,
+  );
+}
+
+export function formatDuUnattributedWarning(
+  detail: string,
+  locale?: SweepLocale,
+): string {
+  return loc(
+    locale,
+    `体积统计失败 (未归因): ${detail}`,
+    `Size check failed (unattributed): ${detail}`,
+  );
+}
+
+export const duUnparseableReason = (locale?: SweepLocale): string =>
+  loc(locale, '输出不可解析', 'unparseable output');
+
+export const duControlCharReason = (locale?: SweepLocale): string =>
+  loc(locale, '路径含控制字符', 'path contains control characters');
+
+export const duUnavailableReason = (locale?: SweepLocale): string =>
+  loc(locale, 'du 候选不可用', 'du unavailable');
+
+export const duUnavailableBanner = (locale?: SweepLocale): string =>
+  loc(
+    locale,
+    'du 候选不可用: /usr/bin/du 与 /bin/du 均不存在, 本候选跳过体积统计',
+    'du unavailable: neither /usr/bin/du nor /bin/du exists; skipped size measurement',
+  );
+
+export const sizeCancelledMessage = (
+  scope: 'batch' | 'target',
+  locale?: SweepLocale,
+): string =>
+  scope === 'batch'
+    ? loc(
+        locale,
+        '体积统计在批量统计前被取消',
+        'Size measurement cancelled before batch run',
+      )
+    : loc(
+        locale,
+        '体积统计在逐目标检查点被取消',
+        'Size measurement cancelled at per-target checkpoint',
+      );
+
+/** 解析单批 du stderr: 归因到批内失败表或推入非致命告警 */
+export function collectDuStderrFailures(
+  stderr: string,
+  batchSet: ReadonlySet<string>,
+  warnings: SweepWarning[],
+  locale?: SweepLocale,
+): Map<string, DuFailure> {
+  const batchFailures = new Map<string, DuFailure>();
+  for (const line of stderr.split('\n')) {
+    if (line.trim() === '') continue;
+    const errorLine = parseDuErrorLine(line);
+    if (errorLine === null) {
+      warnings.push({
+        code: 'SIZE_DU_LINE_UNATTRIBUTED',
+        message: formatDuUnattributedWarning(
+          line.replace(PROG_PREFIX_RE, '').trim(),
+          locale,
+        ),
+      });
+      continue;
+    }
+    const failure = describeDuFailure(errorLine.detail, locale);
+    if (!batchSet.has(errorLine.path)) {
+      warnings.push({
+        code: 'SIZE_SUBPATH_FAILED',
+        message: formatSizeFailedWarning(
+          failure.reason,
+          errorLine.path,
+          locale,
+        ),
+        path: errorLine.path,
+      });
+      continue;
+    }
+    batchFailures.set(errorLine.path, failure);
+  }
+  return batchFailures;
 }

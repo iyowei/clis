@@ -12,6 +12,7 @@ import { posix, win32 } from 'node:path';
 
 import { parseV2ConfigObject } from './config-validate.ts';
 import { SweepError } from './errors.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import { type PresetsMap, createDefaultPresets } from './presets.ts';
 import type { CustomRule } from './rules.ts';
 
@@ -225,6 +226,8 @@ export function createDefaultConfig(options?: {
 export interface LoadConfigOptions {
   /** 省略 roots 时的默认家目录 (测试可注入) */
   homedir?: string;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export type LoadConfigResult =
@@ -246,6 +249,7 @@ export async function loadConfig(
   path: string,
   options: LoadConfigOptions = {},
 ): Promise<LoadConfigResult> {
+  const locale = options.locale;
   let raw: string;
   try {
     raw = await readFile(path, 'utf8');
@@ -254,7 +258,11 @@ export async function loadConfig(
     if (code === 'ENOENT') return { state: 'absent' };
     throw new SweepError(
       'CONFIG_READ_FAILED',
-      `配置读取失败 (${path}): ${(error as Error).message}`,
+      loc(
+        locale,
+        `配置读取失败 (${path}): ${(error as Error).message}`,
+        `Failed to read configuration (${path}): ${(error as Error).message}`,
+      ),
       { path, ...(typeof code === 'string' ? { errno: code } : {}) },
       { cause: error },
     );
@@ -266,7 +274,11 @@ export async function loadConfig(
   } catch (error) {
     throw new SweepError(
       'CONFIG_CORRUPT_JSON',
-      `配置损坏 (${path}): 不是合法 JSON (${(error as Error).message})`,
+      loc(
+        locale,
+        `配置损坏 (${path}): 不是合法 JSON (${(error as Error).message})`,
+        `Corrupt configuration (${path}): invalid JSON (${(error as Error).message})`,
+      ),
       { path },
       { cause: error },
     );
@@ -277,7 +289,11 @@ export async function loadConfig(
     if (version === undefined || version === 1) {
       throw new SweepError(
         'CONFIG_NEEDS_MIGRATION',
-        `配置 (${path}) 为旧版 v1 格式, 需要迁移到 v2 (运行 sweep migrate 或直接运行 sweep 触发自动迁移)`,
+        loc(
+          locale,
+          `配置 (${path}) 为旧版 v1 格式, 需要迁移到 v2 (运行 sweep migrate 或直接运行 sweep 触发自动迁移)`,
+          `Configuration (${path}) uses legacy v1 format and needs migration to v2 (run 'sweep migrate' or 'sweep' to auto-migrate)`,
+        ),
         { path, version: 1 },
       );
     }
@@ -288,18 +304,31 @@ export async function loadConfig(
     ) {
       throw new SweepError(
         'CONFIG_NEEDS_MIGRATION',
-        `配置 (${path}) 版本为 v${version}, 低于当前版本 v2`,
+        loc(
+          locale,
+          `配置 (${path}) 版本为 v${version}, 低于当前版本 v2`,
+          `Configuration (${path}) is v${version}, older than supported v2`,
+        ),
         { path, version },
       );
     }
   }
 
   const defaultRoot = resolveDefaultRoot(options.homedir);
-  const parsed = parseV2ConfigObject(data, defaultRoot, DEFAULT_EXCLUDE);
+  const parsed = parseV2ConfigObject(
+    data,
+    defaultRoot,
+    DEFAULT_EXCLUDE,
+    locale,
+  );
   if (!parsed.ok) {
     throw new SweepError(
       'CONFIG_CORRUPT_SHAPE',
-      `配置损坏 (${path}): ${parsed.failure.message}`,
+      loc(
+        locale,
+        `配置损坏 (${path}): ${parsed.failure.message}`,
+        `Corrupt configuration (${path}): ${parsed.failure.message}`,
+      ),
       { path, field: parsed.failure.field },
     );
   }
@@ -319,7 +348,11 @@ export async function loadResolvedConfig(
   if (result.state === 'absent' && resolved.source !== 'platform-default') {
     throw new SweepError(
       'CONFIG_ABSENT',
-      `配置不存在 (${resolved.path}), 请检查路径`,
+      loc(
+        options.locale,
+        `配置不存在 (${resolved.path}), 请检查路径`,
+        `Configuration not found (${resolved.path}); please check the path`,
+      ),
       { path: resolved.path, source: resolved.source },
     );
   }

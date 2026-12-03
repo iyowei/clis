@@ -20,6 +20,7 @@ import {
 import { homedir as osHomedir } from 'node:os';
 import { join, win32 } from 'node:path';
 
+import { type SweepLocale, loc } from './locale.ts';
 import {
   encodeXdgTrashPath as encodeXdgTrashPathImpl,
   formatTrashDeletionDate as formatTrashDeletionDateImpl,
@@ -95,6 +96,8 @@ export interface TrashDeps {
   rename?: typeof fsRename;
   unlink?: typeof fsUnlink;
   getuid?: () => number;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export const defaultExecFile: TrashExecFn = (file, args, env) =>
@@ -137,12 +140,17 @@ function failTrash(
   target: string,
   detail: string,
   errno?: string,
+  locale?: SweepLocale,
 ): TrashOutcome {
   return {
     ok: false,
     target,
     code: 'TRASH_FAILED',
-    message: `移入回收站失败 (${detail}) (目标: ${target}; 已保留原文件, 未执行永久删除)`,
+    message: loc(
+      locale,
+      `移入回收站失败 (${detail}) (目标: ${target}; 已保留原文件, 未执行永久删除)`,
+      `Failed to move to trash (${detail}) (target: ${target}; original kept, permanent delete refused)`,
+    ),
     ...(typeof errno === 'string' && errno !== '' ? { errno } : {}),
   };
 }
@@ -150,14 +158,26 @@ function failTrash(
 /** macOS: 优先 `/usr/bin/trash -s`, 旧系统缺失时降级 `/usr/bin/osascript` 通知 Finder (argv 传参防注入) */
 async function trashMacos(
   target: string,
-  deps: Required<Pick<TrashDeps, 'existsSync' | 'execFile' | 'lstat'>>,
+  deps: Required<Pick<TrashDeps, 'existsSync' | 'execFile' | 'lstat'>> & {
+    locale?: SweepLocale;
+  },
 ): Promise<TrashOutcome> {
+  const { locale } = deps;
   try {
     await deps.lstat(target);
   } catch (error) {
     const rawCode = (error as { code?: unknown }).code;
     const code = typeof rawCode === 'string' ? rawCode : undefined;
-    return failTrash(target, `目标不可访问 (${code ?? 'UNKNOWN'})`, code);
+    return failTrash(
+      target,
+      loc(
+        locale,
+        `目标不可访问 (${code ?? 'UNKNOWN'})`,
+        `target inaccessible (${code ?? 'UNKNOWN'})`,
+      ),
+      code,
+      locale,
+    );
   }
 
   if (deps.existsSync(MACOS_TRASH_BIN)) {
@@ -166,15 +186,31 @@ async function trashMacos(
       return { ok: true, target, backend: 'macos-trash' };
     }
     const reason =
-      res.stderr.trim() || res.error?.message || `退出码 ${String(res.code)}`;
-    return failTrash(target, `/usr/bin/trash: ${reason}`, res.error?.code);
+      res.stderr.trim() ||
+      res.error?.message ||
+      loc(
+        locale,
+        `退出码 ${String(res.code)}`,
+        `exit code ${String(res.code)}`,
+      );
+    return failTrash(
+      target,
+      `/usr/bin/trash: ${reason}`,
+      res.error?.code,
+      locale,
+    );
   }
 
   if (!deps.existsSync(MACOS_OSASCRIPT_BIN)) {
     return failTrash(
       target,
-      '系统缺少 /usr/bin/trash 与 /usr/bin/osascript 回收站通道',
+      loc(
+        locale,
+        '系统缺少 /usr/bin/trash 与 /usr/bin/osascript 回收站通道',
+        'system lacks both /usr/bin/trash and /usr/bin/osascript trash backends',
+      ),
       'ENOENT',
+      locale,
     );
   }
 
@@ -192,8 +228,15 @@ async function trashMacos(
     return { ok: true, target, backend: 'macos-osascript' };
   }
   const reason =
-    res.stderr.trim() || res.error?.message || `退出码 ${String(res.code)}`;
-  return failTrash(target, `osascript Finder: ${reason}`, res.error?.code);
+    res.stderr.trim() ||
+    res.error?.message ||
+    loc(locale, `退出码 ${String(res.code)}`, `exit code ${String(res.code)}`);
+  return failTrash(
+    target,
+    `osascript Finder: ${reason}`,
+    res.error?.code,
+    locale,
+  );
 }
 
 interface Win32EntryPlan {
@@ -209,15 +252,22 @@ interface Win32EntryPlan {
  */
 async function planWindowsTrashTree(
   rootTarget: string,
-  deps: Required<Pick<TrashDeps, 'lstat' | 'readdir'>>,
+  deps: Required<Pick<TrashDeps, 'lstat' | 'readdir'>> & {
+    locale?: SweepLocale;
+  },
 ): Promise<
   | { ok: true; isDir: boolean; entries: Win32EntryPlan[] }
   | { ok: false; detail: string; errno?: string }
 > {
+  const { locale } = deps;
   if (rootTarget.length >= WIN32_TRASH_MAX_PATH) {
     return {
       ok: false,
-      detail: `路径长度 ${rootTarget.length} 达到或超过 Windows 回收站 ${WIN32_TRASH_MAX_PATH} 字符限制`,
+      detail: loc(
+        locale,
+        `路径长度 ${rootTarget.length} 达到或超过 Windows 回收站 ${WIN32_TRASH_MAX_PATH} 字符限制`,
+        `path length ${rootTarget.length} reaches or exceeds Windows Recycle Bin ${WIN32_TRASH_MAX_PATH}-character limit`,
+      ),
       errno: 'ENAMETOOLONG',
     };
   }
@@ -229,7 +279,11 @@ async function planWindowsTrashTree(
     const code = (error as { code?: string }).code;
     return {
       ok: false,
-      detail: `目标不可访问 (${code ?? 'UNKNOWN'})`,
+      detail: loc(
+        locale,
+        `目标不可访问 (${code ?? 'UNKNOWN'})`,
+        `target inaccessible (${code ?? 'UNKNOWN'})`,
+      ),
       errno: code,
     };
   }
@@ -265,7 +319,11 @@ async function planWindowsTrashTree(
       if (childPath.length >= WIN32_TRASH_MAX_PATH) {
         return {
           ok: false,
-          detail: `深层子路径长度 ${childPath.length} 达到或超过 Windows 回收站 ${WIN32_TRASH_MAX_PATH} 字符限制 (${childPath})`,
+          detail: loc(
+            locale,
+            `深层子路径长度 ${childPath.length} 达到或超过 Windows 回收站 ${WIN32_TRASH_MAX_PATH} 字符限制 (${childPath})`,
+            `nested path length ${childPath.length} reaches or exceeds Windows Recycle Bin ${WIN32_TRASH_MAX_PATH}-character limit (${childPath})`,
+          ),
           errno: 'ENAMETOOLONG',
         };
       }
@@ -340,19 +398,25 @@ async function trashWindows(
       TrashDeps,
       'env' | 'existsSync' | 'execFile' | 'lstat' | 'readdir' | 'chmod'
     >
-  >,
+  > & { locale?: SweepLocale },
 ): Promise<TrashOutcome> {
+  const { locale } = deps;
   const planned = await planWindowsTrashTree(target, deps);
   if (!planned.ok) {
-    return failTrash(target, planned.detail, planned.errno);
+    return failTrash(target, planned.detail, planned.errno, locale);
   }
 
   const psBin = resolveWindowsPowerShell(deps.env, deps.existsSync);
   if (psBin === null) {
     return failTrash(
       target,
-      '未找到系统 Windows PowerShell 回收站通道',
+      loc(
+        locale,
+        '未找到系统 Windows PowerShell 回收站通道',
+        'Windows PowerShell trash backend not found',
+      ),
       'ENOENT',
+      locale,
     );
   }
 
@@ -378,8 +442,19 @@ async function trashWindows(
     await deps.chmod(rec.path, rec.originalMode).catch(() => {});
   }
   const reason =
-    res.stderr.trim() || res.error?.message || `退出码 ${String(res.code)}`;
-  return failTrash(target, `PowerShell 回收站: ${reason}`, res.error?.code);
+    res.stderr.trim() ||
+    res.error?.message ||
+    loc(locale, `退出码 ${String(res.code)}`, `exit code ${String(res.code)}`);
+  return failTrash(
+    target,
+    loc(
+      locale,
+      `PowerShell 回收站: ${reason}`,
+      `PowerShell Recycle Bin: ${reason}`,
+    ),
+    res.error?.code,
+    locale,
+  );
 }
 
 /**
@@ -423,6 +498,7 @@ export async function moveToTrash(
     rename: injected.rename ?? fsRename,
     unlink: injected.unlink ?? fsUnlink,
     getuid: injected.getuid ?? (() => process.getuid?.() ?? -1),
+    locale: injected.locale,
   };
 
   if (platform === 'darwin') {
@@ -434,5 +510,14 @@ export async function moveToTrash(
   if (platform === 'win32') {
     return trashWindows(target, deps);
   }
-  return failTrash(target, `当前平台 (${platform}) 暂不支持系统回收站`);
+  return failTrash(
+    target,
+    loc(
+      deps.locale,
+      `当前平台 (${platform}) 暂不支持系统回收站`,
+      `system trash is not supported on platform (${platform})`,
+    ),
+    undefined,
+    deps.locale,
+  );
 }

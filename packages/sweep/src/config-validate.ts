@@ -7,6 +7,7 @@
  * - `rules[].match` 经 `validateRuleMatch` 拦截高危通配, `rules[].action` 省略时强制补 `'trash'`。
  */
 import type { CleanupAction, PresetName, RuleKind } from './codes.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import { type PresetConfig, type PresetsMap, isPresetName } from './presets.ts';
 import { type CustomRule, validateRuleMatch } from './rules.ts';
 
@@ -14,6 +15,16 @@ export interface ShapeFailure {
   field: string;
   message: string;
 }
+
+const shapeFail = (
+  field: string,
+  locale: SweepLocale | undefined,
+  zh: string,
+  en: string,
+): { ok: false; failure: ShapeFailure } => ({
+  ok: false,
+  failure: { field, message: loc(locale, zh, en) },
+});
 
 export interface NormalizedV2 {
   version: 2;
@@ -53,33 +64,34 @@ function validateStringArray(
   value: unknown,
   field: string,
   allowEmptyItem: boolean,
+  locale?: SweepLocale,
 ): { ok: true; items: string[] } | { ok: false; failure: ShapeFailure } {
   if (!Array.isArray(value)) {
-    return {
-      ok: false,
-      failure: { field, message: `字段 ${field} 必须是字符串数组` },
-    };
+    return shapeFail(
+      field,
+      locale,
+      `字段 ${field} 必须是字符串数组`,
+      `field '${field}' must be an array of strings`,
+    );
   }
   const items: string[] = [];
   for (let i = 0; i < value.length; i += 1) {
     const item = value[i];
     if (typeof item !== 'string') {
-      return {
-        ok: false,
-        failure: {
-          field: `${field}[${i}]`,
-          message: `字段 ${field}[${i}] 必须是字符串`,
-        },
-      };
+      return shapeFail(
+        `${field}[${i}]`,
+        locale,
+        `字段 ${field}[${i}] 必须是字符串`,
+        `field '${field}[${i}]' must be a string`,
+      );
     }
     if (!allowEmptyItem && item.trim() === '') {
-      return {
-        ok: false,
-        failure: {
-          field: `${field}[${i}]`,
-          message: `字段 ${field}[${i}] 不能为空字符串`,
-        },
-      };
+      return shapeFail(
+        `${field}[${i}]`,
+        locale,
+        `字段 ${field}[${i}] 不能为空字符串`,
+        `field '${field}[${i}]' cannot be an empty string`,
+      );
     }
     items.push(item);
   }
@@ -89,72 +101,71 @@ function validateStringArray(
 function validateAction(
   value: unknown,
   field: string,
+  locale?: SweepLocale,
 ): { ok: true; action: CleanupAction } | { ok: false; failure: ShapeFailure } {
   if (value === 'trash' || value === 'delete') {
     return { ok: true, action: value };
   }
-  return {
-    ok: false,
-    failure: {
-      field,
-      message: `字段 ${field} 只能是 "trash" 或 "delete"`,
-    },
-  };
+  return shapeFail(
+    field,
+    locale,
+    `字段 ${field} 只能是 "trash" 或 "delete"`,
+    `field '${field}' must be "trash" or "delete"`,
+  );
 }
 
 export function validatePresets(
   raw: unknown,
+  locale?: SweepLocale,
 ): { ok: true; presets: PresetsMap } | { ok: false; failure: ShapeFailure } {
   if (raw === undefined) return { ok: true, presets: {} };
   if (!isPlainRecord(raw)) {
-    return {
-      ok: false,
-      failure: { field: 'presets', message: '字段 presets 必须是对象' },
-    };
+    return shapeFail(
+      'presets',
+      locale,
+      '字段 presets 必须是对象',
+      "field 'presets' must be an object",
+    );
   }
   const presets: PresetsMap = {};
   for (const [key, value] of Object.entries(raw)) {
     if (!isPresetName(key)) {
-      return {
-        ok: false,
-        failure: {
-          field: `presets.${key}`,
-          message: `presets 包含未知预设 "${key}" (支持: node, rust, python, java, cpp, os-junk)`,
-        },
-      };
+      return shapeFail(
+        `presets.${key}`,
+        locale,
+        `presets 包含未知预设 "${key}" (支持: node, rust, python, java, cpp, os-junk)`,
+        `presets contains unknown preset "${key}" (supported: node, rust, python, java, cpp, os-junk)`,
+      );
     }
     if (!isPlainRecord(value)) {
-      return {
-        ok: false,
-        failure: {
-          field: `presets.${key}`,
-          message: `字段 presets.${key} 必须是对象`,
-        },
-      };
+      return shapeFail(
+        `presets.${key}`,
+        locale,
+        `字段 presets.${key} 必须是对象`,
+        `field 'presets.${key}' must be an object`,
+      );
     }
     if ('enabled' in value) {
-      return {
-        ok: false,
-        failure: {
-          field: `presets.${key}.enabled`,
-          message: `presets.${key} 禁止使用 enabled 字段 (对象内出现键名即代表激活, 不需要则直接移除该键)`,
-        },
-      };
+      return shapeFail(
+        `presets.${key}.enabled`,
+        locale,
+        `presets.${key} 禁止使用 enabled 字段 (对象内出现键名即代表激活, 不需要则直接移除该键)`,
+        `presets.${key} must not contain 'enabled' (presence of the key activates the preset; remove the key to disable)`,
+      );
     }
     for (const subKey of Object.keys(value)) {
       if (!PRESET_KEYS.has(subKey)) {
-        return {
-          ok: false,
-          failure: {
-            field: `presets.${key}.${subKey}`,
-            message: `presets.${key} 包含未知字段 "${subKey}"`,
-          },
-        };
+        return shapeFail(
+          `presets.${key}.${subKey}`,
+          locale,
+          `presets.${key} 包含未知字段 "${subKey}"`,
+          `presets.${key} contains unknown field "${subKey}"`,
+        );
       }
     }
     const presetCfg: PresetConfig = {};
     if (value.action !== undefined) {
-      const act = validateAction(value.action, `presets.${key}.action`);
+      const act = validateAction(value.action, `presets.${key}.action`, locale);
       if (!act.ok) return act;
       presetCfg.action = act.action;
     }
@@ -163,6 +174,7 @@ export function validatePresets(
         value.exclude,
         `presets.${key}.exclude`,
         false,
+        locale,
       );
       if (!ex.ok) return ex;
       presetCfg.exclude = ex.items;
@@ -172,6 +184,7 @@ export function validatePresets(
         value.include,
         `presets.${key}.include`,
         false,
+        locale,
       );
       if (!inc.ok) return inc;
       presetCfg.include = inc.items;
@@ -184,67 +197,65 @@ export function validatePresets(
 function validateSingleRule(
   raw: unknown,
   index: number,
+  locale?: SweepLocale,
 ): { ok: true; rule: CustomRule } | { ok: false; failure: ShapeFailure } {
   const prefix = `rules[${index}]`;
   if (!isPlainRecord(raw)) {
-    return {
-      ok: false,
-      failure: { field: prefix, message: `字段 ${prefix} 必须是对象` },
-    };
+    return shapeFail(
+      prefix,
+      locale,
+      `字段 ${prefix} 必须是对象`,
+      `field '${prefix}' must be an object`,
+    );
   }
   for (const key of Object.keys(raw)) {
     if (!RULE_KEYS.has(key)) {
-      return {
-        ok: false,
-        failure: {
-          field: `${prefix}.${key}`,
-          message: `${prefix} 包含未知字段 "${key}"`,
-        },
-      };
+      return shapeFail(
+        `${prefix}.${key}`,
+        locale,
+        `${prefix} 包含未知字段 "${key}"`,
+        `${prefix} contains unknown field "${key}"`,
+      );
     }
   }
   if (typeof raw.name !== 'string' || raw.name.trim() === '') {
-    return {
-      ok: false,
-      failure: {
-        field: `${prefix}.name`,
-        message: `字段 ${prefix}.name 必须是非空字符串`,
-      },
-    };
+    return shapeFail(
+      `${prefix}.name`,
+      locale,
+      `字段 ${prefix}.name 必须是非空字符串`,
+      `field '${prefix}.name' must be a non-empty string`,
+    );
   }
   if (raw.kind !== 'file' && raw.kind !== 'dir' && raw.kind !== 'any') {
-    return {
-      ok: false,
-      failure: {
-        field: `${prefix}.kind`,
-        message: `字段 ${prefix}.kind 只能是 "file"、"dir" 或 "any"`,
-      },
-    };
+    return shapeFail(
+      `${prefix}.kind`,
+      locale,
+      `字段 ${prefix}.kind 只能是 "file"、"dir" 或 "any"`,
+      `field '${prefix}.kind' must be "file", "dir", or "any"`,
+    );
   }
   if (typeof raw.match !== 'string') {
-    return {
-      ok: false,
-      failure: {
-        field: `${prefix}.match`,
-        message: `字段 ${prefix}.match 必须是字符串`,
-      },
-    };
+    return shapeFail(
+      `${prefix}.match`,
+      locale,
+      `字段 ${prefix}.match 必须是字符串`,
+      `field '${prefix}.match' must be a string`,
+    );
   }
-  const matchProblem = validateRuleMatch(raw.match);
+  const matchProblem = validateRuleMatch(raw.match, locale);
   if (matchProblem !== null) {
-    return {
-      ok: false,
-      failure: {
-        field: `${prefix}.match`,
-        message: `字段 ${prefix}.match 无效: ${matchProblem}`,
-      },
-    };
+    return shapeFail(
+      `${prefix}.match`,
+      locale,
+      `字段 ${prefix}.match 无效: ${matchProblem}`,
+      `field '${prefix}.match' is invalid: ${matchProblem}`,
+    );
   }
 
   // 自定义规则 action 缺省强制为 'trash' (数据安全红线)
   let action: CleanupAction = 'trash';
   if (raw.action !== undefined) {
-    const act = validateAction(raw.action, `${prefix}.action`);
+    const act = validateAction(raw.action, `${prefix}.action`, locale);
     if (!act.ok) return act;
     action = act.action;
   }
@@ -256,27 +267,36 @@ function validateSingleRule(
       !Number.isFinite(raw.olderThanDays) ||
       raw.olderThanDays <= 0
     ) {
-      return {
-        ok: false,
-        failure: {
-          field: `${prefix}.olderThanDays`,
-          message: `字段 ${prefix}.olderThanDays 必须是大于 0 的有限数字`,
-        },
-      };
+      return shapeFail(
+        `${prefix}.olderThanDays`,
+        locale,
+        `字段 ${prefix}.olderThanDays 必须是大于 0 的有限数字`,
+        `field '${prefix}.olderThanDays' must be a finite number greater than 0`,
+      );
     }
     olderThanDays = raw.olderThanDays;
   }
 
   let exclude: string[] | undefined;
   if (raw.exclude !== undefined) {
-    const ex = validateStringArray(raw.exclude, `${prefix}.exclude`, false);
+    const ex = validateStringArray(
+      raw.exclude,
+      `${prefix}.exclude`,
+      false,
+      locale,
+    );
     if (!ex.ok) return ex;
     exclude = ex.items;
   }
 
   let include: string[] | undefined;
   if (raw.include !== undefined) {
-    const inc = validateStringArray(raw.include, `${prefix}.include`, false);
+    const inc = validateStringArray(
+      raw.include,
+      `${prefix}.include`,
+      false,
+      locale,
+    );
     if (!inc.ok) return inc;
     include = inc.items;
   }
@@ -297,17 +317,20 @@ function validateSingleRule(
 
 export function validateRules(
   raw: unknown,
+  locale?: SweepLocale,
 ): { ok: true; rules: CustomRule[] } | { ok: false; failure: ShapeFailure } {
   if (raw === undefined) return { ok: true, rules: [] };
   if (!Array.isArray(raw)) {
-    return {
-      ok: false,
-      failure: { field: 'rules', message: '字段 rules 必须是数组' },
-    };
+    return shapeFail(
+      'rules',
+      locale,
+      '字段 rules 必须是数组',
+      "field 'rules' must be an array",
+    );
   }
   const rules: CustomRule[] = [];
   for (let i = 0; i < raw.length; i += 1) {
-    const parsed = validateSingleRule(raw[i], i);
+    const parsed = validateSingleRule(raw[i], i, locale);
     if (!parsed.ok) return parsed;
     rules.push(parsed.rule);
   }
@@ -327,48 +350,48 @@ export function parseV2ConfigObject(
   raw: unknown,
   defaultRoot: string,
   defaultExclude: readonly string[],
+  locale?: SweepLocale,
 ): { ok: true; value: NormalizedV2 } | { ok: false; failure: ShapeFailure } {
   if (!isPlainRecord(raw)) {
-    return {
-      ok: false,
-      failure: { field: '<root>', message: '配置顶层必须是 JSON 对象' },
-    };
+    return shapeFail(
+      '<root>',
+      locale,
+      '配置顶层必须是 JSON 对象',
+      'configuration root must be a JSON object',
+    );
   }
   for (const key of Object.keys(raw)) {
     if (!TOP_KEYS.has(key)) {
-      return {
-        ok: false,
-        failure: {
-          field: key,
-          message: `配置包含未知字段 "${key}"`,
-        },
-      };
+      return shapeFail(
+        key,
+        locale,
+        `配置包含未知字段 "${key}"`,
+        `configuration contains unknown field "${key}"`,
+      );
     }
   }
   if (raw.version !== 2) {
-    return {
-      ok: false,
-      failure: {
-        field: 'version',
-        message: `字段 version 必须为 2 (收到 ${String(raw.version)})`,
-      },
-    };
+    return shapeFail(
+      'version',
+      locale,
+      `字段 version 必须为 2 (收到 ${String(raw.version)})`,
+      `field 'version' must be 2 (got ${String(raw.version)})`,
+    );
   }
 
   let roots: string[];
   if (raw.roots === undefined) {
     roots = [defaultRoot];
   } else {
-    const parsedRoots = validateStringArray(raw.roots, 'roots', false);
+    const parsedRoots = validateStringArray(raw.roots, 'roots', false, locale);
     if (!parsedRoots.ok) return parsedRoots;
     if (parsedRoots.items.length === 0) {
-      return {
-        ok: false,
-        failure: {
-          field: 'roots',
-          message: '字段 roots 不能为空数组 (省略该字段则默认扫描家目录)',
-        },
-      };
+      return shapeFail(
+        'roots',
+        locale,
+        '字段 roots 不能为空数组 (省略该字段则默认扫描家目录)',
+        "field 'roots' cannot be an empty array (omit it to scan the home directory by default)",
+      );
     }
     roots = parsedRoots.items;
   }
@@ -378,7 +401,12 @@ export function parseV2ConfigObject(
   if (!excludeExplicit) {
     exclude = [...defaultExclude];
   } else {
-    const parsedExclude = validateStringArray(raw.exclude, 'exclude', false);
+    const parsedExclude = validateStringArray(
+      raw.exclude,
+      'exclude',
+      false,
+      locale,
+    );
     if (!parsedExclude.ok) return parsedExclude;
     exclude = parsedExclude.items;
   }
@@ -387,15 +415,20 @@ export function parseV2ConfigObject(
   if (raw.include === undefined) {
     include = [];
   } else {
-    const parsedInclude = validateStringArray(raw.include, 'include', false);
+    const parsedInclude = validateStringArray(
+      raw.include,
+      'include',
+      false,
+      locale,
+    );
     if (!parsedInclude.ok) return parsedInclude;
     include = parsedInclude.items;
   }
 
-  const parsedPresets = validatePresets(raw.presets);
+  const parsedPresets = validatePresets(raw.presets, locale);
   if (!parsedPresets.ok) return parsedPresets;
 
-  const parsedRules = validateRules(raw.rules);
+  const parsedRules = validateRules(raw.rules, locale);
   if (!parsedRules.ok) return parsedRules;
 
   return {

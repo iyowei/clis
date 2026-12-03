@@ -4,12 +4,96 @@
  * 规则: 根用 `stat` (跟随链接取实际目录设备), 目标用 `lstat` (不跟随链接), 跨设备时再用 `stat(dirname)` 区分挂载点位置;
  * 红线: 任一探针不可核验 (返回 null) 时保守不判跨设备; 并发上限由上游注入, 结果保输入顺序去重输出。
  */
+import type { GuardCode } from './codes.ts';
 import type {
   CrossDeviceEntry,
   CrossDeviceKind,
   DeviceProbe,
   PathStyle,
+  RejectedTarget,
+  RejectionDetails,
 } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
+
+/** 安全闸双语文案构造 (内部复用, 保持 guard.ts 精炼) */
+export function guardCancelMessage(locale?: SweepLocale): string {
+  return loc(
+    locale,
+    '安全闸校验在逐目标检查点被取消',
+    'Safety guard validation cancelled at per-target checkpoint',
+  );
+}
+
+const GUARD_STATIC_ZH: Record<
+  Exclude<GuardCode, 'GUARD_ROOT_ANCHOR_SYMLINK' | 'GUARD_INVALID_LEAF'>,
+  string
+> = {
+  GUARD_LEAF_NOT_NODE_MODULES: '路径末段不是 node_modules',
+  GUARD_TARGET_MISSING: 'realpath 失败 (目标不存在或不可读)',
+  GUARD_TARGET_UNREADABLE: 'realpath 失败 (目标不存在或不可读)',
+  GUARD_REALPATH_FAILED: 'realpath 失败 (目标不存在或不可读)',
+  GUARD_FILESYSTEM_ROOT_BODY: '目标是文件系统根本体',
+  GUARD_HOME_BODY: '目标是 home 本体',
+  GUARD_REAL_LEAF_NOT_NODE_MODULES: 'realpath 后的末段不是 node_modules',
+  GUARD_OUTSIDE_ROOTS: 'realpath 后不在任何 root 之下',
+  GUARD_DUPLICATE_TARGET: '重复目标 (realpath 去重)',
+};
+
+const GUARD_STATIC_EN: Record<
+  Exclude<GuardCode, 'GUARD_ROOT_ANCHOR_SYMLINK' | 'GUARD_INVALID_LEAF'>,
+  string
+> = {
+  GUARD_LEAF_NOT_NODE_MODULES: 'target leaf name is not node_modules',
+  GUARD_TARGET_MISSING: 'realpath failed (target missing or unreadable)',
+  GUARD_TARGET_UNREADABLE: 'realpath failed (target missing or unreadable)',
+  GUARD_REALPATH_FAILED: 'realpath failed (target missing or unreadable)',
+  GUARD_FILESYSTEM_ROOT_BODY: 'target is the filesystem root',
+  GUARD_HOME_BODY: 'target is the home directory itself',
+  GUARD_REAL_LEAF_NOT_NODE_MODULES:
+    'resolved realpath leaf name is not node_modules',
+  GUARD_OUTSIDE_ROOTS: 'resolved realpath is outside all configured roots',
+  GUARD_DUPLICATE_TARGET: 'duplicate target (deduplicated by realpath)',
+};
+
+export function makeGuardRejection(
+  target: string,
+  code: GuardCode,
+  locale?: SweepLocale,
+  details?: RejectionDetails,
+  resolvedLeaf?: boolean,
+): RejectedTarget {
+  let message: string;
+  if (code === 'GUARD_ROOT_ANCHOR_SYMLINK') {
+    const root = details?.root ?? '';
+    const link = details?.symlink ?? '';
+    message = loc(
+      locale,
+      `根锚点被换位为符号链接 (根: ${root}; 符号链接: ${link}), 请把配置根改为不含符号链接的真实路径`,
+      `root anchor became a symlink (root: ${root}; symlink: ${link}); configure a real path without symlinks`,
+    );
+  } else if (code === 'GUARD_INVALID_LEAF') {
+    message =
+      resolvedLeaf === true
+        ? loc(
+            locale,
+            'realpath 后的末段不合法或不在本次允许清理目标范围内',
+            'resolved realpath leaf name is invalid or outside allowed cleanup scope',
+          )
+        : loc(
+            locale,
+            '路径末段不合法或不在本次允许清理目标范围内',
+            'target leaf name is invalid or outside allowed cleanup scope',
+          );
+  } else {
+    message = locale === 'en' ? GUARD_STATIC_EN[code] : GUARD_STATIC_ZH[code];
+  }
+  return {
+    target,
+    code,
+    message,
+    ...(details !== undefined ? { details } : {}),
+  };
+}
 
 /** 解析最具体归属根 (包含目标且层级最深的根, 使独立声明的挂载点根成为参照面); 无归属返回 null */
 function owningRoot(

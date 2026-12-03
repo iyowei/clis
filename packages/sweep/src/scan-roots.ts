@@ -7,6 +7,7 @@
 import { realpath, stat } from 'node:fs/promises';
 
 import { type PathStyle, dedupeKey, insideAnyRoot } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import type { SweepWarning } from './types.ts';
 
 export interface ValidatedRoot {
@@ -14,33 +15,53 @@ export interface ValidatedRoot {
   real: string;
 }
 
-function rootFailureWarning(error: unknown, root: string): SweepWarning {
+function rootFailureWarning(
+  error: unknown,
+  root: string,
+  locale?: SweepLocale,
+): SweepWarning {
   const { code } = error as { code?: string };
   switch (code) {
     case 'ENOENT':
       return {
         code: 'SCAN_ROOT_MISSING',
-        message: `根不存在, 已跳过: ${root}`,
+        message: loc(
+          locale,
+          `根不存在, 已跳过: ${root}`,
+          `Skipped missing root: ${root}`,
+        ),
         path: root,
       };
     case 'EACCES':
     case 'EPERM':
       return {
         code: 'SCAN_ROOT_UNREADABLE',
-        message: `根不可读 (权限不足), 已跳过: ${root}`,
+        message: loc(
+          locale,
+          `根不可读 (权限不足), 已跳过: ${root}`,
+          `Skipped unreadable root (permission denied): ${root}`,
+        ),
         path: root,
         errno: code,
       };
     case 'ENOTDIR':
       return {
         code: 'SCAN_ROOT_NOT_DIR',
-        message: `根不是目录, 已跳过: ${root}`,
+        message: loc(
+          locale,
+          `根不是目录, 已跳过: ${root}`,
+          `Skipped non-directory root: ${root}`,
+        ),
         path: root,
       };
     default:
       return {
         code: 'SCAN_ROOT_UNAVAILABLE',
-        message: `根不可用 (${code ?? 'UNKNOWN'}), 已跳过: ${root}`,
+        message: loc(
+          locale,
+          `根不可用 (${code ?? 'UNKNOWN'}), 已跳过: ${root}`,
+          `Skipped unavailable root (${code ?? 'UNKNOWN'}): ${root}`,
+        ),
         path: root,
         errno: code,
       };
@@ -52,6 +73,7 @@ export async function precheckRoots(
   inputRoots: readonly string[],
   style: PathStyle,
   warnings: SweepWarning[],
+  locale?: SweepLocale,
 ): Promise<ValidatedRoot[]> {
   type ProbeOutcome =
     | { ok: true; root: string; real: string; key: string }
@@ -66,7 +88,11 @@ export async function precheckRoots(
             ok: false,
             warning: {
               code: 'SCAN_ROOT_NOT_DIR',
-              message: `根不是目录, 已跳过: ${root}`,
+              message: loc(
+                locale,
+                `根不是目录, 已跳过: ${root}`,
+                `Skipped non-directory root: ${root}`,
+              ),
               path: root,
             },
           };
@@ -78,7 +104,7 @@ export async function precheckRoots(
           key: dedupeKey(resolved, style),
         };
       } catch (error) {
-        return { ok: false, warning: rootFailureWarning(error, root) };
+        return { ok: false, warning: rootFailureWarning(error, root, locale) };
       }
     }),
   );

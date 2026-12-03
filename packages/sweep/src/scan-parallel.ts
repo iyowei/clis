@@ -14,6 +14,7 @@ import { join, sep } from 'node:path';
 import type { EntryKind } from './codes.ts';
 import { SweepError } from './errors.ts';
 import { type PathStyle, dedupeKey, nativeStyle } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import {
   type CompiledScanMatcher,
   type TargetMatchResult,
@@ -82,6 +83,7 @@ interface WalkContext {
   warnings: SweepWarning[];
   signal?: AbortSignal;
   onProgress?: (event: ScanProgressEvent) => void;
+  locale?: SweepLocale;
 }
 
 /** 处理单目录全部 Dirent: 推入普通待下钻子目录, 收集待锚定核验的候选文件/目录 */
@@ -245,9 +247,15 @@ function walkRoots(roots: readonly string[], ctx: WalkContext): Promise<void> {
         reject(firstError);
       } else if (cancelled || signal?.aborted) {
         reject(
-          new SweepError('CANCELLED', '扫描在遍历任务检查点被取消', {
-            phase: 'scan',
-          }),
+          new SweepError(
+            'CANCELLED',
+            loc(
+              ctx.locale,
+              '扫描在遍历任务检查点被取消',
+              'Scan cancelled at directory traversal checkpoint',
+            ),
+            { phase: 'scan' },
+          ),
         );
       } else {
         resolve();
@@ -355,7 +363,11 @@ function walkRoots(roots: readonly string[], ctx: WalkContext): Promise<void> {
               const errno = (err as { code?: string }).code;
               warnings.push({
                 code: 'SCAN_DIR_UNREADABLE',
-                message: `目录不可读, 已跳过: ${item.dir}`,
+                message: loc(
+                  ctx.locale,
+                  `目录不可读, 已跳过: ${item.dir}`,
+                  `Skipped unreadable directory: ${item.dir}`,
+                ),
                 path: item.dir,
                 ...(typeof errno === 'string' ? { errno } : {}),
               });
@@ -409,10 +421,14 @@ export function createParallelScanner(): Scanner {
   return {
     name: 'parallel',
     async scan(options: ScanOptions): Promise<ScanResult> {
+      const { locale } = options;
+      const precheckCancelMsg = loc(
+        locale,
+        '扫描在根预检阶段被取消',
+        'Scan cancelled during root precheck',
+      );
       if (options.signal?.aborted) {
-        throw new SweepError('CANCELLED', '扫描在根预检阶段被取消', {
-          phase: 'scan',
-        });
+        throw new SweepError('CANCELLED', precheckCancelMsg, { phase: 'scan' });
       }
       const warnings: SweepWarning[] = [];
       const exclude = new Set(options.exclude);
@@ -441,11 +457,14 @@ export function createParallelScanner(): Scanner {
         nowMs: options.nowMs,
       });
 
-      const validRoots = await precheckRoots(options.roots, style, warnings);
+      const validRoots = await precheckRoots(
+        options.roots,
+        style,
+        warnings,
+        locale,
+      );
       if (options.signal?.aborted) {
-        throw new SweepError('CANCELLED', '扫描在根预检阶段被取消', {
-          phase: 'scan',
-        });
+        throw new SweepError('CANCELLED', precheckCancelMsg, { phase: 'scan' });
       }
 
       const context: WalkContext = {
@@ -459,6 +478,7 @@ export function createParallelScanner(): Scanner {
         warnings,
         signal: options.signal,
         onProgress: options.onProgress,
+        locale,
       };
 
       if (validRoots.length > 1 && !hasNestedRoots(validRoots, style)) {

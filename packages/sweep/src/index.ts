@@ -101,6 +101,7 @@ export {
   nativeStyle,
   validateTargets,
 } from './guard.ts';
+export { type SweepLocale } from './locale.ts';
 export {
   type ApplyMigrationOptions,
   type DetectMigrationOptions,

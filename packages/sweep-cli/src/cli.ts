@@ -41,11 +41,7 @@ import {
   runSweepUpdaterSubcommand,
 } from './cli-json.ts';
 import { helpText } from './help.ts';
-import {
-  localizePlanTrailer,
-  localizeSweepError,
-  localizeSweepWarningText,
-} from './i18n-messages.ts';
+import { formatSweepError } from './i18n-messages.ts';
 import { runMigrationFlow } from './migrate-cli.ts';
 import { toRenderEntry } from './outcome.ts';
 import { createSweepProgress, runWithInterrupt } from './progress.ts';
@@ -122,6 +118,7 @@ async function sweep(
     rules: config.rules,
     home,
     policy: { releaseSuspects: options.force },
+    locale,
   });
 
   const runtime = process.stdout.isTTY === true ? runtimeLabel : undefined;
@@ -140,7 +137,7 @@ async function sweep(
   const onProgress = (event: SweepProgressEvent): void => {
     if (interrupted) return;
     if (event.kind === 'warning') {
-      const msg = localizeSweepWarningText(event.warning.message, locale);
+      const msg = event.warning.message;
       if (options.json) {
         collectedWarnings.push(msg);
         return;
@@ -207,7 +204,7 @@ async function sweep(
       return reportCancelled(error);
     }
     if (options.json) {
-      print(formatSweepPlanJson(plan, collectedWarnings, locale));
+      print(formatSweepPlanJson(plan, collectedWarnings));
       return 0;
     }
     print(
@@ -219,7 +216,7 @@ async function sweep(
         home,
         notes: nameNotesOf(plan),
         runtime,
-        trailer: localizePlanTrailer(plan.trailer, locale),
+        trailer: plan.trailer,
         locale,
       }),
     );
@@ -466,7 +463,7 @@ async function main(): Promise<number> {
     );
   } catch (error) {
     const code = isSweepError(error) ? error.code : 'SWEEP_ERROR';
-    emitErr(localizeSweepError(error, activeConfigPath, locale), code);
+    emitErr(formatSweepError(error, activeConfigPath, locale), code);
     return 1;
   }
 }

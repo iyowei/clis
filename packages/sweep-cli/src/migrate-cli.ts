@@ -16,7 +16,7 @@ import {
 } from '@iyowei/sweep';
 
 import { renderConfigSummary } from './config-summary.ts';
-import { localizeSweepError, localizeSweepReason } from './i18n-messages.ts';
+import { formatSweepError } from './i18n-messages.ts';
 import { type InitIO, createReadlineIO } from './init-io.ts';
 import {
   bannerLine,
@@ -83,7 +83,10 @@ async function handleNoMigrationNeeded(
   }
   if (exists) {
     try {
-      const loaded = await loadResolvedConfig(resolved, { homedir: home });
+      const loaded = await loadResolvedConfig(resolved, {
+        homedir: home,
+        locale,
+      });
       if (loaded.state !== 'ok') {
         warn(
           t(
@@ -95,7 +98,7 @@ async function handleNoMigrationNeeded(
         return { state: 'error' };
       }
     } catch (error) {
-      warn(localizeSweepError(error, resolved.path, locale));
+      warn(formatSweepError(error, resolved.path, locale));
       return { state: 'error' };
     }
   }
@@ -224,7 +227,10 @@ async function runInteractiveMigration(
       return { state: 'cancelled' };
     }
 
-    const applied = await applyMigration(detected, { now: options.now });
+    const applied = await applyMigration(detected, {
+      now: options.now,
+      locale,
+    });
     io.print('');
     const summaryLines = renderConfigSummary({
       configPath: applied.targetPath,
@@ -271,6 +277,7 @@ export async function runMigrationFlow(
     homedir: home,
     platform,
     env: options.env,
+    locale,
   });
 
   const banner = t(locale, '配置迁移', 'Config Migration');
@@ -281,12 +288,11 @@ export async function runMigrationFlow(
   }
 
   if (detected.state === 'unsupported') {
-    const reason = localizeSweepReason(detected.reason, locale);
     warn(
       t(
         locale,
-        `配置无法自动迁移 (${detected.sourcePath}): ${reason}`,
-        `Cannot auto-migrate configuration (${detected.sourcePath}): ${reason}`,
+        `配置无法自动迁移 (${detected.sourcePath}): ${detected.reason}`,
+        `Cannot auto-migrate configuration (${detected.sourcePath}): ${detected.reason}`,
       ),
     );
     return { state: 'error' };
@@ -303,7 +309,7 @@ export async function runMigrationFlow(
     );
   }
 
-  const applied = await applyMigration(detected, { now: options.now });
+  const applied = await applyMigration(detected, { now: options.now, locale });
   if (explicit) {
     print(bannerLine(banner, colors.stdout));
     const summaryLines = renderConfigSummary({

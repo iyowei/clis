@@ -9,6 +9,7 @@
 import type { Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, posix } from 'node:path';
 
+import { type SweepLocale, loc } from './locale.ts';
 import type { TrashDeps, TrashOutcome } from './trash.ts';
 
 /** Linux 通道所需的最小依赖子集 */
@@ -26,6 +27,7 @@ export type LinuxTrashDeps = Required<
   >
 > & {
   getuid: () => number;
+  locale?: SweepLocale;
 };
 
 /** 按 Freedesktop Trash Specification 1.0 对路径做 RFC 2396 URI 编码 (保留 `/`) */
@@ -61,12 +63,17 @@ function failLinuxTrash(
   target: string,
   detail: string,
   errno?: string,
+  locale?: SweepLocale,
 ): TrashOutcome {
   return {
     ok: false,
     target,
     code: 'TRASH_FAILED',
-    message: `移入回收站失败 (${detail}) (目标: ${target}; 已保留原文件, 未执行永久删除)`,
+    message: loc(
+      locale,
+      `移入回收站失败 (${detail}) (目标: ${target}; 已保留原文件, 未执行永久删除)`,
+      `Failed to move to trash (${detail}) (target: ${target}; original kept, permanent delete refused)`,
+    ),
     ...(typeof errno === 'string' && errno !== '' ? { errno } : {}),
   };
 }
@@ -79,6 +86,7 @@ async function moveIntoTrashDir(
   backend: string,
   deps: LinuxTrashDeps,
 ): Promise<TrashOutcome> {
+  const { locale } = deps;
   const filesDir = join(trashRoot, 'files');
   const infoDir = join(trashRoot, 'info');
 
@@ -89,8 +97,13 @@ async function moveIntoTrashDir(
     const code = (error as { code?: string }).code;
     return failLinuxTrash(
       target,
-      `无法创建 XDG 回收站目录 ${trashRoot} (${code ?? (error as Error).message})`,
+      loc(
+        locale,
+        `无法创建 XDG 回收站目录 ${trashRoot} (${code ?? (error as Error).message})`,
+        `failed to create XDG trash directory ${trashRoot} (${code ?? (error as Error).message})`,
+      ),
       code,
+      locale,
     );
   }
 
@@ -131,14 +144,28 @@ async function moveIntoTrashDir(
       if (code === 'EEXIST') continue;
       return failLinuxTrash(
         target,
-        `写入 trashinfo 失败 (${code ?? (error as Error).message})`,
+        loc(
+          locale,
+          `写入 trashinfo 失败 (${code ?? (error as Error).message})`,
+          `failed to write trashinfo (${code ?? (error as Error).message})`,
+        ),
         code,
+        locale,
       );
     }
   }
 
   if (uniqueName === null || infoPath === null) {
-    return failLinuxTrash(target, 'XDG 回收站同名冲突超出重试上限');
+    return failLinuxTrash(
+      target,
+      loc(
+        locale,
+        'XDG 回收站同名冲突超出重试上限',
+        'XDG trash name collision retry limit exceeded',
+      ),
+      undefined,
+      locale,
+    );
   }
 
   const destPath = join(filesDir, uniqueName);
@@ -151,9 +178,13 @@ async function moveIntoTrashDir(
     const code = (error as { code?: string }).code;
     const hint =
       code === 'EXDEV'
-        ? 'EXDEV: 跨文件系统无法原子移入 XDG 回收站'
+        ? loc(
+            locale,
+            'EXDEV: 跨文件系统无法原子移入 XDG 回收站',
+            'EXDEV: cannot atomically move across filesystems into XDG trash',
+          )
         : `${code ?? 'UNKNOWN'}: ${(error as Error).message}`;
-    return failLinuxTrash(target, hint, code);
+    return failLinuxTrash(target, hint, code, locale);
   }
 }
 
@@ -233,7 +264,16 @@ export async function trashLinuxXdg(
     targetStat = await deps.lstat(target);
   } catch (error) {
     const code = (error as { code?: string }).code;
-    return failLinuxTrash(target, `目标不可访问 (${code ?? 'UNKNOWN'})`, code);
+    return failLinuxTrash(
+      target,
+      loc(
+        deps.locale,
+        `目标不可访问 (${code ?? 'UNKNOWN'})`,
+        `target inaccessible (${code ?? 'UNKNOWN'})`,
+      ),
+      code,
+      deps.locale,
+    );
   }
 
   const homeTrashRoot = resolveXdgTrashDir(deps.env, deps.homedir());

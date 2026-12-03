@@ -1,7 +1,7 @@
 /**
  * 发布前置闸门 (`@iyowei/sweep` API 包): 复用根仓共享判定库 (`scripts/lib/release-verify.ts`) + API 专属 d.ts specifier 复查。
  * 上下游: 验收 `scripts/build.ts` 产出的 `dist/` 与 `dist/manifest.json`; 由 `package.json` 的 `prepublishOnly` 或 `bun run verify:release` 触发。
- * 判定序: 检出可信 (git 可读 / 有提交 / 工作树干净) -> 产物就位 -> 清单与提交/摘要对账 -> d.ts 残留复查 (专属) -> 24 项发行包 (npm pack) 白名单。
+ * 判定序: 检出可信 (git 可读 / 有提交 / 工作树干净) -> 产物就位 -> 清单与提交/摘要对账 -> d.ts 残留复查 (专属) -> 25 项发行包 (npm pack) 白名单。
  * 核心红线: 全流程严格只读零副作用; 任一项失败打印原因与处置建议并返回退出码 1 (仅直接执行时写 process.exitCode)。
  */
 import { readFileSync, readdirSync } from 'node:fs';
@@ -23,8 +23,8 @@ import {
 export const PACKAGE_ROOT = resolve(import.meta.dir, '..');
 
 /**
- * 发行包 (`npm pack`) 24 项白名单: 4 个根元文件 (LICENSE / README.md / README.zh-CN.md / package.json)
- * + `dist/index.js` + `dist/manifest.json` + 18 个公开 `.d.ts`。
+ * 发行包 (`npm pack`) 25 项白名单: 4 个根元文件 (LICENSE / README.md / README.zh-CN.md / package.json)
+ * + `dist/index.js` + `dist/manifest.json` + 19 个公开 `.d.ts`。
  * 14 个内部模块的 `.d.ts` 已由 `scripts/build.ts` 的 `INTERNAL_DTS_FILES` 剔除;
  * 增删公开产物文件须同步本表, 闸门拒绝时会指出差集。
  */
@@ -42,6 +42,7 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'dist/guard.d.ts',
   'dist/index.d.ts',
   'dist/index.js',
+  'dist/locale.d.ts',
   'dist/manifest.json',
   'dist/migrate.d.ts',
   'dist/presets.d.ts',
@@ -149,7 +150,7 @@ export interface ReleaseIo {
  *
  * ### 数据流转示例
  * - Input: `PACKAGE_ROOT` (及可注入的 `io` / `facts`)
- * - 流程: `collectFacts` (git + dist + `dtsHits` + `npm pack --dry-run`) -> `judgeRelease` (共享 4 关 + d.ts 残留复查 + 24 项白名单对账)
+ * - 流程: `collectFacts` (git + dist + `dtsHits` + `npm pack --dry-run`) -> `judgeRelease` (共享 4 关 + d.ts 残留复查 + 25 项白名单对账)
  * - Output: 全部通过打印提交与摘要短哈希返回 `0`; 任一失败向 `io.err` 打印原因与处置提示返回 `1`
  */
 export const verifyRelease = (

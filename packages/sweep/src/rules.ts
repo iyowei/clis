@@ -6,6 +6,7 @@
  * - `match` 硬拒绝空串、首尾空白、`.`、`..`、`.git`、`*`、`**`、纯通配符/点号组合、路径分隔符与控制字符。
  */
 import type { CleanupAction, EntryKind, RuleKind } from './codes.ts';
+import { type SweepLocale, loc } from './locale.ts';
 
 /** 配置文件中的自定义规则输入形态 (`action` 可省, 解析后强制补为 `'trash'`) */
 export interface CustomRuleInput {
@@ -60,24 +61,47 @@ function hasControlChar(text: string): boolean {
  * - Input: `'*.*'` -> 剔除 `[*?.]` 后为空 -> Output: `'match 模式 "*.*" 过于宽泛, 至少须包含明确字面字符'`
  * - Input: `'logs/*.tmp'` -> 命中路径分隔符 `/` -> Output: `'match 只能匹配单段文件或目录名, 禁止包含路径分隔符'`
  */
-export function validateRuleMatch(match: string): string | null {
+export function validateRuleMatch(
+  match: string,
+  locale?: SweepLocale,
+): string | null {
   const trimmed = match.trim();
   if (trimmed === '' || match !== trimmed) {
-    return 'match 不能为空串或含首尾空白';
+    return loc(
+      locale,
+      'match 不能为空串或含首尾空白',
+      'match cannot be empty or have leading/trailing whitespace',
+    );
   }
   if (FORBIDDEN_MATCH_LITERALS.has(match)) {
-    return `match 禁止使用危险模式 "${match}"`;
+    return loc(
+      locale,
+      `match 禁止使用危险模式 "${match}"`,
+      `match forbids dangerous pattern "${match}"`,
+    );
   }
   if (hasControlChar(match)) {
-    return 'match 不能包含控制字符';
+    return loc(
+      locale,
+      'match 不能包含控制字符',
+      'match cannot contain control characters',
+    );
   }
   if (match.includes('/') || match.includes('\\')) {
-    return 'match 只能匹配单段文件或目录名, 禁止包含路径分隔符';
+    return loc(
+      locale,
+      'match 只能匹配单段文件或目录名, 禁止包含路径分隔符',
+      'match must match a single file or directory name without path separators',
+    );
   }
   // 拦截纯通配符/点号组合 (如 `***`、`?`、`*.*`、`.*`、`*?`), 防全盘误匹配
   const withoutWildcards = match.replace(/[*?.]/g, '');
   if (withoutWildcards.length === 0) {
-    return `match 模式 "${match}" 过于宽泛, 至少须包含明确字面字符`;
+    return loc(
+      locale,
+      `match 模式 "${match}" 过于宽泛, 至少须包含明确字面字符`,
+      `match pattern "${match}" is too broad and must include literal characters`,
+    );
   }
   return null;
 }

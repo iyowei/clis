@@ -13,7 +13,12 @@ import { posix, win32 } from 'node:path';
 
 import type { GuardCode } from './codes.ts';
 import { SweepError } from './errors.ts';
-import { runCrossDeviceProbe } from './guard-device.ts';
+import {
+  guardCancelMessage,
+  makeGuardRejection,
+  runCrossDeviceProbe,
+} from './guard-device.ts';
+import type { SweepLocale } from './locale.ts';
 
 /** 纯判定依赖的最小 path 能力集 (node:path 的 posix / win32 均满足) */
 export type PathOps = Pick<
@@ -215,6 +220,8 @@ export interface ValidateOptions {
   allowGeneralTargets?: boolean;
   /** 可选叶名白名单校验器 (如编排层按激活预设与规则生成), 与 allowGeneralTargets 叠加收紧 */
   allowedLeaf?: (leaf: string) => boolean;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /** 拒绝的结构化上下文 (定位信息做字段, 本地化调用方不必去 message 里抠路径) */
@@ -297,6 +304,7 @@ async function mapConcurrent<T, R>(
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
   signal?: AbortSignal,
+  locale?: SweepLocale,
 ): Promise<R[]> {
   const out: R[] = Array.from({ length: items.length });
   if (items.length === 0) return out;
@@ -318,7 +326,7 @@ async function mapConcurrent<T, R>(
     }),
   );
   if (cancelled || signal?.aborted) {
-    throw new SweepError('CANCELLED', '安全闸校验在逐目标检查点被取消', {
+    throw new SweepError('CANCELLED', guardCancelMessage(locale), {
       phase: 'validate',
     });
   }
@@ -392,9 +400,10 @@ export async function validateTargets(
   targets: string[],
   options: ValidateOptions,
 ): Promise<ValidationResult> {
+  const locale = options.locale;
   // 入口取消预检: 即便 targets 为空数组, 已中止的 signal 仍须立即抛 CANCELLED
   if (options.signal?.aborted) {
-    throw new SweepError('CANCELLED', '安全闸校验在逐目标检查点被取消', {
+    throw new SweepError('CANCELLED', guardCancelMessage(locale), {
       phase: 'validate',
     });
   }
@@ -462,6 +471,7 @@ export async function validateTargets(
       }
     },
     options.signal,
+    locale,
   );
 
   // 阶段 B: 按输入顺序同步执行全部不变量与去重裁决, 产出的 accepted / rejected / mappings 逐项保序
@@ -474,15 +484,13 @@ export async function validateTargets(
     const target = targets[i]!;
     const probed = probedTargets[i]!;
     if (probed.leafInvalid) {
-      rejected.push({
-        target,
-        code: allowGeneral
-          ? 'GUARD_INVALID_LEAF'
-          : 'GUARD_LEAF_NOT_NODE_MODULES',
-        message: allowGeneral
-          ? '路径末段不合法或不在本次允许清理目标范围内'
-          : '路径末段不是 node_modules',
-      });
+      rejected.push(
+        makeGuardRejection(
+          target,
+          allowGeneral ? 'GUARD_INVALID_LEAF' : 'GUARD_LEAF_NOT_NODE_MODULES',
+          locale,
+        ),
+      );
       continue;
     }
 
@@ -493,12 +501,9 @@ export async function validateTargets(
       else if (probed.errno === 'EACCES' || probed.errno === 'EPERM') {
         code = 'GUARD_TARGET_UNREADABLE';
       }
-      rejected.push({
-        target,
-        code,
-        message: 'realpath 失败 (目标不存在或不可读)',
-        details: { errno: probed.errno },
-      });
+      rejected.push(
+        makeGuardRejection(target, code, locale, { errno: probed.errno }),
+      );
       continue;
     }
 
@@ -506,62 +511,52 @@ export async function validateTargets(
       insideAnyRoot(real, [anchor.real], style),
     );
     if (brokenAnchor !== undefined) {
-      rejected.push({
-        target,
-        code: 'GUARD_ROOT_ANCHOR_SYMLINK',
-        message: `根锚点被换位为符号链接 (根: ${brokenAnchor.configured}; 符号链接: ${brokenAnchor.link}), 请把配置根改为不含符号链接的真实路径`,
-        details: { root: brokenAnchor.configured, symlink: brokenAnchor.link },
-      });
+      rejected.push(
+        makeGuardRejection(target, 'GUARD_ROOT_ANCHOR_SYMLINK', locale, {
+          root: brokenAnchor.configured,
+          symlink: brokenAnchor.link,
+        }),
+      );
       continue;
     }
 
     if (isFilesystemRootBody(real, style)) {
-      rejected.push({
-        target,
-        code: 'GUARD_FILESYSTEM_ROOT_BODY',
-        message: '目标是文件系统根本体',
-      });
+      rejected.push(
+        makeGuardRejection(target, 'GUARD_FILESYSTEM_ROOT_BODY', locale),
+      );
       continue;
     }
 
     if (isHomeBody(real, home, style)) {
-      rejected.push({
-        target,
-        code: 'GUARD_HOME_BODY',
-        message: '目标是 home 本体',
-      });
+      rejected.push(makeGuardRejection(target, 'GUARD_HOME_BODY', locale));
       continue;
     }
 
     if (!checkLeaf(real)) {
-      rejected.push({
-        target,
-        code: allowGeneral
-          ? 'GUARD_INVALID_LEAF'
-          : 'GUARD_REAL_LEAF_NOT_NODE_MODULES',
-        message: allowGeneral
-          ? 'realpath 后的末段不合法或不在本次允许清理目标范围内'
-          : 'realpath 后的末段不是 node_modules',
-      });
+      rejected.push(
+        makeGuardRejection(
+          target,
+          allowGeneral
+            ? 'GUARD_INVALID_LEAF'
+            : 'GUARD_REAL_LEAF_NOT_NODE_MODULES',
+          locale,
+          undefined,
+          true,
+        ),
+      );
       continue;
     }
 
     if (!insideAnyRoot(real, roots, style)) {
-      rejected.push({
-        target,
-        code: 'GUARD_OUTSIDE_ROOTS',
-        message: 'realpath 后不在任何 root 之下',
-      });
+      rejected.push(makeGuardRejection(target, 'GUARD_OUTSIDE_ROOTS', locale));
       continue;
     }
 
     const key = dedupeKey(real, style);
     if (seen.has(key)) {
-      rejected.push({
-        target,
-        code: 'GUARD_DUPLICATE_TARGET',
-        message: '重复目标 (realpath 去重)',
-      });
+      rejected.push(
+        makeGuardRejection(target, 'GUARD_DUPLICATE_TARGET', locale),
+      );
       continue;
     }
     seen.add(key);

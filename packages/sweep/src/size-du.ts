@@ -10,16 +10,9 @@ import { availableParallelism } from 'node:os';
 
 import type { UnmeasuredCode } from './codes.ts';
 import { SweepError } from './errors.ts';
-import {
-  type DuFailure,
-  type DuOutputAssessment,
-  PROG_PREFIX_RE,
-  assessDuOutput,
-  describeDuAnomaly,
-  describeDuFailure,
-  parseDuErrorLine,
-  unescapeGnuShellQuoted,
-} from './size-du-parse.ts';
+import type { SweepLocale } from './locale.ts';
+import * as duParse from './size-du-parse.ts';
+import type { DuFailure } from './size-du-parse.ts';
 import type {
   MeasureOptions,
   MeasureProgressEvent,
@@ -35,7 +28,7 @@ export {
   assessDuOutput,
   parseDuErrorLine,
   unescapeGnuShellQuoted,
-};
+} from './size-du-parse.ts';
 
 const DU_PROBES = ['/usr/bin/du', '/bin/du'];
 const hasControlChar = (target: string): boolean =>
@@ -203,6 +196,7 @@ interface BatchCollectState {
   warnings: SweepWarning[];
   emitted: Set<string>;
   emit?: (event: MeasureProgressEvent) => void;
+  locale?: SweepLocale;
 }
 
 /** 解析单个已完成 du 批次的输出、合并归因并实时发射进度事件 */
@@ -212,64 +206,54 @@ function applyDuBatchResult(
   state: BatchCollectState,
   signal: AbortSignal | undefined,
 ): void {
-  const { sizes, failures, degraded, warnings, emitted, emit } = state;
+  const { sizes, failures, degraded, warnings, emitted, emit, locale } = state;
   if (run.spawnError !== null || run.signal !== null) {
     for (const target of batch) degraded.add(target);
     const errno = (run.spawnError as { code?: string } | null)?.code;
-    const reason =
-      run.spawnError !== null
-        ? `du 执行失败 (${run.spawnError.message})`
-        : `du 被信号 ${run.signal} 中止`;
     warnings.push({
       code: 'SIZE_DU_UNAVAILABLE',
-      message: `${reason}: 本批 ${batch.length} 个目标的体积均未采信`,
+      message: duParse.formatDuUnavailableWarning(
+        run.spawnError,
+        run.signal,
+        batch.length,
+        locale,
+      ),
       ...(typeof errno === 'string' ? { errno } : {}),
     });
     return;
   }
 
   const batchSet = new Set(batch);
-  const assessment = assessDuOutput(run.stdout, batch, batchSet);
+  const assessment = duParse.assessDuOutput(run.stdout, batch, batchSet);
   const batchSizes = new Map<string, number>();
   if (!assessment.intact) {
     for (const target of batch) degraded.add(target);
     warnings.push({
       code: 'SIZE_DU_OUTPUT_MISMATCH',
-      message: `du 输出与输入集合不符 (${describeDuAnomaly(assessment)}): 本批 ${batch.length} 个目标的体积均未采信`,
+      message: duParse.formatDuMismatchWarning(
+        assessment,
+        batch.length,
+        locale,
+      ),
     });
   } else {
     for (const [path, bytes] of assessment.sizes) batchSizes.set(path, bytes);
   }
 
-  const batchFailures = new Map<string, DuFailure>();
-  for (const line of run.stderr.split('\n')) {
-    if (line.trim() === '') continue;
-    const errorLine = parseDuErrorLine(line);
-    if (errorLine === null) {
-      warnings.push({
-        code: 'SIZE_DU_LINE_UNATTRIBUTED',
-        message: `体积统计失败 (未归因): ${line.replace(PROG_PREFIX_RE, '').trim()}`,
-      });
-      continue;
-    }
-    const failure = describeDuFailure(errorLine.detail);
-    if (!batchSet.has(errorLine.path)) {
-      warnings.push({
-        code: 'SIZE_SUBPATH_FAILED',
-        message: `体积统计失败 (${failure.reason}): ${errorLine.path}`,
-        path: errorLine.path,
-      });
-      continue;
-    }
-    batchFailures.set(errorLine.path, failure);
-    failures.set(errorLine.path, failure);
-  }
+  const batchFailures = duParse.collectDuStderrFailures(
+    run.stderr,
+    batchSet,
+    warnings,
+    locale,
+  );
+  for (const [path, failure] of batchFailures) failures.set(path, failure);
 
   // GNU du 对不可读目录仍输出目录自身块大小: 剔除已归因失败项后再采信并流式上报
   for (const path of batchFailures.keys()) batchSizes.delete(path);
   for (const [path, bytes] of batchSizes) sizes.set(path, bytes);
 
   if (emit === undefined || signal?.aborted === true) return;
+  const unparseable = duParse.duUnparseableReason(locale);
   for (const target of batch) {
     if (signal?.aborted) break;
     emitted.add(target);
@@ -278,7 +262,7 @@ function applyDuBatchResult(
       reason: string,
     ): MeasureProgressEvent => ({ kind: 'unmeasured', target, code, reason });
     if (degraded.has(target)) {
-      emit(unmeasured('SIZE_UNMEASURED_UNPARSEABLE', '输出不可解析'));
+      emit(unmeasured('SIZE_UNMEASURED_UNPARSEABLE', unparseable));
       continue;
     }
     const bytes = batchSizes.get(target);
@@ -288,7 +272,7 @@ function applyDuBatchResult(
     }
     const failure = batchFailures.get(target);
     if (failure === undefined) {
-      emit(unmeasured('SIZE_UNMEASURED_UNPARSEABLE', '输出不可解析'));
+      emit(unmeasured('SIZE_UNMEASURED_UNPARSEABLE', unparseable));
     } else if (failure.missing) {
       emit({ kind: 'gone', target });
     } else {
@@ -302,16 +286,18 @@ async function measureDuBatches(
   bin: string,
   safeTargets: readonly string[],
   maxBatchBytes: number,
-  signal: AbortSignal | undefined,
-  emit: ((event: MeasureProgressEvent) => void) | undefined,
+  options: MeasureOptions | undefined,
 ): Promise<BatchCollectState> {
+  const signal = options?.signal;
+  const locale = options?.locale;
   const state: BatchCollectState = {
     sizes: new Map<string, number>(),
     failures: new Map<string, DuFailure>(),
     degraded: new Set<string>(),
     warnings: [],
     emitted: new Set<string>(),
-    emit,
+    emit: options?.onProgress,
+    locale,
   };
   const { batches, concurrency } = partitionTargetsForDu(
     safeTargets,
@@ -348,9 +334,11 @@ async function measureDuBatches(
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
   if (hasError) throw firstError;
   if (cancelledBeforeSpawn) {
-    throw new SweepError('CANCELLED', '体积统计在批量统计前被取消', {
-      phase: 'measure',
-    });
+    throw new SweepError(
+      'CANCELLED',
+      duParse.sizeCancelledMessage('batch', locale),
+      { phase: 'measure' },
+    );
   }
   return state;
 }
@@ -383,26 +371,32 @@ export function createDuSizer(
       targets: string[],
       options?: MeasureOptions,
     ): Promise<SizeResult> {
+      const locale = options?.locale;
       if (options?.signal?.aborted) {
-        throw new SweepError('CANCELLED', '体积统计在批量统计前被取消', {
-          phase: 'measure',
-        });
+        throw new SweepError(
+          'CANCELLED',
+          duParse.sizeCancelledMessage('batch', locale),
+          { phase: 'measure' },
+        );
       }
       const sorted = [...new Set(targets)].sort();
       const emit = options?.onProgress;
 
       if (bin === null) {
         const unmeasured: UnmeasuredEntry[] = [];
+        const unavailableReason = duParse.duUnavailableReason(locale);
         for (const target of sorted) {
           if (options?.signal?.aborted) {
-            throw new SweepError('CANCELLED', '体积统计在逐目标检查点被取消', {
-              phase: 'measure',
-            });
+            throw new SweepError(
+              'CANCELLED',
+              duParse.sizeCancelledMessage('target', locale),
+              { phase: 'measure' },
+            );
           }
           const entry: UnmeasuredEntry = {
             target,
             code: 'SIZE_UNMEASURED_OTHER',
-            reason: 'du 候选不可用',
+            reason: unavailableReason,
           };
           unmeasured.push(entry);
           emit?.({ kind: 'unmeasured', ...entry });
@@ -413,8 +407,7 @@ export function createDuSizer(
           warnings: [
             {
               code: 'SIZE_DU_UNAVAILABLE',
-              message:
-                'du 候选不可用: /usr/bin/du 与 /bin/du 均不存在, 本候选跳过体积统计',
+              message: duParse.duUnavailableBanner(locale),
             },
           ],
           unmeasured,
@@ -438,13 +431,7 @@ export function createDuSizer(
       const safeTargets = sorted.filter((target) => !hasControlChar(target));
       const { sizes, failures, degraded, warnings, emitted } =
         safeTargets.length > 0
-          ? await measureDuBatches(
-              bin,
-              safeTargets,
-              maxBatchBytes,
-              options?.signal,
-              emit,
-            )
+          ? await measureDuBatches(bin, safeTargets, maxBatchBytes, options)
           : {
               sizes: new Map<string, number>(),
               failures: new Map<string, DuFailure>(),
@@ -464,22 +451,22 @@ export function createDuSizer(
         }
       };
 
+      const unparseable = duParse.duUnparseableReason(locale);
+      const ctrlReason = duParse.duControlCharReason(locale);
       for (const target of sorted) {
         if (options?.signal?.aborted) {
-          throw new SweepError('CANCELLED', '体积统计在逐目标检查点被取消', {
-            phase: 'measure',
-          });
+          throw new SweepError(
+            'CANCELLED',
+            duParse.sizeCancelledMessage('target', locale),
+            { phase: 'measure' },
+          );
         }
         if (hasControlChar(target)) {
-          pushUnmeasured(
-            target,
-            'SIZE_UNMEASURED_CONTROL_CHAR',
-            '路径含控制字符',
-          );
+          pushUnmeasured(target, 'SIZE_UNMEASURED_CONTROL_CHAR', ctrlReason);
           continue;
         }
         if (degraded.has(target)) {
-          pushUnmeasured(target, 'SIZE_UNMEASURED_UNPARSEABLE', '输出不可解析');
+          pushUnmeasured(target, 'SIZE_UNMEASURED_UNPARSEABLE', unparseable);
           continue;
         }
         const bytes = sizes.get(target);
@@ -492,14 +479,18 @@ export function createDuSizer(
         }
         const failure = failures.get(target);
         if (failure === undefined) {
-          pushUnmeasured(target, 'SIZE_UNMEASURED_UNPARSEABLE', '输出不可解析');
+          pushUnmeasured(target, 'SIZE_UNMEASURED_UNPARSEABLE', unparseable);
           continue;
         }
         if (failure.missing) {
           gone.push(target);
           warnings.push({
             code: 'SIZE_TARGET_VANISHED',
-            message: `体积统计失败 (不存在): ${target}`,
+            message: duParse.formatSizeFailedWarning(
+              failure.reason,
+              target,
+              locale,
+            ),
             path: target,
           });
           if (!emitted.has(target)) emit?.({ kind: 'gone', target });

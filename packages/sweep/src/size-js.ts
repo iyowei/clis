@@ -11,6 +11,7 @@ import { join, sep } from 'node:path';
 
 import type { UnmeasuredCode } from './codes.ts';
 import { SweepError } from './errors.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import type {
   MeasureOptions,
   MeasureProgressEvent,
@@ -23,36 +24,44 @@ import type {
 
 function describeFailure(
   code: string | undefined,
+  locale?: SweepLocale,
 ):
   | { missing: true; reason: string }
   | { missing: false; code: UnmeasuredCode; reason: string } {
   switch (code) {
     case 'ENOENT':
-      return { missing: true, reason: '不存在' };
+      return { missing: true, reason: loc(locale, '不存在', 'does not exist') };
     case 'EACCES':
     case 'EPERM':
       return {
         missing: false,
         code: 'SIZE_UNMEASURED_PERMISSION',
-        reason: '权限不足, 无法读取',
+        reason: loc(locale, '权限不足, 无法读取', 'permission denied'),
       };
     case 'ENOTDIR':
       return {
         missing: false,
         code: 'SIZE_UNMEASURED_NOT_DIR',
-        reason: '不是目录',
+        reason: loc(locale, '不是目录', 'not a directory'),
       };
     case 'ELOOP':
       return {
         missing: false,
         code: 'SIZE_UNMEASURED_LOOP',
-        reason: '符号链接层级过深',
+        reason: loc(
+          locale,
+          '符号链接层级过深',
+          'too many levels of symbolic links',
+        ),
       };
     default:
       return {
         missing: false,
         code: 'SIZE_UNMEASURED_OTHER',
-        reason: code === undefined ? '读取失败' : `读取失败 (${code})`,
+        reason:
+          code === undefined
+            ? loc(locale, '读取失败', 'read failed')
+            : loc(locale, `读取失败 (${code})`, `read failed (${code})`),
       };
   }
 }
@@ -95,11 +104,17 @@ function pushSubpathWarning(
   warnings: SweepWarning[],
   path: string,
   error: unknown,
+  locale?: SweepLocale,
 ): void {
   const errno = errorCode(error);
+  const reason = describeFailure(errno, locale).reason;
   warnings.push({
     code: 'SIZE_SUBPATH_FAILED',
-    message: `体积统计失败 (${describeFailure(errno).reason}): ${path}`,
+    message: loc(
+      locale,
+      `体积统计失败 (${reason}): ${path}`,
+      `Size check failed (${reason}): ${path}`,
+    ),
     path,
     ...(errno !== undefined ? { errno } : {}),
   });
@@ -173,12 +188,17 @@ function toTopErrorOutcome(
   target: string,
   error: unknown,
   warnings: SweepWarning[],
+  locale?: SweepLocale,
 ): TargetOutcome {
-  const failure = describeFailure(errorCode(error));
+  const failure = describeFailure(errorCode(error), locale);
   if (failure.missing) {
     warnings.push({
       code: 'SIZE_TARGET_VANISHED',
-      message: `体积统计失败 (${failure.reason}): ${target}`,
+      message: loc(
+        locale,
+        `体积统计失败 (${failure.reason}): ${target}`,
+        `Size check failed (${failure.reason}): ${target}`,
+      ),
       path: target,
     });
     return { kind: 'gone', target };
@@ -189,11 +209,46 @@ function toTopErrorOutcome(
   };
 }
 
+/** 顶层符号链接拒测结果 */
+function toSymlinkOutcome(target: string, locale?: SweepLocale): TargetOutcome {
+  return {
+    kind: 'unmeasured',
+    entry: {
+      target,
+      code: 'SIZE_UNMEASURED_NOT_DIR',
+      reason: loc(locale, '不是目录', 'not a directory'),
+    },
+  };
+}
+
+/** 构造体积统计取消错误 */
+function cancelledMeasure(
+  scope: 'walk' | 'target',
+  locale?: SweepLocale,
+): SweepError {
+  return new SweepError(
+    'CANCELLED',
+    scope === 'walk'
+      ? loc(
+          locale,
+          '体积统计在目录遍历检查点被取消',
+          'Size measurement cancelled at directory traversal checkpoint',
+        )
+      : loc(
+          locale,
+          '体积统计在逐目标检查点被取消',
+          'Size measurement cancelled at per-target checkpoint',
+        ),
+    { phase: 'measure' },
+  );
+}
+
 /** 使用跨目标共享有界回调池并发统计全部已去重排序的目标 */
 function measureTargetsCallbackPool(
   sorted: readonly string[],
   signal: AbortSignal | undefined,
   emit: ((event: MeasureProgressEvent) => void) | undefined,
+  locale: SweepLocale | undefined,
 ): Promise<{
   outcomes: (TargetOutcome | undefined)[];
   warnings: SweepWarning[];
@@ -253,7 +308,7 @@ function measureTargetsCallbackPool(
       target: string,
       error: unknown,
     ): void => {
-      finishTarget(index, toTopErrorOutcome(target, error, warnings));
+      finishTarget(index, toTopErrorOutcome(target, error, warnings, locale));
     };
 
     const maybeSettle = (): void => {
@@ -270,11 +325,7 @@ function measureTargetsCallbackPool(
       if (hasError) {
         reject(firstError);
       } else if (cancelled || signal?.aborted) {
-        reject(
-          new SweepError('CANCELLED', '体积统计在目录遍历检查点被取消', {
-            phase: 'measure',
-          }),
-        );
+        reject(cancelledMeasure('walk', locale));
       } else {
         resolve({ outcomes, warnings });
       }
@@ -293,14 +344,7 @@ function measureTargetsCallbackPool(
           return;
         }
         if (st.isSymbolicLink()) {
-          finishTarget(index, {
-            kind: 'unmeasured',
-            entry: {
-              target,
-              code: 'SIZE_UNMEASURED_NOT_DIR',
-              reason: '不是目录',
-            },
-          });
+          finishTarget(index, toSymlinkOutcome(target, locale));
           activeIo -= 1;
           pump();
           return;
@@ -353,8 +397,9 @@ function measureTargetsCallbackPool(
         if (fileTask !== null) {
           activeIo += 1;
           lstat(fileTask.path, (err, stats) => {
-            if (err !== null) pushSubpathWarning(warnings, fileTask.path, err);
-            else if (stats.isFile()) fileTask.job.total += stats.size;
+            if (err !== null) {
+              pushSubpathWarning(warnings, fileTask.path, err, locale);
+            } else if (stats.isFile()) fileTask.job.total += stats.size;
             fileTask.job.pending -= 1;
             if (fileTask.job.pending === 0) finishJob(fileTask.job);
             activeIo -= 1;
@@ -367,7 +412,7 @@ function measureTargetsCallbackPool(
           activeIo += 1;
           readdir(dirTask.dir, { withFileTypes: true }, (err, children) => {
             if (err !== null) {
-              pushSubpathWarning(warnings, dirTask.dir, err);
+              pushSubpathWarning(warnings, dirTask.dir, err, locale);
             } else {
               enqueueTargetDirents(
                 dirStack,
@@ -429,10 +474,9 @@ export function createJsSizer(): Sizer {
       targets: string[],
       options?: MeasureOptions,
     ): Promise<SizeResult> {
+      const locale = options?.locale;
       if (options?.signal?.aborted) {
-        throw new SweepError('CANCELLED', '体积统计在逐目标检查点被取消', {
-          phase: 'measure',
-        });
+        throw cancelledMeasure('target', locale);
       }
       const sorted = [...new Set(targets)].sort();
       if (sorted.length === 0) {
@@ -449,6 +493,7 @@ export function createJsSizer(): Sizer {
         sorted,
         options?.signal,
         options?.onProgress,
+        locale,
       );
 
       const entries: SizeEntry[] = [];

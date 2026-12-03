@@ -305,7 +305,7 @@ export async function resolveActiveConfig(params: {
     };
   }
 
-  const loaded = await loadResolvedConfig(resolved, { homedir: home });
+  const loaded = await loadResolvedConfig(resolved, { homedir: home, locale });
   if (loaded.state === 'ok') {
     return {
       state: 'ready',

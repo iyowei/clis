@@ -9,6 +9,7 @@ import { readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SweepError } from './errors.ts';
+import { loc } from './locale.ts';
 import type {
   ScanHit,
   ScanOptions,
@@ -47,10 +48,14 @@ export function createPruningScanner(): Scanner {
      * ```
      */
     async scan(options: ScanOptions): Promise<ScanResult> {
+      const { locale } = options;
+      const cancelMsg = loc(
+        locale,
+        '扫描在遍历任务检查点被取消',
+        'Scan cancelled at directory traversal checkpoint',
+      );
       if (options.signal?.aborted) {
-        throw new SweepError('CANCELLED', '扫描在遍历任务检查点被取消', {
-          phase: 'scan',
-        });
+        throw new SweepError('CANCELLED', cancelMsg, { phase: 'scan' });
       }
       const warnings: SweepWarning[] = [];
       const exclude = new Set(options.exclude);
@@ -66,7 +71,11 @@ export function createPruningScanner(): Scanner {
         if (key === null) {
           warnings.push({
             code: 'SCAN_ROOT_UNAVAILABLE',
-            message: `根不可用, 已跳过: ${root}`,
+            message: loc(
+              locale,
+              `根不可用, 已跳过: ${root}`,
+              `Skipped unavailable root: ${root}`,
+            ),
             path: root,
           });
           continue;
@@ -85,9 +94,7 @@ export function createPruningScanner(): Scanner {
       ): Promise<void> => {
         // 取消检查点 (每个遍历任务开始前): 被 abort 即 reject, 语义是「本次未完成」而非「结果为空」
         if (options.signal?.aborted) {
-          throw new SweepError('CANCELLED', '扫描在遍历任务检查点被取消', {
-            phase: 'scan',
-          });
+          throw new SweepError('CANCELLED', cancelMsg, { phase: 'scan' });
         }
         let entries: Dirent[];
         try {
@@ -95,7 +102,11 @@ export function createPruningScanner(): Scanner {
         } catch {
           warnings.push({
             code: 'SCAN_DIR_UNREADABLE',
-            message: `目录不可读, 已跳过: ${dir}`,
+            message: loc(
+              locale,
+              `目录不可读, 已跳过: ${dir}`,
+              `Skipped unreadable directory: ${dir}`,
+            ),
             path: dir,
           });
           return;

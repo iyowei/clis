@@ -30,6 +30,7 @@ import {
 } from './config.ts';
 import { SweepError } from './errors.ts';
 import { firstSymlinkOnTarget } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 
 /** v1 迁移后以中性提示告知用户的新增可用预设列表 (绝不替用户自动开启) */
 export const NEW_PRESET_HINTS: readonly PresetName[] = Object.freeze([
@@ -151,6 +152,7 @@ function isStringArray(
 export function convertV1ToV2(
   raw: unknown,
   homedir?: string,
+  locale?: SweepLocale,
 ):
   | {
       ok: true;
@@ -159,33 +161,46 @@ export function convertV1ToV2(
       excludeExplicit: boolean;
     }
   | { ok: false; reason: string } {
+  const fail = (zh: string, en: string): { ok: false; reason: string } => ({
+    ok: false,
+    reason: loc(locale, zh, en),
+  });
   if (!isPlainRecord(raw)) {
-    return { ok: false, reason: '配置顶层不是 JSON 对象, 无法无损迁移' };
+    return fail(
+      '配置顶层不是 JSON 对象, 无法无损迁移',
+      'configuration root is not a JSON object; cannot migrate losslessly',
+    );
   }
   const unknownKeys = Object.keys(raw).filter((k) => !V1_ALLOWED_KEYS.has(k));
   if (unknownKeys.length > 0) {
-    return {
-      ok: false,
-      reason: `包含无法自动无损迁移的未知字段: ${unknownKeys.join(', ')}`,
-    };
+    return fail(
+      `包含无法自动无损迁移的未知字段: ${unknownKeys.join(', ')}`,
+      `contains unknown fields that cannot be migrated losslessly: ${unknownKeys.join(', ')}`,
+    );
   }
   if (raw.version !== undefined && raw.version !== 1) {
-    return {
-      ok: false,
-      reason: `不支持自动迁移的配置版本: version=${String(raw.version)}`,
-    };
+    return fail(
+      `不支持自动迁移的配置版本: version=${String(raw.version)}`,
+      `configuration version is not supported for auto-migration: version=${String(raw.version)}`,
+    );
   }
   if (!isStringArray(raw.roots, true) || raw.roots.length === 0) {
-    return {
-      ok: false,
-      reason: 'v1 配置缺少非空字符串数组 roots, 无法无损迁移',
-    };
+    return fail(
+      'v1 配置缺少非空字符串数组 roots, 无法无损迁移',
+      'v1 configuration is missing a non-empty string array roots; cannot migrate losslessly',
+    );
   }
   if (raw.exclude !== undefined && !isStringArray(raw.exclude, false)) {
-    return { ok: false, reason: 'v1 配置的 exclude 必须是字符串数组' };
+    return fail(
+      'v1 配置的 exclude 必须是字符串数组',
+      "v1 configuration 'exclude' must be an array of strings",
+    );
   }
   if (raw.include !== undefined && !isStringArray(raw.include, false)) {
-    return { ok: false, reason: 'v1 配置的 include 必须是字符串数组' };
+    return fail(
+      'v1 配置的 include 必须是字符串数组',
+      "v1 configuration 'include' must be an array of strings",
+    );
   }
 
   const stored: StoredConfigV2 = {
@@ -201,6 +216,7 @@ export function convertV1ToV2(
     stored,
     resolveDefaultRoot(homedir),
     DEFAULT_EXCLUDE,
+    locale,
   );
   if (!parsed.ok) {
     return { ok: false, reason: parsed.failure.message };
@@ -222,6 +238,8 @@ export interface DetectMigrationOptions {
   platform?: string;
   homedir?: string;
   env?: Record<string, string | undefined>;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /**
@@ -240,32 +258,37 @@ export async function detectMigration(
   resolved: ResolvedConfigPath,
   options: DetectMigrationOptions = {},
 ): Promise<MigrationDetection> {
+  const locale = options.locale;
   const targetExists = await fileExists(resolved.path);
   let sourcePath = resolved.path;
   let fromLegacyPath = false;
 
   if (!targetExists) {
-    if (resolved.source !== 'platform-default') {
-      return { state: 'none' };
-    }
+    if (resolved.source !== 'platform-default') return { state: 'none' };
     const legacyPath = resolveLegacyConfigPath(options);
-    if (!(await fileExists(legacyPath))) {
-      return { state: 'none' };
-    }
+    if (!(await fileExists(legacyPath))) return { state: 'none' };
     sourcePath = legacyPath;
     fromLegacyPath = true;
   }
 
+  const unsupported = (reason: string): MigrationDetection => ({
+    state: 'unsupported',
+    sourcePath,
+    targetPath: resolved.path,
+    fromLegacyPath,
+    reason,
+  });
+
   if (fromLegacyPath) {
     const sourceLink = await firstSymlinkOnTarget(sourcePath);
     if (sourceLink !== null) {
-      return {
-        state: 'unsupported',
-        sourcePath,
-        targetPath: resolved.path,
-        fromLegacyPath,
-        reason: `旧配置路径包含符号链接 (${sourceLink}), 拒绝自动迁移`,
-      };
+      return unsupported(
+        loc(
+          locale,
+          `旧配置路径包含符号链接 (${sourceLink}), 拒绝自动迁移`,
+          `legacy configuration path contains a symlink (${sourceLink}); refusing auto-migration`,
+        ),
+      );
     }
   }
 
@@ -274,13 +297,13 @@ export async function detectMigration(
     rawSource = await readFile(sourcePath, 'utf8');
   } catch (error) {
     if (!fromLegacyPath) return { state: 'none' };
-    return {
-      state: 'unsupported',
-      sourcePath,
-      targetPath: resolved.path,
-      fromLegacyPath,
-      reason: `旧配置不可读: ${(error as Error).message}`,
-    };
+    return unsupported(
+      loc(
+        locale,
+        `旧配置不可读: ${(error as Error).message}`,
+        `legacy configuration is unreadable: ${(error as Error).message}`,
+      ),
+    );
   }
 
   let parsedJson: unknown;
@@ -289,24 +312,24 @@ export async function detectMigration(
   } catch (error) {
     // 若在当前路径且 JSON 损坏, 交给后续常规 loadConfig 报 CONFIG_CORRUPT_JSON
     if (!fromLegacyPath) return { state: 'none' };
-    return {
-      state: 'unsupported',
-      sourcePath,
-      targetPath: resolved.path,
-      fromLegacyPath,
-      reason: `旧配置不是合法 JSON: ${(error as Error).message}`,
-    };
+    return unsupported(
+      loc(
+        locale,
+        `旧配置不是合法 JSON: ${(error as Error).message}`,
+        `legacy configuration is not valid JSON: ${(error as Error).message}`,
+      ),
+    );
   }
 
   if (!isPlainRecord(parsedJson)) {
     if (!fromLegacyPath) return { state: 'none' };
-    return {
-      state: 'unsupported',
-      sourcePath,
-      targetPath: resolved.path,
-      fromLegacyPath,
-      reason: '旧配置顶层不是 JSON 对象, 无法无损迁移',
-    };
+    return unsupported(
+      loc(
+        locale,
+        '旧配置顶层不是 JSON 对象, 无法无损迁移',
+        'legacy configuration root is not a JSON object; cannot migrate losslessly',
+      ),
+    );
   }
 
   if (parsedJson.version === CONFIG_VERSION) {
@@ -316,16 +339,9 @@ export async function detectMigration(
       parsedJson,
       resolveDefaultRoot(options.homedir),
       DEFAULT_EXCLUDE,
+      locale,
     );
-    if (!v2.ok) {
-      return {
-        state: 'unsupported',
-        sourcePath,
-        targetPath: resolved.path,
-        fromLegacyPath,
-        reason: v2.failure.message,
-      };
-    }
+    if (!v2.ok) return unsupported(v2.failure.message);
     const { excludeExplicit, ...config } = v2.value;
     const stored: StoredConfigV2 = {
       version: 2,
@@ -353,25 +369,17 @@ export async function detectMigration(
     typeof parsedJson.version === 'number' &&
     parsedJson.version > CONFIG_VERSION
   ) {
-    return {
-      state: 'unsupported',
-      sourcePath,
-      targetPath: resolved.path,
-      fromLegacyPath,
-      reason: `配置版本 v${parsedJson.version} 高于当前工具支持的版本 v${CONFIG_VERSION}, 无法自动迁移`,
-    };
+    return unsupported(
+      loc(
+        locale,
+        `配置版本 v${parsedJson.version} 高于当前工具支持的版本 v${CONFIG_VERSION}, 无法自动迁移`,
+        `configuration version v${parsedJson.version} is newer than supported v${CONFIG_VERSION}; cannot auto-migrate`,
+      ),
+    );
   }
 
-  const converted = convertV1ToV2(parsedJson, options.homedir);
-  if (!converted.ok) {
-    return {
-      state: 'unsupported',
-      sourcePath,
-      targetPath: resolved.path,
-      fromLegacyPath,
-      reason: converted.reason,
-    };
-  }
+  const converted = convertV1ToV2(parsedJson, options.homedir, locale);
+  if (!converted.ok) return unsupported(converted.reason);
 
   return {
     state: 'migratable',
@@ -388,6 +396,8 @@ export async function detectMigration(
 
 export interface ApplyMigrationOptions {
   now?: () => Date;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /**
@@ -405,11 +415,16 @@ export async function applyMigration(
   plan: Extract<MigrationDetection, { state: 'migratable' }>,
   options: ApplyMigrationOptions = {},
 ): Promise<MigrationApplied> {
+  const locale = options.locale;
   const sourceLink = await firstSymlinkOnTarget(plan.sourcePath);
   if (sourceLink !== null) {
     throw new SweepError(
       'CONFIG_MIGRATION_FAILED',
-      `配置迁移被拒: 源配置路径锚点链包含符号链接 (${sourceLink})`,
+      loc(
+        locale,
+        `配置迁移被拒: 源配置路径锚点链包含符号链接 (${sourceLink})`,
+        `Configuration migration rejected: source config anchor chain contains a symlink (${sourceLink})`,
+      ),
       { path: plan.targetPath },
     );
   }
@@ -418,7 +433,11 @@ export async function applyMigration(
   if (targetLink !== null) {
     throw new SweepError(
       'CONFIG_MIGRATION_FAILED',
-      `配置迁移被拒: 目标配置路径锚点链包含符号链接 (${targetLink})`,
+      loc(
+        locale,
+        `配置迁移被拒: 目标配置路径锚点链包含符号链接 (${targetLink})`,
+        `Configuration migration rejected: target config anchor chain contains a symlink (${targetLink})`,
+      ),
       { path: plan.targetPath },
     );
   }
@@ -431,7 +450,11 @@ export async function applyMigration(
   if (backupLink !== null) {
     throw new SweepError(
       'CONFIG_MIGRATION_FAILED',
-      `配置迁移被拒: 备份路径锚点链包含符号链接 (${backupLink})`,
+      loc(
+        locale,
+        `配置迁移被拒: 备份路径锚点链包含符号链接 (${backupLink})`,
+        `Configuration migration rejected: backup path anchor chain contains a symlink (${backupLink})`,
+      ),
       { path: plan.targetPath, backupPath },
     );
   }
@@ -446,7 +469,11 @@ export async function applyMigration(
   } catch (error) {
     throw new SweepError(
       'CONFIG_MIGRATION_FAILED',
-      `配置迁移中止: 创建原配置备份失败 (${backupPath}): ${(error as Error).message}`,
+      loc(
+        locale,
+        `配置迁移中止: 创建原配置备份失败 (${backupPath}): ${(error as Error).message}`,
+        `Configuration migration aborted: failed to create backup (${backupPath}): ${(error as Error).message}`,
+      ),
       { path: plan.targetPath, backupPath },
       { cause: error },
     );
@@ -457,7 +484,13 @@ export async function applyMigration(
     await mkdir(dirname(plan.targetPath), { recursive: true });
     const tmpLink = await firstSymlinkOnTarget(tmpPath);
     if (tmpLink !== null) {
-      throw new Error(`临时路径包含符号链接 (${tmpLink})`);
+      throw new Error(
+        loc(
+          locale,
+          `临时路径包含符号链接 (${tmpLink})`,
+          `temporary path contains a symlink (${tmpLink})`,
+        ),
+      );
     }
     await writeFile(tmpPath, `${JSON.stringify(plan.stored, null, 2)}\n`, {
       encoding: 'utf8',
@@ -468,7 +501,11 @@ export async function applyMigration(
     await unlink(tmpPath).catch(() => {});
     throw new SweepError(
       'CONFIG_MIGRATION_FAILED',
-      `配置迁移失败: 写入新配置失败 (${plan.targetPath}): ${(error as Error).message} (原配置已备份于 ${backupPath})`,
+      loc(
+        locale,
+        `配置迁移失败: 写入新配置失败 (${plan.targetPath}): ${(error as Error).message} (原配置已备份于 ${backupPath})`,
+        `Configuration migration failed: failed to write new configuration (${plan.targetPath}): ${(error as Error).message} (original backed up at ${backupPath})`,
+      ),
       { path: plan.targetPath, backupPath },
       { cause: error },
     );

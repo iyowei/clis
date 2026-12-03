@@ -9,6 +9,7 @@ import { readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SweepError } from './errors.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import type {
   ScanHit,
   ScanOptions,
@@ -42,6 +43,7 @@ async function collect(
   root: string,
   warnings: SweepWarning[],
   signal?: AbortSignal,
+  locale?: SweepLocale,
 ): Promise<Candidate[]> {
   const candidates: Candidate[] = [];
   const queue: Pending[] = [{ dir: root, segments: [] }];
@@ -49,9 +51,15 @@ async function collect(
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
     // 取消检查点 (每个遍历任务开始前): 被 abort 即 reject, 语义是「本次未完成」而非「结果为空」
     if (signal?.aborted) {
-      throw new SweepError('CANCELLED', '扫描在遍历任务检查点被取消', {
-        phase: 'scan',
-      });
+      throw new SweepError(
+        'CANCELLED',
+        loc(
+          locale,
+          '扫描在遍历任务检查点被取消',
+          'Scan cancelled at directory traversal checkpoint',
+        ),
+        { phase: 'scan' },
+      );
     }
     const { dir, segments } = queue[cursor]!;
 
@@ -62,7 +70,11 @@ async function collect(
       const { code } = error as { code?: string };
       warnings.push({
         code: 'SCAN_DIR_UNREADABLE',
-        message: `读取失败, 已跳过: ${dir} [${code ?? 'UNKNOWN'}]`,
+        message: loc(
+          locale,
+          `读取失败, 已跳过: ${dir} [${code ?? 'UNKNOWN'}]`,
+          `Skipped unreadable directory: ${dir} [${code ?? 'UNKNOWN'}]`,
+        ),
         path: dir,
       });
       continue;
@@ -123,11 +135,18 @@ export function createNativeScanner(): Scanner {
       include,
       signal,
       onProgress,
+      locale,
     }: ScanOptions): Promise<ScanResult> {
       if (signal?.aborted) {
-        throw new SweepError('CANCELLED', '扫描在遍历任务检查点被取消', {
-          phase: 'scan',
-        });
+        throw new SweepError(
+          'CANCELLED',
+          loc(
+            locale,
+            '扫描在遍历任务检查点被取消',
+            'Scan cancelled at directory traversal checkpoint',
+          ),
+          { phase: 'scan' },
+        );
       }
       const warnings: SweepWarning[] = [];
       const excluded = new Set(exclude);
@@ -135,7 +154,7 @@ export function createNativeScanner(): Scanner {
       const hits = new Map<string, ScanHit>();
 
       for (const root of roots) {
-        for (const candidate of await collect(root, warnings, signal)) {
+        for (const candidate of await collect(root, warnings, signal, locale)) {
           if (rejected(candidate.segments, excluded, included)) continue;
           // 多根重复与嵌套根按 realpath 去重; realpath 失败 (扫描中被移除) 回退原路径
           const key = await realpath(candidate.target).catch(

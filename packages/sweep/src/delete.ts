@@ -25,6 +25,7 @@ import {
   nativeStyle,
   validateTargets,
 } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import { splitStaleRejections } from './stale.ts';
 import { type TrashDeps, moveToTrash } from './trash.ts';
 
@@ -105,17 +106,35 @@ export interface RemovalOptions {
   allowGeneralTargets?: boolean;
   /** 可注入回收站依赖 (测试桩注入用) */
   trashDeps?: TrashDeps;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /**
  * 失败桶统一附带的复查提示: rm 递归是先删内容、最后删壳, 中途失败时内容往往已残缺
  * (实测父目录只读场景: 内容清空、只剩空壳), 不提示会误导用户以为「依赖还安全」。
  */
-const PARTIAL_DELETION_HINT = '注意: 目录内容可能已被部分或全部删除, 请复查';
+function partialDeletionHint(locale?: SweepLocale): string {
+  return loc(
+    locale,
+    '注意: 目录内容可能已被部分或全部删除, 请复查',
+    'Warning: directory contents may have been partially or completely removed; please verify',
+  );
+}
 
 /** 拼「错误码 + 人话 + 目标定位 + 复查提示」的删除失败串 */
-function describeRemovalError(target: string, error: unknown): string {
-  return `${describeCode(error)} (目标: ${target}; ${PARTIAL_DELETION_HINT})`;
+function describeRemovalError(
+  target: string,
+  error: unknown,
+  locale?: SweepLocale,
+): string {
+  const detail = describeCode(error, locale);
+  const hint = partialDeletionHint(locale);
+  return loc(
+    locale,
+    `${detail} (目标: ${target}; ${hint})`,
+    `${detail} (target: ${target}; ${hint})`,
+  );
 }
 
 /** rm 阶段 ENOENT 后的目标本体复核结果 (三态) */
@@ -139,10 +158,29 @@ async function checkGone(path: string): Promise<GoneState> {
  * rm 报 ENOENT 但目标本体仍在 (或复核不可达) 的可读串: rm 递归先删内容后删壳, 中途失败时
  * 内容往往已残缺, 必须复查; 与 missing (目标已消失, 成功侧) 严格区分。
  */
-function describeSurvivor(target: string, state: GoneState): string {
+function describeSurvivor(
+  target: string,
+  state: GoneState,
+  locale?: SweepLocale,
+): string {
   const review =
-    state === 'present' ? '复核确认目标仍存在' : '目标是否仍存在未能核验';
-  return `ENOENT: 删除中途失败 (${review}) (目标: ${target}; ${PARTIAL_DELETION_HINT})`;
+    state === 'present'
+      ? loc(
+          locale,
+          '复核确认目标仍存在',
+          're-check confirmed target still exists',
+        )
+      : loc(
+          locale,
+          '目标是否仍存在未能核验',
+          'unable to verify whether target still exists',
+        );
+  const hint = partialDeletionHint(locale);
+  return loc(
+    locale,
+    `ENOENT: 删除中途失败 (${review}) (目标: ${target}; ${hint})`,
+    `ENOENT: removal failed mid-way (${review}) (target: ${target}; ${hint})`,
+  );
 }
 
 /**
@@ -167,8 +205,13 @@ type RemovalSlot =
 async function executeTrash(
   target: string,
   trashDeps?: TrashDeps,
+  locale?: SweepLocale,
 ): Promise<Exclude<RemovalSlot, { kind: 'aborted' }>> {
-  const outcome = await moveToTrash(target, trashDeps);
+  const deps =
+    locale === undefined
+      ? trashDeps
+      : { ...trashDeps, locale: trashDeps?.locale ?? locale };
+  const outcome = await moveToTrash(target, deps);
   if (outcome.ok) {
     return { kind: 'trashed', target };
   }
@@ -189,6 +232,7 @@ async function executeTrash(
 /** 执行单条 fs.rm 并在 ENOENT 时复核目标本体, 返回最终 slot (onProgress 留给调用方发射, 防回调抛错污染) */
 async function executeRm(
   target: string,
+  locale?: SweepLocale,
 ): Promise<Exclude<RemovalSlot, { kind: 'aborted' }>> {
   try {
     await rm(target, { recursive: true, force: false });
@@ -203,7 +247,7 @@ async function executeRm(
           target,
           code: 'REMOVE_ENOENT_SURVIVOR',
           errno: 'ENOENT',
-          message: describeSurvivor(target, state),
+          message: describeSurvivor(target, state, locale),
           partialRisk: true,
         },
       };
@@ -214,7 +258,7 @@ async function executeRm(
         target,
         code: 'REMOVE_FAILED',
         errno: (error as FsError | null)?.code,
-        message: describeRemovalError(target, error),
+        message: describeRemovalError(target, error, locale),
         partialRisk: true,
       },
     };
@@ -285,9 +329,15 @@ export async function removeTargets(
   targets: string[],
   options: RemovalOptions,
 ): Promise<RemovalResult> {
+  const locale = options?.locale;
+  const cancelMsg = loc(
+    locale,
+    '删除在条目间检查点被取消',
+    'Removal cancelled at inter-target checkpoint',
+  );
   // 入口取消预检: 即便 targets 为空数组, 已中止的 signal 仍须立即抛 CANCELLED
   if (options?.signal?.aborted) {
-    throw new SweepError('CANCELLED', '删除在条目间检查点被取消', {
+    throw new SweepError('CANCELLED', cancelMsg, {
       phase: 'remove',
       partial: { removed: [], trashed: [], missing: [], failed: [] },
     });
@@ -369,6 +419,7 @@ export async function removeTargets(
         roots,
         style,
         allowGeneralTargets,
+        locale,
       );
       if (syncCheck.kind === 'aborted') {
         recordAbort(index, syncCheck.aborted);
@@ -376,7 +427,12 @@ export async function removeTargets(
         return;
       }
 
-      const review = await reviewPathOnDisk(target, syncCheck.root, style);
+      const review = await reviewPathOnDisk(
+        target,
+        syncCheck.root,
+        style,
+        locale,
+      );
       if (review.kind === 'aborted') {
         recordAbort(index, review.aborted);
         slots[index] = { kind: 'aborted' };
@@ -393,8 +449,8 @@ export async function removeTargets(
       const action = actions?.get(target) ?? 'delete';
       const outcome =
         action === 'trash'
-          ? await executeTrash(target, trashDeps)
-          : await executeRm(target);
+          ? await executeTrash(target, trashDeps, locale)
+          : await executeRm(target, locale);
       slots[index] = outcome;
       emit?.(outcome);
     } catch (error) {
@@ -419,7 +475,7 @@ export async function removeTargets(
   if (aborted !== undefined) emit?.({ kind: 'aborted', aborted });
   // 取消: 已出桶的结果 (含检出时在飞、随后跑完的条目) 随错交回; 未派发条目从未尝试, 不入桶
   if (cancelled) {
-    throw new SweepError('CANCELLED', '删除在条目间检查点被取消', {
+    throw new SweepError('CANCELLED', cancelMsg, {
       phase: 'remove',
       partial: result,
     });
@@ -467,6 +523,8 @@ export interface RemoveBatchOptions {
   allowedLeaf?: (leaf: string) => boolean;
   /** 可注入回收站依赖 */
   trashDeps?: TrashDeps;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /** 整批拒绝与已执行二选一 (BC-22 的判别联合表达) */
@@ -499,6 +557,7 @@ export async function removeBatch(
     signal: options.signal,
     allowGeneralTargets,
     allowedLeaf: options.allowedLeaf,
+    locale: options.locale,
   });
 
   // staleTargets 的窄例外: 仅 GUARD_TARGET_MISSING 被摘出 (规则见 splitStaleRejections)
@@ -528,6 +587,7 @@ export async function removeBatch(
     actions: realActions,
     allowGeneralTargets,
     trashDeps: options.trashDeps,
+    locale: options.locale,
   });
   return {
     status: 'executed',

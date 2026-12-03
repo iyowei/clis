@@ -11,30 +11,58 @@ import { validatePresets, validateRules } from './config-validate.ts';
 import { DEFAULT_EXCLUDE, mergeNames } from './config.ts';
 import { SweepError } from './errors.ts';
 import { type PathStyle, nativeStyle } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import type { PresetsMap } from './presets.ts';
 import type { CustomRule } from './rules.ts';
 import type { ResolvedSweepOptions, SweepOptions } from './types.ts';
 
-const invalidArgument = (field: string, message: string): SweepError =>
-  new SweepError('INVALID_ARGUMENT', `${message} (字段: ${field})`, { field });
+const invalidArgument = (
+  field: string,
+  message: string,
+  locale?: SweepLocale,
+): SweepError =>
+  new SweepError(
+    'INVALID_ARGUMENT',
+    loc(locale, `${message} (字段: ${field})`, `${message} (field: ${field})`),
+    { field },
+  );
 
 function assertNameArray(
   value: unknown,
   field: string,
   required: boolean,
+  locale?: SweepLocale,
 ): void {
   if (value === undefined) {
-    if (required) throw invalidArgument(field, '为必填项');
+    if (required) {
+      throw invalidArgument(
+        field,
+        loc(locale, '为必填项', 'is required'),
+        locale,
+      );
+    }
     return;
   }
   if (
     !Array.isArray(value) ||
     value.some((item) => typeof item !== 'string' || item === '')
   ) {
-    throw invalidArgument(field, '必须是非空字符串数组');
+    throw invalidArgument(
+      field,
+      loc(
+        locale,
+        '必须是非空字符串数组',
+        'must be an array of non-empty strings',
+      ),
+      locale,
+    );
   }
   if (required && value.length === 0) {
-    throw invalidArgument(field, '不能为空数组');
+    throw invalidArgument(
+      field,
+      loc(locale, '不能为空数组', 'cannot be an empty array'),
+      locale,
+    );
   }
 }
 
@@ -52,19 +80,32 @@ export function assertSweepOptions(options: SweepOptions): void {
   if (typeof options !== 'object' || options === null) {
     throw invalidArgument('options', '构造选项必须是对象');
   }
-  assertNameArray(options.roots, 'roots', true);
+  const locale = options.locale;
+  assertNameArray(options.roots, 'roots', true, locale);
   const style = options.style ?? nativeStyle();
   if (options.roots.some((root) => !isAbsoluteRoot(root, style))) {
-    throw invalidArgument('roots', '必须是绝对路径');
+    throw invalidArgument(
+      'roots',
+      loc(locale, '必须是绝对路径', 'must contain absolute paths'),
+      locale,
+    );
   }
-  assertNameArray(options.exclude, 'exclude', false);
-  assertNameArray(options.include, 'include', false);
+  assertNameArray(options.exclude, 'exclude', false, locale);
+  assertNameArray(options.include, 'include', false, locale);
   if (
     options.home !== undefined &&
     options.home !== null &&
     (typeof options.home !== 'string' || options.home === '')
   ) {
-    throw invalidArgument('home', '必须是非空字符串或 null');
+    throw invalidArgument(
+      'home',
+      loc(
+        locale,
+        '必须是非空字符串或 null',
+        'must be a non-empty string or null',
+      ),
+      locale,
+    );
   }
   if (
     options.policy !== undefined &&
@@ -72,20 +113,30 @@ export function assertSweepOptions(options: SweepOptions): void {
       options.policy === null ||
       typeof options.policy.releaseSuspects !== 'boolean')
   ) {
-    throw invalidArgument('policy', 'releaseSuspects 必须是布尔值');
+    throw invalidArgument(
+      'policy',
+      loc(
+        locale,
+        'releaseSuspects 必须是布尔值',
+        'releaseSuspects must be a boolean',
+      ),
+      locale,
+    );
   }
-  const checkedPresets = validatePresets(options.presets);
+  const checkedPresets = validatePresets(options.presets, locale);
   if (!checkedPresets.ok) {
     throw invalidArgument(
       checkedPresets.failure.field,
       checkedPresets.failure.message,
+      locale,
     );
   }
-  const checkedRules = validateRules(options.rules);
+  const checkedRules = validateRules(options.rules, locale);
   if (!checkedRules.ok) {
     throw invalidArgument(
       checkedRules.failure.field,
       checkedRules.failure.message,
+      locale,
     );
   }
 }
@@ -95,8 +146,9 @@ export function resolveSweepOptions(
   options: SweepOptions,
 ): Readonly<ResolvedSweepOptions> {
   assertSweepOptions(options);
-  const checkedPresets = validatePresets(options.presets);
-  const checkedRules = validateRules(options.rules);
+  const locale: SweepLocale = options.locale === 'en' ? 'en' : 'zh';
+  const checkedPresets = validatePresets(options.presets, locale);
+  const checkedRules = validateRules(options.rules, locale);
   let presets: PresetsMap;
   if (options.presets === undefined && options.rules === undefined) {
     presets = { node: {} };
@@ -120,5 +172,6 @@ export function resolveSweepOptions(
     policy: Object.freeze({
       releaseSuspects: options.policy?.releaseSuspects ?? false,
     }),
+    locale,
   });
 }

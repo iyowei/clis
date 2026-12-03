@@ -24,6 +24,7 @@ import type {
   RejectedTarget,
   ValidationResult,
 } from './guard.ts';
+import type { SweepLocale } from './locale.ts';
 import type { PresetsMap } from './presets.ts';
 import type { CustomRule } from './rules.ts';
 import type { TrashDeps } from './trash.ts';
@@ -58,6 +59,8 @@ export interface ScanOptions {
   signal?: AbortSignal;
   /** 进度回调; 粒度: 每命中一处发一条 hit 事件 */
   onProgress?: (event: ScanProgressEvent) => void;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /** 扫描的进度事件 */
@@ -153,6 +156,8 @@ export interface MeasureOptions {
   signal?: AbortSignal;
   /** 进度回调; 粒度: 每测到一个目标发一条事件 */
   onProgress?: (event: MeasureProgressEvent) => void;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /** 体积测量的进度事件 */
@@ -270,6 +275,8 @@ export interface SweepOptions {
   policy?: SweepPolicy;
   /** 可注入回收站实现依赖 (测试注入用) */
   trashDeps?: TrashDeps;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /** 本次实际生效的选项 (合并缺省后的只读快照, 供审计与日志) */
@@ -284,6 +291,7 @@ export interface ResolvedSweepOptions {
   readonly home: string | null;
   readonly style: PathStyle;
   readonly policy: Readonly<SweepPolicy>;
+  readonly locale: SweepLocale;
 }
 
 /** 只读面调用选项 (plan) */
@@ -292,6 +300,8 @@ export interface SweepPlanOptions {
   onProgress?: (event: SweepProgressEvent) => void;
   /** 取消信号; 透传到各层 */
   signal?: AbortSignal;
+  /** 本次调用文案语言覆盖 (缺省继承构造选项 `locale`) */
+  locale?: SweepLocale;
 }
 
 /** 执行面调用选项 (run): 在只读面选项之上加「对账」与「陈旧容忍」两项 */

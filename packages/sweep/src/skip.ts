@@ -9,6 +9,7 @@
 import { type ClassifyOptions, classifyTarget } from './classify.ts';
 import type { SkipReason } from './codes.ts';
 import type { CrossDeviceKind } from './guard.ts';
+import { type SweepLocale, loc } from './locale.ts';
 import type {
   ScanHit,
   SizeResult,
@@ -19,7 +20,13 @@ import type {
 } from './types.ts';
 
 /** 疑似安装树被跳过时的行尾说明 (与普通删除失败区分: 这一条从未进入删除批次) */
-const SUSPECT_HINT = '已跳过 (加 --force 一并清理)';
+function suspectHint(locale?: SweepLocale): string {
+  return loc(
+    locale,
+    '已跳过 (加 --force 一并清理)',
+    'Skipped (pass --force to include)',
+  );
+}
 
 /**
  * 跨设备目标的逐形态文案 (标注 / 行尾说明 / 末行说明的括注)。
@@ -27,22 +34,47 @@ const SUSPECT_HINT = '已跳过 (加 --force 一并清理)';
  * 目标本体是挂载点时, 卷上的数据不在本目标的删除面内, 只能先卸载 (声明根无济于事)。
  * 路径与设备号一律不进文案 (对人无行动价值, 也避免把外部数据带进输出面)。
  */
-const CROSS_DEVICE_NOTES: Record<CrossDeviceKind, string> = {
+const CROSS_DEVICE_NOTES_ZH: Record<CrossDeviceKind, string> = {
   'on-path': '跨设备: 根与目标之间有挂载点',
   'target-itself': '跨设备: 目标本体即挂载点',
 };
-const CROSS_DEVICE_HINTS: Record<CrossDeviceKind, string> = {
+const CROSS_DEVICE_NOTES_EN: Record<CrossDeviceKind, string> = {
+  'on-path': 'Cross-device: mount point between root and target',
+  'target-itself': 'Cross-device: target itself is a mount point',
+};
+const CROSS_DEVICE_HINTS_ZH: Record<CrossDeviceKind, string> = {
   'on-path': '已跳过 (把该挂载点声明为独立根即可清理)',
   'target-itself': '已跳过 (挂载点无法删除, 需先卸载该卷)',
 };
-const CROSS_DEVICE_TRAILER_ACTIONS: Record<CrossDeviceKind, string> = {
+const CROSS_DEVICE_HINTS_EN: Record<CrossDeviceKind, string> = {
+  'on-path': 'Skipped (declare this mount point as a separate root to clean)',
+  'target-itself':
+    'Skipped (cannot remove a mount point; unmount the volume first)',
+};
+const CROSS_DEVICE_TRAILER_ACTIONS_ZH: Record<CrossDeviceKind, string> = {
   'on-path': '把根与目标之间的挂载点声明为独立根即可清理',
   'target-itself': '目标本体即挂载点, 需先卸载该卷',
 };
+const CROSS_DEVICE_TRAILER_ACTIONS_EN: Record<CrossDeviceKind, string> = {
+  'on-path':
+    'declare the mount point between root and target as a separate root to clean',
+  'target-itself': 'target itself is a mount point; unmount the volume first',
+};
 
 /** 跨设备形态对应的清单行尾标注 */
-export function crossDeviceNote(kind: CrossDeviceKind): string {
-  return CROSS_DEVICE_NOTES[kind];
+export function crossDeviceNote(
+  kind: CrossDeviceKind,
+  locale?: SweepLocale,
+): string {
+  return locale === 'en'
+    ? CROSS_DEVICE_NOTES_EN[kind]
+    : CROSS_DEVICE_NOTES_ZH[kind];
+}
+
+function crossDeviceHint(kind: CrossDeviceKind, locale?: SweepLocale): string {
+  return locale === 'en'
+    ? CROSS_DEVICE_HINTS_EN[kind]
+    : CROSS_DEVICE_HINTS_ZH[kind];
 }
 
 /**
@@ -129,14 +161,25 @@ export function deletionBatch(
  * 条目的人话说明 (单源): 跨设备与疑似取本模块既有文案常量;
  * 未测到体积的取「体积统计失败: <原因>」, 与 CLI 现行行尾注记同源。
  */
-function noteOf(entry: SkipCandidate, reason: SkipReason): string {
-  if (reason === 'suspect-install-tree') return SUSPECT_HINT;
+function noteOf(
+  entry: SkipCandidate,
+  reason: SkipReason,
+  locale?: SweepLocale,
+): string {
+  if (reason === 'suspect-install-tree') return suspectHint(locale);
   if (reason === 'unmeasured') {
-    return `体积统计失败: ${entry.unmeasuredReason ?? '原因未知'}`;
+    const detail =
+      entry.unmeasuredReason ?? loc(locale, '原因未知', 'unknown reason');
+    return loc(
+      locale,
+      `体积统计失败: ${detail}`,
+      `Size check failed: ${detail}`,
+    );
   }
-  return CROSS_DEVICE_HINTS[
-    reason === 'cross-device:on-path' ? 'on-path' : 'target-itself'
-  ];
+  return crossDeviceHint(
+    reason === 'cross-device:on-path' ? 'on-path' : 'target-itself',
+    locale,
+  );
 }
 
 /** 集册跳过类目标: 计数按清单上的标记行数 (与是否测得体积无关), 说明索引只收测得体积的条目 */
@@ -144,6 +187,7 @@ export function collectSkips(
   entries: SkipCandidate[],
   crossDevice: ReadonlyMap<string, CrossDeviceKind>,
   policy: SweepPolicy,
+  locale?: SweepLocale,
 ): SkipBook {
   const suspectSkipped = policy.releaseSuspects
     ? []
@@ -152,9 +196,16 @@ export function collectSkips(
     crossDevice.has(entry.target),
   );
 
+  const suspectCount = suspectSkipped.length;
   const trailer = [
-    ...(suspectSkipped.length > 0
-      ? [`疑似安装树 ${suspectSkipped.length} 处默认跳过 (加 --force 一并清理)`]
+    ...(suspectCount > 0
+      ? [
+          loc(
+            locale,
+            `疑似安装树 ${suspectCount} 处默认跳过 (加 --force 一并清理)`,
+            `${suspectCount} suspect install ${suspectCount === 1 ? 'tree' : 'trees'} skipped by default (pass --force to include)`,
+          ),
+        ]
       : []),
     ...(['on-path', 'target-itself'] as const).flatMap((kind) => {
       const count = deviceSkipped.filter(
@@ -163,20 +214,25 @@ export function collectSkips(
       return count === 0
         ? []
         : [
-            `跨设备目标 ${count} 处默认跳过 (${CROSS_DEVICE_TRAILER_ACTIONS[kind]})`,
+            loc(
+              locale,
+              `跨设备目标 ${count} 处默认跳过 (${CROSS_DEVICE_TRAILER_ACTIONS_ZH[kind]})`,
+              `${count} cross-device ${count === 1 ? 'target' : 'targets'} skipped by default (${CROSS_DEVICE_TRAILER_ACTIONS_EN[kind]})`,
+            ),
           ];
     }),
   ];
 
   // 两类同时命中时设备说明后写入胜出: --force 放行不了它, 提示取更严的一侧 (行尾 note 两类理由均在)
   const hints = new Map<string, string>();
+  const susHint = suspectHint(locale);
   for (const entry of suspectSkipped) {
-    if (entry.bytes !== undefined) hints.set(entry.target, SUSPECT_HINT);
+    if (entry.bytes !== undefined) hints.set(entry.target, susHint);
   }
   for (const entry of deviceSkipped) {
     const kind = crossDevice.get(entry.target);
     if (entry.bytes !== undefined && kind !== undefined) {
-      hints.set(entry.target, CROSS_DEVICE_HINTS[kind]);
+      hints.set(entry.target, crossDeviceHint(kind, locale));
     }
   }
 
@@ -185,7 +241,11 @@ export function collectSkips(
   for (const entry of entries) {
     const reason = skipReasonOf(entry, crossDevice, policy);
     if (reason === null) continue;
-    book.push({ target: entry.target, reason, note: noteOf(entry, reason) });
+    book.push({
+      target: entry.target,
+      reason,
+      note: noteOf(entry, reason, locale),
+    });
   }
 
   return { entries: book, trailer, hints };
