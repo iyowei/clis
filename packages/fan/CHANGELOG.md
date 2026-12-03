@@ -1,3 +1,17 @@
+# @iyowei/fan [1.6.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.5.1...@iyowei/fan@1.6.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **fan:** 拦截 ensure_dir_secure 中间路径组件的非系统符号链接 ([2f1e606](https://github.com/iyowei/clis/commit/2f1e6068091d73b7e9ce989c0eea85540366970c))
+* 修复各发布包与模板定位字段并新增 lint:cli 契约检查 ([04c0a4c](https://github.com/iyowei/clis/commit/04c0a4c13d952672b33e65665b2575bc82212bf6))
+* 加固 fan 原生守护 IPC 与 SMC 写回滚及祖先目录防符号链接 ([ba6c0e3](https://github.com/iyowei/clis/commit/ba6c0e3209e02cbbfcdb00530bb8f88e84d68d53))
+
+
+### Features
+
+* 移除 fan 的 Python 依赖并改用纯 C 原生助手 ([bdf8adc](https://github.com/iyowei/clis/commit/bdf8adc0fdbcde2afe0940811f0333dccfa3102d))
+
 ## @iyowei/fan [1.5.1](https://github.com/iyowei/clis/compare/@iyowei/fan@1.5.0...@iyowei/fan@1.5.1) (2026-12-03)
 
 
