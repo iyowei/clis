@@ -1,3 +1,22 @@
+# @iyowei/fan-cli [1.12.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.11.1...@iyowei/fan-cli@1.12.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* 修复各发布包与模板定位字段并新增 lint:cli 契约检查 ([04c0a4c](https://github.com/iyowei/clis/commit/04c0a4c13d952672b33e65665b2575bc82212bf6))
+* 加固 fan 原生守护 IPC 与 SMC 写回滚及祖先目录防符号链接 ([ba6c0e3](https://github.com/iyowei/clis/commit/ba6c0e3209e02cbbfcdb00530bb8f88e84d68d53))
+* 单源化 CLI 启动器并修复 wake-cli 打包与防劫持缺陷 ([6b18803](https://github.com/iyowei/clis/commit/6b1880382b23a1a748cce24decf3fe025b9a9b1c))
+
+
+### Features
+
+* 移除 fan 的 Python 依赖并改用纯 C 原生助手 ([bdf8adc](https://github.com/iyowei/clis/commit/bdf8adc0fdbcde2afe0940811f0333dccfa3102d))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.6.0
+
 ## @iyowei/fan-cli [1.11.1](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.11.0...@iyowei/fan-cli@1.11.1) (2026-12-03)
 
 
