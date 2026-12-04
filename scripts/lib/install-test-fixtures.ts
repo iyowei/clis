@@ -239,6 +239,7 @@ export function runAsync(
   args: readonly string[],
   opts: {
     env: NodeJS.ProcessEnv;
+    cwd?: string;
     input?: string;
     timeoutMs?: number;
   },
@@ -246,6 +247,7 @@ export function runAsync(
   return new Promise((resolvePromise) => {
     const child = spawn(command, args, {
       env: opts.env,
+      ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
       stdio: [opts.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
     const outChunks: Buffer[] = [];

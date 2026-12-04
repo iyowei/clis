@@ -1118,13 +1118,24 @@ function Invoke-ClisInstall {
       $bunfigFile = Join-Path $AppDir 'bin\bunfig.toml'
       $unRt = Detect-ExistingRuntime -RuntimeDir $RuntimeDir -ExplicitBunUrl ''
       if ((Test-Path -LiteralPath $entryScript -PathType Leaf) -and $unRt.ActiveRuntime) {
-        # 直调运行时跑 uninstall 入口, 避免 cmd.exe 壳在 .cmd 自删后重读批处理触发「找不到文件」误返退出码 1
-        if (($unRt.ActiveKind -like '*-bun') -and (Test-Path -LiteralPath $bunfigFile -PathType Leaf)) {
+        # 直调运行时跑 uninstall 入口, 避免 cmd.exe 壳在 .cmd 自删后重读批处理触发「找不到文件」误返退出码 1;
+        # Bun 路径一律强制传入隔离 bunfig + --no-env-file, 即使旧安装缺失 bin/bunfig.toml 也绝不加载 cwd/bunfig.toml
+        if ($unRt.ActiveKind -like '*-bun') {
+          $useBunfig = $bunfigFile
+          $tempBunfig = ''
+          if (-not (Test-Path -LiteralPath $useBunfig -PathType Leaf)) {
+            $tempBunfig = Join-Path ([System.IO.Path]::GetTempPath()) ("clis-clean-bunfig-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.toml')
+            Write-Utf8NoBom -Path $tempBunfig -Text "env = false`npreload = []`n"
+            $useBunfig = $tempBunfig
+          }
           $env:CLIS_BUN_ISOLATED = '1'
           try {
-            & $unRt.ActiveRuntime "--config=$bunfigFile" --no-env-file $entryScript uninstall --yes
+            & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript uninstall --yes
           } finally {
             Remove-Item -Path 'Env:CLIS_BUN_ISOLATED' -ErrorAction SilentlyContinue
+            if ($tempBunfig) {
+              Remove-Item -LiteralPath $tempBunfig -Force -ErrorAction SilentlyContinue
+            }
           }
         } else {
           & $unRt.ActiveRuntime $entryScript uninstall --yes
@@ -1269,11 +1280,19 @@ function Invoke-ClisInstall {
 
     $extractJs = Join-Path $tmpRoot 'extract.cjs'
     Write-ExtractScript -ScriptPath $extractJs
+    $cleanBunfig = Join-Path $tmpRoot 'clean-bunfig.toml'
+    if ($rt.ActiveKind -like '*-bun') {
+      Write-Utf8NoBom -Path $cleanBunfig -Text "env = false`npreload = []`n"
+    }
     $env:CLIS_EXTRACT_INTEGRITY = $integrity
     $env:CLIS_EXTRACT_SHASUM = $shasum
     $env:CLIS_EXTRACT_SHA256 = $tarballSha256Val
     try {
-      $extractLines = & $rt.ActiveRuntime $extractJs $tgzFile $stagingDir $spec.PackageName $spec.EntryFile $spec.DistFile
+      if ($rt.ActiveKind -like '*-bun') {
+        $extractLines = & $rt.ActiveRuntime "--config=$cleanBunfig" --no-env-file $extractJs $tgzFile $stagingDir $spec.PackageName $spec.EntryFile $spec.DistFile
+      } else {
+        $extractLines = & $rt.ActiveRuntime $extractJs $tgzFile $stagingDir $spec.PackageName $spec.EntryFile $spec.DistFile
+      }
       $extractExit = $LASTEXITCODE
     } finally {
       Remove-Item -Path 'Env:CLIS_EXTRACT_INTEGRITY', 'Env:CLIS_EXTRACT_SHASUM', 'Env:CLIS_EXTRACT_SHA256' -ErrorAction SilentlyContinue

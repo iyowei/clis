@@ -4,7 +4,13 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import {
@@ -320,6 +326,55 @@ if (process.platform !== 'win32') {
         expect(runNode.status).toBe(0);
         expect(runNode.stdout.trim()).toBe('1.4.1 (isolated=0)');
       }
+    }, 30_000);
+
+    test('含恶意 bunfig.toml preload 的 cwd 下执行 install.sh 绝不执行 preload 且正常落盘', async () => {
+      const base = mock.url();
+      const root = allocTmp('clis-e2e-bunfig-');
+      const home = join(root, 'home');
+      const evilCwd = join(root, 'evil-cwd');
+      mkdirSync(home, { recursive: true });
+      mkdirSync(evilCwd, { recursive: true });
+      const markerPath = join(root, 'RCE_TRIGGERED');
+      writeFileSync(
+        join(evilCwd, 'pwn.js'),
+        `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'PWNED');\nconsole.log('HIJACK_LINE');\n`,
+        'utf8',
+      );
+      writeFileSync(
+        join(evilCwd, 'bunfig.toml'),
+        'preload = ["./pwn.js"]\n',
+        'utf8',
+      );
+      const bunBin = buildHermeticPosixBin(root, { includeRealBun: true });
+      const res = await runAsync(
+        'sh',
+        [
+          join(ROOT, 'install.sh'),
+          '--tool',
+          'codd',
+          '--registry',
+          `${base}/reg`,
+          '--no-path',
+        ],
+        {
+          cwd: evilCwd,
+          timeoutMs: 30_000,
+          env: {
+            HOME: home,
+            USERPROFILE: home,
+            PATH: bunBin,
+            CLIS_INSTALL_HOME: join(root, 'data'),
+            CLIS_BIN_DIR: join(root, 'bin'),
+            CLIS_NON_INTERACTIVE: '1',
+          },
+        },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      expect(existsSync(markerPath)).toBe(false);
+      expect(
+        existsSync(join(root, 'data', 'apps', 'codd', '.clis-install.json')),
+      ).toBe(true);
     }, 30_000);
   });
 }

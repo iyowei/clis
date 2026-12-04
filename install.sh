@@ -1044,10 +1044,33 @@ ensure_private_bun_installed() {
   say "✓ 私有隔离 Bun 已就绪 (未改动全局 PATH): $PRIVATE_BUN ($("$PRIVATE_BUN" --version 2>/dev/null || true))"
 }
 
+write_clean_bunfig() {
+  _dest="$1"
+  cat > "$_dest" <<'EOF'
+env = false
+preload = []
+EOF
+}
+
+run_js_runtime() {
+  case "$ACTIVE_RUNTIME_KIND" in
+    *-bun)
+      _clean_bunfig="$TMP_ROOT/clean-bunfig.toml"
+      if [ ! -f "$_clean_bunfig" ]; then
+        write_clean_bunfig "$_clean_bunfig"
+      fi
+      "$ACTIVE_JS_RUNTIME" "--config=$_clean_bunfig" --no-env-file "$@"
+      ;;
+    *)
+      "$ACTIVE_JS_RUNTIME" "$@"
+      ;;
+  esac
+}
+
 run_metadata_inspector_js() {
   _meta_file="$1"
   _mode="$2"
-  "$ACTIVE_JS_RUNTIME" -e '
+  run_js_runtime -e '
 const fs = require("node:fs");
 const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 const mode = process.argv[2];
@@ -1075,7 +1098,7 @@ verify_and_extract_tarball_js() {
   _dist_file="$7"
   _expected_sha256="${8:-}"
 
-  "$ACTIVE_JS_RUNTIME" -e '
+  run_js_runtime -e '
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -1281,7 +1304,7 @@ console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
 write_marker_file() {
   _marker_file="$1"
   _ver="$2"
-  "$ACTIVE_JS_RUNTIME" -e '
+  run_js_runtime -e '
 const fs = require("node:fs");
 const [out, tool, packageName, dataDir, appDir, runtimeDir, binPath, version] = process.argv.slice(1);
 const marker = {

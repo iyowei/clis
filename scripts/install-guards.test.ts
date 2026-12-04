@@ -449,11 +449,13 @@ if (process.platform !== 'win32') {
       const ps1Text = readFileSync(join(ROOT, 'install.ps1'), 'utf8');
       expect(ps1Text).toContain('$TarballSha256');
       expect(ps1Text).toContain('$delegatedDone');
-      // 锁定 Windows PowerShell 5.1 空串参数防吞与直调运行时自删卸载防呆
+      // 锁定 Windows PowerShell 5.1 空串参数防吞、直调运行时自删卸载防呆与 Bun 隔离配置
       expect(ps1Text).toContain('CLIS_EXTRACT_INTEGRITY');
       expect(ps1Text).toContain('CLIS_EXTRACT_SHASUM');
       expect(ps1Text).toContain('CLIS_EXTRACT_SHA256');
       expect(ps1Text).toContain('$unRt.ActiveRuntime');
+      expect(ps1Text).toContain('"--config=$cleanBunfig" --no-env-file');
+      expect(ps1Text).toContain('"--config=$useBunfig" --no-env-file');
     }, 30_000);
   });
 }
