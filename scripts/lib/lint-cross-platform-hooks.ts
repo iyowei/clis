@@ -33,12 +33,16 @@ interface ScannedCall {
 
 const HOOK_CALL_RE = /\b(beforeEach|afterEach|beforeAll|afterAll)\s*\(/;
 const TEST_CALL_RE =
-  /\btest(?:\.(?:skipIf|only|todo|concurrent|each)\s*\([^)]*\))?\s*\(/;
+  /\btest(?:\.(?:if|skipIf|only|todo|concurrent|each)\s*\([^)]*\))?\s*\(/;
 const HOOK_IO_RE =
   /\b(?:rmSync|rm|rmdirSync|rmdir|mkdirSync|mkdir|writeFileSync|writeFile|cleanup|detachWithRetry|makeWorkspace|spawnSync|execFileSync|spawn|hdiutil)\b/;
 const GIT_FIXTURE_RE = /\bmakeTempRepo\s*\(/;
+const E2E_RUNCLI_IMPORT_RE =
+  /import\s*\{[^}]*\brunCli\b[^}]*\}\s*from\s*['"][^'"]*e2e\.fixtures[^'"]*['"]/;
 const REAL_SUBPROCESS_RE =
   /\b(?:spawnSync|execFileSync|runAsync|runPty\w*)\s*\(/g;
+const REAL_SUBPROCESS_WITH_RUNCLI_RE =
+  /\b(?:spawnSync|execFileSync|runAsync|runPty\w*|runCli)\s*\(/g;
 const REAL_SUBPROCESS_TEST_RE =
   /\b(?:spawnSync|execFileSync|runAsync|runPty\w*)\s*\(/;
 const WIN_TRASH_CALL_RE = /\bmoveToTrash\s*\(/;
@@ -160,9 +164,11 @@ function scanHeavyTestTimeouts(
     hasRuleIgnore,
   } = input;
 
+  const hasE2eRunCli = E2E_RUNCLI_IMPORT_RE.test(content);
   if (
     !GIT_FIXTURE_RE.test(content) &&
     !REAL_SUBPROCESS_TEST_RE.test(content) &&
+    !hasE2eRunCli &&
     !WIN_TRASH_CALL_RE.test(content)
   ) {
     return;
@@ -219,8 +225,10 @@ function scanHeavyTestTimeouts(
     }
 
     // 3. 单条测试内多次 (>= 3) 拉起真实外部子进程易在 ARM / 并发 CI VM 下命中 Bun 5s 默认超时
-    const subprocCount = (call.codeBodyText.match(REAL_SUBPROCESS_RE) ?? [])
-      .length;
+    const subprocRe = hasE2eRunCli
+      ? REAL_SUBPROCESS_WITH_RUNCLI_RE
+      : REAL_SUBPROCESS_RE;
+    const subprocCount = (call.codeBodyText.match(subprocRe) ?? []).length;
     if (subprocCount >= 3 && !meetsTimeoutFloor(call.lastArgText, 15_000)) {
       findings.push({
         rule: 'test-subprocess-timeout',

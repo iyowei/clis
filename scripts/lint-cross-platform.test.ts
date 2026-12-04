@@ -393,6 +393,34 @@ describe('lint-cross-platform 扩展规则与全仓基线', () => {
     );
   });
 
+  test('拦截 test.if 形态与 e2e.fixtures 的 runCli 多子进程未设扩展超时', () => {
+    const badRunCli = [
+      "import { runCli } from './cli.e2e.fixtures.ts';",
+      'test.if(ok)("multi", () => {',
+      "  runCli('bun', ['a']);",
+      "  runCli('bun', ['b']);",
+      "  runCli('bun', ['c']);",
+      '});',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/i18n.test.ts', badRunCli).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['test-subprocess-timeout']);
+
+    const safeRunCli = [
+      "import { runCli } from './cli.e2e.fixtures.ts';",
+      'test.if(ok)("multi", () => {',
+      "  runCli('bun', ['a']);",
+      "  runCli('bun', ['b']);",
+      "  runCli('bun', ['c']);",
+      '}, 30_000);',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/i18n.test.ts', safeRunCli),
+    ).toEqual([]);
+  });
+
   test('全仓扫描零跨平台 CI 红线违规', () => {
     expect(scanRepoCrossPlatformIssues()).toEqual([]);
   });
