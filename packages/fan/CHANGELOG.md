@@ -1,3 +1,11 @@
+## @iyowei/fan [1.7.1](https://github.com/iyowei/clis/compare/@iyowei/fan@1.7.0...@iyowei/fan@1.7.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* 为 fan 双包声明仅限 darwin 平台并适配跨端安装冒烟校验 ([91a60b9](https://github.com/iyowei/clis/commit/91a60b9750cfba06c490ccb77097f7dd8551f79a))
+* 修复 fan 温控模块高编号风扇 SMC 键值格式化错误 ([50ce841](https://github.com/iyowei/clis/commit/50ce8412e77ce65e54fa96ae37a2eb2d3334ddb8))
+
 # @iyowei/fan [1.7.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.6.0...@iyowei/fan@1.7.0) (2026-12-04)
 
 
