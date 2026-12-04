@@ -3,7 +3,7 @@
  */
 import { lstatSync } from 'node:fs';
 import { homedir as osHomedir, userInfo } from 'node:os';
-import { dirname, isAbsolute, parse, posix, resolve, win32 } from 'node:path';
+import { posix, resolve, win32 } from 'node:path';
 
 import { WakeError } from './errors.ts';
 import { type WakeLocale, loc } from './locale.ts';
@@ -69,7 +69,17 @@ function hasWin32Env(
   );
 }
 
-/** 解析默认配置文件路径 (POSIX: `~/.config/wake/config.json`; Windows: `%APPDATA%\\wake\\config.json`) */
+function joinRawPosix(base: string, ...parts: string[]): string {
+  const clean = base.replace(/\/+$/, '') || '/';
+  return clean === '/' ? `/${parts.join('/')}` : `${clean}/${parts.join('/')}`;
+}
+
+function joinRawWin32(base: string, ...parts: string[]): string {
+  const clean = base.replace(/[/\\]+$/, '');
+  return `${clean}\\${parts.join('\\')}`;
+}
+
+/** 解析默认配置文件路径 (保留原始未折叠段防 `symlink/..` 提前被词法消去) */
 export function resolveDefaultWakeConfigPath(
   context: WakePathContext = {},
 ): string {
@@ -83,7 +93,7 @@ export function resolveDefaultWakeConfigPath(
   if (platform === 'win32') {
     const appData = readWin32Env(env, 'APPDATA');
     if (appData !== '' && WIN32_ABS_PATH_RE.test(appData)) {
-      return win32.join(appData, 'wake', 'config.json');
+      return joinRawWin32(appData, 'wake', 'config.json');
     }
     const hasWinHomeEnv =
       hasWin32Env(env, 'USERPROFILE') ||
@@ -101,13 +111,12 @@ export function resolveDefaultWakeConfigPath(
       if (WIN32_ABS_PATH_RE.test(osHome)) base = osHome;
     }
     if (base === '') return '';
-    return win32.join(base, 'AppData', 'Roaming', 'wake', 'config.json');
+    return joinRawWin32(base, 'AppData', 'Roaming', 'wake', 'config.json');
   }
 
   const xdg = env.XDG_CONFIG_HOME?.trim() ?? '';
   if (xdg !== '' && xdg.startsWith('/')) {
-    const base = xdg.replace(/\/+$/, '') || '/';
-    return base === '/' ? '/wake/config.json' : `${base}/wake/config.json`;
+    return joinRawPosix(xdg, 'wake', 'config.json');
   }
   let home = '';
   if (context.homedir !== undefined) {
@@ -120,7 +129,7 @@ export function resolveDefaultWakeConfigPath(
     if (osHome.startsWith('/')) home = osHome;
   }
   if (home === '') return '';
-  return posix.join(home, '.config', 'wake', 'config.json');
+  return joinRawPosix(home, '.config', 'wake', 'config.json');
 }
 
 /** 解析最终生效配置路径: 显式参数 `--config` > `WAKE_CONFIG` > 平台默认路径 */
@@ -143,13 +152,13 @@ export function collectRawPathChain(
 
   let prefix: string;
   let segments: string[];
-  if (isAbsolute(rawPath) || ops.isAbsolute(rawPath)) {
-    const rawRoot = (isWin ? win32.parse(rawPath) : parse(rawPath)).root;
+  if (ops.isAbsolute(rawPath)) {
+    const rawRoot = ops.parse(rawPath).root;
     prefix = ops.normalize(rawRoot);
     segments = splitParts(rawPath.slice(rawRoot.length));
   } else {
     const cwd = resolve('.');
-    const rawRoot = (isWin ? win32.parse(cwd) : parse(cwd)).root;
+    const rawRoot = ops.parse(cwd).root;
     prefix = ops.normalize(rawRoot);
     segments = [
       ...splitParts(cwd.slice(rawRoot.length)),
@@ -256,6 +265,7 @@ export function checkWakeFileAncestorsSafe(
       ),
     );
   }
-  const parent = dirname(filePath);
+  const ops = platform === 'win32' ? win32 : posix;
+  const parent = ops.dirname(filePath);
   checkWakeAncestorsSafe(parent, platform, errorCode, locale);
 }

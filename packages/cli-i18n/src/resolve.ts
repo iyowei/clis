@@ -152,6 +152,7 @@ export function resolveLangConfigPath(options: {
     );
   }
   const xdgConfig = env.XDG_CONFIG_HOME?.trim();
+  const normPosixHome = home.replace(/\/+$/, '') || '/';
   const honorXdg =
     xdgConfig !== undefined &&
     xdgConfig !== '' &&
@@ -159,7 +160,10 @@ export function resolveLangConfigPath(options: {
     (!hasExplicitHome ||
       (home !== '' &&
         !hasDotDotSegment(xdgConfig) &&
-        (xdgConfig === home || xdgConfig.startsWith(`${home}/`))));
+        (xdgConfig === normPosixHome ||
+          xdgConfig.startsWith(
+            normPosixHome === '/' ? '/' : `${normPosixHome}/`,
+          ))));
   if (honorXdg) {
     // 保留原始未折叠路径段, 避免 `link/..` 在进入软链祖先链守卫前被词法消去
     return joinRawPosix(xdgConfig, options.toolName, 'lang.json');

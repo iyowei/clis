@@ -107,6 +107,13 @@ describe('wake 配置路径与校验加载', () => {
         env: { HOMEDRIVE: 'C:' },
       }),
     ).toBe('');
+    // R9-B07: 保留原始未折叠 sym/.. 段供祖先软链守卫审查
+    expect(
+      resolveDefaultWakeConfigPath({
+        platform: 'linux',
+        env: { HOME: '/tmp/sym/../escaped' },
+      }),
+    ).toBe('/tmp/sym/../escaped/.config/wake/config.json');
   });
 
   test('读写均拦截 symlink/.. 路径逃逸 (R2-B02)', () => {

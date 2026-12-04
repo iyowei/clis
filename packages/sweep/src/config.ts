@@ -7,7 +7,6 @@
  */
 import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { posix, win32 } from 'node:path';
 
 import { parseV2ConfigObject } from './config-validate.ts';
 import { SweepError } from './errors.ts';
@@ -191,6 +190,16 @@ function resolveSafeSweepHome(
   return safeOsHomedir(env, platform as NodeJS.Platform);
 }
 
+function joinRawPosix(base: string, ...parts: string[]): string {
+  const clean = base.replace(/\/+$/, '') || '/';
+  return clean === '/' ? `/${parts.join('/')}` : `${clean}/${parts.join('/')}`;
+}
+
+function joinRawWin32(base: string, ...parts: string[]): string {
+  const clean = base.replace(/[/\\]+$/, '');
+  return `${clean}\\${parts.join('\\')}`;
+}
+
 function platformConfigPath(
   dirName: string,
   platform: string,
@@ -201,7 +210,7 @@ function platformConfigPath(
   if (platform === 'win32') {
     const appData = readEnvForPlatform(env, 'APPDATA', 'win32');
     if (appData !== '' && WIN32_ABS_PATH_RE.test(appData)) {
-      return win32.join(appData, dirName, 'config.json');
+      return joinRawWin32(appData, dirName, 'config.json');
     }
     let base = home;
     if (explicitHomedir !== undefined && explicitHomedir.trim() === '') {
@@ -210,14 +219,14 @@ function platformConfigPath(
       base = resolveWin32EnvHome(env);
     }
     if (base === '') return '';
-    return win32.join(base, 'AppData', 'Roaming', dirName, 'config.json');
+    return joinRawWin32(base, 'AppData', 'Roaming', dirName, 'config.json');
   }
   const xdg = env.XDG_CONFIG_HOME?.trim();
   if (xdg !== undefined && xdg.startsWith('/')) {
-    return posix.join(xdg, dirName, 'config.json');
+    return joinRawPosix(xdg, dirName, 'config.json');
   }
   if (home === '') return '';
-  return posix.join(home, '.config', dirName, 'config.json');
+  return joinRawPosix(home, '.config', dirName, 'config.json');
 }
 
 /**

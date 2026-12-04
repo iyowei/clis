@@ -2,7 +2,7 @@
  * 状态目录与敏感文件祖先链符号链接守卫 (防止经符号链接重定向覆盖任意系统文件或泄露凭据)。
  */
 import { lstatSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, parse, posix, resolve, win32 } from 'node:path';
+import { posix, resolve, win32 } from 'node:path';
 
 import { type CoddLocale, loc } from './locale.ts';
 import { ConfigError } from './types.ts';
@@ -47,13 +47,13 @@ function collectRawDirChain(
 
   let prefix: string;
   let segments: string[];
-  if (isAbsolute(rawPath) || ops.isAbsolute(rawPath)) {
-    const rawRoot = (isWin ? win32.parse(rawPath) : parse(rawPath)).root;
+  if (ops.isAbsolute(rawPath)) {
+    const rawRoot = ops.parse(rawPath).root;
     prefix = ops.normalize(rawRoot);
     segments = splitParts(rawPath.slice(rawRoot.length));
   } else {
     const cwd = resolve('.');
-    const rawRoot = (isWin ? win32.parse(cwd) : parse(cwd)).root;
+    const rawRoot = ops.parse(cwd).root;
     prefix = ops.normalize(rawRoot);
     segments = [
       ...splitParts(cwd.slice(rawRoot.length)),
@@ -95,8 +95,14 @@ export function assertSafeStateDir(
       ),
     );
   }
-  for (const current of collectRawDirChain(dirPath, platform)) {
-    if (platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(current)) {
+  const chain = collectRawDirChain(dirPath, platform);
+  const leaf = chain.at(-1);
+  for (const current of chain) {
+    if (
+      current !== leaf &&
+      platform === 'darwin' &&
+      MACOS_SYS_ROOT_LINKS.has(current)
+    ) {
       continue;
     }
     assertDirComponentSafe(current, locale);
@@ -118,7 +124,8 @@ export function assertSafeStateFile(
       ),
     );
   }
-  assertSafeStateDir(dirname(filePath), locale, platform);
+  const ops = platform === 'win32' ? win32 : posix;
+  assertSafeStateDir(ops.dirname(filePath), locale, platform);
   try {
     const st = lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile()) {

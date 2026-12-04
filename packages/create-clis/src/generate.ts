@@ -21,15 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import {
-  dirname,
-  isAbsolute,
-  join,
-  parse,
-  posix,
-  resolve,
-  win32,
-} from 'node:path';
+import { dirname, join, parse, posix, resolve, win32 } from 'node:path';
 
 import type { Locale } from '@iyowei/cli-i18n';
 import type * as Prettier from 'prettier';
@@ -85,11 +77,23 @@ export interface GenerateResult {
 export class TargetRejectedError extends Error {}
 
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
+const WIN32_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
 
 function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): void {
   const isWin = process.platform === 'win32';
+  if (
+    WIN32_DEVICE_PREFIX_RE.test(targetDir) ||
+    (isWin && WIN32_DRIVE_REL_RE.test(targetDir))
+  ) {
+    throw new TargetRejectedError(
+      locale === 'en'
+        ? `Refused unsafe device or drive-relative target path: ${targetDir}`
+        : `拒绝不安全的设备路径或盘符相对目标路径: ${targetDir}`,
+    );
+  }
   const pathMod = isWin ? win32 : posix;
-  const rawAbs = isAbsolute(targetDir)
+  const rawAbs = pathMod.isAbsolute(targetDir)
     ? targetDir
     : `${resolve('.').replace(/[/\\]+$/, '')}${isWin ? '\\' : '/'}${targetDir}`;
   const trimmed =
@@ -158,7 +162,21 @@ export function assertTargetAvailable(
         : `目标路径已存在且不是目录: ${targetDir}`,
     );
   }
-  if (readdirSync(normalizedTarget).length > 0) {
+  let existingEntries: string[];
+  try {
+    existingEntries = readdirSync(normalizedTarget);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw new TargetRejectedError(
+        locale === 'en'
+          ? `Target directory already exists and cannot be inspected (${code}): ${targetDir}`
+          : `目标目录已存在但无权检查是否为空 (${code}): ${targetDir}`,
+      );
+    }
+    throw err;
+  }
+  if (existingEntries.length > 0) {
     throw new TargetRejectedError(
       locale === 'en'
         ? `Target directory already exists and is not empty: ${targetDir} (existing directories are never overwritten; choose another path or empty it first)`

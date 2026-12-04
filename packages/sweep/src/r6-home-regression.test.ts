@@ -46,6 +46,19 @@ describe('R6-B04: sweep Win32 家目录 fail-closed 与 Linux home: null 回收�
         env: { HOMEDRIVE: 'C:' },
       }).path,
     ).toBe('');
+    // R9-B07: 保留原始未折叠 sym/.. 段供祖先软链守卫审查
+    expect(
+      resolveConfigPath({
+        platform: 'linux',
+        env: { HOME: '/tmp/sym/../escaped' },
+      }).path,
+    ).toBe('/tmp/sym/../escaped/.config/sweep/config.json');
+    expect(
+      resolveConfigPath({
+        platform: 'linux',
+        env: { XDG_CONFIG_HOME: '/tmp/sym/../escaped' },
+      }).path,
+    ).toBe('/tmp/sym/../escaped/sweep/config.json');
   });
 
   test('createSweeper({ home: null }) 不覆写 trashDeps.homedir, Linux 下可正常使用 env.HOME 回收站', async () => {

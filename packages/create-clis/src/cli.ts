@@ -96,7 +96,19 @@ async function runScaffold(ctx: {
   }
 
   const { vocabulary } = outcome;
-  const targetDir = resolve(process.cwd(), parsed.dir ?? vocabulary.name);
+  const rawDirArg = parsed.dir ?? vocabulary.name;
+  try {
+    assertTargetAvailable(rawDirArg, locale);
+  } catch (error) {
+    const message = localizeGenerateError(error, locale);
+    emitErr(
+      t(locale, `生成失败: ${message}`, `Scaffold failed: ${message}`),
+      'TARGET_REJECTED',
+      wantJson,
+    );
+    return 1;
+  }
+  const targetDir = resolve(process.cwd(), rawDirArg);
   const tier = parsed.tier ?? DEFAULT_TIER;
 
   if (!wantJson) {
@@ -296,9 +308,8 @@ async function main(): Promise<number> {
   }
 
   if (parsed.dir !== undefined) {
-    const precheckDir = resolve(process.cwd(), parsed.dir);
     try {
-      assertTargetAvailable(precheckDir, locale);
+      assertTargetAvailable(parsed.dir, locale);
     } catch (error) {
       const message = localizeGenerateError(error, locale);
       emitErr(
