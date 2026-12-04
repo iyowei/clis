@@ -15,10 +15,17 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { createFanController } from './controller.ts';
 import { installPersistDaemon } from './daemon.ts';
-import { isFanError } from './errors.ts';
+import { FanError, isFanError } from './errors.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
 import { createMacOsFanStateStore, readPersistedState } from './state.ts';
+import type {
+  FanInfo,
+  FanStateStore,
+  FanTransport,
+  FanWriteRequest,
+} from './types.ts';
 
 describe('@iyowei/fan 非交互 sudo -n 防挂死回归', () => {
   test('nonInteractive 模式强制向 sudo 传入 -n + 超时且关 stdin, 立即返回 PERMISSION_DENIED 不挂死 /dev/tty', () => {
@@ -165,5 +172,54 @@ describe('@iyowei/fan 非交互 sudo -n 防挂死回归', () => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  test('R5-B02: 局部 --fan N 更新遇 state.json PERMISSION_DENIED 必须阻断而非清空其他风扇状态', () => {
+    const writes: FanWriteRequest[][] = [];
+    const fans: FanInfo[] = [
+      {
+        index: 0,
+        minRpm: 1200,
+        maxRpm: 5000,
+        actualRpm: 1200,
+        targetRpm: 1200,
+        mode: 'auto',
+        percent: 0,
+      },
+      {
+        index: 1,
+        minRpm: 1200,
+        maxRpm: 5000,
+        actualRpm: 1200,
+        targetRpm: 1200,
+        mode: 'auto',
+        percent: 0,
+      },
+    ];
+    const transport: FanTransport = {
+      readFans: () => fans,
+      applyWrites(reqs) {
+        writes.push([...reqs]);
+        return fans;
+      },
+      isMacsFanControlRunning: () => false,
+    };
+    const unreadableStore: FanStateStore = {
+      path: '/memory/root-only-state.json',
+      read() {
+        throw new FanError('PERMISSION_DENIED', 'EACCES reading state.json');
+      },
+      write() {
+        throw new Error('Must not overwrite unreadable state for partial fan');
+      },
+    };
+    const fan = createFanController({
+      transport,
+      stateStore: unreadableStore,
+    });
+    expect(() => fan.set({ speed: '50%', fanIndex: 0 })).toThrow(
+      'EACCES reading state.json',
+    );
+    expect(writes).toHaveLength(0);
   });
 });

@@ -872,7 +872,8 @@ static int print_client_fail(const char *code, const char *reason, const char *m
 int cmd_ipc_client(const char *socket_path, const char *payload_text, double timeout_ms,
                    bool require_root) {
   double timeout_sec = timeout_ms / 1000.0;
-  if (!(timeout_sec >= 0.05)) timeout_sec = 0.05;
+  if (!isfinite(timeout_sec) || timeout_sec < 0.05) timeout_sec = 0.05;
+  if (timeout_sec > 300.0) timeout_sec = 300.0;
 
   char bad_ancestor[4096] = {0};
   if (path_has_symlink_ancestor(socket_path, bad_ancestor, sizeof(bad_ancestor))) {

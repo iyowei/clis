@@ -428,6 +428,8 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
   ctx.root_port = IORegisterForSystemPower(&ctx, &notify_port, on_power_cb, &power_notifier);
   if (!ctx.root_port || notify_port == NULL) {
     fan_log("IORegisterForSystemPower failed; exiting");
+    signal(SIGTERM, SIG_IGN);
+    signal(SIGINT, SIG_IGN);
     ipc_server_stop(&ipc_srv);
     pthread_mutex_lock(&ctx.smc_lock);
     release_manual_fans_to_auto("power-reg-failed");
@@ -495,8 +497,8 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
     CFFileDescriptorInvalidate(sig_fd);
     CFRelease(sig_fd);
   }
-  signal(SIGTERM, SIG_DFL);
-  signal(SIGINT, SIG_DFL);
+  signal(SIGTERM, SIG_IGN);
+  signal(SIGINT, SIG_IGN);
   ipc_server_stop(&ipc_srv);
   close_sig_pipe();
 

@@ -149,12 +149,10 @@ export function buildReport(
   };
   if (options.persisted !== undefined) report.persisted = options.persisted;
   if (options.didPersist !== undefined) report.didPersist = options.didPersist;
-  if (options.daemonAction !== undefined) {
+  if (options.daemonAction !== undefined)
     report.daemonAction = options.daemonAction;
-  }
-  if (options.daemonMigratedFromLegacy === true) {
+  if (options.daemonMigratedFromLegacy === true)
     report.daemonMigratedFromLegacy = true;
-  }
   return report;
 }
 
@@ -296,9 +294,7 @@ function tryDaemonIpcMutation(
     waitBeforeMutate: boolean;
   },
 ) {
-  if (input.waitBeforeMutate) {
-    daemonIpc.waitReady(3_000);
-  }
+  if (input.waitBeforeMutate) daemonIpc.waitReady(3_000);
   try {
     return daemonIpc.mutate({
       requests: input.requests,
@@ -306,9 +302,7 @@ function tryDaemonIpcMutation(
       ...(input.shouldPersist ? { updates: input.updates } : {}),
     });
   } catch (error) {
-    if (isIpcUnavailableError(error)) {
-      return null;
-    }
+    if (isIpcUnavailableError(error)) return null;
     throw error;
   }
 }
@@ -392,7 +386,13 @@ export function executeMutation(
     try {
       existingState = stateStore.read();
     } catch (error) {
-      if (!isFanError(error) || error.code !== 'PERMISSION_DENIED') throw error;
+      if (
+        input.fanIndex !== undefined ||
+        !isFanError(error) ||
+        error.code !== 'PERMISSION_DENIED'
+      ) {
+        throw error;
+      }
     }
   }
 
