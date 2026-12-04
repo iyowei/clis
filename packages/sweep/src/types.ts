@@ -94,7 +94,7 @@ export interface ScanResult {
    * 排除名单命中统计 (名称 → 命中次数); 未命中的名称也在列 (hits === 0)。
    * 性质: 破坏性动作的「保命名单」反馈通道: 名字打错/大小写不符时不得静默。
    * 例外: 内置默认名单项零命中不告警 (名单依平台与用户环境而异, 不是可修正的拼写错误;
-   * 见 packages/sweep/docs/protocol/behavior-contract.md BC-09), 用户显式写出同名项时同样静默 (该项已由默认名单覆盖)。
+   * 见 packages/sweep/docs/designs/safety-guardrails.md), 用户显式写出同名项时同样静默 (该项已由默认名单覆盖)。
    * 必填的理由: 落盘形态不得随调用参数漂移; 月级 JSONL 序列里键时有时无,
    * 下游 schema 校验器无从分辨「没配名单」与「版本不支持该字段」。
    */

@@ -1,7 +1,7 @@
 # 配置与初始化
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-09-23 (2026-11-20 升级至配置 v2)
+> **日期**: 2026-09-23 (2026-12-04 演进同步)
 > **决策者**: 沈委
 > **父文档**: [设计总纲](sweep-design.md)
 
@@ -15,15 +15,16 @@
 | 2026-09-27 | 登记 `roots` 声明挂载点以解除 `on-path` 跨设备跳过 (BC-41)                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | 2026-11-20 | 向导写入侧校准为双阶段目标与锚点检查 (前置拦截既有目录与锚点软链 + 落盘前 TOCTOU 二次复检)                                                                                                                                                                                                                                                                                                                                                                                     |
 | 2026-11-20 | 依 [ADR 0022](../adrs/0022-config-v2-presets-and-rules.md) 与 [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 升级至配置 v2: 路径迁至 `sweep/config.json` 与 `SWEEP_CONFIG`、`roots` 省略默认家目录且空数组硬拒、32 项三端默认排除护栏与 `.gradle` 双重角色裁决、6 大锚定预设 (`presets`, 禁 `enabled`) 与自定义规则 (`rules`, 缺省 `"trash"`)、无损自动迁移 (`migrate`)、非 TTY 无配置拒盲扫、`init --default` 与模板化结构摘要展示 (禁用原始 JSON 全文刷屏) |
+| 2026-12-04 | 补充 POSIX 绝对路径 `$XDG_CONFIG_HOME` 优先、`[S-2]` `.gradle` 借道隔离、`compileNameMatcher` 连续 `*` 折叠防 ReDoS、以及泛化备份名 `<源文件名>.YYYYMMDD_HHMMSS.modified` 与临时文件原子替换迁移                                                                                                                                                                                                                                                                               |
 
 ## 配置规格 (v2)
 
 配置文件路径采用平台自适应 + 三级覆盖 ([ADR 0007](../adrs/0007-platform-portability.md) / [ADR 0022](../adrs/0022-config-v2-presets-and-rules.md)):
 
-| 平台                 | 默认路径                                                                                     |
-| -------------------- | -------------------------------------------------------------------------------------------- |
-| Windows              | `%APPDATA%\sweep\config.json` (未设时回退 `%USERPROFILE%\AppData\Roaming\sweep\config.json`) |
-| 其余 (macOS / Linux) | `~/.config/sweep/config.json`                                                                |
+| 平台                 | 默认路径                                                                                                              |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Windows              | `%APPDATA%\sweep\config.json` (未设时回退 `%USERPROFILE%\AppData\Roaming\sweep\config.json`)                          |
+| 其余 (macOS / Linux) | `$XDG_CONFIG_HOME/sweep/config.json` (`$XDG_CONFIG_HOME` 仅接受 `/` 开头绝对路径; 缺省 `~/.config/sweep/config.json`) |
 
 - **三级覆盖优先级**: `--config <path>` > 环境变量 `SWEEP_CONFIG` > 平台默认。使用 `sweep config` 可查询当前生效来源、完整路径与文件存在状态 (见 [命令面与输出](../../../sweep-cli/docs/designs/cli-surface.md))。
 - **旧路径探测**: 旧版单技术栈配置路径 (`sweep-node-modules/config.json`) 仅由 `resolveLegacyConfigPath` / `detectMigration` 在 `platform-default` 来源且新路径缺失时只读探测, 用于触发无损升级。
@@ -90,7 +91,7 @@
 每条自定义规则由 `packages/sweep/src/rules.ts` 校验与编译:
 
 - 字段: `name` (非空名称)、`kind` (`"file" | "dir" | "any"`)、`match` (单段名称精确匹配或简单 `*` / `?` 通配)、`action?` (**解析时缺省强制补为 `"trash"`**)、`olderThanDays?` (正有限数, 依 `lstat.mtimeMs` 判断 `nowMs - mtimeMs >= olderThanDays * 86_400_000`)、可选局部 `exclude` / `include`。
-- `match` 硬拒绝清单 (`validateRuleMatch`): 空串、首尾空白、`.`、`..`、`.git`、`*`、`**`、纯 `*`/`?`/`.` 组合 (`*.*` / `.*` / `?` 等)、路径分隔符 (`/` 或 `\`) 及 ASCII 控制字符。
+- `match` 硬拒绝清单 (`validateRuleMatch`): 空串、首尾空白、`.`、`..`、`.git`、`*`、`**`、纯 `*`/`?`/`.` 组合 (`*.*` / `.*` / `?` 等)、路径分隔符 (`/` 或 `\`) 及 ASCII 控制字符; `compileNameMatcher` 编译前折叠连续 `*` (`\*+ -> *`) 防止 ReDoS 正则回溯放大。
 - **多源碰撞裁决**: 同一真实路径被多个预设或自定义规则同时命中时按 `realpath` 去重, 若生效动作冲突则**保守优先 (`"trash"` 优先于 `"delete"`)**。
 
 ### 32 项三端默认排除护栏 (`DEFAULT_EXCLUDE`)
@@ -106,7 +107,7 @@
 | Windows 应用与工具根  | `AppData` `scoop`                                                             | Windows 用户应用数据与 Scoop 工具链安装目录               |
 | 语言全局工具链与缓存  | `.cargo` `.rustup` `.m2` `.gradle` `.conda` `.pyenv` `.uv`                    | Rust / Maven / Gradle / Python 全局工具链与包仓库缓存     |
 
-- **`.gradle` 双重角色裁决** ([ADR 0022](../adrs/0022-config-v2-presets-and-rules.md)): `~/.gradle` (位于家目录本体下) 是全局 Gradle 缓存树, 恒受 `DEFAULT_EXCLUDE` 保护跳过不下钻; 当 `java` 预设激活且 `.gradle` 位于非家目录本体的真实项目目录 (同级含 `build.gradle*` / `settings.gradle*`, 且用户未在配置 `exclude` 或 `presets.java.exclude` 中显式排除 `.gradle`) 时, 允许将该项识别为 `java` 预设清理目标并剪枝, 其余 `.gradle` 一律跳过。
+- **`.gradle` 双重角色裁决与 `[S-2]` 借道隔离** ([ADR 0022](../adrs/0022-config-v2-presets-and-rules.md)): `~/.gradle` (通过 `isGradleAtHome` 同时核对字面家目录与 `realpath` 家目录防软链根绕过) 是全局 Gradle 缓存树, 恒受 `DEFAULT_EXCLUDE` 保护跳过不下钻; 当 `java` 预设激活且 `.gradle` 位于非家目录本体的真实项目目录 (同级含 `build.gradle*` / `settings.gradle*`, 且用户未在配置 `exclude` 或 `presets.java.exclude` 中显式排除 `.gradle`) 时, 允许将该项识别为 `java` 预设清理目标并剪枝 (`bypassedExclude: true` 严格禁止自定义规则借道命中该候选); 其余任何未命中的 `.gradle` 一律由 `shouldPruneUnmatchedDir` 剪枝严禁下钻。
 
 ## 初始化、无损迁移与摘要展示模型
 
@@ -125,7 +126,7 @@
 ### 3. 自动与显式无损迁移 (`sweep migrate`)
 
 - **触发条件** (`detectMigration`): ① 来源为 `platform-default`、新路径 `sweep/config.json` 不存在而旧路径 `sweep-node-modules/config.json` 存在; ② 或目标配置已存在但 `version < 2` (含省略 `version` 的 v1)。
-- **写前必备份红线**: `applyMigration` 先对目标路径与备份路径执行 `firstSymlinkOnTarget` 锚点校验 (BC-40), 再以独占模式 (`flag: 'wx'`) 在源配置目录创建 `config.json.YYYYMMDD_HHMMSS.modified` 备份; 备份失败立即中止 (`CONFIG_MIGRATION_FAILED`), 绝不覆写原配置。
+- **写前必备份与原子落盘红线**: `applyMigration` 先对源路径、目标路径、备份路径与临时落盘路径均执行 `firstSymlinkOnTarget` 锚点校验 (BC-40), 再以独占模式 (`flag: 'wx'`) 在源配置目录创建 `<源文件名>.YYYYMMDD_HHMMSS.modified` 备份 (保留真实源文件名与分隔符, 备份失败立即中止 `CONFIG_MIGRATION_FAILED`), 最后经独占临时文件 (`wx`) + `rename` 原子替换目标配置, 失败自动清理临时文件且保留原配置备份。
 - **严禁越权扩删**: `convertV1ToV2` 仅把 v1 等价映射为 `{ version: 2, roots, ...原exclude/include, presets: { node: {} }, rules: [] }`, **绝不自动启用 `rust` / `python` / `java` / `cpp` / `os-junk`**, 仅在迁移后附一行中性提示告知新增可用预设名 (`NEW_PRESET_HINTS`)。
 - **TTY vs 非 TTY 分流**:
   - **TTY**: 展示迁移来源、目标路径、写前备份承诺与仅启 `node` 的等价映射说明, 经 `确认执行配置迁移? (Y/n)` 确认后落盘并输出结构化摘要;

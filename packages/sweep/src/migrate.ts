@@ -403,7 +403,7 @@ export interface ApplyMigrationOptions {
 /**
  * 执行无损配置迁移:
  * 1. 对目标与备份路径均执行写入侧符号链接锚点安全检查 (BC-40);
- * 2. 先在源配置目录以 `wx` 排他创建 `config.json.YYYYMMDD_HHMMSS.modified` 备份 (失败即停写);
+ * 2. 先在源配置目录以 `wx` 排他创建 `<源文件名>.YYYYMMDD_HHMMSS.modified` 备份 (失败即停写);
  * 3. 写入等价 v2 配置到目标路径并返回摘要 (含 5 个可自选启用的 `NEW_PRESET_HINTS`)。
  *
  * ### 数据流转示例

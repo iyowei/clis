@@ -1,6 +1,6 @@
 /**
  * 配置迁移 CLI 编排 (支持中英双语, 设计见 ADR 0024):
- * 红线: 写盘前强制创建 `config.json.YYYYMMDD_HHMMSS.modified` 备份; 仅做 100% 无损等价升版。
+ * 红线: 写盘前强制创建 `<源文件名>.YYYYMMDD_HHMMSS.modified` 备份; 仅做 100% 无损等价升版。
  */
 import { lstat } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';

@@ -1,7 +1,7 @@
 # 架构总览: 程序设计范式与代价
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-09-24 (2026-12-03 演进同步)
+> **日期**: 2026-09-24 (2026-12-04 演进同步)
 > **决策者**: 沈委
 > **父文档**: [设计总纲](sweep-design.md)
 >
@@ -17,12 +17,13 @@
 | 2026-09-27 | 工序模块列举补 `skip.ts` (设备边界落地)                                                                                                                                                                                                                                                                                                                                               |
 | 2026-11-20 | 依 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 同步通用工作区多技术栈清理器 `@iyowei/sweep` / `@iyowei/sweep-cli` 双包结构: 纳入声明式预设注册表 (`presets.ts`)、规则编译 (`rules.ts`)、零依赖三端回收站 (`trash.ts` + `TrashDeps` 注入)、无损迁移 (`migrate.ts`) 与摘要模板 (`config-summary.ts`) |
 | 2026-12-03 | 依仓级 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md) 更新设计原则中的 YAGNI 边界, 纳入全仓统一 `--json` 结构化输出契约                                                                                                                                                                                                                               |
+| 2026-12-04 | 同步源头原生双语 (`locale.ts`)、Windows 真机 CI 回收站已实测状态与跨语言转写套件外迁后的测试验收口径                                                                                                                                                                                                                                                                                  |
 
 `sweep` 干的活很清晰: 站在工作区层面, 跨多个根目录统一找出 Node.js、Rust、Python、Java、C/C++ 的构建与依赖产物、系统元数据垃圾文件以及自定义规则命中的目标, 量出体积, 确认后安全移入回收站或批量删除。
 
 但翻一遍源码会发现, 这套代码的重心不在「删」。
 
-> 它的重心在「凭什么说它清理得对」: 谁上场由实测数据裁定, 行为对错由编号条款与金样本语料验收, 通用目录名必须过项目锚定校验, 危险动作用泛化五不变量加逐级复核加回收站不降级铁律层层兜底, 连「名单写错了」都有专门的告警通道。
+> 它的重心在「凭什么说它清理得对」: 谁上场由实测数据裁定, 行为对错由契约测试与双运行时 e2e 验收, 通用目录名必须过项目锚定校验, 危险动作用泛化五不变量加逐级复核加回收站不降级铁律层层兜底, 连「名单写错了」都有专门的告警通道。
 
 本文回答一个问题: 这套代码用了哪些程序设计范式 (分层、设计模式、数据结构、设计原则), 以及这些选择各有什么代价。前一半是骨架, 后一半是账单, 两边都不省略。
 
@@ -36,13 +37,13 @@
 
 ```text
 packages/sweep-cli/src/
-  cli.ts / cli-commands.ts / args.ts   入口编排与子命令分发 (init/migrate/config/update)
+  cli.ts / cli-commands.ts / args.ts   入口编排与子命令分发 (init/migrate/config/lang/update/uninstall)
   init.ts / migrate-cli.ts             交互向导与无损迁移流编排
   render.ts / config-summary.ts / progress.ts / help.ts / outcome.ts
                                        色块清单、配置摘要模板、stderr 进度与退出码收口
         ↓  (消费 @iyowei/sweep 公开 API)
 packages/sweep/src/
-  sweep.ts / summary.ts                编排层 (plan / run) 与四档计数摘要
+  sweep.ts / summary.ts / locale.ts    编排层 (plan / run)、四档计数摘要与源头原生双语 (`SweepLocale`)
   presets.ts / rules.ts                声明式 6 预设锚定注册表 / 自定义规则校验与通配编译
   config.ts / config-validate.ts / migrate.ts
                                        配置 v2、32 项三端护栏与无损迁移引擎
@@ -78,7 +79,7 @@ packages/sweep/src/
 | Discriminated Union 判别联合  | `LoadConfigResult` / `MigrationDetection` / `BatchOutcome` / `TrashOutcome` / `EntryOutcome` | 编译器强制调用方穷举每一分支, 杜绝 `null` / 布尔猜状态                                      |
 | Factory Function 工厂惯例     | `createSweeper` / `createScanner` / `createSizer`                                            | 除 `SweepError` 外不导出类, 域数据一律为可无损 `JSON.stringify` 的普通对象                  |
 
-其中依赖注入 (`TrashDeps`、`DeviceProbe`、`InitDeps`) 是跨平台可测性的核心杠杆: 在 macOS 开发机上注入 `platform: 'win32'` 与桩 `execFile`/`lstat`, 就能确定性覆盖 Windows 260 字符拦截、只读剥离、PowerShell 环境变量传参与 `%APPDATA%` 路径逻辑 (同时在文档中如实登记真机未测边界)。
+其中依赖注入 (`TrashDeps`、`DeviceProbe`、`InitDeps`) 是跨平台可测性的核心杠杆: 在 macOS 开发机上注入 `platform: 'win32'` 与桩 `execFile`/`lstat`, 就能确定性覆盖 Windows 260 字符拦截、只读剥离、PowerShell 环境变量传参与 `%APPDATA%` 路径逻辑, 再由三平台 CI (`verify-windows` / `verify-macos` / `verify`) 的 `trash-platform.test.ts` 做真机端到端闭环。
 
 ## 数据结构: Map、Set 与确定性排序
 
@@ -97,7 +98,7 @@ packages/sweep/src/
 
 ## 契约优先: 先定尺子, 再写实现
 
-验收体系分两层: 代码单测与双运行时 e2e (含三端桩与红线反证), 以及四组性能与压测基准 (`packages/sweep/bench/`); 跨语言转写一致性验收引擎已于 2026-12-04 独立迁入外部 `dotAI` 资产仓 ([ADR 0008](../adrs/0008-transcription-kit.md))。覆盖不到的边界 (如 Windows 宿主机真机回收站执行、真实挂载竞态缝) 显式登记豁免与实测缺口, 绝不装作万能。
+验收体系分两层: 代码单测与双运行时 e2e (含三端真机回收站与红线反证), 以及四组性能与压测基准 (`packages/sweep/bench/`); 跨语言转写一致性验收引擎已于 2026-12-04 独立迁入外部 `dotAI` 资产仓 ([ADR 0008](../adrs/0008-transcription-kit.md) / [ADR 0030](../../../../docs/adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md))。覆盖不到的边界 (如真实挂载竞态缝、Linux 桌面图形文件管理器还原 UI) 显式登记豁免与实测缺口, 绝不装作万能。
 
 ## 代价: 这套结构的账单
 
@@ -109,4 +110,4 @@ packages/sweep/src/
 
 > 如果我错了, 谁会知道?
 
-答案是机械的回答: 性能退化由基准抓, 行为漂移由双面语料抓, 危险目标由锚定校验与泛化安全闸拦, 回收站故障由不降级红线保底, 坏配置与盲扫由显式退出码 1 拦截。毕竟, 一个清理工具最不能有的品质, 就是自信。
+答案是机械的回答: 性能退化由基准抓, 行为漂移由契约测试与双运行时 e2e 抓, 危险目标由锚定校验与泛化安全闸拦, 回收站故障由不降级红线保底, 坏配置与盲扫由显式退出码 1 拦截。毕竟, 一个清理工具最不能有的品质, 就是自信。

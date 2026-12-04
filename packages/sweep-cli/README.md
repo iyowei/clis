@@ -177,12 +177,13 @@ On interactive terminals, the header displays the active runtime (e.g. `bun 1.4.
 
 - `0`: success (preview, empty result, `init`, `migrate`, `config`, `lang`, `update`, `uninstall`, `--version`, `--help`).
 - `1`: failure (removal or trash failure, batch abort, whole-batch guard rejection, skipped/unattempted targets, missing config in non-TTY mode, broken/unmigratable config, or invalid arguments).
+- `130`: cancelled by user during scan or cleanup (`Ctrl+C` / `SIGINT`; emits `{ ok: false, error: { code: "CANCELLED", message } }` on `stderr` in `--json` mode).
 
 ## Configuration (v2)
 
 Config path resolution priority: `--config <path>` > `SWEEP_CONFIG` > platform default:
 
-- **macOS / Linux**: `~/.config/sweep/config.json`
+- **macOS / Linux**: `$XDG_CONFIG_HOME/sweep/config.json` (when `$XDG_CONFIG_HOME` is an absolute path; falls back to `~/.config/sweep/config.json`)
 - **Windows**: `%APPDATA%\sweep\config.json` (falls back to `%USERPROFILE%\AppData\Roaming\sweep\config.json`)
 
 ```json
@@ -232,7 +233,7 @@ Config path resolution priority: `--config <path>` > `SWEEP_CONFIG` > platform d
 - **`sweep init --default`**: writes the complete best-practice v2 config (home root, all 6 presets including `os-junk`, 32 built-in guardrails). Enforces symlink-free config path checks and refuses silent overwrite in non-TTY mode.
 - **Lossless migration (`sweep migrate` or automatic on `sweep`)**:
   - Triggered when the new path is absent while the legacy path (`sweep-node-modules/config.json`) exists, or when an existing config has `version < 2` (or omits `version`).
-  - Always creates a pre-write backup `config.json.YYYYMMDD_HHMMSS.modified` in the source config directory; aborts immediately if backup fails.
+  - Always creates a pre-write backup `<source-filename>.YYYYMMDD_HHMMSS.modified` in the source config directory and writes the migrated file atomically; aborts immediately if backup fails.
   - Maps v1 strictly to `presets: { node: {} }`, **never silently enabling new presets** (`rust` / `python` / `java` / `cpp` / `os-junk`) and printing a neutral hint instead.
   - In TTY mode, prompts for confirmation before writing; in non-TTY mode, auto-migrates only when 100% lossless and exits `1` on unknown fields, future versions, or corrupt shapes.
 - **Structured summary display**: after `init`, `init --default`, or `migrate` writes disk, the terminal displays a compact `▍ SWEEP` summary (config path, roots, active presets with `[DELETE]` / `[TRASH]`, custom rules with retention days, global exclude count, and copy-pasteable view/edit commands for the current platform: `sweep config` / `cat` / `Get-Content` / `${EDITOR:-vi}` / `open -e` / `notepad`); raw JSON is never dumped to stdout.
@@ -258,10 +259,10 @@ For the complete threat model and honest residual-risk ledger, see [Safety Guard
 
 - **AI-Agent Friendly & Deterministic Execution**: all 6 built-in presets verify project anchors and reject symlinks, defaulting to dry preview until `--yes` is passed; rules move targets to the OS trash and never downgrade to permanent deletion on failure; supports structured `--json` output and error payloads, predictable exit codes, and the `@iyowei/sweep` programmable API.
 - **[clig.dev](https://clig.dev)**: preview-by-default safety (`--yes` required for mutations), strict non-TTY prompt refusal, `stdout` vs. `stderr` separation, and actionable guidance.
-- **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--exclude`, `--include`, `--config`; per-rule age filters are configured via `rules[].olderThanDays`), and clean `0` / `1` exit codes.
+- **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--exclude`, `--include`, `--config`; per-rule age filters are configured via `rules[].olderThanDays`), and clean `0` / `1` / `130` exit codes.
 - **[`NO_COLOR`](https://no-color.org)**: honors non-empty `NO_COLOR`, `TERM=dumb`, and non-TTY plain-text fallback without relying on color alone.
 - **XDG Base Directory**: stores v2 config under `$XDG_CONFIG_HOME/sweep/config.json` (`~/.config/sweep/config.json` or `%APPDATA%\sweep\config.json`), Linux Trash under `$XDG_DATA_HOME/Trash`, and standalone runtime under `~/.local/share/clis/runtime`.
-- **12-Factor CLI**: thin CLI shell over `@iyowei/sweep`, quiet defaults, and explicit precedence (`--config` > `SWEEP_CONFIG` > XDG config path).
+- **12-Factor CLI**: thin CLI shell over [`@iyowei/sweep`](https://github.com/iyowei/clis/blob/main/packages/sweep/README.md), quiet defaults, and explicit precedence (`--config` > `SWEEP_CONFIG` > XDG config path).
 
 ## Development & Documentation
 

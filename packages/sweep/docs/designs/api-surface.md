@@ -25,6 +25,7 @@
 | 2026-11-19 | 代码与文档漂移校准: 补 `SweepReport.drift` / `SweepPlan.trailer` / `RemovalOptions.style` / `NotAttemptedCode` (`AbortCode \| 'BATCH_REJECTED'`), 修正 `SizeResult.gone` 排序为按 target 升序, 对齐 `ResolvedSweepOptions` 只读冻结与 4 路并发删除中止语义, 精简 §12 历史逐条评审流水账                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | 2026-11-20 | 契约二次校准: 补齐 `PathOps.normalize` 第 9 个必填成员, §3.6 同步泛型 4 参 `SweepError<Code>` / `SweepErrorDetailsByCode` / `NarrowedSweepError` / `isSweepError` (`message` 校验与判别收窄) / `isSweepErrorCode`, §2.7 补齐 `createSweeper` 构造期同步校验细项 (含 win32 盘根相对路径严判), §2.8 导出计量改为单源指代 `src/index.ts`                                                                                                                                                                                                                                                                                                                                                                                       |
 | 2026-11-20 | 依 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 演进为通用多技术栈清理器 `@iyowei/sweep` / `@iyowei/sweep-cli` (`"private": true`): 新增 6 预设注册表 (`presets.ts`)、自定义规则引擎 (`rules.ts`)、零依赖三端回收站 (`trash.ts`, 失败绝不降级 `fs.rm`)、配置 v2 与无损迁移 (`migrate.ts`)、泛化安全闸 (`hasSafeTargetLeaf` / `GUARD_INVALID_LEAF`)、`SweepEntry.entryKind/action/source`、`RemovalResult.trashed`、`EntryOutcome` 的 `trashed` 与错误码 `TRASH_FAILED` / `CONFIG_NEEDS_MIGRATION` / `CONFIG_MIGRATION_FAILED`                                                                                                             |
+| 2026-12-04 | 契约校准: 补齐 `SweepLocale` 原生双语 (`locale?` 贯穿选项与原语, 见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md))、`ScanOptions.style?`、`TrashDeps.{getuid?,locale?}`、POSIX `$XDG_CONFIG_HOME` 定位及泛化备份名 `<源文件名>.YYYYMMDD_HHMMSS.modified` 与原子迁移落盘                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ---
 
@@ -100,6 +101,8 @@ export interface Scanner {
 export type HitSource =
   { kind: 'preset'; name: PresetName } | { kind: 'rule'; name: string };
 
+export type SweepLocale = 'zh' | 'en';
+
 export interface ScanOptions {
   /** 扫描根 (调用方保证为绝对路径) */
   roots: string[];
@@ -113,6 +116,8 @@ export interface ScanOptions {
   rules?: readonly CustomRule[];
   /** 家目录 (用于保护 `~/.gradle` 等全局缓存); 缺省 `os.homedir()`, `null` 关闭 */
   home?: string | null;
+  /** 路径比较风味 (缺省随当前平台; 供跨平台与大小写折叠测试注入) */
+  style?: PathStyle;
   /** 用户是否显式指定了 `exclude` (缺省 `false`; 置 `true` 且 `exclude` 含 `.gradle` 时阻断项目级 `.gradle` 放行) */
   excludeExplicit?: boolean;
   /** `olderThanDays` 判定时间基准 (毫秒, 缺省 `Date.now()`, 测试可注入) */
@@ -121,6 +126,8 @@ export interface ScanOptions {
   signal?: AbortSignal;
   /** 进度回调; 粒度: 每命中一处发一条 hit 事件 */
   onProgress?: (event: ScanProgressEvent) => void;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export interface ScanHit {
@@ -182,6 +189,8 @@ export interface MeasureOptions {
   signal?: AbortSignal;
   /** 进度回调 (新增); 粒度: 每测到一个目标发一条 measured 事件 */
   onProgress?: (event: MeasureProgressEvent) => void;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export interface SizeEntry {
@@ -246,6 +255,8 @@ export interface ClassifyOptions {
   style?: PathStyle;
   /** 家目录; 缺省 os.homedir(), 显式传 null 关闭「家目录下隐藏目录」形态判定 */
   home?: string | null;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export function classifyTarget(
@@ -271,6 +282,8 @@ export interface ValidateOptions {
   allowGeneralTargets?: boolean;
   /** 可选末段叶名白名单校验器 (如组合 `matchesAnyActivePresetLeaf` 与 `matchesAnyRuleLeaf`) */
   allowedLeaf?: (leaf: string) => boolean;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export interface RejectedTarget {
@@ -426,6 +439,8 @@ export interface RemovalOptions {
   allowGeneralTargets?: boolean;
   /** 可注入回收站依赖 (测试桩注入用) */
   trashDeps?: TrashDeps;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export interface TargetFailure {
@@ -519,6 +534,9 @@ export interface TrashDeps {
   writeFile?: typeof fsWriteFile;
   rename?: typeof fsRename;
   unlink?: typeof fsUnlink;
+  getuid?: () => number;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export async function moveToTrash(
@@ -568,6 +586,8 @@ export interface RemoveBatchOptions {
   allowedLeaf?: (leaf: string) => boolean;
   /** 可注入回收站依赖 */
   trashDeps?: TrashDeps;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 /** 整批拒绝与已执行二选一 (BC-22 的判别联合表达) */
@@ -660,9 +680,13 @@ export function collectSkips(
   entries: SkipCandidate[],
   crossDevice: ReadonlyMap<string, CrossDeviceKind>,
   policy: SweepPolicy, // 改动
+  locale?: SweepLocale,
 ): SkipBook;
 
-export function crossDeviceNote(kind: CrossDeviceKind): string;
+export function crossDeviceNote(
+  kind: CrossDeviceKind,
+  locale?: SweepLocale,
+): string;
 ```
 
 **跳过集册家族的选择依据 (新增, 回答体验报告「同族函数太多」)**:
@@ -709,7 +733,7 @@ export interface ResolveConfigPathOptions {
   flag?: string;
   platform?: string;
   homedir?: string;
-  /** 环境变量表, 缺省 process.env (读取 SWEEP_CONFIG 与 win32 APPDATA/USERPROFILE) */
+  /** 环境变量表, 缺省 process.env (读取 SWEEP_CONFIG、POSIX 绝对路径 XDG_CONFIG_HOME 与 win32 APPDATA/USERPROFILE) */
   env?: EnvTable;
 }
 export interface ResolvedConfigPath {
@@ -735,6 +759,8 @@ export function createDefaultConfig(options?: {
 
 export interface LoadConfigOptions {
   homedir?: string;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 export type LoadConfigResult =
   | { state: 'ok'; config: Config; excludeExplicit: boolean }
@@ -817,7 +843,10 @@ export interface CompiledRule {
   readonly include: ReadonlySet<string>;
 }
 export const MS_PER_DAY: number;
-export function validateRuleMatch(match: string): string | null;
+export function validateRuleMatch(
+  match: string,
+  locale?: SweepLocale,
+): string | null;
 export function compileNameMatcher(pattern: string): (name: string) => boolean;
 export function compileRules(rules: readonly CustomRuleInput[]): CompiledRule[];
 export function ruleMatchesKind(ruleKind: RuleKind, kind: EntryKind): boolean;
@@ -831,15 +860,19 @@ export function matchesAnyRuleLeaf(
   rules: readonly CustomRule[],
 ): boolean;
 
-// 无损配置迁移 (src/migrate.ts, ADR 0022 / ADR 0024): 写前必建 config.json.YYYYMMDD_HHMMSS.modified 备份, v1 仅映射 node 预设
+// 无损配置迁移 (src/migrate.ts, ADR 0022 / ADR 0024): 写前必建 <源文件名>.YYYYMMDD_HHMMSS.modified 备份并经临时文件原子替换, v1 仅映射 node 预设
 export const NEW_PRESET_HINTS: readonly PresetName[];
 export interface DetectMigrationOptions {
   platform?: string;
   homedir?: string;
   env?: Record<string, string | undefined>;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 export interface ApplyMigrationOptions {
   now?: () => Date;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 export type MigrationDetection =
   | { state: 'none' }
@@ -879,6 +912,7 @@ export function buildMigrationBackupPath(
 export function convertV1ToV2(
   raw: unknown,
   homedir?: string,
+  locale?: SweepLocale,
 ):
   | {
       ok: true;
@@ -961,6 +995,8 @@ export interface SweepOptions {
   policy?: SweepPolicy;
   /** 可注入回收站实现依赖 (测试桩注入用) */
   trashDeps?: TrashDeps;
+  /** 文案语言 (缺省 `'zh'`) */
+  locale?: SweepLocale;
 }
 
 export interface ResolvedSweepOptions {
@@ -974,6 +1010,7 @@ export interface ResolvedSweepOptions {
   readonly home: string | null;
   readonly style: PathStyle;
   readonly policy: Readonly<SweepPolicy>;
+  readonly locale: SweepLocale;
 }
 
 /** 只读面调用选项 (plan) */
@@ -982,6 +1019,8 @@ export interface SweepPlanOptions {
   onProgress?: (event: SweepProgressEvent) => void;
   /** 取消信号; 透传到各层 */
   signal?: AbortSignal;
+  /** 本次调用文案语言覆盖 (缺省继承构造选项 `locale`) */
+  locale?: SweepLocale;
 }
 
 /** 执行面调用选项 (run): 在只读面选项之上加「对账」与「陈旧容忍」两项 */
@@ -1435,10 +1474,10 @@ export type SkipReason =
 
 **关系定性 (设计): 编号体系与 code 体系并列而不同职能, 不复用编号当 code。**
 
-| 体系              | 是什么                                                                                                    | 覆盖面                                           | 生命周期                         |
-| ----------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------- |
-| BC / OF / EC 编号 | **行为条款编号**, 面向「转写与验收」的语料背书 (实读 `packages/sweep/docs/protocol/behavior-contract.md`) | 全行为面 (含非错误的形态约束, 如 OF-05 体积格式) | 会随设计演进拆分 / 合并 / 重编号 |
-| 本文档的 `code`   | **调用期判别值**, 面向程序分支                                                                            | 失败 / 跳过 / 告警 / 未测到                      | 发布即冻结                       |
+| 体系              | 是什么                                                                                                                                                                                                             | 覆盖面                                           | 生命周期                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ | -------------------------------- |
+| BC / OF / EC 编号 | **行为条款编号**, 源自已外迁至外部 `dotAI` 仓的跨语言转写契约体系 (见 [ADR 0008](../adrs/0008-transcription-kit.md) / [ADR 0030](../../../../docs/adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)) | 全行为面 (含非错误的形态约束, 如 OF-05 体积格式) | 会随设计演进拆分 / 合并 / 重编号 |
+| 本文档的 `code`   | **调用期判别值**, 面向程序分支                                                                                                                                                                                     | 失败 / 跳过 / 告警 / 未测到                      | 发布即冻结                       |
 
 **复用哪些** (语义与判定逐条复用, 不新造判定): 全部判定原样来自现有代码分支; EC-01 (TOCTOU 归 missing)、EC-02 (整批拒绝)、EC-03 (win32 与 du 平台守卫)、EC-04 (符号链接只删链接)、EC-05 (半完成语义 → `partialRisk`)、EC-07 (ENOENT 两分 → `REMOVE_ENOENT_SURVIVOR`)、EC-08 (命令解析面不含 cwd, 属 CLI 侧) 各自的判定一个不改。
 

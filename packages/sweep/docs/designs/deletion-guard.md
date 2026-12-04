@@ -1,7 +1,7 @@
 # 删除安全闸
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-09-23 (2026-11-20 演进升级: 泛化安全闸与零依赖三端回收站)
+> **日期**: 2026-09-23 (2026-12-04 演进同步: 跨挂载点 XDG 回退与原生双语)
 > **决策者**: 沈委
 > **父文档**: [设计总纲](sweep-design.md)
 
@@ -14,6 +14,7 @@
 | 2026-09-25 | 写入侧配置路径锚点检查共用同一实现 (`firstSymlinkOnTarget`, BC-40)                                                                                                                                                                                                                                                                                    |
 | 2026-09-27 | 新增设备边界闸 (`BC-41` / `OF-15`) 与 rm 阶段 ENOENT 本体复核 (`EC-07`)                                                                                                                                                                                                                                                                               |
 | 2026-11-20 | 依 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0023](../adrs/0023-zero-dep-cross-platform-trash.md) 泛化不变量 ① 以支持多预设锚定目标与自定义规则 (`hasSafeTargetLeaf` / `GUARD_INVALID_LEAF` / `allowedLeaf`), 并引入零依赖三端回收站通道 (`moveToTrash` / `RemovalResult.trashed` / `TRASH_FAILED` 失败严禁降级永久删除铁律) |
+| 2026-12-04 | 补充 Linux XDG Trash 1.0 跨挂载点 `EXDEV` `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid` 回退、`TrashDeps.{getuid,locale}` 与原生双语错误文本                                                                                                                                                                                                          |
 
 ## 校验不变量
 
@@ -55,11 +56,11 @@
 
 依据 [ADR 0023](../adrs/0023-zero-dep-cross-platform-trash.md), 自定义规则默认 `action: "trash"`, 预设亦可覆写 `action: "trash"`; `packages/sweep/src/trash.ts` 提供零第三方依赖、零预编译二进制的三端实现:
 
-| 平台            | 执行通道                                                                                                                                         | 安全与防注入约束                                                                                                                                        |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS `darwin`  | 优先绝对路径 `/usr/bin/trash -s <path>`; 缺失时降级 `/usr/bin/osascript` 通知 Finder                                                             | 不查 `PATH`; `osascript` 严格用 `on run argv` + `POSIX file (item 1 of argv)` 传参, 严禁字符串插值                                                      |
-| Linux `linux`   | 纯 TypeScript 实现 Freedesktop XDG Trash 1.0 (`$XDG_DATA_HOME/Trash`, 缺省 `~/.local/share/Trash`)                                               | `flag: 'wx'` 独占创建 `info/<name>.trashinfo` (冲突按 `.2`/`.3` 递增), 原子 `rename` 至 `files/`; 遇 `EXDEV` 或失败立即删空占位并报错, 绝不跨盘复制再删 |
-| Windows `win32` | 绝对路径 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive` 调用 `Microsoft.VisualBasic.FileIO.FileSystem` | **前置拦截长度 `>= 260` 字符路径** (`WIN32_TRASH_MAX_PATH`); 递归剥离只读位 (不跟随软链); 通过环境变量 `$env:SWEEP_TRASH_TARGET` 传参防脚本注入         |
+| 平台            | 执行通道                                                                                                                                                                        | 安全与防注入约束                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS `darwin`  | 优先绝对路径 `/usr/bin/trash -s <path>`; 缺失时降级 `/usr/bin/osascript` 通知 Finder                                                                                            | 不查 `PATH`; `osascript` 严格用 `on run argv` + `POSIX file (item 1 of argv)` 传参, 严禁字符串插值                                                         |
+| Linux `linux`   | 纯 TypeScript 实现 Freedesktop XDG Trash 1.0 (`$XDG_DATA_HOME/Trash`, 缺省 `~/.local/share/Trash`; 跨挂载点 `EXDEV` 自动回退同卷 `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid`) | `flag: 'wx'` 独占创建 `info/<name>.trashinfo` (冲突按 `.2`/`.3` 递增), 原子 `rename` 至 `files/`; 跨挂载点回退仍失败时立即删空占位并报错, 绝不跨盘复制再删 |
+| Windows `win32` | 绝对路径 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive` 调用 `Microsoft.VisualBasic.FileIO.FileSystem`                                | **前置拦截长度 `>= 260` 字符路径** (`WIN32_TRASH_MAX_PATH`); 递归剥离只读位 (不跟随软链); 通过环境变量 `$env:SWEEP_TRASH_TARGET` 传参防脚本注入            |
 
 - **绝对红线 (失败绝不降级永久删除)**: 任一平台回收站通道失败、命令缺失、路径超限、跨文件系统 `EXDEV` 或抛异常时, `moveToTrash` 返回 `{ ok: false, code: 'TRASH_FAILED', ... }`, `removeTargets` 将其记入 `RemovalResult.failed` (`code: 'TRASH_FAILED'`, `partialRisk: false`), **磁盘原文件 100% 保持不动, 严禁在任何 catch / 降级分支调用 `fs.rm`**; CLI 返回退出码 `1`。
 - **纵深安全前置**: `action === 'trash'` 同样完整经过安全闸五不变量、完整根祖先链复核与目标父链逐级 `lstat` 复核。

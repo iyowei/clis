@@ -116,7 +116,8 @@ Constructs the orchestrator with zero scan/delete IO at construction time.
   - `home?` `string | null`: home directory used by the home-body guard, `~/.gradle` protection, and hidden-dir install-tree classification; defaults to `os.homedir()`, `null` disables home-based checks.
   - `style?` `PathStyle`: `POSIX_STYLE` / `WIN32_STYLE`; defaults to `nativeStyle()`.
   - `policy?` `SweepPolicy`: `{ releaseSuspects: boolean }`; defaults to `{ releaseSuspects: false }`.
-  - `trashDeps?` `TrashDeps`: injectable platform/FS dependencies for deterministic trash testing.
+  - `trashDeps?` `TrashDeps`: injectable platform/FS dependencies (including `getuid?` and `locale?`) for deterministic trash testing.
+  - `locale?` `SweepLocale`: `'zh' | 'en'` message language for returned diagnostics, warnings, and errors (defaults to `'zh'`).
 - Returns `Sweeper`:
   - `options` `Readonly<ResolvedSweepOptions>`: resolved read-only snapshot (defaults merged, `exclude`/`include` passed through `mergeNames`).
   - `plan(options?)` / `run(options?)`: read-only and executing passes.
@@ -139,7 +140,7 @@ Read-only pass: scan + anchor check + measure + classify + cross-device check + 
 
 Re-runs the live read-only pass against current disk state (never replays stale plans), applies `expectedBatch` intersection if provided, passes targets through the generalized safety guard, and executes each target's resolved `action` (`trash` or `delete`).
 
-- `options?` `SweepRunOptions`: `{ onProgress?, signal?, expectedBatch?, staleTargets?: 'reject' | 'missing' }`.
+- `options?` `SweepRunOptions`: `{ onProgress?, signal?, locale?, expectedBatch?, staleTargets?: 'reject' | 'missing' }`.
 - `SweepReport`: `{ status, plan, validation?, removal?, entries, stale, releasedBytes, drift? }`.
   - `status` `SweepRunStatus`: `'executed' | 'rejected' | 'nothing-to-do'`.
   - `removal` `RemovalResult`: `{ removed, trashed, missing, failed, aborted? }`.
@@ -197,7 +198,7 @@ Every primitive is side-effect free at import and writes nothing to stdout/stder
 
 ### Removal & Cross-platform Trash ([ADR 0023](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0023-zero-dep-cross-platform-trash.md))
 
-- `moveToTrash(target, deps?): Promise<TrashOutcome>`: zero-dependency trash channel across macOS (`/usr/bin/trash -s`, fallback `/usr/bin/osascript` via `on run argv`), Linux (pure TS Freedesktop XDG Trash 1.0 with atomic `wx` `.trashinfo` + `.2`/`.3` dedupe + `rename`), and Windows (`>= 260` char pre-rejection, `Read-Only` stripping, PowerShell `Microsoft.VisualBasic.FileIO.FileSystem` via env var). **Never falls back to `fs.rm` on failure**: returns `{ ok: false, code: 'TRASH_FAILED', ... }` with the file untouched.
+- `moveToTrash(target, deps?): Promise<TrashOutcome>`: zero-dependency trash channel across macOS (`/usr/bin/trash -s`, fallback `/usr/bin/osascript` via `on run argv`), Linux (pure TS Freedesktop XDG Trash 1.0 with atomic `wx` `.trashinfo` + `.2`/`.3` dedupe + `rename` + cross-mount `EXDEV` fallback to `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid`), and Windows (`>= 260` char pre-rejection, `Read-Only` stripping, PowerShell `Microsoft.VisualBasic.FileIO.FileSystem` via env var). **Never falls back to `fs.rm` on failure**: returns `{ ok: false, code: 'TRASH_FAILED', ... }` with the file untouched.
 - Trash helpers & constants: `MACOS_TRASH_BIN`, `MACOS_OSASCRIPT_BIN`, `WIN32_TRASH_MAX_PATH`, `resolveXdgTrashDir`, `encodeXdgTrashPath`, `formatTrashDeletionDate`, `resolveWindowsPowerShell`.
 - `removeTargets(targets, options): Promise<RemovalResult>`: 4-way bounded concurrency with per-target root-anchor and component-by-component `lstat` re-check before execution; supports per-target `actions?: ReadonlyMap<string, CleanupAction>`, `allowGeneralTargets`, and `trashDeps`. Returns `{ removed, trashed, missing, failed, aborted? }`.
 - `toTrustRoots(roots)` & `removeBatch(targets, options): Promise<BatchOutcome>`: recommended write-side primitive combining `validateTargets` + whole-batch rejection + `toTrustRoots` + `removeTargets`.
@@ -209,8 +210,8 @@ Every primitive is side-effect free at import and writes nothing to stdout/stder
 ### Config v2 & Lossless Migration (optional primitives)
 
 - Constants: `CONFIG_VERSION` (`2`), `CONFIG_ENV_VAR` (`'SWEEP_CONFIG'`), `DEFAULT_EXCLUDE` (32 cross-platform home-directory exclusions).
-- Path & loaders: `resolveConfigPath(options?)` (`--config` > `SWEEP_CONFIG` > `~/.config/sweep/config.json` or `%APPDATA%\sweep\config.json`), `resolveLegacyConfigPath(options?)` (`sweep-node-modules/config.json`, for migration detection only), `resolveDefaultRoot(home?)`, `createDefaultConfig(options?)`, `loadConfig(path, options?)`, `loadResolvedConfig(resolved, options?)`, `mergeNames(configNames, cliNames)`.
-- Migration primitives: `detectMigration(resolved, options?)`, `convertV1ToV2(raw, homedir?)`, `applyMigration(plan, options?)` (creates `config.json.YYYYMMDD_HHMMSS.modified` backup before writing; maps v1 strictly to `presets: { node: {} }`), `buildMigrationBackupPath(sourcePath, date?)`, `formatBackupTimestamp(date?)`, `NEW_PRESET_HINTS`.
+- Path & loaders: `resolveConfigPath(options?)` (`--config` > `SWEEP_CONFIG` > `$XDG_CONFIG_HOME/sweep/config.json` / `~/.config/sweep/config.json` or `%APPDATA%\sweep\config.json`), `resolveLegacyConfigPath(options?)` (`sweep-node-modules/config.json`, for migration detection only), `resolveDefaultRoot(home?)`, `createDefaultConfig(options?)`, `loadConfig(path, options?)`, `loadResolvedConfig(resolved, options?)`, `mergeNames(configNames, cliNames)`.
+- Migration primitives: `detectMigration(resolved, options?)`, `convertV1ToV2(raw, homedir?, locale?)`, `applyMigration(plan, options?)` (creates `<source-filename>.YYYYMMDD_HHMMSS.modified` backup via `wx` before atomically renaming a temporary config into place; maps v1 strictly to `presets: { node: {} }`), `buildMigrationBackupPath(sourcePath, date?)`, `formatBackupTimestamp(date?)`, `NEW_PRESET_HINTS`.
 
 ### Display Helpers
 
@@ -252,7 +253,7 @@ Skip reasons (SweepEntry.skipReason / SkippedTarget.reason)
   suspect-install-tree · cross-device:on-path · cross-device:target-itself · unmeasured
 ```
 
-Always branch on `code` and `details`, never parse `message` (Chinese human text). Codes are frozen once introduced; keep a `default` branch in `switch` statements.
+Always branch on `code` and `details`, never parse `message` (localized human text, `'zh'` by default and selectable via `locale?: SweepLocale`). Codes are frozen once introduced; keep a `default` branch in `switch` statements.
 
 ## Progress and cancellation
 

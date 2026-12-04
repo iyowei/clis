@@ -1,7 +1,7 @@
 # 命令面与输出
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-09-23 (2026-12-03 演进同步)
+> **日期**: 2026-09-23 (2026-12-04 演进同步)
 > **决策者**: 沈委
 > **父文档**: [设计总纲](../../../sweep/docs/designs/sweep-design.md)
 
@@ -19,6 +19,7 @@
 | 2026-11-26 | 接入 `@iyowei/cli-i18n` 全链路中英双语 (`zh` / `en`): 新增 `sweep lang [system\|en\|zh]` 子命令、`--lang <system\|en\|zh>` 全局旗标与 `SWEEP_LANG` / `CLIS_LANG` 环境变量, 独立持久化于 `~/.config/sweep/lang.json` (默认 `system` 自动跟随操作系统真实 UI 语言)                                                                                                                                                                                                                      |
 | 2026-12-01 | 解除 `@iyowei/sweep-cli` 的 `"private": true` 隔离, 接入公开 npm 发布链                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 2026-12-03 | 依仓级 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md) 接入全局 `--json` 结构化输出契约 (`cli-json.ts`: `formatSweepPlanJson` / `formatSweepRunJson` / `BATCH_REJECTED` / `formatSweepErrorJson` 及 `config` / `init --default` / `migrate` / `lang` / `update` / `uninstall` / `-V` / `--help`)                                                                                                                                                       |
+| 2026-12-04 | 依 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md) 补齐退出码 `130` (`CANCELLED`)、预览 JSON `skipped` / `skipReason` / `skipNote` 字段及 `@iyowei/sweep` 原生双语联动                                                                                                                                                                                                                                                                            |
 
 ## 命令面
 
@@ -50,10 +51,11 @@ sweep --help / -h           显示帮助
 
 ## 退出码
 
-| 码  | 含义                                                                                                                              |
-| --- | --------------------------------------------------------------------------------------------------------------------------------- |
-| 0   | 成功 (预览、空结果、`init`、`migrate`、`config`、`lang`、`update`、`uninstall`、`--help` / `-h`、`--version` / `-V`)              |
-| 1   | 任一失败 (删除或回收站失败 / 整批中止 / 安全闸整批拒绝 / 存在跳过或未尝试目标 / 无配置非 TTY / 配置损坏或无法无损迁移 / 参数错误) |
+| 码  | 含义                                                                                                                                   |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 0   | 成功 (预览、空结果、`init`、`migrate`、`config`、`lang`、`update`、`uninstall`、`--help` / `-h`、`--version` / `-V`)                   |
+| 1   | 任一失败 (删除或回收站失败 / 整批中止 / 安全闸整批拒绝 / 存在跳过或未尝试目标 / 无配置非 TTY / 配置损坏或无法无损迁移 / 参数错误)      |
+| 130 | 扫描或清理阶段被用户取消 (`Ctrl+C` / `SIGINT`; `--json` 模式下向 `stderr` 输出 `{ ok: false, error: { code: "CANCELLED", message } }`) |
 
 ## 输出规格 (视觉规范: 紧凑式 + 色块)
 
@@ -158,18 +160,19 @@ sweep --help / -h           显示帮助
         "inBatch": true
       }
     ],
+    "skipped": [],
     "trailer": [],
     "warnings": []
   }
   ```
-  其中 `entries[]` 按需附带已本地化的 `kindReason`、`unmeasuredReason` 或 `crossDevice` 字段, 未测到体积时 `bytes` 为 `null`。
+  其中 `entries[]` 按需附带已本地化的 `kindReason`、`unmeasuredReason`、`crossDevice`、`skipReason` 或 `skipNote` 字段, 未测到体积时 `bytes` 为 `null`。
 - **执行模式 (`formatSweepRunJson` / `BATCH_REJECTED`)**:
   - 若安全闸整批拒绝 (`report.status === 'rejected'`), 向 `stderr` 输出错误载荷 (`stdout` 保持为空) 并退 `1`:
     `{ ok: false, error: { code: "BATCH_REJECTED", message, rejected: [{ target, message }] } }`
   - 正常或空批执行由 `emitSweepRunOutcome` 调用 `formatSweepRunJson` 向 `stdout` 输出:
     `{ ok, mode: "execute", status, roots, releasedBytes, summary, entries: [{ target, project, action, bytes, outcome }], aborted?, warnings }`
     其中 `ok` 恒为 `summary.failed === 0 && summary.unprocessed === 0 && !summary.aborted`, 与退出码 `0` / `1` 一一对应。
-- **错误载荷 (`formatSweepErrorJson`)**: 参数错误 (`INVALID_ARGUMENT`)、缺失或损坏配置 (`CONFIG_ABSENT` / `CONFIG_ERROR`)、迁移失败 (`CONFIG_MIGRATION_FAILED`) 及未捕获域错误 (`SweepError.code` / `SWEEP_ERROR`) 一律经 `formatSweepErrorJson` (对 `message` 经 `sanitizeOutputLine` 净化) 向 `stderr` 输出 `{ ok: false, error: { code, message } }` 并退 `1`。
+- **错误载荷 (`formatSweepErrorJson`)**: 参数错误 (`INVALID_ARGUMENT`)、缺失或损坏配置 (`CONFIG_ABSENT` / `CONFIG_ERROR`)、迁移失败 (`CONFIG_MIGRATION_FAILED`) 及未捕获域错误 (`SweepError.code` / `SWEEP_ERROR`) 一律经 `formatSweepErrorJson` (对 `message` 经 `sanitizeOutputLine` 净化) 向 `stderr` 输出 `{ ok: false, error: { code, message } }` 并退 `1`; `SIGINT` 取消时同样向 `stderr` 输出 `{ ok: false, error: { code: "CANCELLED", message } }` 并退 `130` (见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md))。
 - **配置、向导与公共子命令/元命令**:
   - `-V` / `--version --json`: `stdout` 输出 `{ ok: true, version }`, 退 `0`;
   - `-h` / `--help --json`: `stdout` 输出 `{ ok: true, help }` (`help` 为剥除 ANSI 后的纯文本帮助页), 退 `0`;

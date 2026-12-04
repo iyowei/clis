@@ -1,7 +1,7 @@
 # sweep 设计总纲
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-09-23 (2026-12-03 演进升级)
+> **日期**: 2026-09-23 (2026-12-04 演进升级)
 > **决策者**: 沈委
 > **标签**: [工程, 架构]
 > **影响范围**: [全项目]
@@ -18,6 +18,7 @@
 | 2026-11-20 | 按 [ADR 0021](../adrs/0021-sweep-general-cleaner-evolution.md) ~ [ADR 0024](../adrs/0024-cli-init-migrate-and-summary-display.md) 演进为通用工作区多技术栈清理器 `@iyowei/sweep` / `@iyowei/sweep-cli` (`sweep`): 配置 v2、6 大锚定预设、自定义规则、32 项三端家目录护栏、零依赖三端回收站 (失败绝不降级永久删除)、无损迁移、无配置非 TTY 拒盲扫与模板化摘要展示; 两包标 `"private": true` 在仓内独立演进                                                                                                                                                              |
 | 2026-12-01 | 解除 `@iyowei/sweep` / `@iyowei/sweep-cli` 的 `"private": true` 隔离, 接入公开 npm 发布链                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 2026-12-03 | 依仓级 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md) 接入统一 `--json` 结构化输出与错误载荷契约, 从 YAGNI 清单移除 CLI `--json` 排除项                                                                                                                                                                                                                                                                                                                                                                                                |
+| 2026-12-04 | 依 [ADR 0030](../../../../docs/adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md) 与 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md) 补齐 `@iyowei/sweep` 源头原生双语 (`locale.ts` / `SweepLocale`)、`SIGINT` 退 `130`、三端回收站真机实测与 `$XDG_CONFIG_HOME`/泛化备份名, 移除外迁的 `protocol/` 残留描述                                                                                                                                                                                                          |
 
 ## 分册索引
 
@@ -48,7 +49,7 @@
 packages/sweep/
 ├── src/
 │   ├── index.ts            # 公开 API 唯一导出入口 (契约基准: api-surface.md)
-│   ├── codes.ts / errors.ts / types.ts  # 域枚举与错误码 / SweepError / 共享域类型
+│   ├── codes.ts / errors.ts / types.ts / locale.ts  # 域枚举与错误码 / SweepError / 共享域类型 / 原生双语 (`SweepLocale`)
 │   ├── config.ts / config-validate.ts   # 配置 v2 规格、三端定位、32 项 DEFAULT_EXCLUDE 与结构校验
 │   ├── migrate.ts          # 无损 v1→v2 与旧路径 (sweep-node-modules/config.json) 自动迁移与写前备份
 │   ├── presets.ts / rules.ts            # 6 大内置锚定预设注册表 / 自定义规则通配编译与安全校验
@@ -65,7 +66,7 @@ packages/sweep/
 │   ├── fixtures.ts                      # 合成工作区夹具
 │   └── *.test.ts           # 按模块与契约/鲁棒/压测维度组织的单测与冒烟
 ├── bench/                  # 基准与长跑压测套件 (run.ts / scan / size / real-workspace / stress)
-└── docs/                   # 产品设计分册、转写契约套件 (protocol/) 与产品 ADR (0001..0008, 0021..0024)
+└── docs/                   # 产品设计分册与产品 ADR (0001..0008, 0021..0024)
 
 packages/sweep-cli/
 ├── src/
@@ -89,15 +90,15 @@ packages/sweep-cli/
 
 运行 `bun test` (及全仓门禁 `bun scripts/ci.ts`), 所有测试夹具均在临时目录动态创建并在 `finally` / `afterEach` 清理:
 
-| 维度           | 从属分册     | 核心断言                                                                                                     |
-| -------------- | ------------ | ------------------------------------------------------------------------------------------------------------ |
-| 扫描与剪枝     | 扫描与体积   | 嵌套目录命中即剪枝; 排除/包含及排除优先; 符号链接不跟进不纳入; 多候选对撞一致                                |
-| 6 预设强制锚定 | 扫描与体积   | 覆盖 `node`/`rust`/`python`/`java`/`cpp`/`os-junk` 全部正反例、`~/.gradle` 与项目 `.gradle` 隔离、禁删名单   |
-| 自定义规则     | 配置与初始化 | `match` 危险通配/路径分隔符/控制字符硬拒、`action` 缺省 `"trash"`、`olderThanDays` 边界、冲突 `"trash"` 优先 |
-| 泛化安全闸     | 删除安全闸   | 非法末段 (`.`/`..`/`.git`/`*`/尾斜杠)、根外路径、`/` 与 `$HOME`、软链根锚点、跨设备与疑似安装树拦截          |
-| 三端回收站     | 删除安全闸   | macOS 本机实测 + Linux XDG 端到端测试 + Windows 桩测试; **红线反证**: 任一端失败原文件不动、零调用 `fs.rm`   |
-| 配置与无损迁移 | 配置与初始化 | `v1→v2` 写前备份 `config.json.YYYYMMDD_HHMMSS.modified`、仅启 `node`、非 TTY 无损自动/非无损硬拒             |
-| CLI 初始化交互 | 命令面与输出 | 无配置非 TTY 硬报错退 1 (拒盲扫)、`init --default` 覆盖保护、摘要模板展示且零原始 JSON 全文刷屏              |
+| 维度           | 从属分册     | 核心断言                                                                                                                                            |
+| -------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 扫描与剪枝     | 扫描与体积   | 嵌套目录命中即剪枝; 排除/包含及排除优先; 符号链接不跟进不纳入; 多候选对撞一致                                                                       |
+| 6 预设强制锚定 | 扫描与体积   | 覆盖 `node`/`rust`/`python`/`java`/`cpp`/`os-junk` 全部正反例、`~/.gradle` 与项目 `.gradle` 隔离、禁删名单                                          |
+| 自定义规则     | 配置与初始化 | `match` 危险通配/路径分隔符/控制字符硬拒、`action` 缺省 `"trash"`、`olderThanDays` 边界、冲突 `"trash"` 优先                                        |
+| 泛化安全闸     | 删除安全闸   | 非法末段 (`.`/`..`/`.git`/`*`/尾斜杠)、根外路径、`/` 与 `$HOME`、软链根锚点、跨设备与疑似安装树拦截                                                 |
+| 三端回收站     | 删除安全闸   | macOS / Linux XDG (含 `EXDEV` `$topdir` 回退) / Windows 三端真机实测 (`trash-platform.test.ts`); **红线反证**: 任一端失败原文件不动、零调用 `fs.rm` |
+| 配置与无损迁移 | 配置与初始化 | `$XDG_CONFIG_HOME` 优先、`v1→v2` 写前备份 `<源文件名>.YYYYMMDD_HHMMSS.modified` 与原子落盘、仅启 `node`、非 TTY 无损自动/非无损硬拒                 |
+| CLI 初始化交互 | 命令面与输出 | 无配置非 TTY 硬报错退 1 (拒盲扫)、`init --default` 覆盖保护、摘要模板展示且零原始 JSON 全文刷屏                                                     |
 
 实测边界声明 ([ADR 0023](../adrs/0023-zero-dep-cross-platform-trash.md)): macOS 回收站、Linux XDG Trash 协议与 Windows 宿主机 PowerShell 回收站均已在三平台 CI (`trash-platform.test.ts`) 持续真机实测。
 

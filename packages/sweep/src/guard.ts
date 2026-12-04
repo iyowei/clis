@@ -2,8 +2,8 @@
  * 删除安全闸、锚点判定与设备边界 (上游: `sweep.ts`、`delete.ts`、`scan-parallel.ts`、`config` 写入侧; 下游: `guard-device.ts`)。
  * 五道不变量: ① 末段合规 (缺省恰为 `node_modules`; 开启 `allowGeneralTargets` / `allowedLeaf` 时过安全叶名 + 白名单)
  * / ② `realpath` 严格位于某 root 之下 / ③ 非文件系统根与 `home` 本体 / ④ `realpath` 去重 / ⑤ 根锚点链无符号链接。
- * 兼供任意写入目标锚点判定 (`firstSymlinkOnTarget`, 见 packages/sweep/docs/protocol/behavior-contract.md BC-40)
- * 与设备边界探测 (`findCrossDeviceTargets`, 见 BC-41 与 packages/sweep/docs/designs/deletion-guard.md「设备边界」)。
+ * 兼供任意写入目标锚点判定 (`firstSymlinkOnTarget`, 见 packages/sweep/docs/designs/deletion-guard.md)
+ * 与设备边界探测 (`findCrossDeviceTargets`, 见 packages/sweep/docs/designs/deletion-guard.md「设备边界」)。
  * 分层红线: 路径判定均为可注入 `PathStyle` 的纯函数; IO 集中于 `validateTargets`、`firstSymlinkOnTarget` 与 `fsDeviceProbe`。
  * 设计: packages/sweep/docs/designs/deletion-guard.md; 可移植性: packages/sweep/docs/adrs/0007-platform-portability.md。
  */

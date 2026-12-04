@@ -2,8 +2,8 @@
 
 > 定位: 面向想深挖的用户与未来维护者的参考文档, 完整记录这套工具的安全防护保障点与内部账目。
 > 与 CLI 包 README 的关系: CLI 包 README 的安全防护节从本文裁剪而来 (挑出分量重的条目, 写成面向用户的功能细节); 本文是全量版。
-> 权威: 行为语义以包级设计文档 (`packages/sweep/docs/designs/` 与 `packages/sweep-cli/docs/designs/`)、包级 ADR (`0001..0004` / `0007..0008` / `0021..0024`) 与 `packages/sweep/docs/protocol/behavior-contract.md` 的编号条款为准; 本文是面向读者的一份整理稿, 依据都在写作时对照实现核验过。
-> 路径约定: 下文「依据」中的 `src/xxx.ts` 为简写。归属 CLI 包 (`packages/sweep-cli/src/`) 的是 `cli.ts` / `cli-commands.ts` / `args.ts` / `render.ts` / `config-summary.ts` / `progress.ts` / `help.ts` / `init.ts` / `init-io.ts` / `migrate-cli.ts` / `outcome.ts`; 其余 (`guard.ts` / `guard-device.ts` / `scan-parallel.ts` / `scan-match.ts` / `scan-roots.ts` / `presets.ts` / `rules.ts` / `trash.ts` / `trash-linux.ts` / `delete.ts` / `delete-review.ts` / `config.ts` / `config-validate.ts` / `migrate.ts` / `size-du.ts` / `size.ts` / `size-js.ts` / `skip.ts` / `classify.ts` / `stale.ts` / `summary.ts` / `types.ts` / `codes.ts` / `errors.ts` / `scan.ts` / `display.ts` / `sweep.ts`) 归 API 主包 (`packages/sweep/src/`)。
+> 权威: 行为语义以包级设计文档 (`packages/sweep/docs/designs/` 与 `packages/sweep-cli/docs/designs/`)、包级 ADR (`0001..0004` / `0007..0008` / `0021..0024`) 与仓内单测/双运行时 e2e 为准; 历史编号条款 (`BC` / `OF` / `EC`) 来自已外迁至外部 `dotAI` 仓的跨语言转写契约套件 ([ADR 0008](../adrs/0008-transcription-kit.md) / [ADR 0030](../../../../docs/adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md))。本文是面向读者的一份整理稿, 依据都在写作时对照实现核验过。
+> 路径约定: 下文「依据」中的 `src/xxx.ts` 为简写。归属 CLI 包 (`packages/sweep-cli/src/`) 的是 `cli.ts` / `cli-commands.ts` / `cli-json.ts` / `args.ts` / `render.ts` / `config-summary.ts` / `progress.ts` / `help.ts` / `help-catalog.ts` / `i18n-messages.ts` / `init.ts` / `init-io.ts` / `migrate-cli.ts` / `outcome.ts`; 其余 (`guard.ts` / `guard-device.ts` / `scan-parallel.ts` / `scan-match.ts` / `scan-roots.ts` / `presets.ts` / `rules.ts` / `trash.ts` / `trash-linux.ts` / `delete.ts` / `delete-review.ts` / `config.ts` / `config-validate.ts` / `migrate.ts` / `size-du.ts` / `size.ts` / `size-js.ts` / `skip.ts` / `classify.ts` / `stale.ts` / `summary.ts` / `types.ts` / `codes.ts` / `errors.ts` / `locale.ts` / `scan.ts` / `display.ts` / `sweep.ts`) 归 API 主包 (`packages/sweep/src/`)。
 
 ## 目录
 
@@ -31,10 +31,9 @@
 
 **依据怎么读**: 依据只写到「文件 + 函数 / 契约条款」这一级, 不写行号, 行号随代码漂移, 写进文档即过期。名词对照:
 
-- 实现: 两包 `src/` 下的模块文件 (归属见上「路径约定」); 启动器在 CLI 包 `bin/`; 发布脚本在 CLI 包 `scripts/`, 转写套件在仓库根 `scripts/conformance/`。
-- 契约: `packages/sweep/docs/protocol/behavior-contract.md` 的编号条款 (BC / OF / EC 三族); 语料名指 `packages/sweep/docs/protocol/conformance/corpus/` 下的金样本用例。
+- 实现: 两包 `src/` 下的模块文件 (归属见上「路径约定」); 启动器在 CLI 包 `bin/`; 发布脚本在 CLI 包 `scripts/`。
+- 契约与测试: `BC` / `OF` / `EC` 三族编号沿用历史行为契约编号体系 (对应外部 `dotAI` 转写套件), 本仓内由各模块契约单测与双运行时 e2e 持续守门。
 - 设计文档: 分册 (`deletion-guard.md` / `install-tree-hardening.md` / `scan-and-size.md` / `config-and-initialization.md` / `architecture-overview.md` 在 `packages/sweep/docs/designs/`; `cli-surface.md` 在 CLI 包 `packages/sweep-cli/docs/designs/`); 平台、发布与演进决策在仓库级 `docs/adrs/` 与 API 主包 `packages/sweep/docs/adrs/` (`0001..0004`, `0007..0008`, `0021..0024`)。
-- 覆盖表: 条款与语料的对照见 `packages/sweep/docs/protocol/conformance/coverage.md`。
 
 **分组不是严格分类**: A 到 F 六组按「防的是哪一类错」划分, 同一条防线可能被不止一组提到; 条目编号 (A1 到 F22) 在本文内唯一, 供引用与挑选。
 
@@ -46,7 +45,7 @@
 
 **A1. 泛化目标叶名防线 + 6 预设强制项目锚定 + 自定义规则安全词表**
 
-- 依据: `src/guard.ts` 的 `hasNodeModulesLeaf` / `hasSafeTargetLeaf` / `validateTargets` (默认模式严格要求末段恰为 `node_modules`; 泛化模式通过 `hasSafeTargetLeaf` 硬拒绝空串、尾斜杠、`.`、`..`、`.git`、`*` 与文件系统根并可叠加 `allowedLeaf` 白名单)、`src/presets.ts` 的 `BUILTIN_PRESETS` (对 `node`/`rust`/`python`/`java`/`cpp` 通用目录名强制校验同级项目清单或内嵌指纹, `os-junk` 严格限定 4 个文件并禁删 `desktop.ini`/`.directory`/`._*`)、`src/rules.ts` 的 `validateRuleMatch` (硬拒危险通配、路径分隔符与控制字符); 契约 BC-21; ADR 0022; 测试 `src/guard.contract.test.ts` / `src/presets.test.ts` / `src/rules.test.ts`。
+- 依据: `src/guard.ts` 的 `hasNodeModulesLeaf` / `hasSafeTargetLeaf` / `validateTargets` (默认模式严格要求末段恰为 `node_modules`; 泛化模式通过 `hasSafeTargetLeaf` 硬拒绝空串、尾斜杠、`.`、`..`、`.git`、`*` 与文件系统根并可叠加 `allowedLeaf` 白名单)、`src/presets.ts` 的 `BUILTIN_PRESETS` (对 `node`/`rust`/`python`/`java`/`cpp` 通用目录名强制校验同级项目清单或内嵌指纹, `os-junk` 严格限定 4 个文件并禁删 `desktop.ini`/`.directory`/`._*`)、`src/rules.ts` 的 `validateRuleMatch` (硬拒危险通配、路径分隔符与控制字符) 与 `compileNameMatcher` (折叠连续 `*` 防止 ReDoS 正则回溯放大); 契约 BC-21; ADR 0022; 测试 `src/guard.contract.test.ts` / `src/presets.test.ts` / `src/rules.test.ts`。
 - 边界: 裸无 `package.json` 的 `node_modules` 或无项目锚点的 `target`/`build`/`venv` 保守不纳入; posix 下名称大小写敏感。
 
 **A2. 只删声明的扫描根之下的目录 (按路径层级判定, 不是字符串前缀)**
@@ -87,7 +86,7 @@
 
 **A10. 缺省排除名单: 32 项三端家目录安全护栏, 挨着就不扫 (含 `.gradle` 双重角色裁决)**
 
-- 依据: `src/config.ts` 的 `DEFAULT_EXCLUDE` (32 项: 10 项包/版本管理器 + 5 项编辑器 + 5 项系统/应用数据根 + 3 项三端回收站本体 `.Trash`/`Trash`/`$Recycle.Bin` + 2 项 Windows 应用根 `AppData`/`scoop` + 7 项语言全局工具链 `.cargo`/`.rustup`/`.m2`/`.gradle`/`.conda`/`.pyenv`/`.uv`) 与 `src/scan-match.ts` 的 `canBypassDefaultGradleExclude` (`~/.gradle` 恒受保护, 仅真实项目下含 Gradle 锚点且未显式排除的 `.gradle` 归 `java` 预设); 契约 BC-36; ADR 0022; 测试 `src/config.contract.test.ts` / `src/presets.test.ts`。
+- 依据: `src/config.ts` 的 `DEFAULT_EXCLUDE` (32 项: 10 项包/版本管理器 + 5 项编辑器 + 5 项系统/应用数据根 + 3 项三端回收站本体 `.Trash`/`Trash`/`$Recycle.Bin` + 2 项 Windows 应用根 `AppData`/`scoop` + 7 项语言全局工具链 `.cargo`/`.rustup`/`.m2`/`.gradle`/`.conda`/`.pyenv`/`.uv`) 与 `src/scan-match.ts` 的 `canBypassDefaultGradleExclude` / `isGradleAtHome` / `shouldPruneUnmatchedDir` (`~/.gradle` 同时核对字面与 realpath 家目录防软链根绕过; 仅真实项目下含 Gradle 锚点且未显式排除的 `.gradle` 归 `java` 预设, 且 `[S-2]` `bypassedExclude` 严格禁止自定义规则借道命中, 其余未命中 `.gradle` 一律剪枝严禁下钻); 契约 BC-36; ADR 0022; 测试 `src/config.contract.test.ts` / `src/presets.test.ts`。
 - 边界: 显式写出 `exclude` (含空数组) 即以显式名单为准; 删除面另有 A9 语义闸兜底。
 
 **A11. `--force` 的边界: 只放行「疑似安装树」, 不放宽任何删除安全不变量**
@@ -132,8 +131,8 @@
 
 **A20. 零依赖三端回收站失败绝不降级永久删除 (数据安全绝对红线)**
 
-- 依据: ADR 0023; `src/trash.ts` 的 `moveToTrash` 与 `src/delete.ts` 的 `executeTrash`: 任一平台回收站失败 (命令缺失、权限拒绝、跨盘 `EXDEV`、Windows 路径 `>= 260` 字符或异常) 均返回 `TRASH_FAILED` (`partialRisk: false`), **磁盘原文件 100% 保持不动, 零调用 `fs.rm`**, CLI 退出码 `1`。
-- 边界: 旧版 macOS 降级 `osascript` 依赖图形会话与自动化权限; Windows `>= 260` 字符需用户改 `action: "delete"` 或缩短路径; Windows 宿主机真机与真实 Linux 桌面集成实测边界见 G 节。
+- 依据: ADR 0023; `src/trash.ts` 的 `moveToTrash`、`src/trash-linux.ts` (Linux 遇 `EXDEV` 按 FreeDesktop 1.0 回退 `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid`, 仍失败则删空占位拒跨盘复制) 与 `src/delete.ts` 的 `executeTrash`: 任一平台回收站失败 (命令缺失、权限拒绝、跨盘 `EXDEV`、Windows 路径 `>= 260` 字符或异常) 均返回 `TRASH_FAILED` (`partialRisk: false`), **磁盘原文件 100% 保持不动, 零调用 `fs.rm`**, CLI 退出码 `1`。
+- 边界: 旧版 macOS 降级 `osascript` 依赖图形会话与自动化权限; Windows `>= 260` 字符需用户改 `action: "delete"` 或缩短路径; 三端原生回收站通道均已纳入 CI (`trash-platform.test.ts`) 持续真机验证, 仅 Linux 图形桌面文件管理器还原 UI 不属无头 CI 范畴 (见 G 节)。
 
 **A21. 自定义规则默认走回收站, 多源命中冲突时保守优先 (`trash` 胜过 `delete`)**
 
@@ -300,9 +299,9 @@
 - 依据: `src/classify.ts` 的判定注释; `install-tree-hardening.md` 的「保守的代价」; 测试 `src/classify.test.ts`。
 - 边界: 已知误判面 (同名 `lib` / `extensions` / 点目录里的项目) 会要求 `--force`; 判定不看内容是为了不把判定与磁盘状态耦合。
 
-**D12. 退出码语义: 预览与空结果记 0; 执行有失败、有跳过 (疑似安装树 / 跨设备目标) 或有未测到的, 记 1; 参数错误 / 配置损坏记 1**
+**D12. 退出码语义: 预览与空结果记 0; 执行有失败、有跳过 (疑似安装树 / 跨设备目标) 或有未测到的记 1; 参数错误 / 配置损坏记 1; 用户中断 (`Ctrl+C` / `SIGINT`) 记 130**
 
-- 依据: 契约 BC-26; `src/cli.ts` 的退出码落点; 语料 `delete-execute-ok` / `delete-suspect-install-tree-skip` / `size-unmeasured-blocks-delete` / `cli-unknown-arg`。
+- 依据: 契约 BC-26; ADR 0031; `src/cli.ts` 的退出码落点 (`reportCancelled` 在 `--json` 下同步输出 `CANCELLED` 错误信封至 `stderr` 并退 `130`); 语料 `delete-execute-ok` / `delete-suspect-install-tree-skip` / `size-unmeasured-blocks-delete` / `cli-unknown-arg`。
 
 **D13. 「没删」和「删失败」分开展示, 不混为一谈**
 
@@ -310,7 +309,7 @@
 
 **D14. 无损配置迁移 (`v1 → v2`): 写前强制备份原配置, 严禁替用户静默激活新预设**
 
-- 依据: ADR 0022 / ADR 0024; `src/migrate.ts` 的 `convertV1ToV2` 与 `applyMigration` (写盘前以 `flag: 'wx'` 在源配置目录创建 `config.json.YYYYMMDD_HHMMSS.modified` 备份, 失败即停写; 仅等价映射为 `presets: { node: {} }`; 非 TTY 仅在 100% 无损时自动放行, 含未知字段或高版本则报错退 1)。
+- 依据: ADR 0022 / ADR 0024; `src/migrate.ts` 的 `convertV1ToV2` 与 `applyMigration` (写盘前先校验源/目标/备份/临时路径无软链, 以 `flag: 'wx'` 在源配置目录创建 `<源文件名>.YYYYMMDD_HHMMSS.modified` 备份, 失败即停写; 新配置先 `wx` 写临时文件再 `rename` 原子替换; 仅等价映射为 `presets: { node: {} }`; 非 TTY 仅在 100% 无损时自动放行, 含未知字段或高版本则报错退 1)。
 
 ## E. 透明披露
 
@@ -420,7 +419,7 @@
 
 - 依据: `bin/sweep` 与 `bin/sweep.mjs` 的运行时缺席分支。
 
-**F8. 平台可移植: win32 路径大小写折叠、`%APPDATA%` 默认配置路径、核心功能零 POSIX 假设**
+**F8. 平台可移植: win32 路径大小写折叠、`%APPDATA%` 与 POSIX 绝对路径 `$XDG_CONFIG_HOME` 默认配置路径、核心功能零 POSIX 假设**
 
 - 依据: ADR 0007; `src/guard.ts` 的路径风味注入 (`PathStyle`); `src/config.ts` 的平台默认路径; 测试 `src/config.contract.test.ts`。
 - 边界: 核心逻辑与测试套件已由真机 Windows CI (`verify-windows`) 常驻覆盖, 仅源码检出用的 `.cmd` 启动器未在 CI 独立实跑 (见 G 节)。
@@ -495,16 +494,16 @@
 
 一份只讲承诺、不讲账的清单, 不值得信任。这 14 类账目同样是这套保障的一部分。
 
-1. **金样本语料与覆盖表**: 全量金样本语料 (实时数量与逐条映射以 `coverage.md` 为准, 由确定性闸门 `validate-coverage.ts` 执行三角对账) 在双载体 (bun / node) 上全量全绿, 覆盖表登记「条款 × 语料」的覆盖关系与逐条豁免理由 (不可黑盒项写明理由)。
-   - 依据: `packages/sweep/docs/protocol/conformance/coverage.md` 全篇。
-   - 不进 README 的理由: 开发侧验收资产, 用户无从操作或验证。
-2. **变异自证**: 故意往实现里注入缺陷 (覆盖 CLI / API 三态矩阵的 mutant), 看语料抓不抓得住, 抓不住的语料不算数; 实时抓取数矩阵与代表用例以 `coverage.md`「变异自证」为准 (不在此处重复抄录明细, 防计数漂移)。
-   - 依据: `coverage.md` 的「变异自证」一节。
-   - 不进 README 的理由: 属「测试体系有多狠」这一类账目, 面向维护者。
-3. **转写契约套件**: 为未来以 Rust / C 等语言重写准备的机械验收路径 (编号契约 + 金样本语料 + 确定性验收器), 被测命令只是参数, 语言中立。
-   - 依据: ADR 0008; `packages/sweep/docs/protocol/README.md`。
-   - 不进 README 的理由: 对终端用户无直接价值。
-4. **工程闸门与依赖锁定**: lefthook 提交钩子 (pre-commit 增量 / pre-push 全量: 经 `scripts/ci.ts` 单源调度全套验证组与双端 conformance)、oxlint、`bun fmt`、`bun check` (ADR 0020), 与 devDependencies 无范围符号的精确锁定; 装钩子收窄到本包仓库 (被作为依赖安装时不写使用方仓库的 `.git/hooks`)。
+1. **跨语言转写套件外迁账目 (2026-12-04)**: 历史金样本语料、覆盖表、变异自证与确定性验收器已随 [ADR 0030](../../../../docs/adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md) 迁入外部 `dotAI` 资产仓, 本仓聚焦自身契约单测、双运行时 e2e 与三平台 CI。
+   - 依据: ADR 0008 / ADR 0030。
+   - 不进 README 的理由: 跨仓治理资产, 对终端用户无直接价值。
+2. **双运行时与原生双语门禁**: `bun run test` 与 `scripts/ci.ts` 的 `lint:cli` (含 `--lang en` / `--lang en --json` 零 CJK 校验, 见 ADR 0031) 自动覆盖全部双语输出、错误信封与双运行时回归。
+   - 依据: ADR 0028 / ADR 0031; `scripts/lint-cli-contracts.ts`。
+   - 不进 README 的理由: 仓库内验收门禁, 面向维护者。
+3. **跨语言重写契约归档**: 历史上为 Rust / C 重写准备的编号条款 (`BC` / `OF` / `EC`) 继续在代码注释与文档中保留锚点号以便溯源, 验收器本身不再随本仓维护。
+   - 依据: ADR 0008; ADR 0030。
+   - 不进 README 的理由: 历史架构脉络记录。
+4. **工程闸门与依赖锁定**: lefthook 提交钩子 (pre-commit 增量 / pre-push 全量: 经 `scripts/ci.ts` 单源调度全套验证组与安装冒烟)、oxlint、`bun fmt`、`bun check` (ADR 0020), 与 devDependencies 无范围符号的精确锁定; 装钩子收窄到本包仓库 (被作为依赖安装时不写使用方仓库的 `.git/hooks`)。
    - 依据: ADR 0005; `.oxlintrc.json` / `lefthook.yml`; 守卫脚本 `scripts/install-git-hooks.mjs`。
    - 不进 README 的理由: 仓库内开发设施, 写进用户面会让保障清单失焦。
 5. **候选制与程序设计范式**: 同一能力多份实现竞争、由基准数据裁定 (3 个扫描候选、2 个体积候选), 门面只暴露胜出者; 分层、依赖注入、判别联合等范式与它们的代价账单。
@@ -519,7 +518,7 @@
 8. **跨平台真机验证边界**: CI 常驻三平台任务 (`verify` / `verify-windows` / `verify-macos`) 已覆盖构建、双包核心测试、`bin/sweep.mjs` 与三端原生回收站真机实测 (`trash-platform.test.ts`, 含 Windows PowerShell `FileSystem` / 只读剥离 / 260 字符拦截); 源码检出用的 `bin/sweep.cmd` 与 Linux 图形桌面文件管理器 UI 集成不属无头 CI 范畴。
    - 依据: `.github/workflows/ci.yml` 的 `verify-windows` job; ADR 0007 / ADR 0023; `src/trash.ts`。
    - 不进 README 的理由: 细粒度 CI 覆盖边界属工程内部账目; 用户面作结论性披露。
-9. **提交闸门的质量账**: 提交闸门只覆盖本机已装的运行时 (缺 node 时 node 侧用例静默跳过而整体仍全绿); 转写验收现由 pre-push 与 CI 自动双跑 (conformance 双 target), 不再依赖手动。
+9. **提交闸门的质量账**: 提交闸门只覆盖本机已装的运行时 (缺 node 时 node 侧用例静默跳过而整体仍全绿); 远端 CI 的三平台矩阵 (`verify` / `verify-windows` / `verify-macos`) 同时预装 Bun 与 Node.js 兜住双运行时回归。
    - 依据: ADR 0005 的「代价」; `docs/development.md` 的「运行时双跑」。
    - 不进 README 的理由: 维护者视角的质量账目。
 10. **发布闸门残留口**: `@iyowei/sweep` 与 `@iyowei/sweep-cli` 已解除 `"private": true` 隔离并接入公开 npm 发布链; 发布闸门挂在 `prepublishOnly`, 仅在仓目录发布时触发 (`npm pack` 与 `npm publish <tarball>` 不经该钩子)。
@@ -528,11 +527,11 @@
 11. **模板化配置摘要替代原始 JSON 回显 (历史缺口已关闭)**: 早期向导落盘后直接输出未净化原始 JSON 全文曾留有 OF-14 排除项; 按 ADR 0024, `init` / `init --default` / `migrate` 现已改为输出结构化摘要模板且全部路径与规则名统一走 OF-14 单源净化, 原有未净化回显暴露面已消除。
     - 依据: ADR 0024; `src/config-summary.ts`。
     - 不进 README 的理由: 历史演进销账记录。
-12. **测试覆盖的已知缺口账**: TTY 专属面 (真终端才有输出) 不参与黑盒语料覆盖 (运行器无 pty 通道), 逐条登记豁免理由; 另登记「疑似安装树 × 跨设备」组合面为已知未钉住项。
-    - 依据: `coverage.md` 的「未覆盖条款」; `src/skip.ts` 的注释。
+12. **测试覆盖的已知缺口账**: TTY 专属面 (真终端才有输出) 依赖伪终端冒烟 (`init.smoke.ts`) 覆写验证; 另登记「疑似安装树 × 跨设备」组合面为已知未单独钉住的交叉项。
+    - 依据: `src/skip.ts` 的注释与 `src/init.smoke.ts`。
     - 不进 README 的理由: 测试体系内部账目。
-13. **契约体系的三向维护纪律**: 契约条款、金样本语料、设计文档三者同批演进; 语料只增不改既有期望, 改期望须先过「三向定责」(修语料 / 修契约 / 修实现) 并写明依据。
-    - 依据: `packages/sweep/docs/protocol/README.md` 的「维护规则」。
+13. **代码与文档双向同步纪律**: 行为、导出签名或安全边界变化时, 同次提交同步更新 `packages/sweep/docs/designs/` 与仓级索引, 并由 `lint:refs` 与 `lint:examples` 物理把守。
+    - 依据: `scripts/lint-doc-references.ts` / `scripts/lint-doc-examples.ts`。
     - 不进 README 的理由: 内部流程。
 14. **实现结构细节**: 有界并发的实现结构 (显式栈 / 在飞计数 / pump) 与去重键编码业务语义等数据结构选择。
     - 依据: `architecture-overview.md` 的「数据结构」一节。

@@ -177,12 +177,13 @@ sweep --help
 
 - `0`: 成功 (预览、空结果、`init`、`migrate`、`config`、`lang`、`update`、`uninstall`、`--version`、`--help`)。
 - `1`: 失败 (删除或回收站失败、整批中止、安全闸整批拒绝、存在跳过或未尝试条目、无配置非 TTY 拒绝执行、配置损坏或无法无损迁移、参数错误)。
+- `130`: 扫描或清理阶段被用户取消 (`Ctrl+C` / `SIGINT`; `--json` 模式下向 `stderr` 输出 `{ ok: false, error: { code: "CANCELLED", message } }`)。
 
 ## 配置 (v2)
 
 配置路径三级优先级: `--config <path>` > 环境变量 `SWEEP_CONFIG` > 平台默认路径:
 
-- **macOS / Linux**: `~/.config/sweep/config.json`
+- **macOS / Linux**: `$XDG_CONFIG_HOME/sweep/config.json` (`$XDG_CONFIG_HOME` 须为绝对路径; 缺省 `~/.config/sweep/config.json`)
 - **Windows**: `%APPDATA%\sweep\config.json` (未设时回退 `%USERPROFILE%\AppData\Roaming\sweep\config.json`)
 
 ```json
@@ -232,7 +233,7 @@ sweep --help
 - **`sweep init --default`**: 按完整最佳实践生成默认 v2 配置 (默认根 `~`、全部 6 大预设含 `os-junk`、默认安全护栏); 仍强制校验配置路径无符号链接, 非 TTY 下已有配置时拒绝静默覆盖并返回退出码 `1`。
 - **无损自动迁移 (`sweep migrate` 或主流程自动触发)**:
   - 新默认路径不存在而旧路径 (`sweep-node-modules/config.json`) 存在, 或既有配置 `version < 2` (含省略 `version` 的 v1) 时自动探测并触发迁移。
-  - **写前必备份**: 落盘前必在源配置目录创建 `config.json.YYYYMMDD_HHMMSS.modified`, 备份失败立即中止。
+  - **写前必备份**: 落盘前必在源配置目录创建 `<源文件名>.YYYYMMDD_HHMMSS.modified` 并经临时文件原子替换, 备份失败立即中止。
   - **严禁越权扩删**: v1 严格等价映射为 `presets: { node: {} }`, 绝不替用户悄悄激活新版预设 (`rust` / `python` / `java` / `cpp` / `os-junk`), 仅输出一行中性提示告知新增可用预设。
   - TTY 展示迁移摘要并请用户确认; 非 TTY 仅在 100% 无损等价升版时自动备份落盘并输出 info 日志继续, 含未知字段、高版本或结构损坏时直接报错退出码 `1`。
 - **结构化配置摘要 (严禁原始 JSON 刷屏)**:
@@ -259,7 +260,7 @@ sweep --help
 
 - **AI Agent 友好与确定性执行**: 6 类预设均校验项目锚点防误删并拒绝符号链接, 默认预览且须显式传 `--yes` 才执行清理; 规则默认移入回收站且失败绝不降级永久删除; 支持结构化 `--json` 输出与错误载荷, 配合明确退出码与 `@iyowei/sweep` 可编程 API, 把防误删护栏写死在代码中。
 - **[clig.dev](https://clig.dev)**: 默认仅安全预览 (显式传 `--yes` 才清理)、非 TTY 无配置直接拒行并指引、`stdout`/`stderr` 分流与清晰错误修复提示。
-- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长选项 (`--exclude` / `--include` / `--config`, 规则保留天数通过配置 `rules[].olderThanDays` 设定) 与一致 `0` / `1` 退出码。
+- **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长选项 (`--exclude` / `--include` / `--config`, 规则保留天数通过配置 `rules[].olderThanDays` 设定) 与一致 `0` / `1` / `130` 退出码。
 - **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 纯文本降级, 关键状态不单靠颜色传递。
 - **XDG Base Directory**: v2 配置默认存于 `$XDG_CONFIG_HOME/sweep/config.json` (`~/.config/sweep/config.json` / `%APPDATA%\sweep\config.json`), Linux 回收站走 `$XDG_DATA_HOME/Trash`, 独立运行时隔离于 `~/.local/share/clis/runtime`。
 - **12-Factor CLI**: 基于 [`@iyowei/sweep`](https://github.com/iyowei/clis/blob/main/packages/sweep/README.zh-CN.md) API 主包构建薄壳 CLI, 默认输出克制, 优先级链清晰 (`--config` > `SWEEP_CONFIG` > XDG 默认路径)。

@@ -42,7 +42,7 @@ const WORKER_TIMEOUT_MS = 10_000;
 /**
  * 注入路径先归一到真实形态: 向导的根锚点校验与删除侧同口径 (判在拼写上, 见 guard.ts 不变量 ⑤),
  * 而 macOS 的 tmpdir (/var/folders/...) 整条路径穿在 /var 符号链接下, 拿它当根会被向导当场拒
- * (行为正确, 但那样各场景就测不到本意了)。与 fixtures.ts / run-conformance.ts 的 workspace root
+ * (行为正确, 但那样各场景就测不到本意了)。与 fixtures.ts 的 workspace root
  * 同款: 测试根一律取真实路径形态。
  */
 const realpathNative = realpathSync.native ?? realpathSync;

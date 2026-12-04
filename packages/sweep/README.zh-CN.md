@@ -116,7 +116,8 @@ console.log(
   - `home?` `string | null`: 家目录 (用于 home 本体防护、`~/.gradle` 保护与隐藏目录形态判定; 缺省 `os.homedir()`, `null` 关闭)。
   - `style?` `PathStyle`: `POSIX_STYLE` / `WIN32_STYLE`; 缺省 `nativeStyle()`。
   - `policy?` `SweepPolicy`: `{ releaseSuspects: boolean }`, 缺省 `{ releaseSuspects: false }`。
-  - `trashDeps?` `TrashDeps`: 可注入平台与文件系统依赖 (供三端确定性桩测试)。
+  - `trashDeps?` `TrashDeps`: 可注入平台与文件系统依赖 (含 `getuid?` 与 `locale?`, 供三端确定性桩测试)。
+  - `locale?` `SweepLocale`: `'zh' | 'en'` 返回诊断、告警与错误文案语言 (缺省 `'zh'`)。
 - 返回 `Sweeper`:
   - `options` `Readonly<ResolvedSweepOptions>`: 合并缺省并经 `mergeNames` 收口后的只读快照。
   - `plan(options?)` / `run(options?)`: 只读与执行两段入口。
@@ -139,7 +140,7 @@ console.log(
 
 先按此刻磁盘现场重跑实时计划 (绝不重放旧计划), 若提供 `expectedBatch` 则取交集, 经泛化安全闸复核后按每条目标的生效 `action` 执行移入回收站或永久删除。
 
-- `options?` `SweepRunOptions`: `{ onProgress?, signal?, expectedBatch?, staleTargets?: 'reject' | 'missing' }`。
+- `options?` `SweepRunOptions`: `{ onProgress?, signal?, locale?, expectedBatch?, staleTargets?: 'reject' | 'missing' }`。
 - `SweepReport`: `{ status, plan, validation?, removal?, entries, stale, releasedBytes, drift? }`。
   - `status` `SweepRunStatus`: `'executed' | 'rejected' | 'nothing-to-do'`。
   - `removal` `RemovalResult`: `{ removed, trashed, missing, failed, aborted? }`。
@@ -197,7 +198,7 @@ console.log(
 
 ### 删除与三端零依赖回收站 ([ADR 0023](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0023-zero-dep-cross-platform-trash.md))
 
-- `moveToTrash(target, deps?): Promise<TrashOutcome>`: 零第三方依赖的三端回收站通道: macOS (`/usr/bin/trash -s`, 缺失时经 `on run argv` 降级 `/usr/bin/osascript`)、Linux (纯 TS Freedesktop XDG Trash 1.0, `wx` 独占占位 `.trashinfo` + `.2`/`.3` 避让 + 原子 `rename`)、Windows (`>= 260` 字符前置拦截 + 只读剥离 + 环境变量传参调用 PowerShell `Microsoft.VisualBasic.FileIO.FileSystem`)。**失败绝不降级 `fs.rm`**, 返回 `{ ok: false, code: 'TRASH_FAILED', ... }` 且磁盘原文件完好不动。
+- `moveToTrash(target, deps?): Promise<TrashOutcome>`: 零第三方依赖的三端回收站通道: macOS (`/usr/bin/trash -s`, 缺失时经 `on run argv` 降级 `/usr/bin/osascript`)、Linux (纯 TS Freedesktop XDG Trash 1.0, `wx` 独占占位 `.trashinfo` + `.2`/`.3` 避让 + 原子 `rename` + 跨挂载点 `EXDEV` 回退 `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid`)、Windows (`>= 260` 字符前置拦截 + 只读剥离 + 环境变量传参调用 PowerShell `Microsoft.VisualBasic.FileIO.FileSystem`)。**失败绝不降级 `fs.rm`**, 返回 `{ ok: false, code: 'TRASH_FAILED', ... }` 且磁盘原文件完好不动。
 - 回收站常量与辅助: `MACOS_TRASH_BIN`、`MACOS_OSASCRIPT_BIN`、`WIN32_TRASH_MAX_PATH`、`resolveXdgTrashDir`、`encodeXdgTrashPath`、`formatTrashDeletionDate`、`resolveWindowsPowerShell`。
 - `removeTargets(targets, options): Promise<RemovalResult>`: 4 路有界并发执行器, 逐条执行前先复核信任根完整祖先链与目标父链 `lstat`; 支持 `actions?: ReadonlyMap<string, CleanupAction>`、`allowGeneralTargets`、`trashDeps`, 返回 `{ removed, trashed, missing, failed, aborted? }`。
 - `toTrustRoots(roots)` 与 `removeBatch(targets, options): Promise<BatchOutcome>`: 推荐写侧原语, 一次串联 `validateTargets` + 整批拒绝 + `toTrustRoots` + `removeTargets`。
@@ -209,8 +210,8 @@ console.log(
 ### 配置 v2 与无损迁移 (可选原语)
 
 - 常量: `CONFIG_VERSION` (`2`)、`CONFIG_ENV_VAR` (`'SWEEP_CONFIG'`)、`DEFAULT_EXCLUDE` (32 项三端家目录默认安全护栏)。
-- 定位与装载: `resolveConfigPath(options?)` (`--config` > `SWEEP_CONFIG` > `~/.config/sweep/config.json` 或 `%APPDATA%\sweep\config.json`)、`resolveLegacyConfigPath(options?)` (`sweep-node-modules/config.json`, 仅供自动迁移探测)、`resolveDefaultRoot(home?)`、`createDefaultConfig(options?)`、`loadConfig(path, options?)`、`loadResolvedConfig(resolved, options?)`、`mergeNames(configNames, cliNames)`。
-- 迁移原语: `detectMigration(resolved, options?)`、`convertV1ToV2(raw, homedir?)`、`applyMigration(plan, options?)` (写盘前强制在源目录创建 `config.json.YYYYMMDD_HHMMSS.modified` 备份; v1 严格等价映射为 `presets: { node: {} }`)、`buildMigrationBackupPath(sourcePath, date?)`、`formatBackupTimestamp(date?)`、`NEW_PRESET_HINTS`。
+- 定位与装载: `resolveConfigPath(options?)` (`--config` > `SWEEP_CONFIG` > POSIX 绝对路径 `$XDG_CONFIG_HOME/sweep/config.json` / `~/.config/sweep/config.json` 或 `%APPDATA%\sweep\config.json`)、`resolveLegacyConfigPath(options?)` (`sweep-node-modules/config.json`, 仅供自动迁移探测)、`resolveDefaultRoot(home?)`、`createDefaultConfig(options?)`、`loadConfig(path, options?)`、`loadResolvedConfig(resolved, options?)`、`mergeNames(configNames, cliNames)`。
+- 迁移原语: `detectMigration(resolved, options?)`、`convertV1ToV2(raw, homedir?, locale?)`、`applyMigration(plan, options?)` (写盘前先以 `wx` 在源目录创建 `<源文件名>.YYYYMMDD_HHMMSS.modified` 备份, 再经临时文件原子替换目标配置; v1 严格等价映射为 `presets: { node: {} }`)、`buildMigrationBackupPath(sourcePath, date?)`、`formatBackupTimestamp(date?)`、`NEW_PRESET_HINTS`。
 
 ### 展示辅助
 
@@ -252,7 +253,7 @@ console.log(
   suspect-install-tree · cross-device:on-path · cross-device:target-itself · unmeasured
 ```
 
-程序分支一律看 `code` 与 `details`, 严禁解析 `message` (人话中文文案); `code` 一经引入即冻结, `switch` 语句务必保留 `default` 分支。
+程序分支一律看 `code` 与 `details`, 严禁解析 `message` (人话文案, 缺省中文, 可经 `locale?: SweepLocale` 切换英文); `code` 一经引入即冻结, `switch` 语句务必保留 `default` 分支。
 
 ## 进度与取消
 
@@ -281,7 +282,7 @@ console.log(
 | ---------------------- | --------------------------------------------------------------------------------------- | -------------------------- |
 | 冻结                   | 域类型字段名、`code` 取值、`SkipReason` 取值、函数签名、`EntryOutcome` 的 kind 取值     | 破坏性改动须走主版本       |
 | 冻结但允许新增可选字段 | 选项对象 (`SweepOptions`、`SweepRunOptions`、`MeasureOptions`、`RemoveBatchOptions` 等) | 新增可选字段走 minor       |
-| 允许演化               | `message` / `reason` / `note` 中文措辞                                                  | 不承诺逐字稳定             |
+| 允许演化               | `message` / `reason` / `note` 双语文案措辞                                              | 不承诺逐字稳定             |
 | 不承诺                 | 进度事件顺序、`warnings` 内部次序                                                       | 结果序有承诺, 事件序无承诺 |
 
 ## 开发与文档

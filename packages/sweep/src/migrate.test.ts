@@ -1,7 +1,7 @@
 /**
  * 配置自动迁移 (`v1 → v2` 与 `sweep-node-modules/config.json → sweep/config.json`) 专项测试。
  * 重点钉死红线 3:
- * 1. 写前必在源配置目录生成 `config.json.YYYYMMDD_HHMMSS.modified` 备份 (逐字节一致), wx 冲突或软链锚点立即中止;
+ * 1. 写前必在源配置目录生成 `<源文件名>.YYYYMMDD_HHMMSS.modified` 备份 (逐字节一致), wx 冲突或软链锚点立即中止;
  * 2. 迁移产物 `presets` 严格等价映射为 `{ node: {} }`, 绝不激活其他 5 个新预设;
  * 3. 非无损 / 未知字段 / 空 roots / 高版本 / 畸形 JSON 正确分流。
  */

@@ -1,7 +1,7 @@
 /**
  * 初始化向导真实壳长驻回归: spawn init.smoke.ts 走真实管道 stdin, 双载体 (bun / node)。
  * spawnSync 必带 timeout: 历史失败模式是 readline 壳死锁 (每问新开 interface 遇已发生的 EOF
- * 永久挂起), 无超时守卫则挂死不可判, 该回归就锁不住它 (对齐 runtime.test.ts 冒烟先例, 补超时)。
+ * 永久挂起), 无超时守卫则挂死不可判, 该回归就锁不住它 (显式设置超时守卫)。
  */
 import { describe, expect, test } from 'bun:test';
 

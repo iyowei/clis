@@ -2,7 +2,7 @@
 
 > 文档类型: 包级文档入口 (两级分层规则见[文档分层协议](../../../docs/designs/docs-layering.md))
 
-`@iyowei/sweep` 是通用工作区多技术栈清理器的可编程 API 主包 ([ADR 0021](adrs/0021-sweep-general-cleaner-evolution.md)): 扫描 / 多预设锚定 / 自定义规则 / 体积双轨 / 安全闸 / 三端回收站与删除 / 无损配置迁移的域逻辑, 以及全套产品设计、转写契约、产品级 ADR 均收归于此; CLI 包 (`@iyowei/sweep-cli`, 命令 `sweep`) 是其渲染与交互薄壳。使用面见[包 README](../README.md) / [中文 README](../README.zh-CN.md)。
+`@iyowei/sweep` 是通用工作区多技术栈清理器的可编程 API 主包 ([ADR 0021](adrs/0021-sweep-general-cleaner-evolution.md)): 扫描 / 多预设锚定 / 自定义规则 / 体积双轨 / 安全闸 / 三端回收站与删除 / 无损配置迁移的域逻辑, 以及全套产品设计与产品级 ADR 均收归于此; CLI 包 (`@iyowei/sweep-cli`, 命令 `sweep`) 是其渲染与交互薄壳。使用面见[包 README](../README.md) / [中文 README](../README.zh-CN.md)。
 
 ## 产品设计
 
