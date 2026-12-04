@@ -162,13 +162,29 @@ export function resolveWindowsBatchDirectJs(
   return null;
 }
 
+const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
+
 function pickComSpec(env: NodeJS.ProcessEnv): string {
   for (const candidate of [env.ComSpec, env.COMSPEC]) {
-    if (typeof candidate === 'string' && candidate.trim() !== '') {
-      return candidate.trim();
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (WIN32_DRIVE_ABS_RE.test(trimmed)) return trimmed;
     }
   }
-  return 'cmd.exe';
+  for (const rawRoot of [
+    env.SystemRoot,
+    env.SYSTEMROOT,
+    env.WINDIR,
+    env.windir,
+  ]) {
+    if (typeof rawRoot === 'string') {
+      const trimmed = rawRoot.trim();
+      if (WIN32_DRIVE_ABS_RE.test(trimmed)) {
+        return win32.join(trimmed, 'System32', 'cmd.exe');
+      }
+    }
+  }
+  return 'C:\\Windows\\System32\\cmd.exe';
 }
 
 /**

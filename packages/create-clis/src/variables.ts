@@ -45,7 +45,7 @@ export const DEFAULT_TIER: Tier = 'standard';
 const KEBAB_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SLUG_LIKE = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$/;
 const SCOPE = /^@[a-z0-9][a-z0-9._-]*$/;
-const REPO_URL = /^[a-z][a-z0-9+.-]*:\/\/[^\s/]+\/[^\s]+$/i;
+const REPO_URL = /^https?:\/\/[^\s/'"`$\\;\p{Cc}]+\/[^\s'"`$\\;\p{Cc}]+$/iu;
 
 export function validateName(
   name: string,
@@ -245,8 +245,7 @@ export function parseFlags(
     }
     if (token === '-V') {
       options.version = true;
-      if (hasPreDashJson) options.json = true;
-      return options;
+      continue;
     }
 
     if (!token.startsWith('--')) {
@@ -279,8 +278,7 @@ export function parseFlags(
         continue;
       }
       options.version = true;
-      if (hasPreDashJson) options.json = true;
-      return options;
+      continue;
     }
 
     if (
@@ -380,8 +378,6 @@ export function parseFlags(
     options[target] = value;
   }
 
-  if (options.help) return options;
-
   if (
     unescapedSubcommandDir !== undefined &&
     options.name !== unescapedSubcommandDir
@@ -390,6 +386,13 @@ export function parseFlags(
       error: formatUnescapedSubcommandError(unescapedSubcommandDir, locale),
     };
   }
+
+  if (options.version) {
+    if (hasPreDashJson) options.json = true;
+    return options;
+  }
+
+  if (options.help) return options;
 
   if (options.name === undefined && options.dir !== undefined) {
     const derived = basename(options.dir);

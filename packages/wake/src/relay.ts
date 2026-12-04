@@ -7,7 +7,7 @@
  * 3. `BatchMode=yes` 保证无人值守或离线场景快速故障转移, 绝不挂起等待密码输入。
  */
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 
 import { sanitizeLine } from './display.ts';
@@ -29,6 +29,28 @@ import type {
 
 export { buildRemoteWakeArgs, parseRelayWakeOutput };
 
+const WIN32_ABS_DIR_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveWindowsSystemRoot(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const candidates = [env.SystemRoot, env.SYSTEMROOT, env.WINDIR, env.windir];
+  for (const raw of candidates) {
+    const trimmed = raw?.trim() ?? '';
+    if (WIN32_DRIVE_ABS_RE.test(trimmed)) return trimmed;
+  }
+  return 'C:\\Windows';
+}
+
 export function resolveAbsoluteBinary(
   name: string,
   standardPaths: readonly string[],
@@ -38,8 +60,8 @@ export function resolveAbsoluteBinary(
     exists?: (p: string) => boolean;
     preferStandardFirst?: boolean;
   },
-): string {
-  const probe = deps?.exists ?? existsSync;
+): string | null {
+  const probe = deps?.exists ?? isRegularFile;
   const preferStandard = deps?.preferStandardFirst !== false;
   const findStandard = (): string | null => {
     for (const standard of standardPaths) {
@@ -49,13 +71,20 @@ export function resolveAbsoluteBinary(
   };
   const findInPath = (): string | null => {
     const isWin = platform === 'win32';
-    const rawPath = deps?.pathEnv ?? process.env.PATH ?? process.env.Path ?? '';
+    const rawPath =
+      deps?.pathEnv ??
+      (process.env.PATH?.trim() || process.env.Path?.trim() || '');
     const pathSep = isWin ? ';' : ':';
     const pathApi = isWin ? win32 : posix;
-    const suffixes = isWin ? ['.exe', '.cmd', ''] : [''];
+    // Windows 仅搜原生可执行体 (.exe/.com), 绝不把 .cmd 裸传 execFile (防 Node 22.18+ EINVAL)
+    const suffixes = isWin ? ['.exe', '.com'] : [''];
     for (const dir of rawPath.split(pathSep)) {
       const clean = dir.trim().replace(/^"|"$/g, '');
-      if (clean === '' || !pathApi.isAbsolute(clean)) continue;
+      if (clean === '') continue;
+      const isAbs = isWin
+        ? WIN32_ABS_DIR_RE.test(clean)
+        : clean.startsWith('/');
+      if (!isAbs) continue;
       for (const ext of suffixes) {
         const candidate = pathApi.join(clean, `${name}${ext}`);
         if (probe(candidate)) return candidate;
@@ -70,12 +99,12 @@ export function resolveAbsoluteBinary(
     const found = step();
     if (found !== null) return found;
   }
-  return name;
+  return null;
 }
 
-function resolveSshBinary(): string {
+function resolveSshBinary(): string | null {
   if (process.platform === 'win32') {
-    const sysRoot = (process.env.SystemRoot ?? '').trim() || 'C:\\Windows';
+    const sysRoot = resolveWindowsSystemRoot();
     return resolveAbsoluteBinary('ssh', [
       win32.join(sysRoot, 'System32', 'OpenSSH', 'ssh.exe'),
     ]);
@@ -150,6 +179,20 @@ function runSshExec(
   ];
 
   const sshBin = resolveSshBinary();
+  if (sshBin === null) {
+    return Promise.resolve({
+      code: 1,
+      stdout: '',
+      stderr: loc(
+        locale,
+        '未找到可用的 ssh 可执行文件 (拒绝回退当前目录裸名调用)',
+        'ssh executable not found in standard locations or absolute PATH',
+      ),
+      timedOut: false,
+      spawnFailed: true,
+      aborted: false,
+    });
+  }
   return new Promise((resolve) => {
     execFile(
       sshBin,

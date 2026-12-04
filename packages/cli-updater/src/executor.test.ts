@@ -178,7 +178,7 @@ describe('resolvePmInvocation 跨平台批处理转义与 JS 入口探测', () =
       }),
     ).toBe('D:\\Win\\System32\\cmd.exe');
     expect(invokeBatch({ PATH: 'C:\\pnpm', ComSpec: '   ', COMSPEC: '' })).toBe(
-      'cmd.exe',
+      'C:\\Windows\\System32\\cmd.exe',
     );
   });
 

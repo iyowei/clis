@@ -11,6 +11,7 @@ import { type Locale, t } from '@iyowei/cli-i18n';
 import { cleanGitEnv } from '../../../scripts/lib/git-env.ts';
 
 const WIN32_ABS_DIR_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\]+\\[^\\]+)/;
+const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 const WIN32_HOOK_EXTS = ['.exe', '.com', '.cmd'] as const;
 
 const isFileAt = (filePath: string): boolean => {
@@ -107,7 +108,19 @@ export function buildBatchInvocation(
     escapedArgs.length === 0
       ? escapedPath
       : `${escapedPath} ${escapedArgs.join(' ')}`;
-  const comspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || 'cmd.exe';
+  const rawComspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || '';
+  const sysRoot =
+    env.SystemRoot?.trim() ||
+    env.SYSTEMROOT?.trim() ||
+    env.WINDIR?.trim() ||
+    env.windir?.trim() ||
+    '';
+  let comspec = 'C:\\Windows\\System32\\cmd.exe';
+  if (WIN32_DRIVE_ABS_RE.test(rawComspec)) {
+    comspec = rawComspec;
+  } else if (WIN32_DRIVE_ABS_RE.test(sysRoot)) {
+    comspec = win32.join(sysRoot, 'System32', 'cmd.exe');
+  }
   return {
     command: comspec,
     args: ['/d', '/s', '/c', `"${inner}"`],
@@ -179,12 +192,23 @@ const defaultSpawner: HookSpawner = (command, args, options) =>
 export function createGitInitHook(
   spawner: HookSpawner = defaultSpawner,
   locale: Locale = 'zh',
+  platform: NodeJS.Platform = process.platform,
 ): (targetDir: string) => void {
   return (targetDir) => {
     const env = cleanGitEnv();
     const resolved = resolveHookCommand('git', {
-      pathEnv: env.PATH ?? env.Path ?? '',
+      platform,
+      pathEnv: env.PATH?.trim() || env.Path?.trim() || '',
     });
+    if (platform === 'win32' && resolved.command === 'git') {
+      throw new Error(
+        t(
+          locale,
+          'git init 失败: 未找到 git 可执行文件 (请先安装 git, 或使用 --no-git 跳过)',
+          'git init failed: git executable not found (install git or pass --no-git)',
+        ),
+      );
+    }
     const invocation = resolved.isBatch
       ? buildBatchInvocation(resolved.command, ['init', '--quiet'], env)
       : {
@@ -284,6 +308,7 @@ export function createInstallHook(
   fallbackResolver: () => string | null = () => resolveFallbackBunExecutable(),
   locale: Locale = 'zh',
   silentStdout = false,
+  platform: NodeJS.Platform = process.platform,
 ): (targetDir: string) => void {
   return (targetDir) => {
     const noticeStream = silentStdout ? process.stderr : process.stdout;
@@ -299,33 +324,54 @@ export function createInstallHook(
       : 'inherit';
     const env = cleanInstallEnv();
     const resolved = resolveHookCommand('bun', {
-      pathEnv: env.PATH ?? env.Path ?? '',
+      platform,
+      pathEnv: env.PATH?.trim() || env.Path?.trim() || '',
     });
-    const invocation = resolved.isBatch
-      ? buildBatchInvocation(resolved.command, ['install'], env)
-      : {
-          command: resolved.command,
-          args: ['install'],
-          windowsVerbatimArguments: false,
-        };
-    let result = spawner(invocation.command, invocation.args, {
-      cwd: targetDir,
-      stdio: stdioMode,
-      env,
-      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    });
-    if (
-      result.error !== undefined &&
-      (result.error as NodeJS.ErrnoException).code === 'ENOENT'
-    ) {
+    let result: HookSpawnResult;
+    if (platform === 'win32' && resolved.command === 'bun') {
       const fallbackBun = fallbackResolver();
-      if (fallbackBun !== null && fallbackBun !== invocation.command) {
-        result = spawner(fallbackBun, ['install'], {
-          cwd: targetDir,
-          stdio: stdioMode,
-          env,
-          windowsVerbatimArguments: false,
-        });
+      if (fallbackBun === null) {
+        throw new Error(
+          t(
+            locale,
+            `依赖安装失败: 未找到 bun 可执行文件 (生成物为 bun 工程, 请先安装 bun: https://bun.sh, 或使用 --no-install 跳过后进入 ${targetDir} 手动安装)`,
+            `Dependency install failed: bun executable not found (install Bun from https://bun.sh, or pass --no-install and run 'bun install' inside ${targetDir})`,
+          ),
+        );
+      }
+      result = spawner(fallbackBun, ['install'], {
+        cwd: targetDir,
+        stdio: stdioMode,
+        env,
+        windowsVerbatimArguments: false,
+      });
+    } else {
+      const invocation = resolved.isBatch
+        ? buildBatchInvocation(resolved.command, ['install'], env)
+        : {
+            command: resolved.command,
+            args: ['install'],
+            windowsVerbatimArguments: false,
+          };
+      result = spawner(invocation.command, invocation.args, {
+        cwd: targetDir,
+        stdio: stdioMode,
+        env,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      });
+      if (
+        result.error !== undefined &&
+        (result.error as NodeJS.ErrnoException).code === 'ENOENT'
+      ) {
+        const fallbackBun = fallbackResolver();
+        if (fallbackBun !== null && fallbackBun !== invocation.command) {
+          result = spawner(fallbackBun, ['install'], {
+            cwd: targetDir,
+            stdio: stdioMode,
+            env,
+            windowsVerbatimArguments: false,
+          });
+        }
       }
     }
     if (result.error !== undefined) {
@@ -376,7 +422,7 @@ export function readGitUserName(
     const env = options.env ?? process.env;
     const resolved = resolveHookCommand('git', {
       platform,
-      pathEnv: env.PATH ?? env.Path ?? '',
+      pathEnv: env.PATH?.trim() || env.Path?.trim() || '',
       fileProbe: options.fileProbe,
     });
     if (platform === 'win32' && resolved.command === 'git') return null;
@@ -400,6 +446,7 @@ export function readGitUserName(
       encoding: 'utf8',
       timeout: 5_000,
       windowsHide: true,
+      env: cleanEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });

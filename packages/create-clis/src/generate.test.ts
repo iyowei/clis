@@ -19,6 +19,7 @@ import {
   resolveHookCommand,
 } from './generate.ts';
 import { ORIGINAL } from './template-snapshot.ts';
+import { parseFlags, validateRepoUrl } from './variables.ts';
 
 const createdRoots: string[] = [];
 afterEach(() => {
@@ -111,7 +112,7 @@ describe('buildBatchInvocation Windows .cmd 安全转义', () => {
   test('含 & 元字符路径由双引号保护, 不插入 ^ 破坏字面路径', () => {
     const inv = buildBatchInvocation('C:\\Tools & Utils\\bun.cmd', ['install']);
     expect(inv).toEqual({
-      command: 'cmd.exe',
+      command: 'C:\\Windows\\System32\\cmd.exe',
       args: ['/d', '/s', '/c', '""C:\\Tools & Utils\\bun.cmd" install"'],
       windowsVerbatimArguments: true,
     });
@@ -139,13 +140,20 @@ describe('buildBatchInvocation Windows .cmd 安全转义', () => {
     );
   });
 
-  test('空或纯空白 ComSpec / COMSPEC 回退到 cmd.exe', () => {
+  test('空、空白或相对 ComSpec / COMSPEC 回退到绝对 SystemRoot\\System32\\cmd.exe (绝不裸调 cmd.exe)', () => {
     expect(
       buildBatchInvocation('C:\\tools\\bun.cmd', ['install'], {
         ComSpec: '',
         COMSPEC: '   ',
       }).command,
-    ).toBe('cmd.exe');
+    ).toBe('C:\\Windows\\System32\\cmd.exe');
+
+    expect(
+      buildBatchInvocation('C:\\tools\\bun.cmd', ['install'], {
+        ComSpec: 'cmd.exe',
+        SystemRoot: 'D:\\Win',
+      }).command,
+    ).toBe('D:\\Win\\System32\\cmd.exe');
 
     expect(
       buildBatchInvocation('C:\\tools\\bun.cmd', ['install'], {
@@ -268,6 +276,48 @@ describe('createInstallHook 加固 (CREATE-P0-4)', () => {
     );
     expect(() => runWithFallback('/tmp/new-proj')).not.toThrow();
     expect(attemptedCmds).toContain('/isolated/runtime/bun');
+  });
+
+  test('Windows 未在绝对 PATH 命中 git/bun 时绝不向 spawner 传裸名 (R2-B03)', () => {
+    const prevPath = process.env.PATH;
+    const prevPath2 = process.env.Path;
+    process.env.PATH = 'relative/dir';
+    delete process.env.Path;
+    try {
+      const seen: string[] = [];
+      const spySpawner: HookSpawner = (cmd) => {
+        seen.push(cmd);
+        return fakeResult({ status: 0 });
+      };
+      expect(() =>
+        createGitInitHook(spySpawner, 'en', 'win32')('C:\\tmp\\demo'),
+      ).toThrow(/git executable not found/i);
+      expect(seen).toEqual([]);
+
+      createInstallHook(
+        spySpawner,
+        () => 'C:\\runtime\\bun.exe',
+        'en',
+        true,
+        'win32',
+      )('C:\\tmp\\demo');
+      expect(seen).toEqual(['C:\\runtime\\bun.exe']);
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevPath2 === undefined) delete process.env.Path;
+      else process.env.Path = prevPath2;
+    }
+  });
+
+  test('parseFlags 校验 --version 后未知参数与非首位 update --help, validateRepoUrl 拦截引号与非 HTTP (R2-B03/B10)', () => {
+    expect('error' in parseFlags(['--version', '--unknown'], 'en')).toBe(true);
+    expect('error' in parseFlags(['--yes', 'update', '--help'], 'en')).toBe(
+      true,
+    );
+    expect(validateRepoUrl('ftp://example.com/a/b')).not.toBeNull();
+    expect(validateRepoUrl("https://github.com/a/b'c")).not.toBeNull();
+    expect(validateRepoUrl('https://github.com/a/b$(id)')).not.toBeNull();
   });
 });
 

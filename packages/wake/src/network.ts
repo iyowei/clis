@@ -17,7 +17,7 @@ import {
   parseIpv4Octets,
   sameIpv4Subnet,
 } from './magic.ts';
-import { resolveAbsoluteBinary } from './relay.ts';
+import { resolveAbsoluteBinary, resolveWindowsSystemRoot } from './relay.ts';
 import type {
   ArpNeighborEntry,
   LocalLanInterface,
@@ -462,10 +462,10 @@ export function parseArpTableOutput(raw: string): ArpNeighborEntry[] {
 function resolveSystemNetworkBin(
   name: 'ip' | 'arp',
   platform: NodeJS.Platform,
-): string {
+): string | null {
   let fallbacks: readonly string[];
   if (platform === 'win32') {
-    const sysRoot = (process.env.SystemRoot ?? '').trim() || 'C:\\Windows';
+    const sysRoot = resolveWindowsSystemRoot();
     fallbacks = [win32.join(sysRoot, 'System32', `${name}.exe`)];
   } else if (name === 'ip') {
     fallbacks = ['/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip', '/bin/ip'];
@@ -487,17 +487,25 @@ export async function discoverArpNeighbors(
 
   if (platform === 'linux') {
     const ipBin = resolveSystemNetworkBin('ip', platform);
-    const ipRes = await execNoShell(ipBin, ['-4', 'neigh', 'show'], timeoutMs);
-    if (ipRes.ok && ipRes.stdout.trim() !== '') {
-      return parseArpTableOutput(ipRes.stdout);
+    if (ipBin !== null) {
+      const ipRes = await execNoShell(
+        ipBin,
+        ['-4', 'neigh', 'show'],
+        timeoutMs,
+      );
+      if (ipRes.ok && ipRes.stdout.trim() !== '') {
+        return parseArpTableOutput(ipRes.stdout);
+      }
     }
   }
 
   const arpArgs = platform === 'win32' ? ['-a'] : ['-an'];
   const arpBin = resolveSystemNetworkBin('arp', platform);
-  const arpRes = await execNoShell(arpBin, arpArgs, timeoutMs);
-  if (arpRes.ok && arpRes.stdout.trim() !== '') {
-    return parseArpTableOutput(arpRes.stdout);
+  if (arpBin !== null) {
+    const arpRes = await execNoShell(arpBin, arpArgs, timeoutMs);
+    if (arpRes.ok && arpRes.stdout.trim() !== '') {
+      return parseArpTableOutput(arpRes.stdout);
+    }
   }
   return [];
 }

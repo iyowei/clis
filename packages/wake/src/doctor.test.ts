@@ -291,5 +291,24 @@ describe('@iyowei/wake 中继协议与网络解析契约', () => {
         preferStandardFirst: false,
       }),
     ).toBe('/tmp/sandbox/arp');
+
+    // Windows 仅接受驱动器/UNC 绝对路径与 .exe/.com, 绝不放行 /usr/bin、.cmd 或裸名回退
+    const winFiles = new Set([
+      '/usr/bin/ssh.exe',
+      'C:\\tools\\ssh.cmd',
+      'C:\\bin\\ssh.exe',
+    ]);
+    expect(
+      resolveAbsoluteBinary('ssh', [], 'win32', {
+        pathEnv: '/usr/bin;C:\\tools',
+        exists: (p) => winFiles.has(p),
+      }),
+    ).toBeNull();
+    expect(
+      resolveAbsoluteBinary('ssh', [], 'win32', {
+        pathEnv: '/usr/bin;C:\\tools;C:\\bin',
+        exists: (p) => winFiles.has(p),
+      }),
+    ).toBe('C:\\bin\\ssh.exe');
   });
 });
