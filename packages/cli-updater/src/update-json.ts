@@ -125,6 +125,7 @@ export interface TargetStateInput {
     argvEntry?: string;
     pathExists?: (path: string) => boolean;
     isFile?: (path: string) => boolean;
+    readText?: (path: string) => string | null;
     isSymlink?: (path: string) => boolean;
     readlink?: (path: string) => string | null;
     realpath?: (path: string) => string;
