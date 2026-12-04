@@ -96,8 +96,14 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
     throw new Error(`${label}.aliases 必须为非空字符串数组`);
   }
   const aliases = o.aliases.map((item, i) => {
-    if (typeof item !== 'string' || item.trim() === '') {
-      throw new Error(`${label}.aliases[${i}] 必须为非空字符串`);
+    if (
+      typeof item !== 'string' ||
+      CONTROL_OR_NEWLINE_RE.test(item) ||
+      !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(item.trim())
+    ) {
+      throw new Error(
+        `${label}.aliases[${i}] 必须为安全工具名或 scoped 包名标识: "${String(item)}"`,
+      );
     }
     return item.trim();
   });
@@ -131,15 +137,35 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
       throw new Error(`${label}.homebrew 必须为对象`);
     }
     const hb = o.homebrew as Record<string, unknown>;
+    let caveats: string | undefined;
+    if (typeof hb.caveats === 'string' && hb.caveats.trim() !== '') {
+      if (
+        /[\0\r]/.test(hb.caveats) ||
+        hb.caveats.split('\n').some((line) => line.trim() === 'EOS')
+      ) {
+        throw new Error(
+          `${label}.homebrew.caveats 禁止包含 NUL/CR 或独立 EOS 终止行`,
+        );
+      }
+      caveats = hb.caveats;
+    }
+    let testHelpMatch: string | undefined;
+    if (
+      typeof hb.testHelpMatch === 'string' &&
+      hb.testHelpMatch.trim() !== ''
+    ) {
+      if (CONTROL_OR_NEWLINE_RE.test(hb.testHelpMatch)) {
+        throw new Error(
+          `${label}.homebrew.testHelpMatch 禁止包含换行符或 NUL 字符`,
+        );
+      }
+      testHelpMatch = hb.testHelpMatch.trim();
+    }
     homebrew = {
       desc: assertNonEmptyString(hb, 'desc', `${label}.homebrew`),
       ...(typeof hb.macosOnly === 'boolean' ? { macosOnly: hb.macosOnly } : {}),
-      ...(typeof hb.caveats === 'string' && hb.caveats.trim() !== ''
-        ? { caveats: hb.caveats }
-        : {}),
-      ...(typeof hb.testHelpMatch === 'string' && hb.testHelpMatch.trim() !== ''
-        ? { testHelpMatch: hb.testHelpMatch.trim() }
-        : {}),
+      ...(caveats !== undefined ? { caveats } : {}),
+      ...(testHelpMatch !== undefined ? { testHelpMatch } : {}),
     };
   }
 

@@ -364,7 +364,16 @@ export function renderHomebrewFormula(spec: HomebrewFormulaSpec): string {
   );
 
   if (spec.caveats !== undefined && spec.caveats.trim() !== '') {
-    lines.push('', '  def caveats', '    <<~EOS');
+    if (
+      /[\0\r]/.test(spec.caveats) ||
+      spec.caveats.split('\n').some((line) => line.trim() === 'EOS')
+    ) {
+      throw new Error(
+        `Homebrew caveats 禁止包含 NUL/CR 或独立 EOS 终止行 (${spec.formula})`,
+      );
+    }
+    // 使用单引号 Heredoc <<~'EOS' 彻底禁用 Ruby #{}/#@/#$ 表达式插值与反斜杠转义
+    lines.push('', '  def caveats', "    <<~'EOS'");
     for (const caveatLine of spec.caveats.split('\n')) {
       lines.push(caveatLine === '' ? '' : `      ${caveatLine}`);
     }

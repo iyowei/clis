@@ -73,6 +73,54 @@ describe('tools.manifest.json 与 scripts/sync-tools.ts', () => {
         ],
       }),
     ).toThrow(/envPrefix/);
+    // R8-B06: 拒绝非法 aliases (Shell/PS 注入字符)、含换行 testHelpMatch 与含独立 EOS 行 caveats
+    const baseTool = {
+      id: 'demo',
+      bin: 'demo',
+      package: 'demo',
+      cliDir: 'packages/demo',
+      envPrefix: 'DEMO',
+      aliases: ['demo'],
+      platforms: ['darwin'],
+      entryFile: 'demo.mjs',
+      distFile: 'cli.js',
+      descZh: '演示',
+      descEn: 'Demo',
+    };
+    expect(() =>
+      parseToolsManifest({
+        schemaVersion: 1,
+        repo: 'iyowei/clis',
+        defaultBranch: 'main',
+        tools: [{ ...baseTool, aliases: ['demo);id'] }],
+      }),
+    ).toThrow(/aliases/);
+    expect(() =>
+      parseToolsManifest({
+        schemaVersion: 1,
+        repo: 'iyowei/clis',
+        defaultBranch: 'main',
+        tools: [
+          {
+            ...baseTool,
+            homebrew: { desc: 'Demo', testHelpMatch: 'Usage\nexit 0' },
+          },
+        ],
+      }),
+    ).toThrow(/testHelpMatch/);
+    expect(() =>
+      parseToolsManifest({
+        schemaVersion: 1,
+        repo: 'iyowei/clis',
+        defaultBranch: 'main',
+        tools: [
+          {
+            ...baseTool,
+            homebrew: { desc: 'Demo', caveats: 'ok\nEOS\nsystem("id")' },
+          },
+        ],
+      }),
+    ).toThrow(/caveats/);
   });
 });
 

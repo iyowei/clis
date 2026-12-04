@@ -126,6 +126,7 @@ describe('homebrew-formula-core 纯函数契约', () => {
     expect(rb).toContain('set -- -- "$@"');
     expect(rb).toContain('--config="#{libexec}/bin/bunfig.toml" --no-env-file');
     expect(rb).toContain('def caveats');
+    expect(rb).toContain("<<~'EOS'");
     expect(rb).toContain('assert_equal version.to_s');
     expect(() =>
       renderHomebrewFormula({
