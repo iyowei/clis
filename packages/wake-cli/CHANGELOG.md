@@ -1,3 +1,21 @@
+# @iyowei/wake-cli [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/wake-cli@1.0.1...@iyowei/wake-cli@1.1.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* 统一全仓 CLI 取消态 stderr 与 JSON 输出及 130 退出码 ([c86c47c](https://github.com/iyowei/clis/commit/c86c47c5cdb8578c50f187f4ad2cd078d3d065dc))
+
+
+### Features
+
+* wake 与 wake-cli 支持原生双语透传并加固网络唤醒 ([3b9788a](https://github.com/iyowei/clis/commit/3b9788ac5f5772f9c26b19736f0c48aa8553c133))
+* 引入 tools.manifest.json 单源工具清单与安装器同步 ([7c931be](https://github.com/iyowei/clis/commit/7c931be1c2d1b820c72c1f2c21dd95340dcc6e78))
+
+
+### Dependencies
+
+* **@iyowei/wake:** upgraded to 1.1.0
+
 ## @iyowei/wake-cli [1.0.1](https://github.com/iyowei/clis/compare/@iyowei/wake-cli@1.0.0...@iyowei/wake-cli@1.0.1) (2026-12-03)
 
 
