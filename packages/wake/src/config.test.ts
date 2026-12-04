@@ -4,8 +4,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 import {
+  existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -74,6 +77,42 @@ describe('wake 配置路径与校验加载', () => {
         env: { WAKE_CONFIG: '/env/wake.json' },
       }),
     ).toBe('/env/wake.json');
+
+    expect(
+      resolveDefaultWakeConfigPath({
+        platform: 'linux',
+        homedir: '/home/u',
+        env: { XDG_CONFIG_HOME: 'relative/hijack' },
+      }),
+    ).toBe('/home/u/.config/wake/config.json');
+
+    expect(
+      resolveDefaultWakeConfigPath({
+        platform: 'win32',
+        homedir: 'C:\\Users\\fallback',
+        env: { USERPROFILE: 'D:\\Users\\real' },
+      }),
+    ).toBe('D:\\Users\\real\\AppData\\Roaming\\wake\\config.json');
+  });
+
+  test('读写均拦截 symlink/.. 路径逃逸 (R2-B02)', () => {
+    const base = realpathSync(allocTempDir());
+    const aDir = join(base, 'a');
+    const outside = join(base, 'outside', 'nested');
+    mkdirSync(aDir, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    const linkPath = join(aDir, 'link');
+    symlinkSync(
+      outside,
+      linkPath,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    const attackCfg = `${linkPath}/../config.json`;
+    expect(() =>
+      saveWakeConfig(attackCfg, { version: 1, targets: {} }, { locale: 'en' }),
+    ).toThrow(/symlink/i);
+    expect(existsSync(join(base, 'outside', 'config.json'))).toBe(false);
+    expect(() => loadWakeConfig(attackCfg, 'en')).toThrow(/symlink/i);
   });
 
   test('原子增删改查配置并维护 defaultTarget 与 0o600 权限', () => {

@@ -17,7 +17,14 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import {
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  parse,
+  resolve,
+} from 'node:path';
 
 import { FanError } from './errors.ts';
 import { type FanLocale, loc } from './locale.ts';
@@ -171,22 +178,56 @@ export function mergePersistedState(
 
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
-function assertNoSymlinkPath(statePath: string, locale?: FanLocale): void {
-  const abs = resolve(statePath);
-  const chain: string[] = [];
-  let cur = abs;
-  while (true) {
-    chain.push(cur);
-    const up = dirname(cur);
-    if (up === cur) break;
-    cur = up;
+function collectRawStateChain(statePath: string): string[] {
+  const splitParts = (tail: string): string[] => tail.split(/[\\/]+/);
+  let prefix: string;
+  let segments: string[];
+  if (isAbsolute(statePath)) {
+    const rawRoot = parse(statePath).root;
+    prefix = normalize(rawRoot);
+    segments = splitParts(statePath.slice(rawRoot.length));
+  } else {
+    const cwd = resolve('.');
+    const rawRoot = parse(cwd).root;
+    prefix = normalize(rawRoot);
+    segments = [
+      ...splitParts(cwd.slice(rawRoot.length)),
+      ...splitParts(statePath),
+    ];
   }
-  chain.reverse();
+
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let cursor = prefix;
+  for (const part of segments) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      cursor = dirname(cursor);
+      continue;
+    }
+    cursor = join(cursor, part);
+    if (!seen.has(cursor)) {
+      seen.add(cursor);
+      chain.push(cursor);
+    }
+  }
+  return chain;
+}
+
+function assertNoSymlinkPath(statePath: string, locale?: FanLocale): void {
+  const absLeaf = resolve(statePath);
+  const chain = collectRawStateChain(statePath);
   for (const segment of chain) {
     if (MACOS_SYS_ROOT_LINKS.has(segment)) continue;
-    if (!existsSync(segment)) continue;
-    if (lstatSync(segment).isSymbolicLink()) {
-      const isLeaf = segment === abs;
+    let st;
+    try {
+      st = lstatSync(segment);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      const isLeaf = segment === absLeaf;
       throw new FanError(
         'STATE_CORRUPT',
         isLeaf
@@ -301,12 +342,9 @@ export function createMacOsFanStateStore(
     write(state: FanPersistedState): void {
       const serialized = `${JSON.stringify(state, null, 2)}\n`;
       const isRoot = geteuid() === 0;
-      const directWritable = canWriteDirectly(statePath, geteuid, existsFn);
-      if (
-        statePathFromEnv &&
-        statePath !== DEFAULT_FAN_STATE_PATH &&
-        (isRoot || (!directWritable && platform === 'darwin'))
-      ) {
+      const untrustedEnvOverride =
+        statePathFromEnv && statePath !== DEFAULT_FAN_STATE_PATH;
+      if (untrustedEnvOverride && isRoot) {
         throw new FanError(
           'PERMISSION_DENIED',
           loc(
@@ -318,6 +356,18 @@ export function createMacOsFanStateStore(
         );
       }
       assertNoSymlinkPath(statePath, locale);
+      const directWritable = canWriteDirectly(statePath, geteuid, existsFn);
+      if (untrustedEnvOverride && !directWritable && platform === 'darwin') {
+        throw new FanError(
+          'PERMISSION_DENIED',
+          loc(
+            locale,
+            `特权写入路径禁止通过环境变量 FAN_STATE_PATH 覆写 (${statePath})`,
+            `Refused untrusted FAN_STATE_PATH environment override in privileged write (${statePath})`,
+          ),
+          { details: { reason: 'untrusted_env_path', path: statePath } },
+        );
+      }
       if (directWritable || platform !== 'darwin') {
         mkdirSync(dirname(statePath), { recursive: true, mode: 0o755 });
         const tmp = `${statePath}.tmp.${String(process.pid)}.${randomBytes(6).toString('hex')}`;

@@ -3,14 +3,22 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { installPersistDaemon } from './daemon.ts';
 import { isFanError } from './errors.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
-import { createMacOsFanStateStore } from './state.ts';
+import { createMacOsFanStateStore, readPersistedState } from './state.ts';
 
 describe('@iyowei/fan 非交互 sudo -n 防挂死回归', () => {
   test('nonInteractive 模式强制向 sudo 传入 -n + 超时且关 stdin, 立即返回 PERMISSION_DENIED 不挂死 /dev/tty', () => {
@@ -105,6 +113,57 @@ describe('@iyowei/fan 非交互 sudo -n 防挂死回归', () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('state 读写拦截悬空软链与 symlink/.. 逃逸且绝不先创建写探针 (R2-B02)', () => {
+    if (process.platform === 'win32') return;
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'fan-sym-guard-')));
+    try {
+      const aDir = join(base, 'a');
+      const victimDir = join(base, 'victim');
+      const victimNested = join(victimDir, 'nested');
+      mkdirSync(aDir, { recursive: true });
+      mkdirSync(victimNested, { recursive: true });
+      const dirLink = join(aDir, 'link');
+      symlinkSync(victimNested, dirLink);
+
+      const dotdotState = `${dirLink}/../state.json`;
+      const storeDotdot = createMacOsFanStateStore({
+        platform: 'darwin',
+        statePath: dotdotState,
+        geteuid: () => 501,
+        locale: 'en',
+      });
+      expect(() =>
+        storeDotdot.write({
+          version: 1,
+          updatedAt: '2026-12-04T00:00:00Z',
+          fans: { '0': { mode: 'auto' } },
+        }),
+      ).toThrow(/symlink/i);
+      expect(readdirSync(victimDir).filter((n) => n !== 'nested')).toEqual([]);
+
+      const danglingLeaf = join(aDir, 'dangling.json');
+      const danglingTarget = join(victimDir, 'never-create.json');
+      symlinkSync(danglingTarget, danglingLeaf);
+      expect(() => readPersistedState(danglingLeaf, 'en')).toThrow(/symlink/i);
+      const storeDangling = createMacOsFanStateStore({
+        platform: 'darwin',
+        statePath: danglingLeaf,
+        geteuid: () => 501,
+        locale: 'en',
+      });
+      expect(() =>
+        storeDangling.write({
+          version: 1,
+          updatedAt: '2026-12-04T00:00:00Z',
+          fans: { '0': { mode: 'auto' } },
+        }),
+      ).toThrow(/symlink/i);
+      expect(existsSync(danglingTarget)).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });

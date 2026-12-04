@@ -217,8 +217,17 @@ export const prepareStateDir = (
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   chmodSync(stateDir, 0o700);
   const gitignorePath = join(stateDir, '.gitignore');
-  if (!existsSync(gitignorePath)) {
-    writeFileSync(gitignorePath, '*\n', 'utf8');
+  assertSafeStateFile(gitignorePath, locale);
+  try {
+    const fd = openSync(gitignorePath, 'wx', 0o600);
+    try {
+      writeFileSync(fd, '*\n', 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    assertSafeStateFile(gitignorePath, locale);
   }
 };
 

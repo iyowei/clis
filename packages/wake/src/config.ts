@@ -2,9 +2,12 @@
  * `@iyowei/wake` 配置文件路径解析与安全加载 (零外部依赖, 防符号链接逃逸与畸形数据注入)。
  */
 import { lstatSync, readFileSync } from 'node:fs';
-import { homedir as osHomedir } from 'node:os';
-import { join } from 'node:path';
 
+import {
+  checkWakeFileAncestorsSafe,
+  resolveDefaultWakeConfigPath,
+  resolveWakeConfigPath,
+} from './config-path.ts';
 import { WakeError } from './errors.ts';
 import { type WakeLocale, loc } from './locale.ts';
 import {
@@ -18,58 +21,16 @@ import {
 import type {
   LoadedWakeConfig,
   WakeConfig,
-  WakePathContext,
   WakeTargetConfig,
 } from './types.ts';
+
+export { resolveDefaultWakeConfigPath, resolveWakeConfigPath };
 
 export const DEFAULT_WAIT_TIMEOUT_MS = 90_000;
 export const DEFAULT_RELAY_TIMEOUT_MS = 10_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-/** 按目标平台规范化路径分隔符, 消除测试桩与宿主平台差异 */
-function joinPlatformPath(
-  platform: NodeJS.Platform,
-  ...parts: string[]
-): string {
-  const joined = join(...parts);
-  return platform === 'win32'
-    ? joined.replaceAll('/', '\\')
-    : joined.replaceAll('\\', '/');
-}
-
-/** 解析默认配置文件路径 (POSIX: `~/.config/wake/config.json`; Windows: `%APPDATA%\\wake\\config.json`) */
-export function resolveDefaultWakeConfigPath(
-  context: WakePathContext = {},
-): string {
-  const platform = context.platform ?? process.platform;
-  const env = context.env ?? process.env;
-  const home = context.homedir ?? osHomedir();
-
-  if (platform === 'win32') {
-    const appData =
-      env.APPDATA && env.APPDATA.trim() !== ''
-        ? env.APPDATA
-        : joinPlatformPath(platform, home, 'AppData', 'Roaming');
-    return joinPlatformPath(platform, appData, 'wake', 'config.json');
-  }
-
-  const xdg = env.XDG_CONFIG_HOME;
-  const base =
-    xdg && xdg.trim() !== ''
-      ? xdg
-      : joinPlatformPath(platform, home, '.config');
-  return joinPlatformPath(platform, base, 'wake', 'config.json');
-}
-
-/** 解析最终生效配置路径: 显式参数 `--config` > `WAKE_CONFIG` > 平台默认路径 */
-export function resolveWakeConfigPath(context: WakePathContext = {}): string {
-  const explicit = context.configPath?.trim();
-  if (explicit) return explicit;
-  const envPath = (context.env ?? process.env).WAKE_CONFIG?.trim();
-  return envPath || resolveDefaultWakeConfigPath(context);
 }
 
 function wakeErr(
@@ -356,6 +317,20 @@ export function loadWakeConfig(
   filePath: string,
   locale?: WakeLocale,
 ): LoadedWakeConfig {
+  if (filePath.trim() === '') {
+    throw wakeErr(
+      'CONFIG_ABSENT',
+      locale,
+      '未找到 wake 配置文件 (无法解析家目录, 请传 --config 或设 WAKE_CONFIG)',
+      'Wake configuration file not found (cannot resolve home directory; pass --config or set WAKE_CONFIG)',
+    );
+  }
+  checkWakeFileAncestorsSafe(
+    filePath,
+    process.platform,
+    'CONFIG_READ_FAILED',
+    locale,
+  );
   let stat;
   try {
     stat = lstatSync(filePath);

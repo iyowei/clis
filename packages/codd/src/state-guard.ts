@@ -2,7 +2,7 @@
  * 状态目录与敏感文件祖先链符号链接守卫 (防止经符号链接重定向覆盖任意系统文件或泄露凭据)。
  */
 import { lstatSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, parse, posix, resolve, win32 } from 'node:path';
 
 import { type CoddLocale, loc } from './locale.ts';
 import { ConfigError } from './types.ts';
@@ -35,20 +35,61 @@ function assertDirComponentSafe(current: string, locale?: CoddLocale): void {
   }
 }
 
-/** 校验目标目录及其所有祖先不含符号链接 (macOS 系统根软链 /var /tmp /etc 除外) */
+function collectRawDirChain(
+  rawPath: string,
+  platform: NodeJS.Platform,
+): string[] {
+  const isWin = platform === 'win32';
+  const ops = isWin ? win32 : posix;
+  const splitParts = (tail: string): string[] =>
+    isWin ? tail.split(/[\\/]+/) : tail.split('/');
+
+  let prefix: string;
+  let segments: string[];
+  if (isAbsolute(rawPath) || ops.isAbsolute(rawPath)) {
+    const rawRoot = (isWin ? win32.parse(rawPath) : parse(rawPath)).root;
+    prefix = ops.normalize(rawRoot);
+    segments = splitParts(rawPath.slice(rawRoot.length));
+  } else {
+    const cwd = resolve('.');
+    const rawRoot = (isWin ? win32.parse(cwd) : parse(cwd)).root;
+    prefix = ops.normalize(rawRoot);
+    segments = [
+      ...splitParts(cwd.slice(rawRoot.length)),
+      ...splitParts(rawPath),
+    ];
+  }
+
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let cursor = prefix;
+  for (const part of segments) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      cursor = ops.dirname(cursor);
+      continue;
+    }
+    cursor = ops.join(cursor, part);
+    const key = isWin ? cursor.toLowerCase() : cursor;
+    if (!seen.has(key)) {
+      seen.add(key);
+      chain.push(cursor);
+    }
+  }
+  return chain;
+}
+
+/** 校验目标目录及其所有祖先不含符号链接 (按原始路径逐段检查, 防 `symlink/..` 词法逃逸) */
 export function assertSafeStateDir(
   dirPath: string,
   locale?: CoddLocale,
   platform: NodeJS.Platform = process.platform,
 ): void {
-  let current = resolve(dirPath);
-  for (;;) {
-    if (!(platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(current))) {
-      assertDirComponentSafe(current, locale);
+  for (const current of collectRawDirChain(dirPath, platform)) {
+    if (platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(current)) {
+      continue;
     }
-    const parent = dirname(current);
-    if (parent === current) break;
-    current = parent;
+    assertDirComponentSafe(current, locale);
   }
 }
 

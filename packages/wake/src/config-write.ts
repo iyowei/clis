@@ -10,59 +10,14 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 
+import { checkWakeAncestorsSafe } from './config-path.ts';
 import { tryLoadWakeConfig, validateWakeConfig } from './config.ts';
 import { WakeError } from './errors.ts';
 import { type WakeLocale, loc } from './locale.ts';
 import { validateTargetName } from './magic.ts';
 import type { WakeConfig, WakeTargetConfig } from './types.ts';
-
-const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
-
-function checkSingleDirSafe(current: string, locale?: WakeLocale): void {
-  try {
-    const st = lstatSync(current);
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new WakeError(
-        'CONFIG_WRITE_FAILED',
-        loc(
-          locale,
-          `拒绝经由符号链接或非目录路径写入配置: ${current}`,
-          `Refused to write configuration via symlink or non-directory path: ${current}`,
-        ),
-      );
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    if (error instanceof WakeError) throw error;
-    throw new WakeError(
-      'CONFIG_WRITE_FAILED',
-      loc(
-        locale,
-        `检查配置目录权限失败 (${current}): ${(error as Error).message}`,
-        `Failed to inspect configuration directory (${current}): ${(error as Error).message}`,
-      ),
-      { cause: error },
-    );
-  }
-}
-
-function checkAncestorsSafe(
-  dirPath: string,
-  platform: NodeJS.Platform,
-  locale?: WakeLocale,
-): void {
-  let current = resolve(dirPath);
-  for (;;) {
-    if (!(platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(current))) {
-      checkSingleDirSafe(current, locale);
-    }
-    const up = dirname(current);
-    if (up === current) break;
-    current = up;
-  }
-}
 
 function checkTargetNotSymlink(filePath: string, locale?: WakeLocale): void {
   try {
@@ -99,11 +54,21 @@ export function saveWakeConfig(
   options: { platform?: NodeJS.Platform; locale?: WakeLocale } = {},
 ): WakeConfig {
   const { locale } = options;
+  if (filePath.trim() === '') {
+    throw new WakeError(
+      'CONFIG_WRITE_FAILED',
+      loc(
+        locale,
+        '配置文件路径为空 (无法解析家目录, 请传 --config 或设 WAKE_CONFIG)',
+        'Configuration file path is empty (cannot resolve home directory; pass --config or set WAKE_CONFIG)',
+      ),
+    );
+  }
   const normalized = validateWakeConfig(config, locale);
   const platform = options.platform ?? process.platform;
   const parent = dirname(filePath);
 
-  checkAncestorsSafe(parent, platform, locale);
+  checkWakeAncestorsSafe(parent, platform, 'CONFIG_WRITE_FAILED', locale);
   checkTargetNotSymlink(filePath, locale);
 
   try {

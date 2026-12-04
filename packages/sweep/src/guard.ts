@@ -183,19 +183,37 @@ export function firstSymlinkOnAnchor(links: AnchorLink[]): string | null {
  *   Output return ['/Users', '/Users/x', '/Users/x/ws', '/Users/x/ws/app']
  */
 export function anchorChainPaths(root: string, style: PathStyle): string[] {
-  const absolute = style.ops.isAbsolute(root)
-    ? style.ops.normalize(root)
-    : style.ops.resolve(root);
-  const prefix = style.ops.parse(absolute).root;
-  const tail = absolute.slice(prefix.length);
-  const parts =
+  const splitParts = (tail: string): string[] =>
     style.name === 'win32' ? tail.split(/[\\/]+/) : tail.split(style.ops.sep);
+
+  let prefix: string;
+  let parts: string[];
+  if (style.ops.isAbsolute(root)) {
+    const rawRoot = style.ops.parse(root).root;
+    prefix = style.ops.normalize(rawRoot);
+    parts = splitParts(root.slice(rawRoot.length));
+  } else {
+    const cwd = style.ops.resolve('.');
+    const rawRoot = style.ops.parse(cwd).root;
+    prefix = style.ops.normalize(rawRoot);
+    parts = [...splitParts(cwd.slice(rawRoot.length)), ...splitParts(root)];
+  }
+
   const chain: string[] = [];
+  const seen = new Set<string>();
   let cursor = prefix;
   for (const part of parts) {
-    if (part === '') continue;
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      cursor = style.ops.dirname(cursor);
+      continue;
+    }
     cursor = style.ops.join(cursor, part);
-    chain.push(cursor);
+    const key = fold(cursor, style);
+    if (!seen.has(key)) {
+      seen.add(key);
+      chain.push(cursor);
+    }
   }
   return chain;
 }
