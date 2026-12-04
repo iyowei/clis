@@ -31,7 +31,7 @@ import {
 /** 解析 Linux FreeDesktop XDG 回收站目录 */
 export function resolveXdgTrashDir(
   env: Record<string, string | undefined> = process.env,
-  home: string = safeOsHomedir(),
+  home: string = safeOsHomedir(env, 'linux'),
 ): string {
   return resolveXdgTrashDirImpl(env, home);
 }
@@ -495,9 +495,10 @@ export async function moveToTrash(
   injected: TrashDeps = {},
 ): Promise<TrashOutcome> {
   const platform = injected.platform ?? process.platform;
+  const env = injected.env ?? process.env;
   const deps = {
-    env: injected.env ?? process.env,
-    homedir: injected.homedir ?? safeOsHomedir,
+    env,
+    homedir: injected.homedir ?? (() => safeOsHomedir(env, platform)),
     now: injected.now ?? (() => new Date()),
     existsSync: injected.existsSync ?? fsExistsSync,
     execFile: injected.execFile ?? defaultExecFile,

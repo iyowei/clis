@@ -143,6 +143,16 @@ export async function checkTargetWritable(
   reportError: (line: string) => void,
   locale: Locale,
 ): Promise<boolean> {
+  if (configPath.trim() === '') {
+    reportError(
+      t(
+        locale,
+        '无法解析默认配置文件路径 (缺少有效绝对家目录); 请通过 --config <file> 或 SWEEP_CONFIG 指定路径',
+        'Unable to resolve default configuration path (no valid absolute home directory); pass --config <file> or set SWEEP_CONFIG',
+      ),
+    );
+    return false;
+  }
   if (
     configIsDirectory !== undefined &&
     (await configIsDirectory(configPath))

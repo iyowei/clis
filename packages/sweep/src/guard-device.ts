@@ -28,6 +28,13 @@ export async function inspectConfigPathChain(
   isWin32: boolean,
   locale?: SweepLocale,
 ): Promise<string | null> {
+  if (configPath.trim() === '') {
+    return loc(
+      locale,
+      '配置路径不能为空',
+      'Configuration path cannot be empty',
+    );
+  }
   if (isWin32 && /^[A-Za-z]:(?![/\\])/.test(configPath)) {
     return loc(
       locale,
@@ -75,10 +82,49 @@ export async function inspectConfigPathChain(
   return null;
 }
 
-/** 零抛错且拒绝空串/相对路径的操作系统家目录解析 (兼容极简容器无 `/etc/passwd` 与 Node `HOME=""`) */
-export function safeOsHomedir(): string {
+/** 读取环境变量 (Win32 大小写无关匹配) */
+function readEnvCaseAware(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  isWin32: boolean,
+): string | undefined {
+  if (!isWin32) return env[name];
+  const direct = env[name];
+  if (direct !== undefined) return direct;
+  const upper = name.toUpperCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === upper) return v;
+  }
+  return undefined;
+}
+
+/** 零抛错且拒绝空串/相对路径的操作系统家目录解析 (显式设空或相对路径时拒不回退 passwd) */
+export function safeOsHomedir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const isWin32 = platform === 'win32';
   const isAbs = (p: string): boolean =>
-    p.startsWith('/') || WIN32_ABS_HOME_RE.test(p);
+    isWin32 ? WIN32_ABS_HOME_RE.test(p) : p.startsWith('/');
+  if (isWin32) {
+    const profile = readEnvCaseAware(env, 'USERPROFILE', true);
+    if (profile !== undefined) {
+      const trimmed = profile.trim();
+      return trimmed !== '' && isAbs(trimmed) ? trimmed : '';
+    }
+    const drive = readEnvCaseAware(env, 'HOMEDRIVE', true);
+    const homePath = readEnvCaseAware(env, 'HOMEPATH', true);
+    if (drive !== undefined || homePath !== undefined) {
+      const combined = `${drive ?? ''}${homePath ?? ''}`.trim();
+      return combined !== '' && isAbs(combined) ? combined : '';
+    }
+  } else {
+    const homeEnv = readEnvCaseAware(env, 'HOME', false);
+    if (homeEnv !== undefined) {
+      const trimmed = homeEnv.trim();
+      return trimmed !== '' && isAbs(trimmed) ? trimmed : '';
+    }
+  }
   try {
     const direct = homedir().trim();
     if (direct !== '' && isAbs(direct)) return direct;

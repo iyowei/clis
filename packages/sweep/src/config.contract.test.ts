@@ -21,6 +21,7 @@ import {
   resolveLegacyConfigPath,
 } from './config.ts';
 import { isSweepError } from './errors.ts';
+import { safeOsHomedir } from './guard-device.ts';
 
 const dirs: string[] = [];
 
@@ -463,5 +464,25 @@ describe('config v2 契约: 显式来源与名单合并', () => {
     expect(cfg).toEqual(['.git', 'node_modules', 'dist']);
     expect(cli).toEqual(['dist', '.git', 'docs-site', '.GIT']);
     expect(mergeNames(['.git'], ['.git'])).toEqual([]);
+  });
+
+  test('R5-B04/B05/B06: 空/相对 HOME 不穿透 passwd、空路径 absent、省略 roots 拒签、默认配置双语', async () => {
+    expect(safeOsHomedir({ HOME: '' }, 'linux')).toBe('');
+    expect(safeOsHomedir({ HOME: '.' }, 'linux')).toBe('');
+    expect(safeOsHomedir({ USERPROFILE: '' }, 'win32')).toBe('');
+    expect(safeOsHomedir({ USERPROFILE: 'rel\\dir' }, 'win32')).toBe('');
+    expect(await loadConfig('')).toEqual({ state: 'absent' });
+    expect(await loadConfig('   ')).toEqual({ state: 'absent' });
+
+    const noRoots = await writeConfig('no-roots.json', '{"version":2}');
+    const noRootErr = await catchSweepError(
+      loadConfig(noRoots, { homedir: '', locale: 'en' }),
+    );
+    expect(noRootErr.code).toBe('CONFIG_CORRUPT_SHAPE');
+    expect(noRootErr.message).not.toMatch(/[\u4E00-\u9FFF]/);
+
+    expect(() => createDefaultConfig({ homedir: '', locale: 'en' })).toThrow(
+      /^[^\u4E00-\u9FFF]+$/,
+    );
   });
 });

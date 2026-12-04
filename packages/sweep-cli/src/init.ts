@@ -118,7 +118,7 @@ export async function runInitDefault(
     if (!overwrite) return { state: 'declined-overwrite' };
   }
 
-  const stored = createDefaultConfig({ homedir: home });
+  const stored = createDefaultConfig({ homedir: home, locale });
   const config: Config = {
     version: CONFIG_VERSION,
     roots: [...stored.roots],
@@ -156,7 +156,7 @@ async function promptValidRoots(
 ): Promise<string[] | null> {
   const { io } = deps;
   const { color } = io;
-  const defaultRoot = createDefaultConfig({ homedir: home }).roots[0] ?? home;
+  const defaultRoot = resolveDefaultRoot(home) || home;
   const style = inferPathStyle(home ?? defaultRoot, deps.platform);
   const defaultRootLabel =
     resolveDefaultRoot(home) === defaultRoot

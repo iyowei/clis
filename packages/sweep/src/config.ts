@@ -278,6 +278,7 @@ export function createDefaultConfig(options?: {
   exclude?: string[];
   include?: string[];
   rules?: CustomRule[];
+  locale?: SweepLocale;
 }): StoredConfigV2 {
   let roots: string[];
   if (options?.roots !== undefined && options.roots.length > 0) {
@@ -287,7 +288,11 @@ export function createDefaultConfig(options?: {
     if (defaultRoot === '') {
       throw new SweepError(
         'INVALID_ARGUMENT',
-        '无法解析默认扫描根目录 (未提供 roots 且缺少有效绝对家目录)',
+        loc(
+          options?.locale,
+          '无法解析默认扫描根目录 (未提供 roots 且缺少有效绝对家目录)',
+          'Unable to resolve default scan root (neither roots nor a valid absolute home directory is available)',
+        ),
         { field: 'roots' },
       );
     }
@@ -350,6 +355,7 @@ export async function loadConfig(
   path: string,
   options: LoadConfigOptions = {},
 ): Promise<LoadConfigResult> {
+  if (path.trim() === '') return { state: 'absent' };
   const locale = options.locale;
   await assertConfigPathNoSymlink(path, locale);
   let raw: string;

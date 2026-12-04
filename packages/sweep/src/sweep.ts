@@ -476,6 +476,11 @@ async function executeRun(
         if (act !== undefined) actionByReal.set(real, act);
       }
 
+      const trashDeps =
+        hooks.trashDeps?.homedir !== undefined
+          ? hooks.trashDeps
+          : { ...hooks.trashDeps, homedir: () => resolved.home ?? '' };
+
       removal = await withPhase('remove', emit, signal, locale, async () =>
         removeTargets(raw.accepted, {
           roots: await toTrustRoots([...resolved.roots]),
@@ -483,7 +488,7 @@ async function executeRun(
           signal,
           actions: actionByReal,
           allowGeneralTargets: true,
-          trashDeps: hooks.trashDeps,
+          trashDeps,
           locale,
           onProgress: (event) => {
             // removed / trashed / missing 在编排事件面合并为一条 removed (outcome 区分); failed / aborted 同形透传

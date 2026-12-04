@@ -381,6 +381,14 @@ export function parseV2ConfigObject(
 
   let roots: string[];
   if (raw.roots === undefined) {
+    if (defaultRoot.trim() === '') {
+      return shapeFail(
+        'roots',
+        locale,
+        '配置省略了 roots 且无法解析有效默认家目录, 请显式指定 roots',
+        "field 'roots' is omitted and no valid absolute home directory could be resolved; specify 'roots' explicitly",
+      );
+    }
     roots = [defaultRoot];
   } else {
     const parsedRoots = validateStringArray(raw.roots, 'roots', false, locale);
