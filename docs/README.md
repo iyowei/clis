@@ -27,11 +27,11 @@
 
 ## 仓库级决策 (ADR)
 
-- [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构、文档分层、跨 CLI 契约 ([ADR 0028](adrs/0028-cross-cli-contract-and-json-envelope.md)) 与一键安装 / Homebrew 分发 ([ADR 0029](adrs/0029-unified-installer-and-homebrew-distribution.md)) 等仓级重大决策。
+- [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构、文档分层、跨 CLI 契约 ([ADR 0028](adrs/0028-cross-cli-contract-and-json-envelope.md))、一键安装 / Homebrew 分发 ([ADR 0029](adrs/0029-unified-installer-and-homebrew-distribution.md))、单文件内联与工具清单收敛 ([ADR 0030](adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md))、主包原生双语与 SIGINT 分流 ([ADR 0031](adrs/0031-native-library-locale-and-sigint-contract.md)) 及 OS 平台拒装与 Windows 延迟自卸载 ([ADR 0032](adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md)) 等仓级重大决策。
 
 ## 仓库级设计 (治理与脚手架)
 
-- [设计文档索引 (按推荐阅读顺序)](designs/README.md): 集合仓定位、包分类、依赖方向、文档分层、能力分档、脚手架机制、跨平台统一安装器、Homebrew Tap 分发管线、跨平台 CI 防线与技术债台账。
+- [设计文档索引 (按推荐阅读顺序)](designs/README.md): 集合仓定位、包分类、依赖方向、文档分层、能力分档、脚手架机制、工具清单与启动器单源流水线、跨平台统一安装器、Homebrew Tap 分发管线、跨平台 CI 防线与技术债台账。
 
 ## 开发与协作
 
