@@ -1,7 +1,7 @@
 /**
  * 交互式 MongoDB 部署配置向导主编排器 (支持中英双语): 4 步顺序采集配置并实时预览硬件推导卡片。
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import {
@@ -135,6 +135,19 @@ const maybeSaveManifest = async (
       validate: validateManifestFileName,
     }));
   const fullSavePath = resolve(workDir, saveFile);
+  try {
+    const st = lstatSync(fullSavePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new ConfigError(
+        ct(
+          `拒绝写入符号链接或非普通文件: ${fullSavePath}`,
+          `Refused to write symlink or non-regular file: ${fullSavePath}`,
+        ),
+      );
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
   if (existsSync(fullSavePath)) {
     const overwrite = await askConfirm({
       label: ct(

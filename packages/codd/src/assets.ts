@@ -118,8 +118,9 @@ export const copyTemplateFile = (
   subDir: string,
   realFileName: string,
   targetPath: string,
+  locale?: CoddLocale,
 ): void => {
-  assertSafeStateFile(targetPath);
+  assertSafeStateFile(targetPath, locale);
   const content = readFileSync(resolveTemplateFilePath(subDir, realFileName));
   const dir = dirname(targetPath);
   const tmpPath = join(

@@ -300,10 +300,10 @@ export const exportSchemaAndSample = (
   };
   const dstSchema = join(workDir, 'deploy.schema.json');
   const dstSample = join(workDir, 'deploy-2c2g.json');
-  copyTemplateFile(schemaTplDir, 'deploy.schema.json', dstSchema);
+  copyTemplateFile(schemaTplDir, 'deploy.schema.json', dstSchema, locale);
   let sampleCreated = false;
   if (!assertInitTargetNotSymlink(dstSample)) {
-    copyTemplateFile(schemaTplDir, 'deploy-2c2g.json', dstSample);
+    copyTemplateFile(schemaTplDir, 'deploy-2c2g.json', dstSample, locale);
     sampleCreated = true;
   }
 

@@ -1,8 +1,16 @@
 /**
  * 状态目录与敏感文件祖先链符号链接守卫 (防止经符号链接重定向覆盖任意系统文件或泄露凭据)。
  */
-import { lstatSync } from 'node:fs';
-import { dirname, isAbsolute, parse, posix, resolve, win32 } from 'node:path';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
+import {
+  dirname,
+  isAbsolute,
+  parse,
+  posix,
+  resolve,
+  sep,
+  win32,
+} from 'node:path';
 
 import { type CoddLocale, loc } from './locale.ts';
 import { ConfigError } from './types.ts';
@@ -142,4 +150,52 @@ export function assertSafeStateFile(
       ),
     );
   }
+}
+
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+
+/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`) */
+export const joinRawUncollapsed = (base: string, rel: string): string => {
+  if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;
+  const trimmedBase = base.replace(/[/\\]+$/, '');
+  return trimmedBase === '' ? `${sep}${rel}` : `${trimmedBase}${sep}${rel}`;
+};
+
+/** 安全读取 JSON 清单普通文件 (拦截 FIFO/目录/超大文件防挂死与内存耗尽) */
+export function readManifestFileText(
+  manifestPath: string,
+  locale?: CoddLocale,
+): string {
+  let st;
+  try {
+    const lst = lstatSync(manifestPath);
+    st = lst.isSymbolicLink() ? statSync(manifestPath) : lst;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new ConfigError(
+        loc(
+          locale,
+          `找不到清单文件 ${manifestPath}, 请运行 codd wizard 打开交互式向导、执行 codd init 导出模板, 或通过 manifest 选项直接传入清单对象`,
+          `Manifest file not found: ${manifestPath}. Run 'codd wizard' for the interactive wizard, 'codd init' to export templates, or pass a manifest object.`,
+        ),
+      );
+    }
+    throw new ConfigError(
+      loc(
+        locale,
+        `无法读取清单文件 (${manifestPath}): ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to inspect manifest file (${manifestPath}): ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+  }
+  if (!st.isFile() || st.size > MAX_MANIFEST_BYTES) {
+    throw new ConfigError(
+      loc(
+        locale,
+        `清单路径必须为不超过 2 MiB 的普通文件: ${manifestPath}`,
+        `Manifest path must be a regular file no larger than 2 MiB: ${manifestPath}`,
+      ),
+    );
+  }
+  return readFileSync(manifestPath, 'utf8');
 }

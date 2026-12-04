@@ -14,7 +14,7 @@ import {
   renameSync,
   rmSync,
 } from 'node:fs';
-import { basename, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 import { resolveTemplateRoot } from './assets.ts';
 import { emitK8sBundle } from './emit-k8s.ts';
@@ -22,7 +22,12 @@ import { emitPodmanBundles } from './emit-podman.ts';
 import { type HardwareSpec, computeSizing } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
 import { resolveServerBackupDir } from './ssh.ts';
-import { assertSafeStateDir } from './state-guard.ts';
+import {
+  assertSafeStateDir,
+  assertSafeStateFile,
+  joinRawUncollapsed,
+  readManifestFileText,
+} from './state-guard.ts';
 import {
   loadOrUpdateState,
   prepareStateDir,
@@ -57,28 +62,18 @@ const loadManifestInput = (
   workDir: string,
   options: GenerateOptions,
 ): DeployManifest => {
-  if (options.manifest) {
-    return options.manifest;
-  }
+  if (options.manifest) return options.manifest;
   const manifestPath = resolve(workDir, options.manifestPath ?? 'deploy.json');
-  if (!existsSync(manifestPath)) {
-    throw new ConfigError(
-      loc(
-        options.locale,
-        `找不到清单文件 ${manifestPath}, 请运行 codd wizard 打开交互式向导、执行 codd init 导出模板, 或通过 manifest 选项直接传入清单对象`,
-        `Manifest file not found: ${manifestPath}. Run 'codd wizard' for the interactive wizard, 'codd init' to export templates, or pass a manifest object.`,
-      ),
-    );
-  }
   try {
-    return JSON.parse(readFileSync(manifestPath, 'utf8')) as DeployManifest;
+    return JSON.parse(readManifestFileText(manifestPath, options.locale));
   } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
+    if (err instanceof ConfigError) throw err;
+    const d = err instanceof Error ? err.message : String(err);
     throw new ConfigError(
       loc(
         options.locale,
-        `解析 JSON 清单文件失败 (${manifestPath}): ${detail}`,
-        `Failed to parse JSON manifest (${manifestPath}): ${detail}`,
+        `解析 JSON 清单文件失败 (${manifestPath}): ${d}`,
+        `Failed to parse JSON manifest (${manifestPath}): ${d}`,
       ),
     );
   }
@@ -149,7 +144,8 @@ interface SwappedBundleEntry {
 
 const rollbackSwappedBundles = (
   swapped: readonly SwappedBundleEntry[],
-): void => {
+): boolean => {
+  let allRestored = true;
   for (let i = swapped.length - 1; i >= 0; i -= 1) {
     const item = swapped[i]!;
     try {
@@ -160,21 +156,20 @@ const rollbackSwappedBundles = (
         renameSync(item.backupDir, item.targetDir);
       }
     } catch {
-      // 尽力回滚其余目录
+      allRestored = false;
     }
   }
+  return allRestored;
 };
 
 const restoreSecretFileBestEffort = (
   filePath: string,
   prevRaw: string | null,
+  locale?: CoddLocale,
 ): void => {
   try {
-    if (prevRaw !== null) {
-      writeSecretFile(filePath, prevRaw, 0o600);
-    } else {
-      rmSync(filePath, { force: true });
-    }
+    if (prevRaw !== null) writeSecretFile(filePath, prevRaw, 0o600, locale);
+    else rmSync(filePath, { force: true });
   } catch {
     // 尽力恢复原状态或凭证文件
   }
@@ -212,6 +207,7 @@ const commitStagedBundles = (opts: {
   prevCredsRaw: string | null;
   nextStateRaw: string;
   nextCredsRaw: string;
+  locale?: CoddLocale;
 }): void => {
   const {
     stagingOutDir,
@@ -223,6 +219,7 @@ const commitStagedBundles = (opts: {
     prevCredsRaw,
     nextStateRaw,
     nextCredsRaw,
+    locale,
   } = opts;
   const backupOutDir = join(
     outDir,
@@ -232,11 +229,12 @@ const commitStagedBundles = (opts: {
   const swapped: SwappedBundleEntry[] = [];
   let wroteState = false;
   let wroteCreds = false;
+  let keepBackup = false;
 
   try {
-    writeSecretFile(stateFile, nextStateRaw, 0o600);
+    writeSecretFile(stateFile, nextStateRaw, 0o600, locale);
     wroteState = true;
-    writeSecretFile(credentialsFile, nextCredsRaw, 0o600);
+    writeSecretFile(credentialsFile, nextCredsRaw, 0o600, locale);
     wroteCreds = true;
 
     for (const targetDir of bundleDirs) {
@@ -250,12 +248,17 @@ const commitStagedBundles = (opts: {
       );
     }
   } catch (err) {
-    rollbackSwappedBundles(swapped);
-    if (wroteState) restoreSecretFileBestEffort(stateFile, prevStateRaw);
-    if (wroteCreds) restoreSecretFileBestEffort(credentialsFile, prevCredsRaw);
+    keepBackup = !rollbackSwappedBundles(swapped);
+    if (wroteState)
+      restoreSecretFileBestEffort(stateFile, prevStateRaw, locale);
+    if (wroteCreds) {
+      restoreSecretFileBestEffort(credentialsFile, prevCredsRaw, locale);
+    }
     throw err;
   } finally {
-    rmSync(backupOutDir, { recursive: true, force: true });
+    if (!keepBackup) {
+      rmSync(backupOutDir, { recursive: true, force: true });
+    }
   }
 };
 
@@ -276,12 +279,6 @@ const appendWireCompressionHints = (
       '# To enable, append &compressors=zlib (built-in for Compass/drivers) or install @mongodb-js/zstd and append &compressors=zstd',
     ),
   );
-};
-
-const joinRawUncollapsed = (base: string, rel: string): string => {
-  if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;
-  const trimmedBase = base.replace(/[/\\]+$/, '');
-  return trimmedBase === '' ? `${sep}${rel}` : `${trimmedBase}${sep}${rel}`;
 };
 
 /**
@@ -378,7 +375,7 @@ export const generateBundle = (
   }
 
   mkdirSync(outDir, { recursive: true });
-  prepareStateDir(stateDir);
+  prepareStateDir(stateDir, locale);
 
   return withStateLock(
     stateFile,
@@ -410,6 +407,7 @@ export const generateBundle = (
         locale,
       );
 
+      assertSafeStateFile(credentialsFile, locale);
       const prevStateRaw = hadPrevState
         ? readFileSync(stateFile, 'utf8')
         : null;
@@ -467,6 +465,7 @@ export const generateBundle = (
           prevCredsRaw,
           nextStateRaw: `${JSON.stringify(state, null, 2)}\n`,
           nextCredsRaw: `${credLines.join('\n')}\n`,
+          locale,
         });
       } finally {
         rmSync(stagingOutDir, { recursive: true, force: true });

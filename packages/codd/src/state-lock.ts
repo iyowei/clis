@@ -188,14 +188,102 @@ const tryCreateLockAtomic = (lockPath: string, payload: string): boolean => {
   }
 };
 
+const releaseOwnedLockFile = (filePath: string, token: string): void => {
+  const cur = inspectLockFile(filePath);
+  if (!cur.unsafe && cur.token === token) {
+    rmSync(filePath, { force: true });
+  }
+};
+
+type ReclaimOutcome =
+  | { kind: 'acquired' }
+  | { kind: 'retry' }
+  | { kind: 'unsafe' }
+  | { kind: 'live'; pid: number | null };
+
+const acquireReclaimGuard = (reclaimPath: string, payload: string): boolean => {
+  if (tryCreateLockAtomic(reclaimPath, payload)) return true;
+  const recInfo = inspectLockFile(reclaimPath);
+  if (!isStaleLock(recInfo)) return false;
+  const recStale = `${reclaimPath}.stale.${process.pid}.${randomBytes(4).toString('hex')}`;
+  try {
+    renameSync(reclaimPath, recStale);
+  } catch {
+    return false;
+  }
+  try {
+    const moved = inspectLockFile(recStale);
+    if (!isStaleLock(moved)) {
+      try {
+        linkSync(recStale, reclaimPath);
+      } catch {
+        // 已有新回收锁, 绝不用 rename 覆盖
+      }
+      return false;
+    }
+  } finally {
+    rmSync(recStale, { force: true });
+  }
+  return tryCreateLockAtomic(reclaimPath, payload);
+};
+
+const tryReclaimStaleLock = (
+  lockPath: string,
+  payload: string,
+): ReclaimOutcome => {
+  const reclaimPath = `${lockPath}.reclaim`;
+  const reclaimToken = randomBytes(8).toString('hex');
+  const reclaimPayload = `pid=${process.pid}\ntoken=${reclaimToken}\ncreatedAt=${new Date().toISOString()}\n`;
+  if (!acquireReclaimGuard(reclaimPath, reclaimPayload)) {
+    return { kind: 'live', pid: inspectLockFile(lockPath).pid };
+  }
+  try {
+    const cur = inspectLockFile(lockPath);
+    if (!cur.exists) {
+      return tryCreateLockAtomic(lockPath, payload)
+        ? { kind: 'acquired' }
+        : { kind: 'retry' };
+    }
+    if (cur.unsafe) return { kind: 'unsafe' };
+    if (!isStaleLock(cur)) return { kind: 'live', pid: cur.pid };
+
+    const stalePath = `${lockPath}.stale.${process.pid}.${randomBytes(4).toString('hex')}`;
+    try {
+      renameSync(lockPath, stalePath);
+    } catch {
+      return { kind: 'retry' };
+    }
+    try {
+      const moved = inspectLockFile(stalePath);
+      if (isStaleLock(moved)) {
+        rmSync(stalePath, { force: true });
+        return tryCreateLockAtomic(lockPath, payload)
+          ? { kind: 'acquired' }
+          : { kind: 'retry' };
+      }
+      try {
+        linkSync(stalePath, lockPath);
+      } catch {
+        // 目标已被其他进程占锁, 严禁 rename 覆盖
+      }
+      return { kind: 'live', pid: moved.pid };
+    } finally {
+      rmSync(stalePath, { force: true });
+    }
+  } finally {
+    releaseOwnedLockFile(reclaimPath, reclaimToken);
+  }
+};
+
 const acquireLock = (
   lockPath: string,
   payload: string,
   locale?: CoddLocale,
 ): void => {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     if (tryCreateLockAtomic(lockPath, payload)) return;
     const info = inspectLockFile(lockPath);
+    if (!info.exists) continue;
     if (info.unsafe) {
       throw new ConfigError(
         loc(
@@ -205,24 +293,21 @@ const acquireLock = (
         ),
       );
     }
-    if (attempt === 0 && isStaleLock(info)) {
-      const stalePath = `${lockPath}.stale.${process.pid}.${randomBytes(4).toString('hex')}`;
-      try {
-        renameSync(lockPath, stalePath);
-      } catch {
-        continue;
+    if (attempt < 2 && isStaleLock(info)) {
+      const outcome = tryReclaimStaleLock(lockPath, payload);
+      if (outcome.kind === 'acquired') return;
+      if (outcome.kind === 'retry') continue;
+      if (outcome.kind === 'unsafe') {
+        throw new ConfigError(
+          loc(
+            locale,
+            `拒绝经由符号链接或非普通文件锁路径访问: ${lockPath}`,
+            `Refused unsafe symlink or non-regular lock file at ${lockPath}`,
+          ),
+        );
       }
-      const moved = inspectLockFile(stalePath);
-      if (isStaleLock(moved)) {
-        rmSync(stalePath, { force: true });
-        continue;
-      }
-      try {
-        renameSync(stalePath, lockPath);
-      } catch {
-        // ignore restore race
-      }
-      const liveHint = moved.pid !== null ? ` (pid=${String(moved.pid)})` : '';
+      const liveHint =
+        outcome.pid !== null ? ` (pid=${String(outcome.pid)})` : '';
       throw lockConflictError(lockPath, liveHint, locale);
     }
     const ownerHint = info.pid !== null ? ` (pid=${String(info.pid)})` : '';
@@ -233,7 +318,7 @@ const acquireLock = (
 
 /**
  * 在状态文件同目录加排他锁 (${stateFile}.lock), 防止多进程并发改写状态与交付包。
- * 先写齐元数据再原子链接落锁, 回收陈旧死锁时经重命名归属校验防误删活锁。
+ * 先写齐元数据再原子链接落锁, 回收陈旧死锁时经独立 `.reclaim` 排他串行化并用 `linkSync` 防误覆写活锁。
  */
 export const withStateLock = <T>(
   stateFile: string,
@@ -248,9 +333,6 @@ export const withStateLock = <T>(
   try {
     return fn();
   } finally {
-    const cur = inspectLockFile(lockPath);
-    if (!cur.unsafe && cur.token === token) {
-      rmSync(lockPath, { force: true });
-    }
+    releaseOwnedLockFile(lockPath, token);
   }
 };
