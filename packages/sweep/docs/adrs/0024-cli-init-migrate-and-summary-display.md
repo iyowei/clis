@@ -76,3 +76,8 @@
 - 被局部取代的历史向导决策: [ADR 0004](0004-config-initialization-wizard.md);
 - 配置 v2 与无损迁移规格: [ADR 0022](0022-config-v2-presets-and-rules.md);
 - CLI 视觉与命令面设计: [命令面与输出](../../../sweep-cli/docs/designs/cli-surface.md)。
+
+## 演进注记 (2026-12-04)
+
+- **POSIX `$XDG_CONFIG_HOME` 与备份名泛化**: `init` / `migrate` 默认路径解析在 POSIX 上支持绝对路径 `$XDG_CONFIG_HOME/sweep/config.json` (缺省回退 `~/.config/sweep/config.json`); 写前备份文件名泛化为 `<源文件名>.YYYYMMDD_HHMMSS.modified` (不再写死 `config.json` 前缀), 兼容任意自定义 `--config` / `SWEEP_CONFIG` 文件名。
+- **原生双语与 `SIGINT` 契约**: 随后在 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md) 中补齐 `@iyowei/sweep` 源头原生中英双语 (`SweepLocale`) 与 `SIGINT` 分流契约: `sweep` 扫描/清理阶段 `SIGINT` 退出 `130` (`--json` 下向 `stderr` 输出 `CANCELLED`), 而 `init` / `migrate` 交互放弃写入安静退出 `0`。

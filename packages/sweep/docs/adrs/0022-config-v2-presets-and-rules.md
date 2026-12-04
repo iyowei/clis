@@ -89,3 +89,8 @@
 - 三端回收站实现与不降级铁律: [ADR 0023](0023-zero-dep-cross-platform-trash.md);
 - 自动 `init` / `migrate` 与展示模板: [ADR 0024](0024-cli-init-migrate-and-summary-display.md);
 - 历史配置与安全闸设计: [配置与初始化](../designs/config-and-initialization.md) / [删除安全闸](../designs/deletion-guard.md)。
+
+## 演进注记 (2026-12-04)
+
+- **POSIX XDG 配置目录优先**: 默认配置路径解析在 POSIX 上已支持 `$XDG_CONFIG_HOME` (仅接受绝对路径, 存在时取 `$XDG_CONFIG_HOME/sweep/config.json`, 缺省回退 `~/.config/sweep/config.json`); 旧配置探测路径同步对齐 `$XDG_CONFIG_HOME/sweep-node-modules/config.json`。
+- **备份文件名泛化**: 迁移与覆写备份文件名已泛化为 `<源文件名>.YYYYMMDD_HHMMSS.modified` (自定义 `--config` 或 `SWEEP_CONFIG` 指向非 `config.json` 文件名时按真实源文件名生成, 同秒冲突追加递增序号 `.1` / `.2`), 并通过独占写入 (`wx`) 防止符号链接覆盖。

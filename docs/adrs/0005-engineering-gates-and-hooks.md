@@ -70,3 +70,7 @@
 
 - 依赖与构建策略见 [ADR 0003](../../packages/sweep/docs/adrs/0003-zero-runtime-deps.md)。
 - 门禁的具体操作细节以仓库根的 `lefthook.yml`、`.oxlintrc.json`、`.prettierrc`、`.editorconfig` 为准, 本文不重复。
+
+## 演进注记 (2026-12-04)
+
+- 随 [ADR 0030](0030-cli-updater-single-bundle-and-explicit-boundaries.md) 落地, 通用研发技能 (`.agents/skills`) 与跨语言转写验收套件 (`conformance`) 已外迁出本仓; `scripts/ci.ts` 的并行验证组同步纳入 `lint:tools` (`tools.manifest.json` 与 12 份安装器单源校验) 与 `lint:c` (`packages/fan/native/` C11 格式化与 Clang 静态分析), CI 精简为 `verify` / `verify-windows` / `verify-macos` 三路并发门禁, `pre-commit` 另增加 C11 `clang-format` 增量重暂存。

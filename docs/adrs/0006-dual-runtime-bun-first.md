@@ -68,3 +68,7 @@
 
 - 安装形态与运行时要求被本文修订的地方见 [ADR 0003](../../packages/sweep/docs/adrs/0003-zero-runtime-deps.md); npm 分发形态 (编译产物与入口) 见 [ADR 0009](0009-npm-distribution-form.md)。
 - 性能手册见 [扫描与体积](../../packages/sweep/docs/designs/scan-and-size.md); 代码结构与运行时基座见 [设计总纲](../../packages/sweep/docs/designs/sweep-design.md)。
+
+## 演进注记 (2026-12-04)
+
+- 随 [ADR 0030](0030-cli-updater-single-bundle-and-explicit-boundaries.md) 与 [工具清单与启动器单源流水线](../designs/tool-registry-and-launcher-pipeline.md) 落地, 五个 CLI 的多端包内启动器 (`bin/*`) 收口为单一生成器产出 (继续保持 `bun` 优先、`node >= 22.18.0` 回退的双运行时基线); 一键安装器 (`install.sh` / `install.ps1`) 生成的独立版垫片在安装期写入 `PINNED_RUNTIME` / `CLIS_PINNED_RUNTIME` 以跳过热路径版本探测子进程, 运行时被移除时自动回退动态探测; 同时跨语言转写验收 (`conformance`) 已外迁出本仓, 双运行时等价性由各包与根 `scripts/` 的双载体 e2e 测试及 `lint:cli` / `smoke:install` 持续守门。

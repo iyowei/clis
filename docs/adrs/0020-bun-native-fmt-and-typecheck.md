@@ -77,3 +77,7 @@
 - 分层门禁框架与 lefthook 守卫见 [ADR 0005](0005-engineering-gates-and-hooks.md) (本文修订其第 2、3 条的工具实现, 保留其分层框架决策)。
 - 双运行时约束与 Bun 优先策略见 [ADR 0006](0006-dual-runtime-bun-first.md)。
 - 日常命令与钩子用法见 [开发指南](../development.md) 与 [CONTRIBUTING](../../CONTRIBUTING.md)。
+
+## 演进注记 (2026-12-04)
+
+- 随 [ADR 0030](0030-cli-updater-single-bundle-and-explicit-boundaries.md) 落地, 通用研发技能目录 (`.agents/skills`) 与对应独立工作流 `skills.yml` 已外迁出本仓; 面向 `@iyowei/fan` 原生 C11 助手 (`packages/fan/native/`), 仓内工具链在 `bun fmt` / `bun check` / `oxlint` 之外新增 `lint:c` / `format:c` (`clang-format` 与 `clang --analyze`), 分别挂接 `pre-commit` 与 `verify-macos` 门禁。

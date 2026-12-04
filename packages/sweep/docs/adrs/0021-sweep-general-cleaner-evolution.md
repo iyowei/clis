@@ -62,3 +62,8 @@
 - 演进前历史定位: [ADR 0001](0001-workspace-level-cleaner.md) / [ADR 0002](0002-fixed-config-and-preview-execution.md);
 - 配套配置、回收站与交互决策: [ADR 0022](0022-config-v2-presets-and-rules.md) / [ADR 0023](0023-zero-dep-cross-platform-trash.md) / [ADR 0024](0024-cli-init-migrate-and-summary-display.md);
 - 仓级双包与分层规范: [ADR 0010](../../../../docs/adrs/0010-dual-package-monorepo.md) / [ADR 0019](../../../../docs/adrs/0019-two-tier-package-owned-docs.md)。
+
+## 演进注记 (2026-12-04)
+
+- **解除 `private` 公开首发 (2026-12-01)**: `@iyowei/sweep` 与 `@iyowei/sweep-cli` 已移除 `"private": true` 完成公共 npm 发布并纳入 OIDC 自动发版链。
+- **跨语言转写契约套件外迁 (2026-12-04)**: 随 [ADR 0030](../../../../docs/adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md) 落地, 原 `conformance` 跨语言验收套件已整体外迁出本仓, `@iyowei/sweep` 与 `@iyowei/sweep-cli` 的契约回归由包内单测、双载体 e2e 测试及 `lint:cli` / `smoke:install` 持续守门。

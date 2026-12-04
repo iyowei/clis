@@ -113,3 +113,8 @@
 - 三类包判定与依赖方向红线见 [包分类与发布协议](../designs/package-classification.md) 与 [依赖方向纪律](../designs/dependency-direction.md);
 - 仓内私有共享库契约见 [@iyowei/cli-i18n README](../../packages/cli-i18n/README.md)、[@iyowei/cli-tty README](../../packages/cli-tty/README.md) 与 [@iyowei/cli-updater ADR 0027](../../packages/cli-updater/docs/adrs/0027-cli-updater-inline-isolated-engine.md);
 - 其余相关产品 ADR (含 `wake` `ADR 0025` 与 `fan` `ADR 0026`) 索引见 [wake 文档入口](../../packages/wake/docs/README.md) 与 [fan 文档入口](../../packages/fan/docs/README.md)。
+
+## 演进注记 (2026-12-04)
+
+- 随 [ADR 0031](0031-native-library-locale-and-sigint-contract.md) 落地, 跨 CLI 公共契约新增两项物理约束: ① 全部 API 主包在源头支持原生双语 (`*Locale`), 取代 CLI 层对异常文本的正则反译, 并由 `lint:cli` 对 `--lang en` 与 `--lang en --json` 强制零 CJK 字符校验; ② 明确跨 CLI `SIGINT` 分流契约, 任务或生成向导中断 (`create-clis`、`codd wizard`、`sweep` 扫描/清理 `SIGINT`、`wake` 探测/等待上线) 统一退 `130` (`--json` 下向 `stderr` 输出 `{ ok: false, error: { code: "CANCELLED", message } }`), 而流式监听命令 (如 `fan status -w`) 与仅放弃写入的交互确认 (`sweep init` / `migrate` / `wake init` / `uninstall`) 安静退 `0`。
+- `packages/create-clis` 随跨语言转写契约套件外迁同步收敛为 `core` 与 `standard` 两档 (移除 `full` 档)。

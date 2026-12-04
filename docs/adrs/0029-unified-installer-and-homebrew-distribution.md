@@ -69,3 +69,8 @@
 - 仓库级设计专篇: [跨平台统一安装器](../designs/unified-installer.md)、[Homebrew Tap 分发管线](../designs/homebrew-tap-pipeline.md)、[模板快照机制](../designs/scaffold-template-snapshot.md)
 - 前置与协同 ADR: [ADR 0006](0006-dual-runtime-bun-first.md)、[ADR 0007](../../packages/sweep/docs/adrs/0007-platform-portability.md)、[ADR 0009](0009-npm-distribution-form.md)、[ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md)、[ADR 0027](../../packages/cli-updater/docs/adrs/0027-cli-updater-inline-isolated-engine.md)
 - 发布实操手册: [npm 发布与新包首发操作指南](../releasing.md)
+
+## 演进注记 (2026-12-04)
+
+- 随 [ADR 0030](0030-cli-updater-single-bundle-and-explicit-boundaries.md) 与 [工具清单与启动器单源流水线](../designs/tool-registry-and-launcher-pipeline.md) 落地, 全部工具的元数据统一收归 [tools.manifest.json](../../tools.manifest.json), 由 `scripts/sync-tools.ts` (`lint:tools`) 单源同步根安装器 19 处受管区块与 10 份包级包装脚本 (其中 `packages/fan-cli/install.ps1` 收敛为 9 行零外网拒装脚本), 同时为 Homebrew `HOMEBREW_TOOL_CATALOG` 与 `scripts/install.test.ts` 供数; 一键安装器生成的 POSIX/Windows 独立版垫片另在安装期钉死可用运行时绝对路径 (`PINNED_RUNTIME` / `CLIS_PINNED_RUNTIME`), 热路径免子进程探测直接 `exec`, 缺失时透明回退动态探测。
+- 随 [ADR 0032](0032-os-restricted-publishing-and-win32-delayed-uninstall.md) 落地, 仅限 macOS 的 `@iyowei/fan` 与 `@iyowei/fan-cli` 在 `package.json` 声明 `"os": ["darwin"]` 并由 `smoke:install` 反向验真 `EBADPLATFORM` 拒装; Windows 独立安装版自卸载接入脱离 Job Object 的隐藏 PowerShell 延迟清理机制 (`scheduledRemovalPaths` / `CLIS_CLEANUP_*` / `ReparsePoint` 守卫), 且 `install.ps1 -Uninstall` 改为由 `$unRt.ActiveRuntime` 直调 CLI 卸载逻辑绕开 `.cmd` 自删报错。
