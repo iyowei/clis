@@ -67,7 +67,8 @@ export function sha256FileSafe(
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
 function collectRawStateChain(statePath: string): string[] {
-  const splitParts = (tail: string): string[] => tail.split(/[\\/]+/);
+  const splitParts = (tail: string): string[] =>
+    tail.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/);
   let prefix: string;
   let segments: string[];
   if (isAbsolute(statePath)) {
@@ -109,7 +110,13 @@ export function assertNoSymlinkPath(
 ): void {
   const absLeaf = resolve(statePath);
   for (const segment of collectRawStateChain(statePath)) {
-    if (MACOS_SYS_ROOT_LINKS.has(segment)) continue;
+    if (
+      segment !== absLeaf &&
+      process.platform === 'darwin' &&
+      MACOS_SYS_ROOT_LINKS.has(segment)
+    ) {
+      continue;
+    }
     let st;
     try {
       st = lstatSync(segment);

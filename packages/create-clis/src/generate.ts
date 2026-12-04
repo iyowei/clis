@@ -21,7 +21,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  isAbsolute,
+  join,
+  parse,
+  posix,
+  resolve,
+  win32,
+} from 'node:path';
 
 import type { Locale } from '@iyowei/cli-i18n';
 import type * as Prettier from 'prettier';
@@ -76,32 +84,81 @@ export interface GenerateResult {
  */
 export class TargetRejectedError extends Error {}
 
-/** 目标目录可用性: 不存在即通过; 已存在且非空或非目录即拒绝 (无 --force, 覆盖风险远大于便利) */
+const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+
+function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): void {
+  const isWin = process.platform === 'win32';
+  const pathMod = isWin ? win32 : posix;
+  const rawAbs = isAbsolute(targetDir)
+    ? targetDir
+    : `${resolve('.').replace(/[/\\]+$/, '')}${isWin ? '\\' : '/'}${targetDir}`;
+  const trimmed =
+    rawAbs.replace(isWin ? /[\\/]+$/ : /\/+$/, '') || parse(rawAbs).root;
+  const { root } = pathMod.parse(trimmed);
+  const parts = trimmed
+    .slice(root.length)
+    .split(isWin ? /[\\/]+/ : /\/+/)
+    .filter(Boolean);
+  let cur = root;
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (part === '.') continue;
+    if (part === '..') {
+      cur = pathMod.dirname(cur);
+      continue;
+    }
+    cur = isWin ? win32.join(cur, part) : posix.join(cur, part);
+    if (!seen.has(cur)) {
+      seen.add(cur);
+      chain.push(cur);
+    }
+  }
+  const leaf = cur;
+  for (const seg of chain) {
+    const isLeaf = seg === leaf;
+    if (
+      !isLeaf &&
+      process.platform === 'darwin' &&
+      MACOS_SYS_ROOT_LINKS.has(seg)
+    ) {
+      continue;
+    }
+    try {
+      if (lstatSync(seg).isSymbolicLink()) {
+        throw new TargetRejectedError(
+          locale === 'en'
+            ? `Target path contains a symlink (refused to follow symlink): ${seg}`
+            : `目标路径包含符号链接 (拒绝穿透符号链接写入): ${seg}`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof TargetRejectedError) throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      throw err;
+    }
+  }
+}
+
+/** 目标目录可用性: 不存在即通过; 已存在且非空、非目录或含符号链接祖先/叶节点即拒绝 (无 --force, 覆盖风险远大于便利) */
 export function assertTargetAvailable(
   targetDir: string,
   locale: Locale = 'zh',
 ): void {
-  try {
-    if (lstatSync(targetDir).isSymbolicLink()) {
-      throw new TargetRejectedError(
-        locale === 'en'
-          ? `Target path is a symlink (refused to follow symlink): ${targetDir}`
-          : `目标路径为符号链接 (拒绝穿透符号链接写入): ${targetDir}`,
-      );
-    }
-  } catch (err) {
-    if (err instanceof TargetRejectedError) throw err;
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-  }
-  if (!existsSync(targetDir)) return;
-  if (!statSync(targetDir).isDirectory()) {
+  assertTargetNoSymlinkChain(targetDir, locale);
+  const normalizedTarget =
+    targetDir.replace(process.platform === 'win32' ? /[\\/]+$/ : /\/+$/, '') ||
+    targetDir;
+  if (!existsSync(normalizedTarget)) return;
+  if (!statSync(normalizedTarget).isDirectory()) {
     throw new TargetRejectedError(
       locale === 'en'
         ? `Target path already exists and is not a directory: ${targetDir}`
         : `目标路径已存在且不是目录: ${targetDir}`,
     );
   }
-  if (readdirSync(targetDir).length > 0) {
+  if (readdirSync(normalizedTarget).length > 0) {
     throw new TargetRejectedError(
       locale === 'en'
         ? `Target directory already exists and is not empty: ${targetDir} (existing directories are never overwritten; choose another path or empty it first)`

@@ -26,17 +26,19 @@ import { ConfigError } from '@iyowei/codd';
 
 import { ct } from './i18n.ts';
 
-const WIN_DRIVE_PREFIX_RE = /^[A-Za-z]:[\\/]/;
 const WIN_DRIVE_REL_RE = /^[A-Za-z]:(?![\\/])/;
 const WIN_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
-const WIN_UNC_BACKSLASH_RE = /^\\\\[^\\/]+\\[^\\/]+/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
 export const assertSafeManifestSavePath = (
   workDir: string,
   saveFile: string,
 ): void => {
-  if (WIN_DRIVE_REL_RE.test(saveFile) || WIN_DEVICE_PREFIX_RE.test(saveFile)) {
+  const isWin = process.platform === 'win32';
+  if (
+    WIN_DEVICE_PREFIX_RE.test(saveFile) ||
+    (isWin && WIN_DRIVE_REL_RE.test(saveFile))
+  ) {
     throw new ConfigError(
       ct(
         `拒绝使用不安全的盘符相对或设备路径写入清单: ${saveFile}`,
@@ -44,21 +46,17 @@ export const assertSafeManifestSavePath = (
       ),
     );
   }
-  const workDrive = /^([A-Za-z]:)/.exec(workDir)?.[1];
-  const relWinRoot = win32.parse(saveFile).root;
+  const workDrive = isWin ? /^([A-Za-z]:)/.exec(workDir)?.[1] : undefined;
+  const relWinRoot = isWin ? win32.parse(saveFile).root : '';
   let raw: string;
   if (workDrive !== undefined && (relWinRoot === '/' || relWinRoot === '\\')) {
     raw = `${workDrive}${saveFile}`;
-  } else if (isAbsolute(saveFile) || /^[A-Za-z]:/.test(saveFile)) {
+  } else if (isAbsolute(saveFile) || (isWin && /^[A-Za-z]:/.test(saveFile))) {
     raw = saveFile;
   } else {
     raw = `${workDir.replace(/[/\\]+$/, '') || sep}${sep}${saveFile}`;
   }
-  // 真实 FS 路径风味以当前内核平台为准, 仅兼容显式 Win32 盘符/反斜杠 UNC (绝不在 POSIX 把 // 或 \ 误切为 Win32)
-  const isWin =
-    process.platform === 'win32' ||
-    WIN_DRIVE_PREFIX_RE.test(raw) ||
-    WIN_UNC_BACKSLASH_RE.test(raw);
+  // 真实 FS 路径风味严格绑定内核平台, 绝不在 POSIX 上按 C:/ 盘符启发式切入 Win32 绕过 ./C: 软链
   const pathMod = isWin ? win32 : posix;
   const parseInput = isWin ? raw.replaceAll('/', '\\') : raw;
   const { root } = pathMod.parse(parseInput);

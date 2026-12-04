@@ -83,18 +83,24 @@ describe('codd 状态目录软链守卫加固', () => {
     }
   });
 
-  test('R6-B05 / R7-B01: Win32 跨盘符根相对路径 (含三斜杠 ///) 锚定 workDir 盘符防跨盘绕过', () => {
-    expect(joinRawUncollapsed('D:\\proj', '\\evil-link\\out')).toBe(
+  test('R6-B05 / R7-B01 / R8-B02: Win32 跨盘锚定仅在 win32 生效, POSIX 保留 ./C: 为相对段不丢弃 workDir', () => {
+    expect(joinRawUncollapsed('D:\\proj', '\\evil-link\\out', 'win32')).toBe(
       'D:\\evil-link\\out',
     );
-    expect(joinRawUncollapsed('D:\\proj', '/evil-link/out')).toBe(
+    expect(joinRawUncollapsed('D:\\proj', '/evil-link/out', 'win32')).toBe(
       'D:/evil-link/out',
     );
-    expect(joinRawUncollapsed('D:\\proj', '///evil-link/out')).toBe(
+    expect(joinRawUncollapsed('D:\\proj', '///evil-link/out', 'win32')).toBe(
       'D:///evil-link/out',
     );
-    expect(joinRawUncollapsed('D:\\proj', '\\\\\\evil-link\\out')).toBe(
-      'D:\\\\\\evil-link\\out',
+    expect(
+      joinRawUncollapsed('D:\\proj', '\\\\\\evil-link\\out', 'win32'),
+    ).toBe('D:\\\\\\evil-link\\out');
+    expect(joinRawUncollapsed('/work/proj', 'C:/link/out', 'darwin')).toBe(
+      '/work/proj/C:/link/out',
+    );
+    expect(joinRawUncollapsed('/work/proj', 'C:/link/out', 'linux')).toBe(
+      '/work/proj/C:/link/out',
     );
   });
 });

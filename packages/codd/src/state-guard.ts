@@ -2,15 +2,7 @@
  * 状态目录与敏感文件祖先链符号链接守卫 (防止经符号链接重定向覆盖任意系统文件或泄露凭据)。
  */
 import { lstatSync, readFileSync, statSync } from 'node:fs';
-import {
-  dirname,
-  isAbsolute,
-  parse,
-  posix,
-  resolve,
-  sep,
-  win32,
-} from 'node:path';
+import { dirname, isAbsolute, parse, posix, resolve, win32 } from 'node:path';
 
 import { type CoddLocale, loc } from './locale.ts';
 import { ConfigError } from './types.ts';
@@ -154,16 +146,29 @@ export function assertSafeStateFile(
 
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
-/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`, 且在 Win32 为单/多斜杠非 UNC 根相对路径绑定 base 盘符) */
-export const joinRawUncollapsed = (base: string, rel: string): string => {
-  const baseDrive = /^([A-Za-z]:)/.exec(base)?.[1];
-  const relWinRoot = win32.parse(rel).root;
-  if (baseDrive !== undefined && (relWinRoot === '/' || relWinRoot === '\\')) {
-    return `${baseDrive}${rel}`;
+/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`, 且仅在 Win32 按盘符语义锚定根相对路径, POSIX 保留 `./C:` 为相对段) */
+export const joinRawUncollapsed = (
+  base: string,
+  rel: string,
+  platform: NodeJS.Platform = process.platform,
+): string => {
+  const isWin = platform === 'win32';
+  if (isWin) {
+    const baseDrive = /^([A-Za-z]:)/.exec(base)?.[1];
+    const relWinRoot = win32.parse(rel).root;
+    if (
+      baseDrive !== undefined &&
+      (relWinRoot === '/' || relWinRoot === '\\')
+    ) {
+      return `${baseDrive}${rel}`;
+    }
+    if (win32.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;
+    const trimmedBase = base.replace(/[/\\]+$/, '');
+    return trimmedBase === '' ? `\\${rel}` : `${trimmedBase}\\${rel}`;
   }
-  if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;
-  const trimmedBase = base.replace(/[/\\]+$/, '');
-  return trimmedBase === '' ? `${sep}${rel}` : `${trimmedBase}${sep}${rel}`;
+  if (posix.isAbsolute(rel)) return rel;
+  const trimmedBase = base.replace(/\/+$/, '');
+  return trimmedBase === '' ? `/${rel}` : `${trimmedBase}/${rel}`;
 };
 
 /** 安全读取 JSON 清单普通文件 (拦截 FIFO/目录/超大文件防挂死与内存耗尽) */

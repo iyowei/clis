@@ -4,13 +4,15 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeTmpRoot } from '../../../scripts/lib/tmp-root.ts';
 import {
   type HookSpawnResult,
   type HookSpawner,
+  TargetRejectedError,
+  assertTargetAvailable,
   buildBatchInvocation,
   cleanInstallEnv,
   createGitInitHook,
@@ -346,5 +348,21 @@ describe('generateProject 独立 {{SCOPE}} 替换与全量占位零残留 (CREAT
         original: ORIGINAL,
       }),
     ).resolves.toEqual({ executed: [] });
+  });
+
+  test('NB-1: assertTargetAvailable 拒绝尾斜杠软链与祖先符号链接目录', () => {
+    if (process.platform === 'win32') return;
+    const root = makeTmpRoot('create-clis-sym-');
+    createdRoots.push(root);
+    const victim = join(root, 'victim');
+    const link = join(root, 'link');
+    mkdirSync(victim, { recursive: true });
+    symlinkSync(victim, link);
+    expect(() => assertTargetAvailable(`${link}/`, 'en')).toThrow(
+      TargetRejectedError,
+    );
+    expect(() => assertTargetAvailable(join(link, 'new-proj'), 'en')).toThrow(
+      TargetRejectedError,
+    );
   });
 });

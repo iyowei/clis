@@ -418,6 +418,17 @@ describe('@iyowei/fan 特权路径环境变量防绕过', () => {
           fans: { '0': { mode: 'auto' } },
         }),
       ).toThrow(/祖先目录|符号链接/);
+      // R8-B05: macOS/POSIX 含反斜杠目录名软链 (dir\link) 与叶节点 /tmp 不得绕过守卫
+      if (process.platform !== 'win32') {
+        const bsLink = join(dir, 'dir\\link');
+        symlinkSync(realRoot, bsLink);
+        expect(() => readPersistedState(join(bsLink, 'state.json'))).toThrow(
+          /祖先目录|符号链接/,
+        );
+      }
+      if (process.platform === 'darwin') {
+        expect(() => readPersistedState('/tmp')).toThrow(/符号链接/);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
