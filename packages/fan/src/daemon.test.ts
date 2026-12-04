@@ -190,6 +190,8 @@ describe('旧版 Python fan-daemon.py 无损迁移与原生安装/卸载沙箱',
     expect(installCall?.args[3]).toBe(daemonScriptPath);
 
     // 非 root 迁移前应触发一次 onBeforeElevate('migrate-legacy')
+    const fakeSudo = join(dir, 'fake-sudo');
+    writeFileSync(fakeSudo, '#!/bin/sh\n', 'utf8');
     const reasons: string[] = [];
     ensurePersistDaemon({
       platform: 'darwin',
@@ -199,7 +201,7 @@ describe('旧版 Python fan-daemon.py 无损迁移与原生安装/卸载沙箱',
       statePath,
       socketPath,
       geteuid: () => 501,
-      sudoBin: '/usr/bin/sudo',
+      sudoBin: fakeSudo,
       launchctlBin: '/bin/launchctl',
       probeIpc: () => false,
       onBeforeElevate: (r) => reasons.push(r),

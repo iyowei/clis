@@ -319,13 +319,9 @@ export function createMacOsFanStateStore(
         mkdirSync(dirname(statePath), { recursive: true, mode: 0o755 });
         const tmp = `${statePath}.tmp.${String(process.pid)}.${randomBytes(6).toString('hex')}`;
         try {
-          writeFileSync(tmp, serialized, {
-            encoding: 'utf8',
-            flag: 'wx',
-            mode: 0o644,
-          });
-          const fd = openSync(tmp, 'r');
+          const fd = openSync(tmp, 'wx', 0o644);
           try {
+            writeFileSync(fd, serialized, 'utf8');
             fsyncSync(fd);
           } finally {
             closeSync(fd);
