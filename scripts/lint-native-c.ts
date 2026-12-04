@@ -88,7 +88,7 @@ export interface ResolvedTool {
   prefixArgs: string[];
 }
 
-/** 定位系统或 Xcode CLT 提供的 clang / clang-format 可执行文件 (macOS 优先走 xcrun 以自动注入 SDKROOT) */
+/** 定位系统或 Xcode CLT 提供的 clang / clang-format 真实可执行路径 (一次性解析 SDKROOT, 避免逐文件走 xcrun 代理冷启动) */
 export function resolveClangTool(
   tool: 'clang' | 'clang-format',
   platform: NodeJS.Platform = process.platform,
@@ -97,19 +97,34 @@ export function resolveClangTool(
     const xc = spawnSync('xcrun', ['--find', tool], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 10_000,
+      timeout: 20_000,
     });
     if (xc.status === 0) {
       const found = xc.stdout.trim();
       if (found !== '' && existsSync(found)) {
-        return { command: 'xcrun', prefixArgs: [tool] };
+        if (tool === 'clang') {
+          const sdk = spawnSync('xcrun', ['--show-sdk-path'], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+            timeout: 20_000,
+          });
+          const sdkPath = sdk.status === 0 ? sdk.stdout.trim() : '';
+          return {
+            command: found,
+            prefixArgs:
+              sdkPath !== '' && existsSync(sdkPath)
+                ? ['-isysroot', sdkPath]
+                : [],
+          };
+        }
+        return { command: found, prefixArgs: [] };
       }
     }
   }
   const probe = spawnSync(tool, ['--version'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 10_000,
+    timeout: 20_000,
   });
   return probe.status === 0 ? { command: tool, prefixArgs: [] } : null;
 }
@@ -178,7 +193,7 @@ function runAnalyzeStep(
         cwd: repoRoot,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 30_000,
+        timeout: 60_000,
       },
     );
     const output = [res.stdout.trim(), res.stderr.trim()]

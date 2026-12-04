@@ -83,6 +83,6 @@ describe('scripts/lint-native-c.ts', () => {
       expect(res.ok, res.messages.join('\n')).toBe(true);
       expect(res.skipped).toBe(false);
     },
-    30_000,
+    120_000,
   );
 });
