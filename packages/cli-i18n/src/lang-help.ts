@@ -60,12 +60,8 @@ export function formatLangHelp(options: {
   const badge = s.badge(`${HELP_BAR_BLOCK} ${safeBin.toUpperCase()} LANG `);
   const { bold, dim, section, token: cyan } = s;
 
-  const compactPrecedenceCfg = (): string => {
-    const prefixCols = displayWidth(
-      `--lang > ${options.envVarName} > CLIS_LANG > `,
-    );
-    const suffixCols = locale === 'zh' ? 7 : 5;
-    if (4 + prefixCols + displayWidth(safeCfg) + suffixCols <= 80) {
+  const compactCfgForBudget = (maxCfgCols: number): string => {
+    if (displayWidth(safeCfg) <= maxCfgCols) {
       return safeCfg;
     }
     const isWinPath = safeCfg.includes('\\');
@@ -77,20 +73,41 @@ export function formatLangHelp(options: {
     const compactEnv = isWinPath
       ? `%APPDATA%\\${tail}`
       : `$XDG_CONFIG_HOME/${tail}`;
-    if (4 + prefixCols + displayWidth(compactEnv) + suffixCols <= 80) {
+    if (displayWidth(compactEnv) <= maxCfgCols) {
       return compactEnv;
     }
     const compactTail = `...${sep}${tail}`;
-    if (4 + prefixCols + displayWidth(compactTail) + suffixCols <= 80) {
+    if (displayWidth(compactTail) <= maxCfgCols) {
       return compactTail;
     }
     return `...${sep}${base}`;
   };
-  const precedenceCfg = compactPrecedenceCfg();
+  const precedencePrefix = `--lang > ${options.envVarName} > CLIS_LANG > `;
+  const suffixCols = locale === 'zh' ? 7 : 5;
+  const singleLineBudget = 80 - 4 - displayWidth(precedencePrefix) - suffixCols;
+  const singleLineCfg = compactCfgForBudget(singleLineBudget);
+  const wrapPrecedence =
+    4 +
+      displayWidth(precedencePrefix) +
+      displayWidth(singleLineCfg) +
+      suffixCols >
+    80;
+  const wrappedCfg = wrapPrecedence
+    ? compactCfgForBudget(80 - 6 - suffixCols)
+    : singleLineCfg;
+  const precedenceLines = (osLabel: string): string[] =>
+    wrapPrecedence
+      ? [
+          `    ${cyan('--lang')} > ${cyan(options.envVarName)} > ${cyan('CLIS_LANG')}`,
+          `    > ${dim(wrappedCfg)} > ${dim(osLabel)}`,
+        ]
+      : [
+          `    ${cyan('--lang')} > ${cyan(options.envVarName)} > ${cyan('CLIS_LANG')} > ${dim(wrappedCfg)} > ${dim(osLabel)}`,
+        ];
+
   const cmdDefault = `${safeBin} lang`;
   const cmdSet = `${safeBin} lang <system|en|zh>`;
-  const baseLefts = [
-    cmdDefault,
+  const nonCmdLefts = [
     'system',
     'en',
     'zh',
@@ -98,14 +115,27 @@ export function formatLangHelp(options: {
     '-h, --help',
     ...(options.supportsJson === true ? ['--json'] : []),
   ];
-  const wideDescCol = computeHelpDescColumn([...baseLefts, cmdSet]);
   const maxRightCols = locale === 'zh' ? 38 : 42;
-  const wrapCmdSet = 4 + wideDescCol + maxRightCols > 80;
-  const descCol = wrapCmdSet
-    ? Math.min(34, computeHelpDescColumn(baseLefts))
-    : wideDescCol;
+  const defaultDescCol = computeHelpDescColumn([...nonCmdLefts, cmdDefault]);
+  const wideDescCol = computeHelpDescColumn([
+    ...nonCmdLefts,
+    cmdDefault,
+    cmdSet,
+  ]);
+  const wrapCmdDefault = 4 + defaultDescCol + maxRightCols > 80;
+  const wrapCmdSet = wrapCmdDefault || 4 + wideDescCol + maxRightCols > 80;
+  let descCol = wideDescCol;
+  if (wrapCmdDefault) {
+    descCol = computeHelpDescColumn(nonCmdLefts);
+  } else if (wrapCmdSet) {
+    descCol = Math.min(34, defaultDescCol);
+  }
   const row = (styledLeft: string, plainLeft: string, desc: string): string =>
     alignHelpRow(styledLeft, plainLeft, desc, descCol);
+  const cmdDefaultRow = (desc: string): string =>
+    wrapCmdDefault
+      ? `    ${bold(cmdDefault)}\n${' '.repeat(4 + descCol)}${dim(desc)}`
+      : row(bold(cmdDefault), cmdDefault, dim(desc));
   const cmdSetRow = (desc: string): string =>
     wrapCmdSet
       ? `    ${bold(cmdDefault)} ${cyan('<system|en|zh>')}\n${' '.repeat(4 + descCol)}${dim(desc)}`
@@ -127,14 +157,22 @@ export function formatLangHelp(options: {
   });
 
   if (zh) {
+    const zhSubtitle = `查看或切换 ${safeBin} 显示语言 (独立保存, 默认跟随系统)。`;
+    const zhSubtitleLines =
+      2 + displayWidth(zhSubtitle) <= 80
+        ? [`  ${dim(zhSubtitle)}`]
+        : [
+            `  ${dim(`查看或切换 ${safeBin} 显示语言`)}`,
+            `  ${dim('(独立保存, 默认跟随系统)。')}`,
+          ];
     return [
       '',
       `  ${badge}  ${bold('界面语言设置')}`,
-      `  ${dim(`查看或切换 ${safeBin} 显示语言 (独立保存, 默认跟随系统)。`)}`,
+      ...zhSubtitleLines,
       `  ${rule}`,
       '',
       `  ${section('用法')}`,
-      row(bold(cmdDefault), cmdDefault, dim('查看当前生效语言与配置来源')),
+      cmdDefaultRow('查看当前生效语言与配置来源'),
       cmdSetRow('保存该工具的默认显示语言'),
       '',
       `  ${section('可选值')}`,
@@ -154,24 +192,28 @@ export function formatLangHelp(options: {
       row(cyan('-h, --help'), '-h, --help', dim('显示本帮助')),
       '',
       `  ${section('优先级')}`,
-      `    ${cyan('--lang')} > ${cyan(options.envVarName)} > ${cyan('CLIS_LANG')} > ${dim(precedenceCfg)} > ${dim('系统')}`,
+      ...precedenceLines('系统'),
       '',
       ...exitAndDocs,
     ].join('\n');
   }
 
+  const enSubtitle = `Inspect or set display language for ${safeBin} (saved per tool).`;
+  const enSubtitleLines =
+    2 + displayWidth(enSubtitle) <= 80
+      ? [`  ${dim(enSubtitle)}`]
+      : [
+          `  ${dim(`Inspect or set display language for ${safeBin}`)}`,
+          `  ${dim('(saved per tool).')}`,
+        ];
   return [
     '',
     `  ${badge}  ${bold('Display Language')}`,
-    `  ${dim(`Inspect or set display language for ${safeBin} (saved per tool).`)}`,
+    ...enSubtitleLines,
     `  ${rule}`,
     '',
     `  ${section('Usage')}`,
-    row(
-      bold(cmdDefault),
-      cmdDefault,
-      dim('Show active language and preference source'),
-    ),
+    cmdDefaultRow('Show active language and preference source'),
     cmdSetRow('Save persistent language preference'),
     '',
     `  ${section('Values')}`,
@@ -191,7 +233,7 @@ export function formatLangHelp(options: {
     row(cyan('-h, --help'), '-h, --help', dim('Show this help')),
     '',
     `  ${section('Precedence')}`,
-    `    ${cyan('--lang')} > ${cyan(options.envVarName)} > ${cyan('CLIS_LANG')} > ${dim(precedenceCfg)} > ${dim('OS')}`,
+    ...precedenceLines('OS'),
     '',
     ...exitAndDocs,
   ].join('\n');

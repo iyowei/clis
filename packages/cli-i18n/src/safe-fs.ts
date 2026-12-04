@@ -113,6 +113,11 @@ export function assertSafeLangPath(filePath: string): void {
     );
   }
   const { chain, leaf } = collectRawChain(trimmed);
+  if (chain.length === 0 || !chain.includes(leaf)) {
+    throw new Error(
+      `Refused root or non-file language configuration path: "${filePath}"`,
+    );
+  }
   for (const segment of chain) {
     const isLeaf = segment === leaf;
     if (

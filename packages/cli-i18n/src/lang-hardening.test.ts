@@ -24,6 +24,7 @@ import {
   resolveWindowsRegExe,
 } from './detect.ts';
 import {
+  displayWidth,
   formatLangHelp,
   resolveLangConfigPath,
   resolveSafeHomeDir,
@@ -31,6 +32,7 @@ import {
   stripLangArgs,
   writePersistedLang,
 } from './index.ts';
+import { assertSafeLangPath } from './safe-fs.ts';
 
 const tmpDirs: string[] = [];
 
@@ -297,5 +299,29 @@ describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
       expect(() => writePersistedLang(linkPath, 'en')).toThrow(/symlink/i);
       expect(readFileSync(victim, 'utf8')).toBe('SECRET');
     }
+  });
+
+  test('R5-B07 / NB-02: 32 字符上限 binName 的 lang --help 中英全行 <= 80 列, 且根路径被 assertSafeLangPath 拦截', () => {
+    const bin32 = 'thirty-two-char-limit-tool-12345';
+    const env32 = 'THIRTY_TWO_CHAR_LIMIT_TOOL_12345_LANG';
+    for (const locale of ['en', 'zh'] as const) {
+      const help = formatLangHelp({
+        binName: bin32,
+        envVarName: env32,
+        configPath: `/home/u/.config/${bin32}/lang.json`,
+        locale,
+        homedir: '/home/u',
+        supportsJson: true,
+        docsUrl: `https://github.com/iyowei/clis/tree/main/packages/${bin32}-cli#readme`,
+      });
+      for (const line of help.split('\n')) {
+        if (/^\s+https?:\/\/\S+$/.test(line)) continue;
+        expect(displayWidth(line), `${locale}: ${line}`).toBeLessThanOrEqual(
+          80,
+        );
+      }
+    }
+    expect(() => assertSafeLangPath('/')).toThrow();
+    expect(() => assertSafeLangPath('/tmp/..')).toThrow();
   });
 });

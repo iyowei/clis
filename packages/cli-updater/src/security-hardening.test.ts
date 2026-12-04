@@ -7,6 +7,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { displayWidth } from '@iyowei/cli-i18n';
+
+import { formatUpdateHelp } from './args.ts';
 import {
   fetchWithoutHttpsDowngrade,
   isAllowedTarballUrl,
@@ -21,6 +24,7 @@ import {
   sanitizeStagingPackageJson,
 } from './standalone-marker.ts';
 import { fetchTarballMetadata } from './tarball.ts';
+import { formatUninstallHelp } from './uninstall-args.ts';
 import {
   computeStandaloneCleanupTargets,
   isSafeRemovableConfigDir,
@@ -382,5 +386,43 @@ describe('Windows 8.3 短路径与卸载目录边界加固 (R2-B08)', () => {
     expect(resolveEnvHomeDir({ USERPROFILE: 'relative\\dir' }, 'win32')).toBe(
       '',
     );
+  });
+});
+
+describe('R5 边界与 80 列帮助加固 (R5-B01 / R5-B07)', () => {
+  test('拦截正斜杠 Win32 设备前缀 //?/ 与 //./, 且 32 字符 binName 帮助行 <= 80 列', () => {
+    for (const prefix of ['//?/C:/Windows', '//./C:/Windows']) {
+      expect(
+        parseStandaloneInstallMarker(
+          JSON.stringify({
+            schemaVersion: 1,
+            method: 'script',
+            tool: 'sweep',
+            packageName: '@iyowei/sweep-cli',
+            dataDir: prefix,
+            appDir: `${prefix}/apps/sweep`,
+            runtimeDir: `${prefix}/runtime`,
+            binPath: `${prefix}/sweep.cmd`,
+          }),
+        ),
+      ).toBeNull();
+    }
+
+    const bin32 = 'thirty-two-char-limit-tool-12345';
+    const pkg32 = `@iyowei/${bin32}-cli`;
+    const docsUrl = `https://github.com/iyowei/clis/tree/main/packages/${bin32}-cli#readme`;
+    for (const locale of ['en', 'zh'] as const) {
+      for (const help of [
+        formatUpdateHelp(bin32, pkg32, false, locale, docsUrl),
+        formatUninstallHelp(bin32, pkg32, false, locale, { docsUrl }),
+      ]) {
+        for (const line of help.split('\n')) {
+          if (/^\s+https?:\/\/\S+$/.test(line)) continue;
+          expect(displayWidth(line), `${locale}: ${line}`).toBeLessThanOrEqual(
+            80,
+          );
+        }
+      }
+    }
   });
 });

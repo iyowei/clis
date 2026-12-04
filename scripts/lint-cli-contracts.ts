@@ -163,6 +163,8 @@ function checkHelpOutput(
     const home = env.HOME;
     for (const line of res.stdout.split('\n')) {
       const normalized = home ? line.replaceAll(home, '~') : line;
+      // 独立 URL 行不可人工折行 (折行会破坏终端点击跳转), 豁免 80 列上限
+      if (/^\s+https?:\/\/\S+$/.test(normalized)) continue;
       const w = displayWidth(normalized);
       if (w > options.maxCols) {
         violations.push(

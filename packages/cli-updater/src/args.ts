@@ -11,6 +11,7 @@ import {
   alignHelpRow,
   computeHelpDescColumn,
   createHelpStyles,
+  displayWidth,
   formatExitAndDocsSection,
   parseLangPreference,
   t,
@@ -377,9 +378,17 @@ export function formatUpdateHelp(
     docsUrl: docsUrl !== undefined ? sanitizeText(docsUrl) : undefined,
   });
 
+  const badgePlain = `${HELP_BAR_BLOCK} ${safeBin.toUpperCase()} UPDATE `;
+  const titleLabel = zh ? '自更新工具' : 'Self-Update';
+  const headerSingle = `  ${badgePlain}  ${titleLabel} (${safePkg})`;
+  const headerLines =
+    displayWidth(headerSingle) <= 80
+      ? [`  ${badge}  ${bold(titleLabel)} ${dim(`(${safePkg})`)}`]
+      : [`  ${badge}  ${bold(titleLabel)}`, `  ${dim(`(${safePkg})`)}`];
+
   return [
     '',
-    `  ${badge}  ${bold(zh ? '自更新工具' : 'Self-Update')} ${dim(`(${safePkg})`)}`,
+    ...headerLines,
     `  ${dim(zh ? '自动识别安装源 (脚本 / Homebrew / bun / npm / pnpm / yarn / volta) 并升级。' : 'Auto-detects origin (script / Homebrew / bun / npm / pnpm / yarn / volta).')}`,
     `  ${dim(HELP_RULE)}`,
     '',

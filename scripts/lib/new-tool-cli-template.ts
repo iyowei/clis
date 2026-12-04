@@ -37,12 +37,15 @@ function renderHelpSnippet(spec: NewToolSpec): string {
     '0',
     '1',
   ]);
-  const title = isEn
-    ? \`  \${BIN} v\${version} - ${spec.descEn}\`
-    : \`  \${BIN} v\${version} - ${spec.descZh}\`;
+  const desc = isEn ? '${spec.descEn}' : '${spec.descZh}';
+  const singleTitle = \`  \${BIN} v\${version} - \${desc}\`;
+  const headerLines =
+    displayWidth(singleTitle) <= 80
+      ? [singleTitle]
+      : [\`  \${BIN} v\${version}\`, \`  \${s.dim(desc)}\`];
   const lines = [
     '',
-    title,
+    ...headerLines,
     \`  \${s.dim(HELP_RULE)}\`,
     '',
     \`  \${s.section(t(locale, '用法', 'Usage'))}\`,
@@ -233,6 +236,7 @@ import {
   alignHelpRow,
   computeHelpDescColumn,
   createHelpStyles,
+  displayWidth,
   formatExitAndDocsSection,
   resolveCliLocale,
   runLangCommand,

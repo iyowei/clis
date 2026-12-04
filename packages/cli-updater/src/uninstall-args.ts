@@ -12,6 +12,7 @@ import {
   alignHelpRow,
   computeHelpDescColumn,
   createHelpStyles,
+  displayWidth,
   formatExitAndDocsSection,
   parseLangPreference,
   t,
@@ -379,9 +380,17 @@ export function formatUninstallHelp(
         : undefined,
   });
 
+  const badgePlain = `${HELP_BAR_BLOCK} ${safeBin.toUpperCase()} UNINSTALL `;
+  const titleLabel = zh ? '彻底卸载工具' : 'Self-Uninstall';
+  const headerSingle = `  ${badgePlain}  ${titleLabel} (${safePkg})`;
+  const headerLines =
+    displayWidth(headerSingle) <= 80
+      ? [`  ${badge}  ${bold(titleLabel)} ${dim(`(${safePkg})`)}`]
+      : [`  ${badge}  ${bold(titleLabel)}`, `  ${dim(`(${safePkg})`)}`];
+
   return [
     '',
-    `  ${badge}  ${bold(zh ? '彻底卸载工具' : 'Self-Uninstall')} ${dim(`(${safePkg})`)}`,
+    ...headerLines,
     `  ${dim(zh ? '自动识别安装源 (脚本 / Homebrew / bun / npm / pnpm / yarn / volta) 并卸载。' : 'Detects install origin (script / Homebrew / bun / npm / pnpm / yarn / volta).')}`,
     `  ${dim(HELP_RULE)}`,
     '',
