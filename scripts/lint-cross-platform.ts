@@ -309,7 +309,7 @@ function checkExtendedRules(
     const fupMatch = codeNoStrings.match(/\bfileURLToPath\s*\(([^)]+)\)/);
     if (
       fupMatch !== null &&
-      !/\bimport\.meta\.url\b/.test(fupMatch[1]!) &&
+      fupMatch[1]!.trim() !== 'import.meta.url' &&
       !fupMatch[1]!.includes(',') &&
       /\b(?:platform|win32|isWin|isWinUrl)\b/.test(
         sliceWindow(lines, idx, 15, 10),

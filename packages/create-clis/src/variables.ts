@@ -45,7 +45,8 @@ export const DEFAULT_TIER: Tier = 'standard';
 const KEBAB_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SLUG_LIKE = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$/;
 const SCOPE = /^@[a-z0-9][a-z0-9._-]*$/;
-const REPO_URL = /^https?:\/\/[^\s/'"`$\\;\p{Cc}]+\/[^\s'"`$\\;\p{Cc}]+$/iu;
+const REPO_URL =
+  /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+$/i;
 
 export function validateName(
   name: string,
@@ -120,6 +121,8 @@ export function normalizeRepoUrl(url: string): string {
     .replace(/\/+$/, '');
 }
 
+const REPO_URL_RAW_SAFE = /^https?:\/\/[A-Za-z0-9._:/-]+$/i;
+
 export function validateRepoUrl(
   url: string,
   locale: Locale = 'zh',
@@ -128,11 +131,15 @@ export function validateRepoUrl(
     return t(locale, '仓库地址不能为空', 'Repository URL cannot be empty');
   }
   const normalized = normalizeRepoUrl(url);
-  if (!REPO_URL.test(url) || !REPO_URL.test(normalized)) {
+  const hasDotSeg = normalized
+    .replace(/^https?:\/\/[^/]+/i, '')
+    .split('/')
+    .some((seg) => seg === '.' || seg === '..');
+  if (!REPO_URL_RAW_SAFE.test(url) || !REPO_URL.test(normalized) || hasDotSeg) {
     return t(
       locale,
-      `仓库地址 ${JSON.stringify(url)} 不是合法 URL (需 scheme://host/path, 如 https://github.com/me/my-tool)`,
-      `Repository URL ${JSON.stringify(url)} is invalid (expected scheme://host/path, e.g. https://github.com/me/my-tool)`,
+      `仓库地址 ${JSON.stringify(url)} 不是合法 URL (需纯路径 https://host/owner/repo, 禁含查询参数、凭据或特殊符号)`,
+      `Repository URL ${JSON.stringify(url)} is invalid (expected clean https://host/owner/repo without query, credentials, or special characters)`,
     );
   }
   return null;

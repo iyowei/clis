@@ -3,7 +3,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
-import { dirname, resolve, win32 } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
@@ -38,11 +38,13 @@ export function cleanInstallEnv(
   return env;
 }
 
-/** cmd.exe 敏感元字符集合 */
-const CMD_META_OR_SPACE_RE = /[\s&|<>^()%!]/;
+/** cmd.exe 敏感元字符与分隔符集合 */
+const CMD_META_OR_SPACE_RE = /[\s&|<>^()%!=;,]/;
 
 /** 无法在 cmd.exe 批处理命令行中安全转义的危险字符 */
 const CMD_FORBIDDEN_RE = /[\r\n\0"]/;
+/** `%` 与命令连接/分组元字符叠加时在 `.cmd` 二次展开 (`call %*`) 下可触发 `^"` 逃逸, 必须拒收 */
+const CMD_PERCENT_ESCAPE_HAZARD_RE = /[&|<>^()]/;
 
 /** 将字符串包裹进双引号, 并将末尾连续反斜杠加倍防闭合引号被吞 */
 function wrapDoubleQuotes(segment: string): string {
@@ -82,9 +84,12 @@ function escapeBatchPath(batchPath: string): string {
 
 /** 转义传入 .cmd/.bat 的单个参数 (防御外层 cmd.exe 与 .cmd 内部 `%*` 双层解析) */
 function escapeBatchArg(arg: string): string {
-  if (CMD_FORBIDDEN_RE.test(arg)) {
+  if (
+    CMD_FORBIDDEN_RE.test(arg) ||
+    (arg.includes('%') && CMD_PERCENT_ESCAPE_HAZARD_RE.test(arg))
+  ) {
     throw new Error(
-      'Windows 批处理参数包含非法控制字符或双引号, 拒绝经 cmd.exe 执行',
+      'Windows 批处理参数包含非法控制字符、双引号或不可安全转义的 % 组合, 拒绝经 cmd.exe 执行',
     );
   }
   if (arg === '') return '""';
@@ -145,10 +150,11 @@ export function resolveHookCommand(
   if (platform !== 'win32') return { command: name, isBatch: false };
   const pathEnv = options.pathEnv ?? process.env.PATH ?? process.env.Path ?? '';
   const fileProbe = options.fileProbe ?? isFileAt;
-  for (const raw of pathEnv.split(';')) {
+  for (const rawEntry of pathEnv.split(';')) {
+    const raw = rawEntry.trim();
     const dir =
       raw.length > 1 && raw.startsWith('"') && raw.endsWith('"')
-        ? raw.slice(1, -1)
+        ? raw.slice(1, -1).trim()
         : raw;
     if (dir === '' || !WIN32_ABS_DIR_RE.test(dir)) continue;
     for (const ext of WIN32_HOOK_EXTS) {
@@ -284,10 +290,19 @@ export function resolveFallbackBunExecutable(
   }
   const platform = options.platform ?? process.platform;
   const bunBin = platform === 'win32' ? 'bun.exe' : 'bun';
+  const pathOps = platform === 'win32' ? win32 : posix;
   try {
-    const selfPath = fileURLToPath(options.moduleUrl ?? import.meta.url);
-    const pkgRoot = dirname(dirname(selfPath));
-    const siblingRuntimeBun = resolve(pkgRoot, '..', '..', 'runtime', bunBin);
+    const selfPath = fileURLToPath(options.moduleUrl ?? import.meta.url, {
+      windows: platform === 'win32',
+    });
+    const pkgRoot = pathOps.dirname(pathOps.dirname(selfPath));
+    const siblingRuntimeBun = pathOps.resolve(
+      pkgRoot,
+      '..',
+      '..',
+      'runtime',
+      bunBin,
+    );
     if (probe(siblingRuntimeBun)) {
       return siblingRuntimeBun;
     }

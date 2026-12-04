@@ -23,18 +23,18 @@ const green = (text: string): string => `${ESC}[32m${text}${ESC}[39m`;
 
 describe('deriveRepoFromRemoteUrl', () => {
   test('SSH 形态', () => {
-    expect(deriveRepoFromRemoteUrl('git@github.com:iyowei/clis.git')).toBe(
-      'iyowei/clis',
-    );
+    expect(
+      deriveRepoFromRemoteUrl('git@github.com:example-org/sample-repo.git'),
+    ).toBe('example-org/sample-repo');
   });
 
   test('HTTPS 形态 (带与不带 .git 后缀)', () => {
-    expect(deriveRepoFromRemoteUrl('https://github.com/iyowei/clis.git')).toBe(
-      'iyowei/clis',
-    );
-    expect(deriveRepoFromRemoteUrl('https://github.com/iyowei/clis')).toBe(
-      'iyowei/clis',
-    );
+    expect(
+      deriveRepoFromRemoteUrl('https://github.com/example-org/sample-repo.git'),
+    ).toBe('example-org/sample-repo');
+    expect(
+      deriveRepoFromRemoteUrl('https://github.com/example-org/sample-repo'),
+    ).toBe('example-org/sample-repo');
   });
 
   test('非 GitHub 远端与空串返回 null', () => {

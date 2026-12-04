@@ -122,6 +122,15 @@ describe('validateScope / validateOwner / validateRepoUrl', () => {
     expect(validateRepoUrl('https://github.com///')).not.toBeNull();
     expect(validateRepoUrl('https://github.com/.git/')).not.toBeNull();
     expect(validateRepoUrl('')).not.toBeNull();
+    // R3-B06: 拦截 JSDoc 注释逃逸代码注入、查询参数、片段、凭据与 Shell 元字符
+    expect(
+      validateRepoUrl('https://github.com/me/app*/console.log(/x/.source)/*'),
+    ).not.toBeNull();
+    expect(validateRepoUrl('https://github.com/me/app?a=1')).not.toBeNull();
+    expect(validateRepoUrl('https://github.com/me/app#frag')).not.toBeNull();
+    expect(validateRepoUrl('https://github.com/me/app|id')).not.toBeNull();
+    expect(validateRepoUrl('https://u:p@github.com/me/app')).not.toBeNull();
+    expect(validateRepoUrl('https://github.com/me/../app')).not.toBeNull();
   });
 });
 
