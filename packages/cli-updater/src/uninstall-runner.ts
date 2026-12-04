@@ -176,6 +176,63 @@ function runStandaloneRemovalPhase(ctx: {
   }
 }
 
+function tryRemoveToolConfigDir(ctx: {
+  configDir: string;
+  toolName: string;
+  homeDir?: string;
+  fsOps: UninstallFsOps;
+  jsonMode: boolean;
+  locale: Locale;
+  rawIo: { out: (line: string) => void; err: (line: string) => void };
+  ui: UpdateUi;
+  warnings: string[];
+}): string | null {
+  try {
+    const cfgRes = removeToolConfigDir({
+      configDir: ctx.configDir,
+      toolName: ctx.toolName,
+      homeDir: ctx.homeDir,
+      fsOps: ctx.fsOps,
+    });
+    if (!cfgRes.removed) return null;
+    if (!ctx.jsonMode) {
+      ctx.rawIo.out(
+        ctx.ui.success(
+          t(
+            ctx.locale,
+            `已清理配置目录: ${sanitize(ctx.configDir)}`,
+            `Removed config directory: ${sanitize(ctx.configDir)}`,
+          ),
+        ),
+      );
+    }
+    return ctx.configDir;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    ctx.warnings.push(
+      t(
+        ctx.locale,
+        `配置目录清理失败 (${sanitize(ctx.configDir)}): ${sanitize(detail)}, 请稍后手动删除`,
+        `Failed to remove config directory (${sanitize(ctx.configDir)}): ${sanitize(detail)}; remove it manually`,
+      ),
+    );
+    return null;
+  }
+}
+
+function filterRemainingBins(
+  bins: readonly string[],
+  scheduledRemovalPaths: readonly string[],
+  platform: NodeJS.Platform,
+): string[] {
+  const norm = (p: string): string => {
+    const slashed = p.replaceAll('\\', '/').replace(/\/+$/, '');
+    return platform === 'win32' ? slashed.toLowerCase() : slashed;
+  };
+  const scheduledSet = new Set(scheduledRemovalPaths.map(norm));
+  return bins.filter((found) => !scheduledSet.has(norm(found)));
+}
+
 export async function executeUninstallSteps(ctx: {
   options: SelfUninstallRunOptions;
   opts: UninstallOptions;
@@ -299,36 +356,30 @@ export async function executeUninstallSteps(ctx: {
     }
   }
 
-  let removedConfigDir: string | null = null;
-  if (!opts.keepConfig) {
-    const cfgRes = removeToolConfigDir({
-      configDir,
-      toolName,
-      homeDir: deps.homeDir,
-      fsOps,
-    });
-    if (cfgRes.removed) {
-      removedConfigDir = configDir;
-      if (!jsonMode) {
-        rawIo.out(
-          ui.success(
-            t(
-              locale,
-              `已清理配置目录: ${sanitize(configDir)}`,
-              `Removed config directory: ${sanitize(configDir)}`,
-            ),
-          ),
-        );
-      }
-    }
-  }
+  const removedConfigDir = opts.keepConfig
+    ? null
+    : tryRemoveToolConfigDir({
+        configDir,
+        toolName,
+        homeDir: deps.homeDir,
+        fsOps,
+        jsonMode,
+        locale,
+        rawIo,
+        ui,
+        warnings,
+      });
 
-  const remainingBinsInPath = findRemainingBinsInPath({
-    binName: options.binName,
+  const remainingBinsInPath = filterRemainingBins(
+    findRemainingBinsInPath({
+      binName: options.binName,
+      platform,
+      env,
+      isFile: deps.isFile,
+    }),
+    scheduledRemovalPaths,
     platform,
-    env,
-    isFile: deps.isFile,
-  });
+  );
   if (remainingBinsInPath.length > 0) {
     warnings.push(
       t(

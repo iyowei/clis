@@ -199,22 +199,31 @@ export function executeStandaloneUninstall(
   }
 
   if (deferBinPath || deferRuntimeDir) {
+    const useDefaultScheduler =
+      runtimeCtx?.scheduleDelayedCleanup === undefined;
+    const runtimeAllowed =
+      deferRuntimeDir &&
+      (!useDefaultScheduler ||
+        isSafeScheduledRuntimeDir(targets.runtimeDir, targets.dataDir));
     const scheduler =
       runtimeCtx?.scheduleDelayedCleanup ??
       scheduleWindowsDelayedRuntimeCleanup;
-    const scheduled = scheduler({
-      ...(deferBinPath
-        ? { binPath: targets.binPath, binDir: targets.binDir }
-        : {}),
-      ...(deferRuntimeDir ? { runtimeDir: targets.runtimeDir } : {}),
-      dataDir: targets.dataDir,
-      pid: runtimeCtx?.pid ?? process.pid,
-      env: hostEnv,
-      pathExists: fsOps.pathExists,
-    });
+    const scheduled =
+      deferBinPath || runtimeAllowed
+        ? scheduler({
+            ...(deferBinPath
+              ? { binPath: targets.binPath, binDir: targets.binDir }
+              : {}),
+            ...(runtimeAllowed ? { runtimeDir: targets.runtimeDir } : {}),
+            dataDir: targets.dataDir,
+            pid: runtimeCtx?.pid ?? process.pid,
+            env: hostEnv,
+            pathExists: fsOps.pathExists,
+          })
+        : false;
     if (scheduled) {
       if (deferBinPath) scheduledPaths.push(targets.binPath);
-      if (deferRuntimeDir) scheduledPaths.push(targets.runtimeDir);
+      if (runtimeAllowed) scheduledPaths.push(targets.runtimeDir);
     } else {
       if (deferBinPath) {
         try {
@@ -230,15 +239,15 @@ export function executeStandaloneUninstall(
           );
         }
       }
-      if (deferRuntimeDir) {
-        warnings.push(
-          t(
-            locale,
-            `私有运行时正被当前进程占用, 退出后可手动删除: ${targets.runtimeDir}`,
-            `Private runtime is busy during self-exit; remove manually if desired: ${targets.runtimeDir}`,
-          ),
-        );
-      }
+    }
+    if (deferRuntimeDir && (!scheduled || !runtimeAllowed)) {
+      warnings.push(
+        t(
+          locale,
+          `私有运行时正被当前进程占用, 退出后可手动删除: ${targets.runtimeDir}`,
+          `Private runtime is busy during self-exit; remove manually if desired: ${targets.runtimeDir}`,
+        ),
+      );
     }
   }
 

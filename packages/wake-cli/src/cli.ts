@@ -299,46 +299,46 @@ export async function runWakeCli(
     });
   }
 
-  if (opts.command === 'update') {
-    return await runSelfUpdate({
-      binName: 'wake',
-      toolName: 'wake',
-      docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/wake-cli',
-      entryMetaUrl: import.meta.url,
-      argv: opts.updateArgs ?? [],
-      json: opts.json,
-      locale,
-      io: { out, err },
-      color: colors,
-    });
-  }
-
-  if (opts.command === 'uninstall') {
-    return await runSelfUninstall({
-      binName: 'wake',
-      toolName: 'wake',
-      docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/wake-cli',
-      entryMetaUrl: import.meta.url,
-      argv: opts.uninstallArgs ?? [],
-      json: opts.json,
-      locale,
-      io: { out, err },
-      color: colors,
-      hooks: {
-        externalConfigNote: ({ configDir, locale: loc }) => {
-          const custom = process.env.WAKE_CONFIG?.trim();
-          if (!custom || isWithinDir(custom, configDir)) return null;
-          return t(
-            loc,
-            `环境变量 WAKE_CONFIG 指向外部文件 (${custom}), 默认不会删除`,
-            `WAKE_CONFIG points outside the config dir (${custom}); leaving it untouched`,
-          );
-        },
-      },
-    });
-  }
-
   try {
+    if (opts.command === 'update') {
+      return await runSelfUpdate({
+        binName: 'wake',
+        toolName: 'wake',
+        docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/wake-cli',
+        entryMetaUrl: import.meta.url,
+        argv: opts.updateArgs ?? [],
+        json: opts.json,
+        locale,
+        io: { out, err },
+        color: colors,
+      });
+    }
+
+    if (opts.command === 'uninstall') {
+      return await runSelfUninstall({
+        binName: 'wake',
+        toolName: 'wake',
+        docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/wake-cli',
+        entryMetaUrl: import.meta.url,
+        argv: opts.uninstallArgs ?? [],
+        json: opts.json,
+        locale,
+        io: { out, err },
+        color: colors,
+        hooks: {
+          externalConfigNote: ({ configDir, locale: loc }) => {
+            const custom = process.env.WAKE_CONFIG?.trim();
+            if (!custom || isWithinDir(custom, configDir)) return null;
+            return t(
+              loc,
+              `环境变量 WAKE_CONFIG 指向外部文件 (${custom}), 默认不会删除`,
+              `WAKE_CONFIG points outside the config dir (${custom}); leaving it untouched`,
+            );
+          },
+        },
+      });
+    }
+
     if (opts.command === 'list') {
       const cfgPath = resolveWakeConfigPath({ configPath: opts.configPath });
       const maybe = tryLoadWakeConfig(cfgPath, locale);

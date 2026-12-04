@@ -82,7 +82,10 @@ const WIN32_DELAYED_CLEANUP_ENCODED = Buffer.from(
   'utf16le',
 ).toString('base64');
 
-/** 校验待延迟清理私有运行时路径严格位于 `.../clis/runtime` 边界内 */
+const WIN32_RESERVED_DATA_ROOT_RE =
+  /^[a-z]:(?:\/(?:windows|program files(?: \(x86\))?|programdata|users))?$/;
+
+/** 校验待延迟清理私有运行时路径严格位于安全 `<dataDir>/runtime` 下 (兼容自定义 `-DataDir` / `CLIS_INSTALL_HOME`, 拒绝系统根与 `..` 穿越) */
 export function isSafeScheduledRuntimeDir(
   runtimeDir: string,
   dataDir: string,
@@ -97,10 +100,20 @@ export function isSafeScheduledRuntimeDir(
   }
   const normRt = normalizeSlashes(runtimeDir).replace(/\/+$/, '').toLowerCase();
   const normDd = normalizeSlashes(dataDir).replace(/\/+$/, '').toLowerCase();
+  const rtSegs = normRt.split('/');
+  const ddSegs = normDd.split('/');
+  if (rtSegs.includes('..') || ddSegs.includes('..')) return false;
+  if (
+    normDd === '' ||
+    normDd === '/' ||
+    WIN32_RESERVED_DATA_ROOT_RE.test(normDd)
+  ) {
+    return false;
+  }
   return (
     normRt !== normDd &&
     isWithinDir(runtimeDir, dataDir) &&
-    normRt.endsWith('/clis/runtime')
+    normRt === `${normDd}/runtime`
   );
 }
 
