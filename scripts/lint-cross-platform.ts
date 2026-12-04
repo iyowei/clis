@@ -213,7 +213,7 @@ function checkCoreRules(
   // 2. env-empty-fallback
   if (!hasRuleIgnore(lines, idx, 'env-empty-fallback')) {
     const homeFallback =
-      /(?:process\.)?env\.HOME\s*\?\?\s*(?:process\.)?env\.USERPROFILE/.test(
+      /(?:process\.)?env\.HOME\s*\?\?\s*(?:(?:process\.)?env\.USERPROFILE|\b(?:osHomedir|homedir)\s*\(\))/.test(
         codeNoStrings,
       ) && !codeNoStrings.includes('.trim()');
     const comspecFallback =

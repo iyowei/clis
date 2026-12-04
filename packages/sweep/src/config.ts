@@ -7,7 +7,7 @@
  */
 import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 
 import { parseV2ConfigObject } from './config-validate.ts';
@@ -119,6 +119,35 @@ export interface ResolvedConfigPath {
   source: ConfigSource;
 }
 
+const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+
+function safeOsHomedir(): string {
+  const direct = homedir().trim();
+  if (direct !== '') return direct;
+  try {
+    return userInfo().homedir.trim();
+  } catch {
+    return '';
+  }
+}
+
+function resolveSafeSweepHome(
+  explicit: string | undefined,
+  platform: string,
+  env: EnvTable,
+): string {
+  const given = explicit?.trim() ?? '';
+  if (given !== '') return given;
+  if (platform === 'win32') {
+    const profile = env.USERPROFILE?.trim() ?? '';
+    if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) return profile;
+  } else {
+    const envHome = env.HOME?.trim() ?? '';
+    if (envHome !== '' && envHome.startsWith('/')) return envHome;
+  }
+  return safeOsHomedir();
+}
+
 function platformConfigPath(
   dirName: string,
   platform: string,
@@ -126,20 +155,21 @@ function platformConfigPath(
   env: EnvTable,
 ): string {
   if (platform === 'win32') {
-    const appData = env.APPDATA;
-    if (appData !== undefined && appData !== '') {
+    const appData = env.APPDATA?.trim() ?? '';
+    if (appData !== '' && WIN32_ABS_PATH_RE.test(appData)) {
       return win32.join(appData, dirName, 'config.json');
     }
+    const profile = env.USERPROFILE?.trim() ?? '';
     const base =
-      env.USERPROFILE !== undefined && env.USERPROFILE !== ''
-        ? env.USERPROFILE
-        : home;
+      profile !== '' && WIN32_ABS_PATH_RE.test(profile) ? profile : home;
+    if (base === '') return '';
     return win32.join(base, 'AppData', 'Roaming', dirName, 'config.json');
   }
   const xdg = env.XDG_CONFIG_HOME?.trim();
   if (xdg !== undefined && xdg.startsWith('/')) {
     return posix.join(xdg, dirName, 'config.json');
   }
+  if (home === '') return '';
   return posix.join(home, '.config', dirName, 'config.json');
 }
 
@@ -165,7 +195,7 @@ export function resolveConfigPath(
     return { path: fromEnv, source: 'env' };
   }
   const platform = options.platform ?? process.platform;
-  const home = options.homedir ?? homedir();
+  const home = resolveSafeSweepHome(options.homedir, platform, env);
   return {
     path: platformConfigPath('sweep', platform, home, env),
     source: 'platform-default',
@@ -178,7 +208,7 @@ export function resolveLegacyConfigPath(
 ): string {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
-  const home = options.homedir ?? homedir();
+  const home = resolveSafeSweepHome(options.homedir, platform, env);
   return platformConfigPath('sweep-node-modules', platform, home, env);
 }
 
@@ -186,11 +216,12 @@ export function resolveLegacyConfigPath(
 const realpathNative = realpathSync.native ?? realpathSync;
 
 /** 计算配置省略 `roots` 时的默认根: `[realpath(homedir)]` (不可解析时回退原拼写) */
-export function resolveDefaultRoot(home: string = homedir()): string {
+export function resolveDefaultRoot(home: string = safeOsHomedir()): string {
+  const effective = home.trim() !== '' ? home : safeOsHomedir();
   try {
-    return realpathNative(home);
+    return realpathNative(effective);
   } catch {
-    return home;
+    return effective;
   }
 }
 

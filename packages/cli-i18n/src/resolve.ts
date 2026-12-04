@@ -2,7 +2,7 @@
  * 按工具独立的语言配置读写、四层优先级决策、`--lang` 参数剥离与终端混排列宽工具。
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir as osHomedir } from 'node:os';
+import { homedir as osHomedir, userInfo } from 'node:os';
 import { dirname, posix, win32 } from 'node:path';
 
 import { displayWidth, padEndDisplay, padStartDisplay } from '@iyowei/cli-tty';
@@ -27,6 +27,53 @@ export function defaultToolLangEnvVar(toolName: string): string {
   return `${prefix}_LANG`;
 }
 
+const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+
+function isAbsoluteAnyPlatform(p: string): boolean {
+  return p.startsWith('/') || WIN32_ABS_PATH_RE.test(p);
+}
+
+function safeUserInfoHome(): string {
+  try {
+    return userInfo().homedir.trim();
+  } catch {
+    return '';
+  }
+}
+
+/** 安全解析非空绝对家目录: 跳过空串与相对 HOME, 兼容跨平台测试注入的任意绝对 homedir */
+export function resolveSafeHomeDir(
+  options: {
+    homedir?: string;
+    env?: Record<string, string | undefined>;
+    platform?: NodeJS.Platform;
+  } = {},
+): string {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const explicit = options.homedir?.trim() ?? '';
+  if (explicit !== '' && isAbsoluteAnyPlatform(explicit)) {
+    return explicit;
+  }
+
+  if (platform === 'win32') {
+    const profile = env.USERPROFILE?.trim() ?? '';
+    if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) return profile;
+  } else {
+    const envHome = env.HOME?.trim() ?? '';
+    if (envHome !== '' && envHome.startsWith('/')) return envHome;
+  }
+
+  const fromOs = osHomedir().trim();
+  if (fromOs !== '' && isAbsoluteAnyPlatform(fromOs)) return fromOs;
+
+  const fromPasswd = safeUserInfoHome();
+  if (fromPasswd !== '' && isAbsoluteAnyPlatform(fromPasswd)) {
+    return fromPasswd;
+  }
+  return '';
+}
+
 /** 计算单个 CLI 工具独立的持久化语言配置文件路径 (`~/.config/<tool>/lang.json` 或 `%APPDATA%\<tool>\lang.json`) */
 export function resolveLangConfigPath(options: {
   toolName: string;
@@ -36,16 +83,20 @@ export function resolveLangConfigPath(options: {
 }): string {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const home = options.homedir ?? env.HOME ?? osHomedir();
+  const home = resolveSafeHomeDir({
+    homedir: options.homedir,
+    env,
+    platform,
+  });
   if (platform === 'win32') {
-    const appData = env.APPDATA;
-    if (appData !== undefined && appData !== '') {
+    const appData = env.APPDATA?.trim() ?? '';
+    if (appData !== '' && WIN32_ABS_PATH_RE.test(appData)) {
       return win32.join(appData, options.toolName, 'lang.json');
     }
+    const profile = env.USERPROFILE?.trim() ?? '';
     const base =
-      env.USERPROFILE !== undefined && env.USERPROFILE !== ''
-        ? env.USERPROFILE
-        : home;
+      profile !== '' && WIN32_ABS_PATH_RE.test(profile) ? profile : home;
+    if (base === '') return '';
     return win32.join(
       base,
       'AppData',
@@ -55,24 +106,33 @@ export function resolveLangConfigPath(options: {
     );
   }
   const xdgConfig = env.XDG_CONFIG_HOME?.trim();
+  const explicitHome = options.homedir?.trim();
   const honorXdg =
     xdgConfig !== undefined &&
     xdgConfig !== '' &&
     xdgConfig.startsWith('/') &&
-    (options.homedir === undefined ||
+    (explicitHome === undefined ||
+      explicitHome === '' ||
       xdgConfig === home ||
-      xdgConfig.startsWith(`${home}/`));
-  const configRoot = honorXdg
-    ? posix.normalize(xdgConfig)
-    : posix.join(home, '.config');
-  return posix.join(configRoot, options.toolName, 'lang.json');
+      (home !== '' && xdgConfig.startsWith(`${home}/`)));
+  if (honorXdg) {
+    return posix.join(
+      posix.normalize(xdgConfig),
+      options.toolName,
+      'lang.json',
+    );
+  }
+  if (home === '') return '';
+  return posix.join(home, '.config', options.toolName, 'lang.json');
 }
 
-/** 读取已保存的语言偏好; 文件不存在或损坏时安全返回 `null` (视为默认 `'system'`) */
+/** 读取已保存的语言偏好; 文件不存在、相对路径或损坏时安全返回 `null` (视为默认 `'system'`) */
 export function readPersistedLang(configPath: string): LangPreference | null {
-  if (!existsSync(configPath)) return null;
+  const trimmed = configPath.trim();
+  if (trimmed === '' || !isAbsoluteAnyPlatform(trimmed)) return null;
+  if (!existsSync(trimmed)) return null;
   try {
-    const raw = readFileSync(configPath, 'utf8');
+    const raw = readFileSync(trimmed, 'utf8');
     const parsed = JSON.parse(raw) as { lang?: unknown };
     if (typeof parsed?.lang !== 'string') return null;
     return parseLangPreference(parsed.lang);
@@ -86,8 +146,14 @@ export function writePersistedLang(
   configPath: string,
   lang: LangPreference,
 ): void {
-  mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, `${JSON.stringify({ lang }, null, 2)}\n`, 'utf8');
+  const trimmed = configPath.trim();
+  if (trimmed === '' || !isAbsoluteAnyPlatform(trimmed)) {
+    throw new Error(
+      `Refused to write language configuration to non-absolute path: "${configPath}"`,
+    );
+  }
+  mkdirSync(dirname(trimmed), { recursive: true });
+  writeFileSync(trimmed, `${JSON.stringify({ lang }, null, 2)}\n`, 'utf8');
 }
 
 /**
@@ -99,7 +165,11 @@ export function resolveCliLocale(
 ): ResolvedLocale {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
-  const home = options.homedir ?? env.HOME ?? osHomedir();
+  const home = resolveSafeHomeDir({
+    homedir: options.homedir,
+    env,
+    platform,
+  });
   const envVarName =
     options.envVarName ?? defaultToolLangEnvVar(options.toolName);
   const configPath =
@@ -110,9 +180,14 @@ export function resolveCliLocale(
       homedir: options.homedir,
       env,
     });
+  // 仅当调用方显式隔离 homedir 时透传给 detectSystemLocale (否则保留 undefined 以允许生产态系统语言探针)
   const system =
     options.detectSystem?.() ??
-    detectSystemLocale({ platform, homedir: home, env });
+    detectSystemLocale({
+      platform,
+      ...(options.homedir !== undefined ? { homedir: options.homedir } : {}),
+      env,
+    });
 
   const finalize = (
     preference: LangPreference,

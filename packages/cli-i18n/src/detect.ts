@@ -179,11 +179,38 @@ export function resolveWindowsRegExe(
   env: Record<string, string | undefined> = process.env,
   existsFn: (p: string) => boolean = existsSync,
 ): string | null {
-  const rawRoot = (env.SystemRoot ?? env.SYSTEMROOT ?? '').trim();
-  const systemRoot =
-    rawRoot !== '' && WIN32_ABS_ROOT_RE.test(rawRoot) ? rawRoot : 'C:\\Windows';
+  const candidates = [env.SystemRoot, env.SYSTEMROOT, env.WINDIR, env.windir];
+  let systemRoot = 'C:\\Windows';
+  for (const raw of candidates) {
+    const trimmed = raw?.trim() ?? '';
+    if (trimmed !== '' && WIN32_ABS_ROOT_RE.test(trimmed)) {
+      systemRoot = trimmed;
+      break;
+    }
+  }
   const candidate = win32.join(systemRoot, 'System32', 'reg.exe');
   return existsFn(candidate) ? candidate : null;
+}
+
+/** 严格解析 `reg.exe query` 输出行, 要求 `REG_*` 类型后存在非空值列 (空 `REG_MULTI_SZ` 返回 null) */
+export function parseRegQueryValue(
+  stdout: string,
+  valueName: string,
+): string | null {
+  const escaped = valueName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const lineRe = new RegExp(
+    `^\\s*${escaped}\\s+REG_[A-Z_]+(?:\\s+(.+))?$`,
+    'i',
+  );
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = lineRe.exec(line);
+    if (match === null) continue;
+    const rawField = match[1]?.trim() ?? '';
+    if (rawField === '') return null;
+    const first = rawField.split('\\0')[0]?.trim() ?? '';
+    return first !== '' ? first : null;
+  }
+  return null;
 }
 
 function detectWindowsUiLanguage(
@@ -208,19 +235,16 @@ function detectWindowsUiLanguage(
         windowsHide: true,
       });
       if (res.status !== 0 || typeof res.stdout !== 'string') continue;
-      for (const line of res.stdout.split(/\r?\n/)) {
-        if (!line.includes(valueName)) continue;
-        const parts = line.trim().split(/\s{2,}/);
-        const rawVal = parts[parts.length - 1]?.split('\\0')[0]?.trim() ?? '';
-        const locale = classifyLocaleTag(rawVal);
-        if (locale !== null) {
-          cachedWindowsSystemLocale = {
-            locale,
-            rawTag: rawVal,
-            method: 'windows-ui',
-          };
-          return cachedWindowsSystemLocale;
-        }
+      const rawVal = parseRegQueryValue(res.stdout, valueName);
+      if (rawVal === null) continue;
+      const locale = classifyLocaleTag(rawVal);
+      if (locale !== null) {
+        cachedWindowsSystemLocale = {
+          locale,
+          rawTag: rawVal,
+          method: 'windows-ui',
+        };
+        return cachedWindowsSystemLocale;
       }
     } catch {
       // 忽略 reg.exe 异常

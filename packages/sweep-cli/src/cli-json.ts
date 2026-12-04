@@ -42,7 +42,6 @@ export function runSweepLangSubcommand(ctx: {
     supportsJson: true,
     json: ctx.json,
     color: ctx.colors,
-    homedir: ctx.home,
     out: ctx.print,
     err: ctx.json
       ? (line) => process.stderr.write(`${line}\n`)

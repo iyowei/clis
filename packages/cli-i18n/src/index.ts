@@ -21,6 +21,7 @@ export {
   padStartDisplay,
   resolveCliLocale,
   resolveLangConfigPath,
+  resolveSafeHomeDir,
   type StripLangResult,
   stripLangArgs,
   t,

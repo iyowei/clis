@@ -4,11 +4,11 @@
  * 异常统一收口至 stderr 并返回退出码 1 (权威: `cli-surface.md` 与 ADR 0024)。
  */
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 
 import {
   type Locale,
   resolveCliLocale,
+  resolveSafeHomeDir,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
@@ -261,11 +261,10 @@ async function main(): Promise<number> {
   const dashIdx = rawArgv.indexOf('--');
   const preDashRaw = dashIdx === -1 ? rawArgv : rawArgv.slice(0, dashIdx);
   const wantJsonRaw = preDashRaw.includes('--json');
-  const home = homedir();
+  const home = resolveSafeHomeDir();
 
   const baseLocale = resolveCliLocale({
     toolName: 'sweep',
-    homedir: home,
   }).locale;
   const peeked = stripLangArgs(rawArgv, {
     fallbackLocale: baseLocale,
@@ -282,7 +281,6 @@ async function main(): Promise<number> {
       ? resolveCliLocale({
           toolName: 'sweep',
           flag: peeked.lang,
-          homedir: home,
         }).locale
       : baseLocale;
 
@@ -305,7 +303,6 @@ async function main(): Promise<number> {
   const locale = resolveCliLocale({
     toolName: 'sweep',
     flag: options.lang,
-    homedir: home,
   }).locale;
   const emitErr = (line: string, code = 'SWEEP_ERROR') =>
     warn(line, colors.stderr, options.json, code);
