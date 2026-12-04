@@ -64,7 +64,10 @@ async function runScaffold(ctx: {
   emitErr: (msg: string, code: string, json: boolean) => void;
 }): Promise<number> {
   const { parsed, locale, wantJson, colors, emitErr } = ctx;
-  const env: Environment = { gitUserName: readGitUserName() };
+  const env: Environment = {
+    gitUserName:
+      provided(parsed.owner) !== undefined ? null : readGitUserName(),
+  };
   const outcome = await askAll(
     createPromptIO(colors.stdout),
     env,

@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir as osHomedir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 
 import { extractMacPreferredLanguage } from './bplist.ts';
 import type { DetectedSystemLocale, LangPreference, Locale } from './types.ts';
@@ -167,10 +167,34 @@ function detectMacOsPreferred(
   return null;
 }
 
+const WIN32_ABS_ROOT_RE = /^[A-Za-z]:[\\/]/;
+
 let cachedWindowsSystemLocale: DetectedSystemLocale | null | undefined;
 
-function detectWindowsUiLanguage(): DetectedSystemLocale | null {
+/**
+ * 解析 Windows 系统内置 `reg.exe` 绝对路径 (`%SystemRoot%\System32\reg.exe`),
+ * 严禁裸名调用 `'reg.exe'` 以防 Windows `CreateProcessW` 优先搜索 `cwd` 造成任意目录劫持。
+ */
+export function resolveWindowsRegExe(
+  env: Record<string, string | undefined> = process.env,
+  existsFn: (p: string) => boolean = existsSync,
+): string | null {
+  const rawRoot = (env.SystemRoot ?? env.SYSTEMROOT ?? '').trim();
+  const systemRoot =
+    rawRoot !== '' && WIN32_ABS_ROOT_RE.test(rawRoot) ? rawRoot : 'C:\\Windows';
+  const candidate = win32.join(systemRoot, 'System32', 'reg.exe');
+  return existsFn(candidate) ? candidate : null;
+}
+
+function detectWindowsUiLanguage(
+  env: Record<string, string | undefined>,
+): DetectedSystemLocale | null {
   if (cachedWindowsSystemLocale !== undefined) return cachedWindowsSystemLocale;
+  const regExe = resolveWindowsRegExe(env);
+  if (regExe === null) {
+    cachedWindowsSystemLocale = null;
+    return null;
+  }
   const queries: ReadonlyArray<readonly [string, string]> = [
     ['HKCU\\Control Panel\\Desktop', 'PreferredUILanguages'],
     ['HKCU\\Control Panel\\Desktop\\MuiCached', 'MachinePreferredUILanguages'],
@@ -178,7 +202,7 @@ function detectWindowsUiLanguage(): DetectedSystemLocale | null {
   ];
   for (const [regKey, valueName] of queries) {
     try {
-      const res = spawnSync('reg.exe', ['query', regKey, '/v', valueName], {
+      const res = spawnSync(regExe, ['query', regKey, '/v', valueName], {
         encoding: 'utf8',
         timeout: 500,
         windowsHide: true,
@@ -286,7 +310,7 @@ export function detectSystemLocale(
     if (testFallback !== null) {
       return detectFromEnvVars(env) ?? testFallback;
     }
-    const winRes = allowSubprocess ? detectWindowsUiLanguage() : null;
+    const winRes = allowSubprocess ? detectWindowsUiLanguage(env) : null;
     return (
       winRes ??
       detectFromEnvVars(env) ??

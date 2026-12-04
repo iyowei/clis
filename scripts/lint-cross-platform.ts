@@ -15,7 +15,8 @@
  * - macos-pty-eof-echo:     禁止测试直接向 macOS `script -q /dev/null` 发送裸 `\x04` 依赖内核回显而不隔离环境;
  * - win32-fsync-readonly-fd: 禁止对 `openSync(..., 'r')` 只读句柄调用 `fsyncSync` (Win32 `FlushFileBuffers` 需要写权限, 必报 EPERM);
  * - test-hook-timeout:       含扩展超时/重夹具文件的 I/O 或子进程测试钩子 (beforeEach/afterEach/beforeAll/afterAll) 须显式设 >=10_000ms 超时 (防 Bun 默认 5s 超时);
- * - test-subprocess-timeout: 测试与测试夹具中的 spawnSync/execFileSync 外部子进程超时须 >=10_000ms (防 3~4 核冷启动 CI VM / xcrun 代理 5s 抖动)。
+ * - test-subprocess-timeout: 测试与测试夹具中的 spawnSync/execFileSync 外部子进程超时须 >=10_000ms (防 3~4 核冷启动 CI VM / xcrun 代理 5s 抖动);
+ * - win32-bare-exec-cwd:     生产包源码 (`packages/<pkg>/src/`) 禁止向 spawn/execFile 传无路径分隔符的裸可执行文件名 (Windows CreateProcessW 优先搜索 cwd 导致任意目录二进制劫持)。
  *
  * 用法: bun scripts/lint-cross-platform.ts
  * 退出码: 0 全绿; 1 检出违规 (逐条输出规则号、路径与行号)。
@@ -39,7 +40,8 @@ export type CrossPlatformRuleId =
   | 'macos-pty-eof-echo'
   | 'win32-fsync-readonly-fd'
   | 'test-hook-timeout'
-  | 'test-subprocess-timeout';
+  | 'test-subprocess-timeout'
+  | 'win32-bare-exec-cwd';
 
 export interface CrossPlatformFinding {
   rule: CrossPlatformRuleId;
@@ -151,6 +153,8 @@ const RULE_MESSAGES: Record<CrossPlatformRuleId, string> = {
     '生命周期钩子执行文件系统清理/子进程操作且所在测试含扩展超时或重夹具, 须显式传入 >= 10_000ms 超时参数 (防 CI 并发下命中 Bun 5s 默认钩子超时)',
   'test-subprocess-timeout':
     '测试/夹具中的 spawnSync/execFileSync 超时低于 10_000ms, 冷启动 3~4 核 CI VM 或 macOS xcrun 代理易触发偶发超时, 请设 >= 20_000ms',
+  'win32-bare-exec-cwd':
+    '生产包源码禁止对外部二进制做裸名 spawn/execFile (Windows CreateProcessW 优先检索 cwd 致任意目录劫持), 请改用 SystemRoot/System32 或严格绝对 PATH 解析',
 };
 
 function pushRule(
@@ -385,6 +389,23 @@ function checkExtendedRules(
   ) {
     pushRule(findings, ctx, 'win32-fsync-readonly-fd');
   }
+
+  // 14. win32-bare-exec-cwd
+  if (
+    !ctx.isTestOrFixture &&
+    /^packages\/[^/]+\/src\//.test(ctx.relFile) &&
+    !hasRuleIgnore(lines, idx, 'win32-bare-exec-cwd')
+  ) {
+    const bareExecMatch = codeNoComment.match(
+      /\b(?:spawnSync|execFileSync|spawn|execFile)\s*\(\s*(['"])([^'"\\/]+)\1/,
+    );
+    if (
+      bareExecMatch !== null &&
+      !/^(?:npm|npx|pnpm|yarn)$/.test(bareExecMatch[2]!)
+    ) {
+      pushRule(findings, ctx, 'win32-bare-exec-cwd');
+    }
+  }
 }
 
 /** 扫描单份源码文本并返回跨平台红线违规项 (纯函数, 便于单测直接覆盖) */
@@ -466,7 +487,7 @@ export function scanRepoCrossPlatformIssues(
 function main(): void {
   const findings = scanRepoCrossPlatformIssues();
   if (findings.length === 0) {
-    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (13 项红线规则零违规)\n');
+    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (14 项红线规则零违规)\n');
     return;
   }
   process.stderr.write(`检出 ${findings.length} 项跨平台 CI 红线违规:\n`);

@@ -359,3 +359,54 @@ export function createInstallHook(
     }
   };
 }
+
+export interface ReadGitUserNameOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  fileProbe?: (candidate: string) => boolean;
+  spawnSyncFn?: typeof spawnSync;
+}
+
+/** 读取全局 git user.name (Windows 仅解析绝对 PATH, 找不到时返回 null 严禁裸名 cwd 劫持) */
+export function readGitUserName(
+  options: ReadGitUserNameOptions = {},
+): string | null {
+  try {
+    const platform = options.platform ?? process.platform;
+    const env = options.env ?? process.env;
+    const resolved = resolveHookCommand('git', {
+      platform,
+      pathEnv: env.PATH ?? env.Path ?? '',
+      fileProbe: options.fileProbe,
+    });
+    if (platform === 'win32' && resolved.command === 'git') return null;
+    const cleanEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(env)) {
+      if (v !== undefined) cleanEnv[k] = v;
+    }
+    const invocation = resolved.isBatch
+      ? buildBatchInvocation(
+          resolved.command,
+          ['config', '--global', 'user.name'],
+          cleanEnv,
+        )
+      : {
+          command: resolved.command,
+          args: ['config', '--global', 'user.name'],
+          windowsVerbatimArguments: false,
+        };
+    const run = options.spawnSyncFn ?? spawnSync;
+    const result = run(invocation.command, invocation.args, {
+      encoding: 'utf8',
+      timeout: 5_000,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    });
+    if (result.status !== 0) return null;
+    const trimmed = (result.stdout ?? '').trim();
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+}

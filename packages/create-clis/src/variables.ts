@@ -1,7 +1,6 @@
 /**
  * 五变量收集、校验与旗标解析 (支持中英双语错误文案): `argv` -> `CliOptions`, 选项 + 环境 -> `Vocabulary`。
  */
-import { spawnSync } from 'node:child_process';
 import { basename, resolve } from 'node:path';
 
 import {
@@ -13,6 +12,11 @@ import {
 
 import { type Vocabulary } from './render.ts';
 import { type Tier } from './tier.ts';
+
+export {
+  type ReadGitUserNameOptions,
+  readGitUserName,
+} from './generate-hooks.ts';
 
 export interface CliOptions {
   name?: string;
@@ -443,17 +447,4 @@ export function resolveVocabulary(
   if (repoError !== null) return { error: repoError };
 
   return { name, scope, binName, owner, repoUrl: normalizeRepoUrl(rawRepo) };
-}
-
-export function readGitUserName(): string | null {
-  try {
-    const result = spawnSync('git', ['config', '--global', 'user.name'], {
-      encoding: 'utf8',
-    });
-    if (result.status !== 0) return null;
-    const trimmed = (result.stdout ?? '').trim();
-    return trimmed.length > 0 ? trimmed : null;
-  } catch {
-    return null;
-  }
 }

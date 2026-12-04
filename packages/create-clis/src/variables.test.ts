@@ -16,6 +16,7 @@ import {
   deriveBinName,
   normalizeRepoUrl,
   parseFlags,
+  readGitUserName,
   resolveVocabulary,
   validateBinName,
   validateName,
@@ -445,5 +446,33 @@ describe('resolveVocabulary', () => {
       owner: 'iyowei',
       repoUrl: 'https://github.com/iyowei/my-tool',
     });
+  });
+
+  test('readGitUserName 在 Windows 上仅调用绝对 PATH 下的 git, 找不到时返回 null 严禁裸名 cwd 劫持', () => {
+    let called = 0;
+    const missing = readGitUserName({
+      platform: 'win32',
+      env: { PATH: '.;relative' },
+      fileProbe: () => true,
+      spawnSyncFn: (() => {
+        called += 1;
+        return { status: 0, stdout: 'hijacked\n' };
+      }) as never,
+    });
+    expect(missing).toBeNull();
+    expect(called).toBe(0);
+
+    let capturedCmd = '';
+    const found = readGitUserName({
+      platform: 'win32',
+      env: { PATH: '.;C:\\Program Files\\Git\\cmd' },
+      fileProbe: (c) => c === 'C:\\Program Files\\Git\\cmd\\git.exe',
+      spawnSyncFn: ((cmd: string) => {
+        capturedCmd = cmd;
+        return { status: 0, stdout: 'alice\n' };
+      }) as never,
+    });
+    expect(found).toBe('alice');
+    expect(capturedCmd).toBe('C:\\Program Files\\Git\\cmd\\git.exe');
   });
 });

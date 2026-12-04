@@ -421,6 +421,40 @@ describe('lint-cross-platform 扩展规则与全仓基线', () => {
     ).toEqual([]);
   });
 
+  test('拦截生产包源码对外部二进制的裸名 spawn/execFile (防 Windows CWD 劫持), 放行绝对路径与测试文件', () => {
+    const bareReg =
+      "spawnSync('reg.exe', ['query', 'HKCU\\\\Control Panel'], { encoding: 'utf8' });\n";
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'packages/demo/src/detect.ts',
+        bareReg,
+      ).map((f) => f.rule),
+    ).toEqual(['win32-bare-exec-cwd']);
+
+    const bareGit = "spawnSync('git', ['config', 'user.name']);\n";
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'packages/demo/src/variables.ts',
+        bareGit,
+      ).map((f) => f.rule),
+    ).toEqual(['win32-bare-exec-cwd']);
+
+    const absDefaults = "spawnSync('/usr/bin/defaults', ['read', '-g']);\n";
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'packages/demo/src/detect.ts',
+        absDefaults,
+      ),
+    ).toEqual([]);
+
+    expect(
+      scanSourceForCrossPlatformIssues(
+        'packages/demo/src/variables.test.ts',
+        "spawnSync('git', ['status'], { timeout: 20_000 });\n",
+      ),
+    ).toEqual([]);
+  });
+
   test('全仓扫描零跨平台 CI 红线违规', () => {
     expect(scanRepoCrossPlatformIssues()).toEqual([]);
   });
