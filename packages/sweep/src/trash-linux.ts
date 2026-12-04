@@ -47,7 +47,7 @@ export function formatTrashDeletionDate(date: Date): string {
   );
 }
 
-/** 解析 Linux XDG Trash 根目录 (`$XDG_DATA_HOME/Trash`, 缺省 `~/.local/share/Trash`) */
+/** 解析 Linux XDG Trash 根目录 (`$XDG_DATA_HOME/Trash`, 缺省 `~/.local/share/Trash`; 无法解析绝对路径时返回空串) */
 export function resolveXdgTrashDir(
   env: NodeJS.ProcessEnv,
   home: string,
@@ -56,7 +56,11 @@ export function resolveXdgTrashDir(
   if (xdg !== undefined && xdg !== '' && isAbsolute(xdg)) {
     return join(xdg, 'Trash');
   }
-  return join(home, '.local', 'share', 'Trash');
+  const cleanHome = home.trim();
+  if (cleanHome !== '' && isAbsolute(cleanHome)) {
+    return join(cleanHome, '.local', 'share', 'Trash');
+  }
+  return '';
 }
 
 function failLinuxTrash(
@@ -286,7 +290,25 @@ export async function trashLinuxXdg(
     );
   }
 
-  const homeTrashRoot = resolveXdgTrashDir(deps.env, deps.homedir());
+  let resolvedHome = '';
+  try {
+    resolvedHome = deps.homedir();
+  } catch {
+    resolvedHome = '';
+  }
+  const homeTrashRoot = resolveXdgTrashDir(deps.env, resolvedHome);
+  if (homeTrashRoot === '') {
+    return failLinuxTrash(
+      target,
+      loc(
+        deps.locale,
+        '无法解析绝对家目录路径 (拒绝写入当前工作目录)',
+        'unable to resolve absolute home directory (refused relative cwd Trash)',
+      ),
+      'ENOENT',
+      deps.locale,
+    );
+  }
   const primary = await moveIntoTrashDir(
     target,
     homeTrashRoot,

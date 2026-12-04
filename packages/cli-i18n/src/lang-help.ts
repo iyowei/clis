@@ -1,8 +1,6 @@
 /**
  * `<cli> lang --help` 双语帮助页渲染 (从 `lang-command.ts` 拆出以遵守单文件行数上限)。
  */
-import { homedir as osHomedir } from 'node:os';
-
 import {
   HELP_BAR_BLOCK,
   HELP_RULE,
@@ -13,6 +11,7 @@ import {
   alignHelpRow,
   computeHelpDescColumn,
   displayWidth,
+  resolveSafeHomeDir,
 } from './resolve.ts';
 import type { Locale } from './types.ts';
 
@@ -52,7 +51,10 @@ export function formatLangHelp(options: {
   const { locale } = options;
   const safeBin = sanitizeInline(options.binName);
   const safeCfg = sanitizeInline(
-    shortenHomePath(options.configPath, options.homedir ?? osHomedir()),
+    shortenHomePath(
+      options.configPath,
+      options.homedir ?? resolveSafeHomeDir(),
+    ),
   );
   const s = createHelpStyles(color);
   const badge = s.badge(`${HELP_BAR_BLOCK} ${safeBin.toUpperCase()} LANG `);
@@ -78,23 +80,36 @@ export function formatLangHelp(options: {
     if (4 + prefixCols + displayWidth(compactEnv) + suffixCols <= 80) {
       return compactEnv;
     }
-    return `...${sep}${tail}`;
+    const compactTail = `...${sep}${tail}`;
+    if (4 + prefixCols + displayWidth(compactTail) + suffixCols <= 80) {
+      return compactTail;
+    }
+    return `...${sep}${base}`;
   };
   const precedenceCfg = compactPrecedenceCfg();
   const cmdDefault = `${safeBin} lang`;
   const cmdSet = `${safeBin} lang <system|en|zh>`;
-  const descCol = computeHelpDescColumn([
+  const baseLefts = [
     cmdDefault,
-    cmdSet,
     'system',
     'en',
     'zh',
     '--lang <lang>',
     '-h, --help',
     ...(options.supportsJson === true ? ['--json'] : []),
-  ]);
+  ];
+  const wideDescCol = computeHelpDescColumn([...baseLefts, cmdSet]);
+  const maxRightCols = locale === 'zh' ? 38 : 42;
+  const wrapCmdSet = 4 + wideDescCol + maxRightCols > 80;
+  const descCol = wrapCmdSet
+    ? Math.min(34, computeHelpDescColumn(baseLefts))
+    : wideDescCol;
   const row = (styledLeft: string, plainLeft: string, desc: string): string =>
     alignHelpRow(styledLeft, plainLeft, desc, descCol);
+  const cmdSetRow = (desc: string): string =>
+    wrapCmdSet
+      ? `    ${bold(cmdDefault)} ${cyan('<system|en|zh>')}\n${' '.repeat(4 + descCol)}${dim(desc)}`
+      : row(`${bold(cmdDefault)} ${cyan('<system|en|zh>')}`, cmdSet, dim(desc));
 
   const rule = dim(HELP_RULE);
   const zh = locale === 'zh';
@@ -120,11 +135,7 @@ export function formatLangHelp(options: {
       '',
       `  ${section('用法')}`,
       row(bold(cmdDefault), cmdDefault, dim('查看当前生效语言与配置来源')),
-      row(
-        `${bold(cmdDefault)} ${cyan('<system|en|zh>')}`,
-        cmdSet,
-        dim('保存该工具的默认显示语言'),
-      ),
+      cmdSetRow('保存该工具的默认显示语言'),
       '',
       `  ${section('可选值')}`,
       row(cyan('system'), 'system', '跟随操作系统首选语言 (默认)'),
@@ -161,11 +172,7 @@ export function formatLangHelp(options: {
       cmdDefault,
       dim('Show active language and preference source'),
     ),
-    row(
-      `${bold(cmdDefault)} ${cyan('<system|en|zh>')}`,
-      cmdSet,
-      dim('Save persistent language preference'),
-    ),
+    cmdSetRow('Save persistent language preference'),
     '',
     `  ${section('Values')}`,
     row(cyan('system'), 'system', 'Follow OS language (default)'),

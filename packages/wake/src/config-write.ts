@@ -91,6 +91,28 @@ export function saveWakeConfig(
   );
   const payload = `${JSON.stringify(normalized, null, 2)}\n`;
 
+  const retryRename = (src: string, dst: string): void => {
+    const delays = [25, 75, 150];
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(src, dst);
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? '';
+        if (
+          platform === 'win32' &&
+          (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') &&
+          attempt < delays.length
+        ) {
+          Atomics.wait(sleepBuf, 0, 0, delays[attempt]!);
+          continue;
+        }
+        throw err;
+      }
+    }
+  };
+
   try {
     writeFileSync(tmpPath, payload, {
       encoding: 'utf8',
@@ -100,7 +122,7 @@ export function saveWakeConfig(
     if (platform !== 'win32') {
       chmodSync(tmpPath, 0o600);
     }
-    renameSync(tmpPath, filePath);
+    retryRename(tmpPath, filePath);
     if (platform !== 'win32') {
       chmodSync(filePath, 0o600);
     }

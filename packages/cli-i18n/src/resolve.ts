@@ -1,13 +1,21 @@
 /**
  * 按工具独立的语言配置读写、四层优先级决策、`--lang` 参数剥离与终端混排列宽工具。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir as osHomedir, userInfo } from 'node:os';
-import { dirname, posix, win32 } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { posix, win32 } from 'node:path';
 
 import { displayWidth, padEndDisplay, padStartDisplay } from '@iyowei/cli-tty';
 
 import { detectSystemLocale, parseLangPreference } from './detect.ts';
+import {
+  WIN32_ABS_PATH_RE,
+  assertSafeLangPath,
+  isAbsoluteAnyPlatform,
+  readEnvValue,
+  safeOsHomedir,
+  safeUserInfoHome,
+  writeLangFileAtomic,
+} from './safe-fs.ts';
 import type {
   LangPreference,
   Locale,
@@ -27,18 +35,22 @@ export function defaultToolLangEnvVar(toolName: string): string {
   return `${prefix}_LANG`;
 }
 
-const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
-
-function isAbsoluteAnyPlatform(p: string): boolean {
-  return p.startsWith('/') || WIN32_ABS_PATH_RE.test(p);
+function resolveWin32HomeFromEnv(
+  env: Record<string, string | undefined>,
+): string {
+  const profile = readEnvValue(env, 'USERPROFILE', 'win32');
+  if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) return profile;
+  const drive = readEnvValue(env, 'HOMEDRIVE', 'win32');
+  const homePath = readEnvValue(env, 'HOMEPATH', 'win32');
+  if (drive !== '' && homePath !== '') {
+    const combined = `${drive}${homePath}`;
+    if (WIN32_ABS_PATH_RE.test(combined)) return combined;
+  }
+  return '';
 }
 
-function safeUserInfoHome(): string {
-  try {
-    return userInfo().homedir.trim();
-  } catch {
-    return '';
-  }
+function normalizeWinCompare(p: string): string {
+  return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
 }
 
 /** 安全解析非空绝对家目录: 跳过空串与相对 HOME, 兼容跨平台测试注入的任意绝对 homedir */
@@ -57,14 +69,14 @@ export function resolveSafeHomeDir(
   }
 
   if (platform === 'win32') {
-    const profile = env.USERPROFILE?.trim() ?? '';
-    if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) return profile;
+    const winEnvHome = resolveWin32HomeFromEnv(env);
+    if (winEnvHome !== '') return winEnvHome;
   } else {
-    const envHome = env.HOME?.trim() ?? '';
+    const envHome = readEnvValue(env, 'HOME', platform);
     if (envHome !== '' && envHome.startsWith('/')) return envHome;
   }
 
-  const fromOs = osHomedir().trim();
+  const fromOs = safeOsHomedir();
   if (fromOs !== '' && isAbsoluteAnyPlatform(fromOs)) return fromOs;
 
   const fromPasswd = safeUserInfoHome();
@@ -83,19 +95,28 @@ export function resolveLangConfigPath(options: {
 }): string {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
+  const explicitHome = options.homedir?.trim() ?? '';
+  const hasExplicitHome =
+    explicitHome !== '' && isAbsoluteAnyPlatform(explicitHome);
   const home = resolveSafeHomeDir({
     homedir: options.homedir,
     env,
     platform,
   });
   if (platform === 'win32') {
-    const appData = env.APPDATA?.trim() ?? '';
-    if (appData !== '' && WIN32_ABS_PATH_RE.test(appData)) {
+    const appData = readEnvValue(env, 'APPDATA', 'win32');
+    const honorAppData =
+      appData !== '' &&
+      WIN32_ABS_PATH_RE.test(appData) &&
+      (!hasExplicitHome ||
+        normalizeWinCompare(appData) === normalizeWinCompare(home) ||
+        normalizeWinCompare(appData).startsWith(
+          `${normalizeWinCompare(home)}/`,
+        ));
+    if (honorAppData) {
       return win32.join(appData, options.toolName, 'lang.json');
     }
-    const profile = env.USERPROFILE?.trim() ?? '';
-    const base =
-      profile !== '' && WIN32_ABS_PATH_RE.test(profile) ? profile : home;
+    const base = hasExplicitHome ? home : resolveWin32HomeFromEnv(env) || home;
     if (base === '') return '';
     return win32.join(
       base,
@@ -106,32 +127,31 @@ export function resolveLangConfigPath(options: {
     );
   }
   const xdgConfig = env.XDG_CONFIG_HOME?.trim();
-  const explicitHome = options.homedir?.trim();
   const honorXdg =
     xdgConfig !== undefined &&
     xdgConfig !== '' &&
     xdgConfig.startsWith('/') &&
-    (explicitHome === undefined ||
-      explicitHome === '' ||
+    (!hasExplicitHome ||
       xdgConfig === home ||
       (home !== '' && xdgConfig.startsWith(`${home}/`)));
   if (honorXdg) {
-    return posix.join(
-      posix.normalize(xdgConfig),
-      options.toolName,
-      'lang.json',
-    );
+    // 保留原始未折叠路径段, 避免 `link/..` 在进入软链祖先链守卫前被词法消去
+    const base = xdgConfig.replace(/\/+$/, '') || '/';
+    return base === '/'
+      ? `/${options.toolName}/lang.json`
+      : `${base}/${options.toolName}/lang.json`;
   }
   if (home === '') return '';
   return posix.join(home, '.config', options.toolName, 'lang.json');
 }
 
-/** 读取已保存的语言偏好; 文件不存在、相对路径或损坏时安全返回 `null` (视为默认 `'system'`) */
+/** 读取已保存的语言偏好; 文件不存在、相对路径、符号链接或损坏时安全返回 `null` (视为默认 `'system'`) */
 export function readPersistedLang(configPath: string): LangPreference | null {
   const trimmed = configPath.trim();
   if (trimmed === '' || !isAbsoluteAnyPlatform(trimmed)) return null;
-  if (!existsSync(trimmed)) return null;
   try {
+    assertSafeLangPath(trimmed);
+    if (!existsSync(trimmed)) return null;
     const raw = readFileSync(trimmed, 'utf8');
     const parsed = JSON.parse(raw) as { lang?: unknown };
     if (typeof parsed?.lang !== 'string') return null;
@@ -147,13 +167,7 @@ export function writePersistedLang(
   lang: LangPreference,
 ): void {
   const trimmed = configPath.trim();
-  if (trimmed === '' || !isAbsoluteAnyPlatform(trimmed)) {
-    throw new Error(
-      `Refused to write language configuration to non-absolute path: "${configPath}"`,
-    );
-  }
-  mkdirSync(dirname(trimmed), { recursive: true });
-  writeFileSync(trimmed, `${JSON.stringify({ lang }, null, 2)}\n`, 'utf8');
+  writeLangFileAtomic(trimmed, `${JSON.stringify({ lang }, null, 2)}\n`);
 }
 
 /**
@@ -329,6 +343,24 @@ export function stripLangArgs(
     rest.push(arg);
     if (valueFlags?.has(arg) && i + 1 < argv.length) {
       const val = argv[i + 1]!;
+      if (val === '--lang' && i + 2 < argv.length) {
+        const nextLang = parseLangPreference(argv[i + 2]!);
+        if (nextLang !== null) {
+          lang = nextLang;
+          // 保留 '--lang' 占位防后续参数前移冒充当前值旗标取值, 同时让缺值报错使用目标语言
+          rest.push(val);
+          i += 2;
+          continue;
+        }
+      } else if (val.startsWith('--lang=')) {
+        const nextLang = parseLangPreference(val.slice('--lang='.length));
+        if (nextLang !== null) {
+          lang = nextLang;
+          rest.push(val);
+          i += 1;
+          continue;
+        }
+      }
       if (val !== '--') {
         rest.push(val);
         i += 1;

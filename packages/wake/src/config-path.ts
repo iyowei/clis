@@ -10,16 +10,50 @@ import { type WakeLocale, loc } from './locale.ts';
 import type { WakePathContext } from './types.ts';
 
 const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
 function safeOsHomeDir(): string {
-  const fromOs = osHomedir().trim();
-  if (fromOs !== '') return fromOs;
+  const isAbs = (p: string): boolean =>
+    p.startsWith('/') || WIN32_ABS_PATH_RE.test(p);
   try {
-    return userInfo().homedir.trim();
+    const fromOs = osHomedir().trim();
+    if (fromOs !== '' && isAbs(fromOs)) return fromOs;
   } catch {
-    return '';
+    // ignore ERR_SYSTEM_ERROR in minimal containers
   }
+  try {
+    const fromPasswd = userInfo().homedir.trim();
+    if (fromPasswd !== '' && isAbs(fromPasswd)) return fromPasswd;
+  } catch {
+    // ignore missing passwd entry
+  }
+  return '';
+}
+
+function readWin32Env(
+  env: Record<string, string | undefined>,
+  key: string,
+): string {
+  const direct = env[key];
+  if (direct !== undefined) return direct.trim();
+  const lower = key.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === lower && v !== undefined) return v.trim();
+  }
+  return '';
+}
+
+function resolveWin32EnvHome(env: Record<string, string | undefined>): string {
+  const profile = readWin32Env(env, 'USERPROFILE');
+  if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) return profile;
+  const drive = readWin32Env(env, 'HOMEDRIVE');
+  const homePath = readWin32Env(env, 'HOMEPATH');
+  if (drive !== '' && homePath !== '') {
+    const combined = `${drive}${homePath}`;
+    if (WIN32_ABS_PATH_RE.test(combined)) return combined;
+  }
+  return '';
 }
 
 /** 解析默认配置文件路径 (POSIX: `~/.config/wake/config.json`; Windows: `%APPDATA%\\wake\\config.json`) */
@@ -34,13 +68,13 @@ export function resolveDefaultWakeConfigPath(
     p.startsWith('/') || WIN32_ABS_PATH_RE.test(p);
 
   if (platform === 'win32') {
-    const appData = env.APPDATA?.trim() ?? '';
+    const appData = readWin32Env(env, 'APPDATA');
     if (appData !== '' && WIN32_ABS_PATH_RE.test(appData)) {
       return win32.join(appData, 'wake', 'config.json');
     }
-    const profile = env.USERPROFILE?.trim() ?? '';
+    const profile = resolveWin32EnvHome(env);
     let base = '';
-    if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) {
+    if (profile !== '') {
       base = profile;
     } else if (explicitHome !== '' && isAbsAny(explicitHome)) {
       base = explicitHome;
@@ -54,7 +88,8 @@ export function resolveDefaultWakeConfigPath(
 
   const xdg = env.XDG_CONFIG_HOME?.trim() ?? '';
   if (xdg !== '' && xdg.startsWith('/')) {
-    return posix.join(posix.normalize(xdg), 'wake', 'config.json');
+    const base = xdg.replace(/\/+$/, '') || '/';
+    return base === '/' ? '/wake/config.json' : `${base}/wake/config.json`;
   }
   const envHome = env.HOME?.trim() ?? '';
   let home = '';
@@ -168,6 +203,16 @@ export function checkWakeAncestorsSafe(
   errorCode: 'CONFIG_READ_FAILED' | 'CONFIG_WRITE_FAILED',
   locale?: WakeLocale,
 ): void {
+  if (platform === 'win32' && WIN32_DRIVE_REL_RE.test(dirPath)) {
+    throw new WakeError(
+      errorCode,
+      loc(
+        locale,
+        `拒绝经由不安全盘符相对路径访问配置: ${dirPath}`,
+        `Refused to access configuration via drive-relative path: ${dirPath}`,
+      ),
+    );
+  }
   for (const segment of collectRawPathChain(dirPath, platform)) {
     if (platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(segment)) {
       continue;
@@ -183,6 +228,16 @@ export function checkWakeFileAncestorsSafe(
   errorCode: 'CONFIG_READ_FAILED' | 'CONFIG_WRITE_FAILED',
   locale?: WakeLocale,
 ): void {
+  if (platform === 'win32' && WIN32_DRIVE_REL_RE.test(filePath)) {
+    throw new WakeError(
+      errorCode,
+      loc(
+        locale,
+        `拒绝经由不安全盘符相对路径访问配置: ${filePath}`,
+        `Refused to access configuration via drive-relative path: ${filePath}`,
+      ),
+    );
+  }
   const parent = dirname(filePath);
   checkWakeAncestorsSafe(parent, platform, errorCode, locale);
 }

@@ -5,11 +5,10 @@
  * 违规立即同步抛 `SweepError('INVALID_ARGUMENT', ..., { field })`; 合并缺省 (`presets` 与 `rules` 同省略时默认 `{ node: {} }`,
  * `exclude` 缺省注入 `DEFAULT_EXCLUDE`, `excludeExplicit` 缺省 `false` 与扫描原语层同源对齐) 后返回深冻结只读快照。
  */
-import { homedir } from 'node:os';
-
 import { validatePresets, validateRules } from './config-validate.ts';
 import { DEFAULT_EXCLUDE, mergeNames } from './config.ts';
 import { SweepError } from './errors.ts';
+import { safeOsHomedir } from './guard-device.ts';
 import { type PathStyle, nativeStyle } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import type { PresetsMap } from './presets.ts';
@@ -167,7 +166,7 @@ export function resolveSweepOptions(
     presets: Object.freeze(presets),
     rules: Object.freeze(rules),
     excludeExplicit: options.excludeExplicit ?? false,
-    home: options.home === undefined ? homedir() : options.home,
+    home: options.home === undefined ? safeOsHomedir() || null : options.home,
     style: options.style ?? nativeStyle(),
     policy: Object.freeze({
       releaseSuspects: options.policy?.releaseSuspects ?? false,

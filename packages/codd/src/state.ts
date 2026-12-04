@@ -20,12 +20,20 @@ import { basename, dirname, join } from 'node:path';
 
 import { type CoddLocale, loc } from './locale.ts';
 import { assertSafeStateDir, assertSafeStateFile } from './state-guard.ts';
+import { withStateLock as runWithStateLock } from './state-lock.ts';
 import {
   ConfigError,
   type DeployManifest,
   type GenerateState,
   type RotateMode,
 } from './types.ts';
+
+/** 在状态文件同目录加排他锁 (`${stateFile}.lock`), 委托 `state-lock.ts` 原子实现 */
+export const withStateLock = <T>(
+  stateFile: string,
+  fn: () => T,
+  locale?: CoddLocale,
+): T => runWithStateLock(stateFile, fn, locale);
 
 const FINGERPRINT_RE = /^[a-z0-9-]{6,32}$/;
 const STATE_ALNUM_RE = /^[A-Za-z0-9]+$/;
@@ -105,103 +113,6 @@ export const writeSecretFile = (
     }
     rmSync(tmpPath, { force: true });
     throw err;
-  }
-};
-
-const parseLockPid = (lockPath: string): number | null => {
-  try {
-    const raw = readFileSync(lockPath, 'utf8');
-    const match = /^pid=(\d+)$/m.exec(raw);
-    if (match === null) return null;
-    const pid = Number(match[1]);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
-  } catch {
-    return null;
-  }
-};
-
-const isProcessAlive = (pid: number): boolean => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code)
-        : '';
-    return code === 'EPERM';
-  }
-};
-
-const lockConflictError = (
-  lockPath: string,
-  ownerHint: string,
-  locale?: CoddLocale,
-): ConfigError =>
-  new ConfigError(
-    loc(
-      locale,
-      `检测到并发写锁 ${lockPath}${ownerHint}, 可能有另一个 codd 进程正在运行 (若确认无并发进程, 请手动删除该锁文件后重试)`,
-      `Concurrent write lock detected at ${lockPath}${ownerHint}; another codd process may be running (remove the lock file manually if stale and retry)`,
-    ),
-  );
-
-const acquireLockFd = (lockPath: string, locale?: CoddLocale): number => {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      return openSync(lockPath, 'wx', 0o600);
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (code !== 'EEXIST') throw err;
-      const ownerPid = parseLockPid(lockPath);
-      if (attempt === 0 && ownerPid !== null && !isProcessAlive(ownerPid)) {
-        rmSync(lockPath, { force: true });
-        continue;
-      }
-      const ownerHint = ownerPid !== null ? ` (pid=${String(ownerPid)})` : '';
-      throw lockConflictError(lockPath, ownerHint, locale);
-    }
-  }
-  throw lockConflictError(lockPath, '', locale);
-};
-
-/**
- * 在状态文件同目录加排他锁 (${stateFile}.lock, wx 模式), 防止多进程并发改写状态与交付包。
- * 自动识别已退出进程的陈旧死锁并回收, 且在写锁元数据失败时清理锁文件防泄漏。
- */
-export const withStateLock = <T>(
-  stateFile: string,
-  fn: () => T,
-  locale?: CoddLocale,
-): T => {
-  const lockPath = `${stateFile}.lock`;
-  const fd = acquireLockFd(lockPath, locale);
-
-  try {
-    writeFileSync(
-      fd,
-      `pid=${process.pid}\ncreatedAt=${new Date().toISOString()}\n`,
-      'utf8',
-    );
-  } catch (err) {
-    try {
-      closeSync(fd);
-    } catch {
-      // ignore close failure on error path
-    }
-    rmSync(lockPath, { force: true });
-    throw err;
-  }
-  closeSync(fd);
-
-  try {
-    return fn();
-  } finally {
-    rmSync(lockPath, { force: true });
   }
 };
 

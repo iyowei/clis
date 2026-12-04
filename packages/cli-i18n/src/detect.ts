@@ -3,10 +3,10 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir as osHomedir } from 'node:os';
 import { join, win32 } from 'node:path';
 
 import { extractMacPreferredLanguage } from './bplist.ts';
+import { isAbsoluteAnyPlatform, safeOsHomedir } from './safe-fs.ts';
 import type { DetectedSystemLocale, LangPreference, Locale } from './types.ts';
 
 const ENCODING_OR_MODIFIER_RE = /[.@].*$/;
@@ -41,35 +41,37 @@ export function parseLangPreference(raw: string): LangPreference | null {
   return null;
 }
 
-/** 将任意操作系统区域/语言标签归类为 `'zh'` 或 `'en'` (`C` / `POSIX` 等中性值返回 `null`) */
+/** 将任意操作系统区域/语言标签归类为 `'zh'` 或 `'en'` (`C` / `POSIX` 等中性值跳过并继续匹配回退链) */
 export function classifyLocaleTag(raw: string): Locale | null {
-  const firstSegment = raw.split(':')[0]?.trim() ?? '';
-  if (firstSegment === '') return null;
-  const cleaned = firstSegment
-    .replace(ENCODING_OR_MODIFIER_RE, '')
-    .replaceAll('_', '-')
-    .trim()
-    .toLowerCase();
-  if (
-    cleaned === '' ||
-    cleaned === 'c' ||
-    cleaned === 'posix' ||
-    cleaned === 'utf-8' ||
-    cleaned === 'utf8'
-  ) {
-    return null;
-  }
-  if (
-    cleaned === 'zh' ||
-    cleaned === 'chinese' ||
-    cleaned === 'chs' ||
-    cleaned === 'cht' ||
-    cleaned.startsWith('zh-')
-  ) {
-    return 'zh';
-  }
-  if (/^[a-z]{2,3}(?:-[a-z0-9]+)*$/.test(cleaned)) {
-    return 'en';
+  for (const segment of raw.split(':')) {
+    const trimmed = segment.trim();
+    if (trimmed === '') continue;
+    const cleaned = trimmed
+      .replace(ENCODING_OR_MODIFIER_RE, '')
+      .replaceAll('_', '-')
+      .trim()
+      .toLowerCase();
+    if (
+      cleaned === '' ||
+      cleaned === 'c' ||
+      cleaned === 'posix' ||
+      cleaned === 'utf-8' ||
+      cleaned === 'utf8'
+    ) {
+      continue;
+    }
+    if (
+      cleaned === 'zh' ||
+      cleaned === 'chinese' ||
+      cleaned === 'chs' ||
+      cleaned === 'cht' ||
+      cleaned.startsWith('zh-')
+    ) {
+      return 'zh';
+    }
+    if (/^[a-z]{2,3}(?:-[a-z0-9]+)*$/.test(cleaned)) {
+      return 'en';
+    }
   }
   return null;
 }
@@ -89,13 +91,19 @@ function detectFromEnvVars(
 }
 
 function parseLinuxLocaleText(text: string): DetectedSystemLocale | null {
+  const entries = new Map<string, string>();
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === '' || line.startsWith('#')) continue;
-    const m = /^(?:LC_ALL|LC_MESSAGES|LANG)\s*=\s*["']?([^"'\s#]+)["']?/.exec(
+    const m = /^(LC_ALL|LC_MESSAGES|LANG)\s*=\s*["']?([^"'\s#]+)["']?/.exec(
       line,
     );
-    const tag = m?.[1];
+    if (m?.[1] !== undefined && m[2] !== undefined) {
+      entries.set(m[1], m[2]);
+    }
+  }
+  for (const key of ['LC_ALL', 'LC_MESSAGES', 'LANG'] as const) {
+    const tag = entries.get(key);
     if (tag === undefined) continue;
     const locale = classifyLocaleTag(tag);
     if (locale !== null) {
@@ -121,25 +129,33 @@ function detectFromLinuxLocaleConf(
   return null;
 }
 
+function detectMacOsPlistLocale(
+  trimmedHome: string,
+): DetectedSystemLocale | null {
+  if (!isAbsoluteAnyPlatform(trimmedHome)) return null;
+  const plistPath = join(
+    trimmedHome,
+    'Library/Preferences/.GlobalPreferences.plist',
+  );
+  if (!existsSync(plistPath)) return null;
+  try {
+    const tag = extractMacPreferredLanguage(readFileSync(plistPath));
+    if (tag === null) return null;
+    const locale = classifyLocaleTag(tag);
+    return locale !== null
+      ? { locale, rawTag: tag, method: 'macos-prefs' }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function detectMacOsPreferred(
   home: string,
   allowDefaultsFallback: boolean,
 ): DetectedSystemLocale | null {
-  const plistPath = join(home, 'Library/Preferences/.GlobalPreferences.plist');
-  if (existsSync(plistPath)) {
-    try {
-      const buf = readFileSync(plistPath);
-      const tag = extractMacPreferredLanguage(buf);
-      if (tag !== null) {
-        const locale = classifyLocaleTag(tag);
-        if (locale !== null) {
-          return { locale, rawTag: tag, method: 'macos-prefs' };
-        }
-      }
-    } catch {
-      // 读取失败则继续回退
-    }
-  }
+  const fromPlist = detectMacOsPlistLocale(home.trim());
+  if (fromPlist !== null) return fromPlist;
   if (allowDefaultsFallback && existsSync('/usr/bin/defaults')) {
     try {
       const res = spawnSync(
@@ -312,8 +328,6 @@ export function detectSystemLocale(
   };
 
   const platform = options.platform ?? process.platform;
-  const realHome = osHomedir();
-  const home = options.homedir ?? realHome;
   const allowSubprocess =
     options.allowSubprocess ?? options.homedir === undefined;
   const testFallback = hostTestFallback();
@@ -322,8 +336,13 @@ export function detectSystemLocale(
     if (options.homedir === undefined && testFallback !== null) {
       return detectFromEnvVars(env) ?? testFallback;
     }
+    const realHome = safeOsHomedir();
+    const home = options.homedir ?? realHome;
     return (
-      detectMacOsPreferred(home, allowSubprocess && home === realHome) ??
+      detectMacOsPreferred(
+        home,
+        allowSubprocess && (home === realHome || realHome === ''),
+      ) ??
       detectFromEnvVars(env) ??
       testFallback ??
       detectFromIntl() ?? { locale: 'en', rawTag: 'en', method: 'fallback' }

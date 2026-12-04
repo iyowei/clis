@@ -6,9 +6,8 @@
  * 红线与口径: 仅看路径形态不读磁盘; 容器名与 `lib` 比较一律小写折叠, 家目录相对路径按 `style.caseInsensitive` 折叠;
  * 本模块不受用户 `exclude` 配置影响, 即使用户删掉默认排除项, 删除面语义闸仍生效 (需 `--force` 显式放行)。
  */
-import { homedir } from 'node:os';
-
 import { DEFAULT_EXCLUDE } from './config.ts';
+import { safeOsHomedir } from './guard-device.ts';
 import { type PathStyle, nativeStyle } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 
@@ -71,7 +70,8 @@ export function classifyTarget(
   options: ClassifyOptions = {},
 ): Classification {
   const style = options.style ?? nativeStyle();
-  const homeOption = options.home === undefined ? homedir() : options.home;
+  const homeOption =
+    options.home === undefined ? safeOsHomedir() || null : options.home;
   const locale = options.locale;
 
   const normalizedTarget = style.ops.normalize(target);

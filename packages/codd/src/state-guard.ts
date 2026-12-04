@@ -8,6 +8,7 @@ import { type CoddLocale, loc } from './locale.ts';
 import { ConfigError } from './types.ts';
 
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
 
 function assertDirComponentSafe(current: string, locale?: CoddLocale): void {
   try {
@@ -85,6 +86,15 @@ export function assertSafeStateDir(
   locale?: CoddLocale,
   platform: NodeJS.Platform = process.platform,
 ): void {
+  if (platform === 'win32' && WIN32_DRIVE_REL_RE.test(dirPath)) {
+    throw new ConfigError(
+      loc(
+        locale,
+        `拒绝经由不安全盘符相对路径访问状态目录: ${dirPath}`,
+        `Refused to access state directory via drive-relative path: ${dirPath}`,
+      ),
+    );
+  }
   for (const current of collectRawDirChain(dirPath, platform)) {
     if (platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(current)) {
       continue;
@@ -99,6 +109,15 @@ export function assertSafeStateFile(
   locale?: CoddLocale,
   platform: NodeJS.Platform = process.platform,
 ): void {
+  if (platform === 'win32' && WIN32_DRIVE_REL_RE.test(filePath)) {
+    throw new ConfigError(
+      loc(
+        locale,
+        `拒绝经由不安全盘符相对路径访问状态文件: ${filePath}`,
+        `Refused to access state file via drive-relative path: ${filePath}`,
+      ),
+    );
+  }
   assertSafeStateDir(dirname(filePath), locale, platform);
   try {
     const st = lstatSync(filePath);

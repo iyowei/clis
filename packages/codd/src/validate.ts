@@ -4,6 +4,8 @@
  * 下游将 `k8s`/`hardware`/`apps`/`auth`/标量字段委托给 `validate-sections.ts`, 将 Podman `nodes` 子段校验委托给 `validate-nodes.ts`。
  * 关键约束: 严禁手写 `fingerprint`/`overrides` 与白名单外字段; 硬错误抛 `ConfigError`, 软风险记入 `warnings[]`。
  */
+import { posix } from 'node:path';
+
 import { type CoddLocale, loc } from './locale.ts';
 import {
   type AppInput,
@@ -101,14 +103,20 @@ const MACOS_FORBIDDEN_ABS_PREFIXES: readonly string[] = [
 const findForbiddenAbsPrefix = (
   normalized: string,
   prefixes: readonly string[],
+  caseInsensitive = false,
 ): string | null => {
+  const hay = caseInsensitive ? normalized.toLowerCase() : normalized;
   for (const prefix of prefixes) {
-    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+    const needle = caseInsensitive ? prefix.toLowerCase() : prefix;
+    if (hay === needle || hay.startsWith(`${needle}/`)) {
       return prefix;
     }
   }
   return null;
 };
+
+const hasDotSegment = (val: string): boolean =>
+  val.split('/').some((seg) => seg === '.' || seg === '..');
 
 /** 细粒度校验安全绝对路径 (供 CLI 向导与清单校验共用: 采用系统核心目录黑名单, 宽松放行用户与外挂数据目录) */
 export const validateSafeAbsPath = (
@@ -120,18 +128,27 @@ export const validateSafeAbsPath = (
     typeof val !== 'string' ||
     !SAFE_ABS_PATH_RE.test(val) ||
     hasPathTraversal(val) ||
+    hasDotSegment(val) ||
     val.includes('CHANGE_ME')
   ) {
     return loc(
       locale,
-      "必须是安全的绝对路径 (以 / 开头, 不含 '..'、空格、引号或 Shell 元字符, 且不含 CHANGE_ME)",
-      "must be a safe absolute path starting with '/' (no '..', spaces, quotes, shell metacharacters, or CHANGE_ME)",
+      "必须是安全的绝对路径 (以 / 开头, 不含 '.' / '..'、空格、引号或 Shell 元字符, 且不含 CHANGE_ME)",
+      "must be a safe absolute path starting with '/' (no '.' / '..', spaces, quotes, shell metacharacters, or CHANGE_ME)",
     );
   }
-  const normalized = val.replace(/\/+$/, '');
+  const normalized = posix.normalize(val).replace(/\/+$/, '');
+  if (normalized === '') {
+    return loc(
+      locale,
+      "不能使用文件系统根目录 '/', 请改用数据目录 (如 /Users/...、/Volumes/...、/home/...、/opt/... 或 /var/...)",
+      "cannot use filesystem root '/'; choose a data directory (e.g. /Users/..., /Volumes/..., /home/..., /opt/..., or /var/...)",
+    );
+  }
   const commonHit = findForbiddenAbsPrefix(
     normalized,
     COMMON_FORBIDDEN_ABS_PREFIXES,
+    nodeOs === 'macos',
   );
   if (commonHit === '/path/to') {
     return loc(
@@ -151,6 +168,7 @@ export const validateSafeAbsPath = (
     const macHit = findForbiddenAbsPrefix(
       normalized,
       MACOS_FORBIDDEN_ABS_PREFIXES,
+      true,
     );
     if (macHit !== null) {
       return loc(

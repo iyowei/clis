@@ -6,15 +6,30 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import { mkdirSync, rmSync } from 'node:fs';
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { parseRegQueryValue, resolveWindowsRegExe } from './detect.ts';
 import {
+  classifyLocaleTag,
+  detectSystemLocale,
+  parseRegQueryValue,
+  resolveWindowsRegExe,
+} from './detect.ts';
+import {
+  formatLangHelp,
   resolveLangConfigPath,
   resolveSafeHomeDir,
   runLangCommand,
+  stripLangArgs,
+  writePersistedLang,
 } from './index.ts';
 
 const tmpDirs: string[] = [];
@@ -168,5 +183,104 @@ describe('cli-i18n 安全与双语契约加固回归', () => {
       ok: false,
       error: { code: 'INVALID_ARGUMENT' },
     });
+
+    // R3-B09: 位置参数混用 --help 同样拒收
+    const posErrs: string[] = [];
+    const posCode = runLangCommand({
+      toolName: 'demo',
+      binName: 'demo',
+      argv: ['bogus', '--help', '--json'],
+      flag: 'en',
+      supportsJson: true,
+      homedir: home,
+      env: { CLIS_TEST_OS_LOCALE: 'en' },
+      out: () => {},
+      err: (line) => posErrs.push(line),
+    });
+    expect(posCode).toBe(1);
+    expect(JSON.parse(posErrs.join('\n'))).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_ARGUMENT' },
+    });
+  });
+});
+
+describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
+  test('R3-B03/B05/B09: 软链防越界写、win32 显式 homedir 隔离、带值旗标 --lang 提取与长 binName 80 列帮助', () => {
+    // Windows 显式 homedir 不得被宿主 env.USERPROFILE / 外部 APPDATA 穿透
+    expect(
+      resolveLangConfigPath({
+        toolName: 'sweep',
+        platform: 'win32',
+        homedir: 'C:\\sandbox',
+        env: {
+          USERPROFILE: 'C:\\Users\\real',
+          APPDATA: 'C:\\Users\\real\\AppData\\Roaming',
+        },
+      }),
+    ).toBe('C:\\sandbox\\AppData\\Roaming\\sweep\\lang.json');
+
+    // win32 大小写无关 env + HOMEDRIVE/HOMEPATH 回退
+    expect(
+      resolveSafeHomeDir({
+        platform: 'win32',
+        env: { UserProfile: 'D:\\Users\\alice' },
+      }),
+    ).toBe('D:\\Users\\alice');
+    expect(
+      resolveSafeHomeDir({
+        platform: 'win32',
+        env: { HomeDrive: 'E:', HomePath: '\\Users\\bob' },
+      }),
+    ).toBe('E:\\Users\\bob');
+
+    // GNU LANGUAGE 多段跳过中性段 + /etc/default/locale 优先级
+    expect(classifyLocaleTag('C:zh_CN')).toBe('zh');
+    const etcDir = makeTempDir();
+    mkdirSync(join(etcDir, 'default'), { recursive: true });
+    writeFileSync(
+      join(etcDir, 'default', 'locale'),
+      'LANG="en_US.UTF-8"\nLC_MESSAGES="zh_CN.UTF-8"\n',
+      'utf8',
+    );
+    expect(
+      detectSystemLocale({
+        platform: 'linux',
+        env: { CLIS_TEST_OS_LOCALE: '' },
+        etcDir,
+      }).locale,
+    ).toBe('zh');
+
+    // 带值旗标缺值后接 --lang en 正确提取语言并保留 --lang 占位
+    const s = stripLangArgs(['-c', '--lang', 'en', '--json'], {
+      valueFlags: new Set(['-c']),
+    });
+    expect(s.lang).toBe('en');
+    expect(s.argv).toEqual(['-c', '--lang', '--json']);
+
+    // 长 binName (>= 12 字符) 的 lang --help 保持每行 <= 80 列
+    const longHelp = formatLangHelp({
+      binName: 'single-probe-tool',
+      envVarName: 'SINGLE_PROBE_TOOL_LANG',
+      configPath: '/home/u/.config/single-probe-tool/lang.json',
+      locale: 'en',
+      homedir: '/home/u',
+      supportsJson: true,
+    });
+    for (const line of longHelp.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+
+    if (process.platform !== 'win32') {
+      const base = realpathSync(makeTempDir());
+      const victim = join(base, 'victim.txt');
+      writeFileSync(victim, 'SECRET', 'utf8');
+      const linkDir = join(base, 'cfg');
+      mkdirSync(linkDir, { recursive: true });
+      const linkPath = join(linkDir, 'lang.json');
+      symlinkSync(victim, linkPath);
+      expect(() => writePersistedLang(linkPath, 'en')).toThrow(/symlink/i);
+      expect(readFileSync(victim, 'utf8')).toBe('SECRET');
+    }
   });
 });

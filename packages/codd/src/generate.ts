@@ -14,7 +14,7 @@ import {
   renameSync,
   rmSync,
 } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 
 import { resolveTemplateRoot } from './assets.ts';
 import { emitK8sBundle } from './emit-k8s.ts';
@@ -22,6 +22,7 @@ import { emitPodmanBundles } from './emit-podman.ts';
 import { type HardwareSpec, computeSizing } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
 import { resolveServerBackupDir } from './ssh.ts';
+import { assertSafeStateDir } from './state-guard.ts';
 import {
   loadOrUpdateState,
   prepareStateDir,
@@ -258,6 +259,31 @@ const commitStagedBundles = (opts: {
   }
 };
 
+const appendWireCompressionHints = (
+  credLines: string[],
+  locale?: CoddLocale,
+): void => {
+  credLines.push(
+    '',
+    loc(
+      locale,
+      '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
+      '# Wire compression (optional): server enables snappy,zstd,zlib; omitted by default for Compass and zero-dependency driver compatibility',
+    ),
+    loc(
+      locale,
+      '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
+      '# To enable, append &compressors=zlib (built-in for Compass/drivers) or install @mongodb-js/zstd and append &compressors=zstd',
+    ),
+  );
+};
+
+const joinRawUncollapsed = (base: string, rel: string): string => {
+  if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;
+  const trimmedBase = base.replace(/[/\\]+$/, '');
+  return trimmedBase === '' ? `${sep}${rel}` : `${trimmedBase}${sep}${rel}`;
+};
+
 /**
  * 执行完整部署包生成 (或 `--dry-run` 校验与公式测算), 返回汇总结果 `GenerateResult`。
  *
@@ -286,6 +312,14 @@ export const generateBundle = (
   );
   const podmanTplDir = join(templateRoot, 'podman');
 
+  const rawState = joinRawUncollapsed(
+    workDir,
+    options.stateDir ?? '.codd-state',
+  );
+  const rawOut = joinRawUncollapsed(workDir, options.outDir ?? 'dist');
+  // 必须先按未折叠原始拼写逐段检验符号链接, 防止 `resolve()` 提前消去 `link/..`
+  assertSafeStateDir(rawState, locale);
+  if (!options.dryRun) assertSafeStateDir(rawOut, locale);
   const outDir = resolve(workDir, options.outDir ?? 'dist');
   const stateDir = resolve(workDir, options.stateDir ?? '.codd-state');
   const rotate: RotateMode = options.rotate ?? 'none';
@@ -422,19 +456,7 @@ export const generateBundle = (
           });
         }
 
-        credLines.push(
-          '',
-          loc(
-            locale,
-            '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
-            '# Wire compression (optional): server enables snappy,zstd,zlib; omitted by default for Compass and zero-dependency driver compatibility',
-          ),
-          loc(
-            locale,
-            '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
-            '# To enable, append &compressors=zlib (built-in for Compass/drivers) or install @mongodb-js/zstd and append &compressors=zstd',
-          ),
-        );
+        appendWireCompressionHints(credLines, locale);
         commitStagedBundles({
           stagingOutDir,
           outDir,

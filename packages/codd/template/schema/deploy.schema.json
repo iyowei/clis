@@ -284,7 +284,7 @@
             "pattern": "^/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*/?$",
             "not": {
               "anyOf": [
-                { "pattern": "(?:^|/)\\.\\.(?:/|$)" },
+                { "pattern": "(?:^|/)\\.{1,2}(?:/|$)" },
                 { "pattern": "CHANGE_ME" },
                 {
                   "pattern": "^/(?:proc|sys|dev|boot|etc|private/etc|bin|sbin|lib|lib64|usr/bin|usr/sbin|usr/lib|usr/lib64|path/to)(?:/|$)"
@@ -298,7 +298,7 @@
             "pattern": "^/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*/?$",
             "not": {
               "anyOf": [
-                { "pattern": "(?:^|/)\\.\\.(?:/|$)" },
+                { "pattern": "(?:^|/)\\.{1,2}(?:/|$)" },
                 { "pattern": "CHANGE_ME" },
                 {
                   "pattern": "^/(?:proc|sys|dev|boot|etc|private/etc|bin|sbin|lib|lib64|usr/bin|usr/sbin|usr/lib|usr/lib64|path/to)(?:/|$)"
@@ -322,10 +322,14 @@
         "then": {
           "properties": {
             "backupDir": {
-              "not": { "pattern": "^/(?:System|Applications)(?:/|$)" }
+              "not": {
+                "pattern": "^/(?:[Ss][Yy][Ss][Tt][Ee][Mm]|[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Tt][Ii][Oo][Nn][Ss]|[Pp][Rr][Oo][Cc]|[Ss][Yy][Ss]|[Dd][Ee][Vv]|[Bb][Oo][Oo][Tt]|[Ee][Tt][Cc]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]/[Ee][Tt][Cc]|[Bb][Ii][Nn]|[Ss][Bb][Ii][Nn]|[Ll][Ii][Bb]|[Ll][Ii][Bb]64|[Uu][Ss][Rr]/[Bb][Ii][Nn]|[Uu][Ss][Rr]/[Ss][Bb][Ii][Nn]|[Uu][Ss][Rr]/[Ll][Ii][Bb]|[Uu][Ss][Rr]/[Ll][Ii][Bb]64|[Pp][Aa][Tt][Hh]/[Tt][Oo])(?:/|$)"
+              }
             },
             "stackDir": {
-              "not": { "pattern": "^/(?:System|Applications)(?:/|$)" }
+              "not": {
+                "pattern": "^/(?:[Ss][Yy][Ss][Tt][Ee][Mm]|[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Tt][Ii][Oo][Nn][Ss]|[Pp][Rr][Oo][Cc]|[Ss][Yy][Ss]|[Dd][Ee][Vv]|[Bb][Oo][Oo][Tt]|[Ee][Tt][Cc]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]/[Ee][Tt][Cc]|[Bb][Ii][Nn]|[Ss][Bb][Ii][Nn]|[Ll][Ii][Bb]|[Ll][Ii][Bb]64|[Uu][Ss][Rr]/[Bb][Ii][Nn]|[Uu][Ss][Rr]/[Ss][Bb][Ii][Nn]|[Uu][Ss][Rr]/[Ll][Ii][Bb]|[Uu][Ss][Rr]/[Ll][Ii][Bb]64|[Pp][Aa][Tt][Hh]/[Tt][Oo])(?:/|$)"
+              }
             }
           }
         }

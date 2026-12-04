@@ -1,8 +1,9 @@
 /**
  * CLI 子命令与运行期配置解析/名单命中回执辅助 (`init` / `init --default` / `config`, 支持中英双语)。
  */
-import { lstat, mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { type ColorChannels } from '@iyowei/cli-tty';
@@ -49,8 +50,34 @@ export async function writeConfigFile(
   path: string,
   text: string,
 ): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, text, 'utf8');
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true });
+  const link = await firstSymlinkOnTarget(path);
+  if (link !== null) {
+    throw new Error(`Refused to write configuration via symlink: ${link}`);
+  }
+  const tmpPath = join(
+    dir,
+    `.config.${String(process.pid)}.${randomBytes(6).toString('hex')}.tmp`,
+  );
+  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    handle = await open(tmpPath, 'wx', 0o600);
+    await handle.writeFile(text, 'utf8');
+    await handle.close();
+    handle = null;
+    await rename(tmpPath, path);
+  } catch (error) {
+    if (handle !== null) {
+      try {
+        await handle.close();
+      } catch {
+        // ignore close failure
+      }
+    }
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export function runWizard(

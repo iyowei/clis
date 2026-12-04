@@ -1,0 +1,198 @@
+/**
+ * `cli-i18n` 内部跨平台文件系统与环境变量安全原语:
+ * - 零抛错 `os.homedir()` / `userInfo()` 解析 (兼容极简 Linux 容器无 `/etc/passwd` UID);
+ * - Windows 大小写无关环境变量查找;
+ * - 原始未折叠路径链逐段 `lstat` 符号链接守卫与 `wx` 原子落盘。
+ */
+import { randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir as osHomedir, userInfo } from 'node:os';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
+const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+
+export function isAbsoluteAnyPlatform(p: string): boolean {
+  return p.startsWith('/') || WIN32_ABS_PATH_RE.test(p);
+}
+
+export function safeOsHomedir(): string {
+  try {
+    return osHomedir().trim();
+  } catch {
+    return '';
+  }
+}
+
+export function safeUserInfoHome(): string {
+  try {
+    return userInfo().homedir.trim();
+  } catch {
+    return '';
+  }
+}
+
+/** Windows 克隆纯对象 `env` 失去大小写无关代理特性, 按平台安全读取键值 */
+export function readEnvValue(
+  env: Record<string, string | undefined>,
+  key: string,
+  platform: NodeJS.Platform,
+): string {
+  const direct = env[key];
+  if (direct !== undefined) return direct.trim();
+  if (platform !== 'win32') return '';
+  const lower = key.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === lower && v !== undefined) {
+      return v.trim();
+    }
+  }
+  return '';
+}
+
+function collectRawChain(rawPath: string): string[] {
+  const isWin = WIN32_ABS_PATH_RE.test(rawPath);
+  const pathMod = isWin ? win32 : posix;
+  const parsed = pathMod.parse(rawPath);
+  const root = parsed.root;
+  const rest = rawPath.slice(root.length);
+  const parts = rest.split(isWin ? /[\\/]+/ : /\/+/).filter(Boolean);
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let cursor = root;
+
+  for (const part of parts) {
+    if (part === '.') continue;
+    if (part === '..') {
+      cursor = pathMod.dirname(cursor);
+      continue;
+    }
+    cursor = isWin ? win32.join(cursor, part) : posix.join(cursor, part);
+    if (!seen.has(cursor)) {
+      seen.add(cursor);
+      chain.push(cursor);
+    }
+  }
+  return chain;
+}
+
+/** 校验目标语言配置文件及其原始祖先链无符号链接且末段不得为非普通文件 */
+export function assertSafeLangPath(filePath: string): void {
+  const trimmed = filePath.trim();
+  if (
+    trimmed === '' ||
+    WIN32_DRIVE_REL_RE.test(trimmed) ||
+    !isAbsoluteAnyPlatform(trimmed)
+  ) {
+    throw new Error(
+      `Refused non-absolute language configuration path: "${filePath}"`,
+    );
+  }
+  const chain = collectRawChain(trimmed);
+  const leaf = chain.at(-1);
+  for (const segment of chain) {
+    const isLeaf = segment === leaf;
+    if (!isLeaf && MACOS_SYS_ROOT_LINKS.has(segment)) continue;
+    let st;
+    try {
+      st = lstatSync(segment);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(
+        `Refused symlink in language configuration path: "${segment}"`,
+      );
+    }
+    if (isLeaf && !st.isFile()) {
+      throw new Error(
+        `Refused non-regular language configuration file: "${segment}"`,
+      );
+    }
+    if (!isLeaf && !st.isDirectory()) {
+      throw new Error(
+        `Refused non-directory ancestor in language configuration path: "${segment}"`,
+      );
+    }
+  }
+}
+
+/** 原子安全写入语言配置文件 (先验软链链, 再经 `wx` 0600 临时文件原子替换) */
+export function writeLangFileAtomic(filePath: string, content: string): void {
+  assertSafeLangPath(filePath);
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  assertSafeLangPath(filePath);
+  const tmp = join(
+    dir,
+    `.lang.${String(process.pid)}.${randomBytes(6).toString('hex')}.tmp`,
+  );
+  let fd: number | null = null;
+  try {
+    fd = openSync(tmp, 'wx', 0o600);
+    writeFileSync(fd, content, 'utf8');
+    closeSync(fd);
+    fd = null;
+    renameSync(tmp, filePath);
+  } catch (error) {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
+function stripWin32ExtendedPrefix(p: string): string {
+  if (p.startsWith('\\\\?\\UNC\\') || p.startsWith('\\\\?\\unc\\')) {
+    return `\\\\${p.slice(8)}`;
+  }
+  if (p.startsWith('\\\\?\\')) return p.slice(4);
+  return p;
+}
+
+function normalizeCliEntryPath(p: string): string {
+  const stripped =
+    process.platform === 'win32' ? stripWin32ExtendedPrefix(p) : p;
+  let abs = resolve(stripped);
+  try {
+    abs = (realpathSync.native ?? realpathSync)(abs);
+  } catch {
+    // ignore realpath failures
+  }
+  const clean =
+    process.platform === 'win32' ? stripWin32ExtendedPrefix(abs) : abs;
+  return process.platform === 'win32' ? clean.toLowerCase() : clean;
+}
+
+/** 跨 Bun / Node 双运行时判断当前模块是否作为 CLI 入口直接或经 `bin/<launcherFile>` 启动 (兼容软链与 Windows `\\?\`) */
+export function isCliEntry(metaUrl: string, launcherFile: string): boolean {
+  const entryArg = process.argv[1];
+  if (typeof entryArg !== 'string' || entryArg === '') return false;
+  const selfPath = fileURLToPath(metaUrl, {
+    windows: process.platform === 'win32',
+  });
+  const launcherPath = join(dirname(dirname(selfPath)), 'bin', launcherFile);
+  const invoked = normalizeCliEntryPath(entryArg);
+  return (
+    invoked === normalizeCliEntryPath(selfPath) ||
+    invoked === normalizeCliEntryPath(launcherPath)
+  );
+}

@@ -35,7 +35,7 @@ export const resolveServerBackupDir = (
   fingerprint: string,
   nodeSuffix?: string,
 ): string => {
-  const clean = rawBackupDir.replace(/\/+$/, '') || '/';
+  const clean = posix.normalize(rawBackupDir).replace(/\/+$/, '') || '/';
   const unitSlug = nodeSuffix
     ? `${stackPrefix}-${name}-${fingerprint}-${nodeSuffix}`
     : `${stackPrefix}-${name}-${fingerprint}`;
@@ -79,7 +79,7 @@ export const resolveServerStackDir = (
   if (!rawStackDir) {
     return posix.join(home, 'srv/stacks', dirName);
   }
-  const clean = rawStackDir.replace(/\/+$/, '') || '/';
+  const clean = posix.normalize(rawStackDir).replace(/\/+$/, '') || '/';
   const base = posix.basename(clean);
   if (base === dirName || clean.split('/').includes(dirName)) {
     return clean;

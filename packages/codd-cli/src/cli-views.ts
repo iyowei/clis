@@ -1,7 +1,7 @@
 /**
  * codd CLI 帮助页、`codd init` 模板导出与部署包结果面板渲染视图 (中英双语)。
  */
-import { existsSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -10,6 +10,7 @@ import {
   computeHelpDescColumn,
 } from '@iyowei/cli-i18n';
 import {
+  ConfigError,
   type GenerateResult,
   copyTemplateFile,
   resolveTemplateRoot,
@@ -281,24 +282,48 @@ export const exportSchemaAndSample = (
     resolveTemplateRoot(undefined, entryMetaUrl, locale),
     'schema',
   );
+  const assertInitTargetNotSymlink = (targetPath: string): boolean => {
+    try {
+      const st = lstatSync(targetPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new ConfigError(
+          locale === 'en'
+            ? `Refused to write symlink or non-regular file: ${targetPath}`
+            : `拒绝写入符号链接或非普通文件: ${targetPath}`,
+        );
+      }
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw err;
+    }
+  };
   const dstSchema = join(workDir, 'deploy.schema.json');
   const dstSample = join(workDir, 'deploy-2c2g.json');
   copyTemplateFile(schemaTplDir, 'deploy.schema.json', dstSchema);
   let sampleCreated = false;
-  if (!existsSync(dstSample)) {
+  if (!assertInitTargetNotSymlink(dstSample)) {
     copyTemplateFile(schemaTplDir, 'deploy-2c2g.json', dstSample);
     sampleCreated = true;
   }
 
   const gitignorePath = join(workDir, '.gitignore');
   let gitignoreCreated = false;
-  if (!existsSync(gitignorePath)) {
-    writeFileSync(
-      gitignorePath,
-      'dist/\n.codd-state/\ndeploy*.json\n!deploy-2c2g.json\n!deploy.schema.json\n',
-      'utf8',
-    );
-    gitignoreCreated = true;
+  if (!assertInitTargetNotSymlink(gitignorePath)) {
+    let fd: number | null = null;
+    try {
+      fd = openSync(gitignorePath, 'wx', 0o644);
+      writeFileSync(
+        fd,
+        'dist/\n.codd-state/\ndeploy*.json\n!deploy-2c2g.json\n!deploy.schema.json\n',
+        'utf8',
+      );
+      gitignoreCreated = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    } finally {
+      if (fd !== null) closeSync(fd);
+    }
   }
 
   const result: InitExportResult = {

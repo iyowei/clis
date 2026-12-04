@@ -8,7 +8,6 @@
  * 设计: packages/sweep/docs/designs/deletion-guard.md; 可移植性: packages/sweep/docs/adrs/0007-platform-portability.md。
  */
 import { lstat, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
 import type { GuardCode } from './codes.ts';
@@ -17,6 +16,7 @@ import {
   guardCancelMessage,
   makeGuardRejection,
   runCrossDeviceProbe,
+  safeOsHomedir,
 } from './guard-device.ts';
 import type { SweepLocale } from './locale.ts';
 
@@ -51,6 +51,8 @@ export const WIN32_STYLE: PathStyle = Object.freeze({
   ops: win32,
   caseInsensitive: true,
 });
+
+const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
 
 /** 当前平台的判定风格 */
 export function nativeStyle(): PathStyle {
@@ -183,6 +185,9 @@ export function firstSymlinkOnAnchor(links: AnchorLink[]): string | null {
  *   Output return ['/Users', '/Users/x', '/Users/x/ws', '/Users/x/ws/app']
  */
 export function anchorChainPaths(root: string, style: PathStyle): string[] {
+  if (style.name === 'win32' && WIN32_DRIVE_REL_RE.test(root)) {
+    return [root];
+  }
   const splitParts = (tail: string): string[] =>
     style.name === 'win32' ? tail.split(/[\\/]+/) : tail.split(style.ops.sep);
 
@@ -296,6 +301,9 @@ async function collectAnchorLinks(
   root: string,
   style: PathStyle,
 ): Promise<AnchorLink[]> {
+  if (style.name === 'win32' && WIN32_DRIVE_REL_RE.test(root)) {
+    return [{ path: root, symlink: true }];
+  }
   const paths = anchorChainPaths(root, style);
   const probed = await Promise.all(
     paths.map(async (path): Promise<AnchorLink | null> => {
@@ -426,7 +434,8 @@ export async function validateTargets(
     });
   }
   const style = options.style ?? nativeStyle();
-  const homeOption = options.home === undefined ? homedir() : options.home;
+  const homeOption =
+    options.home === undefined ? safeOsHomedir() || null : options.home;
 
   // 并发采集各根锚点链与 realpath, 同时解析 home
   const [anchors, resolvedHome] = await Promise.all([

@@ -13,6 +13,7 @@ export {
   formatExitAndDocsSection,
 } from './help-primitives.ts';
 export { formatLangHelp, runLangCommand } from './lang-command.ts';
+export { isCliEntry } from './safe-fs.ts';
 export {
   alignHelpRow,
   computeHelpDescColumn,

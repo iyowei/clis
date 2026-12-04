@@ -373,21 +373,29 @@ async function stripReadOnlyPlanned(
   return mutated;
 }
 
-/** 解析 Windows 系统 PowerShell 绝对路径 (避免裸名从被扫 cwd 劫持) */
+/** 解析 Windows 系统 PowerShell 绝对路径 (校验盘符绝对路径与键名大小写, 避免裸名从被扫 cwd 劫持) */
 export function resolveWindowsPowerShell(
   env: NodeJS.ProcessEnv,
   existsSync: (path: string) => boolean,
 ): string | null {
-  const sysRoot = env.SystemRoot?.trim() || env.WINDIR?.trim() || 'C:\\Windows';
+  const entries = Object.entries(env);
+  const pick = (key: string): string =>
+    (
+      env[key] ??
+      entries.find(([k]) => k.toLowerCase() === key.toLowerCase())?.[1] ??
+      ''
+    ).trim();
+  const rawRoot = [pick('SystemRoot'), pick('WINDIR')].find((v) =>
+    /^[A-Za-z]:[/\\]/.test(v),
+  );
   const builtin = win32.join(
-    sysRoot,
+    rawRoot ?? 'C:\\Windows',
     'System32',
     'WindowsPowerShell',
     'v1.0',
     'powershell.exe',
   );
-  if (existsSync(builtin)) return builtin;
-  return null;
+  return existsSync(builtin) ? builtin : null;
 }
 
 /**

@@ -4,6 +4,8 @@
  * 规则: 根用 `stat` (跟随链接取实际目录设备), 目标用 `lstat` (不跟随链接), 跨设备时再用 `stat(dirname)` 区分挂载点位置;
  * 红线: 任一探针不可核验 (返回 null) 时保守不判跨设备; 并发上限由上游注入, 结果保输入顺序去重输出。
  */
+import { homedir, userInfo } from 'node:os';
+
 import type { GuardCode } from './codes.ts';
 import type {
   CrossDeviceEntry,
@@ -14,6 +16,27 @@ import type {
   RejectionDetails,
 } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
+
+const WIN32_ABS_HOME_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+
+/** 零抛错且拒绝空串/相对路径的操作系统家目录解析 (兼容极简容器无 `/etc/passwd` 与 Node `HOME=""`) */
+export function safeOsHomedir(): string {
+  const isAbs = (p: string): boolean =>
+    p.startsWith('/') || WIN32_ABS_HOME_RE.test(p);
+  try {
+    const direct = homedir().trim();
+    if (direct !== '' && isAbs(direct)) return direct;
+  } catch {
+    // ignore ERR_SYSTEM_ERROR in minimal containers
+  }
+  try {
+    const fallback = userInfo().homedir.trim();
+    if (fallback !== '' && isAbs(fallback)) return fallback;
+  } catch {
+    // ignore missing passwd entry
+  }
+  return '';
+}
 
 /** 安全闸双语文案构造 (内部复用, 保持 guard.ts 精炼) */
 export function guardCancelMessage(locale?: SweepLocale): string {

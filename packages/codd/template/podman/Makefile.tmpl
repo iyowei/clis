@@ -59,8 +59,8 @@ check-env:
 	@[ -n "$(MONGO_IMAGE_TAG)" ] || { echo "{{#zh}}错误: 请在 $(ENV) 设置 MONGO_IMAGE_TAG{{/zh}}{{#en}}Error: set MONGO_IMAGE_TAG in $(ENV){{/en}}"; exit 1; }
 	@bdir="$$(printf '%s' "$(BACKUP_DIR)" | sed 's:/*$$::')"; \
 	case "$$bdir" in \
-		''|/path/to|/path/to/*) echo "{{#zh}}错误: 请设置 BACKUP_DIR 为非根真实绝对路径, 当前为 '$(BACKUP_DIR)'{{/zh}}{{#en}}Error: BACKUP_DIR must be a real non-root absolute path (got '$(BACKUP_DIR)'){{/en}}"; exit 1 ;; \
-		/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/boot|/boot/*|/etc|/etc/*|/private/etc|/private/etc/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib64|/lib64/*|/usr/bin|/usr/bin/*|/usr/sbin|/usr/sbin/*|/usr/lib|/usr/lib/*|/usr/lib64|/usr/lib64/*|/System|/System/*|/Applications|/Applications/*) echo "{{#zh}}错误: BACKUP_DIR 不能位于受保护的系统目录内, 当前为 '$(BACKUP_DIR)'{{/zh}}{{#en}}Error: BACKUP_DIR cannot be inside a protected system directory (got '$(BACKUP_DIR)'){{/en}}"; exit 1 ;; \
+		''|*/.|*/..|*/./*|*/../*|/path/to|/path/to/*) echo "{{#zh}}错误: 请设置 BACKUP_DIR 为非根真实绝对路径, 当前为 '$(BACKUP_DIR)'{{/zh}}{{#en}}Error: BACKUP_DIR must be a real non-root absolute path (got '$(BACKUP_DIR)'){{/en}}"; exit 1 ;; \
+		/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/boot|/boot/*|/etc|/etc/*|/private/etc|/private/etc/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib64|/lib64/*|/usr/bin|/usr/bin/*|/usr/sbin|/usr/sbin/*|/usr/lib|/usr/lib/*|/usr/lib64|/usr/lib64/*|/[Ss][Yy][Ss][Tt][Ee][Mm]|/[Ss][Yy][Ss][Tt][Ee][Mm]/*|/[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Tt][Ii][Oo][Nn][Ss]|/[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Tt][Ii][Oo][Nn][Ss]/*) echo "{{#zh}}错误: BACKUP_DIR 不能位于受保护的系统目录内, 当前为 '$(BACKUP_DIR)'{{/zh}}{{#en}}Error: BACKUP_DIR cannot be inside a protected system directory (got '$(BACKUP_DIR)'){{/en}}"; exit 1 ;; \
 		/*) ;; \
 		*) echo "{{#zh}}错误: BACKUP_DIR 必须是绝对路径, 当前为 '$(BACKUP_DIR)'{{/zh}}{{#en}}Error: BACKUP_DIR must be an absolute path (got '$(BACKUP_DIR)'){{/en}}"; exit 1 ;; \
 	esac

@@ -3,11 +3,21 @@
  * 向上逐级 (最多 8 层) 查找同时含 `package.json` 与模板锚点 (`assets/template` 或 `template`) 的包根,
  * 兼容源码态、API 产物态、CLI 打包态与 npm 装包态; 通过 `ASSET_CARRIERS` 避免点号模板文件被包管理器剔除。
  */
-import { copyFileSync, existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { type CoddLocale, loc } from './locale.ts';
+import { assertSafeStateFile } from './state-guard.ts';
 
 /**
  * 真实模板文件名 -> 发行资产载体文件名映射 (单源定义, 构建与生成两端共用):
@@ -109,7 +119,31 @@ export const copyTemplateFile = (
   realFileName: string,
   targetPath: string,
 ): void => {
-  copyFileSync(resolveTemplateFilePath(subDir, realFileName), targetPath);
+  assertSafeStateFile(targetPath);
+  const content = readFileSync(resolveTemplateFilePath(subDir, realFileName));
+  const dir = dirname(targetPath);
+  const tmpPath = join(
+    dir,
+    `.${basename(targetPath)}.${String(process.pid)}.${randomBytes(6).toString('hex')}.tmp`,
+  );
+  let fd: number | null = null;
+  try {
+    fd = openSync(tmpPath, 'wx', 0o644);
+    writeFileSync(fd, content);
+    closeSync(fd);
+    fd = null;
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+    rmSync(tmpPath, { force: true });
+    throw err;
+  }
 };
 
 export const readPackageVersion = (
