@@ -1,3 +1,15 @@
+## @iyowei/codd-cli [1.9.1](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.9.0...@iyowei/codd-cli@1.9.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* 补齐 codd-cli 帮助页退出码说明中的 uninstall 子命令 ([b939bab](https://github.com/iyowei/clis/commit/b939bab3189adeea62150f3e45d80e90710e7735))
+
+
+### Dependencies
+
+* **@iyowei/codd:** upgraded to 1.6.0
+
 # @iyowei/codd-cli [1.9.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.8.2...@iyowei/codd-cli@1.9.0) (2026-12-04)
 
 
