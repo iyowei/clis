@@ -1,3 +1,16 @@
+# @iyowei/codd [1.6.0](https://github.com/iyowei/clis/compare/@iyowei/codd@1.5.0...@iyowei/codd@1.6.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* 修正 codd 公式展示与看板中 nofile 上限说明 ([bef5493](https://github.com/iyowei/clis/commit/bef5493a53100586e933e5b3c89dea736939a788))
+* 加固 codd 上传与启动指引的 Shell 路径转义 ([a064cf4](https://github.com/iyowei/clis/commit/a064cf47a2e4f302743609921073e6eda3cfc637))
+
+
+### Features
+
+* 支持 codd 模板运维脚本原生双语与镜像摘要钉死 ([194f980](https://github.com/iyowei/clis/commit/194f98066da046db82bfd232a80ed9240599d6e6))
+
 # @iyowei/codd [1.5.0](https://github.com/iyowei/clis/compare/@iyowei/codd@1.4.3...@iyowei/codd@1.5.0) (2026-12-04)
 
 
