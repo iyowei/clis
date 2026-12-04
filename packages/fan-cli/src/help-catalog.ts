@@ -75,7 +75,7 @@ export const CATALOG_ZH: HelpCatalog = {
     { name: 'apply', desc: '立即按已记住的持久化配置恢复全部风扇转速' },
     {
       name: 'persist [action]',
-      desc: '管理开机/唤醒恢复守护 (status | install | uninstall)',
+      desc: '管理恢复守护 (status | install | sync | uninstall)',
     },
     {
       name: 'lang [lang]',
@@ -245,7 +245,7 @@ export const CATALOG_EN: HelpCatalog = {
     { name: 'apply', desc: 'Re-apply saved preset across all fans' },
     {
       name: 'persist [action]',
-      desc: 'Manage launchd daemon (status | install | uninstall)',
+      desc: 'Manage daemon (status | install | sync | uninstall)',
     },
     {
       name: 'lang [lang]',
