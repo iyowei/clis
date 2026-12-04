@@ -403,15 +403,13 @@ export async function runSelfUninstall(
     env,
   });
   const configExists = configDir !== '' && fsOps.pathExists(configDir);
-  const { extraItems, externalNote } = await collectUninstallHookInfo(
-    options.hooks,
-    {
-      keptFlags: opts.keptFlags,
-      keepConfig: opts.keepConfig,
-      configDir,
-      locale,
-    },
-  );
+  const hookInfo = await collectUninstallHookInfo(options.hooks, {
+    keptFlags: opts.keptFlags,
+    keepConfig: opts.keepConfig,
+    configDir,
+    locale,
+  });
+  const { extraItems, externalNote, warnings: hookWarnings } = hookInfo;
 
   if (opts.dryRun) {
     return emitDryRunUninstallResult({
@@ -426,6 +424,7 @@ export async function runSelfUninstall(
       keptFlags: opts.keptFlags,
       hasDeclaredKeepFlags,
       externalNote,
+      warnings: hookWarnings,
       jsonMode,
       rawIo,
       ui,
@@ -446,7 +445,7 @@ export async function runSelfUninstall(
     rawIo,
     ui,
     locale,
-    printSummary: () =>
+    printSummary: () => {
       emitUninstallPlanSummary({
         binName: options.binName,
         meta,
@@ -460,7 +459,9 @@ export async function runSelfUninstall(
         ui,
         color,
         locale,
-      }),
+      });
+      for (const w of hookWarnings) rawIo.out(ui.warn(w));
+    },
   });
   if (gate === 'rejected') return 1;
   if (gate === 'cancelled') return 0;
@@ -483,5 +484,6 @@ export async function runSelfUninstall(
     platform,
     env,
     deps,
+    initialWarnings: hookWarnings,
   });
 }

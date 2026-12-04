@@ -374,6 +374,7 @@ export function emitDryRunUninstallResult(ctx: {
   keptFlags: readonly string[];
   hasDeclaredKeepFlags: boolean;
   externalNote: string | null;
+  warnings?: readonly string[];
   jsonMode: boolean;
   rawIo: UpdateIO;
   ui: UpdateUi;
@@ -392,6 +393,7 @@ export function emitDryRunUninstallResult(ctx: {
     keptFlags,
     hasDeclaredKeepFlags,
     externalNote,
+    warnings,
     jsonMode,
     rawIo,
     ui,
@@ -416,6 +418,9 @@ export function emitDryRunUninstallResult(ctx: {
           willRemoveConfig: !keepConfig && configExists,
           ...(externalNote !== null
             ? { externalConfigNote: externalNote }
+            : {}),
+          ...(warnings !== undefined && warnings.length > 0
+            ? { warnings }
             : {}),
         },
         null,
@@ -446,6 +451,7 @@ export function emitDryRunUninstallResult(ctx: {
     color,
     locale,
   });
+  for (const w of warnings ?? []) rawIo.out(ui.warn(w));
   rawIo.out('');
   rawIo.out(
     ui.hint(

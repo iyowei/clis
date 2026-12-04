@@ -52,7 +52,7 @@ export type ConfirmResult = 'yes' | 'no' | 'cancelled';
 /** 卸载文件系统操作接口 (可注入以支持零副作用单测) */
 export interface UninstallFsOps {
   pathExists: (path: string) => boolean;
-  listDir: (dir: string) => string[];
+  listDir: (dir: string) => string[] | null;
   rmFile: (path: string) => void;
   rmDirRecursive: (path: string) => void;
   rmEmptyDir: (path: string) => void;
@@ -60,7 +60,7 @@ export interface UninstallFsOps {
 
 export function createDefaultUninstallFsOps(overrides?: {
   pathExists?: (path: string) => boolean;
-  listDir?: (dir: string) => string[];
+  listDir?: (dir: string) => string[] | null;
   rmFile?: (path: string) => void;
   rmDirRecursive?: (path: string) => void;
   rmEmptyDir?: (path: string) => void;
@@ -73,7 +73,7 @@ export function createDefaultUninstallFsOps(overrides?: {
         try {
           return readdirSync(dir);
         } catch {
-          return [];
+          return null;
         }
       }),
     rmFile:
@@ -137,14 +137,32 @@ export function executeStandaloneUninstall(
     isRunningWindowsBatchShim(targets.binPath, hostEnv);
 
   if (!deferBinPath && fsOps.pathExists(targets.binPath)) {
-    fsOps.rmFile(targets.binPath);
-    removedPaths.push(targets.binPath);
-    if (
-      isWithinDir(targets.binDir, targets.dataDir) &&
-      normalizeSlashes(targets.binDir).toLowerCase() !==
-        normalizeSlashes(targets.dataDir).toLowerCase()
-    ) {
-      fsOps.rmEmptyDir(targets.binDir);
+    try {
+      fsOps.rmFile(targets.binPath);
+      removedPaths.push(targets.binPath);
+      if (
+        isWithinDir(targets.binDir, targets.dataDir) &&
+        normalizeSlashes(targets.binDir).toLowerCase() !==
+          normalizeSlashes(targets.dataDir).toLowerCase()
+      ) {
+        fsOps.rmEmptyDir(targets.binDir);
+      }
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+        warnings.push(
+          t(
+            locale,
+            `命令入口正被其他进程占用或无权删除 (${code}), 请手动删除: ${targets.binPath}`,
+            `Command shim could not be removed (${code}); remove manually: ${targets.binPath}`,
+          ),
+        );
+      } else {
+        throw err;
+      }
     }
   }
 

@@ -3,8 +3,9 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
+
+import { resolveSafeHomeDir } from '@iyowei/cli-i18n';
 
 import { parseGlobalDirFromBunfig } from './config-parse.ts';
 import {
@@ -100,6 +101,7 @@ function resolveBunGlobalDirFromConfig(
   readText: (path: string) => string | null,
   pathExists: (path: string) => boolean,
 ): string | null {
+  if (home === '') return null;
   const bunfig = readText(joinForPlatform(platform, home, '.bunfig.toml'));
   if (bunfig === null) return null;
   const rawDir = parseGlobalDirFromBunfig(bunfig);
@@ -118,7 +120,11 @@ export function probeGlobalRoots(
   options?: ProbeGlobalRootsOptions,
 ): GlobalRootMap {
   const roots: GlobalRootMap = {};
-  const home = options?.homeDir ?? homedir();
+  const home = resolveSafeHomeDir({
+    homedir: options?.homeDir,
+    env,
+    platform,
+  });
   const readText = options?.readText ?? defaultReadText;
   const pathExists = options?.pathExists ?? existsSync;
   const isFile = options?.isFile ?? defaultIsFile;

@@ -22,11 +22,13 @@ export function isWin32AbsolutePath(dir: string): boolean {
   return /^(?:[A-Za-z]:[/\\]|\\\\[^\\]+\\[^\\]+)/.test(dir);
 }
 
-/** cmd.exe 敏感元字符集合 */
-const CMD_META_OR_SPACE_RE = /[\s&|<>^()%!]/;
+/** cmd.exe 敏感元字符与参数分隔符集合 */
+const CMD_META_OR_SPACE_RE = /[\s&|<>^()%!=;,]/;
 
 /** 无法在 cmd.exe 批处理命令行中安全转义的危险字符 */
 const CMD_FORBIDDEN_RE = /[\r\n\0"]/;
+/** `%` 与命令连接/分组元字符叠加时在 `.cmd` 二次展开 (`call %*`) 下可触发 `^"` 逃逸, 必须拒收 */
+const CMD_PERCENT_ESCAPE_HAZARD_RE = /[&|<>^()]/;
 
 /** 将字符串包裹进双引号, 并将末尾连续反斜杠加倍防闭合引号被吞 */
 function wrapDoubleQuotes(segment: string): string {
@@ -68,6 +70,7 @@ function escapeBatchPath(batchPath: string): string | null {
  */
 function escapeBatchArg(arg: string): string | null {
   if (CMD_FORBIDDEN_RE.test(arg)) return null;
+  if (arg.includes('%') && CMD_PERCENT_ESCAPE_HAZARD_RE.test(arg)) return null;
   if (arg === '') return '""';
   if (!CMD_META_OR_SPACE_RE.test(arg)) return arg;
   if (!/[%!]/.test(arg)) return wrapDoubleQuotes(arg);

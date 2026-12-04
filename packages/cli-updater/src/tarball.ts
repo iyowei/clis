@@ -402,14 +402,7 @@ export async function downloadAndVerifyTarball(input: {
     headers.authorization = `Bearer ${authToken}`;
   }
 
-  let response: Response;
-  try {
-    response = await fetchWithoutHttpsDowngrade(input.tarballUrl, {
-      headers,
-      signal: AbortSignal.timeout(timeoutMs),
-      fetchFn,
-    });
-  } catch (error) {
+  const networkFail = (error: unknown): TarballDownloadResult => {
     const detail =
       error instanceof Error ? cleanMessage(error.message, authToken) : '';
     return {
@@ -424,6 +417,17 @@ export async function downloadAndVerifyTarball(input: {
               `Failed to download package tarball: ${detail}`,
             ),
     };
+  };
+
+  let response: Response;
+  try {
+    response = await fetchWithoutHttpsDowngrade(input.tarballUrl, {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+      fetchFn,
+    });
+  } catch (error) {
+    return networkFail(error);
   }
 
   if (response.status === 401 || response.status === 403) {
@@ -451,7 +455,12 @@ export async function downloadAndVerifyTarball(input: {
     };
   }
 
-  const bodyRes = await readResponseWithLimit(response, maxBytes, locale);
+  let bodyRes: Awaited<ReturnType<typeof readResponseWithLimit>>;
+  try {
+    bodyRes = await readResponseWithLimit(response, maxBytes, locale);
+  } catch (error) {
+    return networkFail(error);
+  }
   if (!bodyRes.ok) return bodyRes;
   const rawBuf = bodyRes.bytes;
 

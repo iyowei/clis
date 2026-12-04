@@ -260,34 +260,41 @@ function basenameForPath(rawPath: string): string {
   return isWin ? win32.basename(rawPath) : posix.basename(rawPath);
 }
 
-/** 计算一键独立脚本安装的待删文件/目录 (若已无其余同源工具则一并回收共享私有 runtime) */
+/** 计算一键独立脚本安装的待删文件/目录 (若已无其余同源工具则一并回收共享私有 runtime; 目录列举失败时保守保留) */
 export function computeStandaloneCleanupTargets(
   origin: StandaloneOrigin,
-  listDir: (dir: string) => string[],
+  listDir: (dir: string) => string[] | null,
   pathExists: (path: string) => boolean,
 ): StandaloneCleanupTargets {
   const binDir = dirnameForPath(origin.binPath);
   const appsDir = dirnameForPath(origin.appDir);
   const selfName = basenameForPath(origin.appDir).toLowerCase();
+  const normApps = normalizeSlashes(appsDir).toLowerCase();
+  const normData = normalizeSlashes(origin.dataDir).toLowerCase();
   let hasOtherApps = false;
-  if (
-    isWithinDir(appsDir, origin.dataDir) &&
-    normalizeSlashes(appsDir).toLowerCase() !==
-      normalizeSlashes(origin.dataDir).toLowerCase()
-  ) {
-    for (const entry of listDir(appsDir)) {
-      if (entry.startsWith('.')) continue;
-      if (entry.toLowerCase() !== selfName) {
-        hasOtherApps = true;
-        break;
+  if (isWithinDir(appsDir, origin.dataDir)) {
+    const entries = listDir(appsDir);
+    if (entries === null) {
+      // 列举失败时 fail-closed, 保守保留共享 runtime
+      hasOtherApps = true;
+    } else {
+      const ignored =
+        normApps === normData
+          ? new Set([selfName, 'runtime', 'bin'])
+          : new Set([selfName]);
+      for (const entry of entries) {
+        if (entry.startsWith('.')) continue;
+        if (!ignored.has(entry.toLowerCase())) {
+          hasOtherApps = true;
+          break;
+        }
       }
     }
   }
   const willRemoveRuntime =
     !hasOtherApps &&
     isWithinDir(origin.runtimeDir, origin.dataDir) &&
-    normalizeSlashes(origin.runtimeDir).toLowerCase() !==
-      normalizeSlashes(origin.dataDir).toLowerCase() &&
+    normalizeSlashes(origin.runtimeDir).toLowerCase() !== normData &&
     pathExists(origin.runtimeDir);
 
   return {
@@ -353,8 +360,10 @@ export async function collectUninstallHookInfo(
 ): Promise<{
   extraItems: UninstallHookPlanItem[];
   externalNote: string | null;
+  warnings: string[];
 }> {
   let extraItems: UninstallHookPlanItem[] = [];
+  const warnings: string[] = [];
   if (hooks?.inspect !== undefined) {
     try {
       extraItems = await hooks.inspect({
@@ -362,8 +371,16 @@ export async function collectUninstallHookInfo(
         keepConfig: ctx.keepConfig,
         locale: ctx.locale,
       });
-    } catch {
+    } catch (error) {
       extraItems = [];
+      const detail = error instanceof Error ? error.message : String(error);
+      warnings.push(
+        t(
+          ctx.locale,
+          `工具专属清理项探测失败 (${detail}), 继续卸载仍可能触发附加清理钩子`,
+          `Failed to inspect tool-specific cleanup hooks (${detail}); continuing may still run cleanup hooks`,
+        ),
+      );
     }
   }
   let externalNote: string | null = null;
@@ -376,5 +393,5 @@ export async function collectUninstallHookInfo(
   } catch {
     externalNote = null;
   }
-  return { extraItems, externalNote };
+  return { extraItems, externalNote, warnings };
 }

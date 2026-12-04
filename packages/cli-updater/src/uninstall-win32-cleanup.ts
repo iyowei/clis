@@ -37,6 +37,18 @@ const WIN32_DELAYED_CLEANUP_SCRIPT = [
   '$dd = $env:CLIS_CLEANUP_DATA_DIR',
   'if ($p -gt 0) { Wait-Process -Id $p -Timeout 15 }',
   'if ($bp) { Start-Sleep -Milliseconds 150 }',
+  'if ($dd) {',
+  '  $cur = $dd',
+  '  while ($cur) {',
+  '    if (Test-Path -LiteralPath $cur) {',
+  '      $ci = Get-Item -LiteralPath $cur -Force',
+  '      if ($ci.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 0 }',
+  '    }',
+  '    $parent = Split-Path -Path $cur -Parent',
+  '    if (-not $parent -or $parent -eq $cur) { break }',
+  '    $cur = $parent',
+  '  }',
+  '}',
   'for ($i = 0; $i -lt 20; $i++) {',
   '  $pending = $false',
   '  if ($bp -and (Test-Path -LiteralPath $bp -PathType Leaf)) {',
@@ -86,34 +98,43 @@ const WIN32_DELAYED_CLEANUP_ENCODED = Buffer.from(
 const WIN32_RESERVED_DATA_ROOT_RE =
   /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users\/?$)/;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
+const WIN32_EXTENDED_OR_UNC_RE = /^(?:\\\\[?.]\\|\\\\|\/\/)/;
 
 function canonicalWinPath(p: string): string {
   try {
     const resolved = (realpathSync.native ?? realpathSync)(p);
-    return normalizeSlashes(resolved).toLowerCase();
+    const stripped = resolved.startsWith('\\\\?\\')
+      ? resolved.slice(4)
+      : resolved;
+    return normalizeSlashes(stripped)
+      .replace(/\/+/g, '/')
+      .replace(/\/+$/, '')
+      .toLowerCase();
   } catch {
-    return normalizeSlashes(p).toLowerCase();
+    return normalizeSlashes(p)
+      .replace(/\/+/g, '/')
+      .replace(/\/+$/, '')
+      .toLowerCase();
   }
 }
 
-/** 校验待延迟清理私有运行时路径严格位于安全 `<dataDir>/runtime` 下 (兼容自定义 `-DataDir` / `CLIS_INSTALL_HOME`, 拒绝系统根与 `..` 穿越) */
-export function isSafeScheduledRuntimeDir(
-  runtimeDir: string,
-  dataDir: string,
-): boolean {
-  if (
-    runtimeDir.trim() === '' ||
-    dataDir.trim() === '' ||
-    /[\0\r\n]/.test(runtimeDir) ||
-    /[\0\r\n]/.test(dataDir)
-  ) {
-    return false;
-  }
-  const normRt = normalizeSlashes(runtimeDir).replace(/\/+$/, '').toLowerCase();
+function hasUnsafeWin32PathForm(raw: string): boolean {
+  if (raw.trim() === '' || /[\0\r\n]/.test(raw)) return true;
+  if (WIN32_EXTENDED_OR_UNC_RE.test(raw)) return true;
+  const slashNorm = normalizeSlashes(raw);
+  if (/\/{2,}/.test(slashNorm)) return true;
+  const segs = slashNorm.replace(/\/+$/, '').split('/');
+  if (segs.includes('..') || segs.includes('.')) return true;
+  // 拒绝根目录下首层 8.3 短名 (如 C:\PROGRA~1、C:\WINDOW~1) 绕过保留系统目录黑名单
+  const firstSeg = segs[1] ?? '';
+  if (/~\d+$/.test(firstSeg)) return true;
+  return false;
+}
+
+/** 校验待延迟清理的 dataDir 根路径严格为常规非保留目录 */
+export function isSafeScheduledDataDir(dataDir: string): boolean {
+  if (hasUnsafeWin32PathForm(dataDir)) return false;
   const normDd = normalizeSlashes(dataDir).replace(/\/+$/, '').toLowerCase();
-  const rtSegs = normRt.split('/');
-  const ddSegs = normDd.split('/');
-  if (rtSegs.includes('..') || ddSegs.includes('..')) return false;
   if (
     normDd === '' ||
     normDd === '/' ||
@@ -121,6 +142,29 @@ export function isSafeScheduledRuntimeDir(
   ) {
     return false;
   }
+  const canonDd = canonicalWinPath(dataDir);
+  if (
+    canonDd === '' ||
+    canonDd === '/' ||
+    WIN32_RESERVED_DATA_ROOT_RE.test(canonDd)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** 校验待延迟清理私有运行时路径严格位于安全 `<dataDir>/runtime` 下 (兼容自定义 `-DataDir` / `CLIS_INSTALL_HOME`, 拒绝系统根与 `..` 穿越) */
+export function isSafeScheduledRuntimeDir(
+  runtimeDir: string,
+  dataDir: string,
+): boolean {
+  if (!isSafeScheduledDataDir(dataDir) || hasUnsafeWin32PathForm(runtimeDir)) {
+    return false;
+  }
+  const normRt = normalizeSlashes(runtimeDir).replace(/\/+$/, '').toLowerCase();
+  const normDd = normalizeSlashes(dataDir).replace(/\/+$/, '').toLowerCase();
+  const canonRt = canonicalWinPath(runtimeDir);
+  if (WIN32_RESERVED_DATA_ROOT_RE.test(canonRt)) return false;
   return (
     normRt !== normDd &&
     isWithinDir(runtimeDir, dataDir) &&
@@ -169,6 +213,9 @@ export function isRunningWindowsBatchShim(
 export function scheduleWindowsDelayedRuntimeCleanup(
   input: DelayedRuntimeCleanupInput,
 ): boolean {
+  const safeDataDir = isSafeScheduledDataDir(input.dataDir)
+    ? input.dataDir
+    : '';
   let safeRuntimeDir = '';
   if (input.runtimeDir !== undefined && input.runtimeDir !== '') {
     if (!isSafeScheduledRuntimeDir(input.runtimeDir, input.dataDir)) {
@@ -186,12 +233,12 @@ export function scheduleWindowsDelayedRuntimeCleanup(
   let safeBinDir = '';
   if (
     safeBinPath !== '' &&
+    safeDataDir !== '' &&
     input.binDir !== undefined &&
-    input.binDir.trim() !== '' &&
-    !/[\0\r\n]/.test(input.binDir) &&
-    isWithinDir(input.binDir, input.dataDir) &&
+    !hasUnsafeWin32PathForm(input.binDir) &&
+    isWithinDir(input.binDir, safeDataDir) &&
     normalizeSlashes(input.binDir).replace(/\/+$/, '').toLowerCase() !==
-      normalizeSlashes(input.dataDir).replace(/\/+$/, '').toLowerCase()
+      normalizeSlashes(safeDataDir).replace(/\/+$/, '').toLowerCase()
   ) {
     safeBinDir = input.binDir;
   }
@@ -249,7 +296,7 @@ export function scheduleWindowsDelayedRuntimeCleanup(
         CLIS_CLEANUP_BIN_PATH: safeBinPath,
         CLIS_CLEANUP_BIN_DIR: safeBinDir,
         CLIS_CLEANUP_RUNTIME_DIR: safeRuntimeDir,
-        CLIS_CLEANUP_DATA_DIR: input.dataDir,
+        CLIS_CLEANUP_DATA_DIR: safeDataDir,
       },
     });
     return res.error === undefined && res.status === 0;

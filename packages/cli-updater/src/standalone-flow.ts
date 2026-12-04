@@ -26,6 +26,7 @@ import {
 } from './exec-core.ts';
 import {
   DEFAULT_REGISTRY,
+  cleanMessage,
   normalizeRegistryUrl,
   resolveRegistryAuthToken,
 } from './registry.ts';
@@ -223,6 +224,36 @@ function installStagingDependencies(input: {
   return true;
 }
 
+function reportStandaloneError(
+  error: unknown,
+  authToken: string | undefined,
+  ctx: PerformStandaloneUpgradeContext,
+): void {
+  const { io, ui, locale, deps } = ctx;
+  const raw = error instanceof Error ? error.message : String(error);
+  const msg = cleanMessage(raw, authToken);
+  io.err(
+    ui.error(
+      t(
+        locale,
+        `独立安装更新失败: ${sanitize(msg)}`,
+        `Standalone upgrade failed: ${sanitize(msg)}`,
+      ),
+    ),
+  );
+  if ((deps.platform ?? process.platform) === 'win32') {
+    io.err(
+      ui.errorHint(
+        t(
+          locale,
+          `Windows 提示: 若应用目录被其他正在运行的 ${sanitize(ctx.binName)} 终端或安全软件占用 (EBUSY / EPERM), 请关闭其他占用终端后重试或重新运行一键安装脚本。`,
+          `Windows note: If the app directory is locked (EBUSY / EPERM) by another running '${sanitize(ctx.binName)}' process, close active terminals and retry or re-run the install script.`,
+        ),
+      ),
+    );
+  }
+}
+
 /** 执行独立脚本安装方式的原生 tarball 在线升级并原子切换目录 */
 export async function performStandaloneUpgrade(
   ctx: PerformStandaloneUpgradeContext,
@@ -407,27 +438,7 @@ export async function performStandaloneUpgrade(
     return 0;
   } catch (error) {
     spinner.stop();
-    const msg = error instanceof Error ? error.message : String(error);
-    io.err(
-      ui.error(
-        t(
-          locale,
-          `独立安装更新失败: ${sanitize(msg)}`,
-          `Standalone upgrade failed: ${sanitize(msg)}`,
-        ),
-      ),
-    );
-    if ((deps.platform ?? process.platform) === 'win32') {
-      io.err(
-        ui.errorHint(
-          t(
-            locale,
-            `Windows 提示: 若应用目录被其他正在运行的 ${sanitize(ctx.binName)} 终端或安全软件占用 (EBUSY / EPERM), 请关闭其他占用终端后重试或重新运行一键安装脚本。`,
-            `Windows note: If the app directory is locked (EBUSY / EPERM) by another running '${sanitize(ctx.binName)}' process, close active terminals and retry or re-run the install script.`,
-          ),
-        ),
-      );
-    }
+    reportStandaloneError(error, authToken, ctx);
     return 1;
   } finally {
     if (stagingDir !== undefined && existsSync(stagingDir)) {

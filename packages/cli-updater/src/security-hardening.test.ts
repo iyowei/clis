@@ -9,6 +9,7 @@ import {
   resolveRegistry,
   resolveRegistryAuthToken,
 } from './registry.ts';
+import { isValidRegistryUrl } from './semver.ts';
 import { resolveStandaloneOrigin } from './standalone-marker.ts';
 import { fetchTarballMetadata } from './tarball.ts';
 import {
@@ -18,8 +19,10 @@ import {
 } from './uninstall-plan.ts';
 import {
   isRunningWindowsBatchShim,
+  isSafeScheduledDataDir,
   isSafeScheduledRuntimeDir,
 } from './uninstall-win32-cleanup.ts';
+import { buildWindowsBatchCommandLine } from './windows-exec.ts';
 
 describe('配置目录防相对路径误删 (R2-B01)', () => {
   test('isSafeRemovableConfigDir 严禁任何相对路径 (如 .config/<tool>)', () => {
@@ -235,5 +238,68 @@ describe('Windows 8.3 短路径与卸载目录边界加固 (R2-B08)', () => {
     );
     expect(targets.hasOtherApps).toBe(false);
     expect(targets.willRemoveRuntime).toBe(true);
+
+    // R3-B04: 拦截 6 类 Windows 延迟清理路径绕过
+    for (const [rt, dd] of [
+      ['\\\\?\\C:\\Windows\\runtime', '\\\\?\\C:\\Windows'],
+      ['\\\\?\\C:\\runtime', '\\\\?\\C:\\'],
+      ['C:\\\\Windows\\runtime', 'C:\\\\Windows'],
+      ['C:\\.\\Windows\\runtime', 'C:\\.\\Windows'],
+      ['C:\\Users\\.\\runtime', 'C:\\Users\\.'],
+      ['C:\\PROGRA~1\\runtime', 'C:\\PROGRA~1'],
+    ] as const) {
+      expect(isSafeScheduledRuntimeDir(rt, dd), dd).toBe(false);
+      expect(isSafeScheduledDataDir(dd), dd).toBe(false);
+    }
+
+    // R3-B04: listDir 返回 null 时 fail-closed 保留 runtime; 平铺布局识别兄弟目录
+    const failClosed = computeStandaloneCleanupTargets(
+      {
+        kind: 'standalone',
+        tool: 'sweep',
+        packageName: '@iyowei/sweep-cli',
+        dataDir: '/home/u/.local/share/clis',
+        appDir: '/home/u/.local/share/clis/apps/sweep',
+        runtimeDir: '/home/u/.local/share/clis/runtime',
+        binPath: '/home/u/.local/bin/sweep',
+        reason: 'standalone',
+        packageRoot: '/home/u/.local/share/clis/apps/sweep',
+      },
+      () => null,
+      () => true,
+    );
+    expect(failClosed.hasOtherApps).toBe(true);
+    expect(failClosed.willRemoveRuntime).toBe(false);
+
+    const flatWithSibling = computeStandaloneCleanupTargets(
+      {
+        kind: 'standalone',
+        tool: 'sweep',
+        packageName: '@iyowei/sweep-cli',
+        dataDir: '/opt/clis',
+        appDir: '/opt/clis/sweep',
+        runtimeDir: '/opt/clis/runtime',
+        binPath: '/opt/clis/bin/sweep',
+        reason: 'standalone',
+        packageRoot: '/opt/clis/sweep',
+      },
+      () => ['sweep', 'wake', 'runtime', 'bin'],
+      () => true,
+    );
+    expect(flatWithSibling.hasOtherApps).toBe(true);
+    expect(flatWithSibling.willRemoveRuntime).toBe(false);
+
+    // R3-B07: Windows .cmd 引号保护 `=` 并拒收 `%` + 元字符二次展开逃逸; registry URL 拦截 `!^()`
+    expect(
+      buildWindowsBatchCommandLine('C:\\bin\\bun.cmd', [
+        'install',
+        '--registry=https://registry.npmjs.org',
+      ]),
+    ).toContain('"--registry=https://registry.npmjs.org"');
+    expect(
+      buildWindowsBatchCommandLine('C:\\bin\\bun.cmd', ['x%a%b&calc']),
+    ).toBeNull();
+    expect(isValidRegistryUrl('https://reg.example.com/%a%b)foo')).toBe(false);
+    expect(isValidRegistryUrl('https://reg.example.com/!bang')).toBe(false);
   });
 });

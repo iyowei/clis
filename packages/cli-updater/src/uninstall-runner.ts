@@ -4,7 +4,7 @@
  */
 import { realpathSync } from 'node:fs';
 
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 
 import { type InstallOrigin } from './detect.ts';
 import { createUpdateSpinner } from './spinner.ts';
@@ -267,6 +267,7 @@ export async function executeUninstallSteps(ctx: {
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
   deps: NonNullable<SelfUninstallRunOptions['deps']>;
+  initialWarnings?: readonly string[];
 }): Promise<number> {
   const {
     options,
@@ -286,8 +287,9 @@ export async function executeUninstallSteps(ctx: {
     platform,
     env,
     deps,
+    initialWarnings,
   } = ctx;
-  const warnings: string[] = [];
+  const warnings: string[] = [...(initialWarnings ?? [])];
   const hookPhase = await runCleanupHookPhase({
     hooks: options.hooks,
     keptFlags: opts.keptFlags,
@@ -372,12 +374,14 @@ export async function executeUninstallSteps(ctx: {
     }
   }
 
+  const resolvedHomeDir =
+    resolveSafeHomeDir({ homedir: deps.homeDir, env, platform }) || undefined;
   const removedConfigDir = opts.keepConfig
     ? null
     : tryRemoveToolConfigDir({
         configDir,
         toolName,
-        homeDir: deps.homeDir,
+        homeDir: resolvedHomeDir,
         fsOps,
         jsonMode,
         locale,
