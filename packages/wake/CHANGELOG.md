@@ -1,3 +1,15 @@
+# @iyowei/wake [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/wake@1.0.1...@iyowei/wake@1.1.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* 移除 wake 发行包白名单中多余的 CHANGELOG 声明 ([9f0a82c](https://github.com/iyowei/clis/commit/9f0a82cd73b291402b3cd8e57cf0aecf012a0276))
+
+
+### Features
+
+* wake 与 wake-cli 支持原生双语透传并加固网络唤醒 ([3b9788a](https://github.com/iyowei/clis/commit/3b9788ac5f5772f9c26b19736f0c48aa8553c133))
+
 ## @iyowei/wake [1.0.1](https://github.com/iyowei/clis/compare/@iyowei/wake@1.0.0...@iyowei/wake@1.0.1) (2026-12-03)
 
 
