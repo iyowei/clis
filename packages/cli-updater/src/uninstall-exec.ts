@@ -36,7 +36,15 @@ import {
   computeStandaloneCleanupTargets,
   isSafeRemovableConfigDir,
 } from './uninstall-plan.ts';
+import {
+  type DelayedRuntimeCleanupScheduler,
+  isRunningWindowsBatchShim,
+  isSafeScheduledRuntimeDir,
+  scheduleWindowsDelayedRuntimeCleanup,
+} from './uninstall-win32-cleanup.ts';
 import { type UpdateIORef, sanitize } from './update-helpers.ts';
+
+export { isSafeScheduledRuntimeDir };
 
 /** 交互确认返回值 */
 export type ConfirmResult = 'yes' | 'no' | 'cancelled';
@@ -102,18 +110,42 @@ export function executeStandaloneUninstall(
   origin: StandaloneOrigin,
   fsOps: UninstallFsOps,
   locale: Locale,
-): { removedPaths: string[]; warnings: string[] } {
+  runtimeCtx?: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    pid?: number;
+    scheduleDelayedCleanup?: DelayedRuntimeCleanupScheduler;
+  },
+): {
+  removedPaths: string[];
+  scheduledPaths: string[];
+  warnings: string[];
+} {
   const targets = computeStandaloneCleanupTargets(
     origin,
     fsOps.listDir,
     fsOps.pathExists,
   );
   const removedPaths: string[] = [];
+  const scheduledPaths: string[] = [];
   const warnings: string[] = [];
+  const hostPlatform = runtimeCtx?.platform ?? process.platform;
+  const hostEnv = runtimeCtx?.env ?? process.env;
+  const deferBinPath =
+    hostPlatform === 'win32' &&
+    fsOps.pathExists(targets.binPath) &&
+    isRunningWindowsBatchShim(targets.binPath, hostEnv);
 
-  if (fsOps.pathExists(targets.binPath)) {
+  if (!deferBinPath && fsOps.pathExists(targets.binPath)) {
     fsOps.rmFile(targets.binPath);
     removedPaths.push(targets.binPath);
+    if (
+      isWithinDir(targets.binDir, targets.dataDir) &&
+      normalizeSlashes(targets.binDir).toLowerCase() !==
+        normalizeSlashes(targets.dataDir).toLowerCase()
+    ) {
+      fsOps.rmEmptyDir(targets.binDir);
+    }
   }
 
   if (
@@ -144,24 +176,73 @@ export function executeStandaloneUninstall(
     }
   }
 
+  let deferRuntimeDir = false;
   if (targets.willRemoveRuntime) {
     fsOps.rmEmptyDir(targets.appsDir);
     try {
       fsOps.rmDirRecursive(targets.runtimeDir);
       removedPaths.push(targets.runtimeDir);
-      fsOps.rmEmptyDir(targets.dataDir);
+      if (!deferBinPath) fsOps.rmEmptyDir(targets.dataDir);
     } catch {
-      warnings.push(
-        t(
-          locale,
-          `私有运行时正被当前进程占用, 退出后可手动删除: ${targets.runtimeDir}`,
-          `Private runtime is busy during self-exit; remove manually if desired: ${targets.runtimeDir}`,
-        ),
-      );
+      if (hostPlatform === 'win32') {
+        deferRuntimeDir = true;
+      } else {
+        warnings.push(
+          t(
+            locale,
+            `私有运行时正被当前进程占用, 退出后可手动删除: ${targets.runtimeDir}`,
+            `Private runtime is busy during self-exit; remove manually if desired: ${targets.runtimeDir}`,
+          ),
+        );
+      }
     }
   }
 
-  return { removedPaths, warnings };
+  if (deferBinPath || deferRuntimeDir) {
+    const scheduler =
+      runtimeCtx?.scheduleDelayedCleanup ??
+      scheduleWindowsDelayedRuntimeCleanup;
+    const scheduled = scheduler({
+      ...(deferBinPath
+        ? { binPath: targets.binPath, binDir: targets.binDir }
+        : {}),
+      ...(deferRuntimeDir ? { runtimeDir: targets.runtimeDir } : {}),
+      dataDir: targets.dataDir,
+      pid: runtimeCtx?.pid ?? process.pid,
+      env: hostEnv,
+      pathExists: fsOps.pathExists,
+    });
+    if (scheduled) {
+      if (deferBinPath) scheduledPaths.push(targets.binPath);
+      if (deferRuntimeDir) scheduledPaths.push(targets.runtimeDir);
+    } else {
+      if (deferBinPath) {
+        try {
+          fsOps.rmFile(targets.binPath);
+          removedPaths.push(targets.binPath);
+        } catch {
+          warnings.push(
+            t(
+              locale,
+              `命令入口正被当前终端占用, 退出后可手动删除: ${targets.binPath}`,
+              `Command shim is busy during self-exit; remove manually if desired: ${targets.binPath}`,
+            ),
+          );
+        }
+      }
+      if (deferRuntimeDir) {
+        warnings.push(
+          t(
+            locale,
+            `私有运行时正被当前进程占用, 退出后可手动删除: ${targets.runtimeDir}`,
+            `Private runtime is busy during self-exit; remove manually if desired: ${targets.runtimeDir}`,
+          ),
+        );
+      }
+    }
+  }
+
+  return { removedPaths, scheduledPaths, warnings };
 }
 
 /** 安全删除工具标准配置目录 (拒绝根目录、空路径或家目录本体) */

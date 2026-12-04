@@ -110,6 +110,72 @@ async function runCleanupHookPhase(params: {
   }
 }
 
+function runStandaloneRemovalPhase(ctx: {
+  origin: Extract<InstallOrigin, { kind: 'standalone' }>;
+  meta: PackageMeta;
+  fsOps: UninstallFsOps;
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  scheduleDelayedCleanup?: NonNullable<
+    SelfUninstallRunOptions['deps']
+  >['scheduleDelayedCleanup'];
+  jsonMode: boolean;
+  locale: Locale;
+  rawIo: UpdateIO;
+  ui: UpdateUi;
+  removedExtra: readonly string[];
+  warnings: string[];
+}):
+  | { ok: true; removedPackagePaths: string[]; scheduledRemovalPaths: string[] }
+  | { ok: false } {
+  try {
+    const res = executeStandaloneUninstall(ctx.origin, ctx.fsOps, ctx.locale, {
+      platform: ctx.platform,
+      env: ctx.env,
+      scheduleDelayedCleanup: ctx.scheduleDelayedCleanup,
+    });
+    ctx.warnings.push(...res.warnings);
+    if (!ctx.jsonMode) {
+      ctx.rawIo.out(
+        ctx.ui.success(
+          t(
+            ctx.locale,
+            `已清理一键脚本安装的 ${ctx.meta.name}`,
+            `Removed standalone install of ${ctx.meta.name}`,
+          ),
+        ),
+      );
+      for (const deferred of res.scheduledPaths) {
+        ctx.rawIo.out(
+          ctx.ui.body(
+            t(
+              ctx.locale,
+              `已安排退出后自动清理: ${sanitize(deferred)}`,
+              `Scheduled automatic removal on exit: ${sanitize(deferred)}`,
+            ),
+          ),
+        );
+      }
+    }
+    return {
+      ok: true,
+      removedPackagePaths: res.removedPaths,
+      scheduledRemovalPaths: res.scheduledPaths,
+    };
+  } catch (err) {
+    failUninstallAfterHooks({
+      message: err instanceof Error ? err.message : String(err),
+      removedExtra: ctx.removedExtra,
+      locale: ctx.locale,
+      jsonMode: ctx.jsonMode,
+      rawIo: ctx.rawIo,
+      ui: ctx.ui,
+      printError: true,
+    });
+    return { ok: false };
+  }
+}
+
 export async function executeUninstallSteps(ctx: {
   options: SelfUninstallRunOptions;
   opts: UninstallOptions;
@@ -177,38 +243,25 @@ export async function executeUninstallSteps(ctx: {
     });
 
   let removedPackagePaths: string[] = [];
+  let scheduledRemovalPaths: string[] = [];
   if (step.kind === 'standalone') {
-    try {
-      const res = executeStandaloneUninstall(
-        origin as Extract<InstallOrigin, { kind: 'standalone' }>,
-        fsOps,
-        locale,
-      );
-      removedPackagePaths = res.removedPaths;
-      warnings.push(...res.warnings);
-      if (!jsonMode) {
-        rawIo.out(
-          ui.success(
-            t(
-              locale,
-              `已清理一键脚本安装的 ${meta.name}`,
-              `Removed standalone install of ${meta.name}`,
-            ),
-          ),
-        );
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return failUninstallAfterHooks({
-        message: msg,
-        removedExtra,
-        locale,
-        jsonMode,
-        rawIo,
-        ui,
-        printError: true,
-      });
-    }
+    const standaloneRes = runStandaloneRemovalPhase({
+      origin: origin as Extract<InstallOrigin, { kind: 'standalone' }>,
+      meta,
+      fsOps,
+      platform,
+      env,
+      scheduleDelayedCleanup: deps.scheduleDelayedCleanup,
+      jsonMode,
+      locale,
+      rawIo,
+      ui,
+      removedExtra,
+      warnings,
+    });
+    if (!standaloneRes.ok) return 1;
+    removedPackagePaths = standaloneRes.removedPackagePaths;
+    scheduledRemovalPaths = standaloneRes.scheduledRemovalPaths;
   } else {
     const execRes = await executeUninstallCommand({
       label: step.label,
@@ -298,6 +351,9 @@ export async function executeUninstallSteps(ctx: {
           origin: origin.kind,
           packageAction: serializePackageAction(step),
           removedPackagePaths,
+          ...(scheduledRemovalPaths.length > 0
+            ? { scheduledRemovalPaths }
+            : {}),
           removedExtra,
           removedConfigDir,
           keptConfig: opts.keepConfig,

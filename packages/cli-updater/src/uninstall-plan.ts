@@ -233,6 +233,7 @@ export function buildHomebrewUninstallPlan(input: {
 /** 一键脚本安装的清理目标清单 */
 export interface StandaloneCleanupTargets {
   binPath: string;
+  binDir: string;
   appDir: string;
   appsDir: string;
   runtimeDir: string;
@@ -258,6 +259,7 @@ export function computeStandaloneCleanupTargets(
   listDir: (dir: string) => string[],
   pathExists: (path: string) => boolean,
 ): StandaloneCleanupTargets {
+  const binDir = dirnameForPath(origin.binPath);
   const appsDir = dirnameForPath(origin.appDir);
   const selfName = basenameForPath(origin.appDir).toLowerCase();
   let hasOtherApps = false;
@@ -282,6 +284,7 @@ export function computeStandaloneCleanupTargets(
 
   return {
     binPath: origin.binPath,
+    binDir,
     appDir: origin.appDir,
     appsDir,
     runtimeDir: origin.runtimeDir,

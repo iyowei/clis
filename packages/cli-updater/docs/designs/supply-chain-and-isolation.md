@@ -59,8 +59,19 @@
 1. **优先直调 `node.exe` + JS 入口 (`resolveWindowsBatchDirectJs`)**: 找到 `npm.cmd` / `pnpm.cmd` / `yarn.cmd` 所在目录后, 直接去相邻位置找 `node_modules/npm/bin/npm-cli.js`、`node_modules/pnpm/bin/pnpm.cjs` 或 `yarn.js` (含 Corepack 路径), 配上同目录或 `PATH` 里的原生 `node.exe`, 彻底绕开 `cmd.exe` 壳层。
 2. **兜底精确转义 (`buildWindowsBatchCommandLine`)**: 万一找不到对应的 JS 入口 (例如某些自定义封装), 才通过 `ComSpec` (`/d /s /c`) 搭配 `windowsVerbatimArguments: true` 调用批处理。此时会拒绝 `\r`、`\n`、`\0`、`"` 等无法安全转义的字符, 并将 `%` 与 `!` 拆出双引号做 `^^^%` / `^^^!` 多层转义, 对末尾反斜杠加倍防吞引号。
 
+## Windows 独立版自卸载的延迟清理 (私有运行时与 `.cmd` 入口)
+
+在 Windows 一键脚本独立安装 (`standalone`) 形态下, 自卸载存在两类 Windows 专属进程自锁问题: 一是卸载最后一个工具并回收共享私有运行时 (`%LOCALAPPDATA%\clis\runtime`) 时, 若当前进程本身正由该目录下的 `bun.exe` 执行, 同步删除会因文件句柄锁定触发 `EBUSY`/`EPERM`; 二是用户经 `bin/<tool>.cmd` 包装脚本执行卸载时 (`install.ps1` 注入 `CLIS_ENTRY_ARGV1=%~f0`), 若在 `bun.exe` 退出前同步删掉 `.cmd` 与 `bin/`, 退回 `cmd.exe` 执行后续 `exit /b %ERRORLEVEL%` 会报错并返回非零退出码。
+
+`src/uninstall-win32-cleanup.ts` 的 `scheduleWindowsDelayedRuntimeCleanup` 处理策略如下:
+
+1. **严格路径边界守卫**: `isSafeScheduledRuntimeDir` 仅放行无控制符、严格位于 `dataDir` 内部且尾部为 `/clis/runtime` 的路径; `isSafeScheduledBinPath` 仅放行无 `..` 与控制符的 `.cmd`/`.bat` 入口, 空 `binDir` 仅在位于 `dataDir` 内部时才一并清理。
+2. **脱离父 Job Object 的零注入延迟清理**: 经 `cmd.exe /d /s /c "start \"\" /b powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ..."` (`windowsVerbatimArguments: true`、`stdio: 'ignore'`、`windowsHide: true`) 派生脱离父进程生命周期的隐藏 PowerShell 清理进程, 并同步校验 `cmd.exe` 退出码确认调度生效 (避免 Bun Windows 下直接 `spawn(..., { detached: true })` 随父进程退出被 Job Object 终止); 全部动态路径与父 PID 经 `CLIS_CLEANUP_*` 环境变量与 `-LiteralPath` 传入固定 Base64 常量脚本, 先 `Wait-Process` 等父进程退出, 再对目标本体及 `runtimeDir` 全部子项校验非 `ReparsePoint` 软链/NTFS Junction 后重试清理, 并在收尾后清理空 `dataDir`。
+3. **兜底提示**: 仅当延迟清理进程无法调度或路径不满足安全边界时, 才回退为清晰告警提示用户手动删除残留目录。
+
 ## 修订记录
 
 | 日期       | 修订说明                                                                           |
 | ---------- | ---------------------------------------------------------------------------------- |
 | 2026-12-03 | 初版: 依据 `tarball.ts`、`tar-extract.ts`、`registry.ts`、`windows-exec.ts` 等整理 |
+| 2026-12-04 | 补充 Windows 独立版自卸载私有运行时延迟清理与 `ReparsePoint` 守卫设计              |

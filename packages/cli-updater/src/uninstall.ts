@@ -117,6 +117,15 @@ export interface SelfUninstallRunOptions {
     rmFile?: (path: string) => void;
     rmDirRecursive?: (path: string) => void;
     rmEmptyDir?: (path: string) => void;
+    scheduleDelayedCleanup?: (input: {
+      binPath?: string;
+      binDir?: string;
+      runtimeDir?: string;
+      dataDir: string;
+      pid: number;
+      env: NodeJS.ProcessEnv;
+      pathExists: (path: string) => boolean;
+    }) => boolean;
     isSymlink?: (path: string) => boolean;
     readlink?: (path: string) => string | null;
     realpath?: (path: string) => string;
