@@ -626,14 +626,14 @@ static int run_bind_guard(const char *regular_path, const char *symlink_path) {
   ipc_server_t srv;
   char err[256] = {0};
 
-  CHECK(
-      !ipc_server_start(&srv, regular_path, "/tmp/unused.json", &ts, &lk, &stop, err, sizeof(err)),
-      "refuse regular file");
+  CHECK(!ipc_server_start(&srv, regular_path, "/tmp/unused.json", &ts, &lk, &stop, NULL, NULL, err,
+                          sizeof(err)),
+        "refuse regular file");
   CHECK(strstr(err, "Refusing") != NULL, "regular file err contains Refusing");
   err[0] = '\0';
-  CHECK(
-      !ipc_server_start(&srv, symlink_path, "/tmp/unused.json", &ts, &lk, &stop, err, sizeof(err)),
-      "refuse symlink");
+  CHECK(!ipc_server_start(&srv, symlink_path, "/tmp/unused.json", &ts, &lk, &stop, NULL, NULL, err,
+                          sizeof(err)),
+        "refuse symlink");
   CHECK(strstr(err, "Refusing") != NULL, "symlink err contains Refusing");
 
   pthread_mutex_destroy(&lk);
@@ -725,7 +725,8 @@ static int run_mock_ipc(const char *sock_path, const char *state_path, const cha
 
   ipc_server_t srv;
   char err[256] = {0};
-  if (!ipc_server_start(&srv, sock_path, state_path, &ts, &lk, &g_mock_stop, err, sizeof(err))) {
+  if (!ipc_server_start(&srv, sock_path, state_path, &ts, &lk, &g_mock_stop, NULL, NULL, err,
+                        sizeof(err))) {
     fprintf(stderr, "mock-ipc start failed: %s\n", err);
     return 1;
   }
@@ -827,8 +828,11 @@ static int run_hardening_guards(const char *work_dir) {
   thermal_state_init(&ts);
   pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
   atomic_bool stop = false;
+  atomic_bool suspended = false;
+  atomic_bool sleeping = false;
   ipc_server_t srv;
-  CHECK(ipc_server_start(&srv, sock_path, state_path, &ts, &lk, &stop, err, sizeof(err)),
+  CHECK(ipc_server_start(&srv, sock_path, state_path, &ts, &lk, &stop, &suspended, &sleeping, err,
+                         sizeof(err)),
         "start harden ipc");
   g_fake.fail_write_key = "F1Tg";
   int c_rc = cmd_ipc_client(sock_path,
@@ -844,6 +848,20 @@ static int run_hardening_guards(const char *work_dir) {
   double tg0 = 0.0;
   CHECK(smc_read_key_opt(1, "F0Tg", &tg0) && fabs(tg0 - 2200.0) < 1.0,
         "fan 0 F0Tg rolled back to 2200");
+
+  /* 2b) While daemon is suspended, manual IPC mutate must be refused with zero SMC writes */
+  int writes_before_susp = g_fake.write_count;
+  atomic_store(&suspended, true);
+  int s_rc =
+      cmd_ipc_client(sock_path,
+                     "{\"v\":1,\"op\":\"mutate\",\"persist\":false,\"reattach\":false,"
+                     "\"requests\":[{\"fanIndex\":0,\"kind\":\"manual\",\"targetRpm\":4500}]}",
+                     2000.0, false);
+  CHECK(s_rc == 0, "suspended manual ipc returns structured error");
+  CHECK(g_fake.write_count == writes_before_susp,
+        "suspended daemon performs zero SMC writes on manual IPC mutate");
+  atomic_store(&suspended, false);
+
   ipc_server_stop(&srv);
   pthread_mutex_destroy(&lk);
 

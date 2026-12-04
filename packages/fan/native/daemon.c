@@ -27,7 +27,7 @@ typedef struct {
   io_connect_t root_port;
   atomic_bool system_sleeping;
   bool dark_wake;
-  bool suspended;
+  atomic_bool suspended;
   thermal_state_t thermal;
   pthread_mutex_t smc_lock;
 } daemon_ctx_t;
@@ -287,8 +287,9 @@ static void daemon_reconcile(daemon_ctx_t *ctx, const char *trigger, bool force_
   const char *reason = "active";
   bool sleeping = atomic_load(&ctx->system_sleeping);
   bool want_suspend = should_suspend_fans(ctx->pm_svc, sleeping, ctx->dark_wake, &reason);
-  if (want_suspend && !ctx->suspended) {
-    ctx->suspended = true;
+  bool cur_suspended = atomic_load(&ctx->suspended);
+  if (want_suspend && !cur_suspended) {
+    atomic_store(&ctx->suspended, true);
     char tag[128];
     snprintf(tag, sizeof(tag), "%s:%s", trigger, reason);
     if (sleeping) {
@@ -305,8 +306,8 @@ static void daemon_reconcile(daemon_ctx_t *ctx, const char *trigger, bool force_
       release_manual_fans_to_auto(tag);
       pthread_mutex_unlock(&ctx->smc_lock);
     }
-  } else if (!want_suspend && ctx->suspended) {
-    ctx->suspended = false;
+  } else if (!want_suspend && cur_suspended) {
+    atomic_store(&ctx->suspended, false);
     apply_saved_state(ctx, trigger);
   } else if (want_suspend && force_check_on_wake) {
     char tag[128];
@@ -351,7 +352,7 @@ static void on_interest_cb(void *refcon, io_service_t service, natural_t msg_typ
 static void on_thermal_timer_cb(CFRunLoopTimerRef timer, void *info) {
   (void)timer;
   daemon_ctx_t *ctx = (daemon_ctx_t *)info;
-  if (atomic_load(&ctx->system_sleeping) || ctx->suspended) return;
+  if (atomic_load(&ctx->system_sleeping) || atomic_load(&ctx->suspended)) return;
   if (pthread_mutex_trylock(&ctx->smc_lock) == 0) {
     run_thermal_floor_tick(&ctx->thermal, ctx->state_path);
     pthread_mutex_unlock(&ctx->smc_lock);
@@ -376,8 +377,9 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
   ctx.dark_wake = is_initial_dark_wake(ctx.pm_svc);
 
   const char *init_reason = "active";
-  ctx.suspended = should_suspend_fans(ctx.pm_svc, false, ctx.dark_wake, &init_reason);
-  if (ctx.suspended) {
+  bool init_suspended = should_suspend_fans(ctx.pm_svc, false, ctx.dark_wake, &init_reason);
+  atomic_store(&ctx.suspended, init_suspended);
+  if (init_suspended) {
     char tag[128];
     snprintf(tag, sizeof(tag), "boot-%s", init_reason);
     pthread_mutex_lock(&ctx.smc_lock);
@@ -411,9 +413,9 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
 
   ipc_server_t ipc_srv;
   char ipc_err[256] = {0};
-  bool ipc_was_started =
-      ipc_server_start(&ipc_srv, socket_path, state_path, &ctx.thermal, &ctx.smc_lock,
-                       &g_shutdown_flag, ipc_err, sizeof(ipc_err));
+  bool ipc_was_started = ipc_server_start(&ipc_srv, socket_path, state_path, &ctx.thermal,
+                                          &ctx.smc_lock, &g_shutdown_flag, &ctx.suspended,
+                                          &ctx.system_sleeping, ipc_err, sizeof(ipc_err));
   if (ipc_was_started) {
     fan_log("ipc server listening on %s", socket_path);
   } else {
@@ -425,9 +427,9 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
   ctx.root_port = IORegisterForSystemPower(&ctx, &notify_port, on_power_cb, &power_notifier);
   if (!ctx.root_port || notify_port == NULL) {
     fan_log("IORegisterForSystemPower failed; exiting");
+    ipc_server_stop(&ipc_srv);
     smc_set_abort_flag(NULL);
     close_sig_pipe();
-    ipc_server_stop(&ipc_srv);
     if (ctx.pm_svc) IOObjectRelease(ctx.pm_svc);
     pthread_mutex_destroy(&ctx.smc_lock);
     return 1;
@@ -498,7 +500,7 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
     snprintf(sreason, sizeof(sreason), "signal-%d", sig);
   else
     snprintf(sreason, sizeof(sreason), "shutdown");
-  ctx.suspended = true;
+  atomic_store(&ctx.suspended, true);
   pthread_mutex_lock(&ctx.smc_lock);
   thermal_state_reset_runtime(&ctx.thermal);
   release_manual_fans_to_auto(sreason);
@@ -553,8 +555,9 @@ void fan_test_daemon_destroy(fan_test_daemon_handle_t *h) {
 void fan_test_daemon_boot(fan_test_daemon_handle_t *h) {
   h->ctx.dark_wake = is_initial_dark_wake(h->ctx.pm_svc);
   const char *reason = "active";
-  h->ctx.suspended = should_suspend_fans(h->ctx.pm_svc, false, h->ctx.dark_wake, &reason);
-  if (h->ctx.suspended) {
+  bool susp = should_suspend_fans(h->ctx.pm_svc, false, h->ctx.dark_wake, &reason);
+  atomic_store(&h->ctx.suspended, susp);
+  if (susp) {
     char tag[128];
     snprintf(tag, sizeof(tag), "boot-%s", reason);
     release_manual_fans_to_auto(tag);
@@ -580,14 +583,14 @@ void fan_test_daemon_powered_on(fan_test_daemon_handle_t *h) {
 }
 
 void fan_test_daemon_thermal_tick(fan_test_daemon_handle_t *h) {
-  if (atomic_load(&h->ctx.system_sleeping) || h->ctx.suspended) return;
+  if (atomic_load(&h->ctx.system_sleeping) || atomic_load(&h->ctx.suspended)) return;
   pthread_mutex_lock(&h->ctx.smc_lock);
   run_thermal_floor_tick(&h->ctx.thermal, h->ctx.state_path);
   pthread_mutex_unlock(&h->ctx.smc_lock);
 }
 
 void fan_test_daemon_shutdown(fan_test_daemon_handle_t *h, const char *reason) {
-  h->ctx.suspended = true;
+  atomic_store(&h->ctx.suspended, true);
   pthread_mutex_lock(&h->ctx.smc_lock);
   thermal_state_reset_runtime(&h->ctx.thermal);
   release_manual_fans_to_auto(reason);
@@ -598,7 +601,7 @@ bool fan_test_daemon_is_dark_wake(const fan_test_daemon_handle_t *h) {
   return h->ctx.dark_wake;
 }
 bool fan_test_daemon_is_suspended(const fan_test_daemon_handle_t *h) {
-  return h->ctx.suspended;
+  return atomic_load((atomic_bool *)&h->ctx.suspended);
 }
 const thermal_state_t *fan_test_daemon_thermal(const fan_test_daemon_handle_t *h) {
   return &h->ctx.thermal;

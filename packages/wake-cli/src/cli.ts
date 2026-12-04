@@ -2,7 +2,9 @@
  * `@iyowei/wake-cli` 顶层 CLI 入口与双语调度主干 (`@iyowei/wake` 领域薄壳)。
  * 先于参数解析剥离 `--lang`, 统一处理 `-V`/`-h`/`lang`/`update`/`list`/`doctor`/`init` 及核心唤醒流程。
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   type Locale,
@@ -410,6 +412,30 @@ export async function runWakeCli(
   }
 }
 
-if (import.meta.main) {
+function normalizeEntryPath(p: string): string {
+  let abs = resolve(p);
+  try {
+    abs = (realpathSync.native ?? realpathSync)(abs);
+  } catch {
+    // realpath 不可用时退回规范绝对路径
+  }
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+function isWakeCliEntry(): boolean {
+  const entryArg = process.argv[1];
+  if (typeof entryArg !== 'string' || entryArg === '') return false;
+  const selfPath = fileURLToPath(import.meta.url, {
+    windows: process.platform === 'win32',
+  });
+  const launcherPath = join(dirname(dirname(selfPath)), 'bin', 'wake.mjs');
+  const invoked = normalizeEntryPath(entryArg);
+  return (
+    invoked === normalizeEntryPath(selfPath) ||
+    invoked === normalizeEntryPath(launcherPath)
+  );
+}
+
+if (isWakeCliEntry()) {
   process.exitCode = await runWakeCli(process.argv.slice(2));
 }

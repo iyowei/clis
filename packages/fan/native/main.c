@@ -87,7 +87,8 @@ static int run_self_test(void) {
   atomic_bool stop = false;
   ipc_server_t srv;
   char serr[256] = {0};
-  if (!ipc_server_start(&srv, sock_path, state_path, &ts, &lock, &stop, serr, sizeof(serr))) {
+  if (!ipc_server_start(&srv, sock_path, state_path, &ts, &lock, &stop, NULL, NULL, serr,
+                        sizeof(serr))) {
     rmdir(tdir);
     return assert_fail(serr);
   }

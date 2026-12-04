@@ -48,7 +48,11 @@ import {
   renderWithLiveSettle,
   runWatchLoop,
 } from './cli-helpers.ts';
-import { handleLangSubcommand } from './cli-lang.ts';
+import {
+  handleLangSubcommand,
+  isFanCliEntry,
+  shouldForceNonInteractive,
+} from './cli-lang.ts';
 import { GITHUB_URL } from './help-catalog.ts';
 import { helpText } from './help.ts';
 import { renderReport } from './render.ts';
@@ -180,7 +184,7 @@ async function runControllerFlow(ctx: {
   const isDarwinHost = hostPlatform === 'darwin';
   const useDefaultDarwin = deps.transport === undefined && isDarwinHost;
   const shouldManageDaemon = deps.persistOps !== undefined || useDefaultDarwin;
-  const nonInteractive = options.json;
+  const nonInteractive = shouldForceNonInteractive(options, env);
   const darwinDeps = { platform: hostPlatform, env, locale, nonInteractive };
   const resolvedTransport =
     deps.transport ??
@@ -373,7 +377,7 @@ export async function runCli(
     platform: hostPlatform,
     env,
     locale,
-    nonInteractive: options.json,
+    nonInteractive: shouldForceNonInteractive(options, env),
     ...(deps.stateStore !== undefined
       ? { statePath: deps.stateStore.path }
       : {}),
@@ -465,7 +469,7 @@ export async function runCli(
   }
 }
 
-if (import.meta.main) {
+if (isFanCliEntry(import.meta.url)) {
   process.stdout.on('error', (error: NodeJS.ErrnoException) => {
     if (error?.code === 'EPIPE') {
       process.exitCode = 0;

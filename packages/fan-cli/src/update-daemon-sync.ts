@@ -100,11 +100,18 @@ function invokeFreshBinarySync(
   const fanBin = resolveInstalledFanBin(env, entryHint);
   if (fanBin === null) return { ok: false };
   const runner = options.spawnSyncFn ?? spawnSync;
+  // 仅当交互式 `fan update` 触发同步时显式透传提权豁免, 保持其余 `--json` 路径严格 `sudo -n`
+  const childEnv: Record<string, string | undefined> = { ...env };
+  if (options.nonInteractive) {
+    delete childEnv.FAN_ALLOW_INTERACTIVE_ELEVATION;
+  } else {
+    childEnv.FAN_ALLOW_INTERACTIVE_ELEVATION = '1';
+  }
   const res = runner(fanBin, ['persist', 'sync', '--json'], {
     encoding: 'utf8',
     stdio: [options.nonInteractive ? 'ignore' : 'inherit', 'pipe', 'pipe'],
     timeout: 60_000,
-    env: env as NodeJS.ProcessEnv,
+    env: childEnv as NodeJS.ProcessEnv,
   });
   if (res.error !== undefined || res.status !== 0) return { ok: false };
   try {

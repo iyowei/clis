@@ -1,6 +1,10 @@
 /**
  * `@iyowei/fan-cli` `lang` 子命令编排 (`--json` 与交互看板双通道)。
  */
+import { realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import {
   type Locale,
   formatLangHelp,
@@ -195,4 +199,41 @@ export function handleLangSubcommand(
   }
   out(JSON.stringify({ ok: true, tool: 'fan', ...current }, null, 2));
   return 0;
+}
+
+/** 仅允许交互式 `fan update` 拉起的 `fan persist sync --json` 豁免 `sudo -n` */
+export function shouldForceNonInteractive(
+  options: CliOptions,
+  env: Record<string, string | undefined>,
+): boolean {
+  const allowInteractiveSync =
+    options.command === 'persist' &&
+    options.persistAction === 'sync' &&
+    env.FAN_ALLOW_INTERACTIVE_ELEVATION === '1';
+  return options.json && !allowInteractiveSync;
+}
+
+function normalizeEntryPath(p: string): string {
+  let abs = resolve(p);
+  try {
+    abs = (realpathSync.native ?? realpathSync)(abs);
+  } catch {
+    // ignore realpath failures
+  }
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+/** 跨 Bun / Node 双运行时判断当前模块是否作为 CLI 入口直接或经 bin/fan.mjs 启动 */
+export function isFanCliEntry(metaUrl: string): boolean {
+  const entryArg = process.argv[1];
+  if (typeof entryArg !== 'string' || entryArg === '') return false;
+  const selfPath = fileURLToPath(metaUrl, {
+    windows: process.platform === 'win32',
+  });
+  const launcherPath = join(dirname(dirname(selfPath)), 'bin', 'fan.mjs');
+  const invoked = normalizeEntryPath(entryArg);
+  return (
+    invoked === normalizeEntryPath(selfPath) ||
+    invoked === normalizeEntryPath(launcherPath)
+  );
 }

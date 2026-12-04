@@ -9,7 +9,11 @@ import { join } from 'node:path';
 
 import type { PersistDaemonStatus } from '@iyowei/fan';
 
-import { handleUpdateSubcommand } from './update-daemon-sync.ts';
+import { shouldForceNonInteractive } from './cli-lang.ts';
+import {
+  handleUpdateSubcommand,
+  syncInstalledDaemonAfterUpdate,
+} from './update-daemon-sync.ts';
 
 function fakeInstalledStatus(): PersistDaemonStatus {
   return {
@@ -132,6 +136,99 @@ describe('handleUpdateSubcommand --json 非交互守护同步', () => {
       expect(parsedFail.daemonSync.ok).toBe(false);
       expect(parsedFail.daemonSync.warning).toContain('fan persist sync');
       expect(parsedFail.daemonSync.warning).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('交互式 fan update 透传 FAN_ALLOW_INTERACTIVE_ELEVATION=1, 其余 --json 路径仍严格非交互 (R2-B06a)', () => {
+    const dir = join(tmpdir(), `fan-sync-interactive-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'fan'), '#!/bin/sh\nexit 0\n');
+    try {
+      const seenEnvs: Array<Record<string, string | undefined>> = [];
+      const spawnSpy = ((
+        _cmd: string,
+        _args: readonly string[],
+        opts?: { env?: Record<string, string | undefined> },
+      ) => {
+        seenEnvs.push(opts?.env ?? {});
+        return {
+          pid: 1,
+          output: ['', '{"action":"updated"}\n', ''],
+          stdout: '{"action":"updated"}\n',
+          stderr: '',
+          status: 0,
+          signal: null,
+        };
+      }) as never;
+
+      syncInstalledDaemonAfterUpdate({
+        exitCode: 0,
+        updateArgs: [],
+        jsonMode: false,
+        hostPlatform: 'darwin',
+        env: { PATH: dir },
+        stdoutColor: false,
+        locale: 'en',
+        out: () => {},
+        getStatus: fakeInstalledStatus,
+        ensureInProcess: () => ({
+          status: fakeInstalledStatus(),
+          action: 'unchanged',
+        }),
+        preferInProcess: false,
+        spawnSyncFn: spawnSpy,
+      });
+
+      syncInstalledDaemonAfterUpdate({
+        exitCode: 0,
+        updateArgs: [],
+        jsonMode: true,
+        hostPlatform: 'darwin',
+        env: { PATH: dir, FAN_ALLOW_INTERACTIVE_ELEVATION: '1' },
+        stdoutColor: false,
+        locale: 'en',
+        out: () => {},
+        getStatus: fakeInstalledStatus,
+        ensureInProcess: () => ({
+          status: fakeInstalledStatus(),
+          action: 'unchanged',
+        }),
+        preferInProcess: false,
+        spawnSyncFn: spawnSpy,
+      });
+
+      expect(seenEnvs[0]?.FAN_ALLOW_INTERACTIVE_ELEVATION).toBe('1');
+      expect(seenEnvs[1]?.FAN_ALLOW_INTERACTIVE_ELEVATION).toBeUndefined();
+
+      expect(
+        shouldForceNonInteractive(
+          {
+            command: 'persist',
+            persistAction: 'sync',
+            json: true,
+            help: false,
+            version: false,
+            fixed: false,
+            once: false,
+          },
+          { FAN_ALLOW_INTERACTIVE_ELEVATION: '1' },
+        ),
+      ).toBe(false);
+      expect(
+        shouldForceNonInteractive(
+          {
+            command: 'set',
+            json: true,
+            help: false,
+            version: false,
+            fixed: false,
+            once: false,
+          },
+          { FAN_ALLOW_INTERACTIVE_ELEVATION: '1' },
+        ),
+      ).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

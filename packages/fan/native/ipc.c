@@ -308,10 +308,17 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
   return true;
 }
 
+static int clamp_rpm_to_int(double v) {
+  if (!isfinite(v)) return 0;
+  if (v > 1000000.0) return 1000000;
+  if (v < -1000000.0) return -1000000;
+  return (int)llround(v);
+}
+
 static void build_speed_out_of_range(strbuf_t *sb, double rpm, double mn, double mx) {
-  int r_int = (int)llround(rpm);
-  int mn_int = (int)llround(mn);
-  int mx_int = (int)llround(mx);
+  int r_int = clamp_rpm_to_int(rpm);
+  int mn_int = clamp_rpm_to_int(mn);
+  int mx_int = clamp_rpm_to_int(mx);
   char msg[160], rec[32];
   snprintf(rec, sizeof(rec), "%d", r_int);
   snprintf(msg, sizeof(msg), "目标转速 %d RPM 超出允许范围 %d-%d", r_int, mn_int, mx_int);
@@ -339,6 +346,21 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
   int count = 0;
   double temp_c = 0.0;
   bool has_temp = false;
+
+  bool is_sleeping = srv->sleeping_flag != NULL && atomic_load(srv->sleeping_flag);
+  bool is_suspended = srv->suspended_flag != NULL && atomic_load(srv->suspended_flag);
+  bool wants_manual = false;
+  for (size_t i = 0; i < v.req_count; i++) {
+    if (v.reqs[i].is_manual) {
+      wants_manual = true;
+      break;
+    }
+  }
+  if (is_sleeping || (is_suspended && wants_manual)) {
+    build_simple_err(resp, "DAEMON_FAILED", "daemon_suspended",
+                     "系统处于合盖/睡眠/温控暂停态, 拒绝手动锁速以维持系统自动散热保护");
+    goto cleanup;
+  }
 
   if (v.persist) {
     char ec[64] = {0}, em[512] = {0};
@@ -739,7 +761,8 @@ static void *ipc_server_thread(void *arg) {
 
 bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *state_path,
                       thermal_state_t *thermal, pthread_mutex_t *smc_lock, atomic_bool *stop_flag,
-                      char *err_buf, size_t err_cap) {
+                      atomic_bool *suspended_flag, atomic_bool *sleeping_flag, char *err_buf,
+                      size_t err_cap) {
   memset(srv, 0, sizeof(*srv));
   srv->listen_fd = -1;
   snprintf(srv->socket_path, sizeof(srv->socket_path), "%s", socket_path);
@@ -747,6 +770,8 @@ bool ipc_server_start(ipc_server_t *srv, const char *socket_path, const char *st
   srv->thermal = thermal;
   srv->smc_lock = smc_lock;
   srv->stop_flag = stop_flag;
+  srv->suspended_flag = suspended_flag;
+  srv->sleeping_flag = sleeping_flag;
 
   if (parent_or_self_is_symlink(socket_path)) {
     if (err_buf && err_cap)
