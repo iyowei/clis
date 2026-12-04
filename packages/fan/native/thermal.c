@@ -162,9 +162,9 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
   for (int idx = 0; idx < count; idx++) {
     if (!ts->cfg.present[idx] || !is_floor_entry(&ts->cfg.entries[idx])) continue;
     char kmn[8], kmx[8], ktg[8];
-    snprintf(kmn, sizeof(kmn), "F%dMn", idx);
-    snprintf(kmx, sizeof(kmx), "F%dMx", idx);
-    snprintf(ktg, sizeof(ktg), "F%dTg", idx);
+    snprintf(kmn, sizeof(kmn), "F%XMn", idx);
+    snprintf(kmx, sizeof(kmx), "F%XMx", idx);
+    snprintf(ktg, sizeof(ktg), "F%XTg", idx);
     double mn = 0.0, mx = 0.0;
     if (!smc_read_key(conn, kmn, &mn, NULL, 0) || !smc_read_key(conn, kmx, &mx, NULL, 0)) continue;
     int floor_rpm = resolve_entry_base_rpm(&ts->cfg.entries[idx], mn, mx);
