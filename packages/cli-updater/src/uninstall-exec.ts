@@ -177,8 +177,10 @@ export function executeStandaloneUninstall(
   }
 
   let deferRuntimeDir = false;
-  if (targets.willRemoveRuntime) {
+  if (!targets.hasOtherApps) {
     fsOps.rmEmptyDir(targets.appsDir);
+  }
+  if (targets.willRemoveRuntime) {
     try {
       fsOps.rmDirRecursive(targets.runtimeDir);
       removedPaths.push(targets.runtimeDir);
@@ -196,6 +198,8 @@ export function executeStandaloneUninstall(
         );
       }
     }
+  } else if (!targets.hasOtherApps && !deferBinPath) {
+    fsOps.rmEmptyDir(targets.dataDir);
   }
 
   if (deferBinPath || deferRuntimeDir) {

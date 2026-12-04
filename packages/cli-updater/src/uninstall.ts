@@ -30,7 +30,10 @@ import {
   createDefaultUninstallFsOps,
   defaultPromptUninstallConfirm,
 } from './uninstall-exec.ts';
-import { resolveToolConfigDir } from './uninstall-plan.ts';
+import {
+  collectUninstallHookInfo,
+  resolveToolConfigDir,
+} from './uninstall-plan.ts';
 import { executeUninstallSteps } from './uninstall-runner.ts';
 import {
   buildPackageUninstallStep,
@@ -399,17 +402,16 @@ export async function runSelfUninstall(
     homeDir: deps.homeDir,
     env,
   });
-  const configExists = fsOps.pathExists(configDir);
-  const extraItems =
-    options.hooks?.inspect !== undefined
-      ? await options.hooks.inspect({
-          keptFlags: new Set(opts.keptFlags),
-          keepConfig: opts.keepConfig,
-          locale,
-        })
-      : [];
-  const externalNote =
-    options.hooks?.externalConfigNote?.({ configDir, locale }) ?? null;
+  const configExists = configDir !== '' && fsOps.pathExists(configDir);
+  const { extraItems, externalNote } = await collectUninstallHookInfo(
+    options.hooks,
+    {
+      keptFlags: opts.keptFlags,
+      keepConfig: opts.keepConfig,
+      configDir,
+      locale,
+    },
+  );
 
   if (opts.dryRun) {
     return emitDryRunUninstallResult({

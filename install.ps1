@@ -495,19 +495,92 @@ function Get-FinalResponseUri {
   return $null
 }
 
+function Invoke-SafeHttpRequest {
+  param(
+    [string]$Uri,
+    [string]$OutFile = '',
+    [hashtable]$Headers = @{},
+    [int]$TimeoutSec = 180,
+    [int]$MaxRedirects = 5
+  )
+  $requireHttps = $Uri -like 'https://*'
+  $currentUri = $Uri
+  for ($hop = 0; $hop -le $MaxRedirects; $hop++) {
+    $req = [System.Net.HttpWebRequest]::Create($currentUri)
+    $req.Method = 'GET'
+    $req.AllowAutoRedirect = $false
+    $req.Timeout = $TimeoutSec * 1000
+    $req.ReadWriteTimeout = $TimeoutSec * 1000
+    $req.UserAgent = 'clis-installer'
+    if ([string]::IsNullOrEmpty($OutFile)) {
+      $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+    }
+    foreach ($k in $Headers.Keys) {
+      if ($k -ieq 'Accept') {
+        $req.Accept = [string]$Headers[$k]
+      } else {
+        $req.Headers[$k] = [string]$Headers[$k]
+      }
+    }
+    $resp = $req.GetResponse()
+    try {
+      $code = [int]$resp.StatusCode
+      if ($code -in @(301, 302, 303, 307, 308)) {
+        $loc = $resp.Headers['Location']
+        if ([string]::IsNullOrWhiteSpace($loc)) {
+          throw "HTTP $code redirect missing Location header ($currentUri)"
+        }
+        if ($hop -eq $MaxRedirects) {
+          throw "Too many redirects ($MaxRedirects) for $Uri"
+        }
+        $nextUri = New-Object System.Uri(([System.Uri]$currentUri), $loc)
+        if ($nextUri.Scheme -notin @('http', 'https')) {
+          throw "Refused redirect to unsupported protocol ($($nextUri.Scheme)): $($nextUri.AbsoluteUri)"
+        }
+        if ($requireHttps -and $nextUri.Scheme -ne 'https') {
+          throw "Refused HTTPS-to-$($nextUri.Scheme) downgrade redirect ($currentUri -> $($nextUri.AbsoluteUri))"
+        }
+        $currentUri = $nextUri.AbsoluteUri
+        continue
+      }
+      if ($OutFile) {
+        $inStream = $resp.GetResponseStream()
+        $outStream = [System.IO.File]::Create($OutFile)
+        try {
+          $inStream.CopyTo($outStream)
+        } finally {
+          $outStream.Dispose()
+          $inStream.Dispose()
+        }
+        return [pscustomobject]@{ StatusCode = $code; FinalUri = $resp.ResponseUri; Content = '' }
+      }
+      $inStream = $resp.GetResponseStream()
+      $reader = New-Object System.IO.StreamReader($inStream, [System.Text.Encoding]::UTF8)
+      try {
+        $text = $reader.ReadToEnd()
+      } finally {
+        $reader.Dispose()
+        $inStream.Dispose()
+      }
+      return [pscustomobject]@{ StatusCode = $code; FinalUri = $resp.ResponseUri; Content = $text }
+    } finally {
+      $resp.Dispose()
+    }
+  }
+  throw "Too many redirects ($MaxRedirects) for $Uri"
+}
+
 function Invoke-SafeWebDownload {
   param(
     [string]$Uri,
     [string]$OutFile,
     [int]$TimeoutSec = 180
   )
-  $resp = Invoke-WebRequest -Uri $Uri -OutFile $OutFile -TimeoutSec $TimeoutSec -UseBasicParsing -PassThru
-  if ($Uri -like 'https://*') {
-    $finalUri = Get-FinalResponseUri -Response $resp
-    if ($null -ne $finalUri -and $finalUri.Scheme -ne 'https') {
-      if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
-      throw "Refused HTTPS-to-$($finalUri.Scheme) downgrade redirect ($Uri -> $($finalUri.AbsoluteUri))"
-    }
+  try {
+    Invoke-SafeHttpRequest -Uri $Uri -OutFile $OutFile -TimeoutSec $TimeoutSec | Out-Null
+  } catch {
+    if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+    throw
   }
 }
 
@@ -533,8 +606,8 @@ function Install-PrivateBun {
     } else {
       $latestTag = ''
       try {
-        $latResp = Invoke-WebRequest -Uri 'https://github.com/oven-sh/bun/releases/latest' -TimeoutSec 20 -UseBasicParsing
-        $latUri = Get-FinalResponseUri -Response $latResp
+        $latResp = Invoke-SafeHttpRequest -Uri 'https://github.com/oven-sh/bun/releases/latest' -TimeoutSec 20
+        $latUri = $latResp.FinalUri
         if ($null -ne $latUri -and $latUri.Scheme -eq 'https' -and $latUri.AbsoluteUri -match '/releases/tag/(bun-v[^/?#]+)$') {
           $latestTag = $Matches[1]
         }
@@ -1149,14 +1222,21 @@ function Invoke-ClisInstall {
         [Console]::Error.WriteLine("警告: 委托执行 $($spec.BinName) uninstall --yes 未完成清理, 回退为直接清理安装文件。")
       }
     }
-    $removed = $delegatedDone
-    if (-not $delegatedDone) {
-      if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
-        Remove-Item -LiteralPath $BinPath -Force
-        Write-Output "✓ 已删除命令入口: $BinPath"
-        $removed = $true
+    if ($delegatedDone) {
+      exit 0
+    }
+    $removed = $false
+    if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
+      Remove-Item -LiteralPath $BinPath -Force
+      Write-Output "✓ 已删除命令入口: $BinPath"
+      $removed = $true
+    }
+    $appItem = Get-Item -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue
+    if ($null -ne $appItem) {
+      if ($appItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        Fail-Install "拒绝递归删除符号链接或联接点目录: $AppDir"
       }
-      if (Test-Path -LiteralPath $AppDir -PathType Container) {
+      if ($appItem.PSIsContainer) {
         Remove-Item -LiteralPath $AppDir -Recurse -Force
         Write-Output "✓ 已删除应用目录: $AppDir"
         $removed = $true
@@ -1164,15 +1244,19 @@ function Invoke-ClisInstall {
     }
     $shouldCleanRuntime = $false
     if (Test-Path -LiteralPath $AppsDir -PathType Container) {
-      $left = Get-ChildItem -LiteralPath $AppsDir -Force | Select-Object -First 1
+      $left = Get-ChildItem -LiteralPath $AppsDir -Force | Where-Object { -not $_.Name.StartsWith('.') } | Select-Object -First 1
       if (-not $left) {
-        Remove-Item -LiteralPath $AppsDir -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $AppsDir -Recurse -Force -ErrorAction SilentlyContinue
         $shouldCleanRuntime = $true
       }
-    } else {
+    } elseif ($removed) {
       $shouldCleanRuntime = $true
     }
     if ($shouldCleanRuntime -and (Test-Path -LiteralPath $RuntimeDir -PathType Container)) {
+      $rtItem = Get-Item -LiteralPath $RuntimeDir -Force -ErrorAction SilentlyContinue
+      if ($null -ne $rtItem -and ($rtItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        Fail-Install "拒绝递归删除符号链接或联接点目录: $RuntimeDir"
+      }
       for ($attempt = 0; $attempt -lt 5; $attempt++) {
         try {
           Remove-Item -LiteralPath $RuntimeDir -Recurse -Force -ErrorAction Stop
@@ -1189,9 +1273,6 @@ function Invoke-ClisInstall {
       Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
     } elseif ($shouldCleanRuntime) {
       Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
-    }
-    if ($delegatedDone) {
-      exit 0
     }
     if (-not $removed) {
       Write-Output "$($spec.BinName) 尚未通过一键脚本安装在 $AppDir / $BinPath"
@@ -1238,7 +1319,8 @@ function Invoke-ClisInstall {
       $metaUrl = "$rawRegistry/$encodedPkg/$resolvedVersion"
       Write-Output "→ 正在查询包注册表: $rawRegistry ($($spec.PackageName)@$resolvedVersion)..."
       try {
-        $meta = Invoke-RestMethod -Uri $metaUrl -Headers @{ Accept = 'application/vnd.npm.install-v1+json, application/json' } -TimeoutSec 20 -UseBasicParsing
+        $metaResp = Invoke-SafeHttpRequest -Uri $metaUrl -Headers @{ Accept = 'application/vnd.npm.install-v1+json, application/json' } -TimeoutSec 20
+        $meta = $metaResp.Content | ConvertFrom-Json
       } catch {
         $statusCode = $null
         try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
@@ -1262,6 +1344,9 @@ function Invoke-ClisInstall {
 
       $tarballUrlStr = [string]$meta.dist.tarball
       Assert-HttpUrl -FlagName 'dist.tarball' -UrlValue $tarballUrlStr
+      if ($rawRegistry -like 'https://*' -and $tarballUrlStr -notlike 'https://*') {
+        Fail-Install "注册表返回了非 HTTPS 的 dist.tarball 地址 (拒绝降级): $tarballUrlStr"
+      }
       $tgzFile = Join-Path $tmpRoot 'pkg.tgz'
       Write-Output "→ 正在下载 $($spec.PackageName)@$($meta.version)..."
       try {

@@ -8,9 +8,8 @@
  *   鉴权 token 仅在目标 registry 与配置 host/path 精确匹配时注入 Authorization 头, 且绝不回显。
  */
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 
 import {
   normalizeRegistryUrl as normalizeRegistryUrlInternal,
@@ -154,7 +153,8 @@ export function resolveRegistry(input: ResolveRegistryInput): string {
     }
   }
 
-  const home = input.homeDir ?? homedir();
+  const home = resolveSafeHomeDir({ homedir: input.homeDir, env });
+  if (home === '') return DEFAULT_REGISTRY;
   const readText = input.readText ?? defaultReadText;
 
   if (input.pm === 'bun') {
@@ -192,7 +192,8 @@ export function resolveRegistryAuthToken(
 ): string | undefined {
   if (!isValidRegistryUrl(input.registry)) return undefined;
   const env = input.env ?? process.env;
-  const home = input.homeDir ?? homedir();
+  const home = resolveSafeHomeDir({ homedir: input.homeDir, env });
+  if (home === '') return undefined;
   const readText = input.readText ?? defaultReadText;
   const base = normalizeRegistryUrl(input.registry);
 
@@ -231,8 +232,110 @@ export function resolveRegistryAuthToken(
   return undefined;
 }
 
+const MAX_SAFE_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** 校验 tarball URL 是否合法且未相对 registry 发生 HTTPS -> HTTP 降级 */
+export function isAllowedTarballUrl(
+  rawUrl: string,
+  registryBase?: string,
+): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return false;
+    }
+    if (registryBase !== undefined) {
+      const regProto = new URL(registryBase).protocol;
+      if (regProto === 'https:' && parsed.protocol !== 'https:') {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 逐跳手动跟随 HTTP 重定向: 严禁 HTTPS -> HTTP 降级 (含中间跳), 跨源跳自动剥离 Authorization */
+export async function fetchWithoutHttpsDowngrade(
+  initialUrl: string,
+  init: {
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    fetchFn?: FetchLike;
+  },
+): Promise<Response> {
+  const fetchFn = init.fetchFn ?? fetch;
+  const parsedInit = new URL(initialUrl);
+  const initialOrigin = parsedInit.origin;
+  const requireHttps = parsedInit.protocol === 'https:';
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop += 1) {
+    const headers: Record<string, string> = { ...init.headers };
+    if (new URL(currentUrl).origin !== initialOrigin) {
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'authorization') delete headers[key];
+      }
+    }
+    const response = await fetchFn(currentUrl, {
+      headers,
+      redirect: 'manual',
+      signal: init.signal,
+    });
+    if (
+      requireHttps &&
+      typeof response.url === 'string' &&
+      response.url !== ''
+    ) {
+      let finalProto = '';
+      try {
+        finalProto = new URL(response.url).protocol;
+      } catch {
+        finalProto = '';
+      }
+      if (finalProto !== '' && finalProto !== 'https:') {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(
+          `Refused HTTPS downgrade redirect (${initialUrl} -> ${response.url})`,
+        );
+      }
+    }
+    if (!REDIRECT_STATUSES.has(response.status)) {
+      return response;
+    }
+    const location = response.headers.get('location');
+    await response.body?.cancel().catch(() => {});
+    if (location === null || location.trim() === '') {
+      return response;
+    }
+    if (hop === MAX_SAFE_REDIRECTS) {
+      throw new Error(`Too many redirects (${MAX_SAFE_REDIRECTS})`);
+    }
+    let nextUrl: URL;
+    try {
+      nextUrl = new URL(location, currentUrl);
+    } catch {
+      throw new Error(`Invalid redirect location: ${location}`);
+    }
+    if (nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') {
+      throw new Error(
+        `Refused redirect to unsupported protocol: ${nextUrl.protocol}`,
+      );
+    }
+    if (requireHttps && nextUrl.protocol !== 'https:') {
+      throw new Error(
+        `Refused HTTPS downgrade redirect (${currentUrl} -> ${nextUrl.href})`,
+      );
+    }
+    currentUrl = nextUrl.href;
+  }
+  throw new Error(`Too many redirects (${MAX_SAFE_REDIRECTS})`);
+}
+
 /** 清理错误文本中的控制字符并防御性脱敏 token (防止远端响应或凭据泄漏到终端) */
-function cleanMessage(raw: string, secret?: string): string {
+export function cleanMessage(raw: string, secret?: string): string {
   const redacted =
     secret !== undefined && secret !== ''
       ? raw.replaceAll(secret, '[REDACTED]')
@@ -303,9 +406,10 @@ export async function fetchLatestVersion(
 
   let response: Response;
   try {
-    response = await fetchFn(url, {
+    response = await fetchWithoutHttpsDowngrade(url, {
       headers,
       signal: AbortSignal.timeout(timeoutMs),
+      fetchFn,
     });
   } catch (error) {
     const detail =

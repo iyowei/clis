@@ -1445,24 +1445,27 @@ perform_uninstall() {
     say "✓ 已删除命令入口: $BIN_PATH"
     _removed=1
   fi
+  if [ -L "$APP_DIR" ]; then
+    die "拒绝递归删除符号链接应用目录: $APP_DIR"
+  fi
   if [ -d "$APP_DIR" ]; then
     rm -rf "$APP_DIR"
     say "✓ 已删除应用目录: $APP_DIR"
     _removed=1
   fi
 
-  # 仅当隔离区无其余 CLI 工具时同步回收共享私有 Bun 运行时
+  # 仅当隔离区无其余 CLI 工具时同步回收共享私有 Bun 运行时 (忽略 .DS_Store / .staging-* 等点文件)
   if [ -d "$APPS_DIR" ]; then
-    _remaining=$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1 || true)
+    _remaining=$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | head -n 1 || true)
     if [ -z "$_remaining" ]; then
-      rmdir "$APPS_DIR" 2>/dev/null || true
-      if [ -d "$RUNTIME_DIR" ]; then
+      rm -rf "$APPS_DIR" 2>/dev/null || true
+      if [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
         rm -rf "$RUNTIME_DIR"
         say "✓ 已回收不再使用的私有隔离 Bun 运行时: $RUNTIME_DIR"
       fi
       rmdir "$DATA_DIR" 2>/dev/null || true
     fi
-  elif [ -d "$RUNTIME_DIR" ]; then
+  elif [ "$_removed" -eq 1 ] && [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
     rm -rf "$RUNTIME_DIR"
     rmdir "$DATA_DIR" 2>/dev/null || true
   fi
@@ -1486,17 +1489,20 @@ check_path_guidance() {
 
   if [ "$_in_path" -eq 0 ]; then
     _q_bin_dir=$(sh_single_quote "$BIN_DIR")
+    _inner_path="'${_q_bin_dir}'"
+    _outer_path=$(sh_single_quote "$_inner_path")
     say ""
     say "注意: $BIN_DIR 尚未加入 PATH。请将以下行添加到你的 shell 配置文件:"
     case "${SHELL:-}" in
       */fish)
-        say "  fish_add_path '${_q_bin_dir}'"
+        _fish_bin_dir=$(printf '%s' "$BIN_DIR" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
+        say "  fish_add_path '${_fish_bin_dir}'"
         ;;
       */zsh)
-        say "  printf '\\nexport PATH=%s:\$PATH\\n' '${_q_bin_dir}' >> ~/.zshrc && . ~/.zshrc"
+        say "  printf '\\nexport PATH=%s:\$PATH\\n' '${_outer_path}' >> ~/.zshrc && . ~/.zshrc"
         ;;
       *)
-        say "  printf '\\nexport PATH=%s:\$PATH\\n' '${_q_bin_dir}' >> ~/.bashrc && . ~/.bashrc"
+        say "  printf '\\nexport PATH=%s:\$PATH\\n' '${_outer_path}' >> ~/.bashrc && . ~/.bashrc"
         ;;
     esac
   fi

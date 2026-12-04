@@ -2,6 +2,8 @@
  * 自卸载实际执行阶段 (由 `uninstall.ts` 确认闸门放行后调用):
  * 依次执行工具专属钩子 (如卸载守护) → 卸除 CLI 本体 → 清理 XDG 配置目录 → 复查 PATH 残影。
  */
+import { realpathSync } from 'node:fs';
+
 import { type Locale, t } from '@iyowei/cli-i18n';
 
 import { type InstallOrigin } from './detect.ts';
@@ -229,8 +231,22 @@ function filterRemainingBins(
     const slashed = p.replaceAll('\\', '/').replace(/\/+$/, '');
     return platform === 'win32' ? slashed.toLowerCase() : slashed;
   };
-  const scheduledSet = new Set(scheduledRemovalPaths.map(norm));
-  return bins.filter((found) => !scheduledSet.has(norm(found)));
+  const canon = (p: string): string => {
+    try {
+      return norm((realpathSync.native ?? realpathSync)(p));
+    } catch {
+      return norm(p);
+    }
+  };
+  const scheduledSet = new Set<string>();
+  for (const p of scheduledRemovalPaths) {
+    scheduledSet.add(norm(p));
+    scheduledSet.add(canon(p));
+  }
+  return bins.filter(
+    (found) =>
+      !scheduledSet.has(norm(found)) && !scheduledSet.has(canon(found)),
+  );
 }
 
 export async function executeUninstallSteps(ctx: {

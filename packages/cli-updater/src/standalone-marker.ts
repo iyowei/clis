@@ -162,22 +162,54 @@ export function parseStandaloneInstallMarker(
   };
 }
 
-/** 根据独立安装标记构建 `standalone` 来源对象 (核验 `appDir` 与实际 `packageRoot` 同源) */
+/** 根据独立安装标记构建 `standalone` 来源对象 (核验 `appDir` 与实际 `packageRoot` 同源, 兼容 Windows 8.3 短路径) */
 export function resolveStandaloneOrigin(
   rawPackageRoot: string,
   normalizedRoot: string,
   readText: (path: string) => string | null,
   joinPath: (base: string, ...segments: readonly string[]) => string,
+  options?: {
+    rawCandidates?: readonly string[];
+    realpath?: (path: string) => string | null;
+  },
 ): StandaloneOrigin | null {
   const marker = parseStandaloneInstallMarker(
     readText(joinPath(rawPackageRoot, STANDALONE_MARKER_FILE)),
   );
   if (marker === null) return null;
 
-  const markerApp = normalizeCanonicalPath(marker.appDir).toLowerCase();
-  const actualNorm = normalizeCanonicalPath(normalizedRoot).toLowerCase();
-  const actualRaw = normalizeCanonicalPath(rawPackageRoot).toLowerCase();
-  if (markerApp !== actualNorm && markerApp !== actualRaw) {
+  const realpathFn = options?.realpath;
+  const markerForms = new Set<string>([
+    normalizeCanonicalPath(marker.appDir).toLowerCase(),
+  ]);
+  const realMarkerApp = realpathFn?.(marker.appDir) ?? null;
+  if (realMarkerApp !== null && realMarkerApp !== '') {
+    markerForms.add(normalizeCanonicalPath(realMarkerApp).toLowerCase());
+  }
+
+  const actualInputs = [
+    normalizedRoot,
+    rawPackageRoot,
+    ...(options?.rawCandidates ?? []),
+  ];
+  let matched = false;
+  for (const cand of actualInputs) {
+    const norm = normalizeCanonicalPath(cand).toLowerCase();
+    if (markerForms.has(norm)) {
+      matched = true;
+      break;
+    }
+    const realCand = realpathFn?.(cand) ?? null;
+    if (
+      realCand !== null &&
+      realCand !== '' &&
+      markerForms.has(normalizeCanonicalPath(realCand).toLowerCase())
+    ) {
+      matched = true;
+      break;
+    }
+  }
+  if (!matched) {
     return null;
   }
 

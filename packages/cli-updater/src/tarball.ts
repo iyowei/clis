@@ -8,6 +8,9 @@ import { type Locale, t } from '@iyowei/cli-i18n';
 import {
   DEFAULT_FETCH_TIMEOUT_MS,
   type FetchLike,
+  cleanMessage,
+  fetchWithoutHttpsDowngrade,
+  isAllowedTarballUrl,
   normalizeRegistryUrl,
 } from './registry.ts';
 import {
@@ -56,17 +59,6 @@ export type TarballDownloadResult =
       message: string;
     };
 
-function cleanMsg(raw: string, secret?: string): string {
-  const redacted =
-    secret !== undefined && secret !== ''
-      ? raw.replaceAll(secret, '[REDACTED]')
-      : raw;
-  return redacted
-    .replace(/\p{Cc}/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function sanitizeToken(token: string | undefined): string | undefined {
   if (
     typeof token === 'string' &&
@@ -81,15 +73,6 @@ function sanitizeToken(token: string | undefined): string | undefined {
 function sameOrigin(urlA: string, urlB: string): boolean {
   try {
     return new URL(urlA).origin === new URL(urlB).origin;
-  } catch {
-    return false;
-  }
-}
-
-function isHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
   } catch {
     return false;
   }
@@ -135,13 +118,14 @@ export async function fetchTarballMetadata(input: {
 
   let response: Response;
   try {
-    response = await fetchFn(url, {
+    response = await fetchWithoutHttpsDowngrade(url, {
       headers,
       signal: AbortSignal.timeout(timeoutMs),
+      fetchFn,
     });
   } catch (error) {
     const detail =
-      error instanceof Error ? cleanMsg(error.message, authToken) : '';
+      error instanceof Error ? cleanMessage(error.message, authToken) : '';
     return {
       ok: false,
       code: 'network',
@@ -239,7 +223,7 @@ export async function fetchTarballMetadata(input: {
     typeof version !== 'string' ||
     !isValidTargetSpec(version) ||
     typeof tarballUrl !== 'string' ||
-    !isHttpUrl(tarballUrl)
+    !isAllowedTarballUrl(tarballUrl, base)
   ) {
     return {
       ok: false,
@@ -397,7 +381,7 @@ export async function downloadAndVerifyTarball(input: {
   locale?: Locale;
 }): Promise<TarballDownloadResult> {
   const locale = input.locale ?? 'zh';
-  if (!isHttpUrl(input.tarballUrl)) {
+  if (!isAllowedTarballUrl(input.tarballUrl, input.expectedRegistryBase)) {
     return {
       ok: false,
       code: 'invalid-response',
@@ -420,13 +404,14 @@ export async function downloadAndVerifyTarball(input: {
 
   let response: Response;
   try {
-    response = await fetchFn(input.tarballUrl, {
+    response = await fetchWithoutHttpsDowngrade(input.tarballUrl, {
       headers,
       signal: AbortSignal.timeout(timeoutMs),
+      fetchFn,
     });
   } catch (error) {
     const detail =
-      error instanceof Error ? cleanMsg(error.message, authToken) : '';
+      error instanceof Error ? cleanMessage(error.message, authToken) : '';
     return {
       ok: false,
       code: 'network',

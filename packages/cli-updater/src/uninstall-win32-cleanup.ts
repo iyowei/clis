@@ -5,6 +5,7 @@
  * 全部目标路径经环境变量 + `-LiteralPath` 传递并执行边界与 ReparsePoint 软链穿越防线。
  */
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
 
 import { isWithinDir, normalizeSlashes } from './detect.ts';
@@ -83,7 +84,17 @@ const WIN32_DELAYED_CLEANUP_ENCODED = Buffer.from(
 ).toString('base64');
 
 const WIN32_RESERVED_DATA_ROOT_RE =
-  /^[a-z]:(?:\/(?:windows|program files(?: \(x86\))?|programdata|users))?$/;
+  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users\/?$)/;
+const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
+
+function canonicalWinPath(p: string): string {
+  try {
+    const resolved = (realpathSync.native ?? realpathSync)(p);
+    return normalizeSlashes(resolved).toLowerCase();
+  } catch {
+    return normalizeSlashes(p).toLowerCase();
+  }
+}
 
 /** 校验待延迟清理私有运行时路径严格位于安全 `<dataDir>/runtime` 下 (兼容自定义 `-DataDir` / `CLIS_INSTALL_HOME`, 拒绝系统根与 `..` 穿越) */
 export function isSafeScheduledRuntimeDir(
@@ -125,18 +136,29 @@ export function isSafeScheduledBinPath(binPath: string): boolean {
   return /\.(?:cmd|bat)$/i.test(norm);
 }
 
-/** 判断当前进程是否正由目标 Windows `.cmd` / `.bat` 包装入口拉起 (`install.ps1` 会设 `CLIS_ENTRY_ARGV1=%~f0`) */
+/** 判断当前进程是否正由目标 Windows `.cmd` / `.bat` 包装入口拉起 (`install.ps1` 会设 `CLIS_ENTRY_ARGV1=%~f0`, 兼容 8.3 短路径) */
 export function isRunningWindowsBatchShim(
   binPath: string,
   env: NodeJS.ProcessEnv,
+  realpathFn?: (path: string) => string | null,
 ): boolean {
   if (!isSafeScheduledBinPath(binPath)) return false;
   const entryArgv1 = (env.CLIS_ENTRY_ARGV1 ?? '').trim();
   if (entryArgv1 === '') return false;
-  return (
+  if (
     normalizeSlashes(entryArgv1).toLowerCase() ===
     normalizeSlashes(binPath).toLowerCase()
-  );
+  ) {
+    return true;
+  }
+  const canon = (p: string): string => {
+    if (realpathFn !== undefined) {
+      const hit = realpathFn(p);
+      return normalizeSlashes(hit ?? p).toLowerCase();
+    }
+    return canonicalWinPath(p);
+  };
+  return canon(entryArgv1) === canon(binPath);
 }
 
 /**
@@ -174,15 +196,34 @@ export function scheduleWindowsDelayedRuntimeCleanup(
     safeBinDir = input.binDir;
   }
 
-  const sysRoot =
-    input.env.SystemRoot?.trim() ||
-    input.env.SYSTEMROOT?.trim() ||
-    input.env.WINDIR?.trim() ||
-    'C:\\Windows';
+  const sysRootCandidates = [
+    input.env.SystemRoot,
+    input.env.SYSTEMROOT,
+    input.env.WINDIR,
+    input.env.windir,
+  ];
+  let sysRoot = 'C:\\Windows';
+  for (const raw of sysRootCandidates) {
+    const trimmed = raw?.trim() ?? '';
+    if (WIN32_DRIVE_ABS_RE.test(trimmed)) {
+      sysRoot = trimmed;
+      break;
+    }
+  }
   const cmdCandidate = win32.join(sysRoot, 'System32', 'cmd.exe');
-  const comspec = input.pathExists(cmdCandidate)
-    ? cmdCandidate
-    : input.env.ComSpec?.trim() || input.env.COMSPEC?.trim() || 'cmd.exe';
+  const rawComspec =
+    input.env.ComSpec?.trim() || input.env.COMSPEC?.trim() || '';
+  let comspec = '';
+  if (input.pathExists(cmdCandidate)) {
+    comspec = cmdCandidate;
+  } else if (
+    WIN32_DRIVE_ABS_RE.test(rawComspec) &&
+    input.pathExists(rawComspec)
+  ) {
+    comspec = rawComspec;
+  }
+  if (comspec === '') return false;
+
   const psCandidate = win32.join(
     sysRoot,
     'System32',
@@ -190,8 +231,10 @@ export function scheduleWindowsDelayedRuntimeCleanup(
     'v1.0',
     'powershell.exe',
   );
-  const psBin = input.pathExists(psCandidate) ? psCandidate : 'powershell.exe';
-  if (!SAFE_EXE_PATH_RE.test(psBin)) return false;
+  if (!input.pathExists(psCandidate) || !SAFE_EXE_PATH_RE.test(psCandidate)) {
+    return false;
+  }
+  const psBin = psCandidate;
 
   const cmdLine = `"start "" /b "${psBin}" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${WIN32_DELAYED_CLEANUP_ENCODED}"`;
   try {

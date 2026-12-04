@@ -417,13 +417,14 @@ export function detectInstallOriginFromPath(
     };
   }
 
-  // 1b. 独立一键脚本安装态 (位于隔离 appDir 且存在合法 .clis-install.json)
+  // 1b. 独立一键脚本安装态 (位于隔离 appDir 且存在合法 .clis-install.json, 兼容 Windows 8.3 短路径)
   if (!foldedRoot.includes('/node_modules/')) {
     const standalone = resolveStandaloneOrigin(
       input.packageRoot,
       packageRoot,
       readText,
       joinForPath,
+      { rawCandidates: input.rawPaths, realpath },
     );
     if (standalone !== null) return standalone;
   }

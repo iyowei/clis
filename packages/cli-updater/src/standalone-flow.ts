@@ -22,7 +22,6 @@ import {
   type SpawnLike,
   buildIsolatedEnv,
   defaultIsFile,
-  resolveExecutableInPath,
   resolvePmInvocation,
 } from './exec-core.ts';
 import {
@@ -103,14 +102,20 @@ function resolveDependencyInstaller(input: {
     return { label: 'bun', command: isolatedBun, args: bunArgs };
   }
 
-  const pathBun = resolveExecutableInPath(
+  const bunInv = resolvePmInvocation(
     'bun',
+    bunArgs,
     input.platform,
     input.env,
     input.isFile,
   );
-  if (pathBun !== null) {
-    return { label: 'bun', command: pathBun.path, args: bunArgs };
+  if (bunInv !== null) {
+    return {
+      label: 'bun',
+      command: bunInv.command,
+      args: bunInv.args,
+      windowsVerbatimArguments: bunInv.windowsVerbatimArguments,
+    };
   }
 
   const npmInv = resolvePmInvocation(

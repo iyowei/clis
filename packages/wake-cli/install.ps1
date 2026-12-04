@@ -83,16 +83,43 @@ try {
     Write-Output "→ 正在获取 $Tool 主安装脚本 ($InstallerUrl)..."
   }
   try {
-    $resp = Invoke-WebRequest -Uri $InstallerUrl -TimeoutSec 30 -UseBasicParsing
-    if ($InstallerUrl -like 'https://*') {
-      $finalUri = $null
-      try { if ($resp.BaseResponse.ResponseUri) { $finalUri = $resp.BaseResponse.ResponseUri } } catch {}
-      try { if ($null -eq $finalUri -and $resp.BaseResponse.RequestMessage.RequestUri) { $finalUri = $resp.BaseResponse.RequestMessage.RequestUri } } catch {}
-      if ($null -ne $finalUri -and $finalUri.Scheme -ne 'https') {
-        throw "Refused HTTPS-to-$($finalUri.Scheme) downgrade redirect"
+    $requireHttps = $InstallerUrl -like 'https://*'
+    $currentUri = $InstallerUrl
+    $scriptText = $null
+    for ($hop = 0; $hop -le 5; $hop++) {
+      $req = [System.Net.HttpWebRequest]::Create($currentUri)
+      $req.Method = 'GET'
+      $req.AllowAutoRedirect = $false
+      $req.Timeout = 30000
+      $req.ReadWriteTimeout = 30000
+      $req.UserAgent = 'clis-installer'
+      $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+      $resp = $req.GetResponse()
+      try {
+        $code = [int]$resp.StatusCode
+        if ($code -in @(301, 302, 303, 307, 308)) {
+          $loc = $resp.Headers['Location']
+          if ([string]::IsNullOrWhiteSpace($loc)) { throw "HTTP $code redirect missing Location header" }
+          if ($hop -eq 5) { throw "Too many redirects (5)" }
+          $nextUri = New-Object System.Uri(([System.Uri]$currentUri), $loc)
+          if ($nextUri.Scheme -notin @('http', 'https')) { throw "Refused redirect to unsupported protocol: $($nextUri.Scheme)" }
+          if ($requireHttps -and $nextUri.Scheme -ne 'https') { throw "Refused HTTPS-to-$($nextUri.Scheme) downgrade redirect ($currentUri -> $($nextUri.AbsoluteUri))" }
+          $currentUri = $nextUri.AbsoluteUri
+          continue
+        }
+        $inStream = $resp.GetResponseStream()
+        $reader = New-Object System.IO.StreamReader($inStream, [System.Text.Encoding]::UTF8)
+        try {
+          $scriptText = $reader.ReadToEnd()
+        } finally {
+          $reader.Dispose()
+          $inStream.Dispose()
+        }
+        break
+      } finally {
+        $resp.Dispose()
       }
     }
-    $scriptText = $resp.Content
   } catch {
     [Console]::Error.WriteLine("错误: 下载安装脚本失败 ($InstallerUrl)，可传 -InstallerUrl <url> 或设 WAKE_INSTALLER_URL 自定义地址: $($_.Exception.Message)")
     exit 1

@@ -25,6 +25,10 @@ import {
 } from './exec-core.ts';
 import { type CommandSpec, type UpgradePlanOutcome } from './executor.ts';
 import { isValidPackageName } from './semver.ts';
+import type {
+  SelfUninstallRunOptions,
+  UninstallHookPlanItem,
+} from './uninstall.ts';
 
 const SAFE_FORMULA_REF_RE =
   /^(?:[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9@._+-]{0,127}$/i;
@@ -43,12 +47,13 @@ export function resolveToolConfigDir(options: {
     homedir: options.homeDir,
     env: options.env,
   });
+  if (langPath === '') return '';
   return platform === 'win32'
     ? win32.dirname(langPath)
     : posix.dirname(langPath);
 }
 
-/** 校验待删除目录是否安全 (严禁根目录、空路径或用户家目录本体) */
+/** 校验待删除目录是否安全 (严禁相对路径、根目录、空路径或用户家目录本体) */
 export function isSafeRemovableConfigDir(
   configDir: string,
   toolName: string,
@@ -56,6 +61,7 @@ export function isSafeRemovableConfigDir(
 ): boolean {
   const norm = normalizeSlashes(configDir).trim();
   if (norm === '' || norm === '/' || /^[A-Za-z]:$/i.test(norm)) return false;
+  if (!norm.startsWith('/') && !/^[A-Za-z]:\//.test(norm)) return false;
   if (norm.split('/').includes('..')) return false;
   if (homeDir !== undefined && homeDir.trim() !== '') {
     if (norm.toLowerCase() === normalizeSlashes(homeDir).trim().toLowerCase()) {
@@ -239,6 +245,7 @@ export interface StandaloneCleanupTargets {
   runtimeDir: string;
   dataDir: string;
   willRemoveRuntime: boolean;
+  hasOtherApps: boolean;
 }
 
 function dirnameForPath(rawPath: string): string {
@@ -269,6 +276,7 @@ export function computeStandaloneCleanupTargets(
       normalizeSlashes(origin.dataDir).toLowerCase()
   ) {
     for (const entry of listDir(appsDir)) {
+      if (entry.startsWith('.')) continue;
       if (entry.toLowerCase() !== selfName) {
         hasOtherApps = true;
         break;
@@ -290,6 +298,7 @@ export function computeStandaloneCleanupTargets(
     runtimeDir: origin.runtimeDir,
     dataDir: origin.dataDir,
     willRemoveRuntime,
+    hasOtherApps,
   };
 }
 
@@ -330,4 +339,42 @@ export function findRemainingBinsInPath(input: {
     }
   }
   return found;
+}
+
+/** 安全执行卸载扩展钩子的 inspect / externalConfigNote, 异常时优雅降级防阻断卸载或污染 JSON */
+export async function collectUninstallHookInfo(
+  hooks: SelfUninstallRunOptions['hooks'],
+  ctx: {
+    keptFlags: readonly string[];
+    keepConfig: boolean;
+    configDir: string;
+    locale: Locale;
+  },
+): Promise<{
+  extraItems: UninstallHookPlanItem[];
+  externalNote: string | null;
+}> {
+  let extraItems: UninstallHookPlanItem[] = [];
+  if (hooks?.inspect !== undefined) {
+    try {
+      extraItems = await hooks.inspect({
+        keptFlags: new Set(ctx.keptFlags),
+        keepConfig: ctx.keepConfig,
+        locale: ctx.locale,
+      });
+    } catch {
+      extraItems = [];
+    }
+  }
+  let externalNote: string | null = null;
+  try {
+    externalNote =
+      hooks?.externalConfigNote?.({
+        configDir: ctx.configDir,
+        locale: ctx.locale,
+      }) ?? null;
+  } catch {
+    externalNote = null;
+  }
+  return { extraItems, externalNote };
 }
