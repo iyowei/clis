@@ -44,13 +44,22 @@ export function createReadlineSession(
   let ended = false;
   let aborted = false;
   let pending: ((line: string | null) => void) | null = null;
+  let processSigintAttached = false;
+
+  const detachProcessSigint = (): void => {
+    if (!processSigintAttached) return;
+    processSigintAttached = false;
+    process.off('SIGINT', onSigint);
+  };
 
   const onSigint = (): void => {
+    if (aborted) return;
+    aborted = true;
     const shield = (): void => {};
     process.on('SIGINT', shield);
     const timer = setTimeout(() => process.off('SIGINT', shield), 500);
     timer.unref?.();
-    aborted = true;
+    detachProcessSigint();
     buffered.length = 0;
     if (isTtyWritable(output)) output.write('\n');
     rl?.close();
@@ -72,6 +81,7 @@ export function createReadlineSession(
     });
     created.on('close', () => {
       ended = true;
+      detachProcessSigint();
       if (pending === null) return;
       if (!aborted && isTtyWritable(output)) output.write('\n');
       const resolve = pending;
@@ -80,6 +90,11 @@ export function createReadlineSession(
       resolve(null);
     });
     created.on('SIGINT', onSigint);
+    // node:readline 仅在 output.isTTY 且读到原始 0x03 时发 rl 'SIGINT', 同步挂接 process SIGINT 以覆盖外部 kill -INT 与管道 stdout Ctrl+C
+    if (input === process.stdin && !processSigintAttached) {
+      processSigintAttached = true;
+      process.on('SIGINT', onSigint);
+    }
     rl = created;
     return created;
   }
@@ -117,6 +132,7 @@ export function createReadlineSession(
     close(): void {
       ended = true;
       buffered.length = 0;
+      detachProcessSigint();
       if (rl === null) return;
       const current = rl;
       rl = null;
