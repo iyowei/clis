@@ -83,12 +83,18 @@ describe('codd 状态目录软链守卫加固', () => {
     }
   });
 
-  test('R6-B05: Win32 跨盘符根相对路径锚定 workDir 盘符防跨盘绕过', () => {
+  test('R6-B05 / R7-B01: Win32 跨盘符根相对路径 (含三斜杠 ///) 锚定 workDir 盘符防跨盘绕过', () => {
     expect(joinRawUncollapsed('D:\\proj', '\\evil-link\\out')).toBe(
       'D:\\evil-link\\out',
     );
     expect(joinRawUncollapsed('D:\\proj', '/evil-link/out')).toBe(
       'D:/evil-link/out',
+    );
+    expect(joinRawUncollapsed('D:\\proj', '///evil-link/out')).toBe(
+      'D:///evil-link/out',
+    );
+    expect(joinRawUncollapsed('D:\\proj', '\\\\\\evil-link\\out')).toBe(
+      'D:\\\\\\evil-link\\out',
     );
   });
 });

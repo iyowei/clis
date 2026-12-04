@@ -338,15 +338,31 @@ describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
     const probeDir = makeTempDir();
     const dotDotPath = `${probeDir}/never-created/sub/..`;
     expect(() => writePersistedLang(dotDotPath, 'en')).toThrow();
+    expect(() => readFileSync(join(probeDir, 'never-created'))).toThrow();
     expect(
-      (() => {
-        try {
-          readFileSync(join(probeDir, 'never-created'));
-          return true;
-        } catch (err) {
-          return (err as NodeJS.ErrnoException).code !== 'ENOENT';
-        }
-      })(),
-    ).toBe(false);
+      resolveLangConfigPath({
+        toolName: 'sweep',
+        platform: 'win32',
+        homedir: '',
+        env: {
+          USERPROFILE: 'C:\\Users\\alice',
+          APPDATA: 'C:\\Users\\alice\\AppData\\Roaming',
+        },
+      }),
+    ).toBe('');
+    if (process.platform !== 'win32') {
+      // R7-B01: POSIX 上 // 与含 \ 路径不得误判为 Win32 导致绕过软链守卫
+      const r7Base = realpathSync(makeTempDir());
+      const victimDir = join(r7Base, 'victim');
+      const linkDir = join(r7Base, 'link');
+      mkdirSync(victimDir, { recursive: true });
+      symlinkSync(victimDir, linkDir);
+      expect(() =>
+        writePersistedLang(`/${linkDir}/sweep/lang.json`, 'en'),
+      ).toThrow(/symlink/i);
+      expect(() =>
+        writePersistedLang(`${linkDir}/a\\b/sweep/lang.json`, 'en'),
+      ).toThrow(/symlink/i);
+    }
   });
 });

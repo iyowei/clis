@@ -105,9 +105,7 @@ export function resolveLangConfigPath(options: {
 }): string {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const explicitHome = options.homedir?.trim() ?? '';
-  const hasExplicitHome =
-    explicitHome !== '' && isAbsoluteAnyPlatform(explicitHome);
+  const hasExplicitHome = options.homedir !== undefined;
   const home = resolveSafeHomeDir({
     homedir: options.homedir,
     env,
@@ -119,10 +117,11 @@ export function resolveLangConfigPath(options: {
       appData !== '' &&
       WIN32_ABS_PATH_RE.test(appData) &&
       (!hasExplicitHome ||
-        normalizeWinCompare(appData) === normalizeWinCompare(home) ||
-        normalizeWinCompare(appData).startsWith(
-          `${normalizeWinCompare(home)}/`,
-        ));
+        (home !== '' &&
+          (normalizeWinCompare(appData) === normalizeWinCompare(home) ||
+            normalizeWinCompare(appData).startsWith(
+              `${normalizeWinCompare(home)}/`,
+            ))));
     if (honorAppData) {
       return win32.join(appData, options.toolName, 'lang.json');
     }

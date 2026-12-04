@@ -154,10 +154,11 @@ export function assertSafeStateFile(
 
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
-/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`, 且在 Win32 为根相对路径绑定 base 盘符) */
+/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`, 且在 Win32 为单/多斜杠非 UNC 根相对路径绑定 base 盘符) */
 export const joinRawUncollapsed = (base: string, rel: string): string => {
   const baseDrive = /^([A-Za-z]:)/.exec(base)?.[1];
-  if (baseDrive !== undefined && /^[/\\](?![/\\])/.test(rel)) {
+  const relWinRoot = win32.parse(rel).root;
+  if (baseDrive !== undefined && (relWinRoot === '/' || relWinRoot === '\\')) {
     return `${baseDrive}${rel}`;
   }
   if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;

@@ -81,11 +81,8 @@ function collectRawChain(rawPath: string): {
   leaf: string;
   endsWithDotSeg: boolean;
 } {
-  const isWin =
-    process.platform === 'win32' ||
-    WIN32_ABS_PATH_RE.test(rawPath) ||
-    rawPath.startsWith('//') ||
-    rawPath.includes('\\');
+  // 真实 FS 路径风味以当前内核平台为准, 仅额外兼容跨平台测试传入的显式 Win32 盘符/反斜杠 UNC (绝不在 POSIX 把 // 或 \ 误切为 Win32)
+  const isWin = process.platform === 'win32' || WIN32_ABS_PATH_RE.test(rawPath);
   const pathMod = isWin ? win32 : posix;
   const parseInput = isWin ? rawPath.replaceAll('/', '\\') : rawPath;
   const parsed = pathMod.parse(parseInput);
