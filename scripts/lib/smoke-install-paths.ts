@@ -28,6 +28,28 @@ export interface CliPackageTarget {
   version: string;
   bins: BinEntry[];
   hasRuntimeDeps: boolean;
+  os?: readonly string[];
+}
+
+/** 按 npm `package.json` 的 `os` 字段语义判断当前平台是否匹配 (支持正选与 `!os` 排除) */
+export function matchesPackageOs(
+  osList: readonly string[] | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (osList === undefined || osList.length === 0) return true;
+  let hasPositive = false;
+  let matchedPositive = false;
+  for (const raw of osList) {
+    const item = raw.trim();
+    if (item === '') continue;
+    if (item.startsWith('!')) {
+      if (item.slice(1) === platform) return false;
+      continue;
+    }
+    hasPositive = true;
+    if (item === platform) matchedPositive = true;
+  }
+  return !hasPositive || matchedPositive;
 }
 
 /** 从 `package.json` 的 `bin` 字段解析有序可执行入口表 */
@@ -67,11 +89,16 @@ export function resolveCliPackages(root: string): CliPackageTarget[] {
         `CLI 包 ${pkg.name} (${pkg.dir}) 缺少有效的 version 字段`,
       );
     }
+    const rawOs = pkg.manifest.os;
+    const os = Array.isArray(rawOs)
+      ? rawOs.filter((item): item is string => typeof item === 'string')
+      : undefined;
     targets.push({
       pkg,
       version,
       bins,
       hasRuntimeDeps: listRuntimeDeps(pkg).length > 0,
+      ...(os !== undefined && os.length > 0 ? { os } : {}),
     });
   }
   return targets;

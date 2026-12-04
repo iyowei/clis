@@ -42,6 +42,9 @@
   "engines": {
     "node": ">=22.18.0"
   },
+  "os": [
+    "darwin"
+  ],
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"

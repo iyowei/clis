@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 
 import {
   buildNodeOnlyPath,
+  matchesPackageOs,
   preparePoisonedCwd,
   resolveBinEntries,
   resolveBunLocalShim,
@@ -62,6 +63,16 @@ describe('resolveBinEntries', () => {
     expect(resolveBinEntries(fakePkg('@acme/lib', 'packages/lib', ''))).toEqual(
       [],
     );
+  });
+
+  test('matchesPackageOs 遵循 npm os 字段正选与排除语义', () => {
+    expect(matchesPackageOs(undefined, 'linux')).toBe(true);
+    expect(matchesPackageOs([], 'win32')).toBe(true);
+    expect(matchesPackageOs(['darwin'], 'darwin')).toBe(true);
+    expect(matchesPackageOs(['darwin'], 'linux')).toBe(false);
+    expect(matchesPackageOs(['darwin'], 'win32')).toBe(false);
+    expect(matchesPackageOs(['!win32'], 'linux')).toBe(true);
+    expect(matchesPackageOs(['!win32'], 'win32')).toBe(false);
   });
 });
 

@@ -31,6 +31,7 @@ import {
 import {
   type CliPackageTarget,
   buildNpmProcessEnv,
+  matchesPackageOs,
   preparePoisonedCwd,
   preparePureNodeEnv,
   resolveBunLocalShim,
@@ -239,6 +240,47 @@ function verifyInstalledLayout(
   }
 }
 
+function assertNpmRejectsIncompatibleOs(
+  target: CliPackageTarget,
+  tgzPath: string,
+  npmPrefix: string,
+  cacheDir: string,
+): void {
+  mkdirSync(npmPrefix, { recursive: true });
+  const inv = resolveNpmCommand([
+    'install',
+    '--global',
+    '--prefix',
+    npmPrefix,
+    '--omit=dev',
+    '--offline',
+    '--no-audit',
+    '--no-fund',
+    '--no-update-notifier',
+    '--cache',
+    cacheDir,
+    tgzPath,
+  ]);
+  const res = spawnSync(inv.command, inv.args, {
+    encoding: 'utf8',
+    timeout: INSTALL_TIMEOUT_MS,
+    env: buildNpmProcessEnv(process.env),
+    windowsVerbatimArguments: inv.windowsVerbatimArguments,
+  });
+  const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+  if (
+    res.status === 0 ||
+    !/EBADPLATFORM|Unsupported platform/i.test(combined)
+  ) {
+    throw new Error(
+      formatExecFailure(
+        `${target.pkg.name} 非匹配平台 (${process.platform}) 应触发 npm EBADPLATFORM 拒装`,
+        res,
+      ),
+    );
+  }
+}
+
 function verifyOneCli(options: {
   target: CliPackageTarget;
   sandboxDir: string;
@@ -270,6 +312,14 @@ function verifyOneCli(options: {
     `\n[smoke:install] ${target.pkg.name}@${target.version}\n`,
   );
   const tgzPath = packTargetTarball(target, packDir, cacheDir, root);
+
+  if (!matchesPackageOs(target.os, process.platform)) {
+    assertNpmRejectsIncompatibleOs(target, tgzPath, npmPrefix, cacheDir);
+    process.stdout.write(
+      `[smoke:install] ${target.pkg.name}@${target.version}: 当前平台 ${process.platform} 不在 os=[${(target.os ?? []).join(',')}] 内, 已验证 npm EBADPLATFORM 拒装 ✓\n`,
+    );
+    return;
+  }
 
   installViaNpmGlobal(target, tgzPath, npmPrefix, cacheDir);
   verifyInstalledLayout(
