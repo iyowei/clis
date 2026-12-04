@@ -7,6 +7,7 @@
  * 2. 100% 无损等价升版: v1 仅映射为 `presets: { node: {} }`, 严禁替用户悄悄激活其余 5 个预设;
  * 3. 含未知字段 / 未来版本 / 结构损坏时一律返回 `state: 'unsupported'`, 绝不静默丢字段 (由 CLI 在非 TTY 下拒跑)。
  */
+import { randomBytes } from 'node:crypto';
 import {
   lstat,
   mkdir,
@@ -482,7 +483,7 @@ export async function applyMigration(
     );
   }
 
-  const tmpPath = `${plan.targetPath}.tmp.${process.pid}.${Date.now()}`;
+  const tmpPath = `${plan.targetPath}.tmp.${process.pid}.${Date.now()}.${randomBytes(6).toString('hex')}`;
   try {
     await mkdir(dirname(plan.targetPath), { recursive: true });
     const tmpLink = await firstSymlinkOnTarget(tmpPath);

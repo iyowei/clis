@@ -10,9 +10,9 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join, posix, win32 } from 'node:path';
+import { posix, win32 } from 'node:path';
 
-import { checkWakeFileAncestorsSafe } from './config-path.ts';
+import { resolveSafeWakeFilePath } from './config-path.ts';
 import { tryLoadWakeConfig, validateWakeConfig } from './config.ts';
 import { WakeError } from './errors.ts';
 import { type WakeLocale, loc } from './locale.ts';
@@ -66,9 +66,15 @@ export function saveWakeConfig(
   }
   const normalized = validateWakeConfig(config, locale);
   const platform = options.platform ?? process.platform;
-  checkWakeFileAncestorsSafe(filePath, platform, 'CONFIG_WRITE_FAILED', locale);
-  checkTargetNotSymlink(filePath, locale);
-  const parent = (platform === 'win32' ? win32 : posix).dirname(filePath);
+  const ops = platform === 'win32' ? win32 : posix;
+  const resolvedPath = resolveSafeWakeFilePath(
+    filePath,
+    platform,
+    'CONFIG_WRITE_FAILED',
+    locale,
+  );
+  checkTargetNotSymlink(resolvedPath, locale);
+  const parent = ops.dirname(resolvedPath);
 
   try {
     mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -84,7 +90,7 @@ export function saveWakeConfig(
     );
   }
 
-  const tmpPath = join(
+  const tmpPath = ops.join(
     parent,
     `.config.tmp.${String(process.pid)}.${String(Date.now())}.${randomBytes(6).toString('hex')}`,
   );
@@ -121,9 +127,9 @@ export function saveWakeConfig(
     if (platform !== 'win32') {
       chmodSync(tmpPath, 0o600);
     }
-    retryRename(tmpPath, filePath);
+    retryRename(tmpPath, resolvedPath);
     if (platform !== 'win32') {
-      chmodSync(filePath, 0o600);
+      chmodSync(resolvedPath, 0o600);
     }
   } catch (error) {
     try {
@@ -135,8 +141,8 @@ export function saveWakeConfig(
       'CONFIG_WRITE_FAILED',
       loc(
         locale,
-        `写入配置文件失败 (${filePath}): ${(error as Error).message}`,
-        `Failed to write configuration file (${filePath}): ${(error as Error).message}`,
+        `写入配置文件失败 (${resolvedPath}): ${(error as Error).message}`,
+        `Failed to write configuration file (${resolvedPath}): ${(error as Error).message}`,
       ),
       { cause: error },
     );
@@ -158,7 +164,13 @@ export function upsertWakeTarget(
 ): WakeConfig {
   const { locale } = options;
   const safeName = validateTargetName(name, locale);
-  const loaded = tryLoadWakeConfig(filePath, locale);
+  const resolvedPath = resolveSafeWakeFilePath(
+    filePath,
+    process.platform,
+    'CONFIG_WRITE_FAILED',
+    locale,
+  );
+  const loaded = tryLoadWakeConfig(resolvedPath, locale);
   const current: WakeConfig = loaded.exists
     ? loaded.loaded.config
     : { version: 1, targets: {} };
@@ -168,8 +180,8 @@ export function upsertWakeTarget(
       'CONFIG_WRITE_FAILED',
       loc(
         locale,
-        `目标 "${safeName}" 已存在于 ${filePath} (传入 --force 允许覆盖)`,
-        `Target "${safeName}" already exists in ${filePath} (pass --force to overwrite)`,
+        `目标 "${safeName}" 已存在于 ${resolvedPath} (传入 --force 允许覆盖)`,
+        `Target "${safeName}" already exists in ${resolvedPath} (pass --force to overwrite)`,
       ),
     );
   }
@@ -188,7 +200,7 @@ export function upsertWakeTarget(
   }
 
   return saveWakeConfig(
-    filePath,
+    resolvedPath,
     {
       version: 1,
       ...(nextDefault !== undefined ? { defaultTarget: nextDefault } : {}),
@@ -206,14 +218,23 @@ export function removeWakeTarget(
 ): WakeConfig {
   const { locale } = options;
   const safeName = validateTargetName(name, locale);
-  const loaded = tryLoadWakeConfig(filePath, locale);
+  const resolvedPath =
+    filePath.trim() === ''
+      ? filePath
+      : resolveSafeWakeFilePath(
+          filePath,
+          process.platform,
+          'CONFIG_WRITE_FAILED',
+          locale,
+        );
+  const loaded = tryLoadWakeConfig(resolvedPath, locale);
   if (!loaded.exists) {
     throw new WakeError(
       'CONFIG_ABSENT',
       loc(
         locale,
-        `未找到配置文件: ${filePath}`,
-        `Wake configuration file not found: ${filePath}`,
+        `未找到配置文件: ${resolvedPath}`,
+        `Wake configuration file not found: ${resolvedPath}`,
       ),
     );
   }
@@ -240,7 +261,7 @@ export function removeWakeTarget(
   }
 
   return saveWakeConfig(
-    filePath,
+    resolvedPath,
     {
       version: 1,
       ...(nextDefault !== undefined ? { defaultTarget: nextDefault } : {}),

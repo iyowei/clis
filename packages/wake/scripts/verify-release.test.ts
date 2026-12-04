@@ -3,7 +3,12 @@
  */
 import { describe, expect, test } from 'bun:test';
 
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { readPackFiles } from '../../../scripts/lib/release-verify.ts';
 import {
+  PACKAGE_ROOT,
   PACK_FILES_EXPECTED,
   type VerifyFacts,
   judgeRelease,
@@ -66,4 +71,20 @@ describe('@iyowei/wake verify-release', () => {
     });
     expect(extra.ok).toBe(false);
   });
+});
+
+const hasDist = existsSync(join(PACKAGE_ROOT, 'dist'));
+const skipPackTest = process.env.CI_SKIP_PACK_TEST === '1';
+
+describe('发行面白名单 · 真实 npm 对齐 (wake)', () => {
+  test.skipIf(!hasDist || skipPackTest)(
+    'pack 清单与 PACK_FILES_EXPECTED 一致',
+    () => {
+      const pack = readPackFiles(PACKAGE_ROOT);
+      expect(pack.issue).toBeNull();
+      const verdict = judgeRelease({ ...cleanFacts(), pack });
+      expect(verdict.ok ? '' : verdict.reason).toBe('');
+    },
+    30_000,
+  );
 });

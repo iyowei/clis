@@ -5,12 +5,21 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { cleanGitEnv } from '../../../scripts/lib/git-env.ts';
-import { resolveNpmCommand } from '../../../scripts/lib/release-verify.ts';
+import {
+  readPackFiles,
+  resolveNpmCommand,
+} from '../../../scripts/lib/release-verify.ts';
 import {
   PACK_FILES_EXPECTED,
   type VerifyFacts,
@@ -336,4 +345,21 @@ describe('resolveNpmCommand 跨平台调用推导', () => {
       ),
     ).toThrow(/不可安全转义/);
   });
+});
+
+const SWEEP_PKG_ROOT = resolve(import.meta.dir, '..');
+const hasSweepDist = existsSync(join(SWEEP_PKG_ROOT, 'dist'));
+const skipSweepPack = process.env.CI_SKIP_PACK_TEST === '1';
+
+describe('发行面白名单 · 真实 npm 对齐 (sweep)', () => {
+  test.skipIf(!hasSweepDist || skipSweepPack)(
+    'pack 清单与 PACK_FILES_EXPECTED 一致',
+    () => {
+      const pack = readPackFiles(SWEEP_PKG_ROOT);
+      expect(pack.issue).toBeNull();
+      const verdict = judgeRelease({ ...validFacts(), pack });
+      expect(verdict.ok ? '' : verdict.reason).toBe('');
+    },
+    30_000,
+  );
 });

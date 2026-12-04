@@ -7,7 +7,7 @@ import {
   resolveWakeConfigPath,
   tryLoadWakeConfig,
 } from './config.ts';
-import { throwIfAborted } from './errors.ts';
+import { raceWithAbort, throwIfAborted } from './errors.ts';
 import type { WakeLocale } from './locale.ts';
 import { validatePort, validateSafeRelay } from './magic.ts';
 import { listLocalLanInterfaces, probeTcpPort } from './network.ts';
@@ -134,11 +134,10 @@ export async function diagnoseWake(
   if (resolved.host !== undefined) {
     throwIfAborted(options.signal, locale);
     const probeTcp = deps.network?.probeTcp ?? probeTcpPort;
-    const probe = await probeTcp(
-      resolved.host,
-      resolved.port ?? 22,
-      1_500,
+    const probe = await raceWithAbort(
+      probeTcp(resolved.host, resolved.port ?? 22, 1_500, options.signal),
       options.signal,
+      locale,
     );
     throwIfAborted(options.signal, locale);
     targetReachable = probe.reachable;
@@ -151,16 +150,21 @@ export async function diagnoseWake(
     throwIfAborted(options.signal, locale);
     const relay = validateSafeRelay(rawRelay, locale);
     relays.push(
-      await probeRelay({
-        relay,
-        timeoutMs: resolved.relayTimeoutMs,
-        ...(resolved.remoteWakeBin !== undefined
-          ? { remoteWakeBin: resolved.remoteWakeBin }
-          : {}),
-        ...(options.signal !== undefined ? { signal: options.signal } : {}),
-        ...(locale !== undefined ? { locale } : {}),
-      }),
+      await raceWithAbort(
+        probeRelay({
+          relay,
+          timeoutMs: resolved.relayTimeoutMs,
+          ...(resolved.remoteWakeBin !== undefined
+            ? { remoteWakeBin: resolved.remoteWakeBin }
+            : {}),
+          ...(options.signal !== undefined ? { signal: options.signal } : {}),
+          ...(locale !== undefined ? { locale } : {}),
+        }),
+        options.signal,
+        locale,
+      ),
     );
+    throwIfAborted(options.signal, locale);
   }
 
   return {

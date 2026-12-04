@@ -25,6 +25,7 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'README.md',
   'README.zh-CN.md',
   'package.json',
+  'dist/config-path.d.ts',
   'dist/config-write.d.ts',
   'dist/config.d.ts',
   'dist/display.d.ts',

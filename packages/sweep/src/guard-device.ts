@@ -44,7 +44,9 @@ export async function inspectConfigPathChain(
     );
   }
   const pathOps = isWin32 ? win32 : posix;
-  const rawLeaf = pathOps.normalize(configPath);
+  const rawLeaf = pathOps.isAbsolute(configPath)
+    ? pathOps.normalize(configPath)
+    : pathOps.resolve(configPath);
   const rootLen = pathOps.parse(rawLeaf).root.length;
   const trimmedLeaf = rawLeaf.replace(isWin32 ? /[\\/]+$/ : /\/+$/, '');
   const leaf =

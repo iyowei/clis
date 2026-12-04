@@ -212,7 +212,7 @@ function runSshExec(
             stderr: stderr ?? '',
             timedOut: false,
             spawnFailed: false,
-            aborted: false,
+            aborted: signal?.aborted === true,
           });
           return;
         }

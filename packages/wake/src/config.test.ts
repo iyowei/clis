@@ -267,3 +267,44 @@ describe('跨平台 ARP 邻接表解析', () => {
     ]);
   });
 });
+
+describe('R12-B06: nonexistent/../victim 配置写入防绕过', () => {
+  test('saveWakeConfig 与 upsertWakeTarget 折叠检查真实落点且绝不建垃圾目录', () => {
+    const base = realpathSync(allocTempDir());
+    const ghostDir = join(base, 'nonexistent');
+    const existingCfg = join(base, 'existing.json');
+    upsertWakeTarget(existingCfg, 'win', {
+      macs: ['00:11:22:33:44:55'],
+      host: '192.0.2.1',
+    });
+    const dotdotExisting = `${ghostDir}/../existing.json`;
+    expect(() =>
+      upsertWakeTarget(
+        dotdotExisting,
+        'win',
+        { macs: ['aa:bb:cc:dd:ee:ff'] },
+        { overwrite: false, locale: 'en' },
+      ),
+    ).toThrow(/already exists/i);
+    expect(existsSync(ghostDir)).toBe(false);
+    expect(loadWakeConfig(existingCfg).config.targets.win?.macs).toEqual([
+      '00:11:22:33:44:55',
+    ]);
+
+    if (process.platform !== 'win32') {
+      const targetFile = join(base, 'secret.txt');
+      const linkCfg = join(base, 'victim.json');
+      writeFileSync(targetFile, 'KEEP_ME', 'utf8');
+      symlinkSync(targetFile, linkCfg);
+      expect(() =>
+        saveWakeConfig(
+          `${ghostDir}/../victim.json`,
+          { version: 1, targets: {} },
+          { locale: 'en' },
+        ),
+      ).toThrow(/symlink/i);
+      expect(existsSync(ghostDir)).toBe(false);
+      expect(lstatSync(linkCfg).isSymbolicLink()).toBe(true);
+    }
+  });
+});

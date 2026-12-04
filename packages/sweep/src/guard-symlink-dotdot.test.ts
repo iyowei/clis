@@ -13,7 +13,9 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { loadConfig } from './config.ts';
 import { prepareReviewRoots, reviewPathOnDisk } from './delete-review.ts';
+import { isSweepError } from './errors.ts';
 import {
   POSIX_STYLE,
   WIN32_STYLE,
@@ -98,6 +100,28 @@ describe('anchorChainPaths 防 symlink/.. 词法逃逸', () => {
         expect(review.aborted.path).toBe(linkPath);
       }
     } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test('R12-B03: loadConfig 传入相对路径指向目录时 isLeaf 必须精确命中并报错', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'sweep-rel-cfg-')));
+    const subdir = join(base, 'subdir');
+    mkdirSync(subdir, { recursive: true });
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(base);
+      try {
+        await loadConfig('./subdir');
+        expect.unreachable();
+      } catch (err) {
+        expect(isSweepError(err)).toBe(true);
+        if (isSweepError(err)) {
+          expect(err.code).toBe('CONFIG_READ_FAILED');
+        }
+      }
+    } finally {
+      process.chdir(prevCwd);
       rmSync(base, { recursive: true, force: true });
     }
   });

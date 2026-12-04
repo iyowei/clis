@@ -269,3 +269,41 @@ export function checkWakeFileAncestorsSafe(
   const parent = ops.dirname(filePath);
   checkWakeAncestorsSafe(parent, platform, errorCode, locale);
 }
+
+/** 校验未折叠祖先链无符号链接并归一化目标文件路径 (防 POSIX 下 `nonexistent/../victim` 绕过软链/覆盖检查并建出垃圾目录) */
+export function resolveSafeWakeFilePath(
+  filePath: string,
+  platform: NodeJS.Platform,
+  errorCode: 'CONFIG_READ_FAILED' | 'CONFIG_WRITE_FAILED',
+  locale?: WakeLocale,
+): string {
+  if (filePath.trim() === '') {
+    throw new WakeError(
+      errorCode,
+      loc(
+        locale,
+        '配置文件路径为空 (无法解析家目录, 请传 --config 或设 WAKE_CONFIG)',
+        'Configuration file path is empty (cannot resolve home directory; pass --config or set WAKE_CONFIG)',
+      ),
+    );
+  }
+  if (/[\\/]$/.test(filePath)) {
+    throw new WakeError(
+      errorCode,
+      loc(
+        locale,
+        `拒绝使用目录路径作为配置文件: ${filePath}`,
+        `Refused to use directory path as configuration file: ${filePath}`,
+      ),
+    );
+  }
+  checkWakeFileAncestorsSafe(filePath, platform, errorCode, locale);
+  const ops = platform === 'win32' ? win32 : posix;
+  const resolved = ops.isAbsolute(filePath)
+    ? ops.normalize(filePath)
+    : ops.resolve(filePath);
+  if (resolved !== filePath) {
+    checkWakeFileAncestorsSafe(resolved, platform, errorCode, locale);
+  }
+  return resolved;
+}
