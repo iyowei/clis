@@ -19,3 +19,15 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 app.kubernetes.io/name: mongo
 app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end -}}
+
+{{- define "mongo.image" -}}
+{{- $repo := .Values.image.repository -}}
+{{- $tag := .Values.image.tag | toString -}}
+{{- if hasPrefix "@sha256:" $tag -}}
+{{- printf "%s%s" $repo $tag -}}
+{{- else if hasPrefix "sha256:" $tag -}}
+{{- printf "%s@%s" $repo $tag -}}
+{{- else -}}
+{{- printf "%s:%s" $repo $tag -}}
+{{- end -}}
+{{- end -}}

@@ -286,8 +286,8 @@ const buildValidCases = (sample2c2g: unknown): ParityCase[] => [
   }),
   singleCase('macOS 外挂卷 + 16位 base64 keyFile + 自定义 podmanBin 绝对路径', {
     imageName: 'registry.example.com:5000/team/mongo',
-    imageTag: '9.0.8_rc-1',
-    bunImage: 'oven/bun:1.4.5-slim',
+    imageTag: `9.0.8_rc-1@sha256:${'0123456789abcdef'.repeat(4)}`,
+    bunImage: `oven/bun:1.4.5-slim@sha256:${'0123456789abcdef'.repeat(4)}`,
     tz: 'Etc/GMT+8',
     auth: { keyFile: 'QUJDREVGR0hJSktMTU5PUA==' },
     nodes: [
@@ -334,6 +334,8 @@ const buildValidCases = (sample2c2g: unknown): ParityCase[] => [
     input: {
       mode: 'k8s-single',
       name: 'k1',
+      imageTag: `@sha256:${'0123456789abcdef'.repeat(4)}`,
+      bunImage: `oven/bun@sha256:${'0123456789abcdef'.repeat(4)}`,
       apps: [{ db: 'app_1-v2', user: 'appu1', password: 'SecretPassword123' }],
       k8s: { storageClass: '', existingSecret: '' },
     },
@@ -368,7 +370,9 @@ const buildSingleInvalidCases = (): ParityCase[] => {
     'imageName 含 ../': { imageName: 'org/../mongo' },
     'imageName 含 ..': { imageName: 'mongo..bad' },
     'bunImage 含 ../': { bunImage: 'oven/../bun:1.4' },
+    'bunImage 畸形 sha256': { bunImage: 'oven/bun@sha256:short' },
     'imageTag 首字符非法': { imageTag: '-9.0.8' },
+    'imageTag 畸形 sha256': { imageTag: '9.0.8@sha256:abcd' },
     'tz 含分号注入': { tz: 'Asia/Shanghai;id' },
     'tz 超 3 级斜杠': { tz: 'A/B/C/D' },
     'apps 完全重复': { apps: [dupApp, { ...dupApp }] },

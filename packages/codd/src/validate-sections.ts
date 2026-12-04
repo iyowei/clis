@@ -53,8 +53,11 @@ const ALLOWED_AUTH_KEYS = new Set([
 ]);
 
 const VALID_WORKLOADS = new Set(['balanced', 'write-heavy', 'read-heavy']);
-const IMAGE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/;
-const IMAGE_TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+const IMAGE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._/:-]{0,254}$/;
+const IMAGE_REF_RE =
+  /^[A-Za-z0-9][A-Za-z0-9._/:-]{0,254}(?:@sha256:[0-9a-f]{64})?$/;
+const IMAGE_TAG_RE =
+  /^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?:@sha256:[0-9a-f]{64})?|@?sha256:[0-9a-f]{64})$/;
 const TZ_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+){0,2}$/;
 const RS_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 const BASE64_KEYFILE_RE = /^[A-Za-z0-9+/=]+$/;
@@ -131,7 +134,7 @@ export const validateScalarFields = (
   locale?: CoddLocale,
 ): void => {
   if (m.imageName !== undefined) {
-    checkPattern(m.imageName, IMAGE_REF_RE, 'imageName', {
+    checkPattern(m.imageName, IMAGE_NAME_RE, 'imageName', {
       forbidDotDot: true,
       locale,
     });

@@ -15,6 +15,62 @@ MODE="${1:---check}"
 CONTAINER="${2:-}"
 ENV_FILE="${3:-}"
 
+normalize_locale() {
+  raw_loc="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d "\"' \t\r")"
+  case "$raw_loc" in
+    en|en-*|en_*) echo "en" ;;
+    zh|zh-*|zh_*) echo "zh" ;;
+    *) echo "" ;;
+  esac
+}
+
+resolve_ui_lang() {
+  if [ -n "${CODD_LANG:-}" ]; then
+    v="$(normalize_locale "$CODD_LANG")"
+    if [ -n "$v" ]; then
+      echo "$v"
+      return
+    fi
+  fi
+  if [ -n "${CODD_LOCALE:-}" ]; then
+    v="$(normalize_locale "$CODD_LOCALE")"
+    if [ -n "$v" ]; then
+      echo "$v"
+      return
+    fi
+  fi
+  env_candidate="$ENV_FILE"
+  if [ -z "$env_candidate" ]; then
+    if [ -f ./.env ]; then
+      env_candidate="./.env"
+    else
+      script_dir="$(dirname "$0" 2>/dev/null || echo ".")"
+      if [ -f "$script_dir/.env" ]; then
+        env_candidate="$script_dir/.env"
+      fi
+    fi
+  fi
+  if [ -n "$env_candidate" ] && [ -f "$env_candidate" ]; then
+    file_loc="$(awk -F= '/^CODD_LOCALE=/{print $2; exit}' "$env_candidate" 2>/dev/null || true)"
+    v="$(normalize_locale "$file_loc")"
+    if [ -n "$v" ]; then
+      echo "$v"
+      return
+    fi
+  fi
+  echo "zh"
+}
+
+UI_LANG="$(resolve_ui_lang)"
+
+msg() {
+  if [ "$UI_LANG" = "en" ]; then
+    printf '%s\n' "$2"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 read_active_bracket() {
   sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$1" 2>/dev/null || cat "$1" 2>/dev/null || echo "unknown"
 }
@@ -46,7 +102,9 @@ check_kernel_view() {
     cg_swap="$(cat /proc/sys/vm/force_cgroup_v2_swappiness 2>/dev/null || echo unsupported)"
     zone_reclaim="$(cat /proc/sys/vm/zone_reclaim_mode 2>/dev/null || echo unsupported)"
   elif command -v podman >/dev/null 2>&1; then
-    echo ">>> 当前为 macOS 宿主机, 正在读取 Podman Linux VM 内核参数..."
+    msg \
+      ">>> 当前为 macOS 宿主机, 正在读取 Podman Linux VM 内核参数..." \
+      ">>> Detected macOS host; reading Podman Linux VM kernel parameters..."
     vm_out="$(podman machine ssh '
       en=$(sed -n "s/.*\[\([^]]*\)\].*/\1/p" /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo unknown)
       df=$(sed -n "s/.*\[\([^]]*\)\].*/\1/p" /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null || echo unknown)
@@ -69,22 +127,34 @@ check_kernel_view() {
     zone_reclaim="$(printf '%s' "$vm_out" | cut -d'|' -f8)"
     vm_mem_mb="$(printf '%s' "$vm_out" | cut -d'|' -f9)"
   else
-    echo "错误: 未检测到 Linux 内核或可用的 podman machine"
+    msg \
+      "错误: 未检测到 Linux 内核或可用的 podman machine" \
+      "Error: neither a Linux kernel nor an available podman machine was detected"
     exit 1
   fi
 
-  echo "=== MongoDB 9.0 (tcmalloc-google) 内核性能基线巡检 ==="
-  printf "  %-48s 当前: %-16s 推荐: %s\n" "transparent_hugepage/enabled" "$thp_en" "always"
-  printf "  %-48s 当前: %-16s 推荐: %s\n" "transparent_hugepage/defrag" "$thp_df" "defer+madvise"
-  printf "  %-48s 当前: %-16s 推荐: %s\n" "khugepaged/max_ptes_none" "$ptes" "0"
-  printf "  %-48s 当前: %-16s 推荐: %s\n" "vm.swappiness" "$swap" "1"
-  printf "  %-48s 当前: %-16s 推荐: %s\n" "vm.overcommit_memory" "$overcommit" "1"
-  printf "  %-48s 当前: %-16s 推荐: %s\n" "vm.max_map_count" "$maps" ">= 262144"
+  if [ "$UI_LANG" = "en" ]; then
+    cur_lbl="Current:"
+    rec_lbl="Recommended:"
+  else
+    cur_lbl="当前:"
+    rec_lbl="推荐:"
+  fi
+
+  msg \
+    "=== MongoDB 9.0 (tcmalloc-google) 内核性能基线巡检 ===" \
+    "=== MongoDB 9.0 (tcmalloc-google) Kernel Baseline Check ==="
+  printf "  %-48s %s %-16s %s %s\n" "transparent_hugepage/enabled" "$cur_lbl" "$thp_en" "$rec_lbl" "always"
+  printf "  %-48s %s %-16s %s %s\n" "transparent_hugepage/defrag" "$cur_lbl" "$thp_df" "$rec_lbl" "defer+madvise"
+  printf "  %-48s %s %-16s %s %s\n" "khugepaged/max_ptes_none" "$cur_lbl" "$ptes" "$rec_lbl" "0"
+  printf "  %-48s %s %-16s %s %s\n" "vm.swappiness" "$cur_lbl" "$swap" "$rec_lbl" "1"
+  printf "  %-48s %s %-16s %s %s\n" "vm.overcommit_memory" "$cur_lbl" "$overcommit" "$rec_lbl" "1"
+  printf "  %-48s %s %-16s %s %s\n" "vm.max_map_count" "$cur_lbl" "$maps" "$rec_lbl" ">= 262144"
   if [ "$cg_swap" != "unsupported" ]; then
-    printf "  %-48s 当前: %-16s 推荐: %s\n" "vm.force_cgroup_v2_swappiness" "$cg_swap" "1"
+    printf "  %-48s %s %-16s %s %s\n" "vm.force_cgroup_v2_swappiness" "$cur_lbl" "$cg_swap" "$rec_lbl" "1"
   fi
   if [ "$zone_reclaim" != "unsupported" ]; then
-    printf "  %-48s 当前: %-16s 推荐: %s\n" "vm.zone_reclaim_mode" "$zone_reclaim" "0"
+    printf "  %-48s %s %-16s %s %s\n" "vm.zone_reclaim_mode" "$cur_lbl" "$zone_reclaim" "$rec_lbl" "0"
   fi
 
   if [ "$(uname -s)" = "Linux" ]; then
@@ -95,22 +165,32 @@ check_kernel_view() {
         ''|*[!0-9]*) ;;
         *)
           if [ "$host_hn" -lt 65536 ]; then
-            echo "  [警告] 当前普通用户 ulimit -Hn=$host_hn (< 65536), rootless Podman 将因 RLIMIT_NOFILE 受限而拒启或报句柄不足, 请调高 /etc/security/limits.conf 或 systemd DefaultLimitNOFILE"
+            msg \
+              "  [警告] 当前普通用户 ulimit -Hn=$host_hn (< 65536), rootless Podman 将因 RLIMIT_NOFILE 受限而拒启或报句柄不足, 请调高 /etc/security/limits.conf 或 systemd DefaultLimitNOFILE" \
+              "  [warn] Non-root ulimit -Hn=$host_hn (< 65536); rootless Podman may fail to start or hit fd limits — raise /etc/security/limits.conf or systemd DefaultLimitNOFILE"
           fi
           ;;
       esac
       if command -v loginctl >/dev/null 2>&1; then
         linger_state="$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo unknown)"
         if [ "$linger_state" = "no" ]; then
-          echo "  [提示] 当前用户 Linger=no: Podman 无后台守护进程, 如需宿主机重启后自启容器请执行 sudo loginctl enable-linger $(id -un) 并配置 systemd/Quadlet"
+          msg \
+            "  [提示] 当前用户 Linger=no: Podman 无后台守护进程, 如需宿主机重启后自启容器请执行 sudo loginctl enable-linger $(id -un) 并配置 systemd/Quadlet" \
+            "  [info] User Linger=no: Podman is daemonless; to auto-start containers on boot, run: sudo loginctl enable-linger $(id -un) and configure systemd/Quadlet"
         fi
       fi
     fi
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet tuned 2>/dev/null; then
-      echo "  [提示] 检测到宿主机 tuned 服务正在运行, 若重启后 THP 或 vm.swappiness 被回写, 请在当前 active tuned profile 中显式对齐上述值"
+      msg \
+        "  [提示] 检测到宿主机 tuned 服务正在运行, 若重启后 THP 或 vm.swappiness 被回写, 请在当前 active tuned profile 中显式对齐上述值" \
+        "  [info] Host tuned service is active; if THP or vm.swappiness reverts after reboot, align these settings in the active tuned profile"
     fi
   elif [ -n "$vm_mem_mb" ]; then
-    printf "  %-48s 当前: %s MiB\n" "Podman Linux VM 物理内存" "$vm_mem_mb"
+    if [ "$UI_LANG" = "en" ]; then
+      printf "  %-48s Current: %s MiB\n" "Podman Linux VM Physical RAM" "$vm_mem_mb"
+    else
+      printf "  %-48s 当前: %s MiB\n" "Podman Linux VM 物理内存" "$vm_mem_mb"
+    fi
     mem_env="$ENV_FILE"
     if [ -z "$mem_env" ] && [ -f ./.env ]; then
       mem_env="./.env"
@@ -119,7 +199,9 @@ check_kernel_view() {
       req_mem_raw="$(awk -F= '/^MEMORY_LIMIT=/{print $2; exit}' "$mem_env" 2>/dev/null || true)"
       req_mem_mb="$(parse_mem_limit_mb "$req_mem_raw")"
       if [ -n "$req_mem_mb" ] && [ "$vm_mem_mb" -lt "$req_mem_mb" ]; then
-        echo "  [警告] macOS Podman VM 可用物理内存 (${vm_mem_mb} MiB) 低于容器 MEMORY_LIMIT (${req_mem_raw}), 极易导致整个 VM 内核 OOM, 请执行: podman machine stop && podman machine set --memory $((req_mem_mb + 1024)) && podman machine start"
+        msg \
+          "  [警告] macOS Podman VM 可用物理内存 (${vm_mem_mb} MiB) 低于容器 MEMORY_LIMIT (${req_mem_raw}), 极易导致整个 VM 内核 OOM, 请执行: podman machine stop && podman machine set --memory $((req_mem_mb + 1024)) && podman machine start" \
+          "  [warn] macOS Podman VM physical RAM (${vm_mem_mb} MiB) is below container MEMORY_LIMIT (${req_mem_raw}), risking VM kernel OOM; run: podman machine stop && podman machine set --memory $((req_mem_mb + 1024)) && podman machine start"
       fi
     fi
   fi
@@ -130,18 +212,22 @@ check_kernel_view() {
       # shellcheck disable=SC1090
       . "$ENV_FILE"
       set +a
-      echo "=== 容器运行态 ulimit 与 MongoDB startupWarnings ==="
+      msg \
+        "=== 容器运行态 ulimit 与 MongoDB startupWarnings ===" \
+        "=== Container Runtime ulimit & MongoDB startupWarnings ==="
       podman exec "$CONTAINER" bash -c 'printf "  ulimit -n (nofile): %s | ulimit -u (nproc): %s | GLIBC_TUNABLES=%s\n" "$(ulimit -n)" "$(ulimit -u)" "${GLIBC_TUNABLES:-unset}"' 2>/dev/null || true
       MONGO_PORT="${MONGO_PORT:-27117}" \
       podman exec \
         -e MONGO_INITDB_ROOT_USERNAME \
         -e MONGO_INITDB_ROOT_PASSWORD \
         -e MONGO_PORT \
+        -e "UI_LANG=$UI_LANG" \
         "$CONTAINER" mongosh --nodb --quiet --eval '
           const uri = "mongodb://" + encodeURIComponent(process.env.MONGO_INITDB_ROOT_USERNAME || "") + ":" + encodeURIComponent(process.env.MONGO_INITDB_ROOT_PASSWORD || "") + "@127.0.0.1:" + process.env.MONGO_PORT + "/admin?authSource=admin&directConnection=true";
           const admin = new Mongo(uri).getDB("admin");
           const w = admin.adminCommand({ getLog: "startupWarnings" }).log || [];
-          print("  startupWarnings 数量: " + w.length);
+          const lbl = process.env.UI_LANG === "en" ? "  startupWarnings count: " : "  startupWarnings 数量: ";
+          print(lbl + w.length);
           w.forEach((line) => print("    - " + line));
         ' 2>/dev/null || true
     fi
@@ -150,7 +236,9 @@ check_kernel_view() {
 
 apply_linux_core() {
   if [ "$(id -u)" -ne 0 ]; then
-    echo "错误: Linux 宿主机请使用 sudo sh ./tune-linux-host.sh --apply (或 make tune-host) 以 root 权限执行"
+    msg \
+      "错误: Linux 宿主机请使用 sudo sh ./tune-linux-host.sh --apply (或 make tune-host) 以 root 权限执行" \
+      "Error: on a Linux host, run with root privileges: sudo sh ./tune-linux-host.sh --apply (or make tune-host)"
     exit 1
   fi
 
@@ -181,13 +269,17 @@ apply_linux_core() {
       echo "vm.zone_reclaim_mode = 0"
     fi
     if [ "$cur_maps" -gt 262144 ]; then
-      echo "# 当前系统 vm.max_map_count ($cur_maps) 已高于 262144, 保留原值不降配"
+      msg \
+        "# 当前系统 vm.max_map_count ($cur_maps) 已高于 262144, 保留原值不降配" \
+        "# Current vm.max_map_count ($cur_maps) already exceeds 262144; keeping existing value"
     else
       echo "vm.max_map_count = 262144"
     fi
   } > /etc/sysctl.d/99-codd-mongodb.conf
   if [ "$cur_maps" -gt 262144 ]; then
-    echo ">>> 当前 vm.max_map_count=$cur_maps 已高于 262144, 保留系统原值不降配。"
+    msg \
+      ">>> 当前 vm.max_map_count=$cur_maps 已高于 262144, 保留系统原值不降配。" \
+      ">>> Current vm.max_map_count=$cur_maps already exceeds 262144; keeping existing value."
   fi
   sysctl -p /etc/sysctl.d/99-codd-mongodb.conf >/dev/null
 
@@ -215,32 +307,51 @@ apply_tuning() {
   os_name="$(uname -s)"
   if [ "$os_name" = "Linux" ]; then
     apply_linux_core
-    echo ">>> Linux 宿主机 MongoDB 9.0 内核参数调优已立即生效并完成持久化。"
+    msg \
+      ">>> Linux 宿主机 MongoDB 9.0 内核参数调优已立即生效并完成持久化。" \
+      ">>> Linux host MongoDB 9.0 kernel tuning applied and persisted."
     check_kernel_view
   elif [ "$os_name" = "Darwin" ]; then
     if [ "$(id -u)" -eq 0 ]; then
-      echo "错误: macOS 下 Podman Linux 虚拟机归属当前普通用户, 请勿加 sudo, 直接执行: sh ./tune-linux-host.sh --apply (或 make tune-host)"
+      msg \
+        "错误: macOS 下 Podman Linux 虚拟机归属当前普通用户, 请勿加 sudo, 直接执行: sh ./tune-linux-host.sh --apply (或 make tune-host)" \
+        "Error: on macOS the Podman Linux VM belongs to the current non-root user; do not use sudo — run: sh ./tune-linux-host.sh --apply (or make tune-host)"
       exit 1
     fi
     if ! command -v podman >/dev/null 2>&1; then
-      echo "错误: 未找到 podman, 请先执行 brew install podman"
+      msg \
+        "错误: 未找到 podman, 请先执行 brew install podman" \
+        "Error: podman not found; run: brew install podman"
       exit 1
     fi
     if ! podman machine ssh 'true' >/dev/null 2>&1; then
-      echo "错误: Podman Linux 虚拟机尚未运行, 请先执行 podman machine start"
+      msg \
+        "错误: Podman Linux 虚拟机尚未运行, 请先执行 podman machine start" \
+        "Error: Podman Linux VM is not running; run: podman machine start"
       exit 1
     fi
-    echo ">>> 当前为 macOS 宿主机, 正在进入 Podman Linux 虚拟机写入 THP / sysctl / systemd 持久化调优..."
-    podman machine ssh 'sudo sh -s -- --apply-linux-core' < "$0"
-    echo ">>> macOS Podman Linux 虚拟机内核调优已立即生效并完成持久化 (重启 podman machine 后自动保持)。"
+    msg \
+      ">>> 当前为 macOS 宿主机, 正在进入 Podman Linux 虚拟机写入 THP / sysctl / systemd 持久化调优..." \
+      ">>> Detected macOS host; writing persistent THP / sysctl / systemd tuning inside Podman Linux VM..."
+    podman machine ssh "sudo CODD_LANG=$UI_LANG sh -s -- --apply-linux-core" < "$0"
+    msg \
+      ">>> macOS Podman Linux 虚拟机内核调优已立即生效并完成持久化 (重启 podman machine 后自动保持)。" \
+      ">>> macOS Podman Linux VM kernel tuning applied and persisted across VM restarts."
     check_kernel_view
   else
-    echo "错误: 不支持的操作系统 $os_name"
+    msg \
+      "错误: 不支持的操作系统 $os_name" \
+      "Error: unsupported operating system: $os_name"
     exit 1
   fi
 }
 
 case "$MODE" in
+  --help|-h)
+    msg \
+      "用法: sh ./tune-linux-host.sh [--check | --apply] [容器名] [.env路径]" \
+      "Usage: sh ./tune-linux-host.sh [--check | --apply] [container] [env-file]"
+    ;;
   --check)
     check_kernel_view
     ;;
@@ -251,7 +362,9 @@ case "$MODE" in
     apply_linux_core
     ;;
   *)
-    echo "用法: sh ./tune-linux-host.sh [--check | --apply] [容器名] [.env路径]"
+    msg \
+      "用法: sh ./tune-linux-host.sh [--check | --apply] [容器名] [.env路径]" \
+      "Usage: sh ./tune-linux-host.sh [--check | --apply] [container] [env-file]"
     exit 1
     ;;
 esac

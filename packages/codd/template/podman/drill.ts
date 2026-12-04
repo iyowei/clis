@@ -9,7 +9,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { MongoClient } from 'mongodb';
+import type { MongoClient } from 'mongodb';
 
 import {
   BACKUP_DIR,
@@ -23,6 +23,7 @@ import {
   needAlnum,
   resolveBackupArchivePath,
   run,
+  t,
   verifyGzip,
 } from './lib';
 
@@ -38,7 +39,10 @@ const warnIfLowMemory = async (): Promise<void> => {
     const availMb = Math.floor(Number(m[1]) / 1024);
     if (availMb > 0 && availMb < 512) {
       log(
-        `警告: 当前宿主机可用内存仅 ${availMb} MiB (< 512 MiB), 与线上 mongod 同机拉起沙箱演练可能触发 OOM, 建议在低负载时段执行或先升配内存`,
+        t(
+          `警告: 当前宿主机可用内存仅 ${availMb} MiB (< 512 MiB), 与线上 mongod 同机拉起沙箱演练可能触发 OOM, 建议在低负载时段执行或先升配内存`,
+          `Warning: only ${availMb} MiB host memory available (< 512 MiB); starting a sandbox mongod alongside live mongod may trigger OOM — run during low traffic or add RAM`,
+        ),
       );
     }
   } catch {
@@ -53,6 +57,7 @@ const startSandboxMongod = async (
   dbPath: string,
   sockPath: string,
   sandboxUri: string,
+  MongoClientCtor: typeof MongoClient,
 ): Promise<ChildProcess> => {
   await mkdir(dbPath, { recursive: true, mode: 0o700 });
   const stderrChunks: string[] = [];
@@ -74,7 +79,7 @@ const startSandboxMongod = async (
     if (stderrChunks.length < 20) stderrChunks.push(chunk.toString('utf8'));
   });
 
-  const probe = new MongoClient(sandboxUri, {
+  const probe = new MongoClientCtor(sandboxUri, {
     serverSelectionTimeoutMS: 500,
     connectTimeoutMS: 500,
   });
@@ -82,7 +87,10 @@ const startSandboxMongod = async (
     for (let i = 0; i < 60; i += 1) {
       if (proc.exitCode !== null) {
         throw new FatalError(
-          `演练沙箱 mongod 异常退出 (code=${proc.exitCode}): ${stderrChunks.join('')}`,
+          t(
+            `演练沙箱 mongod 异常退出 (code=${proc.exitCode}): ${stderrChunks.join('')}`,
+            `Drill sandbox mongod exited unexpectedly (code=${proc.exitCode}): ${stderrChunks.join('')}`,
+          ),
         );
       }
       try {
@@ -93,7 +101,12 @@ const startSandboxMongod = async (
         await sleep(250);
       }
     }
-    throw new FatalError('演练沙箱 mongod 在 15s 内未就绪');
+    throw new FatalError(
+      t(
+        '演练沙箱 mongod 在 15s 内未就绪',
+        'Drill sandbox mongod did not become ready within 15s',
+      ),
+    );
   } finally {
     await probe.close().catch(() => undefined);
   }
@@ -128,7 +141,12 @@ const drillOneArchive = async (
 
   const drillDb = buildDrillDbName(targetDb);
   try {
-    log(`演练备份 ${relPath} -> 隔离沙箱 ${drillDb} (校验目标: ${targetDb})`);
+    log(
+      t(
+        `演练备份 ${relPath} -> 隔离沙箱 ${drillDb} (校验目标: ${targetDb})`,
+        `Drilling backup ${relPath} -> sandbox ${drillDb} (verifying against ${targetDb})`,
+      ),
+    );
     await run('mongorestore', [
       `--uri=${sandboxUri}`,
       `--archive=${file}`,
@@ -148,11 +166,19 @@ const drillOneArchive = async (
       .sort();
     if (cols.length === 0) {
       throw new FatalError(
-        `恢复 ${relPath} 后没有任何集合 (目标库: ${targetDb})`,
+        t(
+          `恢复 ${relPath} 后没有任何集合 (目标库: ${targetDb})`,
+          `No collections found after restoring ${relPath} (target database: ${targetDb})`,
+        ),
       );
     }
 
-    log(`恢复结果 [${targetDb}] (集合: 文档数, 沙箱索引数 / 线上索引数)`);
+    log(
+      t(
+        `恢复结果 [${targetDb}] (集合: 文档数, 沙箱索引数 / 线上索引数)`,
+        `Restore verification [${targetDb}] (collection: docs, sandbox indexes / live indexes)`,
+      ),
+    );
     let total = 0;
     const mismatched: string[] = [];
     const liveIndexErrors: string[] = [];
@@ -171,33 +197,55 @@ const drillOneArchive = async (
         if (codeName === 'NamespaceNotFound') {
           missingOnLive = true;
           log(
-            `  [提示] 线上库 ${targetDb} 已不存在集合 ${c}, 跳过索引数量比对`,
+            t(
+              `  [提示] 线上库 ${targetDb} 已不存在集合 ${c}, 跳过索引数量比对`,
+              `  [info] Collection ${c} no longer exists on live database ${targetDb}; skipping index count comparison`,
+            ),
           );
         } else {
           const detail = err instanceof Error ? err.message : String(err);
-          log(`  [警告] 读取线上集合 ${targetDb}.${c} 索引失败: ${detail}`);
+          log(
+            t(
+              `  [警告] 读取线上集合 ${targetDb}.${c} 索引失败: ${detail}`,
+              `  [warn] Failed to read indexes for live collection ${targetDb}.${c}: ${detail}`,
+            ),
+          );
           liveIndexErrors.push(`${c} (${detail})`);
         }
       }
       total += docs;
       if (liveIdx !== null && liveIdx !== idx) mismatched.push(c);
       let liveSummary = String(liveIdx);
-      if (missingOnLive) liveSummary = '线上无此集合';
-      else if (liveIdx === null) liveSummary = '读取失败';
-      log(`  ${c}: ${docs} 文档, ${idx} 索引 / ${liveSummary}`);
+      if (missingOnLive) liveSummary = t('线上无此集合', 'missing on live');
+      else if (liveIdx === null) liveSummary = t('读取失败', 'read failed');
+      log(
+        t(
+          `  ${c}: ${docs} 文档, ${idx} 索引 / ${liveSummary}`,
+          `  ${c}: ${docs} docs, ${idx} indexes / ${liveSummary}`,
+        ),
+      );
     }
     if (liveIndexErrors.length > 0) {
       throw new FatalError(
-        `读取线上索引失败 [${targetDb}]: ${liveIndexErrors.join('; ')}`,
+        t(
+          `读取线上索引失败 [${targetDb}]: ${liveIndexErrors.join('; ')}`,
+          `Failed to read live indexes [${targetDb}]: ${liveIndexErrors.join('; ')}`,
+        ),
       );
     }
     if (mismatched.length > 0) {
       throw new FatalError(
-        `索引数量与线上不一致 [${targetDb}]: ${mismatched.join(', ')}`,
+        t(
+          `索引数量与线上不一致 [${targetDb}]: ${mismatched.join(', ')}`,
+          `Index count mismatch vs live [${targetDb}]: ${mismatched.join(', ')}`,
+        ),
       );
     }
     log(
-      `恢复演练通过 [${targetDb}], 共 ${cols.length} 个集合, ${total} 条文档 (线上零写入)`,
+      t(
+        `恢复演练通过 [${targetDb}], 共 ${cols.length} 个集合, ${total} 条文档 (线上零写入)`,
+        `Restore drill passed [${targetDb}]: ${cols.length} collections, ${total} docs (zero live writes)`,
+      ),
     );
   } finally {
     await sandboxClient
@@ -208,11 +256,21 @@ const drillOneArchive = async (
 };
 
 main(async () => {
+  const arg = process.argv[2];
+  if (arg === '--help' || arg === '-h') {
+    console.log(
+      t(
+        '用法: bun run drill.ts [备份文件名 | weekly/备份文件名]   (不带参数则按全部已配置业务库各自抽最新备份演练)',
+        'Usage: bun run drill.ts [backup-filename | weekly/backup-filename]   (omit argument to drill the latest backup for every configured database)',
+      ),
+    );
+    return;
+  }
+
   const backupUser = needAlnum('MONGO_BACKUP_USER');
   const backupPassword = needAlnum('MONGO_BACKUP_PASSWORD');
   const apps = getConfiguredApps();
 
-  const arg = process.argv[2];
   const targets: Array<{ file: string; relPath: string; db: string }> = [];
 
   if (arg) {
@@ -232,7 +290,12 @@ main(async () => {
         await listBackups(join(BACKUP_DIR, 'weekly'), app.db).catch(() => [])
       )[0];
       if (!latestWeekly) {
-        throw new FatalError(`找不到业务库 ${app.db} 的可用备份文件`);
+        throw new FatalError(
+          t(
+            `找不到业务库 ${app.db} 的可用备份文件`,
+            `No usable backup archive found for database ${app.db}`,
+          ),
+        );
       }
       targets.push({
         file: join(BACKUP_DIR, 'weekly', latestWeekly),
@@ -242,13 +305,14 @@ main(async () => {
     }
   }
 
+  const { MongoClient: MongoClientCtor } = await import('mongodb');
   const sandboxDir = `/tmp/codd-drill-${process.pid}-${Date.now()}`;
   const sandboxDbPath = join(sandboxDir, 'db');
   const sandboxSockPath = join(sandboxDir, 'drill.sock');
   const sandboxUri = buildSocketUri(sandboxSockPath);
   let sandboxProc: ChildProcess | undefined;
-  const sandboxClient = new MongoClient(sandboxUri);
-  const liveClient = new MongoClient(
+  const sandboxClient = new MongoClientCtor(sandboxUri);
+  const liveClient = new MongoClientCtor(
     buildMongoUri(backupUser, backupPassword, 'secondaryPreferred'),
   );
 
@@ -256,23 +320,27 @@ main(async () => {
     await warnIfLowMemory();
     await mkdir(sandboxDir, { recursive: true, mode: 0o700 });
     log(
-      `启动容器内隔离沙箱 mongod (Unix Socket: ${sandboxSockPath}, 内存上限 0.25GB)...`,
+      t(
+        `启动容器内隔离沙箱 mongod (Unix Socket: ${sandboxSockPath}, 内存上限 0.25GB)...`,
+        `Starting isolated sandbox mongod (Unix socket: ${sandboxSockPath}, 0.25GB cache limit)...`,
+      ),
     );
     sandboxProc = await startSandboxMongod(
       sandboxDbPath,
       sandboxSockPath,
       sandboxUri,
+      MongoClientCtor,
     );
     await sandboxClient.connect();
     await liveClient.connect();
-    for (const t of targets) {
+    for (const target of targets) {
       await drillOneArchive(
         sandboxClient,
         liveClient,
         sandboxUri,
-        t.file,
-        t.relPath,
-        t.db,
+        target.file,
+        target.relPath,
+        target.db,
       );
     }
   } finally {
@@ -282,6 +350,11 @@ main(async () => {
     await rm(sandboxDir, { recursive: true, force: true }).catch(
       () => undefined,
     );
-    log('已销毁隔离沙箱 mongod 与临时数据目录');
+    log(
+      t(
+        '已销毁隔离沙箱 mongod 与临时数据目录',
+        'Destroyed isolated sandbox mongod and temporary data directory',
+      ),
+    );
   }
 });

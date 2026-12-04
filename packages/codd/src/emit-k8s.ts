@@ -252,7 +252,13 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
   writeSecretFile(join(writeDir, 'deploy.sh'), deployRendered, 0o700);
 
   if (replicaCount === 1) {
-    ctx.credLines.push('# K8s 单副本集群内连接串:');
+    ctx.credLines.push(
+      loc(
+        ctx.locale,
+        '# K8s 单副本集群内连接串:',
+        '# K8s single-replica in-cluster URIs:',
+      ),
+    );
     for (const app of manifest.apps) {
       ctx.credLines.push(
         `mongodb://${app.user}:${state.appPasswords[app.db]}@${releaseName}.${ns}.svc.cluster.local:${port}/${app.db}?authSource=${app.db}&directConnection=true`,
@@ -264,7 +270,13 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
       (_, i) =>
         `${releaseName}-${i}.${releaseName}-headless.${ns}.svc.cluster.local:${port}`,
     ).join(',');
-    ctx.credLines.push('# K8s 3 副本高可用自动切主连接串:');
+    ctx.credLines.push(
+      loc(
+        ctx.locale,
+        '# K8s 3 副本高可用自动切主连接串:',
+        '# K8s 3-replica HA automatic-failover URIs:',
+      ),
+    );
     for (const app of manifest.apps) {
       ctx.credLines.push(
         `mongodb://${app.user}:${state.appPasswords[app.db]}@${fqdns}/${app.db}?replicaSet=${rsName}&authSource=${app.db}`,

@@ -14,6 +14,7 @@ import {
   needAlnum,
   resolveBackupArchivePath,
   run,
+  t,
   toolConfigYaml,
   verifyGzip,
   withTempToolConfig,
@@ -21,13 +22,29 @@ import {
 
 main(async () => {
   const [arg, confirm] = process.argv.slice(2);
-  if (!arg)
-    throw new FatalError(
-      '用法: restore <备份文件名 | weekly/备份文件名> --yes',
+  if (arg === '--help' || arg === '-h') {
+    console.log(
+      t(
+        '用法: bun run restore.ts <备份文件名 | weekly/备份文件名> --yes',
+        'Usage: bun run restore.ts <backup-filename | weekly/backup-filename> --yes',
+      ),
     );
+    return;
+  }
+  if (!arg) {
+    throw new FatalError(
+      t(
+        '用法: restore <备份文件名 | weekly/备份文件名> --yes',
+        'Usage: restore <backup-filename | weekly/backup-filename> --yes',
+      ),
+    );
+  }
   if (confirm !== '--yes') {
     throw new FatalError(
-      '这会先删除目标业务库内的同名集合, 再用备份覆盖。确认请加 --yes',
+      t(
+        '这会先删除目标业务库内的同名集合, 再用备份覆盖。确认请加 --yes',
+        'This drops matching collections in the target database and overwrites them from the backup. Pass --yes to confirm',
+      ),
     );
   }
 
@@ -40,7 +57,12 @@ main(async () => {
     'codd-mongorestore',
     toolConfigYaml(user, password),
     async (confFile) => {
-      log(`恢复 ${relPath} -> 目标库 ${db}`);
+      log(
+        t(
+          `恢复 ${relPath} -> 目标库 ${db}`,
+          `Restoring ${relPath} -> database ${db}`,
+        ),
+      );
       await run('mongorestore', [
         `--config=${confFile}`,
         `--archive=${file}`,
@@ -51,5 +73,5 @@ main(async () => {
       ]);
     },
   );
-  log(`恢复完成 [${db}]`);
+  log(t(`恢复完成 [${db}]`, `Restore completed [${db}]`));
 });

@@ -94,7 +94,7 @@ spec:
             - name: data
               mountPath: /data/db
         - name: bootstrap-root
-          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          image: {{ include "mongo.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" | quote }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
@@ -174,7 +174,7 @@ spec:
               mountPath: /data/db
       containers:
         - name: mongo
-          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          image: {{ include "mongo.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" | quote }}
           ports:
             - name: mongo

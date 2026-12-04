@@ -15,17 +15,31 @@ export class TemplateRenderError extends Error {
 const TOKEN_RE = /\{\{([A-Z0-9_]+)\}\}/g;
 const GO_FORMAT_RE = /\{\{\.[A-Za-z0-9_.]+\}\}/g;
 const LEFTOVER_BRACE_RE = /\{\{|\}\}/;
+const ZH_BLOCK_RE = /\{\{#zh\}\}([\s\S]*?)\{\{\/zh\}\}/g;
+const EN_BLOCK_RE = /\{\{#en\}\}([\s\S]*?)\{\{\/en\}\}/g;
+
+const selectLocaleBlocks = (
+  rawTemplate: string,
+  locale?: CoddLocale,
+): string => {
+  const isEn = locale === 'en';
+  return rawTemplate
+    .replace(ZH_BLOCK_RE, (_full, inner: string) => (isEn ? '' : inner))
+    .replace(EN_BLOCK_RE, (_full, inner: string) => (isEn ? inner : ''));
+};
 
 /**
- * 严格替换模板中全部 `{{KEY}}` 占位符并执行残留检查 (放行 `{{.GoField}}` 语法)。
+ * 严格替换模板中全部 `{{KEY}}` 占位符并执行残留检查 (放行 `{{.GoField}}` 语法),
+ * 并在占位符替换前按 `locale` 裁剪 `{{#zh}}...{{/zh}}` / `{{#en}}...{{/en}}` 双语区块。
  *
  * ### 数据流转示例
  * ```text
  * Input:  templateName = 'Makefile.tmpl'
  *         rawTemplate  = 'PORT={{MONGO_PORT}}\npodman ps --format "{{.Names}}"'
  *         vars         = { MONGO_PORT: 27117 }
- * Step 1: 正则替换 `{{MONGO_PORT}}` -> '27117'; 若有未提供键则记入 missing 并抛 TemplateRenderError
- * Step 2: 剥离 Go 占位 `{{.Names}}` 后检测是否残留 `{{` 或 `}}` -> 无残留通过
+ * Step 1: 按 locale 保留对应语言区块并剔除另一语言区块
+ * Step 2: 正则替换 `{{MONGO_PORT}}` -> '27117'; 若有未提供键则记入 missing 并抛 TemplateRenderError
+ * Step 3: 剥离 Go 占位 `{{.Names}}` 后检测是否残留 `{{` 或 `}}` -> 无残留通过
  * Output: 'PORT=27117\npodman ps --format "{{.Names}}"'
  * ```
  */
@@ -35,8 +49,9 @@ export const renderTemplate = (
   vars: Record<string, string | number>,
   locale?: CoddLocale,
 ): string => {
+  const localizedTemplate = selectLocaleBlocks(rawTemplate, locale);
   const missing = new Set<string>();
-  const rendered = rawTemplate.replace(TOKEN_RE, (_full, key: string) => {
+  const rendered = localizedTemplate.replace(TOKEN_RE, (_full, key: string) => {
     const val = vars[key];
     if (val === undefined || val === null) {
       missing.add(key);

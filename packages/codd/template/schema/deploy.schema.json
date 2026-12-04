@@ -72,27 +72,27 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 255,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:-]{0,254}$",
       "not": { "pattern": "\\.\\." },
       "default": "mongo",
-      "description": "[选填] MongoDB 镜像仓库名 (禁含 '..' 与空白/Shell 元字符)。不填默认使用 \"mongo\"。"
+      "description": "[选填] MongoDB 镜像仓库名 (禁含 '..'、'@' 与空白/Shell 元字符)。不填默认使用 \"mongo\"。"
     },
     "imageTag": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 128,
-      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$",
+      "maxLength": 200,
+      "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?:@sha256:[0-9a-f]{64})?|@?sha256:[0-9a-f]{64})$",
       "default": "9.0.8",
-      "description": "[选填] MongoDB 镜像版本标签。不填默认使用 \"9.0.8\" (主库, mongo-init 与 mongo-tools 统一沿用同一版本)。"
+      "description": "[选填] MongoDB 镜像版本标签或摘要钉死 (支持标准 tag 如 \"9.0.8\"、tag@sha256:<64位小写hex> 或纯摘要 sha256:<64位小写hex> / @sha256:<64位小写hex>)。不填默认使用 \"9.0.8\" (主库, mongo-init 与 mongo-tools 统一沿用同一版本)。"
     },
     "bunImage": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 255,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$",
+      "maxLength": 327,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:-]{0,254}(?:@sha256:[0-9a-f]{64})?$",
       "not": { "pattern": "\\.\\." },
       "default": "oven/bun:1.4.5-slim",
-      "description": "[选填] 构建 mongo-tools 运维容器所提取 Bun 二进制的基础镜像 (禁含 '..' 与空白/Shell 元字符)。不填默认使用 \"oven/bun:1.4.5-slim\"。"
+      "description": "[选填] 构建 mongo-tools 运维容器所提取 Bun 二进制的基础镜像 (可选末尾附加 @sha256:<64位小写hex> 摘要钉死, 禁含 '..' 与空白/Shell 元字符)。不填默认使用 \"oven/bun:1.4.5-slim\"。"
     },
     "tz": {
       "type": "string",

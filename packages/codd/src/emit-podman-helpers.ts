@@ -34,6 +34,7 @@ export interface SingleCredsInput {
   hostPort: number;
   rawBindIp: string;
   credLines: string[];
+  locale?: CoddLocale;
 }
 
 export interface NetworkFragments {
@@ -352,13 +353,18 @@ export const appendSingleCreds = (input: SingleCredsInput): void => {
     hostPort,
     rawBindIp,
     credLines,
+    locale,
   } = input;
   if (networkMode === 'bridge') {
     const bridgeHost = manifest.multiNetAlias
       ? `${stackPrefix}-${state.fingerprint}`
       : 'mongo';
     credLines.push(
-      `# 同网络容器连接串 (需挂 ${stackPrefix}-${state.fingerprint}-net):`,
+      loc(
+        locale,
+        `# 同网络容器连接串 (需挂 ${stackPrefix}-${state.fingerprint}-net):`,
+        `# Same-network container URIs (attach to ${stackPrefix}-${state.fingerprint}-net):`,
+      ),
     );
     for (const app of manifest.apps) {
       credLines.push(
@@ -370,14 +376,28 @@ export const appendSingleCreds = (input: SingleCredsInput): void => {
   const singleHostIp = rawBindIp === '0.0.0.0' ? '127.0.0.1' : rawBindIp;
   if (rawBindIp === '0.0.0.0') {
     credLines.push(
-      '# 全网卡监听连接串 (本机填 127.0.0.1, 局域网或 WireGuard 远程免隧道直连直接把 127.0.0.1 换成服务器内网/WG IP):',
+      loc(
+        locale,
+        '# 全网卡监听连接串 (本机填 127.0.0.1, 局域网或 WireGuard 远程免隧道直连直接把 127.0.0.1 换成服务器内网/WG IP):',
+        '# All-interface URIs (use 127.0.0.1 locally, or replace 127.0.0.1 with the server LAN/WireGuard IP for direct remote access):',
+      ),
     );
   } else if (singleHostIp === '127.0.0.1') {
     credLines.push(
-      '# 宿主机回环连接串 (Compass 远程连请在 Advanced -> Proxy/SSH 勾 SSH with Identity File):',
+      loc(
+        locale,
+        '# 宿主机回环连接串 (Compass 远程连请在 Advanced -> Proxy/SSH 勾 SSH with Identity File):',
+        '# Host loopback URIs (for Compass remote access, enable Advanced -> Proxy/SSH -> SSH with Identity File):',
+      ),
     );
   } else {
-    credLines.push(`# 绑定网卡 (${singleHostIp}) 连接串:`);
+    credLines.push(
+      loc(
+        locale,
+        `# 绑定网卡 (${singleHostIp}) 连接串:`,
+        `# Bound interface (${singleHostIp}) URIs:`,
+      ),
+    );
   }
   for (const app of manifest.apps) {
     credLines.push(

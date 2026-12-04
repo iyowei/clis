@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -12,14 +12,52 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
 import { createGunzip } from 'node:zlib';
 
 /**
- * 工具脚本共用函数。全部配置来自环境变量, 由 compose 注入, 不读文件。
+ * 工具脚本共用函数。全部配置来自环境变量 (由 compose 注入),
+ * 语言解析按 CODD_LANG 环境变量 > CODD_LOCALE (环境变量或 .env) > zh 回退。
  */
+
+export type ScriptLocale = 'zh' | 'en';
+
+const parseLocaleTag = (raw: string | undefined): ScriptLocale | null => {
+  if (!raw) return null;
+  const v = raw.trim().toLowerCase();
+  if (!v) return null;
+  if (v === 'en' || v.startsWith('en-') || v.startsWith('en_')) return 'en';
+  if (v === 'zh' || v.startsWith('zh-') || v.startsWith('zh_')) return 'zh';
+  return null;
+};
+
+const readDotEnvLocale = (): ScriptLocale | null => {
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const candidates = [join(process.cwd(), '.env'), join(scriptDir, '.env')];
+  for (const p of candidates) {
+    try {
+      if (!existsSync(p)) continue;
+      const m = /^CODD_LOCALE\s*=\s*(.+)$/m.exec(readFileSync(p, 'utf8'));
+      const parsed = parseLocaleTag(m?.[1]?.replace(/^['"]|['"]$/g, ''));
+      if (parsed) return parsed;
+    } catch {
+      // 忽略不可读 .env
+    }
+  }
+  return null;
+};
+
+export const resolveLocale = (): ScriptLocale =>
+  parseLocaleTag(process.env.CODD_LANG) ??
+  parseLocaleTag(process.env.CODD_LOCALE) ??
+  readDotEnvLocale() ??
+  'zh';
+
+export const t = (zh: string, en: string): string =>
+  resolveLocale() === 'en' ? en : zh;
 
 export type AppDbSpec = {
   db: string;
@@ -41,13 +79,25 @@ export class FatalError extends Error {}
 
 export const need = (name: string): string => {
   const v = process.env[name];
-  if (!v) throw new FatalError(`缺少环境变量 ${name}`);
+  if (!v) {
+    throw new FatalError(
+      t(
+        `缺少环境变量 ${name}`,
+        `Missing required environment variable: ${name}`,
+      ),
+    );
+  }
   return v;
 };
 
 export const validateAlnumSecret = (v: string, label: string): string => {
   if (!/^[A-Za-z0-9]+$/.test(v) || v === 'CHANGE_ME') {
-    throw new FatalError(`${label} 只允许字母和数字, 且不能是模板值 CHANGE_ME`);
+    throw new FatalError(
+      t(
+        `${label} 只允许字母和数字, 且不能是模板值 CHANGE_ME`,
+        `${label} must be alphanumeric and cannot be placeholder CHANGE_ME`,
+      ),
+    );
   }
   return v;
 };
@@ -59,11 +109,19 @@ export const needAlnum = (name: string): string =>
 export const validateDbName = (v: string, label: string): string => {
   if (!v || v.length > 63 || !/^[A-Za-z0-9_-]+$/.test(v)) {
     throw new FatalError(
-      `${label} 只允许字母, 数字, 下划线, 连字符, 且长度须为 1-63`,
+      t(
+        `${label} 只允许字母, 数字, 下划线, 连字符, 且长度须为 1-63`,
+        `${label} must be 1-63 chars containing only letters, digits, '_', or '-'`,
+      ),
     );
   }
   if (RESERVED_DBS.has(v)) {
-    throw new FatalError(`${label} 不能使用保留系统库名 ${v}`);
+    throw new FatalError(
+      t(
+        `${label} 不能使用保留系统库名 ${v}`,
+        `${label} cannot use reserved system database name: ${v}`,
+      ),
+    );
   }
   return v;
 };
@@ -88,19 +146,36 @@ export const parseExtraApps = (
     const parts = trimmed.split(':');
     if (parts.length !== 3) {
       throw new FatalError(
-        `MONGO_EXTRA_APPS 第 ${entryIdx} 项格式必须为 库名:用户名:密码 (且均不含冒号)`,
+        t(
+          `MONGO_EXTRA_APPS 第 ${entryIdx} 项格式必须为 库名:用户名:密码 (且均不含冒号)`,
+          `MONGO_EXTRA_APPS entry #${entryIdx} must use format db:user:password (no extra colons)`,
+        ),
       );
     }
     const [rawDb, rawUser, rawPwd] = parts as [string, string, string];
-    const db = validateDbName(rawDb, `MONGO_EXTRA_APPS 第 ${entryIdx} 项库名`);
+    const db = validateDbName(
+      rawDb,
+      t(
+        `MONGO_EXTRA_APPS 第 ${entryIdx} 项库名`,
+        `MONGO_EXTRA_APPS entry #${entryIdx} database`,
+      ),
+    );
     if (seen.has(db)) {
-      throw new FatalError(`MONGO_EXTRA_APPS 存在重复业务库名: ${db}`);
+      throw new FatalError(
+        t(
+          `MONGO_EXTRA_APPS 存在重复业务库名: ${db}`,
+          `Duplicate database name in MONGO_EXTRA_APPS: ${db}`,
+        ),
+      );
     }
     seen.add(db);
-    const user = validateAlnumSecret(rawUser, `MONGO_EXTRA_APPS 用户名(${db})`);
+    const user = validateAlnumSecret(
+      rawUser,
+      t(`MONGO_EXTRA_APPS 用户名(${db})`, `MONGO_EXTRA_APPS username (${db})`),
+    );
     const password = validateAlnumSecret(
       rawPwd,
-      `MONGO_EXTRA_APPS 密码(${db})`,
+      t(`MONGO_EXTRA_APPS 密码(${db})`, `MONGO_EXTRA_APPS password (${db})`),
     );
     specs.push({ db, user, password });
   }
@@ -124,8 +199,14 @@ export const intEnv = (name: string, fallback: number, min = 1): number => {
   if (!Number.isInteger(n) || n < min) {
     throw new FatalError(
       min === 0
-        ? `${name} 必须是非负整数 (>= 0), 当前为 ${raw}`
-        : `${name} 必须是 >= ${min} 的整数, 当前为 ${raw}`,
+        ? t(
+            `${name} 必须是非负整数 (>= 0), 当前为 ${raw}`,
+            `${name} must be a non-negative integer (>= 0), got ${raw}`,
+          )
+        : t(
+            `${name} 必须是 >= ${min} 的整数, 当前为 ${raw}`,
+            `${name} must be an integer >= ${min}, got ${raw}`,
+          ),
     );
   }
   return n;
@@ -137,7 +218,10 @@ export const mongoTarget = () => {
   const host = (process.env.MONGO_HOST || 'mongo').trim() || 'mongo';
   if (!SAFE_HOST_OR_RS_RE.test(host)) {
     throw new FatalError(
-      `MONGO_HOST 格式不合法 (仅允许字母/数字/._-): ${host}`,
+      t(
+        `MONGO_HOST 格式不合法 (仅允许字母/数字/._-): ${host}`,
+        `Invalid MONGO_HOST format (only letters, digits, '.', '_', '-' allowed): ${host}`,
+      ),
     );
   }
   const portRaw = (process.env.MONGO_PORT || '27117').trim() || '27117';
@@ -148,7 +232,12 @@ export const mongoTarget = () => {
     portNum < 1 ||
     portNum > 65535
   ) {
-    throw new FatalError(`MONGO_PORT 必须是 1~65535 的整数, 当前为 ${portRaw}`);
+    throw new FatalError(
+      t(
+        `MONGO_PORT 必须是 1~65535 的整数, 当前为 ${portRaw}`,
+        `MONGO_PORT must be an integer between 1 and 65535, got ${portRaw}`,
+      ),
+    );
   }
   return { host, port: String(portNum) };
 };
@@ -162,7 +251,10 @@ export const parseRsMembersList = (raw = process.env.RS_MEMBERS): string[] => {
     if (!trimmed) continue;
     if (!/^[A-Za-z0-9._-]+:\d{1,5}$/.test(trimmed)) {
       throw new FatalError(
-        `RS_MEMBERS 条目格式不合法 (须为 主机:端口): ${trimmed}`,
+        t(
+          `RS_MEMBERS 条目格式不合法 (须为 主机:端口): ${trimmed}`,
+          `Invalid RS_MEMBERS entry (expected host:port): ${trimmed}`,
+        ),
       );
     }
     list.push(trimmed);
@@ -187,7 +279,10 @@ export const buildMongoUri = (
     const rsName = (process.env.RS_NAME || 'rs0').trim() || 'rs0';
     if (!SAFE_HOST_OR_RS_RE.test(rsName)) {
       throw new FatalError(
-        `RS_NAME 格式不合法 (仅允许字母/数字/._-): ${rsName}`,
+        t(
+          `RS_NAME 格式不合法 (仅允许字母/数字/._-): ${rsName}`,
+          `Invalid RS_NAME format (only letters, digits, '.', '_', '-' allowed): ${rsName}`,
+        ),
       );
     }
     return `mongodb://${user}:${password}@${members.join(',')}/?authSource=admin&replicaSet=${rsName}${rp}`;
@@ -232,7 +327,13 @@ export const run = (cmd: string, args: string[]): Promise<void> =>
     const child = spawn(cmd, args, { stdio: 'inherit' });
     child.on('error', reject);
     child.on('close', (code) =>
-      code === 0 ? resolve() : reject(new FatalError(`${cmd} 退出码 ${code}`)),
+      code === 0
+        ? resolve()
+        : reject(
+            new FatalError(
+              t(`${cmd} 退出码 ${code}`, `${cmd} exited with code ${code}`),
+            ),
+          ),
     );
   });
 
@@ -240,7 +341,7 @@ export const run = (cmd: string, args: string[]): Promise<void> =>
 export const main = (fn: () => Promise<void>): void => {
   fn().catch((err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
-    log(`错误: ${msg}`);
+    log(t(`错误: ${msg}`, `Error: ${msg}`));
     process.exit(1);
   });
 };
@@ -276,7 +377,9 @@ export const resolveBackupArchivePath = async (
 ): Promise<{ file: string; relPath: string; db: string }> => {
   const normalized = rawArg.trim().replaceAll('\\', '/').replace(/^\.\//, '');
   if (!normalized || normalized.startsWith('/') || normalized.includes('\0')) {
-    throw new FatalError(`非法的备份文件路径: ${rawArg}`);
+    throw new FatalError(
+      t(`非法的备份文件路径: ${rawArg}`, `Invalid backup file path: ${rawArg}`),
+    );
   }
   const parts = normalized.split('/');
   let scope: 'auto' | 'weekly' = 'auto';
@@ -288,19 +391,34 @@ export const resolveBackupArchivePath = async (
     name = parts[1]!;
   } else {
     throw new FatalError(
-      `只允许指定备份根目录文件名或 weekly/<文件名>, 拒绝路径: ${rawArg}`,
+      t(
+        `只允许指定备份根目录文件名或 weekly/<文件名>, 拒绝路径: ${rawArg}`,
+        `Only root backup filenames or weekly/<filename> are allowed; rejected: ${rawArg}`,
+      ),
     );
   }
   const parsedDb = parseBackupDb(name);
-  if (!parsedDb) throw new FatalError(`不是合法的备份文件名: ${name}`);
-  const db = validateDbName(parsedDb, '归档库名');
+  if (!parsedDb) {
+    throw new FatalError(
+      t(
+        `不是合法的备份文件名: ${name}`,
+        `Invalid backup archive filename: ${name}`,
+      ),
+    );
+  }
+  const db = validateDbName(parsedDb, t('归档库名', 'archive database name'));
 
   if (scope === 'weekly') {
     const weeklyFile = join(backupDir, 'weekly', name);
     if (await isRegularFile(weeklyFile)) {
       return { file: weeklyFile, relPath: `weekly/${name}`, db };
     }
-    throw new FatalError(`找不到周备份文件 ${weeklyFile}`);
+    throw new FatalError(
+      t(
+        `找不到周备份文件 ${weeklyFile}`,
+        `Weekly backup file not found: ${weeklyFile}`,
+      ),
+    );
   }
 
   const rootFile = join(backupDir, name);
@@ -312,7 +430,10 @@ export const resolveBackupArchivePath = async (
     return { file: fallbackWeekly, relPath: `weekly/${name}`, db };
   }
   throw new FatalError(
-    `找不到备份文件 ${rootFile} (在 weekly/ 下也未找到同名归档)`,
+    t(
+      `找不到备份文件 ${rootFile} (在 weekly/ 下也未找到同名归档)`,
+      `Backup file not found: ${rootFile} (also not found under weekly/)`,
+    ),
   );
 };
 
@@ -433,7 +554,10 @@ export const assertEnoughDiskSpace = async (opts: {
   const requiredBytes = minFreeBytes + estBytes;
   if (availBytes < requiredBytes) {
     throw new FatalError(
-      `备份目录 ${dir} 可用磁盘空间不足: 当前剩余 ${formatBytes(availBytes)}, 低于安全下限 ${formatBytes(requiredBytes)} (底线 ${minFreeMb} MiB + 预估新增 ${formatBytes(estBytes)}), 已中止本次备份以防写满磁盘并保留既有历史备份`,
+      t(
+        `备份目录 ${dir} 可用磁盘空间不足: 当前剩余 ${formatBytes(availBytes)}, 低于安全下限 ${formatBytes(requiredBytes)} (底线 ${minFreeMb} MiB + 预估新增 ${formatBytes(estBytes)}), 已中止本次备份以防写满磁盘并保留既有历史备份`,
+        `Insufficient free disk space in backup directory ${dir}: ${formatBytes(availBytes)} available, below required ${formatBytes(requiredBytes)} (floor ${minFreeMb} MiB + estimated ${formatBytes(estBytes)}); aborted to protect disk and preserve existing backups`,
+      ),
     );
   }
   return availBytes;

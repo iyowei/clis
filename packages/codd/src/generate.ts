@@ -117,8 +117,13 @@ const buildBaseCredLines = (
   sizing: ReturnType<typeof computeSizing>,
   manifest: DeployManifest,
   state: GenerateState,
+  locale?: CoddLocale,
 ): string[] => [
-  `# Codd 生成凭证 (${deployId})`,
+  loc(
+    locale,
+    `# Codd 生成凭证 (${deployId})`,
+    `# Codd Generated Credentials (${deployId})`,
+  ),
   `HARDWARE=${sizing.hardwareSummary}`,
   `FORMULAS=${sizing.formulaSummary}`,
   `FINGERPRINT=${state.fingerprint}`,
@@ -128,7 +133,7 @@ const buildBaseCredLines = (
   `BACKUP_USER=${state.backupUsername}`,
   `BACKUP_PASSWORD=${state.backupPassword}`,
   '',
-  '# 各业务库账号与密码:',
+  loc(locale, '# 各业务库账号与密码:', '# Application Database Credentials:'),
   ...manifest.apps.map(
     (a) => `- ${a.db}: user=${a.user} password=${state.appPasswords[a.db]}`,
   ),
@@ -368,6 +373,7 @@ export const generateBundle = (
         sizing,
         manifest,
         state,
+        locale,
       );
 
       const prevStateRaw = hadPrevState
@@ -418,8 +424,16 @@ export const generateBundle = (
 
         credLines.push(
           '',
-          '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
-          '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
+          loc(
+            locale,
+            '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
+            '# Wire compression (optional): server enables snappy,zstd,zlib; omitted by default for Compass and zero-dependency driver compatibility',
+          ),
+          loc(
+            locale,
+            '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
+            '# To enable, append &compressors=zlib (built-in for Compass/drivers) or install @mongodb-js/zstd and append &compressors=zstd',
+          ),
         );
         commitStagedBundles({
           stagingOutDir,

@@ -19,9 +19,15 @@ import {
   formatUploadNextStep,
   writeLfFile,
 } from './emit-podman-helpers.ts';
-import type { ComputedSizing, HardwareSpec, WorkloadType } from './formulas.ts';
+import {
+  buildToolsPackageFiles,
+  formatBlockCompressorReason,
+  resolveMongoImageSep,
+  resolveToolsImageTagExpr,
+} from './emit-podman-image.ts';
+import type { ComputedSizing, HardwareSpec } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
-import { TemplateRenderError, renderTemplate } from './render.ts';
+import { renderTemplate } from './render.ts';
 import {
   deriveRemoteHome,
   parseSshInput,
@@ -38,24 +44,13 @@ import { IPV4_RE } from './validate.ts';
 
 const STATIC_PODMAN_FILES = [
   'init.js',
-  'Dockerfile',
   '.dockerignore',
-  'bunfig.toml',
   'lib.ts',
   'backup.ts',
   'drill.ts',
   'restore.ts',
   'tune-linux-host.sh',
 ];
-
-const TOOLS_LOCK_NAME_RE = /"name":\s*"codd"/;
-
-interface ToolsPackageManifest {
-  version: string;
-  engines?: { bun?: string };
-  dependencies: Record<string, string>;
-  devDependencies: Record<string, string>;
-}
 
 export interface PodmanEmitContext {
   podmanTplDir: string;
@@ -80,20 +75,57 @@ interface PodmanTemplates {
   envTmpl: string;
   plistTmpl: string;
   makeRendered: string;
+  dockerfileRendered: string;
+  bunfigRendered: string;
   toolsPkg: string;
   toolsLock: string;
 }
 
-const formatBlockCompressorReason = (
-  workload: WorkloadType,
-  blockCompressor: 'zstd' | 'snappy',
-): string => {
-  if (workload === 'write-heavy') {
-    return 'write-heavy 优先低开销 snappy 保障写入吞吐';
-  }
-  return blockCompressor === 'zstd'
-    ? 'CPU >= 2 核启用高压缩比 zstd'
-    : '单核低开销 snappy';
+interface SharedNodeVarsInput {
+  ctx: PodmanEmitContext;
+  node: ResolvedPodmanNode;
+  stackPrefix: string;
+  port: number;
+  hostPort: number;
+  rsName: string;
+  rsRole: string;
+}
+
+const buildNodeSharedVars = (input: SharedNodeVarsInput) => {
+  const { ctx, node, stackPrefix, port, hostPort, rsName, rsRole } = input;
+  const { deployId, manifest, sizing, state } = ctx;
+  const imageTag = manifest.imageTag ?? '9.0.8';
+  const toolsTag = resolveToolsImageTagExpr(imageTag);
+  return {
+    DEPLOY_ID: deployId,
+    NODE_NAME: node.nodeName,
+    HARDWARE_SUMMARY: sizing.hardwareSummary,
+    FORMULA_SUMMARY: sizing.formulaSummary,
+    STACK_PREFIX: stackPrefix,
+    FINGERPRINT: state.fingerprint,
+    CODD_LOCALE: ctx.locale === 'en' ? 'en' : 'zh',
+    TZ: manifest.tz ?? 'Asia/Shanghai',
+    MONGO_IMAGE_NAME: manifest.imageName ?? 'mongo',
+    MONGO_IMAGE_TAG: imageTag,
+    MONGO_IMAGE_SEP: resolveMongoImageSep(imageTag),
+    TOOLS_IMAGE_TAG_EXPR: toolsTag.composeTagExpr,
+    BUN_IMAGE: manifest.bunImage ?? 'oven/bun:1.4.5-slim',
+    TOOLS_IMAGE_NAME: `${stackPrefix}-tools`,
+    MONGO_BIND_IP: node.bindIp,
+    MONGO_PORT: port,
+    MONGO_HOST_PORT: hostPort,
+    RS_NAME: rsName,
+    RS_ROLE: rsRole,
+    WT_CACHE_GB: sizing.wtCacheGb,
+    CPU_LIMIT: sizing.cpuLimit,
+    MEMORY_LIMIT: sizing.memoryLimitPodman,
+    MEMORY_RESERVATION: sizing.memoryReservationPodman,
+    BACKUP_CONCURRENCY: sizing.backupConcurrency,
+    BACKUP_MIN_FREE_MB: manifest.backupMinFreeMb ?? sizing.backupMinFreeMb,
+    BACKUP_MAX_TOTAL_MB: manifest.backupMaxTotalMb ?? sizing.backupMaxTotalMb,
+    KEEP_DAILY: manifest.keepDaily ?? 7,
+    KEEP_WEEKLY: manifest.keepWeekly ?? 4,
+  };
 };
 
 const emitSinglePodmanNode = (opts: {
@@ -156,33 +188,15 @@ const emitSinglePodmanNode = (opts: {
       ? '      - "${RS_SELF_HOST}:${MONGO_BIND_IP}"\n'
       : '';
 
-  const sharedVars = {
-    DEPLOY_ID: deployId,
-    NODE_NAME: node.nodeName,
-    HARDWARE_SUMMARY: sizing.hardwareSummary,
-    FORMULA_SUMMARY: sizing.formulaSummary,
-    STACK_PREFIX: stackPrefix,
-    FINGERPRINT: state.fingerprint,
-    TZ: manifest.tz ?? 'Asia/Shanghai',
-    MONGO_IMAGE_NAME: manifest.imageName ?? 'mongo',
-    MONGO_IMAGE_TAG: manifest.imageTag ?? '9.0.8',
-    BUN_IMAGE: manifest.bunImage ?? 'oven/bun:1.4.5-slim',
-    TOOLS_IMAGE_NAME: `${stackPrefix}-tools`,
-    MONGO_BIND_IP: node.bindIp,
-    MONGO_PORT: port,
-    MONGO_HOST_PORT: hostPort,
-    RS_NAME: rsName,
-    RS_ROLE: rsRole,
-    WT_CACHE_GB: sizing.wtCacheGb,
-    CPU_LIMIT: sizing.cpuLimit,
-    MEMORY_LIMIT: sizing.memoryLimitPodman,
-    MEMORY_RESERVATION: sizing.memoryReservationPodman,
-    BACKUP_CONCURRENCY: sizing.backupConcurrency,
-    BACKUP_MIN_FREE_MB: manifest.backupMinFreeMb ?? sizing.backupMinFreeMb,
-    BACKUP_MAX_TOTAL_MB: manifest.backupMaxTotalMb ?? sizing.backupMaxTotalMb,
-    KEEP_DAILY: manifest.keepDaily ?? 7,
-    KEEP_WEEKLY: manifest.keepWeekly ?? 4,
-  };
+  const sharedVars = buildNodeSharedVars({
+    ctx,
+    node,
+    stackPrefix,
+    port,
+    hostPort,
+    rsName,
+    rsRole,
+  });
 
   const composeRendered = renderTemplate(
     'podman-compose.yml.tmpl',
@@ -209,9 +223,18 @@ const emitSinglePodmanNode = (opts: {
       BLOCK_COMPRESSOR_REASON: formatBlockCompressorReason(
         sizing.workload,
         sizing.blockCompressor,
+        ctx.locale,
       ),
-      MAX_CONNS_FORMULA: `${sizing.maxIncomingConnections} (非缓存内存安全上限)`,
-      OPLOG_FORMULA: `${sizing.oplogSizeMb} MB (磁盘 ${hw.diskGb}G x ${sizing.workload})`,
+      MAX_CONNS_FORMULA: loc(
+        ctx.locale,
+        `${sizing.maxIncomingConnections} (非缓存内存安全上限)`,
+        `${sizing.maxIncomingConnections} (non-cache RAM safe ceiling)`,
+      ),
+      OPLOG_FORMULA: loc(
+        ctx.locale,
+        `${sizing.oplogSizeMb} MB (磁盘 ${hw.diskGb}G x ${sizing.workload})`,
+        `${sizing.oplogSizeMb} MB (disk ${hw.diskGb}G x ${sizing.workload})`,
+      ),
       BLOCK_COMPRESSOR: sizing.blockCompressor,
       NET_BIND_LINE: buildMongodBindLine(networkMode, node.bindIp),
       MAX_INCOMING_CONNECTIONS: sizing.maxIncomingConnections,
@@ -255,6 +278,8 @@ const emitSinglePodmanNode = (opts: {
   writeLfFile(join(writeDir, 'podman-compose.yml'), composeRendered);
   writeLfFile(join(writeDir, 'mongod.conf'), mongodRendered);
   writeLfFile(join(writeDir, 'Makefile'), tpls.makeRendered);
+  writeLfFile(join(writeDir, 'Dockerfile'), tpls.dockerfileRendered);
+  writeLfFile(join(writeDir, 'bunfig.toml'), tpls.bunfigRendered);
   writeLfFile(join(writeDir, 'package.json'), tpls.toolsPkg);
   writeLfFile(join(writeDir, 'bun.lock'), tpls.toolsLock);
   writeSecretFile(join(writeDir, '.env'), envRendered, 0o600);
@@ -334,43 +359,14 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
     .map((a) => `${a.db}:${a.user}:${state.appPasswords[a.db]}`)
     .join(',');
 
-  const baseToolsPkg = JSON.parse(
-    readTemplateFile(podmanTplDir, 'tools.package.json'),
-  ) as ToolsPackageManifest;
-  const toolsPkg = `${JSON.stringify(
-    {
-      name: toolsImageName,
-      version: baseToolsPkg.version,
-      private: true,
-      type: 'module',
-      ...(baseToolsPkg.engines ? { engines: baseToolsPkg.engines } : {}),
-      scripts: {
-        backup: 'bun run backup.ts',
-        restore: 'bun run restore.ts',
-        drill: 'bun run drill.ts',
-      },
-      dependencies: baseToolsPkg.dependencies,
-      devDependencies: baseToolsPkg.devDependencies,
-    },
-    null,
-    2,
-  )}\n`;
-
-  const rawToolsLock = readTemplateFile(podmanTplDir, 'tools.bun.lock');
-  if (!TOOLS_LOCK_NAME_RE.test(rawToolsLock)) {
-    throw new TemplateRenderError(
-      loc(
-        ctx.locale,
-        '模板 tools.bun.lock 缺少预期包名字段 "name": "codd", 无法替换为目标工具镜像名',
-        'Template tools.bun.lock is missing expected "name": "codd" field; cannot substitute tools image name',
-      ),
-    );
-  }
-  const toolsLock = rawToolsLock.replace(
-    TOOLS_LOCK_NAME_RE,
-    `"name": "${toolsImageName}"`,
+  const { toolsPkg, toolsLock } = buildToolsPackageFiles(
+    podmanTplDir,
+    toolsImageName,
+    ctx.locale,
   );
 
+  const imageTag = manifest.imageTag ?? '9.0.8';
+  const toolsTag = resolveToolsImageTagExpr(imageTag);
   const tpls: PodmanTemplates = {
     composeTmpl: readTemplateFile(podmanTplDir, 'podman-compose.yml.tmpl'),
     mongodTmpl: readTemplateFile(podmanTplDir, 'mongod.conf.tmpl'),
@@ -383,9 +379,22 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
         DEPLOY_ID: deployId,
         STACK_PREFIX: stackPrefix,
         TOOLS_IMAGE_NAME: toolsImageName,
+        TOOLS_IMAGE_MAKE_TAG: toolsTag.makeTagExpr,
         MONGO_PORT: port,
         MONGO_HOST_PORT: hostPort,
       },
+      ctx.locale,
+    ),
+    dockerfileRendered: renderTemplate(
+      'Dockerfile',
+      readTemplateFile(podmanTplDir, 'Dockerfile'),
+      {},
+      ctx.locale,
+    ),
+    bunfigRendered: renderTemplate(
+      'bunfig.toml',
+      readTemplateFile(podmanTplDir, 'bunfig.toml'),
+      {},
       ctx.locale,
     ),
     toolsPkg,
@@ -439,6 +448,7 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
       hostPort,
       rawBindIp: primaryNode.bindIp,
       credLines: ctx.credLines,
+      locale: ctx.locale,
     });
     ctx.nextSteps.push(
       ...formatSinglePostUploadSteps({
@@ -452,7 +462,11 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
   } else {
     const hostsJoined = resolvedNodes.map((n) => `${n.host}:${port}`).join(',');
     ctx.credLines.push(
-      '# 3 物理节点高可用自动切主连接串 (若 host 为节点短名, 需在业务端与各宿主配好 DNS / /etc/hosts 解析):',
+      loc(
+        ctx.locale,
+        '# 3 物理节点高可用自动切主连接串 (若 host 为节点短名, 需在业务端与各宿主配好 DNS / /etc/hosts 解析):',
+        '# 3-node HA automatic-failover URIs (if using short hostnames, configure DNS or /etc/hosts on clients and hosts):',
+      ),
     );
     for (const app of manifest.apps) {
       ctx.credLines.push(
