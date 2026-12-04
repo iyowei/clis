@@ -64,7 +64,11 @@ function renderHelpSnippet(spec: NewToolSpec): string {
       color: false,
       descCol,
       exitZeroDesc: t(locale, '执行成功', 'Success'),
-      exitOneDesc: t(locale, '参数或运行期错误', 'Invalid arguments or runtime error'),
+      exitOneDesc: t(
+        locale,
+        '参数或运行期错误',
+        'Invalid arguments or runtime error',
+      ),
       docsUrl: DOCS_URL,
     }),
   ];
@@ -146,22 +150,22 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       locale,
     });
   }
-  if (peeled.clean.includes('-V') || peeled.clean.includes('--version')) {
-    process.stdout.write(
-      json
-        ? \`\${JSON.stringify({ ok: true, version }, null, 2)}\\n\`
-        : \`\${version}\\n\`,
-    );
-    return 0;
-  }
-  if (peeled.clean.includes('-h') || peeled.clean.includes('--help')) {
-    const help = renderHelp(version, locale);
-    process.stdout.write(
-      json ? \`\${JSON.stringify({ ok: true, help }, null, 2)}\\n\` : help,
-    );
-    return 0;
-  }
+  let wantVersion = false;
+  let wantHelp = false;
+  let afterDash = false;
   for (const arg of peeled.clean) {
+    if (!afterDash && arg === '--') {
+      afterDash = true;
+      continue;
+    }
+    if (!afterDash && (arg === '-V' || arg === '--version')) {
+      wantVersion = true;
+      continue;
+    }
+    if (!afterDash && (arg === '-h' || arg === '--help')) {
+      wantHelp = true;
+      continue;
+    }
     emitError(
       t(locale, \`未知参数: \${arg}\`, \`Unknown argument: \${arg}\`),
       'INVALID_ARGUMENT',
@@ -169,11 +173,24 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     );
     return 1;
   }
+  if (wantVersion) {
+    process.stdout.write(
+      json
+        ? \`\${JSON.stringify({ ok: true, version }, null, 2)}\\n\`
+        : \`\${version}\\n\`,
+    );
+    return 0;
+  }
+  if (wantHelp) {
+    const help = renderHelp(version, locale);
+    process.stdout.write(
+      json ? \`\${JSON.stringify({ ok: true, help }, null, 2)}\\n\` : help,
+    );
+    return 0;
+  }
   ${runBody}
   process.stdout.write(
-    json
-      ? \`\${JSON.stringify(result, null, 2)}\\n\`
-      : \`\${result.message}\\n\`,
+    json ? \`\${JSON.stringify(result, null, 2)}\\n\` : \`\${result.message}\\n\`,
   );
   return 0;
 }`;

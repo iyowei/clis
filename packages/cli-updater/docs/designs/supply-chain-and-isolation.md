@@ -65,7 +65,7 @@
 
 `src/uninstall-win32-cleanup.ts` 的 `scheduleWindowsDelayedRuntimeCleanup` 处理策略如下:
 
-1. **严格路径边界守卫**: `isSafeScheduledRuntimeDir` 仅放行无控制符、严格位于 `dataDir` 内部且尾部为 `/clis/runtime` 的路径; `isSafeScheduledBinPath` 仅放行无 `..` 与控制符的 `.cmd`/`.bat` 入口, 空 `binDir` 仅在位于 `dataDir` 内部时才一并清理。
+1. **严格路径边界守卫**: `isSafeScheduledRuntimeDir` 仅放行无控制符与 `..` 穿越、严格位于 `<dataDir>/runtime` 且非系统保留根 (`Windows` / `Program Files*` / `ProgramData` / `Users`) 及其子路径的目录 (兼容自定义 `-DataDir` / `CLIS_INSTALL_HOME`); `isSafeScheduledBinPath` 仅放行无 `..` 与控制符的 `.cmd`/`.bat` 入口, 空 `binDir` 仅在位于 `dataDir` 内部时才一并清理。
 2. **脱离父 Job Object 的零注入延迟清理**: 经 `cmd.exe /d /s /c "start \"\" /b powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ..."` (`windowsVerbatimArguments: true`、`stdio: 'ignore'`、`windowsHide: true`) 派生脱离父进程生命周期的隐藏 PowerShell 清理进程, 并同步校验 `cmd.exe` 退出码确认调度生效 (避免 Bun Windows 下直接 `spawn(..., { detached: true })` 随父进程退出被 Job Object 终止); 全部动态路径与父 PID 经 `CLIS_CLEANUP_*` 环境变量与 `-LiteralPath` 传入固定 Base64 常量脚本, 先 `Wait-Process` 等父进程退出, 再对目标本体及 `runtimeDir` 全部子项校验非 `ReparsePoint` 软链/NTFS Junction 后重试清理, 并在收尾后清理空 `dataDir`。
 3. **兜底提示**: 仅当延迟清理进程无法调度或路径不满足安全边界时, 才回退为清晰告警提示用户手动删除残留目录。
 

@@ -113,5 +113,5 @@ OIDC 免密发布有一处仓库外依赖: npm 侧的 Trusted Publisher 登记�
 - [工程技术文档总索引](README.md)
 - [npm 发布与新包首发操作指南](releasing.md): 日常迭代发版、新包 `0.0.1-stage` 起步发布与排错手册
 - [设计文档索引](designs/README.md): 设计总纲与各分册
-- [跨平台 CI 防线与远端真机预演](designs/cross-platform-ci-and-remote-precheck.md): 13 条跨平台静态红线、单源 CI 三路分工、隔离 HOME 诱饵与 `ci:remote` 真机预演
+- [跨平台 CI 防线与远端真机预演](designs/cross-platform-ci-and-remote-precheck.md): 14 条跨平台静态红线、单源 CI 三路分工、隔离 HOME 诱饵与 `ci:remote` 真机预演
 - [架构决策记录](adrs/README.md): 仓级工程 ADR

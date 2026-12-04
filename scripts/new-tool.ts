@@ -18,9 +18,11 @@ import {
   renderApiBuildTs,
   renderApiIndexTs,
   renderApiPackageJson,
+  renderApiTestTs,
   renderCliEntryTs,
   renderCliPackageJson,
   renderCliReleaseScripts,
+  renderCliTestTs,
 } from './lib/new-tool-templates.ts';
 import {
   TOOLS_MANIFEST_FILENAME,
@@ -152,10 +154,25 @@ function buildApiFiles(
       '{\n  "extends": "../../tsconfig.json",\n  "compilerOptions": {\n    "types": ["node"],\n    "noEmit": false,\n    "emitDeclarationOnly": true,\n    "declaration": true,\n    "rootDir": "src",\n    "outDir": "dist"\n  },\n  "include": ["src/**/*.ts"],\n  "exclude": ["src/**/*.test.ts", "scripts"]\n}\n',
     ],
     [`${d}/src/index.ts`, renderApiIndexTs(spec)],
+    [`${d}/src/index.test.ts`, renderApiTestTs(spec)],
     [`${d}/scripts/build.ts`, renderApiBuildTs(spec)],
     [
       `${d}/scripts/verify-release.ts`,
-      "import { existsSync } from 'node:fs';\nimport { dirname, join, resolve } from 'node:path';\nimport { fileURLToPath } from 'node:url';\nconst root = resolve(dirname(fileURLToPath(import.meta.url)), '..');\nif (!existsSync(join(root, 'dist/index.js')) || !existsSync(join(root, 'dist/index.d.ts'))) {\n  process.stderr.write('Missing dist build outputs\\n');\n  process.exit(1);\n}\n",
+      [
+        "import { existsSync } from 'node:fs';",
+        "import { dirname, join, resolve } from 'node:path';",
+        "import { fileURLToPath } from 'node:url';",
+        '',
+        "const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');",
+        'if (',
+        "  !existsSync(join(root, 'dist/index.js')) ||",
+        "  !existsSync(join(root, 'dist/index.d.ts'))",
+        ') {',
+        "  process.stderr.write('Missing dist build outputs\\n');",
+        '  process.exit(1);',
+        '}',
+        '',
+      ].join('\n'),
     ],
     [`${d}/README.md`, `# ${spec.apiPackage}\n\n${spec.descEn}.\n`],
     [`${d}/README.zh-CN.md`, `# ${spec.apiPackage}\n\n${spec.descZh}。\n`],
@@ -178,6 +195,7 @@ function buildCliFiles(
       '{\n  "extends": "../../tsconfig.json",\n  "compilerOptions": { "types": ["bun-types", "node"] },\n  "include": ["src", "scripts", "bin"]\n}\n',
     ],
     [`${d}/src/cli.ts`, renderCliEntryTs(spec)],
+    [`${d}/src/cli.test.ts`, renderCliTestTs(spec)],
     [`${d}/scripts/release-artifact.ts`, relScripts.releaseArtifact],
     [`${d}/scripts/write-dist-manifest.ts`, relScripts.writeDistManifest],
     [`${d}/scripts/verify-release.ts`, relScripts.verifyRelease],
@@ -188,7 +206,29 @@ function buildCliFiles(
   ];
 }
 
-/** 创建新工具并自动同步全仓清单、tsconfig、启动器与安装器 */
+function appendReadmePackageEntry(
+  root: string,
+  relFile: 'README.md' | 'README.zh-CN.md',
+  heading: string,
+  line: string,
+  marker: string,
+): boolean {
+  const abs = join(root, relFile);
+  if (!existsSync(abs)) return false;
+  const before = readFileSync(abs, 'utf8');
+  if (before.includes(marker)) return false;
+  const headingIdx = before.indexOf(heading);
+  if (headingIdx === -1) return false;
+  const nextSectionIdx = before.indexOf('\n## ', headingIdx + heading.length);
+  const insertAt = nextSectionIdx === -1 ? before.length : nextSectionIdx;
+  const prefix = before.slice(0, insertAt).trimEnd();
+  const suffix = before.slice(insertAt);
+  const after = `${prefix}\n${line}\n${suffix.startsWith('\n') ? suffix : `\n${suffix}`}`;
+  writeFileSync(abs, after, 'utf8');
+  return true;
+}
+
+/** 创建新工具并自动同步全仓清单、tsconfig、启动器、README 索引与安装器 */
 export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
   const root = options.root ?? DEFAULT_ROOT;
   const dryRun = options.dryRun === true;
@@ -280,6 +320,37 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
       throw new Error(`同步工具清单失败: ${toolRes.errors.join('; ')}`);
     }
     updatedFiles.push(...toolRes.updated);
+
+    const apiEnRef =
+      spec.apiPackage !== undefined && spec.apiDir !== undefined
+        ? ` (API: [\`${spec.apiPackage}\`](${spec.apiDir}/README.md))`
+        : '';
+    const apiZhRef =
+      spec.apiPackage !== undefined && spec.apiDir !== undefined
+        ? ` (可编程 API 见 [\`${spec.apiPackage}\`](${spec.apiDir}/README.zh-CN.md))`
+        : '';
+    if (
+      appendReadmePackageEntry(
+        root,
+        'README.md',
+        '## Packages',
+        `- **\`${spec.cliPackage}\`**: ${spec.descEn}; install and usage live in its [README](${spec.cliDir}/README.md)${apiEnRef}.`,
+        `${spec.cliDir}/README.md`,
+      )
+    ) {
+      updatedFiles.push('README.md');
+    }
+    if (
+      appendReadmePackageEntry(
+        root,
+        'README.zh-CN.md',
+        '## 包',
+        `- **\`${spec.cliPackage}\`**: ${spec.descZh}, 安装与用法见 [README](${spec.cliDir}/README.zh-CN.md)${apiZhRef}。`,
+        `${spec.cliDir}/README.zh-CN.md`,
+      )
+    ) {
+      updatedFiles.push('README.zh-CN.md');
+    }
   }
 
   return { spec, createdFiles, updatedFiles };

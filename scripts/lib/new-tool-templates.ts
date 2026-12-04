@@ -139,12 +139,47 @@ export function run(options: RunOptions = {}): RunResult {
   const locale: Locale = options.locale === 'en' ? 'en' : 'zh';
   return {
     ok: true,
-    message:
-      locale === 'en'
-        ? '${spec.id} is ready.'
-        : '${spec.id} 已就绪。',
+    message: locale === 'en' ? '${spec.id} is ready.' : '${spec.id} 已就绪。',
   };
 }
+`;
+}
+
+export function renderApiTestTs(spec: NewToolSpec): string {
+  return `/**
+ * \`${spec.apiPackage}\` 基础双语 API 回归单测。
+ */
+import { describe, expect, test } from 'bun:test';
+
+import { run } from './index.ts';
+
+describe('${spec.apiPackage}', () => {
+  test('支持中英双语返回确定性结果', () => {
+    expect(run()).toEqual({ ok: true, message: '${spec.id} 已就绪。' });
+    expect(run({ locale: 'en' })).toEqual({
+      ok: true,
+      message: '${spec.id} is ready.',
+    });
+  });
+});
+`;
+}
+
+export function renderCliTestTs(spec: NewToolSpec): string {
+  return `/**
+ * \`${spec.cliPackage}\` 基础 CLI 入口与双语 JSON 契约单测。
+ */
+import { describe, expect, test } from 'bun:test';
+
+import { runCli } from './cli.ts';
+
+describe('${spec.cliPackage}', () => {
+  test('--version 与非法参数返回正确退出码', async () => {
+    expect(await runCli(['--version', '--json'])).toBe(0);
+    expect(await runCli(['--unknown-flag', '--json'])).toBe(1);
+    expect(await runCli(['--', '--version'])).toBe(1);
+  });
+});
 `;
 }
 

@@ -265,7 +265,11 @@ const emitSinglePodmanNode = (opts: {
         stackPrefix,
         fingerprint: state.fingerprint,
       }),
-      MONGO_KEYFILE: manifest.mode === 'replica-set' ? state.keyFile : '',
+      MONGO_KEYFILE:
+        manifest.mode === 'replica-set' ||
+        (manifest.auth?.keyFile?.trim() ?? '') !== ''
+          ? state.keyFile
+          : '',
       RS_SELF_HOST: manifest.mode === 'replica-set' ? node.host : '',
       RS_MEMBERS: rsMembers,
       RS_PEER_1: peers[0] ? `${peers[0].host}:${peers[0].bindIp}` : '',

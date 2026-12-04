@@ -66,3 +66,20 @@ jobs:
           # env 通道优先于一切配置文件, 与仓库根 .npmrc 双重兜底
           npm_config_package_lock: 'false'
           npm_config_workspaces_update: 'false'
+      - name: Sync bun.lock after release
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git reset --hard origin/main
+          bun install --lockfile-only
+          if git diff --quiet -- bun.lock; then
+            echo "bun.lock is already in sync"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bun.lock
+          git commit -m "chore(release): sync bun.lock [skip ci]"
+          git push origin HEAD:main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

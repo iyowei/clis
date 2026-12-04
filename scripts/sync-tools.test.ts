@@ -141,6 +141,14 @@ describe('scripts/new-tool.ts 零摩擦新增工具闭环', () => {
       join(root, 'install.ps1'),
       readFileSync(join(REPO_ROOT, 'install.ps1'), 'utf8'),
     );
+    writeFileSync(
+      join(root, 'README.md'),
+      readFileSync(join(REPO_ROOT, 'README.md'), 'utf8'),
+    );
+    writeFileSync(
+      join(root, 'README.zh-CN.md'),
+      readFileSync(join(REPO_ROOT, 'README.zh-CN.md'), 'utf8'),
+    );
 
     const res = scaffoldNewTool({
       root,
@@ -150,7 +158,19 @@ describe('scripts/new-tool.ts 零摩擦新增工具闭环', () => {
     });
 
     expect(existsSync(join(root, 'packages/probe/src/index.ts'))).toBe(true);
+    expect(existsSync(join(root, 'packages/probe/src/index.test.ts'))).toBe(
+      true,
+    );
     expect(existsSync(join(root, 'packages/probe-cli/src/cli.ts'))).toBe(true);
+    expect(existsSync(join(root, 'packages/probe-cli/src/cli.test.ts'))).toBe(
+      true,
+    );
+    expect(readFileSync(join(root, 'README.md'), 'utf8')).toContain(
+      'packages/probe-cli/README.md',
+    );
+    expect(readFileSync(join(root, 'README.zh-CN.md'), 'utf8')).toContain(
+      'packages/probe-cli/README.zh-CN.md',
+    );
     expect(existsSync(join(root, 'packages/probe-cli/bin/probe.mjs'))).toBe(
       true,
     );
