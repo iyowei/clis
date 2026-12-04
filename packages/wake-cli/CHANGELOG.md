@@ -1,3 +1,10 @@
+## @iyowei/wake-cli [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/wake-cli@1.1.0...@iyowei/wake-cli@1.1.1) (2026-12-04)
+
+
+### Dependencies
+
+* **@iyowei/wake:** upgraded to 1.1.1
+
 # @iyowei/wake-cli [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/wake-cli@1.0.1...@iyowei/wake-cli@1.1.0) (2026-12-04)
 
 
