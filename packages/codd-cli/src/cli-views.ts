@@ -174,13 +174,13 @@ export const printUsage = (locale: Locale): void => {
     ? [
         [
           '0',
-          'Success (--help, --version, init, --dry-run, lang, update, bundle)',
+          'Success (--help, --version, init, --dry-run, lang, update, uninstall, bundle)',
           undefined,
           'green',
         ],
         [
           '1',
-          'Error (bad flags, manifest/state error, update, or I/O failure)',
+          'Error (bad flags, manifest/state, update/uninstall, or I/O failure)',
           undefined,
           'red',
         ],
@@ -194,13 +194,13 @@ export const printUsage = (locale: Locale): void => {
     : [
         [
           '0',
-          '成功 (--help, --version, init, --dry-run, lang, update, bundle)',
+          '成功 (--help, --version, init, --dry-run, lang, update, uninstall, bundle)',
           undefined,
           'green',
         ],
         [
           '1',
-          '错误 (参数错, 清单校验或 update 失败, 状态损坏, I/O 失败)',
+          '错误 (参数错, 清单/状态异常, update/uninstall 或 I/O 失败)',
           undefined,
           'red',
         ],
