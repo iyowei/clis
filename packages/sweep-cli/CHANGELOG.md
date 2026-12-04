@@ -1,3 +1,22 @@
+# @iyowei/sweep-cli [1.3.0](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.2.2...@iyowei/sweep-cli@1.3.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* sweep 在 JSON 执行模式下不再向 stderr 泄漏纯文本提示 ([ee59003](https://github.com/iyowei/clis/commit/ee590034cabf70cea4fb7a3c2924269eb08f0be5))
+* 统一全仓 CLI 取消态 stderr 与 JSON 输出及 130 退出码 ([c86c47c](https://github.com/iyowei/clis/commit/c86c47c5cdb8578c50f187f4ad2cd078d3d065dc))
+
+
+### Features
+
+* sweep 与 sweep-cli 支持原生双语透传并移除正则回译 ([6895283](https://github.com/iyowei/clis/commit/6895283e2f6050b7bacd09ab4feda3276b09f5a9))
+* 引入 tools.manifest.json 单源工具清单与安装器同步 ([7c931be](https://github.com/iyowei/clis/commit/7c931be1c2d1b820c72c1f2c21dd95340dcc6e78))
+
+
+### Dependencies
+
+* **@iyowei/sweep:** upgraded to 1.1.0
+
 ## @iyowei/sweep-cli [1.2.2](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.2.1...@iyowei/sweep-cli@1.2.2) (2026-12-03)
 
 
