@@ -4,7 +4,7 @@
 
 [English](README.md) | **中文**
 
-我自己日常开发写的 CLI 工具集合, 也给 AI Agent 当一套带护栏的确定性执行工具。仓库以 monorepo 方式管理, 每个独立工具默认拆成「可编程 API 主包 (`@iyowei/<name>`) + CLI 薄壳包 (`@iyowei/<name>-cli`)」对称双包。所有的包都在 `packages/` 下, 文档从各自的 `README.md` 看起。
+我自己日常开发写的 CLI 工具集合, 也给 AI Agent 当一套带护栏的确定性执行工具。仓库以 monorepo 方式管理, 每个独立工具默认拆成「可编程 API 主包 (`@iyowei/<name>`) + CLI 薄壳包 (`@iyowei/<name>-cli`)」对称双包, 同时包含公开的 `create-clis` 仓库脚手架。所有的包都在 `packages/` 下, 文档从各自的 `README.md` 看起。
 
 ## 为什么是 CLI
 

@@ -120,7 +120,7 @@ bun run build && node packages/sweep-cli/src/cli.ts
 
 ## 文档
 
-工程文档采用极简两级结构 (见 [docs/README.md](docs/README.md) 与 [ADR 0019](docs/adrs/0019-two-tier-package-owned-docs.md)): 仓库级治理与脚手架文档在根 `docs/` 下, 各产品的整体设计、协议与 ADR 内聚在对应主包 `packages/<pkg>/docs/` 下。新增文档必须登记到所属索引 (`docs/README.md`、`docs/designs/README.md`、`docs/adrs/README.md` 或 `packages/<pkg>/docs/README.md`), 不接受孤岛文档。改动一旦影响行为或已经写进文档的契约, 就在同一个 pull request 里一并更新对应文档。
+工程文档采用极简两级结构 (见 [docs/README.md](docs/README.md) 与 [ADR 0019](docs/adrs/0019-two-tier-package-owned-docs.md)): 仓库级治理与脚手架文档在根 `docs/` 下, 各产品的整体设计与 ADR 内聚在对应主包 `packages/<pkg>/docs/` 下。新增文档必须登记到所属索引 (`docs/README.md`、`docs/designs/README.md`、`docs/adrs/README.md` 或 `packages/<pkg>/docs/README.md`), 不接受孤岛文档。改动一旦影响行为或已经写进文档的契约, 就在同一个 pull request 里一并更新对应文档。
 
 ## 提问
 

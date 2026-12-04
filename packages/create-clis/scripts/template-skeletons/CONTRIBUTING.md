@@ -80,7 +80,7 @@ The [development guide](docs/development.md) covers environment setup, the commi
 
 ## Documentation
 
-Engineering docs follow a two-tier layout (see [docs/README.md](docs/README.md)): repository-wide governance and scaffolding docs live under `docs/`, while each tool's product designs, protocols, and ADRs live under its main package `packages/<pkg>/docs/`. Register new documents in their corresponding index (`docs/README.md`, `docs/designs/README.md`, `docs/adrs/README.md`, or `packages/<pkg>/docs/README.md`); orphan documents are not accepted. If a change alters behavior or a documented contract, update the matching document in the same pull request.
+Engineering docs follow a two-tier layout (see [docs/README.md](docs/README.md)): repository-wide governance and scaffolding docs live under `docs/`, while each tool's product designs and ADRs live under its main package `packages/<pkg>/docs/`. Register new documents in their corresponding index (`docs/README.md`, `docs/designs/README.md`, `docs/adrs/README.md`, or `packages/<pkg>/docs/README.md`); orphan documents are not accepted. If a change alters behavior or a documented contract, update the matching document in the same pull request.
 
 ## Questions
 
