@@ -5,8 +5,8 @@
  *
  * 跨平台与模板兼容口径:
  * - 目录 `packages/fan/native` 不存在时 (如 `create-clis` 生成的新仓) 静默跳过并返回 0;
- * - 非 macOS 平台跳过依赖 Apple IOKit/CoreFoundation 头文件的 `clang --analyze`,
- *   若宿主机装有 `clang-format` 则仍执行格式检查, 未装则静默跳过并返回 0;
+ * - 非 macOS 平台缺少 Apple IOKit/CoreFoundation 头文件且宿主机 LLVM 主版本常与 Xcode CLT 不一致,
+ *   故静默跳过并返回 0 (远端 CI 由 `verify-macos` 物理守卫);
  * - macOS 平台通过 `xcrun --find` 或 `PATH` 定位 `clang-format` 与 `clang`, 完整执行两道闸门。
  *
  * 用法:
@@ -217,6 +217,14 @@ export function runNativeCCheck(options: {
       messages: [],
     };
   }
+  if (platform !== 'darwin') {
+    return {
+      ok: true,
+      skipped: true,
+      skipReason: `非 macOS 环境 (${platform}), 跳过 AppleSMC 原生 C11 门禁 (由 macos-latest 守卫)`,
+      messages: [],
+    };
+  }
 
   const { formatTargets, analyzeTargets } = collectNativeCFiles(nativeDir);
   const messages: string[] = [];
@@ -231,50 +239,38 @@ export function runNativeCCheck(options: {
   if (needFormat) {
     const cf = resolveClangTool('clang-format', platform);
     if (cf === null) {
-      if (platform === 'darwin') {
-        return {
-          ok: false,
-          skipped: false,
-          messages: [
-            'macOS 未找到 clang-format (请安装 Xcode Command Line Tools: xcode-select --install)',
-          ],
-        };
-      }
-      messages.push(
-        `非 macOS 环境 (${platform}) 未安装 clang-format, 跳过 C 格式检查`,
-      );
-    } else {
-      const r = runFormatStep(
-        cf,
-        formatTargets,
-        options.mode === 'format',
-        repoRoot,
-      );
-      messages.push(...r.messages);
-      if (!r.ok) ok = false;
+      return {
+        ok: false,
+        skipped: false,
+        messages: [
+          'macOS 未找到 clang-format (请安装 Xcode Command Line Tools: xcode-select --install)',
+        ],
+      };
     }
+    const r = runFormatStep(
+      cf,
+      formatTargets,
+      options.mode === 'format',
+      repoRoot,
+    );
+    messages.push(...r.messages);
+    if (!r.ok) ok = false;
   }
 
   if (needAnalyze) {
-    if (platform !== 'darwin') {
-      messages.push(
-        `非 macOS 环境 (${platform}) 无 Apple IOKit/CoreFoundation 头文件, 跳过 clang --analyze`,
-      );
-    } else {
-      const clang = resolveClangTool('clang', platform);
-      if (clang === null) {
-        return {
-          ok: false,
-          skipped: false,
-          messages: [
-            'macOS 未找到 clang (请安装 Xcode Command Line Tools: xcode-select --install)',
-          ],
-        };
-      }
-      const r = runAnalyzeStep(clang, analyzeTargets, repoRoot);
-      messages.push(...r.messages);
-      if (!r.ok) ok = false;
+    const clang = resolveClangTool('clang', platform);
+    if (clang === null) {
+      return {
+        ok: false,
+        skipped: false,
+        messages: [
+          'macOS 未找到 clang (请安装 Xcode Command Line Tools: xcode-select --install)',
+        ],
+      };
     }
+    const r = runAnalyzeStep(clang, analyzeTargets, repoRoot);
+    messages.push(...r.messages);
+    if (!r.ok) ok = false;
   }
 
   return { ok, skipped: false, messages };

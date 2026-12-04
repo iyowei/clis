@@ -64,9 +64,25 @@ describe('scripts/lint-native-c.ts', () => {
     ).toEqual(['a.c']);
   });
 
-  test('当前仓库原生 C11 源码通过 clang-format 与 clang --analyze 双重检查', () => {
-    const res = runNativeCCheck({ mode: 'check', repoRoot: REPO_ROOT });
-    expect(res.ok, res.messages.join('\n')).toBe(true);
-    expect(res.skipped).toBe(false);
-  }, 30_000);
+  test('非 macOS 平台 (linux / win32) 跳过 AppleSMC 原生 C11 检查并返回 ok', () => {
+    for (const platform of ['linux', 'win32'] as const) {
+      const res = runNativeCCheck({
+        mode: 'check',
+        repoRoot: REPO_ROOT,
+        platform,
+      });
+      expect(res.ok).toBe(true);
+      expect(res.skipped).toBe(true);
+    }
+  });
+
+  test.skipIf(process.platform !== 'darwin')(
+    '当前仓库原生 C11 源码通过 clang-format 与 clang --analyze 双重检查',
+    () => {
+      const res = runNativeCCheck({ mode: 'check', repoRoot: REPO_ROOT });
+      expect(res.ok, res.messages.join('\n')).toBe(true);
+      expect(res.skipped).toBe(false);
+    },
+    30_000,
+  );
 });
