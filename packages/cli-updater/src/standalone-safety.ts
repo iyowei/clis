@@ -160,6 +160,61 @@ export function isValidStandalonePathLayout(input: {
   );
 }
 
+export function isReservedSystemParentDir(dirPath: string): boolean {
+  const norm = normalizeCanonicalPath(dirPath).toLowerCase();
+  if (norm === '' || norm === '/') return true;
+  if (/^[a-z]:/.test(norm)) {
+    return WIN32_RESERVED_BIN_DIR_RE.test(norm);
+  }
+  return POSIX_RESERVED_BIN_DIRS.has(norm) || norm.startsWith('/system/');
+}
+
+/** 逐段校验给定路径列表及其祖先链不含符号链接 (豁免 macOS 非叶 `/var`/`/tmp`/`/etc`) */
+export function assertPathsNoSymlinkAncestors(
+  targets: readonly string[],
+  isSymlinkFn?: (path: string) => boolean,
+): void {
+  const checkSym =
+    isSymlinkFn ??
+    ((p: string): boolean => {
+      try {
+        return lstatSync(p).isSymbolicLink();
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+        throw err;
+      }
+    });
+  for (const target of targets) {
+    const isWin =
+      process.platform === 'win32' ||
+      /^[A-Za-z]:[/\\]/.test(target) ||
+      /^\\\\[^\\/]+\\[^\\/]+/.test(target);
+    const pathMod = isWin ? win32 : posix;
+    const parseInput = isWin ? target.replaceAll('/', '\\') : target;
+    const { root } = pathMod.parse(parseInput);
+    const parts = parseInput
+      .slice(root.length)
+      .split(isWin ? /[\\/]+/ : /\/+/)
+      .filter(Boolean);
+    let cur = root;
+    for (let i = 0; i < parts.length; i += 1) {
+      cur = isWin ? win32.join(cur, parts[i]!) : posix.join(cur, parts[i]!);
+      const isLeaf = i === parts.length - 1;
+      if (
+        !isLeaf &&
+        process.platform === 'darwin' &&
+        MACOS_SYS_ROOT_LINKS.has(cur)
+      ) {
+        continue;
+      }
+      if (checkSym(cur)) {
+        throw new Error(`Refused uninstall through symlink path: ${cur}`);
+      }
+    }
+  }
+}
+
 /** 校验独立脚本安装目录拓扑、保留根及祖先路径无符号链接 (同步卸载前置防线) */
 export function assertSafeStandaloneCleanupOrigin(
   origin: {
@@ -176,47 +231,8 @@ export function assertSafeStandaloneCleanupOrigin(
       `Refused unsafe standalone uninstall path layout: ${origin.dataDir}`,
     );
   }
-  const checkSym =
-    isSymlinkFn ??
-    ((p: string): boolean => {
-      try {
-        return lstatSync(p).isSymbolicLink();
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR') return false;
-        throw err;
-      }
-    });
-  const targets = [
-    origin.dataDir,
-    origin.appDir,
-    origin.runtimeDir,
-    origin.binPath,
-  ];
-  for (const target of targets) {
-    const isWin = /^[A-Za-z]:[/\\]/.test(target) || target.includes('\\');
-    const pathMod = isWin ? win32 : posix;
-    const { root } = pathMod.parse(target);
-    const parts = target
-      .slice(root.length)
-      .split(isWin ? /[\\/]+/ : /\/+/)
-      .filter(Boolean);
-    let cur = root;
-    for (let i = 0; i < parts.length; i += 1) {
-      cur = isWin ? win32.join(cur, parts[i]!) : posix.join(cur, parts[i]!);
-      const isLeaf = i === parts.length - 1;
-      if (
-        !isLeaf &&
-        process.platform === 'darwin' &&
-        MACOS_SYS_ROOT_LINKS.has(cur)
-      ) {
-        continue;
-      }
-      if (checkSym(cur)) {
-        throw new Error(
-          `Refused standalone uninstall through symlink path: ${cur}`,
-        );
-      }
-    }
-  }
+  assertPathsNoSymlinkAncestors(
+    [origin.dataDir, origin.appDir, origin.runtimeDir, origin.binPath],
+    isSymlinkFn,
+  );
 }

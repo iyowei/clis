@@ -26,6 +26,7 @@ import {
 } from './executor.ts';
 import { type UpdateSpinner } from './spinner.ts';
 import { assertSafeStandaloneCleanupOrigin } from './standalone-marker.ts';
+import { assertPathsNoSymlinkAncestors } from './standalone-safety.ts';
 import {
   type ColorChannels,
   type UpdateUi,
@@ -148,6 +149,7 @@ export function executeStandaloneUninstall(
   const warnings: string[] = [];
   const coreFailures: string[] = [];
   let appDirFailed = false;
+  let binPathFailed = false;
   const hostPlatform = runtimeCtx?.platform ?? process.platform;
   const hostEnv = runtimeCtx?.env ?? process.env;
   const deferBinPath =
@@ -155,36 +157,7 @@ export function executeStandaloneUninstall(
     fsOps.pathExists(targets.binPath) &&
     isRunningWindowsBatchShim(targets.binPath, hostEnv);
 
-  if (!deferBinPath && fsOps.pathExists(targets.binPath)) {
-    try {
-      fsOps.rmFile(targets.binPath);
-      removedPaths.push(targets.binPath);
-      if (
-        isWithinDir(targets.binDir, targets.dataDir) &&
-        normalizeSlashes(targets.binDir).toLowerCase() !==
-          normalizeSlashes(targets.dataDir).toLowerCase()
-      ) {
-        fsOps.rmEmptyDir(targets.binDir);
-      }
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-        coreFailures.push(
-          t(
-            locale,
-            `命令入口正被其他进程占用或无权删除 (${code}): ${targets.binPath}`,
-            `Command shim could not be removed (${code}): ${targets.binPath}`,
-          ),
-        );
-      } else {
-        throw err;
-      }
-    }
-  }
-
+  // 先删 appDir 再删 binPath: 若 appDir 删除失败, 保留命令入口便于用户重试, 绝不删 runtimeDir 或拉起后台删 .cmd
   if (
     isWithinDir(targets.appDir, targets.dataDir) &&
     normalizeSlashes(targets.appDir).toLowerCase() !==
@@ -214,11 +187,43 @@ export function executeStandaloneUninstall(
     }
   }
 
+  if (!appDirFailed && !deferBinPath && fsOps.pathExists(targets.binPath)) {
+    try {
+      fsOps.rmFile(targets.binPath);
+      removedPaths.push(targets.binPath);
+      if (
+        isWithinDir(targets.binDir, targets.dataDir) &&
+        normalizeSlashes(targets.binDir).toLowerCase() !==
+          normalizeSlashes(targets.dataDir).toLowerCase()
+      ) {
+        fsOps.rmEmptyDir(targets.binDir);
+      }
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+        binPathFailed = true;
+        coreFailures.push(
+          t(
+            locale,
+            `命令入口正被其他进程占用或无权删除 (${code}): ${targets.binPath}`,
+            `Command shim could not be removed (${code}): ${targets.binPath}`,
+          ),
+        );
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  const coreOk = !appDirFailed && !binPathFailed;
   let deferRuntimeDir = false;
-  if (!appDirFailed && !targets.hasOtherApps) {
+  if (coreOk && !targets.hasOtherApps) {
     fsOps.rmEmptyDir(targets.appsDir);
   }
-  if (!appDirFailed && targets.willRemoveRuntime) {
+  if (coreOk && targets.willRemoveRuntime) {
     try {
       fsOps.rmDirRecursive(targets.runtimeDir);
       removedPaths.push(targets.runtimeDir);
@@ -236,11 +241,11 @@ export function executeStandaloneUninstall(
         );
       }
     }
-  } else if (!appDirFailed && !targets.hasOtherApps && !deferBinPath) {
+  } else if (coreOk && !targets.hasOtherApps && !deferBinPath) {
     fsOps.rmEmptyDir(targets.dataDir);
   }
 
-  if (deferBinPath || deferRuntimeDir) {
+  if (coreOk && (deferBinPath || deferRuntimeDir)) {
     const useDefaultScheduler =
       runtimeCtx?.scheduleDelayedCleanup === undefined;
     const runtimeAllowed =
@@ -319,6 +324,7 @@ export function removeToolConfigDir(input: {
   if (!input.fsOps.pathExists(input.configDir)) {
     return { removed: false };
   }
+  assertPathsNoSymlinkAncestors([input.configDir], input.fsOps.isSymlink);
   input.fsOps.rmDirRecursive(input.configDir);
   return { removed: true };
 }

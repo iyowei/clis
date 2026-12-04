@@ -390,8 +390,8 @@ describe('runSelfUninstall 执行链路与钩子保护', () => {
     });
     expect(code).toBe(0);
     expect(removed).toEqual([
-      'file:/Users/demo/.local/bin/sweep',
       'dir:/Users/demo/.local/share/clis/apps/sweep',
+      'file:/Users/demo/.local/bin/sweep',
       'dir:/Users/demo/.local/share/clis/runtime',
     ]);
     expect(JSON.parse(out.join('\n'))).toMatchObject({

@@ -25,6 +25,10 @@ import {
 } from './exec-core.ts';
 import { type CommandSpec, type UpgradePlanOutcome } from './executor.ts';
 import { isValidPackageName } from './semver.ts';
+import {
+  isAbsoluteAnyFlavor,
+  isReservedSystemParentDir,
+} from './standalone-safety.ts';
 import type {
   SelfUninstallRunOptions,
   UninstallHookPlanItem,
@@ -53,22 +57,25 @@ export function resolveToolConfigDir(options: {
     : posix.dirname(langPath);
 }
 
-/** 校验待删除目录是否安全 (严禁相对路径、根目录、空路径或用户家目录本体) */
+/** 校验待删除目录是否安全 (严禁相对路径、设备前缀、UNC、根目录、系统保留父目录或用户家目录本体) */
 export function isSafeRemovableConfigDir(
   configDir: string,
   toolName: string,
   homeDir?: string,
 ): boolean {
-  const norm = normalizeSlashes(configDir).trim();
+  const trimmed = configDir.trim();
+  if (!isAbsoluteAnyFlavor(trimmed)) return false;
+  const norm = normalizeSlashes(trimmed);
   if (norm === '' || norm === '/' || /^[A-Za-z]:$/i.test(norm)) return false;
-  if (!norm.startsWith('/') && !/^[A-Za-z]:\//.test(norm)) return false;
-  if (norm.split('/').includes('..')) return false;
   if (homeDir !== undefined && homeDir.trim() !== '') {
     if (norm.toLowerCase() === normalizeSlashes(homeDir).trim().toLowerCase()) {
       return false;
     }
   }
-  const base = norm.split('/').at(-1) ?? '';
+  const slash = norm.lastIndexOf('/');
+  const parentDir = slash <= 0 ? '/' : norm.slice(0, slash);
+  if (isReservedSystemParentDir(parentDir)) return false;
+  const base = slash >= 0 ? norm.slice(slash + 1) : '';
   return base.toLowerCase() === toolName.trim().toLowerCase();
 }
 

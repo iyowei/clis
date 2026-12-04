@@ -8,7 +8,9 @@ import { parseStandaloneInstallMarker } from './standalone-marker.ts';
 import {
   createDefaultUninstallFsOps,
   executeStandaloneUninstall,
+  removeToolConfigDir,
 } from './uninstall-exec.ts';
+import { isSafeRemovableConfigDir } from './uninstall-plan.ts';
 import { runSelfUninstall } from './uninstall.ts';
 
 describe('R6-B01: 独立脚本安装标记拓扑、设备路径与同步自卸载失败状态机', () => {
@@ -115,7 +117,49 @@ describe('R6-B01: 独立脚本安装标记拓扑、设备路径与同步自卸�
       env: {},
     });
     expect(execRes.coreFailed).toBe(true);
-    expect(removed).not.toContain(`dir:${origin.runtimeDir}`);
+    // R7-B03: appDir 删除失败时不得删除 binPath 或 runtimeDir
+    expect(removed).toEqual([]);
+
+    // R7-B03: Win32 .cmd 入口自卸载且 appDir 失败时不得调度延迟删 .cmd
+    let winScheduled = false;
+    const winOrigin = {
+      kind: 'standalone' as const,
+      tool: 'demo',
+      packageName: '@iyowei/demo-cli',
+      dataDir: 'C:\\Users\\tester\\AppData\\Local\\clis',
+      appDir: 'C:\\Users\\tester\\AppData\\Local\\clis\\apps\\demo',
+      runtimeDir: 'C:\\Users\\tester\\AppData\\Local\\clis\\runtime',
+      binPath: 'C:\\Users\\tester\\AppData\\Local\\clis\\bin\\demo.cmd',
+      reason: 'standalone',
+      packageRoot: 'C:\\Users\\tester\\AppData\\Local\\clis\\apps\\demo',
+    };
+    const winRes = executeStandaloneUninstall(
+      winOrigin,
+      createDefaultUninstallFsOps({
+        pathExists: () => true,
+        listDir: () => ['demo'],
+        isSymlink: () => false,
+        rmFile: () => {
+          throw new Error('must not remove binPath');
+        },
+        rmDirRecursive: () => {
+          throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        },
+        rmEmptyDir: () => {},
+      }),
+      'en',
+      {
+        platform: 'win32',
+        env: { CLIS_ENTRY_ARGV1: winOrigin.binPath },
+        scheduleDelayedCleanup: () => {
+          winScheduled = true;
+          return true;
+        },
+      },
+    );
+    expect(winRes.coreFailed).toBe(true);
+    expect(winScheduled).toBe(false);
+    expect(winRes.scheduledPaths).toEqual([]);
 
     const stderr: string[] = [];
     const code = await runSelfUninstall({
@@ -219,5 +263,35 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
       ),
     ).toBe('');
     expect(resolveEnvHomeDir({ HOMEDRIVE: 'C:' }, 'win32')).toBe('');
+  });
+
+  test('R7-B04: removeToolConfigDir 拦截系统保留父目录、设备前缀与符号链接祖先', () => {
+    for (const bad of [
+      '/sweep',
+      '/etc/sweep',
+      'C:\\Windows\\sweep',
+      '\\\\?\\C:\\Windows\\sweep',
+      '//?/C:/Windows/sweep',
+    ]) {
+      expect(isSafeRemovableConfigDir(bad, 'sweep'), bad).toBe(false);
+    }
+    const symFs = createDefaultUninstallFsOps({
+      pathExists: () => true,
+      listDir: () => [],
+      isSymlink: (p) => p === '/Users/tester/.config',
+      rmFile: () => {},
+      rmDirRecursive: () => {
+        throw new Error('must not delete through symlink');
+      },
+      rmEmptyDir: () => {},
+    });
+    expect(() =>
+      removeToolConfigDir({
+        configDir: '/Users/tester/.config/sweep',
+        toolName: 'sweep',
+        homeDir: '/Users/tester',
+        fsOps: symFs,
+      }),
+    ).toThrow(/symlink/i);
   });
 });

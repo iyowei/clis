@@ -42,7 +42,7 @@ const WIN32_DELAYED_CLEANUP_SCRIPT = [
   '  $cur = $guardRoot',
   '  while ($cur) {',
   '    if (Test-Path -LiteralPath $cur) {',
-  '      $ci = Get-Item -LiteralPath $cur -Force',
+  '      try { $ci = Get-Item -LiteralPath $cur -Force -ErrorAction Stop } catch { exit 0 }',
   '      if ($ci.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 0 }',
   '    }',
   '    $parent = Split-Path -Path $cur -Parent',
@@ -114,7 +114,7 @@ const WIN32_DELAYED_CLEANUP_ENCODED = Buffer.from(
 ).toString('base64');
 
 const WIN32_RESERVED_DATA_ROOT_RE =
-  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users\/?$)/;
+  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users(?:\/[^/]+)?$)/;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 const WIN32_EXTENDED_OR_UNC_RE = /^(?:\\\\[?.]\\|\\\\|\/\/)/;
 
