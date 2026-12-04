@@ -138,7 +138,9 @@ export function executeStandaloneUninstall(
   coreFailed: boolean;
   failureMessage?: string;
 } {
-  assertSafeStandaloneCleanupOrigin(origin, fsOps.isSymlink);
+  const hostPlatform = runtimeCtx?.platform ?? process.platform;
+  const hostEnv = runtimeCtx?.env ?? process.env;
+  assertSafeStandaloneCleanupOrigin(origin, fsOps.isSymlink, hostPlatform);
   const targets = computeStandaloneCleanupTargets(
     origin,
     fsOps.listDir,
@@ -150,8 +152,6 @@ export function executeStandaloneUninstall(
   const coreFailures: string[] = [];
   let appDirFailed = false;
   let binPathFailed = false;
-  const hostPlatform = runtimeCtx?.platform ?? process.platform;
-  const hostEnv = runtimeCtx?.env ?? process.env;
   const deferBinPath =
     hostPlatform === 'win32' &&
     fsOps.pathExists(targets.binPath) &&
@@ -172,7 +172,12 @@ export function executeStandaloneUninstall(
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
-      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+      if (
+        code === 'EBUSY' ||
+        code === 'EPERM' ||
+        code === 'EACCES' ||
+        code === 'ENOTEMPTY'
+      ) {
         appDirFailed = true;
         coreFailures.push(
           t(
@@ -203,7 +208,12 @@ export function executeStandaloneUninstall(
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
-      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+      if (
+        code === 'EBUSY' ||
+        code === 'EPERM' ||
+        code === 'EACCES' ||
+        code === 'ENOTEMPTY'
+      ) {
         binPathFailed = true;
         coreFailures.push(
           t(
@@ -314,8 +324,10 @@ export function removeToolConfigDir(input: {
   configDir: string;
   toolName: string;
   homeDir?: string;
+  platform?: NodeJS.Platform;
   fsOps: UninstallFsOps;
 }): { removed: boolean } {
+  const hostPlatform = input.platform ?? process.platform;
   if (
     !isSafeRemovableConfigDir(input.configDir, input.toolName, input.homeDir)
   ) {
@@ -324,7 +336,11 @@ export function removeToolConfigDir(input: {
   if (!input.fsOps.pathExists(input.configDir)) {
     return { removed: false };
   }
-  assertPathsNoSymlinkAncestors([input.configDir], input.fsOps.isSymlink);
+  assertPathsNoSymlinkAncestors(
+    [input.configDir],
+    input.fsOps.isSymlink,
+    hostPlatform,
+  );
   input.fsOps.rmDirRecursive(input.configDir);
   return { removed: true };
 }

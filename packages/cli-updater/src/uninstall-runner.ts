@@ -200,6 +200,7 @@ function tryRemoveToolConfigDir(ctx: {
   configDir: string;
   toolName: string;
   homeDir?: string;
+  platform: NodeJS.Platform;
   fsOps: UninstallFsOps;
   jsonMode: boolean;
   locale: Locale;
@@ -212,6 +213,7 @@ function tryRemoveToolConfigDir(ctx: {
       configDir: ctx.configDir,
       toolName: ctx.toolName,
       homeDir: ctx.homeDir,
+      platform: ctx.platform,
       fsOps: ctx.fsOps,
     });
     if (!cfgRes.removed) return null;
@@ -400,6 +402,7 @@ export async function executeUninstallSteps(ctx: {
         configDir,
         toolName,
         homeDir: resolvedHomeDir,
+        platform,
         fsOps,
         jsonMode,
         locale,

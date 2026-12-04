@@ -1178,16 +1178,16 @@ function Invoke-ClisInstall {
     if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
     $cur = [System.IO.Path]::GetFullPath($TargetPath)
     while ($cur) {
-      if (Test-Path -LiteralPath $cur) {
-        try {
-          $ci = Get-Item -LiteralPath $cur -Force -ErrorAction Stop
-        } catch {
-          if (-not (Test-Path -LiteralPath $cur)) { break }
-          Fail-Install "无法核验卸载路径属性 (fail-closed): $cur ($($_.Exception.Message))"
-        }
-        if ($null -ne $ci -and ($ci.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-          Fail-Install "拒绝经由符号链接或联接点执行卸载清理: $cur"
-        }
+      $ci = $null
+      try {
+        $ci = Get-Item -LiteralPath $cur -Force -ErrorAction Stop
+      } catch [System.Management.Automation.ItemNotFoundException] {
+        $ci = $null
+      } catch {
+        Fail-Install "无法核验卸载路径属性 (fail-closed): $cur ($($_.Exception.Message))"
+      }
+      if ($null -ne $ci -and ($ci.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        Fail-Install "拒绝经由符号链接或联接点执行卸载清理: $cur"
       }
       $parent = Split-Path -Path $cur -Parent
       if (-not $parent -or $parent -eq $cur) { break }
@@ -1310,17 +1310,17 @@ function Invoke-ClisInstall {
     }
 
     $removed = $false
-    if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
-      Remove-Item -LiteralPath $BinPath -Force
-      Write-Output "✓ 已删除命令入口: $BinPath"
-      $removed = $true
-    }
     $appItem = Get-Item -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue
     if ($null -ne $appItem -and $appItem.PSIsContainer) {
       if (& $removeDirSafeNoReparse $AppDir) {
         Write-Output "✓ 已删除应用目录: $AppDir"
         $removed = $true
       }
+    }
+    if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
+      Remove-Item -LiteralPath $BinPath -Force
+      Write-Output "✓ 已删除命令入口: $BinPath"
+      $removed = $true
     }
     $shouldCleanRuntime = $false
     if ($removed) {
@@ -1330,8 +1330,8 @@ function Invoke-ClisInstall {
           if (-not $left) {
             if (@(Get-ChildItem -LiteralPath $AppsDir -Force -ErrorAction Stop).Count -eq 0) {
               Remove-Item -LiteralPath $AppsDir -Force -Confirm:$false -ErrorAction SilentlyContinue
+              $shouldCleanRuntime = -not (Test-Path -LiteralPath $AppsDir)
             }
-            $shouldCleanRuntime = $true
           }
         } catch {
           $shouldCleanRuntime = $false

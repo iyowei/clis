@@ -57,18 +57,26 @@ export function resolveToolConfigDir(options: {
     : posix.dirname(langPath);
 }
 
-/** 校验待删除目录是否安全 (严禁相对路径、设备前缀、UNC、根目录、系统保留父目录或用户家目录本体) */
+/** 校验待删除目录是否安全 (严禁相对路径、控制符、设备前缀、UNC、根目录、系统保留父目录或任意用户家目录本体) */
 export function isSafeRemovableConfigDir(
   configDir: string,
   toolName: string,
   homeDir?: string,
 ): boolean {
+  if (/[\0\r\n]/.test(configDir)) return false;
   const trimmed = configDir.trim();
   if (!isAbsoluteAnyFlavor(trimmed)) return false;
   const norm = normalizeSlashes(trimmed);
   if (norm === '' || norm === '/' || /^[A-Za-z]:$/i.test(norm)) return false;
+  const lowerNorm = norm.toLowerCase();
+  if (
+    /^\/(?:users|home)\/[^/]+$/.test(lowerNorm) ||
+    /^[a-z]:\/users\/[^/]+$/.test(lowerNorm)
+  ) {
+    return false;
+  }
   if (homeDir !== undefined && homeDir.trim() !== '') {
-    if (norm.toLowerCase() === normalizeSlashes(homeDir).trim().toLowerCase()) {
+    if (lowerNorm === normalizeSlashes(homeDir).trim().toLowerCase()) {
       return false;
     }
   }

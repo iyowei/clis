@@ -24,6 +24,7 @@ const POSIX_RESERVED_DATA_ROOTS = new Set([
   '/opt',
   '/tmp',
   '/private',
+  '/private/etc',
   '/private/tmp',
   '/private/var',
   '/system',
@@ -164,15 +165,20 @@ export function isReservedSystemParentDir(dirPath: string): boolean {
   const norm = normalizeCanonicalPath(dirPath).toLowerCase();
   if (norm === '' || norm === '/') return true;
   if (/^[a-z]:/.test(norm)) {
-    return WIN32_RESERVED_BIN_DIR_RE.test(norm);
+    return WIN32_RESERVED_DATA_ROOT_RE.test(norm);
   }
-  return POSIX_RESERVED_BIN_DIRS.has(norm) || norm.startsWith('/system/');
+  return (
+    POSIX_RESERVED_DATA_ROOTS.has(norm) ||
+    POSIX_RESERVED_BIN_DIRS.has(norm) ||
+    norm.startsWith('/system/')
+  );
 }
 
-/** 逐段校验给定路径列表及其祖先链不含符号链接 (豁免 macOS 非叶 `/var`/`/tmp`/`/etc`) */
+/** 逐段校验给定路径列表及其祖先链不含符号链接 (严格绑定目标内核 platform, 绝不在 POSIX 切入 Win32 绕过 ./C: 软链) */
 export function assertPathsNoSymlinkAncestors(
   targets: readonly string[],
   isSymlinkFn?: (path: string) => boolean,
+  platform: NodeJS.Platform = process.platform,
 ): void {
   const checkSym =
     isSymlinkFn ??
@@ -185,12 +191,14 @@ export function assertPathsNoSymlinkAncestors(
         throw err;
       }
     });
+  const isWin = platform === 'win32';
+  const pathMod = isWin ? win32 : posix;
   for (const target of targets) {
-    const isWin =
-      process.platform === 'win32' ||
-      /^[A-Za-z]:[/\\]/.test(target) ||
-      /^\\\\[^\\/]+\\[^\\/]+/.test(target);
-    const pathMod = isWin ? win32 : posix;
+    if (isWin ? !/^[A-Za-z]:[/\\]/.test(target) : !target.startsWith('/')) {
+      throw new Error(
+        `Refused uninstall path mismatched with host platform (${platform}): ${target}`,
+      );
+    }
     const parseInput = isWin ? target.replaceAll('/', '\\') : target;
     const { root } = pathMod.parse(parseInput);
     const parts = parseInput
@@ -201,11 +209,7 @@ export function assertPathsNoSymlinkAncestors(
     for (let i = 0; i < parts.length; i += 1) {
       cur = isWin ? win32.join(cur, parts[i]!) : posix.join(cur, parts[i]!);
       const isLeaf = i === parts.length - 1;
-      if (
-        !isLeaf &&
-        process.platform === 'darwin' &&
-        MACOS_SYS_ROOT_LINKS.has(cur)
-      ) {
+      if (!isLeaf && platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(cur)) {
         continue;
       }
       if (checkSym(cur)) {
@@ -225,6 +229,7 @@ export function assertSafeStandaloneCleanupOrigin(
     binPath: string;
   },
   isSymlinkFn?: (path: string) => boolean,
+  platform: NodeJS.Platform = process.platform,
 ): void {
   if (!isValidStandalonePathLayout(origin)) {
     throw new Error(
@@ -234,5 +239,6 @@ export function assertSafeStandaloneCleanupOrigin(
   assertPathsNoSymlinkAncestors(
     [origin.dataDir, origin.appDir, origin.runtimeDir, origin.binPath],
     isSymlinkFn,
+    platform,
   );
 }

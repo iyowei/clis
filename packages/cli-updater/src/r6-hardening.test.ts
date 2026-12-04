@@ -265,15 +265,23 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
     expect(resolveEnvHomeDir({ HOMEDRIVE: 'C:' }, 'win32')).toBe('');
   });
 
-  test('R7-B04: removeToolConfigDir 拦截系统保留父目录、设备前缀与符号链接祖先', () => {
+  test('R7-B04 / R8-B02 / R8-B03: removeToolConfigDir 拦截用户家目录父根、控制符、跨平台 C:/ 错配与软链祖先', () => {
     for (const bad of [
       '/sweep',
       '/etc/sweep',
+      '/Users/sweep',
+      '/home/sweep',
+      '/tmp/sweep',
+      '/private/var/sweep',
       'C:\\Windows\\sweep',
+      'C:\\Users\\sweep',
       '\\\\?\\C:\\Windows\\sweep',
       '//?/C:/Windows/sweep',
+      '/Users/alice/.config/sweep\n',
     ]) {
-      expect(isSafeRemovableConfigDir(bad, 'sweep'), bad).toBe(false);
+      expect(isSafeRemovableConfigDir(bad, 'sweep', '/Users/alice'), bad).toBe(
+        false,
+      );
     }
     const symFs = createDefaultUninstallFsOps({
       pathExists: () => true,
@@ -290,8 +298,17 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
         configDir: '/Users/tester/.config/sweep',
         toolName: 'sweep',
         homeDir: '/Users/tester',
+        platform: 'darwin',
         fsOps: symFs,
       }),
     ).toThrow(/symlink/i);
+    expect(() =>
+      removeToolConfigDir({
+        configDir: 'C:/sub/sweep',
+        toolName: 'sweep',
+        platform: 'linux',
+        fsOps: symFs,
+      }),
+    ).toThrow(/mismatched/i);
   });
 });

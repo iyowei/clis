@@ -1521,27 +1521,31 @@ perform_uninstall() {
   fi
 
   _removed=0
-  if [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then
-    rm -f "$BIN_PATH"
-    say "✓ 已删除命令入口: $BIN_PATH"
-    _removed=1
-  fi
+  _app_failed=0
   if [ -L "$APP_DIR" ]; then
     die "拒绝递归删除符号链接应用目录: $APP_DIR"
   fi
   if [ -d "$APP_DIR" ]; then
-    rm -rf "$APP_DIR"
-    say "✓ 已删除应用目录: $APP_DIR"
+    if rm -rf "$APP_DIR"; then
+      say "✓ 已删除应用目录: $APP_DIR"
+      _removed=1
+    else
+      _app_failed=1
+      warn "删除应用目录失败 (保留命令入口便于重试): $APP_DIR"
+    fi
+  fi
+  if [ "$_app_failed" -eq 0 ] && { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; }; then
+    rm -f "$BIN_PATH"
+    say "✓ 已删除命令入口: $BIN_PATH"
     _removed=1
   fi
 
-  # 仅当本次确实卸载了目标工具且隔离区无其余 CLI 工具时才回收共享私有 Bun 运行时 (fail-closed: find 失败则保守保留)
-  if [ "$_removed" -eq 1 ]; then
+  # 仅当核心应用目录已删净且隔离区无其余 CLI 工具 (rmdir 成功证实空目录) 时才回收共享私有 Bun 运行时
+  if [ "$_app_failed" -eq 0 ] && [ "$_removed" -eq 1 ]; then
     if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then
       _find_out=""
       if _find_out=$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null); then
-        if [ -z "$_find_out" ]; then
-          rmdir "$APPS_DIR" 2>/dev/null || true
+        if [ -z "$_find_out" ] && rmdir "$APPS_DIR" 2>/dev/null; then
           if [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
             rm -rf "$RUNTIME_DIR"
             say "✓ 已回收不再使用的私有隔离 Bun 运行时: $RUNTIME_DIR"
@@ -1553,6 +1557,10 @@ perform_uninstall() {
       rm -rf "$RUNTIME_DIR"
       rmdir "$DATA_DIR" 2>/dev/null || true
     fi
+  fi
+
+  if [ "$_app_failed" -ne 0 ]; then
+    die "卸载未能完成: $APP_DIR"
   fi
 
   if [ "$_removed" -eq 0 ]; then
