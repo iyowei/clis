@@ -15,8 +15,24 @@ import {
   t,
   writePersistedLang,
 } from '@iyowei/cli-i18n';
+import { type FanStateStore, getEnvSourcedStatePath } from '@iyowei/fan';
 
 import type { CliOptions } from './args.ts';
+
+/** 构造守护操作路径选项: 环境变量来源 stateStore 透传为 FAN_STATE_PATH 以保留特权路径拒止 */
+export function resolveDaemonStateOption(
+  stateStore: FanStateStore | undefined,
+  env: Record<string, string | undefined>,
+):
+  | { env: Record<string, string | undefined> }
+  | { statePath: string }
+  | Record<string, never> {
+  if (stateStore === undefined) return {};
+  const envStatePath = getEnvSourcedStatePath(stateStore);
+  return envStatePath !== undefined
+    ? { env: { ...env, FAN_STATE_PATH: envStatePath } }
+    : { statePath: stateStore.path };
+}
 
 export interface LangSubcommandContext {
   options: CliOptions;

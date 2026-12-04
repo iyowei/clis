@@ -15,7 +15,7 @@ import { createMacOsDaemonIpc, isIpcUnavailableError } from './ipc.ts';
 import { type FanLocale, loc } from './locale.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
 import { parseSpeedSpec, resolveTargetRpm } from './speed.ts';
-import { createMacOsFanStateStore, isEnvSourcedStateStore } from './state.ts';
+import { createMacOsFanStateStore, getEnvSourcedStatePath } from './state.ts';
 import type {
   FanController,
   FanControllerOptions,
@@ -51,12 +51,22 @@ function resolveControllerDeps(options: FanControllerOptions): MutationDeps {
     if (options.ensureDaemon !== undefined) {
       ensureDaemon = options.ensureDaemon;
     } else if (isRealDarwinDefault) {
+      const envStatePath =
+        stateStore !== undefined
+          ? getEnvSourcedStatePath(stateStore)
+          : undefined;
+      let stateOpt:
+        | { env: NodeJS.ProcessEnv }
+        | { statePath: string }
+        | Record<string, never> = {};
+      if (envStatePath !== undefined) {
+        stateOpt = { env: { ...process.env, FAN_STATE_PATH: envStatePath } };
+      } else if (stateStore !== undefined) {
+        stateOpt = { statePath: stateStore.path };
+      }
       ensureDaemon = () =>
         ensurePersistDaemon({
-          // 仅透传调用方显式构造的 stateStore.path; 源自 FAN_STATE_PATH 环境变量的 store 绝不覆写为显式参数, 交由 daemon.ts 触发 untrusted_env_path 拒止
-          ...(stateStore !== undefined && !isEnvSourcedStateStore(stateStore)
-            ? { statePath: stateStore.path }
-            : {}),
+          ...stateOpt,
           platform: hostPlatform,
           locale,
         });

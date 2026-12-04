@@ -19,8 +19,13 @@ import { createFanController } from './controller.ts';
 import { installPersistDaemon } from './daemon.ts';
 import { FanError, isFanError } from './errors.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
-import { createMacOsFanStateStore, readPersistedState } from './state.ts';
+import {
+  createMacOsFanStateStore,
+  getEnvSourcedStatePath,
+  readPersistedState,
+} from './state.ts';
 import type {
+  FanDaemonIpc,
   FanInfo,
   FanStateStore,
   FanTransport,
@@ -221,5 +226,54 @@ describe('@iyowei/fan 非交互 sudo -n 防挂死回归', () => {
       'EACCES reading state.json',
     );
     expect(writes).toHaveLength(0);
+  });
+});
+
+describe('R10-B03: 守护在线时 untrusted_env_path fail-closed', () => {
+  test('守护在线时遇 untrusted_env_path 必须 fail-closed 抛错且禁止继续调用 IPC 持久化', () => {
+    const envStore = createMacOsFanStateStore({
+      env: { FAN_STATE_PATH: '/private/tmp/evil/state.json' },
+      platform: 'darwin',
+    });
+    expect(getEnvSourcedStatePath(envStore)).toBe(
+      '/private/tmp/evil/state.json',
+    );
+    const fans: FanInfo[] = [
+      {
+        index: 0,
+        minRpm: 1200,
+        maxRpm: 5000,
+        actualRpm: 1200,
+        targetRpm: 1200,
+        mode: 'auto',
+        percent: 0,
+      },
+    ];
+    let ipcMutateCalled = false;
+    const daemonIpc: FanDaemonIpc = {
+      socketPath: '/var/run/com.iyowei.fan.sock',
+      ping: () => true,
+      mutate: () => {
+        ipcMutateCalled = true;
+        return { fans, persisted: null, didPersist: true };
+      },
+      waitReady: () => true,
+    };
+    const fan = createFanController({
+      transport: {
+        readFans: () => fans,
+        applyWrites: () => fans,
+        isMacsFanControlRunning: () => false,
+      },
+      stateStore: envStore,
+      daemonIpc,
+      ensureDaemon: () => {
+        throw new FanError('PERMISSION_DENIED', 'untrusted env override', {
+          details: { reason: 'untrusted_env_path' },
+        });
+      },
+    });
+    expect(() => fan.set({ speed: '50%' })).toThrow('untrusted env override');
+    expect(ipcMutateCalled).toBe(false);
   });
 });

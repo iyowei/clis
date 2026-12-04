@@ -51,6 +51,7 @@ import {
 import {
   handleLangSubcommand,
   isFanCliEntry,
+  resolveDaemonStateOption,
   shouldForceNonInteractive,
 } from './cli-lang.ts';
 import { GITHUB_URL } from './help-catalog.ts';
@@ -378,9 +379,7 @@ export async function runCli(
     env,
     locale,
     nonInteractive: shouldForceNonInteractive(options, env),
-    ...(deps.stateStore !== undefined
-      ? { statePath: deps.stateStore.path }
-      : {}),
+    ...resolveDaemonStateOption(deps.stateStore, env),
     ...(onBeforeElevate !== undefined ? { onBeforeElevate } : {}),
   };
   const persistOps: PersistDaemonOps = deps.persistOps ?? {

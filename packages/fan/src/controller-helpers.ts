@@ -18,12 +18,15 @@ import type {
   PersistedFanEntry,
 } from './types.ts';
 
+type EnsureDaemonFn = () => {
+  action: PersistDaemonAction;
+  migratedFromLegacy?: boolean;
+};
+
 export interface MutationDeps {
   transport: FanTransport;
   stateStore: FanStateStore | undefined;
-  ensureDaemon:
-    | (() => { action: PersistDaemonAction; migratedFromLegacy?: boolean })
-    | undefined;
+  ensureDaemon: EnsureDaemonFn | undefined;
   daemonIpc?: FanDaemonIpc;
   locale?: FanLocale;
 }
@@ -251,9 +254,7 @@ function persistWithRollback(
 }
 
 function syncDaemonSafe(
-  ensureDaemon:
-    | (() => { action: PersistDaemonAction; migratedFromLegacy?: boolean })
-    | undefined,
+  ensureDaemon: EnsureDaemonFn | undefined,
   locale?: FanLocale,
 ): { action: PersistDaemonAction; migratedFromLegacy?: boolean } | undefined {
   if (ensureDaemon === undefined) return undefined;
@@ -264,11 +265,7 @@ function syncDaemonSafe(
   }
 }
 
-function tryPreSyncDaemon(
-  ensureDaemon:
-    | (() => { action: PersistDaemonAction; migratedFromLegacy?: boolean })
-    | undefined,
-): {
+function tryPreSyncDaemon(ensureDaemon: EnsureDaemonFn | undefined): {
   action?: PersistDaemonAction;
   migratedFromLegacy?: boolean;
   error?: unknown;
@@ -281,6 +278,10 @@ function tryPreSyncDaemon(
       migratedFromLegacy: synced.migratedFromLegacy,
     };
   } catch (error) {
+    // 环境变量篡改特权路径必须 fail-closed 立即拒止, 绝不因守护在线而降级为告警并继续 IPC 写入系统默认状态
+    if (isFanError(error) && error.details?.reason === 'untrusted_env_path') {
+      throw error;
+    }
     return { error };
   }
 }

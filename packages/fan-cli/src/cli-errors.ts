@@ -84,7 +84,8 @@ export function resolveFanErrorHint(
 ): string | undefined {
   if (!isFanError(error)) return undefined;
   if (
-    error.code === 'DAEMON_FAILED' ||
+    (error.code === 'DAEMON_FAILED' &&
+      error.details?.reason !== 'daemon_suspended') ||
     error.details?.reason === 'daemon_sync_failed'
   ) {
     return t(

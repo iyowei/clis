@@ -54,6 +54,8 @@ export {
   DEFAULT_FAN_STATE_PATH,
   type MacOsStateStoreDeps,
   createMacOsFanStateStore,
+  getEnvSourcedStatePath,
+  isEnvSourcedStateStore,
   mergePersistedState,
   readPersistedState,
 } from './state.ts';

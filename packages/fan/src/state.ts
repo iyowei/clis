@@ -292,10 +292,29 @@ export interface MacOsStateStoreDeps {
   locale?: FanLocale;
 }
 
-const ENV_SOURCED_STATE_STORES = new WeakSet<FanStateStore>();
+const ENV_SOURCED_STATE_PATHS = new WeakMap<FanStateStore, string>();
+/** 返回环境变量来源状态存储的原始 `FAN_STATE_PATH` 值 (非环境变量来源返回 `undefined`) */
+export const getEnvSourcedStatePath = (
+  store: FanStateStore,
+): string | undefined => ENV_SOURCED_STATE_PATHS.get(store);
 /** 判断状态存储是否源自 `FAN_STATE_PATH` 环境变量 */
 export const isEnvSourcedStateStore = (store: FanStateStore): boolean =>
-  ENV_SOURCED_STATE_STORES.has(store);
+  ENV_SOURCED_STATE_PATHS.has(store);
+
+function untrustedEnvWriteError(
+  statePath: string,
+  locale?: FanLocale,
+): FanError {
+  return new FanError(
+    'PERMISSION_DENIED',
+    loc(
+      locale,
+      `特权写入路径禁止通过环境变量 FAN_STATE_PATH 覆写 (${statePath})`,
+      `Refused untrusted FAN_STATE_PATH environment override in privileged write (${statePath})`,
+    ),
+    { details: { reason: 'untrusted_env_path', path: statePath } },
+  );
+}
 
 /** 创建默认 macOS 状态存储 (读免提权; 写目录受 root 保护时自动经 `/usr/bin/sudo` 调用原生助手原子落盘) */
 export function createMacOsFanStateStore(
@@ -308,10 +327,7 @@ export function createMacOsFanStateStore(
     rawEnvPath !== undefined &&
     rawEnvPath !== '';
   const statePath =
-    deps.statePath ??
-    (rawEnvPath !== undefined && rawEnvPath !== ''
-      ? rawEnvPath
-      : DEFAULT_FAN_STATE_PATH);
+    deps.statePath ?? (statePathFromEnv ? rawEnvPath : DEFAULT_FAN_STATE_PATH);
   const platform = deps.platform ?? process.platform;
   const helperBin = deps.helperBin ?? resolveNativeHelperPath();
   const sudoBin = deps.sudoBin ?? MACOS_SUDO_BIN;
@@ -335,15 +351,7 @@ export function createMacOsFanStateStore(
       const untrustedEnvOverride =
         statePathFromEnv && statePath !== DEFAULT_FAN_STATE_PATH;
       if (untrustedEnvOverride && isRoot) {
-        throw new FanError(
-          'PERMISSION_DENIED',
-          loc(
-            locale,
-            `特权写入路径禁止通过环境变量 FAN_STATE_PATH 覆写 (${statePath})`,
-            `Refused untrusted FAN_STATE_PATH environment override in privileged write (${statePath})`,
-          ),
-          { details: { reason: 'untrusted_env_path', path: statePath } },
-        );
+        throw untrustedEnvWriteError(statePath, locale);
       }
       try {
         assertNoSymlinkPath(statePath, locale);
@@ -351,14 +359,13 @@ export function createMacOsFanStateStore(
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'EACCES' || code === 'EPERM') {
           if (isRoot || untrustedEnvOverride || platform !== 'darwin') {
-            throw new FanError(
-              'PERMISSION_DENIED',
-              loc(
-                locale,
-                `无权检查持久化状态路径: ${statePath}`,
-                `Permission denied inspecting persisted state path: ${statePath}`,
-              ),
-              { cause: error, details: { path: statePath, detail: code } },
+            throw statePermErr(
+              statePath,
+              code,
+              `无权检查持久化状态路径: ${statePath}`,
+              `Permission denied inspecting persisted state path: ${statePath}`,
+              locale,
+              error,
             );
           }
           // 非 root 无法遍历 root 0700 父目录时, 交由后续 sudo fan-helper 以 root 身份执行 ensure_dir_secure 校验
@@ -368,15 +375,7 @@ export function createMacOsFanStateStore(
       }
       const directWritable = canWriteDirectly(statePath, geteuid, existsFn);
       if (untrustedEnvOverride && !directWritable && platform === 'darwin') {
-        throw new FanError(
-          'PERMISSION_DENIED',
-          loc(
-            locale,
-            `特权写入路径禁止通过环境变量 FAN_STATE_PATH 覆写 (${statePath})`,
-            `Refused untrusted FAN_STATE_PATH environment override in privileged write (${statePath})`,
-          ),
-          { details: { reason: 'untrusted_env_path', path: statePath } },
-        );
+        throw untrustedEnvWriteError(statePath, locale);
       }
       if (directWritable || platform !== 'darwin') {
         mkdirSync(dirname(statePath), { recursive: true, mode: 0o755 });
@@ -471,6 +470,6 @@ export function createMacOsFanStateStore(
       }
     },
   };
-  if (statePathFromEnv) ENV_SOURCED_STATE_STORES.add(store);
+  if (statePathFromEnv) ENV_SOURCED_STATE_PATHS.set(store, statePath);
   return store;
 }
