@@ -1,3 +1,15 @@
+# @iyowei/codd [1.5.0](https://github.com/iyowei/clis/compare/@iyowei/codd@1.4.3...@iyowei/codd@1.5.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* 加固 codd 状态目录与凭据文件符号链接防护 ([5702d36](https://github.com/iyowei/clis/commit/5702d369e1d06417b386a05fd3909c7ce3660585))
+
+
+### Features
+
+* codd 与 codd-cli 支持原生双语透传并移除正则回译 ([e0c51a1](https://github.com/iyowei/clis/commit/e0c51a1f6b03c2d54b3806261fd197715ff7cf21))
+
 ## @iyowei/codd [1.4.3](https://github.com/iyowei/clis/compare/@iyowei/codd@1.4.2...@iyowei/codd@1.4.3) (2026-12-03)
 
 
