@@ -35,7 +35,7 @@ function escapeShDoubleQuoted(raw: string): string {
 }
 
 function escapePsSingleQuoted(raw: string): string {
-  return sanitizeSingleLine(raw).replaceAll("'", "''");
+  return sanitizeSingleLine(raw).replace(/['\u2018-\u201B]/g, '$&$&');
 }
 
 /** 构造根 `install.sh` 中各生成块的精确映射 */

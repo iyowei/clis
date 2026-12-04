@@ -658,9 +658,10 @@ http_download_with_status() {
 
   [ -n "$DL_TOOL" ] || die "未找到 curl 或 wget, 无法执行网络下载"
 
+  _url_low=$(printf '%s' "$_url" | tr '[:upper:]' '[:lower:]')
   if [ "$DL_TOOL" = "curl" ]; then
     if [ "${CURL_PROTO_OK:-0}" -eq 1 ]; then
-      case "$_url" in
+      case "$_url_low" in
         https://*)
           _code=$(curl -sS -L --proto '=https' --proto-redir '=https' --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
           ;;
@@ -678,65 +679,119 @@ http_download_with_status() {
     esac
   else
     _hdr_file="${_out}.hdr"
-    case "$_url" in
+    # GNU wget --https-only 仅在递归 -r 模式过滤链接, 不阻断单 URL 30x 降级或跨协议重定向;
+    # 统一禁用自动重定向 (--max-redirect=0) 逐跳核验 Location (最多 5 跳), 严禁 HTTPS 降级或跳转非 HTTP(S) 协议
+    case "$_url_low" in
       https://*)
-        # GNU wget --https-only 仅在递归 -r 模式过滤链接, 不阻断单 URL 30x 降级重定向;
-        # 手动禁用自动重定向 (--max-redirect=0) 逐跳核验 Location 严禁降级至非 https:// (最多 5 跳)
-        _cur="$_url"
-        _hop=0
-        while [ "$_hop" -lt 6 ]; do
-          if wget -q --max-redirect=0 -T "$_max_time" -S --header="Accept: $_accept" -O "$_out" "$_cur" 2>"$_hdr_file"; then
-            printf '200' > "$_status_file"
-            return 0
-          fi
-          _code=$(sed -n 's/^[[:space:]]*HTTP\/[0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' "$_hdr_file" | tail -n 1 || true)
-          case "$_code" in
-            301|302|303|307|308)
-              _loc=$(sed -n 's/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*\(.*\)/\1/p' "$_hdr_file" | tail -n 1 | tr -d '\r' || true)
-              [ -n "$_loc" ] || break
-              case "$_loc" in
-                https://*)
-                  _cur="$_loc"
-                  ;;
-                //*)
-                  _cur="https:${_loc}"
-                  ;;
-                /*)
-                  _origin=$(printf '%s' "$_cur" | sed -n 's|^\(https://[^/]*\).*|\1|p')
-                  [ -n "$_origin" ] || break
-                  _cur="${_origin}${_loc}"
-                  ;;
-                *://*)
-                  printf '拒绝从 HTTPS 降级重定向至非 HTTPS 地址: %s\n' "$_loc" > "${_out}.err"
-                  printf '000' > "$_status_file"
-                  return 1
-                  ;;
-                *)
-                  _base=$(printf '%s' "$_cur" | sed 's|\?.*||; s|/[^/]*$|/|')
-                  _cur="${_base}${_loc}"
-                  ;;
-              esac
-              _hop=$((_hop + 1))
-              ;;
-            *)
-              printf '%s' "${_code:-000}" > "$_status_file"
-              return 1
-              ;;
-          esac
-        done
+        _require_https=1
+        _cur="https://${_url#????????}"
+        ;;
+      http://*)
+        _require_https=0
+        _cur="http://${_url#???????}"
+        ;;
+      *)
         printf '000' > "$_status_file"
         return 1
         ;;
-      *)
-        if wget -q -T "$_max_time" -S --header="Accept: $_accept" -O "$_out" "$_url" 2>"$_hdr_file"; then
-          printf '200' > "$_status_file"
-          return 0
-        fi
-        _code=$(sed -n 's/^[[:space:]]*HTTP\/[0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' "$_hdr_file" | tail -n 1 || true)
-        printf '%s' "${_code:-000}" > "$_status_file"
-        return 1
-        ;;
     esac
+    _hop=0
+    while [ "$_hop" -lt 6 ]; do
+      if wget -q --max-redirect=0 -T "$_max_time" -S --header="Accept: $_accept" -O "$_out" "$_cur" 2>"$_hdr_file"; then
+        printf '200' > "$_status_file"
+        return 0
+      fi
+      _code=$(sed -n 's/^[[:space:]]*HTTP\/[0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' "$_hdr_file" | tail -n 1 || true)
+      case "$_code" in
+        301|302|303|307|308)
+          _loc=$(sed -n 's/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*\(.*\)/\1/p' "$_hdr_file" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//' || true)
+          [ -n "$_loc" ] || break
+          case "$_cur" in
+            https://*) _cur_scheme='https' ;;
+            *) _cur_scheme='http' ;;
+          esac
+          _loc_low=$(printf '%s' "$_loc" | tr '[:upper:]' '[:lower:]')
+          case "$_loc_low" in
+            https://*)
+              _require_https=1
+              _cur="https://${_loc#????????}"
+              ;;
+            http://*)
+              if [ "$_require_https" -eq 1 ]; then
+                printf '拒绝从 HTTPS 降级重定向至非 HTTPS 地址: %s\n' "$_loc" > "${_out}.err"
+                warn "拒绝从 HTTPS 降级重定向至非 HTTPS 地址: $_loc"
+                printf '000' > "$_status_file"
+                return 1
+              fi
+              _cur="http://${_loc#???????}"
+              ;;
+            //*)
+              _cur="${_cur_scheme}:${_loc}"
+              ;;
+            /*)
+              _no_qh="${_cur%%[?#]*}"
+              _rest="${_no_qh#${_cur_scheme}://}"
+              _host="${_rest%%/*}"
+              [ -n "$_host" ] || break
+              _cur="${_cur_scheme}://${_host}${_loc}"
+              ;;
+            \?*)
+              _no_qh="${_cur%%[?#]*}"
+              _cur="${_no_qh}${_loc}"
+              ;;
+            *://*)
+              if [ "$_require_https" -eq 1 ]; then
+                printf '拒绝从 HTTPS 降级重定向至非 HTTPS 地址: %s\n' "$_loc" > "${_out}.err"
+                warn "拒绝从 HTTPS 降级重定向至非 HTTPS 地址: $_loc"
+              else
+                printf '拒绝重定向至非 HTTP(S) 协议地址: %s\n' "$_loc" > "${_out}.err"
+                warn "拒绝重定向至非 HTTP(S) 协议地址: $_loc"
+              fi
+              printf '000' > "$_status_file"
+              return 1
+              ;;
+            *)
+              _first_seg="${_loc_low%%/*}"
+              case "$_first_seg" in
+                *:*)
+                  if [ "$_require_https" -eq 1 ]; then
+                    printf '拒绝从 HTTPS 降级重定向至非 HTTPS 地址: %s\n' "$_loc" > "${_out}.err"
+                    warn "拒绝从 HTTPS 降级重定向至非 HTTPS 地址: $_loc"
+                  else
+                    printf '拒绝重定向至非 HTTP(S) 协议地址: %s\n' "$_loc" > "${_out}.err"
+                    warn "拒绝重定向至非 HTTP(S) 协议地址: $_loc"
+                  fi
+                  printf '000' > "$_status_file"
+                  return 1
+                  ;;
+              esac
+              _no_qh="${_cur%%[?#]*}"
+              _rest="${_no_qh#${_cur_scheme}://}"
+              _host="${_rest%%/*}"
+              [ -n "$_host" ] || break
+              _origin="${_cur_scheme}://${_host}"
+              case "$_rest" in
+                */*)
+                  _path="/${_rest#*/}"
+                  _base="${_origin}${_path%/*}/"
+                  ;;
+                *)
+                  _base="${_origin}/"
+                  ;;
+              esac
+              _cur="${_base}${_loc}"
+              ;;
+          esac
+          _hop=$((_hop + 1))
+          ;;
+        *)
+          printf '%s' "${_code:-000}" > "$_status_file"
+          return 1
+          ;;
+      esac
+    done
+    printf '000' > "$_status_file"
+    return 1
   fi
 }
 
@@ -1544,7 +1599,7 @@ assert_safe_uninstall_paths() {
     die "拒绝以用户家目录本体作为卸载清理目录: $DATA_DIR"
   fi
   case "$_low_bin" in
-    /|/bin|/sbin|/usr|/usr/bin|/usr/sbin|/etc|/var|/system|/library|/applications|/system/*)
+    /|/bin|/sbin|/usr|/usr/bin|/usr/sbin|/etc|/var|/private|/private/etc|/private/var|/system|/library|/applications|/system/*)
       die "拒绝在系统保留目录执行命令入口清理: $BIN_DIR"
       ;;
   esac

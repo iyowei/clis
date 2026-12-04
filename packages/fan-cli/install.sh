@@ -57,7 +57,8 @@ if [ -n "$_prev" ]; then
   exit 1
 fi
 
-case "$INSTALLER_URL" in
+_url_low=$(printf '%s' "$INSTALLER_URL" | tr '[:upper:]' '[:lower:]')
+case "$_url_low" in
   http://*|https://*) ;;
   *)
     printf '错误: 非法的安装脚本 URL (仅支持 http/https): %s\n' "$INSTALLER_URL" >&2
@@ -88,7 +89,7 @@ _hdr="${_tmp}.hdr"
 trap 'rm -f "$_tmp" "$_hdr"' EXIT INT TERM
 if command -v curl >/dev/null 2>&1; then
   _proto="=http,https"
-  case "$INSTALLER_URL" in
+  case "$_url_low" in
     https://*) _proto="=https" ;;
   esac
   if curl --proto "$_proto" --proto-redir "$_proto" --version >/dev/null 2>&1; then
@@ -103,55 +104,103 @@ if command -v curl >/dev/null 2>&1; then
     }
   fi
 elif command -v wget >/dev/null 2>&1; then
-  case "$INSTALLER_URL" in
+  case "$_url_low" in
     https://*)
-      _cur="$INSTALLER_URL"
-      _hop=0
-      _ok=0
-      while [ "$_hop" -lt 6 ]; do
-        if wget -q --max-redirect=0 -T 60 -S -O "$_tmp" "$_cur" 2>"$_hdr"; then
-          _ok=1
-          break
-        fi
-        _code=$(sed -n 's/^[[:space:]]*HTTP\/[0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' "$_hdr" | tail -n 1 || true)
-        case "$_code" in
-          301|302|303|307|308)
-            _loc=$(sed -n 's/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*\(.*\)/\1/p' "$_hdr" | tail -n 1 | tr -d '\r' || true)
-            [ -n "$_loc" ] || break
-            case "$_loc" in
-              https://*) _cur="$_loc" ;;
-              //*) _cur="https:${_loc}" ;;
-              /*)
-                _origin=$(printf '%s' "$_cur" | sed -n 's|^\(https://[^/]*\).*|\1|p')
-                [ -n "$_origin" ] || break
-                _cur="${_origin}${_loc}"
-                ;;
-              *://*)
-                printf '错误: 拒绝从 HTTPS 降级重定向至非 HTTPS 地址 (%s)\n' "$_loc" >&2
-                exit 1
-                ;;
-              *)
-                _base=$(printf '%s' "$_cur" | sed 's|\?.*||; s|/[^/]*$|/|')
-                _cur="${_base}${_loc}"
-                ;;
-            esac
-            _hop=$((_hop + 1))
-            ;;
-          *) break ;;
-        esac
-      done
-      if [ "$_ok" -ne 1 ]; then
-        printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 FAN_INSTALLER_URL 自定义地址\n' "$INSTALLER_URL" >&2
-        exit 1
-      fi
+      _require_https=1
+      _cur="https://${INSTALLER_URL#????????}"
       ;;
     *)
-      wget -q -T 60 -O "$_tmp" "$INSTALLER_URL" || {
-        printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 FAN_INSTALLER_URL 自定义地址\n' "$INSTALLER_URL" >&2
-        exit 1
-      }
+      _require_https=0
+      _cur="http://${INSTALLER_URL#???????}"
       ;;
   esac
+  _hop=0
+  _ok=0
+  while [ "$_hop" -lt 6 ]; do
+    if wget -q --max-redirect=0 -T 60 -S -O "$_tmp" "$_cur" 2>"$_hdr"; then
+      _ok=1
+      break
+    fi
+    _code=$(sed -n 's/^[[:space:]]*HTTP\/[0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' "$_hdr" | tail -n 1 || true)
+    case "$_code" in
+      301|302|303|307|308)
+        _loc=$(sed -n 's/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*\(.*\)/\1/p' "$_hdr" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//' || true)
+        [ -n "$_loc" ] || break
+        case "$_cur" in
+          https://*) _cur_scheme='https' ;;
+          *) _cur_scheme='http' ;;
+        esac
+        _loc_low=$(printf '%s' "$_loc" | tr '[:upper:]' '[:lower:]')
+        case "$_loc_low" in
+          https://*)
+            _require_https=1
+            _cur="https://${_loc#????????}"
+            ;;
+          http://*)
+            if [ "$_require_https" -eq 1 ]; then
+              printf '错误: 拒绝从 HTTPS 降级重定向至非 HTTPS 地址 (%s)\n' "$_loc" >&2
+              exit 1
+            fi
+            _cur="http://${_loc#???????}"
+            ;;
+          //*) _cur="${_cur_scheme}:${_loc}" ;;
+          /*)
+            _no_qh="${_cur%%[?#]*}"
+            _rest="${_no_qh#${_cur_scheme}://}"
+            _host="${_rest%%/*}"
+            [ -n "$_host" ] || break
+            _cur="${_cur_scheme}://${_host}${_loc}"
+            ;;
+          \?*)
+            _no_qh="${_cur%%[?#]*}"
+            _cur="${_no_qh}${_loc}"
+            ;;
+          *://*)
+            if [ "$_require_https" -eq 1 ]; then
+              printf '错误: 拒绝从 HTTPS 降级重定向至非 HTTPS 地址 (%s)\n' "$_loc" >&2
+            else
+              printf '错误: 拒绝重定向至非 HTTP(S) 协议地址 (%s)\n' "$_loc" >&2
+            fi
+            exit 1
+            ;;
+          *)
+            _first_seg="${_loc_low%%/*}"
+            case "$_first_seg" in
+              *:*)
+                if [ "$_require_https" -eq 1 ]; then
+                  printf '错误: 拒绝从 HTTPS 降级重定向至非 HTTPS 地址 (%s)\n' "$_loc" >&2
+                else
+                  printf '错误: 拒绝重定向至非 HTTP(S) 协议地址 (%s)\n' "$_loc" >&2
+                fi
+                exit 1
+                ;;
+            esac
+            _no_qh="${_cur%%[?#]*}"
+            _rest="${_no_qh#${_cur_scheme}://}"
+            _host="${_rest%%/*}"
+            [ -n "$_host" ] || break
+            _origin="${_cur_scheme}://${_host}"
+            case "$_rest" in
+              */*)
+                _path="/${_rest#*/}"
+                _base="${_origin}${_path%/*}/"
+                ;;
+              *)
+                _base="${_origin}/"
+                ;;
+            esac
+            _cur="${_base}${_loc}"
+            ;;
+        esac
+        _hop=$((_hop + 1))
+        ;;
+      *) break ;;
+    esac
+  done
+  if [ "$_ok" -ne 1 ]; then
+    printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 FAN_INSTALLER_URL 自定义地址\n' "$INSTALLER_URL" >&2
+    exit 1
+  fi
 else
   printf '错误: 需要 curl 或 wget 来下载安装器\n' >&2
   exit 1
