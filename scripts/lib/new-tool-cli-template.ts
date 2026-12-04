@@ -277,6 +277,8 @@ function normalizeFsPath(p: string): string {
   } catch {
     // realpath 不可用时退回规范绝对路径
   }
+  if (/^\\\\\\\\\\?\\\\unc\\\\/i.test(abs)) abs = \`\\\\\\\\\${abs.slice(8)}\`;
+  else if (abs.startsWith('\\\\\\\\?\\\\')) abs = abs.slice(4);
   return process.platform === 'win32' ? abs.toLowerCase() : abs;
 }
 

@@ -179,6 +179,14 @@ describe('ci-remote 跨主机真机预演纯逻辑单测', () => {
       'C:/tmp/a” & id',
       'C:\\tmp\\evil\\',
       '  -evil-flag',
+      '.',
+      './',
+      '/.',
+      'C:/.',
+      'C:.',
+      'C:rel',
+      '//server/share',
+      'C:/tmp/[a-z]*',
     ]) {
       expect(
         () => parseRemoteArgs(['--host', 'win', '--remote-dir', badDir], {}),

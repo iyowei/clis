@@ -21,6 +21,7 @@ if defined IS_BUN if not exist "%BUNFIG%" echo codd: missing bin/bunfig.toml 1>&
 if defined IS_BUN if not exist "%BUNFIG%" exit /b 1
 
 rem Bun 恒定剥离脚本名后的首个 --, 无条件补垫一个 -- 可免检 %~1 (杜绝含内部双引号首参数触发 cmd.exe 引号奇偶反转注入)。
+set "CLIS_ENTRY_ARGV1=%~f0"
 if defined IS_BUN "%RUNNER%" "--config=%BUNFIG%" --no-env-file "%ENTRY%" -- %*
 if not defined IS_BUN "%RUNNER%" "%ENTRY%" %*
 exit /b %errorlevel%

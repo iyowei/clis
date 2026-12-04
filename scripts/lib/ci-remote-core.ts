@@ -79,7 +79,7 @@ const FIXED_MODES = new Set<string>([
 
 const SAFE_SSH_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._@:[\]-]*$/;
 const SAFE_ONLY_STEP_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]*$/;
-const UNSAFE_REMOTE_DIR_RE = /[\0\r\n"&|<>%^!`$';()\u2018-\u201E]/;
+const UNSAFE_REMOTE_DIR_RE = /[\0\r\n"&|<>%^!`$';()*?[\]\u2018-\u201E]/;
 
 function assertSafeRemoteDir(rawDir: string): string {
   const trimmed = rawDir.trim();
@@ -92,13 +92,13 @@ function assertSafeRemoteDir(rawDir: string): string {
     throw new Error(`--remote-dir 含非法 Shell 元字符或控制字符: ${rawDir}`);
   }
   const norm = trimmed.replaceAll('\\', '/').replace(/\/+$/, '');
-  if (
-    norm === '' ||
-    norm === '/' ||
-    /^[A-Za-z]:$/.test(norm) ||
-    norm.split('/').includes('..')
-  ) {
-    throw new Error(`--remote-dir 禁止为根目录或含 .. 穿越段: ${rawDir}`);
+  const isAllowedAbs =
+    (norm.startsWith('/') && !norm.startsWith('//') && norm !== '/') ||
+    /^[A-Za-z]:\/.+/.test(norm);
+  if (!isAllowedAbs || norm.split('/').some((s) => s === '.' || s === '..')) {
+    throw new Error(
+      `--remote-dir 必须为非根、非 UNC 绝对路径且不含 . / .. 段: ${rawDir}`,
+    );
   }
   return trimmed;
 }
