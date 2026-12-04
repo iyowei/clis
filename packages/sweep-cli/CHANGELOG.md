@@ -1,3 +1,10 @@
+## @iyowei/sweep-cli [1.3.1](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.3.0...@iyowei/sweep-cli@1.3.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* 补齐 sweep-cli 帮助目录中用户取消退出码 130 说明 ([44ca97b](https://github.com/iyowei/clis/commit/44ca97b5ca9a639175bd4350c6f3f3af6ab19e29))
+
 # @iyowei/sweep-cli [1.3.0](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.2.2...@iyowei/sweep-cli@1.3.0) (2026-12-04)
 
 
