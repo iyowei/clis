@@ -171,9 +171,37 @@ const formatSshCommand = (parsedSsh: ParsedSshTarget): string =>
     ? parsedSsh.normalized
     : `ssh ${parsedSsh.target}`;
 
-/** 对 POSIX 路径参数加引号; 若以 ~/ 开头则保持裸写以便远程 shell 正常展开家目录 */
-const formatPosixDirArg = (dirPath: string): string =>
-  dirPath.startsWith('~/') ? dirPath : `"${dirPath}"`;
+const SAFE_BARE_TILDE_REST_RE = /^[A-Za-z0-9._/@+-]+$/;
+
+const escapePosixDoubleQuoted = (str: string): string =>
+  str
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('$', '\\$')
+    .replaceAll('`', '\\`');
+
+const escapePosixSingleQuoted = (cmd: string): string =>
+  `'${cmd.replaceAll("'", "'\\''")}'`;
+
+const escapeWinDoubleQuoted = (str: string): string =>
+  str.replaceAll('"', '\\"');
+
+/**
+ * 对 POSIX 路径参数安全加引号:
+ * - 以 `~/` 开头且后续仅含安全路径字符时保持裸写以保留家目录展开;
+ * - 以 `~/` 开头但含空格或 `$` / `` ` `` / `"` / `\` 等字符时使用 `~/"..."` 并转义双引号内元字符;
+ * - 其余路径统一双引号包裹并转义 `\`、`"`、`$`、`` ` ``。
+ */
+export const formatPosixDirArg = (dirPath: string): string => {
+  if (dirPath.startsWith('~/')) {
+    const rest = dirPath.slice(2);
+    if (rest.length > 0 && SAFE_BARE_TILDE_REST_RE.test(rest)) {
+      return dirPath;
+    }
+    return `~/"${escapePosixDoubleQuoted(rest)}"`;
+  }
+  return `"${escapePosixDoubleQuoted(dirPath)}"`;
+};
 
 export const formatUploadNextStep = (opts: {
   nodeName: string;
@@ -199,33 +227,37 @@ export const formatUploadNextStep = (opts: {
       scpFlags.push(`-P ${parsedSsh.port}`);
     }
     if (parsedSsh?.identityFile) {
-      scpFlags.push(`-i "${parsedSsh.identityFile}"`);
+      scpFlags.push(`-i "${escapeWinDoubleQuoted(parsedSsh.identityFile)}"`);
     }
     const optStr = scpFlags.length > 0 ? `${scpFlags.join(' ')} ` : '';
+    const winBundleArg = `"${escapeWinDoubleQuoted(bundleDir)}"`;
+    const winRemoteDir = escapeWinDoubleQuoted(remoteStackDir);
+    const remoteMkdirArg = formatPosixDirArg(remoteStackDir);
     if (parsedSsh) {
       const sshCmd = formatSshCommand(parsedSsh);
       return loc(
         locale,
-        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteStackDir} && scp -r ${optStr}"${bundleDir}" "${parsedSsh.target}:${remoteStackDir}" (Windows 提示: 如在 Git Bash/WSL 中执行可改用 rsync)`,
-        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteStackDir} && scp -r ${optStr}"${bundleDir}" "${parsedSsh.target}:${remoteStackDir}" (Windows tip: use rsync in Git Bash/WSL)`,
+        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteMkdirArg} && scp -r ${optStr}${winBundleArg} "${parsedSsh.target}:${winRemoteDir}" (Windows 提示: 如在 Git Bash/WSL 中执行可改用 rsync)`,
+        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteMkdirArg} && scp -r ${optStr}${winBundleArg} "${parsedSsh.target}:${winRemoteDir}" (Windows tip: use rsync in Git Bash/WSL)`,
       );
     }
     return loc(
       locale,
-      `[${nodeName}/${rsRole}] scp -r ${optStr}"${bundleDir}" "<user@host>:${remoteStackDir}" (Windows 提示: 请先在目标机创建父目录, 如在 Git Bash/WSL 中执行可改用 rsync)`,
-      `[${nodeName}/${rsRole}] scp -r ${optStr}"${bundleDir}" "<user@host>:${remoteStackDir}" (Windows tip: create the parent directory on the target host first, or use rsync in Git Bash/WSL)`,
+      `[${nodeName}/${rsRole}] scp -r ${optStr}${winBundleArg} "<user@host>:${winRemoteDir}" (Windows 提示: 请先在目标机创建父目录, 如在 Git Bash/WSL 中执行可改用 rsync)`,
+      `[${nodeName}/${rsRole}] scp -r ${optStr}${winBundleArg} "<user@host>:${winRemoteDir}" (Windows tip: create the parent directory on the target host first, or use rsync in Git Bash/WSL)`,
     );
   }
 
   const dirArg = formatPosixDirArg(remoteStackDir);
+  const bundleSrcArg = `"${escapePosixDoubleQuoted(`${bundleDir}/`)}"`;
   if (parsedSsh) {
     const sshCmd = formatSshCommand(parsedSsh);
-    return `[${nodeName}/${rsRole}] ${sshCmd} 'mkdir -p ${dirArg}' && rsync -av ${parsedSsh.rsyncRshFlag}"${bundleDir}/" "${parsedSsh.target}:${remoteStackDir}/"`;
+    const remoteMkdir = escapePosixSingleQuoted(`mkdir -p ${dirArg}`);
+    const remoteDstArg = `"${escapePosixDoubleQuoted(`${parsedSsh.target}:${remoteStackDir}/`)}"`;
+    return `[${nodeName}/${rsRole}] ${sshCmd} ${remoteMkdir} && rsync -av ${parsedSsh.rsyncRshFlag}${bundleSrcArg} ${remoteDstArg}`;
   }
-  const localDstArg = remoteStackDir.startsWith('~/')
-    ? `${remoteStackDir}/`
-    : `"${remoteStackDir}/"`;
-  return `[${nodeName}/${rsRole}] mkdir -p ${dirArg} && rsync -av "${bundleDir}/" ${localDstArg}`;
+  const localDstArg = formatPosixDirArg(`${remoteStackDir}/`);
+  return `[${nodeName}/${rsRole}] mkdir -p ${dirArg} && rsync -av ${bundleSrcArg} ${localDstArg}`;
 };
 
 export const formatSinglePostUploadSteps = (opts: {
@@ -240,11 +272,14 @@ export const formatSinglePostUploadSteps = (opts: {
   const steps: string[] = [];
   if (parsedSsh) {
     const sshCmd = formatSshCommand(parsedSsh);
+    const remoteCmd = escapePosixSingleQuoted(
+      `cd ${dirArg} && make up && make status`,
+    );
     steps.push(
       loc(
         locale,
-        `[启动与验证] ${sshCmd} 'cd ${dirArg} && make up && make status' (可选: 首次部署前执行 make tune-host 完成内核调优)`,
-        `[Start & Verify] ${sshCmd} 'cd ${dirArg} && make up && make status' (optional: run make tune-host before first deploy for kernel tuning)`,
+        `[启动与验证] ${sshCmd} ${remoteCmd} (可选: 首次部署前执行 make tune-host 完成内核调优)`,
+        `[Start & Verify] ${sshCmd} ${remoteCmd} (optional: run make tune-host before first deploy for kernel tuning)`,
       ),
     );
   } else {

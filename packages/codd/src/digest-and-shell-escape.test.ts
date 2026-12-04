@@ -2,6 +2,8 @@
  * 镜像 `@sha256:` 摘要钉死与上传指引 POSIX Shell 转义加固专项回归测试:
  * 1) `imageTag` / `bunImage` 正反例校验 (含标准 tag、`tag@sha256:<64hex>`、`sha256:<64hex>`、`@sha256:<64hex>`),
  *    验证 Podman compose + `.env` / Makefile 与 Helm 均拼出合法镜像坐标且无 `mongo:@sha256:` 畸形拼接;
+ * 2) `formatPosixDirArg` / `formatUploadNextStep` / `formatSinglePostUploadSteps` 路径转义加固,
+ *    验证含 `$HOME` / `` `id` `` / `"` / `\` / `'` 及 `~/` 路径在真实 `/bin/sh` 中零展开零注入。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
@@ -11,6 +13,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  formatPosixDirArg,
+  formatSinglePostUploadSteps,
+  formatUploadNextStep,
+} from './emit-podman-helpers.ts';
 import {
   ConfigError,
   type DeployManifest,
@@ -235,6 +242,108 @@ describe('镜像 @sha256: 摘要钉死校验与拼接', () => {
         expect(tpl.stdout).not.toContain('mongo:@sha256:');
         expect(tpl.stdout).not.toContain('mongo:sha256:');
       }
+    }
+  }, 30_000);
+});
+
+describe('emit-podman-helpers 上传与启动指引 POSIX Shell 转义加固', () => {
+  test('formatPosixDirArg / formatUploadNextStep / formatSinglePostUploadSteps 严格转义 $、`、"、\\ 与单引号并保留 ~/ 展开', () => {
+    expect(formatPosixDirArg('~/srv/stacks/mongo-app-abc')).toBe(
+      '~/srv/stacks/mongo-app-abc',
+    );
+    expect(formatPosixDirArg('/opt/stacks/mongo-app-abc')).toBe(
+      '"/opt/stacks/mongo-app-abc"',
+    );
+    expect(formatPosixDirArg('/tmp/$HOME/`id`/"q"\\bs')).toBe(
+      '"/tmp/\\$HOME/\\`id\\`/\\"q\\"\\\\bs"',
+    );
+    expect(formatPosixDirArg('~/srv/$HOME/`id`/"q"')).toBe(
+      '~/"srv/\\$HOME/\\`id\\`/\\"q\\""',
+    );
+
+    const dangerousBundle = '/work/$HOME/`id`/"quoted"\\dir/mongo-app-abc';
+    const dangerousRemote = '/srv/$HOME/`id`/"remote"\'s/mongo-app-abc';
+    const ssh = {
+      target: 'ops@10.0.0.2',
+      normalized: 'ops@10.0.0.2',
+      rsyncRshFlag: '',
+    };
+
+    const sshUpload = formatUploadNextStep({
+      nodeName: 'main',
+      rsRole: 'primary',
+      bundleDir: dangerousBundle,
+      remoteStackDir: dangerousRemote,
+      parsedSsh: ssh,
+      platform: 'linux',
+      locale: 'en',
+    });
+    expect(sshUpload).toContain('\\$HOME');
+    expect(sshUpload).toContain('\\`id\\`');
+    expect(sshUpload).toContain('\\"quoted\\"');
+    expect(sshUpload).toContain("'\\''");
+
+    const localUpload = formatUploadNextStep({
+      nodeName: 'main',
+      rsRole: 'primary',
+      bundleDir: dangerousBundle,
+      remoteStackDir: '~/srv/$HOME/`id`/"q"',
+      parsedSsh: null,
+      platform: 'darwin',
+      locale: 'en',
+    });
+    expect(localUpload).toContain('~/"srv/\\$HOME/\\`id\\`/\\"q\\""');
+    expect(localUpload).toContain('\\$HOME/\\`id\\`/\\"quoted\\"\\\\dir/');
+
+    const postSteps = formatSinglePostUploadSteps({
+      remoteStackDir: dangerousRemote,
+      parsedSsh: ssh,
+      os: 'macos',
+      fingerprint: 'a1b2c3d4e5f6',
+      locale: 'en',
+    });
+    expect(postSteps[0]).toContain('\\$HOME');
+    expect(postSteps[0]).toContain('\\`id\\`');
+    expect(postSteps[0]).toContain("'\\''");
+    expect(postSteps[1]).toContain('\\$HOME');
+    expect(postSteps[1]).toContain('\\`id\\`');
+
+    if (process.platform !== 'win32') {
+      const fakeHome = '/tmp/codd-fake-home';
+      const shEnv = {
+        ...process.env,
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+      };
+      const evalArg = (argExpr: string): string => {
+        const r = spawnSync('sh', ['-c', `printf '%s' ${argExpr}`], {
+          encoding: 'utf8',
+          env: shEnv,
+          timeout: 20_000,
+        });
+        expect(r.status, r.stderr).toBe(0);
+        return r.stdout;
+      };
+
+      expect(evalArg(formatPosixDirArg('/tmp/$HOME/`id`/"q"\\bs'))).toBe(
+        '/tmp/$HOME/`id`/"q"\\bs',
+      );
+      expect(evalArg(formatPosixDirArg('~/srv/stacks/mongo-app-abc'))).toBe(
+        `${fakeHome}/srv/stacks/mongo-app-abc`,
+      );
+      expect(evalArg(formatPosixDirArg('~/srv/$HOME/`id`/"q"'))).toBe(
+        `${fakeHome}/srv/$HOME/\`id\`/"q"`,
+      );
+
+      // 端到端检验 ssh 单引号远程命令经本地 sh 解析后再交由远端 sh 解析仍完全按字面量传递
+      const sshCmdMatch = /ssh ops@10\.0\.0\.2 ('[\s\S]*?') && rsync/.exec(
+        sshUpload,
+      );
+      expect(sshCmdMatch).not.toBeNull();
+      const localUnpacked = evalArg(sshCmdMatch![1]!);
+      expect(localUnpacked.startsWith('mkdir -p ')).toBe(true);
+      const remoteDirArg = localUnpacked.slice('mkdir -p '.length);
+      expect(evalArg(remoteDirArg)).toBe(dangerousRemote);
     }
   }, 30_000);
 });
