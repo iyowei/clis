@@ -23,6 +23,13 @@ import { GITHUB_URL } from './help-catalog.ts';
 import { hintNoteLine, okNoteLine, warnNoteLine } from './render-primitives.ts';
 import { renderPersistStatus } from './render.ts';
 
+export interface PostUpdateDaemonSyncOutcome {
+  attempted: boolean;
+  ok: boolean;
+  action?: PersistDaemonSyncResult['action'];
+  warning?: string;
+}
+
 export interface PostUpdateDaemonSyncInput {
   exitCode: number;
   updateArgs: readonly string[];
@@ -36,6 +43,7 @@ export interface PostUpdateDaemonSyncInput {
   ensureInProcess: () => PersistDaemonSyncResult;
   preferInProcess: boolean;
   customSync?: () => PersistDaemonSyncResult;
+  spawnSyncFn?: typeof spawnSync;
 }
 
 export function isReadOnlyUpdateArgs(args: readonly string[]): boolean {
@@ -87,12 +95,14 @@ export function resolveInstalledFanBin(
 function invokeFreshBinarySync(
   env: Record<string, string | undefined>,
   entryHint?: string,
+  options: { nonInteractive?: boolean; spawnSyncFn?: typeof spawnSync } = {},
 ): { ok: true; action: PersistDaemonSyncResult['action'] } | { ok: false } {
   const fanBin = resolveInstalledFanBin(env, entryHint);
   if (fanBin === null) return { ok: false };
-  const res = spawnSync(fanBin, ['persist', 'sync', '--json'], {
+  const runner = options.spawnSyncFn ?? spawnSync;
+  const res = runner(fanBin, ['persist', 'sync', '--json'], {
     encoding: 'utf8',
-    stdio: ['inherit', 'pipe', 'pipe'],
+    stdio: [options.nonInteractive ? 'ignore' : 'inherit', 'pipe', 'pipe'],
     timeout: 60_000,
     env: env as NodeJS.ProcessEnv,
   });
@@ -117,22 +127,22 @@ function invokeFreshBinarySync(
 /** 升级成功后按需自动同步后台守护进程 (零噪声、非致命、永不覆盖已成功的升级退出码) */
 export function syncInstalledDaemonAfterUpdate(
   input: PostUpdateDaemonSyncInput,
-): void {
+): PostUpdateDaemonSyncOutcome {
   if (
     input.exitCode !== 0 ||
     input.hostPlatform !== 'darwin' ||
     isReadOnlyUpdateArgs(input.updateArgs)
   ) {
-    return;
+    return { attempted: false, ok: true };
   }
 
   let installed = false;
   try {
     installed = input.getStatus().installed;
   } catch {
-    return;
+    return { attempted: false, ok: true };
   }
-  if (!installed) return;
+  if (!installed) return { attempted: false, ok: true };
 
   let outcome:
     { ok: true; action: PersistDaemonSyncResult['action'] } | { ok: false };
@@ -143,13 +153,26 @@ export function syncInstalledDaemonAfterUpdate(
       outcome = { ok: true, action: input.ensureInProcess().action };
     } else {
       const entryHint = input.env.CLIS_ENTRY_ARGV1 ?? process.argv[1];
-      outcome = invokeFreshBinarySync(input.env, entryHint);
+      outcome = invokeFreshBinarySync(input.env, entryHint, {
+        nonInteractive: input.jsonMode,
+        spawnSyncFn: input.spawnSyncFn,
+      });
     }
   } catch {
     outcome = { ok: false };
   }
 
-  if (input.jsonMode) return;
+  const syncFailedWarning = t(
+    input.locale,
+    '已安装后台守护 (com.iyowei.fan) 暂未完成同步, 请运行 fan persist sync 对齐',
+    "Installed background daemon (com.iyowei.fan) could not sync non-interactively; run 'fan persist sync' to align",
+  );
+
+  if (input.jsonMode) {
+    return outcome.ok
+      ? { attempted: true, ok: true, action: outcome.action }
+      : { attempted: true, ok: false, warning: syncFailedWarning };
+  }
 
   if (!outcome.ok) {
     input.out(
@@ -172,7 +195,7 @@ export function syncInstalledDaemonAfterUpdate(
         ),
       ].join('\n'),
     );
-    return;
+    return { attempted: true, ok: false, warning: syncFailedWarning };
   }
 
   if (outcome.action === 'updated' || outcome.action === 'installed') {
@@ -187,6 +210,43 @@ export function syncInstalledDaemonAfterUpdate(
       ),
     );
   }
+  return { attempted: true, ok: true, action: outcome.action };
+}
+
+function mergeDaemonSyncIntoJson(
+  capturedLines: readonly string[],
+  syncOutcome: PostUpdateDaemonSyncOutcome,
+): string[] {
+  if (!syncOutcome.attempted || capturedLines.length === 0) {
+    return [...capturedLines];
+  }
+  const joined = capturedLines.join('\n').trim();
+  try {
+    const parsed: unknown = JSON.parse(joined);
+    if (
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+    ) {
+      const merged: Record<string, unknown> = {
+        ...(parsed as Record<string, unknown>),
+        daemonSync: {
+          attempted: syncOutcome.attempted,
+          ok: syncOutcome.ok,
+          ...(syncOutcome.action !== undefined
+            ? { action: syncOutcome.action }
+            : {}),
+          ...(syncOutcome.warning !== undefined
+            ? { warning: syncOutcome.warning }
+            : {}),
+        },
+      };
+      return [JSON.stringify(merged, null, 2)];
+    }
+  } catch {
+    // 非单个 JSON 对象时保持原样输出
+  }
+  return [...capturedLines];
 }
 
 /** 统一编排 `fan update` 与升级后的后台守护按需同步 */
@@ -208,8 +268,22 @@ export async function handleUpdateSubcommand(input: {
   ensureInProcess: () => PersistDaemonSyncResult;
   preferInProcess: boolean;
   customSync?: () => PersistDaemonSyncResult;
+  spawnSyncFn?: typeof spawnSync;
 }): Promise<number> {
   const selfUpdater = input.runSelfUpdateFn ?? runSelfUpdate;
+  const capturedOut: string[] = [];
+  const shouldCaptureJson = input.jsonMode;
+  let updaterIo:
+    { out: (line: string) => void; err: (line: string) => void } | undefined;
+  if (shouldCaptureJson) {
+    updaterIo = {
+      out: (line: string) => capturedOut.push(line),
+      err: input.err,
+    };
+  } else if (input.hasCustomIo) {
+    updaterIo = { out: input.out, err: input.err };
+  }
+
   const code = await selfUpdater({
     binName: 'fan',
     toolName: 'fan',
@@ -218,7 +292,7 @@ export async function handleUpdateSubcommand(input: {
     entryMetaUrl: input.entryMetaUrl,
     argv: input.updateArgs,
     json: input.jsonMode,
-    ...(input.hasCustomIo ? { io: { out: input.out, err: input.err } } : {}),
+    ...(updaterIo !== undefined ? { io: updaterIo } : {}),
     color: { stdout: input.stdoutColor, stderr: input.stderrColor },
     deps: {
       env: input.env as NodeJS.ProcessEnv,
@@ -226,7 +300,7 @@ export async function handleUpdateSubcommand(input: {
       platform: input.hostPlatform,
     },
   });
-  syncInstalledDaemonAfterUpdate({
+  const syncOutcome = syncInstalledDaemonAfterUpdate({
     exitCode: code,
     updateArgs: input.updateArgs,
     jsonMode: input.jsonMode,
@@ -239,7 +313,13 @@ export async function handleUpdateSubcommand(input: {
     ensureInProcess: input.ensureInProcess,
     preferInProcess: input.preferInProcess,
     customSync: input.customSync,
+    spawnSyncFn: input.spawnSyncFn,
   });
+  if (shouldCaptureJson) {
+    for (const line of mergeDaemonSyncIntoJson(capturedOut, syncOutcome)) {
+      input.out(line);
+    }
+  }
   return code;
 }
 
