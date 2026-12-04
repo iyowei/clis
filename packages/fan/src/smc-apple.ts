@@ -29,6 +29,8 @@ export interface AppleSmcDeps {
   spawnSyncFn?: typeof spawnSync;
   readTimeoutMs?: number;
   writeTimeoutMs?: number;
+  /** 非交互模式 (如 `--json`): 向 `/usr/bin/sudo` 传入 `-n` 并启用超时, 禁止打开 `/dev/tty` 阻塞 */
+  nonInteractive?: boolean;
   locale?: FanLocale;
 }
 
@@ -42,6 +44,7 @@ interface ResolvedAppleSmcDeps {
   spawnSyncFn: typeof spawnSync;
   readTimeoutMs: number;
   writeTimeoutMs: number;
+  nonInteractive: boolean;
   locale: FanLocale | undefined;
 }
 
@@ -162,17 +165,27 @@ function runSmcPayload(
     );
   }
 
+  const nonInteractive = deps.nonInteractive;
   const command = needsSudo ? deps.sudoBin : deps.helperBin;
-  const args = needsSudo
-    ? [deps.helperBin, 'smc', serialized]
-    : ['smc', serialized];
+  let args: string[];
+  if (!needsSudo) {
+    args = ['smc', serialized];
+  } else if (nonInteractive) {
+    args = ['-n', deps.helperBin, 'smc', serialized];
+  } else {
+    args = [deps.helperBin, 'smc', serialized];
+  }
 
   const timeoutMs = elevate ? deps.writeTimeoutMs : deps.readTimeoutMs;
   const result = deps.spawnSyncFn(command, args, {
     encoding: 'utf8',
-    stdio: [needsSudo ? 'inherit' : 'ignore', 'pipe', 'pipe'],
-    // 需交互输入 sudo 密码时不可加短超时, 其余非交互路径均限制超时防挂死
-    ...(needsSudo ? {} : { timeout: timeoutMs }),
+    stdio: [
+      needsSudo && !nonInteractive ? 'inherit' : 'ignore',
+      'pipe',
+      'pipe',
+    ],
+    // 需交互输入 sudo 密码时不可加短超时, 非交互 (`--json`) 与非 sudo 路径一律限制超时防挂死
+    ...(needsSudo && !nonInteractive ? {} : { timeout: timeoutMs }),
   });
 
   if (result.error !== undefined) {
@@ -275,6 +288,7 @@ export function createAppleSmcTransport(
     spawnSyncFn: overrides.spawnSyncFn ?? spawnSync,
     readTimeoutMs: overrides.readTimeoutMs ?? 10_000,
     writeTimeoutMs: overrides.writeTimeoutMs ?? 30_000,
+    nonInteractive: overrides.nonInteractive === true,
     locale: overrides.locale,
   };
   let lastHotspotTempC: number | undefined;

@@ -180,10 +180,11 @@ async function runControllerFlow(ctx: {
   const isDarwinHost = hostPlatform === 'darwin';
   const useDefaultDarwin = deps.transport === undefined && isDarwinHost;
   const shouldManageDaemon = deps.persistOps !== undefined || useDefaultDarwin;
-  const darwinDeps = { platform: hostPlatform, env, locale };
+  const nonInteractive = options.json;
+  const darwinDeps = { platform: hostPlatform, env, locale, nonInteractive };
   const resolvedTransport =
     deps.transport ??
-    createAppleSmcTransport({ platform: hostPlatform, locale });
+    createAppleSmcTransport({ platform: hostPlatform, locale, nonInteractive });
   const resolvedStateStore =
     deps.stateStore ??
     (useDefaultDarwin ? createMacOsFanStateStore(darwinDeps) : undefined);
@@ -372,6 +373,7 @@ export async function runCli(
     platform: hostPlatform,
     env,
     locale,
+    nonInteractive: options.json,
     ...(deps.stateStore !== undefined
       ? { statePath: deps.stateStore.path }
       : {}),

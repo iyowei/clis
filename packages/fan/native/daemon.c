@@ -153,23 +153,6 @@ static void release_manual_fans_to_auto(const char *reason) {
 }
 
 static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
-  int64_t mns = 0;
-  bool has_mns = stat_mtime_ns(ctx->state_path, &mns);
-  fan_persisted_state_t cfg;
-  bool exists = false;
-  char em[256] = {0};
-  if (!read_and_validate_state(ctx->state_path, &cfg, &exists, NULL, 0, em, sizeof(em))) {
-    fan_log("%s: failed to read %s: %s", reason, ctx->state_path, em);
-    return;
-  }
-  ctx->thermal.has_mtime = has_mns;
-  ctx->thermal.mtime_ns = mns;
-  ctx->thermal.has_cfg = exists;
-  ctx->thermal.cfg = cfg;
-  thermal_state_reset_runtime(&ctx->thermal);
-  if (!exists) return;
-
-  bool has_floor = state_has_any_floor(&cfg);
   for (int attempt = 0; attempt < 10; attempt++) {
     if (atomic_load(&g_shutdown_flag)) return;
     pthread_mutex_lock(&ctx->smc_lock);
@@ -178,10 +161,31 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
       char abort_reason[128];
       snprintf(abort_reason, sizeof(abort_reason), "%s-abort", reason);
       fan_log("%s: aborted restore because system entered sleep/clamshell", reason);
+      thermal_state_reset_runtime(&ctx->thermal);
       release_manual_fans_to_auto(abort_reason);
       pthread_mutex_unlock(&ctx->smc_lock);
       return;
     }
+    int64_t mns = 0;
+    bool has_mns = stat_mtime_ns(ctx->state_path, &mns);
+    fan_persisted_state_t cfg;
+    bool exists = false;
+    char em[256] = {0};
+    if (!read_and_validate_state(ctx->state_path, &cfg, &exists, NULL, 0, em, sizeof(em))) {
+      pthread_mutex_unlock(&ctx->smc_lock);
+      fan_log("%s: failed to read %s: %s", reason, ctx->state_path, em);
+      return;
+    }
+    ctx->thermal.has_mtime = has_mns;
+    ctx->thermal.mtime_ns = mns;
+    ctx->thermal.has_cfg = exists;
+    ctx->thermal.cfg = cfg;
+    thermal_state_reset_runtime(&ctx->thermal);
+    if (!exists) {
+      pthread_mutex_unlock(&ctx->smc_lock);
+      return;
+    }
+    bool has_floor = state_has_any_floor(&cfg);
     io_connect_t conn = 0;
     char err[256] = {0};
     if (smc_open(&conn, err, sizeof(err)) != 0) {
@@ -285,11 +289,11 @@ static void daemon_reconcile(daemon_ctx_t *ctx, const char *trigger, bool force_
   bool want_suspend = should_suspend_fans(ctx->pm_svc, sleeping, ctx->dark_wake, &reason);
   if (want_suspend && !ctx->suspended) {
     ctx->suspended = true;
-    thermal_state_reset_runtime(&ctx->thermal);
     char tag[128];
     snprintf(tag, sizeof(tag), "%s:%s", trigger, reason);
     if (sleeping) {
       if (lock_smc_bounded(&ctx->smc_lock, 1.5)) {
+        thermal_state_reset_runtime(&ctx->thermal);
         release_manual_fans_to_auto(tag);
         pthread_mutex_unlock(&ctx->smc_lock);
       } else {
@@ -297,6 +301,7 @@ static void daemon_reconcile(daemon_ctx_t *ctx, const char *trigger, bool force_
       }
     } else {
       pthread_mutex_lock(&ctx->smc_lock);
+      thermal_state_reset_runtime(&ctx->thermal);
       release_manual_fans_to_auto(tag);
       pthread_mutex_unlock(&ctx->smc_lock);
     }
@@ -304,10 +309,10 @@ static void daemon_reconcile(daemon_ctx_t *ctx, const char *trigger, bool force_
     ctx->suspended = false;
     apply_saved_state(ctx, trigger);
   } else if (want_suspend && force_check_on_wake) {
-    thermal_state_reset_runtime(&ctx->thermal);
     char tag[128];
     snprintf(tag, sizeof(tag), "%s:%s", trigger, reason);
     pthread_mutex_lock(&ctx->smc_lock);
+    thermal_state_reset_runtime(&ctx->thermal);
     release_manual_fans_to_auto(tag);
     pthread_mutex_unlock(&ctx->smc_lock);
   }
@@ -494,8 +499,8 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
   else
     snprintf(sreason, sizeof(sreason), "shutdown");
   ctx.suspended = true;
-  thermal_state_reset_runtime(&ctx.thermal);
   pthread_mutex_lock(&ctx.smc_lock);
+  thermal_state_reset_runtime(&ctx.thermal);
   release_manual_fans_to_auto(sreason);
   pthread_mutex_unlock(&ctx.smc_lock);
 
@@ -576,13 +581,17 @@ void fan_test_daemon_powered_on(fan_test_daemon_handle_t *h) {
 
 void fan_test_daemon_thermal_tick(fan_test_daemon_handle_t *h) {
   if (atomic_load(&h->ctx.system_sleeping) || h->ctx.suspended) return;
+  pthread_mutex_lock(&h->ctx.smc_lock);
   run_thermal_floor_tick(&h->ctx.thermal, h->ctx.state_path);
+  pthread_mutex_unlock(&h->ctx.smc_lock);
 }
 
 void fan_test_daemon_shutdown(fan_test_daemon_handle_t *h, const char *reason) {
   h->ctx.suspended = true;
+  pthread_mutex_lock(&h->ctx.smc_lock);
   thermal_state_reset_runtime(&h->ctx.thermal);
   release_manual_fans_to_auto(reason);
+  pthread_mutex_unlock(&h->ctx.smc_lock);
 }
 
 bool fan_test_daemon_is_dark_wake(const fan_test_daemon_handle_t *h) {

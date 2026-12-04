@@ -60,17 +60,20 @@ export interface DaemonPaths {
   onBeforeElevate?: (reason: DaemonSyncReason) => void;
   statusTimeoutMs?: number;
   writeTimeoutMs?: number;
+  /** 非交互模式 (如 `--json`): 向 `/usr/bin/sudo` 传入 `-n` 并附超时, 禁止打开 `/dev/tty` 阻塞等待输入 */
+  nonInteractive?: boolean;
   locale?: FanLocale;
 }
 
-function escapeXml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;');
-}
+const XML_ENTITIES: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&apos;',
+};
+const escapeXml = (value: string): string =>
+  value.replace(/[&<>"']/g, (ch) => XML_ENTITIES[ch] ?? ch);
 
 /** 生成 `/Library/LaunchDaemons/com.iyowei.fan.plist` 内容 (直接启动原生 `fan-helper daemon`) */
 export function buildLaunchDaemonPlist(options: {
@@ -146,6 +149,7 @@ function resolvePaths(opts: DaemonPaths = {}) {
     spawnSyncFn: opts.spawnSyncFn ?? spawnSync,
     statusTimeoutMs: opts.statusTimeoutMs ?? 5_000,
     writeTimeoutMs: opts.writeTimeoutMs ?? 30_000,
+    nonInteractive: opts.nonInteractive === true,
     locale: opts.locale,
   };
 }
@@ -175,32 +179,27 @@ function assertTrustedPrivilegedPaths(
   }
 }
 
-function assertDarwinHelper(
-  platform: NodeJS.Platform,
-  helperBin: string,
-  existsFn: (path: string) => boolean,
-  locale?: FanLocale,
-): void {
-  if (platform !== 'darwin') {
+function assertDarwinHelper(paths: ReturnType<typeof resolvePaths>): void {
+  if (paths.platform !== 'darwin') {
     throw new FanError(
       'UNSUPPORTED_PLATFORM',
       loc(
-        locale,
-        `macOS LaunchDaemon 仅支持 darwin 平台 (当前: ${platform})`,
-        `macOS LaunchDaemon is only supported on macOS (current: ${platform})`,
+        paths.locale,
+        `macOS LaunchDaemon 仅支持 darwin 平台 (当前: ${paths.platform})`,
+        `macOS LaunchDaemon is only supported on macOS (current: ${paths.platform})`,
       ),
-      { details: { reason: 'unsupported_platform', platform } },
+      { details: { reason: 'unsupported_platform', platform: paths.platform } },
     );
   }
-  if (!existsFn(helperBin)) {
+  if (!paths.exists(paths.helperBin)) {
     throw new FanError(
       'SMC_UNAVAILABLE',
       loc(
-        locale,
-        `缺少原生 AppleSMC 助手 (${helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
-        `Native AppleSMC helper binary is missing (${helperBin}); reinstall @iyowei/fan-cli or @iyowei/fan`,
+        paths.locale,
+        `缺少原生 AppleSMC 助手 (${paths.helperBin}), 请重新安装 @iyowei/fan-cli 或 @iyowei/fan`,
+        `Native AppleSMC helper binary is missing (${paths.helperBin}); reinstall @iyowei/fan-cli or @iyowei/fan`,
       ),
-      { details: { reason: 'missing_helper', path: helperBin } },
+      { details: { reason: 'missing_helper', path: paths.helperBin } },
     );
   }
 }
@@ -278,15 +277,18 @@ function runPrivilegedHelper(
       { details: { reason: 'missing_sudo', path: paths.sudoBin } },
     );
   }
+  const nonInteractive = paths.nonInteractive;
   const cmd = isRoot ? paths.helperBin : paths.sudoBin;
+  const sudoPrefix = nonInteractive
+    ? ['-n', paths.helperBin]
+    : [paths.helperBin];
   const cmdArgs = isRoot
     ? [subcommand, ...args]
-    : [paths.helperBin, subcommand, ...args];
-  // 保留 stdin='inherit' 供 sudo 交互式密码/Touch ID 提示, 内容经 argv 传递 (无机密)
+    : [...sudoPrefix, subcommand, ...args];
   const res = paths.spawnSyncFn(cmd, cmdArgs, {
     encoding: 'utf8',
-    stdio: [isRoot ? 'ignore' : 'inherit', 'pipe', 'pipe'],
-    ...(isRoot ? { timeout: paths.writeTimeoutMs } : {}),
+    stdio: [isRoot || nonInteractive ? 'ignore' : 'inherit', 'pipe', 'pipe'],
+    ...(isRoot || nonInteractive ? { timeout: paths.writeTimeoutMs } : {}),
   });
   if (res.error !== undefined) {
     throw new FanError(
@@ -348,12 +350,7 @@ export function installPersistDaemon(
   opts: DaemonPaths = {},
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
-  assertDarwinHelper(
-    paths.platform,
-    paths.helperBin,
-    paths.exists,
-    paths.locale,
-  );
+  assertDarwinHelper(paths);
   assertTrustedPrivilegedPaths(paths);
   const plistBody = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
@@ -386,12 +383,7 @@ export function uninstallPersistDaemon(
   opts: DaemonPaths & { purgeState?: boolean } = {},
 ): PersistDaemonStatus {
   const paths = resolvePaths(opts);
-  assertDarwinHelper(
-    paths.platform,
-    paths.helperBin,
-    paths.exists,
-    paths.locale,
-  );
+  assertDarwinHelper(paths);
   assertTrustedPrivilegedPaths(paths);
   const args = [
     paths.plistPath,
@@ -430,12 +422,7 @@ export function ensurePersistDaemon(
   opts: DaemonPaths = {},
 ): PersistDaemonSyncResult {
   const paths = resolvePaths(opts);
-  assertDarwinHelper(
-    paths.platform,
-    paths.helperBin,
-    paths.exists,
-    paths.locale,
-  );
+  assertDarwinHelper(paths);
 
   const expectedPlist = buildLaunchDaemonPlist({
     label: FAN_DAEMON_LABEL,
@@ -469,17 +456,12 @@ export function ensurePersistDaemon(
     hasLegacyPy ||
     currentStatus.installed;
   if (opts.onBeforeElevate !== undefined && paths.geteuid() !== 0) {
+    const drifted =
+      currentBinSha !== expectedBinSha || currentPlist !== expectedPlist;
     let reason: DaemonSyncReason = 'restart';
-    if (hasLegacyPy) {
-      reason = 'migrate-legacy';
-    } else if (!existedBefore) {
-      reason = 'install';
-    } else if (
-      currentBinSha !== expectedBinSha ||
-      currentPlist !== expectedPlist
-    ) {
-      reason = 'upgrade';
-    }
+    if (hasLegacyPy) reason = 'migrate-legacy';
+    else if (!existedBefore) reason = 'install';
+    else if (drifted) reason = 'upgrade';
     opts.onBeforeElevate(reason);
   }
   const nextStatus = installPersistDaemon(opts);

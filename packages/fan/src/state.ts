@@ -261,6 +261,8 @@ export interface MacOsStateStoreDeps {
   exists?: (path: string) => boolean;
   spawnSyncFn?: typeof spawnSync;
   writeTimeoutMs?: number;
+  /** 非交互模式 (如 `--json`): 向 `/usr/bin/sudo` 传入 `-n` 并启用超时, 禁止打开 `/dev/tty` 阻塞 */
+  nonInteractive?: boolean;
   locale?: FanLocale;
 }
 
@@ -288,6 +290,7 @@ export function createMacOsFanStateStore(
   const existsFn = deps.exists ?? existsSync;
   const spawnSyncFn = deps.spawnSyncFn ?? spawnSync;
   const writeTimeoutMs = deps.writeTimeoutMs ?? 30_000;
+  const nonInteractive = deps.nonInteractive === true;
   const locale = deps.locale;
 
   return {
@@ -355,16 +358,15 @@ export function createMacOsFanStateStore(
           { details: { reason: 'missing_helper', path: helperBin } },
         );
       }
-      // 保留 stdin='inherit' 供 sudo 交互式密码/Touch ID 提示, 内容经 argv 传递 (无机密)
-      const res = spawnSyncFn(
-        sudoBin,
-        [helperBin, 'write-state', statePath, serialized],
-        {
-          encoding: 'utf8',
-          stdio: ['inherit', 'pipe', 'pipe'],
-          ...(geteuid() === 0 ? { timeout: writeTimeoutMs } : {}),
-        },
-      );
+      // 交互模式保留 stdin='inherit' 供 sudo 密码/Touch ID 提示; 非交互 (`--json`) 强制 `-n` + 超时禁止阻塞 `/dev/tty`
+      const sudoArgs = nonInteractive
+        ? ['-n', helperBin, 'write-state', statePath, serialized]
+        : [helperBin, 'write-state', statePath, serialized];
+      const res = spawnSyncFn(sudoBin, sudoArgs, {
+        encoding: 'utf8',
+        stdio: [nonInteractive ? 'ignore' : 'inherit', 'pipe', 'pipe'],
+        ...(nonInteractive ? { timeout: writeTimeoutMs } : {}),
+      });
       if (res.error !== undefined) {
         throw new FanError(
           'DAEMON_FAILED',
