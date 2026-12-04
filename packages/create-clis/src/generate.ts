@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, parse, posix, resolve, win32 } from 'node:path';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
 
 import type { Locale } from '@iyowei/cli-i18n';
 import type * as Prettier from 'prettier';
@@ -80,6 +80,16 @@ const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
 const WIN32_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
 
+export function stripTrailingSepPreservingRoot(
+  p: string,
+  isWin: boolean,
+): string {
+  const root = (isWin ? win32 : posix).parse(p).root;
+  const stripped = p.replace(isWin ? /[\\/]+$/ : /\/+$/, '');
+  if (stripped.length < root.length) return root;
+  return stripped || root || p;
+}
+
 function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): void {
   const isWin = process.platform === 'win32';
   if (
@@ -96,8 +106,7 @@ function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): void {
   const rawAbs = pathMod.isAbsolute(targetDir)
     ? targetDir
     : `${resolve('.').replace(/[/\\]+$/, '')}${isWin ? '\\' : '/'}${targetDir}`;
-  const trimmed =
-    rawAbs.replace(isWin ? /[\\/]+$/ : /\/+$/, '') || parse(rawAbs).root;
+  const trimmed = stripTrailingSepPreservingRoot(rawAbs, isWin);
   const { root } = pathMod.parse(trimmed);
   const parts = trimmed
     .slice(root.length)
@@ -151,9 +160,10 @@ export function assertTargetAvailable(
   locale: Locale = 'zh',
 ): void {
   assertTargetNoSymlinkChain(targetDir, locale);
-  const normalizedTarget =
-    targetDir.replace(process.platform === 'win32' ? /[\\/]+$/ : /\/+$/, '') ||
-    targetDir;
+  const normalizedTarget = stripTrailingSepPreservingRoot(
+    targetDir,
+    process.platform === 'win32',
+  );
   if (!existsSync(normalizedTarget)) return;
   if (!statSync(normalizedTarget).isDirectory()) {
     throw new TargetRejectedError(

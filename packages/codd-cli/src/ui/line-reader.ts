@@ -26,6 +26,29 @@ export const createLineQueueReader = (
   let ended = false;
   let closed = false;
   let attached = false;
+  let processSigintAttached = false;
+
+  const detachProcessSigint = (): void => {
+    if (!processSigintAttached) return;
+    processSigintAttached = false;
+    process.off('SIGINT', onSigint);
+  };
+
+  const onSigint = (): void => {
+    if (closed) return;
+    // 吸收启动器 100ms 延迟补发并收敛为 EOF (null), 由 prompts/text-input 抛 PromptCancelledError 依 ADR 0031 退 130
+    const shield = (): void => {};
+    process.on('SIGINT', shield);
+    setTimeout(() => process.off('SIGINT', shield), 500).unref?.();
+    closed = true;
+    detach();
+    ended = true;
+    queue.length = 0;
+    remainder = '';
+    while (waiters.length > 0) {
+      waiters.shift()!(null);
+    }
+  };
 
   const flushWaitersWithLine = (line: string): void => {
     const nextWaiter = waiters.shift();
@@ -38,6 +61,7 @@ export const createLineQueueReader = (
 
   const drainTailAndEnd = (): void => {
     if (ended) return;
+    detachProcessSigint();
     const tail = `${remainder}${decoder.end()}`;
     remainder = '';
     if (tail.length > 0) {
@@ -74,10 +98,15 @@ export const createLineQueueReader = (
     input.once('end', onEnd);
     input.once('close', onEnd);
     input.once('error', onEnd);
+    if (input === stdin && !processSigintAttached) {
+      processSigintAttached = true;
+      process.on('SIGINT', onSigint);
+    }
     input.resume();
   };
 
   const detach = (): void => {
+    detachProcessSigint();
     if (!attached) return;
     attached = false;
     input.off('data', onData);

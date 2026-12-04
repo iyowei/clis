@@ -19,6 +19,7 @@ import {
   createInstallHook,
   generateProject,
   resolveHookCommand,
+  stripTrailingSepPreservingRoot,
 } from './generate.ts';
 import { ORIGINAL } from './template-snapshot.ts';
 import { parseFlags, validateRepoUrl } from './variables.ts';
@@ -363,6 +364,20 @@ describe('generateProject 独立 {{SCOPE}} 替换与全量占位零残留 (CREAT
     );
     expect(() => assertTargetAvailable(join(link, 'new-proj'), 'en')).toThrow(
       TargetRejectedError,
+    );
+  });
+
+  test('R10-B02: stripTrailingSepPreservingRoot 保留 Windows 盘符根与 UNC 根不退化为盘符相对路径 C:', () => {
+    expect(stripTrailingSepPreservingRoot('C:\\', true)).toBe('C:\\');
+    expect(stripTrailingSepPreservingRoot('C:/', true)).toBe('C:/');
+    expect(stripTrailingSepPreservingRoot('C:\\\\\\', true)).toBe('C:\\');
+    expect(stripTrailingSepPreservingRoot('\\\\srv\\share\\', true)).toBe(
+      '\\\\srv\\share\\',
+    );
+    expect(stripTrailingSepPreservingRoot('C:\\demo\\', true)).toBe('C:\\demo');
+    expect(stripTrailingSepPreservingRoot('/', false)).toBe('/');
+    expect(stripTrailingSepPreservingRoot('/tmp/demo/', false)).toBe(
+      '/tmp/demo',
     );
   });
 });

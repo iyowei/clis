@@ -39,7 +39,7 @@ function assertDirComponentSafe(current: string, locale?: CoddLocale): void {
 function collectRawDirChain(
   rawPath: string,
   platform: NodeJS.Platform,
-): string[] {
+): { chain: string[]; leaf: string } {
   const isWin = platform === 'win32';
   const ops = isWin ? win32 : posix;
   const splitParts = (tail: string): string[] =>
@@ -77,7 +77,7 @@ function collectRawDirChain(
       chain.push(cursor);
     }
   }
-  return chain;
+  return { chain, leaf: cursor };
 }
 
 /** 校验目标目录及其所有祖先不含符号链接 (按原始路径逐段检查, 防 `symlink/..` 词法逃逸) */
@@ -95,8 +95,7 @@ export function assertSafeStateDir(
       ),
     );
   }
-  const chain = collectRawDirChain(dirPath, platform);
-  const leaf = chain.at(-1);
+  const { chain, leaf } = collectRawDirChain(dirPath, platform);
   for (const current of chain) {
     if (
       current !== leaf &&

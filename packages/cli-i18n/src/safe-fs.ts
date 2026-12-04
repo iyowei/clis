@@ -145,11 +145,7 @@ export function assertSafeLangPath(
   }
   for (const segment of chain) {
     const isLeaf = segment === leaf;
-    if (
-      !isLeaf &&
-      process.platform === 'darwin' &&
-      MACOS_SYS_ROOT_LINKS.has(segment)
-    ) {
+    if (!isLeaf && platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(segment)) {
       continue;
     }
     let st;
