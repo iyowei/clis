@@ -140,7 +140,9 @@ describe('handleUpdateSubcommand --json 非交互守护同步', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
 
+describe('syncInstalledDaemonAfterUpdate 交互提权与 TTY 守卫', () => {
   test('交互式 fan update 透传 FAN_ALLOW_INTERACTIVE_ELEVATION=1, 其余 --json 路径仍严格非交互 (R2-B06a)', () => {
     const dir = join(tmpdir(), `fan-sync-interactive-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
@@ -179,6 +181,26 @@ describe('handleUpdateSubcommand --json 非交互守护同步', () => {
         }),
         preferInProcess: false,
         spawnSyncFn: spawnSpy,
+        stdinIsTTY: true,
+      });
+
+      syncInstalledDaemonAfterUpdate({
+        exitCode: 0,
+        updateArgs: [],
+        jsonMode: false,
+        hostPlatform: 'darwin',
+        env: { PATH: dir, FAN_ALLOW_INTERACTIVE_ELEVATION: '1' },
+        stdoutColor: false,
+        locale: 'en',
+        out: () => {},
+        getStatus: fakeInstalledStatus,
+        ensureInProcess: () => ({
+          status: fakeInstalledStatus(),
+          action: 'unchanged',
+        }),
+        preferInProcess: false,
+        spawnSyncFn: spawnSpy,
+        stdinIsTTY: false,
       });
 
       syncInstalledDaemonAfterUpdate({
@@ -197,10 +219,12 @@ describe('handleUpdateSubcommand --json 非交互守护同步', () => {
         }),
         preferInProcess: false,
         spawnSyncFn: spawnSpy,
+        stdinIsTTY: true,
       });
 
       expect(seenEnvs[0]?.FAN_ALLOW_INTERACTIVE_ELEVATION).toBe('1');
       expect(seenEnvs[1]?.FAN_ALLOW_INTERACTIVE_ELEVATION).toBeUndefined();
+      expect(seenEnvs[2]?.FAN_ALLOW_INTERACTIVE_ELEVATION).toBeUndefined();
 
       expect(
         shouldForceNonInteractive(
@@ -214,8 +238,24 @@ describe('handleUpdateSubcommand --json 非交互守护同步', () => {
             once: false,
           },
           { FAN_ALLOW_INTERACTIVE_ELEVATION: '1' },
+          true,
         ),
       ).toBe(false);
+      expect(
+        shouldForceNonInteractive(
+          {
+            command: 'persist',
+            persistAction: 'sync',
+            json: true,
+            help: false,
+            version: false,
+            fixed: false,
+            once: false,
+          },
+          { FAN_ALLOW_INTERACTIVE_ELEVATION: '1' },
+          false,
+        ),
+      ).toBe(true);
       expect(
         shouldForceNonInteractive(
           {
@@ -227,6 +267,7 @@ describe('handleUpdateSubcommand --json 非交互守护同步', () => {
             once: false,
           },
           { FAN_ALLOW_INTERACTIVE_ELEVATION: '1' },
+          true,
         ),
       ).toBe(true);
     } finally {

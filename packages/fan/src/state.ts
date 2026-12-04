@@ -17,18 +17,14 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import {
-  dirname,
-  isAbsolute,
-  join,
-  normalize,
-  parse,
-  resolve,
-} from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { FanError } from './errors.ts';
 import { type FanLocale, loc } from './locale.ts';
-import { resolveNativeHelperPath } from './native-helper.ts';
+import {
+  assertNoSymlinkPath,
+  resolveNativeHelperPath,
+} from './native-helper.ts';
 import { MACOS_SUDO_BIN } from './smc-apple.ts';
 import type {
   FanPersistedState,
@@ -55,53 +51,126 @@ function isValidEntry(value: unknown): value is PersistedFanEntry {
   const num = record.value;
   if (typeof num !== 'number' || !Number.isFinite(num)) return false;
   if (kind === 'percent') return num >= 0 && num <= 100;
-  if (kind === 'rpm') return num > 0;
+  if (kind === 'rpm') return num > 0 && num <= 100_000;
   return false;
 }
 
-/** 从磁盘读取并校验 `state.json` v1; 不存在返回 `null`, 损坏或遇符号链接抛 `STATE_CORRUPT` */
+const MAX_STATE_FILE_BYTES = 65_536;
+
+function stateCorruptErr(
+  statePath: string,
+  detail: string,
+  zh: string,
+  en: string,
+  locale?: FanLocale,
+  cause?: unknown,
+): FanError {
+  return new FanError('STATE_CORRUPT', loc(locale, zh, en), {
+    ...(cause !== undefined ? { cause } : {}),
+    details: { reason: 'state_corrupt', path: statePath, detail },
+  });
+}
+
+function statePermErr(
+  statePath: string,
+  code: string,
+  zh: string,
+  en: string,
+  locale?: FanLocale,
+  cause?: unknown,
+): FanError {
+  return new FanError('PERMISSION_DENIED', loc(locale, zh, en), {
+    ...(cause !== undefined ? { cause } : {}),
+    details: { path: statePath, detail: code },
+  });
+}
+
+/** 从磁盘读取并校验 `state.json` v1; 不存在返回 `null`, 损坏或遇符号链接/非普通文件抛 `STATE_CORRUPT` */
 export function readPersistedState(
   statePath: string,
   locale?: FanLocale,
 ): FanPersistedState | null {
   assertNoSymlinkPath(statePath, locale);
-  if (!existsSync(statePath)) return null;
+  let st;
+  try {
+    st = lstatSync(statePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw statePermErr(
+        statePath,
+        code,
+        `无权读取持久化状态文件: ${statePath}`,
+        `Permission denied reading persisted state file: ${statePath}`,
+        locale,
+        error,
+      );
+    }
+    throw error;
+  }
+  if (!st.isFile()) {
+    throw stateCorruptErr(
+      statePath,
+      'non-regular file',
+      `持久化状态路径必须为普通文件: ${statePath}`,
+      `Persisted state path must be a regular file: ${statePath}`,
+      locale,
+    );
+  }
+  if (st.size > MAX_STATE_FILE_BYTES) {
+    throw stateCorruptErr(
+      statePath,
+      'file too large',
+      `持久化状态文件体积超出上限 (${String(MAX_STATE_FILE_BYTES)} 字节): ${statePath}`,
+      `Persisted state file exceeds size limit (${String(MAX_STATE_FILE_BYTES)} bytes): ${statePath}`,
+      locale,
+    );
+  }
+  let rawText: string;
+  try {
+    rawText = readFileSync(statePath, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw statePermErr(
+        statePath,
+        code,
+        `无权读取持久化状态文件: ${statePath}`,
+        `Permission denied reading persisted state file: ${statePath}`,
+        locale,
+        error,
+      );
+    }
+    throw stateCorruptErr(
+      statePath,
+      code ?? 'read failed',
+      `读取持久化状态文件失败: ${statePath}`,
+      `Failed to read persisted state file: ${statePath}`,
+      locale,
+      error,
+    );
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(statePath, 'utf8'));
+    parsed = JSON.parse(rawText);
   } catch (error) {
-    throw new FanError(
-      'STATE_CORRUPT',
-      loc(
-        locale,
-        `持久化状态文件损坏 (非合法 JSON): ${statePath}`,
-        `Persisted state file is corrupted (invalid JSON): ${statePath}`,
-      ),
-      {
-        cause: error,
-        details: {
-          reason: 'state_corrupt',
-          path: statePath,
-          detail: 'invalid JSON',
-        },
-      },
+    throw stateCorruptErr(
+      statePath,
+      'invalid JSON',
+      `持久化状态文件损坏 (非合法 JSON): ${statePath}`,
+      `Persisted state file is corrupted (invalid JSON): ${statePath}`,
+      locale,
+      error,
     );
   }
   if (parsed === null || typeof parsed !== 'object') {
-    throw new FanError(
-      'STATE_CORRUPT',
-      loc(
-        locale,
-        `持久化状态格式异常: ${statePath}`,
-        `Persisted state file format is invalid: ${statePath}`,
-      ),
-      {
-        details: {
-          reason: 'state_corrupt',
-          path: statePath,
-          detail: 'expected object',
-        },
-      },
+    throw stateCorruptErr(
+      statePath,
+      'expected object',
+      `持久化状态格式异常: ${statePath}`,
+      `Persisted state file format is invalid: ${statePath}`,
+      locale,
     );
   }
   const obj = parsed as Record<string, unknown>;
@@ -111,20 +180,12 @@ export function readPersistedState(
     typeof obj.fans !== 'object' ||
     Array.isArray(obj.fans)
   ) {
-    throw new FanError(
-      'STATE_CORRUPT',
-      loc(
-        locale,
-        `持久化状态版本或字段不合法: ${statePath}`,
-        `Persisted state file schema or fields are invalid: ${statePath}`,
-      ),
-      {
-        details: {
-          reason: 'state_corrupt',
-          path: statePath,
-          detail: 'unsupported schema',
-        },
-      },
+    throw stateCorruptErr(
+      statePath,
+      'unsupported schema',
+      `持久化状态版本或字段不合法: ${statePath}`,
+      `Persisted state file schema or fields are invalid: ${statePath}`,
+      locale,
     );
   }
   const cleanFans: Record<string, PersistedFanEntry> = Object.create(
@@ -174,83 +235,6 @@ export function mergePersistedState(
     updatedAt,
     fans: nextFans,
   };
-}
-
-const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
-
-function collectRawStateChain(statePath: string): string[] {
-  const splitParts = (tail: string): string[] => tail.split(/[\\/]+/);
-  let prefix: string;
-  let segments: string[];
-  if (isAbsolute(statePath)) {
-    const rawRoot = parse(statePath).root;
-    prefix = normalize(rawRoot);
-    segments = splitParts(statePath.slice(rawRoot.length));
-  } else {
-    const cwd = resolve('.');
-    const rawRoot = parse(cwd).root;
-    prefix = normalize(rawRoot);
-    segments = [
-      ...splitParts(cwd.slice(rawRoot.length)),
-      ...splitParts(statePath),
-    ];
-  }
-
-  const chain: string[] = [];
-  const seen = new Set<string>();
-  let cursor = prefix;
-  for (const part of segments) {
-    if (part === '' || part === '.') continue;
-    if (part === '..') {
-      cursor = dirname(cursor);
-      continue;
-    }
-    cursor = join(cursor, part);
-    if (!seen.has(cursor)) {
-      seen.add(cursor);
-      chain.push(cursor);
-    }
-  }
-  return chain;
-}
-
-function assertNoSymlinkPath(statePath: string, locale?: FanLocale): void {
-  const absLeaf = resolve(statePath);
-  const chain = collectRawStateChain(statePath);
-  for (const segment of chain) {
-    if (MACOS_SYS_ROOT_LINKS.has(segment)) continue;
-    let st;
-    try {
-      st = lstatSync(segment);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
-    }
-    if (st.isSymbolicLink()) {
-      const isLeaf = segment === absLeaf;
-      throw new FanError(
-        'STATE_CORRUPT',
-        isLeaf
-          ? loc(
-              locale,
-              `持久化状态文件不得为符号链接: ${statePath}`,
-              `Persisted state file must not be a symlink: ${statePath}`,
-            )
-          : loc(
-              locale,
-              `持久化路径或祖先目录不得为符号链接: ${segment}`,
-              `Persisted state path or ancestor directory must not be a symlink: ${segment}`,
-            ),
-        {
-          details: {
-            reason: 'state_corrupt',
-            path: segment,
-            detail: isLeaf ? 'symlink' : 'symlink ancestor',
-          },
-        },
-      );
-    }
-  }
 }
 
 function nearestExistingAncestor(
@@ -355,7 +339,27 @@ export function createMacOsFanStateStore(
           { details: { reason: 'untrusted_env_path', path: statePath } },
         );
       }
-      assertNoSymlinkPath(statePath, locale);
+      try {
+        assertNoSymlinkPath(statePath, locale);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EACCES' || code === 'EPERM') {
+          if (isRoot || untrustedEnvOverride || platform !== 'darwin') {
+            throw new FanError(
+              'PERMISSION_DENIED',
+              loc(
+                locale,
+                `无权检查持久化状态路径: ${statePath}`,
+                `Permission denied inspecting persisted state path: ${statePath}`,
+              ),
+              { cause: error, details: { path: statePath, detail: code } },
+            );
+          }
+          // 非 root 无法遍历 root 0700 父目录时, 交由后续 sudo fan-helper 以 root 身份执行 ensure_dir_secure 校验
+        } else {
+          throw error;
+        }
+      }
       const directWritable = canWriteDirectly(statePath, geteuid, existsFn);
       if (untrustedEnvOverride && !directWritable && platform === 'darwin') {
         throw new FanError(

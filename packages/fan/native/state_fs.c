@@ -120,26 +120,42 @@ bool ensure_dir_secure(const char *dir, mode_t mode, char *err_buf, size_t err_c
             }
           }
         } else if (errno == ENOENT) {
-          if (mkdir(cur, mode) != 0 && errno != EEXIST) {
-            if (err_buf && err_cap)
-              snprintf(err_buf, err_cap, "mkdir(%s) failed: %s", cur, strerror(errno));
-            return false;
+          if (mkdir(cur, mode) != 0) {
+            if (errno != EEXIST) {
+              if (err_buf && err_cap)
+                snprintf(err_buf, err_cap, "mkdir(%s) failed: %s", cur, strerror(errno));
+              return false;
+            }
+            /* Re-verify on EEXIST race: reject symlink or non-directory */
+            if (lstat(cur, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+              if (err_buf && err_cap)
+                snprintf(err_buf, err_cap, "Refusing symlink or non-directory on race: %s", cur);
+              return false;
+            }
           }
         }
       }
       cur[i] = saved;
     }
   }
+  int dir_fd = open(cur, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (dir_fd < 0) {
+    if (err_buf && err_cap)
+      snprintf(err_buf, err_cap, "Refusing non-directory or symlink: %s", cur);
+    return false;
+  }
   struct stat st;
-  if (lstat(cur, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+  if (fstat(dir_fd, &st) != 0 || !S_ISDIR(st.st_mode)) {
+    close(dir_fd);
     if (err_buf && err_cap)
       snprintf(err_buf, err_cap, "Refusing non-directory or symlink: %s", cur);
     return false;
   }
   if (geteuid() == 0) {
-    (void)chown(cur, 0, 0);
+    (void)fchown(dir_fd, 0, 0);
   }
-  (void)chmod(cur, mode);
+  (void)fchmod(dir_fd, mode);
+  close(dir_fd);
   return true;
 }
 
@@ -254,7 +270,7 @@ bool parse_persisted_entry_json(const json_val_t *v, fan_persisted_entry_t *out)
     return true;
   }
   if (strcmp(kind, "rpm") == 0) {
-    if (val <= 0.0) return false;
+    if (!isfinite(val) || val <= 0.0 || val > 100000.0) return false;
     out->mode = FAN_ENTRY_MANUAL;
     out->kind = FAN_KIND_RPM;
     out->value = val;
@@ -379,10 +395,10 @@ bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out,
     fan_persisted_entry_t entry;
     if (!parse_canonical_fan_key(k, &idx) ||
         !parse_persisted_entry_json(fans->u.obj.entries[i].val, &entry)) {
-      json_free(root);
       if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
       if (err_msg)
         snprintf(err_msg, err_msg_cap, "持久化状态中风扇 %s 条目不合法: %s", k, state_path);
+      json_free(root);
       return false;
     }
     out->present[idx] = true;
@@ -400,7 +416,15 @@ void format_utc_iso8601(char out[64]) {
 }
 
 static void sb_append_clean_num(strbuf_t *sb, double v) {
+  if (!isfinite(v) || fabs(v) > 1e12) {
+    sb_append(sb, "0");
+    return;
+  }
   double r = floor(v * 100.0 + (v >= 0.0 ? 0.5 : -0.5)) / 100.0;
+  if (!isfinite(r)) {
+    sb_append(sb, "0");
+    return;
+  }
   if (fabs(r - round(r)) < 1e-9) {
     sb_appendf(sb, "%lld", (long long)llround(r));
   } else if (fabs(r * 10.0 - round(r * 10.0)) < 1e-9) {

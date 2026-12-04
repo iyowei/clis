@@ -961,6 +961,33 @@ static int run_hardening_guards(const char *work_dir) {
   CHECK(lstat(legacy_py, &st_py) != 0 && errno == ENOENT,
         "fan-daemon.py deleted after bootstrap succeeds");
 
+  /* 5) state.json invalid fan key/entry & unbounded RPM must fail cleanly without UAF or inf */
+  char bad_key_path[4096], bad_rpm_path[4096], ec[64] = {0}, em[256] = {0};
+  snprintf(bad_key_path, sizeof(bad_key_path), "%s/bad-key-state.json", work_dir);
+  snprintf(bad_rpm_path, sizeof(bad_rpm_path), "%s/bad-rpm-state.json", work_dir);
+  const char *bad_key_json = "{\"version\":1,\"fans\":{\"bad\":{}}}";
+  const char *bad_rpm_json =
+      "{\"version\":1,\"fans\":{\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":1e307}}}";
+  CHECK(
+      atomic_write_bytes(bad_key_path, bad_key_json, strlen(bad_key_json), 0644, err, sizeof(err)),
+      "write bad-key state");
+  CHECK(
+      atomic_write_bytes(bad_rpm_path, bad_rpm_json, strlen(bad_rpm_json), 0644, err, sizeof(err)),
+      "write bad-rpm state");
+  fan_persisted_state_t parsed_st;
+  bool parsed_exists = false;
+  CHECK(!read_and_validate_state(bad_key_path, &parsed_st, &parsed_exists, ec, sizeof(ec), em,
+                                 sizeof(em)),
+        "bad fan key rejected cleanly");
+  CHECK(strcmp(ec, "STATE_CORRUPT") == 0 && strstr(em, "bad") != NULL,
+        "bad fan key reports key name safely without UAF");
+  ec[0] = '\0';
+  em[0] = '\0';
+  CHECK(!read_and_validate_state(bad_rpm_path, &parsed_st, &parsed_exists, ec, sizeof(ec), em,
+                                 sizeof(em)),
+        "unbounded 1e307 RPM rejected cleanly");
+  CHECK(strcmp(ec, "STATE_CORRUPT") == 0, "unbounded RPM reports STATE_CORRUPT");
+
   puts("HARDENING_OK");
   return 0;
 }

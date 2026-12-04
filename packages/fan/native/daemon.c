@@ -161,6 +161,7 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
       char abort_reason[128];
       snprintf(abort_reason, sizeof(abort_reason), "%s-abort", reason);
       fan_log("%s: aborted restore because system entered sleep/clamshell", reason);
+      atomic_store(&ctx->suspended, true);
       thermal_state_reset_runtime(&ctx->thermal);
       release_manual_fans_to_auto(abort_reason);
       pthread_mutex_unlock(&ctx->smc_lock);
@@ -428,6 +429,9 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
   if (!ctx.root_port || notify_port == NULL) {
     fan_log("IORegisterForSystemPower failed; exiting");
     ipc_server_stop(&ipc_srv);
+    pthread_mutex_lock(&ctx.smc_lock);
+    release_manual_fans_to_auto("power-reg-failed");
+    pthread_mutex_unlock(&ctx.smc_lock);
     smc_set_abort_flag(NULL);
     close_sig_pipe();
     if (ctx.pm_svc) IOObjectRelease(ctx.pm_svc);

@@ -44,6 +44,7 @@ export interface PostUpdateDaemonSyncInput {
   preferInProcess: boolean;
   customSync?: () => PersistDaemonSyncResult;
   spawnSyncFn?: typeof spawnSync;
+  stdinIsTTY?: boolean;
 }
 
 export function isReadOnlyUpdateArgs(args: readonly string[]): boolean {
@@ -160,8 +161,9 @@ export function syncInstalledDaemonAfterUpdate(
       outcome = { ok: true, action: input.ensureInProcess().action };
     } else {
       const entryHint = input.env.CLIS_ENTRY_ARGV1 ?? process.argv[1];
+      const stdinIsTTY = input.stdinIsTTY ?? Boolean(process.stdin.isTTY);
       outcome = invokeFreshBinarySync(input.env, entryHint, {
-        nonInteractive: input.jsonMode,
+        nonInteractive: input.jsonMode || !stdinIsTTY,
         spawnSyncFn: input.spawnSyncFn,
       });
     }
@@ -276,6 +278,7 @@ export async function handleUpdateSubcommand(input: {
   preferInProcess: boolean;
   customSync?: () => PersistDaemonSyncResult;
   spawnSyncFn?: typeof spawnSync;
+  stdinIsTTY?: boolean;
 }): Promise<number> {
   const selfUpdater = input.runSelfUpdateFn ?? runSelfUpdate;
   const capturedOut: string[] = [];
@@ -285,7 +288,11 @@ export async function handleUpdateSubcommand(input: {
   if (shouldCaptureJson) {
     updaterIo = {
       out: (line: string) => capturedOut.push(line),
-      err: input.err,
+      err: input.hasCustomIo
+        ? input.err
+        : (line: string) => {
+            process.stderr.write(`${line}\n`);
+          },
     };
   } else if (input.hasCustomIo) {
     updaterIo = { out: input.out, err: input.err };
@@ -321,6 +328,7 @@ export async function handleUpdateSubcommand(input: {
     preferInProcess: input.preferInProcess,
     customSync: input.customSync,
     spawnSyncFn: input.spawnSyncFn,
+    stdinIsTTY: input.stdinIsTTY,
   });
   if (shouldCaptureJson) {
     for (const line of mergeDaemonSyncIntoJson(capturedOut, syncOutcome)) {
@@ -374,12 +382,7 @@ export async function handleUninstallSubcommand(input: {
         if (input.hostPlatform !== 'darwin' || keptFlags.has('daemon')) {
           return [];
         }
-        let status: PersistDaemonStatus;
-        try {
-          status = input.getStatus();
-        } catch {
-          return [];
-        }
+        const status = input.getStatus();
         if (!status.installed && !status.running) return [];
         const paths = keepConfig
           ? [status.plistPath, status.daemonScriptPath]

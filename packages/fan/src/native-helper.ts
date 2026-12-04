@@ -6,8 +6,18 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import {
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  parse,
+  resolve,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { FanError } from './errors.ts';
+import { type FanLocale, loc } from './locale.ts';
 
 export const FAN_HELPER_BIN_NAME = 'fan-helper';
 
@@ -51,5 +61,85 @@ export function sha256FileSafe(
     return createHash('sha256').update(readFileSync(filePath)).digest('hex');
   } catch {
     return null;
+  }
+}
+
+const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+
+function collectRawStateChain(statePath: string): string[] {
+  const splitParts = (tail: string): string[] => tail.split(/[\\/]+/);
+  let prefix: string;
+  let segments: string[];
+  if (isAbsolute(statePath)) {
+    const rawRoot = parse(statePath).root;
+    prefix = normalize(rawRoot);
+    segments = splitParts(statePath.slice(rawRoot.length));
+  } else {
+    const cwd = resolve('.');
+    const rawRoot = parse(cwd).root;
+    prefix = normalize(rawRoot);
+    segments = [
+      ...splitParts(cwd.slice(rawRoot.length)),
+      ...splitParts(statePath),
+    ];
+  }
+
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let cursor = prefix;
+  for (const part of segments) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      cursor = dirname(cursor);
+      continue;
+    }
+    cursor = join(cursor, part);
+    if (!seen.has(cursor)) {
+      seen.add(cursor);
+      chain.push(cursor);
+    }
+  }
+  return chain;
+}
+
+/** 校验持久化状态路径及原始未折叠祖先链无符号链接 */
+export function assertNoSymlinkPath(
+  statePath: string,
+  locale?: FanLocale,
+): void {
+  const absLeaf = resolve(statePath);
+  for (const segment of collectRawStateChain(statePath)) {
+    if (MACOS_SYS_ROOT_LINKS.has(segment)) continue;
+    let st;
+    try {
+      st = lstatSync(segment);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      const isLeaf = segment === absLeaf;
+      throw new FanError(
+        'STATE_CORRUPT',
+        isLeaf
+          ? loc(
+              locale,
+              `持久化状态文件不得为符号链接: ${statePath}`,
+              `Persisted state file must not be a symlink: ${statePath}`,
+            )
+          : loc(
+              locale,
+              `持久化路径或祖先目录不得为符号链接: ${segment}`,
+              `Persisted state path or ancestor directory must not be a symlink: ${segment}`,
+            ),
+        {
+          details: {
+            reason: 'state_corrupt',
+            path: segment,
+            detail: isLeaf ? 'symlink' : 'symlink ancestor',
+          },
+        },
+      );
+    }
   }
 }

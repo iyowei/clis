@@ -100,6 +100,20 @@ export function handleLangSubcommand(
     );
     return 1;
   }
+  if (isHelp && positionals.length > 0) {
+    emitJsonError(
+      'INVALID_ARGUMENT',
+      wrapLangUsageError(
+        t(
+          current.locale,
+          `多余的参数: ${positionals[0]!} (用 fan lang --help 查看用法)`,
+          `Unexpected argument: ${positionals[0]!} (run 'fan lang --help' for usage)`,
+        ),
+        current.locale,
+      ),
+    );
+    return 1;
+  }
   if (
     !isHelp &&
     positionals.length === 1 &&
@@ -201,26 +215,40 @@ export function handleLangSubcommand(
   return 0;
 }
 
-/** 仅允许交互式 `fan update` 拉起的 `fan persist sync --json` 豁免 `sudo -n` */
+/** 仅允许交互式 TTY 下的 `fan update` 拉起的 `fan persist sync --json` 豁免 `sudo -n` */
 export function shouldForceNonInteractive(
   options: CliOptions,
   env: Record<string, string | undefined>,
+  stdinIsTTY: boolean = Boolean(process.stdin.isTTY),
 ): boolean {
   const allowInteractiveSync =
+    stdinIsTTY &&
     options.command === 'persist' &&
     options.persistAction === 'sync' &&
     env.FAN_ALLOW_INTERACTIVE_ELEVATION === '1';
   return options.json && !allowInteractiveSync;
 }
 
+function stripWin32ExtendedPrefix(p: string): string {
+  if (p.startsWith('\\\\?\\UNC\\') || p.startsWith('\\\\?\\unc\\')) {
+    return `\\\\${p.slice(8)}`;
+  }
+  if (p.startsWith('\\\\?\\')) return p.slice(4);
+  return p;
+}
+
 function normalizeEntryPath(p: string): string {
-  let abs = resolve(p);
+  const stripped =
+    process.platform === 'win32' ? stripWin32ExtendedPrefix(p) : p;
+  let abs = resolve(stripped);
   try {
     abs = (realpathSync.native ?? realpathSync)(abs);
   } catch {
     // ignore realpath failures
   }
-  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  const clean =
+    process.platform === 'win32' ? stripWin32ExtendedPrefix(abs) : abs;
+  return process.platform === 'win32' ? clean.toLowerCase() : clean;
 }
 
 /** 跨 Bun / Node 双运行时判断当前模块是否作为 CLI 入口直接或经 bin/fan.mjs 启动 */
