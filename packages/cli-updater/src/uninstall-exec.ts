@@ -26,7 +26,10 @@ import {
 } from './executor.ts';
 import { type UpdateSpinner } from './spinner.ts';
 import { assertSafeStandaloneCleanupOrigin } from './standalone-marker.ts';
-import { assertPathsNoSymlinkAncestors } from './standalone-safety.ts';
+import {
+  assertPathsNoSymlinkAncestors,
+  isRealPathHomeOrDirectChild,
+} from './standalone-safety.ts';
 import {
   type ColorChannels,
   type UpdateUi,
@@ -319,7 +322,7 @@ export function executeStandaloneUninstall(
   };
 }
 
-/** 安全删除工具标准配置目录 (拒绝根目录、空路径或家目录本体) */
+/** 安全删除工具标准配置目录 (拒绝根目录、空路径、家目录本体及 macOS `/tmp`↔`/private/tmp` 等同 inode 别名) */
 export function removeToolConfigDir(input: {
   configDir: string;
   toolName: string;
@@ -333,14 +336,15 @@ export function removeToolConfigDir(input: {
   ) {
     return { removed: false };
   }
-  if (!input.fsOps.pathExists(input.configDir)) {
-    return { removed: false };
-  }
+  if (!input.fsOps.pathExists(input.configDir)) return { removed: false };
   assertPathsNoSymlinkAncestors(
     [input.configDir],
     input.fsOps.isSymlink,
     hostPlatform,
   );
+  if (isRealPathHomeOrDirectChild(input.configDir, input.homeDir)) {
+    return { removed: false };
+  }
   input.fsOps.rmDirRecursive(input.configDir);
   return { removed: true };
 }

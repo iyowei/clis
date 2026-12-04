@@ -42,7 +42,7 @@
 2. **防盲删闸门 (`confirmUninstallExecution`)**: 只要传了 `--json` 或处于非交互终端 (`!interactive`), 如果没显式传 `--yes` (`-y`), 直接以 `CONFIRMATION_REQUIRED` 报错退出。交互终端下则会先打印完整的待清理清单, 经确认再动手。`--dry-run` 只打印计划和预览 JSON, 零文件改动。
 3. **按顺序收口: 先停后台服务, 再删 CLI 本体, 最后清配置**:
    - **声明式工具钩子 (`hooks`)**: 像 `fan` 有 root `LaunchDaemon`, 其他工具可能有自己的缓存或状态目录。`cli-updater` 本身不硬编码任何单一工具的概念, 而是让各 CLI 通过 `UninstallExtraHooks` (`keepFlags` / `inspect` / `cleanup` / `externalConfigNote`) 注册自己的保留旗标 (如 `--keep-daemon`) 与预检/清理动作。执行时永远先调 `hooks.cleanup` 停掉后台服务, 再删 CLI 本体。
-   - **卸载本体**: 按来源路由到 `brew uninstall`、五大包管理器卸载命令, 或 `standalone` 专用清理 (删 `binPath` 入口和 `appDir`, 如果这是 `dataDir` 下最后一个工具, 一并回收私有 `runtimeDir`)。
+   - **卸载本体**: 按来源路由到 `brew uninstall`、五大包管理器卸载命令, 或 `standalone` 专用清理 (先删除 `appDir`, 确认成功后再删除 `binPath` 入口防半途丢失入口; 若这是 `dataDir` 下最后一个工具, 一并回收私有 `runtimeDir`; Windows 若命中运行中 `.cmd`/私有 `bun.exe` 自锁, 经后台延迟助手在进程退出后接力回收并写入 `scheduledRemovalPaths`, 见 [ADR 0032](../../../../docs/adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md))。
    - **清理标准配置与 PATH 残影复查**: 未传 `--keep-config` 时清理标准 XDG 配置目录 (Unix 桌面与 CLI 通用的用户配置目录规范: POSIX 为 `~/.config/<tool>`, Windows 为 `%APPDATA%\<tool>`, 通过 `isSafeRemovableConfigDir` 校验绝不是根目录或家目录本体)。全程收尾后再扫一遍 `PATH`, 若发现还有同名可执行文件残留, 明确列出位置提醒用户。
 
 ## 修订记录

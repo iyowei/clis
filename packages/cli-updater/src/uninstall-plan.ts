@@ -28,6 +28,7 @@ import { isValidPackageName } from './semver.ts';
 import {
   isAbsoluteAnyFlavor,
   isReservedSystemParentDir,
+  normalizeCanonicalPath,
 } from './standalone-safety.ts';
 import type {
   SelfUninstallRunOptions,
@@ -57,7 +58,7 @@ export function resolveToolConfigDir(options: {
     : posix.dirname(langPath);
 }
 
-/** 校验待删除目录是否安全 (严禁相对路径、控制符、设备前缀、UNC、根目录、系统保留父目录或任意用户家目录本体) */
+/** 校验待删除目录是否安全 (严禁相对路径、控制符、首尾空白、多斜杠、设备前缀、UNC、根目录、系统保留父目录或任意用户家目录本体/直属子项) */
 export function isSafeRemovableConfigDir(
   configDir: string,
   toolName: string,
@@ -65,8 +66,9 @@ export function isSafeRemovableConfigDir(
 ): boolean {
   if (/[\0\r\n]/.test(configDir)) return false;
   const trimmed = configDir.trim();
+  if (trimmed === '' || configDir !== trimmed) return false;
   if (!isAbsoluteAnyFlavor(trimmed)) return false;
-  const norm = normalizeSlashes(trimmed);
+  const norm = normalizeCanonicalPath(trimmed);
   if (norm === '' || norm === '/' || /^[A-Za-z]:$/i.test(norm)) return false;
   const lowerNorm = norm.toLowerCase();
   if (
@@ -75,13 +77,15 @@ export function isSafeRemovableConfigDir(
   ) {
     return false;
   }
+  const slash = norm.lastIndexOf('/');
+  const parentDir = slash <= 0 ? '/' : norm.slice(0, slash);
+  const lowerParent = parentDir.toLowerCase();
   if (homeDir !== undefined && homeDir.trim() !== '') {
-    if (lowerNorm === normalizeSlashes(homeDir).trim().toLowerCase()) {
+    const normHome = normalizeCanonicalPath(homeDir.trim()).toLowerCase();
+    if (lowerNorm === normHome || lowerParent === normHome) {
       return false;
     }
   }
-  const slash = norm.lastIndexOf('/');
-  const parentDir = slash <= 0 ? '/' : norm.slice(0, slash);
   if (isReservedSystemParentDir(parentDir)) return false;
   const base = slash >= 0 ? norm.slice(slash + 1) : '';
   return base.toLowerCase() === toolName.trim().toLowerCase();

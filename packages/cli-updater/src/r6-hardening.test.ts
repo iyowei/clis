@@ -271,17 +271,22 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
       '/etc/sweep',
       '/Users/sweep',
       '/home/sweep',
+      '/Users/alice/sweep',
+      '/home/alice/sweep',
+      '/private//tmp/homes/sweep',
+      '/Users/alice/.config/sweep ',
+      '/srv/myhome/sweep',
       '/tmp/sweep',
       '/private/var/sweep',
       'C:\\Windows\\sweep',
       'C:\\Users\\sweep',
+      'C:\\Users\\alice\\sweep',
       '\\\\?\\C:\\Windows\\sweep',
       '//?/C:/Windows/sweep',
       '/Users/alice/.config/sweep\n',
     ]) {
-      expect(isSafeRemovableConfigDir(bad, 'sweep', '/Users/alice'), bad).toBe(
-        false,
-      );
+      const testHome = bad.startsWith('/srv/') ? '/srv/myhome' : '/Users/alice';
+      expect(isSafeRemovableConfigDir(bad, 'sweep', testHome), bad).toBe(false);
     }
     const symFs = createDefaultUninstallFsOps({
       pathExists: () => true,

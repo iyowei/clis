@@ -191,7 +191,9 @@ export async function executeUpgradePlanAsync(
       }
 
       let settled = false;
+      let sawSigInt = false;
       const forwardSigInt = (): void => {
+        sawSigInt = true;
         if (process.platform === 'win32') return;
         try {
           child.kill('SIGINT');
@@ -220,6 +222,13 @@ export async function executeUpgradePlanAsync(
         if (settled) return;
         settled = true;
         cleanup();
+        // 吸收启动器 100ms 延迟补发的重复 SIGINT, 保障源码软链回滚与错误/JSON 收口不被腰斩
+        if (sawSigInt || partial.signal === 'SIGINT') {
+          const shield = (): void => {};
+          process.on('SIGINT', shield);
+          const timer = setTimeout(() => process.off('SIGINT', shield), 500);
+          timer.unref?.();
+        }
         const captured = verbose
           ? { text: '', truncated: false }
           : tail.toResult();

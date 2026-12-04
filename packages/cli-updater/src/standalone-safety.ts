@@ -5,8 +5,8 @@
  * - 强制拓扑不变量 (`runtimeDir === <dataDir>/runtime`, `appDir === <dataDir>/apps/<tool>` 或旧平铺 `<dataDir>/<tool>`);
  * - 逐段校验祖先链无符号链接 (豁免 macOS 非叶 `/var`/`/tmp`/`/etc`)。
  */
-import { lstatSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, posix, win32 } from 'node:path';
 
 const CONTROL_CHAR_RE = /[\0\r\n]/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
@@ -53,7 +53,7 @@ export function isAbsoluteAnyFlavor(rawPath: string): boolean {
   // 拒绝任意双/多斜杠设备前缀 (\\?\、//?/、/\?\、///?/) 与 UNC 路径 (\\srv\share、//srv/share)
   if (/^[\\/]{2}/.test(rawPath)) return false;
   if (rawPath.startsWith('/')) {
-    if (rawPath.includes('\\')) return false;
+    if (rawPath.includes('\\') || /\/{2,}/.test(rawPath)) return false;
     const segs = rawPath.replace(/\/+$/, '').split('/');
     if (segs.includes('.') || segs.includes('..')) return false;
     return posix.isAbsolute(rawPath);
@@ -170,8 +170,32 @@ export function isReservedSystemParentDir(dirPath: string): boolean {
   return (
     POSIX_RESERVED_DATA_ROOTS.has(norm) ||
     POSIX_RESERVED_BIN_DIRS.has(norm) ||
+    /^\/(?:users|home)\/[^/]+$/.test(norm) ||
     norm.startsWith('/system/')
   );
+}
+
+/** 核验物理 `realpath` 是否与用户家目录重合或直属其下 (阻断 macOS `/tmp`↔`/private/tmp` 同 inode 别名) */
+export function isRealPathHomeOrDirectChild(
+  configDir: string,
+  homeDir?: string,
+): boolean {
+  if (homeDir === undefined || homeDir.trim() === '') return false;
+  const resolveReal = (p: string): string | null => {
+    try {
+      return (realpathSync.native ?? realpathSync)(p);
+    } catch {
+      return null;
+    }
+  };
+  const realCfg = resolveReal(configDir);
+  const realHome = resolveReal(homeDir.trim());
+  if (realCfg === null || realHome === null) return false;
+  const norm = (p: string): string =>
+    p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+  const normCfg = norm(realCfg);
+  const normHome = norm(realHome);
+  return normCfg === normHome || norm(dirname(realCfg)) === normHome;
 }
 
 /** 逐段校验给定路径列表及其祖先链不含符号链接 (严格绑定目标内核 platform, 绝不在 POSIX 切入 Win32 绕过 ./C: 软链) */
