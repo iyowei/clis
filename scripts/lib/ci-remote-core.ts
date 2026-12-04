@@ -78,11 +78,17 @@ const FIXED_MODES = new Set<string>([
 ]);
 
 const SAFE_SSH_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._@:[\]-]*$/;
-const UNSAFE_REMOTE_DIR_RE = /[\0\r\n"&|<>%^!`$';()]/;
+const SAFE_ONLY_STEP_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]*$/;
+const UNSAFE_REMOTE_DIR_RE = /[\0\r\n"&|<>%^!`$';()\u2018-\u201E]/;
 
 function assertSafeRemoteDir(rawDir: string): string {
   const trimmed = rawDir.trim();
-  if (trimmed === '' || UNSAFE_REMOTE_DIR_RE.test(trimmed)) {
+  if (
+    trimmed === '' ||
+    trimmed.startsWith('-') ||
+    trimmed.endsWith('\\') ||
+    UNSAFE_REMOTE_DIR_RE.test(trimmed)
+  ) {
     throw new Error(`--remote-dir 含非法 Shell 元字符或控制字符: ${rawDir}`);
   }
   const norm = trimmed.replaceAll('\\', '/').replace(/\/+$/, '');
@@ -112,7 +118,9 @@ function addHosts(target: string[], raw: string): void {
 
 function isValidMode(value: string): value is RemoteMode {
   if (FIXED_MODES.has(value)) return true;
-  return value.startsWith('only:') && value.slice('only:'.length).trim() !== '';
+  if (!value.startsWith('only:')) return false;
+  const step = value.slice('only:'.length).trim();
+  return SAFE_ONLY_STEP_RE.test(step);
 }
 
 /** 严格解析 CLI 参数 (非法旗标、缺值或缺失主机时抛 Error) */
@@ -229,9 +237,9 @@ export function quotePosixArg(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** 安全单引号转义 PowerShell 字符串字面量 */
+/** 安全单引号转义 PowerShell 字符串字面量 (覆盖 ASCII 与 Unicode 弯单引号 U+2018-U+201B) */
 export function quotePsLiteral(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`;
+  return `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
 }
 
 /** 从根 package.json 与 .nvmrc 解析期望工具链版本 */
@@ -424,7 +432,7 @@ export function buildPosixPrepScript(
   }
   return [
     'set -eu',
-    `mkdir -p ${qDir}`,
+    `mkdir -p -- ${qDir}`,
     `find ${qDir} -mindepth 1 -maxdepth 1 ! -name node_modules ! -name .turbo -exec rm -rf -- {} +`,
   ].join('; ');
 }
@@ -435,7 +443,8 @@ export function buildWindowsRunScript(
   ciArgs: readonly string[],
   skipInstall: boolean,
 ): string {
-  const dirLit = quotePsLiteral(remoteDir);
+  const safeDir = assertSafeRemoteDir(remoteDir);
+  const dirLit = quotePsLiteral(safeDir);
   const argsList = ciArgs.map(quotePsLiteral).join(' ');
   const lines = [
     '$ErrorActionPreference = "Stop"',
@@ -468,12 +477,13 @@ export function buildPosixRunScript(
   ciArgs: readonly string[],
   skipInstall: boolean,
 ): string {
-  const qDir = quotePosixArg(remoteDir);
+  const safeDir = assertSafeRemoteDir(remoteDir);
+  const qDir = quotePosixArg(safeDir);
   const qCiArgs = ciArgs.map(quotePosixArg).join(' ');
   const parts = [
     'set -eu',
     'export CI=1 TURBO_TELEMETRY_DISABLED=1',
-    `cd ${qDir}`,
+    `cd -- ${qDir}`,
     'rm -rf .git',
     'git init -q',
     'git config core.autocrlf false',

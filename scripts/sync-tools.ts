@@ -211,6 +211,9 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
 
   const manifest = loadToolsManifest(root);
   const errors = auditManifestAgainstWorkspace(root, manifest);
+  if (!checkOnly && errors.length > 0) {
+    return { checkedFiles, updated, drifted, errors };
+  }
 
   for (const tool of manifest.tools) {
     checkedFiles += 2;

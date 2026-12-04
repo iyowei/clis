@@ -21,10 +21,14 @@ import {
 } from './lib/install-test-fixtures.ts';
 import { resolveCliPackages } from './lib/smoke-install-paths.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
+import { renderToolInstallPs1 } from './lib/tools-installer-render.ts';
 import {
+  TOOLS_MANIFEST_FILENAME,
   loadToolsManifest,
+  parseToolsManifest,
   supportsWindowsTool,
 } from './lib/tools-manifest.ts';
+import { syncTools } from './sync-tools.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const tempDirs: string[] = [];
@@ -126,6 +130,75 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
     expect(rootPs1).not.toContain('get.2sb.org');
     expect(rootPs1).not.toContain('registry.npmmirror.com');
     expect(rootPs1).toContain('CLIS_BUN_ISOLATED=1');
+  });
+
+  test('R10-B08 / R10-B09: parseToolsManifest 拦截路径穿越、重复别名与弯引号转义, syncTools 有错拒写磁盘', () => {
+    const baseTool = {
+      id: 'demo',
+      bin: 'demo',
+      package: 'demo',
+      cliDir: 'packages/demo',
+      envPrefix: 'DEMO',
+      aliases: ['demo'],
+      platforms: ['darwin'] as const,
+      entryFile: 'demo.mjs',
+      distFile: 'cli.js',
+      descZh: '演示',
+      descEn: 'Demo',
+    };
+    expect(() =>
+      parseToolsManifest({
+        schemaVersion: 1,
+        repo: 'iyowei/clis',
+        defaultBranch: 'main',
+        tools: [{ ...baseTool, cliDir: '../escaped-outside' }],
+      }),
+    ).toThrow(/cliDir/);
+    expect(() =>
+      parseToolsManifest({
+        schemaVersion: 1,
+        repo: '../evil',
+        defaultBranch: 'main',
+        tools: [baseTool],
+      }),
+    ).toThrow(/repo/);
+    const manifestWithSmartQuote = parseToolsManifest({
+      schemaVersion: 1,
+      repo: 'iyowei/clis',
+      defaultBranch: 'main',
+      tools: [
+        {
+          ...baseTool,
+          unsupportedOsReasonEn: 'macOS’s AppleSMC only',
+        },
+      ],
+    });
+    const ps1 = renderToolInstallPs1(
+      manifestWithSmartQuote,
+      manifestWithSmartQuote.tools[0]!,
+    );
+    expect(ps1).toContain('macOS’’s AppleSMC only');
+
+    // syncTools 对账报错时必须短路返回, 不得写入任何文件
+    const dir = allocTmp('sync-fail-closed-');
+    mkdirSync(join(dir, 'packages'), { recursive: true });
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'mock', workspaces: ['packages/*'] }),
+    );
+    writeFileSync(
+      join(dir, TOOLS_MANIFEST_FILENAME),
+      JSON.stringify({
+        schemaVersion: 1,
+        repo: 'iyowei/clis',
+        defaultBranch: 'main',
+        tools: [baseTool],
+      }),
+    );
+    const res = syncTools({ root: dir, checkOnly: false });
+    expect(res.errors.length).toBeGreaterThan(0);
+    expect(res.updated).toEqual([]);
+    expect(existsSync(join(dir, 'packages/demo/install.sh'))).toBe(false);
   });
 
   if (process.platform === 'win32') {

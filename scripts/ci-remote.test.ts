@@ -10,6 +10,7 @@ import {
   parseExpectedToolchain,
   parseProbeOutput,
   parseRemoteArgs,
+  quotePsLiteral,
   resolveCiArgsForMode,
   resolveDefaultRemoteDir,
 } from './lib/ci-remote-core.ts';
@@ -161,5 +162,28 @@ describe('ci-remote 跨主机真机预演纯逻辑单测', () => {
     );
     expect(posixRun).not.toContain('bun install --frozen-lockfile');
     expect(posixRun).toContain("bun scripts/ci.ts '--verify'");
+    expect(posixPrep).toContain("mkdir -p -- '/home/demo/.cache/remote-ci/r'");
+    expect(posixRun).toContain("cd -- '/home/demo/.cache/remote-ci/r'");
+  });
+
+  test('R10-B08: 拦截 PowerShell Unicode 弯引号、only:<step> 非法注入、尾反斜杠与前导连字符', () => {
+    expect(quotePsLiteral('a’b‘c')).toBe("'a’’b‘‘c'");
+    expect(() =>
+      parseRemoteArgs(['--host', 'win', '--mode', 'only:lint’; id'], {}),
+    ).toThrow(/--mode/);
+    expect(() =>
+      parseRemoteArgs(['--host', 'win', '--mode', 'only:--verify'], {}),
+    ).toThrow(/--mode/);
+    for (const badDir of [
+      'C:/tmp/a’; id',
+      'C:/tmp/a” & id',
+      'C:\\tmp\\evil\\',
+      '  -evil-flag',
+    ]) {
+      expect(
+        () => parseRemoteArgs(['--host', 'win', '--remote-dir', badDir], {}),
+        badDir,
+      ).toThrow(/--remote-dir/);
+    }
   });
 });

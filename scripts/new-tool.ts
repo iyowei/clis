@@ -292,7 +292,9 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
     descZh: spec.descZh,
     descEn: spec.descEn,
     homebrew: {
-      desc: spec.descEn.slice(0, 80).replace(/\.+$/, ''),
+      desc:
+        spec.descEn.slice(0, 80).replace(/\.+$/, '').trim() ||
+        `${spec.id} command-line tool`,
       macosOnly: spec.macosOnly,
     },
   };

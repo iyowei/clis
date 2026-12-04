@@ -52,6 +52,15 @@ const VALID_PLATFORMS = new Set<string>(['darwin', 'linux', 'win32']);
 const DEFAULT_ROOT = resolve(import.meta.dir, '../..');
 
 const CONTROL_OR_NEWLINE_RE = /[\0\r\n]/;
+const NPM_PACKAGE_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function isSafeRelPath(v: string): boolean {
+  return (
+    /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(v) &&
+    !v.split('/').some((seg) => seg === '.' || seg === '..')
+  );
+}
 
 function assertNonEmptyString(
   obj: Record<string, unknown>,
@@ -75,27 +84,27 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
   }
   const o = raw as Record<string, unknown>;
   const id = assertNonEmptyString(o, 'id', label);
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {
-    throw new Error(`${label}.id 非法: "${id}"`);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id) || id.length > 32) {
+    throw new Error(`${label}.id 非法或超长 (上限 32 字符): "${id}"`);
   }
   const bin = assertNonEmptyString(o, 'bin', label);
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(bin)) {
     throw new Error(`${label}.bin 必须为安全小写命令名标识: "${bin}"`);
   }
   const pkg = assertNonEmptyString(o, 'package', label);
-  if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg)) {
+  if (!NPM_PACKAGE_RE.test(pkg)) {
     throw new Error(`${label}.package 必须为合法 npm 包名: "${pkg}"`);
   }
   const cliDir = assertNonEmptyString(o, 'cliDir', label);
+  if (!isSafeRelPath(cliDir)) {
+    throw new Error(`${label}.cliDir 必须为安全相对路径: "${cliDir}"`);
+  }
   const envPrefix = assertNonEmptyString(o, 'envPrefix', label);
   if (!/^[A-Z][A-Z0-9_]*$/.test(envPrefix)) {
     throw new Error(
       `${label}.envPrefix 必须为全大写下划线标识: "${envPrefix}"`,
     );
   }
-  const isSafeRelPath = (v: string): boolean =>
-    /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(v) &&
-    !v.split('/').includes('..');
   const entryFile = assertNonEmptyString(o, 'entryFile', label);
   if (!isSafeRelPath(entryFile)) {
     throw new Error(`${label}.entryFile 必须为安全相对路径: "${entryFile}"`);
@@ -184,15 +193,22 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
     };
   }
 
+  const apiPackage = optStr('apiPackage');
+  if (apiPackage !== undefined && !NPM_PACKAGE_RE.test(apiPackage)) {
+    throw new Error(`${label}.apiPackage 必须为合法 npm 包名: "${apiPackage}"`);
+  }
+  const apiDir = optStr('apiDir');
+  if (apiDir !== undefined && !isSafeRelPath(apiDir)) {
+    throw new Error(`${label}.apiDir 必须为安全相对路径: "${apiDir}"`);
+  }
+
   return {
     id,
     bin,
     package: pkg,
-    ...(optStr('apiPackage') !== undefined
-      ? { apiPackage: optStr('apiPackage') }
-      : {}),
+    ...(apiPackage !== undefined ? { apiPackage } : {}),
     cliDir,
-    ...(optStr('apiDir') !== undefined ? { apiDir: optStr('apiDir') } : {}),
+    ...(apiDir !== undefined ? { apiDir } : {}),
     envPrefix,
     aliases,
     platforms,
@@ -240,9 +256,9 @@ export function parseToolsManifest(raw: unknown): ToolsManifest {
     );
   }
   const repo = assertNonEmptyString(o, 'repo', TOOLS_MANIFEST_FILENAME);
-  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+  if (!SAFE_REPO_RE.test(repo) || repo.includes('..')) {
     throw new Error(
-      `${TOOLS_MANIFEST_FILENAME}.repo 必须为 owner/name 格式: "${repo}"`,
+      `${TOOLS_MANIFEST_FILENAME}.repo 必须为安全 owner/name 格式: "${repo}"`,
     );
   }
   const defaultBranch = assertNonEmptyString(
@@ -267,15 +283,32 @@ export function parseToolsManifest(raw: unknown): ToolsManifest {
   const seenIds = new Set<string>();
   const seenBins = new Set<string>();
   const seenPrefixes = new Set<string>();
+  const seenPackages = new Set<string>();
+  const seenCliDirs = new Set<string>();
+  const seenAliases = new Set<string>();
   for (const t of tools) {
     if (seenIds.has(t.id)) throw new Error(`重复的工具 id: ${t.id}`);
     if (seenBins.has(t.bin)) throw new Error(`重复的命令名 bin: ${t.bin}`);
     if (seenPrefixes.has(t.envPrefix)) {
       throw new Error(`重复的环境变量前缀 envPrefix: ${t.envPrefix}`);
     }
+    if (seenPackages.has(t.package)) {
+      throw new Error(`重复的包名 package: ${t.package}`);
+    }
+    if (seenCliDirs.has(t.cliDir)) {
+      throw new Error(`重复的目录 cliDir: ${t.cliDir}`);
+    }
+    for (const alias of t.aliases) {
+      if (seenAliases.has(alias)) {
+        throw new Error(`重复的工具别名 alias: ${alias}`);
+      }
+      seenAliases.add(alias);
+    }
     seenIds.add(t.id);
     seenBins.add(t.bin);
     seenPrefixes.add(t.envPrefix);
+    seenPackages.add(t.package);
+    seenCliDirs.add(t.cliDir);
   }
 
   return { schemaVersion: 1, repo, defaultBranch, tools };
