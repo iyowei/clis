@@ -145,9 +145,9 @@ describe('parseFlags', () => {
       install: true,
       yes: false,
     });
-    expect(parseFlags(['--name=my-tool', '--tier=full'])).toEqual({
+    expect(parseFlags(['--name=my-tool', '--tier=standard'])).toEqual({
       name: 'my-tool',
-      tier: 'full',
+      tier: 'standard',
       git: true,
       install: true,
       yes: false,
@@ -254,11 +254,12 @@ describe('parseFlags', () => {
     });
   });
 
-  test('--tier 只认三档', () => {
+  test('--tier 只认两档 (core / standard, 拒绝已移除的 full 与非法值)', () => {
     expect(parseFlags(['--tier', 'core'])).toMatchObject({ tier: 'core' });
     expect(parseFlags(['--tier', 'standard'])).toMatchObject({
       tier: 'standard',
     });
+    expect(errorText(parseFlags(['--tier', 'full']))).toContain('--tier');
     expect(errorText(parseFlags(['--tier', 'bogus']))).toContain('--tier');
   });
 

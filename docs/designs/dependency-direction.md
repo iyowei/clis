@@ -34,7 +34,7 @@
 
 ## 执行 (已落地)
 
-本仓已实现物理**依赖方向闸门** (`scripts/lint-dependency-direction.ts` 与单测 `scripts/lint-dependency-direction.test.ts`): 扫描全仓 `package.json` 的内部依赖 (覆盖 `dependencies` / `devDependencies` / `peerDependencies` / `optionalDependencies`), 对照上表核对方向、无环约束、公开库 (含暂标 `private: true` 的双包主包) 最大深度 2 及公开库运行期禁依私有库, 违规即亮红灯。该闸门已作为 `lint:deps` 挂载进 `scripts/ci.ts` 验证组, 在标准档 / 增强档启用、核心档按裁剪点摘除 (见[能力分档](capability-tiers.md))。
+本仓已实现物理**依赖方向闸门** (`scripts/lint-dependency-direction.ts` 与单测 `scripts/lint-dependency-direction.test.ts`): 扫描全仓 `package.json` 的内部依赖 (覆盖 `dependencies` / `devDependencies` / `peerDependencies` / `optionalDependencies`), 对照上表核对方向、无环约束、公开库 (含暂标 `private: true` 的双包主包) 最大深度 2 及公开库运行期禁依私有库, 违规即亮红灯。该闸门已作为 `lint:deps` 挂载进 `scripts/ci.ts` 验证组, 在标准档启用、核心档按裁剪点摘除 (见[能力分档](capability-tiers.md))。
 
 ## 例外
 

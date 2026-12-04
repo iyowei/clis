@@ -178,7 +178,7 @@ function expectNoForm(target: string, forms: readonly string[]): void {
   }
 }
 
-/** core 档生成物的结构断言: 骨架与两包槽位落位 (bin 名与包目录名均已代入), 增强档 / 标准档装备已摘除 */
+/** core 档生成物的结构断言: 骨架与两包槽位落位 (bin 名与包目录名均已代入), 标准档装备已摘除 */
 function expectCoreStructure(target: string): void {
   for (const file of [
     '.gitignore',
@@ -235,8 +235,8 @@ function expectVocabularyApplied(target: string): void {
 
 /**
  * 根 package.json 的悬空脚本断言 (廉价兜底): 每条 script 命令里出现的 `scripts/...` 路径都
- * 必须在生成物里实存。裁剪摘除机制件目录时若漏摘挂在根包上的脚本 (如 standard / core 档的
- * conformance), 生成物会留下一条实跑必死的入口; 结构断言抓不到, 本断言抓得到。
+ * 必须在生成物里实存。裁剪摘除机制件文件时若漏摘挂在根包上的脚本, 生成物会留下一条实跑必死的
+ * 入口; 结构断言抓不到, 本断言抓得到。
  */
 function expectRootScriptsResolve(target: string): void {
   const pkg = JSON.parse(readAt(target, 'package.json')) as {
@@ -280,7 +280,7 @@ function defineScaffoldCases(runner: string, available: boolean): void {
 
         expectCoreStructure(target);
         expectVocabularyApplied(target);
-        // 根包脚本零悬空: core 档摘了 conformance 套件, 根包不得再挂它的入口
+        // 根包脚本零悬空: core 档裁剪后根包不得残留指向已删脚本的入口
         expectRootScriptsResolve(target);
         // 零残留: 全树无占位形态、无原项目词汇
         expectNoForm(target, [...PLACEHOLDER_FORMS, ...ORIGINAL_FORMS]);
@@ -410,6 +410,7 @@ function defineFlagCases(runner: string, available: boolean): void {
         // 注: `--` 是否到达 argv 随载体而异 (bun 直跑剥离, node 原样传入; npm create 场景由 npm 剥离), 不在此断言
         const cases: { args: string[]; reason: string }[] = [
           { args: ['--bogus'], reason: '未知旗标' },
+          { args: ['--tier', 'full'], reason: '--tier' },
           { args: ['--tier', 'ultimate'], reason: '--tier' },
           { args: [target, '--name', 'BadName'], reason: 'kebab-case' },
         ];
@@ -426,39 +427,7 @@ function defineFlagCases(runner: string, available: boolean): void {
     // 注: `--help` 的先行拦截与用法打印由 cli.smoke.test.ts 覆盖 (双载体秒级冒烟), 不在此重复
 
     test.skipIf(!available)(
-      'full 档作为 standard 兼容别名: 保留标准档装备并零悬空脚本',
-      () => {
-        const { home, target } = makeCase('full');
-        const result = runCli(
-          runner,
-          [target, ...VARIABLES, '--tier', 'full', ...NO_HOOKS],
-          { home },
-        );
-
-        expect(result.status, `应退 0: ${result.stderr}`).toBe(0);
-        expect(has(target, 'scripts/conformance')).toBe(false);
-        expect(has(target, 'docs/conformance')).toBe(false);
-        expect(has(target, 'docs/designs/tech-debt.md')).toBe(true);
-        expectRootScriptsResolve(target);
-        const help = ciHelpAt(target);
-        expect(help.status, `full 档 ci --help 应退 0: ${help.stderr}`).toBe(0);
-        if (runner === 'bun') {
-          const check = spawnSync('bun', ['scripts/lint-doc-references.ts'], {
-            cwd: target,
-            encoding: 'utf8',
-            timeout: TIMEOUT_MS,
-          });
-          expect(
-            check.status,
-            `full 档生成物直跑 lint-doc-references 应退 0:\n${check.stdout}${check.stderr}`,
-          ).toBe(0);
-        }
-      },
-      TIMEOUT_MS,
-    );
-
-    test.skipIf(!available)(
-      '缺省档位 standard: 增强档摘除, 标准档册子保留',
+      '缺省档位 standard: 保留标准档装备、零悬空脚本且文档引用门禁自证通过',
       () => {
         const { home, target } = makeCase('standard');
         const result = runYes(runner, target, home, NO_HOOKS);
@@ -474,8 +443,23 @@ function defineFlagCases(runner: string, available: boolean): void {
         expect(
           readAt(target, '.github/PULL_REQUEST_TEMPLATE.md'),
         ).not.toContain('conformance suite');
-        // 缺省档同样不得留下 conformance 悬空脚本 (I-3 的 standard 侧)
         expectRootScriptsResolve(target);
+        const help = ciHelpAt(target);
+        expect(
+          help.status,
+          `standard 档 ci --help 应退 0: ${help.stderr}`,
+        ).toBe(0);
+        if (runner === 'bun') {
+          const check = spawnSync('bun', ['scripts/lint-doc-references.ts'], {
+            cwd: target,
+            encoding: 'utf8',
+            timeout: TIMEOUT_MS,
+          });
+          expect(
+            check.status,
+            `standard 档生成物直跑 lint-doc-references 应退 0:\n${check.stdout}${check.stderr}`,
+          ).toBe(0);
+        }
       },
       TIMEOUT_MS,
     );

@@ -24,8 +24,8 @@ export const verifyCarrierRestored = (target: string): boolean => {
   return true;
 };
 
-/** 验收裁剪档 (standard / core) 的 ci.ts 已摘除 --conformance 入口 (防仅跑 build 却假绿) */
-export const verifyConformancePruned = (
+/** 验收生成物 (standard / core) 的 ci.ts 帮助面干净且仅暴露该档位应有步骤 */
+export const verifyTierCiSurface = (
   target: string,
   tierLabel: string,
   extraForbidden: readonly string[] = [],
@@ -52,18 +52,18 @@ export const verifyConformancePruned = (
   ]) {
     if ((help.stdout ?? '').includes(forbidden)) {
       process.stderr.write(
-        `heavy-smoke: ${tierLabel} 档 ci --help 仍残留已摘除项 ${forbidden}\n`,
+        `heavy-smoke: ${tierLabel} 档 ci --help 仍残留不应存在的项 ${forbidden}\n`,
       );
       return false;
     }
   }
-  const conf = spawnSync('bun', ['scripts/ci.ts', '--conformance'], {
+  const unknown = spawnSync('bun', ['scripts/ci.ts', '--conformance'], {
     cwd: target,
     encoding: 'utf8',
   });
-  if (conf.status !== 2) {
+  if (unknown.status !== 2) {
     process.stderr.write(
-      `heavy-smoke: ${tierLabel} 档 scripts/ci.ts --conformance 应以退出码 2 拒绝, 实得 ${String(conf.status)}\n`,
+      `heavy-smoke: ${tierLabel} 档 scripts/ci.ts --conformance 应以退出码 2 拒绝, 实得 ${String(unknown.status)}\n`,
     );
     return false;
   }
@@ -185,5 +185,5 @@ export const verifyCoreScopedProject = (
     return false;
   }
 
-  return verifyConformancePruned(target, 'core', ['lint:deps']);
+  return verifyTierCiSurface(target, 'core', ['lint:deps']);
 };

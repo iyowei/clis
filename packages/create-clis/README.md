@@ -81,7 +81,7 @@ Five variables, matching the template's generalization vocabulary one-to-one:
 
 The remaining flags:
 
-- **`--tier <tier>`**: `core` / `standard` / `full`, default `standard`;
+- **`--tier <tier>`**: `core` / `standard`, default `standard`;
 - **`--no-git`**: skip `git init` (runs by default);
 - **`--no-install`**: skip dependency install (runs by default);
 - **`--yes`**: all defaults, zero interaction (requires `[dir]` or `--name`, plus `--owner` if `git config user.name` is unset or contains spaces / non-ASCII characters);
@@ -97,11 +97,10 @@ Under `npm create`, flags go after `--` (`npm create clis -- --tier core`), wher
 
 ## Tiers
 
-`--tier` takes `core`, `standard`, or `full`; the default is `standard`. The tiers subtract: `full` is the complete box, `standard` is `full` minus the enhanced tier, and `core` is `standard` minus the standard tier.
+`--tier` takes `core` or `standard`; the default is `standard`. The tiers subtract: `standard` is the complete box, and `core` is `standard` minus the standard-tier governance additions.
 
 - **core**: the two-package engineering skeleton (tool + library), test runner, and release closure every repo in the collection carries (the layer without which the repo has not been finished);
-- **standard** (default): adds the standard-tier governance equipment on top of `core`: the dependency-direction gate (`lint:deps`, plus its unit tests) and the tech-debt ledger (`docs/designs/tech-debt.md`);
-- **full**: adds the enhanced tier on top: the transcription conformance kit (`scripts/conformance/`: deterministic verifier + mutation self-check `lint:mutants` + differential fuzzing `fuzz` / `fuzz:diff`), the cross-language transcription docs (`docs/conformance/`), and the coverage ledger gate (`lint:coverage`). `packages/<name>/docs/protocol/` ships with a minimal greet behavior contract, coverage table, golden corpus, mutant, and fuzz target, so like `core` and `standard`, a fresh `full`-tier project runs `bun run ci` and `bun run fuzz:diff` green out of the box; update that protocol directory alongside your own tool when swapping out the example.
+- **standard** (default): adds the standard-tier governance equipment on top of `core`: the dependency-direction gate (`lint:deps`, plus its unit tests) and the tech-debt ledger (`docs/designs/tech-debt.md`).
 
 Two notes on shape. Every generated repo comes out in the two-package collection form (tool + library); the generator does not produce single-package repos, so prune one package by hand if that is what you want. And the tier is a packing list, not a stored field: nothing in the generated repo records it, so later upgrades or downgrades are manual, file-by-file affairs (the pruning rules are in [capability-tiers.md](https://github.com/iyowei/clis/blob/main/docs/designs/capability-tiers.md)).
 
@@ -140,7 +139,7 @@ Package scripts:
 
 - `bun run build`: emits both artifacts: the template assets (`assets/template/`, built from this repo by the skeleton manifest) and the executable bundle (`dist/`, with the manifest the launcher reconciles it against);
 - `bun run verify:release`: the pre-release check: clean checkout, artifacts built from this commit, manifest consistency, the `512 KiB` bundle size cap on `dist/create-clis.js`, and the packed tarball matching the file whitelist;
-- `bun run heavy-smoke`: the heavyweight smoke: packs the already-verified immutable package via `npm pack`, installs it in an isolated temporary directory (`npm install --omit=dev`), and exercises three scenarios through the installed binary: Scenario A generates a default `standard`-tier project and runs its entire `bun run ci` green, Scenario B generates a scoped `core`-tier project and verifies its pruned structure and neutral build scripts, and Scenario C generates a `full`-tier project and runs both `bun run ci` and `bun run fuzz:diff` green.
+- `bun run heavy-smoke`: the heavyweight smoke: packs the already-verified immutable package via `npm pack`, installs it in an isolated temporary directory (`npm install --omit=dev`), and exercises two scenarios through the installed binary: Scenario A generates a default `standard`-tier project and runs its entire `bun run ci` green, and Scenario B generates a scoped `core`-tier project and verifies its pruned structure and neutral build scripts.
 
 `prepublishOnly` strings the three together, so every published version carries its own proof: the project it generates is green. The design docs (package design / contract / tiers / snapshot mechanism) are all in [docs/designs/](https://github.com/iyowei/clis/tree/main/docs/designs).
 

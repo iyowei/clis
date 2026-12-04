@@ -29,9 +29,9 @@ import {
 } from './build-template.ts';
 import {
   verifyCarrierRestored,
-  verifyConformancePruned,
   verifyCoreScopedProject,
   verifyGeneratedCliVersion,
+  verifyTierCiSurface,
 } from './heavy-smoke-verify.ts';
 
 const PROJECT_NAME = 'clis-smoke';
@@ -291,9 +291,9 @@ const main = (): number => {
     }
   }
 
-  // 5. 生成物自证: 跑它自己的完整闸门链并确认 standard 档已摘除 --conformance
-  if (!verifyConformancePruned(target, 'standard')) {
-    return fail(workDir, 'standard 档 conformance 摘除断言');
+  // 5. 生成物自证: 跑它自己的完整闸门链并核验 standard 档 ci.ts 步骤面干净
+  if (!verifyTierCiSurface(target, 'standard')) {
+    return fail(workDir, 'standard 档 ci.ts 步骤面断言');
   }
   process.stdout.write('\n=== heavy-smoke: 生成物 bun run ci ===\n');
   if (!run('bun', ['run', 'ci'], target, CI_TIMEOUT_MS)) {

@@ -136,7 +136,7 @@ const CONTROL_OPTIONS_ZH: readonly OptionRow[] = [
   {
     flag: '--tier',
     arg: '<档>',
-    desc: '装备档位: core | standard | full (缺省 standard)',
+    desc: '装备档位: core | standard (缺省 standard)',
   },
   { flag: '--no-git', desc: '跳过 git init (默认执行)' },
   { flag: '--no-install', desc: '跳过依赖安装 (默认执行)' },
@@ -159,7 +159,7 @@ const CONTROL_OPTIONS_EN: readonly OptionRow[] = [
   {
     flag: '--tier',
     arg: '<tier>',
-    desc: 'Tier: core | standard | full (default: standard)',
+    desc: 'Tier: core | standard (default: standard)',
   },
   { flag: '--no-git', desc: 'Skip git init (runs by default)' },
   { flag: '--no-install', desc: 'Skip dependency install (runs by default)' },

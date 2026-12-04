@@ -34,6 +34,8 @@ describe('create-clis formatHelpText', () => {
     expect(plain).toContain('--owner');
     expect(plain).toContain('选项终止');
     expect(plain).toContain('名为 update 的目录');
+    expect(plain).toContain('core | standard');
+    expect(plain).not.toContain('standard | full');
     for (const line of plain.split('\n')) {
       let width = 0;
       for (const ch of line) {

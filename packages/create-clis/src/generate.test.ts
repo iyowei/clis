@@ -292,7 +292,7 @@ describe('generateProject 独立 {{SCOPE}} 替换与全量占位零残留 (CREAT
           owner: 'me',
           repoUrl: 'https://github.com/me/demo-app',
         },
-        tier: 'full',
+        tier: 'standard',
         original: ORIGINAL,
       }),
     ).resolves.toEqual({ executed: [] });

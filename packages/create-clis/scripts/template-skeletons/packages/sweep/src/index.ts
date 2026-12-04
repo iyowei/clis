@@ -20,7 +20,7 @@ const isControlOrBidi = (code: number): boolean =>
   (code >= 0x2066 && code <= 0x2069) ||
   code === 0xfeff;
 
-/** 剥除 ANSI / 控制字符 / bidi 伪造符并折叠空白 (供示例 API 与增强档差分模糊测试复用) */
+/** 剥除 ANSI / 控制字符 / bidi 伪造符并折叠空白 (供示例 API 与单测复用) */
 export const normalizeWho = (raw: string): string => {
   const esc = String.fromCharCode(27);
   const bel = String.fromCharCode(7);

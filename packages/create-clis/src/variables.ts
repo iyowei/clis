@@ -159,7 +159,7 @@ const VALUE_FLAGS: Readonly<
   '--repo': 'repo',
 };
 
-const TIERS: ReadonlySet<string> = new Set(['core', 'standard', 'full']);
+const TIERS: ReadonlySet<string> = new Set(['core', 'standard']);
 
 function isTier(value: string): value is Tier {
   return TIERS.has(value);
@@ -305,8 +305,8 @@ export function parseFlags(
         return {
           error: t(
             locale,
-            '旗标 --tier 缺少值 (core | standard | full)',
-            'Flag --tier requires a value (core | standard | full)',
+            '旗标 --tier 缺少值 (core | standard)',
+            'Flag --tier requires a value (core | standard)',
           ),
         };
       }
@@ -315,8 +315,8 @@ export function parseFlags(
         return {
           error: t(
             locale,
-            `旗标 --tier 只接受 core / standard / full, 收到 ${JSON.stringify(value)}`,
-            `Flag --tier expects core, standard, or full; received ${JSON.stringify(value)}`,
+            `旗标 --tier 只接受 core / standard, 收到 ${JSON.stringify(value)}`,
+            `Flag --tier expects core or standard; received ${JSON.stringify(value)}`,
           ),
         };
       }

@@ -1,22 +1,14 @@
 /**
- * 档位裁剪引擎: 三档 (`core` / `standard` / `full`) -> 「删除路径集 + `scripts/ci.ts` 步骤摘除集 +
+ * 档位裁剪引擎: 两档 (`core` / `standard`) -> 「删除路径集 + `scripts/ci.ts` 步骤摘除集 +
  * 根 `package.json` 脚本摘除集 + `.github/workflows/{ci,release}.yml` job 摘除集」, 并执行先验后写裁剪。
  *
  * 上游由 `generate.ts` 在按档裁剪阶段调用 `pruneTemplate(targetDir, removeRulesFor(tier))`;
- * 下游委托 `tier-lexer.ts` / `tier-conformance.ts` / `tier-workflow.ts` 做语法安全摘除与零残留自检。
- * 档位关系 (`docs/designs/capability-tiers.md`): `full` 不裁剪; `standard` 摘转写契约套件; `core` 再摘技术债册子与依赖方向闸门。
+ * 下游委托 `tier-lexer.ts` / `tier-workflow.ts` 做语法安全摘除与零残留自检。
+ * 档位关系 (`docs/designs/capability-tiers.md`): `standard` (默认) 不裁剪; `core` 摘技术债登记册与依赖方向闸门。
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import {
-  planConformanceConfigPrunes,
-  planConformanceDocPrunes,
-  planTechDebtDocPrunes,
-  pruneEmptyConformanceGroup,
-  pruneOrphanedCarriers,
-  pruneWorkflowConformanceComments,
-} from './tier-conformance.ts';
 import { codeChars } from './tier-lexer.ts';
 import {
   findResidualWorkflowJobs,
@@ -25,7 +17,7 @@ import {
 } from './tier-workflow.ts';
 
 /** 装备档位 */
-export type Tier = 'core' | 'standard' | 'full';
+export type Tier = 'core' | 'standard';
 
 /** 一次裁剪要动的地方: 删除路径集 + ci 步骤摘除集 + 根 package.json 脚本摘除集 + 可选 workflow job 摘除集 */
 export interface RemoveRule {
@@ -39,12 +31,9 @@ export interface RemoveRule {
   readonly workflowJobs?: readonly string[];
 }
 
-/** 历史保留常量 (供单测自定义规则继续校验 conformance 摘除路径) */
-const CONFORMANCE_KIT_DIR = 'scripts/conformance/';
-const CONFORMANCE_DOCS_DIR = 'docs/conformance/';
-
 /** 标准档装备: 技术债登记册 + 依赖方向闸门及其单测 */
 const TECH_DEBT_LEDGER = 'docs/designs/tech-debt.md';
+const DESIGNS_README = 'docs/designs/README.md';
 const DEP_DIRECTION_SCRIPT = 'scripts/lint-dependency-direction.ts';
 const DEP_DIRECTION_TEST = 'scripts/lint-dependency-direction.test.ts';
 
@@ -64,12 +53,6 @@ const WORKFLOW_FILES: readonly string[] = [
 ];
 
 const TIER_RULES: Readonly<Record<Tier, RemoveRule>> = {
-  full: {
-    deletePaths: [],
-    ciSteps: [],
-    packageScripts: [],
-    workflowJobs: [],
-  },
   standard: {
     deletePaths: [],
     ciSteps: [],
@@ -84,15 +67,15 @@ const TIER_RULES: Readonly<Record<Tier, RemoveRule>> = {
   },
 };
 
-/** 取某档的裁剪规则 (full 档为空规则 = 不裁剪) */
+/** 取某档的裁剪规则 (standard 档为空规则 = 不裁剪) */
 export function removeRulesFor(tier: Tier): RemoveRule {
   return TIER_RULES[tier];
 }
 
 /**
- * 按档裁剪模板目录: 四维同步摘除 `deletePaths`、`scripts/ci.ts` 步骤声明 (含组数组引用、
- * 空 `CONFORMANCE_GROUP` 与专属载体声明/导入)、根 `package.json` 的 `scripts` 条目, 以及
- * `.github/workflows/{ci,release}.yml` 中的指定 job 与 `needs` 引用。
+ * 按档裁剪模板目录: 同步摘除 `deletePaths`、`scripts/ci.ts` 步骤声明 (含组数组引用)、
+ * 根 `package.json` 的 `scripts` 条目、`.github/workflows/{ci,release}.yml` 中的指定 job 与 `needs` 引用,
+ * 以及 `docs/designs/README.md` 中的技术债登记行 (避免删除 `tech-debt.md` 后留下死链)。
  *
  * 原子前检约束: 全部路径存在性校验、载体归属校验、内存干跑手术与术后零残留/括号配平自检通过后
  * 才统一删文件与写回磁盘, 任一校验不过即抛错不留半成品; `scripts/ci.ts` 行级摘除后的格式收敛
@@ -101,18 +84,18 @@ export function removeRulesFor(tier: Tier): RemoveRule {
  * ### 数据流转示例
  * ```text
  * Input:  targetDir = '<模板副本根>'
- *         rules = removeRulesFor('standard')
- *               = { deletePaths: ['scripts/conformance/'],
- *                   ciSteps: ['lint:coverage', 'conformance:bun', 'conformance:node'],
- *                   packageScripts: ['conformance'],
- *                   workflowJobs: ['conformance'] }
+ *         rules = removeRulesFor('core')
+ *               = { deletePaths: ['docs/designs/tech-debt.md', 'scripts/lint-dependency-direction.ts',
+ *                                 'scripts/lint-dependency-direction.test.ts'],
+ *                   ciSteps: ['lint:deps'],
+ *                   packageScripts: [],
+ *                   workflowJobs: [] }
  * Step 1: 全量前置校验 + 内存干跑
- *         - 核验 `scripts/conformance/` 存在且覆盖被摘步骤/脚本引用的全部 `scripts/...` 载体
- *         - pruneCiSource 摘除 3 个 STEPS 条目、组引用、空 CONFORMANCE_GROUP 及孤儿载体并验证括号配平
- *         - prunePackageScripts 摘除根 package.json 的 `conformance` 脚本并核对保留脚本无损
- *         - pruneWorkflowJobs 摘除 ci.yml / release.yml 的 `conformance` job 及 `needs` 引用并验证零残留
- * Step 2: 统一落盘 (删除 deletePaths 并回写 ci.ts / package.json / workflow 文件)
- * Output: targetDir 完成标准档裁剪 (保留 `lint:deps` 与 `tech-debt.md`; core 档会一并摘除二者)
+ *         - 核验删除路径全部存在且覆盖被摘步骤引用的全部 `scripts/...` 载体
+ *         - pruneCiSource 摘除 STEPS 条目与组引用并验证括号配平
+ *         - planTechDebtDocPrunes 将 `docs/designs/README.md` 的技术债行替换为无死链占位
+ * Step 2: 统一落盘 (删除 deletePaths 并回写 ci.ts / docs/designs/README.md 等受影响文件)
+ * Output: targetDir 完成精简档裁剪 (`standard` 档为空规则, 原样保留全套标准机制)
  * ```
  */
 export function pruneTemplate(targetDir: string, rules: RemoveRule): void {
@@ -175,10 +158,7 @@ export function pruneTemplate(targetDir: string, rules: RemoveRule): void {
       }
     }
     for (const wf of foundWorkflows) {
-      let pruned = pruneWorkflowJobs(wf.source, workflowJobs);
-      if (workflowJobs.includes('conformance')) {
-        pruned = pruneWorkflowConformanceComments(pruned, wf.rel);
-      }
+      const pruned = pruneWorkflowJobs(wf.source, workflowJobs);
       const residuals = findResidualWorkflowJobs(pruned, workflowJobs);
       if (residuals.length > 0) {
         throw new Error(
@@ -192,16 +172,6 @@ export function pruneTemplate(targetDir: string, rules: RemoveRule): void {
     targetDir,
     rules.deletePaths,
     TECH_DEBT_LEDGER,
-    planConformanceDocPrunes(
-      targetDir,
-      rules.deletePaths,
-      CONFORMANCE_DOCS_DIR,
-    ),
-  );
-  const prunedConfigs = planConformanceConfigPrunes(
-    targetDir,
-    rules.deletePaths,
-    CONFORMANCE_KIT_DIR,
   );
   for (const path of rules.deletePaths) {
     rmSync(join(targetDir, path), { recursive: true, force: true });
@@ -216,9 +186,53 @@ export function pruneTemplate(targetDir: string, rules: RemoveRule): void {
   for (const [docPath, content] of prunedDocs) {
     writeFileSync(docPath, content);
   }
-  for (const [cfgPath, content] of prunedConfigs) {
-    writeFileSync(cfgPath, content);
+}
+
+/** 裁剪 core 档删除 tech-debt.md 时, 同步将 docs/designs/README.md 的登记行替换为无死链空表占位 */
+function planTechDebtDocPrunes(
+  targetDir: string,
+  deletePaths: readonly string[],
+  techDebtLedger: string,
+): Map<string, string> {
+  const updates = new Map<string, string>();
+  if (!deletePaths.includes(techDebtLedger)) return updates;
+  const readmePath = join(targetDir, DESIGNS_README);
+  if (!existsSync(readmePath)) return updates;
+  const source = readFileSync(readmePath, 'utf8');
+  if (!source.includes('tech-debt.md')) return updates;
+
+  const lines = source.split('\n');
+  const isDataRow = (line: string): boolean => {
+    const trimmed = line.trim();
+    return (
+      trimmed.startsWith('|') &&
+      trimmed.endsWith('|') &&
+      !/^\|\s*[-:|\s]+\|$/.test(trimmed)
+    );
+  };
+  // 表头占 1 行, 仅当表体只有 tech-debt.md 这 1 行时替换为占位行, 否则直接删行保留其余条目
+  const replaceWithPlaceholder = lines.filter(isDataRow).length <= 2;
+  const prunedLines: string[] = [];
+  for (const line of lines) {
+    if (isDataRow(line) && line.includes('tech-debt.md')) {
+      if (replaceWithPlaceholder) {
+        const cols = line.split('|').length - 2;
+        prunedLines.push(
+          cols >= 3 ? '| 1    | (待登记) | -    |' : '| (待登记) | - |',
+        );
+      }
+      continue;
+    }
+    prunedLines.push(line);
   }
+  const pruned = prunedLines.join('\n');
+  if (pruned.includes('tech-debt.md')) {
+    throw new Error(
+      `设计索引裁剪自检未过 (${DESIGNS_README}): 仍残留 tech-debt.md 引用`,
+    );
+  }
+  if (pruned !== source) updates.set(readmePath, pruned);
+  return updates;
 }
 
 /**
@@ -324,8 +338,6 @@ function pruneCiSource(
 
   let pruned = removeSpans(source, spans);
   pruned = removeGroupReferences(pruned, steps);
-  pruned = pruneEmptyConformanceGroup(source, pruned, CI_SCRIPT);
-  pruned = pruneOrphanedCarriers(pruned, CI_SCRIPT);
   assertStepSurgery(source, pruned, steps, entries);
   return pruned;
 }

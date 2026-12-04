@@ -1,7 +1,6 @@
 /**
- * 档位裁剪 · 真实模板端到端验证: 取 `buildTemplate` 真实产物逐档 (`full` / `standard` / `core`)
- * 裁剪, 校验文件/目录删除面、`docs/README.md` 与 PR 模板联动摘除、根 `package.json` 脚本摘除、
- * workflow job 摘除以及 `scripts/ci.ts --help` / `--conformance` 实物运行结果。
+ * 档位裁剪 · 真实模板端到端验证: 取 `buildTemplate` 真实产物逐档 (`standard` / `core`)
+ * 裁剪, 校验文件/目录删除面、`docs/designs/README.md` 联动替换以及 `scripts/ci.ts --help` 实物运行结果。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
@@ -32,7 +31,7 @@ const buildTemplateCopy = (root: string, label: string): string => {
   return copy;
 };
 
-const MUTANT_CONFIG_CARRIERS: readonly string[] = [
+const ROOT_CONFIG_CARRIERS: readonly string[] = [
   'tsconfig.json',
   '.oxlintrc.json',
   '.prettierignore',
@@ -41,41 +40,20 @@ const MUTANT_CONFIG_CARRIERS: readonly string[] = [
   '_gitignore',
 ];
 
-function expectMutantConfigsState(dir: string, present: boolean): void {
-  for (const rel of MUTANT_CONFIG_CARRIERS) {
+function expectCleanRootConfigs(dir: string): void {
+  for (const rel of ROOT_CONFIG_CARRIERS) {
     const text = readFileSync(join(dir, rel), 'utf8');
-    if (present) {
-      expect(text, `${rel} 应含 scripts/conformance/mutants`).toContain(
-        'scripts/conformance/mutants',
-      );
-    } else {
-      expect(text, `${rel} 不得残留 scripts/conformance/`).not.toContain(
-        'scripts/conformance/',
-      );
-    }
+    expect(text, `${rel} 不得残留 scripts/conformance/`).not.toContain(
+      'scripts/conformance/',
+    );
   }
-}
-
-function assertFullTier(fullDir: string): void {
-  // full 作为 standard 的向后兼容别名: 保留标准档装备, 无已迁出的 conformance 残留
-  assertStandardTier(fullDir);
 }
 
 function assertStandardTier(standardDir: string): void {
   expect(existsSync(join(standardDir, 'scripts/conformance'))).toBe(false);
   expect(existsSync(join(standardDir, 'docs/conformance'))).toBe(false);
   expect(existsSync(join(standardDir, 'packages/{{NAME}}/docs'))).toBe(false);
-  const stdDocsReadme = readFileSync(
-    join(standardDir, 'docs/README.md'),
-    'utf8',
-  );
-  expect(stdDocsReadme).not.toContain('conformance/README.md');
-  expect(stdDocsReadme).not.toContain('behavior-contract.md');
-  expect(stdDocsReadme).not.toContain('coverage.md');
-  expectMutantConfigsState(standardDir, false);
-  expect(
-    readFileSync(join(standardDir, '.github/PULL_REQUEST_TEMPLATE.md'), 'utf8'),
-  ).not.toContain('conformance suite');
+  expectCleanRootConfigs(standardDir);
   expect(existsSync(join(standardDir, 'docs/designs/tech-debt.md'))).toBe(true);
   expect(
     readFileSync(join(standardDir, 'docs/designs/README.md'), 'utf8'),
@@ -89,14 +67,6 @@ function assertStandardTier(standardDir: string): void {
   expect(
     existsSync(join(standardDir, 'packages/{{NAME}}-cli/src/cli.ts')),
   ).toBe(true);
-  const standardScripts = (
-    JSON.parse(readFileSync(join(standardDir, 'package.json'), 'utf8')) as {
-      scripts: Record<string, string>;
-    }
-  ).scripts;
-  expect(standardScripts.conformance).toBeUndefined();
-  expect(standardScripts.fuzz).toBeUndefined();
-  expect(standardScripts['fuzz:diff']).toBeUndefined();
   const stdCiYml = readFileSync(
     join(standardDir, '.github/workflows/ci.yml'),
     'utf8',
@@ -119,8 +89,6 @@ function assertStandardTier(standardDir: string): void {
   expect(stdHelp.status).toBe(0);
   expect(stdHelp.stdout).toContain('lint:deps');
   expect(stdHelp.stdout).not.toContain('--conformance');
-  expect(stdHelp.stdout).not.toContain('lint:mutants');
-  expect(stdHelp.stdout).not.toContain('conformance:portable');
   const stdConf = spawnSync('bun', ['scripts/ci.ts', '--conformance'], {
     cwd: standardDir,
     encoding: 'utf8',
@@ -133,14 +101,7 @@ function assertCoreTier(coreDir: string): void {
   expect(existsSync(join(coreDir, 'scripts/conformance'))).toBe(false);
   expect(existsSync(join(coreDir, 'docs/conformance'))).toBe(false);
   expect(existsSync(join(coreDir, 'packages/{{NAME}}/docs'))).toBe(false);
-  const coreDocsReadme = readFileSync(join(coreDir, 'docs/README.md'), 'utf8');
-  expect(coreDocsReadme).not.toContain('conformance/README.md');
-  expect(coreDocsReadme).not.toContain('behavior-contract.md');
-  expect(coreDocsReadme).not.toContain('coverage.md');
-  expectMutantConfigsState(coreDir, false);
-  expect(
-    readFileSync(join(coreDir, '.github/PULL_REQUEST_TEMPLATE.md'), 'utf8'),
-  ).not.toContain('conformance suite');
+  expectCleanRootConfigs(coreDir);
   expect(existsSync(join(coreDir, 'scripts/ci.ts'))).toBe(true);
   expect(existsSync(join(coreDir, 'docs/designs/tech-debt.md'))).toBe(false);
   const coreDesignsReadme = readFileSync(
@@ -153,20 +114,18 @@ function assertCoreTier(coreDir: string): void {
   expect(
     existsSync(join(coreDir, 'scripts/lint-dependency-direction.ts')),
   ).toBe(false);
+  expect(
+    existsSync(join(coreDir, 'scripts/lint-dependency-direction.test.ts')),
+  ).toBe(false);
   const coreScripts = (
     JSON.parse(readFileSync(join(coreDir, 'package.json'), 'utf8')) as {
       scripts: Record<string, string>;
     }
   ).scripts;
-  expect(coreScripts.conformance).toBeUndefined();
-  expect(coreScripts.fuzz).toBeUndefined();
-  expect(coreScripts['fuzz:diff']).toBeUndefined();
   expect(typeof coreScripts.ci).toBe('string');
 
   const prunedCi = readFileSync(join(coreDir, 'scripts/ci.ts'), 'utf8');
   expect(prunedCi).not.toMatch(/conformance/i);
-  expect(prunedCi).not.toContain('resolveConformanceCliSrc');
-  expect(prunedCi).not.toContain('resolveProductPairs');
   expect(prunedCi).not.toContain('lint:deps');
   expect(prunedCi).toContain(
     "import { spawn, spawnSync } from 'node:child_process';",
@@ -186,11 +145,6 @@ function assertCoreTier(coreDir: string): void {
   expect(printed).toContain('typecheck');
   expect(printed).not.toContain('--conformance');
   expect(printed).not.toContain('lint:deps');
-  expect(printed).not.toContain('lint:coverage');
-  expect(printed).not.toContain('lint:mutants');
-  expect(printed).not.toContain('conformance:portable');
-  expect(printed).not.toContain('conformance:bun');
-  expect(printed).not.toContain('conformance:node');
   const coreConf = spawnSync('bun', ['scripts/ci.ts', '--conformance'], {
     cwd: coreDir,
     encoding: 'utf8',
@@ -200,13 +154,9 @@ function assertCoreTier(coreDir: string): void {
 }
 
 describe('真实模板端到端', () => {
-  test('三档裁剪后结构完整; core 档 bun scripts/ci.ts --help 仍可跑', () => {
+  test('两档 (standard / core) 裁剪后结构完整; core 档 bun scripts/ci.ts --help 仍可跑', () => {
     const root = makeTmpRoot('create-clis-tier-e2e-');
     createdRoots.push(root);
-
-    const fullDir = buildTemplateCopy(root, 'full');
-    pruneTemplate(fullDir, removeRulesFor('full'));
-    assertFullTier(fullDir);
 
     const standardDir = buildTemplateCopy(root, 'standard');
     pruneTemplate(standardDir, removeRulesFor('standard'));

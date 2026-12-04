@@ -10,7 +10,7 @@
 
 ## 命名与分发
 
-- 包名: `create-clis` (不带 scope, 见[技术债登记](tech-debt.md));
+- 包名: `create-clis` (unscoped 命名已固化为永久发布契约, 见[集合仓定位](collection-positioning.md));
 - 分发渠道: 复用生态现成的 create 约定 (已核实各官方文档): `npm create clis`→`npm exec create-clis`; `pnpm create clis`; `bun create clis`≡`bunx create-clis`; 直接 `bunx create-clis` 亦可;
 - 生成物是独立目录 (可 `git init` 为独立仓库), 与本仓无持续关系 (生成即脱离)。
 
@@ -30,7 +30,7 @@
 ## 质量闭环
 
 - **轻量级冒烟 (单测层)**: 生成产物结构断言 (文件齐全、变量零残留、档位裁剪正确);
-- **重量级冒烟 (发布层)**: 先对生成器自身执行 `npm pack` 并在独立临时目录隔离装包 (`npm install --omit=dev`), 再通过装好的入口验证三场景: `standard` 默认档与 `full` 增强档跑通生成物依赖安装 + 完整 `bun run ci` (`full` 档另跑 `bun run fuzz:diff`) 全绿, `core+scope` 场景 (`--no-install`) 校验裁剪完整性与 `@scope/pkg` 派生。挂载点位于生成器包的 `prepublishOnly` (`verify:release` 之后, 见 `packages/create-clis/scripts/heavy-smoke.ts`): 发布出去的生成器版本均已自证「它生成的项目开箱全绿」;
+- **重量级冒烟 (发布层)**: 先对生成器自身执行 `npm pack` 并在独立临时目录隔离装包 (`npm install --omit=dev`), 再通过装好的入口验证双场景: 场景 A (`standard` 默认档) 跑通生成物依赖安装、载体还原、双运行时 `--version`/`-V` 与完整 `bun run ci` 全绿; 场景 B (`core` 档 + `--scope @smoke`, `--no-install`) 校验 `tech-debt.md` / `lint:deps` 裁剪完整性、`@scope/pkg` 坐标派生与中性构建脚本。挂载点位于生成器包的 `prepublishOnly` (`verify:release` 之后, 见 `packages/create-clis/scripts/heavy-smoke.ts`): 发布出去的生成器版本均已自证「它生成的项目开箱全绿」;
 - **第二实例验证 (一次性)**: 用生成器产出一个与 sweep 领域不同的**完整集合仓实例** (非玩具项目), 做端到端验证, 作为模板正确性的最强证据 (领域无关性检验)。
 
 ## 边界
@@ -43,3 +43,4 @@
 | ---------- | --------------------------------------------------------------------------------------------- |
 | 2026-09-30 | 初稿: 定位、命名与分发、双产物构建、质量闭环与边界                                            |
 | 2026-11-22 | 校准 `heavy-smoke` 三场景验收口径: `standard` / `full` 隔离装包跑全链 CI, `core+scope` 验结构 |
+| 2026-12-04 | 随移除 `full` 档校准 `heavy-smoke` 为双场景 (`standard` 全链 CI + `core+scope` 结构断言)      |

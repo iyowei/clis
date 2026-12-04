@@ -10,13 +10,13 @@
 
 ## 骨架清单 (纯白名单: 快照只取哪些文件)
 
-快照采用**纯白名单**口径, 只列新建零业务 `clis` 工程骨架所需的最小核心文件 (其余业务产品包、仓内共享私有库、仓级运维脚本、历史 ADR 与 `.agents/` 技能均默认不入模, 无需维护全仓排除清单)。白名单内的文件分三类处置:
+快照采用**纯白名单**口径, 只列新建零业务 `clis` 工程骨架所需的最小核心文件 (其余业务产品包、仓内共享私有库、仓级运维脚本与历史 ADR 均默认不入模, 无需维护全仓排除清单)。白名单内的文件分三类处置:
 
-| 类       | 内容                                                                                                                                                                                                                                                                          | 处置                                                                                                 |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 直接快照 | 纯通用配置文件 (editorconfig / gitattributes / nvmrc / npmrc / prettierrc / releaserc / lefthook) / workflows / 无原项目词面的通用脚本与转写基建 (`ci` / `install-git-hooks` / `safe-install` / `lint-dependency-direction` / `lint-stray-backups` / `docs/conformance/*` 等) | 原样进模板                                                                                           |
-| 泛化替换 | 含原项目复合词面的骨架文件 (如 `CODE_OF_CONDUCT.md`、`LICENSE`、`lint-doc-examples`、`lint-doc-references`、`npm-trust-guard`、启动器与发布自证脚本等, 逐条登记在 `packages/create-clis/scripts/template-manifest.ts` 的 `generalize` 条目里; 数量随清单走, 不在此写死)       | 按词汇表替换后进模板                                                                                 |
-| 重置     | 含本仓多产品排除项的根配置 (oxlint / prettierignore / gitignorerc / gitignore / bunfig / turbo / tsconfig / lint-doc-shared) / 根与包 README / docs 骨架 / 示例双包源码与最小增强档协议语料骨架 (`packages/<name>/docs/protocol/`)                                            | 换成干净的模板化骨架 (无私有产品路径与区域镜像污染, 使包含 `full` 在内的三档生成物开箱全绿) 再进模板 |
+| 类       | 内容                                                                                                                                                                                                                                                                                                                                          | 处置                                                                                                    |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| 直接快照 | 纯通用配置文件 (editorconfig / gitattributes / nvmrc / npmrc / prettierrc / releaserc / lefthook) / workflows / 无原项目词面的通用脚本 (`ci` / `ci-remote` / `install-git-hooks` / `safe-install` / `smoke-install` / `lint-cli-contracts` / `lint-cross-platform` / `lint-lockfile` / `lint-dependency-direction` / `lint-stray-backups` 等) | 原样进模板                                                                                              |
+| 泛化替换 | 含原项目复合词面的骨架文件 (如 `CODE_OF_CONDUCT.md`、`LICENSE`、`lint-doc-examples`、`lint-doc-references`、`npm-trust-guard`、启动器与发布自证脚本等, 逐条登记在 `packages/create-clis/scripts/template-manifest.ts` 的 `generalize` 条目里; 数量随清单走, 不在此写死)                                                                       | 按词汇表替换后进模板                                                                                    |
+| 重置     | 含本仓多产品排除项的根配置 (oxlint / prettierignore / gitignorerc / gitignore / bunfig / turbo / tsconfig / lint-doc-shared) / 根与包 README / docs 骨架 / 示例双包源码与测试骨架                                                                                                                                                             | 换成干净的模板化骨架 (无私有产品路径与区域镜像污染, 使 `standard` / `core` 两档生成物开箱全绿) 再进模板 |
 
 这份清单 (`packages/create-clis/scripts/template-manifest.ts`) 是这套机制唯一需要登记的地方: 仅当新增**需要进新项目骨架**的通用基础设施文件时才往白名单加一行; 新增业务产品或仓级私有文件无需改清单。
 
@@ -52,3 +52,4 @@
 | 2026-11-20 | 同步词汇表示例为 `sweep`                                                                                                                       |
 | 2026-11-21 | 排除包禁词按 `leakScope` 分流: `infra` 通用共享库仅拦截完整包路径, 避免短名误伤英文常用词                                                      |
 | 2026-12-02 | 反转 `template-manifest.ts` 为纯白名单 (`snapshot` / `generalize` / `reset`), 非模板包禁词改为构建期按磁盘 `packages/*` 与 `clisRole` 自动派生 |
+| 2026-12-04 | 清除已外迁的 `.agents/`、`docs/conformance/*`、`packages/<name>/docs/protocol/` 与 `full` 档描述, 同步两档 (`standard` / `core`) 快照基线      |

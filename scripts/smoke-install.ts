@@ -94,7 +94,7 @@ export function assertShimContract(options: {
 }): void {
   const { executable, pkgName, version, binName, modeLabel, dirtyCwd, env } =
     options;
-  // 含最小模板骨架 (--tier standard/core/full 生成物) 在内的全部 CLI 通用契约: --version/-V 与 --help/-h
+  // 含最小模板骨架 (--tier standard/core 生成物) 在内的全部 CLI 通用契约: --version/-V 与 --help/-h
   for (const flag of ['--version', '-V', '--help', '-h'] as const) {
     const res = runInstalledShim(executable, [flag], dirtyCwd, env);
     const stdout = (res.stdout ?? '').trim();
