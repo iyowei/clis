@@ -80,7 +80,7 @@ export type PersistDaemonAction = 'unchanged' | 'installed' | 'updated';
 export type DaemonSyncReason =
   'install' | 'migrate-legacy' | 'upgrade' | 'restart';
 
-/** 确保守护服务已安装且脚本为最新版的返回结果 */
+/** 确保守护服务已安装且原生辅助程序 `fan-helper` 与 plist 为最新版的返回结果 */
 export interface PersistDaemonSyncResult {
   status: PersistDaemonStatus;
   action: PersistDaemonAction;
@@ -171,7 +171,7 @@ export interface FanControllerOptions {
   stateStore?: FanStateStore;
   /** 可注入的本地守护 Unix Domain Socket IPC 客户端 (传 false 禁用 IPC, 默认在真机 darwin 启用) */
   daemonIpc?: FanDaemonIpc | false;
-  /** 持久化手动设定转速 (set/max/min 且 persist !== false) 时自动确保后台守护就绪并同步至最新脚本 (传 false 禁用) */
+  /** 持久化手动设定转速 (set/max/min 且 persist !== false) 时自动确保后台守护就绪并同步至最新原生辅助程序与 plist (传 false 禁用) */
   ensureDaemon?: (() => PersistDaemonSyncResult) | false;
   /** 宿主平台覆盖 (供跨平台测试注入, 默认取 `process.platform`) */
   platform?: NodeJS.Platform;

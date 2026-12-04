@@ -26,14 +26,17 @@
 | `Ftst`   | `ui8 ` / `flag`          | 读写 | M3/M4 等固件温控解锁键: `F{i}Md` 被锁定在 `3` 时先写 `Ftst = 1` 请求让权, 全部风扇恢复 `auto` 后写回 `0`  |
 | `FS! `   | `ui16` / `hex_` / `{fds` | 读写 | 经典 Intel Mac 全局强制风扇位掩码 (无 `F{i}md`/`F{i}Md` 时回退): 第 `i` 位 (`1 << i`) 为 `1` 表示手动模式 |
 
+> 注: C 侧 (`smc.c`、`daemon.c`、`thermal.c`) 对风扇键索引统一采用十六进制大写格式 `F%X*` (与 AppleSMC 规范一致, 兼容 `> 9` 槽位)。
+
 ## 3. 公开 API
 
-- `createFanController(options?)`: 返回 `{ status, set, max, min, auto, apply }` (其中 `set` / `min` 支持 `fixed?: boolean`, 默认 `false` 对应 `ManualControlStrategy = 'floor'`), 所有方法返回结构化 `FanStatusReport` (`{ fans, macsFanControlRunning, warnings, persisted?, didPersist?, daemonAction?, daemonMigratedFromLegacy? }`, 其中 `warnings[].code` 含 `FAN_CLAMPED` / `MACS_FAN_CONTROL_RUNNING` / `STATE_CORRUPT` / `EXTERNAL_AUTO_OVERRIDE` / `DAEMON_SYNC_FAILED`)。
-- `createAppleSmcTransport(overrides?)`: 默认通过随包原生 Universal Mach-O 助手 (`fan-helper`) 与 `/usr/bin/sudo` 调用 macOS `IOKit` 访问 `AppleSMC` (`resolveNativeHelperPath` / `FAN_HELPER_BIN_NAME` 定位内置二进制)。
+- `createFanController(options?)`: 返回 `{ status, set, max, min, auto, apply }` (其中 `set` / `min` 支持 `fixed?: boolean`, 默认 `false` 对应 `ManualControlStrategy = 'floor'`; `options.locale?: FanLocale` 控制返回告警与错误语言), 所有方法返回结构化 `FanStatusReport` (`{ fans, macsFanControlRunning, warnings, persisted?, didPersist?, daemonAction?, daemonMigratedFromLegacy? }`, 其中 `warnings[].code` 含 `FAN_CLAMPED` / `MACS_FAN_CONTROL_RUNNING` / `STATE_CORRUPT` / `EXTERNAL_AUTO_OVERRIDE` / `DAEMON_SYNC_FAILED`)。
+- `createAppleSmcTransport(overrides?)`: 默认通过随包原生 Universal Mach-O 助手 (`fan-helper`) 与 `/usr/bin/sudo` 调用 macOS `IOKit` 访问 `AppleSMC` (`resolveNativeHelperPath` / `FAN_HELPER_BIN_NAME` 定位内置二进制; 历史上保留的 `MACOS_PYTHON3_BIN` 常量与 `python3Bin` 选项均已标为 `@deprecated`, 不再参与运行期调用)。
 - `createMacOsDaemonIpc(deps?)` / `resolveDaemonSocketPath` / `isIpcUnavailableError` / `DEFAULT_DAEMON_SOCKET_PATH`: 免 `sudo` 的受控 Unix Domain Socket 同步 IPC 客户端 (`v=1` 封闭白名单协议 + 双向属主/对端 `getpeereid` 认证 + fail-closed 安全拦截)。
-- `readPersistedState` / `mergePersistedState` / `createMacOsFanStateStore`: 无符号链接校验、跨风扇合并读写 `/Library/Application Support/iyowei-fan/state.json` (`v1`)。
-- `ensurePersistDaemon` / `getPersistDaemonStatus` / `installPersistDaemon` / `uninstallPersistDaemon` / `buildLaunchDaemonPlist`: 管理并幂等同步 `/Library/LaunchDaemons/com.iyowei.fan.plist` 守护服务与本地 IPC 套接字 (`PersistDaemonStatus` 暴露 `socketPath` / `ipcReady`, 并在读取 `state.json` 失败时通过 `stateError` 暴露诊断信息)。
+- `readPersistedState` / `mergePersistedState` / `createMacOsFanStateStore`: 无符号链接校验、跨风扇合并读写 `/Library/Application Support/iyowei-fan/state.json` (`v1`), 特权落盘拒绝 `FAN_STATE_PATH` 环境变量覆盖 (`untrusted_env_path`)。
+- `ensurePersistDaemon` / `getPersistDaemonStatus` / `installPersistDaemon` / `uninstallPersistDaemon` / `buildLaunchDaemonPlist`: 管理并幂等同步 `/Library/LaunchDaemons/com.iyowei.fan.plist` 守护服务与本地 IPC 套接字 (`PersistDaemonStatus` 暴露 `socketPath` / `ipcReady`, 并在读取 `state.json` 失败时通过 `stateError` 暴露诊断信息; 特权操作拒绝 `FAN_STATE_PATH` / `FAN_SOCKET_PATH` 环境变量覆盖 `untrusted_env_path`)。
 - `parseSpeedSpec` / `resolveTargetRpm` / `computePercent`: 纯函数转速解析与区间夹逼。
+- `FanLocale` / `formatFanErrorFromDetails` / `formatSystemErrorDetail`: 源头原生双语 (`'zh' | 'en'`) 与基于结构化 `FanErrorDetails` 的错误文案渲染原语 (详见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md))。
 - `FanError` / `isFanError`: 统一结构化错误, 错误码包括 `UNSUPPORTED_PLATFORM`、`SMC_UNAVAILABLE`、`SMC_COMMAND_FAILED`、`INVALID_FAN_INDEX`、`INVALID_SPEED`、`PERMISSION_DENIED`、`STATE_CORRUPT`、`DAEMON_FAILED`。
 
 ## 4. 关联专篇

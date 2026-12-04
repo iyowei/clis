@@ -21,7 +21,7 @@
 - `--fan <index>`: 仅作用于指定编号的风扇 (`status` / `set` / `max` / `min` / `auto`)。
 - `--fixed`: 仅用于 `set` / `min`, 将转速锁死在指定值而不随芯片升温自动提速 (默认不传时作为保底下限)。
 - `--once`, `--no-save`: 仅用于 `set` / `max` / `min` / `auto`, 仅本次临时固定转速 (不触发高温提速), 不保存至持久化文件。
-- `--json`: 全局输出结构化 JSON (`status`/`set`/`max`/`min`/`auto`/`apply` 输出 `FanStatusReport` (`hotspotTempC` / `persisted` / `didPersist`), `persist` 输出 `PersistDaemonStatus` (`running` / `socketPath` / `ipcReady` / `state` / 可选 `stateError`), `lang`/`update`/`uninstall`/`-V`/`--help` 返回 `{ ok: true, ... }`, `-w` 输出带 `timestamp` 的 NDJSON 流, 失败统一向 `stderr` 输出 `{ ok: false, error }`)。
+- `--json`: 全局输出结构化 JSON (`status`/`set`/`max`/`min`/`auto`/`apply` 输出 `FanStatusReport` (`hotspotTempC` / `persisted` / `didPersist`), `persist` 输出 `PersistDaemonStatus` (`running` / `socketPath` / `ipcReady` / `state` / 可选 `stateError`, 其中 `persist sync --json` 额外附带 `action: "installed" | "updated" | "unchanged"`), `lang`/`update`/`uninstall`/`-V`/`--help` 返回 `{ ok: true, ... }` 且 `update --json` 在触发守护同步时附加 `daemonSync: { attempted, ok, action?, warning? }`, `-w` 输出带 `timestamp` 的 NDJSON 流, 失败统一向 `stderr` 输出 `{ ok: false, error: { code, message, hint? } }`)。
 - `-w, --watch [sec]`: 仅用于 `status`, 按指定秒数 (支持 `0.1–3600` 秒如 `1` 或 `1s`, 默认 `1`) 持续刷新输出。
 - `--lang <system|en|zh>`: 单次覆盖显示语言 (可在 `lang` / `update` / `uninstall` 前置传递; 优先级: `--lang` > `FAN_LANG` > `CLIS_LANG` > `~/.config/fan/lang.json` > 系统语言)。
 - `--`: 标准 POSIX 选项结束符, 其后 token 按位置参数解析。
@@ -29,6 +29,6 @@
 
 ## 3. 退出码与渲染降级
 
-- 退出码 `0`: 正常完成 (含 `--version`、`--help`、`persist`、`apply`、`lang`、`update`、`uninstall` 及正常读写控制)。
+- 退出码 `0`: 正常完成 (含 `--version`、`--help`、`persist`、`apply`、`lang`、`update`、`uninstall`、正常读写控制, 以及 `status -w` 流式监控与实时转速爬升追踪收到 `SIGINT` / `SIGPIPE` 正常停流, 见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md))。
 - 退出码 `1`: 参数校验失败、平台不支持、SMC/守护操作异常或 `sudo` 提权失败。
-- 当 `NO_COLOR` 存在、`TERM=dumb` 或输出流非 TTY 时, 自动省略 ANSI 转义序列输出纯文本。
+- 当 `NO_COLOR` 为非空串、`TERM=dumb` 或输出流非 TTY 时, 自动省略 ANSI 转义序列输出纯文本。

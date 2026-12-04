@@ -41,10 +41,14 @@
 2. **前置损坏拦截**: 执行持久化写操作 (`set` / `max` / `min` / `auto`) 前先读盘合并现有状态。如果磁盘上的 `state.json` 已经损坏 (非法 JSON、schema 版本不对或条目超限), 直接拒绝写入, 不动硬件也不覆盖旧文件; 只读 `status` 或临时 `--once` (`persist: false`) 则正常返回硬件读数并附带 `STATE_CORRUPT` 告警;
 3. **原子落盘与失败回滚**: 写盘时先写同目录临时文件, 设好 `0644` 权限再原子 `rename` 覆盖目标文件。如果多风扇 `AppleSMC` 写入半途失败 (C 侧 `handle_mutate`), 或硬件写入已经成功但紧接着写 `state.json` 失败且错误不是 `PERMISSION_DENIED`, 无论 TS 控制器还是 C IPC 服务端都会立即拿写入前保存的风扇快照 (`prev[]`) 做一次尽最大努力的硬件回滚, 并抛出明确说明回滚结果 (已回滚或回滚失败) 的错误, 避免出现"风扇已经锁速, 状态文件里却没记上"的分裂状态。
 
+4. **特权路径环境覆盖拒止 (`untrusted_env_path`)**: 执行需 `sudo` 提权的守护装卸 (`installPersistDaemon` / `uninstallPersistDaemon` / `ensurePersistDaemon`) 或状态落盘 (`createMacOsFanStateStore`) 时, 若检测到 `FAN_STATE_PATH` 或 `FAN_SOCKET_PATH` 环境变量将路径改写为非默认系统目录, 直接抛 `FanError('PERMISSION_DENIED', ..., { details: { reason: 'untrusted_env_path', path } })` 拒行, 防止调用方环境借环境变量诱导 root 进程读写任意文件 (仅显式传入受控 `deps` 选项的测试沙箱可注入自定义路径)。
+5. **升级后自动守护同步 (`update-daemon-sync.ts`)**: `fan update` 在 macOS 完成真实升级后, 若本机已安装 `com.iyowei.fan`, 优先通过绝对 `PATH` 解析到的新装 `fan` 可执行文件运行 `fan persist sync --json` (按 `fan-helper` 与 `plist` 摘要比对按需重载, 未变化零 `sudo` 跳过), 并在 `fan update --json` 输出中附加 `daemonSync: { attempted, ok, action?, warning? }` 字段; 同步异常不破坏已成功的升级退出码。
+
 ## 修订记录
 
-| 日期       | 修订说明                                                                               |
-| ---------- | -------------------------------------------------------------------------------------- |
-| 2026-12-03 | 初版: 依据 `native/ipc.c`、`src/ipc.ts`、`src/state.ts` 与 `src/controller.ts` 整理    |
-| 2026-12-03 | 补充 `native/state_fs.c` (`ensure_dir_secure`) 对全部祖先中间路径组件的符号链接检查    |
-| 2026-12-03 | 同步 TS 侧 `assertNoSymlinkPath` 与 C 侧 IPC 客户端全祖先软链检查及 SMC 半途写失败回滚 |
+| 日期       | 修订说明                                                                                              |
+| ---------- | ----------------------------------------------------------------------------------------------------- |
+| 2026-12-03 | 初版: 依据 `native/ipc.c`、`src/ipc.ts`、`src/state.ts` 与 `src/controller.ts` 整理                   |
+| 2026-12-03 | 补充 `native/state_fs.c` (`ensure_dir_secure`) 对全部祖先中间路径组件的符号链接检查                   |
+| 2026-12-03 | 同步 TS 侧 `assertNoSymlinkPath` 与 C 侧 IPC 客户端全祖先软链检查及 SMC 半途写失败回滚                |
+| 2026-12-04 | 补充特权路径环境变量拒止 (`untrusted_env_path`) 与 `fan update` 后自动守护同步 (`update-daemon-sync`) |

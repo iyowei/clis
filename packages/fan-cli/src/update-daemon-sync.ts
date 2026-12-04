@@ -1,8 +1,8 @@
 /**
  * `fan update` 完成后自动同步已安装的 macOS `LaunchDaemon` (`com.iyowei.fan`):
  * - 仅在 macOS、升级非只读 (`--check`/`-h`/`--help`) 且系统已安装守护时触发;
- * - 优先拉起刚安装完成的新版本 `fan persist sync --json`, 经 `ensurePersistDaemon()` 按脚本/plist 摘要比对:
- *   未变化时零 `sudo` 静默跳过, 守护脚本有更新时自动重载并输出单行确认; 同步异常时不破坏已成功的 `fan update` 退出码。
+ * - 优先拉起刚安装完成的新版本 `fan persist sync --json`, 经 `ensurePersistDaemon()` 按原生辅助程序 `fan-helper` 与 plist 摘要比对:
+ *   未变化时零 `sudo` 静默跳过, 守护资产有更新时自动重载并输出单行确认; 同步异常时不破坏已成功的 `fan update` 退出码。
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';

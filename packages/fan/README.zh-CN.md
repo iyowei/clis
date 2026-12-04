@@ -15,7 +15,7 @@
 ## 运行要求
 
 - **双运行时**: 支持 Bun 或 Node.js (`>= 22.18.0`)。
-- **宿主机**: 具备 AppleSMC (`IOKit`) 的 macOS (`arm64` / `x86_64`), 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖** (从源码重编 `native/*.c` 需 macOS + Apple `clang`, 非 macOS 主机仍可正常安装与运行单测及完整性校验); 首次持久化写入 (`set` / `max` / `min`) 或装卸守护经 1 次 `/usr/bin/sudo` 启动 root `LaunchDaemon`, 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 白名单指令 + 双向对端校验) 免重复 `sudo` 完成 (未装守护时按需回退 `/usr/bin/sudo`)。
+- **宿主机**: 仅限 macOS (`package.json` 声明 `"os": ["darwin"]`, 在 Linux / Windows 下通过包管理器安装会直接以 `EBADPLATFORM` 物理拒装, 见 [ADR 0032](https://github.com/iyowei/clis/blob/main/docs/adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md))。面向具备 AppleSMC (`IOKit`) 的 `arm64` / `x86_64` Mac, 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖** (从源码重编 `native/*.c` 需 macOS + Apple `clang`, 在本集合仓检出态下的 Linux / Windows 贡献者仍可运行纯 TS 单测与 SHA-256 完整性校验); 首次持久化写入 (`set` / `max` / `min`) 或装卸守护经 1 次 `/usr/bin/sudo` 启动 root `LaunchDaemon`, 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 白名单指令 + 双向对端校验) 免重复 `sudo` 完成 (未装守护时按需回退 `/usr/bin/sudo`)。
 - **零第三方运行时依赖**: 仅使用 `node:` 内置模块与 macOS 系统框架。
 
 ## 安装
@@ -57,6 +57,7 @@ try {
 | `ensurePersistDaemon` / `getPersistDaemonStatus` / `installPersistDaemon` / `uninstallPersistDaemon` | 幂等同步与管理 `com.iyowei.fan` `LaunchDaemon` 及本地 IPC Socket (合盖/睡眠停转 + 开机/唤醒恢复; 暴露 `socketPath` / `ipcReady` / `stateError`)                                                                                                      |
 | `parseSpeedSpec(input)` / `resolveTargetRpm(fan, spec)` / `computePercent(...)`                      | 纯函数转速/百分比解析、限幅与区间换算                                                                                                                                                                                                                |
 | `FanError` / `isFanError(value)`                                                                     | 结构化领域错误与 `FanErrorCode` (`UNSUPPORTED_PLATFORM` / `SMC_UNAVAILABLE` / `SMC_COMMAND_FAILED` / `INVALID_FAN_INDEX` / `INVALID_SPEED` / `PERMISSION_DENIED` / `STATE_CORRUPT` / `DAEMON_FAILED`)                                                |
+| `FanLocale` / `formatFanErrorFromDetails` / `formatSystemErrorDetail`                                | 源头原生中英双语 (`'zh' \| 'en'`) 与基于结构化 `FanErrorDetails` 的错误文案格式化原语                                                                                                                                                                |
 
 ## 文档入口
 

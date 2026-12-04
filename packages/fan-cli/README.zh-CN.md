@@ -23,7 +23,7 @@
 ## 运行要求
 
 - **双运行时与装包差异**: Homebrew、`install.sh` 一键脚本、仓内 `bin/fan` 启动器与 `bunx @iyowei/fan-cli` 均可在纯 Bun 或纯 Node.js (`>= 22.18.0`) 环境下直接运行 (`bunx` 直接由 Bun 执行入口, 不经 OS shebang); 而 `npx` 以及 `npm install -g` / `bun install -g` 全局装包生成的符号链接指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需由 OS 内核先拉起宿主 `node` (`engines.node >= 22.18.0`; 进入后若存在 Bun 会自动切入 Bun), 纯 Bun 无 Node 的 Mac 请用「1. Homebrew」、「2. 一键脚本安装」、「3. `bunx`」或「5. 本地源码运行」。
-- **宿主机**: 具备 AppleSMC (`IOKit`) 的 macOS (`arm64` / `x86_64`), 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖**; `status` 与 `persist status` 只读无需 `sudo`, 首次持久化写入 (`set` / `max` / `min`) 或 `persist install` 仅通过 1 次 `/usr/bin/sudo` 启用常驻 root `LaunchDaemon` (从旧版 Python 守护升级时 `fan update` 或 `fan persist sync` 会自动无损切换并清理旧脚本), 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 仅放行边界校验后的白名单调速指令, 双向属主与 `getpeereid` 认证) 免重复 `sudo` 执行 (未装守护时按需回退 `/usr/bin/sudo`)。
+- **宿主机**: 仅限 macOS (`package.json` 声明 `"os": ["darwin"]`, Linux / Windows 下包管理器直接以 `EBADPLATFORM` 拒装, `packages/fan-cli/install.ps1` 零外网拒装)。面向具备 AppleSMC (`IOKit`) 的 `arm64` / `x86_64` Mac, 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖**; `status` 与 `persist status` 只读无需 `sudo`, 首次持久化写入 (`set` / `max` / `min`) 或 `persist install` 仅通过 1 次 `/usr/bin/sudo` 启用常驻 root `LaunchDaemon` (从旧版 Python 守护升级时 `fan update` 或 `fan persist sync` 会自动无损切换并清理旧脚本), 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 仅放行边界校验后的白名单调速指令, 双向属主与 `getpeereid` 认证) 免重复 `sudo` 执行 (未装守护时按需回退 `/usr/bin/sudo`)。
 - **零第三方运行时依赖**。
 
 ## 安装
@@ -158,12 +158,12 @@ fan update
 
 > **中英双语支持**: `fan` 默认按操作系统首选语言自动展示 (`system`), 也支持通过 `fan lang <system|en|zh>` 独立持久化语言偏好 (`~/.config/fan/lang.json`), 或通过 `--lang <system|en|zh>`、`FAN_LANG`、`CLIS_LANG` 单次覆盖。
 
-> **说明**: 使用本工具无需安装 `Macs Fan Control` 等第三方风扇软件; 只需直接执行 `fan set 3000`、`fan set 60%`、`fan max` 或 `fan auto` 即可改写并默认持久化系统风扇设定。执行持久化 `set` / `max` / `min` 时会自动确保内置 `LaunchDaemon` (`com.iyowei.fan`) 已安装并同步至最新脚本: `set` 与 `min` 默认采用保底下限策略 (核心温度超过 `65°C` 需要更大散热风量时自动平滑拉高转速, 降温后回落并死守设定下限), 无外接屏合盖、系统睡眠及无用户活跃的后台 `DarkWake` 期间自动将风扇切回 `auto` 停转 (外接显示器合盖桌面模式与亮屏会话空闲息屏均保留转速), 开机与唤醒/开盖时按 `state.json` 恢复, 且自动识别并避让 `--once` 临时设定。如果本机之前装过并仍在后台运行第三方固定预设, 先退出对应软件即可避免冲突覆写。
+> **说明**: 使用本工具无需安装 `Macs Fan Control` 等第三方风扇软件; 只需直接执行 `fan set 3000`、`fan set 60%`、`fan max` 或 `fan auto` 即可改写并默认持久化系统风扇设定。执行持久化 `set` / `max` / `min` 时会自动确保内置 `LaunchDaemon` (`com.iyowei.fan`) 已安装并同步至最新原生助手 (`fan-helper`) 与 plist: `set` 与 `min` 默认采用保底下限策略 (核心温度超过 `65°C` 需要更大散热风量时自动平滑拉高转速, 降温后回落并死守设定下限), 无外接屏合盖、系统睡眠及无用户活跃的后台 `DarkWake` 期间自动将风扇切回 `auto` 停转 (外接显示器合盖桌面模式与亮屏会话空闲息屏均保留转速), 开机与唤醒/开盖时按 `state.json` 恢复, 且自动识别并避让 `--once` 临时设定。如果本机之前装过并仍在后台运行第三方固定预设, 先退出对应软件即可避免冲突覆写。
 
 > **--json 输出与 `--` 参数约定**:
 >
-> - **成功 (`stdout`, 退出码 `0`)**: `status` 与调速命令 (`set` / `max` / `min` / `auto` / `apply`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`, 写操作另带 `didPersist` / `daemonAction`), `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `socketPath` / `ipcReady` / `logPath` / `state` 及可选 `stateError`); 工具与元命令 (`lang` / `update` / `uninstall` / `-V` / `--help`) 返回 `{ ok: true, ... }`。
-> - **失败 (`stderr`, 退出码 `1`)**: 统一输出 `{ ok: false, error: { code, message } }`。
+> - **成功 (`stdout`, 退出码 `0`)**: `status` 与调速命令 (`set` / `max` / `min` / `auto` / `apply`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`, 写操作另带 `didPersist` / `daemonAction`), `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `socketPath` / `ipcReady` / `logPath` / `state` 及可选 `stateError`; `persist sync --json` 额外包含 `action`); 工具与元命令 (`lang` / `update` / `uninstall` / `-V` / `--help`) 返回 `{ ok: true, ... }` (`update --json` 在触发守护同步时附带 `daemonSync`)。
+> - **失败 (`stderr`, 退出码 `1`)**: 统一输出 `{ ok: false, error: { code, message, hint? } }`。
 > - **`--` 结束选项解析**: 支持标准 POSIX `--` 将后续 token 作为位置参数处理 (如 `fan set -- 3000`); 源码态试跑建议通过 `./packages/fan-cli/bin/fan` 调用, 以免直接 `bun src/cli.ts --` 时首个 `--` 被 Bun 自身消费。
 
 ## 退出码
