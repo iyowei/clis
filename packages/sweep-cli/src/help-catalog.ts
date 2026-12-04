@@ -168,6 +168,11 @@ function buildCatalogEn(configPath: string): SweepHelpCatalog {
         tone: 'red',
         desc: 'Failure (clean/trash/validation error or rejected)',
       },
+      {
+        code: '130',
+        tone: 'red',
+        desc: 'Cancelled by user (Ctrl+C / SIGINT)',
+      },
     ],
     notes: [
       {
@@ -298,6 +303,11 @@ function buildCatalogZh(configPath: string): SweepHelpCatalog {
         code: '1',
         tone: 'red',
         desc: '失败 (清理或回收站失败、拒绝执行或参数/配置错)',
+      },
+      {
+        code: '130',
+        tone: 'red',
+        desc: '用户取消 (Ctrl+C / SIGINT)',
       },
     ],
     notes: [
