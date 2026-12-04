@@ -1,3 +1,18 @@
+# create-clis [2.0.0](https://github.com/iyowei/clis/compare/create-clis@1.14.0...create-clis@2.0.0) (2026-12-04)
+
+
+* feat!: 移除 create-clis 的 full 档位并收敛为 core 与 standard 两档 ([11d305a](https://github.com/iyowei/clis/commit/11d305a22bffa379000a1fdc09e7608218fe0fc0))
+
+
+### Bug Fixes
+
+* 拦截 create-clis 非首位 uninstall 子命令防误建目录 ([56cc87f](https://github.com/iyowei/clis/commit/56cc87f81b923c4769a95b32751d8d04d1cdd0f3))
+
+
+### BREAKING CHANGES
+
+* create-clis 不再接受 full 档位参数，原使用 full 档位的调用请改用默认 standard 档位
+
 # create-clis [1.14.0](https://github.com/iyowei/clis/compare/create-clis@1.13.3...create-clis@1.14.0) (2026-12-04)
 
 
