@@ -364,7 +364,7 @@ export function renderHomebrewFormula(spec: HomebrewFormulaSpec): string {
     '    libexec.install Dir["*"]',
     `    (bin/"${binName}").write <<~SH`,
     '      #!/bin/sh',
-    '      export CLIS_ENTRY_ARGV1="${CLIS_ENTRY_ARGV1:-$0}"',
+    '      export CLIS_ENTRY_ARGV1="$0"',
     '      export CLIS_BUN_ISOLATED=1',
     '      if [ "${1:-}" = "--" ]; then',
     '        set -- -- "$@"',

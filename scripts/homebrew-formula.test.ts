@@ -121,7 +121,7 @@ describe('homebrew-formula-core 纯函数契约', () => {
     expect(rb).toContain('class Fan < Formula');
     expect(rb).toContain('depends_on "bun"');
     expect(rb).toContain('depends_on :macos');
-    expect(rb).toContain('export CLIS_ENTRY_ARGV1="${CLIS_ENTRY_ARGV1:-$0}"');
+    expect(rb).toContain('export CLIS_ENTRY_ARGV1="$0"');
     expect(rb).toContain('export CLIS_BUN_ISOLATED=1');
     expect(rb).toContain('set -- -- "$@"');
     expect(rb).toContain('--config="#{libexec}/bin/bunfig.toml" --no-env-file');

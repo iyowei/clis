@@ -612,7 +612,7 @@ function Install-PrivateBun {
       try {
         $latResp = Invoke-SafeHttpRequest -Uri 'https://github.com/oven-sh/bun/releases/latest' -TimeoutSec 20
         $latUri = $latResp.FinalUri
-        if ($null -ne $latUri -and $latUri.Scheme -eq 'https' -and $latUri.AbsoluteUri -match '/releases/tag/(bun-v[^/?#]+)$') {
+        if ($null -ne $latUri -and $latUri.Scheme -eq 'https' -and $latUri.AbsoluteUri -match '^https://github\.com/oven-sh/bun/releases/tag/(bun-v[A-Za-z0-9._-]+)$' -and $Matches[1] -notmatch '\.\.') {
           $latestTag = $Matches[1]
         }
       } catch {}
@@ -971,7 +971,7 @@ if not exist "%CLIS_ENTRY%" exit /b 1
 if not exist "%CLIS_BUNFIG%" >&2 echo ${BinName}: isolated bunfig missing ^("%CLIS_BUNFIG%"^). Refusing to run.
 if not exist "%CLIS_BUNFIG%" exit /b 1
 
-if not defined CLIS_ENTRY_ARGV1 set "CLIS_ENTRY_ARGV1=%~f0"
+set "CLIS_ENTRY_ARGV1=%~f0"
 
 rem Fast path: pinned runtime from install time avoids per-call version probe subprocess
 rem Flat single-line ifs + goto avoid cmd.exe compound-block %ERRORLEVEL% early expansion
@@ -1261,12 +1261,12 @@ function Invoke-ClisInstall {
       $entryScript = Join-Path $AppDir "bin\$($spec.EntryFile)"
       $bunfigFile = Join-Path $AppDir 'bin\bunfig.toml'
       $unRt = Detect-ExistingRuntime -RuntimeDir $RuntimeDir -ExplicitBunUrl ''
-      if ((Test-Path -LiteralPath $entryScript -PathType Leaf) -and $unRt.ActiveRuntime) {
-        # 直调运行时跑 uninstall 入口, 避免 cmd.exe 壳在 .cmd 自删后重读批处理触发「找不到文件」误返退出码 1;
-        # Bun 路径一律强制传入隔离 bunfig + --no-env-file, 即使旧安装缺失 bin/bunfig.toml 也绝不加载 cwd/bunfig.toml
-        $savedEntryArgv1 = $env:CLIS_ENTRY_ARGV1
-        Remove-Item -Path 'Env:CLIS_ENTRY_ARGV1' -ErrorAction SilentlyContinue
-        try {
+      $savedEntryArgv1 = $env:CLIS_ENTRY_ARGV1
+      Remove-Item -Path 'Env:CLIS_ENTRY_ARGV1' -ErrorAction SilentlyContinue
+      try {
+        if ((Test-Path -LiteralPath $entryScript -PathType Leaf) -and $unRt.ActiveRuntime) {
+          # 直调运行时跑 uninstall 入口, 避免 cmd.exe 壳在 .cmd 自删后重读批处理触发「找不到文件」误返退出码 1;
+          # Bun 路径一律强制传入隔离 bunfig + --no-env-file, 即使旧安装缺失 bin/bunfig.toml 也绝不加载 cwd/bunfig.toml
           if ($unRt.ActiveKind -like '*-bun') {
             $useBunfig = $bunfigFile
             $tempBunfig = ''
@@ -1287,13 +1287,13 @@ function Invoke-ClisInstall {
           } else {
             & $unRt.ActiveRuntime $entryScript uninstall --yes
           }
-        } finally {
-          if ($null -ne $savedEntryArgv1) {
-            $env:CLIS_ENTRY_ARGV1 = $savedEntryArgv1
-          }
+        } else {
+          & $BinPath uninstall --yes
         }
-      } else {
-        & $BinPath uninstall --yes
+      } finally {
+        if ($null -ne $savedEntryArgv1) {
+          $env:CLIS_ENTRY_ARGV1 = $savedEntryArgv1
+        }
       }
       if ($LASTEXITCODE -eq 0 -and (-not (Test-Path -LiteralPath $AppDir)) -and (-not (Test-Path -LiteralPath $BinPath))) {
         $delegatedDone = $true
@@ -1376,6 +1376,9 @@ function Invoke-ClisInstall {
           Remove-Item -LiteralPath $DataDir -Force -Confirm:$false -ErrorAction SilentlyContinue
         }
       }
+    }
+    if ($appFailed) {
+      Fail-Install "删除应用目录失败 (保留命令入口便于重试): $AppDir"
     }
     if (-not $removed) {
       Write-Output "$($spec.BinName) 尚未通过一键脚本安装在 $AppDir / $BinPath"

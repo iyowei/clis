@@ -1504,7 +1504,7 @@ if [ ! -f "\$BUNFIG" ]; then
   exit 1
 fi
 
-export CLIS_ENTRY_ARGV1="\${CLIS_ENTRY_ARGV1:-\$0}"
+export CLIS_ENTRY_ARGV1="\$0"
 
 # 快速路径: 安装期已钉死可用运行时绝对路径, 零子进程探测直接 exec; 若后续被卸载则透明回退动态探测
 if [ -n "\$PINNED_RUNTIME" ] && [ -f "\$PINNED_RUNTIME" ] && [ -x "\$PINNED_RUNTIME" ]; then
@@ -1595,6 +1595,17 @@ assert_safe_uninstall_paths() {
   _norm_bin=$(printf '%s' "$BIN_DIR" | sed 's://*:/:g; s:/*$::')
   [ -z "$_norm_bin" ] && _norm_bin="/"
   _norm_home=$(printf '%s' "${HOME:-}" | sed 's://*:/:g; s:/*$::')
+  if [ -n "$_norm_home" ]; then
+    case "$_norm_home" in
+      /*) ;;
+      *) die "拒绝在非绝对路径 HOME 环境下执行卸载清理: $HOME" ;;
+    esac
+    case "/$_norm_home/" in
+      */./*|*/../*)
+        die "拒绝在含 . 或 .. 路径段的非规范 HOME 环境下执行卸载清理: $HOME"
+        ;;
+    esac
+  fi
   _low_data=$(printf '%s' "$_norm_data" | tr '[:upper:]' '[:lower:]')
   _low_bin=$(printf '%s' "$_norm_bin" | tr '[:upper:]' '[:lower:]')
   _low_home=$(printf '%s' "$_norm_home" | tr '[:upper:]' '[:lower:]')
@@ -1623,7 +1634,33 @@ assert_safe_uninstall_paths() {
     _resolve_real_best() {
       _p="$1"
       _tail=""
+      _hops=0
       while [ -n "$_p" ] && [ "$_p" != "/" ]; do
+        if [ -L "$_p" ]; then
+          _hops=$((_hops + 1))
+          if [ "$_hops" -gt 40 ]; then
+            return 1
+          fi
+          _link_target=$(readlink "$_p" 2>/dev/null || true)
+          if [ -z "$_link_target" ]; then
+            return 1
+          fi
+          _pdir="${_p%/*}"
+          [ -z "$_pdir" ] && _pdir="/"
+          case "$_link_target" in
+            /*) _joined="$_link_target" ;;
+            *)
+              if [ -d "$_pdir" ]; then
+                _pdir=$(CDPATH= cd -- "$_pdir" 2>/dev/null && pwd -P || printf '%s' "$_pdir")
+              fi
+              _joined="${_pdir%/}/$_link_target"
+              ;;
+          esac
+          _p=$(printf '%s%s' "$_joined" "$_tail" | sed 's://*:/:g; s:/*$::')
+          [ -z "$_p" ] && _p="/"
+          _tail=""
+          continue
+        fi
         if [ -d "$_p" ]; then
           _rp=$(CDPATH= cd -- "$_p" 2>/dev/null && pwd -P || true)
           if [ -n "$_rp" ]; then
@@ -1637,11 +1674,19 @@ assert_safe_uninstall_paths() {
         [ "$_next" = "$_p" ] && break
         _p="${_next:-/}"
       done
-      printf '%s\n' "$1"
+      printf '%s\n' "${_p%/}${_tail}"
     }
-    _real_data=$(_resolve_real_best "$_norm_data" | tr '[:upper:]' '[:lower:]')
-    _real_home=$(_resolve_real_best "$_norm_home" | tr '[:upper:]' '[:lower:]')
-    if [ -n "$_real_data" ] && [ -n "$_real_home" ]; then
+    _real_data=$(_resolve_real_best "$_norm_data" | tr '[:upper:]' '[:lower:]' || true)
+    _real_home=$(_resolve_real_best "$_norm_home" | tr '[:upper:]' '[:lower:]' || true)
+    if [ -z "$_real_home" ]; then
+      die "拒绝在无法解析真实路径的 HOME 符号链接环境下执行卸载清理: $HOME"
+    fi
+    case "/$_real_home/" in
+      */./*|*/../*)
+        die "拒绝在含未折叠相对段的 HOME 符号链接环境下执行卸载清理: $HOME"
+        ;;
+    esac
+    if [ -n "$_real_data" ]; then
       if [ "$_real_data" = "$_real_home" ]; then
         die "拒绝以用户家目录本体作为卸载清理目录: $DATA_DIR"
       fi
@@ -1817,9 +1862,11 @@ main() {
     _pkg_integrity=$(printf '%s\n' "$_meta_parsed" | sed -n '3p')
     _pkg_shasum=$(printf '%s\n' "$_meta_parsed" | sed -n '4p')
     validate_http_url "dist.tarball" "$_tar_url"
-    case "$RAW_REGISTRY" in
+    _reg_low=$(printf '%s' "$RAW_REGISTRY" | tr '[:upper:]' '[:lower:]')
+    _tar_low=$(printf '%s' "$_tar_url" | tr '[:upper:]' '[:lower:]')
+    case "$_reg_low" in
       https://*)
-        case "$_tar_url" in
+        case "$_tar_low" in
           https://*) ;;
           *)
             die "注册表返回了非 HTTPS 的 dist.tarball 地址 (拒绝降级): $_tar_url"

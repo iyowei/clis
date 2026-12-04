@@ -94,7 +94,7 @@ export function renderPosixShLauncher(spec: LauncherSpec): string {
     '  return 1',
     '}',
     '',
-    'export CLIS_ENTRY_ARGV1="${CLIS_ENTRY_ARGV1:-$0}"',
+    'export CLIS_ENTRY_ARGV1="$0"',
     '',
     'if bun_bin=$(find_abs_exec bun); then',
     '  if [ ! -f "$root/bin/bunfig.toml" ]; then',
