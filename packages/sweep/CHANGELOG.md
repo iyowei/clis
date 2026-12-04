@@ -1,3 +1,16 @@
+# @iyowei/sweep [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.0.3...@iyowei/sweep@1.1.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* 加固 sweep 回收站属主与超时边界及通配符回溯防护 ([d64dfc3](https://github.com/iyowei/clis/commit/d64dfc38ea60f5f6c2a7f42ddc89c4f8cf07370c))
+* 放宽 sweep 回收站外部进程超时至 60s 并解除跨挂载点单测宿主机 UID 耦合 ([08610a2](https://github.com/iyowei/clis/commit/08610a2ac5d8f4fbf923a90655405cb7f909c90f))
+
+
+### Features
+
+* sweep 与 sweep-cli 支持原生双语透传并移除正则回译 ([6895283](https://github.com/iyowei/clis/commit/6895283e2f6050b7bacd09ab4feda3276b09f5a9))
+
 ## @iyowei/sweep [1.0.3](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.0.2...@iyowei/sweep@1.0.3) (2026-12-03)
 
 
