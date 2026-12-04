@@ -363,6 +363,51 @@ describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
       expect(() =>
         writePersistedLang(`${linkDir}/a\\b/sweep/lang.json`, 'en'),
       ).toThrow(/symlink/i);
+      // R8-B02: POSIX 拒绝 C:/... 伪盘符路径绕过相对 ./C: 软链
+      expect(() => assertSafeLangPath('C:/link/lang.json')).toThrow(
+        /non-absolute/i,
+      );
+      expect(() =>
+        writePersistedLang(
+          resolveLangConfigPath({
+            toolName: 'sweep',
+            homedir: 'C:/link',
+            platform: 'linux',
+          }),
+          'en',
+        ),
+      ).toThrow(/non-absolute/i);
     }
+    // R8-B04: resolveLangConfigPath 保留原始未折叠 sym/.. 段, 且 XDG/APPDATA 含 .. 不得越出显式 homedir 沙箱
+    expect(
+      resolveLangConfigPath({
+        toolName: 'sweep',
+        platform: 'linux',
+        env: { HOME: '/tmp/sym/../escaped' },
+      }),
+    ).toBe('/tmp/sym/../escaped/.config/sweep/lang.json');
+    expect(
+      resolveLangConfigPath({
+        toolName: 'sweep',
+        platform: 'win32',
+        env: { USERPROFILE: 'C:\\sym\\..\\escaped' },
+      }),
+    ).toBe('C:\\sym\\..\\escaped\\AppData\\Roaming\\sweep\\lang.json');
+    expect(
+      resolveLangConfigPath({
+        toolName: 'sweep',
+        platform: 'linux',
+        homedir: '/sandbox',
+        env: { XDG_CONFIG_HOME: '/sandbox/../victim' },
+      }),
+    ).toBe('/sandbox/.config/sweep/lang.json');
+    expect(
+      resolveLangConfigPath({
+        toolName: 'sweep',
+        platform: 'win32',
+        homedir: 'C:\\sandbox',
+        env: { APPDATA: 'C:\\sandbox\\..\\victim' },
+      }),
+    ).toBe('C:\\sandbox\\AppData\\Roaming\\sweep\\lang.json');
   });
 });

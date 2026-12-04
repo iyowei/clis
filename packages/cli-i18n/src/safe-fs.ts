@@ -23,6 +23,13 @@ export const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
 const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
+export function isAbsoluteForPlatform(
+  p: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'win32' ? WIN32_ABS_PATH_RE.test(p) : p.startsWith('/');
+}
+
 export function isAbsoluteAnyPlatform(p: string): boolean {
   return p.startsWith('/') || WIN32_ABS_PATH_RE.test(p);
 }
@@ -76,13 +83,16 @@ export function hasEnvKey(
 
 const WIN32_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
 
-function collectRawChain(rawPath: string): {
+function collectRawChain(
+  rawPath: string,
+  platform: NodeJS.Platform = process.platform,
+): {
   chain: string[];
   leaf: string;
   endsWithDotSeg: boolean;
 } {
-  // 真实 FS 路径风味以当前内核平台为准, 仅额外兼容跨平台测试传入的显式 Win32 盘符/反斜杠 UNC (绝不在 POSIX 把 // 或 \ 误切为 Win32)
-  const isWin = process.platform === 'win32' || WIN32_ABS_PATH_RE.test(rawPath);
+  // 真实 FS 路径风味严格绑定目标内核平台, 绝不在 POSIX 上把 C:/... 启发式切为 Win32 绕过 ./C: 软链
+  const isWin = platform === 'win32';
   const pathMod = isWin ? win32 : posix;
   const parseInput = isWin ? rawPath.replaceAll('/', '\\') : rawPath;
   const parsed = pathMod.parse(parseInput);
@@ -111,19 +121,23 @@ function collectRawChain(rawPath: string): {
 }
 
 /** 校验目标语言配置文件及其原始祖先链无符号链接且末段不得为非普通文件 */
-export function assertSafeLangPath(filePath: string): void {
+export function assertSafeLangPath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
   const trimmed = filePath.trim();
+  const isWin = platform === 'win32';
   if (
     trimmed === '' ||
-    WIN32_DRIVE_REL_RE.test(trimmed) ||
     WIN32_DEVICE_PREFIX_RE.test(trimmed) ||
-    !isAbsoluteAnyPlatform(trimmed)
+    (isWin && WIN32_DRIVE_REL_RE.test(trimmed)) ||
+    !isAbsoluteForPlatform(trimmed, platform)
   ) {
     throw new Error(
       `Refused non-absolute or unsafe language configuration path: "${filePath}"`,
     );
   }
-  const { chain, leaf, endsWithDotSeg } = collectRawChain(trimmed);
+  const { chain, leaf, endsWithDotSeg } = collectRawChain(trimmed, platform);
   if (endsWithDotSeg || chain.length === 0 || chain.at(-1) !== leaf) {
     throw new Error(
       `Refused root or non-file language configuration path: "${filePath}"`,

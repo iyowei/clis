@@ -2,7 +2,6 @@
  * 按工具独立的语言配置读写、四层优先级决策、`--lang` 参数剥离与终端混排列宽工具。
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
 
 import { displayWidth, padEndDisplay, padStartDisplay } from '@iyowei/cli-tty';
 
@@ -12,6 +11,7 @@ import {
   assertSafeLangPath,
   hasEnvKey,
   isAbsoluteAnyPlatform,
+  isAbsoluteForPlatform,
   readEnvValue,
   safeOsHomedir,
   safeUserInfoHome,
@@ -56,7 +56,21 @@ function normalizeWinCompare(p: string): string {
   return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
 }
 
-/** 安全解析非空绝对家目录: 跳过空串与相对 HOME, 兼容跨平台测试注入的任意绝对 homedir */
+function hasDotDotSegment(p: string): boolean {
+  return p.split(/[\\/]/).includes('..');
+}
+
+function joinRawPosix(base: string, ...parts: string[]): string {
+  const clean = base.replace(/\/+$/, '') || '/';
+  return clean === '/' ? `/${parts.join('/')}` : `${clean}/${parts.join('/')}`;
+}
+
+function joinRawWin32(base: string, ...parts: string[]): string {
+  const clean = base.replace(/[/\\]+$/, '');
+  return `${clean}\\${parts.join('\\')}`;
+}
+
+/** 安全解析非空绝对家目录: 跳过空串与相对 HOME, 兼容跨平台测试注入的任意绝对 homedir (真实落盘另由 assertSafeLangPath 严检宿主平台风味) */
 export function resolveSafeHomeDir(
   options: {
     homedir?: string;
@@ -85,7 +99,7 @@ export function resolveSafeHomeDir(
   }
 
   const isTargetAbs = (p: string): boolean =>
-    platform === 'win32' ? WIN32_ABS_PATH_RE.test(p) : p.startsWith('/');
+    isAbsoluteForPlatform(p, platform);
   const fromOs = safeOsHomedir();
   if (fromOs !== '' && isTargetAbs(fromOs)) return fromOs;
 
@@ -118,16 +132,18 @@ export function resolveLangConfigPath(options: {
       WIN32_ABS_PATH_RE.test(appData) &&
       (!hasExplicitHome ||
         (home !== '' &&
+          !hasDotDotSegment(appData) &&
           (normalizeWinCompare(appData) === normalizeWinCompare(home) ||
             normalizeWinCompare(appData).startsWith(
               `${normalizeWinCompare(home)}/`,
             ))));
     if (honorAppData) {
-      return win32.join(appData, options.toolName, 'lang.json');
+      // 保留原始未折叠路径段, 避免 `link\..` 在进入软链祖先链守卫前被词法消去
+      return joinRawWin32(appData, options.toolName, 'lang.json');
     }
     const base = hasExplicitHome ? home : resolveWin32HomeFromEnv(env) || home;
     if (base === '') return '';
-    return win32.join(
+    return joinRawWin32(
       base,
       'AppData',
       'Roaming',
@@ -141,23 +157,23 @@ export function resolveLangConfigPath(options: {
     xdgConfig !== '' &&
     xdgConfig.startsWith('/') &&
     (!hasExplicitHome ||
-      xdgConfig === home ||
-      (home !== '' && xdgConfig.startsWith(`${home}/`)));
+      (home !== '' &&
+        !hasDotDotSegment(xdgConfig) &&
+        (xdgConfig === home || xdgConfig.startsWith(`${home}/`))));
   if (honorXdg) {
     // 保留原始未折叠路径段, 避免 `link/..` 在进入软链祖先链守卫前被词法消去
-    const base = xdgConfig.replace(/\/+$/, '') || '/';
-    return base === '/'
-      ? `/${options.toolName}/lang.json`
-      : `${base}/${options.toolName}/lang.json`;
+    return joinRawPosix(xdgConfig, options.toolName, 'lang.json');
   }
   if (home === '') return '';
-  return posix.join(home, '.config', options.toolName, 'lang.json');
+  return joinRawPosix(home, '.config', options.toolName, 'lang.json');
 }
 
 /** 读取已保存的语言偏好; 文件不存在、相对路径、符号链接或损坏时安全返回 `null` (视为默认 `'system'`) */
 export function readPersistedLang(configPath: string): LangPreference | null {
   const trimmed = configPath.trim();
-  if (trimmed === '' || !isAbsoluteAnyPlatform(trimmed)) return null;
+  if (trimmed === '' || !isAbsoluteForPlatform(trimmed, process.platform)) {
+    return null;
+  }
   try {
     assertSafeLangPath(trimmed);
     if (!existsSync(trimmed)) return null;
