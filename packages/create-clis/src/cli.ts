@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 
 import {
   type Locale,
+  isCliEntry,
   resolveCliLocale,
   stripLangArgs,
   t,
@@ -312,4 +313,6 @@ async function main(): Promise<number> {
   return await runScaffold({ parsed, locale, wantJson, colors, emitErr });
 }
 
-process.exitCode = await main();
+if (isCliEntry(import.meta.url, 'create-clis.mjs')) {
+  process.exitCode = await main();
+}

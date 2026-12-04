@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   type Locale,
+  isCliEntry,
   resolveCliLocale,
   resolveSafeHomeDir,
   stripLangArgs,
@@ -459,4 +460,6 @@ async function main(): Promise<number> {
   }
 }
 
-process.exitCode = await main();
+if (isCliEntry(import.meta.url, 'sweep.mjs')) {
+  process.exitCode = await main();
+}

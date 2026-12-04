@@ -307,9 +307,18 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
       ...manifest,
       tools: [...manifest.tools, newEntry],
     };
+    const compactManifestJson = `${JSON.stringify(
+      updatedManifest,
+      null,
+      2,
+    ).replace(/\[\n(\s+)"([^"]+)"(?:,\n\s+"([^"]+)")*\n\s+\]/g, (block) => {
+      const items = [...block.matchAll(/"([^"]+)"/g)].map((m) => `"${m[1]}"`);
+      const inline = `[${items.join(', ')}]`;
+      return inline.length <= 64 ? inline : block;
+    })}\n`;
     writeFileSync(
       join(root, TOOLS_MANIFEST_FILENAME),
-      `${JSON.stringify(updatedManifest, null, 2)}\n`,
+      compactManifestJson,
       'utf8',
     );
     updatedFiles.push(TOOLS_MANIFEST_FILENAME);

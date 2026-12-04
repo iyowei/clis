@@ -15,8 +15,11 @@ import { REPO_ROOT } from './lint-doc-shared.ts';
 
 describe('启动器单源模板生成与防漂移守卫', () => {
   test('工作区全部 CLI 启动器与单源模板逐字节一致', () => {
+    const manifest = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'tools.manifest.json'), 'utf8'),
+    ) as { tools: unknown[] };
     const res = syncAllLaunchers({ root: REPO_ROOT, checkOnly: true });
-    expect(res.checkedFiles).toBe(25);
+    expect(res.checkedFiles).toBe(manifest.tools.length * 5);
     expect(res.drifted).toEqual([]);
   });
 

@@ -7,6 +7,7 @@ import {
   parseLangPreference,
   t,
 } from '@iyowei/cli-i18n';
+import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import { ConfigError, type RotateMode } from '@iyowei/codd';
 
 /** CLI 参数解析错误 (继承 `ConfigError` 保持既有捕获兼容, 但 JSON 错误码统一收口为 `INVALID_ARGUMENT`) */
@@ -102,7 +103,6 @@ const assignManifestPath = (
 };
 
 const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
-  if (flags.help || flags.version) return;
   if (flags.initSchema && flags.wizard) {
     throw new CliArgError(
       t(
@@ -201,17 +201,60 @@ const extractLeadingLang = (
 const peelJsonFromSubArgs = (
   args: string[],
   leadingJson: boolean,
+  valueFlags: ReadonlySet<string>,
 ): { json: boolean; clean: string[] } => {
   const dashIdx = args.indexOf('--');
   const preDash = dashIdx === -1 ? args : args.slice(0, dashIdx);
   const postDash = dashIdx === -1 ? [] : args.slice(dashIdx);
-  const json = leadingJson || preDash.includes('--json');
-  return {
-    json,
-    clean: json
-      ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
-      : args,
-  };
+  let json = leadingJson;
+  const cleanPre: string[] = [];
+  for (let i = 0; i < preDash.length; i += 1) {
+    const tok = preDash[i]!;
+    if (tok === '--json') {
+      json = true;
+      const prevExpectsValue = i > 0 && valueFlags.has(preDash[i - 1]!);
+      if (prevExpectsValue) cleanPre.push(tok);
+      continue;
+    }
+    cleanPre.push(tok);
+  }
+  return { json, clean: [...cleanPre, ...postDash] };
+};
+
+const tryApplyLeadingSubcommand = (
+  leading: { rest: string[]; lang?: LangPreference; json: boolean },
+  flags: CliFlags,
+): boolean => {
+  const head = leading.rest[0];
+  if (head !== 'update' && head !== 'uninstall' && head !== 'lang') {
+    return false;
+  }
+  let valueFlags: ReadonlySet<string>;
+  if (head === 'update') {
+    valueFlags = new Set([...UPDATE_VALUE_FLAGS, '--lang']);
+  } else if (head === 'uninstall') {
+    valueFlags = new Set([...UNINSTALL_VALUE_FLAGS, '--lang']);
+  } else {
+    valueFlags = new Set(['--lang']);
+  }
+  const peeled = peelJsonFromSubArgs(
+    leading.rest.slice(1),
+    leading.json,
+    valueFlags,
+  );
+  flags.json = peeled.json;
+  if (head === 'update') {
+    flags.update = true;
+    flags.updateArgs = peeled.clean;
+  } else if (head === 'uninstall') {
+    flags.uninstall = true;
+    flags.uninstallArgs = peeled.clean;
+  } else {
+    flags.langSubcommand = true;
+    flags.langArgs = peeled.clean;
+  }
+  if (leading.lang !== undefined) flags.lang = leading.lang;
+  return true;
 };
 
 export const parseCliArgs = (
@@ -232,32 +275,7 @@ export const parseCliArgs = (
   };
 
   const leading = extractLeadingLang(argv, locale);
-  if (leading.rest[0] === 'update') {
-    const peeled = peelJsonFromSubArgs(leading.rest.slice(1), leading.json);
-    flags.update = true;
-    flags.json = peeled.json;
-    flags.updateArgs = peeled.clean;
-    if (leading.lang !== undefined) flags.lang = leading.lang;
-    return flags;
-  }
-
-  if (leading.rest[0] === 'uninstall') {
-    const peeled = peelJsonFromSubArgs(leading.rest.slice(1), leading.json);
-    flags.uninstall = true;
-    flags.json = peeled.json;
-    flags.uninstallArgs = peeled.clean;
-    if (leading.lang !== undefined) flags.lang = leading.lang;
-    return flags;
-  }
-
-  if (leading.rest[0] === 'lang') {
-    const peeled = peelJsonFromSubArgs(leading.rest.slice(1), leading.json);
-    flags.langSubcommand = true;
-    flags.json = peeled.json;
-    flags.langArgs = peeled.clean;
-    if (leading.lang !== undefined) flags.lang = leading.lang;
-    return flags;
-  }
+  if (tryApplyLeadingSubcommand(leading, flags)) return flags;
 
   const dashIdx = argv.indexOf('--');
   const preDashArgs = dashIdx === -1 ? argv : argv.slice(0, dashIdx);

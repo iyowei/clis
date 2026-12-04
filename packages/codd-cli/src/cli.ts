@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { stderr, stdin, stdout } from 'node:process';
 
 import {
+  isCliEntry,
   resolveCliLocale,
   runLangCommand,
   stripLangArgs,
@@ -271,4 +272,6 @@ const main = async (): Promise<number> => {
   }
 };
 
-process.exitCode = await main();
+if (isCliEntry(import.meta.url, 'codd.mjs')) {
+  process.exitCode = await main();
+}

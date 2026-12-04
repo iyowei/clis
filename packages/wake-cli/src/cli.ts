@@ -412,14 +412,26 @@ export async function runWakeCli(
   }
 }
 
+function stripWin32ExtendedPrefix(p: string): string {
+  if (p.startsWith('\\\\?\\UNC\\') || p.startsWith('\\\\?\\unc\\')) {
+    return `\\\\${p.slice(8)}`;
+  }
+  if (p.startsWith('\\\\?\\')) return p.slice(4);
+  return p;
+}
+
 function normalizeEntryPath(p: string): string {
-  let abs = resolve(p);
+  const stripped =
+    process.platform === 'win32' ? stripWin32ExtendedPrefix(p) : p;
+  let abs = resolve(stripped);
   try {
     abs = (realpathSync.native ?? realpathSync)(abs);
   } catch {
     // realpath 不可用时退回规范绝对路径
   }
-  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  const clean =
+    process.platform === 'win32' ? stripWin32ExtendedPrefix(abs) : abs;
+  return process.platform === 'win32' ? clean.toLowerCase() : clean;
 }
 
 function isWakeCliEntry(): boolean {

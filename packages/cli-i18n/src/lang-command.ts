@@ -218,6 +218,21 @@ export function runLangCommand(options: LangCommandOptions): number {
   }
 
   if (preDash.includes('--help') || preDash.includes('-h')) {
+    const extraPos = [
+      ...preDash.filter((tok) => tok !== '--help' && tok !== '-h'),
+      ...postDash,
+    ];
+    if (extraPos.length > 0) {
+      emitErr(
+        'INVALID_ARGUMENT',
+        t(
+          current.locale,
+          `多余的参数: ${extraPos[0]} (用 ${options.binName} lang --help 查看用法)`,
+          `Unexpected argument: ${extraPos[0]} (run '${options.binName} lang --help' for usage)`,
+        ),
+      );
+      return invalidCode;
+    }
     const help = formatLangHelp({
       binName: options.binName,
       envVarName: current.envVarName,

@@ -240,7 +240,24 @@ export function checkAgentJsonContract(opts: AgentJsonContractOptions): void {
       expectedCode: 'INVALID_ARGUMENT',
       forbidCjk: true,
     });
+    assertJsonStderrError({
+      ...base,
+      args: ['lang', 'bogus-pos-probe', '--help', '--lang', 'en', '--json'],
+      expectedCode: 'INVALID_ARGUMENT',
+      forbidCjk: true,
+    });
   }
+  assertJsonStderrError({
+    ...base,
+    args: [
+      '--json=false',
+      '--version',
+      ...(opts.hasI18n ? ['--lang', 'en'] : []),
+      '--json',
+    ],
+    expectedCode: 'INVALID_ARGUMENT',
+    forbidCjk: opts.hasI18n,
+  });
   if (opts.hasUpdater) {
     assertJsonStderrError({
       ...base,
@@ -250,6 +267,42 @@ export function checkAgentJsonContract(opts: AgentJsonContractOptions): void {
         '--version',
         ...(opts.hasI18n ? ['--lang', 'en'] : []),
         '--json',
+      ],
+      expectedCode: 'INVALID_ARGUMENT',
+      forbidCjk: opts.hasI18n,
+    });
+    assertJsonStderrError({
+      ...base,
+      args: [
+        '--version',
+        'update',
+        '--unknown-contract-probe',
+        ...(opts.hasI18n ? ['--lang', 'en'] : []),
+        '--json',
+      ],
+      expectedCode: 'INVALID_ARGUMENT',
+      forbidCjk: opts.hasI18n,
+    });
+    assertJsonStderrError({
+      ...base,
+      args: [
+        'update',
+        '--pm',
+        ...(opts.hasI18n ? ['--lang', 'en'] : []),
+        '--json',
+      ],
+      expectedCode: 'INVALID_ARGUMENT',
+      forbidCjk: opts.hasI18n,
+    });
+    assertJsonStderrError({
+      ...base,
+      args: [
+        'update',
+        '--pm',
+        '--json',
+        'bun',
+        '--help',
+        ...(opts.hasI18n ? ['--lang', 'en'] : []),
       ],
       expectedCode: 'INVALID_ARGUMENT',
       forbidCjk: opts.hasI18n,

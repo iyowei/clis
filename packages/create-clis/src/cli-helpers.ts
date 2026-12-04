@@ -10,7 +10,12 @@ import {
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
-import { runSelfUninstall, runSelfUpdate } from '@iyowei/cli-updater';
+import {
+  UNINSTALL_VALUE_FLAGS,
+  UPDATE_VALUE_FLAGS,
+  runSelfUninstall,
+  runSelfUpdate,
+} from '@iyowei/cli-updater';
 
 import { type Tier } from './tier.ts';
 
@@ -114,17 +119,24 @@ function stripLeadingFlags(
 function peelSubJson(
   args: readonly string[],
   leadingJson: boolean,
+  valueFlags: ReadonlySet<string>,
 ): { json: boolean; clean: string[] } {
   const dashIdx = args.indexOf('--');
   const preDash = dashIdx === -1 ? args : args.slice(0, dashIdx);
   const postDash = dashIdx === -1 ? [] : args.slice(dashIdx);
-  const json = leadingJson || preDash.includes('--json');
-  return {
-    json,
-    clean: json
-      ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
-      : [...args],
-  };
+  let json = leadingJson;
+  const cleanPre: string[] = [];
+  for (let i = 0; i < preDash.length; i += 1) {
+    const tok = preDash[i]!;
+    if (tok === '--json') {
+      json = true;
+      const prevExpectsValue = i > 0 && valueFlags.has(preDash[i - 1]!);
+      if (prevExpectsValue) cleanPre.push(tok);
+      continue;
+    }
+    cleanPre.push(tok);
+  }
+  return { json, clean: [...cleanPre, ...postDash] };
 }
 
 /** 若命中 `lang`、`update` 或 `uninstall` 子命令则执行并返回退出码; 未命中返回 `null` */
@@ -139,7 +151,11 @@ export async function tryHandleSubcommand(ctx: {
   if (leading.error !== undefined) return null;
 
   if (leading.rest[0] === 'lang') {
-    const peeled = peelSubJson(leading.rest.slice(1), leading.json);
+    const peeled = peelSubJson(
+      leading.rest.slice(1),
+      leading.json,
+      new Set(['--lang']),
+    );
     const leadingLocale =
       leading.lang !== undefined
         ? resolveCliLocale({ toolName: 'create-clis', flag: leading.lang })
@@ -163,7 +179,11 @@ export async function tryHandleSubcommand(ctx: {
   }
 
   if (leading.rest[0] === 'update') {
-    const peeled = peelSubJson(leading.rest.slice(1), leading.json);
+    const peeled = peelSubJson(
+      leading.rest.slice(1),
+      leading.json,
+      new Set([...UPDATE_VALUE_FLAGS, '--lang']),
+    );
     const leadingLocale =
       leading.lang !== undefined
         ? resolveCliLocale({ toolName: 'create-clis', flag: leading.lang })
@@ -196,7 +216,11 @@ export async function tryHandleSubcommand(ctx: {
   }
 
   if (leading.rest[0] === 'uninstall') {
-    const peeled = peelSubJson(leading.rest.slice(1), leading.json);
+    const peeled = peelSubJson(
+      leading.rest.slice(1),
+      leading.json,
+      new Set([...UNINSTALL_VALUE_FLAGS, '--lang']),
+    );
     const leadingLocale =
       leading.lang !== undefined
         ? resolveCliLocale({ toolName: 'create-clis', flag: leading.lang })

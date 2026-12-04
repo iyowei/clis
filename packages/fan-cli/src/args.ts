@@ -119,6 +119,7 @@ function parseEarlyPassthrough(
       j > 0 &&
       (passthroughValueFlags?.has(rest[j - 1]!) ?? false);
     if (prevExpectsValue) {
+      if (tok === '--json') json = true;
       forwarded.push(tok);
       j += 1;
       continue;
@@ -135,6 +136,16 @@ function parseEarlyPassthrough(
     }
     forwarded.push(tok);
     j += 1;
+  }
+  if (version && forwarded.length > 0) {
+    return {
+      ok: false,
+      message: t(
+        locale,
+        `多余的参数: ${forwarded[0]} (用 fan --help 查看用法)`,
+        `Unexpected argument: ${forwarded[0]} (run 'fan --help' for usage)`,
+      ),
+    };
   }
   if (subVersionTok !== null) {
     if (forwarded.length === 0 && !afterRootDash) {

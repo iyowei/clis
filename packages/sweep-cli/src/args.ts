@@ -9,6 +9,7 @@ import {
   parseLangPreference,
   t,
 } from '@iyowei/cli-i18n';
+import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 
 export type CliCommand =
   'sweep' | 'init' | 'config' | 'migrate' | 'lang' | 'update' | 'uninstall';
@@ -135,17 +136,26 @@ function validateSubcommandFlags(
   return null;
 }
 
-function peelSubJson(args: string[]): { json: boolean; clean: string[] } {
+function peelSubJson(
+  args: string[],
+  valueFlags: ReadonlySet<string>,
+): { json: boolean; clean: string[] } {
   const dashIdx = args.indexOf('--');
   const preDash = dashIdx === -1 ? args : args.slice(0, dashIdx);
   const postDash = dashIdx === -1 ? [] : args.slice(dashIdx);
-  const json = preDash.includes('--json');
-  return {
-    json,
-    clean: json
-      ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
-      : args,
-  };
+  let json = false;
+  const cleanPre: string[] = [];
+  for (let i = 0; i < preDash.length; i += 1) {
+    const tok = preDash[i]!;
+    if (tok === '--json') {
+      json = true;
+      const prevExpectsValue = i > 0 && valueFlags.has(preDash[i - 1]!);
+      if (prevExpectsValue) cleanPre.push(tok);
+      continue;
+    }
+    cleanPre.push(tok);
+  }
+  return { json, clean: [...cleanPre, ...postDash] };
 }
 
 function parseLeadingControlSubcommand(argv: string[]): ParseOutcome | null {
@@ -184,7 +194,15 @@ function parseLeadingControlSubcommand(argv: string[]): ParseOutcome | null {
     return null;
   }
 
-  const peeled = peelSubJson(argv.slice(idx + 1));
+  let subValueFlags: ReadonlySet<string>;
+  if (head === 'update') {
+    subValueFlags = new Set([...UPDATE_VALUE_FLAGS, '--lang']);
+  } else if (head === 'uninstall') {
+    subValueFlags = new Set([...UNINSTALL_VALUE_FLAGS, '--lang']);
+  } else {
+    subValueFlags = new Set(['--lang']);
+  }
+  const peeled = peelSubJson(argv.slice(idx + 1), subValueFlags);
   const json = leadingJson || peeled.json;
   let subArgs: Partial<CliOptions>;
   if (head === 'update') subArgs = { updateArgs: peeled.clean };

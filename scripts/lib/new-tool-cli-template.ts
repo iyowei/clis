@@ -80,19 +80,32 @@ function renderRunCliSnippet(spec: NewToolSpec): string {
   const runBody =
     spec.apiPackage !== undefined
       ? 'const result = run({ locale });'
-      : `const result = { ok: true as const, message: locale === 'en' ? '${spec.id} is ready.' : '${spec.id} 已就绪。' };`;
+      : `const result = {
+    ok: true as const,
+    message:
+      locale === 'en' ? '${spec.id} is ready.' : '${spec.id} 已就绪。',
+  };`;
 
-  return `function peelJson(argv: readonly string[]): { json: boolean; clean: string[] } {
+  return `function peelJson(
+  argv: readonly string[],
+  valueFlags: ReadonlySet<string>,
+): { json: boolean; clean: string[] } {
   const dashIdx = argv.indexOf('--');
   const preDash = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
   const postDash = dashIdx === -1 ? [] : argv.slice(dashIdx);
-  const json = preDash.includes('--json');
-  return {
-    json,
-    clean: json
-      ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
-      : [...argv],
-  };
+  let json = false;
+  const cleanPre: string[] = [];
+  for (let i = 0; i < preDash.length; i += 1) {
+    const tok = preDash[i]!;
+    if (tok === '--json') {
+      json = true;
+      const prevExpectsValue = i > 0 && valueFlags.has(preDash[i - 1]!);
+      if (prevExpectsValue) cleanPre.push(tok);
+      continue;
+    }
+    cleanPre.push(tok);
+  }
+  return { json, clean: [...cleanPre, ...postDash] };
 }
 
 export async function runCli(argv: readonly string[]): Promise<number> {
@@ -101,9 +114,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const wantJsonRaw = preDashRaw.includes('--json');
 
   const baseLocale = resolveCliLocale({ toolName: TOOL_NAME }).locale;
+  const subValueFlags = new Set([
+    ...UPDATE_VALUE_FLAGS,
+    ...UNINSTALL_VALUE_FLAGS,
+  ]);
   const stripped = stripLangArgs(argv, {
     fallbackLocale: baseLocale,
-    valueFlags: new Set([...UPDATE_VALUE_FLAGS, ...UNINSTALL_VALUE_FLAGS]),
+    valueFlags: subValueFlags,
   });
   if (stripped.error !== undefined) {
     emitError(stripped.error, 'INVALID_ARGUMENT', wantJsonRaw);
@@ -114,7 +131,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     toolName: TOOL_NAME,
     flag: stripped.lang,
   }).locale;
-  const peeled = peelJson(stripped.argv);
+  const peeled = peelJson(stripped.argv, subValueFlags);
   const json = peeled.json;
   const version = readPackageMeta(import.meta.url, locale).version;
 
@@ -232,7 +249,8 @@ import {
 ${apiImport}
 const BIN = '${spec.bin}';
 const TOOL_NAME = '${spec.id}';
-const DOCS_URL = 'https://github.com/${spec.repo}/tree/main/${spec.cliDir}';
+const DOCS_URL =
+  'https://github.com/${spec.repo}/tree/main/${spec.cliDir}';
 
 function emitError(message: string, code: string, json: boolean): void {
   if (json) {

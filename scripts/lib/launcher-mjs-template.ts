@@ -187,20 +187,31 @@ const artifactProblem = (distDir) => {
 const realpath = realpathSync.native ?? realpathSync;
 const WIN32_PATH_RE = /^(?:[A-Za-z]:[/\\\\]|\\\\\\\\)/;
 
-const fileUrlToFsPath = (url) => {
+const stripWin32ExtendedPrefix = (p) => {
+  if (p.startsWith('\\\\\\\\?\\\\UNC\\\\') || p.startsWith('\\\\\\\\?\\\\unc\\\\')) {
+    return '\\\\\\\\' + p.slice(8);
+  }
+  if (p.startsWith('\\\\\\\\?\\\\')) return p.slice(4);
+  return p;
+};
+
+const fileUrlToFsPath = (url, platform = process.platform) => {
   const isWinUrl =
     typeof url === 'string' &&
     (/^file:\\/\\/\\/[A-Za-z]:/.test(url) ||
-      (url.startsWith('file://') && !url.startsWith('file:///')));
+      (platform === 'win32' &&
+        url.startsWith('file://') &&
+        !url.startsWith('file:///')));
   return fileURLToPath(url, { windows: isWinUrl });
 };
 
 const normalizeEntryPath = (p, platform = process.platform) => {
-  let normalized = resolve(p);
-  if (platform !== 'win32' && p.startsWith('/')) {
-    normalized = posix.resolve(p);
-  } else if (WIN32_PATH_RE.test(p)) {
-    normalized = win32.resolve(p);
+  const input = platform === 'win32' ? stripWin32ExtendedPrefix(p) : p;
+  let normalized = resolve(input);
+  if (platform !== 'win32' && input.startsWith('/')) {
+    normalized = posix.resolve(input);
+  } else if (WIN32_PATH_RE.test(input)) {
+    normalized = win32.resolve(input);
   }
   if (platform === process.platform) {
     try {
@@ -209,7 +220,9 @@ const normalizeEntryPath = (p, platform = process.platform) => {
       // realpath 不可用时保留规范绝对路径做字面比对
     }
   }
-  return platform === 'win32' ? normalized.toLowerCase() : normalized;
+  const clean =
+    platform === 'win32' ? stripWin32ExtendedPrefix(normalized) : normalized;
+  return platform === 'win32' ? clean.toLowerCase() : clean;
 };
 
 /** 本文件是否作为入口被直接执行 (双端 resolve + realpath.native 归一 + win32 大小写折叠) */
@@ -219,7 +232,7 @@ export const isEntry = (
   platform = process.platform,
 ) => {
   if (typeof entryArg !== 'string' || entryArg === '') return false;
-  const self = fileUrlToFsPath(selfUrl);
+  const self = fileUrlToFsPath(selfUrl, platform);
   return (
     normalizeEntryPath(entryArg, platform) ===
     normalizeEntryPath(self, platform)

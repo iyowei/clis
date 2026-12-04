@@ -12,6 +12,7 @@ import {
   validateTargetName,
 } from '@iyowei/wake';
 
+import { parseEarlyPassthrough, validateCommandFlags } from './args-helpers.ts';
 import { localizeWakeError } from './localize.ts';
 
 export type WakeSubcommand =
@@ -164,48 +165,6 @@ function parseTimeoutMs(raw: string, locale: Locale): number | string {
   return Math.max(1_000, Math.round(sec * 1_000));
 }
 
-function parseEarlyPassthrough(argv: readonly string[]): ParseResult | null {
-  let start = 0;
-  let leadingJson = false;
-  while (start < argv.length && argv[start] === '--json') {
-    leadingJson = true;
-    start += 1;
-  }
-  const head = argv[start];
-  if (head !== 'update' && head !== 'uninstall' && head !== 'lang') return null;
-  const rest = argv.slice(start + 1);
-  const dashIdx = rest.indexOf('--');
-  const preDash = dashIdx === -1 ? rest : rest.slice(0, dashIdx);
-  const postDash = dashIdx === -1 ? [] : rest.slice(dashIdx);
-  const hasJson = leadingJson || preDash.includes('--json');
-  const cleanRest = hasJson
-    ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
-    : rest;
-  let subArgs: Partial<CliOptions>;
-  if (head === 'update') subArgs = { updateArgs: cleanRest };
-  else if (head === 'uninstall') subArgs = { uninstallArgs: cleanRest };
-  else subArgs = { langArgs: cleanRest };
-  return {
-    ok: true,
-    options: {
-      command: head,
-      macs: [],
-      broadcast: [],
-      relays: [],
-      wait: true,
-      localOnly: false,
-      noLocalFallback: false,
-      force: false,
-      json: hasJson,
-      setDefault: false,
-      yes: false,
-      help: false,
-      version: false,
-      ...subArgs,
-    },
-  };
-}
-
 function splitEqualsFlag(token: string): {
   flag: string;
   inlineValue?: string;
@@ -340,45 +299,6 @@ function consumePositional(
   }
 }
 
-function validateCommandFlags(
-  options: CliOptions,
-  locale: Locale,
-): string | null {
-  if (options.localOnly && options.noLocalFallback) {
-    return t(
-      locale,
-      '--local-only 与 --no-local-fallback 不能同时使用',
-      '--local-only cannot be combined with --no-local-fallback',
-    );
-  }
-  if (options.command === 'list') {
-    const forbidden =
-      options.target !== undefined ||
-      options.macs.length > 0 ||
-      options.host !== undefined ||
-      options.port !== undefined ||
-      options.broadcast.length > 0 ||
-      options.relays.length > 0;
-    if (forbidden) {
-      return t(
-        locale,
-        'list 子命令仅接受 --config / --json',
-        "'list' only accepts --config and --json",
-      );
-    }
-  }
-  if (options.command === 'doctor') {
-    if (options.macs.length > 0 || options.host !== undefined) {
-      return t(
-        locale,
-        'doctor 子命令仅诊断配置与中继环境, 不接受 --mac 或 --host',
-        "'doctor' inspects saved config and relays and does not accept --mac or --host",
-      );
-    }
-  }
-  return null;
-}
-
 /** 解析命令行参数为强类型 `CliOptions` */
 export function parseArgs(
   argv: readonly string[],
@@ -412,7 +332,17 @@ export function parseArgs(
 
     if (!afterDoubleDash && rawArg.startsWith('-')) {
       const { flag, inlineValue } = splitEqualsFlag(rawArg);
-      if (applyBooleanFlag(state, flag)) continue;
+      if (inlineValue === undefined && applyBooleanFlag(state, flag)) continue;
+      if (inlineValue !== undefined && applyBooleanFlag({ ...state }, flag)) {
+        return {
+          ok: false,
+          message: t(
+            locale,
+            `布尔选项 ${flag} 不接受参数值: ${rawArg}`,
+            `Boolean option ${flag} does not accept a value: ${rawArg}`,
+          ),
+        };
+      }
       if (!VALUE_OPT_NAMES.has(flag)) {
         return {
           ok: false,
@@ -471,10 +401,8 @@ export function parseArgs(
     version: state.version,
   };
 
-  if (!state.help && !state.version) {
-    const err = validateCommandFlags(options, locale);
-    if (err !== null) return { ok: false, message: err };
-  }
+  const err = validateCommandFlags(options, locale);
+  if (err !== null) return { ok: false, message: err };
 
   return { ok: true, options };
 }
