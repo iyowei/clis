@@ -15,6 +15,7 @@ import {
 import { join } from 'node:path';
 
 import { readTemplateFile, resolveTemplateFilePath } from './assets.ts';
+import { escapePosixSingleQuoted } from './emit-podman-helpers.ts';
 import type { ComputedSizing } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
 import { renderTemplate } from './render.ts';
@@ -285,13 +286,18 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
   }
 
   const deployPath = join(k8sDir, 'deploy.sh');
+  const posixDeployArg = escapePosixSingleQuoted(
+    process.platform === 'win32'
+      ? deployPath.replaceAll('\\', '/')
+      : deployPath,
+  );
   ctx.nextSteps.push(
     process.platform === 'win32'
       ? loc(
           ctx.locale,
-          `bash "${deployPath.replaceAll('\\', '/')}" (请在 Git Bash 或 WSL 中执行)`,
-          `bash "${deployPath.replaceAll('\\', '/')}" (run in Git Bash or WSL)`,
+          `bash ${posixDeployArg} (请在 Git Bash 或 WSL 中执行)`,
+          `bash ${posixDeployArg} (run in Git Bash or WSL)`,
         )
-      : `bash "${deployPath}"`,
+      : `bash ${posixDeployArg}`,
   );
 };

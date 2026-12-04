@@ -180,7 +180,7 @@ const escapePosixDoubleQuoted = (str: string): string =>
     .replaceAll('$', '\\$')
     .replaceAll('`', '\\`');
 
-const escapePosixSingleQuoted = (cmd: string): string =>
+export const escapePosixSingleQuoted = (cmd: string): string =>
   `'${cmd.replaceAll("'", "'\\''")}'`;
 
 const escapeWinDoubleQuoted = (str: string): string =>

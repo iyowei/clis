@@ -344,6 +344,27 @@ describe('emit-podman-helpers 上传与启动指引 POSIX Shell 转义加固', (
       expect(localUnpacked.startsWith('mkdir -p ')).toBe(true);
       const remoteDirArg = localUnpacked.slice('mkdir -p '.length);
       expect(evalArg(remoteDirArg)).toBe(dangerousRemote);
+
+      // K8s deploy.sh 建议命令在含 $() / 反引号 / 双引号 / 单引号路径下经真实 sh 求值零展开零注入
+      const evilWorkDir = join(
+        makeTempDir(),
+        'k8s"$(echo PWNED)"`echo BT`\'q\'\\bs',
+      );
+      const k8sRes = generateBundle({
+        workDir: evilWorkDir,
+        templateDir: SOURCE_TEMPLATE_ROOT,
+        manifest: {
+          mode: 'k8s-single',
+          name: 'app',
+          apps: [{ db: 'app', user: 'appu' }],
+        },
+      });
+      const step = k8sRes.nextSteps[0]!;
+      expect(step.startsWith('bash ')).toBe(true);
+      const deployExpr = step.slice('bash '.length);
+      expect(evalArg(deployExpr)).toBe(
+        join(k8sRes.bundleDirs[0]!, 'deploy.sh'),
+      );
     }
   }, 30_000);
 });

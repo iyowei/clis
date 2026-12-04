@@ -25,6 +25,14 @@ import {
   wrapMultiline,
 } from './ui/index.ts';
 
+const quoteCatPath = (
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string =>
+  platform === 'win32'
+    ? `'${filePath.replaceAll("'", "''")}'`
+    : `'${filePath.replaceAll("'", "'\\''")}'`;
+
 const printHelpSection = (title: string): void => {
   console.log('');
   console.log(`  ${palette.blue(title, true)}`);
@@ -439,11 +447,12 @@ export const printBundleOutcome = (
     );
   }
   if (!dryRun) {
+    const quotedCredPath = quoteCatPath(res.credentialsFile);
     console.log(
       `    ${palette.blue(`${res.nextSteps.length + 1}.`, true)}  ${palette.muted(
         ct(
-          `查看自动生成的数据库账号密码与连接地址: cat "${res.credentialsFile}"`,
-          `Inspect generated credentials & connection URIs: cat "${res.credentialsFile}"`,
+          `查看自动生成的数据库账号密码与连接地址: cat ${quotedCredPath}`,
+          `Inspect generated credentials & connection URIs: cat ${quotedCredPath}`,
         ),
       )}`,
     );
