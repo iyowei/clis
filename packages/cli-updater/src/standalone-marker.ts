@@ -63,7 +63,7 @@ function asSafeString(val: unknown): string | null {
 
 function isAbsoluteAnyFlavor(rawPath: string): boolean {
   if (CONTROL_CHAR_RE.test(rawPath)) return false;
-  if (/^\\\\[?.]\\/.test(rawPath)) return false;
+  if (/^(?:\\\\|\/\/)[?.][\\/]/.test(rawPath)) return false;
   if (rawPath.startsWith('/')) return posix.isAbsolute(rawPath);
   if (/^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+\\[^\\/]+)/.test(rawPath)) {
     const segs = rawPath.replaceAll('\\', '/').replace(/\/+$/, '').split('/');

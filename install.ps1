@@ -1120,7 +1120,7 @@ function Invoke-ClisInstall {
     $rawRegistry = if ($userSetRegistry) { $userRegistryVal } else { $defaultRegistry }
     $rawRegistry = $rawRegistry.TrimEnd('/')
     Assert-HttpUrl -FlagName '-Registry' -UrlValue $rawRegistry
-    if ($rawRegistry -match '[@?#\s"'']') {
+    if ($rawRegistry -match '[\x00-\x1f\x7f\s"''`$@?#;|&<>\\!%^()]') {
       Fail-Install "非法的 registry 地址: $rawRegistry"
     }
 
@@ -1215,6 +1215,53 @@ function Invoke-ClisInstall {
     if ($delegatedDone) {
       exit 0
     }
+    $assertNoAncestorReparse = {
+      param([string]$TargetPath)
+      if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
+      $cur = [System.IO.Path]::GetFullPath($TargetPath)
+      while ($cur) {
+        if (Test-Path -LiteralPath $cur) {
+          $ci = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
+          if ($null -ne $ci -and ($ci.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            Fail-Install "拒绝经由符号链接或联接点执行卸载清理: $cur"
+          }
+        }
+        $parent = Split-Path -Path $cur -Parent
+        if (-not $parent -or $parent -eq $cur) { break }
+        $cur = $parent
+      }
+    }
+    $removeDirSafeNoReparse = {
+      param([string]$DirPath)
+      if (-not (Test-Path -LiteralPath $DirPath -PathType Container)) { return $false }
+      $di = Get-Item -LiteralPath $DirPath -Force -ErrorAction SilentlyContinue
+      if ($null -ne $di -and ($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        Fail-Install "拒绝递归删除符号链接或联接点目录: $DirPath"
+      }
+      $queue = New-Object 'System.Collections.Generic.Queue[string]'
+      $queue.Enqueue($DirPath)
+      while ($queue.Count -gt 0) {
+        $node = $queue.Dequeue()
+        foreach ($entry in @(Get-ChildItem -LiteralPath $node -Force -ErrorAction SilentlyContinue)) {
+          if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            Fail-Install "拒绝递归删除含嵌套符号链接或联接点的目录: $($entry.FullName)"
+          }
+          if ($entry.PSIsContainer) {
+            $queue.Enqueue($entry.FullName)
+          }
+        }
+      }
+      Remove-Item -LiteralPath $DirPath -Recurse -Force -ErrorAction Stop
+      return $true
+    }
+    $normDataGuard = ([System.IO.Path]::GetFullPath($DataDir)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
+    if ($normDataGuard -match '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users/?$))') {
+      Fail-Install "拒绝在系统保留目录执行卸载清理: $DataDir"
+    }
+    foreach ($guardTarget in @($DataDir, $AppsDir, $AppDir, $RuntimeDir, $BinPath)) {
+      & $assertNoAncestorReparse $guardTarget
+    }
+
     $removed = $false
     if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
       Remove-Item -LiteralPath $BinPath -Force
@@ -1222,39 +1269,28 @@ function Invoke-ClisInstall {
       $removed = $true
     }
     $appItem = Get-Item -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue
-    if ($null -ne $appItem) {
-      if ($appItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-        Fail-Install "拒绝递归删除符号链接或联接点目录: $AppDir"
-      }
-      if ($appItem.PSIsContainer) {
-        Remove-Item -LiteralPath $AppDir -Recurse -Force
+    if ($null -ne $appItem -and $appItem.PSIsContainer) {
+      if (& $removeDirSafeNoReparse $AppDir) {
         Write-Output "✓ 已删除应用目录: $AppDir"
         $removed = $true
       }
     }
     $shouldCleanRuntime = $false
     if (Test-Path -LiteralPath $AppsDir -PathType Container) {
-      $appsItem = Get-Item -LiteralPath $AppsDir -Force -ErrorAction SilentlyContinue
-      if ($null -ne $appsItem -and ($appsItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-        Fail-Install "拒绝递归删除符号链接或联接点目录: $AppsDir"
-      }
       $left = Get-ChildItem -LiteralPath $AppsDir -Force | Where-Object { -not $_.Name.StartsWith('.') } | Select-Object -First 1
       if (-not $left) {
-        Remove-Item -LiteralPath $AppsDir -Recurse -Force -ErrorAction SilentlyContinue
+        try { [void](& $removeDirSafeNoReparse $AppsDir) } catch {}
         $shouldCleanRuntime = $true
       }
     } elseif ($removed) {
       $shouldCleanRuntime = $true
     }
     if ($shouldCleanRuntime -and (Test-Path -LiteralPath $RuntimeDir -PathType Container)) {
-      $rtItem = Get-Item -LiteralPath $RuntimeDir -Force -ErrorAction SilentlyContinue
-      if ($null -ne $rtItem -and ($rtItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-        Fail-Install "拒绝递归删除符号链接或联接点目录: $RuntimeDir"
-      }
       for ($attempt = 0; $attempt -lt 5; $attempt++) {
         try {
-          Remove-Item -LiteralPath $RuntimeDir -Recurse -Force -ErrorAction Stop
-          Write-Output "✓ 已回收不再使用的私有隔离 Bun 运行时: $RuntimeDir"
+          if (& $removeDirSafeNoReparse $RuntimeDir) {
+            Write-Output "✓ 已回收不再使用的私有隔离 Bun 运行时: $RuntimeDir"
+          }
           break
         } catch {
           if ($attempt -eq 4) {
@@ -1440,7 +1476,16 @@ function Invoke-ClisInstall {
         } else {
           $depArgs = @('install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund')
           if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
-          & $depExe @depArgs
+          $npmCliJs = ''
+          if ($rt.HostNode) {
+            $candNpmJs = Join-Path (Split-Path -Path $rt.HostNode -Parent) 'node_modules\npm\bin\npm-cli.js'
+            if (Test-Path -LiteralPath $candNpmJs -PathType Leaf) { $npmCliJs = $candNpmJs }
+          }
+          if ($npmCliJs) {
+            & $rt.HostNode $npmCliJs @depArgs
+          } else {
+            & $depExe @depArgs
+          }
         }
         if ($LASTEXITCODE -ne 0) {
           Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
