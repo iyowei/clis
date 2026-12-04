@@ -314,7 +314,9 @@ describe('lint-cross-platform 跨平台测试超时闸门与全仓基线', () =>
       scanSourceForCrossPlatformIssues('src/i18n.test.ts', multiSpawnSafe),
     ).toEqual([]);
   });
+});
 
+describe('lint-cross-platform 扩展规则与全仓基线', () => {
   test('拦截 macOS BSD script(1) EOF 未剥除 ^D\\b\\b 回显及测试内硬编码正斜杠路径前缀', () => {
     const rawPtyCancel = [
       "const res = await runPty(runner, [], [{ prompt: '[默认: ~]:', input: '\\u0003' }]);",
@@ -363,6 +365,32 @@ describe('lint-cross-platform 跨平台测试超时闸门与全仓基线', () =>
         safePrefixTest,
       ),
     ).toEqual([]);
+  });
+
+  test('拦截对只读句柄 openSync(..., "r") 调用 fsyncSync (Win32 EPERM)', () => {
+    const badFsync = [
+      "const fd = openSync(tmp, 'r');",
+      'try {',
+      '  fsyncSync(fd);',
+      '} finally {',
+      '  closeSync(fd);',
+      '}',
+    ].join('\n');
+    expect(
+      scanSourceForCrossPlatformIssues('src/state.ts', badFsync).map(
+        (f) => f.rule,
+      ),
+    ).toEqual(['win32-fsync-readonly-fd']);
+
+    const safeFsync = [
+      "const fd = openSync(tmp, 'wx', 0o644);",
+      "writeFileSync(fd, data, 'utf8');",
+      'fsyncSync(fd);',
+      'closeSync(fd);',
+    ].join('\n');
+    expect(scanSourceForCrossPlatformIssues('src/state.ts', safeFsync)).toEqual(
+      [],
+    );
   });
 
   test('全仓扫描零跨平台 CI 红线违规', () => {

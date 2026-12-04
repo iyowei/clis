@@ -13,6 +13,7 @@
  * - win32-fileurltopath-host: 含 platform / win32 语境调用 fileURLToPath(url) 须显式传 { windows };
  * - pty-wizard-unisolated-probe: 经 PTY 驱动交互式 init 向导的测试须通过 PATH 桩目录隔离宿主外部探测命令 (如 macOS VM live ARP 网关);
  * - macos-pty-eof-echo:     禁止测试直接向 macOS `script -q /dev/null` 发送裸 `\x04` 依赖内核回显而不隔离环境;
+ * - win32-fsync-readonly-fd: 禁止对 `openSync(..., 'r')` 只读句柄调用 `fsyncSync` (Win32 `FlushFileBuffers` 需要写权限, 必报 EPERM);
  * - test-hook-timeout:       含扩展超时/重夹具文件的 I/O 或子进程测试钩子 (beforeEach/afterEach/beforeAll/afterAll) 须显式设 >=10_000ms 超时 (防 Bun 默认 5s 超时);
  * - test-subprocess-timeout: 测试与测试夹具中的 spawnSync/execFileSync 外部子进程超时须 >=10_000ms (防 3~4 核冷启动 CI VM / xcrun 代理 5s 抖动)。
  *
@@ -36,6 +37,7 @@ export type CrossPlatformRuleId =
   | 'win32-fileurltopath-host'
   | 'pty-wizard-unisolated-probe'
   | 'macos-pty-eof-echo'
+  | 'win32-fsync-readonly-fd'
   | 'test-hook-timeout'
   | 'test-subprocess-timeout';
 
@@ -143,6 +145,8 @@ const RULE_MESSAGES: Record<CrossPlatformRuleId, string> = {
     'PTY 端到端测试驱动 init 交互向导时必须通过 PATH 前置沙箱桩目录隔离外部探测命令 (如 arp/ip), 严禁依赖 CI runner 实时内核网络状态',
   'macos-pty-eof-echo':
     'macOS BSD script(1) 伪终端关闭管道瞬间会在换行间回显 "^D\\b\\b"/"^C\\b\\b", 校验 EOF/Ctrl+C 呼吸空行前必须剥除控制回显',
+  'win32-fsync-readonly-fd':
+    '禁止对只读句柄 openSync(..., "r") 调用 fsyncSync (Windows FlushFileBuffers 要求写权限, 必抛 EPERM); 请改用 openSync(..., "wx"/"w") 写入并在关闭前 fsync',
   'test-hook-timeout':
     '生命周期钩子执行文件系统清理/子进程操作且所在测试含扩展超时或重夹具, 须显式传入 >= 10_000ms 超时参数 (防 CI 并发下命中 Bun 5s 默认钩子超时)',
   'test-subprocess-timeout':
@@ -372,6 +376,15 @@ function checkExtendedRules(
       }
     }
   }
+
+  // 13. win32-fsync-readonly-fd
+  if (
+    !hasRuleIgnore(lines, idx, 'win32-fsync-readonly-fd') &&
+    /\bopenSync\s*\([^)]*,\s*['"]r['"]\s*\)/.test(codeNoComment) &&
+    /\bfsyncSync\s*\(/.test(sliceWindow(lines, idx, 0, 7))
+  ) {
+    pushRule(findings, ctx, 'win32-fsync-readonly-fd');
+  }
 }
 
 /** 扫描单份源码文本并返回跨平台红线违规项 (纯函数, 便于单测直接覆盖) */
@@ -453,7 +466,7 @@ export function scanRepoCrossPlatformIssues(
 function main(): void {
   const findings = scanRepoCrossPlatformIssues();
   if (findings.length === 0) {
-    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (12 项红线规则零违规)\n');
+    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (13 项红线规则零违规)\n');
     return;
   }
   process.stderr.write(`检出 ${findings.length} 项跨平台 CI 红线违规:\n`);
