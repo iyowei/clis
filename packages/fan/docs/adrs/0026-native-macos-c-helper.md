@@ -54,7 +54,10 @@
 **代价与风险**
 
 - **修改 C 源码需在 macOS 重编**: 改动 `packages/fan/native/*.{c,h}` 后必须在 macOS 运行 `bun packages/fan/scripts/build-native.ts` 刷新二进制与 `fan-helper.meta.json`, 否则任意平台构建与测试立即在 `verifyNativeHelperIntegrity()` 亮红灯阻断漂移;
-- **仓库包含 220 KB 预编译二进制**: 通过 `fan-helper.meta.json` 源码/产物双摘要与 macOS CI 即时 `-Werror` 编译验真, 保证可审计、可复现。
+- **仓库包含 220 KB 预编译二进制**: 通过 `fan-helper.meta.json` 源码/产物双摘要与 macOS CI 即时 `-Werror` 编译验真, 保证可审计、可复现;
+- **刻意不做的安全剧场与演进边界**:
+  - 不在同目录 JS 中硬编码 `fan-helper` SHA-256 来冒充防同 UID 本地提权 (同 UID 攻击者若能改 `assets/bin/fan-helper`, 同样能改同目录 `dist/cli.js` 删掉校验); 当前维持 ad-hoc 验签 + CI 全量重编溯源验真, 后续若面向高信任外部用户大规模分发再引入 Apple Developer ID 签名与公证;
+  - `ipc.c` 服务端维持单连接顺序 `accept` + 2.0s 截止时间循环, 刻意不提前引入 `kqueue`/`poll` 复杂度, 触发重审阈值登记于 [技术债登记](../../../../docs/designs/tech-debt.md) `TD-10`。
 
 ## 验证方式与关联引用 (Validation & References)
 
