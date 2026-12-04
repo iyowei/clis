@@ -23,6 +23,7 @@ import {
   deriveLauncherSpec,
   expectedLauncherFiles,
 } from './lib/launcher-template.ts';
+import { checkAgentJsonContract } from './lib/lint-cli-json.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 import {
   type WorkspacePackage,
@@ -212,155 +213,6 @@ function checkLauncherConventions(
   }
 }
 
-function assertJsonStdout(ctx: {
-  label: string;
-  entryAbs: string;
-  args: readonly string[];
-  env: Record<string, string | undefined>;
-  validate: (parsed: Record<string, unknown>) => boolean;
-  expectedDesc: string;
-  violations: string[];
-}): void {
-  const { label, entryAbs, args, env, validate, expectedDesc, violations } =
-    ctx;
-  const tag = `${label} (${args.join(' ')})`;
-  const res = runBin(entryAbs, args, env);
-  if (res.status !== 0 || res.stderr.trim() !== '') {
-    violations.push(
-      `${tag}: expected exit 0 & empty stderr, got exit ${String(res.status)} & stderr "${res.stderr.trim()}"`,
-    );
-    return;
-  }
-  try {
-    const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
-    if (!validate(parsed)) {
-      violations.push(
-        `${tag}: expected ${expectedDesc}, got ${res.stdout.trim()}`,
-      );
-    }
-  } catch {
-    violations.push(`${tag}: stdout is not valid JSON: ${res.stdout.trim()}`);
-  }
-}
-
-function assertJsonStderrError(ctx: {
-  label: string;
-  entryAbs: string;
-  args: readonly string[];
-  env: Record<string, string | undefined>;
-  violations: string[];
-  expectedCode?: string;
-  forbidCjk?: boolean;
-}): void {
-  const { label, entryAbs, args, env, violations, expectedCode, forbidCjk } =
-    ctx;
-  const tag = `${label} (${args.join(' ')})`;
-  const res = runBin(entryAbs, args, env);
-  if (res.status === 0 || res.stdout.trim() !== '') {
-    violations.push(
-      `${tag}: expected non-zero exit & empty stdout, got exit ${String(res.status)}`,
-    );
-    return;
-  }
-  if (ANSI_RE.test(res.stderr)) {
-    violations.push(`${tag}: leaked ANSI in stderr JSON`);
-    return;
-  }
-  if (forbidCjk === true && CJK_RE.test(res.stderr)) {
-    violations.push(`${tag}: leaked CJK characters in English JSON error`);
-  }
-  try {
-    const parsed = JSON.parse(res.stderr) as {
-      ok?: unknown;
-      error?: { code?: unknown; message?: unknown };
-    };
-    const valid =
-      parsed.ok === false &&
-      typeof parsed.error?.code === 'string' &&
-      parsed.error.code.trim() !== '' &&
-      typeof parsed.error?.message === 'string' &&
-      parsed.error.message.trim() !== '';
-    if (!valid) {
-      violations.push(
-        `${tag}: expected { ok: false, error: { code, message } }, got ${res.stderr.trim()}`,
-      );
-      return;
-    }
-    if (expectedCode !== undefined && parsed.error?.code !== expectedCode) {
-      violations.push(
-        `${tag}: expected error.code "${expectedCode}", got "${String(parsed.error?.code)}"`,
-      );
-    }
-  } catch {
-    violations.push(`${tag}: stderr is not valid JSON: ${res.stderr.trim()}`);
-  }
-}
-
-function checkAgentJsonContract(opts: {
-  label: string;
-  entryAbs: string;
-  version: string;
-  hasI18n: boolean;
-  hasUpdater: boolean;
-  longHelp: string | null;
-  env: Record<string, string | undefined>;
-  violations: string[];
-}): void {
-  const base = {
-    label: opts.label,
-    entryAbs: opts.entryAbs,
-    env: opts.env,
-    violations: opts.violations,
-  };
-  if (opts.longHelp !== null && !opts.longHelp.includes('--json')) {
-    opts.violations.push(
-      `${opts.label} (--help): missing --json option documentation`,
-    );
-  }
-  assertJsonStdout({
-    ...base,
-    args: ['--version', '--json'],
-    validate: (p) => p.ok === true && p.version === opts.version,
-    expectedDesc: `{ ok: true, version: "${opts.version}" }`,
-  });
-  assertJsonStderrError({
-    ...base,
-    args: ['--unknown-contract-probe', '--json'],
-    expectedCode: 'INVALID_ARGUMENT',
-  });
-  if (opts.hasI18n) {
-    assertJsonStderrError({
-      ...base,
-      args: ['--unknown-contract-probe', '--lang', 'en', '--json'],
-      expectedCode: 'INVALID_ARGUMENT',
-      forbidCjk: true,
-    });
-    assertJsonStdout({
-      ...base,
-      args: ['lang', '--json'],
-      validate: (p) =>
-        p.ok === true && (p.locale === 'zh' || p.locale === 'en'),
-      expectedDesc: '{ ok: true, locale }',
-    });
-  }
-  if (opts.hasUpdater) {
-    assertJsonStdout({
-      ...base,
-      args: ['uninstall', '--help', '--json'],
-      validate: (p) =>
-        p.ok === true && typeof p.help === 'string' && p.help.trim() !== '',
-      expectedDesc: '{ ok: true, help }',
-    });
-    assertJsonStderrError({
-      ...base,
-      args: opts.hasI18n
-        ? ['uninstall', '--lang', 'en', '--json']
-        : ['uninstall', '--json'],
-      forbidCjk: opts.hasI18n,
-    });
-  }
-}
-
 function verifyBinEntry(opts: {
   root: string;
   pkg: WorkspacePackage;
@@ -415,7 +267,16 @@ function verifyBinEntry(opts: {
       checkHelp([...prefix, '--help', '--lang', loc], loc === 'en');
     }
   }
-  checkAgentJsonContract({ ...opts, label, entryAbs, longHelp });
+  checkAgentJsonContract({
+    ...opts,
+    label,
+    entryAbs,
+    longHelp,
+    runBin,
+    buildIsolatedEnv,
+    ansiRe: ANSI_RE,
+    cjkRe: CJK_RE,
+  });
 }
 
 export function lintCliContracts(root: string = REPO_ROOT): string[] {

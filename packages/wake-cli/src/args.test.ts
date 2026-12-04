@@ -92,4 +92,23 @@ describe('wake-cli parseArgs', () => {
       expect(VALUE_FLAGS.has(flag)).toBe(true);
     }
   });
+
+  test('禁止业务旗标位于 lang / update / uninstall 之前, 防静默吞参误退 0 (B-12)', () => {
+    for (const bad of [
+      ['--force', 'lang', 'en'],
+      ['--no-wait', 'lang', 'zh', '--json'],
+      ['--force', 'update', '--help'],
+      ['--force', 'uninstall', '--yes'],
+    ]) {
+      const res = parseArgs(bad, 'en');
+      expect(res.ok, bad.join(' ')).toBe(false);
+    }
+    const escaped = parseArgs(['--force', '--', 'lang'], 'en');
+    expect(escaped.ok).toBe(true);
+    if (escaped.ok) {
+      expect(escaped.options.command).toBe('wake');
+      expect(escaped.options.target).toBe('lang');
+      expect(escaped.options.force).toBe(true);
+    }
+  });
 });

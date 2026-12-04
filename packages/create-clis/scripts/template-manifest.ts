@@ -70,6 +70,7 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
     'scripts/lib/git-env.ts',
     'scripts/lib/launcher-mjs-template.ts',
     'scripts/lib/launcher-template.ts',
+    'scripts/lib/lint-cli-json.ts',
     'scripts/lib/lint-cross-platform-hooks.ts',
     'scripts/lib/npm-trust-parse.ts',
     'scripts/lib/release-cli.ts',

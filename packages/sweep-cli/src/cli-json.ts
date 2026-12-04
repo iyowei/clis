@@ -1,7 +1,12 @@
 /**
  * `@iyowei/sweep-cli` 结构化 JSON 输出与错误格式化原语 (面向脚本与 AI Agent)。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import {
+  type Locale,
+  runLangCommand,
+  stripLangArgs,
+  t,
+} from '@iyowei/cli-i18n';
 import type { ColorChannels } from '@iyowei/cli-tty';
 import {
   isWithinDir,
@@ -13,10 +18,43 @@ import type { SweepPlan, SweepReport, SweepSummary } from '@iyowei/sweep';
 import { abortedUnattemptedCount, toExecuteEntry } from './outcome.ts';
 import { neutralLine, render, sanitizeOutputLine } from './render.ts';
 
+export function runSweepLangSubcommand(ctx: {
+  args: readonly string[];
+  flag?: 'system' | 'en' | 'zh';
+  json: boolean;
+  locale: Locale;
+  colors: ColorChannels;
+  home: string;
+  print: (line: string) => void;
+  warnLine: (line: string) => void;
+  emitErr: (line: string, code?: string) => void;
+}): number {
+  const stripped = stripLangArgs(ctx.args, { fallbackLocale: ctx.locale });
+  if (stripped.error !== undefined) {
+    ctx.emitErr(stripped.error, 'INVALID_ARGUMENT');
+    return 1;
+  }
+  return runLangCommand({
+    toolName: 'sweep',
+    binName: 'sweep',
+    argv: stripped.argv,
+    flag: stripped.lang ?? ctx.flag,
+    supportsJson: true,
+    json: ctx.json,
+    color: ctx.colors,
+    homedir: ctx.home,
+    out: ctx.print,
+    err: ctx.json
+      ? (line) => process.stderr.write(`${line}\n`)
+      : (line) => ctx.warnLine(line),
+  });
+}
+
 export async function runSweepUpdaterSubcommand(ctx: {
   command: 'update' | 'uninstall';
   args: readonly string[];
   json: boolean;
+  locale: Locale;
   entryMetaUrl: string;
   colors: ColorChannels;
 }): Promise<number> {
@@ -29,6 +67,7 @@ export async function runSweepUpdaterSubcommand(ctx: {
       entryMetaUrl: ctx.entryMetaUrl,
       argv: ctx.args,
       json: ctx.json,
+      locale: ctx.locale,
       color: ctx.colors,
     });
   }
@@ -39,6 +78,7 @@ export async function runSweepUpdaterSubcommand(ctx: {
     entryMetaUrl: ctx.entryMetaUrl,
     argv: ctx.args,
     json: ctx.json,
+    locale: ctx.locale,
     color: ctx.colors,
     hooks: {
       externalConfigNote: ({ configDir, locale }) => {

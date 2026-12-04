@@ -148,61 +148,69 @@ function peelSubJson(args: string[]): { json: boolean; clean: string[] } {
   };
 }
 
+function parseLeadingControlSubcommand(argv: string[]): ParseOutcome | null {
+  let idx = 0;
+  let leadingJson = false;
+  let leadingLang: LangPreference | undefined;
+  while (idx < argv.length) {
+    const tok = argv[idx]!;
+    if (tok === '--json') {
+      leadingJson = true;
+      idx += 1;
+      continue;
+    }
+    if (tok === '--lang') {
+      const next = argv[idx + 1];
+      if (next === undefined || next === '' || next.startsWith('-'))
+        return null;
+      const parsed = parseLangPreference(next);
+      if (parsed === null) return null;
+      leadingLang = parsed;
+      idx += 2;
+      continue;
+    }
+    if (tok.startsWith('--lang=')) {
+      const parsed = parseLangPreference(tok.slice('--lang='.length));
+      if (parsed === null) return null;
+      leadingLang = parsed;
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+
+  const head = argv[idx];
+  if (head !== 'update' && head !== 'uninstall' && head !== 'lang') {
+    return null;
+  }
+
+  const peeled = peelSubJson(argv.slice(idx + 1));
+  const json = leadingJson || peeled.json;
+  let subArgs: Partial<CliOptions>;
+  if (head === 'update') subArgs = { updateArgs: peeled.clean };
+  else if (head === 'uninstall') subArgs = { uninstallArgs: peeled.clean };
+  else subArgs = { langArgs: peeled.clean };
+  return {
+    ok: true,
+    options: {
+      command: head,
+      yes: false,
+      force: false,
+      defaultConfig: false,
+      exclude: [],
+      include: [],
+      ...(leadingLang !== undefined ? { lang: leadingLang } : {}),
+      json,
+      ...subArgs,
+      help: false,
+      version: false,
+    },
+  };
+}
+
 export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
-  if (argv[0] === 'update') {
-    const peeled = peelSubJson(argv.slice(1));
-    return {
-      ok: true,
-      options: {
-        command: 'update',
-        yes: false,
-        force: false,
-        defaultConfig: false,
-        exclude: [],
-        include: [],
-        json: peeled.json,
-        updateArgs: peeled.clean,
-        help: false,
-        version: false,
-      },
-    };
-  }
-  if (argv[0] === 'uninstall') {
-    const peeled = peelSubJson(argv.slice(1));
-    return {
-      ok: true,
-      options: {
-        command: 'uninstall',
-        yes: false,
-        force: false,
-        defaultConfig: false,
-        exclude: [],
-        include: [],
-        json: peeled.json,
-        uninstallArgs: peeled.clean,
-        help: false,
-        version: false,
-      },
-    };
-  }
-  if (argv[0] === 'lang') {
-    const peeled = peelSubJson(argv.slice(1));
-    return {
-      ok: true,
-      options: {
-        command: 'lang',
-        yes: false,
-        force: false,
-        defaultConfig: false,
-        exclude: [],
-        include: [],
-        json: peeled.json,
-        langArgs: peeled.clean,
-        help: false,
-        version: false,
-      },
-    };
-  }
+  const early = parseLeadingControlSubcommand(argv);
+  if (early !== null) return early;
 
   const options: CliOptions = {
     command: 'sweep',

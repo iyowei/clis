@@ -251,10 +251,18 @@ function resolveUpdatedSummary(
     );
   }
   if (updatedTo === 'en' && systemLocale === 'zh') {
-    return 'Saved preference (en) · Overrides Chinese system language';
+    return t(
+      locale,
+      '已保存偏好 (en) · 优先于中文系统语言展示',
+      'Saved preference (en) · Overrides Chinese system language',
+    );
   }
   if (updatedTo === 'zh' && systemLocale === 'en') {
-    return '已保存偏好 (zh) · 优先于英文系统语言展示';
+    return t(
+      locale,
+      '已保存偏好 (zh) · 优先于英文系统语言展示',
+      'Saved preference (zh) · Overrides English system language',
+    );
   }
   return t(
     locale,
@@ -440,15 +448,11 @@ export function runLangCommand(options: LangCommandOptions): number {
     return 1;
   }
 
-  // 重新解析保存后的状态 (若未传 --lang / env 覆盖, 立即展示新语言确认界面)
+  // 重新解析保存后的真实生效状态 (遵循 --lang > <TOOL>_LANG > CLIS_LANG > lang.json 优先级)
   const updated = resolveCliLocale({
     ...options,
     flag: options.flag,
-    env: {
-      ...env,
-      [current.envVarName]: undefined,
-      CLIS_LANG: undefined,
-    },
+    env,
   });
 
   out(

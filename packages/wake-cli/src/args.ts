@@ -86,10 +86,9 @@ const VALUE_OPT_NAMES: ReadonlySet<string> = new Set([
   '--name',
 ]);
 
-const SUBCOMMANDS: ReadonlySet<string> = new Set([
-  'list',
-  'init',
-  'doctor',
+const SUBCOMMANDS: ReadonlySet<string> = new Set(['list', 'init', 'doctor']);
+
+const PASSTHROUGH_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'lang',
   'update',
   'uninstall',
@@ -310,6 +309,17 @@ function consumePositional(
   afterDoubleDash: boolean,
   locale: Locale,
 ): string | null {
+  if (
+    state.command === undefined &&
+    !afterDoubleDash &&
+    PASSTHROUGH_SUBCOMMANDS.has(rawArg)
+  ) {
+    return t(
+      locale,
+      `子命令 ${rawArg} 必须作为首个参数传入 (仅允许前置 --lang / --json; 若目标别名同名请使用 -- ${rawArg})`,
+      `Subcommand '${rawArg}' must be the first argument (only leading --lang / --json are allowed; use '-- ${rawArg}' for a target with that name)`,
+    );
+  }
   if (
     state.command === undefined &&
     !afterDoubleDash &&

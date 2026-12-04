@@ -174,11 +174,7 @@ export function handleLangSubcommand(
     const updated = resolveCliLocale({
       toolName: 'fan',
       flag: langStripped.lang ?? options.lang,
-      env: {
-        ...env,
-        [current.envVarName]: undefined,
-        CLIS_LANG: undefined,
-      },
+      env,
       homedir: ctx.homedir,
       platform: ctx.platform,
     });

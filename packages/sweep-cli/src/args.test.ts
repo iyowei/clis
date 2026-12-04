@@ -237,4 +237,54 @@ describe('parseArgs · 子命令与互斥约束', () => {
     expect(withCfg.ok).toBe(false);
     if (!withCfg.ok) expect(withCfg.message).toContain('sweep update');
   });
+
+  test('允许在 update / uninstall / lang 之前前置元旗标 --lang 与 --json (B-11)', () => {
+    expect(parseArgs(['--lang', 'en', '--json', 'update', '--help'])).toEqual({
+      ok: true,
+      options: {
+        command: 'update',
+        yes: false,
+        force: false,
+        defaultConfig: false,
+        exclude: [],
+        include: [],
+        lang: 'en',
+        json: true,
+        updateArgs: ['--help'],
+        help: false,
+        version: false,
+      },
+    });
+    expect(parseArgs(['--lang=en', 'uninstall', '--help', '--json'])).toEqual({
+      ok: true,
+      options: {
+        command: 'uninstall',
+        yes: false,
+        force: false,
+        defaultConfig: false,
+        exclude: [],
+        include: [],
+        lang: 'en',
+        json: true,
+        uninstallArgs: ['--help'],
+        help: false,
+        version: false,
+      },
+    });
+    expect(parseArgs(['--json', 'lang', 'en'])).toEqual({
+      ok: true,
+      options: {
+        command: 'lang',
+        yes: false,
+        force: false,
+        defaultConfig: false,
+        exclude: [],
+        include: [],
+        json: true,
+        langArgs: ['en'],
+        help: false,
+        version: false,
+      },
+    });
+  });
 });

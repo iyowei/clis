@@ -9,7 +9,6 @@ import { homedir } from 'node:os';
 import {
   type Locale,
   resolveCliLocale,
-  runLangCommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
@@ -38,6 +37,7 @@ import {
   emitSweepRunOutcome,
   formatSweepErrorJson,
   formatSweepPlanJson,
+  runSweepLangSubcommand,
   runSweepUpdaterSubcommand,
 } from './cli-json.ts';
 import { helpText } from './help.ts';
@@ -311,26 +311,16 @@ async function main(): Promise<number> {
     warn(line, colors.stderr, options.json, code);
 
   if (options.command === 'lang') {
-    const stripped = stripLangArgs(options.langArgs ?? [], {
-      fallbackLocale: locale,
-    });
-    if (stripped.error !== undefined) {
-      emitErr(stripped.error, 'INVALID_ARGUMENT');
-      return 1;
-    }
-    return runLangCommand({
-      toolName: 'sweep',
-      binName: 'sweep',
-      argv: stripped.argv,
-      flag: stripped.lang,
-      supportsJson: true,
+    return runSweepLangSubcommand({
+      args: options.langArgs ?? [],
+      flag: options.lang,
       json: options.json,
-      color: colors,
-      homedir: home,
-      out: print,
-      err: options.json
-        ? (line) => process.stderr.write(`${line}\n`)
-        : (line) => warn(line, colors.stderr),
+      locale,
+      colors,
+      home,
+      print,
+      warnLine: (line) => warn(line, colors.stderr),
+      emitErr,
     });
   }
 
@@ -351,13 +341,15 @@ async function main(): Promise<number> {
 
   try {
     if (options.command === 'update' || options.command === 'uninstall') {
+      const subArgs =
+        options.command === 'update'
+          ? options.updateArgs
+          : options.uninstallArgs;
       return await runSweepUpdaterSubcommand({
         command: options.command,
-        args:
-          options.command === 'update'
-            ? (options.updateArgs ?? [])
-            : (options.uninstallArgs ?? []),
+        args: subArgs ?? [],
         json: options.json,
+        locale,
         entryMetaUrl: import.meta.url,
         colors,
       });
@@ -368,6 +360,16 @@ async function main(): Promise<number> {
       homedir: home,
     });
     activeConfigPath = resolvedPath.path;
+
+    if (options.command === 'config') {
+      return await reportConfig(
+        resolvedPath,
+        colors.stdout,
+        print,
+        locale,
+        options.json,
+      );
+    }
 
     if (options.command === 'init') {
       return await handleInitCommand({
@@ -412,16 +414,6 @@ async function main(): Promise<number> {
         );
       }
       return 0;
-    }
-
-    if (options.command === 'config') {
-      return await reportConfig(
-        resolvedPath,
-        colors.stdout,
-        print,
-        locale,
-        options.json,
-      );
     }
 
     const resolved = await resolveActiveConfig({
