@@ -45,8 +45,10 @@ function readWin32Env(
 }
 
 function resolveWin32EnvHome(env: Record<string, string | undefined>): string {
-  const profile = readWin32Env(env, 'USERPROFILE');
-  if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) return profile;
+  if (hasWin32Env(env, 'USERPROFILE')) {
+    const profile = readWin32Env(env, 'USERPROFILE');
+    return profile !== '' && WIN32_ABS_PATH_RE.test(profile) ? profile : '';
+  }
   const drive = readWin32Env(env, 'HOMEDRIVE');
   const homePath = readWin32Env(env, 'HOMEPATH');
   if (drive !== '' && homePath !== '') {
@@ -83,20 +85,20 @@ export function resolveDefaultWakeConfigPath(
     if (appData !== '' && WIN32_ABS_PATH_RE.test(appData)) {
       return win32.join(appData, 'wake', 'config.json');
     }
-    const profile = resolveWin32EnvHome(env);
+    const hasWinHomeEnv =
+      hasWin32Env(env, 'USERPROFILE') ||
+      hasWin32Env(env, 'HOMEDRIVE') ||
+      hasWin32Env(env, 'HOMEPATH');
     let base = '';
-    if (profile !== '') {
-      base = profile;
+    if (context.homedir !== undefined && explicitHome === '') {
+      base = '';
+    } else if (hasWinHomeEnv) {
+      base = resolveWin32EnvHome(env);
     } else if (context.homedir !== undefined) {
       base = explicitHome !== '' && isAbsAny(explicitHome) ? explicitHome : '';
-    } else if (
-      hasWin32Env(env, 'USERPROFILE') ||
-      (hasWin32Env(env, 'HOMEDRIVE') && hasWin32Env(env, 'HOMEPATH'))
-    ) {
-      base = '';
     } else {
       const osHome = safeOsHomeDir();
-      if (isAbsAny(osHome)) base = osHome;
+      if (WIN32_ABS_PATH_RE.test(osHome)) base = osHome;
     }
     if (base === '') return '';
     return win32.join(base, 'AppData', 'Roaming', 'wake', 'config.json');
@@ -115,7 +117,7 @@ export function resolveDefaultWakeConfigPath(
     home = envHome !== '' && envHome.startsWith('/') ? envHome : '';
   } else {
     const osHome = safeOsHomeDir();
-    if (isAbsAny(osHome)) home = osHome;
+    if (osHome.startsWith('/')) home = osHome;
   }
   if (home === '') return '';
   return posix.join(home, '.config', 'wake', 'config.json');

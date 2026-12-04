@@ -20,6 +20,7 @@ import type { InitIO } from './init-io.ts';
 import {
   checkRoots,
   checkTargetWritable,
+  findUnexpandableTildeTokens,
   parseNameList,
   parsePathList,
   parsePresetList,
@@ -156,12 +157,17 @@ async function promptValidRoots(
 ): Promise<string[] | null> {
   const { io } = deps;
   const { color } = io;
-  const defaultRoot = resolveDefaultRoot(home) || home;
-  const style = inferPathStyle(home ?? defaultRoot, deps.platform);
+  const resolvedDefault = resolveDefaultRoot(home);
+  const defaultRoot = resolvedDefault || (home.trim() !== '' ? home : '');
+  const style = inferPathStyle(home || defaultRoot, deps.platform);
   const defaultRootLabel =
-    resolveDefaultRoot(home) === defaultRoot
+    defaultRoot !== '' && resolvedDefault === defaultRoot
       ? '~'
       : sanitizeLine(shortenHome(defaultRoot, home, style));
+  const defaultHint =
+    defaultRoot !== ''
+      ? t(locale, `默认: ${defaultRootLabel}`, `default: ${defaultRootLabel}`)
+      : t(locale, '请输入绝对路径', 'enter absolute path(s)');
 
   for (;;) {
     const rootsAnswer = await io.ask(
@@ -170,10 +176,41 @@ async function promptValidRoots(
         '扫描根 (逗号或空白分隔多个)',
         'Scan roots (comma or space separated)',
       ),
-      t(locale, `默认: ${defaultRootLabel}`, `default: ${defaultRootLabel}`),
+      defaultHint,
     );
     if (rootsAnswer === null) return null;
-    const roots = parsePathList(rootsAnswer, [defaultRoot], home);
+    const badTildes = findUnexpandableTildeTokens(rootsAnswer, home);
+    if (badTildes.length > 0) {
+      io.print(
+        statusErrorLine(
+          t(
+            locale,
+            `无法展开 ${sanitizeLine(badTildes[0]!)} (缺少有效绝对家目录), 请输入完整绝对路径`,
+            `Cannot expand ${sanitizeLine(badTildes[0]!)} (no valid absolute home directory); enter full absolute path(s)`,
+          ),
+          color,
+        ),
+      );
+      continue;
+    }
+    const roots = parsePathList(
+      rootsAnswer,
+      defaultRoot !== '' ? [defaultRoot] : [],
+      home,
+    );
+    if (roots.length === 0) {
+      io.print(
+        statusErrorLine(
+          t(
+            locale,
+            '请至少输入一个有效的绝对扫描根目录',
+            'Please enter at least one valid absolute scan root directory',
+          ),
+          color,
+        ),
+      );
+      continue;
+    }
 
     const { missing, notDir, symlinked } = await checkRoots(roots, deps);
     if (missing.length === 0 && notDir.length === 0 && symlinked.length === 0) {

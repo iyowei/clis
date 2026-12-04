@@ -93,7 +93,7 @@ function readEnvCaseAware(
   if (direct !== undefined) return direct;
   const upper = name.toUpperCase();
   for (const [k, v] of Object.entries(env)) {
-    if (k.toUpperCase() === upper) return v;
+    if (k.toUpperCase() === upper && v !== undefined) return v;
   }
   return undefined;
 }

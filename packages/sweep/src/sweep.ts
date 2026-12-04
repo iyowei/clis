@@ -477,9 +477,9 @@ async function executeRun(
       }
 
       const trashDeps =
-        hooks.trashDeps?.homedir !== undefined
+        hooks.trashDeps?.homedir !== undefined || resolved.home === null
           ? hooks.trashDeps
-          : { ...hooks.trashDeps, homedir: () => resolved.home ?? '' };
+          : { ...hooks.trashDeps, homedir: () => resolved.home! };
 
       removal = await withPhase('remove', emit, signal, locale, async () =>
         removeTargets(raw.accepted, {

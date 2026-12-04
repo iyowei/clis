@@ -93,6 +93,20 @@ describe('wake 配置路径与校验加载', () => {
         env: { USERPROFILE: 'D:\\Users\\real' },
       }),
     ).toBe('D:\\Users\\real\\AppData\\Roaming\\wake\\config.json');
+
+    // R6-B04: Win32 空 USERPROFILE 不穿透 HOMEDRIVE/HOMEPATH, 单边 HOMEDRIVE 不泄漏宿主机 HOME
+    expect(
+      resolveDefaultWakeConfigPath({
+        platform: 'win32',
+        env: { USERPROFILE: '', HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\alice' },
+      }),
+    ).toBe('');
+    expect(
+      resolveDefaultWakeConfigPath({
+        platform: 'win32',
+        env: { HOMEDRIVE: 'C:' },
+      }),
+    ).toBe('');
   });
 
   test('读写均拦截 symlink/.. 路径逃逸 (R2-B02)', () => {

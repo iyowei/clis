@@ -142,8 +142,10 @@ function readEnvForPlatform(
 }
 
 function resolveWin32EnvHome(env: EnvTable): string {
-  const profile = readEnvForPlatform(env, 'USERPROFILE', 'win32');
-  if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) return profile;
+  if (hasWin32EnvKey(env, 'USERPROFILE')) {
+    const profile = readEnvForPlatform(env, 'USERPROFILE', 'win32');
+    return profile !== '' && WIN32_ABS_PATH_RE.test(profile) ? profile : '';
+  }
   const drive = readEnvForPlatform(env, 'HOMEDRIVE', 'win32');
   const homePath = readEnvForPlatform(env, 'HOMEPATH', 'win32');
   if (drive !== '' && homePath !== '') {
@@ -161,6 +163,14 @@ function hasWin32EnvKey(env: EnvTable, key: string): boolean {
   );
 }
 
+function hasWin32HomeEnvKeys(env: EnvTable): boolean {
+  return (
+    hasWin32EnvKey(env, 'USERPROFILE') ||
+    hasWin32EnvKey(env, 'HOMEDRIVE') ||
+    hasWin32EnvKey(env, 'HOMEPATH')
+  );
+}
+
 function resolveSafeSweepHome(
   explicit: string | undefined,
   platform: string,
@@ -171,19 +181,14 @@ function resolveSafeSweepHome(
     return given !== '' && isAbsoluteAnyPlatform(given) ? given : '';
   }
   if (platform === 'win32') {
-    const winHome = resolveWin32EnvHome(env);
-    if (winHome !== '') return winHome;
-    if (
-      hasWin32EnvKey(env, 'USERPROFILE') ||
-      (hasWin32EnvKey(env, 'HOMEDRIVE') && hasWin32EnvKey(env, 'HOMEPATH'))
-    ) {
-      return '';
+    if (hasWin32HomeEnvKeys(env)) {
+      return resolveWin32EnvHome(env);
     }
   } else if (env.HOME !== undefined) {
     const envHome = env.HOME.trim();
     return envHome !== '' && envHome.startsWith('/') ? envHome : '';
   }
-  return safeOsHomedir();
+  return safeOsHomedir(env, platform as NodeJS.Platform);
 }
 
 function platformConfigPath(
@@ -191,13 +196,19 @@ function platformConfigPath(
   platform: string,
   home: string,
   env: EnvTable,
+  explicitHomedir?: string,
 ): string {
   if (platform === 'win32') {
     const appData = readEnvForPlatform(env, 'APPDATA', 'win32');
     if (appData !== '' && WIN32_ABS_PATH_RE.test(appData)) {
       return win32.join(appData, dirName, 'config.json');
     }
-    const base = resolveWin32EnvHome(env) || home;
+    let base = home;
+    if (explicitHomedir !== undefined && explicitHomedir.trim() === '') {
+      base = '';
+    } else if (hasWin32HomeEnvKeys(env)) {
+      base = resolveWin32EnvHome(env);
+    }
     if (base === '') return '';
     return win32.join(base, 'AppData', 'Roaming', dirName, 'config.json');
   }
@@ -233,7 +244,7 @@ export function resolveConfigPath(
   const platform = options.platform ?? process.platform;
   const home = resolveSafeSweepHome(options.homedir, platform, env);
   return {
-    path: platformConfigPath('sweep', platform, home, env),
+    path: platformConfigPath('sweep', platform, home, env, options.homedir),
     source: 'platform-default',
   };
 }
@@ -245,7 +256,13 @@ export function resolveLegacyConfigPath(
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const home = resolveSafeSweepHome(options.homedir, platform, env);
-  return platformConfigPath('sweep-node-modules', platform, home, env);
+  return platformConfigPath(
+    'sweep-node-modules',
+    platform,
+    home,
+    env,
+    options.homedir,
+  );
 }
 
 /** 优先 realpathSync.native 展开 Windows 8.3 短路径 (如 RUNNER~1), 与异步 fs/promises.realpath 保持同一坐标系 */

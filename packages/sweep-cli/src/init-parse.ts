@@ -15,10 +15,23 @@ import { sanitizeLine } from './render.ts';
 const WHITESPACE = /\s/;
 
 function expandHome(token: string, home: string): string {
+  if (home.trim() === '') return token;
   if (token === '~') return home;
   if (token.startsWith('~/') || token.startsWith('~\\'))
     return join(home, token.slice(2));
   return token;
+}
+
+/** 找出在缺少有效家目录时无法展开的 `~` 路径项 (阻断退化为 process.cwd()) */
+export function findUnexpandableTildeTokens(
+  answer: string,
+  home: string,
+): string[] {
+  if (home.trim() !== '') return [];
+  return splitAnswer(answer).filter(
+    (token) =>
+      token === '~' || token.startsWith('~/') || token.startsWith('~\\'),
+  );
 }
 
 export function splitAnswer(answer: string): string[] {
