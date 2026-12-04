@@ -472,7 +472,8 @@ detect_host_os() {
 validate_http_url() {
   _flag_name="$1"
   _url_val="$2"
-  case "$_url_val" in
+  _url_chk_low=$(printf '%s' "$_url_val" | tr '[:upper:]' '[:lower:]')
+  case "$_url_chk_low" in
     http://*|https://*) ;;
     *) die "非法的 ${_flag_name} 地址 (仅支持 http/https): $_url_val" ;;
   esac
@@ -567,11 +568,12 @@ validate_inputs() {
 
   FROM_TARBALL_IS_URL=0
   if [ -n "$FROM_TARBALL" ]; then
-    case "$FROM_TARBALL" in
+    _tb_low=$(printf '%s' "$FROM_TARBALL" | tr '[:upper:]' '[:lower:]')
+    case "$_tb_low" in
       http://*|https://*)
         validate_http_url "--from-tarball" "$FROM_TARBALL"
         FROM_TARBALL_IS_URL=1
-        case "$FROM_TARBALL" in
+        case "$_tb_low" in
           http://127.0.0.1*|http://localhost*|http://\[::1\]*) ;;
           http://*)
             warn "正在通过非加密 HTTP 下载远程压缩包且无注册表完整性摘要, 请确认网络链路可信: $FROM_TARBALL"
@@ -663,14 +665,14 @@ http_download_with_status() {
     if [ "${CURL_PROTO_OK:-0}" -eq 1 ]; then
       case "$_url_low" in
         https://*)
-          _code=$(curl -sS -L --proto '=https' --proto-redir '=https' --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
+          _code=$(curl -sS -L --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
           ;;
         *)
-          _code=$(curl -sS -L --proto '=http,https' --proto-redir '=http,https' --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
+          _code=$(curl -sS -L --max-redirs 5 --proto '=http,https' --proto-redir '=http,https' --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
           ;;
       esac
     else
-      _code=$(curl -sS -L --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
+      _code=$(curl -sS -L --max-redirs 5 --connect-timeout "$_conn_timeout" --max-time "$_max_time" -H "Accept: $_accept" -o "$_out" -w '%{http_code}' "$_url" 2>"${_out}.err" || true)
     fi
     printf '%s' "$_code" > "$_status_file"
     case "$_code" in
@@ -726,6 +728,9 @@ http_download_with_status() {
               _cur="http://${_loc#???????}"
               ;;
             //*)
+              _host_chk="${_loc#//}"
+              _host_chk="${_host_chk%%[/?#]*}"
+              [ -n "$_host_chk" ] || break
               _cur="${_cur_scheme}:${_loc}"
               ;;
             /*)
@@ -739,6 +744,10 @@ http_download_with_status() {
               _no_qh="${_cur%%[?#]*}"
               _cur="${_no_qh}${_loc}"
               ;;
+            \#*)
+              _no_h="${_cur%%#*}"
+              _cur="${_no_h}${_loc}"
+              ;;
             *://*)
               if [ "$_require_https" -eq 1 ]; then
                 printf '拒绝从 HTTPS 降级重定向至非 HTTPS 地址: %s\n' "$_loc" > "${_out}.err"
@@ -751,7 +760,7 @@ http_download_with_status() {
               return 1
               ;;
             *)
-              _first_seg="${_loc_low%%/*}"
+              _first_seg="${_loc_low%%[/?#]*}"
               case "$_first_seg" in
                 *:*)
                   if [ "$_require_https" -eq 1 ]; then
@@ -1089,12 +1098,19 @@ ensure_private_bun_installed() {
       if [ "$DL_TOOL" = "curl" ]; then
         _eff=""
         if [ "${CURL_PROTO_OK:-0}" -eq 1 ]; then
-          _eff=$(curl -sS -L --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/oven-sh/bun/releases/latest" 2>/dev/null || true)
+          _eff=$(curl -sS -L --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/oven-sh/bun/releases/latest" 2>/dev/null || true)
         else
-          _eff=$(curl -sS -L --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/oven-sh/bun/releases/latest" 2>/dev/null || true)
+          _eff=$(curl -sS -L --max-redirs 5 --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/oven-sh/bun/releases/latest" 2>/dev/null || true)
         fi
         case "$_eff" in
-          */releases/tag/bun-v*) _latest_tag="${_eff##*/releases/tag/}" ;;
+          https://github.com/oven-sh/bun/releases/tag/bun-v*)
+            _cand_tag="${_eff#https://github.com/oven-sh/bun/releases/tag/}"
+            _cand_tag="${_cand_tag%%[?#]*}"
+            case "$_cand_tag" in
+              ""|*[!A-Za-z0-9._-]*|*..*) ;;
+              *) _latest_tag="$_cand_tag" ;;
+            esac
+            ;;
         esac
       fi
       if [ -n "$_latest_tag" ]; then
@@ -1595,8 +1611,46 @@ assert_safe_uninstall_paths() {
       esac
       ;;
   esac
-  if [ -n "$_low_home" ] && [ "$_low_data" = "$_low_home" ]; then
-    die "拒绝以用户家目录本体作为卸载清理目录: $DATA_DIR"
+  if [ -n "$_low_home" ]; then
+    if [ "$_low_data" = "$_low_home" ]; then
+      die "拒绝以用户家目录本体作为卸载清理目录: $DATA_DIR"
+    fi
+    case "$_low_home" in
+      "$_low_data"/*)
+        die "拒绝以用户家目录祖先目录作为卸载清理目录: $DATA_DIR"
+        ;;
+    esac
+    _resolve_real_best() {
+      _p="$1"
+      _tail=""
+      while [ -n "$_p" ] && [ "$_p" != "/" ]; do
+        if [ -d "$_p" ]; then
+          _rp=$(CDPATH= cd -- "$_p" 2>/dev/null && pwd -P || true)
+          if [ -n "$_rp" ]; then
+            printf '%s%s\n' "${_rp%/}" "$_tail"
+            return 0
+          fi
+        fi
+        _seg="${_p##*/}"
+        _tail="/${_seg}${_tail}"
+        _next="${_p%/*}"
+        [ "$_next" = "$_p" ] && break
+        _p="${_next:-/}"
+      done
+      printf '%s\n' "$1"
+    }
+    _real_data=$(_resolve_real_best "$_norm_data" | tr '[:upper:]' '[:lower:]')
+    _real_home=$(_resolve_real_best "$_norm_home" | tr '[:upper:]' '[:lower:]')
+    if [ -n "$_real_data" ] && [ -n "$_real_home" ]; then
+      if [ "$_real_data" = "$_real_home" ]; then
+        die "拒绝以用户家目录本体作为卸载清理目录: $DATA_DIR"
+      fi
+      case "$_real_home" in
+        "$_real_data"/*)
+          die "拒绝以用户家目录祖先目录作为卸载清理目录: $DATA_DIR"
+          ;;
+      esac
+    fi
   fi
   case "$_low_bin" in
     /|/bin|/sbin|/usr|/usr/bin|/usr/sbin|/etc|/var|/private|/private/etc|/private/var|/system|/library|/applications|/system/*)
@@ -1612,7 +1666,7 @@ perform_uninstall() {
   assert_safe_uninstall_paths
   # 优先委托已安装 CLI 自带的 `<cli> uninstall --yes`, 确保同步清理守护进程 (如 fan LaunchDaemon) 与 ~/.config/<tool>
   if [ -x "$BIN_PATH" ] && [ -f "$APP_DIR/.clis-install.json" ]; then
-    if "$BIN_PATH" uninstall --yes && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
+    if CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
       return 0
     fi
     if [ "$IS_EN" -eq 1 ]; then

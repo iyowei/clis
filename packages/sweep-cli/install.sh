@@ -93,12 +93,12 @@ if command -v curl >/dev/null 2>&1; then
     https://*) _proto="=https" ;;
   esac
   if curl --proto "$_proto" --proto-redir "$_proto" --version >/dev/null 2>&1; then
-    curl -fsSL --proto "$_proto" --proto-redir "$_proto" --connect-timeout 15 --max-time 60 "$INSTALLER_URL" -o "$_tmp" || {
+    curl -fsSL --max-redirs 5 --proto "$_proto" --proto-redir "$_proto" --connect-timeout 15 --max-time 60 "$INSTALLER_URL" -o "$_tmp" || {
       printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 SWEEP_INSTALLER_URL 自定义地址\n' "$INSTALLER_URL" >&2
       exit 1
     }
   else
-    curl -fsSL --connect-timeout 15 --max-time 60 "$INSTALLER_URL" -o "$_tmp" || {
+    curl -fsSL --max-redirs 5 --connect-timeout 15 --max-time 60 "$INSTALLER_URL" -o "$_tmp" || {
       printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 SWEEP_INSTALLER_URL 自定义地址\n' "$INSTALLER_URL" >&2
       exit 1
     }
@@ -143,7 +143,12 @@ elif command -v wget >/dev/null 2>&1; then
             fi
             _cur="http://${_loc#???????}"
             ;;
-          //*) _cur="${_cur_scheme}:${_loc}" ;;
+          //*)
+            _host_chk="${_loc#//}"
+            _host_chk="${_host_chk%%[/?#]*}"
+            [ -n "$_host_chk" ] || break
+            _cur="${_cur_scheme}:${_loc}"
+            ;;
           /*)
             _no_qh="${_cur%%[?#]*}"
             _rest="${_no_qh#${_cur_scheme}://}"
@@ -155,6 +160,10 @@ elif command -v wget >/dev/null 2>&1; then
             _no_qh="${_cur%%[?#]*}"
             _cur="${_no_qh}${_loc}"
             ;;
+          \#*)
+            _no_h="${_cur%%#*}"
+            _cur="${_no_h}${_loc}"
+            ;;
           *://*)
             if [ "$_require_https" -eq 1 ]; then
               printf '错误: 拒绝从 HTTPS 降级重定向至非 HTTPS 地址 (%s)\n' "$_loc" >&2
@@ -164,7 +173,7 @@ elif command -v wget >/dev/null 2>&1; then
             exit 1
             ;;
           *)
-            _first_seg="${_loc_low%%/*}"
+            _first_seg="${_loc_low%%[/?#]*}"
             case "$_first_seg" in
               *:*)
                 if [ "$_require_https" -eq 1 ]; then

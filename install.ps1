@@ -1242,8 +1242,8 @@ function Invoke-ClisInstall {
     }
     if ($IsDataRoot -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
       $normProfile = ([System.IO.Path]::GetFullPath($env:USERPROFILE)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
-      if ($norm -eq $normProfile) {
-        Fail-Install "拒绝以用户家目录本体作为卸载清理目录: $DirPath"
+      if ($norm -eq $normProfile -or $normProfile.StartsWith("$norm/")) {
+        Fail-Install "拒绝以用户家目录本体或祖先目录作为卸载清理目录: $DirPath"
       }
     }
   }
@@ -1310,14 +1310,17 @@ function Invoke-ClisInstall {
     }
 
     $removed = $false
+    $appFailed = $false
     $appItem = Get-Item -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue
     if ($null -ne $appItem -and $appItem.PSIsContainer) {
       if (& $removeDirSafeNoReparse $AppDir) {
         Write-Output "✓ 已删除应用目录: $AppDir"
         $removed = $true
+      } else {
+        $appFailed = $true
       }
     }
-    if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
+    if (-not $appFailed -and (Test-Path -LiteralPath $BinPath -PathType Leaf)) {
       Remove-Item -LiteralPath $BinPath -Force
       Write-Output "✓ 已删除命令入口: $BinPath"
       $removed = $true
