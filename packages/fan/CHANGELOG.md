@@ -1,3 +1,17 @@
+# @iyowei/fan [1.7.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.6.0...@iyowei/fan@1.7.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* 修复 fan 状态写入在 Windows 只读句柄 fsync 报 EPERM 与守护测试跨平台依赖 ([61b0a0c](https://github.com/iyowei/clis/commit/61b0a0cd4fd1ea4bd98fe2a4c20c9bea5e5e3ec6))
+* 加固 fan 原生 C11 助手安全边界并重编签名二进制 ([970a703](https://github.com/iyowei/clis/commit/970a703f73396d3b5b4e4165645480c23e103835))
+
+
+### Features
+
+* fan 与 fan-cli 支持原生双语透传并优化守护迁移 ([61b176b](https://github.com/iyowei/clis/commit/61b176b2367fa583ed4553c85135dabc61a224fa))
+* 沉淀原生 C11 格式化与静态分析门禁 ([5746675](https://github.com/iyowei/clis/commit/57466754962420886ee365f4571b4f87911b04e5))
+
 # @iyowei/fan [1.6.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.5.1...@iyowei/fan@1.6.0) (2026-12-03)
 
 
