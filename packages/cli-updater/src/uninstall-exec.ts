@@ -2,7 +2,7 @@
  * 自卸载副作用执行原语: 交互确认、包管理器 / Homebrew 隔离命令执行、
  * 一键脚本目录与私有 runtime 回收、XDG 配置目录安全清理。
  */
-import { existsSync, readdirSync, rmSync, rmdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, rmSync, rmdirSync } from 'node:fs';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { promptConfirmOnce } from '@iyowei/cli-tty';
@@ -25,6 +25,7 @@ import {
   executeUpgradePlan,
 } from './executor.ts';
 import { type UpdateSpinner } from './spinner.ts';
+import { assertSafeStandaloneCleanupOrigin } from './standalone-marker.ts';
 import {
   type ColorChannels,
   type UpdateUi,
@@ -56,6 +57,7 @@ export interface UninstallFsOps {
   rmFile: (path: string) => void;
   rmDirRecursive: (path: string) => void;
   rmEmptyDir: (path: string) => void;
+  isSymlink?: (path: string) => boolean;
 }
 
 export function createDefaultUninstallFsOps(overrides?: {
@@ -64,9 +66,21 @@ export function createDefaultUninstallFsOps(overrides?: {
   rmFile?: (path: string) => void;
   rmDirRecursive?: (path: string) => void;
   rmEmptyDir?: (path: string) => void;
+  isSymlink?: (path: string) => boolean;
 }): UninstallFsOps {
   return {
     pathExists: overrides?.pathExists ?? existsSync,
+    isSymlink:
+      overrides?.isSymlink ??
+      ((path) => {
+        try {
+          return lstatSync(path).isSymbolicLink();
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+          throw err;
+        }
+      }),
     listDir:
       overrides?.listDir ??
       ((dir) => {
@@ -120,7 +134,10 @@ export function executeStandaloneUninstall(
   removedPaths: string[];
   scheduledPaths: string[];
   warnings: string[];
+  coreFailed: boolean;
+  failureMessage?: string;
 } {
+  assertSafeStandaloneCleanupOrigin(origin, fsOps.isSymlink);
   const targets = computeStandaloneCleanupTargets(
     origin,
     fsOps.listDir,
@@ -129,6 +146,8 @@ export function executeStandaloneUninstall(
   const removedPaths: string[] = [];
   const scheduledPaths: string[] = [];
   const warnings: string[] = [];
+  const coreFailures: string[] = [];
+  let appDirFailed = false;
   const hostPlatform = runtimeCtx?.platform ?? process.platform;
   const hostEnv = runtimeCtx?.env ?? process.env;
   const deferBinPath =
@@ -153,11 +172,11 @@ export function executeStandaloneUninstall(
           ? String((err as { code?: unknown }).code)
           : '';
       if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-        warnings.push(
+        coreFailures.push(
           t(
             locale,
-            `命令入口正被其他进程占用或无权删除 (${code}), 请手动删除: ${targets.binPath}`,
-            `Command shim could not be removed (${code}); remove manually: ${targets.binPath}`,
+            `命令入口正被其他进程占用或无权删除 (${code}): ${targets.binPath}`,
+            `Command shim could not be removed (${code}): ${targets.binPath}`,
           ),
         );
       } else {
@@ -181,11 +200,12 @@ export function executeStandaloneUninstall(
           ? String((err as { code?: unknown }).code)
           : '';
       if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-        warnings.push(
+        appDirFailed = true;
+        coreFailures.push(
           t(
             locale,
-            `应用目录正被其他进程占用 (${code}), 关闭占用终端后可手动删除: ${targets.appDir}`,
-            `App directory is locked (${code}); close active terminals and remove manually: ${targets.appDir}`,
+            `应用目录正被其他进程占用或无权删除 (${code}): ${targets.appDir}`,
+            `App directory could not be removed (${code}): ${targets.appDir}`,
           ),
         );
       } else {
@@ -195,10 +215,10 @@ export function executeStandaloneUninstall(
   }
 
   let deferRuntimeDir = false;
-  if (!targets.hasOtherApps) {
+  if (!appDirFailed && !targets.hasOtherApps) {
     fsOps.rmEmptyDir(targets.appsDir);
   }
-  if (targets.willRemoveRuntime) {
+  if (!appDirFailed && targets.willRemoveRuntime) {
     try {
       fsOps.rmDirRecursive(targets.runtimeDir);
       removedPaths.push(targets.runtimeDir);
@@ -216,7 +236,7 @@ export function executeStandaloneUninstall(
         );
       }
     }
-  } else if (!targets.hasOtherApps && !deferBinPath) {
+  } else if (!appDirFailed && !targets.hasOtherApps && !deferBinPath) {
     fsOps.rmEmptyDir(targets.dataDir);
   }
 
@@ -273,7 +293,15 @@ export function executeStandaloneUninstall(
     }
   }
 
-  return { removedPaths, scheduledPaths, warnings };
+  return {
+    removedPaths,
+    scheduledPaths,
+    warnings,
+    coreFailed: coreFailures.length > 0,
+    ...(coreFailures.length > 0
+      ? { failureMessage: coreFailures.join('; ') }
+      : {}),
+  };
 }
 
 /** 安全删除工具标准配置目录 (拒绝根目录、空路径或家目录本体) */

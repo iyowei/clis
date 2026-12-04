@@ -8,9 +8,16 @@
  * 4. `appDir` 与 `runtimeDir` 必须位于 `dataDir` 之内, 且 `resolveStandaloneOrigin` 强制核对标记内 `appDir` 与当前包根目录一致。
  */
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, posix, win32 } from 'node:path';
+import { join } from 'node:path';
 
 import { isValidPackageName } from './semver.ts';
+import {
+  assertSafeStandaloneCleanupOrigin,
+  isValidStandalonePathLayout,
+  normalizeCanonicalPath,
+} from './standalone-safety.ts';
+
+export { assertSafeStandaloneCleanupOrigin };
 
 /** 独立脚本安装标记文件名 */
 export const STANDALONE_MARKER_FILE = '.clis-install.json';
@@ -61,50 +68,6 @@ function asSafeString(val: unknown): string | null {
   return trimmed;
 }
 
-function isAbsoluteAnyFlavor(rawPath: string): boolean {
-  if (CONTROL_CHAR_RE.test(rawPath)) return false;
-  if (/^(?:\\\\|\/\/)[?.][\\/]/.test(rawPath)) return false;
-  if (rawPath.startsWith('/')) return posix.isAbsolute(rawPath);
-  if (/^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+\\[^\\/]+)/.test(rawPath)) {
-    const segs = rawPath.replaceAll('\\', '/').replace(/\/+$/, '').split('/');
-    if (segs.slice(1).some((seg) => /[.\s]+$/.test(seg))) return false;
-    return win32.isAbsolute(rawPath);
-  }
-  return false;
-}
-
-function normalizeCanonicalPath(rawPath: string): string {
-  const isWin =
-    /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath) || rawPath.includes('\\');
-  const resolved = isWin ? win32.normalize(rawPath) : posix.normalize(rawPath);
-  return resolved.replaceAll('\\', '/').replace(/\/+$/, '');
-}
-
-function isStrictSubPath(childPath: string, parentPath: string): boolean {
-  const child = normalizeCanonicalPath(childPath).toLowerCase();
-  const parent = normalizeCanonicalPath(parentPath).toLowerCase();
-  if (child === '' || parent === '' || child === parent) return false;
-  return child.startsWith(`${parent}/`);
-}
-
-function isExpectedBinName(binPath: string, tool: string): boolean {
-  const norm = normalizeCanonicalPath(binPath);
-  const slash = norm.lastIndexOf('/');
-  const base = (slash >= 0 ? norm.slice(slash + 1) : norm).toLowerCase();
-  const expected = tool.toLowerCase();
-  return (
-    base === expected ||
-    base === `${expected}.cmd` ||
-    base === `${expected}.bat` ||
-    base === `${expected}.exe`
-  );
-}
-
-function hasTraversalSegment(rawPath: string): boolean {
-  const segs = rawPath.replaceAll('\\', '/').split('/');
-  return segs.includes('..');
-}
-
 /** 解析并严格校验独立脚本安装标记 (`.clis-install.json`) */
 export function parseStandaloneInstallMarker(
   raw: string | null | undefined,
@@ -141,12 +104,14 @@ export function parseStandaloneInstallMarker(
     return null;
   }
 
-  const paths = [dataDir, appDir, runtimeDir, binPath];
   if (
-    paths.some((p) => !isAbsoluteAnyFlavor(p) || hasTraversalSegment(p)) ||
-    !isStrictSubPath(appDir, dataDir) ||
-    !isStrictSubPath(runtimeDir, dataDir) ||
-    !isExpectedBinName(binPath, tool)
+    !isValidStandalonePathLayout({
+      tool,
+      dataDir,
+      appDir,
+      runtimeDir,
+      binPath,
+    })
   ) {
     return null;
   }

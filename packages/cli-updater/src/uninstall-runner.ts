@@ -137,6 +137,24 @@ function runStandaloneRemovalPhase(ctx: {
       scheduleDelayedCleanup: ctx.scheduleDelayedCleanup,
     });
     ctx.warnings.push(...res.warnings);
+    if (res.coreFailed) {
+      failUninstallAfterHooks({
+        message:
+          res.failureMessage ??
+          t(
+            ctx.locale,
+            `未能完整清理一键脚本安装的 ${ctx.meta.name}`,
+            `Failed to remove standalone install of ${ctx.meta.name}`,
+          ),
+        removedExtra: ctx.removedExtra,
+        locale: ctx.locale,
+        jsonMode: ctx.jsonMode,
+        rawIo: ctx.rawIo,
+        ui: ctx.ui,
+        printError: true,
+      });
+      return { ok: false };
+    }
     if (!ctx.jsonMode) {
       ctx.rawIo.out(
         ctx.ui.success(

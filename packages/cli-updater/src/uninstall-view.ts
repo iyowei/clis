@@ -15,7 +15,7 @@ import {
   computeStandaloneCleanupTargets,
   formatPmUninstallCommand,
 } from './uninstall-plan.ts';
-import { sanitize } from './update-helpers.ts';
+import { sanitize, translateOriginReason } from './update-helpers.ts';
 import type { PackageMeta, UpdateIO } from './update.ts';
 
 export type PackageUninstallStep =
@@ -116,7 +116,7 @@ export function describeUnsupportedOrigin(
     message: t(
       locale,
       `无法自动识别 ${meta.name} 的安装方式 (${sanitize(origin.reason)})`,
-      `Could not determine how ${meta.name} was installed (${sanitize(origin.reason)})`,
+      `Could not determine how ${meta.name} was installed (${sanitize(translateOriginReason(origin.reason))})`,
     ),
     hint: t(
       locale,

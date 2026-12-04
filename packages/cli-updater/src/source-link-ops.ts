@@ -193,19 +193,22 @@ export function resolveEnvHomeDir(
       : '';
   }
   if (platform === 'win32') {
-    const userProf = readEnv(env, platform, 'USERPROFILE');
-    if (userProf !== '' && WIN32_ABS_HOME_RE.test(userProf)) return userProf;
-    const drive = readEnv(env, platform, 'HOMEDRIVE');
-    const homePath = readEnv(env, platform, 'HOMEPATH');
-    if (drive !== '' && homePath !== '') {
-      const combined = `${drive}${homePath}`;
-      if (WIN32_ABS_HOME_RE.test(combined)) return combined;
+    if (hasEnvEntry(env, platform, 'USERPROFILE')) {
+      const userProf = readEnv(env, platform, 'USERPROFILE');
+      return userProf !== '' && WIN32_ABS_HOME_RE.test(userProf)
+        ? userProf
+        : '';
     }
     if (
-      hasEnvEntry(env, platform, 'USERPROFILE') ||
-      (hasEnvEntry(env, platform, 'HOMEDRIVE') &&
-        hasEnvEntry(env, platform, 'HOMEPATH'))
+      hasEnvEntry(env, platform, 'HOMEDRIVE') ||
+      hasEnvEntry(env, platform, 'HOMEPATH')
     ) {
+      const drive = readEnv(env, platform, 'HOMEDRIVE');
+      const homePath = readEnv(env, platform, 'HOMEPATH');
+      if (drive !== '' && homePath !== '') {
+        const combined = `${drive}${homePath}`;
+        if (WIN32_ABS_HOME_RE.test(combined)) return combined;
+      }
       return '';
     }
   } else if (hasEnvEntry(env, platform, 'HOME')) {

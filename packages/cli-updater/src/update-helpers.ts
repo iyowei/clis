@@ -142,13 +142,20 @@ const ORIGIN_REASON_EN: Readonly<Record<string, string>> = {
   '位于 yarn dlx 临时执行目录': 'yarn dlx cache',
   '位于 Deno npm 缓存目录 (/deno/npm/)': 'Deno npm cache (/deno/npm/)',
   '命中 Homebrew Cellar 安装目录': 'Homebrew Cellar directory',
+  '包根目录位于本地源码工作树 (存在 src/cli.ts)':
+    'package root is inside a local source tree (src/cli.ts found)',
+  未匹配已知全局包管理器路径或本地源码工作树:
+    'did not match any known global package manager or local source tree',
 };
 
-function translateOriginReason(reason: string): string {
+export function translateOriginReason(reason: string): string {
   const mapped = ORIGIN_REASON_EN[reason];
   if (mapped !== undefined) return mapped;
   const probed = /^匹配\s+(\S+)\s+实查全局目录\s+\((.+)\)$/.exec(reason);
   if (probed !== null) return `probed ${probed[1]} global root (${probed[2]})`;
+  const localPkg = /^位于项目本地 node_modules \((.+)\)$/.exec(reason);
+  if (localPkg !== null)
+    return `inside local project node_modules (${localPkg[1]})`;
   return reason;
 }
 
