@@ -1,6 +1,6 @@
 /**
  * 仓内共享自更新私有库构建脚本: 清产物 → bun build 出 ESM 产物 → tsc 出类型声明 → d.ts .ts 后缀归一化。
- * 供 Node 直跑 CLI 源码 (conformance:node) 与 TypeScript 跨包类型解析消费。
+ * 供 Node 直跑 CLI 源码与 TypeScript 跨包类型解析消费。
  */
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
