@@ -170,6 +170,10 @@ export const withRawModeSession = async <T>(
       }
     };
     const onSigInt = (): void => {
+      const shield = (): void => {};
+      process.on('SIGINT', shield);
+      const timer = setTimeout(() => process.off('SIGINT', shield), 500);
+      timer.unref?.();
       controls.cancel(
         ct('已取消配置向导', 'Wizard cancelled'),
         handlers.onAfterCancel,

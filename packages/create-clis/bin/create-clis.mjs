@@ -11,7 +11,8 @@
  * 3. 产物自证: `dist/create-clis.js` 与 `dist/manifest.json` 校验 `schemaVersion === 1` 与 SHA-256,
  *    不符即拒执行;
  * 4. 零多余派生 + 信号收口: 当前已是隔离 Bun 或合格 Node (且无 Bun 可切) 时直接同进程 `import` 入口;
- *    跨运行时切换以异步 `spawn` 派发, 运行期父进程忽略 SIGINT 防孤儿, 子进程退出后解挂并透传信号或退出码。
+ *    跨运行时切换以异步 `spawn` 派发: Windows 忽略 SIGINT 交由控制台原生 CTRL_C_EVENT 收口,
+ *    POSIX 透传 SIGTERM/SIGHUP 并按 TTY 防重发策略转发 SIGINT (防挂死与孤儿), 子进程退出后解挂并透传信号或退出码。
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -221,7 +222,7 @@ export const isEntry = (
   );
 };
 
-/** 跨运行时异步派生子进程: 向子进程转发 SIGINT/SIGTERM/SIGHUP 防挂死与孤儿, settled 防重入, close 后透传信号或退出码 */
+/** 跨运行时异步派生子进程: POSIX 转发 SIGTERM/SIGHUP 并按 TTY 防重发转发 SIGINT, Windows 交由控制台原生 CTRL_C_EVENT, settled 防重入 */
 const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
     // 把最初入口 symlink/script 路径透传给子运行时, 供更新引擎识别源码软链装态
@@ -241,6 +242,14 @@ const runChild = (command, args, extraEnv) =>
       env: childEnv,
     });
     let settled = false;
+    let sigintTimer = null;
+    const isWin32 = process.platform === 'win32';
+    const clearSigintTimer = () => {
+      if (sigintTimer !== null) {
+        clearTimeout(sigintTimer);
+        sigintTimer = null;
+      }
+    };
     const forwardSignal = (sig) => {
       if (settled) return;
       try {
@@ -251,18 +260,37 @@ const runChild = (command, args, extraEnv) =>
         // 子进程已退出或当前平台不支持该信号时忽略, 等待 close 事件统一收口
       }
     };
-    const onSigInt = () => forwardSignal('SIGINT');
+    // Windows 上 child.kill('SIGINT') 会退化为 TerminateProcess 强杀, 改交由原生控制台 CTRL_C_EVENT;
+    // POSIX 前台 TTY 单次 Ctrl+C 时内核已广播 SIGINT 至整个进程组, 延后 100ms 仅在子进程未退出 (如 raw-mode 外部 kill -INT) 时补发
+    const onSigInt = () => {
+      if (isWin32 || settled) return;
+      if (process.stdin.isTTY !== true) {
+        forwardSignal('SIGINT');
+        return;
+      }
+      if (sigintTimer !== null) return;
+      sigintTimer = setTimeout(() => {
+        sigintTimer = null;
+        forwardSignal('SIGINT');
+      }, 100);
+      sigintTimer.unref?.();
+    };
     const onSigTerm = () => forwardSignal('SIGTERM');
     const onSigHup = () => forwardSignal('SIGHUP');
     process.on('SIGINT', onSigInt);
-    process.on('SIGTERM', onSigTerm);
-    process.on('SIGHUP', onSigHup);
+    if (!isWin32) {
+      process.on('SIGTERM', onSigTerm);
+      process.on('SIGHUP', onSigHup);
+    }
     const finish = (cb) => {
       if (settled) return;
       settled = true;
+      clearSigintTimer();
       process.off('SIGINT', onSigInt);
-      process.off('SIGTERM', onSigTerm);
-      process.off('SIGHUP', onSigHup);
+      if (!isWin32) {
+        process.off('SIGTERM', onSigTerm);
+        process.off('SIGHUP', onSigHup);
+      }
       cb();
       resolveExit();
     };

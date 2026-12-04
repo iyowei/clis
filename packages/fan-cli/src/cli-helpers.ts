@@ -48,6 +48,15 @@ function isEpipeError(error: unknown): boolean {
   );
 }
 
+function armSigintTeardownShield(ms = 500): void {
+  const shield = (): void => {};
+  process.on('SIGINT', shield);
+  const timer = setTimeout(() => {
+    process.off('SIGINT', shield);
+  }, ms);
+  timer.unref?.();
+}
+
 export async function runWatchLoop(options: {
   controller: FanController;
   fanIndex: number | undefined;
@@ -73,6 +82,7 @@ export async function runWatchLoop(options: {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wake: (() => void) | undefined;
+  let stoppedBySigint = false;
   const stopLoop = () => {
     stopped = true;
     if (timer !== undefined) {
@@ -83,6 +93,10 @@ export async function runWatchLoop(options: {
     wake = undefined;
     resolve?.();
   };
+  const onSigint = () => {
+    stoppedBySigint = true;
+    stopLoop();
+  };
   const onStdoutError = (error: unknown) => {
     if (isEpipeError(error)) {
       stopLoop();
@@ -90,7 +104,7 @@ export async function runWatchLoop(options: {
     }
     throw error instanceof Error ? error : new Error(String(error));
   };
-  process.on('SIGINT', stopLoop);
+  process.on('SIGINT', onSigint);
   if (watchStdoutPipe) {
     process.on('SIGPIPE', stopLoop);
     process.stdout.on('error', onStdoutError);
@@ -142,7 +156,8 @@ export async function runWatchLoop(options: {
     }
   } finally {
     if (timer !== undefined) clearTimeout(timer);
-    process.off('SIGINT', stopLoop);
+    process.off('SIGINT', onSigint);
+    if (stoppedBySigint) armSigintTeardownShield();
     if (watchStdoutPipe) {
       process.off('SIGPIPE', stopLoop);
       process.stdout.off('error', onStdoutError);
@@ -456,5 +471,6 @@ export async function renderWithLiveSettle(options: {
     restoreCursor();
     process.off('exit', restoreCursor);
     process.off('SIGINT', onSigint);
+    if (interrupted) armSigintTeardownShield();
   }
 }

@@ -192,6 +192,7 @@ export async function executeUpgradePlanAsync(
 
       let settled = false;
       const forwardSigInt = (): void => {
+        if (process.platform === 'win32') return;
         try {
           child.kill('SIGINT');
         } catch {

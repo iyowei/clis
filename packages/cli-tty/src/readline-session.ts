@@ -46,6 +46,10 @@ export function createReadlineSession(
   let pending: ((line: string | null) => void) | null = null;
 
   const onSigint = (): void => {
+    const shield = (): void => {};
+    process.on('SIGINT', shield);
+    const timer = setTimeout(() => process.off('SIGINT', shield), 500);
+    timer.unref?.();
     aborted = true;
     buffered.length = 0;
     if (isTtyWritable(output)) output.write('\n');

@@ -237,7 +237,19 @@ export function createSweepProgress(
   };
 }
 
-/** 挂接 SIGINT 中断信号并在收尾时幂等停止进度条; 连按两次 SIGINT 立即以 130 退出。 */
+const DUPLICATE_SIGINT_DEBOUNCE_MS = 400;
+
+/** 收到 SIGINT 进入收尾阶段时短暂吸收迟到的重复转发信号, 避免进程在打印取消 JSON 或落盘退出码前被默认 SIGINT 强杀 */
+function armSigintTeardownShield(ms = 500): void {
+  const shield = (): void => {};
+  process.on('SIGINT', shield);
+  const timer = setTimeout(() => {
+    process.off('SIGINT', shield);
+  }, ms);
+  timer.unref?.();
+}
+
+/** 挂接 SIGINT 中断信号并在收尾时幂等停止进度条; 400ms 防抖避免 TTY 进程组+启动器双发误判, 再次按 Ctrl+C 立即以 130 退出。 */
 export async function runWithInterrupt<T>(
   progress: SweepProgress,
   onInterrupted: () => void,
@@ -245,7 +257,16 @@ export async function runWithInterrupt<T>(
 ): Promise<T> {
   const controller = new AbortController();
   let sigintCount = 0;
+  let firstSigintAt = 0;
   const onSigint = (): void => {
+    const now = Date.now();
+    if (
+      sigintCount >= 1 &&
+      now - firstSigintAt < DUPLICATE_SIGINT_DEBOUNCE_MS
+    ) {
+      return;
+    }
+    if (sigintCount === 0) firstSigintAt = now;
     sigintCount += 1;
     onInterrupted();
     progress.stop();
@@ -260,6 +281,7 @@ export async function runWithInterrupt<T>(
     return await execute(controller.signal);
   } finally {
     process.off('SIGINT', onSigint);
+    if (sigintCount > 0) armSigintTeardownShield();
     progress.stop();
   }
 }

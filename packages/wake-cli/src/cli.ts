@@ -82,6 +82,17 @@ function printErr(
   err(stderrColor ? `${paint('✗', '1;31', stderrColor)} ${clean}` : clean);
 }
 
+const DUPLICATE_SIGINT_DEBOUNCE_MS = 400;
+
+function armSigintTeardownShield(ms = 500): void {
+  const shield = (): void => {};
+  process.on('SIGINT', shield);
+  const timer = setTimeout(() => {
+    process.off('SIGINT', shield);
+  }, ms);
+  timer.unref?.();
+}
+
 async function runWithWakeInterrupt<T>(
   stderrWrite: (chunk: string) => void,
   onInterrupt: () => void,
@@ -89,7 +100,16 @@ async function runWithWakeInterrupt<T>(
 ): Promise<T> {
   const controller = new AbortController();
   let sigintCount = 0;
+  let firstSigintAt = 0;
   const onSigint = (): void => {
+    const now = Date.now();
+    if (
+      sigintCount >= 1 &&
+      now - firstSigintAt < DUPLICATE_SIGINT_DEBOUNCE_MS
+    ) {
+      return;
+    }
+    if (sigintCount === 0) firstSigintAt = now;
     sigintCount += 1;
     onInterrupt();
     if (sigintCount >= 2) {
@@ -103,6 +123,7 @@ async function runWithWakeInterrupt<T>(
     return await execute(controller.signal);
   } finally {
     process.off('SIGINT', onSigint);
+    if (sigintCount > 0) armSigintTeardownShield();
   }
 }
 
