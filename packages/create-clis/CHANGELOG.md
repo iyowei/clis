@@ -1,3 +1,16 @@
+# create-clis [1.14.0](https://github.com/iyowei/clis/compare/create-clis@1.13.3...create-clis@1.14.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* 统一全仓 CLI 取消态 stderr 与 JSON 输出及 130 退出码 ([c86c47c](https://github.com/iyowei/clis/commit/c86c47c5cdb8578c50f187f4ad2cd078d3d065dc))
+
+
+### Features
+
+* create-clis 支持原生双语透传并移除正则回译 ([0554625](https://github.com/iyowei/clis/commit/05546254be847d718260cc70ffd236e60985098e))
+* 引入 tools.manifest.json 单源工具清单与安装器同步 ([7c931be](https://github.com/iyowei/clis/commit/7c931be1c2d1b820c72c1f2c21dd95340dcc6e78))
+
 ## create-clis [1.13.3](https://github.com/iyowei/clis/compare/create-clis@1.13.2...create-clis@1.13.3) (2026-12-03)
 
 
