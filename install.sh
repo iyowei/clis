@@ -678,18 +678,65 @@ http_download_with_status() {
     esac
   else
     _hdr_file="${_out}.hdr"
-    _wget_https=""
     case "$_url" in
-      https://*) _wget_https="--https-only" ;;
+      https://*)
+        # GNU wget --https-only 仅在递归 -r 模式过滤链接, 不阻断单 URL 30x 降级重定向;
+        # 手动禁用自动重定向 (--max-redirect=0) 逐跳核验 Location 严禁降级至非 https:// (最多 5 跳)
+        _cur="$_url"
+        _hop=0
+        while [ "$_hop" -lt 6 ]; do
+          if wget -q --max-redirect=0 -T "$_max_time" -S --header="Accept: $_accept" -O "$_out" "$_cur" 2>"$_hdr_file"; then
+            printf '200' > "$_status_file"
+            return 0
+          fi
+          _code=$(sed -n 's/^[[:space:]]*HTTP\/[0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' "$_hdr_file" | tail -n 1 || true)
+          case "$_code" in
+            301|302|303|307|308)
+              _loc=$(sed -n 's/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*\(.*\)/\1/p' "$_hdr_file" | tail -n 1 | tr -d '\r' || true)
+              [ -n "$_loc" ] || break
+              case "$_loc" in
+                https://*)
+                  _cur="$_loc"
+                  ;;
+                //*)
+                  _cur="https:${_loc}"
+                  ;;
+                /*)
+                  _origin=$(printf '%s' "$_cur" | sed -n 's|^\(https://[^/]*\).*|\1|p')
+                  [ -n "$_origin" ] || break
+                  _cur="${_origin}${_loc}"
+                  ;;
+                *://*)
+                  printf '拒绝从 HTTPS 降级重定向至非 HTTPS 地址: %s\n' "$_loc" > "${_out}.err"
+                  printf '000' > "$_status_file"
+                  return 1
+                  ;;
+                *)
+                  _base=$(printf '%s' "$_cur" | sed 's|\?.*||; s|/[^/]*$|/|')
+                  _cur="${_base}${_loc}"
+                  ;;
+              esac
+              _hop=$((_hop + 1))
+              ;;
+            *)
+              printf '%s' "${_code:-000}" > "$_status_file"
+              return 1
+              ;;
+          esac
+        done
+        printf '000' > "$_status_file"
+        return 1
+        ;;
+      *)
+        if wget -q -T "$_max_time" -S --header="Accept: $_accept" -O "$_out" "$_url" 2>"$_hdr_file"; then
+          printf '200' > "$_status_file"
+          return 0
+        fi
+        _code=$(sed -n 's/^[[:space:]]*HTTP\/[0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' "$_hdr_file" | tail -n 1 || true)
+        printf '%s' "${_code:-000}" > "$_status_file"
+        return 1
+        ;;
     esac
-    # shellcheck disable=SC2086
-    if wget -q $_wget_https -T "$_max_time" -S --header="Accept: $_accept" -O "$_out" "$_url" 2>"$_hdr_file"; then
-      printf '200' > "$_status_file"
-      return 0
-    fi
-    _code=$(sed -n 's/^[[:space:]]*HTTP\/[0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' "$_hdr_file" | tail -n 1 || true)
-    printf '%s' "${_code:-000}" > "$_status_file"
-    return 1
   fi
 }
 
@@ -1481,7 +1528,7 @@ assert_safe_uninstall_paths() {
   _low_bin=$(printf '%s' "$_norm_bin" | tr '[:upper:]' '[:lower:]')
   _low_home=$(printf '%s' "$_norm_home" | tr '[:upper:]' '[:lower:]')
   case "$_low_data" in
-    /|/usr|/bin|/sbin|/etc|/var|/opt|/tmp|/private|/private/tmp|/private/var|/system|/library|/applications|/users|/home|/root)
+    /|/usr|/bin|/sbin|/etc|/var|/opt|/tmp|/private|/private/etc|/private/tmp|/private/var|/system|/system/*|/library|/applications|/users|/home|/root)
       die "拒绝在系统保留目录执行卸载清理: $DATA_DIR"
       ;;
     /users/*|/home/*)

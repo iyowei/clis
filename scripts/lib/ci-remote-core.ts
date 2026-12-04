@@ -77,10 +77,36 @@ const FIXED_MODES = new Set<string>([
   'scripts',
 ]);
 
+const SAFE_SSH_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._@:[\]-]*$/;
+const UNSAFE_REMOTE_DIR_RE = /[\0\r\n"&|<>%^!`$';()]/;
+
+function assertSafeRemoteDir(rawDir: string): string {
+  const trimmed = rawDir.trim();
+  if (trimmed === '' || UNSAFE_REMOTE_DIR_RE.test(trimmed)) {
+    throw new Error(`--remote-dir 含非法 Shell 元字符或控制字符: ${rawDir}`);
+  }
+  const norm = trimmed.replaceAll('\\', '/').replace(/\/+$/, '');
+  if (
+    norm === '' ||
+    norm === '/' ||
+    /^[A-Za-z]:$/.test(norm) ||
+    norm.split('/').includes('..')
+  ) {
+    throw new Error(`--remote-dir 禁止为根目录或含 .. 穿越段: ${rawDir}`);
+  }
+  return trimmed;
+}
+
 function addHosts(target: string[], raw: string): void {
   for (const part of raw.split(',')) {
     const trimmed = part.trim();
-    if (trimmed !== '' && !target.includes(trimmed)) target.push(trimmed);
+    if (trimmed === '') continue;
+    if (!SAFE_SSH_HOST_RE.test(trimmed)) {
+      throw new Error(
+        `非法 SSH 主机名 "${trimmed}" (禁止前导 -、空白或 Shell/SSH 选项字符)`,
+      );
+    }
+    if (!target.includes(trimmed)) target.push(trimmed);
   }
 }
 
@@ -151,9 +177,7 @@ export function parseRemoteArgs(
         }
         opts.mode = val;
       } else if (arg === '--remote-dir') {
-        const trimmed = val.trim();
-        if (trimmed === '') throw new Error('--remote-dir 不可为空');
-        opts.remoteDir = trimmed;
+        opts.remoteDir = assertSafeRemoteDir(val);
       } else if (arg === '--timeout') {
         const num = Number(val);
         if (!Number.isInteger(num) || num < 1 || num > 120) {
@@ -370,7 +394,8 @@ export function buildWindowsPrepScript(
   remoteDir: string,
   clean: boolean,
 ): string {
-  const dirLit = quotePsLiteral(remoteDir);
+  const safeDir = assertSafeRemoteDir(remoteDir);
+  const dirLit = quotePsLiteral(safeDir);
   if (clean) {
     return [
       '$ErrorActionPreference = "Stop"',
@@ -392,9 +417,10 @@ export function buildPosixPrepScript(
   remoteDir: string,
   clean: boolean,
 ): string {
-  const qDir = quotePosixArg(remoteDir);
+  const safeDir = assertSafeRemoteDir(remoteDir);
+  const qDir = quotePosixArg(safeDir);
   if (clean) {
-    return `set -eu; rm -rf ${qDir}; mkdir -p ${qDir}`;
+    return `set -eu; rm -rf -- ${qDir}; mkdir -p -- ${qDir}`;
   }
   return [
     'set -eu',

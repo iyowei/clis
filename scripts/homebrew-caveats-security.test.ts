@@ -74,4 +74,29 @@ describe('renderHomebrewFormula caveats 单引号 Heredoc 安全守卫 (R8-B06)'
       ).toThrow(/caveats/);
     }
   });
+
+  test('R9-B06: binRel 含 Shell 元字符或 .. 穿越段时直接拒绝防二次 Shell 注入', () => {
+    for (const badBinRel of [
+      'bin/$(id).mjs',
+      'bin/`id`.mjs',
+      'bin/"evil".mjs',
+      '../outside.mjs',
+      '/abs/path.mjs',
+    ]) {
+      expect(() =>
+        renderHomebrewFormula({
+          formula: 'fan',
+          packageName: '@iyowei/fan-cli',
+          version: '1.9.0',
+          desc: 'desc',
+          homepage: 'https://example.com',
+          tarballUrl: 'https://example.com/a.tgz',
+          sha256: sha,
+          license: 'MIT',
+          binRel: badBinRel,
+          macosOnly: true,
+        }),
+      ).toThrow(/binRel/);
+    }
+  });
 });

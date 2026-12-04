@@ -11,6 +11,19 @@ import {
 
 export { buildRootPs1Blocks, buildRootShBlocks } from './tools-root-blocks.ts';
 
+function escapeShDoubleQuoted(s: string): string {
+  return s
+    .replace(/[\r\n]+/g, ' ')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('$', '\\$')
+    .replaceAll('`', '\\`');
+}
+
+function escapePsSingleQuoted(s: string): string {
+  return s.replace(/[\r\n]+/g, ' ').replaceAll("'", "''");
+}
+
 function rawInstallerBaseUrl(manifest: ToolsManifest): string {
   return `https://raw.githubusercontent.com/${manifest.repo}/${manifest.defaultBranch}`;
 }
@@ -20,7 +33,9 @@ export function renderToolInstallSh(
   manifest: ToolsManifest,
   tool: ToolManifestEntry,
 ): string {
-  const rootUrl = `${rawInstallerBaseUrl(manifest)}/install.sh`;
+  const rootUrl = escapeShDoubleQuoted(
+    `${rawInstallerBaseUrl(manifest)}/install.sh`,
+  );
   const aliasPattern = tool.aliases.join('|');
   const envVar = `${tool.envPrefix}_INSTALLER_URL`;
 
@@ -111,7 +126,8 @@ export function renderToolInstallSh(
     'fi',
     '',
     '_tmp=$(mktemp "${TMPDIR:-/tmp}/clis-${TOOL}.XXXXXX")',
-    `trap 'rm -f "$_tmp"' EXIT INT TERM`,
+    '_hdr="${_tmp}.hdr"',
+    `trap 'rm -f "$_tmp" "$_hdr"' EXIT INT TERM`,
     'if command -v curl >/dev/null 2>&1; then',
     '  _proto="=http,https"',
     '  case "$INSTALLER_URL" in',
@@ -129,15 +145,55 @@ export function renderToolInstallSh(
     '    }',
     '  fi',
     'elif command -v wget >/dev/null 2>&1; then',
-    '  _wget_https=""',
     '  case "$INSTALLER_URL" in',
-    '    https://*) _wget_https="--https-only" ;;',
+    '    https://*)',
+    '      _cur="$INSTALLER_URL"',
+    '      _hop=0',
+    '      _ok=0',
+    '      while [ "$_hop" -lt 6 ]; do',
+    '        if wget -q --max-redirect=0 -T 60 -S -O "$_tmp" "$_cur" 2>"$_hdr"; then',
+    '          _ok=1',
+    '          break',
+    '        fi',
+    '        _code=$(sed -n \'s/^[[:space:]]*HTTP\\/[0-9.]*[[:space:]]\\([0-9][0-9][0-9]\\).*/\\1/p\' "$_hdr" | tail -n 1 || true)',
+    '        case "$_code" in',
+    '          301|302|303|307|308)',
+    "            _loc=$(sed -n 's/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*\\(.*\\)/\\1/p' \"$_hdr\" | tail -n 1 | tr -d '\\r' || true)",
+    '            [ -n "$_loc" ] || break',
+    '            case "$_loc" in',
+    '              https://*) _cur="$_loc" ;;',
+    '              //*) _cur="https:${_loc}" ;;',
+    '              /*)',
+    "                _origin=$(printf '%s' \"$_cur\" | sed -n 's|^\\(https://[^/]*\\).*|\\1|p')",
+    '                [ -n "$_origin" ] || break',
+    '                _cur="${_origin}${_loc}"',
+    '                ;;',
+    '              *://*)',
+    `                printf '错误: 拒绝从 HTTPS 降级重定向至非 HTTPS 地址 (%s)\\n' "$_loc" >&2`,
+    '                exit 1',
+    '                ;;',
+    '              *)',
+    "                _base=$(printf '%s' \"$_cur\" | sed 's|\\?.*||; s|/[^/]*$|/|')",
+    '                _cur="${_base}${_loc}"',
+    '                ;;',
+    '            esac',
+    '            _hop=$((_hop + 1))',
+    '            ;;',
+    '          *) break ;;',
+    '        esac',
+    '      done',
+    '      if [ "$_ok" -ne 1 ]; then',
+    `        printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 ${envVar} 自定义地址\\n' "$INSTALLER_URL" >&2`,
+    '        exit 1',
+    '      fi',
+    '      ;;',
+    '    *)',
+    '      wget -q -T 60 -O "$_tmp" "$INSTALLER_URL" || {',
+    `        printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 ${envVar} 自定义地址\\n' "$INSTALLER_URL" >&2`,
+    '        exit 1',
+    '      }',
+    '      ;;',
     '  esac',
-    '  # shellcheck disable=SC2086',
-    '  wget -q $_wget_https -T 60 -O "$_tmp" "$INSTALLER_URL" || {',
-    `    printf '错误: 下载安装脚本失败 (%s)，可传 --installer-url <url> 或设 ${envVar} 自定义地址\\n' "$INSTALLER_URL" >&2`,
-    '    exit 1',
-    '  }',
     'else',
     `  printf '错误: 需要 curl 或 wget 来下载安装器\\n' >&2`,
     '  exit 1',
@@ -161,31 +217,39 @@ export function renderToolInstallPs1(
   tool: ToolManifestEntry,
 ): string {
   if (!supportsWindowsTool(tool)) {
-    const escPs = (s: string): string =>
-      s.replace(/[\r\n]+/g, ' ').replaceAll("'", "''");
-    const reasonZh = escPs(tool.unsupportedOsReasonZh ?? '仅支持 macOS');
-    const reasonEn = escPs(tool.unsupportedOsReasonEn ?? 'macOS only');
+    const reasonZh = escapePsSingleQuoted(
+      tool.unsupportedOsReasonZh ?? '仅支持 macOS',
+    );
+    const reasonEn = escapePsSingleQuoted(
+      tool.unsupportedOsReasonEn ?? 'macOS only',
+    );
+    const pkgPs = escapePsSingleQuoted(tool.package);
+    const binPs = escapePsSingleQuoted(tool.bin);
     return [
       "$ErrorActionPreference = 'Stop'",
-      `$Tool = '${tool.id}'`,
+      `$Tool = '${escapePsSingleQuoted(tool.id)}'`,
       "$rawLang = if (-not [string]::IsNullOrWhiteSpace($env:CLIS_LANG)) { $env:CLIS_LANG.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:LC_ALL)) { $env:LC_ALL.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:LANG)) { $env:LANG.Trim() } else { '' }",
       "if ($rawLang -match '^(?i)en($|[_.-])') {",
-      `  [Console]::Error.WriteLine('Error: ${tool.package} (${tool.bin}) is ${reasonEn}. Windows is not supported.')`,
+      `  [Console]::Error.WriteLine('Error: ${pkgPs} (${binPs}) is ${reasonEn}. Windows is not supported.')`,
       '} else {',
-      `  [Console]::Error.WriteLine('错误: ${tool.package} (${tool.bin}) ${reasonZh}, Windows 不受支持。')`,
+      `  [Console]::Error.WriteLine('错误: ${pkgPs} (${binPs}) ${reasonZh}, Windows 不受支持。')`,
       '}',
       'exit 1',
       '',
     ].join('\n');
   }
 
-  const rootUrl = `${rawInstallerBaseUrl(manifest)}/install.ps1`;
-  const allowedList = tool.aliases.map((a) => `'${a}'`).join(', ');
+  const rootUrl = escapePsSingleQuoted(
+    `${rawInstallerBaseUrl(manifest)}/install.ps1`,
+  );
+  const allowedList = tool.aliases
+    .map((a) => `'${escapePsSingleQuoted(a)}'`)
+    .join(', ');
   const envVar = `${tool.envPrefix}_INSTALLER_URL`;
 
   return [
     "$ErrorActionPreference = 'Stop'",
-    `$Tool = '${tool.id}'`,
+    `$Tool = '${escapePsSingleQuoted(tool.id)}'`,
     `$AllowedTools = @(${allowedList})`,
     `$InstallerUrl = '${rootUrl}'`,
     '$HasCustomInstaller = $false',

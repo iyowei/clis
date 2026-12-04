@@ -49,6 +49,22 @@ describe('ci-remote 跨主机真机预演纯逻辑单测', () => {
       parseRemoteArgs(['--host', 'a', '--mode', 'bogus'], {}),
     ).toThrow('--mode');
     expect(() => parseRemoteArgs(['--unknown'], {})).toThrow('未知参数');
+    // R9-B08: 拦截 SSH 选项注入 (含逗号拼接与 REMOTE_CI_HOSTS) 及危险 --remote-dir
+    expect(() =>
+      parseRemoteArgs(['--host', 'valid,-oProxyCommand=id'], {}),
+    ).toThrow(/SSH 主机名/);
+    expect(() =>
+      parseRemoteArgs([], { REMOTE_CI_HOSTS: '-oProxyCommand=id' }),
+    ).toThrow(/SSH 主机名/);
+    expect(() =>
+      parseRemoteArgs(
+        ['--host', 'win', '--remote-dir', 'C:/dir" & whoami'],
+        {},
+      ),
+    ).toThrow(/--remote-dir/);
+    expect(() =>
+      parseRemoteArgs(['--host', 'win', '--remote-dir', '/'], {}),
+    ).toThrow(/--remote-dir/);
   });
 
   test('按 OS 自动映射 ci.ts 模式并支持 only:<step> 与 scripts 快捷方式', () => {

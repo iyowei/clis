@@ -79,7 +79,13 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
     throw new Error(`${label}.id 非法: "${id}"`);
   }
   const bin = assertNonEmptyString(o, 'bin', label);
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(bin)) {
+    throw new Error(`${label}.bin 必须为安全小写命令名标识: "${bin}"`);
+  }
   const pkg = assertNonEmptyString(o, 'package', label);
+  if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg)) {
+    throw new Error(`${label}.package 必须为合法 npm 包名: "${pkg}"`);
+  }
   const cliDir = assertNonEmptyString(o, 'cliDir', label);
   const envPrefix = assertNonEmptyString(o, 'envPrefix', label);
   if (!/^[A-Z][A-Z0-9_]*$/.test(envPrefix)) {
@@ -87,8 +93,17 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
       `${label}.envPrefix 必须为全大写下划线标识: "${envPrefix}"`,
     );
   }
+  const isSafeRelPath = (v: string): boolean =>
+    /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(v) &&
+    !v.split('/').includes('..');
   const entryFile = assertNonEmptyString(o, 'entryFile', label);
+  if (!isSafeRelPath(entryFile)) {
+    throw new Error(`${label}.entryFile 必须为安全相对路径: "${entryFile}"`);
+  }
   const distFile = assertNonEmptyString(o, 'distFile', label);
+  if (!isSafeRelPath(distFile)) {
+    throw new Error(`${label}.distFile 必须为安全相对路径: "${distFile}"`);
+  }
   const descZh = assertNonEmptyString(o, 'descZh', label);
   const descEn = assertNonEmptyString(o, 'descEn', label);
 
@@ -225,11 +240,25 @@ export function parseToolsManifest(raw: unknown): ToolsManifest {
     );
   }
   const repo = assertNonEmptyString(o, 'repo', TOOLS_MANIFEST_FILENAME);
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+    throw new Error(
+      `${TOOLS_MANIFEST_FILENAME}.repo 必须为 owner/name 格式: "${repo}"`,
+    );
+  }
   const defaultBranch = assertNonEmptyString(
     o,
     'defaultBranch',
     TOOLS_MANIFEST_FILENAME,
   );
+  if (
+    !/^[A-Za-z0-9._/-]+$/.test(defaultBranch) ||
+    defaultBranch.startsWith('-') ||
+    defaultBranch.includes('..')
+  ) {
+    throw new Error(
+      `${TOOLS_MANIFEST_FILENAME}.defaultBranch 含非法字符: "${defaultBranch}"`,
+    );
+  }
   if (!Array.isArray(o.tools)) {
     throw new Error(`${TOOLS_MANIFEST_FILENAME}.tools 必须为数组`);
   }

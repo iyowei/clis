@@ -71,7 +71,8 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
       expect(shText).not.toMatch(/(?:^|[^A-Z_])CLIS_INSTALLER_URL/);
       expect(shText).toContain('--installer-url');
       expect(shText).toContain('https://*) _proto="=https"');
-      expect(shText).toContain('--https-only');
+      expect(shText).toContain('--max-redirect=0');
+      expect(shText).toContain('拒绝从 HTTPS 降级重定向至非 HTTPS 地址');
       expect(shText).not.toContain('gh-proxy.com');
       expect(shText).not.toContain('get.2sb.org');
       expect(ps1Text).toContain(`$Tool = '${binName}'`);

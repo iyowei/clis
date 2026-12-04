@@ -306,6 +306,18 @@ export function discoverHomebrewClis(
   return out.sort((a, b) => a.formula.localeCompare(b.formula));
 }
 
+const SAFE_BIN_REL_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
+function assertSafeBinRel(binRel: string, formula: string): string {
+  const cleaned = binRel.replace(/^\.\//, '');
+  if (!SAFE_BIN_REL_RE.test(cleaned) || cleaned.split('/').includes('..')) {
+    throw new Error(
+      `Formula ${formula} 的 binRel 必须为安全相对路径 (禁止 Shell 元字符与 ..): "${binRel}"`,
+    );
+  }
+  return cleaned;
+}
+
 /** 将单个 Formula 规格渲染为确定性 Ruby Formula 源码 (`Formula/<name>.rb`) */
 export function renderHomebrewFormula(spec: HomebrewFormulaSpec): string {
   if (!/^[a-f0-9]{64}$/i.test(spec.sha256)) {
@@ -325,7 +337,7 @@ export function renderHomebrewFormula(spec: HomebrewFormulaSpec): string {
   const sha256 = spec.sha256.toLowerCase();
   const license = escapeRubyDoubleQuoted(spec.license);
   const binName = escapeRubyDoubleQuoted(spec.formula);
-  const binRel = escapeRubyDoubleQuoted(spec.binRel);
+  const binRel = assertSafeBinRel(spec.binRel, spec.formula);
   const testMatch = escapeRubyDoubleQuoted(spec.testHelpMatch ?? 'Usage');
 
   const lines: string[] = [

@@ -68,7 +68,7 @@ function runSshCapture(
   timeoutMs: number = PROBE_TIMEOUT_MS,
   stdinBytes?: Buffer,
 ) {
-  return spawnSync('ssh', [...baseSshArgs(timeoutSec), host, remoteCmd], {
+  return spawnSync('ssh', [...baseSshArgs(timeoutSec), '--', host, remoteCmd], {
     input: stdinBytes,
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -85,7 +85,7 @@ function runSshStream(
   timeoutSec: number,
   timeoutMs: number,
 ) {
-  return spawnSync('ssh', [...baseSshArgs(timeoutSec), host, remoteCmd], {
+  return spawnSync('ssh', [...baseSshArgs(timeoutSec), '--', host, remoteCmd], {
     stdio: ['ignore', 'inherit', 'inherit'],
     timeout: timeoutMs,
   });

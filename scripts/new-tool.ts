@@ -67,6 +67,16 @@ export function buildNewToolSpec(
     );
   }
   const scope = (options.scope ?? '@iyowei').trim();
+  if (!/^@[a-z0-9][a-z0-9._-]*$/.test(scope)) {
+    throw new Error(
+      `非法 --scope "${options.scope ?? ''}": 须为小写 npm scope (如 @iyowei)`,
+    );
+  }
+  const rawDescZh = options.descZh?.trim() || `${id} 命令行工具`;
+  const rawDescEn = options.descEn?.trim() || `${id} command-line tool`;
+  if (/[\0\r\n]/.test(rawDescZh) || /[\0\r\n]/.test(rawDescEn)) {
+    throw new Error('工具描述 (--desc-zh / --desc-en) 禁止包含换行符或 NUL');
+  }
   const single = options.single === true;
   const envPrefix = id.toUpperCase().replaceAll('-', '_');
   const cliDir = single ? `packages/${id}` : `packages/${id}-cli`;
@@ -80,8 +90,8 @@ export function buildNewToolSpec(
     scope,
     single,
     macosOnly: options.macosOnly === true,
-    descZh: options.descZh?.trim() || `${id} 命令行工具`,
-    descEn: options.descEn?.trim() || `${id} command-line tool`,
+    descZh: rawDescZh,
+    descEn: rawDescEn,
     envPrefix,
     repo,
     ...(apiDir !== undefined ? { apiDir } : {}),
