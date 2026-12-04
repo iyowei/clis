@@ -72,7 +72,7 @@ try {
   $localRoot = if ($PSScriptRoot) { Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'install.ps1' } else { '' }
   if (-not $HasCustomInstaller -and $localRoot -and (Test-Path -LiteralPath $localRoot -PathType Leaf)) {
     & $localRoot -Tool $Tool @forwardArgs
-    return
+    exit $LASTEXITCODE
   }
 
   try {

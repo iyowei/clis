@@ -1568,6 +1568,16 @@ main() {
     _pkg_integrity=$(printf '%s\n' "$_meta_parsed" | sed -n '3p')
     _pkg_shasum=$(printf '%s\n' "$_meta_parsed" | sed -n '4p')
     validate_http_url "dist.tarball" "$_tar_url"
+    case "$RAW_REGISTRY" in
+      https://*)
+        case "$_tar_url" in
+          https://*) ;;
+          *)
+            die "注册表返回了非 HTTPS 的 dist.tarball 地址 (拒绝降级): $_tar_url"
+            ;;
+        esac
+        ;;
+    esac
 
     say "→ 正在下载 ${PKG_NAME}@${_resolved_ver}..."
     http_download_with_status "$_tar_url" "$TMP_ROOT/pkg.tgz" "$TMP_ROOT/tar.code" "application/octet-stream" || \

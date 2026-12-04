@@ -955,75 +955,57 @@ set "CLIS_PRIVATE_BUN=$RuntimeDir\bun.exe"
 set "CLIS_PINNED_RUNTIME=$PinnedRuntime"
 set "CLIS_PINNED_KIND=$PinnedKind"
 
-if not exist "%CLIS_ENTRY%" (
-  >&2 echo ${BinName}: entry not found ^("%CLIS_ENTRY%"^). Please re-run installer.
-  exit /b 1
-)
+if not exist "%CLIS_ENTRY%" >&2 echo ${BinName}: entry not found ^("%CLIS_ENTRY%"^). Please re-run installer.
+if not exist "%CLIS_ENTRY%" exit /b 1
 
-if not exist "%CLIS_BUNFIG%" (
-  >&2 echo ${BinName}: isolated bunfig missing ^("%CLIS_BUNFIG%"^). Refusing to run.
-  exit /b 1
-)
+if not exist "%CLIS_BUNFIG%" >&2 echo ${BinName}: isolated bunfig missing ^("%CLIS_BUNFIG%"^). Refusing to run.
+if not exist "%CLIS_BUNFIG%" exit /b 1
 
 set "CLIS_BUN_DASH="
 if not defined CLIS_ENTRY_ARGV1 set "CLIS_ENTRY_ARGV1=%~f0"
 if "%~1"=="--" set "CLIS_BUN_DASH=-- "
 
 rem Fast path: pinned runtime from install time avoids per-call version probe subprocess
-if defined CLIS_PINNED_RUNTIME (
-  if exist "%CLIS_PINNED_RUNTIME%" (
-    if "%CLIS_PINNED_KIND%"=="system-node" (
-      "%CLIS_PINNED_RUNTIME%" "%CLIS_ENTRY%" %*
-      exit /b %ERRORLEVEL%
-    )
-    set "CLIS_BUN_ISOLATED=1"
-    "%CLIS_PINNED_RUNTIME%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %CLIS_BUN_DASH%%*
-    exit /b %ERRORLEVEL%
-  )
-)
+rem Flat single-line ifs + goto avoid cmd.exe compound-block %ERRORLEVEL% early expansion
+set "CLIS_RUN="
+if defined CLIS_PINNED_RUNTIME if exist "%CLIS_PINNED_RUNTIME%" set "CLIS_RUN=%CLIS_PINNED_RUNTIME%"
+if defined CLIS_RUN if "%CLIS_PINNED_KIND%"=="system-node" goto :run_node
+if defined CLIS_RUN goto :run_bun
 
 set "CLIS_SYS_BUN="
-for %%I in (bun.exe bun.com) do (
-  if not defined CLIS_SYS_BUN (
-    for %%F in ("%%~`$PATH:I") do (
-      if exist "%%~fF" set "CLIS_SYS_BUN=%%~fF"
-    )
-  )
-)
-if defined CLIS_SYS_BUN (
-  "%CLIS_SYS_BUN%" --version >nul 2>nul
-  if not errorlevel 1 (
-    set "CLIS_BUN_ISOLATED=1"
-    "%CLIS_SYS_BUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %CLIS_BUN_DASH%%*
-    exit /b %ERRORLEVEL%
-  )
-)
+for %%I in (bun.exe bun.com) do if not defined CLIS_SYS_BUN set "CLIS_SYS_BUN=%%~`$PATH:I"
+if not defined CLIS_SYS_BUN goto :try_node
+"%CLIS_SYS_BUN%" --version >nul 2>nul
+if errorlevel 1 goto :try_node
+set "CLIS_RUN=%CLIS_SYS_BUN%"
+goto :run_bun
 
+:try_node
 set "CLIS_SYS_NODE="
-for %%I in (node.exe node.com) do (
-  if not defined CLIS_SYS_NODE (
-    for %%F in ("%%~`$PATH:I") do (
-      if exist "%%~fF" set "CLIS_SYS_NODE=%%~fF"
-    )
-  )
-)
-if defined CLIS_SYS_NODE (
-  "%CLIS_SYS_NODE%" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >nul 2>nul
-  if not errorlevel 1 (
-    "%CLIS_SYS_NODE%" "%CLIS_ENTRY%" %*
-    exit /b %ERRORLEVEL%
-  )
-)
+for %%I in (node.exe node.com) do if not defined CLIS_SYS_NODE set "CLIS_SYS_NODE=%%~`$PATH:I"
+if not defined CLIS_SYS_NODE goto :try_private
+"%CLIS_SYS_NODE%" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >nul 2>nul
+if errorlevel 1 goto :try_private
+set "CLIS_RUN=%CLIS_SYS_NODE%"
+goto :run_node
 
-if exist "%CLIS_PRIVATE_BUN%" (
-  "%CLIS_PRIVATE_BUN%" --version >nul 2>nul
-  if not errorlevel 1 (
-    set "CLIS_BUN_ISOLATED=1"
-    "%CLIS_PRIVATE_BUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %CLIS_BUN_DASH%%*
-    exit /b %ERRORLEVEL%
-  )
-)
+:try_private
+if not exist "%CLIS_PRIVATE_BUN%" goto :no_runtime
+"%CLIS_PRIVATE_BUN%" --version >nul 2>nul
+if errorlevel 1 goto :no_runtime
+set "CLIS_RUN=%CLIS_PRIVATE_BUN%"
+goto :run_bun
 
+:run_bun
+set "CLIS_BUN_ISOLATED=1"
+"%CLIS_RUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %CLIS_BUN_DASH%%*
+exit /b %ERRORLEVEL%
+
+:run_node
+"%CLIS_RUN%" "%CLIS_ENTRY%" %*
+exit /b %ERRORLEVEL%
+
+:no_runtime
 >&2 echo ${BinName}: requires bun or node ^(^>= 22.18.0^); private Bun missing ^("%CLIS_PRIVATE_BUN%"^).
 exit /b 1
 "@
@@ -1244,6 +1226,10 @@ function Invoke-ClisInstall {
     }
     $shouldCleanRuntime = $false
     if (Test-Path -LiteralPath $AppsDir -PathType Container) {
+      $appsItem = Get-Item -LiteralPath $AppsDir -Force -ErrorAction SilentlyContinue
+      if ($null -ne $appsItem -and ($appsItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        Fail-Install "拒绝递归删除符号链接或联接点目录: $AppsDir"
+      }
       $left = Get-ChildItem -LiteralPath $AppsDir -Force | Where-Object { -not $_.Name.StartsWith('.') } | Select-Object -First 1
       if (-not $left) {
         Remove-Item -LiteralPath $AppsDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1270,9 +1256,20 @@ function Invoke-ClisInstall {
           }
         }
       }
-      Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
-    } elseif ($shouldCleanRuntime) {
-      Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
+    }
+    if ($shouldCleanRuntime) {
+      $binDirItem = Get-Item -LiteralPath $BinDir -Force -ErrorAction SilentlyContinue
+      if ($null -ne $binDirItem -and $binDirItem.PSIsContainer -and -not ($binDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        if (@(Get-ChildItem -LiteralPath $BinDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+          Remove-Item -LiteralPath $BinDir -Force -Confirm:$false -ErrorAction SilentlyContinue
+        }
+      }
+      $dataDirItem = Get-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
+      if ($null -ne $dataDirItem -and $dataDirItem.PSIsContainer -and -not ($dataDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        if (@(Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+          Remove-Item -LiteralPath $DataDir -Force -Confirm:$false -ErrorAction SilentlyContinue
+        }
+      }
     }
     if (-not $removed) {
       Write-Output "$($spec.BinName) 尚未通过一键脚本安装在 $AppDir / $BinPath"
@@ -1323,7 +1320,16 @@ function Invoke-ClisInstall {
         $meta = $metaResp.Content | ConvertFrom-Json
       } catch {
         $statusCode = $null
-        try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
+        $errEx = $_.Exception
+        while ($null -ne $errEx -and $null -eq $statusCode) {
+          try {
+            if ($null -ne $errEx.Response -and $null -ne $errEx.Response.StatusCode) {
+              $statusCode = [int]$errEx.Response.StatusCode
+              break
+            }
+          } catch {}
+          $errEx = $errEx.InnerException
+        }
         if ($statusCode -eq 404) {
           Fail-Install "$($spec.PackageName) ($resolvedVersion) 在 $rawRegistry 尚未公开发布 (HTTP 404)。若使用私有源或自定义压缩包，请传 -Registry <url> 或 -FromTarball <path|url>。"
         } elseif ($statusCode -eq 401 -or $statusCode -eq 403) {
