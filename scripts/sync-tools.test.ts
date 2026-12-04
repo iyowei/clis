@@ -3,15 +3,24 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
+import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+import {
+  renderApiBuildTs,
+  renderApiIndexTs,
+  renderCliEntryTs,
+  renderCliPackageJson,
+  renderCliReleaseScripts,
+} from './lib/new-tool-templates.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 import {
   TOOLS_MANIFEST_FILENAME,
@@ -28,7 +37,7 @@ afterEach(() => {
   while (tmpDirs.length > 0) {
     rmSync(tmpDirs.pop()!, { recursive: true, force: true });
   }
-});
+}, 15_000);
 
 describe('tools.manifest.json 与 scripts/sync-tools.ts', () => {
   test('本仓 tools.manifest.json 校验通过且全部安装器与根脚本零漂移', () => {
@@ -164,4 +173,141 @@ describe('scripts/new-tool.ts 零摩擦新增工具闭环', () => {
     expect(check.drifted).toEqual([]);
     expect(res.spec.id).toBe('probe');
   });
+});
+
+function prepareNewToolTemplateFixture(root: string): {
+  files: Array<readonly [string, string]>;
+  cliEntry: string;
+} {
+  const spec = buildNewToolSpec(
+    { name: 'probe', descZh: '网络探针工具', descEn: 'Network probe CLI' },
+    'iyowei/clis',
+  );
+  const apiIndex = renderApiIndexTs(spec);
+  const apiBuild = renderApiBuildTs(spec);
+  const cliEntry = renderCliEntryTs(spec);
+  const rel = renderCliReleaseScripts(spec);
+  const files: Array<readonly [string, string]> = [
+    ['packages/probe/src/index.ts', apiIndex],
+    ['packages/probe/scripts/build.ts', apiBuild],
+    ['packages/probe-cli/src/cli.ts', cliEntry],
+    ['packages/probe-cli/scripts/release-artifact.ts', rel.releaseArtifact],
+    [
+      'packages/probe-cli/scripts/write-dist-manifest.ts',
+      rel.writeDistManifest,
+    ],
+    ['packages/probe-cli/scripts/verify-release.ts', rel.verifyRelease],
+  ];
+
+  for (const dir of [
+    'packages/probe/src',
+    'packages/probe/scripts',
+    'packages/probe-cli/src',
+    'packages/probe-cli/scripts',
+  ]) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  for (const [relPath, content] of files) {
+    writeFileSync(join(root, relPath), content);
+  }
+  writeFileSync(
+    join(root, 'packages/probe-cli/package.json'),
+    renderCliPackageJson(spec, { i18n: '1.0.0', updater: '1.0.0' }),
+  );
+  symlinkSync(
+    join(REPO_ROOT, 'scripts'),
+    join(root, 'scripts'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  const repoPosix = REPO_ROOT.replaceAll('\\', '/');
+  writeFileSync(
+    join(root, 'tsconfig.json'),
+    JSON.stringify(
+      {
+        extends: `${repoPosix}/tsconfig.json`,
+        compilerOptions: {
+          noEmit: true,
+          typeRoots: [`${repoPosix}/node_modules/@types`],
+          types: ['node'],
+          paths: {
+            '@iyowei/cli-i18n': [`${repoPosix}/packages/cli-i18n/src/index.ts`],
+            '@iyowei/cli-tty': [`${repoPosix}/packages/cli-tty/src/index.ts`],
+            '@iyowei/cli-updater': [
+              `${repoPosix}/packages/cli-updater/src/index.ts`,
+            ],
+            '@iyowei/probe': ['./packages/probe/src/index.ts'],
+          },
+        },
+        include: ['packages/**/*.ts'],
+      },
+      null,
+      2,
+    ),
+  );
+  return { files, cliEntry };
+}
+
+describe('new-tool-templates 双运行时与类型契约', () => {
+  test('生成的源码与发布脚本通过真实 tsc 校验, import 无副作用且直跑可执行', () => {
+    const root = makeTmpRoot('new-tool-typecheck-');
+    tmpDirs.push(root);
+    const { files, cliEntry } = prepareNewToolTemplateFixture(root);
+
+    for (const [label, src] of files) {
+      expect(src, `${label} 不应依赖 import.meta.dir`).not.toContain(
+        'import.meta.dir',
+      );
+      expect(src, `${label} 不应依赖 import.meta.main`).not.toContain(
+        'import.meta.main',
+      );
+    }
+    expect(cliEntry).toContain('--lang <system|en|zh>');
+
+    const tscPath = join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+    const res = spawnSync(
+      process.execPath,
+      [tscPath, '-p', join(root, 'tsconfig.json')],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      },
+    );
+    expect(
+      res.status,
+      `new-tool 模板 tsc 校验失败:\n${res.stdout ?? ''}\n${res.stderr ?? ''}`,
+    ).toBe(0);
+
+    const importProbe = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        `import { runCli } from ${JSON.stringify(join(root, 'packages/probe-cli/src/cli.ts'))}; console.log('IMPORTED_OK'); const code = await runCli(['--version', '--json']); if (code !== 0) process.exit(code);`,
+      ],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 20_000,
+      },
+    );
+    expect(importProbe.status, importProbe.stderr).toBe(0);
+    expect(importProbe.stdout).toContain('IMPORTED_OK');
+    expect(importProbe.stdout).toContain('"version": "0.1.0"');
+    expect(importProbe.stderr).toBe('');
+
+    const directRun = spawnSync(
+      process.execPath,
+      [join(root, 'packages/probe-cli/src/cli.ts'), '--lang', 'en'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 20_000,
+      },
+    );
+    expect(directRun.status, directRun.stderr).toBe(0);
+    expect(directRun.stdout.trim()).toBe('probe is ready.');
+  }, 30_000);
 });

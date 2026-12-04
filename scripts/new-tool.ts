@@ -155,7 +155,7 @@ function buildApiFiles(
     [`${d}/scripts/build.ts`, renderApiBuildTs(spec)],
     [
       `${d}/scripts/verify-release.ts`,
-      "import { existsSync } from 'node:fs';\nimport { join } from 'node:path';\nconst root = join(import.meta.dir, '..');\nif (!existsSync(join(root, 'dist/index.js')) || !existsSync(join(root, 'dist/index.d.ts'))) {\n  process.stderr.write('Missing dist build outputs\\n');\n  process.exit(1);\n}\n",
+      "import { existsSync } from 'node:fs';\nimport { dirname, join, resolve } from 'node:path';\nimport { fileURLToPath } from 'node:url';\nconst root = resolve(dirname(fileURLToPath(import.meta.url)), '..');\nif (!existsSync(join(root, 'dist/index.js')) || !existsSync(join(root, 'dist/index.d.ts'))) {\n  process.stderr.write('Missing dist build outputs\\n');\n  process.exit(1);\n}\n",
     ],
     [`${d}/README.md`, `# ${spec.apiPackage}\n\n${spec.descEn}.\n`],
     [`${d}/README.zh-CN.md`, `# ${spec.apiPackage}\n\n${spec.descZh}。\n`],

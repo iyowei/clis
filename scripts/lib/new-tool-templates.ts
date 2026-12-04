@@ -1,7 +1,10 @@
 /**
  * `scripts/new-tool.ts` 使用的极简合规双包/单包模板生成器。
- * 生成的包开箱即通过 `lint:deps`、`lint:cli`、`lint:tools`、启动器单源与双语 `--lang`/`--json` 契约。
+ * 生成的包开箱即通过 `lint:deps`、`lint:cli`、`lint:tools`、启动器单源与双语 `--lang`/`--json` 契约,
+ * 且源码与构建/发布脚本不依赖 Bun 专属 `import.meta.dir`/`import.meta.main`, 兼容 Node/Bun 双运行时。
  */
+
+export { renderCliEntryTs } from './new-tool-cli-template.ts';
 
 export interface NewToolSpec {
   id: string;
@@ -37,6 +40,7 @@ export function renderApiPackageJson(spec: NewToolSpec): string {
     author: 'iTonyYo (https://github.com/iTonyYo)',
     type: 'module',
     sideEffects: false,
+    ...(spec.macosOnly ? { os: ['darwin'] } : {}),
     main: './dist/index.js',
     types: './dist/index.d.ts',
     exports: {
@@ -92,6 +96,7 @@ export function renderCliPackageJson(
     license: 'MIT',
     author: 'iTonyYo (https://github.com/iTonyYo)',
     type: 'module',
+    ...(spec.macosOnly ? { os: ['darwin'] } : {}),
     bin: { [spec.bin]: `bin/${spec.bin}.mjs` },
     files: [`bin/${spec.bin}.mjs`, 'bin/bunfig.toml', 'dist'],
     engines: { node: '>=22.18.0' },
@@ -150,11 +155,12 @@ export function renderApiBuildTs(spec: NewToolSpec): string {
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { cleanGitEnv } from '../../../scripts/lib/git-env.ts';
 
-const ROOT = join(import.meta.dir, '..');
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
 
 function collectDtsFiles(dir: string): string[] {
@@ -228,199 +234,83 @@ writeFileSync(
 `;
 }
 
-export function renderCliEntryTs(spec: NewToolSpec): string {
-  const apiImport =
-    spec.apiPackage !== undefined
-      ? `import { run } from '${spec.apiPackage}';\n`
-      : '';
-  const runBody =
-    spec.apiPackage !== undefined
-      ? 'const result = run({ locale });'
-      : `const result = { ok: true as const, message: locale === 'en' ? '${spec.id} is ready.' : '${spec.id} 已就绪。' };`;
-
-  return `/**
- * \`${spec.cliPackage}\` CLI 入口薄壳 (原生双语 + AI Agent 确定性 JSON 契约 + 自更新/卸载)。
- */
-import {
-  type Locale,
-  createCliI18n,
-  formatExitAndDocsSection,
-  handleLangCommand,
-  preScanLang,
-} from '@iyowei/cli-i18n';
-import {
-  UNINSTALL_VALUE_FLAGS,
-  UPDATE_VALUE_FLAGS,
-  handleUninstallCommand,
-  handleUpdateCommand,
-} from '@iyowei/cli-updater';
-${apiImport}import pkg from '../package.json' with { type: 'json' };
-
-const BIN = '${spec.bin}';
-const i18n = createCliI18n({
-  appName: '${spec.id}',
-  envPrefix: '${spec.envPrefix}',
-});
-
-const UPDATER_OPTS = {
-  packageName: '${spec.cliPackage}',
-  binName: BIN,
-  currentVersion: pkg.version,
-  envPrefix: '${spec.envPrefix}',
-  docsUrl: 'https://github.com/${spec.repo}/tree/main/${spec.cliDir}#readme',
-};
-
-function renderHelp(locale: Locale): string {
-  const title =
-    locale === 'en'
-      ? \`\${BIN} v\${pkg.version} — ${spec.descEn}\`
-      : \`\${BIN} v\${pkg.version} — ${spec.descZh}\`;
-  const usage =
-    locale === 'en'
-      ? [
-          'Usage:',
-          \`  \${BIN} [options]\`,
-          \`  \${BIN} <lang | update | uninstall> [options]\`,
-          '',
-          'Options:',
-          '  --json              Emit machine-readable JSON output',
-          '  --lang <zh|en>      Override output language',
-          '  -V, --version       Print version',
-          '  -h, --help          Show this help',
-        ]
-      : [
-          '用法:',
-          \`  \${BIN} [选项]\`,
-          \`  \${BIN} <lang | update | uninstall> [选项]\`,
-          '',
-          '选项:',
-          '  --json              输出稳定 JSON 结果',
-          '  --lang <zh|en>      临时覆盖输出语言',
-          '  -V, --version       输出版本号',
-          '  -h, --help          显示此帮助',
-        ];
-  const exitSection = formatExitAndDocsSection({
-    locale,
-    rows: [
-      {
-        code: '0',
-        desc: locale === 'en' ? 'Success' : '执行成功',
-      },
-      {
-        code: '1',
-        desc: locale === 'en' ? 'Invalid arguments or runtime error' : '参数或运行期错误',
-      },
-      {
-        code: '130',
-        desc: locale === 'en' ? 'Cancelled by user (Ctrl+C)' : '用户取消 (Ctrl+C)',
-      },
-    ],
-    docsUrl: UPDATER_OPTS.docsUrl,
-  });
-  return \`\${title}\\n\\n\${usage.join('\\n')}\\n\\n\${exitSection}\\n\`;
-}
-
-export async function runCli(argv: readonly string[]): Promise<number> {
-  const raw = [...argv];
-  const sub = raw[0];
-  const valueFlags =
-    sub === 'update'
-      ? UPDATE_VALUE_FLAGS
-      : sub === 'uninstall'
-        ? UNINSTALL_VALUE_FLAGS
-        : undefined;
-  const scanned = preScanLang(raw, { valueFlags });
-  const locale = i18n.resolveLocale(scanned.cliLang);
-  const args = scanned.rest;
-  const json = args.includes('--json');
-
-  if (args[0] === 'lang') {
-    return handleLangCommand(args.slice(1), { i18n, locale, binName: BIN });
-  }
-  if (args[0] === 'update') {
-    return handleUpdateCommand(args.slice(1), { ...UPDATER_OPTS, locale });
-  }
-  if (args[0] === 'uninstall') {
-    return handleUninstallCommand(args.slice(1), { ...UPDATER_OPTS, locale });
-  }
-  if (args.includes('-h') || args.includes('--help')) {
-    const help = renderHelp(locale);
-    process.stdout.write(json ? \`\${JSON.stringify({ ok: true, help })}\\n\` : help);
-    return 0;
-  }
-  if (args.includes('-V') || args.includes('--version')) {
-    process.stdout.write(
-      json
-        ? \`\${JSON.stringify({ ok: true, version: pkg.version })}\\n\`
-        : \`\${pkg.version}\\n\`,
-    );
-    return 0;
-  }
-  for (const arg of args) {
-    if (arg !== '--json') {
-      const message =
-        locale === 'en' ? \`Unknown argument: \${arg}\` : \`未知参数: \${arg}\`;
-      if (json) {
-        process.stderr.write(
-          \`\${JSON.stringify({ ok: false, error: { code: 'INVALID_ARGUMENT', message } })}\\n\`,
-        );
-      } else {
-        process.stderr.write(\`\${message}\\n\`);
-      }
-      return 1;
-    }
-  }
-  ${runBody}
-  process.stdout.write(
-    json ? \`\${JSON.stringify(result)}\\n\` : \`\${result.message}\\n\`,
-  );
-  return 0;
-}
-
-if (import.meta.main) {
-  process.exitCode = await runCli(process.argv.slice(2));
-}
-`;
-}
-
 export function renderCliReleaseScripts(spec: NewToolSpec): {
   releaseArtifact: string;
   writeDistManifest: string;
   verifyRelease: string;
 } {
   return {
-    releaseArtifact: `import { join } from 'node:path';
+    releaseArtifact: `/**
+ * 发布产物身份契约与校验配置 (\`${spec.cliPackage}\`)。
+ */
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
-  type CliReleaseProfile,
-  type DistManifest,
+  type CliDistManifest,
   type GitFacts,
   writeCliDistManifest,
-} from '../../../scripts/lib/release-verify.ts';
+} from '../../../scripts/lib/release-cli.ts';
+import type { VerifyProfile } from '../../../scripts/lib/release-verify.ts';
 
-export type { DistManifest, GitFacts };
+export type DistManifest = CliDistManifest;
+export type { GitFacts };
 export { writeCliDistManifest };
 
-export const PACKAGE_ROOT = join(import.meta.dir, '..');
-export const PROFILE: CliReleaseProfile = {
-  packageName: '${spec.cliPackage}',
-  binName: '${spec.bin}',
-  distEntry: 'dist/cli.js',
-  binEntry: 'bin/${spec.bin}.mjs',
+export const PACKAGE_ROOT = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+);
+export const PACK_FILES_EXPECTED: readonly string[] = [
+  'LICENSE',
+  'README.md',
+  'README.zh-CN.md',
+  'bin/${spec.bin}.mjs',
+  'bin/bunfig.toml',
+  'dist/cli.js',
+  'dist/manifest.json',
+  'package.json',
+];
+export const PROFILE: VerifyProfile = {
+  entryFile: 'cli.js',
+  manifestFile: 'manifest.json',
+  shaField: 'cliSha256',
+  schemaVersion: 1,
+  packExpected: PACK_FILES_EXPECTED,
 };
 `,
-    writeDistManifest: `import { runWriteDistManifestCli } from '../../../scripts/lib/release-cli.ts';
+    writeDistManifest: `/**
+ * 构建后产物清单写入入口 (\`${spec.cliPackage}\`): 生成 \`dist/manifest.json\`。
+ */
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { runWriteDistManifestCli } from '../../../scripts/lib/release-cli.ts';
 import { PACKAGE_ROOT, PROFILE } from './release-artifact.ts';
 
-if (import.meta.main) {
+const isDirectEntry =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectEntry) {
   process.exitCode = runWriteDistManifestCli(PACKAGE_ROOT, PROFILE);
 }
 `,
-    verifyRelease: `import { runVerifyCliReleaseCli } from '../../../scripts/lib/release-cli.ts';
+    verifyRelease: `/**
+ * 发布前自证闸门入口 (\`${spec.cliPackage}\`): 校验 git 干净态、\`dist/cli.js\` SHA-256 与 \`npm pack\` 白名单。
+ */
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { runVerifyReleaseCli } from '../../../scripts/lib/release-cli.ts';
 import { PACKAGE_ROOT, PROFILE } from './release-artifact.ts';
 
-if (import.meta.main) {
-  process.exitCode = runVerifyCliReleaseCli(PACKAGE_ROOT, PROFILE);
+const isDirectEntry =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectEntry) {
+  process.exitCode = runVerifyReleaseCli(PACKAGE_ROOT, PROFILE);
 }
 `,
   };

@@ -1,0 +1,260 @@
+/**
+ * `scripts/new-tool.ts` 使用的 CLI 入口薄壳模板生成器 (拆出以严守单文件与单函数行数门禁)。
+ */
+import type { NewToolSpec } from './new-tool-templates.ts';
+
+function renderHelpSnippet(spec: NewToolSpec): string {
+  return `function renderHelp(version: string, locale: Locale): string {
+  const isEn = locale === 'en';
+  const s = createHelpStyles(false);
+  const commands: ReadonlyArray<readonly [string, string]> = isEn
+    ? [
+        ['lang', 'Show or save display language (system | en | zh)'],
+        ['update', 'Upgrade CLI via detected installer (--check only)'],
+        ['uninstall', 'Remove CLI and config (--dry-run / --keep-config)'],
+      ]
+    : [
+        ['lang', '查看或设置显示语言 (system | en | zh, 默认 system)'],
+        ['update', '自动识别安装器升级到最新版 (--check 仅检查)'],
+        ['uninstall', '彻底卸载 CLI 与配置 (--dry-run 预览 / --keep-config)'],
+      ];
+  const options: ReadonlyArray<readonly [string, string]> = isEn
+    ? [
+        ['--json', 'Emit machine-readable JSON output'],
+        ['--lang <system|en|zh>', 'Override output language for this run'],
+        ['-V, --version', 'Print version'],
+        ['-h, --help', 'Show this help'],
+      ]
+    : [
+        ['--json', '输出结构化 JSON 结果 (便于脚本与 AI 集成)'],
+        ['--lang <system|en|zh>', '单次覆盖输出语言 (默认 system)'],
+        ['-V, --version', '输出版本号'],
+        ['-h, --help', '显示本帮助'],
+      ];
+  const descCol = computeHelpDescColumn([
+    ...commands.map(([name]) => name),
+    ...options.map(([flag]) => flag),
+    '0',
+    '1',
+  ]);
+  const title = isEn
+    ? \`  \${BIN} v\${version} - ${spec.descEn}\`
+    : \`  \${BIN} v\${version} - ${spec.descZh}\`;
+  const lines = [
+    '',
+    title,
+    \`  \${s.dim(HELP_RULE)}\`,
+    '',
+    \`  \${s.section(t(locale, '用法', 'Usage'))}\`,
+    \`    \${BIN} \${t(locale, '[选项]', '[options]')}\`,
+    \`    \${BIN} \${t(locale, '<子命令> [选项]', '<command> [options]')}\`,
+    '',
+    \`  \${s.section(t(locale, '子命令', 'Commands'))}\`,
+    ...commands.map(([name, desc]) =>
+      alignHelpRow(s.bold(name), name, s.dim(desc), descCol),
+    ),
+    '',
+    \`  \${s.section(t(locale, '选项', 'Options'))}\`,
+    ...options.map(([flag, desc]) =>
+      alignHelpRow(s.token(flag), flag, s.dim(desc), descCol),
+    ),
+    '',
+    ...formatExitAndDocsSection({
+      locale,
+      color: false,
+      descCol,
+      exitZeroDesc: t(locale, '执行成功', 'Success'),
+      exitOneDesc: t(locale, '参数或运行期错误', 'Invalid arguments or runtime error'),
+      docsUrl: DOCS_URL,
+    }),
+  ];
+  return lines.join('\\n');
+}`;
+}
+
+function renderRunCliSnippet(spec: NewToolSpec): string {
+  const runBody =
+    spec.apiPackage !== undefined
+      ? 'const result = run({ locale });'
+      : `const result = { ok: true as const, message: locale === 'en' ? '${spec.id} is ready.' : '${spec.id} 已就绪。' };`;
+
+  return `function peelJson(argv: readonly string[]): { json: boolean; clean: string[] } {
+  const dashIdx = argv.indexOf('--');
+  const preDash = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
+  const postDash = dashIdx === -1 ? [] : argv.slice(dashIdx);
+  const json = preDash.includes('--json');
+  return {
+    json,
+    clean: json
+      ? [...preDash.filter((tok) => tok !== '--json'), ...postDash]
+      : [...argv],
+  };
+}
+
+export async function runCli(argv: readonly string[]): Promise<number> {
+  const dashIdx = argv.indexOf('--');
+  const preDashRaw = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
+  const wantJsonRaw = preDashRaw.includes('--json');
+
+  const baseLocale = resolveCliLocale({ toolName: TOOL_NAME }).locale;
+  const stripped = stripLangArgs(argv, {
+    fallbackLocale: baseLocale,
+    valueFlags: new Set([...UPDATE_VALUE_FLAGS, ...UNINSTALL_VALUE_FLAGS]),
+  });
+  if (stripped.error !== undefined) {
+    emitError(stripped.error, 'INVALID_ARGUMENT', wantJsonRaw);
+    return 1;
+  }
+
+  const locale = resolveCliLocale({
+    toolName: TOOL_NAME,
+    flag: stripped.lang,
+  }).locale;
+  const peeled = peelJson(stripped.argv);
+  const json = peeled.json;
+  const version = readPackageMeta(import.meta.url, locale).version;
+
+  if (peeled.clean[0] === 'lang') {
+    return runLangCommand({
+      toolName: TOOL_NAME,
+      binName: BIN,
+      argv: peeled.clean.slice(1),
+      flag: stripped.lang,
+      supportsJson: true,
+      json,
+    });
+  }
+  if (peeled.clean[0] === 'update') {
+    return await runSelfUpdate({
+      binName: BIN,
+      toolName: TOOL_NAME,
+      docsUrl: DOCS_URL,
+      entryMetaUrl: import.meta.url,
+      argv: peeled.clean.slice(1),
+      json,
+      locale,
+    });
+  }
+  if (peeled.clean[0] === 'uninstall') {
+    return await runSelfUninstall({
+      binName: BIN,
+      toolName: TOOL_NAME,
+      docsUrl: DOCS_URL,
+      entryMetaUrl: import.meta.url,
+      argv: peeled.clean.slice(1),
+      json,
+      locale,
+    });
+  }
+  if (peeled.clean.includes('-V') || peeled.clean.includes('--version')) {
+    process.stdout.write(
+      json
+        ? \`\${JSON.stringify({ ok: true, version }, null, 2)}\\n\`
+        : \`\${version}\\n\`,
+    );
+    return 0;
+  }
+  if (peeled.clean.includes('-h') || peeled.clean.includes('--help')) {
+    const help = renderHelp(version, locale);
+    process.stdout.write(
+      json ? \`\${JSON.stringify({ ok: true, help }, null, 2)}\\n\` : help,
+    );
+    return 0;
+  }
+  for (const arg of peeled.clean) {
+    emitError(
+      t(locale, \`未知参数: \${arg}\`, \`Unknown argument: \${arg}\`),
+      'INVALID_ARGUMENT',
+      json,
+    );
+    return 1;
+  }
+  ${runBody}
+  process.stdout.write(
+    json
+      ? \`\${JSON.stringify(result, null, 2)}\\n\`
+      : \`\${result.message}\\n\`,
+  );
+  return 0;
+}`;
+}
+
+/** 生成极简合规双语 CLI 入口 `src/cli.ts` */
+export function renderCliEntryTs(spec: NewToolSpec): string {
+  const apiImport =
+    spec.apiPackage !== undefined
+      ? `import { run } from '${spec.apiPackage}';\n`
+      : '';
+
+  return `/**
+ * \`${spec.cliPackage}\` CLI 入口薄壳 (原生双语 + AI Agent 确定性 JSON 契约 + 自更新/卸载)。
+ */
+import { realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  HELP_RULE,
+  type Locale,
+  alignHelpRow,
+  computeHelpDescColumn,
+  createHelpStyles,
+  formatExitAndDocsSection,
+  resolveCliLocale,
+  runLangCommand,
+  stripLangArgs,
+  t,
+} from '@iyowei/cli-i18n';
+import {
+  UNINSTALL_VALUE_FLAGS,
+  UPDATE_VALUE_FLAGS,
+  readPackageMeta,
+  runSelfUninstall,
+  runSelfUpdate,
+} from '@iyowei/cli-updater';
+${apiImport}
+const BIN = '${spec.bin}';
+const TOOL_NAME = '${spec.id}';
+const DOCS_URL = 'https://github.com/${spec.repo}/tree/main/${spec.cliDir}';
+
+function emitError(message: string, code: string, json: boolean): void {
+  if (json) {
+    process.stderr.write(
+      \`\${JSON.stringify({ ok: false, error: { code, message } })}\\n\`,
+    );
+    return;
+  }
+  process.stderr.write(\`\${message}\\n\`);
+}
+
+function normalizeFsPath(p: string): string {
+  let abs = resolve(p);
+  try {
+    abs = (realpathSync.native ?? realpathSync)(abs);
+  } catch {
+    // realpath 不可用时退回规范绝对路径
+  }
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+function isCliEntry(): boolean {
+  const entryArg = process.argv[1];
+  if (typeof entryArg !== 'string' || entryArg === '') return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  const launcherPath = join(dirname(dirname(selfPath)), 'bin', \`\${BIN}.mjs\`);
+  const invoked = normalizeFsPath(entryArg);
+  return (
+    invoked === normalizeFsPath(selfPath) ||
+    invoked === normalizeFsPath(launcherPath)
+  );
+}
+
+${renderHelpSnippet(spec)}
+
+${renderRunCliSnippet(spec)}
+
+if (isCliEntry()) {
+  process.exitCode = await runCli(process.argv.slice(2));
+}
+`;
+}
