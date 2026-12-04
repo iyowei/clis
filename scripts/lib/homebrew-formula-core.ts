@@ -224,7 +224,7 @@ function escapeRubyDoubleQuoted(value: string): string {
   return value
     .replaceAll('\\', '\\\\')
     .replaceAll('"', '\\"')
-    .replaceAll('#{', '\\#{')
+    .replace(/#(?=[@${])/g, '\\#')
     .replaceAll('\r', '')
     .replaceAll('\n', ' ');
 }

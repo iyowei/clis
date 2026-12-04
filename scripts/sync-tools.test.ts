@@ -231,24 +231,29 @@ describe('scripts/new-tool.ts 零摩擦新增工具闭环', () => {
     );
     expect(fmtRes.status, `${fmtRes.stdout}\n${fmtRes.stderr}`).toBe(0);
 
-    // R6-B06: 描述含单/双引号与 $(id) 元字符时安全转义 TS / install.sh / install.ps1, --macos-only 无病句重复
+    // R6-B06 / R7-B05: 描述含单/双引号、$100/$&/$'/$` 与 $(id) 元字符时安全转义且无 JS replace $ 展开破坏
     scaffoldNewTool({
       root,
       name: 'quote-meta',
       single: true,
       macosOnly: true,
-      descZh: '开发者的\'快捷\'"工具"$(id)',
-      descEn: 'Developer\'s "CLI" $(id)',
+      descZh: '开发者的\'快捷\'"工具" $100 $& $(id)',
+      descEn: 'Developer\'s "CLI" $100 $& $\' $` $(id)',
     });
     const quoteCli = readFileSync(
       join(root, 'packages/quote-meta/src/cli.ts'),
       'utf8',
     );
-    expect(quoteCli).toContain(`Developer\\'s "CLI" $(id)`);
+    expect(quoteCli).toContain(`Developer\\'s "CLI" $100`);
     const quoteSh = readFileSync(join(root, 'install.sh'), 'utf8');
-    expect(quoteSh).toContain('\\"CLI\\" \\$(id)');
+    expect(quoteSh).toContain('\\"CLI\\" \\$100 \\$& \\$\' \\$\\` \\$(id)');
+    expect(quoteSh).not.toContain('GENERATED_TOOLS_HELP_TOOLS_EN00');
     const quotePs1 = readFileSync(join(root, 'install.ps1'), 'utf8');
     expect(quotePs1).toContain("Developer''s");
+    expect(quotePs1).not.toContain('GENERATED_TOOLS_MENU_EN00');
+    const postQuoteCheck = syncTools({ root, checkOnly: true });
+    expect(postQuoteCheck.errors).toEqual([]);
+    expect(postQuoteCheck.drifted).toEqual([]);
     const macPs1 = readFileSync(
       join(root, 'packages/quote-meta/install.ps1'),
       'utf8',

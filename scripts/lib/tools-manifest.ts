@@ -51,6 +51,8 @@ export const TOOLS_MANIFEST_FILENAME = 'tools.manifest.json';
 const VALID_PLATFORMS = new Set<string>(['darwin', 'linux', 'win32']);
 const DEFAULT_ROOT = resolve(import.meta.dir, '../..');
 
+const CONTROL_OR_NEWLINE_RE = /[\0\r\n]/;
+
 function assertNonEmptyString(
   obj: Record<string, unknown>,
   field: string,
@@ -59,6 +61,9 @@ function assertNonEmptyString(
   const value = obj[field];
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error(`${label} 缺少非空字符串字段 "${field}"`);
+  }
+  if (CONTROL_OR_NEWLINE_RE.test(value)) {
+    throw new Error(`${label}.${field} 禁止包含换行符或 NUL 字符`);
   }
   return value.trim();
 }
@@ -107,8 +112,14 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
     return item as SupportedPlatform;
   });
 
-  const optStr = (k: string): string | undefined =>
-    typeof o[k] === 'string' && o[k].trim() !== '' ? o[k].trim() : undefined;
+  const optStr = (k: string): string | undefined => {
+    const val = o[k];
+    if (typeof val !== 'string' || val.trim() === '') return undefined;
+    if (CONTROL_OR_NEWLINE_RE.test(val)) {
+      throw new Error(`${label}.${k} 禁止包含换行符或 NUL 字符`);
+    }
+    return val.trim();
+  };
 
   let homebrew: ToolHomebrewSpec | undefined;
   if (o.homebrew !== undefined) {

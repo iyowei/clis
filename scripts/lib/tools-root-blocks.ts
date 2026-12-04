@@ -22,9 +22,12 @@ function padColumn(text: string, width: number): string {
   return text.length >= width ? `${text} ` : text.padEnd(width, ' ');
 }
 
+function sanitizeSingleLine(raw: string): string {
+  return raw.replace(/[\r\n]+/g, ' ');
+}
+
 function escapeShDoubleQuoted(raw: string): string {
-  return raw
-    .replace(/[\r\n]+/g, ' ')
+  return sanitizeSingleLine(raw)
     .replaceAll('\\', '\\\\')
     .replaceAll('"', '\\"')
     .replaceAll('$', '\\$')
@@ -32,7 +35,7 @@ function escapeShDoubleQuoted(raw: string): string {
 }
 
 function escapePsSingleQuoted(raw: string): string {
-  return raw.replace(/[\r\n]+/g, ' ').replaceAll("'", "''");
+  return sanitizeSingleLine(raw).replaceAll("'", "''");
 }
 
 /** 构造根 `install.sh` 中各生成块的精确映射 */
@@ -50,13 +53,13 @@ export function buildRootShBlocks(
   const helpToolsEn = tools
     .map(
       (t) =>
-        `  ${padColumn(t.id, idW)}${padColumn(t.package, pkgW)}${t.descEn}`,
+        `  ${padColumn(t.id, idW)}${padColumn(t.package, pkgW)}${sanitizeSingleLine(t.descEn)}`,
     )
     .join('\n');
   const helpToolsZh = tools
     .map(
       (t) =>
-        `  ${padColumn(t.id, idW)}${padColumn(t.package, pkgW)}${t.descZh}`,
+        `  ${padColumn(t.id, idW)}${padColumn(t.package, pkgW)}${sanitizeSingleLine(t.descZh)}`,
     )
     .join('\n');
 
@@ -162,13 +165,13 @@ export function buildRootPs1Blocks(
   const helpToolsEn = tools
     .map(
       (t) =>
-        `  ${padColumn(t.id, idW)}${padColumn(t.package, pkgW)}${t.windowsDescEn ?? t.descEn}`,
+        `  ${padColumn(t.id, idW)}${padColumn(t.package, pkgW)}${sanitizeSingleLine(t.windowsDescEn ?? t.descEn)}`,
     )
     .join('\n');
   const helpToolsZh = tools
     .map(
       (t) =>
-        `  ${padColumn(t.id, idW)}${padColumn(t.package, pkgW)}${t.windowsDescZh ?? t.descZh}`,
+        `  ${padColumn(t.id, idW)}${padColumn(t.package, pkgW)}${sanitizeSingleLine(t.windowsDescZh ?? t.descZh)}`,
     )
     .join('\n');
 

@@ -152,7 +152,10 @@ export function applyGeneratedBlocks(
       );
       continue;
     }
-    updated = updated.replace(beginRe, `$1\n${body}\n$2`);
+    updated = updated.replace(
+      beginRe,
+      (_match, begin: string, end: string) => `${begin}\n${body}\n${end}`,
+    );
   }
   return { text: updated, errors };
 }
