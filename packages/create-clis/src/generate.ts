@@ -10,6 +10,7 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -80,6 +81,18 @@ export function assertTargetAvailable(
   targetDir: string,
   locale: Locale = 'zh',
 ): void {
+  try {
+    if (lstatSync(targetDir).isSymbolicLink()) {
+      throw new TargetRejectedError(
+        locale === 'en'
+          ? `Target path is a symlink (refused to follow symlink): ${targetDir}`
+          : `目标路径为符号链接 (拒绝穿透符号链接写入): ${targetDir}`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof TargetRejectedError) throw err;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+  }
   if (!existsSync(targetDir)) return;
   if (!statSync(targetDir).isDirectory()) {
     throw new TargetRejectedError(

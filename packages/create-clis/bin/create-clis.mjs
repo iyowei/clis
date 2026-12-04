@@ -221,11 +221,9 @@ export const isEntry = (
   );
 };
 
-/** 跨运行时异步派生子进程: 运行期父进程忽略 SIGINT 防孤儿, settled 防重入, close 后透传信号或退出码 */
+/** 跨运行时异步派生子进程: 向子进程转发 SIGINT/SIGTERM/SIGHUP 防挂死与孤儿, settled 防重入, close 后透传信号或退出码 */
 const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
-    const ignoreSigint = () => {};
-    process.on('SIGINT', ignoreSigint);
     // 把最初入口 symlink/script 路径透传给子运行时, 供更新引擎识别源码软链装态
     const entryArgv1 = process.env.CLIS_ENTRY_ARGV1 || process.argv[1] || '';
     const childEnv =
@@ -243,10 +241,28 @@ const runChild = (command, args, extraEnv) =>
       env: childEnv,
     });
     let settled = false;
+    const forwardSignal = (sig) => {
+      if (settled) return;
+      try {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill(sig);
+        }
+      } catch {
+        // 子进程已退出或当前平台不支持该信号时忽略, 等待 close 事件统一收口
+      }
+    };
+    const onSigInt = () => forwardSignal('SIGINT');
+    const onSigTerm = () => forwardSignal('SIGTERM');
+    const onSigHup = () => forwardSignal('SIGHUP');
+    process.on('SIGINT', onSigInt);
+    process.on('SIGTERM', onSigTerm);
+    process.on('SIGHUP', onSigHup);
     const finish = (cb) => {
       if (settled) return;
       settled = true;
-      process.off('SIGINT', ignoreSigint);
+      process.off('SIGINT', onSigInt);
+      process.off('SIGTERM', onSigTerm);
+      process.off('SIGHUP', onSigHup);
       cb();
       resolveExit();
     };

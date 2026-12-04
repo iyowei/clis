@@ -182,7 +182,7 @@ export type HookSpawner = (
   options: {
     cwd: string;
     encoding?: 'utf8';
-    stdio?: 'inherit' | ['ignore', 'ignore', 'inherit'];
+    stdio?: 'inherit' | ['ignore', 'pipe', 'pipe'];
     env: Record<string, string>;
     windowsVerbatimArguments?: boolean;
   },
@@ -326,16 +326,17 @@ export function createInstallHook(
   platform: NodeJS.Platform = process.platform,
 ): (targetDir: string) => void {
   return (targetDir) => {
-    const noticeStream = silentStdout ? process.stderr : process.stdout;
-    noticeStream.write(
-      t(
-        locale,
-        '  安装依赖 (bun install) ...\n',
-        '  Installing dependencies (bun install) ...\n',
-      ),
-    );
-    const stdioMode: 'inherit' | ['ignore', 'ignore', 'inherit'] = silentStdout
-      ? ['ignore', 'ignore', 'inherit']
+    if (!silentStdout) {
+      process.stdout.write(
+        t(
+          locale,
+          '  安装依赖 (bun install) ...\n',
+          '  Installing dependencies (bun install) ...\n',
+        ),
+      );
+    }
+    const stdioMode: 'inherit' | ['ignore', 'pipe', 'pipe'] = silentStdout
+      ? ['ignore', 'pipe', 'pipe']
       : 'inherit';
     const env = cleanInstallEnv();
     const resolved = resolveHookCommand('bun', {
