@@ -13,6 +13,7 @@ import {
   isRealPathHomeOrDirectChild,
   isSafeStandaloneBinDir,
   isSafeStandaloneDataDir,
+  stripWinExtendedPrefix,
 } from './standalone-safety.ts';
 import {
   createDefaultUninstallFsOps,
@@ -23,7 +24,9 @@ import {
   isSafeRemovableConfigDir,
   resolveToolConfigPreview,
 } from './uninstall-plan.ts';
+import { isSafeScheduledBinPath } from './uninstall-win32-cleanup.ts';
 import { runSelfUninstall } from './uninstall.ts';
+import { resolveOrigin } from './update-helpers.ts';
 
 describe('R6-B01: 独立脚本安装标记拓扑、设备路径与同步自卸载失败状态机', () => {
   test('拦截混斜杠/三斜杠设备前缀、正斜杠 UNC 尾点、保留根 dataDir 与越界 runtimeDir', () => {
@@ -360,5 +363,47 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
     });
     expect(preview.configDir).toBe('/srv/codd');
     expect(preview.configExists).toBe(false);
+
+    // R11-B04 / R11-B08 / NB-2: 未落盘 $HOME 严格祖先、小写 \\?\unc\、盘根 .cmd、软链预览与 CLIS_ENTRY_ARGV1
+    const r11Tmp = mkdtempSync(join(tmpdir(), 'cli-updater-r11-'));
+    try {
+      const cfgAnc = join(r11Tmp, 'codd');
+      mkdirSync(cfgAnc, { recursive: true });
+      expect(
+        isRealPathHomeOrDirectChild(cfgAnc, join(cfgAnc, 'ghost-home')),
+      ).toBe(true);
+    } finally {
+      rmSync(r11Tmp, { recursive: true, force: true });
+    }
+    expect(stripWinExtendedPrefix('\\\\?\\unc\\srv\\share')).toBe(
+      '\\\\srv\\share',
+    );
+    expect(isSafeScheduledBinPath('C:\\codd.cmd')).toBe(false);
+    expect(
+      resolveToolConfigPreview({
+        toolName: 'codd',
+        env: { HOME: '/Users/alice', XDG_CONFIG_HOME: '/Users/alice/.config' },
+        platform: 'linux',
+        pathExists: () => true,
+        isSymlink: (p) => p === '/Users/alice/.config/codd',
+      }).configExists,
+    ).toBe(false);
+    const originViaEnv = resolveOrigin(
+      {
+        name: '@iyowei/sweep-cli',
+        version: '1.0.0',
+        rawPackageRoot: '/opt/custom/pkg',
+        packageRoot: '/opt/custom/pkg',
+      },
+      {
+        env: {
+          CLIS_ENTRY_ARGV1: '/Users/alice/.volta/bin/sweep',
+          VOLTA_HOME: '/Users/alice/.volta',
+        },
+        pathExists: () => false,
+        platform: 'darwin',
+      },
+    );
+    expect(originViaEnv.kind).toBe('global');
   });
 });

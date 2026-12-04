@@ -31,6 +31,7 @@ import {
 import { type CommandSpec, type UpgradePlanOutcome } from './executor.ts';
 import { isValidPackageName } from './semver.ts';
 import {
+  assertPathsNoSymlinkAncestors,
   isAbsoluteAnyFlavor,
   isRealPathHomeOrDirectChild,
   isReservedSystemParentDir,
@@ -108,6 +109,7 @@ export function resolveToolConfigPreview(options: {
   env: Record<string, string | undefined>;
   platform: NodeJS.Platform;
   pathExists: (path: string) => boolean;
+  isSymlink?: (path: string) => boolean;
 }): { configDir: string; configExists: boolean } {
   const configDir = resolveToolConfigDir(options);
   if (configDir === '') return { configDir, configExists: false };
@@ -117,7 +119,18 @@ export function resolveToolConfigPreview(options: {
       env: options.env,
       platform: options.platform,
     }) || undefined;
+  let symlinkSafe = true;
+  try {
+    assertPathsNoSymlinkAncestors(
+      [configDir],
+      options.isSymlink,
+      options.platform,
+    );
+  } catch {
+    symlinkSafe = false;
+  }
   const configExists =
+    symlinkSafe &&
     isSafeRemovableConfigDir(configDir, options.toolName, previewHome) &&
     options.pathExists(configDir) &&
     !isRealPathHomeOrDirectChild(configDir, previewHome);

@@ -192,6 +192,7 @@ export async function executeUpgradePlanAsync(
 
       let settled = false;
       let sawSigInt = false;
+      let sawSigTerm = false;
       const forwardSigInt = (): void => {
         sawSigInt = true;
         if (process.platform === 'win32') return;
@@ -202,6 +203,7 @@ export async function executeUpgradePlanAsync(
         }
       };
       const forwardSigTerm = (): void => {
+        sawSigTerm = true;
         try {
           child.kill('SIGTERM');
         } catch {
@@ -232,8 +234,16 @@ export async function executeUpgradePlanAsync(
         const captured = verbose
           ? { text: '', truncated: false }
           : tail.toResult();
+        let effectiveSignal = partial.signal ?? null;
+        let effectiveStatus = partial.status;
+        if (effectiveSignal === null && (sawSigInt || sawSigTerm)) {
+          effectiveSignal = sawSigInt ? 'SIGINT' : 'SIGTERM';
+          effectiveStatus = null;
+        }
         resolve({
           ...partial,
+          status: effectiveStatus,
+          signal: effectiveSignal,
           capturedOutput: captured.text,
           truncated: captured.truncated,
           durationMs: Math.max(0, now() - startedAt),

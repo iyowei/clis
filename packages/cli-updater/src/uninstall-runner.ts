@@ -8,6 +8,7 @@ import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 
 import { type InstallOrigin } from './detect.ts';
 import { createUpdateSpinner } from './spinner.ts';
+import { stripWinExtendedPrefix } from './standalone-safety.ts';
 import {
   type ColorChannels,
   type UpdateUi,
@@ -253,9 +254,11 @@ function filterRemainingBins(
   };
   const canon = (p: string): string => {
     try {
-      return norm((realpathSync.native ?? realpathSync)(p));
+      return norm(
+        stripWinExtendedPrefix((realpathSync.native ?? realpathSync)(p)),
+      );
     } catch {
-      return norm(p);
+      return norm(stripWinExtendedPrefix(p));
     }
   };
   const scheduledSet = new Set<string>();

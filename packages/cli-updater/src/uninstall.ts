@@ -402,6 +402,7 @@ export async function runSelfUninstall(
     env,
     platform,
     pathExists: fsOps.pathExists,
+    isSymlink: fsOps.isSymlink,
   });
   const hookInfo = await collectUninstallHookInfo(options.hooks, {
     keptFlags: opts.keptFlags,

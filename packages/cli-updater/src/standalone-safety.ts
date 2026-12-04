@@ -179,26 +179,49 @@ export function isReservedSystemParentDir(dirPath: string): boolean {
   );
 }
 
-/** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (阻断 macOS `/tmp`↔`/private/tmp` 别名与连根删 `$HOME`) */
+/** 剥除 Windows 扩展路径前缀 (`\\?\` 与大小写无关的 `\\?\UNC\`) */
+export function stripWinExtendedPrefix(p: string): string {
+  if (/^\\\\\?\\unc\\/i.test(p)) return `\\\\${p.slice(8)}`;
+  return p.startsWith('\\\\?\\') ? p.slice(4) : p;
+}
+
+/** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (阻断 macOS `/tmp`↔`/private/tmp` 别名、未落盘/悬空 `$HOME` 祖先与连根删 `$HOME`) */
 export function isRealPathHomeOrDirectChild(
   configDir: string,
   homeDir?: string,
 ): boolean {
   if (homeDir === undefined || homeDir.trim() === '') return false;
-  const resolveReal = (p: string): string | null => {
+  const resolveRealExact = (p: string): string | null => {
     try {
-      const resolved = (realpathSync.native ?? realpathSync)(p);
-      if (resolved.startsWith('\\\\?\\UNC\\')) {
-        return `\\\\${resolved.slice(8)}`;
-      }
-      return resolved.startsWith('\\\\?\\') ? resolved.slice(4) : resolved;
+      return stripWinExtendedPrefix((realpathSync.native ?? realpathSync)(p));
     } catch {
       return null;
     }
   };
-  const realCfg = resolveReal(configDir);
-  const realHome = resolveReal(homeDir.trim());
-  if (realCfg === null || realHome === null) return false;
+  const resolveRealBestEffort = (p: string): string | null => {
+    const exact = resolveRealExact(p);
+    if (exact !== null) return exact;
+    const tail: string[] = [];
+    let cur = p;
+    for (let i = 0; i < 64; i += 1) {
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      const seg = cur.slice(parent.length).replace(/^[/\\]+/, '');
+      if (seg !== '') tail.unshift(seg);
+      cur = parent;
+      const hit = resolveRealExact(cur);
+      if (hit !== null) {
+        const sep = hit.includes('\\') && !hit.includes('/') ? '\\' : '/';
+        const base = hit.replace(/[/\\]+$/, '');
+        return tail.length > 0 ? `${base}${sep}${tail.join(sep)}` : hit;
+      }
+    }
+    return null;
+  };
+  const realCfg = resolveRealExact(configDir);
+  if (realCfg === null) return false;
+  const realHome = resolveRealBestEffort(homeDir.trim());
+  if (realHome === null) return true;
   const norm = (p: string): string =>
     p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
   const normCfg = norm(realCfg);

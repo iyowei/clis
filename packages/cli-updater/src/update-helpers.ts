@@ -281,20 +281,27 @@ export function resolveOrigin(
   const env = deps.env ?? process.env;
   const pathExists = deps.pathExists ?? existsSync;
   const platform = deps.platform ?? process.platform;
-  const rawPaths: string[] = [meta.rawPackageRoot];
-  const entryArg = deps.argvEntry ?? process.argv[1];
-  if (typeof entryArg === 'string' && entryArg !== '') {
-    rawPaths.push(entryArg);
-  }
+  const rawPaths = [
+    ...new Set(
+      [
+        meta.rawPackageRoot,
+        deps.argvEntry ?? process.argv[1],
+        env.CLIS_ENTRY_ARGV1,
+      ]
+        .map((p) => p?.trim() ?? '')
+        .filter((p) => p !== ''),
+    ),
+  ];
 
-  const firstPass = detectInstallOriginFromPath({
+  const baseInput = {
     packageRoot: meta.packageRoot,
     rawPaths,
     env,
     pathExists,
     readText: deps.readText,
     realpath: deps.realpath,
-  });
+  };
+  const firstPass = detectInstallOriginFromPath(baseInput);
 
   const needsDynamicProbe =
     firstPass.kind === 'unknown' ||
@@ -320,13 +327,7 @@ export function resolveOrigin(
             isFile: deps.isFile,
           });
     if (Object.keys(globalRoots).length > 0) {
-      return detectInstallOriginFromPath({
-        packageRoot: meta.packageRoot,
-        rawPaths,
-        env,
-        pathExists,
-        globalRoots,
-      });
+      return detectInstallOriginFromPath({ ...baseInput, globalRoots });
     }
   }
   return firstPass;
@@ -439,22 +440,19 @@ export function verifyPostUpgrade(input: PostUpgradeCheckInput): void {
   });
   const isSamePmInPlace =
     input.origin.kind === 'global' && input.origin.pm === input.targetPm;
-  const pointsToOldRoot = isWithinDir(resolvedReal, input.meta.packageRoot);
-  // 同包管理器原地升级 (如 bun -> bun) 会直接覆写原目录, resolvedReal 落在原目录内且版本已推进属正常终态;
-  // 仅跨源/跨包管理器切换或原目录版本未变化时, 指向旧根才构成 PATH 遮蔽
   const pointsToStaleOldRoot =
-    pointsToOldRoot && (!isSamePmInPlace || unchangedAtOldRoot);
+    isWithinDir(resolvedReal, input.meta.packageRoot) &&
+    (!isSamePmInPlace || unchangedAtOldRoot);
   const mismatchPm =
     binOrigin.kind === 'global' && binOrigin.pm !== input.targetPm;
-  const shadowedBySourceOrStandalone =
+  const shadowedByOther =
     binOrigin.kind === 'source' ||
     binOrigin.kind === 'standalone' ||
     binOrigin.kind === 'homebrew';
-
   if (
     pointsToStaleOldRoot ||
     mismatchPm ||
-    shadowedBySourceOrStandalone ||
+    shadowedByOther ||
     (!isSamePmInPlace && unchangedAtOldRoot)
   ) {
     input.io.out(

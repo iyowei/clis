@@ -205,8 +205,23 @@ export function isSafeScheduledRuntimeDir(
 export function isSafeScheduledBinPath(binPath: string): boolean {
   if (hasUnsafeWin32PathForm(binPath)) return false;
   const norm = normalizeSlashes(binPath).replace(/\/+$/, '').toLowerCase();
-  if (WIN32_RESERVED_DATA_ROOT_RE.test(norm)) return false;
-  if (WIN32_RESERVED_DATA_ROOT_RE.test(canonicalWinPath(binPath))) return false;
+  const slash = norm.lastIndexOf('/');
+  const parentDir = slash <= 0 ? norm : norm.slice(0, slash);
+  if (
+    WIN32_RESERVED_DATA_ROOT_RE.test(norm) ||
+    WIN32_RESERVED_DATA_ROOT_RE.test(parentDir)
+  ) {
+    return false;
+  }
+  const canon = canonicalWinPath(binPath);
+  const canonSlash = canon.lastIndexOf('/');
+  const canonParent = canonSlash <= 0 ? canon : canon.slice(0, canonSlash);
+  if (
+    WIN32_RESERVED_DATA_ROOT_RE.test(canon) ||
+    WIN32_RESERVED_DATA_ROOT_RE.test(canonParent)
+  ) {
+    return false;
+  }
   return /\.(?:cmd|bat)$/i.test(norm);
 }
 
