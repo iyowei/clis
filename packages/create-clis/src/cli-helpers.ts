@@ -1,5 +1,5 @@
 /**
- * `create-clis` CLI 辅助原语: 前置 `--lang`/`--json` 剥离、`lang`/`update` 子命令路由、错误本地化与收尾下一步指引。
+ * `create-clis` CLI 辅助原语: 前置 `--lang`/`--json` 剥离、`lang`/`update`/`uninstall` 子命令路由、错误本地化与收尾下一步指引。
  */
 import {
   type LangPreference,
@@ -127,7 +127,7 @@ function peelSubJson(
   };
 }
 
-/** 若命中 `lang` 或 `update` 子命令则执行并返回退出码; 未命中返回 `null` */
+/** 若命中 `lang`、`update` 或 `uninstall` 子命令则执行并返回退出码; 未命中返回 `null` */
 export async function tryHandleSubcommand(ctx: {
   argv: readonly string[];
   baseLocale: Locale;

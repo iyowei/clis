@@ -2,7 +2,7 @@
  * 骨架白名单登记表: 模板快照机制的唯一入模清单 (设计见 docs/designs/scaffold-template-snapshot.md)。
  *
  * 采用「纯白名单」口径: 仅声明新建零业务 clis 工程骨架所需的最小核心文件, 其余仓内业务产品、
- * 私有共享库、仓级运维脚本、历史 ADR 与 `.agents/` 技能均默认不入模, 无需登记排除条目。
+ * 私有共享库、仓级运维脚本与历史 ADR 均默认不入模, 无需登记排除条目。
  *
  * 三类入模处置:
  * - snapshot:   与项目名和领域无关的机制/配置文件, 原样进模板;
@@ -120,23 +120,26 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
   // reset: 换用干净的模板化骨架 (隔离本仓私有包路径、镜像源与领域文案)
   rst(
     '.oxlintrc.json',
-    '根配置含本仓私有包 (create-clis/codd/codd-cli) 排除项; 换干净骨架防泄漏',
+    '根配置含本仓多产品 (create-clis/codd/fan 等) 资产排除项; 换干净骨架防泄漏',
   ),
-  rst('.prettierignore', '根配置含本仓私有包与模板排除项; 换干净骨架防泄漏'),
-  rst('tsconfig.json', '根配置含多产品 paths 与私有包排除; 换干净双包骨架'),
-  rst('bunfig.toml', '根配置含本仓私有包测试排除项; 换干净官方源骨架'),
+  rst(
+    '.prettierignore',
+    '根配置含本仓多产品资产与模板排除项; 换干净骨架防泄漏',
+  ),
+  rst('tsconfig.json', '根配置含多产品 paths 与私有库排除; 换干净双包骨架'),
+  rst('bunfig.toml', '根配置含本仓镜像源或专属项; 换干净官方源骨架'),
   rst('turbo.jsonc', '根配置含本仓注释与 bench 任务; 换干净通用 turbo 骨架'),
   rst(
     '.gitignore',
-    '根 .gitignore 含本仓私有包与 bench/mutants 路径; 换干净通用骨架',
+    '根 .gitignore 含本仓特有产物与 bench 路径; 换干净通用骨架',
   ),
   rst(
     '.gitignorerc.json',
-    '根 .gitignorerc.json 含本仓私有包路径; 换干净通用骨架',
+    '根 .gitignorerc.json 含本仓特有路径; 换干净通用骨架',
   ),
   rst(
     'scripts/lint-doc-shared.ts',
-    '根脚本 SKIP_PATHS 含本仓私有包模板路径; 换空 SKIP_PATHS 干净骨架',
+    '根脚本 SKIP_PATHS 含本仓模板骨架路径; 换空 SKIP_PATHS 干净骨架',
   ),
   rst(
     '.github/PULL_REQUEST_TEMPLATE.md',
