@@ -1,3 +1,17 @@
+## @iyowei/fan-cli [1.13.1](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.13.0...@iyowei/fan-cli@1.13.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* 为 fan 双包声明仅限 darwin 平台并适配跨端安装冒烟校验 ([91a60b9](https://github.com/iyowei/clis/commit/91a60b9750cfba06c490ccb77097f7dd8551f79a))
+* 修复 fan 升级 JSON 模式下后台守护同步阻塞与状态缺失 ([c0e6d71](https://github.com/iyowei/clis/commit/c0e6d71a5154a02e9fbff8a4996e3541038d0cb1))
+* 补齐 fan-cli 帮助目录 persist 子命令中的 sync 动作说明 ([7f17cf9](https://github.com/iyowei/clis/commit/7f17cf9956839b41a2e5b181bc53173965fb8e68))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.7.1
+
 # @iyowei/fan-cli [1.13.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.12.0...@iyowei/fan-cli@1.13.0) (2026-12-04)
 
 
