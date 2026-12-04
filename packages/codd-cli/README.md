@@ -10,7 +10,7 @@
 
 Template-driven MongoDB 9.0 provisioning CLI (`codd`) for Podman (Linux & macOS) and Kubernetes (Helm): derive WiredTiger cache, connection limits, oplog sizing, zstd/snappy compression, and `ulimit` guards deterministically from server hardware specs, and emit self-contained, 100% collision-free deployment bundles.
 
-This package is a thin CLI shell (argument parser, interactive 4-step terminal wizard, and Hig-style terminal UI) over the programmable API package [`@iyowei/codd`](https://www.npmjs.com/package/@iyowei/codd). For programmatic use in scripts or pipelines, import `@iyowei/codd` directly.
+This package is a thin CLI shell (argument parser, interactive 4-step terminal wizard, and HIG-style terminal UI) over the programmable API package [`@iyowei/codd`](https://www.npmjs.com/package/@iyowei/codd). For programmatic use in scripts or pipelines, import `@iyowei/codd` directly.
 
 ## Requirements
 
@@ -184,10 +184,11 @@ codd uninstall
 
 ## Environment variables
 
+- `CODD_LANG` / `CLIS_LANG`: Override display language (`system` / `en` / `zh`, lower precedence than `--lang`, higher than `~/.config/codd/lang.json`).
 - `CODD_THEME`: Set `light` or `dark` to explicitly select the terminal color theme (falls back to `COLORFGBG`, defaulting to `dark`).
 - `NO_COLOR` / `TERM=dumb`: Disable ANSI color escape sequences (`stdout` and `stderr` also independently fall back to plain text when redirected to non-TTY streams).
 - `CODD_TEMPLATE_DIR`: Optional directory overriding the bundled `assets/template/` root.
-- `NPM_CONFIG_REGISTRY`: Custom npm registry URL used by `codd update` when `--registry` is not passed.
+- `CODD_REGISTRY` / `CLIS_REGISTRY` / `NPM_CONFIG_REGISTRY`: Custom npm registry URL used by `codd update` in precedence order when `--registry` is not passed.
 
 ## Generated artifacts
 

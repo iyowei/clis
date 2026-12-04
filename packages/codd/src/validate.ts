@@ -1,7 +1,7 @@
 /**
  * 部署清单 (`DeployManifest`) 细粒度校验与 Bun 引擎兼容性检查。
  * 上游由 `generate.ts` 调用 `validateManifest`, 细粒度函数同时被 `codd-cli` 向导单源复用;
- * 下游将 `k8s` 与 Podman `nodes` 子段校验委托给 `validate-sections.ts`。
+ * 下游将 `k8s`/`hardware`/`apps`/`auth`/标量字段委托给 `validate-sections.ts`, 将 Podman `nodes` 子段校验委托给 `validate-nodes.ts`。
  * 关键约束: 严禁手写 `fingerprint`/`overrides` 与白名单外字段; 硬错误抛 `ConfigError`, 软风险记入 `warnings[]`。
  */
 import { type CoddLocale, loc } from './locale.ts';

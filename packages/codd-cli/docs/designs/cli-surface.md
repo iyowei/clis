@@ -1,7 +1,7 @@
 # codd CLI 命令面与交互契约
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-11-19 (2026-12-03 演进同步: 补齐 `--json` 全局结构化输出契约)
+> **日期**: 2026-11-19 (2026-12-04 演进同步: 补齐 `--json` 全局结构化输出、原生双语与环境变量优先级契约)
 > **架构范式**: 对称双包 (`@iyowei/codd` 纯 API + 模板资产, `@iyowei/codd-cli` CLI 薄壳, 对齐 ADR 0010 / ADR 0019)
 > **关联文档**: [codd 主包文档入口](../../../codd/docs/README.md) · [生成器与科学公式详解](../../../codd/docs/designs/generator-and-formulas.md)
 
@@ -86,10 +86,11 @@ codd -h, --help                输出帮助说明
 
 ## 环境变量
 
+- `CODD_LANG` / `CLIS_LANG`: 覆盖显示语言偏好 (`system` / `en` / `zh`, 优先级次于显式 `--lang`, 高于 `~/.config/codd/lang.json`)。
 - `CODD_THEME`: 显式指定 `light` 或 `dark` 切换浅色/深色终端配色主题 (未设置时自动参考 `COLORFGBG`, 默认深色)。
 - `NO_COLOR` / `TERM=dumb`: 禁用终端 ANSI 颜色转义 (`stdout` 与 `stderr` 同时各自独立判定 `isTTY`, 重定向至非 TTY 流时严格降级为纯文本)。
 - `CODD_TEMPLATE_DIR`: 覆盖内置 `assets/template/` 模板根目录的自定义路径。
-- `NPM_CONFIG_REGISTRY`: `codd update` 在未传 `--registry` 时优先采用的 npm 注册表地址 (兼容小写 `npm_config_registry`)。
+- `CODD_REGISTRY` / `CLIS_REGISTRY` / `NPM_CONFIG_REGISTRY`: `codd update` 在未传 `--registry` 时按优先级采用的 npm 注册表地址 (依次回退小写 `npm_config_registry`)。
 
 ## `.codd-state/` 状态与凭证契约
 

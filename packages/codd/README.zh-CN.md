@@ -81,9 +81,9 @@ console.log('本机凭证文件 (0600):', result.credentialsFile);
 
 | 导出符号                                                                            | 用途                                                                                                                                                    |
 | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `generateBundle(options)`                                                           | 主编排入口: 校验清单、推导公式、锁存指纹与凭证、渲染 Podman 或 Kubernetes (Helm) 自包含部署包                                                           |
-| `validateManifest(manifest)`                                                        | 严格白名单与 DNS-1123 校验器 (拦截未知字段、路径穿越及 Shell/YAML/XML 注入)                                                                             |
-| `computeSizing(hardware)`                                                           | 硬件与负载公式推导引擎 (计算 `WT_CACHE_GB`、最大连接数、`oplogSizeMB`、压缩算法与 `ulimit`)                                                             |
+| `generateBundle(options)`                                                           | 主编排入口: 校验清单、推导公式、锁存指纹与凭证 (带符号链接边界校验)、按 `locale?: CoddLocale` 渲染双语 Podman 或 Kubernetes (Helm) 自包含部署包         |
+| `validateManifest(manifest, locale?)`                                               | 严格白名单与 DNS-1123 校验器 (拦截未知字段、路径穿越及 Shell/YAML/XML 注入; 支持 `@sha256` 镜像摘要钉死)                                                |
+| `computeSizing(hardware, locale?)`                                                  | 硬件与负载公式推导引擎 (计算 `WT_CACHE_GB`、最大连接数、`oplogSizeMB`、压缩算法与 `ulimit`, `nofile` 上限 `262144`)                                     |
 | `recommendSafePort(rng?)` / `digitalRoot(n)`                                        | 随机推荐数根为 `3 / 6 / 9` 的 5 位安全监听端口 (`10002-29997`), 自动排除扫描段与系统保留段                                                              |
 | `renderTemplate(name, raw, vars)`                                                   | 严格 `{{TOKEN}}` 模板渲染器, 缺参或残留花括号立即抛 `TemplateRenderError`                                                                               |
 | `parseSshInput(raw)` / `resolveServerBackupDir(...)` / `resolveServerStackDir(...)` | SSH 连接串净化提取器与幂等指纹路径归一化工具                                                                                                            |
@@ -92,7 +92,7 @@ console.log('本机凭证文件 (0600):', result.credentialsFile);
 | `assertBunEngineCompatible(range, current)`                                         | 纯校验辅助函数, 显式核对当前 Bun 版本是否满足目标语义化版本范围 (支持 `>=` / `^` / `~` 及默认按 `>=` 处理的无前缀下限)                                  |
 | `ConfigError` / `SizingError` / `TemplateRenderError`                               | 结构化领域错误类型                                                                                                                                      |
 
-> 其余细粒度校验与辅助符号 (`HARDWARE_BOUNDS`、`withStateLock`、`randomAlnumSecret`、`validateAppInput` 等) 同样从根入口导出, 完整类型签名以随包 `dist/index.d.ts` 为准。
+> 其余细粒度校验、双语类型与辅助符号 (`CoddLocale`、`HARDWARE_BOUNDS`、`withStateLock`、`randomAlnumSecret`、`validateAppInput` 等) 同样从根入口导出, 完整类型签名以随包 `dist/index.d.ts` 为准。
 
 ## 环境变量
 

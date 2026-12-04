@@ -1,8 +1,8 @@
 /**
  * Podman 部署包渲染器 (支持 `single` 单节点与 `replica-set` 3 物理节点高可用副本集)。
- * 上游由 `generate.ts` 调用, 下游复用 `assets.ts`、`render.ts`、`emit-podman-helpers.ts`、`ssh.ts` 与 `state.ts`。
+ * 上游由 `generate.ts` 调用, 下游复用 `assets.ts`、`render.ts`、`emit-podman-helpers.ts`、`emit-podman-image.ts`、`ssh.ts` 与 `state.ts`。
  * 关键约束: 所有文本以 LF 写盘, `.env` 走 `writeSecretFile(..., 0o600)` 原子写, `tune-linux-host.sh` 赋 `0755`,
- * 静态运维脚本含 `backup.ts`/`restore.ts`/`drill.ts`, macOS 节点额外生成 `.plist` 定时备份配置。
+ * 静态运维资产含 `init.js`/`.dockerignore`/`lib.ts`/`backup.ts`/`drill.ts`/`restore.ts`/`tune-linux-host.sh`, macOS 节点额外生成 `.plist` 定时备份配置。
  */
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';

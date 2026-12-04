@@ -1,6 +1,6 @@
 /**
  * codd CLI 薄壳入口 (`@iyowei/codd-cli`, 支持中英双语、操作系统语言自动探测与独立 `lang` 偏好持久化):
- * 退出码契约: `0` 成功 (含 help/version/init/dry-run/lang/update), `1` 错误, `130` 交互取消。
+ * 退出码契约: `0` 成功 (含 help/version/init/dry-run/lang/update/uninstall), `1` 错误, `130` 交互取消。
  */
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';

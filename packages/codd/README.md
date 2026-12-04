@@ -81,9 +81,9 @@ console.log('Credentials (0600):', result.credentialsFile);
 
 | Export                                                                              | Purpose                                                                                                                                                                                 |
 | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `generateBundle(options)`                                                           | End-to-end orchestrator: validate manifest, derive sizing, lock state/credentials, render Podman or Kubernetes (Helm) bundle(s)                                                         |
-| `validateManifest(manifest)`                                                        | Strict whitelist & DNS-1123 validator (rejects unknown fields, path traversal, and Shell/YAML/XML injection)                                                                            |
-| `computeSizing(hardware)`                                                           | Deterministic formula engine deriving WiredTiger cache, connection ceiling, oplog, zstd/snappy compression, and `ulimit`                                                                |
+| `generateBundle(options)`                                                           | End-to-end orchestrator: validate manifest, derive sizing, lock state/credentials (symlink-guarded), render bilingual Podman or Kubernetes (Helm) bundle(s) (`locale?: CoddLocale`)     |
+| `validateManifest(manifest, locale?)`                                               | Strict whitelist & DNS-1123 validator (rejects unknown fields, path traversal, and Shell/YAML/XML injection; supports `@sha256` image digest pinning)                                   |
+| `computeSizing(hardware, locale?)`                                                  | Deterministic formula engine deriving WiredTiger cache, connection ceiling, oplog, zstd/snappy compression, and `ulimit` (`nofile` capped at `262144`)                                  |
 | `recommendSafePort(rng?)` / `digitalRoot(n)`                                        | Recommend a 5-digit safe port (`10002-29997`) whose digital root is `3 / 6 / 9`, excluding common scan and system port ranges                                                           |
 | `renderTemplate(name, raw, vars)`                                                   | Strict `{{TOKEN}}` template renderer rejecting missing keys or leftover braces                                                                                                          |
 | `parseSshInput(raw)` / `resolveServerBackupDir(...)` / `resolveServerStackDir(...)` | SSH command sanitizer and idempotent fingerprint-scoped path builders                                                                                                                   |
@@ -92,7 +92,7 @@ console.log('Credentials (0600):', result.credentialsFile);
 | `assertBunEngineCompatible(range, current)`                                         | Pure helper to explicitly check Bun version compatibility against a target semver range (`>=`, `^`, `~`, or bare floor treated as `>=`)                                                 |
 | `ConfigError` / `SizingError` / `TemplateRenderError`                               | Structured domain errors                                                                                                                                                                |
 
-> Fine-grained helpers and validation constants (`HARDWARE_BOUNDS`, `withStateLock`, `randomAlnumSecret`, `validateAppInput`, etc.) are exported from the same root entry; see the bundled `dist/index.d.ts` for the complete typed signature list.
+> Fine-grained helpers, locale types, and validation constants (`CoddLocale`, `HARDWARE_BOUNDS`, `withStateLock`, `randomAlnumSecret`, `validateAppInput`, etc.) are exported from the same root entry; see the bundled `dist/index.d.ts` for the complete typed signature list.
 
 ## Environment variables
 

@@ -140,19 +140,6 @@ const buildBaseCredLines = (
   '',
 ];
 
-/**
- * 执行完整部署包生成 (或 `--dry-run` 校验与公式测算), 返回汇总结果 `GenerateResult`。
- *
- * ### 数据流转示例
- * ```text
- * Input:  options = { workDir: '/work', manifestPath: 'deploy.json', outDir: 'dist', rotate: 'none' }
- * Step 1: 解析模板根 -> 读取 deploy.json -> validateManifest 校验 -> computeSizing 推导硬件参数
- * Step 2: 若 dryRun=true, 纯内存合并状态并返回预览结果 (bundleDirs=[], 不写盘不加锁)
- * Step 3: prepareStateDir(.codd-state, 0700) -> withStateLock 加锁 -> loadOrUpdateState 合并指纹与凭证
- * Step 4: 按 mode 分流 emitPodmanBundles 或 emitK8sBundle -> 0600 原子写 state.json 与 credentials.txt
- * Output: GenerateResult { deployId, mode, fingerprint, sizing, bundleDirs, backupDirs, stateFile, credentialsFile, warnings, nextSteps }
- * ```
- */
 interface SwappedBundleEntry {
   targetDir: string;
   backupDir: string;
@@ -271,6 +258,19 @@ const commitStagedBundles = (opts: {
   }
 };
 
+/**
+ * 执行完整部署包生成 (或 `--dry-run` 校验与公式测算), 返回汇总结果 `GenerateResult`。
+ *
+ * ### 数据流转示例
+ * ```text
+ * Input:  options = { workDir: '/work', manifestPath: 'deploy.json', outDir: 'dist', rotate: 'none' }
+ * Step 1: 解析模板根 -> 读取 deploy.json -> validateManifest 校验 -> computeSizing 推导硬件参数
+ * Step 2: 若 dryRun=true, 纯内存合并状态并返回预览结果 (bundleDirs=[], 不写盘不加锁)
+ * Step 3: prepareStateDir(.codd-state, 0700) -> withStateLock 加锁 -> loadOrUpdateState 合并指纹与凭证
+ * Step 4: 按 mode 分流 emitPodmanBundles 或 emitK8sBundle -> 0600 原子写 state.json 与 credentials.txt
+ * Output: GenerateResult { deployId, mode, fingerprint, sizing, bundleDirs, backupDirs, stateFile, credentialsFile, warnings, nextSteps }
+ * ```
+ */
 export const generateBundle = (
   options: GenerateOptions = {},
 ): GenerateResult => {
