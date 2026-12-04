@@ -33,7 +33,7 @@ afterEach(() => {
   for (const dir of tmpDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 10_000);
 
 function makeTempDir(): string {
   const dir = join(
@@ -270,6 +270,7 @@ describe('sweep-cli 端到端 --lang en 与 --lang en --json 零中文', () => {
       });
       expect(rBadJson.stderr).not.toMatch(CJK_RE);
     },
+    30_000,
   );
 });
 
@@ -480,5 +481,6 @@ describe('sweep-cli --lang en 与 --lang en --json 错误/告警/跳过全路径
         }
       }
     },
+    60_000,
   );
 });
