@@ -37,8 +37,9 @@ const WIN32_DELAYED_CLEANUP_SCRIPT = [
   '$dd = $env:CLIS_CLEANUP_DATA_DIR',
   'if ($p -gt 0) { Wait-Process -Id $p -Timeout 15 }',
   'if ($bp) { Start-Sleep -Milliseconds 150 }',
-  'if ($dd) {',
-  '  $cur = $dd',
+  'foreach ($guardRoot in @($dd, $bp)) {',
+  '  if (-not $guardRoot) { continue }',
+  '  $cur = $guardRoot',
   '  while ($cur) {',
   '    if (Test-Path -LiteralPath $cur) {',
   '      $ci = Get-Item -LiteralPath $cur -Force',
@@ -121,10 +122,12 @@ function canonicalWinPath(p: string): string {
 function hasUnsafeWin32PathForm(raw: string): boolean {
   if (raw.trim() === '' || /[\0\r\n]/.test(raw)) return true;
   if (WIN32_EXTENDED_OR_UNC_RE.test(raw)) return true;
+  if (!WIN32_DRIVE_ABS_RE.test(raw)) return true;
   const slashNorm = normalizeSlashes(raw);
   if (/\/{2,}/.test(slashNorm)) return true;
   const segs = slashNorm.replace(/\/+$/, '').split('/');
   if (segs.includes('..') || segs.includes('.')) return true;
+  if (segs.slice(1).some((seg) => /[.\s]+$/.test(seg))) return true;
   // 拒绝根目录下首层 8.3 短名 (如 C:\PROGRA~1、C:\WINDOW~1) 绕过保留系统目录黑名单
   const firstSeg = segs[1] ?? '';
   if (/~\d+$/.test(firstSeg)) return true;
@@ -172,11 +175,12 @@ export function isSafeScheduledRuntimeDir(
   );
 }
 
-/** 校验待延迟清理 `.cmd` / `.bat` 入口路径无控制符与上级穿越 */
+/** 校验待延迟清理 `.cmd` / `.bat` 入口路径为常规绝对盘符路径、非系统保留根且无穿越 */
 export function isSafeScheduledBinPath(binPath: string): boolean {
-  if (binPath.trim() === '' || /[\0\r\n]/.test(binPath)) return false;
-  const norm = normalizeSlashes(binPath);
-  if (norm.split('/').includes('..')) return false;
+  if (hasUnsafeWin32PathForm(binPath)) return false;
+  const norm = normalizeSlashes(binPath).replace(/\/+$/, '').toLowerCase();
+  if (WIN32_RESERVED_DATA_ROOT_RE.test(norm)) return false;
+  if (WIN32_RESERVED_DATA_ROOT_RE.test(canonicalWinPath(binPath))) return false;
   return /\.(?:cmd|bat)$/i.test(norm);
 }
 

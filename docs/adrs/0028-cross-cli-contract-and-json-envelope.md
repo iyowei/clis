@@ -39,7 +39,7 @@
 
 - **只认绝对 `PATH`, 绝不踩 `cwd`**: `bin/*.mjs` 在 POSIX 下只扫描 `/` 开头的绝对 `PATH` 目录; 在 Windows 下用 `WIN32_ABS_DIR_RE` (校验盘符路径或形如 `\\server\share` 的 UNC 网络路径) 过滤 `PATH` 并只认 `.com`/`.exe`, 挡掉 Git Bash 混进来的 `/usr/bin` 盘根相对路径。Windows `.cmd` 包装统一用 `%%~$PATH:I` 强制只搜 `PATH` (仅在命中 Bun 时置位 `IS_BUN=1` 与 `CLIS_BUN_ISOLATED=1`), 绕开 `cmd` 默认优先搜索当前目录的行为; 全部五个包的 POSIX `sh` 包装 (Linux 与 macOS 的通用壳脚本, 包含 `sweep`、`codd`、`fan`、`wake` 与 `create-clis`) 均在壳层清空 `CDPATH`, 执行 `/` 开头绝对路径遍历 (`find_abs_exec`), 并对 `readlink` 符号链接解析设 40 跳上限防环。
 - **Bun 启动隔离配置 (`bin/bunfig.toml`)**: 每个 CLI 包的 `bin/` 目录下必须自带一份只写着 `preload = []` 和 `env = false` 的 `bunfig.toml`。只要启动器选中 Bun, 就必须强制传入 `--config=<pkg>/bin/bunfig.toml` 与 `--no-env-file` 并注入 `CLIS_BUN_ISOLATED=1`; 如果缺失这份文件直接拒绝执行, 绝不退回到无隔离态。这相当于让全局 CLI 自带干净钥匙进门, 不碰当前项目目录下任何可能带毒的 `bunfig.toml` 或 `.env`。启动器同时把初始入口路径存进 `CLIS_ENTRY_ARGV1`, 方便后续自更新引擎认出 `bun link` 一类源码开发软链。
-- **防吞前置 `--`**: 无论是在 POSIX `sh` (`set -- -- "$@"`), Windows `.cmd` (`if "%~1"=="--" ... -- %*`), 还是在 `.mjs` (`extra[0] === '--' ? ['--', ...extra] : extra`) 里, 只要第一个参数是 `--` 且走 Bun 执行路径, 启动器就人为在前面多垫一个 `--`, 替后面的真参数把 Bun 吞掉的那一刀先挡下来。
+- **防吞前置 `--`**: 无论是在 POSIX `sh` (`set -- -- "$@"`), Windows `.cmd` (对 Bun 无条件追加 `-- %*`, 避免读取 `%~1` 引发引号奇偶反转注入), 还是在 `.mjs` (`extra[0] === '--' ? ['--', ...extra] : extra`) 里, 只要走 Bun 执行路径, 启动器就人为在前面垫一个 `--`, 替后面的真参数把 Bun 吞掉的那一刀先挡下来。
 
 ### 三座私有共享库收口人机界面与双语排版
 

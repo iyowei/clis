@@ -273,9 +273,9 @@ describe('三入口解析形态 (静态钉住)', () => {
     expect(source).toContain('set "RUNNER=%%~$PATH:I"');
     expect(source).toContain('if defined RUNNER set "IS_BUN=1"');
     expect(source).toContain('if defined IS_BUN set "CLIS_BUN_ISOLATED=1"');
-    expect(source).toContain('if "%~1"=="--"');
+    expect(source).not.toContain('if "%~1"');
     expect(source).toContain(
-      'if defined IS_BUN "%RUNNER%" "--config=%BUNFIG%" --no-env-file "%ENTRY%" %*',
+      'if defined IS_BUN "%RUNNER%" "--config=%BUNFIG%" --no-env-file "%ENTRY%" -- %*',
     );
     expect(source).toContain('"%RUNNER%" "%ENTRY%" %*');
     expect(source).not.toMatch(/^\s*where\s/m);

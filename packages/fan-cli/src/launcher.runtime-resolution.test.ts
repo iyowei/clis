@@ -91,7 +91,10 @@ describe('三入口静态防线与 POSIX 实跑对照', () => {
     const cmd = readLauncher('bin/fan.cmd');
     expect(cmd).toContain('set "RUNNER=%%~$PATH:I"');
     expect(cmd).toContain('--no-env-file');
-    expect(cmd).toContain('if "%~1"=="--"');
+    expect(cmd).toContain(
+      'if defined IS_BUN "%RUNNER%" "--config=%BUNFIG%" --no-env-file "%ENTRY%" -- %*',
+    );
+    expect(cmd).not.toContain('if "%~1"');
 
     const mjs = readLauncher('bin/fan.mjs');
     expect(mjs).toContain('resolveWin32Executables');

@@ -35,6 +35,7 @@ import {
   readExtractedPackageJson,
   removeDirBestEffort,
   renameWithRetry,
+  sanitizeStagingPackageJson,
 } from './standalone-marker.ts';
 import {
   downloadAndVerifyTarball,
@@ -182,6 +183,7 @@ function installStagingDependencies(input: {
     return false;
   }
 
+  sanitizeStagingPackageJson(input.stagingDir);
   const spawnFn: SpawnLike =
     input.deps.spawnFn ??
     ((cmd, args, opts) =>

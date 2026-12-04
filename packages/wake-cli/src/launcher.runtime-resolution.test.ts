@@ -117,7 +117,10 @@ describe('wake 三入口安全形态与 POSIX 防劫持实跑', () => {
     const cmd = readLauncher('bin/wake.cmd');
     expect(cmd).toContain('set "RUNNER=%%~$PATH:I"');
     expect(cmd).toContain('--no-env-file');
-    expect(cmd).toContain('if "%~1"=="--"');
+    expect(cmd).toContain(
+      'if defined IS_BUN "%RUNNER%" "--config=%BUNFIG%" --no-env-file "%ENTRY%" -- %*',
+    );
+    expect(cmd).not.toContain('if "%~1"');
 
     const mjs = readLauncher('bin/wake.mjs');
     expect(mjs).toContain('resolveWin32Executables');

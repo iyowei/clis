@@ -383,9 +383,11 @@ if (process.platform !== 'win32') {
       expect(existsSync(shimPath)).toBe(true);
       const shimText = readFileSync(shimPath, 'utf8');
       expect(shimText).toContain('set -- -- "$@"');
-      expect(readFileSync(join(ROOT, 'install.ps1'), 'utf8')).toContain(
-        'CLIS_BUN_DASH',
+      const ps1Text = readFileSync(join(ROOT, 'install.ps1'), 'utf8');
+      expect(ps1Text).toContain(
+        '"%CLIS_RUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" -- %*',
       );
+      expect(ps1Text).not.toContain('if "%~1"');
     });
   });
 }

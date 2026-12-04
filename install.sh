@@ -1297,6 +1297,12 @@ if (actualCliSha !== manifest.cliSha256) {
   throw new Error("产物 dist/" + distFile + " SHA-256 与 dist/manifest.json 不符");
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
+if (hasDeps && (pkg.devDependencies || pkg.scripts)) {
+  const prodPkg = { ...pkg };
+  delete prodPkg.devDependencies;
+  delete prodPkg.scripts;
+  fs.writeFileSync(pkgPath, JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
+}
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
 ' "$_tgz" "$_dest" "$_integrity" "$_shasum" "$_expected_pkg" "$_entry_file" "$_dist_file" "$_expected_sha256"
 }

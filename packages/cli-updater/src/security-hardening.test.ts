@@ -3,6 +3,10 @@
  */
 import { describe, expect, test } from 'bun:test';
 
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import {
   fetchWithoutHttpsDowngrade,
   isAllowedTarballUrl,
@@ -10,7 +14,12 @@ import {
   resolveRegistryAuthToken,
 } from './registry.ts';
 import { isValidRegistryUrl } from './semver.ts';
-import { resolveStandaloneOrigin } from './standalone-marker.ts';
+import { resolveEnvHomeDir } from './source-link-ops.ts';
+import {
+  parseStandaloneInstallMarker,
+  resolveStandaloneOrigin,
+  sanitizeStagingPackageJson,
+} from './standalone-marker.ts';
 import { fetchTarballMetadata } from './tarball.ts';
 import {
   computeStandaloneCleanupTargets,
@@ -19,6 +28,7 @@ import {
 } from './uninstall-plan.ts';
 import {
   isRunningWindowsBatchShim,
+  isSafeScheduledBinPath,
   isSafeScheduledDataDir,
   isSafeScheduledRuntimeDir,
 } from './uninstall-win32-cleanup.ts';
@@ -301,5 +311,76 @@ describe('Windows 8.3 短路径与卸载目录边界加固 (R2-B08)', () => {
     ).toBeNull();
     expect(isValidRegistryUrl('https://reg.example.com/%a%b)foo')).toBe(false);
     expect(isValidRegistryUrl('https://reg.example.com/!bang')).toBe(false);
+  });
+
+  test('R4-B02/B06/B07: 剥离暂存私有 devDeps、拦截 NTFS 尾点/相对路径与显式相对 HOME', () => {
+    // R4-B02: 剥离私有 devDependencies 与 scripts, 保留运行时 dependencies
+    const tmp = mkdtempSync(join(tmpdir(), 'updater-r4-'));
+    try {
+      const pkgPath = join(tmp, 'package.json');
+      writeFileSync(
+        pkgPath,
+        JSON.stringify({
+          name: 'create-clis',
+          version: '2.0.0',
+          dependencies: { prettier: '3.9.9' },
+          devDependencies: { '@iyowei/cli-i18n': '1.0.0' },
+          scripts: { postinstall: 'echo pwn' },
+        }),
+        'utf8',
+      );
+      sanitizeStagingPackageJson(tmp);
+      const cleaned = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      expect(cleaned.dependencies).toEqual({ prettier: '3.9.9' });
+      expect(cleaned.devDependencies).toBeUndefined();
+      expect(cleaned.scripts).toBeUndefined();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // R4-B06: 拦截盘根相对、盘符相对、纯相对、NTFS 尾点/空格及异常 binPath / marker
+    for (const [rt, dd] of [
+      ['\\Windows\\runtime', '\\Windows'],
+      ['C:Windows\\runtime', 'C:Windows'],
+      ['foo\\runtime', 'foo'],
+      ['C:\\Windows.\\runtime', 'C:\\Windows.'],
+      ['C:\\Users. \\runtime', 'C:\\Users. '],
+    ] as const) {
+      expect(isSafeScheduledRuntimeDir(rt, dd), dd).toBe(false);
+      expect(isSafeScheduledDataDir(dd), dd).toBe(false);
+    }
+    for (const badBin of [
+      '\\\\?\\C:\\Windows\\sweep.cmd',
+      '\\\\server\\share\\sweep.cmd',
+      'C:\\Windows\\System32\\sweep.cmd',
+      'foo.cmd',
+      'C:\\Users\\alice.\\sweep.cmd',
+    ]) {
+      expect(isSafeScheduledBinPath(badBin), badBin).toBe(false);
+    }
+    expect(
+      parseStandaloneInstallMarker(
+        JSON.stringify({
+          schemaVersion: 1,
+          method: 'script',
+          tool: 'sweep',
+          packageName: '@iyowei/sweep-cli',
+          dataDir: 'C:\\Windows.',
+          appDir: 'C:\\Windows.\\apps\\sweep',
+          runtimeDir: 'C:\\Windows.\\runtime',
+          binPath: '\\\\?\\C:\\Windows\\sweep.cmd',
+        }),
+      ),
+    ).toBeNull();
+
+    // R4-B07: 显式相对/空 HOME 严拒回退 CWD 或穿透宿主机家目录
+    expect(resolveEnvHomeDir({ HOME: 'relative/hijack' }, 'linux')).toBe('');
+    expect(resolveEnvHomeDir({ HOME: '' }, 'linux')).toBe('');
+    expect(resolveEnvHomeDir({ USERPROFILE: 'relative\\dir' }, 'win32')).toBe(
+      '',
+    );
   });
 });

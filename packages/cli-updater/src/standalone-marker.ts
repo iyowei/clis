@@ -7,7 +7,7 @@
  * 3. `dataDir` / `appDir` / `runtimeDir` / `binPath` 必须全部为绝对路径且不含控制字符, 杜绝相对工作目录 (CWD) 二进制劫持;
  * 4. `appDir` 与 `runtimeDir` 必须位于 `dataDir` 之内, 且 `resolveStandaloneOrigin` 强制核对标记内 `appDir` 与当前包根目录一致。
  */
-import { readFileSync, renameSync, rmSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 
 import { isValidPackageName } from './semver.ts';
@@ -63,8 +63,11 @@ function asSafeString(val: unknown): string | null {
 
 function isAbsoluteAnyFlavor(rawPath: string): boolean {
   if (CONTROL_CHAR_RE.test(rawPath)) return false;
+  if (/^\\\\[?.]\\/.test(rawPath)) return false;
   if (rawPath.startsWith('/')) return posix.isAbsolute(rawPath);
   if (/^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+\\[^\\/]+)/.test(rawPath)) {
+    const segs = rawPath.replaceAll('\\', '/').replace(/\/+$/, '').split('/');
+    if (segs.slice(1).some((seg) => /[.\s]+$/.test(seg))) return false;
     return win32.isAbsolute(rawPath);
   }
   return false;
@@ -283,6 +286,29 @@ export function removeDirBestEffort(dir: string): void {
 function sleepSyncMs(ms: number): void {
   const buf = new SharedArrayBuffer(4);
   Atomics.wait(new Int32Array(buf), 0, 0, ms);
+}
+
+/** 在暂存目录补装运行时依赖前剥离 devDependencies 与 scripts, 避免 Bun/npm 根项目安装解析未发布的仓内私有库报 404 */
+export function sanitizeStagingPackageJson(stagingDir: string): void {
+  const pkgPath = join(stagingDir, 'package.json');
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return;
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (!('devDependencies' in obj) && !('scripts' in obj)) return;
+    const prodPkg: Record<string, unknown> = { ...obj };
+    delete prodPkg.devDependencies;
+    delete prodPkg.scripts;
+    writeFileSync(pkgPath, `${JSON.stringify(prodPkg, null, 2)}\n`, 'utf8');
+  } catch {
+    // 若读取或解析失败, 交由后续包管理器明确报错
+  }
 }
 
 /** 带短暂指数退避的原子目录重命名 (缓解 Windows 瞬态句柄占用) */

@@ -74,6 +74,8 @@ Options:
   -Registry <url>             Custom npm registry URL for CLI & deps (default: https://registry.npmjs.org)
   -FromTarball <path|url>     Skip registry and install from a local .tgz or direct tarball URL
   -TarballSha256 <hex>        Expected SHA-256 hex digest for -FromTarball archive
+  -DataDir <dir>              Custom install data directory (default: %LOCALAPPDATA%\clis)
+  -BinDir <dir>               Custom shim executable directory (default: <DataDir>\bin)
   -NoPath                     Skip updating user PATH
   -Uninstall                  Uninstall the specified tool (delegates to `<cli> uninstall --yes` when available)
   -Lang <zh|en>               Installer output language (default: auto from CLIS_LANG / LANG)
@@ -120,6 +122,8 @@ clis 统一一键安装脚本 (Windows PowerShell)
   -Registry <url>             自定义 npm 软件源地址, 用于下载目标 CLI 及依赖 (默认: https://registry.npmjs.org)
   -FromTarball <path|url>     跳过 npm 源, 直接从本地 .tgz 文件或下载直链安装目标 CLI 压缩包 (如 npm pack 产物)
   -TarballSha256 <hex>        搭配 -FromTarball 校验外层压缩包的 SHA-256 十六进制摘要
+  -DataDir <dir>              自定义数据与运行目录 (默认: %LOCALAPPDATA%\clis)
+  -BinDir <dir>               自定义可执行入口目录 (默认: <DataDir>\bin)
   -NoPath                     跳过写入用户环境变量 PATH
   -Uninstall                  卸载指定工具 (优先委托 `<cli> uninstall --yes` 完整清理配置)
   -Lang <zh|en>               安装脚本界面语言 (默认按 CLIS_LANG / LANG 自动检测)
@@ -927,6 +931,12 @@ if (actualCliSha !== manifest.cliSha256) {
   throw new Error("Artifact SHA-256 mismatch with dist/manifest.json");
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
+if (hasDeps && (pkg.devDependencies || pkg.scripts)) {
+  const prodPkg = { ...pkg };
+  delete prodPkg.devDependencies;
+  delete prodPkg.scripts;
+  fs.writeFileSync(pkgPath, JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
+}
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
 '@
   Write-Utf8NoBom -Path $ScriptPath -Text $js
@@ -961,9 +971,7 @@ if not exist "%CLIS_ENTRY%" exit /b 1
 if not exist "%CLIS_BUNFIG%" >&2 echo ${BinName}: isolated bunfig missing ^("%CLIS_BUNFIG%"^). Refusing to run.
 if not exist "%CLIS_BUNFIG%" exit /b 1
 
-set "CLIS_BUN_DASH="
 if not defined CLIS_ENTRY_ARGV1 set "CLIS_ENTRY_ARGV1=%~f0"
-if "%~1"=="--" set "CLIS_BUN_DASH=-- "
 
 rem Fast path: pinned runtime from install time avoids per-call version probe subprocess
 rem Flat single-line ifs + goto avoid cmd.exe compound-block %ERRORLEVEL% early expansion
@@ -998,7 +1006,7 @@ goto :run_bun
 
 :run_bun
 set "CLIS_BUN_ISOLATED=1"
-"%CLIS_RUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" %CLIS_BUN_DASH%%*
+"%CLIS_RUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" -- %*
 exit /b %ERRORLEVEL%
 
 :run_node
@@ -1258,10 +1266,14 @@ function Invoke-ClisInstall {
       }
     }
     if ($shouldCleanRuntime) {
-      $binDirItem = Get-Item -LiteralPath $BinDir -Force -ErrorAction SilentlyContinue
-      if ($null -ne $binDirItem -and $binDirItem.PSIsContainer -and -not ($binDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-        if (@(Get-ChildItem -LiteralPath $BinDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
-          Remove-Item -LiteralPath $BinDir -Force -Confirm:$false -ErrorAction SilentlyContinue
+      $normData = ([System.IO.Path]::GetFullPath($DataDir)).TrimEnd('\', '/').ToLowerInvariant()
+      $normBin = ([System.IO.Path]::GetFullPath($BinDir)).TrimEnd('\', '/').ToLowerInvariant()
+      if ($normBin.StartsWith($normData + '\')) {
+        $binDirItem = Get-Item -LiteralPath $BinDir -Force -ErrorAction SilentlyContinue
+        if ($null -ne $binDirItem -and $binDirItem.PSIsContainer -and -not ($binDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+          if (@(Get-ChildItem -LiteralPath $BinDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+            Remove-Item -LiteralPath $BinDir -Force -Confirm:$false -ErrorAction SilentlyContinue
+          }
         }
       }
       $dataDirItem = Get-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
