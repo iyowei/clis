@@ -208,13 +208,30 @@ describe('parseFlags', () => {
       yes: false,
     });
 
-    // 非首位的裸 update (未以 -- 逃逸且未显式传 --name update) 拒绝并提示子命令用法, 防误建 ./update/
+    // 非首位的裸 update / uninstall (未以 -- 逃逸且未显式传 --name) 拒绝并提示子命令用法, 防误建目录
     expect(errorText(parseFlags(['--yes', 'update']))).toContain(
       'update 子命令须位于首个参数',
     );
     expect(parseFlags(['--yes', 'update', '--name', 'update'])).toEqual({
       dir: 'update',
       name: 'update',
+      git: true,
+      install: true,
+      yes: true,
+    });
+    expect(errorText(parseFlags(['--yes', 'uninstall']))).toContain(
+      'uninstall 子命令须位于首个参数',
+    );
+    expect(parseFlags(['--', 'uninstall'])).toEqual({
+      dir: 'uninstall',
+      suggestedName: 'uninstall',
+      git: true,
+      install: true,
+      yes: false,
+    });
+    expect(parseFlags(['--yes', 'uninstall', '--name', 'uninstall'])).toEqual({
+      dir: 'uninstall',
+      name: 'uninstall',
       git: true,
       install: true,
       yes: true,

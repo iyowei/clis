@@ -242,10 +242,7 @@ export function formatHelpText(color: boolean, locale: Locale = 'zh'): string {
         ['目标目录', '缺省为 ./<目录名> 子目录; 非空目录直接拒绝 (绝不覆盖)'],
         ['零交互态', '无合规 git user.name 时, --yes 必须同时传入 --owner'],
         ['调用约定', 'npm create 传参放 -- 后: npm create clis -- --tier core'],
-        [
-          '选项终止',
-          '-- 后参数均作目标目录 (可逃逸 - 开头或名为 update 的目录)',
-        ],
+        ['选项终止', '-- 后参数均作目录 (逃逸 - 开头或 lang/update/uninstall)'],
       ];
 
   const exitCodes: ReadonlyArray<readonly [string, 'green' | 'red', string]> =

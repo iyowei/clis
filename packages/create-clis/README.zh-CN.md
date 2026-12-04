@@ -93,7 +93,7 @@ npm create clis -- my-tool --tier core
 - **`create-clis update [--check] [--pm <管理器>] [--registry <url>] [--force] [--verbose] [--json]`**: 一键脚本独立安装或全局安装 (bun / npm / pnpm / yarn / volta) 场景下自动识别安装来源并原地自更新; 经外部源码开发软链 (`~/.local/bin` / `bun link` / `npm link`) 运行时自动卸载软链并切换安装全局最新版 (`--check` 仅检查);
 - **`create-clis uninstall [--dry-run] [--keep-config] [-y] [--pm <管理器>] [--verbose] [--json]`**: 自动识别安装来源 (Homebrew / 一键脚本 / bun / npm / pnpm / yarn / volta), 默认彻底卸载本体并清理 `~/.config/create-clis` (`--dry-run` 仅预览, `--keep-config` 保留语言等配置)。
 
-经 `npm create` 调用时, 旗标要写在 `--` 后面 (`npm create clis -- --tier core`), 该首层 `--` 由 npm 按生态约定剥离; 生成器自身也支持 `--` 终止选项解析, 将其后的参数视作目标目录 (用于逃逸以 `-` 开头或名为 `update` / `uninstall` 的目录参数, 如 `create-clis -- update`)。各变量的取值在收集那一刻就校验 (项目名 kebab-case、bin 名命令行可用、scope / owner / 仓库地址形态), 不合法当场给原因。
+经 `npm create` 调用时, 旗标要写在 `--` 后面 (`npm create clis -- --tier core`), 该首层 `--` 由 npm 按生态约定剥离; 生成器自身也支持 `--` 终止选项解析, 将其后的参数视作目标目录 (用于逃逸以 `-` 开头或名为 `lang` / `update` / `uninstall` 的目录参数, 如 `create-clis -- update`)。各变量的取值在收集那一刻就校验 (项目名 kebab-case、bin 名命令行可用、scope / owner / 仓库地址形态), 不合法当场给原因。
 
 ## 档位
 

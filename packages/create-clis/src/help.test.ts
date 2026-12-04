@@ -33,7 +33,7 @@ describe('create-clis formatHelpText', () => {
     expect(plain).toContain('[目录]/--name');
     expect(plain).toContain('--owner');
     expect(plain).toContain('选项终止');
-    expect(plain).toContain('名为 update 的目录');
+    expect(plain).toContain('lang/update/uninstall');
     expect(plain).toContain('core | standard');
     expect(plain).not.toContain('standard | full');
     for (const line of plain.split('\n')) {

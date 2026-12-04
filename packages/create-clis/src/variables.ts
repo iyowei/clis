@@ -171,6 +171,31 @@ function valueTokenAt(argv: string[], index: number): string | undefined {
   return next;
 }
 
+function formatUnescapedSubcommandError(
+  cmd: 'update' | 'lang' | 'uninstall',
+  locale: Locale,
+): string {
+  if (cmd === 'update') {
+    return t(
+      locale,
+      'update 子命令须位于首个参数 (用法: create-clis update [--check] [--pm <pm>] [--registry <url>] [--force] [--verbose]; 若确需创建 ./update 目录请传 --name update 或使用 create-clis -- update)',
+      "'update' must be the first argument (usage: create-clis update [--check]; to scaffold './update', pass --name update or create-clis -- update)",
+    );
+  }
+  if (cmd === 'lang') {
+    return t(
+      locale,
+      'lang 子命令须位于首个参数 (用法: create-clis lang [system|en|zh]; 若确需创建 ./lang 目录请传 --name lang 或使用 create-clis -- lang)',
+      "'lang' must be the first argument (usage: create-clis lang [system|en|zh]; to scaffold './lang', pass --name lang or create-clis -- lang)",
+    );
+  }
+  return t(
+    locale,
+    'uninstall 子命令须位于首个参数 (用法: create-clis uninstall [--dry-run] [--yes] [--keep-config] [--pm <pm>]; 若确需创建 ./uninstall 目录请传 --name uninstall 或使用 create-clis -- uninstall)',
+    "'uninstall' must be the first argument (usage: create-clis uninstall [--dry-run] [--yes]; to scaffold './uninstall', pass --name uninstall or create-clis -- uninstall)",
+  );
+}
+
 export function parseFlags(
   argv: string[],
   locale: Locale = 'zh',
@@ -180,7 +205,7 @@ export function parseFlags(
   const preDashTokens = dashPos === -1 ? argv : argv.slice(0, dashPos);
   const hasPreDashJson = preDashTokens.includes('--json');
   let afterDashDash = false;
-  let unescapedSubcommandDir: 'update' | 'lang' | undefined;
+  let unescapedSubcommandDir: 'update' | 'lang' | 'uninstall' | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]!;
@@ -200,7 +225,10 @@ export function parseFlags(
           ),
         };
       }
-      if (!afterDashDash && (token === 'update' || token === 'lang')) {
+      if (
+        !afterDashDash &&
+        (token === 'update' || token === 'lang' || token === 'uninstall')
+      ) {
         unescapedSubcommandDir = token;
       }
       options.dir = token;
@@ -350,22 +378,12 @@ export function parseFlags(
 
   if (options.help) return options;
 
-  if (unescapedSubcommandDir === 'update' && options.name !== 'update') {
+  if (
+    unescapedSubcommandDir !== undefined &&
+    options.name !== unescapedSubcommandDir
+  ) {
     return {
-      error: t(
-        locale,
-        'update 子命令须位于首个参数 (用法: create-clis update [--check] [--pm <pm>] [--registry <url>] [--force] [--verbose]; 若确需创建 ./update 目录请传 --name update 或使用 create-clis -- update)',
-        "'update' must be the first argument (usage: create-clis update [--check]; to scaffold './update', pass --name update or create-clis -- update)",
-      ),
-    };
-  }
-  if (unescapedSubcommandDir === 'lang' && options.name !== 'lang') {
-    return {
-      error: t(
-        locale,
-        'lang 子命令须位于首个参数 (用法: create-clis lang [system|en|zh]; 若确需创建 ./lang 目录请传 --name lang 或使用 create-clis -- lang)',
-        "'lang' must be the first argument (usage: create-clis lang [system|en|zh]; to scaffold './lang', pass --name lang or create-clis -- lang)",
-      ),
+      error: formatUnescapedSubcommandError(unescapedSubcommandDir, locale),
     };
   }
 
