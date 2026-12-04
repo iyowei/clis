@@ -12,8 +12,8 @@
 - `fan auto`: 将目标风扇恢复为系统自动温控 (空闲可降至 `0 RPM` 停转; 按代际重置 `F{i}md` / `F{i}Md` + `Ftst` 或 `FS! `), 并更新持久化状态为 `auto`。
 - `fan apply`: 立即读取 `/Library/Application Support/iyowei-fan/state.json` 并应用至全部对应风扇。
 - `fan persist [status|install|sync|uninstall]`: 查看、安装、按需幂等同步或卸载系统级 `LaunchDaemon` (`com.iyowei.fan`), 负责开机/唤醒恢复、合盖/睡眠自动停转与受控本地 Unix Socket IPC (`/Library/Application Support/iyowei-fan/fan.sock`, 守护就绪后日常调速免重复 `sudo`; `fan persist --help` 附带完整系统路径与卸载清理流程)。
-- `fan lang [system|en|zh]`: 查看或独立持久化 `fan` 的显示语言偏好 (`~/.config/fan/lang.json`, 默认 `system` 自动探测 macOS 系统首选语言; 支持前置 `--lang` 与 `--json`)。
-- `fan update`: 委托 `@iyowei/cli-updater` 执行跨包管理器自更新 (支持前置 `--lang` 与 `--json`; 真实升级完成后自动清理遗留源码软链, 且在 macOS 已装守护时自动按需同步原生 `LaunchDaemon` 守护 (`fan-helper`) 与 `plist`)。
+- `fan lang [system|en|zh]`: 查看或独立持久化 `fan` 的显示语言偏好 (`~/.config/fan/lang.json`, 默认 `system` 自动探测 macOS 系统首选语言; 支持前置与后置 `--lang` 及 `--json`)。
+- `fan update`: 委托 `@iyowei/cli-updater` 执行跨包管理器自更新 (支持前置与后置 `--lang` 及 `--json`; 真实升级完成后自动清理遗留源码软链, 且在 macOS 已装守护时自动按需同步原生 `LaunchDaemon` 守护 (`fan-helper`) 与 `plist`)。
 - `fan uninstall`: 委托 `@iyowei/cli-updater` 通用自卸载引擎, 通过 `fan-cli` 自有声明式钩子默认彻底卸载 `com.iyowei.fan` 守护并恢复系统自动温控、清理 `/Library/Application Support/iyowei-fan`、卸载 CLI 本体 (Homebrew / 一键脚本 / 各包管理器) 与 `~/.config/fan`; 支持 `--dry-run`、`--keep-daemon`、`--keep-config`、`-y/--yes`、`--pm`、`--verbose`、`--lang`、`--json`。
 
 ## 2. 选项
@@ -23,7 +23,7 @@
 - `--once`, `--no-save`: 仅用于 `set` / `max` / `min` / `auto`, 仅本次临时固定转速 (不触发高温提速), 不保存至持久化文件。
 - `--json`: 全局输出结构化 JSON (`status`/`set`/`max`/`min`/`auto`/`apply` 输出 `FanStatusReport` (`hotspotTempC` / `persisted` / `didPersist`), `persist` 输出 `PersistDaemonStatus` (`running` / `socketPath` / `ipcReady` / `state` / 可选 `stateError`, 其中 `persist sync --json` 额外附带 `action: "installed" | "updated" | "unchanged"`), `lang`/`update`/`uninstall`/`-V`/`--help` 返回 `{ ok: true, ... }` 且 `update --json` 在触发守护同步时附加 `daemonSync: { attempted, ok, action?, warning? }`, `-w` 输出带 `timestamp` 的 NDJSON 流, 失败统一向 `stderr` 输出 `{ ok: false, error: { code, message, hint? } }`)。
 - `-w, --watch [sec]`: 仅用于 `status`, 按指定秒数 (支持 `0.1–3600` 秒如 `1` 或 `1s`, 默认 `1`) 持续刷新输出。
-- `--lang <system|en|zh>`: 单次覆盖显示语言 (可在 `lang` / `update` / `uninstall` 前置传递; 优先级: `--lang` > `FAN_LANG` > `CLIS_LANG` > `~/.config/fan/lang.json` > 系统语言)。
+- `--lang <system|en|zh>`: 单次覆盖显示语言 (支持在 `lang` / `update` / `uninstall` 前置或后置传递; 优先级: `--lang` > `FAN_LANG` > `CLIS_LANG` > `~/.config/fan/lang.json` > 系统语言)。
 - `--`: 标准 POSIX 选项结束符, 其后 token 按位置参数解析。
 - `-V, --version` / `-h, --help`: 输出版本号、全局总帮助或全部子命令专项帮助 (`fan <子命令> --help`)。
 

@@ -748,6 +748,7 @@ export function resolveLegacyConfigPath(
   options?: Omit<ResolveConfigPathOptions, 'flag'>,
 ): string;
 export function resolveDefaultRoot(home?: string): string;
+/** 生成默认 v2 配置 (未提供 roots 且无有效绝对家目录时抛 SweepError('INVALID_ARGUMENT')) */
 export function createDefaultConfig(options?: {
   roots?: string[];
   homedir?: string;
@@ -755,6 +756,7 @@ export function createDefaultConfig(options?: {
   exclude?: string[];
   include?: string[];
   rules?: CustomRule[];
+  locale?: SweepLocale;
 }): StoredConfigV2;
 
 export interface LoadConfigOptions {

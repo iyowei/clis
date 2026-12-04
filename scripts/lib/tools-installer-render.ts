@@ -161,10 +161,10 @@ export function renderToolInstallPs1(
   tool: ToolManifestEntry,
 ): string {
   if (!supportsWindowsTool(tool)) {
-    const reasonZh =
-      tool.unsupportedOsReasonZh ?? '仅支持 macOS, Windows 不受支持';
-    const reasonEn =
-      tool.unsupportedOsReasonEn ?? 'is macOS only; Windows is not supported';
+    const escPs = (s: string): string =>
+      s.replace(/[\r\n]+/g, ' ').replaceAll("'", "''");
+    const reasonZh = escPs(tool.unsupportedOsReasonZh ?? '仅支持 macOS');
+    const reasonEn = escPs(tool.unsupportedOsReasonEn ?? 'macOS only');
     return [
       "$ErrorActionPreference = 'Stop'",
       `$Tool = '${tool.id}'`,

@@ -22,6 +22,19 @@ function padColumn(text: string, width: number): string {
   return text.length >= width ? `${text} ` : text.padEnd(width, ' ');
 }
 
+function escapeShDoubleQuoted(raw: string): string {
+  return raw
+    .replace(/[\r\n]+/g, ' ')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('$', '\\$')
+    .replaceAll('`', '\\`');
+}
+
+function escapePsSingleQuoted(raw: string): string {
+  return raw.replace(/[\r\n]+/g, ' ').replaceAll("'", "''");
+}
+
 /** 构造根 `install.sh` 中各生成块的精确映射 */
 export function buildRootShBlocks(
   manifest: ToolsManifest,
@@ -52,7 +65,7 @@ export function buildRootShBlocks(
     'Select a CLI tool to install:',
     ...tools.map(
       (t, i) =>
-        `  ${i + 1}) ${padColumn(t.id, idW)}(${t.menuDescEn ?? t.descEn})`,
+        `  ${i + 1}) ${padColumn(t.id, idW)}(${escapeShDoubleQuoted(t.menuDescEn ?? t.descEn)})`,
     ),
     `Enter choice [1-${count}]: "`,
   ].join('\n');
@@ -62,7 +75,7 @@ export function buildRootShBlocks(
     '请选择要安装的 CLI 工具:',
     ...tools.map(
       (t, i) =>
-        `  ${i + 1}) ${padColumn(t.id, idW)}(${t.menuDescZh ?? t.descZh})`,
+        `  ${i + 1}) ${padColumn(t.id, idW)}(${escapeShDoubleQuoted(t.menuDescZh ?? t.descZh)})`,
     ),
     `输入序号 [1-${count}]: "`,
   ].join('\n');
@@ -187,7 +200,7 @@ export function buildRootPs1Blocks(
   const menuEn = [
     ...tools.map(
       (t, i) =>
-        `          Write-Host '  ${i + 1}) ${padColumn(t.id, idW)}(${t.windowsMenuDescEn ?? t.menuDescEn ?? t.descEn})'`,
+        `          Write-Host '  ${i + 1}) ${padColumn(t.id, idW)}(${escapePsSingleQuoted(t.windowsMenuDescEn ?? t.menuDescEn ?? t.descEn)})'`,
     ),
     `          $choice = Read-Host 'Enter choice [1-${count}]'`,
   ].join('\n');
@@ -195,7 +208,7 @@ export function buildRootPs1Blocks(
   const menuZh = [
     ...tools.map(
       (t, i) =>
-        `          Write-Host '  ${i + 1}) ${padColumn(t.id, idW)}(${t.windowsMenuDescZh ?? t.menuDescZh ?? t.descZh})'`,
+        `          Write-Host '  ${i + 1}) ${padColumn(t.id, idW)}(${escapePsSingleQuoted(t.windowsMenuDescZh ?? t.menuDescZh ?? t.descZh)})'`,
     ),
     `          $choice = Read-Host '输入序号 [1-${count}]'`,
   ].join('\n');

@@ -18,10 +18,10 @@
 
 ## 公开导出 (`src/index.ts`)
 
-顶层入口共暴露 27 项导出 (17 个值 + 10 个类型; `detectSystemLocale`、`classifyLocaleTag`、`readPersistedLang`、`defaultToolLangEnvVar`、`HELP_RULE_WIDTH`、`paintHelp` 等内部辅助函数留在对应子模块内, 不从顶层 barrel 泄漏):
+顶层入口共暴露 29 项导出 (19 个值 + 10 个类型; `detectSystemLocale`、`classifyLocaleTag`、`readPersistedLang`、`defaultToolLangEnvVar`、`HELP_RULE_WIDTH`、`paintHelp` 等内部辅助函数留在对应子模块内, 不从顶层 barrel 泄漏):
 
-- **语言解析与偏好写入 (`src/detect.ts` / `src/resolve.ts`)**:
-  - `parseLangPreference`、`resolveCliLocale`、`stripLangArgs`、`t`、`resolveLangConfigPath`、`writePersistedLang`;
+- **语言解析、入口判定与偏好写入 (`src/detect.ts` / `src/resolve.ts` / `src/safe-fs.ts`)**:
+  - `parseLangPreference`、`resolveCliLocale`、`stripLangArgs`、`t`、`resolveSafeHomeDir`、`resolveLangConfigPath`、`writePersistedLang`、`isCliEntry`;
   - 帮助排版与列宽辅助: `alignHelpRow`、`computeHelpDescColumn`、`displayWidth`、`padEndDisplay`、`padStartDisplay`。
 - **`lang` 子命令 (`src/lang-command.ts`)**:
   - `runLangCommand`、`formatLangHelp`。

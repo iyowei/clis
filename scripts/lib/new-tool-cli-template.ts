@@ -37,7 +37,7 @@ function renderHelpSnippet(spec: NewToolSpec): string {
     '0',
     '1',
   ]);
-  const desc = isEn ? '${spec.descEn}' : '${spec.descZh}';
+  const desc = isEn ? ${JSON.stringify(spec.descEn)} : ${JSON.stringify(spec.descZh)};
   const singleTitle = \`  \${BIN} v\${version} - \${desc}\`;
   const headerLines =
     displayWidth(singleTitle) <= 80
@@ -204,7 +204,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   if (wantHelp) {
     const help = renderHelp(version, locale);
     process.stdout.write(
-      json ? \`\${JSON.stringify({ ok: true, help }, null, 2)}\\n\` : help,
+      json
+        ? \`\${JSON.stringify({ ok: true, help }, null, 2)}\\n\`
+        : help.endsWith('\\n')
+          ? help
+          : \`\${help}\\n\`,
     );
     return 0;
   }

@@ -369,11 +369,18 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
       fmtTargets.length > 0 &&
       basename(process.execPath).toLowerCase().startsWith('bun')
     ) {
-      spawnSync(process.execPath, ['fmt', ...fmtTargets], {
+      const fmtRes = spawnSync(process.execPath, ['fmt', ...fmtTargets], {
         cwd: root,
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 30_000,
       });
+      if (fmtRes.status !== 0) {
+        const detail =
+          (fmtRes.stderr?.toString('utf8') ?? '').trim() ||
+          fmtRes.error?.message ||
+          `exit ${String(fmtRes.status)}`;
+        throw new Error(`bun fmt 格式化新工具模板失败: ${detail}`);
+      }
     }
   }
 

@@ -230,6 +230,31 @@ describe('scripts/new-tool.ts 零摩擦新增工具闭环', () => {
       },
     );
     expect(fmtRes.status, `${fmtRes.stdout}\n${fmtRes.stderr}`).toBe(0);
+
+    // R6-B06: 描述含单/双引号与 $(id) 元字符时安全转义 TS / install.sh / install.ps1, --macos-only 无病句重复
+    scaffoldNewTool({
+      root,
+      name: 'quote-meta',
+      single: true,
+      macosOnly: true,
+      descZh: '开发者的\'快捷\'"工具"$(id)',
+      descEn: 'Developer\'s "CLI" $(id)',
+    });
+    const quoteCli = readFileSync(
+      join(root, 'packages/quote-meta/src/cli.ts'),
+      'utf8',
+    );
+    expect(quoteCli).toContain(`Developer\\'s "CLI" $(id)`);
+    const quoteSh = readFileSync(join(root, 'install.sh'), 'utf8');
+    expect(quoteSh).toContain('\\"CLI\\" \\$(id)');
+    const quotePs1 = readFileSync(join(root, 'install.ps1'), 'utf8');
+    expect(quotePs1).toContain("Developer''s");
+    const macPs1 = readFileSync(
+      join(root, 'packages/quote-meta/install.ps1'),
+      'utf8',
+    );
+    expect(macPs1).not.toContain('is is macOS');
+    expect(macPs1).not.toContain('Windows 不受支持, Windows 不受支持');
   });
 });
 
