@@ -6,7 +6,7 @@
  * 分组:
  * - `--verify`         验证组 (ubuntu 权威全量): build -> typecheck -> test -> smoke:install -> 只读闸门并行;
  * - `--verify-windows` Windows OS 兼容组: build -> 限并发 test:windows -> test:scripts -> smoke:install;
- * - `--verify-macos`   macOS OS 兼容组: build -> test -> smoke:install;
+ * - `--verify-macos`   macOS OS 兼容组: build -> test -> smoke:install -> lint:c;
  * - (无旗标)           全链 = 验证组;
  * - `--only <step>`    单步执行 (步骤名见 `--help`);
  * - `--help`           列出步骤与分组。
@@ -272,7 +272,7 @@ async function runParallelBatch(names: readonly string[]): Promise<void> {
  * ```text
  * Input:  names = ['build', 'typecheck', 'test', 'lint', 'format-check', 'lint:refs', ...]
  * 步骤 1: 逐项扫描, 非 parallel 步骤直接串行 runStep (其中 test 挂载临时隔离 HOME)
- * 步骤 2: 遇到连续 parallel 步骤 (lint .. lint:backups), 聚合成 batch 并发 spawnParallelStep
+ * 步骤 2: 遇到连续 parallel 步骤 (lint .. lint:lockfile), 聚合成 batch 并发 spawnParallelStep
  * 步骤 3: 按原声明顺序整块回放各步 stdout/stderr, 首个非零退出码终止进程
  * Output: 全绿返回 void; 任一步失败以该步退出码退出
  * ```

@@ -8,7 +8,7 @@
 
 ## 1. 两条发布路径总览
 
-本仓使用 `.github/workflows/release.yml` + `@lidofinance/multi-semantic-release` + npm **OIDC Trusted Publishing** 免密钥自动发布 (不长期存放 `NPM_TOKEN`), 在每次发布前先复用 `.github/workflows/ci.yml` 的全套四路门禁 (`verify` Linux / `verify-windows` Windows / `verify-macos` macOS / `conformance` macOS), 通过后需人工在 GitHub Actions `environment: release` 批准才会触发发版。
+本仓使用 `.github/workflows/release.yml` + `@lidofinance/multi-semantic-release` + npm **OIDC Trusted Publishing** 免密钥自动发布 (不长期存放 `NPM_TOKEN`), 在每次发布前先复用 `.github/workflows/ci.yml` 的全套三路门禁 (`verify` Linux / `verify-windows` Windows / `verify-macos` macOS), 通过后需人工在 GitHub Actions `environment: release` 批准才会触发发版。
 
 按包是否已经在 npm 上存在过, 分两条路径:
 
@@ -51,7 +51,7 @@
    (本仓 `lefthook.yml` 会在 `pre-push` 自动再跑一遍 `bun scripts/ci.ts`。)
 4. **GitHub Actions 批准**:
    - 打开仓库 GitHub **Actions** -> 找到本次推送对应的 `CI & Release` run;
-   - 等待 `checks` (`verify` / `verify-windows` / `verify-macos` / `conformance`) 全部通过;
+   - 等待 `checks` (`verify` / `verify-windows` / `verify-macos`) 全部通过;
    - 进入 `release` job -> 点击 **Review deployments** -> 勾选 `release` -> **Approve and deploy**;
    - 批准后自动完成: `npm-trust` OIDC 预检 -> `prepublishOnly` (`build && verify:release`) -> npm 发布 (带 provenance 签名) -> 打 `<pkg>@<version>` git tag -> 建 GitHub Release -> 回写 `CHANGELOG.md`。
 
@@ -173,7 +173,7 @@ git push origin main
 
 推送后到 GitHub Actions `CI & Release` 观察:
 
-1. `checks` 四个前置 job (`verify` / `verify-windows` / `verify-macos` / `conformance`) 全绿;
+1. `checks` 三个前置 job (`verify` / `verify-windows` / `verify-macos`) 全绿;
 2. 在 `release` job 处点击 **Review deployments -> Approve and deploy**;
 3. 等待 `npm-trust` 与 `Release (multi-semantic-release, OIDC)` 完成;
 4. 验证正式版本已切换为 `1.0.0`:
@@ -195,7 +195,7 @@ npm view @iyowei/<cli-pkg> version dist-tags --registry=https://registry.npmjs.o
 | `npm adduser` 后 `npm publish` 仍报 `ENEEDAUTH`   | 登录时的 `--registry` 与包 `publishConfig.registry` 域名不一致 (`.com`/`.org`)               | 统一使用 `--registry=https://registry.npmjs.org/` 登录并确认 `~/.npmrc` 存在对应条目                                                          |
 | `release` job 报 `npm-trust` 失败或 `ENONPMTOKEN` | 仓库改名、workflow 文件名或 `environment` 与 npm 侧登记不一致, 或漏配包登记                  | 在本机跑 `bun scripts/npm-trust-guard.ts check` 查看差异, 或按提示跑 `bun scripts/npm-trust-guard.ts fix` 修复                                |
 | 推送 `main` 后 `release` job 被跳过未进审批       | `.github/workflows/release.yml` 的 `checks` (`verify-windows` 等) 未全绿                     | 点进失败的 `checks` job 查看具体报错 (即使是其它 workspace 包的兼容用例挂红也会阻塞整条发布链)                                                |
-| `npm pack` 打包多出 `README*.bak` 或备份文件      | npm 会强制打包包根目录的 `README*` / `LICENSE*` 文件                                         | 备份一律放在仓库外 `~/tmp/repo_backups/`, 切勿留在 `packages/*/` 下 (`bun run lint:backups` 会拦截)                                           |
+| `npm pack` 打包多出 `README*.bak` 或备份文件      | npm 会强制打包包根目录的 `README*` / `LICENSE*` 文件                                         | 备份一律放在仓库外 `~/tmp/repo_backups/`, 切勿留在 `packages/*/` 下 (`bun scripts/ci.ts --only lint:backups` 会拦截)                          |
 | `prepare` 阶段 `npm version` 报 `ETARGET`         | npm v11 默认 `workspaces-update=true` 在子包升版后触发 Arborist reify 拉取兄弟包精确钉死版本 | 保持根 `.npmrc` 的 `workspaces-update=false` 与 `release.yml` 的 `npm_config_workspaces_update: 'false'` (`lint-lockfile.test.ts` 已常驻守护) |
 
 ---

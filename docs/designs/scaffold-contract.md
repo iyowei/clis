@@ -27,7 +27,7 @@
 
 ## 档位
 
-`--tier core|standard|full` (默认 `standard`)。各档含义与裁剪范围见[能力分档](capability-tiers.md)。
+`--tier core|standard` (默认 `standard`)。各档含义与裁剪范围见[能力分档](capability-tiers.md)。
 
 ## 流程 (按先后顺序)
 
@@ -42,7 +42,7 @@
 
 ## 旗标汇总
 
-`--name` `--scope` `--bin` `--owner` `--repo` `--tier` `--no-git` `--no-install` `--yes` (其余项取默认值、零交互; 需已通过位置参数 `[dir]` 或 `--name` 提供目标名, 且具备可从 git 全局 `user.name` 自动推导或经 `--owner` 显式传入的合规 GitHub owner)、`--lang <system|en|zh>` (单次覆盖显示语言, 另支持 `CREATE_CLIS_LANG` / `CLIS_LANG`)、`--json` (全局结构化 JSON 输出支持: 脚手架生成时须配合 `--yes` 避免交互阻塞, 且 `--version` / `--help` 与子命令均支持, 失败时向 stderr 输出 `{ ok: false, error: { code, message } }` 并退非零) 与 `--version` / `-V`、`--help` / `-h`; 另提供三个子命令,
+`--name` `--scope` `--bin` `--owner` `--repo` `--tier` `--no-git` `--no-install` `--yes` (其余项取默认值、零交互; 需已通过位置参数 `[dir]` 或 `--name` 提供目标名, 且具备可从 git 全局 `user.name` 自动推导或经 `--owner` 显式传入的合规 GitHub owner)、`--lang <system|en|zh>` (单次覆盖显示语言, 另支持 `CREATE_CLIS_LANG` / `CLIS_LANG`)、`--json` (全局结构化 JSON 输出支持: 脚手架生成时须配合 `--yes` 避免交互阻塞, 成功向 stdout 输出 `{ ok: true, targetDir, tier, vocabulary, executed }`; `--version` / `--help` 与子命令均支持, 失败向 stderr 输出 `{ ok: false, error: { code, message } }` 并退非零) 与 `--version` / `-V`、`--help` / `-h`; 另提供三个子命令,
 
 - `create-clis lang [system|en|zh] [--json]`: 独立持久化显示语言偏好至 `~/.config/create-clis/lang.json` / `%APPDATA%\create-clis\lang.json`, 默认 `system` 跟随操作系统语言;
 - `create-clis update [--check] [--pm <管理器>] [--registry <url>] [--force] [--verbose] [--json]`: 支持全局安装场景自动识别安装器原地自更新 (同时接受 `--lang <system|en|zh>`);
@@ -50,9 +50,11 @@
 
 经 `npm create` 调用时, 旗标要写在 `--` 后面 (`npm create clis -- --name x`), 这是 npm 生态的既有行为 (由包管理器吞掉第一道 `--`); 生成器自身同样支持 `--` 终止选项解析, 用于逃逸以 `-` 开头或与 `lang` / `update` / `uninstall` 同名的目标目录 (如 `create-clis -- update` 或 `create-clis -- uninstall`)。
 
-## 失败处理
+## 失败处理与退出码
 
-- 校验失败 / 目录冲突 / 复制或替换出错: 打印原因并以非零退出码结束, 已产生的半成品目录如实指出 (不悄悄清理, 用户可自行查看);
+- `0`: 生成项目、帮助、版本或子命令执行成功;
+- `1`: 参数无效 (`INVALID_ARGUMENT`)、目标目录非空拒绝 (`TARGET_REJECTED`, 尚未写入目录, 绝不谎报半成品) 或写入/收尾失败 (`SCAFFOLD_ERROR`, 已落盘半成品如实指出且不静默删除);
+- `130`: 交互式提问被用户 `Ctrl+C` 或输入流 `EOF` 取消 (未生成任何文件; `--json` 下向 stderr 输出 `{ ok: false, error: { code: "CANCELLED", message } }`, 见 [ADR 0031](../adrs/0031-native-library-locale-and-sigint-contract.md))。
 - 生成器自身崩溃: 与既有 CLI 包同款的崩溃诊断纪律 (stderr 打印诊断 + 非零退出码)。
 
 ## 修订记录
@@ -63,3 +65,4 @@
 | 2026-10-01 | 流程补载体还原与格式化收口两步, 自检前置于收尾                                                                 |
 | 2026-11-22 | 同步格式化收口与 `bun fmt --check` 对齐说明及 `update` 子命令契约                                              |
 | 2026-12-03 | 旗标汇总补全 `uninstall` 子命令与全局 `--json` 输出支持, `--` 逃逸示例同步覆盖 `lang` / `update` / `uninstall` |
+| 2026-12-04 | 档位收敛为 `--tier core\|standard`, 补齐 `--json` 成功载荷与退出码 `130` (`CANCELLED`) 契约                    |

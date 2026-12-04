@@ -28,7 +28,7 @@
 
 ### 根脚本收口与薄包装分流
 
-我把全部安装、校验、解包和卸载逻辑收死在仓库根目录的 [install.sh](../../install.sh) 与 [install.ps1](../../install.ps1), 各产品包目录只保留一个约 100 行的薄包装入口: 包装脚本不实现任何安装逻辑, 只负责把自己的工具名钉死, 拒绝跨工具参数, 再把命令行参数转发给根脚本。仓库里五个带 `bin` 的 CLI 工具覆盖如下:
+我把全部安装、校验、解包和卸载逻辑收死在仓库根目录的 [install.sh](../../install.sh) 与 [install.ps1](../../install.ps1), 各产品包目录只保留由 [scripts/sync-tools.ts](../../scripts/sync-tools.ts) 从 [tools.manifest.json](../../tools.manifest.json) 单源生成的薄包装入口 (详见 [工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)): 跨平台工具的包装脚本约百来行, 只负责把自己的工具名钉死、拒绝跨工具参数并把命令行转发给根脚本; 仅支持 macOS 的 `fan` 在 Windows 侧 ([packages/fan-cli/install.ps1](../../packages/fan-cli/install.ps1)) 则直接收成 9 行零外网拒装脚本, 不发起任何下载请求即可明确报错退出。仓库里五个带 `bin` 的 CLI 工具覆盖如下:
 
 | 工具名        | npm 包名            | 环境变量前缀  | 运行系统 | POSIX / Windows 薄包装                                                                                      |
 | ------------- | ------------------- | ------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
@@ -48,7 +48,7 @@
 
 平台检查会在下载任何东西之前立刻短路。如果有人在 Windows 的 Git Bash / MSYS / CYGWIN 里误跑了 `install.sh`, 脚本会直接提示改用 PowerShell 的 `install.ps1`, 不在半兼容环境里凑合往下走。如果目标工具是 `fan` (`ONLY_OS="darwin"`) 而当前系统不是 macOS, 无论 POSIX 还是 Windows 安装器都会直接拒绝并说明需要访问 macOS 的 AppleSMC (Mac 硬件传感器与风扇控制内核接口)。
 
-> 按照 [ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md) 的原生 Mach-O 助手方案, `fan` 已经用随包携带的 ~220 KB 纯 C11 双架构二进制 `fan-helper` 彻底取代了 `/usr/bin/python3`。因此修正后的 `install.sh` 已移除早期过时的 Python 3 与 Xcode Command Line Tools (CLT) 安装提示: 一台刚拆封的全新 Mac 装完 `fan` 即可读取风扇转速, 不需要额外装几百 MB 的开发工具链。
+> 按照 [ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md) 的原生 Mach-O 助手方案, `fan` 已经用随包携带的 ~252 KB (`258,480` 字节) 纯 C11 双架构二进制 `fan-helper` 彻底取代了 `/usr/bin/python3`。因此修正后的 `install.sh` 已移除早期过时的 Python 3 与 Xcode Command Line Tools (CLT) 安装提示: 一台刚拆封的全新 Mac 装完 `fan` 即可读取风扇转速, 不需要额外装几百 MB 的开发工具链。
 
 当命令行参数、工具专属环境变量与集合共享环境变量同时存在时, 安装器严格按「命令行显式旗标 > 工具专属 `<TOOL>_*` > 集合共享 `CLIS_*`」读取 (软件源地址额外兼容标准 `NPM_CONFIG_REGISTRY`), 具体覆盖范围包括:
 
@@ -108,10 +108,10 @@
 
 在 Windows 上写 `.cmd` 垫片时我专门踩过一个编码坑: PowerShell 5.1 自带的文本写出默认带 UTF-8 BOM (文件头三个不可见字节 `EF BB BF`), 而 `cmd.exe` 完全不认 BOM, 读到头一行就报 `∩╗┐@echo` 不是内部或外部命令。所以 `install.ps1` 里专门封装了 `Write-Utf8NoBom` 以无 BOM UTF-8 + `CRLF` 换行落盘, 同时在校验目录时显式拒绝包含引号、分号、百分号、`!` 与换行符的 `DataDir` / `BinDir`, 防止路径塞进批处理文件后被 `cmd.exe` 的环境变量展开或延迟展开规则拆断。
 
-不管是在 POSIX 的 `sh` 垫片还是 Windows 的 `.cmd` 垫片里, 启动 CLI 时的运行时挑拣和防劫持逻辑都和包内 [bin/fan.mjs](../../packages/fan-cli/bin/fan.mjs) 保持完全一致:
+不管是在 POSIX 的 `sh` 垫片还是 Windows 的 `.cmd` 垫片里, 启动 CLI 时的运行时挑拣和防劫持逻辑都和统一生成的包内启动器 (如 [bin/fan.mjs](../../packages/fan-cli/bin/fan.mjs), 详见 [工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)) 保持完全一致:
 
-1. 先按绝对 `PATH` 顺序找 `bun`, 找不到再找合格的 `node >= 22.18.0`, 都找不到才回退到 `<DATA_DIR>/runtime/bun[.exe]`。这意味着即使用户安装当天机器上空无一物、靠私有 Bun 装起了工具, 日后只要在系统里装了新版 Bun 或 Node, 每次敲命令都会自动切过去享用系统运行时。
-2. 只要最终选中的是 Bun (无论系统还是私有), 垫片一定会带上 `--config=<APP_DIR>/bin/bunfig.toml --no-env-file` 并导出 `CLIS_BUN_ISOLATED=1`。这层包内 `bunfig.toml` 并不是让工具按项目目录去读用户配置, 恰恰相反, 它是把外部配置关在门外的挡板: 缺了它, 只要用户在一个塞了 `preload = ["./evil.js"]` 恶意 `bunfig.toml` 或危险 `.env` 的陌生仓库里跑一次清理命令, 启动瞬间就会替陌生仓库执行任意代码。
+1. 安装期会把当下确认可用的运行时绝对路径与类别 (`system-bun` / `system-node` / `private-bun`) 写进垫片变量 `PINNED_RUNTIME` / `PINNED_KIND` (Windows 为 `CLIS_PINNED_RUNTIME` / `CLIS_PINNED_KIND`)。平时每次敲命令先检查该路径是否存在且可执行, 命中就直接 `exec`, 省掉每轮扫 `PATH` 与起 `--version` 子进程的开销; 如果原先钉死的系统运行时后来被卸载或挪走了, 垫片不会变成死链, 而是自动回退到常规动态探测: 先按绝对 `PATH` 顺序找 `bun`, 找不到再找合格的 `node >= 22.18.0`, 都找不到才回退到 `<DATA_DIR>/runtime/bun[.exe]` (重跑安装脚本也会按最新宿主环境刷新钉死路径)。
+2. 只要最终选中的是 Bun (无论系统还是私有), 垫片一定会带上 `--config=<APP_DIR>/bin/bunfig.toml --no-env-file` 并导出 `CLIS_BUN_ISOLATED=1`; Windows `.cmd` 垫片还会透传 `CLIS_ENTRY_ARGV1=%~f0`, 保证自更新引擎与错误提示能看到用户最初敲下的 `.cmd` 入口路径。这层包内 `bunfig.toml` 并不是让工具按项目目录去读用户配置, 恰恰相反, 它是把外部配置关在门外的挡板: 缺了它, 只要用户在一个塞了 `preload = ["./evil.js"]` 恶意 `bunfig.toml` 或危险 `.env` 的陌生仓库里跑一次清理命令, 启动瞬间就会替陌生仓库执行任意代码。
 3. 如果用户给工具传的第一个参数恰好就是 `--` (比如透传分隔符), Bun 默认会吃掉第一个 `--` 把后面的参数传给脚本; 垫片会提前检测 `"$1" = "--"` 并补成 `-- -- "$@"`, 把原始的 `--` 完整还给 CLI 自己处理。
 
 ## 6. 装完之后怎么体面地升级和卸载
@@ -121,8 +121,8 @@
 落盘前还会在 `<APP_DIR>` 根目录写一份 `.clis-install.json` 安装标记文件, 记录 `schemaVersion: 1`、`method: "script"`、`tool`、`packageName`、`dataDir`、`appDir`、`runtimeDir`、`binPath`、`version` 与 `updatedAt`。这个标记就是一键安装器与内联在每个 CLI 里的自更新引擎 `@iyowei/cli-updater` 之间的契约接头:
 
 - **后续升级走 `<cli> update`**: `@iyowei/cli-updater` 读取所在目录的 `.clis-install.json` 并核对所有路径都在 `dataDir` 之内且无 `..` 穿越 ([安装源探测与生命周期编排](../../packages/cli-updater/docs/designs/origin-and-lifecycle.md)), 确认自己是 `standalone` 来源后, 在内存里直接从 npm 注册表拉新版本 `.tgz`, 按同样的 SRI 与清单校验解包, 补装新版本依赖, 在 Windows 上遇到目录占用时带 `EBUSY` / `EPERM` 短暂退避重试 (`renameWithRetry`), 原子替换旧目录并刷新 `.clis-install.json`。
-- **完整卸载优先委托 `<cli> uninstall --yes`**: 当用户重新执行 `install.sh --uninstall` 或 `install.ps1 -Uninstall` 时, 脚本如果看到命令入口和 `.clis-install.json` 都在, 会优先直接调用 `<BIN_PATH> uninstall --yes`。原因很现实: 像 `fan` 这种在 macOS 上可能装过 root 权限 `LaunchDaemon` (`com.iyowei.fan`, macOS 系统级后台守护进程) 的工具, 或者各工具在 `~/.config/<tool>` / `%APPDATA%\<tool>` 留下的配置文件, 只有 CLI 自己挂进 `@iyowei/cli-updater` 的声明式清理钩子才认识、也才能先停服务再删本体; 安装脚本只兜底在命令已经损坏或委托没删干净时直接清理 `BIN_PATH` 与 `APP_DIR`, 并发出手动检查守护与配置的提示。
-- **共享私有运行时的自动回收**: 无论是 `@iyowei/cli-updater` 执行自卸载还是安装脚本走回退清理, 只要删完 `<APP_DIR>` 后检查 `apps/` 目录已经空了 (说明这是这台机器上最后一个通过一键脚本安装的 `clis` 工具), 就会顺手把不再使用的 `runtime/` 私有 Bun 与空根目录一并清掉, 做到来去干干净净。
+- **完整卸载优先委托 `<cli> uninstall --yes`**: 当用户重新执行 `install.sh --uninstall` 或 `install.ps1 -Uninstall` 时, 脚本如果看到命令入口和 `.clis-install.json` 都在, 会优先委托给 CLI 自身的卸载子命令 (POSIX 直接调 `<BIN_PATH> uninstall --yes`; Windows 则在 `install.ps1` 里直接用解析出的 `$unRt.ActiveRuntime` 执行 `<APP_DIR>/bin/<entry> uninstall --yes` 并传入 `CLIS_ENTRY_ARGV1=<BIN_PATH>`, 绕开正在运行的 `.cmd` 批处理在自删后返回错误码 `1` 的系统限制)。原因很现实: 像 `fan` 这种在 macOS 上可能装过 root 权限 `LaunchDaemon` (`com.iyowei.fan`, macOS 系统级后台守护进程) 的工具, 或者各工具在 `~/.config/<tool>` / `%APPDATA%\<tool>` 留下的配置文件, 只有 CLI 自己挂进 `@iyowei/cli-updater` 的声明式清理钩子才认识、也才能先停服务再删本体; 安装脚本只兜底在命令已经损坏或委托没删干净时直接清理 `BIN_PATH` 与 `APP_DIR`, 并发出手动检查守护与配置的提示。
+- **共享私有运行时的自动回收与 Windows 延迟清理**: 无论是 `@iyowei/cli-updater` 执行自卸载还是安装脚本走回退清理, 只要删完 `<APP_DIR>` 后检查 `apps/` 目录已经空了 (说明这是这台机器上最后一个通过一键脚本安装的 `clis` 工具), 就会顺手把不再使用的 `runtime/` 私有 Bun 与空根目录一并清掉, 做到来去干干净净。在 Windows 上, 若当前自卸载进程本身正跑在即将被删掉的 `runtime/bun.exe` 上, 进程退出前无法就地删除正在执行的可执行文件; `@iyowei/cli-updater` 会通过脱离 Windows Job Object 的后台延迟清理助手在主进程退出后接力回收 `runtime/`、`dataDir` 与 `.cmd` 垫片 (详见 [ADR 0032](../adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md))。
 
 整套逻辑的静态一致性 (五套包装脚本前缀、禁硬编码镜像域名、POSIX `sh -n`、PowerShell AST 语法树解析与 Windows 拒绝 `fan`)、真实隔离环境 E2E (模拟只装 Node v18 触发私有 Bun 下载与 SHA-256 拦截、模拟装有系统 Bun / Node 22+ 跳过下载、验证启动垫片 `isolated=1` 透传、包装定制镜像参数覆盖、以及 `--tarball-sha256` 校验与 HTTPS 防降级守卫) 由 [scripts/install.test.ts](../../scripts/install.test.ts)、[scripts/install-flows.test.ts](../../scripts/install-flows.test.ts) 与 [scripts/install-guards.test.ts](../../scripts/install-guards.test.ts) 守门, 并作为 `test` / `test:scripts` 步骤接在 [scripts/ci.ts](../../scripts/ci.ts) 的三平台门禁里。从一台什么都没装的裸机开始, 到装好、隔离运行、原地自更新再到连同私有运行时彻底退场, 整条通道都落在可验证的单一事实源上。
 
@@ -130,14 +130,15 @@
 
 ## 修订记录
 
-| 日期       | 修订                                                                                                                                                        |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-03 | 初稿: 统一 POSIX / Windows 安装器架构、包装分流、私有 Bun 安全装配、纯 JS 解包校验、防劫持垫片与卸载回收契约 (同步移除过时 `fan` Python 3 / Xcode CLT 提示) |
-| 2026-12-03 | 补充 `--tarball-sha256` / `-TarballSha256` 外层归档校验、`https://` 防降级重定向锁定及 `install-flows` / `install-guards` 测试守门索引                      |
+| 日期       | 修订                                                                                                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-03 | 初稿: 统一 POSIX / Windows 安装器架构、包装分流、私有 Bun 安全装配、纯 JS 解包校验、防劫持垫片与卸载回收契约 (同步移除过时 `fan` Python 3 / Xcode CLT 提示)                     |
+| 2026-12-03 | 补充 `--tarball-sha256` / `-TarballSha256` 外层归档校验、`https://` 防降级重定向锁定及 `install-flows` / `install-guards` 测试守门索引                                          |
+| 2026-12-04 | 同步 `tools.manifest.json` + `sync:tools` 生成、`fan-cli/install.ps1` 9 行零外网拒装、`fan-helper` ~252 KB、`PINNED_RUNTIME` / `CLIS_ENTRY_ARGV1` 与 Windows 卸载直调和延迟回收 |
 
 ## 相关
 
-- 孪生分发专篇: [Homebrew Tap 分发管线](homebrew-tap-pipeline.md)
-- 架构决策记录: [ADR 0029](../adrs/0029-unified-installer-and-homebrew-distribution.md)、[ADR 0006](../adrs/0006-dual-runtime-bun-first.md)、[ADR 0007](../../packages/sweep/docs/adrs/0007-platform-portability.md)、[ADR 0009](../adrs/0009-npm-distribution-form.md)、[ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md)、[ADR 0027](../../packages/cli-updater/docs/adrs/0027-cli-updater-inline-isolated-engine.md)
+- 孪生分发与同步专篇: [Homebrew Tap 分发管线](homebrew-tap-pipeline.md)、[工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)
+- 架构决策记录: [ADR 0029](../adrs/0029-unified-installer-and-homebrew-distribution.md)、[ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)、[ADR 0032](../adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md)、[ADR 0006](../adrs/0006-dual-runtime-bun-first.md)、[ADR 0007](../../packages/sweep/docs/adrs/0007-platform-portability.md)、[ADR 0009](../adrs/0009-npm-distribution-form.md)、[ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md)、[ADR 0027](../../packages/cli-updater/docs/adrs/0027-cli-updater-inline-isolated-engine.md)
 - 自更新与供应链设计: [安装源探测与生命周期编排](../../packages/cli-updater/docs/designs/origin-and-lifecycle.md)、[供应链校验与子进程隔离](../../packages/cli-updater/docs/designs/supply-chain-and-isolation.md)
 - 源码与测试守门: [install.sh](../../install.sh)、[install.ps1](../../install.ps1)、[scripts/install.test.ts](../../scripts/install.test.ts)、[scripts/install-flows.test.ts](../../scripts/install-flows.test.ts)、[scripts/install-guards.test.ts](../../scripts/install-guards.test.ts)、[scripts/ci.ts](../../scripts/ci.ts)

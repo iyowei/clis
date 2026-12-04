@@ -84,7 +84,7 @@ OIDC 免密发布有一处仓库外依赖: npm 侧的 Trusted Publisher 登记�
 
 `bun packages/sweep-cli/src/cli.ts` 可直接从源码运行, `node packages/sweep-cli/src/cli.ts` 则需先执行 `bun run build` 生成/更新 API 包 `dist/` 后运行 (调试 `sweep` 时可通过 `SWEEP_CONFIG` 指定测试配置路径, 缺省位置 `~/.config/sweep/config.json`)。**双运行时是项目的硬约束**, 改动须在两个载体上都验证, 而两个验证通道的行为不同:
 
-- **单测**已参数化: e2e 用例按 `bun` / `node` 各注册一遍, 跑一次 `bun run test` 即覆盖两侧, 且它在 pre-push 闸门内。**前提是机器上两个运行时都装了**: 缺哪一侧, 那一侧的用例会静默 skip, 整体仍显示全绿 (该 skip 是有意设计, 机制落点见 `packages/sweep-cli/src/cli.e2e.test.ts` 的 `RUNNERS` 与逐载体注册循环; 同类说明另见 `packages/sweep/src/runtime.test.ts` 文件头), 故 bun-only 机器上闸门不构成 node 侧的把关。
+- **单测**已参数化: e2e 用例按 `bun` / `node` 各注册一遍, 跑一次 `bun run test` 即覆盖两侧, 且它在 pre-push 闸门内。**前提是机器上两个运行时都装了**: 缺哪一侧, 那一侧的用例会静默 skip, 整体仍显示全绿 (该 skip 是有意设计, 机制落点见 `packages/sweep-cli/src/cli.e2e.test.ts` 的 `RUNNERS` 与逐载体注册循环), 故 bun-only 机器上闸门不构成 node 侧的把关。
 
 ## 提交与推送
 
@@ -102,7 +102,7 @@ OIDC 免密发布有一处仓库外依赖: npm 侧的 Trusted Publisher 登记�
 - **并发时序**: 一条契约测试断言在并发下取值漂动, 时绿时红; semrel 往 main 推送版本提交被拒, 成因是两次 push 之间, 旧 run 被批准时分支已前进。
 - **仓库外状态** (跨平台登记): 仓库改名 (2026-09-30) 是平台动作, 不进 git diff; npm 侧 Trusted Publisher 登记在仓库外, 本地预演全盲, 改名后每轮 Release 都在 npm 认证处报出误导性的 `ENONPMTOKEN`。
 
-对应的防线均已落地: test 步骤改在隔离 HOME 下执行 (临时家目录经 `scripts/lib/tmp-root.ts` 的 `makeTmpRoot` 创建, 2026-09-30), 「本机常备而 CI 缺失」的环境态依赖不再被本地状态掩盖, 这类盲区本地预演即可抓住; `ci.yml` 的三路验证步骤全部经 `scripts/ci.ts` 单源调用 (`--verify` / `--verify-windows` / `--verify-macos`), `release.yml` 直接 `uses: ./.github/workflows/ci.yml` 复用, yaml 里不再出现字面命令路径或重复 job 定义; `release.yml` 有 `concurrency` 排队, 并发漂动的断言已改为取批次序最前触发条; 仓库外登记的核对已由发布链预检把守 (Release 的 `release` job 在获批后先跑 `npm-trust` 步), 失配当场点名, 细节见「发布」章; 跨平台静态防线 (`scripts/lint-cross-platform.ts` 12 项红线与 `scripts/lint-lockfile.ts`) 也已常驻 `verify` 与 `pre-push`, 单机模拟不了的 Windows / Linux 真机环境差异在推送前可按需通过 `bun run ci:remote -- --host <ssh-host>` 同步工作区快照实机预演 (完整防线、诱饵隔离与远端预演设计见 [跨平台 CI 防线与远端真机预演](designs/cross-platform-ci-and-remote-precheck.md))。
+对应的防线均已落地: test 步骤改在隔离 HOME 下执行 (临时家目录经 `scripts/lib/tmp-root.ts` 的 `makeTmpRoot` 创建, 2026-09-30), 「本机常备而 CI 缺失」的环境态依赖不再被本地状态掩盖, 这类盲区本地预演即可抓住; `ci.yml` 的三路验证步骤全部经 `scripts/ci.ts` 单源调用 (`--verify` / `--verify-windows` / `--verify-macos`), `release.yml` 直接 `uses: ./.github/workflows/ci.yml` 复用, yaml 里不再出现字面命令路径或重复 job 定义; `release.yml` 有 `concurrency` 排队, 并发漂动的断言已改为取批次序最前触发条; 仓库外登记的核对已由发布链预检把守 (Release 的 `release` job 在获批后先跑 `npm-trust` 步), 失配当场点名, 细节见「发布」章; 跨平台静态防线 (`scripts/lint-cross-platform.ts` 13 项红线与 `scripts/lint-lockfile.ts`) 也已常驻 `verify` 与 `pre-push`, 单机模拟不了的 Windows / Linux 真机环境差异在推送前可按需通过 `bun run ci:remote -- --host <ssh-host>` 同步工作区快照实机预演 (完整防线、诱饵隔离与远端预演设计见 [跨平台 CI 防线与远端真机预演](designs/cross-platform-ci-and-remote-precheck.md))。
 
 推前自检因此有四条: 写测试与脚本时不要假设本机常备状态 (家目录、已有产物、PATH 上的工具), 这类假设会在隔离 HOME 的 test 步骤当场暴露; 闸门步骤的增删只动 `scripts/ci.ts` 一处, 不往 workflow yaml 里写字面命令; push 连发时以最后一个 run 为准, 时绿时红的用例按并发缺陷处理, 修断言而非重跑; 遇到改名、换 workflow 文件名、换 environment 名这类平台动作时, npm 侧登记不会自动跟改, 顺手跑一次 `bun scripts/npm-trust-guard.ts check` 对账, 失配就 `fix`。
 
@@ -113,5 +113,5 @@ OIDC 免密发布有一处仓库外依赖: npm 侧的 Trusted Publisher 登记�
 - [工程技术文档总索引](README.md)
 - [npm 发布与新包首发操作指南](releasing.md): 日常迭代发版、新包 `0.0.1-stage` 起步发布与排错手册
 - [设计文档索引](designs/README.md): 设计总纲与各分册
-- [跨平台 CI 防线与远端真机预演](designs/cross-platform-ci-and-remote-precheck.md): 12 条跨平台静态红线、单源 CI 三路分工、隔离 HOME 诱饵与 `ci:remote` 真机预演
+- [跨平台 CI 防线与远端真机预演](designs/cross-platform-ci-and-remote-precheck.md): 13 条跨平台静态红线、单源 CI 三路分工、隔离 HOME 诱饵与 `ci:remote` 真机预演
 - [架构决策记录](adrs/README.md): 仓级工程 ADR

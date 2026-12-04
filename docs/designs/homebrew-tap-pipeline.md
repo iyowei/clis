@@ -35,7 +35,7 @@ macOS 和 Linux 开发者平时装命令行工具, 最顺手的指令往往不�
 
 ### 顺手过一遍 `brew audit --strict` 的元数据清洗
 
-Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得很: 必须是纯 ASCII 英文, 长度不能超过 80 个字符, 不能以冠词 (`a` / `an` / `the`) 开头, 不能重复工具名本身, 末尾还不能带句号。偏偏仓库里好几个包的 `package.json` `description` 后面都附了一句中文简介。`HOMEBREW_TOOL_CATALOG` 为现有工具维护了人工润色好的英文简介、平台限定 (`macosOnly`)、安装后提示 (`caveats`) 与测试匹配串 (`testHelpMatch`); 哪怕以后新加了还没来得及登记进目录的 CLI, `sanitizeFormulaDesc` 也会自动剥离非 ASCII 字符、剔除首冠词与同名/标点前缀、在词边界截断到 80 字符以内并去掉句末标点, 保证自动生成的 `.rb` 公式天生合规。
+Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得很: 必须是纯 ASCII 英文, 长度不能超过 80 个字符, 不能以冠词 (`a` / `an` / `the`) 开头, 不能重复工具名本身, 末尾还不能带句号。偏偏仓库里好几个包的 `package.json` `description` 后面都附了一句中文简介。`HOMEBREW_TOOL_CATALOG` 经由 `buildHomebrewCatalog()` 从仓内单一元数据清单 [tools.manifest.json](../../tools.manifest.json) 的 `homebrew` 段自动派生 (详见 [工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md) 与 [ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)), 统一读取润色好的英文简介 (`homebrew.desc`)、平台限定 (`homebrew.macosOnly`, 缺省按 `platforms` 自动推导)、安装后提示 (`homebrew.caveats`) 与测试匹配串 (`homebrew.testHelpMatch`), 不再另养第二套手工元数据表; 哪怕以后新加了还没来得及登记进清单的 CLI, `sanitizeFormulaDesc` 也会自动剥离非 ASCII 字符、剔除首冠词与同名/标点前缀、在词边界截断到 80 字符以内并去掉句末标点, 保证自动生成的 `.rb` 公式天生合规。
 
 ## 3. 配方里怎么打包才能既离线又防工作目录污染
 
@@ -110,10 +110,11 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2026-12-03 | 初稿: 轻量 npm tarball + `depends_on "bun"` 方案、自动准入发现、隔离 `libexec` 垫片、npm CDN 缓存绕过屏障、Tap 同步工作流与 `@iyowei/cli-updater` 对接设计 |
 | 2026-12-03 | 加固 npm 传播屏障: 锁定已就绪元数据、元数据刚可见后缓冲 `5s` 防撞 `.tgz` 复制竞态、`.tgz` 重试附加 `_cb` 穿透边缘 404 负缓存并将默认超时放宽至 `420s`      |
+| 2026-12-04 | 同步 `HOMEBREW_TOOL_CATALOG` 由 `tools.manifest.json` 经 `buildHomebrewCatalog()` 单源派生                                                                 |
 
 ## 相关
 
-- 孪生分发专篇: [跨平台统一安装器](unified-installer.md)
-- 架构决策记录: [ADR 0029](../adrs/0029-unified-installer-and-homebrew-distribution.md)、[ADR 0009](../adrs/0009-npm-distribution-form.md)、[ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md)、[ADR 0027](../../packages/cli-updater/docs/adrs/0027-cli-updater-inline-isolated-engine.md)
+- 孪生分发与同步专篇: [跨平台统一安装器](unified-installer.md)、[工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)
+- 架构决策记录: [ADR 0029](../adrs/0029-unified-installer-and-homebrew-distribution.md)、[ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)、[ADR 0009](../adrs/0009-npm-distribution-form.md)、[ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md)、[ADR 0027](../../packages/cli-updater/docs/adrs/0027-cli-updater-inline-isolated-engine.md)
 - 治理与发布操作: [npm 发布与新包首发操作指南](../releasing.md)、[包分类与发布协议](package-classification.md)
 - 源码与测试守门: [scripts/homebrew-formula.ts](../../scripts/homebrew-formula.ts)、[scripts/lib/homebrew-formula-core.ts](../../scripts/lib/homebrew-formula-core.ts)、[scripts/lib/homebrew-npm-fetch.ts](../../scripts/lib/homebrew-npm-fetch.ts)、[.github/workflows/homebrew-tap.yml](../../.github/workflows/homebrew-tap.yml)、[scripts/homebrew-formula.test.ts](../../scripts/homebrew-formula.test.ts)
