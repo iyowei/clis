@@ -1,3 +1,16 @@
+# @iyowei/fan-cli [1.13.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.12.0...@iyowei/fan-cli@1.13.0) (2026-12-04)
+
+
+### Features
+
+* fan 与 fan-cli 支持原生双语透传并优化守护迁移 ([61b176b](https://github.com/iyowei/clis/commit/61b176b2367fa583ed4553c85135dabc61a224fa))
+* 引入 tools.manifest.json 单源工具清单与安装器同步 ([7c931be](https://github.com/iyowei/clis/commit/7c931be1c2d1b820c72c1f2c21dd95340dcc6e78))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.7.0
+
 # @iyowei/fan-cli [1.12.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.11.1...@iyowei/fan-cli@1.12.0) (2026-12-03)
 
 
