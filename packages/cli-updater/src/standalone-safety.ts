@@ -43,6 +43,9 @@ const POSIX_RESERVED_BIN_DIRS = new Set([
   '/usr/sbin',
   '/etc',
   '/var',
+  '/private',
+  '/private/etc',
+  '/private/var',
   '/system',
   '/library',
   '/applications',
@@ -102,6 +105,7 @@ export function isSafeStandaloneDataDir(dataDir: string): boolean {
   }
   if (
     POSIX_RESERVED_DATA_ROOTS.has(norm) ||
+    norm.startsWith('/system/') ||
     /^\/(?:users|home)\/[^/]+$/.test(norm)
   ) {
     return false;
@@ -175,7 +179,7 @@ export function isReservedSystemParentDir(dirPath: string): boolean {
   );
 }
 
-/** 核验物理 `realpath` 是否与用户家目录重合或直属其下 (阻断 macOS `/tmp`↔`/private/tmp` 同 inode 别名) */
+/** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (阻断 macOS `/tmp`↔`/private/tmp` 别名与连根删 `$HOME`) */
 export function isRealPathHomeOrDirectChild(
   configDir: string,
   homeDir?: string,
@@ -183,7 +187,11 @@ export function isRealPathHomeOrDirectChild(
   if (homeDir === undefined || homeDir.trim() === '') return false;
   const resolveReal = (p: string): string | null => {
     try {
-      return (realpathSync.native ?? realpathSync)(p);
+      const resolved = (realpathSync.native ?? realpathSync)(p);
+      if (resolved.startsWith('\\\\?\\UNC\\')) {
+        return `\\\\${resolved.slice(8)}`;
+      }
+      return resolved.startsWith('\\\\?\\') ? resolved.slice(4) : resolved;
     } catch {
       return null;
     }
@@ -195,7 +203,11 @@ export function isRealPathHomeOrDirectChild(
     p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
   const normCfg = norm(realCfg);
   const normHome = norm(realHome);
-  return normCfg === normHome || norm(dirname(realCfg)) === normHome;
+  return (
+    normCfg === normHome ||
+    norm(dirname(realCfg)) === normHome ||
+    normHome.startsWith(`${normCfg}/`)
+  );
 }
 
 /** 逐段校验给定路径列表及其祖先链不含符号链接 (严格绑定目标内核 platform, 绝不在 POSIX 切入 Win32 绕过 ./C: 软链) */

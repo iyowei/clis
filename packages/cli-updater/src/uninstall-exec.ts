@@ -19,11 +19,7 @@ import {
   type UpgradePlanExecutor,
   executeUpgradePlanAsync,
 } from './exec-async.ts';
-import {
-  type CommandSpec,
-  type SpawnLike,
-  executeUpgradePlan,
-} from './executor.ts';
+import { type CommandSpec, type SpawnLike } from './executor.ts';
 import { type UpdateSpinner } from './spinner.ts';
 import { assertSafeStandaloneCleanupOrigin } from './standalone-marker.ts';
 import {
@@ -394,15 +390,13 @@ export async function executeUninstallCommand(ctx: {
         ),
       ),
     );
-    const syncRes = executeUpgradePlan(plan, deps.env, deps.spawnFn);
-    result = {
-      status: syncRes.status,
-      signal: syncRes.signal,
-      error: syncRes.error,
-      capturedOutput: '',
-      truncated: false,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
+    // 统一走 executeUpgradePlanAsync 以保留 SIGINT/SIGTERM 转发、500ms 回滚收尾护盾与零临时目录泄漏
+    const asyncRunner = deps.execPlanAsync ?? executeUpgradePlanAsync;
+    result = await asyncRunner(plan, {
+      env: deps.env,
+      verbose: true,
+      spawnAsync: deps.spawnAsync,
+    });
   } else {
     spinner.start(
       t(locale, `正在通过 ${label} 卸载`, `Uninstalling via ${label}`),

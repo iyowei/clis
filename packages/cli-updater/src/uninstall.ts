@@ -32,7 +32,7 @@ import {
 } from './uninstall-exec.ts';
 import {
   collectUninstallHookInfo,
-  resolveToolConfigDir,
+  resolveToolConfigPreview,
 } from './uninstall-plan.ts';
 import { executeUninstallSteps } from './uninstall-runner.ts';
 import {
@@ -396,13 +396,13 @@ export async function runSelfUninstall(
     });
   }
 
-  const configDir = resolveToolConfigDir({
+  const { configDir, configExists } = resolveToolConfigPreview({
     toolName,
-    platform,
     homeDir: deps.homeDir,
     env,
+    platform,
+    pathExists: fsOps.pathExists,
   });
-  const configExists = configDir !== '' && fsOps.pathExists(configDir);
   const hookInfo = await collectUninstallHookInfo(options.hooks, {
     keptFlags: opts.keptFlags,
     keepConfig: opts.keepConfig,

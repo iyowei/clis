@@ -3,14 +3,26 @@
  */
 import { describe, expect, test } from 'bun:test';
 
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { resolveEnvHomeDir } from './source-link-ops.ts';
 import { parseStandaloneInstallMarker } from './standalone-marker.ts';
+import {
+  isRealPathHomeOrDirectChild,
+  isSafeStandaloneBinDir,
+  isSafeStandaloneDataDir,
+} from './standalone-safety.ts';
 import {
   createDefaultUninstallFsOps,
   executeStandaloneUninstall,
   removeToolConfigDir,
 } from './uninstall-exec.ts';
-import { isSafeRemovableConfigDir } from './uninstall-plan.ts';
+import {
+  isSafeRemovableConfigDir,
+  resolveToolConfigPreview,
+} from './uninstall-plan.ts';
 import { runSelfUninstall } from './uninstall.ts';
 
 describe('R6-B01: 独立脚本安装标记拓扑、设备路径与同步自卸载失败状态机', () => {
@@ -315,5 +327,38 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
         fsOps: symFs,
       }),
     ).toThrow(/mismatched/i);
+  });
+
+  test('R10-B01 / R10-B04 / NB-1: 阻断 configDir 为 $HOME 严格祖先、/System/* 与 /private/etc 保留根及 --dry-run 预览同步', () => {
+    expect(
+      isSafeRemovableConfigDir('/srv/codd', 'codd', '/srv/codd/alice'),
+    ).toBe(false);
+    expect(
+      isSafeRemovableConfigDir(
+        'C:\\work\\codd',
+        'codd',
+        'C:\\work\\codd\\alice',
+      ),
+    ).toBe(false);
+    const tmpBase = mkdtempSync(join(tmpdir(), 'cli-updater-r10-'));
+    try {
+      const cfgAncestor = join(tmpBase, 'codd');
+      const nestedHome = join(cfgAncestor, 'alice');
+      mkdirSync(nestedHome, { recursive: true });
+      expect(isRealPathHomeOrDirectChild(cfgAncestor, nestedHome)).toBe(true);
+    } finally {
+      rmSync(tmpBase, { recursive: true, force: true });
+    }
+    expect(isSafeStandaloneDataDir('/System/Volumes/Data')).toBe(false);
+    expect(isSafeStandaloneBinDir('/private/etc/codd')).toBe(false);
+    expect(isSafeStandaloneBinDir('/private/var/codd')).toBe(false);
+    const preview = resolveToolConfigPreview({
+      toolName: 'codd',
+      env: { HOME: '/srv/codd/alice', XDG_CONFIG_HOME: '/srv' },
+      platform: 'linux',
+      pathExists: () => true,
+    });
+    expect(preview.configDir).toBe('/srv/codd');
+    expect(preview.configExists).toBe(false);
   });
 });

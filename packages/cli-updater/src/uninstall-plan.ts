@@ -5,7 +5,12 @@
  */
 import { posix, win32 } from 'node:path';
 
-import { type Locale, resolveLangConfigPath, t } from '@iyowei/cli-i18n';
+import {
+  type Locale,
+  resolveLangConfigPath,
+  resolveSafeHomeDir,
+  t,
+} from '@iyowei/cli-i18n';
 
 import {
   type HomebrewOrigin,
@@ -27,6 +32,7 @@ import { type CommandSpec, type UpgradePlanOutcome } from './executor.ts';
 import { isValidPackageName } from './semver.ts';
 import {
   isAbsoluteAnyFlavor,
+  isRealPathHomeOrDirectChild,
   isReservedSystemParentDir,
   normalizeCanonicalPath,
 } from './standalone-safety.ts';
@@ -82,13 +88,40 @@ export function isSafeRemovableConfigDir(
   const lowerParent = parentDir.toLowerCase();
   if (homeDir !== undefined && homeDir.trim() !== '') {
     const normHome = normalizeCanonicalPath(homeDir.trim()).toLowerCase();
-    if (lowerNorm === normHome || lowerParent === normHome) {
+    if (
+      lowerNorm === normHome ||
+      lowerParent === normHome ||
+      normHome.startsWith(`${lowerNorm}/`)
+    ) {
       return false;
     }
   }
   if (isReservedSystemParentDir(parentDir)) return false;
   const base = slash >= 0 ? norm.slice(slash + 1) : '';
   return base.toLowerCase() === toolName.trim().toLowerCase();
+}
+
+/** 预览阶段解析并校验工具配置目录是否存在且通过全部卸载安全护栏 */
+export function resolveToolConfigPreview(options: {
+  toolName: string;
+  homeDir?: string;
+  env: Record<string, string | undefined>;
+  platform: NodeJS.Platform;
+  pathExists: (path: string) => boolean;
+}): { configDir: string; configExists: boolean } {
+  const configDir = resolveToolConfigDir(options);
+  if (configDir === '') return { configDir, configExists: false };
+  const previewHome =
+    resolveSafeHomeDir({
+      homedir: options.homeDir,
+      env: options.env,
+      platform: options.platform,
+    }) || undefined;
+  const configExists =
+    isSafeRemovableConfigDir(configDir, options.toolName, previewHome) &&
+    options.pathExists(configDir) &&
+    !isRealPathHomeOrDirectChild(configDir, previewHome);
+  return { configDir, configExists };
 }
 
 /** 构造面向人类展示与复制的全局包管理器卸载命令 */
