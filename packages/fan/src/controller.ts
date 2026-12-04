@@ -335,8 +335,13 @@ export function createFanController(
         requests.push({ kind: 'manual', fanIndex: fan.index, targetRpm });
       }
 
+      if (requests.length > 0) {
+        assertEnvStateStoreTrusted(stateStore, {
+          viaDaemonIpc: daemonIpc !== undefined,
+          locale,
+        });
+      }
       if (requests.length > 0 && daemonIpc !== undefined) {
-        assertEnvStateStoreTrusted(stateStore, { viaDaemonIpc: true, locale });
         try {
           const ipcResult = daemonIpc.mutate({
             requests,

@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -322,6 +323,72 @@ describe('R10-B03: 守护在线时 untrusted_env_path fail-closed', () => {
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // R12-B04: 离线 env 来源 FAN_STATE_PATH 经软链时绝不创建 .write-probe-*, 且离线 apply() 须在硬件写入前拒止
+    if (process.platform !== 'win32') {
+      const symTmp = mkdtempSync(join(tmpdir(), 'fan-r12-sym-'));
+      try {
+        const realDir = join(symTmp, 'real-dir');
+        const linkDir = join(symTmp, 'link-dir');
+        mkdirSync(realDir, { recursive: true });
+        symlinkSync(realDir, linkDir);
+        const symEnvStore = createMacOsFanStateStore({
+          env: { FAN_STATE_PATH: join(linkDir, 'state.json') },
+          platform: 'darwin',
+          geteuid: () => 501,
+          locale: 'en',
+        });
+        let hwWrites = 0;
+        const offlineFan = createFanController({
+          transport: {
+            readFans: () => fans,
+            applyWrites: () => {
+              hwWrites += 1;
+              return fans;
+            },
+            isMacsFanControlRunning: () => false,
+          },
+          stateStore: symEnvStore,
+          ensureDaemon: false,
+        });
+        expect(() => offlineFan.set({ speed: '50%' })).toThrow(/symlink/i);
+        expect(hwWrites).toBe(0);
+        expect(readdirSync(realDir)).toEqual([]);
+
+        const rootStatePath = join(symTmp, 'env-state.json');
+        writeFileSync(
+          rootStatePath,
+          JSON.stringify({
+            version: 1,
+            updatedAt: '2026-12-04T00:00:00.000Z',
+            fans: { '0': { mode: 'auto' } },
+          }),
+          'utf8',
+        );
+        const rootEnvStore = createMacOsFanStateStore({
+          env: { FAN_STATE_PATH: rootStatePath },
+          platform: 'darwin',
+          geteuid: () => 0,
+          locale: 'en',
+        });
+        const offlineApplyFan = createFanController({
+          transport: {
+            readFans: () => fans,
+            applyWrites: () => {
+              hwWrites += 1;
+              return fans;
+            },
+            isMacsFanControlRunning: () => false,
+          },
+          stateStore: rootEnvStore,
+          ensureDaemon: false,
+        });
+        expect(() => offlineApplyFan.apply()).toThrow(/FAN_STATE_PATH/);
+        expect(hwWrites).toBe(0);
+      } finally {
+        rmSync(symTmp, { recursive: true, force: true });
+      }
     }
   });
 });

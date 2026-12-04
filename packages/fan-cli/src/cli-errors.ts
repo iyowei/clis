@@ -225,7 +225,8 @@ export function localizeFanError(
     case 'PERMISSION_DENIED':
       return msg.startsWith('Administrator') ||
         msg.startsWith('Refused') ||
-        msg.startsWith('Daemon IPC')
+        msg.startsWith('Daemon IPC') ||
+        msg.startsWith('Permission denied')
         ? msg
         : 'Administrator privileges required (sudo authentication cancelled or denied)';
     case 'STATE_CORRUPT':

@@ -303,6 +303,27 @@ export function createMacOsFanStateStore(
   const writeTimeoutMs = deps.writeTimeoutMs ?? 30_000;
   const nonInteractive = deps.nonInteractive === true;
   const locale = deps.locale;
+  const verifyPathSafe = (allowRootFallback: boolean): void => {
+    try {
+      assertNoSymlinkPath(statePath, locale);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') {
+        if (!allowRootFallback) {
+          throw statePermErr(
+            statePath,
+            code,
+            `无权检查持久化状态路径: ${statePath}`,
+            `Permission denied inspecting persisted state path: ${statePath}`,
+            locale,
+            error,
+          );
+        }
+        return;
+      }
+      throw error;
+    }
+  };
 
   const store: FanStateStore = {
     path: statePath,
@@ -317,26 +338,8 @@ export function createMacOsFanStateStore(
       if (untrustedEnvOverride && isRoot) {
         throw untrustedEnvWriteError(statePath, locale);
       }
-      try {
-        assertNoSymlinkPath(statePath, locale);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'EACCES' || code === 'EPERM') {
-          if (isRoot || untrustedEnvOverride || platform !== 'darwin') {
-            throw statePermErr(
-              statePath,
-              code,
-              `无权检查持久化状态路径: ${statePath}`,
-              `Permission denied inspecting persisted state path: ${statePath}`,
-              locale,
-              error,
-            );
-          }
-          // 非 root 无法遍历 root 0700 父目录时, 交由后续 sudo fan-helper 以 root 身份执行 ensure_dir_secure 校验
-        } else {
-          throw error;
-        }
-      }
+      // 非 root 且非环境变量覆写时无法遍历 root 0700 父目录, 交由后续 sudo fan-helper 以 root 身份执行 ensure_dir_secure
+      verifyPathSafe(!isRoot && !untrustedEnvOverride && platform === 'darwin');
       const directWritable = canWriteDirectly(statePath, geteuid, existsFn);
       if (untrustedEnvOverride && !directWritable && platform === 'darwin') {
         throw untrustedEnvWriteError(statePath, locale);
@@ -444,10 +447,12 @@ export function createMacOsFanStateStore(
       statePath,
       statePath !== DEFAULT_FAN_STATE_PATH
         ? () => {
+            if (geteuid() === 0)
+              throw untrustedEnvWriteError(statePath, locale);
+            verifyPathSafe(false);
             if (
-              geteuid() === 0 ||
-              (platform === 'darwin' &&
-                !canWriteDirectly(statePath, geteuid, existsFn))
+              platform === 'darwin' &&
+              !canWriteDirectly(statePath, geteuid, existsFn)
             ) {
               throw untrustedEnvWriteError(statePath, locale);
             }

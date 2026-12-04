@@ -90,6 +90,14 @@ export function resolveInstalledFanBin(
     const candidate = join(dir, 'fan');
     if (isUsableFanBin(candidate)) return candidate;
   }
+  if (hint !== undefined && hint !== '' && isAbsolute(hint)) {
+    const cellarMatch = hint.match(
+      /^(.+)\/Cellar\/[^/]+\/[^/]+\/libexec\/bin\/fan\.mjs$/,
+    );
+    const brewBin =
+      cellarMatch !== null ? join(cellarMatch[1]!, 'bin', 'fan') : '';
+    if (brewBin !== '' && isUsableFanBin(brewBin)) return brewBin;
+  }
   return null;
 }
 
@@ -160,7 +168,8 @@ export function syncInstalledDaemonAfterUpdate(
     } else if (input.preferInProcess) {
       outcome = { ok: true, action: input.ensureInProcess().action };
     } else {
-      const entryHint = input.env.CLIS_ENTRY_ARGV1 ?? process.argv[1];
+      // 绝不盲信外层继承的 env.CLIS_ENTRY_ARGV1 执行二进制, 仅使用内核传入的 process.argv[1] 与安全 PATH
+      const entryHint = process.argv[1];
       const stdinIsTTY = input.stdinIsTTY ?? Boolean(process.stdin.isTTY);
       outcome = invokeFreshBinarySync(input.env, entryHint, {
         nonInteractive: input.jsonMode || !stdinIsTTY,
@@ -460,13 +469,9 @@ export function handlePersistSubcommand(ctx: {
     return 0;
   }
   let daemonStatus: PersistDaemonStatus;
-  if (action === 'install') {
-    daemonStatus = ctx.install();
-  } else if (action === 'uninstall') {
-    daemonStatus = ctx.uninstall();
-  } else {
-    daemonStatus = ctx.getStatus();
-  }
+  if (action === 'install') daemonStatus = ctx.install();
+  else if (action === 'uninstall') daemonStatus = ctx.uninstall();
+  else daemonStatus = ctx.getStatus();
   out(
     renderPersistStatus(daemonStatus, {
       color: stdoutColor,

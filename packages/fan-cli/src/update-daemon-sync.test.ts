@@ -226,6 +226,44 @@ describe('syncInstalledDaemonAfterUpdate 交互提权与 TTY 守卫', () => {
       expect(seenEnvs[1]?.FAN_ALLOW_INTERACTIVE_ELEVATION).toBeUndefined();
       expect(seenEnvs[2]?.FAN_ALLOW_INTERACTIVE_ELEVATION).toBeUndefined();
 
+      // R12-B10: 绝不采信外层环境变量 CLIS_ENTRY_ARGV1 执行任意同名 fan 可执行文件
+      const attackerDir = join(dir, 'attacker');
+      mkdirSync(attackerDir, { recursive: true });
+      const attackerBin = join(attackerDir, 'fan');
+      writeFileSync(attackerBin, '#!/bin/sh\necho PWNED\n');
+      const seenCmds: string[] = [];
+      const cmdSpy = ((cmd: string) => {
+        seenCmds.push(cmd);
+        return {
+          pid: 1,
+          output: ['', '{"action":"unchanged"}\n', ''],
+          stdout: '{"action":"unchanged"}\n',
+          stderr: '',
+          status: 0,
+          signal: null,
+        };
+      }) as never;
+      syncInstalledDaemonAfterUpdate({
+        exitCode: 0,
+        updateArgs: [],
+        jsonMode: false,
+        hostPlatform: 'darwin',
+        env: { PATH: dir, CLIS_ENTRY_ARGV1: attackerBin },
+        stdoutColor: false,
+        locale: 'en',
+        out: () => {},
+        getStatus: fakeInstalledStatus,
+        ensureInProcess: () => ({
+          status: fakeInstalledStatus(),
+          action: 'unchanged',
+        }),
+        preferInProcess: false,
+        spawnSyncFn: cmdSpy,
+        stdinIsTTY: true,
+      });
+      expect(seenCmds).toEqual([join(dir, 'fan')]);
+      expect(seenCmds).not.toContain(attackerBin);
+
       expect(
         shouldForceNonInteractive(
           {
