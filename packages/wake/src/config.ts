@@ -245,10 +245,12 @@ function normalizeTargetEntry(
   if (rawBin !== undefined) {
     const trimmed = rawBin.trim();
     if (trimmed !== '') {
+      const body = trimmed.startsWith('~/') ? trimmed.slice(2) : trimmed;
       if (
+        body === '' ||
         trimmed.startsWith('-') ||
         trimmed.includes('..') ||
-        !/^[a-zA-Z0-9._/@~-]+$/.test(trimmed)
+        !/^[a-zA-Z0-9._/@-]+$/.test(body)
       ) {
         throw invalidConfig(
           locale,

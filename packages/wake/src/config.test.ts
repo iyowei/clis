@@ -24,6 +24,7 @@ import {
   resolveTargetFromConfig,
   resolveWakeConfigPath,
   tryLoadWakeConfig,
+  validateWakeConfig,
 } from './config.ts';
 import { isWakeError } from './errors.ts';
 import { parseArpTableOutput } from './network.ts';
@@ -148,6 +149,30 @@ describe('wake 配置路径与校验加载', () => {
 
       const two = loadWakeConfig(realCfg).config;
       expect(() => resolveTargetFromConfig(two)).toThrow();
+    }
+  });
+
+  test('remoteWakeBin 校验与 relay-protocol 一致: 放行 ~/ 开头路径, 拒绝 ~user / 裸 ~/ / 中间 ~', () => {
+    const valid = validateWakeConfig({
+      version: 1,
+      targets: {
+        nas: {
+          macs: ['00:11:22:33:44:55'],
+          remoteWakeBin: '~/.bun/bin/wake',
+        },
+      },
+    });
+    expect(valid.targets.nas?.remoteWakeBin).toBe('~/.bun/bin/wake');
+
+    for (const bad of ['~root/wake', '~/', '/opt/~/wake', '-oEvil', '../x']) {
+      expect(() =>
+        validateWakeConfig({
+          version: 1,
+          targets: {
+            nas: { macs: ['00:11:22:33:44:55'], remoteWakeBin: bad },
+          },
+        }),
+      ).toThrow(/remoteWakeBin/);
     }
   });
 });
