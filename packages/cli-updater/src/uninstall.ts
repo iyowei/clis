@@ -261,6 +261,15 @@ function resolvePreUninstallLocale(options: SelfUninstallRunOptions): Locale {
     : initLocale;
 }
 
+function formatPackageMetaReadError(err: unknown, locale: Locale): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  return t(
+    locale,
+    `读取当前包信息失败: ${sanitize(msg)}`,
+    `Failed to read package metadata: ${sanitize(msg)}`,
+  );
+}
+
 /**
  * 统一 CLI 自卸载主入口 (供全仓 CLI 的 `<cli> uninstall` 子命令调用)。
  * 默认彻底清理 (CLI 本体 + 可选守护 + 工具 XDG 配置目录), 返回进程退出码 (0 / 1)。
@@ -310,9 +319,9 @@ export async function runSelfUninstall(
   try {
     meta = loadPackageMetaOrThrow(options, locale);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (jsonMode) return emitJsonErr('PACKAGE_META_ERROR', msg);
-    rawIo.err(ui.error(msg));
+    const errMsg = formatPackageMetaReadError(err, locale);
+    if (jsonMode) return emitJsonErr('PACKAGE_META_FAILED', errMsg);
+    rawIo.err(ui.error(errMsg));
     return 1;
   }
 

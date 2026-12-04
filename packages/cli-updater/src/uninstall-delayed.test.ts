@@ -216,3 +216,23 @@ describe('Windows 独立版卸载私有 runtime 延迟清理', () => {
     expect(payload.warnings).toEqual([]);
   });
 });
+
+describe('元数据缺失错误码对齐', () => {
+  test('缺少 meta 与 entryMetaUrl 时 uninstall --json 与 update 统一返回 PACKAGE_META_FAILED', async () => {
+    const errLines: string[] = [];
+    const code = await runSelfUninstall({
+      binName: 'sweep',
+      argv: ['--yes', '--json'],
+      locale: 'en',
+      io: { out: () => {}, err: (l) => errLines.push(l) },
+    });
+    expect(code).toBe(1);
+    const parsed = JSON.parse(errLines.join('\n')) as {
+      ok: boolean;
+      error: { code: string; message: string };
+    };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.error.code).toBe('PACKAGE_META_FAILED');
+    expect(parsed.error.message).toContain('Failed to read package metadata');
+  });
+});
