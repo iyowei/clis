@@ -90,6 +90,12 @@ export function formatFanErrorFromDetails(
           ? `Timed out ${d.elevate === true ? 'writing to' : 'reading from'} AppleSMC (${String(d.timeoutMs)}ms)`
           : 'Daemon SMC lock contention timed out',
       );
+    case 'daemon_suspended':
+      return loc(
+        locale,
+        '后台守护已因系统睡眠/合盖或安全温控暂停写入, 请待唤醒或降温后重试',
+        'Background daemon temporarily suspended fan writes (sleep/thermal protection); retry once awake or cooled',
+      );
     case 'smc_command_failed':
       return loc(
         locale,

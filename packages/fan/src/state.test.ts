@@ -429,6 +429,24 @@ describe('@iyowei/fan 特权路径环境变量防绕过', () => {
       if (process.platform === 'darwin') {
         expect(() => readPersistedState('/tmp')).toThrow(/符号链接/);
       }
+      // R9-B02: ensurePersistDaemon 遇到环境变量 FAN_STATE_PATH 须先于 onBeforeElevate 拒行
+      let prompted = false;
+      expect(() =>
+        ensurePersistDaemon({
+          platform: 'darwin',
+          helperBin: join(dir, 'fake-helper'),
+          exists: (p) => p === join(dir, 'fake-helper'),
+          env: { FAN_STATE_PATH: '/private/tmp/evil-fan/state.json' },
+          geteuid: () => 501,
+          onBeforeElevate: () => {
+            prompted = true;
+          },
+          spawnSyncFn: () => {
+            throw new Error('must not spawn sudo');
+          },
+        }),
+      ).toThrow(/FAN_STATE_PATH/);
+      expect(prompted).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

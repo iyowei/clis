@@ -455,6 +455,8 @@ export function ensurePersistDaemon(
     currentPlist !== null ||
     hasLegacyPy ||
     currentStatus.installed;
+  // 先校验特权路径来源合法性再通知调用方即将提权, 防止 untrusted_env_path 拒行前误触发提权提示
+  assertTrustedPrivilegedPaths(paths);
   if (opts.onBeforeElevate !== undefined && paths.geteuid() !== 0) {
     const drifted =
       currentBinSha !== expectedBinSha || currentPlist !== expectedPlist;

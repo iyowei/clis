@@ -51,10 +51,7 @@ function isEpipeError(error: unknown): boolean {
 function armSigintTeardownShield(ms = 500): void {
   const shield = (): void => {};
   process.on('SIGINT', shield);
-  const timer = setTimeout(() => {
-    process.off('SIGINT', shield);
-  }, ms);
-  timer.unref?.();
+  setTimeout(() => process.off('SIGINT', shield), ms).unref?.();
 }
 
 export async function runWatchLoop(options: {
@@ -122,7 +119,10 @@ export async function runWatchLoop(options: {
       try {
         report = controller.status({ fanIndex });
       } catch (error) {
-        if (isInterruptedPoll(error, stopped)) break;
+        if (isInterruptedPoll(error, stopped)) {
+          stoppedBySigint = true;
+          break;
+        }
         throw error;
       }
       try {
@@ -417,7 +417,10 @@ export async function renderWithLiveSettle(options: {
       try {
         latest = controller.status({ fanIndex });
       } catch (error) {
-        if (isInterruptedPoll(error, interrupted)) break;
+        if (isInterruptedPoll(error, interrupted)) {
+          interrupted = true;
+          break;
+        }
         throw error;
       }
       current = {

@@ -15,7 +15,7 @@ import { createMacOsDaemonIpc, isIpcUnavailableError } from './ipc.ts';
 import { type FanLocale, loc } from './locale.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
 import { parseSpeedSpec, resolveTargetRpm } from './speed.ts';
-import { createMacOsFanStateStore } from './state.ts';
+import { createMacOsFanStateStore, isEnvSourcedStateStore } from './state.ts';
 import type {
   FanController,
   FanControllerOptions,
@@ -53,7 +53,10 @@ function resolveControllerDeps(options: FanControllerOptions): MutationDeps {
     } else if (isRealDarwinDefault) {
       ensureDaemon = () =>
         ensurePersistDaemon({
-          ...(stateStore !== undefined ? { statePath: stateStore.path } : {}),
+          // 仅透传调用方显式构造的 stateStore.path; 源自 FAN_STATE_PATH 环境变量的 store 绝不覆写为显式参数, 交由 daemon.ts 触发 untrusted_env_path 拒止
+          ...(stateStore !== undefined && !isEnvSourcedStateStore(stateStore)
+            ? { statePath: stateStore.path }
+            : {}),
           platform: hostPlatform,
           locale,
         });

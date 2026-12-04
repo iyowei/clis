@@ -292,6 +292,11 @@ export interface MacOsStateStoreDeps {
   locale?: FanLocale;
 }
 
+const ENV_SOURCED_STATE_STORES = new WeakSet<FanStateStore>();
+/** 判断状态存储是否源自 `FAN_STATE_PATH` 环境变量 */
+export const isEnvSourcedStateStore = (store: FanStateStore): boolean =>
+  ENV_SOURCED_STATE_STORES.has(store);
+
 /** 创建默认 macOS 状态存储 (读免提权; 写目录受 root 保护时自动经 `/usr/bin/sudo` 调用原生助手原子落盘) */
 export function createMacOsFanStateStore(
   deps: MacOsStateStoreDeps = {},
@@ -319,7 +324,7 @@ export function createMacOsFanStateStore(
   const nonInteractive = deps.nonInteractive === true;
   const locale = deps.locale;
 
-  return {
+  const store: FanStateStore = {
     path: statePath,
     read(): FanPersistedState | null {
       return readPersistedState(statePath, locale);
@@ -466,4 +471,6 @@ export function createMacOsFanStateStore(
       }
     },
   };
+  if (statePathFromEnv) ENV_SOURCED_STATE_STORES.add(store);
+  return store;
 }

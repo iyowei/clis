@@ -36,6 +36,7 @@ export interface FanErrorDetails {
     | 'ipc_untrusted'
     | 'ipc_unauthorized'
     | 'daemon_failed'
+    | 'daemon_suspended'
     | 'daemon_sync_failed'
     | 'state_corrupt';
   platform?: string;
