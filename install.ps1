@@ -1173,7 +1173,82 @@ function Invoke-ClisInstall {
   $AppDir = Join-Path $AppsDir $spec.BinName
   $BinPath = Join-Path $BinDir "$($spec.BinName).cmd"
 
+  $assertNoAncestorReparse = {
+    param([string]$TargetPath)
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
+    $cur = [System.IO.Path]::GetFullPath($TargetPath)
+    while ($cur) {
+      if (Test-Path -LiteralPath $cur) {
+        try {
+          $ci = Get-Item -LiteralPath $cur -Force -ErrorAction Stop
+        } catch {
+          if (-not (Test-Path -LiteralPath $cur)) { break }
+          Fail-Install "无法核验卸载路径属性 (fail-closed): $cur ($($_.Exception.Message))"
+        }
+        if ($null -ne $ci -and ($ci.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+          Fail-Install "拒绝经由符号链接或联接点执行卸载清理: $cur"
+        }
+      }
+      $parent = Split-Path -Path $cur -Parent
+      if (-not $parent -or $parent -eq $cur) { break }
+      $cur = $parent
+    }
+  }
+  $removeDirSafeNoReparse = {
+    param([string]$DirPath)
+    if (-not (Test-Path -LiteralPath $DirPath -PathType Container)) { return $false }
+    try {
+      $di = Get-Item -LiteralPath $DirPath -Force -ErrorAction Stop
+    } catch {
+      Fail-Install "无法核验待删目录属性 (fail-closed): $DirPath ($($_.Exception.Message))"
+    }
+    if ($null -ne $di -and ($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+      Fail-Install "拒绝递归删除符号链接或联接点目录: $DirPath"
+    }
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $queue.Enqueue($DirPath)
+    while ($queue.Count -gt 0) {
+      $node = $queue.Dequeue()
+      try {
+        $children = @(Get-ChildItem -LiteralPath $node -Force -ErrorAction Stop)
+      } catch {
+        Fail-Install "无法安全遍历待删目录 (fail-closed): $node ($($_.Exception.Message))"
+      }
+      foreach ($entry in $children) {
+        if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+          Fail-Install "拒绝递归删除含嵌套符号链接或联接点的目录: $($entry.FullName)"
+        }
+        if ($entry.PSIsContainer) {
+          $queue.Enqueue($entry.FullName)
+        }
+      }
+    }
+    Remove-Item -LiteralPath $DirPath -Recurse -Force -ErrorAction Stop
+    return $true
+  }
+  $assertSafeUninstallRoot = {
+    param([string]$DirPath, [bool]$IsDataRoot)
+    if ([string]::IsNullOrWhiteSpace($DirPath)) {
+      Fail-Install '卸载目标目录不能为空'
+    }
+    $norm = ([System.IO.Path]::GetFullPath($DirPath)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
+    $pattern = if ($IsDataRoot) {
+      '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users(?:/[^/]+)?$|/[^/]*~\d+(?:/|$)))'
+    } else {
+      '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/[^/]*~\d+(?:/|$)))'
+    }
+    if ($norm -match $pattern) {
+      Fail-Install "拒绝在系统保留目录、短名根或 UNC 路径执行卸载清理: $DirPath"
+    }
+  }
+
   if ($Uninstall) {
+    & $assertSafeUninstallRoot $DataDir $true
+    & $assertSafeUninstallRoot $BinDir $false
+    foreach ($guardTarget in @($DataDir, $AppsDir, $AppDir, $RuntimeDir, $BinDir, $BinPath)) {
+      & $assertNoAncestorReparse $guardTarget
+    }
+
     $markerFile = Join-Path $AppDir '.clis-install.json'
     $delegatedDone = $false
     if ((Test-Path -LiteralPath $BinPath -PathType Leaf) -and (Test-Path -LiteralPath $markerFile -PathType Leaf)) {
@@ -1183,25 +1258,33 @@ function Invoke-ClisInstall {
       if ((Test-Path -LiteralPath $entryScript -PathType Leaf) -and $unRt.ActiveRuntime) {
         # 直调运行时跑 uninstall 入口, 避免 cmd.exe 壳在 .cmd 自删后重读批处理触发「找不到文件」误返退出码 1;
         # Bun 路径一律强制传入隔离 bunfig + --no-env-file, 即使旧安装缺失 bin/bunfig.toml 也绝不加载 cwd/bunfig.toml
-        if ($unRt.ActiveKind -like '*-bun') {
-          $useBunfig = $bunfigFile
-          $tempBunfig = ''
-          if (-not (Test-Path -LiteralPath $useBunfig -PathType Leaf)) {
-            $tempBunfig = Join-Path ([System.IO.Path]::GetTempPath()) ("clis-clean-bunfig-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.toml')
-            Write-Utf8NoBom -Path $tempBunfig -Text "env = false`npreload = []`n"
-            $useBunfig = $tempBunfig
-          }
-          $env:CLIS_BUN_ISOLATED = '1'
-          try {
-            & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript uninstall --yes
-          } finally {
-            Remove-Item -Path 'Env:CLIS_BUN_ISOLATED' -ErrorAction SilentlyContinue
-            if ($tempBunfig) {
-              Remove-Item -LiteralPath $tempBunfig -Force -ErrorAction SilentlyContinue
+        $savedEntryArgv1 = $env:CLIS_ENTRY_ARGV1
+        Remove-Item -Path 'Env:CLIS_ENTRY_ARGV1' -ErrorAction SilentlyContinue
+        try {
+          if ($unRt.ActiveKind -like '*-bun') {
+            $useBunfig = $bunfigFile
+            $tempBunfig = ''
+            if (-not (Test-Path -LiteralPath $useBunfig -PathType Leaf)) {
+              $tempBunfig = Join-Path ([System.IO.Path]::GetTempPath()) ("clis-clean-bunfig-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.toml')
+              Write-Utf8NoBom -Path $tempBunfig -Text "env = false`npreload = []`n"
+              $useBunfig = $tempBunfig
             }
+            $env:CLIS_BUN_ISOLATED = '1'
+            try {
+              & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript uninstall --yes
+            } finally {
+              Remove-Item -Path 'Env:CLIS_BUN_ISOLATED' -ErrorAction SilentlyContinue
+              if ($tempBunfig) {
+                Remove-Item -LiteralPath $tempBunfig -Force -ErrorAction SilentlyContinue
+              }
+            }
+          } else {
+            & $unRt.ActiveRuntime $entryScript uninstall --yes
           }
-        } else {
-          & $unRt.ActiveRuntime $entryScript uninstall --yes
+        } finally {
+          if ($null -ne $savedEntryArgv1) {
+            $env:CLIS_ENTRY_ARGV1 = $savedEntryArgv1
+          }
         }
       } else {
         & $BinPath uninstall --yes
@@ -1209,57 +1292,15 @@ function Invoke-ClisInstall {
       if ($LASTEXITCODE -eq 0 -and (-not (Test-Path -LiteralPath $AppDir)) -and (-not (Test-Path -LiteralPath $BinPath))) {
         $delegatedDone = $true
       } else {
-        [Console]::Error.WriteLine("警告: 委托执行 $($spec.BinName) uninstall --yes 未完成清理, 回退为直接清理安装文件。")
+        if ($script:IsEn) {
+          [Console]::Error.WriteLine("Warning: delegated '$($spec.BinName) uninstall --yes' did not finish cleanup; falling back to direct file removal.")
+        } else {
+          [Console]::Error.WriteLine("警告: 委托执行 $($spec.BinName) uninstall --yes 未完成清理, 回退为直接清理安装文件。")
+        }
       }
     }
     if ($delegatedDone) {
       exit 0
-    }
-    $assertNoAncestorReparse = {
-      param([string]$TargetPath)
-      if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
-      $cur = [System.IO.Path]::GetFullPath($TargetPath)
-      while ($cur) {
-        if (Test-Path -LiteralPath $cur) {
-          $ci = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
-          if ($null -ne $ci -and ($ci.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-            Fail-Install "拒绝经由符号链接或联接点执行卸载清理: $cur"
-          }
-        }
-        $parent = Split-Path -Path $cur -Parent
-        if (-not $parent -or $parent -eq $cur) { break }
-        $cur = $parent
-      }
-    }
-    $removeDirSafeNoReparse = {
-      param([string]$DirPath)
-      if (-not (Test-Path -LiteralPath $DirPath -PathType Container)) { return $false }
-      $di = Get-Item -LiteralPath $DirPath -Force -ErrorAction SilentlyContinue
-      if ($null -ne $di -and ($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-        Fail-Install "拒绝递归删除符号链接或联接点目录: $DirPath"
-      }
-      $queue = New-Object 'System.Collections.Generic.Queue[string]'
-      $queue.Enqueue($DirPath)
-      while ($queue.Count -gt 0) {
-        $node = $queue.Dequeue()
-        foreach ($entry in @(Get-ChildItem -LiteralPath $node -Force -ErrorAction SilentlyContinue)) {
-          if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-            Fail-Install "拒绝递归删除含嵌套符号链接或联接点的目录: $($entry.FullName)"
-          }
-          if ($entry.PSIsContainer) {
-            $queue.Enqueue($entry.FullName)
-          }
-        }
-      }
-      Remove-Item -LiteralPath $DirPath -Recurse -Force -ErrorAction Stop
-      return $true
-    }
-    $normDataGuard = ([System.IO.Path]::GetFullPath($DataDir)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
-    if ($normDataGuard -match '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users/?$))') {
-      Fail-Install "拒绝在系统保留目录执行卸载清理: $DataDir"
-    }
-    foreach ($guardTarget in @($DataDir, $AppsDir, $AppDir, $RuntimeDir, $BinPath)) {
-      & $assertNoAncestorReparse $guardTarget
     }
 
     $removed = $false
@@ -1523,7 +1564,7 @@ function Invoke-ClisInstall {
       Fail-Install "切换安装目录失败 ($AppDir): $($_.Exception.Message)"
     }
     if (Test-Path -LiteralPath $backupDir) {
-      Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+      try { [void](& $removeDirSafeNoReparse $backupDir) } catch {}
     }
 
     Write-WindowsCmdShim -BinDir $BinDir -BinPath $BinPath -AppDir $AppDir -RuntimeDir $RuntimeDir -EntryFile $spec.EntryFile -BinName $spec.BinName -PinnedRuntime $rt.ActiveRuntime -PinnedKind $rt.ActiveKind

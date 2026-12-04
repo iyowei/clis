@@ -1432,7 +1432,79 @@ EOF
   mv -f "$_shim_tmp" "$BIN_PATH"
 }
 
+assert_no_symlink_ancestors() {
+  _target=$(printf '%s' "$1" | sed 's:/*$::')
+  [ -z "$_target" ] && _target="/"
+  _is_darwin=0
+  [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] && _is_darwin=1
+  _cur=""
+  _rest="${_target#/}"
+  _old_ifs="$IFS"
+  _had_noglob=0
+  case "$-" in *f*) _had_noglob=1 ;; esac
+  set -f
+  IFS='/'
+  for _seg in $_rest; do
+    [ -z "$_seg" ] && continue
+    _cur="$_cur/$_seg"
+    if [ "$_cur" != "$_target" ] && [ "$_is_darwin" -eq 1 ]; then
+      case "$_cur" in
+        /var|/tmp|/etc) continue ;;
+      esac
+    fi
+    if [ -L "$_cur" ]; then
+      IFS="$_old_ifs"
+      [ "$_had_noglob" -eq 0 ] && set +f
+      die "拒绝经由符号链接执行卸载清理: $_cur"
+    fi
+  done
+  IFS="$_old_ifs"
+  [ "$_had_noglob" -eq 0 ] && set +f
+}
+
+assert_safe_uninstall_paths() {
+  for _chk in "$DATA_DIR" "$BIN_DIR"; do
+    case "$_chk" in
+      /*) ;;
+      *) die "卸载目标必须为绝对路径: $_chk" ;;
+    esac
+    case "/$_chk/" in
+      */../*) die "卸载目标禁止包含 .. 路径穿越段: $_chk" ;;
+    esac
+  done
+  _norm_data=$(printf '%s' "$DATA_DIR" | sed 's:/*$::')
+  [ -z "$_norm_data" ] && _norm_data="/"
+  _norm_bin=$(printf '%s' "$BIN_DIR" | sed 's:/*$::')
+  [ -z "$_norm_bin" ] && _norm_bin="/"
+  _norm_home=$(printf '%s' "${HOME:-}" | sed 's:/*$::')
+  case "$_norm_data" in
+    /|/usr|/bin|/sbin|/etc|/var|/opt|/tmp|/private|/private/tmp|/private/var|/System|/Library|/Applications|/Users|/home|/root)
+      die "拒绝在系统保留目录执行卸载清理: $DATA_DIR"
+      ;;
+    /Users/*|/home/*)
+      _sub="${_norm_data#/Users/}"
+      _sub="${_sub#/home/}"
+      case "$_sub" in
+        */*) ;;
+        *) die "拒绝以用户家目录本体作为卸载清理目录: $DATA_DIR" ;;
+      esac
+      ;;
+  esac
+  if [ -n "$_norm_home" ] && [ "$_norm_data" = "$_norm_home" ]; then
+    die "拒绝以用户家目录本体作为卸载清理目录: $DATA_DIR"
+  fi
+  case "$_norm_bin" in
+    /|/bin|/sbin|/usr|/usr/bin|/usr/sbin|/etc|/var|/System|/Library|/Applications|/System/*)
+      die "拒绝在系统保留目录执行命令入口清理: $BIN_DIR"
+      ;;
+  esac
+  for _anc in "$DATA_DIR" "$APPS_DIR" "$APP_DIR" "$RUNTIME_DIR" "$BIN_DIR" "$BIN_PATH"; do
+    assert_no_symlink_ancestors "$_anc"
+  done
+}
+
 perform_uninstall() {
+  assert_safe_uninstall_paths
   # 优先委托已安装 CLI 自带的 `<cli> uninstall --yes`, 确保同步清理守护进程 (如 fan LaunchDaemon) 与 ~/.config/<tool>
   if [ -x "$BIN_PATH" ] && [ -f "$APP_DIR/.clis-install.json" ]; then
     if "$BIN_PATH" uninstall --yes && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
@@ -1461,7 +1533,7 @@ perform_uninstall() {
   fi
 
   # 仅当隔离区无其余 CLI 工具时同步回收共享私有 Bun 运行时 (忽略 .DS_Store / .staging-* 等点文件)
-  if [ -d "$APPS_DIR" ]; then
+  if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then
     _remaining=$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | head -n 1 || true)
     if [ -z "$_remaining" ]; then
       rm -rf "$APPS_DIR" 2>/dev/null || true
