@@ -886,6 +886,18 @@ static int run_hardening_guards(const char *work_dir) {
   CHECK(cmd_ipc_client(deep_sock, "{\"v\":1,\"op\":\"ping\"}", 500.0, false) == 0,
         "ancestor symlink ipc returns structured error");
 
+  /* 3b) FIFO state path must fail immediately via O_NONBLOCK without hanging */
+  char fifo_state[4096];
+  snprintf(fifo_state, sizeof(fifo_state), "%s/state.fifo", work_dir);
+  CHECK(mkfifo(fifo_state, 0600) == 0, "create state fifo");
+  ecode[0] = '\0';
+  emsg[0] = '\0';
+  CHECK(
+      !read_and_validate_state(fifo_state, &pst, &exists, ecode, sizeof(ecode), emsg, sizeof(emsg)),
+      "reject fifo state without blocking");
+  CHECK(strcmp(ecode, "STATE_CORRUPT") == 0, "fifo state code STATE_CORRUPT");
+  unlink(fifo_state);
+
   /* 4) cmd_install_daemon rollback preserves fan-daemon.py & prior files on launchctl failure */
   char sup_dir[4096], helper_dst[4096], plist_dst[4096], legacy_py[4096], bad_lc[4096], ok_lc[4096];
   snprintf(sup_dir, sizeof(sup_dir), "%s/sup", work_dir);

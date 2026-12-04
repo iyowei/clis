@@ -65,7 +65,7 @@ import {
 export interface PersistDaemonOps {
   getStatus: () => PersistDaemonStatus;
   install: () => PersistDaemonStatus;
-  uninstall: (purgeState?: boolean) => PersistDaemonStatus;
+  uninstall: (purgeState?: boolean, locale?: Locale) => PersistDaemonStatus;
   ensure?: () => PersistDaemonSyncResult;
 }
 
@@ -386,12 +386,12 @@ export async function runCli(
   const persistOps: PersistDaemonOps = deps.persistOps ?? {
     getStatus: () => getPersistDaemonStatus(daemonPaths),
     install: () => installPersistDaemon(daemonPaths),
-    uninstall: (purgeState) =>
-      uninstallPersistDaemon(
-        purgeState === true
-          ? { ...daemonPaths, purgeState: true }
-          : daemonPaths,
-      ),
+    uninstall: (purgeState, overrideLocale) =>
+      uninstallPersistDaemon({
+        ...daemonPaths,
+        ...(overrideLocale !== undefined ? { locale: overrideLocale } : {}),
+        ...(purgeState === true ? { purgeState: true } : {}),
+      }),
     ensure: () => ensurePersistDaemon(daemonPaths),
   };
 
@@ -445,7 +445,8 @@ export async function runCli(
         err,
         runSelfUninstallFn: deps.runSelfUninstallFn,
         getStatus: () => persistOps.getStatus(),
-        uninstallDaemon: (purgeState) => persistOps.uninstall(purgeState),
+        uninstallDaemon: (purgeState, overrideLocale) =>
+          persistOps.uninstall(purgeState, overrideLocale),
       });
     }
 

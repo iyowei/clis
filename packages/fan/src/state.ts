@@ -90,11 +90,12 @@ export function readPersistedState(
   statePath: string,
   locale?: FanLocale,
 ): FanPersistedState | null {
-  assertNoSymlinkPath(statePath, locale);
   let st;
   try {
+    assertNoSymlinkPath(statePath, locale);
     st = lstatSync(statePath);
   } catch (error) {
+    if (error instanceof FanError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return null;
     if (code === 'EACCES' || code === 'EPERM') {

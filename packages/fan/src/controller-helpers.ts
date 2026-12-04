@@ -28,6 +28,22 @@ export interface MutationDeps {
   locale?: FanLocale;
 }
 
+function invalidFanIndexError(
+  fanIndex: number,
+  maxIdx: number,
+  locale?: FanLocale,
+): FanError {
+  return new FanError(
+    'INVALID_FAN_INDEX',
+    loc(
+      locale,
+      `无效的风扇编号 ${String(fanIndex)} (可用范围: 0..${String(maxIdx)})`,
+      `Invalid fan index ${String(fanIndex)} (available: 0..${String(maxIdx)})`,
+    ),
+    { details: { reason: 'invalid_fan_index', fanIndex, maxIndex: maxIdx } },
+  );
+}
+
 export function selectTargets(
   fans: readonly FanInfo[],
   fanIndex: number | undefined,
@@ -44,20 +60,9 @@ export function selectTargets(
       { details: { reason: 'no_fans' } },
     );
   }
-  if (fanIndex === undefined) {
-    return [...fans];
-  }
+  if (fanIndex === undefined) return [...fans];
   if (!Number.isInteger(fanIndex) || fanIndex < 0 || fanIndex >= fans.length) {
-    const maxIdx = fans.length - 1;
-    throw new FanError(
-      'INVALID_FAN_INDEX',
-      loc(
-        locale,
-        `无效的风扇编号 ${String(fanIndex)} (可用范围: 0..${String(maxIdx)})`,
-        `Invalid fan index ${String(fanIndex)} (available: 0..${String(maxIdx)})`,
-      ),
-      { details: { reason: 'invalid_fan_index', fanIndex, maxIndex: maxIdx } },
-    );
+    throw invalidFanIndexError(fanIndex, fans.length - 1, locale);
   }
   const target = fans.find((fan) => fan.index === fanIndex);
   if (target === undefined) {
@@ -82,16 +87,7 @@ export function filterFans(
   if (fanIndex === undefined) return [...fans];
   const found = fans.filter((fan) => fan.index === fanIndex);
   if (found.length === 0) {
-    const maxIdx = fans.length - 1;
-    throw new FanError(
-      'INVALID_FAN_INDEX',
-      loc(
-        locale,
-        `无效的风扇编号 ${String(fanIndex)} (可用范围: 0..${String(maxIdx)})`,
-        `Invalid fan index ${String(fanIndex)} (available: 0..${String(maxIdx)})`,
-      ),
-      { details: { reason: 'invalid_fan_index', fanIndex, maxIndex: maxIdx } },
-    );
+    throw invalidFanIndexError(fanIndex, fans.length - 1, locale);
   }
   return found;
 }
@@ -331,7 +327,6 @@ export function executeMutation(
 ): FanStatusReport {
   const { transport, stateStore, ensureDaemon, daemonIpc, locale } = deps;
   const shouldPersist = input.persist !== false && stateStore !== undefined;
-  const existingState = shouldPersist ? stateStore.read() : null;
   const warnings = [...(input.extraWarnings ?? [])];
 
   let preSyncedDaemonAction: PersistDaemonAction | undefined;
@@ -339,7 +334,7 @@ export function executeMutation(
   let preSyncError: unknown;
   if (daemonIpc !== undefined) {
     const inspected = shouldPersist
-      ? { persisted: existingState }
+      ? { persisted: null }
       : inspectPersisted(stateStore);
     if (!shouldPersist && inspected.warning !== undefined) {
       warnings.push(inspected.warning);
@@ -392,8 +387,16 @@ export function executeMutation(
     }
   }
 
-  const updated = transport.applyWrites(input.requests);
+  let existingState: FanPersistedState | null = null;
+  if (shouldPersist) {
+    try {
+      existingState = stateStore.read();
+    } catch (error) {
+      if (!isFanError(error) || error.code !== 'PERMISSION_DENIED') throw error;
+    }
+  }
 
+  const updated = transport.applyWrites(input.requests);
   let persisted: FanPersistedState | null;
   let didPersist = false;
   if (shouldPersist) {
@@ -428,13 +431,8 @@ export function executeMutation(
   const daemonAction = preSyncedDaemonAction ?? postSync?.action;
   const daemonMigratedFromLegacy =
     preSyncedMigrated ?? postSync?.migratedFromLegacy;
-  let finalFans = updated;
-  if (
-    preSyncedDaemonAction === undefined &&
-    (daemonAction === 'installed' || daemonAction === 'updated')
-  ) {
-    const postDaemonFans = transport.readFans();
-    const drifted = input.requests.some((req) => {
+  const driftedCheck = (postDaemonFans: readonly FanInfo[]): boolean =>
+    input.requests.some((req) => {
       const fan = postDaemonFans.find((item) => item.index === req.fanIndex);
       if (fan === undefined) return false;
       if (req.kind === 'auto') return fan.mode !== 'auto';
@@ -451,7 +449,13 @@ export function executeMutation(
         fan.mode !== 'manual' || Math.abs(fan.targetRpm - req.targetRpm) >= 5
       );
     });
-    finalFans = drifted
+  let finalFans = updated;
+  if (
+    preSyncedDaemonAction === undefined &&
+    (daemonAction === 'installed' || daemonAction === 'updated')
+  ) {
+    const postDaemonFans = transport.readFans();
+    finalFans = driftedCheck(postDaemonFans)
       ? transport.applyWrites(input.requests)
       : postDaemonFans;
   }

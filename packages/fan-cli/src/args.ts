@@ -129,6 +129,20 @@ function parseEarlyPassthrough(
       j += 1;
       continue;
     }
+    if (!afterDashDash && (tok === '--lang' || tok.startsWith('--lang='))) {
+      const langTok = consumeLangOption(rest, j, locale);
+      if (langTok.matched) {
+        if (!langTok.ok) return { ok: false, message: langTok.message };
+        if ('missing' in langTok) {
+          forwarded.push(tok);
+          j += 1;
+          continue;
+        }
+        lang = langTok.value;
+        j = langTok.nextIndex;
+        continue;
+      }
+    }
     if (!afterDashDash && tok === '--json') {
       json = true;
       j += 1;
@@ -137,11 +151,12 @@ function parseEarlyPassthrough(
     forwarded.push(tok);
     j += 1;
   }
+  const effLocale: Locale = lang === 'en' || lang === 'zh' ? lang : locale;
   if (version && forwarded.length > 0) {
     return {
       ok: false,
       message: t(
-        locale,
+        effLocale,
         `多余的参数: ${forwarded[0]} (用 fan --help 查看用法)`,
         `Unexpected argument: ${forwarded[0]} (run 'fan --help' for usage)`,
       ),
@@ -164,31 +179,17 @@ function parseEarlyPassthrough(
     forwarded.unshift('--lang', lang);
   }
 
-  if (head === 'update') {
+  if (head === 'update' || head === 'uninstall') {
+    const key = head === 'update' ? 'updateArgs' : 'uninstallArgs';
     return {
       ok: true,
       options: {
-        command: 'update',
+        command: head,
         fixed: false,
         once: false,
         json,
         ...(lang !== undefined ? { lang } : {}),
-        updateArgs: forwarded,
-        help: false,
-        version,
-      },
-    };
-  }
-  if (head === 'uninstall') {
-    return {
-      ok: true,
-      options: {
-        command: 'uninstall',
-        fixed: false,
-        once: false,
-        json,
-        ...(lang !== undefined ? { lang } : {}),
-        uninstallArgs: forwarded,
+        [key]: forwarded,
         help: false,
         version,
       },

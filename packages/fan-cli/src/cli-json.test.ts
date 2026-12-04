@@ -274,3 +274,50 @@ describe('runCli JSON 错误与 --lang en 全量本地化', () => {
     expect(fanMissingWithZh.err).toContain('fan set --help');
   });
 });
+
+describe('R4-B08 后置 --lang en 守护链路零中文回归', () => {
+  test('中文 OS 下 fan update --lang en --json 守护同步告警零中文泄漏', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'fan-cli-r4-'));
+    tempHomes.push(home);
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(['update', '--lang', 'en', '--json'], {
+      platform: 'darwin',
+      env: { CLIS_TEST_OS_LOCALE: 'zh-CN' },
+      homedir: home,
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      runSelfUpdateFn: async ({ io }) => {
+        io?.out(JSON.stringify({ ok: true, updated: true }));
+        return 0;
+      },
+      persistOps: {
+        getStatus: () => ({
+          installed: true,
+          running: true,
+          label: 'com.iyowei.fan',
+          plistPath: '/tmp/a.plist',
+          daemonScriptPath: '/tmp/fan-helper',
+          statePath: '/tmp/state.json',
+          socketPath: '/tmp/fan.sock',
+          logPath: '/tmp/fan.log',
+          state: null,
+          helperVersion: '1.0.0',
+          needsUpdate: true,
+        }),
+        install: () => {
+          throw new Error('sync denied');
+        },
+        uninstall: () => {
+          throw new Error('uninstall denied');
+        },
+        ensure: () => {
+          throw new Error('sync denied');
+        },
+      },
+    });
+    expect(code).toBe(0);
+    expect(out.join('\n')).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(err.join('\n')).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+});

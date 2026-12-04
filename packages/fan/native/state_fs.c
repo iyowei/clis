@@ -316,7 +316,7 @@ bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out,
     }
     return false;
   }
-  int fd = open(state_path, O_RDONLY | O_NOFOLLOW);
+  int fd = open(state_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   if (fd < 0) {
     if (errno == ENOENT) return true;
     if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
@@ -621,7 +621,7 @@ static bool read_optional_regular_file(const char *path, uint8_t **out_buf, size
     if (err_buf && err_cap) snprintf(err_buf, err_cap, "Refusing symlink path: %s", path);
     return false;
   }
-  int fd = open(path, O_RDONLY | O_NOFOLLOW);
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   if (fd < 0) {
     if (errno == ENOENT) return true;
     if (err_buf && err_cap) {

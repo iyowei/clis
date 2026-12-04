@@ -495,8 +495,10 @@ int cmd_daemon(const char *state_path, const char *socket_path) {
     CFFileDescriptorInvalidate(sig_fd);
     CFRelease(sig_fd);
   }
-  close_sig_pipe();
+  signal(SIGTERM, SIG_DFL);
+  signal(SIGINT, SIG_DFL);
   ipc_server_stop(&ipc_srv);
+  close_sig_pipe();
 
   int sig = atomic_load(&g_shutdown_sig);
   char sreason[64];

@@ -155,6 +155,25 @@ describe('parseArgs 正常路由', () => {
       ok: true,
       options: { command: 'lang', version: false },
     });
+    // R4-B08: 子命令后置 --lang 正确吸收, 不破坏 --version 契约亦不误报多余参数
+    expect(
+      parseArgs(['update', '--version', '--lang', 'en', '--json']),
+    ).toMatchObject({
+      ok: true,
+      options: { command: 'update', version: true, lang: 'en', json: true },
+    });
+    expect(
+      parseArgs(['lang', '--version', '--lang', 'en', '--json']),
+    ).toMatchObject({
+      ok: true,
+      options: { command: 'lang', version: true, lang: 'en', json: true },
+    });
+    expect(
+      parseArgs(['--version', 'update', '--lang', 'en', '--json']),
+    ).toMatchObject({
+      ok: true,
+      options: { command: 'update', version: true, lang: 'en', json: true },
+    });
   });
 });
 

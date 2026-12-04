@@ -595,7 +595,7 @@ void sb_append_json_str(strbuf_t *sb, const char *s) {
 }
 
 void sb_append_json_num_1dp(strbuf_t *sb, double v) {
-  if (!isfinite(v)) {
+  if (!isfinite(v) || fabs(v) > 1e12) {
     sb_append(sb, "0");
     return;
   }

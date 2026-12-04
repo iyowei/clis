@@ -361,7 +361,7 @@ export async function handleUninstallSubcommand(input: {
   err: (line: string) => void;
   runSelfUninstallFn?: (options: SelfUninstallRunOptions) => Promise<number>;
   getStatus: () => PersistDaemonStatus;
-  uninstallDaemon: (purgeState: boolean) => PersistDaemonStatus;
+  uninstallDaemon: (p: boolean, l?: Locale) => PersistDaemonStatus;
 }): Promise<number> {
   const selfUninstaller = input.runSelfUninstallFn ?? runSelfUninstall;
   return await selfUninstaller({
@@ -387,24 +387,18 @@ export async function handleUninstallSubcommand(input: {
         const paths = keepConfig
           ? [status.plistPath, status.daemonScriptPath]
           : [status.plistPath, status.daemonScriptPath, status.statePath];
-        return [
-          {
-            id: 'launch-daemon',
-            label: keepConfig
-              ? t(
-                  locale,
-                  '后台守护 (com.iyowei.fan, 停止并恢复系统自动风扇)',
-                  'LaunchDaemon (com.iyowei.fan, unload & restore auto fan)',
-                )
-              : t(
-                  locale,
-                  '后台守护与持久化状态 (com.iyowei.fan, 恢复系统自动风扇)',
-                  'LaunchDaemon & saved state (com.iyowei.fan, restore auto fan)',
-                ),
-            paths,
-            requiresElevation: true,
-          },
-        ];
+        const label = keepConfig
+          ? t(
+              locale,
+              '后台守护 (com.iyowei.fan, 停止并恢复系统自动风扇)',
+              'LaunchDaemon (com.iyowei.fan, unload & restore auto fan)',
+            )
+          : t(
+              locale,
+              '后台守护与持久化状态 (com.iyowei.fan, 恢复系统自动风扇)',
+              'LaunchDaemon & saved state (com.iyowei.fan, restore auto fan)',
+            );
+        return [{ id: 'launch-daemon', label, paths, requiresElevation: true }];
       },
       cleanup: ({ keptFlags, keepConfig, locale }) => {
         if (input.hostPlatform !== 'darwin' || keptFlags.has('daemon')) {
@@ -412,7 +406,7 @@ export async function handleUninstallSubcommand(input: {
         }
         const status = input.getStatus();
         if (!status.installed && !status.running) return { removed: [] };
-        input.uninstallDaemon(!keepConfig);
+        input.uninstallDaemon(!keepConfig, locale);
         return {
           removed: [
             keepConfig
