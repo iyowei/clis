@@ -10,7 +10,7 @@
 
 - **`create-clis` (集合仓生成器)**: 用户向用法见 [README](../packages/create-clis/README.md); 脚手架架构、快照与契约设计属仓库级设施, 见 [设计文档索引](designs/README.md)。
 - **`sweep` (通用多技术栈工作区清理器, 双包)**:
-  - 主包 / API 包 (`@iyowei/sweep`, `packages/sweep`): [主包文档入口](../packages/sweep/docs/README.md) (含 6 大内置预设 `node`/`rust`/`python`/`java`/`cpp`/`os-junk`、自定义 `rules`、零依赖三端回收站、配置 v2 `SWEEP_CONFIG` / `~/.config/sweep/config.json`、可编程 API 面、安全防护总账、转写契约套件与产品 ADR `0001-0004` / `0007-0008` / `0021-0024`);
+  - 主包 / API 包 (`@iyowei/sweep`, `packages/sweep`): [主包文档入口](../packages/sweep/docs/README.md) (含 6 大内置预设 `node`/`rust`/`python`/`java`/`cpp`/`os-junk`、自定义 `rules`、零依赖三端回收站、配置 v2 `SWEEP_CONFIG` / `~/.config/sweep/config.json`、可编程 API 面、安全防护总账与产品 ADR `0001-0004` / `0007-0008` / `0021-0024`);
   - CLI 薄壳包 (`@iyowei/sweep-cli`, `packages/sweep-cli`, 命令 `sweep`): [CLI 包文档入口](../packages/sweep-cli/docs/README.md) (命令面、自动 `init`/`migrate`、输出与交互契约)。
 - **`codd` (MongoDB 9.0 部署装配器, 双包)**:
   - 主包 / API 包 (`@iyowei/codd`): [主包文档入口](../packages/codd/docs/README.md) (含公式设计、Podman / Kubernetes 运维分册、可视化看板 `BOARD.html` 与产品 ADR `0012-0018`);
