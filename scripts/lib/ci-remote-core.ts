@@ -2,6 +2,14 @@
  * 跨主机真机 CI 预演纯逻辑底座 (参数解析、工具链核验、跨 OS 远端脚本构造)。
  * 所有函数均为无 I/O 纯函数, 便于跨平台单测完整覆盖 Windows / Linux / macOS 路径。
  */
+import {
+  assertSafeRemoteDir,
+  encodePowerShellCommand,
+  quotePosixArg,
+  quotePsLiteral,
+} from './ci-remote-safety.ts';
+
+export { encodePowerShellCommand, quotePosixArg, quotePsLiteral };
 
 export type RemoteOs = 'windows' | 'linux' | 'macos';
 
@@ -79,29 +87,6 @@ const FIXED_MODES = new Set<string>([
 
 const SAFE_SSH_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._@:[\]-]*$/;
 const SAFE_ONLY_STEP_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]*$/;
-const UNSAFE_REMOTE_DIR_RE = /[\0\r\n"&|<>%^!`$';()*?[\]\u2018-\u201E]/;
-
-function assertSafeRemoteDir(rawDir: string): string {
-  const trimmed = rawDir.trim();
-  if (
-    trimmed === '' ||
-    trimmed.startsWith('-') ||
-    trimmed.endsWith('\\') ||
-    UNSAFE_REMOTE_DIR_RE.test(trimmed)
-  ) {
-    throw new Error(`--remote-dir 含非法 Shell 元字符或控制字符: ${rawDir}`);
-  }
-  const norm = trimmed.replaceAll('\\', '/').replace(/\/+$/, '');
-  const isAllowedAbs =
-    (norm.startsWith('/') && !norm.startsWith('//') && norm !== '/') ||
-    /^[A-Za-z]:\/.+/.test(norm);
-  if (!isAllowedAbs || norm.split('/').some((s) => s === '.' || s === '..')) {
-    throw new Error(
-      `--remote-dir 必须为非根、非 UNC 绝对路径且不含 . / .. 段: ${rawDir}`,
-    );
-  }
-  return trimmed;
-}
 
 function addHosts(target: string[], raw: string): void {
   for (const part of raw.split(',')) {
@@ -225,21 +210,6 @@ export function resolveCiArgsForMode(
   if (mode === 'verify-macos') return ['--verify-macos'];
   if (mode === 'scripts') return ['--only', 'test:scripts'];
   return ['--only', mode.slice('only:'.length).trim()];
-}
-
-/** 将 PowerShell 脚本编码为 UTF-16LE Base64 (供 pwsh -EncodedCommand 使用, 免疫 cmd.exe 引号转义) */
-export function encodePowerShellCommand(script: string): string {
-  return Buffer.from(script, 'utf16le').toString('base64');
-}
-
-/** 安全单引号转义 POSIX shell 片段 */
-export function quotePosixArg(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-/** 安全单引号转义 PowerShell 字符串字面量 (覆盖 ASCII 与 Unicode 弯单引号 U+2018-U+201B) */
-export function quotePsLiteral(value: string): string {
-  return `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
 }
 
 /** 从根 package.json 与 .nvmrc 解析期望工具链版本 */
@@ -402,7 +372,7 @@ export function buildWindowsPrepScript(
   remoteDir: string,
   clean: boolean,
 ): string {
-  const safeDir = assertSafeRemoteDir(remoteDir);
+  const safeDir = assertSafeRemoteDir(remoteDir, 'windows');
   const dirLit = quotePsLiteral(safeDir);
   if (clean) {
     return [
@@ -425,7 +395,7 @@ export function buildPosixPrepScript(
   remoteDir: string,
   clean: boolean,
 ): string {
-  const safeDir = assertSafeRemoteDir(remoteDir);
+  const safeDir = assertSafeRemoteDir(remoteDir, 'posix');
   const qDir = quotePosixArg(safeDir);
   if (clean) {
     return `set -eu; rm -rf -- ${qDir}; mkdir -p -- ${qDir}`;
@@ -443,7 +413,7 @@ export function buildWindowsRunScript(
   ciArgs: readonly string[],
   skipInstall: boolean,
 ): string {
-  const safeDir = assertSafeRemoteDir(remoteDir);
+  const safeDir = assertSafeRemoteDir(remoteDir, 'windows');
   const dirLit = quotePsLiteral(safeDir);
   const argsList = ciArgs.map(quotePsLiteral).join(' ');
   const lines = [
@@ -477,7 +447,7 @@ export function buildPosixRunScript(
   ciArgs: readonly string[],
   skipInstall: boolean,
 ): string {
-  const safeDir = assertSafeRemoteDir(remoteDir);
+  const safeDir = assertSafeRemoteDir(remoteDir, 'posix');
   const qDir = quotePosixArg(safeDir);
   const qCiArgs = ciArgs.map(quotePosixArg).join(' ');
   const parts = [

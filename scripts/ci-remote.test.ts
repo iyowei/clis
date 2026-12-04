@@ -187,11 +187,25 @@ describe('ci-remote 跨主机真机预演纯逻辑单测', () => {
       'C:rel',
       '//server/share',
       'C:/tmp/[a-z]*',
+      'C:/...',
+      'C:/.. /a',
+      'C:/tmp/dir.',
+      'C:/tmp/a\tb',
+      'C:/Windows',
+      '/etc',
+      '/Users/alice',
     ]) {
       expect(
         () => parseRemoteArgs(['--host', 'win', '--remote-dir', badDir], {}),
         badDir,
       ).toThrow(/--remote-dir/);
     }
+    // R12-B09: 按目标 OS 严格绑定路径风味, 阻断跨 OS 路径错配
+    expect(() => buildPosixPrepScript('C:/Users/foo/ci', true)).toThrow(
+      /--remote-dir/,
+    );
+    expect(() => buildWindowsPrepScript('/tmp/foo/ci', true)).toThrow(
+      /--remote-dir/,
+    );
   });
 });
