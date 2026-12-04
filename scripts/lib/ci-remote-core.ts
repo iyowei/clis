@@ -10,7 +10,6 @@ export type RemoteMode =
   | 'verify'
   | 'verify-windows'
   | 'verify-macos'
-  | 'conformance'
   | 'scripts'
   | `only:${string}`;
 
@@ -55,7 +54,7 @@ export const REMOTE_HELP_TEXT = [
   '  --host <alias>              目标 SSH 主机别名 (可重复或逗号分隔; 未传时读环境变量 REMOTE_CI_HOSTS)',
   '  --os <auto|windows|linux|macos>  强制指定目标 OS (默认 auto 自动探测)',
   '  --mode <mode>               CI 模式 (默认 auto: windows→verify-windows, linux→verify, macos→verify-macos)',
-  '                              可选: auto / verify / verify-windows / verify-macos / conformance / scripts / only:<step>',
+  '                              可选: auto / verify / verify-windows / verify-macos / scripts / only:<step>',
   '  --remote-dir <path>         远端缓存工作目录 (默认 <HOME>/.cache/remote-ci/<repoName>, 跨轮复用 node_modules)',
   '  --clean                     清空远端工作目录含 node_modules (等价冷启动)',
   '  --skip-install              跳过 bun install --frozen-lockfile (仅适合连续快速迭代)',
@@ -75,7 +74,6 @@ const FIXED_MODES = new Set<string>([
   'verify',
   'verify-windows',
   'verify-macos',
-  'conformance',
   'scripts',
 ]);
 
@@ -193,7 +191,6 @@ export function resolveCiArgsForMode(
   if (mode === 'verify') return ['--verify'];
   if (mode === 'verify-windows') return ['--verify-windows'];
   if (mode === 'verify-macos') return ['--verify-macos'];
-  if (mode === 'conformance') return ['--conformance'];
   if (mode === 'scripts') return ['--only', 'test:scripts'];
   return ['--only', mode.slice('only:'.length).trim()];
 }

@@ -43,6 +43,9 @@ describe('ci-remote 跨主机真机预演纯逻辑单测', () => {
       parseRemoteArgs(['--host', 'a', '--os', 'solaris'], {}),
     ).toThrow('--os');
     expect(() =>
+      parseRemoteArgs(['--host', 'a', '--mode', 'conformance'], {}),
+    ).toThrow('--mode');
+    expect(() =>
       parseRemoteArgs(['--host', 'a', '--mode', 'bogus'], {}),
     ).toThrow('--mode');
     expect(() => parseRemoteArgs(['--unknown'], {})).toThrow('未知参数');
