@@ -3,7 +3,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -405,5 +405,25 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
       },
     );
     expect(originViaEnv.kind).toBe('global');
+
+    // R12-B07 & NB-4: 外部悬空软链 $HOME、未折叠 .. 尾段与用户目录下 .cmd 放行
+    const r12Tmp = mkdtempSync(join(tmpdir(), 'cli-updater-r12-'));
+    try {
+      const cfgDir = join(r12Tmp, 'codd');
+      mkdirSync(cfgDir, { recursive: true });
+      expect(
+        isRealPathHomeOrDirectChild(cfgDir, `${r12Tmp}/nonexistent/../codd`),
+      ).toBe(true);
+      if (process.platform !== 'win32') {
+        const ext = join(r12Tmp, 'ext');
+        mkdirSync(ext, { recursive: true });
+        const dangling = join(ext, 'home-link');
+        symlinkSync('../codd/ghost-user', dangling);
+        expect(isRealPathHomeOrDirectChild(cfgDir, dangling)).toBe(true);
+      }
+    } finally {
+      rmSync(r12Tmp, { recursive: true, force: true });
+    }
+    expect(isSafeScheduledBinPath('C:\\Users\\alice\\sweep.cmd')).toBe(true);
   });
 });

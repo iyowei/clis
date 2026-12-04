@@ -107,7 +107,17 @@ export function createReadlineSession(
         );
       }
       if (aborted) return Promise.resolve(null);
-      if (ended) {
+      const streamState = input as {
+        readableEnded?: boolean;
+        destroyed?: boolean;
+      };
+      if (
+        ended ||
+        streamState.readableEnded === true ||
+        streamState.destroyed === true
+      ) {
+        ended = true;
+        detachProcessSigint();
         const bufferedLine = buffered.shift();
         if (bufferedLine === undefined) return Promise.resolve(null);
         output.write(`${prompt}\n`);

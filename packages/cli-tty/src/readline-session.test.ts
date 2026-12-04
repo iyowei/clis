@@ -71,4 +71,26 @@ describe('@iyowei/cli-tty readline-session', () => {
     eofIn.end();
     expect(await pCancel).toBe('cancelled');
   });
+
+  test('R12-B05: 对已 readableEnded 或已 destroyed 的流调用 ask() 立即返回 null 不挂死', async () => {
+    const endedStream = new PassThrough();
+    endedStream.end();
+    endedStream.resume();
+    await new Promise<void>((resolve) => endedStream.once('end', resolve));
+    const s1 = createReadlineSession({
+      input: endedStream,
+      output: new PassThrough(),
+    });
+    expect(await s1.ask('Ended? ')).toBeNull();
+    s1.close();
+
+    const destroyedStream = new PassThrough();
+    destroyedStream.destroy();
+    const s2 = createReadlineSession({
+      input: destroyedStream,
+      output: new PassThrough(),
+    });
+    expect(await s2.ask('Destroyed? ')).toBeNull();
+    s2.close();
+  });
 });

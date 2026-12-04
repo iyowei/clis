@@ -9,6 +9,7 @@ import { realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
 
 import { isWithinDir, normalizeSlashes } from './detect.ts';
+import { stripWinExtendedPrefix } from './standalone-safety.ts';
 
 /** Windows 延迟清理调度入参 */
 export interface DelayedRuntimeCleanupInput {
@@ -124,15 +125,15 @@ const WIN32_DELAYED_CLEANUP_ENCODED = Buffer.from(
 
 const WIN32_RESERVED_DATA_ROOT_RE =
   /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users(?:\/[^/]+)?$)/;
+const WIN32_RESERVED_BIN_DIR_RE =
+  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$))/;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 const WIN32_EXTENDED_OR_UNC_RE = /^(?:\\\\[?.]\\|\\\\|\/\/)/;
 
 function canonicalWinPath(p: string): string {
   try {
     const resolved = (realpathSync.native ?? realpathSync)(p);
-    const stripped = resolved.startsWith('\\\\?\\')
-      ? resolved.slice(4)
-      : resolved;
+    const stripped = stripWinExtendedPrefix(resolved);
     return normalizeSlashes(stripped)
       .replace(/\/+/g, '/')
       .replace(/\/+$/, '')
@@ -209,7 +210,7 @@ export function isSafeScheduledBinPath(binPath: string): boolean {
   const parentDir = slash <= 0 ? norm : norm.slice(0, slash);
   if (
     WIN32_RESERVED_DATA_ROOT_RE.test(norm) ||
-    WIN32_RESERVED_DATA_ROOT_RE.test(parentDir)
+    WIN32_RESERVED_BIN_DIR_RE.test(parentDir)
   ) {
     return false;
   }
@@ -218,7 +219,7 @@ export function isSafeScheduledBinPath(binPath: string): boolean {
   const canonParent = canonSlash <= 0 ? canon : canon.slice(0, canonSlash);
   if (
     WIN32_RESERVED_DATA_ROOT_RE.test(canon) ||
-    WIN32_RESERVED_DATA_ROOT_RE.test(canonParent)
+    WIN32_RESERVED_BIN_DIR_RE.test(canonParent)
   ) {
     return false;
   }

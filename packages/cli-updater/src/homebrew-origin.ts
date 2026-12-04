@@ -120,8 +120,8 @@ function matchUnderCellar(
   if (!isSafeFormulaName(formula) || !isSafeVersionSegment(version)) {
     return null;
   }
-  // 防止把经 Homebrew Node/Bun keg 安装的全局 node_modules 包误判为 Homebrew Formula
-  if (RUNTIME_KEG_RE.test(formula) && lowerPath.includes('/node_modules/')) {
+  // 防止把经 Homebrew Node/Bun 等运行时 keg 安装的全局包 (无论来自 packageRoot 还是 bin 入口) 误判为 Homebrew Formula
+  if (RUNTIME_KEG_RE.test(formula)) {
     return null;
   }
 
@@ -222,29 +222,41 @@ export function resolveHomebrewOrigin(input: {
   realpath: (path: string) => string;
   joinPath: (base: string, ...segments: readonly string[]) => string;
 }): HomebrewOrigin | null {
-  const candidates: string[] = [];
+  const candidates: Array<{ path: string; fromRoot: boolean }> = [];
   const seen = new Set<string>();
-  const push = (p: string | undefined): void => {
+  const push = (p: string | undefined, fromRoot: boolean): void => {
     if (typeof p !== 'string' || p.trim() === '') return;
     const norm = normalizePosix(p);
     if (seen.has(norm)) return;
     seen.add(norm);
-    candidates.push(norm);
+    candidates.push({ path: norm, fromRoot });
   };
 
-  push(input.normalizedRoot);
-  push(input.rawPackageRoot);
+  push(input.normalizedRoot, true);
+  push(input.rawPackageRoot, true);
   for (const raw of input.rawCandidates ?? []) {
-    push(raw);
+    push(raw, false);
   }
 
-  for (const cand of candidates) {
+  const lowerRoot = normalizePosix(input.normalizedRoot).toLowerCase();
+  for (const { path: cand, fromRoot } of candidates) {
     const match = extractHomebrewCellarLocation(
       cand,
       input.env,
       input.realpath,
     );
     if (match === null) continue;
+    // 低可信入口线索 (argv[1] / CLIS_ENTRY_ARGV1) 必须与真实包根同属该 Homebrew 前缀且不指向全局 lib/node_modules, 防跨工具误卸
+    if (!fromRoot) {
+      const lowerPrefix = match.prefix.toLowerCase();
+      const lowerKeg = match.kegDir.toLowerCase();
+      const insideSameKeg =
+        lowerRoot === lowerKeg || lowerRoot.startsWith(`${lowerKeg}/`);
+      const insideFormulaOpt = lowerRoot.startsWith(
+        `${lowerPrefix}/opt/${match.formula.toLowerCase()}/`,
+      );
+      if (!insideSameKeg && !insideFormulaOpt) continue;
+    }
 
     const receiptRaw = input.readText(
       input.joinPath(match.kegDir, HOMEBREW_RECEIPT_FILE),

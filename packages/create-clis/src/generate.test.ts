@@ -388,7 +388,7 @@ describe('generateProject 独立 {{SCOPE}} 替换与全量占位零残留 (CREAT
     mkdirSync(victim, { recursive: true });
     writeFileSync(join(victim, 'README.md'), '# KEEP ME\n');
     expect(() =>
-      assertTargetAvailable(join(root, 'nonexistent', '..', 'victim'), 'en'),
+      assertTargetAvailable(`${root}/nonexistent/../victim`, 'en'),
     ).toThrow(TargetRejectedError);
   });
 });

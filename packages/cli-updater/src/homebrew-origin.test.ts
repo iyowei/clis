@@ -175,4 +175,25 @@ describe('detectInstallOriginFromPath Homebrew 路径矩阵与边界防误伤', 
     });
     expect(suspicious.kind).toBe('unknown');
   });
+
+  test('R12-B02: Homebrew node@22 全局 npm bin 与跨工具 CLIS_ENTRY_ARGV1 绝不误判为 homebrew 公式', () => {
+    const brewNodeBin = detectInstallOriginFromPath({
+      packageRoot: '/opt/homebrew/lib/node_modules/@iyowei/sweep-cli',
+      rawPaths: ['/opt/homebrew/Cellar/node@22/22.18.0/bin/sweep'],
+      env: {},
+      pathExists: noFiles,
+      readText: () => null,
+    });
+    expect(brewNodeBin.kind).toBe('global');
+    if (brewNodeBin.kind === 'global') expect(brewNodeBin.pm).toBe('npm');
+
+    const crossToolEnv = detectInstallOriginFromPath({
+      packageRoot: '/opt/homebrew/custom/codd-cli',
+      rawPaths: ['/opt/homebrew/Cellar/sweep/1.0.0/bin/sweep'],
+      env: {},
+      pathExists: noFiles,
+      readText: () => null,
+    });
+    expect(crossToolEnv.kind).not.toBe('homebrew');
+  });
 });

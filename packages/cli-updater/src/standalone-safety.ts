@@ -5,8 +5,8 @@
  * - 强制拓扑不变量 (`runtimeDir === <dataDir>/runtime`, `appDir === <dataDir>/apps/<tool>` 或旧平铺 `<dataDir>/<tool>`);
  * - 逐段校验祖先链无符号链接 (豁免 macOS 非叶 `/var`/`/tmp`/`/etc`)。
  */
-import { lstatSync, realpathSync } from 'node:fs';
-import { dirname, posix, win32 } from 'node:path';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { dirname, posix, resolve, win32 } from 'node:path';
 
 const CONTROL_CHAR_RE = /[\0\r\n]/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
@@ -185,7 +185,73 @@ export function stripWinExtendedPrefix(p: string): string {
   return p.startsWith('\\\\?\\') ? p.slice(4) : p;
 }
 
-/** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (阻断 macOS `/tmp`↔`/private/tmp` 别名、未落盘/悬空 `$HOME` 祖先与连根删 `$HOME`) */
+function stripTrailingSep(p: string, isWin: boolean): string {
+  const ops = isWin ? win32 : posix;
+  const root = ops.parse(p).root;
+  if (p.length <= root.length) return p;
+  return p.replace(isWin ? /[/\\]+$/ : /\/+$/, '') || root;
+}
+
+function tryReadDanglingLink(cur: string): string | null {
+  try {
+    return lstatSync(cur).isSymbolicLink() ? readlinkSync(cur) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 尽力解析可能不存在或含悬空软链的物理路径 (支持外部悬空软链展开、相对路径绝对化与尾段 `.`/`..` 折叠, 遇环或错误 fail-closed 返回 null) */
+function resolveRealBestEffortPath(
+  rawPath: string,
+  resolveRealExact: (p: string) => string | null,
+): string | null {
+  const isWinFlavor = (v: string): boolean =>
+    /^(?:[A-Za-z]:[/\\]|\\\\)/.test(v) || v.includes('\\');
+  const isAbsAny = (v: string): boolean =>
+    v.startsWith('/') || /^(?:[A-Za-z]:[/\\]|\\\\)/.test(v);
+
+  let cur = isAbsAny(rawPath) ? rawPath : resolve(rawPath);
+  const tail: string[] = [];
+  let hops = 0;
+
+  for (let step = 0; step < 256; step += 1) {
+    const isWin = isWinFlavor(cur);
+    const ops = isWin ? win32 : posix;
+    cur = stripTrailingSep(cur, isWin);
+
+    const exact = resolveRealExact(cur);
+    if (exact !== null) {
+      const exactWin = isWinFlavor(exact);
+      const exactOps = exactWin ? win32 : posix;
+      return tail.length > 0
+        ? exactOps.normalize(exactOps.join(exact, ...tail))
+        : exact;
+    }
+
+    const linkTarget = tryReadDanglingLink(cur);
+    if (linkTarget !== null) {
+      hops += 1;
+      if (hops > 40) return null;
+      const parent = ops.dirname(cur);
+      const realParent = resolveRealExact(parent) ?? parent;
+      const baseTarget = isAbsAny(linkTarget)
+        ? linkTarget
+        : ops.join(realParent, linkTarget);
+      cur = tail.length > 0 ? ops.join(baseTarget, ...tail) : baseTarget;
+      tail.length = 0;
+      continue;
+    }
+
+    const parent = ops.dirname(cur);
+    if (parent === cur) return null;
+    const seg = ops.basename(cur);
+    if (seg !== '') tail.unshift(seg);
+    cur = parent;
+  }
+  return null;
+}
+
+/** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (阻断 macOS `/tmp`↔`/private/tmp` 别名、未落盘/悬空软链 `$HOME`、未折叠 `..` 尾段与连根删 `$HOME`) */
 export function isRealPathHomeOrDirectChild(
   configDir: string,
   homeDir?: string,
@@ -198,29 +264,9 @@ export function isRealPathHomeOrDirectChild(
       return null;
     }
   };
-  const resolveRealBestEffort = (p: string): string | null => {
-    const exact = resolveRealExact(p);
-    if (exact !== null) return exact;
-    const tail: string[] = [];
-    let cur = p;
-    for (let i = 0; i < 64; i += 1) {
-      const parent = dirname(cur);
-      if (parent === cur) break;
-      const seg = cur.slice(parent.length).replace(/^[/\\]+/, '');
-      if (seg !== '') tail.unshift(seg);
-      cur = parent;
-      const hit = resolveRealExact(cur);
-      if (hit !== null) {
-        const sep = hit.includes('\\') && !hit.includes('/') ? '\\' : '/';
-        const base = hit.replace(/[/\\]+$/, '');
-        return tail.length > 0 ? `${base}${sep}${tail.join(sep)}` : hit;
-      }
-    }
-    return null;
-  };
   const realCfg = resolveRealExact(configDir);
   if (realCfg === null) return false;
-  const realHome = resolveRealBestEffort(homeDir.trim());
+  const realHome = resolveRealBestEffortPath(homeDir.trim(), resolveRealExact);
   if (realHome === null) return true;
   const norm = (p: string): string =>
     p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();

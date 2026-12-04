@@ -130,8 +130,18 @@ export const createLineQueueReader = (
         if (promptText) output.write(promptText);
         return queue.shift()!;
       }
-      if (ended || closed) {
-        return null;
+      const streamState = input as {
+        readableEnded?: boolean;
+        destroyed?: boolean;
+      };
+      if (
+        ended ||
+        closed ||
+        streamState.readableEnded === true ||
+        streamState.destroyed === true
+      ) {
+        if (!ended) drainTailAndEnd();
+        return queue.length > 0 ? queue.shift()! : null;
       }
       if (promptText) output.write(promptText);
       attach();
