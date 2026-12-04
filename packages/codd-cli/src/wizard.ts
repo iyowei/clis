@@ -1,8 +1,27 @@
 /**
  * 交互式 MongoDB 部署配置向导主编排器 (支持中英双语): 4 步顺序采集配置并实时预览硬件推导卡片。
  */
-import { existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  resolve,
+  sep,
+  win32,
+} from 'node:path';
 
 import {
   type AppInput,
@@ -73,6 +92,97 @@ export const validateManifestFileName = (raw: string): string | null => {
   return null;
 };
 
+const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+
+const assertSafeManifestSavePath = (
+  workDir: string,
+  saveFile: string,
+): void => {
+  const raw =
+    isAbsolute(saveFile) || /^[A-Za-z]:/.test(saveFile)
+      ? saveFile
+      : `${workDir.replace(/[/\\]+$/, '') || sep}${sep}${saveFile}`;
+  const isWin = process.platform === 'win32' || WIN_DRIVE_PREFIX_RE.test(raw);
+  const pathMod = isWin ? win32 : posix;
+  const { root } = pathMod.parse(raw);
+  const parts = raw
+    .slice(root.length)
+    .split(isWin ? /[\\/]+/ : /\/+/)
+    .filter(Boolean);
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let cur = root;
+  for (const p of parts) {
+    if (p === '.') continue;
+    if (p === '..') {
+      cur = pathMod.dirname(cur);
+      continue;
+    }
+    cur = isWin ? win32.join(cur, p) : posix.join(cur, p);
+    if (!seen.has(cur)) {
+      seen.add(cur);
+      chain.push(cur);
+    }
+  }
+  const leaf = cur;
+  for (const seg of chain) {
+    const isLeaf = seg === leaf;
+    if (
+      !isLeaf &&
+      process.platform === 'darwin' &&
+      MACOS_SYS_ROOT_LINKS.has(seg)
+    ) {
+      continue;
+    }
+    try {
+      const st = lstatSync(seg);
+      if (st.isSymbolicLink() || (isLeaf ? !st.isFile() : !st.isDirectory())) {
+        throw new ConfigError(
+          ct(
+            `拒绝经由符号链接或非常规路径写入清单: ${seg}`,
+            `Refused to write manifest via symlink or non-regular path: ${seg}`,
+          ),
+        );
+      }
+    } catch (err) {
+      if (err instanceof ConfigError) throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      throw err;
+    }
+  }
+};
+
+const writeManifestAtomic = (fullSavePath: string, content: string): void => {
+  const parentDir = dirname(fullSavePath);
+  const tmp = join(
+    parentDir,
+    `.${basename(fullSavePath)}.${String(process.pid)}.${randomBytes(6).toString('hex')}.tmp`,
+  );
+  let fd: number | null = null;
+  try {
+    fd = openSync(tmp, 'wx', 0o644);
+    writeFileSync(fd, content, 'utf8');
+    closeSync(fd);
+    fd = null;
+    renameSync(tmp, fullSavePath);
+  } catch (err) {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+};
+
 const maybeSaveManifest = async (
   manifest: DeployManifest,
   workDir: string,
@@ -134,20 +244,8 @@ const maybeSaveManifest = async (
           : `deploy-${manifest.name}.json`,
       validate: validateManifestFileName,
     }));
+  assertSafeManifestSavePath(workDir, saveFile);
   const fullSavePath = resolve(workDir, saveFile);
-  try {
-    const st = lstatSync(fullSavePath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new ConfigError(
-        ct(
-          `拒绝写入符号链接或非普通文件: ${fullSavePath}`,
-          `Refused to write symlink or non-regular file: ${fullSavePath}`,
-        ),
-      );
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
   if (existsSync(fullSavePath)) {
     const overwrite = await askConfirm({
       label: ct(
@@ -170,12 +268,14 @@ const maybeSaveManifest = async (
       return;
     }
   }
+  assertSafeManifestSavePath(workDir, saveFile);
   const parentDir = dirname(fullSavePath);
   mkdirSync(parentDir, { recursive: true });
+  assertSafeManifestSavePath(workDir, saveFile);
   if (existsSync(join(parentDir, 'deploy.schema.json'))) {
     manifest.$schema = './deploy.schema.json';
   }
-  writeFileSync(fullSavePath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  writeManifestAtomic(fullSavePath, `${JSON.stringify(manifest, null, 2)}\n`);
 };
 
 export const runWizard = async (

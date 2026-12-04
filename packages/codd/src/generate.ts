@@ -179,22 +179,13 @@ const swapSingleBundle = (
   stagedDir: string,
   targetDir: string,
   backupDir: string,
-): SwappedBundleEntry => {
+  swapped: SwappedBundleEntry[],
+): void => {
   const hadPrevious = existsSync(targetDir);
   if (hadPrevious) renameSync(targetDir, backupDir);
-  try {
-    renameSync(stagedDir, targetDir);
-  } catch (err) {
-    if (hadPrevious && existsSync(backupDir) && !existsSync(targetDir)) {
-      try {
-        renameSync(backupDir, targetDir);
-      } catch {
-        // 尽力回滚单个目录
-      }
-    }
-    throw err;
-  }
-  return { targetDir, backupDir, hadPrevious };
+  // 备份就位即登记进 swapped, 避免 stagedDir->targetDir 失败且局部回滚失败时 finally 误删唯一备份
+  swapped.push({ targetDir, backupDir, hadPrevious });
+  renameSync(stagedDir, targetDir);
 };
 
 const commitStagedBundles = (opts: {
@@ -239,12 +230,11 @@ const commitStagedBundles = (opts: {
 
     for (const targetDir of bundleDirs) {
       const dirName = basename(targetDir);
-      swapped.push(
-        swapSingleBundle(
-          join(stagingOutDir, dirName),
-          targetDir,
-          join(backupOutDir, dirName),
-        ),
+      swapSingleBundle(
+        join(stagingOutDir, dirName),
+        targetDir,
+        join(backupOutDir, dirName),
+        swapped,
       );
     }
   } catch (err) {
