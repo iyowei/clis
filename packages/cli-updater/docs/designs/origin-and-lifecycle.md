@@ -38,7 +38,7 @@
 
 自卸载比自更新更危险, 删错了找不回来。`runSelfUninstall` (`src/uninstall.ts`) 按这套顺序推进:
 
-1. **硬拒绝非受管来源**: `source` (无软链源码工作树)、`ephemeral` (`npx` / `bunx` 等)、`local-project` 和 `unknown` 一律拒绝自卸载, 避免删掉用户正在开发的代码仓或业务项目依赖。
+1. **硬拒绝非受管来源**: 未显式传 `--pm` 时, `source` (源码工作树及其开发软链)、`ephemeral` (`npx` / `bunx` 等)、`local-project` 和 `unknown` 一律拒绝自卸载, 避免删掉用户正在开发的代码仓或业务项目依赖。
 2. **防盲删闸门 (`confirmUninstallExecution`)**: 只要传了 `--json` 或处于非交互终端 (`!interactive`), 如果没显式传 `--yes` (`-y`), 直接以 `CONFIRMATION_REQUIRED` 报错退出。交互终端下则会先打印完整的待清理清单, 经确认再动手。`--dry-run` 只打印计划和预览 JSON, 零文件改动。
 3. **按顺序收口: 先停后台服务, 再删 CLI 本体, 最后清配置**:
    - **声明式工具钩子 (`hooks`)**: 像 `fan` 有 root `LaunchDaemon`, 其他工具可能有自己的缓存或状态目录。`cli-updater` 本身不硬编码任何单一工具的概念, 而是让各 CLI 通过 `UninstallExtraHooks` (`keepFlags` / `inspect` / `cleanup` / `externalConfigNote`) 注册自己的保留旗标 (如 `--keep-daemon`) 与预检/清理动作。执行时永远先调 `hooks.cleanup` 停掉后台服务, 再删 CLI 本体。

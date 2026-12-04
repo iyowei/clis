@@ -97,7 +97,15 @@ export function validateCommandFlags(
       options.host !== undefined ||
       options.port !== undefined ||
       options.broadcast.length > 0 ||
-      options.relays.length > 0;
+      options.relays.length > 0 ||
+      !options.wait ||
+      options.waitTimeoutMs !== undefined ||
+      options.localOnly ||
+      options.noLocalFallback ||
+      options.force ||
+      options.name !== undefined ||
+      options.setDefault ||
+      options.yes;
     if (forbidden) {
       return t(
         locale,
@@ -107,11 +115,25 @@ export function validateCommandFlags(
     }
   }
   if (options.command === 'doctor') {
-    if (options.macs.length > 0 || options.host !== undefined) {
+    const forbidden =
+      options.macs.length > 0 ||
+      options.host !== undefined ||
+      options.port !== undefined ||
+      options.broadcast.length > 0 ||
+      options.relays.length > 0 ||
+      !options.wait ||
+      options.waitTimeoutMs !== undefined ||
+      options.localOnly ||
+      options.noLocalFallback ||
+      options.force ||
+      options.name !== undefined ||
+      options.setDefault ||
+      options.yes;
+    if (forbidden) {
       return t(
         locale,
-        'doctor 子命令仅诊断配置与中继环境, 不接受 --mac 或 --host',
-        "'doctor' inspects saved config and relays and does not accept --mac or --host",
+        'doctor 子命令仅诊断已保存配置与中继环境, 仅接受 [target] / --config / --json',
+        "'doctor' inspects saved config and relays and only accepts [target], --config, and --json",
       );
     }
   }

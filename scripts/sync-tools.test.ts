@@ -192,6 +192,44 @@ describe('scripts/new-tool.ts 零摩擦新增工具闭环', () => {
     expect(check.errors).toEqual([]);
     expect(check.drifted).toEqual([]);
     expect(res.spec.id).toBe('probe');
+
+    // R4-B10: 常规单包名与合法 22 字符长双包名落盘后须直接通过 bun fmt --check (沿用真实 .prettierrc)
+    writeFileSync(
+      join(root, '.prettierrc'),
+      readFileSync(join(REPO_ROOT, '.prettierrc'), 'utf8'),
+    );
+    const singleRes = scaffoldNewTool({
+      root,
+      name: 'demo-single',
+      single: true,
+      descZh: '单包测试',
+      descEn: 'Single test',
+    });
+    const longRes = scaffoldNewTool({
+      root,
+      name: 'a123456789012345678901',
+      descZh: '边界长名',
+      descEn: 'Boundary long name',
+    });
+    const touchedFiles = [
+      ...new Set([
+        ...singleRes.createdFiles,
+        ...singleRes.updatedFiles,
+        ...longRes.createdFiles,
+        ...longRes.updatedFiles,
+      ]),
+    ].filter((f) => /\.(?:[cm]?ts|[cm]?js|json|md)$/.test(f));
+    const fmtRes = spawnSync(
+      process.execPath,
+      ['fmt', '--check', ...touchedFiles],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      },
+    );
+    expect(fmtRes.status, `${fmtRes.stdout}\n${fmtRes.stderr}`).toBe(0);
   });
 });
 

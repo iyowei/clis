@@ -9,8 +9,9 @@
  * 用法:
  *   bun scripts/new-tool.ts <name> [--single] [--macos-only] [--desc-zh "..."] [--desc-en "..."] [--dry-run]
  */
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { syncAllLaunchers } from './generate-launchers.ts';
 import {
@@ -314,7 +315,7 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
     ).replace(/\[\n(\s+)"([^"]+)"(?:,\n\s+"([^"]+)")*\n\s+\]/g, (block) => {
       const items = [...block.matchAll(/"([^"]+)"/g)].map((m) => `"${m[1]}"`);
       const inline = `[${items.join(', ')}]`;
-      return inline.length <= 64 ? inline : block;
+      return inline.length <= 58 ? inline : block;
     })}\n`;
     writeFileSync(
       join(root, TOOLS_MANIFEST_FILENAME),
@@ -359,6 +360,20 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
       )
     ) {
       updatedFiles.push('README.zh-CN.md');
+    }
+
+    const fmtTargets = [...new Set([...createdFiles, ...updatedFiles])].filter(
+      (f) => /\.(?:[cm]?ts|[cm]?js|json|md)$/.test(f),
+    );
+    if (
+      fmtTargets.length > 0 &&
+      basename(process.execPath).toLowerCase().startsWith('bun')
+    ) {
+      spawnSync(process.execPath, ['fmt', ...fmtTargets], {
+        cwd: root,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      });
     }
   }
 

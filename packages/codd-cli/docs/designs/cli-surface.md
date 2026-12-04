@@ -30,7 +30,7 @@ codd -h, --help                输出帮助说明
 ### 参数解析规则 (`src/args.ts`)
 
 - `lang` / `update` / `uninstall` 首位透传与帮助兼容: 首位出现 `lang`、`update` 或 `uninstall` (允许前置 `--lang` 与 `--json`) 时通过 `peelJsonFromSubArgs` 剥离 `--` 之前的 `--json`, 将其余参数原样透传给 `@iyowei/cli-i18n` / `@iyowei/cli-updater` 独立解析; 非首位出现时, 若 `--` 前携带 `-h` / `--help` (如 `codd --help update`) 友好返回 `help: true` 并退出码 `0`, 否则抛出 `CliArgError` 提示正确用法并退出码 `1`。
-- `init` (`--init-schema`) 互斥规则: 仅用于导出 Schema 与参考清单, 禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`--out`、`--rotate` / `--rotate-all`、`--new-fingerprint` 同时使用 (携带 `-h` / `--help` 或 `-V` / `--version` 时优先输出帮助/版本)。
+- `init` (`--init-schema`) 互斥规则: 仅用于导出 Schema 与参考清单, 禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`--out`、`--rotate` / `--rotate-all`、`--new-fingerprint` 同时使用 (即便同时携带 `-h` / `--help` 或 `-V` / `--version` 亦直接以 `INVALID_ARGUMENT` 拒行, 不掩盖参数冲突)。
 - `--json` 预嗅探与向导互斥: 入口预先提取 `--` 前是否包含 `--json` 以确保参数解析阶段的 `CliArgError` 也能输出结构化错误 JSON; 进入主流程后, 只要判定触发向导 (`opts.wizard`, 或未传清单路径、`./deploy.json` 不存在且处于双流 TTY) 且同时携带 `--json`, 立即抛出 `ConfigError` 拒行 (提示传入清单路径如 `codd deploy.json --json` 或先运行 `codd init --json`), 绝不进入交互式问答。
 - `-c` / `--config` 与 `-o` / `--out` 必须携带非空且不以 `-` 开头的取值; 缺值或紧跟另一旗标 (如 `codd -c --dry-run`) 立即报错并退出码 `1`。
 - `--config=` 与 `--out=` 若等号后为空串同样报错拒绝。
