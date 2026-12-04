@@ -4,6 +4,7 @@
  * 规则: 根用 `stat` (跟随链接取实际目录设备), 目标用 `lstat` (不跟随链接), 跨设备时再用 `stat(dirname)` 区分挂载点位置;
  * 红线: 任一探针不可核验 (返回 null) 时保守不判跨设备; 并发上限由上游注入, 结果保输入顺序去重输出。
  */
+import { lstat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 
 import type { GuardCode } from './codes.ts';
@@ -18,6 +19,61 @@ import type {
 import { type SweepLocale, loc } from './locale.ts';
 
 const WIN32_ABS_HOME_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+
+/** 单源校验配置文件原始路径链: 拦截 Win32 盘符相对路径、非系统符号链接、非普通文件 (如 FIFO) 与读权限错误 */
+export async function inspectConfigPathChain(
+  configPath: string,
+  chain: readonly string[],
+  isWin32: boolean,
+  locale?: SweepLocale,
+): Promise<string | null> {
+  if (isWin32 && /^[A-Za-z]:(?![/\\])/.test(configPath)) {
+    return loc(
+      locale,
+      `拒绝经由不安全盘符相对路径读取配置 (${configPath})`,
+      `Refused to load configuration via drive-relative path (${configPath})`,
+    );
+  }
+  const leaf = chain.at(-1);
+  for (const segment of chain) {
+    const isLeaf = segment === leaf;
+    if (
+      !isLeaf &&
+      process.platform === 'darwin' &&
+      MACOS_SYS_ROOT_LINKS.has(segment)
+    ) {
+      continue;
+    }
+    try {
+      const st = await lstat(segment);
+      if (st.isSymbolicLink()) {
+        return loc(
+          locale,
+          `拒绝经由符号链接读取配置 (${segment})`,
+          `Refused to load configuration via symlink (${segment})`,
+        );
+      }
+      if (isLeaf && !st.isFile()) {
+        return loc(
+          locale,
+          `配置路径必须为普通文件 (${configPath})`,
+          `Configuration path must be a regular file (${configPath})`,
+        );
+      }
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      const msg = error instanceof Error ? error.message : String(error);
+      return loc(
+        locale,
+        `读取配置失败 (${configPath}): ${msg}`,
+        `Failed to load configuration (${configPath}): ${msg}`,
+      );
+    }
+  }
+  return null;
+}
 
 /** 零抛错且拒绝空串/相对路径的操作系统家目录解析 (兼容极简容器无 `/etc/passwd` 与 Node `HOME=""`) */
 export function safeOsHomedir(): string {

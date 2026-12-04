@@ -117,7 +117,7 @@ async function sweep(
     excludeExplicit: excludeExplicit || options.exclude.includes('.gradle'),
     presets: config.presets,
     rules: config.rules,
-    home,
+    home: home === '' ? null : home,
     policy: { releaseSuspects: options.force },
     locale,
   });

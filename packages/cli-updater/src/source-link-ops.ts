@@ -9,8 +9,9 @@ import {
   symlinkSync,
   unlinkSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
+
+import { resolveSafeHomeDir } from '@iyowei/cli-i18n';
 
 import {
   type PackageManager,
@@ -160,23 +161,58 @@ export function readEnv(
   return '';
 }
 
-/** 严守环境隔离: 显式传 homeDir 或 env 时从 env 解析家目录, 仅默认 process.env 回退 os.homedir() */
+const WIN32_ABS_HOME_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+
+function hasEnvEntry(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  key: string,
+): boolean {
+  if (env[key] !== undefined) return true;
+  if (platform !== 'win32') return false;
+  const lower = key.toLowerCase();
+  return Object.entries(env).some(
+    ([k, v]) => k.toLowerCase() === lower && v !== undefined,
+  );
+}
+
+function isAbsHomeForPlatform(p: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' ? WIN32_ABS_HOME_RE.test(p) : p.startsWith('/');
+}
+
+/** 严守环境隔离: 显式传 homeDir 或 env 时校验绝对路径且拒绝穿透, 仅默认 process.env 未设 HOME 时安全回退 */
 export function resolveEnvHomeDir(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   explicitHomeDir?: string,
 ): string {
-  if (explicitHomeDir !== undefined) return explicitHomeDir;
+  if (explicitHomeDir !== undefined) {
+    const trimmed = explicitHomeDir.trim();
+    return trimmed !== '' && isAbsHomeForPlatform(trimmed, platform)
+      ? trimmed
+      : '';
+  }
   if (platform === 'win32') {
     const userProf = readEnv(env, platform, 'USERPROFILE');
-    if (userProf !== '') return userProf;
+    if (userProf !== '' && WIN32_ABS_HOME_RE.test(userProf)) return userProf;
     const drive = readEnv(env, platform, 'HOMEDRIVE');
     const homePath = readEnv(env, platform, 'HOMEPATH');
-    if (drive !== '' && homePath !== '') return `${drive}${homePath}`;
+    if (drive !== '' && homePath !== '') {
+      const combined = `${drive}${homePath}`;
+      if (WIN32_ABS_HOME_RE.test(combined)) return combined;
+    }
+    if (
+      hasEnvEntry(env, platform, 'USERPROFILE') ||
+      (hasEnvEntry(env, platform, 'HOMEDRIVE') &&
+        hasEnvEntry(env, platform, 'HOMEPATH'))
+    ) {
+      return '';
+    }
+  } else if (hasEnvEntry(env, platform, 'HOME')) {
+    const envHome = readEnv(env, platform, 'HOME');
+    return envHome !== '' && envHome.startsWith('/') ? envHome : '';
   }
-  const envHome = readEnv(env, platform, 'HOME');
-  if (envHome !== '') return envHome;
-  return env === process.env ? homedir() : '';
+  return env === process.env ? resolveSafeHomeDir({ env, platform }) : '';
 }
 
 /** 返回指定 PM 常见全局 bin 目录 (用于选型优先级与预卸载归类) */

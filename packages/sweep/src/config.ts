@@ -6,12 +6,12 @@
  * 核心红线: 显式来源缺失一律硬抛 CONFIG_ABSENT; 旧版配置抛 CONFIG_NEEDS_MIGRATION; 显式 `roots: []` 硬报错。
  */
 import { realpathSync } from 'node:fs';
-import { lstat, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 
 import { parseV2ConfigObject } from './config-validate.ts';
 import { SweepError } from './errors.ts';
-import { safeOsHomedir } from './guard-device.ts';
+import { inspectConfigPathChain, safeOsHomedir } from './guard-device.ts';
 import { anchorChainPaths, nativeStyle } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import { type PresetsMap, createDefaultPresets } from './presets.ts';
@@ -121,8 +121,6 @@ export interface ResolvedConfigPath {
 }
 
 const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
-const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
-const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
 function isAbsoluteAnyPlatform(p: string): boolean {
   return p.startsWith('/') || WIN32_ABS_PATH_RE.test(p);
@@ -155,19 +153,35 @@ function resolveWin32EnvHome(env: EnvTable): string {
   return '';
 }
 
+function hasWin32EnvKey(env: EnvTable, key: string): boolean {
+  if (env[key] !== undefined) return true;
+  const lower = key.toLowerCase();
+  return Object.entries(env).some(
+    ([k, v]) => k.toLowerCase() === lower && v !== undefined,
+  );
+}
+
 function resolveSafeSweepHome(
   explicit: string | undefined,
   platform: string,
   env: EnvTable,
 ): string {
-  const given = explicit?.trim() ?? '';
-  if (given !== '' && isAbsoluteAnyPlatform(given)) return given;
+  if (explicit !== undefined) {
+    const given = explicit.trim();
+    return given !== '' && isAbsoluteAnyPlatform(given) ? given : '';
+  }
   if (platform === 'win32') {
     const winHome = resolveWin32EnvHome(env);
     if (winHome !== '') return winHome;
-  } else {
-    const envHome = env.HOME?.trim() ?? '';
-    if (envHome !== '' && envHome.startsWith('/')) return envHome;
+    if (
+      hasWin32EnvKey(env, 'USERPROFILE') ||
+      (hasWin32EnvKey(env, 'HOMEDRIVE') && hasWin32EnvKey(env, 'HOMEPATH'))
+    ) {
+      return '';
+    }
+  } else if (env.HOME !== undefined) {
+    const envHome = env.HOME.trim();
+    return envHome !== '' && envHome.startsWith('/') ? envHome : '';
   }
   return safeOsHomedir();
 }
@@ -238,11 +252,15 @@ export function resolveLegacyConfigPath(
 const realpathNative = realpathSync.native ?? realpathSync;
 
 /** 计算配置省略 `roots` 时的默认根: `[realpath(homedir)]` (不可解析时回退原拼写) */
-export function resolveDefaultRoot(home: string = safeOsHomedir()): string {
-  const trimmed = home.trim();
+export function resolveDefaultRoot(home?: string): string {
   const effective =
-    trimmed !== '' && isAbsoluteAnyPlatform(trimmed)
-      ? trimmed
+    home !== undefined
+      ? (() => {
+          const trimmed = home.trim();
+          return trimmed !== '' && isAbsoluteAnyPlatform(trimmed)
+            ? trimmed
+            : '';
+        })()
       : safeOsHomedir();
   if (effective === '') return '';
   try {
@@ -261,11 +279,20 @@ export function createDefaultConfig(options?: {
   include?: string[];
   rules?: CustomRule[];
 }): StoredConfigV2 {
-  const defaultRoot = resolveDefaultRoot(options?.homedir);
-  const roots =
-    options?.roots !== undefined && options.roots.length > 0
-      ? [...options.roots]
-      : [defaultRoot];
+  let roots: string[];
+  if (options?.roots !== undefined && options.roots.length > 0) {
+    roots = [...options.roots];
+  } else {
+    const defaultRoot = resolveDefaultRoot(options?.homedir);
+    if (defaultRoot === '') {
+      throw new SweepError(
+        'INVALID_ARGUMENT',
+        '无法解析默认扫描根目录 (未提供 roots 且缺少有效绝对家目录)',
+        { field: 'roots' },
+      );
+    }
+    roots = [defaultRoot];
+  }
   const stored: StoredConfigV2 = {
     version: 2,
     roots,
@@ -308,47 +335,14 @@ async function assertConfigPathNoSymlink(
   locale?: SweepLocale,
 ): Promise<void> {
   const style = nativeStyle();
-  if (style.name === 'win32' && WIN32_DRIVE_REL_RE.test(configPath)) {
-    throw new SweepError(
-      'CONFIG_READ_FAILED',
-      loc(
-        locale,
-        `拒绝经由不安全盘符相对路径读取配置 (${configPath})`,
-        `Refused to load configuration via drive-relative path (${configPath})`,
-      ),
-      { path: configPath },
-    );
-  }
-  const chain = anchorChainPaths(configPath, style);
-  const leaf = chain.at(-1);
-  for (const segment of chain) {
-    const isLeaf = segment === leaf;
-    if (
-      !isLeaf &&
-      process.platform === 'darwin' &&
-      MACOS_SYS_ROOT_LINKS.has(segment)
-    ) {
-      continue;
-    }
-    try {
-      const st = await lstat(segment);
-      if (st.isSymbolicLink()) {
-        throw new SweepError(
-          'CONFIG_READ_FAILED',
-          loc(
-            locale,
-            `拒绝经由符号链接读取配置 (${segment})`,
-            `Refused to load configuration via symlink (${segment})`,
-          ),
-          { path: configPath },
-        );
-      }
-    } catch (error) {
-      if (error instanceof SweepError) throw error;
-      const code = (error as { code?: string }).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
-      throw error;
-    }
+  const reason = await inspectConfigPathChain(
+    configPath,
+    anchorChainPaths(configPath, style),
+    style.name === 'win32',
+    locale,
+  );
+  if (reason !== null) {
+    throw new SweepError('CONFIG_READ_FAILED', reason, { path: configPath });
   }
 }
 

@@ -61,7 +61,20 @@ export function readEnvValue(
   return '';
 }
 
-function collectRawChain(rawPath: string): string[] {
+export function hasEnvKey(
+  env: Record<string, string | undefined>,
+  key: string,
+  platform: NodeJS.Platform,
+): boolean {
+  if (env[key] !== undefined) return true;
+  if (platform !== 'win32') return false;
+  const lower = key.toLowerCase();
+  return Object.entries(env).some(
+    ([k, v]) => k.toLowerCase() === lower && v !== undefined,
+  );
+}
+
+function collectRawChain(rawPath: string): { chain: string[]; leaf: string } {
   const isWin = WIN32_ABS_PATH_RE.test(rawPath);
   const pathMod = isWin ? win32 : posix;
   const parsed = pathMod.parse(rawPath);
@@ -84,7 +97,7 @@ function collectRawChain(rawPath: string): string[] {
       chain.push(cursor);
     }
   }
-  return chain;
+  return { chain, leaf: cursor };
 }
 
 /** 校验目标语言配置文件及其原始祖先链无符号链接且末段不得为非普通文件 */
@@ -99,11 +112,16 @@ export function assertSafeLangPath(filePath: string): void {
       `Refused non-absolute language configuration path: "${filePath}"`,
     );
   }
-  const chain = collectRawChain(trimmed);
-  const leaf = chain.at(-1);
+  const { chain, leaf } = collectRawChain(trimmed);
   for (const segment of chain) {
     const isLeaf = segment === leaf;
-    if (!isLeaf && MACOS_SYS_ROOT_LINKS.has(segment)) continue;
+    if (
+      !isLeaf &&
+      process.platform === 'darwin' &&
+      MACOS_SYS_ROOT_LINKS.has(segment)
+    ) {
+      continue;
+    }
     let st;
     try {
       st = lstatSync(segment);
@@ -130,6 +148,27 @@ export function assertSafeLangPath(filePath: string): void {
   }
 }
 
+function renameWithWinRetry(src: string, dest: string): void {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      renameSync(src, dest);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        process.platform === 'win32' &&
+        (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') &&
+        attempt < 3
+      ) {
+        const sab = new SharedArrayBuffer(4);
+        Atomics.wait(new Int32Array(sab), 0, 0, 40 * (attempt + 1));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 /** 原子安全写入语言配置文件 (先验软链链, 再经 `wx` 0600 临时文件原子替换) */
 export function writeLangFileAtomic(filePath: string, content: string): void {
   assertSafeLangPath(filePath);
@@ -146,7 +185,7 @@ export function writeLangFileAtomic(filePath: string, content: string): void {
     writeFileSync(fd, content, 'utf8');
     closeSync(fd);
     fd = null;
-    renameSync(tmp, filePath);
+    renameWithWinRetry(tmp, filePath);
   } catch (error) {
     if (fd !== null) {
       try {
@@ -155,7 +194,11 @@ export function writeLangFileAtomic(filePath: string, content: string): void {
         // ignore close failure
       }
     }
-    rmSync(tmp, { force: true });
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // ignore cleanup failure so original error propagates
+    }
     throw error;
   }
 }

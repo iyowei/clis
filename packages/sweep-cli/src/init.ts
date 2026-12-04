@@ -2,9 +2,7 @@
  * 初始化向导 (`sweep init`) 与一键默认配置 (`sweep init --default`, 支持中英双语):
  * 红线: 写盘前后严查目录与符号链接锚点; 写盘后仅输出结构化摘要, 严禁输出原始 JSON 全文。
  */
-import { homedir } from 'node:os';
-
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 import {
   CONFIG_VERSION,
   type Config,
@@ -90,7 +88,7 @@ export async function runInitDefault(
 ): Promise<InitResult> {
   const { configPath, configExists, writeFile, color, print, warn } = deps;
   const locale = deps.locale ?? 'zh';
-  const home = deps.home ?? homedir();
+  const home = deps.home ?? resolveSafeHomeDir();
 
   const targetOk = await checkTargetWritable(
     configPath,
@@ -262,7 +260,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     deps;
   const { color } = io;
   const locale = deps.locale ?? 'zh';
-  const home = deps.home ?? homedir();
+  const home = deps.home ?? resolveSafeHomeDir();
 
   const cancelled = (): InitResult => {
     io.print('');

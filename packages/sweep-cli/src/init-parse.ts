@@ -1,10 +1,9 @@
 /**
  * `sweep init` 输入解析与路径/目录锚点前置校验原语 (中英双语)。
  */
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 import {
   type PresetsMap,
   createDefaultPresets,
@@ -60,7 +59,7 @@ export function splitAnswer(answer: string): string[] {
 export function parsePathList(
   answer: string | null,
   fallback: string[],
-  home: string = homedir(),
+  home: string = resolveSafeHomeDir(),
 ): string[] {
   if (answer === null) return [...fallback];
   const items = [

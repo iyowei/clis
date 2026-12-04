@@ -29,7 +29,12 @@ import {
   resolveLegacyConfigPath,
 } from './config.ts';
 import { SweepError } from './errors.ts';
-import { firstSymlinkOnTarget } from './guard.ts';
+import { inspectConfigPathChain } from './guard-device.ts';
+import {
+  anchorChainPaths,
+  firstSymlinkOnTarget,
+  nativeStyle,
+} from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 
 /** v1 迁移后以中性提示告知用户的新增可用预设列表 (绝不替用户自动开启) */
@@ -279,17 +284,15 @@ export async function detectMigration(
     reason,
   });
 
-  if (fromLegacyPath) {
-    const sourceLink = await firstSymlinkOnTarget(sourcePath);
-    if (sourceLink !== null) {
-      return unsupported(
-        loc(
-          locale,
-          `旧配置路径包含符号链接 (${sourceLink}), 拒绝自动迁移`,
-          `legacy configuration path contains a symlink (${sourceLink}); refusing auto-migration`,
-        ),
-      );
-    }
+  const style = nativeStyle();
+  const unsafeReason = await inspectConfigPathChain(
+    sourcePath,
+    anchorChainPaths(sourcePath, style),
+    style.name === 'win32',
+    locale,
+  );
+  if (unsafeReason !== null) {
+    return unsupported(unsafeReason);
   }
 
   let rawSource: string;

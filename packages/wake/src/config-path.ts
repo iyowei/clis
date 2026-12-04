@@ -56,6 +56,17 @@ function resolveWin32EnvHome(env: Record<string, string | undefined>): string {
   return '';
 }
 
+function hasWin32Env(
+  env: Record<string, string | undefined>,
+  key: string,
+): boolean {
+  if (env[key] !== undefined) return true;
+  const lower = key.toLowerCase();
+  return Object.entries(env).some(
+    ([k, v]) => k.toLowerCase() === lower && v !== undefined,
+  );
+}
+
 /** 解析默认配置文件路径 (POSIX: `~/.config/wake/config.json`; Windows: `%APPDATA%\\wake\\config.json`) */
 export function resolveDefaultWakeConfigPath(
   context: WakePathContext = {},
@@ -76,8 +87,13 @@ export function resolveDefaultWakeConfigPath(
     let base = '';
     if (profile !== '') {
       base = profile;
-    } else if (explicitHome !== '' && isAbsAny(explicitHome)) {
-      base = explicitHome;
+    } else if (context.homedir !== undefined) {
+      base = explicitHome !== '' && isAbsAny(explicitHome) ? explicitHome : '';
+    } else if (
+      hasWin32Env(env, 'USERPROFILE') ||
+      (hasWin32Env(env, 'HOMEDRIVE') && hasWin32Env(env, 'HOMEPATH'))
+    ) {
+      base = '';
     } else {
       const osHome = safeOsHomeDir();
       if (isAbsAny(osHome)) base = osHome;
@@ -91,12 +107,12 @@ export function resolveDefaultWakeConfigPath(
     const base = xdg.replace(/\/+$/, '') || '/';
     return base === '/' ? '/wake/config.json' : `${base}/wake/config.json`;
   }
-  const envHome = env.HOME?.trim() ?? '';
   let home = '';
-  if (explicitHome !== '' && isAbsAny(explicitHome)) {
-    home = explicitHome;
-  } else if (envHome !== '' && envHome.startsWith('/')) {
-    home = envHome;
+  if (context.homedir !== undefined) {
+    home = explicitHome !== '' && isAbsAny(explicitHome) ? explicitHome : '';
+  } else if (env.HOME !== undefined) {
+    const envHome = env.HOME.trim();
+    home = envHome !== '' && envHome.startsWith('/') ? envHome : '';
   } else {
     const osHome = safeOsHomeDir();
     if (isAbsAny(osHome)) home = osHome;

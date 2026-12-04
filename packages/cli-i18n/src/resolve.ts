@@ -10,6 +10,7 @@ import { detectSystemLocale, parseLangPreference } from './detect.ts';
 import {
   WIN32_ABS_PATH_RE,
   assertSafeLangPath,
+  hasEnvKey,
   isAbsoluteAnyPlatform,
   readEnvValue,
   safeOsHomedir,
@@ -63,17 +64,24 @@ export function resolveSafeHomeDir(
 ): string {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const explicit = options.homedir?.trim() ?? '';
-  if (explicit !== '' && isAbsoluteAnyPlatform(explicit)) {
-    return explicit;
+  if (options.homedir !== undefined) {
+    const explicit = options.homedir.trim();
+    return explicit !== '' && isAbsoluteAnyPlatform(explicit) ? explicit : '';
   }
 
   if (platform === 'win32') {
     const winEnvHome = resolveWin32HomeFromEnv(env);
     if (winEnvHome !== '') return winEnvHome;
-  } else {
+    if (
+      hasEnvKey(env, 'USERPROFILE', 'win32') ||
+      (hasEnvKey(env, 'HOMEDRIVE', 'win32') &&
+        hasEnvKey(env, 'HOMEPATH', 'win32'))
+    ) {
+      return '';
+    }
+  } else if (hasEnvKey(env, 'HOME', platform)) {
     const envHome = readEnvValue(env, 'HOME', platform);
-    if (envHome !== '' && envHome.startsWith('/')) return envHome;
+    return envHome !== '' && envHome.startsWith('/') ? envHome : '';
   }
 
   const fromOs = safeOsHomedir();

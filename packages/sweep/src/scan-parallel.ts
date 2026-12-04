@@ -8,11 +8,11 @@
  */
 import { type Dirent, readdir } from 'node:fs';
 import { realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
 
 import type { EntryKind } from './codes.ts';
 import { SweepError } from './errors.ts';
+import { safeOsHomedir } from './guard-device.ts';
 import { type PathStyle, dedupeKey, nativeStyle } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import {
@@ -444,7 +444,8 @@ export function createParallelScanner(): Scanner {
       const hitsByRealTarget = new Map<string, ScanHit>();
       const style = options.style ?? nativeStyle();
 
-      const homeOpt = options.home === undefined ? homedir() : options.home;
+      const homeOpt =
+        options.home === undefined ? safeOsHomedir() || null : options.home;
       const realHome =
         homeOpt === null ? null : await realpath(homeOpt).catch(() => homeOpt);
       const matcher = createScanMatcher({

@@ -50,6 +50,10 @@ export async function writeConfigFile(
   path: string,
   text: string,
 ): Promise<void> {
+  const preLink = await firstSymlinkOnTarget(path);
+  if (preLink !== null) {
+    throw new Error(`Refused to write configuration via symlink: ${preLink}`);
+  }
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
   const link = await firstSymlinkOnTarget(path);

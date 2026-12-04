@@ -122,23 +122,38 @@ describe('cli-i18n 安全与双语契约加固回归', () => {
     expect(zhOut.join('\n')).not.toContain('Overrides Chinese');
   });
 
-  test('HOME 为空或相对路径时 resolveSafeHomeDir / resolveLangConfigPath 绝不退化为 cwd/.config (R2-B01)', () => {
-    const isAbs = (p: string): boolean =>
-      p.startsWith('/') || /^[A-Za-z]:[/\\]/.test(p);
-    const cfg = resolveLangConfigPath({
-      toolName: 'demo',
-      platform: 'linux',
-      env: { HOME: '' },
-    });
-    if (cfg !== '') {
-      expect(isAbs(cfg)).toBe(true);
-    }
-    expect(cfg.startsWith('.config')).toBe(false);
-    const relHome = resolveSafeHomeDir({
-      platform: 'linux',
-      env: { HOME: 'relative/dir' },
-    });
-    expect(relHome === '' || isAbs(relHome)).toBe(true);
+  test('HOME 为空或相对路径时 resolveSafeHomeDir / resolveLangConfigPath 严格 fail-closed 绝不穿透宿主机 (R2-B01 / R4-B07)', () => {
+    expect(
+      resolveLangConfigPath({
+        toolName: 'demo',
+        platform: 'linux',
+        env: { HOME: '' },
+      }),
+    ).toBe('');
+    expect(
+      resolveSafeHomeDir({
+        platform: 'linux',
+        env: { HOME: '' },
+      }),
+    ).toBe('');
+    expect(
+      resolveSafeHomeDir({
+        platform: 'linux',
+        env: { HOME: '.' },
+      }),
+    ).toBe('');
+    expect(
+      resolveSafeHomeDir({
+        platform: 'linux',
+        env: { HOME: 'relative/dir' },
+      }),
+    ).toBe('');
+    expect(
+      resolveSafeHomeDir({
+        platform: 'win32',
+        env: { USERPROFILE: '' },
+      }),
+    ).toBe('');
   });
 
   test('parseRegQueryValue 严格跳过空 REG_MULTI_SZ / REG_SZ, resolveWindowsRegExe 兼容 WINDIR (R2-B07)', () => {

@@ -17,9 +17,9 @@ import {
   unlink as fsUnlink,
   writeFile as fsWriteFile,
 } from 'node:fs/promises';
-import { homedir as osHomedir } from 'node:os';
 import { join, win32 } from 'node:path';
 
+import { safeOsHomedir } from './guard-device.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import {
   encodeXdgTrashPath as encodeXdgTrashPathImpl,
@@ -31,7 +31,7 @@ import {
 /** 解析 Linux FreeDesktop XDG 回收站目录 */
 export function resolveXdgTrashDir(
   env: Record<string, string | undefined> = process.env,
-  home: string = osHomedir(),
+  home: string = safeOsHomedir(),
 ): string {
   return resolveXdgTrashDirImpl(env, home);
 }
@@ -497,7 +497,7 @@ export async function moveToTrash(
   const platform = injected.platform ?? process.platform;
   const deps = {
     env: injected.env ?? process.env,
-    homedir: injected.homedir ?? osHomedir,
+    homedir: injected.homedir ?? safeOsHomedir,
     now: injected.now ?? (() => new Date()),
     existsSync: injected.existsSync ?? fsExistsSync,
     execFile: injected.execFile ?? defaultExecFile,
