@@ -1,3 +1,10 @@
+## @iyowei/wake [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/wake@1.1.0...@iyowei/wake@1.1.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* 收紧 wake 配置 remoteWakeBin 校验以对齐中继协议 ([06daa03](https://github.com/iyowei/clis/commit/06daa0323f425836fe79a0bb414c9c7b05530c2b))
+
 # @iyowei/wake [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/wake@1.0.1...@iyowei/wake@1.1.0) (2026-12-04)
 
 
