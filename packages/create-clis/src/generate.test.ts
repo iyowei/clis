@@ -380,4 +380,15 @@ describe('generateProject 独立 {{SCOPE}} 替换与全量占位零残留 (CREAT
       '/tmp/demo',
     );
   });
+
+  test('R11-B01: assertTargetAvailable 拒绝 nonexistent/../victim 折叠落入已有非空目录', () => {
+    const root = makeTmpRoot('create-clis-dotdot-');
+    createdRoots.push(root);
+    const victim = join(root, 'victim');
+    mkdirSync(victim, { recursive: true });
+    writeFileSync(join(victim, 'README.md'), '# KEEP ME\n');
+    expect(() =>
+      assertTargetAvailable(join(root, 'nonexistent', '..', 'victim'), 'en'),
+    ).toThrow(TargetRejectedError);
+  });
 });

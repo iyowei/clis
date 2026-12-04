@@ -4,13 +4,16 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -102,5 +105,35 @@ describe('codd 状态目录软链守卫加固', () => {
     expect(joinRawUncollapsed('/work/proj', 'C:/link/out', 'linux')).toBe(
       '/work/proj/C:/link/out',
     );
+  });
+
+  test('R11-B06: 旧 bundle 含 0555 只读子目录时二次生成仍原子提交并清净备份目录', () => {
+    if (process.platform === 'win32') return;
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'codd-ro-bak-')));
+    try {
+      const outDir = join(base, 'dist');
+      const stateDir = join(base, '.codd-state');
+      const manifest = {
+        mode: 'single' as const,
+        name: 'demo-ro',
+        nodes: [
+          { host: '127.0.0.1', os: 'linux' as const, backupDir: '/tmp/bak' },
+        ],
+        apps: [{ db: 'appdb', user: 'appuser' }],
+      };
+      const first = generateBundle({ manifest, outDir, stateDir });
+      const roSub = join(first.bundleDirs[0]!, 'readonly-sub');
+      mkdirSync(roSub, { recursive: true });
+      writeFileSync(join(roSub, 'keep.txt'), 'locked\n');
+      chmodSync(roSub, 0o555);
+      const second = generateBundle({ manifest, outDir, stateDir });
+      expect(second.bundleDirs.length).toBe(1);
+      const backups = readdirSync(outDir).filter((n) =>
+        n.startsWith('.codd-backup-'),
+      );
+      expect(backups).toEqual([]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

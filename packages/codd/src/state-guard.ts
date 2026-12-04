@@ -1,8 +1,15 @@
 /**
  * 状态目录与敏感文件祖先链符号链接守卫 (防止经符号链接重定向覆盖任意系统文件或泄露凭据)。
  */
-import { lstatSync, readFileSync, statSync } from 'node:fs';
-import { posix, resolve, win32 } from 'node:path';
+import {
+  chmodSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { join, posix, resolve, win32 } from 'node:path';
 
 import { type CoddLocale, loc } from './locale.ts';
 import { ConfigError } from './types.ts';
@@ -176,6 +183,38 @@ export const joinRawUncollapsed = (
   const trimmedBase = base.replace(/\/+$/, '');
   return trimmedBase === '' ? `/${rel}` : `${trimmedBase}/${rel}`;
 };
+
+/** best-effort 递归清理临时/备份目录: 遇只读子目录先对非软链目录补 0700 写权限再重试, 绝不在 finally 中抛错撕裂已提交状态 */
+export function removeDirBestEffort(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return;
+  } catch {
+    // 退回先恢复只读子目录写权限后再清理
+  }
+  const relaxDirs = (cur: string): void => {
+    try {
+      const st = lstatSync(cur);
+      if (st.isSymbolicLink() || !st.isDirectory()) return;
+      try {
+        chmodSync(cur, 0o700);
+      } catch {
+        // 忽略权限补齐失败
+      }
+      for (const name of readdirSync(cur)) {
+        relaxDirs(join(cur, name));
+      }
+    } catch {
+      // 忽略只读枚举失败
+    }
+  };
+  relaxDirs(dir);
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // 绝不抛出掩盖已提交的原子状态或主异常
+  }
+}
 
 /** 安全读取 JSON 清单普通文件 (拦截 FIFO/目录/超大文件防挂死与内存耗尽) */
 export function readManifestFileText(

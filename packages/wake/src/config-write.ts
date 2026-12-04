@@ -10,9 +10,9 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 
-import { checkWakeAncestorsSafe } from './config-path.ts';
+import { checkWakeFileAncestorsSafe } from './config-path.ts';
 import { tryLoadWakeConfig, validateWakeConfig } from './config.ts';
 import { WakeError } from './errors.ts';
 import { type WakeLocale, loc } from './locale.ts';
@@ -66,10 +66,9 @@ export function saveWakeConfig(
   }
   const normalized = validateWakeConfig(config, locale);
   const platform = options.platform ?? process.platform;
-  const parent = dirname(filePath);
-
-  checkWakeAncestorsSafe(parent, platform, 'CONFIG_WRITE_FAILED', locale);
+  checkWakeFileAncestorsSafe(filePath, platform, 'CONFIG_WRITE_FAILED', locale);
   checkTargetNotSymlink(filePath, locale);
+  const parent = (platform === 'win32' ? win32 : posix).dirname(filePath);
 
   try {
     mkdirSync(parent, { recursive: true, mode: 0o700 });

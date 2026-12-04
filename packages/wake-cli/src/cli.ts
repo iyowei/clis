@@ -29,6 +29,7 @@ import {
 } from '@iyowei/wake';
 
 import { VALUE_FLAGS, parseArgs } from './args.ts';
+import { runWithWakeInterrupt } from './cli-interrupt.ts';
 import { helpText } from './help.ts';
 import { runInitCommand } from './init.ts';
 import {
@@ -82,48 +83,57 @@ function printErr(
   err(stderrColor ? `${paint('✗', '1;31', stderrColor)} ${clean}` : clean);
 }
 
-const DUPLICATE_SIGINT_DEBOUNCE_MS = 400;
-
-function armSigintTeardownShield(ms = 500): void {
-  const shield = (): void => {};
-  process.on('SIGINT', shield);
-  const timer = setTimeout(() => {
-    process.off('SIGINT', shield);
-  }, ms);
-  timer.unref?.();
-}
-
-async function runWithWakeInterrupt<T>(
-  stderrWrite: (chunk: string) => void,
-  onInterrupt: () => void,
-  execute: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const controller = new AbortController();
-  let sigintCount = 0;
-  let firstSigintAt = 0;
-  const onSigint = (): void => {
-    const now = Date.now();
-    if (
-      sigintCount >= 1 &&
-      now - firstSigintAt < DUPLICATE_SIGINT_DEBOUNCE_MS
-    ) {
-      return;
-    }
-    if (sigintCount === 0) firstSigintAt = now;
-    sigintCount += 1;
-    onInterrupt();
-    if (sigintCount >= 2) {
-      if (process.stderr.isTTY === true) stderrWrite('\n');
-      process.exit(130);
-    }
-    controller.abort();
-  };
-  process.on('SIGINT', onSigint);
+async function executeDoctorFlow(params: {
+  opts: ReturnType<typeof parseArgs> extends infer P
+    ? P extends { ok: true; options: infer O }
+      ? O
+      : never
+    : never;
+  locale: Locale;
+  colors: { stdout: boolean; stderr: boolean };
+  out: (line: string) => void;
+  err: (line: string) => void;
+  stderrWrite: (chunk: string) => void;
+  deps?: WakeDeps;
+}): Promise<number> {
+  const { opts, locale, colors, out, err, stderrWrite, deps } = params;
   try {
-    return await execute(controller.signal);
-  } finally {
-    process.off('SIGINT', onSigint);
-    if (sigintCount > 0) armSigintTeardownShield();
+    const report = await runWithWakeInterrupt(
+      stderrWrite,
+      () => {},
+      (signal) =>
+        diagnoseWake(
+          {
+            ...(opts.target !== undefined ? { target: opts.target } : {}),
+            ...(opts.configPath !== undefined
+              ? { configPath: opts.configPath }
+              : {}),
+            locale,
+            signal,
+          },
+          deps,
+        ),
+    );
+    out(
+      renderDoctorReport(report, {
+        color: colors.stdout,
+        json: opts.json,
+        locale,
+      }),
+    );
+    return 0;
+  } catch (error) {
+    if (isWakeError(error) && error.code === 'CANCELLED') {
+      const msg = t(
+        locale,
+        '已取消链路诊断 (Ctrl+C 中断)',
+        'Diagnostics cancelled (interrupted via Ctrl+C)',
+      );
+      if (opts.json) printErr(msg, colors.stderr, err, true, 'CANCELLED');
+      else stderrWrite(`${statusWarnLine(msg, colors.stderr)}\n`);
+      return 130;
+    }
+    throw error;
   }
 }
 
@@ -376,24 +386,15 @@ export async function runWakeCli(
     }
 
     if (opts.command === 'doctor') {
-      const report = await diagnoseWake(
-        {
-          ...(opts.target !== undefined ? { target: opts.target } : {}),
-          ...(opts.configPath !== undefined
-            ? { configPath: opts.configPath }
-            : {}),
-          locale,
-        },
-        hooks.deps,
-      );
-      out(
-        renderDoctorReport(report, {
-          color: colors.stdout,
-          json: opts.json,
-          locale,
-        }),
-      );
-      return 0;
+      return await executeDoctorFlow({
+        opts,
+        locale,
+        colors,
+        out,
+        err,
+        stderrWrite,
+        deps: hooks.deps,
+      });
     }
 
     if (opts.command === 'init') {

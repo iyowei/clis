@@ -6,6 +6,7 @@
  */
 import { lstat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
+import { posix, win32 } from 'node:path';
 
 import type { GuardCode } from './codes.ts';
 import type {
@@ -42,11 +43,19 @@ export async function inspectConfigPathChain(
       `Refused to load configuration via drive-relative path (${configPath})`,
     );
   }
-  const leaf = chain.at(-1);
+  const pathOps = isWin32 ? win32 : posix;
+  const rawLeaf = pathOps.normalize(configPath);
+  const rootLen = pathOps.parse(rawLeaf).root.length;
+  const trimmedLeaf = rawLeaf.replace(isWin32 ? /[\\/]+$/ : /\/+$/, '');
+  const leaf =
+    trimmedLeaf.length >= rootLen && trimmedLeaf !== '' ? trimmedLeaf : rawLeaf;
   for (const segment of chain) {
-    const isLeaf = segment === leaf;
+    const isLeaf = isWin32
+      ? segment.toLowerCase() === leaf.toLowerCase()
+      : segment === leaf;
     if (
       !isLeaf &&
+      !isWin32 &&
       process.platform === 'darwin' &&
       MACOS_SYS_ROOT_LINKS.has(segment)
     ) {

@@ -90,7 +90,7 @@ export function stripTrailingSepPreservingRoot(
   return stripped || root || p;
 }
 
-function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): void {
+function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): string {
   const isWin = process.platform === 'win32';
   if (
     WIN32_DEVICE_PREFIX_RE.test(targetDir) ||
@@ -152,6 +152,7 @@ function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): void {
       throw err;
     }
   }
+  return leaf;
 }
 
 /** 目标目录可用性: 不存在即通过; 已存在且非空、非目录或含符号链接祖先/叶节点即拒绝 (无 --force, 覆盖风险远大于便利) */
@@ -159,9 +160,9 @@ export function assertTargetAvailable(
   targetDir: string,
   locale: Locale = 'zh',
 ): void {
-  assertTargetNoSymlinkChain(targetDir, locale);
+  const resolvedLeaf = assertTargetNoSymlinkChain(targetDir, locale);
   const normalizedTarget = stripTrailingSepPreservingRoot(
-    targetDir,
+    resolvedLeaf,
     process.platform === 'win32',
   );
   if (!existsSync(normalizedTarget)) return;
@@ -388,15 +389,16 @@ export async function generateProject(
   const { templateDir, targetDir, vocabulary, tier, original } = options;
   const locale = options.locale ?? 'zh';
 
+  const resolvedLeaf = assertTargetNoSymlinkChain(targetDir, locale);
   assertTargetAvailable(targetDir, locale);
-  cpSync(templateDir, targetDir, { recursive: true });
-  restoreCarrierNames(targetDir);
-  pruneTemplate(targetDir, removeRulesFor(tier));
-  substituteVocabulary(targetDir, vocabulary);
-  await formatTree(targetDir);
-  assertNoResidual(targetDir, vocabulary, original);
+  cpSync(templateDir, resolvedLeaf, { recursive: true });
+  restoreCarrierNames(resolvedLeaf);
+  pruneTemplate(resolvedLeaf, removeRulesFor(tier));
+  substituteVocabulary(resolvedLeaf, vocabulary);
+  await formatTree(resolvedLeaf);
+  assertNoResidual(resolvedLeaf, vocabulary, original);
 
-  const executed = await runHooks(options.hooks ?? {}, targetDir, locale);
+  const executed = await runHooks(options.hooks ?? {}, resolvedLeaf, locale);
   return { executed };
 }
 

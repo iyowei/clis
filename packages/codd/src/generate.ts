@@ -27,6 +27,7 @@ import {
   assertSafeStateFile,
   joinRawUncollapsed,
   readManifestFileText,
+  removeDirBestEffort,
 } from './state-guard.ts';
 import {
   loadOrUpdateState,
@@ -247,7 +248,7 @@ const commitStagedBundles = (opts: {
     throw err;
   } finally {
     if (!keepBackup) {
-      rmSync(backupOutDir, { recursive: true, force: true });
+      removeDirBestEffort(backupOutDir);
     }
   }
 };
@@ -458,7 +459,7 @@ export const generateBundle = (
           locale,
         });
       } finally {
-        rmSync(stagingOutDir, { recursive: true, force: true });
+        removeDirBestEffort(stagingOutDir);
       }
 
       if (process.platform === 'win32') {

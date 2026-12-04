@@ -18,6 +18,7 @@ export interface LineQueueReader {
 export const createLineQueueReader = (
   input: Readable = stdin,
   output: Writable = stdout,
+  onClosed?: () => void,
 ): LineQueueReader => {
   const decoder = new StringDecoder('utf8');
   const queue: string[] = [];
@@ -42,6 +43,7 @@ export const createLineQueueReader = (
     setTimeout(() => process.off('SIGINT', shield), 500).unref?.();
     closed = true;
     detach();
+    onClosed?.();
     ended = true;
     queue.length = 0;
     remainder = '';
@@ -93,6 +95,10 @@ export const createLineQueueReader = (
 
   const attach = (): void => {
     if (attached || closed) return;
+    if (input.readableEnded || input.destroyed) {
+      drainTailAndEnd();
+      return;
+    }
     attached = true;
     input.on('data', onData);
     input.once('end', onEnd);
@@ -120,13 +126,14 @@ export const createLineQueueReader = (
 
   return {
     question: async (promptText?: string): Promise<string | null> => {
-      if (promptText) output.write(promptText);
       if (queue.length > 0) {
+        if (promptText) output.write(promptText);
         return queue.shift()!;
       }
       if (ended || closed) {
         return null;
       }
+      if (promptText) output.write(promptText);
       attach();
       if (queue.length > 0) {
         return queue.shift()!;
@@ -142,6 +149,7 @@ export const createLineQueueReader = (
       if (closed) return;
       closed = true;
       detach();
+      onClosed?.();
       ended = true;
       queue.length = 0;
       remainder = '';
@@ -158,7 +166,9 @@ export const readNonInteractiveLine = async (
   promptText?: string,
 ): Promise<string | null> => {
   if (sharedReader === null) {
-    sharedReader = createLineQueueReader(stdin, stdout);
+    sharedReader = createLineQueueReader(stdin, stdout, () => {
+      sharedReader = null;
+    });
   }
   return await sharedReader.question(promptText);
 };
