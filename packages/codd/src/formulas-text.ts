@@ -231,8 +231,8 @@ export const buildSizingPresentation = (
       value: `${nofileUlimit} / ${stopGracePeriodSec}s`,
       formula: loc(
         locale,
-        `nofile=max(连接x4, 65536 官方>=64000 对齐 2^16), 停机窗口 ${stopGracePeriodSec}s`,
-        `nofile=max(conns x 4, 65536; MongoDB >=64000 aligned to 2^16), grace ${stopGracePeriodSec}s`,
+        `nofile=clamp(连接x4, 65536, 262144; 官方>=64000 对齐 2^16), 停机窗口 ${stopGracePeriodSec}s`,
+        `nofile=clamp(conns x 4, 65536, 262144; MongoDB >=64000 aligned to 2^16), grace ${stopGracePeriodSec}s`,
       ),
       plainReason: loc(
         locale,

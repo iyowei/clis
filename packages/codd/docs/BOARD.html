@@ -2464,7 +2464,7 @@
               </div>
               <div class="row">
                 <span>文件句柄 ulimit (nofile)</span>
-                <b>max(连接×4, 65536<small>不硬写 nproc</small>)</b>
+                <b>clamp(连接×4, 65536, 262144<small>不硬写 nproc</small>)</b>
               </div>
               <div class="row">
                 <span>块压缩 + 协议压缩</span>
