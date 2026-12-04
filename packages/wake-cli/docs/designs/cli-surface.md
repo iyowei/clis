@@ -19,15 +19,15 @@
 - `-m, --mac <mac>` / `-H, --host <host>` / `-p, --port <port>` / `-b, --broadcast <ip>` / `-r, --relay <ssh>`: 覆盖配置或免配置直发目标参数 (`--mac` / `--broadcast` / `--relay` 可重复传值)。
 - `-t, --timeout <sec>` / `--no-wait` / `--force`: 控制就绪等待超时 (`1-600s`, 缺省 `90s`)、发包即退及忽略在线短路强制重发 (`init` 下 `--force` 允许覆盖同名目标)。
 - `--local-only` / `--no-local-fallback`: 强制绕过中继仅本机广播, 或中继全失败时严禁回退本机发包。
-- `--name <target>` / `--default` / `--yes`: 专用于 `wake init` 非交互模式配置录入。
+- `--name <target>` / `--default` / `-y, --yes`: 专用于 `wake init` 非交互模式配置录入。
 - `--json` / `--lang <system|en|zh>` / `-V, --version` / `-h, --help`: 结构化输出 (具体 JSON 载荷见「`--json` 输出口径」)、语言覆盖、版本与双语分层帮助。
 
 ## 3. 退出码与渲染降级
 
 - 退出码 `0`: 已在线、成功唤醒就绪、无等待发包完成 (`--no-wait`) 及 `list`/`init` (含取消或拒绝覆盖)/`doctor`/`lang`/`update`/`uninstall`/`-V`/`-h`。
 - 退出码 `1`: 参数校验失败、配置缺失或损坏、全部传输路径失败或等待上线超时 (`timeout`)。
-- 退出码 `130`: 等待目标上线 (`wake` 探测/轮询期间) 被用户按 `Ctrl+C` (`SIGINT`) 中断, 立即清行并输出警示取消提示 (加 `--json` 时静默退出)。
-- 当 `NO_COLOR` 为真值、`TERM=dumb`、加 `--json` 或输出流非 TTY 时, 自动省略 ANSI 转义与 `stderr` 动态进度覆盖。
+- 退出码 `130`: 等待目标上线 (`wake` 探测/轮询期间) 被用户按 `Ctrl+C` (`SIGINT`) 中断, 立即清行并输出警示取消提示; 加 `--json` 时向 `stderr` 输出 `{ ok: false, error: { code: "CANCELLED", message } }` 并退 `130` (见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md))。
+- 当 `NO_COLOR` 为非空串、`TERM=dumb`、加 `--json` 或输出流非 TTY 时, 自动省略 ANSI 转义与 `stderr` 动态进度覆盖。
 
 ## 4. `--json` 输出口径
 
@@ -39,7 +39,7 @@
 - **`wake -h --json` / `wake --help --json`**: 输出 `{ ok: true, help }`, 其中 `help` 为剥离全部 ANSI 转义的纯文本帮助页。
 - **`wake lang [system|en|zh] --json`**: 委托 `@iyowei/cli-i18n` 输出, 查看时返回 `{ ok: true, tool, locale, preference, source, envVarName, configPath, system }`, 切换落盘时额外附带 `updated: true` 与 `savedPreference`; 加 `--help` 返回 `{ ok: true, help }`。
 - **`wake update [...] --json`**: 委托 `@iyowei/cli-updater` 输出 `{ ok: true, checkOnly, packageName, currentVersion, latestVersion?, updateAvailable?, origin, homebrewFormula?, packageManager, isSourceSymlink, registry, messages }`; 加 `--help` 返回 `{ ok: true, help }`。
-- **`wake uninstall [...] --json`**: 委托 `@iyowei/cli-updater` 输出, `--dry-run --json` 返回 `{ ok: true, dryRun: true, packageName, version, binName, origin, keepConfig, packageAction, extraItems, configDir, willRemoveConfig, externalConfigNote? }`; 加 `--yes --json` 执行卸载返回 `{ ok: true, uninstalled: true, packageName, version, binName, origin, packageAction, removedPackagePaths, removedExtra, removedConfigDir, keptConfig, remainingBinsInPath, warnings }`; 加 `--help` 返回 `{ ok: true, help }`。
+- **`wake uninstall [...] --json`**: 委托 `@iyowei/cli-updater` 输出, `--dry-run --json` 返回 `{ ok: true, dryRun: true, packageName, version, binName, origin, keepConfig, packageAction, extraItems, configDir, willRemoveConfig, externalConfigNote? }`; 加 `--yes --json` 执行卸载返回 `{ ok: true, uninstalled: true, packageName, version, binName, origin, packageAction, removedPackagePaths, scheduledRemovalPaths?, removedExtra, removedConfigDir, keptConfig, remainingBinsInPath, warnings }` (Windows 独立版自卸载触发延迟回收私有运行时或 `.cmd` 入口时附带 `scheduledRemovalPaths`, 见 [ADR 0032](../../../../docs/adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md)); 加 `--help` 返回 `{ ok: true, help }`。
 
 ### `wake` 领域子命令 (`stdout` 直接输出领域结果对象)
 
@@ -48,8 +48,8 @@
 - **`wake list --json`**: 直接输出 `{ configPath, defaultTarget, targets }` (尚未设定默认目标时 `defaultTarget` 为 `null`, 配置文件不存在时 `targets` 为 `{}`)。
 - **`wake init --json`**: 非交互写盘成功后输出 `{ configPath, savedTarget, defaultTarget, target }` (`defaultTarget` 未设置时为 `null`)。`init` 是 `wake` 中唯一在无 TTY 或加 `--json` 时必须同时提供 `--name` 与 `--mac` 的命令 (源码层面 `init.ts` 对目标名也兜底兼容位置参数 `target`, 但错误提示统一要求 `--name <target>` 与 `--mac <mac>`); 若缺少任一必需参数, 直接向 `stderr` 报错 `{ ok: false, error: { code: "INVALID_ARGUMENT", message } }` 并返回退出码 `1`。
 
-### 报错结构 (`stderr`, 退出码 `1`)
+### 报错与取消结构 (`stderr`, 退出码 `1` / `130`)
 
-- **参数与校验错误** (含 `--lang` 解析失败、未知或冲突旗标及非交互/JSON `wake init` 缺参数): 向 `stderr` 输出 `{ ok: false, error: { code: "INVALID_ARGUMENT", message } }`。
-- **`wake` 核心流程错误**: 捕获 `WakeError` 时输出 `{ ok: false, error: { code, message } }` (`code` 取 `WakeError.code`, 如 `CONFIG_ABSENT`、`CONFIG_WRITE_FAILED`、`RELAY_FAILED`、`NETWORK_FAILED` 等), 其余未分类异常回退 `"WAKE_ERROR"`。
+- **参数与校验错误** (含 `--lang` 解析失败、未知或冲突旗标及非交互/JSON `wake init` 缺参数): 向 `stderr` 输出 `{ ok: false, error: { code: "INVALID_ARGUMENT", message } }` (退 `1`)。
+- **`wake` 核心流程错误**: 捕获 `WakeError` 时输出 `{ ok: false, error: { code, message } }` (`code` 取 `WakeError.code`, 如 `CONFIG_ABSENT`、`CONFIG_WRITE_FAILED`、`RELAY_FAILED`、`NETWORK_FAILED` 等, 退 `1`; 收到 `SIGINT` 中断等待时输出 `code: "CANCELLED"` 并退 `130`), 其余未分类异常回退 `"WAKE_ERROR"`。
 - **共享子命令失败 (`lang` / `update` / `uninstall`)**: 同样向 `stderr` 输出 `{ ok: false, error: { code, message } }` (如 `CONFIG_WRITE_FAILED`、`UPDATE_FAILED`、`CONFIRMATION_REQUIRED`、`UNSUPPORTED_ORIGIN`、`UNINSTALL_FAILED`), 其中 `update` 失败载荷还会附带诊断上下文字段。

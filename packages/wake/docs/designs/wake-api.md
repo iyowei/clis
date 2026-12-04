@@ -18,15 +18,18 @@
   - `host` / `port`: 可选就绪探测 IP/主机名与 TCP 端口 (缺省 `22`);
   - `broadcast`: 可选显式定向广播 IPv4 列表;
   - `relays`: 可选 SSH 中继列表 (按顺序故障转移);
+  - `remoteWakeBin`: 可选远端中继节点 `wake` 可执行路径 (缺省 `'wake'`, 允许绝对路径、命令名或 `~/` 开头路径, 禁止 `..`、`~/` 裸前缀、`~user/...` 及控制/元字符, 与 `relay-protocol.ts` 同源校验);
+  - `note`: 可选人工备注说明;
   - `waitTimeoutMs` / `relayTimeoutMs`: 等待上线与单中继超时毫秒数 (缺省 `90_000` / `10_000`)。
 
 ## 3. 公开 API
 
-- `wakeTarget(options, deps?)`: 执行预检 -> 中继故障转移或本机广播 -> 可选就绪轮询与周期补发, 支持 `options.signal` (`AbortSignal`) 即时中断并返回/抛出 `CANCELLED`, 正常返回 `WakeReport` (`already-online` / `dispatched` / `woken` / `timeout`)。
-- `diagnoseWake(options?, deps?)`: 严格只读环境体检 (`config`、`interfaces`、目标 TCP 连通性、SSH 中继可用性), 绝不发出魔术包。
-- `loadWakeConfig` / `tryLoadWakeConfig` / `saveWakeConfig` / `upsertWakeTarget` / `removeWakeTarget`: 带 `0o600` 权限与符号链接防逃逸保护的原子配置管理。
+- `wakeTarget(options, deps?)`: 执行预检 -> 中继故障转移或本机广播 -> 可选就绪轮询与周期补发, 支持 `options.signal` (`AbortSignal`) 即时中断并返回/抛出 `CANCELLED`, 支持 `options.locale?: WakeLocale` 原生双语, 正常返回 `WakeReport` (`already-online` / `dispatched` / `woken` / `timeout`)。
+- `diagnoseWake(options?, deps?)`: 严格只读环境体检 (`config`、`interfaces`、目标 TCP 连通性、SSH 中继可用性, 支持 `locale?: WakeLocale`), 绝不发出魔术包。
+- `resolveWakeConfigPath` / `resolveDefaultWakeConfigPath` / `validateWakeConfig` / `resolveTargetFromConfig` / `loadWakeConfig` / `tryLoadWakeConfig` / `saveWakeConfig` / `upsertWakeTarget` / `removeWakeTarget`: 带 `0o600` 权限与符号链接防逃逸保护的原子配置管理与配置结构校验。
 - `normalizeMac` / `normalizeMacList` / `buildMagicPacket` / `computeBroadcastIpv4` / `sameIpv4Subnet`: 102 字节标准魔术包及纯算术 IPv4 子网运算。
 - `listLocalLanInterfaces` / `resolveBroadcastTargets` / `sendUdpMagicBurst` / `probeTcpPort` / `discoverArpNeighbors`: 底层网卡过滤、UDP 突刺、TCP 握手探测及 ARP 邻接表解析。
+- `sanitizeLine` / `WakeLocale`: 单行输出净化原语与源头原生双语 (`'zh' | 'en'`, 见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md))。
 - `WakeError` / `isWakeError`: 结构化错误类 (`CONFIG_ABSENT` / `CONFIG_READ_FAILED` / `CONFIG_INVALID` / `CONFIG_WRITE_FAILED` / `TARGET_NOT_FOUND` / `INVALID_TARGET` / `INVALID_MAC` / `INVALID_HOST` / `INVALID_PORT` / `INVALID_BROADCAST` / `INVALID_RELAY` / `NETWORK_FAILED` / `RELAY_FAILED` / `CANCELLED`)。
 
 ## 4. 本机网卡过滤、纯算术子网计算与 ARP 解析 (`network.ts` / `magic.ts`)
@@ -61,9 +64,9 @@
 - **三端格式确定性解析 (`parseArpTableOutput`)**: 逐行匹配 Linux `ip -4 neigh show` (`<ip> dev <iface> lladdr <mac> [state]`)、macOS/BSD `arp -an` (`(<ip>) at <mac> on <iface>`) 与 Windows `arp -a` (`<ip> <17 位连字符 MAC> <state>`);
 - **脏条目过滤与去重**: IPv4 须通过 `parseIpv4Octets` 校验, MAC 须通过 `normalizeMac` 归一 (类似 BSD 输出里的 `(incomplete)` 会因校验失败被静默跳过); `isUsefulNeighborMac()` 额外剔除全零 `00:00:00:00:00:00`、广播 `ff:ff:ff:ff:ff:ff`、IPv4 组播前缀 `01:00:5e:` 与 IPv6 组播前缀 `33:33:`, 最后按 `${ip}|${mac}` 去重并保持首次出现顺序。
 
-## 5. SSH 中继防注入与有序故障转移协议 (`relay.ts` / `wake.ts`)
+## 5. SSH 中继防注入与有序故障转移协议 (`relay.ts` / `relay-protocol.ts` / `wake.ts`)
 
-跨网段唤醒需要借助目标局域网里的常开主机 (跳板机) 代发广播。由于中继别名、目标主机名与远端可执行路径经常直接来自配置文件或命令行参数, 若未加约束就传给 `ssh` 或拼进远端命令串, 像 `-oProxyCommand=...` 这样的参数或带分号的恶意输入就会造成 SSH 选项注入或远端 shell 注入。`relay.ts` 严格作为内部模块隐藏 (禁止经 `index.ts` 公开导出), 并与 `magic.ts` 一起用多重白名单封死注入路径。
+跨网段唤醒需要借助目标局域网里的常开主机 (跳板机) 代发广播。由于中继别名、目标主机名与远端可执行路径经常直接来自配置文件或命令行参数, 若未加约束就传给 `ssh` 或拼进远端命令串, 像 `-oProxyCommand=...` 这样的参数或带分号的恶意输入就会造成 SSH 选项注入或远端 shell 注入。`relay.ts` (进程执行) 与 `relay-protocol.ts` (零 I/O 纯协议构造与输出解析) 均严格作为内部模块隐藏 (禁止经 `index.ts` 公开导出), 并与 `magic.ts`、`config.ts` 一起用多重白名单封死注入路径。
 
 ### 前导横线与字符集防注入 (`validateSafeRelay` / `validateSafeHost`)
 
@@ -71,7 +74,7 @@
 
 - **`validateSafeHost` (`magic.ts`)**: 去除首尾空白后拒绝空串、以 `-` 开头 (拦截 SSH 选项注入)、长度超过 `253`、包含控制字符 (`\p{Cc}`) 或空白及 shell 元字符 (`[;&|$`<>\\()[\]{}!*?~'"\s]`), 失败抛 `WakeError('INVALID_HOST')`;
 - **`validateSafeRelay` (`magic.ts`)**: 在同样拦截空串、前导 `-` (限制总长 `<= 255`)、控制字符与 shell 元字符/空白的基础上, 进一步要求整体严格匹配 `/^[a-zA-Z0-9._:@-]+$/` (仅放行 SSH 别名、`user@host` 或点分十进制 IPv4), 失败抛 `WakeError('INVALID_RELAY')`;
-- **远端命令与实参再校验 (`relay.ts`)**: `assertSafeRemoteCommand()` 校验 `remoteWakeBin` (缺省 `'wake'`), 拒绝空串、前导 `-`、`..` 路径穿越、非前缀 `~/` 的波浪线以及 `/^[a-zA-Z0-9._/@-]+$/` 以外的字符; `assertSafeRemoteToken()` 用 `SAFE_REMOTE_TOKEN_RE = /^[a-zA-Z0-9._:@-]+$/` 复核传向远端的每个实参, 确保即使内部调用路径也不会透传危险符号。
+- **远端命令与实参再校验 (`relay-protocol.ts` 与 `config.ts`)**: `assertSafeRemoteCommand()` (`relay-protocol.ts`, 配置校验层 `config.ts` 与其保持一致) 校验 `remoteWakeBin` (缺省 `'wake'`), 先按 `trimmed.startsWith('~/') ? trimmed.slice(2) : trimmed` 提取路径主体, 拒绝空串、空主体 (`~/` 裸前缀)、前导 `-`、`..` 路径穿越、非前缀 `~/` 的波浪线 (如 `~root/wake` 或中段 `~`) 以及 `/^[a-zA-Z0-9._/@-]+$/` 以外的字符; `assertSafeRemoteToken()` (`relay-protocol.ts`) 用 `SAFE_REMOTE_TOKEN_RE = /^[a-zA-Z0-9._:@-]+$/` 复核传向远端的每个实参, 确保即使内部调用路径也不会透传危险符号。
 
 ### 固定 `ssh -T -n -o BatchMode=yes` 参数白名单与禁 shell 拼接
 

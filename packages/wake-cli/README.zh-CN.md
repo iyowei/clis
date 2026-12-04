@@ -36,7 +36,7 @@
 
 ### 1. Homebrew (macOS / Linux)
 
-通过官方 Tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) 安装, 自动关联 Homebrew `bun` 运行时,
+通过官方 Tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) 安装, 自动关联 Homebrew `bun` 运行时:
 
 ```shell
 brew install iyowei/tap/wake
