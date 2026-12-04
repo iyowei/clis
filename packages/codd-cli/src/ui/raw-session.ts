@@ -131,6 +131,7 @@ export const withRawModeSession = async <T>(
       stdin.off('end', onClose);
       stdin.off('close', onClose);
       stdout.off('resize', onResize);
+      process.off('SIGINT', onSigInt);
       process.off('SIGTERM', onSigTerm);
       process.off('SIGHUP', onSigHup);
       safeSetRawMode(false);
@@ -167,6 +168,12 @@ export const withRawModeSession = async <T>(
       } catch {
         process.exit(code);
       }
+    };
+    const onSigInt = (): void => {
+      controls.cancel(
+        ct('已取消配置向导', 'Wizard cancelled'),
+        handlers.onAfterCancel,
+      );
     };
     const onSigTerm = (): void => terminateOnSignal('SIGTERM', 143);
     const onSigHup = (): void => terminateOnSignal('SIGHUP', 129);
@@ -223,6 +230,7 @@ export const withRawModeSession = async <T>(
     stdin.once('end', onClose);
     stdin.once('close', onClose);
     stdout.on('resize', onResize);
+    process.once('SIGINT', onSigInt);
     process.once('SIGTERM', onSigTerm);
     process.once('SIGHUP', onSigHup);
   });

@@ -154,8 +154,12 @@ export function assertSafeStateFile(
 
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
-/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`) */
+/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`, 且在 Win32 为根相对路径绑定 base 盘符) */
 export const joinRawUncollapsed = (base: string, rel: string): string => {
+  const baseDrive = /^([A-Za-z]:)/.exec(base)?.[1];
+  if (baseDrive !== undefined && /^[/\\](?![/\\])/.test(rel)) {
+    return `${baseDrive}${rel}`;
+  }
   if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;
   const trimmedBase = base.replace(/[/\\]+$/, '');
   return trimmedBase === '' ? `${sep}${rel}` : `${trimmedBase}${sep}${rel}`;

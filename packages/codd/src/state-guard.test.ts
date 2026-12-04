@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { generateBundle } from './generate.ts';
-import { assertSafeStateDir } from './state-guard.ts';
+import { assertSafeStateDir, joinRawUncollapsed } from './state-guard.ts';
 import { prepareStateDir } from './state.ts';
 
 describe('codd 状态目录软链守卫加固', () => {
@@ -81,5 +81,14 @@ describe('codd 状态目录软链守卫加固', () => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  test('R6-B05: Win32 跨盘符根相对路径锚定 workDir 盘符防跨盘绕过', () => {
+    expect(joinRawUncollapsed('D:\\proj', '\\evil-link\\out')).toBe(
+      'D:\\evil-link\\out',
+    );
+    expect(joinRawUncollapsed('D:\\proj', '/evil-link/out')).toBe(
+      'D:/evil-link/out',
+    );
   });
 });
