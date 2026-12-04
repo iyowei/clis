@@ -65,6 +65,7 @@ describe('Linux 跨挂载点 $topdir 回收站与防线', () => {
         const onDataDisk = s === mountTop || s.startsWith(`${mountTop}${sep}`);
         return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
           dev: onDataDisk ? 2048 : 1,
+          uid: 1000,
         });
       }) as unknown as NonNullable<TrashDeps['lstat']>,
       rename: async (from, to) => {
@@ -115,6 +116,7 @@ describe('Linux 跨挂载点 $topdir 回收站与防线', () => {
         return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
           dev: onDataDisk ? 4096 : 1,
           mode: s === sharedTrash ? 0o41777 : st.mode,
+          uid: 501,
         });
       }) as unknown as NonNullable<TrashDeps['lstat']>,
       rename: async (from, to) => {
@@ -165,6 +167,37 @@ describe('Linux 跨挂载点 $topdir 回收站与防线', () => {
       errno: 'EXDEV',
     });
     expect(await readFile(survivor, 'utf8')).toBe('safe');
+
+    // 他人属主的 .Trash-$uid 同样拒绝 (防多用户卷劫持)
+    const foreignMount = join(root, 'mnt-foreign');
+    await mkdir(join(foreignMount, '.Trash-501'), { recursive: true });
+    const foreignFile = join(foreignMount, 'owned-by-me.txt');
+    await writeFile(foreignFile, 'intact', 'utf8');
+    const foreignBlocked = await moveToTrash(foreignFile, {
+      platform: 'linux',
+      env: { XDG_DATA_HOME: xdgDataHome },
+      homedir: () => root,
+      getuid: () => 501,
+      lstat: (async (p: unknown) => {
+        const st = await lstat(String(p));
+        const s = String(p);
+        const onDataDisk =
+          s === foreignMount || s.startsWith(`${foreignMount}${sep}`);
+        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+          dev: onDataDisk ? 16384 : 1,
+          uid: s.endsWith('.Trash-501') ? 999 : 501,
+        });
+      }) as unknown as NonNullable<TrashDeps['lstat']>,
+      rename: async () => {
+        throw Object.assign(new Error('cross-device'), { code: 'EXDEV' });
+      },
+    });
+    expect(foreignBlocked).toMatchObject({
+      ok: false,
+      code: 'TRASH_FAILED',
+      errno: 'EXDEV',
+    });
+    expect(await readFile(foreignFile, 'utf8')).toBe('intact');
   });
 });
 
@@ -263,7 +296,7 @@ describe('Windows 深层路径预检、权限回滚与真机回收站', () => {
       });
       expect(existsSync(nestedDir)).toBe(false);
     },
-    90_000,
+    150_000,
   );
 });
 

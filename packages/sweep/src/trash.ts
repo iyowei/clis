@@ -110,7 +110,7 @@ export const defaultExecFile: TrashExecFn = (file, args, env) =>
         windowsHide: true,
         env: env ?? process.env,
         maxBuffer: 1024 * 1024,
-        timeout: 30_000,
+        timeout: 60_000,
       },
       (error, stdout, stderr) => {
         if (error !== null) {
