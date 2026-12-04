@@ -273,7 +273,55 @@ describe('R10-B03: 守护在线时 untrusted_env_path fail-closed', () => {
         });
       },
     });
-    expect(() => fan.set({ speed: '50%' })).toThrow('untrusted env override');
+    expect(() => fan.set({ speed: '50%' })).toThrow(/FAN_STATE_PATH/);
     expect(ipcMutateCalled).toBe(false);
+    // R11-B02: fan.auto() 与 ensureDaemon: false 均须在进 IPC 前 fail-closed 拒止
+    expect(() => fan.auto()).toThrow(/FAN_STATE_PATH/);
+    expect(ipcMutateCalled).toBe(false);
+    const fanNoEnsure = createFanController({
+      transport: {
+        readFans: () => fans,
+        applyWrites: () => fans,
+        isMacsFanControlRunning: () => false,
+      },
+      stateStore: envStore,
+      daemonIpc,
+      ensureDaemon: false,
+    });
+    expect(() => fanNoEnsure.set({ speed: '50%' })).toThrow(/FAN_STATE_PATH/);
+    expect(ipcMutateCalled).toBe(false);
+    // R11-B07: sudo 遇 SIGINT (status=null, stderr='') 归类为 PERMISSION_DENIED 而非 DAEMON_FAILED (exit code null)
+    const sigintSpawn = (() => ({
+      pid: 1,
+      output: ['', '', ''],
+      stdout: '',
+      stderr: '',
+      status: null,
+      signal: 'SIGINT' as const,
+    })) as never;
+    const tmp = mkdtempSync(join(tmpdir(), 'fan-sigint-'));
+    try {
+      try {
+        installPersistDaemon({
+          platform: 'darwin',
+          plistPath: join(tmp, 'p.plist'),
+          daemonScriptPath: join(tmp, 'fan-helper'),
+          statePath: join(tmp, 'state.json'),
+          geteuid: () => 501,
+          exists: () => true,
+          spawnSyncFn: sigintSpawn,
+          locale: 'en',
+        });
+        throw new Error('Expected PERMISSION_DENIED');
+      } catch (err) {
+        expect(isFanError(err)).toBe(true);
+        if (isFanError(err)) {
+          expect(err.code).toBe('PERMISSION_DENIED');
+          expect(err.details?.reason).toBe('sudo_denied');
+        }
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

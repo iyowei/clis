@@ -7,7 +7,7 @@ import {
   buildReport,
   executeMutation,
   inspectPersisted,
-  selectTargets,
+  invalidFanIndexError,
 } from './controller-helpers.ts';
 import { ensurePersistDaemon } from './daemon.ts';
 import { FanError } from './errors.ts';
@@ -15,7 +15,11 @@ import { createMacOsDaemonIpc, isIpcUnavailableError } from './ipc.ts';
 import { type FanLocale, loc } from './locale.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
 import { parseSpeedSpec, resolveTargetRpm } from './speed.ts';
-import { createMacOsFanStateStore, getEnvSourcedStatePath } from './state.ts';
+import {
+  assertEnvStateStoreTrusted,
+  createMacOsFanStateStore,
+  getEnvSourcedStatePath,
+} from './state.ts';
 import type {
   FanController,
   FanControllerOptions,
@@ -32,6 +36,41 @@ import type {
   SpeedSpec,
   TargetFanOptions,
 } from './types.ts';
+
+function selectTargets(
+  fans: readonly FanInfo[],
+  fanIndex: number | undefined,
+  locale?: FanLocale,
+): FanInfo[] {
+  if (fans.length === 0) {
+    throw new FanError(
+      'SMC_UNAVAILABLE',
+      loc(
+        locale,
+        '未检测到受控风扇',
+        'No controllable fans detected via AppleSMC',
+      ),
+      { details: { reason: 'no_fans' } },
+    );
+  }
+  if (fanIndex === undefined) return [...fans];
+  if (!Number.isInteger(fanIndex) || fanIndex < 0 || fanIndex >= fans.length) {
+    throw invalidFanIndexError(fanIndex, fans.length - 1, locale);
+  }
+  const target = fans.find((fan) => fan.index === fanIndex);
+  if (target === undefined) {
+    throw new FanError(
+      'INVALID_FAN_INDEX',
+      loc(
+        locale,
+        `未找到编号为 ${String(fanIndex)} 的风扇`,
+        `Fan ${String(fanIndex)} not found`,
+      ),
+      { details: { reason: 'fan_not_found', fanIndex } },
+    );
+  }
+  return [target];
+}
 
 function resolveControllerDeps(options: FanControllerOptions): MutationDeps {
   const hostPlatform = options.platform ?? process.platform;
@@ -297,6 +336,7 @@ export function createFanController(
       }
 
       if (requests.length > 0 && daemonIpc !== undefined) {
+        assertEnvStateStoreTrusted(stateStore, { viaDaemonIpc: true, locale });
         try {
           const ipcResult = daemonIpc.mutate({
             requests,

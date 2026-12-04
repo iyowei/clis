@@ -309,7 +309,10 @@ function runPrivilegedHelper(
   }
   if (res.status !== 0) {
     const rawMsg = (res.stderr ?? '').trim();
-    const denied = !isRoot && /password|sudoers|terminal/i.test(rawMsg);
+    const killedByUser =
+      res.signal === 'SIGINT' || res.signal === 'SIGTERM' || res.status === 130;
+    const denied =
+      !isRoot && (killedByUser || /password|sudoers|terminal/i.test(rawMsg));
     if (denied) {
       throw new FanError(
         'PERMISSION_DENIED',
@@ -323,22 +326,27 @@ function runPrivilegedHelper(
     }
     const friendly =
       rawMsg !== '' ? formatSystemErrorDetail(rawMsg, paths.locale) : '';
+    const exitEn =
+      res.signal !== null
+        ? `signal ${res.signal}`
+        : `exit code ${String(res.status)}`;
+    const exitZh =
+      res.signal !== null
+        ? `信号 ${res.signal}`
+        : `退出码 ${String(res.status)}`;
     throw new FanError(
       'DAEMON_FAILED',
       loc(
         paths.locale,
-        friendly !== ''
-          ? friendly
-          : `操作 LaunchDaemon 失败 (退出码 ${String(res.status)})`,
+        friendly !== '' ? friendly : `操作 LaunchDaemon 失败 (${exitZh})`,
         friendly !== ''
           ? `LaunchDaemon operation failed: ${friendly}`
-          : `LaunchDaemon operation failed (exit code ${String(res.status)})`,
+          : `LaunchDaemon operation failed (${exitEn})`,
       ),
       {
         details: {
           reason: 'daemon_failed',
-          detail:
-            friendly !== '' ? friendly : `exit code ${String(res.status)}`,
+          detail: friendly !== '' ? friendly : exitEn,
         },
       },
     );

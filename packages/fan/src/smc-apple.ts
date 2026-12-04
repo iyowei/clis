@@ -219,11 +219,16 @@ function runSmcPayload(
   }
   if (result.status !== 0) {
     const detail = (result.stderr ?? '').trim();
+    const killedByUser =
+      result.signal === 'SIGINT' ||
+      result.signal === 'SIGTERM' ||
+      result.status === 130;
     if (
       needsSudo &&
-      /password is required|a terminal is required|not in the sudoers|incorrect password/i.test(
-        detail,
-      )
+      (killedByUser ||
+        /password is required|a terminal is required|not in the sudoers|incorrect password/i.test(
+          detail,
+        ))
     ) {
       throw new FanError(
         'PERMISSION_DENIED',

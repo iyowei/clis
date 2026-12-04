@@ -19,7 +19,7 @@ import {
 
 export const PACKAGE_ROOT = resolve(import.meta.dir, '..');
 
-/** 发行包 (`npm pack`) 19 项白名单: 4 个根元文件 + 原生助手 `assets/bin/fan-helper` + `dist/index.js` + `dist/manifest.json` + 12 个公开 `.d.ts` */
+/** 发行包 (`npm pack`) 20 项白名单: 4 个根元文件 + 原生助手 `assets/bin/fan-helper` + `dist/index.js` + `dist/manifest.json` + 13 个公开 `.d.ts` */
 export const PACK_FILES_EXPECTED: readonly string[] = [
   'LICENSE',
   'README.md',
@@ -37,6 +37,7 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'dist/native-helper.d.ts',
   'dist/smc-apple.d.ts',
   'dist/speed.d.ts',
+  'dist/state-env.d.ts',
   'dist/state.d.ts',
   'dist/types.d.ts',
   'package.json',

@@ -26,14 +26,30 @@ import {
   resolveNativeHelperPath,
 } from './native-helper.ts';
 import { MACOS_SUDO_BIN } from './smc-apple.ts';
+import {
+  DEFAULT_FAN_DIR,
+  DEFAULT_FAN_STATE_PATH,
+  assertEnvStateStoreTrusted,
+  getEnvSourcedStatePath,
+  isEnvSourcedStateStore,
+  registerEnvSourcedStateStore,
+  stateCorruptErr,
+  statePermErr,
+  untrustedEnvWriteError,
+} from './state-env.ts';
 import type {
   FanPersistedState,
   FanStateStore,
   PersistedFanEntry,
 } from './types.ts';
 
-export const DEFAULT_FAN_DIR = '/Library/Application Support/iyowei-fan';
-export const DEFAULT_FAN_STATE_PATH = `${DEFAULT_FAN_DIR}/state.json`;
+export {
+  DEFAULT_FAN_DIR,
+  DEFAULT_FAN_STATE_PATH,
+  assertEnvStateStoreTrusted,
+  getEnvSourcedStatePath,
+  isEnvSourcedStateStore,
+};
 
 function isValidEntry(value: unknown): value is PersistedFanEntry {
   if (value === null || typeof value !== 'object') return false;
@@ -56,34 +72,6 @@ function isValidEntry(value: unknown): value is PersistedFanEntry {
 }
 
 const MAX_STATE_FILE_BYTES = 65_536;
-
-function stateCorruptErr(
-  statePath: string,
-  detail: string,
-  zh: string,
-  en: string,
-  locale?: FanLocale,
-  cause?: unknown,
-): FanError {
-  return new FanError('STATE_CORRUPT', loc(locale, zh, en), {
-    ...(cause !== undefined ? { cause } : {}),
-    details: { reason: 'state_corrupt', path: statePath, detail },
-  });
-}
-
-function statePermErr(
-  statePath: string,
-  code: string,
-  zh: string,
-  en: string,
-  locale?: FanLocale,
-  cause?: unknown,
-): FanError {
-  return new FanError('PERMISSION_DENIED', loc(locale, zh, en), {
-    ...(cause !== undefined ? { cause } : {}),
-    details: { path: statePath, detail: code },
-  });
-}
 
 /** 从磁盘读取并校验 `state.json` v1; 不存在返回 `null`, 损坏或遇符号链接/非普通文件抛 `STATE_CORRUPT` */
 export function readPersistedState(
@@ -292,30 +280,6 @@ export interface MacOsStateStoreDeps {
   locale?: FanLocale;
 }
 
-const ENV_SOURCED_STATE_PATHS = new WeakMap<FanStateStore, string>();
-/** 返回环境变量来源状态存储的原始 `FAN_STATE_PATH` 值 (非环境变量来源返回 `undefined`) */
-export const getEnvSourcedStatePath = (
-  store: FanStateStore,
-): string | undefined => ENV_SOURCED_STATE_PATHS.get(store);
-/** 判断状态存储是否源自 `FAN_STATE_PATH` 环境变量 */
-export const isEnvSourcedStateStore = (store: FanStateStore): boolean =>
-  ENV_SOURCED_STATE_PATHS.has(store);
-
-function untrustedEnvWriteError(
-  statePath: string,
-  locale?: FanLocale,
-): FanError {
-  return new FanError(
-    'PERMISSION_DENIED',
-    loc(
-      locale,
-      `特权写入路径禁止通过环境变量 FAN_STATE_PATH 覆写 (${statePath})`,
-      `Refused untrusted FAN_STATE_PATH environment override in privileged write (${statePath})`,
-    ),
-    { details: { reason: 'untrusted_env_path', path: statePath } },
-  );
-}
-
 /** 创建默认 macOS 状态存储 (读免提权; 写目录受 root 保护时自动经 `/usr/bin/sudo` 调用原生助手原子落盘) */
 export function createMacOsFanStateStore(
   deps: MacOsStateStoreDeps = {},
@@ -442,7 +406,11 @@ export function createMacOsFanStateStore(
       }
       if (res.status !== 0) {
         const msg = (res.stderr ?? '').trim();
-        const denied = /password|sudoers|terminal/i.test(msg);
+        const killedByUser =
+          res.signal === 'SIGINT' ||
+          res.signal === 'SIGTERM' ||
+          res.status === 130;
+        const denied = killedByUser || /password|sudoers|terminal/i.test(msg);
         throw new FanError(
           denied ? 'PERMISSION_DENIED' : 'DAEMON_FAILED',
           denied
@@ -470,6 +438,22 @@ export function createMacOsFanStateStore(
       }
     },
   };
-  if (statePathFromEnv) ENV_SOURCED_STATE_PATHS.set(store, statePath);
+  if (statePathFromEnv) {
+    registerEnvSourcedStateStore(
+      store,
+      statePath,
+      statePath !== DEFAULT_FAN_STATE_PATH
+        ? () => {
+            if (
+              geteuid() === 0 ||
+              (platform === 'darwin' &&
+                !canWriteDirectly(statePath, geteuid, existsFn))
+            ) {
+              throw untrustedEnvWriteError(statePath, locale);
+            }
+          }
+        : undefined,
+    );
+  }
   return store;
 }
