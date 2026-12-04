@@ -1240,6 +1240,12 @@ function Invoke-ClisInstall {
     if ($norm -match $pattern) {
       Fail-Install "拒绝在系统保留目录、短名根或 UNC 路径执行卸载清理: $DirPath"
     }
+    if ($IsDataRoot -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+      $normProfile = ([System.IO.Path]::GetFullPath($env:USERPROFILE)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
+      if ($norm -eq $normProfile) {
+        Fail-Install "拒绝以用户家目录本体作为卸载清理目录: $DirPath"
+      }
+    }
   }
 
   if ($Uninstall) {
@@ -1317,14 +1323,22 @@ function Invoke-ClisInstall {
       }
     }
     $shouldCleanRuntime = $false
-    if (Test-Path -LiteralPath $AppsDir -PathType Container) {
-      $left = Get-ChildItem -LiteralPath $AppsDir -Force | Where-Object { -not $_.Name.StartsWith('.') } | Select-Object -First 1
-      if (-not $left) {
-        try { [void](& $removeDirSafeNoReparse $AppsDir) } catch {}
+    if ($removed) {
+      if (Test-Path -LiteralPath $AppsDir -PathType Container) {
+        try {
+          $left = Get-ChildItem -LiteralPath $AppsDir -Force -ErrorAction Stop | Where-Object { -not $_.Name.StartsWith('.') } | Select-Object -First 1
+          if (-not $left) {
+            if (@(Get-ChildItem -LiteralPath $AppsDir -Force -ErrorAction Stop).Count -eq 0) {
+              Remove-Item -LiteralPath $AppsDir -Force -Confirm:$false -ErrorAction SilentlyContinue
+            }
+            $shouldCleanRuntime = $true
+          }
+        } catch {
+          $shouldCleanRuntime = $false
+        }
+      } else {
         $shouldCleanRuntime = $true
       }
-    } elseif ($removed) {
-      $shouldCleanRuntime = $true
     }
     if ($shouldCleanRuntime -and (Test-Path -LiteralPath $RuntimeDir -PathType Container)) {
       for ($attempt = 0; $attempt -lt 5; $attempt++) {

@@ -1433,7 +1433,7 @@ EOF
 }
 
 assert_no_symlink_ancestors() {
-  _target=$(printf '%s' "$1" | sed 's:/*$::')
+  _target=$(printf '%s' "$1" | sed 's://*:/:g; s:/*$::')
   [ -z "$_target" ] && _target="/"
   _is_darwin=0
   [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] && _is_darwin=1
@@ -1469,20 +1469,23 @@ assert_safe_uninstall_paths() {
       *) die "卸载目标必须为绝对路径: $_chk" ;;
     esac
     case "/$_chk/" in
-      */../*) die "卸载目标禁止包含 .. 路径穿越段: $_chk" ;;
+      */./*|*/../*) die "卸载目标禁止包含 . 或 .. 路径段: $_chk" ;;
     esac
   done
-  _norm_data=$(printf '%s' "$DATA_DIR" | sed 's:/*$::')
+  _norm_data=$(printf '%s' "$DATA_DIR" | sed 's://*:/:g; s:/*$::')
   [ -z "$_norm_data" ] && _norm_data="/"
-  _norm_bin=$(printf '%s' "$BIN_DIR" | sed 's:/*$::')
+  _norm_bin=$(printf '%s' "$BIN_DIR" | sed 's://*:/:g; s:/*$::')
   [ -z "$_norm_bin" ] && _norm_bin="/"
-  _norm_home=$(printf '%s' "${HOME:-}" | sed 's:/*$::')
-  case "$_norm_data" in
-    /|/usr|/bin|/sbin|/etc|/var|/opt|/tmp|/private|/private/tmp|/private/var|/System|/Library|/Applications|/Users|/home|/root)
+  _norm_home=$(printf '%s' "${HOME:-}" | sed 's://*:/:g; s:/*$::')
+  _low_data=$(printf '%s' "$_norm_data" | tr '[:upper:]' '[:lower:]')
+  _low_bin=$(printf '%s' "$_norm_bin" | tr '[:upper:]' '[:lower:]')
+  _low_home=$(printf '%s' "$_norm_home" | tr '[:upper:]' '[:lower:]')
+  case "$_low_data" in
+    /|/usr|/bin|/sbin|/etc|/var|/opt|/tmp|/private|/private/tmp|/private/var|/system|/library|/applications|/users|/home|/root)
       die "拒绝在系统保留目录执行卸载清理: $DATA_DIR"
       ;;
-    /Users/*|/home/*)
-      _sub="${_norm_data#/Users/}"
+    /users/*|/home/*)
+      _sub="${_low_data#/users/}"
       _sub="${_sub#/home/}"
       case "$_sub" in
         */*) ;;
@@ -1490,15 +1493,15 @@ assert_safe_uninstall_paths() {
       esac
       ;;
   esac
-  if [ -n "$_norm_home" ] && [ "$_norm_data" = "$_norm_home" ]; then
+  if [ -n "$_low_home" ] && [ "$_low_data" = "$_low_home" ]; then
     die "拒绝以用户家目录本体作为卸载清理目录: $DATA_DIR"
   fi
-  case "$_norm_bin" in
-    /|/bin|/sbin|/usr|/usr/bin|/usr/sbin|/etc|/var|/System|/Library|/Applications|/System/*)
+  case "$_low_bin" in
+    /|/bin|/sbin|/usr|/usr/bin|/usr/sbin|/etc|/var|/system|/library|/applications|/system/*)
       die "拒绝在系统保留目录执行命令入口清理: $BIN_DIR"
       ;;
   esac
-  for _anc in "$DATA_DIR" "$APPS_DIR" "$APP_DIR" "$RUNTIME_DIR" "$BIN_DIR" "$BIN_PATH"; do
+  for _anc in "$_norm_data" "$_norm_data/apps" "$_norm_data/apps/$BIN_NAME" "$_norm_data/runtime" "$_norm_bin" "$_norm_bin/$BIN_NAME"; do
     assert_no_symlink_ancestors "$_anc"
   done
 }
@@ -1532,20 +1535,24 @@ perform_uninstall() {
     _removed=1
   fi
 
-  # 仅当隔离区无其余 CLI 工具时同步回收共享私有 Bun 运行时 (忽略 .DS_Store / .staging-* 等点文件)
-  if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then
-    _remaining=$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | head -n 1 || true)
-    if [ -z "$_remaining" ]; then
-      rm -rf "$APPS_DIR" 2>/dev/null || true
-      if [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
-        rm -rf "$RUNTIME_DIR"
-        say "✓ 已回收不再使用的私有隔离 Bun 运行时: $RUNTIME_DIR"
+  # 仅当本次确实卸载了目标工具且隔离区无其余 CLI 工具时才回收共享私有 Bun 运行时 (fail-closed: find 失败则保守保留)
+  if [ "$_removed" -eq 1 ]; then
+    if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then
+      _find_out=""
+      if _find_out=$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null); then
+        if [ -z "$_find_out" ]; then
+          rmdir "$APPS_DIR" 2>/dev/null || true
+          if [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
+            rm -rf "$RUNTIME_DIR"
+            say "✓ 已回收不再使用的私有隔离 Bun 运行时: $RUNTIME_DIR"
+          fi
+          rmdir "$DATA_DIR" 2>/dev/null || true
+        fi
       fi
+    elif [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
+      rm -rf "$RUNTIME_DIR"
       rmdir "$DATA_DIR" 2>/dev/null || true
     fi
-  elif [ "$_removed" -eq 1 ] && [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
-    rm -rf "$RUNTIME_DIR"
-    rmdir "$DATA_DIR" 2>/dev/null || true
   fi
 
   if [ "$_removed" -eq 0 ]; then
