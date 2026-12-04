@@ -104,6 +104,7 @@ function parseEarlyPassthrough(
   const rest = argv.slice(i + 1);
   const forwarded: string[] = [];
   let afterDashDash = afterRootDash;
+  let subVersionTok: string | null = null;
   let j = 0;
   while (j < rest.length) {
     const tok = rest[j]!;
@@ -123,7 +124,7 @@ function parseEarlyPassthrough(
       continue;
     }
     if (!afterDashDash && (tok === '-V' || tok === '--version')) {
-      version = true;
+      subVersionTok = tok;
       j += 1;
       continue;
     }
@@ -134,6 +135,13 @@ function parseEarlyPassthrough(
     }
     forwarded.push(tok);
     j += 1;
+  }
+  if (subVersionTok !== null) {
+    if (forwarded.length === 0 && !afterRootDash) {
+      version = true;
+    } else {
+      forwarded.push(subVersionTok);
+    }
   }
   if (afterRootDash && forwarded[0] !== '--') {
     forwarded.unshift('--');
@@ -266,7 +274,9 @@ export function parseArgs(
   let lang: LangPreference | undefined;
   let help = false;
   let version = false;
-  const hasHelpFlag = argv.includes('-h') || argv.includes('--help');
+  const dashIdx = argv.indexOf('--');
+  const preDash = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
+  const hasHelpFlag = preDash.includes('-h') || preDash.includes('--help');
 
   let i = 0;
   while (i < argv.length) {
@@ -359,7 +369,14 @@ export function parseArgs(
       watchSeconds = parsed;
     } else if (
       isPassthroughSubcommand(arg) &&
-      !hasHelpFlag &&
+      !(
+        hasHelpFlag &&
+        !fixed &&
+        !once &&
+        fanIndex === undefined &&
+        watchSeconds === undefined &&
+        pos.command === undefined
+      ) &&
       !(
         pos.command === 'persist' &&
         arg === 'uninstall' &&

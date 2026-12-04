@@ -85,8 +85,13 @@ function resolveBinEntries(pkg: WorkspacePackage): Array<[string, string]> {
 }
 
 function buildIsolatedEnv(home: string): Record<string, string | undefined> {
+  const clean: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k === 'CLIS_LANG' || k.endsWith('_LANG')) continue;
+    clean[k] = v;
+  }
   return {
-    ...process.env,
+    ...clean,
     HOME: home,
     USERPROFILE: home,
     APPDATA: join(home, 'AppData', 'Roaming'),

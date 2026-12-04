@@ -10,8 +10,12 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { resolveWindowsRegExe } from './detect.ts';
-import { runLangCommand } from './index.ts';
+import { parseRegQueryValue, resolveWindowsRegExe } from './detect.ts';
+import {
+  resolveLangConfigPath,
+  resolveSafeHomeDir,
+  runLangCommand,
+} from './index.ts';
 
 const tmpDirs: string[] = [];
 
@@ -101,5 +105,68 @@ describe('cli-i18n 安全与双语契约加固回归', () => {
     expect(code3).toBe(0);
     expect(zhOut.join('\n')).toContain('已保存偏好 (en)');
     expect(zhOut.join('\n')).not.toContain('Overrides Chinese');
+  });
+
+  test('HOME 为空或相对路径时 resolveSafeHomeDir / resolveLangConfigPath 绝不退化为 cwd/.config (R2-B01)', () => {
+    const isAbs = (p: string): boolean =>
+      p.startsWith('/') || /^[A-Za-z]:[/\\]/.test(p);
+    const cfg = resolveLangConfigPath({
+      toolName: 'demo',
+      platform: 'linux',
+      env: { HOME: '' },
+    });
+    if (cfg !== '') {
+      expect(isAbs(cfg)).toBe(true);
+    }
+    expect(cfg.startsWith('.config')).toBe(false);
+    const relHome = resolveSafeHomeDir({
+      platform: 'linux',
+      env: { HOME: 'relative/dir' },
+    });
+    expect(relHome === '' || isAbs(relHome)).toBe(true);
+  });
+
+  test('parseRegQueryValue 严格跳过空 REG_MULTI_SZ / REG_SZ, resolveWindowsRegExe 兼容 WINDIR (R2-B07)', () => {
+    const emptyMulti =
+      'HKEY_CURRENT_USER\\Control Panel\\Desktop\r\n    PreferredUILanguages    REG_MULTI_SZ    \r\n';
+    expect(parseRegQueryValue(emptyMulti, 'PreferredUILanguages')).toBeNull();
+
+    const populatedMulti =
+      'HKEY_CURRENT_USER\\Control Panel\\Desktop\\MuiCached\r\n    MachinePreferredUILanguages    REG_MULTI_SZ    zh-CN\\0en-US\r\n';
+    expect(
+      parseRegQueryValue(populatedMulti, 'MachinePreferredUILanguages'),
+    ).toBe('zh-CN');
+
+    const localeSz =
+      'HKEY_CURRENT_USER\\Control Panel\\International\r\n    LocaleName    REG_SZ    zh-Hans-CN\r\n';
+    expect(parseRegQueryValue(localeSz, 'LocaleName')).toBe('zh-Hans-CN');
+
+    expect(
+      resolveWindowsRegExe(
+        { WINDIR: 'D:\\Win' },
+        (p) => p === 'D:\\Win\\System32\\reg.exe',
+      ),
+    ).toBe('D:\\Win\\System32\\reg.exe');
+  });
+
+  test('runLangCommand 在 --help 前拒绝未知选项 (R2-B10)', () => {
+    const home = makeTempDir();
+    const errs: string[] = [];
+    const code = runLangCommand({
+      toolName: 'demo',
+      binName: 'demo',
+      argv: ['--unknown-opt', '--help', '--json'],
+      flag: 'en',
+      supportsJson: true,
+      homedir: home,
+      env: { CLIS_TEST_OS_LOCALE: 'en' },
+      out: () => {},
+      err: (line) => errs.push(line),
+    });
+    expect(code).toBe(1);
+    expect(JSON.parse(errs.join('\n'))).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_ARGUMENT' },
+    });
   });
 });

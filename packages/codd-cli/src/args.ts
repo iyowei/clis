@@ -285,7 +285,15 @@ export const parseCliArgs = (
       continue;
     }
     if (arg === 'update' || arg === 'uninstall' || arg === 'lang') {
-      if (hasHelpFlag) {
+      const hasDomainFlags =
+        flags.dryRun ||
+        flags.wizard ||
+        flags.initSchema ||
+        flags.newFingerprint ||
+        flags.rotate !== 'none' ||
+        flags.manifestPath !== undefined ||
+        flags.outDir !== undefined;
+      if (hasHelpFlag && !hasDomainFlags) {
         flags.help = true;
         i += 1;
         continue;

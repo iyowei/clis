@@ -129,9 +129,19 @@ describe('parseArgs 正常路由', () => {
     expect(parseArgs(['-h']).ok && parseArgs(['-h'])).toMatchObject({
       options: { help: true },
     });
-    expect(parseArgs(['status', 'update', '-h'])).toMatchObject({
+    expect(parseArgs(['-h', 'update'])).toMatchObject({
       ok: true,
-      options: { help: true },
+      options: { command: 'update', updateArgs: ['--help'] },
+    });
+    expect(parseArgs(['status', 'update', '-h']).ok).toBe(false);
+    expect(parseArgs(['--once', 'update', '--help']).ok).toBe(false);
+    expect(parseArgs(['update', '--unknown', '--version'])).toMatchObject({
+      ok: true,
+      options: {
+        command: 'update',
+        version: false,
+        updateArgs: ['--unknown', '--version'],
+      },
     });
     expect(parseArgs(['lang', '--version'])).toMatchObject({
       ok: true,

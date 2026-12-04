@@ -224,10 +224,20 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
     version: false,
   };
   const positionals: string[] = [];
+  const escapedPositionals: string[] = [];
+  let afterDoubleDash = false;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === undefined) continue;
+    if (afterDoubleDash) {
+      escapedPositionals.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
     if (arg === '--yes') {
       options.yes = true;
       continue;
@@ -292,6 +302,17 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
       };
     }
     positionals.push(arg);
+  }
+
+  if (escapedPositionals.length > 0) {
+    return {
+      ok: false,
+      message: t(
+        locale,
+        `多余的位置参数: ${escapedPositionals[0]!}`,
+        `Unexpected positional argument: ${escapedPositionals[0]!}`,
+      ),
+    };
   }
 
   const [only] = positionals;

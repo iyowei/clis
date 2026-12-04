@@ -287,4 +287,20 @@ describe('parseArgs · 子命令与互斥约束', () => {
       },
     });
   });
+
+  test('支持 POSIX -- 选项终止符且其后不再识别旗标或子命令 (R2-B10)', () => {
+    const bareDash = parseArgs(['--']);
+    expect(bareDash.ok).toBe(true);
+    if (bareDash.ok) {
+      expect(bareDash.options.command).toBe('sweep');
+      expect(bareDash.options.help).toBe(false);
+    }
+    const dashHelp = parseArgs(['--', '--help'], 'en');
+    expect(dashHelp.ok).toBe(false);
+    if (!dashHelp.ok) expect(dashHelp.message).toContain('--help');
+
+    const dashUpdate = parseArgs(['--', 'update'], 'en');
+    expect(dashUpdate.ok).toBe(false);
+    if (!dashUpdate.ok) expect(dashUpdate.message).toContain('update');
+  });
 });

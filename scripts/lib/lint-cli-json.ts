@@ -172,6 +172,11 @@ export function checkAgentJsonContract(opts: AgentJsonContractOptions): void {
     args: ['--unknown-contract-probe', '--json'],
     expectedCode: 'INVALID_ARGUMENT',
   });
+  assertJsonStderrError({
+    ...base,
+    args: ['--version', '--unknown-contract-probe', '--json'],
+    expectedCode: 'INVALID_ARGUMENT',
+  });
   if (opts.hasI18n) {
     assertJsonStderrError({
       ...base,
@@ -222,8 +227,33 @@ export function checkAgentJsonContract(opts: AgentJsonContractOptions): void {
         `${opts.label} (lang zh --lang en): expected exit 0 & zero CJK`,
       );
     }
+    assertJsonStderrError({
+      ...base,
+      args: [
+        'lang',
+        '--unknown-contract-probe',
+        '--help',
+        '--lang',
+        'en',
+        '--json',
+      ],
+      expectedCode: 'INVALID_ARGUMENT',
+      forbidCjk: true,
+    });
   }
   if (opts.hasUpdater) {
+    assertJsonStderrError({
+      ...base,
+      args: [
+        'update',
+        '--unknown-contract-probe',
+        '--version',
+        ...(opts.hasI18n ? ['--lang', 'en'] : []),
+        '--json',
+      ],
+      expectedCode: 'INVALID_ARGUMENT',
+      forbidCjk: opts.hasI18n,
+    });
     const helpProbes: Array<readonly string[]> = [
       ['uninstall', '--help', '--json'],
       ...(opts.hasI18n
