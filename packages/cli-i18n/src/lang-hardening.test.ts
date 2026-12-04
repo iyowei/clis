@@ -323,5 +323,30 @@ describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
     }
     expect(() => assertSafeLangPath('/')).toThrow();
     expect(() => assertSafeLangPath('/tmp/..')).toThrow();
+    // R6-B04 / R6-B05: Win32 空 USERPROFILE 不穿透 HOMEDRIVE/HOMEPATH; 设备路径与 sub/.. 拒落盘
+    expect(
+      resolveSafeHomeDir({
+        platform: 'win32',
+        env: { USERPROFILE: '', HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\alice' },
+      }),
+    ).toBe('');
+    expect(
+      resolveSafeHomeDir({ platform: 'win32', env: { HOMEDRIVE: 'C:' } }),
+    ).toBe('');
+    expect(() => assertSafeLangPath('//?/C:/Windows/lang.json')).toThrow();
+    expect(() => assertSafeLangPath('/\\?\\C:\\Windows\\lang.json')).toThrow();
+    const probeDir = makeTempDir();
+    const dotDotPath = `${probeDir}/never-created/sub/..`;
+    expect(() => writePersistedLang(dotDotPath, 'en')).toThrow();
+    expect(
+      (() => {
+        try {
+          readFileSync(join(probeDir, 'never-created'));
+          return true;
+        } catch (err) {
+          return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+        }
+      })(),
+    ).toBe(false);
   });
 });

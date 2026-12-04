@@ -39,8 +39,10 @@ export function defaultToolLangEnvVar(toolName: string): string {
 function resolveWin32HomeFromEnv(
   env: Record<string, string | undefined>,
 ): string {
-  const profile = readEnvValue(env, 'USERPROFILE', 'win32');
-  if (profile !== '' && WIN32_ABS_PATH_RE.test(profile)) return profile;
+  if (hasEnvKey(env, 'USERPROFILE', 'win32')) {
+    const profile = readEnvValue(env, 'USERPROFILE', 'win32');
+    return profile !== '' && WIN32_ABS_PATH_RE.test(profile) ? profile : '';
+  }
   const drive = readEnvValue(env, 'HOMEDRIVE', 'win32');
   const homePath = readEnvValue(env, 'HOMEPATH', 'win32');
   if (drive !== '' && homePath !== '') {
@@ -70,25 +72,25 @@ export function resolveSafeHomeDir(
   }
 
   if (platform === 'win32') {
-    const winEnvHome = resolveWin32HomeFromEnv(env);
-    if (winEnvHome !== '') return winEnvHome;
     if (
       hasEnvKey(env, 'USERPROFILE', 'win32') ||
-      (hasEnvKey(env, 'HOMEDRIVE', 'win32') &&
-        hasEnvKey(env, 'HOMEPATH', 'win32'))
+      hasEnvKey(env, 'HOMEDRIVE', 'win32') ||
+      hasEnvKey(env, 'HOMEPATH', 'win32')
     ) {
-      return '';
+      return resolveWin32HomeFromEnv(env);
     }
   } else if (hasEnvKey(env, 'HOME', platform)) {
     const envHome = readEnvValue(env, 'HOME', platform);
     return envHome !== '' && envHome.startsWith('/') ? envHome : '';
   }
 
+  const isTargetAbs = (p: string): boolean =>
+    platform === 'win32' ? WIN32_ABS_PATH_RE.test(p) : p.startsWith('/');
   const fromOs = safeOsHomedir();
-  if (fromOs !== '' && isAbsoluteAnyPlatform(fromOs)) return fromOs;
+  if (fromOs !== '' && isTargetAbs(fromOs)) return fromOs;
 
   const fromPasswd = safeUserInfoHome();
-  if (fromPasswd !== '' && isAbsoluteAnyPlatform(fromPasswd)) {
+  if (fromPasswd !== '' && isTargetAbs(fromPasswd)) {
     return fromPasswd;
   }
   return '';

@@ -74,13 +74,26 @@ export function hasEnvKey(
   );
 }
 
-function collectRawChain(rawPath: string): { chain: string[]; leaf: string } {
-  const isWin = WIN32_ABS_PATH_RE.test(rawPath);
+const WIN32_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
+
+function collectRawChain(rawPath: string): {
+  chain: string[];
+  leaf: string;
+  endsWithDotSeg: boolean;
+} {
+  const isWin =
+    process.platform === 'win32' ||
+    WIN32_ABS_PATH_RE.test(rawPath) ||
+    rawPath.startsWith('//') ||
+    rawPath.includes('\\');
   const pathMod = isWin ? win32 : posix;
-  const parsed = pathMod.parse(rawPath);
+  const parseInput = isWin ? rawPath.replaceAll('/', '\\') : rawPath;
+  const parsed = pathMod.parse(parseInput);
   const root = parsed.root;
-  const rest = rawPath.slice(root.length);
+  const rest = parseInput.slice(root.length);
   const parts = rest.split(isWin ? /[\\/]+/ : /\/+/).filter(Boolean);
+  const lastPart = parts.at(-1);
+  const endsWithDotSeg = lastPart === '.' || lastPart === '..';
   const chain: string[] = [];
   const seen = new Set<string>();
   let cursor = root;
@@ -97,7 +110,7 @@ function collectRawChain(rawPath: string): { chain: string[]; leaf: string } {
       chain.push(cursor);
     }
   }
-  return { chain, leaf: cursor };
+  return { chain, leaf: cursor, endsWithDotSeg };
 }
 
 /** 校验目标语言配置文件及其原始祖先链无符号链接且末段不得为非普通文件 */
@@ -106,14 +119,15 @@ export function assertSafeLangPath(filePath: string): void {
   if (
     trimmed === '' ||
     WIN32_DRIVE_REL_RE.test(trimmed) ||
+    WIN32_DEVICE_PREFIX_RE.test(trimmed) ||
     !isAbsoluteAnyPlatform(trimmed)
   ) {
     throw new Error(
-      `Refused non-absolute language configuration path: "${filePath}"`,
+      `Refused non-absolute or unsafe language configuration path: "${filePath}"`,
     );
   }
-  const { chain, leaf } = collectRawChain(trimmed);
-  if (chain.length === 0 || !chain.includes(leaf)) {
+  const { chain, leaf, endsWithDotSeg } = collectRawChain(trimmed);
+  if (endsWithDotSeg || chain.length === 0 || chain.at(-1) !== leaf) {
     throw new Error(
       `Refused root or non-file language configuration path: "${filePath}"`,
     );
