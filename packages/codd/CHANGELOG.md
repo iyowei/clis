@@ -1,3 +1,31 @@
+## @iyowei/codd [1.6.1](https://github.com/iyowei/clis/compare/@iyowei/codd@1.6.0...@iyowei/codd@1.6.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **cli-i18n:** 修正 POSIX 路径风味误判并补齐 Win32 三斜杠跨盘锚定 ([5453474](https://github.com/iyowei/clis/commit/545347407f354fb00d5b2c579631f024c4bf55e7))
+* **codd,cli-i18n,cli-shells:** 补齐 Podman 信号凭据清理与全仓状态机参数/ANSI/spinner 契约 ([761dbd1](https://github.com/iyowei/clis/commit/761dbd107f0ec846112c54c6e9bcc2985fa9e362))
+* **codd,cli-shells:** 补齐演练沙箱信号退出判断与全仓子命令值槽边界 ([7af47b5](https://github.com/iyowei/clis/commit/7af47b507c4acb3afe42e49cd5b2e10d8f0527a4))
+* **codd,fan,create-clis:** 消除 POSIX 盘符与反斜杠软链绕过并补齐脚手架祖先软链守卫 ([9644556](https://github.com/iyowei/clis/commit/9644556364e9da81c537b5428de7bcf73d3821e4))
+* **codd:** 串行化僵尸写锁回收防竞态、拦截 FIFO 挂死并补齐软链拒写双语透传 ([b8c7ce9](https://github.com/iyowei/clis/commit/b8c7ce985aa75bba3364a09f398bceefef7c5b2a))
+* **codd:** 使用单引号转义 K8s 部署与凭据查看建议命令防 Shell 注入 ([7718539](https://github.com/iyowei/clis/commit/7718539641fdb98d336e3e8fb8bce252f20b753d))
+* **codd:** 保留 Win32 裸盘符相对形态与 UNC 锚定并补齐清单未折叠路径守卫 ([2810125](https://github.com/iyowei/clis/commit/2810125c414cf2c061d152c27f2a714dc7b9db8f))
+* **codd:** 保留原始 workDir 软链预检、补齐 Helm 英文模板与非 systemd 容错 ([55c01c6](https://github.com/iyowei/clis/commit/55c01c63a0565e5484e7001748ff728bc333fe8f))
+* **codd:** 修复发布目录切换失败回滚遗漏并加固向导清单安全落盘 ([8bca771](https://github.com/iyowei/clis/commit/8bca7718918a2357f0399ccd61486de696fe36d5))
+* **codd:** 修复折叠叶路径覆写、只读备份清理、诊断取消与跨端路径守卫 ([c9ba0c3](https://github.com/iyowei/clis/commit/c9ba0c3291bd4915150827bd21c534d54a50af71))
+* **codd:** 在信号收尾期冻结新启子进程与临时凭据写入 ([ee86cbf](https://github.com/iyowei/clis/commit/ee86cbfbf3a437dfbfab7fc7b99c2072dfae94ec))
+* **codd:** 消除 Podman 模板信号清理栈的 finally/main 抢跑竞态 ([e3eede1](https://github.com/iyowei/clis/commit/e3eede13993dee77893cf076344135c894ebf59f))
+* **codd:** 统一 Podman 模板 LIFO 信号清理栈并补齐原始终端流预关闭与错误守卫 ([dc89411](https://github.com/iyowei/clis/commit/dc89411f303ca41eda2b45b1130a798e6b28f09b))
+* **codd:** 补齐行读取器 SIGINT 收敛与跨端路径边界护栏 ([becd086](https://github.com/iyowei/clis/commit/becd086b2af007ef81d5b94c340b74ee1951ab8a))
+* **codd:** 锚定 Win32 正斜杠 UNC 软链守卫、修复演练进程泄漏并透传 K8s TZ ([9abcedc](https://github.com/iyowei/clis/commit/9abcedc6672b0065660b1beb1092657cf674ca7f))
+* **codd:** 锚定 Win32 跨盘根相对路径软链校验并补齐向导外部 SIGINT 终端恢复 ([ab2d745](https://github.com/iyowei/clis/commit/ab2d745c0556d99e4a7e5939b2fa39de09613b2b))
+* **codd:** 锚定空或相对 workDir 软链守卫并拦截尾点与未折叠文件软链 ([1ee692f](https://github.com/iyowei/clis/commit/1ee692f38df62a23bf19996907e1a4f7953f7be5))
+* **scripts:** 转义新工具与安装器描述元字符、收紧 URL 列宽豁免并同步关联文档 ([d4f1dc4](https://github.com/iyowei/clis/commit/d4f1dc4cb55bce771550e52ea5eb5169f99f9eb3))
+* **sweep,wake,codd,create-clis,cli-i18n:** 保留默认配置未折叠路径、统一平台路径原语并补齐脚手架盘符与权限守卫 ([cca8be9](https://github.com/iyowei/clis/commit/cca8be93ce931e781d613e26aa8b43cdcba08f1f))
+* 修复发版锁文件同步、new:tool 脚手架合规与 codd 显式 keyFile 并同步文档 ([2262e30](https://github.com/iyowei/clis/commit/2262e30428b8b1b9b20df9c60fc69cd7d49d9364))
+* 加固跨端原始路径防软链越界写、家目录防崩溃、codd 原子状态锁与 Windows 路径拦截 ([403a808](https://github.com/iyowei/clis/commit/403a8086dbc8a542dc375ae39731c15e8ffe819f))
+* 逐段核验原始路径拦截 symlink/.. 逃逸与悬空软链探测写入 ([14ef6f6](https://github.com/iyowei/clis/commit/14ef6f6b779421ba1d7bcdcbb9739740c026181f))
+
 # @iyowei/codd [1.6.0](https://github.com/iyowei/clis/compare/@iyowei/codd@1.5.0...@iyowei/codd@1.6.0) (2026-12-04)
 
 
