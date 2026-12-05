@@ -177,7 +177,15 @@ export function buildIsolatedEnv(
   delete next.npm_lifecycle_script;
   delete next.npm_package_json;
   delete next.INIT_CWD;
-  if (overlay !== undefined) Object.assign(next, overlay);
+  if (overlay !== undefined) {
+    const overlayLower = new Set(
+      Object.keys(overlay).map((k) => k.toLowerCase()),
+    );
+    for (const key of Object.keys(next)) {
+      if (overlayLower.has(key.toLowerCase())) delete next[key];
+    }
+    Object.assign(next, overlay);
+  }
   return next;
 }
 

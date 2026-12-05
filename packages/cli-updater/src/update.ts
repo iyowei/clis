@@ -162,7 +162,9 @@ async function executeUpdateFlow(ctx: {
     capturedErr,
     deps,
   } = ctx;
-  const opts = parsed.options;
+  const opts = jsonMode
+    ? { ...parsed.options, verbose: false }
+    : parsed.options;
 
   io.out(ui.header(options.binName));
 
@@ -380,7 +382,9 @@ export async function runSelfUpdate(
     io.err(errUi.error(msg));
     return 1;
   }
-  const opts = parsed.options;
+  const opts = jsonMode
+    ? { ...parsed.options, verbose: false }
+    : parsed.options;
   const locale = resolveUpdateLocale(options, opts.lang);
   const ui = createUpdateUi(color, locale);
 

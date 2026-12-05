@@ -91,7 +91,12 @@ function hasJsonFlagBeforeDashDash(argv: readonly string[]): boolean {
     const arg = argv[i]!;
     if (arg === '--') break;
     if (arg === '--json') return true;
-    if (arg === '--pm' || arg === '--lang') i += 1;
+    if (arg === '--pm' || arg === '--lang') {
+      const next = argv[i + 1];
+      if (next !== undefined && (next === '--' || !next.startsWith('-'))) {
+        i += 1;
+      }
+    }
   }
   return false;
 }

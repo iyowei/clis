@@ -22,6 +22,7 @@ import {
   stripAnsi,
 } from './ui.ts';
 import {
+  UNINSTALL_VALUE_FLAGS,
   type UninstallKeepFlagSpec,
   formatUninstallHelp,
   parseUninstallArgs,
@@ -257,7 +258,7 @@ function resolvePreUninstallLocale(options: SelfUninstallRunOptions): Locale {
   const initLocale = resolveUpdateLocale(options);
   const peeked = stripLangArgs(options.argv, {
     fallbackLocale: initLocale,
-    valueFlags: new Set(['--pm']),
+    valueFlags: new Set(UNINSTALL_VALUE_FLAGS),
   });
   return peeked.lang !== undefined
     ? resolveUpdateLocale(options, peeked.lang)

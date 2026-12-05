@@ -8,6 +8,7 @@
  * 4. `appDir` 与 `runtimeDir` 必须位于 `dataDir` 之内, 且 `resolveStandaloneOrigin` 强制核对标记内 `appDir` 与当前包根目录一致。
  */
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -272,15 +273,31 @@ const UNTRUSTED_STAGING_CONFIGS = [
   '.bunfig.toml',
   '.npmrc',
   '.env',
+  'node_modules',
+  'bun.lock',
+  'bun.lockb',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
 ] as const;
 
-/** 在暂存目录补装运行时依赖前清除根级不受信任配置文件并剥离 devDependencies 与 scripts */
+const STRIPPED_STAGING_PKG_FIELDS = [
+  'devDependencies',
+  'scripts',
+  'overrides',
+  'resolutions',
+  'patchedDependencies',
+  'workspaces',
+] as const;
+
+/** 在暂存目录清除根级不受信任配置/预装 node_modules/锁文件并剥离非生产 package.json 字段 */
 export function sanitizeStagingPackageJson(stagingDir: string): void {
   for (const cfg of UNTRUSTED_STAGING_CONFIGS) {
     try {
-      rmSync(join(stagingDir, cfg), { force: true });
+      rmSync(join(stagingDir, cfg), { recursive: true, force: true });
     } catch {
-      // 忽略单文件清理异常
+      // 忽略单条目清理异常
     }
   }
   const pkgPath = join(stagingDir, 'package.json');
@@ -294,28 +311,54 @@ export function sanitizeStagingPackageJson(stagingDir: string): void {
       return;
     }
     const obj = parsed as Record<string, unknown>;
-    if (!('devDependencies' in obj) && !('scripts' in obj)) return;
+    if (!STRIPPED_STAGING_PKG_FIELDS.some((field) => field in obj)) return;
     const prodPkg: Record<string, unknown> = { ...obj };
-    delete prodPkg.devDependencies;
-    delete prodPkg.scripts;
+    for (const field of STRIPPED_STAGING_PKG_FIELDS) {
+      delete prodPkg[field];
+    }
     writeFileSync(pkgPath, `${JSON.stringify(prodPkg, null, 2)}\n`, 'utf8');
   } catch {
     // 若读取或解析失败, 交由后续包管理器明确报错
   }
 }
 
-/** 创建隔离临时依赖配置文件 (`bunfig.toml` + `empty.npmrc`), 供独立自更新补装依赖使用 */
+/** 创建隔离临时依赖配置文件与空家目录 (`bunfig.toml` + `empty.npmrc` + `empty-home`), 供独立自更新补装依赖使用 */
 export function createIsolatedDepConfigs(): {
   cfgDir: string;
   cleanBunfig: string;
   emptyNpmrc: string;
+  emptyHome: string;
 } {
   const cfgDir = mkdtempSync(join(tmpdir(), 'cli-updater-depcfg-'));
-  const cleanBunfig = join(cfgDir, 'bunfig.toml');
-  const emptyNpmrc = join(cfgDir, 'empty.npmrc');
-  writeFileSync(cleanBunfig, 'env = false\npreload = []\n', 'utf8');
-  writeFileSync(emptyNpmrc, '', 'utf8');
-  return { cfgDir, cleanBunfig, emptyNpmrc };
+  try {
+    const cleanBunfig = join(cfgDir, 'bunfig.toml');
+    const emptyNpmrc = join(cfgDir, 'empty.npmrc');
+    const emptyHome = join(cfgDir, 'empty-home');
+    mkdirSync(emptyHome, { recursive: true });
+    writeFileSync(cleanBunfig, 'env = false\npreload = []\n', 'utf8');
+    writeFileSync(emptyNpmrc, '', 'utf8');
+    return { cfgDir, cleanBunfig, emptyNpmrc, emptyHome };
+  } catch (err) {
+    removeDirBestEffort(cfgDir);
+    throw err;
+  }
+}
+
+/** 构造独立更新补装依赖的隔离环境变量覆写 */
+export function buildDepInstallEnvOverlay(
+  label: 'bun' | 'npm',
+  cfg: { emptyNpmrc: string; emptyHome: string },
+): Record<string, string> {
+  return label === 'npm'
+    ? {
+        NPM_CONFIG_USERCONFIG: cfg.emptyNpmrc,
+        NPM_CONFIG_GLOBALCONFIG: cfg.emptyNpmrc,
+      }
+    : {
+        HOME: cfg.emptyHome,
+        XDG_CONFIG_HOME: cfg.emptyHome,
+        USERPROFILE: cfg.emptyHome,
+      };
 }
 
 /** 带短暂指数退避的原子目录重命名 (缓解 Windows 瞬态句柄占用) */

@@ -138,7 +138,7 @@ export function parseUpdateArgs(
     if (token === '--') break;
     if (token === '--pm' || token === '--registry' || token === '--lang') {
       const next = argv[i + 1];
-      if (next !== undefined && next !== '--' && !next.startsWith('-')) {
+      if (next !== undefined && (next === '--' || !next.startsWith('-'))) {
         i += 1;
       }
       continue;

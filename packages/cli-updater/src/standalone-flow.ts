@@ -32,6 +32,7 @@ import {
 } from './registry.ts';
 import { type UpdateSpinner } from './spinner.ts';
 import {
+  buildDepInstallEnvOverlay,
   createIsolatedDepConfigs,
   readExtractedPackageJson,
   removeDirBestEffort,
@@ -130,6 +131,8 @@ function resolveDependencyInstaller(input: {
     [
       'install',
       `--userconfig=${input.emptyNpmrc}`,
+      `--globalconfig=${input.emptyNpmrc}`,
+      '--no-package-lock',
       '--omit=dev',
       '--ignore-scripts',
       '--no-audit',
@@ -195,19 +198,13 @@ function installStagingDependencies(input: {
       return false;
     }
 
-    sanitizeStagingPackageJson(input.stagingDir);
     const spawnFn: SpawnLike =
       input.deps.spawnFn ??
       ((cmd, args, opts) =>
         spawnSync(cmd, args, { ...opts, encoding: 'utf8' }));
     const child = spawnFn(plan.command, plan.args, {
       cwd: input.stagingDir,
-      env: buildIsolatedEnv(
-        env,
-        plan.label === 'npm'
-          ? { NPM_CONFIG_USERCONFIG: cfg.emptyNpmrc }
-          : undefined,
-      ),
+      env: buildIsolatedEnv(env, buildDepInstallEnvOverlay(plan.label, cfg)),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 60_000,
@@ -375,6 +372,9 @@ export async function performStandaloneUpgrade(
       );
       return 1;
     }
+
+    // 无论是否声明运行时依赖, 均无条件清除压缩包夹带的根配置/node_modules/锁文件与非生产字段
+    sanitizeStagingPackageJson(stagingDir);
 
     if (extractedPkg !== null && extractedPkg.dependencies !== undefined) {
       spinner.update(

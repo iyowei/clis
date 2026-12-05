@@ -202,10 +202,10 @@ export function isReservedSystemParentDir(dirPath: string): boolean {
   );
 }
 
-/** 剥除 Windows 扩展/设备路径前缀 (`\\?\`、`\\.\` 与大小写无关的 `\\?\UNC\` / `\\.\UNC\`) */
+/** 剥除 Windows 扩展/设备路径前缀 (`\\?\`、`\\.\`、`//?/`、`//./` 与大小写无关的 `\\?\UNC\` / `//?/UNC/`) */
 export function stripWinExtendedPrefix(p: string): string {
-  if (/^\\\\[?.]\\unc\\/i.test(p)) return `\\\\${p.slice(8)}`;
-  return /^\\\\[?.]\\/.test(p) ? p.slice(4) : p;
+  if (/^[\\/]{2}[?.][\\/]unc[\\/]/i.test(p)) return `\\\\${p.slice(8)}`;
+  return /^[\\/]{2}[?.][\\/]/.test(p) ? p.slice(4) : p;
 }
 
 type LinkProbe =

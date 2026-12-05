@@ -114,7 +114,7 @@ export const LIB_NODE_MODULES_HEURISTIC_REASON =
   '命中标准 <prefix>/lib/node_modules 全局目录';
 
 function isWinFlavorPath(path: string): boolean {
-  return /^(?:[A-Za-z]:[/\\]|\\\\)/.test(path);
+  return /^(?:[A-Za-z]:[/\\]|[\\/]{2}[?.][\\/]|\\\\)/.test(path);
 }
 
 /** 路径归一分隔符并剥离尾部斜杠 (仅对 Win32 盘符/UNC 路径转换反斜杠, 保留 POSIX 字面反斜杠) */
@@ -136,53 +136,43 @@ function foldPath(path: string): string {
   return normalizeSlashes(path).toLowerCase();
 }
 
-/** 判定 child 是否位于 parent 目录之下 (规范化 ./../冗余斜杠; Win32 剥离扩展前缀并折叠大小写, POSIX 保留字面反斜杠并严格区分大小写) */
+/** 判定 child 是否位于 parent 目录之下 (规范化 ./../冗余斜杠; Win32 剥离扩展前缀并折叠大小写, 拒绝裸盘符与盘根相对路径; POSIX 保留字面反斜杠并严格区分大小写) */
 export function isWithinDir(child: string, parent: string): boolean {
+  const bareDrive = /^[A-Za-z]:(?![/\\])/;
+  if (bareDrive.test(parent) || bareDrive.test(child)) return false;
   const isWin = isWinFlavorPath(child) || isWinFlavorPath(parent);
-  if (isWin) {
-    const cleanParent = stripWinExtendedPrefix(parent);
-    const cleanChild = stripWinExtendedPrefix(child);
-    if (
-      cleanParent === '' ||
-      cleanChild === '' ||
-      /^[A-Za-z]:(?![/\\])/.test(cleanParent) ||
-      /^[A-Za-z]:(?![/\\])/.test(cleanChild)
-    ) {
-      return false;
-    }
-    const np = win32.normalize(cleanParent).toLowerCase();
-    const nc = win32.normalize(cleanChild).toLowerCase();
-    if (win32.isAbsolute(np) !== win32.isAbsolute(nc)) return false;
-    const rel = win32.relative(np, nc);
-    return (
-      rel === '' ||
-      (rel !== '..' && !rel.startsWith('..\\') && !win32.isAbsolute(rel))
-    );
+  const ops = isWin ? win32 : posix;
+  const rawP = isWin ? stripWinExtendedPrefix(parent) : parent;
+  const rawC = isWin ? stripWinExtendedPrefix(child) : child;
+  const badWin = (s: string): boolean =>
+    s === '' || bareDrive.test(s) || /^[/\\](?![/\\])/.test(s);
+  if (isWin ? badWin(rawP) || badWin(rawC) : rawP === '' || rawC === '') {
+    return false;
   }
-  if (parent === '' || child === '') return false;
-  const np = posix.normalize(parent);
-  const nc = posix.normalize(child);
-  if (posix.isAbsolute(np) !== posix.isAbsolute(nc)) return false;
-  const rel = posix.relative(np, nc);
+  const np = isWin ? ops.normalize(rawP).toLowerCase() : ops.normalize(rawP);
+  const nc = isWin ? ops.normalize(rawC).toLowerCase() : ops.normalize(rawC);
+  if (ops.isAbsolute(np) !== ops.isAbsolute(nc)) return false;
+  const rel = ops.relative(np, nc);
   return (
     rel === '' ||
-    (rel !== '..' && !rel.startsWith('../') && !posix.isAbsolute(rel))
+    (rel !== '..' && !rel.startsWith(`..${ops.sep}`) && !ops.isAbsolute(rel))
   );
 }
 
 /** 提取去重后的低可信辅助路径候选 (保留原始大小写以兼容区分大小写 POSIX 文件系统, 剔除已包含的真实包根) */
 function collectRawCandidates(
+  rawPackageRoot: string,
   packageRoot: string,
   rawPaths: readonly string[] | undefined,
 ): string[] {
-  const keyOf = (p: string): string =>
-    isWinFlavorPath(p) ? p.toLowerCase() : p;
-  const seen = new Set<string>([keyOf(packageRoot)]);
+  const seen = new Set<string>([
+    isWinFlavorPath(rawPackageRoot) ? packageRoot.toLowerCase() : packageRoot,
+  ]);
   const out: string[] = [];
   for (const raw of rawPaths ?? []) {
     if (typeof raw !== 'string' || raw.trim() === '') continue;
     const norm = normalizeSlashes(raw);
-    const key = keyOf(norm);
+    const key = isWinFlavorPath(raw) ? norm.toLowerCase() : norm;
     if (!seen.has(key)) {
       seen.add(key);
       out.push(norm);
@@ -267,10 +257,13 @@ function buildEnvRootRules(
     env.NPM_CONFIG_PREFIX?.trim() || env.npm_config_prefix?.trim();
   if (npmPrefix !== undefined && npmPrefix !== '') {
     const npmRoots = expandRootVariants(npmPrefix, realpath).flatMap((base) => {
-      const norm = normalizeSlashes(base);
-      return norm === ''
+      const trimmed = base.trim();
+      return trimmed === ''
         ? []
-        : [`${norm}/lib/node_modules`, `${norm}/node_modules`];
+        : [
+            joinForPath(trimmed, 'lib', 'node_modules'),
+            joinForPath(trimmed, 'node_modules'),
+          ];
     });
     if (npmRoots.length > 0) {
       rules.push({
@@ -351,13 +344,18 @@ function detectFromGlobalRoots(
 
 /** 兜底识别自定义 prefix 的 POSIX npm 树: <prefix>/lib/node_modules/<pkg>, 且 <prefix> 非项目根 */
 function detectFromLibNodeModulesHeuristic(
+  rawPackageRoot: string,
   packageRoot: string,
   pathExists: (path: string) => boolean,
 ): InstallOrigin | null {
   const libIdx = packageRoot.toLowerCase().lastIndexOf('/lib/node_modules/');
   if (libIdx <= 0) return null;
   const prefixDir = packageRoot.slice(0, libIdx);
-  if (pathExists(joinForPath(prefixDir, 'package.json'))) return null;
+  const probeDir =
+    rawPackageRoot.startsWith('\\\\') && prefixDir.startsWith('//')
+      ? `\\\\${prefixDir.slice(2)}`
+      : prefixDir;
+  if (pathExists(joinForPath(probeDir, 'package.json'))) return null;
   return {
     kind: 'global',
     pm: 'npm',
@@ -441,7 +439,11 @@ export function detectInstallOriginFromPath(
   const realpath = input.realpath ?? safeRealpath;
   const packageRoot = normalizeSlashes(input.packageRoot);
   const foldedRoot = packageRoot.toLowerCase();
-  const rawCandidates = collectRawCandidates(packageRoot, input.rawPaths);
+  const rawCandidates = collectRawCandidates(
+    input.packageRoot,
+    packageRoot,
+    input.rawPaths,
+  );
   const foldedRawCandidates = rawCandidates.map((c) => c.toLowerCase());
 
   // 1. 源码开发态 (覆盖直接跑 src/cli.ts、~/.local/bin 软链及 npm/bun link 软链进全局)
@@ -501,6 +503,7 @@ export function detectInstallOriginFromPath(
 
   // 5. `<prefix>/lib/node_modules/` 启发式兜底 (位于动态实查之后)
   const fromHeuristic = detectFromLibNodeModulesHeuristic(
+    input.packageRoot,
     packageRoot,
     pathExists,
   );
