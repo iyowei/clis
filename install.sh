@@ -621,6 +621,7 @@ resolve_dirs() {
       ;;
   esac
   if [ "$UNINSTALL" -eq 0 ]; then
+    assert_safe_uninstall_paths
     mkdir -p "$DATA_DIR" "$BIN_DIR"
     DATA_DIR=$(cd "$DATA_DIR" && pwd -P)
     BIN_DIR=$(cd "$BIN_DIR" && pwd -P)
@@ -1194,10 +1195,13 @@ const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 const mode = process.argv[2];
 if (mode === "meta") {
   const tar = data && data.dist && data.dist.tarball;
-  const integrity = (data && data.dist && data.dist.integrity) || "";
-  const shasum = (data && data.dist && data.dist.shasum) || "";
+  const rawInt = data && data.dist && data.dist.integrity;
+  const rawSha = data && data.dist && data.dist.shasum;
+  const integrity = rawInt === undefined || rawInt === null ? "" : rawInt;
+  const shasum = rawSha === undefined || rawSha === null ? "" : rawSha;
   const version = data && data.version;
-  if (typeof version !== "string" || typeof tar !== "string" || (!integrity && !shasum)) {
+  const badField = (v) => typeof v !== "string" || /[\0\r\n]/.test(v);
+  if (badField(version) || badField(tar) || badField(integrity) || badField(shasum) || (!integrity && !shasum)) {
     console.error("Invalid npm package metadata response");
     process.exit(2);
   }
@@ -1215,6 +1219,7 @@ verify_and_extract_tarball_js() {
   _entry_file="$6"
   _dist_file="$7"
   _expected_sha256="${8:-}"
+  _require_digest="${9:-0}"
 
   run_js_runtime -e '
 const crypto = require("node:crypto");
@@ -1226,7 +1231,7 @@ const MAX_TGZ_BYTES = 64 * 1024 * 1024;
 const MAX_TAR_BYTES = 256 * 1024 * 1024;
 const MAX_ENTRIES = 20000;
 
-const [tgzPath, destDir, integrity, shasum, expectedPkg, entryFile, distFile, expectedSha256] = process.argv.slice(1);
+const [tgzPath, destDir, integrity, shasum, expectedPkg, entryFile, distFile, expectedSha256, requireDigest] = process.argv.slice(1);
 const st = fs.statSync(tgzPath);
 if (st.size > MAX_TGZ_BYTES) {
   console.error("压缩包体积超出 64 MiB 安全上限 (" + st.size + " bytes)");
@@ -1241,6 +1246,11 @@ if (expectedSha256) {
     console.error("Tarball sha256 校验失败");
     process.exit(3);
   }
+}
+
+if (requireDigest === "1" && !integrity && !shasum) {
+  console.error("缺少可验证的完整性摘要, 已拒绝解包");
+  process.exit(3);
 }
 
 if (integrity || shasum) {
@@ -1422,7 +1432,7 @@ if (hasDeps && (pkg.devDependencies || pkg.scripts)) {
   fs.writeFileSync(pkgPath, JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
 }
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
-' "$_tgz" "$_dest" "$_integrity" "$_shasum" "$_expected_pkg" "$_entry_file" "$_dist_file" "$_expected_sha256"
+' "$_tgz" "$_dest" "$_integrity" "$_shasum" "$_expected_pkg" "$_entry_file" "$_dist_file" "$_expected_sha256" "$_require_digest"
 }
 
 write_marker_file() {
@@ -1711,7 +1721,13 @@ perform_uninstall() {
   assert_safe_uninstall_paths
   # 优先委托已安装 CLI 自带的 `<cli> uninstall --yes`, 确保同步清理守护进程 (如 fan LaunchDaemon) 与 ~/.config/<tool>
   if [ -x "$BIN_PATH" ] && [ -f "$APP_DIR/.clis-install.json" ]; then
-    if CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
+    _delegated_ok=0
+    if [ "$IS_EN" -eq 1 ]; then
+      CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes --lang en && _delegated_ok=1
+    else
+      CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes && _delegated_ok=1
+    fi
+    if [ "$_delegated_ok" -eq 1 ] && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
       return 0
     fi
     if [ "$IS_EN" -eq 1 ]; then
@@ -1827,6 +1843,7 @@ main() {
 
   _pkg_integrity=""
   _pkg_shasum=""
+  _require_digest=0
   if [ -n "$FROM_TARBALL" ]; then
     if [ "$FROM_TARBALL_IS_URL" -eq 1 ]; then
       check_downloader
@@ -1861,6 +1878,10 @@ main() {
     _tar_url=$(printf '%s\n' "$_meta_parsed" | sed -n '2p')
     _pkg_integrity=$(printf '%s\n' "$_meta_parsed" | sed -n '3p')
     _pkg_shasum=$(printf '%s\n' "$_meta_parsed" | sed -n '4p')
+    _require_digest=1
+    if [ -z "$_pkg_integrity" ] && [ -z "$_pkg_shasum" ]; then
+      die "注册表元数据缺少完整性摘要 (integrity/shasum), 已拒绝安装"
+    fi
     validate_http_url "dist.tarball" "$_tar_url"
     _reg_low=$(printf '%s' "$RAW_REGISTRY" | tr '[:upper:]' '[:lower:]')
     _tar_low=$(printf '%s' "$_tar_url" | tr '[:upper:]' '[:lower:]')
@@ -1886,7 +1907,7 @@ main() {
   _backup_dir="$APPS_DIR/.backup-${BIN_NAME}.$$.$(date +%s 2>/dev/null || printf 0)"
   rm -rf "$_backup_dir"
 
-  _extract_info=$(verify_and_extract_tarball_js "$_tgz_file" "$_staging_dir" "$_pkg_integrity" "$_pkg_shasum" "$PKG_NAME" "$ENTRY_FILE" "$DIST_FILE" "$TARBALL_SHA256") || {
+  _extract_info=$(verify_and_extract_tarball_js "$_tgz_file" "$_staging_dir" "$_pkg_integrity" "$_pkg_shasum" "$PKG_NAME" "$ENTRY_FILE" "$DIST_FILE" "$TARBALL_SHA256" "$_require_digest") || {
     rm -rf "$_staging_dir"
     die "校验或解包 $PKG_NAME 失败"
   }

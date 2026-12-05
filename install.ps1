@@ -1167,6 +1167,14 @@ function Invoke-ClisInstall {
   } else {
     $BinDir = $resolvedBinDir
   }
+  foreach ($rawDir in @($DataDir, $BinDir)) {
+    if ($rawDir -match '[\r\n\x00]') {
+      Fail-Install "安装或命令目录路径禁止包含控制字符: $rawDir"
+    }
+    if ($rawDir -match '(?:^|[\\/])\.\.?(?:[\\/]|$)') {
+      Fail-Install "安装或命令目录路径禁止包含 . 或 .. 路径段: $rawDir"
+    }
+  }
   $DataDir = [System.IO.Path]::GetFullPath($DataDir)
   $BinDir = [System.IO.Path]::GetFullPath($BinDir)
   $RuntimeDir = Join-Path $DataDir 'runtime'
@@ -1249,12 +1257,13 @@ function Invoke-ClisInstall {
     }
   }
 
+  & $assertSafeUninstallRoot $DataDir $true
+  & $assertSafeUninstallRoot $BinDir $false
+  foreach ($guardTarget in @($DataDir, $AppsDir, $AppDir, $RuntimeDir, $BinDir, $BinPath)) {
+    & $assertNoAncestorReparse $guardTarget
+  }
+
   if ($Uninstall) {
-    & $assertSafeUninstallRoot $DataDir $true
-    & $assertSafeUninstallRoot $BinDir $false
-    foreach ($guardTarget in @($DataDir, $AppsDir, $AppDir, $RuntimeDir, $BinDir, $BinPath)) {
-      & $assertNoAncestorReparse $guardTarget
-    }
 
     $markerFile = Join-Path $AppDir '.clis-install.json'
     $delegatedDone = $false
@@ -1277,8 +1286,9 @@ function Invoke-ClisInstall {
               $useBunfig = $tempBunfig
             }
             $env:CLIS_BUN_ISOLATED = '1'
+            $unArgs = if ($script:IsEn) { @('uninstall', '--yes', '--lang', 'en') } else { @('uninstall', '--yes') }
             try {
-              & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript uninstall --yes
+              & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript @unArgs
             } finally {
               Remove-Item -Path 'Env:CLIS_BUN_ISOLATED' -ErrorAction SilentlyContinue
               if ($tempBunfig) {
@@ -1286,7 +1296,8 @@ function Invoke-ClisInstall {
               }
             }
           } else {
-            & $unRt.ActiveRuntime $entryScript uninstall --yes
+            $unArgs = if ($script:IsEn) { @('uninstall', '--yes', '--lang', 'en') } else { @('uninstall', '--yes') }
+            & $unRt.ActiveRuntime $entryScript @unArgs
           }
         } else {
           & $BinPath uninstall --yes
