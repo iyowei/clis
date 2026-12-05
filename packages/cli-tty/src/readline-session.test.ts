@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
+import { createReadStream, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 
 import {
@@ -208,5 +211,54 @@ describe('@iyowei/cli-tty readline-session', () => {
     });
     expect(await s3.ask('NoEmitClose: ')).toBeNull();
     s3.close();
+  });
+});
+
+describe('@iyowei/cli-tty readline-session (R16-B06 异步销毁防崩)', () => {
+  test('R16-B06: 异步 _destroy 流与原生 fs.createReadStream 在 destroy(err)+close() 后零未捕获 error', async () => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    process.on('uncaughtException', onUncaught);
+    const tmp = mkdtempSync(join(tmpdir(), 'cli-tty-r16-'));
+    try {
+      const asyncStream = new Readable({
+        read() {},
+        destroy(err, cb) {
+          setTimeout(() => cb(err), 20);
+        },
+      });
+      const s1 = createReadlineSession({
+        input: asyncStream,
+        output: new PassThrough(),
+      });
+      const p1 = s1.ask('Q1: ');
+      asyncStream.push('line1\n');
+      expect(await p1).toBe('line1');
+      asyncStream.destroy(new Error('async-destroy-between-asks'));
+      expect(await s1.ask('Q2: ')).toBeNull();
+      s1.close();
+
+      const sample = join(tmp, 'sample.txt');
+      writeFileSync(sample, 'hello\nworld\n');
+      for (let i = 0; i < 3; i += 1) {
+        const rs = createReadStream(sample);
+        const s2 = createReadlineSession({
+          input: rs,
+          output: new PassThrough(),
+        });
+        const p = s2.ask('FS: ');
+        rs.destroy(new Error(`inflight-open-${i}`));
+        s2.close();
+        expect(await p).toBeNull();
+      }
+
+      await new Promise((r) => setTimeout(r, 60));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

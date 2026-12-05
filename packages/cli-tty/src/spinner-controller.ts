@@ -167,8 +167,10 @@ export function createTtySpinner(options: TtySpinnerOptions): TtySpinner {
           renderFrame();
           startTimer();
         } else {
+          const wasSuspended = suspended;
           suspended = false;
           renderFrame();
+          if (wasSuspended) startTimer();
         }
         return;
       }

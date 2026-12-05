@@ -152,4 +152,31 @@ describe('createTtySpinner 控制器', () => {
     expect(chunks.at(-1)).toBe(`${CLEAR_LINE_SEQ}  ⠋ Scanning · 3 found`);
     sp.stop();
   });
+
+  test('R16-NB06: suspend() 后直接 start(newAction) 必须重新拉起动画定时器', () => {
+    let created = 0;
+    let cleared = 0;
+    const sp = createTtySpinner({
+      enabled: true,
+      color: false,
+      write: () => {},
+      columns: () => 80,
+      now: () => 0,
+      setTimer: () => {
+        created += 1;
+        return {};
+      },
+      clearTimer: () => {
+        cleared += 1;
+      },
+    });
+    sp.start('step1');
+    expect(created).toBe(1);
+    sp.suspend();
+    expect(cleared).toBe(1);
+    sp.start('step2');
+    expect(created).toBe(2);
+    sp.stop();
+    expect(cleared).toBe(2);
+  });
 });

@@ -68,16 +68,10 @@ export function createReadlineSession(
     const state = input as { destroyed?: boolean; errored?: unknown };
     if (state.destroyed !== true && state.errored == null) return;
     errorAbsorberAttached = true;
-    const sink = (): void => {
+    // 流已进入销毁/错误终态: 挂载单次兜底监听器吸收同步或异步 _destroy (如 fs.createReadStream 线程池关闭) 稍后发射的 'error'
+    input.once('error', () => {
       errorAbsorberAttached = false;
-    };
-    input.once('error', sink);
-    // 吸收同 tick input.destroy(err) 排入 nextTick 的延迟 'error', 并在下轮循环无引用自动拆除防泄漏
-    const timer = setTimeout(() => {
-      errorAbsorberAttached = false;
-      input.off('error', sink);
-    }, 0);
-    timer.unref?.();
+    });
   };
 
   const detachInputListeners = (): void => {
