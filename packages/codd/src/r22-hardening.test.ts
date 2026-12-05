@@ -213,4 +213,43 @@ describe('R22 codd Podman 信号清理栈防 finally/main 抢跑竞态 (R22-B01)
     },
     20_000,
   );
+
+  test.skipIf(IS_WIN)(
+    'R23-B03: 异步信号收尾窗口内主流程尝试再调 withTempToolConfig/run 必须被冻结, 0 孤儿与 0 明文凭据泄漏',
+    async () => {
+      const workDir = mkdtempSync(join(tmpdir(), 'codd-r23-freeze-'));
+      const leakMarker = join(workDir, 'leaked.txt');
+      const libUrl = pathToFileURL(LIB_TS).href;
+      const script = `
+        import { writeFileSync } from 'node:fs';
+        import { main, registerSignalCleanup, run, withTempToolConfig } from ${JSON.stringify(libUrl)};
+
+        main(async () => {
+          const leak = ${JSON.stringify(leakMarker)};
+          const unreg = registerSignalCleanup(async () => {
+            await new Promise((r) => setTimeout(r, 150));
+          });
+          try {
+            console.log(JSON.stringify({ ready: true }));
+            await new Promise((r) => setTimeout(r, 40));
+            await withTempToolConfig('r23-leak', 'uri: secret\\n', async (conf) => {
+              writeFileSync(leak, conf, 'utf8');
+              await run(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+            });
+          } finally {
+            unreg();
+          }
+        });
+      `;
+      try {
+        const res = await runSigtermProbe<{ ready: boolean }>(workDir, script);
+        expect(res.exitCode).toBe(143);
+        expect(res.stderr).toBe('');
+        expect(existsSync(leakMarker)).toBe(false);
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    },
+    20_000,
+  );
 });

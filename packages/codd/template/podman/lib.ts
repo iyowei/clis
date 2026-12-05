@@ -424,6 +424,7 @@ export const withTempToolConfig = async <T>(
   yamlContent: string,
   fn: (confFile: string) => Promise<T>,
 ): Promise<T> => {
+  if (exitingOnSignal) return await new Promise<never>(() => {});
   const dir = await mkdtemp(join(tmpdir(), `${prefix}-${process.pid}-`));
   const unregisterCleanup = registerSignalCleanup(() => {
     rmSync(dir, { recursive: true, force: true });
@@ -442,6 +443,7 @@ export const withTempToolConfig = async <T>(
 /** 运行子进程, stdout 和 stderr 直通, 非零退出码时抛错 */
 export const run = (cmd: string, args: string[]): Promise<void> =>
   new Promise((resolve, reject) => {
+    if (exitingOnSignal) return;
     const child = spawn(cmd, args, { stdio: 'inherit' });
     activeChildren.add(child);
     const detach = (): void => {
