@@ -359,9 +359,12 @@ const terminateAndWaitActiveChildren = async (
 const runSignalCleanupsAndExit = async (code: number): Promise<void> => {
   if (exitingOnSignal) return;
   exitingOnSignal = true;
+  // 先锁定当前全部 LIFO 清理钩子, 避免等待子进程退出期间业务 finally 同步抽空栈
+  const hooks = signalCleanupStack.splice(0).reverse();
   await terminateAndWaitActiveChildren(250);
-  while (signalCleanupStack.length > 0) {
-    const hook = signalCleanupStack.pop()!;
+  // 合并等待子进程期间极窄窗口内新登记的后置钩子 (仍按 LIFO 优先执行)
+  const lateHooks = signalCleanupStack.splice(0).reverse();
+  for (const hook of [...lateHooks, ...hooks]) {
     try {
       await Promise.race([
         Promise.resolve(hook()),
@@ -404,7 +407,7 @@ export const registerSignalCleanup = (
   syncSignalHandlers();
   let removed = false;
   return () => {
-    if (removed) return;
+    if (removed || exitingOnSignal) return;
     removed = true;
     const idx = signalCleanupStack.lastIndexOf(hook);
     if (idx !== -1) signalCleanupStack.splice(idx, 1);
@@ -446,10 +449,12 @@ export const run = (cmd: string, args: string[]): Promise<void> =>
     };
     child.on('error', (err) => {
       detach();
+      if (exitingOnSignal) return;
       reject(err);
     });
     child.on('close', (code) => {
       detach();
+      if (exitingOnSignal) return;
       if (code === 0) {
         resolve();
         return;
@@ -462,9 +467,10 @@ export const run = (cmd: string, args: string[]): Promise<void> =>
     });
   });
 
-/** 统一的入口包装: 出错时打印原因并以非零退出码结束 */
+/** 统一的入口包装: 出错时打印原因并以非零退出码结束 (信号收尾期间让权给 LIFO 清理栈) */
 export const main = (fn: () => Promise<void>): void => {
   fn().catch((err: unknown) => {
+    if (exitingOnSignal) return;
     const msg = err instanceof Error ? err.message : String(err);
     log(t(`错误: ${msg}`, `Error: ${msg}`));
     process.exit(1);
