@@ -53,23 +53,14 @@ function collectTraversedAncestors(
   isWin32: boolean,
 ): Set<string> {
   const pathOps = isWin32 ? win32 : posix;
-  const splitParts = (tail: string): string[] =>
-    isWin32 ? tail.split(/[\\/]+/) : tail.split('/');
-  let prefix: string;
-  let rawParts: string[];
-  if (pathOps.isAbsolute(trimmed)) {
-    const rawRoot = pathOps.parse(trimmed).root;
-    prefix = pathOps.normalize(rawRoot);
-    rawParts = splitParts(trimmed.slice(rawRoot.length));
-  } else {
-    const cwd = pathOps.resolve('.');
-    const rawRoot = pathOps.parse(cwd).root;
-    prefix = pathOps.normalize(rawRoot);
-    rawParts = [
-      ...splitParts(cwd.slice(rawRoot.length)),
-      ...splitParts(trimmed),
-    ];
-  }
+  const split = (s: string): string[] =>
+    isWin32 ? s.split(/[\\/]+/) : s.split('/');
+  const base = pathOps.isAbsolute(trimmed) ? trimmed : pathOps.resolve('.');
+  const rawRoot = pathOps.parse(base).root;
+  const prefix = pathOps.normalize(rawRoot);
+  const rawParts = pathOps.isAbsolute(trimmed)
+    ? split(trimmed.slice(rawRoot.length))
+    : [...split(base.slice(rawRoot.length)), ...split(trimmed)];
   const parts = rawParts.filter((p) => p !== '' && p !== '.');
   const ancestors = new Set<string>();
   let cursor = prefix;
@@ -80,9 +71,8 @@ function collectTraversedAncestors(
       continue;
     }
     cursor = pathOps.join(cursor, part);
-    if (i < parts.length - 1) {
+    if (i < parts.length - 1)
       ancestors.add(isWin32 ? cursor.toLowerCase() : cursor);
-    }
   }
   return ancestors;
 }
@@ -221,20 +211,29 @@ export function stripWinSegmentNoise(rawPath: string): string {
 const WIN32_RESERVED_DEVICE_RE =
   /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
-/** 判定是否为 Win32 内核 GLOBALROOT 设备命名空间根路径 */
+/** 判定是否为 Win32 内核 GLOBALROOT / GLOBAL 根设备命名空间路径 */
 export function isWinGlobalRootPath(rawPath: string): boolean {
-  return /^[\\/]{2,}[?.][\\/]globalroot(?:[\\/]|$)/i.test(rawPath);
+  return (
+    /^[\\/]{2,}[?.][\\/]globalroot(?:[\\/]|$)/i.test(rawPath) ||
+    /^[\\/]{2,}[?.][\\/](?:global[\\/])+$/i.test(rawPath) ||
+    /^[\\/]{2,}[?.][\\/]global$/i.test(rawPath)
+  );
 }
 
-/** 归一 Win32 扩展前缀 (`\\?\UNC\` / `//?/UNC/` -> `\\`; `\\?\C:\` / `///?/C:/` / `\\?\C:` -> `C:\`) 以便精确识别文件系统根 */
+/** 归一 Win32 扩展前缀 (`\\?\UNC\` / `\\?\GLOBAL\UNC\` -> `\\`; `\\?\C:\` / `\\?\GLOBAL\C:` -> `C:\`) */
 export function normalizeWinRootPrefix(rawPath: string): string {
-  const uncMatch = /^[\\/]{2,}[?.][\\/]unc[\\/](.*)$/i.exec(rawPath);
+  const unwrapped = rawPath.replace(
+    /^([\\/]{2,}[?.][\\/])(?:global[\\/])+/i,
+    '$1',
+  );
+  const uncMatch = /^[\\/]{2,}[?.][\\/]unc[\\/](.*)$/i.exec(unwrapped);
   if (uncMatch !== null) return `\\\\${uncMatch[1] ?? ''}`;
-  const driveMatch = /^[\\/]{2,}[?.][\\/]([A-Za-z]:)([\\/].*)?$/i.exec(rawPath);
-  if (driveMatch !== null) {
-    return `${driveMatch[1]!}${driveMatch[2] || '\\'}`;
-  }
-  return rawPath;
+  const driveMatch = /^[\\/]{2,}[?.][\\/]([A-Za-z]:)([\\/].*)?$/i.exec(
+    unwrapped,
+  );
+  return driveMatch !== null
+    ? `${driveMatch[1]!}${driveMatch[2] || '\\'}`
+    : unwrapped;
 }
 
 /** 判定单个 Win32 非根路径段是否含 NTFS 尾随点/空白、备用数据流冒号、DOS 保留设备名或折叠后退化为空/`.`/`..` */
@@ -249,12 +248,21 @@ export function isWinUnsafeSegment(segment: string): boolean {
   );
 }
 
-/** 判定路径是否包含 `.git` (任意大小写) 段, 防止删除 `.git` 本体或其内部子目录 */
+/** 判定 Win32 路径任意非根段是否含非法段 (尾点/空白/ADS/保留设备名/相对段) */
+export function hasWinUnsafePathSegment(target: string): boolean {
+  const tail = target.slice(win32.parse(target).root.length);
+  return tail
+    .split(/[\\/]+/)
+    .some((seg) => seg !== '' && isWinUnsafeSegment(seg));
+}
+
+/** 判定路径是否包含 `.git` (任意大小写, Win32 先剥除 `:stream` ADS 后缀防 `.git::$INDEX_ALLOCATION` 绕过) */
 export function hasGitPathSegment(target: string, isWin: boolean): boolean {
   return (isWin ? target.split(/[\\/]+/) : target.split('/')).some(
     (seg) =>
       seg !== '' &&
-      (isWin ? stripWinSegmentNoise(seg) : seg).toLowerCase() === '.git',
+      (isWin ? stripWinSegmentNoise(seg.split(':')[0]!) : seg).toLowerCase() ===
+        '.git',
   );
 }
 
@@ -269,14 +277,12 @@ function readEnvCaseAware(
   name: string,
   isWin32: boolean,
 ): string | undefined {
-  if (!isWin32) return env[name];
-  const direct = env[name];
-  if (direct !== undefined) return direct;
+  if (!isWin32 || env[name] !== undefined) return env[name];
   const upper = name.toUpperCase();
-  for (const [k, v] of Object.entries(env)) {
-    if (k.toUpperCase() === upper && v !== undefined) return v;
-  }
-  return undefined;
+  const hit = Object.entries(env).find(
+    ([k, v]) => k.toUpperCase() === upper && v !== undefined,
+  );
+  return hit?.[1];
 }
 
 /** 零抛错且拒绝空串/相对路径的操作系统家目录解析 (显式设空或相对路径时拒不回退 passwd) */
@@ -285,38 +291,29 @@ export function safeOsHomedir(
   platform: NodeJS.Platform = process.platform,
 ): string {
   const isWin32 = platform === 'win32';
-  const isAbs = (p: string): boolean =>
-    isWin32 ? WIN32_ABS_HOME_RE.test(p) : p.startsWith('/');
+  const pickAbs = (raw: string): string => {
+    const t = raw.trim();
+    const ok = isWin32 ? WIN32_ABS_HOME_RE.test(t) : t.startsWith('/');
+    return t !== '' && ok ? t : '';
+  };
   if (isWin32) {
     const profile = readEnvCaseAware(env, 'USERPROFILE', true);
-    if (profile !== undefined) {
-      const trimmed = profile.trim();
-      return trimmed !== '' && isAbs(trimmed) ? trimmed : '';
-    }
+    if (profile !== undefined) return pickAbs(profile);
     const drive = readEnvCaseAware(env, 'HOMEDRIVE', true);
     const homePath = readEnvCaseAware(env, 'HOMEPATH', true);
-    if (drive !== undefined || homePath !== undefined) {
-      const combined = `${drive ?? ''}${homePath ?? ''}`.trim();
-      return combined !== '' && isAbs(combined) ? combined : '';
-    }
+    if (drive !== undefined || homePath !== undefined)
+      return pickAbs(`${drive ?? ''}${homePath ?? ''}`);
   } else {
     const homeEnv = readEnvCaseAware(env, 'HOME', false);
-    if (homeEnv !== undefined) {
-      const trimmed = homeEnv.trim();
-      return trimmed !== '' && isAbs(trimmed) ? trimmed : '';
+    if (homeEnv !== undefined) return pickAbs(homeEnv);
+  }
+  for (const probe of [() => homedir(), () => userInfo().homedir]) {
+    try {
+      const hit = pickAbs(probe());
+      if (hit !== '') return hit;
+    } catch {
+      // ignore missing HOME / passwd entry in minimal containers
     }
-  }
-  try {
-    const direct = homedir().trim();
-    if (direct !== '' && isAbs(direct)) return direct;
-  } catch {
-    // ignore ERR_SYSTEM_ERROR in minimal containers
-  }
-  try {
-    const fallback = userInfo().homedir.trim();
-    if (fallback !== '' && isAbs(fallback)) return fallback;
-  } catch {
-    // ignore missing passwd entry
   }
   return '';
 }
@@ -454,7 +451,7 @@ export async function runCrossDeviceProbe(params: {
     }),
   );
 
-  const probedKinds: (CrossDeviceKind | null)[] = Array.from({
+  const probedKinds: (CrossDeviceKind | undefined)[] = Array.from({
     length: targets.length,
   });
   let next = 0;
@@ -466,20 +463,11 @@ export async function runCrossDeviceProbe(params: {
         next += 1;
         const target = targets[index]!;
         const root = owners[index];
-        if (root === null || root === undefined) {
-          probedKinds[index] = null;
-          continue;
-        }
+        if (root === null || root === undefined) continue;
         const rootDev = devices.get(root);
-        if (rootDev === null || rootDev === undefined) {
-          probedKinds[index] = null;
-          continue;
-        }
+        if (rootDev === null || rootDev === undefined) continue;
         const targetDev = await probe(target, false);
-        if (targetDev === null || targetDev === rootDev) {
-          probedKinds[index] = null;
-          continue;
-        }
+        if (targetDev === null || targetDev === rootDev) continue;
         const parentDev = await probe(style.ops.dirname(target), true);
         probedKinds[index] =
           parentDev !== null && parentDev !== targetDev
@@ -492,7 +480,7 @@ export async function runCrossDeviceProbe(params: {
   const found = new Map<string, CrossDeviceKind>();
   for (let i = 0; i < targets.length; i += 1) {
     const kind = probedKinds[i];
-    if (kind !== null && kind !== undefined) found.set(targets[i]!, kind);
+    if (kind !== undefined) found.set(targets[i]!, kind);
   }
   return [...found.entries()].map(([target, kind]) => ({ target, kind }));
 }

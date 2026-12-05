@@ -15,9 +15,9 @@ import { SweepError } from './errors.ts';
 import {
   guardCancelMessage,
   hasGitPathSegment,
+  hasWinUnsafePathSegment,
   isUnsafeWinAnchorPath,
   isWinGlobalRootPath,
-  isWinUnsafeSegment,
   makeGuardRejection,
   normalizeWinRootPrefix,
   runCrossDeviceProbe,
@@ -73,28 +73,31 @@ export function dedupeKey(realPath: string, style: PathStyle): string {
   return fold(realPath, style);
 }
 
-/** 不变量 ①: 路径末段恰为 node_modules (win32 大小写不敏感), 且严禁穿透 `.git`/`.GIT` 祖先段或 Win32 非法段 */
-export function hasNodeModulesLeaf(target: string, style: PathStyle): boolean {
+function hasBlockedPath(target: string, style: PathStyle): boolean {
   const isWin = style.name === 'win32';
-  const leaf = style.ops.basename(target);
-  if (hasGitPathSegment(target, isWin) || (isWin && isWinUnsafeSegment(leaf)))
-    return false;
-  return fold(leaf, style) === 'node_modules';
+  return (
+    hasGitPathSegment(target, isWin) ||
+    (isWin && hasWinUnsafePathSegment(target))
+  );
 }
 
-/** 通用清理安全叶名判定: 拒绝空串、`.`、`..`、`.git` 及其子树、`*`、文件系统根与 Win32 尾点/尾空白/ADS */
+/** 不变量 ①: 路径末段恰为 node_modules (win32 大小写不敏感), 且严禁穿透 `.git`/`.GIT`/ADS 或 Win32 非法祖先/末段 */
+export function hasNodeModulesLeaf(target: string, style: PathStyle): boolean {
+  if (hasBlockedPath(target, style)) return false;
+  return fold(style.ops.basename(target), style) === 'node_modules';
+}
+
+/** 通用清理安全叶名判定: 拒绝空串、`.`、`..`、`.git` 及其子树、`*`、文件系统根与 Win32 非法段/ADS */
 export function hasSafeTargetLeaf(target: string, style: PathStyle): boolean {
   if (
     target === '' ||
     target.endsWith('/') ||
     target.endsWith('\\') ||
-    isFilesystemRootBody(target, style)
+    isFilesystemRootBody(target, style) ||
+    hasBlockedPath(target, style)
   )
     return false;
-  const isWin = style.name === 'win32';
   const leaf = style.ops.basename(target);
-  if ((isWin && isWinUnsafeSegment(leaf)) || hasGitPathSegment(target, isWin))
-    return false;
   return leaf !== '' && leaf !== '.' && leaf !== '..' && leaf !== '*';
 }
 
@@ -515,16 +518,24 @@ export async function validateTargets(
   const mappings: PathMapping[] = [];
   const seen = new Set<string>();
 
+  const reject = (
+    target: string,
+    code: GuardCode,
+    details?: RejectionDetails,
+    resolvedLeaf?: boolean,
+  ): void => {
+    rejected.push(
+      makeGuardRejection(target, code, locale, details, resolvedLeaf),
+    );
+  };
+
   for (let i = 0; i < targets.length; i += 1) {
     const target = targets[i]!;
     const probed = probedTargets[i]!;
     if (probed.leafInvalid) {
-      rejected.push(
-        makeGuardRejection(
-          target,
-          allowGeneral ? 'GUARD_INVALID_LEAF' : 'GUARD_LEAF_NOT_NODE_MODULES',
-          locale,
-        ),
+      reject(
+        target,
+        allowGeneral ? 'GUARD_INVALID_LEAF' : 'GUARD_LEAF_NOT_NODE_MODULES',
       );
       continue;
     }
@@ -536,9 +547,7 @@ export async function validateTargets(
       else if (probed.errno === 'EACCES' || probed.errno === 'EPERM') {
         code = 'GUARD_TARGET_UNREADABLE';
       }
-      rejected.push(
-        makeGuardRejection(target, code, locale, { errno: probed.errno }),
-      );
+      reject(target, code, { errno: probed.errno });
       continue;
     }
 
@@ -546,52 +555,39 @@ export async function validateTargets(
       insideAnyRoot(real, [anchor.real], style),
     );
     if (brokenAnchor !== undefined) {
-      rejected.push(
-        makeGuardRejection(target, 'GUARD_ROOT_ANCHOR_SYMLINK', locale, {
-          root: brokenAnchor.configured,
-          symlink: brokenAnchor.link,
-        }),
-      );
+      reject(target, 'GUARD_ROOT_ANCHOR_SYMLINK', {
+        root: brokenAnchor.configured,
+        symlink: brokenAnchor.link,
+      });
       continue;
     }
 
     if (isFilesystemRootBody(real, style)) {
-      rejected.push(
-        makeGuardRejection(target, 'GUARD_FILESYSTEM_ROOT_BODY', locale),
-      );
+      reject(target, 'GUARD_FILESYSTEM_ROOT_BODY');
       continue;
     }
-
     if (isHomeBody(real, home, style)) {
-      rejected.push(makeGuardRejection(target, 'GUARD_HOME_BODY', locale));
+      reject(target, 'GUARD_HOME_BODY');
       continue;
     }
-
     if (!checkLeaf(real)) {
-      rejected.push(
-        makeGuardRejection(
-          target,
-          allowGeneral
-            ? 'GUARD_INVALID_LEAF'
-            : 'GUARD_REAL_LEAF_NOT_NODE_MODULES',
-          locale,
-          undefined,
-          true,
-        ),
+      reject(
+        target,
+        allowGeneral
+          ? 'GUARD_INVALID_LEAF'
+          : 'GUARD_REAL_LEAF_NOT_NODE_MODULES',
+        undefined,
+        true,
       );
       continue;
     }
-
     if (!insideAnyRoot(real, roots, style)) {
-      rejected.push(makeGuardRejection(target, 'GUARD_OUTSIDE_ROOTS', locale));
+      reject(target, 'GUARD_OUTSIDE_ROOTS');
       continue;
     }
-
     const key = dedupeKey(real, style);
     if (seen.has(key)) {
-      rejected.push(
-        makeGuardRejection(target, 'GUARD_DUPLICATE_TARGET', locale),
-      );
+      reject(target, 'GUARD_DUPLICATE_TARGET');
       continue;
     }
     seen.add(key);
