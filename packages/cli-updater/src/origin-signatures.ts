@@ -1,7 +1,12 @@
 /**
  * 静态路径特征表 (临时执行器与五大全局包管理器标准目录, 全 OS 折叠小写形态)。
  */
-import { type EphemeralRunner, type PackageManager } from './detect.ts';
+import {
+  type EphemeralRunner,
+  type InstallOrigin,
+  type PackageManager,
+  type ProjectPackageManager,
+} from './detect.ts';
 
 export const EPHEMERAL_PATH_RULES: readonly (readonly [
   EphemeralRunner,
@@ -80,3 +85,62 @@ export const GLOBAL_PATH_SIGNATURES: readonly (readonly [
     '命中 npm 全局安装目录',
   ],
 ];
+
+/** 检查是否命中临时一次性运行目录 (npx / bunx / pnpm dlx / yarn dlx / deno) */
+export function detectEphemeralOrigin(
+  candidates: readonly string[],
+  packageRoot: string,
+): InstallOrigin | null {
+  for (const p of candidates) {
+    for (const [runner, markers, reason] of EPHEMERAL_PATH_RULES) {
+      if (markers.some((m) => p.includes(m))) {
+        return { kind: 'ephemeral', runner, reason, packageRoot };
+      }
+    }
+    if (
+      (p.includes('/xfs-') && p.includes('/dlx-')) ||
+      (p.includes('/berry/cache/') && p.includes('/dlx'))
+    ) {
+      return {
+        kind: 'ephemeral',
+        runner: 'yarn-dlx',
+        reason: '位于 yarn dlx 临时执行目录',
+        packageRoot,
+      };
+    }
+  }
+  return null;
+}
+
+/** 依据各 OS 标准全局路径特征匹配 (外层按候选优先级, 内层遍历各 PM) */
+export function detectFromStandardPaths(
+  candidates: readonly string[],
+  packageRoot: string,
+): InstallOrigin | null {
+  for (const rawCandidate of candidates) {
+    const candidate = rawCandidate.toLowerCase();
+    for (const [pm, markers, reason] of GLOBAL_PATH_SIGNATURES) {
+      if (markers.some((marker) => candidate.includes(marker))) {
+        return { kind: 'global', pm, reason, packageRoot };
+      }
+    }
+  }
+  return null;
+}
+
+/** 按项目根目录锁文件推导推荐包管理器 */
+export function detectProjectPm(
+  projectDir: string,
+  pathExists: (path: string) => boolean,
+  joinPath: (base: string, ...parts: string[]) => string,
+): ProjectPackageManager {
+  if (
+    pathExists(joinPath(projectDir, 'bun.lock')) ||
+    pathExists(joinPath(projectDir, 'bun.lockb'))
+  ) {
+    return 'bun';
+  }
+  if (pathExists(joinPath(projectDir, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (pathExists(joinPath(projectDir, 'yarn.lock'))) return 'yarn';
+  return 'npm';
+}

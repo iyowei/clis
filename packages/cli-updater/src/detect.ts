@@ -14,8 +14,9 @@ import {
   resolveHomebrewOrigin,
 } from './homebrew-origin.ts';
 import {
-  EPHEMERAL_PATH_RULES,
-  GLOBAL_PATH_SIGNATURES,
+  detectEphemeralOrigin,
+  detectFromStandardPaths,
+  detectProjectPm,
 } from './origin-signatures.ts';
 import {
   type StandaloneOrigin,
@@ -196,32 +197,6 @@ function expandRootVariants(
   return out;
 }
 
-/** 检查是否命中临时一次性运行目录 (npx / bunx / pnpm dlx / yarn dlx / deno) */
-function detectEphemeral(
-  candidates: readonly string[],
-  packageRoot: string,
-): InstallOrigin | null {
-  for (const p of candidates) {
-    for (const [runner, markers, reason] of EPHEMERAL_PATH_RULES) {
-      if (markers.some((m) => p.includes(m))) {
-        return { kind: 'ephemeral', runner, reason, packageRoot };
-      }
-    }
-    if (
-      (p.includes('/xfs-') && p.includes('/dlx-')) ||
-      (p.includes('/berry/cache/') && p.includes('/dlx'))
-    ) {
-      return {
-        kind: 'ephemeral',
-        runner: 'yarn-dlx',
-        reason: '位于 yarn dlx 临时执行目录',
-        packageRoot,
-      };
-    }
-  }
-  return null;
-}
-
 interface EnvRootRule {
   pm: PackageManager;
   roots: string[];
@@ -232,6 +207,7 @@ interface EnvRootRule {
 function buildEnvRootRules(
   env: NodeJS.ProcessEnv,
   realpath: (path: string) => string,
+  winContext: boolean,
 ): EnvRootRule[] {
   const rules: EnvRootRule[] = [];
   const directSpecs: readonly (readonly [
@@ -258,12 +234,15 @@ function buildEnvRootRules(
   if (npmPrefix !== undefined && npmPrefix !== '') {
     const npmRoots = expandRootVariants(npmPrefix, realpath).flatMap((base) => {
       const trimmed = base.trim();
-      return trimmed === ''
-        ? []
-        : [
-            joinForPath(trimmed, 'lib', 'node_modules'),
-            joinForPath(trimmed, 'node_modules'),
-          ];
+      if (trimmed === '') return [];
+      const effective =
+        winContext && /^\/\/[^/]/.test(trimmed)
+          ? `\\\\${trimmed.slice(2)}`
+          : trimmed;
+      return [
+        joinForPath(effective, 'lib', 'node_modules'),
+        joinForPath(effective, 'node_modules'),
+      ];
     });
     if (npmRoots.length > 0) {
       rules.push({
@@ -282,9 +261,10 @@ function detectFromEnvRoots(
   env: NodeJS.ProcessEnv,
   packageRoot: string,
   realpath: (path: string) => string,
+  winContext: boolean,
 ): InstallOrigin | null {
   if (candidates.length === 0) return null;
-  const rules = buildEnvRootRules(env, realpath);
+  const rules = buildEnvRootRules(env, realpath, winContext);
   for (const candidate of candidates) {
     for (const rule of rules) {
       if (rule.roots.some((root) => isWithinDir(candidate, root))) {
@@ -294,22 +274,6 @@ function detectFromEnvRoots(
           reason: rule.reason,
           packageRoot,
         };
-      }
-    }
-  }
-  return null;
-}
-
-/** 依据各 OS 标准全局路径特征匹配 (外层按候选优先级, 内层遍历各 PM) */
-function detectFromStandardPaths(
-  candidates: readonly string[],
-  packageRoot: string,
-): InstallOrigin | null {
-  for (const rawCandidate of candidates) {
-    const candidate = rawCandidate.toLowerCase();
-    for (const [pm, markers, reason] of GLOBAL_PATH_SIGNATURES) {
-      if (markers.some((marker) => candidate.includes(marker))) {
-        return { kind: 'global', pm, reason, packageRoot };
       }
     }
   }
@@ -364,43 +328,30 @@ function detectFromLibNodeModulesHeuristic(
   };
 }
 
-/** 按项目根目录锁文件推导推荐包管理器 */
-function detectProjectPm(
-  projectDir: string,
-  pathExists: (path: string) => boolean,
-): ProjectPackageManager {
-  if (
-    pathExists(joinForPath(projectDir, 'bun.lock')) ||
-    pathExists(joinForPath(projectDir, 'bun.lockb'))
-  ) {
-    return 'bun';
-  }
-  if (pathExists(joinForPath(projectDir, 'pnpm-lock.yaml'))) return 'pnpm';
-  if (pathExists(joinForPath(projectDir, 'yarn.lock'))) return 'yarn';
-  return 'npm';
-}
-
-/** 对单组路径候选依次尝试: 显式环境变量根 → 标准全局路径 → 动态实查全局根 */
+/** 对单组路径候选依次尝试: 显式环境变量根 → 标准全局路径 → 动态实查全局根 (保留原始路径风味防 UNC 折叠误匹配 POSIX) */
 function detectGlobalForCandidates(
-  candidates: readonly string[],
+  rawCandidates: readonly string[],
+  normCandidates: readonly string[],
   input: {
     env: NodeJS.ProcessEnv;
     globalRoots?: GlobalRootMap;
     packageRoot: string;
     realpath: (path: string) => string;
+    winContext: boolean;
   },
 ): InstallOrigin | null {
-  if (candidates.length === 0) return null;
+  if (rawCandidates.length === 0 && normCandidates.length === 0) return null;
   return (
     detectFromEnvRoots(
-      candidates,
+      rawCandidates,
       input.env,
       input.packageRoot,
       input.realpath,
+      input.winContext,
     ) ??
-    detectFromStandardPaths(candidates, input.packageRoot) ??
+    detectFromStandardPaths(normCandidates, input.packageRoot) ??
     detectFromGlobalRoots(
-      candidates,
+      rawCandidates,
       input.globalRoots,
       input.packageRoot,
       input.realpath,
@@ -483,22 +434,26 @@ export function detectInstallOriginFromPath(
   if (homebrew !== null) return homebrew;
 
   // 2. 临时一次性运行器 (npx / bunx / pnpm dlx / yarn dlx / deno)
-  const ephemeral = detectEphemeral(
+  const ephemeral = detectEphemeralOrigin(
     [foldedRoot, ...foldedRawCandidates],
     packageRoot,
   );
   if (ephemeral !== null) return ephemeral;
 
-  // 3-4. 先高可信包根, 未命中再回退低可信 rawPaths / argv[1]
+  // 3-4. 先高可信包根, 未命中再回退低可信 rawPaths / argv[1] (向 isWithinDir 保留原始路径风味防 UNC 误匹配 POSIX)
+  const rawLowPaths = (input.rawPaths ?? []).filter(
+    (p): p is string => typeof p === 'string' && p.trim() !== '',
+  );
   const globalCtx = {
     env,
     globalRoots: input.globalRoots,
     packageRoot,
     realpath,
+    winContext: isWinFlavorPath(input.packageRoot),
   };
   const fromGlobal =
-    detectGlobalForCandidates([packageRoot], globalCtx) ??
-    detectGlobalForCandidates(rawCandidates, globalCtx);
+    detectGlobalForCandidates([input.packageRoot], [packageRoot], globalCtx) ??
+    detectGlobalForCandidates(rawLowPaths, rawCandidates, globalCtx);
   if (fromGlobal !== null) return fromGlobal;
 
   // 5. `<prefix>/lib/node_modules/` 启发式兜底 (位于动态实查之后)
@@ -513,14 +468,22 @@ export function detectInstallOriginFromPath(
   const nmIdx = foldedRoot.indexOf('/node_modules/');
   if (nmIdx > 0) {
     const projectDir = packageRoot.slice(0, nmIdx);
-    const probeDir = input.packageRoot.startsWith('\\\\')
+    let probeDir = input.packageRoot.startsWith('\\\\')
       ? `\\\\${projectDir.slice(2)}`
       : projectDir;
-    if (pathExists(joinForPath(probeDir, 'package.json'))) {
+    let hasPkgJson = pathExists(joinForPath(probeDir, 'package.json'));
+    if (!hasPkgJson && /^\/\/[^/]/.test(projectDir)) {
+      const uncProbe = `\\\\${projectDir.slice(2)}`;
+      if (pathExists(joinForPath(uncProbe, 'package.json'))) {
+        probeDir = uncProbe;
+        hasPkgJson = true;
+      }
+    }
+    if (hasPkgJson) {
       return {
         kind: 'local-project',
         projectDir,
-        suggestedPm: detectProjectPm(probeDir, pathExists),
+        suggestedPm: detectProjectPm(probeDir, pathExists, joinForPath),
         reason: `位于项目本地 node_modules (${projectDir})`,
         packageRoot,
       };

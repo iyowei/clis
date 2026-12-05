@@ -208,7 +208,7 @@ describe('resolvePmInvocation 跨平台批处理转义与 JS 入口探测', () =
     const ampPath = 'C:\\R&D\\Tools (x64)\\pnpm.cmd';
     const invAmp = resolvePmInvocation(
       'pnpm',
-      ['add', '-g', 'a&b|c(1)', '%PATH%'],
+      ['add', '-g', 'a&b|c(1)'],
       'win32',
       {
         PATH: 'C:\\R&D\\Tools (x64)',
@@ -222,8 +222,25 @@ describe('resolvePmInvocation 跨平台批处理转义与 JS 入口探测', () =
         '/d',
         '/s',
         '/c',
-        '""C:\\R&D\\Tools (x64)\\pnpm.cmd" add -g "a&b|c(1)" ^^^%"PATH"^^^%"',
+        '""C:\\R&D\\Tools (x64)\\pnpm.cmd" add -g "a&b|c(1)""',
       ],
+      windowsVerbatimArguments: true,
+    });
+
+    const plainPath = 'C:\\Tools\\pnpm.cmd';
+    const invPctArg = resolvePmInvocation(
+      'pnpm',
+      ['add', '-g', '%PATH%'],
+      'win32',
+      {
+        PATH: 'C:\\Tools',
+        ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      },
+      (p) => p === plainPath,
+    );
+    expect(invPctArg).toEqual({
+      command: 'C:\\Windows\\System32\\cmd.exe',
+      args: ['/d', '/s', '/c', '""C:\\Tools\\pnpm.cmd" add -g ^^^%"PATH"^^^%"'],
       windowsVerbatimArguments: true,
     });
 

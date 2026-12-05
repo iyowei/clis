@@ -133,23 +133,36 @@ export function parseUpdateArgs(
       ? `${sanitizeText(binName)} update --help`
       : 'update --help';
   let jsonRequested = false;
+  let expectValue = false;
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
-    if (token === '--') break;
-    if (token === '--pm' || token === '--registry' || token === '--lang') {
-      const next = argv[i + 1];
-      if (next !== undefined && (next === '--' || !next.startsWith('-'))) {
-        i += 1;
+    if (expectValue) {
+      expectValue = false;
+      if (token === '--json') {
+        jsonRequested = true;
+        continue;
       }
+      if (token === '--' || !token.startsWith('-')) continue;
+    }
+    if (token === '--') break;
+    if (token === '--json') {
+      jsonRequested = true;
       continue;
     }
-    if (token === '--json') jsonRequested = true;
+    if (token === '--pm' || token === '--registry' || token === '--lang') {
+      expectValue = true;
+    }
   }
-  const usageError = (message: string): ParseUpdateOutcome => ({
-    ok: false,
-    message: `${message} ${t(locale, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
-    ...(jsonRequested ? { json: true } : {}),
-  });
+  const effLocale = (): Locale =>
+    options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
+  const usageError = (message: string): ParseUpdateOutcome => {
+    const loc = effLocale();
+    return {
+      ok: false,
+      message: `${message} ${t(loc, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
+      ...(jsonRequested ? { json: true } : {}),
+    };
+  };
 
   let afterDashDash = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -250,13 +263,13 @@ export function parseUpdateArgs(
       if (val === null) {
         return usageError(
           t(
-            locale,
+            effLocale(),
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
         );
       }
-      const err = applyLang(options, val, locale);
+      const err = applyLang(options, val, effLocale());
       if (err !== null) return usageError(err);
       i += 1;
       continue;
@@ -266,19 +279,19 @@ export function parseUpdateArgs(
       if (val === '') {
         return usageError(
           t(
-            locale,
+            effLocale(),
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
         );
       }
-      const err = applyLang(options, val, locale);
+      const err = applyLang(options, val, effLocale());
       if (err !== null) return usageError(err);
       continue;
     }
     return usageError(
       t(
-        locale,
+        effLocale(),
         `子命令 update 不支持参数: ${arg}`,
         `Unknown option for 'update': ${arg}`,
       ),

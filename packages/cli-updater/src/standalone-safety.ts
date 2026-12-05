@@ -6,7 +6,7 @@
  * - 逐段校验祖先链无符号链接 (豁免 macOS 非叶 `/var`/`/tmp`/`/etc`)。
  */
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
-import { dirname, posix, resolve, win32 } from 'node:path';
+import { posix, resolve, win32 } from 'node:path';
 
 const CONTROL_CHAR_RE = /[\0\r\n]/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
@@ -255,6 +255,7 @@ function resolveRealBestEffortPath(
       : v.startsWith('/');
 
   const normalizedInput = isWin ? stripWinExtendedPrefix(rawPath) : rawPath;
+  if (isWin && /^[A-Za-z]:(?![/\\])/.test(normalizedInput)) return null;
   let root: string;
   let queue: string[];
   if (isAbsForHost(normalizedInput)) {
@@ -336,8 +337,14 @@ function resolveRealExactSafe(p: string): string | null {
   }
 }
 
-function normCanonicalLower(p: string): string {
-  return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+function normCanonical(p: string, platform: NodeJS.Platform): string {
+  const norm = (platform === 'win32' ? p.replaceAll('\\', '/') : p).replace(
+    /\/+$/,
+    '',
+  );
+  return platform === 'win32' || platform === 'darwin'
+    ? norm.toLowerCase()
+    : norm;
 }
 
 /** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (严格绑定宿主 platform, 阻断别名/悬空软链/连根删 `$HOME`) */
@@ -355,11 +362,12 @@ export function isRealPathHomeOrDirectChild(
     platform,
   );
   if (realHome === null) return true;
-  const normCfg = normCanonicalLower(realCfg);
-  const normHome = normCanonicalLower(realHome);
+  const normCfg = normCanonical(realCfg, platform);
+  const normHome = normCanonical(realHome, platform);
+  const cfgParent = (platform === 'win32' ? win32 : posix).dirname(realCfg);
   return (
     normCfg === normHome ||
-    normCanonicalLower(dirname(realCfg)) === normHome ||
+    normCanonical(cfgParent, platform) === normHome ||
     normHome.startsWith(`${normCfg}/`)
   );
 }
@@ -382,8 +390,8 @@ export function isRealPathHomeOrAncestor(
     platform,
   );
   if (realDir === null || realHome === null) return true;
-  const normDir = normCanonicalLower(realDir);
-  const normHome = normCanonicalLower(realHome);
+  const normDir = normCanonical(realDir, platform);
+  const normHome = normCanonical(realHome, platform);
   return normDir === normHome || normHome.startsWith(`${normDir}/`);
 }
 

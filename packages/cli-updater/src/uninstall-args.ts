@@ -87,16 +87,17 @@ function nextValueToken(argv: readonly string[], index: number): string | null {
 }
 
 function hasJsonFlagBeforeDashDash(argv: readonly string[]): boolean {
+  let expectValue = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
+    if (expectValue) {
+      expectValue = false;
+      if (arg === '--json') return true;
+      if (arg === '--' || !arg.startsWith('-')) continue;
+    }
     if (arg === '--') break;
     if (arg === '--json') return true;
-    if (arg === '--pm' || arg === '--lang') {
-      const next = argv[i + 1];
-      if (next !== undefined && (next === '--' || !next.startsWith('-'))) {
-        i += 1;
-      }
-    }
+    if (arg === '--pm' || arg === '--lang') expectValue = true;
   }
   return false;
 }
@@ -161,11 +162,16 @@ export function parseUninstallArgs(
     config.binName !== undefined && config.binName.trim() !== ''
       ? `${sanitizeText(config.binName)} uninstall --help`
       : 'uninstall --help';
-  const usageError = (message: string): ParseUninstallOutcome => ({
-    ok: false,
-    json: wantJson,
-    message: `${message} ${t(locale, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
-  });
+  const effLocale = (): Locale =>
+    options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
+  const usageError = (message: string): ParseUninstallOutcome => {
+    const loc = effLocale();
+    return {
+      ok: false,
+      json: wantJson,
+      message: `${message} ${t(loc, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
+    };
+  };
 
   let afterDashDash = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -235,20 +241,20 @@ export function parseUninstallArgs(
       if (val === null || val === '') {
         return usageError(
           t(
-            locale,
+            effLocale(),
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
         );
       }
-      const err = applyLang(options, val, locale);
+      const err = applyLang(options, val, effLocale());
       if (err !== null) return usageError(err);
       if (arg === '--lang') i += 1;
       continue;
     }
     return usageError(
       t(
-        locale,
+        effLocale(),
         `子命令 uninstall 不支持参数: ${arg}`,
         `Unknown option for 'uninstall': ${arg}`,
       ),

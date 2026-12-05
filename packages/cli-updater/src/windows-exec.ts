@@ -43,6 +43,9 @@ function wrapDoubleQuotes(segment: string): string {
  */
 function escapeBatchPath(batchPath: string): string | null {
   if (batchPath === '' || CMD_FORBIDDEN_RE.test(batchPath)) return null;
+  if (batchPath.includes('%') && CMD_PERCENT_ESCAPE_HAZARD_RE.test(batchPath)) {
+    return null;
+  }
   if (!/[%!]/.test(batchPath)) return wrapDoubleQuotes(batchPath);
 
   let out = '';
@@ -100,6 +103,13 @@ export function buildWindowsBatchCommandLine(
   batchPath: string,
   pmArgs: readonly string[],
 ): string | null {
+  const allTokens = [batchPath, ...pmArgs];
+  if (
+    allTokens.some((tok) => tok.includes('%')) &&
+    allTokens.some((tok) => CMD_PERCENT_ESCAPE_HAZARD_RE.test(tok))
+  ) {
+    return null;
+  }
   const escapedPath = escapeBatchPath(batchPath);
   if (escapedPath === null) return null;
 
@@ -167,11 +177,13 @@ export function resolveWindowsBatchDirectJs(
 
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 
+const WIN32_CMD_EXE_RE = /^[A-Za-z]:[/\\].*[/\\]cmd\.exe$/i;
+
 function pickComSpec(env: NodeJS.ProcessEnv): string {
   for (const candidate of [env.ComSpec, env.COMSPEC]) {
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
-      if (WIN32_DRIVE_ABS_RE.test(trimmed)) return trimmed;
+      if (WIN32_CMD_EXE_RE.test(trimmed)) return trimmed;
     }
   }
   for (const rawRoot of [

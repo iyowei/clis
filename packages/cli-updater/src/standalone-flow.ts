@@ -4,7 +4,7 @@
  * 补装声明的运行时 dependencies (如 create-clis 的 prettier) -> 写回安装标记 -> 原子替换回滚。
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -20,19 +20,17 @@ import {
 } from './detect.ts';
 import {
   type SpawnLike,
-  buildIsolatedEnv,
   defaultIsExecutable,
   resolvePmInvocation,
 } from './exec-core.ts';
 import {
-  DEFAULT_REGISTRY,
   cleanMessage,
   normalizeRegistryUrl,
   resolveRegistryAuthToken,
 } from './registry.ts';
 import { type UpdateSpinner } from './spinner.ts';
 import {
-  buildDepInstallEnvOverlay,
+  buildDepInstallEnv,
   createIsolatedDepConfigs,
   readExtractedPackageJson,
   removeDirBestEffort,
@@ -78,9 +76,10 @@ export interface PerformStandaloneUpgradeContext {
 
 function resolveDependencyInstaller(input: {
   origin: Extract<InstallOrigin, { kind: 'standalone' }>;
-  explicitRegistry?: string;
+  registry: string;
   cleanBunfig: string;
-  emptyNpmrc: string;
+  emptyUserNpmrc: string;
+  emptyGlobalNpmrc: string;
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
   isFile: (path: string) => boolean;
@@ -90,10 +89,7 @@ function resolveDependencyInstaller(input: {
   args: string[];
   windowsVerbatimArguments?: boolean;
 } | null {
-  const regFlag =
-    input.explicitRegistry !== undefined
-      ? [`--registry=${normalizeRegistryUrl(input.explicitRegistry)}`]
-      : [];
+  const regFlag = `--registry=${normalizeRegistryUrl(input.registry)}`;
   const bunArgs = [
     'install',
     `--config=${input.cleanBunfig}`,
@@ -102,7 +98,7 @@ function resolveDependencyInstaller(input: {
     '--ignore-scripts',
     '--no-save',
     '--no-cache',
-    ...regFlag,
+    regFlag,
   ];
   const bunExe = input.platform === 'win32' ? 'bun.exe' : 'bun';
   const isolatedBun = joinForPath(input.origin.runtimeDir, bunExe);
@@ -130,14 +126,16 @@ function resolveDependencyInstaller(input: {
     'npm',
     [
       'install',
-      `--userconfig=${input.emptyNpmrc}`,
-      `--globalconfig=${input.emptyNpmrc}`,
+      `--userconfig=${input.emptyUserNpmrc}`,
+      `--globalconfig=${input.emptyGlobalNpmrc}`,
+      '--workspaces=false',
+      '--global=false',
       '--no-package-lock',
       '--omit=dev',
       '--ignore-scripts',
       '--no-audit',
       '--no-fund',
-      ...regFlag,
+      regFlag,
     ],
     input.platform,
     input.env,
@@ -167,19 +165,17 @@ function installStagingDependencies(input: {
   const platform = input.deps.platform ?? process.platform;
   const env = input.deps.env ?? process.env;
   const isFile = input.deps.isFile ?? defaultIsExecutable;
-  const normalizedReg = normalizeRegistryUrl(input.registry);
-  const effectiveRegistry =
-    input.opts.registry ??
-    (normalizedReg !== DEFAULT_REGISTRY ? normalizedReg : undefined);
+  const effectiveRegistry = input.opts.registry ?? input.registry;
   let cfgDir: string | null = null;
   try {
     const cfg = createIsolatedDepConfigs();
     cfgDir = cfg.cfgDir;
     const plan = resolveDependencyInstaller({
       origin: input.origin,
-      explicitRegistry: effectiveRegistry,
+      registry: effectiveRegistry,
       cleanBunfig: cfg.cleanBunfig,
-      emptyNpmrc: cfg.emptyNpmrc,
+      emptyUserNpmrc: cfg.emptyUserNpmrc,
+      emptyGlobalNpmrc: cfg.emptyGlobalNpmrc,
       platform,
       env,
       isFile,
@@ -204,7 +200,7 @@ function installStagingDependencies(input: {
         spawnSync(cmd, args, { ...opts, encoding: 'utf8' }));
     const child = spawnFn(plan.command, plan.args, {
       cwd: input.stagingDir,
-      env: buildIsolatedEnv(env, buildDepInstallEnvOverlay(plan.label, cfg)),
+      env: buildDepInstallEnv(env, plan.label, cfg),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 60_000,
@@ -318,6 +314,7 @@ export async function performStandaloneUpgrade(
     regHost,
   );
 
+  let stagingShell: string | undefined;
   let stagingDir: string | undefined;
   let backupDir: string | undefined;
   try {
@@ -351,7 +348,11 @@ export async function performStandaloneUpgrade(
     }
 
     const parentDir = dirname(meta.packageRoot);
-    stagingDir = mkdtempSync(join(parentDir, `.clis-staging-${origin.tool}-`));
+    stagingShell = mkdtempSync(
+      join(parentDir, `.clis-staging-${origin.tool}-`),
+    );
+    stagingDir = join(stagingShell, 'node_modules', 'pkg');
+    mkdirSync(stagingDir, { recursive: true });
     extractNpmTarball(dlRes.bytes, stagingDir);
 
     const extractedPkg = readExtractedPackageJson(stagingDir);
@@ -471,8 +472,8 @@ export async function performStandaloneUpgrade(
     reportStandaloneError(error, authToken, ctx);
     return 1;
   } finally {
-    if (stagingDir !== undefined && existsSync(stagingDir)) {
-      removeDirBestEffort(stagingDir);
+    if (stagingShell !== undefined && existsSync(stagingShell)) {
+      removeDirBestEffort(stagingShell);
     }
   }
 }

@@ -167,16 +167,24 @@ export function isYarnBerryVersion(versionText: string | null): boolean {
 }
 
 /** 构造隔离后的子进程环境变量 (剥离可能干扰子管理器的 npm 生命周期残留变量) */
+const STRIPPED_LIFECYCLE_ENV_LOWER = new Set([
+  'npm_execpath',
+  'npm_lifecycle_event',
+  'npm_lifecycle_script',
+  'npm_package_json',
+  'init_cwd',
+]);
+
 export function buildIsolatedEnv(
   baseEnv: NodeJS.ProcessEnv,
   overlay?: Record<string, string>,
 ): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...baseEnv };
-  delete next.npm_execpath;
-  delete next.npm_lifecycle_event;
-  delete next.npm_lifecycle_script;
-  delete next.npm_package_json;
-  delete next.INIT_CWD;
+  for (const key of Object.keys(next)) {
+    if (STRIPPED_LIFECYCLE_ENV_LOWER.has(key.toLowerCase())) {
+      delete next[key];
+    }
+  }
   if (overlay !== undefined) {
     const overlayLower = new Set(
       Object.keys(overlay).map((k) => k.toLowerCase()),

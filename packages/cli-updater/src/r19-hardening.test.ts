@@ -90,7 +90,9 @@ describe('R19 cli-updater 隔离清洗、--json 静音与路径边界加固', ()
       const cfg = createIsolatedDepConfigs();
       try {
         expect(existsSync(cfg.cleanBunfig)).toBe(true);
-        expect(existsSync(cfg.emptyNpmrc)).toBe(true);
+        expect(existsSync(cfg.emptyUserNpmrc)).toBe(true);
+        expect(existsSync(cfg.emptyGlobalNpmrc)).toBe(true);
+        expect(cfg.emptyUserNpmrc).not.toBe(cfg.emptyGlobalNpmrc);
         expect(existsSync(cfg.emptyHome)).toBe(true);
       } finally {
         removeDirBestEffort(cfg.cfgDir);

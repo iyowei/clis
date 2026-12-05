@@ -289,6 +289,14 @@ const STRIPPED_STAGING_PKG_FIELDS = [
   'resolutions',
   'patchedDependencies',
   'workspaces',
+  'optionalDependencies',
+  'peerDependencies',
+  'peerDependenciesMeta',
+  'trustedDependencies',
+  'catalog',
+  'catalogs',
+  'bundledDependencies',
+  'bundleDependencies',
 ] as const;
 
 /** 在暂存目录清除根级不受信任配置/预装 node_modules/锁文件并剥离非生产 package.json 字段 */
@@ -322,43 +330,77 @@ export function sanitizeStagingPackageJson(stagingDir: string): void {
   }
 }
 
-/** 创建隔离临时依赖配置文件与空家目录 (`bunfig.toml` + `empty.npmrc` + `empty-home`), 供独立自更新补装依赖使用 */
+/** 创建隔离临时依赖配置文件与空家目录 (`bunfig.toml` + 双独立空 npmrc + `empty-home`), 供独立自更新补装依赖使用 */
 export function createIsolatedDepConfigs(): {
   cfgDir: string;
   cleanBunfig: string;
-  emptyNpmrc: string;
+  emptyUserNpmrc: string;
+  emptyGlobalNpmrc: string;
   emptyHome: string;
 } {
   const cfgDir = mkdtempSync(join(tmpdir(), 'cli-updater-depcfg-'));
   try {
     const cleanBunfig = join(cfgDir, 'bunfig.toml');
-    const emptyNpmrc = join(cfgDir, 'empty.npmrc');
+    const emptyUserNpmrc = join(cfgDir, 'empty-user.npmrc');
+    const emptyGlobalNpmrc = join(cfgDir, 'empty-global.npmrc');
     const emptyHome = join(cfgDir, 'empty-home');
     mkdirSync(emptyHome, { recursive: true });
     writeFileSync(cleanBunfig, 'env = false\npreload = []\n', 'utf8');
-    writeFileSync(emptyNpmrc, '', 'utf8');
-    return { cfgDir, cleanBunfig, emptyNpmrc, emptyHome };
+    writeFileSync(emptyUserNpmrc, '', 'utf8');
+    writeFileSync(emptyGlobalNpmrc, '', 'utf8');
+    return {
+      cfgDir,
+      cleanBunfig,
+      emptyUserNpmrc,
+      emptyGlobalNpmrc,
+      emptyHome,
+    };
   } catch (err) {
     removeDirBestEffort(cfgDir);
     throw err;
   }
 }
 
-/** 构造独立更新补装依赖的隔离环境变量覆写 */
-export function buildDepInstallEnvOverlay(
+/** 构造独立更新补装依赖的完全隔离环境变量 (大小写无关清除宿主 npm_config_* / bun_config_* 后再注入隔离键) */
+export function buildDepInstallEnv(
+  baseEnv: NodeJS.ProcessEnv,
   label: 'bun' | 'npm',
-  cfg: { emptyNpmrc: string; emptyHome: string },
-): Record<string, string> {
-  return label === 'npm'
-    ? {
-        NPM_CONFIG_USERCONFIG: cfg.emptyNpmrc,
-        NPM_CONFIG_GLOBALCONFIG: cfg.emptyNpmrc,
-      }
-    : {
-        HOME: cfg.emptyHome,
-        XDG_CONFIG_HOME: cfg.emptyHome,
-        USERPROFILE: cfg.emptyHome,
-      };
+  cfg: { emptyUserNpmrc: string; emptyGlobalNpmrc: string; emptyHome: string },
+): NodeJS.ProcessEnv {
+  const scrubbed: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    const low = key.toLowerCase();
+    if (
+      low.startsWith('npm_config_') ||
+      low.startsWith('bun_config_') ||
+      low === 'npm_execpath' ||
+      low === 'npm_lifecycle_event' ||
+      low === 'npm_lifecycle_script' ||
+      low === 'npm_package_json' ||
+      low === 'init_cwd'
+    ) {
+      continue;
+    }
+    scrubbed[key] = value;
+  }
+  const overlay: Record<string, string> =
+    label === 'npm'
+      ? {
+          NPM_CONFIG_USERCONFIG: cfg.emptyUserNpmrc,
+          NPM_CONFIG_GLOBALCONFIG: cfg.emptyGlobalNpmrc,
+        }
+      : {
+          HOME: cfg.emptyHome,
+          XDG_CONFIG_HOME: cfg.emptyHome,
+          USERPROFILE: cfg.emptyHome,
+        };
+  const overlayLower = new Set(
+    Object.keys(overlay).map((k) => k.toLowerCase()),
+  );
+  for (const key of Object.keys(scrubbed)) {
+    if (overlayLower.has(key.toLowerCase())) delete scrubbed[key];
+  }
+  return { ...scrubbed, ...overlay };
 }
 
 /** 带短暂指数退避的原子目录重命名 (缓解 Windows 瞬态句柄占用) */
