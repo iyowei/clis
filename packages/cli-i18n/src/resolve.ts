@@ -8,11 +8,11 @@ import { displayWidth, padEndDisplay, padStartDisplay } from '@iyowei/cli-tty';
 import { detectSystemLocale, parseLangPreference } from './detect.ts';
 import {
   WIN32_ABS_PATH_RE,
-  assertSafeLangPath,
   hasEnvKey,
   isAbsoluteAnyPlatform,
   isAbsoluteForPlatform,
   readEnvValue,
+  resolveSafeLangFilePath,
   safeOsHomedir,
   safeUserInfoHome,
   writeLangFileAtomic,
@@ -179,9 +179,9 @@ export function readPersistedLang(configPath: string): LangPreference | null {
     return null;
   }
   try {
-    assertSafeLangPath(trimmed);
-    if (!existsSync(trimmed)) return null;
-    const raw = readFileSync(trimmed, 'utf8');
+    const targetPath = resolveSafeLangFilePath(trimmed);
+    if (!existsSync(targetPath)) return null;
+    const raw = readFileSync(targetPath, 'utf8');
     const parsed = JSON.parse(raw) as { lang?: unknown };
     if (typeof parsed?.lang !== 'string') return null;
     return parseLangPreference(parsed.lang);

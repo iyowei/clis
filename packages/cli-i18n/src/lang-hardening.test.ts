@@ -32,7 +32,8 @@ import {
   stripLangArgs,
   writePersistedLang,
 } from './index.ts';
-import { assertSafeLangPath } from './safe-fs.ts';
+import { readPersistedLang } from './resolve.ts';
+import { assertSafeLangPath, writeLangFileAtomic } from './safe-fs.ts';
 
 const tmpDirs: string[] = [];
 
@@ -409,5 +410,17 @@ describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
         env: { APPDATA: 'C:\\sandbox\\..\\victim' },
       }),
     ).toBe('C:\\sandbox\\AppData\\Roaming\\sweep\\lang.json');
+  });
+
+  test('R14-B05: nonexistent/.. 语言配置读写对称且 writeLangFileAtomic 自动 trim 不误写 cwd', () => {
+    const base = realpathSync(makeTempDir());
+    const ghostPath = `${join(base, 'nonexistent')}/../xdg/codd/lang.json`;
+    writePersistedLang(ghostPath, 'en');
+    expect(readPersistedLang(ghostPath)).toBe('en');
+    expect(() => readFileSync(join(base, 'nonexistent'))).toThrow();
+
+    const paddedTarget = join(base, 'padded', 'lang.json');
+    writeLangFileAtomic(`  ${paddedTarget}  `, '{"lang":"zh"}\n');
+    expect(readPersistedLang(paddedTarget)).toBe('zh');
   });
 });

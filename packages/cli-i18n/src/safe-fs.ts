@@ -195,14 +195,32 @@ function renameWithWinRetry(src: string, dest: string): void {
   }
 }
 
+/** 校验并归一化安全语言配置路径: 先验未折叠原始祖先链 (防软链与非目录祖先), 再折叠 `..` 并复核目标链 */
+export function resolveSafeLangFilePath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const trimmed = filePath.trim();
+  const trailingSep = platform === 'win32' ? /[\\/]$/ : /\/$/;
+  if (trimmed === '' || trailingSep.test(trimmed)) {
+    throw new Error(
+      `Refused root or non-file language configuration path: "${filePath}"`,
+    );
+  }
+  assertSafeLangPath(trimmed, platform);
+  const ops = platform === 'win32' ? win32 : posix;
+  const targetPath = ops.isAbsolute(trimmed)
+    ? ops.normalize(trimmed)
+    : resolve(trimmed);
+  if (targetPath !== trimmed) {
+    assertSafeLangPath(targetPath, platform);
+  }
+  return targetPath;
+}
+
 /** 原子安全写入语言配置文件 (先验未折叠软链链再归一化落盘路径, 防 `nonexistent/..` 建出空目录, 经 `wx` 0600 临时文件原子替换) */
 export function writeLangFileAtomic(filePath: string, content: string): void {
-  assertSafeLangPath(filePath);
-  const ops = process.platform === 'win32' ? win32 : posix;
-  const targetPath = ops.isAbsolute(filePath)
-    ? ops.normalize(filePath)
-    : resolve(filePath);
-  if (targetPath !== filePath) assertSafeLangPath(targetPath);
+  const targetPath = resolveSafeLangFilePath(filePath);
   const dir = dirname(targetPath);
   mkdirSync(dir, { recursive: true });
   assertSafeLangPath(targetPath);
