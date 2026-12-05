@@ -211,7 +211,7 @@ sweep --help
 
 ### 核心配置规范 ([ADR 0022](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/adrs/0022-config-v2-presets-and-rules.md))
 
-- **`roots`**: 扫描根目录列表 (按真实路径去重)。省略 `roots` 时缺省取 `[realpath(os.homedir())]`; 显式写出 `"roots": []` 一律硬报错拒绝 (`CONFIG_CORRUPT_SHAPE`), 防止静默空扫。执行清理要求每个根及其完整祖先链不含任何符号链接 (包括 macOS 的 `/tmp`、`/var`)。
+- **`roots`**: 扫描根目录列表 (按真实路径去重, 硬拒 `/`、`C:\`、`\`、`\\srv\share\`、`\\?\UNC\...` 等文件系统根)。省略 `roots` 时缺省取 `[realpath(os.homedir())]`; 显式写出 `"roots": []` 一律硬报错拒绝 (`CONFIG_CORRUPT_SHAPE`), 防止静默空扫。执行清理要求每个根及其完整祖先链不含任何符号链接 (包括 macOS 的 `/tmp`、`/var`)。
 - **32 项三端家目录默认安全护栏 (`DEFAULT_EXCLUDE`)**: 省略 `exclude` 时自动启用 32 项跨平台默认排除, 覆盖包管理器与版本管理器 (`.bun` / `.npm` / `.pnpm-store` / `.yarn` / `.nvm` / `nvm` / `.fnm` / `.volta` / `.asdf` / `.n`)、编辑器扩展 (`.vscode` / `.vscode-insiders` / `.vscode-server` / `.cursor` / `.antigravity`)、系统与应用数据根 (`Library` / `.local` / `.config` / `.cache` / `.claude`)、三端回收站本体 (`.Trash` / `Trash` / `$Recycle.Bin`)、Windows 应用根 (`AppData` / `scoop`) 以及各语言全局工具链缓存 (`.cargo` / `.rustup` / `.m2` / `.gradle` / `.conda` / `.pyenv` / `.uv`)。显式写出 `exclude` (含 `[]`) 即由用户列表接管。
 - **6 大内置预设 (`presets`) 与强制项目锚定**:
   - **键存在即激活**, **严禁出现 `enabled` 字段** (`CONFIG_CORRUPT_SHAPE`), 未知预设键直接报错拒绝。预设默认动作为 `"delete"`, 可局部覆写 `"action": "trash" | "delete"`; 局部 `exclude` / `include` 仅在全局护栏之上进一步收紧。
@@ -249,7 +249,7 @@ sweep --help
   - **Linux**: 纯 TypeScript 实现 Freedesktop XDG Trash 1.0 (`$XDG_DATA_HOME/Trash` 或 `~/.local/share/Trash`, `wx` 独占创建 `.trashinfo` 防并发碰撞并按 `.2`/`.3` 避让重名, 原子 `rename` 移入 `files/`, 跨挂载点 `EXDEV` 时依规范回退 `$topdir/.Trash/$uid` / `$topdir/.Trash-$uid`, 仍失败则清理占位且绝不跨盘复制再删)。
   - **Windows**: 前置拦截长度 `>= 260` 字符路径 (`WIN32_TRASH_MAX_PATH`), 递归剥离只读属性后经系统绝对路径 `powershell.exe -NoProfile -NonInteractive` 调用 `Microsoft.VisualBasic.FileIO.FileSystem`, 通过环境变量传参防注入。
   - **铁律红线**: 任一平台回收站失败时原文件 100% 保持不动, 记入失败桶 `TRASH_FAILED` (`partialRisk: false`) 且 CLI 退出码为 `1`, **严禁在任何分支静默降级为 `fs.rm`**。
-- **泛化五不变量安全闸与删前逐级复核**: 拦截非法末段 (空段 / `.` / `..` / `.git` / `*` / 尾斜杠)、越出根范围、文件系统根与家目录本体、符号链接根锚点链及重复 realpath; 任一目标被拒即整批零清理; 执行每条清理前自根向下逐级 `lstat` 复核防中途替换。
+- **泛化五不变量安全闸与删前逐级复核**: 拦截非法末段 (空段 / `.` / `..` / 全平台大小写无关 `.git` 与 worktree 文件及祖先段 / `*` / 尾斜杠 / Win32 NTFS 尾点尾空格与 ADS `:`)、越出根范围、文件系统根与家目录本体、符号链接根锚点链及重复 realpath; 任一目标被拒即整批零清理; 执行每条清理前自根向下逐级 `lstat` 复核防中途替换。
 - **统一输出净化**: 所有磁盘路径、目录名与自定义规则名在渲染前统一经过单源净化管线 (`sanitizeLine` / `sanitizeOutputLine`), 防止控制字符与换行伪造。
 
 完整安全模型与残余风险账目见 [安全防护保障](https://github.com/iyowei/clis/blob/main/packages/sweep/docs/designs/safety-guardrails.md)。

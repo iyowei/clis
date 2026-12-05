@@ -161,7 +161,7 @@ codd uninstall
 | `codd wizard` / `-i`, `--wizard` | Launch the interactive 4-step configuration wizard                                                                                                                               |
 | `codd init` / `--init-schema`    | Export `deploy.schema.json`, `deploy-2c2g.json`, and safe `.gitignore` into the current directory                                                                                |
 | `codd lang [system\|en\|zh]`     | Show or save display language preference (`~/.config/codd/lang.json` / `%APPDATA%\codd\lang.json`; defaults to `system`)                                                         |
-| `codd update`                    | Self-update via the active PM or switch source dev symlinks to a global install (`--check`, `--pm`, `--registry`, `--force`, `--verbose`)                                        |
+| `codd update`                    | Self-update via the active PM or switch source dev symlinks to a global install (`--check`, `--pm`, `--registry`, `--force`, `--verbose`, `--json`)                              |
 | `codd uninstall`                 | Cleanly uninstall CLI & config (`--dry-run`, `--keep-config`, `-y/--yes`, `--pm`, `--verbose`, `--json`)                                                                         |
 | `codd [manifest.json]`           | Generate deployment bundle(s) from the specified JSON manifest (defaults to `./deploy.json`)                                                                                     |
 | `-c`, `--config <path>`          | Explicit path to the JSON manifest file                                                                                                                                          |

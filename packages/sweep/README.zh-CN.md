@@ -192,7 +192,7 @@ console.log(
 ### 类别、安全闸与设备边界
 
 - `classifyTarget(target, options?): Classification`: 纯路径判定 `'project'` 与 `'suspect-install-tree'`。
-- `validateTargets(targets, options): Promise<ValidationResult>`: 执行泛化五不变量校验 (安全叶名 `hasSafeTargetLeaf` / `hasNodeModulesLeaf` / `allowedLeaf`、realpath 存在与可读性、根锚点链无符号链接、非文件系统根与非家目录本体、严格路径包含 `insideAnyRoot`、realpath 去重), 返回 `{ accepted, rejected, mappings }`。
+- `validateTargets(targets, options): Promise<ValidationResult>`: 执行泛化五不变量校验 (安全叶名 `hasSafeTargetLeaf` / `hasNodeModulesLeaf` / `allowedLeaf`, 大小写无关拦截 `.git`/`.GIT` 叶段与祖先段及 Win32 NTFS 尾点/尾空格/ADS 变体; realpath 存在与可读性; 根锚点链无符号链接; 非文件系统根含扩展 Win32/UNC 根与非家目录本体; 严格路径包含 `insideAnyRoot`; realpath 去重), 返回 `{ accepted, rejected, mappings }`。
 - 纯路径与锚点辅助: `POSIX_STYLE`、`WIN32_STYLE`、`nativeStyle()`、`dedupeKey`、`hasNodeModulesLeaf`、`hasSafeTargetLeaf`、`insideAnyRoot`、`isFilesystemRootBody`、`isHomeBody`、`anchorChainPaths`、`firstSymlinkOnAnchor`、`firstSymlinkOnTarget`、`firstSymlinkOnRoot`。
 - 设备边界辅助: `findCrossDeviceTargets(targets, options)`、`crossDeviceIndex(entries)`、`fsDeviceProbe(path, follow)`。
 

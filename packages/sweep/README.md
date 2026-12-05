@@ -192,7 +192,7 @@ Every primitive is side-effect free at import and writes nothing to stdout/stder
 ### Classifying, Safety Guard & Device Boundary
 
 - `classifyTarget(target, options?): Classification`: pure path classifier distinguishing `'project'` vs `'suspect-install-tree'`.
-- `validateTargets(targets, options): Promise<ValidationResult>`: evaluates the generalized five invariants (safe target leaf via `hasSafeTargetLeaf` or `hasNodeModulesLeaf` / `allowedLeaf`, realpath existence & readability, symlink-free root anchor chain, non-root & non-home body, strict containment via `insideAnyRoot`, realpath dedupe). Returns `{ accepted, rejected, mappings }`.
+- `validateTargets(targets, options): Promise<ValidationResult>`: evaluates the generalized five invariants (safe target leaf via `hasSafeTargetLeaf` or `hasNodeModulesLeaf` / `allowedLeaf` — rejecting case-insensitive `.git` leaves/ancestors and Win32 NTFS trailing-dot/space/ADS variants — realpath existence & readability, symlink-free root anchor chain, non-root & non-home body including extended Win32/UNC roots, strict containment via `insideAnyRoot`, realpath dedupe). Returns `{ accepted, rejected, mappings }`.
 - Pure path/anchor helpers: `POSIX_STYLE`, `WIN32_STYLE`, `nativeStyle()`, `dedupeKey`, `hasNodeModulesLeaf`, `hasSafeTargetLeaf`, `insideAnyRoot`, `isFilesystemRootBody`, `isHomeBody`, `anchorChainPaths`, `firstSymlinkOnAnchor`, `firstSymlinkOnTarget`, `firstSymlinkOnRoot`.
 - Device boundary helpers: `findCrossDeviceTargets(targets, options)`, `crossDeviceIndex(entries)`, `fsDeviceProbe(path, follow)`.
 

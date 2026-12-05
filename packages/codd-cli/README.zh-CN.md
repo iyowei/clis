@@ -161,7 +161,7 @@ codd uninstall
 | `codd wizard` / `-i`, `--wizard` | 打开交互式 4 步向导, 引导生成配置清单与部署安装包                                                                                                                     |
 | `codd init` / `--init-schema`    | 在当前目录导出 `deploy.schema.json`、`deploy-2c2g.json` 与安全 `.gitignore`                                                                                           |
 | `codd lang [system\|en\|zh]`     | 查看或独立保存显示语言偏好 (`~/.config/codd/lang.json` / `%APPDATA%\codd\lang.json`, 默认 `system`)                                                                   |
-| `codd update`                    | 自动识别当前安装器升级到最新版, 源码软链态自动卸载并转全局重装 (`--check` / `--pm` / `--registry` / `--force` / `--verbose`)                                          |
+| `codd update`                    | 自动识别当前安装器升级到最新版, 源码软链态自动卸载并转全局重装 (`--check` / `--pm` / `--registry` / `--force` / `--verbose` / `--json`)                               |
 | `codd uninstall`                 | 彻底卸载 CLI 与默认配置目录 (`--dry-run` / `--keep-config` / `-y` / `--pm` / `--verbose` / `--json`)                                                                  |
 | `codd [配置文件.json]`           | 按指定 JSON 清单生成部署包 (不传默认读取 `./deploy.json`)                                                                                                             |
 | `-c`, `--config <文件路径>`      | 显式指定 JSON 配置文件路径 (与位置参数等效)                                                                                                                           |

@@ -26,7 +26,7 @@
 
 - `wakeTarget(options, deps?)`: 执行预检 -> 中继故障转移或本机广播 -> 可选就绪轮询与周期补发, 支持 `options.signal` (`AbortSignal`) 即时中断并返回/抛出 `CANCELLED`, 支持 `options.locale?: WakeLocale` 原生双语, 正常返回 `WakeReport` (`already-online` / `dispatched` / `woken` / `timeout`)。
 - `diagnoseWake(options?, deps?)`: 严格只读环境体检 (`config`、`interfaces`、目标 TCP 连通性、SSH 中继可用性, 支持 `locale?: WakeLocale`), 绝不发出魔术包。
-- `resolveWakeConfigPath` / `resolveDefaultWakeConfigPath` / `validateWakeConfig` / `resolveTargetFromConfig` / `loadWakeConfig` / `tryLoadWakeConfig` / `saveWakeConfig` / `upsertWakeTarget` / `removeWakeTarget`: 带 `0o600` 权限与符号链接防逃逸保护的原子配置管理与配置结构校验。
+- `resolveWakeConfigPath` / `resolveDefaultWakeConfigPath` / `validateWakeConfig` / `resolveTargetFromConfig` / `loadWakeConfig` / `tryLoadWakeConfig` / `saveWakeConfig` / `upsertWakeTarget` / `removeWakeTarget`: 带 `0o600` 权限、符号链接防逃逸及 Win32 设备命名空间前缀 (`\\.\` / `\\?\`) 拒收保护的原子配置管理与配置结构校验。
 - `normalizeMac` / `normalizeMacList` / `buildMagicPacket` / `computeBroadcastIpv4` / `sameIpv4Subnet`: 102 字节标准魔术包及纯算术 IPv4 子网运算。
 - `listLocalLanInterfaces` / `resolveBroadcastTargets` / `sendUdpMagicBurst` / `probeTcpPort` / `discoverArpNeighbors`: 底层网卡过滤、UDP 突刺、TCP 握手探测及 ARP 邻接表解析。
 - `sanitizeLine` / `WakeLocale`: 单行输出净化原语与源头原生双语 (`'zh' | 'en'`, 见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md))。
@@ -61,7 +61,7 @@
 在 `wake init` 交互向导里, `discoverArpNeighbors()` 读取本机 ARP 邻接表 (操作系统缓存近期通信过的局域网主机 IP 与 MAC 映射的本地表) 来帮用户预填设备参数, 具体执行与解析边界如下:
 
 - **无 shell 分平台探测**: 通过 `resolveAbsoluteBinary(..., { preferStandardFirst: false })` 按平台语义遍历过滤后的绝对 `PATH` 目录 (`win32` / `posix`, 跳过空与相对条目), 未命中时再回退系统固定绝对路径 (Windows 如 `%SystemRoot%\system32\ARP.EXE`, Linux 如 `/usr/sbin/ip`、`/sbin/ip`, macOS 如 `/usr/sbin/arp`) 并用 `execFile` 直接拉起 (注入 `LC_ALL=C`、`LANG=C`、`windowsHide: true`, 默认超时 `2_500` ms)。Linux 优先执行 `ip -4 neigh show`, 失败或空输出时回退 `arp -an`; macOS / 其他 POSIX 执行 `arp -an`; Windows 执行 `arp -a`。命令失败或空输出不抛异常, 平滑返回 `[]`;
-- **三端格式确定性解析 (`parseArpTableOutput`)**: 逐行匹配 Linux `ip -4 neigh show` (`<ip> dev <iface> lladdr <mac> [state]`)、macOS/BSD `arp -an` (`(<ip>) at <mac> on <iface>`) 与 Windows `arp -a` (`<ip> <17 位连字符 MAC> <state>`);
+- **三端格式确定性解析 (`parseArpTableOutput`)**: 逐行匹配 Linux `ip -4 neigh show` (`<ip> dev <iface> lladdr <mac> [state]`)、Linux `net-tools` 与 macOS/BSD `arp -an` (`(<ip>) at <mac> ... on <iface>`) 以及 Windows `arp -a` (`<ip> <17 位连字符 MAC> <state>`);
 - **脏条目过滤与去重**: IPv4 须通过 `parseIpv4Octets` 校验, MAC 须通过 `normalizeMac` 归一 (类似 BSD 输出里的 `(incomplete)` 会因校验失败被静默跳过); `isUsefulNeighborMac()` 额外剔除全零 `00:00:00:00:00:00`、广播 `ff:ff:ff:ff:ff:ff`、IPv4 组播前缀 `01:00:5e:` 与 IPv6 组播前缀 `33:33:`, 最后按 `${ip}|${mac}` 去重并保持首次出现顺序。
 
 ## 5. SSH 中继防注入与有序故障转移协议 (`relay.ts` / `relay-protocol.ts` / `wake.ts`)

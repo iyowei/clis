@@ -16,7 +16,7 @@
 
 ## 一、用生成器产出可移植 K8s 部署包 (推荐)
 
-通用 Helm Chart 位于 [`packages/codd/template/helm/`](../../template/helm)。在 `deploy.json` 配置 `mode: "k8s-single"` 与目标 `hardware`, 生成器自动将等额内存 `requests/limits`、`cacheSizeGB`、`maxIncomingConnections`、`oplogSizeMB` 与优雅停机窗口写入 `dist/<release>-k8s/values.generated.yaml` (零密码明文), 并将完整 `chart/` 子目录、`create-secret.sh` 与 `deploy.sh` 打包在一起:
+通用 Helm Chart 位于 [`packages/codd/template/helm/`](../../template/helm)。在 `deploy.json` 配置 `mode: "k8s-single"` 与目标 `hardware`, 生成器自动将等额内存 `requests/limits`、`cacheSizeGB`、`maxIncomingConnections`、`oplogSizeMB`、`tz` (经容器 `TZ` 环境变量透传至 StatefulSet 与初始化 Job) 与优雅停机窗口写入 `dist/<release>-k8s/values.generated.yaml` (零密码明文), 并将完整 `chart/` 子目录、`create-secret.sh` 与 `deploy.sh` 打包在一起:
 
 ```json
 {

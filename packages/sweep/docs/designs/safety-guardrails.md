@@ -45,16 +45,16 @@
 
 **A1. 泛化目标叶名防线 + 6 预设强制项目锚定 + 自定义规则安全词表**
 
-- 依据: `src/guard.ts` 的 `hasNodeModulesLeaf` / `hasSafeTargetLeaf` / `validateTargets` (默认模式严格要求末段恰为 `node_modules`; 泛化模式通过 `hasSafeTargetLeaf` 硬拒绝空串、尾斜杠、`.`、`..`、`.git`、`*` 与文件系统根并可叠加 `allowedLeaf` 白名单)、`src/presets.ts` 的 `BUILTIN_PRESETS` (对 `node`/`rust`/`python`/`java`/`cpp` 通用目录名强制校验同级项目清单或内嵌指纹, `os-junk` 严格限定 4 个文件并禁删 `desktop.ini`/`.directory`/`._*`)、`src/rules.ts` 的 `validateRuleMatch` (硬拒危险通配、路径分隔符与控制字符) 与 `compileNameMatcher` (折叠连续 `*` 防止 ReDoS 正则回溯放大); 契约 BC-21; ADR 0022; 测试 `src/guard.contract.test.ts` / `src/presets.test.ts` / `src/rules.test.ts`。
+- 依据: `src/guard.ts` 的 `hasNodeModulesLeaf` / `hasSafeTargetLeaf` / `validateTargets` (默认模式严格要求末段恰为 `node_modules`; 泛化模式通过 `hasSafeTargetLeaf` 硬拒绝空串、尾斜杠、`.`、`..`、全平台大小写无关 `.git`/`.GIT` 叶段与祖先段、`*`、文件系统根及 Win32 NTFS 尾点/尾空格与 ADS `:` 变体, 并可叠加 `allowedLeaf` 白名单)、`src/presets.ts` 的 `BUILTIN_PRESETS` (对 `node`/`rust`/`python`/`java`/`cpp` 通用目录名强制校验同级项目清单或内嵌指纹, `os-junk` 严格限定 4 个文件并禁删 `desktop.ini`/`.directory`/`._*`)、`src/rules.ts` 的 `validateRuleMatch` (硬拒危险通配、路径分隔符与控制字符) 与 `compileNameMatcher` (折叠连续 `*` 防止 ReDoS 正则回溯放大); 契约 BC-21; ADR 0022; 测试 `src/guard.contract.test.ts` / `src/presets.test.ts` / `src/rules.test.ts`。
 - 边界: 裸无 `package.json` 的 `node_modules` 或无项目锚点的 `target`/`build`/`venv` 保守不纳入; posix 下名称大小写敏感。
 
 **A2. 只删声明的扫描根之下的目录 (按路径层级判定, 不是字符串前缀)**
 
 - 依据: `src/guard.ts` 的 `insideAnyRoot` (`path.relative` 语义: 相等、上溯与跨盘符均判不通过); 契约 BC-21; 测试 `src/guard.contract.test.ts` (`/work/proj-evil` 冒充 `/work/proj`、`../` 上溯、win32 跨盘符全拒)。
 
-**A3. 不删文件系统根与家目录本体**
+**A3. 不删文件系统根与家目录本体 (含配置期硬拒文件系统根目录)**
 
-- 依据: `src/guard.ts` 的 `isFilesystemRootBody` 与 `isHomeBody`; 契约 BC-21; 测试 `src/guard.contract.test.ts`; e2e `src/cli.e2e.test.ts`。
+- 依据: `src/guard.ts` 的 `isFilesystemRootBody` (覆盖 POSIX `/`、Win32 `C:\` / 当前盘根 `\` / UNC `\\srv\share\` / 扩展前缀 `\\?\UNC\...`) 与 `isHomeBody`, `src/config-validate.ts` / `src/config.ts` / `src/init-parse.ts` 同步在配置与向导入口硬拒文件系统根; 契约 BC-21; 测试 `src/guard.contract.test.ts`; e2e `src/cli.e2e.test.ts`。
 
 **A4. 同一目录的多种写法只算一个, 不重复删、不误报重复**
 
@@ -112,9 +112,9 @@
 - 依据: `src/scan-parallel.ts` (Dirent 为 lstat 语义, 链接一律跳过); 契约 BC-02; 测试 `src/robustness.scan.test.ts`; 语料 `scan-symlink-not-followed`。
 - 边界: 仅扫描与体积统计; 根自身为链接是显式授权 (见 B1)。
 
-**A16. `.git` 目录整棵跳过 (里面埋的诱饵 `node_modules` 也不会被算)**
+**A16. `.git` 全形态与祖先路径恒定保护 (大小写无关, 含 Git worktree/submodule 的 `.git` 常规文件)**
 
-- 依据: `src/scan-parallel.ts` 的 `.git` 跳过; 契约 BC-05; 语料 `scan-git-bait`。
+- 依据: `src/scan-parallel.ts` 在文件/目录分支前优先大小写无关跳过 `.git`/`.GIT`, `src/guard.ts` 纵深拦截 `.git`/`.GIT` 叶段与祖先段; 契约 BC-05; 语料 `scan-git-bait`。
 
 **A17. 嵌套的 `node_modules` 只报最外层, 不重复统计体积**
 
