@@ -349,6 +349,7 @@ export function stripLangArgs(
   argv: readonly string[],
   options: {
     fallbackLocale?: Locale;
+    systemLocale?: Locale;
     valueFlags?: ReadonlySet<string>;
   } = {},
 ): StripLangResult {
@@ -405,8 +406,12 @@ export function stripLangArgs(
   }
 
   if (firstError !== undefined) {
-    const errLocale: Locale =
-      lang === 'en' || lang === 'zh' ? lang : fallbackLocale;
+    let errLocale: Locale = fallbackLocale;
+    if (lang === 'en' || lang === 'zh') {
+      errLocale = lang;
+    } else if (lang === 'system' && options.systemLocale !== undefined) {
+      errLocale = options.systemLocale;
+    }
     return {
       argv: [...argv],
       ...(lang !== undefined ? { lang } : {}),

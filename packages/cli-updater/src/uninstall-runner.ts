@@ -14,7 +14,6 @@ import {
   type UpdateUi,
   formatElapsedMs,
   stderrSupportsSpinner,
-  stripAnsi,
 } from './ui.ts';
 import { type UninstallOptions } from './uninstall-args.ts';
 import {
@@ -35,7 +34,7 @@ import type { PackageMeta, UpdateIO } from './update.ts';
 function formatErrJson(code: string, message: string): string {
   return JSON.stringify({
     ok: false,
-    error: { code, message: stripAnsi(message).trim() },
+    error: { code, message: sanitize(message) },
   });
 }
 

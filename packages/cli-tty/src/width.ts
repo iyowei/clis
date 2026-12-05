@@ -4,10 +4,13 @@
 
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
+const C1_CSI = String.fromCharCode(0x9b);
+const C1_ST = String.fromCharCode(0x9c);
+const C1_OSC = String.fromCharCode(0x9d);
 
-/** 匹配 ANSI CSI (含 SGR) / OSC (BEL 或 ST 终止) / 双字节转义序列 */
+/** 匹配 7-bit 与 8-bit C1 ANSI CSI (含 SGR) / OSC (BEL、ESC\ 或 C1 ST 终止) / 双字节转义序列 */
 const ANSI_ESCAPE_RE = new RegExp(
-  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[@-Z\\\\-_])`,
+  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}${C1_ST}]*(?:${BEL}|${ESC}\\\\|${C1_ST})|[@-Z\\\\-_])|${C1_CSI}[0-?]*[ -/]*[@-~]|${C1_OSC}[^${BEL}${ESC}${C1_ST}]*(?:${BEL}|${ESC}\\\\|${C1_ST})`,
   'g',
 );
 

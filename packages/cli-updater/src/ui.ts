@@ -51,7 +51,7 @@ export function stderrSupportsSpinner(
  * 剥除控制字符与 bidi/零宽字符, 折叠换行与连续空白, 防止终端逃逸与劈行注入。
  */
 export function sanitizeText(raw: string): string {
-  return raw
+  return stripAnsi(raw)
     .replace(BIDI_AND_ZERO_WIDTH_RE, '')
     .replace(CONTROL_CHAR_RE, ' ')
     .replace(/\s+/g, ' ')

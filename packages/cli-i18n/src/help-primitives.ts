@@ -3,7 +3,7 @@
  * 全仓 CLI 及共享子命令 (`lang` / `update` / 产品子命令) 共用同一套 SGR 样式、分隔线与收尾区块 (`退出码` + `文档与源码`),
  * 彻底消除各包与各子命令间的帮助结构漂移。
  */
-import { paintSgr } from '@iyowei/cli-tty';
+import { paintSgr, stripAnsi } from '@iyowei/cli-tty';
 
 import { alignHelpRow, t } from './resolve.ts';
 import type { Locale } from './types.ts';
@@ -68,4 +68,60 @@ export function formatExitAndDocsSection(options: {
   }
   lines.push('');
   return lines;
+}
+
+const BIDI_ZERO_WIDTH_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+/** 净化单行外部 CLI 文本 (剥除 7/8-bit ANSI/OSC、BiDi/零宽与 C0/C1 控制字符并折叠空白) */
+export function sanitizeCliText(raw: string): string {
+  return stripAnsi(raw)
+    .replace(BIDI_ZERO_WIDTH_RE, '')
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** 按首个非前导控制旗标子命令作用域计算有效值旗标集, 防止根命令将 update/uninstall 专属旗标误当值旗标穿透 `--` */
+export function scopeValueFlagsForSubcommand(
+  argv: readonly string[],
+  options: {
+    rootFlags: readonly string[];
+    updateFlags: readonly string[];
+    uninstallFlags: readonly string[];
+    leadingBooleanFlags?: readonly string[];
+  },
+): ReadonlySet<string> {
+  const leadBool = new Set(
+    options.leadingBooleanFlags ?? [
+      '--json',
+      '-h',
+      '--help',
+      '-V',
+      '--version',
+    ],
+  );
+  let i = 0;
+  while (i < argv.length) {
+    const tok = argv[i]!;
+    if (leadBool.has(tok)) {
+      i += 1;
+      continue;
+    }
+    if (tok === '--lang') {
+      const next = argv[i + 1];
+      i += next !== undefined && !next.startsWith('-') ? 2 : 1;
+      continue;
+    }
+    if (tok.startsWith('--lang=')) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  const head = argv[i];
+  if (head === 'update') return new Set([...options.updateFlags, '--lang']);
+  if (head === 'uninstall') {
+    return new Set([...options.uninstallFlags, '--lang']);
+  }
+  return new Set([...options.rootFlags, '--lang']);
 }
