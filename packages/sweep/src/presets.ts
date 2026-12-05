@@ -85,10 +85,14 @@ async function isRegularFile(path: string): Promise<boolean> {
   }
 }
 
-/** 判定同级文件中是否存在 Gradle 项目锚点 (`build.gradle*` 或 `settings.gradle*`) */
-function hasGradleSibling(siblingFiles: ReadonlySet<string>): boolean {
+/** 判定同级文件中是否存在 Gradle 项目锚点 (`build.gradle*` 或 `settings.gradle*`, win32 折叠大小写) */
+function hasGradleSibling(
+  siblingFiles: ReadonlySet<string>,
+  caseInsensitive: boolean,
+): boolean {
   for (const file of siblingFiles) {
-    if (file.startsWith('build.gradle') || file.startsWith('settings.gradle')) {
+    const cmp = caseInsensitive ? file.toLowerCase() : file;
+    if (cmp.startsWith('build.gradle') || cmp.startsWith('settings.gradle')) {
       return true;
     }
   }
@@ -191,7 +195,7 @@ export const BUILTIN_PRESETS: readonly PresetSpec[] = Object.freeze([
         );
         if (isHomeBody(resolvedParent, ctx.realHome, style)) return false;
       }
-      return hasGradleSibling(ctx.siblingFiles);
+      return hasGradleSibling(ctx.siblingFiles, style.caseInsensitive);
     },
   },
   {

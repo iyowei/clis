@@ -124,7 +124,7 @@ export function isAnyFilesystemRoot(
   const trimmed = rawRoot.trim();
   if (trimmed === '') return false;
   const isWinShape =
-    /^(?:[A-Za-z]:[/\\]|\\|[\\/]{2}[?.][\\/])/.test(trimmed) ||
+    /^(?:[A-Za-z]:[/\\]|\\|[\\/]{2,}[?.][\\/])/.test(trimmed) ||
     (platform === 'win32' && trimmed.startsWith('//'));
   return isFilesystemRootBody(trimmed, isWinShape ? WIN32_STYLE : POSIX_STYLE);
 }

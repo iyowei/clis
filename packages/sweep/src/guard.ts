@@ -15,6 +15,8 @@ import { SweepError } from './errors.ts';
 import {
   guardCancelMessage,
   hasGitPathSegment,
+  isUnsafeWinAnchorPath,
+  isWinGlobalRootPath,
   isWinUnsafeSegment,
   makeGuardRejection,
   normalizeWinRootPrefix,
@@ -56,8 +58,6 @@ export const WIN32_STYLE: PathStyle = Object.freeze({
   caseInsensitive: true,
 });
 
-const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
-
 /** 当前平台的判定风格 */
 export function nativeStyle(): PathStyle {
   return process.platform === 'win32' ? WIN32_STYLE : POSIX_STYLE;
@@ -73,22 +73,29 @@ export function dedupeKey(realPath: string, style: PathStyle): string {
   return fold(realPath, style);
 }
 
-/** 不变量 ①: 路径末段恰为 node_modules (win32 大小写不敏感) */
+/** 不变量 ①: 路径末段恰为 node_modules (win32 大小写不敏感), 且严禁穿透 `.git`/`.GIT` 祖先段或 Win32 非法段 */
 export function hasNodeModulesLeaf(target: string, style: PathStyle): boolean {
-  return fold(style.ops.basename(target), style) === 'node_modules';
+  const isWin = style.name === 'win32';
+  const leaf = style.ops.basename(target);
+  if (hasGitPathSegment(target, isWin) || (isWin && isWinUnsafeSegment(leaf)))
+    return false;
+  return fold(leaf, style) === 'node_modules';
 }
 
 /** 通用清理安全叶名判定: 拒绝空串、`.`、`..`、`.git` 及其子树、`*`、文件系统根与 Win32 尾点/尾空白/ADS */
 export function hasSafeTargetLeaf(target: string, style: PathStyle): boolean {
-  if (target === '' || target.endsWith('/') || target.endsWith('\\')) {
+  if (
+    target === '' ||
+    target.endsWith('/') ||
+    target.endsWith('\\') ||
+    isFilesystemRootBody(target, style)
+  )
     return false;
-  }
-  if (isFilesystemRootBody(target, style)) return false;
   const isWin = style.name === 'win32';
   const leaf = style.ops.basename(target);
-  if (isWin && isWinUnsafeSegment(leaf)) return false;
-  if (hasGitPathSegment(target, isWin)) return false;
-  return !(leaf === '' || leaf === '.' || leaf === '..' || leaf === '*');
+  if ((isWin && isWinUnsafeSegment(leaf)) || hasGitPathSegment(target, isWin))
+    return false;
+  return leaf !== '' && leaf !== '.' && leaf !== '..' && leaf !== '*';
 }
 
 /**
@@ -122,6 +129,7 @@ export function isFilesystemRootBody(
     return root !== '' && fold(root, style) === fold(norm, style);
   };
   if (style.name !== 'win32') return isRoot(realPath);
+  if (isWinGlobalRootPath(realPath)) return true;
   const folded = normalizeWinRootPrefix(realPath);
   return isRoot(folded) || isRoot(stripWinSegmentNoise(folded));
 }
@@ -170,10 +178,7 @@ export interface AnchorLink {
  *   { path: '/var', symlink: true } → 拒; 改写成 '/private/var/w' 即放行。
  */
 export function firstSymlinkOnAnchor(links: AnchorLink[]): string | null {
-  for (const link of links) {
-    if (link.symlink) return link.path;
-  }
-  return null;
+  return links.find((link) => link.symlink)?.path ?? null;
 }
 
 /**
@@ -186,13 +191,8 @@ export function firstSymlinkOnAnchor(links: AnchorLink[]): string | null {
  *   Input  root = '/Users/x/ws/app' (posix)
  *   Output return ['/Users', '/Users/x', '/Users/x/ws', '/Users/x/ws/app']
  */
-const WIN32_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
-const isUnsafeWinAnchor = (p: string, style: PathStyle): boolean =>
-  style.name === 'win32' &&
-  (WIN32_DRIVE_REL_RE.test(p) || WIN32_DEVICE_PREFIX_RE.test(p));
-
 export function anchorChainPaths(root: string, style: PathStyle): string[] {
-  if (isUnsafeWinAnchor(root, style)) return [root];
+  if (style.name === 'win32' && isUnsafeWinAnchorPath(root)) return [root];
   const splitParts = (tail: string): string[] =>
     style.name === 'win32' ? tail.split(/[\\/]+/) : tail.split(style.ops.sep);
 
@@ -306,7 +306,8 @@ async function collectAnchorLinks(
   root: string,
   style: PathStyle,
 ): Promise<AnchorLink[]> {
-  if (isUnsafeWinAnchor(root, style)) return [{ path: root, symlink: true }];
+  if (style.name === 'win32' && isUnsafeWinAnchorPath(root))
+    return [{ path: root, symlink: true }];
   const paths = anchorChainPaths(root, style);
   const probed = await Promise.all(
     paths.map(async (path): Promise<AnchorLink | null> => {

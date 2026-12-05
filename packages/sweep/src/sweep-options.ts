@@ -174,7 +174,8 @@ export function resolveSweepOptions(
     exclude: Object.freeze(
       mergeNames(options.exclude ?? [...DEFAULT_EXCLUDE], []),
     ),
-    include: Object.freeze(mergeNames(options.include ?? [], [])),
+    // 白名单 include 绝不静默剔除 .git, 防止 include: ['.git'] 清空成 [] 后 fail-open 反转成全盘扫描
+    include: Object.freeze([...new Set(options.include ?? [])]),
     presets: Object.freeze(presets),
     rules: Object.freeze(rules),
     excludeExplicit: options.excludeExplicit ?? false,

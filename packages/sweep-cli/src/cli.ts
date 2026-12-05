@@ -110,11 +110,17 @@ async function sweep(
   home: string,
   locale: Locale,
 ): Promise<number> {
+  const cliExcludesGradle = options.exclude.some(
+    (n) =>
+      (process.platform === 'win32' ? n.toLowerCase() : n).normalize('NFC') ===
+      '.gradle',
+  );
   const sweeper = createSweeper({
     roots: config.roots,
     exclude: mergeNames(config.exclude, options.exclude),
-    include: mergeNames(config.include, options.include),
-    excludeExplicit: excludeExplicit || options.exclude.includes('.gradle'),
+    // 白名单 include 仅去重不剔除 .git, 防止 --include .git 退化为 [] 全盘删除
+    include: [...new Set([...config.include, ...options.include])],
+    excludeExplicit: excludeExplicit || cliExcludesGradle,
     presets: config.presets,
     rules: config.rules,
     home: home === '' ? null : home,

@@ -318,9 +318,10 @@ function walkRoots(roots: readonly string[], ctx: WalkContext): Promise<void> {
           if (stopped()) return;
           if (match !== null) {
             if (candidate.matchedInclude === true) {
+              const incKey = normalizeScanName(candidate.name, style);
               ctx.includeCounts.set(
-                candidate.name,
-                (ctx.includeCounts.get(candidate.name) ?? 0) + 1,
+                incKey,
+                (ctx.includeCounts.get(incKey) ?? 0) + 1,
               );
             }
             await recordMatchedHit(candidate, match);
@@ -329,12 +330,14 @@ function walkRoots(roots: readonly string[], ctx: WalkContext): Promise<void> {
             !shouldPruneUnmatchedDir(
               candidate.name,
               candidate.bypassedExclude === true,
+              style,
             )
           ) {
             if (candidate.matchedInclude === true) {
+              const incKey = normalizeScanName(candidate.name, style);
               ctx.includeCounts.set(
-                candidate.name,
-                (ctx.includeCounts.get(candidate.name) ?? 0) + 1,
+                incKey,
+                (ctx.includeCounts.get(incKey) ?? 0) + 1,
               );
             }
             // 候选目录锚定未通过 (如无 Cargo.toml 的普通 target 目录): 回压栈继续下钻, 防漏扫子项目; .gradle 一律剪枝不下钻

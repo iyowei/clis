@@ -217,32 +217,50 @@ export function stripWinSegmentNoise(rawPath: string): string {
     .join('');
 }
 
-/** 归一 Win32 扩展前缀 (`\\?\UNC\` / `//?/UNC/` -> `\\`; `\\?\C:\` / `//?/C:/` -> `C:\`) 以便精确识别文件系统根 */
+/** Win32 DOS 保留设备名 (含扩展名形态如 aux.txt / nul.log) */
+const WIN32_RESERVED_DEVICE_RE =
+  /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+/** 判定是否为 Win32 内核 GLOBALROOT 设备命名空间根路径 */
+export function isWinGlobalRootPath(rawPath: string): boolean {
+  return /^[\\/]{2,}[?.][\\/]globalroot(?:[\\/]|$)/i.test(rawPath);
+}
+
+/** 归一 Win32 扩展前缀 (`\\?\UNC\` / `//?/UNC/` -> `\\`; `\\?\C:\` / `///?/C:/` / `\\?\C:` -> `C:\`) 以便精确识别文件系统根 */
 export function normalizeWinRootPrefix(rawPath: string): string {
-  if (/^[\\/]{2}[?.][\\/]unc[\\/]/i.test(rawPath)) {
-    return `\\\\${rawPath.slice(8)}`;
-  }
-  if (/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/i.test(rawPath)) {
-    return rawPath.slice(4);
+  const uncMatch = /^[\\/]{2,}[?.][\\/]unc[\\/](.*)$/i.exec(rawPath);
+  if (uncMatch !== null) return `\\\\${uncMatch[1] ?? ''}`;
+  const driveMatch = /^[\\/]{2,}[?.][\\/]([A-Za-z]:)([\\/].*)?$/i.exec(rawPath);
+  if (driveMatch !== null) {
+    return `${driveMatch[1]!}${driveMatch[2] || '\\'}`;
   }
   return rawPath;
 }
 
-/** 判定单个 Win32 非根路径段是否含 NTFS 尾随点/空白、备用数据流冒号或折叠后退化为空/`.`/`..` */
+/** 判定单个 Win32 非根路径段是否含 NTFS 尾随点/空白、备用数据流冒号、DOS 保留设备名或折叠后退化为空/`.`/`..` */
 export function isWinUnsafeSegment(segment: string): boolean {
   if (/[.\s]+$/.test(segment) || segment.includes(':')) return true;
   const cleaned = stripWinSegmentNoise(segment);
-  return cleaned === '' || cleaned === '.' || cleaned === '..';
+  return (
+    cleaned === '' ||
+    cleaned === '.' ||
+    cleaned === '..' ||
+    WIN32_RESERVED_DEVICE_RE.test(cleaned)
+  );
 }
 
 /** 判定路径是否包含 `.git` (任意大小写) 段, 防止删除 `.git` 本体或其内部子目录 */
 export function hasGitPathSegment(target: string, isWin: boolean): boolean {
-  const segs = isWin ? target.split(/[\\/]+/) : target.split('/');
-  return segs.some((seg) => {
-    if (seg === '') return false;
-    const norm = isWin ? stripWinSegmentNoise(seg) : seg;
-    return norm.toLowerCase() === '.git';
-  });
+  return (isWin ? target.split(/[\\/]+/) : target.split('/')).some(
+    (seg) =>
+      seg !== '' &&
+      (isWin ? stripWinSegmentNoise(seg) : seg).toLowerCase() === '.git',
+  );
+}
+
+/** 判定 Win32 锚链路径是否属于不安全形态 (盘符相对路径或设备前缀) */
+export function isUnsafeWinAnchorPath(p: string): boolean {
+  return /^[A-Za-z]:(?![/\\])/.test(p) || /^[\\/]{2,}[?.][\\/]/.test(p);
 }
 
 /** 读取环境变量 (Win32 大小写无关匹配) */
