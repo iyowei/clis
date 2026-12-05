@@ -150,14 +150,22 @@ export function canWriteDirectly(
     probeDir,
     `.write-probe-${String(process.pid)}-${randomBytes(6).toString('hex')}`,
   );
+  let created = false;
   try {
     writeFileSync(probe, '', { flag: 'wx', mode: 0o600 });
+    created = true;
     renameSync(probe, probe);
     return true;
   } catch {
     return false;
   } finally {
-    rmSync(probe, { force: true });
+    if (created) {
+      try {
+        rmSync(probe, { force: true });
+      } catch {
+        // 忽略探针清理权限错, 严禁覆盖 return false 阻断 sudo fan-helper 提权回退
+      }
+    }
   }
 }
 
