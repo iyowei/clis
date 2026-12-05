@@ -42,6 +42,10 @@ function isStreamEndedOrDestroyed(
   return s.readableEnded === true || s.destroyed === true || closed;
 }
 
+/** 记录已挂载无副作用异常吸收器的已销毁流, 保证每条销毁流终身最多挂 1 个监听器防泄漏与二次 error 崩进程 */
+const ABSORBED_DESTROYED_STREAMS = new WeakSet<NodeJS.ReadableStream>();
+const SILENT_ERROR_SINK = (): void => {};
+
 /** 创建跨 CLI 复用的受控 `readline` 行读取会话 */
 export function createReadlineSession(
   options: ReadlineSessionOptions = {},
@@ -55,7 +59,6 @@ export function createReadlineSession(
   let pending: ((line: string | null) => void) | null = null;
   let processSigintAttached = false;
   let inputCloseAttached = false;
-  let errorAbsorberAttached = false;
 
   const detachProcessSigint = (): void => {
     if (!processSigintAttached) return;
@@ -64,14 +67,12 @@ export function createReadlineSession(
   };
 
   const absorbDanglingError = (): void => {
-    if (errorAbsorberAttached) return;
     const state = input as { destroyed?: boolean; errored?: unknown };
     if (state.destroyed !== true && state.errored == null) return;
-    errorAbsorberAttached = true;
-    // 流已进入销毁/错误终态: 挂载单次兜底监听器吸收同步或异步 _destroy (如 fs.createReadStream 线程池关闭) 稍后发射的 'error'
-    input.once('error', () => {
-      errorAbsorberAttached = false;
-    });
+    if (ABSORBED_DESTROYED_STREAMS.has(input)) return;
+    ABSORBED_DESTROYED_STREAMS.add(input);
+    // 流已进入销毁/错误终态: 仅挂载单次常驻零闭包吸收器 (随流自动 GC), 覆盖同步/异步 _destroy 及重复 error
+    input.on('error', SILENT_ERROR_SINK);
   };
 
   const detachInputListeners = (): void => {

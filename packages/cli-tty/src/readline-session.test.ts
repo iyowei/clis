@@ -256,6 +256,21 @@ describe('@iyowei/cli-tty readline-session (R16-B06 异步销毁防崩)', () => 
 
       await new Promise((r) => setTimeout(r, 60));
       expect(uncaught).toEqual([]);
+
+      // R17-NB01: 同一已销毁流重复建 12 个 session 仅挂 1 个常驻监听器 (零 MaxListenersExceeded) 且吸收二次 error
+      const reusedDead = new PassThrough();
+      reusedDead.destroy(new Error('first-err'));
+      for (let i = 0; i < 12; i += 1) {
+        const s = createReadlineSession({
+          input: reusedDead,
+          output: new PassThrough(),
+        });
+        expect(await s.ask('Dead: ')).toBeNull();
+        s.close();
+      }
+      expect(reusedDead.listenerCount('error')).toBe(1);
+      reusedDead.emit('error', new Error('second-late-err'));
+      expect(uncaught).toEqual([]);
     } finally {
       process.off('uncaughtException', onUncaught);
       rmSync(tmp, { recursive: true, force: true });

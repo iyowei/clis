@@ -174,7 +174,14 @@ export function createTtySpinner(options: TtySpinnerOptions): TtySpinner {
         }
         return;
       }
-      if (active) return;
+      if (active) {
+        if (suspended) {
+          suspended = false;
+          renderFrame();
+          startTimer();
+        }
+        return;
+      }
       active = true;
       suspended = false;
       startedAt = now();

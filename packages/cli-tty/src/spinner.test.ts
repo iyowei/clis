@@ -178,5 +178,30 @@ describe('createTtySpinner 控制器', () => {
     expect(created).toBe(2);
     sp.stop();
     expect(cleared).toBe(2);
+
+    // R17-NB02: resolveText 动态文案模式下 suspend() 后调用无参 start() 同样恢复渲染与定时器
+    const dynChunks: string[] = [];
+    let dynCreated = 0;
+    const dyn = createTtySpinner({
+      enabled: true,
+      color: false,
+      write: (c) => dynChunks.push(c),
+      columns: () => 80,
+      now: () => 0,
+      setTimer: () => {
+        dynCreated += 1;
+        return {};
+      },
+      clearTimer: () => {},
+      resolveText: () => ({ action: 'Scanning', detail: '1 root' }),
+    });
+    dyn.start();
+    expect(dynCreated).toBe(1);
+    dyn.suspend();
+    const beforeResume = dynChunks.length;
+    dyn.start();
+    expect(dynCreated).toBe(2);
+    expect(dynChunks.length).toBeGreaterThan(beforeResume);
+    dyn.stop();
   });
 });
