@@ -125,4 +125,43 @@ describe('@iyowei/cli-tty readline-session', () => {
     expect(await s2.ask('Sync? ')).toBeNull();
     s2.close();
   });
+
+  test('R14-B01: ask() 挂起期 input.destroy(err) / emit(error) 不触发 Unhandled error 崩溃, 写 prompt 同步断流不挂死', async () => {
+    const errIn = new PassThrough();
+    const s1 = createReadlineSession({
+      input: errIn,
+      output: new PassThrough(),
+    });
+    const p1 = s1.ask('ErrDestroy? ');
+    errIn.destroy(new Error('simulated-eio'));
+    expect(await p1).toBeNull();
+    expect(await s1.ask('AfterErrDestroy? ')).toBeNull();
+    s1.close();
+
+    const emitIn = new PassThrough();
+    const s2 = createReadlineSession({
+      input: emitIn,
+      output: new PassThrough(),
+    });
+    const p2 = s2.ask('EmitErr? ');
+    emitIn.emit('error', new Error('direct-stream-error'));
+    expect(await p2).toBeNull();
+    s2.close();
+
+    // 模拟 output.write(prompt) 期间同步触发 input.destroy() (覆盖 prompt() 后置状态复检)
+    const promptIn = new PassThrough();
+    const killerOut = new PassThrough();
+    const origWrite = killerOut.write.bind(killerOut);
+    let killed = false;
+    killerOut.write = ((chunk: unknown, ...rest: unknown[]) => {
+      if (!killed) {
+        killed = true;
+        promptIn.destroy(new Error('broken-pipe-during-prompt'));
+      }
+      return (origWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof killerOut.write;
+    const s3 = createReadlineSession({ input: promptIn, output: killerOut });
+    expect(await s3.ask('SyncPromptKill? ')).toBeNull();
+    s3.close();
+  });
 });

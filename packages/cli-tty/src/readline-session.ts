@@ -60,6 +60,8 @@ export function createReadlineSession(
     input.off('error', onStreamClosed);
   };
 
+  const noopError = (): void => {};
+
   const finishPendingAsNull = (writeNewline: boolean): void => {
     if (pending === null) return;
     if (writeNewline && !aborted && isTtyWritable(output)) output.write('\n');
@@ -69,6 +71,14 @@ export function createReadlineSession(
     resolve(null);
   };
 
+  const closeInterfaceSafe = (current: Interface): void => {
+    current.off('SIGINT', onSigint);
+    // 保留空 error 兜底防止同轮 EventEmitter 快照中 readline.onerror 二次转发触发 Unhandled 'error'
+    current.on('error', noopError);
+    current.off('error', onStreamClosed);
+    current.close();
+  };
+
   const onStreamClosed = (): void => {
     ended = true;
     detachProcessSigint();
@@ -76,9 +86,7 @@ export function createReadlineSession(
     if (rl !== null) {
       const current = rl;
       rl = null;
-      current.off('SIGINT', onSigint);
-      current.off('error', onStreamClosed);
-      current.close();
+      closeInterfaceSafe(current);
     }
     finishPendingAsNull(true);
   };
@@ -94,18 +102,17 @@ export function createReadlineSession(
     detachInputListeners();
     buffered.length = 0;
     if (isTtyWritable(output)) output.write('\n');
-    rl?.close();
+    if (rl !== null) {
+      const current = rl;
+      rl = null;
+      closeInterfaceSafe(current);
+    }
     finishPendingAsNull(false);
   };
 
   function ensure(): Interface {
     if (rl !== null) return rl;
 
-    if (!inputCloseAttached) {
-      inputCloseAttached = true;
-      input.once('close', onStreamClosed);
-      input.once('error', onStreamClosed);
-    }
     const created = createInterface({ input, output });
     created.on('line', (line) => {
       if (pending === null) {
@@ -120,6 +127,12 @@ export function createReadlineSession(
     created.on('close', onStreamClosed);
     created.on('error', onStreamClosed);
     created.on('SIGINT', onSigint);
+    // 必须在 createInterface 之后注册 input 监听, 确保 readline.onerror 先经 created.on('error') 安全吸收
+    if (!inputCloseAttached) {
+      inputCloseAttached = true;
+      input.once('close', onStreamClosed);
+      input.once('error', onStreamClosed);
+    }
     // node:readline 仅在 output.isTTY 且读到原始 0x03 时发 rl 'SIGINT', 同步挂接 process SIGINT 以覆盖外部 kill -INT 与管道 stdout Ctrl+C
     if (input === process.stdin && !processSigintAttached) {
       processSigintAttached = true;
@@ -184,6 +197,10 @@ export function createReadlineSession(
         output.write('\n');
         return Promise.resolve(ready);
       }
+      // 若 prompt() 期间同步触发关流或中断, 绝不挂起永不结算的 Promise
+      if (aborted || ended || rl === null) {
+        return Promise.resolve(null);
+      }
 
       setStreamRef(input, true);
       return new Promise((resolve) => {
@@ -198,9 +215,7 @@ export function createReadlineSession(
       if (rl !== null) {
         const current = rl;
         rl = null;
-        current.off('SIGINT', onSigint);
-        current.off('error', onStreamClosed);
-        current.close();
+        closeInterfaceSafe(current);
       }
       finishPendingAsNull(false);
       setStreamRef(input, false);
