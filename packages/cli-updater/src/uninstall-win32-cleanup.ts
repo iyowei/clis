@@ -126,7 +126,7 @@ const WIN32_DELAYED_CLEANUP_ENCODED = Buffer.from(
 const WIN32_RESERVED_DATA_ROOT_RE =
   /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users(?:\/[^/]+)?$)/;
 const WIN32_RESERVED_BIN_DIR_RE =
-  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$))/;
+  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users$)/;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 const WIN32_EXTENDED_OR_UNC_RE = /^(?:\\\\[?.]\\|\\\\|\/\/)/;
 
@@ -209,7 +209,7 @@ export function isSafeScheduledBinPath(binPath: string): boolean {
   const slash = norm.lastIndexOf('/');
   const parentDir = slash <= 0 ? norm : norm.slice(0, slash);
   if (
-    WIN32_RESERVED_DATA_ROOT_RE.test(norm) ||
+    WIN32_RESERVED_BIN_DIR_RE.test(norm) ||
     WIN32_RESERVED_BIN_DIR_RE.test(parentDir)
   ) {
     return false;
@@ -218,7 +218,7 @@ export function isSafeScheduledBinPath(binPath: string): boolean {
   const canonSlash = canon.lastIndexOf('/');
   const canonParent = canonSlash <= 0 ? canon : canon.slice(0, canonSlash);
   if (
-    WIN32_RESERVED_DATA_ROOT_RE.test(canon) ||
+    WIN32_RESERVED_BIN_DIR_RE.test(canon) ||
     WIN32_RESERVED_BIN_DIR_RE.test(canonParent)
   ) {
     return false;

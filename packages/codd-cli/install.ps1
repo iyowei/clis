@@ -104,6 +104,7 @@ try {
           $nextUri = New-Object System.Uri(([System.Uri]$currentUri), $loc)
           if ($nextUri.Scheme -notin @('http', 'https')) { throw "Refused redirect to unsupported protocol: $($nextUri.Scheme)" }
           if ($requireHttps -and $nextUri.Scheme -ne 'https') { throw "Refused HTTPS-to-$($nextUri.Scheme) downgrade redirect ($currentUri -> $($nextUri.AbsoluteUri))" }
+          if ($nextUri.Scheme -eq 'https') { $requireHttps = $true }
           $currentUri = $nextUri.AbsoluteUri
           continue
         }

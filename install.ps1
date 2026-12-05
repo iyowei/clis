@@ -544,6 +544,7 @@ function Invoke-SafeHttpRequest {
         if ($requireHttps -and $nextUri.Scheme -ne 'https') {
           throw "Refused HTTPS-to-$($nextUri.Scheme) downgrade redirect ($currentUri -> $($nextUri.AbsoluteUri))"
         }
+        if ($nextUri.Scheme -eq 'https') { $requireHttps = $true }
         $currentUri = $nextUri.AbsoluteUri
         continue
       }
@@ -1235,7 +1236,7 @@ function Invoke-ClisInstall {
     $pattern = if ($IsDataRoot) {
       '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users(?:/[^/]+)?$|/[^/]*~\d+(?:/|$)))'
     } else {
-      '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/[^/]*~\d+(?:/|$)))'
+      '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users$|/[^/]*~\d+(?:/|$)))'
     }
     if ($norm -match $pattern) {
       Fail-Install "拒绝在系统保留目录、短名根或 UNC 路径执行卸载清理: $DirPath"

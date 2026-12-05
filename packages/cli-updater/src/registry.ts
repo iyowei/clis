@@ -269,7 +269,7 @@ export async function fetchWithoutHttpsDowngrade(
   const fetchFn = init.fetchFn ?? fetch;
   const parsedInit = new URL(initialUrl);
   const initialOrigin = parsedInit.origin;
-  const requireHttps = parsedInit.protocol === 'https:';
+  let requireHttps = parsedInit.protocol === 'https:';
   let currentUrl = initialUrl;
 
   for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop += 1) {
@@ -329,6 +329,7 @@ export async function fetchWithoutHttpsDowngrade(
         `Refused HTTPS downgrade redirect (${currentUrl} -> ${nextUrl.href})`,
       );
     }
+    if (nextUrl.protocol === 'https:') requireHttps = true;
     currentUrl = nextUrl.href;
   }
   throw new Error(`Too many redirects (${MAX_SAFE_REDIRECTS})`);

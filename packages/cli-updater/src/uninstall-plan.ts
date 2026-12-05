@@ -21,7 +21,7 @@ import {
   normalizeSlashes,
 } from './detect.ts';
 import {
-  defaultIsFile,
+  defaultIsExecutable,
   isLocalNodeModulesBinDir,
   isYarnBerryVersion,
   parseAbsolutePathDirs,
@@ -29,6 +29,7 @@ import {
   resolvePmInvocation,
 } from './exec-core.ts';
 import { type CommandSpec, type UpgradePlanOutcome } from './executor.ts';
+import { isSafeHomebrewPrefix } from './homebrew-origin.ts';
 import { isValidPackageName } from './semver.ts';
 import {
   assertPathsNoSymlinkAncestors,
@@ -197,7 +198,7 @@ export function buildPmUninstallPlan(input: {
   }
   const platform = input.platform ?? process.platform;
   const env = input.env ?? process.env;
-  const isFile = input.isFile ?? defaultIsFile;
+  const isFile = input.isFile ?? defaultIsExecutable;
   const displayCommand = formatPmUninstallCommand(input.pm, input.packageName);
 
   if (input.pm === 'yarn' && isYarnBerryVersion(input.yarnVersion ?? null)) {
@@ -269,11 +270,14 @@ export function buildHomebrewUninstallPlan(input: {
 
   const platform = input.platform ?? process.platform;
   const env = input.env ?? process.env;
-  const isFile = input.isFile ?? defaultIsFile;
+  const isFile = input.isFile ?? defaultIsExecutable;
   const displayCommand = `brew uninstall ${formulaRef}`;
 
-  const prefixBrew = joinForPath(prefix, 'bin', 'brew');
-  let brewCommand: string | null = isFile(prefixBrew) ? prefixBrew : null;
+  const prefixBrew = isSafeHomebrewPrefix(prefix)
+    ? joinForPath(prefix, 'bin', 'brew')
+    : '';
+  let brewCommand: string | null =
+    prefixBrew !== '' && isFile(prefixBrew) ? prefixBrew : null;
   if (brewCommand === null) {
     const found = resolveExecutableInPath('brew', platform, env, isFile);
     brewCommand = found !== null ? found.path : null;
@@ -383,7 +387,7 @@ export function findRemainingBinsInPath(input: {
 }): string[] {
   const platform = input.platform ?? process.platform;
   const env = input.env ?? process.env;
-  const isFile = input.isFile ?? defaultIsFile;
+  const isFile = input.isFile ?? defaultIsExecutable;
   const dirs = parseAbsolutePathDirs(env, platform);
   const candidates =
     platform === 'win32'

@@ -2,7 +2,7 @@
  * 绝对 PATH 可执行文件解析、包管理器安全调用构造与隔离临时目录原语 (零循环底层原语)。
  */
 import { type SpawnSyncReturns } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 
@@ -42,6 +42,17 @@ const WIN32_BATCH_EXTS = ['.cmd', '.bat'] as const;
 export function defaultIsFile(path: string): boolean {
   try {
     return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 默认可执行文件探针 (POSIX 额外校验 X_OK, 防止命中同名不可执行文件) */
+export function defaultIsExecutable(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (process.platform !== 'win32') accessSync(path, constants.X_OK);
+    return true;
   } catch {
     return false;
   }

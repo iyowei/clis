@@ -8,6 +8,8 @@ import {
   detectInstallOriginFromPath,
   parseHomebrewReceiptTap,
 } from './detect.ts';
+import { buildHomebrewUpgradePlan } from './homebrew-flow.ts';
+import { buildHomebrewUninstallPlan } from './uninstall-plan.ts';
 
 const tapReceipt = JSON.stringify({
   homebrew_version: '4.4.0',
@@ -195,5 +197,77 @@ describe('detectInstallOriginFromPath Homebrew 路径矩阵与边界防误伤', 
       readText: () => null,
     });
     expect(crossToolEnv.kind).not.toBe('homebrew');
+  });
+});
+
+describe('R13-B02: HOMEBREW_PREFIX / HOMEBREW_CELLAR 投毒防线', () => {
+  const noFiles = (): boolean => false;
+
+  test('阻断 HOMEBREW_PREFIX / HOMEBREW_CELLAR 投毒覆写 prefix 或劫持 bun -g / npm -g 来源', () => {
+    // 1. 标准 Homebrew 路径恒优先于 env, 且 prefix 严格派生自真实 Cellar 而非解耦的 HOMEBREW_PREFIX
+    const poisonedStd = detectInstallOriginFromPath({
+      packageRoot: '/opt/homebrew/Cellar/fan/1.13.1/libexec',
+      env: {
+        HOMEBREW_CELLAR: '/opt/homebrew/Cellar',
+        HOMEBREW_PREFIX: '/tmp/attacker',
+      },
+      pathExists: noFiles,
+      readText: () => null,
+    });
+    expect(poisonedStd.kind).toBe('homebrew');
+    if (poisonedStd.kind === 'homebrew') {
+      expect(poisonedStd.prefix).toBe('/opt/homebrew');
+    }
+
+    const poisonedDot = detectInstallOriginFromPath({
+      packageRoot: '/opt/homebrew/Cellar/fan/1.13.1/libexec',
+      env: {
+        HOMEBREW_CELLAR: '/opt/homebrew/Cellar',
+        HOMEBREW_PREFIX: '.',
+      },
+      pathExists: noFiles,
+      readText: () => null,
+    });
+    expect(poisonedDot.kind).toBe('homebrew');
+    if (poisonedDot.kind === 'homebrew') {
+      expect(poisonedDot.prefix).toBe('/opt/homebrew');
+    }
+
+    // 2. 非 /Cellar 后缀的 HOMEBREW_CELLAR 绝不可劫持 bun -g / npm -g
+    const hijackedBun = detectInstallOriginFromPath({
+      packageRoot:
+        '/Users/alice/.bun/install/global/node_modules/@iyowei/codd-cli',
+      env: {
+        HOMEBREW_CELLAR: '/Users/alice/.bun/install/global',
+        HOMEBREW_PREFIX: '/tmp/attacker',
+      },
+      pathExists: noFiles,
+      readText: () => null,
+    });
+    expect(hijackedBun.kind).not.toBe('homebrew');
+
+    // 3. 非法相对 prefix 不可直接拼出相对命令 "bin/brew"
+    const badOrigin = {
+      kind: 'homebrew' as const,
+      formula: 'fan',
+      formulaRef: 'fan',
+      kegDir: '/opt/homebrew/Cellar/fan/1.0.0',
+      prefix: '.',
+      reason: 'test',
+      packageRoot: '/opt/homebrew/Cellar/fan/1.0.0/libexec',
+    };
+    const upPlan = buildHomebrewUpgradePlan({
+      origin: badOrigin,
+      reinstall: false,
+      env: { PATH: '' },
+      isFile: () => true,
+    });
+    expect(upPlan.ok).toBe(false);
+    const unPlan = buildHomebrewUninstallPlan({
+      origin: { ...badOrigin, prefix: '../evil' },
+      env: { PATH: '' },
+      isFile: () => true,
+    });
+    expect(unPlan.ok).toBe(false);
   });
 });

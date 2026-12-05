@@ -13,7 +13,7 @@ const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 const WIN32_RESERVED_DATA_ROOT_RE =
   /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users(?:\/[^/]+)?$|\/[^/]*~\d+(?:\/|$))/;
 const WIN32_RESERVED_BIN_DIR_RE =
-  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/[^/]*~\d+(?:\/|$))/;
+  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users$|\/[^/]*~\d+(?:\/|$))/;
 const POSIX_RESERVED_DATA_ROOTS = new Set([
   '/',
   '/usr',
@@ -221,11 +221,19 @@ function resolveRealBestEffortPath(
 
     const exact = resolveRealExact(cur);
     if (exact !== null) {
+      if (tail.length === 0) return exact;
       const exactWin = isWinFlavor(exact);
       const exactOps = exactWin ? win32 : posix;
-      return tail.length > 0
-        ? exactOps.normalize(exactOps.join(exact, ...tail))
-        : exact;
+      const joined = exactOps.normalize(exactOps.join(exact, ...tail));
+      // tail 含 `..` 时折叠结果可能跨出 exact 进入另一条含软链的分支 (如 macOS `/nonexistent/../tmp/...`), 须重入循环彻底解完新分支软链
+      if (tail.includes('..')) {
+        hops += 1;
+        if (hops > 40) return null;
+        cur = joined;
+        tail.length = 0;
+        continue;
+      }
+      return joined;
     }
 
     const linkTarget = tryReadDanglingLink(cur);

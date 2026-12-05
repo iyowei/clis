@@ -405,8 +405,11 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
       },
     );
     expect(originViaEnv.kind).toBe('global');
+  });
+});
 
-    // R12-B07 & NB-4: 外部悬空软链 $HOME、未折叠 .. 尾段与用户目录下 .cmd 放行
+describe('R12-B07 / R13-B03 / NB-2: 悬空软链、跨分支 .. 与 Win32 binDir 统一守卫', () => {
+  test('外部悬空软链、跨分支 /nonexistent/.. 与 C:\\Users\\sweep.cmd 均被安全拦截', () => {
     const r12Tmp = mkdtempSync(join(tmpdir(), 'cli-updater-r12-'));
     try {
       const cfgDir = join(r12Tmp, 'codd');
@@ -420,10 +423,17 @@ describe('R6-B03 / R6-B04: UNKNOWN_ORIGIN 零中文泄漏与 Win32 家目录 fai
         const dangling = join(ext, 'home-link');
         symlinkSync('../codd/ghost-user', dangling);
         expect(isRealPathHomeOrDirectChild(cfgDir, dangling)).toBe(true);
+        const branchLink = join(ext, 'branch-link');
+        symlinkSync(cfgDir, branchLink);
+        expect(
+          isRealPathHomeOrDirectChild(cfgDir, `/nonexistent/..${branchLink}`),
+        ).toBe(true);
       }
     } finally {
       rmSync(r12Tmp, { recursive: true, force: true });
     }
     expect(isSafeScheduledBinPath('C:\\Users\\alice\\sweep.cmd')).toBe(true);
+    expect(isSafeScheduledBinPath('C:\\Users\\sweep.cmd')).toBe(false);
+    expect(isSafeStandaloneBinDir('C:\\Users\\sweep.cmd')).toBe(false);
   });
 });

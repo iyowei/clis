@@ -20,12 +20,13 @@ import {
   executeUpgradePlanAsync,
 } from './exec-async.ts';
 import {
-  defaultIsFile,
+  defaultIsExecutable,
   isLocalNodeModulesBinDir,
   parseAbsolutePathDirs,
   resolveExecutableInPath,
 } from './exec-core.ts';
 import { type CommandSpec, type UpgradePlanOutcome } from './executor.ts';
+import { isSafeHomebrewPrefix } from './homebrew-origin.ts';
 import { compareSemver } from './semver.ts';
 import { type UpdateSpinner } from './spinner.ts';
 import {
@@ -107,14 +108,17 @@ export function buildHomebrewUpgradePlan(input: {
 
   const platform = input.platform ?? process.platform;
   const env = input.env ?? process.env;
-  const isFile = input.isFile ?? defaultIsFile;
+  const isFile = input.isFile ?? defaultIsExecutable;
   const displayCommand = formatHomebrewUpgradeCommand(
     formulaRef,
     input.reinstall,
   );
 
-  const prefixBrew = joinForPath(prefix, 'bin', 'brew');
-  let brewCommand: string | null = isFile(prefixBrew) ? prefixBrew : null;
+  const prefixBrew = isSafeHomebrewPrefix(prefix)
+    ? joinForPath(prefix, 'bin', 'brew')
+    : '';
+  let brewCommand: string | null =
+    prefixBrew !== '' && isFile(prefixBrew) ? prefixBrew : null;
   if (brewCommand === null) {
     const found = resolveExecutableInPath('brew', platform, env, isFile);
     brewCommand = found !== null ? found.path : null;
@@ -309,7 +313,7 @@ export async function performHomebrewUpgrade(
   } = ctx;
   const platform = deps.platform ?? process.platform;
   const env = deps.env ?? process.env;
-  const isFile = deps.isFile ?? defaultIsFile;
+  const isFile = deps.isFile ?? defaultIsExecutable;
   const readText = deps.readText ?? defaultReadText;
   const realpathFn = deps.realpath ?? safeRealpath;
   const reinstall = opts.force && !hasUpdate && targetVersion !== 'latest';

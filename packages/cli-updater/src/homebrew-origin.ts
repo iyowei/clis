@@ -42,6 +42,18 @@ function normalizePosix(raw: string): string {
   return raw.replaceAll('\\', '/').replace(/\/+$/, '');
 }
 
+/** 校验 Homebrew 前缀/Cellar 路径为不含控制字符、点段与 node_modules 的规范 POSIX 绝对路径 */
+export function isSafeHomebrewPrefix(raw: string): boolean {
+  const norm = normalizePosix(raw.trim());
+  if (norm === '' || !norm.startsWith('/') || CONTROL_CHAR_RE.test(norm)) {
+    return false;
+  }
+  const segs = norm.split('/');
+  if (segs.includes('.') || segs.includes('..')) return false;
+  if (/(?:^|\/)node_modules(?:\/|$)/i.test(norm)) return false;
+  return true;
+}
+
 function isSafeFormulaName(name: string): boolean {
   return (
     name !== '' &&
@@ -105,8 +117,14 @@ interface CellarMatch {
 function matchUnderCellar(
   normalizedPath: string,
   cellarDir: string,
-  prefix: string,
+  requireLibexecForNodeModules = false,
 ): CellarMatch | null {
+  if (
+    CONTROL_CHAR_RE.test(normalizedPath) ||
+    normalizedPath.split('/').includes('..')
+  ) {
+    return null;
+  }
   const normCellar = normalizePosix(cellarDir);
   if (normCellar === '' || !normCellar.startsWith('/')) return null;
   const lowerPath = normalizedPath.toLowerCase();
@@ -126,58 +144,67 @@ function matchUnderCellar(
   }
 
   const actualCellar = normalizedPath.slice(0, normCellar.length);
-  const normPrefix = normalizePosix(prefix);
+  const kegDir = `${actualCellar}/${formula}/${version}`;
+  if (requireLibexecForNodeModules && lowerPath.includes('/node_modules/')) {
+    const lowerKeg = kegDir.toLowerCase();
+    if (!lowerPath.startsWith(`${lowerKeg}/libexec/lib/node_modules/`)) {
+      return null;
+    }
+  }
+  // prefix 严格由实际命中的磁盘 Cellar 派生, 绝不采信与 Cellar 解耦的外部 HOMEBREW_PREFIX
+  const derivedPrefix = posix.dirname(actualCellar);
+  if (!isSafeHomebrewPrefix(derivedPrefix)) return null;
   return {
-    prefix: normPrefix !== '' ? normPrefix : posix.dirname(actualCellar),
+    prefix: derivedPrefix,
     cellarDir: actualCellar,
     formula,
-    kegDir: `${actualCellar}/${formula}/${version}`,
+    kegDir,
   };
 }
 
 function collectConfiguredCellars(
   env: NodeJS.ProcessEnv,
   realpath: (path: string) => string,
-): Array<{ cellarDir: string; prefix: string }> {
-  const out: Array<{ cellarDir: string; prefix: string }> = [];
+): string[] {
+  const out: string[] = [];
   const seen = new Set<string>();
-  const add = (cellarDir: string, prefix: string): void => {
+  const add = (cellarDir: string): void => {
     const normCellar = normalizePosix(cellarDir);
-    if (normCellar === '' || !normCellar.startsWith('/')) return;
+    if (!isSafeHomebrewPrefix(normCellar) || !normCellar.endsWith('/Cellar')) {
+      return;
+    }
     const key = normCellar.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ cellarDir: normCellar, prefix: normalizePosix(prefix) });
+    out.push(normCellar);
   };
 
-  const envPrefix = env.HOMEBREW_PREFIX?.trim();
   const envCellar = env.HOMEBREW_CELLAR?.trim();
   if (envCellar !== undefined && envCellar !== '') {
-    const derivedPrefix =
-      envPrefix !== undefined && envPrefix !== ''
-        ? envPrefix
-        : posix.dirname(normalizePosix(envCellar));
-    add(envCellar, derivedPrefix);
-    const resolved = realpath(envCellar);
-    if (normalizePosix(resolved) !== normalizePosix(envCellar)) {
-      add(resolved, posix.dirname(normalizePosix(resolved)));
+    add(envCellar);
+    const resolved = normalizePosix(realpath(envCellar));
+    if (resolved !== normalizePosix(envCellar)) {
+      add(resolved);
     }
   }
+  const envPrefix = env.HOMEBREW_PREFIX?.trim();
   if (envPrefix !== undefined && envPrefix !== '') {
     const normPref = normalizePosix(envPrefix);
-    add(`${normPref}/Cellar`, normPref);
-    const resolvedPref = normalizePosix(realpath(envPrefix));
-    if (resolvedPref !== normPref) {
-      add(`${resolvedPref}/Cellar`, resolvedPref);
+    if (isSafeHomebrewPrefix(normPref)) {
+      add(`${normPref}/Cellar`);
+      const resolvedPref = normalizePosix(realpath(envPrefix));
+      if (resolvedPref !== normPref && isSafeHomebrewPrefix(resolvedPref)) {
+        add(`${resolvedPref}/Cellar`);
+      }
     }
   }
   return out;
 }
 
-const STANDARD_HOMEBREW_CELLARS: readonly (readonly [string, string])[] = [
-  ['/opt/homebrew/Cellar', '/opt/homebrew'],
-  ['/usr/local/Cellar', '/usr/local'],
-  ['/home/linuxbrew/.linuxbrew/Cellar', '/home/linuxbrew/.linuxbrew'],
+const STANDARD_HOMEBREW_CELLARS: readonly string[] = [
+  '/opt/homebrew/Cellar',
+  '/usr/local/Cellar',
+  '/home/linuxbrew/.linuxbrew/Cellar',
 ];
 
 function extractHomebrewCellarLocation(
@@ -188,13 +215,9 @@ function extractHomebrewCellarLocation(
   const normalized = normalizePosix(candidate);
   if (!normalized.startsWith('/')) return null;
 
-  for (const { cellarDir, prefix } of collectConfiguredCellars(env, realpath)) {
-    const hit = matchUnderCellar(normalized, cellarDir, prefix);
-    if (hit !== null) return hit;
-  }
-
-  for (const [cellarDir, prefix] of STANDARD_HOMEBREW_CELLARS) {
-    const hit = matchUnderCellar(normalized, cellarDir, prefix);
+  // 标准系统 Cellar 与 ~/.linuxbrew/Cellar 恒优先于环境变量, 防止 HOMEBREW_PREFIX 投毒劫持标准 Homebrew 安装
+  for (const cellarDir of STANDARD_HOMEBREW_CELLARS) {
+    const hit = matchUnderCellar(normalized, cellarDir, true);
     if (hit !== null) return hit;
   }
 
@@ -204,8 +227,12 @@ function extractHomebrewCellarLocation(
   const lbIdx = lower.indexOf(linuxbrewMarker);
   if (lbIdx > 0) {
     const prefix = normalized.slice(0, lbIdx + '/.linuxbrew'.length);
-    const cellarDir = `${prefix}/Cellar`;
-    const hit = matchUnderCellar(normalized, cellarDir, prefix);
+    const hit = matchUnderCellar(normalized, `${prefix}/Cellar`, true);
+    if (hit !== null) return hit;
+  }
+
+  for (const cellarDir of collectConfiguredCellars(env, realpath)) {
+    const hit = matchUnderCellar(normalized, cellarDir, true);
     if (hit !== null) return hit;
   }
 
