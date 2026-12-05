@@ -14,7 +14,7 @@ import { isValidPackageName } from './semver.ts';
 import {
   assertSafeStandaloneCleanupOrigin,
   isValidStandalonePathLayout,
-  normalizeCanonicalPath,
+  normalizeComparablePath,
 } from './standalone-safety.ts';
 
 export { assertSafeStandaloneCleanupOrigin };
@@ -147,19 +147,17 @@ export function resolveStandaloneOrigin(
   if (marker === null) return null;
 
   const realpathFn = options?.realpath;
-  const markerForms = new Set<string>([
-    normalizeCanonicalPath(marker.appDir).toLowerCase(),
-  ]);
+  const markerForms = new Set<string>([normalizeComparablePath(marker.appDir)]);
   const realMarkerApp = realpathFn?.(marker.appDir) ?? null;
   if (realMarkerApp !== null && realMarkerApp !== '') {
-    markerForms.add(normalizeCanonicalPath(realMarkerApp).toLowerCase());
+    markerForms.add(normalizeComparablePath(realMarkerApp));
   }
 
   // 仅依据当前运行包的真实 packageRoot / rawPackageRoot 核对 marker.appDir 同源, 不采信外部环境变量 rawCandidates
   const actualInputs = [normalizedRoot, rawPackageRoot];
   let matched = false;
   for (const cand of actualInputs) {
-    const norm = normalizeCanonicalPath(cand).toLowerCase();
+    const norm = normalizeComparablePath(cand);
     if (markerForms.has(norm)) {
       matched = true;
       break;
@@ -168,7 +166,7 @@ export function resolveStandaloneOrigin(
     if (
       realCand !== null &&
       realCand !== '' &&
-      markerForms.has(normalizeCanonicalPath(realCand).toLowerCase())
+      markerForms.has(normalizeComparablePath(realCand))
     ) {
       matched = true;
       break;

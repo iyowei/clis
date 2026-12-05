@@ -428,5 +428,19 @@ describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
       writePersistedLang(`${paddedTarget}/../lang.json`, 'en'),
     ).toThrow(/non-directory ancestor/i);
     expect(readPersistedLang(`${paddedTarget}/../lang.json`)).toBeNull();
+
+    // R16-NB03: Win32 \\.\ 与 \\?\ 设备命名空间绝不误判为合法 UNC 家目录
+    expect(
+      resolveSafeHomeDir({
+        platform: 'win32',
+        env: { USERPROFILE: '\\\\.\\C:\\Users\\alice' },
+      }),
+    ).toBe('');
+    expect(
+      resolveSafeHomeDir({
+        platform: 'win32',
+        env: { USERPROFILE: '\\\\?\\C:\\Users\\alice' },
+      }),
+    ).toBe('');
   });
 });

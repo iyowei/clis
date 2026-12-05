@@ -72,11 +72,20 @@ export function isAbsoluteAnyFlavor(rawPath: string): boolean {
   return false;
 }
 
+export function isWinStylePath(rawPath: string): boolean {
+  return /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath) || rawPath.includes('\\');
+}
+
 export function normalizeCanonicalPath(rawPath: string): string {
-  const isWin =
-    /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath) || rawPath.includes('\\');
+  const isWin = isWinStylePath(rawPath);
   const resolved = isWin ? win32.normalize(rawPath) : posix.normalize(rawPath);
   return resolved.replaceAll('\\', '/').replace(/\/+$/, '');
+}
+
+/** 按路径所属 OS 风味生成可比对形式: Windows 大小写折叠, POSIX 严格区分大小写 */
+export function normalizeComparablePath(rawPath: string): string {
+  const norm = normalizeCanonicalPath(rawPath);
+  return isWinStylePath(rawPath) ? norm.toLowerCase() : norm;
 }
 
 export function hasTraversalSegment(rawPath: string): boolean {
@@ -87,14 +96,18 @@ export function hasTraversalSegment(rawPath: string): boolean {
 export function isExpectedBinName(binPath: string, tool: string): boolean {
   const norm = normalizeCanonicalPath(binPath);
   const slash = norm.lastIndexOf('/');
-  const base = (slash >= 0 ? norm.slice(slash + 1) : norm).toLowerCase();
-  const expected = tool.toLowerCase();
-  return (
-    base === expected ||
-    base === `${expected}.cmd` ||
-    base === `${expected}.bat` ||
-    base === `${expected}.exe`
-  );
+  const rawBase = slash >= 0 ? norm.slice(slash + 1) : norm;
+  if (isWinStylePath(binPath)) {
+    const base = rawBase.toLowerCase();
+    const expected = tool.toLowerCase();
+    return (
+      base === expected ||
+      base === `${expected}.cmd` ||
+      base === `${expected}.bat` ||
+      base === `${expected}.exe`
+    );
+  }
+  return rawBase === tool;
 }
 
 export function isSafeStandaloneDataDir(dataDir: string): boolean {
@@ -132,14 +145,21 @@ export function isSafeStandaloneTopology(
   runtimeDir: string,
   tool: string,
 ): boolean {
-  const normData = normalizeCanonicalPath(dataDir).toLowerCase();
-  const normApp = normalizeCanonicalPath(appDir).toLowerCase();
-  const normRuntime = normalizeCanonicalPath(runtimeDir).toLowerCase();
-  const tLower = tool.toLowerCase();
+  const isWin = isWinStylePath(dataDir);
+  if (
+    isWin !== isWinStylePath(appDir) ||
+    isWin !== isWinStylePath(runtimeDir)
+  ) {
+    return false;
+  }
+  const normData = normalizeComparablePath(dataDir);
+  const normApp = normalizeComparablePath(appDir);
+  const normRuntime = normalizeComparablePath(runtimeDir);
+  const tName = isWin ? tool.toLowerCase() : tool;
   if (normRuntime !== `${normData}/runtime`) return false;
   return (
-    normApp === `${normData}/apps/${tLower}` ||
-    normApp === `${normData}/${tLower}`
+    normApp === `${normData}/apps/${tName}` ||
+    normApp === `${normData}/${tName}`
   );
 }
 
@@ -179,10 +199,10 @@ export function isReservedSystemParentDir(dirPath: string): boolean {
   );
 }
 
-/** 剥除 Windows 扩展路径前缀 (`\\?\` 与大小写无关的 `\\?\UNC\`) */
+/** 剥除 Windows 扩展/设备路径前缀 (`\\?\`、`\\.\` 与大小写无关的 `\\?\UNC\` / `\\.\UNC\`) */
 export function stripWinExtendedPrefix(p: string): string {
-  if (/^\\\\\?\\unc\\/i.test(p)) return `\\\\${p.slice(8)}`;
-  return p.startsWith('\\\\?\\') ? p.slice(4) : p;
+  if (/^\\\\[?.]\\unc\\/i.test(p)) return `\\\\${p.slice(8)}`;
+  return /^\\\\[?.]\\/.test(p) ? p.slice(4) : p;
 }
 
 type LinkProbe =
@@ -420,7 +440,8 @@ export function assertSafeStandaloneCleanupOrigin(
   },
   isSymlinkFn?: (path: string) => boolean,
   platform: NodeJS.Platform = process.platform,
-  homeDir?: string,
+  homeGuard?:
+    string | { homeDirs: readonly string[]; invalidExplicitHome: boolean },
 ): void {
   if (!isValidStandalonePathLayout(origin)) {
     throw new Error(
@@ -432,7 +453,18 @@ export function assertSafeStandaloneCleanupOrigin(
     isSymlinkFn,
     platform,
   );
-  if (homeDir !== undefined && homeDir.trim() !== '') {
+  if (typeof homeGuard === 'object' && homeGuard.invalidExplicitHome) {
+    throw new Error(
+      'Refused unsafe standalone uninstall under invalid HOME/USERPROFILE environment',
+    );
+  }
+  let homeList: readonly string[] = [];
+  if (typeof homeGuard === 'string') {
+    if (homeGuard.trim() !== '') homeList = [homeGuard];
+  } else if (homeGuard !== undefined) {
+    homeList = homeGuard.homeDirs;
+  }
+  for (const homeDir of homeList) {
     for (const p of [origin.dataDir, origin.appDir, origin.runtimeDir]) {
       if (isRealPathHomeOrAncestor(p, homeDir, platform)) {
         throw new Error(

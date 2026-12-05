@@ -4,7 +4,7 @@
  */
 import { realpathSync } from 'node:fs';
 
-import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
+import { type Locale, t } from '@iyowei/cli-i18n';
 
 import { type InstallOrigin } from './detect.ts';
 import { createUpdateSpinner } from './spinner.ts';
@@ -199,6 +199,7 @@ function tryRemoveToolConfigDir(ctx: {
   configDir: string;
   toolName: string;
   homeDir?: string;
+  env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   fsOps: UninstallFsOps;
   jsonMode: boolean;
@@ -212,6 +213,7 @@ function tryRemoveToolConfigDir(ctx: {
       configDir: ctx.configDir,
       toolName: ctx.toolName,
       homeDir: ctx.homeDir,
+      env: ctx.env,
       platform: ctx.platform,
       fsOps: ctx.fsOps,
     });
@@ -396,14 +398,13 @@ export async function executeUninstallSteps(ctx: {
     }
   }
 
-  const resolvedHomeDir =
-    resolveSafeHomeDir({ homedir: deps.homeDir, env, platform }) || undefined;
   const removedConfigDir = opts.keepConfig
     ? null
     : tryRemoveToolConfigDir({
         configDir,
         toolName,
-        homeDir: resolvedHomeDir,
+        homeDir: deps.homeDir,
+        env,
         platform,
         fsOps,
         jsonMode,

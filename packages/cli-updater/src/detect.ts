@@ -123,32 +123,42 @@ export function joinForPath(base: string, ...parts: string[]): string {
   return isWin ? win32.join(base, ...parts) : posix.join(base, ...parts);
 }
 
+function isWinFlavorPath(path: string): boolean {
+  return /^(?:[A-Za-z]:[/\\]|\\\\)/.test(path) || path.includes('\\');
+}
+
 /** 跨平台大小写折叠路径 (仅用于目录特征与前缀比较) */
 function foldPath(path: string): string {
   return normalizeSlashes(path).toLowerCase();
 }
 
-/** 判定 child 是否位于 parent 目录之下 (按路径边界比对, 避免字符串前缀误伤) */
+/** 判定 child 是否位于 parent 目录之下 (按路径边界比对; Windows 大小写无关, POSIX 严格区分大小写防 Linux 跨目录误匹配) */
 export function isWithinDir(child: string, parent: string): boolean {
-  const normParent = foldPath(parent);
+  const caseInsensitive = isWinFlavorPath(child) || isWinFlavorPath(parent);
+  const normParent = caseInsensitive
+    ? foldPath(parent)
+    : normalizeSlashes(parent);
   if (normParent === '') return false;
-  const normChild = foldPath(child);
+  const normChild = caseInsensitive ? foldPath(child) : normalizeSlashes(child);
   return normChild === normParent || normChild.startsWith(`${normParent}/`);
 }
 
-/** 提取去重后的低可信辅助路径候选 (剔除已包含的真实包根) */
-function collectRawFoldedCandidates(
-  foldedRoot: string,
+/** 提取去重后的低可信辅助路径候选 (保留原始大小写以兼容区分大小写 POSIX 文件系统, 剔除已包含的真实包根) */
+function collectRawCandidates(
+  packageRoot: string,
   rawPaths: readonly string[] | undefined,
 ): string[] {
-  const seen = new Set<string>([foldedRoot]);
+  const keyOf = (p: string): string =>
+    isWinFlavorPath(p) ? p.toLowerCase() : p;
+  const seen = new Set<string>([keyOf(packageRoot)]);
   const out: string[] = [];
   for (const raw of rawPaths ?? []) {
     if (typeof raw !== 'string' || raw.trim() === '') continue;
-    const folded = foldPath(raw);
-    if (!seen.has(folded)) {
-      seen.add(folded);
-      out.push(folded);
+    const norm = normalizeSlashes(raw);
+    const key = keyOf(norm);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(norm);
     }
   }
   return out;
@@ -275,7 +285,8 @@ function detectFromStandardPaths(
   candidates: readonly string[],
   packageRoot: string,
 ): InstallOrigin | null {
-  for (const candidate of candidates) {
+  for (const rawCandidate of candidates) {
+    const candidate = rawCandidate.toLowerCase();
     for (const [pm, markers, reason] of GLOBAL_PATH_SIGNATURES) {
       if (markers.some((marker) => candidate.includes(marker))) {
         return { kind: 'global', pm, reason, packageRoot };
@@ -403,7 +414,8 @@ export function detectInstallOriginFromPath(
   const realpath = input.realpath ?? safeRealpath;
   const packageRoot = normalizeSlashes(input.packageRoot);
   const foldedRoot = packageRoot.toLowerCase();
-  const rawCandidates = collectRawFoldedCandidates(foldedRoot, input.rawPaths);
+  const rawCandidates = collectRawCandidates(packageRoot, input.rawPaths);
+  const foldedRawCandidates = rawCandidates.map((c) => c.toLowerCase());
 
   // 1. 源码开发态 (覆盖直接跑 src/cli.ts、~/.local/bin 软链及 npm/bun link 软链进全局)
   if (
@@ -443,7 +455,7 @@ export function detectInstallOriginFromPath(
 
   // 2. 临时一次性运行器 (npx / bunx / pnpm dlx / yarn dlx / deno)
   const ephemeral = detectEphemeral(
-    [foldedRoot, ...rawCandidates],
+    [foldedRoot, ...foldedRawCandidates],
     packageRoot,
   );
   if (ephemeral !== null) return ephemeral;
@@ -456,7 +468,7 @@ export function detectInstallOriginFromPath(
     realpath,
   };
   const fromGlobal =
-    detectGlobalForCandidates([foldedRoot], globalCtx) ??
+    detectGlobalForCandidates([packageRoot], globalCtx) ??
     detectGlobalForCandidates(rawCandidates, globalCtx);
   if (fromGlobal !== null) return fromGlobal;
 

@@ -5,12 +5,7 @@
  */
 import { posix, win32 } from 'node:path';
 
-import {
-  type Locale,
-  resolveLangConfigPath,
-  resolveSafeHomeDir,
-  t,
-} from '@iyowei/cli-i18n';
+import { type Locale, resolveLangConfigPath, t } from '@iyowei/cli-i18n';
 
 import {
   type HomebrewOrigin,
@@ -18,7 +13,6 @@ import {
   type StandaloneOrigin,
   isWithinDir,
   joinForPath,
-  normalizeSlashes,
 } from './detect.ts';
 import {
   defaultIsExecutable,
@@ -36,8 +30,14 @@ import {
   isAbsoluteAnyFlavor,
   isRealPathHomeOrDirectChild,
   isReservedSystemParentDir,
+  isWinStylePath,
   normalizeCanonicalPath,
+  normalizeComparablePath,
 } from './standalone-safety.ts';
+import {
+  hasRemainingAppsInDir,
+  resolveUninstallHomeGuard,
+} from './uninstall-home-guard.ts';
 import type {
   SelfUninstallRunOptions,
   UninstallHookPlanItem,
@@ -114,12 +114,12 @@ export function resolveToolConfigPreview(options: {
 }): { configDir: string; configExists: boolean } {
   const configDir = resolveToolConfigDir(options);
   if (configDir === '') return { configDir, configExists: false };
-  const previewHome =
-    resolveSafeHomeDir({
-      homedir: options.homeDir,
-      env: options.env,
-      platform: options.platform,
-    }) || undefined;
+  const homeGuard = resolveUninstallHomeGuard({
+    homeDir: options.homeDir,
+    env: options.env,
+    platform: options.platform,
+  });
+  if (homeGuard.invalidExplicitHome) return { configDir, configExists: false };
   let symlinkSafe = true;
   try {
     assertPathsNoSymlinkAncestors(
@@ -130,11 +130,14 @@ export function resolveToolConfigPreview(options: {
   } catch {
     symlinkSafe = false;
   }
-  const configExists =
-    symlinkSafe &&
-    isSafeRemovableConfigDir(configDir, options.toolName, previewHome) &&
-    options.pathExists(configDir) &&
-    !isRealPathHomeOrDirectChild(configDir, previewHome, options.platform);
+  const homeSafe =
+    isSafeRemovableConfigDir(configDir, options.toolName) &&
+    homeGuard.homeDirs.every(
+      (h) =>
+        isSafeRemovableConfigDir(configDir, options.toolName, h) &&
+        !isRealPathHomeOrDirectChild(configDir, h, options.platform),
+    );
+  const configExists = symlinkSafe && homeSafe && options.pathExists(configDir);
   return { configDir, configExists };
 }
 
@@ -329,41 +332,58 @@ function basenameForPath(rawPath: string): string {
   return isWin ? win32.basename(rawPath) : posix.basename(rawPath);
 }
 
-/** 计算一键独立脚本安装的待删文件/目录 (若已无其余同源工具则一并回收共享私有 runtime; 目录列举失败时保守保留) */
+/** 计算一键独立脚本安装的待删文件/目录 (兼容新嵌套与旧平铺共存布局, 若已无其余同源工具则回收共享私有 runtime; 列举失败保守保留) */
 export function computeStandaloneCleanupTargets(
   origin: StandaloneOrigin,
   listDir: (dir: string) => string[] | null,
   pathExists: (path: string) => boolean,
 ): StandaloneCleanupTargets {
+  const isWin = isWinStylePath(origin.dataDir);
   const binDir = dirnameForPath(origin.binPath);
   const appsDir = dirnameForPath(origin.appDir);
-  const selfName = basenameForPath(origin.appDir).toLowerCase();
-  const normApps = normalizeSlashes(appsDir).toLowerCase();
-  const normData = normalizeSlashes(origin.dataDir).toLowerCase();
+  const rawSelf = basenameForPath(origin.appDir);
+  const selfName = isWin ? rawSelf.toLowerCase() : rawSelf;
+  const normApps = normalizeComparablePath(appsDir);
+  const normData = normalizeComparablePath(origin.dataDir);
   let hasOtherApps = false;
   if (isWithinDir(appsDir, origin.dataDir)) {
     const entries = listDir(appsDir);
     if (entries === null) {
       // 列举失败时 fail-closed, 保守保留共享 runtime
       hasOtherApps = true;
-    } else {
-      const ignored =
-        normApps === normData
-          ? new Set([selfName, 'runtime', 'bin'])
-          : new Set([selfName]);
-      for (const entry of entries) {
-        if (entry.startsWith('.')) continue;
-        if (!ignored.has(entry.toLowerCase())) {
-          hasOtherApps = true;
-          break;
+    } else if (normApps === normData) {
+      const ignored = new Set([selfName, 'runtime', 'bin', 'apps']);
+      hasOtherApps = hasRemainingAppsInDir(entries, ignored, isWin);
+      if (!hasOtherApps) {
+        const hasAppsEntry = entries.some(
+          (e) => (isWin ? e.toLowerCase() : e) === 'apps',
+        );
+        if (hasAppsEntry) {
+          const nested = listDir(joinForPath(origin.dataDir, 'apps'));
+          hasOtherApps = hasRemainingAppsInDir(
+            nested,
+            new Set([selfName]),
+            isWin,
+          );
         }
+      }
+    } else {
+      hasOtherApps = hasRemainingAppsInDir(entries, new Set([selfName]), isWin);
+      if (!hasOtherApps) {
+        // 同步巡检 dataDir 根下是否存在并存的旧平铺布局工具 (排除自身/apps/runtime/bin/点文件)
+        const rootEntries = listDir(origin.dataDir);
+        hasOtherApps = hasRemainingAppsInDir(
+          rootEntries,
+          new Set([selfName, 'apps', 'runtime', 'bin']),
+          isWin,
+        );
       }
     }
   }
   const willRemoveRuntime =
     !hasOtherApps &&
     isWithinDir(origin.runtimeDir, origin.dataDir) &&
-    normalizeSlashes(origin.runtimeDir).toLowerCase() !== normData &&
+    normalizeComparablePath(origin.runtimeDir) !== normData &&
     pathExists(origin.runtimeDir);
 
   return {

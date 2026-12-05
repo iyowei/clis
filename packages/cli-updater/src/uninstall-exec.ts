@@ -4,14 +4,10 @@
  */
 import { existsSync, lstatSync, readdirSync, rmSync, rmdirSync } from 'node:fs';
 
-import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
+import { type Locale, t } from '@iyowei/cli-i18n';
 import { promptConfirmOnce } from '@iyowei/cli-tty';
 
-import {
-  type StandaloneOrigin,
-  isWithinDir,
-  normalizeSlashes,
-} from './detect.ts';
+import { type StandaloneOrigin, isWithinDir } from './detect.ts';
 import {
   type ExecuteUpgradeAsyncOptions,
   type ExecuteUpgradeResult,
@@ -25,6 +21,7 @@ import { assertSafeStandaloneCleanupOrigin } from './standalone-marker.ts';
 import {
   assertPathsNoSymlinkAncestors,
   isRealPathHomeOrDirectChild,
+  normalizeComparablePath,
 } from './standalone-safety.ts';
 import {
   type ColorChannels,
@@ -33,6 +30,7 @@ import {
   paint,
   sanitizeMultilineTail,
 } from './ui.ts';
+import { resolveUninstallHomeGuard } from './uninstall-home-guard.ts';
 import {
   computeStandaloneCleanupTargets,
   isSafeRemovableConfigDir,
@@ -148,17 +146,16 @@ export function executeStandaloneUninstall(
 } {
   const hostPlatform = runtimeCtx?.platform ?? process.platform;
   const hostEnv = runtimeCtx?.env ?? process.env;
-  const effectiveHome =
-    resolveSafeHomeDir({
-      homedir: runtimeCtx?.homeDir,
-      env: hostEnv,
-      platform: hostPlatform,
-    }) || undefined;
+  const homeGuard = resolveUninstallHomeGuard({
+    homeDir: runtimeCtx?.homeDir,
+    env: hostEnv,
+    platform: hostPlatform,
+  });
   assertSafeStandaloneCleanupOrigin(
     origin,
     fsOps.isSymlink,
     hostPlatform,
-    effectiveHome,
+    homeGuard,
   );
   const targets = computeStandaloneCleanupTargets(
     origin,
@@ -179,8 +176,8 @@ export function executeStandaloneUninstall(
   // 先删 appDir 再删 binPath: 若 appDir 删除失败, 保留命令入口便于用户重试, 绝不删 runtimeDir 或拉起后台删 .cmd
   if (
     isWithinDir(targets.appDir, targets.dataDir) &&
-    normalizeSlashes(targets.appDir).toLowerCase() !==
-      normalizeSlashes(targets.dataDir).toLowerCase() &&
+    normalizeComparablePath(targets.appDir) !==
+      normalizeComparablePath(targets.dataDir) &&
     fsOps.pathExists(targets.appDir)
   ) {
     try {
@@ -209,8 +206,8 @@ export function executeStandaloneUninstall(
       removedPaths.push(targets.binPath);
       if (
         isWithinDir(targets.binDir, targets.dataDir) &&
-        normalizeSlashes(targets.binDir).toLowerCase() !==
-          normalizeSlashes(targets.dataDir).toLowerCase()
+        normalizeComparablePath(targets.binDir) !==
+          normalizeComparablePath(targets.dataDir)
       ) {
         fsOps.rmEmptyDir(targets.binDir);
       }
@@ -322,19 +319,29 @@ export function executeStandaloneUninstall(
   };
 }
 
-/** 安全删除工具标准配置目录 (拒绝根目录、空路径、家目录本体及 macOS `/tmp`↔`/private/tmp` 等同 inode 别名) */
+/** 安全删除工具标准配置目录 (拒绝根目录、空路径、家目录本体、非法 HOME/USERPROFILE 及 macOS `/tmp`↔`/private/tmp` 等同 inode 别名) */
 export function removeToolConfigDir(input: {
   configDir: string;
   toolName: string;
   homeDir?: string;
+  env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
   fsOps: UninstallFsOps;
 }): { removed: boolean } {
   const hostPlatform = input.platform ?? process.platform;
-  if (
-    !isSafeRemovableConfigDir(input.configDir, input.toolName, input.homeDir)
-  ) {
+  const homeGuard = resolveUninstallHomeGuard({
+    homeDir: input.homeDir,
+    env: input.env,
+    platform: hostPlatform,
+  });
+  if (homeGuard.invalidExplicitHome) return { removed: false };
+  if (!isSafeRemovableConfigDir(input.configDir, input.toolName)) {
     return { removed: false };
+  }
+  for (const h of homeGuard.homeDirs) {
+    if (!isSafeRemovableConfigDir(input.configDir, input.toolName, h)) {
+      return { removed: false };
+    }
   }
   if (!input.fsOps.pathExists(input.configDir)) return { removed: false };
   assertPathsNoSymlinkAncestors(
@@ -342,10 +349,10 @@ export function removeToolConfigDir(input: {
     input.fsOps.isSymlink,
     hostPlatform,
   );
-  if (
-    isRealPathHomeOrDirectChild(input.configDir, input.homeDir, hostPlatform)
-  ) {
-    return { removed: false };
+  for (const h of homeGuard.homeDirs) {
+    if (isRealPathHomeOrDirectChild(input.configDir, h, hostPlatform)) {
+      return { removed: false };
+    }
   }
   input.fsOps.rmDirRecursive(input.configDir);
   return { removed: true };

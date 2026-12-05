@@ -1,7 +1,7 @@
 /**
  * 自卸载计划装配、终端预览渲染与结构化序列化辅助 (供 `uninstall.ts` 编排层调用)。
  */
-import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
+import { type Locale, t } from '@iyowei/cli-i18n';
 
 import { type InstallOrigin, type PackageManager } from './detect.ts';
 import {
@@ -13,6 +13,7 @@ import { assertSafeStandaloneCleanupOrigin } from './standalone-safety.ts';
 import { BAR_BLOCK, type ColorChannels, type UpdateUi, paint } from './ui.ts';
 import { type UninstallOptions } from './uninstall-args.ts';
 import { type UninstallFsOps } from './uninstall-exec.ts';
+import { resolveUninstallHomeGuard } from './uninstall-home-guard.ts';
 import {
   type StandaloneCleanupTargets,
   buildHomebrewUninstallPlan,
@@ -213,18 +214,17 @@ export function buildPackageUninstallStep(ctx: {
   }
 
   if (ctx.origin.kind === 'standalone') {
-    const effectiveHome =
-      resolveSafeHomeDir({
-        homedir: ctx.homeDir,
-        env: ctx.env,
-        platform: ctx.platform,
-      }) || undefined;
+    const homeGuard = resolveUninstallHomeGuard({
+      homeDir: ctx.homeDir,
+      env: ctx.env,
+      platform: ctx.platform,
+    });
     try {
       assertSafeStandaloneCleanupOrigin(
         ctx.origin,
         ctx.fsOps.isSymlink,
         ctx.platform,
-        effectiveHome,
+        homeGuard,
       );
     } catch (err) {
       return {
