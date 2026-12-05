@@ -108,18 +108,18 @@ function parseEarlyPassthrough(
   let j = 0;
   while (j < rest.length) {
     const tok = rest[j]!;
-    if (!afterDashDash && tok === '--') {
-      afterDashDash = true;
-      forwarded.push(tok);
-      j += 1;
-      continue;
-    }
     const prevExpectsValue =
       !afterDashDash &&
       j > 0 &&
       (passthroughValueFlags?.has(rest[j - 1]!) ?? false);
     if (prevExpectsValue) {
       if (tok === '--json') json = true;
+      forwarded.push(tok);
+      j += 1;
+      continue;
+    }
+    if (!afterDashDash && tok === '--') {
+      afterDashDash = true;
       forwarded.push(tok);
       j += 1;
       continue;

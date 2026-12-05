@@ -121,22 +121,29 @@ function peelSubJson(
   leadingJson: boolean,
   valueFlags: ReadonlySet<string>,
 ): { json: boolean; clean: string[] } {
-  const dashIdx = args.indexOf('--');
-  const preDash = dashIdx === -1 ? args : args.slice(0, dashIdx);
-  const postDash = dashIdx === -1 ? [] : args.slice(dashIdx);
   let json = leadingJson;
-  const cleanPre: string[] = [];
-  for (let i = 0; i < preDash.length; i += 1) {
-    const tok = preDash[i]!;
-    if (tok === '--json') {
-      json = true;
-      const prevExpectsValue = i > 0 && valueFlags.has(preDash[i - 1]!);
-      if (prevExpectsValue) cleanPre.push(tok);
+  let afterDash = false;
+  const clean: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i]!;
+    if (afterDash) {
+      clean.push(tok);
       continue;
     }
-    cleanPre.push(tok);
+    const prevExpectsValue = i > 0 && valueFlags.has(args[i - 1]!);
+    if (tok === '--' && !prevExpectsValue) {
+      afterDash = true;
+      clean.push(tok);
+      continue;
+    }
+    if (tok === '--json') {
+      json = true;
+      if (prevExpectsValue) clean.push(tok);
+      continue;
+    }
+    clean.push(tok);
   }
-  return { json, clean: [...cleanPre, ...postDash] };
+  return { json, clean };
 }
 
 /** 若命中 `lang`、`update` 或 `uninstall` 子命令则执行并返回退出码; 未命中返回 `null` */

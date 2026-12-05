@@ -97,11 +97,15 @@ const startSandboxMongod = async (
           ),
         );
       }
-      if (proc.exitCode !== null) {
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        const detail =
+          proc.exitCode !== null
+            ? `code=${proc.exitCode}`
+            : `signal=${proc.signalCode}`;
         throw new FatalError(
           t(
-            `演练沙箱 mongod 异常退出 (code=${proc.exitCode}): ${stderrChunks.join('')}`,
-            `Drill sandbox mongod exited unexpectedly (code=${proc.exitCode}): ${stderrChunks.join('')}`,
+            `演练沙箱 mongod 异常退出 (${detail}): ${stderrChunks.join('')}`,
+            `Drill sandbox mongod exited unexpectedly (${detail}): ${stderrChunks.join('')}`,
           ),
         );
       }
@@ -130,17 +134,31 @@ const startSandboxMongod = async (
 const stopSandboxMongod = async (
   proc: ChildProcess | undefined,
 ): Promise<void> => {
-  if (!proc || proc.exitCode !== null) return;
+  if (
+    !proc ||
+    proc.pid === undefined ||
+    proc.exitCode !== null ||
+    proc.signalCode !== null
+  ) {
+    return;
+  }
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
-      proc.kill('SIGKILL');
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // 进程已退出时忽略
+      }
       resolve();
     }, 5000);
     proc.once('exit', () => {
       clearTimeout(timer);
       resolve();
     });
-    proc.kill('SIGTERM');
+    if (!proc.kill('SIGTERM')) {
+      clearTimeout(timer);
+      resolve();
+    }
   });
 };
 

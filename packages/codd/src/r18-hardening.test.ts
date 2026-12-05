@@ -23,13 +23,18 @@ describe('R18 codd UNC/设备路径锚定、演练清理与 K8s TZ 透传', () =
     expect(() => assertSafeStateDir(devJoined, 'en', 'win32')).toThrow();
   });
 
-  test('R18-NB09: Podman drill.ts 模板注册 spawn error 监听并在超时/异常路径调用 stopSandboxMongod', () => {
+  test('R18-NB09/R19-NB03: Podman drill.ts 模板注册 spawn error、检查 signalCode 与 pid 并防 stopSandboxMongod 挂死', () => {
     const drillSrc = readFileSync(
       join(import.meta.dir, '..', 'template', 'podman', 'drill.ts'),
       'utf8',
     );
     expect(drillSrc).toContain("proc.once('error'");
     expect(drillSrc).toContain('await stopSandboxMongod(proc);');
+    expect(drillSrc).toContain(
+      'proc.exitCode !== null || proc.signalCode !== null',
+    );
+    expect(drillSrc).toContain('proc.pid === undefined');
+    expect(drillSrc).toContain("if (!proc.kill('SIGTERM'))");
   });
 
   test('R18-NB11: K8s Helm 生成产物透传 manifest.tz (默认 Asia/Shanghai 与自定义时区)', () => {

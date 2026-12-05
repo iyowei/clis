@@ -276,9 +276,6 @@ export function detectAttemptedSubcommand(
 
 export const FAN_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--fan',
-  '-f',
-  '-w',
-  '--watch',
   ...UPDATE_VALUE_FLAGS,
   ...UNINSTALL_VALUE_FLAGS,
 ]);
