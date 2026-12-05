@@ -79,9 +79,13 @@ export function probeYarnVersion(
     isFile,
   );
   if (invocation === null) return null;
-  return withIsolatedCwd((cwd) =>
-    runIsolatedProbe(cwd, invocation, env, spawnFn),
-  );
+  try {
+    return withIsolatedCwd((cwd) =>
+      runIsolatedProbe(cwd, invocation, env, spawnFn),
+    );
+  } catch {
+    return null;
+  }
 }
 
 const joinForPlatform = (p: NodeJS.Platform, ...parts: string[]): string =>
@@ -137,42 +141,46 @@ export function probeGlobalRoots(
   );
   if (bunDir !== null) roots.bun = bunDir;
 
-  withIsolatedCwd((cwd) => {
-    const probeDir = (
-      pm: PackageManager,
-      args: readonly string[],
-    ): string | null => {
-      const invocation = resolvePmInvocation(pm, args, platform, env, isFile);
-      if (invocation === null) return null;
-      const stdout = runIsolatedProbe(cwd, invocation, env, spawnFn);
-      if (stdout === null) return null;
-      const line = stdout.split(/\r?\n/)[0]?.trim() ?? '';
-      if (line === '' || !pathExists(line)) return null;
-      return safeRealpath(line);
-    };
+  try {
+    withIsolatedCwd((cwd) => {
+      const probeDir = (
+        pm: PackageManager,
+        args: readonly string[],
+      ): string | null => {
+        const invocation = resolvePmInvocation(pm, args, platform, env, isFile);
+        if (invocation === null) return null;
+        const stdout = runIsolatedProbe(cwd, invocation, env, spawnFn);
+        if (stdout === null) return null;
+        const line = stdout.split(/\r?\n/)[0]?.trim() ?? '';
+        if (line === '' || !pathExists(line)) return null;
+        return safeRealpath(line);
+      };
 
-    const pnpmRoot = probeDir('pnpm', ['root', '-g']);
-    if (pnpmRoot !== null) roots.pnpm = pnpmRoot;
+      const pnpmRoot = probeDir('pnpm', ['root', '-g']);
+      if (pnpmRoot !== null) roots.pnpm = pnpmRoot;
 
-    const npmRoot = probeDir('npm', ['root', '-g']);
-    if (npmRoot !== null) roots.npm = npmRoot;
+      const npmRoot = probeDir('npm', ['root', '-g']);
+      if (npmRoot !== null) roots.npm = npmRoot;
 
-    const yarnVerInv = resolvePmInvocation(
-      'yarn',
-      ['--version'],
-      platform,
-      env,
-      isFile,
-    );
-    const yarnVer =
-      yarnVerInv !== null
-        ? runIsolatedProbe(cwd, yarnVerInv, env, spawnFn)
-        : null;
-    if (yarnVer !== null && !isYarnBerryVersion(yarnVer)) {
-      const yarnDir = probeDir('yarn', ['global', 'dir']);
-      if (yarnDir !== null) roots.yarn = yarnDir;
-    }
-  });
+      const yarnVerInv = resolvePmInvocation(
+        'yarn',
+        ['--version'],
+        platform,
+        env,
+        isFile,
+      );
+      const yarnVer =
+        yarnVerInv !== null
+          ? runIsolatedProbe(cwd, yarnVerInv, env, spawnFn)
+          : null;
+      if (yarnVer !== null && !isYarnBerryVersion(yarnVer)) {
+        const yarnDir = probeDir('yarn', ['global', 'dir']);
+        if (yarnDir !== null) roots.yarn = yarnDir;
+      }
+    });
+  } catch {
+    // 临时目录不可用时保守降级, 保留已读到的本地配置根目录
+  }
 
   return roots;
 }

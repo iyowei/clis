@@ -383,46 +383,47 @@ export async function executeUninstallCommand(ctx: {
   const startedAt = Date.now();
   let result: ExecuteUpgradeResult;
 
-  if (deps.execPlan !== undefined) {
-    const syncRes = await deps.execPlan(plan);
-    result = {
-      status: syncRes.status,
-      signal: syncRes.signal,
-      error: syncRes.error,
-      capturedOutput: syncRes.capturedOutput ?? '',
-      truncated: syncRes.truncated ?? false,
-      durationMs: syncRes.durationMs ?? Math.max(0, Date.now() - startedAt),
-    };
-  } else if (verbose) {
-    io.out(
-      ui.body(
-        t(
-          locale,
-          `正在执行: ${paint(sanitize(plan.displayCommand), '36', color.stdout)}`,
-          `Running: ${paint(sanitize(plan.displayCommand), '36', color.stdout)}`,
+  const asyncRunner = deps.execPlanAsync ?? executeUpgradePlanAsync;
+  try {
+    if (deps.execPlan !== undefined) {
+      const syncRes = await deps.execPlan(plan);
+      result = {
+        status: syncRes.status,
+        signal: syncRes.signal,
+        error: syncRes.error,
+        capturedOutput: syncRes.capturedOutput ?? '',
+        truncated: syncRes.truncated ?? false,
+        durationMs: syncRes.durationMs ?? Math.max(0, Date.now() - startedAt),
+      };
+    } else if (verbose) {
+      io.out(
+        ui.body(
+          t(
+            locale,
+            `正在执行: ${paint(sanitize(plan.displayCommand), '36', color.stdout)}`,
+            `Running: ${paint(sanitize(plan.displayCommand), '36', color.stdout)}`,
+          ),
         ),
-      ),
-    );
-    // 统一走 executeUpgradePlanAsync 以保留 SIGINT/SIGTERM 转发、500ms 回滚收尾护盾与零临时目录泄漏
-    const asyncRunner = deps.execPlanAsync ?? executeUpgradePlanAsync;
-    result = await asyncRunner(plan, {
-      env: deps.env,
-      verbose: true,
-      spawnAsync: deps.spawnAsync,
-    });
-  } else {
-    spinner.start(
-      t(locale, `正在通过 ${label} 卸载`, `Uninstalling via ${label}`),
-    );
-    try {
-      const asyncRunner = deps.execPlanAsync ?? executeUpgradePlanAsync;
+      );
+      result = await asyncRunner(plan, {
+        env: deps.env,
+        verbose: true,
+        spawnAsync: deps.spawnAsync,
+      });
+    } else {
+      spinner.start(
+        t(locale, `正在通过 ${label} 卸载`, `Uninstalling via ${label}`),
+      );
       result = await asyncRunner(plan, {
         env: deps.env,
         spawnAsync: deps.spawnAsync,
       });
-    } finally {
-      spinner.stop();
     }
+  } catch (err) {
+    const error = err instanceof Error ? err : new Error(String(err));
+    result = { status: null, error };
+  } finally {
+    spinner.stop();
   }
 
   const elapsedMs = result.durationMs ?? Math.max(0, Date.now() - startedAt);

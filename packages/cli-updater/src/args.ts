@@ -38,12 +38,15 @@ export interface UpdateOptions {
   registry?: string;
   /** 临时指定本次自更新界面语言 */
   lang?: LangPreference;
+  /** 以单行 JSON 协议输出自更新结果或错误 */
+  json?: boolean;
   /** 打印 update 子命令帮助 */
   help: boolean;
 }
 
 export type ParseUpdateOutcome =
-  { ok: true; options: UpdateOptions } | { ok: false; message: string };
+  | { ok: true; options: UpdateOptions }
+  | { ok: false; message: string; json?: boolean };
 
 const PM_SET: ReadonlySet<string> = new Set(SUPPORTED_PACKAGE_MANAGERS);
 
@@ -129,9 +132,23 @@ export function parseUpdateArgs(
     binName !== undefined && binName.trim() !== ''
       ? `${sanitizeText(binName)} update --help`
       : 'update --help';
+  let jsonRequested = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]!;
+    if (token === '--') break;
+    if (token === '--pm' || token === '--registry' || token === '--lang') {
+      const next = argv[i + 1];
+      if (next !== undefined && next !== '--' && !next.startsWith('-')) {
+        i += 1;
+      }
+      continue;
+    }
+    if (token === '--json') jsonRequested = true;
+  }
   const usageError = (message: string): ParseUpdateOutcome => ({
     ok: false,
     message: `${message} ${t(locale, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
+    ...(jsonRequested ? { json: true } : {}),
   });
 
   let afterDashDash = false;
@@ -148,6 +165,10 @@ export function parseUpdateArgs(
     }
     if (arg === '--help' || arg === '-h') {
       options.help = true;
+      continue;
+    }
+    if (arg === '--json') {
+      options.json = true;
       continue;
     }
     if (arg === '--check') {

@@ -113,33 +113,61 @@ export interface DetectOriginInput {
 export const LIB_NODE_MODULES_HEURISTIC_REASON =
   '命中标准 <prefix>/lib/node_modules 全局目录';
 
-/** 路径归一为 POSIX 分隔符并剥离尾部斜杠 */
-export function normalizeSlashes(path: string): string {
-  return path.replaceAll('\\', '/').replace(/\/+$/, '');
-}
-
-/** 按基础路径自身风味拼接子路径 (避免跨平台注入路径被宿主 OS 分隔符污染) */
-export function joinForPath(base: string, ...parts: string[]): string {
-  const isWin = /^(?:[A-Za-z]:[/\\]|\\\\)/.test(base) || base.includes('\\');
-  return isWin ? win32.join(base, ...parts) : posix.join(base, ...parts);
-}
-
 function isWinFlavorPath(path: string): boolean {
   return /^(?:[A-Za-z]:[/\\]|\\\\)/.test(path);
 }
 
-/** 跨平台大小写折叠路径 (仅用于目录特征与前缀比较) */
+/** 路径归一分隔符并剥离尾部斜杠 (仅对 Win32 盘符/UNC 路径转换反斜杠, 保留 POSIX 字面反斜杠) */
+export function normalizeSlashes(path: string): string {
+  return isWinFlavorPath(path)
+    ? path.replaceAll('\\', '/').replace(/\/+$/, '')
+    : path.replace(/\/+$/, '');
+}
+
+/** 按基础路径自身风味拼接子路径 (避免跨平台注入路径被宿主 OS 分隔符污染, 保留 POSIX 字面反斜杠) */
+export function joinForPath(base: string, ...parts: string[]): string {
+  return isWinFlavorPath(base)
+    ? win32.join(base, ...parts)
+    : posix.join(base, ...parts);
+}
+
+/** 跨平台大小写折叠路径 (仅用于目录特征与候选根去重比较) */
 function foldPath(path: string): string {
   return normalizeSlashes(path).toLowerCase();
 }
 
-/** 判定 child 是否位于 parent 目录之下 (按路径边界比对; Windows 归一反斜杠且大小写无关, POSIX 保留字面反斜杠并严格区分大小写) */
+/** 判定 child 是否位于 parent 目录之下 (规范化 ./../冗余斜杠; Win32 剥离扩展前缀并折叠大小写, POSIX 保留字面反斜杠并严格区分大小写) */
 export function isWithinDir(child: string, parent: string): boolean {
   const isWin = isWinFlavorPath(child) || isWinFlavorPath(parent);
-  const normParent = isWin ? foldPath(parent) : parent.replace(/\/+$/, '');
-  if (normParent === '') return false;
-  const normChild = isWin ? foldPath(child) : child.replace(/\/+$/, '');
-  return normChild === normParent || normChild.startsWith(`${normParent}/`);
+  if (isWin) {
+    const cleanParent = stripWinExtendedPrefix(parent);
+    const cleanChild = stripWinExtendedPrefix(child);
+    if (
+      cleanParent === '' ||
+      cleanChild === '' ||
+      /^[A-Za-z]:(?![/\\])/.test(cleanParent) ||
+      /^[A-Za-z]:(?![/\\])/.test(cleanChild)
+    ) {
+      return false;
+    }
+    const np = win32.normalize(cleanParent).toLowerCase();
+    const nc = win32.normalize(cleanChild).toLowerCase();
+    if (win32.isAbsolute(np) !== win32.isAbsolute(nc)) return false;
+    const rel = win32.relative(np, nc);
+    return (
+      rel === '' ||
+      (rel !== '..' && !rel.startsWith('..\\') && !win32.isAbsolute(rel))
+    );
+  }
+  if (parent === '' || child === '') return false;
+  const np = posix.normalize(parent);
+  const nc = posix.normalize(child);
+  if (posix.isAbsolute(np) !== posix.isAbsolute(nc)) return false;
+  const rel = posix.relative(np, nc);
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith('../') && !posix.isAbsolute(rel))
+  );
 }
 
 /** 提取去重后的低可信辅助路径候选 (保留原始大小写以兼容区分大小写 POSIX 文件系统, 剔除已包含的真实包根) */

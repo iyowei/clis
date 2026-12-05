@@ -234,15 +234,22 @@ export function executeUpgradePlan(
   env: NodeJS.ProcessEnv = process.env,
   spawnFn: SpawnLike = spawnSync as unknown as SpawnLike,
 ): { status: number | null; signal?: NodeJS.Signals | null; error?: Error } {
-  return withIsolatedCwd((cwd) => {
-    const res = spawnFn(plan.command, plan.args, {
-      cwd,
-      env: buildIsolatedEnv(env, plan.envOverlay),
-      stdio: 'inherit',
-      ...(plan.windowsVerbatimArguments === true
-        ? { windowsVerbatimArguments: true }
-        : {}),
+  try {
+    return withIsolatedCwd((cwd) => {
+      const res = spawnFn(plan.command, plan.args, {
+        cwd,
+        env: buildIsolatedEnv(env, plan.envOverlay),
+        stdio: 'inherit',
+        ...(plan.windowsVerbatimArguments === true
+          ? { windowsVerbatimArguments: true }
+          : {}),
+      });
+      return { status: res.status, signal: res.signal, error: res.error };
     });
-    return { status: res.status, signal: res.signal, error: res.error };
-  });
+  } catch (err) {
+    return {
+      status: null,
+      error: err instanceof Error ? err : new Error(String(err)),
+    };
+  }
 }

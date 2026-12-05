@@ -162,103 +162,117 @@ export async function executeUpgradePlanAsync(
   const now = options.now ?? (() => Date.now());
   const startedAt = now();
 
-  return await withIsolatedCwdAsync(async (cwd) => {
-    const tail = new TailByteBuffer(options.maxCaptureBytes);
+  try {
+    return await withIsolatedCwdAsync(async (cwd) => {
+      const tail = new TailByteBuffer(options.maxCaptureBytes);
 
-    return await new Promise<ExecuteUpgradeResult>((resolve) => {
-      let child: ChildProcess;
-      try {
-        child = spawnAsync(plan.command, plan.args, {
-          cwd,
-          env: buildIsolatedEnv(env, plan.envOverlay),
-          stdio: verbose ? 'inherit' : ['ignore', 'pipe', 'pipe'],
-          ...(plan.windowsVerbatimArguments === true
-            ? { windowsVerbatimArguments: true }
-            : {}),
-        });
-      } catch (err) {
-        resolve({
-          status: null,
-          error: err instanceof Error ? err : new Error(String(err)),
-          durationMs: Math.max(0, now() - startedAt),
-        });
-        return;
-      }
-
-      if (!verbose) {
-        child.stdout?.on('data', (chunk: Buffer | string) => tail.push(chunk));
-        child.stderr?.on('data', (chunk: Buffer | string) => tail.push(chunk));
-      }
-
-      let settled = false;
-      let sawSigInt = false;
-      let sawSigTerm = false;
-      const forwardSigInt = (): void => {
-        sawSigInt = true;
-        if (process.platform === 'win32') return;
+      return await new Promise<ExecuteUpgradeResult>((resolve) => {
+        let child: ChildProcess;
         try {
-          child.kill('SIGINT');
-        } catch {
-          // 子进程已退出时忽略
+          child = spawnAsync(plan.command, plan.args, {
+            cwd,
+            env: buildIsolatedEnv(env, plan.envOverlay),
+            stdio: verbose ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+            ...(plan.windowsVerbatimArguments === true
+              ? { windowsVerbatimArguments: true }
+              : {}),
+          });
+        } catch (err) {
+          resolve({
+            status: null,
+            error: err instanceof Error ? err : new Error(String(err)),
+            durationMs: Math.max(0, now() - startedAt),
+          });
+          return;
         }
-      };
-      const forwardSigTerm = (): void => {
-        sawSigTerm = true;
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          // 子进程已退出时忽略
-        }
-      };
 
-      const cleanup = (): void => {
-        process.off('SIGINT', forwardSigInt);
-        process.off('SIGTERM', forwardSigTerm);
-      };
+        if (!verbose) {
+          child.stdout?.on('data', (chunk: Buffer | string) =>
+            tail.push(chunk),
+          );
+          child.stderr?.on('data', (chunk: Buffer | string) =>
+            tail.push(chunk),
+          );
+        }
 
-      const finish = (partial: {
-        status: number | null;
-        signal?: NodeJS.Signals | null;
-        error?: Error;
-      }): void => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        // 吸收启动器 100ms 延迟补发的重复 SIGINT, 保障源码软链回滚与错误/JSON 收口不被腰斩
-        if (sawSigInt || partial.signal === 'SIGINT') {
-          const shield = (): void => {};
-          process.on('SIGINT', shield);
-          const timer = setTimeout(() => process.off('SIGINT', shield), 500);
-          timer.unref?.();
-        }
-        const captured = verbose
-          ? { text: '', truncated: false }
-          : tail.toResult();
-        let effectiveSignal = partial.signal ?? null;
-        let effectiveStatus = partial.status;
-        if (effectiveSignal === null && (sawSigInt || sawSigTerm)) {
-          effectiveSignal = sawSigInt ? 'SIGINT' : 'SIGTERM';
-          effectiveStatus = null;
-        }
-        resolve({
-          ...partial,
-          status: effectiveStatus,
-          signal: effectiveSignal,
-          capturedOutput: captured.text,
-          truncated: captured.truncated,
-          durationMs: Math.max(0, now() - startedAt),
+        let settled = false;
+        let sawSigInt = false;
+        let sawSigTerm = false;
+        const forwardSigInt = (): void => {
+          sawSigInt = true;
+          if (process.platform === 'win32') return;
+          try {
+            child.kill('SIGINT');
+          } catch {
+            // 子进程已退出时忽略
+          }
+        };
+        const forwardSigTerm = (): void => {
+          sawSigTerm = true;
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // 子进程已退出时忽略
+          }
+        };
+
+        const cleanup = (): void => {
+          process.off('SIGINT', forwardSigInt);
+          process.off('SIGTERM', forwardSigTerm);
+        };
+
+        const finish = (partial: {
+          status: number | null;
+          signal?: NodeJS.Signals | null;
+          error?: Error;
+        }): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          // 吸收启动器 100ms 延迟补发的重复 SIGINT, 保障源码软链回滚与错误/JSON 收口不被腰斩
+          if (sawSigInt || partial.signal === 'SIGINT') {
+            const shield = (): void => {};
+            process.on('SIGINT', shield);
+            const timer = setTimeout(() => process.off('SIGINT', shield), 500);
+            timer.unref?.();
+          }
+          const captured = verbose
+            ? { text: '', truncated: false }
+            : tail.toResult();
+          let effectiveSignal = partial.signal ?? null;
+          let effectiveStatus = partial.status;
+          if (effectiveSignal === null && (sawSigInt || sawSigTerm)) {
+            effectiveSignal = sawSigInt ? 'SIGINT' : 'SIGTERM';
+            effectiveStatus = null;
+          }
+          resolve({
+            ...partial,
+            status: effectiveStatus,
+            signal: effectiveSignal,
+            capturedOutput: captured.text,
+            truncated: captured.truncated,
+            durationMs: Math.max(0, now() - startedAt),
+          });
+        };
+
+        process.on('SIGINT', forwardSigInt);
+        process.on('SIGTERM', forwardSigTerm);
+
+        child.once('error', (error) => {
+          finish({ status: null, error });
         });
-      };
-
-      process.on('SIGINT', forwardSigInt);
-      process.on('SIGTERM', forwardSigTerm);
-
-      child.once('error', (error) => {
-        finish({ status: null, error });
-      });
-      child.once('close', (status, signal) => {
-        finish({ status, signal });
+        child.once('close', (status, signal) => {
+          finish({ status, signal });
+        });
       });
     });
-  });
+  } catch (err) {
+    return {
+      status: null,
+      error: err instanceof Error ? err : new Error(String(err)),
+      capturedOutput: '',
+      truncated: false,
+      durationMs: Math.max(0, now() - startedAt),
+    };
+  }
 }

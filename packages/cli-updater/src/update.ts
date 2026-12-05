@@ -7,7 +7,11 @@
  */
 import { type Locale, stripLangArgs, t } from '@iyowei/cli-i18n';
 
-import { formatUpdateHelp, parseUpdateArgs } from './args.ts';
+import {
+  UPDATE_VALUE_FLAGS,
+  formatUpdateHelp,
+  parseUpdateArgs,
+} from './args.ts';
 import { type GlobalRootMap } from './detect.ts';
 import {
   type ExecuteUpgradeAsyncOptions,
@@ -327,7 +331,20 @@ export async function runSelfUpdate(
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
   };
-  const jsonMode = options.json === true;
+  const baseLocale = resolveUpdateLocale(options);
+  const peeked = stripLangArgs(options.argv, {
+    fallbackLocale: baseLocale,
+    valueFlags: new Set(UPDATE_VALUE_FLAGS),
+  });
+  const preLocale =
+    peeked.lang !== undefined
+      ? resolveUpdateLocale(options, peeked.lang)
+      : baseLocale;
+
+  const parsed = parseUpdateArgs(options.argv, preLocale, options.binName);
+  const jsonMode =
+    options.json === true ||
+    (parsed.ok ? parsed.options.json === true : parsed.json === true);
   const capturedOut: string[] = [];
   const capturedErr: string[] = [];
   const io: UpdateIO = jsonMode
@@ -344,17 +361,6 @@ export async function runSelfUpdate(
         ? detectColorChannels(deps.env)
         : { stdout: false, stderr: false }));
 
-  const baseLocale = resolveUpdateLocale(options);
-  const peeked = stripLangArgs(options.argv, {
-    fallbackLocale: baseLocale,
-    valueFlags: new Set(['--pm', '--registry']),
-  });
-  const preLocale =
-    peeked.lang !== undefined
-      ? resolveUpdateLocale(options, peeked.lang)
-      : baseLocale;
-
-  const parsed = parseUpdateArgs(options.argv, preLocale, options.binName);
   if (!parsed.ok) {
     const msg = t(
       preLocale,

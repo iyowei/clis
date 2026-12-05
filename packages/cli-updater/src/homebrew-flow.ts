@@ -389,6 +389,9 @@ export async function performHomebrewUpgrade(
         spawnAsync: deps.spawnAsync,
       });
     }
+  } catch (err) {
+    const error = err instanceof Error ? err : new Error(String(err));
+    result = { status: null, error };
   } finally {
     spinner.stop();
   }

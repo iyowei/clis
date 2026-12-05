@@ -32,6 +32,7 @@ import {
 } from './registry.ts';
 import { type UpdateSpinner } from './spinner.ts';
 import {
+  createIsolatedDepConfigs,
   readExtractedPackageJson,
   removeDirBestEffort,
   renameWithRetry,
@@ -77,6 +78,8 @@ export interface PerformStandaloneUpgradeContext {
 function resolveDependencyInstaller(input: {
   origin: Extract<InstallOrigin, { kind: 'standalone' }>;
   explicitRegistry?: string;
+  cleanBunfig: string;
+  emptyNpmrc: string;
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
   isFile: (path: string) => boolean;
@@ -92,6 +95,8 @@ function resolveDependencyInstaller(input: {
       : [];
   const bunArgs = [
     'install',
+    `--config=${input.cleanBunfig}`,
+    '--no-env-file',
     '--production',
     '--ignore-scripts',
     '--no-save',
@@ -124,6 +129,7 @@ function resolveDependencyInstaller(input: {
     'npm',
     [
       'install',
+      `--userconfig=${input.emptyNpmrc}`,
       '--omit=dev',
       '--ignore-scripts',
       '--no-audit',
@@ -162,68 +168,90 @@ function installStagingDependencies(input: {
   const effectiveRegistry =
     input.opts.registry ??
     (normalizedReg !== DEFAULT_REGISTRY ? normalizedReg : undefined);
-  const plan = resolveDependencyInstaller({
-    origin: input.origin,
-    explicitRegistry: effectiveRegistry,
-    platform,
-    env,
-    isFile,
-  });
+  let cfgDir: string | null = null;
+  try {
+    const cfg = createIsolatedDepConfigs();
+    cfgDir = cfg.cfgDir;
+    const plan = resolveDependencyInstaller({
+      origin: input.origin,
+      explicitRegistry: effectiveRegistry,
+      cleanBunfig: cfg.cleanBunfig,
+      emptyNpmrc: cfg.emptyNpmrc,
+      platform,
+      env,
+      isFile,
+    });
 
-  if (plan === null) {
-    input.io.err(
-      input.ui.error(
-        t(
-          input.locale,
-          '新版本包含运行时依赖, 但未找到隔离 Bun、系统 Bun 或 npm 来安装依赖',
-          'The new version declares runtime dependencies, but neither Bun nor npm was found to install them',
+    if (plan === null) {
+      input.io.err(
+        input.ui.error(
+          t(
+            input.locale,
+            '新版本包含运行时依赖, 但未找到隔离 Bun、系统 Bun 或 npm 来安装依赖',
+            'The new version declares runtime dependencies, but neither Bun nor npm was found to install them',
+          ),
         ),
-      ),
-    );
-    return false;
-  }
-
-  sanitizeStagingPackageJson(input.stagingDir);
-  const spawnFn: SpawnLike =
-    input.deps.spawnFn ??
-    ((cmd, args, opts) =>
-      spawnSync(cmd, args, {
-        ...opts,
-        encoding: 'utf8',
-      }));
-  const child = spawnFn(plan.command, plan.args, {
-    cwd: input.stagingDir,
-    env: buildIsolatedEnv(env),
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 60_000,
-    windowsVerbatimArguments: plan.windowsVerbatimArguments,
-  });
-
-  if (child.error !== undefined || child.status !== 0) {
-    const errMsg =
-      child.error !== undefined
-        ? child.error.message
-        : `exit status ${child.status ?? 'unknown'}`;
-    input.io.err(
-      input.ui.error(
-        t(
-          input.locale,
-          `安装新版本运行时依赖失败 (${plan.label}: ${sanitize(errMsg)})`,
-          `Failed to install runtime dependencies (${plan.label}: ${sanitize(errMsg)})`,
-        ),
-      ),
-    );
-    const combined = `${child.stdout ?? ''}\n${child.stderr ?? ''}`.trim();
-    if (combined !== '') {
-      const tail = sanitizeMultilineTail(combined);
-      for (const line of tail.lines) {
-        input.io.err(input.ui.errorLogLine(line));
-      }
+      );
+      return false;
     }
+
+    sanitizeStagingPackageJson(input.stagingDir);
+    const spawnFn: SpawnLike =
+      input.deps.spawnFn ??
+      ((cmd, args, opts) =>
+        spawnSync(cmd, args, { ...opts, encoding: 'utf8' }));
+    const child = spawnFn(plan.command, plan.args, {
+      cwd: input.stagingDir,
+      env: buildIsolatedEnv(
+        env,
+        plan.label === 'npm'
+          ? { NPM_CONFIG_USERCONFIG: cfg.emptyNpmrc }
+          : undefined,
+      ),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
+      windowsVerbatimArguments: plan.windowsVerbatimArguments,
+    });
+
+    if (child.error !== undefined || child.status !== 0) {
+      const errMsg =
+        child.error !== undefined
+          ? child.error.message
+          : `exit status ${child.status ?? 'unknown'}`;
+      input.io.err(
+        input.ui.error(
+          t(
+            input.locale,
+            `安装新版本运行时依赖失败 (${plan.label}: ${sanitize(errMsg)})`,
+            `Failed to install runtime dependencies (${plan.label}: ${sanitize(errMsg)})`,
+          ),
+        ),
+      );
+      const combined = `${child.stdout ?? ''}\n${child.stderr ?? ''}`.trim();
+      if (combined !== '') {
+        for (const line of sanitizeMultilineTail(combined).lines) {
+          input.io.err(input.ui.errorLogLine(line));
+        }
+      }
+      return false;
+    }
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    input.io.err(
+      input.ui.error(
+        t(
+          input.locale,
+          `准备依赖安装隔离配置失败: ${sanitize(msg)}`,
+          `Failed to prepare isolated dependency config: ${sanitize(msg)}`,
+        ),
+      ),
+    );
     return false;
+  } finally {
+    if (cfgDir !== null) removeDirBestEffort(cfgDir);
   }
-  return true;
 }
 
 function reportStandaloneError(

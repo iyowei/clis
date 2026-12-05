@@ -7,7 +7,14 @@
  * 3. `dataDir` / `appDir` / `runtimeDir` / `binPath` 必须全部为绝对路径且不含控制字符, 杜绝相对工作目录 (CWD) 二进制劫持;
  * 4. `appDir` 与 `runtimeDir` 必须位于 `dataDir` 之内, 且 `resolveStandaloneOrigin` 强制核对标记内 `appDir` 与当前包根目录一致。
  */
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { isValidPackageName } from './semver.ts';
@@ -260,8 +267,22 @@ function sleepSyncMs(ms: number): void {
   Atomics.wait(new Int32Array(buf), 0, 0, ms);
 }
 
-/** 在暂存目录补装运行时依赖前剥离 devDependencies 与 scripts, 避免 Bun/npm 根项目安装解析未发布的仓内私有库报 404 */
+const UNTRUSTED_STAGING_CONFIGS = [
+  'bunfig.toml',
+  '.bunfig.toml',
+  '.npmrc',
+  '.env',
+] as const;
+
+/** 在暂存目录补装运行时依赖前清除根级不受信任配置文件并剥离 devDependencies 与 scripts */
 export function sanitizeStagingPackageJson(stagingDir: string): void {
+  for (const cfg of UNTRUSTED_STAGING_CONFIGS) {
+    try {
+      rmSync(join(stagingDir, cfg), { force: true });
+    } catch {
+      // 忽略单文件清理异常
+    }
+  }
   const pkgPath = join(stagingDir, 'package.json');
   try {
     const parsed: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'));
@@ -281,6 +302,20 @@ export function sanitizeStagingPackageJson(stagingDir: string): void {
   } catch {
     // 若读取或解析失败, 交由后续包管理器明确报错
   }
+}
+
+/** 创建隔离临时依赖配置文件 (`bunfig.toml` + `empty.npmrc`), 供独立自更新补装依赖使用 */
+export function createIsolatedDepConfigs(): {
+  cfgDir: string;
+  cleanBunfig: string;
+  emptyNpmrc: string;
+} {
+  const cfgDir = mkdtempSync(join(tmpdir(), 'cli-updater-depcfg-'));
+  const cleanBunfig = join(cfgDir, 'bunfig.toml');
+  const emptyNpmrc = join(cfgDir, 'empty.npmrc');
+  writeFileSync(cleanBunfig, 'env = false\npreload = []\n', 'utf8');
+  writeFileSync(emptyNpmrc, '', 'utf8');
+  return { cfgDir, cleanBunfig, emptyNpmrc };
 }
 
 /** 带短暂指数退避的原子目录重命名 (缓解 Windows 瞬态句柄占用) */

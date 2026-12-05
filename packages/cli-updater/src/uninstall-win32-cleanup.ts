@@ -155,9 +155,9 @@ function hasUnsafeWin32PathForm(raw: string): boolean {
   const segs = slashNorm.replace(/\/+$/, '').split('/');
   if (segs.includes('..') || segs.includes('.')) return true;
   if (segs.slice(1).some((seg) => /[.\s]+$/.test(seg))) return true;
-  // 拒绝根目录下首层 8.3 短名 (如 C:\PROGRA~1、C:\WINDOW~1) 绕过保留系统目录黑名单
+  // 拒绝根目录下首层 8.3 短名 (含带扩展名短名如 C:\PROGRA~1、C:\PROGRA~1.EXT) 绕过保留系统目录黑名单
   const firstSeg = segs[1] ?? '';
-  if (/~\d+$/.test(firstSeg)) return true;
+  if (/~\d+(?:\.[^/\\]+)?$/.test(firstSeg)) return true;
   return false;
 }
 

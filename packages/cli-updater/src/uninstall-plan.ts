@@ -324,14 +324,12 @@ export interface StandaloneCleanupTargets {
 }
 
 function dirnameForPath(rawPath: string): string {
-  const isWin =
-    /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath) || rawPath.includes('\\');
+  const isWin = /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath);
   return isWin ? win32.dirname(rawPath) : posix.dirname(rawPath);
 }
 
 function basenameForPath(rawPath: string): string {
-  const isWin =
-    /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath) || rawPath.includes('\\');
+  const isWin = /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath);
   return isWin ? win32.basename(rawPath) : posix.basename(rawPath);
 }
 

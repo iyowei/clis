@@ -11,9 +11,9 @@ import { dirname, posix, resolve, win32 } from 'node:path';
 const CONTROL_CHAR_RE = /[\0\r\n]/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 const WIN32_RESERVED_DATA_ROOT_RE =
-  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users(?:\/[^/]+)?$|\/[^/]*~\d+(?:\/|$))/;
+  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users(?:\/[^/]+)?$|\/[^/]*~\d+(?:\.[^/]+)?(?:\/|$))/;
 const WIN32_RESERVED_BIN_DIR_RE =
-  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users$|\/[^/]*~\d+(?:\/|$))/;
+  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users$|\/[^/]*~\d+(?:\.[^/]+)?(?:\/|$))/;
 const POSIX_RESERVED_DATA_ROOTS = new Set([
   '/',
   '/usr',
@@ -73,13 +73,16 @@ export function isAbsoluteAnyFlavor(rawPath: string): boolean {
 }
 
 export function isWinStylePath(rawPath: string): boolean {
-  return /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath) || rawPath.includes('\\');
+  return /^(?:[A-Za-z]:[/\\]|\\\\)/.test(rawPath);
 }
 
 export function normalizeCanonicalPath(rawPath: string): string {
   const isWin = isWinStylePath(rawPath);
   const resolved = isWin ? win32.normalize(rawPath) : posix.normalize(rawPath);
-  return resolved.replaceAll('\\', '/').replace(/\/+$/, '');
+  return (isWin ? resolved.replaceAll('\\', '/') : resolved).replace(
+    /\/+$/,
+    '',
+  );
 }
 
 /** 按路径所属 OS 风味生成可比对形式: Windows 大小写折叠, POSIX 严格区分大小写 */
@@ -248,7 +251,7 @@ function resolveRealBestEffortPath(
     isWin && (v.startsWith('\\') || v.startsWith('/')) && !/^[\\/]{2}/.test(v);
   const isAbsForHost = (v: string): boolean =>
     isWin
-      ? /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/.test(v)
+      ? /^(?:[A-Za-z]:[/\\]|[\\/]{2}(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/.test(v)
       : v.startsWith('/');
 
   const normalizedInput = isWin ? stripWinExtendedPrefix(rawPath) : rawPath;

@@ -39,7 +39,7 @@ export interface HomebrewOrigin {
 }
 
 function normalizePosix(raw: string): string {
-  return raw.replaceAll('\\', '/').replace(/\/+$/, '');
+  return raw.replace(/\/+$/, '');
 }
 
 /** 校验 Homebrew 前缀/Cellar 路径为不含控制字符、点段与 node_modules 的规范 POSIX 绝对路径 */
