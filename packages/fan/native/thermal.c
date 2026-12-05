@@ -102,6 +102,27 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
     } else {
       memset(&ts->cfg, 0, sizeof(ts->cfg));
       ts->has_cfg = false;
+      if (prev_has_cfg && state_has_any_floor(&prev_cfg)) {
+        io_connect_t rconn = 0;
+        if (smc_open(&rconn, NULL, 0) == 0) {
+          int rcount = smc_read_fan_count(rconn);
+          int released = 0;
+          for (int idx = 0; idx < rcount && idx < SMC_MAX_FANS; idx++) {
+            if (!prev_cfg.present[idx] || !is_floor_entry(&prev_cfg.entries[idx]) ||
+                ts->detached[idx]) {
+              continue;
+            }
+            if (smc_is_fan_manual(rconn, idx) && smc_set_fan_mode(rconn, idx, false, NULL, 0)) {
+              released++;
+            }
+          }
+          smc_sync_ftst_if_all_auto(rconn, rcount);
+          smc_close(rconn);
+          fan_log("warning: state file missing or unreadable; released %d floor-managed "
+                  "fan(s) to auto",
+                  released);
+        }
+      }
     }
     for (int i = 0; i < SMC_MAX_FANS; i++) {
       bool p_in = prev_has_cfg && prev_cfg.present[i];

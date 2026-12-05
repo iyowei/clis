@@ -614,6 +614,41 @@ static int run_thermal_edge(const char *state_path) {
   CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "all auto boot");
   fan_test_daemon_destroy(h2);
 
+  /* 6) R23-B05: corrupt or deleted state.json while floor-managed releases manual fans to auto */
+  const char *floor_json =
+      "{\"version\":1,\"updatedAt\":\"2026-12-05T00:00:00.000Z\",\"fans\":{"
+      "\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":2200,\"strategy\":\"floor\"},"
+      "\"1\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":2200,\"strategy\":\"floor\"}}}\n";
+  CHECK(atomic_write_bytes(state_path, floor_json, strlen(floor_json), 0644, err, sizeof(err)),
+        "write floor state for corrupt test");
+  struct timeval tvs3[2] = {{2000003000, 0}, {2000003000, 0}};
+  utimes(state_path, tvs3);
+  fan_test_daemon_handle_t *h3 = fan_test_daemon_create(state_path, 1);
+  fan_test_daemon_boot(h3);
+  CHECK(smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "floor boot manual before corrupt");
+  const char *bad_json = "{corrupt";
+  CHECK(atomic_write_bytes(state_path, bad_json, strlen(bad_json), 0644, err, sizeof(err)),
+        "write corrupt state");
+  struct timeval tvs4[2] = {{2000004000, 0}, {2000004000, 0}};
+  utimes(state_path, tvs4);
+  fan_test_daemon_thermal_tick(h3);
+  CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1),
+        "corrupt state releases floor fans to auto");
+  fan_test_daemon_destroy(h3);
+
+  CHECK(atomic_write_bytes(state_path, floor_json, strlen(floor_json), 0644, err, sizeof(err)),
+        "write floor state for unlink test");
+  struct timeval tvs5[2] = {{2000005000, 0}, {2000005000, 0}};
+  utimes(state_path, tvs5);
+  fan_test_daemon_handle_t *h4 = fan_test_daemon_create(state_path, 1);
+  fan_test_daemon_boot(h4);
+  CHECK(smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "floor boot manual before unlink");
+  unlink(state_path);
+  fan_test_daemon_thermal_tick(h4);
+  CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1),
+        "deleted state releases floor fans to auto");
+  fan_test_daemon_destroy(h4);
+
   puts("THERMAL_EDGE_OK");
   return 0;
 }
