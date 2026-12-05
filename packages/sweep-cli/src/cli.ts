@@ -422,6 +422,7 @@ async function main(): Promise<number> {
       interactive: interactive() && !options.json,
       print: options.json ? () => {} : print,
       warn: (line) => emitErr(line, 'CONFIG_ABSENT'),
+      warnMigration: (line) => emitErr(line, 'CONFIG_MIGRATION_FAILED'),
       notice: options.json ? () => {} : notice,
     });
     if (resolved.state === 'abort') return resolved.exitCode;

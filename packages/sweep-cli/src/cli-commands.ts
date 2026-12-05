@@ -1,10 +1,6 @@
 /**
  * CLI 子命令与运行期配置解析/名单命中回执辅助 (`init` / `init --default` / `config`, 支持中英双语)。
  */
-import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { type ColorChannels } from '@iyowei/cli-tty';
 import {
@@ -19,6 +15,12 @@ import {
 } from '@iyowei/sweep';
 
 import {
+  pathExists,
+  pathIsNonRegular,
+  rootIsDirectory,
+  writeConfigFile,
+} from './config-io.ts';
+import {
   type InitResult,
   createReadlineIO,
   runInit,
@@ -28,61 +30,7 @@ import { runMigrationFlow } from './migrate-cli.ts';
 import { bannerLine, neutralLine, sanitizeLine } from './render.ts';
 
 export type { ColorChannels };
-
-export async function pathExists(path: string): Promise<boolean> {
-  try {
-    await lstat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function rootIsDirectory(path: string): Promise<boolean> {
-  try {
-    return (await lstat(path)).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-export async function writeConfigFile(
-  path: string,
-  text: string,
-): Promise<void> {
-  const preLink = await firstSymlinkOnTarget(path);
-  if (preLink !== null) {
-    throw new Error(`Refused to write configuration via symlink: ${preLink}`);
-  }
-  const dir = dirname(path);
-  await mkdir(dir, { recursive: true });
-  const link = await firstSymlinkOnTarget(path);
-  if (link !== null) {
-    throw new Error(`Refused to write configuration via symlink: ${link}`);
-  }
-  const tmpPath = join(
-    dir,
-    `.config.${String(process.pid)}.${randomBytes(6).toString('hex')}.tmp`,
-  );
-  let handle: Awaited<ReturnType<typeof open>> | null = null;
-  try {
-    handle = await open(tmpPath, 'wx', 0o600);
-    await handle.writeFile(text, 'utf8');
-    await handle.close();
-    handle = null;
-    await rename(tmpPath, path);
-  } catch (error) {
-    if (handle !== null) {
-      try {
-        await handle.close();
-      } catch {
-        // ignore close failure
-      }
-    }
-    await rm(tmpPath, { force: true }).catch(() => {});
-    throw error;
-  }
-}
+export { pathExists, pathIsNonRegular, rootIsDirectory, writeConfigFile };
 
 export function runWizard(
   configPath: string,
@@ -95,6 +43,7 @@ export function runWizard(
     configPath,
     configExists: pathExists,
     configIsDirectory: rootIsDirectory,
+    configIsNonRegular: pathIsNonRegular,
     rootExists: pathExists,
     rootIsDirectory,
     firstSymlinkOnRoot,
@@ -200,6 +149,7 @@ export async function handleInitCommand(params: {
       configPath,
       configExists: pathExists,
       configIsDirectory: rootIsDirectory,
+      configIsNonRegular: pathIsNonRegular,
       firstSymlinkOnTarget,
       writeFile: writeConfigFile,
       home,
@@ -309,10 +259,20 @@ export async function resolveActiveConfig(params: {
   interactive: boolean;
   print: (line: string) => void;
   warn: (line: string) => void;
+  warnMigration?: (line: string) => void;
   notice: (line: string) => void;
 }): Promise<ResolveOutcome> {
-  const { resolved, colors, home, locale, interactive, print, warn, notice } =
-    params;
+  const {
+    resolved,
+    colors,
+    home,
+    locale,
+    interactive,
+    print,
+    warn,
+    warnMigration,
+    notice,
+  } = params;
   const migration = await runMigrationFlow({
     resolved,
     explicit: false,
@@ -321,7 +281,7 @@ export async function resolveActiveConfig(params: {
     home,
     locale,
     print,
-    warn,
+    warn: warnMigration ?? warn,
     notice,
   });
 

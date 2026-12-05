@@ -1,7 +1,7 @@
 /**
  * `sweep init` 输入解析与路径/目录锚点前置校验原语 (中英双语)。
  */
-import { join, resolve } from 'node:path';
+import { join, posix, resolve, win32 } from 'node:path';
 
 import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 import {
@@ -149,12 +149,34 @@ export async function checkRoots(
   return { missing, notDir, symlinked };
 }
 
+/** 判定配置路径是否为非法目录/点段写法 (尾斜杠或末段 `.` / `..`) */
+export function hasInvalidConfigLeaf(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  return (
+    trimmed === '' ||
+    /[\\/]$/.test(trimmed) ||
+    /(?:^|[\\/])\.\.?$/.test(trimmed)
+  );
+}
+
+/** 折叠配置目标路径 (仅在原始未折叠软链锚点校验通过后调用, 跨平台保留既有绝对路径风味) */
+export function collapseConfigPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '') return trimmed;
+  if (/^(?:[A-Za-z]:[/\\]|\\\\)/.test(trimmed) || trimmed.includes('\\')) {
+    return win32.normalize(trimmed);
+  }
+  if (trimmed.startsWith('/')) return posix.normalize(trimmed);
+  return resolve(trimmed);
+}
+
 export async function checkTargetWritable(
   configPath: string,
   configIsDirectory: ((path: string) => Promise<boolean>) | undefined,
   firstSymlinkOnTarget: (target: string) => Promise<string | null>,
   reportError: (line: string) => void,
   locale: Locale,
+  configIsNonRegular?: (path: string) => Promise<boolean>,
 ): Promise<boolean> {
   if (configPath.trim() === '') {
     reportError(
@@ -166,15 +188,12 @@ export async function checkTargetWritable(
     );
     return false;
   }
-  if (
-    configIsDirectory !== undefined &&
-    (await configIsDirectory(configPath))
-  ) {
+  if (hasInvalidConfigLeaf(configPath)) {
     reportError(
       t(
         locale,
-        `配置路径是既有目录, 无法写入文件: ${sanitizeLine(configPath)}; 请用 --config 指定文件路径或先移走该目录`,
-        `Config path is an existing directory: ${sanitizeLine(configPath)}; pass --config <file> or move the directory`,
+        `配置路径不能以斜杠或 . / .. 目录段结尾: ${sanitizeLine(configPath)}`,
+        `Config path cannot end with a slash or '.' / '..' segment: ${sanitizeLine(configPath)}`,
       ),
     );
     return false;
@@ -186,6 +205,46 @@ export async function checkTargetWritable(
         locale,
         `配置路径锚点链上有符号链接: ${sanitizeLine(link)} (配置: ${sanitizeLine(configPath)}); 写入会跟随符号链接改写其目标, 请改写为不含符号链接的真实路径`,
         `Config path contains a symlink on its anchor chain: ${sanitizeLine(link)} (config: ${sanitizeLine(configPath)}); use a real path`,
+      ),
+    );
+    return false;
+  }
+  const effectivePath = collapseConfigPath(configPath);
+  if (effectivePath !== configPath) {
+    const collapsedLink = await firstSymlinkOnTarget(effectivePath);
+    if (collapsedLink !== null) {
+      reportError(
+        t(
+          locale,
+          `配置路径锚点链上有符号链接: ${sanitizeLine(collapsedLink)} (配置: ${sanitizeLine(configPath)}); 写入会跟随符号链接改写其目标, 请改写为不含符号链接的真实路径`,
+          `Config path contains a symlink on its anchor chain: ${sanitizeLine(collapsedLink)} (config: ${sanitizeLine(configPath)}); use a real path`,
+        ),
+      );
+      return false;
+    }
+  }
+  if (
+    configIsDirectory !== undefined &&
+    (await configIsDirectory(effectivePath))
+  ) {
+    reportError(
+      t(
+        locale,
+        `配置路径是既有目录, 无法写入文件: ${sanitizeLine(configPath)}; 请用 --config 指定文件路径或先移走该目录`,
+        `Config path is an existing directory: ${sanitizeLine(configPath)}; pass --config <file> or move the directory`,
+      ),
+    );
+    return false;
+  }
+  if (
+    configIsNonRegular !== undefined &&
+    (await configIsNonRegular(effectivePath))
+  ) {
+    reportError(
+      t(
+        locale,
+        `配置路径不是普通文件, 无法写入: ${sanitizeLine(configPath)}`,
+        `Config path must be a regular file: ${sanitizeLine(configPath)}`,
       ),
     );
     return false;

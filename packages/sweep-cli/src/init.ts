@@ -20,6 +20,7 @@ import type { InitIO } from './init-io.ts';
 import {
   checkRoots,
   checkTargetWritable,
+  collapseConfigPath,
   findUnexpandableTildeTokens,
   parseNameList,
   parsePathList,
@@ -43,6 +44,7 @@ export interface InitDeps {
   configPath: string;
   configExists(path: string): Promise<boolean>;
   configIsDirectory?(path: string): Promise<boolean>;
+  configIsNonRegular?(path: string): Promise<boolean>;
   rootIsDirectory(path: string): Promise<boolean>;
   rootExists?(path: string): Promise<boolean>;
   firstSymlinkOnRoot(root: string): Promise<string | null>;
@@ -62,6 +64,7 @@ export interface InitDefaultDeps {
   configPath: string;
   configExists(path: string): Promise<boolean>;
   configIsDirectory?(path: string): Promise<boolean>;
+  configIsNonRegular?(path: string): Promise<boolean>;
   firstSymlinkOnTarget(target: string): Promise<string | null>;
   writeFile(path: string, text: string): Promise<void>;
   home?: string;
@@ -97,17 +100,19 @@ export async function runInitDefault(
     deps.firstSymlinkOnTarget,
     warn,
     locale,
+    deps.configIsNonRegular,
   );
   if (!targetOk) return { state: 'conflict' };
+  const targetPath = collapseConfigPath(configPath);
 
   let bannerPrinted = false;
-  if (await configExists(configPath)) {
+  if (await configExists(targetPath)) {
     if (!deps.interactive || deps.confirmOverwrite === undefined) {
       warn(
         t(
           locale,
-          `配置已存在 (${configPath}), 非交互模式下拒绝静默覆盖; 请先备份移除或用 --config 指定新路径`,
-          `Configuration already exists (${configPath}); refusing to overwrite in non-interactive mode`,
+          `配置已存在 (${targetPath}), 非交互模式下拒绝静默覆盖; 请先备份移除或用 --config 指定新路径`,
+          `Configuration already exists (${targetPath}); refusing to overwrite in non-interactive mode`,
         ),
       );
       return { state: 'conflict' };
@@ -115,7 +120,7 @@ export async function runInitDefault(
     print(bannerLine(t(locale, '初始化配置', 'Initialize Config'), color));
     print('');
     bannerPrinted = true;
-    const overwrite = await deps.confirmOverwrite(configPath);
+    const overwrite = await deps.confirmOverwrite(targetPath);
     if (!overwrite) return { state: 'declined-overwrite' };
   }
 
@@ -129,14 +134,14 @@ export async function runInitDefault(
     rules: [],
   };
 
-  await writeFile(configPath, `${JSON.stringify(stored, null, 2)}\n`);
+  await writeFile(targetPath, `${JSON.stringify(stored, null, 2)}\n`);
   if (!bannerPrinted) {
     print(bannerLine(t(locale, '初始化配置', 'Initialize Config'), color));
   } else {
     print('');
   }
-  for (const line of renderConfigSummary({
-    configPath,
+  const summaryLines = renderConfigSummary({
+    configPath: targetPath,
     config,
     excludeExplicit: false,
     heading: t(locale, '配置已写入', 'Configuration saved'),
@@ -144,9 +149,8 @@ export async function runInitDefault(
     platform: deps.platform,
     color,
     locale,
-  })) {
-    print(line);
-  }
+  });
+  for (const line of summaryLines) print(line);
   return { state: 'written', config, stored, excludeExplicit: false };
 }
 
@@ -322,6 +326,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
       firstSymlinkOnTarget,
       (msg) => io.print(statusErrorLine(msg, color)),
       locale,
+      deps.configIsNonRegular,
     );
 
   try {
@@ -336,14 +341,15 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
       );
       return { state: 'cancelled' };
     }
+    const targetPath = collapseConfigPath(configPath);
 
-    if (await configExists(configPath)) {
+    if (await configExists(targetPath)) {
       io.print('');
       const overwrite = await io.confirm(
         t(
           locale,
-          `配置已存在 (${sanitizeLine(configPath)}), 是否覆盖?`,
-          `Config already exists (${sanitizeLine(configPath)}). Overwrite?`,
+          `配置已存在 (${sanitizeLine(targetPath)}), 是否覆盖?`,
+          `Config already exists (${sanitizeLine(targetPath)}). Overwrite?`,
         ),
         false,
       );
@@ -458,11 +464,11 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
       presets: stored.presets,
       rules: [],
     };
-    await writeFile(configPath, `${JSON.stringify(stored, null, 2)}\n`);
+    await writeFile(targetPath, `${JSON.stringify(stored, null, 2)}\n`);
 
     io.print('');
-    for (const line of renderConfigSummary({
-      configPath,
+    const summaryLines = renderConfigSummary({
+      configPath: targetPath,
       config,
       excludeExplicit,
       heading: t(locale, '配置已写入', 'Configuration saved'),
@@ -470,9 +476,8 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
       platform: deps.platform,
       color,
       locale,
-    })) {
-      io.print(line);
-    }
+    });
+    for (const line of summaryLines) io.print(line);
     return { state: 'written', config, stored, excludeExplicit };
   } finally {
     io.close?.();
