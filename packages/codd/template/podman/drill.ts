@@ -22,10 +22,10 @@ import {
   log,
   main,
   needAlnum,
+  registerSignalCleanup,
   resolveBackupArchivePath,
   run,
   t,
-  terminateActiveChildren,
   verifyGzip,
 } from './lib';
 
@@ -363,8 +363,7 @@ main(async () => {
   const liveClient = new MongoClientCtor(
     buildMongoUri(backupUser, backupPassword, 'secondaryPreferred'),
   );
-  const cleanupSandboxOnSignal = (code: number): void => {
-    terminateActiveChildren();
+  const unregisterSandboxCleanup = registerSignalCleanup(async () => {
     if (
       sandboxProc &&
       sandboxProc.pid !== undefined &&
@@ -376,10 +375,38 @@ main(async () => {
       } catch {
         // 进程已退出时忽略
       }
-      try {
-        sandboxProc.kill('SIGKILL');
-      } catch {
-        // 进程已退出时忽略
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          if (
+            sandboxProc!.exitCode !== null ||
+            sandboxProc!.signalCode !== null
+          ) {
+            resolve();
+            return;
+          }
+          sandboxProc!.once('exit', () => resolve());
+        }),
+        sleep(180),
+      ]);
+      if (sandboxProc.exitCode === null && sandboxProc.signalCode === null) {
+        try {
+          sandboxProc.kill('SIGKILL');
+        } catch {
+          // 进程已退出时忽略
+        }
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            if (
+              sandboxProc!.exitCode !== null ||
+              sandboxProc!.signalCode !== null
+            ) {
+              resolve();
+              return;
+            }
+            sandboxProc!.once('exit', () => resolve());
+          }),
+          sleep(120),
+        ]);
       }
     }
     try {
@@ -387,12 +414,7 @@ main(async () => {
     } catch {
       // 忽略已移除或竞争清理中的临时目录
     }
-    process.exit(code);
-  };
-  const onSigInt = (): void => cleanupSandboxOnSignal(130);
-  const onSigTerm = (): void => cleanupSandboxOnSignal(143);
-  process.once('SIGINT', onSigInt);
-  process.once('SIGTERM', onSigTerm);
+  });
 
   try {
     await warnIfLowMemory();
@@ -425,8 +447,7 @@ main(async () => {
       );
     }
   } finally {
-    process.off('SIGINT', onSigInt);
-    process.off('SIGTERM', onSigTerm);
+    unregisterSandboxCleanup();
     await sandboxClient.close().catch(() => undefined);
     await liveClient.close().catch(() => undefined);
     await stopSandboxMongod(sandboxProc);

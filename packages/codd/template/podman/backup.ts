@@ -9,6 +9,7 @@
  *   4) 总容量硬上限: 全目录物理占用超过 BACKUP_MAX_TOTAL_MB 时按最旧淘汰, 死守每库最新 1 份底线。
  * 失败时以非零退出码结束, 并清理半成品文件。
  */
+import { rmSync } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
@@ -27,6 +28,7 @@ import {
   main,
   needAlnum,
   pruneByTotalBudget,
+  registerSignalCleanup,
   run,
   stamp,
   t,
@@ -71,6 +73,9 @@ const backupOneDb = async (
 
   const final = join(BACKUP_DIR, `mongo-${db}-${stamp()}.archive.gz`);
   const partial = `${final}.partial`;
+  const unregisterPartialCleanup = registerSignalCleanup(() => {
+    rmSync(partial, { force: true });
+  });
 
   try {
     log(
@@ -106,6 +111,7 @@ const backupOneDb = async (
       ),
     );
   } finally {
+    unregisterPartialCleanup();
     await rm(partial, { force: true });
   }
 

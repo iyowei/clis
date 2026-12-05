@@ -17,17 +17,15 @@ describe('R20 codd Podman 模板信号清理与沙箱停止加固', () => {
     const drillSrc = readFileSync(join(TEMPLATE_DIR, 'drill.ts'), 'utf8');
 
     expect(libSrc).toContain('terminateActiveChildren');
-    expect(libSrc).toContain("process.once('SIGINT'");
-    expect(libSrc).toContain("process.once('SIGTERM'");
+    expect(libSrc).toContain('registerSignalCleanup');
+    expect(libSrc).toContain("process.on('SIGINT'");
+    expect(libSrc).toContain("process.on('SIGTERM'");
     expect(libSrc).toContain("process.off('SIGINT'");
     expect(libSrc).toContain("process.off('SIGTERM'");
     expect(libSrc).toContain('rmSync(dir, { recursive: true, force: true })');
 
-    expect(drillSrc).toContain('cleanupSandboxOnSignal');
-    expect(drillSrc).toContain("process.once('SIGINT'");
-    expect(drillSrc).toContain("process.once('SIGTERM'");
-    expect(drillSrc).toContain("process.off('SIGINT'");
-    expect(drillSrc).toContain("process.off('SIGTERM'");
+    expect(drillSrc).toContain('registerSignalCleanup');
+    expect(drillSrc).toContain('unregisterSandboxCleanup');
     expect(drillSrc).toContain('killTimer = setTimeout(done, 1000)');
     expect(drillSrc).toContain("try {\n      if (!proc.kill('SIGTERM'))");
   });

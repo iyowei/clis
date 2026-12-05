@@ -118,6 +118,25 @@ export const withRawModeSession = async <T>(
   handlers: RawSessionHandlers<T>,
 ): Promise<T> =>
   await new Promise<T>((resolve, reject) => {
+    const stdinState = stdin as {
+      readableEnded?: boolean;
+      destroyed?: boolean;
+    };
+    if (stdinState.readableEnded === true || stdinState.destroyed === true) {
+      handlers.onBeforeClose?.();
+      safeSetRawMode(false);
+      restoreDefaultCursor();
+      reject(
+        new PromptCancelledError(
+          ct(
+            '输入流已关闭, 已取消配置向导',
+            'Input stream closed; wizard cancelled',
+          ),
+        ),
+      );
+      return;
+    }
+
     const decoder = new StringDecoder('utf8');
     let settled = false;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -130,6 +149,7 @@ export const withRawModeSession = async <T>(
       stdin.off('data', onData);
       stdin.off('end', onClose);
       stdin.off('close', onClose);
+      stdin.off('error', onClose);
       stdout.off('resize', onResize);
       process.off('SIGINT', onSigInt);
       process.off('SIGTERM', onSigTerm);
@@ -233,6 +253,7 @@ export const withRawModeSession = async <T>(
     stdin.on('data', onData);
     stdin.once('end', onClose);
     stdin.once('close', onClose);
+    stdin.once('error', onClose);
     stdout.on('resize', onResize);
     process.once('SIGINT', onSigInt);
     process.once('SIGTERM', onSigTerm);

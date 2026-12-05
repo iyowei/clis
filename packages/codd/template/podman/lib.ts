@@ -317,6 +317,101 @@ export const terminateActiveChildren = (): void => {
   activeChildren.clear();
 };
 
+type SignalCleanupHook = () => void | Promise<void>;
+const signalCleanupStack: SignalCleanupHook[] = [];
+let signalHandlersInstalled = false;
+let exitingOnSignal = false;
+
+const terminateAndWaitActiveChildren = async (
+  maxWaitMs = 250,
+): Promise<void> => {
+  const pending = [...activeChildren].filter(
+    (child) => child.exitCode === null && child.signalCode === null,
+  );
+  terminateActiveChildren();
+  if (pending.length === 0) return;
+  await Promise.race([
+    Promise.all(
+      pending.map(
+        (child) =>
+          new Promise<void>((resolve) => {
+            if (child.exitCode !== null || child.signalCode !== null) {
+              resolve();
+              return;
+            }
+            child.once('exit', () => resolve());
+          }),
+      ),
+    ),
+    new Promise<void>((resolve) => setTimeout(resolve, maxWaitMs)),
+  ]);
+  for (const child of pending) {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // 进程已退出时忽略
+      }
+    }
+  }
+};
+
+const runSignalCleanupsAndExit = async (code: number): Promise<void> => {
+  if (exitingOnSignal) return;
+  exitingOnSignal = true;
+  await terminateAndWaitActiveChildren(250);
+  while (signalCleanupStack.length > 0) {
+    const hook = signalCleanupStack.pop()!;
+    try {
+      await Promise.race([
+        Promise.resolve(hook()),
+        new Promise<void>((resolve) => setTimeout(resolve, 400)),
+      ]);
+    } catch {
+      // 单个清理失败不阻断其余 LIFO 清理钩子
+    }
+  }
+  process.exit(code);
+};
+
+const onGlobalSigInt = (): void => {
+  void runSignalCleanupsAndExit(130);
+};
+const onGlobalSigTerm = (): void => {
+  void runSignalCleanupsAndExit(143);
+};
+
+const syncSignalHandlers = (): void => {
+  if (signalCleanupStack.length > 0 && !signalHandlersInstalled) {
+    signalHandlersInstalled = true;
+    process.on('SIGINT', onGlobalSigInt);
+    process.on('SIGTERM', onGlobalSigTerm);
+  } else if (signalCleanupStack.length === 0 && signalHandlersInstalled) {
+    signalHandlersInstalled = false;
+    process.off('SIGINT', onGlobalSigInt);
+    process.off('SIGTERM', onGlobalSigTerm);
+  }
+};
+
+/**
+ * 注册进程信号清理钩子 (按 LIFO 逆序执行, 支持嵌套与异步短等待), 返回幂等注销函数。
+ * 统一托管 SIGINT(130) / SIGTERM(143), 避免多处各自 `process.exit` 跳过内层清理或遗留 `.partial` / 明文凭据。
+ */
+export const registerSignalCleanup = (
+  hook: SignalCleanupHook,
+): (() => void) => {
+  signalCleanupStack.push(hook);
+  syncSignalHandlers();
+  let removed = false;
+  return () => {
+    if (removed) return;
+    removed = true;
+    const idx = signalCleanupStack.lastIndexOf(hook);
+    if (idx !== -1) signalCleanupStack.splice(idx, 1);
+    syncSignalHandlers();
+  };
+};
+
 /**
  * 在每次调用独享的 0700 临时目录下写入 0600 凭据配置文件并在结束或收到中断信号时彻底删除,
  * 避免手动与定时备份/恢复并发运行共用固定 /tmp/*.yml 时互相覆盖或异常中断后遗留明文凭据。
@@ -327,27 +422,16 @@ export const withTempToolConfig = async <T>(
   fn: (confFile: string) => Promise<T>,
 ): Promise<T> => {
   const dir = await mkdtemp(join(tmpdir(), `${prefix}-${process.pid}-`));
-  const cleanupOnSignal = (code: number): void => {
-    terminateActiveChildren();
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // 临时目录已移除时忽略
-    }
-    process.exit(code);
-  };
-  const onSigInt = (): void => cleanupOnSignal(130);
-  const onSigTerm = (): void => cleanupOnSignal(143);
-  process.once('SIGINT', onSigInt);
-  process.once('SIGTERM', onSigTerm);
+  const unregisterCleanup = registerSignalCleanup(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
   try {
     await chmod(dir, 0o700);
     const confFile = join(dir, 'tool.yml');
     await writeFile(confFile, yamlContent, { mode: 0o600 });
     return await fn(confFile);
   } finally {
-    process.off('SIGINT', onSigInt);
-    process.off('SIGTERM', onSigTerm);
+    unregisterCleanup();
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 };
