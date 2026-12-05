@@ -18,12 +18,12 @@
 >
 > - **AppleSMC**: Mac 主板上负责传感器与风扇控制的硬件控制器 (仅 macOS 可用)。
 > - **LaunchDaemon**: macOS 系统级后台守护进程 (`com.iyowei.fan`), 负责开机与睡眠/开盖后恢复预设转速。
-> - **保底下限 vs `--fixed`**: 默认模式下 `fan set` / `fan min` 设的是最低保底转速 (高于 `65°C` 自动温控提速, 降温回落); 加上 `--fixed` 则锁死恒定转速。
+> - **积极散热 (`auto` + 保底) vs `--fixed`**: 默认 `fan auto`、`fan set` 与 `fan min` 共享同一套可自定义积极散热阈值 (默认 `45°C`, 可用 `fan boost <温度|default>` 在 `30–85°C` 间修改, `92°C` 满速; `auto` 降温至 `阈值 - 3°C` 自动释放停转); 加上 `--fixed` 则锁死恒定转速。
 
 ## 运行要求
 
 - **双运行时与装包差异**: Homebrew、`install.sh` 一键脚本、仓内 `bin/fan` 启动器与 `bunx @iyowei/fan-cli` 均可在纯 Bun 或纯 Node.js (`>= 22.18.0`) 环境下直接运行 (`bunx` 直接由 Bun 执行入口, 不经 OS shebang); 而 `npx` 以及 `npm install -g` / `bun install -g` 全局装包生成的符号链接指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需由 OS 内核先拉起宿主 `node` (`engines.node >= 22.18.0`; 进入后若存在 Bun 会自动切入 Bun), 纯 Bun 无 Node 的 Mac 请用「1. Homebrew」、「2. 一键脚本安装」、「3. `bunx`」或「5. 本地源码运行」。
-- **宿主机**: 仅限 macOS (`package.json` 声明 `"os": ["darwin"]`, Linux / Windows 下包管理器直接以 `EBADPLATFORM` 拒装, `packages/fan-cli/install.ps1` 零外网拒装)。面向具备 AppleSMC (`IOKit`) 的 `arm64` / `x86_64` Mac, 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖**; `status` 与 `persist status` 只读无需 `sudo`, 首次持久化写入 (`set` / `max` / `min`) 或 `persist install` 仅通过 1 次 `/usr/bin/sudo` 启用常驻 root `LaunchDaemon` (从旧版 Python 守护升级时 `fan update` 或 `fan persist sync` 会自动无损切换并清理旧脚本), 守护就绪后后续 `set` / `max` / `min` / `auto` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 仅放行边界校验后的白名单调速指令, 双向属主与 `getpeereid` 认证) 免重复 `sudo` 执行 (未装守护时按需回退 `/usr/bin/sudo`)。
+- **宿主机**: 仅限 macOS (`package.json` 声明 `"os": ["darwin"]`, Linux / Windows 下包管理器直接以 `EBADPLATFORM` 拒装, `packages/fan-cli/install.ps1` 零外网拒装)。面向具备 AppleSMC (`IOKit`) 的 `arm64` / `x86_64` Mac, 内置原生 Universal Mach-O 助手 (`assets/bin/fan-helper`), **零 Python 与 Xcode Command Line Tools 依赖**; `status`、无参 `boost` 与 `persist status` 只读无需 `sudo`, 首次持久化写入 (`set` / `max` / `min` / `auto` / `boost <温度|default>`) 或 `persist install` 仅通过 1 次 `/usr/bin/sudo` 启用常驻 root `LaunchDaemon` (从旧版 Python 守护升级时 `fan update` 或 `fan persist sync` 会自动无损切换并清理旧脚本), 守护就绪后后续 `set` / `max` / `min` / `auto` / `boost` / `--once` / `apply` 全部经受控本地 Unix Socket (`/Library/Application Support/iyowei-fan/fan.sock`, 仅放行边界校验后的白名单调速指令, 双向属主与 `getpeereid` 认证) 免重复 `sudo` 执行 (未装守护时按需回退 `/usr/bin/sudo`)。
 - **零第三方运行时依赖**。
 
 ## 安装
@@ -79,7 +79,7 @@ npx @iyowei/fan-cli
 
 ### 4. 全局安装 (npm / bun)
 
-> **注意**: 通过 `npm install -g` 或 `bun install -g` 全局装包生成的软链指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需宿主 `PATH` 中有 `node` (`>= 22.18.0`); 纯 Bun 无 Node 的 Mac 请使用上方 Homebrew 或一键脚本安装。此外, 执行 `fan set` / `fan max` / `fan min` 时会自动安装并同步 `LaunchDaemon`, 下方 `fan persist install` 仅用于提前安装或手动修复守护服务。
+> **注意**: 通过 `npm install -g` 或 `bun install -g` 全局装包生成的软链指向 `bin/fan.mjs` (`#!/usr/bin/env node`), 需宿主 `PATH` 中有 `node` (`>= 22.18.0`); 纯 Bun 无 Node 的 Mac 请使用上方 Homebrew 或一键脚本安装。此外, 执行持久化 `fan set` / `fan max` / `fan min` / `fan auto` / `fan boost` 时会自动安装并同步 `LaunchDaemon`, 下方 `fan persist install` 仅用于提前安装或手动修复守护服务。
 
 ```shell
 # 注意: npm / bun install -g 产生的全局入口依赖 node 引导 (bin/fan.mjs shebang)
@@ -110,7 +110,7 @@ fan status
 # 每 1 秒原地持续刷新状态面板 (支持 0.1–3600 秒如 `1` 或 `1s`, Ctrl+C 退出; 管道自动降级单行流, 加 `--json` 输出逐行 NDJSON)
 fan status -w 1
 
-# 以 JSON 格式输出状态 (同时支持 status / persist / lang / update 与结构化报错)
+# 以 JSON 格式输出状态 (全局支持全部子命令与结构化报错)
 fan status --json
 
 # 设定转速保底下限并默认持久化记住 (支持 3000 / 3000rpm 或 60%; 0% 仍为最低起转而非停转)
@@ -122,9 +122,15 @@ fan min
 # 可选: 锁定恒定转速, 不随温度自动提速
 fan set 3000 --fixed
 
-# 开启全速模式或恢复系统自动温控 (空闲降至 0 RPM 停转, 并覆盖手动预设)
+# 开启全速模式或自动温控 (低负载可降至 0 RPM 停转, 超过积极散热阈值默认 45°C 自动提速)
 fan max
 fan auto
+
+# 查看或修改全系统积极散热起始阈值 (默认 45°C, 支持 30–85°C、0.1°C 与 °C/c 后缀, 或 default / reset)
+fan boost
+fan boost 55
+fan boost 55.5°C
+fan boost default   # 或 fan boost reset
 
 # 仅本次生效 (固定转速无高温提速), 不改写持久化配置 (唤醒前不会被守护覆写)
 fan set 50% --once
@@ -158,24 +164,24 @@ fan update
 
 > **中英双语支持**: `fan` 默认按操作系统首选语言自动展示 (`system`), 也支持通过 `fan lang <system|en|zh>` 独立持久化语言偏好 (`~/.config/fan/lang.json`), 或通过 `--lang <system|en|zh>`、`FAN_LANG`、`CLIS_LANG` 单次覆盖。
 
-> **说明**: 使用本工具无需安装 `Macs Fan Control` 等第三方风扇软件; 只需直接执行 `fan set 3000`、`fan set 60%`、`fan max` 或 `fan auto` 即可改写并默认持久化系统风扇设定。执行持久化 `set` / `max` / `min` 时会自动确保内置 `LaunchDaemon` (`com.iyowei.fan`) 已安装并同步至最新原生助手 (`fan-helper`) 与 plist: `set` 与 `min` 默认采用保底下限策略 (核心温度超过 `65°C` 需要更大散热风量时自动平滑拉高转速, 降温后回落并死守设定下限), 无外接屏合盖、系统睡眠及无用户活跃的后台 `DarkWake` 期间自动将风扇切回 `auto` 停转 (外接显示器合盖桌面模式与亮屏会话空闲息屏均保留转速), 开机与唤醒/开盖时按 `state.json` 恢复, 且自动识别并避让 `--once` 临时设定。如果本机之前装过并仍在后台运行第三方固定预设, 先退出对应软件即可避免冲突覆写。
+> **说明**: 使用本工具无需安装 `Macs Fan Control` 等第三方风扇软件; 只需直接执行 `fan set 3000`、`fan set 60%`、`fan max`、`fan auto` 或 `fan boost 55` 即可改写并默认持久化系统风扇设定。执行持久化 `set` / `max` / `min` / `auto` / `boost` 时会自动确保内置 `LaunchDaemon` (`com.iyowei.fan`) 已安装并同步至最新原生助手 (`fan-helper`) 与 plist: `auto`、`set` 与 `min` 共享可自定义积极散热起始阈值 (默认 `45°C`, 可经 `fan boost <30-85|default>` 修改, 核心超阈值后平滑提速至 `92°C` 满速, 降温后保底模式回落至下限、`auto` 降至 `阈值 - 3°C` 释放回 macOS 停转), 无外接屏合盖、系统睡眠及无用户活跃的后台 `DarkWake` 期间自动将风扇切回 `auto` 停转 (外接显示器合盖桌面模式与亮屏会话空闲息屏均保留转速), 开机与唤醒/开盖时按 `state.json` 恢复, 且自动识别并避让 `--once` 临时设定。如果本机之前装过并仍在后台运行第三方固定预设, 先退出对应软件即可避免冲突覆写。
 
 > **--json 输出与 `--` 参数约定**:
 >
-> - **成功 (`stdout`, 退出码 `0`)**: `status` 与调速命令 (`set` / `max` / `min` / `auto` / `apply`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`, 写操作另带 `didPersist` / `daemonAction`), `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `socketPath` / `ipcReady` / `logPath` / `state` 及可选 `stateError`; `persist sync --json` 额外包含 `action`); 工具与元命令 (`lang` / `update` / `uninstall` / `-V` / `--help`) 返回 `{ ok: true, ... }` (`update --json` 在触发守护同步时附带 `daemonSync`)。
+> - **成功 (`stdout`, 退出码 `0`)**: `status`、`apply` 与变更命令 (`set` / `max` / `min` / `auto` / `boost <温度|default>`) 直接输出 `FanStatusReport` (`fans` / `hotspotTempC` / `macsFanControlRunning` / `warnings` / `persisted`; 其中 `set` / `max` / `min` / `auto` / `boost <温度|default>` 另带 `didPersist` 与可选 `daemonAction` / `daemonMigratedFromLegacy`), 无参 `fan boost --json` 输出 `{ boostTempC, defaultBoostTempC, isDefault, minTempC, maxTempC, fullTempC, autoReleaseTempC, hotspotTempC?, persisted, fans, warnings }`, `-w --json` 按行输出 `{ timestamp, ...FanStatusReport }` NDJSON 流; `persist` 直接输出 `PersistDaemonStatus` (`installed` / `running` / `label` / `plistPath` / `daemonScriptPath` / `statePath` / `socketPath` / `ipcReady` / `logPath` / `state` 及可选 `stateError`; `persist sync --json` 额外包含 `action`); 工具与元命令 (`lang` / `update` / `uninstall` / `-V` / `--help`) 返回 `{ ok: true, ... }` (`update --json` 在触发守护同步时附带 `daemonSync`)。
 > - **失败 (`stderr`, 退出码 `1`)**: 统一输出 `{ ok: false, error: { code, message, hint? } }`。
 > - **`--` 结束选项解析**: 支持标准 POSIX `--` 将后续 token 作为位置参数处理 (如 `fan set -- 3000`); 源码态试跑建议通过 `./packages/fan-cli/bin/fan` 调用, 以免直接 `bun src/cli.ts --` 时首个 `--` 被 Bun 自身消费。
 
 ## 退出码
 
-- `0`: 成功 (`status` / `set` / `max` / `min` / `auto` / `apply` / `persist` / `lang` / `update` / `uninstall` / `--version` / `--help`)
+- `0`: 成功 (`status` / `set` / `max` / `min` / `auto` / `boost` / `apply` / `persist` / `lang` / `update` / `uninstall` / `--version` / `--help`)
 - `1`: 失败 (参数非法、非 macOS 平台、SMC/守护异常或 `sudo` 提权被拒)
 
 ## 遵循的社区最佳实践
 
 `fan` 遵循以下六项 CLI 规范:
 
-- **AI Agent 友好与确定性执行**: 读状态、实时监控与报错全链路支持结构化 `--json` (含 `-w --json` NDJSON 流与统一错误 JSON); 调速默认启用 `65°C` 温控保底下限自动提速防过热; root 守护就绪后经本地 Unix Socket IPC (协议 `v=1` 严格白名单) 免 `sudo` 非交互执行, 配合 `@iyowei/fan` 可编程 API 保持行为一致。
+- **AI Agent 友好与确定性执行**: 读状态、`boost`、实时监控与报错全链路支持结构化 `--json` (含 `-w --json` NDJSON 流与统一错误 JSON); `auto` 与保底模式默认共享 `45°C` 可自定义积极散热防过热; root 守护就绪后经本地 Unix Socket IPC (协议 `v=1` 严格白名单) 免 `sudo` 非交互执行, 配合 `@iyowei/fan` 可编程 API 保持行为一致。
 - **[clig.dev](https://clig.dev)**: `stdout`/`stderr` 分流、支持子命令专项 `--help` (`fan set --help` / `fan persist --help`)、面向误操作的纠错引导, 以及全局一致的 `--json` (含 `-w --json` NDJSON 流与 JSON 错误输出)。
 - **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长旗标 (`--no-save` / `--fixed`) 与稳定 `0` / `1` 退出码。
 - **[`NO_COLOR`](https://no-color.org)**: 非空 `NO_COLOR` 自动关闭 ANSI 着色 (`TERM=dumb` 或非 TTY 一并关闭原地重绘与全部 ANSI 转义), 纯文本与着色版字符骨架逐字等价。

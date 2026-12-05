@@ -132,13 +132,13 @@ function parseSmcOutput(
     'SMC_COMMAND_FAILED',
     loc(
       locale,
-      'AppleSMC 返回格式异常 (非数组)',
+      'AppleSMC 返回格式异常',
       'AppleSMC returned unexpected response shape',
     ),
     {
       details: {
         reason: 'smc_command_failed',
-        detail: 'Unexpected non-array response from AppleSMC',
+        detail: 'Unexpected response shape from AppleSMC',
       },
     },
   );

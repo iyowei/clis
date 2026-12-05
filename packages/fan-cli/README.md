@@ -18,12 +18,12 @@ This CLI is a thin parsing and rendering shell over [`@iyowei/fan`](https://www.
 >
 > - **AppleSMC**: Apple's System Management Controller on the logic board that exposes temperature sensors and fan controls on macOS.
 > - **LaunchDaemon**: A macOS system background service (`com.iyowei.fan`) that restores your preset on boot and wake, and releases fans to `auto` on sleep.
-> - **Speed floor vs. `--fixed`**: By default `fan set` and `fan min` set a minimum RPM floor (auto-ramping smoothly above `65°C` and cooling back down); add `--fixed` to lock a constant RPM.
+> - **Active cooling (`auto` & floor) vs. `--fixed`**: By default `fan auto`, `fan set`, and `fan min` share a customizable thermal boost threshold (default `45°C`, editable `30–85°C` via `fan boost <temp|default>`, ramping to `maxRpm` at `92°C`; `auto` releases back to `0 RPM` idle at `threshold - 3°C`); add `--fixed` to lock a constant RPM.
 
 ## Requirements
 
 - **Runtime & install paths**: Homebrew, `install.sh`, the repository POSIX wrapper `bin/fan`, and `bunx @iyowei/fan-cli` work with Bun alone or Node.js (`>= 22.18.0`) — `bunx` executes `bin/fan.mjs` directly under Bun without kernel shebang resolution. By contrast, `npx` and global installs (`npm install -g` / `bun install -g`) symlink `bin/fan.mjs` (`#!/usr/bin/env node`), requiring `node` (`engines.node >= 22.18.0`) on `PATH` for the kernel to bootstrap before switching to Bun; on pure-Bun Macs without Node, use Homebrew (Section 1), `install.sh` (Section 2), `bunx` (Section 3), or symlink `bin/fan` (Section 5).
-- **Host platform**: macOS only (`package.json` declares `"os": ["darwin"]`, so package managers reject installation on Linux/Windows with `EBADPLATFORM`, and `packages/fan-cli/install.ps1` rejects Windows zero-network). Targets `arm64` / `x86_64` Macs with AppleSMC (`IOKit`), powered by the bundled native Universal Mach-O helper (`assets/bin/fan-helper`) with **zero Python or Xcode Command Line Tools dependency**; `status` and `persist status` are read-only without `sudo`, and your first persisted write (`set`, `max`, `min`) or `persist install` elevates once via `/usr/bin/sudo` to start the root `LaunchDaemon` (upgrading from an older Python-based daemon migrates automatically via `fan update` or `fan persist sync`). Once running, `set`, `max`, `min`, `auto`, `--once`, and `apply` talk to a restricted local Unix domain socket (`/Library/Application Support/iyowei-fan/fan.sock`, allowlisted validated commands only, mutual UID/root verification) with no repeated `sudo` prompts (falling back to `/usr/bin/sudo` only if the daemon is not installed).
+- **Host platform**: macOS only (`package.json` declares `"os": ["darwin"]`, so package managers reject installation on Linux/Windows with `EBADPLATFORM`, and `packages/fan-cli/install.ps1` rejects Windows zero-network). Targets `arm64` / `x86_64` Macs with AppleSMC (`IOKit`), powered by the bundled native Universal Mach-O helper (`assets/bin/fan-helper`) with **zero Python or Xcode Command Line Tools dependency**; `status`, `boost` (read-only), and `persist status` need no `sudo`, and your first persisted write (`set`, `max`, `min`, `auto`, `boost <temp|default>`) or `persist install` elevates once via `/usr/bin/sudo` to start the root `LaunchDaemon` (upgrading from an older Python-based daemon migrates automatically via `fan update` or `fan persist sync`). Once running, `set`, `max`, `min`, `auto`, `boost`, `--once`, and `apply` talk to a restricted local Unix domain socket (`/Library/Application Support/iyowei-fan/fan.sock`, allowlisted validated commands only, mutual UID/root verification) with no repeated `sudo` prompts (falling back to `/usr/bin/sudo` only if the daemon is not installed).
 - **Zero third-party runtime dependencies**.
 
 ## Installation
@@ -79,7 +79,7 @@ npx @iyowei/fan-cli
 
 ### 4. Global install (npm / bun)
 
-> **Note**: Package-manager global installs (`npm` / `bun install -g`) symlink `bin/fan.mjs` (`#!/usr/bin/env node`), which requires `node` (`>= 22.18.0`) on `PATH` (use Homebrew or `install.sh` above on pure-Bun hosts without Node). Persisted `fan set` / `max` / `min` commands automatically install and sync the `LaunchDaemon`; `fan persist install` below is optional for pre-installation or manual repair.
+> **Note**: Package-manager global installs (`npm` / `bun install -g`) symlink `bin/fan.mjs` (`#!/usr/bin/env node`), which requires `node` (`>= 22.18.0`) on `PATH` (use Homebrew or `install.sh` above on pure-Bun hosts without Node). Persisted `fan set` / `max` / `min` / `auto` / `boost` commands automatically install and sync the `LaunchDaemon`; `fan persist install` below is optional for pre-installation or manual repair.
 
 ```shell
 # Note: global npm / bun install -g symlinks require node on PATH to trigger bin/fan.mjs
@@ -110,7 +110,7 @@ fan status
 # Refresh live status panel in place every 1s (accepts 0.1–3600s e.g. `1` or `1s`, Ctrl+C to exit; pipes fall back to single-line stream, `--json` emits NDJSON)
 fan status -w 1
 
-# Emit structured JSON (works across status / persist / lang / update and error outputs)
+# Emit structured JSON (supported across all subcommands and error outputs)
 fan status --json
 
 # Set and persist speed floors (accepts `3000`, `3000rpm`, or `60%`; 0% is min spinning RPM, not off)
@@ -122,9 +122,15 @@ fan min
 # Optional: lock a constant RPM without automatic thermal boost
 fan set 3000 --fixed
 
-# Full speed or restore macOS automatic thermal control (allows 0 RPM idle, persisted by default)
+# Full speed or automatic thermal control (0 RPM idle, actively boosts above threshold, default 45°C)
 fan max
 fan auto
+
+# Inspect or customize the system-wide thermal boost start threshold (default 45°C, 30–85°C with 0.1°C & °C/c suffixes, default/reset)
+fan boost
+fan boost 55
+fan boost 55.5°C
+fan boost default   # or: fan boost reset
 
 # Temporary fixed-speed override without modifying the saved configuration (no thermal boost)
 fan set 50% --once
@@ -158,24 +164,24 @@ fan update
 
 > **Language**: `fan` automatically detects your macOS system UI language (`system` by default) and supports independent per-tool customization via `fan lang <system|en|zh>` (`~/.config/fan/lang.json`), per-run `--lang <system|en|zh>`, or `FAN_LANG` / `CLIS_LANG`.
 
-> **Tip**: No third-party fan app (such as `Macs Fan Control`) is required. Running `fan set` / `fan max` / `fan min` / `fan auto` persists your preset by default and keeps the `com.iyowei.fan` `LaunchDaemon` installed and synced: `set` and `min` act as a thermal-safe speed floor by default (ramping above your floor when SoC die temperatures exceed `65°C` and gliding back down to your floor as it cools), releases fans to `auto` on non-docked lid close, sleep, and headless `DarkWake` (preserving speeds in docked external-display clamshell mode), restores `state.json` on boot and full wake / lid open, and respects `--once` temporary overrides. If you previously installed a GUI fan controller and left it running in the background with a fixed preset, quit it first so it does not overwrite `fan` CLI targets.
+> **Tip**: No third-party fan app (such as `Macs Fan Control`) is required. Running `fan set` / `fan max` / `fan min` / `fan auto` / `fan boost <temp|default>` persists your preset by default and keeps the `com.iyowei.fan` `LaunchDaemon` installed and synced: `auto`, `set`, and `min` share a configurable thermal boost threshold (default `45°C`, customizable `30–85°C` via `fan boost`), ramping smoothly up to `maxRpm` at `92°C` and cooling back down (`auto` releases back to macOS `0 RPM` idle at `threshold - 3°C`), releasing fans to `auto` on non-docked lid close, sleep, and headless `DarkWake` (preserving speeds in docked external-display clamshell mode), restoring `state.json` on boot and full wake / lid open, and respecting `--once` temporary overrides. If you previously installed a GUI fan controller and left it running in the background with a fixed preset, quit it first so it does not overwrite `fan` CLI targets.
 
 > **`--json` shapes & `--` separator**:
 >
-> - **Success (`stdout`, exit `0`)**: `status` and mutation commands (`set`, `max`, `min`, `auto`, `apply`) return `FanStatusReport` (`fans`, `hotspotTempC`, `macsFanControlRunning`, `warnings`, `persisted`, plus `didPersist` / `daemonAction` on mutations); `-w --json` streams `{ timestamp, ...FanStatusReport }` JSON lines (NDJSON). `persist` returns `PersistDaemonStatus` (`installed`, `running`, `label`, `plistPath`, `daemonScriptPath`, `statePath`, `socketPath`, `ipcReady`, `logPath`, `state`, plus optional `stateError`; `persist sync --json` also includes `action`). Utility/meta commands (`lang`, `update`, `uninstall`, `-V/--version`, `--help`) return `{ ok: true, ... }` (`update --json` includes `daemonSync` when post-update daemon sync runs).
+> - **Success (`stdout`, exit `0`)**: `status`, `apply`, and mutation commands (`set`, `max`, `min`, `auto`, `boost <temp|default>`) return `FanStatusReport` (`fans`, `hotspotTempC`, `macsFanControlRunning`, `warnings`, `persisted`; mutations `set`/`max`/`min`/`auto`/`boost <temp|default>` also include `didPersist` and optional `daemonAction` / `daemonMigratedFromLegacy`); read-only `fan boost --json` returns `{ boostTempC, defaultBoostTempC, isDefault, minTempC, maxTempC, fullTempC, autoReleaseTempC, hotspotTempC?, persisted, fans, warnings }`; `-w --json` streams `{ timestamp, ...FanStatusReport }` JSON lines (NDJSON). `persist` returns `PersistDaemonStatus` (`installed`, `running`, `label`, `plistPath`, `daemonScriptPath`, `statePath`, `socketPath`, `ipcReady`, `logPath`, `state`, plus optional `stateError`; `persist sync --json` also includes `action`). Utility/meta commands (`lang`, `update`, `uninstall`, `-V/--version`, `--help`) return `{ ok: true, ... }` (`update --json` includes `daemonSync` when post-update daemon sync runs).
 > - **Failure (`stderr`, exit `1`)**: always emits `{ ok: false, error: { code, message, hint? } }`.
 > - **POSIX `--`**: supported to end option parsing before positional tokens (e.g. `fan set -- 3000`); when running locally from source, invoke `./packages/fan-cli/bin/fan` so Bun itself does not strip a root leading `--`.
 
 ## Exit codes
 
-- `0`: success (`status`, `set`, `max`, `min`, `auto`, `apply`, `persist`, `lang`, `update`, `uninstall`, `--version`, `--help`).
+- `0`: success (`status`, `set`, `max`, `min`, `auto`, `boost`, `apply`, `persist`, `lang`, `update`, `uninstall`, `--version`, `--help`).
 - `1`: failure (invalid arguments, unsupported platform, SMC/daemon failure, or `sudo` permission denied).
 
 ## Standards & Best Practices
 
 `fan` follows six CLI standards:
 
-- **AI-Agent Friendly & Deterministic Execution**: structured `--json` output across status, `-w --json` NDJSON streams, and error payloads (`{ ok: false, error: { code, message } }`); thermal-safe `65°C` speed floor with automatic ramping by default; non-interactive speed control without repeated `sudo` once the root daemon is ready, routed over a local Unix socket (`v=1` strict allowlist) and backed by the `@iyowei/fan` API.
+- **AI-Agent Friendly & Deterministic Execution**: structured `--json` output across status, `boost`, `-w --json` NDJSON streams, and error payloads (`{ ok: false, error: { code, message } }`); configurable thermal boost (`45°C` default across `auto` and floor presets); non-interactive speed control without repeated `sudo` once the root daemon is ready, routed over a local Unix socket (`v=1` strict allowlist) and backed by the `@iyowei/fan` API.
 - **[clig.dev](https://clig.dev)**: `stdout` vs. `stderr` separation, subcommand `--help` (`fan set --help`, `fan persist --help`), actionable hints for common mistakes, and `--json` (including NDJSON `--watch` streams and JSON error payloads).
 - **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--no-save`, `--fixed`), and predictable `0` / `1` exit codes.
 - **[`NO_COLOR`](https://no-color.org)**: disables ANSI colors on non-empty `NO_COLOR`, and disables in-place redraws / strips all ANSI escapes on `TERM=dumb` or non-TTY streams while keeping plain-text parity.

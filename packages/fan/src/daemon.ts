@@ -386,7 +386,7 @@ export function installPersistDaemon(
   return getPersistDaemonStatus(opts);
 }
 
-/** 停止并卸载开机/睡眠唤醒恢复 `LaunchDaemon` (传 purgeState=true 时同步清除持久化状态与日志目录) */
+/** 停止并卸载开机/睡眠唤醒恢复 `LaunchDaemon` (传 purgeState=true 时同步清除 state.json、单文件日志并 rmdir 空支持目录) */
 export function uninstallPersistDaemon(
   opts: DaemonPaths & { purgeState?: boolean } = {},
 ): PersistDaemonStatus {

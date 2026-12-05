@@ -3,8 +3,15 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { renderShimmerText, spinnerFrameAt } from '@iyowei/cli-tty';
-import type { FanController, FanInfo, FanStatusReport } from '@iyowei/fan';
+import {
+  type FanController,
+  type FanInfo,
+  type FanStatusReport,
+  resolveTargetRpm,
+} from '@iyowei/fan';
 
+import type { CliOptions } from './args.ts';
+import type { BoostMutationAction } from './render-boost.ts';
 import {
   SETTLE_TOLERANCE_RPM,
   isManualFanSettled,
@@ -24,10 +31,38 @@ export {
   runWatchLoop,
 } from './watch-loop.ts';
 
+export function executeControllerAction(
+  controller: FanController,
+  options: CliOptions,
+): FanStatusReport {
+  const fanOpts = { fanIndex: options.fanIndex, persist: !options.once };
+  if (options.command === 'status') {
+    return controller.status({ fanIndex: options.fanIndex });
+  }
+  if (options.command === 'set') {
+    return controller.set({
+      speed: options.speed!,
+      fixed: options.fixed,
+      ...fanOpts,
+    });
+  }
+  if (options.command === 'max') return controller.max(fanOpts);
+  if (options.command === 'min') {
+    return controller.min({ fixed: options.fixed, ...fanOpts });
+  }
+  if (options.command === 'auto') return controller.auto(fanOpts);
+  if (options.command === 'boost') {
+    return options.boostTemp !== undefined
+      ? controller.setBoostTemp({ temp: options.boostTemp })
+      : controller.status();
+  }
+  return controller.apply();
+}
+
 export function getActionTitle(
   command: string,
   locale: Locale,
-  opts?: { fixed?: boolean; once?: boolean },
+  opts?: { fixed?: boolean; once?: boolean; boostAction?: BoostMutationAction },
 ): string {
   const isFixedOrOnce = opts?.fixed === true || opts?.once === true;
   switch (command) {
@@ -43,6 +78,10 @@ export function getActionTitle(
         : t(locale, '已设定最低转速下限', 'Minimum Floor Set');
     case 'auto':
       return t(locale, '已恢复系统自动温控', 'Automatic Thermal Control');
+    case 'boost':
+      return opts?.boostAction === 'reset'
+        ? t(locale, '已恢复默认散热阈值', 'Boost Threshold Reset')
+        : t(locale, '已更新积极散热阈值', 'Boost Threshold Updated');
     case 'apply':
       return t(locale, '已应用持久化配置', 'Saved Preset Applied');
     default:
@@ -98,6 +137,23 @@ function hasExternalOverride(
     if (initFan.mode !== 'manual') return false;
     const curFan = current.fans.find((f) => f.index === initFan.index);
     if (curFan === undefined) return false;
+    if (initial.didPersist !== false) {
+      const entry = initial.persisted?.fans[String(initFan.index)];
+      if (entry?.mode === 'auto') return false;
+      if (
+        entry?.mode === 'manual' &&
+        entry.strategy !== 'fixed' &&
+        !(entry.kind === 'percent' && entry.value >= 100)
+      ) {
+        if (curFan.mode === 'auto') return true;
+        const spec =
+          entry.kind === 'percent'
+            ? ({ kind: 'percent', percent: entry.value } as const)
+            : ({ kind: 'rpm', rpm: entry.value } as const);
+        const { targetRpm: baseFloorRpm } = resolveTargetRpm(curFan, spec);
+        return curFan.targetRpm < baseFloorRpm - SETTLE_TOLERANCE_RPM;
+      }
+    }
     if (curFan.mode === 'auto') return true;
     return curFan.targetRpm < initFan.targetRpm - SETTLE_TOLERANCE_RPM;
   });
@@ -175,6 +231,7 @@ export async function renderWithLiveSettle(options: {
   maxMs: number | undefined;
   columns?: number;
   manualPlateauMs?: number;
+  boostAction?: BoostMutationAction;
 }): Promise<void> {
   const {
     initialReport,
@@ -188,12 +245,13 @@ export async function renderWithLiveSettle(options: {
     maxMs,
     columns,
     manualPlateauMs = MANUAL_PLATEAU_MS,
+    boostAction,
   } = options;
 
   let current: FanStatusReport = initialReport;
   if (!fansNeedSettle(current) || (maxMs !== undefined && maxMs <= 0)) {
     writeRaw(
-      `${renderReport(current, { color, json: false, title, locale })}\n`,
+      `${renderReport(current, { color, json: false, title, locale, boostAction })}\n`,
     );
     return;
   }
@@ -222,6 +280,7 @@ export async function renderWithLiveSettle(options: {
     extraHint: spinHint(),
     extraHintPrestyled: true,
     settlingAuto: true,
+    boostAction,
   });
   writeRaw(`${frame}\n`);
 
@@ -270,6 +329,7 @@ export async function renderWithLiveSettle(options: {
       current = {
         ...initialReport,
         fans: latest.fans,
+        hotspotTempC: latest.hotspotTempC ?? initialReport.hotspotTempC,
         macsFanControlRunning: latest.macsFanControlRunning,
         warnings: mergeReportWarnings(initialReport, latest),
       };
@@ -303,6 +363,7 @@ export async function renderWithLiveSettle(options: {
         extraHint: spinHint(),
         extraHintPrestyled: true,
         settlingAuto: true,
+        boostAction,
       });
       writeRaw(`\u001B[${String(prevLines)}A\r\u001B[0J${frame}\n`);
     }
@@ -312,6 +373,7 @@ export async function renderWithLiveSettle(options: {
       json: false,
       title: finalTitle,
       locale,
+      boostAction,
     });
     writeRaw(`\u001B[${String(prevLines)}A\r\u001B[0J${finalFrame}\n`);
   } finally {

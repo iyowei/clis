@@ -41,7 +41,7 @@
    - 存量用户执行 `fan update` 时, 旧版 CLI 的 `syncInstalledDaemonAfterUpdate` 拉起刚装好的新版 `fan persist sync --json` 自动完成切换; 即便用户走 `brew upgrade` / `npm i -g` 或跳过当次 `sudo`, 新版 C IPC 客户端仍可直连运行中的旧守护, 下次持久化调速或 `fan persist sync` 自动收口。
 3. **测试与质量门禁**:
    - 跨平台 (Linux / Windows / macOS) 均校验 `verifyNativeHelperIntegrity()` 与 TS 传输/状态/守护/IPC 契约;
-   - macOS 上以 `-DFAN_TEST_BUILD -Wall -Wextra -Werror` 编译独立测试驱动 `native/tests/test_harness.c` (生产二进制零测试桩), 完整回归 5 代 SMC 协议矩阵 (M5 `F*md` / M1-M2 `F*Md` / M3-M4 `Ftst` / Intel `FS! ` + `fpe2` / 无风扇 Air)、电源状态机 (USB-C FullWake / DarkWake / 合盖 / SIGTERM)、保底下限温控闭环 (含 `Tf06` 免疫与 4 次失温 fail-safe) 及 14 类 IPC 对抗攻击与 EPIPE 场景。
+   - macOS 上以 `-DFAN_TEST_BUILD -Wall -Wextra -Werror` 编译独立测试驱动 `native/tests/test_harness.c` (生产二进制零测试桩), 完整回归 5 代 SMC 协议矩阵 (M5 `F*md` / M1-M2 `F*Md` / M3-M4 `Ftst` / Intel `FS! ` + `fpe2` / 无风扇 Air)、电源状态机 (USB-C FullWake / DarkWake / 合盖 / SIGTERM)、`floor` 与持久化 `auto` 积极散热温控闭环 (含 `Tf06` 免疫、可配置 `boostTempC`、3°C 滞回释放与 4 次失温 fail-safe) 及 22 类 IPC 对抗攻击 (`ipc-security.test.ts` 17 类 + `ipc-boost.test.ts` 5 类) 与 EPIPE 场景。
 
 ## 后果与权衡取舍 (Consequences & Trade-offs)
 
@@ -60,13 +60,13 @@
 
 - `@iyowei/fan` 产品设计见 [API 面与 SMC 传输契约](../designs/fan-api.md), 入口见 [fan 文档索引](../README.md);
 - 双运行时纪律见 [ADR 0006](../../../../docs/adrs/0006-dual-runtime-bun-first.md), 仓级 ADR 总索引见 [docs/adrs/README.md](../../../../docs/adrs/README.md);
-- `packages/fan/scripts/build-native.ts`、`packages/fan/src/native-helper.ts`、`packages/fan/src/smc-apple.test.ts`、`packages/fan/src/daemon.test.ts`、`packages/fan/src/ipc-security.test.ts` 完整覆盖编译、完整性与真机回归。
+- `packages/fan/scripts/build-native.ts`、`packages/fan/src/native-helper.ts`、`packages/fan/src/smc-apple.test.ts`、`packages/fan/src/daemon.test.ts`、`packages/fan/src/daemon-thermal.test.ts`、`packages/fan/src/thermal.test.ts`、`packages/fan/src/ipc-security.test.ts`、`packages/fan/src/ipc-boost.test.ts` 完整覆盖编译、完整性、积极散热与真机回归。
 
-## 演进注记 (2026-12-04)
+## 演进注记 (2026-12-04 ~ 2026-12-06)
 
-- **签名、静态分析与加固**: `build-native.ts` 在 `strip -x` 后追加双架构 ad-hoc `codesign --force --sign -` 与 `codesign --verify --strict`; 原生 C 源码接入 `bun run lint:c` (`clang-format` + `clang --analyze`, 见 [ADR 0030](../../../../docs/adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)), 同步修复 IPC 套接字 NUL 字节注入、信号处理器异步安全 (`self-pipe` 唤醒 `CFRunLoop`) 与 `thermal.c` / `daemon.c` 十六进制风扇键索引 (`F%X*`, 与 `smc.c` 对齐支持 `> 9` 槽位)。
+- **签名、静态分析与加固**: `build-native.ts` 在 `strip -x` 后追加双架构 ad-hoc `codesign --force --sign -` 与 `codesign --verify --strict`; 原生 C 源码接入 `bun run lint:c` (`clang --analyze`) 与 `bun run format-check:c` (`clang-format`), CI 闸门 `lint:c` (`scripts/ci.ts`) 经 `lint-native-c.ts --check` 合并核验两者 (见 [ADR 0030](../../../../docs/adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)), 同步修复 IPC 套接字 NUL 字节注入、信号处理器异步安全 (`self-pipe` 唤醒 `CFRunLoop`) 与 `thermal.c` / `daemon.c` 十六进制风扇键索引 (`F%X*`, 与 `smc.c` 对齐支持 `> 9` 槽位)。
 - **零停机升级与线性退避重试**: `ensurePersistDaemon()` 在需提权升级前经 `onBeforeElevate` 提前告知用户; `cmd_install_daemon` 先 `launchctl bootout` 并轮询 `launchctl print` 等待旧进程退场, 再写新 plist 并以 `launchctl enable` + 最多 6 次**线性退避** (`0.2 * (attempt + 1)` 秒, `state_fs.c`) 重试 `launchctl bootstrap` (应对错误码 5 瞬态 EIO), 失败自动回滚并重新拉起旧 plist, 仅成功后才删除旧版 `fan-daemon.py`; 预同步失败时在面板底部给出 `DAEMON_SYNC_FAILED` 温和提示而不中断当次调速。
-- **ASan/UBSan 溯源验真与最新实测体积**: macOS 测试改用 `-fsanitize=address,undefined -fno-omit-frame-pointer` 编译 `test_harness.c`, 并另行全量编译含 `main.c` 在内的生产源码运行 `self-test` 溯源验真。实测当前 `@iyowei/fan` `dist/index.js` 约 `68.14 KB` (含原生双语模块), ad-hoc 签名后的 Universal `fan-helper` 体积为 `258,480` 字节 (~252 KB)。
+- **ASan/UBSan 溯源验真与最新实测体积**: macOS 测试改用 `-fsanitize=address,undefined -fno-omit-frame-pointer` 编译 `test_harness.c`, 并另行全量编译含 `main.c` 在内的生产源码运行 `self-test` 溯源验真。2026-12-06 加入持久化 `auto` 积极散热与可配置 `boostTempC` 后, 实测当前 `@iyowei/fan` `dist/index.js` 为 `90,505` 字节 (`88.4 KiB` / `90.5 KB`, 含原生双语与温控模块), ad-hoc 签名后的 Universal `fan-helper` 体积为 `275,376` 字节 (`268.9 KiB`)。
 - **刻意不做的安全剧场与演进边界**:
   - 不在同目录 JS 中硬编码 `fan-helper` SHA-256 来冒充防同 UID 本地提权 (同 UID 攻击者若能改 `assets/bin/fan-helper`, 同样能改同目录 `dist/cli.js` 删掉校验); 当前维持 ad-hoc 验签 + CI 全量重编溯源验真, 后续若面向高信任外部用户大规模分发再引入 Apple Developer ID 签名与公证;
   - `ipc.c` 服务端维持单连接顺序 `accept` + 2.0s 截止时间循环, 刻意不提前引入 `kqueue`/`poll` 复杂度, 触发重审阈值登记于 [技术债登记](../../../../docs/designs/tech-debt.md) `TD-10`。

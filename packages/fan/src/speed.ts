@@ -144,7 +144,7 @@ export function parseSpeedSpec(
   return { kind: 'rpm', rpm };
 }
 
-/** 根据目标风扇允许区间解析最终目标 RPM (统一取整) 与是否发生了跨风扇区间夹逼 */
+/** 根据目标风扇允许区间解析最终目标 RPM (百分比结果取整, 绝对 RPM 按浮点极值夹逼) 与是否发生了跨风扇区间夹逼 */
 export function resolveTargetRpm(
   fan: FanInfo,
   spec: SpeedSpec,

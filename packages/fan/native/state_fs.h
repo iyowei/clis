@@ -12,6 +12,10 @@
 #include "json_mini.h"
 #include "smc.h"
 
+#define FAN_DEFAULT_BOOST_TEMP_C 45.0
+#define FAN_MIN_BOOST_TEMP_C 30.0
+#define FAN_MAX_BOOST_TEMP_C 85.0
+
 typedef enum {
   FAN_ENTRY_NONE = 0,
   FAN_ENTRY_AUTO,
@@ -39,8 +43,14 @@ typedef struct {
 typedef struct {
   bool present[SMC_MAX_FANS];
   fan_persisted_entry_t entries[SMC_MAX_FANS];
+  bool has_boost_temp_c;
+  double boost_temp_c;
   char updated_at[64];
 } fan_persisted_state_t;
+
+bool state_is_valid_boost_temp_c(double temp_c);
+double state_normalize_boost_temp_c(double temp_c);
+double state_resolve_boost_temp_c(const fan_persisted_state_t *st);
 
 void fan_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 bool path_is_symlink(const char *path);

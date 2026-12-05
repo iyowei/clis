@@ -11,6 +11,7 @@ export type FanSubcommand =
   | 'max'
   | 'min'
   | 'auto'
+  | 'boost'
   | 'apply'
   | 'persist'
   | 'lang'
@@ -37,6 +38,7 @@ export interface SubcommandSpec {
   /** 仅 passthrough 子命令声明自身吃值旗标, 防止透传拆分吞掉其参数值 */
   readonly passthroughValueFlags?: ReadonlySet<string>;
   readonly requiresSpeed?: boolean;
+  readonly acceptsBoostTemp?: boolean;
   readonly acceptsPersistAction?: boolean;
 }
 
@@ -77,6 +79,11 @@ export const SUBCOMMAND_SPECS: Readonly<Record<FanSubcommand, SubcommandSpec>> =
     auto: {
       kind: 'native',
       allowedFlags: flags('--fan', '--once', '--no-save'),
+    },
+    boost: {
+      kind: 'native',
+      allowedFlags: flags(),
+      acceptsBoostTemp: true,
     },
     apply: {
       kind: 'native',

@@ -7,6 +7,7 @@ export type FanErrorCode =
   | 'SMC_COMMAND_FAILED'
   | 'INVALID_FAN_INDEX'
   | 'INVALID_SPEED'
+  | 'INVALID_TEMPERATURE'
   | 'PERMISSION_DENIED'
   | 'STATE_CORRUPT'
   | 'DAEMON_FAILED';
@@ -29,6 +30,8 @@ export interface FanErrorDetails {
     | 'invalid_percent'
     | 'invalid_rpm'
     | 'speed_out_of_range'
+    | 'invalid_boost_temp'
+    | 'boost_temp_out_of_range'
     | 'missing_sudo'
     | 'sudo_denied'
     | 'untrusted_env_path'
@@ -44,6 +47,8 @@ export interface FanErrorDetails {
   received?: string;
   minRpm?: number;
   maxRpm?: number;
+  minTempC?: number;
+  maxTempC?: number;
   fanIndex?: number;
   maxIndex?: number;
   timeoutMs?: number;
@@ -72,7 +77,7 @@ export class FanError extends Error {
   }
 }
 
-/** 跨 realm 安全的错误类型守卫 */
+/** 兼容同 realm 多副本加载的 `FanError` 类型守卫 (基于 `instanceof Error` 与 `name`/`code` 校验) */
 export function isFanError(value: unknown): value is FanError {
   return (
     value instanceof Error &&

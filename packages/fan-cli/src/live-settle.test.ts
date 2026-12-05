@@ -108,6 +108,9 @@ describe('liveSettle 手动转速完整收敛与稳态兜底', () => {
       apply: () => {
         throw new Error('unused');
       },
+      setBoostTemp: () => {
+        throw new Error('unused');
+      },
     };
     const chunks: string[] = [];
     await renderWithLiveSettle({

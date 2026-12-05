@@ -7,10 +7,33 @@ import { dirname, join } from 'node:path';
 
 import { FanError } from './errors.ts';
 import { type FanLocale, loc } from './locale.ts';
-import type { FanStateStore } from './types.ts';
+import type { FanStateStore, PersistedFanEntry } from './types.ts';
 
 export const DEFAULT_FAN_DIR = '/Library/Application Support/iyowei-fan';
 export const DEFAULT_FAN_STATE_PATH = `${DEFAULT_FAN_DIR}/state.json`;
+export const MAX_STATE_FILE_BYTES = 65_536;
+
+export function isValidPersistedEntry(
+  value: unknown,
+): value is PersistedFanEntry {
+  if (value === null || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  if (record.mode === 'auto') return true;
+  if (record.mode !== 'manual') return false;
+  if (
+    record.strategy !== undefined &&
+    record.strategy !== 'floor' &&
+    record.strategy !== 'fixed'
+  ) {
+    return false;
+  }
+  const kind = record.kind;
+  const num = record.value;
+  if (typeof num !== 'number' || !Number.isFinite(num)) return false;
+  if (kind === 'percent') return num >= 0 && num <= 100;
+  if (kind === 'rpm') return num > 0 && num <= 100_000;
+  return false;
+}
 
 const ENV_SOURCED_STATE_PATHS = new WeakMap<FanStateStore, string>();
 const ENV_WRITE_PRECHECKS = new WeakMap<FanStateStore, () => void>();

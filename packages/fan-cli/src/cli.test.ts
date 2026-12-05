@@ -1,5 +1,5 @@
 /**
- * `cli.ts` (`runCli`) 编排测试 (注入 `FanTransport` / `FanStateStore` / `PersistDaemonOps` 桩, 覆盖全部子命令与持久化)。
+ * `cli.ts` (`runCli`) 编排测试 (注入 `FanTransport` / `FanStateStore` / `PersistDaemonOps` 桩, 覆盖核心调速、持久化与守护子命令)。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
@@ -155,7 +155,7 @@ describe('runCli 编排', () => {
       '1': { mode: 'manual', kind: 'percent', value: 30, strategy: 'floor' },
     });
 
-    // 查看或显式重装守护状态正常, 再 set --once: 硬件变为 max, 磁盘配置仍保持 30%
+    // 查看守护状态正常, 再 max --once: 硬件变为 max, 磁盘配置仍保持 30%
     const inst = await run(['persist', 'status']);
     expect(inst.code).toBe(0);
     expect(inst.out).toContain('已安装 · 运行中');

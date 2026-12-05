@@ -1,5 +1,5 @@
 /**
- * `@iyowei/fan-cli` 轻量级子命令 (`status` / `min` / `max` / `auto` / `apply`) 专项帮助定义。
+ * `@iyowei/fan-cli` 轻量级子命令 (`status` / `min` / `max` / `auto` / `boost` / `apply`) 专项帮助定义。
  */
 import type { FanSubcommand } from './args.ts';
 import { CATALOG_EN, CATALOG_ZH, type HelpCatalog } from './help-catalog.ts';
@@ -199,10 +199,10 @@ function buildMaxCatalog(zh: boolean): HelpCatalog {
 function buildAutoCatalog(zh: boolean): HelpCatalog {
   return simpleCatalog({
     zh,
-    subtitle: zh ? '恢复系统自动温控' : 'Restore Automatic Thermal Control',
+    subtitle: zh ? '自动温控 (含积极散热)' : 'Automatic Thermal Control',
     summary: zh
-      ? '交还 macOS 控制权 (低负载可降至 0 RPM 停转) 并更新预设。'
-      : 'Returns control to macOS (allows 0 RPM idle) and saves auto state.',
+      ? '低负载交还 macOS 停转至 0 RPM, 核心超阈值 (默认 45°C) 自动提速。'
+      : 'Allows 0 RPM idle; daemon actively ramps above threshold (default 45°C).',
     usage: [
       zh ? 'auto [选项]' : 'auto [options]',
       'auto --fan <index> [--once]',
@@ -215,7 +215,7 @@ function buildAutoCatalog(zh: boolean): HelpCatalog {
       },
       {
         flag: '--once, --no-save',
-        desc: zh ? '仅本次交还, 不覆盖预设' : 'Temporary without saving',
+        desc: zh ? '仅本次交还原生 auto (不提速)' : 'Temporary stock auto only',
       },
       { flag: '--json', desc: zh ? '以 JSON 格式输出' : 'Emit JSON result' },
       {
@@ -227,20 +227,86 @@ function buildAutoCatalog(zh: boolean): HelpCatalog {
     examples: [
       {
         cmd: 'fan auto',
-        desc: zh ? '恢复自动温控并清除手动' : 'Restore auto & save',
+        desc: zh
+          ? '开启自动温控 (默认 > 45°C 提速)'
+          : 'Save auto (> 45°C boost)',
       },
       {
         cmd: 'fan auto',
         tail: [['flag', '--once']],
-        desc: zh ? '临时放手系统接管' : 'Temporary auto only',
+        desc: zh ? '临时放手系统原生温控' : 'Temporary stock macOS auto',
       },
     ],
     envNotes: [
       {
-        label: zh ? '彻底清理' : 'Uninstall',
+        label: zh ? '自定义阈值' : 'Threshold',
         desc: zh
-          ? '停转后再执行 fan persist uninstall'
-          : 'Then run fan persist uninstall',
+          ? '用 fan boost <30-85> 改起点; 降到阈值 - 3°C 释放回自动'
+          : 'Use fan boost <30-85> to tune; releases 3°C below it',
+      },
+      {
+        label: zh ? '停用守护' : 'Remove',
+        desc: zh
+          ? 'fan persist uninstall (留配置) / fan uninstall (全卸)'
+          : 'fan persist uninstall (keep state) / fan uninstall',
+      },
+    ],
+  });
+}
+
+function buildBoostCatalog(zh: boolean): HelpCatalog {
+  return simpleCatalog({
+    zh,
+    subtitle: zh ? '查看或修改积极散热阈值' : 'Thermal Boost Threshold',
+    summary: zh
+      ? '调 auto/保底起速温度 (默认 45°C, 支持 30-85°C / 0.1°C / default / reset)。'
+      : 'Set auto & floor boost temp (default 45°C, 30-85°C, 0.1°C, default/reset).',
+    usage: [
+      zh ? 'boost [温度|default] [选项]' : 'boost [temp|default] [options]',
+      'boost 55',
+    ],
+    options: [
+      { flag: '--json', desc: zh ? '以 JSON 格式输出' : 'Emit JSON result' },
+      {
+        flag: '--lang',
+        arg: '<lang>',
+        desc: zh ? '覆盖语言 (system | en | zh)' : 'Override language',
+      },
+    ],
+    examples: [
+      {
+        cmd: 'fan boost',
+        desc: zh
+          ? '只读查看当前阈值与曲线 (无需 sudo)'
+          : 'Inspect threshold (no sudo)',
+      },
+      {
+        cmd: 'fan boost',
+        tail: [['arg', '55']],
+        desc: zh
+          ? '将起速阈值改为 55°C (也支持 55.5°C / 55c)'
+          : 'Set threshold to 55°C (also 55.5°C / 55c)',
+      },
+      {
+        cmd: 'fan boost',
+        tail: [['arg', 'default']],
+        desc: zh
+          ? '恢复系统默认阈值 45°C (别名 reset)'
+          : 'Reset threshold to 45°C (alias: reset)',
+      },
+    ],
+    envNotes: [
+      {
+        label: zh ? '共享存储' : 'Storage',
+        desc: zh
+          ? '写入 state.json boostTempC, 与后台守护实时同步'
+          : 'Saved in state.json boostTempC, synced live with daemon',
+      },
+      {
+        label: zh ? '作用范围' : 'Scope',
+        desc: zh
+          ? '同时作用于 auto 与保底下限 (--fixed / --once 除外)'
+          : 'Applies to auto & floor (--fixed / --once unaffected)',
       },
     ],
   });
@@ -287,6 +353,7 @@ const SIMPLE_CATALOG_BUILDERS: Partial<
   min: { badgeLabel: 'FAN MIN', build: buildMinCatalog },
   max: { badgeLabel: 'FAN MAX', build: buildMaxCatalog },
   auto: { badgeLabel: 'FAN AUTO', build: buildAutoCatalog },
+  boost: { badgeLabel: 'FAN BOOST', build: buildBoostCatalog },
   apply: { badgeLabel: 'FAN APPLY', build: buildApplyCatalog },
 };
 

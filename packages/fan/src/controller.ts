@@ -20,6 +20,11 @@ import {
   createMacOsFanStateStore,
   getEnvSourcedStatePath,
 } from './state.ts';
+import {
+  applyThermalBoostToRequests,
+  parseBoostTempSpec,
+  resolveBoostTempC,
+} from './thermal.ts';
 import type {
   FanController,
   FanControllerOptions,
@@ -32,6 +37,7 @@ import type {
   MinFanOptions,
   PersistDaemonAction,
   PersistedFanEntry,
+  SetBoostTempOptions,
   SetSpeedOptions,
   SpeedSpec,
   TargetFanOptions,
@@ -186,12 +192,87 @@ function buildSetPlan(
   return { warnings, requests, updates };
 }
 
-/** 创建风扇控制器 (默认直连 macOS AppleSMC 与系统级状态存储; 传自定义 `transport` 时不碰磁盘除非显式传 `stateStore`) */
+function applyPersistedPreset(deps: MutationDeps): FanStatusReport {
+  const { transport, stateStore, daemonIpc, locale } = deps;
+  const persisted = stateStore?.read() ?? null;
+  const allFans = transport.readFans();
+  if (persisted === null || Object.keys(persisted.fans).length === 0) {
+    return buildReport(allFans, transport, { persisted, locale });
+  }
+
+  const requests: FanWriteRequest[] = [];
+  for (const fan of allFans) {
+    const entry = persisted.fans[String(fan.index)];
+    if (entry === undefined) continue;
+    if (entry.mode === 'auto') {
+      requests.push({ kind: 'auto', fanIndex: fan.index });
+      continue;
+    }
+    const spec: SpeedSpec =
+      entry.kind === 'percent'
+        ? { kind: 'percent', percent: entry.value }
+        : { kind: 'rpm', rpm: entry.value };
+    const { targetRpm } = resolveTargetRpm(fan, spec);
+    requests.push({ kind: 'manual', fanIndex: fan.index, targetRpm });
+  }
+
+  if (requests.length > 0) {
+    assertEnvStateStoreTrusted(stateStore, {
+      viaDaemonIpc: daemonIpc !== undefined,
+      locale,
+    });
+  }
+  if (requests.length > 0 && daemonIpc !== undefined) {
+    try {
+      const ipcResult = daemonIpc.mutate({
+        requests,
+        persist: false,
+        reattach: true,
+      });
+      return buildReport(ipcResult.fans, transport, {
+        persisted,
+        hotspotTempC: ipcResult.hotspotTempC,
+        locale,
+      });
+    } catch (error) {
+      if (!isIpcUnavailableError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  const hotspotTempC = transport.readHotspotTempC?.();
+  const boostedRequests =
+    requests.length > 0
+      ? applyThermalBoostToRequests(
+          allFans,
+          requests,
+          persisted.fans,
+          hotspotTempC,
+          resolveBoostTempC(persisted),
+        )
+      : [];
+  const resultFans =
+    boostedRequests.length > 0
+      ? transport.applyWrites(boostedRequests)
+      : allFans;
+  const latestHotspotTempC =
+    boostedRequests.length > 0
+      ? (transport.readHotspotTempC?.() ?? hotspotTempC)
+      : hotspotTempC;
+  return buildReport(resultFans, transport, {
+    persisted,
+    hotspotTempC: latestHotspotTempC,
+    locale,
+  });
+}
+
+/** 创建风扇控制器 (macOS 默认优先经本地守护 IPC 通信并在缺席时回退直连 AppleSMC; 传自定义 `transport` 时不碰磁盘除非显式传 `stateStore`) */
 export function createFanController(
   options: FanControllerOptions = {},
 ): FanController {
   const mutationDeps = resolveControllerDeps(options);
-  const { transport, stateStore, daemonIpc, locale } = mutationDeps;
+  const { transport, stateStore, locale } = mutationDeps;
 
   return {
     status(opts: TargetFanOptions = {}): FanStatusReport {
@@ -308,61 +389,38 @@ export function createFanController(
         updates,
         fanIndex: opts.fanIndex,
         persist: opts.persist,
-        syncDaemon: false,
+        syncDaemon: true,
       });
     },
 
     apply(): FanStatusReport {
-      const persisted = stateStore?.read() ?? null;
+      return applyPersistedPreset(mutationDeps);
+    },
+
+    setBoostTemp(opts: SetBoostTempOptions): FanStatusReport {
+      const spec = parseBoostTempSpec(opts.temp, locale);
       const allFans = transport.readFans();
-      if (persisted === null || Object.keys(persisted.fans).length === 0) {
-        return buildReport(allFans, transport, { persisted, locale });
-      }
-
-      const requests: FanWriteRequest[] = [];
-      for (const fan of allFans) {
-        const entry = persisted.fans[String(fan.index)];
-        if (entry === undefined) continue;
-        if (entry.mode === 'auto') {
-          requests.push({ kind: 'auto', fanIndex: fan.index });
-          continue;
-        }
-        const spec: SpeedSpec =
-          entry.kind === 'percent'
-            ? { kind: 'percent', percent: entry.value }
-            : { kind: 'rpm', rpm: entry.value };
-        const { targetRpm } = resolveTargetRpm(fan, spec);
-        requests.push({ kind: 'manual', fanIndex: fan.index, targetRpm });
-      }
-
-      if (requests.length > 0) {
-        assertEnvStateStoreTrusted(stateStore, {
-          viaDaemonIpc: daemonIpc !== undefined,
-          locale,
-        });
-      }
-      if (requests.length > 0 && daemonIpc !== undefined) {
-        try {
-          const ipcResult = daemonIpc.mutate({
-            requests,
-            persist: false,
-            reattach: true,
-          });
-          return buildReport(ipcResult.fans, transport, {
-            persisted,
-            hotspotTempC: ipcResult.hotspotTempC,
+      selectTargets(allFans, undefined, locale);
+      if (stateStore === undefined) {
+        throw new FanError(
+          'DAEMON_FAILED',
+          loc(
             locale,
-          });
-        } catch (error) {
-          if (!isIpcUnavailableError(error)) {
-            throw error;
-          }
-        }
+            '未配置持久化状态存储, 无法保存积极散热阈值',
+            'No persisted state store configured; cannot save boost threshold',
+          ),
+          { details: { reason: 'daemon_failed' } },
+        );
       }
-
-      const resultFans =
-        requests.length > 0 ? transport.applyWrites(requests) : allFans;
-      return buildReport(resultFans, transport, { persisted, locale });
+      return executeMutation(mutationDeps, {
+        targets: allFans,
+        requests: [],
+        updates: {},
+        boostTempUpdate: spec.kind === 'default' ? null : spec.tempC,
+        fanIndex: undefined,
+        persist: true,
+        syncDaemon: true,
+      });
     },
   };
 }

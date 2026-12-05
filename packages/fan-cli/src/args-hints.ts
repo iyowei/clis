@@ -135,6 +135,13 @@ export function unexpectedTokenMessage(
         `Unknown subcommand "${arg}" (use 'fan set <speed>', e.g. 'fan set 3000' or 'fan set 60%')`,
       );
     }
+    if (lower === 'temp' || lower === 'threshold' || lower === 'thermal') {
+      return t(
+        locale,
+        `未知子命令 "${arg}" (查看或设置积极散热阈值请使用 fan boost [温度|default], 如 fan boost 55)`,
+        `Unknown subcommand "${arg}" (use 'fan boost [temp|default]' to inspect or change the boost threshold, e.g. 'fan boost 55')`,
+      );
+    }
     if (/^\d+(?:\.\d+)?%$/.test(arg) || /^\d+(?:\.\d+)?(?:rpm)?$/i.test(arg)) {
       return t(
         locale,

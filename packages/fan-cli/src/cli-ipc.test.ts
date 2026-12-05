@@ -46,7 +46,7 @@ function makeStubPersistOps(): PersistDaemonOps {
     running: true,
     label: 'com.iyowei.fan',
     plistPath: '/stub/com.iyowei.fan.plist',
-    daemonScriptPath: '/stub/fan-daemon.py',
+    daemonScriptPath: '/stub/fan-helper',
     statePath: '/stub/state.json',
     socketPath: '/stub/fan.sock',
     ipcReady: true,
@@ -215,7 +215,7 @@ describe('fan persist sync 与 fan update 升级后守护自动同步', () => {
     expect(syncCode).toBe(0);
     expect(JSON.parse(syncOut.join('\n')).action).toBe('unchanged');
 
-    // 1. 已安装守护且守护脚本有变更 -> 自动同步并输出确认
+    // 1. 已安装守护且原生助手或 plist 有变更 -> 自动同步并输出确认
     let ensureCalls = 0;
     const updOut: string[] = [];
     const stubStatus = makeStubPersistOps().getStatus();
@@ -375,6 +375,16 @@ describe('fan uninstall 守护钩子联动', () => {
               locale: 'zh',
             })) ?? [];
           inspectedCount = items.length;
+          if (items[0] !== undefined) {
+            expect(items[0].paths).toContain('/stub/fan.sock');
+            if (keepConfig) {
+              expect(items[0].paths).not.toContain('/stub/state.json');
+              expect(items[0].paths).not.toContain('/stub/fan.log');
+            } else {
+              expect(items[0].paths).toContain('/stub/state.json');
+              expect(items[0].paths).toContain('/stub/fan.log');
+            }
+          }
           await opts.hooks?.cleanup?.({
             keptFlags,
             keepConfig,

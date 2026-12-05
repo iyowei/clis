@@ -1,8 +1,9 @@
 /**
  * `@iyowei/fan` 原生 macOS Universal Mach-O 助手 (`arm64 + x86_64`) 编译与防漂移校验脚本:
  * - 编译模式 (`bun packages/fan/scripts/build-native.ts`, 需 macOS + Apple clang):
- *   以 `-O2 -Wall -Wextra -Werror -mmacosx-version-min=12.0 -arch arm64 -arch x86_64` 编译全部 C 源码,
- *   strip 调试符号、校验 `lipo -info` 双架构并写入 `native/bin/fan-helper.meta.json` (含源码与产物 SHA-256);
+ *   以 `-std=c11 -O2 -Wall -Wextra -Werror -mmacosx-version-min=12.0 -arch arm64 -arch x86_64` 编译全部 C 源码,
+ *   执行 `strip -x`、`chmod 0755`、双架构 ad-hoc `codesign --force --sign -` + `--verify --strict`、
+ *   校验 `lipo -info` 双架构与 `fan-helper self-test`, 并写入 `native/bin/fan-helper.meta.json` (含源码与产物 SHA-256);
  * - 校验模式 (`bun packages/fan/scripts/build-native.ts --verify`, 跨平台 Linux/Windows/macOS 零外部工具):
  *   核对 `native/*.{c,h}` 聚合 SHA-256 与 `native/bin/fan-helper` SHA-256 严格匹配 `fan-helper.meta.json`,
  *   杜绝修改 C 源码后漏重编导致二进制滞后漂移。
@@ -229,7 +230,7 @@ function buildNativeHelper(): void {
   };
   writeFileSync(NATIVE_HELPER_META, `${JSON.stringify(meta, null, 2)}\n`);
   process.stdout.write(
-    `fan-helper 编译并自测通过 ✓ (${(bin.bytes / 1024).toFixed(1)} KB · ${lipoOut})\n`,
+    `fan-helper 编译并自测通过 ✓ (${(bin.bytes / 1024).toFixed(1)} KiB · ${lipoOut})\n`,
   );
 }
 
@@ -241,7 +242,7 @@ if (import.meta.main) {
       process.exit(1);
     }
     process.stdout.write(
-      `fan-helper 完整性校验通过 ✓ (${(verdict.meta.binaryBytes / 1024).toFixed(1)} KB · sha256=${verdict.meta.binarySha256.slice(0, 12)})\n`,
+      `fan-helper 完整性校验通过 ✓ (${(verdict.meta.binaryBytes / 1024).toFixed(1)} KiB · sha256=${verdict.meta.binarySha256.slice(0, 12)})\n`,
     );
   } else {
     buildNativeHelper();

@@ -9,7 +9,8 @@ import { resolveSimpleSubcommandCatalog } from './help-subcommands-simple.ts';
 
 const PERSIST_ZH: HelpCatalog = {
   subtitle: '持久化守护服务管理 (LaunchDaemon)',
-  summary: '管理开机与睡眠/开盖自动恢复服务 (持久化 set/max/min 会自动安装)。',
+  summary:
+    '管理开机与睡眠/开盖自动恢复服务 (持久化 set/max/min/auto/boost 自动安装)。',
   usageArgs: ['persist [status|install|sync|uninstall]', 'persist [选项]'],
   sections: {
     usage: '用法',
@@ -40,7 +41,7 @@ const PERSIST_ZH: HelpCatalog = {
     { cmd: 'fan persist install', desc: '预先安装或重载守护服务' },
     {
       cmd: 'fan persist uninstall',
-      desc: '先 fan auto 再卸载可连同 state.json 重置',
+      desc: '停守护并切回 auto (留配置; 全卸用 fan uninstall)',
     },
   ],
   envNotes: [
@@ -55,7 +56,7 @@ const PERSIST_ZH: HelpCatalog = {
 const PERSIST_EN: HelpCatalog = {
   subtitle: 'Persistence Daemon (LaunchDaemon)',
   summary:
-    'Manages boot/wake restore service (auto-installed on persisted set/max/min).',
+    'Manages boot/wake & thermal daemon (auto-installed on saved writes).',
   usageArgs: ['persist [status|install|sync|uninstall]', 'persist [options]'],
   sections: {
     usage: 'Usage',
@@ -85,7 +86,7 @@ const PERSIST_EN: HelpCatalog = {
     { cmd: 'fan persist install', desc: 'Pre-install or repair the daemon' },
     {
       cmd: 'fan persist uninstall',
-      desc: 'Run fan auto first to also reset state.json',
+      desc: 'Unload daemon & release fans (full: fan uninstall)',
     },
   ],
   envNotes: [
@@ -102,7 +103,8 @@ const PERSIST_EN: HelpCatalog = {
 
 const SET_ZH: HelpCatalog = {
   subtitle: '设定手动风扇转速 (RPM 或百分比)',
-  summary: '默认记住并作保底下限 (65°C 起提速, 92°C 满速); 传 --fixed 锁恒速。',
+  summary:
+    '默认记住并作保底下限 (默认 45°C 起提速, 92°C 满速); --fixed 锁恒速。',
   usageArgs: [
     'set <rpm|percent> [选项]',
     'set --fan <index> <rpm|percent> [选项]',
@@ -122,7 +124,7 @@ const SET_ZH: HelpCatalog = {
   ],
   options: [
     { flag: '--fan', arg: '<index>', desc: '仅控制指定编号风扇 (如 0 或 1)' },
-    { flag: '--fixed', desc: '锁死恒速, 禁用 65°C 以上高温提速' },
+    { flag: '--fixed', desc: '锁死恒速, 禁用超阈值高温提速 (忽略 fan boost)' },
     { flag: '--once, --no-save', desc: '仅本次固定转速生效, 不写 state.json' },
     { flag: '--json', desc: '以 JSON 格式输出结果' },
     { flag: '--lang', arg: '<lang>', desc: '单次覆盖语言 (system | en | zh)' },
@@ -165,8 +167,11 @@ const SET_ZH: HelpCatalog = {
 const SET_EN: HelpCatalog = {
   subtitle: 'Set Manual Fan Speed (RPM or Percent)',
   summary:
-    'Saves a speed floor by default (ramps 65°C..92°C); pass --fixed to lock.',
-  usageArgs: ['set <rpm|percent> [options]', 'set --fan <index> <rpm|percent>'],
+    'Saves a floor by default (ramps 45°C..92°C, fan boost edits); --fixed locks.',
+  usageArgs: [
+    'set <rpm|percent> [options]',
+    'set --fan <index> <rpm|percent> [options]',
+  ],
   sections: {
     usage: 'Usage',
     subcommands: 'Speed Formats',
@@ -192,7 +197,7 @@ const SET_EN: HelpCatalog = {
       arg: '<index>',
       desc: 'Target single fan index (e.g. 0 or 1)',
     },
-    { flag: '--fixed', desc: 'Lock constant RPM without >65°C thermal boost' },
+    { flag: '--fixed', desc: 'Lock constant RPM without thermal boost' },
     {
       flag: '--once, --no-save',
       desc: 'Temporary fixed RPM without saving preset',

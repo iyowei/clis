@@ -1,10 +1,22 @@
 /**
  * `@iyowei/fan` 控制器内部辅助: 目标筛选、持久化回滚、守护同步与状态快照拼装。
  */
+import {
+  buildReport,
+  filterFans,
+  inspectPersisted,
+  invalidFanIndexError,
+} from './controller-report.ts';
 import { FanError, isFanError } from './errors.ts';
 import { isIpcUnavailableError } from './ipc.ts';
 import { type FanLocale, formatSystemErrorDetail, loc } from './locale.ts';
 import { assertEnvStateStoreTrusted, mergePersistedState } from './state.ts';
+import {
+  applyThermalBoostToRequests,
+  hasPostDaemonDrift,
+  planBoostThresholdAdjustments,
+  resolveBoostTempC,
+} from './thermal.ts';
 import type {
   FanDaemonIpc,
   FanInfo,
@@ -18,6 +30,8 @@ import type {
   PersistedFanEntry,
 } from './types.ts';
 
+export { buildReport, filterFans, inspectPersisted, invalidFanIndexError };
+
 type EnsureDaemonFn = () => {
   action: PersistDaemonAction;
   migratedFromLegacy?: boolean;
@@ -29,99 +43,6 @@ export interface MutationDeps {
   ensureDaemon: EnsureDaemonFn | undefined;
   daemonIpc?: FanDaemonIpc;
   locale?: FanLocale;
-}
-
-export function invalidFanIndexError(
-  fanIndex: number,
-  maxIdx: number,
-  locale?: FanLocale,
-): FanError {
-  return new FanError(
-    'INVALID_FAN_INDEX',
-    loc(
-      locale,
-      `无效的风扇编号 ${String(fanIndex)} (可用范围: 0..${String(maxIdx)})`,
-      `Invalid fan index ${String(fanIndex)} (available: 0..${String(maxIdx)})`,
-    ),
-    { details: { reason: 'invalid_fan_index', fanIndex, maxIndex: maxIdx } },
-  );
-}
-
-export function filterFans(
-  fans: readonly FanInfo[],
-  fanIndex: number | undefined,
-  locale?: FanLocale,
-): FanInfo[] {
-  if (fanIndex === undefined) return [...fans];
-  const found = fans.filter((fan) => fan.index === fanIndex);
-  if (found.length === 0) {
-    throw invalidFanIndexError(fanIndex, fans.length - 1, locale);
-  }
-  return found;
-}
-
-export function inspectPersisted(store: FanStateStore | undefined): {
-  persisted: FanPersistedState | null;
-  warning?: FanWarning;
-} {
-  if (store === undefined) return { persisted: null };
-  try {
-    return { persisted: store.read() };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      persisted: null,
-      warning: { code: 'STATE_CORRUPT', message },
-    };
-  }
-}
-
-export function buildReport(
-  fans: FanInfo[],
-  transport: FanTransport,
-  options: {
-    extraWarnings?: FanWarning[];
-    persisted?: FanPersistedState | null;
-    didPersist?: boolean;
-    daemonAction?: PersistDaemonAction;
-    daemonMigratedFromLegacy?: boolean;
-    hotspotTempC?: number;
-    locale?: FanLocale;
-  } = {},
-): FanStatusReport {
-  const macsFanControlRunning = transport.isMacsFanControlRunning();
-  const warnings: FanWarning[] = [...(options.extraWarnings ?? [])];
-  if (macsFanControlRunning) {
-    warnings.push({
-      code: 'MACS_FAN_CONTROL_RUNNING',
-      message: loc(
-        options.locale,
-        '检测到 Macs Fan Control 正在后台运行, 它可能会在数秒内覆写手动设置的 SMC 转速',
-        'Macs Fan Control is running in the background and may override manual SMC speeds',
-      ),
-    });
-  }
-  const rawTemp = options.hotspotTempC ?? transport.readHotspotTempC?.();
-  const hotspotTempC =
-    typeof rawTemp === 'number' &&
-    Number.isFinite(rawTemp) &&
-    rawTemp > 0 &&
-    rawTemp <= 125
-      ? Math.round(rawTemp * 10) / 10
-      : undefined;
-  const report: FanStatusReport = {
-    fans,
-    ...(hotspotTempC !== undefined ? { hotspotTempC } : {}),
-    macsFanControlRunning,
-    warnings,
-  };
-  if (options.persisted !== undefined) report.persisted = options.persisted;
-  if (options.didPersist !== undefined) report.didPersist = options.didPersist;
-  if (options.daemonAction !== undefined)
-    report.daemonAction = options.daemonAction;
-  if (options.daemonMigratedFromLegacy === true)
-    report.daemonMigratedFromLegacy = true;
-  return report;
 }
 
 function buildRollbackRequests(targets: readonly FanInfo[]): FanWriteRequest[] {
@@ -165,16 +86,31 @@ function throwDaemonSyncError(error: unknown, locale?: FanLocale): never {
   );
 }
 
-function persistWithRollback(
-  store: FanStateStore,
-  existing: FanPersistedState | null,
-  updates: Readonly<Record<string, PersistedFanEntry>>,
-  transport: FanTransport,
-  targets: readonly FanInfo[],
-  locale?: FanLocale,
-): { persisted: FanPersistedState; didPersist: boolean } {
+function persistWithRollback(input: {
+  store: FanStateStore;
+  existing: FanPersistedState | null;
+  updates: Readonly<Record<string, PersistedFanEntry>>;
+  transport: FanTransport;
+  rollbackTargets: readonly FanInfo[];
+  boostTempUpdate: number | null | undefined;
+  locale?: FanLocale;
+}): { persisted: FanPersistedState; didPersist: boolean } {
+  const {
+    store,
+    existing,
+    updates,
+    transport,
+    rollbackTargets,
+    boostTempUpdate,
+    locale,
+  } = input;
   try {
-    const next = mergePersistedState(existing, updates);
+    const next = mergePersistedState(
+      existing,
+      updates,
+      undefined,
+      boostTempUpdate,
+    );
     store.write(next);
     return { persisted: next, didPersist: true };
   } catch (error) {
@@ -182,9 +118,9 @@ function persistWithRollback(
       isFanError(error) && error.code === 'PERMISSION_DENIED';
     let rollbackNote: string;
     let rollbackStatus: 'rolled_back' | 'rollback_failed' | 'unpersisted';
-    if (!isPermDenied) {
+    if (!isPermDenied && rollbackTargets.length > 0) {
       try {
-        transport.applyWrites(buildRollbackRequests(targets));
+        transport.applyWrites(buildRollbackRequests(rollbackTargets));
         rollbackStatus = 'rolled_back';
         rollbackNote = loc(
           locale,
@@ -200,6 +136,9 @@ function persistWithRollback(
           ` (hardware fan speed changed and rollback failed: ${rbMsg})`,
         );
       }
+    } else if (!isPermDenied) {
+      rollbackStatus = 'unpersisted';
+      rollbackNote = '';
     } else {
       rollbackStatus = 'unpersisted';
       rollbackNote = loc(
@@ -256,6 +195,7 @@ function tryDaemonIpcMutation(
   input: {
     requests: readonly FanWriteRequest[];
     updates: Readonly<Record<string, PersistedFanEntry>>;
+    boostTempUpdate?: number | null;
     shouldPersist: boolean;
     waitBeforeMutate: boolean;
   },
@@ -265,7 +205,12 @@ function tryDaemonIpcMutation(
     return daemonIpc.mutate({
       requests: input.requests,
       persist: input.shouldPersist,
-      ...(input.shouldPersist ? { updates: input.updates } : {}),
+      ...(input.shouldPersist && Object.keys(input.updates).length > 0
+        ? { updates: input.updates }
+        : {}),
+      ...(input.shouldPersist && input.boostTempUpdate !== undefined
+        ? { boostTempC: input.boostTempUpdate }
+        : {}),
     });
   } catch (error) {
     if (isIpcUnavailableError(error)) return null;
@@ -279,6 +224,7 @@ export function executeMutation(
     targets: readonly FanInfo[];
     requests: readonly FanWriteRequest[];
     updates: Readonly<Record<string, PersistedFanEntry>>;
+    boostTempUpdate?: number | null;
     fanIndex: number | undefined;
     persist: boolean | undefined;
     syncDaemon: boolean;
@@ -313,6 +259,7 @@ export function executeMutation(
     const ipcResult = tryDaemonIpcMutation(daemonIpc, {
       requests: input.requests,
       updates: input.updates,
+      boostTempUpdate: input.boostTempUpdate,
       shouldPersist,
       waitBeforeMutate:
         preSyncedDaemonAction === 'installed' ||
@@ -354,31 +301,59 @@ export function executeMutation(
 
   let existingState: FanPersistedState | null = null;
   if (shouldPersist) {
-    try {
-      existingState = stateStore.read();
-    } catch (error) {
-      if (
-        input.fanIndex !== undefined ||
-        !isFanError(error) ||
-        error.code !== 'PERMISSION_DENIED'
-      ) {
-        throw error;
-      }
-    }
+    existingState = stateStore.read();
   }
 
-  const updated = transport.applyWrites(input.requests);
+  const nextCandidate = shouldPersist
+    ? mergePersistedState(
+        existingState,
+        input.updates,
+        undefined,
+        input.boostTempUpdate,
+      )
+    : existingState;
+  const hotspotTempC = transport.readHotspotTempC?.();
+  let directRequests: FanWriteRequest[];
+  if (input.requests.length > 0) {
+    directRequests = shouldPersist
+      ? applyThermalBoostToRequests(
+          input.targets,
+          input.requests,
+          input.updates,
+          hotspotTempC,
+          resolveBoostTempC(nextCandidate),
+        )
+      : [...input.requests];
+  } else if (input.boostTempUpdate !== undefined && nextCandidate !== null) {
+    directRequests = planBoostThresholdAdjustments(
+      input.targets,
+      nextCandidate,
+      hotspotTempC,
+    );
+  } else {
+    directRequests = [];
+  }
+
+  const updated =
+    directRequests.length > 0
+      ? transport.applyWrites(directRequests)
+      : [...input.targets];
+  const touchedIds = new Set(directRequests.map((req) => req.fanIndex));
+  const rollbackTargets = input.targets.filter((fan) =>
+    touchedIds.has(fan.index),
+  );
   let persisted: FanPersistedState | null;
   let didPersist = false;
   if (shouldPersist) {
-    const saved = persistWithRollback(
-      stateStore,
-      existingState,
-      input.updates,
+    const saved = persistWithRollback({
+      store: stateStore,
+      existing: existingState,
+      updates: input.updates,
       transport,
-      input.targets,
+      rollbackTargets,
+      boostTempUpdate: input.boostTempUpdate,
       locale,
-    );
+    });
     persisted = saved.persisted;
     didPersist = saved.didPersist;
   } else {
@@ -402,33 +377,31 @@ export function executeMutation(
   const daemonAction = preSyncedDaemonAction ?? postSync?.action;
   const daemonMigratedFromLegacy =
     preSyncedMigrated ?? postSync?.migratedFromLegacy;
-  const driftedCheck = (postDaemonFans: readonly FanInfo[]): boolean =>
-    input.requests.some((req) => {
-      const fan = postDaemonFans.find((item) => item.index === req.fanIndex);
-      if (fan === undefined) return false;
-      if (req.kind === 'auto') return fan.mode !== 'auto';
-      const entry = input.updates[String(req.fanIndex)];
-      const isFloor = entry?.mode === 'manual' && entry.strategy !== 'fixed';
-      if (
-        isFloor &&
-        fan.mode === 'manual' &&
-        fan.targetRpm >= req.targetRpm - 5
-      ) {
-        return false;
-      }
-      return (
-        fan.mode !== 'manual' || Math.abs(fan.targetRpm - req.targetRpm) >= 5
-      );
-    });
   let finalFans = updated;
+  let latestHotspotTempC =
+    directRequests.length > 0
+      ? (transport.readHotspotTempC?.() ?? hotspotTempC)
+      : hotspotTempC;
   if (
+    directRequests.length > 0 &&
     preSyncedDaemonAction === undefined &&
     (daemonAction === 'installed' || daemonAction === 'updated')
   ) {
     const postDaemonFans = transport.readFans();
-    finalFans = driftedCheck(postDaemonFans)
-      ? transport.applyWrites(input.requests)
-      : postDaemonFans;
+    latestHotspotTempC = transport.readHotspotTempC?.() ?? latestHotspotTempC;
+    if (
+      hasPostDaemonDrift({
+        requests: directRequests,
+        postDaemonFans,
+        persisted,
+        hotspotTempC: latestHotspotTempC,
+      })
+    ) {
+      finalFans = transport.applyWrites(directRequests);
+      latestHotspotTempC = transport.readHotspotTempC?.() ?? latestHotspotTempC;
+    } else {
+      finalFans = postDaemonFans;
+    }
   }
   return buildReport(filterFans(finalFans, input.fanIndex, locale), transport, {
     extraWarnings: warnings,
@@ -436,6 +409,7 @@ export function executeMutation(
     didPersist,
     daemonAction,
     daemonMigratedFromLegacy,
+    hotspotTempC: latestHotspotTempC,
     locale,
   });
 }

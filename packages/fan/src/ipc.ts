@@ -35,6 +35,7 @@ const VALID_ERROR_CODES: ReadonlySet<string> = new Set<FanErrorCode>([
   'SMC_COMMAND_FAILED',
   'INVALID_FAN_INDEX',
   'INVALID_SPEED',
+  'INVALID_TEMPERATURE',
   'PERMISSION_DENIED',
   'STATE_CORRUPT',
   'DAEMON_FAILED',
@@ -95,6 +96,8 @@ function buildErrorDetails(obj: Record<string, unknown>): FanErrorDetails {
   if (typeof obj.received === 'string') details.received = obj.received;
   if (typeof obj.minRpm === 'number') details.minRpm = obj.minRpm;
   if (typeof obj.maxRpm === 'number') details.maxRpm = obj.maxRpm;
+  if (typeof obj.minTempC === 'number') details.minTempC = obj.minTempC;
+  if (typeof obj.maxTempC === 'number') details.maxTempC = obj.maxTempC;
   if (typeof obj.fanIndex === 'number') details.fanIndex = obj.fanIndex;
   if (typeof obj.maxIndex === 'number') details.maxIndex = obj.maxIndex;
   return details;
@@ -393,13 +396,18 @@ export function createMacOsDaemonIpc(
   }
 
   function mutate(input: FanDaemonIpcMutateInput): FanDaemonIpcMutateResult {
+    const hasUpdates =
+      input.persist &&
+      input.updates !== undefined &&
+      Object.keys(input.updates).length > 0;
     const payload: Record<string, unknown> = {
       v: IPC_PROTOCOL_VERSION,
       op: 'mutate',
       requests: input.requests,
       persist: input.persist,
-      ...(input.persist && input.updates !== undefined
-        ? { updates: input.updates }
+      ...(hasUpdates ? { updates: input.updates } : {}),
+      ...(input.persist && input.boostTempC !== undefined
+        ? { boostTempC: input.boostTempC }
         : {}),
       ...(!input.persist && input.reattach === true ? { reattach: true } : {}),
     };

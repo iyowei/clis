@@ -1,6 +1,6 @@
 /**
  * `@iyowei/fan-cli` `--lang en` 与 `--lang en --json` 全路径零 CJK 守卫测试:
- * 覆盖 status / set / max / min / auto / apply / persist (status/sync/uninstall) 与全部告警/错误通道。
+ * 覆盖 status / set / max / min / auto / boost / apply / persist (status/sync/uninstall) 与全部告警/错误通道。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
@@ -166,6 +166,12 @@ describe('fan-cli --lang en 与 --lang en --json 正常与告警路径零 CJK', 
       ['min', '--lang', 'en', '--json'],
       ['auto', '--lang', 'en'],
       ['auto', '--lang', 'en', '--json'],
+      ['boost', '--lang', 'en'],
+      ['boost', '--lang', 'en', '--json'],
+      ['boost', '55', '--lang', 'en'],
+      ['boost', '55', '--lang', 'en', '--json'],
+      ['boost', 'default', '--lang', 'en'],
+      ['boost', 'default', '--lang', 'en', '--json'],
       ['apply', '--lang', 'en'],
       ['apply', '--lang', 'en', '--json'],
       ['persist', 'status', '--lang', 'en'],
@@ -209,6 +215,9 @@ describe('fan-cli --lang en 与 --lang en --json 错误与守护降级路径零 
       ['set', '+50'],
       ['set', '150%'],
       ['set', 'abc'],
+      ['boost', '20'],
+      ['boost', '95'],
+      ['boost', 'abc'],
       ['status', '--fan', '9'],
     ]) {
       for (const suffix of [

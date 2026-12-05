@@ -34,6 +34,8 @@ export type PersistedFanEntry =
 export interface FanPersistedState {
   version: 1;
   updatedAt: string;
+  /** 可选自定义积极散热起始温度阈值 (°C, 允许 30–85°C; 缺省表示默认 45°C, 同时作用于 `auto` 与 `floor` 模式) */
+  boostTempC?: number;
   fans: Record<string, PersistedFanEntry>;
 }
 
@@ -71,6 +73,12 @@ export interface MinFanOptions extends TargetFanOptions {
 /** 手动设置指定转速的参数 */
 export interface SetSpeedOptions extends MinFanOptions {
   speed: string | SpeedSpec;
+}
+
+/** 设置或重置系统积极散热起始温度阈值的参数 */
+export interface SetBoostTempOptions {
+  /** 摄氏温度 (30–85°C, 如 `55` / `'55°C'`) 或 `'default'` / `'reset'` 恢复默认 45°C */
+  temp: string | number;
 }
 
 /** 守护同步动作结果 */
@@ -127,6 +135,8 @@ export interface FanDaemonIpcMutateInput {
   requests: readonly FanWriteRequest[];
   persist: boolean;
   updates?: Readonly<Record<string, PersistedFanEntry>>;
+  /** `persist === true` 时可选更新或重置 (`null`) 积极散热起始温度阈值 (°C) */
+  boostTempC?: number | null;
   /** `persist === false` 时是否解除受影响风扇的临时 `--once` 脱离状态 (供 `fan apply` 使用) */
   reattach?: boolean;
 }
@@ -171,7 +181,7 @@ export interface FanControllerOptions {
   stateStore?: FanStateStore;
   /** 可注入的本地守护 Unix Domain Socket IPC 客户端 (传 false 禁用 IPC, 默认在真机 darwin 启用) */
   daemonIpc?: FanDaemonIpc | false;
-  /** 持久化手动设定转速 (set/max/min 且 persist !== false) 时自动确保后台守护就绪并同步至最新原生辅助程序与 plist (传 false 禁用) */
+  /** 持久化设定 (set/max/min/auto/setBoostTemp 且 persist !== false) 时自动确保后台守护就绪并同步至最新原生辅助程序与 plist (传 false 禁用) */
   ensureDaemon?: (() => PersistDaemonSyncResult) | false;
   /** 宿主平台覆盖 (供跨平台测试注入, 默认取 `process.platform`) */
   platform?: NodeJS.Platform;
@@ -187,4 +197,5 @@ export interface FanController {
   min(options?: MinFanOptions): FanStatusReport;
   auto(options?: TargetFanOptions): FanStatusReport;
   apply(): FanStatusReport;
+  setBoostTemp(options: SetBoostTempOptions): FanStatusReport;
 }

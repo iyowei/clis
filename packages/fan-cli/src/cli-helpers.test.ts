@@ -270,6 +270,9 @@ describe('cli-helpers 本地化与 watch 中断', () => {
           apply: () => {
             throw new Error('unused');
           },
+          setBoostTemp: () => {
+            throw new Error('unused');
+          },
         },
         fanIndex: undefined,
         intervalSec: 30,
@@ -368,6 +371,9 @@ describe('cli-helpers 本地化与 watch 中断', () => {
             throw new Error('unused');
           },
           apply: () => {
+            throw new Error('unused');
+          },
+          setBoostTemp: () => {
             throw new Error('unused');
           },
         },

@@ -48,7 +48,7 @@
 
 平台检查会在下载任何东西之前立刻短路。如果有人在 Windows 的 Git Bash / MSYS / CYGWIN 里误跑了 `install.sh`, 脚本会直接提示改用 PowerShell 的 `install.ps1`, 不在半兼容环境里凑合往下走。如果目标工具是 `fan` (`ONLY_OS="darwin"`) 而当前系统不是 macOS, 无论 POSIX 还是 Windows 安装器都会直接拒绝并说明需要访问 macOS 的 AppleSMC (Mac 硬件传感器与风扇控制内核接口)。
 
-> 按照 [ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md) 的原生 Mach-O 助手方案, `fan` 已经用随包携带的 ~252 KB (`258,480` 字节) 纯 C11 双架构二进制 `fan-helper` 彻底取代了 `/usr/bin/python3`。因此修正后的 `install.sh` 已移除早期过时的 Python 3 与 Xcode Command Line Tools (CLT) 安装提示: 一台刚拆封的全新 Mac 装完 `fan` 即可读取风扇转速, 不需要额外装几百 MB 的开发工具链。
+> 按照 [ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md) 的原生 Mach-O 助手方案, `fan` 已经用随包携带的 ~269 KiB (`275,376` 字节) 纯 C11 双架构二进制 `fan-helper` 彻底取代了 `/usr/bin/python3`。因此修正后的 `install.sh` 已移除早期过时的 Python 3 与 Xcode Command Line Tools (CLT) 安装提示: 一台刚拆封的全新 Mac 装完 `fan` 即可读取风扇转速, 不需要额外装几百 MB 的开发工具链。
 
 当命令行参数、工具专属环境变量与集合共享环境变量同时存在时, 安装器严格按「命令行显式旗标 > 工具专属 `<TOOL>_*` > 集合共享 `CLIS_*`」读取 (软件源地址额外兼容标准 `NPM_CONFIG_REGISTRY`), 具体覆盖范围包括:
 
@@ -130,11 +130,11 @@
 
 ## 修订记录
 
-| 日期       | 修订                                                                                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-03 | 初稿: 统一 POSIX / Windows 安装器架构、包装分流、私有 Bun 安全装配、纯 JS 解包校验、防劫持垫片与卸载回收契约 (同步移除过时 `fan` Python 3 / Xcode CLT 提示)                     |
-| 2026-12-03 | 补充 `--tarball-sha256` / `-TarballSha256` 外层归档校验、`https://` 防降级重定向锁定及 `install-flows` / `install-guards` 测试守门索引                                          |
-| 2026-12-04 | 同步 `tools.manifest.json` + `sync:tools` 生成、`fan-cli/install.ps1` 9 行零外网拒装、`fan-helper` ~252 KB、`PINNED_RUNTIME` / `CLIS_ENTRY_ARGV1` 与 Windows 卸载直调和延迟回收 |
+| 日期       | 修订                                                                                                                                                                             |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-03 | 初稿: 统一 POSIX / Windows 安装器架构、包装分流、私有 Bun 安全装配、纯 JS 解包校验、防劫持垫片与卸载回收契约 (同步移除过时 `fan` Python 3 / Xcode CLT 提示)                      |
+| 2026-12-03 | 补充 `--tarball-sha256` / `-TarballSha256` 外层归档校验、`https://` 防降级重定向锁定及 `install-flows` / `install-guards` 测试守门索引                                           |
+| 2026-12-04 | 同步 `tools.manifest.json` + `sync:tools` 生成、`fan-cli/install.ps1` 9 行零外网拒装、`fan-helper` ~252 KiB、`PINNED_RUNTIME` / `CLIS_ENTRY_ARGV1` 与 Windows 卸载直调和延迟回收 |
 
 ## 相关
 

@@ -59,6 +59,20 @@ export {
   mergePersistedState,
   readPersistedState,
 } from './state.ts';
+export {
+  AUTO_RELEASE_HYSTERESIS_C,
+  type BoostTempSpec,
+  DEFAULT_BOOST_TEMP_C,
+  MAX_BOOST_TEMP_C,
+  MIN_BOOST_TEMP_C,
+  TEMP_BOOST_FULL_C,
+  computeThermalBoostRpm,
+  formatTempValue,
+  isValidBoostTempC,
+  normalizeBoostTempC,
+  parseBoostTempSpec,
+  resolveBoostTempC,
+} from './thermal.ts';
 export type {
   DaemonSyncReason,
   FanController,
@@ -80,6 +94,7 @@ export type {
   PersistDaemonStatus,
   PersistDaemonSyncResult,
   PersistedFanEntry,
+  SetBoostTempOptions,
   SetSpeedOptions,
   SpeedSpec,
   TargetFanOptions,

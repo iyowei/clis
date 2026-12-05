@@ -1,7 +1,8 @@
 /*
  * Mutual-auth local Unix Domain Socket IPC server & client (protocol v=1).
  * Enforces getpeereid() peer verification, strict allowlist validation,
- * 16 KiB max payload, and 2.0s total connection deadline (anti-Slowloris).
+ * 16 KiB max payload, and 2.0s read/response I/O deadlines (anti-Slowloris;
+ * SMC dispatch runs outside the read deadline).
  */
 #ifndef FAN_IPC_H
 #define FAN_IPC_H

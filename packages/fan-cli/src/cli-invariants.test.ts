@@ -138,7 +138,7 @@ describe('fan-cli 命令语法不变量矩阵', () => {
     }
   });
 
-  test('全部 9 个子命令满足: 4 向帮助对称、80 列收口、1;34 蓝标题无 ANSI 退化与 -V/--json 透传', async () => {
+  test('全部 11 个子命令满足: 4 向帮助对称、80 列收口、1;34 蓝标题无 ANSI 退化与 -V/--json 透传', async () => {
     const sharedHome = mkdtempSync(join(tmpdir(), 'fan-inv-sym-'));
     tempDirs.push(sharedHome);
     for (const locale of ['zh', 'en'] as const) {
@@ -307,6 +307,9 @@ describe('fan-cli 边缘参数组合不变量矩阵', () => {
       ['set', '50%%'],
       ['set', '-10'],
       ['set', '3000.5'],
+      ['boost', '20'],
+      ['boost', '-5'],
+      ['boost', '95'],
       ['persist', 'unknown-action'],
     ];
     for (const argv of badSpeeds) {
@@ -323,8 +326,15 @@ describe('fan-cli 边缘参数组合不变量矩阵', () => {
     }
   });
 
-  test('位于 -- 之后的选项在所有子命令 (含 lang/update) 均失去选项效力', async () => {
-    for (const sub of ['status', 'set', 'persist', 'lang', 'update'] as const) {
+  test('位于 -- 之后的选项在所有子命令 (含 boost/lang/update) 均失去选项效力', async () => {
+    for (const sub of [
+      'status',
+      'set',
+      'boost',
+      'persist',
+      'lang',
+      'update',
+    ] as const) {
       for (const postFlag of [
         '--json',
         '--help',
@@ -379,7 +389,7 @@ describe('fan-cli 流式 watch 断管退出回归守卫', () => {
       [
         `import { runWatchLoop } from ${JSON.stringify(helpersPath)};`,
         'const sample = { index: 0, actualRpm: 1350, targetRpm: 1350, minRpm: 1350, maxRpm: 6250, mode: "auto", percent: 0 };',
-        'const controller = { status: () => ({ fans: [sample], macsFanControlRunning: false, warnings: [] }), set() { throw new Error("unused"); }, max() { throw new Error("unused"); }, min() { throw new Error("unused"); }, auto() { throw new Error("unused"); }, apply() { throw new Error("unused"); } };',
+        'const controller = { status: () => ({ fans: [sample], macsFanControlRunning: false, warnings: [] }), set() { throw new Error("unused"); }, max() { throw new Error("unused"); }, min() { throw new Error("unused"); }, auto() { throw new Error("unused"); }, apply() { throw new Error("unused"); }, setBoostTemp() { throw new Error("unused"); } };',
         'const code = await runWatchLoop({ controller, fanIndex: undefined, intervalSec: 0.1, color: false, json: true, locale: "en", out: (line) => { process.stdout.write(`${line}\\n`); } });',
         'process.exit(code);',
       ].join('\n'),

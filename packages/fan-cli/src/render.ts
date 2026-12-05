@@ -6,12 +6,20 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
+  DEFAULT_BOOST_TEMP_C,
   type FanInfo,
   type FanStatusReport,
-  type PersistDaemonStatus,
   computePercent,
+  formatTempValue,
+  resolveBoostTempC,
 } from '@iyowei/fan';
 
+import {
+  type BoostMutationAction,
+  buildBoostFooterLines,
+  renderBoostStatus,
+} from './render-boost.ts';
+import { renderPersistStatus } from './render-persist.ts';
 import {
   BAR_BLOCK,
   NEUTRAL_BLOCK,
@@ -30,7 +38,6 @@ import {
   renderStrategyNoteLine,
   renderWarningLines,
   renderWatchLine,
-  warnNoteLine,
 } from './render-primitives.ts';
 
 export {
@@ -42,6 +49,8 @@ export {
   headerLines,
   neutralLine,
   paint,
+  renderBoostStatus,
+  renderPersistStatus,
   renderWatchLine,
 };
 
@@ -59,11 +68,11 @@ function rawPercentTenths(fan: FanInfo): number {
 
 /**
  * 通用手动到位判定 (零硬编码特定档位分支):
- * 每个受控风扇的展示百分比十分位 (`Math.round(fan.percent * 10)`) 必须严格等于其目标转速对应的
- * 目标百分比十分位 (`targetTenths`); 在 `0.0%` (`minRpm`) 处同时要求未夹逼原始十分位亦为 `0`,
- * 防止从 `0 RPM` 静止态因下限夹逼到 `0.0%` 而误判已起转到位。
+ * 先拦截 `targetRpm > 0` 但 `Math.round(actualRpm) === 0` 的静止起转态, 再要求展示百分比十分位
+ * (`Math.round(fan.percent * 10)`) 严格等于目标十分位 (`targetTenths`); 在 `0.0%` (`minRpm`) 处
+ * 额外校验实际转速距目标转速不超过 `SETTLE_TOLERANCE_RPM` (`35 RPM`), 防止低速下限夹逼误判到位。
  * 无论升速 (`35.9% -> 36.0%`、`89.9% -> 90.0%`、`99.7% -> 100.0%`) 还是降速 (`36.1% -> 36.0%`),
- * 均须所有受控风扇精确收敛到各自目标十分位后才退出。
+ * 均须所有受控风扇精确收敛后才退出。
  */
 export function isManualFanSettled(fan: FanInfo): boolean {
   if (fan.maxRpm <= fan.minRpm) return true;
@@ -149,7 +158,7 @@ function formatFanLine(
   const rpmNum = Math.round(fan.actualRpm);
   const actual = formatActualRpm(fan, color, locale);
 
-  const bar = renderGaugeBar(fan.percent, GAUGE_CELLS, color);
+  const bar = renderGaugeBar(fan.percent, GAUGE_CELLS, color, rpmNum > 0);
   const pctRaw = `${fan.percent.toFixed(1).padStart(5)}%`;
   const pct = rpmNum === 0 ? paint(pctRaw, '2', color) : pctRaw;
 
@@ -187,6 +196,7 @@ export function renderReport(
     extraHintPrestyled?: boolean;
     extraFooterLine?: string;
     settlingAuto?: boolean;
+    boostAction?: BoostMutationAction;
     locale?: Locale;
   },
 ): string {
@@ -217,15 +227,25 @@ export function renderReport(
   }
 
   const footers: string[] = [];
-  if (report.didPersist === true) {
+  if (options.boostAction !== undefined && report.didPersist === true) {
+    footers.push(
+      ...buildBoostFooterLines({
+        persisted: report.persisted,
+        action: options.boostAction,
+        locale,
+        color: options.color,
+      }),
+    );
+  } else if (report.didPersist === true) {
     const summary = formatPersistedSummary(report.persisted, locale);
     if (isAllAutoPersisted(report.persisted)) {
+      const boostStr = formatTempValue(resolveBoostTempC(report.persisted));
       footers.push(
         okNoteLine(
           t(
             locale,
-            '已保存为系统自动温控',
-            'Saved as automatic thermal control',
+            `已保存为系统自动温控 · > ${boostStr}°C 积极散热`,
+            `Saved as automatic thermal control · Boost > ${boostStr}°C`,
           ),
           options.color,
         ),
@@ -281,6 +301,22 @@ export function renderReport(
       const savedLabel =
         locale === 'en' ? padEndDisplay('Saved Preset', 14) : '已存预设  ';
       footers.push(neutralLine(`${savedLabel}${tagged}`, options.color));
+    } else if (report.persisted !== undefined) {
+      const boostVal = resolveBoostTempC(report.persisted);
+      const boostStr = formatTempValue(boostVal);
+      const isDefault = boostVal === DEFAULT_BOOST_TEMP_C;
+      const boostLabel =
+        locale === 'en' ? padEndDisplay('Boost Temp', 14) : '散热阈值  ';
+      footers.push(
+        neutralLine(
+          `${boostLabel}${t(
+            locale,
+            `${boostStr}°C (${isDefault ? '默认' : '自定义'}, fan boost 可改)`,
+            `${boostStr}°C (${isDefault ? 'default' : 'custom'}, change via fan boost)`,
+          )}`,
+          options.color,
+        ),
+      );
     }
   }
 
@@ -330,129 +366,6 @@ export function renderReport(
 
   if (footers.length > 0) {
     lines.push('', ...footers);
-  }
-  lines.push('');
-  return lines.join('\n');
-}
-
-/** 渲染 `fan persist` 守护状态面板 */
-export function renderPersistStatus(
-  status: PersistDaemonStatus,
-  options: {
-    color: boolean;
-    json: boolean;
-    title?: string;
-    locale?: Locale;
-  },
-): string {
-  if (options.json) {
-    return JSON.stringify(status, null, 2);
-  }
-  const locale = options.locale ?? 'zh';
-  const stateSummary =
-    status.stateError !== undefined
-      ? t(locale, '状态文件损坏/不可读', 'Corrupted / unreadable')
-      : (formatPersistedSummary(status.state, locale) ??
-        t(locale, '暂无已存预设', 'None'));
-  const dot = status.running
-    ? paint('●', '32', options.color)
-    : paint('○', '2', options.color);
-  const stateLabel =
-    locale === 'en'
-      ? `${dot} ${status.installed ? 'Installed' : 'Not installed'} · ${status.running ? 'Running' : 'Stopped'} (${status.label})`
-      : `${dot} ${status.installed ? '已安装' : '未安装'} · ${status.running ? '运行中' : '未运行'} (${status.label})`;
-
-  const ipcRow: readonly [string, string, boolean?][] =
-    status.socketPath !== undefined
-      ? [
-          [
-            locale === 'en' ? 'Local IPC' : '本地通道',
-            `${
-              status.ipcReady === true
-                ? paint('●', '32', options.color)
-                : paint('○', '2', options.color)
-            } ${
-              status.ipcReady === true
-                ? t(
-                    locale,
-                    '就绪 (免 sudo 写入)',
-                    'Ready (passwordless writes)',
-                  )
-                : t(locale, '未就绪', 'Inactive')
-            } · ${paint(status.socketPath, '2', options.color)}`,
-            true,
-          ],
-        ]
-      : [];
-
-  const rows: readonly [string, string, boolean?][] =
-    locale === 'en'
-      ? [
-          ['Status', stateLabel, true],
-          ['Saved Preset', stateSummary],
-          [
-            'Power Policy',
-            'Floor auto-boost · Auto on lid/sleep · Wake restore',
-          ],
-          ...ipcRow,
-          ['State File', status.statePath],
-          ['Daemon Binary', status.daemonScriptPath],
-          ['Launchd Plist', status.plistPath],
-          ['Log File', status.logPath],
-        ]
-      : [
-          ['运行状态', stateLabel, true],
-          ['已存预设', stateSummary],
-          ['守护策略', '保底下限高温提速 · 合盖/睡眠停转 · 唤醒恢复'],
-          ...ipcRow,
-          ['状态文件', status.statePath],
-          ['守护程序', status.daemonScriptPath],
-          ['服务配置', status.plistPath],
-          ['运行日志', status.logPath],
-        ];
-
-  const keyCol = locale === 'en' ? 15 : 11;
-  const lines: string[] = [
-    '',
-    ...headerLines(
-      options.title ?? t(locale, '持久化守护状态', 'Persistence Daemon'),
-      'LaunchDaemon',
-      options.color,
-      locale,
-    ),
-    ...rows.map(([label, value, preStyled]) => {
-      const paddedKey = padEndDisplay(label, keyCol);
-      const valStyled = preStyled ? value : paint(value, '2', options.color);
-      return `  ${paint(paddedKey, '1', options.color)}${valStyled}`;
-    }),
-  ];
-  const persistFooters: string[] = [];
-  if (status.stateError !== undefined) {
-    persistFooters.push(
-      warnNoteLine(
-        t(
-          locale,
-          `状态文件异常: ${status.stateError}`,
-          `State file error: ${status.stateError}`,
-        ),
-        options.color,
-      ),
-    );
-  }
-  if (!status.installed) {
-    persistFooters.push(
-      neutralLine(
-        t(
-          locale,
-          '尚未安装守护服务, 运行 fan persist install 即可启用',
-          "Daemon is not installed · Run 'fan persist install' to enable",
-        ),
-        options.color,
-      ),
-    );
-  }
-  if (persistFooters.length > 0) {
-    lines.push('', ...persistFooters);
   }
   lines.push('');
   return lines.join('\n');

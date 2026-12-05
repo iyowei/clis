@@ -10,7 +10,7 @@
 
 仓里的五个 CLI 工具并不全是跨三端 (`darwin` / `linux` / `win32`) 的, 有一部分直接绑在特定操作系统的硬件上。我在 Linux / Windows / macOS 三路 CI 和 Windows 真机自卸载上跑过几轮, 撞上了两个靠通用逻辑兜不住的平台问题。
 
-第一个问题是 macOS 专属包在 Linux 和 Windows 上照样能被 npm 装进去。如果在 Linux 或 Windows 机器上敲 `npm install -g @iyowei/fan-cli`, npm 之前会照单全收, 把包连同 252 KB 的 `Mach-O` (macOS 原生二进制可执行文件格式) 文件一起写进磁盘, 直到真正运行 `fan` 才报错。原因很直接: `@iyowei/fan` 与 `@iyowei/fan-cli` 底层靠原生 `IOKit` (macOS 系统硬件驱动框架) 调用 `AppleSMC` (苹果主板上的硬件传感器与风扇芯片), 离开 macOS 根本没法工作, 但此前这两个包的 `package.json` 一直没声明 `os` 字段。连带地, 全仓装包冒烟脚本 (`scripts/smoke-install.ts`) 也需要认出这类按 OS 受限的包, 在非匹配平台上不是跳过不管, 而是反过来验证「装不上」。
+第一个问题是 macOS 专属包在 Linux 和 Windows 上照样能被 npm 装进去。如果在 Linux 或 Windows 机器上敲 `npm install -g @iyowei/fan-cli`, npm 之前会照单全收, 把包连同约 269 KiB (写作当日 252 KiB) 的 `Mach-O` (macOS 原生二进制可执行文件格式) 文件一起写进磁盘, 直到真正运行 `fan` 才报错。原因很直接: `@iyowei/fan` 与 `@iyowei/fan-cli` 底层靠原生 `IOKit` (macOS 系统硬件驱动框架) 调用 `AppleSMC` (苹果主板上的硬件传感器与风扇芯片), 离开 macOS 根本没法工作, 但此前这两个包的 `package.json` 一直没声明 `os` 字段。连带地, 全仓装包冒烟脚本 (`scripts/smoke-install.ts`) 也需要认出这类按 OS 受限的包, 在非匹配平台上不是跳过不管, 而是反过来验证「装不上」。
 
 第二个问题是 Windows 独立版执行 `<tool> uninstall` 时删不掉自己。通过根目录 `install.ps1` 安装的独立版 CLI 落在 `%LOCALAPPDATA%\clis\` 下, 入口是 `bin\<tool>.cmd`, 运行时是同目录下的私有 `runtime\bun.exe`。在 macOS / Linux 这类 POSIX 系统上删掉一个正在执行的二进制文件只是解除目录项, 内核会等进程退出再回收 `inode` (类 Unix 文件系统里保存文件数据与元信息的索引节点); 换到 Windows 就不一样了, 正在运行的 `bun.exe` 映像与正在执行的 `.cmd` 批处理句柄会被系统死锁, 同步调用 `rmSync` 必报 `EBUSY` 或 `EPERM`。我试过把清理推到后台进程, 但在 Bun Windows 下直接 `spawn('powershell.exe', ..., { detached: true })` 还是行不通: 子进程依然留在父进程的 Windows `Job Object` (系统用来把父子进程捆绑回收的作业对象) 里, 主进程一退出, 刚拉起来的清理进程立刻被系统顺手杀掉, 清理还是半途而废。
 

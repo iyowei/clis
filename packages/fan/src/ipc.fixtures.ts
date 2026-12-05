@@ -147,6 +147,7 @@ export interface IpcTestSandbox {
     socketPath: string;
     statePath: string;
     rejectPeer?: boolean;
+    tempC?: number;
   }) => LiveFakeDaemon;
   sendRawSocketPayload: (
     socketPath: string,
@@ -175,6 +176,7 @@ export function createIpcTestSandbox(
     socketPath: string;
     statePath: string;
     rejectPeer?: boolean;
+    tempC?: number;
   }): LiveFakeDaemon {
     const tracePath = join(options.dir, 'daemon-trace.json');
     const stderrPath = join(options.dir, 'daemon-stderr.log');
@@ -190,7 +192,13 @@ export function createIpcTestSandbox(
           tracePath,
           options.rejectPeer === true ? '1' : '0',
         ],
-        { stdio: ['ignore', 'ignore', stderrFd] },
+        {
+          stdio: ['ignore', 'ignore', stderrFd],
+          env:
+            options.tempC !== undefined
+              ? { ...process.env, FAN_MOCK_IPC_TEMP_C: String(options.tempC) }
+              : process.env,
+        },
       );
     } finally {
       closeSync(stderrFd);

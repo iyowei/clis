@@ -3,18 +3,20 @@
  * Exercises the exact production C modules (smc.c, daemon.c, thermal.c, ipc.c, state_fs.c,
  * json_mini.c) with injectable FakeSMC and FakePM hooks, with zero Python dependency.
  *
- * Subcommands:
- *   smc-matrix                     -> M5 / M1-M2 delayed+stuck / M3-M4 Ftst / Intel FS!+fpe2 / Air
- * 0-fan power-state-machine <state>    -> USB-C FullWake, idle display, clamshell ext/int,
- * sleep->DarkWake->FullWake, SIGTERM thermal-floor <state>          -> 48C Tf06 ignore, 86C boost,
- * 94C max, 45C floor hold, --once detach, --fixed zero-poll thermal-edge <state>           -> 11.5C
- * Tg1C discovery, high-temp --once, single-fan update, 4-miss fail-safe, all-auto bind-guard <file>
- * <symlink>    -> ipc_server_start refuses regular file & symlink without clobbering dir-guard
- * <mid> <leaf> <ok>    -> ensure_dir_secure refuses mid/leaf symlinks, allows normal nested dir
+ * Subcommands (10):
+ *   smc-matrix                     -> M5 / M1-M2 / M3-M4 Ftst / Intel FS!+fpe2 / Air 0-fan
+ *   power-state-machine <state>    -> FullWake, idle display, clamshell, DarkWake, SIGTERM
+ *   thermal-floor <state>          -> 48C Tf06 ignore, 86C boost, 94C max, --once, --fixed
+ *   thermal-edge <state>           -> 11.5C Tg1C discovery, single-fan update, 4-miss fail-safe
+ *   thermal-auto-boost <state>     -> 45C default & custom boostTempC active auto, hysteresis,
+ *                                     sensor loss, corrupt state, hot boot, disk reload
+ *   bind-guard <file> <symlink>    -> ipc_server_start refuses regular file & symlink
+ *   dir-guard <mid> <leaf> <ok>    -> ensure_dir_secure refuses mid/leaf symlinks
  *   mock-ipc <sock> <state> <trace> [reject-peer:0|1]
- *                                  -> runs real ipc.c server backed by FakeSMC, updating <trace>
- * after every request raw-client <sock> <payload>    -> sends raw payload (or "__EMPTY__") over
- * AF_UNIX and prints response JSON
+ *                                  -> live ipc.c server backed by FakeSMC
+ *   raw-client <sock> <payload>    -> raw AF_UNIX frame client
+ *   hardening-guards <work-dir>    -> F%X* keys, rollback, suspended IPC, ancestor symlink,
+ *                                     FIFO, launchctl retry/rollback, invalid state zero-out
  */
 #include <errno.h>
 #include <math.h>
@@ -602,7 +604,8 @@ static int run_thermal_edge(const char *state_path) {
         "recovered f1 2500");
   fan_test_daemon_destroy(h);
 
-  /* 5) All-auto saved state releases manual fans on boot */
+  /* 5) All-auto saved state releases manual fans on boot when cool (<= 45C) */
+  fake_set_flt("Tg1C", 40.0f);
   const char *auto_json = "{\"version\":1,\"updatedAt\":\"2026-11-27T03:32:00.000Z\",\"fans\":{"
                           "\"0\":{\"mode\":\"auto\"},\"1\":{\"mode\":\"auto\"}}}\n";
   CHECK(atomic_write_bytes(state_path, auto_json, strlen(auto_json), 0644, err, sizeof(err)),
@@ -650,6 +653,191 @@ static int run_thermal_edge(const char *state_path) {
   fan_test_daemon_destroy(h4);
 
   puts("THERMAL_EDGE_OK");
+  return 0;
+}
+
+static int run_thermal_auto_boost(const char *state_path) {
+  bind_fake_smc();
+  g_test_read_pm_bool = fake_read_pm_bool;
+  g_pm_clamshell = 0;
+  g_pm_causes_sleep = 0;
+  g_pm_full_wake = 1;
+  g_pm_user_active = 1;
+
+  fake_reset();
+  fake_set_u8("FNum", 2);
+  fake_set_u8("Ftst", 0);
+  fake_set_u8("F0md", 0);
+  fake_set_u8("F1md", 0);
+  fake_set_flt("F0Mn", 1350.0f);
+  fake_set_flt("F0Mx", 6250.0f);
+  fake_set_flt("F0Tg", 1350.0f);
+  fake_set_flt("F1Mn", 1350.0f);
+  fake_set_flt("F1Mx", 6750.0f);
+  fake_set_flt("F1Tg", 1350.0f);
+  fake_set_flt("Tp00", 39.0f);
+
+  char err[128] = {0};
+  double tg0 = 0.0, tg1 = 0.0;
+
+  /* 1) Persisted auto starts cool (39C <= 45C): stays macOS auto */
+  const char *auto_json = "{\"version\":1,\"updatedAt\":\"2026-12-06T00:00:00.000Z\",\"fans\":{"
+                          "\"0\":{\"mode\":\"auto\"},\"1\":{\"mode\":\"auto\"}}}\n";
+  CHECK(atomic_write_bytes(state_path, auto_json, strlen(auto_json), 0644, err, sizeof(err)),
+        "write auto state");
+  struct timeval tvs0[2] = {{2000010000, 0}, {2000010000, 0}};
+  utimes(state_path, tvs0);
+  fan_test_daemon_handle_t *h = fan_test_daemon_create(state_path, 1);
+  fan_test_daemon_boot(h);
+  fan_test_daemon_thermal_tick(h);
+  CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "auto 39C stays auto");
+  CHECK(!fan_test_daemon_thermal(h)->auto_active[0], "auto_active false at 39C");
+
+  /* 2) Heat to 50C (> 45C default): engages active boost above minRpm */
+  fake_set_flt("Tp00", 50.0f);
+  for (int i = 0; i < 4; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "auto 50C engages manual boost");
+  CHECK(fan_test_daemon_thermal(h)->auto_active[0] && fan_test_daemon_thermal(h)->auto_active[1],
+        "auto_active true at 50C");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && tg0 > 1350.0, "auto 50C f0 > min");
+
+  /* 3) Heat to 84C: boosts aggressively > 4500 RPM; 94C hits max */
+  fake_set_flt("Tp00", 84.0f);
+  for (int i = 0; i < 6; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && tg0 > 4500.0, "auto 84C f0 > 4500");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && tg1 > tg0, "auto 84C f1 > f0");
+
+  fake_set_flt("Tp00", 94.0f);
+  for (int i = 0; i < 6; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 6250.0) < 1.0,
+        "auto 94C f0 max");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 6750.0) < 1.0,
+        "auto 94C f1 max");
+
+  /* 4) Cooldown into hysteresis band (43.5C in (42C, 45C]): stays active at minRpm */
+  fake_set_flt("Tp00", 43.5f);
+  for (int i = 0; i < 30; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_is_fan_manual(1, 0) && fan_test_daemon_thermal(h)->auto_active[0],
+        "auto 43.5C holds hysteresis");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 1350.0) < 1.0,
+        "auto 43.5C holds minRpm");
+
+  /* 5) Cooldown below 42C release threshold (41.5C): releases to macOS auto + Ftst=0 */
+  fake_set_flt("Tp00", 41.5f);
+  for (int i = 0; i < 12; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "auto 41.5C releases to auto");
+  CHECK(!fan_test_daemon_thermal(h)->auto_active[0] && !fan_test_daemon_thermal(h)->auto_active[1],
+        "auto_active cleared on release");
+  CHECK(fake_find("Ftst")->data[0] == 0, "Ftst reset when all auto released");
+
+  /* 6) Custom boostTempC=60: 55C stays auto, 66C boosts, 56C releases */
+  const char *custom_json =
+      "{\"version\":1,\"updatedAt\":\"2026-12-06T00:01:00.000Z\",\"boostTempC\":60,\"fans\":{"
+      "\"0\":{\"mode\":\"auto\"},\"1\":{\"mode\":\"auto\"}}}\n";
+  CHECK(atomic_write_bytes(state_path, custom_json, strlen(custom_json), 0644, err, sizeof(err)),
+        "write custom boostTempC state");
+  struct timeval tvs1[2] = {{2000011000, 0}, {2000011000, 0}};
+  utimes(state_path, tvs1);
+  fake_set_flt("Tp00", 55.0f);
+  for (int i = 0; i < 6; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "custom 60C holds auto at 55C");
+
+  fake_set_flt("Tp00", 66.0f);
+  for (int i = 0; i < 6; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "custom 60C boosts at 66C");
+
+  /* Cooldown to 56C (<= 60 - 3 = 57C): custom threshold releases back to macOS auto */
+  fake_set_flt("Tp00", 56.0f);
+  for (int i = 0; i < 16; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "custom 60C releases at 56C");
+  CHECK(!fan_test_daemon_thermal(h)->auto_active[0] && !fan_test_daemon_thermal(h)->auto_active[1],
+        "custom 60C clears auto_active at 56C");
+
+  /* Re-heat to 66C before scenario 7 (--once detach test) */
+  fake_set_flt("Tp00", 66.0f);
+  for (int i = 0; i < 6; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "custom 60C re-boosts at 66C");
+
+  /* 7) External --once sets Fan 0 back to auto while hot -> detached, stays auto */
+  smc_set_fan_mode(1, 0, false, err, sizeof(err));
+  fan_test_daemon_thermal_tick(h);
+  CHECK(fan_test_daemon_thermal(h)->detached[0], "auto --once detaches f0");
+  CHECK(!smc_is_fan_manual(1, 0), "detached f0 stays auto");
+  CHECK(smc_is_fan_manual(1, 1), "sibling f1 keeps boosting");
+
+  /* 8) Sensor loss (4 ticks) fail-safe releases active auto fan 1 to auto, recovers when hot */
+  fake_del("Tp00");
+  for (int i = 0; i < MAX_CONSECUTIVE_TEMP_MISSES; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(fan_test_daemon_thermal(h)->temp_fail_safe_released, "auto sensor loss fail-safe");
+  CHECK(!smc_is_fan_manual(1, 1) && !fan_test_daemon_thermal(h)->auto_active[1],
+        "auto sensor loss released f1");
+
+  fake_set_flt("Tp00", 72.0f);
+  fan_test_daemon_thermal_tick(h);
+  CHECK(!fan_test_daemon_thermal(h)->temp_fail_safe_released, "auto sensor recovery");
+  CHECK(smc_is_fan_manual(1, 1) && fan_test_daemon_thermal(h)->auto_active[1],
+        "auto recovery re-boosts f1");
+  CHECK(!smc_is_fan_manual(1, 0), "detached f0 still respected after recovery");
+
+  /* 9) Corrupt state.json while auto_active releases active auto fan to macOS auto */
+  const char *bad_json = "{\"version\":1,\"boostTempC\":99,\"fans\":{}}";
+  CHECK(atomic_write_bytes(state_path, bad_json, strlen(bad_json), 0644, err, sizeof(err)),
+        "write invalid boostTempC state");
+  struct timeval tvs2[2] = {{2000012000, 0}, {2000012000, 0}};
+  utimes(state_path, tvs2);
+  fan_test_daemon_thermal_tick(h);
+  CHECK(!smc_is_fan_manual(1, 1) && !fan_test_daemon_thermal(h)->auto_active[1],
+        "corrupt boostTempC releases active auto fan");
+  fan_test_daemon_destroy(h);
+
+  /* 10) Hot boot (80C) with persisted auto immediately boosts on boot */
+  CHECK(atomic_write_bytes(state_path, auto_json, strlen(auto_json), 0644, err, sizeof(err)),
+        "rewrite auto state for hot boot");
+  struct timeval tvs3[2] = {{2000013000, 0}, {2000013000, 0}};
+  utimes(state_path, tvs3);
+  fake_set_flt("Tp00", 80.0f);
+  fan_test_daemon_handle_t *h_hot = fan_test_daemon_create(state_path, 1);
+  fan_test_daemon_boot(h_hot);
+  CHECK(smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1), "hot boot auto immediately boosts");
+  CHECK(fan_test_daemon_thermal(h_hot)->auto_active[0], "hot boot sets auto_active");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && tg0 > 4000.0, "hot boot f0 > 4000");
+
+  /* 11) B1 regression: direct-fallback disk boostTempC + SMC change while hot must NOT detach */
+  smc_set_fan_mode(1, 0, false, err, sizeof(err));
+  smc_set_fan_mode(1, 1, false, err, sizeof(err));
+  const char *raised_json =
+      "{\"version\":1,\"updatedAt\":\"2026-12-06T00:02:00.000Z\",\"boostTempC\":85,\"fans\":{"
+      "\"0\":{\"mode\":\"auto\"},\"1\":{\"mode\":\"auto\"}}}\n";
+  CHECK(atomic_write_bytes(state_path, raised_json, strlen(raised_json), 0644, err, sizeof(err)),
+        "write raised boostTempC state");
+  struct timeval tvs4[2] = {{2000014000, 0}, {2000014000, 0}};
+  utimes(state_path, tvs4);
+  fan_test_daemon_thermal_tick(h_hot);
+  CHECK(!fan_test_daemon_thermal(h_hot)->detached[0] &&
+            !fan_test_daemon_thermal(h_hot)->detached[1],
+        "disk boostTempC reload does not falsely detach");
+  CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "raised 85C stays auto at 80C");
+  /* Lowering boostTempC back to 45C on disk re-engages active boost (proving not detached) */
+  CHECK(atomic_write_bytes(state_path, auto_json, strlen(auto_json), 0644, err, sizeof(err)),
+        "restore 45C auto state");
+  struct timeval tvs5[2] = {{2000015000, 0}, {2000015000, 0}};
+  utimes(state_path, tvs5);
+  fan_test_daemon_thermal_tick(h_hot);
+  CHECK(!fan_test_daemon_thermal(h_hot)->detached[0] && smc_is_fan_manual(1, 0),
+        "re-lowered 45C re-engages boost without false detach");
+  fan_test_daemon_destroy(h_hot);
+
+  puts("THERMAL_AUTO_BOOST_OK");
   return 0;
 }
 
@@ -747,7 +935,15 @@ static int run_mock_ipc(const char *sock_path, const char *state_path, const cha
   fake_set_flt("F1Mx", 6750.0f);
   fake_set_flt("F1Ac", 1350.0f);
   fake_set_flt("F1Tg", 1350.0f);
-  fake_set_flt("Tp01", 58.4f);
+  const char *env_temp = getenv("FAN_MOCK_IPC_TEMP_C");
+  float mock_temp = 38.4f;
+  if (env_temp != NULL && env_temp[0] != '\0') {
+    float parsed_t = strtof(env_temp, NULL);
+    if (isfinite(parsed_t) && parsed_t > 0.0f && parsed_t <= 125.0f) {
+      mock_temp = parsed_t;
+    }
+  }
+  fake_set_flt("Tp01", mock_temp);
 
   thermal_state_t ts;
   thermal_state_init(&ts);
@@ -897,6 +1093,83 @@ static int run_hardening_guards(const char *work_dir) {
         "suspended daemon performs zero SMC writes on manual IPC mutate");
   atomic_store(&suspended, false);
 
+  /* 2c) R2-B1 & no-op regression: 4-miss fail-safe followed by single-fan IPC set or pure boost
+   * must preserve sibling fail_safe_released and recover without false detach; unchanged floor
+   * boost performs zero SMC writes. */
+  pthread_mutex_lock(&lk);
+  fake_set_flt("Tp01", 40.0f);
+  pthread_mutex_unlock(&lk);
+  CHECK(cmd_ipc_client(
+            sock_path,
+            "{\"v\":1,\"op\":\"mutate\",\"persist\":true,\"requests\":["
+            "{\"fanIndex\":0,\"kind\":\"manual\",\"targetRpm\":3000},"
+            "{\"fanIndex\":1,\"kind\":\"manual\",\"targetRpm\":3000}],"
+            "\"updates\":{\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":3000,"
+            "\"strategy\":\"floor\"},\"1\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":3000,"
+            "\"strategy\":\"floor\"}}}",
+            2000.0, false) == 0,
+        "seed 2 floor fans for fail-safe ipc test");
+  pthread_mutex_lock(&lk);
+  fake_del("Tp01");
+  for (int i = 0; i < MAX_CONSECUTIVE_TEMP_MISSES; i++) {
+    run_thermal_floor_tick(&ts, state_path);
+  }
+  CHECK(ts.temp_fail_safe_released && ts.fail_safe_released[0] && ts.fail_safe_released[1],
+        "4-miss sets per-fan fail_safe_released");
+  CHECK(!smc_is_fan_manual(1, 0) && !smc_is_fan_manual(1, 1), "4-miss releases both floor fans");
+  fake_set_flt("Tp01", 40.0f);
+  pthread_mutex_unlock(&lk);
+
+  /* Single-fan IPC set on Fan 0 before next tick must NOT cause Fan 1 to detach */
+  CHECK(cmd_ipc_client(sock_path,
+                       "{\"v\":1,\"op\":\"mutate\",\"persist\":true,\"requests\":["
+                       "{\"fanIndex\":0,\"kind\":\"manual\",\"targetRpm\":3500}],"
+                       "\"updates\":{\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":3500,"
+                       "\"strategy\":\"floor\"}}}",
+                       2000.0, false) == 0,
+        "single-fan ipc set during fail-safe recovery");
+  pthread_mutex_lock(&lk);
+  CHECK(!ts.fail_safe_released[0] && ts.fail_safe_released[1],
+        "only written fan clears fail_safe_released");
+  run_thermal_floor_tick(&ts, state_path);
+  CHECK(!ts.detached[1] && !ts.fail_safe_released[1] && smc_is_fan_manual(1, 1),
+        "sibling floor fan recovers on next tick without false detach");
+  double tg1 = 0.0;
+  CHECK(smc_read_key_opt(1, "F1Tg", &tg1) && fabs(tg1 - 3000.0) < 1.0,
+        "sibling floor fan restores 3000 RPM");
+
+  /* Trigger 4-miss again, restore sensor, then pure fan boost 55 recovers both floor fans */
+  fake_del("Tp01");
+  for (int i = 0; i < MAX_CONSECUTIVE_TEMP_MISSES; i++) {
+    run_thermal_floor_tick(&ts, state_path);
+  }
+  CHECK(ts.fail_safe_released[0] && ts.fail_safe_released[1], "second 4-miss fail-safe");
+  fake_set_flt("Tp01", 40.0f);
+  pthread_mutex_unlock(&lk);
+  CHECK(cmd_ipc_client(sock_path,
+                       "{\"v\":1,\"op\":\"mutate\",\"persist\":true,\"requests\":[],"
+                       "\"boostTempC\":55}",
+                       2000.0, false) == 0,
+        "pure boost ipc during fail-safe recovery");
+  pthread_mutex_lock(&lk);
+  CHECK(smc_is_fan_manual(1, 0) && smc_is_fan_manual(1, 1),
+        "pure boost ipc immediately restores fail-safe floor fans");
+  run_thermal_floor_tick(&ts, state_path);
+  CHECK(!ts.detached[0] && !ts.detached[1], "no false detach after pure boost recovery");
+  int writes_before_noop = g_fake.write_count;
+  pthread_mutex_unlock(&lk);
+
+  /* Cool floor fans already at desired RPM -> changing boostTempC to 60 performs zero SMC writes */
+  CHECK(cmd_ipc_client(sock_path,
+                       "{\"v\":1,\"op\":\"mutate\",\"persist\":true,\"requests\":[],"
+                       "\"boostTempC\":60}",
+                       2000.0, false) == 0,
+        "no-op boost ipc succeeds");
+  pthread_mutex_lock(&lk);
+  CHECK(g_fake.write_count == writes_before_noop,
+        "unchanged cool floor boost performs zero SMC writes");
+  pthread_mutex_unlock(&lk);
+
   ipc_server_stop(&srv);
   pthread_mutex_destroy(&lk);
 
@@ -1035,6 +1308,26 @@ static int run_hardening_guards(const char *work_dir) {
         "unbounded 1e307 RPM rejected cleanly");
   CHECK(strcmp(ec, "STATE_CORRUPT") == 0, "unbounded RPM reports STATE_CORRUPT");
 
+  /* 5b) M1 regression: failed read_and_validate_state leaves out strictly zeroed (no partial leak)
+   */
+  char partial_path[4096];
+  snprintf(partial_path, sizeof(partial_path), "%s/partial-corrupt.json", work_dir);
+  const char *partial_json =
+      "{\"version\":1,\"boostTempC\":55,\"fans\":{\"0\":{\"mode\":\"auto\"},\"bad\":{}}}";
+  CHECK(
+      atomic_write_bytes(partial_path, partial_json, strlen(partial_json), 0644, err, sizeof(err)),
+      "write partial corrupt state");
+  parsed_st.has_boost_temp_c = true;
+  parsed_st.boost_temp_c = 77.0;
+  parsed_st.present[0] = true;
+  ec[0] = '\0';
+  em[0] = '\0';
+  CHECK(!read_and_validate_state(partial_path, &parsed_st, &parsed_exists, ec, sizeof(ec), em,
+                                 sizeof(em)),
+        "partial corrupt state rejected");
+  CHECK(!parsed_st.has_boost_temp_c && !parsed_st.present[0],
+        "failed read_and_validate_state zeroes out without partial leak");
+
   puts("HARDENING_OK");
   return 0;
 }
@@ -1046,6 +1339,7 @@ int main(int argc, char **argv) {
   if (strcmp(cmd, "power-state-machine") == 0 && argc == 3) return run_power_state_machine(argv[2]);
   if (strcmp(cmd, "thermal-floor") == 0 && argc == 3) return run_thermal_floor(argv[2]);
   if (strcmp(cmd, "thermal-edge") == 0 && argc == 3) return run_thermal_edge(argv[2]);
+  if (strcmp(cmd, "thermal-auto-boost") == 0 && argc == 3) return run_thermal_auto_boost(argv[2]);
   if (strcmp(cmd, "bind-guard") == 0 && argc == 4) return run_bind_guard(argv[2], argv[3]);
   if (strcmp(cmd, "dir-guard") == 0 && argc == 5) return run_dir_guard(argv[2], argv[3], argv[4]);
   if (strcmp(cmd, "mock-ipc") == 0 && argc >= 5) {

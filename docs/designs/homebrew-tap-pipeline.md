@@ -63,7 +63,7 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 - **整包进 `libexec`, 不进 Homebrew 全局树**: `libexec.install Dir["*"]` 把拆开的 `package.json`、`bin/`、`dist/` 与 `assets/` (例如 `fan` 随带的原生 C 助手) 安静放进 Homebrew 为该配方划出的私有 `libexec` 目录, 只把一层轻量 `/bin/sh` 垫片放进外部可见的 `bin/`, 不污染其他公式的库路径。
 - **把 `CLIS_ENTRY_ARGV1` 和 `CLIS_BUN_ISOLATED=1` 传下去**: 垫片用 `Formula["bun"].opt_bin/bun` 直接拉起 `#{libexec}/bin/<name>.mjs` 并传入 `CLIS_BUN_ISOLATED=1`, 因为这一步自己就已经完成了隔离参数注入, 入口 `.mjs` 读到这个标记就会在当前 Bun 进程内直接执行, 省掉一次多余的子进程 `spawn`; 同时显式写入 `CLIS_ENTRY_ARGV1="$0"` (不继承外层环境脏值), 确保内联自更新模块看得到用户是从 `/opt/homebrew/bin/<name>` 启动的, 不被二次路径解析抹掉入口线索。
 - **锁定 `bunfig.toml` 兼顾 `--` 透传**: `exec` 时强制附加 `--config="#{libexec}/bin/bunfig.toml" --no-env-file`, 这样即使用户在一个塞了恶意 `bunfig.toml` (`preload` 自动加载陌生脚本) 或问题 `.env` 的陌生工作目录里敲命令, Bun 也只认包内那份空白隔离配置。开头的 `set -- -- "$@"` 则专门防住 Bun 吞掉第一个 `--` 参数分隔符。
-- **按平台守门与自检用例**: 像 `fan` 需要访问 macOS 硬件接口, 公式里会自动带上 `depends_on :macos`, 并在 `def caveats` 里提醒两件事: 一是按 [ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md) 已零 Python / Xcode CLT 依赖且只读免 `sudo`, 二是持久化调速会安装后台 `LaunchDaemon`, 卸载前可先停掉守护。文末 `test do` 块则每次 `brew test` 时实际执行 `--version` 与 `--help --lang en` 验证双语输出与版本吻合。
+- **按平台守门与自检用例**: 像 `fan` 需要访问 macOS 硬件接口, 公式里会自动带上 `depends_on :macos`, 并在 `def caveats` 里提醒两件事: 一是按 [ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md) 已零 Python / Xcode CLT 依赖且只读免 `sudo`, 二是首次持久化写入 (`fan set` / `max` / `min` / `auto` / `boost <temp>`) 会经 `sudo` 安装后台 `LaunchDaemon` 负责积极散热与重启/唤醒恢复, 卸载前可先执行 `fan auto --once && fan persist uninstall` 释放风扇并移除守护。文末 `test do` 块则每次 `brew test` 时实际执行 `--version` 与 `--help --lang en` 验证双语输出与版本吻合。
 
 ## 4. 发完 npm 立刻同步为什么会撞上旧缓存
 

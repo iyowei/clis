@@ -51,13 +51,21 @@ static int run_self_test(void) {
   if (sv == NULL || strcmp(sv, "hi\n\"ok\"") != 0) return assert_fail("json string escapes");
   json_free(v);
 
-  /* 3. Thermal curve & EMA rising/falling + 4-miss fail-safe */
-  if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 65.0) != 2400)
-    return assert_fail("boost at 65C");
+  /* 3. Thermal curve (default 45C + custom boostTempC) & EMA rising/falling + 4-miss fail-safe */
+  if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 45.0) != 2400)
+    return assert_fail("boost at 45C");
+  if (compute_floor_boost_rpm(1200.0, 1200.0, 6000.0, true, 45.0) != 1200)
+    return assert_fail("auto boost at 45C");
+  if (compute_floor_boost_rpm(1200.0, 1200.0, 6000.0, true, 55.0) <= 1200)
+    return assert_fail("auto boost at 55C");
   if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 92.0) != 6000)
     return assert_fail("boost at 92C");
-  int mid = compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 80.0);
-  if (mid <= 2400 || mid >= 6000) return assert_fail("boost at 80C");
+  int mid = compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 75.0);
+  if (mid <= 2400 || mid >= 6000) return assert_fail("boost at 75C");
+  if (compute_thermal_boost_rpm(1200.0, 1200.0, 6000.0, true, 58.0, 60.0) != 1200)
+    return assert_fail("custom boost 60C holds at 58C");
+  if (compute_thermal_boost_rpm(1200.0, 1200.0, 6000.0, true, 65.0, 60.0) <= 1200)
+    return assert_fail("custom boost 60C ramps at 65C");
 
   thermal_state_t ts;
   thermal_state_init(&ts);
@@ -75,7 +83,7 @@ static int run_self_test(void) {
   if (update_ema_temp(&ts, false, 0.0, &ema))
     return assert_fail("ema 4th miss must fail-safe to none");
 
-  /* 4. Live Unix socket mock IPC server + client + anti-Slowloris + allowlist */
+  /* 4. Live Unix socket mock IPC server: ping, floor mutate, boostTempC, allowlist */
   char dir_tmpl[] = "/tmp/fan-helper-selftest-XXXXXX";
   char *tdir = mkdtemp(dir_tmpl);
   if (tdir == NULL) return assert_fail("mkdtemp");
@@ -94,7 +102,7 @@ static int run_self_test(void) {
   }
   srv.mock_smc = true;
 
-  /* Send ping + mutate + disallowed key via real Unix socket */
+  /* Send ping + mutate + boostTempC + disallowed key via real Unix socket */
   struct sockaddr_un addr;
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
@@ -105,14 +113,16 @@ static int run_self_test(void) {
       "{\"v\":1,\"op\":\"mutate\",\"requests\":[{\"kind\":\"manual\",\"fanIndex\":0,\"targetRpm\":"
       "3200}],\"persist\":true,\"updates\":{\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":"
       "3200,\"strategy\":\"floor\"}}}\n",
+      "{\"v\":1,\"op\":\"mutate\",\"requests\":[],\"persist\":true,\"boostTempC\":55}\n",
       "{\"v\":1,\"op\":\"ping\",\"extra\":1}\n",
   };
   const char *expects[] = {
       "\"ok\":true,\"v\":1",
       "\"didPersist\":true",
+      "\"boostTempC\":55",
       "disallowed keys",
   };
-  for (size_t i = 0; i < 3; i++) {
+  for (size_t i = 0; i < 4; i++) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0 || connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
       if (fd >= 0) close(fd);
@@ -129,11 +139,12 @@ static int run_self_test(void) {
     }
   }
 
-  /* Verify state.json was persisted atomically and validates */
+  /* Verify state.json was persisted atomically and validates (including boostTempC) */
   fan_persisted_state_t loaded;
   bool exists = false;
   if (!read_and_validate_state(state_path, &loaded, &exists, NULL, 0, NULL, 0) || !exists ||
-      !loaded.present[0] || loaded.entries[0].mode != FAN_ENTRY_MANUAL) {
+      !loaded.present[0] || loaded.entries[0].mode != FAN_ENTRY_MANUAL ||
+      !loaded.has_boost_temp_c || fabs(loaded.boost_temp_c - 55.0) > 1e-6) {
     ipc_server_stop(&srv);
     return assert_fail("persisted state verification");
   }

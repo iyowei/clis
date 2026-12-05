@@ -32,6 +32,7 @@ describe('helpText', () => {
       'max',
       'min',
       'auto',
+      'boost',
       'apply',
       'persist',
       'install',
@@ -141,6 +142,7 @@ describe('helpText', () => {
         'max',
         'min',
         'auto',
+        'boost',
         'apply',
         'persist',
       ] as const) {

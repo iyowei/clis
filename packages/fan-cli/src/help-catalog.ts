@@ -71,7 +71,11 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     { name: 'max', desc: '切换手动模式并拉满至最高转速 (默认记住)' },
     { name: 'min', desc: '设定最低起转转速 (维持最低转速不停转; 停转用 auto)' },
-    { name: 'auto', desc: '恢复系统自动温控 (空闲可停转, 默认记住并覆盖配置)' },
+    { name: 'auto', desc: '自动温控 (空闲可停转, 默认 > 45°C 积极散热并记住)' },
+    {
+      name: 'boost [temp]',
+      desc: '查看或修改积极散热阈值 (30-85°C / default, 默认 45°C)',
+    },
     { name: 'apply', desc: '立即按已记住的持久化配置恢复全部风扇转速' },
     {
       name: 'persist [action]',
@@ -99,7 +103,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       flag: '--once, --no-save',
-      desc: '仅本次临时固定转速 (不触发高温提速), 不改写预设',
+      desc: '仅本次临时生效, 不改写预设也不触发高温提速',
     },
     { flag: '--json', desc: '以 JSON 格式输出结果 (便于脚本集成)' },
     {
@@ -162,7 +166,12 @@ export const CATALOG_ZH: HelpCatalog = {
       desc: '临时设为 50%, 不改写已记住配置',
     },
     { cmd: 'fan max', desc: '激活全速运转并记住' },
-    { cmd: 'fan auto', desc: '恢复系统自动温控并清除手动持久化' },
+    { cmd: 'fan auto', desc: '自动温控 (空闲停转, > 45°C 积极散热)' },
+    {
+      cmd: 'fan boost',
+      tail: [['arg', '55']],
+      desc: '将积极散热起始阈值设为 55°C (default 恢复 45°C)',
+    },
     {
       cmd: 'fan lang',
       tail: [['arg', 'en']],
@@ -175,16 +184,16 @@ export const CATALOG_ZH: HelpCatalog = {
       desc: 'set/max/min/auto 写入 state.json; --once 仅本次有效',
     },
     {
-      label: '保底温控',
-      desc: 'set/min 作下限: 65°C 起随核心升温提速, 降温回落',
+      label: '积极散热',
+      desc: 'auto/set/min 默认 45°C 起提速至 92°C; fan boost 可改',
     },
     {
       label: '守护联动',
       desc: '保存 preset 自动装好守护; persist install 可预先修复',
     },
     {
-      label: '彻底恢复',
-      desc: 'fan auto && fan persist uninstall 移除守护与手动',
+      label: '停用守护',
+      desc: 'fan persist uninstall 停守护; 全卸用 fan uninstall',
     },
     {
       label: '提权边界',
@@ -240,7 +249,11 @@ export const CATALOG_EN: HelpCatalog = {
     { name: 'min', desc: 'Set minimum spinning floor (never stops; use auto)' },
     {
       name: 'auto',
-      desc: 'Restore macOS auto thermal control (allows idle stop)',
+      desc: 'Auto thermal control (0 RPM idle, boosts > 45°C)',
+    },
+    {
+      name: 'boost [temp]',
+      desc: 'Inspect or set boost temp (30-85°C / default, 45°C)',
     },
     { name: 'apply', desc: 'Re-apply saved preset across all fans' },
     {
@@ -272,7 +285,7 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       flag: '--once, --no-save',
-      desc: 'Apply once at fixed RPM (no boost) without saving',
+      desc: 'Apply once without saving or thermal boost',
     },
     { flag: '--json', desc: 'Emit structured JSON for scripting' },
     {
@@ -322,9 +335,9 @@ export const CATALOG_EN: HelpCatalog = {
       cmd: 'fan set',
       tail: [
         ['flag', '--fan'],
-        ['arg', '0 4000'],
+        ['arg', '0 60%'],
       ],
-      desc: 'Set Fan 0 floor to 4000 RPM and save',
+      desc: 'Set Fan 0 floor to 60% and save',
     },
     {
       cmd: 'fan set',
@@ -335,7 +348,12 @@ export const CATALOG_EN: HelpCatalog = {
       desc: 'Set 50% temporarily without saving',
     },
     { cmd: 'fan max', desc: 'Run all fans at 100% full speed' },
-    { cmd: 'fan auto', desc: 'Return control to macOS thermal management' },
+    { cmd: 'fan auto', desc: 'Auto control (idle stop, boosts > 45°C)' },
+    {
+      cmd: 'fan boost',
+      tail: [['arg', '55']],
+      desc: 'Set boost temp to 55°C (use default for 45°C)',
+    },
     {
       cmd: 'fan lang',
       tail: [['arg', 'en']],
@@ -348,16 +366,16 @@ export const CATALOG_EN: HelpCatalog = {
       desc: 'set/max/min/auto save to state.json (--once skips)',
     },
     {
-      label: 'Floor Boost',
-      desc: 'set/min hold floor and ramp smoothly (65°C..92°C)',
+      label: 'Auto Boost',
+      desc: 'auto/set/min ramp 45°C..92°C (edit via fan boost)',
     },
     {
       label: 'Sleep Sync',
       desc: 'Auto-installed on save (persist install pre-enables)',
     },
     {
-      label: 'Full Reset',
-      desc: 'Run fan auto then fan persist uninstall to reset all',
+      label: 'Stop/Reset',
+      desc: 'fan persist uninstall (full removal: fan uninstall)',
     },
     {
       label: 'Privileges',

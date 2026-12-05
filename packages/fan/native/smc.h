@@ -43,7 +43,7 @@ typedef struct {
 uint32_t smc_fourcc(const char *k);
 void smc_unfourcc(uint32_t v, char out[5]);
 
-/* Returns 0 on success, 2 if AppleSMC unavailable, 1 on other error. */
+/* Returns 0 on success, 2 if AppleSMC is unavailable or cannot be opened. */
 int smc_open(io_connect_t *out_conn, char *err_buf, size_t err_cap);
 void smc_close(io_connect_t conn);
 

@@ -93,8 +93,8 @@ export function formatFanErrorFromDetails(
     case 'daemon_suspended':
       return loc(
         locale,
-        '后台守护已因系统睡眠/合盖或安全温控暂停写入, 请待唤醒或降温后重试',
-        'Background daemon temporarily suspended fan writes (sleep/thermal protection); retry once awake or cooled',
+        '后台守护已因系统睡眠、合盖或后台唤醒暂停写入, 请待唤醒或开盖后重试',
+        'Background daemon temporarily suspended fan writes (sleep/clamshell/DarkWake); retry once awake',
       );
     case 'smc_command_failed':
       return loc(
@@ -151,6 +151,18 @@ export function formatFanErrorFromDetails(
         locale,
         `目标转速 ${d.received ?? ''} RPM 超出允许范围 ${String(d.minRpm ?? 0)}-${String(d.maxRpm ?? 0)}`,
         `Target speed ${d.received ?? ''} RPM is outside allowed range ${String(d.minRpm ?? 0)}-${String(d.maxRpm ?? 0)} RPM`,
+      );
+    case 'invalid_boost_temp':
+      return loc(
+        locale,
+        `积极散热阈值必须为合法摄氏温度数字 (允许 ${String(d.minTempC ?? 30)}-${String(d.maxTempC ?? 85)}°C)`,
+        `Boost threshold must be a valid Celsius temperature (allowed ${String(d.minTempC ?? 30)}-${String(d.maxTempC ?? 85)}°C)`,
+      );
+    case 'boost_temp_out_of_range':
+      return loc(
+        locale,
+        `积极散热阈值 ${d.received ?? ''}°C 超出允许范围 ${String(d.minTempC ?? 30)}-${String(d.maxTempC ?? 85)}°C`,
+        `Boost threshold ${d.received ?? ''}°C is outside allowed range ${String(d.minTempC ?? 30)}-${String(d.maxTempC ?? 85)}°C`,
       );
     case 'missing_sudo':
       return loc(

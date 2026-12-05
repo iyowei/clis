@@ -142,7 +142,7 @@ describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真',
           }
           const out = JSON.stringify({
             fans: readFansFromDaemon(daemon),
-            hotspotTempC: 58.4,
+            hotspotTempC: 38.4,
           });
           return {
             pid: 1,
@@ -193,7 +193,7 @@ describe('本地守护 Unix Socket IPC 正向全链路与免重复 sudo 验真',
 
       const setRes = fan.set({ speed: '60%' });
       expect(setRes.didPersist).toBe(true);
-      expect(setRes.hotspotTempC).toBe(58.4);
+      expect(setRes.hotspotTempC).toBe(38.4);
       expect(setRes.fans.every((f) => f.mode === 'manual')).toBe(true);
       expect(setRes.persisted?.fans['0']).toMatchObject({
         mode: 'manual',

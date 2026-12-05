@@ -227,6 +227,14 @@ export function localizeFanError(
     return appendSpeedCliHint(base, d, locale);
   }
 
+  if (error.code === 'INVALID_TEMPERATURE') {
+    return locale === 'en' &&
+      d?.reason !== undefined &&
+      hasNonPathCjk(msg, d.path)
+      ? (formatFanErrorFromDetails(d, 'en') ?? msg)
+      : msg;
+  }
+
   if (locale === 'zh') {
     return msg;
   }
@@ -273,6 +281,7 @@ export function detectAttemptedSubcommand(
     'max',
     'min',
     'auto',
+    'boost',
     'apply',
     'persist',
     'lang',

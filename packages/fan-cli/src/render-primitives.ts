@@ -7,10 +7,12 @@ import {
   padEndDisplay,
   paintSgr as paint,
 } from '@iyowei/cli-tty';
-import type {
-  FanPersistedState,
-  FanStatusReport,
-  FanWarning,
+import {
+  type FanPersistedState,
+  type FanStatusReport,
+  type FanWarning,
+  formatTempValue,
+  resolveBoostTempC,
 } from '@iyowei/fan';
 
 export { displayWidth, padEndDisplay, paint };
@@ -120,9 +122,13 @@ export function renderGaugeBar(
   percent: number,
   cells: number,
   color: boolean,
+  spinning = false,
 ): string {
   const clamped = Math.max(0, Math.min(100, percent));
-  const filled = Math.round((clamped / 100) * cells);
+  let filled = Math.round((clamped / 100) * cells);
+  if (spinning && filled === 0 && cells > 0) {
+    filled = 1;
+  }
   const empty = Math.max(0, cells - filled);
   const denom = Math.max(1, cells - 1);
   const parts: string[] = [];
@@ -139,14 +145,18 @@ export function renderGaugeBar(
 
 function classifyPersistedStrategy(
   state: FanPersistedState | null | undefined,
-): { hasFloor: boolean; hasExplicitFixed: boolean } {
+): { hasAuto: boolean; hasFloor: boolean; hasExplicitFixed: boolean } {
   if (state === null || state === undefined) {
-    return { hasFloor: false, hasExplicitFixed: false };
+    return { hasAuto: false, hasFloor: false, hasExplicitFixed: false };
   }
+  let hasAuto = false;
   let hasFloor = false;
   let hasExplicitFixed = false;
   for (const entry of Object.values(state.fans)) {
-    if (entry.mode !== 'manual') continue;
+    if (entry.mode === 'auto') {
+      hasAuto = true;
+      continue;
+    }
     const isMax = entry.kind === 'percent' && entry.value >= 100;
     if (isMax) continue;
     if (entry.strategy === 'fixed') {
@@ -155,22 +165,44 @@ function classifyPersistedStrategy(
       hasFloor = true;
     }
   }
-  return { hasFloor, hasExplicitFixed };
+  return { hasAuto, hasFloor, hasExplicitFixed };
 }
 
-/** 渲染持久化调速策略补充提示行 (保底下限高温提速 vs `--fixed` 锁定转速) */
+/** 渲染持久化调速策略补充提示行 (保底下限/自动积极散热、混合策略或 `--fixed` 锁定转速) */
 export function renderStrategyNoteLine(
   state: FanPersistedState | null | undefined,
   locale: Locale,
   color: boolean,
 ): string | null {
-  const { hasFloor, hasExplicitFixed } = classifyPersistedStrategy(state);
+  const { hasAuto, hasFloor, hasExplicitFixed } =
+    classifyPersistedStrategy(state);
+  const boostStr = formatTempValue(resolveBoostTempC(state));
+  if ((hasFloor || hasAuto) && hasExplicitFixed) {
+    return okNoteLine(
+      t(
+        locale,
+        `混合策略 · 自动/保底风扇 > ${boostStr}°C 提速, --fixed 维持定速`,
+        `Mixed mode · Auto/floor fans boost > ${boostStr}°C, --fixed constant`,
+      ),
+      color,
+    );
+  }
   if (hasFloor) {
     return okNoteLine(
       t(
         locale,
-        '保底下限模式 · 温度升高自动提速, 降温回落至设定阈值',
-        'Floor mode · Auto-ramps when hot, never drops below target',
+        `保底下限模式 · 温度升高自动提速 (> ${boostStr}°C, 降温回落)`,
+        `Floor mode · Auto-ramps > ${boostStr}°C, holds floor when cool`,
+      ),
+      color,
+    );
+  }
+  if (hasAuto) {
+    return okNoteLine(
+      t(
+        locale,
+        `自动风扇 > ${boostStr}°C 积极散热 (满速风扇维持 100%)`,
+        `Auto fans boost > ${boostStr}°C (max fans stay 100%)`,
       ),
       color,
     );
@@ -188,22 +220,38 @@ export function renderStrategyNoteLine(
   return null;
 }
 
-/** 为 `status` / `apply` 的已存预设摘要附加策略后缀 */
+/** 为 `status` / `apply` / `boost` 的已存预设摘要附加策略与积极散热阈值后缀 */
 export function appendSavedStrategyTag(
   summary: string,
   state: FanPersistedState | null | undefined,
   locale: Locale,
 ): string {
-  const { hasFloor, hasExplicitFixed } = classifyPersistedStrategy(state);
+  const { hasAuto, hasFloor, hasExplicitFixed } =
+    classifyPersistedStrategy(state);
+  const boostStr = formatTempValue(resolveBoostTempC(state));
+  if (isAllAutoPersisted(state)) {
+    return t(
+      locale,
+      `${summary} · > ${boostStr}°C 积极散热`,
+      `${summary} · Boost > ${boostStr}°C`,
+    );
+  }
   if (hasFloor && !hasExplicitFixed) {
     return t(
       locale,
-      `${summary} · 保底下限 (高温自动提速)`,
-      `${summary} · Floor (auto-ramps when hot)`,
+      `${summary} · 保底下限 (> ${boostStr}°C 提速)`,
+      `${summary} · Floor (boost > ${boostStr}°C)`,
     );
   }
-  if (hasExplicitFixed && !hasFloor) {
+  if (hasExplicitFixed && !hasFloor && !hasAuto) {
     return t(locale, `${summary} · 固定转速`, `${summary} · Fixed`);
+  }
+  if (hasFloor || hasAuto) {
+    return t(
+      locale,
+      `${summary} · > ${boostStr}°C 积极散热`,
+      `${summary} · Boost > ${boostStr}°C`,
+    );
   }
   return summary;
 }
@@ -323,8 +371,9 @@ export function renderWatchLine(
   locale: Locale = 'zh',
 ): string {
   const parts = report.fans.map((f) => {
-    const rpm = `${String(Math.round(f.actualRpm)).padStart(4)} RPM`;
-    const bar = renderGaugeBar(f.percent, 8, color);
+    const rpmNum = Math.round(f.actualRpm);
+    const rpm = `${String(rpmNum).padStart(4)} RPM`;
+    const bar = renderGaugeBar(f.percent, 8, color, rpmNum > 0);
     const pct = `${String(Math.round(f.percent)).padStart(3)}%`;
     const tag =
       f.mode === 'manual'

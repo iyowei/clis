@@ -186,7 +186,8 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
       pthread_mutex_unlock(&ctx->smc_lock);
       return;
     }
-    bool has_floor = state_has_any_floor(&cfg);
+    bool has_thermal = state_has_any_thermal_managed(&cfg);
+    double boost_start = state_resolve_boost_temp_c(&cfg);
     io_connect_t conn = 0;
     char err[256] = {0};
     if (smc_open(&conn, err, sizeof(err)) != 0) {
@@ -200,7 +201,7 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
     int count = smc_read_fan_count(conn);
     double ema_temp = 0.0;
     bool has_ema = false;
-    if (has_floor) {
+    if (has_thermal) {
       double raw_t = 0.0;
       bool has_raw = read_best_hotspot_temp(conn, &ctx->thermal.temp_cache, &raw_t);
       has_ema = update_ema_temp(&ctx->thermal, has_raw, raw_t, &ema_temp);
@@ -210,10 +211,39 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
     bool any_auto = false;
     bool failed = false;
 
-    for (int idx = 0; idx < count; idx++) {
+    for (int idx = 0; idx < count && idx < SMC_MAX_FANS; idx++) {
       if (!cfg.present[idx]) continue;
       const fan_persisted_entry_t *e = &cfg.entries[idx];
       if (e->mode == FAN_ENTRY_AUTO) {
+        if (has_ema && ema_temp > boost_start) {
+          char kmn[8], kmx[8], ktg[8];
+          snprintf(kmn, sizeof(kmn), "F%XMn", idx);
+          snprintf(kmx, sizeof(kmx), "F%XMx", idx);
+          snprintf(ktg, sizeof(ktg), "F%XTg", idx);
+          double mn = 0.0, mx = 0.0;
+          if (!smc_read_key(conn, kmn, &mn, err, sizeof(err)) ||
+              !smc_read_key(conn, kmx, &mx, err, sizeof(err))) {
+            failed = true;
+            break;
+          }
+          int target = compute_thermal_boost_rpm(mn, mn, mx, true, ema_temp, boost_start);
+          bool cur_manual = smc_is_fan_manual(conn, idx);
+          double cur_tg = 0.0;
+          bool has_tg = smc_read_key_opt(conn, ktg, &cur_tg);
+          if (!cur_manual || !has_tg || fabs(cur_tg - (double)target) >= 1.0) {
+            if (!smc_set_fan_mode(conn, idx, true, err, sizeof(err)) ||
+                !smc_write_key(conn, ktg, (double)target, err, sizeof(err))) {
+              failed = true;
+              break;
+            }
+            sb_appendf(&applied, "%sF%d=%dRPM(auto-boost)", applied.len > 0 ? ", " : "", idx,
+                       target);
+          }
+          ctx->thermal.auto_active[idx] = true;
+          ctx->thermal.has_last_target[idx] = true;
+          ctx->thermal.last_targets[idx] = (double)target;
+          continue;
+        }
         if (smc_is_fan_manual(conn, idx)) {
           if (!smc_set_fan_mode(conn, idx, false, err, sizeof(err))) {
             failed = true;
@@ -222,6 +252,8 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
           any_auto = true;
           sb_appendf(&applied, "%sF%d=auto", applied.len > 0 ? ", " : "", idx);
         }
+        ctx->thermal.auto_active[idx] = false;
+        ctx->thermal.has_last_target[idx] = false;
         continue;
       }
       if (e->mode != FAN_ENTRY_MANUAL) continue;
@@ -236,11 +268,9 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
         break;
       }
       int base_rpm = resolve_entry_base_rpm(e, mn, mx);
-      int target = is_floor_entry(e)
-                       ? compute_floor_boost_rpm((double)base_rpm, mn, mx, has_ema, ema_temp)
-                       : base_rpm;
-      ctx->thermal.has_last_target[idx] = true;
-      ctx->thermal.last_targets[idx] = (double)target;
+      int target = is_floor_entry(e) ? compute_thermal_boost_rpm((double)base_rpm, mn, mx, has_ema,
+                                                                 ema_temp, boost_start)
+                                     : base_rpm;
 
       bool cur_manual = smc_is_fan_manual(conn, idx);
       double cur_tg = 0.0;
@@ -253,6 +283,9 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
         }
         sb_appendf(&applied, "%sF%d=%dRPM", applied.len > 0 ? ", " : "", idx, target);
       }
+      ctx->thermal.auto_active[idx] = false;
+      ctx->thermal.has_last_target[idx] = true;
+      ctx->thermal.last_targets[idx] = (double)target;
     }
     if (!failed && any_auto) smc_sync_ftst_if_all_auto(conn, count);
     smc_close(conn);

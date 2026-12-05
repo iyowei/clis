@@ -59,6 +59,23 @@ static void build_simple_err(strbuf_t *sb, const char *code, const char *reason,
   build_ipc_err(sb, code, reason, msg, NULL, NULL, NULL, false, 0, false, 0, false, 0, false, 0);
 }
 
+static void build_boost_temp_err(strbuf_t *sb, const char *reason, const char *msg,
+                                 const char *received, bool include_bounds) {
+  sb_append(sb, "{\"ok\":false,\"code\":\"INVALID_TEMPERATURE\",\"reason\":");
+  sb_append_json_str(sb, reason);
+  sb_append(sb, ",\"message\":");
+  sb_append_json_str(sb, msg);
+  if (received != NULL) {
+    sb_append(sb, ",\"received\":");
+    sb_append_json_str(sb, received);
+  }
+  if (include_bounds) {
+    sb_appendf(sb, ",\"minTempC\":%d,\"maxTempC\":%d", (int)FAN_MIN_BOOST_TEMP_C,
+               (int)FAN_MAX_BOOST_TEMP_C);
+  }
+  sb_append_char(sb, '}');
+}
+
 static bool send_all_deadline(int fd, const char *buf, size_t len, double deadline) {
   size_t off = 0;
   while (off < len) {
@@ -139,6 +156,12 @@ static bool is_authorized_peer(int fd) {
   return false;
 }
 
+typedef enum {
+  BOOST_OP_KEEP = 0,
+  BOOST_OP_SET,
+  BOOST_OP_RESET,
+} boost_temp_op_t;
+
 typedef struct {
   smc_write_req_t reqs[SMC_MAX_FANS];
   size_t req_count;
@@ -146,6 +169,8 @@ typedef struct {
   bool reattach;
   bool has_update[SMC_MAX_FANS];
   fan_persisted_entry_t updates[SMC_MAX_FANS];
+  boost_temp_op_t boost_op;
+  double boost_temp_c;
 } validated_mutate_t;
 
 static bool parse_strict_fan_key(const char *k, int *out_idx) {
@@ -186,11 +211,41 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
     out->reattach = rv->u.b;
   }
 
+  const json_val_t *btv = json_obj_get(req, "boostTempC");
+  if (btv != NULL) {
+    if (!out->persist) {
+      build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                       "IPC persist=false must not include boostTempC");
+      return false;
+    }
+    if (btv->type == JSON_NULL) {
+      out->boost_op = BOOST_OP_RESET;
+    } else {
+      double bt = 0.0;
+      if (!json_as_double(btv, &bt)) {
+        build_boost_temp_err(err_sb, "invalid_boost_temp",
+                             "积极散热阈值必须为合法摄氏温度数字 (允许 30-85°C)", NULL, true);
+        return false;
+      }
+      if (!state_is_valid_boost_temp_c(bt)) {
+        char rbuf[64], msg[160];
+        snprintf(rbuf, sizeof(rbuf), "%.1f", bt);
+        snprintf(msg, sizeof(msg), "积极散热阈值 %s°C 超出允许范围 %d-%d°C", rbuf,
+                 (int)FAN_MIN_BOOST_TEMP_C, (int)FAN_MAX_BOOST_TEMP_C);
+        build_boost_temp_err(err_sb, "boost_temp_out_of_range", msg, rbuf, true);
+        return false;
+      }
+      out->boost_op = BOOST_OP_SET;
+      out->boost_temp_c = state_normalize_boost_temp_c(bt);
+    }
+  }
+
   const json_val_t *arr = json_obj_get(req, "requests");
-  if (arr == NULL || arr->type != JSON_ARRAY || arr->u.arr.len == 0 ||
-      arr->u.arr.len > SMC_MAX_FANS) {
+  if (arr == NULL || arr->type != JSON_ARRAY || arr->u.arr.len > SMC_MAX_FANS ||
+      (out->boost_op == BOOST_OP_KEEP && arr->u.arr.len == 0)) {
     build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
-                     "IPC mutate requires 1..16 requests");
+                     out->boost_op != BOOST_OP_KEEP ? "IPC mutate allows at most 16 requests"
+                                                    : "IPC mutate requires 1..16 requests");
     return false;
   }
 
@@ -267,6 +322,15 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
 
   const json_val_t *upds = json_obj_get(req, "updates");
   if (out->persist) {
+    if (out->req_count == 0) {
+      if (upds != NULL && upds->type != JSON_NULL &&
+          (upds->type != JSON_OBJECT || upds->u.obj.len != 0)) {
+        build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                         "IPC updates keys must match requests");
+        return false;
+      }
+      return true;
+    }
     if (upds == NULL || upds->type != JSON_OBJECT || upds->u.obj.len == 0) {
       build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
                        "IPC persist=true requires non-empty updates");
@@ -356,20 +420,52 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       break;
     }
   }
-  if (is_sleeping || (is_suspended && wants_manual)) {
+  if (is_sleeping) {
     build_simple_err(resp, "DAEMON_FAILED", "daemon_suspended",
-                     "系统处于合盖/睡眠/温控暂停态, 拒绝手动锁速以维持系统自动散热保护");
+                     "系统正在进入睡眠, 守护已暂停写入, 请待唤醒后重试");
+    goto cleanup;
+  }
+  if (is_suspended && wants_manual) {
+    build_simple_err(resp, "DAEMON_FAILED", "daemon_suspended",
+                     "系统处于合盖或后台唤醒暂停态, 拒绝手动锁速以维持系统自动散热");
     goto cleanup;
   }
 
+  bool existing_loaded = false;
   if (v.persist) {
     char ec[64] = {0}, em[512] = {0};
-    if (!read_and_validate_state(srv->state_path, &existing, NULL, ec, sizeof(ec), em,
+    if (!read_and_validate_state(srv->state_path, &existing, &existing_loaded, ec, sizeof(ec), em,
                                  sizeof(em))) {
       build_ipc_err(resp, ec[0] ? ec : "STATE_CORRUPT", "state_corrupt",
                     em[0] ? em : "状态文件异常", srv->state_path, NULL, NULL, false, 0, false, 0,
                     false, 0, false, 0);
       goto cleanup;
+    }
+  } else if (v.reattach) {
+    bool ex_exists = false;
+    if (read_and_validate_state(srv->state_path, &existing, &ex_exists, NULL, 0, NULL, 0) &&
+        ex_exists) {
+      existing_loaded = true;
+    } else {
+      memset(&existing, 0, sizeof(existing));
+    }
+  }
+
+  merged = existing;
+  if (v.persist) {
+    format_utc_iso8601(merged.updated_at);
+    for (int i = 0; i < SMC_MAX_FANS; i++) {
+      if (v.has_update[i]) {
+        merged.present[i] = true;
+        merged.entries[i] = v.updates[i];
+      }
+    }
+    if (v.boost_op == BOOST_OP_SET) {
+      merged.has_boost_temp_c = true;
+      merged.boost_temp_c = v.boost_temp_c;
+    } else if (v.boost_op == BOOST_OP_RESET) {
+      merged.has_boost_temp_c = false;
+      merged.boost_temp_c = 0.0;
     }
   }
 
@@ -398,15 +494,7 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
         after[idx].percent = (after[idx].actual_rpm - 1200.0) / 4800.0 * 100.0;
       }
     }
-    merged = existing;
     if (v.persist) {
-      format_utc_iso8601(merged.updated_at);
-      for (int i = 0; i < SMC_MAX_FANS; i++) {
-        if (v.has_update[i]) {
-          merged.present[i] = true;
-          merged.entries[i] = v.updates[i];
-        }
-      }
       char werr[256] = {0};
       if (!write_persisted_state_atomic(srv->state_path, &merged, werr, sizeof(werr))) {
         char msg[384];
@@ -435,58 +523,138 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
     goto cleanup;
   }
 
+  has_temp =
+      read_best_hotspot_temp(conn, srv->thermal ? &srv->thermal->temp_cache : NULL, &temp_c) &&
+      temp_c > 0.0 && temp_c <= 125.0;
+  double eff_boost = state_resolve_boost_temp_c(v.persist ? &merged : &existing);
+
   smc_write_req_t bounded[SMC_MAX_FANS];
   smc_write_req_t prev[SMC_MAX_FANS];
-  for (size_t i = 0; i < v.req_count; i++) {
-    int idx = v.reqs[i].fan_index;
-    if (idx < 0 || idx >= count) {
-      char msg[128];
-      snprintf(msg, sizeof(msg), "无效的风扇编号 %d (可用范围: 0..%d)", idx, count - 1);
-      build_ipc_err(resp, "INVALID_FAN_INDEX", "invalid_fan_index", msg, NULL, NULL, NULL, false, 0,
-                    false, 0, true, idx, true, count - 1);
-      goto cleanup;
-    }
-    smc_fan_snapshot_t psnap;
-    if (!smc_read_fan_snapshot(conn, idx, &psnap, err, sizeof(err))) {
-      char msg[320];
-      snprintf(msg, sizeof(msg), "AppleSMC 写入失败: %s", err);
-      build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL, false,
-                    0, false, 0, false, 0, false, 0);
-      goto cleanup;
-    }
-    prev[i].fan_index = idx;
-    prev[i].is_manual = psnap.is_manual;
-    prev[i].target_rpm = psnap.target_rpm;
+  bool auto_boosted[SMC_MAX_FANS] = {false};
+  size_t write_count = 0;
 
-    if (!v.reqs[i].is_manual) {
-      bounded[i] = v.reqs[i];
-      continue;
-    }
-    double mn = psnap.min_rpm, mx = psnap.max_rpm, rpm = v.reqs[i].target_rpm;
-    if (rpm < mn - 1.0 || rpm > mx + 1.0) {
-      build_speed_out_of_range(resp, rpm, mn, mx);
-      goto cleanup;
-    }
-    if (v.persist && v.has_update[idx] && v.updates[idx].mode == FAN_ENTRY_MANUAL &&
-        v.updates[idx].kind == FAN_KIND_RPM) {
-      double uval = v.updates[idx].value;
-      if (uval < mn - 1.0 || uval > mx + 1.0) {
-        build_speed_out_of_range(resp, uval, mn, mx);
+  if (v.req_count > 0) {
+    for (size_t i = 0; i < v.req_count; i++) {
+      int idx = v.reqs[i].fan_index;
+      if (idx < 0 || idx >= count) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "无效的风扇编号 %d (可用范围: 0..%d)", idx, count - 1);
+        build_ipc_err(resp, "INVALID_FAN_INDEX", "invalid_fan_index", msg, NULL, NULL, NULL, false,
+                      0, false, 0, true, idx, true, count - 1);
         goto cleanup;
       }
-      if (uval < mn) uval = mn;
-      if (uval > mx) uval = mx;
-      v.updates[idx].value = floor(uval * 100.0 + 0.5) / 100.0;
+      smc_fan_snapshot_t psnap;
+      if (!smc_read_fan_snapshot(conn, idx, &psnap, err, sizeof(err))) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "AppleSMC 写入失败: %s", err);
+        build_ipc_err(resp, "SMC_COMMAND_FAILED", "smc_command_failed", msg, NULL, err, NULL, false,
+                      0, false, 0, false, 0, false, 0);
+        goto cleanup;
+      }
+      prev[i].fan_index = idx;
+      prev[i].is_manual = psnap.is_manual;
+      prev[i].target_rpm = psnap.target_rpm;
+
+      double mn = psnap.min_rpm, mx = psnap.max_rpm;
+      const fan_persisted_entry_t *pe = NULL;
+      if (v.persist && v.has_update[idx]) {
+        pe = &v.updates[idx];
+      } else if (v.reattach && existing.present[idx]) {
+        pe = &existing.entries[idx];
+      }
+
+      if (!v.reqs[i].is_manual) {
+        if (!is_suspended && has_temp && pe != NULL && is_auto_entry(pe) && temp_c > eff_boost) {
+          int desired = compute_thermal_boost_rpm(mn, mn, mx, true, temp_c, eff_boost);
+          bounded[i].fan_index = idx;
+          bounded[i].is_manual = true;
+          bounded[i].target_rpm = (double)desired;
+          auto_boosted[idx] = true;
+        } else {
+          bounded[i] = v.reqs[i];
+        }
+        continue;
+      }
+      double rpm = v.reqs[i].target_rpm;
+      if (rpm < mn - 1.0 || rpm > mx + 1.0) {
+        build_speed_out_of_range(resp, rpm, mn, mx);
+        goto cleanup;
+      }
+      if (v.persist && v.has_update[idx] && v.updates[idx].mode == FAN_ENTRY_MANUAL &&
+          v.updates[idx].kind == FAN_KIND_RPM) {
+        double uval = v.updates[idx].value;
+        if (uval < mn - 1.0 || uval > mx + 1.0) {
+          build_speed_out_of_range(resp, uval, mn, mx);
+          goto cleanup;
+        }
+        if (uval < mn) uval = mn;
+        if (uval > mx) uval = mx;
+        v.updates[idx].value = floor(uval * 100.0 + 0.5) / 100.0;
+        merged.entries[idx].value = v.updates[idx].value;
+      }
+      double clamped = rpm < mn ? mn : (rpm > mx ? mx : rpm);
+      if (!is_suspended && has_temp && pe != NULL && is_floor_entry(pe) && temp_c > eff_boost) {
+        int desired = compute_thermal_boost_rpm(clamped, mn, mx, true, temp_c, eff_boost);
+        if ((double)desired > clamped) clamped = (double)desired;
+      }
+      bounded[i].fan_index = idx;
+      bounded[i].is_manual = true;
+      bounded[i].target_rpm = clamped;
     }
-    double clamped = rpm < mn ? mn : (rpm > mx ? mx : rpm);
-    bounded[i].fan_index = idx;
-    bounded[i].is_manual = true;
-    bounded[i].target_rpm = clamped;
+    write_count = v.req_count;
+  } else if (!is_suspended && has_temp) {
+    for (int idx = 0; idx < count && idx < SMC_MAX_FANS; idx++) {
+      if (!merged.present[idx] || !is_thermal_managed_entry(&merged.entries[idx])) continue;
+      if (srv->thermal != NULL && srv->thermal->detached[idx]) continue;
+      smc_fan_snapshot_t psnap;
+      if (!smc_read_fan_snapshot(conn, idx, &psnap, err, sizeof(err))) continue;
+      const fan_persisted_entry_t *pe = &merged.entries[idx];
+      bool fan_fail_safe = srv->thermal != NULL && (srv->thermal->temp_fail_safe_released ||
+                                                    srv->thermal->fail_safe_released[idx]);
+      if (is_auto_entry(pe)) {
+        bool was_auto_active = srv->thermal != NULL && srv->thermal->auto_active[idx];
+        if (temp_c > eff_boost) {
+          if (!psnap.is_manual || was_auto_active) {
+            int desired = compute_thermal_boost_rpm(psnap.min_rpm, psnap.min_rpm, psnap.max_rpm,
+                                                    true, temp_c, eff_boost);
+            if (!psnap.is_manual || fabs(psnap.target_rpm - (double)desired) >= 1.0) {
+              prev[write_count] = (smc_write_req_t){idx, psnap.is_manual, psnap.target_rpm};
+              bounded[write_count] = (smc_write_req_t){idx, true, (double)desired};
+              auto_boosted[idx] = true;
+              write_count++;
+            }
+          }
+        } else if (was_auto_active && psnap.is_manual &&
+                   temp_c <= eff_boost - TEMP_AUTO_HYSTERESIS) {
+          prev[write_count] = (smc_write_req_t){idx, psnap.is_manual, psnap.target_rpm};
+          bounded[write_count] = (smc_write_req_t){idx, false, 0.0};
+          auto_boosted[idx] = false;
+          write_count++;
+        } else if (was_auto_active && psnap.is_manual) {
+          int desired = (int)(psnap.min_rpm + 0.5);
+          if (fabs(psnap.target_rpm - (double)desired) >= 1.0) {
+            prev[write_count] = (smc_write_req_t){idx, psnap.is_manual, psnap.target_rpm};
+            bounded[write_count] = (smc_write_req_t){idx, true, (double)desired};
+            auto_boosted[idx] = true;
+            write_count++;
+          }
+        }
+      } else if (is_floor_entry(pe) && (psnap.is_manual || fan_fail_safe)) {
+        int base_rpm = resolve_entry_base_rpm(pe, psnap.min_rpm, psnap.max_rpm);
+        int desired = compute_thermal_boost_rpm((double)base_rpm, psnap.min_rpm, psnap.max_rpm,
+                                                true, temp_c, eff_boost);
+        if (!psnap.is_manual || fabs(psnap.target_rpm - (double)desired) >= 1.0) {
+          prev[write_count] = (smc_write_req_t){idx, psnap.is_manual, psnap.target_rpm};
+          bounded[write_count] = (smc_write_req_t){idx, true, (double)desired};
+          write_count++;
+        }
+      }
+    }
   }
 
-  if (!smc_apply_writes(conn, bounded, v.req_count, err, sizeof(err))) {
+  if (write_count > 0 && !smc_apply_writes(conn, bounded, write_count, err, sizeof(err))) {
     char rberr[256] = {0};
-    bool rb_ok = smc_apply_writes(conn, prev, v.req_count, rberr, sizeof(rberr));
+    bool rb_ok = smc_apply_writes(conn, prev, write_count, rberr, sizeof(rberr));
     char msg[600];
     if (rb_ok) {
       snprintf(msg, sizeof(msg), "AppleSMC 写入失败: %s (已回滚硬件风扇状态)", err);
@@ -501,7 +669,8 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
   for (int i = 0; i < count; i++) {
     if (!smc_read_fan_snapshot(conn, i, &after[i], err, sizeof(err))) {
       char rberr[256] = {0};
-      bool rb_ok = smc_apply_writes(conn, prev, v.req_count, rberr, sizeof(rberr));
+      bool rb_ok =
+          write_count == 0 || smc_apply_writes(conn, prev, write_count, rberr, sizeof(rberr));
       char msg[600];
       if (rb_ok) {
         snprintf(msg, sizeof(msg), "AppleSMC 读取失败: %s (已回滚硬件风扇状态)", err);
@@ -513,23 +682,13 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       goto cleanup;
     }
   }
-  has_temp =
-      read_best_hotspot_temp(conn, srv->thermal ? &srv->thermal->temp_cache : NULL, &temp_c) &&
-      temp_c > 0.0 && temp_c <= 125.0;
 
-  merged = existing;
   if (v.persist) {
-    format_utc_iso8601(merged.updated_at);
-    for (int i = 0; i < SMC_MAX_FANS; i++) {
-      if (v.has_update[i]) {
-        merged.present[i] = true;
-        merged.entries[i] = v.updates[i];
-      }
-    }
     char werr[256] = {0};
     if (!write_persisted_state_atomic(srv->state_path, &merged, werr, sizeof(werr))) {
       char rberr[256] = {0};
-      bool rb_ok = smc_apply_writes(conn, prev, v.req_count, rberr, sizeof(rberr));
+      bool rb_ok =
+          write_count == 0 || smc_apply_writes(conn, prev, write_count, rberr, sizeof(rberr));
       char msg[600];
       if (rb_ok) {
         snprintf(msg, sizeof(msg), "写入持久化状态失败: %s (已回滚硬件风扇状态)", werr);
@@ -546,9 +705,17 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       srv->thermal->mtime_ns = mns;
       srv->thermal->has_cfg = true;
       srv->thermal->cfg = merged;
-      for (size_t i = 0; i < v.req_count; i++) {
+      if (has_temp) {
+        srv->thermal->has_ema = true;
+        srv->thermal->ema_temp = temp_c;
+        srv->thermal->temp_miss_count = 0;
+        srv->thermal->temp_fail_safe_released = false;
+      }
+      for (size_t i = 0; i < write_count; i++) {
         int fidx = bounded[i].fan_index;
         srv->thermal->detached[fidx] = false;
+        srv->thermal->fail_safe_released[fidx] = false;
+        srv->thermal->auto_active[fidx] = auto_boosted[fidx];
         if (bounded[i].is_manual) {
           srv->thermal->has_last_target[fidx] = true;
           srv->thermal->last_targets[fidx] = bounded[i].target_rpm;
@@ -558,10 +725,27 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       }
     }
   } else if (srv->thermal != NULL) {
-    for (size_t i = 0; i < v.req_count; i++) {
+    if (v.reattach) {
+      if (existing_loaded) {
+        int64_t mns = 0;
+        srv->thermal->has_mtime = stat_mtime_ns(srv->state_path, &mns);
+        srv->thermal->mtime_ns = mns;
+        srv->thermal->has_cfg = true;
+        srv->thermal->cfg = existing;
+      }
+      if (has_temp) {
+        srv->thermal->has_ema = true;
+        srv->thermal->ema_temp = temp_c;
+        srv->thermal->temp_miss_count = 0;
+        srv->thermal->temp_fail_safe_released = false;
+      }
+    }
+    for (size_t i = 0; i < write_count; i++) {
       int fidx = bounded[i].fan_index;
+      srv->thermal->fail_safe_released[fidx] = false;
       if (v.reattach) {
         srv->thermal->detached[fidx] = false;
+        srv->thermal->auto_active[fidx] = auto_boosted[fidx];
         if (bounded[i].is_manual) {
           srv->thermal->has_last_target[fidx] = true;
           srv->thermal->last_targets[fidx] = bounded[i].target_rpm;
@@ -570,6 +754,8 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
         }
       } else {
         srv->thermal->detached[fidx] = true;
+        srv->thermal->auto_active[fidx] = false;
+        srv->thermal->has_last_target[fidx] = false;
       }
     }
   }
@@ -595,12 +781,13 @@ cleanup:
 }
 
 static void dispatch_request(ipc_server_t *srv, const json_val_t *req, strbuf_t *resp) {
-  static const char *const k_top[] = {"v", "op", "requests", "persist", "updates", "reattach"};
+  static const char *const k_top[] = {"v",       "op",       "requests",  "persist",
+                                      "updates", "reattach", "boostTempC"};
   if (req == NULL || req->type != JSON_OBJECT) {
     build_simple_err(resp, "DAEMON_FAILED", "daemon_failed", "IPC payload must be JSON object");
     return;
   }
-  if (!json_obj_has_only_keys(req, k_top, 6)) {
+  if (!json_obj_has_only_keys(req, k_top, 7)) {
     build_simple_err(resp, "DAEMON_FAILED", "daemon_failed",
                      "IPC payload contains disallowed keys");
     return;

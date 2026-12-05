@@ -29,17 +29,24 @@ import { MACOS_SUDO_BIN } from './smc-apple.ts';
 import {
   DEFAULT_FAN_DIR,
   DEFAULT_FAN_STATE_PATH,
+  MAX_STATE_FILE_BYTES,
   assertEnvStateStoreTrusted,
   assertRegularStateLeafIfExists,
   assertValidStatePathForm,
   canWriteDirectly,
   getEnvSourcedStatePath,
   isEnvSourcedStateStore,
+  isValidPersistedEntry,
   registerEnvSourcedStateStore,
   stateCorruptErr,
   statePermErr,
   untrustedEnvWriteError,
 } from './state-env.ts';
+import {
+  isValidBoostTempC,
+  normalizeBoostTempC,
+  parseBoostTempSpec,
+} from './thermal.ts';
 import type {
   FanPersistedState,
   FanStateStore,
@@ -53,28 +60,6 @@ export {
   getEnvSourcedStatePath,
   isEnvSourcedStateStore,
 };
-
-function isValidEntry(value: unknown): value is PersistedFanEntry {
-  if (value === null || typeof value !== 'object') return false;
-  const record = value as Record<string, unknown>;
-  if (record.mode === 'auto') return true;
-  if (record.mode !== 'manual') return false;
-  if (
-    record.strategy !== undefined &&
-    record.strategy !== 'floor' &&
-    record.strategy !== 'fixed'
-  ) {
-    return false;
-  }
-  const kind = record.kind;
-  const num = record.value;
-  if (typeof num !== 'number' || !Number.isFinite(num)) return false;
-  if (kind === 'percent') return num >= 0 && num <= 100;
-  if (kind === 'rpm') return num > 0 && num <= 100_000;
-  return false;
-}
-
-const MAX_STATE_FILE_BYTES = 65_536;
 
 /** 从磁盘读取并校验 `state.json` v1; 不存在返回 `null`, 损坏或遇符号链接/非普通文件抛 `STATE_CORRUPT` */
 export function readPersistedState(
@@ -184,11 +169,24 @@ export function readPersistedState(
       locale,
     );
   }
+  let boostTempC: number | undefined;
+  if (obj.boostTempC !== undefined) {
+    if (!isValidBoostTempC(obj.boostTempC)) {
+      throw stateCorruptErr(
+        statePath,
+        'invalid boostTempC',
+        `持久化状态中 boostTempC 不合法: ${statePath}`,
+        `Persisted state file has invalid boostTempC: ${statePath}`,
+        locale,
+      );
+    }
+    boostTempC = normalizeBoostTempC(obj.boostTempC);
+  }
   const cleanFans: Record<string, PersistedFanEntry> = Object.create(
     null,
   ) as Record<string, PersistedFanEntry>;
   for (const [k, v] of Object.entries(obj.fans as Record<string, unknown>)) {
-    if (!/^(?:0|[1-9]\d*)$/.test(k) || !isValidEntry(v)) {
+    if (!/^(?:0|[1-9]\d*)$/.test(k) || !isValidPersistedEntry(v)) {
       throw new FanError(
         'STATE_CORRUPT',
         loc(
@@ -210,15 +208,17 @@ export function readPersistedState(
   return {
     version: 1,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
+    ...(boostTempC !== undefined ? { boostTempC } : {}),
     fans: { ...cleanFans },
   };
 }
 
-/** 纯函数合并单次变更到现有持久化状态 */
+/** 纯函数合并单次变更到现有持久化状态 (`boostTempUpdate`: `undefined` 保持原值, `null` 恢复默认, 数字覆盖保存) */
 export function mergePersistedState(
   existing: FanPersistedState | null,
   updates: Readonly<Record<string, PersistedFanEntry>>,
   updatedAt = new Date().toISOString(),
+  boostTempUpdate?: number | null,
 ): FanPersistedState {
   const nextFans: Record<string, PersistedFanEntry> = {
     ...existing?.fans,
@@ -226,9 +226,19 @@ export function mergePersistedState(
   for (const [k, v] of Object.entries(updates)) {
     nextFans[k] = v;
   }
+  let nextBoost: number | undefined;
+  if (boostTempUpdate === undefined) {
+    nextBoost = isValidBoostTempC(existing?.boostTempC)
+      ? normalizeBoostTempC(existing.boostTempC)
+      : undefined;
+  } else if (boostTempUpdate !== null) {
+    const parsed = parseBoostTempSpec(boostTempUpdate);
+    nextBoost = parsed.kind === 'temp' ? parsed.tempC : undefined;
+  }
   return {
     version: 1,
     updatedAt,
+    ...(nextBoost !== undefined ? { boostTempC: nextBoost } : {}),
     fans: nextFans,
   };
 }

@@ -98,6 +98,7 @@ function makeStubController(statusFn: () => FanStatusReport): FanController {
     min: unused,
     auto: unused,
     apply: unused,
+    setBoostTemp: unused,
   };
 }
 

@@ -48,6 +48,7 @@ describe('parseSpeedSpec', () => {
       '-500rpm',
       'rpm',
       'abc',
+      'NaN',
       '101%',
       '-1%',
       '%',

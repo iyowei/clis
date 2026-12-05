@@ -279,6 +279,22 @@ bool parse_persisted_entry_json(const json_val_t *v, fan_persisted_entry_t *out)
   return false;
 }
 
+bool state_is_valid_boost_temp_c(double temp_c) {
+  return isfinite(temp_c) && temp_c >= FAN_MIN_BOOST_TEMP_C && temp_c <= FAN_MAX_BOOST_TEMP_C;
+}
+
+double state_normalize_boost_temp_c(double temp_c) {
+  if (!isfinite(temp_c)) return FAN_DEFAULT_BOOST_TEMP_C;
+  return floor(temp_c * 10.0 + 0.5) / 10.0;
+}
+
+double state_resolve_boost_temp_c(const fan_persisted_state_t *st) {
+  if (st != NULL && st->has_boost_temp_c && state_is_valid_boost_temp_c(st->boost_temp_c)) {
+    return st->boost_temp_c;
+  }
+  return FAN_DEFAULT_BOOST_TEMP_C;
+}
+
 bool state_entry_equal(const fan_persisted_entry_t *a, const fan_persisted_entry_t *b) {
   if (a->mode != b->mode) return false;
   if (a->mode != FAN_ENTRY_MANUAL) return true;
@@ -386,8 +402,23 @@ bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out,
     if (err_msg) snprintf(err_msg, err_msg_cap, "持久化状态版本或字段不合法: %s", state_path);
     return false;
   }
+  fan_persisted_state_t tmp;
+  memset(&tmp, 0, sizeof(tmp));
   const char *ua = json_as_str(json_obj_get(root, "updatedAt"));
-  if (ua != NULL) snprintf(out->updated_at, sizeof(out->updated_at), "%s", ua);
+  if (ua != NULL) snprintf(tmp.updated_at, sizeof(tmp.updated_at), "%s", ua);
+
+  const json_val_t *bt = json_obj_get(root, "boostTempC");
+  if (bt != NULL) {
+    double bt_val = 0.0;
+    if (!json_as_double(bt, &bt_val) || !state_is_valid_boost_temp_c(bt_val)) {
+      json_free(root);
+      if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
+      if (err_msg) snprintf(err_msg, err_msg_cap, "持久化状态中 boostTempC 不合法: %s", state_path);
+      return false;
+    }
+    tmp.has_boost_temp_c = true;
+    tmp.boost_temp_c = state_normalize_boost_temp_c(bt_val);
+  }
 
   for (size_t i = 0; i < fans->u.obj.len; i++) {
     const char *k = fans->u.obj.entries[i].key;
@@ -401,10 +432,11 @@ bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out,
       json_free(root);
       return false;
     }
-    out->present[idx] = true;
-    out->entries[idx] = entry;
+    tmp.present[idx] = true;
+    tmp.entries[idx] = entry;
   }
   json_free(root);
+  *out = tmp;
   return true;
 }
 
@@ -435,9 +467,14 @@ static void sb_append_clean_num(strbuf_t *sb, double v) {
 }
 
 void serialize_persisted_state(const fan_persisted_state_t *st, strbuf_t *sb, bool pretty) {
+  bool emit_boost = st->has_boost_temp_c && state_is_valid_boost_temp_c(st->boost_temp_c);
   if (pretty) {
     sb_append(sb, "{\n  \"version\": 1,\n  \"updatedAt\": ");
     sb_append_json_str(sb, st->updated_at);
+    if (emit_boost) {
+      sb_append(sb, ",\n  \"boostTempC\": ");
+      sb_append_clean_num(sb, state_normalize_boost_temp_c(st->boost_temp_c));
+    }
     sb_append(sb, ",\n  \"fans\": {");
     bool first = true;
     for (int i = 0; i < SMC_MAX_FANS; i++) {
@@ -465,6 +502,10 @@ void serialize_persisted_state(const fan_persisted_state_t *st, strbuf_t *sb, bo
 
   sb_append(sb, "{\"version\":1,\"updatedAt\":");
   sb_append_json_str(sb, st->updated_at);
+  if (emit_boost) {
+    sb_append(sb, ",\"boostTempC\":");
+    sb_append_clean_num(sb, state_normalize_boost_temp_c(st->boost_temp_c));
+  }
   sb_append(sb, ",\"fans\":{");
   bool first = true;
   for (int i = 0; i < SMC_MAX_FANS; i++) {

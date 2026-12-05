@@ -1,6 +1,6 @@
 /**
  * `@iyowei/fan-cli` 顶层入口编排 (支持中英双语、操作系统语言自动探测与独立 `lang` 偏好持久化):
- * 参数解析 -> `-V`/`-h` 短路 -> `lang` 语言设置 -> `update` 自更新 -> `persist` 守护管理 -> `@iyowei/fan` 控制与实时追踪渲染。
+ * 参数解析 -> `-V` -> `lang` -> `-h` -> `update` -> `uninstall` -> `persist` 守护管理 -> `@iyowei/fan` 控制与实时追踪渲染。
  */
 import { readFileSync } from 'node:fs';
 
@@ -11,10 +11,8 @@ import type {
   SelfUpdateRunOptions,
 } from '@iyowei/cli-updater';
 import {
-  type FanController,
   type FanDaemonIpc,
   type FanStateStore,
-  type FanStatusReport,
   type FanTransport,
   type PersistDaemonStatus,
   type PersistDaemonSyncResult,
@@ -41,6 +39,7 @@ import {
   resolveFanValueFlags,
 } from './cli-errors.ts';
 import {
+  executeControllerAction,
   getActionTitle,
   isPipeClosedError,
   renderWithLiveSettle,
@@ -56,7 +55,11 @@ import {
 } from './cli-lang.ts';
 import { GITHUB_URL } from './help-catalog.ts';
 import { helpText } from './help.ts';
-import { renderReport } from './render.ts';
+import {
+  hasThermalManagedPreset,
+  resolveBoostMutationAction,
+} from './render-boost.ts';
+import { renderBoostStatus, renderReport } from './render.ts';
 import {
   handlePersistSubcommand,
   handleUninstallSubcommand,
@@ -107,29 +110,6 @@ function readCliVersion(): string {
   } catch {
     return 'unknown';
   }
-}
-
-function executeControllerAction(
-  controller: FanController,
-  options: CliOptions,
-): FanStatusReport {
-  const fanOpts = { fanIndex: options.fanIndex, persist: !options.once };
-  if (options.command === 'status') {
-    return controller.status({ fanIndex: options.fanIndex });
-  }
-  if (options.command === 'set') {
-    return controller.set({
-      speed: options.speed!,
-      fixed: options.fixed,
-      ...fanOpts,
-    });
-  }
-  if (options.command === 'max') return controller.max(fanOpts);
-  if (options.command === 'min') {
-    return controller.min({ fixed: options.fixed, ...fanOpts });
-  }
-  if (options.command === 'auto') return controller.auto(fanOpts);
-  return controller.apply();
 }
 
 async function runControllerFlow(ctx: {
@@ -219,6 +199,20 @@ async function runControllerFlow(ctx: {
   }
 
   const report = executeControllerAction(controller, options);
+  if (options.command === 'boost' && options.boostTemp === undefined) {
+    out(
+      renderBoostStatus(report, {
+        color: stdoutColor,
+        json: options.json,
+        locale,
+      }),
+    );
+    return 0;
+  }
+  const boostAction = resolveBoostMutationAction(
+    options.command,
+    options.boostTemp,
+  );
   const isEmptyApply =
     options.command === 'apply' &&
     (report.persisted === null ||
@@ -229,12 +223,14 @@ async function runControllerFlow(ctx: {
     : getActionTitle(options.command, locale, {
         fixed: options.fixed,
         once: options.once,
+        boostAction,
       });
   const isMutatingTuneCmd =
     options.command === 'set' ||
     options.command === 'max' ||
     options.command === 'min' ||
     options.command === 'auto' ||
+    (boostAction !== undefined && hasThermalManagedPreset(report.persisted)) ||
     (options.command === 'apply' && !isEmptyApply);
   const shouldLiveSettle =
     !options.json &&
@@ -253,6 +249,7 @@ async function runControllerFlow(ctx: {
       intervalMs: deps.settleIntervalMs ?? 80,
       maxMs: deps.settleMaxMs,
       columns: liveIo.getColumns?.(),
+      boostAction,
     });
     return 0;
   }
@@ -263,6 +260,7 @@ async function runControllerFlow(ctx: {
       json: options.json,
       title,
       locale,
+      boostAction,
     }),
   );
   return 0;

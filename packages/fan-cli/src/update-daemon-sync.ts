@@ -1,8 +1,7 @@
 /**
- * `fan update` 完成后自动同步已安装的 macOS `LaunchDaemon` (`com.iyowei.fan`):
- * - 仅在 macOS、升级非只读 (`--check`/`-h`/`--help`) 且系统已安装守护时触发;
- * - 优先拉起刚安装完成的新版本 `fan persist sync --json`, 经 `ensurePersistDaemon()` 按原生辅助程序 `fan-helper` 与 plist 摘要比对:
- *   未变化时零 `sudo` 静默跳过, 守护资产有更新时自动重载并输出单行确认; 同步异常时不破坏已成功的 `fan update` 退出码。
+ * `@iyowei/fan-cli` 生命周期子命令与守护同步编排 (`update` 后自动同步守护、`uninstall` 钩子与 `persist` 子命令):
+ * - `fan update` 完成后仅在 macOS、非只读 (`--check`/`-h`/`--help`) 且已装守护时按需拉起新版本 `fan persist sync --json`;
+ * - `handleUninstallSubcommand` 与 `handlePersistSubcommand` 统一承载自卸载与守护管理入口。
  */
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
@@ -393,9 +392,12 @@ export async function handleUninstallSubcommand(input: {
         }
         const status = input.getStatus();
         if (!status.installed && !status.running) return [];
-        const paths = keepConfig
-          ? [status.plistPath, status.daemonScriptPath]
-          : [status.plistPath, status.daemonScriptPath, status.statePath];
+        const paths = [
+          status.plistPath,
+          status.daemonScriptPath,
+          ...(status.socketPath !== undefined ? [status.socketPath] : []),
+          ...(keepConfig ? [] : [status.statePath, status.logPath]),
+        ];
         const label = keepConfig
           ? t(
               locale,
@@ -454,24 +456,21 @@ export function handlePersistSubcommand(ctx: {
   out: (line: string) => void;
 }): number {
   const { action, json, stdoutColor, locale, out } = ctx;
+  let daemonStatus: PersistDaemonStatus;
   if (action === 'sync') {
     const synced = ctx.ensure();
-    out(
-      json
-        ? JSON.stringify({ ...synced.status, action: synced.action }, null, 2)
-        : renderPersistStatus(synced.status, {
-            color: stdoutColor,
-            json: false,
-            title: getPersistTitle('sync', locale),
-            locale,
-          }),
-    );
-    return 0;
+    if (json) {
+      out(JSON.stringify({ ...synced.status, action: synced.action }, null, 2));
+      return 0;
+    }
+    daemonStatus = synced.status;
+  } else if (action === 'install') {
+    daemonStatus = ctx.install();
+  } else if (action === 'uninstall') {
+    daemonStatus = ctx.uninstall();
+  } else {
+    daemonStatus = ctx.getStatus();
   }
-  let daemonStatus: PersistDaemonStatus;
-  if (action === 'install') daemonStatus = ctx.install();
-  else if (action === 'uninstall') daemonStatus = ctx.uninstall();
-  else daemonStatus = ctx.getStatus();
   out(
     renderPersistStatus(daemonStatus, {
       color: stdoutColor,

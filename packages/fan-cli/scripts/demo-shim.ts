@@ -55,7 +55,7 @@ const DEFAULT_STATE: SimState = {
       mode: 'auto',
     },
   ],
-  hotspotTempC: 68.5,
+  hotspotTempC: 44.5,
   persisted: {
     version: 1,
     updatedAt: new Date().toISOString(),
@@ -109,7 +109,7 @@ function stepPhysics(sim: SimState): void {
     sim.fans.length === 0
       ? 0
       : Math.max(0, Math.min(1, avgPct / sim.fans.length));
-  const targetTemp = 68.5 - loadRatio * 10.3;
+  const targetTemp = 44.5 - loadRatio * 7.5;
   sim.hotspotTempC =
     Math.round(
       (sim.hotspotTempC + (targetTemp - sim.hotspotTempC) * 0.45) * 10,
@@ -162,6 +162,8 @@ const daemonStatus = (installed: boolean): PersistDaemonStatus => ({
   plistPath: '/Library/LaunchDaemons/com.iyowei.fan.plist',
   daemonScriptPath: '/Library/Application Support/iyowei-fan/fan-helper',
   statePath: stateStore.path,
+  socketPath: '/Library/Application Support/iyowei-fan/fan.sock',
+  ipcReady: installed,
   logPath: '/var/log/iyowei-fan.log',
   state: sim.persisted,
 });

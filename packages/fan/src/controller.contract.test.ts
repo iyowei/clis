@@ -208,7 +208,7 @@ describe('createFanController 契约', () => {
     });
   });
 
-  test('set / max / min 自动触发 ensureDaemon 并返回 daemonAction, status 与 auto 不触发安装', () => {
+  test('set / max / min / auto / setBoostTemp 自动触发 ensureDaemon, status 与 --once 不触发', () => {
     const { transport } = makeFakeTransport(DUAL_FANS, false);
     const stateStore = makeMemoryStateStore();
     let installed = false;
@@ -251,14 +251,21 @@ describe('createFanController 契约', () => {
     expect(nextMin.daemonAction).toBe('unchanged');
     expect(ensureCalls).toBe(3);
 
+    // 持久化 auto 同样依赖守护执行 > boostTempC 积极散热
     const backAuto = fan.auto();
-    expect(backAuto.daemonAction).toBeUndefined();
-    expect(ensureCalls).toBe(3);
+    expect(backAuto.daemonAction).toBe('unchanged');
+    expect(ensureCalls).toBe(4);
+
+    const tunedBoost = fan.setBoostTemp({ temp: 55 });
+    expect(tunedBoost.daemonAction).toBe('unchanged');
+    expect(tunedBoost.persisted?.boostTempC).toBe(55);
+    expect(ensureCalls).toBe(5);
 
     // --once (persist: false) 严禁触发 ensureDaemon 重启守护覆盖临时设定
     const onceMax = fan.max({ persist: false });
     expect(onceMax.daemonAction).toBeUndefined();
-    expect(ensureCalls).toBe(3);
+    expect(fan.auto({ persist: false }).daemonAction).toBeUndefined();
+    expect(ensureCalls).toBe(5);
   });
 
   test('守护首次安装或更新启动期间若扰动硬件风扇状态, executeMutation 自动复核并补写目标转速', () => {
@@ -295,60 +302,6 @@ describe('createFanController 契约', () => {
     expect(res.fans.map((f) => f.targetRpm)).toEqual([6250, 6750]);
     // 第 1 次 max 写入 + 第 2 次模拟守护扰动 + 第 3 次自动补写恢复
     expect(writes).toHaveLength(3);
-  });
-});
-
-describe('createFanController 守护高温协同与极值取整契约', () => {
-  test('floor 模式下守护因高温合法上调转速时不误判为漂移打回, 且浮点极值按显示整数边界一致校验', () => {
-    const floatFans: FanInfo[] = [
-      {
-        index: 0,
-        actualRpm: 2310,
-        targetRpm: 0,
-        minRpm: 2317.4,
-        maxRpm: 6799.6,
-        mode: 'auto',
-        percent: 0,
-      },
-    ];
-    const { transport, writes } = makeFakeTransport(floatFans, false);
-    const stateStore = makeMemoryStateStore();
-    const fan = createFanController({
-      transport,
-      stateStore,
-      ensureDaemon: () => {
-        // 模拟 88°C 高温下守护启动后将 3000 下限合法拉高到 5200 RPM
-        transport.applyWrites([
-          { kind: 'manual', fanIndex: 0, targetRpm: 5200 },
-        ]);
-        return {
-          action: 'installed',
-          status: {
-            installed: true,
-            running: true,
-            label: 'com.iyowei.fan',
-            plistPath: '/stub/plist',
-            daemonScriptPath: '/stub/daemon.py',
-            statePath: '/memory/state.json',
-            logPath: '/stub/fan.log',
-            state: null,
-          },
-        };
-      },
-    });
-
-    const floorBoosted = fan.set({ speed: '3000' });
-    expect(floorBoosted.fans[0]?.targetRpm).toBe(5200);
-    // 第 1 次写 3000 + 第 2 次模拟守护高温提速至 5200 (不得触发第 3 次打回 3000!)
-    expect(writes).toHaveLength(2);
-
-    // 面板显示 2317-6800 时输入 2317 或 6800 均合法通过并夹逼至硬件浮点极值
-    expect(
-      fan.set({ speed: '6800', persist: false }).fans[0]?.targetRpm,
-    ).toBeCloseTo(6799.6, 1);
-    expect(
-      fan.set({ speed: '2317', persist: false }).fans[0]?.targetRpm,
-    ).toBeCloseTo(2317.4, 1);
   });
 });
 
