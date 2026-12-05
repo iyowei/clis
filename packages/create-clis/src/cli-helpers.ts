@@ -7,6 +7,7 @@ import {
   parseLangPreference,
   resolveCliLocale,
   runLangCommand,
+  sanitizeCliText,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
@@ -26,8 +27,9 @@ export function nextSteps(
   _projectName: string,
   locale: Locale,
 ): string {
+  const safeDir = sanitizeCliText(targetDir);
   if (locale === 'en') {
-    const lines = ['', 'Next steps:', `  cd ${targetDir}`];
+    const lines = ['', 'Next steps:', `  cd ${safeDir}`];
     if (!installed) lines.push('  bun install         # install dependencies');
     lines.push('  bun run ci          # verify all checks pass');
     lines.push(
@@ -36,7 +38,7 @@ export function nextSteps(
     return lines.join('\n');
   }
 
-  const lines = ['', '下一步:', `  cd ${targetDir}`];
+  const lines = ['', '下一步:', `  cd ${safeDir}`];
   if (!installed) lines.push('  bun install         # 安装依赖');
   lines.push('  bun run ci          # 验证全绿');
   lines.push('  然后从 docs/README.md (文档总索引) 读起, 开始改造。');
@@ -171,10 +173,11 @@ const CREATE_CLIS_DOCS_URL =
 export async function tryHandleSubcommand(ctx: {
   argv: readonly string[];
   baseLocale: Locale;
+  systemLocale?: Locale;
   entryMetaUrl: string;
   emitErr: (msg: string, code: string, json: boolean) => void;
 }): Promise<number | null> {
-  const { argv, baseLocale, entryMetaUrl, emitErr } = ctx;
+  const { argv, baseLocale, systemLocale, entryMetaUrl, emitErr } = ctx;
   const leading = stripLeadingFlags(argv, baseLocale);
   if (leading.error !== undefined) return null;
 
@@ -191,6 +194,7 @@ export async function tryHandleSubcommand(ctx: {
         : baseLocale;
     const stripped = stripLangArgs(peeled.clean, {
       fallbackLocale: leadingLocale,
+      systemLocale,
     });
     if (stripped.error !== undefined) {
       emitErr(stripped.error, 'INVALID_ARGUMENT', peeled.json);

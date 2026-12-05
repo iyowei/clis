@@ -4,11 +4,14 @@
 import {
   type Locale,
   runLangCommand,
+  scopeValueFlagsForSubcommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 import type { ColorChannels } from '@iyowei/cli-tty';
 import {
+  UNINSTALL_VALUE_FLAGS,
+  UPDATE_VALUE_FLAGS,
   isWithinDir,
   runSelfUninstall,
   runSelfUpdate,
@@ -18,18 +21,51 @@ import type { SweepPlan, SweepReport, SweepSummary } from '@iyowei/sweep';
 import { abortedUnattemptedCount, toExecuteEntry } from './outcome.ts';
 import { neutralLine, render, sanitizeOutputLine } from './render.ts';
 
+export function resolveSweepValueFlags(
+  argv: readonly string[],
+): ReadonlySet<string> {
+  return scopeValueFlagsForSubcommand(argv, {
+    rootFlags: ['--exclude', '--include', '--config'],
+    updateFlags: [...UPDATE_VALUE_FLAGS],
+    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+  });
+}
+
+export function detectSweepRawJson(
+  argv: readonly string[],
+  valueFlags: ReadonlySet<string>,
+): boolean {
+  let expectValue = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]!;
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') return true;
+      if (tok === '--' || !tok.startsWith('-')) continue;
+    }
+    if (tok === '--') break;
+    if (tok === '--json') return true;
+    if (valueFlags.has(tok)) expectValue = true;
+  }
+  return false;
+}
+
 export function runSweepLangSubcommand(ctx: {
   args: readonly string[];
   flag?: 'system' | 'en' | 'zh';
   json: boolean;
   locale: Locale;
+  systemLocale?: Locale;
   colors: ColorChannels;
   home: string;
   print: (line: string) => void;
   warnLine: (line: string) => void;
   emitErr: (line: string, code?: string) => void;
 }): number {
-  const stripped = stripLangArgs(ctx.args, { fallbackLocale: ctx.locale });
+  const stripped = stripLangArgs(ctx.args, {
+    fallbackLocale: ctx.locale,
+    systemLocale: ctx.systemLocale,
+  });
   if (stripped.error !== undefined) {
     ctx.emitErr(stripped.error, 'INVALID_ARGUMENT');
     return 1;

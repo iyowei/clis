@@ -5,6 +5,7 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
+  scopeValueFlagsForSubcommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
@@ -272,25 +273,26 @@ const tryApplyLeadingSubcommand = (
   return true;
 };
 
-const CODD_PRE_VALUE_FLAGS = new Set([
-  '-c',
-  '--config',
-  '-o',
-  '--out',
-  ...UPDATE_VALUE_FLAGS,
-  ...UNINSTALL_VALUE_FLAGS,
-]);
-
 export const parseCliArgs = (
   argv: string[],
   rawLocale: Locale = 'zh',
+  systemLocale?: Locale,
 ): CliFlags => {
+  const preValueFlags = scopeValueFlagsForSubcommand(argv, {
+    rootFlags: ['-c', '--config', '-o', '--out'],
+    updateFlags: [...UPDATE_VALUE_FLAGS],
+    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+  });
   const preLang = stripLangArgs(argv, {
     fallbackLocale: rawLocale,
-    valueFlags: CODD_PRE_VALUE_FLAGS,
+    systemLocale,
+    valueFlags: preValueFlags,
   }).lang;
-  const locale: Locale =
-    preLang === 'en' || preLang === 'zh' ? preLang : rawLocale;
+  let locale: Locale = rawLocale;
+  if (preLang === 'en' || preLang === 'zh') locale = preLang;
+  else if (preLang === 'system' && systemLocale !== undefined) {
+    locale = systemLocale;
+  }
   const flags: CliFlags = {
     rotate: 'none',
     newFingerprint: false,

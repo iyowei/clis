@@ -8,6 +8,7 @@ import {
   type Locale,
   alignHelpRow,
   computeHelpDescColumn,
+  sanitizeCliText,
 } from '@iyowei/cli-i18n';
 import {
   ConfigError,
@@ -468,11 +469,11 @@ export const printBundleOutcome = (
   );
   for (let idx = 0; idx < res.nextSteps.length; idx += 1) {
     console.log(
-      `    ${palette.blue(`${idx + 1}.`, true)}  ${palette.mono(res.nextSteps[idx]!)}`,
+      `    ${palette.blue(`${idx + 1}.`, true)}  ${palette.mono(sanitizeCliText(res.nextSteps[idx]!))}`,
     );
   }
   if (!dryRun) {
-    const quotedCredPath = quoteCatPath(res.credentialsFile);
+    const quotedCredPath = quoteCatPath(sanitizeCliText(res.credentialsFile));
     console.log(
       `    ${palette.blue(`${res.nextSteps.length + 1}.`, true)}  ${palette.muted(
         ct(

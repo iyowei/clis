@@ -1,7 +1,12 @@
 /**
  * `@iyowei/wake-cli` 参数解析器: 支持目标名、直发参数、只读子命令 (`list` / `doctor`)、配置向导 (`init`)、`lang` 与 `update`。
  */
-import { type LangPreference, type Locale, t } from '@iyowei/cli-i18n';
+import {
+  type LangPreference,
+  type Locale,
+  scopeValueFlagsForSubcommand,
+  t,
+} from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import {
   normalizeMacList,
@@ -86,6 +91,17 @@ const VALUE_OPT_NAMES: ReadonlySet<string> = new Set([
   '--timeout',
   '--name',
 ]);
+
+/** 按子命令作用域计算有效值旗标集合 (仅 update/uninstall 子命令纳入其专属值旗标) */
+export function resolveWakeValueFlags(
+  argv: readonly string[],
+): ReadonlySet<string> {
+  return scopeValueFlagsForSubcommand(argv, {
+    rootFlags: [...VALUE_OPT_NAMES],
+    updateFlags: [...UPDATE_VALUE_FLAGS],
+    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+  });
+}
 
 const SUBCOMMANDS: ReadonlySet<string> = new Set(['list', 'init', 'doctor']);
 

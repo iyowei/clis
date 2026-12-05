@@ -8,6 +8,8 @@ import {
   type Locale,
   isCliEntry,
   resolveCliLocale,
+  sanitizeCliText,
+  scopeValueFlagsForSubcommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
@@ -109,6 +111,7 @@ async function runScaffold(ctx: {
     return 1;
   }
   const targetDir = resolve(process.cwd(), rawDirArg);
+  const safeTargetDir = sanitizeCliText(targetDir);
   const tier = parsed.tier ?? DEFAULT_TIER;
 
   if (!wantJson) {
@@ -122,8 +125,8 @@ async function runScaffold(ctx: {
       `\n  ${paintSgr(
         `░ ${t(
           locale,
-          `生成 ${vocabulary.name} → ${targetDir}`,
-          `Scaffolding ${vocabulary.name} → ${targetDir}`,
+          `生成 ${vocabulary.name} → ${safeTargetDir}`,
+          `Scaffolding ${vocabulary.name} → ${safeTargetDir}`,
         )}`,
         '2',
         colors.stdout,
@@ -165,8 +168,8 @@ async function runScaffold(ctx: {
       `  ${paintSgr('✓', '1;32', colors.stdout)} ${paintSgr(
         t(
           locale,
-          `已生成: ${targetDir} (档位: ${tier})`,
-          `Generated: ${targetDir} (tier: ${tier})`,
+          `已生成: ${safeTargetDir} (档位: ${tier})`,
+          `Generated: ${safeTargetDir} (tier: ${tier})`,
         ),
         '1',
         colors.stdout,
@@ -196,8 +199,8 @@ async function runScaffold(ctx: {
         `  ${paintSgr('!', '1;33', colors.stderr)} ${paintSgr(
           t(
             locale,
-            `半成品目录已保留: ${targetDir} (未自动清理, 可自行查看或删除)`,
-            `Partial directory preserved: ${targetDir} (inspect or remove manually)`,
+            `半成品目录已保留: ${safeTargetDir} (未自动清理, 可自行查看或删除)`,
+            `Partial directory preserved: ${safeTargetDir} (inspect or remove manually)`,
           ),
           '33',
           colors.stderr,
@@ -210,16 +213,11 @@ async function runScaffold(ctx: {
 
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
-  const valueFlags = new Set([
-    '--name',
-    '--scope',
-    '--bin',
-    '--owner',
-    '--repo',
-    '--tier',
-    ...UPDATE_VALUE_FLAGS,
-    ...UNINSTALL_VALUE_FLAGS,
-  ]);
+  const valueFlags = scopeValueFlagsForSubcommand(argv, {
+    rootFlags: ['--name', '--scope', '--bin', '--owner', '--repo', '--tier'],
+    updateFlags: [...UPDATE_VALUE_FLAGS],
+    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+  });
   let wantJsonRaw = false;
   let expectValue = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -241,20 +239,26 @@ async function main(): Promise<number> {
   }
   const colors = detectColorChannels();
   const emitErr = (msg: string, code: string, json: boolean): void => {
+    const safeMsg = sanitizeCliText(msg);
     if (json) {
       process.stderr.write(
-        `${JSON.stringify({ ok: false, error: { code, message: msg } })}\n`,
+        `${JSON.stringify({ ok: false, error: { code, message: safeMsg } })}\n`,
       );
       return;
     }
     const prefix = colors.stderr ? `${paintSgr('✗', '1;31', true)} ` : '  ✗ ';
-    process.stderr.write(`${colors.stderr ? `  ${prefix}` : prefix}${msg}\n`);
+    process.stderr.write(
+      `${colors.stderr ? `  ${prefix}` : prefix}${safeMsg}\n`,
+    );
   };
-  const baseLocale = resolveCliLocale({ toolName: 'create-clis' }).locale;
+  const baseResolved = resolveCliLocale({ toolName: 'create-clis' });
+  const baseLocale = baseResolved.locale;
+  const systemLocale = baseResolved.system.locale;
 
   const subExit = await tryHandleSubcommand({
     argv,
     baseLocale,
+    systemLocale,
     entryMetaUrl: import.meta.url,
     emitErr,
   });
@@ -262,6 +266,7 @@ async function main(): Promise<number> {
 
   const peeked = stripLangArgs(argv, {
     fallbackLocale: baseLocale,
+    systemLocale,
     valueFlags,
   });
   const preLocale =
@@ -269,7 +274,7 @@ async function main(): Promise<number> {
       ? resolveCliLocale({ toolName: 'create-clis', flag: peeked.lang }).locale
       : baseLocale;
 
-  const parsed = parseFlags(argv, preLocale);
+  const parsed = parseFlags(argv, preLocale, systemLocale);
   if ('error' in parsed) {
     emitErr(
       t(

@@ -1,7 +1,7 @@
 /**
  * `@iyowei/fan-cli` CLI 错误标准化输出与基于结构化 `FanError.code`/`details.reason` 的动作引导格式化。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, scopeValueFlagsForSubcommand, t } from '@iyowei/cli-i18n';
 import { stripAnsi } from '@iyowei/cli-tty';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import {
@@ -301,7 +301,20 @@ export const FAN_VALUE_FLAGS: ReadonlySet<string> = new Set([
   ...UNINSTALL_VALUE_FLAGS,
 ]);
 
-export function hasPreDashJson(argv: readonly string[]): boolean {
+export function resolveFanValueFlags(
+  argv: readonly string[],
+): ReadonlySet<string> {
+  return scopeValueFlagsForSubcommand(argv, {
+    rootFlags: ['--fan'],
+    updateFlags: [...UPDATE_VALUE_FLAGS],
+    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+  });
+}
+
+export function hasPreDashJson(
+  argv: readonly string[],
+  valueFlags: ReadonlySet<string> = resolveFanValueFlags(argv),
+): boolean {
   let expectValue = false;
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i]!;
@@ -312,7 +325,7 @@ export function hasPreDashJson(argv: readonly string[]): boolean {
     }
     if (tok === '--') return false;
     if (tok === '--json') return true;
-    if (FAN_VALUE_FLAGS.has(tok)) expectValue = true;
+    if (valueFlags.has(tok)) expectValue = true;
   }
   return false;
 }

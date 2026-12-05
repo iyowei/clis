@@ -161,9 +161,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const subValueFlags = subcommandValueFlags(argv);
   const wantJsonRaw = peelJson(argv, subValueFlags).json;
 
-  const baseLocale = resolveCliLocale({ toolName: TOOL_NAME }).locale;
+  const baseResolved = resolveCliLocale({ toolName: TOOL_NAME });
+  const baseLocale = baseResolved.locale;
   const stripped = stripLangArgs(argv, {
     fallbackLocale: baseLocale,
+    systemLocale: baseResolved.system.locale,
     valueFlags: subValueFlags,
   });
   if (stripped.error !== undefined) {
@@ -286,6 +288,7 @@ import {
   formatExitAndDocsSection,
   resolveCliLocale,
   runLangCommand,
+  sanitizeCliText,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
@@ -303,13 +306,14 @@ const DOCS_URL =
   'https://github.com/${spec.repo}/tree/main/${spec.cliDir}';
 
 function emitError(message: string, code: string, json: boolean): void {
+  const safeMsg = sanitizeCliText(message);
   if (json) {
     process.stderr.write(
-      \`\${JSON.stringify({ ok: false, error: { code, message } })}\\n\`,
+      \`\${JSON.stringify({ ok: false, error: { code, message: safeMsg } })}\\n\`,
     );
     return;
   }
-  process.stderr.write(\`\${message}\\n\`);
+  process.stderr.write(\`\${safeMsg}\\n\`);
 }
 
 function normalizeFsPath(p: string): string {

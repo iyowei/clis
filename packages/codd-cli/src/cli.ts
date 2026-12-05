@@ -10,6 +10,7 @@ import {
   isCliEntry,
   resolveCliLocale,
   runLangCommand,
+  scopeValueFlagsForSubcommand,
   stripLangArgs,
 } from '@iyowei/cli-i18n';
 import { stripAnsi } from '@iyowei/cli-tty';
@@ -102,19 +103,19 @@ function detectRawJson(
 
 const main = async (): Promise<number> => {
   const rawArgv = process.argv.slice(2);
-  const valueFlags = new Set([
-    '-c',
-    '--config',
-    '-o',
-    '--out',
-    ...UPDATE_VALUE_FLAGS,
-    ...UNINSTALL_VALUE_FLAGS,
-  ]);
+  const valueFlags = scopeValueFlagsForSubcommand(rawArgv, {
+    rootFlags: ['-c', '--config', '-o', '--out'],
+    updateFlags: [...UPDATE_VALUE_FLAGS],
+    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+  });
   let wantJson = detectRawJson(rawArgv, valueFlags);
 
-  const baseLocale = resolveCliLocale({ toolName: 'codd' }).locale;
+  const baseResolved = resolveCliLocale({ toolName: 'codd' });
+  const baseLocale = baseResolved.locale;
+  const systemLocale = baseResolved.system.locale;
   const peeked = stripLangArgs(rawArgv, {
     fallbackLocale: baseLocale,
+    systemLocale,
     valueFlags,
   });
   const preLocale =
@@ -124,7 +125,7 @@ const main = async (): Promise<number> => {
   setCoddLocale(preLocale);
 
   try {
-    const opts = parseCliArgs(rawArgv, preLocale);
+    const opts = parseCliArgs(rawArgv, preLocale, systemLocale);
     wantJson = opts.json;
     const locale = resolveCliLocale({
       toolName: 'codd',
@@ -135,6 +136,7 @@ const main = async (): Promise<number> => {
     if (opts.langSubcommand) {
       const stripped = stripLangArgs(opts.langArgs ?? [], {
         fallbackLocale: locale,
+        systemLocale,
       });
       if (stripped.error !== undefined) {
         emitCoddError(stripped.error, opts.json, 'INVALID_ARGUMENT');

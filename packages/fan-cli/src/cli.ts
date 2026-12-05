@@ -4,12 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 
-import {
-  type Locale,
-  resolveCliLocale,
-  stripLangArgs,
-  t,
-} from '@iyowei/cli-i18n';
+import { type Locale, stripLangArgs, t } from '@iyowei/cli-i18n';
 import { detectColorChannels } from '@iyowei/cli-tty';
 import type {
   SelfUninstallRunOptions,
@@ -36,7 +31,6 @@ import {
 
 import { type CliOptions, parseArgs } from './args.ts';
 import {
-  FAN_VALUE_FLAGS,
   detectAttemptedSubcommand,
   emitCliError,
   formatCliErrorLine,
@@ -44,6 +38,7 @@ import {
   hasPreDashJson,
   localizeFanError,
   resolveFanErrorHint,
+  resolveFanValueFlags,
 } from './cli-errors.ts';
 import {
   getActionTitle,
@@ -54,6 +49,7 @@ import {
   handleLangSubcommand,
   isFanCliEntry,
   resolveDaemonStateOption,
+  resolveFanLocaleContext,
   shouldForceNonInteractive,
 } from './cli-lang.ts';
 import { GITHUB_URL } from './help-catalog.ts';
@@ -107,21 +103,6 @@ function readCliVersion(): string {
   } catch {
     return 'unknown';
   }
-}
-
-function resolveFanLocale(
-  deps: CliDeps,
-  env: Record<string, string | undefined>,
-  flag?: 'system' | 'en' | 'zh',
-): Locale {
-  if (deps.locale !== undefined) return deps.locale;
-  return resolveCliLocale({
-    toolName: 'fan',
-    flag,
-    env,
-    homedir: deps.homedir,
-    platform: deps.platform,
-  }).locale;
 }
 
 function executeControllerAction(
@@ -291,21 +272,26 @@ export async function runCli(
   const colors = detectColorChannels(env);
   const stdoutColor = deps.stdoutColor ?? colors.stdout;
   const stderrColor = deps.stderrColor ?? colors.stderr;
-  const wantJsonRaw = hasPreDashJson(argv);
+  const scopedValueFlags = resolveFanValueFlags(argv);
+  const wantJsonRaw = hasPreDashJson(argv, scopedValueFlags);
   const out = deps.out ?? ((line: string) => process.stdout.write(`${line}\n`));
   const err =
     deps.err ??
     ((line: string) =>
       process.stderr.write(`${formatCliErrorLine(line, stderrColor)}\n`));
 
-  const baseLocale = resolveFanLocale(deps, env);
+  const { locale: baseLocale, systemLocale } = resolveFanLocaleContext(
+    deps,
+    env,
+  );
   const peeked = stripLangArgs(argv, {
     fallbackLocale: baseLocale,
-    valueFlags: FAN_VALUE_FLAGS,
+    systemLocale,
+    valueFlags: scopedValueFlags,
   });
   const preLocale =
     peeked.lang !== undefined
-      ? resolveFanLocale(deps, env, peeked.lang)
+      ? resolveFanLocaleContext(deps, env, peeked.lang).locale
       : baseLocale;
 
   const parsed = parseArgs(argv, preLocale);
@@ -322,7 +308,7 @@ export async function runCli(
   }
 
   const { options } = parsed;
-  const locale = resolveFanLocale(deps, env, options.lang);
+  const locale = resolveFanLocaleContext(deps, env, options.lang).locale;
   const emitJsonError = (code: string, message: string, hint?: string) =>
     emitCliError(deps.err, stderrColor, options.json, code, message, hint);
 
@@ -338,6 +324,7 @@ export async function runCli(
     return handleLangSubcommand({
       options,
       locale,
+      systemLocale,
       homedir: deps.homedir,
       platform: deps.platform,
       docsUrl: GITHUB_URL,

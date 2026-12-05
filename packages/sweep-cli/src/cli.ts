@@ -14,7 +14,6 @@ import {
   t,
 } from '@iyowei/cli-i18n';
 import { type ColorChannels, detectColorChannels } from '@iyowei/cli-tty';
-import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import {
   type Config,
   type SweepPlan,
@@ -35,9 +34,11 @@ import {
   resolveActiveConfig,
 } from './cli-commands.ts';
 import {
+  detectSweepRawJson,
   emitSweepRunOutcome,
   formatSweepErrorJson,
   formatSweepPlanJson,
+  resolveSweepValueFlags,
   runSweepLangSubcommand,
   runSweepUpdaterSubcommand,
 } from './cli-json.ts';
@@ -262,43 +263,21 @@ async function sweep(
   });
 }
 
-function detectRawJson(
-  argv: readonly string[],
-  valueFlags: ReadonlySet<string>,
-): boolean {
-  let expectValue = false;
-  for (let i = 0; i < argv.length; i += 1) {
-    const tok = argv[i]!;
-    if (expectValue) {
-      expectValue = false;
-      if (tok === '--json') return true;
-      if (tok === '--' || !tok.startsWith('-')) continue;
-    }
-    if (tok === '--') break;
-    if (tok === '--json') return true;
-    if (valueFlags.has(tok)) expectValue = true;
-  }
-  return false;
-}
-
 async function main(): Promise<number> {
   const colors = detectColorChannels();
   const rawArgv = process.argv.slice(2);
-  const valueFlags = new Set([
-    '--exclude',
-    '--include',
-    '--config',
-    ...UPDATE_VALUE_FLAGS,
-    ...UNINSTALL_VALUE_FLAGS,
-  ]);
-  const wantJsonRaw = detectRawJson(rawArgv, valueFlags);
+  const valueFlags = resolveSweepValueFlags(rawArgv);
+  const wantJsonRaw = detectSweepRawJson(rawArgv, valueFlags);
   const home = resolveSafeHomeDir();
 
-  const baseLocale = resolveCliLocale({
+  const baseResolved = resolveCliLocale({
     toolName: 'sweep',
-  }).locale;
+  });
+  const baseLocale = baseResolved.locale;
+  const systemLocale = baseResolved.system.locale;
   const peeked = stripLangArgs(rawArgv, {
     fallbackLocale: baseLocale,
+    systemLocale,
     valueFlags,
   });
   const preLocale =
@@ -338,6 +317,7 @@ async function main(): Promise<number> {
       flag: options.lang,
       json: options.json,
       locale,
+      systemLocale,
       colors,
       home,
       print,

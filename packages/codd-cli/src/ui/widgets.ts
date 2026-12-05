@@ -24,8 +24,14 @@ import {
 
 export { wrapMultiline };
 
+const BIDI_ZERO_WIDTH_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
 const sanitizeSingleLine = (text: string): string =>
-  text.replace(/\r?\n/g, ' ').trim();
+  stripAnsi(text)
+    .replace(BIDI_ZERO_WIDTH_RE, '')
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 export const printCompletedRow = (label: string, value: string): void => {
   const paddedKey = padEndDisplay(sanitizeSingleLine(label), SUMMARY_LABEL_COL);
@@ -273,7 +279,7 @@ export const formatSummaryCardLines = (
   const innerW = safeBoxW - 6;
   const cleanRows: Array<[string, string]> = rows.map(([k, v]) => [
     sanitizeSingleLine(k),
-    v,
+    sanitizeAlertMultiline(v),
   ]);
   const naturalKeyW = Math.max(...cleanRows.map(([k]) => displayWidth(k)), 8);
   const maxKeyW = Math.max(6, Math.min(22, Math.floor(innerW * 0.42)));
@@ -288,7 +294,13 @@ export const formatSummaryCardLines = (
       lines.push(`${' '.repeat(keyW)}  ${palette.mono(wrapped[i]!)}`);
     }
   }
-  return formatBoxLines(title, badgeText, lines, 2, safeBoxW);
+  return formatBoxLines(
+    sanitizeSingleLine(title),
+    sanitizeSingleLine(badgeText),
+    lines,
+    2,
+    safeBoxW,
+  );
 };
 
 export const printSummaryCard = (
@@ -326,7 +338,11 @@ const sanitizeAlertMultiline = (raw: string): string =>
   raw
     .replace(/\r\n?/g, '\n')
     .split('\n')
-    .map((line) => stripAnsi(line).replace(/\p{Cc}/gu, ' '))
+    .map((line) =>
+      stripAnsi(line)
+        .replace(BIDI_ZERO_WIDTH_RE, '')
+        .replace(/\p{Cc}/gu, ' '),
+    )
     .join('\n');
 
 export const printAlert = (

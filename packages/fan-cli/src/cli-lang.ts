@@ -19,6 +19,29 @@ import { type FanStateStore, getEnvSourcedStatePath } from '@iyowei/fan';
 
 import type { CliOptions } from './args.ts';
 
+/** 一次解析 fan 当前生效语言与操作系统原始系统语言 (兼顾单测显式 locale 覆盖) */
+export function resolveFanLocaleContext(
+  deps: {
+    locale?: Locale;
+    homedir?: string;
+    platform?: NodeJS.Platform;
+  },
+  env: Record<string, string | undefined>,
+  flag?: 'system' | 'en' | 'zh',
+): { locale: Locale; systemLocale: Locale } {
+  if (deps.locale !== undefined) {
+    return { locale: deps.locale, systemLocale: deps.locale };
+  }
+  const r = resolveCliLocale({
+    toolName: 'fan',
+    flag,
+    env,
+    homedir: deps.homedir,
+    platform: deps.platform,
+  });
+  return { locale: r.locale, systemLocale: r.system.locale };
+}
+
 /** 构造守护操作路径选项: 环境变量来源 stateStore 透传为 FAN_STATE_PATH 以保留特权路径拒止 */
 export function resolveDaemonStateOption(
   stateStore: FanStateStore | undefined,
@@ -37,6 +60,7 @@ export function resolveDaemonStateOption(
 export interface LangSubcommandContext {
   options: CliOptions;
   locale: Locale;
+  systemLocale?: Locale;
   homedir?: string;
   platform?: NodeJS.Platform;
   docsUrl?: string;
@@ -58,15 +82,18 @@ function wrapLangUsageError(message: string, locale: Locale): string {
 export function handleLangSubcommand(
   ctx: LangSubcommandContext,
 ): Promise<number> | number {
-  const { options, locale, env, color, out, emitJsonError } = ctx;
+  const { options, locale, systemLocale, env, color, out, emitJsonError } = ctx;
   const langStripped = stripLangArgs(options.langArgs ?? [], {
     fallbackLocale: locale,
+    systemLocale,
   });
   if (langStripped.error !== undefined) {
-    const errLocale: Locale =
-      langStripped.lang === 'en' || langStripped.lang === 'zh'
-        ? langStripped.lang
-        : locale;
+    let errLocale: Locale = locale;
+    if (langStripped.lang === 'en' || langStripped.lang === 'zh') {
+      errLocale = langStripped.lang;
+    } else if (langStripped.lang === 'system' && systemLocale !== undefined) {
+      errLocale = systemLocale;
+    }
     emitJsonError(
       'INVALID_ARGUMENT',
       wrapLangUsageError(langStripped.error, errLocale),

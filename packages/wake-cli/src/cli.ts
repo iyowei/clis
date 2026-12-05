@@ -29,7 +29,7 @@ import {
 } from '@iyowei/wake';
 
 import { detectPreDashJson } from './args-helpers.ts';
-import { VALUE_FLAGS, parseArgs } from './args.ts';
+import { parseArgs, resolveWakeValueFlags } from './args.ts';
 import { runWithWakeInterrupt } from './cli-interrupt.ts';
 import { helpText } from './help.ts';
 import { runInitCommand } from './init.ts';
@@ -272,12 +272,14 @@ export async function runWakeCli(
     (() => process.stdin.isTTY === true && process.stdout.isTTY === true);
   const version = hooks.version ?? readPackageVersion();
 
-  const wantJsonRaw = detectPreDashJson(rawArgv, VALUE_FLAGS);
+  const scopedValueFlags = resolveWakeValueFlags(rawArgv);
+  const wantJsonRaw = detectPreDashJson(rawArgv, scopedValueFlags);
 
   const preLocale = resolveCliLocale({ toolName: 'wake' });
   const stripped = stripLangArgs(rawArgv, {
     fallbackLocale: preLocale.locale,
-    valueFlags: VALUE_FLAGS,
+    systemLocale: preLocale.system.locale,
+    valueFlags: scopedValueFlags,
   });
   if (stripped.error !== undefined) {
     printErr(

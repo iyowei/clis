@@ -7,6 +7,7 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
+  stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 
@@ -207,10 +208,30 @@ function formatUnescapedSubcommandError(
   );
 }
 
+const CREATE_CLIS_VALUE_FLAGS = new Set([
+  '--name',
+  '--scope',
+  '--bin',
+  '--owner',
+  '--repo',
+  '--tier',
+]);
+
 export function parseFlags(
   argv: string[],
-  locale: Locale = 'zh',
+  rawLocale: Locale = 'zh',
+  systemLocale?: Locale,
 ): CliOptions | { error: string } {
+  const preLang = stripLangArgs(argv, {
+    fallbackLocale: rawLocale,
+    systemLocale,
+    valueFlags: CREATE_CLIS_VALUE_FLAGS,
+  }).lang;
+  let locale: Locale = rawLocale;
+  if (preLang === 'en' || preLang === 'zh') locale = preLang;
+  else if (preLang === 'system' && systemLocale !== undefined) {
+    locale = systemLocale;
+  }
   const options: CliOptions = { git: true, install: true, yes: false };
   const dashPos = argv.indexOf('--');
   const preDashTokens = dashPos === -1 ? argv : argv.slice(0, dashPos);
@@ -311,13 +332,11 @@ export function parseFlags(
     }
 
     if (flag === '--lang') {
-      const langLoc: Locale =
-        options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
       const value = inline ?? valueTokenAt(argv, index);
       if (value === undefined || value === '') {
         return {
           error: t(
-            langLoc,
+            locale,
             '旗标 --lang 缺少值 (system | en | zh)',
             'Flag --lang requires a value (system | en | zh)',
           ),
@@ -328,7 +347,7 @@ export function parseFlags(
       if (parsedLang === null) {
         return {
           error: t(
-            langLoc,
+            locale,
             `旗标 --lang 只接受 system / en / zh, 收到 ${JSON.stringify(value)}`,
             `Flag --lang expects system, en, or zh; received ${JSON.stringify(value)}`,
           ),
