@@ -88,6 +88,7 @@ function collectRawChain(
   platform: NodeJS.Platform = process.platform,
 ): {
   chain: string[];
+  ancestors: Set<string>;
   leaf: string;
   endsWithDotSeg: boolean;
 } {
@@ -101,23 +102,28 @@ function collectRawChain(
   const parts = rest.split(isWin ? /[\\/]+/ : /\/+/).filter(Boolean);
   const lastPart = parts.at(-1);
   const endsWithDotSeg = lastPart === '.' || lastPart === '..';
+  const effectiveParts = parts.filter((p) => p !== '.');
   const chain: string[] = [];
   const seen = new Set<string>();
+  const ancestors = new Set<string>();
   let cursor = root;
 
-  for (const part of parts) {
-    if (part === '.') continue;
+  for (let i = 0; i < effectiveParts.length; i += 1) {
+    const part = effectiveParts[i]!;
     if (part === '..') {
       cursor = pathMod.dirname(cursor);
       continue;
     }
     cursor = isWin ? win32.join(cursor, part) : posix.join(cursor, part);
+    if (i < effectiveParts.length - 1) {
+      ancestors.add(isWin ? cursor.toLowerCase() : cursor);
+    }
     if (!seen.has(cursor)) {
       seen.add(cursor);
       chain.push(cursor);
     }
   }
-  return { chain, leaf: cursor, endsWithDotSeg };
+  return { chain, ancestors, leaf: cursor, endsWithDotSeg };
 }
 
 /** 校验目标语言配置文件及其原始祖先链无符号链接且末段不得为非普通文件 */
@@ -137,7 +143,10 @@ export function assertSafeLangPath(
       `Refused non-absolute or unsafe language configuration path: "${filePath}"`,
     );
   }
-  const { chain, leaf, endsWithDotSeg } = collectRawChain(trimmed, platform);
+  const { chain, ancestors, leaf, endsWithDotSeg } = collectRawChain(
+    trimmed,
+    platform,
+  );
   if (endsWithDotSeg || chain.length === 0 || chain.at(-1) !== leaf) {
     throw new Error(
       `Refused root or non-file language configuration path: "${filePath}"`,
@@ -145,6 +154,9 @@ export function assertSafeLangPath(
   }
   for (const segment of chain) {
     const isLeaf = segment === leaf;
+    const traversedAsDir = ancestors.has(
+      isWin ? segment.toLowerCase() : segment,
+    );
     if (!isLeaf && platform === 'darwin' && MACOS_SYS_ROOT_LINKS.has(segment)) {
       continue;
     }
@@ -161,14 +173,14 @@ export function assertSafeLangPath(
         `Refused symlink in language configuration path: "${segment}"`,
       );
     }
+    if ((!isLeaf || traversedAsDir) && !st.isDirectory()) {
+      throw new Error(
+        `Refused non-directory ancestor in language configuration path: "${segment}"`,
+      );
+    }
     if (isLeaf && !st.isFile()) {
       throw new Error(
         `Refused non-regular language configuration file: "${segment}"`,
-      );
-    }
-    if (!isLeaf && !st.isDirectory()) {
-      throw new Error(
-        `Refused non-directory ancestor in language configuration path: "${segment}"`,
       );
     }
   }

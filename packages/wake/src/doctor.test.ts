@@ -3,9 +3,15 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 
 import { saveWakeConfig } from './config-write.ts';
 import { diagnoseWake } from './doctor.ts';
@@ -310,5 +316,27 @@ describe('@iyowei/wake 中继协议与网络解析契约', () => {
         exists: (p) => winFiles.has(p),
       }),
     ).toBe('C:\\bin\\ssh.exe');
+
+    // NB-3: POSIX 上跳过 PATH 前位 0644 不可执行 decoy 文件, 命中后位 0755 可执行文件
+    if (process.platform !== 'win32') {
+      const tmp = mkdtempSync(join(tmpdir(), 'wake-xok-'));
+      dirs.push(tmp);
+      const decoyDir = join(tmp, 'decoy');
+      const goodDir = join(tmp, 'good');
+      mkdirSync(decoyDir, { recursive: true });
+      mkdirSync(goodDir, { recursive: true });
+      const decoyBin = join(decoyDir, 'arp');
+      const goodBin = join(goodDir, 'arp');
+      writeFileSync(decoyBin, 'not-exec\n', 'utf8');
+      chmodSync(decoyBin, 0o644);
+      writeFileSync(goodBin, '#!/bin/sh\nexit 0\n', 'utf8');
+      chmodSync(goodBin, 0o755);
+      expect(
+        resolveAbsoluteBinary('arp', [], process.platform, {
+          pathEnv: `${decoyDir}${delimiter}${goodDir}`,
+          preferStandardFirst: false,
+        }),
+      ).toBe(goodBin);
+    }
   });
 });

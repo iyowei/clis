@@ -422,5 +422,11 @@ describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
     const paddedTarget = join(base, 'padded', 'lang.json');
     writeLangFileAtomic(`  ${paddedTarget}  `, '{"lang":"zh"}\n');
     expect(readPersistedLang(paddedTarget)).toBe('zh');
+
+    // NB-1: 同名普通文件自穿越 (<dir>/lang.json/../lang.json) 必须拒绝
+    expect(() =>
+      writePersistedLang(`${paddedTarget}/../lang.json`, 'en'),
+    ).toThrow(/non-directory ancestor/i);
+    expect(readPersistedLang(`${paddedTarget}/../lang.json`)).toBeNull();
   });
 });

@@ -7,7 +7,7 @@
  * 3. `BatchMode=yes` 保证无人值守或离线场景快速故障转移, 绝不挂起等待密码输入。
  */
 import { execFile } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 
 import { sanitizeLine } from './display.ts';
@@ -32,9 +32,14 @@ export { buildRemoteWakeArgs, parseRelayWakeOutput };
 const WIN32_ABS_DIR_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 
-function isRegularFile(filePath: string): boolean {
+function isExecutableFile(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   try {
-    return statSync(filePath).isFile();
+    if (!statSync(filePath).isFile()) return false;
+    if (platform !== 'win32') accessSync(filePath, constants.X_OK);
+    return true;
   } catch {
     return false;
   }
@@ -61,7 +66,7 @@ export function resolveAbsoluteBinary(
     preferStandardFirst?: boolean;
   },
 ): string | null {
-  const probe = deps?.exists ?? isRegularFile;
+  const probe = deps?.exists ?? ((p: string) => isExecutableFile(p, platform));
   const preferStandard = deps?.preferStandardFirst !== false;
   const findStandard = (): string | null => {
     for (const standard of standardPaths) {

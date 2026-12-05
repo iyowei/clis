@@ -66,7 +66,10 @@ export function sha256FileSafe(
 
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
-function collectRawStateChain(statePath: string): string[] {
+function collectRawStateChain(statePath: string): {
+  chain: string[];
+  ancestors: Set<string>;
+} {
   const splitParts = (tail: string): string[] =>
     tail.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/);
   let prefix: string;
@@ -85,22 +88,29 @@ function collectRawStateChain(statePath: string): string[] {
     ];
   }
 
+  const effective = segments.filter((p) => p !== '' && p !== '.');
   const chain: string[] = [];
   const seen = new Set<string>();
+  const ancestors = new Set<string>();
   let cursor = prefix;
-  for (const part of segments) {
-    if (part === '' || part === '.') continue;
+  for (let i = 0; i < effective.length; i += 1) {
+    const part = effective[i]!;
     if (part === '..') {
       cursor = dirname(cursor);
       continue;
     }
     cursor = join(cursor, part);
+    if (i < effective.length - 1) {
+      ancestors.add(
+        process.platform === 'win32' ? cursor.toLowerCase() : cursor,
+      );
+    }
     if (!seen.has(cursor)) {
       seen.add(cursor);
       chain.push(cursor);
     }
   }
-  return chain;
+  return { chain, ancestors };
 }
 
 /** 校验持久化状态路径及原始未折叠祖先链无符号链接 */
@@ -109,7 +119,11 @@ export function assertNoSymlinkPath(
   locale?: FanLocale,
 ): void {
   const absLeaf = resolve(statePath);
-  for (const segment of collectRawStateChain(statePath)) {
+  const { chain, ancestors } = collectRawStateChain(statePath);
+  for (const segment of chain) {
+    const traversedAsDir = ancestors.has(
+      process.platform === 'win32' ? segment.toLowerCase() : segment,
+    );
     if (
       segment !== absLeaf &&
       process.platform === 'darwin' &&
@@ -149,7 +163,7 @@ export function assertNoSymlinkPath(
         },
       );
     }
-    if (segment !== absLeaf && !st.isDirectory()) {
+    if ((segment !== absLeaf || traversedAsDir) && !st.isDirectory()) {
       throw new FanError(
         'STATE_CORRUPT',
         loc(

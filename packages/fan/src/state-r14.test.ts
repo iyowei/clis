@@ -65,12 +65,17 @@ describe('R14-B06 / NB-4a: sudo 折叠路径传递与非目录祖先结构化报
 
       const regFile = join(wDir, 'not-a-dir');
       writeFileSync(regFile, 'x', 'utf8');
-      try {
-        readPersistedState(join(regFile, 'state.json'), 'en');
-        throw new Error('Expected STATE_CORRUPT');
-      } catch (err) {
-        expect(isFanError(err)).toBe(true);
-        if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
+      for (const badPath of [
+        join(regFile, 'state.json'),
+        `${regFile}/../not-a-dir`,
+      ]) {
+        try {
+          readPersistedState(badPath, 'en');
+          throw new Error('Expected STATE_CORRUPT');
+        } catch (err) {
+          expect(isFanError(err)).toBe(true);
+          if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
+        }
       }
     } finally {
       rmSync(base, { recursive: true, force: true });
