@@ -259,7 +259,13 @@ describe('R22 供应链、Homebrew、预加载与环境隔离纵深回归', () =
     expect(psSrc).toContain('set "CLIS_PROBE_BIN=%CLIS_SYS_BUN%"');
     expect(psSrc).toContain('set "CLIS_PROBE_BIN=%CLIS_SYS_NODE%"');
     expect(psSrc).toContain('set "CLIS_PROBE_BIN=%CLIS_PRIVATE_BUN%"');
-    expect(psSrc).toContain('if not "%ERRORLEVEL%"=="0" set "CLIS_PROBE_RC=1"');
+    expect(psSrc).toContain('set "CLIS_PROBE_RC=%ERRORLEVEL%"');
+    expect(psSrc).toContain(
+      'if not "%CLIS_PROBE_RC%"=="0" set "CLIS_PROBE_RC=1"',
+    );
+    expect(psSrc).not.toContain(
+      'set "CLIS_PROBE_RC=0"\nif not "%ERRORLEVEL%"=="0"',
+    );
     expect(psSrc).toContain("[NullString]::Value, 'Process'");
     expect(psSrc).not.toContain("SetEnvironmentVariable($k, $null, 'Process')");
     expect(psSrc).not.toContain(

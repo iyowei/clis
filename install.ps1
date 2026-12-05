@@ -1141,6 +1141,7 @@ $cpRestoreExit
   $cmdBody = @"
 @echo off
 setlocal EnableExtensions
+set "ERRORLEVEL="
 $cpPrologue
 set "CLIS_APP_DIR=$appDirExpr"
 set "CLIS_ENTRY=%CLIS_APP_DIR%\bin\$EntryFile"
@@ -1211,19 +1212,21 @@ $failOneLabel
 
 :probe_bun
 setlocal
+set "ERRORLEVEL="
 set "BUN_OPTIONS="
 set "BUN_INSPECT_PRELOAD="
 "%CLIS_PROBE_BIN%" --version >nul 2>nul
-set "CLIS_PROBE_RC=0"
-if not "%ERRORLEVEL%"=="0" set "CLIS_PROBE_RC=1"
+set "CLIS_PROBE_RC=%ERRORLEVEL%"
+if not "%CLIS_PROBE_RC%"=="0" set "CLIS_PROBE_RC=1"
 endlocal & exit /b %CLIS_PROBE_RC%
 
 :probe_node
 setlocal
+set "ERRORLEVEL="
 set "NODE_OPTIONS="
 "%CLIS_PROBE_BIN%" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >nul 2>nul
-set "CLIS_PROBE_RC=0"
-if not "%ERRORLEVEL%"=="0" set "CLIS_PROBE_RC=1"
+set "CLIS_PROBE_RC=%ERRORLEVEL%"
+if not "%CLIS_PROBE_RC%"=="0" set "CLIS_PROBE_RC=1"
 endlocal & exit /b %CLIS_PROBE_RC%
 "@
   $crlf = ($cmdBody -replace "`r?`n", "`r`n")
