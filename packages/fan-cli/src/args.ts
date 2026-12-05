@@ -3,7 +3,12 @@
  * 支持 `status` / `set <speed>` / `max` / `min` / `auto` / `apply` / `persist [status|install|uninstall]` /
  * `lang [system|en|zh]` / `update` 子命令, 以及 `--fan` / `--once` / `--json` / `-w` / `--lang` / `-V` / `-h`。
  */
-import { type LangPreference, type Locale, t } from '@iyowei/cli-i18n';
+import {
+  type LangPreference,
+  type Locale,
+  stripLangArgs,
+  t,
+} from '@iyowei/cli-i18n';
 
 import {
   type FanSubcommand,
@@ -87,8 +92,7 @@ function parseEarlyPassthrough(
       i += 1;
       continue;
     }
-    const langErrLoc: Locale = lang === 'en' || lang === 'zh' ? lang : locale;
-    const langTok = consumeLangOption(argv, i, langErrLoc);
+    const langTok = consumeLangOption(argv, i, locale);
     if (langTok.matched) {
       if (!langTok.ok) return { ok: false, message: langTok.message };
       if ('missing' in langTok) return null;
@@ -228,11 +232,19 @@ function consumePositionalToken(
   return unexpectedTokenMessage(token, state.command, locale, afterDashDash);
 }
 
+const FAN_PRE_VALUE_FLAGS = new Set(['--fan', '--pm', '--registry', '--lang']);
+
 /** 解析命令行参数为强类型 `CliOptions` */
 export function parseArgs(
   argv: readonly string[],
-  locale: Locale = 'zh',
+  rawLocale: Locale = 'zh',
 ): ParseResult {
+  const preLang = stripLangArgs(argv, {
+    fallbackLocale: rawLocale,
+    valueFlags: FAN_PRE_VALUE_FLAGS,
+  }).lang;
+  const locale: Locale =
+    preLang === 'en' || preLang === 'zh' ? preLang : rawLocale;
   const early = parseEarlyPassthrough(argv, locale);
   if (early !== null) return early;
 
@@ -267,15 +279,14 @@ export function parseArgs(
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--lang' || arg.startsWith('--lang=')) {
-      const langErrLoc: Locale = lang === 'en' || lang === 'zh' ? lang : locale;
-      const langTok = consumeLangOption(argv, i, langErrLoc);
+      const langTok = consumeLangOption(argv, i, locale);
       if (langTok.matched) {
         if (!langTok.ok) return { ok: false, message: langTok.message };
         if ('missing' in langTok) {
           return {
             ok: false,
             message: t(
-              langErrLoc,
+              locale,
               '参数 --lang 缺少取值 (可选值: system | en | zh)',
               'Option --lang requires a value (expected: system | en | zh)',
             ),

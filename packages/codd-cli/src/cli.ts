@@ -59,6 +59,12 @@ const capturePlainUsage = (locale: 'zh' | 'en'): string => {
 const CODD_DOCS_URL =
   'https://github.com/iyowei/clis/tree/main/packages/codd-cli';
 
+const sanitizeJsonErrorMessage = (raw: string): string =>
+  stripAnsi(raw)
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 const emitCoddError = (
   message: string,
   wantJson: boolean,
@@ -66,7 +72,7 @@ const emitCoddError = (
 ): void => {
   if (wantJson) {
     stderr.write(
-      `${JSON.stringify({ ok: false, error: { code, message } })}\n`,
+      `${JSON.stringify({ ok: false, error: { code, message: sanitizeJsonErrorMessage(message) } })}\n`,
     );
     return;
   }

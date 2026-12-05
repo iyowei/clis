@@ -257,7 +257,9 @@ export async function runWakeCli(
   rawArgv: readonly string[],
   hooks: WakeCliRuntimeHooks = {},
 ): Promise<number> {
-  const hasCustomIo = hooks.out !== undefined || hooks.err !== undefined;
+  const hasCustomOut = hooks.out !== undefined;
+  const hasCustomErr = hooks.err !== undefined;
+  const hasCustomIo = hasCustomOut || hasCustomErr;
   const out =
     hooks.out ?? ((line: string) => process.stdout.write(`${line}\n`));
   const err =
@@ -331,7 +333,8 @@ export async function runWakeCli(
       supportsJson: true,
       json: opts.json,
       color: colors,
-      ...(hasCustomIo ? { out, err } : {}),
+      ...(hasCustomOut ? { out } : {}),
+      ...(hasCustomErr ? { err } : {}),
     });
   }
 

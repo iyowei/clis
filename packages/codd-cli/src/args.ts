@@ -5,6 +5,7 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
+  stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
@@ -138,6 +139,32 @@ const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
   }
 };
 
+const parseRequiredLang = (
+  raw: string | undefined,
+  locale: Locale,
+): LangPreference => {
+  if (raw === undefined || raw.trim() === '' || raw.startsWith('-')) {
+    throw new CliArgError(
+      t(
+        locale,
+        '参数 --lang 缺少取值 (可选值: system | en | zh)',
+        'Option --lang requires a value (expected: system | en | zh)',
+      ),
+    );
+  }
+  const parsed = parseLangPreference(raw);
+  if (parsed === null) {
+    throw new CliArgError(
+      t(
+        locale,
+        `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
+        `Invalid --lang value "${raw}" (expected: system | en | zh)`,
+      ),
+    );
+  }
+  return parsed;
+};
+
 const extractLeadingLang = (
   argv: string[],
   locale: Locale,
@@ -145,8 +172,6 @@ const extractLeadingLang = (
   let i = 0;
   let lang: LangPreference | undefined;
   let json = false;
-  const errLocale = (): Locale =>
-    lang === 'en' || lang === 'zh' ? lang : locale;
   while (i < argv.length) {
     const arg = argv[i]!;
     if (arg === '--json') {
@@ -155,45 +180,12 @@ const extractLeadingLang = (
       continue;
     }
     if (arg === '--lang') {
-      const next = argv[i + 1];
-      const loc = errLocale();
-      if (next === undefined || next.trim() === '' || next.startsWith('-')) {
-        throw new CliArgError(
-          t(
-            loc,
-            '参数 --lang 缺少取值 (可选值: system | en | zh)',
-            'Option --lang requires a value (expected: system | en | zh)',
-          ),
-        );
-      }
-      const parsed = parseLangPreference(next);
-      if (parsed === null) {
-        throw new CliArgError(
-          t(
-            loc,
-            `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
-            `Invalid --lang value "${next}" (expected: system | en | zh)`,
-          ),
-        );
-      }
-      lang = parsed;
+      lang = parseRequiredLang(argv[i + 1], locale);
       i += 2;
       continue;
     }
     if (arg.startsWith('--lang=')) {
-      const loc = errLocale();
-      const raw = takeInlineValue(arg, '--lang=', loc);
-      const parsed = parseLangPreference(raw);
-      if (parsed === null) {
-        throw new CliArgError(
-          t(
-            loc,
-            `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
-            `Invalid --lang value "${raw}" (expected: system | en | zh)`,
-          ),
-        );
-      }
-      lang = parsed;
+      lang = parseRequiredLang(takeInlineValue(arg, '--lang=', locale), locale);
       i += 1;
       continue;
     }
@@ -280,10 +272,25 @@ const tryApplyLeadingSubcommand = (
   return true;
 };
 
+const CODD_PRE_VALUE_FLAGS = new Set([
+  '-c',
+  '--config',
+  '-o',
+  '--out',
+  ...UPDATE_VALUE_FLAGS,
+  ...UNINSTALL_VALUE_FLAGS,
+]);
+
 export const parseCliArgs = (
   argv: string[],
-  locale: Locale = 'zh',
+  rawLocale: Locale = 'zh',
 ): CliFlags => {
+  const preLang = stripLangArgs(argv, {
+    fallbackLocale: rawLocale,
+    valueFlags: CODD_PRE_VALUE_FLAGS,
+  }).lang;
+  const locale: Locale =
+    preLang === 'en' || preLang === 'zh' ? preLang : rawLocale;
   const flags: CliFlags = {
     rotate: 'none',
     newFingerprint: false,
@@ -380,45 +387,13 @@ export const parseCliArgs = (
     } else if (arg === '--rotate') {
       if (flags.rotate !== 'all') flags.rotate = 'apps';
     } else if (arg === '--lang') {
-      const next = argv[i + 1];
-      const langLoc: Locale =
-        flags.lang === 'en' || flags.lang === 'zh' ? flags.lang : locale;
-      if (next === undefined || next.trim() === '' || next.startsWith('-')) {
-        throw new CliArgError(
-          t(
-            langLoc,
-            '参数 --lang 缺少取值 (可选值: system | en | zh)',
-            'Option --lang requires a value (expected: system | en | zh)',
-          ),
-        );
-      }
-      const parsed = parseLangPreference(next);
-      if (parsed === null) {
-        throw new CliArgError(
-          t(
-            langLoc,
-            `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
-            `Invalid --lang value "${next}" (expected: system | en | zh)`,
-          ),
-        );
-      }
-      flags.lang = parsed;
+      flags.lang = parseRequiredLang(argv[i + 1], locale);
       i += 1;
     } else if (arg.startsWith('--lang=')) {
-      const langLoc: Locale =
-        flags.lang === 'en' || flags.lang === 'zh' ? flags.lang : locale;
-      const raw = takeInlineValue(arg, '--lang=', langLoc);
-      const parsed = parseLangPreference(raw);
-      if (parsed === null) {
-        throw new CliArgError(
-          t(
-            langLoc,
-            `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
-            `Invalid --lang value "${raw}" (expected: system | en | zh)`,
-          ),
-        );
-      }
-      flags.lang = parsed;
+      flags.lang = parseRequiredLang(
+        takeInlineValue(arg, '--lang=', locale),
+        locale,
+      );
     } else if (arg === '-c' || arg === '--config') {
       assignManifestPath(
         flags,

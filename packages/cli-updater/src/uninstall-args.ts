@@ -15,6 +15,7 @@ import {
   displayWidth,
   formatExitAndDocsSection,
   parseLangPreference,
+  stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 
@@ -162,16 +163,17 @@ export function parseUninstallArgs(
     config.binName !== undefined && config.binName.trim() !== ''
       ? `${sanitizeText(config.binName)} uninstall --help`
       : 'uninstall --help';
-  const effLocale = (): Locale =>
-    options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
-  const usageError = (message: string): ParseUninstallOutcome => {
-    const loc = effLocale();
-    return {
-      ok: false,
-      json: wantJson,
-      message: `${message} ${t(loc, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
-    };
-  };
+  const preLang = stripLangArgs(argv, {
+    fallbackLocale: locale,
+    valueFlags: new Set(UNINSTALL_VALUE_FLAGS),
+  }).lang;
+  const activeLocale: Locale =
+    preLang === 'en' || preLang === 'zh' ? preLang : locale;
+  const usageError = (message: string): ParseUninstallOutcome => ({
+    ok: false,
+    json: wantJson,
+    message: `${message} ${t(activeLocale, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
+  });
 
   let afterDashDash = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -182,7 +184,7 @@ export function parseUninstallArgs(
     }
     if (afterDashDash || !arg.startsWith('-')) {
       return usageError(
-        t(locale, `多余的参数: ${arg}`, `Unexpected argument: ${arg}`),
+        t(activeLocale, `多余的参数: ${arg}`, `Unexpected argument: ${arg}`),
       );
     }
     if (arg === '--help' || arg === '-h') {
@@ -222,13 +224,13 @@ export function parseUninstallArgs(
       if (val === null || val === '') {
         return usageError(
           t(
-            locale,
+            activeLocale,
             `参数 --pm 缺少取值 (可选值: ${pmList})`,
             `Option --pm requires a value (expected: ${pmList})`,
           ),
         );
       }
-      const err = applyPm(options, val, locale);
+      const err = applyPm(options, val, activeLocale);
       if (err !== null) return usageError(err);
       if (arg === '--pm') i += 1;
       continue;
@@ -241,20 +243,20 @@ export function parseUninstallArgs(
       if (val === null || val === '') {
         return usageError(
           t(
-            effLocale(),
+            activeLocale,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
         );
       }
-      const err = applyLang(options, val, effLocale());
+      const err = applyLang(options, val, activeLocale);
       if (err !== null) return usageError(err);
       if (arg === '--lang') i += 1;
       continue;
     }
     return usageError(
       t(
-        effLocale(),
+        activeLocale,
         `子命令 uninstall 不支持参数: ${arg}`,
         `Unknown option for 'uninstall': ${arg}`,
       ),

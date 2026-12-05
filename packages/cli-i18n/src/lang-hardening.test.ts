@@ -269,12 +269,12 @@ describe('cli-i18n 第 3 轮安全与契约加固回归', () => {
       }).locale,
     ).toBe('zh');
 
-    // 带值旗标缺值后接 --lang en 正确提取语言并保留 --lang 占位
+    // 带值旗标缺值后接 --lang en 正确提取语言并保留非值旗标占位 --lang=en (不吞后续 --)
     const s = stripLangArgs(['-c', '--lang', 'en', '--json'], {
       valueFlags: new Set(['-c']),
     });
     expect(s.lang).toBe('en');
-    expect(s.argv).toEqual(['-c', '--lang', '--json']);
+    expect(s.argv).toEqual(['-c', '--lang=en', '--json']);
 
     // 长 binName (>= 12 字符) 的 lang --help 保持每行 <= 80 列
     const longHelp = formatLangHelp({

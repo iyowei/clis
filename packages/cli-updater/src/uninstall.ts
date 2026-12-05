@@ -154,7 +154,7 @@ export interface SelfUninstallRunOptions {
 function formatUninstallErrorJson(code: string, message: string): string {
   return JSON.stringify({
     ok: false,
-    error: { code, message: stripAnsi(message).trim() },
+    error: { code, message: sanitize(stripAnsi(message)).trim() },
   });
 }
 

@@ -194,8 +194,12 @@ export function runLangCommand(options: LangCommandOptions): number {
   const args = [...preDash, ...postDash];
 
   const emitErr = (code: string, message: string): void => {
+    const safe = sanitizeInline(message);
     if (wantJson) {
-      const payload = JSON.stringify({ ok: false, error: { code, message } });
+      const payload = JSON.stringify({
+        ok: false,
+        error: { code, message: safe },
+      });
       if (options.err !== undefined) {
         options.err(payload);
       } else {
@@ -203,7 +207,7 @@ export function runLangCommand(options: LangCommandOptions): number {
       }
       return;
     }
-    err(sanitizeInline(message));
+    err(safe);
   };
 
   const badOpt = preDash.find(

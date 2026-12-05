@@ -5,6 +5,7 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
+  stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 
@@ -247,6 +248,53 @@ export type PeelPassthroughOutcome =
     }
   | { ok: false; message: string };
 
+function consumeValueSlotInPeel(
+  rest: readonly string[],
+  j: number,
+  effectiveLocale: Locale,
+  forwarded: string[],
+): {
+  consumed: boolean;
+  nextIndex: number;
+  json?: boolean;
+  lang?: LangPreference;
+} {
+  const tok = rest[j]!;
+  if (tok === '--json') {
+    forwarded.push(tok);
+    return { consumed: true, nextIndex: j + 1, json: true };
+  }
+  if (tok === '--lang' || tok.startsWith('--lang=')) {
+    const langTok = consumeLangOption(rest, j, effectiveLocale);
+    if (langTok.matched && langTok.ok && !('missing' in langTok)) {
+      // 以 `--lang=<val>` 占位: 令前序值旗标报错缺值且绝不吞掉紧随的真实 `--`
+      forwarded.push(`--lang=${langTok.value}`);
+      return {
+        consumed: true,
+        nextIndex: langTok.nextIndex,
+        lang: langTok.value,
+      };
+    }
+    if (tok === '--lang') {
+      const nextAfter = rest[j + 1];
+      if (
+        nextAfter !== undefined &&
+        (nextAfter === '--' || !nextAfter.startsWith('-'))
+      ) {
+        forwarded.push(tok, nextAfter);
+        return { consumed: true, nextIndex: j + 2 };
+      }
+    }
+    forwarded.push(tok);
+    return { consumed: true, nextIndex: j + 1 };
+  }
+  if (tok === '--' || !tok.startsWith('-')) {
+    forwarded.push(tok);
+    return { consumed: true, nextIndex: j + 1 };
+  }
+  return { consumed: false, nextIndex: j };
+}
+
 /** 有状态剥离透传子命令 (`lang`/`update`/`uninstall`) 的 `--json`/`--lang`/`-V` 旗标 */
 export function peelPassthroughRest(input: {
   rest: readonly string[];
@@ -257,12 +305,20 @@ export function peelPassthroughRest(input: {
   locale: Locale;
 }): PeelPassthroughOutcome {
   const { rest, passthroughValueFlags, afterRootDash, locale } = input;
+  const preLang = afterRootDash
+    ? input.initialLang
+    : (stripLangArgs(rest, {
+        fallbackLocale: locale,
+        valueFlags: passthroughValueFlags,
+      }).lang ?? input.initialLang);
+  const effectiveLocale: Locale =
+    preLang === 'en' || preLang === 'zh' ? preLang : locale;
+
   const forwarded: string[] = [];
   let json = input.initialJson;
   let lang = input.initialLang;
   let afterDashDash = afterRootDash;
   let expectValue = false;
-  let subVersionTok: string | null = null;
   let j = 0;
 
   while (j < rest.length) {
@@ -272,28 +328,13 @@ export function peelPassthroughRest(input: {
       j += 1;
       continue;
     }
-    const langErrLoc: Locale = lang === 'en' || lang === 'zh' ? lang : locale;
     if (expectValue) {
       expectValue = false;
-      if (tok === '--json') {
-        json = true;
-        forwarded.push(tok);
-        j += 1;
-        continue;
-      }
-      if (tok === '--lang' || tok.startsWith('--lang=')) {
-        const langTok = consumeLangOption(rest, j, langErrLoc);
-        if (langTok.matched && langTok.ok && !('missing' in langTok)) {
-          lang = langTok.value;
-          // 保留 '--lang' 占位防后续参数前移冒充前序值旗标取值
-          forwarded.push(tok);
-          j = langTok.nextIndex;
-          continue;
-        }
-      }
-      if (tok === '--' || !tok.startsWith('-')) {
-        forwarded.push(tok);
-        j += 1;
+      const slot = consumeValueSlotInPeel(rest, j, effectiveLocale, forwarded);
+      if (slot.consumed) {
+        if (slot.json === true) json = true;
+        if (slot.lang !== undefined) lang = slot.lang;
+        j = slot.nextIndex;
         continue;
       }
     }
@@ -303,13 +344,8 @@ export function peelPassthroughRest(input: {
       j += 1;
       continue;
     }
-    if (tok === '-V' || tok === '--version') {
-      subVersionTok = tok;
-      j += 1;
-      continue;
-    }
     if (tok === '--lang' || tok.startsWith('--lang=')) {
-      const langTok = consumeLangOption(rest, j, langErrLoc);
+      const langTok = consumeLangOption(rest, j, effectiveLocale);
       if (langTok.matched) {
         if (!langTok.ok) return { ok: false, message: langTok.message };
         if ('missing' in langTok) {
@@ -331,6 +367,16 @@ export function peelPassthroughRest(input: {
     if (passthroughValueFlags?.has(tok) === true) expectValue = true;
     forwarded.push(tok);
     j += 1;
+  }
+
+  let subVersionTok: string | null = null;
+  if (
+    !afterRootDash &&
+    forwarded.length > 0 &&
+    forwarded.every((tok) => tok === '-V' || tok === '--version')
+  ) {
+    subVersionTok = forwarded[forwarded.length - 1]!;
+    forwarded.length = 0;
   }
 
   return {

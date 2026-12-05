@@ -140,7 +140,8 @@ function subcommandValueFlags(argv: readonly string[]): ReadonlySet<string> {
       continue;
     }
     if (tok === '--lang') {
-      i += 2;
+      const next = argv[i + 1];
+      i += next !== undefined && !next.startsWith('-') ? 2 : 1;
       continue;
     }
     if (tok.startsWith('--lang=')) {
@@ -153,7 +154,7 @@ function subcommandValueFlags(argv: readonly string[]): ReadonlySet<string> {
   if (head === 'update') return new Set([...UPDATE_VALUE_FLAGS, '--lang']);
   if (head === 'uninstall') return new Set([...UNINSTALL_VALUE_FLAGS, '--lang']);
   if (head === 'lang') return new Set(['--lang']);
-  return new Set<string>();
+  return new Set(['--lang']);
 }
 
 export async function runCli(argv: readonly string[]): Promise<number> {

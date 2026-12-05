@@ -7,6 +7,7 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
+  stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
@@ -249,6 +250,13 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
   const early = parseLeadingControlSubcommand(argv);
   if (early !== null) return early;
 
+  const preLang = stripLangArgs(argv, {
+    fallbackLocale: locale,
+    valueFlags: VALUE_FLAGS,
+  }).lang;
+  const activeLocale: Locale =
+    preLang === 'en' || preLang === 'zh' ? preLang : locale;
+
   const options: CliOptions = {
     command: 'sweep',
     yes: false,
@@ -300,46 +308,47 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
       continue;
     }
     if (VALUE_FLAGS.has(arg)) {
-      const effLoc: Locale =
-        options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
       const value = argv[index + 1];
       if (value === undefined || value === '' || value.startsWith('-')) {
         return {
           ok: false,
           message: t(
-            effLoc,
+            activeLocale,
             `参数 ${arg} 缺少取值`,
             `Option ${arg} requires a value`,
           ),
         };
       }
-      const err = applyValueFlag(options, arg as ValueFlag, value, effLoc);
+      const err = applyValueFlag(
+        options,
+        arg as ValueFlag,
+        value,
+        activeLocale,
+      );
       if (err !== null) return { ok: false, message: err };
       index += 1;
       continue;
     }
     const eq = splitEqualsFlag(arg);
     if (eq !== null) {
-      const effLoc: Locale =
-        options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
       if (eq.value === '') {
         return {
           ok: false,
           message: t(
-            effLoc,
+            activeLocale,
             `参数 ${eq.flag} 缺少取值`,
             `Option ${eq.flag} requires a value`,
           ),
         };
       }
-      const err = applyValueFlag(options, eq.flag, eq.value, effLoc);
+      const err = applyValueFlag(options, eq.flag, eq.value, activeLocale);
       if (err !== null) return { ok: false, message: err };
       continue;
     }
     if (arg.startsWith('-')) {
       return {
         ok: false,
-        message: t(locale, `未知参数: ${arg}`, `Unknown option: ${arg}`),
+        message: t(activeLocale, `未知参数: ${arg}`, `Unknown option: ${arg}`),
       };
     }
     positionals.push(arg);
@@ -349,7 +358,7 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
     return {
       ok: false,
       message: t(
-        locale,
+        activeLocale,
         `多余的位置参数: ${escapedPositionals[0]!}`,
         `Unexpected positional argument: ${escapedPositionals[0]!}`,
       ),
@@ -361,7 +370,7 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
     return {
       ok: false,
       message: t(
-        locale,
+        activeLocale,
         '子命令 update 必须位于参数首位 (用法: sweep update [选项])',
         "Subcommand 'update' must come first (usage: sweep update [options])",
       ),
@@ -371,7 +380,7 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
     return {
       ok: false,
       message: t(
-        locale,
+        activeLocale,
         '子命令 uninstall 必须位于参数首位 (用法: sweep uninstall [选项])',
         "Subcommand 'uninstall' must come first (usage: sweep uninstall [options])",
       ),
@@ -381,7 +390,7 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
     return {
       ok: false,
       message: t(
-        locale,
+        activeLocale,
         '子命令 lang 必须位于参数首位 (用法: sweep lang [system|en|zh])',
         "Subcommand 'lang' must come first (usage: sweep lang [system|en|zh])",
       ),
@@ -394,7 +403,7 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
     return {
       ok: false,
       message: t(
-        locale,
+        activeLocale,
         `未知参数: ${positionals.join(' ')}`,
         `Unknown argument: ${positionals.join(' ')}`,
       ),
@@ -403,7 +412,7 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
   if (only !== undefined) {
     options.command = only as CliCommand;
   }
-  const flagError = validateSubcommandFlags(options, locale);
+  const flagError = validateSubcommandFlags(options, activeLocale);
   if (flagError !== null) return { ok: false, message: flagError };
   return { ok: true, options };
 }

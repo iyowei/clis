@@ -14,6 +14,7 @@ import {
   displayWidth,
   formatExitAndDocsSection,
   parseLangPreference,
+  stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 
@@ -153,16 +154,17 @@ export function parseUpdateArgs(
       expectValue = true;
     }
   }
-  const effLocale = (): Locale =>
-    options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
-  const usageError = (message: string): ParseUpdateOutcome => {
-    const loc = effLocale();
-    return {
-      ok: false,
-      message: `${message} ${t(loc, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
-      ...(jsonRequested ? { json: true } : {}),
-    };
-  };
+  const preLang = stripLangArgs(argv, {
+    fallbackLocale: locale,
+    valueFlags: new Set(UPDATE_VALUE_FLAGS),
+  }).lang;
+  const activeLocale: Locale =
+    preLang === 'en' || preLang === 'zh' ? preLang : locale;
+  const usageError = (message: string): ParseUpdateOutcome => ({
+    ok: false,
+    message: `${message} ${t(activeLocale, `(用 ${helpCmd} 查看用法)`, `(run '${helpCmd}' for usage)`)}`,
+    ...(jsonRequested ? { json: true } : {}),
+  });
 
   let afterDashDash = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -173,7 +175,7 @@ export function parseUpdateArgs(
     }
     if (afterDashDash || !arg.startsWith('-')) {
       return usageError(
-        t(locale, `多余的参数: ${arg}`, `Unexpected argument: ${arg}`),
+        t(activeLocale, `多余的参数: ${arg}`, `Unexpected argument: ${arg}`),
       );
     }
     if (arg === '--help' || arg === '-h') {
@@ -201,13 +203,13 @@ export function parseUpdateArgs(
       if (val === null) {
         return usageError(
           t(
-            locale,
+            activeLocale,
             `参数 --pm 缺少取值 (可选值: ${pmList})`,
             `Option --pm requires a value (expected: ${pmList})`,
           ),
         );
       }
-      const err = applyPm(options, val, locale);
+      const err = applyPm(options, val, activeLocale);
       if (err !== null) return usageError(err);
       i += 1;
       continue;
@@ -217,13 +219,13 @@ export function parseUpdateArgs(
       if (val === '') {
         return usageError(
           t(
-            locale,
+            activeLocale,
             `参数 --pm 缺少取值 (可选值: ${pmList})`,
             `Option --pm requires a value (expected: ${pmList})`,
           ),
         );
       }
-      const err = applyPm(options, val, locale);
+      const err = applyPm(options, val, activeLocale);
       if (err !== null) return usageError(err);
       continue;
     }
@@ -232,13 +234,13 @@ export function parseUpdateArgs(
       if (val === null) {
         return usageError(
           t(
-            locale,
+            activeLocale,
             '参数 --registry 缺少取值',
             'Option --registry requires a URL value',
           ),
         );
       }
-      const err = applyRegistry(options, val, locale);
+      const err = applyRegistry(options, val, activeLocale);
       if (err !== null) return usageError(err);
       i += 1;
       continue;
@@ -248,13 +250,13 @@ export function parseUpdateArgs(
       if (val === '') {
         return usageError(
           t(
-            locale,
+            activeLocale,
             '参数 --registry 缺少取值',
             'Option --registry requires a URL value',
           ),
         );
       }
-      const err = applyRegistry(options, val, locale);
+      const err = applyRegistry(options, val, activeLocale);
       if (err !== null) return usageError(err);
       continue;
     }
@@ -263,13 +265,13 @@ export function parseUpdateArgs(
       if (val === null) {
         return usageError(
           t(
-            effLocale(),
+            activeLocale,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
         );
       }
-      const err = applyLang(options, val, effLocale());
+      const err = applyLang(options, val, activeLocale);
       if (err !== null) return usageError(err);
       i += 1;
       continue;
@@ -279,19 +281,19 @@ export function parseUpdateArgs(
       if (val === '') {
         return usageError(
           t(
-            effLocale(),
+            activeLocale,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
         );
       }
-      const err = applyLang(options, val, effLocale());
+      const err = applyLang(options, val, activeLocale);
       if (err !== null) return usageError(err);
       continue;
     }
     return usageError(
       t(
-        effLocale(),
+        activeLocale,
         `子命令 update 不支持参数: ${arg}`,
         `Unknown option for 'update': ${arg}`,
       ),

@@ -322,13 +322,20 @@ const alertStyle = (
   return (s: string) => fg(currentTheme().labelPrimary, s, false, colorEnabled);
 };
 
+const sanitizeAlertMultiline = (raw: string): string =>
+  raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => stripAnsi(line).replace(/\p{Cc}/gu, ' '))
+    .join('\n');
+
 export const printAlert = (
   kind: 'ok' | 'warn' | 'err',
   msg: string,
   stream?: 'stdout' | 'stderr',
 ): void => {
   const w = Math.max(12, getBoxWidth() - 6);
-  const wrapped = wrapMultiline(msg, w);
+  const wrapped = wrapMultiline(sanitizeAlertMultiline(msg), w);
   const useStderr = stream !== undefined ? stream === 'stderr' : kind === 'err';
   const target = useStderr ? stderr : stdout;
   const colorEnabled = useStderr ? hasStderrColor() : hasColor();

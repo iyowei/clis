@@ -373,7 +373,7 @@ export async function runSelfUpdate(
       rawIo.err(
         JSON.stringify({
           ok: false,
-          error: { code: 'INVALID_ARGUMENT', message: msg },
+          error: { code: 'INVALID_ARGUMENT', message: sanitize(msg) },
         }),
       );
       return 1;
