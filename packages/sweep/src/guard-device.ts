@@ -19,7 +19,8 @@ import type {
 } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 
-const WIN32_ABS_HOME_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const WIN32_ABS_HOME_RE =
+  /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
 /** 跨平台原子重命名 (Windows 下对杀软/索引瞬时句柄锁 EPERM/EACCES/EBUSY 退避重试) */

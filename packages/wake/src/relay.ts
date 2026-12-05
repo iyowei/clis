@@ -29,7 +29,8 @@ import type {
 
 export { buildRemoteWakeArgs, parseRelayWakeOutput };
 
-const WIN32_ABS_DIR_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const WIN32_ABS_DIR_RE =
+  /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 
 function isExecutableFile(

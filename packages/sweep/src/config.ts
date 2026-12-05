@@ -123,7 +123,8 @@ export interface ResolvedConfigPath {
   source: ConfigSource;
 }
 
-const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const WIN32_ABS_PATH_RE =
+  /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
 
 function isAbsoluteAnyPlatform(p: string): boolean {
   return p.startsWith('/') || WIN32_ABS_PATH_RE.test(p);

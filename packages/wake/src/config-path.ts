@@ -9,7 +9,8 @@ import { WakeError } from './errors.ts';
 import { type WakeLocale, loc } from './locale.ts';
 import type { WakePathContext } from './types.ts';
 
-const WIN32_ABS_PATH_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const WIN32_ABS_PATH_RE =
+  /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
 const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
