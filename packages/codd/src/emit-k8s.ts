@@ -257,8 +257,10 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
   );
 
   writeLf(join(writeDir, 'values.generated.yaml'), valuesRendered);
-  writeSecretFile(join(writeDir, 'create-secret.sh'), secretRendered, 0o700);
-  writeSecretFile(join(writeDir, 'deploy.sh'), deployRendered, 0o700);
+  const writeExec = (name: string, body: string): void =>
+    writeSecretFile(join(writeDir, name), body, 0o700, ctx.locale);
+  writeExec('create-secret.sh', secretRendered);
+  writeExec('deploy.sh', deployRendered);
 
   if (replicaCount === 1) {
     ctx.credLines.push(

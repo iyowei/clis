@@ -136,4 +136,53 @@ describe('codd 状态目录软链守卫加固', () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+  test('R15 NB-2 / NB-5: workDir 含 sym/.. 拒写盘, 且 k8s-single --lang en values.generated.yaml 零 CJK', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'codd-r15-')));
+    try {
+      if (process.platform !== 'win32') {
+        const outside = join(base, 'outside');
+        mkdirSync(outside, { recursive: true });
+        const sym = join(base, 'sym');
+        symlinkSync(outside, sym);
+        expect(() =>
+          generateBundle({
+            workDir: `${sym}/..`,
+            manifest: {
+              mode: 'single',
+              name: 'sym-work',
+              nodes: [
+                {
+                  host: '127.0.0.1',
+                  os: 'linux',
+                  backupDir: '/tmp/bak',
+                },
+              ],
+              apps: [{ db: 'appdb', user: 'appuser' }],
+            },
+            locale: 'en',
+          }),
+        ).toThrow(/symlink/i);
+      }
+
+      const k8sWork = join(base, 'k8s-en');
+      mkdirSync(k8sWork, { recursive: true });
+      const res = generateBundle({
+        workDir: k8sWork,
+        locale: 'en',
+        manifest: {
+          mode: 'k8s-single',
+          name: 'k8s-en-demo',
+          apps: [{ db: 'appdb', user: 'appuser' }],
+        },
+      });
+      const valuesYaml = readFileSync(
+        join(res.bundleDirs[0]!, 'values.generated.yaml'),
+        'utf8',
+      );
+      expect(valuesYaml).not.toMatch(/[\u4E00-\u9FFF]/);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });

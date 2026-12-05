@@ -283,7 +283,7 @@ apply_linux_core() {
   fi
   sysctl -p /etc/sysctl.d/99-codd-mongodb.conf >/dev/null
 
-  if [ -d /etc/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  if [ -d /run/systemd/system ] && [ -d /etc/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     cat <<'EOF' > /etc/systemd/system/codd-mongodb-thp.service
 [Unit]
 Description=Configure Transparent Huge Pages for MongoDB 9.0 per-CPU TCMalloc
@@ -298,7 +298,7 @@ ExecStart=/bin/sh -c '[ -f /sys/kernel/mm/transparent_hugepage/enabled ] && echo
 [Install]
 WantedBy=basic.target
 EOF
-    systemctl daemon-reload
+    systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl enable codd-mongodb-thp.service >/dev/null 2>&1 || true
   fi
 }

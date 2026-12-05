@@ -1,7 +1,7 @@
-# 由 Codd 生成器 ({{DEPLOY_ID}}) 基于硬件与负载公式渲染
-# 硬件与负载基线: {{HARDWARE_SUMMARY}}
-# 公式计算结果:   {{FORMULA_SUMMARY}}
-# 所有口令 (含附加业务库 extra-apps) 均存入 Kubernetes Secret, 本文件不含任何密码明文。
+# {{#zh}}由 Codd 生成器 ({{DEPLOY_ID}}) 基于硬件与负载公式渲染{{/zh}}{{#en}}Rendered by Codd generator ({{DEPLOY_ID}}) from hardware and workload formulas{{/en}}
+# {{#zh}}硬件与负载基线: {{HARDWARE_SUMMARY}}{{/zh}}{{#en}}Hardware & workload baseline: {{HARDWARE_SUMMARY}}{{/en}}
+# {{#zh}}公式计算结果:   {{FORMULA_SUMMARY}}{{/zh}}{{#en}}Computed sizing:             {{FORMULA_SUMMARY}}{{/en}}
+# {{#zh}}所有口令 (含附加业务库 extra-apps) 均存入 Kubernetes Secret, 本文件不含任何密码明文。{{/zh}}{{#en}}All passwords (including extra-apps) live in Kubernetes Secret; this file contains no plaintext credentials.{{/en}}
 
 replicaCount: {{REPLICA_COUNT}}
 

@@ -64,16 +64,21 @@ export const assertSafeManifestSavePath = (
     .slice(root.length)
     .split(isWin ? /[\\/]+/ : /\/+/)
     .filter(Boolean);
+  const effectiveParts = parts.filter((p) => p !== '.');
   const chain: string[] = [];
   const seen = new Set<string>();
+  const ancestors = new Set<string>();
   let cur = root;
-  for (const p of parts) {
-    if (p === '.') continue;
+  for (let i = 0; i < effectiveParts.length; i += 1) {
+    const p = effectiveParts[i]!;
     if (p === '..') {
       cur = pathMod.dirname(cur);
       continue;
     }
     cur = isWin ? win32.join(cur, p) : posix.join(cur, p);
+    if (i < effectiveParts.length - 1) {
+      ancestors.add(isWin ? cur.toLowerCase() : cur);
+    }
     if (!seen.has(cur)) {
       seen.add(cur);
       chain.push(cur);
@@ -82,6 +87,7 @@ export const assertSafeManifestSavePath = (
   const leaf = cur;
   for (const seg of chain) {
     const isLeaf = seg === leaf;
+    const traversedAsDir = ancestors.has(isWin ? seg.toLowerCase() : seg);
     if (
       !isLeaf &&
       process.platform === 'darwin' &&
@@ -91,7 +97,11 @@ export const assertSafeManifestSavePath = (
     }
     try {
       const st = lstatSync(seg);
-      if (st.isSymbolicLink() || (isLeaf ? !st.isFile() : !st.isDirectory())) {
+      if (
+        st.isSymbolicLink() ||
+        ((!isLeaf || traversedAsDir) && !st.isDirectory()) ||
+        (isLeaf && !st.isFile())
+      ) {
         throw new ConfigError(
           ct(
             `拒绝经由符号链接或非常规路径写入清单: ${seg}`,

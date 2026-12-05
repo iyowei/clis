@@ -289,7 +289,8 @@ export const generateBundle = (
   options: GenerateOptions = {},
 ): GenerateResult => {
   const locale = options.locale;
-  const workDir = resolve(options.workDir ?? options.rootDir ?? process.cwd());
+  const rawWorkDir = options.workDir ?? options.rootDir ?? process.cwd();
+  const workDir = resolve(rawWorkDir);
   const resolvedTemplateOverride = options.templateDir
     ? resolve(workDir, options.templateDir)
     : undefined;
@@ -301,10 +302,10 @@ export const generateBundle = (
   const podmanTplDir = join(templateRoot, 'podman');
 
   const rawState = joinRawUncollapsed(
-    workDir,
+    rawWorkDir,
     options.stateDir ?? '.codd-state',
   );
-  const rawOut = joinRawUncollapsed(workDir, options.outDir ?? 'dist');
+  const rawOut = joinRawUncollapsed(rawWorkDir, options.outDir ?? 'dist');
   // 必须先按未折叠原始拼写逐段检验符号链接, 防止 `resolve()` 提前消去 `link/..`
   assertSafeStateDir(rawState, locale);
   if (!options.dryRun) assertSafeStateDir(rawOut, locale);

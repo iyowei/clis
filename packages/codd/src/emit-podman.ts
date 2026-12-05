@@ -286,7 +286,7 @@ const emitSinglePodmanNode = (opts: {
   writeLfFile(join(writeDir, 'bunfig.toml'), tpls.bunfigRendered);
   writeLfFile(join(writeDir, 'package.json'), tpls.toolsPkg);
   writeLfFile(join(writeDir, 'bun.lock'), tpls.toolsLock);
-  writeSecretFile(join(writeDir, '.env'), envRendered, 0o600);
+  writeSecretFile(join(writeDir, '.env'), envRendered, 0o600, ctx.locale);
 
   if (node.os === 'macos') {
     emitMacosPlist({
