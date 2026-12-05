@@ -51,7 +51,87 @@ describe('install.sh & install.ps1 安全不变量 (R12-B07/B08/B10 & NB-3)', ()
     );
     expect(ps1Text).toContain('(?:^|[\\\\/])\\.\\.?(?:[\\\\/]|$)');
     expect(ps1Text).toContain("@('uninstall', '--yes', '--lang', 'en')");
+    expect(ps1Text).toContain('& $BinPath @unArgs');
+    expect(ps1Text).toContain('CLIS_EXTRACT_REQUIRE_DIGEST');
+    expect(ps1Text).toContain('GetUnresolvedProviderPathFromPSPath');
+    expect(ps1Text).toContain("Test-Path -Path 'Env:USERPROFILE'");
+    expect(shText).toContain('*\\\\*) die');
+
+    // R16-B01: Detect-ExistingRuntime 与 Install-PrivateBun 返回值函数内绝不可含 Write-Output (防污染返回管线成 Object[])
+    const detectBody = ps1Text.slice(
+      ps1Text.indexOf('function Detect-ExistingRuntime'),
+      ps1Text.indexOf('function Select-BunWindowsZip'),
+    );
+    expect(detectBody).not.toContain('Write-Output');
+    const privBunBody = ps1Text.slice(
+      ps1Text.indexOf('function Install-PrivateBun'),
+      ps1Text.indexOf('function Write-Utf8NoBom'),
+    );
+    expect(privBunBody).not.toContain('Write-Output');
   });
+});
+
+describe('install.ps1 第 16 轮管线与摘要校验回归 (R16-B01 / R16-B02)', () => {
+  test('R16-B02 实测: install.ps1 内嵌 extract.cjs 在 CLIS_EXTRACT_REQUIRE_DIGEST=1 下拒绝纯空白 integrity/shasum', async () => {
+    const ps1Text = readFileSync(join(ROOT, 'install.ps1'), 'utf8');
+    const m =
+      /function Write-ExtractScript[\s\S]*?\$js = @'\r?\n([\s\S]*?)\r?\n'@/.exec(
+        ps1Text,
+      );
+    expect(m).not.toBeNull();
+    const root = allocTmp('clis-r16-ps1-extract-');
+    const extractPath = join(root, 'extract.cjs');
+    const dummyTgz = join(root, 'dummy.tgz');
+    writeFileSync(extractPath, m![1]!, 'utf8');
+    writeFileSync(dummyTgz, 'not-a-valid-tgz');
+
+    const res = await runAsync(
+      process.execPath,
+      [
+        extractPath,
+        dummyTgz,
+        join(root, 'out'),
+        '@iyowei/sweep-cli',
+        'sweep.mjs',
+        'dist/cli.js',
+      ],
+      {
+        timeoutMs: 15_000,
+        env: {
+          ...process.env,
+          CLIS_EXTRACT_REQUIRE_DIGEST: '1',
+          CLIS_EXTRACT_INTEGRITY: '   \t ',
+          CLIS_EXTRACT_SHASUM: ' ',
+        },
+      },
+    );
+    expect(res.status).toBe(3);
+    expect(res.stderr).toContain('Missing required registry integrity digest');
+  });
+
+  if (process.platform === 'win32') {
+    test('Windows 实测: R16-B01 Detect-ExistingRuntime 仅返回单一 Hashtable (零 Write-Output 管线污染)', async () => {
+      const ps1Path = join(ROOT, 'install.ps1');
+      const probe = [
+        `$src = Get-Content -LiteralPath '${ps1Path.replaceAll("'", "''")}' -Raw`,
+        "$start = $src.IndexOf('function Get-AbsPathDirs')",
+        "$end = $src.IndexOf('function Select-BunWindowsZip')",
+        '$defs = $src.Substring($start, $end - $start)',
+        'Invoke-Expression $defs',
+        "$rt = Detect-ExistingRuntime -RuntimeDir 'C:\\__nonexistent_clis_rt__' -ExplicitBunUrl ''",
+        'if (-not ($rt -is [hashtable])) { [Console]::Error.WriteLine("BAD_TYPE:" + $rt.GetType().FullName); exit 2 }',
+        'if (-not $rt.ContainsKey("ActiveRuntime")) { [Console]::Error.WriteLine("NO_KEY"); exit 3 }',
+        '[Console]::Out.WriteLine("OK_HASHTABLE:" + $rt.ActiveKind)',
+      ].join('; ');
+      const res = await runAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', probe],
+        { env: process.env, timeoutMs: 30_000 },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain('OK_HASHTABLE:');
+    }, 35_000);
+  }
 
   if (process.platform !== 'win32') {
     test('POSIX 实测: install.sh --uninstall 拒绝外部悬空软链 HOME 与含 .. 的 HOME 删除宿主目录', async () => {
@@ -103,6 +183,7 @@ describe('install.sh & install.ps1 安全不变量 (R12-B07/B08/B10 & NB-3)', ()
       for (const badInstallHome of [
         safeHome,
         `${root}/ghost-r15/../data-r15`,
+        `${root}/bad\\slash`,
         symData,
       ]) {
         const res = await runAsync(

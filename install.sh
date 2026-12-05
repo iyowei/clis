@@ -1596,6 +1596,9 @@ assert_safe_uninstall_paths() {
       /*) ;;
       *) die "卸载目标必须为绝对路径: $_chk" ;;
     esac
+    case "$_chk" in
+      *\\*) die "卸载目标禁止包含反斜杠: $_chk" ;;
+    esac
     case "/$_chk/" in
       */./*|*/../*) die "卸载目标禁止包含 . 或 .. 路径段: $_chk" ;;
     esac

@@ -386,19 +386,19 @@ function Detect-ExistingRuntime {
   if ($hostBun) {
     $active = $hostBun; $kind = 'system-bun'
     $ver = (& $hostBun --version 2>$null | Select-Object -First 1)
-    Write-Output "✓ 检测到系统 Bun: $hostBun ($ver)"
+    [Console]::Out.WriteLine("✓ 检测到系统 Bun: $hostBun ($ver)")
   } elseif ($hostNode) {
     $active = $hostNode; $kind = 'system-node'
     $ver = (& $hostNode --version 2>$null | Select-Object -First 1)
-    Write-Output "✓ 检测到系统 Node: $hostNode ($ver)"
+    [Console]::Out.WriteLine("✓ 检测到系统 Node: $hostNode ($ver)")
   } else {
     if ($skippedNode) {
-      Write-Output "ℹ 检测到系统 Node 低于最低要求 (>= 22.18.0), 已跳过: $skippedNode"
+      [Console]::Out.WriteLine("ℹ 检测到系统 Node 低于最低要求 (>= 22.18.0), 已跳过: $skippedNode")
     }
     if ($privateBun) {
       $active = $privateBun; $kind = 'private-bun'
       $ver = (& $privateBun --version 2>$null | Select-Object -First 1)
-      Write-Output "✓ 检测到已安装的私有隔离 Bun: $privateBun ($ver)"
+      [Console]::Out.WriteLine("✓ 检测到已安装的私有隔离 Bun: $privateBun ($ver)")
     }
   }
 
@@ -597,7 +597,7 @@ function Install-PrivateBun {
   $dlDir = Join-Path $TmpRoot 'bun-dl'
   New-Item -ItemType Directory -Path $dlDir -Force | Out-Null
   $sumPath = Join-Path $dlDir 'SHASUMS256.txt'
-  Write-Output "→ 正在下载私有隔离 Bun 运行时 ($zipName)..."
+  [Console]::Out.WriteLine("→ 正在下载私有隔离 Bun 运行时 ($zipName)...")
 
   if ($bunUrlVal) {
     $pair = Resolve-BunUrlsFromSpec -SpecUrl $bunUrlVal -DefaultZip $zipName
@@ -628,7 +628,7 @@ function Install-PrivateBun {
   }
 
   try {
-    Write-Output "→ 正在下载私有隔离 Bun 校验清单 ($sumUrl)..."
+    [Console]::Out.WriteLine("→ 正在下载私有隔离 Bun 校验清单 ($sumUrl)...")
     Invoke-SafeWebDownload -Uri $sumUrl -OutFile $sumPath -TimeoutSec 30
     $sumText = Get-Content -LiteralPath $sumPath -Raw -Encoding UTF8
     $expectedSha = Find-ShaSumEntry -SumText $sumText -ZipName $zipName
@@ -644,7 +644,7 @@ function Install-PrivateBun {
 
   $zipPath = Join-Path $dlDir $zipName
   try {
-    Write-Output "→ 正在下载私有隔离 Bun ($zipName): $zipUrl..."
+    [Console]::Out.WriteLine("→ 正在下载私有隔离 Bun ($zipName): $zipUrl...")
     Invoke-SafeWebDownload -Uri $zipUrl -OutFile $zipPath -TimeoutSec 180
   } catch {
     Fail-Install "下载 $zipName 失败 ($zipUrl): $($_.Exception.Message)"
@@ -655,7 +655,7 @@ function Install-PrivateBun {
     Fail-Install "私有 Bun 下载包 SHA-256 校验失败 (期望: $expectedSha, 实际: $actualSha)"
   }
 
-  Write-Output '✓ Bun SHA-256 校验通过, 正在安全预检并解压...'
+  [Console]::Out.WriteLine('✓ Bun SHA-256 校验通过, 正在安全预检并解压...')
   $unpackDir = Join-Path $dlDir 'unpacked'
   New-Item -ItemType Directory -Path $unpackDir -Force | Out-Null
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -718,7 +718,7 @@ function Install-PrivateBun {
     Fail-Install "新安装的私有 Bun 无法正常启动: $destExe"
   }
   $ver = (& $destExe --version 2>$null | Select-Object -First 1)
-  Write-Output "✓ 私有隔离 Bun 已就绪 (未修改系统全局 PATH): $destExe ($ver)"
+  [Console]::Out.WriteLine("✓ 私有隔离 Bun 已就绪 (未修改系统全局 PATH): $destExe ($ver)")
   return $destExe
 }
 
@@ -744,6 +744,11 @@ const [tgzPath, destDir, expectedPkg, entryFile, distFile] = process.argv.slice(
 const integrity = (process.env.CLIS_EXTRACT_INTEGRITY || "").trim();
 const shasum = (process.env.CLIS_EXTRACT_SHASUM || "").trim();
 const expectedSha256 = (process.env.CLIS_EXTRACT_SHA256 || "").trim();
+const requireDigest = process.env.CLIS_EXTRACT_REQUIRE_DIGEST === "1";
+if (requireDigest && !integrity && !shasum) {
+  console.error("Missing required registry integrity digest; aborted");
+  process.exit(3);
+}
 const st = fs.statSync(tgzPath);
 if (st.size > MAX_TGZ_BYTES) {
   console.error("Tarball exceeds 64 MiB safety limit (" + st.size + " bytes)");
@@ -1175,8 +1180,8 @@ function Invoke-ClisInstall {
       Fail-Install "安装或命令目录路径禁止包含 . 或 .. 路径段: $rawDir"
     }
   }
-  $DataDir = [System.IO.Path]::GetFullPath($DataDir)
-  $BinDir = [System.IO.Path]::GetFullPath($BinDir)
+  $DataDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDir)
+  $BinDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir)
   $RuntimeDir = Join-Path $DataDir 'runtime'
   $AppsDir = Join-Path $DataDir 'apps'
   $AppDir = Join-Path $AppsDir $spec.BinName
@@ -1249,10 +1254,31 @@ function Invoke-ClisInstall {
     if ($norm -match $pattern) {
       Fail-Install "拒绝在系统保留目录、短名根或 UNC 路径执行卸载清理: $DirPath"
     }
-    if ($IsDataRoot -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
-      $normProfile = ([System.IO.Path]::GetFullPath($env:USERPROFILE)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
-      if ($norm -eq $normProfile -or $normProfile.StartsWith("$norm/")) {
-        Fail-Install "拒绝以用户家目录本体或祖先目录作为卸载清理目录: $DirPath"
+    if ($IsDataRoot) {
+      $profileCandidates = @()
+      if (Test-Path -Path 'Env:USERPROFILE') {
+        $rawProfile = $env:USERPROFILE
+        if ([string]::IsNullOrWhiteSpace($rawProfile) -or $rawProfile -match '[\r\n\x00]' -or $rawProfile -match '(?:^|[\\/])\.\.?(?:[\\/]|$)' -or $rawProfile -notmatch '^[A-Za-z]:[/\\]') {
+          Fail-Install "拒绝在非法 USERPROFILE 环境下执行卸载清理: $rawProfile"
+        }
+        $profileCandidates += $rawProfile
+      } else {
+        if (-not [string]::IsNullOrWhiteSpace($env:HOMEDRIVE) -and -not [string]::IsNullOrWhiteSpace($env:HOMEPATH)) {
+          $combinedHome = "$($env:HOMEDRIVE)$($env:HOMEPATH)"
+          if ($combinedHome -match '^[A-Za-z]:[/\\]' -and $combinedHome -notmatch '(?:^|[\\/])\.\.?(?:[\\/]|$)') {
+            $profileCandidates += $combinedHome
+          }
+        }
+        $sysProfile = [Environment]::GetFolderPath('UserProfile')
+        if (-not [string]::IsNullOrWhiteSpace($sysProfile)) {
+          $profileCandidates += $sysProfile
+        }
+      }
+      foreach ($candProfile in $profileCandidates) {
+        $normProfile = ([System.IO.Path]::GetFullPath($candProfile)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
+        if ($norm -eq $normProfile -or $normProfile.StartsWith("$norm/")) {
+          Fail-Install "拒绝以用户家目录本体或祖先目录作为卸载清理目录: $DirPath"
+        }
       }
     }
   }
@@ -1274,6 +1300,7 @@ function Invoke-ClisInstall {
       $savedEntryArgv1 = $env:CLIS_ENTRY_ARGV1
       Remove-Item -Path 'Env:CLIS_ENTRY_ARGV1' -ErrorAction SilentlyContinue
       try {
+        $unArgs = if ($script:IsEn) { @('uninstall', '--yes', '--lang', 'en') } else { @('uninstall', '--yes') }
         if ((Test-Path -LiteralPath $entryScript -PathType Leaf) -and $unRt.ActiveRuntime) {
           # 直调运行时跑 uninstall 入口, 避免 cmd.exe 壳在 .cmd 自删后重读批处理触发「找不到文件」误返退出码 1;
           # Bun 路径一律强制传入隔离 bunfig + --no-env-file, 即使旧安装缺失 bin/bunfig.toml 也绝不加载 cwd/bunfig.toml
@@ -1286,7 +1313,6 @@ function Invoke-ClisInstall {
               $useBunfig = $tempBunfig
             }
             $env:CLIS_BUN_ISOLATED = '1'
-            $unArgs = if ($script:IsEn) { @('uninstall', '--yes', '--lang', 'en') } else { @('uninstall', '--yes') }
             try {
               & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript @unArgs
             } finally {
@@ -1296,11 +1322,10 @@ function Invoke-ClisInstall {
               }
             }
           } else {
-            $unArgs = if ($script:IsEn) { @('uninstall', '--yes', '--lang', 'en') } else { @('uninstall', '--yes') }
             & $unRt.ActiveRuntime $entryScript @unArgs
           }
         } else {
-          & $BinPath uninstall --yes
+          & $BinPath @unArgs
         }
       } finally {
         if ($null -ne $savedEntryArgv1) {
@@ -1419,6 +1444,7 @@ function Invoke-ClisInstall {
 
     $integrity = ''
     $shasum = ''
+    $requireDigest = '0'
     if (-not [string]::IsNullOrWhiteSpace($FromTarball)) {
       if ($fromTarballIsUrl) {
         $tgzFile = Join-Path $tmpRoot 'pkg.tgz'
@@ -1429,7 +1455,7 @@ function Invoke-ClisInstall {
           Fail-Install "下载自定义 tarball 失败 ($FromTarball): $($_.Exception.Message)"
         }
       } else {
-        $tgzFile = [System.IO.Path]::GetFullPath($FromTarball)
+        $tgzFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FromTarball)
         Write-Output "→ 使用本地离线压缩包: $tgzFile"
       }
     } else {
@@ -1463,13 +1489,23 @@ function Invoke-ClisInstall {
       if (-not $meta.version -or -not $meta.dist -or -not $meta.dist.tarball) {
         Fail-Install "注册表响应缺少合法 version 或 dist.tarball 字段"
       }
-      if ($meta.dist.integrity) { $integrity = [string]$meta.dist.integrity }
-      if ($meta.dist.shasum) { $shasum = [string]$meta.dist.shasum }
-      if (-not $integrity -and -not $shasum) {
+      $metaVerRaw = [string]$meta.version
+      $tarballUrlRaw = [string]$meta.dist.tarball
+      $integrityRaw = if ($null -ne $meta.dist.integrity) { [string]$meta.dist.integrity } else { '' }
+      $shasumRaw = if ($null -ne $meta.dist.shasum) { [string]$meta.dist.shasum } else { '' }
+      foreach ($metaField in @($metaVerRaw, $tarballUrlRaw, $integrityRaw, $shasumRaw)) {
+        if ($metaField -match '[\r\n\x00]') {
+          Fail-Install "注册表元数据字段包含非法控制字符，已拒绝安装"
+        }
+      }
+      $integrity = $integrityRaw.Trim()
+      $shasum = $shasumRaw.Trim()
+      if ([string]::IsNullOrWhiteSpace($integrity) -and [string]::IsNullOrWhiteSpace($shasum)) {
         Fail-Install "注册表响应缺少 dist.integrity 与 dist.shasum，已拒绝安装"
       }
+      $requireDigest = '1'
 
-      $tarballUrlStr = [string]$meta.dist.tarball
+      $tarballUrlStr = $tarballUrlRaw.Trim()
       Assert-HttpUrl -FlagName 'dist.tarball' -UrlValue $tarballUrlStr
       if ($rawRegistry -like 'https://*' -and $tarballUrlStr -notlike 'https://*') {
         Fail-Install "注册表返回了非 HTTPS 的 dist.tarball 地址 (拒绝降级): $tarballUrlStr"
@@ -1499,6 +1535,7 @@ function Invoke-ClisInstall {
     $env:CLIS_EXTRACT_INTEGRITY = $integrity
     $env:CLIS_EXTRACT_SHASUM = $shasum
     $env:CLIS_EXTRACT_SHA256 = $tarballSha256Val
+    $env:CLIS_EXTRACT_REQUIRE_DIGEST = $requireDigest
     try {
       if ($rt.ActiveKind -like '*-bun') {
         $extractLines = & $rt.ActiveRuntime "--config=$cleanBunfig" --no-env-file $extractJs $tgzFile $stagingDir $spec.PackageName $spec.EntryFile $spec.DistFile
@@ -1507,7 +1544,7 @@ function Invoke-ClisInstall {
       }
       $extractExit = $LASTEXITCODE
     } finally {
-      Remove-Item -Path 'Env:CLIS_EXTRACT_INTEGRITY', 'Env:CLIS_EXTRACT_SHASUM', 'Env:CLIS_EXTRACT_SHA256' -ErrorAction SilentlyContinue
+      Remove-Item -Path 'Env:CLIS_EXTRACT_INTEGRITY', 'Env:CLIS_EXTRACT_SHASUM', 'Env:CLIS_EXTRACT_SHA256', 'Env:CLIS_EXTRACT_REQUIRE_DIGEST' -ErrorAction SilentlyContinue
     }
     if ($extractExit -ne 0) {
       Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
