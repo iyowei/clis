@@ -40,9 +40,9 @@ describe('R18 安装器与跨端安全护栏', () => {
       expect(psSrc).toContain(token);
     }
     expect(shSrc).toContain('"--config=$_clean_dep_bunfig" --no-env-file');
-    expect(shSrc).toContain('"--userconfig=$_empty_npmrc"');
+    expect(shSrc).toContain('"--userconfig=$_empty_user_npmrc"');
     expect(psSrc).toContain('"--config=$cleanBunfig", \'--no-env-file\'');
-    expect(psSrc).toContain('"--userconfig=$emptyNpmrc"');
+    expect(psSrc).toContain('"--userconfig=$emptyUserNpmrc"');
 
     // R18-B04: 带扩展名 8.3 短名守卫与 ci-remote-safety 对齐
     expect(psSrc).toContain('~\\d+(?:\\.[^/]+)?(?:/|$)');

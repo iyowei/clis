@@ -88,8 +88,15 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
     throw new Error(`${label}.id 非法或超长 (上限 32 字符): "${id}"`);
   }
   const bin = assertNonEmptyString(o, 'bin', label);
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(bin)) {
-    throw new Error(`${label}.bin 必须为安全小写命令名标识: "${bin}"`);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(bin) || bin.length > 32) {
+    throw new Error(
+      `${label}.bin 必须为安全小写命令名标识 (仅小写字母/数字/连字符, 上限 32 字符): "${bin}"`,
+    );
+  }
+  if (bin !== id) {
+    throw new Error(
+      `${label}.bin ("${bin}") 必须与 ${label}.id ("${id}") 一致以对齐独立安装标记校验`,
+    );
   }
   const pkg = assertNonEmptyString(o, 'package', label);
   if (!NPM_PACKAGE_RE.test(pkg)) {

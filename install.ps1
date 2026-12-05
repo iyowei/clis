@@ -90,8 +90,9 @@ Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE; also supports 
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_ENV_EN
     @'
-  <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
+  <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
   <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
+  (Per-tool wrappers also support <TOOL>_INSTALLER_URL; no CLIS_INSTALLER_URL fallback)
 '@ | Write-Output
     return
   }
@@ -138,8 +139,9 @@ clis 统一一键安装脚本 (Windows PowerShell)
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   @'
-  <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
+  <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
   <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
+  (单工具入口脚本另支持 <TOOL>_INSTALLER_URL, 不读取共享 CLIS_INSTALLER_URL)
 '@ | Write-Output
 }
 
@@ -234,12 +236,16 @@ function Get-ToolEnv {
   $toolVal = [Environment]::GetEnvironmentVariable("${EnvPrefix}_${Suffix}")
   if ($Raw) {
     if ($null -ne $toolVal) { return $toolVal }
+    if ($Suffix -eq 'INSTALLER_URL') { return $null }
     $clisVal = [Environment]::GetEnvironmentVariable("CLIS_${Suffix}")
     if ($null -ne $clisVal) { return $clisVal }
     return $null
   }
   if (-not [string]::IsNullOrWhiteSpace($toolVal)) {
     return $toolVal.Trim()
+  }
+  if ($Suffix -eq 'INSTALLER_URL') {
+    return $null
   }
   $clisVal = [Environment]::GetEnvironmentVariable("CLIS_${Suffix}")
   if (-not [string]::IsNullOrWhiteSpace($clisVal)) {
@@ -989,14 +995,25 @@ for (const cfgFile of [
   if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { recursive: true, force: true });
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
-if (pkg.devDependencies || pkg.scripts || pkg.overrides || pkg.resolutions || pkg.patchedDependencies || pkg.workspaces) {
+const strippedFields = [
+  "devDependencies",
+  "scripts",
+  "overrides",
+  "resolutions",
+  "patchedDependencies",
+  "workspaces",
+  "optionalDependencies",
+  "peerDependencies",
+  "peerDependenciesMeta",
+  "trustedDependencies",
+  "catalog",
+  "catalogs",
+  "bundledDependencies",
+  "bundleDependencies",
+];
+if (strippedFields.some((f) => f in pkg)) {
   const prodPkg = { ...pkg };
-  delete prodPkg.devDependencies;
-  delete prodPkg.scripts;
-  delete prodPkg.overrides;
-  delete prodPkg.resolutions;
-  delete prodPkg.patchedDependencies;
-  delete prodPkg.workspaces;
+  for (const f of strippedFields) delete prodPkg[f];
   fs.writeFileSync(pkgPath, JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
 }
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
@@ -1197,7 +1214,7 @@ function Invoke-ClisInstall {
     }
   }
 
-  $hintUrl = if (-not [string]::IsNullOrWhiteSpace($InstallerUrl)) { $InstallerUrl.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:CLIS_INSTALLER_URL)) { $env:CLIS_INSTALLER_URL.Trim() } else { 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1' }
+  $hintUrl = if (-not [string]::IsNullOrWhiteSpace($InstallerUrl)) { $InstallerUrl.Trim() } else { 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1' }
   $chosenTool = Prompt-ToolIfNeeded -CurrentTool $Tool -ScriptUrl $hintUrl -AutoYes:$Yes
   $spec = Resolve-ToolSpec -RawTool $chosenTool
   $prefix = $spec.EnvPrefix
@@ -1824,10 +1841,12 @@ function Invoke-ClisInstall {
 
     New-Item -ItemType Directory -Path $AppsDir -Force | Out-Null
     $swapId = [Guid]::NewGuid().ToString('N').Substring(0, 8)
-    $stagingDir = Join-Path $AppsDir ".staging-$($spec.BinName)-$swapId"
+    $stagingShell = Join-Path $AppsDir ".staging-$($spec.BinName)-$swapId"
+    $stagingDir = Join-Path $stagingShell 'node_modules\pkg'
     $backupDir = Join-Path $AppsDir ".backup-$($spec.BinName)-$swapId"
-    if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force }
+    if (Test-Path -LiteralPath $stagingShell) { Remove-Item -LiteralPath $stagingShell -Recurse -Force }
     if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 
     $extractJs = Join-Path $tmpRoot 'extract.cjs'
     Write-ExtractScript -ScriptPath $extractJs
@@ -1848,7 +1867,7 @@ function Invoke-ClisInstall {
       Remove-Item -Path 'Env:CLIS_EXTRACT_INTEGRITY', 'Env:CLIS_EXTRACT_SHASUM', 'Env:CLIS_EXTRACT_SHA256', 'Env:CLIS_EXTRACT_REQUIRE_DIGEST' -ErrorAction SilentlyContinue
     }
     if ($extractExit -ne 0) {
-      Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $stagingShell -Recurse -Force -ErrorAction SilentlyContinue
       Fail-Install "校验或解包 $($spec.PackageName) 失败"
     }
     $pkgVer = ($extractLines | Select-Object -Index 0).Trim()
@@ -1879,7 +1898,18 @@ function Invoke-ClisInstall {
       }
 
       Push-Location -LiteralPath $stagingDir
+      $savedDepEnv = @{}
+      $scrubbedKeys = @()
+      foreach ($envItem in Get-ChildItem -Path 'Env:') {
+        if ($envItem.Name -match '^(?i)(?:npm_config_|bun_config_|npm_execpath$|npm_lifecycle_|npm_package_json$|init_cwd$)') {
+          $savedDepEnv[$envItem.Name] = $envItem.Value
+          $scrubbedKeys += $envItem.Name
+        }
+      }
       try {
+        foreach ($k in $scrubbedKeys) {
+          Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+        }
         if ($depKind -eq 'bun') {
           $emptyBunHome = Join-Path $tmpRoot 'empty-bun-home'
           New-Item -ItemType Directory -Path $emptyBunHome -Force | Out-Null
@@ -1890,8 +1920,7 @@ function Invoke-ClisInstall {
           $env:XDG_CONFIG_HOME = $emptyBunHome
           $env:USERPROFILE = $emptyBunHome
           try {
-            $depArgs = @('install', "--config=$cleanBunfig", '--no-env-file', '--production', '--ignore-scripts', '--no-save', '--no-cache')
-            if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
+            $depArgs = @('install', "--config=$cleanBunfig", '--no-env-file', '--production', '--ignore-scripts', '--no-save', '--no-cache', "--registry=$rawRegistry")
             & $depExe @depArgs
           } finally {
             if ($null -ne $savedBunHome) { $env:HOME = $savedBunHome } else { Remove-Item -Path 'Env:HOME' -ErrorAction SilentlyContinue }
@@ -1899,15 +1928,14 @@ function Invoke-ClisInstall {
             if ($null -ne $savedBunProfile) { $env:USERPROFILE = $savedBunProfile } else { Remove-Item -Path 'Env:USERPROFILE' -ErrorAction SilentlyContinue }
           }
         } else {
-          $emptyNpmrc = Join-Path $tmpRoot 'empty.npmrc'
-          Write-Utf8NoBom -Path $emptyNpmrc -Text ''
-          $savedNpmUserCfg = $env:NPM_CONFIG_USERCONFIG
-          $savedNpmGlobalCfg = $env:NPM_CONFIG_GLOBALCONFIG
-          $env:NPM_CONFIG_USERCONFIG = $emptyNpmrc
-          $env:NPM_CONFIG_GLOBALCONFIG = $emptyNpmrc
+          $emptyUserNpmrc = Join-Path $tmpRoot 'empty-user.npmrc'
+          $emptyGlobalNpmrc = Join-Path $tmpRoot 'empty-global.npmrc'
+          Write-Utf8NoBom -Path $emptyUserNpmrc -Text ''
+          Write-Utf8NoBom -Path $emptyGlobalNpmrc -Text ''
+          $env:NPM_CONFIG_USERCONFIG = $emptyUserNpmrc
+          $env:NPM_CONFIG_GLOBALCONFIG = $emptyGlobalNpmrc
           try {
-            $depArgs = @('install', "--userconfig=$emptyNpmrc", "--globalconfig=$emptyNpmrc", '--no-package-lock', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund')
-            if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
+            $depArgs = @('install', "--userconfig=$emptyUserNpmrc", "--globalconfig=$emptyGlobalNpmrc", '--workspaces=false', '--global=false', '--no-package-lock', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', "--registry=$rawRegistry")
             $npmCliJs = ''
             if ($rt.HostNode) {
               $candNpmJs = Join-Path (Split-Path -Path $rt.HostNode -Parent) 'node_modules\npm\bin\npm-cli.js'
@@ -1919,23 +1947,17 @@ function Invoke-ClisInstall {
               & $depExe @depArgs
             }
           } finally {
-            if ($null -ne $savedNpmUserCfg) {
-              $env:NPM_CONFIG_USERCONFIG = $savedNpmUserCfg
-            } else {
-              Remove-Item -Path 'Env:NPM_CONFIG_USERCONFIG' -ErrorAction SilentlyContinue
-            }
-            if ($null -ne $savedNpmGlobalCfg) {
-              $env:NPM_CONFIG_GLOBALCONFIG = $savedNpmGlobalCfg
-            } else {
-              Remove-Item -Path 'Env:NPM_CONFIG_GLOBALCONFIG' -ErrorAction SilentlyContinue
-            }
+            Remove-Item -Path 'Env:NPM_CONFIG_USERCONFIG', 'Env:NPM_CONFIG_GLOBALCONFIG' -ErrorAction SilentlyContinue
           }
         }
         if ($LASTEXITCODE -ne 0) {
-          Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $stagingShell -Recurse -Force -ErrorAction SilentlyContinue
           Fail-Install "使用 $depKind 安装运行时依赖失败 (退出码 $LASTEXITCODE)"
         }
       } finally {
+        foreach ($k in $savedDepEnv.Keys) {
+          Set-Item -Path "Env:$k" -Value $savedDepEnv[$k] -ErrorAction SilentlyContinue
+        }
         Pop-Location
       }
     }
@@ -1966,6 +1988,9 @@ function Invoke-ClisInstall {
       }
       Fail-Install "切换安装目录失败 ($AppDir): $($_.Exception.Message)"
     }
+    if (Test-Path -LiteralPath $stagingShell) {
+      Remove-Item -LiteralPath $stagingShell -Recurse -Force -ErrorAction SilentlyContinue
+    }
     if (Test-Path -LiteralPath $backupDir) {
       try { [void](& $removeDirSafeNoReparse $backupDir) } catch {}
     }
@@ -1989,8 +2014,8 @@ function Invoke-ClisInstall {
       Write-Output "  环境提示: 已将 $BinDir 添加到用户 PATH (当前终端可直接使用；其他已开终端重开后生效)。"
     }
   } finally {
-    if (-not [string]::IsNullOrWhiteSpace($stagingDir) -and (Test-Path -LiteralPath $stagingDir)) {
-      Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not [string]::IsNullOrWhiteSpace($stagingShell) -and (Test-Path -LiteralPath $stagingShell)) {
+      Remove-Item -LiteralPath $stagingShell -Recurse -Force -ErrorAction SilentlyContinue
     }
     if (Test-Path -LiteralPath $tmpRoot) {
       Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

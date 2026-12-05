@@ -139,10 +139,10 @@ describe('R19 安装器隔离与路径护栏 (静态不变量)', () => {
       '"yarn.lock"',
       '"pnpm-lock.yaml"',
       'recursive: true, force: true',
-      'delete prodPkg.overrides',
-      'delete prodPkg.resolutions',
-      'delete prodPkg.patchedDependencies',
-      'delete prodPkg.workspaces',
+      '"overrides"',
+      '"resolutions"',
+      '"patchedDependencies"',
+      '"workspaces"',
       'NPM_CONFIG_GLOBALCONFIG',
       '--no-package-lock',
     ]) {
@@ -173,9 +173,9 @@ describe('R19 安装器隔离与路径护栏 (静态不变量)', () => {
       "Get-ToolEnv -EnvPrefix $prefix -Suffix 'BIN_DIR' -Raw",
     );
 
-    // R19-NB01: new-tool 模板使用值槽感知循环而非 indexOf('--')
+    // R19-NB01/R20-NB05: new-tool 模板使用有状态值槽循环而非 indexOf('--')
     expect(tmplSrc).not.toContain("argv.indexOf('--')");
-    expect(tmplSrc).toContain('prevExpectsValue');
+    expect(tmplSrc).toContain('expectValue');
   });
 });
 

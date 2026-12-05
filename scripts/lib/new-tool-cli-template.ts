@@ -95,6 +95,7 @@ function renderRunCliSnippet(spec: NewToolSpec): string {
 ): { json: boolean; clean: string[] } {
   let json = false;
   let afterDash = false;
+  let expectValue = false;
   const clean: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i]!;
@@ -102,36 +103,62 @@ function renderRunCliSnippet(spec: NewToolSpec): string {
       clean.push(tok);
       continue;
     }
-    const prevExpectsValue = i > 0 && valueFlags.has(argv[i - 1]!);
-    if (tok === '--' && !prevExpectsValue) {
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') {
+        json = true;
+        clean.push(tok);
+        continue;
+      }
+      if (tok === '--' || !tok.startsWith('-')) {
+        clean.push(tok);
+        continue;
+      }
+      // 非 '--' 的旗标形态未作为取值消耗, 落入当前轮正常解析
+    }
+    if (tok === '--') {
       afterDash = true;
       clean.push(tok);
       continue;
     }
     if (tok === '--json') {
       json = true;
-      if (prevExpectsValue) clean.push(tok);
       continue;
     }
+    if (valueFlags.has(tok)) expectValue = true;
     clean.push(tok);
   }
   return { json, clean };
 }
 
-export async function runCli(argv: readonly string[]): Promise<number> {
-  const subValueFlags: ReadonlySet<string> = new Set([
-    ...UPDATE_VALUE_FLAGS,
-    ...UNINSTALL_VALUE_FLAGS,
-  ]);
-  let wantJsonRaw = false;
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--') break;
-    if (argv[i] === '--json') {
-      wantJsonRaw = true;
-      break;
+function subcommandValueFlags(argv: readonly string[]): ReadonlySet<string> {
+  let i = 0;
+  while (i < argv.length) {
+    const tok = argv[i]!;
+    if (tok === '--json') {
+      i += 1;
+      continue;
     }
-    if (subValueFlags.has(argv[i]!) && argv[i + 1] === '--') i += 1;
+    if (tok === '--lang') {
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('--lang=')) {
+      i += 1;
+      continue;
+    }
+    break;
   }
+  const head = argv[i];
+  if (head === 'update') return new Set([...UPDATE_VALUE_FLAGS, '--lang']);
+  if (head === 'uninstall') return new Set([...UNINSTALL_VALUE_FLAGS, '--lang']);
+  if (head === 'lang') return new Set(['--lang']);
+  return new Set<string>();
+}
+
+export async function runCli(argv: readonly string[]): Promise<number> {
+  const subValueFlags = subcommandValueFlags(argv);
+  const wantJsonRaw = peelJson(argv, subValueFlags).json;
 
   const baseLocale = resolveCliLocale({ toolName: TOOL_NAME }).locale;
   const stripped = stripLangArgs(argv, {
@@ -155,6 +182,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return runLangCommand({
       toolName: TOOL_NAME,
       binName: BIN,
+      docsUrl: DOCS_URL,
       argv: peeled.clean.slice(1),
       flag: stripped.lang,
       supportsJson: true,

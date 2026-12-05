@@ -18,13 +18,14 @@ TARBALL_SHA256=""
 EXPLICIT_NO_PATH=""
 UNINSTALL=0
 ASSUME_YES=0
+SHOW_HELP=0
 LANG_ARG="${CLIS_LANG:-}"
 IS_EN=0
 
 resolve_installer_lang() {
-  _raw_lang="${LANG_ARG:-${LC_ALL:-${LANG:-}}}"
+  _raw_lang=$(printf '%s' "${LANG_ARG:-${LC_ALL:-${LANG:-}}}" | tr '[:upper:]' '[:lower:]')
   case "$_raw_lang" in
-    en|en_*|en-*|EN|EN_*|EN-*) IS_EN=1 ;;
+    en|en_*|en-*|en.*) IS_EN=1 ;;
     *) IS_EN=0 ;;
   esac
 }
@@ -95,8 +96,9 @@ Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE; also sup
 EOF
     # END:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
-  <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
+  <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
   <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
+  (Per-tool wrappers also support <TOOL>_INSTALLER_URL; no CLIS_INSTALLER_URL fallback)
 EOF
     return 0
   fi
@@ -141,8 +143,9 @@ EOF
 EOF
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
-  <TOOL>_INSTALLER_URL / <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
+  <TOOL>_BUN_URL / <TOOL>_REGISTRY / NPM_CONFIG_REGISTRY /
   <TOOL>_VERSION / <TOOL>_INSTALL_HOME / <TOOL>_BIN_DIR / <TOOL>_NO_MODIFY_PATH / CLIS_LANG
+  (单工具入口脚本另支持 <TOOL>_INSTALLER_URL, 不读取共享 CLIS_INSTALLER_URL)
 EOF
 }
 
@@ -163,8 +166,8 @@ parse_args() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -h|--help)
-        print_help
-        exit 0
+        SHOW_HELP=1
+        shift
         ;;
       --tool)
         [ "$#" -ge 2 ] || die "--tool 需要参数值"
@@ -357,7 +360,7 @@ Enter choice [1-5]: "
   fi
 
   if [ -z "$TOOL_ARG" ]; then
-    _hint_url="${EXPLICIT_INSTALLER_URL:-${CLIS_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}}"
+    _hint_url="${EXPLICIT_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}"
     if [ "$IS_EN" -eq 1 ]; then
       # BEGIN:GENERATED_TOOLS_NO_TOOL_EN
       die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake>, for example:
@@ -430,11 +433,11 @@ get_tool_env() {
   _suffix="$1"
   case "${TOOL_KEY}:${_suffix}" in
     # BEGIN:GENERATED_TOOLS_GET_TOOL_ENV
-    codd:INSTALLER_URL)          printf '%s' "${CODD_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
-    create-clis:INSTALLER_URL)   printf '%s' "${CREATE_CLIS_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
-    sweep:INSTALLER_URL)         printf '%s' "${SWEEP_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
-    fan:INSTALLER_URL)           printf '%s' "${FAN_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
-    wake:INSTALLER_URL)          printf '%s' "${WAKE_INSTALLER_URL:-${CLIS_INSTALLER_URL:-}}" ;;
+    codd:INSTALLER_URL)          printf '%s' "${CODD_INSTALLER_URL:-}" ;;
+    create-clis:INSTALLER_URL)   printf '%s' "${CREATE_CLIS_INSTALLER_URL:-}" ;;
+    sweep:INSTALLER_URL)         printf '%s' "${SWEEP_INSTALLER_URL:-}" ;;
+    fan:INSTALLER_URL)           printf '%s' "${FAN_INSTALLER_URL:-}" ;;
+    wake:INSTALLER_URL)          printf '%s' "${WAKE_INSTALLER_URL:-}" ;;
     codd:BUN_URL)                printf '%s' "${CODD_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     create-clis:BUN_URL)         printf '%s' "${CREATE_CLIS_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     sweep:BUN_URL)               printf '%s' "${SWEEP_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
@@ -1013,18 +1016,14 @@ with zipfile.ZipFile(zpath) as zf:
     fi
     _entries=$(unzip -Z1 "$_zip" 2>/dev/null || true)
     [ -n "$_entries" ] || die "无法预检 Bun 压缩包条目清单"
-    _old_ifs="$IFS"
-    IFS='
-'
-    for _entry in $_entries; do
+    printf '%s\n' "$_entries" | while IFS= read -r _entry; do
+      [ -n "$_entry" ] || continue
       case "$_entry" in
         /*|\\*|..|../*|*/../*|*/..|*"\\.."*|*"..\\"*)
-          IFS="$_old_ifs"
           die "拒绝不安全的 Bun 压缩包路径条目: $_entry"
           ;;
       esac
     done
-    IFS="$_old_ifs"
     unzip -q -o "$_zip" -d "$_dest"
   elif command -v tar >/dev/null 2>&1; then
     _tar_v=$(tar -tvf "$_zip" 2>/dev/null || true)
@@ -1033,18 +1032,14 @@ with zipfile.ZipFile(zpath) as zf:
     fi
     _tar_entries=$(tar -tf "$_zip" 2>/dev/null || true)
     [ -n "$_tar_entries" ] || die "无法预检 Bun 压缩包条目清单"
-    _old_ifs="$IFS"
-    IFS='
-'
-    for _entry in $_tar_entries; do
+    printf '%s\n' "$_tar_entries" | while IFS= read -r _entry; do
+      [ -n "$_entry" ] || continue
       case "$_entry" in
         /*|\\*|..|../*|*/../*|*/..|*"\\.."*|*"..\\"*)
-          IFS="$_old_ifs"
           die "拒绝不安全的 Bun 压缩包路径条目: $_entry"
           ;;
       esac
     done
-    IFS="$_old_ifs"
     tar -xf "$_zip" -C "$_dest"
   else
     die "系统缺少 python3 / unzip / tar, 无法安全预检并解压 $_zip"
@@ -1482,14 +1477,25 @@ for (const cfgFile of [
   if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { recursive: true, force: true });
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
-if (pkg.devDependencies || pkg.scripts || pkg.overrides || pkg.resolutions || pkg.patchedDependencies || pkg.workspaces) {
+const strippedFields = [
+  "devDependencies",
+  "scripts",
+  "overrides",
+  "resolutions",
+  "patchedDependencies",
+  "workspaces",
+  "optionalDependencies",
+  "peerDependencies",
+  "peerDependenciesMeta",
+  "trustedDependencies",
+  "catalog",
+  "catalogs",
+  "bundledDependencies",
+  "bundleDependencies",
+];
+if (strippedFields.some((f) => f in pkg)) {
   const prodPkg = { ...pkg };
-  delete prodPkg.devDependencies;
-  delete prodPkg.scripts;
-  delete prodPkg.overrides;
-  delete prodPkg.resolutions;
-  delete prodPkg.patchedDependencies;
-  delete prodPkg.workspaces;
+  for (const f of strippedFields) delete prodPkg[f];
   fs.writeFileSync(pkgPath, JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
 }
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
@@ -1910,8 +1916,18 @@ check_path_guidance() {
   fi
 }
 
+scrub_dep_env() {
+  for _env_k in $(env | awk -F= '/^[A-Za-z_][A-Za-z0-9_]*=/{ k=tolower($1); if (k ~ /^npm_config_/ || k ~ /^bun_config_/ || k == "npm_execpath" || k == "npm_lifecycle_event" || k == "npm_lifecycle_script" || k == "npm_package_json" || k == "init_cwd") print $1 }'); do
+    unset "$_env_k" 2>/dev/null || true
+  done
+}
+
 main() {
   parse_args "$@"
+  if [ "$SHOW_HELP" -eq 1 ]; then
+    print_help
+    exit 0
+  fi
   prompt_tool_if_needed
   resolve_tool_spec
   detect_host_os
@@ -1995,12 +2011,14 @@ main() {
   fi
 
   mkdir -p "$APPS_DIR"
-  _staging_dir=$(mktemp -d "$APPS_DIR/.staging-${BIN_NAME}.XXXXXX")
+  _staging_shell=$(mktemp -d "$APPS_DIR/.staging-${BIN_NAME}.XXXXXX")
+  _staging_dir="$_staging_shell/node_modules/pkg"
+  mkdir -p "$_staging_dir"
   _backup_dir="$APPS_DIR/.backup-${BIN_NAME}.$$.$(date +%s 2>/dev/null || printf 0)"
   rm -rf "$_backup_dir"
 
   _extract_info=$(verify_and_extract_tarball_js "$_tgz_file" "$_staging_dir" "$_pkg_integrity" "$_pkg_shasum" "$PKG_NAME" "$ENTRY_FILE" "$DIST_FILE" "$TARBALL_SHA256" "$_require_digest") || {
-    rm -rf "$_staging_dir"
+    rm -rf "$_staging_shell"
     die "校验或解包 $PKG_NAME 失败"
   }
   _pkg_ver=$(printf '%s\n' "$_extract_info" | sed -n '1p')
@@ -2037,31 +2055,19 @@ main() {
       _empty_bun_home="$TMP_ROOT/empty-bun-home"
       mkdir -p "$_empty_bun_home"
       printf 'env = false\npreload = []\n' > "$_clean_dep_bunfig"
-      if [ -n "$USER_REGISTRY" ]; then
-        (cd "$_staging_dir" && HOME="$_empty_bun_home" XDG_CONFIG_HOME="$_empty_bun_home" "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache "--registry=$RAW_REGISTRY") || {
-          rm -rf "$_staging_dir"
-          die "使用 Bun 安装运行时依赖失败"
-        }
-      else
-        (cd "$_staging_dir" && HOME="$_empty_bun_home" XDG_CONFIG_HOME="$_empty_bun_home" "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache) || {
-          rm -rf "$_staging_dir"
-          die "使用 Bun 安装运行时依赖失败"
-        }
-      fi
+      (cd "$_staging_dir" && scrub_dep_env && HOME="$_empty_bun_home" XDG_CONFIG_HOME="$_empty_bun_home" "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache "--registry=$RAW_REGISTRY") || {
+        rm -rf "$_staging_shell"
+        die "使用 Bun 安装运行时依赖失败"
+      }
     else
-      _empty_npmrc="$TMP_ROOT/empty.npmrc"
-      : > "$_empty_npmrc"
-      if [ -n "$USER_REGISTRY" ]; then
-        (cd "$_staging_dir" && NPM_CONFIG_USERCONFIG="$_empty_npmrc" NPM_CONFIG_GLOBALCONFIG="$_empty_npmrc" "$_dep_installer" install "--userconfig=$_empty_npmrc" "--globalconfig=$_empty_npmrc" --no-package-lock --omit=dev --ignore-scripts --no-audit --no-fund "--registry=$RAW_REGISTRY") || {
-          rm -rf "$_staging_dir"
-          die "使用 npm 安装运行时依赖失败"
-        }
-      else
-        (cd "$_staging_dir" && NPM_CONFIG_USERCONFIG="$_empty_npmrc" NPM_CONFIG_GLOBALCONFIG="$_empty_npmrc" "$_dep_installer" install "--userconfig=$_empty_npmrc" "--globalconfig=$_empty_npmrc" --no-package-lock --omit=dev --ignore-scripts --no-audit --no-fund) || {
-          rm -rf "$_staging_dir"
-          die "使用 npm 安装运行时依赖失败"
-        }
-      fi
+      _empty_user_npmrc="$TMP_ROOT/empty-user.npmrc"
+      _empty_global_npmrc="$TMP_ROOT/empty-global.npmrc"
+      : > "$_empty_user_npmrc"
+      : > "$_empty_global_npmrc"
+      (cd "$_staging_dir" && scrub_dep_env && NPM_CONFIG_USERCONFIG="$_empty_user_npmrc" NPM_CONFIG_GLOBALCONFIG="$_empty_global_npmrc" "$_dep_installer" install "--userconfig=$_empty_user_npmrc" "--globalconfig=$_empty_global_npmrc" --workspaces=false --global=false --no-package-lock --omit=dev --ignore-scripts --no-audit --no-fund "--registry=$RAW_REGISTRY") || {
+        rm -rf "$_staging_shell"
+        die "使用 npm 安装运行时依赖失败"
+      }
     fi
   fi
 
@@ -2074,10 +2080,10 @@ main() {
     if [ -d "$_backup_dir" ]; then
       mv "$_backup_dir" "$APP_DIR" || true
     fi
-    rm -rf "$_staging_dir"
+    rm -rf "$_staging_shell"
     die "切换安装目录失败: $APP_DIR"
   fi
-  rm -rf "$_backup_dir"
+  rm -rf "$_staging_shell" "$_backup_dir"
 
   write_posix_shim
 

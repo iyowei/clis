@@ -111,10 +111,14 @@ export function buildRootShBlocks(
     for (const t of tools) {
       const key = `${t.id}:${suffix})`;
       const padded = padColumn(key, 29);
-      const expr =
-        suffix === 'REGISTRY'
-          ? `\${${t.envPrefix}_REGISTRY:-\${CLIS_REGISTRY:-\${NPM_CONFIG_REGISTRY:-}}}`
-          : `\${${t.envPrefix}_${suffix}:-\${CLIS_${suffix}:-}}`;
+      let expr: string;
+      if (suffix === 'REGISTRY') {
+        expr = `\${${t.envPrefix}_REGISTRY:-\${CLIS_REGISTRY:-\${NPM_CONFIG_REGISTRY:-}}}`;
+      } else if (suffix === 'INSTALLER_URL') {
+        expr = `\${${t.envPrefix}_INSTALLER_URL:-}`;
+      } else {
+        expr = `\${${t.envPrefix}_${suffix}:-\${CLIS_${suffix}:-}}`;
+      }
       envRows.push(`    ${padded}printf '%s' "${expr}" ;;`);
     }
   }
