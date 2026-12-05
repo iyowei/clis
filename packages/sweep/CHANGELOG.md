@@ -1,3 +1,28 @@
+## @iyowei/sweep [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.1.0...@iyowei/sweep@1.1.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **codd:** 修复折叠叶路径覆写、只读备份清理、诊断取消与跨端路径守卫 ([c9ba0c3](https://github.com/iyowei/clis/commit/c9ba0c3291bd4915150827bd21c534d54a50af71))
+* **scripts:** 转义新工具与安装器描述元字符、收紧 URL 列宽豁免并同步关联文档 ([d4f1dc4](https://github.com/iyowei/clis/commit/d4f1dc4cb55bce771550e52ea5eb5169f99f9eb3))
+* **sweep,sweep-cli:** 全平台防护 .GIT 与根目录预检并阻断 init 产出非法根配置 ([68a8194](https://github.com/iyowei/clis/commit/68a8194a1e95fa4e9bedea9ef44e829930c99b39))
+* **sweep,sweep-cli:** 封堵 Win32 NTFS 尾点空格与扩展 UNC 根逃逸并补齐 worktree/大小写/NFC 防线 ([6991656](https://github.com/iyowei/clis/commit/6991656a7c205b4b5ce2f9a13a3582c4f00f3b91))
+* **sweep,wake,codd,create-clis,cli-i18n:** 保留默认配置未折叠路径、统一平台路径原语并补齐脚手架盘符与权限守卫 ([cca8be9](https://github.com/iyowei/clis/commit/cca8be93ce931e781d613e26aa8b43cdcba08f1f))
+* **sweep,wake:** 收紧 Win32 绝对路径正则拒绝设备命名空间前缀 ([64de059](https://github.com/iyowei/clis/commit/64de0598b656eaa8df94296e64c43dd2394a702d))
+* **sweep:** 写侧安全复核拦截 Win32 盘符相对与设备前缀锚点并修复 C:.git 绕过 ([8c8d7c0](https://github.com/iyowei/clis/commit/8c8d7c010682e1049d85bf36acd5e9f24580cadf))
+* **sweep:** 对齐配置读写与迁移折叠路径风味并补齐 Win32 重命名重试 ([c12c5fd](https://github.com/iyowei/clis/commit/c12c5fdcc14b7b877190172d3485053de60b0652))
+* **sweep:** 封堵前导空白软链绕过并对齐非目录祖先写查与迁移折叠路径 ([3b9c92b](https://github.com/iyowei/clis/commit/3b9c92bad60a05ca383717ab34fe5c193fae4a62))
+* **sweep:** 拦截 Win32 ADS .git 伪装、非法祖先段与 GLOBAL 扩展别名根 ([b3b9336](https://github.com/iyowei/clis/commit/b3b9336893f64eae66e83d947fa7a9dc4cd98fcf))
+* **sweep:** 拦截文件系统根目录扫描与 Win32 .GIT 绕过并加固设备路径与挂载点回收站 ([11bbf87](https://github.com/iyowei/clis/commit/11bbf87d7eaba6f3c96751c782086a0afab03341))
+* **sweep:** 显式空或相对 HOME 拒穿透 passwd 并补齐配置与双语护栏 ([c120cc9](https://github.com/iyowei/clis/commit/c120cc9af4c22294cf615531c7e7219a14a40741))
+* **sweep:** 统一跨端家目录隔离、修复 Linux 空家目录回收站回归并拦截向导波浪线退化 ([098605f](https://github.com/iyowei/clis/commit/098605fa97c6b1154c22124f4aaa837a2746d23e))
+* **sweep:** 阻止白名单含 .git 退化全盘删除并补齐 .git 祖先段与大小写及 Win32 护栏 ([84c4d2c](https://github.com/iyowei/clis/commit/84c4d2c0f18da39fc92755ce564c4a41ca75e97a))
+* **wake,sweep:** 补齐发布白名单并修复相对路径与未折叠写盘绕过 ([5500190](https://github.com/iyowei/clis/commit/5500190dfd3e4cc791f41e6ca2b1c0430c752029))
+* 加固跨端原始路径防软链越界写、家目录防崩溃、codd 原子状态锁与 Windows 路径拦截 ([403a808](https://github.com/iyowei/clis/commit/403a8086dbc8a542dc375ae39731c15e8ffe819f))
+* 禁止空 HOME 与相对路径退化为 cwd 配置目录并修复语言探测解析 ([a26eaff](https://github.com/iyowei/clis/commit/a26eaff737da286ec9e3754e108e7c1a12803244))
+* 逐段核验原始路径拦截 symlink/.. 逃逸与悬空软链探测写入 ([14ef6f6](https://github.com/iyowei/clis/commit/14ef6f6b779421ba1d7bcdcbb9739740c026181f))
+* 阻断显式无效 HOME 在 Node 穿透宿主机家目录并补齐 sweep FIFO/软链与安全家目录迁口 ([78e839d](https://github.com/iyowei/clis/commit/78e839d54466a156a567a408d6fc152b23cef152))
+
 # @iyowei/sweep [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.0.3...@iyowei/sweep@1.1.0) (2026-12-04)
 
 
