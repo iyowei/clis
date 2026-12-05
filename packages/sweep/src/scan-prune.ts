@@ -9,6 +9,7 @@ import { readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SweepError } from './errors.ts';
+import { isFilesystemRootBody, nativeStyle } from './guard.ts';
 import { loc } from './locale.ts';
 import type {
   ScanHit,
@@ -63,18 +64,35 @@ export function createPruningScanner(): Scanner {
       /** 去重键 = target 的 realpath; 值为对外输出 (target 保留调用方拼写, 不被 realpath 改写) */
       const hitsByRealTarget = new Map<string, ScanHit>();
 
-      // 根去重: 同一 realpath 只遍历一次; 不存在的根记告警后跳过
+      // 根去重: 同一 realpath 只遍历一次; 不存在或指向文件系统根的根记告警后跳过
+      const style = options.style ?? nativeStyle();
       const seenRoots = new Set<string>();
       const roots: string[] = [];
       for (const root of options.roots) {
-        const key = await realpath(root).catch(() => null);
-        if (key === null) {
+        if (isFilesystemRootBody(root, style)) {
           warnings.push({
             code: 'SCAN_ROOT_UNAVAILABLE',
             message: loc(
               locale,
-              `根不可用, 已跳过: ${root}`,
-              `Skipped unavailable root: ${root}`,
+              `拒绝扫描文件系统根目录, 已跳过: ${root}`,
+              `Refused to scan filesystem root directory, skipped: ${root}`,
+            ),
+            path: root,
+          });
+          continue;
+        }
+        const key = await realpath(root).catch(() => null);
+        if (key === null || isFilesystemRootBody(key, style)) {
+          warnings.push({
+            code: 'SCAN_ROOT_UNAVAILABLE',
+            message: loc(
+              locale,
+              key === null
+                ? `根不可用, 已跳过: ${root}`
+                : `根解析至文件系统根目录, 已跳过: ${root} -> ${key}`,
+              key === null
+                ? `Skipped unavailable root: ${root}`
+                : `Skipped root resolving to filesystem root: ${root} -> ${key}`,
             ),
             path: root,
           });
@@ -130,7 +148,7 @@ export function createPruningScanner(): Scanner {
             }
             continue;
           }
-          if (name === GIT_DIR || exclude.has(name)) continue;
+          if (name.toLowerCase() === GIT_DIR || exclude.has(name)) continue;
 
           await walk(join(dir, name), included || include.has(name), root);
         }

@@ -15,7 +15,13 @@ import {
   normalizeSafeConfigPath,
   safeOsHomedir,
 } from './guard-device.ts';
-import { anchorChainPaths, nativeStyle } from './guard.ts';
+import {
+  POSIX_STYLE,
+  WIN32_STYLE,
+  anchorChainPaths,
+  isFilesystemRootBody,
+  nativeStyle,
+} from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import { type PresetsMap, createDefaultPresets } from './presets.ts';
 import type { CustomRule } from './rules.ts';
@@ -301,6 +307,15 @@ export function resolveDefaultRoot(home?: string): string {
   }
 }
 
+function isAnyFilesystemRoot(rawRoot: string): boolean {
+  const trimmed = rawRoot.trim();
+  if (trimmed === '') return false;
+  const style = /^(?:[A-Za-z]:[/\\]|[\\/]{2})/.test(trimmed)
+    ? WIN32_STYLE
+    : POSIX_STYLE;
+  return isFilesystemRootBody(trimmed, style);
+}
+
 /** 生成包含完整最佳实践的默认 v2 配置 (供 `sweep init` / `sweep init --default` 使用) */
 export function createDefaultConfig(options?: {
   roots?: string[];
@@ -313,16 +328,27 @@ export function createDefaultConfig(options?: {
 }): StoredConfigV2 {
   let roots: string[];
   if (options?.roots !== undefined && options.roots.length > 0) {
-    roots = [...options.roots];
-  } else {
-    const defaultRoot = resolveDefaultRoot(options?.homedir);
-    if (defaultRoot === '') {
+    if (options.roots.some((root) => isAnyFilesystemRoot(root))) {
       throw new SweepError(
         'INVALID_ARGUMENT',
         loc(
           options?.locale,
-          '无法解析默认扫描根目录 (未提供 roots 且缺少有效绝对家目录)',
-          'Unable to resolve default scan root (neither roots nor a valid absolute home directory is available)',
+          '字段 roots 不能包含文件系统根目录',
+          "field 'roots' cannot contain filesystem root directories",
+        ),
+        { field: 'roots' },
+      );
+    }
+    roots = [...options.roots];
+  } else {
+    const defaultRoot = resolveDefaultRoot(options?.homedir);
+    if (defaultRoot === '' || isAnyFilesystemRoot(defaultRoot)) {
+      throw new SweepError(
+        'INVALID_ARGUMENT',
+        loc(
+          options?.locale,
+          '无法解析默认扫描根目录 (未提供 roots 且缺少有效非根绝对家目录)',
+          'Unable to resolve default scan root (neither roots nor a valid non-root absolute home directory is available)',
         ),
         { field: 'roots' },
       );

@@ -122,7 +122,7 @@ function processDirectoryEntries(
 
     const name = entry.name;
     if (entry.isDirectory()) {
-      if ((ctx.style.caseInsensitive ? name.toLowerCase() : name) === GIT_DIR) {
+      if (name.toLowerCase() === GIT_DIR) {
         continue;
       }
 

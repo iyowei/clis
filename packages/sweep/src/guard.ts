@@ -17,6 +17,7 @@ import {
   makeGuardRejection,
   runCrossDeviceProbe,
   safeOsHomedir,
+  stripWinSegmentNoise,
 } from './guard-device.ts';
 import type { SweepLocale } from './locale.ts';
 
@@ -81,16 +82,13 @@ export function hasSafeTargetLeaf(target: string, style: PathStyle): boolean {
   }
   if (isFilesystemRootBody(target, style)) return false;
   const leaf = style.ops.basename(target);
-  if (
+  return !(
     leaf === '' ||
     leaf === '.' ||
     leaf === '..' ||
-    fold(leaf, style) === '.git' ||
+    leaf.toLowerCase() === '.git' ||
     leaf === '*'
-  ) {
-    return false;
-  }
-  return true;
+  );
 }
 
 /**
@@ -113,15 +111,20 @@ export function insideAnyRoot(
   });
 }
 
-/** 不变量 ③ a: realPath 是文件系统根本体 (posix 的 /、win32 的盘根; 先 normalize 消去正斜杠与冗余分隔符) */
+/** 不变量 ③ a: realPath 是文件系统根本体 (posix 的 /、win32 的盘根; 先 normalize 消去正斜杠与冗余分隔符, win32 同时按 NTFS 规则剥除段尾空格与点) */
 export function isFilesystemRootBody(
   realPath: string,
   style: PathStyle,
 ): boolean {
-  if (realPath === '') return false;
-  const normalized = style.ops.normalize(realPath);
-  const root = style.ops.parse(normalized).root;
-  return root !== '' && fold(root, style) === fold(normalized, style);
+  const isRoot = (p: string): boolean => {
+    const norm = p === '' ? '' : style.ops.normalize(p);
+    const root = norm === '' ? '' : style.ops.parse(norm).root;
+    return root !== '' && fold(root, style) === fold(norm, style);
+  };
+  return (
+    isRoot(realPath) ||
+    (style.name === 'win32' && isRoot(stripWinSegmentNoise(realPath)))
+  );
 }
 
 /** 不变量 ③ b: realPath 是 home 本体 (用 relative === '' 消去尾分隔符与正反斜杠差异); home 传 null 即关闭该防线 */

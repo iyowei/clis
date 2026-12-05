@@ -6,7 +6,12 @@
  */
 import { realpath, stat } from 'node:fs/promises';
 
-import { type PathStyle, dedupeKey, insideAnyRoot } from './guard.ts';
+import {
+  type PathStyle,
+  dedupeKey,
+  insideAnyRoot,
+  isFilesystemRootBody,
+} from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import type { SweepWarning } from './types.ts';
 
@@ -81,8 +86,36 @@ export async function precheckRoots(
 
   const outcomes = await Promise.all(
     inputRoots.map(async (root): Promise<ProbeOutcome> => {
+      if (isFilesystemRootBody(root, style)) {
+        return {
+          ok: false,
+          warning: {
+            code: 'SCAN_ROOT_UNAVAILABLE',
+            message: loc(
+              locale,
+              `拒绝扫描文件系统根目录, 已跳过: ${root}`,
+              `Refused to scan filesystem root directory, skipped: ${root}`,
+            ),
+            path: root,
+          },
+        };
+      }
       try {
         const resolved = await realpath(root);
+        if (isFilesystemRootBody(resolved, style)) {
+          return {
+            ok: false,
+            warning: {
+              code: 'SCAN_ROOT_UNAVAILABLE',
+              message: loc(
+                locale,
+                `根解析至文件系统根目录, 已跳过: ${root} -> ${resolved}`,
+                `Skipped root resolving to filesystem root: ${root} -> ${resolved}`,
+              ),
+              path: root,
+            },
+          };
+        }
         if (!(await stat(resolved)).isDirectory()) {
           return {
             ok: false,

@@ -22,6 +22,8 @@ import {
   checkTargetWritable,
   collapseConfigPath,
   findUnexpandableTildeTokens,
+  formatRootCheckErrors,
+  isAnyFilesystemRoot,
   parseNameList,
   parsePathList,
   parsePresetList,
@@ -159,7 +161,11 @@ async function promptValidRoots(
   const { io } = deps;
   const { color } = io;
   const resolvedDefault = resolveDefaultRoot(home);
-  const defaultRoot = resolvedDefault || (home.trim() !== '' ? home : '');
+  const candidateDefault = resolvedDefault || (home.trim() !== '' ? home : '');
+  const defaultRoot =
+    candidateDefault !== '' && !isAnyFilesystemRoot(candidateDefault)
+      ? candidateDefault
+      : '';
   const style = inferPathStyle(home || defaultRoot, deps.platform);
   const defaultRootLabel =
     defaultRoot !== '' && resolvedDefault === defaultRoot
@@ -213,45 +219,11 @@ async function promptValidRoots(
       continue;
     }
 
-    const { missing, notDir, symlinked } = await checkRoots(roots, deps);
-    if (missing.length === 0 && notDir.length === 0 && symlinked.length === 0) {
-      return roots;
-    }
-    for (const path of missing) {
-      io.print(
-        statusErrorLine(
-          t(
-            locale,
-            `根不存在: ${sanitizeLine(path)}`,
-            `Root does not exist: ${sanitizeLine(path)}`,
-          ),
-          color,
-        ),
-      );
-    }
-    for (const path of notDir) {
-      io.print(
-        statusErrorLine(
-          t(
-            locale,
-            `根不是目录: ${sanitizeLine(path)}`,
-            `Root is not a directory: ${sanitizeLine(path)}`,
-          ),
-          color,
-        ),
-      );
-    }
-    for (const item of symlinked) {
-      io.print(
-        statusErrorLine(
-          t(
-            locale,
-            `根锚点链上有符号链接: ${sanitizeLine(item.link)} (根: ${sanitizeLine(item.root)}); 删除侧要求真实路径, 请改写为不含符号链接的形态`,
-            `Root contains symlink on anchor chain: ${sanitizeLine(item.link)} (root: ${sanitizeLine(item.root)}); use a real directory path`,
-          ),
-          color,
-        ),
-      );
+    const checked = await checkRoots(roots, deps);
+    const errors = formatRootCheckErrors(checked, locale);
+    if (errors.length === 0) return roots;
+    for (const msg of errors) {
+      io.print(statusErrorLine(msg, color));
     }
   }
 }

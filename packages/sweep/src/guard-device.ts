@@ -205,6 +205,18 @@ export async function inspectConfigPathChain(
   return null;
 }
 
+/** 按 NTFS 规则剥离 Windows 路径段尾随空格与点 (保留父目录段 `..`) */
+export function stripWinSegmentNoise(rawPath: string): string {
+  return rawPath
+    .split(/([\\/]+)/)
+    .map((part) => {
+      if (part === '' || /^[\\/]+$/.test(part)) return part;
+      const noTrailWs = part.replace(/\s+$/, '');
+      return noTrailWs === '..' ? '..' : noTrailWs.replace(/[.\s]+$/, '');
+    })
+    .join('');
+}
+
 /** 读取环境变量 (Win32 大小写无关匹配) */
 function readEnvCaseAware(
   env: NodeJS.ProcessEnv,

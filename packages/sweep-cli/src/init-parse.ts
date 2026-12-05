@@ -5,8 +5,11 @@ import { join, posix, resolve, win32 } from 'node:path';
 
 import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 import {
+  POSIX_STYLE,
   type PresetsMap,
+  WIN32_STYLE,
   createDefaultPresets,
+  isFilesystemRootBody,
   isPresetName,
 } from '@iyowei/sweep';
 
@@ -113,10 +116,21 @@ export function parsePresetList(
   return { ok: true, presets };
 }
 
+/** 判定给定路径拼写是否为任意平台的文件系统根目录 (如 /、C:\、C:\ 、\\srv\share\) */
+export function isAnyFilesystemRoot(rawRoot: string): boolean {
+  const trimmed = rawRoot.trim();
+  if (trimmed === '') return false;
+  const style = /^(?:[A-Za-z]:[/\\]|[\\/]{2})/.test(trimmed)
+    ? WIN32_STYLE
+    : POSIX_STYLE;
+  return isFilesystemRootBody(trimmed, style);
+}
+
 export interface RootCheckResult {
   missing: string[];
   notDir: string[];
   symlinked: { root: string; link: string }[];
+  fsRoots: string[];
 }
 
 export async function checkRoots(
@@ -130,8 +144,13 @@ export async function checkRoots(
   const missing: string[] = [];
   const notDir: string[] = [];
   const symlinked: { root: string; link: string }[] = [];
+  const fsRoots: string[] = [];
 
   for (const root of roots) {
+    if (isAnyFilesystemRoot(root)) {
+      fsRoots.push(root);
+      continue;
+    }
     if (deps.rootExists !== undefined && !(await deps.rootExists(root))) {
       missing.push(root);
       continue;
@@ -146,7 +165,52 @@ export async function checkRoots(
       else missing.push(root);
     }
   }
-  return { missing, notDir, symlinked };
+  return { missing, notDir, symlinked, fsRoots };
+}
+
+/** 将扫描根校验失败结果格式化为中英双语错误行列表 */
+export function formatRootCheckErrors(
+  res: RootCheckResult,
+  locale: Locale,
+): string[] {
+  const lines: string[] = [];
+  for (const path of res.fsRoots) {
+    lines.push(
+      t(
+        locale,
+        `不能使用文件系统根目录作为扫描根: ${sanitizeLine(path)}`,
+        `Cannot use filesystem root directory as scan root: ${sanitizeLine(path)}`,
+      ),
+    );
+  }
+  for (const path of res.missing) {
+    lines.push(
+      t(
+        locale,
+        `根不存在: ${sanitizeLine(path)}`,
+        `Root does not exist: ${sanitizeLine(path)}`,
+      ),
+    );
+  }
+  for (const path of res.notDir) {
+    lines.push(
+      t(
+        locale,
+        `根不是目录: ${sanitizeLine(path)}`,
+        `Root is not a directory: ${sanitizeLine(path)}`,
+      ),
+    );
+  }
+  for (const item of res.symlinked) {
+    lines.push(
+      t(
+        locale,
+        `根锚点链上有符号链接: ${sanitizeLine(item.link)} (根: ${sanitizeLine(item.root)}); 删除侧要求真实路径, 请改写为不含符号链接的形态`,
+        `Root contains symlink on anchor chain: ${sanitizeLine(item.link)} (root: ${sanitizeLine(item.root)}); use a real directory path`,
+      ),
+    );
+  }
+  return lines;
 }
 
 /** 判定配置路径是否为非法目录/点段写法 (尾斜杠或末段 `.` / `..`, 严格按目标平台分隔符解析) */
