@@ -1,3 +1,42 @@
+## @iyowei/fan-cli [1.13.2](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.13.1...@iyowei/fan-cli@1.13.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **cli-i18n,wake,create-clis:** 修复值槽 -- 截断双语 JSON 预扫、兼容 Linux arp 与设备前缀拦截 ([f90374d](https://github.com/iyowei/clis/commit/f90374d1bd16f7a704d46554b00cc5b9e43119ae))
+* **cli-i18n:** 统一重复 --lang 最终语言与非吞噬占位并补齐跨 CLI 参数与控制符净化 ([cdea185](https://github.com/iyowei/clis/commit/cdea18581e0065c37e7269b237e6598bf3ecf22e))
+* **cli:** 对齐全仓 CLI 与模板的语言优先级、终端转义净化与根值旗标作用域 ([c9bfb3f](https://github.com/iyowei/clis/commit/c9bfb3fc48b059d3a64b85244cafb2168e0e0c3b))
+* **cli:** 收紧子命令值旗标作用域并统一复用外部错误消毒原语 ([096307b](https://github.com/iyowei/clis/commit/096307b1b729d252a0583badbaa0a263baf88e05))
+* **codd,cli-i18n,cli-shells:** 补齐 Podman 信号凭据清理与全仓状态机参数/ANSI/spinner 契约 ([761dbd1](https://github.com/iyowei/clis/commit/761dbd107f0ec846112c54c6e9bcc2985fa9e362))
+* **codd,cli-shells:** 补齐演练沙箱信号退出判断与全仓子命令值槽边界 ([7af47b5](https://github.com/iyowei/clis/commit/7af47b507c4acb3afe42e49cd5b2e10d8f0527a4))
+* **fan,fan-cli:** 收紧离线状态软链预检与升级后守护同步入口校验 ([742bcf4](https://github.com/iyowei/clis/commit/742bcf41fc91c389acda5057fcc6df2481f7cda9))
+* **fan,wake:** 统一折叠状态与配置路径阻断 nonexistent/.. 绕过并收紧可执行校验 ([dfc55b5](https://github.com/iyowei/clis/commit/dfc55b501fcbd5e6da56585906b94e253fabaa26))
+* **fan:** 修复原生 FIFO 持锁死锁与 TS 0700 提权断链并补齐子命令后置 --lang 吸收 ([301ab51](https://github.com/iyowei/clis/commit/301ab51562edc35c483a5ab1251e733857be1d01))
+* **fan:** 修复原生守护 thermal 并发竞争与 TOCTOU 并为非交互模式补齐 sudo -n 守卫 ([00f9636](https://github.com/iyowei/clis/commit/00f96364eae5cb9bad76f194c25325c8284b78ce))
+* **fan:** 修复原生守护状态解析堆释放后使用、转速上界与热保护状态机并加固 TS 读盘与 TTY 提权 ([000a8d7](https://github.com/iyowei/clis/commit/000a8d71c64cd42d8f9efc74b61eac0bea97e886))
+* **fan:** 修复守护同步提权回归、原生暂停态温控旁路与 Node 直跑入口守卫 ([99a515b](https://github.com/iyowei/clis/commit/99a515b9b5d616a8112dc22741d45ef4e9c0003b))
+* **fan:** 守护在线时严格拒止不可信环境变量状态路径并修复编程入口校验 ([45b4c21](https://github.com/iyowei/clis/commit/45b4c21eadb94f1b06818154b34acbd05e2d1fca))
+* **fan:** 阻断控制器将 FAN_STATE_PATH 透传至特权守护同步并补齐 daemon_suspended 双语与中断收口 ([1a051e5](https://github.com/iyowei/clis/commit/1a051e53eed5331dae0fc6e59603279a838ebef3))
+* **installer:** 修复 wget 逐跳重定向路径解析、跨协议阻断与保留目录对称性 ([4a0ce25](https://github.com/iyowei/clis/commit/4a0ce25371088419a8731f3348ac0a58cc23c7cb))
+* **installer:** 封堵安装脚本大写 HTTPS 降级、悬空软链卸载与垫片变量继承 ([f4e591d](https://github.com/iyowei/clis/commit/f4e591d21cf5adf9a298ff8c2bcaa30a3569df3c))
+* **installer:** 清除 BUN_OPTIONS 与非标识符 npm_config、锁死依赖协议白名单并修复单包临时目录竞态 ([a5e16af](https://github.com/iyowei/clis/commit/a5e16afb4f11844e672d8aa19ef3f11e0bb4982c))
+* **installer:** 统一大写 HTTPS 校验、修复 wget 签名查询串误杀并同步卸载护栏 ([1f7ad6a](https://github.com/iyowei/clis/commit/1f7ad6aa56c69b175f8ec06e1731d9ddf90eed95))
+* **installer:** 隔离依赖安装配置、修复非 ASCII 垫片与 8.3 短名守卫并拒绝空校验参数 ([d32b360](https://github.com/iyowei/clis/commit/d32b360af0f4c9cda41970d4ab03f84fd0f58f24))
+* **launcher:** 收口启动器 TTY 防重发 SIGINT 与全仓 CLI 取消收尾护盾并禁 Windows 强杀 ([7b8bc70](https://github.com/iyowei/clis/commit/7b8bc703964f3aa26570e758b7e43396761504ec))
+* **launcher:** 转发启动器信号防终端锁死孤儿并静默 create-clis JSON 安装钩子 ([c105627](https://github.com/iyowei/clis/commit/c10562765f345135bdd2c02a117ade1cacaebaf9))
+* **scripts,install:** 加固 wget 逐跳 HTTPS 防降级、Homebrew 与清单代码生成白名单及 ci-remote SSH 注入防护 ([0fb9066](https://github.com/iyowei/clis/commit/0fb90664216c58f86d064abea3e8fc0bb315804d))
+* **scripts:** 拦截 ci-remote 点段与 UNC 目录并同步 Win32 启动器入口线索 ([0f46c91](https://github.com/iyowei/clis/commit/0f46c9156b755055616cb4f926b6f4d9e8b52f39))
+* **scripts:** 转义新工具与安装器描述元字符、收紧 URL 列宽豁免并同步关联文档 ([d4f1dc4](https://github.com/iyowei/clis/commit/d4f1dc4cb55bce771550e52ea5eb5169f99f9eb3))
+* 修复 lang 环境覆盖假报与摘要语言泄漏并对齐全仓控制面参数路由与契约门禁 ([a5e1254](https://github.com/iyowei/clis/commit/a5e1254679805c04cc83b8080700e3450e9a559b))
+* 消除 Windows .cmd 引号奇偶反转命令注入、剥离暂存私有 devDeps 并加固 Windows 卸载守卫 ([5935aff](https://github.com/iyowei/clis/commit/5935aff440847f5eda42cf7f4f9cae272ad1b70f))
+* 统一全仓 CLI 布尔与带值旗标契约、启动器守卫并修复 new:tool、发版锁同步与文档漂移 ([2f5aa13](https://github.com/iyowei/clis/commit/2f5aa13b06fed56d96edd2b20cdb488d23187f69))
+* 统一全仓 CLI 的 -- 选项终止符与控制面参数校验契约 ([197694b](https://github.com/iyowei/clis/commit/197694b48fc2872b4f5c27acab080161fd166b5c))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.7.2
+
 ## @iyowei/fan-cli [1.13.1](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.13.0...@iyowei/fan-cli@1.13.1) (2026-12-04)
 
 
