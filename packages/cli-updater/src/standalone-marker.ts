@@ -299,7 +299,74 @@ const STRIPPED_STAGING_PKG_FIELDS = [
   'bundleDependencies',
 ] as const;
 
-/** 在暂存目录清除根级不受信任配置/预装 node_modules/锁文件并剥离非生产 package.json 字段 */
+const SAFE_DEP_NAME_RE =
+  /^(?:@[a-z0-9~_][a-z0-9._~-]*\/)?[a-z0-9~_][a-z0-9._~-]*$/i;
+const SAFE_DEP_VERSION_RE = /^[a-zA-Z0-9._*xX^~<>=|+\-\s]+$/;
+function hasDepControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isSafeRegistryDepSpec(rawSpec: unknown): boolean {
+  if (typeof rawSpec !== 'string') return false;
+  const spec = rawSpec.trim();
+  if (spec === '' || spec.length > 256 || hasDepControlChar(spec)) {
+    return false;
+  }
+  if (spec.startsWith('npm:')) {
+    const rest = spec.slice(4);
+    const atIdx = rest.startsWith('@')
+      ? rest.indexOf('@', 1)
+      : rest.indexOf('@');
+    const aliasPkg = atIdx === -1 ? rest : rest.slice(0, atIdx);
+    const aliasVer = atIdx === -1 ? '' : rest.slice(atIdx + 1).trim();
+    if (
+      !SAFE_DEP_NAME_RE.test(aliasPkg) ||
+      aliasPkg.split('/').some((seg) => seg === '.' || seg === '..')
+    ) {
+      return false;
+    }
+    if (atIdx === -1) return true;
+    return (
+      aliasVer !== '' &&
+      !aliasVer.startsWith('-') &&
+      (!aliasVer.startsWith('~') || /^~(?:\s*[vV]?\d|=)/.test(aliasVer)) &&
+      SAFE_DEP_VERSION_RE.test(aliasVer)
+    );
+  }
+  if (spec === '.' || spec === '..' || spec.startsWith('-')) return false;
+  if (spec.startsWith('~') && !/^~(?:\s*[vV]?\d|=)/.test(spec)) return false;
+  if (/[/:\\]/.test(spec)) return false;
+  return SAFE_DEP_VERSION_RE.test(spec);
+}
+
+/** 强制校验解包 package.json 的 dependencies 仅含合法注册表版本/tag 范围, 拒收 URL / file: / git / workspace 等非注册表协议 */
+export function assertSafeRegistryDependencies(deps: unknown): void {
+  if (deps === undefined || deps === null) return;
+  if (typeof deps !== 'object' || Array.isArray(deps)) {
+    throw new Error('package.json dependencies field is invalid');
+  }
+  for (const [depName, depSpec] of Object.entries(
+    deps as Record<string, unknown>,
+  )) {
+    if (
+      !SAFE_DEP_NAME_RE.test(depName) ||
+      depName.split('/').some((seg) => seg === '.' || seg === '..')
+    ) {
+      throw new Error(`Refusing invalid dependency name: ${depName}`);
+    }
+    if (!isSafeRegistryDepSpec(depSpec)) {
+      throw new Error(
+        `Refusing non-registry or unsafe dependency specifier: ${depName}@${String(depSpec)}`,
+      );
+    }
+  }
+}
+
+/** 在暂存目录清除根级不受信任配置/预装 node_modules/锁文件, 校验 dependencies 协议白名单并剥离非生产 package.json 字段 */
 export function sanitizeStagingPackageJson(stagingDir: string): void {
   for (const cfg of UNTRUSTED_STAGING_CONFIGS) {
     try {
@@ -309,25 +376,23 @@ export function sanitizeStagingPackageJson(stagingDir: string): void {
     }
   }
   const pkgPath = join(stagingDir, 'package.json');
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'));
-    if (
-      typeof parsed !== 'object' ||
-      parsed === null ||
-      Array.isArray(parsed)
-    ) {
-      return;
-    }
-    const obj = parsed as Record<string, unknown>;
-    if (!STRIPPED_STAGING_PKG_FIELDS.some((field) => field in obj)) return;
-    const prodPkg: Record<string, unknown> = { ...obj };
-    for (const field of STRIPPED_STAGING_PKG_FIELDS) {
-      delete prodPkg[field];
-    }
-    writeFileSync(pkgPath, `${JSON.stringify(prodPkg, null, 2)}\n`, 'utf8');
+    parsed = JSON.parse(readFileSync(pkgPath, 'utf8'));
   } catch {
-    // 若读取或解析失败, 交由后续包管理器明确报错
+    return;
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return;
+  }
+  const obj = parsed as Record<string, unknown>;
+  assertSafeRegistryDependencies(obj.dependencies);
+  if (!STRIPPED_STAGING_PKG_FIELDS.some((field) => field in obj)) return;
+  const prodPkg: Record<string, unknown> = { ...obj };
+  for (const field of STRIPPED_STAGING_PKG_FIELDS) {
+    delete prodPkg[field];
+  }
+  writeFileSync(pkgPath, `${JSON.stringify(prodPkg, null, 2)}\n`, 'utf8');
 }
 
 /** 创建隔离临时依赖配置文件与空家目录 (`bunfig.toml` + 双独立空 npmrc + `empty-home`), 供独立自更新补装依赖使用 */
@@ -377,7 +442,10 @@ export function buildDepInstallEnv(
       low === 'npm_lifecycle_event' ||
       low === 'npm_lifecycle_script' ||
       low === 'npm_package_json' ||
-      low === 'init_cwd'
+      low === 'init_cwd' ||
+      low === 'bun_options' ||
+      low === 'bun_inspect_preload' ||
+      low === 'node_options'
     ) {
       continue;
     }

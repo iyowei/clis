@@ -173,6 +173,9 @@ const STRIPPED_LIFECYCLE_ENV_LOWER = new Set([
   'npm_lifecycle_script',
   'npm_package_json',
   'init_cwd',
+  'bun_options',
+  'bun_inspect_preload',
+  'node_options',
 ]);
 
 export function buildIsolatedEnv(

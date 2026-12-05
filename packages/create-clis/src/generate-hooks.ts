@@ -13,7 +13,11 @@ import { cleanGitEnv } from '../../../scripts/lib/git-env.ts';
 const WIN32_ABS_DIR_RE =
   /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
+const WIN32_CMD_EXE_RE = /^[A-Za-z]:[/\\].*[/\\]cmd\.exe$/i;
 const WIN32_HOOK_EXTS = ['.exe', '.com', '.cmd'] as const;
+
+const hasWinDotDotSegment = (p: string): boolean =>
+  p.split(/[/\\]/).includes('..');
 
 const isFileAt = (filePath: string): boolean => {
   try {
@@ -72,11 +76,15 @@ function escapePercentAndBang(value: string, prefix: '^' | '^^^'): string {
   return out;
 }
 
-/** 转义 Windows .cmd/.bat 自身路径 (第一层 cmd.exe 解析: 常规段双引号保护, `%` / `!` 拆出用 `^`) */
+/** 转义 Windows .cmd/.bat 自身路径 (第一层 cmd.exe 解析: 常规段双引号保护, `%` / `!` 拆出用 `^`, 拒收 `%`+`[&|<>^()]`) */
 function escapeBatchPath(batchPath: string): string {
-  if (batchPath === '' || CMD_FORBIDDEN_RE.test(batchPath)) {
+  if (
+    batchPath === '' ||
+    CMD_FORBIDDEN_RE.test(batchPath) ||
+    (batchPath.includes('%') && CMD_PERCENT_ESCAPE_HAZARD_RE.test(batchPath))
+  ) {
     throw new Error(
-      'Windows 批处理路径包含非法控制字符或双引号, 拒绝经 cmd.exe 执行',
+      'Windows 批处理路径包含非法控制字符、双引号或不可安全转义的 % 组合, 拒绝经 cmd.exe 执行',
     );
   }
   if (!/[%!]/.test(batchPath)) return wrapDoubleQuotes(batchPath);
@@ -108,24 +116,41 @@ export function buildBatchInvocation(
   args: readonly string[],
   env: Record<string, string> = {},
 ): { command: string; args: string[]; windowsVerbatimArguments: boolean } {
+  const allTokens = [batchPath, ...args];
+  if (
+    allTokens.some((tok) => tok.includes('%')) &&
+    allTokens.some((tok) => CMD_PERCENT_ESCAPE_HAZARD_RE.test(tok))
+  ) {
+    throw new Error(
+      'Windows 批处理整行同时包含 % 与命令连接/分组元字符, 存在二次展开逃逸风险, 拒绝经 cmd.exe 执行',
+    );
+  }
   const escapedPath = escapeBatchPath(batchPath);
   const escapedArgs = args.map((arg) => escapeBatchArg(arg));
   const inner =
     escapedArgs.length === 0
       ? escapedPath
       : `${escapedPath} ${escapedArgs.join(' ')}`;
-  const rawComspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || '';
   const sysRoot =
     env.SystemRoot?.trim() ||
     env.SYSTEMROOT?.trim() ||
     env.WINDIR?.trim() ||
     env.windir?.trim() ||
     '';
+  const rawComspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || '';
   let comspec = 'C:\\Windows\\System32\\cmd.exe';
-  if (WIN32_DRIVE_ABS_RE.test(rawComspec)) {
-    comspec = rawComspec;
-  } else if (WIN32_DRIVE_ABS_RE.test(sysRoot)) {
+  if (
+    WIN32_DRIVE_ABS_RE.test(sysRoot) &&
+    !CMD_FORBIDDEN_RE.test(sysRoot) &&
+    !hasWinDotDotSegment(sysRoot)
+  ) {
     comspec = win32.join(sysRoot, 'System32', 'cmd.exe');
+  } else if (
+    WIN32_CMD_EXE_RE.test(rawComspec) &&
+    !CMD_FORBIDDEN_RE.test(rawComspec) &&
+    !hasWinDotDotSegment(rawComspec)
+  ) {
+    comspec = rawComspec;
   }
   return {
     command: comspec,

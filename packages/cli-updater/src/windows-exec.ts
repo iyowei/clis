@@ -179,13 +179,11 @@ const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 
 const WIN32_CMD_EXE_RE = /^[A-Za-z]:[/\\].*[/\\]cmd\.exe$/i;
 
+function hasWinDotDotSegment(p: string): boolean {
+  return p.split(/[/\\]/).includes('..');
+}
+
 function pickComSpec(env: NodeJS.ProcessEnv): string {
-  for (const candidate of [env.ComSpec, env.COMSPEC]) {
-    if (typeof candidate === 'string') {
-      const trimmed = candidate.trim();
-      if (WIN32_CMD_EXE_RE.test(trimmed)) return trimmed;
-    }
-  }
   for (const rawRoot of [
     env.SystemRoot,
     env.SYSTEMROOT,
@@ -194,8 +192,24 @@ function pickComSpec(env: NodeJS.ProcessEnv): string {
   ]) {
     if (typeof rawRoot === 'string') {
       const trimmed = rawRoot.trim();
-      if (WIN32_DRIVE_ABS_RE.test(trimmed)) {
+      if (
+        WIN32_DRIVE_ABS_RE.test(trimmed) &&
+        !CMD_FORBIDDEN_RE.test(trimmed) &&
+        !hasWinDotDotSegment(trimmed)
+      ) {
         return win32.join(trimmed, 'System32', 'cmd.exe');
+      }
+    }
+  }
+  for (const candidate of [env.ComSpec, env.COMSPEC]) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (
+        WIN32_CMD_EXE_RE.test(trimmed) &&
+        !CMD_FORBIDDEN_RE.test(trimmed) &&
+        !hasWinDotDotSegment(trimmed)
+      ) {
+        return trimmed;
       }
     }
   }
