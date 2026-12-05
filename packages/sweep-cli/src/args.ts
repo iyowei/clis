@@ -142,6 +142,7 @@ function peelSubJson(
 ): { json: boolean; clean: string[] } {
   let json = false;
   let afterDash = false;
+  let expectValue = false;
   const clean: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i]!;
@@ -149,17 +150,28 @@ function peelSubJson(
       clean.push(tok);
       continue;
     }
-    const prevExpectsValue = i > 0 && valueFlags.has(args[i - 1]!);
-    if (tok === '--' && !prevExpectsValue) {
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') {
+        json = true;
+        clean.push(tok);
+        continue;
+      }
+      if (tok === '--' || !tok.startsWith('-')) {
+        clean.push(tok);
+        continue;
+      }
+    }
+    if (tok === '--') {
       afterDash = true;
       clean.push(tok);
       continue;
     }
     if (tok === '--json') {
       json = true;
-      if (prevExpectsValue) clean.push(tok);
       continue;
     }
+    if (valueFlags.has(tok)) expectValue = true;
     clean.push(tok);
   }
   return { json, clean };
@@ -288,35 +300,39 @@ export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
       continue;
     }
     if (VALUE_FLAGS.has(arg)) {
+      const effLoc: Locale =
+        options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
       const value = argv[index + 1];
       if (value === undefined || value === '' || value.startsWith('-')) {
         return {
           ok: false,
           message: t(
-            locale,
+            effLoc,
             `参数 ${arg} 缺少取值`,
             `Option ${arg} requires a value`,
           ),
         };
       }
-      const err = applyValueFlag(options, arg as ValueFlag, value, locale);
+      const err = applyValueFlag(options, arg as ValueFlag, value, effLoc);
       if (err !== null) return { ok: false, message: err };
       index += 1;
       continue;
     }
     const eq = splitEqualsFlag(arg);
     if (eq !== null) {
+      const effLoc: Locale =
+        options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
       if (eq.value === '') {
         return {
           ok: false,
           message: t(
-            locale,
+            effLoc,
             `参数 ${eq.flag} 缺少取值`,
             `Option ${eq.flag} requires a value`,
           ),
         };
       }
-      const err = applyValueFlag(options, eq.flag, eq.value, locale);
+      const err = applyValueFlag(options, eq.flag, eq.value, effLoc);
       if (err !== null) return { ok: false, message: err };
       continue;
     }

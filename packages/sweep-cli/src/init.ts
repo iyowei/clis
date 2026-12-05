@@ -163,7 +163,8 @@ async function promptValidRoots(
   const resolvedDefault = resolveDefaultRoot(home);
   const candidateDefault = resolvedDefault || (home.trim() !== '' ? home : '');
   const defaultRoot =
-    candidateDefault !== '' && !isAnyFilesystemRoot(candidateDefault)
+    candidateDefault !== '' &&
+    !isAnyFilesystemRoot(candidateDefault, deps.platform)
       ? candidateDefault
       : '';
   const style = inferPathStyle(home || defaultRoot, deps.platform);

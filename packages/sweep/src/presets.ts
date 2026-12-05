@@ -180,8 +180,11 @@ export const BUILTIN_PRESETS: readonly PresetSpec[] = Object.freeze([
         return ctx.siblingFiles.has('pom.xml');
       }
       // 家目录本体的 ~/.gradle 是全局工具链缓存, 严禁被 java 预设纳入 (复用 isHomeBody 消除软链/尾斜杠/win32 大小写差异)
-      if (ctx.name === '.gradle' && ctx.realHome !== null) {
-        const style = ctx.style ?? nativeStyle();
+      const style = ctx.style ?? nativeStyle();
+      const isGradle = style.caseInsensitive
+        ? ctx.name.toLowerCase() === '.gradle'
+        : ctx.name === '.gradle';
+      if (isGradle && ctx.realHome !== null) {
         if (isHomeBody(ctx.parentDir, ctx.realHome, style)) return false;
         const resolvedParent = await realpath(ctx.parentDir).catch(
           () => ctx.parentDir,

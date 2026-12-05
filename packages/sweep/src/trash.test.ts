@@ -61,13 +61,13 @@ describe('trash 工具纯函数', () => {
       '2026-11-05T08:09:03',
     );
     expect(resolveXdgTrashDir({ XDG_DATA_HOME: '/data/xdg' }, '/home/u')).toBe(
-      join('/data/xdg', 'Trash'),
+      '/data/xdg/Trash',
     );
     expect(resolveXdgTrashDir({ XDG_DATA_HOME: 'relative' }, '/home/u')).toBe(
-      join('/home/u', '.local', 'share', 'Trash'),
+      '/home/u/.local/share/Trash',
     );
     expect(resolveXdgTrashDir({}, '/home/u')).toBe(
-      join('/home/u', '.local', 'share', 'Trash'),
+      '/home/u/.local/share/Trash',
     );
     expect(
       resolveWindowsPowerShell({ SystemRoot: '  D:\\Windows  ' }, () => true),

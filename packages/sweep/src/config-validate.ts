@@ -383,10 +383,13 @@ export function parseV2ConfigObject(
   const isFsRoot = (rawRoot: string): boolean => {
     const trimmed = rawRoot.trim();
     if (trimmed === '') return false;
-    const style = /^(?:[A-Za-z]:[/\\]|[\\/]{2})/.test(trimmed)
-      ? WIN32_STYLE
-      : POSIX_STYLE;
-    return isFilesystemRootBody(trimmed, style);
+    const isWinShape =
+      /^(?:[A-Za-z]:[/\\]|\\|[\\/]{2}[?.][\\/])/.test(trimmed) ||
+      (process.platform === 'win32' && trimmed.startsWith('//'));
+    return isFilesystemRootBody(
+      trimmed,
+      isWinShape ? WIN32_STYLE : POSIX_STYLE,
+    );
   };
 
   let roots: string[];

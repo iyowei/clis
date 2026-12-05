@@ -217,6 +217,34 @@ export function stripWinSegmentNoise(rawPath: string): string {
     .join('');
 }
 
+/** 归一 Win32 扩展前缀 (`\\?\UNC\` / `//?/UNC/` -> `\\`; `\\?\C:\` / `//?/C:/` -> `C:\`) 以便精确识别文件系统根 */
+export function normalizeWinRootPrefix(rawPath: string): string {
+  if (/^[\\/]{2}[?.][\\/]unc[\\/]/i.test(rawPath)) {
+    return `\\\\${rawPath.slice(8)}`;
+  }
+  if (/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/i.test(rawPath)) {
+    return rawPath.slice(4);
+  }
+  return rawPath;
+}
+
+/** 判定单个 Win32 非根路径段是否含 NTFS 尾随点/空白、备用数据流冒号或折叠后退化为空/`.`/`..` */
+export function isWinUnsafeSegment(segment: string): boolean {
+  if (/[.\s]+$/.test(segment) || segment.includes(':')) return true;
+  const cleaned = stripWinSegmentNoise(segment);
+  return cleaned === '' || cleaned === '.' || cleaned === '..';
+}
+
+/** 判定路径是否包含 `.git` (任意大小写) 段, 防止删除 `.git` 本体或其内部子目录 */
+export function hasGitPathSegment(target: string, isWin: boolean): boolean {
+  const segs = isWin ? target.split(/[\\/]+/) : target.split('/');
+  return segs.some((seg) => {
+    if (seg === '') return false;
+    const norm = isWin ? stripWinSegmentNoise(seg) : seg;
+    return norm.toLowerCase() === '.git';
+  });
+}
+
 /** 读取环境变量 (Win32 大小写无关匹配) */
 function readEnvCaseAware(
   env: NodeJS.ProcessEnv,

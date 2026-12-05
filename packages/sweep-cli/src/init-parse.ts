@@ -116,14 +116,17 @@ export function parsePresetList(
   return { ok: true, presets };
 }
 
-/** 判定给定路径拼写是否为任意平台的文件系统根目录 (如 /、C:\、C:\ 、\\srv\share\) */
-export function isAnyFilesystemRoot(rawRoot: string): boolean {
+/** 判定给定路径拼写是否为任意平台的文件系统根目录 (如 /、C:\、C:\ 、\、\\srv\share\、\\?\UNC\srv\share\) */
+export function isAnyFilesystemRoot(
+  rawRoot: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   const trimmed = rawRoot.trim();
   if (trimmed === '') return false;
-  const style = /^(?:[A-Za-z]:[/\\]|[\\/]{2})/.test(trimmed)
-    ? WIN32_STYLE
-    : POSIX_STYLE;
-  return isFilesystemRootBody(trimmed, style);
+  const isWinShape =
+    /^(?:[A-Za-z]:[/\\]|\\|[\\/]{2}[?.][\\/])/.test(trimmed) ||
+    (platform === 'win32' && trimmed.startsWith('//'));
+  return isFilesystemRootBody(trimmed, isWinShape ? WIN32_STYLE : POSIX_STYLE);
 }
 
 export interface RootCheckResult {
@@ -139,6 +142,7 @@ export async function checkRoots(
     rootExists?: (path: string) => Promise<boolean>;
     rootIsDirectory: (path: string) => Promise<boolean>;
     firstSymlinkOnRoot: (root: string) => Promise<string | null>;
+    platform?: NodeJS.Platform;
   },
 ): Promise<RootCheckResult> {
   const missing: string[] = [];
@@ -147,7 +151,7 @@ export async function checkRoots(
   const fsRoots: string[] = [];
 
   for (const root of roots) {
-    if (isAnyFilesystemRoot(root)) {
+    if (isAnyFilesystemRoot(root, deps.platform)) {
       fsRoots.push(root);
       continue;
     }

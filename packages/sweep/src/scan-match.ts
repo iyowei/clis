@@ -55,6 +55,12 @@ export interface TargetMatchResult {
   readonly source: HitSource;
 }
 
+/** 扫描期目录/文件名归一化键: 全平台统一 Unicode NFC (防 macOS APFS NFD 漏匹配), 大小写不敏感风味 (win32) 同步折叠大小写 */
+export function normalizeScanName(name: string, style: PathStyle): string {
+  const nfc = name.normalize('NFC');
+  return style.caseInsensitive ? nfc.toLowerCase() : nfc;
+}
+
 /** 合并动作: 任一命中来源要求回收站时, 保守优先取 `'trash'` */
 export function mergeCleanupActions(
   a: CleanupAction,
@@ -73,6 +79,7 @@ export function createScanMatcher(options: {
   style?: PathStyle;
   nowMs?: number;
 }): CompiledScanMatcher {
+  const style = options.style ?? nativeStyle();
   const effectivePresets: PresetsMap =
     options.presets === undefined && options.rules === undefined
       ? { node: {} }
@@ -86,14 +93,26 @@ export function createScanMatcher(options: {
     const item: ActivePreset = {
       spec,
       action: resolvePresetAction(spec.name, cfg),
-      exclude: new Set(cfg.exclude ?? []),
-      include: new Set(cfg.include ?? []),
+      exclude: new Set(
+        (cfg.exclude ?? []).map((n) => normalizeScanName(n, style)),
+      ),
+      include: new Set(
+        (cfg.include ?? []).map((n) => normalizeScanName(n, style)),
+      ),
     };
     activePresets.push(item);
     if (spec.name === 'java') javaPreset = item;
   }
 
-  const compiledRules = compileRules(options.rules ?? []);
+  const compiledRules = compileRules(options.rules ?? []).map((compiled) => ({
+    ...compiled,
+    exclude: new Set(
+      [...compiled.exclude].map((n) => normalizeScanName(n, style)),
+    ),
+    include: new Set(
+      [...compiled.include].map((n) => normalizeScanName(n, style)),
+    ),
+  }));
   const hasDirTargets =
     activePresets.some((p) => p.spec.kinds.includes('dir')) ||
     compiledRules.some((r) => r.rule.kind === 'dir' || r.rule.kind === 'any');
@@ -110,7 +129,7 @@ export function createScanMatcher(options: {
     excludeExplicit: options.excludeExplicit ?? false,
     rawHome: options.rawHome ?? null,
     realHome: options.realHome,
-    style: options.style ?? nativeStyle(),
+    style,
     nowMs: options.nowMs ?? Date.now(),
   };
 }
@@ -120,16 +139,17 @@ function passesLocalFilters(
   segments: readonly string[],
   localExclude: ReadonlySet<string>,
   localInclude: ReadonlySet<string>,
+  style: PathStyle,
 ): boolean {
   if (localExclude.size > 0) {
     for (const seg of segments) {
-      if (localExclude.has(seg)) return false;
+      if (localExclude.has(normalizeScanName(seg, style))) return false;
     }
   }
   if (localInclude.size > 0) {
     let matched = false;
     for (const seg of segments) {
-      if (localInclude.has(seg)) {
+      if (localInclude.has(normalizeScanName(seg, style))) {
         matched = true;
         break;
       }
@@ -140,9 +160,13 @@ function passesLocalFilters(
 }
 
 /** 判断同级文件中是否存在 Gradle 项目锚点 (`build.gradle*` / `settings.gradle*`) */
-function hasGradleAnchor(siblingFiles: ReadonlySet<string>): boolean {
+function hasGradleAnchor(
+  siblingFiles: ReadonlySet<string>,
+  style: PathStyle,
+): boolean {
   for (const file of siblingFiles) {
-    if (file.startsWith('build.gradle') || file.startsWith('settings.gradle')) {
+    const key = style.caseInsensitive ? file.toLowerCase() : file;
+    if (key.startsWith('build.gradle') || key.startsWith('settings.gradle')) {
       return true;
     }
   }
@@ -172,13 +196,16 @@ export function canBypassDefaultGradleExclude(
   siblingFiles: ReadonlySet<string>,
   matcher: CompiledScanMatcher,
 ): boolean {
-  if (entryName !== '.gradle') return false;
+  const folded = matcher.style.caseInsensitive
+    ? entryName.toLowerCase()
+    : entryName;
+  if (folded !== '.gradle') return false;
   if (matcher.javaPreset === null) return false;
   if (matcher.excludeExplicit) return false;
   if (matcher.javaPreset.exclude.has('.gradle')) return false;
   if (isHomeBody(parentDir, matcher.realHome, matcher.style)) return false;
   if (isHomeBody(parentDir, matcher.rawHome, matcher.style)) return false;
-  return hasGradleAnchor(siblingFiles);
+  return hasGradleAnchor(siblingFiles, matcher.style);
 }
 
 /**
@@ -188,8 +215,12 @@ export function canBypassDefaultGradleExclude(
 export function shouldPruneUnmatchedDir(
   entryName: string,
   bypassedExclude: boolean,
+  style?: PathStyle,
 ): boolean {
-  return bypassedExclude || entryName === '.gradle';
+  const isGradle = style?.caseInsensitive
+    ? entryName.toLowerCase() === '.gradle'
+    : entryName === '.gradle';
+  return bypassedExclude || isGradle;
 }
 
 /** 廉价同步预筛: 判定条目是否可能命中任一预设或规则 (零异步开销, 过滤 99%+ 非目标) */
@@ -270,7 +301,12 @@ export async function evaluateTargetMatch(
   matcher: CompiledScanMatcher,
 ): Promise<TargetMatchResult | null> {
   // 任何名为 .gradle 的目录候选在评估预设与自定义规则前均死守家目录本体护栏 (含软链根 realpath 核验)
-  if (input.kind === 'dir' && input.name === '.gradle') {
+  const isGradleDir =
+    input.kind === 'dir' &&
+    (matcher.style.caseInsensitive
+      ? input.name.toLowerCase() === '.gradle'
+      : input.name === '.gradle');
+  if (isGradleDir) {
     if (await isGradleAtHome(input.parentDir, matcher)) {
       return null;
     }
@@ -292,7 +328,11 @@ export async function evaluateTargetMatch(
     const java = matcher.javaPreset;
     if (java === null) return null;
     if (!java.spec.matchesName(input.name, input.kind)) return null;
-    if (!passesLocalFilters(segments, java.exclude, java.include)) return null;
+    if (
+      !passesLocalFilters(segments, java.exclude, java.include, matcher.style)
+    ) {
+      return null;
+    }
     const anchored = await java.spec.verifyAnchor(ctx);
     if (!anchored) return null;
     return {
@@ -306,7 +346,16 @@ export async function evaluateTargetMatch(
 
   for (const preset of matcher.activePresets) {
     if (!preset.spec.matchesName(input.name, input.kind)) continue;
-    if (!passesLocalFilters(segments, preset.exclude, preset.include)) continue;
+    if (
+      !passesLocalFilters(
+        segments,
+        preset.exclude,
+        preset.include,
+        matcher.style,
+      )
+    ) {
+      continue;
+    }
     const anchored = await preset.spec.verifyAnchor(ctx);
     if (!anchored) continue;
     if (firstSource === null) {
@@ -333,7 +382,14 @@ export async function evaluateTargetMatch(
   for (const compiled of matcher.compiledRules) {
     if (!ruleMatchesKind(compiled.rule.kind, input.kind)) continue;
     if (!compiled.matchesName(input.name)) continue;
-    if (!passesLocalFilters(segments, compiled.exclude, compiled.include)) {
+    if (
+      !passesLocalFilters(
+        segments,
+        compiled.exclude,
+        compiled.include,
+        matcher.style,
+      )
+    ) {
       continue;
     }
     if (compiled.rule.olderThanDays !== undefined) {

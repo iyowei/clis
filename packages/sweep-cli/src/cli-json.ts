@@ -37,6 +37,7 @@ export function runSweepLangSubcommand(ctx: {
   return runLangCommand({
     toolName: 'sweep',
     binName: 'sweep',
+    docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/sweep-cli',
     argv: stripped.argv,
     flag: stripped.lang ?? ctx.flag,
     supportsJson: true,

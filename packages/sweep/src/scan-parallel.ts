@@ -23,6 +23,7 @@ import {
   evaluateTargetMatch,
   isPotentialTarget,
   mergeCleanupActions,
+  normalizeScanName,
   shouldPruneUnmatchedDir,
 } from './scan-match.ts';
 import { hasNestedRoots, precheckRoots } from './scan-roots.ts';
@@ -121,15 +122,16 @@ function processDirectoryEntries(
     if (entry.isSymbolicLink()) continue;
 
     const name = entry.name;
-    if (entry.isDirectory()) {
-      if (name.toLowerCase() === GIT_DIR) {
-        continue;
-      }
+    // 无论目录或常规文件 (Git worktree / submodule 指针), .git 任意大小写变体一律全平台跳过
+    if (name.toLowerCase() === GIT_DIR) continue;
+    const nameKey = normalizeScanName(name, ctx.style);
 
-      const matchedInclude = !item.included && hasInclude && include.has(name);
+    if (entry.isDirectory()) {
+      const matchedInclude =
+        !item.included && hasInclude && include.has(nameKey);
       const recordInclude = (): void => {
         if (matchedInclude) {
-          includeCounts.set(name, (includeCounts.get(name) ?? 0) + 1);
+          includeCounts.set(nameKey, (includeCounts.get(nameKey) ?? 0) + 1);
         }
       };
 
@@ -141,9 +143,9 @@ function processDirectoryEntries(
       );
 
       if (!bypassGradle && hasExclude) {
-        if (exclude.has(name)) {
+        if (exclude.has(nameKey)) {
           recordInclude();
-          excludeCounts.set(name, (excludeCounts.get(name) ?? 0) + 1);
+          excludeCounts.set(nameKey, (excludeCounts.get(nameKey) ?? 0) + 1);
           continue;
         }
       }
@@ -170,7 +172,7 @@ function processDirectoryEntries(
       }
 
       // 任何名为 .gradle 的目录一旦未命中目标候选 (含 ~/.gradle、无锚点、未开 java 或白名单未命中), 一律剪枝跳过严禁下钻且不虚增白名单计数
-      if (shouldPruneUnmatchedDir(name, bypassGradle)) continue;
+      if (shouldPruneUnmatchedDir(name, bypassGradle, ctx.style)) continue;
 
       recordInclude();
       stack.push({
@@ -181,12 +183,13 @@ function processDirectoryEntries(
         ancestors: nextAncestors,
       });
     } else if (entry.isFile() && matcher.hasFileTargets) {
-      const matchedInclude = !item.included && hasInclude && include.has(name);
+      const matchedInclude =
+        !item.included && hasInclude && include.has(nameKey);
       if (matchedInclude) {
-        includeCounts.set(name, (includeCounts.get(name) ?? 0) + 1);
+        includeCounts.set(nameKey, (includeCounts.get(nameKey) ?? 0) + 1);
       }
-      if (hasExclude && exclude.has(name)) {
-        excludeCounts.set(name, (excludeCounts.get(name) ?? 0) + 1);
+      if (hasExclude && exclude.has(nameKey)) {
+        excludeCounts.set(nameKey, (excludeCounts.get(nameKey) ?? 0) + 1);
         continue;
       }
       const fileIncluded = item.included || matchedInclude;
@@ -433,18 +436,24 @@ export function createParallelScanner(): Scanner {
         throw new SweepError('CANCELLED', precheckCancelMsg, { phase: 'scan' });
       }
       const warnings: SweepWarning[] = [];
-      const exclude = new Set(options.exclude);
+      const style = options.style ?? nativeStyle();
+      const exclude = new Set(
+        options.exclude.map((name) => normalizeScanName(name, style)),
+      );
       const excludeCounts = new Map<string, number>();
       for (const name of options.exclude) {
-        if (!excludeCounts.has(name)) excludeCounts.set(name, 0);
+        const key = normalizeScanName(name, style);
+        if (!excludeCounts.has(key)) excludeCounts.set(key, 0);
       }
-      const include = new Set(options.include);
+      const include = new Set(
+        options.include.map((name) => normalizeScanName(name, style)),
+      );
       const includeCounts = new Map<string, number>();
       for (const name of options.include) {
-        if (!includeCounts.has(name)) includeCounts.set(name, 0);
+        const key = normalizeScanName(name, style);
+        if (!includeCounts.has(key)) includeCounts.set(key, 0);
       }
       const hitsByRealTarget = new Map<string, ScanHit>();
-      const style = options.style ?? nativeStyle();
 
       const homeOpt =
         options.home === undefined ? safeOsHomedir() || null : options.home;
@@ -498,11 +507,11 @@ export function createParallelScanner(): Scanner {
       const hits = [...hitsByRealTarget.values()].sort(compareTarget);
       const excludeMatches = options.exclude.map((name) => ({
         name,
-        hits: excludeCounts.get(name) ?? 0,
+        hits: excludeCounts.get(normalizeScanName(name, style)) ?? 0,
       }));
       const includeMatches = options.include.map((name) => ({
         name,
-        hits: includeCounts.get(name) ?? 0,
+        hits: includeCounts.get(normalizeScanName(name, style)) ?? 0,
       }));
       return { hits, warnings, excludeMatches, includeMatches };
     },

@@ -14,7 +14,10 @@ import type { GuardCode } from './codes.ts';
 import { SweepError } from './errors.ts';
 import {
   guardCancelMessage,
+  hasGitPathSegment,
+  isWinUnsafeSegment,
   makeGuardRejection,
+  normalizeWinRootPrefix,
   runCrossDeviceProbe,
   safeOsHomedir,
   stripWinSegmentNoise,
@@ -75,20 +78,17 @@ export function hasNodeModulesLeaf(target: string, style: PathStyle): boolean {
   return fold(style.ops.basename(target), style) === 'node_modules';
 }
 
-/** 通用清理安全叶名判定: 拒绝空串、`.`、`..`、`.git`、`*` 及文件系统根 */
+/** 通用清理安全叶名判定: 拒绝空串、`.`、`..`、`.git` 及其子树、`*`、文件系统根与 Win32 尾点/尾空白/ADS */
 export function hasSafeTargetLeaf(target: string, style: PathStyle): boolean {
   if (target === '' || target.endsWith('/') || target.endsWith('\\')) {
     return false;
   }
   if (isFilesystemRootBody(target, style)) return false;
+  const isWin = style.name === 'win32';
   const leaf = style.ops.basename(target);
-  return !(
-    leaf === '' ||
-    leaf === '.' ||
-    leaf === '..' ||
-    leaf.toLowerCase() === '.git' ||
-    leaf === '*'
-  );
+  if (isWin && isWinUnsafeSegment(leaf)) return false;
+  if (hasGitPathSegment(target, isWin)) return false;
+  return !(leaf === '' || leaf === '.' || leaf === '..' || leaf === '*');
 }
 
 /**
@@ -111,7 +111,7 @@ export function insideAnyRoot(
   });
 }
 
-/** 不变量 ③ a: realPath 是文件系统根本体 (posix 的 /、win32 的盘根; 先 normalize 消去正斜杠与冗余分隔符, win32 同时按 NTFS 规则剥除段尾空格与点) */
+/** 不变量 ③ a: realPath 是文件系统根本体 (posix 的 /、win32 的盘根/UNC/扩展 UNC 根; win32 同时按 NTFS 规则剥除段尾空格与点) */
 export function isFilesystemRootBody(
   realPath: string,
   style: PathStyle,
@@ -121,10 +121,9 @@ export function isFilesystemRootBody(
     const root = norm === '' ? '' : style.ops.parse(norm).root;
     return root !== '' && fold(root, style) === fold(norm, style);
   };
-  return (
-    isRoot(realPath) ||
-    (style.name === 'win32' && isRoot(stripWinSegmentNoise(realPath)))
-  );
+  if (style.name !== 'win32') return isRoot(realPath);
+  const folded = normalizeWinRootPrefix(realPath);
+  return isRoot(folded) || isRoot(stripWinSegmentNoise(folded));
 }
 
 /** 不变量 ③ b: realPath 是 home 本体 (用 relative === '' 消去尾分隔符与正反斜杠差异); home 传 null 即关闭该防线 */

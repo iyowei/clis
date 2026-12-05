@@ -256,6 +256,25 @@ async function sweep(
   });
 }
 
+function detectRawJson(
+  argv: readonly string[],
+  valueFlags: ReadonlySet<string>,
+): boolean {
+  let expectValue = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]!;
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') return true;
+      if (tok === '--' || !tok.startsWith('-')) continue;
+    }
+    if (tok === '--') break;
+    if (tok === '--json') return true;
+    if (valueFlags.has(tok)) expectValue = true;
+  }
+  return false;
+}
+
 async function main(): Promise<number> {
   const colors = detectColorChannels();
   const rawArgv = process.argv.slice(2);
@@ -266,15 +285,7 @@ async function main(): Promise<number> {
     ...UPDATE_VALUE_FLAGS,
     ...UNINSTALL_VALUE_FLAGS,
   ]);
-  let wantJsonRaw = false;
-  for (let i = 0; i < rawArgv.length; i += 1) {
-    if (rawArgv[i] === '--') break;
-    if (rawArgv[i] === '--json') {
-      wantJsonRaw = true;
-      break;
-    }
-    if (valueFlags.has(rawArgv[i]!) && rawArgv[i + 1] === '--') i += 1;
-  }
+  const wantJsonRaw = detectRawJson(rawArgv, valueFlags);
   const home = resolveSafeHomeDir();
 
   const baseLocale = resolveCliLocale({

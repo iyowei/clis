@@ -8,6 +8,7 @@
 import { lstat } from 'node:fs/promises';
 
 import type { AbortCode, RemoveFailureCode } from './codes.ts';
+import { isWinUnsafeSegment } from './guard-device.ts';
 import {
   type PathStyle,
   anchorChainPaths,
@@ -161,13 +162,24 @@ function targetShapeViolation(
       `Safety re-check failed (target path must not end with separator): ${target}`,
     );
   }
-  const segments =
-    style.name === 'win32' ? target.split(/[\\/]+/) : target.split('/');
-  if (segments.some((segment) => segment === '.' || segment === '..')) {
+  const isWin = style.name === 'win32';
+  const tail = isWin
+    ? target.slice(style.ops.parse(target).root.length)
+    : target;
+  const segments = isWin ? tail.split(/[\\/]+/) : tail.split('/');
+  if (
+    segments.some(
+      (segment) =>
+        segment !== '' &&
+        (segment === '.' ||
+          segment === '..' ||
+          (isWin && isWinUnsafeSegment(segment))),
+    )
+  ) {
     return loc(
       locale,
-      `安全复核失败 (目标路径不得含相对段 . 或 ..): ${target}`,
-      `Safety re-check failed (target path must not contain relative segment . or ..): ${target}`,
+      `安全复核失败 (目标路径含非法相对段、尾点空格或备用数据流): ${target}`,
+      `Safety re-check failed (target path contains invalid relative segment, trailing dot/space, or ADS): ${target}`,
     );
   }
   if (allowGeneralTargets) {

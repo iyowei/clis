@@ -452,18 +452,13 @@ describe('config v2 契约: 显式来源与名单合并', () => {
     });
   });
 
-  test('mergeNames: 去重保序、不改动入参、仅静默剔除 .git (保留 node_modules 与大小写变体)', () => {
+  test('mergeNames: 去重保序、不改动入参、全平台静默剔除 .git 及其大小写变体 (保留 node_modules)', () => {
     const cfg = ['.git', 'node_modules', 'dist'];
     const cli = ['dist', '.git', 'docs-site', '.GIT'];
-    expect(mergeNames(cfg, cli)).toEqual([
-      'node_modules',
-      'dist',
-      'docs-site',
-      '.GIT',
-    ]);
+    expect(mergeNames(cfg, cli)).toEqual(['node_modules', 'dist', 'docs-site']);
     expect(cfg).toEqual(['.git', 'node_modules', 'dist']);
     expect(cli).toEqual(['dist', '.git', 'docs-site', '.GIT']);
-    expect(mergeNames(['.git'], ['.git'])).toEqual([]);
+    expect(mergeNames(['.git', '.GIT'], ['.Git'])).toEqual([]);
   });
 
   test('R5-B04/B05/B06: 空/相对 HOME 不穿透 passwd、空路径 absent、省略 roots 拒签、默认配置双语', async () => {

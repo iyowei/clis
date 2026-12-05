@@ -307,13 +307,16 @@ export function resolveDefaultRoot(home?: string): string {
   }
 }
 
-function isAnyFilesystemRoot(rawRoot: string): boolean {
+function isAnyFilesystemRoot(
+  rawRoot: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   const trimmed = rawRoot.trim();
   if (trimmed === '') return false;
-  const style = /^(?:[A-Za-z]:[/\\]|[\\/]{2})/.test(trimmed)
-    ? WIN32_STYLE
-    : POSIX_STYLE;
-  return isFilesystemRootBody(trimmed, style);
+  const isWinShape =
+    /^(?:[A-Za-z]:[/\\]|\\|[\\/]{2}[?.][\\/])/.test(trimmed) ||
+    (platform === 'win32' && trimmed.startsWith('//'));
+  return isFilesystemRootBody(trimmed, isWinShape ? WIN32_STYLE : POSIX_STYLE);
 }
 
 /** 生成包含完整最佳实践的默认 v2 配置 (供 `sweep init` / `sweep init --default` 使用) */
@@ -535,12 +538,12 @@ export async function loadResolvedConfig(
 /** 扫描恒定跳过的保留目录名 (留在名单里只会造成假未命中告警, 静默剔除) */
 const ALWAYS_IGNORED: ReadonlySet<string> = new Set(['.git']);
 
-/** 合并配置与命令行追加名单: 去重保首见序, 静默剔除 `.git` */
+/** 合并配置与命令行追加名单: 去重保首见序, 静默剔除 `.git` (全平台大小写无关) */
 export function mergeNames(
   configNames: string[],
   cliNames: string[],
 ): string[] {
   return [...new Set([...configNames, ...cliNames])].filter(
-    (name) => !ALWAYS_IGNORED.has(name),
+    (name) => !ALWAYS_IGNORED.has(name.toLowerCase()),
   );
 }

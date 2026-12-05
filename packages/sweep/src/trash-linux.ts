@@ -12,6 +12,9 @@ import { basename, dirname, isAbsolute, join, posix } from 'node:path';
 import { type SweepLocale, loc } from './locale.ts';
 import type { TrashDeps, TrashOutcome } from './trash.ts';
 
+const pathOpsFor = (p: string) =>
+  p.startsWith('/') ? posix : { basename, dirname, isAbsolute, join };
+
 /** Linux 通道所需的最小依赖子集 */
 export type LinuxTrashDeps = Required<
   Pick<
@@ -53,12 +56,12 @@ export function resolveXdgTrashDir(
   home: string,
 ): string {
   const xdg = env.XDG_DATA_HOME?.trim();
-  if (xdg !== undefined && xdg !== '' && isAbsolute(xdg)) {
-    return join(xdg, 'Trash');
+  if (xdg !== undefined && xdg !== '' && pathOpsFor(xdg).isAbsolute(xdg)) {
+    return pathOpsFor(xdg).join(xdg, 'Trash');
   }
   const cleanHome = home.trim();
-  if (cleanHome !== '' && isAbsolute(cleanHome)) {
-    return join(cleanHome, '.local', 'share', 'Trash');
+  if (cleanHome !== '' && pathOpsFor(cleanHome).isAbsolute(cleanHome)) {
+    return pathOpsFor(cleanHome).join(cleanHome, '.local', 'share', 'Trash');
   }
   return '';
 }
@@ -91,8 +94,9 @@ async function moveIntoTrashDir(
   deps: LinuxTrashDeps,
 ): Promise<TrashOutcome> {
   const { locale } = deps;
-  const filesDir = join(trashRoot, 'files');
-  const infoDir = join(trashRoot, 'info');
+  const trashOps = pathOpsFor(trashRoot);
+  const filesDir = trashOps.join(trashRoot, 'files');
+  const infoDir = trashOps.join(trashRoot, 'info');
 
   try {
     await deps.mkdir(filesDir, { recursive: true });
@@ -111,7 +115,7 @@ async function moveIntoTrashDir(
     );
   }
 
-  const base = basename(target);
+  const base = pathOpsFor(target).basename(target);
   const infoContent =
     '[Trash Info]\n' +
     `Path=${encodeXdgTrashPath(recordedPath)}\n` +
@@ -122,8 +126,8 @@ async function moveIntoTrashDir(
 
   for (let attempt = 1; attempt <= 10_000; attempt += 1) {
     const candidate = attempt === 1 ? base : `${base}.${attempt}`;
-    const candidateInfo = join(infoDir, `${candidate}.trashinfo`);
-    const candidateFile = join(filesDir, candidate);
+    const candidateInfo = trashOps.join(infoDir, `${candidate}.trashinfo`);
+    const candidateFile = trashOps.join(filesDir, candidate);
 
     // 若 files/ 下已有孤立同名残留, 直接跳过递增序号避免覆盖
     let fileOccupied = false;
@@ -172,7 +176,7 @@ async function moveIntoTrashDir(
     );
   }
 
-  const destPath = join(filesDir, uniqueName);
+  const destPath = trashOps.join(filesDir, uniqueName);
   try {
     await deps.rename(target, destPath);
     return { ok: true, target, backend };
@@ -198,7 +202,8 @@ async function findMountTopDir(
   targetDev: number,
   deps: Pick<LinuxTrashDeps, 'lstat'>,
 ): Promise<string | null> {
-  let current = dirname(target);
+  const ops = pathOpsFor(target);
+  let current = ops.dirname(target);
   try {
     const currentStat = await deps.lstat(current);
     if (currentStat.dev !== targetDev) return null;
@@ -206,7 +211,7 @@ async function findMountTopDir(
     return null;
   }
   while (true) {
-    const parent = dirname(current);
+    const parent = ops.dirname(current);
     if (parent === current) return null;
     let parentStat: Stats;
     try {
@@ -227,8 +232,9 @@ async function resolveTopDirTrash(
   uid: number,
   deps: Pick<LinuxTrashDeps, 'lstat' | 'mkdir'>,
 ): Promise<string | null> {
+  const ops = pathOpsFor(topDir);
   // Method (1): 管理员预建且带 sticky bit 的 $topdir/.Trash/$uid
-  const sharedRoot = join(topDir, '.Trash');
+  const sharedRoot = ops.join(topDir, '.Trash');
   try {
     const st = await deps.lstat(sharedRoot);
     if (
@@ -236,7 +242,7 @@ async function resolveTopDirTrash(
       st.isDirectory() &&
       Math.floor(st.mode / 0o1000) % 2 === 1
     ) {
-      const userSub = join(sharedRoot, String(uid));
+      const userSub = ops.join(sharedRoot, String(uid));
       await deps.mkdir(userSub, { recursive: true, mode: 0o700 });
       const subStat = await deps.lstat(userSub);
       const subOwnedByUser =
@@ -254,7 +260,7 @@ async function resolveTopDirTrash(
   }
 
   // Method (2): 用户自建 $topdir/.Trash-$uid (0700, 严禁跟随软链或使用他人属主目录)
-  const personalRoot = join(topDir, `.Trash-${uid}`);
+  const personalRoot = ops.join(topDir, `.Trash-${uid}`);
   try {
     const existing = await deps.lstat(personalRoot);
     const ownedByUser =
@@ -339,10 +345,13 @@ export async function trashLinuxXdg(
   if (topTrashRoot === null) {
     return primary;
   }
-  const relPath = posix.relative(
-    topDir.replaceAll('\\', '/'),
-    target.replaceAll('\\', '/'),
-  );
+  const isPosixInput = topDir.startsWith('/') && target.startsWith('/');
+  const relPath = isPosixInput
+    ? posix.relative(topDir, target)
+    : posix.relative(
+        topDir.replaceAll('\\', '/'),
+        target.replaceAll('\\', '/'),
+      );
   if (relPath === '' || relPath.startsWith('..') || relPath.startsWith('/')) {
     return primary;
   }
