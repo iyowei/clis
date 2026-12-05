@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +31,35 @@ describe('assertSafeManifestSavePath (R8-B02)', () => {
         assertSafeManifestSavePath(workDir, 'C:/deploy.json'),
       ).toThrow(/符号链接|symlink/i);
     } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test('R16-B07: 相对 workDir 拦截 ../evil-link 软链逃逸, 且拒绝 existing.json/. 与尾斜杠绕过', () => {
+    if (process.platform === 'win32') return;
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'codd-wiz-r16-')));
+    const prevCwd = process.cwd();
+    try {
+      const sub = join(base, 'sub');
+      const outside = join(base, 'outside');
+      mkdirSync(sub, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(outside, join(base, 'evil-link'));
+      const existing = join(sub, 'existing.json');
+      writeFileSync(existing, '{"keep":true}\n');
+
+      process.chdir(sub);
+      expect(() =>
+        assertSafeManifestSavePath('.', '../evil-link/deploy.json'),
+      ).toThrow(/符号链接|symlink/i);
+      expect(() => assertSafeManifestSavePath(sub, 'existing.json/.')).toThrow(
+        /路径段|separator/i,
+      );
+      expect(() => assertSafeManifestSavePath(sub, 'existing.json/')).toThrow(
+        /路径段|separator/i,
+      );
+    } finally {
+      process.chdir(prevCwd);
       rmSync(base, { recursive: true, force: true });
     }
   });

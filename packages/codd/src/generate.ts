@@ -289,7 +289,12 @@ export const generateBundle = (
   options: GenerateOptions = {},
 ): GenerateResult => {
   const locale = options.locale;
-  const rawWorkDir = options.workDir ?? options.rootDir ?? process.cwd();
+  let rawWorkDir = process.cwd();
+  if (options.workDir !== undefined && options.workDir !== '') {
+    rawWorkDir = options.workDir;
+  } else if (options.rootDir !== undefined && options.rootDir !== '') {
+    rawWorkDir = options.rootDir;
+  }
   const workDir = resolve(rawWorkDir);
   const resolvedTemplateOverride = options.templateDir
     ? resolve(workDir, options.templateDir)

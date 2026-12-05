@@ -46,7 +46,35 @@ export const assertSafeManifestSavePath = (
       ),
     );
   }
-  const workDrive = isWin ? /^([A-Za-z]:)/.exec(workDir)?.[1] : undefined;
+  if (/[\\/]$/.test(saveFile) || /(?:^|[\\/])\.\.?$/.test(saveFile)) {
+    throw new ConfigError(
+      ct(
+        `拒绝使用目录尾部或 . / .. 路径段写入清单: ${saveFile}`,
+        `Refused manifest path ending in separator or . / .. segment: ${saveFile}`,
+      ),
+    );
+  }
+  const cwd = process.cwd();
+  let anchoredWorkDir: string;
+  if (workDir === '') {
+    anchoredWorkDir = cwd;
+  } else if (isWin) {
+    if (/^[A-Za-z]:[/\\]/.test(workDir)) {
+      anchoredWorkDir = workDir;
+    } else if (workDir.startsWith('/') || workDir.startsWith('\\')) {
+      const cwdDrive = /^([A-Za-z]:)/.exec(cwd)?.[1] ?? '';
+      anchoredWorkDir = `${cwdDrive}${workDir}`;
+    } else {
+      anchoredWorkDir = `${cwd.replace(/[/\\]+$/, '')}\\${workDir}`;
+    }
+  } else {
+    anchoredWorkDir = workDir.startsWith('/')
+      ? workDir
+      : `${cwd.replace(/\/+$/, '')}/${workDir}`;
+  }
+  const workDrive = isWin
+    ? /^([A-Za-z]:)/.exec(anchoredWorkDir)?.[1]
+    : undefined;
   const relWinRoot = isWin ? win32.parse(saveFile).root : '';
   let raw: string;
   if (workDrive !== undefined && (relWinRoot === '/' || relWinRoot === '\\')) {
@@ -54,7 +82,7 @@ export const assertSafeManifestSavePath = (
   } else if (isAbsolute(saveFile) || (isWin && /^[A-Za-z]:/.test(saveFile))) {
     raw = saveFile;
   } else {
-    raw = `${workDir.replace(/[/\\]+$/, '') || sep}${sep}${saveFile}`;
+    raw = `${anchoredWorkDir.replace(/[/\\]+$/, '') || sep}${sep}${saveFile}`;
   }
   // 真实 FS 路径风味严格绑定内核平台, 绝不在 POSIX 上按 C:/ 盘符启发式切入 Win32 绕过 ./C: 软链
   const pathMod = isWin ? win32 : posix;

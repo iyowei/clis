@@ -115,7 +115,36 @@ export function assertSafeStateDir(
   }
 }
 
-/** 校验状态/凭据文件路径本身非符号链接且祖先链安全 */
+function assertLeafRegularOrAbsent(
+  targetPath: string,
+  locale?: CoddLocale,
+): void {
+  try {
+    const st = lstatSync(targetPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new ConfigError(
+        loc(
+          locale,
+          `拒绝读写符号链接或非常规状态文件: ${targetPath}`,
+          `Refused to read or write symlink or non-regular state file: ${targetPath}`,
+        ),
+      );
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    if (err instanceof ConfigError) throw err;
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new ConfigError(
+      loc(
+        locale,
+        `检查状态文件安全状态失败 (${targetPath}): ${detail}`,
+        `Failed to inspect state file safety (${targetPath}): ${detail}`,
+      ),
+    );
+  }
+}
+
+/** 校验状态/凭据文件路径本身非符号链接且祖先链安全 (同时覆盖未折叠链与折叠后真实叶节点) */
 export function assertSafeStateFile(
   filePath: string,
   locale?: CoddLocale,
@@ -130,30 +159,24 @@ export function assertSafeStateFile(
       ),
     );
   }
-  const ops = platform === 'win32' ? win32 : posix;
-  assertSafeStateDir(ops.dirname(filePath), locale, platform);
-  try {
-    const st = lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new ConfigError(
-        loc(
-          locale,
-          `拒绝读写符号链接或非常规状态文件: ${filePath}`,
-          `Refused to read or write symlink or non-regular state file: ${filePath}`,
-        ),
-      );
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-    if (err instanceof ConfigError) throw err;
-    const detail = err instanceof Error ? err.message : String(err);
+  if (/[\\/]$/.test(filePath) || /(?:^|[\\/])\.\.?$/.test(filePath)) {
     throw new ConfigError(
       loc(
         locale,
-        `检查状态文件安全状态失败 (${filePath}): ${detail}`,
-        `Failed to inspect state file safety (${filePath}): ${detail}`,
+        `拒绝读写目录尾部或 . / .. 状态文件路径: ${filePath}`,
+        `Refused state file path ending in separator or . / .. segment: ${filePath}`,
       ),
     );
+  }
+  const ops = platform === 'win32' ? win32 : posix;
+  assertSafeStateDir(ops.dirname(filePath), locale, platform);
+  assertLeafRegularOrAbsent(filePath, locale);
+  // 若路径含未折叠 `..` (如 `nonexistent/../victim-link`), 额外复核折叠后的真实目标叶节点防 ENOENT 逃逸
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(filePath)) {
+    const { leaf } = collectRawDirChain(filePath, platform);
+    if (leaf !== filePath) {
+      assertLeafRegularOrAbsent(leaf, locale);
+    }
   }
 }
 
@@ -176,10 +199,12 @@ export const joinRawUncollapsed = (
       return `${baseDrive}${rel}`;
     }
     if (win32.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;
+    if (base === '') return rel;
     const trimmedBase = base.replace(/[/\\]+$/, '');
     return trimmedBase === '' ? `\\${rel}` : `${trimmedBase}\\${rel}`;
   }
   if (posix.isAbsolute(rel)) return rel;
+  if (base === '') return rel;
   const trimmedBase = base.replace(/\/+$/, '');
   return trimmedBase === '' ? `/${rel}` : `${trimmedBase}/${rel}`;
 };

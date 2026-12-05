@@ -19,7 +19,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { generateBundle } from './generate.ts';
-import { assertSafeStateDir, joinRawUncollapsed } from './state-guard.ts';
+import {
+  assertSafeStateDir,
+  assertSafeStateFile,
+  joinRawUncollapsed,
+} from './state-guard.ts';
 import { prepareStateDir } from './state.ts';
 
 describe('codd 状态目录软链守卫加固', () => {
@@ -182,6 +186,70 @@ describe('codd 状态目录软链守卫加固', () => {
       );
       expect(valuesYaml).not.toMatch(/[\u4E00-\u9FFF]/);
     } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('codd 空 workDir 与未折叠状态文件软链守卫 (R16-B08)', () => {
+  test('R16-B08: joinRawUncollapsed 空 base 保留相对语义, generateBundle(workDir="") 与 assertSafeStateFile 拦截软链逃逸', () => {
+    expect(joinRawUncollapsed('', 'evil-link/dist', 'linux')).toBe(
+      'evil-link/dist',
+    );
+    expect(joinRawUncollapsed('', 'evil-link\\dist', 'win32')).toBe(
+      'evil-link\\dist',
+    );
+    expect(joinRawUncollapsed('/', 'etc/foo', 'linux')).toBe('/etc/foo');
+
+    if (process.platform === 'win32') return;
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'codd-r16-b08-')));
+    const prevCwd = process.cwd();
+    try {
+      const work = join(base, 'work');
+      const outside = join(base, 'outside');
+      mkdirSync(work, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(outside, join(work, 'evil-link'));
+      const victimTarget = join(base, 'victim.txt');
+      writeFileSync(victimTarget, 'SECRET\n');
+      symlinkSync(victimTarget, join(work, 'victim-link'));
+
+      expect(() =>
+        assertSafeStateFile(`${work}/nonexistent/../victim-link`, 'en'),
+      ).toThrow(/symlink/i);
+      expect(() => assertSafeStateFile(`${work}/state.json/.`, 'en')).toThrow(
+        /separator/i,
+      );
+
+      process.chdir(work);
+      const manifest = {
+        mode: 'single' as const,
+        name: 'empty-wd',
+        nodes: [
+          { host: '127.0.0.1', os: 'linux' as const, backupDir: '/tmp/bak' },
+        ],
+        apps: [{ db: 'appdb', user: 'appuser' }],
+      };
+      expect(() =>
+        generateBundle({
+          workDir: '',
+          stateDir: 'evil-link/../.codd-state',
+          outDir: 'dist',
+          manifest,
+          locale: 'en',
+        }),
+      ).toThrow(/symlink/i);
+      expect(() =>
+        generateBundle({
+          workDir: '',
+          outDir: 'evil-link/dist-podman',
+          manifest,
+          locale: 'en',
+        }),
+      ).toThrow(/symlink/i);
+      expect(existsSync(join(outside, 'dist-podman'))).toBe(false);
+    } finally {
+      process.chdir(prevCwd);
       rmSync(base, { recursive: true, force: true });
     }
   });
