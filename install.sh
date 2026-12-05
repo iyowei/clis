@@ -146,6 +146,19 @@ EOF
 EOF
 }
 
+require_nonempty_opt() {
+  _opt_name="$1"
+  _opt_val="$2"
+  _opt_trimmed=$(printf '%s' "$_opt_val" | tr -d ' \t\r\n')
+  [ -n "$_opt_trimmed" ] || die "${_opt_name} 参数值不能为空"
+}
+
+has_ctrl_char() {
+  _ctrl_raw="${1}x"
+  _ctrl_clean=$(LC_ALL=C printf '%s' "$_ctrl_raw" | LC_ALL=C tr -d '\001-\037\177')
+  [ "$_ctrl_raw" != "$_ctrl_clean" ]
+}
+
 parse_args() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -155,65 +168,79 @@ parse_args() {
         ;;
       --tool)
         [ "$#" -ge 2 ] || die "--tool 需要参数值"
+        require_nonempty_opt "--tool" "$2"
         TOOL_ARG="$2"
         shift 2
         ;;
       --tool=*)
         TOOL_ARG="${1#--tool=}"
+        require_nonempty_opt "--tool" "$TOOL_ARG"
         shift
         ;;
       --version)
         [ "$#" -ge 2 ] || die "--version 需要参数值"
+        require_nonempty_opt "--version" "$2"
         EXPLICIT_VERSION="$2"
         shift 2
         ;;
       --version=*)
         EXPLICIT_VERSION="${1#--version=}"
+        require_nonempty_opt "--version" "$EXPLICIT_VERSION"
         shift
         ;;
       --installer-url)
         [ "$#" -ge 2 ] || die "--installer-url 需要参数值"
+        require_nonempty_opt "--installer-url" "$2"
         EXPLICIT_INSTALLER_URL="$2"
         shift 2
         ;;
       --installer-url=*)
         EXPLICIT_INSTALLER_URL="${1#--installer-url=}"
+        require_nonempty_opt "--installer-url" "$EXPLICIT_INSTALLER_URL"
         shift
         ;;
       --bun-url)
         [ "$#" -ge 2 ] || die "--bun-url 需要参数值"
+        require_nonempty_opt "--bun-url" "$2"
         EXPLICIT_BUN_URL="$2"
         shift 2
         ;;
       --bun-url=*)
         EXPLICIT_BUN_URL="${1#--bun-url=}"
+        require_nonempty_opt "--bun-url" "$EXPLICIT_BUN_URL"
         shift
         ;;
       --registry)
         [ "$#" -ge 2 ] || die "--registry 需要参数值"
+        require_nonempty_opt "--registry" "$2"
         EXPLICIT_REGISTRY="$2"
         shift 2
         ;;
       --registry=*)
         EXPLICIT_REGISTRY="${1#--registry=}"
+        require_nonempty_opt "--registry" "$EXPLICIT_REGISTRY"
         shift
         ;;
       --from-tarball)
         [ "$#" -ge 2 ] || die "--from-tarball 需要参数值"
+        require_nonempty_opt "--from-tarball" "$2"
         FROM_TARBALL="$2"
         shift 2
         ;;
       --from-tarball=*)
         FROM_TARBALL="${1#--from-tarball=}"
+        require_nonempty_opt "--from-tarball" "$FROM_TARBALL"
         shift
         ;;
       --tarball-sha256)
         [ "$#" -ge 2 ] || die "--tarball-sha256 需要参数值"
+        require_nonempty_opt "--tarball-sha256" "$2"
         TARBALL_SHA256="$2"
         shift 2
         ;;
       --tarball-sha256=*)
         TARBALL_SHA256="${1#--tarball-sha256=}"
+        require_nonempty_opt "--tarball-sha256" "$TARBALL_SHA256"
         shift
         ;;
       --no-path)
@@ -226,12 +253,14 @@ parse_args() {
         ;;
       --lang)
         [ "$#" -ge 2 ] || die "--lang requires a value (zh | en)"
+        require_nonempty_opt "--lang" "$2"
         LANG_ARG="$2"
         resolve_installer_lang
         shift 2
         ;;
       --lang=*)
         LANG_ARG="${1#--lang=}"
+        require_nonempty_opt "--lang" "$LANG_ARG"
         resolve_installer_lang
         shift
         ;;
@@ -561,8 +590,10 @@ validate_inputs() {
       ;;
   esac
 
-  DATA_DIR="$(get_tool_env INSTALL_HOME)"
-  BIN_DIR="$(get_tool_env BIN_DIR)"
+  _raw_data_dir="$(get_tool_env INSTALL_HOME; printf 'x')"
+  DATA_DIR="${_raw_data_dir%x}"
+  _raw_bin_dir="$(get_tool_env BIN_DIR; printf 'x')"
+  BIN_DIR="${_raw_bin_dir%x}"
   NO_PATH="${EXPLICIT_NO_PATH:-$(get_tool_env NO_MODIFY_PATH)}"
   [ -z "$NO_PATH" ] && NO_PATH=0
 
@@ -600,8 +631,10 @@ to_abs_path() {
 resolve_dirs() {
   [ -n "${HOME:-}" ] || die "环境变量 HOME 未设置"
   if [ "$UNINSTALL" -eq 1 ]; then
-    DATA_DIR="$(get_tool_env INSTALL_HOME)"
-    BIN_DIR="$(get_tool_env BIN_DIR)"
+    _raw_data_dir="$(get_tool_env INSTALL_HOME; printf 'x')"
+    DATA_DIR="${_raw_data_dir%x}"
+    _raw_bin_dir="$(get_tool_env BIN_DIR; printf 'x')"
+    BIN_DIR="${_raw_bin_dir%x}"
     NO_PATH=0
   fi
   if [ -z "$DATA_DIR" ]; then
@@ -610,16 +643,14 @@ resolve_dirs() {
   if [ -z "$BIN_DIR" ]; then
     BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
   fi
+  if has_ctrl_char "$DATA_DIR" || has_ctrl_char "$BIN_DIR"; then
+    die "安装目录或命令目录路径禁止包含控制字符或换行符"
+  fi
   DATA_DIR=$(to_abs_path "$DATA_DIR")
   BIN_DIR=$(to_abs_path "$BIN_DIR")
-  _nl=$(printf '\n_')
-  _nl="${_nl%_}"
-  _cr=$(printf '\r')
-  case "${DATA_DIR}${BIN_DIR}" in
-    *"$_nl"*|*"$_cr"*)
-      die "安装目录或命令目录路径禁止包含换行符"
-      ;;
-  esac
+  if has_ctrl_char "$DATA_DIR" || has_ctrl_char "$BIN_DIR"; then
+    die "安装目录或命令目录路径禁止包含控制字符或换行符"
+  fi
   if [ "$UNINSTALL" -eq 0 ]; then
     assert_safe_uninstall_paths
     mkdir -p "$DATA_DIR" "$BIN_DIR"
@@ -1434,6 +1465,10 @@ const actualCliSha = crypto.createHash("sha256").update(fs.readFileSync(distTarg
 if (actualCliSha !== manifest.cliSha256) {
   throw new Error("产物 dist/" + distFile + " SHA-256 与 dist/manifest.json 不符");
 }
+for (const cfgFile of ["bunfig.toml", ".bunfig.toml", ".npmrc", ".env"]) {
+  const cfgPath = path.join(absRoot, cfgFile);
+  if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { force: true });
+}
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
 if (hasDeps && (pkg.devDependencies || pkg.scripts)) {
   const prodPkg = { ...pkg };
@@ -1619,14 +1654,10 @@ assert_safe_uninstall_paths() {
   [ -z "$_norm_bin" ] && _norm_bin="/"
   _raw_home="${HOME:-}"
   if [ -n "$_raw_home" ]; then
-    _h_nl=$(printf '\n_')
-    _h_nl="${_h_nl%_}"
-    _h_cr=$(printf '\r')
-    _h_tab=$(printf '\t')
+    if has_ctrl_char "$_raw_home"; then
+      die "拒绝在含控制字符的 HOME 环境下执行卸载清理"
+    fi
     case "$_raw_home" in
-      *"$_h_nl"*|*"$_h_cr"*|*"$_h_tab"*)
-        die "拒绝在含控制字符的 HOME 环境下执行卸载清理"
-        ;;
       " "*|*" ")
         die "拒绝在含首尾空白的 HOME 环境下执行卸载清理: $HOME"
         ;;
@@ -1762,7 +1793,7 @@ perform_uninstall() {
     if [ "$IS_EN" -eq 1 ]; then
       CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes --lang en && _delegated_ok=1
     else
-      CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes && _delegated_ok=1
+      CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes --lang zh && _delegated_ok=1
     fi
     if [ "$_delegated_ok" -eq 1 ] && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
       return 0
@@ -1986,25 +2017,29 @@ main() {
     fi
 
     if [ "$_dep_kind" = "bun" ]; then
+      _clean_dep_bunfig="$TMP_ROOT/clean-dep-bunfig.toml"
+      printf 'env = false\npreload = []\n' > "$_clean_dep_bunfig"
       if [ -n "$USER_REGISTRY" ]; then
-        (cd "$_staging_dir" && "$_dep_installer" install --production --ignore-scripts --no-save --no-cache "--registry=$RAW_REGISTRY") || {
+        (cd "$_staging_dir" && "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache "--registry=$RAW_REGISTRY") || {
           rm -rf "$_staging_dir"
           die "使用 Bun 安装运行时依赖失败"
         }
       else
-        (cd "$_staging_dir" && "$_dep_installer" install --production --ignore-scripts --no-save --no-cache) || {
+        (cd "$_staging_dir" && "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache) || {
           rm -rf "$_staging_dir"
           die "使用 Bun 安装运行时依赖失败"
         }
       fi
     else
+      _empty_npmrc="$TMP_ROOT/empty.npmrc"
+      : > "$_empty_npmrc"
       if [ -n "$USER_REGISTRY" ]; then
-        (cd "$_staging_dir" && "$_dep_installer" install --omit=dev --ignore-scripts --no-audit --no-fund "--registry=$RAW_REGISTRY") || {
+        (cd "$_staging_dir" && NPM_CONFIG_USERCONFIG="$_empty_npmrc" "$_dep_installer" install "--userconfig=$_empty_npmrc" --omit=dev --ignore-scripts --no-audit --no-fund "--registry=$RAW_REGISTRY") || {
           rm -rf "$_staging_dir"
           die "使用 npm 安装运行时依赖失败"
         }
       else
-        (cd "$_staging_dir" && "$_dep_installer" install --omit=dev --ignore-scripts --no-audit --no-fund) || {
+        (cd "$_staging_dir" && NPM_CONFIG_USERCONFIG="$_empty_npmrc" "$_dep_installer" install "--userconfig=$_empty_npmrc" --omit=dev --ignore-scripts --no-audit --no-fund) || {
           rm -rf "$_staging_dir"
           die "使用 npm 安装运行时依赖失败"
         }

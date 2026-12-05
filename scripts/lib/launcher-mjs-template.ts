@@ -35,7 +35,8 @@ function renderPreamble(spec: LauncherSpec): string {
     `const CLI_FILE = '${spec.cliFile}';`,
     "const MANIFEST_FILE = 'manifest.json';",
     "const WIN32_EXEC_EXTS = ['.com', '.exe'];",
-    'const WIN32_ABS_DIR_RE = /^(?:[A-Za-z]:[/\\\\]|\\\\\\\\[^\\\\]+\\\\[^\\\\]+)/;',
+    'const WIN32_ABS_DIR_RE =',
+    '  /^(?:[A-Za-z]:[/\\\\]|\\\\\\\\(?![?.][/\\\\])[^\\\\/]+[/\\\\][^\\\\/]+)/;',
     'const MIN_NODE_MAJOR = 22;',
     'const MIN_NODE_MINOR = 18;',
   ].join('\n');

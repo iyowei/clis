@@ -30,6 +30,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$script:BoundParams = @{} + $PSBoundParameters
 
 $rawLang = if (-not [string]::IsNullOrWhiteSpace($Lang)) {
   $Lang.Trim()
@@ -310,7 +311,7 @@ function Get-AbsPathDirs {
   foreach ($part in ($raw -split ';')) {
     $clean = $part.Trim().Trim('"')
     if ([string]::IsNullOrWhiteSpace($clean)) { continue }
-    if ($clean -match '^[A-Za-z]:[/\\]|^\\\\[^\\]+\\[^\\]+') {
+    if ($clean -match '^[A-Za-z]:[/\\]|^\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+') {
       $dirs += $clean
     }
   }
@@ -322,8 +323,9 @@ function Invoke-SafeNativeCapture {
   $prevPref = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
+    $global:LASTEXITCODE = -1
     $lines = @(& $ExePath @Arguments 2>$null)
-    $code = $LASTEXITCODE
+    $code = if ($null -eq $LASTEXITCODE) { -1 } else { [int]$LASTEXITCODE }
     $first = if ($lines.Count -gt 0 -and $null -ne $lines[0]) { [string]$lines[0] } else { '' }
     return @{ ExitCode = $code; FirstLine = $first }
   } catch {
@@ -964,6 +966,10 @@ const actualCliSha = crypto.createHash("sha256").update(fs.readFileSync(distTarg
 if (actualCliSha !== manifest.cliSha256) {
   throw new Error("Artifact SHA-256 mismatch with dist/manifest.json");
 }
+for (const cfgFile of ["bunfig.toml", ".bunfig.toml", ".npmrc", ".env"]) {
+  const cfgPath = path.join(absRoot, cfgFile);
+  if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { force: true });
+}
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
 if (hasDeps && (pkg.devDependencies || pkg.scripts)) {
   const prodPkg = { ...pkg };
@@ -978,6 +984,7 @@ console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
 
 function Write-WindowsCmdShim {
   param(
+    [string]$DataDir = '',
     [string]$BinDir,
     [string]$BinPath,
     [string]$AppDir,
@@ -987,26 +994,74 @@ function Write-WindowsCmdShim {
     [string]$PinnedRuntime = '',
     [string]$PinnedKind = ''
   )
-  if ($PinnedRuntime -match '[\r\n"%!;]') {
-    Fail-Install "运行时路径不可包含引号、分号、百分号、感叹号或换行符: $PinnedRuntime"
+  foreach ($unsafeCandidate in @($AppDir, $RuntimeDir, $BinPath, $PinnedRuntime)) {
+    if ($unsafeCandidate -match '[\r\n"%!;]') {
+      Fail-Install "垫片路径不可包含引号、分号、百分号、感叹号或换行符: $unsafeCandidate"
+    }
   }
+  $isColocated = $false
+  if (-not [string]::IsNullOrWhiteSpace($DataDir)) {
+    $normBin = ([System.IO.Path]::GetFullPath($BinDir)).TrimEnd('\', '/').ToLowerInvariant()
+    $normDefaultBin = ([System.IO.Path]::GetFullPath((Join-Path $DataDir 'bin'))).TrimEnd('\', '/').ToLowerInvariant()
+    $isColocated = ($normBin -eq $normDefaultBin)
+  }
+  $toolKey = Split-Path -Path $AppDir -Leaf
+  $appDirExpr = if ($isColocated -and $toolKey -match '^[A-Za-z0-9._-]+$') { "%~dp0..\apps\$toolKey" } else { $AppDir }
+  $privateBunExpr = if ($isColocated) { '%~dp0..\runtime\bun.exe' } else { "$RuntimeDir\bun.exe" }
+  $effectivePinnedRuntime = if ($PinnedRuntime -match '[^\x00-\x7F]') { '' } else { $PinnedRuntime }
+  $effectivePinnedKind = if ([string]::IsNullOrEmpty($effectivePinnedRuntime)) { '' } else { $PinnedKind }
+  $needsUtf8Cp = ($appDirExpr -match '[^\x00-\x7F]') -or ($privateBunExpr -match '[^\x00-\x7F]')
   New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
+  $cpPrologue = if ($needsUtf8Cp) {
+@"
+set "CLIS_ORIG_CP="
+for /f "tokens=2 delims=:" %%C in ('chcp') do set "CLIS_ORIG_CP=%%C"
+chcp 65001 >nul 2>nul
+
+"@
+  } else {
+    ''
+  }
+  $cpRestoreExit = if ($needsUtf8Cp) {
+@"
+:exit_with_rc
+set "CLIS_RC=%~1"
+if defined CLIS_ORIG_CP chcp %CLIS_ORIG_CP% >nul 2>nul
+exit /b %CLIS_RC%
+"@
+  } else {
+    ''
+  }
+  $exitErr1 = if ($needsUtf8Cp) { 'goto :fail_one' } else { 'exit /b 1' }
+  $exitCurrent = if ($needsUtf8Cp) { 'call :exit_with_rc %ERRORLEVEL%' } else { 'exit /b %ERRORLEVEL%' }
+  $failOneLabel = if ($needsUtf8Cp) {
+@"
+
+:fail_one
+call :exit_with_rc 1
+exit /b 1
+
+$cpRestoreExit
+"@
+  } else {
+    ''
+  }
   $cmdBody = @"
 @echo off
 setlocal EnableExtensions
-
-set "CLIS_APP_DIR=$AppDir"
+$cpPrologue
+set "CLIS_APP_DIR=$appDirExpr"
 set "CLIS_ENTRY=%CLIS_APP_DIR%\bin\$EntryFile"
 set "CLIS_BUNFIG=%CLIS_APP_DIR%\bin\bunfig.toml"
-set "CLIS_PRIVATE_BUN=$RuntimeDir\bun.exe"
-set "CLIS_PINNED_RUNTIME=$PinnedRuntime"
-set "CLIS_PINNED_KIND=$PinnedKind"
+set "CLIS_PRIVATE_BUN=$privateBunExpr"
+set "CLIS_PINNED_RUNTIME=$effectivePinnedRuntime"
+set "CLIS_PINNED_KIND=$effectivePinnedKind"
 
 if not exist "%CLIS_ENTRY%" >&2 echo ${BinName}: entry not found ^("%CLIS_ENTRY%"^). Please re-run installer.
-if not exist "%CLIS_ENTRY%" exit /b 1
+if not exist "%CLIS_ENTRY%" $exitErr1
 
 if not exist "%CLIS_BUNFIG%" >&2 echo ${BinName}: isolated bunfig missing ^("%CLIS_BUNFIG%"^). Refusing to run.
-if not exist "%CLIS_BUNFIG%" exit /b 1
+if not exist "%CLIS_BUNFIG%" $exitErr1
 
 set "CLIS_ENTRY_ARGV1=%~f0"
 
@@ -1044,15 +1099,18 @@ goto :run_bun
 :run_bun
 set "CLIS_BUN_ISOLATED=1"
 "%CLIS_RUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" -- %*
+$exitCurrent
 exit /b %ERRORLEVEL%
 
 :run_node
 "%CLIS_RUN%" "%CLIS_ENTRY%" %*
+$exitCurrent
 exit /b %ERRORLEVEL%
 
 :no_runtime
 >&2 echo ${BinName}: requires bun or node ^(^>= 22.18.0^); private Bun missing ^("%CLIS_PRIVATE_BUN%"^).
-exit /b 1
+$exitErr1
+$failOneLabel
 "@
   $crlf = ($cmdBody -replace "`r?`n", "`r`n")
   $shimRand = [Guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -1096,6 +1154,24 @@ function Invoke-ClisInstall {
   try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.ServicePointManager]::SecurityProtocol
   } catch {}
+
+  $boundChecks = @(
+    @{ Key = 'Tool'; Flag = '-Tool'; Val = $Tool },
+    @{ Key = 'Version'; Flag = '-Version'; Val = $Version },
+    @{ Key = 'InstallerUrl'; Flag = '-InstallerUrl'; Val = $InstallerUrl },
+    @{ Key = 'BunUrl'; Flag = '-BunUrl'; Val = $BunUrl },
+    @{ Key = 'Registry'; Flag = '-Registry'; Val = $Registry },
+    @{ Key = 'FromTarball'; Flag = '-FromTarball'; Val = $FromTarball },
+    @{ Key = 'TarballSha256'; Flag = '-TarballSha256'; Val = $TarballSha256 },
+    @{ Key = 'DataDir'; Flag = '-DataDir'; Val = $DataDir },
+    @{ Key = 'BinDir'; Flag = '-BinDir'; Val = $BinDir },
+    @{ Key = 'Lang'; Flag = '-Lang'; Val = $Lang }
+  )
+  foreach ($bc in $boundChecks) {
+    if ($script:BoundParams.ContainsKey($bc.Key) -and [string]::IsNullOrWhiteSpace($bc.Val)) {
+      Fail-Install "$($bc.Flag) 参数值不能为空"
+    }
+  }
 
   $hintUrl = if (-not [string]::IsNullOrWhiteSpace($InstallerUrl)) { $InstallerUrl.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:CLIS_INSTALLER_URL)) { $env:CLIS_INSTALLER_URL.Trim() } else { 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1' }
   $chosenTool = Prompt-ToolIfNeeded -CurrentTool $Tool -ScriptUrl $hintUrl -AutoYes:$Yes
@@ -1211,6 +1287,9 @@ function Invoke-ClisInstall {
     if ($RawPath -match '[\x00-\x1f\x7f]') {
       Fail-Install "${Label}禁止包含控制字符: $RawPath"
     }
+    if ($RawPath -match '[*?]') {
+      Fail-Install "${Label}禁止包含通配符 * 或 ?: $RawPath"
+    }
     if ($RawPath -match '^[A-Za-z]:(?![\\/])') {
       Fail-Install "${Label}禁止使用盘符相对路径: $RawPath"
     }
@@ -1305,6 +1384,86 @@ function Invoke-ClisInstall {
     Remove-Item -LiteralPath $DirPath -Recurse -Force -ErrorAction Stop
     return $true
   }
+  $expandWinPath = {
+    param([string]$TargetPath, [bool]$FailClosedOnShortName = $false)
+    $current = [System.IO.Path]::GetFullPath($TargetPath)
+    $hops = 0
+    while ($hops -lt 40) {
+      $restarted = $false
+      $parts = $current -split '[\\/]+'
+      if ($parts.Count -lt 2 -or $parts[0] -notmatch '^[A-Za-z]:$') {
+        return $current
+      }
+      $acc = "$($parts[0])\"
+      for ($pi = 1; $pi -lt $parts.Count; $pi++) {
+        $seg = $parts[$pi]
+        if ([string]::IsNullOrWhiteSpace($seg)) { continue }
+        if ($seg -match '~\d+(?:\.[^/\\]+)?$') {
+          if (Test-Path -LiteralPath $acc -PathType Container) {
+            try {
+              $hit = Get-ChildItem -LiteralPath $acc -Force -Filter $seg -ErrorAction Stop | Select-Object -First 1
+              if ($null -ne $hit) {
+                $seg = $hit.Name
+              } elseif ($FailClosedOnShortName -and (Test-Path -LiteralPath (Join-Path $acc $seg))) {
+                Fail-Install "无法安全展开 Windows 8.3 短路径段 ($seg): $TargetPath"
+              }
+            } catch {
+              if ($FailClosedOnShortName) {
+                Fail-Install "无法列举目录以展开 Windows 8.3 短路径 ($acc): $TargetPath"
+              }
+            }
+          }
+        }
+        $nextAcc = Join-Path $acc $seg
+        try {
+          $item = Get-Item -LiteralPath $nextAcc -Force -ErrorAction SilentlyContinue
+          if ($null -ne $item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $item.Target) {
+            $rawTarget = ''
+            foreach ($tCand in @($item.Target)) {
+              if (-not [string]::IsNullOrWhiteSpace([string]$tCand)) {
+                $rawTarget = [string]$tCand
+                break
+              }
+            }
+            if ($rawTarget) {
+              $cleanTarget = $rawTarget
+              if ($cleanTarget -match '^(?:\\\?\?\\|\\\\\?\\)UNC\\(.+)$') {
+                $cleanTarget = '\\' + $Matches[1]
+              } elseif ($cleanTarget -match '^(?:\\\?\?\\|\\\\\?\\)([A-Za-z]:[/\\].*)$') {
+                $cleanTarget = $Matches[1]
+              }
+              $resolvedTarget = if ($cleanTarget -match '^[A-Za-z]:[/\\]|^\\\\') {
+                [System.IO.Path]::GetFullPath($cleanTarget)
+              } else {
+                [System.IO.Path]::GetFullPath((Join-Path $acc $cleanTarget))
+              }
+              $tailSegs = if ($pi + 1 -lt $parts.Count) {
+                @($parts[($pi + 1)..($parts.Count - 1)] | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+              } else {
+                @()
+              }
+              $current = $resolvedTarget
+              foreach ($tSeg in $tailSegs) {
+                $current = Join-Path $current $tSeg
+              }
+              $current = [System.IO.Path]::GetFullPath($current)
+              $hops++
+              $restarted = $true
+              break
+            }
+          }
+        } catch {}
+        $acc = $nextAcc
+      }
+      if (-not $restarted) {
+        return [System.IO.Path]::GetFullPath($acc)
+      }
+    }
+    if ($FailClosedOnShortName) {
+      Fail-Install "卸载路径符号链接或联接点层级过深 (可能存在循环): $TargetPath"
+    }
+    return $current
+  }
   $assertSafeUninstallRoot = {
     param([string]$DirPath, [bool]$IsDataRoot)
     if ([string]::IsNullOrWhiteSpace($DirPath)) {
@@ -1312,37 +1471,19 @@ function Invoke-ClisInstall {
     }
     $norm = ([System.IO.Path]::GetFullPath($DirPath)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
     $pattern = if ($IsDataRoot) {
-      '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users(?:/[^/]+)?$|/[^/]*~\d+(?:/|$)))'
+      '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users(?:/[^/]+)?$|/[^/]*~\d+(?:\.[^/]+)?(?:/|$)))'
     } else {
-      '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users$|/[^/]*~\d+(?:/|$)))'
+      '^(?://|[a-z]:(?:$|/(?:windows|program files(?: \(x86\))?|programdata)(?:/|$)|/users$|/[^/]*~\d+(?:\.[^/]+)?(?:/|$)))'
     }
     if ($norm -match $pattern) {
       Fail-Install "拒绝在系统保留目录、短名根或 UNC 路径执行卸载清理: $DirPath"
     }
-    # 展开深层已存在的 NTFS 8.3 短名段 (如 D:\Profiles\LONGUS~1 -> D:\Profiles\LongUserName),
-    # 既保留 GitHub Actions C:\Users\RUNNER~1\AppData\Local\clis 合法安装路径, 又阻断借 8.3 短名绕过系统根/家目录比对
-    $normExpanded = $norm
-    if ($norm -match '~\d+(?:/|$)') {
-      $fullWin = [System.IO.Path]::GetFullPath($DirPath)
-      $winParts = $fullWin -split '[\\/]+'
-      if ($winParts.Count -ge 2 -and $winParts[0] -match '^[A-Za-z]:$') {
-        $acc = "$($winParts[0])\"
-        for ($pi = 1; $pi -lt $winParts.Count; $pi++) {
-          $seg = $winParts[$pi]
-          if ([string]::IsNullOrWhiteSpace($seg)) { continue }
-          if ($seg -match '~\d+$') {
-            try {
-              $hit = Get-ChildItem -LiteralPath $acc -Force -Filter $seg -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($null -ne $hit) { $seg = $hit.Name }
-            } catch {}
-          }
-          $acc = Join-Path $acc $seg
-        }
-        $normExpanded = ([System.IO.Path]::GetFullPath($acc)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
-        if ($normExpanded -match $pattern) {
-          Fail-Install "拒绝在系统保留目录、短名路径或 UNC 路径执行卸载清理: $DirPath"
-        }
-      }
+    # 展开深层已存在的 NTFS 8.3 短名段 (含带扩展名短名如 ALICES~1.SMI) 与祖先/叶 ReparsePoint,
+    # 既保留 GitHub Actions C:\Users\RUNNER~1\AppData\Local\clis 合法安装路径, 又阻断短名/联接点绕过保护
+    $expandedWinDir = & $expandWinPath $DirPath $true
+    $normExpanded = ($expandedWinDir).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
+    if ($normExpanded -match $pattern) {
+      Fail-Install "拒绝在系统保留目录、短名路径或 UNC 路径执行卸载清理: $DirPath"
     }
     if ($IsDataRoot) {
       $profileCandidates = @()
@@ -1376,13 +1517,9 @@ function Invoke-ClisInstall {
       foreach ($candProfile in $profileCandidates) {
         $expandedProfiles += $candProfile
         try {
-          $pItem = Get-Item -LiteralPath $candProfile -Force -ErrorAction SilentlyContinue
-          if ($null -ne $pItem -and ($pItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $pItem.Target) {
-            foreach ($tPath in @($pItem.Target)) {
-              if (-not [string]::IsNullOrWhiteSpace($tPath) -and ([string]$tPath) -match '^[A-Za-z]:[/\\]') {
-                $expandedProfiles += [string]$tPath
-              }
-            }
+          $resolvedCand = & $expandWinPath $candProfile $false
+          if (-not [string]::IsNullOrWhiteSpace($resolvedCand) -and $resolvedCand -match '^[A-Za-z]:[/\\]') {
+            $expandedProfiles += $resolvedCand
           }
         } catch {}
       }
@@ -1414,7 +1551,7 @@ function Invoke-ClisInstall {
       $savedEntryArgv1 = $env:CLIS_ENTRY_ARGV1
       Remove-Item -Path 'Env:CLIS_ENTRY_ARGV1' -ErrorAction SilentlyContinue
       try {
-        $unArgs = if ($script:IsEn) { @('uninstall', '--yes', '--lang', 'en') } else { @('uninstall', '--yes') }
+        $unArgs = if ($script:IsEn) { @('uninstall', '--yes', '--lang', 'en') } else { @('uninstall', '--yes', '--lang', 'zh') }
         if ((Test-Path -LiteralPath $entryScript -PathType Leaf) -and $unRt.ActiveRuntime) {
           # 直调运行时跑 uninstall 入口, 避免 cmd.exe 壳在 .cmd 自删后重读批处理触发「找不到文件」误返退出码 1;
           # Bun 路径一律强制传入隔离 bunfig + --no-env-file, 即使旧安装缺失 bin/bunfig.toml 也绝不加载 cwd/bunfig.toml
@@ -1441,6 +1578,8 @@ function Invoke-ClisInstall {
         } else {
           & $BinPath @unArgs
         }
+      } catch {
+        $global:LASTEXITCODE = 1
       } finally {
         if ($null -ne $savedEntryArgv1) {
           $env:CLIS_ENTRY_ARGV1 = $savedEntryArgv1
@@ -1561,6 +1700,7 @@ function Invoke-ClisInstall {
 
   $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("clis-install-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
   New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
+  $stagingDir = ''
 
   try {
     Write-Output "准备安装 $($spec.PackageName) ($($spec.BinName))..."
@@ -1659,9 +1799,7 @@ function Invoke-ClisInstall {
     $extractJs = Join-Path $tmpRoot 'extract.cjs'
     Write-ExtractScript -ScriptPath $extractJs
     $cleanBunfig = Join-Path $tmpRoot 'clean-bunfig.toml'
-    if ($rt.ActiveKind -like '*-bun') {
-      Write-Utf8NoBom -Path $cleanBunfig -Text "env = false`npreload = []`n"
-    }
+    Write-Utf8NoBom -Path $cleanBunfig -Text "env = false`npreload = []`n"
     $env:CLIS_EXTRACT_INTEGRITY = $integrity
     $env:CLIS_EXTRACT_SHASUM = $shasum
     $env:CLIS_EXTRACT_SHA256 = $tarballSha256Val
@@ -1710,21 +1848,33 @@ function Invoke-ClisInstall {
       Push-Location -LiteralPath $stagingDir
       try {
         if ($depKind -eq 'bun') {
-          $depArgs = @('install', '--production', '--ignore-scripts', '--no-save', '--no-cache')
+          $depArgs = @('install', "--config=$cleanBunfig", '--no-env-file', '--production', '--ignore-scripts', '--no-save', '--no-cache')
           if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
           & $depExe @depArgs
         } else {
-          $depArgs = @('install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund')
-          if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
-          $npmCliJs = ''
-          if ($rt.HostNode) {
-            $candNpmJs = Join-Path (Split-Path -Path $rt.HostNode -Parent) 'node_modules\npm\bin\npm-cli.js'
-            if (Test-Path -LiteralPath $candNpmJs -PathType Leaf) { $npmCliJs = $candNpmJs }
-          }
-          if ($npmCliJs) {
-            & $rt.HostNode $npmCliJs @depArgs
-          } else {
-            & $depExe @depArgs
+          $emptyNpmrc = Join-Path $tmpRoot 'empty.npmrc'
+          Write-Utf8NoBom -Path $emptyNpmrc -Text ''
+          $savedNpmUserCfg = $env:NPM_CONFIG_USERCONFIG
+          $env:NPM_CONFIG_USERCONFIG = $emptyNpmrc
+          try {
+            $depArgs = @('install', "--userconfig=$emptyNpmrc", '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund')
+            if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
+            $npmCliJs = ''
+            if ($rt.HostNode) {
+              $candNpmJs = Join-Path (Split-Path -Path $rt.HostNode -Parent) 'node_modules\npm\bin\npm-cli.js'
+              if (Test-Path -LiteralPath $candNpmJs -PathType Leaf) { $npmCliJs = $candNpmJs }
+            }
+            if ($npmCliJs) {
+              & $rt.HostNode $npmCliJs @depArgs
+            } else {
+              & $depExe @depArgs
+            }
+          } finally {
+            if ($null -ne $savedNpmUserCfg) {
+              $env:NPM_CONFIG_USERCONFIG = $savedNpmUserCfg
+            } else {
+              Remove-Item -Path 'Env:NPM_CONFIG_USERCONFIG' -ErrorAction SilentlyContinue
+            }
           }
         }
         if ($LASTEXITCODE -ne 0) {
@@ -1766,7 +1916,7 @@ function Invoke-ClisInstall {
       try { [void](& $removeDirSafeNoReparse $backupDir) } catch {}
     }
 
-    Write-WindowsCmdShim -BinDir $BinDir -BinPath $BinPath -AppDir $AppDir -RuntimeDir $RuntimeDir -EntryFile $spec.EntryFile -BinName $spec.BinName -PinnedRuntime $rt.ActiveRuntime -PinnedKind $rt.ActiveKind
+    Write-WindowsCmdShim -DataDir $DataDir -BinDir $BinDir -BinPath $BinPath -AppDir $AppDir -RuntimeDir $RuntimeDir -EntryFile $spec.EntryFile -BinName $spec.BinName -PinnedRuntime $rt.ActiveRuntime -PinnedKind $rt.ActiveKind
 
     $skipPath = $NoPath.IsPresent -or ($envNoPath -in @('1', 'true', 'TRUE', 'yes', 'YES'))
     $pathAdded = Add-ToUserPathIfNeeded -BinDir $BinDir -SkipPathModify $skipPath
@@ -1785,6 +1935,9 @@ function Invoke-ClisInstall {
       Write-Output "  环境提示: 已将 $BinDir 添加到用户 PATH (当前终端可直接使用；其他已开终端重开后生效)。"
     }
   } finally {
+    if (-not [string]::IsNullOrWhiteSpace($stagingDir) -and (Test-Path -LiteralPath $stagingDir)) {
+      Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
     if (Test-Path -LiteralPath $tmpRoot) {
       Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
     }

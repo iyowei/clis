@@ -4,7 +4,7 @@
 
 const UNSAFE_REMOTE_DIR_RE = /["&|<>%^!`$';()*?[\]\u2018-\u201E]/;
 const WIN32_RESERVED_REMOTE_ROOT_RE =
-  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users(?:\/[^/]+)?$|\/[^/]*~\d+(?:\/|$))/;
+  /^[a-z]:(?:$|\/(?:windows|program files(?: \(x86\))?|programdata)(?:\/|$)|\/users(?:\/[^/]+)?$|\/[^/]*~\d+(?:\.[^/]+)?(?:\/|$))/;
 const POSIX_RESERVED_REMOTE_ROOTS = new Set([
   '/',
   '/usr',
