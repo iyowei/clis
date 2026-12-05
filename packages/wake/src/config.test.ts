@@ -278,6 +278,23 @@ describe('R12-B06: nonexistent/../victim 配置写入防绕过', () => {
       host: '192.0.2.1',
     });
     const dotdotExisting = `${ghostDir}/../existing.json`;
+    // R13-B06: 读侧 tryLoadWakeConfig 与写侧统一折叠, 使交互式 wake init 能发现既有目标并询问覆盖
+    const probeLoaded = tryLoadWakeConfig(dotdotExisting, 'en');
+    expect(probeLoaded.exists).toBe(true);
+    expect(() =>
+      saveWakeConfig(
+        `${ghostDir}/.`,
+        { version: 1, targets: {} },
+        { locale: 'en' },
+      ),
+    ).toThrow(/dot-segment|directory/i);
+    expect(() =>
+      saveWakeConfig(
+        `${ghostDir}/sub/..`,
+        { version: 1, targets: {} },
+        { locale: 'en' },
+      ),
+    ).toThrow(/dot-segment|directory/i);
     expect(() =>
       upsertWakeTarget(
         dotdotExisting,

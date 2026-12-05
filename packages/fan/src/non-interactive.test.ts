@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -324,71 +325,135 @@ describe('R10-B03: 守护在线时 untrusted_env_path fail-closed', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
 
-    // R12-B04: 离线 env 来源 FAN_STATE_PATH 经软链时绝不创建 .write-probe-*, 且离线 apply() 须在硬件写入前拒止
-    if (process.platform !== 'win32') {
-      const symTmp = mkdtempSync(join(tmpdir(), 'fan-r12-sym-'));
+describe('R12-B04 / R13-B05: 离线 FAN_STATE_PATH 软链与 nonexistent/.. 折叠守卫', () => {
+  test('离线软链零探针、离线 apply 拒止、nonexistent/../../ro 防绕过且局部调速保留其余风扇预设', () => {
+    if (process.platform === 'win32') return;
+    const fans: FanInfo[] = [
+      {
+        index: 0,
+        minRpm: 1200,
+        maxRpm: 5000,
+        actualRpm: 1200,
+        targetRpm: 1200,
+        mode: 'auto',
+        percent: 0,
+      },
+    ];
+    const symTmp = mkdtempSync(join(tmpdir(), 'fan-r12-sym-'));
+    try {
+      const realDir = join(symTmp, 'real-dir');
+      const linkDir = join(symTmp, 'link-dir');
+      mkdirSync(realDir, { recursive: true });
+      symlinkSync(realDir, linkDir);
+      const symEnvStore = createMacOsFanStateStore({
+        env: { FAN_STATE_PATH: join(linkDir, 'state.json') },
+        platform: 'darwin',
+        geteuid: () => 501,
+        locale: 'en',
+      });
+      let hwWrites = 0;
+      const makeTransport = (list: FanInfo[]): FanTransport => ({
+        readFans: () => list,
+        applyWrites: () => {
+          hwWrites += 1;
+          return list;
+        },
+        isMacsFanControlRunning: () => false,
+      });
+      const offlineFan = createFanController({
+        transport: makeTransport(fans),
+        stateStore: symEnvStore,
+        ensureDaemon: false,
+      });
+      expect(() => offlineFan.set({ speed: '50%' })).toThrow(/symlink/i);
+      expect(hwWrites).toBe(0);
+      expect(readdirSync(realDir)).toEqual([]);
+
+      const rootStatePath = join(symTmp, 'env-state.json');
+      writeFileSync(
+        rootStatePath,
+        JSON.stringify({
+          version: 1,
+          updatedAt: '2026-12-04T00:00:00.000Z',
+          fans: { '0': { mode: 'auto' } },
+        }),
+        'utf8',
+      );
+      const rootEnvStore = createMacOsFanStateStore({
+        env: { FAN_STATE_PATH: rootStatePath },
+        platform: 'darwin',
+        geteuid: () => 0,
+        locale: 'en',
+      });
+      const offlineApplyFan = createFanController({
+        transport: makeTransport(fans),
+        stateStore: rootEnvStore,
+        ensureDaemon: false,
+      });
+      expect(() => offlineApplyFan.apply()).toThrow(/FAN_STATE_PATH/);
+      expect(hwWrites).toBe(0);
+
+      const wDir = join(symTmp, 'writable');
+      const roDir = join(symTmp, 'ro');
+      mkdirSync(wDir, { recursive: true });
+      mkdirSync(roDir, { recursive: true });
+      chmodSync(roDir, 0o555);
       try {
-        const realDir = join(symTmp, 'real-dir');
-        const linkDir = join(symTmp, 'link-dir');
-        mkdirSync(realDir, { recursive: true });
-        symlinkSync(realDir, linkDir);
-        const symEnvStore = createMacOsFanStateStore({
-          env: { FAN_STATE_PATH: join(linkDir, 'state.json') },
+        const roBypassStore = createMacOsFanStateStore({
+          env: {
+            FAN_STATE_PATH: `${wDir}/nonexistent/../../ro/state.json`,
+          },
           platform: 'darwin',
           geteuid: () => 501,
           locale: 'en',
         });
-        let hwWrites = 0;
-        const offlineFan = createFanController({
-          transport: {
-            readFans: () => fans,
-            applyWrites: () => {
-              hwWrites += 1;
-              return fans;
-            },
-            isMacsFanControlRunning: () => false,
-          },
-          stateStore: symEnvStore,
+        const roFan = createFanController({
+          transport: makeTransport(fans),
+          stateStore: roBypassStore,
           ensureDaemon: false,
         });
-        expect(() => offlineFan.set({ speed: '50%' })).toThrow(/symlink/i);
+        expect(() => roFan.set({ speed: '50%' })).toThrow(/FAN_STATE_PATH/);
         expect(hwWrites).toBe(0);
-        expect(readdirSync(realDir)).toEqual([]);
-
-        const rootStatePath = join(symTmp, 'env-state.json');
-        writeFileSync(
-          rootStatePath,
-          JSON.stringify({
-            version: 1,
-            updatedAt: '2026-12-04T00:00:00.000Z',
-            fans: { '0': { mode: 'auto' } },
-          }),
-          'utf8',
-        );
-        const rootEnvStore = createMacOsFanStateStore({
-          env: { FAN_STATE_PATH: rootStatePath },
-          platform: 'darwin',
-          geteuid: () => 0,
-          locale: 'en',
-        });
-        const offlineApplyFan = createFanController({
-          transport: {
-            readFans: () => fans,
-            applyWrites: () => {
-              hwWrites += 1;
-              return fans;
-            },
-            isMacsFanControlRunning: () => false,
-          },
-          stateStore: rootEnvStore,
-          ensureDaemon: false,
-        });
-        expect(() => offlineApplyFan.apply()).toThrow(/FAN_STATE_PATH/);
-        expect(hwWrites).toBe(0);
+        expect(existsSync(join(wDir, 'nonexistent'))).toBe(false);
       } finally {
-        rmSync(symTmp, { recursive: true, force: true });
+        chmodSync(roDir, 0o755);
       }
+
+      const twoFanState = join(wDir, 'two-fan.json');
+      writeFileSync(
+        twoFanState,
+        JSON.stringify({
+          version: 1,
+          updatedAt: '2026-12-04T00:00:00.000Z',
+          fans: {
+            '0': { mode: 'manual', kind: 'percent', value: 40 },
+            '1': { mode: 'manual', kind: 'percent', value: 80 },
+          },
+        }),
+        'utf8',
+      );
+      const mergedStore = createMacOsFanStateStore({
+        env: { FAN_STATE_PATH: `${wDir}/ghost-fan/../two-fan.json` },
+        platform: 'darwin',
+        geteuid: () => 501,
+        locale: 'en',
+      });
+      const twoFans: FanInfo[] = [fans[0]!, { ...fans[0]!, index: 1 }];
+      const partialFan = createFanController({
+        transport: makeTransport(twoFans),
+        stateStore: mergedStore,
+        ensureDaemon: false,
+      });
+      partialFan.set({ speed: '60%', fanIndex: 0 });
+      expect(existsSync(join(wDir, 'ghost-fan'))).toBe(false);
+      const after = readPersistedState(twoFanState);
+      expect(after?.fans['0']).toMatchObject({ mode: 'manual', value: 60 });
+      expect(after?.fans['1']).toMatchObject({ mode: 'manual', value: 80 });
+    } finally {
+      rmSync(symTmp, { recursive: true, force: true });
     }
   });
 });

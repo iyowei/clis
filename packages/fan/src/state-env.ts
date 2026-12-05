@@ -1,6 +1,10 @@
 /**
  * `@iyowei/fan` 环境变量来源状态路径 (`FAN_STATE_PATH`) 登记与特权写入前 fail-closed 守卫。
  */
+import { randomBytes } from 'node:crypto';
+import { lstatSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
 import { FanError } from './errors.ts';
 import { type FanLocale, loc } from './locale.ts';
 import type { FanStateStore } from './types.ts';
@@ -73,6 +77,89 @@ export const getEnvSourcedStatePath = (
 /** 判断状态存储是否源自 `FAN_STATE_PATH` 环境变量 */
 export const isEnvSourcedStateStore = (store: FanStateStore): boolean =>
   ENV_SOURCED_STATE_PATHS.has(store);
+
+/** 拦截空路径、尾斜杠与尾 `.`/`..` 目录段, 防 POSIX 下 `nonexistent/..` 绕过非普通文件校验或建出垃圾目录 */
+export function assertValidStatePathForm(
+  statePath: string,
+  locale?: FanLocale,
+): void {
+  const trimmed = statePath.trim();
+  if (
+    trimmed === '' ||
+    /[\\/]$/.test(trimmed) ||
+    /(?:^|[\\/])\.\.?$/.test(trimmed)
+  ) {
+    throw stateCorruptErr(
+      statePath,
+      'invalid path',
+      `持久化状态路径必须为普通文件路径: ${statePath}`,
+      `Persisted state path must be a regular file path: ${statePath}`,
+      locale,
+    );
+  }
+}
+
+/** 校验归一化后的状态目标叶节点若存在则必为普通文件 (拦截 FIFO/目录/软链被 rename 替换销毁) */
+export function assertRegularStateLeafIfExists(
+  resolvedPath: string,
+  locale?: FanLocale,
+): void {
+  try {
+    const st = lstatSync(resolvedPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw stateCorruptErr(
+        resolvedPath,
+        'non-regular file',
+        `持久化状态路径必须为普通文件: ${resolvedPath}`,
+        `Persisted state path must be a regular file: ${resolvedPath}`,
+        locale,
+      );
+    }
+  } catch (error) {
+    if (error instanceof FanError) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return;
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw statePermErr(
+        resolvedPath,
+        code,
+        `无权检查持久化状态路径: ${resolvedPath}`,
+        `Permission denied inspecting persisted state path: ${resolvedPath}`,
+        locale,
+        error,
+      );
+    }
+    throw error;
+  }
+}
+
+/** 探查当前有效 UID 是否对目标状态路径所在最近已存在父目录具备直接写权限 */
+export function canWriteDirectly(
+  statePath: string,
+  geteuid: () => number,
+  existsFn: (path: string) => boolean,
+): boolean {
+  if (geteuid() === 0) return true;
+  let probeDir: string | null = dirname(statePath);
+  while (probeDir !== null && !existsFn(probeDir)) {
+    const up = dirname(probeDir);
+    probeDir = up === probeDir ? null : up;
+  }
+  if (probeDir === null) return false;
+  const probe = join(
+    probeDir,
+    `.write-probe-${String(process.pid)}-${randomBytes(6).toString('hex')}`,
+  );
+  try {
+    writeFileSync(probe, '', { flag: 'wx', mode: 0o600 });
+    renameSync(probe, probe);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(probe, { force: true });
+  }
+}
 
 /** 在守护 IPC 或硬件写入前 fail-closed 校验不可信 `FAN_STATE_PATH` 覆写 */
 export function assertEnvStateStoreTrusted(

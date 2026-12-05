@@ -4,8 +4,8 @@
 import { lstatSync, readFileSync } from 'node:fs';
 
 import {
-  checkWakeFileAncestorsSafe,
   resolveDefaultWakeConfigPath,
+  resolveSafeWakeFilePath,
   resolveWakeConfigPath,
 } from './config-path.ts';
 import { WakeError } from './errors.ts';
@@ -325,7 +325,7 @@ export function loadWakeConfig(
       'Wake configuration file not found (cannot resolve home directory; pass --config or set WAKE_CONFIG)',
     );
   }
-  checkWakeFileAncestorsSafe(
+  const resolvedPath = resolveSafeWakeFilePath(
     filePath,
     process.platform,
     'CONFIG_READ_FAILED',
@@ -333,22 +333,22 @@ export function loadWakeConfig(
   );
   let stat;
   try {
-    stat = lstatSync(filePath);
+    stat = lstatSync(resolvedPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       throw wakeErr(
         'CONFIG_ABSENT',
         locale,
-        `未找到 wake 配置文件: ${filePath} (运行 wake init 创建)`,
-        `Wake configuration file not found: ${filePath} (run 'wake init' to create one)`,
+        `未找到 wake 配置文件: ${resolvedPath} (运行 wake init 创建)`,
+        `Wake configuration file not found: ${resolvedPath} (run 'wake init' to create one)`,
         error,
       );
     }
     throw wakeErr(
       'CONFIG_READ_FAILED',
       locale,
-      `无法读取 wake 配置文件 ${filePath}: ${(error as Error).message}`,
-      `Failed to read wake configuration ${filePath}: ${(error as Error).message}`,
+      `无法读取 wake 配置文件 ${resolvedPath}: ${(error as Error).message}`,
+      `Failed to read wake configuration ${resolvedPath}: ${(error as Error).message}`,
       error,
     );
   }
@@ -356,20 +356,20 @@ export function loadWakeConfig(
     throw wakeErr(
       'CONFIG_READ_FAILED',
       locale,
-      `拒绝从符号链接或非常规文件加载配置: ${filePath}`,
-      `Refused to load configuration from symlink or non-regular file: ${filePath}`,
+      `拒绝从符号链接或非常规文件加载配置: ${resolvedPath}`,
+      `Refused to load configuration from symlink or non-regular file: ${resolvedPath}`,
     );
   }
 
   let rawText: string;
   try {
-    rawText = readFileSync(filePath, 'utf8');
+    rawText = readFileSync(resolvedPath, 'utf8');
   } catch (error) {
     throw wakeErr(
       'CONFIG_READ_FAILED',
       locale,
-      `读取配置文件失败 ${filePath}: ${(error as Error).message}`,
-      `Failed to read wake configuration ${filePath}: ${(error as Error).message}`,
+      `读取配置文件失败 ${resolvedPath}: ${(error as Error).message}`,
+      `Failed to read wake configuration ${resolvedPath}: ${(error as Error).message}`,
       error,
     );
   }
@@ -380,13 +380,13 @@ export function loadWakeConfig(
   } catch (error) {
     throw invalidConfig(
       locale,
-      `配置文件不是合法 JSON (${filePath}): ${(error as Error).message}`,
-      `Configuration file is not valid JSON (${filePath}): ${(error as Error).message}`,
+      `配置文件不是合法 JSON (${resolvedPath}): ${(error as Error).message}`,
+      `Configuration file is not valid JSON (${resolvedPath}): ${(error as Error).message}`,
       error,
     );
   }
 
-  return { path: filePath, config: validateWakeConfig(parsed, locale) };
+  return { path: resolvedPath, config: validateWakeConfig(parsed, locale) };
 }
 
 /** 安全尝试加载配置: 不存在时返回 `{ exists: false }` 而不抛错 */

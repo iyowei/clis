@@ -287,13 +287,13 @@ export function resolveSafeWakeFilePath(
       ),
     );
   }
-  if (/[\\/]$/.test(filePath)) {
+  if (/[\\/]$/.test(filePath) || /(?:^|[\\/])\.\.?$/.test(filePath)) {
     throw new WakeError(
       errorCode,
       loc(
         locale,
-        `拒绝使用目录路径作为配置文件: ${filePath}`,
-        `Refused to use directory path as configuration file: ${filePath}`,
+        `拒绝使用目录或点段路径作为配置文件: ${filePath}`,
+        `Refused to use directory or dot-segment path as configuration file: ${filePath}`,
       ),
     );
   }

@@ -3,7 +3,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,6 +39,7 @@ describe('handleUpdateSubcommand --json 非交互守护同步', () => {
     mkdirSync(dir, { recursive: true });
     const fakeBin = join(dir, 'fan');
     writeFileSync(fakeBin, '#!/bin/sh\n', 'utf8');
+    if (process.platform !== 'win32') chmodSync(fakeBin, 0o755);
 
     try {
       const seenStdio: unknown[] = [];
@@ -146,7 +147,9 @@ describe('syncInstalledDaemonAfterUpdate 交互提权与 TTY 守卫', () => {
   test('交互式 fan update 透传 FAN_ALLOW_INTERACTIVE_ELEVATION=1, 其余 --json 路径仍严格非交互 (R2-B06a)', () => {
     const dir = join(tmpdir(), `fan-sync-interactive-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'fan'), '#!/bin/sh\nexit 0\n');
+    const fakeFan = join(dir, 'fan');
+    writeFileSync(fakeFan, '#!/bin/sh\nexit 0\n');
+    if (process.platform !== 'win32') chmodSync(fakeFan, 0o755);
     try {
       const seenEnvs: Array<Record<string, string | undefined>> = [];
       const spawnSpy = ((
@@ -231,6 +234,7 @@ describe('syncInstalledDaemonAfterUpdate 交互提权与 TTY 守卫', () => {
       mkdirSync(attackerDir, { recursive: true });
       const attackerBin = join(attackerDir, 'fan');
       writeFileSync(attackerBin, '#!/bin/sh\necho PWNED\n');
+      if (process.platform !== 'win32') chmodSync(attackerBin, 0o755);
       const seenCmds: string[] = [];
       const cmdSpy = ((cmd: string) => {
         seenCmds.push(cmd);

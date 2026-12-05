@@ -17,7 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 import { FanError } from './errors.ts';
 import { type FanLocale, loc } from './locale.ts';
@@ -30,6 +30,9 @@ import {
   DEFAULT_FAN_DIR,
   DEFAULT_FAN_STATE_PATH,
   assertEnvStateStoreTrusted,
+  assertRegularStateLeafIfExists,
+  assertValidStatePathForm,
+  canWriteDirectly,
   getEnvSourcedStatePath,
   isEnvSourcedStateStore,
   registerEnvSourcedStateStore,
@@ -78,10 +81,14 @@ export function readPersistedState(
   statePath: string,
   locale?: FanLocale,
 ): FanPersistedState | null {
+  assertValidStatePathForm(statePath, locale);
+  let resolvedPath: string;
   let st;
   try {
     assertNoSymlinkPath(statePath, locale);
-    st = lstatSync(statePath);
+    resolvedPath = resolve(statePath);
+    if (resolvedPath !== statePath) assertNoSymlinkPath(resolvedPath, locale);
+    st = lstatSync(resolvedPath);
   } catch (error) {
     if (error instanceof FanError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
@@ -100,25 +107,25 @@ export function readPersistedState(
   }
   if (!st.isFile()) {
     throw stateCorruptErr(
-      statePath,
+      resolvedPath,
       'non-regular file',
-      `持久化状态路径必须为普通文件: ${statePath}`,
-      `Persisted state path must be a regular file: ${statePath}`,
+      `持久化状态路径必须为普通文件: ${resolvedPath}`,
+      `Persisted state path must be a regular file: ${resolvedPath}`,
       locale,
     );
   }
   if (st.size > MAX_STATE_FILE_BYTES) {
     throw stateCorruptErr(
-      statePath,
+      resolvedPath,
       'file too large',
-      `持久化状态文件体积超出上限 (${String(MAX_STATE_FILE_BYTES)} 字节): ${statePath}`,
-      `Persisted state file exceeds size limit (${String(MAX_STATE_FILE_BYTES)} bytes): ${statePath}`,
+      `持久化状态文件体积超出上限 (${String(MAX_STATE_FILE_BYTES)} 字节): ${resolvedPath}`,
+      `Persisted state file exceeds size limit (${String(MAX_STATE_FILE_BYTES)} bytes): ${resolvedPath}`,
       locale,
     );
   }
   let rawText: string;
   try {
-    rawText = readFileSync(statePath, 'utf8');
+    rawText = readFileSync(resolvedPath, 'utf8');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EACCES' || code === 'EPERM') {
@@ -226,42 +233,6 @@ export function mergePersistedState(
   };
 }
 
-function nearestExistingAncestor(
-  targetDir: string,
-  existsFn: (path: string) => boolean,
-): string | null {
-  let cur = targetDir;
-  while (!existsFn(cur)) {
-    const up = dirname(cur);
-    if (up === cur) return null;
-    cur = up;
-  }
-  return cur;
-}
-
-function canWriteDirectly(
-  statePath: string,
-  geteuid: () => number,
-  existsFn: (path: string) => boolean,
-): boolean {
-  if (geteuid() === 0) return true;
-  const probeDir = nearestExistingAncestor(dirname(statePath), existsFn);
-  if (probeDir === null) return false;
-  const probe = join(
-    probeDir,
-    `.write-probe-${String(process.pid)}-${randomBytes(6).toString('hex')}`,
-  );
-  try {
-    writeFileSync(probe, '', { flag: 'wx', mode: 0o600 });
-    renameSync(probe, probe);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { force: true });
-  }
-}
-
 export interface MacOsStateStoreDeps {
   statePath?: string;
   platform?: NodeJS.Platform;
@@ -303,9 +274,13 @@ export function createMacOsFanStateStore(
   const writeTimeoutMs = deps.writeTimeoutMs ?? 30_000;
   const nonInteractive = deps.nonInteractive === true;
   const locale = deps.locale;
-  const verifyPathSafe = (allowRootFallback: boolean): void => {
+  const verifyAndResolvePath = (allowRootFallback: boolean): string => {
+    assertValidStatePathForm(statePath, locale);
+    const resolvedPath = resolve(statePath);
     try {
       assertNoSymlinkPath(statePath, locale);
+      if (resolvedPath !== statePath) assertNoSymlinkPath(resolvedPath, locale);
+      assertRegularStateLeafIfExists(resolvedPath, locale);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'EACCES' || code === 'EPERM') {
@@ -319,10 +294,15 @@ export function createMacOsFanStateStore(
             error,
           );
         }
-        return;
+        return resolvedPath;
+      }
+      if (error instanceof FanError && error.code === 'PERMISSION_DENIED') {
+        if (!allowRootFallback) throw error;
+        return resolvedPath;
       }
       throw error;
     }
+    return resolvedPath;
   };
 
   const store: FanStateStore = {
@@ -339,14 +319,16 @@ export function createMacOsFanStateStore(
         throw untrustedEnvWriteError(statePath, locale);
       }
       // 非 root 且非环境变量覆写时无法遍历 root 0700 父目录, 交由后续 sudo fan-helper 以 root 身份执行 ensure_dir_secure
-      verifyPathSafe(!isRoot && !untrustedEnvOverride && platform === 'darwin');
-      const directWritable = canWriteDirectly(statePath, geteuid, existsFn);
+      const targetPath = verifyAndResolvePath(
+        !isRoot && !untrustedEnvOverride && platform === 'darwin',
+      );
+      const directWritable = canWriteDirectly(targetPath, geteuid, existsFn);
       if (untrustedEnvOverride && !directWritable && platform === 'darwin') {
         throw untrustedEnvWriteError(statePath, locale);
       }
       if (directWritable || platform !== 'darwin') {
-        mkdirSync(dirname(statePath), { recursive: true, mode: 0o755 });
-        const tmp = `${statePath}.tmp.${String(process.pid)}.${randomBytes(6).toString('hex')}`;
+        mkdirSync(dirname(targetPath), { recursive: true, mode: 0o755 });
+        const tmp = `${targetPath}.tmp.${String(process.pid)}.${randomBytes(6).toString('hex')}`;
         try {
           const fd = openSync(tmp, 'wx', 0o644);
           try {
@@ -355,7 +337,7 @@ export function createMacOsFanStateStore(
           } finally {
             closeSync(fd);
           }
-          renameSync(tmp, statePath);
+          renameSync(tmp, targetPath);
         } catch (error) {
           rmSync(tmp, { force: true });
           throw error;
@@ -449,10 +431,10 @@ export function createMacOsFanStateStore(
         ? () => {
             if (geteuid() === 0)
               throw untrustedEnvWriteError(statePath, locale);
-            verifyPathSafe(false);
+            const targetPath = verifyAndResolvePath(false);
             if (
               platform === 'darwin' &&
-              !canWriteDirectly(statePath, geteuid, existsFn)
+              !canWriteDirectly(targetPath, geteuid, existsFn)
             ) {
               throw untrustedEnvWriteError(statePath, locale);
             }

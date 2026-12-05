@@ -3,7 +3,13 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -314,6 +320,7 @@ describe('fan persist sync 与 fan update 升级后守护自动同步', () => {
       const directFan = join(binDir, 'fan');
       const mjsFan = join(binDir, 'fan.mjs');
       writeFileSync(directFan, '#!/bin/sh\n');
+      if (process.platform !== 'win32') chmodSync(directFan, 0o755);
       writeFileSync(mjsFan, '#!/usr/bin/env node\n');
       expect(resolveInstalledFanBin({ PATH: '' }, directFan)).toBe(directFan);
       expect(resolveInstalledFanBin({ PATH: '' }, mjsFan)).toBe(directFan);

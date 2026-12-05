@@ -5,7 +5,7 @@
  *   未变化时零 `sudo` 静默跳过, 守护资产有更新时自动重载并输出单行确认; 同步异常时不破坏已成功的 `fan update` 退出码。
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
@@ -64,7 +64,9 @@ function isUsableFanBin(candidate: string): boolean {
     return false;
   }
   try {
-    return existsSync(candidate) && statSync(candidate).isFile();
+    if (!existsSync(candidate) || !statSync(candidate).isFile()) return false;
+    if (process.platform !== 'win32') accessSync(candidate, constants.X_OK);
+    return true;
   } catch {
     return false;
   }
@@ -82,6 +84,12 @@ export function resolveInstalledFanBin(
       const sibling = join(dirname(hint), 'fan');
       if (isUsableFanBin(sibling)) return sibling;
     }
+    const cellarMatch = hint.match(
+      /^(.+)\/Cellar\/[^/]+\/[^/]+\/libexec\/bin\/fan\.mjs$/,
+    );
+    const brewBin =
+      cellarMatch !== null ? join(cellarMatch[1]!, 'bin', 'fan') : '';
+    if (brewBin !== '' && isUsableFanBin(brewBin)) return brewBin;
   }
   const pathVal = env.PATH ?? '';
   for (const rawDir of pathVal.split(delimiter)) {
@@ -89,14 +97,6 @@ export function resolveInstalledFanBin(
     if (dir === '' || !isAbsolute(dir) || isLocalNodeModulesBin(dir)) continue;
     const candidate = join(dir, 'fan');
     if (isUsableFanBin(candidate)) return candidate;
-  }
-  if (hint !== undefined && hint !== '' && isAbsolute(hint)) {
-    const cellarMatch = hint.match(
-      /^(.+)\/Cellar\/[^/]+\/[^/]+\/libexec\/bin\/fan\.mjs$/,
-    );
-    const brewBin =
-      cellarMatch !== null ? join(cellarMatch[1]!, 'bin', 'fan') : '';
-    if (brewBin !== '' && isUsableFanBin(brewBin)) return brewBin;
   }
   return null;
 }
