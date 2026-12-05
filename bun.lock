@@ -69,11 +69,11 @@
     },
     "packages/fan": {
       "name": "@iyowei/fan",
-      "version": "1.7.2",
+      "version": "1.8.0",
     },
     "packages/fan-cli": {
       "name": "@iyowei/fan-cli",
-      "version": "1.13.2",
+      "version": "1.14.0",
       "bin": {
         "fan": "bin/fan.mjs",
       },
@@ -81,7 +81,7 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/fan": "1.7.2",
+        "@iyowei/fan": "1.8.0",
       },
     },
     "packages/sweep": {
