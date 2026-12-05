@@ -317,20 +317,36 @@ function Get-AbsPathDirs {
   return $dirs
 }
 
+function Invoke-SafeNativeCapture {
+  param([string]$ExePath, [string[]]$Arguments)
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $lines = @(& $ExePath @Arguments 2>$null)
+    $code = $LASTEXITCODE
+    $first = if ($lines.Count -gt 0 -and $null -ne $lines[0]) { [string]$lines[0] } else { '' }
+    return @{ ExitCode = $code; FirstLine = $first }
+  } catch {
+    return @{ ExitCode = -1; FirstLine = '' }
+  } finally {
+    $ErrorActionPreference = $prevPref
+  }
+}
+
 function Test-NodeSupported {
   param([string]$NodeExe)
-  try {
-    & $NodeExe -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" *> $null
-    return ($LASTEXITCODE -eq 0)
-  } catch {
-    return $false
-  }
+  $res = Invoke-SafeNativeCapture -ExePath $NodeExe -Arguments @(
+    '-e',
+    "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)"
+  )
+  return ($res.ExitCode -eq 0)
 }
 
 function Detect-ExistingRuntime {
   param([string]$RuntimeDir, [string]$ExplicitBunUrl)
   $dirs = Get-AbsPathDirs
   $hostBun = ''
+  $hostBunVer = ''
   $hostNode = ''
   $hostNpm = ''
   $skippedNode = ''
@@ -340,10 +356,12 @@ function Detect-ExistingRuntime {
       foreach ($ext in @('.exe', '.com')) {
         $cand = Join-Path $dir "bun$ext"
         if (Test-Path -LiteralPath $cand -PathType Leaf) {
-          try {
-            & $cand --version *> $null
-            if ($LASTEXITCODE -eq 0) { $hostBun = $cand; break }
-          } catch {}
+          $probe = Invoke-SafeNativeCapture -ExePath $cand -Arguments @('--version')
+          if ($probe.ExitCode -eq 0) {
+            $hostBun = $cand
+            $hostBunVer = $probe.FirstLine
+            break
+          }
         }
       }
     }
@@ -355,7 +373,8 @@ function Detect-ExistingRuntime {
             $hostNode = $cand
             break
           } elseif (-not $skippedNode) {
-            $nver = (& $cand -v 2>$null | Select-Object -First 1)
+            $nProbe = Invoke-SafeNativeCapture -ExePath $cand -Arguments @('-v')
+            $nver = if ($nProbe.FirstLine) { $nProbe.FirstLine } else { 'unknown' }
             $skippedNode = "$cand ($nver)"
           }
         }
@@ -373,32 +392,32 @@ function Detect-ExistingRuntime {
   }
 
   $privateBun = ''
+  $privateBunVer = ''
   $privCand = Join-Path $RuntimeDir 'bun.exe'
   if (Test-Path -LiteralPath $privCand -PathType Leaf) {
-    try {
-      & $privCand --version *> $null
-      if ($LASTEXITCODE -eq 0) { $privateBun = $privCand }
-    } catch {}
+    $pProbe = Invoke-SafeNativeCapture -ExePath $privCand -Arguments @('--version')
+    if ($pProbe.ExitCode -eq 0) {
+      $privateBun = $privCand
+      $privateBunVer = $pProbe.FirstLine
+    }
   }
 
   $active = ''
   $kind = ''
   if ($hostBun) {
     $active = $hostBun; $kind = 'system-bun'
-    $ver = (& $hostBun --version 2>$null | Select-Object -First 1)
-    [Console]::Out.WriteLine("✓ 检测到系统 Bun: $hostBun ($ver)")
+    [Console]::Out.WriteLine("✓ 检测到系统 Bun: $hostBun ($hostBunVer)")
   } elseif ($hostNode) {
     $active = $hostNode; $kind = 'system-node'
-    $ver = (& $hostNode --version 2>$null | Select-Object -First 1)
-    [Console]::Out.WriteLine("✓ 检测到系统 Node: $hostNode ($ver)")
+    $nOk = Invoke-SafeNativeCapture -ExePath $hostNode -Arguments @('--version')
+    [Console]::Out.WriteLine("✓ 检测到系统 Node: $hostNode ($($nOk.FirstLine))")
   } else {
     if ($skippedNode) {
       [Console]::Out.WriteLine("ℹ 检测到系统 Node 低于最低要求 (>= 22.18.0), 已跳过: $skippedNode")
     }
     if ($privateBun) {
       $active = $privateBun; $kind = 'private-bun'
-      $ver = (& $privateBun --version 2>$null | Select-Object -First 1)
-      [Console]::Out.WriteLine("✓ 检测到已安装的私有隔离 Bun: $privateBun ($ver)")
+      [Console]::Out.WriteLine("✓ 检测到已安装的私有隔离 Bun: $privateBun ($privateBunVer)")
     }
   }
 
@@ -701,7 +720,7 @@ function Install-PrivateBun {
     Remove-Item -LiteralPath $unpackDir -Recurse -Force -ErrorAction SilentlyContinue
     Fail-Install 'Bun 压缩包包含不安全的重解析点/符号链接, 已拒绝安装'
   }
-  $bunFound = Get-ChildItem -Path $unpackDir -Filter 'bun.exe' -Recurse -File | Select-Object -First 1
+  $bunFound = Get-ChildItem -LiteralPath $unpackDir -Filter 'bun.exe' -Recurse -File | Select-Object -First 1
   if (-not $bunFound) {
     Fail-Install "解压 $zipName 后未找到 bun.exe"
   }
@@ -713,12 +732,11 @@ function Install-PrivateBun {
   Copy-Item -LiteralPath $bunFound.FullName -Destination $tmpExe -Force
   Move-Item -LiteralPath $tmpExe -Destination $destExe -Force
 
-  & $destExe --version *> $null
-  if ($LASTEXITCODE -ne 0) {
+  $destProbe = Invoke-SafeNativeCapture -ExePath $destExe -Arguments @('--version')
+  if ($destProbe.ExitCode -ne 0) {
     Fail-Install "新安装的私有 Bun 无法正常启动: $destExe"
   }
-  $ver = (& $destExe --version 2>$null | Select-Object -First 1)
-  [Console]::Out.WriteLine("✓ 私有隔离 Bun 已就绪 (未修改系统全局 PATH): $destExe ($ver)")
+  [Console]::Out.WriteLine("✓ 私有隔离 Bun 已就绪 (未修改系统全局 PATH): $destExe ($($destProbe.FirstLine))")
   return $destExe
 }
 
@@ -757,6 +775,10 @@ if (st.size > MAX_TGZ_BYTES) {
 const bytes = fs.readFileSync(tgzPath);
 
 if (expectedSha256) {
+  if (!/^[0-9a-fA-F]{64}$/.test(expectedSha256)) {
+    console.error("Tarball sha256 integrity check failed");
+    process.exit(3);
+  }
   const exp = Buffer.from(expectedSha256, "hex");
   const act = crypto.createHash("sha256").update(bytes).digest();
   if (exp.length !== act.length || !crypto.timingSafeEqual(exp, act)) {
@@ -777,7 +799,9 @@ if (integrity || shasum) {
       if (algo !== "sha512" && algo !== "sha256") continue;
       supportedIntegrityCount += 1;
       lastIntegrityAlgo = algo;
-      const exp = Buffer.from(token.slice(idx + 1), "base64");
+      const rawDigest = token.slice(idx + 1);
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawDigest)) continue;
+      const exp = Buffer.from(rawDigest, "base64");
       const act = crypto.createHash(algo).update(bytes).digest();
       if (exp.length > 0 && exp.length === act.length && crypto.timingSafeEqual(exp, act)) {
         verified = true;
@@ -790,6 +814,10 @@ if (integrity || shasum) {
     }
   }
   if (!verified && shasum) {
+    if (!/^[0-9a-fA-F]{40}$/.test(shasum)) {
+      console.error("Tarball shasum check failed");
+      process.exit(3);
+    }
     const exp = Buffer.from(shasum, "hex");
     const act = crypto.createHash("sha1").update(bytes).digest();
     if (exp.length === act.length && crypto.timingSafeEqual(exp, act)) {
@@ -959,6 +987,9 @@ function Write-WindowsCmdShim {
     [string]$PinnedRuntime = '',
     [string]$PinnedKind = ''
   )
+  if ($PinnedRuntime -match '[\r\n"%!;]') {
+    Fail-Install "运行时路径不可包含引号、分号、百分号、感叹号或换行符: $PinnedRuntime"
+  }
   New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
   $cmdBody = @"
 @echo off
@@ -1172,16 +1203,50 @@ function Invoke-ClisInstall {
   } else {
     $BinDir = $resolvedBinDir
   }
-  foreach ($rawDir in @($DataDir, $BinDir)) {
-    if ($rawDir -match '[\r\n\x00]') {
-      Fail-Install "安装或命令目录路径禁止包含控制字符: $rawDir"
+  $assertSafeRawWinPath = {
+    param([string]$RawPath, [string]$Label)
+    if ([string]::IsNullOrWhiteSpace($RawPath) -or $RawPath -ne $RawPath.Trim()) {
+      Fail-Install "${Label}不能为空或包含首尾空白: $RawPath"
     }
-    if ($rawDir -match '(?:^|[\\/])\.\.?(?:[\\/]|$)') {
-      Fail-Install "安装或命令目录路径禁止包含 . 或 .. 路径段: $rawDir"
+    if ($RawPath -match '[\x00-\x1f\x7f]') {
+      Fail-Install "${Label}禁止包含控制字符: $RawPath"
+    }
+    if ($RawPath -match '^[A-Za-z]:(?![\\/])') {
+      Fail-Install "${Label}禁止使用盘符相对路径: $RawPath"
+    }
+    if ($RawPath -match '[\\/]{2,}') {
+      Fail-Install "${Label}禁止包含双斜杠、设备前缀或 UNC 路径: $RawPath"
+    }
+    if ($RawPath -match '(?:^|[\\/])\.\.?(?:[\\/]|$)') {
+      Fail-Install "${Label}禁止包含 . 或 .. 路径段: $RawPath"
+    }
+    foreach ($seg in ($RawPath -split '[\\/]+')) {
+      if ($seg -eq '' -or $seg -match '^[A-Za-z]:$') { continue }
+      if ($seg -match '[.\s]+$') {
+        Fail-Install "${Label}禁止包含以点号或空白结尾的 NTFS 路径段: $RawPath"
+      }
     }
   }
-  $DataDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDir)
-  $BinDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir)
+  $resolveFileSystemPath = {
+    param([string]$RawPath)
+    try {
+      $prov = $null
+      $drv = $null
+      $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RawPath, [ref]$prov, [ref]$drv)
+      if ($null -eq $prov -or $prov.Name -ne 'FileSystem' -or $full -notmatch '^[A-Za-z]:[/\\]') {
+        Fail-Install "安装或命令目录必须位于本地文件系统: $RawPath"
+      }
+      return $full
+    } catch {
+      Fail-Install "无法解析本地文件系统路径 ($RawPath): $($_.Exception.Message)"
+    }
+  }
+  & $assertSafeRawWinPath $DataDir '安装目录路径'
+  & $assertSafeRawWinPath $BinDir '命令目录路径'
+  $DataDir = & $resolveFileSystemPath $DataDir
+  $BinDir = & $resolveFileSystemPath $BinDir
+  & $assertSafeRawWinPath $DataDir '解析后的安装目录路径'
+  & $assertSafeRawWinPath $BinDir '解析后的命令目录路径'
   $RuntimeDir = Join-Path $DataDir 'runtime'
   $AppsDir = Join-Path $DataDir 'apps'
   $AppDir = Join-Path $AppsDir $spec.BinName
@@ -1254,30 +1319,79 @@ function Invoke-ClisInstall {
     if ($norm -match $pattern) {
       Fail-Install "拒绝在系统保留目录、短名根或 UNC 路径执行卸载清理: $DirPath"
     }
+    # 展开深层已存在的 NTFS 8.3 短名段 (如 D:\Profiles\LONGUS~1 -> D:\Profiles\LongUserName),
+    # 既保留 GitHub Actions C:\Users\RUNNER~1\AppData\Local\clis 合法安装路径, 又阻断借 8.3 短名绕过系统根/家目录比对
+    $normExpanded = $norm
+    if ($norm -match '~\d+(?:/|$)') {
+      $fullWin = [System.IO.Path]::GetFullPath($DirPath)
+      $winParts = $fullWin -split '[\\/]+'
+      if ($winParts.Count -ge 2 -and $winParts[0] -match '^[A-Za-z]:$') {
+        $acc = "$($winParts[0])\"
+        for ($pi = 1; $pi -lt $winParts.Count; $pi++) {
+          $seg = $winParts[$pi]
+          if ([string]::IsNullOrWhiteSpace($seg)) { continue }
+          if ($seg -match '~\d+$') {
+            try {
+              $hit = Get-ChildItem -LiteralPath $acc -Force -Filter $seg -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($null -ne $hit) { $seg = $hit.Name }
+            } catch {}
+          }
+          $acc = Join-Path $acc $seg
+        }
+        $normExpanded = ([System.IO.Path]::GetFullPath($acc)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
+        if ($normExpanded -match $pattern) {
+          Fail-Install "拒绝在系统保留目录、短名路径或 UNC 路径执行卸载清理: $DirPath"
+        }
+      }
+    }
     if ($IsDataRoot) {
       $profileCandidates = @()
       if (Test-Path -Path 'Env:USERPROFILE') {
         $rawProfile = $env:USERPROFILE
-        if ([string]::IsNullOrWhiteSpace($rawProfile) -or $rawProfile -match '[\r\n\x00]' -or $rawProfile -match '(?:^|[\\/])\.\.?(?:[\\/]|$)' -or $rawProfile -notmatch '^[A-Za-z]:[/\\]') {
+        & $assertSafeRawWinPath $rawProfile 'USERPROFILE 环境变量'
+        if ($rawProfile -notmatch '^[A-Za-z]:[/\\]') {
           Fail-Install "拒绝在非法 USERPROFILE 环境下执行卸载清理: $rawProfile"
         }
         $profileCandidates += $rawProfile
-      } else {
         if (-not [string]::IsNullOrWhiteSpace($env:HOMEDRIVE) -and -not [string]::IsNullOrWhiteSpace($env:HOMEPATH)) {
-          $combinedHome = "$($env:HOMEDRIVE)$($env:HOMEPATH)"
-          if ($combinedHome -match '^[A-Za-z]:[/\\]' -and $combinedHome -notmatch '(?:^|[\\/])\.\.?(?:[\\/]|$)') {
-            $profileCandidates += $combinedHome
+          $extraHome = "$($env:HOMEDRIVE)$($env:HOMEPATH)"
+          if ($extraHome -match '^[A-Za-z]:[/\\]' -and $extraHome -notmatch '(?:^|[\\/])\.\.?(?:[\\/]|$)') {
+            $profileCandidates += $extraHome
           }
         }
-        $sysProfile = [Environment]::GetFolderPath('UserProfile')
-        if (-not [string]::IsNullOrWhiteSpace($sysProfile)) {
-          $profileCandidates += $sysProfile
+      } elseif ((Test-Path -Path 'Env:HOMEDRIVE') -or (Test-Path -Path 'Env:HOMEPATH')) {
+        $combinedHome = "$($env:HOMEDRIVE)$($env:HOMEPATH)"
+        & $assertSafeRawWinPath $combinedHome 'HOMEDRIVE/HOMEPATH 环境变量'
+        if ($combinedHome -notmatch '^[A-Za-z]:[/\\]') {
+          Fail-Install "拒绝在非法 HOMEDRIVE/HOMEPATH 环境下执行卸载清理: $combinedHome"
         }
+        $profileCandidates += $combinedHome
       }
+      # 始终纳入系统权威 UserProfile, 防止外部覆写 USERPROFILE 遮蔽真实非标准家目录
+      $sysProfile = [Environment]::GetFolderPath('UserProfile')
+      if (-not [string]::IsNullOrWhiteSpace($sysProfile)) {
+        $profileCandidates += $sysProfile
+      }
+      $expandedProfiles = @()
       foreach ($candProfile in $profileCandidates) {
+        $expandedProfiles += $candProfile
+        try {
+          $pItem = Get-Item -LiteralPath $candProfile -Force -ErrorAction SilentlyContinue
+          if ($null -ne $pItem -and ($pItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $pItem.Target) {
+            foreach ($tPath in @($pItem.Target)) {
+              if (-not [string]::IsNullOrWhiteSpace($tPath) -and ([string]$tPath) -match '^[A-Za-z]:[/\\]') {
+                $expandedProfiles += [string]$tPath
+              }
+            }
+          }
+        } catch {}
+      }
+      foreach ($candProfile in $expandedProfiles) {
         $normProfile = ([System.IO.Path]::GetFullPath($candProfile)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
-        if ($norm -eq $normProfile -or $normProfile.StartsWith("$norm/")) {
-          Fail-Install "拒绝以用户家目录本体或祖先目录作为卸载清理目录: $DirPath"
+        foreach ($cmpNorm in @($norm, $normExpanded)) {
+          if ($cmpNorm -eq $normProfile -or $normProfile.StartsWith("$cmpNorm/")) {
+            Fail-Install "拒绝以用户家目录本体或祖先目录作为卸载清理目录: $DirPath"
+          }
         }
       }
     }
@@ -1379,6 +1493,22 @@ function Invoke-ClisInstall {
       } else {
         $shouldCleanRuntime = $true
       }
+      if ($shouldCleanRuntime -and (Test-Path -LiteralPath $DataDir -PathType Container)) {
+        try {
+          # 同步巡检 DataDir 根下是否存在并存的旧平铺布局工具, 防回退卸载误删共享私有 Bun 运行时
+          $otherFlat = Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction Stop |
+            Where-Object {
+              (-not $_.Name.StartsWith('.')) -and
+              ($_.Name.ToLowerInvariant() -notin @('apps', 'runtime', 'bin'))
+            } |
+            Select-Object -First 1
+          if ($null -ne $otherFlat) {
+            $shouldCleanRuntime = $false
+          }
+        } catch {
+          $shouldCleanRuntime = $false
+        }
+      }
     }
     if ($shouldCleanRuntime -and (Test-Path -LiteralPath $RuntimeDir -PathType Container)) {
       for ($attempt = 0; $attempt -lt 5; $attempt++) {
@@ -1455,7 +1585,7 @@ function Invoke-ClisInstall {
           Fail-Install "下载自定义 tarball 失败 ($FromTarball): $($_.Exception.Message)"
         }
       } else {
-        $tgzFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FromTarball)
+        $tgzFile = (Get-Item -LiteralPath $FromTarball -ErrorAction Stop).FullName
         Write-Output "→ 使用本地离线压缩包: $tgzFile"
       }
     } else {

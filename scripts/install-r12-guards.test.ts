@@ -255,3 +255,158 @@ describe('install.ps1 第 16 轮管线与摘要校验回归 (R16-B01 / R16-B02)'
     }, 30_000);
   }
 });
+
+describe('install.sh & install.ps1 第 17 轮安全与混合布局回归 (R17-B01/B02/B03/NB08)', () => {
+  test('静态守门与 extract.cjs 严格十六进制字符集校验', async () => {
+    const ps1Text = readFileSync(join(ROOT, 'install.ps1'), 'utf8');
+    expect(ps1Text).toContain('function Invoke-SafeNativeCapture');
+    expect(ps1Text).toContain('Get-ChildItem -LiteralPath $unpackDir');
+    expect(ps1Text).toContain("prov.Name -ne 'FileSystem'");
+    expect(ps1Text).toContain('[.\\s]+$');
+    expect(ps1Text).toContain('/^[0-9a-fA-F]{40}$/');
+
+    const m =
+      /function Write-ExtractScript[\s\S]*?\$js = @'\r?\n([\s\S]*?)\r?\n'@/.exec(
+        ps1Text,
+      );
+    expect(m).not.toBeNull();
+    const root = allocTmp('clis-r17-extract-');
+    const extractPath = join(root, 'extract.cjs');
+    const dummyTgz = join(root, 'dummy.tgz');
+    writeFileSync(extractPath, m![1]!, 'utf8');
+    writeFileSync(dummyTgz, 'payload-bytes');
+
+    const badHex = await runAsync(
+      process.execPath,
+      [
+        extractPath,
+        dummyTgz,
+        join(root, 'out'),
+        '@iyowei/sweep-cli',
+        'sweep.mjs',
+        'dist/cli.js',
+      ],
+      {
+        timeoutMs: 15_000,
+        env: {
+          ...process.env,
+          CLIS_EXTRACT_REQUIRE_DIGEST: '1',
+          CLIS_EXTRACT_SHASUM: `${'a'.repeat(40)}zzzz`,
+        },
+      },
+    );
+    expect(badHex.status).toBe(3);
+  });
+
+  if (process.platform !== 'win32') {
+    test('POSIX 实测: R17-B03 混合嵌套+旧平铺回退卸载保留 runtime 且非法 HOME 在委托前 fail-closed', async () => {
+      const root = allocTmp('clis-r17-mix-');
+      const home = join(root, 'home');
+      const dataDir = join(root, 'data');
+      const binDir = join(root, 'bin');
+      mkdirSync(home, { recursive: true });
+      mkdirSync(join(dataDir, 'apps', 'wake'), { recursive: true });
+      mkdirSync(join(dataDir, 'sweep'), { recursive: true });
+      mkdirSync(join(dataDir, 'runtime'), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(dataDir, 'sweep', 'marker.txt'), 'legacy-sweep');
+      writeFileSync(join(dataDir, 'runtime', 'bun'), 'private-bun');
+      writeFileSync(join(binDir, 'wake'), '#!/bin/sh\nexit 1\n');
+      const binPath = buildHermeticPosixBin(root, { includeRealBun: true });
+
+      // 1. 非法 HOME (换行/反斜杠/双斜杠/尾空格) 必须在 install.sh 侧 fail-closed 拦截, 绝不进入回退删盘
+      for (const badHome of [
+        `${home}\nextra`,
+        `${home}\\sub`,
+        `${home}//sub`,
+        `${home} `,
+      ]) {
+        const res = await runAsync(
+          'sh',
+          [join(ROOT, 'install.sh'), 'wake', '--uninstall'],
+          {
+            timeoutMs: 15_000,
+            env: {
+              PATH: binPath,
+              HOME: badHome,
+              CLIS_INSTALL_HOME: dataDir,
+              CLIS_BIN_DIR: binDir,
+              CLIS_NON_INTERACTIVE: '1',
+            },
+          },
+        );
+        expect(res.status, badHome).not.toBe(0);
+      }
+      expect(existsSync(join(dataDir, 'apps', 'wake'))).toBe(true);
+      expect(existsSync(join(dataDir, 'runtime', 'bun'))).toBe(true);
+
+      // 2. 合法 HOME 下回退卸载嵌套 wake, 必须检测到根下旧平铺 sweep 并完整保留共享 runtime/bun
+      const okUn = await runAsync(
+        'sh',
+        [join(ROOT, 'install.sh'), 'wake', '--uninstall'],
+        {
+          timeoutMs: 15_000,
+          env: {
+            PATH: binPath,
+            HOME: home,
+            CLIS_INSTALL_HOME: dataDir,
+            CLIS_BIN_DIR: binDir,
+            CLIS_NON_INTERACTIVE: '1',
+          },
+        },
+      );
+      expect(okUn.status, okUn.stderr).toBe(0);
+      expect(existsSync(join(dataDir, 'apps', 'wake'))).toBe(false);
+      expect(existsSync(join(dataDir, 'sweep', 'marker.txt'))).toBe(true);
+      expect(existsSync(join(dataDir, 'runtime', 'bun'))).toBe(true);
+    }, 30_000);
+  }
+
+  if (process.platform === 'win32') {
+    test('Windows 实测: R17-B01/B02 Invoke-SafeNativeCapture 容忍 stderr 告警且拦截 NTFS 尾点/C:../HKCU', async () => {
+      const ps1Path = join(ROOT, 'install.ps1');
+      const probe = [
+        "$ErrorActionPreference = 'Stop'",
+        `$src = Get-Content -LiteralPath '${ps1Path.replaceAll("'", "''")}' -Raw`,
+        "$start = $src.IndexOf('function Get-AbsPathDirs')",
+        "$end = $src.IndexOf('function Select-BunWindowsZip')",
+        'Invoke-Expression $src.Substring($start, $end - $start)',
+        "$r = Invoke-SafeNativeCapture -ExePath 'cmd.exe' -Arguments @('/c', 'echo ok-out & echo warn-err 1>&2 & exit /b 0')",
+        'if ($r.ExitCode -ne 0 -or $r.FirstLine.Trim() -ne "ok-out") { exit 2 }',
+        '[Console]::Out.WriteLine("OK_SAFE_NATIVE")',
+      ].join('; ');
+      const cap = await runAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', probe],
+        { env: process.env, timeoutMs: 30_000 },
+      );
+      expect(cap.status, cap.stderr).toBe(0);
+      expect(cap.stdout).toContain('OK_SAFE_NATIVE');
+
+      for (const badDir of [
+        'C:\\Windows.\\',
+        'C:..\\Windows',
+        'HKCU:\\Software\\clis',
+      ]) {
+        const res = await runAsync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            ps1Path,
+            '-Tool',
+            'sweep',
+            '-Uninstall',
+            '-DataDir',
+            badDir,
+          ],
+          { env: process.env, timeoutMs: 30_000 },
+        );
+        expect(res.status, badDir).not.toBe(0);
+      }
+    }, 60_000);
+  }
+});

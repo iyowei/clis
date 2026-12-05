@@ -1201,11 +1201,11 @@ if (mode === "meta") {
   const shasum = rawSha === undefined || rawSha === null ? "" : rawSha;
   const version = data && data.version;
   const badField = (v) => typeof v !== "string" || /[\0\r\n]/.test(v);
-  if (badField(version) || badField(tar) || badField(integrity) || badField(shasum) || (!integrity && !shasum)) {
+  if (badField(version) || badField(tar) || badField(integrity) || badField(shasum) || (!integrity.trim() && !shasum.trim())) {
     console.error("Invalid npm package metadata response");
     process.exit(2);
   }
-  console.log(version + "\n" + tar + "\n" + integrity + "\n" + shasum);
+  console.log(version.trim() + "\n" + tar.trim() + "\n" + integrity.trim() + "\n" + shasum.trim());
 }
 ' "$_meta_file" "$_mode"
 }
@@ -1240,6 +1240,10 @@ if (st.size > MAX_TGZ_BYTES) {
 const bytes = fs.readFileSync(tgzPath);
 
 if (expectedSha256) {
+  if (!/^[0-9a-fA-F]{64}$/.test(expectedSha256)) {
+    console.error("Tarball sha256 校验失败");
+    process.exit(3);
+  }
   const exp = Buffer.from(expectedSha256, "hex");
   const act = crypto.createHash("sha256").update(bytes).digest();
   if (exp.length !== act.length || !crypto.timingSafeEqual(exp, act)) {
@@ -1265,7 +1269,9 @@ if (integrity || shasum) {
       if (algo !== "sha512" && algo !== "sha256") continue;
       supportedIntegrityCount += 1;
       lastIntegrityAlgo = algo;
-      const exp = Buffer.from(token.slice(idx + 1), "base64");
+      const rawDigest = token.slice(idx + 1);
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawDigest)) continue;
+      const exp = Buffer.from(rawDigest, "base64");
       const act = crypto.createHash(algo).update(bytes).digest();
       if (exp.length > 0 && exp.length === act.length && crypto.timingSafeEqual(exp, act)) {
         verified = true;
@@ -1278,6 +1284,10 @@ if (integrity || shasum) {
     }
   }
   if (!verified && shasum) {
+    if (!/^[0-9a-fA-F]{40}$/.test(shasum)) {
+      console.error("Tarball shasum 校验失败");
+      process.exit(3);
+    }
     const exp = Buffer.from(shasum, "hex");
     const act = crypto.createHash("sha1").update(bytes).digest();
     if (exp.length === act.length && crypto.timingSafeEqual(exp, act)) {
@@ -1607,7 +1617,31 @@ assert_safe_uninstall_paths() {
   [ -z "$_norm_data" ] && _norm_data="/"
   _norm_bin=$(printf '%s' "$BIN_DIR" | sed 's://*:/:g; s:/*$::')
   [ -z "$_norm_bin" ] && _norm_bin="/"
-  _norm_home=$(printf '%s' "${HOME:-}" | sed 's://*:/:g; s:/*$::')
+  _raw_home="${HOME:-}"
+  if [ -n "$_raw_home" ]; then
+    _h_nl=$(printf '\n_')
+    _h_nl="${_h_nl%_}"
+    _h_cr=$(printf '\r')
+    _h_tab=$(printf '\t')
+    case "$_raw_home" in
+      *"$_h_nl"*|*"$_h_cr"*|*"$_h_tab"*)
+        die "拒绝在含控制字符的 HOME 环境下执行卸载清理"
+        ;;
+      " "*|*" ")
+        die "拒绝在含首尾空白的 HOME 环境下执行卸载清理: $HOME"
+        ;;
+      *\\*)
+        die "拒绝在含反斜杠的 HOME 环境下执行卸载清理: $HOME"
+        ;;
+      *//*)
+        die "拒绝在含连续斜杠的非规范 HOME 环境下执行卸载清理: $HOME"
+        ;;
+    esac
+  fi
+  _norm_home=$(printf '%s' "$_raw_home" | sed 's://*:/:g; s:/*$::')
+  if [ -n "$_raw_home" ] && [ -z "$_norm_home" ]; then
+    _norm_home="/"
+  fi
   if [ -n "$_norm_home" ]; then
     case "$_norm_home" in
       /*) ;;
@@ -1760,12 +1794,23 @@ perform_uninstall() {
     _removed=1
   fi
 
-  # 仅当核心应用目录已删净且隔离区无其余 CLI 工具 (rmdir 成功证实空目录) 时才回收共享私有 Bun 运行时
+  # 仅当核心应用目录已删净且隔离区无其余嵌套或旧平铺 CLI 工具时才回收共享私有 Bun 运行时
   if [ "$_app_failed" -eq 0 ] && [ "$_removed" -eq 1 ]; then
+    _can_clean_rt=0
     if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then
       _find_out=""
       if _find_out=$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null); then
         if [ -z "$_find_out" ] && rmdir "$APPS_DIR" 2>/dev/null; then
+          _can_clean_rt=1
+        fi
+      fi
+    elif [ ! -e "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then
+      _can_clean_rt=1
+    fi
+    if [ "$_can_clean_rt" -eq 1 ]; then
+      _flat_out=""
+      if _flat_out=$(find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' ! -name 'apps' ! -name 'runtime' ! -name 'bin' 2>/dev/null); then
+        if [ -z "$_flat_out" ]; then
           if [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
             rm -rf "$RUNTIME_DIR"
             say "✓ 已回收不再使用的私有隔离 Bun 运行时: $RUNTIME_DIR"
@@ -1773,9 +1818,6 @@ perform_uninstall() {
           rmdir "$DATA_DIR" 2>/dev/null || true
         fi
       fi
-    elif [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
-      rm -rf "$RUNTIME_DIR"
-      rmdir "$DATA_DIR" 2>/dev/null || true
     fi
   fi
 
