@@ -21,7 +21,8 @@
     "format": "bun fmt",
     "format-check": "bun fmt --check",
     "test": "turbo run test && bun test ./scripts/",
-    "ci": "bun scripts/ci.ts"
+    "ci": "bun scripts/ci.ts",
+    "ci:remote": "bun scripts/ci-remote.ts"
   },
   "devDependencies": {
     "@lidofinance/multi-semantic-release": "1.0.3",

@@ -197,7 +197,11 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
   );
 
   const secretNotice = usesExistingSecret
-    ? '# 注意: 清单已显式指定 existingSecret, deploy.sh 不会自动执行本脚本 (以下仅保留键名占位模板供外部 Vault/ExternalSecrets 核对, 不含明文口令)。\n'
+    ? loc(
+        ctx.locale,
+        '# 注意: 清单已显式指定 existingSecret, deploy.sh 不会自动执行本脚本 (以下仅保留键名占位模板供外部 Vault/ExternalSecrets 核对, 不含明文口令)。\n',
+        '# Note: existingSecret is explicitly configured; deploy.sh will not execute this script (key-name placeholders only for external Vault/ExternalSecrets reference, no plaintext secrets).\n',
+      )
     : '';
   const extraAppsPlaceholder = manifest.apps
     .slice(1)
@@ -232,7 +236,11 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
 
   const secretStep = usesExistingSecret
     ? [
-        `# 已显式指定 existingSecret (${secretName}), 跳过执行 create-secret.sh 以免覆写外部托管 Secret (create-secret.sh 仅保留供参考)`,
+        loc(
+          ctx.locale,
+          `# 已显式指定 existingSecret (${secretName}), 跳过执行 create-secret.sh 以免覆写外部托管 Secret (create-secret.sh 仅保留供参考)`,
+          `# existingSecret (${secretName}) is explicitly configured; skipping create-secret.sh to avoid overwriting the externally managed Secret (create-secret.sh is kept for reference only)`,
+        ),
         `kubectl -n "${ns}" get secret "${secretName}" >/dev/null`,
       ].join('\n')
     : '"$SCRIPT_DIR/create-secret.sh"';

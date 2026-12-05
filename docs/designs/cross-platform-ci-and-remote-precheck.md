@@ -92,7 +92,7 @@ GitHub Actions 上每个任务装依赖都强制带 `--frozen-lockfile`。以前
 
 静态扫描和隔离沙箱已经挡掉了九成常见错, 可本地这台 macOS 终究骗不了内核差异: 比如 `cmd.exe` 的实际边界、Windows Defender 实时扫盘引起的锁竞争、真机 `npm install -g` 落盘的 `.cmd` 垫片, 以及 Linux XDG 回收站跨文件系统表现, 单机上怎么测都只是逻辑自证。若每改一次跨平台代码都要 `git push` 拿 GitHub Actions 当试错机, 来回一趟几分钟, 提交历史还会被修修补补的试错提交塞满。
 
-[scripts/ci-remote.ts](../../scripts/ci-remote.ts) (`bun run ci:remote`) 把这步真机验证提前到了推送之前。`scripts/ci-remote.ts` 跟纯函数核心 [scripts/lib/ci-remote-core.ts](../../scripts/lib/ci-remote-core.ts) 配合工作:
+[scripts/ci-remote.ts](../../scripts/ci-remote.ts) (`bun run ci:remote`) 把这步真机验证提前到了推送之前。`scripts/ci-remote.ts` 跟纯函数核心 [scripts/lib/ci-remote-core.ts](../../scripts/lib/ci-remote-core.ts) 及远端路径安全守卫 [scripts/lib/ci-remote-safety.ts](../../scripts/lib/ci-remote-safety.ts) 配合工作:
 
 - **不写死任何私人节点**: 主机别名全靠 `--host <ssh-host>` 或环境变量 `REMOTE_CI_HOSTS` 注入, 仓库源码零泄漏个人基础设施信息。
 - **探测先行, 缺环境立刻停**: 连上远端第一件事是探测 OS 类型、家目录、`bun`、`node`、`git` 与 `tar` 版本。一旦远端 `node` 低于根 `package.json` 要求的 `engines.node` 或缺工具链, 立刻报错退 1 绝不假绿; 只想验机器连通性与执行计划可以加 `--dry-run`。
