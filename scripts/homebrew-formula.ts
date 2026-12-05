@@ -310,7 +310,11 @@ async function runGenerate(flags: CliFlags): Promise<void> {
 }
 
 async function runSync(flags: CliFlags): Promise<void> {
-  if (!/^[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(flags.tapRepo)) {
+  const tapSegs = flags.tapRepo.split('/');
+  if (
+    !/^[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(flags.tapRepo) ||
+    tapSegs.some((seg) => seg === '.' || seg === '..')
+  ) {
     throw new Error(`非法 --tap-repo 参数: "${flags.tapRepo}"`);
   }
   const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);

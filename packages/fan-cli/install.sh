@@ -84,9 +84,11 @@ if [ "$_want_help" -eq 0 ]; then
   printf '→ 正在获取 %s 主安装脚本 (%s)...\n' "$TOOL" "$INSTALLER_URL"
 fi
 
-_tmp=$(mktemp "${TMPDIR:-/tmp}/clis-${TOOL}.XXXXXX")
-_hdr="${_tmp}.hdr"
-trap 'rm -f "$_tmp" "$_hdr"' EXIT INT TERM
+_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/clis-${TOOL}.XXXXXX")
+chmod 700 "$_tmp_dir" 2>/dev/null || true
+_tmp="$_tmp_dir/install.sh"
+_hdr="$_tmp_dir/headers.txt"
+trap 'rm -rf "$_tmp_dir"' EXIT INT TERM
 if command -v curl >/dev/null 2>&1; then
   _proto="=http,https"
   case "$_url_low" in

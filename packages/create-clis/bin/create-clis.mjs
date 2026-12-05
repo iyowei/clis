@@ -47,15 +47,23 @@ const isBunRuntime = (runtime) => {
   return name === 'bun' || name === 'bun.exe' || name === 'bun.com';
 };
 
+const UNSAFE_BUN_ENV_RE = /^(?:bun_options|bun_inspect_preload)$/i;
+const stripUnsafeBunEnv = (baseEnv) =>
+  Object.fromEntries(
+    Object.entries(baseEnv).filter(
+      ([k, v]) => v !== undefined && !UNSAFE_BUN_ENV_RE.test(k),
+    ),
+  );
+
 /** 探测命令是否可执行 (Bun 看退出码 0, Node 另校验 >= 22.18.0) */
 const available = (command) => {
+  const isBun = isBunRuntime(command);
   const res = spawnSync(command, ['--version'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
+    ...(isBun ? { env: stripUnsafeBunEnv(process.env) } : undefined),
   });
-  if (res.status !== 0) return false;
-  if (isBunRuntime(command)) return true;
-  return isSupportedNodeVersion(res.stdout);
+  return res.status === 0 && (isBun || isSupportedNodeVersion(res.stdout));
 };
 
 /** 路径处是否为普通文件 */
@@ -226,12 +234,14 @@ export const isEntry = (
 /** 跨运行时异步派生子进程: POSIX 转发 SIGTERM/SIGHUP 并按 TTY 防重发转发 SIGINT, Windows 交由控制台原生 CTRL_C_EVENT, settled 防重入 */
 const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
-    // 把最初入口 symlink/script 路径透传给子运行时, 供更新引擎识别源码软链装态
+    // 透传入口路径供更新引擎识别源码软链装态; 派生 Bun 时清除 BUN_OPTIONS / BUN_INSPECT_PRELOAD
     const entryArgv1 = process.env.CLIS_ENTRY_ARGV1 || process.argv[1] || '';
+    const isBunCmd = isBunRuntime(command);
+    const baseEnv = isBunCmd ? stripUnsafeBunEnv(process.env) : process.env;
     const childEnv =
-      entryArgv1 !== '' || extraEnv
+      isBunCmd || entryArgv1 !== '' || extraEnv
         ? {
-            ...process.env,
+            ...baseEnv,
             ...(entryArgv1 !== ''
               ? { CLIS_ENTRY_ARGV1: entryArgv1 }
               : undefined),
@@ -349,10 +359,13 @@ const main = async () => {
 
   const bunArgs = (extra) => (extra[0] === '--' ? ['--', ...extra] : extra);
 
-  // 当前已是 Bun: 隔离态直接同进程 import, 非隔离态直接用 process.execPath 重派隔离态 Bun (不扫 PATH)
+  // 当前已是 Bun: 隔离态且无残留 Bun 劫持变量直接同进程 import, 否则用 process.execPath 重派隔离态 Bun (不扫 PATH)
   if (typeof process.versions.bun === 'string') {
     ensureIsolatedBunfig();
-    if (process.env.CLIS_BUN_ISOLATED === '1') {
+    const hasUnsafeBunEnv = Object.keys(process.env).some((k) =>
+      UNSAFE_BUN_ENV_RE.test(k),
+    );
+    if (process.env.CLIS_BUN_ISOLATED === '1' && !hasUnsafeBunEnv) {
       await import(pathToFileURL(entry).href);
       return;
     }

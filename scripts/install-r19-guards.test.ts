@@ -151,8 +151,10 @@ describe('R19 安装器隔离与路径护栏 (静态不变量)', () => {
     }
 
     expect(shSrc).toContain(
-      'HOME="$_empty_bun_home" XDG_CONFIG_HOME="$_empty_bun_home"',
+      'run_clean_dep_install "$_staging_dir" "$_dep_installer" bun "$_empty_bun_home" "$_empty_bun_home"',
     );
+    expect(shSrc).toContain('env.HOME = p1;');
+    expect(shSrc).toContain('env.XDG_CONFIG_HOME = p2;');
     expect(psSrc).toContain('$env:HOME = $emptyBunHome');
     expect(psSrc).toContain('$env:XDG_CONFIG_HOME = $emptyBunHome');
     expect(psSrc).toContain('$env:USERPROFILE = $emptyBunHome');

@@ -11,34 +11,13 @@ function renderPreamble(spec: LauncherSpec): string {
     : `npm 分发 \`dist/${spec.cliFile}\` (仅认构建产物) / 单测直导导出函数`;
   return [
     '#!/usr/bin/env node',
-    '/**',
-    ` * CLI 启动器 (${spec.pkgName}): 承接 ${entrySummary},`,
-    ' * 挑选运行时 (Bun 优先, 其次 Node >= 22.18) 后启动真实入口。',
-    ' *',
-    ' * 安全防线与进程模型:',
-    ' * 1. 防 cwd 劫持: win32 与 POSIX 均只从 PATH 绝对路径解析可执行文件 (win32 严判盘符或 UNC 绝对路径并仅认',
-    ' *    `.com`/`.exe`, 拦截 Git Bash 注入的 `/usr/bin` 盘根相对路径), 绝不从当前工作目录解析同名 bun/node;',
-    ' * 2. Bun 工作目录配置隔离: 选中 Bun 时强制附加 `--config=<pkg>/bin/bunfig.toml` 与 `--no-env-file`',
-    ' *    (隔离配置缺失即报错拒绝, 不静默退回无隔离态), 并透传 `CLIS_BUN_ISOLATED=1`;',
-    ` * 3. 产物自证: \`dist/${spec.cliFile}\` 与 \`dist/manifest.json\` 校验 \`schemaVersion === 1\` 与 SHA-256,`,
-    ' *    不符即拒执行;',
-    ' * 4. 零多余派生 + 信号收口: 当前已是隔离 Bun 或合格 Node (且无 Bun 可切) 时直接同进程 `import` 入口;',
-    ' *    跨运行时切换以异步 `spawn` 派发: Windows 忽略 SIGINT 交由控制台原生 CTRL_C_EVENT 收口,',
-    ' *    POSIX 透传 SIGTERM/SIGHUP 并按 TTY 防重发策略转发 SIGINT (防挂死与孤儿), 子进程退出后解挂并透传信号或退出码。',
-    ' */',
-    "import { spawn, spawnSync } from 'node:child_process';",
-    "import { createHash } from 'node:crypto';",
-    "import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';",
-    "import { basename, dirname, join, posix, resolve, win32 } from 'node:path';",
-    "import { fileURLToPath, pathToFileURL } from 'node:url';",
+    `/**\n * CLI 启动器 (${spec.pkgName}): 承接 ${entrySummary},\n * 挑选运行时 (Bun 优先, 其次 Node >= 22.18) 后启动真实入口。\n *`,
+    ' * 安全防线与进程模型:\n * 1. 防 cwd 劫持: win32 与 POSIX 均只从 PATH 绝对路径解析可执行文件 (win32 严判盘符或 UNC 绝对路径并仅认\n *    `.com`/`.exe`, 拦截 Git Bash 注入的 `/usr/bin` 盘根相对路径), 绝不从当前工作目录解析同名 bun/node;',
+    ` * 2. Bun 工作目录配置隔离: 选中 Bun 时强制附加 \`--config=<pkg>/bin/bunfig.toml\` 与 \`--no-env-file\`\n *    (隔离配置缺失即报错拒绝, 不静默退回无隔离态), 并透传 \`CLIS_BUN_ISOLATED=1\`;\n * 3. 产物自证: \`dist/${spec.cliFile}\` 与 \`dist/manifest.json\` 校验 \`schemaVersion === 1\` 与 SHA-256,\n *    不符即拒执行;`,
+    ' * 4. 零多余派生 + 信号收口: 当前已是隔离 Bun 或合格 Node (且无 Bun 可切) 时直接同进程 `import` 入口;\n *    跨运行时切换以异步 `spawn` 派发: Windows 忽略 SIGINT 交由控制台原生 CTRL_C_EVENT 收口,\n *    POSIX 透传 SIGTERM/SIGHUP 并按 TTY 防重发策略转发 SIGINT (防挂死与孤儿), 子进程退出后解挂并透传信号或退出码。\n */',
+    "import { spawn, spawnSync } from 'node:child_process';\nimport { createHash } from 'node:crypto';\nimport { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';\nimport { basename, dirname, join, posix, resolve, win32 } from 'node:path';\nimport { fileURLToPath, pathToFileURL } from 'node:url';",
     '',
-    `const CLI_FILE = '${spec.cliFile}';`,
-    "const MANIFEST_FILE = 'manifest.json';",
-    "const WIN32_EXEC_EXTS = ['.com', '.exe'];",
-    'const WIN32_ABS_DIR_RE =',
-    '  /^(?:[A-Za-z]:[/\\\\]|\\\\\\\\(?![?.][/\\\\])[^\\\\/]+[/\\\\][^\\\\/]+)/;',
-    'const MIN_NODE_MAJOR = 22;',
-    'const MIN_NODE_MINOR = 18;',
+    `const CLI_FILE = '${spec.cliFile}';\nconst MANIFEST_FILE = 'manifest.json';\nconst WIN32_EXEC_EXTS = ['.com', '.exe'];\nconst WIN32_ABS_DIR_RE =\n  /^(?:[A-Za-z]:[/\\\\]|\\\\\\\\(?![?.][/\\\\])[^\\\\/]+[/\\\\][^\\\\/]+)/;\nconst MIN_NODE_MAJOR = 22;\nconst MIN_NODE_MINOR = 18;`,
   ].join('\n');
 }
 
@@ -62,15 +41,23 @@ const isBunRuntime = (runtime) => {
   return name === 'bun' || name === 'bun.exe' || name === 'bun.com';
 };
 
+const UNSAFE_BUN_ENV_RE = /^(?:bun_options|bun_inspect_preload)$/i;
+const stripUnsafeBunEnv = (baseEnv) =>
+  Object.fromEntries(
+    Object.entries(baseEnv).filter(
+      ([k, v]) => v !== undefined && !UNSAFE_BUN_ENV_RE.test(k),
+    ),
+  );
+
 /** 探测命令是否可执行 (Bun 看退出码 0, Node 另校验 >= 22.18.0) */
 const available = (command) => {
+  const isBun = isBunRuntime(command);
   const res = spawnSync(command, ['--version'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
+    ...(isBun ? { env: stripUnsafeBunEnv(process.env) } : undefined),
   });
-  if (res.status !== 0) return false;
-  if (isBunRuntime(command)) return true;
-  return isSupportedNodeVersion(res.stdout);
+  return res.status === 0 && (isBun || isSupportedNodeVersion(res.stdout));
 };
 
 /** 路径处是否为普通文件 */
@@ -244,12 +231,14 @@ export const isEntry = (
 /** 跨运行时异步派生子进程: POSIX 转发 SIGTERM/SIGHUP 并按 TTY 防重发转发 SIGINT, Windows 交由控制台原生 CTRL_C_EVENT, settled 防重入 */
 const runChild = (command, args, extraEnv) =>
   new Promise((resolveExit) => {
-    // 把最初入口 symlink/script 路径透传给子运行时, 供更新引擎识别源码软链装态
+    // 透传入口路径供更新引擎识别源码软链装态; 派生 Bun 时清除 BUN_OPTIONS / BUN_INSPECT_PRELOAD
     const entryArgv1 = process.env.CLIS_ENTRY_ARGV1 || process.argv[1] || '';
+    const isBunCmd = isBunRuntime(command);
+    const baseEnv = isBunCmd ? stripUnsafeBunEnv(process.env) : process.env;
     const childEnv =
-      entryArgv1 !== '' || extraEnv
+      isBunCmd || entryArgv1 !== '' || extraEnv
         ? {
-            ...process.env,
+            ...baseEnv,
             ...(entryArgv1 !== ''
               ? { CLIS_ENTRY_ARGV1: entryArgv1 }
               : undefined),
@@ -403,10 +392,13 @@ ${renderEntryResolutionBlock(spec)}
 
   const bunArgs = (extra) => (extra[0] === '--' ? ['--', ...extra] : extra);
 
-  // 当前已是 Bun: 隔离态直接同进程 import, 非隔离态直接用 process.execPath 重派隔离态 Bun (不扫 PATH)
+  // 当前已是 Bun: 隔离态且无残留 Bun 劫持变量直接同进程 import, 否则用 process.execPath 重派隔离态 Bun (不扫 PATH)
   if (typeof process.versions.bun === 'string') {
     ensureIsolatedBunfig();
-    if (process.env.CLIS_BUN_ISOLATED === '1') {
+    const hasUnsafeBunEnv = Object.keys(process.env).some((k) =>
+      UNSAFE_BUN_ENV_RE.test(k),
+    );
+    if (process.env.CLIS_BUN_ISOLATED === '1' && !hasUnsafeBunEnv) {
       await import(pathToFileURL(entry).href);
       return;
     }

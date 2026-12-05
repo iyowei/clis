@@ -860,7 +860,11 @@ find_abs_exec() {
 }
 
 is_node_supported() {
-  "$1" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >/dev/null 2>&1
+  (unset NODE_OPTIONS; exec "$1" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)") >/dev/null 2>&1
+}
+
+run_clean_bun_probe() {
+  (unset BUN_OPTIONS BUN_INSPECT_PRELOAD; exec "$@")
 }
 
 detect_existing_runtime() {
@@ -878,7 +882,7 @@ detect_existing_runtime() {
     case "$_dir" in
       /*)
         if [ -z "$HOST_BUN" ] && [ -f "$_dir/bun" ] && [ -x "$_dir/bun" ]; then
-          if "$_dir/bun" --version >/dev/null 2>&1; then
+          if run_clean_bun_probe "$_dir/bun" --version >/dev/null 2>&1; then
             HOST_BUN="$_dir/bun"
           fi
         fi
@@ -899,7 +903,7 @@ detect_existing_runtime() {
   IFS="$_old_ifs"
 
   if [ -f "$RUNTIME_DIR/bun" ] && [ -x "$RUNTIME_DIR/bun" ]; then
-    if "$RUNTIME_DIR/bun" --version >/dev/null 2>&1; then
+    if run_clean_bun_probe "$RUNTIME_DIR/bun" --version >/dev/null 2>&1; then
       PRIVATE_BUN="$RUNTIME_DIR/bun"
     fi
   fi
@@ -907,7 +911,7 @@ detect_existing_runtime() {
   if [ -n "$HOST_BUN" ]; then
     ACTIVE_JS_RUNTIME="$HOST_BUN"
     ACTIVE_RUNTIME_KIND="system-bun"
-    say "✓ 检测到系统 Bun: $HOST_BUN ($("$HOST_BUN" --version 2>/dev/null || true))"
+    say "✓ 检测到系统 Bun: $HOST_BUN ($(run_clean_bun_probe "$HOST_BUN" --version 2>/dev/null || true))"
   elif [ -n "$HOST_NODE" ]; then
     ACTIVE_JS_RUNTIME="$HOST_NODE"
     ACTIVE_RUNTIME_KIND="system-node"
@@ -919,7 +923,7 @@ detect_existing_runtime() {
     if [ -n "$PRIVATE_BUN" ]; then
       ACTIVE_JS_RUNTIME="$PRIVATE_BUN"
       ACTIVE_RUNTIME_KIND="private-bun"
-      say "✓ 检测到已安装的私有隔离 Bun: $PRIVATE_BUN ($("$PRIVATE_BUN" --version 2>/dev/null || true))"
+      say "✓ 检测到已安装的私有隔离 Bun: $PRIVATE_BUN ($(run_clean_bun_probe "$PRIVATE_BUN" --version 2>/dev/null || true))"
     fi
   fi
 
@@ -1182,11 +1186,11 @@ ensure_private_bun_installed() {
   chmod 0755 "$_tmp_bun_bin"
   mv -f "$_tmp_bun_bin" "$RUNTIME_DIR/bun"
 
-  "$RUNTIME_DIR/bun" --version >/dev/null 2>&1 || die "新安装的私有 Bun 无法正常启动: $RUNTIME_DIR/bun"
+  run_clean_bun_probe "$RUNTIME_DIR/bun" --version >/dev/null 2>&1 || die "新安装的私有 Bun 无法正常启动: $RUNTIME_DIR/bun"
   PRIVATE_BUN="$RUNTIME_DIR/bun"
   ACTIVE_JS_RUNTIME="$PRIVATE_BUN"
   ACTIVE_RUNTIME_KIND="private-bun"
-  say "✓ 私有隔离 Bun 已就绪 (未改动全局 PATH): $PRIVATE_BUN ($("$PRIVATE_BUN" --version 2>/dev/null || true))"
+  say "✓ 私有隔离 Bun 已就绪 (未改动全局 PATH): $PRIVATE_BUN ($(run_clean_bun_probe "$PRIVATE_BUN" --version 2>/dev/null || true))"
 }
 
 write_clean_bunfig() {
@@ -1204,10 +1208,10 @@ run_js_runtime() {
       if [ ! -f "$_clean_bunfig" ]; then
         write_clean_bunfig "$_clean_bunfig"
       fi
-      "$ACTIVE_JS_RUNTIME" "--config=$_clean_bunfig" --no-env-file "$@"
+      (unset BUN_OPTIONS BUN_INSPECT_PRELOAD NODE_OPTIONS; exec "$ACTIVE_JS_RUNTIME" "--config=$_clean_bunfig" --no-env-file "$@")
       ;;
     *)
-      "$ACTIVE_JS_RUNTIME" "$@"
+      (unset BUN_OPTIONS BUN_INSPECT_PRELOAD NODE_OPTIONS; exec "$ACTIVE_JS_RUNTIME" "$@")
       ;;
   esac
 }
@@ -1476,6 +1480,40 @@ for (const cfgFile of [
   const cfgPath = path.join(absRoot, cfgFile);
   if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { recursive: true, force: true });
 }
+const SAFE_PKG_NAME_RE = /^(?:@[a-z0-9~_][a-z0-9._~-]*\/)?[a-z0-9~_][a-z0-9._~-]*$/i;
+const SAFE_SEMVER_OR_TAG_RE = /^[a-zA-Z0-9._*xX^~<>=|+\-\s]+$/;
+const isSafeRegistrySpec = (rawSpec) => {
+  if (typeof rawSpec !== "string") return false;
+  const spec = rawSpec.trim();
+  if (!spec || spec.length > 256 || /[\x00-\x1f\x7f]/.test(spec)) return false;
+  if (spec.startsWith("npm:")) {
+    const rest = spec.slice(4);
+    const atIdx = rest.startsWith("@") ? rest.indexOf("@", 1) : rest.indexOf("@");
+    const aliasPkg = atIdx === -1 ? rest : rest.slice(0, atIdx);
+    const aliasVer = atIdx === -1 ? "" : rest.slice(atIdx + 1).trim();
+    if (!SAFE_PKG_NAME_RE.test(aliasPkg)) return false;
+    if (aliasPkg.split("/").some((s) => s === "." || s === "..")) return false;
+    if (atIdx !== -1 && (!aliasVer || aliasVer.startsWith("-") || (aliasVer.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(aliasVer)) || !SAFE_SEMVER_OR_TAG_RE.test(aliasVer))) return false;
+    return true;
+  }
+  if (spec === "." || spec === ".." || spec.startsWith("-")) return false;
+  if (spec.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(spec)) return false;
+  if (/[/:\\]/.test(spec)) return false;
+  return SAFE_SEMVER_OR_TAG_RE.test(spec);
+};
+if (pkg.dependencies !== undefined && pkg.dependencies !== null) {
+  if (typeof pkg.dependencies !== "object" || Array.isArray(pkg.dependencies)) {
+    throw new Error("package.json 中 dependencies 字段格式无效");
+  }
+  for (const [depName, depSpec] of Object.entries(pkg.dependencies)) {
+    if (!SAFE_PKG_NAME_RE.test(depName) || depName.split("/").some((s) => s === "." || s === "..")) {
+      throw new Error("拒绝非法的依赖包名: " + String(depName));
+    }
+    if (!isSafeRegistrySpec(depSpec)) {
+      throw new Error("拒绝非注册表协议或非法依赖说明符: " + depName + "@" + String(depSpec));
+    }
+  }
+}
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
 const strippedFields = [
   "devDependencies",
@@ -1588,6 +1626,7 @@ if [ -n "\$PINNED_RUNTIME" ] && [ -f "\$PINNED_RUNTIME" ] && [ -x "\$PINNED_RUNT
   if [ "\$PINNED_KIND" = "system-node" ]; then
     exec "\$PINNED_RUNTIME" "\$ENTRY" "\$@"
   fi
+  unset BUN_OPTIONS BUN_INSPECT_PRELOAD
   export CLIS_BUN_ISOLATED=1
   if [ "\${1:-}" = "--" ]; then
     set -- -- "\$@"
@@ -1596,7 +1635,8 @@ if [ -n "\$PINNED_RUNTIME" ] && [ -f "\$PINNED_RUNTIME" ] && [ -x "\$PINNED_RUNT
 fi
 
 if _sys_bun=\$(find_abs_bin bun); then
-  if "\$_sys_bun" --version >/dev/null 2>&1; then
+  if (unset BUN_OPTIONS BUN_INSPECT_PRELOAD; exec "\$_sys_bun" --version) >/dev/null 2>&1; then
+    unset BUN_OPTIONS BUN_INSPECT_PRELOAD
     export CLIS_BUN_ISOLATED=1
     if [ "\${1:-}" = "--" ]; then
       set -- -- "\$@"
@@ -1611,7 +1651,8 @@ if _sys_node=\$(find_abs_bin node); then
   fi
 fi
 
-if [ -f "\$PRIVATE_BUN" ] && [ -x "\$PRIVATE_BUN" ] && "\$PRIVATE_BUN" --version >/dev/null 2>&1; then
+if [ -f "\$PRIVATE_BUN" ] && [ -x "\$PRIVATE_BUN" ] && (unset BUN_OPTIONS BUN_INSPECT_PRELOAD; exec "\$PRIVATE_BUN" --version) >/dev/null 2>&1; then
+  unset BUN_OPTIONS BUN_INSPECT_PRELOAD
   export CLIS_BUN_ISOLATED=1
   if [ "\${1:-}" = "--" ]; then
     set -- -- "\$@"
@@ -1813,9 +1854,9 @@ perform_uninstall() {
   if [ -x "$BIN_PATH" ] && [ -f "$APP_DIR/.clis-install.json" ]; then
     _delegated_ok=0
     if [ "$IS_EN" -eq 1 ]; then
-      CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes --lang en && _delegated_ok=1
+      (unset BUN_OPTIONS BUN_INSPECT_PRELOAD; CLIS_ENTRY_ARGV1="" exec "$BIN_PATH" uninstall --yes --lang en) && _delegated_ok=1
     else
-      CLIS_ENTRY_ARGV1="" "$BIN_PATH" uninstall --yes --lang zh && _delegated_ok=1
+      (unset BUN_OPTIONS BUN_INSPECT_PRELOAD; CLIS_ENTRY_ARGV1="" exec "$BIN_PATH" uninstall --yes --lang zh) && _delegated_ok=1
     fi
     if [ "$_delegated_ok" -eq 1 ] && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
       return 0
@@ -1830,20 +1871,36 @@ perform_uninstall() {
   _removed=0
   _app_failed=0
   if [ -L "$APP_DIR" ]; then
-    die "拒绝递归删除符号链接应用目录: $APP_DIR"
+    if [ "$IS_EN" -eq 1 ]; then
+      die "Refusing to recursively remove symlink app directory: $APP_DIR"
+    else
+      die "拒绝递归删除符号链接应用目录: $APP_DIR"
+    fi
   fi
   if [ -d "$APP_DIR" ]; then
     if rm -rf "$APP_DIR"; then
-      say "✓ 已删除应用目录: $APP_DIR"
+      if [ "$IS_EN" -eq 1 ]; then
+        say "✓ Removed app directory: $APP_DIR"
+      else
+        say "✓ 已删除应用目录: $APP_DIR"
+      fi
       _removed=1
     else
       _app_failed=1
-      warn "删除应用目录失败 (保留命令入口便于重试): $APP_DIR"
+      if [ "$IS_EN" -eq 1 ]; then
+        warn "Failed to remove app directory (keeping command shim for retry): $APP_DIR"
+      else
+        warn "删除应用目录失败 (保留命令入口便于重试): $APP_DIR"
+      fi
     fi
   fi
   if [ "$_app_failed" -eq 0 ] && { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; }; then
     rm -f "$BIN_PATH"
-    say "✓ 已删除命令入口: $BIN_PATH"
+    if [ "$IS_EN" -eq 1 ]; then
+      say "✓ Removed command shim: $BIN_PATH"
+    else
+      say "✓ 已删除命令入口: $BIN_PATH"
+    fi
     _removed=1
   fi
 
@@ -1866,7 +1923,11 @@ perform_uninstall() {
         if [ -z "$_flat_out" ]; then
           if [ -d "$RUNTIME_DIR" ] && [ ! -L "$RUNTIME_DIR" ]; then
             rm -rf "$RUNTIME_DIR"
-            say "✓ 已回收不再使用的私有隔离 Bun 运行时: $RUNTIME_DIR"
+            if [ "$IS_EN" -eq 1 ]; then
+              say "✓ Reclaimed unused private isolated Bun runtime: $RUNTIME_DIR"
+            else
+              say "✓ 已回收不再使用的私有隔离 Bun 运行时: $RUNTIME_DIR"
+            fi
           fi
           rmdir "$DATA_DIR" 2>/dev/null || true
         fi
@@ -1875,13 +1936,25 @@ perform_uninstall() {
   fi
 
   if [ "$_app_failed" -ne 0 ]; then
-    die "卸载未能完成: $APP_DIR"
+    if [ "$IS_EN" -eq 1 ]; then
+      die "Uninstall failed: $APP_DIR"
+    else
+      die "卸载未能完成: $APP_DIR"
+    fi
   fi
 
   if [ "$_removed" -eq 0 ]; then
-    say "$BIN_NAME 尚未通过一键脚本安装在 $APP_DIR / $BIN_PATH"
+    if [ "$IS_EN" -eq 1 ]; then
+      say "$BIN_NAME is not installed via the installer script at $APP_DIR / $BIN_PATH"
+    else
+      say "$BIN_NAME 尚未通过一键脚本安装在 $APP_DIR / $BIN_PATH"
+    fi
   else
-    say "完成: $PKG_NAME ($BIN_NAME) 已卸载。"
+    if [ "$IS_EN" -eq 1 ]; then
+      say "Done: $PKG_NAME ($BIN_NAME) has been uninstalled."
+    else
+      say "完成: $PKG_NAME ($BIN_NAME) 已卸载。"
+    fi
   fi
 }
 
@@ -1916,10 +1989,36 @@ check_path_guidance() {
   fi
 }
 
-scrub_dep_env() {
-  for _env_k in $(env | awk -F= '/^[A-Za-z_][A-Za-z0-9_]*=/{ k=tolower($1); if (k ~ /^npm_config_/ || k ~ /^bun_config_/ || k == "npm_execpath" || k == "npm_lifecycle_event" || k == "npm_lifecycle_script" || k == "npm_package_json" || k == "init_cwd") print $1 }'); do
-    unset "$_env_k" 2>/dev/null || true
-  done
+run_clean_dep_install() {
+  _cwd="$1"
+  _bin="$2"
+  _env_mode="$3"
+  _p1="$4"
+  _p2="$5"
+  shift 5
+  run_js_runtime -e '
+const cp = require("node:child_process");
+const [cwd, bin, envMode, p1, p2, ...args] = process.argv.slice(1);
+const dropRe = /^(?:npm_config_|bun_config_|npm_lifecycle_|npm_package_json$|npm_execpath$|init_cwd$|bun_options$|bun_inspect_preload$|node_options$)/i;
+const env = {};
+for (const [k, v] of Object.entries(process.env)) {
+  if (v === undefined || dropRe.test(k)) continue;
+  env[k] = v;
+}
+if (envMode === "bun") {
+  env.HOME = p1;
+  env.XDG_CONFIG_HOME = p2;
+} else if (envMode === "npm") {
+  env.NPM_CONFIG_USERCONFIG = p1;
+  env.NPM_CONFIG_GLOBALCONFIG = p2;
+}
+const res = cp.spawnSync(bin, args, { cwd, env, stdio: "inherit" });
+if (res.error) {
+  console.error(res.error.message);
+  process.exit(1);
+}
+process.exit(res.status === null ? 1 : res.status);
+' -- "$_cwd" "$_bin" "$_env_mode" "$_p1" "$_p2" "$@"
 }
 
 main() {
@@ -2055,7 +2154,7 @@ main() {
       _empty_bun_home="$TMP_ROOT/empty-bun-home"
       mkdir -p "$_empty_bun_home"
       printf 'env = false\npreload = []\n' > "$_clean_dep_bunfig"
-      (cd "$_staging_dir" && scrub_dep_env && HOME="$_empty_bun_home" XDG_CONFIG_HOME="$_empty_bun_home" "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache "--registry=$RAW_REGISTRY") || {
+      run_clean_dep_install "$_staging_dir" "$_dep_installer" bun "$_empty_bun_home" "$_empty_bun_home" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache "--registry=$RAW_REGISTRY" || {
         rm -rf "$_staging_shell"
         die "使用 Bun 安装运行时依赖失败"
       }
@@ -2064,7 +2163,7 @@ main() {
       _empty_global_npmrc="$TMP_ROOT/empty-global.npmrc"
       : > "$_empty_user_npmrc"
       : > "$_empty_global_npmrc"
-      (cd "$_staging_dir" && scrub_dep_env && NPM_CONFIG_USERCONFIG="$_empty_user_npmrc" NPM_CONFIG_GLOBALCONFIG="$_empty_global_npmrc" "$_dep_installer" install "--userconfig=$_empty_user_npmrc" "--globalconfig=$_empty_global_npmrc" --workspaces=false --global=false --no-package-lock --omit=dev --ignore-scripts --no-audit --no-fund "--registry=$RAW_REGISTRY") || {
+      run_clean_dep_install "$_staging_dir" "$_dep_installer" npm "$_empty_user_npmrc" "$_empty_global_npmrc" install "--userconfig=$_empty_user_npmrc" "--globalconfig=$_empty_global_npmrc" --workspaces=false --global=false --no-package-lock --omit=dev --ignore-scripts --no-audit --no-fund "--registry=$RAW_REGISTRY" || {
         rm -rf "$_staging_shell"
         die "使用 npm 安装运行时依赖失败"
       }

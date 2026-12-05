@@ -334,6 +334,14 @@ function Invoke-SafeNativeCapture {
   param([string]$ExePath, [string[]]$Arguments)
   $prevPref = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
+  $savedOpts = @{}
+  foreach ($optName in @('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD', 'NODE_OPTIONS')) {
+    $v = [Environment]::GetEnvironmentVariable($optName)
+    if ($null -ne $v) {
+      $savedOpts[$optName] = $v
+      Remove-Item -LiteralPath "Env:$optName" -ErrorAction SilentlyContinue
+    }
+  }
   try {
     $global:LASTEXITCODE = -1
     $lines = @(& $ExePath @Arguments 2>$null)
@@ -343,6 +351,9 @@ function Invoke-SafeNativeCapture {
   } catch {
     return @{ ExitCode = -1; FirstLine = '' }
   } finally {
+    foreach ($optName in $savedOpts.Keys) {
+      Set-Item -LiteralPath "Env:$optName" -Value $savedOpts[$optName] -ErrorAction SilentlyContinue
+    }
     $ErrorActionPreference = $prevPref
   }
 }
@@ -994,6 +1005,40 @@ for (const cfgFile of [
   const cfgPath = path.join(absRoot, cfgFile);
   if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { recursive: true, force: true });
 }
+const SAFE_PKG_NAME_RE = /^(?:@[a-z0-9~_][a-z0-9._~-]*\/)?[a-z0-9~_][a-z0-9._~-]*$/i;
+const SAFE_SEMVER_OR_TAG_RE = /^[a-zA-Z0-9._*xX^~<>=|+\-\s]+$/;
+const isSafeRegistrySpec = (rawSpec) => {
+  if (typeof rawSpec !== "string") return false;
+  const spec = rawSpec.trim();
+  if (!spec || spec.length > 256 || /[\x00-\x1f\x7f]/.test(spec)) return false;
+  if (spec.startsWith("npm:")) {
+    const rest = spec.slice(4);
+    const atIdx = rest.startsWith("@") ? rest.indexOf("@", 1) : rest.indexOf("@");
+    const aliasPkg = atIdx === -1 ? rest : rest.slice(0, atIdx);
+    const aliasVer = atIdx === -1 ? "" : rest.slice(atIdx + 1).trim();
+    if (!SAFE_PKG_NAME_RE.test(aliasPkg)) return false;
+    if (aliasPkg.split("/").some((s) => s === "." || s === "..")) return false;
+    if (atIdx !== -1 && (!aliasVer || aliasVer.startsWith("-") || (aliasVer.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(aliasVer)) || !SAFE_SEMVER_OR_TAG_RE.test(aliasVer))) return false;
+    return true;
+  }
+  if (spec === "." || spec === ".." || spec.startsWith("-")) return false;
+  if (spec.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(spec)) return false;
+  if (/[/:\\]/.test(spec)) return false;
+  return SAFE_SEMVER_OR_TAG_RE.test(spec);
+};
+if (pkg.dependencies !== undefined && pkg.dependencies !== null) {
+  if (typeof pkg.dependencies !== "object" || Array.isArray(pkg.dependencies)) {
+    throw new Error("Invalid dependencies field in package.json");
+  }
+  for (const [depName, depSpec] of Object.entries(pkg.dependencies)) {
+    if (!SAFE_PKG_NAME_RE.test(depName) || depName.split("/").some((s) => s === "." || s === "..")) {
+      throw new Error("Refusing invalid dependency name: " + String(depName));
+    }
+    if (!isSafeRegistrySpec(depSpec)) {
+      throw new Error("Refusing non-registry or unsafe dependency specifier: " + depName + "@" + String(depSpec));
+    }
+  }
+}
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
 const strippedFields = [
   "devDependencies",
@@ -1138,6 +1183,8 @@ set "CLIS_RUN=%CLIS_PRIVATE_BUN%"
 goto :run_bun
 
 :run_bun
+set "BUN_OPTIONS="
+set "BUN_INSPECT_PRELOAD="
 set "CLIS_BUN_ISOLATED=1"
 "%CLIS_RUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" -- %*
 $exitCurrent
@@ -1613,11 +1660,22 @@ function Invoke-ClisInstall {
               Write-Utf8NoBom -Path $tempBunfig -Text "env = false`npreload = []`n"
               $useBunfig = $tempBunfig
             }
+            $savedUnBunOpts = @{}
+            foreach ($optName in @('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD')) {
+              $v = [Environment]::GetEnvironmentVariable($optName)
+              if ($null -ne $v) {
+                $savedUnBunOpts[$optName] = $v
+                Remove-Item -LiteralPath "Env:$optName" -ErrorAction SilentlyContinue
+              }
+            }
             $env:CLIS_BUN_ISOLATED = '1'
             try {
               & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript @unArgs
             } finally {
               Remove-Item -Path 'Env:CLIS_BUN_ISOLATED' -ErrorAction SilentlyContinue
+              foreach ($optName in $savedUnBunOpts.Keys) {
+                Set-Item -LiteralPath "Env:$optName" -Value $savedUnBunOpts[$optName] -ErrorAction SilentlyContinue
+              }
               if ($tempBunfig) {
                 Remove-Item -LiteralPath $tempBunfig -Force -ErrorAction SilentlyContinue
               }
@@ -1654,7 +1712,7 @@ function Invoke-ClisInstall {
     $appItem = Get-Item -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue
     if ($null -ne $appItem -and $appItem.PSIsContainer) {
       if (& $removeDirSafeNoReparse $AppDir) {
-        Write-Output "✓ 已删除应用目录: $AppDir"
+        if ($script:IsEn) { Write-Output "✓ Removed app directory: $AppDir" } else { Write-Output "✓ 已删除应用目录: $AppDir" }
         $removed = $true
       } else {
         $appFailed = $true
@@ -1662,7 +1720,7 @@ function Invoke-ClisInstall {
     }
     if (-not $appFailed -and (Test-Path -LiteralPath $BinPath -PathType Leaf)) {
       Remove-Item -LiteralPath $BinPath -Force
-      Write-Output "✓ 已删除命令入口: $BinPath"
+      if ($script:IsEn) { Write-Output "✓ Removed command shim: $BinPath" } else { Write-Output "✓ 已删除命令入口: $BinPath" }
       $removed = $true
     }
     $shouldCleanRuntime = $false
@@ -1703,7 +1761,7 @@ function Invoke-ClisInstall {
       for ($attempt = 0; $attempt -lt 5; $attempt++) {
         try {
           if (& $removeDirSafeNoReparse $RuntimeDir) {
-            Write-Output "✓ 已回收不再使用的私有隔离 Bun 运行时: $RuntimeDir"
+            if ($script:IsEn) { Write-Output "✓ Reclaimed unused private isolated Bun runtime: $RuntimeDir" } else { Write-Output "✓ 已回收不再使用的私有隔离 Bun 运行时: $RuntimeDir" }
           }
           break
         } catch {
@@ -1734,12 +1792,12 @@ function Invoke-ClisInstall {
       }
     }
     if ($appFailed) {
-      Fail-Install "删除应用目录失败 (保留命令入口便于重试): $AppDir"
+      if ($script:IsEn) { Fail-Install "Failed to remove app directory (keeping command shim for retry): $AppDir" } else { Fail-Install "删除应用目录失败 (保留命令入口便于重试): $AppDir" }
     }
     if (-not $removed) {
-      Write-Output "$($spec.BinName) 尚未通过一键脚本安装在 $AppDir / $BinPath"
+      if ($script:IsEn) { Write-Output "$($spec.BinName) is not installed via the installer script at $AppDir / $BinPath" } else { Write-Output "$($spec.BinName) 尚未通过一键脚本安装在 $AppDir / $BinPath" }
     } else {
-      Write-Output "完成: $($spec.PackageName) ($($spec.BinName)) 已卸载。"
+      if ($script:IsEn) { Write-Output "Done: $($spec.PackageName) ($($spec.BinName)) has been uninstalled." } else { Write-Output "完成: $($spec.PackageName) ($($spec.BinName)) 已卸载。" }
     }
     exit 0
   }
@@ -1750,6 +1808,7 @@ function Invoke-ClisInstall {
 
   $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("clis-install-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
   New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
+  $stagingShell = ''
   $stagingDir = ''
 
   try {
@@ -1856,6 +1915,14 @@ function Invoke-ClisInstall {
     $env:CLIS_EXTRACT_SHASUM = $shasum
     $env:CLIS_EXTRACT_SHA256 = $tarballSha256Val
     $env:CLIS_EXTRACT_REQUIRE_DIGEST = $requireDigest
+    $savedExtractOpts = @{}
+    foreach ($optName in @('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD', 'NODE_OPTIONS')) {
+      $v = [Environment]::GetEnvironmentVariable($optName)
+      if ($null -ne $v) {
+        $savedExtractOpts[$optName] = $v
+        Remove-Item -LiteralPath "Env:$optName" -ErrorAction SilentlyContinue
+      }
+    }
     try {
       if ($rt.ActiveKind -like '*-bun') {
         $extractLines = & $rt.ActiveRuntime "--config=$cleanBunfig" --no-env-file $extractJs $tgzFile $stagingDir $spec.PackageName $spec.EntryFile $spec.DistFile
@@ -1865,6 +1932,9 @@ function Invoke-ClisInstall {
       $extractExit = $LASTEXITCODE
     } finally {
       Remove-Item -Path 'Env:CLIS_EXTRACT_INTEGRITY', 'Env:CLIS_EXTRACT_SHASUM', 'Env:CLIS_EXTRACT_SHA256', 'Env:CLIS_EXTRACT_REQUIRE_DIGEST' -ErrorAction SilentlyContinue
+      foreach ($optName in $savedExtractOpts.Keys) {
+        Set-Item -LiteralPath "Env:$optName" -Value $savedExtractOpts[$optName] -ErrorAction SilentlyContinue
+      }
     }
     if ($extractExit -ne 0) {
       Remove-Item -LiteralPath $stagingShell -Recurse -Force -ErrorAction SilentlyContinue
@@ -1901,14 +1971,14 @@ function Invoke-ClisInstall {
       $savedDepEnv = @{}
       $scrubbedKeys = @()
       foreach ($envItem in Get-ChildItem -Path 'Env:') {
-        if ($envItem.Name -match '^(?i)(?:npm_config_|bun_config_|npm_execpath$|npm_lifecycle_|npm_package_json$|init_cwd$)') {
+        if ($envItem.Name -match '^(?i)(?:npm_config_|bun_config_|npm_execpath$|npm_lifecycle_|npm_package_json$|init_cwd$|bun_options$|bun_inspect_preload$|node_options$)') {
           $savedDepEnv[$envItem.Name] = $envItem.Value
           $scrubbedKeys += $envItem.Name
         }
       }
       try {
         foreach ($k in $scrubbedKeys) {
-          Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue
         }
         if ($depKind -eq 'bun') {
           $emptyBunHome = Join-Path $tmpRoot 'empty-bun-home'
@@ -1956,7 +2026,7 @@ function Invoke-ClisInstall {
         }
       } finally {
         foreach ($k in $savedDepEnv.Keys) {
-          Set-Item -Path "Env:$k" -Value $savedDepEnv[$k] -ErrorAction SilentlyContinue
+          Set-Item -LiteralPath "Env:$k" -Value $savedDepEnv[$k] -ErrorAction SilentlyContinue
         }
         Pop-Location
       }

@@ -165,6 +165,13 @@ async function fetchVersionMeta(
       message: `npm 元数据缺少合法 version 或 tarball (${url})`,
     };
   }
+  if (/^https:\/\//i.test(base) && !/^https:\/\//i.test(tarballUrl)) {
+    return {
+      ok: false,
+      transient: false,
+      message: `拒绝从 HTTPS 注册表降级至非 HTTPS 的 tarball 地址 (${tarballUrl})`,
+    };
+  }
   return {
     ok: true,
     version,
