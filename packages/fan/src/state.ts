@@ -368,8 +368,8 @@ export function createMacOsFanStateStore(
       }
       // 交互模式保留 stdin='inherit' 供 sudo 密码/Touch ID 提示; 非交互 (`--json`) 强制 `-n` + 超时禁止阻塞 `/dev/tty`
       const sudoArgs = nonInteractive
-        ? ['-n', helperBin, 'write-state', statePath, serialized]
-        : [helperBin, 'write-state', statePath, serialized];
+        ? ['-n', helperBin, 'write-state', targetPath, serialized]
+        : [helperBin, 'write-state', targetPath, serialized];
       const res = spawnSyncFn(sudoBin, sudoArgs, {
         encoding: 'utf8',
         stdio: [nonInteractive ? 'ignore' : 'inherit', 'pipe', 'pipe'],

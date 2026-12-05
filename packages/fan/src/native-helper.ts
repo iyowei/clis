@@ -121,7 +121,8 @@ export function assertNoSymlinkPath(
     try {
       st = lstatSync(segment);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
       throw error;
     }
     if (st.isSymbolicLink()) {
@@ -144,6 +145,23 @@ export function assertNoSymlinkPath(
             reason: 'state_corrupt',
             path: segment,
             detail: isLeaf ? 'symlink' : 'symlink ancestor',
+          },
+        },
+      );
+    }
+    if (segment !== absLeaf && !st.isDirectory()) {
+      throw new FanError(
+        'STATE_CORRUPT',
+        loc(
+          locale,
+          `持久化路径祖先不是目录: ${segment}`,
+          `Persisted state ancestor is not a directory: ${segment}`,
+        ),
+        {
+          details: {
+            reason: 'state_corrupt',
+            path: segment,
+            detail: 'not a directory',
           },
         },
       );
