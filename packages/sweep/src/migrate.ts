@@ -8,14 +8,7 @@
  * 3. 含未知字段 / 未来版本 / 结构损坏时一律返回 `state: 'unsupported'`, 绝不静默丢字段 (由 CLI 在非 TTY 下拒跑)。
  */
 import { randomBytes } from 'node:crypto';
-import {
-  lstat,
-  mkdir,
-  readFile,
-  rename,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
+import { lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, posix, win32 } from 'node:path';
 
 import type { PresetName } from './codes.ts';
@@ -33,6 +26,7 @@ import { SweepError } from './errors.ts';
 import {
   inspectConfigPathChain,
   normalizeSafeConfigPath,
+  renameFileWithWinRetry,
 } from './guard-device.ts';
 import {
   anchorChainPaths,
@@ -304,10 +298,12 @@ export async function detectMigration(
     excludeExplicit,
   });
 
+  const existsEither = async (raw: string, eff: string): Promise<boolean> =>
+    (await fileExists(raw)) || (eff !== raw && (await fileExists(eff)));
+
   if (
     targetUnsafe !== null &&
-    ((await fileExists(rawTarget)) ||
-      (effectiveTarget !== rawTarget && (await fileExists(effectiveTarget))))
+    (await existsEither(rawTarget, effectiveTarget))
   ) {
     sourcePath = rawTarget;
     targetPath = rawTarget;
@@ -321,9 +317,22 @@ export async function detectMigration(
 
   if (!targetExists) {
     if (resolved.source !== 'platform-default') return { state: 'none' };
-    const legacyPath = resolveLegacyConfigPath(options);
-    if (!(await fileExists(legacyPath))) return { state: 'none' };
-    sourcePath = legacyPath;
+    const rawLegacy = resolveLegacyConfigPath(options).trim();
+    if (rawLegacy === '') return { state: 'none' };
+    const legacyUnsafe = await inspectPath(rawLegacy);
+    const effectiveLegacy = normalizeSafeConfigPath(rawLegacy, isWin32);
+    if (
+      legacyUnsafe !== null &&
+      (await existsEither(rawLegacy, effectiveLegacy))
+    ) {
+      sourcePath = rawLegacy;
+      fromLegacyPath = true;
+      return unsupported(legacyUnsafe);
+    }
+    if (legacyUnsafe !== null || !(await fileExists(effectiveLegacy))) {
+      return { state: 'none' };
+    }
+    sourcePath = effectiveLegacy;
     fromLegacyPath = true;
     if (targetUnsafe !== null) {
       targetPath = rawTarget;
@@ -334,17 +343,17 @@ export async function detectMigration(
   const unsafeReason = await inspectPath(sourcePath);
   if (unsafeReason !== null) return unsupported(unsafeReason);
 
+  const legacyErr = (zh: string, en: string): MigrationDetection =>
+    fromLegacyPath ? unsupported(loc(locale, zh, en)) : { state: 'none' };
+
   let rawSource: string;
   try {
     rawSource = await readFile(sourcePath, 'utf8');
   } catch (error) {
-    if (!fromLegacyPath) return { state: 'none' };
-    return unsupported(
-      loc(
-        locale,
-        `旧配置不可读: ${(error as Error).message}`,
-        `legacy configuration is unreadable: ${(error as Error).message}`,
-      ),
+    const msg = (error as Error).message;
+    return legacyErr(
+      `旧配置不可读: ${msg}`,
+      `legacy configuration is unreadable: ${msg}`,
     );
   }
 
@@ -353,24 +362,17 @@ export async function detectMigration(
     parsedJson = JSON.parse(rawSource);
   } catch (error) {
     // 若在当前路径且 JSON 损坏, 交给后续常规 loadConfig 报 CONFIG_CORRUPT_JSON
-    if (!fromLegacyPath) return { state: 'none' };
-    return unsupported(
-      loc(
-        locale,
-        `旧配置不是合法 JSON: ${(error as Error).message}`,
-        `legacy configuration is not valid JSON: ${(error as Error).message}`,
-      ),
+    const msg = (error as Error).message;
+    return legacyErr(
+      `旧配置不是合法 JSON: ${msg}`,
+      `legacy configuration is not valid JSON: ${msg}`,
     );
   }
 
   if (!isPlainRecord(parsedJson)) {
-    if (!fromLegacyPath) return { state: 'none' };
-    return unsupported(
-      loc(
-        locale,
-        '旧配置顶层不是 JSON 对象, 无法无损迁移',
-        'legacy configuration root is not a JSON object; cannot migrate losslessly',
-      ),
+    return legacyErr(
+      '旧配置顶层不是 JSON 对象, 无法无损迁移',
+      'legacy configuration root is not a JSON object; cannot migrate losslessly',
     );
   }
 
@@ -517,7 +519,7 @@ export async function applyMigration(
       encoding: 'utf8',
       flag: 'wx',
     });
-    await rename(tmpPath, plan.targetPath);
+    await renameFileWithWinRetry(tmpPath, plan.targetPath);
   } catch (error) {
     await unlink(tmpPath).catch(() => {});
     throw new SweepError(

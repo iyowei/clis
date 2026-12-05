@@ -181,6 +181,7 @@ export interface TargetWritableOptions {
   configPath: string;
   configIsDirectory?: (path: string) => Promise<boolean>;
   firstSymlinkOnTarget: (target: string) => Promise<string | null>;
+  firstNonDirAncestor?: (target: string) => Promise<string | null>;
   reportError: (line: string) => void;
   locale: Locale;
   configIsNonRegular?: (path: string) => Promise<boolean>;
@@ -194,12 +195,14 @@ export async function checkTargetWritable(
     configPath,
     configIsDirectory,
     firstSymlinkOnTarget,
+    firstNonDirAncestor,
     reportError,
     locale,
     configIsNonRegular,
     platform = process.platform,
   } = options;
-  if (configPath.trim() === '') {
+  const trimmed = configPath.trim();
+  if (trimmed === '') {
     reportError(
       t(
         locale,
@@ -209,7 +212,7 @@ export async function checkTargetWritable(
     );
     return false;
   }
-  if (hasInvalidConfigLeaf(configPath, platform)) {
+  if (hasInvalidConfigLeaf(trimmed, platform)) {
     reportError(
       t(
         locale,
@@ -219,7 +222,7 @@ export async function checkTargetWritable(
     );
     return false;
   }
-  const link = await firstSymlinkOnTarget(configPath);
+  const link = await firstSymlinkOnTarget(trimmed);
   if (link !== null) {
     reportError(
       t(
@@ -230,8 +233,21 @@ export async function checkTargetWritable(
     );
     return false;
   }
-  const effectivePath = collapseConfigPath(configPath, platform);
-  if (effectivePath !== configPath) {
+  if (firstNonDirAncestor !== undefined) {
+    const badAnc = await firstNonDirAncestor(trimmed);
+    if (badAnc !== null) {
+      reportError(
+        t(
+          locale,
+          `配置路径祖先不是目录, 无法写入: ${sanitizeLine(badAnc)} (配置: ${sanitizeLine(configPath)})`,
+          `Config path ancestor is not a directory: ${sanitizeLine(badAnc)} (config: ${sanitizeLine(configPath)})`,
+        ),
+      );
+      return false;
+    }
+  }
+  const effectivePath = collapseConfigPath(trimmed, platform);
+  if (effectivePath !== trimmed) {
     const collapsedLink = await firstSymlinkOnTarget(effectivePath);
     if (collapsedLink !== null) {
       reportError(

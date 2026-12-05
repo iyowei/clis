@@ -11,13 +11,16 @@ import {
   type ResolvedConfigPath,
   applyMigration,
   detectMigration,
+  firstSymlinkOnTarget,
   loadResolvedConfig,
   sanitizeLine,
 } from '@iyowei/sweep';
 
+import { firstNonDirectoryAncestor } from './config-io.ts';
 import { renderConfigSummary } from './config-summary.ts';
 import { formatSweepError } from './i18n-messages.ts';
 import { type InitIO, createReadlineIO } from './init-io.ts';
+import { collapseConfigPath, hasInvalidConfigLeaf } from './init-parse.ts';
 import {
   bannerLine,
   inferPathStyle,
@@ -70,7 +73,20 @@ async function handleNoMigrationNeeded(
 ): Promise<MigrationFlowResult> {
   const { resolved, explicit, colors, home, print, warn } = options;
   if (!explicit) return { state: 'none' };
-  const exists = await targetExists(resolved.path);
+  const trimmed = resolved.path.trim();
+  let probePath = trimmed;
+  if (
+    trimmed !== '' &&
+    !hasInvalidConfigLeaf(trimmed) &&
+    (await firstSymlinkOnTarget(trimmed)) === null &&
+    (await firstNonDirectoryAncestor(trimmed)) === null
+  ) {
+    const collapsed = collapseConfigPath(trimmed);
+    if ((await firstSymlinkOnTarget(collapsed)) === null) {
+      probePath = collapsed;
+    }
+  }
+  const exists = probePath !== '' && (await targetExists(probePath));
   if (!exists && resolved.source !== 'platform-default') {
     warn(
       t(

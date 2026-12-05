@@ -15,6 +15,7 @@ import {
 } from '@iyowei/sweep';
 
 import {
+  firstNonDirectoryAncestor,
   pathExists,
   pathIsNonRegular,
   rootIsDirectory,
@@ -49,6 +50,7 @@ export function runWizard(
     rootIsDirectory,
     firstSymlinkOnRoot,
     firstSymlinkOnTarget,
+    firstNonDirAncestor: firstNonDirectoryAncestor,
     writeFile: writeConfigFile,
     home,
     locale,
@@ -81,16 +83,33 @@ export async function reportConfig(
   locale: Locale = 'zh',
   json = false,
 ): Promise<number> {
-  const hasDotSeg = /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(resolved.path);
-  let effectivePath = resolved.path;
-  if (hasDotSeg && !hasInvalidConfigLeaf(resolved.path)) {
-    const rawLink = await firstSymlinkOnTarget(resolved.path);
-    const collapsed = collapseConfigPath(resolved.path);
-    if (rawLink === null && (await firstSymlinkOnTarget(collapsed)) === null) {
-      effectivePath = collapsed;
+  const trimmed = resolved.path.trim();
+  const dotRe =
+    process.platform === 'win32'
+      ? /(?:^|[\\/])\.\.?(?:[\\/]|$)/
+      : /(?:^|\/)\.\.?(?:\/|$)/;
+  const hasDotSeg = dotRe.test(trimmed);
+  let effectivePath = trimmed || resolved.path;
+  let exists = false;
+  if (trimmed !== '' && !hasInvalidConfigLeaf(trimmed)) {
+    const rawLink = await firstSymlinkOnTarget(trimmed);
+    const badAnc = await firstNonDirectoryAncestor(trimmed);
+    if (hasDotSeg) {
+      const collapsed = collapseConfigPath(trimmed);
+      if (
+        rawLink === null &&
+        badAnc === null &&
+        (await firstSymlinkOnTarget(collapsed)) === null
+      ) {
+        effectivePath = collapsed;
+        exists = await pathExists(effectivePath);
+      }
+    } else if (rawLink === null && badAnc === null) {
+      exists = await pathExists(effectivePath);
+    } else {
+      exists = await pathExists(trimmed);
     }
   }
-  const exists = await pathExists(effectivePath);
   if (json) {
     print(
       JSON.stringify(
@@ -161,6 +180,7 @@ export async function handleInitCommand(params: {
       configIsDirectory: rootIsDirectory,
       configIsNonRegular: pathIsNonRegular,
       firstSymlinkOnTarget,
+      firstNonDirAncestor: firstNonDirectoryAncestor,
       writeFile: writeConfigFile,
       home,
       locale,

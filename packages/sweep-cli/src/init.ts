@@ -40,19 +40,23 @@ import {
 export { type InitIO, createReadlineIO } from './init-io.ts';
 export { parseNameList, parsePathList, parsePresetList };
 
-export interface InitDeps {
+interface BaseInitDeps {
   configPath: string;
   configExists(path: string): Promise<boolean>;
   configIsDirectory?(path: string): Promise<boolean>;
   configIsNonRegular?(path: string): Promise<boolean>;
-  rootIsDirectory(path: string): Promise<boolean>;
-  rootExists?(path: string): Promise<boolean>;
-  firstSymlinkOnRoot(root: string): Promise<string | null>;
   firstSymlinkOnTarget(target: string): Promise<string | null>;
+  firstNonDirAncestor?(target: string): Promise<string | null>;
   writeFile(path: string, text: string): Promise<void>;
   home?: string;
   platform?: NodeJS.Platform;
   locale?: Locale;
+}
+
+export interface InitDeps extends BaseInitDeps {
+  rootIsDirectory(path: string): Promise<boolean>;
+  rootExists?(path: string): Promise<boolean>;
+  firstSymlinkOnRoot(root: string): Promise<string | null>;
   /** 取消时的自定义终态说明 (如主流程自动拉起向导时附带未执行清理说明) */
   cancelNote?: string;
   /** 路径校验拒绝未写入时的补充中性提示 */
@@ -60,16 +64,7 @@ export interface InitDeps {
   io: InitIO;
 }
 
-export interface InitDefaultDeps {
-  configPath: string;
-  configExists(path: string): Promise<boolean>;
-  configIsDirectory?(path: string): Promise<boolean>;
-  configIsNonRegular?(path: string): Promise<boolean>;
-  firstSymlinkOnTarget(target: string): Promise<string | null>;
-  writeFile(path: string, text: string): Promise<void>;
-  home?: string;
-  platform?: NodeJS.Platform;
-  locale?: Locale;
+export interface InitDefaultDeps extends BaseInitDeps {
   interactive: boolean;
   color: boolean;
   print(line: string): void;
@@ -98,6 +93,7 @@ export async function runInitDefault(
     configPath,
     configIsDirectory: deps.configIsDirectory,
     firstSymlinkOnTarget: deps.firstSymlinkOnTarget,
+    firstNonDirAncestor: deps.firstNonDirAncestor,
     reportError: warn,
     locale,
     configIsNonRegular: deps.configIsNonRegular,
@@ -325,6 +321,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
       configPath,
       configIsDirectory: deps.configIsDirectory,
       firstSymlinkOnTarget,
+      firstNonDirAncestor: deps.firstNonDirAncestor,
       reportError: (msg) => io.print(statusErrorLine(msg, color)),
       locale,
       configIsNonRegular: deps.configIsNonRegular,

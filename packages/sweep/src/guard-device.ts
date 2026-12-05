@@ -4,7 +4,7 @@
  * 规则: 根用 `stat` (跟随链接取实际目录设备), 目标用 `lstat` (不跟随链接), 跨设备时再用 `stat(dirname)` 区分挂载点位置;
  * 红线: 任一探针不可核验 (返回 null) 时保守不判跨设备; 并发上限由上游注入, 结果保输入顺序去重输出。
  */
-import { lstat } from 'node:fs/promises';
+import { lstat, rename } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 
@@ -21,6 +21,70 @@ import { type SweepLocale, loc } from './locale.ts';
 
 const WIN32_ABS_HOME_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+
+/** 跨平台原子重命名 (Windows 下对杀软/索引瞬时句柄锁 EPERM/EACCES/EBUSY 退避重试) */
+export async function renameFileWithWinRetry(
+  src: string,
+  dest: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await rename(src, dest);
+      return;
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (
+        process.platform === 'win32' &&
+        (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') &&
+        attempt < 3
+      ) {
+        await new Promise((done) => setTimeout(done, 40 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/** 采集原始未折叠路径中所有曾充当过中间父目录穿越的前缀 (用于拦 `<file>/../<file>` 同名普通文件自穿越) */
+function collectTraversedAncestors(
+  trimmed: string,
+  isWin32: boolean,
+): Set<string> {
+  const pathOps = isWin32 ? win32 : posix;
+  const splitParts = (tail: string): string[] =>
+    isWin32 ? tail.split(/[\\/]+/) : tail.split('/');
+  let prefix: string;
+  let rawParts: string[];
+  if (pathOps.isAbsolute(trimmed)) {
+    const rawRoot = pathOps.parse(trimmed).root;
+    prefix = pathOps.normalize(rawRoot);
+    rawParts = splitParts(trimmed.slice(rawRoot.length));
+  } else {
+    const cwd = pathOps.resolve('.');
+    const rawRoot = pathOps.parse(cwd).root;
+    prefix = pathOps.normalize(rawRoot);
+    rawParts = [
+      ...splitParts(cwd.slice(rawRoot.length)),
+      ...splitParts(trimmed),
+    ];
+  }
+  const parts = rawParts.filter((p) => p !== '' && p !== '.');
+  const ancestors = new Set<string>();
+  let cursor = prefix;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part === '..') {
+      cursor = pathOps.dirname(cursor);
+      continue;
+    }
+    cursor = pathOps.join(cursor, part);
+    if (i < parts.length - 1) {
+      ancestors.add(isWin32 ? cursor.toLowerCase() : cursor);
+    }
+  }
+  return ancestors;
+}
 
 /** 折叠配置路径 (仅在原始未折叠软链链校验通过后调用, 严格按目标平台风味处理分隔符) */
 export function normalizeSafeConfigPath(
@@ -74,10 +138,13 @@ export async function inspectConfigPathChain(
   const trimmedLeaf = rawLeaf.replace(isWin32 ? /[\\/]+$/ : /\/+$/, '');
   const leaf =
     trimmedLeaf.length >= rootLen && trimmedLeaf !== '' ? trimmedLeaf : rawLeaf;
+  const traversedAncestors = collectTraversedAncestors(trimmed, isWin32);
   for (const segment of chain) {
     const isLeaf = isWin32
       ? segment.toLowerCase() === leaf.toLowerCase()
       : segment === leaf;
+    const segKey = isWin32 ? segment.toLowerCase() : segment;
+    const traversedAsDir = traversedAncestors.has(segKey);
     if (
       !isLeaf &&
       !isWin32 &&
@@ -95,18 +162,18 @@ export async function inspectConfigPathChain(
           `Refused to load configuration via symlink (${segment})`,
         );
       }
+      if ((!isLeaf || traversedAsDir) && !st.isDirectory()) {
+        return loc(
+          locale,
+          `配置路径祖先不是目录 (${segment})`,
+          `Configuration path ancestor is not a directory (${segment})`,
+        );
+      }
       if (isLeaf && !st.isFile()) {
         return loc(
           locale,
           `配置路径必须为普通文件 (${configPath})`,
           `Configuration path must be a regular file (${configPath})`,
-        );
-      }
-      if (!isLeaf && !st.isDirectory()) {
-        return loc(
-          locale,
-          `配置路径祖先不是目录 (${segment})`,
-          `Configuration path ancestor is not a directory (${segment})`,
         );
       }
     } catch (error) {
