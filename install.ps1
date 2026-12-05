@@ -339,7 +339,7 @@ function Invoke-SafeNativeCapture {
     $v = [Environment]::GetEnvironmentVariable($optName, 'Process')
     if ($null -ne $v) {
       $savedOpts[$optName] = $v
-      [Environment]::SetEnvironmentVariable($optName, $null, 'Process')
+      [Environment]::SetEnvironmentVariable($optName, [NullString]::Value, 'Process')
     }
   }
   try {
@@ -1167,7 +1167,8 @@ if defined CLIS_RUN goto :run_bun
 set "CLIS_SYS_BUN="
 for %%I in (bun.exe bun.com) do if not defined CLIS_SYS_BUN set "CLIS_SYS_BUN=%%~`$PATH:I"
 if not defined CLIS_SYS_BUN goto :try_node
-call :probe_bun "%CLIS_SYS_BUN%"
+set "CLIS_PROBE_BIN=%CLIS_SYS_BUN%"
+call :probe_bun
 if errorlevel 1 goto :try_node
 set "CLIS_RUN=%CLIS_SYS_BUN%"
 goto :run_bun
@@ -1176,14 +1177,16 @@ goto :run_bun
 set "CLIS_SYS_NODE="
 for %%I in (node.exe node.com) do if not defined CLIS_SYS_NODE set "CLIS_SYS_NODE=%%~`$PATH:I"
 if not defined CLIS_SYS_NODE goto :try_private
-call :probe_node "%CLIS_SYS_NODE%"
+set "CLIS_PROBE_BIN=%CLIS_SYS_NODE%"
+call :probe_node
 if errorlevel 1 goto :try_private
 set "CLIS_RUN=%CLIS_SYS_NODE%"
 goto :run_node
 
 :try_private
 if not exist "%CLIS_PRIVATE_BUN%" goto :no_runtime
-call :probe_bun "%CLIS_PRIVATE_BUN%"
+set "CLIS_PROBE_BIN=%CLIS_PRIVATE_BUN%"
+call :probe_bun
 if errorlevel 1 goto :no_runtime
 set "CLIS_RUN=%CLIS_PRIVATE_BUN%"
 goto :run_bun
@@ -1210,17 +1213,17 @@ $failOneLabel
 setlocal
 set "BUN_OPTIONS="
 set "BUN_INSPECT_PRELOAD="
-"%~1" --version >nul 2>nul
+"%CLIS_PROBE_BIN%" --version >nul 2>nul
 set "CLIS_PROBE_RC=0"
-if errorlevel 1 set "CLIS_PROBE_RC=1"
+if not "%ERRORLEVEL%"=="0" set "CLIS_PROBE_RC=1"
 endlocal & exit /b %CLIS_PROBE_RC%
 
 :probe_node
 setlocal
 set "NODE_OPTIONS="
-"%~1" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >nul 2>nul
+"%CLIS_PROBE_BIN%" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >nul 2>nul
 set "CLIS_PROBE_RC=0"
-if errorlevel 1 set "CLIS_PROBE_RC=1"
+if not "%ERRORLEVEL%"=="0" set "CLIS_PROBE_RC=1"
 endlocal & exit /b %CLIS_PROBE_RC%
 "@
   $crlf = ($cmdBody -replace "`r?`n", "`r`n")
@@ -1669,13 +1672,13 @@ function Invoke-ClisInstall {
       $bunfigFile = Join-Path $AppDir 'bin\bunfig.toml'
       $unRt = Detect-ExistingRuntime -RuntimeDir $RuntimeDir -ExplicitBunUrl ''
       $savedEntryArgv1 = [Environment]::GetEnvironmentVariable('CLIS_ENTRY_ARGV1', 'Process')
-      [Environment]::SetEnvironmentVariable('CLIS_ENTRY_ARGV1', $null, 'Process')
+      [Environment]::SetEnvironmentVariable('CLIS_ENTRY_ARGV1', [NullString]::Value, 'Process')
       $savedUnOpts = @{}
       foreach ($optName in @('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD', 'NODE_OPTIONS')) {
         $v = [Environment]::GetEnvironmentVariable($optName, 'Process')
         if ($null -ne $v) {
           $savedUnOpts[$optName] = $v
-          [Environment]::SetEnvironmentVariable($optName, $null, 'Process')
+          [Environment]::SetEnvironmentVariable($optName, [NullString]::Value, 'Process')
         }
       }
       try {
@@ -1695,7 +1698,7 @@ function Invoke-ClisInstall {
             try {
               & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript @unArgs
             } finally {
-              [Environment]::SetEnvironmentVariable('CLIS_BUN_ISOLATED', $null, 'Process')
+              [Environment]::SetEnvironmentVariable('CLIS_BUN_ISOLATED', [NullString]::Value, 'Process')
               if ($tempBunfig) {
                 Remove-Item -LiteralPath $tempBunfig -Force -ErrorAction SilentlyContinue
               }
@@ -1712,7 +1715,11 @@ function Invoke-ClisInstall {
         foreach ($optName in $savedUnOpts.Keys) {
           [Environment]::SetEnvironmentVariable($optName, $savedUnOpts[$optName], 'Process')
         }
-        [Environment]::SetEnvironmentVariable('CLIS_ENTRY_ARGV1', $savedEntryArgv1, 'Process')
+        if ($null -ne $savedEntryArgv1) {
+          [Environment]::SetEnvironmentVariable('CLIS_ENTRY_ARGV1', $savedEntryArgv1, 'Process')
+        } else {
+          [Environment]::SetEnvironmentVariable('CLIS_ENTRY_ARGV1', [NullString]::Value, 'Process')
+        }
       }
       if ($LASTEXITCODE -eq 0 -and (-not (Test-Path -LiteralPath $AppDir)) -and (-not (Test-Path -LiteralPath $BinPath))) {
         $delegatedDone = $true
@@ -1941,7 +1948,7 @@ function Invoke-ClisInstall {
       $v = [Environment]::GetEnvironmentVariable($optName, 'Process')
       if ($null -ne $v) {
         $savedExtractOpts[$optName] = $v
-        [Environment]::SetEnvironmentVariable($optName, $null, 'Process')
+        [Environment]::SetEnvironmentVariable($optName, [NullString]::Value, 'Process')
       }
     }
     try {
@@ -2001,7 +2008,7 @@ function Invoke-ClisInstall {
       }
       try {
         foreach ($k in $scrubbedKeys) {
-          [Environment]::SetEnvironmentVariable($k, $null, 'Process')
+          [Environment]::SetEnvironmentVariable($k, [NullString]::Value, 'Process')
         }
         if ($depKind -eq 'bun') {
           $emptyBunHome = Join-Path $tmpRoot 'empty-bun-home'

@@ -256,9 +256,15 @@ describe('R22 供应链、Homebrew、预加载与环境隔离纵深回归', () =
     expect(shSrc).toContain('(unset NODE_OPTIONS; exec "\\$_sys_node" -e');
 
     const psSrc = readFileSync(INSTALL_PS1, 'utf8');
-    expect(psSrc).toContain('call :probe_bun "%CLIS_SYS_BUN%"');
-    expect(psSrc).toContain('call :probe_node "%CLIS_SYS_NODE%"');
-    expect(psSrc).toContain('call :probe_bun "%CLIS_PRIVATE_BUN%"');
+    expect(psSrc).toContain('set "CLIS_PROBE_BIN=%CLIS_SYS_BUN%"');
+    expect(psSrc).toContain('set "CLIS_PROBE_BIN=%CLIS_SYS_NODE%"');
+    expect(psSrc).toContain('set "CLIS_PROBE_BIN=%CLIS_PRIVATE_BUN%"');
+    expect(psSrc).toContain('if not "%ERRORLEVEL%"=="0" set "CLIS_PROBE_RC=1"');
+    expect(psSrc).toContain("[NullString]::Value, 'Process'");
+    expect(psSrc).not.toContain("SetEnvironmentVariable($k, $null, 'Process')");
+    expect(psSrc).not.toContain(
+      "SetEnvironmentVariable($optName, $null, 'Process')",
+    );
     expect(psSrc).toContain('set "NODE_OPTIONS="');
     expect(psSrc).toContain(
       "@('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD', 'NODE_OPTIONS')",

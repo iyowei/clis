@@ -18,7 +18,7 @@ describe('R21 安装器、启动器与脚本纵深防线 (静态不变量)', () 
     const psSrc = readFileSync(INSTALL_PS1, 'utf8');
     expect(psSrc).toContain("$stagingShell = ''");
     expect(psSrc).toContain(
-      "[Environment]::SetEnvironmentVariable($k, $null, 'Process')",
+      "[Environment]::SetEnvironmentVariable($k, [NullString]::Value, 'Process')",
     );
     expect(psSrc).toContain(
       "[Environment]::SetEnvironmentVariable($k, $savedDepEnv[$k], 'Process')",
