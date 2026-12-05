@@ -101,6 +101,8 @@ spec:
           resources:
             {{- toYaml $bootstrapResources | nindent 12 }}
           env:
+            - name: TZ
+              value: {{ .Values.tz | default "Asia/Shanghai" | quote }}
             - name: GLIBC_TUNABLES
               value: "glibc.pthread.rseq=0"
             - name: MONGO_PORT
@@ -182,6 +184,8 @@ spec:
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           env:
+            - name: TZ
+              value: {{ .Values.tz | default "Asia/Shanghai" | quote }}
             - name: GLIBC_TUNABLES
               value: "glibc.pthread.rseq=0"
           command: ["mongod", "--config", "/etc/mongo/mongod.conf"]

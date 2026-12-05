@@ -114,6 +114,7 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
   const imageTag = manifest.imageTag ?? '9.0.8';
   const port = manifest.port ?? 27117;
   const rsName = manifest.rsName ?? 'rs0';
+  const tz = manifest.tz ?? 'Asia/Shanghai';
 
   const primaryApp = manifest.apps[0]!;
   const extraAppsStr = manifest.apps
@@ -168,6 +169,7 @@ export const emitK8sBundle = (ctx: K8sEmitContext): void => {
       FORMULA_SUMMARY: sizing.formulaSummary,
       REPLICA_COUNT: replicaCount,
       STOP_GRACE_PERIOD: sizing.stopGracePeriodSec,
+      TZ: tz,
       IMAGE_REPOSITORY: imageName,
       IMAGE_TAG: imageTag,
       EXISTING_SECRET: secretName,

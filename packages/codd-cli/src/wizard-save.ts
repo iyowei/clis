@@ -68,7 +68,7 @@ export const assertSafeManifestSavePath = (
   } else if (isWin) {
     if (
       /^[A-Za-z]:[/\\]/.test(workDir) ||
-      /^\\\\[^\\/]+\\[^\\/]+/.test(workDir)
+      /^[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]+/.test(workDir)
     ) {
       anchoredWorkDir = workDir;
     } else if (/^[/\\](?![/\\])/.test(workDir)) {
@@ -92,7 +92,7 @@ export const assertSafeManifestSavePath = (
     raw = `${workDrive}${saveFile}`;
   } else if (
     isWin &&
-    workWinRoot.startsWith('\\\\') &&
+    /^[\\/]{2}/.test(workWinRoot) &&
     (relWinRoot === '/' || relWinRoot === '\\')
   ) {
     raw = `${workWinRoot.replace(/[\\/]+$/, '')}${saveFile}`;

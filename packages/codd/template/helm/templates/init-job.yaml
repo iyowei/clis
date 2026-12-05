@@ -36,6 +36,8 @@ spec:
           image: {{ include "mongo.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" | quote }}
           env:
+            - name: TZ
+              value: {{ .Values.tz | default "Asia/Shanghai" | quote }}
             - name: MONGO_POD_PREFIX
               value: {{ $fullname | quote }}
             - name: MONGO_HEADLESS_SVC

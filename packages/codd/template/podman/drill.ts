@@ -61,6 +61,7 @@ const startSandboxMongod = async (
 ): Promise<ChildProcess> => {
   await mkdir(dbPath, { recursive: true, mode: 0o700 });
   const stderrChunks: string[] = [];
+  let spawnErr: Error | null = null;
   const proc = spawn(
     'mongod',
     [
@@ -75,6 +76,9 @@ const startSandboxMongod = async (
     ],
     { stdio: ['ignore', 'ignore', 'pipe'] },
   );
+  proc.once('error', (err: Error) => {
+    spawnErr = err;
+  });
   proc.stderr?.on('data', (chunk: Buffer) => {
     if (stderrChunks.length < 20) stderrChunks.push(chunk.toString('utf8'));
   });
@@ -85,6 +89,14 @@ const startSandboxMongod = async (
   });
   try {
     for (let i = 0; i < 60; i += 1) {
+      if (spawnErr !== null) {
+        throw new FatalError(
+          t(
+            `演练沙箱 mongod 启动失败: ${spawnErr.message}`,
+            `Failed to start drill sandbox mongod: ${spawnErr.message}`,
+          ),
+        );
+      }
       if (proc.exitCode !== null) {
         throw new FatalError(
           t(
@@ -107,6 +119,9 @@ const startSandboxMongod = async (
         'Drill sandbox mongod did not become ready within 15s',
       ),
     );
+  } catch (err) {
+    await stopSandboxMongod(proc);
+    throw err;
   } finally {
     await probe.close().catch(() => undefined);
   }

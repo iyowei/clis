@@ -214,7 +214,7 @@ export const joinRawUncollapsed = (
       return `${baseDrive}${rel}`;
     }
     if (
-      baseRoot.startsWith('\\\\') &&
+      /^[\\/]{2}/.test(baseRoot) &&
       (relWinRoot === '/' || relWinRoot === '\\')
     ) {
       return `${baseRoot.replace(/[\\/]+$/, '')}${rel}`;

@@ -3,6 +3,7 @@
 replicaCount: 1
 
 terminationGracePeriodSeconds: 30
+tz: "Asia/Shanghai"
 
 image:
   repository: mongo
