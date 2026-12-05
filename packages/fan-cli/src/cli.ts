@@ -294,7 +294,7 @@ export async function runCli(
       ? resolveFanLocaleContext(deps, env, peeked.lang).locale
       : baseLocale;
 
-  const parsed = parseArgs(argv, preLocale);
+  const parsed = parseArgs(argv, preLocale, systemLocale);
   if (!parsed.ok) {
     const attemptedSub = detectAttemptedSubcommand(argv);
     const helpCmd = attemptedSub ? `fan ${attemptedSub} --help` : 'fan --help';

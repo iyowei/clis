@@ -288,7 +288,7 @@ async function main(): Promise<number> {
         }).locale
       : baseLocale;
 
-  const parsed = parseArgs(rawArgv, preLocale);
+  const parsed = parseArgs(rawArgv, preLocale, systemLocale);
   if (!parsed.ok) {
     warn(
       t(

@@ -7,9 +7,11 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
+  scopeValueFlagsForSubcommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
+import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 
 import { type Vocabulary } from './render.ts';
 import { type Tier } from './tier.ts';
@@ -208,30 +210,40 @@ function formatUnescapedSubcommandError(
   );
 }
 
-const CREATE_CLIS_VALUE_FLAGS = new Set([
+const CREATE_CLIS_ROOT_FLAGS = [
   '--name',
   '--scope',
   '--bin',
   '--owner',
   '--repo',
   '--tier',
-]);
+] as const;
+
+function resolveCreateClisPreLocale(
+  argv: readonly string[],
+  rawLocale: Locale,
+  systemLocale?: Locale,
+): Locale {
+  const preLang = stripLangArgs(argv, {
+    fallbackLocale: rawLocale,
+    systemLocale,
+    valueFlags: scopeValueFlagsForSubcommand(argv, {
+      rootFlags: CREATE_CLIS_ROOT_FLAGS,
+      updateFlags: [...UPDATE_VALUE_FLAGS],
+      uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+    }),
+  }).lang;
+  if (preLang === 'en' || preLang === 'zh') return preLang;
+  if (preLang === 'system' && systemLocale !== undefined) return systemLocale;
+  return rawLocale;
+}
 
 export function parseFlags(
   argv: string[],
   rawLocale: Locale = 'zh',
   systemLocale?: Locale,
 ): CliOptions | { error: string } {
-  const preLang = stripLangArgs(argv, {
-    fallbackLocale: rawLocale,
-    systemLocale,
-    valueFlags: CREATE_CLIS_VALUE_FLAGS,
-  }).lang;
-  let locale: Locale = rawLocale;
-  if (preLang === 'en' || preLang === 'zh') locale = preLang;
-  else if (preLang === 'system' && systemLocale !== undefined) {
-    locale = systemLocale;
-  }
+  const locale = resolveCreateClisPreLocale(argv, rawLocale, systemLocale);
   const options: CliOptions = { git: true, install: true, yes: false };
   const dashPos = argv.indexOf('--');
   const preDashTokens = dashPos === -1 ? argv : argv.slice(0, dashPos);

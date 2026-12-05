@@ -9,7 +9,12 @@
  */
 import { readFileSync } from 'node:fs';
 
-import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
+import {
+  type Locale,
+  resolveSafeHomeDir,
+  sanitizeCliText,
+  t,
+} from '@iyowei/cli-i18n';
 
 import {
   normalizeRegistryUrl as normalizeRegistryUrlInternal,
@@ -341,10 +346,7 @@ export function cleanMessage(raw: string, secret?: string): string {
     secret !== undefined && secret !== ''
       ? raw.replaceAll(secret, '[REDACTED]')
       : raw;
-  return redacted
-    .replace(/\p{Cc}/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return sanitizeCliText(redacted);
 }
 
 /**

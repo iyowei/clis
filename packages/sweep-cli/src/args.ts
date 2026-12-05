@@ -7,6 +7,7 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
+  scopeValueFlagsForSubcommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
@@ -246,16 +247,28 @@ function parseLeadingControlSubcommand(argv: string[]): ParseOutcome | null {
   };
 }
 
-export function parseArgs(argv: string[], locale: Locale = 'zh'): ParseOutcome {
+export function parseArgs(
+  argv: string[],
+  locale: Locale = 'zh',
+  systemLocale?: Locale,
+): ParseOutcome {
   const early = parseLeadingControlSubcommand(argv);
   if (early !== null) return early;
 
   const preLang = stripLangArgs(argv, {
     fallbackLocale: locale,
-    valueFlags: VALUE_FLAGS,
+    systemLocale,
+    valueFlags: scopeValueFlagsForSubcommand(argv, {
+      rootFlags: ['--exclude', '--include', '--config'],
+      updateFlags: [...UPDATE_VALUE_FLAGS],
+      uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+    }),
   }).lang;
-  const activeLocale: Locale =
-    preLang === 'en' || preLang === 'zh' ? preLang : locale;
+  let activeLocale: Locale = locale;
+  if (preLang === 'en' || preLang === 'zh') activeLocale = preLang;
+  else if (preLang === 'system' && systemLocale !== undefined) {
+    activeLocale = systemLocale;
+  }
 
   const options: CliOptions = {
     command: 'sweep',

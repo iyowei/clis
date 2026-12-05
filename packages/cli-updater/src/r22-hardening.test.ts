@@ -6,7 +6,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { sanitizeText } from './ui.ts';
+import { cleanMessage } from './registry.ts';
+import { createUpdateUi, sanitizeText } from './ui.ts';
 import { runSelfUninstall } from './uninstall.ts';
 import { runSelfUpdate } from './update.ts';
 
@@ -16,6 +17,10 @@ describe('R22 cli-updater 控制字符与 ANSI/OSC 全通道净化 (R22-B07)', (
       'err \x1b[31mRED\x1b[0m \x1b]8;;https://evil.example\x07CLICK\x1b]8;;\x07 \u009b33mC1\u009b0m \u202e\r\n\x07';
     const clean = sanitizeText(raw);
     expect(clean).toBe('err RED CLICK C1');
+    expect(cleanMessage(raw)).toBe('err RED CLICK C1');
+    const ui = createUpdateUi({ stdout: false, stderr: false }, 'en');
+    expect(ui.warn(raw)).toBe('err RED CLICK C1');
+    expect(ui.body(raw)).toBe('err RED CLICK C1');
     expect(clean).not.toContain('[31m');
     expect(clean).not.toContain('https://evil.example');
     expect(/\p{Cc}/u.test(clean)).toBe(false);

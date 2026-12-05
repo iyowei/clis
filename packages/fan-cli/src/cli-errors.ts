@@ -1,8 +1,12 @@
 /**
  * `@iyowei/fan-cli` CLI 错误标准化输出与基于结构化 `FanError.code`/`details.reason` 的动作引导格式化。
  */
-import { type Locale, scopeValueFlagsForSubcommand, t } from '@iyowei/cli-i18n';
-import { stripAnsi } from '@iyowei/cli-tty';
+import {
+  type Locale,
+  sanitizeCliText,
+  scopeValueFlagsForSubcommand,
+  t,
+} from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import {
   type DaemonSyncReason,
@@ -60,14 +64,9 @@ export function formatDaemonElevateNotice(
   }
 }
 
-const CONTROL_CHAR_RE = /\p{Cc}/gu;
-
-/** 净化单行错误文本中的 ANSI 转义与控制字符, 防恶意参数向终端注入转义序列 */
+/** 净化单行错误文本中的 ANSI 转义、BiDi 与控制字符, 防恶意参数向终端注入转义序列 */
 export function sanitizeErrorLine(raw: string): string {
-  return stripAnsi(raw)
-    .replace(/\r?\n/g, ' ')
-    .replace(CONTROL_CHAR_RE, '')
-    .trim();
+  return sanitizeCliText(raw);
 }
 
 export function formatCliErrorLine(
@@ -308,6 +307,7 @@ export function resolveFanValueFlags(
     rootFlags: ['--fan'],
     updateFlags: [...UPDATE_VALUE_FLAGS],
     uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
+    leadingBooleanFlags: ['--json', '-h', '--help', '-V', '--version'],
   });
 }
 

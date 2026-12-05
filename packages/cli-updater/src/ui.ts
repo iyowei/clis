@@ -172,20 +172,20 @@ export function createUpdateUi(
       return `${paint(safeLabel, '2', out)}${pad}${styledValue}`;
     },
     body(text: string): string {
-      return text;
+      return sanitizeText(text);
     },
     hint(text: string): string {
-      return paint(text, '2', out);
+      return paint(sanitizeText(text), '2', out);
     },
     warn(text: string): string {
-      return paint(text, '33', out);
+      return paint(sanitizeText(text), '33', out);
     },
     success(text: string, suffix?: string): string {
       const tail =
         suffix !== undefined && suffix !== ''
-          ? ` ${paint(suffix, '2', out)}`
+          ? ` ${paint(sanitizeText(suffix), '2', out)}`
           : '';
-      return `${text}${tail} ${paint('✓', '1;32', out)}`;
+      return `${sanitizeText(text)}${tail} ${paint('✓', '1;32', out)}`;
     },
     foundUpdate(fromVer: string, toVer: string, registry: string): string {
       const safeFrom = sanitizeText(fromVer);

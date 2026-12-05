@@ -10,6 +10,7 @@ import {
   isCliEntry,
   resolveCliLocale,
   runLangCommand,
+  sanitizeCliText,
   scopeValueFlagsForSubcommand,
   stripLangArgs,
 } from '@iyowei/cli-i18n';
@@ -60,11 +61,7 @@ const capturePlainUsage = (locale: 'zh' | 'en'): string => {
 const CODD_DOCS_URL =
   'https://github.com/iyowei/clis/tree/main/packages/codd-cli';
 
-const sanitizeJsonErrorMessage = (raw: string): string =>
-  stripAnsi(raw)
-    .replace(/\p{Cc}/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+const sanitizeJsonErrorMessage = (raw: string): string => sanitizeCliText(raw);
 
 const emitCoddError = (
   message: string,

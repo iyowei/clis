@@ -47,6 +47,36 @@ describe('R22 wake-cli lang system 与作用域护栏', () => {
       expect(r2.status).toBe(1);
       expect(r2.stderr.trim().startsWith('{')).toBe(false);
       expect(/[\u4e00-\u9fff]/.test(r2.stderr)).toBe(true);
+
+      // R23-B02 & B05: wake lang -c -- 不得穿透激活 --lang zh, 且剥离 8-bit C1/BiDi
+      const r3 = spawnSync(
+        process.execPath,
+        [CLI_TS, '--lang', 'en', '--json', 'lang', '-c', '--', '--lang', 'zh'],
+        { env: { ...env, CLIS_LANG: 'en' }, encoding: 'utf8', timeout: 20_000 },
+      );
+      expect(r3.status).toBe(1);
+      const j3 = JSON.parse(r3.stderr.trim()) as {
+        error: { message: string };
+      };
+      expect(/[\u4e00-\u9fff]/.test(j3.error.message)).toBe(false);
+
+      const r4 = spawnSync(
+        process.execPath,
+        [
+          CLI_TS,
+          '--lang',
+          'en',
+          '--json',
+          '--bad-\u202eEVIL-\u009b32mC1\u009b0m',
+        ],
+        { env, encoding: 'utf8', timeout: 20_000 },
+      );
+      expect(r4.status).toBe(1);
+      const j4 = JSON.parse(r4.stderr.trim()) as {
+        error: { message: string };
+      };
+      expect(j4.error.message).not.toContain('\u202e');
+      expect(j4.error.message).not.toContain('32m');
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

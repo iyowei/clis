@@ -91,15 +91,7 @@ export function scopeValueFlagsForSubcommand(
     leadingBooleanFlags?: readonly string[];
   },
 ): ReadonlySet<string> {
-  const leadBool = new Set(
-    options.leadingBooleanFlags ?? [
-      '--json',
-      '-h',
-      '--help',
-      '-V',
-      '--version',
-    ],
-  );
+  const leadBool = new Set(options.leadingBooleanFlags ?? ['--json']);
   let i = 0;
   while (i < argv.length) {
     const tok = argv[i]!;
@@ -123,5 +115,6 @@ export function scopeValueFlagsForSubcommand(
   if (head === 'uninstall') {
     return new Set([...options.uninstallFlags, '--lang']);
   }
+  if (head === 'lang') return new Set(['--lang']);
   return new Set([...options.rootFlags, '--lang']);
 }

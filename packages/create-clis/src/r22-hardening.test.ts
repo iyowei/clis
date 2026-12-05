@@ -124,6 +124,42 @@ describe('R22 create-clis 语言优先级、ANSI 净化与作用域护栏', () =
       // 根级未知 --pm 不得消耗 --, 故 --json 与 --lang en 均不生效 (输出中文纯文本而非 JSON)
       expect(r4.stderr.trim().startsWith('{')).toBe(false);
       expect(/[\u4e00-\u9fff]/.test(r4.stderr)).toBe(true);
+
+      // R23-B02: 前置 -h uninstall --pm -- 不穿透且双趟解析器作用域一致零中英混血
+      const r5 = spawnSync(
+        process.execPath,
+        [
+          CLI_TS,
+          '--lang',
+          'bad',
+          '--lang',
+          'zh',
+          'update',
+          '--pm',
+          '--',
+          '--lang',
+          'system',
+          '--json',
+        ],
+        { env: baseEnv, encoding: 'utf8', timeout: 20_000 },
+      );
+      expect(r5.status).toBe(1);
+      const j5 = JSON.parse(r5.stderr.trim()) as {
+        error: { message: string };
+      };
+      expect(/[\u4e00-\u9fff]/.test(j5.error.message)).toBe(false);
+
+      const r6 = spawnSync(
+        process.execPath,
+        [CLI_TS, '-h', 'uninstall', '--pm', '--', '--lang', 'zh', '--json'],
+        {
+          env: { ...baseEnv, CLIS_LANG: 'en' },
+          encoding: 'utf8',
+          timeout: 20_000,
+        },
+      );
+      expect(r6.status).toBe(1);
+      expect(/[\u4e00-\u9fff]/.test(r6.stderr)).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

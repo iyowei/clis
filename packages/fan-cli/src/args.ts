@@ -20,6 +20,7 @@ import {
   unexpectedTokenMessage,
   validateCommandConstraints,
 } from './args-hints.ts';
+import { resolveFanValueFlags } from './cli-errors.ts';
 import {
   ALL_SUBCOMMANDS,
   NATIVE_SUBCOMMANDS,
@@ -232,19 +233,28 @@ function consumePositionalToken(
   return unexpectedTokenMessage(token, state.command, locale, afterDashDash);
 }
 
-const FAN_PRE_VALUE_FLAGS = new Set(['--fan', '--pm', '--registry', '--lang']);
+function resolveFanPreLocale(
+  argv: readonly string[],
+  rawLocale: Locale,
+  systemLocale?: Locale,
+): Locale {
+  const preLang = stripLangArgs(argv, {
+    fallbackLocale: rawLocale,
+    systemLocale,
+    valueFlags: resolveFanValueFlags(argv),
+  }).lang;
+  if (preLang === 'en' || preLang === 'zh') return preLang;
+  if (preLang === 'system' && systemLocale !== undefined) return systemLocale;
+  return rawLocale;
+}
 
 /** 解析命令行参数为强类型 `CliOptions` */
 export function parseArgs(
   argv: readonly string[],
   rawLocale: Locale = 'zh',
+  systemLocale?: Locale,
 ): ParseResult {
-  const preLang = stripLangArgs(argv, {
-    fallbackLocale: rawLocale,
-    valueFlags: FAN_PRE_VALUE_FLAGS,
-  }).lang;
-  const locale: Locale =
-    preLang === 'en' || preLang === 'zh' ? preLang : rawLocale;
+  const locale = resolveFanPreLocale(argv, rawLocale, systemLocale);
   const early = parseEarlyPassthrough(argv, locale);
   if (early !== null) return early;
 

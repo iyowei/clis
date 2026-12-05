@@ -10,6 +10,7 @@ import {
   scopeValueFlagsForSubcommand,
   stripLangArgs,
 } from './index.ts';
+import { sanitizeInline } from './lang-help.ts';
 
 describe('R22 cli-i18n 语言回退、作用域值旗标与 C1/ANSI 净化', () => {
   test('R22-B06: stripLangArgs 尾随 --lang system 在有非法前置 --lang 时按 systemLocale 而非 CLIS_LANG 报错', () => {
@@ -41,6 +42,7 @@ describe('R22 cli-i18n 语言回退、作用域值旗标与 C1/ANSI 净化', () 
 
     const clean = sanitizeCliText(payload);
     expect(clean).toBe('RED LINK C1CSI C1OSC BIDI');
+    expect(sanitizeInline(payload)).toBe('RED LINK C1CSI C1OSC BIDI');
     expect(/\p{Cc}/u.test(clean)).toBe(false);
     expect(/[\u202e\u200b]/.test(clean)).toBe(false);
   });
@@ -73,5 +75,19 @@ describe('R22 cli-i18n 语言回退、作用域值旗标与 C1/ANSI 净化', () 
     );
     expect(unSet.has('--pm')).toBe(true);
     expect(unSet.has('--registry')).toBe(false);
+
+    // R23-B02: lang 子命令作用域不包含根值旗标; 默认不跳过 -h/-V 进入 update/uninstall
+    const langSet = scopeValueFlagsForSubcommand(
+      ['lang', '--config', '--', '--json'],
+      opts,
+    );
+    expect(langSet.has('--config')).toBe(false);
+    expect(langSet.has('--lang')).toBe(true);
+
+    const helpPrefixSet = scopeValueFlagsForSubcommand(
+      ['-h', 'uninstall', '--pm', '--'],
+      opts,
+    );
+    expect(helpPrefixSet.has('--pm')).toBe(false);
   });
 });

@@ -58,6 +58,28 @@ describe('R22 fan-cli lang system 与作用域护栏', () => {
       const out2 = err2.join('\n').trim();
       expect(out2.startsWith('{')).toBe(false);
       expect(/[\u4e00-\u9fff]/.test(out2)).toBe(true);
+
+      // R23-B02: 英文模式下根级 --pm / --registry 紧邻 -- 不得激活后续 --lang zh
+      const enEnv = { ...env, CLIS_LANG: 'en' };
+      for (const flag of ['--pm', '--registry']) {
+        const errEn: string[] = [];
+        const codeEn = await runCli(['--json', flag, '--', '--lang', 'zh'], {
+          env: enEnv,
+          homedir: home,
+          platform: 'linux',
+          out: () => {},
+          err: (line) => errEn.push(line),
+          stdoutColor: false,
+          stderrColor: false,
+        });
+        expect(codeEn).toBe(1);
+        const jEn = JSON.parse(errEn.join('\n').trim()) as {
+          ok: boolean;
+          error: { message: string };
+        };
+        expect(jEn.ok).toBe(false);
+        expect(/[\u4e00-\u9fff]/.test(jEn.error.message)).toBe(false);
+      }
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

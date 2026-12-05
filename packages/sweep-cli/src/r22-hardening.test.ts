@@ -47,6 +47,38 @@ describe('R22 sweep-cli lang system 与作用域护栏', () => {
       expect(r2.status).toBe(1);
       expect(r2.stderr.trim().startsWith('{')).toBe(false);
       expect(/[\u4e00-\u9fff]/.test(r2.stderr)).toBe(true);
+
+      // R23-B02: 前置 -h uninstall --pm -- 不穿透且双趟解析器作用域一致零中英混血
+      const r3 = spawnSync(
+        process.execPath,
+        [
+          CLI_TS,
+          '--lang',
+          'bad',
+          '--lang',
+          'zh',
+          'update',
+          '--pm',
+          '--',
+          '--lang',
+          'system',
+          '--json',
+        ],
+        { env, encoding: 'utf8', timeout: 20_000 },
+      );
+      expect(r3.status).toBe(1);
+      const j3 = JSON.parse(r3.stderr.trim()) as {
+        error: { message: string };
+      };
+      expect(/[\u4e00-\u9fff]/.test(j3.error.message)).toBe(false);
+
+      const r4 = spawnSync(
+        process.execPath,
+        [CLI_TS, '-h', 'uninstall', '--pm', '--', '--lang', 'zh', '--json'],
+        { env: { ...env, CLIS_LANG: 'en' }, encoding: 'utf8', timeout: 20_000 },
+      );
+      expect(r4.status).toBe(1);
+      expect(/[\u4e00-\u9fff]/.test(r4.stderr)).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
