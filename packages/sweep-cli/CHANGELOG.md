@@ -1,3 +1,45 @@
+## @iyowei/sweep-cli [1.3.2](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.3.1...@iyowei/sweep-cli@1.3.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **cli-i18n,wake,create-clis:** 修复值槽 -- 截断双语 JSON 预扫、兼容 Linux arp 与设备前缀拦截 ([f90374d](https://github.com/iyowei/clis/commit/f90374d1bd16f7a704d46554b00cc5b9e43119ae))
+* **cli-i18n:** 统一重复 --lang 最终语言与非吞噬占位并补齐跨 CLI 参数与控制符净化 ([cdea185](https://github.com/iyowei/clis/commit/cdea18581e0065c37e7269b237e6598bf3ecf22e))
+* **cli-updater,installer:** 封堵 Homebrew 环境变量执行劫持、跨分支软链解析与 HTTPS 锁存 ([adf60c4](https://github.com/iyowei/clis/commit/adf60c491d60b5539d83fd931bd97bf143cf25f9))
+* **cli:** 对齐全仓 CLI 与模板的语言优先级、终端转义净化与根值旗标作用域 ([c9bfb3f](https://github.com/iyowei/clis/commit/c9bfb3fc48b059d3a64b85244cafb2168e0e0c3b))
+* **cli:** 收紧子命令值旗标作用域并统一复用外部错误消毒原语 ([096307b](https://github.com/iyowei/clis/commit/096307b1b729d252a0583badbaa0a263baf88e05))
+* **installer:** 修复 wget 逐跳重定向路径解析、跨协议阻断与保留目录对称性 ([4a0ce25](https://github.com/iyowei/clis/commit/4a0ce25371088419a8731f3348ac0a58cc23c7cb))
+* **installer:** 封堵安装脚本大写 HTTPS 降级、悬空软链卸载与垫片变量继承 ([f4e591d](https://github.com/iyowei/clis/commit/f4e591d21cf5adf9a298ff8c2bcaa30a3569df3c))
+* **installer:** 清除 BUN_OPTIONS 与非标识符 npm_config、锁死依赖协议白名单并修复单包临时目录竞态 ([a5e16af](https://github.com/iyowei/clis/commit/a5e16afb4f11844e672d8aa19ef3f11e0bb4982c))
+* **installer:** 统一大写 HTTPS 校验、修复 wget 签名查询串误杀并同步卸载护栏 ([1f7ad6a](https://github.com/iyowei/clis/commit/1f7ad6aa56c69b175f8ec06e1731d9ddf90eed95))
+* **installer:** 隔离依赖安装配置、修复非 ASCII 垫片与 8.3 短名守卫并拒绝空校验参数 ([d32b360](https://github.com/iyowei/clis/commit/d32b360af0f4c9cda41970d4ab03f84fd0f58f24))
+* **launcher:** 收口启动器 TTY 防重发 SIGINT 与全仓 CLI 取消收尾护盾并禁 Windows 强杀 ([7b8bc70](https://github.com/iyowei/clis/commit/7b8bc703964f3aa26570e758b7e43396761504ec))
+* **launcher:** 转发启动器信号防终端锁死孤儿并静默 create-clis JSON 安装钩子 ([c105627](https://github.com/iyowei/clis/commit/c10562765f345135bdd2c02a117ade1cacaebaf9))
+* **scripts,install:** 加固 wget 逐跳 HTTPS 防降级、Homebrew 与清单代码生成白名单及 ci-remote SSH 注入防护 ([0fb9066](https://github.com/iyowei/clis/commit/0fb90664216c58f86d064abea3e8fc0bb315804d))
+* **scripts:** 拦截 ci-remote 点段与 UNC 目录并同步 Win32 启动器入口线索 ([0f46c91](https://github.com/iyowei/clis/commit/0f46c9156b755055616cb4f926b6f4d9e8b52f39))
+* **sweep-cli:** 归一化初始化配置路径阻断 nonexistent/.. 静默覆写与 FIFO 销毁 ([6f3e910](https://github.com/iyowei/clis/commit/6f3e9107572f4a5b503c00142f2420c04819581e))
+* **sweep,sweep-cli:** 全平台防护 .GIT 与根目录预检并阻断 init 产出非法根配置 ([68a8194](https://github.com/iyowei/clis/commit/68a8194a1e95fa4e9bedea9ef44e829930c99b39))
+* **sweep,sweep-cli:** 封堵 Win32 NTFS 尾点空格与扩展 UNC 根逃逸并补齐 worktree/大小写/NFC 防线 ([6991656](https://github.com/iyowei/clis/commit/6991656a7c205b4b5ce2f9a13a3582c4f00f3b91))
+* **sweep:** 对齐配置读写与迁移折叠路径风味并补齐 Win32 重命名重试 ([c12c5fd](https://github.com/iyowei/clis/commit/c12c5fdcc14b7b877190172d3485053de60b0652))
+* **sweep:** 封堵前导空白软链绕过并对齐非目录祖先写查与迁移折叠路径 ([3b9c92b](https://github.com/iyowei/clis/commit/3b9c92bad60a05ca383717ab34fe5c193fae4a62))
+* **sweep:** 显式空或相对 HOME 拒穿透 passwd 并补齐配置与双语护栏 ([c120cc9](https://github.com/iyowei/clis/commit/c120cc9af4c22294cf615531c7e7219a14a40741))
+* **sweep:** 统一跨端家目录隔离、修复 Linux 空家目录回收站回归并拦截向导波浪线退化 ([098605f](https://github.com/iyowei/clis/commit/098605fa97c6b1154c22124f4aaa837a2746d23e))
+* **sweep:** 阻止白名单含 .git 退化全盘删除并补齐 .git 祖先段与大小写及 Win32 护栏 ([84c4d2c](https://github.com/iyowei/clis/commit/84c4d2c0f18da39fc92755ce564c4a41ca75e97a))
+* 修复 lang 环境覆盖假报与摘要语言泄漏并对齐全仓控制面参数路由与契约门禁 ([a5e1254](https://github.com/iyowei/clis/commit/a5e1254679805c04cc83b8080700e3450e9a559b))
+* 修复 Windows 安装垫片吞退出码、install.sh 降级拦截及卸载收口缺陷 ([9734bb6](https://github.com/iyowei/clis/commit/9734bb6cd3265de43065244f4b03f919dee99a38))
+* 加固安装器与 cli-updater 逐跳防降级下载、PATH 转义及 Windows 卸载收口 ([dc9698c](https://github.com/iyowei/clis/commit/dc9698cad86a9387502c0550d055598aeec2d60b))
+* 加固跨端原始路径防软链越界写、家目录防崩溃、codd 原子状态锁与 Windows 路径拦截 ([403a808](https://github.com/iyowei/clis/commit/403a8086dbc8a542dc375ae39731c15e8ffe819f))
+* 消除 Windows .cmd 引号奇偶反转命令注入、剥离暂存私有 devDeps 并加固 Windows 卸载守卫 ([5935aff](https://github.com/iyowei/clis/commit/5935aff440847f5eda42cf7f4f9cae272ad1b70f))
+* 禁止空 HOME 与相对路径退化为 cwd 配置目录并修复语言探测解析 ([a26eaff](https://github.com/iyowei/clis/commit/a26eaff737da286ec9e3754e108e7c1a12803244))
+* 统一全仓 CLI 布尔与带值旗标契约、启动器守卫并修复 new:tool、发版锁同步与文档漂移 ([2f5aa13](https://github.com/iyowei/clis/commit/2f5aa13b06fed56d96edd2b20cdb488d23187f69))
+* 统一全仓 CLI 的 -- 选项终止符与控制面参数校验契约 ([197694b](https://github.com/iyowei/clis/commit/197694b48fc2872b4f5c27acab080161fd166b5c))
+* 阻断显式无效 HOME 在 Node 穿透宿主机家目录并补齐 sweep FIFO/软链与安全家目录迁口 ([78e839d](https://github.com/iyowei/clis/commit/78e839d54466a156a567a408d6fc152b23cef152))
+
+
+### Dependencies
+
+* **@iyowei/sweep:** upgraded to 1.1.1
+
 ## @iyowei/sweep-cli [1.3.1](https://github.com/iyowei/clis/compare/@iyowei/sweep-cli@1.3.0...@iyowei/sweep-cli@1.3.1) (2026-12-04)
 
 
