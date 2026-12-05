@@ -185,22 +185,38 @@ export function stripWinExtendedPrefix(p: string): string {
   return p.startsWith('\\\\?\\') ? p.slice(4) : p;
 }
 
-function stripTrailingSep(p: string, isWin: boolean): string {
-  const ops = isWin ? win32 : posix;
-  const root = ops.parse(p).root;
-  if (p.length <= root.length) return p;
-  return p.replace(isWin ? /[/\\]+$/ : /\/+$/, '') || root;
-}
+type LinkProbe =
+  { kind: 'link'; target: string } | { kind: 'none' } | { kind: 'error' };
 
-function tryReadDanglingLink(cur: string): string | null {
+function probePathSymlink(cur: string): LinkProbe {
   try {
-    return lstatSync(cur).isSymbolicLink() ? readlinkSync(cur) : null;
-  } catch {
-    return null;
+    return lstatSync(cur).isSymbolicLink()
+      ? { kind: 'link', target: readlinkSync(cur) }
+      : { kind: 'none' };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'none' };
+    return { kind: 'error' };
   }
 }
 
-/** 尽力解析可能不存在或含悬空软链的物理路径 (支持外部悬空软链展开、相对路径绝对化与尾段 `.`/`..` 折叠, 遇环或错误 fail-closed 返回 null) */
+function splitPathParts(tail: string, isWin: boolean): string[] {
+  return tail.split(isWin ? /[\\/]+/ : /\/+/).filter((s) => s !== '');
+}
+
+function buildPathFromParts(
+  root: string,
+  parts: readonly string[],
+  isWin: boolean,
+): string {
+  if (parts.length === 0) return root;
+  const sep = isWin ? '\\' : '/';
+  const base =
+    root.endsWith('/') || root.endsWith('\\') ? root : `${root}${sep}`;
+  return `${base}${parts.join(sep)}`;
+}
+
+/** 按内核从左到右逐段语义展开可能不存在或含悬空软链的物理路径 (先展开所有前置软链再处理 `..`, 遇环或权限错 fail-closed 返 null) */
 function resolveRealBestEffortPath(
   rawPath: string,
   resolveRealExact: (p: string) => string | null,
@@ -210,53 +226,73 @@ function resolveRealBestEffortPath(
   const isAbsAny = (v: string): boolean =>
     v.startsWith('/') || /^(?:[A-Za-z]:[/\\]|\\\\)/.test(v);
 
-  let cur = isAbsAny(rawPath) ? rawPath : resolve(rawPath);
-  const tail: string[] = [];
+  let isWin = isWinFlavor(rawPath);
+  let ops = isWin ? win32 : posix;
+  let root: string;
+  let queue: string[];
+  if (isAbsAny(rawPath)) {
+    root = ops.parse(rawPath).root;
+    queue = splitPathParts(rawPath.slice(root.length), isWin);
+  } else {
+    const cwd = stripWinExtendedPrefix(resolve('.'));
+    isWin = isWinFlavor(cwd);
+    ops = isWin ? win32 : posix;
+    root = ops.parse(cwd).root;
+    queue = [
+      ...splitPathParts(cwd.slice(root.length), isWin),
+      ...splitPathParts(rawPath, isWin),
+    ];
+  }
+
+  const resolvedParts: string[] = [];
   let hops = 0;
-
-  for (let step = 0; step < 256; step += 1) {
-    const isWin = isWinFlavor(cur);
-    const ops = isWin ? win32 : posix;
-    cur = stripTrailingSep(cur, isWin);
-
-    const exact = resolveRealExact(cur);
-    if (exact !== null) {
-      if (tail.length === 0) return exact;
-      const exactWin = isWinFlavor(exact);
-      const exactOps = exactWin ? win32 : posix;
-      const joined = exactOps.normalize(exactOps.join(exact, ...tail));
-      // tail 含 `..` 时折叠结果可能跨出 exact 进入另一条含软链的分支 (如 macOS `/nonexistent/../tmp/...`), 须重入循环彻底解完新分支软链
-      if (tail.includes('..')) {
-        hops += 1;
-        if (hops > 40) return null;
-        cur = joined;
-        tail.length = 0;
-        continue;
-      }
-      return joined;
-    }
-
-    const linkTarget = tryReadDanglingLink(cur);
-    if (linkTarget !== null) {
-      hops += 1;
-      if (hops > 40) return null;
-      const parent = ops.dirname(cur);
-      const realParent = resolveRealExact(parent) ?? parent;
-      const baseTarget = isAbsAny(linkTarget)
-        ? linkTarget
-        : ops.join(realParent, linkTarget);
-      cur = tail.length > 0 ? ops.join(baseTarget, ...tail) : baseTarget;
-      tail.length = 0;
+  let steps = 0;
+  while (queue.length > 0) {
+    steps += 1;
+    if (steps > 4096) return null;
+    const seg = queue.shift()!;
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      resolvedParts.pop();
       continue;
     }
-
-    const parent = ops.dirname(cur);
-    if (parent === cur) return null;
-    const seg = ops.basename(cur);
-    if (seg !== '') tail.unshift(seg);
-    cur = parent;
+    const nextPath = buildPathFromParts(root, [...resolvedParts, seg], isWin);
+    const probed = probePathSymlink(nextPath);
+    if (probed.kind === 'error') return null;
+    if (probed.kind === 'link') {
+      hops += 1;
+      if (hops > 40) return null;
+      if (isAbsAny(probed.target)) {
+        isWin = isWinFlavor(probed.target);
+        ops = isWin ? win32 : posix;
+        root = ops.parse(probed.target).root;
+        resolvedParts.length = 0;
+        queue = [
+          ...splitPathParts(probed.target.slice(root.length), isWin),
+          ...queue,
+        ];
+      } else {
+        queue = [...splitPathParts(probed.target, isWin), ...queue];
+      }
+      continue;
+    }
+    resolvedParts.push(seg);
   }
-  return null;
+
+  for (let i = resolvedParts.length; i >= 0; i -= 1) {
+    const prefixPath = buildPathFromParts(
+      root,
+      resolvedParts.slice(0, i),
+      isWin,
+    );
+    const exact = resolveRealExact(prefixPath);
+    if (exact !== null) {
+      const rest = resolvedParts.slice(i);
+      if (rest.length === 0) return exact;
+      return buildPathFromParts(exact, rest, isWinFlavor(exact));
+    }
+  }
+  return buildPathFromParts(root, resolvedParts, isWin);
 }
 
 /** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (阻断 macOS `/tmp`↔`/private/tmp` 别名、未落盘/悬空软链 `$HOME`、未折叠 `..` 尾段与连根删 `$HOME`) */

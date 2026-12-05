@@ -270,4 +270,42 @@ describe('R13-B02: HOMEBREW_PREFIX / HOMEBREW_CELLAR 投毒防线', () => {
     });
     expect(unPlan.ok).toBe(false);
   });
+
+  test('R14-B02: 低可信 CLIS_ENTRY_ARGV1 不可劫持 opt/<formula>/lib/node_modules 或 Cellar/<f>/<v>/node_modules', () => {
+    const fakeOptDir = detectInstallOriginFromPath({
+      packageRoot: '/tmp/brew/opt/mytools/lib/node_modules/@iyowei/sweep-cli',
+      rawPaths: ['/tmp/brew/Cellar/mytools/1.0.0/bin/sweep'],
+      env: { HOMEBREW_CELLAR: '/tmp/brew/Cellar' },
+      pathExists: noFiles,
+      readText: () => null,
+      realpath: (p) => p,
+    });
+    expect(fakeOptDir.kind).not.toBe('homebrew');
+
+    const cellaredNode = detectInstallOriginFromPath({
+      packageRoot:
+        '/tmp/brew/Cellar/mytool/1.0.0/node_modules/@iyowei/sweep-cli',
+      rawPaths: ['/tmp/brew/Cellar/mytool/1.0.0/bin/sweep'],
+      env: { HOMEBREW_CELLAR: '/tmp/brew/Cellar' },
+      pathExists: noFiles,
+      readText: () => null,
+      realpath: (p) => p,
+    });
+    expect(cellaredNode.kind).not.toBe('homebrew');
+
+    // 真实 opt/<formula> -> Cellar/<formula>/<ver> 软链且包位于 libexec/lib/node_modules/ 下应正确放行
+    const realOptFormula = detectInstallOriginFromPath({
+      packageRoot:
+        '/opt/homebrew/opt/sweep/libexec/lib/node_modules/@iyowei/sweep-cli',
+      rawPaths: ['/opt/homebrew/Cellar/sweep/1.0.0/bin/sweep'],
+      env: {},
+      pathExists: noFiles,
+      readText: () => null,
+      realpath: (p) =>
+        p === '/opt/homebrew/opt/sweep'
+          ? '/opt/homebrew/Cellar/sweep/1.0.0'
+          : p,
+    });
+    expect(realOptFormula.kind).toBe('homebrew');
+  });
 });

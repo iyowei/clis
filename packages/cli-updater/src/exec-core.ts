@@ -107,7 +107,7 @@ export function resolveExecutableInPath(
   name: string,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
-  isFile: (path: string) => boolean = defaultIsFile,
+  isFile: (path: string) => boolean = defaultIsExecutable,
 ): { path: string; isBatch: boolean } | null {
   const dirs = parseAbsolutePathDirs(env, platform);
   if (platform !== 'win32') {
@@ -136,7 +136,7 @@ export function resolvePmInvocation(
   pmArgs: readonly string[],
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
-  isFile: (path: string) => boolean = defaultIsFile,
+  isFile: (path: string) => boolean = defaultIsExecutable,
 ): PmInvocation | null {
   const found = resolveExecutableInPath(pm, platform, env, isFile);
   if (found === null) return null;

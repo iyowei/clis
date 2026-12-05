@@ -17,7 +17,7 @@ import {
   type PmInvocation,
   type SpawnLike,
   buildIsolatedEnv,
-  defaultIsFile,
+  defaultIsExecutable,
   isYarnBerryVersion,
   resolvePmInvocation,
   withIsolatedCwd,
@@ -69,7 +69,7 @@ export function probeYarnVersion(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
   spawnFn: SpawnLike = spawnSync as unknown as SpawnLike,
-  isFile: (path: string) => boolean = defaultIsFile,
+  isFile: (path: string) => boolean = defaultIsExecutable,
 ): string | null {
   const invocation = resolvePmInvocation(
     'yarn',
@@ -127,7 +127,7 @@ export function probeGlobalRoots(
   });
   const readText = options?.readText ?? defaultReadText;
   const pathExists = options?.pathExists ?? existsSync;
-  const isFile = options?.isFile ?? defaultIsFile;
+  const isFile = options?.isFile ?? defaultIsExecutable;
 
   const bunDir = resolveBunGlobalDirFromConfig(
     home,

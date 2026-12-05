@@ -13,7 +13,7 @@ import {
 } from './detect.ts';
 import {
   type SpawnLike,
-  defaultIsFile,
+  defaultIsExecutable,
   isLocalNodeModulesBinDir,
   isYarnBerryVersion,
   parseAbsolutePathDirs,
@@ -398,7 +398,7 @@ function isPmAvailableForGlobalInstall(
     spawnFn?: SpawnLike;
   },
 ): boolean {
-  const isFile = deps?.isFile ?? defaultIsFile;
+  const isFile = deps?.isFile ?? defaultIsExecutable;
   if (resolveExecutableInPath(pm, platform, env, isFile) === null) return false;
   if (pm === 'yarn') {
     const yarnVer =

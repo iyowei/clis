@@ -19,7 +19,7 @@ import {
   safeRealpath,
 } from './detect.ts';
 import {
-  defaultIsFile,
+  defaultIsExecutable,
   isLocalNodeModulesBinDir,
   parseAbsolutePathDirs,
 } from './exec-core.ts';
@@ -403,7 +403,7 @@ export function verifyPostUpgrade(input: PostUpgradeCheckInput): void {
   const postUnlinked = input.postUnlinkedPaths ?? [];
   const postUnlinkedSet =
     postUnlinked.length > 0 ? new Set(postUnlinked.map(normalizeKey)) : null;
-  const baseIsFile = input.isFile ?? defaultIsFile;
+  const baseIsFile = input.isFile ?? defaultIsExecutable;
   const effectiveIsFile =
     postUnlinkedSet !== null
       ? (p: string): boolean =>

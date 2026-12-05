@@ -273,16 +273,31 @@ export function resolveHomebrewOrigin(input: {
       input.realpath,
     );
     if (match === null) continue;
-    // 低可信入口线索 (argv[1] / CLIS_ENTRY_ARGV1) 必须与真实包根同属该 Homebrew 前缀且不指向全局 lib/node_modules, 防跨工具误卸
+    const lowerKeg = match.kegDir.toLowerCase();
+    const formulaOpt = `${match.prefix}/opt/${match.formula}`;
+    const lowerOpt = formulaOpt.toLowerCase();
+    // 无论候选来自 packageRoot 还是低可信 CLIS_ENTRY_ARGV1, 真实包根若含 /node_modules/ 必须严格位于 libexec/lib/node_modules/ 下
+    if (lowerRoot.includes('/node_modules/')) {
+      const allowedRootNm =
+        lowerRoot.startsWith(`${lowerKeg}/libexec/lib/node_modules/`) ||
+        lowerRoot.startsWith(`${lowerOpt}/libexec/lib/node_modules/`);
+      if (!allowedRootNm) continue;
+    }
+    // 低可信入口线索 (argv[1] / CLIS_ENTRY_ARGV1) 必须与真实包根同属该 keg, 或经真实存在的 opt/<formula> -> kegDir 软链锚定
     if (!fromRoot) {
-      const lowerPrefix = match.prefix.toLowerCase();
-      const lowerKeg = match.kegDir.toLowerCase();
       const insideSameKeg =
         lowerRoot === lowerKeg || lowerRoot.startsWith(`${lowerKeg}/`);
-      const insideFormulaOpt = lowerRoot.startsWith(
-        `${lowerPrefix}/opt/${match.formula.toLowerCase()}/`,
-      );
+      const insideFormulaOpt = lowerRoot.startsWith(`${lowerOpt}/`);
       if (!insideSameKeg && !insideFormulaOpt) continue;
+      if (insideFormulaOpt && !insideSameKeg) {
+        const realOpt = normalizePosix(
+          input.realpath(formulaOpt),
+        ).toLowerCase();
+        const realKeg = normalizePosix(
+          input.realpath(match.kegDir),
+        ).toLowerCase();
+        if (realOpt === lowerOpt || realOpt !== realKeg) continue;
+      }
     }
 
     const receiptRaw = input.readText(

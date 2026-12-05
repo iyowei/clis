@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -90,7 +91,12 @@ function setupRepoAndLinks(): {
     join(repoPkg, 'package.json'),
     JSON.stringify({ name: '@iyowei/fan-cli', version: '1.5.0' }),
   );
-  writeFileSync(join(bunBinDir, BUN_EXE), IS_WIN ? 'stub-bun' : '#!/bin/sh\n');
+  const bunExePath = join(bunBinDir, BUN_EXE);
+  writeFileSync(bunExePath, IS_WIN ? 'stub-bun' : '#!/bin/sh\n');
+  if (!IS_WIN) {
+    chmodSync(repoBin, 0o755);
+    chmodSync(bunExePath, 0o755);
+  }
 
   const bunPkgLink = join(bunGlobalPkgParent, 'fan-cli');
   symlinkSync(repoPkg, bunPkgLink, DIR_SYMLINK_TYPE);

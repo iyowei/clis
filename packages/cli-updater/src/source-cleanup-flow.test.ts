@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -88,7 +89,12 @@ function setupRepoAndLinks(): {
     join(repoPkg, 'package.json'),
     JSON.stringify({ name: '@iyowei/fan-cli', version: '1.5.0' }),
   );
-  writeFileSync(join(bunBinDir, BUN_EXE), IS_WIN ? 'stub-bun' : '#!/bin/sh\n');
+  const bunExePath = join(bunBinDir, BUN_EXE);
+  writeFileSync(bunExePath, IS_WIN ? 'stub-bun' : '#!/bin/sh\n');
+  if (!IS_WIN) {
+    chmodSync(repoBin, 0o755);
+    chmodSync(bunExePath, 0o755);
+  }
 
   const bunPkgLink = join(bunGlobalPkgParent, 'fan-cli');
   symlinkSync(repoPkg, bunPkgLink, DIR_SYMLINK_TYPE);
@@ -171,6 +177,7 @@ describe('runSelfUpdate 源码软链态真机闭环与回滚', () => {
             mkdirSync(globalBinDir, { recursive: true });
             const target = join(globalBinDir, `fan${BIN_EXT}`);
             writeFileSync(target, IS_WIN ? '@echo off\n' : '#!/bin/sh\n');
+            if (!IS_WIN) chmodSync(target, 0o755);
             tryFileSymlink(target, fx.bunBinLink);
             return { status: 0, durationMs: 25 };
           },

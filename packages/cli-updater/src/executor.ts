@@ -10,7 +10,7 @@ import {
   type PmInvocation,
   type SpawnLike,
   buildIsolatedEnv,
-  defaultIsFile,
+  defaultIsExecutable,
   isYarnBerryVersion,
   resolveExecutableInPath,
   resolvePmInvocation,
@@ -165,7 +165,7 @@ export function buildUpgradePlan(
 
   const platform = input.platform ?? process.platform;
   const env = input.env ?? process.env;
-  const isFile = input.isFile ?? defaultIsFile;
+  const isFile = input.isFile ?? defaultIsExecutable;
   const reg =
     input.explicitRegistry !== undefined
       ? normalizeRegistryUrl(input.explicitRegistry)

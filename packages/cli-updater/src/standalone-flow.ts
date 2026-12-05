@@ -21,7 +21,7 @@ import {
 import {
   type SpawnLike,
   buildIsolatedEnv,
-  defaultIsFile,
+  defaultIsExecutable,
   resolvePmInvocation,
 } from './exec-core.ts';
 import {
@@ -157,7 +157,7 @@ function installStagingDependencies(input: {
 }): boolean {
   const platform = input.deps.platform ?? process.platform;
   const env = input.deps.env ?? process.env;
-  const isFile = input.deps.isFile ?? defaultIsFile;
+  const isFile = input.deps.isFile ?? defaultIsExecutable;
   const normalizedReg = normalizeRegistryUrl(input.registry);
   const effectiveRegistry =
     input.opts.registry ??

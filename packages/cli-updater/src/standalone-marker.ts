@@ -155,11 +155,8 @@ export function resolveStandaloneOrigin(
     markerForms.add(normalizeCanonicalPath(realMarkerApp).toLowerCase());
   }
 
-  const actualInputs = [
-    normalizedRoot,
-    rawPackageRoot,
-    ...(options?.rawCandidates ?? []),
-  ];
+  // 仅依据当前运行包的真实 packageRoot / rawPackageRoot 核对 marker.appDir 同源, 不采信外部环境变量 rawCandidates
+  const actualInputs = [normalizedRoot, rawPackageRoot];
   let matched = false;
   for (const cand of actualInputs) {
     const norm = normalizeCanonicalPath(cand).toLowerCase();
