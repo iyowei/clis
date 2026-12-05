@@ -35,16 +35,23 @@ export const assertSafeManifestSavePath = (
   saveFile: string,
 ): void => {
   const isWin = process.platform === 'win32';
-  if (
-    WIN_DEVICE_PREFIX_RE.test(saveFile) ||
-    (isWin && WIN_DRIVE_REL_RE.test(saveFile))
-  ) {
+  if (saveFile.trim() === '') {
     throw new ConfigError(
-      ct(
-        `拒绝使用不安全的盘符相对或设备路径写入清单: ${saveFile}`,
-        `Refused unsafe drive-relative or device path for manifest: ${saveFile}`,
-      ),
+      ct('清单保存路径不能为空', 'Manifest save path must not be empty'),
     );
+  }
+  for (const candidate of [workDir, saveFile]) {
+    if (
+      WIN_DEVICE_PREFIX_RE.test(candidate) ||
+      (isWin && WIN_DRIVE_REL_RE.test(candidate))
+    ) {
+      throw new ConfigError(
+        ct(
+          `拒绝使用不安全的盘符相对或设备路径写入清单: ${candidate}`,
+          `Refused unsafe drive-relative or device path for manifest: ${candidate}`,
+        ),
+      );
+    }
   }
   if (/[\\/]$/.test(saveFile) || /(?:^|[\\/])\.\.?$/.test(saveFile)) {
     throw new ConfigError(
@@ -59,11 +66,14 @@ export const assertSafeManifestSavePath = (
   if (workDir === '') {
     anchoredWorkDir = cwd;
   } else if (isWin) {
-    if (/^[A-Za-z]:[/\\]/.test(workDir)) {
+    if (
+      /^[A-Za-z]:[/\\]/.test(workDir) ||
+      /^\\\\[^\\/]+\\[^\\/]+/.test(workDir)
+    ) {
       anchoredWorkDir = workDir;
-    } else if (workDir.startsWith('/') || workDir.startsWith('\\')) {
-      const cwdDrive = /^([A-Za-z]:)/.exec(cwd)?.[1] ?? '';
-      anchoredWorkDir = `${cwdDrive}${workDir}`;
+    } else if (/^[/\\](?![/\\])/.test(workDir)) {
+      const cwdRoot = win32.parse(cwd).root.replace(/[\\/]+$/, '');
+      anchoredWorkDir = `${cwdRoot}${workDir}`;
     } else {
       anchoredWorkDir = `${cwd.replace(/[/\\]+$/, '')}\\${workDir}`;
     }
@@ -75,10 +85,17 @@ export const assertSafeManifestSavePath = (
   const workDrive = isWin
     ? /^([A-Za-z]:)/.exec(anchoredWorkDir)?.[1]
     : undefined;
+  const workWinRoot = isWin ? win32.parse(anchoredWorkDir).root : '';
   const relWinRoot = isWin ? win32.parse(saveFile).root : '';
   let raw: string;
   if (workDrive !== undefined && (relWinRoot === '/' || relWinRoot === '\\')) {
     raw = `${workDrive}${saveFile}`;
+  } else if (
+    isWin &&
+    workWinRoot.startsWith('\\\\') &&
+    (relWinRoot === '/' || relWinRoot === '\\')
+  ) {
+    raw = `${workWinRoot.replace(/[\\/]+$/, '')}${saveFile}`;
   } else if (isAbsolute(saveFile) || (isWin && /^[A-Za-z]:/.test(saveFile))) {
     raw = saveFile;
   } else {

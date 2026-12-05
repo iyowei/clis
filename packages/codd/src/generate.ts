@@ -60,10 +60,17 @@ const rotateAllWarning = (locale?: CoddLocale): string =>
   );
 
 const loadManifestInput = (
+  rawWorkDir: string,
   workDir: string,
   options: GenerateOptions,
 ): DeployManifest => {
   if (options.manifest) return options.manifest;
+  const rawManifestPath = joinRawUncollapsed(
+    rawWorkDir,
+    options.manifestPath ?? 'deploy.json',
+  );
+  // 读清单前同样校验未折叠原始路径链, 防 `evil-link/..`、`regular-file/..` 与尾 `/.` 被 resolve() 提前消去
+  assertSafeStateFile(rawManifestPath, options.locale);
   const manifestPath = resolve(workDir, options.manifestPath ?? 'deploy.json');
   try {
     return JSON.parse(readManifestFileText(manifestPath, options.locale));
@@ -289,12 +296,7 @@ export const generateBundle = (
   options: GenerateOptions = {},
 ): GenerateResult => {
   const locale = options.locale;
-  let rawWorkDir = process.cwd();
-  if (options.workDir !== undefined && options.workDir !== '') {
-    rawWorkDir = options.workDir;
-  } else if (options.rootDir !== undefined && options.rootDir !== '') {
-    rawWorkDir = options.rootDir;
-  }
+  const rawWorkDir = options.workDir || options.rootDir || process.cwd();
   const workDir = resolve(rawWorkDir);
   const resolvedTemplateOverride = options.templateDir
     ? resolve(workDir, options.templateDir)
@@ -318,7 +320,7 @@ export const generateBundle = (
   const stateDir = resolve(workDir, options.stateDir ?? '.codd-state');
   const rotate: RotateMode = options.rotate ?? 'none';
 
-  const manifest = loadManifestInput(workDir, options);
+  const manifest = loadManifestInput(rawWorkDir, workDir, options);
   const warnings = validateManifest(manifest, locale);
   const hw = manifest.hardware ?? DEFAULT_HARDWARE;
   if (!manifest.hardware) {

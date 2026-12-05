@@ -254,3 +254,62 @@ describe('codd 空 workDir 与未折叠状态文件软链守卫 (R16-B08)', () =
     }
   });
 });
+
+describe('codd Win32 裸盘符/UNC/设备前缀与只读清单未折叠守卫 (R17-B08 / NB07)', () => {
+  test('R17-B08 / NB07: 裸盘符 C: 保持盘符相对拒放行、UNC 锚定、禁 \\\\?\\ 与空路径、macOS /tmp 文件放行且拒 -c 尾点/软链穿越', () => {
+    const bareDrive = joinRawUncollapsed('C:', '.codd-state', 'win32');
+    expect(bareDrive).toBe('C:.codd-state');
+    expect(() => assertSafeStateDir(bareDrive, 'en', 'win32')).toThrow(
+      /drive-relative/i,
+    );
+    expect(joinRawUncollapsed('\\\\srv\\share\\dir', '\\sub', 'win32')).toBe(
+      '\\\\srv\\share\\sub',
+    );
+    expect(() => assertSafeStateDir('\\\\?\\C:\\evil', 'en', 'win32')).toThrow(
+      /device/i,
+    );
+    expect(() => assertSafeStateFile('', 'en')).toThrow(/empty/i);
+    if (process.platform === 'darwin') {
+      expect(() =>
+        assertSafeStateFile('/tmp/__codd_r17_nonexistent_probe__.json', 'en'),
+      ).not.toThrow();
+    }
+
+    if (process.platform === 'win32') return;
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'codd-r17-c-')));
+    try {
+      const work = join(base, 'work');
+      const outside = join(base, 'outside');
+      mkdirSync(work, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(outside, join(work, 'evil-link'));
+      writeFileSync(
+        join(work, 'existing.json'),
+        JSON.stringify({
+          mode: 'single',
+          name: 'demo',
+          nodes: [{ host: '127.0.0.1', os: 'linux', backupDir: '/tmp/bak' }],
+          apps: [{ db: 'appdb', user: 'appuser' }],
+        }),
+      );
+      expect(() =>
+        generateBundle({
+          workDir: work,
+          manifestPath: 'existing.json/.',
+          dryRun: true,
+          locale: 'en',
+        }),
+      ).toThrow(/separator/i);
+      expect(() =>
+        generateBundle({
+          workDir: work,
+          manifestPath: 'evil-link/../existing.json',
+          dryRun: true,
+          locale: 'en',
+        }),
+      ).toThrow(/symlink/i);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});

@@ -58,6 +58,13 @@ describe('assertSafeManifestSavePath (R8-B02)', () => {
       expect(() => assertSafeManifestSavePath(sub, 'existing.json/')).toThrow(
         /路径段|separator/i,
       );
+      // R17-B09: 拒绝空 saveFile 与 workDir 设备前缀
+      expect(() => assertSafeManifestSavePath(sub, '')).toThrow(
+        /不能为空|empty/i,
+      );
+      expect(() =>
+        assertSafeManifestSavePath('\\\\?\\C:\\evil', 'deploy.json'),
+      ).toThrow(/设备路径|device/i);
     } finally {
       process.chdir(prevCwd);
       rmSync(base, { recursive: true, force: true });

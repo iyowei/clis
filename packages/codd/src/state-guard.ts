@@ -16,6 +16,7 @@ import { ConfigError } from './types.ts';
 
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 const WIN32_DRIVE_REL_RE = /^[A-Za-z]:(?![/\\])/;
+const WIN32_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
 
 function assertDirComponentSafe(current: string, locale?: CoddLocale): void {
   try {
@@ -92,20 +93,24 @@ export function assertSafeStateDir(
   dirPath: string,
   locale?: CoddLocale,
   platform: NodeJS.Platform = process.platform,
+  treatLeafAsAncestor = false,
 ): void {
-  if (platform === 'win32' && WIN32_DRIVE_REL_RE.test(dirPath)) {
+  if (
+    WIN32_DEVICE_PREFIX_RE.test(dirPath) ||
+    (platform === 'win32' && WIN32_DRIVE_REL_RE.test(dirPath))
+  ) {
     throw new ConfigError(
       loc(
         locale,
-        `拒绝经由不安全盘符相对路径访问状态目录: ${dirPath}`,
-        `Refused to access state directory via drive-relative path: ${dirPath}`,
+        `拒绝经由不安全盘符相对或设备路径访问状态目录: ${dirPath}`,
+        `Refused to access state directory via drive-relative or device path: ${dirPath}`,
       ),
     );
   }
   const { chain, leaf } = collectRawDirChain(dirPath, platform);
   for (const current of chain) {
     if (
-      current !== leaf &&
+      (treatLeafAsAncestor || current !== leaf) &&
       platform === 'darwin' &&
       MACOS_SYS_ROOT_LINKS.has(current)
     ) {
@@ -150,12 +155,20 @@ export function assertSafeStateFile(
   locale?: CoddLocale,
   platform: NodeJS.Platform = process.platform,
 ): void {
-  if (platform === 'win32' && WIN32_DRIVE_REL_RE.test(filePath)) {
+  if (filePath.trim() === '') {
+    throw new ConfigError(
+      loc(locale, '状态文件路径不能为空', 'State file path must not be empty'),
+    );
+  }
+  if (
+    WIN32_DEVICE_PREFIX_RE.test(filePath) ||
+    (platform === 'win32' && WIN32_DRIVE_REL_RE.test(filePath))
+  ) {
     throw new ConfigError(
       loc(
         locale,
-        `拒绝经由不安全盘符相对路径访问状态文件: ${filePath}`,
-        `Refused to access state file via drive-relative path: ${filePath}`,
+        `拒绝经由不安全盘符相对或设备路径访问状态文件: ${filePath}`,
+        `Refused to access state file via drive-relative or device path: ${filePath}`,
       ),
     );
   }
@@ -169,7 +182,8 @@ export function assertSafeStateFile(
     );
   }
   const ops = platform === 'win32' ? win32 : posix;
-  assertSafeStateDir(ops.dirname(filePath), locale, platform);
+  // 作为文件父目录校验时允许 macOS 非叶系统根软链 (/tmp、/var、/etc)
+  assertSafeStateDir(ops.dirname(filePath), locale, platform, true);
   assertLeafRegularOrAbsent(filePath, locale);
   // 若路径含未折叠 `..` (如 `nonexistent/../victim-link`), 额外复核折叠后的真实目标叶节点防 ENOENT 逃逸
   if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(filePath)) {
@@ -182,7 +196,7 @@ export function assertSafeStateFile(
 
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
-/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`, 且仅在 Win32 按盘符语义锚定根相对路径, POSIX 保留 `./C:` 为相对段) */
+/** 未折叠拼接原始相对路径 (避免 resolve 提前消去 `symlink/..`, 且仅在 Win32 按盘符/UNC 语义锚定根相对路径, 保留盘符相对形态防绕过守卫) */
 export const joinRawUncollapsed = (
   base: string,
   rel: string,
@@ -191,6 +205,7 @@ export const joinRawUncollapsed = (
   const isWin = platform === 'win32';
   if (isWin) {
     const baseDrive = /^([A-Za-z]:)/.exec(base)?.[1];
+    const baseRoot = win32.parse(base).root;
     const relWinRoot = win32.parse(rel).root;
     if (
       baseDrive !== undefined &&
@@ -198,8 +213,18 @@ export const joinRawUncollapsed = (
     ) {
       return `${baseDrive}${rel}`;
     }
+    if (
+      baseRoot.startsWith('\\\\') &&
+      (relWinRoot === '/' || relWinRoot === '\\')
+    ) {
+      return `${baseRoot.replace(/[\\/]+$/, '')}${rel}`;
+    }
     if (win32.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return rel;
     if (base === '') return rel;
+    // 裸盘符相对路径 (`C:` 或 `C:sub`) 严禁补入根斜杠改写为 `C:\...` 绕过 WIN32_DRIVE_REL_RE
+    if (WIN32_DRIVE_REL_RE.test(base)) {
+      return base.endsWith(':') ? `${base}${rel}` : `${base}\\${rel}`;
+    }
     const trimmedBase = base.replace(/[/\\]+$/, '');
     return trimmedBase === '' ? `\\${rel}` : `${trimmedBase}\\${rel}`;
   }
