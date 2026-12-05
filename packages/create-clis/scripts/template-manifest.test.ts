@@ -9,8 +9,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, posix } from 'node:path';
 
 import { DEFAULT_SKELETON_ROOT } from './build-template.ts';
 import { REPO_ROOT, TEMPLATE_MANIFEST } from './template-manifest.ts';
@@ -174,5 +174,50 @@ describe('TEMPLATE_MANIFEST 词汇口径', () => {
         `${hit} 应命中判词面`,
       ).toBe(true);
     }
+  });
+
+  test('R13-B01: 模板内全部 .ts/.mjs 的相对导入闭包均已纳入 TEMPLATE_MANIFEST (防拆文件漏入模)', () => {
+    const included = new Set<string>();
+    const collectDir = (absDir: string, relPrefix: string): void => {
+      for (const ent of readdirSync(absDir, { withFileTypes: true })) {
+        const rel = `${relPrefix}${ent.name}`;
+        const abs = join(absDir, ent.name);
+        if (ent.isDirectory()) collectDir(abs, `${rel}/`);
+        else included.add(rel);
+      }
+    };
+    for (const entry of TEMPLATE_MANIFEST) {
+      if (entry.path.endsWith('/')) {
+        collectDir(join(DEFAULT_SKELETON_ROOT, entry.path), entry.path);
+      } else {
+        included.add(entry.path);
+      }
+    }
+
+    const importLineRe =
+      /^\s*(?:import|export)\b[^'"]*['"](\.\.?\/[^'"]+)['"]|^\s*\}\s*from\s*['"](\.\.?\/[^'"]+)['"]/gm;
+    const missing: string[] = [];
+    for (const entry of TEMPLATE_MANIFEST) {
+      if (
+        entry.disposition !== 'snapshot' &&
+        entry.disposition !== 'generalize'
+      ) {
+        continue;
+      }
+      if (!/\.(?:ts|mts|js|mjs)$/.test(entry.path)) continue;
+      const src = readFileSync(join(REPO_ROOT, entry.path), 'utf8');
+      for (const match of src.matchAll(importLineRe)) {
+        const spec = match[1] ?? match[2] ?? '';
+        if (spec === '' || !/\.(?:ts|mts|js|mjs|json)$/.test(spec)) continue;
+        const resolved = posix.normalize(
+          posix.join(posix.dirname(entry.path), spec),
+        );
+        if (resolved.startsWith('../')) continue;
+        if (!included.has(resolved)) {
+          missing.push(`${entry.path} -> ${spec} (缺少 ${resolved})`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 });

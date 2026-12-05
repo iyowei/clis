@@ -67,6 +67,7 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
     'scripts/smoke-install.test.ts',
     'scripts/lib/ci-env.ts',
     'scripts/lib/ci-remote-core.ts',
+    'scripts/lib/ci-remote-safety.ts',
     'scripts/lib/git-env.ts',
     'scripts/lib/launcher-mjs-template.ts',
     'scripts/lib/launcher-template.ts',
