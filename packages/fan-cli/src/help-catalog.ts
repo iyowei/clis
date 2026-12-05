@@ -105,7 +105,7 @@ export const CATALOG_ZH: HelpCatalog = {
     {
       flag: '-w, --watch',
       arg: '[sec]',
-      desc: '持续轮询刷新转速 (仅用于 status, 默认 1 秒)',
+      desc: '原地持续刷新状态面板 (仅用于 status, 默认 1 秒)',
     },
     {
       flag: '--lang',
@@ -125,7 +125,7 @@ export const CATALOG_ZH: HelpCatalog = {
         ['flag', '-w'],
         ['arg', '1'],
       ],
-      desc: '每秒刷新实时转速变化',
+      desc: '每秒原地刷新实时转速',
     },
     {
       cmd: 'fan set',
@@ -196,7 +196,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       label: '输出降级',
-      desc: 'NO_COLOR、TERM=dumb 或非 TTY 自动关闭 ANSI 着色',
+      desc: 'NO_COLOR 关着色; TERM=dumb 或非 TTY 降级纯文本',
     },
   ],
   exitCodes: [
@@ -278,7 +278,7 @@ export const CATALOG_EN: HelpCatalog = {
     {
       flag: '-w, --watch',
       arg: '[sec]',
-      desc: 'Stream live speeds continuously (default 1s)',
+      desc: 'Refresh status in place (status only, default 1s)',
     },
     {
       flag: '--lang',
@@ -298,7 +298,7 @@ export const CATALOG_EN: HelpCatalog = {
         ['flag', '-w'],
         ['arg', '1'],
       ],
-      desc: 'Stream live RPM telemetry every second',
+      desc: 'Refresh live status panel every second',
     },
     {
       cmd: 'fan set',
@@ -368,8 +368,8 @@ export const CATALOG_EN: HelpCatalog = {
       desc: 'Follows OS language; saved in ~/.config/fan/lang.json',
     },
     {
-      label: 'Plain Text',
-      desc: 'Strips ANSI when NO_COLOR, TERM=dumb, or non-TTY',
+      label: 'Color/TTY',
+      desc: 'NO_COLOR drops color; TERM=dumb/non-TTY strips ANSI',
     },
   ],
   exitCodes: [

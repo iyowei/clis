@@ -107,7 +107,7 @@ ln -sf "$PWD/packages/fan-cli/bin/fan" ~/.local/bin/fan
 fan
 fan status
 
-# 每 1 秒持续刷新实时转速 (支持 0.1–3600 秒如 `1` 或 `1s`, Ctrl+C 退出; 加 `--json` 输出逐行 NDJSON)
+# 每 1 秒原地持续刷新状态面板 (支持 0.1–3600 秒如 `1` 或 `1s`, Ctrl+C 退出; 管道自动降级单行流, 加 `--json` 输出逐行 NDJSON)
 fan status -w 1
 
 # 以 JSON 格式输出状态 (同时支持 status / persist / lang / update 与结构化报错)
@@ -178,7 +178,7 @@ fan update
 - **AI Agent 友好与确定性执行**: 读状态、实时监控与报错全链路支持结构化 `--json` (含 `-w --json` NDJSON 流与统一错误 JSON); 调速默认启用 `65°C` 温控保底下限自动提速防过热; root 守护就绪后经本地 Unix Socket IPC (协议 `v=1` 严格白名单) 免 `sudo` 非交互执行, 配合 `@iyowei/fan` 可编程 API 保持行为一致。
 - **[clig.dev](https://clig.dev)**: `stdout`/`stderr` 分流、支持子命令专项 `--help` (`fan set --help` / `fan persist --help`)、面向误操作的纠错引导, 以及全局一致的 `--json` (含 `-w --json` NDJSON 流与 JSON 错误输出)。
 - **POSIX & GNU 规范**: 标准 `-h` / `--help`、`-V` / `--version`、`kebab-case` 长旗标 (`--no-save` / `--fixed`) 与稳定 `0` / `1` 退出码。
-- **[`NO_COLOR`](https://no-color.org)**: 尊重非空 `NO_COLOR`、`TERM=dumb` 与非 TTY 降级, 纯文本与着色版字符骨架逐字等价。
+- **[`NO_COLOR`](https://no-color.org)**: 非空 `NO_COLOR` 自动关闭 ANSI 着色 (`TERM=dumb` 或非 TTY 一并关闭原地重绘与全部 ANSI 转义), 纯文本与着色版字符骨架逐字等价。
 - **XDG Base Directory**: 语言偏好存于 `$XDG_CONFIG_HOME/fan/lang.json` (`~/.config/fan/lang.json`), 独立运行时隔离于 `~/.local/share/clis/runtime`。
 - **12-Factor CLI**: 在 [`@iyowei/fan`](https://www.npmjs.com/package/@iyowei/fan) API 主包外保持 CLI 薄壳职责, 默认输出克制, 优先级链清晰 (`--lang` > `FAN_LANG` > `CLIS_LANG` > `lang.json` > 系统语言)。
 

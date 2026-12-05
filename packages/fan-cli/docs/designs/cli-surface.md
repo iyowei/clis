@@ -22,13 +22,13 @@
 - `--fixed`: 仅用于 `set` / `min`, 将转速锁死在指定值而不随芯片升温自动提速 (默认不传时作为保底下限)。
 - `--once`, `--no-save`: 仅用于 `set` / `max` / `min` / `auto`, 仅本次临时固定转速 (不触发高温提速), 不保存至持久化文件。
 - `--json`: 全局输出结构化 JSON (`status`/`set`/`max`/`min`/`auto`/`apply` 输出 `FanStatusReport` (`hotspotTempC` / `persisted` / `didPersist`), `persist` 输出 `PersistDaemonStatus` (`running` / `socketPath` / `ipcReady` / `state` / 可选 `stateError`, 其中 `persist sync --json` 额外附带 `action: "installed" | "updated" | "unchanged"`), `lang`/`update`/`uninstall`/`-V`/`--help` 返回 `{ ok: true, ... }` 且 `update --json` 在触发守护同步时附加 `daemonSync: { attempted, ok, action?, warning? }`, `-w` 输出带 `timestamp` 的 NDJSON 流, 失败统一向 `stderr` 输出 `{ ok: false, error: { code, message, hint? } }`)。
-- `-w, --watch [sec]`: 仅用于 `status`, 按指定秒数 (支持 `0.1–3600` 秒如 `1` 或 `1s`, 默认 `1`) 持续刷新输出。
+- `-w, --watch [sec]`: 仅用于 `status`, 按指定秒数 (支持 `0.1–3600` 秒如 `1` 或 `1s`, 默认 `1`) 持续刷新输出 (交互 TTY 原地重绘状态面板并在 `< 1s` 间隔展示十分之一秒, `Ctrl+C` 退出时移除实时底栏定格洁净末帧并恢复光标; 非 TTY 或 `TERM=dumb` 降级为单行流式采样, 配合 `--json` 输出逐行 NDJSON)。
 - `--lang <system|en|zh>`: 单次覆盖显示语言 (支持在 `lang` / `update` / `uninstall` 前置或后置传递; 优先级: `--lang` > `FAN_LANG` > `CLIS_LANG` > `~/.config/fan/lang.json` > 系统语言)。
 - `--`: 标准 POSIX 选项结束符, 其后 token 按位置参数解析。
 - `-V, --version` / `-h, --help`: 输出版本号、全局总帮助或全部子命令专项帮助 (`fan <子命令> --help`)。
 
 ## 3. 退出码与渲染降级
 
-- 退出码 `0`: 正常完成 (含 `--version`、`--help`、`persist`、`apply`、`lang`、`update`、`uninstall`、正常读写控制, 以及 `status -w` 流式监控与实时转速爬升追踪收到 `SIGINT` / `SIGPIPE` 正常停流, 见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md))。
+- 退出码 `0`: 正常完成 (含 `--version`、`--help`、`persist`、`apply`、`lang`、`update`、`uninstall`、正常读写控制, 以及 `status -w` 实时监控收到 `SIGINT` / `SIGPIPE` / 管道关闭正常停流、实时转速爬升追踪收到 `SIGINT` 跳过等待, 见 [ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md); 交互 TTY 下 `status -w` 另在 `SIGTERM` / `SIGHUP` / 进程退出前尽力恢复隐藏光标并保留原信号终止语义)。
 - 退出码 `1`: 参数校验失败、平台不支持、SMC/守护操作异常或 `sudo` 提权失败。
-- 当 `NO_COLOR` 为非空串、`TERM=dumb` 或输出流非 TTY 时, 自动省略 ANSI 转义序列输出纯文本。
+- 当 `NO_COLOR` 为非空串、`TERM=dumb` 或输出流非 TTY 时, 自动关闭 ANSI 着色 (`liveSettle` 实时转速爬升追踪同步关闭); 仅当 `TERM=dumb` 或输出流非 TTY 时, `status -w` 原地重绘才会降级为无 ANSI 单行流式输出 (交互 TTY 下设 `NO_COLOR` 仍保留无色原地重绘)。

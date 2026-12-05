@@ -1,5 +1,5 @@
 /**
- * `@iyowei/fan-cli` 终端原子样式、列宽度量与渐变进度块渲染原语。
+ * `@iyowei/fan-cli` 终端原子样式、列宽度量、渐变进度块与 `--watch` 底栏/单行降级渲染原语。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
@@ -7,7 +7,11 @@ import {
   padEndDisplay,
   paintSgr as paint,
 } from '@iyowei/cli-tty';
-import type { FanPersistedState, FanWarning } from '@iyowei/fan';
+import type {
+  FanPersistedState,
+  FanStatusReport,
+  FanWarning,
+} from '@iyowei/fan';
 
 export { displayWidth, padEndDisplay, paint };
 
@@ -285,4 +289,58 @@ export function isAllAutoPersisted(
   if (state === null || state === undefined) return false;
   const values = Object.values(state.fans);
   return values.length > 0 && values.every((v) => v.mode === 'auto');
+}
+
+function formatWatchInterval(intervalSec: number): string {
+  const rounded = Math.round(intervalSec * 1000) / 1000;
+  return `${String(rounded)}s`;
+}
+
+/** 构造 `--watch` 交互 TTY 原地刷新仪表盘底栏 */
+export function formatWatchFooterLine(options: {
+  timestamp: string;
+  intervalSec: number;
+  color: boolean;
+  locale: Locale;
+}): string {
+  const dot = paint('●', '32', options.color);
+  const label =
+    options.locale === 'en' ? padEndDisplay('Live Watch', 14) : '实时监控  ';
+  const intervalStr = formatWatchInterval(options.intervalSec);
+  const detail = t(
+    options.locale,
+    `${options.timestamp} · 每 ${intervalStr} 刷新 (Ctrl+C 退出)`,
+    `${options.timestamp} · Every ${intervalStr} (Ctrl+C to stop)`,
+  );
+  return `  ${dot} ${paint(`${label}${detail}`, '2', options.color)}`;
+}
+
+/** 渲染 `--watch` 非 TTY / 流式降级单行实时采样输出 */
+export function renderWatchLine(
+  report: FanStatusReport,
+  timestamp: string,
+  color: boolean,
+  locale: Locale = 'zh',
+): string {
+  const parts = report.fans.map((f) => {
+    const rpm = `${String(Math.round(f.actualRpm)).padStart(4)} RPM`;
+    const bar = renderGaugeBar(f.percent, 8, color);
+    const pct = `${String(Math.round(f.percent)).padStart(3)}%`;
+    const tag =
+      f.mode === 'manual'
+        ? paint(
+            `${t(locale, '手动', 'Manual')} ${String(Math.round(f.targetRpm))}`,
+            '36',
+            color,
+          )
+        : paint(t(locale, '自动', 'Auto'), '32', color);
+    return `${paint(`F${String(f.index)}`, '1', color)} ${rpm} ${bar} ${pct} (${tag})`;
+  });
+  const ts = paint(timestamp, '2', color);
+  const tempSuffix =
+    typeof report.hotspotTempC === 'number' &&
+    Number.isFinite(report.hotspotTempC)
+      ? `   ·   ${paint(`${String(Math.round(report.hotspotTempC))}°C`, '2', color)}`
+      : '';
+  return `  ${ts}   ${parts.join('   ·   ')}${tempSuffix}`;
 }

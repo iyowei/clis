@@ -56,8 +56,8 @@ function buildStatusCatalog(zh: boolean): HelpCatalog {
         flag: '-w, --watch',
         arg: '[sec]',
         desc: zh
-          ? '持续刷新 (0.1–3600 秒, 含 1s)'
-          : 'Stream live (0.1–3600s, e.g. 1s)',
+          ? '原地刷新 (0.1–3600s, 默认 1s; 非 TTY 单行)'
+          : 'Refresh in place (0.1–3600s, 1s; pipe: 1-line)',
       },
       {
         flag: '--json',
@@ -82,7 +82,7 @@ function buildStatusCatalog(zh: boolean): HelpCatalog {
           ['flag', '-w'],
           ['arg', '1s'],
         ],
-        desc: zh ? '每秒刷新实时转速' : 'Refresh every 1s',
+        desc: zh ? '每秒原地刷新状态面板' : 'Refresh live panel every 1s',
       },
       {
         cmd: 'fan status',

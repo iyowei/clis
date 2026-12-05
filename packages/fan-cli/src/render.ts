@@ -19,6 +19,7 @@ import {
   displayWidth,
   formatHeaderTempTag,
   formatPersistedSummary,
+  formatWatchFooterLine,
   headerLines,
   isAllAutoPersisted,
   neutralLine,
@@ -28,6 +29,7 @@ import {
   renderGaugeBar,
   renderStrategyNoteLine,
   renderWarningLines,
+  renderWatchLine,
   warnNoteLine,
 } from './render-primitives.ts';
 
@@ -40,6 +42,7 @@ export {
   headerLines,
   neutralLine,
   paint,
+  renderWatchLine,
 };
 
 const GAUGE_CELLS = 12;
@@ -182,6 +185,7 @@ export function renderReport(
     title?: string;
     extraHint?: string;
     extraHintPrestyled?: boolean;
+    extraFooterLine?: string;
     settlingAuto?: boolean;
     locale?: Locale;
   },
@@ -320,6 +324,9 @@ export function renderReport(
         : neutralLine(options.extraHint, options.color),
     );
   }
+  if (options.extraFooterLine !== undefined) {
+    footers.push(options.extraFooterLine);
+  }
 
   if (footers.length > 0) {
     lines.push('', ...footers);
@@ -451,32 +458,26 @@ export function renderPersistStatus(
   return lines.join('\n');
 }
 
-/** 渲染 `--watch` 单行实时采样输出 */
-export function renderWatchLine(
+/** 渲染 `--watch` 交互 TTY 原地刷新状态面板 (复用 Apple HIG 仪表盘并附加实时监控底栏) */
+export function renderWatchPanel(
   report: FanStatusReport,
-  timestamp: string,
-  color: boolean,
-  locale: Locale = 'zh',
+  options: {
+    timestamp: string;
+    intervalSec: number;
+    color: boolean;
+    locale?: Locale;
+  },
 ): string {
-  const parts = report.fans.map((f) => {
-    const rpm = `${String(Math.round(f.actualRpm)).padStart(4)} RPM`;
-    const bar = renderGaugeBar(f.percent, 8, color);
-    const pct = `${String(Math.round(f.percent)).padStart(3)}%`;
-    const tag =
-      f.mode === 'manual'
-        ? paint(
-            `${t(locale, '手动', 'Manual')} ${String(Math.round(f.targetRpm))}`,
-            '36',
-            color,
-          )
-        : paint(t(locale, '自动', 'Auto'), '32', color);
-    return `${paint(`F${String(f.index)}`, '1', color)} ${rpm} ${bar} ${pct} (${tag})`;
+  const locale = options.locale ?? 'zh';
+  return renderReport(report, {
+    color: options.color,
+    json: false,
+    locale,
+    extraFooterLine: formatWatchFooterLine({
+      timestamp: options.timestamp,
+      intervalSec: options.intervalSec,
+      color: options.color,
+      locale,
+    }),
   });
-  const ts = paint(timestamp, '2', color);
-  const tempSuffix =
-    typeof report.hotspotTempC === 'number' &&
-    Number.isFinite(report.hotspotTempC)
-      ? `   ·   ${paint(`${String(Math.round(report.hotspotTempC))}°C`, '2', color)}`
-      : '';
-  return `  ${ts}   ${parts.join('   ·   ')}${tempSuffix}`;
 }

@@ -42,7 +42,9 @@ import {
 } from './cli-errors.ts';
 import {
   getActionTitle,
+  isPipeClosedError,
   renderWithLiveSettle,
+  resolveLiveStdoutIo,
   runWatchLoop,
 } from './cli-helpers.ts';
 import {
@@ -86,8 +88,10 @@ export interface CliDeps {
   env?: Record<string, string | undefined>;
   homedir?: string;
   platform?: NodeJS.Platform;
-  /** 是否在调速命令后原地刷新追踪实际转速爬升 (默认仅在真 TTY 交互执行时开启) */
+  /** 是否在调速命令后原地刷新追踪实际转速爬升 (默认仅在启用着色的真 TTY 交互执行时开启, NO_COLOR/TERM=dumb/非 TTY 下关闭) */
   liveSettle?: boolean;
+  /** 是否在 `status -w` 下原地重绘状态面板 (默认在真 TTY 且非 `TERM=dumb` 时开启) */
+  watchInPlace?: boolean;
   settleIntervalMs?: number;
   settleMaxMs?: number;
 }
@@ -188,7 +192,15 @@ async function runControllerFlow(ctx: {
     locale,
   });
 
+  const liveIo = resolveLiveStdoutIo({
+    out: deps.out,
+    rawWrite: deps.rawWrite,
+    env,
+  });
+
   if (options.command === 'status' && options.watchSeconds !== undefined) {
+    const watchInPlace =
+      !options.json && (deps.watchInPlace ?? liveIo.isInteractiveStdout);
     return await runWatchLoop({
       controller,
       fanIndex: options.fanIndex,
@@ -197,7 +209,12 @@ async function runControllerFlow(ctx: {
       json: options.json,
       locale,
       out,
-      watchStdoutPipe: deps.out === undefined,
+      inPlace: watchInPlace,
+      writeRaw: liveIo.writeRaw,
+      getColumns: liveIo.getColumns,
+      watchStdoutPipe: watchInPlace
+        ? !liveIo.hasCustomStdout
+        : deps.out === undefined,
     });
   }
 
@@ -225,18 +242,6 @@ async function runControllerFlow(ctx: {
     (deps.liveSettle ?? (deps.out === undefined && stdoutColor));
 
   if (shouldLiveSettle) {
-    const writeRaw =
-      deps.rawWrite ??
-      (deps.out !== undefined
-        ? (chunk: string) =>
-            deps.out!(chunk.endsWith('\n') ? chunk.slice(0, -1) : chunk)
-        : (chunk: string) => process.stdout.write(chunk));
-    const columns =
-      deps.rawWrite === undefined &&
-      deps.out === undefined &&
-      process.stdout.isTTY === true
-        ? process.stdout.columns
-        : undefined;
     await renderWithLiveSettle({
       initialReport: report,
       controller,
@@ -244,10 +249,10 @@ async function runControllerFlow(ctx: {
       color: stdoutColor,
       locale,
       title,
-      writeRaw,
+      writeRaw: liveIo.writeRaw,
       intervalMs: deps.settleIntervalMs ?? 80,
       maxMs: deps.settleMaxMs,
-      columns,
+      columns: liveIo.getColumns?.(),
     });
     return 0;
   }
@@ -459,7 +464,7 @@ export async function runCli(
 
 if (isFanCliEntry(import.meta.url)) {
   process.stdout.on('error', (error: NodeJS.ErrnoException) => {
-    if (error?.code === 'EPIPE') {
+    if (isPipeClosedError(error)) {
       process.exitCode = 0;
       return;
     }

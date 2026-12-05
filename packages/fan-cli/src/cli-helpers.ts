@@ -1,171 +1,28 @@
 /**
- * `@iyowei/fan-cli` 实时轮询、物理转速爬升原地追踪与双语错误转换辅助。
+ * `@iyowei/fan-cli` 物理转速爬升原地追踪、动作标题与实时轮询/错误转换转发辅助。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { renderShimmerText, spinnerFrameAt } from '@iyowei/cli-tty';
-import {
-  type FanController,
-  type FanInfo,
-  type FanStatusReport,
-  isFanError,
-} from '@iyowei/fan';
+import type { FanController, FanInfo, FanStatusReport } from '@iyowei/fan';
 
 import {
   SETTLE_TOLERANCE_RPM,
-  displayWidth,
   isManualFanSettled,
   paint,
   renderReport,
-  renderWatchLine,
 } from './render.ts';
+import {
+  armSigintTeardownShield,
+  isInterruptedPoll,
+  visualLineCount,
+} from './watch-loop.ts';
 
 export { localizeFanError } from './cli-errors.ts';
-
-function formatTime(): string {
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  const ss = String(now.getSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}`;
-}
-
-function isInterruptedPoll(error: unknown, interrupted: boolean): boolean {
-  if (interrupted) return true;
-  return (
-    isFanError(error) &&
-    error.code === 'SMC_COMMAND_FAILED' &&
-    /SIGINT|KeyboardInterrupt|退出码 130|exit code 130/i.test(
-      `${error.message} ${error.details?.detail ?? ''}`,
-    )
-  );
-}
-
-function isEpipeError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { code?: unknown }).code === 'EPIPE'
-  );
-}
-
-function armSigintTeardownShield(ms = 500): void {
-  const shield = (): void => {};
-  process.on('SIGINT', shield);
-  setTimeout(() => process.off('SIGINT', shield), ms).unref?.();
-}
-
-export async function runWatchLoop(options: {
-  controller: FanController;
-  fanIndex: number | undefined;
-  intervalSec: number;
-  color: boolean;
-  json?: boolean;
-  locale: Locale;
-  out: (line: string) => void;
-  /** 仅真实 CLI 标准输出流启用 EPIPE/关流监听 (测试注入 mock out 时可关闭) */
-  watchStdoutPipe?: boolean;
-}): Promise<number> {
-  const {
-    controller,
-    fanIndex,
-    intervalSec,
-    color,
-    json,
-    locale,
-    out,
-    watchStdoutPipe = true,
-  } = options;
-  const intervalMs = Math.max(100, Math.round(intervalSec * 1000));
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let wake: (() => void) | undefined;
-  let stoppedBySigint = false;
-  const stopLoop = () => {
-    stopped = true;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    const resolve = wake;
-    wake = undefined;
-    resolve?.();
-  };
-  const onSigint = () => {
-    stoppedBySigint = true;
-    stopLoop();
-  };
-  const onStdoutError = (error: unknown) => {
-    if (isEpipeError(error)) {
-      stopLoop();
-      return;
-    }
-    throw error instanceof Error ? error : new Error(String(error));
-  };
-  process.on('SIGINT', onSigint);
-  if (watchStdoutPipe) {
-    process.on('SIGPIPE', stopLoop);
-    process.stdout.on('error', onStdoutError);
-    process.stdout.on('close', stopLoop);
-  }
-  try {
-    while (!stopped) {
-      if (
-        watchStdoutPipe &&
-        (process.stdout.destroyed || process.stdout.writableEnded)
-      ) {
-        break;
-      }
-      let report: FanStatusReport;
-      try {
-        report = controller.status({ fanIndex });
-      } catch (error) {
-        if (isInterruptedPoll(error, stopped)) {
-          stoppedBySigint = true;
-          break;
-        }
-        throw error;
-      }
-      try {
-        out(
-          json === true
-            ? JSON.stringify({ timestamp: new Date().toISOString(), ...report })
-            : renderWatchLine(report, formatTime(), color, locale),
-        );
-      } catch (error) {
-        if (isEpipeError(error)) {
-          stopLoop();
-          break;
-        }
-        throw error;
-      }
-      if (
-        stopped ||
-        (watchStdoutPipe &&
-          (process.stdout.destroyed || process.stdout.writableEnded))
-      ) {
-        break;
-      }
-      await new Promise<void>((resolve) => {
-        wake = resolve;
-        timer = setTimeout(() => {
-          timer = undefined;
-          wake = undefined;
-          resolve();
-        }, intervalMs);
-      });
-    }
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    process.off('SIGINT', onSigint);
-    if (stoppedBySigint) armSigintTeardownShield();
-    if (watchStdoutPipe) {
-      process.off('SIGPIPE', stopLoop);
-      process.stdout.off('error', onStdoutError);
-      process.stdout.off('close', stopLoop);
-    }
-  }
-  return 0;
-}
+export {
+  isPipeClosedError,
+  resolveLiveStdoutIo,
+  runWatchLoop,
+} from './watch-loop.ts';
 
 export function getActionTitle(
   command: string,
@@ -207,19 +64,6 @@ export function getPersistTitle(
     default:
       return t(locale, '持久化守护状态', 'Persistence Daemon');
   }
-}
-
-const ANSI_CSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
-
-function visualLineCount(frame: string, columns?: number): number {
-  const lines = frame.split('\n');
-  if (columns === undefined || columns <= 0) return lines.length;
-  let total = 0;
-  for (const line of lines) {
-    const plain = line.replace(ANSI_CSI_RE, '');
-    total += Math.max(1, Math.ceil(displayWidth(plain) / columns));
-  }
-  return total;
 }
 
 function mergeReportWarnings(

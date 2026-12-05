@@ -107,7 +107,7 @@ ln -sf "$PWD/packages/fan-cli/bin/fan" ~/.local/bin/fan
 fan
 fan status
 
-# Poll live speeds every 1 second (accepts 0.1–3600s e.g. `1` or `1s`, Ctrl+C to exit; add `--json` for NDJSON stream)
+# Refresh live status panel in place every 1s (accepts 0.1–3600s e.g. `1` or `1s`, Ctrl+C to exit; pipes fall back to single-line stream, `--json` emits NDJSON)
 fan status -w 1
 
 # Emit structured JSON (works across status / persist / lang / update and error outputs)
@@ -178,7 +178,7 @@ fan update
 - **AI-Agent Friendly & Deterministic Execution**: structured `--json` output across status, `-w --json` NDJSON streams, and error payloads (`{ ok: false, error: { code, message } }`); thermal-safe `65°C` speed floor with automatic ramping by default; non-interactive speed control without repeated `sudo` once the root daemon is ready, routed over a local Unix socket (`v=1` strict allowlist) and backed by the `@iyowei/fan` API.
 - **[clig.dev](https://clig.dev)**: `stdout` vs. `stderr` separation, subcommand `--help` (`fan set --help`, `fan persist --help`), actionable hints for common mistakes, and `--json` (including NDJSON `--watch` streams and JSON error payloads).
 - **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--no-save`, `--fixed`), and predictable `0` / `1` exit codes.
-- **[`NO_COLOR`](https://no-color.org)**: disables ANSI escapes on non-empty `NO_COLOR`, `TERM=dumb`, or non-TTY streams while keeping plain-text parity.
+- **[`NO_COLOR`](https://no-color.org)**: disables ANSI colors on non-empty `NO_COLOR`, and disables in-place redraws / strips all ANSI escapes on `TERM=dumb` or non-TTY streams while keeping plain-text parity.
 - **XDG Base Directory**: saves per-tool language preferences under `$XDG_CONFIG_HOME/fan/lang.json` (`~/.config/fan/lang.json`) and standalone runtime under `~/.local/share/clis/runtime`.
 - **12-Factor CLI**: thin CLI shell over `@iyowei/fan`, quiet defaults, and explicit precedence (`--lang` > `FAN_LANG` > `CLIS_LANG` > `lang.json` > macOS locale).
 
