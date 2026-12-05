@@ -1,3 +1,25 @@
+## @iyowei/fan [1.7.2](https://github.com/iyowei/clis/compare/@iyowei/fan@1.7.1...@iyowei/fan@1.7.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **cli-i18n,fan,wake:** 阻断同文件自穿越路径绕过并补齐 wake 可执行权限校验 ([0a84c7b](https://github.com/iyowei/clis/commit/0a84c7bb067aa495299ab1657ccf073cc54bc023))
+* **codd,fan,create-clis:** 消除 POSIX 盘符与反斜杠软链绕过并补齐脚手架祖先软链守卫 ([9644556](https://github.com/iyowei/clis/commit/9644556364e9da81c537b5428de7bcf73d3821e4))
+* **fan,fan-cli:** 收紧离线状态软链预检与升级后守护同步入口校验 ([742bcf4](https://github.com/iyowei/clis/commit/742bcf41fc91c389acda5057fcc6df2481f7cda9))
+* **fan,wake:** 统一折叠状态与配置路径阻断 nonexistent/.. 绕过并收紧可执行校验 ([dfc55b5](https://github.com/iyowei/clis/commit/dfc55b501fcbd5e6da56585906b94e253fabaa26))
+* **fan:** 修复不可遍历父目录 canWriteDirectly 抛 EACCES 阻断 sudo 提权 ([1073733](https://github.com/iyowei/clis/commit/10737330092b07014104aaa4b8e7b60fcb3d9ee2))
+* **fan:** 修复原生 FIFO 持锁死锁与 TS 0700 提权断链并补齐子命令后置 --lang 吸收 ([301ab51](https://github.com/iyowei/clis/commit/301ab51562edc35c483a5ab1251e733857be1d01))
+* **fan:** 修复原生守护 thermal 并发竞争与 TOCTOU 并为非交互模式补齐 sudo -n 守卫 ([00f9636](https://github.com/iyowei/clis/commit/00f96364eae5cb9bad76f194c25325c8284b78ce))
+* **fan:** 修复原生守护状态解析堆释放后使用、转速上界与热保护状态机并加固 TS 读盘与 TTY 提权 ([000a8d7](https://github.com/iyowei/clis/commit/000a8d71c64cd42d8f9efc74b61eac0bea97e886))
+* **fan:** 修复守护同步提权回归、原生暂停态温控旁路与 Node 直跑入口守卫 ([99a515b](https://github.com/iyowei/clis/commit/99a515b9b5d616a8112dc22741d45ef4e9c0003b))
+* **fan:** 修正 sudo 状态落盘折叠路径与非目录祖先错误归一化 ([335a803](https://github.com/iyowei/clis/commit/335a8031195f868a61d1bb28d92a6275357ccb09))
+* **fan:** 在 floor 运行期 state.json 损坏或删除时主动释放风扇回自动模式 ([f74f11a](https://github.com/iyowei/clis/commit/f74f11aba76378ede24e81ed3233ffc2d50b1c61))
+* **fan:** 守护在线时严格拒止不可信环境变量状态路径并修复编程入口校验 ([45b4c21](https://github.com/iyowei/clis/commit/45b4c21eadb94f1b06818154b34acbd05e2d1fca))
+* **fan:** 封堵 auto 与 apply 不可信状态路径绕过并修正 sudo SIGINT 分类 ([cf616e1](https://github.com/iyowei/clis/commit/cf616e1554261592e8bcbd9e5b9e7f3f1bbcadd6))
+* **fan:** 防止重复停止信号打断守护收尾并阻断局部调速清空状态 ([b57ad90](https://github.com/iyowei/clis/commit/b57ad908e950ddf70f32f4089981de3275f81b01))
+* **fan:** 阻断控制器将 FAN_STATE_PATH 透传至特权守护同步并补齐 daemon_suspended 双语与中断收口 ([1a051e5](https://github.com/iyowei/clis/commit/1a051e53eed5331dae0fc6e59603279a838ebef3))
+* 逐段核验原始路径拦截 symlink/.. 逃逸与悬空软链探测写入 ([14ef6f6](https://github.com/iyowei/clis/commit/14ef6f6b779421ba1d7bcdcbb9739740c026181f))
+
 ## @iyowei/fan [1.7.1](https://github.com/iyowei/clis/compare/@iyowei/fan@1.7.0...@iyowei/fan@1.7.1) (2026-12-04)
 
 
