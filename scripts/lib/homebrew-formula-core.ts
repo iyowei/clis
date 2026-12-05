@@ -365,6 +365,7 @@ export function renderHomebrewFormula(spec: HomebrewFormulaSpec): string {
     `    (bin/"${binName}").write <<~SH`,
     '      #!/bin/sh',
     '      export CLIS_ENTRY_ARGV1="$0"',
+    '      unset BUN_OPTIONS BUN_INSPECT_PRELOAD',
     '      export CLIS_BUN_ISOLATED=1',
     '      if [ "${1:-}" = "--" ]; then',
     '        set -- -- "$@"',

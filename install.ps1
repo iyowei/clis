@@ -336,10 +336,10 @@ function Invoke-SafeNativeCapture {
   $ErrorActionPreference = 'Continue'
   $savedOpts = @{}
   foreach ($optName in @('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD', 'NODE_OPTIONS')) {
-    $v = [Environment]::GetEnvironmentVariable($optName)
+    $v = [Environment]::GetEnvironmentVariable($optName, 'Process')
     if ($null -ne $v) {
       $savedOpts[$optName] = $v
-      Remove-Item -LiteralPath "Env:$optName" -ErrorAction SilentlyContinue
+      [Environment]::SetEnvironmentVariable($optName, $null, 'Process')
     }
   }
   try {
@@ -352,7 +352,7 @@ function Invoke-SafeNativeCapture {
     return @{ ExitCode = -1; FirstLine = '' }
   } finally {
     foreach ($optName in $savedOpts.Keys) {
-      Set-Item -LiteralPath "Env:$optName" -Value $savedOpts[$optName] -ErrorAction SilentlyContinue
+      [Environment]::SetEnvironmentVariable($optName, $savedOpts[$optName], 'Process')
     }
     $ErrorActionPreference = $prevPref
   }
@@ -1007,6 +1007,15 @@ for (const cfgFile of [
 }
 const SAFE_PKG_NAME_RE = /^(?:@[a-z0-9~_][a-z0-9._~-]*\/)?[a-z0-9~_][a-z0-9._~-]*$/i;
 const SAFE_SEMVER_OR_TAG_RE = /^[a-zA-Z0-9._*xX^~<>=|+\-\s]+$/;
+const LOCAL_ARCHIVE_SPEC_RE = /\.(?:tgz|tar\.gz|tar)$/i;
+const isSafeVersionOrTag = (v) => {
+  if (!v || v.startsWith(".") || v.startsWith("-")) return false;
+  if (LOCAL_ARCHIVE_SPEC_RE.test(v)) return false;
+  if (v.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(v)) return false;
+  if (/[/:\\]/.test(v)) return false;
+  if (v.split(/\s+/).some((tok) => tok.startsWith(".") || LOCAL_ARCHIVE_SPEC_RE.test(tok))) return false;
+  return SAFE_SEMVER_OR_TAG_RE.test(v);
+};
 const isSafeRegistrySpec = (rawSpec) => {
   if (typeof rawSpec !== "string") return false;
   const spec = rawSpec.trim();
@@ -1018,13 +1027,10 @@ const isSafeRegistrySpec = (rawSpec) => {
     const aliasVer = atIdx === -1 ? "" : rest.slice(atIdx + 1).trim();
     if (!SAFE_PKG_NAME_RE.test(aliasPkg)) return false;
     if (aliasPkg.split("/").some((s) => s === "." || s === "..")) return false;
-    if (atIdx !== -1 && (!aliasVer || aliasVer.startsWith("-") || (aliasVer.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(aliasVer)) || !SAFE_SEMVER_OR_TAG_RE.test(aliasVer))) return false;
+    if (atIdx !== -1 && !isSafeVersionOrTag(aliasVer)) return false;
     return true;
   }
-  if (spec === "." || spec === ".." || spec.startsWith("-")) return false;
-  if (spec.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(spec)) return false;
-  if (/[/:\\]/.test(spec)) return false;
-  return SAFE_SEMVER_OR_TAG_RE.test(spec);
+  return isSafeVersionOrTag(spec);
 };
 if (pkg.dependencies !== undefined && pkg.dependencies !== null) {
   if (typeof pkg.dependencies !== "object" || Array.isArray(pkg.dependencies)) {
@@ -1161,7 +1167,7 @@ if defined CLIS_RUN goto :run_bun
 set "CLIS_SYS_BUN="
 for %%I in (bun.exe bun.com) do if not defined CLIS_SYS_BUN set "CLIS_SYS_BUN=%%~`$PATH:I"
 if not defined CLIS_SYS_BUN goto :try_node
-"%CLIS_SYS_BUN%" --version >nul 2>nul
+call :probe_bun "%CLIS_SYS_BUN%"
 if errorlevel 1 goto :try_node
 set "CLIS_RUN=%CLIS_SYS_BUN%"
 goto :run_bun
@@ -1170,14 +1176,14 @@ goto :run_bun
 set "CLIS_SYS_NODE="
 for %%I in (node.exe node.com) do if not defined CLIS_SYS_NODE set "CLIS_SYS_NODE=%%~`$PATH:I"
 if not defined CLIS_SYS_NODE goto :try_private
-"%CLIS_SYS_NODE%" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >nul 2>nul
+call :probe_node "%CLIS_SYS_NODE%"
 if errorlevel 1 goto :try_private
 set "CLIS_RUN=%CLIS_SYS_NODE%"
 goto :run_node
 
 :try_private
 if not exist "%CLIS_PRIVATE_BUN%" goto :no_runtime
-"%CLIS_PRIVATE_BUN%" --version >nul 2>nul
+call :probe_bun "%CLIS_PRIVATE_BUN%"
 if errorlevel 1 goto :no_runtime
 set "CLIS_RUN=%CLIS_PRIVATE_BUN%"
 goto :run_bun
@@ -1199,6 +1205,23 @@ exit /b %ERRORLEVEL%
 >&2 echo ${BinName}: requires bun or node ^(^>= 22.18.0^); private Bun missing ^("%CLIS_PRIVATE_BUN%"^).
 $exitErr1
 $failOneLabel
+
+:probe_bun
+setlocal
+set "BUN_OPTIONS="
+set "BUN_INSPECT_PRELOAD="
+"%~1" --version >nul 2>nul
+set "CLIS_PROBE_RC=0"
+if errorlevel 1 set "CLIS_PROBE_RC=1"
+endlocal & exit /b %CLIS_PROBE_RC%
+
+:probe_node
+setlocal
+set "NODE_OPTIONS="
+"%~1" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >nul 2>nul
+set "CLIS_PROBE_RC=0"
+if errorlevel 1 set "CLIS_PROBE_RC=1"
+endlocal & exit /b %CLIS_PROBE_RC%
 "@
   $crlf = ($cmdBody -replace "`r?`n", "`r`n")
   $shimRand = [Guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -1645,8 +1668,16 @@ function Invoke-ClisInstall {
       $entryScript = Join-Path $AppDir "bin\$($spec.EntryFile)"
       $bunfigFile = Join-Path $AppDir 'bin\bunfig.toml'
       $unRt = Detect-ExistingRuntime -RuntimeDir $RuntimeDir -ExplicitBunUrl ''
-      $savedEntryArgv1 = $env:CLIS_ENTRY_ARGV1
-      Remove-Item -Path 'Env:CLIS_ENTRY_ARGV1' -ErrorAction SilentlyContinue
+      $savedEntryArgv1 = [Environment]::GetEnvironmentVariable('CLIS_ENTRY_ARGV1', 'Process')
+      [Environment]::SetEnvironmentVariable('CLIS_ENTRY_ARGV1', $null, 'Process')
+      $savedUnOpts = @{}
+      foreach ($optName in @('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD', 'NODE_OPTIONS')) {
+        $v = [Environment]::GetEnvironmentVariable($optName, 'Process')
+        if ($null -ne $v) {
+          $savedUnOpts[$optName] = $v
+          [Environment]::SetEnvironmentVariable($optName, $null, 'Process')
+        }
+      }
       try {
         $unArgs = if ($script:IsEn) { @('uninstall', '--yes', '--lang', 'en') } else { @('uninstall', '--yes', '--lang', 'zh') }
         if ((Test-Path -LiteralPath $entryScript -PathType Leaf) -and $unRt.ActiveRuntime) {
@@ -1660,22 +1691,11 @@ function Invoke-ClisInstall {
               Write-Utf8NoBom -Path $tempBunfig -Text "env = false`npreload = []`n"
               $useBunfig = $tempBunfig
             }
-            $savedUnBunOpts = @{}
-            foreach ($optName in @('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD')) {
-              $v = [Environment]::GetEnvironmentVariable($optName)
-              if ($null -ne $v) {
-                $savedUnBunOpts[$optName] = $v
-                Remove-Item -LiteralPath "Env:$optName" -ErrorAction SilentlyContinue
-              }
-            }
-            $env:CLIS_BUN_ISOLATED = '1'
+            [Environment]::SetEnvironmentVariable('CLIS_BUN_ISOLATED', '1', 'Process')
             try {
               & $unRt.ActiveRuntime "--config=$useBunfig" --no-env-file $entryScript @unArgs
             } finally {
-              Remove-Item -Path 'Env:CLIS_BUN_ISOLATED' -ErrorAction SilentlyContinue
-              foreach ($optName in $savedUnBunOpts.Keys) {
-                Set-Item -LiteralPath "Env:$optName" -Value $savedUnBunOpts[$optName] -ErrorAction SilentlyContinue
-              }
+              [Environment]::SetEnvironmentVariable('CLIS_BUN_ISOLATED', $null, 'Process')
               if ($tempBunfig) {
                 Remove-Item -LiteralPath $tempBunfig -Force -ErrorAction SilentlyContinue
               }
@@ -1689,9 +1709,10 @@ function Invoke-ClisInstall {
       } catch {
         $global:LASTEXITCODE = 1
       } finally {
-        if ($null -ne $savedEntryArgv1) {
-          $env:CLIS_ENTRY_ARGV1 = $savedEntryArgv1
+        foreach ($optName in $savedUnOpts.Keys) {
+          [Environment]::SetEnvironmentVariable($optName, $savedUnOpts[$optName], 'Process')
         }
+        [Environment]::SetEnvironmentVariable('CLIS_ENTRY_ARGV1', $savedEntryArgv1, 'Process')
       }
       if ($LASTEXITCODE -eq 0 -and (-not (Test-Path -LiteralPath $AppDir)) -and (-not (Test-Path -LiteralPath $BinPath))) {
         $delegatedDone = $true
@@ -1917,10 +1938,10 @@ function Invoke-ClisInstall {
     $env:CLIS_EXTRACT_REQUIRE_DIGEST = $requireDigest
     $savedExtractOpts = @{}
     foreach ($optName in @('BUN_OPTIONS', 'BUN_INSPECT_PRELOAD', 'NODE_OPTIONS')) {
-      $v = [Environment]::GetEnvironmentVariable($optName)
+      $v = [Environment]::GetEnvironmentVariable($optName, 'Process')
       if ($null -ne $v) {
         $savedExtractOpts[$optName] = $v
-        Remove-Item -LiteralPath "Env:$optName" -ErrorAction SilentlyContinue
+        [Environment]::SetEnvironmentVariable($optName, $null, 'Process')
       }
     }
     try {
@@ -1933,7 +1954,7 @@ function Invoke-ClisInstall {
     } finally {
       Remove-Item -Path 'Env:CLIS_EXTRACT_INTEGRITY', 'Env:CLIS_EXTRACT_SHASUM', 'Env:CLIS_EXTRACT_SHA256', 'Env:CLIS_EXTRACT_REQUIRE_DIGEST' -ErrorAction SilentlyContinue
       foreach ($optName in $savedExtractOpts.Keys) {
-        Set-Item -LiteralPath "Env:$optName" -Value $savedExtractOpts[$optName] -ErrorAction SilentlyContinue
+        [Environment]::SetEnvironmentVariable($optName, $savedExtractOpts[$optName], 'Process')
       }
     }
     if ($extractExit -ne 0) {
@@ -1970,15 +1991,17 @@ function Invoke-ClisInstall {
       Push-Location -LiteralPath $stagingDir
       $savedDepEnv = @{}
       $scrubbedKeys = @()
-      foreach ($envItem in Get-ChildItem -Path 'Env:') {
-        if ($envItem.Name -match '^(?i)(?:npm_config_|bun_config_|npm_execpath$|npm_lifecycle_|npm_package_json$|init_cwd$|bun_options$|bun_inspect_preload$|node_options$)') {
-          $savedDepEnv[$envItem.Name] = $envItem.Value
-          $scrubbedKeys += $envItem.Name
+      $procVars = [Environment]::GetEnvironmentVariables('Process')
+      foreach ($entry in $procVars.GetEnumerator()) {
+        $varName = [string]$entry.Key
+        if ($varName -match '^(?i)(?:npm_config_|bun_config_|npm_execpath$|npm_lifecycle_|npm_package_json$|init_cwd$|bun_options$|bun_inspect_preload$|node_options$|node_tls_reject_unauthorized$)') {
+          $savedDepEnv[$varName] = [string]$entry.Value
+          $scrubbedKeys += $varName
         }
       }
       try {
         foreach ($k in $scrubbedKeys) {
-          Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue
+          [Environment]::SetEnvironmentVariable($k, $null, 'Process')
         }
         if ($depKind -eq 'bun') {
           $emptyBunHome = Join-Path $tmpRoot 'empty-bun-home'
@@ -2026,7 +2049,7 @@ function Invoke-ClisInstall {
         }
       } finally {
         foreach ($k in $savedDepEnv.Keys) {
-          Set-Item -LiteralPath "Env:$k" -Value $savedDepEnv[$k] -ErrorAction SilentlyContinue
+          [Environment]::SetEnvironmentVariable($k, $savedDepEnv[$k], 'Process')
         }
         Pop-Location
       }

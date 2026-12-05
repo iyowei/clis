@@ -176,6 +176,7 @@ const STRIPPED_LIFECYCLE_ENV_LOWER = new Set([
   'bun_options',
   'bun_inspect_preload',
   'node_options',
+  'node_tls_reject_unauthorized',
 ]);
 
 export function buildIsolatedEnv(

@@ -302,12 +302,28 @@ const STRIPPED_STAGING_PKG_FIELDS = [
 const SAFE_DEP_NAME_RE =
   /^(?:@[a-z0-9~_][a-z0-9._~-]*\/)?[a-z0-9~_][a-z0-9._~-]*$/i;
 const SAFE_DEP_VERSION_RE = /^[a-zA-Z0-9._*xX^~<>=|+\-\s]+$/;
+const LOCAL_ARCHIVE_SPEC_RE = /\.(?:tgz|tar\.gz|tar)$/i;
 function hasDepControlChar(s: string): boolean {
   for (let i = 0; i < s.length; i += 1) {
     const code = s.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) return true;
   }
   return false;
+}
+
+function isSafeDepVersionOrTag(v: string): boolean {
+  if (v === '' || v.startsWith('.') || v.startsWith('-')) return false;
+  if (LOCAL_ARCHIVE_SPEC_RE.test(v)) return false;
+  if (v.startsWith('~') && !/^~(?:\s*[vV]?\d|=)/.test(v)) return false;
+  if (/[/:\\]/.test(v)) return false;
+  if (
+    v
+      .split(/\s+/)
+      .some((tok) => tok.startsWith('.') || LOCAL_ARCHIVE_SPEC_RE.test(tok))
+  ) {
+    return false;
+  }
+  return SAFE_DEP_VERSION_RE.test(v);
 }
 
 function isSafeRegistryDepSpec(rawSpec: unknown): boolean {
@@ -329,18 +345,9 @@ function isSafeRegistryDepSpec(rawSpec: unknown): boolean {
     ) {
       return false;
     }
-    if (atIdx === -1) return true;
-    return (
-      aliasVer !== '' &&
-      !aliasVer.startsWith('-') &&
-      (!aliasVer.startsWith('~') || /^~(?:\s*[vV]?\d|=)/.test(aliasVer)) &&
-      SAFE_DEP_VERSION_RE.test(aliasVer)
-    );
+    return atIdx === -1 ? true : isSafeDepVersionOrTag(aliasVer);
   }
-  if (spec === '.' || spec === '..' || spec.startsWith('-')) return false;
-  if (spec.startsWith('~') && !/^~(?:\s*[vV]?\d|=)/.test(spec)) return false;
-  if (/[/:\\]/.test(spec)) return false;
-  return SAFE_DEP_VERSION_RE.test(spec);
+  return isSafeDepVersionOrTag(spec);
 }
 
 /** 强制校验解包 package.json 的 dependencies 仅含合法注册表版本/tag 范围, 拒收 URL / file: / git / workspace 等非注册表协议 */
@@ -445,7 +452,8 @@ export function buildDepInstallEnv(
       low === 'init_cwd' ||
       low === 'bun_options' ||
       low === 'bun_inspect_preload' ||
-      low === 'node_options'
+      low === 'node_options' ||
+      low === 'node_tls_reject_unauthorized'
     ) {
       continue;
     }

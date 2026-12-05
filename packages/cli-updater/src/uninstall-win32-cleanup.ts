@@ -289,6 +289,9 @@ export function scheduleWindowsDelayedRuntimeCleanup(
     safeBinDir = input.binDir;
   }
 
+  const hasUnsafeCmdPath = (p: string): boolean =>
+    /[\r\n\0"]/.test(p) || p.split(/[/\\]/).includes('..');
+  const WIN32_CMD_EXE_RE = /^[A-Za-z]:[/\\].*[/\\]cmd\.exe$/i;
   const sysRootCandidates = [
     input.env.SystemRoot,
     input.env.SYSTEMROOT,
@@ -298,7 +301,7 @@ export function scheduleWindowsDelayedRuntimeCleanup(
   let sysRoot = 'C:\\Windows';
   for (const raw of sysRootCandidates) {
     const trimmed = raw?.trim() ?? '';
-    if (WIN32_DRIVE_ABS_RE.test(trimmed)) {
+    if (WIN32_DRIVE_ABS_RE.test(trimmed) && !hasUnsafeCmdPath(trimmed)) {
       sysRoot = trimmed;
       break;
     }
@@ -310,7 +313,8 @@ export function scheduleWindowsDelayedRuntimeCleanup(
   if (input.pathExists(cmdCandidate)) {
     comspec = cmdCandidate;
   } else if (
-    WIN32_DRIVE_ABS_RE.test(rawComspec) &&
+    WIN32_CMD_EXE_RE.test(rawComspec) &&
+    !hasUnsafeCmdPath(rawComspec) &&
     input.pathExists(rawComspec)
   ) {
     comspec = rawComspec;

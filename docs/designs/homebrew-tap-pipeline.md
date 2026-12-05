@@ -47,6 +47,7 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
     (bin/"fan").write <<~SH
       #!/bin/sh
       export CLIS_ENTRY_ARGV1="$0"
+      unset BUN_OPTIONS BUN_INSPECT_PRELOAD
       export CLIS_BUN_ISOLATED=1
       if [ "${1:-}" = "--" ]; then
         set -- -- "$@"

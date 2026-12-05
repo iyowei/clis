@@ -20,16 +20,14 @@ import {
   computeSha256Hex,
   verifyTarballIntegrityOrShasum,
 } from './homebrew-formula-core.ts';
+import { type FetchLike, fetchWithRedirectGuard } from './homebrew-http.ts';
+
+export type { FetchLike };
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
 export const DEFAULT_WAIT_TIMEOUT_MS = 420_000;
 export const DEFAULT_RETRY_INTERVAL_MS = 10_000;
 export const DEFAULT_TARBALL_SETTLE_MS = 5_000;
-
-export type FetchLike = (
-  input: string | URL,
-  init?: RequestInit,
-) => Promise<Response>;
 
 export interface ResolvePublishedOptions {
   registry: string;
@@ -118,20 +116,20 @@ async function fetchVersionMeta(
   timeoutMs: number,
 ): Promise<VersionMetaResult> {
   const url = `${base}/${encodeURIComponent(cli.packageName)}/${encodeURIComponent(versionOrTag)}`;
-  let res: Response;
-  try {
-    res = await fetchFn(url, {
+  const guarded = await fetchWithRedirectGuard(
+    url,
+    {
       headers: {
         Accept: 'application/json',
         'Cache-Control': 'no-cache',
         Pragma: 'no-cache',
       },
       signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return { ok: false, transient: true, message: `请求 ${url} 异常: ${msg}` };
-  }
+    },
+    fetchFn,
+  );
+  if (!guarded.ok) return guarded;
+  const res = guarded.response;
   if (!res.ok) {
     return {
       ok: false,
@@ -228,16 +226,14 @@ async function fetchTarballOnce(
   | { ok: true; response: Response }
   | { ok: false; transient: boolean; status?: number; message: string }
 > {
-  try {
-    const response = await fetchFn(requestUrl, {
+  return await fetchWithRedirectGuard(
+    requestUrl,
+    {
       headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
       signal: AbortSignal.timeout(timeoutMs),
-    });
-    return { ok: true, response };
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return { ok: false, transient: true, message: `异常: ${msg}` };
-  }
+    },
+    fetchFn,
+  );
 }
 
 async function downloadVerifiedTarball(

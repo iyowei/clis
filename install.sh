@@ -1237,7 +1237,7 @@ if (mode === "meta") {
   }
   console.log(version.trim() + "\n" + tar.trim() + "\n" + integrity.trim() + "\n" + shasum.trim());
 }
-' "$_meta_file" "$_mode"
+' -- "$_meta_file" "$_mode"
 }
 
 verify_and_extract_tarball_js() {
@@ -1482,6 +1482,15 @@ for (const cfgFile of [
 }
 const SAFE_PKG_NAME_RE = /^(?:@[a-z0-9~_][a-z0-9._~-]*\/)?[a-z0-9~_][a-z0-9._~-]*$/i;
 const SAFE_SEMVER_OR_TAG_RE = /^[a-zA-Z0-9._*xX^~<>=|+\-\s]+$/;
+const LOCAL_ARCHIVE_SPEC_RE = /\.(?:tgz|tar\.gz|tar)$/i;
+const isSafeVersionOrTag = (v) => {
+  if (!v || v.startsWith(".") || v.startsWith("-")) return false;
+  if (LOCAL_ARCHIVE_SPEC_RE.test(v)) return false;
+  if (v.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(v)) return false;
+  if (/[/:\\]/.test(v)) return false;
+  if (v.split(/\s+/).some((tok) => tok.startsWith(".") || LOCAL_ARCHIVE_SPEC_RE.test(tok))) return false;
+  return SAFE_SEMVER_OR_TAG_RE.test(v);
+};
 const isSafeRegistrySpec = (rawSpec) => {
   if (typeof rawSpec !== "string") return false;
   const spec = rawSpec.trim();
@@ -1493,13 +1502,10 @@ const isSafeRegistrySpec = (rawSpec) => {
     const aliasVer = atIdx === -1 ? "" : rest.slice(atIdx + 1).trim();
     if (!SAFE_PKG_NAME_RE.test(aliasPkg)) return false;
     if (aliasPkg.split("/").some((s) => s === "." || s === "..")) return false;
-    if (atIdx !== -1 && (!aliasVer || aliasVer.startsWith("-") || (aliasVer.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(aliasVer)) || !SAFE_SEMVER_OR_TAG_RE.test(aliasVer))) return false;
+    if (atIdx !== -1 && !isSafeVersionOrTag(aliasVer)) return false;
     return true;
   }
-  if (spec === "." || spec === ".." || spec.startsWith("-")) return false;
-  if (spec.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(spec)) return false;
-  if (/[/:\\]/.test(spec)) return false;
-  return SAFE_SEMVER_OR_TAG_RE.test(spec);
+  return isSafeVersionOrTag(spec);
 };
 if (pkg.dependencies !== undefined && pkg.dependencies !== null) {
   if (typeof pkg.dependencies !== "object" || Array.isArray(pkg.dependencies)) {
@@ -1537,7 +1543,7 @@ if (strippedFields.some((f) => f in pkg)) {
   fs.writeFileSync(pkgPath, JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
 }
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
-' "$_tgz" "$_dest" "$_integrity" "$_shasum" "$_expected_pkg" "$_entry_file" "$_dist_file" "$_expected_sha256" "$_require_digest"
+' -- "$_tgz" "$_dest" "$_integrity" "$_shasum" "$_expected_pkg" "$_entry_file" "$_dist_file" "$_expected_sha256" "$_require_digest"
 }
 
 write_marker_file() {
@@ -1559,7 +1565,7 @@ const marker = {
   updatedAt: new Date().toISOString(),
 };
 fs.writeFileSync(out, JSON.stringify(marker, null, 2) + "\n", "utf8");
-' "$_marker_file" "$TOOL_KEY" "$PKG_NAME" "$DATA_DIR" "$APP_DIR" "$RUNTIME_DIR" "$BIN_PATH" "$_ver"
+' -- "$_marker_file" "$TOOL_KEY" "$PKG_NAME" "$DATA_DIR" "$APP_DIR" "$RUNTIME_DIR" "$BIN_PATH" "$_ver"
 }
 
 sh_single_quote() {
@@ -1646,7 +1652,7 @@ if _sys_bun=\$(find_abs_bin bun); then
 fi
 
 if _sys_node=\$(find_abs_bin node); then
-  if "\$_sys_node" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)" >/dev/null 2>&1; then
+  if (unset NODE_OPTIONS; exec "\$_sys_node" -e "var p=process.versions.node.split('.');var a=parseInt(p[0],10),b=parseInt(p[1],10);process.exit((a>22||(a===22&&b>=18))?0:1)") >/dev/null 2>&1; then
     exec "\$_sys_node" "\$ENTRY" "\$@"
   fi
 fi
@@ -1854,9 +1860,9 @@ perform_uninstall() {
   if [ -x "$BIN_PATH" ] && [ -f "$APP_DIR/.clis-install.json" ]; then
     _delegated_ok=0
     if [ "$IS_EN" -eq 1 ]; then
-      (unset BUN_OPTIONS BUN_INSPECT_PRELOAD; CLIS_ENTRY_ARGV1="" exec "$BIN_PATH" uninstall --yes --lang en) && _delegated_ok=1
+      (unset BUN_OPTIONS BUN_INSPECT_PRELOAD NODE_OPTIONS; CLIS_ENTRY_ARGV1="" exec "$BIN_PATH" uninstall --yes --lang en) && _delegated_ok=1
     else
-      (unset BUN_OPTIONS BUN_INSPECT_PRELOAD; CLIS_ENTRY_ARGV1="" exec "$BIN_PATH" uninstall --yes --lang zh) && _delegated_ok=1
+      (unset BUN_OPTIONS BUN_INSPECT_PRELOAD NODE_OPTIONS; CLIS_ENTRY_ARGV1="" exec "$BIN_PATH" uninstall --yes --lang zh) && _delegated_ok=1
     fi
     if [ "$_delegated_ok" -eq 1 ] && [ ! -e "$APP_DIR" ] && [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
       return 0
@@ -1999,7 +2005,7 @@ run_clean_dep_install() {
   run_js_runtime -e '
 const cp = require("node:child_process");
 const [cwd, bin, envMode, p1, p2, ...args] = process.argv.slice(1);
-const dropRe = /^(?:npm_config_|bun_config_|npm_lifecycle_|npm_package_json$|npm_execpath$|init_cwd$|bun_options$|bun_inspect_preload$|node_options$)/i;
+const dropRe = /^(?:npm_config_|bun_config_|npm_lifecycle_|npm_package_json$|npm_execpath$|init_cwd$|bun_options$|bun_inspect_preload$|node_options$|node_tls_reject_unauthorized$)/i;
 const env = {};
 for (const [k, v] of Object.entries(process.env)) {
   if (v === undefined || dropRe.test(k)) continue;

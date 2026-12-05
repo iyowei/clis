@@ -17,9 +17,15 @@ describe('R21 安装器、启动器与脚本纵深防线 (静态不变量)', () 
   test('R21-B04/B05/B06/NB01: install.ps1、单包 install.sh 与启动器模板满足隔离与防竞态约束', () => {
     const psSrc = readFileSync(INSTALL_PS1, 'utf8');
     expect(psSrc).toContain("$stagingShell = ''");
-    expect(psSrc).toContain('Remove-Item -LiteralPath "Env:$k"');
-    expect(psSrc).toContain('Set-Item -LiteralPath "Env:$k"');
-    expect(psSrc).toContain('bun_options$|bun_inspect_preload$|node_options$');
+    expect(psSrc).toContain(
+      "[Environment]::SetEnvironmentVariable($k, $null, 'Process')",
+    );
+    expect(psSrc).toContain(
+      "[Environment]::SetEnvironmentVariable($k, $savedDepEnv[$k], 'Process')",
+    );
+    expect(psSrc).toContain(
+      'bun_options$|bun_inspect_preload$|node_options$|node_tls_reject_unauthorized$',
+    );
     expect(psSrc).toContain('set "BUN_OPTIONS="');
     expect(psSrc).toContain('set "BUN_INSPECT_PRELOAD="');
     expect(psSrc).toContain('isSafeRegistrySpec');
