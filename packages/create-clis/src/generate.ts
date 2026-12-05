@@ -115,13 +115,18 @@ function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): string {
   let cur = root;
   const chain: string[] = [];
   const seen = new Set<string>();
-  for (const part of parts) {
-    if (part === '.') continue;
+  const ancestors = new Set<string>();
+  const effectiveParts = parts.filter((p) => p !== '.');
+  for (let i = 0; i < effectiveParts.length; i += 1) {
+    const part = effectiveParts[i]!;
     if (part === '..') {
       cur = pathMod.dirname(cur);
       continue;
     }
     cur = isWin ? win32.join(cur, part) : posix.join(cur, part);
+    if (i < effectiveParts.length - 1) {
+      ancestors.add(isWin ? cur.toLowerCase() : cur);
+    }
     if (!seen.has(cur)) {
       seen.add(cur);
       chain.push(cur);
@@ -130,6 +135,7 @@ function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): string {
   const leaf = cur;
   for (const seg of chain) {
     const isLeaf = seg === leaf;
+    const traversedAsDir = ancestors.has(isWin ? seg.toLowerCase() : seg);
     if (
       !isLeaf &&
       process.platform === 'darwin' &&
@@ -138,11 +144,15 @@ function assertTargetNoSymlinkChain(targetDir: string, locale: Locale): string {
       continue;
     }
     try {
-      if (lstatSync(seg).isSymbolicLink()) {
+      const st = lstatSync(seg);
+      if (
+        st.isSymbolicLink() ||
+        ((!isLeaf || traversedAsDir) && !st.isDirectory())
+      ) {
         throw new TargetRejectedError(
           locale === 'en'
-            ? `Target path contains a symlink (refused to follow symlink): ${seg}`
-            : `目标路径包含符号链接 (拒绝穿透符号链接写入): ${seg}`,
+            ? `Target path contains a symlink or non-directory ancestor (refused): ${seg}`
+            : `目标路径包含符号链接或非目录祖先 (拒绝写入): ${seg}`,
         );
       }
     } catch (err) {

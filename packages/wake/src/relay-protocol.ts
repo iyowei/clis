@@ -93,9 +93,14 @@ export function buildRemoteWakeArgs(options: {
         assertSafeRemoteToken(safeBcast, 'broadcast', locale),
       );
     }
+    args.push('--local-only', '--no-wait', '--force', '--json');
+    if (locale !== undefined) args.push('--lang', locale);
   } else if (options.targetName !== undefined) {
     const safeTarget = validateTargetName(options.targetName, locale);
-    args.push(assertSafeRemoteToken(safeTarget, 'target', locale));
+    args.push('--local-only', '--no-wait', '--force', '--json');
+    if (locale !== undefined) args.push('--lang', locale);
+    // 始终前置 `--` 防远端查表目标别名与保留子命令 (`update`/`list`/`lang` 等) 同名歧义
+    args.push('--', assertSafeRemoteToken(safeTarget, 'target', locale));
   } else {
     throw new WakeError(
       'RELAY_FAILED',
@@ -107,8 +112,6 @@ export function buildRemoteWakeArgs(options: {
     );
   }
 
-  args.push('--local-only', '--no-wait', '--force', '--json');
-  if (locale !== undefined) args.push('--lang', locale);
   return args;
 }
 

@@ -391,4 +391,14 @@ describe('generateProject 独立 {{SCOPE}} 替换与全量占位零残留 (CREAT
       assertTargetAvailable(`${root}/nonexistent/../victim`, 'en'),
     ).toThrow(TargetRejectedError);
   });
+
+  test('R16-NB05: assertTargetAvailable 拒绝经由普通文件祖先的 <file>/../<out> 路径穿越', () => {
+    const root = makeTmpRoot('create-clis-nondir-');
+    createdRoots.push(root);
+    const regularFile = join(root, 'regular-file');
+    writeFileSync(regularFile, 'plain-file\n');
+    expect(() =>
+      assertTargetAvailable(`${regularFile}/../generated-proj`, 'en'),
+    ).toThrow(TargetRejectedError);
+  });
 });

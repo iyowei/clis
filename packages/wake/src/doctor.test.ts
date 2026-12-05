@@ -340,3 +340,21 @@ describe('@iyowei/wake 中继协议与网络解析契约', () => {
     }
   });
 });
+
+describe('buildRemoteWakeArgs 保留子命令名隔离 (R16-NB02)', () => {
+  test('目标别名与保留子命令 (update/list/lang) 同名时经 -- 隔离', () => {
+    expect(buildRemoteWakeArgs({ targetName: 'update', locale: 'en' })).toEqual(
+      [
+        'wake',
+        '--local-only',
+        '--no-wait',
+        '--force',
+        '--json',
+        '--lang',
+        'en',
+        '--',
+        'update',
+      ],
+    );
+  });
+});
