@@ -1,3 +1,10 @@
+# @iyowei/fan [1.8.0](https://github.com/iyowei/clis/compare/@iyowei/fan@1.7.2...@iyowei/fan@1.8.0) (2026-12-05)
+
+
+### Features
+
+* 新增 'fan boost' 子命令并支持自定义积极散热阈值 ([8f1eaae](https://github.com/iyowei/clis/commit/8f1eaae15425d0fd568b3e45657b3dbb1f626506))
+
 ## @iyowei/fan [1.7.2](https://github.com/iyowei/clis/compare/@iyowei/fan@1.7.1...@iyowei/fan@1.7.2) (2026-12-05)
 
 
