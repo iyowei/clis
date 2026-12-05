@@ -15,14 +15,20 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { firstSymlinkOnTarget } from '@iyowei/sweep';
+import {
+  detectMigration,
+  firstSymlinkOnTarget,
+  loadConfig,
+} from '@iyowei/sweep';
 
+import { reportConfig } from './cli-commands.ts';
 import {
   pathExists,
   pathIsNonRegular,
   rootIsDirectory,
   writeConfigFile,
 } from './config-io.ts';
+import { collapseConfigPath } from './init-parse.ts';
 import { runInitDefault } from './init.ts';
 
 describe('R13-B04: sweep init 与 writeConfigFile 防 nonexistent/.. 绕过与空目录污染', () => {
@@ -75,6 +81,72 @@ describe('R13-B04: sweep init 与 writeConfigFile 防 nonexistent/.. 绕过与�
         writeConfigFile(`${ghostDir}/.`, '{"version":2}\n'),
       ).rejects.toThrow(/invalid path/i);
       expect(existsSync(ghostDir)).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test('R14-B04: POSIX 反斜杠路径不误用 win32 归一化且 nonexistent/../cfg.json 读写/迁移/查询对称', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'sweep-r14-b04-')));
+    try {
+      if (process.platform !== 'win32') {
+        const bsDir = join(base, 'dir\\sub');
+        const bsFile = `${bsDir}/config.json`;
+        expect(collapseConfigPath(bsFile, 'linux')).toBe(bsFile);
+        await writeConfigFile(
+          bsFile,
+          `${JSON.stringify({ version: 2, roots: [base], presets: { node: {} }, rules: [] })}\n`,
+        );
+        expect(existsSync(bsFile)).toBe(true);
+        const loadedBs = await loadConfig(bsFile, { homedir: base });
+        expect(loadedBs.state).toBe('ok');
+      }
+
+      const ghostCfg = `${join(base, 'nonexistent')}/../sym-cfg.json`;
+      const collapsedCfg = join(base, 'sym-cfg.json');
+      const initRes = await runInitDefault({
+        configPath: ghostCfg,
+        configExists: pathExists,
+        configIsDirectory: rootIsDirectory,
+        configIsNonRegular: pathIsNonRegular,
+        firstSymlinkOnTarget,
+        writeFile: writeConfigFile,
+        home: base,
+        locale: 'en',
+        interactive: false,
+        color: false,
+        print: () => {},
+        warn: () => {},
+      });
+      expect(initRes.state).toBe('written');
+      expect(existsSync(join(base, 'nonexistent'))).toBe(false);
+      expect(existsSync(collapsedCfg)).toBe(true);
+
+      const loaded = await loadConfig(ghostCfg, { homedir: base });
+      expect(loaded.state).toBe('ok');
+
+      const out: string[] = [];
+      const rc = await reportConfig(
+        { path: ghostCfg, source: 'flag' },
+        false,
+        (l) => out.push(l),
+        'en',
+        true,
+      );
+      expect(rc).toBe(0);
+      expect(JSON.parse(out.join('\n'))).toMatchObject({
+        ok: true,
+        path: collapsedCfg,
+        exists: true,
+      });
+
+      const v1Collapsed = join(base, 'v1.json');
+      writeFileSync(v1Collapsed, `${JSON.stringify({ roots: [base] })}\n`);
+      const mig = await detectMigration(
+        { path: `${join(base, 'ghost-m')}/../v1.json`, source: 'flag' },
+        { homedir: base, locale: 'en' },
+      );
+      expect(mig.state).toBe('migratable');
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

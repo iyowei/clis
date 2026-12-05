@@ -20,6 +20,7 @@ import {
   rootIsDirectory,
   writeConfigFile,
 } from './config-io.ts';
+import { collapseConfigPath, hasInvalidConfigLeaf } from './init-parse.ts';
 import {
   type InitResult,
   createReadlineIO,
@@ -80,11 +81,20 @@ export async function reportConfig(
   locale: Locale = 'zh',
   json = false,
 ): Promise<number> {
-  const exists = await pathExists(resolved.path);
+  const hasDotSeg = /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(resolved.path);
+  let effectivePath = resolved.path;
+  if (hasDotSeg && !hasInvalidConfigLeaf(resolved.path)) {
+    const rawLink = await firstSymlinkOnTarget(resolved.path);
+    const collapsed = collapseConfigPath(resolved.path);
+    if (rawLink === null && (await firstSymlinkOnTarget(collapsed)) === null) {
+      effectivePath = collapsed;
+    }
+  }
+  const exists = await pathExists(effectivePath);
   if (json) {
     print(
       JSON.stringify(
-        { ok: true, source: resolved.source, path: resolved.path, exists },
+        { ok: true, source: resolved.source, path: effectivePath, exists },
         null,
         2,
       ),
@@ -109,8 +119,8 @@ export async function reportConfig(
     neutralLine(
       t(
         locale,
-        `配置路径: ${sanitizeLine(resolved.path)}`,
-        `Config path: ${sanitizeLine(resolved.path)}`,
+        `配置路径: ${sanitizeLine(effectivePath)}`,
+        `Config path: ${sanitizeLine(effectivePath)}`,
       ),
       stdoutColor,
     ),
@@ -184,7 +194,7 @@ export async function handleInitCommand(params: {
           {
             ok: true,
             state: result.state,
-            configPath,
+            configPath: collapseConfigPath(configPath),
             ...(result.state === 'written' ? { config: result.config } : {}),
           },
           null,

@@ -35,6 +35,26 @@ export async function pathIsNonRegular(path: string): Promise<boolean> {
   }
 }
 
+async function renameWithWinRetry(src: string, dest: string): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await rename(src, dest);
+      return;
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (
+        process.platform === 'win32' &&
+        (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') &&
+        attempt < 3
+      ) {
+        await new Promise((done) => setTimeout(done, 40 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 export async function writeConfigFile(
   path: string,
   text: string,
@@ -81,7 +101,7 @@ export async function writeConfigFile(
     await handle.writeFile(text, 'utf8');
     await handle.close();
     handle = null;
-    await rename(tmpPath, targetPath);
+    await renameWithWinRetry(tmpPath, targetPath);
   } catch (error) {
     if (handle !== null) {
       try {

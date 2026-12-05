@@ -22,31 +22,54 @@ import { type SweepLocale, loc } from './locale.ts';
 const WIN32_ABS_HOME_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
 const MACOS_SYS_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
 
-/** 单源校验配置文件原始路径链: 拦截 Win32 盘符相对路径、非系统符号链接、非普通文件 (如 FIFO) 与读权限错误 */
+/** 折叠配置路径 (仅在原始未折叠软链链校验通过后调用, 严格按目标平台风味处理分隔符) */
+export function normalizeSafeConfigPath(
+  configPath: string,
+  isWin32: boolean,
+): string {
+  const trimmed = configPath.trim();
+  if (trimmed === '') return trimmed;
+  const pathOps = isWin32 ? win32 : posix;
+  return pathOps.isAbsolute(trimmed)
+    ? pathOps.normalize(trimmed)
+    : pathOps.resolve(trimmed);
+}
+
+/** 单源校验配置文件原始路径链: 拦截 Win32 盘符相对路径、非法目录/点段结尾、非系统符号链接、非目录祖先与非普通文件 (如 FIFO) */
 export async function inspectConfigPathChain(
   configPath: string,
   chain: readonly string[],
   isWin32: boolean,
   locale?: SweepLocale,
 ): Promise<string | null> {
-  if (configPath.trim() === '') {
+  const trimmed = configPath.trim();
+  if (trimmed === '') {
     return loc(
       locale,
       '配置路径不能为空',
       'Configuration path cannot be empty',
     );
   }
-  if (isWin32 && /^[A-Za-z]:(?![/\\])/.test(configPath)) {
+  if (isWin32 && /^[A-Za-z]:(?![/\\])/.test(trimmed)) {
     return loc(
       locale,
       `拒绝经由不安全盘符相对路径读取配置 (${configPath})`,
       `Refused to load configuration via drive-relative path (${configPath})`,
     );
   }
+  const trailingSep = isWin32 ? /[\\/]$/ : /\/$/;
+  const dotLeaf = isWin32 ? /(?:^|[\\/])\.\.?$/ : /(?:^|\/)\.\.?$/;
+  if (trailingSep.test(trimmed) || dotLeaf.test(trimmed)) {
+    return loc(
+      locale,
+      `配置路径必须为普通文件 (${configPath})`,
+      `Configuration path must be a regular file (${configPath})`,
+    );
+  }
   const pathOps = isWin32 ? win32 : posix;
-  const rawLeaf = pathOps.isAbsolute(configPath)
-    ? pathOps.normalize(configPath)
-    : pathOps.resolve(configPath);
+  const rawLeaf = pathOps.isAbsolute(trimmed)
+    ? pathOps.normalize(trimmed)
+    : pathOps.resolve(trimmed);
   const rootLen = pathOps.parse(rawLeaf).root.length;
   const trimmedLeaf = rawLeaf.replace(isWin32 ? /[\\/]+$/ : /\/+$/, '');
   const leaf =
@@ -77,6 +100,13 @@ export async function inspectConfigPathChain(
           locale,
           `配置路径必须为普通文件 (${configPath})`,
           `Configuration path must be a regular file (${configPath})`,
+        );
+      }
+      if (!isLeaf && !st.isDirectory()) {
+        return loc(
+          locale,
+          `配置路径祖先不是目录 (${segment})`,
+          `Configuration path ancestor is not a directory (${segment})`,
         );
       }
     } catch (error) {

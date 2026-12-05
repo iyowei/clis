@@ -149,35 +149,56 @@ export async function checkRoots(
   return { missing, notDir, symlinked };
 }
 
-/** 判定配置路径是否为非法目录/点段写法 (尾斜杠或末段 `.` / `..`) */
-export function hasInvalidConfigLeaf(rawPath: string): boolean {
+/** 判定配置路径是否为非法目录/点段写法 (尾斜杠或末段 `.` / `..`, 严格按目标平台分隔符解析) */
+export function hasInvalidConfigLeaf(
+  rawPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   const trimmed = rawPath.trim();
-  return (
-    trimmed === '' ||
-    /[\\/]$/.test(trimmed) ||
-    /(?:^|[\\/])\.\.?$/.test(trimmed)
-  );
+  const trailingSep = platform === 'win32' ? /[\\/]$/ : /\/$/;
+  const dotLeaf = platform === 'win32' ? /(?:^|[\\/])\.\.?$/ : /(?:^|\/)\.\.?$/;
+  return trimmed === '' || trailingSep.test(trimmed) || dotLeaf.test(trimmed);
 }
 
-/** 折叠配置目标路径 (仅在原始未折叠软链锚点校验通过后调用, 跨平台保留既有绝对路径风味) */
-export function collapseConfigPath(rawPath: string): string {
+/** 折叠配置目标路径 (仅在原始未折叠软链锚点校验通过后调用, 严格按目标平台分隔符语义处理) */
+export function collapseConfigPath(
+  rawPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const trimmed = rawPath.trim();
   if (trimmed === '') return trimmed;
-  if (/^(?:[A-Za-z]:[/\\]|\\\\)/.test(trimmed) || trimmed.includes('\\')) {
-    return win32.normalize(trimmed);
+  if (platform === 'win32') {
+    if (win32.isAbsolute(trimmed)) return win32.normalize(trimmed);
+    return process.platform === 'win32'
+      ? win32.resolve(trimmed)
+      : win32.normalize(trimmed);
   }
   if (trimmed.startsWith('/')) return posix.normalize(trimmed);
   return resolve(trimmed);
 }
 
+export interface TargetWritableOptions {
+  configPath: string;
+  configIsDirectory?: (path: string) => Promise<boolean>;
+  firstSymlinkOnTarget: (target: string) => Promise<string | null>;
+  reportError: (line: string) => void;
+  locale: Locale;
+  configIsNonRegular?: (path: string) => Promise<boolean>;
+  platform?: NodeJS.Platform;
+}
+
 export async function checkTargetWritable(
-  configPath: string,
-  configIsDirectory: ((path: string) => Promise<boolean>) | undefined,
-  firstSymlinkOnTarget: (target: string) => Promise<string | null>,
-  reportError: (line: string) => void,
-  locale: Locale,
-  configIsNonRegular?: (path: string) => Promise<boolean>,
+  options: TargetWritableOptions,
 ): Promise<boolean> {
+  const {
+    configPath,
+    configIsDirectory,
+    firstSymlinkOnTarget,
+    reportError,
+    locale,
+    configIsNonRegular,
+    platform = process.platform,
+  } = options;
   if (configPath.trim() === '') {
     reportError(
       t(
@@ -188,7 +209,7 @@ export async function checkTargetWritable(
     );
     return false;
   }
-  if (hasInvalidConfigLeaf(configPath)) {
+  if (hasInvalidConfigLeaf(configPath, platform)) {
     reportError(
       t(
         locale,
@@ -209,7 +230,7 @@ export async function checkTargetWritable(
     );
     return false;
   }
-  const effectivePath = collapseConfigPath(configPath);
+  const effectivePath = collapseConfigPath(configPath, platform);
   if (effectivePath !== configPath) {
     const collapsedLink = await firstSymlinkOnTarget(effectivePath);
     if (collapsedLink !== null) {

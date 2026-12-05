@@ -94,16 +94,17 @@ export async function runInitDefault(
   const locale = deps.locale ?? 'zh';
   const home = deps.home ?? resolveSafeHomeDir();
 
-  const targetOk = await checkTargetWritable(
+  const targetOk = await checkTargetWritable({
     configPath,
-    deps.configIsDirectory,
-    deps.firstSymlinkOnTarget,
-    warn,
+    configIsDirectory: deps.configIsDirectory,
+    firstSymlinkOnTarget: deps.firstSymlinkOnTarget,
+    reportError: warn,
     locale,
-    deps.configIsNonRegular,
-  );
+    configIsNonRegular: deps.configIsNonRegular,
+    platform: deps.platform,
+  });
   if (!targetOk) return { state: 'conflict' };
-  const targetPath = collapseConfigPath(configPath);
+  const targetPath = collapseConfigPath(configPath, deps.platform);
 
   let bannerPrinted = false;
   if (await configExists(targetPath)) {
@@ -320,14 +321,15 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   };
 
   const checkTarget = (): Promise<boolean> =>
-    checkTargetWritable(
+    checkTargetWritable({
       configPath,
-      deps.configIsDirectory,
+      configIsDirectory: deps.configIsDirectory,
       firstSymlinkOnTarget,
-      (msg) => io.print(statusErrorLine(msg, color)),
+      reportError: (msg) => io.print(statusErrorLine(msg, color)),
       locale,
-      deps.configIsNonRegular,
-    );
+      configIsNonRegular: deps.configIsNonRegular,
+      platform: deps.platform,
+    });
 
   try {
     io.print(bannerLine(t(locale, '初始化向导', 'Setup Wizard'), color));
@@ -341,7 +343,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
       );
       return { state: 'cancelled' };
     }
-    const targetPath = collapseConfigPath(configPath);
+    const targetPath = collapseConfigPath(configPath, deps.platform);
 
     if (await configExists(targetPath)) {
       io.print('');
@@ -386,18 +388,25 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     const customExclude = splitAnswer(excludeAnswer);
     const excludeExplicit = customExclude.length > 0;
     const exclude = excludeExplicit ? customExclude : [...DEFAULT_EXCLUDE];
-    for (const bad of exclude.filter(hasPathSeparator)) {
-      io.print(
-        statusWarnLine(
-          t(
-            locale,
-            `排除名含路径分隔符, 不会命中任何目录 (请填写单级目录名): ${sanitizeLine(bad)}`,
-            `Exclude entry contains path separator and will never match (use bare dir name): ${sanitizeLine(bad)}`,
+    const reportBadNames = (
+      list: string[],
+      zhPrefix: string,
+      enPrefix: string,
+    ): void => {
+      for (const bad of list.filter(hasPathSeparator)) {
+        io.print(
+          statusWarnLine(
+            t(
+              locale,
+              `${zhPrefix}含路径分隔符, 不会命中任何目录 (请填写单级目录名): ${sanitizeLine(bad)}`,
+              `${enPrefix} entry contains path separator and will never match (use bare dir name): ${sanitizeLine(bad)}`,
+            ),
+            color,
           ),
-          color,
-        ),
-      );
-    }
+        );
+      }
+    };
+    reportBadNames(exclude, '排除名', 'Exclude');
 
     const includeAnswer = await io.ask(
       t(
@@ -409,18 +418,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     );
     if (includeAnswer === null) return cancelled();
     const include = parseNameList(includeAnswer, []);
-    for (const bad of include.filter(hasPathSeparator)) {
-      io.print(
-        statusWarnLine(
-          t(
-            locale,
-            `包含名含路径分隔符, 不会命中任何目录 (请填写单级目录名): ${sanitizeLine(bad)}`,
-            `Include entry contains path separator and will never match (use bare dir name): ${sanitizeLine(bad)}`,
-          ),
-          color,
-        ),
-      );
-    }
+    reportBadNames(include, '包含名', 'Include');
 
     const presetCount = Object.keys(presets).length;
     io.print('');

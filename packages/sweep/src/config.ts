@@ -10,7 +10,11 @@ import { readFile } from 'node:fs/promises';
 
 import { parseV2ConfigObject } from './config-validate.ts';
 import { SweepError } from './errors.ts';
-import { inspectConfigPathChain, safeOsHomedir } from './guard-device.ts';
+import {
+  inspectConfigPathChain,
+  normalizeSafeConfigPath,
+  safeOsHomedir,
+} from './guard-device.ts';
 import { anchorChainPaths, nativeStyle } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import { type PresetsMap, createDefaultPresets } from './presets.ts';
@@ -381,12 +385,20 @@ export async function loadConfig(
   path: string,
   options: LoadConfigOptions = {},
 ): Promise<LoadConfigResult> {
-  if (path.trim() === '') return { state: 'absent' };
+  const trimmed = path.trim();
+  if (trimmed === '') return { state: 'absent' };
   const locale = options.locale;
-  await assertConfigPathNoSymlink(path, locale);
+  await assertConfigPathNoSymlink(trimmed, locale);
+  const effectivePath = normalizeSafeConfigPath(
+    trimmed,
+    process.platform === 'win32',
+  );
+  if (effectivePath !== trimmed) {
+    await assertConfigPathNoSymlink(effectivePath, locale);
+  }
   let raw: string;
   try {
-    raw = await readFile(path, 'utf8');
+    raw = await readFile(effectivePath, 'utf8');
   } catch (error) {
     const code = (error as { code?: string }).code;
     if (code === 'ENOENT') return { state: 'absent' };

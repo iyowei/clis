@@ -30,7 +30,10 @@ import {
   resolveLegacyConfigPath,
 } from './config.ts';
 import { SweepError } from './errors.ts';
-import { inspectConfigPathChain } from './guard-device.ts';
+import {
+  inspectConfigPathChain,
+  normalizeSafeConfigPath,
+} from './guard-device.ts';
 import {
   anchorChainPaths,
   firstSymlinkOnTarget,
@@ -265,9 +268,56 @@ export async function detectMigration(
   options: DetectMigrationOptions = {},
 ): Promise<MigrationDetection> {
   const locale = options.locale;
-  const targetExists = await fileExists(resolved.path);
-  let sourcePath = resolved.path;
+  const style = nativeStyle();
+  const isWin32 = style.name === 'win32';
+  const inspectPath = (p: string): Promise<string | null> =>
+    inspectConfigPathChain(p, anchorChainPaths(p, style), isWin32, locale);
+  const rawTarget = resolved.path.trim();
+  const targetUnsafe = rawTarget === '' ? null : await inspectPath(rawTarget);
+  const effectiveTarget =
+    rawTarget === '' ? '' : normalizeSafeConfigPath(rawTarget, isWin32);
+  let targetPath = effectiveTarget || resolved.path;
+  let sourcePath = targetPath;
   let fromLegacyPath = false;
+
+  const unsupported = (reason: string): MigrationDetection => ({
+    state: 'unsupported',
+    sourcePath,
+    targetPath,
+    fromLegacyPath,
+    reason,
+  });
+  const migratable = (
+    rawSource: string,
+    stored: StoredConfigV2,
+    config: Config,
+    excludeExplicit: boolean,
+  ): MigrationDetection => ({
+    state: 'migratable',
+    sourcePath,
+    targetPath,
+    fromLegacyPath,
+    rawSource,
+    lossless: true,
+    stored,
+    config,
+    excludeExplicit,
+  });
+
+  if (
+    targetUnsafe !== null &&
+    ((await fileExists(rawTarget)) ||
+      (effectiveTarget !== rawTarget && (await fileExists(effectiveTarget))))
+  ) {
+    sourcePath = rawTarget;
+    targetPath = rawTarget;
+    return unsupported(targetUnsafe);
+  }
+
+  const targetExists =
+    targetUnsafe === null &&
+    effectiveTarget !== '' &&
+    (await fileExists(effectiveTarget));
 
   if (!targetExists) {
     if (resolved.source !== 'platform-default') return { state: 'none' };
@@ -275,26 +325,14 @@ export async function detectMigration(
     if (!(await fileExists(legacyPath))) return { state: 'none' };
     sourcePath = legacyPath;
     fromLegacyPath = true;
+    if (targetUnsafe !== null) {
+      targetPath = rawTarget;
+      return unsupported(targetUnsafe);
+    }
   }
 
-  const unsupported = (reason: string): MigrationDetection => ({
-    state: 'unsupported',
-    sourcePath,
-    targetPath: resolved.path,
-    fromLegacyPath,
-    reason,
-  });
-
-  const style = nativeStyle();
-  const unsafeReason = await inspectConfigPathChain(
-    sourcePath,
-    anchorChainPaths(sourcePath, style),
-    style.name === 'win32',
-    locale,
-  );
-  if (unsafeReason !== null) {
-    return unsupported(unsafeReason);
-  }
+  const unsafeReason = await inspectPath(sourcePath);
+  if (unsafeReason !== null) return unsupported(unsafeReason);
 
   let rawSource: string;
   try {
@@ -355,21 +393,10 @@ export async function detectMigration(
       presets: config.presets,
       rules: config.rules,
     };
-    return {
-      state: 'migratable',
-      sourcePath,
-      targetPath: resolved.path,
-      fromLegacyPath,
-      rawSource,
-      lossless: true,
-      stored,
-      config,
-      excludeExplicit,
-    };
+    return migratable(rawSource, stored, config, excludeExplicit);
   }
 
   if (
-    isPlainRecord(parsedJson) &&
     typeof parsedJson.version === 'number' &&
     parsedJson.version > CONFIG_VERSION
   ) {
@@ -384,18 +411,12 @@ export async function detectMigration(
 
   const converted = convertV1ToV2(parsedJson, options.homedir, locale);
   if (!converted.ok) return unsupported(converted.reason);
-
-  return {
-    state: 'migratable',
-    sourcePath,
-    targetPath: resolved.path,
-    fromLegacyPath,
+  return migratable(
     rawSource,
-    lossless: true,
-    stored: converted.stored,
-    config: converted.config,
-    excludeExplicit: converted.excludeExplicit,
-  };
+    converted.stored,
+    converted.config,
+    converted.excludeExplicit,
+  );
 }
 
 export interface ApplyMigrationOptions {
@@ -420,47 +441,43 @@ export async function applyMigration(
   options: ApplyMigrationOptions = {},
 ): Promise<MigrationApplied> {
   const locale = options.locale;
-  const sourceLink = await firstSymlinkOnTarget(plan.sourcePath);
-  if (sourceLink !== null) {
-    throw new SweepError(
-      'CONFIG_MIGRATION_FAILED',
-      loc(
-        locale,
-        `配置迁移被拒: 源配置路径锚点链包含符号链接 (${sourceLink})`,
-        `Configuration migration rejected: source config anchor chain contains a symlink (${sourceLink})`,
-      ),
-      { path: plan.targetPath },
-    );
-  }
-
-  const targetLink = await firstSymlinkOnTarget(plan.targetPath);
-  if (targetLink !== null) {
-    throw new SweepError(
-      'CONFIG_MIGRATION_FAILED',
-      loc(
-        locale,
-        `配置迁移被拒: 目标配置路径锚点链包含符号链接 (${targetLink})`,
-        `Configuration migration rejected: target config anchor chain contains a symlink (${targetLink})`,
-      ),
-      { path: plan.targetPath },
-    );
-  }
-
   const backupPath = buildMigrationBackupPath(
     plan.sourcePath,
     options.now?.() ?? new Date(),
   );
-  const backupLink = await firstSymlinkOnTarget(backupPath);
-  if (backupLink !== null) {
-    throw new SweepError(
-      'CONFIG_MIGRATION_FAILED',
-      loc(
-        locale,
-        `配置迁移被拒: 备份路径锚点链包含符号链接 (${backupLink})`,
-        `Configuration migration rejected: backup path anchor chain contains a symlink (${backupLink})`,
-      ),
+  const anchors: [
+    string,
+    string,
+    string,
+    { path: string; backupPath?: string },
+  ][] = [
+    [plan.sourcePath, '源配置路径', 'source config', { path: plan.targetPath }],
+    [
+      plan.targetPath,
+      '目标配置路径',
+      'target config',
+      { path: plan.targetPath },
+    ],
+    [
+      backupPath,
+      '备份路径',
+      'backup path',
       { path: plan.targetPath, backupPath },
-    );
+    ],
+  ];
+  for (const [p, zhRole, enRole, details] of anchors) {
+    const link = await firstSymlinkOnTarget(p);
+    if (link !== null) {
+      throw new SweepError(
+        'CONFIG_MIGRATION_FAILED',
+        loc(
+          locale,
+          `配置迁移被拒: ${zhRole}锚点链包含符号链接 (${link})`,
+          `Configuration migration rejected: ${enRole} anchor chain contains a symlink (${link})`,
+        ),
+        details,
+      );
+    }
   }
 
   // 强制写前备份 (wx 防覆盖已有备份; 失败立即中止, 绝不覆写原配置)
