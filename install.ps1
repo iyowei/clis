@@ -230,8 +230,14 @@ function Resolve-ToolSpec {
 }
 
 function Get-ToolEnv {
-  param([string]$EnvPrefix, [string]$Suffix)
+  param([string]$EnvPrefix, [string]$Suffix, [switch]$Raw)
   $toolVal = [Environment]::GetEnvironmentVariable("${EnvPrefix}_${Suffix}")
+  if ($Raw) {
+    if ($null -ne $toolVal) { return $toolVal }
+    $clisVal = [Environment]::GetEnvironmentVariable("CLIS_${Suffix}")
+    if ($null -ne $clisVal) { return $clisVal }
+    return $null
+  }
   if (-not [string]::IsNullOrWhiteSpace($toolVal)) {
     return $toolVal.Trim()
   }
@@ -966,15 +972,31 @@ const actualCliSha = crypto.createHash("sha256").update(fs.readFileSync(distTarg
 if (actualCliSha !== manifest.cliSha256) {
   throw new Error("Artifact SHA-256 mismatch with dist/manifest.json");
 }
-for (const cfgFile of ["bunfig.toml", ".bunfig.toml", ".npmrc", ".env"]) {
+for (const cfgFile of [
+  "bunfig.toml",
+  ".bunfig.toml",
+  ".npmrc",
+  ".env",
+  "node_modules",
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+]) {
   const cfgPath = path.join(absRoot, cfgFile);
-  if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { force: true });
+  if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { recursive: true, force: true });
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
-if (hasDeps && (pkg.devDependencies || pkg.scripts)) {
+if (pkg.devDependencies || pkg.scripts || pkg.overrides || pkg.resolutions || pkg.patchedDependencies || pkg.workspaces) {
   const prodPkg = { ...pkg };
   delete prodPkg.devDependencies;
   delete prodPkg.scripts;
+  delete prodPkg.overrides;
+  delete prodPkg.resolutions;
+  delete prodPkg.patchedDependencies;
+  delete prodPkg.workspaces;
   fs.writeFileSync(pkgPath, JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
 }
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
@@ -1013,22 +1035,24 @@ function Write-WindowsCmdShim {
   $needsUtf8Cp = ($appDirExpr -match '[^\x00-\x7F]') -or ($privateBunExpr -match '[^\x00-\x7F]')
   New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
   $cpPrologue = if ($needsUtf8Cp) {
-@"
+@'
+if defined SystemRoot (set "CLIS_CHCP=%SystemRoot%\System32\chcp.com") else (set "CLIS_CHCP=C:\Windows\System32\chcp.com")
 set "CLIS_ORIG_CP="
-for /f "tokens=2 delims=:" %%C in ('chcp') do set "CLIS_ORIG_CP=%%C"
-chcp 65001 >nul 2>nul
+if exist "%CLIS_CHCP%" for /f "usebackq tokens=2 delims=:" %%C in (`""%CLIS_CHCP%""`) do for /f "tokens=1 delims=. " %%N in ("%%C") do set "CLIS_ORIG_CP=%%N"
+if defined CLIS_ORIG_CP for /f "delims=0123456789" %%X in ("0%CLIS_ORIG_CP%") do set "CLIS_ORIG_CP="
+if exist "%CLIS_CHCP%" "%CLIS_CHCP%" 65001 >nul 2>nul
 
-"@
+'@
   } else {
     ''
   }
   $cpRestoreExit = if ($needsUtf8Cp) {
-@"
+@'
 :exit_with_rc
 set "CLIS_RC=%~1"
-if defined CLIS_ORIG_CP chcp %CLIS_ORIG_CP% >nul 2>nul
+if defined CLIS_ORIG_CP if exist "%CLIS_CHCP%" "%CLIS_CHCP%" %CLIS_ORIG_CP% >nul 2>nul
 exit /b %CLIS_RC%
-"@
+'@
   } else {
     ''
   }
@@ -1254,10 +1278,10 @@ function Invoke-ClisInstall {
     }
   }
 
-  $envDataDir = Get-ToolEnv -EnvPrefix $prefix -Suffix 'INSTALL_HOME'
-  $resolvedDataDir = if (-not [string]::IsNullOrWhiteSpace($DataDir)) { $DataDir } else { $envDataDir }
-  $envBinDir = Get-ToolEnv -EnvPrefix $prefix -Suffix 'BIN_DIR'
-  $resolvedBinDir = if (-not [string]::IsNullOrWhiteSpace($BinDir)) { $BinDir } else { $envBinDir }
+  $envDataDir = Get-ToolEnv -EnvPrefix $prefix -Suffix 'INSTALL_HOME' -Raw
+  $resolvedDataDir = if ($script:BoundParams.ContainsKey('DataDir')) { $DataDir } else { $envDataDir }
+  $envBinDir = Get-ToolEnv -EnvPrefix $prefix -Suffix 'BIN_DIR' -Raw
+  $resolvedBinDir = if ($script:BoundParams.ContainsKey('BinDir')) { $BinDir } else { $envBinDir }
   $envNoPath = Get-ToolEnv -EnvPrefix $prefix -Suffix 'NO_MODIFY_PATH'
 
   $localAppData = $env:LOCALAPPDATA
@@ -1269,12 +1293,12 @@ function Invoke-ClisInstall {
     $localAppData = Join-Path $homeDir 'AppData\Local'
   }
 
-  if ([string]::IsNullOrWhiteSpace($resolvedDataDir)) {
+  if ($null -eq $resolvedDataDir -or $resolvedDataDir -eq '') {
     $DataDir = Join-Path $localAppData 'clis'
   } else {
     $DataDir = $resolvedDataDir
   }
-  if ([string]::IsNullOrWhiteSpace($resolvedBinDir)) {
+  if ($null -eq $resolvedBinDir -or $resolvedBinDir -eq '') {
     $BinDir = Join-Path $DataDir 'bin'
   } else {
     $BinDir = $resolvedBinDir
@@ -1431,9 +1455,16 @@ function Invoke-ClisInstall {
                 $cleanTarget = '\\' + $Matches[1]
               } elseif ($cleanTarget -match '^(?:\\\?\?\\|\\\\\?\\)([A-Za-z]:[/\\].*)$') {
                 $cleanTarget = $Matches[1]
+              } elseif ($cleanTarget -match '^(?:\\\?\?\\|\\\\\?\\)') {
+                if ($FailClosedOnShortName) {
+                  Fail-Install "无法安全解析非盘符联接点或挂载卷目标 ($cleanTarget): $TargetPath"
+                }
+                return $current
               }
               $resolvedTarget = if ($cleanTarget -match '^[A-Za-z]:[/\\]|^\\\\') {
                 [System.IO.Path]::GetFullPath($cleanTarget)
+              } elseif ($cleanTarget -match '^[/\\](?![/\\])') {
+                [System.IO.Path]::GetFullPath("$($parts[0])$cleanTarget")
               } else {
                 [System.IO.Path]::GetFullPath((Join-Path $acc $cleanTarget))
               }
@@ -1452,7 +1483,11 @@ function Invoke-ClisInstall {
               break
             }
           }
-        } catch {}
+        } catch {
+          if ($FailClosedOnShortName) {
+            Fail-Install "无法安全解析路径联接点或符号链接 ($nextAcc): $($_.Exception.Message)"
+          }
+        }
         $acc = $nextAcc
       }
       if (-not $restarted) {
@@ -1516,12 +1551,10 @@ function Invoke-ClisInstall {
       $expandedProfiles = @()
       foreach ($candProfile in $profileCandidates) {
         $expandedProfiles += $candProfile
-        try {
-          $resolvedCand = & $expandWinPath $candProfile $false
-          if (-not [string]::IsNullOrWhiteSpace($resolvedCand) -and $resolvedCand -match '^[A-Za-z]:[/\\]') {
-            $expandedProfiles += $resolvedCand
-          }
-        } catch {}
+        $resolvedCand = & $expandWinPath $candProfile $true
+        if (-not [string]::IsNullOrWhiteSpace($resolvedCand) -and $resolvedCand -match '^[A-Za-z]:[/\\]') {
+          $expandedProfiles += $resolvedCand
+        }
       }
       foreach ($candProfile in $expandedProfiles) {
         $normProfile = ([System.IO.Path]::GetFullPath($candProfile)).Replace('\', '/').TrimEnd('/').ToLowerInvariant()
@@ -1848,16 +1881,32 @@ function Invoke-ClisInstall {
       Push-Location -LiteralPath $stagingDir
       try {
         if ($depKind -eq 'bun') {
-          $depArgs = @('install', "--config=$cleanBunfig", '--no-env-file', '--production', '--ignore-scripts', '--no-save', '--no-cache')
-          if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
-          & $depExe @depArgs
+          $emptyBunHome = Join-Path $tmpRoot 'empty-bun-home'
+          New-Item -ItemType Directory -Path $emptyBunHome -Force | Out-Null
+          $savedBunHome = $env:HOME
+          $savedBunXdg = $env:XDG_CONFIG_HOME
+          $savedBunProfile = $env:USERPROFILE
+          $env:HOME = $emptyBunHome
+          $env:XDG_CONFIG_HOME = $emptyBunHome
+          $env:USERPROFILE = $emptyBunHome
+          try {
+            $depArgs = @('install', "--config=$cleanBunfig", '--no-env-file', '--production', '--ignore-scripts', '--no-save', '--no-cache')
+            if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
+            & $depExe @depArgs
+          } finally {
+            if ($null -ne $savedBunHome) { $env:HOME = $savedBunHome } else { Remove-Item -Path 'Env:HOME' -ErrorAction SilentlyContinue }
+            if ($null -ne $savedBunXdg) { $env:XDG_CONFIG_HOME = $savedBunXdg } else { Remove-Item -Path 'Env:XDG_CONFIG_HOME' -ErrorAction SilentlyContinue }
+            if ($null -ne $savedBunProfile) { $env:USERPROFILE = $savedBunProfile } else { Remove-Item -Path 'Env:USERPROFILE' -ErrorAction SilentlyContinue }
+          }
         } else {
           $emptyNpmrc = Join-Path $tmpRoot 'empty.npmrc'
           Write-Utf8NoBom -Path $emptyNpmrc -Text ''
           $savedNpmUserCfg = $env:NPM_CONFIG_USERCONFIG
+          $savedNpmGlobalCfg = $env:NPM_CONFIG_GLOBALCONFIG
           $env:NPM_CONFIG_USERCONFIG = $emptyNpmrc
+          $env:NPM_CONFIG_GLOBALCONFIG = $emptyNpmrc
           try {
-            $depArgs = @('install', "--userconfig=$emptyNpmrc", '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund')
+            $depArgs = @('install', "--userconfig=$emptyNpmrc", "--globalconfig=$emptyNpmrc", '--no-package-lock', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund')
             if ($userSetRegistry) { $depArgs += "--registry=$rawRegistry" }
             $npmCliJs = ''
             if ($rt.HostNode) {
@@ -1874,6 +1923,11 @@ function Invoke-ClisInstall {
               $env:NPM_CONFIG_USERCONFIG = $savedNpmUserCfg
             } else {
               Remove-Item -Path 'Env:NPM_CONFIG_USERCONFIG' -ErrorAction SilentlyContinue
+            }
+            if ($null -ne $savedNpmGlobalCfg) {
+              $env:NPM_CONFIG_GLOBALCONFIG = $savedNpmGlobalCfg
+            } else {
+              Remove-Item -Path 'Env:NPM_CONFIG_GLOBALCONFIG' -ErrorAction SilentlyContinue
             }
           }
         }

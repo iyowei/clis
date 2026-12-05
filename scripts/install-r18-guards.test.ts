@@ -26,11 +26,21 @@ describe('R18 安装器与跨端安全护栏', () => {
     const shSrc = readFileSync(INSTALL_SH, 'utf8');
     const psSrc = readFileSync(INSTALL_PS1, 'utf8');
 
-    // R18-B02: 清除 staging 根级 bunfig.toml/.bunfig.toml/.npmrc/.env 并隔离依赖安装
-    expect(shSrc).toContain('"bunfig.toml", ".bunfig.toml", ".npmrc", ".env"');
+    // R18-B02/R19-B01: 清除 staging 根级配置/node_modules/锁文件并隔离依赖安装
+    for (const token of [
+      '"bunfig.toml"',
+      '".bunfig.toml"',
+      '".npmrc"',
+      '".env"',
+      '"node_modules"',
+      '"bun.lock"',
+      '"package-lock.json"',
+    ]) {
+      expect(shSrc).toContain(token);
+      expect(psSrc).toContain(token);
+    }
     expect(shSrc).toContain('"--config=$_clean_dep_bunfig" --no-env-file');
     expect(shSrc).toContain('"--userconfig=$_empty_npmrc"');
-    expect(psSrc).toContain('"bunfig.toml", ".bunfig.toml", ".npmrc", ".env"');
     expect(psSrc).toContain('"--config=$cleanBunfig", \'--no-env-file\'');
     expect(psSrc).toContain('"--userconfig=$emptyNpmrc"');
 
@@ -42,10 +52,11 @@ describe('R18 安装器与跨端安全护栏', () => {
       assertSafeRemoteDir('C:\\ALICES~1.SMI\\work', 'windows'),
     ).toThrow();
 
-    // R18-B06: 默认同源 .cmd 使用纯 ASCII %~dp0 相对路径免疫 OEM 代码页
+    // R18-B06/R19-B02: 默认同源 .cmd 使用纯 ASCII %~dp0 相对路径; 非同源路径锁定绝对 System32\chcp.com
     expect(psSrc).toContain('%~dp0..\\apps\\$toolKey');
     expect(psSrc).toContain('%~dp0..\\runtime\\bun.exe');
-    expect(psSrc).toContain('chcp 65001 >nul 2>nul');
+    expect(psSrc).toContain('"%CLIS_CHCP%" 65001 >nul 2>nul');
+    expect(psSrc).not.toContain('chcp 65001 >nul 2>nul');
 
     // R18-NB01/NB03/NB04/NB06: 设备前缀、LASTEXITCODE 重置、staging 清理、双语委托
     expect(psSrc).toContain('(?![?.][/\\\\])');

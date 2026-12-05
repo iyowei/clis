@@ -1465,15 +1465,31 @@ const actualCliSha = crypto.createHash("sha256").update(fs.readFileSync(distTarg
 if (actualCliSha !== manifest.cliSha256) {
   throw new Error("产物 dist/" + distFile + " SHA-256 与 dist/manifest.json 不符");
 }
-for (const cfgFile of ["bunfig.toml", ".bunfig.toml", ".npmrc", ".env"]) {
+for (const cfgFile of [
+  "bunfig.toml",
+  ".bunfig.toml",
+  ".npmrc",
+  ".env",
+  "node_modules",
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+]) {
   const cfgPath = path.join(absRoot, cfgFile);
-  if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { force: true });
+  if (fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { recursive: true, force: true });
 }
 const hasDeps = pkg.dependencies && typeof pkg.dependencies === "object" && Object.keys(pkg.dependencies).length > 0;
-if (hasDeps && (pkg.devDependencies || pkg.scripts)) {
+if (pkg.devDependencies || pkg.scripts || pkg.overrides || pkg.resolutions || pkg.patchedDependencies || pkg.workspaces) {
   const prodPkg = { ...pkg };
   delete prodPkg.devDependencies;
   delete prodPkg.scripts;
+  delete prodPkg.overrides;
+  delete prodPkg.resolutions;
+  delete prodPkg.patchedDependencies;
+  delete prodPkg.workspaces;
   fs.writeFileSync(pkgPath, JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
 }
 console.log((pkg.version || "0.0.0") + "\n" + (hasDeps ? "1" : "0"));
@@ -2018,14 +2034,16 @@ main() {
 
     if [ "$_dep_kind" = "bun" ]; then
       _clean_dep_bunfig="$TMP_ROOT/clean-dep-bunfig.toml"
+      _empty_bun_home="$TMP_ROOT/empty-bun-home"
+      mkdir -p "$_empty_bun_home"
       printf 'env = false\npreload = []\n' > "$_clean_dep_bunfig"
       if [ -n "$USER_REGISTRY" ]; then
-        (cd "$_staging_dir" && "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache "--registry=$RAW_REGISTRY") || {
+        (cd "$_staging_dir" && HOME="$_empty_bun_home" XDG_CONFIG_HOME="$_empty_bun_home" "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache "--registry=$RAW_REGISTRY") || {
           rm -rf "$_staging_dir"
           die "使用 Bun 安装运行时依赖失败"
         }
       else
-        (cd "$_staging_dir" && "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache) || {
+        (cd "$_staging_dir" && HOME="$_empty_bun_home" XDG_CONFIG_HOME="$_empty_bun_home" "$_dep_installer" install "--config=$_clean_dep_bunfig" --no-env-file --production --ignore-scripts --no-save --no-cache) || {
           rm -rf "$_staging_dir"
           die "使用 Bun 安装运行时依赖失败"
         }
@@ -2034,12 +2052,12 @@ main() {
       _empty_npmrc="$TMP_ROOT/empty.npmrc"
       : > "$_empty_npmrc"
       if [ -n "$USER_REGISTRY" ]; then
-        (cd "$_staging_dir" && NPM_CONFIG_USERCONFIG="$_empty_npmrc" "$_dep_installer" install "--userconfig=$_empty_npmrc" --omit=dev --ignore-scripts --no-audit --no-fund "--registry=$RAW_REGISTRY") || {
+        (cd "$_staging_dir" && NPM_CONFIG_USERCONFIG="$_empty_npmrc" NPM_CONFIG_GLOBALCONFIG="$_empty_npmrc" "$_dep_installer" install "--userconfig=$_empty_npmrc" "--globalconfig=$_empty_npmrc" --no-package-lock --omit=dev --ignore-scripts --no-audit --no-fund "--registry=$RAW_REGISTRY") || {
           rm -rf "$_staging_dir"
           die "使用 npm 安装运行时依赖失败"
         }
       else
-        (cd "$_staging_dir" && NPM_CONFIG_USERCONFIG="$_empty_npmrc" "$_dep_installer" install "--userconfig=$_empty_npmrc" --omit=dev --ignore-scripts --no-audit --no-fund) || {
+        (cd "$_staging_dir" && NPM_CONFIG_USERCONFIG="$_empty_npmrc" NPM_CONFIG_GLOBALCONFIG="$_empty_npmrc" "$_dep_installer" install "--userconfig=$_empty_npmrc" "--globalconfig=$_empty_npmrc" --no-package-lock --omit=dev --ignore-scripts --no-audit --no-fund) || {
           rm -rf "$_staging_dir"
           die "使用 npm 安装运行时依赖失败"
         }

@@ -93,34 +93,47 @@ function renderRunCliSnippet(spec: NewToolSpec): string {
   argv: readonly string[],
   valueFlags: ReadonlySet<string>,
 ): { json: boolean; clean: string[] } {
-  const dashIdx = argv.indexOf('--');
-  const preDash = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
-  const postDash = dashIdx === -1 ? [] : argv.slice(dashIdx);
   let json = false;
-  const cleanPre: string[] = [];
-  for (let i = 0; i < preDash.length; i += 1) {
-    const tok = preDash[i]!;
-    if (tok === '--json') {
-      json = true;
-      const prevExpectsValue = i > 0 && valueFlags.has(preDash[i - 1]!);
-      if (prevExpectsValue) cleanPre.push(tok);
+  let afterDash = false;
+  const clean: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]!;
+    if (afterDash) {
+      clean.push(tok);
       continue;
     }
-    cleanPre.push(tok);
+    const prevExpectsValue = i > 0 && valueFlags.has(argv[i - 1]!);
+    if (tok === '--' && !prevExpectsValue) {
+      afterDash = true;
+      clean.push(tok);
+      continue;
+    }
+    if (tok === '--json') {
+      json = true;
+      if (prevExpectsValue) clean.push(tok);
+      continue;
+    }
+    clean.push(tok);
   }
-  return { json, clean: [...cleanPre, ...postDash] };
+  return { json, clean };
 }
 
 export async function runCli(argv: readonly string[]): Promise<number> {
-  const dashIdx = argv.indexOf('--');
-  const preDashRaw = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
-  const wantJsonRaw = preDashRaw.includes('--json');
-
-  const baseLocale = resolveCliLocale({ toolName: TOOL_NAME }).locale;
-  const subValueFlags = new Set([
+  const subValueFlags: ReadonlySet<string> = new Set([
     ...UPDATE_VALUE_FLAGS,
     ...UNINSTALL_VALUE_FLAGS,
   ]);
+  let wantJsonRaw = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--') break;
+    if (argv[i] === '--json') {
+      wantJsonRaw = true;
+      break;
+    }
+    if (subValueFlags.has(argv[i]!) && argv[i + 1] === '--') i += 1;
+  }
+
+  const baseLocale = resolveCliLocale({ toolName: TOOL_NAME }).locale;
   const stripped = stripLangArgs(argv, {
     fallbackLocale: baseLocale,
     valueFlags: subValueFlags,
