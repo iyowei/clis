@@ -164,4 +164,49 @@ describe('@iyowei/cli-tty readline-session', () => {
     expect(await s3.ask('SyncPromptKill? ')).toBeNull();
     s3.close();
   });
+
+  test('R15-B03: 跨 ask() 销毁流带错误进 finally.close() 零未捕获 error; emitClose:false 同步销毁不挂死', async () => {
+    const betweenIn = new PassThrough();
+    const s1 = createReadlineSession({
+      input: betweenIn,
+      output: new PassThrough(),
+    });
+    const p1 = s1.ask('Q1: ');
+    betweenIn.write('first\n');
+    expect(await p1).toBe('first');
+    betweenIn.destroy(new Error('between-asks-eio'));
+    expect(await s1.ask('Q2: ')).toBeNull();
+    s1.close();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const sameTickIn = new PassThrough();
+    const s2 = createReadlineSession({
+      input: sameTickIn,
+      output: new PassThrough(),
+    });
+    const p2 = s2.ask('Q1: ');
+    sameTickIn.write('ok\n');
+    expect(await p2).toBe('ok');
+    sameTickIn.destroy(new Error('same-tick-close-eio'));
+    s2.close();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const noEmitCloseIn = new PassThrough({ emitClose: false });
+    const killerOut = new PassThrough();
+    const origWrite = killerOut.write.bind(killerOut);
+    let killed = false;
+    killerOut.write = ((chunk: unknown, ...rest: unknown[]) => {
+      if (!killed) {
+        killed = true;
+        noEmitCloseIn.destroy();
+      }
+      return (origWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof killerOut.write;
+    const s3 = createReadlineSession({
+      input: noEmitCloseIn,
+      output: killerOut,
+    });
+    expect(await s3.ask('NoEmitClose: ')).toBeNull();
+    s3.close();
+  });
 });

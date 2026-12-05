@@ -33,6 +33,15 @@ function isTtyWritable(stream: NodeJS.WritableStream): boolean {
   return (stream as { isTTY?: boolean }).isTTY === true;
 }
 
+function isStreamEndedOrDestroyed(
+  input: NodeJS.ReadableStream,
+  rl: Interface | null,
+): boolean {
+  const s = input as { readableEnded?: boolean; destroyed?: boolean };
+  const closed = rl !== null && (rl as { closed?: boolean }).closed === true;
+  return s.readableEnded === true || s.destroyed === true || closed;
+}
+
 /** 创建跨 CLI 复用的受控 `readline` 行读取会话 */
 export function createReadlineSession(
   options: ReadlineSessionOptions = {},
@@ -46,6 +55,7 @@ export function createReadlineSession(
   let pending: ((line: string | null) => void) | null = null;
   let processSigintAttached = false;
   let inputCloseAttached = false;
+  let errorAbsorberAttached = false;
 
   const detachProcessSigint = (): void => {
     if (!processSigintAttached) return;
@@ -53,7 +63,25 @@ export function createReadlineSession(
     process.off('SIGINT', onSigint);
   };
 
+  const absorbDanglingError = (): void => {
+    if (errorAbsorberAttached) return;
+    const state = input as { destroyed?: boolean; errored?: unknown };
+    if (state.destroyed !== true && state.errored == null) return;
+    errorAbsorberAttached = true;
+    const sink = (): void => {
+      errorAbsorberAttached = false;
+    };
+    input.once('error', sink);
+    // 吸收同 tick input.destroy(err) 排入 nextTick 的延迟 'error', 并在下轮循环无引用自动拆除防泄漏
+    const timer = setTimeout(() => {
+      errorAbsorberAttached = false;
+      input.off('error', sink);
+    }, 0);
+    timer.unref?.();
+  };
+
   const detachInputListeners = (): void => {
+    absorbDanglingError();
     if (!inputCloseAttached) return;
     inputCloseAttached = false;
     input.off('close', onStreamClosed);
@@ -150,15 +178,7 @@ export function createReadlineSession(
         );
       }
       if (aborted) return Promise.resolve(null);
-      const streamState = input as {
-        readableEnded?: boolean;
-        destroyed?: boolean;
-      };
-      if (
-        ended ||
-        streamState.readableEnded === true ||
-        streamState.destroyed === true
-      ) {
+      if (ended || isStreamEndedOrDestroyed(input, null)) {
         ended = true;
         detachProcessSigint();
         detachInputListeners();
@@ -171,18 +191,7 @@ export function createReadlineSession(
       const created = ensure();
       // 若 createInterface() 触发同步 resume()->end/close, 绝不对已关闭 rl 调用 prompt() (防 ERR_USE_AFTER_CLOSE)
       if (aborted) return Promise.resolve(null);
-      const afterState = input as {
-        readableEnded?: boolean;
-        destroyed?: boolean;
-      };
-      const rlClosed = (created as { closed?: boolean }).closed === true;
-      if (
-        ended ||
-        rl === null ||
-        rlClosed ||
-        afterState.readableEnded === true ||
-        afterState.destroyed === true
-      ) {
+      if (ended || rl === null || isStreamEndedOrDestroyed(input, created)) {
         onStreamClosed();
         const bufferedLine = buffered.shift();
         if (bufferedLine === undefined) return Promise.resolve(null);
@@ -194,11 +203,18 @@ export function createReadlineSession(
 
       const ready = buffered.shift();
       if (ready !== undefined) {
+        absorbDanglingError();
         output.write('\n');
         return Promise.resolve(ready);
       }
-      // 若 prompt() 期间同步触发关流或中断, 绝不挂起永不结算的 Promise
-      if (aborted || ended || rl === null) {
+      // 若 prompt() 期间同步触发关流/销毁/中断 (含 emitClose: false), 绝不挂起永不结算的 Promise
+      if (
+        aborted ||
+        ended ||
+        rl === null ||
+        isStreamEndedOrDestroyed(input, created)
+      ) {
+        onStreamClosed();
         return Promise.resolve(null);
       }
 
