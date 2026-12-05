@@ -1,9 +1,10 @@
 /**
  * 卸载阶段动态 `$HOME` / `%USERPROFILE%` 安全解析器:
- * - 拦截显式传入或环境变量中设置的空串、相对路径、控制符或含 `.` / `..` 段的非法家目录 (fail-closed, 杜绝 `HOME=""` 绕过防线);
- * - 在未显式设环境变量时回退 OS `homedir()` / `userInfo().homedir`, 防止 `env -u HOME` 放空动态 `$HOME` 防护。
+ * - 在 `.trim()` 之前即拦截空串、首尾空白、C0 控制符、相对路径、双斜杠或含 `.` / `..` 段的非法家目录 (fail-closed);
+ * - 显式检查目标平台路径风味及 Windows 重复大小写环境变量键;
+ * - 独立采集 OS `userInfo().homedir` 与 `homedir()` 作为纵深比对集合, 防诱饵 `HOME` 遮蔽真实 `/etc/passwd` 家目录。
  */
-import { resolveSafeHomeDir } from '@iyowei/cli-i18n';
+import { homedir as osHomedir, userInfo } from 'node:os';
 
 import { isAbsoluteAnyFlavor } from './standalone-safety.ts';
 
@@ -14,33 +15,70 @@ export interface UninstallHomeGuard {
   invalidExplicitHome: boolean;
 }
 
-function findEnvEntry(
+function hasControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function findAllEnvEntries(
   env: Record<string, string | undefined>,
   key: string,
   caseInsensitive: boolean,
-): { present: boolean; value: string } {
-  if (
-    Object.prototype.hasOwnProperty.call(env, key) &&
-    env[key] !== undefined
-  ) {
-    return { present: true, value: env[key] };
+): string[] {
+  const out: string[] = [];
+  if (!caseInsensitive) {
+    if (
+      Object.prototype.hasOwnProperty.call(env, key) &&
+      env[key] !== undefined
+    ) {
+      out.push(env[key]);
+    }
+    return out;
   }
-  if (!caseInsensitive) return { present: false, value: '' };
   const lower = key.toLowerCase();
   for (const [k, v] of Object.entries(env)) {
     if (k.toLowerCase() === lower && v !== undefined) {
-      return { present: true, value: v };
+      out.push(v);
     }
   }
-  return { present: false, value: '' };
+  return out;
 }
 
 function isValidTargetHome(raw: string, platform: NodeJS.Platform): boolean {
-  const trimmed = raw.trim();
-  if (trimmed === '' || !isAbsoluteAnyFlavor(trimmed)) return false;
+  if (raw === '' || raw !== raw.trim() || hasControlChar(raw)) return false;
+  if (!isAbsoluteAnyFlavor(raw)) return false;
   return platform === 'win32'
-    ? /^[A-Za-z]:[/\\]/.test(trimmed)
-    : trimmed.startsWith('/');
+    ? /^[A-Za-z]:[/\\]/.test(raw)
+    : raw.startsWith('/');
+}
+
+function safePasswdHome(): string {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return '';
+  }
+}
+
+function safeOsHome(): string {
+  try {
+    return osHomedir();
+  } catch {
+    return '';
+  }
+}
+
+function appendUniqueValid(
+  list: string[],
+  raw: string,
+  platform: NodeJS.Platform,
+): void {
+  if (raw !== '' && isValidTargetHome(raw, platform) && !list.includes(raw)) {
+    list.push(raw);
+  }
 }
 
 /** 解析卸载阶段用于防误删 `$HOME` 的受保护家目录列表与非法环境标记 */
@@ -50,57 +88,64 @@ export function resolveUninstallHomeGuard(options: {
   platform?: NodeJS.Platform;
 }): UninstallHomeGuard {
   const platform = options.platform ?? process.platform;
-  if (options.homeDir !== undefined) {
-    const trimmed = options.homeDir.trim();
-    if (trimmed === '' || !isAbsoluteAnyFlavor(trimmed)) {
-      return { homeDirs: [], invalidExplicitHome: true };
-    }
-    return { homeDirs: [trimmed], invalidExplicitHome: false };
-  }
-
-  const env = options.env ?? (platform === process.platform ? process.env : {});
   const homeDirs: string[] = [];
   let invalidExplicitHome = false;
 
+  if (options.homeDir !== undefined) {
+    if (!isValidTargetHome(options.homeDir, platform)) {
+      return { homeDirs: [], invalidExplicitHome: true };
+    }
+    homeDirs.push(options.homeDir);
+    if (platform === process.platform) {
+      appendUniqueValid(homeDirs, safePasswdHome(), platform);
+    }
+    return { homeDirs, invalidExplicitHome: false };
+  }
+
+  const env = options.env ?? (platform === process.platform ? process.env : {});
+
   if (platform === 'win32') {
-    const profile = findEnvEntry(env, 'USERPROFILE', true);
-    if (profile.present) {
-      if (isValidTargetHome(profile.value, 'win32')) {
-        homeDirs.push(profile.value.trim());
-      } else {
-        invalidExplicitHome = true;
+    const profiles = findAllEnvEntries(env, 'USERPROFILE', true);
+    const drives = findAllEnvEntries(env, 'HOMEDRIVE', true);
+    const hpaths = findAllEnvEntries(env, 'HOMEPATH', true);
+    if (profiles.length > 0) {
+      for (const val of profiles) {
+        if (isValidTargetHome(val, 'win32')) {
+          appendUniqueValid(homeDirs, val, 'win32');
+        } else {
+          invalidExplicitHome = true;
+        }
       }
-    } else {
-      const drive = findEnvEntry(env, 'HOMEDRIVE', true);
-      const hpath = findEnvEntry(env, 'HOMEPATH', true);
-      if (drive.present || hpath.present) {
-        const combined = `${drive.value.trim()}${hpath.value.trim()}`;
+      if (drives.length > 0 && hpaths.length > 0) {
+        appendUniqueValid(homeDirs, `${drives[0]!}${hpaths[0]!}`, 'win32');
+      }
+    } else if (drives.length > 0 || hpaths.length > 0) {
+      if (drives.length !== 1 || hpaths.length !== 1) {
+        invalidExplicitHome = true;
+      } else {
+        const combined = `${drives[0]!}${hpaths[0]!}`;
         if (isValidTargetHome(combined, 'win32')) {
-          homeDirs.push(combined);
+          appendUniqueValid(homeDirs, combined, 'win32');
         } else {
           invalidExplicitHome = true;
         }
       }
     }
   } else {
-    const homeEnv = findEnvEntry(env, 'HOME', false);
-    if (homeEnv.present) {
-      if (isValidTargetHome(homeEnv.value, platform)) {
-        homeDirs.push(homeEnv.value.trim());
+    const homes = findAllEnvEntries(env, 'HOME', false);
+    for (const val of homes) {
+      if (isValidTargetHome(val, platform)) {
+        appendUniqueValid(homeDirs, val, platform);
       } else {
         invalidExplicitHome = true;
       }
     }
   }
 
-  // 即使环境变量未设或非法, 仍以 OS passwd / GetFolderPath 回退作为纵深比对集合
-  const osFallback = resolveSafeHomeDir({ env: {}, platform });
-  if (
-    osFallback !== '' &&
-    isValidTargetHome(osFallback, platform) &&
-    !homeDirs.includes(osFallback)
-  ) {
-    homeDirs.push(osFallback);
+  // 独立采集 OS passwd (userInfo) 与 os.homedir(), 防止诱饵 HOME 在 Node 下遮蔽真实 /etc/passwd 家目录
+  if (platform === process.platform) {
+    appendUniqueValid(homeDirs, safePasswdHome(), platform);
+    appendUniqueValid(homeDirs, safeOsHome(), platform);
   }
 
   return { homeDirs, invalidExplicitHome };

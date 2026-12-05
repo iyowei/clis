@@ -100,7 +100,10 @@ export function isSafeRemovableConfigDir(
   }
   if (isReservedSystemParentDir(parentDir)) return false;
   const base = slash >= 0 ? norm.slice(slash + 1) : '';
-  return base.toLowerCase() === toolName.trim().toLowerCase();
+  const expected = toolName.trim();
+  return isWinStylePath(trimmed)
+    ? base.toLowerCase() === expected.toLowerCase()
+    : base === expected;
 }
 
 /** 预览阶段解析并校验工具配置目录是否存在且通过全部卸载安全护栏 */
@@ -360,23 +363,22 @@ export function computeStandaloneCleanupTargets(
         );
         if (hasAppsEntry) {
           const nested = listDir(joinForPath(origin.dataDir, 'apps'));
-          hasOtherApps = hasRemainingAppsInDir(
-            nested,
-            new Set([selfName]),
-            isWin,
-          );
+          // 卸载旧平铺副本时, apps/ 内包括同名工具在内的任何存活安装均须保留共享 runtime
+          hasOtherApps = hasRemainingAppsInDir(nested, new Set(), isWin);
         }
       }
     } else {
       hasOtherApps = hasRemainingAppsInDir(entries, new Set([selfName]), isWin);
       if (!hasOtherApps) {
-        // 同步巡检 dataDir 根下是否存在并存的旧平铺布局工具 (排除自身/apps/runtime/bin/点文件)
+        // 同步巡检 dataDir 根下是否存在并存的旧平铺布局工具 (含同名旧平铺副本, 兼容仅桩 appsDir 的单测)
         const rootEntries = listDir(origin.dataDir);
-        hasOtherApps = hasRemainingAppsInDir(
-          rootEntries,
-          new Set([selfName, 'apps', 'runtime', 'bin']),
-          isWin,
-        );
+        const hasAppsDir =
+          rootEntries !== null &&
+          rootEntries.some((e) => (isWin ? e.toLowerCase() : e) === 'apps');
+        const rootIgnored = hasAppsDir
+          ? new Set(['apps', 'runtime', 'bin'])
+          : new Set([selfName, 'apps', 'runtime', 'bin']);
+        hasOtherApps = hasRemainingAppsInDir(rootEntries, rootIgnored, isWin);
       }
     }
   }

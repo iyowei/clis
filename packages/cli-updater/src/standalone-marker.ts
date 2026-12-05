@@ -15,6 +15,7 @@ import {
   assertSafeStandaloneCleanupOrigin,
   isValidStandalonePathLayout,
   normalizeComparablePath,
+  stripWinExtendedPrefix,
 } from './standalone-safety.ts';
 
 export { assertSafeStandaloneCleanupOrigin };
@@ -68,6 +69,13 @@ function asSafeString(val: unknown): string | null {
   return trimmed;
 }
 
+/** 路径字段保留原始拼写 (不裁尾空格, 防 POSIX 含尾空格安装目录被截断后与 appDir 拓扑失配; Win32 尾空格仍由 isAbsoluteAnyFlavor 拦截) */
+function asSafePathString(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  if (val.trim() === '' || CONTROL_CHAR_RE.test(val)) return null;
+  return val;
+}
+
 /** 解析并严格校验独立脚本安装标记 (`.clis-install.json`) */
 export function parseStandaloneInstallMarker(
   raw: string | null | undefined,
@@ -87,10 +95,10 @@ export function parseStandaloneInstallMarker(
 
   const tool = asSafeString(obj.tool);
   const packageName = asSafeString(obj.packageName);
-  const dataDir = asSafeString(obj.dataDir);
-  const appDir = asSafeString(obj.appDir);
-  const runtimeDir = asSafeString(obj.runtimeDir);
-  const binPath = asSafeString(obj.binPath);
+  const dataDir = asSafePathString(obj.dataDir);
+  const appDir = asSafePathString(obj.appDir);
+  const runtimeDir = asSafePathString(obj.runtimeDir);
+  const binPath = asSafePathString(obj.binPath);
   if (
     tool === null ||
     !SAFE_TOOL_NAME_RE.test(tool) ||
@@ -147,17 +155,21 @@ export function resolveStandaloneOrigin(
   if (marker === null) return null;
 
   const realpathFn = options?.realpath;
-  const markerForms = new Set<string>([normalizeComparablePath(marker.appDir)]);
+  const markerForms = new Set<string>([
+    normalizeComparablePath(stripWinExtendedPrefix(marker.appDir)),
+  ]);
   const realMarkerApp = realpathFn?.(marker.appDir) ?? null;
   if (realMarkerApp !== null && realMarkerApp !== '') {
-    markerForms.add(normalizeComparablePath(realMarkerApp));
+    markerForms.add(
+      normalizeComparablePath(stripWinExtendedPrefix(realMarkerApp)),
+    );
   }
 
   // 仅依据当前运行包的真实 packageRoot / rawPackageRoot 核对 marker.appDir 同源, 不采信外部环境变量 rawCandidates
   const actualInputs = [normalizedRoot, rawPackageRoot];
   let matched = false;
   for (const cand of actualInputs) {
-    const norm = normalizeComparablePath(cand);
+    const norm = normalizeComparablePath(stripWinExtendedPrefix(cand));
     if (markerForms.has(norm)) {
       matched = true;
       break;
@@ -166,7 +178,7 @@ export function resolveStandaloneOrigin(
     if (
       realCand !== null &&
       realCand !== '' &&
-      markerForms.has(normalizeComparablePath(realCand))
+      markerForms.has(normalizeComparablePath(stripWinExtendedPrefix(realCand)))
     ) {
       matched = true;
       break;

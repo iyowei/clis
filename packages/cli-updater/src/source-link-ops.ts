@@ -161,7 +161,8 @@ export function readEnv(
   return '';
 }
 
-const WIN32_ABS_HOME_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/;
+const WIN32_ABS_HOME_RE =
+  /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
 
 function hasEnvEntry(
   env: NodeJS.ProcessEnv,

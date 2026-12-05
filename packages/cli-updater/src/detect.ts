@@ -22,6 +22,7 @@ import {
   readTextOrNull,
   resolveStandaloneOrigin,
 } from './standalone-marker.ts';
+import { stripWinExtendedPrefix } from './standalone-safety.ts';
 
 export {
   HOMEBREW_RECEIPT_FILE,
@@ -124,7 +125,7 @@ export function joinForPath(base: string, ...parts: string[]): string {
 }
 
 function isWinFlavorPath(path: string): boolean {
-  return /^(?:[A-Za-z]:[/\\]|\\\\)/.test(path) || path.includes('\\');
+  return /^(?:[A-Za-z]:[/\\]|\\\\)/.test(path);
 }
 
 /** 跨平台大小写折叠路径 (仅用于目录特征与前缀比较) */
@@ -132,14 +133,12 @@ function foldPath(path: string): string {
   return normalizeSlashes(path).toLowerCase();
 }
 
-/** 判定 child 是否位于 parent 目录之下 (按路径边界比对; Windows 大小写无关, POSIX 严格区分大小写防 Linux 跨目录误匹配) */
+/** 判定 child 是否位于 parent 目录之下 (按路径边界比对; Windows 归一反斜杠且大小写无关, POSIX 保留字面反斜杠并严格区分大小写) */
 export function isWithinDir(child: string, parent: string): boolean {
-  const caseInsensitive = isWinFlavorPath(child) || isWinFlavorPath(parent);
-  const normParent = caseInsensitive
-    ? foldPath(parent)
-    : normalizeSlashes(parent);
+  const isWin = isWinFlavorPath(child) || isWinFlavorPath(parent);
+  const normParent = isWin ? foldPath(parent) : parent.replace(/\/+$/, '');
   if (normParent === '') return false;
-  const normChild = caseInsensitive ? foldPath(child) : normalizeSlashes(child);
+  const normChild = isWin ? foldPath(child) : child.replace(/\/+$/, '');
   return normChild === normParent || normChild.startsWith(`${normParent}/`);
 }
 
@@ -504,11 +503,11 @@ export function detectInstallOriginFromPath(
   };
 }
 
-/** 解析真实路径 (优先 realpathSync.native 展开 Windows 8.3 短路径; 不可解析时回退原值) */
+/** 解析真实路径 (优先 realpathSync.native 展开 Windows 8.3 短路径并剥除 `\\?\` / `\\.\` 前缀; 不可解析时回退原值) */
 export function safeRealpath(path: string): string {
   try {
     const fn = realpathSync.native ?? realpathSync;
-    return fn(path);
+    return stripWinExtendedPrefix(fn(path));
   } catch {
     return path;
   }

@@ -127,9 +127,7 @@ function matchUnderCellar(
   }
   const normCellar = normalizePosix(cellarDir);
   if (normCellar === '' || !normCellar.startsWith('/')) return null;
-  const lowerPath = normalizedPath.toLowerCase();
-  const lowerCellar = normCellar.toLowerCase();
-  if (!lowerPath.startsWith(`${lowerCellar}/`)) return null;
+  if (!normalizedPath.startsWith(`${normCellar}/`)) return null;
 
   const rest = normalizedPath.slice(normCellar.length + 1);
   const segments = rest.split('/');
@@ -145,9 +143,11 @@ function matchUnderCellar(
 
   const actualCellar = normalizedPath.slice(0, normCellar.length);
   const kegDir = `${actualCellar}/${formula}/${version}`;
-  if (requireLibexecForNodeModules && lowerPath.includes('/node_modules/')) {
-    const lowerKeg = kegDir.toLowerCase();
-    if (!lowerPath.startsWith(`${lowerKeg}/libexec/lib/node_modules/`)) {
+  if (
+    requireLibexecForNodeModules &&
+    normalizedPath.includes('/node_modules/')
+  ) {
+    if (!normalizedPath.startsWith(`${kegDir}/libexec/lib/node_modules/`)) {
       return null;
     }
   }
@@ -173,9 +173,8 @@ function collectConfiguredCellars(
     if (!isSafeHomebrewPrefix(normCellar) || !normCellar.endsWith('/Cellar')) {
       return;
     }
-    const key = normCellar.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
+    if (seen.has(normCellar)) return;
+    seen.add(normCellar);
     out.push(normCellar);
   };
 
@@ -222,9 +221,8 @@ function extractHomebrewCellarLocation(
   }
 
   // 用户自装 Linuxbrew (~/.linuxbrew/Cellar/<formula>/<version>/...)
-  const lower = normalized.toLowerCase();
-  const linuxbrewMarker = '/.linuxbrew/cellar/';
-  const lbIdx = lower.indexOf(linuxbrewMarker);
+  const linuxbrewMarker = '/.linuxbrew/Cellar/';
+  const lbIdx = normalized.indexOf(linuxbrewMarker);
   if (lbIdx > 0) {
     const prefix = normalized.slice(0, lbIdx + '/.linuxbrew'.length);
     const hit = matchUnderCellar(normalized, `${prefix}/Cellar`, true);
@@ -265,7 +263,7 @@ export function resolveHomebrewOrigin(input: {
     push(raw, false);
   }
 
-  const lowerRoot = normalizePosix(input.normalizedRoot).toLowerCase();
+  const normRoot = normalizePosix(input.normalizedRoot);
   for (const { path: cand, fromRoot } of candidates) {
     const match = extractHomebrewCellarLocation(
       cand,
@@ -273,30 +271,24 @@ export function resolveHomebrewOrigin(input: {
       input.realpath,
     );
     if (match === null) continue;
-    const lowerKeg = match.kegDir.toLowerCase();
     const formulaOpt = `${match.prefix}/opt/${match.formula}`;
-    const lowerOpt = formulaOpt.toLowerCase();
-    // 无论候选来自 packageRoot 还是低可信 CLIS_ENTRY_ARGV1, 真实包根若含 /node_modules/ 必须严格位于 libexec/lib/node_modules/ 下
-    if (lowerRoot.includes('/node_modules/')) {
+    // 无论候选来自 packageRoot 还是低可信 CLIS_ENTRY_ARGV1, 真实包根若含 /node_modules/ 必须严格位于 libexec/lib/node_modules/ 下 (区分大小写防 Linux 跨公式劫持)
+    if (normRoot.includes('/node_modules/')) {
       const allowedRootNm =
-        lowerRoot.startsWith(`${lowerKeg}/libexec/lib/node_modules/`) ||
-        lowerRoot.startsWith(`${lowerOpt}/libexec/lib/node_modules/`);
+        normRoot.startsWith(`${match.kegDir}/libexec/lib/node_modules/`) ||
+        normRoot.startsWith(`${formulaOpt}/libexec/lib/node_modules/`);
       if (!allowedRootNm) continue;
     }
     // 低可信入口线索 (argv[1] / CLIS_ENTRY_ARGV1) 必须与真实包根同属该 keg, 或经真实存在的 opt/<formula> -> kegDir 软链锚定
     if (!fromRoot) {
       const insideSameKeg =
-        lowerRoot === lowerKeg || lowerRoot.startsWith(`${lowerKeg}/`);
-      const insideFormulaOpt = lowerRoot.startsWith(`${lowerOpt}/`);
+        normRoot === match.kegDir || normRoot.startsWith(`${match.kegDir}/`);
+      const insideFormulaOpt = normRoot.startsWith(`${formulaOpt}/`);
       if (!insideSameKeg && !insideFormulaOpt) continue;
       if (insideFormulaOpt && !insideSameKeg) {
-        const realOpt = normalizePosix(
-          input.realpath(formulaOpt),
-        ).toLowerCase();
-        const realKeg = normalizePosix(
-          input.realpath(match.kegDir),
-        ).toLowerCase();
-        if (realOpt === lowerOpt || realOpt !== realKeg) continue;
+        const realOpt = normalizePosix(input.realpath(formulaOpt));
+        const realKeg = normalizePosix(input.realpath(match.kegDir));
+        if (realOpt === formulaOpt || realOpt !== realKeg) continue;
       }
     }
 

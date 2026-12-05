@@ -17,9 +17,9 @@ export interface PmInvocation {
   windowsVerbatimArguments?: boolean;
 }
 
-/** 校验 Windows 绝对路径 (仅允许盘符绝对路径或 UNC 路径, 拒绝 Git Bash /usr/bin 盘根相对路径) */
+/** 校验 Windows 绝对路径 (仅允许盘符绝对路径或 UNC 路径, 拒绝 Git Bash /usr/bin 盘根相对路径及 \\?\ / \\.\ 设备前缀) */
 export function isWin32AbsolutePath(dir: string): boolean {
-  return /^(?:[A-Za-z]:[/\\]|\\\\[^\\]+\\[^\\]+)/.test(dir);
+  return /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\]+\\[^\\]+)/.test(dir);
 }
 
 /** cmd.exe 敏感元字符与参数分隔符集合 */
