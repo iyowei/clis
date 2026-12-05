@@ -221,13 +221,23 @@ async function main(): Promise<number> {
     ...UNINSTALL_VALUE_FLAGS,
   ]);
   let wantJsonRaw = false;
+  let expectValue = false;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--') break;
-    if (argv[i] === '--json') {
+    const tok = argv[i]!;
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') {
+        wantJsonRaw = true;
+        break;
+      }
+      if (tok === '--' || !tok.startsWith('-')) continue;
+    }
+    if (tok === '--') break;
+    if (tok === '--json') {
       wantJsonRaw = true;
       break;
     }
-    if (valueFlags.has(argv[i]!) && argv[i + 1] === '--') i += 1;
+    if (valueFlags.has(tok)) expectValue = true;
   }
   const colors = detectColorChannels();
   const emitErr = (msg: string, code: string, json: boolean): void => {

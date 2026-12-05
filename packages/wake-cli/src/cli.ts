@@ -28,6 +28,7 @@ import {
   wakeTarget,
 } from '@iyowei/wake';
 
+import { detectPreDashJson } from './args-helpers.ts';
 import { VALUE_FLAGS, parseArgs } from './args.ts';
 import { runWithWakeInterrupt } from './cli-interrupt.ts';
 import { helpText } from './help.ts';
@@ -256,6 +257,7 @@ export async function runWakeCli(
   rawArgv: readonly string[],
   hooks: WakeCliRuntimeHooks = {},
 ): Promise<number> {
+  const hasCustomIo = hooks.out !== undefined || hooks.err !== undefined;
   const out =
     hooks.out ?? ((line: string) => process.stdout.write(`${line}\n`));
   const err =
@@ -268,15 +270,7 @@ export async function runWakeCli(
     (() => process.stdin.isTTY === true && process.stdout.isTTY === true);
   const version = hooks.version ?? readPackageVersion();
 
-  let wantJsonRaw = false;
-  for (let i = 0; i < rawArgv.length; i += 1) {
-    if (rawArgv[i] === '--') break;
-    if (rawArgv[i] === '--json') {
-      wantJsonRaw = true;
-      break;
-    }
-    if (VALUE_FLAGS.has(rawArgv[i]!) && rawArgv[i + 1] === '--') i += 1;
-  }
+  const wantJsonRaw = detectPreDashJson(rawArgv, VALUE_FLAGS);
 
   const preLocale = resolveCliLocale({ toolName: 'wake' });
   const stripped = stripLangArgs(rawArgv, {
@@ -324,17 +318,20 @@ export async function runWakeCli(
     return 0;
   }
 
+  const wakeDocsUrl =
+    'https://github.com/iyowei/clis/tree/main/packages/wake-cli';
+
   if (opts.command === 'lang') {
     return runLangCommand({
       toolName: 'wake',
       binName: 'wake',
+      docsUrl: wakeDocsUrl,
       argv: opts.langArgs ?? [],
       flag: stripped.lang,
       supportsJson: true,
       json: opts.json,
       color: colors,
-      out,
-      err,
+      ...(hasCustomIo ? { out, err } : {}),
     });
   }
 
@@ -343,12 +340,12 @@ export async function runWakeCli(
       return await runSelfUpdate({
         binName: 'wake',
         toolName: 'wake',
-        docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/wake-cli',
+        docsUrl: wakeDocsUrl,
         entryMetaUrl: import.meta.url,
         argv: opts.updateArgs ?? [],
         json: opts.json,
         locale,
-        io: { out, err },
+        ...(hasCustomIo ? { io: { out, err } } : {}),
         color: colors,
       });
     }
@@ -357,12 +354,12 @@ export async function runWakeCli(
       return await runSelfUninstall({
         binName: 'wake',
         toolName: 'wake',
-        docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/wake-cli',
+        docsUrl: wakeDocsUrl,
         entryMetaUrl: import.meta.url,
         argv: opts.uninstallArgs ?? [],
         json: opts.json,
         locale,
-        io: { out, err },
+        ...(hasCustomIo ? { io: { out, err } } : {}),
         color: colors,
         hooks: {
           externalConfigNote: ({ configDir, locale: loc }) => {

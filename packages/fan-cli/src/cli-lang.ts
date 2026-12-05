@@ -63,9 +63,13 @@ export function handleLangSubcommand(
     fallbackLocale: locale,
   });
   if (langStripped.error !== undefined) {
+    const errLocale: Locale =
+      langStripped.lang === 'en' || langStripped.lang === 'zh'
+        ? langStripped.lang
+        : locale;
     emitJsonError(
       'INVALID_ARGUMENT',
-      wrapLangUsageError(langStripped.error, locale),
+      wrapLangUsageError(langStripped.error, errLocale),
     );
     return 1;
   }
@@ -122,8 +126,8 @@ export function handleLangSubcommand(
       wrapLangUsageError(
         t(
           current.locale,
-          `多余的参数: ${positionals[0]!} (用 fan lang --help 查看用法)`,
-          `Unexpected argument: ${positionals[0]!} (run 'fan lang --help' for usage)`,
+          `多余的参数: ${positionals[0]!}`,
+          `Unexpected argument: ${positionals[0]!}`,
         ),
         current.locale,
       ),

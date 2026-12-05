@@ -11,6 +11,7 @@ import {
   isFlagToken,
   parseFanIndexValue,
   parseWatchInterval,
+  peelPassthroughRest,
   unexpectedTokenMessage,
   validateCommandConstraints,
 } from './args-hints.ts';
@@ -86,7 +87,8 @@ function parseEarlyPassthrough(
       i += 1;
       continue;
     }
-    const langTok = consumeLangOption(argv, i, locale);
+    const langErrLoc: Locale = lang === 'en' || lang === 'zh' ? lang : locale;
+    const langTok = consumeLangOption(argv, i, langErrLoc);
     if (langTok.matched) {
       if (!langTok.ok) return { ok: false, message: langTok.message };
       if ('missing' in langTok) return null;
@@ -100,57 +102,18 @@ function parseEarlyPassthrough(
   const head = argv[i];
   if (!isPassthroughSubcommand(head)) return null;
 
-  const passthroughValueFlags = SUBCOMMAND_SPECS[head].passthroughValueFlags;
-  const rest = argv.slice(i + 1);
-  const forwarded: string[] = [];
-  let afterDashDash = afterRootDash;
-  let subVersionTok: string | null = null;
-  let j = 0;
-  while (j < rest.length) {
-    const tok = rest[j]!;
-    const prevExpectsValue =
-      !afterDashDash &&
-      j > 0 &&
-      (passthroughValueFlags?.has(rest[j - 1]!) ?? false);
-    if (prevExpectsValue) {
-      if (tok === '--json') json = true;
-      forwarded.push(tok);
-      j += 1;
-      continue;
-    }
-    if (!afterDashDash && tok === '--') {
-      afterDashDash = true;
-      forwarded.push(tok);
-      j += 1;
-      continue;
-    }
-    if (!afterDashDash && (tok === '-V' || tok === '--version')) {
-      subVersionTok = tok;
-      j += 1;
-      continue;
-    }
-    if (!afterDashDash && (tok === '--lang' || tok.startsWith('--lang='))) {
-      const langTok = consumeLangOption(rest, j, locale);
-      if (langTok.matched) {
-        if (!langTok.ok) return { ok: false, message: langTok.message };
-        if ('missing' in langTok) {
-          forwarded.push(tok);
-          j += 1;
-          continue;
-        }
-        lang = langTok.value;
-        j = langTok.nextIndex;
-        continue;
-      }
-    }
-    if (!afterDashDash && tok === '--json') {
-      json = true;
-      j += 1;
-      continue;
-    }
-    forwarded.push(tok);
-    j += 1;
-  }
+  const peeled = peelPassthroughRest({
+    rest: argv.slice(i + 1),
+    passthroughValueFlags: SUBCOMMAND_SPECS[head].passthroughValueFlags,
+    afterRootDash,
+    initialJson: json,
+    initialLang: lang,
+    locale,
+  });
+  if (!peeled.ok) return peeled;
+  const { forwarded, subVersionTok } = peeled;
+  json = peeled.json;
+  lang = peeled.lang;
   const effLocale: Locale = lang === 'en' || lang === 'zh' ? lang : locale;
   if (version && forwarded.length > 0) {
     return {
@@ -304,14 +267,15 @@ export function parseArgs(
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--lang' || arg.startsWith('--lang=')) {
-      const langTok = consumeLangOption(argv, i, locale);
+      const langErrLoc: Locale = lang === 'en' || lang === 'zh' ? lang : locale;
+      const langTok = consumeLangOption(argv, i, langErrLoc);
       if (langTok.matched) {
         if (!langTok.ok) return { ok: false, message: langTok.message };
         if ('missing' in langTok) {
           return {
             ok: false,
             message: t(
-              locale,
+              langErrLoc,
               '参数 --lang 缺少取值 (可选值: system | en | zh)',
               'Option --lang requires a value (expected: system | en | zh)',
             ),

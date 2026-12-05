@@ -321,6 +321,14 @@ export function stripLangArgs(
   let lang: LangPreference | undefined;
   let afterDash = false;
 
+  const errLocale = (): Locale =>
+    lang === 'en' || lang === 'zh' ? lang : fallbackLocale;
+  const failLang = (raw: string | null): StripLangResult => ({
+    argv: [...argv],
+    ...(lang !== undefined ? { lang } : {}),
+    error: formatInvalidLangError(raw, errLocale()),
+  });
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (afterDash) {
@@ -335,17 +343,11 @@ export function stripLangArgs(
     if (arg === '--lang') {
       const next = argv[i + 1];
       if (next === undefined || next === '' || next.startsWith('-')) {
-        return {
-          argv: [...argv],
-          error: formatInvalidLangError(null, fallbackLocale),
-        };
+        return failLang(null);
       }
       const parsed = parseLangPreference(next);
       if (parsed === null) {
-        return {
-          argv: [...argv],
-          error: formatInvalidLangError(next, fallbackLocale),
-        };
+        return failLang(next);
       }
       lang = parsed;
       i += 1;
@@ -354,43 +356,50 @@ export function stripLangArgs(
     if (arg.startsWith('--lang=')) {
       const raw = arg.slice('--lang='.length);
       if (raw.trim() === '') {
-        return {
-          argv: [...argv],
-          error: formatInvalidLangError(null, fallbackLocale),
-        };
+        return failLang(null);
       }
       const parsed = parseLangPreference(raw);
       if (parsed === null) {
-        return {
-          argv: [...argv],
-          error: formatInvalidLangError(raw, fallbackLocale),
-        };
+        return failLang(raw);
       }
       lang = parsed;
       continue;
     }
     rest.push(arg);
-    if (valueFlags?.has(arg) && i + 1 < argv.length) {
-      const val = argv[i + 1]!;
-      if (val === '--lang' && i + 2 < argv.length) {
-        const nextLang = parseLangPreference(argv[i + 2]!);
-        if (nextLang !== null) {
-          lang = nextLang;
-          // 保留 '--lang' 占位防后续参数前移冒充当前值旗标取值, 同时让缺值报错使用目标语言
-          rest.push(val);
-          i += 2;
-          continue;
-        }
-      } else if (val.startsWith('--lang=')) {
-        const nextLang = parseLangPreference(val.slice('--lang='.length));
-        if (nextLang !== null) {
-          lang = nextLang;
-          rest.push(val);
-          i += 1;
-          continue;
-        }
+    if (!valueFlags?.has(arg) || i + 1 >= argv.length) continue;
+    const val = argv[i + 1]!;
+    if (val === '--lang') {
+      const nextAfterLang = i + 2 < argv.length ? argv[i + 2]! : undefined;
+      const nextLang =
+        nextAfterLang !== undefined ? parseLangPreference(nextAfterLang) : null;
+      if (nextLang !== null) {
+        lang = nextLang;
+        // 保留 '--lang' 占位防后续参数前移冒充当前值旗标取值, 同时让缺值报错使用目标语言
+        rest.push(val);
+        i += 2;
+        continue;
       }
-      // 值槽位上的 `--` 仍原样保留给后续解析器报缺值, 但不当作独立选项终止符截断后置 `--lang`
+      if (nextAfterLang === '--') {
+        // 相邻 `--pm --lang -- --json --lang en`: 保留占位与值槽 `--`, 不截断后置 `--lang`
+        rest.push(val, nextAfterLang);
+        i += 2;
+        continue;
+      }
+      rest.push(val);
+      i += 1;
+      continue;
+    }
+    if (val.startsWith('--lang=')) {
+      const nextLang = parseLangPreference(val.slice('--lang='.length));
+      if (nextLang !== null) lang = nextLang;
+      rest.push(val);
+      i += 1;
+      continue;
+    }
+    // 仅当紧随 token 为 `--` 或非旗标值时才当作该值旗标的值槽消费;
+    // 若紧随另一旗标 (如 `--pm --pm -- --json --lang en` 或 `--pm --check -- --json --lang en`),
+    // 留给下轮循环按旗标本身处理以严格对齐全仓有状态消费语义。
+    if (val === '--' || !val.startsWith('-')) {
       rest.push(val);
       i += 1;
     }

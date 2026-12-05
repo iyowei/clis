@@ -145,6 +145,8 @@ const extractLeadingLang = (
   let i = 0;
   let lang: LangPreference | undefined;
   let json = false;
+  const errLocale = (): Locale =>
+    lang === 'en' || lang === 'zh' ? lang : locale;
   while (i < argv.length) {
     const arg = argv[i]!;
     if (arg === '--json') {
@@ -154,10 +156,11 @@ const extractLeadingLang = (
     }
     if (arg === '--lang') {
       const next = argv[i + 1];
+      const loc = errLocale();
       if (next === undefined || next.trim() === '' || next.startsWith('-')) {
         throw new CliArgError(
           t(
-            locale,
+            loc,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
@@ -167,7 +170,7 @@ const extractLeadingLang = (
       if (parsed === null) {
         throw new CliArgError(
           t(
-            locale,
+            loc,
             `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
             `Invalid --lang value "${next}" (expected: system | en | zh)`,
           ),
@@ -178,12 +181,13 @@ const extractLeadingLang = (
       continue;
     }
     if (arg.startsWith('--lang=')) {
-      const raw = takeInlineValue(arg, '--lang=', locale);
+      const loc = errLocale();
+      const raw = takeInlineValue(arg, '--lang=', loc);
       const parsed = parseLangPreference(raw);
       if (parsed === null) {
         throw new CliArgError(
           t(
-            locale,
+            loc,
             `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
             `Invalid --lang value "${raw}" (expected: system | en | zh)`,
           ),
@@ -205,6 +209,7 @@ const peelJsonFromSubArgs = (
 ): { json: boolean; clean: string[] } => {
   let json = leadingJson;
   let afterDash = false;
+  let expectValue = false;
   const clean: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i]!;
@@ -212,17 +217,28 @@ const peelJsonFromSubArgs = (
       clean.push(tok);
       continue;
     }
-    const prevExpectsValue = i > 0 && valueFlags.has(args[i - 1]!);
-    if (tok === '--' && !prevExpectsValue) {
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') {
+        json = true;
+        clean.push(tok);
+        continue;
+      }
+      if (tok === '--' || !tok.startsWith('-')) {
+        clean.push(tok);
+        continue;
+      }
+    }
+    if (tok === '--') {
       afterDash = true;
       clean.push(tok);
       continue;
     }
     if (tok === '--json') {
       json = true;
-      if (prevExpectsValue) clean.push(tok);
       continue;
     }
+    if (valueFlags.has(tok)) expectValue = true;
     clean.push(tok);
   }
   return { json, clean };
@@ -365,10 +381,12 @@ export const parseCliArgs = (
       if (flags.rotate !== 'all') flags.rotate = 'apps';
     } else if (arg === '--lang') {
       const next = argv[i + 1];
+      const langLoc: Locale =
+        flags.lang === 'en' || flags.lang === 'zh' ? flags.lang : locale;
       if (next === undefined || next.trim() === '' || next.startsWith('-')) {
         throw new CliArgError(
           t(
-            locale,
+            langLoc,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
@@ -378,7 +396,7 @@ export const parseCliArgs = (
       if (parsed === null) {
         throw new CliArgError(
           t(
-            locale,
+            langLoc,
             `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
             `Invalid --lang value "${next}" (expected: system | en | zh)`,
           ),
@@ -387,12 +405,14 @@ export const parseCliArgs = (
       flags.lang = parsed;
       i += 1;
     } else if (arg.startsWith('--lang=')) {
-      const raw = takeInlineValue(arg, '--lang=', locale);
+      const langLoc: Locale =
+        flags.lang === 'en' || flags.lang === 'zh' ? flags.lang : locale;
+      const raw = takeInlineValue(arg, '--lang=', langLoc);
       const parsed = parseLangPreference(raw);
       if (parsed === null) {
         throw new CliArgError(
           t(
-            locale,
+            langLoc,
             `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
             `Invalid --lang value "${raw}" (expected: system | en | zh)`,
           ),

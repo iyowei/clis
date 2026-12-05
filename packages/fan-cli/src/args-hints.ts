@@ -236,3 +236,108 @@ export function parseFanIndexValue(
   }
   return { ok: true, value: val };
 }
+
+export type PeelPassthroughOutcome =
+  | {
+      ok: true;
+      forwarded: string[];
+      json: boolean;
+      lang?: LangPreference;
+      subVersionTok: string | null;
+    }
+  | { ok: false; message: string };
+
+/** 有状态剥离透传子命令 (`lang`/`update`/`uninstall`) 的 `--json`/`--lang`/`-V` 旗标 */
+export function peelPassthroughRest(input: {
+  rest: readonly string[];
+  passthroughValueFlags: ReadonlySet<string> | undefined;
+  afterRootDash: boolean;
+  initialJson: boolean;
+  initialLang: LangPreference | undefined;
+  locale: Locale;
+}): PeelPassthroughOutcome {
+  const { rest, passthroughValueFlags, afterRootDash, locale } = input;
+  const forwarded: string[] = [];
+  let json = input.initialJson;
+  let lang = input.initialLang;
+  let afterDashDash = afterRootDash;
+  let expectValue = false;
+  let subVersionTok: string | null = null;
+  let j = 0;
+
+  while (j < rest.length) {
+    const tok = rest[j]!;
+    if (afterDashDash) {
+      forwarded.push(tok);
+      j += 1;
+      continue;
+    }
+    const langErrLoc: Locale = lang === 'en' || lang === 'zh' ? lang : locale;
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') {
+        json = true;
+        forwarded.push(tok);
+        j += 1;
+        continue;
+      }
+      if (tok === '--lang' || tok.startsWith('--lang=')) {
+        const langTok = consumeLangOption(rest, j, langErrLoc);
+        if (langTok.matched && langTok.ok && !('missing' in langTok)) {
+          lang = langTok.value;
+          // 保留 '--lang' 占位防后续参数前移冒充前序值旗标取值
+          forwarded.push(tok);
+          j = langTok.nextIndex;
+          continue;
+        }
+      }
+      if (tok === '--' || !tok.startsWith('-')) {
+        forwarded.push(tok);
+        j += 1;
+        continue;
+      }
+    }
+    if (tok === '--') {
+      afterDashDash = true;
+      forwarded.push(tok);
+      j += 1;
+      continue;
+    }
+    if (tok === '-V' || tok === '--version') {
+      subVersionTok = tok;
+      j += 1;
+      continue;
+    }
+    if (tok === '--lang' || tok.startsWith('--lang=')) {
+      const langTok = consumeLangOption(rest, j, langErrLoc);
+      if (langTok.matched) {
+        if (!langTok.ok) return { ok: false, message: langTok.message };
+        if ('missing' in langTok) {
+          forwarded.push(tok);
+          expectValue = true;
+          j += 1;
+          continue;
+        }
+        lang = langTok.value;
+        j = langTok.nextIndex;
+        continue;
+      }
+    }
+    if (tok === '--json') {
+      json = true;
+      j += 1;
+      continue;
+    }
+    if (passthroughValueFlags?.has(tok) === true) expectValue = true;
+    forwarded.push(tok);
+    j += 1;
+  }
+
+  return {
+    ok: true,
+    forwarded,
+    json,
+    ...(lang !== undefined ? { lang } : {}),
+    subVersionTok,
+  };
+}

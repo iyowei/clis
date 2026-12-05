@@ -57,6 +57,8 @@ function stripLeadingFlags(
   let i = 0;
   let lang: LangPreference | undefined;
   let json = false;
+  const errLocale = (): Locale =>
+    lang === 'en' || lang === 'zh' ? lang : fallbackLocale;
   while (i < argv.length) {
     const arg = argv[i]!;
     if (arg === '--json') {
@@ -66,12 +68,14 @@ function stripLeadingFlags(
     }
     if (arg === '--lang') {
       const next = argv[i + 1];
+      const loc = errLocale();
       if (next === undefined || next.trim() === '' || next.startsWith('-')) {
         return {
           rest: argv.slice(i),
+          ...(lang !== undefined ? { lang } : {}),
           json,
           error: t(
-            fallbackLocale,
+            loc,
             '参数 --lang 缺少取值 (可选值: system | en | zh)',
             'Option --lang requires a value (expected: system | en | zh)',
           ),
@@ -81,9 +85,10 @@ function stripLeadingFlags(
       if (parsed === null) {
         return {
           rest: argv.slice(i),
+          ...(lang !== undefined ? { lang } : {}),
           json,
           error: t(
-            fallbackLocale,
+            loc,
             `参数 --lang 不支持 "${next}" (可选值: system | en | zh)`,
             `Invalid --lang value "${next}" (expected: system | en | zh)`,
           ),
@@ -99,9 +104,10 @@ function stripLeadingFlags(
       if (parsed === null) {
         return {
           rest: argv.slice(i),
+          ...(lang !== undefined ? { lang } : {}),
           json,
           error: t(
-            fallbackLocale,
+            errLocale(),
             `参数 --lang 不支持 "${raw}" (可选值: system | en | zh)`,
             `Invalid --lang value "${raw}" (expected: system | en | zh)`,
           ),
@@ -123,6 +129,7 @@ function peelSubJson(
 ): { json: boolean; clean: string[] } {
   let json = leadingJson;
   let afterDash = false;
+  let expectValue = false;
   const clean: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i]!;
@@ -130,21 +137,35 @@ function peelSubJson(
       clean.push(tok);
       continue;
     }
-    const prevExpectsValue = i > 0 && valueFlags.has(args[i - 1]!);
-    if (tok === '--' && !prevExpectsValue) {
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') {
+        json = true;
+        clean.push(tok);
+        continue;
+      }
+      if (tok === '--' || !tok.startsWith('-')) {
+        clean.push(tok);
+        continue;
+      }
+    }
+    if (tok === '--') {
       afterDash = true;
       clean.push(tok);
       continue;
     }
     if (tok === '--json') {
       json = true;
-      if (prevExpectsValue) clean.push(tok);
       continue;
     }
+    if (valueFlags.has(tok)) expectValue = true;
     clean.push(tok);
   }
   return { json, clean };
 }
+
+const CREATE_CLIS_DOCS_URL =
+  'https://github.com/iyowei/clis/tree/main/packages/create-clis';
 
 /** 若命中 `lang`、`update` 或 `uninstall` 子命令则执行并返回退出码; 未命中返回 `null` */
 export async function tryHandleSubcommand(ctx: {
@@ -178,6 +199,7 @@ export async function tryHandleSubcommand(ctx: {
     return runLangCommand({
       toolName: 'create-clis',
       binName: 'create-clis',
+      docsUrl: CREATE_CLIS_DOCS_URL,
       argv: stripped.argv,
       flag: stripped.lang ?? leading.lang,
       supportsJson: true,
@@ -200,8 +222,7 @@ export async function tryHandleSubcommand(ctx: {
       return await runSelfUpdate({
         binName: 'create-clis',
         toolName: 'create-clis',
-        docsUrl:
-          'https://github.com/iyowei/clis/tree/main/packages/create-clis',
+        docsUrl: CREATE_CLIS_DOCS_URL,
         entryMetaUrl,
         argv: peeled.clean,
         json: peeled.json,
@@ -237,8 +258,7 @@ export async function tryHandleSubcommand(ctx: {
       return await runSelfUninstall({
         binName: 'create-clis',
         toolName: 'create-clis',
-        docsUrl:
-          'https://github.com/iyowei/clis/tree/main/packages/create-clis',
+        docsUrl: CREATE_CLIS_DOCS_URL,
         entryMetaUrl,
         argv: peeled.clean,
         json: peeled.json,

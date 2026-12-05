@@ -203,7 +203,7 @@ export function runLangCommand(options: LangCommandOptions): number {
       }
       return;
     }
-    err(message);
+    err(sanitizeInline(message));
   };
 
   const badOpt = preDash.find(

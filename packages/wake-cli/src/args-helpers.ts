@@ -6,6 +6,26 @@ import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 
 import type { CliOptions, ParseResult } from './args.ts';
 
+/** 有状态预扫描选项终止符 `--` 之前是否声明 `--json` (与 `stripLangArgs` 值槽语义严格对齐) */
+export function detectPreDashJson(
+  argv: readonly string[],
+  valueFlags: ReadonlySet<string>,
+): boolean {
+  let expectValue = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]!;
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') return true;
+      if (tok === '--' || !tok.startsWith('-')) continue;
+    }
+    if (tok === '--') break;
+    if (tok === '--json') return true;
+    if (valueFlags.has(tok)) expectValue = true;
+  }
+  return false;
+}
+
 function peelSubJsonArgs(
   rest: readonly string[],
   leadingJson: boolean,
@@ -13,6 +33,7 @@ function peelSubJsonArgs(
 ): { json: boolean; clean: string[] } {
   let json = leadingJson;
   let afterDash = false;
+  let expectValue = false;
   const clean: string[] = [];
   for (let i = 0; i < rest.length; i += 1) {
     const tok = rest[i]!;
@@ -20,17 +41,28 @@ function peelSubJsonArgs(
       clean.push(tok);
       continue;
     }
-    const prevExpectsValue = i > 0 && valueFlags.has(rest[i - 1]!);
-    if (tok === '--' && !prevExpectsValue) {
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') {
+        json = true;
+        clean.push(tok);
+        continue;
+      }
+      if (tok === '--' || !tok.startsWith('-')) {
+        clean.push(tok);
+        continue;
+      }
+    }
+    if (tok === '--') {
       afterDash = true;
       clean.push(tok);
       continue;
     }
     if (tok === '--json') {
       json = true;
-      if (prevExpectsValue) clean.push(tok);
       continue;
     }
+    if (valueFlags.has(tok)) expectValue = true;
     clean.push(tok);
   }
   return { json, clean };

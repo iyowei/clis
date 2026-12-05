@@ -56,6 +56,9 @@ const capturePlainUsage = (locale: 'zh' | 'en'): string => {
   return lines.join('\n');
 };
 
+const CODD_DOCS_URL =
+  'https://github.com/iyowei/clis/tree/main/packages/codd-cli';
+
 const emitCoddError = (
   message: string,
   wantJson: boolean,
@@ -72,6 +75,25 @@ const emitCoddError = (
   stderr.write('\n');
 };
 
+function detectRawJson(
+  argv: readonly string[],
+  valueFlags: ReadonlySet<string>,
+): boolean {
+  let expectValue = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]!;
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') return true;
+      if (tok === '--' || !tok.startsWith('-')) continue;
+    }
+    if (tok === '--') break;
+    if (tok === '--json') return true;
+    if (valueFlags.has(tok)) expectValue = true;
+  }
+  return false;
+}
+
 const main = async (): Promise<number> => {
   const rawArgv = process.argv.slice(2);
   const valueFlags = new Set([
@@ -82,15 +104,7 @@ const main = async (): Promise<number> => {
     ...UPDATE_VALUE_FLAGS,
     ...UNINSTALL_VALUE_FLAGS,
   ]);
-  let wantJson = false;
-  for (let i = 0; i < rawArgv.length; i += 1) {
-    if (rawArgv[i] === '--') break;
-    if (rawArgv[i] === '--json') {
-      wantJson = true;
-      break;
-    }
-    if (valueFlags.has(rawArgv[i]!) && rawArgv[i + 1] === '--') i += 1;
-  }
+  let wantJson = detectRawJson(rawArgv, valueFlags);
 
   const baseLocale = resolveCliLocale({ toolName: 'codd' }).locale;
   const peeked = stripLangArgs(rawArgv, {
@@ -123,6 +137,7 @@ const main = async (): Promise<number> => {
       return runLangCommand({
         toolName: 'codd',
         binName: 'codd',
+        docsUrl: CODD_DOCS_URL,
         argv: stripped.argv,
         flag: stripped.lang ?? opts.lang,
         supportsJson: true,
@@ -154,7 +169,7 @@ const main = async (): Promise<number> => {
       return await runSelfUpdate({
         binName: 'codd',
         toolName: 'codd',
-        docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/codd-cli',
+        docsUrl: CODD_DOCS_URL,
         entryMetaUrl: import.meta.url,
         argv: opts.updateArgs ?? [],
         json: opts.json,
@@ -165,7 +180,7 @@ const main = async (): Promise<number> => {
       return await runSelfUninstall({
         binName: 'codd',
         toolName: 'codd',
-        docsUrl: 'https://github.com/iyowei/clis/tree/main/packages/codd-cli',
+        docsUrl: CODD_DOCS_URL,
         entryMetaUrl: import.meta.url,
         argv: opts.uninstallArgs ?? [],
         json: opts.json,

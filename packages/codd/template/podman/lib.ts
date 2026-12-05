@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { createReadStream, existsSync, readFileSync, rmSync } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -301,9 +301,25 @@ export const toolConfigYaml = (
   readPreference?: 'primaryPreferred' | 'secondaryPreferred',
 ): string => `uri: ${buildMongoUri(user, password, readPreference)}\n`;
 
+const activeChildren = new Set<ChildProcess>();
+
+/** 向当前存活子进程发送 SIGTERM (信号中断清理期间调用, 防止孤儿子进程遗留) */
+export const terminateActiveChildren = (): void => {
+  for (const child of activeChildren) {
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM');
+      }
+    } catch {
+      // 进程已退出时忽略
+    }
+  }
+  activeChildren.clear();
+};
+
 /**
- * 在每次调用独享的 0700 临时目录下写入 0600 凭据配置文件并在结束时彻底删除,
- * 避免手动与定时备份/恢复并发运行共用固定 /tmp/*.yml 时互相覆盖或误删凭据。
+ * 在每次调用独享的 0700 临时目录下写入 0600 凭据配置文件并在结束或收到中断信号时彻底删除,
+ * 避免手动与定时备份/恢复并发运行共用固定 /tmp/*.yml 时互相覆盖或异常中断后遗留明文凭据。
  */
 export const withTempToolConfig = async <T>(
   prefix: string,
@@ -311,13 +327,28 @@ export const withTempToolConfig = async <T>(
   fn: (confFile: string) => Promise<T>,
 ): Promise<T> => {
   const dir = await mkdtemp(join(tmpdir(), `${prefix}-${process.pid}-`));
-  await chmod(dir, 0o700);
-  const confFile = join(dir, 'tool.yml');
+  const cleanupOnSignal = (code: number): void => {
+    terminateActiveChildren();
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // 临时目录已移除时忽略
+    }
+    process.exit(code);
+  };
+  const onSigInt = (): void => cleanupOnSignal(130);
+  const onSigTerm = (): void => cleanupOnSignal(143);
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
   try {
+    await chmod(dir, 0o700);
+    const confFile = join(dir, 'tool.yml');
     await writeFile(confFile, yamlContent, { mode: 0o600 });
     return await fn(confFile);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 };
 
@@ -325,16 +356,26 @@ export const withTempToolConfig = async <T>(
 export const run = (cmd: string, args: string[]): Promise<void> =>
   new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { stdio: 'inherit' });
-    child.on('error', reject);
-    child.on('close', (code) =>
-      code === 0
-        ? resolve()
-        : reject(
-            new FatalError(
-              t(`${cmd} 退出码 ${code}`, `${cmd} exited with code ${code}`),
-            ),
-          ),
-    );
+    activeChildren.add(child);
+    const detach = (): void => {
+      activeChildren.delete(child);
+    };
+    child.on('error', (err) => {
+      detach();
+      reject(err);
+    });
+    child.on('close', (code) => {
+      detach();
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      reject(
+        new FatalError(
+          t(`${cmd} 退出码 ${code}`, `${cmd} exited with code ${code}`),
+        ),
+      );
+    });
   });
 
 /** 统一的入口包装: 出错时打印原因并以非零退出码结束 */

@@ -1,6 +1,8 @@
 /**
  * `<cli> lang --help` 双语帮助页渲染 (从 `lang-command.ts` 拆出以遵守单文件行数上限)。
  */
+import { stripAnsi } from '@iyowei/cli-tty';
+
 import {
   HELP_BAR_BLOCK,
   HELP_RULE,
@@ -18,7 +20,10 @@ import type { Locale } from './types.ts';
 const CONTROL_CHAR_RE = /\p{Cc}/gu;
 
 export function sanitizeInline(raw: string): string {
-  return raw.replace(CONTROL_CHAR_RE, ' ').replace(/\s+/g, ' ').trim();
+  return stripAnsi(raw)
+    .replace(CONTROL_CHAR_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function shortenHomePath(filePath: string, home: string): string {

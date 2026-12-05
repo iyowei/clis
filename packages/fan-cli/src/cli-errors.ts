@@ -2,6 +2,7 @@
  * `@iyowei/fan-cli` CLI 错误标准化输出与基于结构化 `FanError.code`/`details.reason` 的动作引导格式化。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
+import { stripAnsi } from '@iyowei/cli-tty';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import {
   type DaemonSyncReason,
@@ -59,11 +60,22 @@ export function formatDaemonElevateNotice(
   }
 }
 
+const CONTROL_CHAR_RE = /\p{Cc}/gu;
+
+/** 净化单行错误文本中的 ANSI 转义与控制字符, 防恶意参数向终端注入转义序列 */
+export function sanitizeErrorLine(raw: string): string {
+  return stripAnsi(raw)
+    .replace(/\r?\n/g, ' ')
+    .replace(CONTROL_CHAR_RE, '')
+    .trim();
+}
+
 export function formatCliErrorLine(
   message: string,
   stderrColor: boolean,
 ): string {
-  return stderrColor ? `  ${paint('✗', '1;31', true)} ${message}` : message;
+  const safe = sanitizeErrorLine(message);
+  return stderrColor ? `  ${paint('✗', '1;31', true)} ${safe}` : safe;
 }
 
 export function formatCliErrorBlock(
@@ -75,7 +87,8 @@ export function formatCliErrorBlock(
   if (hint === undefined || hint === '') {
     return stderrColor ? `\n${head}\n` : head;
   }
-  const sub = stderrColor ? hintNoteLine(hint, true) : `  -> ${hint}`;
+  const safeHint = sanitizeErrorLine(hint);
+  const sub = stderrColor ? hintNoteLine(safeHint, true) : `  -> ${safeHint}`;
   return stderrColor ? `\n${head}\n${sub}\n` : `${head}\n${sub}`;
 }
 
@@ -106,10 +119,16 @@ export function emitCliError(
   message: string,
   hint?: string,
 ): void {
+  const cleanMessage = sanitizeErrorLine(message);
+  const cleanHint = hint !== undefined ? sanitizeErrorLine(hint) : undefined;
   if (wantJson) {
     const payload = JSON.stringify({
       ok: false,
-      error: { code, message, ...(hint !== undefined ? { hint } : {}) },
+      error: {
+        code,
+        message: cleanMessage,
+        ...(cleanHint !== undefined ? { hint: cleanHint } : {}),
+      },
     });
     if (errFn !== undefined) {
       errFn(payload);
@@ -119,10 +138,12 @@ export function emitCliError(
     return;
   }
   if (errFn !== undefined) {
-    errFn(message);
+    errFn(cleanMessage);
     return;
   }
-  process.stderr.write(`${formatCliErrorBlock(message, stderrColor, hint)}\n`);
+  process.stderr.write(
+    `${formatCliErrorBlock(cleanMessage, stderrColor, cleanHint)}\n`,
+  );
 }
 
 function isZeroSpeedToken(raw: string | undefined): boolean {
@@ -281,10 +302,17 @@ export const FAN_VALUE_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 export function hasPreDashJson(argv: readonly string[]): boolean {
+  let expectValue = false;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--') return false;
-    if (argv[i] === '--json') return true;
-    if (FAN_VALUE_FLAGS.has(argv[i]!) && argv[i + 1] === '--') i += 1;
+    const tok = argv[i]!;
+    if (expectValue) {
+      expectValue = false;
+      if (tok === '--json') return true;
+      if (tok === '--' || !tok.startsWith('-')) continue;
+    }
+    if (tok === '--') return false;
+    if (tok === '--json') return true;
+    if (FAN_VALUE_FLAGS.has(tok)) expectValue = true;
   }
   return false;
 }

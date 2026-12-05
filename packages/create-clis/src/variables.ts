@@ -311,11 +311,13 @@ export function parseFlags(
     }
 
     if (flag === '--lang') {
+      const langLoc: Locale =
+        options.lang === 'en' || options.lang === 'zh' ? options.lang : locale;
       const value = inline ?? valueTokenAt(argv, index);
       if (value === undefined || value === '') {
         return {
           error: t(
-            locale,
+            langLoc,
             '旗标 --lang 缺少值 (system | en | zh)',
             'Flag --lang requires a value (system | en | zh)',
           ),
@@ -326,7 +328,7 @@ export function parseFlags(
       if (parsedLang === null) {
         return {
           error: t(
-            locale,
+            langLoc,
             `旗标 --lang 只接受 system / en / zh, 收到 ${JSON.stringify(value)}`,
             `Flag --lang expects system, en, or zh; received ${JSON.stringify(value)}`,
           ),

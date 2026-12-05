@@ -6,6 +6,7 @@
  * 用法: bun run drill.ts [备份文件名 | weekly/备份文件名]   不带参数则按全部已配置业务库各自抽最新备份演练
  */
 import { type ChildProcess, spawn } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -24,6 +25,7 @@ import {
   resolveBackupArchivePath,
   run,
   t,
+  terminateActiveChildren,
   verifyGzip,
 } from './lib';
 
@@ -58,6 +60,7 @@ const startSandboxMongod = async (
   sockPath: string,
   sandboxUri: string,
   MongoClientCtor: typeof MongoClient,
+  onSpawn?: (proc: ChildProcess) => void,
 ): Promise<ChildProcess> => {
   await mkdir(dbPath, { recursive: true, mode: 0o700 });
   const stderrChunks: string[] = [];
@@ -76,6 +79,7 @@ const startSandboxMongod = async (
     ],
     { stdio: ['ignore', 'ignore', 'pipe'] },
   );
+  onSpawn?.(proc);
   proc.once('error', (err: Error) => {
     spawnErr = err;
   });
@@ -143,21 +147,32 @@ const stopSandboxMongod = async (
     return;
   }
   await new Promise<void>((resolve) => {
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const done = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
+      proc.off('exit', done);
+      resolve();
+    };
     const timer = setTimeout(() => {
       try {
         proc.kill('SIGKILL');
       } catch {
         // 进程已退出时忽略
       }
-      resolve();
+      // SIGKILL 后短等进程退出再返回, 防止与 rm(sandboxDir) 产生竞态
+      killTimer = setTimeout(done, 1000);
     }, 5000);
-    proc.once('exit', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    if (!proc.kill('SIGTERM')) {
-      clearTimeout(timer);
-      resolve();
+    proc.once('exit', done);
+    try {
+      if (!proc.kill('SIGTERM')) {
+        done();
+      }
+    } catch {
+      done();
     }
   });
 };
@@ -348,6 +363,36 @@ main(async () => {
   const liveClient = new MongoClientCtor(
     buildMongoUri(backupUser, backupPassword, 'secondaryPreferred'),
   );
+  const cleanupSandboxOnSignal = (code: number): void => {
+    terminateActiveChildren();
+    if (
+      sandboxProc &&
+      sandboxProc.pid !== undefined &&
+      sandboxProc.exitCode === null &&
+      sandboxProc.signalCode === null
+    ) {
+      try {
+        sandboxProc.kill('SIGTERM');
+      } catch {
+        // 进程已退出时忽略
+      }
+      try {
+        sandboxProc.kill('SIGKILL');
+      } catch {
+        // 进程已退出时忽略
+      }
+    }
+    try {
+      rmSync(sandboxDir, { recursive: true, force: true });
+    } catch {
+      // 忽略已移除或竞争清理中的临时目录
+    }
+    process.exit(code);
+  };
+  const onSigInt = (): void => cleanupSandboxOnSignal(130);
+  const onSigTerm = (): void => cleanupSandboxOnSignal(143);
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
 
   try {
     await warnIfLowMemory();
@@ -363,6 +408,9 @@ main(async () => {
       sandboxSockPath,
       sandboxUri,
       MongoClientCtor,
+      (proc) => {
+        sandboxProc = proc;
+      },
     );
     await sandboxClient.connect();
     await liveClient.connect();
@@ -377,6 +425,8 @@ main(async () => {
       );
     }
   } finally {
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
     await sandboxClient.close().catch(() => undefined);
     await liveClient.close().catch(() => undefined);
     await stopSandboxMongod(sandboxProc);
