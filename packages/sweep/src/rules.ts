@@ -73,7 +73,7 @@ export function validateRuleMatch(
       'match cannot be empty or have leading/trailing whitespace',
     );
   }
-  if (FORBIDDEN_MATCH_LITERALS.has(match)) {
+  if (FORBIDDEN_MATCH_LITERALS.has(match.toLowerCase())) {
     return loc(
       locale,
       `match 禁止使用危险模式 "${match}"`,

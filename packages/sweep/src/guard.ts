@@ -85,7 +85,7 @@ export function hasSafeTargetLeaf(target: string, style: PathStyle): boolean {
     leaf === '' ||
     leaf === '.' ||
     leaf === '..' ||
-    leaf === '.git' ||
+    fold(leaf, style) === '.git' ||
     leaf === '*'
   ) {
     return false;
@@ -184,10 +184,13 @@ export function firstSymlinkOnAnchor(links: AnchorLink[]): string | null {
  *   Input  root = '/Users/x/ws/app' (posix)
  *   Output return ['/Users', '/Users/x', '/Users/x/ws', '/Users/x/ws/app']
  */
+const WIN32_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
+const isUnsafeWinAnchor = (p: string, style: PathStyle): boolean =>
+  style.name === 'win32' &&
+  (WIN32_DRIVE_REL_RE.test(p) || WIN32_DEVICE_PREFIX_RE.test(p));
+
 export function anchorChainPaths(root: string, style: PathStyle): string[] {
-  if (style.name === 'win32' && WIN32_DRIVE_REL_RE.test(root)) {
-    return [root];
-  }
+  if (isUnsafeWinAnchor(root, style)) return [root];
   const splitParts = (tail: string): string[] =>
     style.name === 'win32' ? tail.split(/[\\/]+/) : tail.split(style.ops.sep);
 
@@ -301,9 +304,7 @@ async function collectAnchorLinks(
   root: string,
   style: PathStyle,
 ): Promise<AnchorLink[]> {
-  if (style.name === 'win32' && WIN32_DRIVE_REL_RE.test(root)) {
-    return [{ path: root, symlink: true }];
-  }
+  if (isUnsafeWinAnchor(root, style)) return [{ path: root, symlink: true }];
   const paths = anchorChainPaths(root, style);
   const probed = await Promise.all(
     paths.map(async (path): Promise<AnchorLink | null> => {
@@ -459,10 +460,14 @@ export async function validateTargets(
     (anchor): anchor is RootAnchor & { real: string; link: string } =>
       anchor.real !== null && anchor.link !== null,
   );
-  const roots: string[] = [];
-  for (const anchor of anchors) {
-    if (anchor.real !== null) roots.push(anchor.real);
-  }
+  const roots = anchors
+    .filter(
+      (a): a is RootAnchor & { real: string } =>
+        a.real !== null &&
+        !isFilesystemRootBody(a.configured, style) &&
+        !isFilesystemRootBody(a.real, style),
+    )
+    .map((a) => a.real);
   const home = homeOption === null ? null : (resolvedHome ?? homeOption);
 
   const allowGeneral =

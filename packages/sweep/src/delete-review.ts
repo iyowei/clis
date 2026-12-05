@@ -15,6 +15,7 @@ import {
   hasNodeModulesLeaf,
   hasSafeTargetLeaf,
   insideAnyRoot,
+  isFilesystemRootBody,
 } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 
@@ -294,8 +295,11 @@ export function resolveTargetRootSync(
     };
   }
 
-  const root = roots.find((candidate) =>
-    insideAnyRoot(target, [candidate.real], style),
+  const root = roots.find(
+    (candidate) =>
+      !isFilesystemRootBody(candidate.configured, style) &&
+      !isFilesystemRootBody(candidate.real, style) &&
+      insideAnyRoot(target, [candidate.real], style),
   );
   if (root === undefined) {
     return {

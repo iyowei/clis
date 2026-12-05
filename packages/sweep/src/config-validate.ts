@@ -7,6 +7,7 @@
  * - `rules[].match` 经 `validateRuleMatch` 拦截高危通配, `rules[].action` 省略时强制补 `'trash'`。
  */
 import type { CleanupAction, PresetName, RuleKind } from './codes.ts';
+import { POSIX_STYLE, WIN32_STYLE, isFilesystemRootBody } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import { type PresetConfig, type PresetsMap, isPresetName } from './presets.ts';
 import { type CustomRule, validateRuleMatch } from './rules.ts';
@@ -379,9 +380,18 @@ export function parseV2ConfigObject(
     );
   }
 
+  const isFsRoot = (rawRoot: string): boolean => {
+    const trimmed = rawRoot.trim();
+    if (trimmed === '') return false;
+    const style = /^(?:[A-Za-z]:[/\\]|[\\/]{2})/.test(trimmed)
+      ? WIN32_STYLE
+      : POSIX_STYLE;
+    return isFilesystemRootBody(trimmed, style);
+  };
+
   let roots: string[];
   if (raw.roots === undefined) {
-    if (defaultRoot.trim() === '') {
+    if (defaultRoot.trim() === '' || isFsRoot(defaultRoot)) {
       return shapeFail(
         'roots',
         locale,
@@ -399,6 +409,14 @@ export function parseV2ConfigObject(
         locale,
         '字段 roots 不能为空数组 (省略该字段则默认扫描家目录)',
         "field 'roots' cannot be an empty array (omit it to scan the home directory by default)",
+      );
+    }
+    if (parsedRoots.items.some((root) => isFsRoot(root))) {
+      return shapeFail(
+        'roots',
+        locale,
+        '字段 roots 不能包含文件系统根目录',
+        "field 'roots' cannot contain filesystem root directories",
       );
     }
     roots = parsedRoots.items;

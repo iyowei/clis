@@ -122,7 +122,9 @@ function processDirectoryEntries(
 
     const name = entry.name;
     if (entry.isDirectory()) {
-      if (name === GIT_DIR) continue;
+      if ((ctx.style.caseInsensitive ? name.toLowerCase() : name) === GIT_DIR) {
+        continue;
+      }
 
       const matchedInclude = !item.included && hasInclude && include.has(name);
       const recordInclude = (): void => {

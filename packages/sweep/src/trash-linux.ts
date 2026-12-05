@@ -199,6 +199,12 @@ async function findMountTopDir(
   deps: Pick<LinuxTrashDeps, 'lstat'>,
 ): Promise<string | null> {
   let current = dirname(target);
+  try {
+    const currentStat = await deps.lstat(current);
+    if (currentStat.dev !== targetDev) return null;
+  } catch {
+    return null;
+  }
   while (true) {
     const parent = dirname(current);
     if (parent === current) return null;

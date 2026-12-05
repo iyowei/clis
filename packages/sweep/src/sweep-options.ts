@@ -9,7 +9,7 @@ import { validatePresets, validateRules } from './config-validate.ts';
 import { DEFAULT_EXCLUDE, mergeNames } from './config.ts';
 import { SweepError } from './errors.ts';
 import { safeOsHomedir } from './guard-device.ts';
-import { type PathStyle, nativeStyle } from './guard.ts';
+import { type PathStyle, isFilesystemRootBody, nativeStyle } from './guard.ts';
 import { type SweepLocale, loc } from './locale.ts';
 import type { PresetsMap } from './presets.ts';
 import type { CustomRule } from './rules.ts';
@@ -65,8 +65,9 @@ function assertNameArray(
   }
 }
 
-/** 匹配 win32 盘符绝对根 (`C:\` / `C:/`) 或 UNC 共享根 (`\\host\share`), 拦截盘符相对路径 (`C:foo`) */
-const WIN32_ABS_ROOT_RE = /^(?:[A-Za-z]:[/\\]|[/\\]{2}[^/\\]+[/\\][^/\\]+)/;
+/** 匹配 win32 盘符绝对根 (`C:\` / `C:/`) 或 UNC 共享根 (`\\host\share`), 拦截盘符相对路径 (`C:foo`) 与设备前缀 (`\\?\` / `\\.\`) */
+const WIN32_ABS_ROOT_RE =
+  /^(?:[A-Za-z]:[/\\]|[/\\]{2}(?![?.][/\\])[^/\\]+[/\\][^/\\]+)/;
 
 function isAbsoluteRoot(root: string, style: PathStyle): boolean {
   return style.name === 'win32'
@@ -86,6 +87,17 @@ export function assertSweepOptions(options: SweepOptions): void {
     throw invalidArgument(
       'roots',
       loc(locale, '必须是绝对路径', 'must contain absolute paths'),
+      locale,
+    );
+  }
+  if (options.roots.some((root) => isFilesystemRootBody(root, style))) {
+    throw invalidArgument(
+      'roots',
+      loc(
+        locale,
+        '不能包含文件系统根目录',
+        'cannot contain filesystem root directories',
+      ),
       locale,
     );
   }

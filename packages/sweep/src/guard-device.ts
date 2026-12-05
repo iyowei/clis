@@ -122,6 +122,20 @@ export async function inspectConfigPathChain(
       `Refused to load configuration via drive-relative path (${configPath})`,
     );
   }
+  if (isWin32 && /^[\\/]{2,}[?.][\\/]/.test(trimmed)) {
+    return loc(
+      locale,
+      `拒绝经由 Win32 设备命名空间路径读取配置 (${configPath})`,
+      `Refused to load configuration via Win32 device namespace path (${configPath})`,
+    );
+  }
+  if (chain.length === 0) {
+    return loc(
+      locale,
+      `配置路径必须为普通文件 (${configPath})`,
+      `Configuration path must be a regular file (${configPath})`,
+    );
+  }
   const trailingSep = isWin32 ? /[\\/]$/ : /\/$/;
   const dotLeaf = isWin32 ? /(?:^|[\\/])\.\.?$/ : /(?:^|\/)\.\.?$/;
   if (trailingSep.test(trimmed) || dotLeaf.test(trimmed)) {
