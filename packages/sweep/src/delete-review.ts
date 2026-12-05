@@ -8,7 +8,7 @@
 import { lstat } from 'node:fs/promises';
 
 import type { AbortCode, RemoveFailureCode } from './codes.ts';
-import { isWinUnsafeSegment } from './guard-device.ts';
+import { isUnsafeWinAnchorPath, isWinUnsafeSegment } from './guard-device.ts';
 import {
   type PathStyle,
   anchorChainPaths,
@@ -163,6 +163,13 @@ function targetShapeViolation(
     );
   }
   const isWin = style.name === 'win32';
+  if (isWin && isUnsafeWinAnchorPath(target)) {
+    return loc(
+      locale,
+      `安全复核失败 (拒绝 Win32 盘符相对路径或设备命名空间前缀): ${target}`,
+      `Safety re-check failed (refused Win32 drive-relative or device namespace path): ${target}`,
+    );
+  }
   const tail = isWin
     ? target.slice(style.ops.parse(target).root.length)
     : target;
@@ -307,8 +314,14 @@ export function resolveTargetRootSync(
     };
   }
 
+  const isWin = style.name === 'win32';
   const root = roots.find(
     (candidate) =>
+      !(
+        isWin &&
+        (isUnsafeWinAnchorPath(candidate.configured) ||
+          isUnsafeWinAnchorPath(candidate.real))
+      ) &&
       !isFilesystemRootBody(candidate.configured, style) &&
       !isFilesystemRootBody(candidate.real, style) &&
       insideAnyRoot(target, [candidate.real], style),

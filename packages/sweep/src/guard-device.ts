@@ -214,7 +214,7 @@ const WIN32_RESERVED_DEVICE_RE =
 /** 判定是否为 Win32 内核 GLOBALROOT / GLOBAL 根设备命名空间路径 */
 export function isWinGlobalRootPath(rawPath: string): boolean {
   return (
-    /^[\\/]{2,}[?.][\\/]globalroot(?:[\\/]|$)/i.test(rawPath) ||
+    /^[\\/]{2,}[?.][\\/](?:global[\\/])*globalroot(?:[\\/]|$)/i.test(rawPath) ||
     /^[\\/]{2,}[?.][\\/](?:global[\\/])+$/i.test(rawPath) ||
     /^[\\/]{2,}[?.][\\/]global$/i.test(rawPath)
   );
@@ -256,9 +256,10 @@ export function hasWinUnsafePathSegment(target: string): boolean {
     .some((seg) => seg !== '' && isWinUnsafeSegment(seg));
 }
 
-/** 判定路径是否包含 `.git` (任意大小写, Win32 先剥除 `:stream` ADS 后缀防 `.git::$INDEX_ALLOCATION` 绕过) */
+/** 判定路径是否包含 `.git` (任意大小写, Win32 先剥盘符根与 `:stream` ADS 后缀防 `C:.git` / `.git::$INDEX_ALLOCATION` 绕过) */
 export function hasGitPathSegment(target: string, isWin: boolean): boolean {
-  return (isWin ? target.split(/[\\/]+/) : target.split('/')).some(
+  const body = isWin ? target.slice(win32.parse(target).root.length) : target;
+  return (isWin ? body.split(/[\\/]+/) : body.split('/')).some(
     (seg) =>
       seg !== '' &&
       (isWin ? stripWinSegmentNoise(seg.split(':')[0]!) : seg).toLowerCase() ===

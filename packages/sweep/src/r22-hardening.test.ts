@@ -7,6 +7,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { parseV2ConfigObject } from './config-validate.ts';
+import { prepareReviewRoots, resolveTargetRootSync } from './delete-review.ts';
 import {
   WIN32_STYLE,
   createDefaultConfig,
@@ -22,6 +23,8 @@ describe('R22 sweep Win32 ADS / 非法祖先段与 GLOBAL 扩展根纵深护栏'
       'C:\\ws\\repo\\.git::$INDEX_ALLOCATION\\node_modules',
       'C:\\ws\\repo\\.GIT:stream\\node_modules',
       'C:\\ws\\repo\\.git .:$DATA\\node_modules',
+      'C:.git\\node_modules',
+      'C:.GIT\\node_modules',
       'C:\\ws\\CON\\node_modules',
       'C:\\ws\\nul.txt\\node_modules',
       'C:\\ws\\proj.\\node_modules',
@@ -58,6 +61,8 @@ describe('R22 sweep Win32 ADS / 非法祖先段与 GLOBAL 扩展根纵深护栏'
       '\\\\?\\GLOBAL\\UNC\\server\\share',
       '//?/GLOBAL/C:/',
       '\\\\?\\GLOBAL\\GLOBAL\\C:\\',
+      '\\\\?\\GLOBAL\\GLOBALROOT\\Device\\HarddiskVolume1',
+      '\\\\.\\GLOBAL\\GLOBALROOT\\Device\\HarddiskVolume1',
       '\\\\?\\GLOBAL\\',
       '\\\\?\\GLOBAL',
     ];
@@ -79,5 +84,35 @@ describe('R22 sweep Win32 ADS / 非法祖先段与 GLOBAL 扩展根纵深护栏'
     expect(
       isFilesystemRootBody('\\\\?\\GLOBAL\\C:\\workspace', WIN32_STYLE),
     ).toBe(false);
+
+    // R23-B04: 写侧 delete-review 必须拒绝 Win32 设备前缀根与盘符相对根
+    const unsafeRoots = prepareReviewRoots(
+      [
+        {
+          configured: '\\\\?\\C:\\symlink_dir\\ws',
+          real: '\\\\?\\C:\\symlink_dir\\ws',
+        },
+        { configured: 'C:symlink_dir\\ws', real: 'C:symlink_dir\\ws' },
+      ],
+      WIN32_STYLE,
+    );
+    expect(
+      resolveTargetRootSync(
+        '\\\\?\\C:\\symlink_dir\\ws\\node_modules',
+        unsafeRoots,
+        WIN32_STYLE,
+      ).kind,
+    ).toBe('aborted');
+    expect(
+      resolveTargetRootSync(
+        'C:symlink_dir\\ws\\node_modules',
+        unsafeRoots,
+        WIN32_STYLE,
+      ).kind,
+    ).toBe('aborted');
+    expect(
+      resolveTargetRootSync('C:.git\\node_modules', unsafeRoots, WIN32_STYLE)
+        .kind,
+    ).toBe('aborted');
   });
 });
