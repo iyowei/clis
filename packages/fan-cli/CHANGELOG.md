@@ -1,3 +1,16 @@
+# @iyowei/fan-cli [1.14.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.13.2...@iyowei/fan-cli@1.14.0) (2026-12-05)
+
+
+### Features
+
+* 为 fan status -w 增加交互终端原地重绘状态面板 ([05c7afd](https://github.com/iyowei/clis/commit/05c7afdc8524dfb532ef881ec406b456c5194276))
+* 新增 'fan boost' 子命令并支持自定义积极散热阈值 ([8f1eaae](https://github.com/iyowei/clis/commit/8f1eaae15425d0fd568b3e45657b3dbb1f626506))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.8.0
+
 ## @iyowei/fan-cli [1.13.2](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.13.1...@iyowei/fan-cli@1.13.2) (2026-12-05)
 
 
