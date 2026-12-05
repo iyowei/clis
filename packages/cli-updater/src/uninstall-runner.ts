@@ -82,33 +82,29 @@ async function runCleanupHookPhase(params: {
   ui: UpdateUi;
   warnings: string[];
 }): Promise<{ ok: true; removedExtra: string[] } | { ok: false }> {
-  const {
-    hooks,
-    keptFlags,
-    keepConfig,
-    jsonMode,
-    locale,
-    rawIo,
-    ui,
-    warnings,
-  } = params;
-  if (hooks?.cleanup === undefined) return { ok: true, removedExtra: [] };
+  if (params.hooks?.cleanup === undefined)
+    return { ok: true, removedExtra: [] };
   try {
-    const hookRes = await hooks.cleanup({
-      keptFlags: new Set(keptFlags),
-      keepConfig,
-      json: jsonMode,
-      locale,
+    const hookRes = await params.hooks.cleanup({
+      keptFlags: new Set(params.keptFlags),
+      keepConfig: params.keepConfig,
+      json: params.jsonMode,
+      locale: params.locale,
     });
-    if (hookRes.warnings !== undefined) warnings.push(...hookRes.warnings);
-    if (!jsonMode) {
-      for (const item of hookRes.removed) rawIo.out(ui.success(sanitize(item)));
+    if (hookRes.warnings !== undefined) {
+      params.warnings.push(...hookRes.warnings);
+    }
+    if (!params.jsonMode) {
+      for (const item of hookRes.removed) {
+        params.rawIo.out(params.ui.success(sanitize(item)));
+      }
     }
     return { ok: true, removedExtra: hookRes.removed };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (jsonMode) rawIo.err(formatErrJson('UNINSTALL_HOOK_FAILED', msg));
-    else rawIo.err(ui.error(msg));
+    if (params.jsonMode)
+      params.rawIo.err(formatErrJson('UNINSTALL_HOOK_FAILED', msg));
+    else params.rawIo.err(params.ui.error(msg));
     return { ok: false };
   }
 }
@@ -119,6 +115,7 @@ function runStandaloneRemovalPhase(ctx: {
   fsOps: UninstallFsOps;
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
+  homeDir?: string;
   scheduleDelayedCleanup?: NonNullable<
     SelfUninstallRunOptions['deps']
   >['scheduleDelayedCleanup'];
@@ -135,6 +132,7 @@ function runStandaloneRemovalPhase(ctx: {
     const res = executeStandaloneUninstall(ctx.origin, ctx.fsOps, ctx.locale, {
       platform: ctx.platform,
       env: ctx.env,
+      homeDir: ctx.homeDir,
       scheduleDelayedCleanup: ctx.scheduleDelayedCleanup,
     });
     ctx.warnings.push(...res.warnings);
@@ -349,6 +347,7 @@ export async function executeUninstallSteps(ctx: {
       fsOps,
       platform,
       env,
+      homeDir: deps.homeDir,
       scheduleDelayedCleanup: deps.scheduleDelayedCleanup,
       jsonMode,
       locale,

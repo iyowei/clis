@@ -134,7 +134,7 @@ export function resolveToolConfigPreview(options: {
     symlinkSafe &&
     isSafeRemovableConfigDir(configDir, options.toolName, previewHome) &&
     options.pathExists(configDir) &&
-    !isRealPathHomeOrDirectChild(configDir, previewHome);
+    !isRealPathHomeOrDirectChild(configDir, previewHome, options.platform);
   return { configDir, configExists };
 }
 

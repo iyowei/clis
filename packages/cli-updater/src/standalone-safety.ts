@@ -216,31 +216,37 @@ function buildPathFromParts(
   return `${base}${parts.join(sep)}`;
 }
 
-/** 按内核从左到右逐段语义展开可能不存在或含悬空软链的物理路径 (先展开所有前置软链再处理 `..`, 遇环或权限错 fail-closed 返 null) */
+/** 按内核从左到右逐段语义展开可能不存在或含悬空软链的物理路径 (严格绑定宿主 platform, 先展开所有前置软链再处理 `..`, 遇环或权限错 fail-closed 返 null) */
 function resolveRealBestEffortPath(
   rawPath: string,
   resolveRealExact: (p: string) => string | null,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const isWinFlavor = (v: string): boolean =>
-    /^(?:[A-Za-z]:[/\\]|\\\\)/.test(v) || v.includes('\\');
-  const isAbsAny = (v: string): boolean =>
-    v.startsWith('/') || /^(?:[A-Za-z]:[/\\]|\\\\)/.test(v);
+  const isWin = platform === 'win32';
+  const ops = isWin ? win32 : posix;
+  const isWinDriveRootRel = (v: string): boolean =>
+    isWin && (v.startsWith('\\') || v.startsWith('/')) && !/^[\\/]{2}/.test(v);
+  const isAbsForHost = (v: string): boolean =>
+    isWin
+      ? /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/.test(v)
+      : v.startsWith('/');
 
-  let isWin = isWinFlavor(rawPath);
-  let ops = isWin ? win32 : posix;
+  const normalizedInput = isWin ? stripWinExtendedPrefix(rawPath) : rawPath;
   let root: string;
   let queue: string[];
-  if (isAbsAny(rawPath)) {
-    root = ops.parse(rawPath).root;
-    queue = splitPathParts(rawPath.slice(root.length), isWin);
-  } else {
+  if (isAbsForHost(normalizedInput)) {
+    root = ops.parse(normalizedInput).root;
+    queue = splitPathParts(normalizedInput.slice(root.length), isWin);
+  } else if (isWinDriveRootRel(normalizedInput)) {
     const cwd = stripWinExtendedPrefix(resolve('.'));
-    isWin = isWinFlavor(cwd);
-    ops = isWin ? win32 : posix;
+    root = win32.parse(cwd).root;
+    queue = splitPathParts(normalizedInput, true);
+  } else {
+    const cwd = isWin ? stripWinExtendedPrefix(resolve('.')) : resolve('.');
     root = ops.parse(cwd).root;
     queue = [
       ...splitPathParts(cwd.slice(root.length), isWin),
-      ...splitPathParts(rawPath, isWin),
+      ...splitPathParts(normalizedInput, isWin),
     ];
   }
 
@@ -262,17 +268,21 @@ function resolveRealBestEffortPath(
     if (probed.kind === 'link') {
       hops += 1;
       if (hops > 40) return null;
-      if (isAbsAny(probed.target)) {
-        isWin = isWinFlavor(probed.target);
-        ops = isWin ? win32 : posix;
-        root = ops.parse(probed.target).root;
+      const linkTarget = isWin
+        ? stripWinExtendedPrefix(probed.target)
+        : probed.target;
+      if (isAbsForHost(linkTarget)) {
+        root = ops.parse(linkTarget).root;
         resolvedParts.length = 0;
         queue = [
-          ...splitPathParts(probed.target.slice(root.length), isWin),
+          ...splitPathParts(linkTarget.slice(root.length), isWin),
           ...queue,
         ];
+      } else if (isWinDriveRootRel(linkTarget)) {
+        resolvedParts.length = 0;
+        queue = [...splitPathParts(linkTarget, true), ...queue];
       } else {
-        queue = [...splitPathParts(probed.target, isWin), ...queue];
+        queue = [...splitPathParts(linkTarget, isWin), ...queue];
       }
       continue;
     }
@@ -289,38 +299,69 @@ function resolveRealBestEffortPath(
     if (exact !== null) {
       const rest = resolvedParts.slice(i);
       if (rest.length === 0) return exact;
-      return buildPathFromParts(exact, rest, isWinFlavor(exact));
+      return buildPathFromParts(exact, rest, isWin);
     }
   }
   return buildPathFromParts(root, resolvedParts, isWin);
 }
 
-/** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (阻断 macOS `/tmp`↔`/private/tmp` 别名、未落盘/悬空软链 `$HOME`、未折叠 `..` 尾段与连根删 `$HOME`) */
+function resolveRealExactSafe(p: string): string | null {
+  try {
+    return stripWinExtendedPrefix((realpathSync.native ?? realpathSync)(p));
+  } catch {
+    return null;
+  }
+}
+
+function normCanonicalLower(p: string): string {
+  return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/** 核验物理 `realpath` 是否与用户家目录重合、直属其下或为其严格祖先 (严格绑定宿主 platform, 阻断别名/悬空软链/连根删 `$HOME`) */
 export function isRealPathHomeOrDirectChild(
   configDir: string,
   homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   if (homeDir === undefined || homeDir.trim() === '') return false;
-  const resolveRealExact = (p: string): string | null => {
-    try {
-      return stripWinExtendedPrefix((realpathSync.native ?? realpathSync)(p));
-    } catch {
-      return null;
-    }
-  };
-  const realCfg = resolveRealExact(configDir);
+  const realCfg = resolveRealExactSafe(configDir);
   if (realCfg === null) return false;
-  const realHome = resolveRealBestEffortPath(homeDir.trim(), resolveRealExact);
+  const realHome = resolveRealBestEffortPath(
+    homeDir.trim(),
+    resolveRealExactSafe,
+    platform,
+  );
   if (realHome === null) return true;
-  const norm = (p: string): string =>
-    p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
-  const normCfg = norm(realCfg);
-  const normHome = norm(realHome);
+  const normCfg = normCanonicalLower(realCfg);
+  const normHome = normCanonicalLower(realHome);
   return (
     normCfg === normHome ||
-    norm(dirname(realCfg)) === normHome ||
+    normCanonicalLower(dirname(realCfg)) === normHome ||
     normHome.startsWith(`${normCfg}/`)
   );
+}
+
+/** 核验给定目录是否与动态 `$HOME` 重合或为其严格祖先 (防止非标准家目录或 `CLIS_INSTALL_HOME=$HOME` 下误删 `~/runtime` 等数据) */
+export function isRealPathHomeOrAncestor(
+  dirPath: string,
+  homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (homeDir === undefined || homeDir.trim() === '') return false;
+  const realDir = resolveRealBestEffortPath(
+    dirPath.trim(),
+    resolveRealExactSafe,
+    platform,
+  );
+  const realHome = resolveRealBestEffortPath(
+    homeDir.trim(),
+    resolveRealExactSafe,
+    platform,
+  );
+  if (realDir === null || realHome === null) return true;
+  const normDir = normCanonicalLower(realDir);
+  const normHome = normCanonicalLower(realHome);
+  return normDir === normHome || normHome.startsWith(`${normDir}/`);
 }
 
 /** 逐段校验给定路径列表及其祖先链不含符号链接 (严格绑定目标内核 platform, 绝不在 POSIX 切入 Win32 绕过 ./C: 软链) */
@@ -368,7 +409,7 @@ export function assertPathsNoSymlinkAncestors(
   }
 }
 
-/** 校验独立脚本安装目录拓扑、保留根及祖先路径无符号链接 (同步卸载前置防线) */
+/** 校验独立脚本安装目录拓扑、保留根、动态 `$HOME` 防护及祖先路径无符号链接 (同步卸载前置防线) */
 export function assertSafeStandaloneCleanupOrigin(
   origin: {
     tool: string;
@@ -379,6 +420,7 @@ export function assertSafeStandaloneCleanupOrigin(
   },
   isSymlinkFn?: (path: string) => boolean,
   platform: NodeJS.Platform = process.platform,
+  homeDir?: string,
 ): void {
   if (!isValidStandalonePathLayout(origin)) {
     throw new Error(
@@ -390,4 +432,13 @@ export function assertSafeStandaloneCleanupOrigin(
     isSymlinkFn,
     platform,
   );
+  if (homeDir !== undefined && homeDir.trim() !== '') {
+    for (const p of [origin.dataDir, origin.appDir, origin.runtimeDir]) {
+      if (isRealPathHomeOrAncestor(p, homeDir, platform)) {
+        throw new Error(
+          `Refused unsafe standalone uninstall overlapping home directory: ${p}`,
+        );
+      }
+    }
+  }
 }

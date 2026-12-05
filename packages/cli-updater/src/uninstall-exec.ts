@@ -4,7 +4,7 @@
  */
 import { existsSync, lstatSync, readdirSync, rmSync, rmdirSync } from 'node:fs';
 
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 import { promptConfirmOnce } from '@iyowei/cli-tty';
 
 import {
@@ -119,6 +119,14 @@ export function defaultPromptUninstallConfirm(
   return promptConfirmOnce(question);
 }
 
+const RETRYABLE_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+
+function extractErrnoCode(err: unknown): string {
+  return typeof err === 'object' && err !== null && 'code' in err
+    ? String((err as { code?: unknown }).code)
+    : '';
+}
+
 /** 执行一键独立脚本安装的清理 (删除命令入口、应用目录, 末项时安全回收私有 runtime) */
 export function executeStandaloneUninstall(
   origin: StandaloneOrigin,
@@ -127,6 +135,7 @@ export function executeStandaloneUninstall(
   runtimeCtx?: {
     platform?: NodeJS.Platform;
     env?: NodeJS.ProcessEnv;
+    homeDir?: string;
     pid?: number;
     scheduleDelayedCleanup?: DelayedRuntimeCleanupScheduler;
   },
@@ -139,7 +148,18 @@ export function executeStandaloneUninstall(
 } {
   const hostPlatform = runtimeCtx?.platform ?? process.platform;
   const hostEnv = runtimeCtx?.env ?? process.env;
-  assertSafeStandaloneCleanupOrigin(origin, fsOps.isSymlink, hostPlatform);
+  const effectiveHome =
+    resolveSafeHomeDir({
+      homedir: runtimeCtx?.homeDir,
+      env: hostEnv,
+      platform: hostPlatform,
+    }) || undefined;
+  assertSafeStandaloneCleanupOrigin(
+    origin,
+    fsOps.isSymlink,
+    hostPlatform,
+    effectiveHome,
+  );
   const targets = computeStandaloneCleanupTargets(
     origin,
     fsOps.listDir,
@@ -167,16 +187,8 @@ export function executeStandaloneUninstall(
       fsOps.rmDirRecursive(targets.appDir);
       removedPaths.push(targets.appDir);
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (
-        code === 'EBUSY' ||
-        code === 'EPERM' ||
-        code === 'EACCES' ||
-        code === 'ENOTEMPTY'
-      ) {
+      const code = extractErrnoCode(err);
+      if (RETRYABLE_FS_CODES.has(code)) {
         appDirFailed = true;
         coreFailures.push(
           t(
@@ -203,16 +215,8 @@ export function executeStandaloneUninstall(
         fsOps.rmEmptyDir(targets.binDir);
       }
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (
-        code === 'EBUSY' ||
-        code === 'EPERM' ||
-        code === 'EACCES' ||
-        code === 'ENOTEMPTY'
-      ) {
+      const code = extractErrnoCode(err);
+      if (RETRYABLE_FS_CODES.has(code)) {
         binPathFailed = true;
         coreFailures.push(
           t(
@@ -338,7 +342,9 @@ export function removeToolConfigDir(input: {
     input.fsOps.isSymlink,
     hostPlatform,
   );
-  if (isRealPathHomeOrDirectChild(input.configDir, input.homeDir)) {
+  if (
+    isRealPathHomeOrDirectChild(input.configDir, input.homeDir, hostPlatform)
+  ) {
     return { removed: false };
   }
   input.fsOps.rmDirRecursive(input.configDir);

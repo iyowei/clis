@@ -348,6 +348,15 @@ export async function runSelfUninstall(
     deps,
   });
 
+  const sharedFailCtx = {
+    binName: options.binName,
+    dryRun: opts.dryRun,
+    jsonMode,
+    rawIo,
+    ui,
+    color,
+    locale,
+  };
   if (
     opts.pm === undefined &&
     origin.kind !== 'homebrew' &&
@@ -355,18 +364,7 @@ export async function runSelfUninstall(
     origin.kind !== 'standalone'
   ) {
     const refused = describeUnsupportedOrigin(origin, meta, devLinks, locale);
-    return emitUninstallFailure({
-      binName: options.binName,
-      dryRun: opts.dryRun,
-      code: refused.code,
-      message: refused.message,
-      hint: refused.hint,
-      jsonMode,
-      rawIo,
-      ui,
-      color,
-      locale,
-    });
+    return emitUninstallFailure({ ...sharedFailCtx, ...refused });
   }
 
   const built = buildPackageUninstallStep({
@@ -376,23 +374,19 @@ export async function runSelfUninstall(
     fsOps,
     platform,
     env,
+    homeDir: deps.homeDir,
     isFile: deps.isFile,
     probeYarn: deps.probeYarn,
+    spawnFn: deps.spawnFn,
     locale,
   });
   if (!built.ok) {
     return emitUninstallFailure({
-      binName: options.binName,
-      dryRun: opts.dryRun,
+      ...sharedFailCtx,
       code: built.code,
       message: built.message,
       hint: built.hint,
       hintPrefix: true,
-      jsonMode,
-      rawIo,
-      ui,
-      color,
-      locale,
     });
   }
 

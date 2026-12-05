@@ -1,10 +1,15 @@
 /**
  * 自卸载计划装配、终端预览渲染与结构化序列化辅助 (供 `uninstall.ts` 编排层调用)。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, resolveSafeHomeDir, t } from '@iyowei/cli-i18n';
 
 import { type InstallOrigin, type PackageManager } from './detect.ts';
-import { type CommandSpec } from './executor.ts';
+import {
+  type CommandSpec,
+  type SpawnLike,
+  probeYarnVersion,
+} from './executor.ts';
+import { assertSafeStandaloneCleanupOrigin } from './standalone-safety.ts';
 import { BAR_BLOCK, type ColorChannels, type UpdateUi, paint } from './ui.ts';
 import { type UninstallOptions } from './uninstall-args.ts';
 import { type UninstallFsOps } from './uninstall-exec.ts';
@@ -133,37 +138,33 @@ export function buildPackageUninstallStep(ctx: {
   fsOps: UninstallFsOps;
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
+  homeDir?: string;
   isFile?: (path: string) => boolean;
   probeYarn?: () => string | null;
+  spawnFn?: SpawnLike;
   locale: Locale;
 }):
   | { ok: true; step: PackageUninstallStep }
   | { ok: false; code: string; message: string; hint?: string } {
-  const {
-    origin,
-    meta,
-    explicitPm,
-    fsOps,
-    platform,
-    env,
-    isFile,
-    probeYarn,
-    locale,
-  } = ctx;
-
   const targetPm =
-    explicitPm ?? (origin.kind === 'global' ? origin.pm : undefined);
+    ctx.explicitPm ??
+    (ctx.origin.kind === 'global' ? ctx.origin.pm : undefined);
   if (targetPm !== undefined) {
-    const yarnVersion =
-      targetPm === 'yarn' && probeYarn !== undefined ? probeYarn() : undefined;
+    let yarnVersion: string | null | undefined;
+    if (targetPm === 'yarn') {
+      yarnVersion =
+        ctx.probeYarn !== undefined
+          ? ctx.probeYarn()
+          : probeYarnVersion(ctx.platform, ctx.env, ctx.spawnFn, ctx.isFile);
+    }
     const outcome = buildPmUninstallPlan({
       pm: targetPm,
-      packageName: meta.name,
-      platform,
-      env,
-      isFile,
+      packageName: ctx.meta.name,
+      platform: ctx.platform,
+      env: ctx.env,
+      isFile: ctx.isFile,
       yarnVersion,
-      locale,
+      locale: ctx.locale,
     });
     if (!outcome.ok) {
       return {
@@ -184,13 +185,13 @@ export function buildPackageUninstallStep(ctx: {
     };
   }
 
-  if (origin.kind === 'homebrew') {
+  if (ctx.origin.kind === 'homebrew') {
     const outcome = buildHomebrewUninstallPlan({
-      origin,
-      platform,
-      env,
-      isFile,
-      locale,
+      origin: ctx.origin,
+      platform: ctx.platform,
+      env: ctx.env,
+      isFile: ctx.isFile,
+      locale: ctx.locale,
     });
     if (!outcome.ok) {
       return {
@@ -205,22 +206,42 @@ export function buildPackageUninstallStep(ctx: {
       step: {
         kind: 'homebrew',
         label: 'Homebrew',
-        formulaRef: origin.formulaRef,
+        formulaRef: ctx.origin.formulaRef,
         plan: outcome.plan,
       },
     };
   }
 
-  if (origin.kind === 'standalone') {
+  if (ctx.origin.kind === 'standalone') {
+    const effectiveHome =
+      resolveSafeHomeDir({
+        homedir: ctx.homeDir,
+        env: ctx.env,
+        platform: ctx.platform,
+      }) || undefined;
+    try {
+      assertSafeStandaloneCleanupOrigin(
+        ctx.origin,
+        ctx.fsOps.isSymlink,
+        ctx.platform,
+        effectiveHome,
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'UNINSTALL_PLAN_FAILED',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
     return {
       ok: true,
       step: {
         kind: 'standalone',
-        label: t(locale, '一键脚本安装', 'One-click script install'),
+        label: t(ctx.locale, '一键脚本安装', 'One-click script install'),
         targets: computeStandaloneCleanupTargets(
-          origin,
-          fsOps.listDir,
-          fsOps.pathExists,
+          ctx.origin,
+          ctx.fsOps.listDir,
+          ctx.fsOps.pathExists,
         ),
       },
     };
@@ -229,7 +250,11 @@ export function buildPackageUninstallStep(ctx: {
   return {
     ok: false,
     code: 'UNSUPPORTED_ORIGIN',
-    message: t(locale, '不支持的安装来源', 'Unsupported installation origin'),
+    message: t(
+      ctx.locale,
+      '不支持的安装来源',
+      'Unsupported installation origin',
+    ),
   };
 }
 
@@ -256,24 +281,21 @@ export function emitUninstallPlanSummary(ctx: {
   locale: Locale;
 }): void {
   const {
-    binName,
-    meta,
-    step,
-    extraItems,
-    configDir,
-    configExists,
-    opts,
-    externalNote,
     io,
     ui,
     color,
     locale,
+    step,
+    opts,
+    configDir,
+    configExists,
+    externalNote,
   } = ctx;
-  io.out(renderUninstallHeader(binName, opts.dryRun, color, locale));
+  io.out(renderUninstallHeader(ctx.binName, opts.dryRun, color, locale));
   io.out(
     ui.kv(
       t(locale, '当前版本', 'Version'),
-      `${meta.name}@${meta.version}`,
+      `${ctx.meta.name}@${ctx.meta.version}`,
       'bold',
     ),
   );
@@ -291,7 +313,7 @@ export function emitUninstallPlanSummary(ctx: {
     ),
   );
 
-  for (const item of extraItems) {
+  for (const item of ctx.extraItems) {
     const sudoTag =
       item.requiresElevation === true
         ? paint(t(locale, ' (需 sudo)', ' (requires sudo)'), '33', color.stdout)
@@ -381,46 +403,27 @@ export function emitDryRunUninstallResult(ctx: {
   color: ColorChannels;
   locale: Locale;
 }): number {
-  const {
-    binName,
-    meta,
-    originKind,
-    step,
-    extraItems,
-    configDir,
-    configExists,
-    keepConfig,
-    keptFlags,
-    hasDeclaredKeepFlags,
-    externalNote,
-    warnings,
-    jsonMode,
-    rawIo,
-    ui,
-    color,
-    locale,
-  } = ctx;
-  if (jsonMode) {
-    rawIo.out(
+  if (ctx.jsonMode) {
+    ctx.rawIo.out(
       JSON.stringify(
         {
           ok: true,
           dryRun: true,
-          packageName: meta.name,
-          version: meta.version,
-          binName,
-          origin: originKind,
-          keepConfig,
-          ...(hasDeclaredKeepFlags ? { keptFlags } : {}),
-          packageAction: serializePackageAction(step),
-          extraItems,
-          configDir,
-          willRemoveConfig: !keepConfig && configExists,
-          ...(externalNote !== null
-            ? { externalConfigNote: externalNote }
+          packageName: ctx.meta.name,
+          version: ctx.meta.version,
+          binName: ctx.binName,
+          origin: ctx.originKind,
+          keepConfig: ctx.keepConfig,
+          ...(ctx.hasDeclaredKeepFlags ? { keptFlags: ctx.keptFlags } : {}),
+          packageAction: serializePackageAction(ctx.step),
+          extraItems: ctx.extraItems,
+          configDir: ctx.configDir,
+          willRemoveConfig: !ctx.keepConfig && ctx.configExists,
+          ...(ctx.externalNote !== null
+            ? { externalConfigNote: ctx.externalNote }
             : {}),
-          ...(warnings !== undefined && warnings.length > 0
-            ? { warnings }
+          ...(ctx.warnings !== undefined && ctx.warnings.length > 0
+            ? { warnings: ctx.warnings }
             : {}),
         },
         null,
@@ -430,33 +433,33 @@ export function emitDryRunUninstallResult(ctx: {
     return 0;
   }
   emitUninstallPlanSummary({
-    binName,
-    meta,
-    step,
-    extraItems,
-    configDir,
-    configExists,
+    binName: ctx.binName,
+    meta: ctx.meta,
+    step: ctx.step,
+    extraItems: ctx.extraItems,
+    configDir: ctx.configDir,
+    configExists: ctx.configExists,
     opts: {
       yes: false,
       dryRun: true,
-      keepConfig,
-      keptFlags: [...keptFlags],
+      keepConfig: ctx.keepConfig,
+      keptFlags: [...ctx.keptFlags],
       verbose: false,
       json: false,
       help: false,
     },
-    externalNote,
-    io: rawIo,
-    ui,
-    color,
-    locale,
+    externalNote: ctx.externalNote,
+    io: ctx.rawIo,
+    ui: ctx.ui,
+    color: ctx.color,
+    locale: ctx.locale,
   });
-  for (const w of warnings ?? []) rawIo.out(ui.warn(w));
-  rawIo.out('');
-  rawIo.out(
-    ui.hint(
+  for (const w of ctx.warnings ?? []) ctx.rawIo.out(ctx.ui.warn(w));
+  ctx.rawIo.out('');
+  ctx.rawIo.out(
+    ctx.ui.hint(
       t(
-        locale,
+        ctx.locale,
         '预览模式 (--dry-run): 未执行任何更改。确认无误后去掉 --dry-run 即可卸载。',
         'Dry run (--dry-run): no changes were made. Re-run without --dry-run to uninstall.',
       ),
