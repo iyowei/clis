@@ -2,6 +2,7 @@
  * `@iyowei/fan-cli` CLI 错误标准化输出与基于结构化 `FanError.code`/`details.reason` 的动作引导格式化。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
+import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import {
   type DaemonSyncReason,
   type FanErrorDetails,
@@ -271,4 +272,22 @@ export function detectAttemptedSubcommand(
     if (known.has(tok)) return tok;
   }
   return undefined;
+}
+
+export const FAN_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--fan',
+  '-f',
+  '-w',
+  '--watch',
+  ...UPDATE_VALUE_FLAGS,
+  ...UNINSTALL_VALUE_FLAGS,
+]);
+
+export function hasPreDashJson(argv: readonly string[]): boolean {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--') return false;
+    if (argv[i] === '--json') return true;
+    if (FAN_VALUE_FLAGS.has(argv[i]!) && argv[i + 1] === '--') i += 1;
+  }
+  return false;
 }

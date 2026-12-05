@@ -259,9 +259,22 @@ async function sweep(
 async function main(): Promise<number> {
   const colors = detectColorChannels();
   const rawArgv = process.argv.slice(2);
-  const dashIdx = rawArgv.indexOf('--');
-  const preDashRaw = dashIdx === -1 ? rawArgv : rawArgv.slice(0, dashIdx);
-  const wantJsonRaw = preDashRaw.includes('--json');
+  const valueFlags = new Set([
+    '--exclude',
+    '--include',
+    '--config',
+    ...UPDATE_VALUE_FLAGS,
+    ...UNINSTALL_VALUE_FLAGS,
+  ]);
+  let wantJsonRaw = false;
+  for (let i = 0; i < rawArgv.length; i += 1) {
+    if (rawArgv[i] === '--') break;
+    if (rawArgv[i] === '--json') {
+      wantJsonRaw = true;
+      break;
+    }
+    if (valueFlags.has(rawArgv[i]!) && rawArgv[i + 1] === '--') i += 1;
+  }
   const home = resolveSafeHomeDir();
 
   const baseLocale = resolveCliLocale({
@@ -269,13 +282,7 @@ async function main(): Promise<number> {
   }).locale;
   const peeked = stripLangArgs(rawArgv, {
     fallbackLocale: baseLocale,
-    valueFlags: new Set([
-      '--exclude',
-      '--include',
-      '--config',
-      ...UPDATE_VALUE_FLAGS,
-      ...UNINSTALL_VALUE_FLAGS,
-    ]),
+    valueFlags,
   });
   const preLocale =
     peeked.lang !== undefined

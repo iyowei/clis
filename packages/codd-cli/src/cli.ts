@@ -74,21 +74,28 @@ const emitCoddError = (
 
 const main = async (): Promise<number> => {
   const rawArgv = process.argv.slice(2);
-  const dashIdx = rawArgv.indexOf('--');
-  const preDashRaw = dashIdx === -1 ? rawArgv : rawArgv.slice(0, dashIdx);
-  let wantJson = preDashRaw.includes('--json');
+  const valueFlags = new Set([
+    '-c',
+    '--config',
+    '-o',
+    '--out',
+    ...UPDATE_VALUE_FLAGS,
+    ...UNINSTALL_VALUE_FLAGS,
+  ]);
+  let wantJson = false;
+  for (let i = 0; i < rawArgv.length; i += 1) {
+    if (rawArgv[i] === '--') break;
+    if (rawArgv[i] === '--json') {
+      wantJson = true;
+      break;
+    }
+    if (valueFlags.has(rawArgv[i]!) && rawArgv[i + 1] === '--') i += 1;
+  }
 
   const baseLocale = resolveCliLocale({ toolName: 'codd' }).locale;
   const peeked = stripLangArgs(rawArgv, {
     fallbackLocale: baseLocale,
-    valueFlags: new Set([
-      '-c',
-      '--config',
-      '-o',
-      '--out',
-      ...UPDATE_VALUE_FLAGS,
-      ...UNINSTALL_VALUE_FLAGS,
-    ]),
+    valueFlags,
   });
   const preLocale =
     peeked.lang !== undefined

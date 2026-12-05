@@ -36,10 +36,12 @@ import {
 
 import { type CliOptions, parseArgs } from './args.ts';
 import {
+  FAN_VALUE_FLAGS,
   detectAttemptedSubcommand,
   emitCliError,
   formatCliErrorLine,
   formatDaemonElevateNotice,
+  hasPreDashJson,
   localizeFanError,
   resolveFanErrorHint,
 } from './cli-errors.ts';
@@ -289,9 +291,7 @@ export async function runCli(
   const colors = detectColorChannels(env);
   const stdoutColor = deps.stdoutColor ?? colors.stdout;
   const stderrColor = deps.stderrColor ?? colors.stderr;
-  const dashIdx = argv.indexOf('--');
-  const preDash = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
-  const wantJsonRaw = preDash.includes('--json');
+  const wantJsonRaw = hasPreDashJson(argv);
   const out = deps.out ?? ((line: string) => process.stdout.write(`${line}\n`));
   const err =
     deps.err ??
@@ -301,6 +301,7 @@ export async function runCli(
   const baseLocale = resolveFanLocale(deps, env);
   const peeked = stripLangArgs(argv, {
     fallbackLocale: baseLocale,
+    valueFlags: FAN_VALUE_FLAGS,
   });
   const preLocale =
     peeked.lang !== undefined

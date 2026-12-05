@@ -434,9 +434,11 @@ export function parseArpTableOutput(raw: string): ArpNeighborEntry[] {
       continue;
     }
 
-    // macOS / BSD `arp -an`: ? (192.0.2.10) at 00:11:22:33:44:55 on en0 ifscope [ethernet]
+    // macOS / BSD `arp -an` 与 Linux net-tools `arp -an`:
+    //   macOS: ? (192.0.2.10) at 00:11:22:33:44:55 on en0 ifscope [ethernet]
+    //   Linux: ? (192.0.2.10) at 00:11:22:33:44:55 [ether] PERM on eth0
     const bsdArp =
-      /\((\d{1,3}(?:\.\d{1,3}){3})\)\s+at\s+([0-9a-fA-F:.-]+)\s+on\s+(\S+)/.exec(
+      /\((\d{1,3}(?:\.\d{1,3}){3})\)\s+at\s+([0-9a-fA-F:.-]+)(?:\s+\[[^\]]+\])?(?:\s+[A-Z]+)*\s+on\s+(\S+)/.exec(
         trimmed,
       );
     if (bsdArp !== null) {

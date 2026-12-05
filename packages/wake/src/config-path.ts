@@ -224,6 +224,8 @@ function checkSingleDirSafe(
   }
 }
 
+const WIN32_DEVICE_PREFIX_RE = /^[\\/]{2,}[?.][\\/]/;
+
 /** 按原始拼写逐段检查配置父目录及其全部祖先 (绝不词法消去 `symlink/..`) */
 export function checkWakeAncestorsSafe(
   dirPath: string,
@@ -238,6 +240,16 @@ export function checkWakeAncestorsSafe(
         locale,
         `拒绝经由不安全盘符相对路径访问配置: ${dirPath}`,
         `Refused to access configuration via drive-relative path: ${dirPath}`,
+      ),
+    );
+  }
+  if (platform === 'win32' && WIN32_DEVICE_PREFIX_RE.test(dirPath)) {
+    throw new WakeError(
+      errorCode,
+      loc(
+        locale,
+        `拒绝经由 Win32 设备命名空间路径访问配置: ${dirPath}`,
+        `Refused to access configuration via Win32 device namespace path: ${dirPath}`,
       ),
     );
   }
@@ -263,6 +275,16 @@ export function checkWakeFileAncestorsSafe(
         locale,
         `拒绝经由不安全盘符相对路径访问配置: ${filePath}`,
         `Refused to access configuration via drive-relative path: ${filePath}`,
+      ),
+    );
+  }
+  if (platform === 'win32' && WIN32_DEVICE_PREFIX_RE.test(filePath)) {
+    throw new WakeError(
+      errorCode,
+      loc(
+        locale,
+        `拒绝经由 Win32 设备命名空间路径访问配置: ${filePath}`,
+        `Refused to access configuration via Win32 device namespace path: ${filePath}`,
       ),
     );
   }

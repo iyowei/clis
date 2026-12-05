@@ -268,9 +268,15 @@ export async function runWakeCli(
     (() => process.stdin.isTTY === true && process.stdout.isTTY === true);
   const version = hooks.version ?? readPackageVersion();
 
-  const dashIdx = rawArgv.indexOf('--');
-  const preDashRaw = dashIdx === -1 ? rawArgv : rawArgv.slice(0, dashIdx);
-  const wantJsonRaw = preDashRaw.includes('--json');
+  let wantJsonRaw = false;
+  for (let i = 0; i < rawArgv.length; i += 1) {
+    if (rawArgv[i] === '--') break;
+    if (rawArgv[i] === '--json') {
+      wantJsonRaw = true;
+      break;
+    }
+    if (VALUE_FLAGS.has(rawArgv[i]!) && rawArgv[i + 1] === '--') i += 1;
+  }
 
   const preLocale = resolveCliLocale({ toolName: 'wake' });
   const stripped = stripLangArgs(rawArgv, {

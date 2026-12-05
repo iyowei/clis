@@ -10,7 +10,8 @@ import { type Locale, t } from '@iyowei/cli-i18n';
 
 import { cleanGitEnv } from '../../../scripts/lib/git-env.ts';
 
-const WIN32_ABS_DIR_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\]+\\[^\\]+)/;
+const WIN32_ABS_DIR_RE =
+  /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 const WIN32_HOOK_EXTS = ['.exe', '.com', '.cmd'] as const;
 

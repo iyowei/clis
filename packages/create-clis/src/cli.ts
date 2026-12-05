@@ -210,9 +210,25 @@ async function runScaffold(ctx: {
 
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
-  const dashIdx = argv.indexOf('--');
-  const preDashRaw = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
-  const wantJsonRaw = preDashRaw.includes('--json');
+  const valueFlags = new Set([
+    '--name',
+    '--scope',
+    '--bin',
+    '--owner',
+    '--repo',
+    '--tier',
+    ...UPDATE_VALUE_FLAGS,
+    ...UNINSTALL_VALUE_FLAGS,
+  ]);
+  let wantJsonRaw = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--') break;
+    if (argv[i] === '--json') {
+      wantJsonRaw = true;
+      break;
+    }
+    if (valueFlags.has(argv[i]!) && argv[i + 1] === '--') i += 1;
+  }
   const colors = detectColorChannels();
   const emitErr = (msg: string, code: string, json: boolean): void => {
     if (json) {
@@ -236,16 +252,7 @@ async function main(): Promise<number> {
 
   const peeked = stripLangArgs(argv, {
     fallbackLocale: baseLocale,
-    valueFlags: new Set([
-      '--name',
-      '--scope',
-      '--bin',
-      '--owner',
-      '--repo',
-      '--tier',
-      ...UPDATE_VALUE_FLAGS,
-      ...UNINSTALL_VALUE_FLAGS,
-    ]),
+    valueFlags,
   });
   const preLocale =
     peeked.lang !== undefined

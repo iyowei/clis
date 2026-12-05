@@ -390,10 +390,9 @@ export function stripLangArgs(
           continue;
         }
       }
-      if (val !== '--') {
-        rest.push(val);
-        i += 1;
-      }
+      // 值槽位上的 `--` 仍原样保留给后续解析器报缺值, 但不当作独立选项终止符截断后置 `--lang`
+      rest.push(val);
+      i += 1;
     }
   }
 
