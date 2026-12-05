@@ -1,3 +1,23 @@
+## @iyowei/wake [1.1.2](https://github.com/iyowei/clis/compare/@iyowei/wake@1.1.1...@iyowei/wake@1.1.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **cli-i18n,fan,wake:** 阻断同文件自穿越路径绕过并补齐 wake 可执行权限校验 ([0a84c7b](https://github.com/iyowei/clis/commit/0a84c7bb067aa495299ab1657ccf073cc54bc023))
+* **cli-i18n,wake,create-clis:** 修复值槽 -- 截断双语 JSON 预扫、兼容 Linux arp 与设备前缀拦截 ([f90374d](https://github.com/iyowei/clis/commit/f90374d1bd16f7a704d46554b00cc5b9e43119ae))
+* **cli:** 收紧子命令值旗标作用域并统一复用外部错误消毒原语 ([096307b](https://github.com/iyowei/clis/commit/096307b1b729d252a0583badbaa0a263baf88e05))
+* **codd:** 修复折叠叶路径覆写、只读备份清理、诊断取消与跨端路径守卫 ([c9ba0c3](https://github.com/iyowei/clis/commit/c9ba0c3291bd4915150827bd21c534d54a50af71))
+* **fan,wake:** 统一折叠状态与配置路径阻断 nonexistent/.. 绕过并收紧可执行校验 ([dfc55b5](https://github.com/iyowei/clis/commit/dfc55b501fcbd5e6da56585906b94e253fabaa26))
+* **sweep,wake,codd,create-clis,cli-i18n:** 保留默认配置未折叠路径、统一平台路径原语并补齐脚手架盘符与权限守卫 ([cca8be9](https://github.com/iyowei/clis/commit/cca8be93ce931e781d613e26aa8b43cdcba08f1f))
+* **sweep,wake:** 收紧 Win32 绝对路径正则拒绝设备命名空间前缀 ([64de059](https://github.com/iyowei/clis/commit/64de0598b656eaa8df94296e64c43dd2394a702d))
+* **sweep:** 统一跨端家目录隔离、修复 Linux 空家目录回收站回归并拦截向导波浪线退化 ([098605f](https://github.com/iyowei/clis/commit/098605fa97c6b1154c22124f4aaa837a2746d23e))
+* **wake,create-clis:** 隔离中继保留子命令目标名并拦截普通文件祖先穿越 ([fae30fd](https://github.com/iyowei/clis/commit/fae30fd4932252091ad3f4595af05a07d3e35ad0))
+* **wake,sweep:** 补齐发布白名单并修复相对路径与未折叠写盘绕过 ([5500190](https://github.com/iyowei/clis/commit/5500190dfd3e4cc791f41e6ca2b1c0430c752029))
+* 加固跨端原始路径防软链越界写、家目录防崩溃、codd 原子状态锁与 Windows 路径拦截 ([403a808](https://github.com/iyowei/clis/commit/403a8086dbc8a542dc375ae39731c15e8ffe819f))
+* 消除 Windows CWD 裸名调用残留并加固批处理入口与仓库 URL 校验 ([c56436d](https://github.com/iyowei/clis/commit/c56436de927928bc23a75c459e62f397e84c64fb))
+* 逐段核验原始路径拦截 symlink/.. 逃逸与悬空软链探测写入 ([14ef6f6](https://github.com/iyowei/clis/commit/14ef6f6b779421ba1d7bcdcbb9739740c026181f))
+* 阻断显式无效 HOME 在 Node 穿透宿主机家目录并补齐 sweep FIFO/软链与安全家目录迁口 ([78e839d](https://github.com/iyowei/clis/commit/78e839d54466a156a567a408d6fc152b23cef152))
+
 ## @iyowei/wake [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/wake@1.1.0...@iyowei/wake@1.1.1) (2026-12-04)
 
 
