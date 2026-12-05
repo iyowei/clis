@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 
 import {
   createReadlineSession,
@@ -91,6 +91,38 @@ describe('@iyowei/cli-tty readline-session', () => {
       output: new PassThrough(),
     });
     expect(await s2.ask('Destroyed? ')).toBeNull();
+    s2.close();
+  });
+
+  test('R13-B07: ask() 挂起期 input.destroy() 立即收敛 null 不挂死且不泄漏 pending, 同步关闭流不抛 ERR_USE_AFTER_CLOSE', async () => {
+    const active = new PassThrough();
+    const s1 = createReadlineSession({
+      input: active,
+      output: new PassThrough(),
+    });
+    const pendingAsk = s1.ask('Mid-destroy? ');
+    active.destroy();
+    expect(await pendingAsk).toBeNull();
+    // 不得残留 pending 导致后续 ask 误抛 concurrent 错误
+    expect(await s1.ask('After? ')).toBeNull();
+    s1.close();
+
+    const syncEndStream = new Readable({
+      read() {
+        this.push(null);
+      },
+    });
+    const origResume = syncEndStream.resume.bind(syncEndStream);
+    syncEndStream.resume = function resumeAndEnd() {
+      this.push(null);
+      this.destroy();
+      return origResume();
+    };
+    const s2 = createReadlineSession({
+      input: syncEndStream,
+      output: new PassThrough(),
+    });
+    expect(await s2.ask('Sync? ')).toBeNull();
     s2.close();
   });
 });

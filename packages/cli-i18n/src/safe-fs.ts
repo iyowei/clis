@@ -195,12 +195,17 @@ function renameWithWinRetry(src: string, dest: string): void {
   }
 }
 
-/** 原子安全写入语言配置文件 (先验软链链, 再经 `wx` 0600 临时文件原子替换) */
+/** 原子安全写入语言配置文件 (先验未折叠软链链再归一化落盘路径, 防 `nonexistent/..` 建出空目录, 经 `wx` 0600 临时文件原子替换) */
 export function writeLangFileAtomic(filePath: string, content: string): void {
   assertSafeLangPath(filePath);
-  const dir = dirname(filePath);
+  const ops = process.platform === 'win32' ? win32 : posix;
+  const targetPath = ops.isAbsolute(filePath)
+    ? ops.normalize(filePath)
+    : resolve(filePath);
+  if (targetPath !== filePath) assertSafeLangPath(targetPath);
+  const dir = dirname(targetPath);
   mkdirSync(dir, { recursive: true });
-  assertSafeLangPath(filePath);
+  assertSafeLangPath(targetPath);
   const tmp = join(
     dir,
     `.lang.${String(process.pid)}.${randomBytes(6).toString('hex')}.tmp`,
@@ -211,7 +216,7 @@ export function writeLangFileAtomic(filePath: string, content: string): void {
     writeFileSync(fd, content, 'utf8');
     closeSync(fd);
     fd = null;
-    renameWithWinRetry(tmp, filePath);
+    renameWithWinRetry(tmp, targetPath);
   } catch (error) {
     if (fd !== null) {
       try {

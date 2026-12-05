@@ -37,7 +37,7 @@ function isTtyWritable(stream: NodeJS.WritableStream): boolean {
 export function createReadlineSession(
   options: ReadlineSessionOptions = {},
 ): ReadlineSession {
-  const input = options.input ?? process.stdin;
+  const input: NodeJS.ReadableStream = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
   const buffered: string[] = [];
   let rl: Interface | null = null;
@@ -45,11 +45,42 @@ export function createReadlineSession(
   let aborted = false;
   let pending: ((line: string | null) => void) | null = null;
   let processSigintAttached = false;
+  let inputCloseAttached = false;
 
   const detachProcessSigint = (): void => {
     if (!processSigintAttached) return;
     processSigintAttached = false;
     process.off('SIGINT', onSigint);
+  };
+
+  const detachInputListeners = (): void => {
+    if (!inputCloseAttached) return;
+    inputCloseAttached = false;
+    input.off('close', onStreamClosed);
+    input.off('error', onStreamClosed);
+  };
+
+  const finishPendingAsNull = (writeNewline: boolean): void => {
+    if (pending === null) return;
+    if (writeNewline && !aborted && isTtyWritable(output)) output.write('\n');
+    const resolve = pending;
+    pending = null;
+    setStreamRef(input, false);
+    resolve(null);
+  };
+
+  const onStreamClosed = (): void => {
+    ended = true;
+    detachProcessSigint();
+    detachInputListeners();
+    if (rl !== null) {
+      const current = rl;
+      rl = null;
+      current.off('SIGINT', onSigint);
+      current.off('error', onStreamClosed);
+      current.close();
+    }
+    finishPendingAsNull(true);
   };
 
   const onSigint = (): void => {
@@ -60,14 +91,21 @@ export function createReadlineSession(
     const timer = setTimeout(() => process.off('SIGINT', shield), 500);
     timer.unref?.();
     detachProcessSigint();
+    detachInputListeners();
     buffered.length = 0;
     if (isTtyWritable(output)) output.write('\n');
     rl?.close();
+    finishPendingAsNull(false);
   };
 
   function ensure(): Interface {
     if (rl !== null) return rl;
 
+    if (!inputCloseAttached) {
+      inputCloseAttached = true;
+      input.once('close', onStreamClosed);
+      input.once('error', onStreamClosed);
+    }
     const created = createInterface({ input, output });
     created.on('line', (line) => {
       if (pending === null) {
@@ -79,16 +117,8 @@ export function createReadlineSession(
       setStreamRef(input, false);
       resolve(line);
     });
-    created.on('close', () => {
-      ended = true;
-      detachProcessSigint();
-      if (pending === null) return;
-      if (!aborted && isTtyWritable(output)) output.write('\n');
-      const resolve = pending;
-      pending = null;
-      setStreamRef(input, false);
-      resolve(null);
-    });
+    created.on('close', onStreamClosed);
+    created.on('error', onStreamClosed);
     created.on('SIGINT', onSigint);
     // node:readline 仅在 output.isTTY 且读到原始 0x03 时发 rl 'SIGINT', 同步挂接 process SIGINT 以覆盖外部 kill -INT 与管道 stdout Ctrl+C
     if (input === process.stdin && !processSigintAttached) {
@@ -118,6 +148,7 @@ export function createReadlineSession(
       ) {
         ended = true;
         detachProcessSigint();
+        detachInputListeners();
         const bufferedLine = buffered.shift();
         if (bufferedLine === undefined) return Promise.resolve(null);
         output.write(`${prompt}\n`);
@@ -125,6 +156,26 @@ export function createReadlineSession(
       }
 
       const created = ensure();
+      // 若 createInterface() 触发同步 resume()->end/close, 绝不对已关闭 rl 调用 prompt() (防 ERR_USE_AFTER_CLOSE)
+      if (aborted) return Promise.resolve(null);
+      const afterState = input as {
+        readableEnded?: boolean;
+        destroyed?: boolean;
+      };
+      const rlClosed = (created as { closed?: boolean }).closed === true;
+      if (
+        ended ||
+        rl === null ||
+        rlClosed ||
+        afterState.readableEnded === true ||
+        afterState.destroyed === true
+      ) {
+        onStreamClosed();
+        const bufferedLine = buffered.shift();
+        if (bufferedLine === undefined) return Promise.resolve(null);
+        output.write(`${prompt}\n`);
+        return Promise.resolve(bufferedLine);
+      }
       created.setPrompt(prompt);
       created.prompt();
 
@@ -143,11 +194,15 @@ export function createReadlineSession(
       ended = true;
       buffered.length = 0;
       detachProcessSigint();
-      if (rl === null) return;
-      const current = rl;
-      rl = null;
-      current.off('SIGINT', onSigint);
-      current.close();
+      detachInputListeners();
+      if (rl !== null) {
+        const current = rl;
+        rl = null;
+        current.off('SIGINT', onSigint);
+        current.off('error', onStreamClosed);
+        current.close();
+      }
+      finishPendingAsNull(false);
       setStreamRef(input, false);
     },
   };
