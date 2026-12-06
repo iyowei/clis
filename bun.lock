@@ -73,7 +73,7 @@
     },
     "packages/fan-cli": {
       "name": "@iyowei/fan-cli",
-      "version": "1.15.0",
+      "version": "1.16.0",
       "bin": {
         "fan": "bin/fan.mjs",
       },
