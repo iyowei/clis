@@ -17,14 +17,14 @@
 2. **无外接显示器合盖 (`clamshell-closed`)**: 读取 `AppleClamshellState == 1` 且 `AppleClamshellCausesSleep != 0` 时立即切回 `auto`。当用户合盖接外接显示器办公 (Clamshell 模式) 时, 系统会把 `AppleClamshellCausesSleep` 置为 `0`, 这时守护继续保留手动转速。
 3. **后台维护唤醒 (`DarkWake`)**: macOS 睡眠期间会悄悄醒来收邮件或做 Time Machine 备份, 这叫 `DarkWake` (`IOPMUserTriggeredFullWake == 0` 且 `IOPMUserIsActive != 1`, 属性缺失时不误判为 `DarkWake`)。醒来先等 `0.5s` 让电源域属性落稳再判定: 如果是 `DarkWake`, 风扇保持 `auto` 不吵人; 等用户掀盖或敲键盘亮屏, 电源域升格为 `FullWake` (`IOPMUserIsActive == 1` 或 `IOPMUserTriggeredFullWake == 1`), `on_interest_cb` 会立刻把 `state.json` 里的手动设定恢复回去。亮屏状态下仅仅息屏 (Display Sleep) 不会触发暂停。
 
-从睡眠恢复 (`apply_saved_state`) 时, 部分 Mac 的 AppleSMC 刚上电会短暂拒绝写入, 所以守护最多重试 10 次 (每次间隔 `0.5s`)。重试间隙如果系统又合盖或休眠, 会立刻中止恢复并重新放回 `auto`。在上述睡眠态 (`is_sleeping`) 期间, 本地 IPC 拒绝一切 `mutate` 写入; 合盖/后台唤醒暂停态 (`is_suspended`) 期间拒绝手动锁速但放行 `auto` / 纯 `boostTempC`, 均返回 `DAEMON_FAILED` (`reason: 'daemon_suspended'`, 客户端不回退 `sudo`)。
+从睡眠恢复 (`apply_saved_state`) 时, 部分 Mac 的 AppleSMC 刚上电会短暂拒绝写入, 所以守护最多重试 10 次 (每次间隔 `0.5s`)。重试间隙如果系统又合盖或休眠, 会立刻中止恢复并重新放回 `auto`。在上述睡眠态 (`is_sleeping`) 期间, 本地 IPC 拒绝一切 `mutate` 写入; 合盖/后台唤醒暂停态 (`is_suspended`) 期间拒绝手动锁速但放行 `auto` / 纯 `boostTempC` / `boostFullTempC` 曲线更新, 均返回 `DAEMON_FAILED` (`reason: 'daemon_suspended'`, 客户端不回退 `sudo`)。
 
-## 积极散热曲线 (`auto` + `floor`)、可配置阈值与非对称 EMA
+## 积极散热曲线 (`auto` + `floor`)、可配置双阈值与非对称 EMA
 
-`fan set` 和 `fan min` 默认写入 `strategy: 'floor'` (保底下限模式, 除非用户显式传 `--fixed` 锁死恒定转速), `fan auto` 写入 `mode: 'auto'`。两种持久化模式共享同一套**积极散热起始阈值** (`state.json` v1 可选字段 `boostTempC`, 默认 `45.0°C` = `FAN_DEFAULT_BOOST_TEMP_C`, 允许用户经 `fan boost <30-85|default>` 在 `30–85°C` 范围内自定义):
+`fan set` 和 `fan min` 默认写入 `strategy: 'floor'` (保底下限模式, 除非用户显式传 `--fixed` 锁死恒定转速), `fan auto` 写入 `mode: 'auto'`。两种持久化模式共享同一套**积极散热温区双阈值** (`state.json` v1 可选字段 `boostTempC` 起速温度, 默认 `45.0°C` = `FAN_DEFAULT_BOOST_TEMP_C`, 允许 `30–85°C`; `boostFullTempC` 满速温度, 默认 `63.0°C` = `FAN_DEFAULT_BOOST_FULL_TEMP_C`, 允许 `35–95°C`, 且要求最小跨度 `boostFullTempC >= boostTempC + 5.0°C` = `FAN_MIN_BOOST_SPAN_C`; 均可通过 `fan boost [start [full]|start..full|default]` 自定义; 若读取旧版仅保存高 `boostTempC` (`> 58°C`) 且缺省 `boostFullTempC` 的 `state.json`, 解析器自动按 `min(95, boostTempC + 18)` 顺延满速温度以保持向后兼容):
 
-- **`floor` 模式 (`set` / `min`)**: 低温时稳稳守在用户设定的 `floor_rpm`, 核心温度超过 `boostTempC` 就沿曲线平滑提速, 降温后回落至下限;
-- **持久化 `auto` 模式 (`fan auto`)**: 低温空闲时保持 macOS 原生自动温控 (允许降至 `0 RPM` 停转); 核心温度超过 `boostTempC` 时守护自动介入 (`auto_active[i] = true`) 沿同一曲线积极提速散热, 降温至 `boostTempC - 3.0°C` (`TEMP_AUTO_HYSTERESIS = 3.0`, 默认 `42.0°C`) 以下时重新交还 macOS 原生 `auto` 并按需清零 `Ftst` (3°C 回差防止临界点反复启停); 执行 `fan auto` 或 `fan boost` 时若当前核心温度已高于阈值, 守护/控制器会立刻执行对应提速或释放, 无需等待下个轮询周期;
+- **`floor` 模式 (`set` / `min`)**: 低温时稳稳守在用户设定的 `floor_rpm`, 核心温度超过 `boostTempC` 就沿线性曲线加速至 `boostFullTempC` 满速, 降温后回落至下限;
+- **持久化 `auto` 模式 (`fan auto`)**: 低温空闲时保持 macOS 原生自动温控 (允许降至 `0 RPM` 停转); 核心温度超过 `boostTempC` 时守护自动介入 (`auto_active[i] = true`) 沿同一线性曲线积极提速散热, 降温至 `boostTempC - 3.0°C` (`TEMP_AUTO_HYSTERESIS = 3.0`, 默认 `42.0°C`) 以下时重新交还 macOS 原生 `auto` 并按需清零 `Ftst` (3°C 回差防止临界点反复启停); 执行 `fan auto` 或 `fan boost` 时若当前核心温度已高于阈值, 守护/控制器会立刻执行对应提速或释放, 无需等待下个轮询周期;
 - **`--fixed` / `max` / `--once`**: 不参与积极散热提速 (`--fixed` 与 `max` 零温度轮询, `--once` 进入 `detached` 避让)。
 
 温度采样每 `2.5s` 跑一轮 (`THERMAL_POLL_SEC = 2.5`), 依次探测 `AppleSMC` 热点键 (`Tp*` / `Te*` / `Tg*` / `TC0D`) 或 `IOHIDEventSystemClient` (`PMU tdie*`)。拿到原始温度后先过一层**非对称 EMA (指数移动平均)** (`update_ema_temp`):
@@ -32,14 +32,14 @@
 - **升温快跟 (`alpha = 0.55`)**: `raw_temp > ema_temp` 时权重高, 芯片突然跑满负载能快速响应;
 - **降温缓落 (`alpha = 0.25`)**: `raw_temp <= ema_temp` 时权重低, 避免温度在临界点上下抖动导致风扇转速来回拉锯。
 
-平滑后的温度 `ema_temp` 与生效阈值 `boost_start` (`state_resolve_boost_temp_c`) 喂给 `compute_thermal_boost_rpm()` 计算目标转速 (`auto` 模式下 `floor_rpm = minRpm`):
+平滑后的温度 `ema_temp` 与生效双阈值 `boost_start` (`state_resolve_boost_temp_c`)、`boost_full` (`state_resolve_boost_full_temp_c`) 喂给 `compute_thermal_boost_rpm()` 计算目标转速 (`auto` 模式下 `floor_rpm = minRpm`):
 
 - `<= boost_start` (默认 `45.0°C`): `floor` 维持用户 `floor_rpm`; `auto` 在未激活态保持系统 `auto`, 在已激活态于 `(boost_start - 3.0°C, boost_start]` 迟滞带内缓守 `minRpm`, 降至 `<= boost_start - 3.0°C` 释放回系统 `auto`;
-- `>= 92.0°C` (`TEMP_BOOST_FULL`): 直接拉满风扇最大允许转速 `maxRpm`;
-- `boost_start ~ 92.0°C` 之间: 先归一化 `x = (temp_c - boost_start) / (92.0 - boost_start)`, 再走一条先缓后陡的二次混合曲线:
+- `>= boost_full` (默认 `63.0°C`, `TEMP_BOOST_FULL` = `FAN_DEFAULT_BOOST_FULL_TEMP_C`): 直接拉满风扇最大允许转速 `maxRpm`;
+- `boost_start ~ boost_full` 之间: 走陡峭均匀的线性提速曲线:
 
 ```text
-ratio = 0.35 * x + 0.65 * x^2
+ratio = (temp_c - boost_start) / (boost_full - boost_start)
 thermal_rpm = minRpm + ratio * (maxRpm - minRpm)
 target = max(thermal_rpm, clamped_floor)
 ```
@@ -64,7 +64,7 @@ target = max(thermal_rpm, clamped_floor)
 
 ## 修订记录
 
-| 日期       | 修订说明                                                                                              |
-| ---------- | ----------------------------------------------------------------------------------------------------- |
-| 2026-12-03 | 初版: 依据 `native/daemon.c`、`native/thermal.c` 与 `thermal.h` 整理                                  |
-| 2026-12-06 | 全系统默认积极散热阈值调整为 `45°C` 并覆盖 `auto` 模式 (3°C 迟滞释放), 支持 `state.json` `boostTempC` |
+| 日期       | 修订说明                                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-03 | 初版: 依据 `native/daemon.c`、`native/thermal.c` 与 `thermal.h` 整理                                                                                             |
+| 2026-12-06 | 全系统默认积极散热曲线收敛为线性 `45°C -> 63°C` 满速并覆盖 `auto` 模式 (3°C 迟滞释放), 支持 `state.json` `boostTempC` / `boostFullTempC` 双阈值 (最小跨度 `5°C`) |

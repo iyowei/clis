@@ -22,7 +22,7 @@ macOS 工具 / 系统工具 / 效率工具 / 命令行工具 / 开源软件 / ma
 
 MacBook 的默认温控一向偏保守, 剪视频、跑重任务或者夏天室温高一点时, 掌托和键盘都已经发烫了, 风扇才肯慢半拍地提速。很多人会装一个菜单栏调速软件来提前吹风, 但为了偶尔手动拉一下转速, 专门在顶部状态栏多挂一个常驻应用、再添一项开机自启, 用起来总觉得太重。
 
-`fan` 把手动调风扇这件事收回到几条顺手的终端命令里。平时看温度和转速不用输密码, 想提前降温就敲一句 `fan set 3000` 或 `fan set 60%`, 临时跑重负载直接 `fan max`, 忙完一句 `fan auto` 交回系统。日常最省心的是 `fan` 默认的「保底最低转速」策略: 平时按设定值稳稳转, 不会忽快忽慢; 真遇上高负载、机身温度超过 45°C 时, 依然会自动提速兜底散热 (包括 `fan auto` 自动模式, 阈值也可用 `fan boost` 自行调整), 等凉快下来再慢慢回落到设定转速或停转, 不用担心手动设低后忘了改回来把电脑烤坏。如果确实需要锁死恒定转速, 或者只想临时吹一会儿不保存设置, 加上对应选项就能切过去。
+`fan` 把手动调风扇这件事收回到几条顺手的终端命令里。平时看温度和转速不用输密码, 想提前降温就敲一句 `fan set 3000` 或 `fan set 60%`, 临时跑重负载直接 `fan max`, 忙完一句 `fan auto` 交回系统。日常最省心的是 `fan` 默认的「保底最低转速」策略: 平时按设定值稳稳转, 不会忽快忽慢; 真遇上高负载、机身温度超过 45°C 时, 依然会沿线性曲线快速提速并在 63°C 直接满速兜底散热 (包括 `fan auto` 自动模式, 起速与满速温度均可用 `fan boost` 自行调整), 等凉快下来再慢慢回落到设定转速或停转, 不用担心手动设低后忘了改回来把电脑烤坏。如果确实需要锁死恒定转速, 或者只想临时吹一会儿不保存设置, 加上对应选项就能切过去。
 
 手动控风扇最容易踩的两个坑, 一个是合盖塞进包里风扇还在空转, 另一个是每次调速都要反复输密码。`fan` 只在第一次保存设置时让输一次管理员密码, 之后日常改转速直接生效; 没接外接显示器合盖或电脑休眠时自动把控制权交回系统停转, 接外接屏合盖放在桌上办公时照常保持转速, 下次开盖、唤醒或重启后自动接上原来的设置。哪天不想用了, 一行 `fan uninstall` 把后台服务和配置一块清干净, 不会像不少桌面软件那样卸完还留一地残留文件。
 
@@ -30,7 +30,7 @@ MacBook 的默认温控一向偏保守, 剪视频、跑重任务或者夏天室�
 
 - 不用装常驻菜单栏软件, 装完直接用, 不在后台白占资源, 也不顺带拉一堆用不着的额外软件。
 - 随时查看实时转速和电脑温度, 想提前压温还是保持安静, 一行命令就能调: 支持直接填转速或百分比, 也能一键拉满全速或交回系统自动控制。
-- 调速默认只设「保底最低转速」, 不怕手滑把电脑烤坏: 平时按设定的转速稳稳吹, 电脑真烫起来 (超过 45°C, 支持 `fan boost` 自定义) 仍会自动平滑提速散热 (`fan auto` 同样生效), 降温后再自己回落; 想彻底锁死恒定转速, 或只临时吹一会儿也照样支持。
+- 调速默认只设「保底最低转速」, 不怕手滑把电脑烤坏: 平时按设定的转速稳稳吹, 电脑真烫起来 (默认 45°C 起线性提速、63°C 满速, 支持 `fan boost` 自定义) 仍会自动加速散热 (`fan auto` 同样生效), 降温后再自己回落; 想彻底锁死恒定转速, 或只临时吹一会儿也照样支持。
 - 合盖和休眠不用操心: 没接外接显示器合盖装进包里, 或者电脑进入休眠时, 自动交回系统停转; 接外接显示器合盖办公照常保持转速; 开盖、唤醒和重启后自动恢复之前的设置。
 - 只在第一次保存设置时输一次管理员密码, 之后随时改转速直接生效, 不用每次调速都被密码框打断。
 - 安装、更新和卸载一条龙省心: 支持 Homebrew 或一行脚本直接安装 (电脑里没装过开发运行环境也能直接装好), 界面中英文跟着系统语言自动切换, 平时跑 `fan update` 升级, 不想用了跑 `fan uninstall` 一键彻底卸干净, 不留残留。
@@ -76,7 +76,7 @@ fan uninstall
 ### 推荐理由
 
 - 不用在菜单栏多挂一个常驻软件, 也不用面对一堆复杂面板, 装完就在终端随手用。
-- 默认只设最低转速下限、不封死散热上限, 超过 45°C 自动提速兜底 (`auto` 模式同样生效, 可用 `fan boost` 自定义), 普通用户也能放心手动控风。
+- 默认只设最低转速下限、不封死散热上限, 默认 45°C 起线性提速并在 63°C 满速兜底 (`auto` 模式同样生效, 起速与满速温度均可用 `fan boost` 自定义), 普通用户也能放心手动控风。
 - 塞进包里合盖自动停、外接屏合盖照常转、唤醒和重启自动恢复, 不用每次来回手动切换。
 - 首次保存只输一次密码, 后续调速直接生效; 自带 `fan update` 升级和 `fan uninstall` 一键彻底清理, 试用零负担。
 - MIT 协议开源免费, 一行 Homebrew 或安装脚本就能装好, 也支持免安装先跑一下看看本机当前的转速和温度。
@@ -89,7 +89,7 @@ fan uninstall
 
 平时在 MacBook 上跑编译或导出视频, 键盘底座已经烫手了, 系统风扇还在慢悠悠装死。不想为了偶尔提前拉一下转速降降温, 在菜单栏挂个 Macs Fan Control 这类常驻软件, 干脆自己写了个小工具 `fan`, 直接在终端敲命令调。
 
-平时看转速和温度不用输密码, `fan` 或 `fan status -w 1` 就能盯着看。调速默认只设「保底最低转速」, 比如 `fan set 3000` 或 `fan set 60%`, 平时按这个转速稳稳吹, 真跑重活超过 45°C 还是会自动平滑提速散热 (`auto` 模式也一样, 阈值可以用 `fan boost` 自定义), 降下来自己回落, 不用怕手动设低把机器烤坏。确实想锁死恒定转速就加 `--fixed`, 只临时吹一会儿不保存加 `--once`, 全速和恢复自动直接 `fan max`、`fan auto`。
+平时看转速和温度不用输密码, `fan` 或 `fan status -w 1` 就能盯着看。调速默认只设「保底最低转速」, 比如 `fan set 3000` 或 `fan set 60%`, 平时按这个转速稳稳吹, 真跑重活超过 45°C 会沿线性曲线快速提速并在 63°C 直接满速散热 (`auto` 模式也一样, 起速与满速温度均可用 `fan boost` 自定义), 降下来自己回落, 不用怕手动设低把机器烤坏。确实想锁死恒定转速就加 `--fixed`, 只临时吹一会儿不保存加 `--once`, 全速和恢复自动直接 `fan max`、`fan auto`。
 
 比较省心的是合盖和权限这两块: 没接外接显示器合盖装包或者电脑休眠时, 会自动交回系统停转, 不会在包里空转掉电; 接了外接屏合盖办公照常维持转速; 开盖、唤醒和重启后自动恢复原来的设置。只有第一次保存设置时会输一次密码装好后台服务, 之后改转速直接生效, 不用反复输密码。界面中英文跟着系统走, 平时跑 `fan update` 升级, 不想用了跑 `fan uninstall` 一行把后台服务和配置全清干净 (想留着配置或后台也可以加 `--keep-config` 或 `--keep-daemon`)。
 
@@ -141,7 +141,7 @@ fan - 不用常驻菜单栏软件的 Mac 命令行风扇控制工具
 ### 推荐理由
 
 1. 不用装常驻菜单栏软件: 打开终端敲 `fan` 就能看实时转速和温度, `fan set 3000`、`fan max`、`fan auto` 随手调速, 平时不在菜单栏和后台多占资源。
-2. 默认保底最低转速, 不怕烤坏机器: `fan set` 与 `fan min` 默认只定最低转速下限, 温度超过 45°C 自动平滑提速 (`fan auto` 同样生效, 可用 `fan boost` 自定义阈值)、降温后回落; 需要锁死恒定转速或临时生效, 加 `--fixed` 或 `--once` 即可。
+2. 默认保底最低转速, 不怕烤坏机器: `fan set` 与 `fan min` 默认只定最低转速下限, 超过 45°C 自动沿线性曲线加速并在 63°C 满速 (`fan auto` 同样生效, 起速与满速可用 `fan boost` 自定义)、降温后回落; 需要锁死恒定转速或临时生效, 加 `--fixed` 或 `--once` 即可。
 3. 照顾合盖与休眠场景: 没接外接显示器合盖装包或进入休眠时自动交回系统停转, 外接显示器合盖办公照常维持转速, 开盖、唤醒与重启后自动恢复之前的设置。
 4. 只输一次密码, 装卸都不留残留: 首次保存设置只输一次系统密码, 后续调速直接生效; 支持 Homebrew、一键脚本和 `bunx` 免装试用, 中英文跟随系统自动切换, 自带 `fan update` 升级与 `fan uninstall` 一键彻底清理。
 
@@ -189,7 +189,7 @@ Built `fan`: Mac fan control without a menu-bar app.
 brew install iyowei/tap/fan
 fan set 3000 / fan max / fan auto
 
-Default active cooling (ramps >45°C across auto & floor, tunable via `fan boost`), stops on lid close/sleep, one-time password, clean `fan uninstall`.
+Default active cooling (linear ramp 45°C..63°C across auto & floor, tunable via `fan boost`), stops on lid close/sleep, one-time password, clean `fan uninstall`.
 
 https://github.com/iyowei/clis/tree/main/packages/fan-cli #macOS #CLI
 
@@ -205,7 +205,7 @@ Next two posts cover safe defaults and setup.
 
 第二条:
 
-`fan set` uses a speed floor by default: it holds your target RPM, still ramps above 45°C (including `fan auto`; customize via `fan boost`), and cools back down (`--fixed` locks RPM, `--once` stays temporary).
+`fan set` uses a speed floor by default: it holds your target RPM, linearly ramps across 45°C..63°C to full speed (including `fan auto`; customize start & full temps via `fan boost`), and cools back down (`--fixed` locks RPM, `--once` stays temporary).
 
 On lid close (no external display) or sleep, it returns control to macOS `auto` and restores on wake or reboot.
 
@@ -221,7 +221,7 @@ https://github.com/iyowei/clis/tree/main/packages/fan-cli
 不想为了偶尔拉一下 Mac 风扇在菜单栏挂个常驻软件, 写了款轻量命令行工具 `fan`:
 - `brew install iyowei/tap/fan` 一行装好, 也支持一键脚本或 `bunx @iyowei/fan-cli` 先试
 - `fan set 3000` / `fan set 60%` / `fan max` / `fan auto`, 随时看温度调转速
-- 默认只设保底最低转速, 超过 45°C 仍会自动提速防烤机 (`fan auto` 同样生效, `fan boost` 可自定义阈值)
+- 默认只设保底最低转速, 45°C 起线性提速、63°C 满速防烤机 (`fan auto` 同样生效, `fan boost` 可自定义起速与满速温度)
 - 没接外接屏合盖和休眠自动停转, 开盖重启自动恢复
 - 首次保存只输一次密码, 不想用了 `fan uninstall` 一键清干净
 
@@ -246,7 +246,7 @@ GitHub: https://github.com/iyowei/clis/tree/main/packages/fan-cli
 
 Here is what it handles out of the box:
 - Check live RPM and temperature without a password using `fan` or `fan status -w 1`.
-- `fan set 3000` and `fan set 60%` set a minimum speed floor by default instead of pinning the fans low. If your Mac heats up past 45°C (including in `fan auto`; tunable via `fan boost`), the fans still ramp up automatically and settle back down once it cools. You can still lock a constant speed with `--fixed`, apply a temporary tweak with `--once`, or run `fan max` and `fan auto`.
+- `fan set 3000` and `fan set 60%` set a minimum speed floor by default instead of pinning the fans low. If your Mac heats up past 45°C (including in `fan auto`), the fans linearly ramp up to full speed at 63°C (both start and full temps tunable via `fan boost`) and settle back down once it cools. You can still lock a constant speed with `--fixed`, apply a temporary tweak with `--once`, or run `fan max` and `fan auto`.
 - Closing the lid without an external monitor or putting your Mac to sleep hands control back to macOS so fans stop spinning in your bag. Keeping the lid closed with an external display attached keeps your setting, and waking or rebooting brings it back automatically.
 - It asks for your password once on the first saved setting to install a tiny background helper; after that, changing speeds works immediately without prompting again.
 - `fan update` handles updates, and `fan uninstall` strips out the background helper and config cleanly if you decide it is not for you.
@@ -278,7 +278,7 @@ Repo and demo GIF: https://github.com/iyowei/clis/tree/main/packages/fan-cli
 Details that matter if you wire it into scripts or status bars:
 - `fan status -w 1 --json` streams newline-delimited JSON (NDJSON), so you can pipe live RPM and temperature straight into `jq`, status bars, or custom scripts.
 - Keeps `stdout` (data/JSON) separate from `stderr` (status/errors), respects `NO_COLOR` and `TERM=dumb`, handles POSIX `--`, and uses predictable `0`/`1` exit codes.
-- `fan set 3000` and `fan set 60%` default to a minimum RPM floor (ramps smoothly above 45°C across `auto` and floor presets, tunable via `fan boost`, and drops back down). Pass `--fixed` to hold a constant speed, `--once` for a non-persisted override, or use `fan max` and `fan auto`.
+- `fan set 3000` and `fan set 60%` default to a minimum RPM floor (linear ramp across 45°C..63°C to full speed for both `auto` and floor presets, tunable via `fan boost`, and drops back down). Pass `--fixed` to hold a constant speed, `--once` for a non-persisted override, or use `fan max` and `fan auto`.
 - Prompts for `sudo` once on the first persisted write to install a root `LaunchDaemon`; subsequent writes talk over a local Unix socket with command allowlisting and peer UID checks. Hands control back to macOS `auto` on lid close (without an external display), sleep, and DarkWake, then restores on wake or reboot.
 - Ships with built-in `fan update` and `fan uninstall` (removes the daemon, state, and config cleanly; supports `--keep-daemon` and `--keep-config`). Core logic is also published separately as `@iyowei/fan` if you want a programmable TypeScript API.
 
@@ -306,9 +306,9 @@ Hi HN,
 
 I wrote `fan` (`@iyowei/fan-cli`) because I wanted to spin up my MacBook's fans before long builds without keeping a menu-bar app running in the background.
 
-Reading sensors (`fan` or `fan status -w 1`) needs no privileges and talks straight to AppleSMC via IOKit using a bundled ~269 KiB Universal Mach-O C helper (`arm64` + `x86_64`) linked only against macOS system frameworks, with zero Python, Xcode Command Line Tools, or third-party runtime dependencies.
+Reading sensors (`fan` or `fan status -w 1`) needs no privileges and talks straight to AppleSMC via IOKit using a bundled ~285 KiB Universal Mach-O C helper (`arm64` + `x86_64`) linked only against macOS system frameworks, with zero Python, Xcode Command Line Tools, or third-party runtime dependencies.
 
-The two failure modes I cared most about were cooking the machine by forgetting a low manual setting, and leaving fans running after closing the lid into a backpack. By default, `fan set` and `fan min` act as a minimum RPM floor rather than a hard cap: if the hotspot passes 45°C (both `floor` and persisted `auto`, customizable via `fan boost`), the daemon smoothly ramps fans up and cools back down afterward (`--fixed` locks a constant RPM; `--once` applies temporarily without saving). On lid close without an external display, sleep, or DarkWake, it hands control back to macOS `auto` and restores your preset on wake or reboot. Clamshell mode with an external monitor keeps the configured speed.
+The two failure modes I cared most about were cooking the machine by forgetting a low manual setting, and leaving fans running after closing the lid into a backpack. By default, `fan set` and `fan min` act as a minimum RPM floor rather than a hard cap: if the hotspot passes 45°C (both `floor` and persisted `auto`, linearly ramping to full speed at 63°C, both customizable via `fan boost`), the daemon actively ramps fans up and cools back down afterward (`--fixed` locks a constant RPM; `--once` applies temporarily without saving). On lid close without an external display, sleep, or DarkWake, it hands control back to macOS `auto` and restores your preset on wake or reboot. Clamshell mode with an external monitor keeps the configured speed.
 
 To avoid typing `sudo` on every tweak, the first persisted write elevates once to install a root `LaunchDaemon` (`com.iyowei.fan`). After that, write commands go over `/Library/Application Support/iyowei-fan/fan.sock` with a fixed command allowlist, bounds checks, root ownership checks, and `getpeereid` verification, with no shell execution in the daemon. When you want it gone, `fan uninstall` tears down the daemon, state, and config cleanly (`--keep-daemon` and `--keep-config` are available if you want to keep either).
 
@@ -330,7 +330,7 @@ Curious to hear how it behaves across different MacBook Pro, Mac Studio, and Mac
 - [fan](https://github.com/iyowei/clis/tree/main/packages/fan-cli) - Lightweight macOS CLI to inspect temperatures and control Mac fan speeds with sleep/lid-close safety and clean uninstall.
 
 `agarrharr/awesome-cli-apps` (macOS / System):
-- [fan](https://github.com/iyowei/clis/tree/main/packages/fan-cli) - Control Apple Silicon / Mac fan speeds via AppleSMC with 45°C customizable thermal boost, sleep auto-stop, and NDJSON output.
+- [fan](https://github.com/iyowei/clis/tree/main/packages/fan-cli) - Control Apple Silicon / Mac fan speeds via AppleSMC with 45°C..63°C customizable thermal boost, sleep auto-stop, and NDJSON output.
 
 `awesome-bun` / `awesome-nodejs` (Utilities / CLI):
 - [@iyowei/fan-cli](https://github.com/iyowei/clis/tree/main/packages/fan-cli) - macOS AppleSMC fan control CLI with `--json` / NDJSON streaming, one-time sudo daemon, and standalone `@iyowei/fan` API.
@@ -342,7 +342,7 @@ PR 标题: `Add fan (@iyowei/fan-cli) to macOS CLI tools`
 PR 描述:
 - Project: `fan` (`@iyowei/fan-cli`)
 - Link: https://github.com/iyowei/clis/tree/main/packages/fan-cli
-- Summary: MIT-licensed macOS CLI for reading temperatures and controlling Mac fan speeds via AppleSMC IOKit. Defaults to a minimum RPM floor (ramps above 45°C across `auto` and floor presets, tunable via `fan boost`), returns fans to `auto` on lid close/sleep/DarkWake and restores on wake/reboot, installs via Homebrew (`brew install iyowei/tap/fan`) or a standalone script, includes `fan update` and clean `fan uninstall`, and exposes `@iyowei/fan` as a programmable API.
+- Summary: MIT-licensed macOS CLI for reading temperatures and controlling Mac fan speeds via AppleSMC IOKit. Defaults to a minimum RPM floor (linearly ramps across 45°C..63°C across `auto` and floor presets, tunable via `fan boost`), returns fans to `auto` on lid close/sleep/DarkWake and restores on wake/reboot, installs via Homebrew (`brew install iyowei/tap/fan`) or a standalone script, includes `fan update` and clean `fan uninstall`, and exposes `@iyowei/fan` as a programmable API.
 
 ## 发布节奏与自检
 

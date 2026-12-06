@@ -15,6 +15,7 @@ import {
   applyThermalBoostToRequests,
   hasPostDaemonDrift,
   planBoostThresholdAdjustments,
+  resolveBoostFullTempC,
   resolveBoostTempC,
 } from './thermal.ts';
 import type {
@@ -93,6 +94,7 @@ function persistWithRollback(input: {
   transport: FanTransport;
   rollbackTargets: readonly FanInfo[];
   boostTempUpdate: number | null | undefined;
+  boostFullTempUpdate: number | null | undefined;
   locale?: FanLocale;
 }): { persisted: FanPersistedState; didPersist: boolean } {
   const {
@@ -102,6 +104,7 @@ function persistWithRollback(input: {
     transport,
     rollbackTargets,
     boostTempUpdate,
+    boostFullTempUpdate,
     locale,
   } = input;
   try {
@@ -110,6 +113,8 @@ function persistWithRollback(input: {
       updates,
       undefined,
       boostTempUpdate,
+      boostFullTempUpdate,
+      locale,
     );
     store.write(next);
     return { persisted: next, didPersist: true };
@@ -196,6 +201,7 @@ function tryDaemonIpcMutation(
     requests: readonly FanWriteRequest[];
     updates: Readonly<Record<string, PersistedFanEntry>>;
     boostTempUpdate?: number | null;
+    boostFullTempUpdate?: number | null;
     shouldPersist: boolean;
     waitBeforeMutate: boolean;
   },
@@ -211,6 +217,9 @@ function tryDaemonIpcMutation(
       ...(input.shouldPersist && input.boostTempUpdate !== undefined
         ? { boostTempC: input.boostTempUpdate }
         : {}),
+      ...(input.shouldPersist && input.boostFullTempUpdate !== undefined
+        ? { boostFullTempC: input.boostFullTempUpdate }
+        : {}),
     });
   } catch (error) {
     if (isIpcUnavailableError(error)) return null;
@@ -225,6 +234,7 @@ export function executeMutation(
     requests: readonly FanWriteRequest[];
     updates: Readonly<Record<string, PersistedFanEntry>>;
     boostTempUpdate?: number | null;
+    boostFullTempUpdate?: number | null;
     fanIndex: number | undefined;
     persist: boolean | undefined;
     syncDaemon: boolean;
@@ -260,6 +270,7 @@ export function executeMutation(
       requests: input.requests,
       updates: input.updates,
       boostTempUpdate: input.boostTempUpdate,
+      boostFullTempUpdate: input.boostFullTempUpdate,
       shouldPersist,
       waitBeforeMutate:
         preSyncedDaemonAction === 'installed' ||
@@ -310,6 +321,8 @@ export function executeMutation(
         input.updates,
         undefined,
         input.boostTempUpdate,
+        input.boostFullTempUpdate,
+        locale,
       )
     : existingState;
   const hotspotTempC = transport.readHotspotTempC?.();
@@ -322,9 +335,14 @@ export function executeMutation(
           input.updates,
           hotspotTempC,
           resolveBoostTempC(nextCandidate),
+          resolveBoostFullTempC(nextCandidate),
         )
       : [...input.requests];
-  } else if (input.boostTempUpdate !== undefined && nextCandidate !== null) {
+  } else if (
+    (input.boostTempUpdate !== undefined ||
+      input.boostFullTempUpdate !== undefined) &&
+    nextCandidate !== null
+  ) {
     directRequests = planBoostThresholdAdjustments(
       input.targets,
       nextCandidate,
@@ -352,6 +370,7 @@ export function executeMutation(
       transport,
       rollbackTargets,
       boostTempUpdate: input.boostTempUpdate,
+      boostFullTempUpdate: input.boostFullTempUpdate,
       locale,
     });
     persisted = saved.persisted;

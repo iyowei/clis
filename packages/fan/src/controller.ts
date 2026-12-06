@@ -21,8 +21,11 @@ import {
   getEnvSourcedStatePath,
 } from './state.ts';
 import {
+  MIN_BOOST_SPAN_C,
   applyThermalBoostToRequests,
-  parseBoostTempSpec,
+  boostRangeInvalidError,
+  parseBoostRangeSpec,
+  resolveBoostFullTempC,
   resolveBoostTempC,
 } from './thermal.ts';
 import type {
@@ -250,6 +253,7 @@ function applyPersistedPreset(deps: MutationDeps): FanStatusReport {
           persisted.fans,
           hotspotTempC,
           resolveBoostTempC(persisted),
+          resolveBoostFullTempC(persisted),
         )
       : [];
   const resultFans =
@@ -398,7 +402,7 @@ export function createFanController(
     },
 
     setBoostTemp(opts: SetBoostTempOptions): FanStatusReport {
-      const spec = parseBoostTempSpec(opts.temp, locale);
+      const spec = parseBoostRangeSpec(opts.temp, opts.fullTemp, locale);
       const allFans = transport.readFans();
       selectTargets(allFans, undefined, locale);
       if (stateStore === undefined) {
@@ -412,11 +416,36 @@ export function createFanController(
           { details: { reason: 'daemon_failed' } },
         );
       }
+      if (spec.kind === 'start') {
+        assertEnvStateStoreTrusted(stateStore, {
+          viaDaemonIpc: mutationDeps.daemonIpc !== undefined,
+          locale,
+        });
+        const inspected = inspectPersisted(stateStore);
+        if (inspected.warning === undefined) {
+          const curFull = resolveBoostFullTempC(inspected.persisted);
+          if (curFull < spec.startTempC + MIN_BOOST_SPAN_C - 1e-9) {
+            throw boostRangeInvalidError(spec.startTempC, curFull, locale);
+          }
+        }
+      }
+      let boostTempUpdate: number | null;
+      let boostFullTempUpdate: number | null | undefined;
+      if (spec.kind === 'default') {
+        boostTempUpdate = null;
+        boostFullTempUpdate = null;
+      } else if (spec.kind === 'range') {
+        boostTempUpdate = spec.startTempC;
+        boostFullTempUpdate = spec.fullTempC;
+      } else {
+        boostTempUpdate = spec.startTempC;
+      }
       return executeMutation(mutationDeps, {
         targets: allFans,
         requests: [],
         updates: {},
-        boostTempUpdate: spec.kind === 'default' ? null : spec.tempC,
+        boostTempUpdate,
+        boostFullTempUpdate,
         fanIndex: undefined,
         persist: true,
         syncDaemon: true,

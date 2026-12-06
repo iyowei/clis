@@ -71,10 +71,10 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     { name: 'max', desc: '切换手动模式并拉满至最高转速 (默认记住)' },
     { name: 'min', desc: '设定最低起转转速 (维持最低转速不停转; 停转用 auto)' },
-    { name: 'auto', desc: '自动温控 (空闲可停转, 默认 > 45°C 积极散热并记住)' },
+    { name: 'auto', desc: '自动温控 (空闲可停转, 45°C->63°C 积极散热并记住)' },
     {
-      name: 'boost [temp]',
-      desc: '查看或修改积极散热阈值 (30-85°C / default, 默认 45°C)',
+      name: 'boost [range]',
+      desc: '查看或改散热曲线 (起速 [满速] / default, 45->63°C)',
     },
     { name: 'apply', desc: '立即按已记住的持久化配置恢复全部风扇转速' },
     {
@@ -166,11 +166,11 @@ export const CATALOG_ZH: HelpCatalog = {
       desc: '临时设为 50%, 不改写已记住配置',
     },
     { cmd: 'fan max', desc: '激活全速运转并记住' },
-    { cmd: 'fan auto', desc: '自动温控 (空闲停转, > 45°C 积极散热)' },
+    { cmd: 'fan auto', desc: '自动温控 (空闲停转, 45°C->63°C 积极散热)' },
     {
       cmd: 'fan boost',
-      tail: [['arg', '55']],
-      desc: '将积极散热起始阈值设为 55°C (default 恢复 45°C)',
+      tail: [['arg', '45 63']],
+      desc: '设置起速与满速温度 (或单传起速 / default 恢复)',
     },
     {
       cmd: 'fan lang',
@@ -185,7 +185,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       label: '积极散热',
-      desc: 'auto/set/min 默认 45°C 起提速至 92°C; fan boost 可改',
+      desc: 'auto/set/min 默认 45->63°C 线性提速; fan boost 可改',
     },
     {
       label: '守护联动',
@@ -249,11 +249,11 @@ export const CATALOG_EN: HelpCatalog = {
     { name: 'min', desc: 'Set minimum spinning floor (never stops; use auto)' },
     {
       name: 'auto',
-      desc: 'Auto thermal control (0 RPM idle, boosts > 45°C)',
+      desc: 'Auto thermal control (0 RPM idle, 45..63°C boost)',
     },
     {
-      name: 'boost [temp]',
-      desc: 'Inspect or set boost temp (30-85°C / default, 45°C)',
+      name: 'boost [range]',
+      desc: 'Inspect/tune boost curve (start [full] / default)',
     },
     { name: 'apply', desc: 'Re-apply saved preset across all fans' },
     {
@@ -348,11 +348,11 @@ export const CATALOG_EN: HelpCatalog = {
       desc: 'Set 50% temporarily without saving',
     },
     { cmd: 'fan max', desc: 'Run all fans at 100% full speed' },
-    { cmd: 'fan auto', desc: 'Auto control (idle stop, boosts > 45°C)' },
+    { cmd: 'fan auto', desc: 'Auto control (idle stop, 45..63°C boost)' },
     {
       cmd: 'fan boost',
-      tail: [['arg', '55']],
-      desc: 'Set boost temp to 55°C (use default for 45°C)',
+      tail: [['arg', '45 63']],
+      desc: 'Tune start & full boost temps (or default to reset)',
     },
     {
       cmd: 'fan lang',
@@ -367,7 +367,7 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       label: 'Auto Boost',
-      desc: 'auto/set/min ramp 45°C..92°C (edit via fan boost)',
+      desc: 'auto/set/min linear 45..63°C (edit via fan boost)',
     },
     {
       label: 'Sleep Sync',

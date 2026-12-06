@@ -98,6 +98,9 @@ function buildErrorDetails(obj: Record<string, unknown>): FanErrorDetails {
   if (typeof obj.maxRpm === 'number') details.maxRpm = obj.maxRpm;
   if (typeof obj.minTempC === 'number') details.minTempC = obj.minTempC;
   if (typeof obj.maxTempC === 'number') details.maxTempC = obj.maxTempC;
+  if (typeof obj.startTempC === 'number') details.startTempC = obj.startTempC;
+  if (typeof obj.fullTempC === 'number') details.fullTempC = obj.fullTempC;
+  if (typeof obj.minSpanC === 'number') details.minSpanC = obj.minSpanC;
   if (typeof obj.fanIndex === 'number') details.fanIndex = obj.fanIndex;
   if (typeof obj.maxIndex === 'number') details.maxIndex = obj.maxIndex;
   return details;
@@ -408,6 +411,9 @@ export function createMacOsDaemonIpc(
       ...(hasUpdates ? { updates: input.updates } : {}),
       ...(input.persist && input.boostTempC !== undefined
         ? { boostTempC: input.boostTempC }
+        : {}),
+      ...(input.persist && input.boostFullTempC !== undefined
+        ? { boostFullTempC: input.boostFullTempC }
         : {}),
       ...(!input.persist && input.reattach === true ? { reattach: true } : {}),
     };

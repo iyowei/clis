@@ -11,11 +11,11 @@
 
 为了把 `root` 进程暴露的攻击面压到最小, 服务端对请求体做**封闭白名单校验**:
 
-- 顶层只允许出现 `v`、`op`、`requests`、`persist`、`updates`、`reattach`、`boostTempC` 这 7 个字段;
+- 顶层只允许出现 `v`、`op`、`requests`、`persist`、`updates`、`reattach`、`boostTempC`、`boostFullTempC` 这 8 个字段;
 - `op` 只开放两个操作:
   - `ping`: 只允许 `{ "v": 1, "op": "ping" }`, 用于存活探活;
-  - `mutate`: 携带必填布尔持久化开关 `persist`、风扇变更列表 `requests` (`fanIndex`、`kind: "auto" | "manual"`、`targetRpm`) 及可选 `updates` (`persist: true` 且 `requests` 非空时必填) / `reattach`; 未携带 `boostTempC` 时 `requests` 须为 1..16 条, 而在 `persist: true` 下携带 `boostTempC` (`30–85` 有限数字或 `null` 恢复默认 `45°C`) 时允许 `requests: []` (最多 16 条) 仅更新阈值并由守护即时按当前热点温度重评估托管风扇;
-- **绝对不接收**文件路径、任意 SMC FourCC (4 字符 AppleSMC 键名) 键名、shell 命令或可执行参数。`mutate` 里的目标转速在服务端按真实 `F{i}Mn` / `F{i}Mx` 校验范围 (越界打回 `INVALID_SPEED`), `boostTempC` 按 `30–85°C` 校验范围 (非法或越界打回 `INVALID_TEMPERATURE`, 且 `persist: false` 禁止夹带 `boostTempC`)。
+  - `mutate`: 携带必填布尔持久化开关 `persist`、风扇变更列表 `requests` (`fanIndex`、`kind: "auto" | "manual"`、`targetRpm`) 及可选 `updates` (`persist: true` 且 `requests` 非空时必填) / `reattach`; 未携带 `boostTempC` 与 `boostFullTempC` 时 `requests` 须为 1..16 条, 而在 `persist: true` 下携带 `boostTempC` (`30–85` 有限数字或 `null` 恢复默认 `45°C`) 和/或 `boostFullTempC` (`35–95` 有限数字或 `null` 恢复默认 `63°C`) 时允许 `requests: []` (最多 16 条) 仅更新散热曲线并由守护即时按当前热点温度重评估托管风扇;
+- **绝对不接收**文件路径、任意 SMC FourCC (4 字符 AppleSMC 键名) 键名、shell 命令或可执行参数。`mutate` 里的目标转速在服务端按真实 `F{i}Mn` / `F{i}Mx` 校验范围 (越界打回 `INVALID_SPEED`), `boostTempC` 按 `30–85°C`、`boostFullTempC` 按 `35–95°C` 校验并在合并既有状态后额外校验 `targetFull >= targetStart + 5°C` (非法、越界或跨度不足均打回 `INVALID_TEMPERATURE`, 且 `persist: false` 禁止夹带 `boostTempC` 或 `boostFullTempC`)。
 
 ## 双向身份验真 (`getpeereid`) 与路径完整性校验
 
@@ -31,14 +31,14 @@
 - **请求载荷上限 `16 KiB`** (`MAX_IPC_REQUEST_BYTES = 16384`): 累计接收字节严格超过 16 KiB 时立即回写错误 JSON 行并断开 (未满上限且缺少换行符的慢速连接则受下方 `2.0s` 读截止时间兜底断开);
 - **单连接读/写截止时间 `2.0s`** (`IPC_CONN_TIMEOUT_SEC = 2.0`): 从 `accept` 起以 `2.0s` 截止时间盯紧鉴权与请求读取循环 (`poll` 检查剩余时间, 超时立即断开), `dispatch_request` 的 SMC I/O 完成后另起独立 `+ 2.0s` 截止时间发回响应。
 
-所有安全校验不通过的情况 (`ipc_untrusted`、`ipc_unauthorized`) 一律走 **fail-closed** 策略: 客户端直接抛 `FanError('PERMISSION_DENIED')`, **绝不静默降级回 `sudo`**。此外, 当守护处于系统睡眠态 (`is_sleeping`) 时会拒绝一切 `mutate` 请求, 处于合盖或后台维护唤醒暂停态 (`is_suspended`) 时会拒绝手动锁速 (`wants_manual`) 但放行 `auto` / 纯 `boostTempC` 更新, 均返回 `DAEMON_FAILED` (`reason: 'daemon_suspended'`), 因不属于 `ipc_unavailable`, 客户端同样不回退 `sudo` 而直接向调用方报错。只有在 `isIpcUnavailableError(error)` 为真 (即 `DAEMON_FAILED` 且 `reason === 'ipc_unavailable'`, 代表守护尚未安装、停服或 `fan.sock` 不可达) 时, 控制器才会按需回退直连 `/usr/bin/sudo` 调用 `fan-helper`。
+所有安全校验不通过的情况 (`ipc_untrusted`、`ipc_unauthorized`) 一律走 **fail-closed** 策略: 客户端直接抛 `FanError('PERMISSION_DENIED')`, **绝不静默降级回 `sudo`**。此外, 当守护处于系统睡眠态 (`is_sleeping`) 时会拒绝一切 `mutate` 请求, 处于合盖或后台维护唤醒暂停态 (`is_suspended`) 时会拒绝手动锁速 (`wants_manual`) 但放行 `auto` / 纯 `boostTempC` / `boostFullTempC` 更新, 均返回 `DAEMON_FAILED` (`reason: 'daemon_suspended'`), 因不属于 `ipc_unavailable`, 客户端同样不回退 `sudo` 而直接向调用方报错。只有在 `isIpcUnavailableError(error)` 为真 (即 `DAEMON_FAILED` 且 `reason === 'ipc_unavailable'`, 代表守护尚未安装、停服或 `fan.sock` 不可达) 时, 控制器才会按需回退直连 `/usr/bin/sudo` 调用 `fan-helper`。
 
 ## `state.json` 原子校验与硬件回滚
 
 持久化状态文件位于 `/Library/Application Support/iyowei-fan/state.json` (`v1`), 由 TS 侧 (`packages/fan/src/state.ts`) 与 C 侧 (`packages/fan/native/state_fs.c`) 共同维护同一套校验语义:
 
 1. **防符号链接攻击**: 无论读还是写, TS 侧 (`readPersistedState` / `assertNoSymlinkPath`) 与 C 侧 (`read_and_validate_state` / `atomic_write_bytes` / `path_has_symlink_ancestor` / `ensure_dir_secure`) 均自根向下对**全部祖先中间路径组件**及目标自身逐一执行 `lstat` 符号链接检查 (仅豁免 macOS 标准根软链 `/var`、`/tmp`、`/etc`, C 侧临时文件亦通过 `O_NOFOLLOW` 打开), 发现符号链接即拒绝操作 (读盘及 TS 侧校验直接抛 `STATE_CORRUPT`), 从源头堵住路径中途被软链掉包;
-2. **前置损坏拦截**: 执行持久化写操作 (`set` / `max` / `min` / `auto` / `setBoostTemp`) 前先读盘合并现有状态。如果磁盘上的 `state.json` 已经损坏 (非法 JSON、超过 `65,536` 字节上限、schema 版本不对、条目超限或 `boostTempC` 非法/越界), 直接拒绝写入, 不动硬件也不覆盖旧文件; 只读 `status` 或临时 `--once` (`persist: false`) 则正常返回硬件读数并附带 `STATE_CORRUPT` 告警;
+2. **前置损坏拦截**: 执行持久化写操作 (`set` / `max` / `min` / `auto` / `setBoostTemp`) 前先读盘合并现有状态。如果磁盘上的 `state.json` 已经损坏 (非法 JSON、超过 `65,536` 字节上限、schema 版本不对、条目超限或 `boostTempC` / `boostFullTempC` 非法/越界/温差不足 `5°C`), 直接拒绝写入, 不动硬件也不覆盖旧文件; 只读 `status` 或临时 `--once` (`persist: false`) 则正常返回硬件读数并附带 `STATE_CORRUPT` 告警;
 3. **原子落盘与失败回滚**: 写盘时先写同目录临时文件, 设好 `0644` 权限再原子 `rename` 覆盖目标文件。如果多风扇 `AppleSMC` 写入半途失败 (C 侧 `handle_mutate`), 或硬件写入已经成功但紧接着写 `state.json` 失败且错误不是 `PERMISSION_DENIED`, 无论 TS 控制器还是 C IPC 服务端都会立即拿写入前保存的风扇快照 (`prev[]`) 做一次尽最大努力的硬件回滚, 并抛出明确说明回滚结果 (已回滚或回滚失败) 的错误, 避免出现"风扇已经锁速, 状态文件里却没记上"的分裂状态。
 
 4. **特权路径环境覆盖拒止 (`untrusted_env_path`)**:
@@ -49,10 +49,10 @@
 
 ## 修订记录
 
-| 日期       | 修订说明                                                                                              |
-| ---------- | ----------------------------------------------------------------------------------------------------- |
-| 2026-12-03 | 初版: 依据 `native/ipc.c`、`src/ipc.ts`、`src/state.ts` 与 `src/controller.ts` 整理                   |
-| 2026-12-03 | 补充 `native/state_fs.c` (`ensure_dir_secure`) 对全部祖先中间路径组件的符号链接检查                   |
-| 2026-12-03 | 同步 TS 侧 `assertNoSymlinkPath` 与 C 侧 IPC 客户端全祖先软链检查及 SMC 半途写失败回滚                |
-| 2026-12-04 | 补充特权路径环境变量拒止 (`untrusted_env_path`) 与 `fan update` 后自动守护同步 (`update-daemon-sync`) |
-| 2026-12-06 | `mutate` 白名单新增可选 `boostTempC` (`30–85°C` / `null`) 与 `INVALID_TEMPERATURE` 校验               |
+| 日期       | 修订说明                                                                                                                                         |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-03 | 初版: 依据 `native/ipc.c`、`src/ipc.ts`、`src/state.ts` 与 `src/controller.ts` 整理                                                              |
+| 2026-12-03 | 补充 `native/state_fs.c` (`ensure_dir_secure`) 对全部祖先中间路径组件的符号链接检查                                                              |
+| 2026-12-03 | 同步 TS 侧 `assertNoSymlinkPath` 与 C 侧 IPC 客户端全祖先软链检查及 SMC 半途写失败回滚                                                           |
+| 2026-12-04 | 补充特权路径环境变量拒止 (`untrusted_env_path`) 与 `fan update` 后自动守护同步 (`update-daemon-sync`)                                            |
+| 2026-12-06 | `mutate` 白名单新增可选 `boostTempC` (`30–85°C` / `null`) 与 `boostFullTempC` (`35–95°C` / `null`, 最小跨度 `5°C`) 及 `INVALID_TEMPERATURE` 校验 |

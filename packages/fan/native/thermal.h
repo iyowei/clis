@@ -13,7 +13,7 @@
 
 #define THERMAL_POLL_SEC 2.5
 #define TEMP_BOOST_START FAN_DEFAULT_BOOST_TEMP_C
-#define TEMP_BOOST_FULL 92.0
+#define TEMP_BOOST_FULL FAN_DEFAULT_BOOST_FULL_TEMP_C
 #define TEMP_AUTO_HYSTERESIS 3.0
 #define MAX_CONSECUTIVE_TEMP_MISSES 4
 
@@ -44,7 +44,7 @@ bool state_has_any_floor(const fan_persisted_state_t *cfg);
 bool state_has_any_thermal_managed(const fan_persisted_state_t *cfg);
 int resolve_entry_base_rpm(const fan_persisted_entry_t *e, double mn, double mx);
 int compute_thermal_boost_rpm(double floor_rpm, double mn, double mx, bool has_temp, double temp_c,
-                              double boost_start_c);
+                              double boost_start_c, double boost_full_c);
 int compute_floor_boost_rpm(double floor_rpm, double mn, double mx, bool has_temp, double temp_c);
 bool update_ema_temp(thermal_state_t *ts, bool has_raw, double raw_temp, double *out_ema);
 

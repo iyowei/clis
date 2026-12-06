@@ -283,9 +283,24 @@ bool state_is_valid_boost_temp_c(double temp_c) {
   return isfinite(temp_c) && temp_c >= FAN_MIN_BOOST_TEMP_C && temp_c <= FAN_MAX_BOOST_TEMP_C;
 }
 
+bool state_is_valid_boost_full_temp_c(double temp_c) {
+  return isfinite(temp_c) && temp_c >= FAN_MIN_BOOST_FULL_TEMP_C &&
+         temp_c <= FAN_MAX_BOOST_FULL_TEMP_C;
+}
+
 double state_normalize_boost_temp_c(double temp_c) {
   if (!isfinite(temp_c)) return FAN_DEFAULT_BOOST_TEMP_C;
   return floor(temp_c * 10.0 + 0.5) / 10.0;
+}
+
+double state_default_boost_full_for_start(double start_c) {
+  double eff = state_is_valid_boost_temp_c(start_c) ? state_normalize_boost_temp_c(start_c)
+                                                    : FAN_DEFAULT_BOOST_TEMP_C;
+  if (eff <= FAN_DEFAULT_BOOST_FULL_TEMP_C - FAN_MIN_BOOST_SPAN_C + 1e-9) {
+    return FAN_DEFAULT_BOOST_FULL_TEMP_C;
+  }
+  double shifted = state_normalize_boost_temp_c(eff + FAN_DEFAULT_BOOST_SPAN_C);
+  return shifted > FAN_MAX_BOOST_FULL_TEMP_C ? FAN_MAX_BOOST_FULL_TEMP_C : shifted;
 }
 
 double state_resolve_boost_temp_c(const fan_persisted_state_t *st) {
@@ -293,6 +308,16 @@ double state_resolve_boost_temp_c(const fan_persisted_state_t *st) {
     return st->boost_temp_c;
   }
   return FAN_DEFAULT_BOOST_TEMP_C;
+}
+
+double state_resolve_boost_full_temp_c(const fan_persisted_state_t *st) {
+  double start_c = state_resolve_boost_temp_c(st);
+  if (st != NULL && st->has_boost_full_temp_c &&
+      state_is_valid_boost_full_temp_c(st->boost_full_temp_c) &&
+      st->boost_full_temp_c >= start_c + FAN_MIN_BOOST_SPAN_C - 1e-9) {
+    return st->boost_full_temp_c;
+  }
+  return state_default_boost_full_for_start(start_c);
 }
 
 bool state_entry_equal(const fan_persisted_entry_t *a, const fan_persisted_entry_t *b) {
@@ -420,6 +445,30 @@ bool read_and_validate_state(const char *state_path, fan_persisted_state_t *out,
     tmp.boost_temp_c = state_normalize_boost_temp_c(bt_val);
   }
 
+  const json_val_t *bft = json_obj_get(root, "boostFullTempC");
+  if (bft != NULL) {
+    double bft_val = 0.0;
+    double eff_start = tmp.has_boost_temp_c ? tmp.boost_temp_c : FAN_DEFAULT_BOOST_TEMP_C;
+    if (!json_as_double(bft, &bft_val) || !state_is_valid_boost_full_temp_c(bft_val)) {
+      json_free(root);
+      if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
+      if (err_msg)
+        snprintf(err_msg, err_msg_cap, "持久化状态中 boostFullTempC 不合法: %s", state_path);
+      return false;
+    }
+    double norm_full = state_normalize_boost_temp_c(bft_val);
+    if (norm_full < eff_start + FAN_MIN_BOOST_SPAN_C - 1e-9) {
+      json_free(root);
+      if (err_code) snprintf(err_code, err_code_cap, "STATE_CORRUPT");
+      if (err_msg)
+        snprintf(err_msg, err_msg_cap, "持久化状态中 boostFullTempC 必须比起始阈值至少高 5°C: %s",
+                 state_path);
+      return false;
+    }
+    tmp.has_boost_full_temp_c = true;
+    tmp.boost_full_temp_c = norm_full;
+  }
+
   for (size_t i = 0; i < fans->u.obj.len; i++) {
     const char *k = fans->u.obj.entries[i].key;
     int idx = -1;
@@ -468,12 +517,18 @@ static void sb_append_clean_num(strbuf_t *sb, double v) {
 
 void serialize_persisted_state(const fan_persisted_state_t *st, strbuf_t *sb, bool pretty) {
   bool emit_boost = st->has_boost_temp_c && state_is_valid_boost_temp_c(st->boost_temp_c);
+  bool emit_full =
+      st->has_boost_full_temp_c && state_is_valid_boost_full_temp_c(st->boost_full_temp_c);
   if (pretty) {
     sb_append(sb, "{\n  \"version\": 1,\n  \"updatedAt\": ");
     sb_append_json_str(sb, st->updated_at);
     if (emit_boost) {
       sb_append(sb, ",\n  \"boostTempC\": ");
       sb_append_clean_num(sb, state_normalize_boost_temp_c(st->boost_temp_c));
+    }
+    if (emit_full) {
+      sb_append(sb, ",\n  \"boostFullTempC\": ");
+      sb_append_clean_num(sb, state_normalize_boost_temp_c(st->boost_full_temp_c));
     }
     sb_append(sb, ",\n  \"fans\": {");
     bool first = true;
@@ -505,6 +560,10 @@ void serialize_persisted_state(const fan_persisted_state_t *st, strbuf_t *sb, bo
   if (emit_boost) {
     sb_append(sb, ",\"boostTempC\":");
     sb_append_clean_num(sb, state_normalize_boost_temp_c(st->boost_temp_c));
+  }
+  if (emit_full) {
+    sb_append(sb, ",\"boostFullTempC\":");
+    sb_append_clean_num(sb, state_normalize_boost_temp_c(st->boost_full_temp_c));
   }
   sb_append(sb, ",\"fans\":{");
   bool first = true;

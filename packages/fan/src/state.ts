@@ -37,16 +37,13 @@ import {
   getEnvSourcedStatePath,
   isEnvSourcedStateStore,
   isValidPersistedEntry,
+  parseStateBoostThresholds,
   registerEnvSourcedStateStore,
+  resolveMergedBoostThresholds,
   stateCorruptErr,
   statePermErr,
   untrustedEnvWriteError,
 } from './state-env.ts';
-import {
-  isValidBoostTempC,
-  normalizeBoostTempC,
-  parseBoostTempSpec,
-} from './thermal.ts';
 import type {
   FanPersistedState,
   FanStateStore,
@@ -169,19 +166,7 @@ export function readPersistedState(
       locale,
     );
   }
-  let boostTempC: number | undefined;
-  if (obj.boostTempC !== undefined) {
-    if (!isValidBoostTempC(obj.boostTempC)) {
-      throw stateCorruptErr(
-        statePath,
-        'invalid boostTempC',
-        `持久化状态中 boostTempC 不合法: ${statePath}`,
-        `Persisted state file has invalid boostTempC: ${statePath}`,
-        locale,
-      );
-    }
-    boostTempC = normalizeBoostTempC(obj.boostTempC);
-  }
+  const boostFields = parseStateBoostThresholds(obj, statePath, locale);
   const cleanFans: Record<string, PersistedFanEntry> = Object.create(
     null,
   ) as Record<string, PersistedFanEntry>;
@@ -208,17 +193,19 @@ export function readPersistedState(
   return {
     version: 1,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
-    ...(boostTempC !== undefined ? { boostTempC } : {}),
+    ...boostFields,
     fans: { ...cleanFans },
   };
 }
 
-/** 纯函数合并单次变更到现有持久化状态 (`boostTempUpdate`: `undefined` 保持原值, `null` 恢复默认, 数字覆盖保存) */
+/** 纯函数合并单次变更到现有持久化状态 (`boostTempUpdate`/`boostFullTempUpdate`: `undefined` 保持, `null` 复位, 数字覆盖) */
 export function mergePersistedState(
   existing: FanPersistedState | null,
   updates: Readonly<Record<string, PersistedFanEntry>>,
   updatedAt = new Date().toISOString(),
   boostTempUpdate?: number | null,
+  boostFullTempUpdate?: number | null,
+  locale?: FanLocale,
 ): FanPersistedState {
   const nextFans: Record<string, PersistedFanEntry> = {
     ...existing?.fans,
@@ -226,19 +213,16 @@ export function mergePersistedState(
   for (const [k, v] of Object.entries(updates)) {
     nextFans[k] = v;
   }
-  let nextBoost: number | undefined;
-  if (boostTempUpdate === undefined) {
-    nextBoost = isValidBoostTempC(existing?.boostTempC)
-      ? normalizeBoostTempC(existing.boostTempC)
-      : undefined;
-  } else if (boostTempUpdate !== null) {
-    const parsed = parseBoostTempSpec(boostTempUpdate);
-    nextBoost = parsed.kind === 'temp' ? parsed.tempC : undefined;
-  }
+  const boostFields = resolveMergedBoostThresholds(
+    existing,
+    boostTempUpdate,
+    boostFullTempUpdate,
+    locale,
+  );
   return {
     version: 1,
     updatedAt,
-    ...(nextBoost !== undefined ? { boostTempC: nextBoost } : {}),
+    ...boostFields,
     fans: nextFans,
   };
 }

@@ -1,6 +1,6 @@
 /**
  * `@iyowei/fan-cli` 纯参数解析模块 (零 IO, 支持中英双语错误文案):
- * 支持 `status` / `set <speed>` / `max` / `min` / `auto` / `boost [temp|default]` / `apply` /
+ * 支持 `status` / `set <speed>` / `max` / `min` / `auto` / `boost [start [full]|default]` / `apply` /
  * `persist [status|install|sync|uninstall]` / `lang [system|en|zh]` / `update` / `uninstall` 子命令,
  * 以及 `--fan` / `--fixed` / `--once` / `--no-save` / `--json` / `-w` / `--lang` / `-V` / `-h`。
  */
@@ -38,6 +38,7 @@ export interface CliOptions {
   command: FanSubcommand;
   speed?: string;
   boostTemp?: string;
+  boostFullTemp?: string;
   persistAction?: PersistAction;
   fanIndex?: number;
   fixed: boolean;
@@ -184,6 +185,7 @@ interface PositionalParseState {
   command: FanSubcommand | undefined;
   speed: string | undefined;
   boostTemp: string | undefined;
+  boostFullTemp: string | undefined;
   persistAction: PersistAction | undefined;
 }
 
@@ -217,13 +219,15 @@ function consumePositionalToken(
     state.speed = token;
     return null;
   }
-  if (
-    spec?.acceptsBoostTemp === true &&
-    state.boostTemp === undefined &&
-    canTakeSpeed
-  ) {
-    state.boostTemp = token;
-    return null;
+  if (spec?.acceptsBoostTemp === true && canTakeSpeed) {
+    if (state.boostTemp === undefined) {
+      state.boostTemp = token;
+      return null;
+    }
+    if (state.boostFullTemp === undefined) {
+      state.boostFullTemp = token;
+      return null;
+    }
   }
   const canTakePersist = afterDashDash || !token.startsWith('-');
   if (
@@ -273,6 +277,7 @@ export function parseArgs(
     command: undefined,
     speed: undefined,
     boostTemp: undefined,
+    boostFullTemp: undefined,
     persistAction: undefined,
   };
   let fanIndex: number | undefined;
@@ -448,6 +453,9 @@ export function parseArgs(
       command: resolvedCommand,
       speed: pos.speed,
       ...(pos.boostTemp !== undefined ? { boostTemp: pos.boostTemp } : {}),
+      ...(pos.boostFullTemp !== undefined
+        ? { boostFullTemp: pos.boostFullTemp }
+        : {}),
       persistAction,
       fanIndex,
       fixed,

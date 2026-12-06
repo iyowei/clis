@@ -18,6 +18,7 @@ import {
 } from './daemon.ts';
 import { FanError, type FanErrorDetails, isFanError } from './errors.ts';
 import { createMacOsDaemonIpc } from './ipc.ts';
+import { formatFanErrorFromDetails } from './locale.ts';
 import { createAppleSmcTransport } from './smc-apple.ts';
 import { parseSpeedSpec } from './speed.ts';
 import { createMacOsFanStateStore, readPersistedState } from './state.ts';
@@ -318,6 +319,30 @@ describe('@iyowei/fan AppleSMC / State / Daemon / IPC locale="en" 零 CJK 守卫
     expect(sudoErr.code).toBe('PERMISSION_DENIED');
     expect(sudoErr.details?.reason).toBe('sudo_denied');
     expect(sudoErr.message).not.toMatch(CJK_RE);
+
+    // boost_range_invalid 英文解码: start <= 58 建议 63, start > 58 建议 min(95, start + 18)
+    const lowRangeMsg = formatFanErrorFromDetails(
+      {
+        reason: 'boost_range_invalid',
+        startTempC: 55,
+        fullTempC: 58,
+        minSpanC: 5,
+      },
+      'en',
+    );
+    expect(lowRangeMsg).toContain("'fan boost 55 63'");
+    expect(lowRangeMsg).not.toMatch(CJK_RE);
+    const highRangeMsg = formatFanErrorFromDetails(
+      {
+        reason: 'boost_range_invalid',
+        startTempC: 60,
+        fullTempC: 63,
+        minSpanC: 5,
+      },
+      'en',
+    );
+    expect(highRangeMsg).toContain("'fan boost 60 78'");
+    expect(highRangeMsg).not.toMatch(CJK_RE);
 
     // State: 损坏 JSON / 非法 schema / 符号链接
     const badJson = join(dir, 'bad.json');

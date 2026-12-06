@@ -28,7 +28,7 @@
 
 ### 根脚本收口与薄包装分流
 
-我把全部安装、校验、解包和卸载逻辑收死在仓库根目录的 [install.sh](../../install.sh) 与 [install.ps1](../../install.ps1), 各产品包目录只保留由 [scripts/sync-tools.ts](../../scripts/sync-tools.ts) 从 [tools.manifest.json](../../tools.manifest.json) 单源生成的薄包装入口 (详见 [工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)): 跨平台工具的包装脚本约百来行, 只负责把自己的工具名钉死、拒绝跨工具参数并把命令行转发给根脚本; 仅支持 macOS 的 `fan` 在 Windows 侧 ([packages/fan-cli/install.ps1](../../packages/fan-cli/install.ps1)) 则直接收成 9 行零外网拒装脚本, 不发起任何下载请求即可明确报错退出。仓库里五个带 `bin` 的 CLI 工具覆盖如下:
+我把全部安装、校验、解包和卸载逻辑收死在仓库根目录的 [install.sh](../../install.sh) 与 [install.ps1](../../install.ps1), 各产品包目录只保留由 [scripts/sync-tools.ts](../../scripts/sync-tools.ts) 从 [tools.manifest.json](../../tools.manifest.json) 单源生成的薄包装入口 (详见 [工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)): 跨平台工具的薄包装脚本 (`install.sh` 约 227 行含逐跳防降级逻辑, `install.ps1` 约 137 行) 只负责把自己的工具名钉死、拒绝跨工具参数并把命令行转发给根脚本; 仅支持 macOS 的 `fan` 在 Windows 侧 ([packages/fan-cli/install.ps1](../../packages/fan-cli/install.ps1)) 则直接收成 9 行零外网拒装脚本, 不发起任何下载请求即可明确报错退出。仓库里五个带 `bin` 的 CLI 工具覆盖如下:
 
 | 工具名        | npm 包名            | 环境变量前缀  | 运行系统 | POSIX / Windows 薄包装                                                                                      |
 | ------------- | ------------------- | ------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
@@ -38,7 +38,7 @@
 | `fan`         | `@iyowei/fan-cli`   | `FAN`         | 仅 macOS | [install.sh](../../packages/fan-cli/install.sh) / [install.ps1](../../packages/fan-cli/install.ps1)         |
 | `wake`        | `@iyowei/wake-cli`  | `WAKE`        | 全平台   | [install.sh](../../packages/wake-cli/install.sh) / [install.ps1](../../packages/wake-cli/install.ps1)       |
 
-别看包装脚本只有百来行, 里面藏着几道防走偏的细节。包装脚本只认自己专属的 `<TOOL>_INSTALLER_URL` (例如 `FAN_INSTALLER_URL`), 不读取公共的 `CLIS_INSTALLER_URL`, 避免某个工具自定义镜像把整台机器上其他脚本的下载地址也带偏; 如果没有传自定义地址且脚本就在本地仓库检出目录里 (`../../install.sh` 或 `../../install.ps1` 存在), 包装脚本会跳过网络下载直接调用本地根脚本并带上 `CLIS_INVOKED_BY_WRAPPER=1`, 这样本地调试和 E2E (端到端) 测试不用先推上 GitHub 就能跑通真实链路。需要从远端拉取数据时, 根脚本 [install.sh](../../install.sh) 与各包 POSIX 包装脚本对 `https://` 地址都会强锁 `curl --proto '=https' --proto-redir '=https'` (`wget` 回退路径统一关闭自动重定向 `--max-redirect=0` 并逐跳核验 `Location`) 阻断降级跳回明文 `http://` 或跨协议跳转, 显式传入的 `http://` 本地测试源仅允许 `http`/`https` 协议, Windows 侧则提前打开 TLS 1.2 并逐跳拦降级; 下载完成后还会先验第一行是不是 `#!/bin/sh` 或脚本正文含不含 `Invoke-ClisInstall`, 防止网络门户劫持返回一个 HTML 错误页也被当成脚本喂给解释器执行。
+别看包装脚本结构轻薄, 里面藏着几道防走偏的细节。包装脚本只认自己专属的 `<TOOL>_INSTALLER_URL` (例如 `FAN_INSTALLER_URL`), 不读取公共的 `CLIS_INSTALLER_URL`, 避免某个工具自定义镜像把整台机器上其他脚本的下载地址也带偏; 如果没有传自定义地址且脚本就在本地仓库检出目录里 (`../../install.sh` 或 `../../install.ps1` 存在), 包装脚本会跳过网络下载直接调用本地根脚本并带上 `CLIS_INVOKED_BY_WRAPPER=1`, 这样本地调试和 E2E (端到端) 测试不用先推上 GitHub 就能跑通真实链路。需要从远端拉取数据时, 根脚本 [install.sh](../../install.sh) 与各包 POSIX 包装脚本对 `https://` 地址都会强锁 `curl --proto '=https' --proto-redir '=https'` (`wget` 回退路径统一关闭自动重定向 `--max-redirect=0` 并逐跳核验 `Location`) 阻断降级跳回明文 `http://` 或跨协议跳转, 显式传入的 `http://` 本地测试源仅允许 `http`/`https` 协议, Windows 侧则提前打开 TLS 1.2 并逐跳拦降级; 下载完成后还会先验第一行是不是 `#!/bin/sh` 或脚本正文含不含 `Invoke-ClisInstall`, 防止网络门户劫持返回一个 HTML 错误页也被当成脚本喂给解释器执行。
 
 另外, 这些安装脚本和各包包装脚本只服务 `iyowei/clis` 自己的已发布包名与仓库坐标, 并没有放进 [模板快照机制](scaffold-template-snapshot.md) 的纯白名单里 (`create-clis` 生成新仓库时不会带出这批特定产品的脚本)。
 
@@ -48,7 +48,7 @@
 
 平台检查会在下载任何东西之前立刻短路。如果有人在 Windows 的 Git Bash / MSYS / CYGWIN 里误跑了 `install.sh`, 脚本会直接提示改用 PowerShell 的 `install.ps1`, 不在半兼容环境里凑合往下走。如果目标工具是 `fan` (`ONLY_OS="darwin"`) 而当前系统不是 macOS, 无论 POSIX 还是 Windows 安装器都会直接拒绝并说明需要访问 macOS 的 AppleSMC (Mac 硬件传感器与风扇控制内核接口)。
 
-> 按照 [ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md) 的原生 Mach-O 助手方案, `fan` 已经用随包携带的 ~269 KiB (`275,376` 字节) 纯 C11 双架构二进制 `fan-helper` 彻底取代了 `/usr/bin/python3`。因此修正后的 `install.sh` 已移除早期过时的 Python 3 与 Xcode Command Line Tools (CLT) 安装提示: 一台刚拆封的全新 Mac 装完 `fan` 即可读取风扇转速, 不需要额外装几百 MB 的开发工具链。
+> 按照 [ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md) 的原生 Mach-O 助手方案, `fan` 已经用随包携带的 ~285 KiB (`292,048` 字节) 纯 C11 双架构二进制 `fan-helper` 彻底取代了 `/usr/bin/python3`。因此修正后的 `install.sh` 已移除早期过时的 Python 3 与 Xcode Command Line Tools (CLT) 安装提示: 一台刚拆封的全新 Mac 装完 `fan` 即可读取风扇转速, 不需要额外装几百 MB 的开发工具链。
 
 当命令行参数、工具专属环境变量与集合共享环境变量同时存在时, 安装器严格按「命令行显式旗标 > 工具专属 `<TOOL>_*` > 集合共享 `CLIS_*`」读取 (软件源地址额外兼容标准 `NPM_CONFIG_REGISTRY`), 具体覆盖范围包括:
 
@@ -135,6 +135,7 @@
 | 2026-12-03 | 初稿: 统一 POSIX / Windows 安装器架构、包装分流、私有 Bun 安全装配、纯 JS 解包校验、防劫持垫片与卸载回收契约 (同步移除过时 `fan` Python 3 / Xcode CLT 提示)                      |
 | 2026-12-03 | 补充 `--tarball-sha256` / `-TarballSha256` 外层归档校验、`https://` 防降级重定向锁定及 `install-flows` / `install-guards` 测试守门索引                                           |
 | 2026-12-04 | 同步 `tools.manifest.json` + `sync:tools` 生成、`fan-cli/install.ps1` 9 行零外网拒装、`fan-helper` ~252 KiB、`PINNED_RUNTIME` / `CLIS_ENTRY_ARGV1` 与 Windows 卸载直调和延迟回收 |
+| 2026-12-06 | 同步原生助手 `fan-helper` 现行体积 (`~285 KiB` / `292,048` 字节) 与包级薄包装脚本实际行数口径 (`install.sh` 约 227 行、`install.ps1` 约 137 行)                                  |
 
 ## 相关
 

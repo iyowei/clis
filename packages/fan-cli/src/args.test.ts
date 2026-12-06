@@ -52,7 +52,7 @@ describe('parseArgs 正常路由', () => {
     expectParsed(['apply'], { command: 'apply' });
   });
 
-  test('支持 --once / --no-save 与 persist [status|install|uninstall]', () => {
+  test('支持 --once / --no-save 与 persist [status|install|sync|uninstall]', () => {
     expectParsed(['set', '50%', '--once'], {
       command: 'set',
       speed: '50%',

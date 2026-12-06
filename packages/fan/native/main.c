@@ -51,21 +51,21 @@ static int run_self_test(void) {
   if (sv == NULL || strcmp(sv, "hi\n\"ok\"") != 0) return assert_fail("json string escapes");
   json_free(v);
 
-  /* 3. Thermal curve (default 45C + custom boostTempC) & EMA rising/falling + 4-miss fail-safe */
+  /* 3. Linear thermal curve (default 45C->63C + custom range) & EMA + 4-miss fail-safe */
   if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 45.0) != 2400)
     return assert_fail("boost at 45C");
   if (compute_floor_boost_rpm(1200.0, 1200.0, 6000.0, true, 45.0) != 1200)
     return assert_fail("auto boost at 45C");
-  if (compute_floor_boost_rpm(1200.0, 1200.0, 6000.0, true, 55.0) <= 1200)
-    return assert_fail("auto boost at 55C");
-  if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 92.0) != 6000)
-    return assert_fail("boost at 92C");
-  int mid = compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 75.0);
-  if (mid <= 2400 || mid >= 6000) return assert_fail("boost at 75C");
-  if (compute_thermal_boost_rpm(1200.0, 1200.0, 6000.0, true, 58.0, 60.0) != 1200)
-    return assert_fail("custom boost 60C holds at 58C");
-  if (compute_thermal_boost_rpm(1200.0, 1200.0, 6000.0, true, 65.0, 60.0) <= 1200)
-    return assert_fail("custom boost 60C ramps at 65C");
+  if (compute_floor_boost_rpm(1200.0, 1200.0, 6000.0, true, 54.0) != 3600)
+    return assert_fail("linear boost midpoint at 54C");
+  if (compute_floor_boost_rpm(2400.0, 1200.0, 6000.0, true, 63.0) != 6000)
+    return assert_fail("boost max at 63C");
+  if (compute_thermal_boost_rpm(1200.0, 1200.0, 6000.0, true, 58.0, 60.0, 78.0) != 1200)
+    return assert_fail("custom boost 60C..78C holds at 58C");
+  if (compute_thermal_boost_rpm(1200.0, 1200.0, 6000.0, true, 69.0, 60.0, 78.0) != 3600)
+    return assert_fail("custom boost 60C..78C linear midpoint at 69C");
+  if (compute_thermal_boost_rpm(1200.0, 1200.0, 6000.0, true, 78.0, 60.0, 78.0) != 6000)
+    return assert_fail("custom boost 60C..78C hits max at 78C");
 
   thermal_state_t ts;
   thermal_state_init(&ts);
@@ -110,16 +110,17 @@ static int run_self_test(void) {
 
   const char *tests[] = {
       "{\"v\":1,\"op\":\"ping\"}\n",
-      "{\"v\":1,\"op\":\"mutate\",\"requests\":[{\"kind\":\"manual\",\"fanIndex\":0,\"targetRpm\":"
-      "3200}],\"persist\":true,\"updates\":{\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":"
-      "3200,\"strategy\":\"floor\"}}}\n",
-      "{\"v\":1,\"op\":\"mutate\",\"requests\":[],\"persist\":true,\"boostTempC\":55}\n",
+      ("{\"v\":1,\"op\":\"mutate\",\"requests\":[{\"kind\":\"manual\",\"fanIndex\":0,\"targetRpm\":"
+       "3200}],\"persist\":true,\"updates\":{\"0\":{\"mode\":\"manual\",\"kind\":\"rpm\",\"value\":"
+       "3200,\"strategy\":\"floor\"}}}\n"),
+      ("{\"v\":1,\"op\":\"mutate\",\"requests\":[],\"persist\":true,\"boostTempC\":50,"
+       "\"boostFullTempC\":70}\n"),
       "{\"v\":1,\"op\":\"ping\",\"extra\":1}\n",
   };
   const char *expects[] = {
       "\"ok\":true,\"v\":1",
       "\"didPersist\":true",
-      "\"boostTempC\":55",
+      "\"boostFullTempC\":70",
       "disallowed keys",
   };
   for (size_t i = 0; i < 4; i++) {
@@ -139,12 +140,14 @@ static int run_self_test(void) {
     }
   }
 
-  /* Verify state.json was persisted atomically and validates (including boostTempC) */
+  /* Verify state.json was persisted atomically and validates (including boostTempC/boostFullTempC)
+   */
   fan_persisted_state_t loaded;
   bool exists = false;
   if (!read_and_validate_state(state_path, &loaded, &exists, NULL, 0, NULL, 0) || !exists ||
       !loaded.present[0] || loaded.entries[0].mode != FAN_ENTRY_MANUAL ||
-      !loaded.has_boost_temp_c || fabs(loaded.boost_temp_c - 55.0) > 1e-6) {
+      !loaded.has_boost_temp_c || fabs(loaded.boost_temp_c - 50.0) > 1e-6 ||
+      !loaded.has_boost_full_temp_c || fabs(loaded.boost_full_temp_c - 70.0) > 1e-6) {
     ipc_server_stop(&srv);
     return assert_fail("persisted state verification");
   }

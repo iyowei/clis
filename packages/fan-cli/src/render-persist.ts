@@ -3,10 +3,11 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
+  DEFAULT_BOOST_FULL_TEMP_C,
   DEFAULT_BOOST_TEMP_C,
   type PersistDaemonStatus,
-  TEMP_BOOST_FULL_C,
   formatTempValue,
+  resolveBoostFullTempC,
   resolveBoostTempC,
 } from '@iyowei/fan';
 
@@ -70,21 +71,24 @@ export function renderPersistStatus(
       : [];
 
   const boostTemp = resolveBoostTempC(status.state);
+  const fullTemp = resolveBoostFullTempC(status.state);
   const boostStr = formatTempValue(boostTemp);
-  const isDefaultBoost = boostTemp === DEFAULT_BOOST_TEMP_C;
-  const fullStr = String(TEMP_BOOST_FULL_C);
+  const fullStr = formatTempValue(fullTemp);
+  const isDefaultBoost =
+    boostTemp === DEFAULT_BOOST_TEMP_C &&
+    fullTemp === DEFAULT_BOOST_FULL_TEMP_C;
   const rows: readonly [string, string, boolean?][] =
     locale === 'en'
       ? [
           ['Status', stateLabel, true],
           ['Saved Preset', stateSummary],
           [
-            'Boost Temp',
-            `${boostStr}°C (${isDefaultBoost ? 'default' : 'custom'}) · ${boostStr}°C..${fullStr}°C`,
+            'Boost Curve',
+            `${boostStr}°C..${fullStr}°C (${isDefaultBoost ? 'default' : 'custom'}) · linear ramp to max`,
           ],
           [
             'Power Policy',
-            `Auto & floor boost > ${boostStr}°C · Lid/sleep auto · Wake restore`,
+            `Auto & floor ${boostStr}°C..${fullStr}°C · Lid/sleep auto · Wake restore`,
           ],
           ...ipcRow,
           ['State File', status.statePath],
@@ -96,12 +100,12 @@ export function renderPersistStatus(
           ['运行状态', stateLabel, true],
           ['已存预设', stateSummary],
           [
-            '散热阈值',
-            `${boostStr}°C (${isDefaultBoost ? '默认' : '自定义'}) · ${boostStr}°C 起提速 -> ${fullStr}°C 满速`,
+            '散热曲线',
+            `${boostStr}°C -> ${fullStr}°C (${isDefaultBoost ? '默认' : '自定义'}) · 线性提速至满速`,
           ],
           [
             '守护策略',
-            `auto/保底 > ${boostStr}°C 提速 · 合盖/睡眠停转 · 唤醒恢复`,
+            `auto/保底 ${boostStr}°C->${fullStr}°C 提速 · 合盖/睡眠停转 · 唤醒恢复`,
           ],
           ...ipcRow,
           ['状态文件', status.statePath],

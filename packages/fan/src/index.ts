@@ -61,16 +61,27 @@ export {
 } from './state.ts';
 export {
   AUTO_RELEASE_HYSTERESIS_C,
+  type BoostRangeSpec,
   type BoostTempSpec,
+  DEFAULT_BOOST_FULL_TEMP_C,
+  DEFAULT_BOOST_SPAN_C,
   DEFAULT_BOOST_TEMP_C,
+  MAX_BOOST_FULL_TEMP_C,
   MAX_BOOST_TEMP_C,
+  MIN_BOOST_FULL_TEMP_C,
+  MIN_BOOST_SPAN_C,
   MIN_BOOST_TEMP_C,
   TEMP_BOOST_FULL_C,
   computeThermalBoostRpm,
+  defaultBoostFullForStart,
   formatTempValue,
+  isValidBoostFullTempC,
   isValidBoostTempC,
   normalizeBoostTempC,
+  parseBoostFullTempSpec,
+  parseBoostRangeSpec,
   parseBoostTempSpec,
+  resolveBoostFullTempC,
   resolveBoostTempC,
 } from './thermal.ts';
 export type {

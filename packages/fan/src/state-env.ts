@@ -7,7 +7,23 @@ import { dirname, join } from 'node:path';
 
 import { FanError } from './errors.ts';
 import { type FanLocale, loc } from './locale.ts';
-import type { FanStateStore, PersistedFanEntry } from './types.ts';
+import {
+  DEFAULT_BOOST_FULL_TEMP_C,
+  DEFAULT_BOOST_TEMP_C,
+  MIN_BOOST_SPAN_C,
+  boostRangeInvalidError,
+  isValidBoostFullTempC,
+  isValidBoostTempC,
+  normalizeBoostTempC,
+  parseBoostFullTempSpec,
+  parseBoostTempSpec,
+  resolveBoostFullTempC,
+} from './thermal.ts';
+import type {
+  FanPersistedState,
+  FanStateStore,
+  PersistedFanEntry,
+} from './types.ts';
 
 export const DEFAULT_FAN_DIR = '/Library/Application Support/iyowei-fan';
 export const DEFAULT_FAN_STATE_PATH = `${DEFAULT_FAN_DIR}/state.json`;
@@ -190,6 +206,96 @@ export function canWriteDirectly(
       }
     }
   }
+}
+
+export function parseStateBoostThresholds(
+  obj: Record<string, unknown>,
+  statePath: string,
+  locale?: FanLocale,
+): { boostTempC?: number; boostFullTempC?: number } {
+  let boostTempC: number | undefined;
+  if (obj.boostTempC !== undefined) {
+    if (!isValidBoostTempC(obj.boostTempC)) {
+      throw stateCorruptErr(
+        statePath,
+        'invalid boostTempC',
+        `持久化状态中 boostTempC 不合法: ${statePath}`,
+        `Persisted state file has invalid boostTempC: ${statePath}`,
+        locale,
+      );
+    }
+    boostTempC = normalizeBoostTempC(obj.boostTempC);
+  }
+  let boostFullTempC: number | undefined;
+  if (obj.boostFullTempC !== undefined) {
+    if (!isValidBoostFullTempC(obj.boostFullTempC)) {
+      throw stateCorruptErr(
+        statePath,
+        'invalid boostFullTempC',
+        `持久化状态中 boostFullTempC 不合法: ${statePath}`,
+        `Persisted state file has invalid boostFullTempC: ${statePath}`,
+        locale,
+      );
+    }
+    const normFull = normalizeBoostTempC(obj.boostFullTempC);
+    const effStart = boostTempC ?? DEFAULT_BOOST_TEMP_C;
+    if (normFull < effStart + MIN_BOOST_SPAN_C - 1e-9) {
+      throw stateCorruptErr(
+        statePath,
+        'invalid boostFullTempC range',
+        `持久化状态中 boostFullTempC 必须比起始阈值至少高 5°C: ${statePath}`,
+        `Persisted state file boostFullTempC must be at least 5°C above start temp: ${statePath}`,
+        locale,
+      );
+    }
+    boostFullTempC = normFull;
+  }
+  return {
+    ...(boostTempC !== undefined ? { boostTempC } : {}),
+    ...(boostFullTempC !== undefined ? { boostFullTempC } : {}),
+  };
+}
+
+export function resolveMergedBoostThresholds(
+  existing: FanPersistedState | null,
+  boostTempUpdate: number | null | undefined,
+  boostFullTempUpdate: number | null | undefined,
+  locale?: FanLocale,
+): { boostTempC?: number; boostFullTempC?: number } {
+  let nextBoost: number | undefined;
+  if (boostTempUpdate === undefined) {
+    nextBoost = isValidBoostTempC(existing?.boostTempC)
+      ? normalizeBoostTempC(existing.boostTempC)
+      : undefined;
+  } else if (boostTempUpdate !== null) {
+    const parsed = parseBoostTempSpec(boostTempUpdate, locale);
+    nextBoost = parsed.kind === 'temp' ? parsed.tempC : undefined;
+  }
+  let nextFull: number | undefined;
+  if (boostFullTempUpdate === undefined) {
+    if (isValidBoostFullTempC(existing?.boostFullTempC)) {
+      nextFull = normalizeBoostTempC(existing.boostFullTempC);
+    } else if (boostTempUpdate !== undefined && boostTempUpdate !== null) {
+      // 兼容单阈值旧版 (@iyowei/fan@1.8.0) 仅存高 boostTempC (> 58°C): 单参改起速时物化既有生效满速 (如 88°C), 防矛盾报错或静默跌回 63°C
+      const existingFull = resolveBoostFullTempC(existing);
+      if (existingFull !== DEFAULT_BOOST_FULL_TEMP_C) {
+        nextFull = existingFull;
+      }
+    }
+  } else if (boostFullTempUpdate !== null) {
+    nextFull = parseBoostFullTempSpec(boostFullTempUpdate, locale);
+  }
+  if (boostTempUpdate !== undefined || boostFullTempUpdate !== undefined) {
+    const targetStart = nextBoost ?? DEFAULT_BOOST_TEMP_C;
+    const targetFull = nextFull ?? DEFAULT_BOOST_FULL_TEMP_C;
+    if (targetFull < targetStart + MIN_BOOST_SPAN_C - 1e-9) {
+      throw boostRangeInvalidError(targetStart, targetFull, locale);
+    }
+  }
+  return {
+    ...(nextBoost !== undefined ? { boostTempC: nextBoost } : {}),
+    ...(nextFull !== undefined ? { boostFullTempC: nextFull } : {}),
+  };
 }
 
 /** 在守护 IPC 或硬件写入前 fail-closed 校验不可信 `FAN_STATE_PATH` 覆写 */

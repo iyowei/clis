@@ -277,8 +277,9 @@ describe('R10-B03: 守护在线时 untrusted_env_path fail-closed', () => {
     });
     expect(() => fan.set({ speed: '50%' })).toThrow(/FAN_STATE_PATH/);
     expect(ipcMutateCalled).toBe(false);
-    // R11-B02: fan.auto() 与 ensureDaemon: false 均须在进 IPC 前 fail-closed 拒止
+    // R11-B02: fan.auto()、单参 setBoostTemp(60) 与 ensureDaemon: false 均须在读盘/进 IPC 前 fail-closed 拒止
     expect(() => fan.auto()).toThrow(/FAN_STATE_PATH/);
+    expect(() => fan.setBoostTemp({ temp: 60 })).toThrow(/FAN_STATE_PATH/);
     expect(ipcMutateCalled).toBe(false);
     const fanNoEnsure = createFanController({
       transport: {

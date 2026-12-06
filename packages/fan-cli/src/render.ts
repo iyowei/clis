@@ -6,11 +6,13 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
+  DEFAULT_BOOST_FULL_TEMP_C,
   DEFAULT_BOOST_TEMP_C,
   type FanInfo,
   type FanStatusReport,
   computePercent,
   formatTempValue,
+  resolveBoostFullTempC,
   resolveBoostTempC,
 } from '@iyowei/fan';
 
@@ -240,12 +242,13 @@ export function renderReport(
     const summary = formatPersistedSummary(report.persisted, locale);
     if (isAllAutoPersisted(report.persisted)) {
       const boostStr = formatTempValue(resolveBoostTempC(report.persisted));
+      const fullStr = formatTempValue(resolveBoostFullTempC(report.persisted));
       footers.push(
         okNoteLine(
           t(
             locale,
-            `已保存为系统自动温控 · > ${boostStr}°C 积极散热`,
-            `Saved as automatic thermal control · Boost > ${boostStr}°C`,
+            `已保存为系统自动温控 · ${boostStr}°C->${fullStr}°C 积极散热`,
+            `Saved as automatic thermal control · Boost ${boostStr}°C..${fullStr}°C`,
           ),
           options.color,
         ),
@@ -303,16 +306,20 @@ export function renderReport(
       footers.push(neutralLine(`${savedLabel}${tagged}`, options.color));
     } else if (report.persisted !== undefined) {
       const boostVal = resolveBoostTempC(report.persisted);
+      const fullVal = resolveBoostFullTempC(report.persisted);
       const boostStr = formatTempValue(boostVal);
-      const isDefault = boostVal === DEFAULT_BOOST_TEMP_C;
+      const fullStr = formatTempValue(fullVal);
+      const isDefault =
+        boostVal === DEFAULT_BOOST_TEMP_C &&
+        fullVal === DEFAULT_BOOST_FULL_TEMP_C;
       const boostLabel =
-        locale === 'en' ? padEndDisplay('Boost Temp', 14) : '散热阈值  ';
+        locale === 'en' ? padEndDisplay('Boost Curve', 14) : '散热曲线  ';
       footers.push(
         neutralLine(
           `${boostLabel}${t(
             locale,
-            `${boostStr}°C (${isDefault ? '默认' : '自定义'}, fan boost 可改)`,
-            `${boostStr}°C (${isDefault ? 'default' : 'custom'}, change via fan boost)`,
+            `${boostStr}°C->${fullStr}°C (${isDefault ? '默认' : '自定义'}, fan boost 可改)`,
+            `${boostStr}°C..${fullStr}°C (${isDefault ? 'default' : 'custom'}, change via fan boost)`,
           )}`,
           options.color,
         ),

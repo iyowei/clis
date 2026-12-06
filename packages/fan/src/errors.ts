@@ -32,6 +32,7 @@ export interface FanErrorDetails {
     | 'speed_out_of_range'
     | 'invalid_boost_temp'
     | 'boost_temp_out_of_range'
+    | 'boost_range_invalid'
     | 'missing_sudo'
     | 'sudo_denied'
     | 'untrusted_env_path'
@@ -49,6 +50,9 @@ export interface FanErrorDetails {
   maxRpm?: number;
   minTempC?: number;
   maxTempC?: number;
+  startTempC?: number;
+  fullTempC?: number;
+  minSpanC?: number;
   fanIndex?: number;
   maxIndex?: number;
   timeoutMs?: number;

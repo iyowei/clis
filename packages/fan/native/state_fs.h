@@ -15,6 +15,11 @@
 #define FAN_DEFAULT_BOOST_TEMP_C 45.0
 #define FAN_MIN_BOOST_TEMP_C 30.0
 #define FAN_MAX_BOOST_TEMP_C 85.0
+#define FAN_DEFAULT_BOOST_FULL_TEMP_C 63.0
+#define FAN_MIN_BOOST_FULL_TEMP_C 35.0
+#define FAN_MAX_BOOST_FULL_TEMP_C 95.0
+#define FAN_MIN_BOOST_SPAN_C 5.0
+#define FAN_DEFAULT_BOOST_SPAN_C 18.0
 
 typedef enum {
   FAN_ENTRY_NONE = 0,
@@ -45,12 +50,17 @@ typedef struct {
   fan_persisted_entry_t entries[SMC_MAX_FANS];
   bool has_boost_temp_c;
   double boost_temp_c;
+  bool has_boost_full_temp_c;
+  double boost_full_temp_c;
   char updated_at[64];
 } fan_persisted_state_t;
 
 bool state_is_valid_boost_temp_c(double temp_c);
+bool state_is_valid_boost_full_temp_c(double temp_c);
 double state_normalize_boost_temp_c(double temp_c);
+double state_default_boost_full_for_start(double start_c);
 double state_resolve_boost_temp_c(const fan_persisted_state_t *st);
+double state_resolve_boost_full_temp_c(const fan_persisted_state_t *st);
 
 void fan_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 bool path_is_symlink(const char *path);

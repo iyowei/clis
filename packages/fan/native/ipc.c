@@ -60,7 +60,7 @@ static void build_simple_err(strbuf_t *sb, const char *code, const char *reason,
 }
 
 static void build_boost_temp_err(strbuf_t *sb, const char *reason, const char *msg,
-                                 const char *received, bool include_bounds) {
+                                 const char *received, bool include_bounds, int min_c, int max_c) {
   sb_append(sb, "{\"ok\":false,\"code\":\"INVALID_TEMPERATURE\",\"reason\":");
   sb_append_json_str(sb, reason);
   sb_append(sb, ",\"message\":");
@@ -70,10 +70,51 @@ static void build_boost_temp_err(strbuf_t *sb, const char *reason, const char *m
     sb_append_json_str(sb, received);
   }
   if (include_bounds) {
-    sb_appendf(sb, ",\"minTempC\":%d,\"maxTempC\":%d", (int)FAN_MIN_BOOST_TEMP_C,
-               (int)FAN_MAX_BOOST_TEMP_C);
+    sb_appendf(sb, ",\"minTempC\":%d,\"maxTempC\":%d", min_c, max_c);
   }
   sb_append_char(sb, '}');
+}
+
+static void format_temp_clean(char *buf, size_t cap, double val) {
+  if (!isfinite(val) || fabs(val) > 1e12) {
+    snprintf(buf, cap, "0");
+    return;
+  }
+  double r = floor(val * 10.0 + (val >= 0.0 ? 0.5 : -0.5)) / 10.0;
+  if (r == 0.0) r = 0.0;
+  if (fabs(r - round(r)) < 1e-6) {
+    snprintf(buf, cap, "%lld", (long long)llround(r));
+  } else {
+    snprintf(buf, cap, "%.1f", r);
+  }
+}
+
+/* Format raw unnormalized out-of-range temperature without 0.1C rounding or truncation */
+static void format_raw_temp(char *buf, size_t cap, double val) {
+  if (!isfinite(val)) {
+    snprintf(buf, cap, "0");
+    return;
+  }
+  if (val == 0.0) val = 0.0;
+  snprintf(buf, cap, "%.15g", val);
+}
+
+static void build_boost_range_err(strbuf_t *sb, double start_c, double full_c) {
+  double suggested = state_default_boost_full_for_start(start_c);
+  char s_buf[32], f_buf[32], sug_buf[32];
+  format_temp_clean(s_buf, sizeof(s_buf), start_c);
+  format_temp_clean(f_buf, sizeof(f_buf), full_c);
+  format_temp_clean(sug_buf, sizeof(sug_buf), suggested);
+  char msg[256];
+  snprintf(msg, sizeof(msg),
+           "起始阈值 (%s°C) 须比满速阈值 (%s°C) 至少低 %d°C, 请同时指定满速温度 (如 fan boost "
+           "%s %s)",
+           s_buf, f_buf, (int)FAN_MIN_BOOST_SPAN_C, s_buf, sug_buf);
+  sb_append(sb, "{\"ok\":false,\"code\":\"INVALID_TEMPERATURE\",\"reason\":\"boost_range_invalid\""
+                ",\"message\":");
+  sb_append_json_str(sb, msg);
+  sb_appendf(sb, ",\"startTempC\":%s,\"fullTempC\":%s,\"minSpanC\":%d}", s_buf, f_buf,
+             (int)FAN_MIN_BOOST_SPAN_C);
 }
 
 static bool send_all_deadline(int fd, const char *buf, size_t len, double deadline) {
@@ -171,6 +212,8 @@ typedef struct {
   fan_persisted_entry_t updates[SMC_MAX_FANS];
   boost_temp_op_t boost_op;
   double boost_temp_c;
+  boost_temp_op_t boost_full_op;
+  double boost_full_temp_c;
 } validated_mutate_t;
 
 static bool parse_strict_fan_key(const char *k, int *out_idx) {
@@ -224,15 +267,17 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
       double bt = 0.0;
       if (!json_as_double(btv, &bt)) {
         build_boost_temp_err(err_sb, "invalid_boost_temp",
-                             "积极散热阈值必须为合法摄氏温度数字 (允许 30-85°C)", NULL, true);
+                             "积极散热阈值必须为合法摄氏温度数字 (允许 30-85°C)", NULL, true,
+                             (int)FAN_MIN_BOOST_TEMP_C, (int)FAN_MAX_BOOST_TEMP_C);
         return false;
       }
       if (!state_is_valid_boost_temp_c(bt)) {
         char rbuf[64], msg[160];
-        snprintf(rbuf, sizeof(rbuf), "%.1f", bt);
+        format_raw_temp(rbuf, sizeof(rbuf), bt);
         snprintf(msg, sizeof(msg), "积极散热阈值 %s°C 超出允许范围 %d-%d°C", rbuf,
                  (int)FAN_MIN_BOOST_TEMP_C, (int)FAN_MAX_BOOST_TEMP_C);
-        build_boost_temp_err(err_sb, "boost_temp_out_of_range", msg, rbuf, true);
+        build_boost_temp_err(err_sb, "boost_temp_out_of_range", msg, rbuf, true,
+                             (int)FAN_MIN_BOOST_TEMP_C, (int)FAN_MAX_BOOST_TEMP_C);
         return false;
       }
       out->boost_op = BOOST_OP_SET;
@@ -240,12 +285,44 @@ static bool validate_mutate_payload(const json_val_t *req, validated_mutate_t *o
     }
   }
 
+  const json_val_t *bftv = json_obj_get(req, "boostFullTempC");
+  if (bftv != NULL) {
+    if (!out->persist) {
+      build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
+                       "IPC persist=false must not include boostFullTempC");
+      return false;
+    }
+    if (bftv->type == JSON_NULL) {
+      out->boost_full_op = BOOST_OP_RESET;
+    } else {
+      double bft = 0.0;
+      if (!json_as_double(bftv, &bft)) {
+        build_boost_temp_err(err_sb, "invalid_boost_temp",
+                             "满速散热阈值必须为合法摄氏温度数字 (允许 35-95°C)", NULL, true,
+                             (int)FAN_MIN_BOOST_FULL_TEMP_C, (int)FAN_MAX_BOOST_FULL_TEMP_C);
+        return false;
+      }
+      if (!state_is_valid_boost_full_temp_c(bft)) {
+        char rbuf[64], msg[160];
+        format_raw_temp(rbuf, sizeof(rbuf), bft);
+        snprintf(msg, sizeof(msg), "满速散热阈值 %s°C 超出允许范围 %d-%d°C", rbuf,
+                 (int)FAN_MIN_BOOST_FULL_TEMP_C, (int)FAN_MAX_BOOST_FULL_TEMP_C);
+        build_boost_temp_err(err_sb, "boost_temp_out_of_range", msg, rbuf, true,
+                             (int)FAN_MIN_BOOST_FULL_TEMP_C, (int)FAN_MAX_BOOST_FULL_TEMP_C);
+        return false;
+      }
+      out->boost_full_op = BOOST_OP_SET;
+      out->boost_full_temp_c = state_normalize_boost_temp_c(bft);
+    }
+  }
+
+  bool has_boost_change = out->boost_op != BOOST_OP_KEEP || out->boost_full_op != BOOST_OP_KEEP;
   const json_val_t *arr = json_obj_get(req, "requests");
   if (arr == NULL || arr->type != JSON_ARRAY || arr->u.arr.len > SMC_MAX_FANS ||
-      (out->boost_op == BOOST_OP_KEEP && arr->u.arr.len == 0)) {
+      (!has_boost_change && arr->u.arr.len == 0)) {
     build_simple_err(err_sb, "DAEMON_FAILED", "daemon_failed",
-                     out->boost_op != BOOST_OP_KEEP ? "IPC mutate allows at most 16 requests"
-                                                    : "IPC mutate requires 1..16 requests");
+                     has_boost_change ? "IPC mutate allows at most 16 requests"
+                                      : "IPC mutate requires 1..16 requests");
     return false;
   }
 
@@ -460,12 +537,35 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
         merged.entries[i] = v.updates[i];
       }
     }
+    double prev_resolved_full = state_resolve_boost_full_temp_c(&existing);
     if (v.boost_op == BOOST_OP_SET) {
       merged.has_boost_temp_c = true;
       merged.boost_temp_c = v.boost_temp_c;
     } else if (v.boost_op == BOOST_OP_RESET) {
       merged.has_boost_temp_c = false;
       merged.boost_temp_c = 0.0;
+    }
+    if (v.boost_full_op == BOOST_OP_SET) {
+      merged.has_boost_full_temp_c = true;
+      merged.boost_full_temp_c = v.boost_full_temp_c;
+    } else if (v.boost_full_op == BOOST_OP_RESET) {
+      merged.has_boost_full_temp_c = false;
+      merged.boost_full_temp_c = 0.0;
+    } else if (v.boost_op == BOOST_OP_SET && !merged.has_boost_full_temp_c &&
+               fabs(prev_resolved_full - FAN_DEFAULT_BOOST_FULL_TEMP_C) > 1e-6) {
+      /* Preserve legacy @iyowei/fan@1.8.0 derived full temp when only updating start temp */
+      merged.has_boost_full_temp_c = true;
+      merged.boost_full_temp_c = prev_resolved_full;
+    }
+    if (v.boost_op != BOOST_OP_KEEP || v.boost_full_op != BOOST_OP_KEEP) {
+      double target_start =
+          merged.has_boost_temp_c ? merged.boost_temp_c : FAN_DEFAULT_BOOST_TEMP_C;
+      double target_full =
+          merged.has_boost_full_temp_c ? merged.boost_full_temp_c : FAN_DEFAULT_BOOST_FULL_TEMP_C;
+      if (target_full < target_start + FAN_MIN_BOOST_SPAN_C - 1e-9) {
+        build_boost_range_err(resp, target_start, target_full);
+        goto cleanup;
+      }
     }
   }
 
@@ -527,6 +627,7 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       read_best_hotspot_temp(conn, srv->thermal ? &srv->thermal->temp_cache : NULL, &temp_c) &&
       temp_c > 0.0 && temp_c <= 125.0;
   double eff_boost = state_resolve_boost_temp_c(v.persist ? &merged : &existing);
+  double eff_full = state_resolve_boost_full_temp_c(v.persist ? &merged : &existing);
 
   smc_write_req_t bounded[SMC_MAX_FANS];
   smc_write_req_t prev[SMC_MAX_FANS];
@@ -565,7 +666,7 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
 
       if (!v.reqs[i].is_manual) {
         if (!is_suspended && has_temp && pe != NULL && is_auto_entry(pe) && temp_c > eff_boost) {
-          int desired = compute_thermal_boost_rpm(mn, mn, mx, true, temp_c, eff_boost);
+          int desired = compute_thermal_boost_rpm(mn, mn, mx, true, temp_c, eff_boost, eff_full);
           bounded[i].fan_index = idx;
           bounded[i].is_manual = true;
           bounded[i].target_rpm = (double)desired;
@@ -594,7 +695,7 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       }
       double clamped = rpm < mn ? mn : (rpm > mx ? mx : rpm);
       if (!is_suspended && has_temp && pe != NULL && is_floor_entry(pe) && temp_c > eff_boost) {
-        int desired = compute_thermal_boost_rpm(clamped, mn, mx, true, temp_c, eff_boost);
+        int desired = compute_thermal_boost_rpm(clamped, mn, mx, true, temp_c, eff_boost, eff_full);
         if ((double)desired > clamped) clamped = (double)desired;
       }
       bounded[i].fan_index = idx;
@@ -616,7 +717,7 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
         if (temp_c > eff_boost) {
           if (!psnap.is_manual || was_auto_active) {
             int desired = compute_thermal_boost_rpm(psnap.min_rpm, psnap.min_rpm, psnap.max_rpm,
-                                                    true, temp_c, eff_boost);
+                                                    true, temp_c, eff_boost, eff_full);
             if (!psnap.is_manual || fabs(psnap.target_rpm - (double)desired) >= 1.0) {
               prev[write_count] = (smc_write_req_t){idx, psnap.is_manual, psnap.target_rpm};
               bounded[write_count] = (smc_write_req_t){idx, true, (double)desired};
@@ -642,7 +743,7 @@ static void handle_mutate(ipc_server_t *srv, const json_val_t *req, strbuf_t *re
       } else if (is_floor_entry(pe) && (psnap.is_manual || fan_fail_safe)) {
         int base_rpm = resolve_entry_base_rpm(pe, psnap.min_rpm, psnap.max_rpm);
         int desired = compute_thermal_boost_rpm((double)base_rpm, psnap.min_rpm, psnap.max_rpm,
-                                                true, temp_c, eff_boost);
+                                                true, temp_c, eff_boost, eff_full);
         if (!psnap.is_manual || fabs(psnap.target_rpm - (double)desired) >= 1.0) {
           prev[write_count] = (smc_write_req_t){idx, psnap.is_manual, psnap.target_rpm};
           bounded[write_count] = (smc_write_req_t){idx, true, (double)desired};
@@ -781,13 +882,13 @@ cleanup:
 }
 
 static void dispatch_request(ipc_server_t *srv, const json_val_t *req, strbuf_t *resp) {
-  static const char *const k_top[] = {"v",       "op",       "requests",  "persist",
-                                      "updates", "reattach", "boostTempC"};
+  static const char *const k_top[] = {"v",       "op",       "requests",   "persist",
+                                      "updates", "reattach", "boostTempC", "boostFullTempC"};
   if (req == NULL || req->type != JSON_OBJECT) {
     build_simple_err(resp, "DAEMON_FAILED", "daemon_failed", "IPC payload must be JSON object");
     return;
   }
-  if (!json_obj_has_only_keys(req, k_top, 7)) {
+  if (!json_obj_has_only_keys(req, k_top, 8)) {
     build_simple_err(resp, "DAEMON_FAILED", "daemon_failed",
                      "IPC payload contains disallowed keys");
     return;

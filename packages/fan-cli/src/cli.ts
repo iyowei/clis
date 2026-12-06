@@ -212,6 +212,7 @@ async function runControllerFlow(ctx: {
   const boostAction = resolveBoostMutationAction(
     options.command,
     options.boostTemp,
+    options.boostFullTemp,
   );
   const isEmptyApply =
     options.command === 'apply' &&

@@ -6,10 +6,10 @@
  * Subcommands (10):
  *   smc-matrix                     -> M5 / M1-M2 / M3-M4 Ftst / Intel FS!+fpe2 / Air 0-fan
  *   power-state-machine <state>    -> FullWake, idle display, clamshell, DarkWake, SIGTERM
- *   thermal-floor <state>          -> 48C Tf06 ignore, 86C boost, 94C max, --once, --fixed
+ *   thermal-floor <state>          -> 48C Tf06 ignore, 56C linear boost, 63C max, --once, --fixed
  *   thermal-edge <state>           -> 11.5C Tg1C discovery, single-fan update, 4-miss fail-safe
- *   thermal-auto-boost <state>     -> 45C default & custom boostTempC active auto, hysteresis,
- *                                     sensor loss, corrupt state, hot boot, disk reload
+ *   thermal-auto-boost <state>     -> 45C->63C linear default & custom boostTempC/boostFullTempC,
+ *                                     hysteresis, sensor loss, corrupt state, hot boot, disk reload
  *   bind-guard <file> <symlink>    -> ipc_server_start refuses regular file & symlink
  *   dir-guard <mid> <leaf> <ok>    -> ensure_dir_secure refuses mid/leaf symlinks
  *   mock-ipc <sock> <state> <trace> [reject-peer:0|1]
@@ -464,18 +464,19 @@ static int run_thermal_floor(const char *state_path) {
   CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3000.0) < 1.0, "48C f0 3000");
   CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 3000.0) < 1.0, "48C f1 3000");
 
-  /* 2) 86C boosts >4000; 94C hits max */
-  fake_set_flt("Tp00", 86.0f);
-  for (int i = 0; i < 4; i++)
+  /* 2) Linear 45->63C: 56C boosts >4000; 63C hits full max */
+  fake_set_flt("Tp00", 56.0f);
+  for (int i = 0; i < 6; i++)
     fan_test_daemon_thermal_tick(h);
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && tg0 > 4000.0, "86C f0 > 4000");
-  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && tg1 > tg0, "86C f1 > f0");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && tg0 > 4000.0 && tg0 < 4700.0,
+        "56C linear f0 ~4344");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && tg1 > tg0, "56C f1 > f0");
 
-  fake_set_flt("Tp00", 94.0f);
-  for (int i = 0; i < 4; i++)
+  fake_set_flt("Tp00", 63.0f);
+  for (int i = 0; i < 18; i++)
     fan_test_daemon_thermal_tick(h);
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 6250.0) < 1.0, "94C f0 6250");
-  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 6750.0) < 1.0, "94C f1 6750");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 6250.0) < 1.0, "63C f0 6250");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 6750.0) < 1.0, "63C f1 6750");
 
   /* 3) Cooldown to 45C: never below 3000, settles exactly on 3000 */
   fake_set_flt("Tp00", 45.0f);
@@ -702,20 +703,21 @@ static int run_thermal_auto_boost(const char *state_path) {
         "auto_active true at 50C");
   CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && tg0 > 1350.0, "auto 50C f0 > min");
 
-  /* 3) Heat to 84C: boosts aggressively > 4500 RPM; 94C hits max */
-  fake_set_flt("Tp00", 84.0f);
-  for (int i = 0; i < 6; i++)
+  /* 3) Linear 45->63C: 54C midpoint hits ~3800 RPM (50%); 63C immediately hits max */
+  fake_set_flt("Tp00", 54.0f);
+  for (int i = 0; i < 12; i++)
     fan_test_daemon_thermal_tick(h);
-  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && tg0 > 4500.0, "auto 84C f0 > 4500");
-  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && tg1 > tg0, "auto 84C f1 > f0");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 3800.0) < 80.0,
+        "auto 54C f0 ~3800");
+  CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && tg1 > tg0, "auto 54C f1 > f0");
 
-  fake_set_flt("Tp00", 94.0f);
-  for (int i = 0; i < 6; i++)
+  fake_set_flt("Tp00", 63.0f);
+  for (int i = 0; i < 18; i++)
     fan_test_daemon_thermal_tick(h);
   CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 6250.0) < 1.0,
-        "auto 94C f0 max");
+        "auto 63C f0 max");
   CHECK(smc_read_key(1, "F1Tg", &tg1, err, sizeof(err)) && fabs(tg1 - 6750.0) < 1.0,
-        "auto 94C f1 max");
+        "auto 63C f1 max");
 
   /* 4) Cooldown into hysteresis band (43.5C in (42C, 45C]): stays active at minRpm */
   fake_set_flt("Tp00", 43.5f);
@@ -761,7 +763,51 @@ static int run_thermal_auto_boost(const char *state_path) {
   CHECK(!fan_test_daemon_thermal(h)->auto_active[0] && !fan_test_daemon_thermal(h)->auto_active[1],
         "custom 60C clears auto_active at 56C");
 
-  /* Re-heat to 66C before scenario 7 (--once detach test) */
+  /* 6b) Explicit dual thresholds boostTempC=50, boostFullTempC=70: 60C midpoint, 70C max */
+  const char *dual_json =
+      "{\"version\":1,\"updatedAt\":\"2026-12-06T00:01:30.000Z\",\"boostTempC\":50,"
+      "\"boostFullTempC\":70,\"fans\":{\"0\":{\"mode\":\"auto\"},\"1\":{\"mode\":\"auto\"}}}\n";
+  CHECK(atomic_write_bytes(state_path, dual_json, strlen(dual_json), 0644, err, sizeof(err)),
+        "write dual boost state");
+  struct timeval tvs1b[2] = {{2000011500, 0}, {2000011500, 0}};
+  utimes(state_path, tvs1b);
+  fake_set_flt("Tp00", 60.0f);
+  for (int i = 0; i < 12; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_is_fan_manual(1, 0) && smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) &&
+            fabs(tg0 - 3800.0) < 80.0,
+        "dual 50..70 at 60C hits ~3800");
+  fake_set_flt("Tp00", 70.0f);
+  for (int i = 0; i < 18; i++)
+    fan_test_daemon_thermal_tick(h);
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 6250.0) < 1.0,
+        "dual 50..70 at 70C hits max");
+
+  /* 6c) Changing ONLY boostFullTempC on disk (50..70 -> 50..85) alongside direct-fallback SMC
+   * target change (> 35 RPM delta) reloads without false detach */
+  smc_write_key(1, "F0Tg", 4150.0, err, sizeof(err));
+  smc_write_key(1, "F1Tg", 4436.0, err, sizeof(err));
+  const char *wider_json =
+      "{\"version\":1,\"updatedAt\":\"2026-12-06T00:01:45.000Z\",\"boostTempC\":50,"
+      "\"boostFullTempC\":85,\"fans\":{\"0\":{\"mode\":\"auto\"},\"1\":{\"mode\":\"auto\"}}}\n";
+  CHECK(atomic_write_bytes(state_path, wider_json, strlen(wider_json), 0644, err, sizeof(err)),
+        "write wider boostFullTempC state");
+  struct timeval tvs1w[2] = {{2000011600, 0}, {2000011600, 0}};
+  utimes(state_path, tvs1w);
+  fake_set_flt("Tp00", 60.0f);
+  for (int i = 0; i < 18; i++)
+    fan_test_daemon_thermal_tick(h);
+  /* 60C on 50..85 linear curve: ratio = 10/35 = 0.2857 -> F0 = 1350 + 0.2857*4900 = ~2750 */
+  CHECK(!fan_test_daemon_thermal(h)->detached[0] && !fan_test_daemon_thermal(h)->detached[1],
+        "changing only boostFullTempC does not detach");
+  CHECK(smc_read_key(1, "F0Tg", &tg0, err, sizeof(err)) && fabs(tg0 - 2750.0) < 80.0,
+        "wider 50..85 at 60C drops to ~2750");
+
+  /* Restore legacy custom boostTempC=60 before scenario 7 (--once detach test) */
+  CHECK(atomic_write_bytes(state_path, custom_json, strlen(custom_json), 0644, err, sizeof(err)),
+        "restore custom 60C state");
+  struct timeval tvs1c[2] = {{2000011700, 0}, {2000011700, 0}};
+  utimes(state_path, tvs1c);
   fake_set_flt("Tp00", 66.0f);
   for (int i = 0; i < 6; i++)
     fan_test_daemon_thermal_tick(h);
@@ -789,15 +835,15 @@ static int run_thermal_auto_boost(const char *state_path) {
         "auto recovery re-boosts f1");
   CHECK(!smc_is_fan_manual(1, 0), "detached f0 still respected after recovery");
 
-  /* 9) Corrupt state.json while auto_active releases active auto fan to macOS auto */
-  const char *bad_json = "{\"version\":1,\"boostTempC\":99,\"fans\":{}}";
+  /* 9) Corrupt state.json (out-of-range boostTempC OR narrow span) releases active auto fan */
+  const char *bad_json = "{\"version\":1,\"boostTempC\":60,\"boostFullTempC\":62,\"fans\":{}}";
   CHECK(atomic_write_bytes(state_path, bad_json, strlen(bad_json), 0644, err, sizeof(err)),
-        "write invalid boostTempC state");
+        "write invalid boost span state");
   struct timeval tvs2[2] = {{2000012000, 0}, {2000012000, 0}};
   utimes(state_path, tvs2);
   fan_test_daemon_thermal_tick(h);
   CHECK(!smc_is_fan_manual(1, 1) && !fan_test_daemon_thermal(h)->auto_active[1],
-        "corrupt boostTempC releases active auto fan");
+        "corrupt boost span releases active auto fan");
   fan_test_daemon_destroy(h);
 
   /* 10) Hot boot (80C) with persisted auto immediately boosts on boot */
@@ -1159,15 +1205,21 @@ static int run_hardening_guards(const char *work_dir) {
   int writes_before_noop = g_fake.write_count;
   pthread_mutex_unlock(&lk);
 
-  /* Cool floor fans already at desired RPM -> changing boostTempC to 60 performs zero SMC writes */
+  /* Cool floor fans already at desired RPM -> changing boostTempC to 58 (valid <= 63-5)
+   * persists 58 on disk and performs zero SMC writes */
   CHECK(cmd_ipc_client(sock_path,
                        "{\"v\":1,\"op\":\"mutate\",\"persist\":true,\"requests\":[],"
-                       "\"boostTempC\":60}",
+                       "\"boostTempC\":58}",
                        2000.0, false) == 0,
         "no-op boost ipc succeeds");
   pthread_mutex_lock(&lk);
   CHECK(g_fake.write_count == writes_before_noop,
         "unchanged cool floor boost performs zero SMC writes");
+  fan_persisted_state_t noop_st;
+  bool noop_exists = false;
+  CHECK(read_and_validate_state(state_path, &noop_st, &noop_exists, NULL, 0, NULL, 0) &&
+            noop_exists && noop_st.has_boost_temp_c && fabs(noop_st.boost_temp_c - 58.0) < 1e-6,
+        "no-op boost ipc actually persisted boostTempC=58");
   pthread_mutex_unlock(&lk);
 
   ipc_server_stop(&srv);

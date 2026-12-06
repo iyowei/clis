@@ -1,5 +1,5 @@
 /**
- * `fan boost` 子命令、积极散热默认 45°C / 自定义阈值展示与 `actualRpm > 0` 进度条至少亮 1 格回归测试。
+ * `fan boost` 子命令、积极散热默认 `45°C -> 63°C` 双阈值线性曲线与 `actualRpm > 0` 进度条至少亮 1 格回归测试。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
@@ -142,8 +142,8 @@ describe('fan boost 渲染面板与状态视图', () => {
       locale: 'zh',
     });
     expect(stripAnsi(zhColor)).toBe(zhPlain);
-    expect(zhPlain).toContain('55°C (自定义)');
-    expect(zhPlain).toContain('55°C 起提速 -> 92°C 满速');
+    expect(zhPlain).toContain('55°C -> 63°C (自定义)');
+    expect(zhPlain).toContain('55°C 起线性提速 -> 63°C 满速');
     expect(zhPlain).toContain('auto <= 52°C 释放回自动');
 
     const enPlain = renderBoostStatus(baseReport, {
@@ -158,14 +158,19 @@ describe('fan boost 渲染面板与状态视图', () => {
     });
     expect(stripAnsi(enColor)).toBe(enPlain);
     expect(enPlain).not.toMatch(/[\u4e00-\u9fff]/);
-    expect(enPlain).toContain('55°C (custom)');
-    expect(enPlain).toContain('Ramps 55°C..92°C');
+    expect(enPlain).toContain('55°C..63°C (custom)');
+    expect(enPlain).toContain('Linear 55°C..63°C -> max');
 
     const jsonOut = JSON.parse(
       renderBoostStatus(baseReport, { color: false, json: true }),
     ) as Record<string, unknown>;
     expect(jsonOut.boostTempC).toBe(55);
     expect(jsonOut.defaultBoostTempC).toBe(45);
+    expect(jsonOut.fullTempC).toBe(63);
+    expect(jsonOut.defaultFullTempC).toBe(63);
+    expect(jsonOut.minFullTempC).toBe(35);
+    expect(jsonOut.maxFullTempC).toBe(95);
+    expect(jsonOut.minSpanC).toBe(5);
     expect(jsonOut.isDefault).toBe(false);
     expect(jsonOut.autoReleaseTempC).toBe(52);
 
@@ -185,13 +190,13 @@ describe('fan boost 渲染面板与状态视图', () => {
         json: false,
         locale: 'zh',
       }),
-    ).toContain('55°C (自定义)');
+    ).toContain('55°C -> 63°C (自定义)');
     const persistEn = renderPersistStatus(persistStatus, {
       color: false,
       json: false,
       locale: 'en',
     });
-    expect(persistEn).toContain('55°C (custom)');
+    expect(persistEn).toContain('55°C..63°C (custom)');
     expect(persistEn).not.toMatch(/[\u4e00-\u9fff]/);
 
     // 混配 auto + --fixed 预设时 status 与 didPersist 页脚必须体现积极散热阈值, 不得误报纯固定转速
@@ -236,18 +241,18 @@ describe('fan boost 渲染面板与状态视图', () => {
       locale: 'zh',
     });
     expect(mixedMutateZh).toContain('混合策略');
-    expect(mixedMutateZh).toContain('> 55°C');
+    expect(mixedMutateZh).toContain('55°C->63°C');
     const mixedStatusZh = renderReport(
       { ...mixedReport, didPersist: undefined },
       { color: false, json: false, locale: 'zh' },
     );
-    expect(mixedStatusZh).toContain('> 55°C 积极散热');
+    expect(mixedStatusZh).toContain('55°C->63°C 积极散热');
     expect(mixedStatusZh).not.toContain('· 固定转速');
     const mixedStatusEn = renderReport(
       { ...mixedReport, didPersist: undefined },
       { color: false, json: false, locale: 'en' },
     );
-    expect(mixedStatusEn).toContain('Boost > 55°C');
+    expect(mixedStatusEn).toContain('Boost 55°C..63°C');
     expect(mixedStatusEn).not.toMatch(/[\u4e00-\u9fff]/);
   });
 });
@@ -347,50 +352,83 @@ describe('fan boost 子命令与高温 auto 协同', () => {
       return { code, out: out.join('\n'), err: err.join('\n') };
     };
 
-    // 1. 只读 fan boost 展示默认 45°C (无需安装守护)
+    // 1. 只读 fan boost 展示默认 45°C -> 63°C (无需安装守护)
     const view0 = await run(['boost']);
     expect(view0.code).toBe(0);
-    expect(view0.out).toContain('45°C (默认)');
+    expect(view0.out).toContain('45°C -> 63°C (默认)');
     expect(installed).toBe(false);
 
-    // 2. 83.7°C 下执行 fan auto 立刻积极散热并自动启用守护
+    // 2. 83.7°C 下执行 fan auto 立刻满速积极散热并自动启用守护
     const hotAuto = await run(['auto']);
     expect(hotAuto.code).toBe(0);
     expect(installed).toBe(true);
-    expect(hotAuto.out).toContain('已保存为系统自动温控 · > 45°C 积极散热');
+    expect(hotAuto.out).toContain('已保存为系统自动温控 · 45°C->63°C 积极散热');
     expect(fans[0]!.mode).toBe('manual');
-    expect(fans[0]!.targetRpm).toBeGreaterThan(4500);
+    expect(fans[0]!.targetRpm).toBe(6250);
 
-    // 3. 降温至 55°C 后执行 fan boost 60 -> 落盘 boostTempC=60 且立刻释放回 auto
+    // 3. 降温至 55°C: 默认满速 63°C 下单传 60 温差不足 5°C 被拦截并建议双传
     liveTemp = 55;
-    const set60 = await run(['boost', '60°C']);
-    expect(set60.code).toBe(0);
-    expect(set60.out).toContain('已保存积极散热阈值 (60°C');
+    const narrow = await run(['boost', '60']);
+    expect(narrow.code).toBe(1);
+    expect(narrow.err).toContain('fan boost 60 78');
+
+    // 双传 60°C 78°C 落盘双阈值并立即释放回 auto
+    const setRange = await run(['boost', '60°C', '78°C']);
+    expect(setRange.code).toBe(0);
+    expect(setRange.out).toContain(
+      '已保存积极散热曲线 (60°C 起线性提速 -> 78°C 满速)',
+    );
     expect(stateStore.read()?.boostTempC).toBe(60);
+    expect(stateStore.read()?.boostFullTempC).toBe(78);
     expect(fans[0]!.mode).toBe('auto');
 
-    // 4. status 与 persist 面板均展示自定义 60°C 阈值
+    // 4. status 与 persist 面板均展示自定义 60°C -> 78°C 曲线
     const st = await run(['status']);
-    expect(st.out).toContain('> 60°C 积极散热');
+    expect(st.out).toContain('60°C->78°C 积极散热');
     const pst = await run(['persist', 'status']);
-    expect(pst.out).toContain('60°C (自定义)');
+    expect(pst.out).toContain('60°C -> 78°C (自定义)');
 
-    // 5. fan boost default 恢复默认 45°C -> 55°C > 45°C 立刻重新提速
+    // 5. fan boost default 恢复默认 45->63°C -> 55°C > 45°C 立刻重新提速
     const reset = await run(['boost', 'default']);
     expect(reset.code).toBe(0);
-    expect(reset.out).toContain('已恢复默认积极散热阈值 (45°C');
+    expect(reset.out).toContain(
+      '已恢复默认积极散热曲线 (45°C 起线性提速 -> 63°C 满速)',
+    );
     expect(stateStore.read()?.boostTempC).toBeUndefined();
+    expect(stateStore.read()?.boostFullTempC).toBeUndefined();
     expect(fans[0]!.mode).toBe('manual');
 
-    // 6. 越界温度返回结构化 INVALID_TEMPERATURE (英文零 CJK)
-    const badEn = await run(['boost', '20', '--lang', 'en', '--json']);
-    expect(badEn.code).toBe(1);
-    const badObj = JSON.parse(badEn.err) as {
-      ok: boolean;
-      error: { code: string; message: string };
-    };
-    expect(badObj.ok).toBe(false);
-    expect(badObj.error.code).toBe('INVALID_TEMPERATURE');
-    expect(badObj.error.message).not.toMatch(/[\u4e00-\u9fff]/);
+    // 6. 越界、窄跨度、负满速与 default 附带参数返回结构化 INVALID_TEMPERATURE (英文零 CJK), 第 3 位置参数返回 INVALID_ARGUMENT
+    for (const badArgs of [
+      ['20'],
+      ['60'],
+      ['60..62'],
+      ['45', '-5'],
+      ['default', '70'],
+    ]) {
+      const badEn = await run(['boost', ...badArgs, '--lang', 'en', '--json']);
+      expect(badEn.code).toBe(1);
+      const badObj = JSON.parse(badEn.err) as {
+        ok: boolean;
+        error: { code: string; message: string };
+      };
+      expect(badObj.ok).toBe(false);
+      expect(badObj.error.code).toBe('INVALID_TEMPERATURE');
+      expect(badObj.error.message).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    const extraArg = await run([
+      'boost',
+      '45',
+      '63',
+      '70',
+      '--lang',
+      'en',
+      '--json',
+    ]);
+    expect(extraArg.code).toBe(1);
+    expect(JSON.parse(extraArg.err)).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_ARGUMENT' },
+    });
   });
 });

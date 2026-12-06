@@ -1,5 +1,5 @@
 /**
- * 本地守护 Unix Socket IPC `boostTempC` 积极散热协同与非法阈值拦截测试。
+ * 本地守护 Unix Socket IPC `boostTempC`/`boostFullTempC` 积极散热协同与非法阈值拦截测试。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
@@ -58,9 +58,68 @@ function readFansFromDaemon(daemon: LiveFakeDaemon): FanInfo[] {
   });
 }
 
+const BOOST_IPC_ATTACKS: ReadonlyArray<{
+  name: string;
+  raw: string;
+  expectCode?: string;
+}> = [
+  {
+    name: 'persist=false 夹带 boostTempC',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [{ kind: 'auto', fanIndex: 0 }], persist: false, boostTempC: 55 })}\n`,
+  },
+  {
+    name: 'boostTempC 低于下限 (20 < 30)',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostTempC: 20 })}\n`,
+    expectCode: 'INVALID_TEMPERATURE',
+  },
+  {
+    name: 'boostTempC 高于上限 (90 > 85)',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostTempC: 90 })}\n`,
+    expectCode: 'INVALID_TEMPERATURE',
+  },
+  {
+    name: 'boostTempC 非法字符串类型',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostTempC: '55' })}\n`,
+    expectCode: 'INVALID_TEMPERATURE',
+  },
+  {
+    name: '纯 boostTempC 更新夹带多余 updates',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostTempC: 55, updates: { '0': { mode: 'auto' } } })}\n`,
+  },
+  {
+    name: 'persist=false 夹带 boostFullTempC',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [{ kind: 'auto', fanIndex: 0 }], persist: false, boostFullTempC: 70 })}\n`,
+  },
+  {
+    name: 'boostFullTempC 低于下限 (30 < 35)',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostFullTempC: 30 })}\n`,
+    expectCode: 'INVALID_TEMPERATURE',
+  },
+  {
+    name: 'boostFullTempC 高于上限 (100 > 95)',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostFullTempC: 100 })}\n`,
+    expectCode: 'INVALID_TEMPERATURE',
+  },
+  {
+    name: '起速与满速温差小于 5°C (60..62)',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostTempC: 60, boostFullTempC: 62 })}\n`,
+    expectCode: 'INVALID_TEMPERATURE',
+  },
+  {
+    name: '高起速 (64°C) 下单侧重置 boostFullTempC=null 导致 64..63 跨度不足',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostFullTempC: null })}\n`,
+    expectCode: 'INVALID_TEMPERATURE',
+  },
+  {
+    name: '低满速 (42°C) 下单侧重置 boostTempC=null 导致 45..42 跨度不足',
+    raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostTempC: null, boostFullTempC: 42 })}\n`,
+    expectCode: 'INVALID_TEMPERATURE',
+  },
+];
+
 describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
   test.skipIf(NATIVE_HARNESS === null)(
-    '高温 (62°C) 下 auto 立即提速、setBoostTemp(70) 释放、default 重提速与 reattach 同步磁盘配置',
+    '高温 (62°C) 下 auto 立即提速、setBoostTemp(70..88) 释放、default 重提速与 reattach 同步磁盘配置',
     () => {
       const dir = sandbox.makeShortTempDir();
       const socketPath = join(dir, 'fan.sock');
@@ -109,16 +168,24 @@ describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
       expect(hotAuto.fans.every((f) => f.mode === 'manual')).toBe(true);
       expect(hotAuto.fans[0]!.targetRpm).toBeGreaterThan(2000);
 
-      // 提高阈值至 70°C (62°C <= 67°C 释放线) -> 落盘 boostTempC=70 并立即释放回 macOS auto
-      const raised = fan.setBoostTemp({ temp: 70 });
+      // 提高曲线至 70..88°C (62°C <= 67°C 释放线) -> 落盘双阈值并立即释放回 macOS auto
+      const raised = fan.setBoostTemp({ temp: '70..88' });
       expect(raised.didPersist).toBe(true);
       expect(raised.persisted?.boostTempC).toBe(70);
+      expect(raised.persisted?.boostFullTempC).toBe(88);
       expect(raised.fans.every((f) => f.mode === 'auto')).toBe(true);
 
-      // 恢复默认 45°C -> 清除 boostTempC 且 62°C > 45°C 立即重新积极散热
+      // 在满速 88°C 基础上单改起速为 68°C -> 保留 boostFullTempC=88 并仍保持 auto
+      const tunedStart = fan.setBoostTemp({ temp: 68 });
+      expect(tunedStart.persisted?.boostTempC).toBe(68);
+      expect(tunedStart.persisted?.boostFullTempC).toBe(88);
+      expect(tunedStart.fans.every((f) => f.mode === 'auto')).toBe(true);
+
+      // 恢复默认 45..63°C -> 同时清除 boostTempC 与 boostFullTempC, 62°C > 45°C 立即重新积极散热
       const resetRes = fan.setBoostTemp({ temp: 'default' });
       expect(resetRes.didPersist).toBe(true);
       expect(resetRes.persisted?.boostTempC).toBeUndefined();
+      expect(resetRes.persisted?.boostFullTempC).toBeUndefined();
       expect(resetRes.fans.every((f) => f.mode === 'manual')).toBe(true);
 
       // auto --once 临时脱离守护并交还原生 auto
@@ -141,12 +208,17 @@ describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
       const reapplied = fan.apply();
       expect(reapplied.fans.every((f) => f.mode === 'auto')).toBe(true);
       expect(daemon.readTrace().detached).toEqual([]);
+
+      // 单阈值旧版 (@iyowei/fan@1.8.0) 仅含 boostTempC=70 的磁盘状态下: IPC 单参调起速至 55°C 须物化派生满速 88°C 而非跌回 63°C
+      const legacyTuned = fan.setBoostTemp({ temp: 55 });
+      expect(legacyTuned.persisted?.boostTempC).toBe(55);
+      expect(legacyTuned.persisted?.boostFullTempC).toBe(88);
     },
     30_000,
   );
 
   test.skipIf(NATIVE_HARNESS === null)(
-    '滞回区间 (62°C in (61, 64]) 下原本处于 auto 态调整阈值不误判激活, 且拒绝 5 类非法 boostTempC 载荷',
+    '滞回区间 (62°C in (61, 64]) 下原本处于 auto 态调整阈值不误判激活, 且拒绝 11 类非法 boost 载荷',
     () => {
       const dir = sandbox.makeShortTempDir();
       const socketPath = join(dir, 'fan.sock');
@@ -165,7 +237,7 @@ describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
         requireRootSocket: false,
       });
 
-      // 先将阈值设为 70°C 并保存 auto (62°C 未超 70°C, 硬件保持 auto 态)
+      // 先将曲线设为 70..88°C 并保存 auto (62°C 未超 70°C, 硬件保持 auto 态)
       const initRes = ipc.mutate({
         requests: [
           { kind: 'auto', fanIndex: 0 },
@@ -174,78 +246,22 @@ describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
         persist: true,
         updates: { '0': { mode: 'auto' }, '1': { mode: 'auto' } },
         boostTempC: 70,
+        boostFullTempC: 88,
       });
       expect(initRes.fans.every((f) => f.mode === 'auto')).toBe(true);
 
-      // 再将阈值调至 64°C: 62°C 落入滞回带 (61, 64], 但风扇此前并未处于 manual 态 -> 应保持 auto 不突兀拉起
+      // 再将起速调至 64°C (保留满速 88°C): 62°C 落入滞回带 (61, 64], 但风扇此前并未处于 manual 态 -> 应保持 auto 不突兀拉起
       const hystRes = ipc.mutate({
         requests: [],
         persist: true,
         boostTempC: 64,
       });
       expect(hystRes.persisted?.boostTempC).toBe(64);
+      expect(hystRes.persisted?.boostFullTempC).toBe(88);
       expect(hystRes.fans.every((f) => f.mode === 'auto')).toBe(true);
 
       const writesBeforeAttacks = daemon.readTrace().writes;
-      const attacks: Array<{ name: string; raw: string; expectCode?: string }> =
-        [
-          {
-            name: 'persist=false 夹带 boostTempC',
-            raw: `${JSON.stringify({
-              v: 1,
-              op: 'mutate',
-              requests: [{ kind: 'auto', fanIndex: 0 }],
-              persist: false,
-              boostTempC: 55,
-            })}\n`,
-          },
-          {
-            name: 'boostTempC 低于下限 (20 < 30)',
-            raw: `${JSON.stringify({
-              v: 1,
-              op: 'mutate',
-              requests: [],
-              persist: true,
-              boostTempC: 20,
-            })}\n`,
-            expectCode: 'INVALID_TEMPERATURE',
-          },
-          {
-            name: 'boostTempC 高于上限 (90 > 85)',
-            raw: `${JSON.stringify({
-              v: 1,
-              op: 'mutate',
-              requests: [],
-              persist: true,
-              boostTempC: 90,
-            })}\n`,
-            expectCode: 'INVALID_TEMPERATURE',
-          },
-          {
-            name: 'boostTempC 非法字符串类型',
-            raw: `${JSON.stringify({
-              v: 1,
-              op: 'mutate',
-              requests: [],
-              persist: true,
-              boostTempC: '55',
-            })}\n`,
-            expectCode: 'INVALID_TEMPERATURE',
-          },
-          {
-            name: '纯 boostTempC 更新夹带多余 updates',
-            raw: `${JSON.stringify({
-              v: 1,
-              op: 'mutate',
-              requests: [],
-              persist: true,
-              boostTempC: 55,
-              updates: { '0': { mode: 'auto' } },
-            })}\n`,
-          },
-        ];
-
-      for (const atk of attacks) {
+      for (const atk of BOOST_IPC_ATTACKS) {
         const resp = sandbox.sendRawSocketPayload(socketPath, atk.raw);
         expect(resp.ok, `Attack "${atk.name}" must fail`).toBe(false);
         if (atk.expectCode !== undefined) {
@@ -253,6 +269,24 @@ describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
             atk.expectCode,
           );
         }
+      }
+      // 极值/边界浮点越界回显不溢出 inf、不截断、不出 -0、不把 85.04/29.96/95.04/34.96 舍入进合法区间
+      for (const [key, rawNum, expectSub] of [
+        ['boostTempC', '1e308', '1e+308'],
+        ['boostTempC', '-1e308', '-1e+308'],
+        ['boostTempC', '1e100', '1e+100'],
+        ['boostTempC', '-0.01', '-0.01'],
+        ['boostTempC', '85.04', '85.04'],
+        ['boostTempC', '29.96', '29.96'],
+        ['boostFullTempC', '95.04', '95.04'],
+        ['boostFullTempC', '34.96', '34.96'],
+      ] as const) {
+        const raw = `{"v":1,"op":"mutate","requests":[],"persist":true,"${key}":${rawNum}}\n`;
+        const resp = sandbox.sendRawSocketPayload(socketPath, raw);
+        expect(resp.ok, `${key}=${rawNum} must fail`).toBe(false);
+        expect(resp.code).toBe('INVALID_TEMPERATURE');
+        expect(resp.message).toContain(expectSub);
+        expect(resp.message).not.toMatch(/inf|-0°C/i);
       }
       expect(daemon.readTrace().writes).toBe(writesBeforeAttacks);
       expect(ipc.ping()).toBe(true);

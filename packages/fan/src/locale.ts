@@ -164,6 +164,20 @@ export function formatFanErrorFromDetails(
         `积极散热阈值 ${d.received ?? ''}°C 超出允许范围 ${String(d.minTempC ?? 30)}-${String(d.maxTempC ?? 85)}°C`,
         `Boost threshold ${d.received ?? ''}°C is outside allowed range ${String(d.minTempC ?? 30)}-${String(d.maxTempC ?? 85)}°C`,
       );
+    case 'boost_range_invalid': {
+      const start = d.startTempC ?? 45;
+      const full = d.fullTempC ?? 63;
+      const span = d.minSpanC ?? 5;
+      const suggested =
+        start <= 58 + 1e-9
+          ? 63
+          : Math.min(95, Math.round((start + 18) * 10) / 10);
+      return loc(
+        locale,
+        `起始阈值 (${String(start)}°C) 须比满速阈值 (${String(full)}°C) 至少低 ${String(span)}°C, 请同时指定满速温度 (如 fan boost ${String(start)} ${String(suggested)})`,
+        `Start temp (${String(start)}°C) must be at least ${String(span)}°C below full-speed temp (${String(full)}°C); pass both, e.g. 'fan boost ${String(start)} ${String(suggested)}'`,
+      );
+    }
     case 'missing_sudo':
       return loc(
         locale,

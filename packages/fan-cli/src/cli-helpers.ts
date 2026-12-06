@@ -53,7 +53,12 @@ export function executeControllerAction(
   if (options.command === 'auto') return controller.auto(fanOpts);
   if (options.command === 'boost') {
     return options.boostTemp !== undefined
-      ? controller.setBoostTemp({ temp: options.boostTemp })
+      ? controller.setBoostTemp({
+          temp: options.boostTemp,
+          ...(options.boostFullTemp !== undefined
+            ? { fullTemp: options.boostFullTemp }
+            : {}),
+        })
       : controller.status();
   }
   return controller.apply();
@@ -80,8 +85,8 @@ export function getActionTitle(
       return t(locale, '已恢复系统自动温控', 'Automatic Thermal Control');
     case 'boost':
       return opts?.boostAction === 'reset'
-        ? t(locale, '已恢复默认散热阈值', 'Boost Threshold Reset')
-        : t(locale, '已更新积极散热阈值', 'Boost Threshold Updated');
+        ? t(locale, '已恢复默认散热曲线', 'Boost Curve Reset')
+        : t(locale, '已更新积极散热曲线', 'Boost Curve Updated');
     case 'apply':
       return t(locale, '已应用持久化配置', 'Saved Preset Applied');
     default:

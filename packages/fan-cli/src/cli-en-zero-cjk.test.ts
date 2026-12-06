@@ -127,7 +127,7 @@ async function runZeroCjk(
 }
 
 describe('fan-cli --lang en 与 --lang en --json 正常与告警路径零 CJK', () => {
-  test('status / set(限幅) / max / min / auto / apply / persist 全量通道零中文', async () => {
+  test('status / set(限幅) / max / min / auto / boost / apply / persist 全量通道零中文', async () => {
     const home = mkdtempSync(join(tmpdir(), 'fan-cli-en-ok-'));
     tempHomes.push(home);
     const corruptPath = join(home, 'corrupt-state.json');
@@ -170,6 +170,8 @@ describe('fan-cli --lang en 与 --lang en --json 正常与告警路径零 CJK', 
       ['boost', '--lang', 'en', '--json'],
       ['boost', '55', '--lang', 'en'],
       ['boost', '55', '--lang', 'en', '--json'],
+      ['boost', '45', '63', '--lang', 'en'],
+      ['boost', '50..70', '--lang', 'en', '--json'],
       ['boost', 'default', '--lang', 'en'],
       ['boost', 'default', '--lang', 'en', '--json'],
       ['apply', '--lang', 'en'],
@@ -216,6 +218,8 @@ describe('fan-cli --lang en 与 --lang en --json 错误与守护降级路径零 
       ['set', '150%'],
       ['set', 'abc'],
       ['boost', '20'],
+      ['boost', '60'],
+      ['boost', '60', '62'],
       ['boost', '95'],
       ['boost', 'abc'],
       ['status', '--fan', '9'],

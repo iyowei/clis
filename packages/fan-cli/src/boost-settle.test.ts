@@ -253,7 +253,7 @@ describe('fan boost 无温控预设跳过 liveSettle 回归', () => {
     expect(reads).toBe(1);
     expect(rawChunks).toEqual([]);
     const rendered = outLines.join('\n');
-    expect(rendered).toContain('已保存积极散热阈值 (55°C');
+    expect(rendered).toContain('已保存积极散热曲线 (55°C');
     expect(rendered).not.toContain('降速中');
     expect(rendered).not.toContain('正在等待风扇降速停转');
   });

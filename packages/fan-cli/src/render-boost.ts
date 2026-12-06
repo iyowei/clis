@@ -4,13 +4,17 @@
 import { type Locale, t } from '@iyowei/cli-i18n';
 import {
   AUTO_RELEASE_HYSTERESIS_C,
+  DEFAULT_BOOST_FULL_TEMP_C,
   DEFAULT_BOOST_TEMP_C,
   type FanPersistedState,
   type FanStatusReport,
+  MAX_BOOST_FULL_TEMP_C,
   MAX_BOOST_TEMP_C,
+  MIN_BOOST_FULL_TEMP_C,
+  MIN_BOOST_SPAN_C,
   MIN_BOOST_TEMP_C,
-  TEMP_BOOST_FULL_C,
   formatTempValue,
+  resolveBoostFullTempC,
   resolveBoostTempC,
 } from '@iyowei/fan';
 
@@ -31,9 +35,13 @@ export type BoostMutationAction = 'set' | 'reset';
 export function resolveBoostMutationAction(
   command: string,
   boostTemp: string | undefined,
+  boostFullTemp?: string,
 ): BoostMutationAction | undefined {
   if (command !== 'boost' || boostTemp === undefined) return undefined;
-  return /^(?:default|reset)$/i.test(boostTemp.trim()) ? 'reset' : 'set';
+  return boostFullTemp === undefined &&
+    /^(?:default|reset)$/i.test(boostTemp.trim())
+    ? 'reset'
+    : 'set';
 }
 
 /** 判断持久化预设中是否包含受积极散热阈值影响的条目 (`auto` 或保底 `floor`) */
@@ -58,20 +66,21 @@ export function buildBoostFooterLines(input: {
 }): string[] {
   const { persisted, action, locale, color } = input;
   const eff = resolveBoostTempC(persisted);
+  const effFull = resolveBoostFullTempC(persisted);
   const effStr = formatTempValue(eff);
-  const fullStr = String(TEMP_BOOST_FULL_C);
+  const fullStr = formatTempValue(effFull);
   const lines: string[] = [
     okNoteLine(
       action === 'reset'
         ? t(
             locale,
-            `已恢复默认积极散热阈值 (${effStr}°C · ${effStr}°C 起提速 -> ${fullStr}°C 满速)`,
-            `Reset boost threshold to default (${effStr}°C · ${effStr}°C..${fullStr}°C)`,
+            `已恢复默认积极散热曲线 (${effStr}°C 起线性提速 -> ${fullStr}°C 满速)`,
+            `Reset boost curve to default (linear ${effStr}°C..${fullStr}°C)`,
           )
         : t(
             locale,
-            `已保存积极散热阈值 (${effStr}°C · ${effStr}°C 起提速 -> ${fullStr}°C 满速)`,
-            `Saved boost threshold (${effStr}°C · ramps ${effStr}°C..${fullStr}°C)`,
+            `已保存积极散热曲线 (${effStr}°C 起线性提速 -> ${fullStr}°C 满速)`,
+            `Saved boost curve (linear ${effStr}°C..${fullStr}°C)`,
           ),
       color,
     ),
@@ -104,7 +113,10 @@ export function renderBoostStatus(
 ): string {
   const locale = options.locale ?? 'zh';
   const boostTempC = resolveBoostTempC(report.persisted);
-  const isDefault = boostTempC === DEFAULT_BOOST_TEMP_C;
+  const boostFullTempC = resolveBoostFullTempC(report.persisted);
+  const isDefault =
+    boostTempC === DEFAULT_BOOST_TEMP_C &&
+    boostFullTempC === DEFAULT_BOOST_FULL_TEMP_C;
   const autoReleaseTempC =
     Math.round((boostTempC - AUTO_RELEASE_HYSTERESIS_C) * 10) / 10;
 
@@ -116,7 +128,11 @@ export function renderBoostStatus(
         isDefault,
         minTempC: MIN_BOOST_TEMP_C,
         maxTempC: MAX_BOOST_TEMP_C,
-        fullTempC: TEMP_BOOST_FULL_C,
+        fullTempC: boostFullTempC,
+        defaultFullTempC: DEFAULT_BOOST_FULL_TEMP_C,
+        minFullTempC: MIN_BOOST_FULL_TEMP_C,
+        maxFullTempC: MAX_BOOST_FULL_TEMP_C,
+        minSpanC: MIN_BOOST_SPAN_C,
         autoReleaseTempC,
         ...(report.hotspotTempC !== undefined
           ? { hotspotTempC: report.hotspotTempC }
@@ -132,8 +148,9 @@ export function renderBoostStatus(
 
   const boostStr = formatTempValue(boostTempC);
   const releaseStr = formatTempValue(autoReleaseTempC);
-  const fullStr = String(TEMP_BOOST_FULL_C);
-  const rangeStr = `${String(MIN_BOOST_TEMP_C)}–${String(MAX_BOOST_TEMP_C)}°C`;
+  const fullStr = formatTempValue(boostFullTempC);
+  const startRange = `${String(MIN_BOOST_TEMP_C)}–${String(MAX_BOOST_TEMP_C)}°C`;
+  const fullRange = `${String(MIN_BOOST_FULL_TEMP_C)}–${String(MAX_BOOST_FULL_TEMP_C)}°C`;
   const presetRaw = formatPersistedSummary(report.persisted, locale);
   const presetSummary =
     presetRaw !== null
@@ -148,24 +165,24 @@ export function renderBoostStatus(
     locale === 'en'
       ? [
           [
-            'Start Temp',
-            `${boostStr}°C (${isDefault ? 'default' : 'custom'}) · allowed ${rangeStr}`,
+            'Boost Range',
+            `${boostStr}°C..${fullStr}°C (${isDefault ? 'default' : 'custom'}) · start ${startRange}, full ${fullRange}`,
           ],
           [
             'Boost Curve',
-            `Ramps ${boostStr}°C..${fullStr}°C · auto releases <= ${releaseStr}°C`,
+            `Linear ${boostStr}°C..${fullStr}°C -> max · auto releases <= ${releaseStr}°C`,
           ],
           ['Applies To', 'auto & floor presets (excludes --fixed / --once)'],
           ['Saved Preset', presetSummary],
         ]
       : [
           [
-            '起始阈值',
-            `${boostStr}°C (${isDefault ? '默认' : '自定义'}) · 允许范围 ${rangeStr}`,
+            '散热温区',
+            `${boostStr}°C -> ${fullStr}°C (${isDefault ? '默认' : '自定义'}) · 起速 ${startRange} / 满速 ${fullRange}`,
           ],
           [
             '散热曲线',
-            `${boostStr}°C 起提速 -> ${fullStr}°C 满速 · auto <= ${releaseStr}°C 释放回自动`,
+            `${boostStr}°C 起线性提速 -> ${fullStr}°C 满速 · auto <= ${releaseStr}°C 释放回自动`,
           ],
           ['作用范围', 'auto 与保底下限模式 (--fixed / --once 除外)'],
           ['已存预设', presetSummary],
@@ -174,7 +191,7 @@ export function renderBoostStatus(
   const lines: string[] = [
     '',
     ...headerLines(
-      t(locale, '积极散热阈值', 'Thermal Boost Threshold'),
+      t(locale, '积极散热曲线', 'Thermal Boost Curve'),
       rightTag.plain,
       options.color,
       locale,
@@ -193,8 +210,8 @@ export function renderBoostStatus(
     neutralLine(
       t(
         locale,
-        `运行 fan boost 55 改阈值, 或 fan boost default 恢复 ${String(DEFAULT_BOOST_TEMP_C)}°C`,
-        `Run 'fan boost 55' to change, or 'fan boost default' for ${String(DEFAULT_BOOST_TEMP_C)}°C`,
+        `运行 fan boost 50 或 fan boost 45 63 改曲线, default 恢复默认 (${String(DEFAULT_BOOST_TEMP_C)}->${String(DEFAULT_BOOST_FULL_TEMP_C)}°C)`,
+        `Run 'fan boost 50' or 'fan boost 45 63' to tune, 'default' for ${String(DEFAULT_BOOST_TEMP_C)}..${String(DEFAULT_BOOST_FULL_TEMP_C)}°C`,
       ),
       options.color,
     ),

@@ -309,6 +309,7 @@ describe('fan-cli 边缘参数组合不变量矩阵', () => {
       ['set', '3000.5'],
       ['boost', '20'],
       ['boost', '-5'],
+      ['boost', '60', '62'],
       ['boost', '95'],
       ['persist', 'unknown-action'],
     ];

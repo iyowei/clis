@@ -147,7 +147,7 @@ describe('runCli 编排', () => {
     expect(setRes.code).toBe(0);
     expect(setRes.out).toContain('已设定转速下限');
     expect(setRes.out).toContain('已记住预设 (30%)');
-    expect(setRes.out).toContain('保底下限模式 · 温度升高自动提速');
+    expect(setRes.out).toContain('保底下限模式 · 温度升高线性提速');
     expect(setRes.out).toContain('已自动启用后台守护 (com.iyowei.fan)');
     expect(persistOps.getStatus().installed).toBe(true);
     expect(stateStore.read()?.fans).toEqual({

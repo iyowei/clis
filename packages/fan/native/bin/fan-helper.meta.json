@@ -19,7 +19,7 @@
     "thermal.c",
     "thermal.h"
   ],
-  "sourceSha256": "e6f6ee55eb5f287b13bc10401024a65f0a9dfd05fdfd28a96bbc8094f22f7ece",
-  "binarySha256": "018df92d69c2cbacb6788cee46d0be2896f82936a8cc0277981a07da4024b86f",
-  "binaryBytes": 275376
+  "sourceSha256": "e272eb54a706452613aca1fe663fd76173ff820e6f4b947ada0536565c1d79f6",
+  "binarySha256": "f022db1c072c09aa14443a6043a3101bcc0ce0701af622802d6b19c1f89adbdb",
+  "binaryBytes": 292048
 }

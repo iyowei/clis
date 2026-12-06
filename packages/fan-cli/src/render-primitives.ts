@@ -12,6 +12,7 @@ import {
   type FanStatusReport,
   type FanWarning,
   formatTempValue,
+  resolveBoostFullTempC,
   resolveBoostTempC,
 } from '@iyowei/fan';
 
@@ -177,12 +178,13 @@ export function renderStrategyNoteLine(
   const { hasAuto, hasFloor, hasExplicitFixed } =
     classifyPersistedStrategy(state);
   const boostStr = formatTempValue(resolveBoostTempC(state));
+  const fullStr = formatTempValue(resolveBoostFullTempC(state));
   if ((hasFloor || hasAuto) && hasExplicitFixed) {
     return okNoteLine(
       t(
         locale,
-        `混合策略 · 自动/保底风扇 > ${boostStr}°C 提速, --fixed 维持定速`,
-        `Mixed mode · Auto/floor fans boost > ${boostStr}°C, --fixed constant`,
+        `混合策略 · 自动/保底风扇 ${boostStr}°C->${fullStr}°C 线性提速, --fixed 维持定速`,
+        `Mixed mode · Auto/floor fans ramp ${boostStr}°C..${fullStr}°C, --fixed constant`,
       ),
       color,
     );
@@ -191,8 +193,8 @@ export function renderStrategyNoteLine(
     return okNoteLine(
       t(
         locale,
-        `保底下限模式 · 温度升高自动提速 (> ${boostStr}°C, 降温回落)`,
-        `Floor mode · Auto-ramps > ${boostStr}°C, holds floor when cool`,
+        `保底下限模式 · 温度升高线性提速 (${boostStr}°C->${fullStr}°C, 降温回落)`,
+        `Floor mode · Linear ramp ${boostStr}°C..${fullStr}°C, holds floor when cool`,
       ),
       color,
     );
@@ -201,8 +203,8 @@ export function renderStrategyNoteLine(
     return okNoteLine(
       t(
         locale,
-        `自动风扇 > ${boostStr}°C 积极散热 (满速风扇维持 100%)`,
-        `Auto fans boost > ${boostStr}°C (max fans stay 100%)`,
+        `自动风扇 ${boostStr}°C->${fullStr}°C 积极散热 (满速风扇维持 100%)`,
+        `Auto fans boost ${boostStr}°C..${fullStr}°C (max fans stay 100%)`,
       ),
       color,
     );
@@ -220,7 +222,7 @@ export function renderStrategyNoteLine(
   return null;
 }
 
-/** 为 `status` / `apply` / `boost` 的已存预设摘要附加策略与积极散热阈值后缀 */
+/** 为 `status` / `apply` / `boost` 的已存预设摘要附加策略与积极散热曲线后缀 */
 export function appendSavedStrategyTag(
   summary: string,
   state: FanPersistedState | null | undefined,
@@ -229,18 +231,19 @@ export function appendSavedStrategyTag(
   const { hasAuto, hasFloor, hasExplicitFixed } =
     classifyPersistedStrategy(state);
   const boostStr = formatTempValue(resolveBoostTempC(state));
+  const fullStr = formatTempValue(resolveBoostFullTempC(state));
   if (isAllAutoPersisted(state)) {
     return t(
       locale,
-      `${summary} · > ${boostStr}°C 积极散热`,
-      `${summary} · Boost > ${boostStr}°C`,
+      `${summary} · ${boostStr}°C->${fullStr}°C 积极散热`,
+      `${summary} · Boost ${boostStr}°C..${fullStr}°C`,
     );
   }
   if (hasFloor && !hasExplicitFixed) {
     return t(
       locale,
-      `${summary} · 保底下限 (> ${boostStr}°C 提速)`,
-      `${summary} · Floor (boost > ${boostStr}°C)`,
+      `${summary} · 保底下限 (${boostStr}°C->${fullStr}°C 提速)`,
+      `${summary} · Floor (boost ${boostStr}°C..${fullStr}°C)`,
     );
   }
   if (hasExplicitFixed && !hasFloor && !hasAuto) {
@@ -249,8 +252,8 @@ export function appendSavedStrategyTag(
   if (hasFloor || hasAuto) {
     return t(
       locale,
-      `${summary} · > ${boostStr}°C 积极散热`,
-      `${summary} · Boost > ${boostStr}°C`,
+      `${summary} · ${boostStr}°C->${fullStr}°C 积极散热`,
+      `${summary} · Boost ${boostStr}°C..${fullStr}°C`,
     );
   }
   return summary;

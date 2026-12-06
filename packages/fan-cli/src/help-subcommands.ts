@@ -104,7 +104,7 @@ const PERSIST_EN: HelpCatalog = {
 const SET_ZH: HelpCatalog = {
   subtitle: '设定手动风扇转速 (RPM 或百分比)',
   summary:
-    '默认记住并作保底下限 (默认 45°C 起提速, 92°C 满速); --fixed 锁恒速。',
+    '默认记住并作保底下限 (默认 45°C 起线性提速, 63°C 满速); --fixed 锁恒速。',
   usageArgs: [
     'set <rpm|percent> [选项]',
     'set --fan <index> <rpm|percent> [选项]',
@@ -167,7 +167,7 @@ const SET_ZH: HelpCatalog = {
 const SET_EN: HelpCatalog = {
   subtitle: 'Set Manual Fan Speed (RPM or Percent)',
   summary:
-    'Saves a floor by default (ramps 45°C..92°C, fan boost edits); --fixed locks.',
+    'Saves a floor by default (linear 45..63°C, fan boost edits); --fixed locks.',
   usageArgs: [
     'set <rpm|percent> [options]',
     'set --fan <index> <rpm|percent> [options]',

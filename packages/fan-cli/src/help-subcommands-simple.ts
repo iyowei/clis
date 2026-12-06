@@ -201,8 +201,8 @@ function buildAutoCatalog(zh: boolean): HelpCatalog {
     zh,
     subtitle: zh ? '自动温控 (含积极散热)' : 'Automatic Thermal Control',
     summary: zh
-      ? '低负载交还 macOS 停转至 0 RPM, 核心超阈值 (默认 45°C) 自动提速。'
-      : 'Allows 0 RPM idle; daemon actively ramps above threshold (default 45°C).',
+      ? '低负载交还 macOS 停转至 0 RPM, 核心超起速阈值 (默认 45->63°C) 线性提速。'
+      : 'Allows 0 RPM idle; daemon linearly ramps above threshold (default 45..63°C).',
     usage: [
       zh ? 'auto [选项]' : 'auto [options]',
       'auto --fan <index> [--once]',
@@ -228,8 +228,8 @@ function buildAutoCatalog(zh: boolean): HelpCatalog {
       {
         cmd: 'fan auto',
         desc: zh
-          ? '开启自动温控 (默认 > 45°C 提速)'
-          : 'Save auto (> 45°C boost)',
+          ? '开启自动温控 (默认 45->63°C 提速)'
+          : 'Save auto (45..63°C boost)',
       },
       {
         cmd: 'fan auto',
@@ -239,10 +239,10 @@ function buildAutoCatalog(zh: boolean): HelpCatalog {
     ],
     envNotes: [
       {
-        label: zh ? '自定义阈值' : 'Threshold',
+        label: zh ? '自定义曲线' : 'Boost Curve',
         desc: zh
-          ? '用 fan boost <30-85> 改起点; 降到阈值 - 3°C 释放回自动'
-          : 'Use fan boost <30-85> to tune; releases 3°C below it',
+          ? 'fan boost <起速> [满速] 可改; 降到起速 - 3°C 释放回自动'
+          : 'Use fan boost <start> [full]; releases 3°C below start',
       },
       {
         label: zh ? '停用守护' : 'Remove',
@@ -257,13 +257,15 @@ function buildAutoCatalog(zh: boolean): HelpCatalog {
 function buildBoostCatalog(zh: boolean): HelpCatalog {
   return simpleCatalog({
     zh,
-    subtitle: zh ? '查看或修改积极散热阈值' : 'Thermal Boost Threshold',
+    subtitle: zh ? '查看或修改积极散热曲线' : 'Thermal Boost Curve',
     summary: zh
-      ? '调 auto/保底起速温度 (默认 45°C, 支持 30-85°C / 0.1°C / default / reset)。'
-      : 'Set auto & floor boost temp (default 45°C, 30-85°C, 0.1°C, default/reset).',
+      ? '调 auto/保底线性曲线 (默认 45->63°C; 30-85 / 35-95°C, 跨度 >=5°C)。'
+      : 'Tune auto/floor curve (default 45..63°C; 30-85 / 35-95, span >=5°C).',
     usage: [
-      zh ? 'boost [温度|default] [选项]' : 'boost [temp|default] [options]',
-      'boost 55',
+      zh
+        ? 'boost [起速 [满速]|起速..满速|default] [选项]'
+        : 'boost [start [full]|start..full|default] [options]',
+      'boost 45 63',
     ],
     options: [
       { flag: '--json', desc: zh ? '以 JSON 格式输出' : 'Emit JSON result' },
@@ -277,30 +279,37 @@ function buildBoostCatalog(zh: boolean): HelpCatalog {
       {
         cmd: 'fan boost',
         desc: zh
-          ? '只读查看当前阈值与曲线 (无需 sudo)'
-          : 'Inspect threshold (no sudo)',
+          ? '只读查看当前曲线与范围 (无需 sudo)'
+          : 'Inspect boost curve (no sudo)',
       },
       {
         cmd: 'fan boost',
-        tail: [['arg', '55']],
+        tail: [['arg', '50']],
         desc: zh
-          ? '将起速阈值改为 55°C (也支持 55.5°C / 55c)'
-          : 'Set threshold to 55°C (also 55.5°C / 55c)',
+          ? '仅改起速为 50°C (保留当前满速, 须留 >=5°C 跨度)'
+          : 'Set start to 50°C (keeps full temp, >=5°C span)',
+      },
+      {
+        cmd: 'fan boost',
+        tail: [['arg', '45 63']],
+        desc: zh
+          ? '同时改起速 45°C 与满速 63°C (也支持 45..63)'
+          : 'Set start 45°C & full 63°C (or 45..63)',
       },
       {
         cmd: 'fan boost',
         tail: [['arg', 'default']],
         desc: zh
-          ? '恢复系统默认阈值 45°C (别名 reset)'
-          : 'Reset threshold to 45°C (alias: reset)',
+          ? '恢复默认曲线 45->63°C (别名 reset)'
+          : 'Reset curve to 45..63°C (alias: reset)',
       },
     ],
     envNotes: [
       {
         label: zh ? '共享存储' : 'Storage',
         desc: zh
-          ? '写入 state.json boostTempC, 与后台守护实时同步'
-          : 'Saved in state.json boostTempC, synced live with daemon',
+          ? '写入 state.json boostTempC/boostFullTempC, 实时同步守护'
+          : 'Saved in state.json boostTempC & boostFullTempC',
       },
       {
         label: zh ? '作用范围' : 'Scope',

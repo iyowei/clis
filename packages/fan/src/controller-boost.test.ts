@@ -100,23 +100,41 @@ describe('createFanController 积极散热阈值与直连热保护契约', () =>
       '1': { mode: 'auto' },
     });
     expect(hotAuto.fans.every((f) => f.mode === 'manual')).toBe(true);
-    expect(hotAuto.fans[0]!.targetRpm).toBeGreaterThan(4500);
-    expect(hotAuto.fans[1]!.targetRpm).toBeGreaterThan(
-      hotAuto.fans[0]!.targetRpm,
-    );
+    // 默认 45->63°C 满速下, 83.7°C 应立即拉满全速 (6250 / 6750)
+    expect(hotAuto.fans[0]!.targetRpm).toBe(6250);
+    expect(hotAuto.fans[1]!.targetRpm).toBe(6750);
 
-    // 降温至 55°C 并把阈值提高到 60°C (55 <= 57 释放线) -> 释放回 auto
+    // 默认满速 63°C 下单传 start=60 (63 - 60 < 5°C) 必须前置拦截 boost_range_invalid 且零写盘
+    try {
+      fan.setBoostTemp({ temp: 60 });
+      throw new Error('Expected boost_range_invalid');
+    } catch (err) {
+      expect(isFanError(err)).toBe(true);
+      if (isFanError(err)) {
+        expect(err.code).toBe('INVALID_TEMPERATURE');
+        expect(err.details?.reason).toBe('boost_range_invalid');
+      }
+    }
+
+    // 降温至 55°C 并双传 60..78°C (55 <= 57 释放线) -> 落盘双阈值并释放回 auto
     liveTemp = 55;
-    const raised = fan.setBoostTemp({ temp: 60 });
+    const raised = fan.setBoostTemp({ temp: 60, fullTemp: 78 });
     expect(raised.persisted?.boostTempC).toBe(60);
+    expect(raised.persisted?.boostFullTempC).toBe(78);
     expect(raised.fans.every((f) => f.mode === 'auto')).toBe(true);
 
-    // 恢复默认 45°C -> 55°C > 45°C 立即重新积极散热
+    // 在满速 78°C 基础上单传 start=65 -> 保留 boostFullTempC=78
+    const singleStart = fan.setBoostTemp({ temp: 65 });
+    expect(singleStart.persisted?.boostTempC).toBe(65);
+    expect(singleStart.persisted?.boostFullTempC).toBe(78);
+
+    // 恢复默认 45..63°C -> 同时清除 boostTempC 与 boostFullTempC, 55°C > 45°C 立即重新积极散热
     const reset = fan.setBoostTemp({ temp: 'default' });
     expect(reset.persisted?.boostTempC).toBeUndefined();
+    expect(reset.persisted?.boostFullTempC).toBeUndefined();
     expect(reset.fans.every((f) => f.mode === 'manual')).toBe(true);
 
-    // 低温 floor 已稳守 3000 RPM 时仅调高 boostTempC -> 目标转速未变, 应跳过冗余硬件写入
+    // 低温 floor 已稳守 3000 RPM 时仅调高 boostTempC=55 (合法 <= 63-5) -> 目标转速未变, 应跳过冗余硬件写入
     liveTemp = 40;
     const { transport: coolTransport, writes: coolWrites } =
       makeFakeTransport(DUAL_FANS);
@@ -127,12 +145,77 @@ describe('createFanController 积极散热阈值与直连热保护契约', () =>
     });
     coolFan.set({ speed: '3000' });
     expect(coolWrites).toHaveLength(1);
-    coolFan.setBoostTemp({ temp: 60 });
+    coolFan.setBoostTemp({ temp: 55 });
     expect(coolWrites).toHaveLength(1);
 
-    // --once 不触发积极散热
+    // --once 在高温 (83.7°C) 下也不触发积极散热
+    liveTemp = 83.7;
     const onceAuto = fan.auto({ persist: false });
     expect(onceAuto.fans.every((f) => f.mode === 'auto')).toBe(true);
+  });
+
+  test('兼容单阈值旧版 (@iyowei/fan@1.8.0) 仅存高 boostTempC=70 状态: 单参调起速保留派生满速 88°C, 不报 63°C 矛盾也不静默跌落', () => {
+    const { transport } = makeFakeTransport(DUAL_FANS);
+    transport.readHotspotTempC = () => 40;
+    const stateStore = makeMemoryStateStore({
+      version: 1,
+      updatedAt: '2026-12-05T00:00:00.000Z',
+      boostTempC: 70,
+      fans: { '0': { mode: 'auto' }, '1': { mode: 'auto' } },
+    });
+    const fan = createFanController({ transport, stateStore });
+
+    // 单参降到 65°C: 保留并物化派生满速 88°C
+    const s65 = fan.setBoostTemp({ temp: 65 });
+    expect(s65.persisted?.boostTempC).toBe(65);
+    expect(s65.persisted?.boostFullTempC).toBe(88);
+
+    // 切回纯旧版状态再单参降到 55°C: 仍物化 88°C, 绝不静默暴跌至 63°C
+    stateStore.write({
+      version: 1,
+      updatedAt: '2026-12-05T00:00:00.000Z',
+      boostTempC: 70,
+      fans: { '0': { mode: 'auto' }, '1': { mode: 'auto' } },
+    });
+    const s55 = fan.setBoostTemp({ temp: 55 });
+    expect(s55.persisted?.boostTempC).toBe(55);
+    expect(s55.persisted?.boostFullTempC).toBe(88);
+
+    // 单参设 84°C (88 - 84 < 5°C) 按 88°C 精准拦截 boost_range_invalid
+    try {
+      fan.setBoostTemp({ temp: 84 });
+      throw new Error('Expected boost_range_invalid against 88C');
+    } catch (err) {
+      expect(isFanError(err)).toBe(true);
+      if (isFanError(err)) {
+        expect(err.details?.reason).toBe('boost_range_invalid');
+        expect(err.details?.fullTempC).toBe(88);
+      }
+    }
+
+    // default 双清回到默认 45..63°C
+    const rst = fan.setBoostTemp({ temp: 'default' });
+    expect(rst.persisted?.boostTempC).toBeUndefined();
+    expect(rst.persisted?.boostFullTempC).toBeUndefined();
+
+    // 损坏 stateStore 下执行单参 setBoostTemp({ temp: 60 }) 须优先抛 STATE_CORRUPT 而非 boost_range_invalid
+    const corruptFan = createFanController({
+      transport,
+      stateStore: {
+        path: '/memory/corrupt-state.json',
+        read() {
+          throw new FanError('STATE_CORRUPT', '状态文件损坏');
+        },
+        write() {},
+      },
+    });
+    try {
+      corruptFan.setBoostTemp({ temp: 60 });
+      throw new Error('Expected STATE_CORRUPT');
+    } catch (err) {
+      expect(isFanError(err)).toBe(true);
+      if (isFanError(err)) expect(err.code).toBe('STATE_CORRUPT');
+    }
   });
 
   test('stateStore.read() 抛 PERMISSION_DENIED 时持久化写操作直接阻断, 不静默覆盖既有配置', () => {
@@ -358,7 +441,7 @@ describe('createFanController 守护高温协同与漂移判定契约', () => {
       transport,
       stateStore,
       ensureDaemon: () => {
-        // 模拟 88°C 高温下守护启动后将 3000 下限合法拉高到 5200 RPM
+        // 模拟 ~56.6°C 高温下守护启动后将 3000 下限合法拉高到 5200 RPM
         transport.applyWrites([
           { kind: 'manual', fanIndex: 0, targetRpm: 5200 },
         ]);

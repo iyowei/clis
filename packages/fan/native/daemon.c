@@ -188,6 +188,7 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
     }
     bool has_thermal = state_has_any_thermal_managed(&cfg);
     double boost_start = state_resolve_boost_temp_c(&cfg);
+    double boost_full = state_resolve_boost_full_temp_c(&cfg);
     io_connect_t conn = 0;
     char err[256] = {0};
     if (smc_open(&conn, err, sizeof(err)) != 0) {
@@ -226,7 +227,8 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
             failed = true;
             break;
           }
-          int target = compute_thermal_boost_rpm(mn, mn, mx, true, ema_temp, boost_start);
+          int target =
+              compute_thermal_boost_rpm(mn, mn, mx, true, ema_temp, boost_start, boost_full);
           bool cur_manual = smc_is_fan_manual(conn, idx);
           double cur_tg = 0.0;
           bool has_tg = smc_read_key_opt(conn, ktg, &cur_tg);
@@ -269,7 +271,7 @@ static void apply_saved_state(daemon_ctx_t *ctx, const char *reason) {
       }
       int base_rpm = resolve_entry_base_rpm(e, mn, mx);
       int target = is_floor_entry(e) ? compute_thermal_boost_rpm((double)base_rpm, mn, mx, has_ema,
-                                                                 ema_temp, boost_start)
+                                                                 ema_temp, boost_start, boost_full)
                                      : base_rpm;
 
       bool cur_manual = smc_is_fan_manual(conn, idx);

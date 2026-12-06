@@ -65,19 +65,24 @@ int resolve_entry_base_rpm(const fan_persisted_entry_t *e, double mn, double mx)
 }
 
 int compute_thermal_boost_rpm(double floor_rpm, double mn, double mx, bool has_temp, double temp_c,
-                              double boost_start_c) {
+                              double boost_start_c, double boost_full_c) {
   double clamped_floor = floor_rpm;
   if (clamped_floor < mn) clamped_floor = mn;
   if (clamped_floor > mx) clamped_floor = mx;
   double start_c = isfinite(boost_start_c) ? boost_start_c : FAN_DEFAULT_BOOST_TEMP_C;
   if (start_c < FAN_MIN_BOOST_TEMP_C) start_c = FAN_MIN_BOOST_TEMP_C;
   if (start_c > FAN_MAX_BOOST_TEMP_C) start_c = FAN_MAX_BOOST_TEMP_C;
+  double full_c =
+      isfinite(boost_full_c) ? boost_full_c : state_default_boost_full_for_start(start_c);
+  if (full_c > FAN_MAX_BOOST_FULL_TEMP_C) full_c = FAN_MAX_BOOST_FULL_TEMP_C;
+  if (full_c < start_c + FAN_MIN_BOOST_SPAN_C - 1e-9) {
+    full_c = start_c + FAN_MIN_BOOST_SPAN_C;
+  }
   if (!has_temp || !isfinite(temp_c) || mx <= mn || clamped_floor >= mx)
     return (int)(clamped_floor + 0.5);
   if (temp_c <= start_c) return (int)(clamped_floor + 0.5);
-  if (temp_c >= TEMP_BOOST_FULL) return (int)(mx + 0.5);
-  double x = (temp_c - start_c) / (TEMP_BOOST_FULL - start_c);
-  double ratio = 0.35 * x + 0.65 * (x * x);
+  if (temp_c >= full_c) return (int)(mx + 0.5);
+  double ratio = (temp_c - start_c) / (full_c - start_c);
   double thermal_rpm = mn + ratio * (mx - mn);
   double target = thermal_rpm > clamped_floor ? thermal_rpm : clamped_floor;
   if (target > mx) target = mx;
@@ -85,7 +90,8 @@ int compute_thermal_boost_rpm(double floor_rpm, double mn, double mx, bool has_t
 }
 
 int compute_floor_boost_rpm(double floor_rpm, double mn, double mx, bool has_temp, double temp_c) {
-  return compute_thermal_boost_rpm(floor_rpm, mn, mx, has_temp, temp_c, TEMP_BOOST_START);
+  return compute_thermal_boost_rpm(floor_rpm, mn, mx, has_temp, temp_c, TEMP_BOOST_START,
+                                   TEMP_BOOST_FULL);
 }
 
 bool update_ema_temp(thermal_state_t *ts, bool has_raw, double raw_temp, double *out_ema) {
@@ -158,9 +164,11 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
         }
       }
     }
-    bool boost_changed =
-        prev_has_cfg && ts->has_cfg &&
-        fabs(state_resolve_boost_temp_c(&prev_cfg) - state_resolve_boost_temp_c(&ts->cfg)) > 1e-6;
+    bool boost_changed = prev_has_cfg && ts->has_cfg &&
+                         (fabs(state_resolve_boost_temp_c(&prev_cfg) -
+                               state_resolve_boost_temp_c(&ts->cfg)) > 1e-6 ||
+                          fabs(state_resolve_boost_full_temp_c(&prev_cfg) -
+                               state_resolve_boost_full_temp_c(&ts->cfg)) > 1e-6);
     for (int i = 0; i < SMC_MAX_FANS; i++) {
       bool p_in = prev_has_cfg && prev_cfg.present[i];
       bool n_in = ts->has_cfg && ts->cfg.present[i];
@@ -226,6 +234,7 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
   }
 
   double boost_start = state_resolve_boost_temp_c(&ts->cfg);
+  double boost_full = state_resolve_boost_full_temp_c(&ts->cfg);
   double auto_release = boost_start - TEMP_AUTO_HYSTERESIS;
   bool any_auto_released = false;
 
@@ -259,7 +268,8 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
           continue;
         }
         if (has_ema && ema_temp > boost_start) {
-          int desired = compute_thermal_boost_rpm(mn, mn, mx, true, ema_temp, boost_start);
+          int desired =
+              compute_thermal_boost_rpm(mn, mn, mx, true, ema_temp, boost_start, boost_full);
           double cur_val = has_cur_tg ? cur_tg : -1.0;
           bool at_edge = (desired <= (int)(mn + 0.5)) || (desired >= (int)(mx + 0.5));
           double deadband = at_edge ? 5.0 : 60.0;
@@ -316,7 +326,7 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
         continue;
       }
 
-      int desired = compute_thermal_boost_rpm(mn, mn, mx, true, ema_temp, boost_start);
+      int desired = compute_thermal_boost_rpm(mn, mn, mx, true, ema_temp, boost_start, boost_full);
       double cur_val = has_cur_tg ? cur_tg : -1.0;
       bool at_edge = (desired <= (int)(mn + 0.5)) || (desired >= (int)(mx + 0.5));
       double deadband = at_edge ? 5.0 : 60.0;
@@ -353,8 +363,8 @@ void run_thermal_floor_tick(thermal_state_t *ts, const char *state_path) {
       continue;
     }
 
-    int desired =
-        compute_thermal_boost_rpm((double)floor_rpm, mn, mx, has_ema, ema_temp, boost_start);
+    int desired = compute_thermal_boost_rpm((double)floor_rpm, mn, mx, has_ema, ema_temp,
+                                            boost_start, boost_full);
     double cur_val = has_cur_tg ? cur_tg : -1.0;
     bool at_edge = (desired <= floor_rpm) || (desired >= (int)(mx + 0.5));
     double deadband = at_edge ? 5.0 : 60.0;

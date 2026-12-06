@@ -1,7 +1,7 @@
 /**
  * 本地守护 Unix Domain Socket IPC 反向对抗与 fail-closed 安全边界测试 (原生 C 服务端 + 真实 fan-helper ipc-client):
  * - 客户端拒绝符号链接套接字/父目录、普通文件冒充套接字、以及生产模式下非 root 伪造套接字 (且绝不静默降级到 sudo);
- * - 服务端拦截 17 类注入/越界/伪造协议/超大载荷攻击, 零 SMC 写污染且守护存活 (另 5 类 `boostTempC` 载荷攻击见 `ipc-boost.test.ts`);
+ * - 服务端拦截 17 类注入/越界/伪造协议/超大载荷攻击, 零 SMC 写污染且守护存活 (另 11 类 `boostTempC`/`boostFullTempC` 载荷攻击见 `ipc-boost.test.ts`);
  * - 损坏或符号链接 state.json 前置拦截、未授权对端拒连 (含 64 KiB EPIPE 早关)、启动 bind 拒绝篡改普通文件与符号链接。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
