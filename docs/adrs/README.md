@@ -11,7 +11,7 @@
 >   - `wake` 产品 ADR (`0025`): 见 [packages/wake/docs/README.md](../../packages/wake/docs/README.md) (目录 [packages/wake/docs/adrs/](../../packages/wake/docs/adrs/))
 >   - `fan` 产品 ADR (`0026`): 见 [packages/fan/docs/README.md](../../packages/fan/docs/README.md) (目录 [packages/fan/docs/adrs/](../../packages/fan/docs/adrs/))
 >   - `cli-updater` 包级 ADR (`0027`): 见 [packages/cli-updater/docs/README.md](../../packages/cli-updater/docs/README.md) (目录 [packages/cli-updater/docs/adrs/](../../packages/cli-updater/docs/adrs/))
->   - `site-gate` 产品 ADR (`0033-0034`): 见 [packages/site-gate/docs/README.md](../../packages/site-gate/docs/README.md) (目录 [packages/site-gate/docs/adrs/](../../packages/site-gate/docs/adrs/))
+>   - `rim` 产品 ADR (`0033-0036`): 见 [packages/rim/docs/README.md](../../packages/rim/docs/README.md) (目录 [packages/rim/docs/adrs/](../../packages/rim/docs/adrs/))
 
 | 编号                                                                 | 标题                                              | 状态   | 日期       |
 | -------------------------------------------------------------------- | ------------------------------------------------- | ------ | ---------- |

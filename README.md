@@ -23,7 +23,7 @@ See each package's README for installation and usage.
 - **`@iyowei/codd-cli`**: the `codd` CLI for generating MongoDB 9.0 deployment bundles targeting Podman and Kubernetes; install and usage live in its [README](packages/codd-cli/README.md) (API: [`@iyowei/codd`](packages/codd/README.md)).
 - **`@iyowei/fan-cli`**: the `fan` CLI for reading and manually controlling Mac fan speeds via AppleSMC (with reboot and wake persistence); install and usage live in its [README](packages/fan-cli/README.md) (API: [`@iyowei/fan`](packages/fan/README.md)).
 - **`@iyowei/wake-cli`**: the `wake` CLI for subnet-aware Wake-on-LAN and ordered SSH relay failover; install and usage live in its [README](packages/wake-cli/README.md) (API: [`@iyowei/wake`](packages/wake/README.md)).
-- **`@iyowei/site-gate-cli`**: Bun-first site quality gate (Lighthouse, HTTP & CDP smoke); install and usage live in its [README](packages/site-gate-cli/README.md) (API: [`@iyowei/site-gate`](packages/site-gate/README.md)).
+- **`@iyowei/rim-cli`**: the `rim` CLI for all-in-one black-box website audits and release gates (protocol, security/TLS, Lighthouse performance, links/a11y/smoke, and guarded load); install and usage live in its [README](packages/rim-cli/README.md) (API: [`@iyowei/rim`](packages/rim/README.md)).
 
 ## Ground Rules I Stick To
 

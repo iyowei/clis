@@ -110,21 +110,21 @@
       }
     },
     {
-      "id": "site-gate",
-      "bin": "site-gate",
-      "package": "@iyowei/site-gate-cli",
-      "apiPackage": "@iyowei/site-gate",
-      "cliDir": "packages/site-gate-cli",
-      "apiDir": "packages/site-gate",
-      "envPrefix": "SITE_GATE",
-      "aliases": ["site-gate", "site-gate-cli", "@iyowei/site-gate-cli"],
+      "id": "rim",
+      "bin": "rim",
+      "package": "@iyowei/rim-cli",
+      "apiPackage": "@iyowei/rim",
+      "cliDir": "packages/rim-cli",
+      "apiDir": "packages/rim",
+      "envPrefix": "RIM",
+      "aliases": ["rim", "rim-cli", "@iyowei/rim-cli"],
       "platforms": ["darwin", "linux", "win32"],
-      "entryFile": "site-gate.mjs",
+      "entryFile": "rim.mjs",
       "distFile": "cli.js",
-      "descZh": "Bun 优先的站点质量门禁 (Lighthouse / HTTP / CDP 冒烟)",
-      "descEn": "Bun-first site quality gate (Lighthouse, HTTP & CDP smoke)",
-      "menuDescZh": "Bun 优先站点质量门禁 (Lighthouse / CDP 冒烟)",
-      "menuDescEn": "Bun-first site quality gate (Lighthouse & CDP smoke)"
+      "descZh": "开箱即用的站点体检与上线门禁 (协议 / 安全 / 性能 / 质量 / 压测)",
+      "descEn": "All-in-one website audit & release gate (proto, sec, perf, quality, load)",
+      "menuDescZh": "全链路站点体检与上线门禁",
+      "menuDescEn": "All-in-one website audit & release gate"
     }
   ]
 }

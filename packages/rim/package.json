@@ -1,0 +1,55 @@
+{
+  "name": "@iyowei/rim",
+  "version": "0.1.0",
+  "private": true,
+  "description": "All-in-one black-box website audit and release gate API (proto, sec/TLS, perf/Lighthouse, quality, load). 全链路黑盒站点体检与上线门禁 API。",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/rim#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/rim"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/index.js",
+    "dist/**/*.d.ts",
+    "dist/manifest.json",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "axe-core": "4.14.1",
+    "lighthouse": "13.7.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "bench": "bun bench/run.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test"
+  }
+}

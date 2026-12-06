@@ -84,19 +84,19 @@
         "@iyowei/fan": "1.9.0",
       },
     },
-    "packages/site-gate": {
-      "name": "@iyowei/site-gate",
+    "packages/rim": {
+      "name": "@iyowei/rim",
       "version": "0.1.0",
       "dependencies": {
         "axe-core": "4.14.1",
         "lighthouse": "13.7.0",
       },
     },
-    "packages/site-gate-cli": {
-      "name": "@iyowei/site-gate-cli",
+    "packages/rim-cli": {
+      "name": "@iyowei/rim-cli",
       "version": "0.1.0",
       "bin": {
-        "site-gate": "bin/site-gate.mjs",
+        "rim": "bin/rim.mjs",
       },
       "dependencies": {
         "axe-core": "4.14.1",
@@ -106,7 +106,7 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/site-gate": "0.1.0",
+        "@iyowei/rim": "0.1.0",
       },
     },
     "packages/sweep": {
@@ -195,9 +195,9 @@
 
     "@iyowei/fan-cli": ["@iyowei/fan-cli@workspace:packages/fan-cli"],
 
-    "@iyowei/site-gate": ["@iyowei/site-gate@workspace:packages/site-gate"],
+    "@iyowei/rim": ["@iyowei/rim@workspace:packages/rim"],
 
-    "@iyowei/site-gate-cli": ["@iyowei/site-gate-cli@workspace:packages/site-gate-cli"],
+    "@iyowei/rim-cli": ["@iyowei/rim-cli@workspace:packages/rim-cli"],
 
     "@iyowei/sweep": ["@iyowei/sweep@workspace:packages/sweep"],
 

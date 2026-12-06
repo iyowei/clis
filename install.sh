@@ -66,12 +66,12 @@ Supported tools:
 EOF
     # BEGIN:GENERATED_TOOLS_HELP_TOOLS_EN
     cat <<'EOF'
-  codd         @iyowei/codd-cli       Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
-  create-clis  create-clis            Standalone clis collection repository scaffolder
-  sweep        @iyowei/sweep-cli      Multi-toolchain workspace cleaner
-  fan          @iyowei/fan-cli        macOS AppleSMC fan monitor & controller (macOS only)
-  wake         @iyowei/wake-cli       Subnet-aware Wake-on-LAN & SSH relay CLI
-  site-gate    @iyowei/site-gate-cli  Bun-first site quality gate (Lighthouse, HTTP & CDP smoke)
+  codd         @iyowei/codd-cli      Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
+  create-clis  create-clis           Standalone clis collection repository scaffolder
+  sweep        @iyowei/sweep-cli     Multi-toolchain workspace cleaner
+  fan          @iyowei/fan-cli       macOS AppleSMC fan monitor & controller (macOS only)
+  wake         @iyowei/wake-cli      Subnet-aware Wake-on-LAN & SSH relay CLI
+  rim          @iyowei/rim-cli       All-in-one website audit & release gate (proto, sec, perf, quality, load)
 EOF
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     cat <<'EOF'
@@ -93,7 +93,7 @@ Options:
 EOF
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / SITE_GATE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
     # END:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
@@ -114,12 +114,12 @@ clis 统一一键安装脚本 (macOS / Linux)
 EOF
   # BEGIN:GENERATED_TOOLS_HELP_TOOLS_ZH
   cat <<'EOF'
-  codd         @iyowei/codd-cli       模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
-  create-clis  create-clis            独立 clis 集合仓脚手架生成器
-  sweep        @iyowei/sweep-cli      通用多技术栈工作区清理器
-  fan          @iyowei/fan-cli        macOS 风扇查看与手动控制器 (仅 macOS)
-  wake         @iyowei/wake-cli       跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
-  site-gate    @iyowei/site-gate-cli  Bun 优先的站点质量门禁 (Lighthouse / HTTP / CDP 冒烟)
+  codd         @iyowei/codd-cli      模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
+  create-clis  create-clis           独立 clis 集合仓脚手架生成器
+  sweep        @iyowei/sweep-cli     通用多技术栈工作区清理器
+  fan          @iyowei/fan-cli       macOS 风扇查看与手动控制器 (仅 macOS)
+  wake         @iyowei/wake-cli      跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
+  rim          @iyowei/rim-cli       开箱即用的站点体检与上线门禁 (协议 / 安全 / 性能 / 质量 / 压测)
 EOF
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   cat <<'EOF'
@@ -141,7 +141,7 @@ EOF
 EOF
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
-环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / SITE_GATE, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
@@ -317,7 +317,7 @@ Select a CLI tool to install:
   3) sweep        (Multi-toolchain workspace cleaner)
   4) fan          (macOS AppleSMC fan monitor & controller)
   5) wake         (Subnet-aware Wake-on-LAN & SSH relay CLI)
-  6) site-gate    (Bun-first site quality gate (Lighthouse & CDP smoke))
+  6) rim          (All-in-one website audit & release gate)
 Enter choice [1-6]: "
         # END:GENERATED_TOOLS_MENU_EN
       else
@@ -329,7 +329,7 @@ Enter choice [1-6]: "
   3) sweep        (多技术栈工作区清理器)
   4) fan          (macOS 风扇查看与手动控制)
   5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)
-  6) site-gate    (Bun 优先站点质量门禁 (Lighthouse / CDP 冒烟))
+  6) rim          (全链路站点体检与上线门禁)
 输入序号 [1-6]: "
         # END:GENERATED_TOOLS_MENU_ZH
       fi
@@ -351,7 +351,7 @@ Enter choice [1-6]: "
       3|sweep) TOOL_ARG="sweep" ;;
       4|fan) TOOL_ARG="fan" ;;
       5|wake) TOOL_ARG="wake" ;;
-      6|site-gate) TOOL_ARG="site-gate" ;;
+      6|rim) TOOL_ARG="rim" ;;
       # END:GENERATED_TOOLS_MENU_CASE
       "") ;;
       *)
@@ -368,12 +368,12 @@ Enter choice [1-6]: "
     _hint_url="${EXPLICIT_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}"
     if [ "$IS_EN" -eq 1 ]; then
       # BEGIN:GENERATED_TOOLS_NO_TOOL_EN
-      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|site-gate>, for example:
+      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim>, for example:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
       # END:GENERATED_TOOLS_NO_TOOL_EN
     fi
     # BEGIN:GENERATED_TOOLS_NO_TOOL_ZH
-    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|site-gate>, 例如:
+    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim>, 例如:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
     # END:GENERATED_TOOLS_NO_TOOL_ZH
   fi
@@ -427,17 +427,17 @@ resolve_tool_spec() {
       DIST_FILE="cli.js"
       ONLY_OS="all"
       ;;
-    site-gate|site-gate-cli|@iyowei/site-gate-cli)
-      TOOL_KEY="site-gate"
-      TOOL_PREFIX="SITE_GATE"
-      PKG_NAME="@iyowei/site-gate-cli"
-      BIN_NAME="site-gate"
-      ENTRY_FILE="site-gate.mjs"
+    rim|rim-cli|@iyowei/rim-cli)
+      TOOL_KEY="rim"
+      TOOL_PREFIX="RIM"
+      PKG_NAME="@iyowei/rim-cli"
+      BIN_NAME="rim"
+      ENTRY_FILE="rim.mjs"
       DIST_FILE="cli.js"
       ONLY_OS="all"
       ;;
     *)
-      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, site-gate)"
+      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim)"
       ;;
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   esac
@@ -452,49 +452,49 @@ get_tool_env() {
     sweep:INSTALLER_URL)         printf '%s' "${SWEEP_INSTALLER_URL:-}" ;;
     fan:INSTALLER_URL)           printf '%s' "${FAN_INSTALLER_URL:-}" ;;
     wake:INSTALLER_URL)          printf '%s' "${WAKE_INSTALLER_URL:-}" ;;
-    site-gate:INSTALLER_URL)     printf '%s' "${SITE_GATE_INSTALLER_URL:-}" ;;
+    rim:INSTALLER_URL)           printf '%s' "${RIM_INSTALLER_URL:-}" ;;
     codd:BUN_URL)                printf '%s' "${CODD_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     create-clis:BUN_URL)         printf '%s' "${CREATE_CLIS_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     sweep:BUN_URL)               printf '%s' "${SWEEP_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     fan:BUN_URL)                 printf '%s' "${FAN_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     wake:BUN_URL)                printf '%s' "${WAKE_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
-    site-gate:BUN_URL)           printf '%s' "${SITE_GATE_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    rim:BUN_URL)                 printf '%s' "${RIM_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     codd:BUN_VERSION)            printf '%s' "${CODD_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     create-clis:BUN_VERSION)     printf '%s' "${CREATE_CLIS_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     sweep:BUN_VERSION)           printf '%s' "${SWEEP_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     fan:BUN_VERSION)             printf '%s' "${FAN_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     wake:BUN_VERSION)            printf '%s' "${WAKE_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
-    site-gate:BUN_VERSION)       printf '%s' "${SITE_GATE_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    rim:BUN_VERSION)             printf '%s' "${RIM_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     codd:REGISTRY)               printf '%s' "${CODD_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     create-clis:REGISTRY)        printf '%s' "${CREATE_CLIS_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     sweep:REGISTRY)              printf '%s' "${SWEEP_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     fan:REGISTRY)                printf '%s' "${FAN_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     wake:REGISTRY)               printf '%s' "${WAKE_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
-    site-gate:REGISTRY)          printf '%s' "${SITE_GATE_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    rim:REGISTRY)                printf '%s' "${RIM_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     codd:VERSION)                printf '%s' "${CODD_VERSION:-${CLIS_VERSION:-}}" ;;
     create-clis:VERSION)         printf '%s' "${CREATE_CLIS_VERSION:-${CLIS_VERSION:-}}" ;;
     sweep:VERSION)               printf '%s' "${SWEEP_VERSION:-${CLIS_VERSION:-}}" ;;
     fan:VERSION)                 printf '%s' "${FAN_VERSION:-${CLIS_VERSION:-}}" ;;
     wake:VERSION)                printf '%s' "${WAKE_VERSION:-${CLIS_VERSION:-}}" ;;
-    site-gate:VERSION)           printf '%s' "${SITE_GATE_VERSION:-${CLIS_VERSION:-}}" ;;
+    rim:VERSION)                 printf '%s' "${RIM_VERSION:-${CLIS_VERSION:-}}" ;;
     codd:INSTALL_HOME)           printf '%s' "${CODD_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     create-clis:INSTALL_HOME)    printf '%s' "${CREATE_CLIS_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     sweep:INSTALL_HOME)          printf '%s' "${SWEEP_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     fan:INSTALL_HOME)            printf '%s' "${FAN_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     wake:INSTALL_HOME)           printf '%s' "${WAKE_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
-    site-gate:INSTALL_HOME)      printf '%s' "${SITE_GATE_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    rim:INSTALL_HOME)            printf '%s' "${RIM_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     codd:BIN_DIR)                printf '%s' "${CODD_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     create-clis:BIN_DIR)         printf '%s' "${CREATE_CLIS_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     sweep:BIN_DIR)               printf '%s' "${SWEEP_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     fan:BIN_DIR)                 printf '%s' "${FAN_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     wake:BIN_DIR)                printf '%s' "${WAKE_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
-    site-gate:BIN_DIR)           printf '%s' "${SITE_GATE_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    rim:BIN_DIR)                 printf '%s' "${RIM_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     codd:NO_MODIFY_PATH)         printf '%s' "${CODD_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     create-clis:NO_MODIFY_PATH)  printf '%s' "${CREATE_CLIS_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     sweep:NO_MODIFY_PATH)        printf '%s' "${SWEEP_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     fan:NO_MODIFY_PATH)          printf '%s' "${FAN_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     wake:NO_MODIFY_PATH)         printf '%s' "${WAKE_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
-    site-gate:NO_MODIFY_PATH)    printf '%s' "${SITE_GATE_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    rim:NO_MODIFY_PATH)          printf '%s' "${RIM_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     # END:GENERATED_TOOLS_GET_TOOL_ENV
   esac
 }
