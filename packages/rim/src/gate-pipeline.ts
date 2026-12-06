@@ -54,6 +54,7 @@ export interface ProbePipelineInput {
   readonly coldGpu: boolean;
   readonly cpuSlowdown: number | null;
   readonly noiseRetries: number;
+  readonly activeRules?: readonly string[];
   readonly substages?: RuleSubstageHints;
   readonly outDir: string;
   readonly writeReports: boolean;
@@ -149,6 +150,7 @@ async function runProtoAndPerfStage(input: ProbePipelineInput): Promise<{
         coldGpu: input.coldGpu,
         cpuSlowdown: input.cpuSlowdown,
         noiseRetries: input.noiseRetries,
+        activeRules: input.activeRules,
         outDir: input.outDir,
         writeReports: input.writeReports,
         thresholds: input.thresholds,

@@ -351,16 +351,14 @@ describe('单条靶向复测 (--rule) 与零假绿守卫', () => {
       }),
       lighthouseRunner: async () => ({
         lhr: makeLhr({
-          extraAudits: hasViolation
-            ? {
-                'meta-viewport': {
-                  title: 'Disables zoom',
-                  score: 0,
-                  scoreDisplayMode: 'binary',
-                  displayValue: 'user-scalable=no',
-                },
-              }
-            : undefined,
+          extraAudits: {
+            'meta-viewport': {
+              title: hasViolation ? 'Disables zoom' : 'Has viewport',
+              score: hasViolation ? 0 : 1,
+              scoreDisplayMode: 'binary',
+              ...(hasViolation ? { displayValue: 'user-scalable=no' } : {}),
+            },
+          },
         }),
       }),
     });

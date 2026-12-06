@@ -241,6 +241,50 @@ describe('噪声指标边缘重跑稳定器 (--noise-retries)', () => {
       validateRimConfig({ perf: { noiseRetries: 6 } }, 'en'),
     ).toThrow();
     expect(() => validateRimConfig({ noiseRetries: -1 }, 'en')).toThrow();
+    expect(() =>
+      validateRimConfig({ perf: { noiseRetries: 1.9 } }, 'en'),
+    ).toThrow();
+    expect(() => validateRimConfig({ noiseRetries: 1.5 }, 'en')).toThrow();
+  });
+
+  test('靶向 --rule perf:mobile:performance 在无关类别失分时仍允许边缘噪声重跑', async () => {
+    const dir = makeTmpDir('rim-noise-targeted-');
+    mkdirSync(join(dir, 'dist'), { recursive: true });
+    writeFileSync(join(dir, 'dist', 'index.html'), '<h1>hi</h1>');
+
+    let calls = 0;
+    const report = await runRim(
+      {
+        cwd: dir,
+        only: ['perf'],
+        devices: ['mobile'],
+        rules: ['perf:mobile:performance'],
+        minPerf: 98,
+        noiseRetries: 1,
+        strict: true,
+        writeReports: false,
+        locale: 'en',
+      },
+      {
+        resolveChrome: () => ({ path: '/mock/chrome', source: 'standard' }),
+        launchChromeFn: async () => ({
+          port: 19222,
+          chromePath: '/mock/chrome',
+          cleanup: async () => {},
+        }),
+        lighthouseRunner: async () => {
+          calls += 1;
+          return {
+            lhr: makeLhr({ perf: calls === 1 ? 0.96 : 0.99, a11y: 0.5 }),
+          };
+        },
+      },
+    );
+    expect(calls).toBe(2);
+    expect(report.passed).toBe(true);
+    expect(report.lighthouse.summaries[0]?.stabilization?.stabilized).toBe(
+      true,
+    );
   });
 });
 

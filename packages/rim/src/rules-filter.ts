@@ -83,8 +83,11 @@ function getProtoSkipReason(ctx: SkipCheckContext): string | null {
   }
   if (lower.startsWith('proto:route:')) {
     const routePath = ruleId.slice('proto:route:'.length);
+    const routeLower = routePath.toLowerCase();
     const configured =
-      config.http?.routes?.some((r) => r.path === routePath) === true;
+      config.http?.routes?.some(
+        (r) => r.path === routePath || r.path.toLowerCase() === routeLower,
+      ) === true;
     if (!configured) {
       return rimT(
         locale,
@@ -285,7 +288,10 @@ function appendPerfSubAuditMatches(options: {
           device: s.preset,
           route: s.route,
         });
-      } else if (hit === undefined) {
+      } else if (
+        hit === undefined &&
+        s.passedAuditIds?.some((aid) => aid.toLowerCase() === lower) === true
+      ) {
         matched.push({
           id: rawRule,
           probe: 'perf',
@@ -347,25 +353,35 @@ export function filterProbeResultsByRules(input: {
           thresholds,
           locale,
         });
-        matched.push(
-          skipReason !== null
-            ? {
-                id: rawRule,
-                probe: probe.id,
-                status: 'SKIP',
-                title: skipReason,
-              }
-            : {
-                id: rawRule,
-                probe: probe.id,
-                status: 'PASS',
-                title: rimT(
-                  locale,
-                  `靶向规则 ${rawRule} 复测通过 (零违规)`,
-                  `Targeted rule ${rawRule} passed (0 violations)`,
-                ),
-              },
-        );
+        if (skipReason !== null) {
+          matched.push({
+            id: rawRule,
+            probe: probe.id,
+            status: 'SKIP',
+            title: skipReason,
+          });
+          continue;
+        }
+        if (inferred === null && probe.id === 'quality') {
+          const axeEv = probe.evidence.axe as
+            { passedRuleIds?: readonly string[] } | undefined;
+          const verifiedByAxe =
+            Array.isArray(axeEv?.passedRuleIds) &&
+            axeEv.passedRuleIds.some(
+              (id) => id.toLowerCase() === rawRule.toLowerCase(),
+            );
+          if (!verifiedByAxe) continue;
+        }
+        matched.push({
+          id: rawRule,
+          probe: probe.id,
+          status: 'PASS',
+          title: rimT(
+            locale,
+            `靶向规则 ${rawRule} 复测通过 (零违规)`,
+            `Targeted rule ${rawRule} passed (0 violations)`,
+          ),
+        });
       }
     }
 

@@ -307,6 +307,7 @@ export interface BuiltinAxeAuditResult {
   readonly violationCount: number;
   readonly incompleteCount: number;
   readonly passCount: number;
+  readonly passedRuleIds?: readonly string[];
   readonly violations: readonly AxeViolationSummary[];
   readonly durationMs: number;
   readonly binPath?: string;

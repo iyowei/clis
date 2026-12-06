@@ -252,12 +252,21 @@ export interface RuleExecutionPlan {
   readonly substages: RuleSubstageHints;
 }
 
+function isBroadProbeWildcard(rule: string): boolean {
+  const r = rule.trim().toLowerCase();
+  return (
+    r === '*' || /^(?:proto|http|sec|perf|lighthouse|quality|load):\*$/.test(r)
+  );
+}
+
 function anyRuleMatchesPrefix(
   rules: readonly string[],
   prefixes: readonly string[],
+  ignoreBroadWildcard = false,
 ): boolean {
   return rules.some((raw) => {
-    const r = raw.toLowerCase();
+    const r = raw.trim().toLowerCase();
+    if (ignoreBroadWildcard && isBroadProbeWildcard(r)) return false;
     return prefixes.some((p) => {
       if (r.endsWith('*')) {
         const stem = r.slice(0, -1);
@@ -303,14 +312,50 @@ export function planRuleExecution(input: {
     input;
   const active = new Set<ProbeId>();
   let hasUnprefixed = false;
+  let hasUniversalWildcard = false;
 
   for (const r of rules) {
+    const lower = r.trim().toLowerCase();
+    if (lower === '*') {
+      hasUniversalWildcard = true;
+      continue;
+    }
     const inferred = inferProbeFromRuleId(r);
     if (inferred !== null) {
       active.add(inferred);
-    } else if (KEBAB_AUDIT_RE.test(r.toLowerCase())) {
+    } else if (KEBAB_AUDIT_RE.test(lower)) {
       hasUnprefixed = true;
     }
+  }
+
+  if (hasUniversalWildcard) {
+    if (input.preset === 'quick') {
+      active.add('proto');
+      active.add('sec');
+    } else if (input.preset === 'ci') {
+      active.add('proto');
+      active.add('sec');
+      active.add('perf');
+      if (
+        input.config.quality?.enabled === true ||
+        input.config.smoke?.enabled === true ||
+        input.config.quality?.smoke?.enabled === true
+      ) {
+        active.add('quality');
+      }
+    } else {
+      for (const p of ALL_PROBES) active.add(p);
+    }
+    if (
+      input.config.proto?.enabled === false ||
+      input.config.http?.enabled === false
+    ) {
+      active.delete('proto');
+    }
+    if (input.config.sec?.enabled === false) active.delete('sec');
+    if (input.config.perf?.enabled === false) active.delete('perf');
+    if (input.config.quality?.enabled === false) active.delete('quality');
+    if (input.config.load?.enabled === false) active.delete('load');
   }
 
   if (hasUnprefixed) {
@@ -338,9 +383,6 @@ export function planRuleExecution(input: {
     for (const p of active) {
       if (!allowed.has(p)) active.delete(p);
     }
-    if (active.size === 0) {
-      for (const p of allowed) active.add(p);
-    }
   }
 
   for (const k of explicitSkip ?? []) {
@@ -350,13 +392,16 @@ export function planRuleExecution(input: {
   const devices = resolveNarrowedDevices(
     rules,
     active,
-    hasUnprefixed,
+    hasUnprefixed || hasUniversalWildcard,
     explicitDevices,
     defaultDevices,
   );
 
   const substages: RuleSubstageHints = {
-    protoWantH2H3: anyRuleMatchesPrefix(rules, ['proto:h2', 'proto:h3']),
+    protoWantH2H3:
+      anyRuleMatchesPrefix(rules, ['proto:h2', 'proto:h3'], true) ||
+      (anyRuleMatchesPrefix(rules, ['proto:h2', 'proto:h3']) &&
+        (input.preset !== 'quick' || input.config.proto?.checkH2H3 === true)),
     protoWantPreloads: anyRuleMatchesPrefix(rules, [
       'proto:preload',
       'proto:critical',
@@ -368,8 +413,14 @@ export function planRuleExecution(input: {
       'proto:validators-missing',
       'proto:*',
     ]),
-    secWantTls: anyRuleMatchesPrefix(rules, ['sec:tls', 'sec:*']),
-    secWantTestssl: anyRuleMatchesPrefix(rules, ['sec:testssl']),
+    secWantTls:
+      anyRuleMatchesPrefix(rules, ['sec:tls'], true) ||
+      (anyRuleMatchesPrefix(rules, ['sec:tls']) &&
+        (input.preset === 'full' || input.config.sec?.checkTls === true)),
+    secWantTestssl:
+      anyRuleMatchesPrefix(rules, ['sec:testssl'], true) ||
+      (anyRuleMatchesPrefix(rules, ['sec:testssl']) &&
+        input.config.sec?.runTestssl === true),
     qualityWantSmoke: anyRuleMatchesPrefix(rules, [
       'quality:smoke',
       'smoke',
@@ -387,13 +438,20 @@ export function planRuleExecution(input: {
       'quality:anchors',
       'quality:*',
     ]),
-    qualityWantExternalLinks: anyRuleMatchesPrefix(rules, [
-      'quality:external-',
-    ]),
+    qualityWantExternalLinks:
+      anyRuleMatchesPrefix(rules, ['quality:external-'], true) ||
+      (anyRuleMatchesPrefix(rules, ['quality:external-']) &&
+        (input.preset === 'full' ||
+          input.config.quality?.checkExternalLinks === true)),
     qualityWantAxe:
-      anyRuleMatchesPrefix(rules, ['quality:axe', 'quality:*']) ||
-      (hasUnprefixed && active.has('quality')),
-    qualityWantLychee: anyRuleMatchesPrefix(rules, ['quality:lychee']),
+      anyRuleMatchesPrefix(rules, ['quality:axe'], true) ||
+      (hasUnprefixed && active.has('quality')) ||
+      (anyRuleMatchesPrefix(rules, ['quality:axe']) &&
+        (input.preset === 'full' || input.config.quality?.checkAxe === true)),
+    qualityWantLychee:
+      anyRuleMatchesPrefix(rules, ['quality:lychee'], true) ||
+      (anyRuleMatchesPrefix(rules, ['quality:lychee']) &&
+        input.config.quality?.runLychee === true),
   };
 
   const disabled = ALL_PROBES.filter((p) => !active.has(p));

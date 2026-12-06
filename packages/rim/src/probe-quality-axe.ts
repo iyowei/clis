@@ -80,6 +80,7 @@ export interface AxeRawPayload {
   readonly violations?: unknown;
   readonly incompleteCount?: unknown;
   readonly passCount?: unknown;
+  readonly passedRuleIds?: unknown;
 }
 
 let cachedAxeSource: string | null = null;
@@ -218,6 +219,15 @@ export function parseAxeRawResult(
     typeof raw?.passCount === 'number' && Number.isFinite(raw.passCount)
       ? Math.max(0, Math.round(raw.passCount))
       : 0;
+  const passedRuleIds = Array.isArray(raw?.passedRuleIds)
+    ? Array.from(
+        new Set(
+          raw.passedRuleIds
+            .map((x) => sanitizeLine(String(x ?? '')).trim())
+            .filter((x) => x !== ''),
+        ),
+      )
+    : [];
 
   return {
     status,
@@ -227,6 +237,7 @@ export function parseAxeRawResult(
     violationCount: violations.length,
     incompleteCount,
     passCount,
+    ...(passedRuleIds.length > 0 ? { passedRuleIds } : {}),
     violations,
     durationMs: Math.max(0, Math.round(durationMs)),
   };
@@ -281,6 +292,9 @@ export async function runAxeOnCdpClient(options: {
       version: typeof window.axe.version === 'string' ? window.axe.version : null,
       incompleteCount: Array.isArray(r.incomplete) ? r.incomplete.length : 0,
       passCount: Array.isArray(r.passes) ? r.passes.length : 0,
+      passedRuleIds: (Array.isArray(r.passes) ? r.passes : [])
+        .map((p) => (typeof p?.id === 'string' ? p.id : ''))
+        .filter(Boolean),
       violations: (Array.isArray(r.violations) ? r.violations : []).map((v) => ({
         id: v.id,
         impact: v.impact,

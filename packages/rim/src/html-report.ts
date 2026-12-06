@@ -247,10 +247,19 @@ export async function finalizeBaselineAndHtml(input: {
   readonly bridgeMode?: RunningTarget['mode'];
   readonly configName?: string;
   readonly cwd: string;
+  readonly projectRoot?: string;
   readonly locale: RimLocale;
   readonly options: RunRimOptions;
 }): Promise<RimReport> {
-  const { baseReport, bridgeMode, configName, cwd, locale, options } = input;
+  const {
+    baseReport,
+    bridgeMode,
+    configName,
+    cwd,
+    projectRoot,
+    locale,
+    options,
+  } = input;
   let baselineDiff = baseReport.baselineDiff;
   let baselineSavedPath: string | undefined;
 
@@ -260,7 +269,7 @@ export async function finalizeBaselineAndHtml(input: {
       detail: rimT(locale, '处理历史水位线基线', 'Processing baseline history'),
     });
     const hostKey = resolveStableBaselineHostKey(bridgeMode, configName);
-    const gitCommit = resolveGitHeadCommit(cwd);
+    const gitCommit = resolveGitHeadCommit(projectRoot ?? cwd);
     const entry = extractBaselineEntry(
       baseReport,
       undefined,

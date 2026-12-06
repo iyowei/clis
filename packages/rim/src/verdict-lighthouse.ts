@@ -269,7 +269,10 @@ function evaluateSingleSummary(
           code: 'AUDIT_FAILED',
           message: `${p}${routeSuffix} ${hit.id}: ${hit.title}${hit.displayValue !== '' ? ` (${hit.displayValue})` : ''}`,
         });
-      } else {
+      } else if (
+        summary.passedAuditIds?.some((aid) => aid.toLowerCase() === lower) ===
+        true
+      ) {
         checks.push({
           id: rawRule,
           gate: 'lighthouse',

@@ -93,6 +93,24 @@ export function assertOptBounded(
   if (v !== undefined) assertBounded(v, field, min, max, locale);
 }
 
+export function assertOptBoundedInt(
+  v: unknown,
+  field: string,
+  min: number,
+  max: number,
+  locale: RimLocale,
+): void {
+  if (v === undefined) return;
+  const num = assertBounded(v, field, min, max, locale);
+  if (!Number.isInteger(num)) {
+    failCfg(
+      locale,
+      `配置字段 ${field} 须为 [${min}, ${max}] 范围内的整数`,
+      `Config field ${field} must be an integer within [${min}, ${max}]`,
+    );
+  }
+}
+
 export function assertOptBool(
   v: unknown,
   field: string,

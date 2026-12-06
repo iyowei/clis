@@ -70,6 +70,7 @@ const TEST_ENV_EXACT: ReadonlySet<string> = new Set([
 
 const TEST_ENV_CODES: ReadonlySet<string> = new Set([
   'NO_CHECKS_EXECUTED',
+  'RULE_NOT_MATCHED',
   'SKIP_IN_STRICT_MODE',
   'MISSING_CATEGORY_SCORE',
   'MISSING_LONG_TASKS_AUDIT',
@@ -91,6 +92,8 @@ export interface FindingFeedbackContext {
   readonly isLocal: boolean;
   readonly strict: boolean;
   readonly allowLoad?: boolean;
+  readonly configPath?: string;
+  readonly multiRoute?: boolean;
   readonly serveDir?: string;
   readonly bridgeModule?: string;
   readonly startCommand?: string;
@@ -199,6 +202,8 @@ export function buildFindingReproCommand(input: {
   readonly device?: DeviceMode;
   readonly strict?: boolean;
   readonly allowLoad?: boolean;
+  readonly configPath?: string;
+  readonly multiRoute?: boolean;
   readonly serveDir?: string;
   readonly bridgeModule?: string;
   readonly startCommand?: string;
@@ -225,6 +230,10 @@ export function buildFindingReproCommand(input: {
     }
   }
 
+  if (input.configPath !== undefined && input.configPath.trim() !== '') {
+    parts.push('--config', shellQuoteIfNeeded(input.configPath));
+  }
+
   let urlPath = '/';
   try {
     urlPath = new URL(input.targetUrl).pathname || '/';
@@ -232,10 +241,15 @@ export function buildFindingReproCommand(input: {
     urlPath = '/';
   }
   const route = input.route?.trim();
+  const isProtoRouteRule = input.id
+    .trim()
+    .toLowerCase()
+    .startsWith('proto:route:');
   if (
+    !isProtoRouteRule &&
     route !== undefined &&
     route !== '' &&
-    route !== '/' &&
+    (route !== '/' || (input.multiRoute === true && probe === 'perf')) &&
     (input.bridgeMode !== 'url' || route !== urlPath)
   ) {
     parts.push('--path', shellQuoteIfNeeded(route));
@@ -287,6 +301,8 @@ function annotateFinding(
       device: finding.device,
       strict: ctx.strict,
       allowLoad: ctx.allowLoad,
+      configPath: ctx.configPath,
+      multiRoute: ctx.multiRoute,
       serveDir: ctx.serveDir,
       bridgeModule: ctx.bridgeModule,
       startCommand: ctx.startCommand,
@@ -325,9 +341,16 @@ export function annotateLighthouseSummariesWithOwner(
   }));
 }
 
-function extractRouteFromMessage(message: string): string | undefined {
+function extractRouteFromMessage(
+  message: string,
+  multiRoute: boolean | undefined,
+): string | undefined {
   const m = /^(?:mobile|desktop)\(([^)]+)\)\s/.exec(message);
-  return m !== null ? m[1] : undefined;
+  if (m !== null) return m[1];
+  if (multiRoute === true && /^(?:mobile|desktop)\s/.test(message)) {
+    return '/';
+  }
+  return undefined;
 }
 
 function annotateCheckItem(
@@ -351,9 +374,11 @@ function annotateCheckItem(
       probe: item.gate,
       targetUrl: ctx.targetUrl,
       bridgeMode: ctx.bridgeMode,
-      route: extractRouteFromMessage(item.message),
+      route: extractRouteFromMessage(item.message, ctx.multiRoute),
       strict: ctx.strict,
       allowLoad: ctx.allowLoad,
+      configPath: ctx.configPath,
+      multiRoute: ctx.multiRoute,
       serveDir: ctx.serveDir,
       bridgeModule: ctx.bridgeModule,
       startCommand: ctx.startCommand,

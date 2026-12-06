@@ -167,6 +167,7 @@ export interface RunPerfProbeOptions {
   readonly coldGpu: boolean;
   readonly cpuSlowdown: number | null;
   readonly noiseRetries?: number;
+  readonly activeRules?: readonly string[];
   readonly outDir: string;
   readonly writeReports: boolean;
   readonly thresholds: LighthouseThresholds;
@@ -272,6 +273,7 @@ export async function runPerfProbe(
         noiseRetries,
         thresholds,
         waivers,
+        activeRules: options.activeRules,
         runAttempt: () =>
           runSinglePerfAttempt({
             routeUrl,

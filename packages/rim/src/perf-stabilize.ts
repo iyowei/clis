@@ -5,6 +5,7 @@
  * - 全程严格串行复用单浏览器执行, 透明记录所有样本 (`samples[]`) 与收敛结论 (`stabilized`)。
  */
 import { type RimLocale, rimT } from './locale.ts';
+import { matchesAnyRule } from './rules.ts';
 import type {
   LighthouseFinding,
   LighthousePresetSummary,
@@ -51,11 +52,16 @@ export function assessBorderlinePerfFailure(
   summary: LighthousePresetSummary,
   thresholds: LighthouseThresholds,
   waivers?: readonly WaiverRule[],
+  activeRules?: readonly string[],
 ): BorderlineAssessment {
   const deterministicFailures: string[] = [];
   const borderlineRules: string[] = [];
   const nonBorderlineRules: string[] = [];
   const p = summary.preset;
+  const scoped =
+    activeRules !== undefined && activeRules.length > 0 ? activeRules : null;
+  const inScope = (metricKey: string): boolean =>
+    scoped === null || matchesAnyRule(`perf:${p}:${metricKey}`, scoped);
 
   if (summary.runtimeError !== undefined) {
     deterministicFailures.push(`perf:${p}:runtime`);
@@ -76,6 +82,7 @@ export function assessBorderlinePerfFailure(
   ];
 
   for (const [lhrKey, thKey] of detCats) {
+    if (!inScope(lhrKey)) continue;
     const score = summary.scores[lhrKey];
     const minVal = thresholds[thKey];
     if (score === null || score === undefined || !Number.isFinite(score)) {
@@ -85,40 +92,44 @@ export function assessBorderlinePerfFailure(
     }
   }
 
-  const perfScore = summary.scores.performance;
-  if (
-    perfScore === null ||
-    perfScore === undefined ||
-    !Number.isFinite(perfScore)
-  ) {
-    deterministicFailures.push(`perf:${p}:performance:missing`);
-  } else if (
-    perfScore < thresholds.performance &&
-    !isPerfMetricWaived(waivers, p, 'performance')
-  ) {
-    const deficit = thresholds.performance - perfScore;
-    if (deficit <= BORDERLINE_PERF_SCORE_MARGIN) {
-      borderlineRules.push(`perf:${p}:performance`);
-    } else {
-      nonBorderlineRules.push(`perf:${p}:performance`);
+  if (inScope('performance')) {
+    const perfScore = summary.scores.performance;
+    if (
+      perfScore === null ||
+      perfScore === undefined ||
+      !Number.isFinite(perfScore)
+    ) {
+      deterministicFailures.push(`perf:${p}:performance:missing`);
+    } else if (
+      perfScore < thresholds.performance &&
+      !isPerfMetricWaived(waivers, p, 'performance')
+    ) {
+      const deficit = thresholds.performance - perfScore;
+      if (deficit <= BORDERLINE_PERF_SCORE_MARGIN) {
+        borderlineRules.push(`perf:${p}:performance`);
+      } else {
+        nonBorderlineRules.push(`perf:${p}:performance`);
+      }
     }
   }
 
-  if (!summary.longTasksAuditPresent) {
-    deterministicFailures.push(`perf:${p}:long-tasks:missing`);
-  } else if (
-    summary.longTasks.length > thresholds.maxLongTasks &&
-    !isPerfMetricWaived(waivers, p, 'long-tasks')
-  ) {
-    const excess = summary.longTasks.length - thresholds.maxLongTasks;
-    if (excess <= BORDERLINE_LONG_TASKS_MARGIN) {
-      borderlineRules.push(`perf:${p}:long-tasks`);
-    } else {
-      nonBorderlineRules.push(`perf:${p}:long-tasks`);
+  if (inScope('long-tasks')) {
+    if (!summary.longTasksAuditPresent) {
+      deterministicFailures.push(`perf:${p}:long-tasks:missing`);
+    } else if (
+      summary.longTasks.length > thresholds.maxLongTasks &&
+      !isPerfMetricWaived(waivers, p, 'long-tasks')
+    ) {
+      const excess = summary.longTasks.length - thresholds.maxLongTasks;
+      if (excess <= BORDERLINE_LONG_TASKS_MARGIN) {
+        borderlineRules.push(`perf:${p}:long-tasks`);
+      } else {
+        nonBorderlineRules.push(`perf:${p}:long-tasks`);
+      }
     }
   }
 
-  if (thresholds.maxTbtMs !== undefined) {
+  if (thresholds.maxTbtMs !== undefined && inScope('tbt')) {
     const tbtMs = summary.metrics.tbtMs;
     if (tbtMs === null) {
       deterministicFailures.push(`perf:${p}:tbt:missing`);
@@ -138,7 +149,7 @@ export function assessBorderlinePerfFailure(
     }
   }
 
-  if (thresholds.maxCls !== undefined) {
+  if (thresholds.maxCls !== undefined && inScope('cls')) {
     const cls = summary.metrics.clsValue;
     if (cls === null) {
       deterministicFailures.push(`perf:${p}:cls:missing`);
@@ -206,6 +217,7 @@ export async function runWithPerfStabilization(options: {
   readonly noiseRetries: number;
   readonly thresholds: LighthouseThresholds;
   readonly waivers?: readonly WaiverRule[];
+  readonly activeRules?: readonly string[];
   readonly runAttempt: (attempt: number) => Promise<LighthousePresetSummary>;
   readonly onRetry?: (info: {
     readonly attempt: number;
@@ -222,6 +234,7 @@ export async function runWithPerfStabilization(options: {
     firstSummary,
     options.thresholds,
     options.waivers,
+    options.activeRules,
   );
 
   if (firstCheck.passed || !firstCheck.retryable || retries === 0) {
@@ -247,6 +260,7 @@ export async function runWithPerfStabilization(options: {
       nextSummary,
       options.thresholds,
       options.waivers,
+      options.activeRules,
     );
     samples.push(toSample(attempt, nextSummary, nextCheck.passed));
     if (nextCheck.passed) {

@@ -7,6 +7,7 @@ import {
   assertObj,
   assertOptBool,
   assertOptBounded,
+  assertOptBoundedInt,
   assertOptEnum,
   assertOptStrArray,
   assertStr,
@@ -56,7 +57,7 @@ function validateProbeConfigs(
   if (raw.perf !== undefined) {
     const obj = assertObj(raw.perf, 'perf', locale);
     assertOptBool(obj.enabled, 'perf.enabled', locale);
-    assertOptBounded(obj.noiseRetries, 'perf.noiseRetries', 0, 5, locale);
+    assertOptBoundedInt(obj.noiseRetries, 'perf.noiseRetries', 0, 5, locale);
   }
   if (raw.quality !== undefined) {
     const obj = assertObj(raw.quality, 'quality', locale);
@@ -205,7 +206,7 @@ export function validateRimConfig(
   if (raw.cpuSlowdown !== undefined && raw.cpuSlowdown !== null) {
     assertBounded(raw.cpuSlowdown, 'cpuSlowdown', 0.5, 20, locale);
   }
-  assertOptBounded(raw.noiseRetries, 'noiseRetries', 0, 5, locale);
+  assertOptBoundedInt(raw.noiseRetries, 'noiseRetries', 0, 5, locale);
   assertOptBounded(raw.timeoutMs, 'timeoutMs', 1000, 600_000, locale);
   if (
     raw.outDir !== undefined &&

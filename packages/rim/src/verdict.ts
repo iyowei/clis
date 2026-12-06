@@ -2,7 +2,11 @@
  * 确定性门禁裁定引擎与 `--strict` 防假绿 `SKIP` 策略 (`verdict.ts`, ADR 0034)。
  */
 import { type RimLocale, rimT } from './locale.ts';
-import { matchesAnyRule } from './rules.ts';
+import {
+  inferProbeFromRuleId,
+  matchesAnyRule,
+  matchesRulePattern,
+} from './rules.ts';
 import type {
   GateCheckItem,
   GateCheckStatus,
@@ -293,6 +297,28 @@ export function evaluateGateVerdict(input: EvaluateVerdictInput): GateVerdict {
           return matchesAnyRule(item.id, activeRules);
         });
 
+  if (activeRules !== null) {
+    for (const pat of activeRules) {
+      const matchedAny = effectiveChecks.some(
+        (item) =>
+          item.status !== 'disabled' && matchesRulePattern(item.id, pat),
+      );
+      if (!matchedAny) {
+        effectiveChecks.push({
+          id: pat,
+          gate: inferProbeFromRuleId(pat) ?? 'proto',
+          status: 'skip',
+          code: 'RULE_NOT_MATCHED',
+          message: rimT(
+            input.locale,
+            `靶向规则 ${pat} 未命中任何已执行检查 (规则未知、探针未启用或与 --only/--skip 冲突)`,
+            `Targeted rule ${pat} matched no executed check (unknown rule, disabled probe, or excluded by --only/--skip)`,
+          ),
+        });
+      }
+    }
+  }
+
   const allowSkip = new Set(input.strictAllowSkip ?? []);
   const failures: GateCheckItem[] = [];
   const warnings: GateCheckItem[] = [];
@@ -308,11 +334,11 @@ export function evaluateGateVerdict(input: EvaluateVerdictInput): GateVerdict {
     }
     if (item.status === 'skip') {
       skipped.push(item);
-      if (
-        input.strict &&
-        !allowSkip.has(item.id) &&
-        !allowSkip.has(item.gate)
-      ) {
+      const allowedBySkipList =
+        item.code === 'RULE_NOT_MATCHED'
+          ? allowSkip.has(item.id)
+          : allowSkip.has(item.id) || allowSkip.has(item.gate);
+      if (input.strict && !allowedBySkipList) {
         failures.push({
           ...item,
           status: 'fail',

@@ -166,6 +166,7 @@ export function extractLighthouseSummary(input: {
   }
 
   const findings: LighthouseFinding[] = [];
+  const passedAuditIds: string[] = [];
   for (const id in audits) {
     if (!Object.hasOwn(audits, id)) continue;
     const audit = audits[id];
@@ -179,6 +180,12 @@ export function extractLighthouseSummary(input: {
       mode !== 'notApplicable' &&
       mode !== 'informative';
     const isLongTaskWarn = id === 'long-tasks' && longTasks.length > 0;
+    const isPass =
+      (score === 1 &&
+        mode !== 'manual' &&
+        mode !== 'notApplicable' &&
+        mode !== 'error') ||
+      (id === 'long-tasks' && longTasksAuditPresent && longTasks.length === 0);
     if (isFail || isLongTaskWarn) {
       const matched = matchWaiver(waivers, id, 'perf');
       findings.push({
@@ -190,6 +197,8 @@ export function extractLighthouseSummary(input: {
           ? { waived: true, waiverReason: matched.reason }
           : {}),
       });
+    } else if (isPass) {
+      passedAuditIds.push(id);
     }
   }
   findings.sort((a, b) => (a.score ?? 1) - (b.score ?? 1));
@@ -241,6 +250,7 @@ export function extractLighthouseSummary(input: {
     mainThreadTop,
     bootupTop,
     findings,
+    ...(passedAuditIds.length > 0 ? { passedAuditIds } : {}),
     ...(runtimeError !== undefined ? { runtimeError } : {}),
     ...(htmlPath !== undefined ? { htmlPath } : {}),
     ...(jsonPath !== undefined ? { jsonPath } : {}),

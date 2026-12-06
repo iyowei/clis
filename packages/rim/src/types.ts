@@ -184,6 +184,7 @@ export interface LighthousePresetSummary {
   readonly mainThreadTop: readonly LighthouseMainThreadItem[];
   readonly bootupTop: readonly LighthouseBootupItem[];
   readonly findings: readonly LighthouseFinding[];
+  readonly passedAuditIds?: readonly string[];
   readonly runtimeError?: { readonly code?: string; readonly message: string };
   readonly stabilization?: PerfStabilizationInfo;
   readonly htmlPath?: string;
