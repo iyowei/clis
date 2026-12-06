@@ -52,7 +52,7 @@ turbo 跨工作区各包编排构建、类型检查与测试任务。代码对 b
 bun install
 ```
 
-钩子在代码进门时把关 (pre-commit: 全项目 `bun check` 类型检查, 外加对暂存文件跑 `bun fmt`、oxlint 与 C11 `clang-format`), 推送前重跑一遍全量检查 (pre-push 只调用 `bun scripts/ci.ts` 这一条命令: 它是整套检查的唯一出处, 覆盖构建、类型检查、双运行时测试、跨包管理器装包冒烟、CLI/工具清单/原生 C 与文档卫生闸门)。机器上没有 lefthook 时, 钩子链会回退到经 bunx 取来的 pin 版。配置见 [lefthook.yml](lefthook.yml)。
+钩子在代码进门时把关 (pre-commit: 暂存 JS/TS 时跑全仓 `bun run typecheck`, 对暂存文件跑 `bun fmt` 与 oxlint, macOS 暂存 `.c`/`.h` 时对 `packages/fan/native/` 跑 C11 `clang-format`), 推送前重跑一遍全量检查 (pre-push 只调用 `bun scripts/ci.ts` 这一条命令: 它是整套检查的唯一出处, 覆盖构建、类型检查、双运行时测试、跨包管理器装包冒烟、CLI/工具清单/原生 C 与文档卫生闸门)。机器上没有 lefthook 时, 钩子链会回退到经 bunx 取来的 pin 版。配置见 [lefthook.yml](lefthook.yml)。
 
 仓库的 `.gitignore` 由 fast-gitignore (`fgi`) 从 `.gitignorerc.json` 生成, 不要手改: 新增忽略规则写进这个配置的 `custom` 数组, 再在仓库根重跑 `fgi` (它会读取预设, 把 `.gitignore` 整个重新生成)。
 
