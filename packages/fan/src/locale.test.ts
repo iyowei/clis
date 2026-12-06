@@ -279,7 +279,7 @@ describe('@iyowei/fan AppleSMC / State / Daemon / IPC locale="en" 零 CJK 守卫
   test('AppleSMC / State / Daemon / IPC 在 locale="en" 下全部错误与状态零中文', () => {
     const dir = makeTempDir();
 
-    // AppleSMC: 非 macOS、缺助手、超时、sudo 拒绝
+    // AppleSMC: 非 macOS、缺助手、sudo 拒绝
     const linuxSmc = createAppleSmcTransport({
       platform: 'linux',
       locale: 'en',
