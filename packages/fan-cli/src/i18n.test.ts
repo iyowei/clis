@@ -99,7 +99,7 @@ function makeStub(): { transport: FanTransport; stateStore: FanStateStore } {
 }
 
 describe('fan-cli 英文 Apple 级等宽栅格与双语切换', () => {
-  test('英文仪表在起转、提速、手动稳态、自动与降速态下全部严格对齐 69 列且着色去色等价', () => {
+  test('英文仪表在起转与提速态下全部严格对齐 69 列且着色去色等价', () => {
     const report: FanStatusReport = {
       fans: [
         {
