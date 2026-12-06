@@ -8,7 +8,7 @@ import { buildSafeSpawnInvocation } from './bridge-command.ts';
 import { SiteGateError, isSiteGateError } from './errors.ts';
 import { scanHtmlResources } from './html-scan.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
-import { resolveAbsoluteFromPath, waitWithTimeout } from './runtime.ts';
+import { waitWithTimeout } from './runtime.ts';
 import { buildSanitizedChildEnv, ssrfHttpRequest } from './security.ts';
 import type { ProbeFinding, QualityProbeConfig } from './types.ts';
 
@@ -78,7 +78,8 @@ async function checkSingleSameOriginUrl(options: {
         fetchFn,
       });
     }
-    const ok = res.status >= 200 && res.status < 400;
+    // followRedirects: true 状态下若仍停留在 3xx 说明存在异常跳转或循环
+    const ok = res.status >= 200 && res.status < 300;
     return {
       url: item.url,
       kind: item.kind,
@@ -253,7 +254,7 @@ export async function scanAndVerifyHtmlLinks(options: {
   return { linkChecks, brokenAnchors };
 }
 
-async function runExternalJsonTool(options: {
+export async function runExternalJsonTool(options: {
   readonly binPath: string;
   readonly args: readonly string[];
   readonly timeoutMs: number;
@@ -318,121 +319,11 @@ async function runExternalJsonTool(options: {
         return;
       }
       const code = await exitP;
+      if (options.signal?.aborted === true) {
+        resolvePromise({ ok: false, code: null, stdout, stderr: 'cancelled' });
+        return;
+      }
       resolvePromise({ ok: code === 0, code, stdout, stderr });
     });
   });
-}
-
-/** 运行可选 `lychee` 与 `axe` 外部适配器 (缺失优雅 SKIP) */
-export async function runOptionalQualityAdapters(options: {
-  readonly targetUrl: string;
-  readonly runLychee: boolean;
-  readonly runAxe: boolean;
-  readonly timeoutMs: number;
-  readonly locale: SiteGateLocale;
-  readonly signal?: AbortSignal;
-  readonly resolveAdapterBin?: (names: readonly string[]) => string | null;
-  readonly findings: ProbeFinding[];
-}): Promise<Record<string, unknown>> {
-  const { targetUrl, locale, signal, findings } = options;
-  const adaptersEvidence: Record<string, unknown> = {};
-  const resolver =
-    options.resolveAdapterBin ??
-    ((names: readonly string[]) => resolveAbsoluteFromPath(names));
-
-  if (options.runLychee) {
-    const lycheeBin = resolver(['lychee']);
-    if (lycheeBin === null) {
-      adaptersEvidence.lychee = {
-        status: 'SKIP',
-        reason: sgT(
-          locale,
-          '未安装 lychee, 已由内置零外依链接扫描兜底',
-          'lychee not installed; covered by built-in link scanner',
-        ),
-      };
-    } else {
-      const res = await runExternalJsonTool({
-        binPath: lycheeBin,
-        args: ['--format', 'json', '--no-progress', targetUrl],
-        timeoutMs: Math.min(options.timeoutMs, 25_000),
-        locale,
-        signal,
-      });
-      adaptersEvidence.lychee = {
-        status: res.ok ? 'PASS' : 'WARN',
-        binPath: lycheeBin,
-        exitCode: res.code,
-      };
-      if (!res.ok) {
-        findings.push({
-          id: 'quality:lychee',
-          probe: 'quality',
-          status: 'WARN',
-          title: sgT(
-            locale,
-            `lychee 外部链接检查检出异常 (exit=${String(res.code)})`,
-            `lychee link checker reported issues (exit=${String(res.code)})`,
-          ),
-        });
-      }
-    }
-  }
-
-  if (options.runAxe) {
-    const axeBin = resolver(['axe']);
-    if (axeBin === null) {
-      adaptersEvidence.axe = {
-        status: 'SKIP',
-        reason: sgT(
-          locale,
-          '未安装 @axe-core/cli (axe), 可通过 Lighthouse 内置 axe 审计或安装 axe 扩展',
-          '@axe-core/cli (axe) not installed; skipped gracefully',
-        ),
-      };
-    } else {
-      const res = await runExternalJsonTool({
-        binPath: axeBin,
-        args: [targetUrl, '--stdout'],
-        timeoutMs: Math.min(options.timeoutMs, 30_000),
-        locale,
-        signal,
-      });
-      try {
-        const parsed = JSON.parse(res.stdout) as Array<{
-          violations?: Array<{ id?: string; impact?: string; help?: string }>;
-        }>;
-        const violations = parsed?.[0]?.violations ?? [];
-        for (const v of violations) {
-          const ruleId = String(v.id ?? 'axe-violation');
-          findings.push({
-            id: ruleId,
-            probe: 'quality',
-            status:
-              v.impact === 'critical' || v.impact === 'serious'
-                ? 'FAIL'
-                : 'WARN',
-            title: `axe [${v.impact ?? 'issue'}] ${ruleId}: ${sanitizeLine(String(v.help ?? ''))}`,
-          });
-        }
-        adaptersEvidence.axe = {
-          status: violations.length === 0 ? 'PASS' : 'WARN',
-          binPath: axeBin,
-          violationCount: violations.length,
-        };
-      } catch {
-        adaptersEvidence.axe = {
-          status: 'SKIP',
-          binPath: axeBin,
-          reason: sgT(
-            locale,
-            'axe 输出不可解析已跳过',
-            'axe output was not valid JSON; skipped',
-          ),
-        };
-      }
-    }
-  }
-
-  return adaptersEvidence;
 }

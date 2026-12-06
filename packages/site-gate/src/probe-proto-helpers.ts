@@ -207,7 +207,7 @@ export async function measurePreloadedAssets(options: {
         if (!res.ok) {
           return {
             url: entry.resolvedUrl,
-            rawHref: entry.rawHref,
+            rawHref: sanitizeLine(entry.rawHref),
             source: entry.source,
             status: 0,
             contentEncoding: null,
@@ -217,10 +217,13 @@ export async function measurePreloadedAssets(options: {
             immutable: false,
           };
         }
-        const cc = res.res.headers['cache-control'] ?? null;
+        const cc =
+          res.res.headers['cache-control'] !== undefined
+            ? sanitizeLine(res.res.headers['cache-control'])
+            : null;
         return {
           url: entry.resolvedUrl,
-          rawHref: entry.rawHref,
+          rawHref: sanitizeLine(entry.rawHref),
           source: entry.source,
           status: res.res.status,
           contentEncoding: res.res.contentEncoding,

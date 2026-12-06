@@ -7,6 +7,7 @@
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -65,12 +66,26 @@ function resolveSafeHostFile(options: {
   }
   const slug = toSafeHostSlug(options.hostOrUrl);
   const hostDir = join(root, slug);
-  if (options.createDir === true) {
-    mkdirSync(hostDir, { recursive: true });
-  }
+
   if (existsSync(root)) {
     const realRoot = (realpathSync.native ?? realpathSync)(root);
-    if (existsSync(hostDir)) {
+    let hostDirLstat: ReturnType<typeof lstatSync> | null = null;
+    try {
+      hostDirLstat = lstatSync(hostDir);
+    } catch {
+      hostDirLstat = null;
+    }
+    if (hostDirLstat !== null) {
+      if (hostDirLstat.isSymbolicLink() && !existsSync(hostDir)) {
+        throw new SiteGateError(
+          'BASELINE_ERROR',
+          sgT(
+            locale,
+            `安全拦截: 基线目录为悬空符号链接 (${slug})`,
+            `Security error: baseline directory is a dangling symlink (${slug})`,
+          ),
+        );
+      }
       const realHost = (realpathSync.native ?? realpathSync)(hostDir);
       if (!isPathWithinRoot(realRoot, realHost)) {
         throw new SiteGateError(
@@ -82,9 +97,28 @@ function resolveSafeHostFile(options: {
           ),
         );
       }
+    } else if (options.createDir === true) {
+      mkdirSync(hostDir, { recursive: true });
     }
+
     const filePath = join(hostDir, 'history.jsonl');
-    if (existsSync(filePath)) {
+    let fileLstat: ReturnType<typeof lstatSync> | null = null;
+    try {
+      fileLstat = lstatSync(filePath);
+    } catch {
+      fileLstat = null;
+    }
+    if (fileLstat !== null) {
+      if (fileLstat.isSymbolicLink() && !existsSync(filePath)) {
+        throw new SiteGateError(
+          'BASELINE_ERROR',
+          sgT(
+            locale,
+            `安全拦截: 基线历史文件为悬空符号链接 (${slug})`,
+            `Security error: baseline history file is a dangling symlink (${slug})`,
+          ),
+        );
+      }
       const realFile = (realpathSync.native ?? realpathSync)(filePath);
       if (!isPathWithinRoot(realRoot, realFile)) {
         throw new SiteGateError(
@@ -136,6 +170,7 @@ export function parseBaselineJsonl(text: string): BaselineEntry[] {
 export function extractBaselineEntry(
   report: SiteGateReport,
   timestamp: string = new Date().toISOString(),
+  hostOverride?: string,
 ): BaselineEntry {
   const protoProbe = report.probes.find((p) => p.id === 'proto');
   const secProbe = report.probes.find((p) => p.id === 'sec');
@@ -170,7 +205,11 @@ export function extractBaselineEntry(
     schemaVersion: 1,
     timestamp,
     targetUrl: report.targetUrl,
-    host: toSafeHostSlug(report.targetUrl),
+    host: toSafeHostSlug(
+      hostOverride !== undefined && hostOverride.trim() !== ''
+        ? hostOverride
+        : report.targetUrl,
+    ),
     preset: report.preset,
     passed: report.passed,
     metrics: {

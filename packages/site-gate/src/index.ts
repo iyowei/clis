@@ -84,6 +84,7 @@ export {
   MAX_LOAD_DURATION_MS,
   MAX_LOAD_REQUESTS,
   computeLatencyPercentiles,
+  parseH2loadOutput,
   runLoadProbe,
 } from './probe-load.ts';
 export { type PerfProbeOutput, runPerfProbe } from './probe-perf.ts';
@@ -93,6 +94,7 @@ export {
   type ProtoProbeOutput,
   QUIC_FIRST_PACKET_BYTES,
   TCP_IW10_FIRST_PACKET_BYTES,
+  attachH2H3ToProtoOutput,
   runProtoProbe,
 } from './probe-proto.ts';
 export {
@@ -105,6 +107,7 @@ export {
   auditCspHeader,
   auditSecurityHeaders,
   parseCsp,
+  parseCspList,
   runSecProbe,
 } from './probe-sec.ts';
 export {

@@ -295,8 +295,25 @@ describe('CLI 子命令与确定性 JSON 信封', () => {
       hosts: Array<{ host: string; entries: number }>;
     };
     expect(listed.ok).toBe(true);
-    expect(listed.hosts.length).toBeGreaterThanOrEqual(1);
+    expect(listed.hosts.length).toBe(1);
+    expect(listed.hosts[0]!.entries).toBe(2);
     const hostSlug = listed.hosts[0]!.host;
+
+    // 两次本地运行落入同一稳定基线, baseline diff 必须成功对比
+    out.length = 0;
+    expect(
+      await runSiteGateCli(
+        ['baseline', 'diff', hostSlug, '--lang', 'en', '--json'],
+        hooks,
+      ),
+    ).toBe(0);
+    const diffOut = JSON.parse(out.join('\n')) as {
+      ok: boolean;
+      diff: { host: string; previousTimestamp: string | null };
+    };
+    expect(diffOut.ok).toBe(true);
+    expect(diffOut.diff.host).toBe(hostSlug);
+    expect(diffOut.diff.previousTimestamp).not.toBeNull();
 
     out.length = 0;
     expect(
@@ -320,6 +337,29 @@ describe('CLI 子命令与确定性 JSON 信封', () => {
     };
     expect(pruned.ok).toBe(true);
     expect(pruned.result.after).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('CLI 真实子进程与嵌套目录初始化契约', () => {
+  test('init 支持嵌套 --config 子目录自动创建父目录', async () => {
+    const work = allocTmp('sg-cli-nested-init-');
+    const nestedCfg = join(work, 'nested', 'dir', '.site-gate.json');
+    const out: string[] = [];
+    const err: string[] = [];
+    expect(
+      await runSiteGateCli(
+        ['init', '--config', nestedCfg, '--yes', '--lang', 'en', '--json'],
+        {
+          cwd: work,
+          out: (line) => out.push(line),
+          err: (line) => err.push(line),
+          colorChannels: () => ({ stdout: false, stderr: false }),
+          isInteractive: () => false,
+          version: '0.1.0',
+        },
+      ),
+    ).toBe(0);
+    expect(existsSync(nestedCfg)).toBe(true);
   });
 
   test('bin/site-gate.mjs 真实子进程在隔离 HOME 下通过双语与 --json 契约', () => {

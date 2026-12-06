@@ -2,7 +2,12 @@
  * `sec` 安全响应头、CSP3 深度解析、指纹泄漏与可选 `testssl.sh` TLS 体检统一探针 (`probe-sec.ts`)。
  */
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
-import { type ParsedCsp, auditCspHeader, parseCsp } from './probe-sec-csp.ts';
+import {
+  type ParsedCsp,
+  auditCspHeader,
+  parseCsp,
+  parseCspList,
+} from './probe-sec-csp.ts';
 import {
   type TestsslSummary,
   runOptionalTestssl,
@@ -16,7 +21,7 @@ import type {
 } from './types.ts';
 import { aggregateProbeStatus, applyWaiversToFindings } from './waivers.ts';
 
-export { type ParsedCsp, auditCspHeader, parseCsp };
+export { type ParsedCsp, auditCspHeader, parseCsp, parseCspList };
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const CHECKED_STD_HEADERS: ReadonlySet<string> = new Set([
@@ -58,7 +63,10 @@ function auditHstsAndCoreHeaders(options: {
       findings.push({
         id: 'sec:hsts-short',
         probe: 'sec',
-        status: 'WARN',
+        status:
+          maxAge === 0 && requiredSet.has('strict-transport-security')
+            ? 'FAIL'
+            : 'WARN',
         title: sgT(
           locale,
           `HSTS max-age 过短 (${maxAge}s < 15552000s / 180 天)`,
@@ -78,7 +86,9 @@ function auditHstsAndCoreHeaders(options: {
     }
   }
 
-  const xcto = headers['x-content-type-options']?.trim().toLowerCase() ?? '';
+  const xcto = sanitizeLine(
+    headers['x-content-type-options']?.trim().toLowerCase() ?? '',
+  );
   findings.push(
     xcto === 'nosniff'
       ? {
@@ -100,7 +110,7 @@ function auditHstsAndCoreHeaders(options: {
         },
   );
 
-  const xfo = headers['x-frame-options']?.trim() ?? '';
+  const xfo = sanitizeLine(headers['x-frame-options']?.trim() ?? '');
   const hasFrameAncestors =
     parsedCsp !== null &&
     Object.hasOwn(parsedCsp.directives, 'frame-ancestors');
@@ -135,7 +145,7 @@ function auditHstsAndCoreHeaders(options: {
     });
   }
 
-  const rp = headers['referrer-policy']?.trim() ?? '';
+  const rp = sanitizeLine(headers['referrer-policy']?.trim() ?? '');
   findings.push(
     rp === '' || rp.toLowerCase() === 'unsafe-url'
       ? {
@@ -157,9 +167,11 @@ function auditHstsAndCoreHeaders(options: {
         },
   );
 
-  const coop = headers['cross-origin-opener-policy']?.trim() ?? '';
+  const coop = sanitizeLine(
+    headers['cross-origin-opener-policy']?.trim() ?? '',
+  );
   findings.push(
-    coop === ''
+    coop === '' || coop.toLowerCase() === 'unsafe-none'
       ? {
           id: 'sec:coop',
           probe: 'sec',
@@ -168,9 +180,10 @@ function auditHstsAndCoreHeaders(options: {
             : 'WARN',
           title: sgT(
             locale,
-            '缺少 Cross-Origin-Opener-Policy (COOP) 隔离头',
-            'Missing Cross-Origin-Opener-Policy (COOP) header',
+            `Cross-Origin-Opener-Policy (COOP) 缺失或为 unsafe-none (${coop || 'missing'})`,
+            `Cross-Origin-Opener-Policy (COOP) missing or unsafe-none (${coop || 'missing'})`,
           ),
+          value: coop || 'missing',
         }
       : {
           id: 'sec:coop',
@@ -244,7 +257,7 @@ export function auditSecurityHeaders(options: {
   }
 
   auditHstsAndCoreHeaders({
-    isHttps: targetUrl.startsWith('https://'),
+    isHttps: targetUrl.toLowerCase().startsWith('https://'),
     headers,
     parsedCsp,
     requiredSet,
@@ -269,8 +282,13 @@ export function auditSecurityHeaders(options: {
     }
   }
 
+  const DEFAULT_FINGERPRINT_HEADERS: ReadonlySet<string> = new Set([
+    'server',
+    'x-powered-by',
+    'x-aspnet-version',
+  ]);
   const leakedFingerprints: string[] = [];
-  for (const fp of ['server', 'x-powered-by', 'x-aspnet-version'] as const) {
+  for (const fp of DEFAULT_FINGERPRINT_HEADERS) {
     const val = headers[fp]?.trim() ?? '';
     if (val !== '') {
       const cleanVal = sanitizeLine(val);
@@ -283,6 +301,26 @@ export function auditSecurityHeaders(options: {
           locale,
           `响应暴露服务端指纹头 ${fp}: ${cleanVal}`,
           `Response leaks server fingerprint header ${fp}: ${cleanVal}`,
+        ),
+        value: cleanVal,
+      });
+    }
+  }
+
+  for (const forbidden of forbidSet) {
+    if (DEFAULT_FINGERPRINT_HEADERS.has(forbidden)) continue;
+    const val = headers[forbidden]?.trim() ?? '';
+    if (val !== '') {
+      const cleanVal = sanitizeLine(val);
+      leakedFingerprints.push(`${forbidden}: ${cleanVal}`);
+      findings.push({
+        id: `sec:forbid-${forbidden}`,
+        probe: 'sec',
+        status: 'FAIL',
+        title: sgT(
+          locale,
+          `响应包含禁止响应头 ${forbidden}: ${cleanVal}`,
+          `Response contains forbidden header ${forbidden}: ${cleanVal}`,
         ),
         value: cleanVal,
       });

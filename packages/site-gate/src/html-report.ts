@@ -4,9 +4,24 @@
  * - 零外链请求, 内嵌严格 `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">`;
  * - 所有动态字段 (URL / 发现标题 / 豁免理由 / 脚本路径 / 错误文案 / 基线差值) 全部强制经 `escapeHtml` 转义。
  */
+import { resolve } from 'node:path';
+
+import {
+  computeBaselineDiff,
+  extractBaselineEntry,
+  loadBaselineHistory,
+  saveBaselineEntry,
+} from './baseline.ts';
+import { SiteGateError } from './errors.ts';
 import { type SiteGateLocale, sgT } from './locale.ts';
+import { writeTextFile } from './runtime.ts';
 import { escapeHtml } from './security.ts';
-import type { ProbeStatus, SiteGateReport } from './types.ts';
+import type {
+  ProbeStatus,
+  RunSiteGateOptions,
+  RunningTarget,
+  SiteGateReport,
+} from './types.ts';
 
 function statusBadgeClass(status: ProbeStatus): string {
   if (status === 'PASS') return 'pass';
@@ -198,4 +213,91 @@ export function renderHtmlReport(
 </body>
 </html>
 `;
+}
+
+function resolveStableBaselineHostKey(
+  bridgeMode: RunningTarget['mode'] | undefined,
+  configName: string | undefined,
+): string | undefined {
+  if (bridgeMode === undefined || bridgeMode === 'url') return undefined;
+  const cleanName = configName?.trim() ?? '';
+  return cleanName !== '' ? `local-${cleanName}` : 'local';
+}
+
+/** 处理基线历史水位线比对/存档以及自包含 HTML 摘要报告落盘 */
+export async function finalizeBaselineAndHtml(input: {
+  readonly baseReport: SiteGateReport;
+  readonly targetUrl: string;
+  readonly bridgeMode?: RunningTarget['mode'];
+  readonly configName?: string;
+  readonly cwd: string;
+  readonly locale: SiteGateLocale;
+  readonly options: RunSiteGateOptions;
+}): Promise<SiteGateReport> {
+  const { baseReport, bridgeMode, configName, cwd, locale, options } = input;
+  let baselineDiff = baseReport.baselineDiff;
+  let baselineSavedPath: string | undefined;
+
+  if (options.diffBaseline === true || options.saveBaseline === true) {
+    options.onProgress?.({
+      phase: 'baseline',
+      detail: sgT(locale, '处理历史水位线基线', 'Processing baseline history'),
+    });
+    const hostKey = resolveStableBaselineHostKey(bridgeMode, configName);
+    const entry = extractBaselineEntry(baseReport, undefined, hostKey);
+    if (options.diffBaseline === true) {
+      const history = loadBaselineHistory(entry.host, {
+        cacheDir: options.baselineCacheDir,
+        locale,
+      });
+      const prev = history.length > 0 ? history[history.length - 1]! : null;
+      baselineDiff = computeBaselineDiff(prev, entry);
+    }
+    if (options.saveBaseline === true) {
+      baselineSavedPath = saveBaselineEntry(entry, {
+        cacheDir: options.baselineCacheDir,
+        locale,
+      });
+    }
+  }
+
+  let reportWithMeta: SiteGateReport = {
+    ...baseReport,
+    ...(baselineSavedPath !== undefined ? { baselineSavedPath } : {}),
+    ...(baselineDiff !== undefined ? { baselineDiff } : {}),
+  };
+
+  if (
+    options.htmlReportPath !== undefined &&
+    options.htmlReportPath.trim() !== ''
+  ) {
+    const rawHtmlPath = options.htmlReportPath;
+    for (let i = 0; i < rawHtmlPath.length; i += 1) {
+      const code = rawHtmlPath.charCodeAt(i);
+      if (code === 0 || code === 10 || code === 13) {
+        throw new SiteGateError(
+          'INVALID_ARGUMENT',
+          sgT(
+            locale,
+            'HTML 报告路径包含非法控制字符',
+            'HTML report path contains forbidden control characters',
+          ),
+        );
+      }
+    }
+    options.onProgress?.({
+      phase: 'html',
+      detail: sgT(
+        locale,
+        '生成自包含 HTML 摘要报告',
+        'Writing HTML summary report',
+      ),
+    });
+    const absHtml = resolve(cwd, rawHtmlPath.trim());
+    const htmlContent = renderHtmlReport(reportWithMeta, locale);
+    await writeTextFile(absHtml, htmlContent);
+    reportWithMeta = { ...reportWithMeta, htmlReportPath: absHtml };
+  }
+
+  return reportWithMeta;
 }

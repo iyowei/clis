@@ -82,6 +82,11 @@ export async function runOptionalTestssl(options: {
         ? { windowsVerbatimArguments: true }
         : {}),
     });
+    let stderrBuf = '';
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderrBuf.length < 4096) stderrBuf += chunk;
+    });
     let exited = false;
     const exitPromise = new Promise<void>((res) => {
       child.once('close', () => {
@@ -127,22 +132,34 @@ export async function runOptionalTestssl(options: {
     }
 
     if (!existsSync(jsonOut)) {
+      const errDetail = sanitizeLine(stderrBuf).slice(0, 160);
       return {
         status: 'SKIP',
         binPath,
         reason: sgT(
           options.locale,
-          'testssl.sh 未生成 JSON 报告',
-          'testssl.sh produced no JSON output',
+          `testssl.sh 未生成 JSON 报告${errDetail !== '' ? `: ${errDetail}` : ''}`,
+          `testssl.sh produced no JSON output${errDetail !== '' ? `: ${errDetail}` : ''}`,
         ),
       };
     }
 
-    const rawItems = JSON.parse(readFileSync(jsonOut, 'utf8')) as Array<{
-      id?: string;
-      severity?: string;
-      finding?: string;
-    }>;
+    const rawParsed = JSON.parse(readFileSync(jsonOut, 'utf8')) as
+      | Array<{ id?: string; severity?: string; finding?: string }>
+      | {
+          scanResult?: Array<{
+            id?: string;
+            severity?: string;
+            finding?: string;
+          }>;
+        };
+    let rawItems: Array<{ id?: string; severity?: string; finding?: string }> =
+      [];
+    if (Array.isArray(rawParsed)) {
+      rawItems = rawParsed;
+    } else if (Array.isArray(rawParsed?.scanResult)) {
+      rawItems = rawParsed.scanResult;
+    }
     let tls12: boolean | undefined;
     let tls13: boolean | undefined;
     let earlyData: string | undefined;

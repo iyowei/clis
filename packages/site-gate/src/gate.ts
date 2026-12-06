@@ -409,9 +409,16 @@ export async function runSiteGate(
     else if (lhSkipped) lhStatus = 'skip';
   }
 
+  const effectiveReportRoutes =
+    options.url !== undefined &&
+    options.paths === undefined &&
+    options.path === undefined
+      ? [new URL(target.url).pathname]
+      : routes;
+
   const baseReport: SiteGateReport = {
     targetUrl: target.url,
-    routes,
+    routes: effectiveReportRoutes,
     preset,
     devices,
     bridge: { mode: target.mode, detail: target.detail },
@@ -438,6 +445,8 @@ export async function runSiteGate(
   const finalReport = await finalizeBaselineAndHtml({
     baseReport,
     targetUrl: target.url,
+    bridgeMode: target.mode,
+    configName: config.name,
     cwd,
     locale,
     options,

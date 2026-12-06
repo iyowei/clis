@@ -29,8 +29,17 @@ export interface HtmlScanResult {
 const LINK_HEADER_ITEM_RE = /<([^>]+)>([^,]*)/g;
 const LINK_REL_RE = /;\s*rel\s*=\s*"?([^";\s]+)"?/i;
 const LINK_AS_RE = /;\s*as\s*=\s*"?([^";\s]+)"?/i;
+const HTML_COMMENTS_RE = /<!--[\s\S]*?-->/g;
 const STRIP_NON_MARKUP_RE =
-  /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi;
+  /<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi;
+
+function hasUnsafeRootRelChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c <= 32 || c === 92 /* '\\' */) return true;
+  }
+  return false;
+}
 const TAG_RE = /<([a-zA-Z][a-zA-Z0-9-]*)\s+([^>]+)>/g;
 const ATTR_RE =
   /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
@@ -45,13 +54,12 @@ function resolveWithParsedBase(
 ): string | null {
   const trimmed = rawHref.trim();
   if (trimmed === '' || trimmed.charCodeAt(0) === 35 /* '#' */) return null;
-  // 根相对路径零 URL 构造快路径 (排除 //、..、\、控制字符与空白)
+  // 根相对路径零 URL 构造快路径 (排除 //、/.、\、控制字符与空白)
   if (
     trimmed.charCodeAt(0) === 47 /* '/' */ &&
     trimmed.charCodeAt(1) !== 47 /* '/' */ &&
-    !trimmed.includes('..') &&
-    !trimmed.includes('\\') &&
-    !trimmed.includes(' ')
+    !trimmed.includes('/.') &&
+    !hasUnsafeRootRelChar(trimmed)
   ) {
     return `${baseOrigin}${trimmed}`;
   }
@@ -185,9 +193,12 @@ export function scanHtmlResources(
   const hashAnchors: string[] = [];
   const domIds = new Set<string>();
 
-  extractScriptSrcLinks(html, parsedBase, baseOrigin, links);
+  const withoutComments = html.includes('<!--')
+    ? html.replace(HTML_COMMENTS_RE, ' ')
+    : html;
+  extractScriptSrcLinks(withoutComments, parsedBase, baseOrigin, links);
 
-  const stripped = html.replace(STRIP_NON_MARKUP_RE, ' ');
+  const stripped = withoutComments.replace(STRIP_NON_MARKUP_RE, ' ');
   TAG_RE.lastIndex = 0;
   let tm: RegExpExecArray | null;
   while ((tm = TAG_RE.exec(stripped)) !== null) {

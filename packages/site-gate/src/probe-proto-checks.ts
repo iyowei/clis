@@ -1,7 +1,7 @@
 /**
  * `proto` 探针主响应状态/压缩校验、缓存与 304 验证及 H2/H3 阶段收集器 (`probe-proto-checks.ts`)。
  */
-import { type SiteGateLocale, sgT } from './locale.ts';
+import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
 import { type H2H3ComparisonResult, runH2H3MtuProbe } from './probe-h2h3.ts';
 import {
   type EncodingSample,
@@ -153,7 +153,7 @@ export async function checkCachingAnd304(options: {
 }> {
   const { primary, locale, findings } = options;
   const h = primary.headers;
-  const vary = h.vary ?? '';
+  const vary = sanitizeLine(h.vary ?? '');
   const hasVaryAcceptEncoding = /\baccept-encoding\b/i.test(vary);
   if (options.effectiveEnc !== null && !hasVaryAcceptEncoding) {
     findings.push({
@@ -229,7 +229,8 @@ export async function checkCachingAnd304(options: {
     });
   }
 
-  const htmlCacheControl = h['cache-control'] ?? null;
+  const htmlCacheControl =
+    h['cache-control'] !== undefined ? sanitizeLine(h['cache-control']) : null;
   if (htmlCacheControl !== null && /\bimmutable\b/i.test(htmlCacheControl)) {
     findings.push({
       id: 'proto:html-cache-immutable',
@@ -292,7 +293,10 @@ export async function runH2H3Stage(options: {
   });
   if (h2h3.status === 'FAIL') {
     findings.push({
-      id: 'proto:h3-mtu-blackhole',
+      id:
+        h2h3.mtuBlackholeSuspected === true
+          ? 'proto:h3-mtu-blackhole'
+          : 'proto:h2-h3-failed',
       probe: 'proto',
       status: 'FAIL',
       title:

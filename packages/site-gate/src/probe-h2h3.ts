@@ -35,6 +35,17 @@ export interface H2H3ComparisonResult {
   readonly mtuBlackholeSuspected?: boolean;
 }
 
+function matchesAnyOrigin(
+  rawUrl: string,
+  allowedOrigins: ReadonlySet<string>,
+): boolean {
+  try {
+    return allowedOrigins.has(new URL(rawUrl).origin);
+  } catch {
+    return false;
+  }
+}
+
 async function runSingleProtocolCapture(options: {
   readonly targetUrl: string;
   readonly mode: 'h2' | 'h3';
@@ -82,20 +93,40 @@ async function runSingleProtocolCapture(options: {
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
 
     let completed = false;
+    const allowedOrigins = new Set<string>([targetOrigin]);
     const navStarted = performance.now();
     await cdp.send('Page.navigate', { url: options.targetUrl });
 
     const deadline = Date.now() + options.timeoutMs;
     while (Date.now() < deadline) {
       if (options.signal?.aborted === true) break;
-      const ready = await cdp
-        .evalValue<boolean>("document.readyState === 'complete'", 2000)
-        .catch(() => false);
-      if (ready) {
+      const navState = await cdp
+        .evalValue<{ ready: boolean; href: string }>(
+          "({ ready: document.readyState === 'complete', href: window.location.href })",
+          2000,
+        )
+        .catch(() => ({ ready: false, href: 'about:blank' }));
+      if (
+        typeof navState?.href === 'string' &&
+        (navState.href.startsWith('http://') ||
+          navState.href.startsWith('https://'))
+      ) {
+        try {
+          allowedOrigins.add(new URL(navState.href).origin);
+        } catch {
+          // ignore
+        }
+      }
+      if (
+        navState?.ready === true &&
+        navState.href !== 'about:blank' &&
+        cdp.networkRecords.size > 0
+      ) {
         // 等待短窗口让预加载/关键同源请求完成
         await sleepMs(250, options.signal).catch(() => {});
         const pendingSameOrigin = [...cdp.networkRecords.values()].filter(
-          (r) => r.url.startsWith(targetOrigin) && !r.finished && !r.failed,
+          (r) =>
+            matchesAnyOrigin(r.url, allowedOrigins) && !r.finished && !r.failed,
         );
         if (pendingSameOrigin.length === 0) {
           completed = true;
@@ -108,7 +139,7 @@ async function runSingleProtocolCapture(options: {
 
     const durationMs = Math.max(0, Math.round(performance.now() - navStarted));
     const sameOriginRecords = [...cdp.networkRecords.values()].filter((r) =>
-      r.url.startsWith(targetOrigin),
+      matchesAnyOrigin(r.url, allowedOrigins),
     );
     const protocols = new Set<string>();
     let finishedCount = 0;
@@ -145,7 +176,11 @@ async function runSingleProtocolCapture(options: {
 
     return {
       mode: options.mode,
-      completed: completed && failedCount === 0 && stalledCount === 0,
+      completed:
+        completed &&
+        sameOriginRecords.length > 0 &&
+        failedCount === 0 &&
+        stalledCount === 0,
       durationMs:
         durationMs > 0 ? durationMs : Math.round(performance.now() - startedAt),
       totalRequests: sameOriginRecords.length,
@@ -247,9 +282,15 @@ export async function runH2H3MtuProbe(options: {
 
     const h3Negotiated = h3.protocols.some((p) => p.startsWith('h3'));
     const h3HasQuicFailure =
-      h3.failedCount > 0 || h3.stalledCount > 0 || !h3.completed;
+      h3.totalRequests === 0 ||
+      h3.failedCount > 0 ||
+      h3.stalledCount > 0 ||
+      !h3.completed;
     const h2Healthy =
-      h2.completed && h2.failedCount === 0 && h2.stalledCount === 0;
+      h2.totalRequests > 0 &&
+      h2.completed &&
+      h2.failedCount === 0 &&
+      h2.stalledCount === 0;
     const mtuBlackholeSuspected = h2Healthy && h3HasQuicFailure;
 
     if (mtuBlackholeSuspected) {
@@ -263,6 +304,36 @@ export async function runH2H3MtuProbe(options: {
           locale,
           `疑似 QUIC 路径 MTU 黑洞: H2 完整加载 (${h2.finishedCount}/${h2.totalRequests}, ${h2.durationMs}ms), 但 H3 出现失败/挂起 (${h3.failedCount} 失败, ${h3.stalledCount} 挂起)`,
           `Suspected QUIC Path MTU blackhole: H2 succeeded (${h2.finishedCount}/${h2.totalRequests}, ${h2.durationMs}ms) while H3 failed/stalled (${h3.failedCount} failed, ${h3.stalledCount} stalled)`,
+        ),
+      };
+    }
+
+    if (h3HasQuicFailure) {
+      return {
+        status: 'FAIL',
+        h2,
+        h3,
+        h3Negotiated,
+        mtuBlackholeSuspected: false,
+        reason: sgT(
+          locale,
+          `H2 与 H3 加载均存在异常: H2 (${h2.failedCount} 失败, ${h2.stalledCount} 挂起), H3 (${h3.failedCount} 失败, ${h3.stalledCount} 挂起)`,
+          `Both H2 and H3 reported load errors: H2 (${h2.failedCount} failed, ${h2.stalledCount} stalled), H3 (${h3.failedCount} failed, ${h3.stalledCount} stalled)`,
+        ),
+      };
+    }
+
+    if (!h2Healthy) {
+      return {
+        status: 'WARN',
+        h2,
+        h3,
+        h3Negotiated,
+        mtuBlackholeSuspected: false,
+        reason: sgT(
+          locale,
+          `H3 加载成功 (${h3.finishedCount}/${h3.totalRequests}), 但 H2 对照组异常 (${h2.failedCount} 失败, ${h2.stalledCount} 挂起)`,
+          `H3 succeeded (${h3.finishedCount}/${h3.totalRequests}), while H2 baseline had errors (${h2.failedCount} failed, ${h2.stalledCount} stalled)`,
         ),
       };
     }

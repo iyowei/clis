@@ -2,7 +2,7 @@
  * `@iyowei/site-gate-cli` 双语终端红绿灯分组表格与统一 JSON 信封渲染器 (`render.ts`)。
  * 遵循 NO_COLOR 与非 TTY 降级红线, 使用 ✓ / ! / ✗ / ○ 文本符号保底可读性。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, sanitizeCliText, t } from '@iyowei/cli-i18n';
 import { paintSgr } from '@iyowei/cli-tty';
 import type {
   BaselineDiffResult,
@@ -103,13 +103,19 @@ function renderProtoSection(
   const h2h3 = probe.evidence.h2h3 as
     { status?: string; reason?: string } | undefined;
   if (h2h3 !== undefined && typeof h2h3.reason === 'string') {
-    lines.push(`  H2/H3: [${h2h3.status ?? 'SKIP'}] ${h2h3.reason}`);
+    lines.push(
+      `  H2/H3: [${h2h3.status ?? 'SKIP'}] ${sanitizeCliText(h2h3.reason)}`,
+    );
   }
   for (const f of probe.findings) {
     if (f.status === 'PASS') continue;
     const w =
-      f.waiverReason !== undefined ? ` [WAIVED: ${f.waiverReason}]` : '';
-    lines.push(`  ${statusMark(f.status, color)} [${f.id}] ${f.title}${w}`);
+      f.waiverReason !== undefined
+        ? ` [WAIVED: ${sanitizeCliText(f.waiverReason)}]`
+        : '';
+    lines.push(
+      `  ${statusMark(f.status, color)} [${sanitizeCliText(f.id)}] ${sanitizeCliText(f.title)}${w}`,
+    );
   }
   return lines;
 }
@@ -131,8 +137,12 @@ function renderSecSection(
   } else {
     for (const f of interesting) {
       const w =
-        f.waiverReason !== undefined ? ` [WAIVED: ${f.waiverReason}]` : '';
-      lines.push(`  ${statusMark(f.status, color)} [${f.id}] ${f.title}${w}`);
+        f.waiverReason !== undefined
+          ? ` [WAIVED: ${sanitizeCliText(f.waiverReason)}]`
+          : '';
+      lines.push(
+        `  ${statusMark(f.status, color)} [${sanitizeCliText(f.id)}] ${sanitizeCliText(f.title)}${w}`,
+      );
     }
   }
   const testssl = probe.evidence.testssl as
@@ -360,7 +370,9 @@ export function renderGateReport(
       (f) => f.id !== 'quality:smoke',
     );
     for (const f of extraFindings) {
-      lines.push(`  ${statusMark(f.status, color)} [${f.id}] ${f.title}`);
+      lines.push(
+        `  ${statusMark(f.status, color)} [${sanitizeCliText(f.id)}] ${sanitizeCliText(f.title)}`,
+      );
     }
   }
 
@@ -427,7 +439,9 @@ export function renderGateReport(
         );
     lines.push('', header);
     for (const item of report.verdict.failures) {
-      lines.push(`  - [${item.code ?? item.gate}] ${item.message}`);
+      lines.push(
+        `  - [${item.code ?? item.gate}] ${sanitizeCliText(item.message)}`,
+      );
     }
   } else {
     lines.push(

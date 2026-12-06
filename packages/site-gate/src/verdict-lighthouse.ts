@@ -41,6 +41,71 @@ const CATEGORY_MAP: ReadonlyArray<{
   { lhrKey: 'seo', thresholdKey: 'seo', zhLabel: 'SEO', enLabel: 'seo' },
 ];
 
+function evaluateMetricUpperBound(options: {
+  readonly id: string;
+  readonly perfId: string;
+  readonly label: string;
+  readonly value: number | null;
+  readonly limit: number;
+  readonly unit: string;
+  readonly missingCode: string;
+  readonly failCode: string;
+  readonly waivers: readonly WaiverRule[] | undefined;
+  readonly checks: GateCheckItem[];
+}): void {
+  const {
+    id,
+    perfId,
+    label,
+    value,
+    limit,
+    unit,
+    missingCode,
+    failCode,
+    waivers,
+    checks,
+  } = options;
+  if (value === null) {
+    checks.push({
+      id,
+      gate: 'lighthouse',
+      status: 'skip',
+      code: missingCode,
+      message: `${label} is missing`,
+    });
+    return;
+  }
+  const waived =
+    matchWaiver(waivers, id, 'perf') ?? matchWaiver(waivers, perfId, 'perf');
+  if (value > limit) {
+    if (waived !== undefined) {
+      checks.push({
+        id,
+        gate: 'lighthouse',
+        status: 'waived',
+        code: 'WAIVED',
+        waiverReason: waived.reason,
+        message: `${label}=${value}${unit} > ${limit}${unit} (WAIVED: ${waived.reason})`,
+      });
+    } else {
+      checks.push({
+        id,
+        gate: 'lighthouse',
+        status: 'fail',
+        code: failCode,
+        message: `${label}=${value}${unit} > ${limit}${unit}`,
+      });
+    }
+    return;
+  }
+  checks.push({
+    id,
+    gate: 'lighthouse',
+    status: 'pass',
+    message: `${label}=${value}${unit} <= ${limit}${unit}`,
+  });
+}
+
 function evaluateSingleSummary(
   summary: LighthousePresetSummary,
   thresholds: LighthouseThresholds,
@@ -124,77 +189,49 @@ function evaluateSingleSummary(
         `${p}${routeSuffix} long-tasks audit is missing from LHR`,
       ),
     });
-  } else if (summary.longTasks.length > thresholds.maxLongTasks) {
-    checks.push({
-      id: ltId,
-      gate: 'lighthouse',
-      status: 'fail',
-      code: 'LONG_TASKS_EXCEEDED',
-      message: `${p}${routeSuffix} long-tasks=${summary.longTasks.length} > ${thresholds.maxLongTasks}`,
-    });
   } else {
-    checks.push({
+    evaluateMetricUpperBound({
       id: ltId,
-      gate: 'lighthouse',
-      status: 'pass',
-      message: `${p}${routeSuffix} long-tasks=${summary.longTasks.length} <= ${thresholds.maxLongTasks}`,
+      perfId: `perf:${p}:long-tasks`,
+      label: `${p}${routeSuffix} long-tasks`,
+      value: summary.longTasks.length,
+      limit: thresholds.maxLongTasks,
+      unit: '',
+      missingCode: 'MISSING_LONG_TASKS_AUDIT',
+      failCode: 'LONG_TASKS_EXCEEDED',
+      waivers,
+      checks,
     });
   }
 
   if (thresholds.maxTbtMs !== undefined) {
-    const tbtId = `lighthouse:${p}:tbt`;
-    if (summary.metrics.tbtMs === null) {
-      checks.push({
-        id: tbtId,
-        gate: 'lighthouse',
-        status: 'skip',
-        code: 'MISSING_TBT_METRIC',
-        message: `${p}${routeSuffix} tbtMs is missing`,
-      });
-    } else if (summary.metrics.tbtMs > thresholds.maxTbtMs) {
-      checks.push({
-        id: tbtId,
-        gate: 'lighthouse',
-        status: 'fail',
-        code: 'TBT_EXCEEDED',
-        message: `${p}${routeSuffix} tbt=${summary.metrics.tbtMs}ms > ${thresholds.maxTbtMs}ms`,
-      });
-    } else {
-      checks.push({
-        id: tbtId,
-        gate: 'lighthouse',
-        status: 'pass',
-        message: `${p}${routeSuffix} tbt=${summary.metrics.tbtMs}ms <= ${thresholds.maxTbtMs}ms`,
-      });
-    }
+    evaluateMetricUpperBound({
+      id: `lighthouse:${p}:tbt`,
+      perfId: `perf:${p}:tbt`,
+      label: `${p}${routeSuffix} tbt`,
+      value: summary.metrics.tbtMs,
+      limit: thresholds.maxTbtMs,
+      unit: 'ms',
+      missingCode: 'MISSING_TBT_METRIC',
+      failCode: 'TBT_EXCEEDED',
+      waivers,
+      checks,
+    });
   }
 
   if (thresholds.maxCls !== undefined) {
-    const clsId = `lighthouse:${p}:cls`;
-    if (summary.metrics.clsValue === null) {
-      checks.push({
-        id: clsId,
-        gate: 'lighthouse',
-        status: 'skip',
-        code: 'MISSING_CLS_METRIC',
-        message: `${p}${routeSuffix} cls is missing`,
-      });
-    } else if (summary.metrics.clsValue > thresholds.maxCls) {
-      checks.push({
-        id: clsId,
-        gate: 'lighthouse',
-        status: 'fail',
-        code: 'CLS_EXCEEDED',
-        message: `${p}${routeSuffix} cls=${summary.metrics.clsValue} > ${thresholds.maxCls}`,
-      });
-    } else {
-      checks.push({
-        id: clsId,
-        gate: 'lighthouse',
-        status: 'pass',
-        message: `${p}${routeSuffix} cls=${summary.metrics.clsValue} <= ${thresholds.maxCls}`,
-      });
-    }
+    evaluateMetricUpperBound({
+      id: `lighthouse:${p}:cls`,
+      perfId: `perf:${p}:cls`,
+      label: `${p}${routeSuffix} cls`,
+      value: summary.metrics.clsValue,
+      limit: thresholds.maxCls,
+      unit: '',
+      missingCode: 'MISSING_CLS_METRIC',
+      failCode: 'CLS_EXCEEDED',
+      waivers,
+      checks,
+    });
   }
 
   for (const lf of summary.findings) {

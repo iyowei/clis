@@ -51,6 +51,7 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'dist/locale.d.ts',
   'dist/manifest.json',
   'dist/probe-h2h3.d.ts',
+  'dist/probe-load-adapters.d.ts',
   'dist/probe-load.d.ts',
   'dist/probe-perf.d.ts',
   'dist/probe-proto-checks.d.ts',

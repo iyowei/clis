@@ -2,19 +2,23 @@
  * `load` 受控短时并发压测统一探针 (`probe-load.ts`)。
  * 安全护栏 (硬编码不可突破):
  * - 并发上限 `MAX_LOAD_CONCURRENCY = 20`, 时长上限 `MAX_LOAD_DURATION_MS = 15_000`, 请求总数上限 `MAX_LOAD_REQUESTS = 500`;
- * - 严格禁止自动跟随重定向 (`followRedirects: false`);
+ * - 严格禁止自动跟随重定向 (`followRedirects: false`), 强制前置 SSRF IP 校验;
  * - 非回环公网目标 (按真实 DNS 解析 IP 判定) 必须显式传入 `--allow-load`, 否则拒发流量并优雅返回 `SKIP`;
  * - 内置零外依并发压测引擎作默认实现, 同时支持桥接绝对 PATH 下的 `oha` / `h2load`, 统一输出 RPS 与 p50/p95/p99 尾延迟。
  */
-import { spawn } from 'node:child_process';
-
-import { buildSafeSpawnInvocation } from './bridge-command.ts';
-import { SiteGateError } from './errors.ts';
+import { SiteGateError, isSiteGateError } from './errors.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
-import { resolveAbsoluteFromPath, waitWithTimeout } from './runtime.ts';
 import {
-  buildSanitizedChildEnv,
+  type LoadLatencyStats,
+  type LoadRunMetrics,
+  parseH2loadOutput,
+  runH2loadAdapter,
+  runOhaAdapter,
+} from './probe-load-adapters.ts';
+import { resolveAbsoluteFromPath } from './runtime.ts';
+import {
   isLoopbackTarget,
+  resolveAndPinHost,
   ssrfHttpRequest,
 } from './security.ts';
 import type {
@@ -25,20 +29,14 @@ import type {
 } from './types.ts';
 import { aggregateProbeStatus, applyWaiversToFindings } from './waivers.ts';
 
+export { type LoadLatencyStats, parseH2loadOutput };
+
 /** 硬编码并发安全上限 */
 export const MAX_LOAD_CONCURRENCY = 20;
 /** 硬编码压测时长安全上限 (15s) */
 export const MAX_LOAD_DURATION_MS = 15_000;
 /** 硬编码总请求数安全上限 */
 export const MAX_LOAD_REQUESTS = 500;
-
-export interface LoadLatencyStats {
-  readonly minMs: number;
-  readonly p50Ms: number;
-  readonly p95Ms: number;
-  readonly p99Ms: number;
-  readonly maxMs: number;
-}
 
 /** 计算排序延迟样本的最小/中位/p95/p99/最大毫秒值 (纯函数) */
 export function computeLatencyPercentiles(
@@ -64,128 +62,6 @@ export function computeLatencyPercentiles(
   };
 }
 
-async function runOhaAdapter(options: {
-  readonly binPath: string;
-  readonly targetUrl: string;
-  readonly concurrency: number;
-  readonly maxRequests: number;
-  readonly timeoutMs: number;
-  readonly locale: SiteGateLocale;
-  readonly signal?: AbortSignal;
-}): Promise<{
-  totalRequests: number;
-  successCount: number;
-  errorCount: number;
-  rps: number;
-  latency: LoadLatencyStats;
-  statusCounts: Record<string, number>;
-} | null> {
-  const inv = buildSafeSpawnInvocation(
-    options.binPath,
-    [
-      '-n',
-      String(options.maxRequests),
-      '-c',
-      String(options.concurrency),
-      '--no-tui',
-      '--output-format',
-      'json',
-      options.targetUrl,
-    ],
-    { locale: options.locale },
-  );
-  return await new Promise((resolvePromise) => {
-    const child = spawn(inv.command, [...inv.args], {
-      env: buildSanitizedChildEnv(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      ...(inv.windowsVerbatimArguments === true
-        ? { windowsVerbatimArguments: true }
-        : {}),
-    });
-    let stdout = '';
-    let exited = false;
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (c: string) => {
-      if (stdout.length < 256_000) stdout += c;
-    });
-    const exitP = new Promise<number | null>((res) => {
-      child.once('close', (code) => {
-        exited = true;
-        res(code);
-      });
-      child.once('error', () => {
-        exited = true;
-        res(null);
-      });
-    });
-    const onAbort = (): void => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-    };
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-    void waitWithTimeout(exitP, options.timeoutMs).then(async (done) => {
-      options.signal?.removeEventListener('abort', onAbort);
-      if (!done && !exited) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-        resolvePromise(null);
-        return;
-      }
-      const code = await exitP;
-      if (code !== 0) {
-        resolvePromise(null);
-        return;
-      }
-      try {
-        const data = JSON.parse(stdout) as {
-          summary?: {
-            requestsPerSec?: number;
-            fastest?: number;
-            slowest?: number;
-          };
-          latencyPercentiles?: { p50?: number; p95?: number; p99?: number };
-          statusCodeDistribution?: Record<string, number>;
-        };
-        const statusCounts = data.statusCodeDistribution ?? {};
-        let total = 0;
-        let success = 0;
-        for (const [k, v] of Object.entries(statusCounts)) {
-          total += v;
-          const s = Number(k);
-          if (s >= 200 && s < 400) success += v;
-        }
-        const toMs = (sec: number | undefined): number =>
-          typeof sec === 'number' && Number.isFinite(sec)
-            ? Math.round(sec * 1000 * 100) / 100
-            : 0;
-        resolvePromise({
-          totalRequests: total,
-          successCount: success,
-          errorCount: Math.max(0, total - success),
-          rps: Math.round((data.summary?.requestsPerSec ?? 0) * 10) / 10,
-          latency: {
-            minMs: toMs(data.summary?.fastest),
-            p50Ms: toMs(data.latencyPercentiles?.p50),
-            p95Ms: toMs(data.latencyPercentiles?.p95),
-            p99Ms: toMs(data.latencyPercentiles?.p99),
-            maxMs: toMs(data.summary?.slowest),
-          },
-          statusCounts,
-        });
-      } catch {
-        resolvePromise(null);
-      }
-    });
-  });
-}
-
 async function runBuiltinLoad(options: {
   readonly targetUrl: string;
   readonly allowLoopback: boolean;
@@ -195,15 +71,7 @@ async function runBuiltinLoad(options: {
   readonly locale: SiteGateLocale;
   readonly signal?: AbortSignal;
   readonly fetchFn?: typeof fetch;
-}): Promise<{
-  totalRequests: number;
-  successCount: number;
-  errorCount: number;
-  elapsedMs: number;
-  rps: number;
-  latency: LoadLatencyStats;
-  statusCounts: Record<string, number>;
-}> {
+}): Promise<LoadRunMetrics & { readonly elapsedMs: number }> {
   const startedAt = performance.now();
   const deadline = Date.now() + options.durationMs;
   const latencies: number[] = [];
@@ -234,15 +102,19 @@ async function runBuiltinLoad(options: {
           signal: options.signal,
           fetchFn: options.fetchFn,
         });
-        const lat = performance.now() - reqStart;
-        latencies.push(lat);
+        latencies.push(performance.now() - reqStart);
         const key = String(res.status);
         statusCounts[key] = (statusCounts[key] ?? 0) + 1;
         if (res.status >= 200 && res.status < 400) successCount += 1;
         else errorCount += 1;
-      } catch {
-        const lat = performance.now() - reqStart;
-        latencies.push(lat);
+      } catch (error) {
+        if (
+          isSiteGateError(error) &&
+          (error.code === 'CANCELLED' || error.code === 'SSRF_BLOCKED')
+        ) {
+          throw error;
+        }
+        latencies.push(performance.now() - reqStart);
         errorCount += 1;
         statusCounts.error = (statusCounts.error ?? 0) + 1;
       }
@@ -285,7 +157,6 @@ export async function runLoadProbe(options: {
   const { targetUrl, allowLoad, locale } = options;
   const cfg = options.loadConfig ?? {};
 
-  // 按真实 DNS 解析结果检查目标是否为回环地址 (非回环公网目标强制要求 --allow-load)
   const loopback = await isLoopbackTarget(targetUrl, options.lookupFn);
   if (!loopback && !allowLoad) {
     const reason = sgT(
@@ -311,7 +182,17 @@ export async function runLoadProbe(options: {
     };
   }
 
-  // 硬编码并发、时长与请求数安全上限
+  // 即使允许 --allow-load 也必须执行 SSRF IP 护栏, 严禁压测云元数据/私网/链路本地地址
+  if (options.fetchFn === undefined) {
+    const parsedTarget = new URL(targetUrl);
+    await resolveAndPinHost({
+      hostname: parsedTarget.hostname,
+      allowLoopback: loopback,
+      locale,
+      lookupFn: options.lookupFn,
+    });
+  }
+
   const concurrency = Math.max(
     1,
     Math.min(Math.round(cfg.concurrency ?? 8), MAX_LOAD_CONCURRENCY),
@@ -326,22 +207,16 @@ export async function runLoadProbe(options: {
   );
 
   let runnerUsed = 'builtin';
-  let result: {
-    totalRequests: number;
-    successCount: number;
-    errorCount: number;
-    rps: number;
-    latency: LoadLatencyStats;
-    statusCounts: Record<string, number>;
-  } | null = null;
+  let result: LoadRunMetrics | null = null;
+  const resolver =
+    options.resolveAdapterBin ??
+    ((names: readonly string[]) => resolveAbsoluteFromPath(names));
+  const extTimeout = Math.min(options.timeoutMs, durationMs + 5000);
 
-  const preferExternal =
+  if (
     options.fetchFn === undefined &&
-    (cfg.runner === 'oha' || cfg.runner === 'auto');
-  if (preferExternal) {
-    const resolver =
-      options.resolveAdapterBin ??
-      ((names: readonly string[]) => resolveAbsoluteFromPath(names));
+    (cfg.runner === 'oha' || cfg.runner === 'auto')
+  ) {
     const ohaBin = resolver(['oha']);
     if (ohaBin !== null) {
       result = await runOhaAdapter({
@@ -349,11 +224,31 @@ export async function runLoadProbe(options: {
         targetUrl,
         concurrency,
         maxRequests,
-        timeoutMs: Math.min(options.timeoutMs, durationMs + 5000),
+        timeoutMs: extTimeout,
         locale,
         signal: options.signal,
       });
       if (result !== null) runnerUsed = 'oha';
+    }
+  }
+
+  if (
+    result === null &&
+    options.fetchFn === undefined &&
+    (cfg.runner === 'h2load' || cfg.runner === 'auto')
+  ) {
+    const h2loadBin = resolver(['h2load']);
+    if (h2loadBin !== null) {
+      result = await runH2loadAdapter({
+        binPath: h2loadBin,
+        targetUrl,
+        concurrency,
+        maxRequests,
+        timeoutMs: extTimeout,
+        locale,
+        signal: options.signal,
+      });
+      if (result !== null) runnerUsed = 'h2load';
     }
   }
 
@@ -407,13 +302,10 @@ export async function runLoadProbe(options: {
   }
 
   const finalFindings = applyWaiversToFindings(findings, options.waivers);
-  const status = aggregateProbeStatus(finalFindings, 'PASS');
-  const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
-
   return {
     id: 'load',
-    status,
-    durationMs: elapsedMs,
+    status: aggregateProbeStatus(finalFindings, 'PASS'),
+    durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
     metrics: {
       runner: runnerUsed,
       concurrency,

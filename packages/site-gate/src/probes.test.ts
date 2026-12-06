@@ -203,7 +203,7 @@ describe('proto 与 quality 探针: 三编码字节、304、相对预加载、�
     ).toBe('https://fdm.qipao.world/assets/a.wasm');
     expect(
       scanHtmlResources(
-        '<script>const x = "<a href=\\"/fake\\">";</script><a href="./ok">ok</a>',
+        '<!-- <script src="/dead-commented.js"></script> --><script>const x = "<a href=\\"/fake\\">";</script><a href="./ok">ok</a>',
         'https://example.com/sub/',
       ).links.map((l) => l.resolvedUrl),
     ).toEqual(['https://example.com/sub/ok']);

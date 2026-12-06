@@ -402,3 +402,56 @@ export async function runProtoProbe(options: {
     startedAt,
   });
 }
+
+/** 在无并发浏览器争抢后独立追加 H2/H3 对比阶段至已有 `proto` 探针结果 */
+export async function attachH2H3ToProtoOutput(options: {
+  readonly protoOut: ProtoProbeOutput;
+  readonly targetUrl: string;
+  readonly chromePath: string | null;
+  readonly timeoutMs: number;
+  readonly waivers?: readonly WaiverRule[];
+  readonly locale: SiteGateLocale;
+  readonly signal?: AbortSignal;
+  readonly launchChromeFn?: (opts: {
+    chromePath: string;
+    coldGpu: boolean;
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    extraFlags?: readonly string[];
+    signal?: AbortSignal;
+  }) => Promise<ChromeSession>;
+}): Promise<ProtoProbeOutput> {
+  const startedAt = performance.now();
+  const h2h3Findings: ProbeFinding[] = [];
+  const h2h3 = await runH2H3Stage({
+    targetUrl: options.targetUrl,
+    chromePath: options.chromePath,
+    timeoutMs: options.timeoutMs,
+    locale: options.locale,
+    signal: options.signal,
+    launchChromeFn: options.launchChromeFn,
+    findings: h2h3Findings,
+  });
+  const waivedH2H3 = applyWaiversToFindings(h2h3Findings, options.waivers);
+  const mergedFindings = [...options.protoOut.probe.findings, ...waivedH2H3];
+  const extraMs = Math.max(0, Math.round(performance.now() - startedAt));
+  return {
+    ...options.protoOut,
+    probe: {
+      ...options.protoOut.probe,
+      status: aggregateProbeStatus(mergedFindings, 'PASS'),
+      durationMs: options.protoOut.probe.durationMs + extraMs,
+      metrics: {
+        ...options.protoOut.probe.metrics,
+        h3Negotiated: h2h3.h3Negotiated ?? null,
+        h2DurationMs: h2h3.h2?.durationMs ?? null,
+        h3DurationMs: h2h3.h3?.durationMs ?? null,
+      },
+      findings: mergedFindings,
+      evidence: {
+        ...options.protoOut.probe.evidence,
+        h2h3,
+      },
+    },
+  };
+}

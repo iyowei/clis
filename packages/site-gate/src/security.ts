@@ -13,19 +13,7 @@ import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import { SiteGateError } from './errors.ts';
 import { type SiteGateLocale, sgT } from './locale.ts';
 import { assertSafeHttpUrl } from './runtime.ts';
-import {
-  type IpClass,
-  LifecycleGuard,
-  type ResolvedHostPin,
-  buildSanitizedChildEnv,
-  classifyIpAddress,
-  escapeHtml,
-  isLoopbackIp,
-  isLoopbackTarget,
-  isPrivateOrReservedIp,
-  resolveAndPinHost,
-  toSafeHostSlug,
-} from './security-ip.ts';
+import { type ResolvedHostPin, resolveAndPinHost } from './security-ip.ts';
 
 export {
   type IpClass,
@@ -39,7 +27,7 @@ export {
   isPrivateOrReservedIp,
   resolveAndPinHost,
   toSafeHostSlug,
-};
+} from './security-ip.ts';
 
 /** 解压响应体硬上限 (4 MiB, 防 zip-bomb 内存耗尽) */
 export const MAX_DECOMPRESSED_BODY_BYTES = 4 * 1024 * 1024;
@@ -178,24 +166,37 @@ async function singlePinnedRequest(options: {
             res.headers,
           );
           const contentEncoding = normHeaders['content-encoding'] ?? null;
-          if (!readBody || method === 'HEAD' || res.statusCode === 304) {
+          const status = res.statusCode ?? 0;
+          const isRedirectResp =
+            status >= 300 &&
+            status < 400 &&
+            typeof normHeaders.location === 'string' &&
+            normHeaders.location.trim() !== '';
+          const makeResp = (
+            wireBytes: number,
+            rawBody: Buffer,
+          ): PinnedHttpResponse => ({
+            url: parsedUrl.href,
+            finalUrl: parsedUrl.href,
+            redirectChain: [],
+            status,
+            headers: normHeaders,
+            linkHeaders,
+            wireBytes,
+            contentEncoding,
+            ttfbMs,
+            rawBody,
+          });
+          if (
+            !readBody ||
+            method === 'HEAD' ||
+            status === 304 ||
+            isRedirectResp
+          ) {
             res.resume();
-            res.once('end', () => {
-              finish(() =>
-                resolvePromise({
-                  url: parsedUrl.href,
-                  finalUrl: parsedUrl.href,
-                  redirectChain: [],
-                  status: res.statusCode ?? 0,
-                  headers: normHeaders,
-                  linkHeaders,
-                  wireBytes: 0,
-                  contentEncoding,
-                  ttfbMs,
-                  rawBody: Buffer.alloc(0),
-                }),
-              );
-            });
+            res.once('end', () =>
+              finish(() => resolvePromise(makeResp(0, Buffer.alloc(0)))),
+            );
             res.once('error', (err) => finish(() => rejectPromise(err)));
             return;
           }
@@ -203,7 +204,12 @@ async function singlePinnedRequest(options: {
           const chunks: Buffer[] = [];
           let wireBytes = 0;
           let storedBytes = 0;
+          const hardWireAbortBytes = Math.max(maxWireBytes * 2, 1024 * 1024);
+          let abortedForSize = false;
+          const concatChunks = (): Buffer =>
+            chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
           res.on('data', (chunk: Buffer | string) => {
+            if (abortedForSize) return;
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             wireBytes += buf.byteLength;
             if (storedBytes < maxWireBytes) {
@@ -211,25 +217,18 @@ async function singlePinnedRequest(options: {
               chunks.push(buf.byteLength <= room ? buf : buf.subarray(0, room));
               storedBytes += Math.min(buf.byteLength, room);
             }
+            if (wireBytes > hardWireAbortBytes) {
+              abortedForSize = true;
+              res.destroy();
+              finish(() => resolvePromise(makeResp(wireBytes, concatChunks())));
+            }
           });
-          res.once('end', () => {
-            finish(() =>
-              resolvePromise({
-                url: parsedUrl.href,
-                finalUrl: parsedUrl.href,
-                redirectChain: [],
-                status: res.statusCode ?? 0,
-                headers: normHeaders,
-                linkHeaders,
-                wireBytes,
-                contentEncoding,
-                ttfbMs,
-                rawBody:
-                  chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0),
-              }),
-            );
+          res.once('end', () =>
+            finish(() => resolvePromise(makeResp(wireBytes, concatChunks()))),
+          );
+          res.once('error', (err) => {
+            if (!abortedForSize) finish(() => rejectPromise(err));
           });
-          res.once('error', (err) => finish(() => rejectPromise(err)));
         },
       );
 
@@ -261,6 +260,31 @@ async function singlePinnedRequest(options: {
       req.end();
     },
   );
+}
+
+async function readCappedFetchBody(
+  res: Response,
+  maxWireBytes: number,
+): Promise<Buffer> {
+  if (res.body === null) {
+    const ab = await res.arrayBuffer();
+    return Buffer.from(ab.slice(0, maxWireBytes));
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let collected = 0;
+  try {
+    while (collected < maxWireBytes) {
+      const { done, value } = await reader.read();
+      if (done || value === undefined) break;
+      const room = maxWireBytes - collected;
+      chunks.push(value.byteLength <= room ? value : value.subarray(0, room));
+      collected += Math.min(value.byteLength, room);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
 }
 
 async function singleFetchStubRequest(options: {
@@ -296,9 +320,18 @@ async function singleFetchStubRequest(options: {
       if (lk === 'link') linkHeaders.push(v);
     }
     let buf: Buffer = Buffer.alloc(0);
-    if (options.readBody && options.method !== 'HEAD' && res.status !== 304) {
-      const ab = await res.arrayBuffer();
-      buf = Buffer.from(ab.slice(0, options.maxWireBytes));
+    const isRedir =
+      res.status >= 300 &&
+      res.status < 400 &&
+      typeof headerMap.location === 'string' &&
+      headerMap.location.trim() !== '';
+    if (
+      options.readBody &&
+      options.method !== 'HEAD' &&
+      res.status !== 304 &&
+      !isRedir
+    ) {
+      buf = await readCappedFetchBody(res, options.maxWireBytes);
     } else {
       await res.body?.cancel().catch(() => {});
     }
@@ -407,13 +440,24 @@ export async function ssrfHttpRequest(options: {
       typeof response.headers.location === 'string' &&
       response.headers.location.trim() !== '';
 
-    if (!followRedirects || !isRedirect || hop === maxRedirects) {
+    if (!followRedirects || !isRedirect) {
       return {
         ...response,
         url: options.url,
         finalUrl: currentUrl.href,
         redirectChain: [...redirectChain],
       };
+    }
+
+    if (hop === maxRedirects) {
+      throw new SiteGateError(
+        'TARGET_UNREACHABLE',
+        sgT(
+          locale,
+          `超过最大重定向跳数 (${maxRedirects})`,
+          `Maximum redirect hops exceeded (${maxRedirects})`,
+        ),
+      );
     }
 
     let nextUrl: URL;

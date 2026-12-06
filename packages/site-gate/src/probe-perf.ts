@@ -130,31 +130,57 @@ function buildPerfFindings(
         route: s.route,
       });
     }
-    if (thresholds.maxTbtMs !== undefined && s.metrics.tbtMs !== null) {
-      const over = s.metrics.tbtMs > thresholds.maxTbtMs;
-      rawFindings.push({
-        id: `perf:${s.preset}:tbt`,
-        probe: 'perf',
-        status: over ? 'FAIL' : 'PASS',
-        title: `${s.preset} tbt=${s.metrics.tbtMs}ms ${over ? '>' : '<='} ${thresholds.maxTbtMs}ms`,
-        value: s.metrics.tbtMs,
-        threshold: thresholds.maxTbtMs,
-        device: s.preset,
-        route: s.route,
-      });
+    if (thresholds.maxTbtMs !== undefined) {
+      if (s.metrics.tbtMs === null) {
+        rawFindings.push({
+          id: `perf:${s.preset}:tbt`,
+          probe: 'perf',
+          status: 'SKIP',
+          title: `${s.preset} tbtMs is missing`,
+          value: null,
+          threshold: thresholds.maxTbtMs,
+          device: s.preset,
+          route: s.route,
+        });
+      } else {
+        const over = s.metrics.tbtMs > thresholds.maxTbtMs;
+        rawFindings.push({
+          id: `perf:${s.preset}:tbt`,
+          probe: 'perf',
+          status: over ? 'FAIL' : 'PASS',
+          title: `${s.preset} tbt=${s.metrics.tbtMs}ms ${over ? '>' : '<='} ${thresholds.maxTbtMs}ms`,
+          value: s.metrics.tbtMs,
+          threshold: thresholds.maxTbtMs,
+          device: s.preset,
+          route: s.route,
+        });
+      }
     }
-    if (thresholds.maxCls !== undefined && s.metrics.clsValue !== null) {
-      const over = s.metrics.clsValue > thresholds.maxCls;
-      rawFindings.push({
-        id: `perf:${s.preset}:cls`,
-        probe: 'perf',
-        status: over ? 'FAIL' : 'PASS',
-        title: `${s.preset} cls=${s.metrics.clsValue} ${over ? '>' : '<='} ${thresholds.maxCls}`,
-        value: s.metrics.clsValue,
-        threshold: thresholds.maxCls,
-        device: s.preset,
-        route: s.route,
-      });
+    if (thresholds.maxCls !== undefined) {
+      if (s.metrics.clsValue === null) {
+        rawFindings.push({
+          id: `perf:${s.preset}:cls`,
+          probe: 'perf',
+          status: 'SKIP',
+          title: `${s.preset} cls is missing`,
+          value: null,
+          threshold: thresholds.maxCls,
+          device: s.preset,
+          route: s.route,
+        });
+      } else {
+        const over = s.metrics.clsValue > thresholds.maxCls;
+        rawFindings.push({
+          id: `perf:${s.preset}:cls`,
+          probe: 'perf',
+          status: over ? 'FAIL' : 'PASS',
+          title: `${s.preset} cls=${s.metrics.clsValue} ${over ? '>' : '<='} ${thresholds.maxCls}`,
+          value: s.metrics.clsValue,
+          threshold: thresholds.maxCls,
+          device: s.preset,
+          route: s.route,
+        });
+      }
     }
     for (const lf of s.findings) {
       if (lf.waived === true) {

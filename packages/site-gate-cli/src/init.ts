@@ -2,8 +2,8 @@
  * `site-gate init` 起步配置生成器: 自动探测项目静态产物目录或服务端入口并写出极简 `.site-gate.json`。
  * 遵循全仓非交互防挂死底线: 无 TTY 或加 `--json` 时必须显式传 `--yes`, 覆盖既有配置必须显式传 `--force`。
  */
-import { existsSync, writeFileSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { promptConfirmOnce } from '@iyowei/cli-tty';
@@ -162,6 +162,7 @@ export async function runInitCommand(
   }
 
   const starter = buildStarterConfig(options);
+  mkdirSync(dirname(targetPath), { recursive: true });
   writeFileSync(targetPath, `${JSON.stringify(starter, null, 2)}\n`, 'utf8');
 
   if (json) {

@@ -397,6 +397,8 @@ export function toSafeHostSlug(hostOrUrl: string): string {
     } catch {
       // 保留原始文本做安全清洗
     }
+  } else if (/^[a-z0-9.-]+:\d{1,5}$/i.test(raw)) {
+    raw = raw.replace(':', '_');
   }
   const lowered = raw.toLowerCase();
   const sanitized = lowered
