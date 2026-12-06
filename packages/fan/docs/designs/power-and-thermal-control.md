@@ -21,7 +21,7 @@
 
 ## 积极散热曲线 (`auto` + `floor`)、可配置双阈值与非对称 EMA
 
-`fan set` 和 `fan min` 默认写入 `strategy: 'floor'` (保底下限模式, 除非用户显式传 `--fixed` 锁死恒定转速), `fan auto` 写入 `mode: 'auto'`。两种持久化模式共享同一套**积极散热温区双阈值** (`state.json` v1 可选字段 `boostTempC` 起速温度, 默认 `45.0°C` = `FAN_DEFAULT_BOOST_TEMP_C`, 允许 `30–85°C`; `boostFullTempC` 满速温度, 默认 `63.0°C` = `FAN_DEFAULT_BOOST_FULL_TEMP_C`, 允许 `35–95°C`, 且要求最小跨度 `boostFullTempC >= boostTempC + 5.0°C` = `FAN_MIN_BOOST_SPAN_C`; 均可通过 `fan boost [start [full]|start..full|default]` 自定义; 若读取旧版仅保存高 `boostTempC` (`> 58°C`) 且缺省 `boostFullTempC` 的 `state.json`, 解析器自动按 `min(95, boostTempC + 18)` 顺延满速温度以保持向后兼容):
+`fan set` 和 `fan min` 默认写入 `strategy: 'floor'` (保底下限模式, 除非用户显式传 `--fixed` 锁死恒定转速), `fan auto` 写入 `mode: 'auto'`。两种持久化模式共享同一套**积极散热温区双阈值** (**默认策略散热很积极**, 用户可随时通过 `fan boost` 自行调整, 如 `fan boost 55 80`): `state.json` v1 可选字段 `boostTempC` (起始温度, 默认 `45.0°C` = `FAN_DEFAULT_BOOST_TEMP_C`, 可调范围 `30–85°C`) 与 `boostFullTempC` (满速温度, 默认 `63.0°C` = `FAN_DEFAULT_BOOST_FULL_TEMP_C`, 可调范围 `35–95°C`, 且要求最小间隔 `boostFullTempC >= boostTempC + 5.0°C` = `FAN_MIN_BOOST_SPAN_C`); 均可通过 `fan boost [start [full]|start..full|default]` 自定义; 若读取旧版 (`@iyowei/fan@1.8.0`) 仅保存高 `boostTempC` (`> 58°C`) 且缺省 `boostFullTempC` 的 `state.json`, 解析器自动按 `min(95, boostTempC + 18)` 顺延满速温度以保持向后兼容:
 
 - **`floor` 模式 (`set` / `min`)**: 低温时稳稳守在用户设定的 `floor_rpm`, 核心温度超过 `boostTempC` 就沿线性曲线加速至 `boostFullTempC` 满速, 降温后回落至下限;
 - **持久化 `auto` 模式 (`fan auto`)**: 低温空闲时保持 macOS 原生自动温控 (允许降至 `0 RPM` 停转); 核心温度超过 `boostTempC` 时守护自动介入 (`auto_active[i] = true`) 沿同一线性曲线积极提速散热, 降温至 `boostTempC - 3.0°C` (`TEMP_AUTO_HYSTERESIS = 3.0`, 默认 `42.0°C`) 以下时重新交还 macOS 原生 `auto` 并按需清零 `Ftst` (3°C 回差防止临界点反复启停); 执行 `fan auto` 或 `fan boost` 时若当前核心温度已高于阈值, 守护/控制器会立刻执行对应提速或释放, 无需等待下个轮询周期;

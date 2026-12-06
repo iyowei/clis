@@ -36,7 +36,7 @@ export interface FanPersistedState {
   updatedAt: string;
   /** 可选自定义积极散热起始温度阈值 (°C, 允许 30–85°C; 缺省表示默认 45°C, 同时作用于 `auto` 与 `floor` 模式) */
   boostTempC?: number;
-  /** 可选自定义积极散热满速温度阈值 (°C, 允许 35–95°C 且至少高于起速阈值 5°C; 缺省时起速 `<= 58°C` 回落 `63°C`, 旧版高起速 `> 58°C` 自动顺延 `min(95, boostTempC + 18)`) */
+  /** 可选自定义积极散热满速温度阈值 (°C, 允许 35–95°C 且至少高于起始温度 5°C; 缺省时起始温度 `<= 58°C` 回落 `63°C`, 旧版高起始温度 `> 58°C` 自动顺延 `min(95, boostTempC + 18)`) */
   boostFullTempC?: number;
   fans: Record<string, PersistedFanEntry>;
 }
@@ -77,11 +77,11 @@ export interface SetSpeedOptions extends MinFanOptions {
   speed: string | SpeedSpec;
 }
 
-/** 设置或重置系统积极散热温度阈值的参数 (支持单起速、双参数或 `'45..63'` 区间语法) */
+/** 设置或重置系统积极散热温度阈值的参数 (支持单起始温度、双参数或 `'45..63'` 区间语法) */
 export interface SetBoostTempOptions {
-  /** 起速温度 (30–85°C, 如 `50` / `'50°C'`)、区间 (`'45..63'`) 或 `'default'` / `'reset'` 恢复默认 `45°C..63°C` */
+  /** 起始温度 (30–85°C, 如 `50` / `'50°C'`)、区间 (`'45..63'`) 或 `'default'` / `'reset'` 恢复默认 `45°C..63°C` */
   temp: string | number;
-  /** 可选满速温度 (35–95°C, 须比起速温度至少高 5°C; 缺省时保留当前满速阈值, 默认 `63°C`) */
+  /** 可选满速温度 (35–95°C, 须比起始温度至少高 5°C; 缺省时保留当前满速温度, 默认 `63°C`) */
   fullTemp?: string | number;
 }
 

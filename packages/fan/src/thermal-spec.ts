@@ -1,5 +1,5 @@
 /**
- * `@iyowei/fan` 积极散热起速/满速双阈值常量、合法性校验与参数解析 (纯函数, 零 IO, 与原生 C `state_fs.c` 共享口径)。
+ * `@iyowei/fan` 积极散热起始/满速双阈值常量、合法性校验与参数解析 (纯函数, 零 IO, 与原生 C `state_fs.c` 共享口径)。
  */
 import { FanError } from './errors.ts';
 import { type FanLocale, loc } from './locale.ts';
@@ -220,7 +220,7 @@ function parseTempInBounds(
   return normalizeBoostTempC(num);
 }
 
-/** 解析单个起速温度阈值 (如 `50`、`'50°C'`、`'50.5c'` 或 `'default'`/`'reset'`) */
+/** 解析单个起始温度阈值 (如 `50`、`'50°C'`、`'50.5c'` 或 `'default'`/`'reset'`) */
 export function parseBoostTempSpec(
   input: string | number,
   locale?: FanLocale,
@@ -254,7 +254,7 @@ export function parseBoostFullTempSpec(
   );
 }
 
-/** 解析起速/满速温度参数: 支持 `default`/`reset`、单起速、`start..full` 区间或 `(start, full)` 双参数 */
+/** 解析起始/满速温度参数: 支持 `default`/`reset`、单起始温度、`start..full` 区间或 `(start, full)` 双参数 */
 export function parseBoostRangeSpec(
   temp: string | number,
   fullTemp?: string | number,

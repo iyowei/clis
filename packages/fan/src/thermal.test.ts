@@ -121,7 +121,7 @@ describe('thermal.ts 线性积极散热曲线与双阈值解析', () => {
     );
     expect(computeThermalBoostRpm(1350, 1350, 6250, 70, 50, 70)).toBe(6250);
 
-    // 仅传高起速 60°C (省略 fullC) 时平滑派生 78°C 满速: 69°C 为中点 3800
+    // 仅传高起始温度 60°C (省略 fullC) 时平滑派生 78°C 满速: 69°C 为中点 3800
     expect(computeThermalBoostRpm(1350, 1350, 6250, 58, 60)).toBe(1350);
     expect(computeThermalBoostRpm(1350, 1350, 6250, 69, 60)).toBeCloseTo(
       3800,

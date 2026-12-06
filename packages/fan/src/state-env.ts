@@ -276,7 +276,7 @@ export function resolveMergedBoostThresholds(
     if (isValidBoostFullTempC(existing?.boostFullTempC)) {
       nextFull = normalizeBoostTempC(existing.boostFullTempC);
     } else if (boostTempUpdate !== undefined && boostTempUpdate !== null) {
-      // 兼容单阈值旧版 (@iyowei/fan@1.8.0) 仅存高 boostTempC (> 58°C): 单参改起速时物化既有生效满速 (如 88°C), 防矛盾报错或静默跌回 63°C
+      // 兼容单阈值旧版 (@iyowei/fan@1.8.0) 仅存高 boostTempC (> 58°C): 单参改起始温度时物化既有生效满速 (如 88°C), 防矛盾报错或静默跌回 63°C
       const existingFull = resolveBoostFullTempC(existing);
       if (existingFull !== DEFAULT_BOOST_FULL_TEMP_C) {
         nextFull = existingFull;

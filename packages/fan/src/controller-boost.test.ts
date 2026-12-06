@@ -154,7 +154,7 @@ describe('createFanController 积极散热阈值与直连热保护契约', () =>
     expect(onceAuto.fans.every((f) => f.mode === 'auto')).toBe(true);
   });
 
-  test('兼容单阈值旧版 (@iyowei/fan@1.8.0) 仅存高 boostTempC=70 状态: 单参调起速保留派生满速 88°C, 不报 63°C 矛盾也不静默跌落', () => {
+  test('兼容单阈值旧版 (@iyowei/fan@1.8.0) 仅存高 boostTempC=70 状态: 单参调起始温度保留派生满速 88°C, 不报 63°C 矛盾也不静默跌落', () => {
     const { transport } = makeFakeTransport(DUAL_FANS);
     transport.readHotspotTempC = () => 40;
     const stateStore = makeMemoryStateStore({

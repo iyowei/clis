@@ -46,7 +46,7 @@ export {
   resolveBoostTempC,
 } from './thermal-spec.ts';
 
-/** 计算给定温度与起速/满速阈值下的线性积极散热目标转速 (与原生 `compute_thermal_boost_rpm` 完全等价) */
+/** 计算给定温度与起始/满速阈值下的线性积极散热目标转速 (与原生 `compute_thermal_boost_rpm` 完全等价) */
 export function computeThermalBoostRpm(
   floorRpm: number,
   minRpm: number,

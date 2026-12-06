@@ -101,12 +101,12 @@ const BOOST_IPC_ATTACKS: ReadonlyArray<{
     expectCode: 'INVALID_TEMPERATURE',
   },
   {
-    name: '起速与满速温差小于 5°C (60..62)',
+    name: '起始与满速温差小于 5°C (60..62)',
     raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostTempC: 60, boostFullTempC: 62 })}\n`,
     expectCode: 'INVALID_TEMPERATURE',
   },
   {
-    name: '高起速 (64°C) 下单侧重置 boostFullTempC=null 导致 64..63 跨度不足',
+    name: '高起始温度 (64°C) 下单侧重置 boostFullTempC=null 导致 64..63 跨度不足',
     raw: `${JSON.stringify({ v: 1, op: 'mutate', requests: [], persist: true, boostFullTempC: null })}\n`,
     expectCode: 'INVALID_TEMPERATURE',
   },
@@ -175,7 +175,7 @@ describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
       expect(raised.persisted?.boostFullTempC).toBe(88);
       expect(raised.fans.every((f) => f.mode === 'auto')).toBe(true);
 
-      // 在满速 88°C 基础上单改起速为 68°C -> 保留 boostFullTempC=88 并仍保持 auto
+      // 在满速 88°C 基础上单改起始温度为 68°C -> 保留 boostFullTempC=88 并仍保持 auto
       const tunedStart = fan.setBoostTemp({ temp: 68 });
       expect(tunedStart.persisted?.boostTempC).toBe(68);
       expect(tunedStart.persisted?.boostFullTempC).toBe(88);
@@ -209,7 +209,7 @@ describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
       expect(reapplied.fans.every((f) => f.mode === 'auto')).toBe(true);
       expect(daemon.readTrace().detached).toEqual([]);
 
-      // 单阈值旧版 (@iyowei/fan@1.8.0) 仅含 boostTempC=70 的磁盘状态下: IPC 单参调起速至 55°C 须物化派生满速 88°C 而非跌回 63°C
+      // 单阈值旧版 (@iyowei/fan@1.8.0) 仅含 boostTempC=70 的磁盘状态下: IPC 单参调起始温度至 55°C 须物化派生满速 88°C 而非跌回 63°C
       const legacyTuned = fan.setBoostTemp({ temp: 55 });
       expect(legacyTuned.persisted?.boostTempC).toBe(55);
       expect(legacyTuned.persisted?.boostFullTempC).toBe(88);
@@ -250,7 +250,7 @@ describe('本地守护 IPC 积极散热协同与 boostTempC 契约', () => {
       });
       expect(initRes.fans.every((f) => f.mode === 'auto')).toBe(true);
 
-      // 再将起速调至 64°C (保留满速 88°C): 62°C 落入滞回带 (61, 64], 但风扇此前并未处于 manual 态 -> 应保持 auto 不突兀拉起
+      // 再将起始温度调至 64°C (保留满速 88°C): 62°C 落入滞回带 (61, 64], 但风扇此前并未处于 manual 态 -> 应保持 auto 不突兀拉起
       const hystRes = ipc.mutate({
         requests: [],
         persist: true,
