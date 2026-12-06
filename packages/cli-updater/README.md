@@ -31,4 +31,4 @@
 - `HOMEBREW_CELLAR` / `HOMEBREW_PREFIX` / `VOLTA_HOME` / `BUN_INSTALL` (`BUN_INSTALL_GLOBAL_DIR`) / `PNPM_HOME` / `NPM_CONFIG_PREFIX` (空串或未设时自动回退 `npm_config_prefix`): 自定义包管理器与 Homebrew 安装根目录探测线索;
 - `PATH` / `Path`、`ComSpec` / `COMSPEC` 与 `SystemRoot` / `SYSTEMROOT` / `WINDIR` / `windir` (Windows): 首选变量为空串或纯空白时自动回退备选大小写变量 (`pickComSpec` 最终回退 `C:\Windows\System32\cmd.exe`, 绝不回退裸 `cmd.exe`; `scheduleWindowsDelayedRuntimeCleanup` 找不到磁盘绝对路径时直接返回 `false`), 用于绝对路径解析 `cmd.exe` 与 `powershell.exe`;
 - `CLIS_ENTRY_ARGV1`: 由各 CLI 启动器或 Windows `.cmd` 垫片 (`%~f0`) 透传的原始入口路径, 用于识别 `bun link` / `npm link` 外部软链及判定当前进程是否经待卸载 `.cmd` 垫片拉起 (触发延迟清理);
-- `NO_COLOR` / `TERM=dumb`: 禁用终端 ANSI 颜色转义 (`TERM=dumb` 同时关闭 `stderr` 动态旋转指示器, 严格降级为纯文本)。
+- `NO_COLOR` / `TERM=dumb`: 禁用终端 ANSI 颜色转义并同时关闭 `stderr` 动态旋转指示器 (`stderrSupportsSpinner` 委托 `supportsStreamColor`), 严格降级为纯文本。
