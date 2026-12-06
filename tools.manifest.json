@@ -125,6 +125,27 @@
       "descEn": "All-in-one website audit & release gate (proto, sec, perf, quality, load)",
       "menuDescZh": "全链路站点体检与上线门禁",
       "menuDescEn": "All-in-one website audit & release gate"
+    },
+    {
+      "id": "doze",
+      "bin": "doze",
+      "package": "@iyowei/doze-cli",
+      "apiPackage": "@iyowei/doze",
+      "cliDir": "packages/doze-cli",
+      "apiDir": "packages/doze",
+      "envPrefix": "DOZE",
+      "aliases": ["doze", "doze-cli", "@iyowei/doze-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "doze.mjs",
+      "distFile": "cli.js",
+      "descZh": "跨平台远程休眠与睡眠锁诊断工具 (Windows / Linux / macOS)",
+      "descEn": "Cross-OS remote sleep CLI via SSH (Windows / Linux / macOS)",
+      "menuDescZh": "跨平台 SSH 远程休眠与睡眠锁诊断",
+      "menuDescEn": "Cross-OS remote sleep CLI via SSH",
+      "homebrew": {
+        "desc": "Cross-OS remote sleep CLI via SSH (Windows / Linux / macOS)",
+        "macosOnly": false
+      }
     }
   ]
 }

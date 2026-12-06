@@ -16,7 +16,7 @@ This block is written and re-added by `turbo` before repository-scoped commands 
 ## 文档分层与读取路径
 
 - **仓库级文档 (`docs/`)**: 纯工程治理与脚手架机制, 从 [文档总索引](docs/README.md) 进; 仓库级设计入口是 [设计文档索引](docs/designs/README.md), 仓库级工程 ADR 入口是 [docs/adrs/README.md](docs/adrs/README.md);
-- **包级 / 产品文档 (`packages/<pkg>/docs/`, 按需创建)**: 每个工具产品的整体设计与产品 ADR 全部内聚在其主包 (API 包) 下 (`packages/sweep/docs/README.md`、`packages/codd/docs/README.md`、`packages/fan/docs/README.md`、`packages/wake/docs/README.md`、`packages/rim/docs/README.md`); CLI 薄壳从包按需仅保留命令面契约 (`packages/sweep-cli/docs/README.md`、`packages/codd-cli/docs/README.md`、`packages/fan-cli/docs/README.md`、`packages/wake-cli/docs/README.md`、`packages/rim-cli/docs/README.md`), 社区宣传文案按需存放于 `packages/<cli>/docs/social.txt`, 无独立包内文档的包 (如 `create-clis`) 不建空壳目录;
+- **包级 / 产品文档 (`packages/<pkg>/docs/`, 按需创建)**: 每个工具产品的整体设计与产品 ADR 全部内聚在其主包 (API 包) 下 (`packages/sweep/docs/README.md`、`packages/codd/docs/README.md`、`packages/fan/docs/README.md`、`packages/wake/docs/README.md`、`packages/rim/docs/README.md`、`packages/doze/docs/README.md`); CLI 薄壳从包按需仅保留命令面契约 (`packages/sweep-cli/docs/README.md`、`packages/codd-cli/docs/README.md`、`packages/fan-cli/docs/README.md`、`packages/wake-cli/docs/README.md`、`packages/rim-cli/docs/README.md`、`packages/doze-cli/docs/README.md`), 社区宣传文案按需存放于 `packages/<cli>/docs/social.txt`, 无独立包内文档的包 (如 `create-clis`) 不建空壳目录;
 - **ADR 编号全局唯一、永不重编**: 仓库级工程 ADR 留在 `docs/adrs/`, 产品 ADR 随主包住在 `packages/<pkg>/docs/adrs/`, 引用闸门联合扫描两级并拦截重号;
 - **读取顺序**: 总索引 (`docs/README.md`) → 仓库级设计或对应产品主包 `packages/<pkg>/docs/README.md` → 明细。
 

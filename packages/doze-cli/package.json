@@ -1,0 +1,57 @@
+{
+  "name": "@iyowei/doze-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency dual-runtime CLI for cross-OS remote sleep via SSH (Windows / Linux / macOS) with sleep blocker diagnostics. 零依赖双运行时跨平台 SSH 远程休眠与睡眠锁诊断命令行工具。",
+  "keywords": [
+    "cli",
+    "sleep",
+    "suspend",
+    "hibernate",
+    "ssh",
+    "windows",
+    "remote-sleep",
+    "bun",
+    "node"
+  ],
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/doze-cli#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/doze-cli"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "bin": {
+    "doze": "bin/doze.mjs"
+  },
+  "files": [
+    "bin/doze.mjs",
+    "bin/bunfig.toml",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/cli-tty": "1.0.0",
+    "@iyowei/cli-updater": "1.0.0",
+    "@iyowei/doze": "0.1.0"
+  },
+  "scripts": {
+    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test --preload ../cli-i18n/test-preload.ts"
+  }
+}

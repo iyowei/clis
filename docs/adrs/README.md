@@ -12,6 +12,7 @@
 >   - `fan` 产品 ADR (`0026`): 见 [packages/fan/docs/README.md](../../packages/fan/docs/README.md) (目录 [packages/fan/docs/adrs/](../../packages/fan/docs/adrs/))
 >   - `cli-updater` 包级 ADR (`0027`): 见 [packages/cli-updater/docs/README.md](../../packages/cli-updater/docs/README.md) (目录 [packages/cli-updater/docs/adrs/](../../packages/cli-updater/docs/adrs/))
 >   - `rim` 产品 ADR (`0033-0036`): 见 [packages/rim/docs/README.md](../../packages/rim/docs/README.md) (目录 [packages/rim/docs/adrs/](../../packages/rim/docs/adrs/))
+>   - `doze` 产品 ADR (`0037`): 见 [packages/doze/docs/README.md](../../packages/doze/docs/README.md) (目录 [packages/doze/docs/adrs/](../../packages/doze/docs/adrs/))
 
 | 编号                                                                 | 标题                                              | 状态   | 日期       |
 | -------------------------------------------------------------------- | ------------------------------------------------- | ------ | ---------- |

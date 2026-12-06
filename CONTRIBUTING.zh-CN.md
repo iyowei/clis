@@ -30,11 +30,13 @@
 - `packages/wake`: `wake` 的可编程 API 包, 发布为 `@iyowei/wake`。
 - `packages/rim-cli`: `rim` 开箱即用的全链路网站体检与上线门禁命令行工具, 发布为 `@iyowei/rim-cli`。
 - `packages/rim`: `rim` 的可编程 API 包, 发布为 `@iyowei/rim`。
+- `packages/doze-cli`: `doze` 跨平台 SSH 远程休眠与睡眠锁诊断命令行工具 (Windows / Linux / macOS), `@iyowei/doze-cli` (待首发, `private: true`)。
+- `packages/doze`: `doze` 的可编程 API 包, `@iyowei/doze` (待首发, `private: true`)。
 - `packages/cli-updater`: 零外部依赖的跨包管理器自更新与卸载引擎, 内联打包进各 CLI 的 `update` 与 `uninstall` 子命令 (`@iyowei/cli-updater`, 仓内私有共享库, `private: true`)。
 - `packages/cli-i18n`: 零外部依赖的中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测与通用帮助视觉原语 (`@iyowei/cli-i18n`, 仓内私有共享库, `private: true`)。
 - `packages/cli-tty`: 零外部依赖的终端列宽、色彩能力探测、ANSI SGR 样式与 Braille 进度旋转器原语 (`@iyowei/cli-tty`, 仓内私有共享库, `private: true`)。
 
-turbo 跨工作区各包编排构建、类型检查与测试任务。代码对 bun 与 node 一视同仁 (有 bun 走 bun, 否则走 node, 行为一致), 支持 Windows / macOS / Linux; 运行时依赖极简 (`sweep`、`codd`、`fan` 与 `wake` 全线零第三方运行时依赖, `create-clis` 仅携带 `prettier` 用于生成物格式化, `rim` 仅锁定 `lighthouse` 与 `axe-core` 保障浏览器与无障碍体检开箱即用)。
+turbo 跨工作区各包编排构建、类型检查与测试任务。代码对 bun 与 node 一视同仁 (有 bun 走 bun, 否则走 node, 行为一致), 支持 Windows / macOS / Linux; 运行时依赖极简 (`sweep`、`codd`、`fan`、`wake` 与 `doze` 全线零第三方运行时依赖, `create-clis` 仅携带 `prettier` 与 `@trivago/prettier-plugin-sort-imports` 用于生成物格式化, `rim` 仅锁定 `lighthouse` 与 `axe-core` 保障浏览器与无障碍体检开箱即用)。
 
 ## 环境准备
 

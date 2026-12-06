@@ -67,6 +67,23 @@
         "@iyowei/cli-updater": "1.0.0",
       },
     },
+    "packages/doze": {
+      "name": "@iyowei/doze",
+      "version": "0.1.0",
+    },
+    "packages/doze-cli": {
+      "name": "@iyowei/doze-cli",
+      "version": "0.1.0",
+      "bin": {
+        "doze": "bin/doze.mjs",
+      },
+      "devDependencies": {
+        "@iyowei/cli-i18n": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
+        "@iyowei/cli-updater": "1.0.0",
+        "@iyowei/doze": "0.1.0",
+      },
+    },
     "packages/fan": {
       "name": "@iyowei/fan",
       "version": "1.9.0",
@@ -190,6 +207,10 @@
     "@iyowei/codd": ["@iyowei/codd@workspace:packages/codd"],
 
     "@iyowei/codd-cli": ["@iyowei/codd-cli@workspace:packages/codd-cli"],
+
+    "@iyowei/doze": ["@iyowei/doze@workspace:packages/doze"],
+
+    "@iyowei/doze-cli": ["@iyowei/doze-cli@workspace:packages/doze-cli"],
 
     "@iyowei/fan": ["@iyowei/fan@workspace:packages/fan"],
 

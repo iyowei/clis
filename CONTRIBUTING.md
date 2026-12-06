@@ -30,11 +30,13 @@ The repository is a monorepo whose packages live under `packages/`:
 - `packages/wake`: the programmable API behind `wake`, published as `@iyowei/wake`.
 - `packages/rim-cli`: the `rim` all-in-one black-box website audit & release gate CLI, published as `@iyowei/rim-cli`.
 - `packages/rim`: the programmable API behind `rim`, published as `@iyowei/rim`.
+- `packages/doze-cli`: the `doze` cross-OS remote sleep CLI via SSH (Windows / Linux / macOS), `@iyowei/doze-cli` (pending first npm release, `private: true`).
+- `packages/doze`: the programmable API behind `doze`, `@iyowei/doze` (pending first npm release, `private: true`).
 - `packages/cli-updater`: zero-dependency cross-package-manager self-update and uninstall engine bundled into every CLI's `update` and `uninstall` subcommands (`@iyowei/cli-updater`, internal shared library, `private: true`).
 - `packages/cli-i18n`: zero-dependency bilingual (`zh` / `en`) locale resolution, OS UI language detection, and shared help visual primitives (`@iyowei/cli-i18n`, internal shared library, `private: true`).
 - `packages/cli-tty`: zero-dependency terminal display width, color capability, ANSI SGR styling, and Braille spinner primitives (`@iyowei/cli-tty`, internal shared library, `private: true`).
 
-turbo orchestrates the build, typecheck, and test tasks across all workspace packages. The code treats bun and node as first-class runtimes (bun when available, node otherwise, identical behavior), runs on Windows, macOS, and Linux, and keeps runtime dependencies minimal (zero third-party runtime dependencies for `sweep`, `codd`, `fan`, and `wake`; `prettier` only for `create-clis` scaffold formatting; pinned `lighthouse` and `axe-core` for `rim` so browser and WCAG audits work out of the box).
+turbo orchestrates the build, typecheck, and test tasks across all workspace packages. The code treats bun and node as first-class runtimes (bun when available, node otherwise, identical behavior), runs on Windows, macOS, and Linux, and keeps runtime dependencies minimal (zero third-party runtime dependencies for `sweep`, `codd`, `fan`, `wake`, and `doze`; `prettier` and `@trivago/prettier-plugin-sort-imports` only for `create-clis` scaffold formatting; pinned `lighthouse` and `axe-core` for `rim` so browser and WCAG audits work out of the box).
 
 ## Development setup
 

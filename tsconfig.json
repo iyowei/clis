@@ -19,7 +19,8 @@
       "@iyowei/cli-updater": ["./packages/cli-updater/src/index.ts"],
       "@iyowei/cli-i18n": ["./packages/cli-i18n/src/index.ts"],
       "@iyowei/cli-tty": ["./packages/cli-tty/src/index.ts"],
-      "@iyowei/rim": ["./packages/rim/src/index.ts"]
+      "@iyowei/rim": ["./packages/rim/src/index.ts"],
+      "@iyowei/doze": ["./packages/doze/src/index.ts"]
     },
 
     "strict": true,

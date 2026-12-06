@@ -32,6 +32,8 @@ body:
         - '@iyowei/fan (API)'
         - '@iyowei/wake-cli (wake)'
         - '@iyowei/wake (API)'
+        - '@iyowei/doze-cli (doze)'
+        - '@iyowei/doze (API)'
         - Repository infrastructure / docs
     validations:
       required: true

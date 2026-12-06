@@ -24,6 +24,9 @@
 - **`rim` (全链路站点体检与上线门禁, 双包)**:
   - 主包 / API 包 (`@iyowei/rim`, `packages/rim`): [主包文档入口](../packages/rim/docs/README.md) (含五大统一探针、随包可编程 Lighthouse / `axe-core`、原生 `node:tls` / `node:http2` / 全链扫描、单条靶向复测、噪声边缘稳定、`owner`/`repro` AI 反馈协议与多领域路线图、Bun 优先双运行时底座、SSRF IP 钉选、基线水位线及 ADR `0033-0036`);
   - CLI 薄壳包 (`@iyowei/rim-cli`, `packages/rim-cli`, 命令 `rim`): [CLI 包文档入口](../packages/rim-cli/docs/README.md) (命令面、选项、退出码与统一 JSON 信封契约)。
+- **`doze` (跨平台 SSH 远程休眠与睡眠锁诊断, 双包)**:
+  - 主包 / API 包 (`@iyowei/doze`, `packages/doze`): [主包文档入口](../packages/doze/docs/README.md) (含免配置 SSH 解析、Windows P/Invoke 脱离休眠载荷、跨 OS 唤醒锁诊断与 ADR `0037`);
+  - CLI 薄壳包 (`@iyowei/doze-cli`, `packages/doze-cli`, 命令 `doze`): [CLI 包文档入口](../packages/doze-cli/docs/README.md) (命令面、选项、退出码与 JSON 口径)。
 - **`@iyowei/cli-updater` (仓内私有共享库)**: 为仓内全部 CLI 提供统一 `update` 自更新与 `uninstall` 卸载引擎 (跨一键脚本 / Homebrew / `bun` / `npm` / `pnpm` / `yarn` / `volta` 识别安装源并隔离执行更新或清理, 源码位于 `packages/cli-updater/`, 不对外发布; 见 [包级文档入口](../packages/cli-updater/docs/README.md) / [README](../packages/cli-updater/README.md))。
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。
 - **`@iyowei/cli-tty` (仓内私有共享库)**: 零依赖终端显示列宽与折行、色彩能力探测与 ANSI SGR 样式、Braille 进度旋转器与流光渲染以及交互式 `readline` 确认会话 (`readline-session`) 统一原语库 (源码位于 `packages/cli-tty/`, 不对外发布; 见 [README](../packages/cli-tty/README.md))。

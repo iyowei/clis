@@ -24,6 +24,7 @@ See each package's README for installation and usage.
 - **`@iyowei/fan-cli`**: the `fan` CLI for reading and manually controlling Mac fan speeds via AppleSMC (with reboot and wake persistence); install and usage live in its [README](packages/fan-cli/README.md) (API: [`@iyowei/fan`](packages/fan/README.md)).
 - **`@iyowei/wake-cli`**: the `wake` CLI for subnet-aware Wake-on-LAN and ordered SSH relay failover; install and usage live in its [README](packages/wake-cli/README.md) (API: [`@iyowei/wake`](packages/wake/README.md)).
 - **`@iyowei/rim-cli`**: the `rim` CLI for all-in-one black-box website audits and release gates (protocol, security/TLS, Lighthouse performance, links/a11y/smoke, and guarded load); install and usage live in its [README](packages/rim-cli/README.md) (API: [`@iyowei/rim`](packages/rim/README.md)).
+- **`@iyowei/doze-cli`**: the `doze` cross-OS remote sleep CLI via SSH (Windows / Linux / macOS; currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/doze-cli/README.md) (API: [`@iyowei/doze`](packages/doze/README.md)).
 
 ## Ground Rules I Stick To
 

@@ -30,15 +30,12 @@ describe('R21 安装器、启动器与脚本纵深防线 (静态不变量)', () 
     expect(psSrc).toContain('set "BUN_INSPECT_PRELOAD="');
     expect(psSrc).toContain('isSafeRegistrySpec');
 
-    for (const cliPkg of [
-      'codd-cli',
-      'create-clis',
-      'fan-cli',
-      'sweep-cli',
-      'wake-cli',
-    ]) {
+    const manifest = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'tools.manifest.json'), 'utf8'),
+    ) as { tools: Array<{ cliDir: string }> };
+    for (const tool of manifest.tools) {
       const shWrapper = readFileSync(
-        join(REPO_ROOT, 'packages', cliPkg, 'install.sh'),
+        join(REPO_ROOT, tool.cliDir, 'install.sh'),
         'utf8',
       );
       expect(shWrapper).toContain(

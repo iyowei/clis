@@ -1,0 +1,55 @@
+{
+  "name": "@iyowei/doze",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency dual-runtime remote sleep API over SSH for Windows, Linux, and macOS with sleep blocker diagnostics. 零依赖双运行时跨平台 SSH 远程休眠与睡眠锁诊断可编程 API。",
+  "keywords": [
+    "sleep",
+    "suspend",
+    "hibernate",
+    "ssh",
+    "windows",
+    "remote-sleep",
+    "power-management",
+    "bun",
+    "node"
+  ],
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/doze#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/doze"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test"
+  }
+}

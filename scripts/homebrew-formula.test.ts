@@ -84,21 +84,18 @@ describe('homebrew-formula-core 纯函数契约', () => {
     );
   });
 
-  test('discoverHomebrewClis 自动纳入公开零依赖 CLI 并说明私有包与外部依赖包跳过原因', () => {
-    const clis = discoverHomebrewClis(REPO_ROOT);
-    const byName = new Map(clis.map((c) => [c.formula, c]));
-
-    expect(byName.get('fan')?.eligible).toBe(true);
-    expect(byName.get('fan')?.macosOnly).toBe(true);
-    expect(byName.get('sweep')?.eligible).toBe(true);
-    expect(byName.get('sweep')?.macosOnly).toBe(false);
-    expect(byName.get('codd')?.eligible).toBe(true);
-    expect(byName.get('wake')?.eligible).toBe(true);
-    expect(byName.get('wake')?.macosOnly).toBe(false);
-
-    const createClis = byName.get('create-clis');
-    expect(createClis?.eligible).toBe(false);
-    expect(createClis?.skipReason).toContain('运行期外部依赖');
+  test('discoverHomebrewClis 自动纳入公开零依赖 CLI 并说明跳过原因', () => {
+    const m = new Map(
+      discoverHomebrewClis(REPO_ROOT).map((c) => [c.formula, c]),
+    );
+    expect(m.get('fan')).toMatchObject({ eligible: true, macosOnly: true });
+    expect(m.get('sweep')).toMatchObject({ eligible: true, macosOnly: false });
+    expect(m.get('codd')?.eligible).toBe(true);
+    expect(m.get('wake')).toMatchObject({ eligible: true, macosOnly: false });
+    expect(m.get('doze')).toMatchObject({ eligible: false, macosOnly: false });
+    expect(m.get('doze')?.skipReason).toContain('private: true');
+    expect(m.get('create-clis')?.eligible).toBe(false);
+    expect(m.get('create-clis')?.skipReason).toContain('运行期外部依赖');
   });
 
   test('renderHomebrewFormula 产出含 bun 隔离包装、前置 -- 保护与 caveats 的 Ruby 公式', () => {
