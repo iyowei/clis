@@ -4,6 +4,8 @@
 import type { SiteGateLocale } from './locale.ts';
 import type {
   AuditPreset,
+  BuiltinAxeAuditResult,
+  BuiltinTlsAuditResult,
   DeviceMode,
   GateCheckStatus,
   GateKind,
@@ -11,16 +13,23 @@ import type {
   LighthouseThresholds,
   ProbeId,
   ProbeStatus,
+  SiteGateDoctorReport,
+  SiteGateRuntimeInfo,
   SmokeGateConfig,
   SmokeStep,
 } from './types-config.ts';
 
 export type {
   AuditPreset,
+  AxeViolationSummary,
   BridgeConfig,
   BridgeType,
   BudgetsConfig,
+  BuiltinAxeAuditResult,
+  BuiltinTlsAuditResult,
   DeviceMode,
+  DoctorAdapterStatus,
+  DoctorBuiltinCapability,
   GateCheckStatus,
   GateKind,
   HttpGateConfig,
@@ -37,8 +46,12 @@ export type {
   QualityProbeConfig,
   SecProbeConfig,
   SiteGateConfig,
+  SiteGateDoctorReport,
+  SiteGateRuntimeInfo,
   SmokeGateConfig,
   SmokeStep,
+  TlsCertSummary,
+  TlsProtocolProbeState,
   WaiverRule,
 } from './types-config.ts';
 
@@ -332,13 +345,6 @@ export interface RunSiteGateOptions {
   readonly onProgress?: (event: SiteGateProgressEvent) => void;
 }
 
-export interface SiteGateRuntimeInfo {
-  readonly name: 'bun' | 'node';
-  readonly version: string;
-  readonly platform: NodeJS.Platform;
-  readonly arch: string;
-}
-
 export interface SiteGateReport {
   readonly targetUrl: string;
   readonly routes: readonly string[];
@@ -367,49 +373,6 @@ export interface SiteGateReport {
   readonly baselineSavedPath?: string;
   readonly baselineDiff?: BaselineDiffResult;
   readonly elapsedMs: number;
-}
-
-export interface DoctorAdapterStatus {
-  readonly name: string;
-  readonly available: boolean;
-  readonly path: string | null;
-  readonly version: string | null;
-  readonly status: 'ready' | 'missing';
-  readonly installHint: string;
-}
-
-export interface SiteGateDoctorReport {
-  readonly runtime: SiteGateRuntimeInfo;
-  readonly lighthouse: {
-    readonly available: boolean;
-    readonly version: string | null;
-    readonly resolvedPath: string | null;
-    readonly error?: string;
-  };
-  readonly chrome: {
-    readonly available: boolean;
-    readonly path: string | null;
-    readonly version: string | null;
-    readonly source: 'option' | 'env' | 'standard' | 'path' | 'none';
-    readonly installHint?: string;
-  };
-  readonly adapters: {
-    readonly testssl: DoctorAdapterStatus;
-    readonly h2load: DoctorAdapterStatus;
-    readonly oha: DoctorAdapterStatus;
-    readonly lychee: DoctorAdapterStatus;
-    readonly axe: DoctorAdapterStatus;
-  };
-  readonly config: {
-    readonly path: string | null;
-    readonly valid: boolean;
-    readonly error?: string;
-  };
-  readonly defaultBridge: {
-    readonly detected: boolean;
-    readonly mode: 'url' | 'static' | 'module' | 'command' | 'none';
-    readonly detail: string;
-  };
 }
 
 export interface LighthouseRunnerInput {
@@ -466,4 +429,19 @@ export interface SiteGateDeps {
     binPath: string,
     args: readonly string[],
   ) => string | null;
+  readonly tlsAuditFn?: (input: {
+    targetUrl: string;
+    allowLoopback: boolean;
+    minCertDays?: number;
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    signal?: AbortSignal;
+  }) => Promise<BuiltinTlsAuditResult>;
+  readonly axeRunner?: (input: {
+    targetUrl: string;
+    axeTags?: readonly string[];
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    signal?: AbortSignal;
+  }) => Promise<BuiltinAxeAuditResult>;
 }

@@ -15,7 +15,8 @@ export interface PreloadEntry {
 export interface ScannedLink {
   readonly rawHref: string;
   readonly resolvedUrl: string;
-  readonly kind: 'anchor' | 'link' | 'img' | 'script' | 'stylesheet';
+  readonly kind:
+    'anchor' | 'link' | 'img' | 'script' | 'stylesheet' | 'media' | 'iframe';
   readonly hash?: string;
 }
 
@@ -46,6 +47,63 @@ const ATTR_RE =
 const SCRIPT_SRC_TAG_RE = /<script\b([^>]*\bsrc\s*=[^>]*)>/gi;
 const ID_ATTR_FAST_RE = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 const NON_HTTP_SCHEME_RE = /^(?:mailto:|tel:|javascript:|data:|blob:|about:)/i;
+const LINK_RESOURCE_RELS = new Set([
+  'icon',
+  'shortcut',
+  'apple-touch-icon',
+  'manifest',
+  'canonical',
+]);
+const RESOURCE_TAGS = new Set([
+  'a',
+  'link',
+  'img',
+  'source',
+  'video',
+  'audio',
+  'iframe',
+  'area',
+]);
+
+/** 按 HTML Living Standard 解析 `srcset` 候选 URL 列表 (兼容 URL 内逗号与 1x/800w 描述符) */
+export function parseSrcsetUrls(rawSrcset: string): string[] {
+  const out: string[] = [];
+  const len = rawSrcset.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len) {
+      const c = rawSrcset.charCodeAt(i);
+      if (c > 32 && c !== 44 /* ',' */) break;
+      i += 1;
+    }
+    if (i >= len) break;
+    const urlStart = i;
+    while (i < len && rawSrcset.charCodeAt(i) > 32) {
+      i += 1;
+    }
+    let url = rawSrcset.slice(urlStart, i);
+    // 无描述符且以逗号结尾时直接剥离尾逗号继续解析下一个候选
+    if (url.endsWith(',')) {
+      while (url.endsWith(',')) url = url.slice(0, -1);
+      if (url !== '') out.push(url);
+      continue;
+    }
+    if (url !== '') out.push(url);
+    // 跳过可选宽度/像素密度描述符直至逗号分隔符
+    let parenDepth = 0;
+    while (i < len) {
+      const ch = rawSrcset.charCodeAt(i);
+      if (ch === 40 /* '(' */) parenDepth += 1;
+      else if (ch === 41 /* ')' */ && parenDepth > 0) parenDepth -= 1;
+      else if (ch === 44 /* ',' */ && parenDepth === 0) {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+  }
+  return out;
+}
 
 function resolveWithParsedBase(
   rawHref: string,
@@ -207,7 +265,7 @@ export function scanHtmlResources(
     const tag = tm[1]!.toLowerCase();
 
     // 非链接/资源标签快速路径: 仅检查 id 属性, 零对象分配
-    if (tag !== 'a' && tag !== 'link' && tag !== 'img') {
+    if (!RESOURCE_TAGS.has(tag)) {
       if (rawAttrs.includes('id') || rawAttrs.includes('ID')) {
         const idMatch = ID_ATTR_FAST_RE.exec(rawAttrs);
         const idVal = (
@@ -225,6 +283,8 @@ export function scanHtmlResources(
     let nameVal = '';
     let hrefVal = '';
     let srcVal = '';
+    let srcsetVal = '';
+    let posterVal = '';
     let relVal = '';
     let asVal = '';
     ATTR_RE.lastIndex = 0;
@@ -235,6 +295,8 @@ export function scanHtmlResources(
       if (k === 'id') idVal = v;
       else if (k === 'href') hrefVal = v;
       else if (k === 'src') srcVal = v;
+      else if (k === 'srcset') srcsetVal = v;
+      else if (k === 'poster') posterVal = v;
       else if (k === 'rel') relVal = v;
       else if (k === 'as') asVal = v;
       else if (k === 'name') nameVal = v;
@@ -242,8 +304,8 @@ export function scanHtmlResources(
 
     if (idVal.trim() !== '') domIds.add(idVal.trim());
 
-    if (tag === 'a') {
-      if (nameVal.trim() !== '') domIds.add(nameVal.trim());
+    if (tag === 'a' || tag === 'area') {
+      if (tag === 'a' && nameVal.trim() !== '') domIds.add(nameVal.trim());
       const href = hrefVal.trim();
       if (href === '') continue;
       if (href.charCodeAt(0) === 35 /* '#' */) {
@@ -270,19 +332,19 @@ export function scanHtmlResources(
     if (tag === 'link') {
       const href = hrefVal.trim();
       if (href === '' || relVal === '') continue;
-      const relLower = relVal.toLowerCase();
-      const isModulePreload =
-        relLower === 'modulepreload' ||
-        relLower.split(/\s+/).includes('modulepreload');
-      const isPreload =
-        !isModulePreload &&
-        (relLower === 'preload' || relLower.split(/\s+/).includes('preload'));
+      const relTokens = relVal.toLowerCase().split(/\s+/).filter(Boolean);
+      const isModulePreload = relTokens.includes('modulepreload');
+      const isPreload = !isModulePreload && relTokens.includes('preload');
       const isStylesheet =
+        !isModulePreload && !isPreload && relTokens.includes('stylesheet');
+      const isOtherResource =
         !isModulePreload &&
         !isPreload &&
-        (relLower === 'stylesheet' ||
-          relLower.split(/\s+/).includes('stylesheet'));
-      if (!isModulePreload && !isPreload && !isStylesheet) continue;
+        !isStylesheet &&
+        relTokens.some((tok) => LINK_RESOURCE_RELS.has(tok));
+      if (!isModulePreload && !isPreload && !isStylesheet && !isOtherResource) {
+        continue;
+      }
       const resolved = resolveWithParsedBase(href, parsedBase, baseOrigin);
       if (resolved === null) continue;
       if (isPreload || isModulePreload) {
@@ -298,18 +360,42 @@ export function scanHtmlResources(
         links.push({
           rawHref: href,
           resolvedUrl: resolved,
-          kind: 'stylesheet',
+          kind: isStylesheet ? 'stylesheet' : 'link',
         });
       }
       continue;
     }
 
-    // tag === 'img'
-    const src = srcVal.trim();
-    if (src !== '') {
-      const resolved = resolveWithParsedBase(src, parsedBase, baseOrigin);
+    const pushCandidate = (raw: string, kind: ScannedLink['kind']): void => {
+      const trimmed = raw.trim();
+      if (trimmed === '') return;
+      const resolved = resolveWithParsedBase(trimmed, parsedBase, baseOrigin);
       if (resolved !== null) {
-        links.push({ rawHref: src, resolvedUrl: resolved, kind: 'img' });
+        links.push({ rawHref: trimmed, resolvedUrl: resolved, kind });
+      }
+    };
+
+    if (tag === 'img') {
+      pushCandidate(srcVal, 'img');
+      if (srcsetVal.trim() !== '') {
+        for (const candidate of parseSrcsetUrls(srcsetVal)) {
+          pushCandidate(candidate, 'img');
+        }
+      }
+      continue;
+    }
+
+    if (tag === 'iframe') {
+      pushCandidate(srcVal, 'iframe');
+      continue;
+    }
+
+    // source / video / audio
+    pushCandidate(srcVal, 'media');
+    if (posterVal.trim() !== '') pushCandidate(posterVal, 'img');
+    if (srcsetVal.trim() !== '') {
+      for (const candidate of parseSrcsetUrls(srcsetVal)) {
+        pushCandidate(candidate, 'media');
       }
     }
   }

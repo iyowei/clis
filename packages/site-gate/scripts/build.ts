@@ -32,6 +32,8 @@ const bundle = spawnSync(
     '--target=node',
     '--external',
     'lighthouse',
+    '--external',
+    'axe-core',
     `--outfile=${join(DIST, 'index.js')}`,
   ],
   { stdio: 'inherit' },

@@ -6,8 +6,8 @@ Full-stack black-box website audit and release gate API (Bun-first, Node.js `>= 
 
 ## Features
 
-- **Five unified probes**: `proto` (3 encodings, `304`, QUIC/IW10 & explicit budgets, preloads, H2 vs H3 MTU), `sec` (CSP3, security headers, fingerprint leaks, optional `testssl.sh`), `perf` (bundled `lighthouse@13.7.0`, `--cold-gpu`, long tasks, waivers, `PerfRunnerAdapter`), `quality` (CDP smoke + E2E steps, dead-link/redirect/anchor scanner, optional `lychee`/`axe`), and `load` (guarded short-duration load with hardcoded caps & `--allow-load`).
-- **Zero global `lighthouse` setup**: ships pinned programmatic `lighthouse@13.7.0` lazy-loaded in-process on demand.
+- **Five unified probes (zero extra installs)**: `proto` (3 encodings, `304`, QUIC/IW10 & explicit budgets, preloads, H2 vs H3 MTU), `sec` (CSP3, security headers, fingerprint leaks, built-in `node:tls` TLS 1.0–1.3 / cert / cipher / ALPN audit + optional `testssl.sh`), `perf` (bundled `lighthouse@13.7.0`, `--cold-gpu`, long tasks, waivers, `PerfRunnerAdapter`), `quality` (CDP smoke + E2E steps, built-in same-origin/external/srcset/cross-page-anchor link scanner, bundled `axe-core@4.14.1` via native CDP + optional `lychee`/`axe`), and `load` (built-in `node:http2` multiplexed + HTTP/1.1 keep-alive guarded load with hardcoded caps & `--allow-load`, optional `oha`/`h2load`).
+- **Zero extra global CLI setup**: ships pinned programmatic `lighthouse@13.7.0` and `axe-core@4.14.1` lazy-loaded on demand alongside native `node:tls` / `node:http2` engines.
 - **Bun-first, Node fallback**: uses `Bun.serve`, `Bun.file`, `Bun.write`, and `Bun.sleep` on Bun with clean `node:http` / `node:fs` fallback on Node.js `>= 22.18.0`.
 - **Hardened security boundaries**: DNS IP pinning against SSRF/rebinding, manual hop-by-hop redirect validation, scrubbed child process environments, prototype-pollution protection, C1/ANSI terminal sanitization, and strict HTML XSS escaping.
 - **Anti-false-green `--strict` & native bilingual (`zh` / `en`)**: treats unexpected `skip`, missing scores (`null`), `runtimeError`, and zero executed checks as gate failures while supporting explicit `WAIVED` rules.
@@ -38,4 +38,4 @@ console.log(
 ## Documentation
 
 - CLI wrapper: [`@iyowei/site-gate-cli`](https://github.com/iyowei/clis/tree/main/packages/site-gate-cli#readme)
-- Product design & ADRs (`0033-0035`): [packages/site-gate/docs](https://github.com/iyowei/clis/tree/main/packages/site-gate/docs/README.md)
+- Product design & ADRs (`0033-0036`): [packages/site-gate/docs](https://github.com/iyowei/clis/tree/main/packages/site-gate/docs/README.md)

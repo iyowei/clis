@@ -1,74 +1,144 @@
 /**
- * `quality` 探针子模块 (`probe-quality-links.ts`):
- * 内置零外依同源死链/重定向链/页内 `#anchor` 扫描与可选 `lychee`/`axe` 外部适配器。
+ * `quality` 探针内置全量链接/重定向链/跨页与页内 `#anchor` 及外链并发探测引擎 (`probe-quality-links.ts`)。
+ * 零外部二进制依赖 (无需安装 `lychee`), 跨源外链强制 `allowLoopback: false` SSRF 钉选 + 每域名限并发 2。
  */
-import { spawn } from 'node:child_process';
-
-import { buildSafeSpawnInvocation } from './bridge-command.ts';
 import { SiteGateError, isSiteGateError } from './errors.ts';
 import { scanHtmlResources } from './html-scan.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
-import { waitWithTimeout } from './runtime.ts';
-import { buildSanitizedChildEnv, ssrfHttpRequest } from './security.ts';
+import { runExternalJsonTool } from './probe-quality-adapters.ts';
+import {
+  type LinkCheckRecord,
+  appendLinkSummaries,
+  hasDomAnchor,
+  partitionScannedLinks,
+} from './probe-quality-link-eval.ts';
+import { decompressBodySafe, ssrfHttpRequest } from './security.ts';
 import type { ProbeFinding, QualityProbeConfig } from './types.ts';
 
-export interface LinkCheckRecord {
-  readonly url: string;
-  readonly kind: string;
-  readonly status: number;
-  readonly redirectHops: number;
-  readonly ok: boolean;
-  readonly reason?: string;
+export { type LinkCheckRecord, runExternalJsonTool };
+
+const BOT_GUARD_STATUSES = new Set([403, 429, 999]);
+
+function hostKeyOf(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).host.toLowerCase();
+  } catch {
+    return 'unknown';
+  }
 }
 
-async function runConcurrentPool<T, R>(
+async function runHostBoundedPool<T, R>(
   items: readonly T[],
   limit: number,
+  perHostLimit: number,
+  hostOf: (item: T) => string,
   worker: (item: T) => Promise<R>,
 ): Promise<R[]> {
   const results: R[] = Array.from({ length: items.length });
-  let cursor = 0;
-  const workers = Array.from(
+  const pending = items.map((item, idx) => ({ item, idx, host: hostOf(item) }));
+  const inFlightByHost = new Map<string, number>();
+
+  const takeNext = (): { item: T; idx: number; host: string } | undefined => {
+    for (let i = 0; i < pending.length; i += 1) {
+      const entry = pending[i]!;
+      const active = inFlightByHost.get(entry.host) ?? 0;
+      if (active < perHostLimit) {
+        pending.splice(i, 1);
+        inFlightByHost.set(entry.host, active + 1);
+        return entry;
+      }
+    }
+    return undefined;
+  };
+
+  const waiters: Array<() => void> = [];
+  const notify = (): void => {
+    while (waiters.length > 0) waiters.shift()?.();
+  };
+
+  const runners = Array.from(
     { length: Math.min(limit, items.length) },
     async () => {
-      while (cursor < items.length) {
-        const idx = cursor;
-        cursor += 1;
-        results[idx] = await worker(items[idx]!);
+      while (pending.length > 0) {
+        const next = takeNext();
+        if (next === undefined) {
+          await new Promise<void>((res) => waiters.push(res));
+          continue;
+        }
+        try {
+          results[next.idx] = await worker(next.item);
+        } finally {
+          const prev = inFlightByHost.get(next.host) ?? 1;
+          if (prev <= 1) inFlightByHost.delete(next.host);
+          else inFlightByHost.set(next.host, prev - 1);
+          notify();
+        }
       }
     },
   );
-  await Promise.all(workers);
+  await Promise.all(runners);
   return results;
 }
 
-async function checkSingleSameOriginUrl(options: {
-  readonly item: { url: string; kind: string };
+function collectMissingCrossPageAnchors(options: {
+  readonly itemUrl: string;
+  readonly finalUrl: string;
+  readonly contentType: string;
+  readonly rawBody: Buffer;
+  readonly contentEncoding: string | null;
+  readonly hashes: readonly string[];
+}): string[] {
+  const ct = options.contentType.toLowerCase();
+  if (ct !== '' && !ct.includes('html') && !ct.includes('xml')) return [];
+  const pageHtml = decompressBodySafe(
+    options.rawBody,
+    options.contentEncoding,
+  ).toString('utf8');
+  const targetScan = scanHtmlResources(pageHtml, options.finalUrl);
+  const pathLabel = new URL(options.itemUrl).pathname;
+  const missing: string[] = [];
+  for (const h of options.hashes) {
+    if (!hasDomAnchor(targetScan.domIds, h)) missing.push(`${pathLabel}#${h}`);
+  }
+  return missing;
+}
+
+async function checkSingleUrl(options: {
+  readonly item: { url: string; kind: string; hashes?: readonly string[] };
+  readonly scope: 'same-origin' | 'external';
   readonly allowLoopback: boolean;
   readonly timeoutMs: number;
   readonly locale: SiteGateLocale;
   readonly signal?: AbortSignal;
   readonly fetchFn?: typeof fetch;
-}): Promise<LinkCheckRecord> {
-  const { item, allowLoopback, timeoutMs, locale, signal, fetchFn } = options;
+}): Promise<{ record: LinkCheckRecord; missingAnchors: string[] }> {
+  const { item, scope, timeoutMs, locale, signal, fetchFn } = options;
+  const allowLoopback = scope === 'same-origin' ? options.allowLoopback : false;
+  const needHtmlForHashes =
+    scope === 'same-origin' && (item.hashes?.length ?? 0) > 0;
+  const baseHeaders: Record<string, string> = {
+    'Accept-Encoding': 'br, gzip',
+    'User-Agent': 'site-gate-link-check/0.1',
+  };
+
   try {
     let res = await ssrfHttpRequest({
       url: item.url,
-      method: 'HEAD',
-      headers: { 'Accept-Encoding': 'br, gzip' },
+      method: needHtmlForHashes ? 'GET' : 'HEAD',
+      headers: baseHeaders,
       allowLoopback,
       followRedirects: true,
       timeoutMs,
-      readBody: false,
+      readBody: needHtmlForHashes,
       locale,
       signal,
       fetchFn,
     });
-    if (res.status === 405 || res.status === 501) {
+    if (!needHtmlForHashes && (res.status === 405 || res.status === 501)) {
       res = await ssrfHttpRequest({
         url: item.url,
         method: 'GET',
-        headers: { 'Accept-Encoding': 'br, gzip' },
+        headers: baseHeaders,
         allowLoopback,
         followRedirects: true,
         timeoutMs,
@@ -78,15 +148,39 @@ async function checkSingleSameOriginUrl(options: {
         fetchFn,
       });
     }
-    // followRedirects: true 状态下若仍停留在 3xx 说明存在异常跳转或循环
+
     const ok = res.status >= 200 && res.status < 300;
+    const rateLimited =
+      scope === 'external' && BOT_GUARD_STATUSES.has(res.status);
+    const missingAnchors =
+      ok && needHtmlForHashes && item.hashes !== undefined
+        ? collectMissingCrossPageAnchors({
+            itemUrl: item.url,
+            finalUrl: res.finalUrl,
+            contentType: res.headers['content-type'] ?? '',
+            rawBody: res.rawBody,
+            contentEncoding: res.contentEncoding,
+            hashes: item.hashes,
+          })
+        : [];
+
     return {
-      url: item.url,
-      kind: item.kind,
-      status: res.status,
-      redirectHops: res.redirectChain.length,
-      ok,
-      ...(!ok ? { reason: `HTTP ${res.status}` } : {}),
+      record: {
+        url: item.url,
+        kind: item.kind,
+        scope,
+        status: res.status,
+        redirectHops: res.redirectChain.length,
+        ok: ok || rateLimited,
+        ...(rateLimited
+          ? {
+              rateLimited: true,
+              reason: `HTTP ${res.status} (bot-guard/rate-limit)`,
+            }
+          : {}),
+        ...(!ok && !rateLimited ? { reason: `HTTP ${res.status}` } : {}),
+      },
+      missingAnchors,
     };
   } catch (error) {
     if (
@@ -99,231 +193,126 @@ async function checkSingleSameOriginUrl(options: {
       );
     }
     return {
-      url: item.url,
-      kind: item.kind,
-      status: 0,
-      redirectHops: 0,
-      ok: false,
-      reason: sanitizeLine(
-        error instanceof Error ? error.message : String(error),
-      ),
+      record: {
+        url: item.url,
+        kind: item.kind,
+        scope,
+        status: 0,
+        redirectHops: 0,
+        ok: false,
+        reason: sanitizeLine(
+          error instanceof Error ? error.message : String(error),
+        ),
+      },
+      missingAnchors: [],
     };
   }
 }
 
-/** 扫描 HTML 中的页内锚点与同源链接/资源可用性 (零外依默认实现) */
+/** 扫描 HTML 中的页内/跨页锚点、同源资源与可选跨源外链可用性 (零外依内置引擎) */
 export async function scanAndVerifyHtmlLinks(options: {
   readonly html: string;
   readonly targetUrl: string;
   readonly linkHeaders: readonly string[];
   readonly allowLoopback: boolean;
   readonly qualityConfig: QualityProbeConfig;
+  readonly checkExternalLinks?: boolean;
   readonly timeoutMs: number;
   readonly locale: SiteGateLocale;
   readonly signal?: AbortSignal;
   readonly fetchFn?: typeof fetch;
   readonly findings: ProbeFinding[];
-}): Promise<{ linkChecks: LinkCheckRecord[]; brokenAnchors: string[] }> {
+}): Promise<{
+  linkChecks: LinkCheckRecord[];
+  externalLinkChecks: LinkCheckRecord[];
+  brokenAnchors: string[];
+}> {
   const { html, targetUrl, linkHeaders, qualityConfig, locale, findings } =
     options;
   const linkChecks: LinkCheckRecord[] = [];
+  const externalLinkChecks: LinkCheckRecord[] = [];
   const brokenAnchors: string[] = [];
-  if (html === '') return { linkChecks, brokenAnchors };
+  if (html === '') {
+    return { linkChecks, externalLinkChecks, brokenAnchors };
+  }
 
   const scan = scanHtmlResources(html, targetUrl, linkHeaders);
-
+  const seenInPageAnchors = new Set<string>();
   if (qualityConfig.checkAnchors !== false) {
-    const seenAnchors = new Set<string>();
     for (const anchor of scan.hashAnchors) {
-      if (seenAnchors.has(anchor)) continue;
-      seenAnchors.add(anchor);
-      let decoded = anchor;
-      try {
-        decoded = decodeURIComponent(anchor);
-      } catch {
-        // 保留原锚点
-      }
-      if (!scan.domIds.has(anchor) && !scan.domIds.has(decoded)) {
-        brokenAnchors.push(`#${anchor}`);
-      }
-    }
-    if (brokenAnchors.length > 0) {
-      findings.push({
-        id: 'quality:broken-anchors',
-        probe: 'quality',
-        status: 'WARN',
-        title: sgT(
-          locale,
-          `发现 ${brokenAnchors.length} 个页内失效锚点: ${brokenAnchors.slice(0, 5).join(', ')}`,
-          `Found ${brokenAnchors.length} broken in-page anchor(s): ${brokenAnchors.slice(0, 5).join(', ')}`,
-        ),
-        value: brokenAnchors.length,
-      });
-    } else if (scan.hashAnchors.length > 0) {
-      findings.push({
-        id: 'quality:anchors',
-        probe: 'quality',
-        status: 'PASS',
-        title: sgT(
-          locale,
-          `页内锚点校验通过 (${seenAnchors.size} 项)`,
-          `In-page anchors verified (${seenAnchors.size} unique)`,
-        ),
-        value: seenAnchors.size,
-      });
+      if (seenInPageAnchors.has(anchor)) continue;
+      seenInPageAnchors.add(anchor);
+      if (!hasDomAnchor(scan.domIds, anchor)) brokenAnchors.push(`#${anchor}`);
     }
   }
 
+  const { sameOriginTargets, externalTargets } = partitionScannedLinks({
+    scan,
+    targetUrl,
+    qualityConfig,
+    seenInPageAnchors,
+    brokenAnchors,
+  });
+
+  const perReqTimeout = Math.min(options.timeoutMs, 8_000);
   if (qualityConfig.checkLinks !== false) {
-    const origin = new URL(targetUrl).origin;
-    const maxLinks = Math.min(qualityConfig.maxLinks ?? 40, 200);
-    const uniqueTargets: Array<{ url: string; kind: string }> = [];
-    const seen = new Set<string>([targetUrl]);
-    for (const item of scan.links) {
-      const cleanUrl = item.resolvedUrl.split('#')[0]!;
-      if (seen.has(cleanUrl)) continue;
-      try {
-        if (new URL(cleanUrl).origin !== origin) continue;
-      } catch {
-        continue;
-      }
-      seen.add(cleanUrl);
-      uniqueTargets.push({ url: cleanUrl, kind: item.kind });
-      if (uniqueTargets.length >= maxLinks) break;
-    }
-
-    const perReqTimeout = Math.min(options.timeoutMs, 8_000);
-    const checked = await runConcurrentPool(uniqueTargets, 6, (item) =>
-      checkSingleSameOriginUrl({
-        item,
-        allowLoopback: options.allowLoopback,
-        timeoutMs: perReqTimeout,
-        locale,
-        signal: options.signal,
-        fetchFn: options.fetchFn,
-      }),
+    const checkedSameOrigin = await runHostBoundedPool(
+      sameOriginTargets,
+      6,
+      6,
+      (item) => hostKeyOf(item.url),
+      (item) =>
+        checkSingleUrl({
+          item,
+          scope: 'same-origin',
+          allowLoopback: options.allowLoopback,
+          timeoutMs: perReqTimeout,
+          locale,
+          signal: options.signal,
+          fetchFn: options.fetchFn,
+        }),
     );
-
-    linkChecks.push(...checked);
-    const deadLinks = linkChecks.filter((l) => !l.ok);
-    const longRedirects = linkChecks.filter((l) => l.redirectHops > 2);
-    if (deadLinks.length > 0) {
-      findings.push({
-        id: 'quality:dead-links',
-        probe: 'quality',
-        status: 'FAIL',
-        title: sgT(
-          locale,
-          `检出 ${deadLinks.length} 条死链/不可用同源资源`,
-          `Detected ${deadLinks.length} dead same-origin link(s)/asset(s)`,
-        ),
-        detail: deadLinks
-          .slice(0, 5)
-          .map((d) => `${d.url} (${d.reason ?? d.status})`)
-          .join('; '),
-        value: deadLinks.length,
-      });
-    } else {
-      findings.push({
-        id: 'quality:links',
-        probe: 'quality',
-        status: 'PASS',
-        title: sgT(
-          locale,
-          `同源链接与资源健康 (${linkChecks.length} 项零死链)`,
-          `Same-origin links & assets healthy (${linkChecks.length} checked, 0 dead)`,
-        ),
-        value: linkChecks.length,
-      });
-    }
-    if (longRedirects.length > 0) {
-      findings.push({
-        id: 'quality:redirect-chain',
-        probe: 'quality',
-        status: 'WARN',
-        title: sgT(
-          locale,
-          `发现 ${longRedirects.length} 条过长重定向链 (>2 跳)`,
-          `Detected ${longRedirects.length} long redirect chain(s) (>2 hops)`,
-        ),
-        value: longRedirects.length,
-      });
+    for (const r of checkedSameOrigin) {
+      linkChecks.push(r.record);
+      for (const ma of r.missingAnchors) brokenAnchors.push(ma);
     }
   }
 
-  return { linkChecks, brokenAnchors };
-}
+  const wantExternal =
+    qualityConfig.checkLinks !== false &&
+    qualityConfig.checkExternalLinks !== false &&
+    (options.checkExternalLinks === true ||
+      qualityConfig.checkExternalLinks === true);
+  if (wantExternal && externalTargets.length > 0) {
+    const checkedExternal = await runHostBoundedPool(
+      externalTargets,
+      6,
+      2,
+      (item) => hostKeyOf(item.url),
+      (item) =>
+        checkSingleUrl({
+          item,
+          scope: 'external',
+          allowLoopback: false,
+          timeoutMs: perReqTimeout,
+          locale,
+          signal: options.signal,
+          fetchFn: options.fetchFn,
+        }),
+    );
+    for (const r of checkedExternal) externalLinkChecks.push(r.record);
+  }
 
-export async function runExternalJsonTool(options: {
-  readonly binPath: string;
-  readonly args: readonly string[];
-  readonly timeoutMs: number;
-  readonly locale: SiteGateLocale;
-  readonly signal?: AbortSignal;
-}): Promise<{
-  ok: boolean;
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}> {
-  const inv = buildSafeSpawnInvocation(options.binPath, options.args, {
-    locale: options.locale,
+  appendLinkSummaries({
+    linkChecks,
+    externalLinkChecks,
+    brokenAnchors,
+    seenInPageAnchorCount: seenInPageAnchors.size,
+    checkLinks: qualityConfig.checkLinks !== false,
+    checkAnchors: qualityConfig.checkAnchors !== false,
+    locale,
+    findings,
   });
-  return await new Promise((resolvePromise) => {
-    const child = spawn(inv.command, [...inv.args], {
-      env: buildSanitizedChildEnv(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      ...(inv.windowsVerbatimArguments === true
-        ? { windowsVerbatimArguments: true }
-        : {}),
-    });
-    let stdout = '';
-    let stderr = '';
-    let exited = false;
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', (c: string) => {
-      if (stdout.length < 512_000) stdout += c;
-    });
-    child.stderr?.on('data', (c: string) => {
-      if (stderr.length < 16_384) stderr += c;
-    });
-    const exitP = new Promise<number | null>((res) => {
-      child.once('close', (code) => {
-        exited = true;
-        res(code);
-      });
-      child.once('error', () => {
-        exited = true;
-        res(null);
-      });
-    });
-    const onAbort = (): void => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-    };
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-    void waitWithTimeout(exitP, options.timeoutMs).then(async (done) => {
-      options.signal?.removeEventListener('abort', onAbort);
-      if (!done && !exited) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-        resolvePromise({ ok: false, code: null, stdout, stderr: 'timed out' });
-        return;
-      }
-      const code = await exitP;
-      if (options.signal?.aborted === true) {
-        resolvePromise({ ok: false, code: null, stdout, stderr: 'cancelled' });
-        return;
-      }
-      resolvePromise({ ok: code === 0, code, stdout, stderr });
-    });
-  });
+
+  return { linkChecks, externalLinkChecks, brokenAnchors };
 }

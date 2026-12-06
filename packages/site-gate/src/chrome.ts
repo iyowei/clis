@@ -172,6 +172,7 @@ export function buildChromeLaunchFlags(options: {
     '--disable-component-extensions-with-background-pages',
     '--disable-default-apps',
     '--disable-sync',
+    '--password-store=basic',
     '--ignore-gpu-blocklist',
   ];
   if (options.windowSize !== undefined) {
@@ -183,10 +184,13 @@ export function buildChromeLaunchFlags(options: {
     flags.push('--disable-gpu-shader-disk-cache');
   }
   if (platform === 'darwin') {
-    flags.push('--use-gl=angle', '--use-angle=metal');
+    flags.push('--use-mock-keychain', '--use-gl=angle', '--use-angle=metal');
   }
-  if (platform === 'linux' && process.getuid?.() === 0) {
-    flags.push('--no-sandbox');
+  if (platform === 'linux') {
+    flags.push('--disable-dev-shm-usage');
+    if (process.getuid?.() === 0) {
+      flags.push('--no-sandbox');
+    }
   }
   if (options.extraFlags !== undefined && options.extraFlags.length > 0) {
     flags.push(...options.extraFlags);

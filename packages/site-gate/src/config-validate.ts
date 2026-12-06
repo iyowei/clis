@@ -45,9 +45,10 @@ function validateProbeConfigs(
   }
   if (raw.sec !== undefined) {
     const obj = assertObj(raw.sec, 'sec', locale);
-    for (const k of ['enabled', 'checkCsp', 'runTestssl']) {
+    for (const k of ['enabled', 'checkCsp', 'checkTls', 'runTestssl']) {
       assertOptBool(obj[k], `sec.${k}`, locale);
     }
+    assertOptBounded(obj.tlsMinCertDays, 'sec.tlsMinCertDays', 7, 365, locale);
     assertOptStrArray(obj.requireHeaders, 'sec.requireHeaders', locale);
     assertOptStrArray(obj.warnHeaders, 'sec.warnHeaders', locale);
     assertOptStrArray(obj.forbidHeaders, 'sec.forbidHeaders', locale);
@@ -57,13 +58,23 @@ function validateProbeConfigs(
     for (const k of [
       'enabled',
       'checkLinks',
+      'checkExternalLinks',
       'checkAnchors',
+      'checkAxe',
       'runAxe',
       'runLychee',
     ]) {
       assertOptBool(obj[k], `quality.${k}`, locale);
     }
     assertOptBounded(obj.maxLinks, 'quality.maxLinks', 1, 200, locale);
+    assertOptBounded(
+      obj.maxExternalLinks,
+      'quality.maxExternalLinks',
+      1,
+      100,
+      locale,
+    );
+    assertOptStrArray(obj.axeTags, 'quality.axeTags', locale);
     validateSmokeConfig(obj.smoke, locale);
   }
   if (raw.load !== undefined) {

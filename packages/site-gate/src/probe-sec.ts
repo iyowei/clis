@@ -10,9 +10,15 @@ import {
 } from './probe-sec-csp.ts';
 import {
   type TestsslSummary,
+  appendTestsslFindings,
   runOptionalTestssl,
 } from './probe-sec-testssl.ts';
+import {
+  appendBuiltinTlsFindings,
+  runBuiltinTlsAudit,
+} from './probe-sec-tls.ts';
 import type {
+  BuiltinTlsAuditResult,
   HttpGateConfig,
   ProbeFinding,
   ProbeResult,
@@ -330,18 +336,28 @@ export function auditSecurityHeaders(options: {
   return { findings, csp: parsedCsp, leakedFingerprints };
 }
 
-/** 运行统一 `sec` 探针 (零外部依赖内建安全规则 + `full` 档位可选 `testssl.sh`) */
+/** 运行统一 `sec` 探针 (零外依安全头/CSP3 + 内置 `node:tls` 体检 + 可选外部 `testssl.sh`) */
 export async function runSecProbe(options: {
   readonly targetUrl: string;
+  readonly allowLoopback?: boolean;
   readonly headers: Readonly<Record<string, string>>;
   readonly httpConfig?: HttpGateConfig;
   readonly secConfig?: SecProbeConfig;
   readonly waivers?: readonly WaiverRule[];
+  readonly runTls?: boolean;
   readonly runTestssl?: boolean;
   readonly timeoutMs: number;
   readonly locale: SiteGateLocale;
   readonly signal?: AbortSignal;
   readonly resolveAdapterBin?: (names: readonly string[]) => string | null;
+  readonly tlsAuditFn?: (input: {
+    targetUrl: string;
+    allowLoopback: boolean;
+    minCertDays?: number;
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    signal?: AbortSignal;
+  }) => Promise<BuiltinTlsAuditResult>;
 }): Promise<ProbeResult> {
   const startedAt = performance.now();
   const audited = auditSecurityHeaders({
@@ -353,6 +369,26 @@ export async function runSecProbe(options: {
   });
 
   const findings: ProbeFinding[] = [...audited.findings];
+  let tlsAudit: BuiltinTlsAuditResult | undefined;
+  const wantTls =
+    (options.runTls === true && options.secConfig?.checkTls !== false) ||
+    options.secConfig?.checkTls === true;
+  if (wantTls) {
+    const tlsInput = {
+      targetUrl: options.targetUrl,
+      allowLoopback: options.allowLoopback === true,
+      minCertDays: options.secConfig?.tlsMinCertDays,
+      timeoutMs: options.timeoutMs,
+      locale: options.locale,
+      signal: options.signal,
+    };
+    tlsAudit =
+      options.tlsAuditFn !== undefined
+        ? await options.tlsAuditFn(tlsInput)
+        : await runBuiltinTlsAudit(tlsInput);
+    appendBuiltinTlsFindings(tlsAudit, options.locale, findings);
+  }
+
   let testssl: TestsslSummary | undefined;
   if (options.runTestssl === true || options.secConfig?.runTestssl === true) {
     testssl = await runOptionalTestssl({
@@ -362,42 +398,20 @@ export async function runSecProbe(options: {
       signal: options.signal,
       resolveAdapterBin: options.resolveAdapterBin,
     });
-    if (testssl.status === 'FAIL') {
-      findings.push({
-        id: 'sec:testssl',
-        probe: 'sec',
-        status: 'FAIL',
-        title: sgT(
-          options.locale,
-          `testssl.sh 检出高危 TLS 问题 (${testssl.vulnerableItems?.length ?? 0} 项, 证书剩余 ${String(testssl.certDaysRemaining ?? '?')} 天)`,
-          `testssl.sh detected high-severity TLS issues (${testssl.vulnerableItems?.length ?? 0} items, cert days=${String(testssl.certDaysRemaining ?? '?')})`,
-        ),
-        detail: testssl.vulnerableItems?.slice(0, 5).join('; '),
-      });
-    } else if (testssl.status === 'WARN') {
-      findings.push({
-        id: 'sec:testssl-cert-expiry',
-        probe: 'sec',
-        status: 'WARN',
-        title: sgT(
-          options.locale,
-          `TLS 证书即将过期 (剩余 ${String(testssl.certDaysRemaining)} 天)`,
-          `TLS certificate expiring soon (${String(testssl.certDaysRemaining)} days remaining)`,
-        ),
-        value: testssl.certDaysRemaining,
-      });
-    } else if (testssl.status === 'PASS') {
-      findings.push({
-        id: 'sec:testssl',
-        probe: 'sec',
-        status: 'PASS',
-        title: sgT(
-          options.locale,
-          `testssl.sh TLS 体检通过 (TLS1.2=${String(testssl.tls12)}, TLS1.3=${String(testssl.tls13)}, 证书剩余 ${String(testssl.certDaysRemaining ?? '?')} 天)`,
-          `testssl.sh TLS audit passed (TLS1.2=${String(testssl.tls12)}, TLS1.3=${String(testssl.tls13)}, cert days=${String(testssl.certDaysRemaining ?? '?')})`,
-        ),
-      });
-    }
+    appendTestsslFindings(testssl, options.locale, findings);
+  }
+
+  let certDaysRemaining: number | undefined;
+  if (
+    tlsAudit?.cert?.daysRemaining !== undefined &&
+    tlsAudit.cert.daysRemaining !== null
+  ) {
+    certDaysRemaining = tlsAudit.cert.daysRemaining;
+  } else if (
+    testssl?.certDaysRemaining !== undefined &&
+    testssl.certDaysRemaining !== null
+  ) {
+    certDaysRemaining = testssl.certDaysRemaining;
   }
 
   const finalFindings = applyWaiversToFindings(findings, options.waivers);
@@ -415,14 +429,21 @@ export async function runSecProbe(options: {
       leakedFingerprintCount: audited.leakedFingerprints.length,
       failures: finalFindings.filter((f) => f.status === 'FAIL').length,
       warnings: finalFindings.filter((f) => f.status === 'WARN').length,
-      ...(testssl?.certDaysRemaining !== undefined
-        ? { certDaysRemaining: testssl.certDaysRemaining }
+      ...(certDaysRemaining !== undefined ? { certDaysRemaining } : {}),
+      ...(tlsAudit !== undefined && tlsAudit.status !== 'SKIP'
+        ? {
+            tlsProtocol: tlsAudit.negotiatedProtocol ?? null,
+            tls13: tlsAudit.tls13 === 'offered',
+            tls12: tlsAudit.tls12 === 'offered',
+            alpnProtocol: tlsAudit.alpnProtocol ?? null,
+          }
         : {}),
     },
     findings: finalFindings,
     evidence: {
       cspDirectives: audited.csp?.directives ?? null,
       leakedFingerprints: audited.leakedFingerprints,
+      ...(tlsAudit !== undefined ? { tls: tlsAudit } : {}),
       ...(testssl !== undefined ? { testssl } : {}),
     },
   };

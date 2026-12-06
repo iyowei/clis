@@ -43,7 +43,7 @@ export interface HelpCatalog {
 export const CATALOG_ZH: HelpCatalog = {
   subtitle: '全链路黑盒站点体检与上线门禁',
   summary:
-    '内置可编程 Lighthouse + 协议/H3/首包 + CSP3/安全头 + CDP 冒烟/死链 + 受控压测。',
+    '内置 Lighthouse/axe-core + 协议/H3/TLS + CSP3 + 冒烟/全链扫描 + H2 压测。',
   sections: {
     usage: '用法',
     subcommands: '子命令',
@@ -159,7 +159,7 @@ export const CATALOG_ZH: HelpCatalog = {
   notes: [
     {
       label: '零前置',
-      desc: '随包锁定可编程 lighthouse, 无需额外全局安装。',
+      desc: '内置 Lighthouse/axe-core/TLS/H2 压测/链接扫描, 装即能用。',
     },
     {
       label: '压测护栏',
@@ -184,7 +184,7 @@ export const CATALOG_ZH: HelpCatalog = {
 export const CATALOG_EN: HelpCatalog = {
   subtitle: 'Full-Stack Website Audit & Release Gate',
   summary:
-    'Bundled Lighthouse + proto/H3/budgets + CSP3/sec + CDP smoke/links + guarded load.',
+    'Bundled Lighthouse/axe-core + proto/H3/TLS + CSP3 + links + H2 load.',
   sections: {
     usage: 'Usage',
     subcommands: 'Commands',
@@ -312,7 +312,7 @@ export const CATALOG_EN: HelpCatalog = {
   notes: [
     {
       label: 'Bundled',
-      desc: 'Ships pinned programmatic lighthouse; zero global setup.',
+      desc: 'Ships Lighthouse, axe-core, native TLS, H2 load & link scan.',
     },
     {
       label: 'Load guard',

@@ -81,6 +81,21 @@ function renderProbeSummaryTable(
   return lines;
 }
 
+function formatFindingLine(
+  f: ProbeResult['findings'][number],
+  color: boolean,
+): string {
+  const w =
+    f.waiverReason !== undefined
+      ? ` [WAIVED: ${sanitizeCliText(f.waiverReason)}]`
+      : '';
+  const detail =
+    f.status !== 'PASS' && f.detail !== undefined && f.detail.trim() !== ''
+      ? ` — ${sanitizeCliText(f.detail)}`
+      : '';
+  return `  ${statusMark(f.status, color)} [${sanitizeCliText(f.id)}] ${sanitizeCliText(f.title)}${detail}${w}`;
+}
+
 function renderProtoSection(
   probe: ProbeResult,
   locale: Locale,
@@ -109,13 +124,7 @@ function renderProtoSection(
   }
   for (const f of probe.findings) {
     if (f.status === 'PASS') continue;
-    const w =
-      f.waiverReason !== undefined
-        ? ` [WAIVED: ${sanitizeCliText(f.waiverReason)}]`
-        : '';
-    lines.push(
-      `  ${statusMark(f.status, color)} [${sanitizeCliText(f.id)}] ${sanitizeCliText(f.title)}${w}`,
-    );
+    lines.push(formatFindingLine(f, color));
   }
   return lines;
 }
@@ -130,25 +139,34 @@ function renderSecSection(
     p(`=== SEC [${probe.status}] (${probe.durationMs}ms) ===`, '1;36', color),
   ];
   const interesting = probe.findings.filter((f) => f.status !== 'PASS');
+  const tlsPass = probe.findings.find(
+    (f) => f.id === 'sec:tls' && f.status === 'PASS',
+  );
   if (interesting.length === 0) {
     lines.push(
       `  ${p('✓', '1;32', color)} ${t(locale, '全部安全响应头与 CSP3 规则通过', 'All security headers and CSP3 checks passed')}`,
     );
   } else {
     for (const f of interesting) {
-      const w =
-        f.waiverReason !== undefined
-          ? ` [WAIVED: ${sanitizeCliText(f.waiverReason)}]`
-          : '';
-      lines.push(
-        `  ${statusMark(f.status, color)} [${sanitizeCliText(f.id)}] ${sanitizeCliText(f.title)}${w}`,
-      );
+      lines.push(formatFindingLine(f, color));
     }
+  }
+  if (tlsPass !== undefined) {
+    lines.push(
+      `  ${p('✓', '1;32', color)} [sec:tls] ${sanitizeCliText(tlsPass.title)}`,
+    );
+  }
+  const tlsEv = probe.evidence.tls as
+    { status?: string; reason?: string } | undefined;
+  if (tlsEv !== undefined && tlsEv.status === 'SKIP' && tlsEv.reason) {
+    lines.push(p(`  ○ TLS: ${sanitizeCliText(tlsEv.reason)}`, '2', color));
   }
   const testssl = probe.evidence.testssl as
     { status?: string; reason?: string } | undefined;
   if (testssl !== undefined && testssl.status === 'SKIP' && testssl.reason) {
-    lines.push(p(`  ○ testssl.sh: ${testssl.reason}`, '2', color));
+    lines.push(
+      p(`  ○ testssl.sh: ${sanitizeCliText(testssl.reason)}`, '2', color),
+    );
   }
   return lines;
 }
@@ -370,9 +388,7 @@ export function renderGateReport(
       (f) => f.id !== 'quality:smoke',
     );
     for (const f of extraFindings) {
-      lines.push(
-        `  ${statusMark(f.status, color)} [${sanitizeCliText(f.id)}] ${sanitizeCliText(f.title)}`,
-      );
+      lines.push(formatFindingLine(f, color));
     }
   }
 

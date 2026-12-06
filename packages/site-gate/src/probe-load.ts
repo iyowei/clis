@@ -15,8 +15,14 @@ import {
   runH2loadAdapter,
   runOhaAdapter,
 } from './probe-load-adapters.ts';
+import {
+  type BuiltinLoadOutcome,
+  computeLatencyStats,
+  runBuiltinPooledLoad,
+} from './probe-load-builtin.ts';
 import { resolveAbsoluteFromPath } from './runtime.ts';
 import {
+  type ResolvedHostPin,
   isLoopbackTarget,
   resolveAndPinHost,
   ssrfHttpRequest,
@@ -42,24 +48,7 @@ export const MAX_LOAD_REQUESTS = 500;
 export function computeLatencyPercentiles(
   samplesMs: readonly number[],
 ): LoadLatencyStats {
-  if (samplesMs.length === 0) {
-    return { minMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 };
-  }
-  const sorted = [...samplesMs].sort((a, b) => a - b);
-  const pick = (pct: number): number => {
-    const idx = Math.min(
-      sorted.length - 1,
-      Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1),
-    );
-    return Math.round(sorted[idx]! * 100) / 100;
-  };
-  return {
-    minMs: Math.round(sorted[0]! * 100) / 100,
-    p50Ms: pick(50),
-    p95Ms: pick(95),
-    p99Ms: pick(99),
-    maxMs: Math.round(sorted[sorted.length - 1]! * 100) / 100,
-  };
+  return computeLatencyStats(samplesMs);
 }
 
 async function runBuiltinLoad(options: {
@@ -136,6 +125,99 @@ async function runBuiltinLoad(options: {
   };
 }
 
+async function dispatchLoadRunner(options: {
+  readonly targetUrl: string;
+  readonly loopback: boolean;
+  readonly pinnedHost: ResolvedHostPin | null;
+  readonly runnerCfg: LoadProbeConfig['runner'];
+  readonly concurrency: number;
+  readonly durationMs: number;
+  readonly maxRequests: number;
+  readonly extTimeout: number;
+  readonly locale: SiteGateLocale;
+  readonly signal?: AbortSignal;
+  readonly fetchFn?: typeof fetch;
+  readonly resolveAdapterBin?: (names: readonly string[]) => string | null;
+}): Promise<{
+  runnerUsed: string;
+  result: LoadRunMetrics;
+  builtinDetails: BuiltinLoadOutcome | null;
+}> {
+  const resolver =
+    options.resolveAdapterBin ??
+    ((names: readonly string[]) => resolveAbsoluteFromPath(names));
+  let runnerUsed = 'builtin';
+  let result: LoadRunMetrics | null = null;
+  let builtinDetails: BuiltinLoadOutcome | null = null;
+
+  if (
+    options.fetchFn === undefined &&
+    (options.runnerCfg === 'oha' || options.runnerCfg === 'auto')
+  ) {
+    const ohaBin = resolver(['oha']);
+    if (ohaBin !== null) {
+      result = await runOhaAdapter({
+        binPath: ohaBin,
+        targetUrl: options.targetUrl,
+        concurrency: options.concurrency,
+        maxRequests: options.maxRequests,
+        timeoutMs: options.extTimeout,
+        locale: options.locale,
+        signal: options.signal,
+      });
+      if (result !== null) runnerUsed = 'oha';
+    }
+  }
+
+  if (
+    result === null &&
+    options.fetchFn === undefined &&
+    (options.runnerCfg === 'h2load' || options.runnerCfg === 'auto')
+  ) {
+    const h2loadBin = resolver(['h2load']);
+    if (h2loadBin !== null) {
+      result = await runH2loadAdapter({
+        binPath: h2loadBin,
+        targetUrl: options.targetUrl,
+        concurrency: options.concurrency,
+        maxRequests: options.maxRequests,
+        timeoutMs: options.extTimeout,
+        locale: options.locale,
+        signal: options.signal,
+      });
+      if (result !== null) runnerUsed = 'h2load';
+    }
+  }
+
+  if (result === null) {
+    if (options.fetchFn === undefined && options.pinnedHost !== null) {
+      builtinDetails = await runBuiltinPooledLoad({
+        targetUrl: options.targetUrl,
+        pin: options.pinnedHost,
+        concurrency: options.concurrency,
+        durationMs: options.durationMs,
+        maxRequests: options.maxRequests,
+        locale: options.locale,
+        signal: options.signal,
+      });
+      result = builtinDetails;
+      runnerUsed = builtinDetails.runnerUsed;
+    } else {
+      result = await runBuiltinLoad({
+        targetUrl: options.targetUrl,
+        allowLoopback: options.loopback,
+        concurrency: options.concurrency,
+        durationMs: options.durationMs,
+        maxRequests: options.maxRequests,
+        locale: options.locale,
+        signal: options.signal,
+        fetchFn: options.fetchFn,
+      });
+    }
+  }
+  return { runnerUsed, result, builtinDetails };
+}
+
 /** 运行受控短时并发压测探针 (`load`) */
 export async function runLoadProbe(options: {
   readonly targetUrl: string;
@@ -183,9 +265,10 @@ export async function runLoadProbe(options: {
   }
 
   // 即使允许 --allow-load 也必须执行 SSRF IP 护栏, 严禁压测云元数据/私网/链路本地地址
+  let pinnedHost: ResolvedHostPin | null = null;
   if (options.fetchFn === undefined) {
     const parsedTarget = new URL(targetUrl);
-    await resolveAndPinHost({
+    pinnedHost = await resolveAndPinHost({
       hostname: parsedTarget.hostname,
       allowLoopback: loopback,
       locale,
@@ -206,64 +289,20 @@ export async function runLoadProbe(options: {
     Math.min(Math.round(cfg.maxRequests ?? 120), MAX_LOAD_REQUESTS),
   );
 
-  let runnerUsed = 'builtin';
-  let result: LoadRunMetrics | null = null;
-  const resolver =
-    options.resolveAdapterBin ??
-    ((names: readonly string[]) => resolveAbsoluteFromPath(names));
-  const extTimeout = Math.min(options.timeoutMs, durationMs + 5000);
-
-  if (
-    options.fetchFn === undefined &&
-    (cfg.runner === 'oha' || cfg.runner === 'auto')
-  ) {
-    const ohaBin = resolver(['oha']);
-    if (ohaBin !== null) {
-      result = await runOhaAdapter({
-        binPath: ohaBin,
-        targetUrl,
-        concurrency,
-        maxRequests,
-        timeoutMs: extTimeout,
-        locale,
-        signal: options.signal,
-      });
-      if (result !== null) runnerUsed = 'oha';
-    }
-  }
-
-  if (
-    result === null &&
-    options.fetchFn === undefined &&
-    (cfg.runner === 'h2load' || cfg.runner === 'auto')
-  ) {
-    const h2loadBin = resolver(['h2load']);
-    if (h2loadBin !== null) {
-      result = await runH2loadAdapter({
-        binPath: h2loadBin,
-        targetUrl,
-        concurrency,
-        maxRequests,
-        timeoutMs: extTimeout,
-        locale,
-        signal: options.signal,
-      });
-      if (result !== null) runnerUsed = 'h2load';
-    }
-  }
-
-  if (result === null) {
-    result = await runBuiltinLoad({
-      targetUrl,
-      allowLoopback: loopback,
-      concurrency,
-      durationMs,
-      maxRequests,
-      locale,
-      signal: options.signal,
-      fetchFn: options.fetchFn,
-    });
-  }
+  const { runnerUsed, result, builtinDetails } = await dispatchLoadRunner({
+    targetUrl,
+    loopback,
+    pinnedHost,
+    runnerCfg: cfg.runner,
+    concurrency,
+    durationMs,
+    maxRequests,
+    extTimeout: Math.min(options.timeoutMs, durationMs + 5000),
+    locale,
+    signal: options.signal,
+    fetchFn: options.fetchFn,
+    resolveAdapterBin: options.resolveAdapterBin,
+  });
   if (options.signal?.aborted === true) {
     throw new SiteGateError(
       'CANCELLED',
@@ -308,6 +347,15 @@ export async function runLoadProbe(options: {
     durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
     metrics: {
       runner: runnerUsed,
+      ...(builtinDetails !== null
+        ? {
+            protocol: builtinDetails.protocol,
+            ttfbP50Ms: builtinDetails.ttfbLatency.p50Ms,
+            ttfbP95Ms: builtinDetails.ttfbLatency.p95Ms,
+            totalBytes: builtinDetails.totalBytes,
+            throughputBytesPerSec: builtinDetails.throughputBytesPerSec,
+          }
+        : {}),
       concurrency,
       totalRequests: result.totalRequests,
       successCount: result.successCount,
@@ -324,6 +372,14 @@ export async function runLoadProbe(options: {
       targetUrl: sanitizeLine(targetUrl),
       loopback,
       runner: runnerUsed,
+      ...(builtinDetails !== null
+        ? {
+            protocol: builtinDetails.protocol,
+            ttfbLatency: builtinDetails.ttfbLatency,
+            totalBytes: builtinDetails.totalBytes,
+            throughputBytesPerSec: builtinDetails.throughputBytesPerSec,
+          }
+        : {}),
       caps: {
         maxConcurrency: MAX_LOAD_CONCURRENCY,
         maxDurationMs: MAX_LOAD_DURATION_MS,

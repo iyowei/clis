@@ -42,7 +42,7 @@ export {
   resolveSiteGateConfigPath,
   validateSiteGateConfig,
 } from './config.ts';
-export { diagnoseSiteGate } from './doctor.ts';
+export { diagnoseSiteGate, probeWin32ChromeVersion } from './doctor.ts';
 export {
   SiteGateError,
   type SiteGateErrorCode,
@@ -55,6 +55,7 @@ export {
   type PreloadEntry,
   type ScannedLink,
   parseLinkPreloadHeader,
+  parseSrcsetUrls,
   resolveHtmlResourceUrl,
   scanHtmlResources,
 } from './html-scan.ts';
@@ -79,6 +80,11 @@ export {
   runH2H3MtuProbe,
 } from './probe-h2h3.ts';
 export {
+  type BuiltinLoadOutcome,
+  probeHttpsAlpn,
+  runBuiltinPooledLoad,
+} from './probe-load-builtin.ts';
+export {
   type LoadLatencyStats,
   MAX_LOAD_CONCURRENCY,
   MAX_LOAD_DURATION_MS,
@@ -98,10 +104,26 @@ export {
   runProtoProbe,
 } from './probe-proto.ts';
 export {
+  type AxeRawPayload,
+  loadAxeSource,
+  parseAxeRawResult,
+  probeAxePackage,
+  runAxeOnCdpClient,
+  runBuiltinAxeAudit,
+} from './probe-quality-axe.ts';
+export {
   type LinkCheckRecord,
   type QualityProbeOutput,
   runQualityProbe,
 } from './probe-quality.ts';
+export {
+  appendBuiltinTlsFindings,
+  classifyTlsProbeError,
+  evaluateTlsAuditResult,
+  isWeakTlsCipher,
+  isWeakTlsKey,
+  runBuiltinTlsAudit,
+} from './probe-sec-tls.ts';
 export {
   type ParsedCsp,
   auditCspHeader,
@@ -151,6 +173,7 @@ export {
 } from './static-server.ts';
 export type {
   AuditPreset,
+  AxeViolationSummary,
   BaselineDeltaItem,
   BaselineDeviceMetrics,
   BaselineDiffResult,
@@ -158,9 +181,12 @@ export type {
   BridgeConfig,
   BridgeType,
   BudgetsConfig,
+  BuiltinAxeAuditResult,
+  BuiltinTlsAuditResult,
   ChromeSession,
   DeviceMode,
   DoctorAdapterStatus,
+  DoctorBuiltinCapability,
   GateCheckItem,
   GateCheckStatus,
   GateKind,
@@ -206,6 +232,8 @@ export type {
   SmokeGateResult,
   SmokeStep,
   SmokeStepResult,
+  TlsCertSummary,
+  TlsProtocolProbeState,
   WaiverRule,
 } from './types.ts';
 export { type EvaluateVerdictInput, evaluateGateVerdict } from './verdict.ts';

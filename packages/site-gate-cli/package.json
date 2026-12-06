@@ -31,6 +31,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
+    "axe-core": "4.14.1",
     "lighthouse": "13.7.0"
   },
   "devDependencies": {
@@ -40,7 +41,7 @@
     "@iyowei/site-gate": "0.1.0"
   },
   "scripts": {
-    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --external lighthouse --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --external lighthouse --external axe-core --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
     "prepublishOnly": "npm run build && npm run verify:release",
     "verify:release": "bun scripts/verify-release.ts",
     "typecheck": "bun check",

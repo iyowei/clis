@@ -16,8 +16,11 @@ import {
   computeBaselineDiff,
   escapeHtml,
   evaluateGateVerdict,
+  evaluateTlsAuditResult,
+  parseAxeRawResult,
   parseBaselineJsonl,
   parseCsp,
+  parseSrcsetUrls,
   renderHtmlReport,
   sanitizeLine,
   scanHtmlResources,
@@ -293,9 +296,43 @@ export function runCoreBench(
   ];
   if (want('html-scan')) {
     samples.push(
-      measure('html-scan', 'scanHtml x200', 20, 200, () => {
+      measure('html-scan', 'scanHtml+srcset x200', 20, 200, () => {
         for (let i = 0; i < 200; i += 1) {
           scanHtmlResources(sampleHtml, 'https://qipao.world/', sampleLinks);
+          parseSrcsetUrls(
+            '/cdn/w_400,f_auto/a.webp 400w, /cdn/w_800,f_auto/b.webp 800w, /c.webp 2x',
+          );
+        }
+      }),
+    );
+  }
+
+  if (want('tls-axe-eval')) {
+    const sampleAxe = {
+      version: '4.14.1',
+      passCount: 42,
+      incompleteCount: 0,
+      violations: [
+        {
+          id: 'color-contrast',
+          impact: 'serious',
+          help: 'Ensure contrast meets WCAG 2 AA',
+          nodeCount: 2,
+          sampleTargets: ['main p.muted'],
+        },
+      ],
+    };
+    samples.push(
+      measure('tls-axe-eval', 'tlsEval+axeParse x2000', 20, 2000, () => {
+        for (let i = 0; i < 1000; i += 1) {
+          evaluateTlsAuditResult({
+            tls13: 'offered',
+            tls12: 'offered',
+            tls11: 'rejected',
+            tls10: 'rejected',
+            negotiatedCipher: 'TLS_AES_256_GCM_SHA384',
+          });
+          parseAxeRawResult(sampleAxe, 85);
         }
       }),
     );

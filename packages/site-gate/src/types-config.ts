@@ -122,6 +122,8 @@ export interface ProtoProbeConfig {
 export interface SecProbeConfig {
   readonly enabled?: boolean;
   readonly checkCsp?: boolean;
+  readonly checkTls?: boolean;
+  readonly tlsMinCertDays?: number;
   readonly requireHeaders?: readonly string[];
   readonly warnHeaders?: readonly string[];
   readonly forbidHeaders?: readonly string[];
@@ -131,8 +133,12 @@ export interface SecProbeConfig {
 export interface QualityProbeConfig {
   readonly enabled?: boolean;
   readonly checkLinks?: boolean;
+  readonly checkExternalLinks?: boolean;
   readonly checkAnchors?: boolean;
+  readonly checkAxe?: boolean;
+  readonly axeTags?: readonly string[];
   readonly maxLinks?: number;
+  readonly maxExternalLinks?: number;
   readonly runAxe?: boolean;
   readonly runLychee?: boolean;
   readonly smoke?: SmokeGateConfig;
@@ -230,4 +236,138 @@ export interface SiteGateConfig {
   readonly strict?: boolean;
   readonly strictAllowSkip?: readonly string[];
   readonly timeoutMs?: number;
+}
+
+export type TlsProtocolProbeState =
+  'offered' | 'rejected' | 'client-unsupported' | 'error';
+
+export interface TlsCertSummary {
+  readonly subject: string;
+  readonly issuer: string;
+  readonly validFrom: string;
+  readonly validTo: string;
+  readonly daysRemaining: number | null;
+  readonly notYetValid: boolean;
+  readonly authorized: boolean;
+  readonly authorizationError: string | null;
+  readonly keyType: 'RSA' | 'EC' | null;
+  readonly keyBits: number | null;
+  readonly curve: string | null;
+  readonly sanCount: number;
+  readonly fingerprint256: string | null;
+  readonly chainLength: number;
+}
+
+export interface BuiltinTlsAuditResult {
+  readonly status: 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
+  readonly engine: 'node:tls';
+  readonly host: string;
+  readonly port: number;
+  readonly pinnedIp?: string;
+  readonly negotiatedProtocol?: string | null;
+  readonly negotiatedCipher?: string | null;
+  readonly alpnProtocol?: string | null;
+  readonly tls13: TlsProtocolProbeState;
+  readonly tls12: TlsProtocolProbeState;
+  readonly tls11: TlsProtocolProbeState;
+  readonly tls10: TlsProtocolProbeState;
+  readonly cert?: TlsCertSummary;
+  readonly weakCipher?: boolean;
+  readonly weakKey?: boolean;
+  readonly vulnerableItems: readonly string[];
+  readonly warnings: readonly string[];
+  readonly durationMs: number;
+  readonly reason?: string;
+}
+
+export interface AxeViolationSummary {
+  readonly id: string;
+  readonly impact: 'critical' | 'serious' | 'moderate' | 'minor' | 'unknown';
+  readonly help: string;
+  readonly helpUrl?: string;
+  readonly nodeCount: number;
+  readonly sampleTargets: readonly string[];
+}
+
+export interface BuiltinAxeAuditResult {
+  readonly status: 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
+  readonly engine: 'bundled-axe-core' | 'external-axe';
+  readonly axeVersion?: string | null;
+  readonly violationCount: number;
+  readonly incompleteCount: number;
+  readonly passCount: number;
+  readonly violations: readonly AxeViolationSummary[];
+  readonly durationMs: number;
+  readonly binPath?: string;
+  readonly reason?: string;
+}
+
+export interface DoctorBuiltinCapability {
+  readonly engine: string;
+  readonly available: boolean;
+  readonly version?: string | null;
+  readonly detail: string;
+}
+
+export interface DoctorAdapterStatus {
+  readonly name: string;
+  readonly available: boolean;
+  readonly path: string | null;
+  readonly version: string | null;
+  readonly status: 'ready' | 'missing';
+  readonly installHint: string;
+  readonly builtinFallback?: string;
+}
+
+export interface SiteGateRuntimeInfo {
+  readonly name: 'bun' | 'node';
+  readonly version: string;
+  readonly platform: NodeJS.Platform;
+  readonly arch: string;
+}
+
+export interface SiteGateDoctorReport {
+  readonly runtime: SiteGateRuntimeInfo;
+  readonly lighthouse: {
+    readonly available: boolean;
+    readonly version: string | null;
+    readonly resolvedPath: string | null;
+    readonly error?: string;
+  };
+  readonly axeCore: {
+    readonly available: boolean;
+    readonly version: string | null;
+    readonly resolvedPath: string | null;
+    readonly error?: string;
+  };
+  readonly builtins: {
+    readonly tls: DoctorBuiltinCapability;
+    readonly load: DoctorBuiltinCapability;
+    readonly links: DoctorBuiltinCapability;
+    readonly axe: DoctorBuiltinCapability;
+  };
+  readonly chrome: {
+    readonly available: boolean;
+    readonly path: string | null;
+    readonly version: string | null;
+    readonly source: 'option' | 'env' | 'standard' | 'path' | 'none';
+    readonly installHint?: string;
+  };
+  readonly adapters: {
+    readonly testssl: DoctorAdapterStatus;
+    readonly h2load: DoctorAdapterStatus;
+    readonly oha: DoctorAdapterStatus;
+    readonly lychee: DoctorAdapterStatus;
+    readonly axe: DoctorAdapterStatus;
+  };
+  readonly config: {
+    readonly path: string | null;
+    readonly valid: boolean;
+    readonly error?: string;
+  };
+  readonly defaultBridge: {
+    readonly detected: boolean;
+    readonly mode: 'url' | 'static' | 'module' | 'command' | 'none';
+    readonly detail: string;
+  };
 }

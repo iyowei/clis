@@ -24,7 +24,12 @@ function allocTmp(prefix: string): string {
 
 afterEach(() => {
   while (tmpDirs.length > 0) {
-    rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+    rmSync(tmpDirs.pop()!, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 }, 20_000);
 
@@ -165,8 +170,11 @@ describe('CLI 严格门禁失败信封、-- 终止符与双运行时自证', () 
     if (nodeCheck.status !== 0) return;
     const nodeBin = nodeCheck.stdout.trim();
     const home = allocTmp('sg-node-home-');
+    const baseEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'path'),
+    );
     const env = {
-      ...process.env,
+      ...baseEnv,
       HOME: home,
       USERPROFILE: home,
       APPDATA: join(home, 'AppData', 'Roaming'),
@@ -197,7 +205,7 @@ describe('CLI 严格门禁失败信封、-- 终止符与双运行时自证', () 
     expect(parsed.ok).toBe(true);
     expect(parsed.doctor.runtime.name).toBe('node');
     expect(parsed.doctor.lighthouse.available).toBe(true);
-  });
+  }, 30_000);
 });
 
 describe('非严格模式建议渲染与外部冒烟命令文案', () => {

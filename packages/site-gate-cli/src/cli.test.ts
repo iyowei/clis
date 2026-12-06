@@ -37,7 +37,12 @@ function allocTmp(prefix: string): string {
 
 afterEach(() => {
   while (tmpDirs.length > 0) {
-    rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+    rmSync(tmpDirs.pop()!, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 }, 20_000);
 
@@ -396,5 +401,5 @@ describe('CLI 真实子进程与嵌套目录初始化契约', () => {
     };
     expect(parsed.ok).toBe(true);
     expect(parsed.doctor.lighthouse.version).toBe('13.7.0');
-  });
+  }, 30_000);
 });

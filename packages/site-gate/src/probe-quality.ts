@@ -1,17 +1,27 @@
 /**
- * `quality` 运行时冒烟、死链/重定向链/页内锚点扫描与可选 `lychee` / `axe` 统一探针 (`probe-quality.ts`)。
+ * `quality` 统一质量探针 (`probe-quality.ts`):
+ * - 内置零外依 Chrome CDP 运行时冒烟 & 声明式 `smoke.steps[]` E2E;
+ * - 内置零外依同源死链、跨页与页内 `#anchor`、重定向链与跨源外链 (SSRF 钉选) 扫描;
+ * - 随包内置 `axe-core@4.14.1` 零额外安装可编程无障碍审计 (复用 smoke CDP 会话 ~85ms);
+ * - 保留可选外部 `lychee` / `axe` CLI 显式覆盖入口。
  */
-import { SiteGateError, isSiteGateError } from './errors.ts';
+import { isSiteGateError } from './errors.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
+import { runOptionalExternalQualityAdapters } from './probe-quality-adapters.ts';
+import {
+  appendBuiltinAxeFindings,
+  runAxeOnCdpClient,
+  runBuiltinAxeAudit,
+} from './probe-quality-axe.ts';
 import {
   type LinkCheckRecord,
-  runExternalJsonTool,
   scanAndVerifyHtmlLinks,
 } from './probe-quality-links.ts';
-import { resolveAbsoluteFromPath } from './runtime.ts';
 import { decompressBodySafe, ssrfHttpRequest } from './security.ts';
 import { runSmokeGate } from './smoke-gate.ts';
 import type {
+  BuiltinAxeAuditResult,
+  ChromeSession,
   ProbeFinding,
   ProbeResult,
   QualityProbeConfig,
@@ -28,202 +38,25 @@ export interface QualityProbeOutput {
   readonly smoke: SmokeGateResult;
 }
 
-async function runAxeAdapter(options: {
-  readonly axeBin: string;
+async function runSmokeAndBuiltinAxe(options: {
   readonly targetUrl: string;
-  readonly timeoutMs: number;
-  readonly locale: SiteGateLocale;
-  readonly signal?: AbortSignal;
-  readonly findings: ProbeFinding[];
-}): Promise<Record<string, unknown>> {
-  const { axeBin, targetUrl, timeoutMs, locale, signal, findings } = options;
-  const res = await runExternalJsonTool({
-    binPath: axeBin,
-    args: [targetUrl, '--stdout'],
-    timeoutMs: Math.min(timeoutMs, 30_000),
-    locale,
-    signal,
-  });
-  if (signal?.aborted === true) {
-    throw new SiteGateError(
-      'CANCELLED',
-      sgT(locale, '质量探针已取消', 'Quality probe cancelled'),
-    );
-  }
-  try {
-    const parsed = JSON.parse(res.stdout) as Array<{
-      violations?: Array<{ id?: string; impact?: string; help?: string }>;
-    }>;
-    const violations = parsed?.[0]?.violations ?? [];
-    let hasSevere = false;
-    for (const v of violations) {
-      const ruleId = String(v.id ?? 'axe-violation');
-      const severe = v.impact === 'critical' || v.impact === 'serious';
-      if (severe) hasSevere = true;
-      findings.push({
-        id: ruleId,
-        probe: 'quality',
-        status: severe ? 'FAIL' : 'WARN',
-        title: `axe [${v.impact ?? 'issue'}] ${ruleId}: ${sanitizeLine(String(v.help ?? ''))}`,
-      });
-    }
-    let axeStatus: 'PASS' | 'WARN' | 'FAIL' = 'PASS';
-    if (hasSevere) axeStatus = 'FAIL';
-    else if (violations.length > 0) axeStatus = 'WARN';
-    return {
-      status: axeStatus,
-      binPath: axeBin,
-      violationCount: violations.length,
-    };
-  } catch {
-    return {
-      status: 'SKIP',
-      binPath: axeBin,
-      reason: sgT(
-        locale,
-        'axe 输出不可解析已跳过',
-        'axe output was not valid JSON; skipped',
-      ),
-    };
-  }
-}
-
-async function runLycheeAdapter(options: {
-  readonly lycheeBin: string;
-  readonly targetUrl: string;
-  readonly timeoutMs: number;
-  readonly locale: SiteGateLocale;
-  readonly signal?: AbortSignal;
-  readonly findings: ProbeFinding[];
-}): Promise<Record<string, unknown>> {
-  const { lycheeBin, targetUrl, timeoutMs, locale, signal, findings } = options;
-  const res = await runExternalJsonTool({
-    binPath: lycheeBin,
-    args: ['--format', 'json', '--no-progress', targetUrl],
-    timeoutMs: Math.min(timeoutMs, 25_000),
-    locale,
-    signal,
-  });
-  if (signal?.aborted === true) {
-    throw new SiteGateError(
-      'CANCELLED',
-      sgT(locale, '质量探针已取消', 'Quality probe cancelled'),
-    );
-  }
-  let failCount: number | undefined;
-  try {
-    const parsed = JSON.parse(res.stdout) as {
-      errors?: number;
-      fail_count?: number;
-    };
-    if (typeof parsed.errors === 'number') failCount = parsed.errors;
-    else if (typeof parsed.fail_count === 'number') {
-      failCount = parsed.fail_count;
-    }
-  } catch {
-    // 非 JSON 输出回退退出码判定
-  }
-  const ok = res.ok && (failCount === undefined || failCount === 0);
-  if (!ok) {
-    findings.push({
-      id: 'quality:lychee',
-      probe: 'quality',
-      status: 'WARN',
-      title: sgT(
-        locale,
-        `lychee 外部链接检查检出异常 (${failCount !== undefined ? `${failCount} 项失败, ` : ''}exit=${String(res.code)})`,
-        `lychee link checker reported issues (${failCount !== undefined ? `${failCount} failed, ` : ''}exit=${String(res.code)})`,
-      ),
-    });
-  }
-  return {
-    status: ok ? 'PASS' : 'WARN',
-    binPath: lycheeBin,
-    exitCode: res.code,
-    ...(failCount !== undefined ? { failCount } : {}),
-  };
-}
-
-async function runOptionalQualityAdapters(options: {
-  readonly targetUrl: string;
-  readonly runLychee: boolean;
-  readonly runAxe: boolean;
-  readonly timeoutMs: number;
-  readonly locale: SiteGateLocale;
-  readonly signal?: AbortSignal;
-  readonly resolveAdapterBin?: (names: readonly string[]) => string | null;
-  readonly findings: ProbeFinding[];
-}): Promise<Record<string, unknown>> {
-  const { targetUrl, locale, signal, findings } = options;
-  const adaptersEvidence: Record<string, unknown> = {};
-  const resolver =
-    options.resolveAdapterBin ??
-    ((names: readonly string[]) => resolveAbsoluteFromPath(names));
-
-  if (options.runLychee) {
-    const lycheeBin = resolver(['lychee']);
-    adaptersEvidence.lychee =
-      lycheeBin === null
-        ? {
-            status: 'SKIP',
-            reason: sgT(
-              locale,
-              '未安装 lychee, 已由内置零外依链接扫描兜底',
-              'lychee not installed; covered by built-in link scanner',
-            ),
-          }
-        : await runLycheeAdapter({
-            lycheeBin,
-            targetUrl,
-            timeoutMs: options.timeoutMs,
-            locale,
-            signal,
-            findings,
-          });
-  }
-
-  if (options.runAxe) {
-    const axeBin = resolver(['axe']);
-    adaptersEvidence.axe =
-      axeBin === null
-        ? {
-            status: 'SKIP',
-            reason: sgT(
-              locale,
-              '未安装 @axe-core/cli (axe), 可通过 Lighthouse 内置 axe 审计或安装 axe 扩展',
-              '@axe-core/cli (axe) not installed; skipped gracefully',
-            ),
-          }
-        : await runAxeAdapter({
-            axeBin,
-            targetUrl,
-            timeoutMs: options.timeoutMs,
-            locale,
-            signal,
-            findings,
-          });
-  }
-
-  return adaptersEvidence;
-}
-
-/** 运行统一 `quality` 探针 (内置 CDP 冒烟 + 内置死链/重定向链/页内锚点 + 可选 lychee / axe) */
-export async function runQualityProbe(options: {
-  readonly targetUrl: string;
-  readonly allowLoopback: boolean;
-  readonly html?: string;
-  readonly linkHeaders?: readonly string[];
   readonly chromePath: string | null;
-  readonly smokeConfig?: SmokeGateConfig;
-  readonly qualityConfig?: QualityProbeConfig;
+  readonly smokeCfg: SmokeGateConfig;
+  readonly qCfg: QualityProbeConfig;
   readonly runSmoke?: boolean;
-  readonly runOptionalAdapters?: boolean;
-  readonly waivers?: readonly WaiverRule[];
+  readonly wantBuiltinAxe: boolean;
   readonly cwd: string;
   readonly timeoutMs: number;
   readonly locale: SiteGateLocale;
   readonly signal?: AbortSignal;
-  readonly fetchFn?: typeof fetch;
+  readonly launchChromeFn?: (input: {
+    chromePath: string;
+    coldGpu: boolean;
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    extraFlags?: readonly string[];
+    signal?: AbortSignal;
+  }) => Promise<ChromeSession>;
   readonly runSmokeFn?: (input: {
     targetUrl: string;
     chromePath: string;
@@ -233,14 +66,19 @@ export async function runQualityProbe(options: {
     locale: SiteGateLocale;
     signal?: AbortSignal;
   }) => Promise<SmokeGateResult>;
-  readonly resolveAdapterBin?: (names: readonly string[]) => string | null;
-}): Promise<QualityProbeOutput> {
-  const startedAt = performance.now();
-  const { targetUrl, allowLoopback, locale, signal, fetchFn } = options;
-  const qCfg = options.qualityConfig ?? {};
-  const smokeCfg = qCfg.smoke ?? options.smokeConfig ?? {};
-  const findings: ProbeFinding[] = [];
-
+  readonly axeRunner?: (input: {
+    targetUrl: string;
+    axeTags?: readonly string[];
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    signal?: AbortSignal;
+  }) => Promise<BuiltinAxeAuditResult>;
+  readonly findings: ProbeFinding[];
+}): Promise<{
+  smokeResult: SmokeGateResult;
+  builtinAxeResult?: BuiltinAxeAuditResult;
+}> {
+  const { targetUrl, smokeCfg, qCfg, locale, signal, findings } = options;
   let smokeResult: SmokeGateResult = {
     status: 'disabled',
     mode: 'disabled',
@@ -250,23 +88,78 @@ export async function runQualityProbe(options: {
     steps: [],
     elapsedMs: 0,
   };
+  const hasExternalSmokeCmd = (smokeCfg.argv?.length ?? 0) > 0;
   const shouldRunSmoke =
     options.runSmoke !== false &&
     smokeCfg.enabled !== false &&
-    ((smokeCfg.argv?.length ?? 0) > 0 ||
+    (hasExternalSmokeCmd ||
       (options.chromePath !== null && options.chromePath !== ''));
 
+  const reuseSmokeSessionForAxe =
+    shouldRunSmoke &&
+    options.wantBuiltinAxe &&
+    !hasExternalSmokeCmd &&
+    options.runSmokeFn === undefined &&
+    options.axeRunner === undefined &&
+    options.launchChromeFn === undefined;
+
+  let builtinAxeResult: BuiltinAxeAuditResult | undefined;
+
   if (shouldRunSmoke) {
-    const runner = options.runSmokeFn ?? runSmokeGate;
-    smokeResult = await runner({
-      targetUrl,
-      chromePath: options.chromePath ?? '',
-      config: smokeCfg,
-      cwd: options.cwd,
-      timeoutMs: options.timeoutMs,
-      locale,
-      signal,
-    });
+    if (options.runSmokeFn !== undefined) {
+      smokeResult = await options.runSmokeFn({
+        targetUrl,
+        chromePath: options.chromePath ?? '',
+        config: smokeCfg,
+        cwd: options.cwd,
+        timeoutMs: options.timeoutMs,
+        locale,
+        signal,
+      });
+    } else {
+      smokeResult = await runSmokeGate({
+        targetUrl,
+        chromePath: options.chromePath ?? '',
+        config: smokeCfg,
+        cwd: options.cwd,
+        timeoutMs: options.timeoutMs,
+        locale,
+        signal,
+        ...(reuseSmokeSessionForAxe
+          ? {
+              afterSmokeHook: async (cdp) => {
+                try {
+                  builtinAxeResult = await runAxeOnCdpClient({
+                    cdp,
+                    cwd: options.cwd,
+                    axeTags: qCfg.axeTags,
+                    timeoutMs: options.timeoutMs,
+                    locale,
+                    signal,
+                  });
+                } catch (error) {
+                  if (isSiteGateError(error) && error.code === 'CANCELLED') {
+                    throw error;
+                  }
+                  builtinAxeResult = {
+                    status: 'SKIP',
+                    engine: 'bundled-axe-core',
+                    violationCount: 0,
+                    incompleteCount: 0,
+                    passCount: 0,
+                    violations: [],
+                    durationMs: 0,
+                    reason: sanitizeLine(
+                      error instanceof Error ? error.message : String(error),
+                    ),
+                  };
+                }
+              },
+            }
+          : {}),
+      });
+    }
+
     if (smokeResult.status === 'fail') {
       findings.push({
         id: 'quality:smoke',
@@ -309,6 +202,103 @@ export async function runQualityProbe(options: {
     };
   }
 
+  if (options.wantBuiltinAxe && builtinAxeResult === undefined) {
+    builtinAxeResult = await runBuiltinAxeAudit({
+      targetUrl,
+      chromePath: options.chromePath,
+      cwd: options.cwd,
+      axeTags: qCfg.axeTags,
+      timeoutMs: options.timeoutMs,
+      locale,
+      signal,
+      launchChromeFn: options.launchChromeFn,
+      axeRunner: options.axeRunner,
+    });
+  }
+  if (builtinAxeResult !== undefined) {
+    appendBuiltinAxeFindings(builtinAxeResult, locale, findings);
+  }
+  return { smokeResult, builtinAxeResult };
+}
+
+/** 运行统一 `quality` 探针 (内置 CDP 冒烟 + 死链/外链/锚点 + 随包 `axe-core` + 可选外部覆盖) */
+export async function runQualityProbe(options: {
+  readonly targetUrl: string;
+  readonly allowLoopback: boolean;
+  readonly html?: string;
+  readonly linkHeaders?: readonly string[];
+  readonly chromePath: string | null;
+  readonly smokeConfig?: SmokeGateConfig;
+  readonly qualityConfig?: QualityProbeConfig;
+  readonly runSmoke?: boolean;
+  readonly checkExternalLinks?: boolean;
+  readonly checkAxe?: boolean;
+  readonly runOptionalAdapters?: boolean;
+  readonly waivers?: readonly WaiverRule[];
+  readonly cwd: string;
+  readonly timeoutMs: number;
+  readonly locale: SiteGateLocale;
+  readonly signal?: AbortSignal;
+  readonly fetchFn?: typeof fetch;
+  readonly launchChromeFn?: (input: {
+    chromePath: string;
+    coldGpu: boolean;
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    extraFlags?: readonly string[];
+    signal?: AbortSignal;
+  }) => Promise<ChromeSession>;
+  readonly runSmokeFn?: (input: {
+    targetUrl: string;
+    chromePath: string;
+    config: SmokeGateConfig;
+    cwd?: string;
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    signal?: AbortSignal;
+  }) => Promise<SmokeGateResult>;
+  readonly axeRunner?: (input: {
+    targetUrl: string;
+    axeTags?: readonly string[];
+    timeoutMs: number;
+    locale: SiteGateLocale;
+    signal?: AbortSignal;
+  }) => Promise<BuiltinAxeAuditResult>;
+  readonly resolveAdapterBin?: (names: readonly string[]) => string | null;
+}): Promise<QualityProbeOutput> {
+  const startedAt = performance.now();
+  const { targetUrl, allowLoopback, locale, signal, fetchFn } = options;
+  const qCfg = options.qualityConfig ?? {};
+  const smokeCfg = qCfg.smoke ?? options.smokeConfig ?? {};
+  const findings: ProbeFinding[] = [];
+
+  const wantExternalAxeOnly =
+    qCfg.checkAxe === false &&
+    (qCfg.runAxe === true || options.runOptionalAdapters === true);
+  const wantBuiltinAxe =
+    !wantExternalAxeOnly &&
+    qCfg.checkAxe !== false &&
+    (options.checkAxe === true ||
+      qCfg.checkAxe === true ||
+      qCfg.runAxe === true);
+
+  const { smokeResult, builtinAxeResult } = await runSmokeAndBuiltinAxe({
+    targetUrl,
+    chromePath: options.chromePath,
+    smokeCfg,
+    qCfg,
+    runSmoke: options.runSmoke,
+    wantBuiltinAxe,
+    cwd: options.cwd,
+    timeoutMs: options.timeoutMs,
+    locale,
+    signal,
+    launchChromeFn: options.launchChromeFn,
+    runSmokeFn: options.runSmokeFn,
+    axeRunner: options.axeRunner,
+    findings,
+  });
+
   let html = options.html ?? '';
   let linkHeaders = options.linkHeaders ?? [];
   if (
@@ -343,23 +333,25 @@ export async function runQualityProbe(options: {
     }
   }
 
-  const { linkChecks, brokenAnchors } = await scanAndVerifyHtmlLinks({
-    html,
-    targetUrl,
-    linkHeaders,
-    allowLoopback,
-    qualityConfig: qCfg,
-    timeoutMs: options.timeoutMs,
-    locale,
-    signal,
-    fetchFn,
-    findings,
-  });
+  const { linkChecks, externalLinkChecks, brokenAnchors } =
+    await scanAndVerifyHtmlLinks({
+      html,
+      targetUrl,
+      linkHeaders,
+      allowLoopback,
+      qualityConfig: qCfg,
+      checkExternalLinks: options.checkExternalLinks,
+      timeoutMs: options.timeoutMs,
+      locale,
+      signal,
+      fetchFn,
+      findings,
+    });
 
-  const adaptersEvidence = await runOptionalQualityAdapters({
+  const adaptersEvidence = await runOptionalExternalQualityAdapters({
     targetUrl,
-    runLychee: options.runOptionalAdapters === true || qCfg.runLychee === true,
-    runAxe: options.runOptionalAdapters === true || qCfg.runAxe === true,
+    runLychee: qCfg.runLychee === true || options.runOptionalAdapters === true,
+    runExternalAxeCli: wantExternalAxeOnly,
     timeoutMs: options.timeoutMs,
     locale,
     signal,
@@ -378,13 +370,25 @@ export async function runQualityProbe(options: {
         smokeSteps: smokeResult.steps.length,
         checkedLinks: linkChecks.length,
         deadLinks: linkChecks.filter((l) => !l.ok).length,
+        checkedExternalLinks: externalLinkChecks.length,
+        deadExternalLinks: externalLinkChecks.filter((l) => !l.ok).length,
         brokenAnchors: brokenAnchors.length,
+        ...(builtinAxeResult !== undefined && builtinAxeResult.status !== 'SKIP'
+          ? {
+              axeViolations: builtinAxeResult.violationCount,
+              axeIncomplete: builtinAxeResult.incompleteCount,
+              axePasses: builtinAxeResult.passCount,
+              axeVersion: builtinAxeResult.axeVersion ?? null,
+            }
+          : {}),
       },
       findings: finalFindings,
       evidence: {
         smokeMode: smokeResult.mode,
         linkChecks,
+        ...(externalLinkChecks.length > 0 ? { externalLinkChecks } : {}),
         brokenAnchors,
+        ...(builtinAxeResult !== undefined ? { axe: builtinAxeResult } : {}),
         adapters: adaptersEvidence,
       },
     },

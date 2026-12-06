@@ -327,6 +327,7 @@ export async function runSmokeGate(options: {
   timeoutMs: number;
   locale: SiteGateLocale;
   signal?: AbortSignal;
+  afterSmokeHook?: (cdp: CdpClient) => Promise<void>;
 }): Promise<SmokeGateResult> {
   const { targetUrl, chromePath, config, timeoutMs, locale, signal } = options;
 
@@ -416,6 +417,20 @@ export async function runSmokeGate(options: {
     );
     const pageExceptions = [...cdp.pageExceptions];
     const consoleErrors = [...cdp.consoleErrors];
+
+    // 复用同一已就绪 Chrome CDP 会话执行后置钩子 (如随包 axe-core 审计, 0 额外浏览器启动)
+    if (options.afterSmokeHook !== undefined && signal?.aborted !== true) {
+      if (stepResults.length > 0 && finalUrl !== targetUrl) {
+        await cdp.send('Page.navigate', { url: targetUrl });
+        await cdp.waitUntil(
+          "document.readyState === 'complete'",
+          sgT(locale, '页面重载完成', 'document.readyState === complete'),
+          config.waitReadyTimeoutMs ?? Math.min(timeoutMs, 15_000),
+          signal,
+        );
+      }
+      await options.afterSmokeHook(cdp);
+    }
 
     const reasons: string[] = [];
     const failedStep = stepResults.find((s) => !s.passed);

@@ -2,7 +2,7 @@
 
 **English** | [中文](https://github.com/iyowei/clis/blob/main/packages/site-gate-cli/README.zh-CN.md)
 
-Full-stack black-box website audit and release gate CLI (`site-gate`, Bun-first with Node.js `>= 22.18.0` fallback). Ships pinned programmatic Lighthouse (`13.7.0`) out of the box alongside five unified probes (`proto`, `sec`, `perf`, `quality`, `load`), DNS-pinned SSRF protection, waivers, per-host baseline diffs, and self-contained HTML reports.
+Full-stack black-box website audit and release gate CLI (`site-gate`, Bun-first with Node.js `>= 22.18.0` fallback). Ships pinned programmatic Lighthouse (`13.7.0`), bundled `axe-core` (`4.14.1`), built-in `node:tls` TLS auditing, built-in `node:http2` + keep-alive load testing, and built-in SSRF-pinned link/anchor scanning out of the box — zero extra global CLI installs required.
 
 ## Quick Start
 
@@ -40,4 +40,4 @@ site-gate init --yes
 ## Documentation
 
 - CLI contract & JSON payloads: [packages/site-gate-cli/docs](https://github.com/iyowei/clis/tree/main/packages/site-gate-cli/docs/README.md)
-- Programmable API & ADRs (`0033-0035`): [`@iyowei/site-gate`](https://github.com/iyowei/clis/tree/main/packages/site-gate#readme)
+- Programmable API & ADRs (`0033-0036`): [`@iyowei/site-gate`](https://github.com/iyowei/clis/tree/main/packages/site-gate#readme)

@@ -11,6 +11,7 @@ import { buildSafeSpawnInvocation } from './bridge-command.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
 import { resolveAbsoluteFromPath, waitWithTimeout } from './runtime.ts';
 import { buildSanitizedChildEnv } from './security.ts';
+import type { ProbeFinding } from './types.ts';
 
 export interface TestsslSummary {
   readonly status: 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
@@ -21,6 +22,50 @@ export interface TestsslSummary {
   readonly certDaysRemaining?: number | null;
   readonly vulnerableItems?: readonly string[];
   readonly reason?: string;
+}
+
+/** 将外部 `testssl.sh` 审计摘要转换为统一 `ProbeFinding` 条目 */
+export function appendTestsslFindings(
+  testssl: TestsslSummary,
+  locale: SiteGateLocale,
+  findings: ProbeFinding[],
+): void {
+  if (testssl.status === 'FAIL') {
+    findings.push({
+      id: 'sec:testssl',
+      probe: 'sec',
+      status: 'FAIL',
+      title: sgT(
+        locale,
+        `testssl.sh 检出高危 TLS 问题 (${testssl.vulnerableItems?.length ?? 0} 项, 证书剩余 ${String(testssl.certDaysRemaining ?? '?')} 天)`,
+        `testssl.sh detected high-severity TLS issues (${testssl.vulnerableItems?.length ?? 0} items, cert days=${String(testssl.certDaysRemaining ?? '?')})`,
+      ),
+      detail: testssl.vulnerableItems?.slice(0, 5).join('; '),
+    });
+  } else if (testssl.status === 'WARN') {
+    findings.push({
+      id: 'sec:testssl-cert-expiry',
+      probe: 'sec',
+      status: 'WARN',
+      title: sgT(
+        locale,
+        `TLS 证书即将过期 (剩余 ${String(testssl.certDaysRemaining)} 天)`,
+        `TLS certificate expiring soon (${String(testssl.certDaysRemaining)} days remaining)`,
+      ),
+      value: testssl.certDaysRemaining,
+    });
+  } else if (testssl.status === 'PASS') {
+    findings.push({
+      id: 'sec:testssl',
+      probe: 'sec',
+      status: 'PASS',
+      title: sgT(
+        locale,
+        `testssl.sh TLS 体检通过 (TLS1.2=${String(testssl.tls12)}, TLS1.3=${String(testssl.tls13)}, 证书剩余 ${String(testssl.certDaysRemaining ?? '?')} 天)`,
+        `testssl.sh TLS audit passed (TLS1.2=${String(testssl.tls12)}, TLS1.3=${String(testssl.tls13)}, cert days=${String(testssl.certDaysRemaining ?? '?')})`,
+      ),
+    });
+  }
 }
 
 function classifyTestsslStatus(

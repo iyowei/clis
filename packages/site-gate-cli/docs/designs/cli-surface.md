@@ -6,7 +6,7 @@
 ## 1. 命令面
 
 - `site-gate [url] [options]` / `site-gate audit [url] [options]`: 运行五大统一探针 (`proto` / `sec` / `perf` / `quality` / `load`)。传 `http(s)://...` 直接审计目标地址 (跳过本地拉起); 不传地址或附加 `--local` 时自动读取 `.site-gate.json` / `site-gate.config.json` 或探测本地构建目录启动生产等效服务。
-- `site-gate doctor [options]`: 严格只读探测运行时 (Bun/Node)、内置 `lighthouse`、Chrome/Chromium 以及 5 类可选外部适配器 (`testssl.sh` / `h2load` / `oha` / `lychee` / `axe`) 的绝对路径、版本、就绪状态与缺失安装命令。
+- `site-gate doctor [options]`: 严格只读探测运行时 (Bun/Node)、随包 `lighthouse` 与 `axe-core`、四大开箱内置引擎 (`tls` / `load` / `links` / `axe`)、Chrome/Chromium 以及 5 类可选外部覆盖工具 (`testssl.sh` / `h2load` / `oha` / `lychee` / `axe`) 的状态。
 - `site-gate init [options]`: 在当前目录生成极简 `.site-gate.json` (`--json` 或无 TTY 须显式传 `--yes`, 覆盖既有配置须传 `--force`)。
 - `site-gate baseline list|diff|prune [host] [options]`: 管理 `~/.cache/site-gate/<host>/history.jsonl` 历史水位线并执行回归 delta 对比或裁剪 (`--keep <n>`)。
 - `site-gate lang [system|en|zh]` / `site-gate update` / `site-gate uninstall`: 仓内标准共享子命令。
@@ -42,6 +42,6 @@
 
 - **元命令与共享子命令 (`stdout`)**: `--version --json` 返回 `{ ok: true, version }`; `--help --json` 返回 `{ ok: true, help }`; `lang` / `update` / `uninstall` 返回 `{ ok: true, ... }`。
 - **`site-gate [url] --json` (`stdout`)**: 通过返回 `{ ok: true, report }` (包含 `probes[]` 五大统一 `ProbeResult`、`disabledProbes[]`、`lighthouse`、`smoke`、`verdict`、`baselineDiff?`、`baselineSavedPath?`、`htmlReportPath?` 等); `--strict` 未通过时向 `stdout` 输出 `{ ok: false, code: "GATE_FAILED", report }` 并退出 `1`。
-- **`site-gate doctor --json` (`stdout`)**: 返回 `{ ok: true, doctor }` (含 `runtime`、`lighthouse`、`chrome`、`adapters.{testssl,h2load,oha,lychee,axe}`、`config`、`defaultBridge`)。
+- **`site-gate doctor --json` (`stdout`)**: 返回 `{ ok: true, doctor }` (含 `runtime`、`lighthouse`、`axeCore`、`builtins.{tls,load,links,axe}`、`chrome`、`adapters.{testssl,h2load,oha,lychee,axe}`、`config`、`defaultBridge`)。
 - **`site-gate init --json` / `site-gate baseline <action> --json` (`stdout`)**: 返回 `{ ok: true, ... }`。
 - **参数/运行期错误与取消 (`stderr`, `stdout` 为空)**: 单行无 ANSI `{ ok: false, error: { code, message } }`, 退出 `1` (取消为 `CANCELLED` 退 `130`)。

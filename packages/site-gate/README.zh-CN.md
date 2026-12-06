@@ -6,8 +6,8 @@
 
 ## 核心能力
 
-- **五大统一探针**: `proto` (raw/gzip/br 三编码、304、QUIC/IW10 与显式首包预算、预加载、H2 vs H3 路径 MTU 黑洞)、`sec` (CSP3 规则、安全响应头、指纹头泄漏与可选 `testssl.sh`)、`perf` (内置 `lighthouse@13.7.0`、`--cold-gpu`、长任务、规则豁免与 `PerfRunnerAdapter`)、`quality` (CDP 冒烟与声明式 E2E、死链/重定向/锚点扫描与可选 `lychee`/`axe`)、`load` (硬编码上限与 `--allow-load` 护栏的受控短时并发压测)。
-- **零全局 `lighthouse` 前置安装**: 随包精确锁定 `lighthouse@13.7.0` 并在运行 `perf` 时进程内懒加载复用, 非审计调用零解析开销。
+- **五大统一探针 (零额外工具安装)**: `proto` (raw/gzip/br 三编码、304、QUIC/IW10 与显式首包预算、预加载、H2 vs H3 路径 MTU 黑洞)、`sec` (CSP3 规则、安全响应头、指纹头泄漏、内置原生 `node:tls` 协议/证书/弱套件体检与可选 `testssl.sh`)、`perf` (内置 `lighthouse@13.7.0`、`--cold-gpu`、长任务、规则豁免与 `PerfRunnerAdapter`)、`quality` (CDP 冒烟与声明式 E2E、内置同源/外链/`srcset`/跨页锚点扫描、随包 `axe-core@4.14.1` 原生 CDP 无障碍审计与可选 `lychee`/`axe`)、`load` (内置 `node:http2` 多路复用 + HTTP/1.1 Keep-Alive 受控压测与可选 `oha`/`h2load`)。
+- **零全局额外工具前置安装**: 随包精确锁定 `lighthouse@13.7.0` 与 `axe-core@4.14.1` 并在需要时懒加载复用, 搭配内置 `node:tls` / `node:http2` 引擎, 非审计调用零解析开销。
 - **Bun 第一优先, Node 回退**: Bun 下走原生 `Bun.serve` / `Bun.file` / `Bun.write`, Node `>= 22.18.0` 下平滑降级 `node:http` 与原生全局 `WebSocket`。
 - **深度安全边界**: DNS IP 钉选防 SSRF 与 DNS Rebinding、手动逐跳重定向校验、子进程环境净化、原型污染与嵌套深度拦截、8-bit C1/ANSI 终端净化与严格 HTML XSS 转义。
 - **`--strict` 防假绿与源头原生双语 (`zh` / `en`)**: 拦截缺失得分 (`null`)、意外 `skip`、`runtimeError` 与零检查空跑, 支持透明的 `WAIVED` 规则豁免。
@@ -38,4 +38,4 @@ console.log(
 ## 文档
 
 - 命令行工具包: [`@iyowei/site-gate-cli`](https://github.com/iyowei/clis/tree/main/packages/site-gate-cli#readme)
-- 产品架构设计与 ADR (`0033-0035`): [packages/site-gate/docs](https://github.com/iyowei/clis/tree/main/packages/site-gate/docs/README.md)
+- 产品架构设计与 ADR (`0033-0036`): [packages/site-gate/docs](https://github.com/iyowei/clis/tree/main/packages/site-gate/docs/README.md)

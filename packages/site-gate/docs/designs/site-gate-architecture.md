@@ -5,7 +5,7 @@
 
 ## 1. 设计目标与性能第一选型
 
-1. **装即能用, 零额外前置工具**: 用户只需安装 `@iyowei/site-gate-cli`, 包体精确锁定 `"lighthouse": "13.7.0"` 自动携带可编程 Lighthouse 引擎, 无需额外全局安装 `lighthouse` CLI (见 [ADR 0033](../adrs/0033-bundled-programmatic-lighthouse-and-bun-first-bridges.md)); 所有可选外部适配器 (`testssl.sh`、`h2load`、`oha`、`lychee`、`axe`) 均有默认内置零外依实现或缺失优雅 `SKIP`。
+1. **装即能用, 零额外前置工具**: 用户只需安装 `@iyowei/site-gate-cli`, 包体精确锁定 `"lighthouse": "13.7.0"` 与 `"axe-core": "4.14.1"` (0 生命周期脚本, 0 增量下载), 并内置原生 `node:tls` 协议/证书体检、原生 `node:http2` 多路复用 + HTTP/1.1 Keep-Alive 压测以及 SSRF 钉选全量链接/外链/跨页锚点扫描 (见 [ADR 0033](../adrs/0033-bundled-programmatic-lighthouse-and-bun-first-bridges.md) 与 [ADR 0036](../adrs/0036-zero-extra-install-builtin-probes-and-bundled-axe.md)); 外部 CLI (`testssl.sh`、`h2load`、`oha`、`lychee`、`axe`) 仅保留为显式可选覆盖位, `--preset full` 默认零缺失工具 `SKIP`。
 2. **Bun 第一优先, Node 仅作回退**: 启动器与运行时原语一律优先走 Bun (`Bun.serve`、`Bun.file`、`Bun.write`、`Bun.sleep`), 无 Bun 时平滑回退到 Node.js (`>= 22.18.0`, `node:http` / `node:fs/promises` / 原生全局 `WebSocket`), 共享单源 TypeScript 实现 (对齐 [ADR 0006](../../../../docs/adrs/0006-dual-runtime-bun-first.md))。
 3. **性能第一优先的热路径设计**:
    - **懒加载 Lighthouse**: 仅当启用 `perf` 探针时动态 `import('lighthouse')` 并缓存; `--version`、`--help`、`doctor`、`init`、`baseline` 与 `--preset quick` 零解析开销 (Bun 冷启动 ~20ms)。
@@ -31,19 +31,19 @@
    - 首包预算校验 (QUIC `12 KB` / TCP IW10 `14.6 KB` + `budgets.htmlBrBytes` / `budgets.totalCriticalBrBytes` 硬门禁);
    - HTML `<link rel="preload">` 与 HTTP `Link` 预加载发现 (正确解析 `./` 与 `../`), HTML `no-cache` vs 指纹静态资产 `immutable`, `Alt-Svc` 与边缘缓存头采集;
    - 原生 Chrome CDP HTTP/2 (`--disable-quic`) vs HTTP/3 QUIC (`--enable-quic --origin-to-force-quic-on`) 路径 MTU 黑洞探针 (HTTPS 自动启用, HTTP 或无浏览器优雅 `SKIP`)。
-2. **`sec` (`probe-sec.ts`, 内建零外依 + `full` 可选 `testssl.sh`)**:
+2. **`sec` (`probe-sec.ts` + `probe-sec-tls.ts`, 100% 开箱即用 + 可选 `testssl.sh` 覆盖)**:
    - 严格 CSP3 解析 (`script-src` / `script-src-elem` 拦截裸 `'unsafe-inline'` 与 JS `'unsafe-eval'`, 放行 `'wasm-unsafe-eval'`, 区分 `style-src 'unsafe-inline'`, 审计 `frame-ancestors` / `base-uri` / `object-src` 与 `default-src` 回退);
    - 审计 `HSTS` (仅 HTTPS)、`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`COOP`、`Permissions-Policy` 与 `Server` / `X-Powered-By` 指纹头泄漏;
-   - `full` 档位可选桥接 `testssl.sh --jsonfile` 体检 TLS 1.2/1.3、0-RTT、证书剩余天数与高危漏洞 (缺失优雅 `SKIP`)。
+   - `full` 档位 (或 `sec.checkTls: true`) 自动运行内置原生 `node:tls` 体检 (SSRF IP 钉选 + SNI, 并发探测 TLS 1.3/1.2/1.1/1.0 协议矩阵、证书链可信与剩余天数、公钥强度、弱套件与 ALPN); 显式设置 `sec.runTestssl: true` 时可额外桥接本机 `testssl.sh`。
 3. **`perf` (`probe-perf.ts` + `lighthouse-gate.ts`)**:
    - 随包内置可编程 `lighthouse@13.7.0`, 支持 `--device mobile|desktop|both`、多路由、`--cold-gpu` (macOS 自动附加 Metal ANGLE)、`--cpu-slowdown`、四维评分 + 六大指标 (FCP/LCP/TBT/CLS/SI/TTFB) + 主线程长任务 (`>50ms`) + 主线程耗时拆解 Top 6 + 脚本启动耗时 Top 5 + 扣分项与 `waivers[]` (`WAIVED`) + HTML/JSON 报告落盘;
    - 预留 `PerfRunnerAdapter` 扩展接口 (`deps.perfAdapter`) 以对接 `sitespeed.io` / `Browsertime`。
-4. **`quality` (`probe-quality.ts` + `smoke-gate.ts`)**:
-   - 默认内置零外依 Chrome CDP 运行时冒烟 & 声明式 `smoke.steps[]` E2E + HTML 同源死链 / 重定向链 (>2 跳) / 页内 `#anchor` 扫描;
-   - `full` 档位可选桥接 `lychee` 与 `axe` (支持 `waivers[]`, 缺失优雅 `SKIP`)。
-5. **`load` (`probe-load.ts`)**:
+4. **`quality` (`probe-quality.ts` + `probe-quality-axe.ts` + `probe-quality-links.ts` + `smoke-gate.ts`)**:
+   - 默认内置零外依 Chrome CDP 运行时冒烟 & 声明式 `smoke.steps[]` E2E + HTML 同源死链 / `srcset` 与媒体标签 / 重定向链 (>2 跳) / 页内与跨页 `#anchor` 扫描;
+   - `full` 档位 (或 `quality.checkExternalLinks: true` / `quality.checkAxe: true`) 自动启用内置 SSRF 钉选跨源外链扫描 (每域名限并发 2, 区分反爬 `403`/`429`) 与随包 `axe-core@4.14.1` 经原生 Chrome CDP 注入无障碍审计 (复用冒烟会话 ~85ms, 穿透严格 CSP, 支持 `waivers[]`); 外部 `lychee` / `axe` CLI 保留为显式可选覆盖。
+5. **`load` (`probe-load.ts` + `probe-load-builtin.ts` + `probe-load-h2.ts`)**:
    - 仅显式开启 (`--only load` 或 `--preset full`), 按真实 DNS 解析 IP 对非回环公网目标强制要求 `--allow-load`;
-   - 硬编码并发 (`<= 20`)、时长 (`<= 15s`)、总请求数 (`<= 500`) 上限且禁跟重定向; 内置零外依并发压测默认实现, 可选桥接 `oha` / `h2load`, 产出 RPS 与 p50/p95/p99 尾延迟。
+   - 硬编码并发 (`<= 20`)、时长 (`<= 15s`)、总请求数 (`<= 500`) 上限且禁跟重定向; 默认内置引擎自动经 TLS ALPN 协商池化 `node:http2` 多路复用流 (`builtin-h2`) 或 `http.Agent`/`https.Agent` Keep-Alive 连接池 (`builtin-h1`), 产出 RPS、吞吐率与 TTFB/总延迟 p50/p95/p99, 保留 `oha` / `h2load` 显式覆盖。
 
 ## 4. 裁定、豁免、基线与 HTML 摘要报告
 

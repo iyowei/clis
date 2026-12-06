@@ -301,17 +301,24 @@ async function runSecStage(input: {
       };
     }
   }
+  const wantTls =
+    config.sec?.checkTls !== false &&
+    (deps.tlsAuditFn !== undefined || deps.fetchFn === undefined) &&
+    (input.preset === 'full' || config.sec?.checkTls === true);
   const probe = await runSecProbe({
     targetUrl: input.targetUrl,
+    allowLoopback: input.allowLoopback,
     headers: primaryHeaders,
     httpConfig: config.http,
     secConfig: config.sec,
     waivers: config.waivers,
-    runTestssl: input.preset === 'full',
+    runTls: wantTls,
+    runTestssl: config.sec?.runTestssl === true,
     timeoutMs,
     locale,
     signal: options.signal,
     resolveAdapterBin: deps.resolveAdapterBin,
+    tlsAuditFn: deps.tlsAuditFn,
   });
   return { probe, primaryHeaders, primaryHtml, primaryLinkHeaders };
 }
@@ -402,14 +409,24 @@ export async function executeProbePipeline(
       smokeConfig: config.smoke,
       qualityConfig: config.quality,
       runSmoke: true,
-      runOptionalAdapters: preset === 'full',
+      checkExternalLinks:
+        config.quality?.checkExternalLinks !== false &&
+        (preset === 'full' || config.quality?.checkExternalLinks === true),
+      checkAxe:
+        config.quality?.checkAxe !== false &&
+        (preset === 'full' ||
+          config.quality?.checkAxe === true ||
+          config.quality?.runAxe === true),
+      runOptionalAdapters: false,
       waivers: config.waivers,
       cwd: input.projectRoot,
       timeoutMs,
       locale,
       signal: options.signal,
       fetchFn: deps.fetchFn,
+      launchChromeFn: deps.launchChromeFn,
       runSmokeFn: deps.runSmokeFn,
+      axeRunner: deps.axeRunner,
       resolveAdapterBin: deps.resolveAdapterBin,
     });
     smokeResult = qOut.smoke;

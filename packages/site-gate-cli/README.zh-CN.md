@@ -2,7 +2,7 @@
 
 [English](https://github.com/iyowei/clis/blob/main/packages/site-gate-cli/README.md) | **中文**
 
-面向个人站长、独立开发者与 AI Agent 的全链路黑盒站点体检与上线门禁 CLI (`site-gate`, Bun 第一优先, 支持 Node.js `>= 22.18.0` 回退)。随包锁定内置可编程 Lighthouse (`13.7.0`), 一条命令串联 `proto` / `sec` / `perf` / `quality` / `load` 五大统一探针、规则豁免、历史基线对比与自包含 HTML 摘要报告。
+面向个人站长、独立开发者与 AI Agent 的全链路黑盒站点体检与上线门禁 CLI (`site-gate`, Bun 第一优先, 支持 Node.js `>= 22.18.0` 回退)。开箱即用内置可编程 Lighthouse (`13.7.0`)、随包 `axe-core` (`4.14.1`)、原生 `node:tls` 体检、原生 `node:http2` 多路复用压测与全量 SSRF 链接/锚点扫描, 无需用户额外安装任何外部工具。
 
 ## 快速上手
 
@@ -40,4 +40,4 @@ site-gate init --yes
 ## 文档
 
 - CLI 命令面与输出契约: [packages/site-gate-cli/docs](https://github.com/iyowei/clis/tree/main/packages/site-gate-cli/docs/README.md)
-- 可编程 API 与架构决策 (ADR 0033-0035): [`@iyowei/site-gate`](https://github.com/iyowei/clis/tree/main/packages/site-gate#readme)
+- 可编程 API 与架构决策 (ADR 0033-0036): [`@iyowei/site-gate`](https://github.com/iyowei/clis/tree/main/packages/site-gate#readme)
