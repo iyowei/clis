@@ -142,8 +142,9 @@ describe('fan boost 渲染面板与状态视图', () => {
       locale: 'zh',
     });
     expect(stripAnsi(zhColor)).toBe(zhPlain);
-    expect(zhPlain).toContain('55°C -> 63°C (自定义)');
+    expect(zhPlain).toContain('当前温区   55°C -> 63°C (自定义)');
     expect(zhPlain).toContain('55°C 起线性提速 -> 63°C 满速');
+    expect(zhPlain).toContain('起始温度 30–85°C · 满速温度 35–95°C');
     expect(zhPlain).toContain('auto <= 52°C 释放回自动');
 
     const enPlain = renderBoostStatus(baseReport, {
@@ -158,8 +159,9 @@ describe('fan boost 渲染面板与状态视图', () => {
     });
     expect(stripAnsi(enColor)).toBe(enPlain);
     expect(enPlain).not.toMatch(/[\u4e00-\u9fff]/);
-    expect(enPlain).toContain('55°C..63°C (custom)');
+    expect(enPlain).toContain('Active Range   55°C..63°C (custom)');
     expect(enPlain).toContain('Linear 55°C..63°C -> max');
+    expect(enPlain).toContain('Start temp 30–85°C · Full-speed temp 35–95°C');
 
     const jsonOut = JSON.parse(
       renderBoostStatus(baseReport, { color: false, json: true }),
@@ -355,14 +357,17 @@ describe('fan boost 子命令与高温 auto 协同', () => {
     // 1. 只读 fan boost 展示默认 45°C -> 63°C (无需安装守护)
     const view0 = await run(['boost']);
     expect(view0.code).toBe(0);
-    expect(view0.out).toContain('45°C -> 63°C (默认)');
+    expect(view0.out).toContain('45°C -> 63°C (默认 · 积极散热)');
+    expect(view0.out).toContain('默认策略散热很积极');
     expect(installed).toBe(false);
 
     // 2. 83.7°C 下执行 fan auto 立刻满速积极散热并自动启用守护
     const hotAuto = await run(['auto']);
     expect(hotAuto.code).toBe(0);
     expect(installed).toBe(true);
-    expect(hotAuto.out).toContain('已保存为系统自动温控 · 45°C->63°C 积极散热');
+    expect(hotAuto.out).toContain(
+      '已保存为系统自动温控 · 45°C->63°C 积极散热 (fan boost 可调)',
+    );
     expect(fans[0]!.mode).toBe('manual');
     expect(fans[0]!.targetRpm).toBe(6250);
 

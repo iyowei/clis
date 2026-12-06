@@ -18,7 +18,7 @@ This CLI is a thin parsing and rendering shell over [`@iyowei/fan`](https://www.
 >
 > - **AppleSMC**: Apple's System Management Controller on the logic board that exposes temperature sensors and fan controls on macOS.
 > - **LaunchDaemon**: A macOS system background service (`com.iyowei.fan`) that restores your preset on boot and wake, and releases fans to `auto` on sleep.
-> - **Active cooling (`auto` & floor) vs. `--fixed`**: By default `fan auto`, `fan set`, and `fan min` share a customizable linear thermal boost curve (default `45°C..63°C` to `maxRpm`, tunable via `fan boost <start> [full]` or `fan boost <start..full>`, start `30–85°C`, full `35–95°C`, min span `5°C`; `auto` releases back to `0 RPM` idle at `start - 3°C`); add `--fixed` to lock a constant RPM.
+> - **Active cooling (`auto` & floor) vs. `--fixed`**: By default `fan auto`, `fan set`, and `fan min` share an **intentionally aggressive cooling curve** (linear ramp from `45°C` to full speed at `63°C`; `auto` releases back to `0 RPM` idle at `start - 3°C`). Prefer quieter fans? Tune it anytime via `fan boost <start> [full]` or `fan boost <start..full>` (e.g. `fan boost 55 80`; allowed: start temp `30–85°C`, full-speed temp `35–95°C`, min span `5°C`); add `--fixed` to lock a constant RPM.
 
 ## Requirements
 
@@ -122,16 +122,16 @@ fan min
 # Optional: lock a constant RPM without automatic thermal boost
 fan set 3000 --fixed
 
-# Full speed or automatic thermal control (0 RPM idle, linear boost 45°C..63°C by default)
+# Full speed or automatic thermal control (0 RPM idle; aggressive 45°C..63°C boost by default, customizable via `fan boost`)
 fan max
 fan auto
 
-# Inspect or customize the system-wide linear thermal boost curve (default 45°C..63°C; start 30–85°C, full 35–95°C, span >=5°C)
+# Inspect or customize the linear thermal boost curve (default 45°C..63°C cools aggressively; allowed: start temp 30–85°C, full-speed temp 35–95°C, span >=5°C)
 fan boost
-fan boost 50
-fan boost 45 63
-fan boost 50..70
-fan boost default   # or: fan boost reset
+fan boost 50        # change start temp only (keeps current full-speed temp)
+fan boost 55 80     # softer curve for quieter fans
+fan boost 55..80    # range syntax
+fan boost default   # reset to 45°C..63°C (or: fan boost reset)
 
 # Temporary fixed-speed override without modifying the saved configuration (no thermal boost)
 fan set 50% --once
@@ -165,7 +165,7 @@ fan update
 
 > **Language**: `fan` automatically detects your macOS system UI language (`system` by default) and supports independent per-tool customization via `fan lang <system|en|zh>` (`~/.config/fan/lang.json`), per-run `--lang <system|en|zh>`, or `FAN_LANG` / `CLIS_LANG`.
 
-> **Tip**: No third-party fan app (such as `Macs Fan Control`) is required. Running `fan set` / `fan max` / `fan min` / `fan auto` / `fan boost <range|default>` persists your preset by default and keeps the `com.iyowei.fan` `LaunchDaemon` installed and synced: `auto`, `set`, and `min` share a configurable linear thermal boost curve (default `45°C..63°C`, customizable via `fan boost <start> [full]` or `start..full`, start `30–85°C`, full `35–95°C`, min span `5°C`), ramping linearly up to `maxRpm` and cooling back down (`auto` releases back to macOS `0 RPM` idle at `start - 3°C`), releasing fans to `auto` on non-docked lid close, sleep, and headless `DarkWake` (preserving speeds in docked external-display clamshell mode), restoring `state.json` on boot and full wake / lid open, and respecting `--once` temporary overrides. If you previously installed a GUI fan controller and left it running in the background with a fixed preset, quit it first so it does not overwrite `fan` CLI targets.
+> **Tip**: No third-party fan app (such as `Macs Fan Control`) is required. Running `fan set` / `fan max` / `fan min` / `fan auto` / `fan boost <range|default>` persists your preset by default and keeps the `com.iyowei.fan` `LaunchDaemon` installed and synced: `auto`, `set`, and `min` share an **intentionally aggressive default cooling curve** (`45°C..63°C` linear ramp to `maxRpm`; if you prefer quieter fans, customize it anytime via `fan boost <start> [full]` or `start..full`, e.g. `fan boost 55 80` — allowed: start temp `30–85°C`, full-speed temp `35–95°C`, min span `5°C`), cooling back down automatically (`auto` releases back to macOS `0 RPM` idle at `start - 3°C`), releasing fans to `auto` on non-docked lid close, sleep, and headless `DarkWake` (preserving speeds in docked external-display clamshell mode), restoring `state.json` on boot and full wake / lid open, and respecting `--once` temporary overrides. If you previously installed a GUI fan controller and left it running in the background with a fixed preset, quit it first so it does not overwrite `fan` CLI targets.
 
 > **`--json` shapes & `--` separator**:
 >
@@ -182,7 +182,7 @@ fan update
 
 `fan` follows six CLI standards:
 
-- **AI-Agent Friendly & Deterministic Execution**: structured `--json` output across status, `boost`, `-w --json` NDJSON streams, and error payloads (`{ ok: false, error: { code, message } }`); configurable linear thermal boost (`45°C..63°C` default across `auto` and floor presets); non-interactive speed control without repeated `sudo` once the root daemon is ready, routed over a local Unix socket (`v=1` strict allowlist) and backed by the `@iyowei/fan` API.
+- **AI-Agent Friendly & Deterministic Execution**: structured `--json` output across status, `boost`, `-w --json` NDJSON streams, and error payloads (`{ ok: false, error: { code, message, hint? } }`); configurable linear thermal boost (`45°C..63°C` aggressive default across `auto` and floor presets, tunable via `fan boost`); non-interactive speed control without repeated `sudo` once the root daemon is ready, routed over a local Unix socket (`v=1` strict allowlist) and backed by the `@iyowei/fan` API.
 - **[clig.dev](https://clig.dev)**: `stdout` vs. `stderr` separation, subcommand `--help` (`fan set --help`, `fan persist --help`), actionable hints for common mistakes, and `--json` (including NDJSON `--watch` streams and JSON error payloads).
 - **POSIX & GNU CLI conventions**: `-h` / `--help`, `-V` / `--version`, `kebab-case` flags (`--no-save`, `--fixed`), and predictable `0` / `1` exit codes.
 - **[`NO_COLOR`](https://no-color.org)**: disables ANSI colors on non-empty `NO_COLOR`, and disables in-place redraws / strips all ANSI escapes on `TERM=dumb` or non-TTY streams while keeping plain-text parity.

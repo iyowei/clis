@@ -18,7 +18,7 @@
 >
 > - **AppleSMC**: Mac 主板上负责传感器与风扇控制的硬件控制器 (仅 macOS 可用)。
 > - **LaunchDaemon**: macOS 系统级后台守护进程 (`com.iyowei.fan`), 负责开机与睡眠/开盖后恢复预设转速。
-> - **积极散热 (`auto` + 保底) vs `--fixed`**: 默认 `fan auto`、`fan set` 与 `fan min` 共享同一套可自定义线性积极散热温区 (默认 `45°C -> 63°C` 满速, 可用 `fan boost <起速> [满速]` 或 `fan boost <起速..满速>` 修改, 起速 `30–85°C`、满速 `35–95°C`、最小跨度 `5°C`; `auto` 降温至 `起速 - 3°C` 自动释放停转); 加上 `--fixed` 则锁死恒定转速。
+> - **积极散热 (`auto` + 保底) vs `--fixed`**: 默认 `fan auto`、`fan set` 与 `fan min` 共享同一套**偏积极的默认散热策略** (`45°C` 开始线性提速、`63°C` 即达满速; `auto` 降温至 `起始温度 - 3°C` 自动释放停转)。如果觉得默认风扇偏积极/偏响, 随时可用 `fan boost <起始温度> [满速温度]` 或 `fan boost <起始..满速>` 自行调整 (如 `fan boost 55 80`, 可调范围: 起始温度 `30–85°C`、满速温度 `35–95°C`, 间隔 `>= 5°C`); 加上 `--fixed` 则锁死恒定转速。
 
 ## 运行要求
 
@@ -122,16 +122,16 @@ fan min
 # 可选: 锁定恒定转速, 不随温度自动提速
 fan set 3000 --fixed
 
-# 开启全速模式或自动温控 (低负载可降至 0 RPM 停转, 默认 45°C 起线性提速至 63°C 满速)
+# 开启全速模式或自动温控 (低负载可降至 0 RPM 停转; 默认 45°C->63°C 散热很积极, 可用 fan boost 自调)
 fan max
 fan auto
 
-# 查看或修改全系统线性积极散热温区 (默认 45->63°C; 起速 30–85°C, 满速 35–95°C, 跨度 >=5°C)
+# 查看或调整积极散热曲线 (默认 45->63°C 较积极; 可调范围: 起始温度 30–85°C, 满速温度 35–95°C, 间隔 >=5°C)
 fan boost
-fan boost 50
-fan boost 45 63
-fan boost 50..70
-fan boost default   # 或 fan boost reset
+fan boost 50        # 仅改起始温度 (保留当前满速温度)
+fan boost 55 80     # 想更安静可调高起始与满速温度
+fan boost 55..80    # 同上, 区间写法
+fan boost default   # 恢复默认 45->63°C (或 fan boost reset)
 
 # 仅本次生效 (固定转速无高温提速), 不改写持久化配置 (唤醒前不会被守护覆写)
 fan set 50% --once
@@ -165,7 +165,7 @@ fan update
 
 > **中英双语支持**: `fan` 默认按操作系统首选语言自动展示 (`system`), 也支持通过 `fan lang <system|en|zh>` 独立持久化语言偏好 (`~/.config/fan/lang.json`), 或通过 `--lang <system|en|zh>`、`FAN_LANG`、`CLIS_LANG` 单次覆盖。
 
-> **说明**: 使用本工具无需安装 `Macs Fan Control` 等第三方风扇软件; 只需直接执行 `fan set 3000`、`fan set 60%`、`fan max`、`fan auto` 或 `fan boost 45 63` 即可改写并默认持久化系统风扇设定。执行持久化 `set` / `max` / `min` / `auto` / `boost` 时会自动确保内置 `LaunchDaemon` (`com.iyowei.fan`) 已安装并同步至最新原生助手 (`fan-helper`) 与 plist: `auto`、`set` 与 `min` 共享可自定义线性积极散热温区 (默认 `45°C -> 63°C` 满速, 可经 `fan boost <起速> [满速]` / `start..full` / `default` 修改, 起速 `30–85°C`、满速 `35–95°C`、最小跨度 `5°C`, 降温后保底模式回落至下限、`auto` 降至 `起速 - 3°C` 释放回 macOS 停转), 无外接屏合盖、系统睡眠及无用户活跃的后台 `DarkWake` 期间自动将风扇切回 `auto` 停转 (外接显示器合盖桌面模式与亮屏会话空闲息屏均保留转速), 开机与唤醒/开盖时按 `state.json` 恢复, 且自动识别并避让 `--once` 临时设定。如果本机之前装过并仍在后台运行第三方固定预设, 先退出对应软件即可避免冲突覆写。
+> **说明**: 使用本工具无需安装 `Macs Fan Control` 等第三方风扇软件; 只需直接执行 `fan set 3000`、`fan set 60%`、`fan max`、`fan auto` 或 `fan boost 55 80` 即可改写并默认持久化系统风扇设定。执行持久化 `set` / `max` / `min` / `auto` / `boost` 时会自动确保内置 `LaunchDaemon` (`com.iyowei.fan`) 已安装并同步至最新原生助手 (`fan-helper`) 与 plist: `auto`、`set` 与 `min` 共享同一套**偏积极的默认线性散热曲线** (`45°C` 起提速、`63°C` 满速; 如果偏好更安静, 可随时经 `fan boost <起始温度> [满速温度]` / `start..full` / `default` 自行调整, 可调范围: 起始温度 `30–85°C`、满速温度 `35–95°C`、间隔 `>= 5°C`, 降温后保底模式回落至下限、`auto` 降至 `起始温度 - 3°C` 释放回 macOS 停转), 无外接屏合盖、系统睡眠及无用户活跃的后台 `DarkWake` 期间自动将风扇切回 `auto` 停转 (外接显示器合盖桌面模式与亮屏会话空闲息屏均保留转速), 开机与唤醒/开盖时按 `state.json` 恢复, 且自动识别并避让 `--once` 临时设定。如果本机之前装过并仍在后台运行第三方固定预设, 先退出对应软件即可避免冲突覆写。
 
 > **--json 输出与 `--` 参数约定**:
 >

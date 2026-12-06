@@ -193,8 +193,8 @@ export function renderStrategyNoteLine(
     return okNoteLine(
       t(
         locale,
-        `保底下限模式 · 温度升高线性提速 (${boostStr}°C->${fullStr}°C, 降温回落)`,
-        `Floor mode · Linear ramp ${boostStr}°C..${fullStr}°C, holds floor when cool`,
+        `保底下限模式 · 温度升高线性提速 (${boostStr}°C->${fullStr}°C, fan boost 可调)`,
+        `Floor mode · Linear ramp ${boostStr}°C..${fullStr}°C (fan boost tunes)`,
       ),
       color,
     );

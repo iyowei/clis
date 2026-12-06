@@ -145,6 +145,12 @@ function buildMinCatalog(zh: boolean): HelpCatalog {
           ? 'min 会保持最低转; auto 可停转至 0 RPM'
           : 'min stays spinning; auto allows 0 RPM',
       },
+      {
+        label: zh ? '积极散热' : 'Auto Boost',
+        desc: zh
+          ? '默认 45->63°C 很积极, 可用 fan boost 自行调整'
+          : 'Aggressive 45..63°C default; fan boost tunes',
+      },
     ],
   });
 }
@@ -201,8 +207,8 @@ function buildAutoCatalog(zh: boolean): HelpCatalog {
     zh,
     subtitle: zh ? '自动温控 (含积极散热)' : 'Automatic Thermal Control',
     summary: zh
-      ? '低负载交还 macOS 停转至 0 RPM, 核心超起速阈值 (默认 45->63°C) 线性提速。'
-      : 'Allows 0 RPM idle; daemon linearly ramps above threshold (default 45..63°C).',
+      ? '低负载交还 macOS 停转; 默认 45->63°C 散热很积极, 可用 fan boost 自调。'
+      : '0 RPM idle; aggressive 45..63°C boost by default (customize via fan boost).',
     usage: [
       zh ? 'auto [选项]' : 'auto [options]',
       'auto --fan <index> [--once]',
@@ -241,8 +247,8 @@ function buildAutoCatalog(zh: boolean): HelpCatalog {
       {
         label: zh ? '自定义曲线' : 'Boost Curve',
         desc: zh
-          ? 'fan boost <起速> [满速] 可改; 降到起速 - 3°C 释放回自动'
-          : 'Use fan boost <start> [full]; releases 3°C below start',
+          ? '默认较积极; fan boost <起始> [满速] 可调, 降 3°C 释放'
+          : 'Aggressive default; fan boost <start> [full] tunes',
       },
       {
         label: zh ? '停用守护' : 'Remove',
@@ -259,13 +265,13 @@ function buildBoostCatalog(zh: boolean): HelpCatalog {
     zh,
     subtitle: zh ? '查看或修改积极散热曲线' : 'Thermal Boost Curve',
     summary: zh
-      ? '调 auto/保底线性曲线 (默认 45->63°C; 30-85 / 35-95°C, 跨度 >=5°C)。'
-      : 'Tune auto/floor curve (default 45..63°C; 30-85 / 35-95, span >=5°C).',
+      ? '默认 45->63°C 散热很积极; 可自调起始 (30-85°C) 与满速温度 (35-95°C)。'
+      : 'Aggressive 45..63°C default; tune start (30-85) & full temp (35-95°C).',
     usage: [
       zh
-        ? 'boost [起速 [满速]|起速..满速|default] [选项]'
+        ? 'boost [起始温度 [满速温度]|起始..满速|default] [选项]'
         : 'boost [start [full]|start..full|default] [options]',
-      'boost 45 63',
+      'boost 55 80',
     ],
     options: [
       { flag: '--json', desc: zh ? '以 JSON 格式输出' : 'Emit JSON result' },
@@ -279,22 +285,22 @@ function buildBoostCatalog(zh: boolean): HelpCatalog {
       {
         cmd: 'fan boost',
         desc: zh
-          ? '只读查看当前曲线与范围 (无需 sudo)'
-          : 'Inspect boost curve (no sudo)',
+          ? '只读查看当前温区、曲线与可调范围 (无需 sudo)'
+          : 'Inspect active curve & allowed range (no sudo)',
       },
       {
         cmd: 'fan boost',
         tail: [['arg', '50']],
         desc: zh
-          ? '仅改起速为 50°C (保留当前满速, 须留 >=5°C 跨度)'
-          : 'Set start to 50°C (keeps full temp, >=5°C span)',
+          ? '仅改起始温度为 50°C (保留当前满速, 间隔 >=5°C)'
+          : 'Set start temp to 50°C (keeps full temp, >=5°C)',
       },
       {
         cmd: 'fan boost',
-        tail: [['arg', '45 63']],
+        tail: [['arg', '55 80']],
         desc: zh
-          ? '同时改起速 45°C 与满速 63°C (也支持 45..63)'
-          : 'Set start 45°C & full 63°C (or 45..63)',
+          ? '调温和些: 55°C 起提速、80°C 满速 (也支持 55..80)'
+          : 'Softer curve: 55°C start, 80°C full (or 55..80)',
       },
       {
         cmd: 'fan boost',
@@ -305,6 +311,12 @@ function buildBoostCatalog(zh: boolean): HelpCatalog {
       },
     ],
     envNotes: [
+      {
+        label: zh ? '默认策略' : 'Default',
+        desc: zh
+          ? '45->63°C 散热较积极, 嫌吵可用 fan boost 55 80 调温和'
+          : '45..63°C cools aggressively; soften via fan boost 55 80',
+      },
       {
         label: zh ? '共享存储' : 'Storage',
         desc: zh

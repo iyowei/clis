@@ -74,7 +74,7 @@ export const CATALOG_ZH: HelpCatalog = {
     { name: 'auto', desc: '自动温控 (空闲可停转, 45°C->63°C 积极散热并记住)' },
     {
       name: 'boost [range]',
-      desc: '查看或改散热曲线 (起速 [满速] / default, 45->63°C)',
+      desc: '查看或调散热曲线 (默认 45->63°C 偏积极, 可自定)',
     },
     { name: 'apply', desc: '立即按已记住的持久化配置恢复全部风扇转速' },
     {
@@ -169,8 +169,8 @@ export const CATALOG_ZH: HelpCatalog = {
     { cmd: 'fan auto', desc: '自动温控 (空闲停转, 45°C->63°C 积极散热)' },
     {
       cmd: 'fan boost',
-      tail: [['arg', '45 63']],
-      desc: '设置起速与满速温度 (或单传起速 / default 恢复)',
+      tail: [['arg', '55 80']],
+      desc: '自定义起始与满速温度 (嫌默认太积极可调; default 恢复)',
     },
     {
       cmd: 'fan lang',
@@ -185,7 +185,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       label: '积极散热',
-      desc: 'auto/set/min 默认 45->63°C 线性提速; fan boost 可改',
+      desc: '默认 45->63°C 很积极 (auto/set/min); fan boost 可调',
     },
     {
       label: '守护联动',
@@ -253,7 +253,7 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       name: 'boost [range]',
-      desc: 'Inspect/tune boost curve (start [full] / default)',
+      desc: 'Inspect/tune boost curve (45..63°C aggressive)',
     },
     { name: 'apply', desc: 'Re-apply saved preset across all fans' },
     {
@@ -351,8 +351,8 @@ export const CATALOG_EN: HelpCatalog = {
     { cmd: 'fan auto', desc: 'Auto control (idle stop, 45..63°C boost)' },
     {
       cmd: 'fan boost',
-      tail: [['arg', '45 63']],
-      desc: 'Tune start & full boost temps (or default to reset)',
+      tail: [['arg', '55 80']],
+      desc: 'Customize start & full temps (softer; default resets)',
     },
     {
       cmd: 'fan lang',
@@ -367,7 +367,7 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       label: 'Auto Boost',
-      desc: 'auto/set/min linear 45..63°C (edit via fan boost)',
+      desc: 'Aggressive 45..63°C default; customize via fan boost',
     },
     {
       label: 'Sleep Sync',

@@ -138,8 +138,8 @@ export function unexpectedTokenMessage(
     if (lower === 'temp' || lower === 'threshold' || lower === 'thermal') {
       return t(
         locale,
-        `未知子命令 "${arg}" (查看或设置积极散热曲线请使用 fan boost [起速 [满速]|default], 如 fan boost 45 63)`,
-        `Unknown subcommand "${arg}" (use 'fan boost [start [full]|default]' to inspect or tune the boost curve, e.g. 'fan boost 45 63')`,
+        `未知子命令 "${arg}" (查看或调整积极散热曲线请使用 fan boost [起始温度 [满速温度]|default], 如 fan boost 55 80)`,
+        `Unknown subcommand "${arg}" (use 'fan boost [start [full]|default]' to inspect or tune the boost curve, e.g. 'fan boost 55 80')`,
       );
     }
     if (/^\d+(?:\.\d+)?%$/.test(arg) || /^\d+(?:\.\d+)?(?:rpm)?$/i.test(arg)) {

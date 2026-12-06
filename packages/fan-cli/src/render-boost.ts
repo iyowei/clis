@@ -165,24 +165,32 @@ export function renderBoostStatus(
     locale === 'en'
       ? [
           [
-            'Boost Range',
-            `${boostStr}°C..${fullStr}°C (${isDefault ? 'default' : 'custom'}) · start ${startRange}, full ${fullRange}`,
+            'Active Range',
+            `${boostStr}°C..${fullStr}°C (${isDefault ? 'default · aggressive' : 'custom'})`,
           ],
           [
             'Boost Curve',
             `Linear ${boostStr}°C..${fullStr}°C -> max · auto releases <= ${releaseStr}°C`,
+          ],
+          [
+            'Allowed',
+            `Start temp ${startRange} · Full-speed temp ${fullRange} (span >= ${String(MIN_BOOST_SPAN_C)}°C)`,
           ],
           ['Applies To', 'auto & floor presets (excludes --fixed / --once)'],
           ['Saved Preset', presetSummary],
         ]
       : [
           [
-            '散热温区',
-            `${boostStr}°C -> ${fullStr}°C (${isDefault ? '默认' : '自定义'}) · 起速 ${startRange} / 满速 ${fullRange}`,
+            '当前温区',
+            `${boostStr}°C -> ${fullStr}°C (${isDefault ? '默认 · 积极散热' : '自定义'})`,
           ],
           [
             '散热曲线',
             `${boostStr}°C 起线性提速 -> ${fullStr}°C 满速 · auto <= ${releaseStr}°C 释放回自动`,
+          ],
+          [
+            '可调范围',
+            `起始温度 ${startRange} · 满速温度 ${fullRange} (间隔 >= ${String(MIN_BOOST_SPAN_C)}°C)`,
           ],
           ['作用范围', 'auto 与保底下限模式 (--fixed / --once 除外)'],
           ['已存预设', presetSummary],
@@ -210,8 +218,8 @@ export function renderBoostStatus(
     neutralLine(
       t(
         locale,
-        `运行 fan boost 50 或 fan boost 45 63 改曲线, default 恢复默认 (${String(DEFAULT_BOOST_TEMP_C)}->${String(DEFAULT_BOOST_FULL_TEMP_C)}°C)`,
-        `Run 'fan boost 50' or 'fan boost 45 63' to tune, 'default' for ${String(DEFAULT_BOOST_TEMP_C)}..${String(DEFAULT_BOOST_FULL_TEMP_C)}°C`,
+        '默认策略散热很积极 · 想更安静可运行 fan boost 55 80 (default 恢复默认)',
+        "Aggressive default · Run 'fan boost 55 80' to soften ('default' resets)",
       ),
       options.color,
     ),

@@ -247,8 +247,8 @@ export function renderReport(
         okNoteLine(
           t(
             locale,
-            `已保存为系统自动温控 · ${boostStr}°C->${fullStr}°C 积极散热`,
-            `Saved as automatic thermal control · Boost ${boostStr}°C..${fullStr}°C`,
+            `已保存为系统自动温控 · ${boostStr}°C->${fullStr}°C 积极散热 (fan boost 可调)`,
+            `Saved as auto thermal · Boost ${boostStr}°C..${fullStr}°C (fan boost tunes)`,
           ),
           options.color,
         ),
