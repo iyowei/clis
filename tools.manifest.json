@@ -85,7 +85,7 @@
       "homebrew": {
         "desc": "Inspect and control Mac fan speeds via AppleSMC IOKit",
         "macosOnly": true,
-        "caveats": "fan reads AppleSMC sensors directly without sudo (zero Python / Xcode CLT dependency).\nYour first persisted write (`fan set`, `fan max`, `fan min`, `fan auto`, or `fan boost <start> [full]`)\nelevates once via sudo to install the background LaunchDaemon (`com.iyowei.fan`) for active cooling\nand reboot/wake restore. To release fans and remove the daemon before uninstalling, run:\n  fan auto --once && fan persist uninstall"
+        "caveats": "fan reads AppleSMC sensors directly without sudo (zero Python / Xcode CLT dependency).\nYour first persisted write (`fan set`, `fan max`, `fan min`, `fan auto`, or `fan boost <start> [full]`)\nelevates once via sudo to install the background LaunchDaemon (`com.iyowei.fan`) for active cooling\n(aggressive 45°C..63°C default; tune anytime via `fan boost`, e.g. `fan boost 55 80`) and reboot/wake\nrestore. To release fans and remove the daemon before uninstalling, run:\n  fan auto --once && fan persist uninstall"
       }
     },
     {
