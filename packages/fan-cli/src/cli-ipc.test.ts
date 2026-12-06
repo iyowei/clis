@@ -149,7 +149,7 @@ describe('fan-cli 本地守护 IPC 路由与 fail-closed 错误面', () => {
     ]);
   });
 
-  test('IPC 安全校验失败 (ipc_untrusted / ipc_unauthorized) 时 fail-closed 退 1 并输出双语结构化错误', async () => {
+  test('IPC 安全校验失败 (ipc_untrusted) 时 fail-closed 退 1 且不回退 sudo', async () => {
     const transport: FanTransport = {
       readFans: () => makeFans('auto', 0),
       applyWrites() {
