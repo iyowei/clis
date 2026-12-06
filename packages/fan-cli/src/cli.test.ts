@@ -115,7 +115,7 @@ function makeIsolatedHome(): string {
 }
 
 describe('runCli 编排', () => {
-  test('status / max / set / --once / apply / min / auto 与 persist 全链路', async () => {
+  test('max / set / --once / apply / min / auto 与 persist 全链路', async () => {
     const transport = makeStubTransport();
     const stateStore = makeStubStateStore();
     const persistOps = makeStubPersistOps(false);
