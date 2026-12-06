@@ -223,7 +223,7 @@ async function runBuiltinH1Load(options: {
           agent,
           lookup,
           ca: options.ca,
-          timeoutMs: Math.min(5000, Math.max(400, deadline - Date.now())),
+          timeoutMs: Math.min(5000, Math.max(2500, deadline - Date.now())),
           signal: options.signal,
         });
         latencies.push(sample.totalMs);
@@ -293,7 +293,7 @@ export async function runBuiltinPooledLoad(options: {
         pin: options.pin,
         parsedUrl,
         ca: options.ca,
-        timeoutMs: Math.min(options.durationMs, 3000),
+        timeoutMs: Math.min(Math.max(options.durationMs, 2000), 3000),
         signal: options.signal,
       });
       useH2 = alpn === 'h2';

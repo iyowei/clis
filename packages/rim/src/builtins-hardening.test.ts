@@ -10,6 +10,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
+  type IncomingMessage,
+  type ServerResponse,
+  createServer as createHttpServer,
+} from 'node:http';
+import {
   type ServerHttp2Stream,
   createServer as createH2PlainServer,
   createSecureServer as createH2SecureServer,
@@ -126,6 +131,16 @@ function makeRsa2048Cert(): { cert: string; key: string } {
     cert: `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`,
     key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
   };
+}
+
+function handleSlowLoadRequest(
+  _req: IncomingMessage,
+  res: ServerResponse,
+): void {
+  setTimeout(() => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+  }, 450);
 }
 
 function runAsyncNodeEval(
@@ -333,4 +348,30 @@ describe('内置 TLS/H2 双运行时与边界加固回归', () => {
       await new Promise<void>((res) => h2Srv.close(() => res()));
     }
   }, 30_000);
+
+  test('短 durationMs 压测不因 400ms 截断误杀健康在途请求 (450ms 慢响应正常收口)', async () => {
+    const slowSrv = createHttpServer(handleSlowLoadRequest);
+    await new Promise<void>((res) => slowSrv.listen(0, '127.0.0.1', res));
+    const addr = slowSrv.address();
+    const port = addr !== null && typeof addr === 'object' ? addr.port : 0;
+    try {
+      const out = await runBuiltinPooledLoad({
+        targetUrl: `http://127.0.0.1:${port}/`,
+        pin: {
+          hostname: '127.0.0.1',
+          address: '127.0.0.1',
+          family: 4,
+          isLoopback: true,
+        },
+        concurrency: 2,
+        durationMs: 300,
+        maxRequests: 4,
+        locale: 'en',
+      });
+      expect(out.errorCount).toBe(0);
+      expect(out.successCount).toBeGreaterThanOrEqual(2);
+    } finally {
+      await new Promise<void>((res) => slowSrv.close(() => res()));
+    }
+  }, 15_000);
 });

@@ -331,7 +331,7 @@ export async function runBuiltinH2Load(options: {
           const sample = await executeH2Stream({
             session,
             pathAndQuery,
-            timeoutMs: Math.min(5000, Math.max(400, deadline - Date.now())),
+            timeoutMs: Math.min(5000, Math.max(2500, deadline - Date.now())),
             signal: options.signal,
           });
           latencies.push(sample.totalMs);

@@ -84,7 +84,7 @@ async function runBuiltinLoad(options: {
           headers: { 'Accept-Encoding': 'br, gzip' },
           allowLoopback: options.allowLoopback,
           followRedirects: false,
-          timeoutMs: Math.min(5000, Math.max(500, deadline - Date.now())),
+          timeoutMs: Math.min(5000, Math.max(2500, deadline - Date.now())),
           readBody: true,
           maxWireBytes: 512 * 1024,
           locale: options.locale,
