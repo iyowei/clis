@@ -31,7 +31,7 @@ macOS 和 Linux 开发者平时装命令行工具, 最顺手的指令往往不�
 1. **必须已公开发布 (`private !== true`)**: 还在孵化或者准备首发阶段的包都会按 [包分类与发布协议](package-classification.md) 在 `package.json` 标上 `"private": true`, 扫描器自动跳过它们并记下跳过原因 (`包标记为 private: true`)。等这个包按 [npm 发布与新包首发操作指南](../releasing.md) 移除 `private` 完成首发后, 下一次同步自动纳管, 不用回来改公式生成代码。
 2. **必须声明零运行期外部依赖 (`listRuntimeDeps === []`)**: 扫描器把 `dependencies`、`peerDependencies` 与 `optionalDependencies` 并到一起检查 (构建期已经打进单文件产物的 `devDependencies` 不算在内)。只要运行期还留着外部包依赖, 在 Homebrew 的无网沙箱里就不可能仅靠拆包就跑起来, 必须额外维护一套极繁琐的 Ruby `resource` 块或补全离线依赖树。
 
-当前仓库里 `fan` (仅限 macOS)、`sweep`、`codd` 和 `wake` 全部通过这两道门槛; 而脚手架工具 `create-clis` 因为要在运行时动态加载 `prettier` 与 `@trivago/prettier-plugin-sort-imports` 格式化生成代码, 会被自动标记为 `eligible: false` (`声明了运行期外部依赖`), 继续走 `npm create clis` / `bun create clis` 与 [跨平台统一安装器](unified-installer.md), 不硬塞进 Homebrew。
+当前仓库里 `fan` (仅限 macOS)、`sweep`、`codd` 和 `wake` 全部通过这两道门槛; 其余三个 CLI 会被自动跳过 (`eligible: false`): `create-clis` 与 `rim` (`@iyowei/rim-cli`) 因声明了运行期外部依赖 (`prettier` / `@trivago/prettier-plugin-sort-imports`、`lighthouse` / `axe-core`) 继续走包管理器与 [跨平台统一安装器](unified-installer.md), 而 `doze` (`@iyowei/doze-cli`) 当前标有 `"private": true` 尚未在 npm 公开发布, 待首发后自动纳管。
 
 ### 顺手过一遍 `brew audit --strict` 的元数据清洗
 

@@ -21,10 +21,10 @@
 
 ## 按需双包与既有双包工具范式 (ADR 0010 / ADR 0019)
 
-集合内既有面向日常研发的四套独立 CLI 工具 (`sweep` / `codd` / `fan` / `wake`) 保留对称双包拆分 (`@iyowei/<name>` 可编程 API 主包 + `@iyowei/<name>-cli` CLI 薄壳包), 便于后续构建更高层集成工具或脚本时直接按 API 组合复用:
+集合内既有面向日常研发的六套独立 CLI 工具 (`sweep` / `codd` / `fan` / `wake` / `rim` / `doze`) 保留对称双包拆分 (`@iyowei/<name>` 可编程 API 主包 + `@iyowei/<name>-cli` CLI 薄壳包), 便于后续构建更高层集成工具或脚本时直接按 API 组合复用:
 
 1. **主包 / 可编程 API 包 (`@iyowei/<name>`, 无 `bin`)**: 承载全部核心业务逻辑、模板资产、类型声明 (`dist/index.js` + `dist/index.d.ts`, `sideEffects: false`) 及全套产品文档 (`packages/<name>/docs/`);
-2. **从包 / CLI 薄壳包 (`@iyowei/<name>-cli`, 有 `bin`)**: 只负责命令行参数解析、交互向导、终端渲染与从单一生成器产出的启动器 (`bin/*`, 经 `scripts/generate-launchers.ts` 统一下发并由 `lint:cli` 校验, 严禁手工复制), 通过 `devDependencies` 精确依赖对应 API 包并在构建期打成单文件产物 (`dist/cli.js`), 保持 CLI 分发零外部运行时依赖。
+2. **从包 / CLI 薄壳包 (`@iyowei/<name>-cli`, 有 `bin`)**: 只负责命令行参数解析、交互向导、终端渲染与从单一生成器产出的启动器 (`bin/*`, 经 `scripts/generate-launchers.ts` 统一下发并由 `lint:cli` 校验, 严禁手工复制), 通过 `devDependencies` 精确依赖对应 API 包并在构建期打成单文件产物 (`dist/cli.js`), 常规工具保持零外部运行时依赖 (个别需内置重型引擎的工具如 `@iyowei/rim-cli` 经 `dependencies` 显式锁定 `lighthouse` 与 `axe-core` 并排除于单文件打包)。
 
 后续新增工具按需选择单包或双包形态: 若明确只需要独立 CLI 发行 (`bin` + 自含核心) 可保持单包 (与 `create-clis` 相同), 需要对外提供独立可编程 API 时再拆成对称双包。**单/双包形态一律由维护者显式选定, 绝不由规则或字段自动判定。**
 
@@ -42,10 +42,10 @@
 
 ## 新增一个工具的最低门槛
 
-1. 直接执行 `bun run new:tool <name>` (按需附加 `--single` / `--macos-only` / `--desc-zh` / `--desc-en`): 自动生成双包或单包骨架、`tsconfig.json` `paths` 映射、`tools.manifest.json` 登记、全套 `bin/*` 启动器 (`scripts/generate-launchers.ts`) 及单包/根安装器同步 (`scripts/sync-tools.ts`), 实现零手工跨仓复制;
+1. 直接执行 `bun run new:tool <name>` (按需附加 `--single` / `--macos-only` / `--desc-zh` / `--desc-en`): 自动生成双包或单包骨架、`tsconfig.json` `paths` 映射、`tools.manifest.json` 登记、全套 `bin/*` 启动器 (`scripts/generate-launchers.ts`)、单包/根安装器同步 (`scripts/sync-tools.ts`), 并自动追加根中英文 README 包条目及运行 `bun fmt`, 实现零手工跨仓复制;
 2. 依赖方向满足[依赖方向纪律](dependency-direction.md) (由 `scripts/lint-dependency-direction.ts` 物理校验), CLI 契约与英文零 CJK 门禁由 `scripts/lint-cli-contracts.ts` 自动把关, 工具清单与安装器漂移由 `lint:tools` 自动把关;
 3. 未首发前保持 `package.json` 中的 `"private": true` 隔离;
-4. 在根中英文 README 包列表及 [docs/README.md](../README.md) 登记一行。
+4. 补齐 [docs/README.md](../README.md) 产品文档入口及根中英文 README 待首发说明。
 
 ## 修订记录
 
@@ -60,3 +60,4 @@
 | 2026-12-03 | 「仓内私有库」例子补齐 `@iyowei/cli-i18n` 与 `@iyowei/cli-tty`, 明确脚手架纯白名单模板隔离边界                                                                           |
 | 2026-12-03 | 收敛为「既有四套保留双包 + 新增按维护者显式选择决定单/双包」策略, 并注明 CLI 启动器须由单一生成器产出                                                                    |
 | 2026-12-04 | 引入 `tools.manifest.json`、`sync:tools` 与 `new:tool` 零摩擦新增流, 外迁通用研发技能 (见 [ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)) |
+| 2026-12-06 | 同步现行六套双包 (`sweep`/`codd`/`fan`/`wake`/`rim`/`doze`)、补充 `@iyowei/rim-cli` 运行期外部依赖口径及 `new:tool` 自动同步根 README 行为                               |

@@ -1,13 +1,13 @@
-# 工具清单与启动器单源流水线: 不靠人肉同步 5 个 CLI 的安装与入口
+# 工具清单与启动器单源流水线: 不靠人肉同步多 CLI 的安装与入口
 
-> 适用范围: 本仓从单工具扩展到 5 个 CLI 后的元数据登记、安装器生成、三端启动器派生与新增脚手架编排, 涵盖 `tools.manifest.json`、`sync:tools`、`generate-launchers.ts` 与 `new:tool` 四段链路。
+> 适用范围: 本仓从单工具扩展到 7 个 CLI (`codd` / `create-clis` / `sweep` / `fan` / `wake` / `rim` / `doze`) 后的元数据登记、安装器生成、三端启动器派生与新增脚手架编排, 涵盖 `tools.manifest.json`、`sync:tools`、`generate-launchers.ts` 与 `new:tool` 四段链路。
 
 ## 目录
 
 - [1. 为什么非得收成一条单源流水线](#1-为什么非得收成一条单源流水线)
 - [2. 怎么靠一份总清单管住全部工具元数据](#2-怎么靠一份总清单管住全部工具元数据)
-- [3. 一份清单怎么同步出 12 份安装脚本](#3-一份清单怎么同步出-12-份安装脚本)
-- [4. 五包 25 份启动器怎么统一模板又防劫持](#4-五包-25-份启动器怎么统一模板又防劫持)
+- [3. 一份清单怎么同步出全仓 16 份安装脚本](#3-一份清单怎么同步出全仓-16-份安装脚本)
+- [4. 全部 35 份启动器怎么统一模板又防劫持](#4-全部-35-份启动器怎么统一模板又防劫持)
 - [5. 除了安装和启动还有哪些下游直接读清单](#5-除了安装和启动还有哪些下游直接读清单)
 - [6. 平时改了东西该跑哪条命令](#6-平时改了东西该跑哪条命令)
 
@@ -25,7 +25,7 @@
 tools.manifest.json (唯一工具元数据)
   ├── scripts/sync-tools.ts (CI 闸门 lint:tools)
   │     ├── 双向对账工作区全部带 bin 的 CLI 包 (零漏登 / 零幽灵)
-  │     ├── 生成 5 包 x 2 = 10 份 packages/<cli>/install.{sh,ps1}
+  │     ├── 生成 N 包 x 2 = 14 份 packages/<cli>/install.{sh,ps1} (当前 N=7)
   │     │     └── 不含 win32 平台的工具 (如 fan) 直接产出 9 行零外网拒装脚本
   │     └── 覆写根 install.sh (11 块围栏) + install.ps1 (8 块围栏)
   ├── scripts/lib/homebrew-formula-core.ts
@@ -35,15 +35,15 @@ tools.manifest.json (唯一工具元数据)
 
 packages/*/package.json (bin / scripts.build / clisLauncher)
   └── scripts/generate-launchers.ts (CI 闸门 lint:cli)
-        └── 为全部 5 个 CLI 包生成 5 x 5 = 25 份 bin/* 文件
+        └── 为全部 7 个 CLI 包生成 7 x 5 = 35 份 bin/* 文件
 
 scripts/new-tool.ts (bun run new:tool <name>)
-  └── 建包 -> 写 tsconfig.json paths -> 写 tools.manifest.json -> 串联 generate-launchers + sync-tools
+  └── 建包 -> 写 tsconfig.json paths -> 写 tools.manifest.json -> 串联 generate-launchers + sync-tools -> 追加根 README + bun fmt
 ```
 
 ## 2. 怎么靠一份总清单管住全部工具元数据
 
-把名单收进一份文件只是第一步。如果清单本身没有强校验, 谁随手填错一个环境变量前缀或者漏掉一个平台的拒装提示, 下游渲染出来的安装脚本照样会翻车。所以我把根目录的 [tools.manifest.json](../../tools.manifest.json) 交给 [scripts/lib/tools-manifest.ts](../../scripts/lib/tools-manifest.ts) 里的 `parseToolsManifest` 做强类型把关, 字段缺项、重名或格式越界都会在生成前直接抛错截停。目前清单里登记了 5 个 CLI: `codd`、`create-clis`、`sweep`、`fan`、`wake`。
+把名单收进一份文件只是第一步。如果清单本身没有强校验, 谁随手填错一个环境变量前缀或者漏掉一个平台的拒装提示, 下游渲染出来的安装脚本照样会翻车。所以我把根目录的 [tools.manifest.json](../../tools.manifest.json) 交给 [scripts/lib/tools-manifest.ts](../../scripts/lib/tools-manifest.ts) 里的 `parseToolsManifest` 做强类型把关, 字段缺项、重名或格式越界都会在生成前直接抛错截停。目前清单里登记了 7 个 CLI: `codd`、`create-clis`、`sweep`、`fan`、`wake`、`rim`、`doze`。
 
 清单的顶层骨架很克制, 只有 4 个必填字段:
 
@@ -62,7 +62,7 @@ scripts/new-tool.ts (bun run new:tool <name>)
 
 并不是每个工具都非得填满三层。像 `create-clis` 因为运行期依赖 `prettier`, 在 Homebrew 断网的离线构建沙箱里没法直接安装, 清单里就干脆不写 `homebrew` 段; 下游的 `discoverHomebrewClis()` 也会根据 `listRuntimeDeps(pkg).length > 0` 自动跳过 `create-clis`, 两边刚好对得上号。
 
-## 3. 一份清单怎么同步出 12 份安装脚本
+## 3. 一份清单怎么同步出全仓 16 份安装脚本
 
 有了总清单, 下一步就是让全部安装脚本只认这一份输入。同步逻辑统一收在 [scripts/sync-tools.ts](../../scripts/sync-tools.ts) 里, 同一个脚本分成写回和只读两种模式: 日常改完清单跑 `bun run sync:tools` 落盘刷新, CI 验证组里则并行跑 `lint:tools` (`bun scripts/sync-tools.ts --check`) 核对磁盘文件有没有偏离渲染结果。
 
@@ -73,12 +73,12 @@ scripts/new-tool.ts (bun run new:tool <name>)
 - **清单向工作区核对**: 清单里登记的每条工具都必须在工作区里真实存在, 且 `package`、`bin`、`bin/<entryFile>` 与对应 `package.json` 逐字一致; 声明了 `apiDir` / `apiPackage` 时, 同样核对主包存在且包名匹配;
 - **工作区向清单核对**: 只要工作区里冒出任何一个带 `bin` 却漏登进 `tools.manifest.json` 的包, 脚本直接报错叫停, 并提示先登记再跑 `bun run sync:tools`。
 
-### 3.2 一次刷齐 12 份安装脚本, 不支持 Windows 就地拒装
+### 3.2 一次刷齐 16 份安装脚本, 不支持 Windows 就地拒装
 
-对账通过后, 脚本按清单把全仓受管安装脚本一次性刷齐。按当前 5 个工具算, 受管文件一共对应 `5 x 2 + 2 = 12` 份 (`checkedFiles === manifest.tools.length * 2 + 2`), 分成三批处理:
+对账通过后, 脚本按清单把全仓受管安装脚本一次性刷齐。按当前 7 个工具算, 受管文件一共对应 `7 x 2 + 2 = 16` 份 (`checkedFiles === manifest.tools.length * 2 + 2`), 分成三批处理:
 
-1. **各包 `install.sh` (5 份)**: 由 [scripts/lib/tools-installer-render.ts](../../scripts/lib/tools-installer-render.ts) 的 `renderToolInstallSh()` 渲染并赋 `0755` 权限。这层包装脚本负责校验 `--tool` 不跨工具误用, 同时校验 `<PREFIX>_INSTALLER_URL` 的协议与字符安全; 身处本地源码仓内时直接 `exec` (用目标进程原地替换当前 shell 进程, 不多留父进程) 上两级目录的根 `install.sh`, 走远端管道执行时则用 `curl --proto` / `wget --max-redirect=0` 逐跳防降级与跨协议重定向拉取根 `install.sh`, 再带 `CLIS_INVOKED_BY_WRAPPER=1` 转发。
-2. **各包 `install.ps1` (5 份)**: `renderToolInstallPs1()` 按 `supportsWindowsTool(tool)` 分流。支持 `win32` 的工具生成标准 PowerShell 包装脚本, 校验 `-Tool` / `-InstallerUrl` 与防 HTTPS 降级重定向, 并保留已有的 `UTF-8 BOM` (文件头字节顺序标记, 方便 Windows PowerShell 5.1 正确解码中文); 不支持 `win32` 的工具 (目前是 `platforms: ["darwin"]` 的 `fan`) **不生成任何网络请求代码**, 直接渲染成 9 行零外网秒拒脚本 ([packages/fan-cli/install.ps1](../../packages/fan-cli/install.ps1)), 读取 `CLIS_LANG` / `LC_ALL` / `LANG` 按中英文往 `stderr` (标准错误输出流) 报明需要 `AppleSMC` (macOS 硬件传感器与风扇控制内核接口) 并立刻 `exit 1`。
+1. **各包 `install.sh` (7 份)**: 由 [scripts/lib/tools-installer-render.ts](../../scripts/lib/tools-installer-render.ts) 的 `renderToolInstallSh()` 渲染并赋 `0755` 权限。这层包装脚本负责校验 `--tool` 不跨工具误用, 同时校验 `<PREFIX>_INSTALLER_URL` 的协议与字符安全; 身处本地源码仓内时直接 `exec` (用目标进程原地替换当前 shell 进程, 不多留父进程) 上两级目录的根 `install.sh`, 走远端管道执行时则用 `curl --proto` / `wget --max-redirect=0` 逐跳防降级与跨协议重定向拉取根 `install.sh`, 再带 `CLIS_INVOKED_BY_WRAPPER=1` 转发。
+2. **各包 `install.ps1` (7 份)**: `renderToolInstallPs1()` 按 `supportsWindowsTool(tool)` 分流。支持 `win32` 的工具生成标准 PowerShell 包装脚本, 校验 `-Tool` / `-InstallerUrl` 与防 HTTPS 降级重定向, 并保留已有的 `UTF-8 BOM` (文件头字节顺序标记, 方便 Windows PowerShell 5.1 正确解码中文); 不支持 `win32` 的工具 (目前是 `platforms: ["darwin"]` 的 `fan`) **不生成任何网络请求代码**, 直接渲染成 9 行零外网秒拒脚本 ([packages/fan-cli/install.ps1](../../packages/fan-cli/install.ps1)), 读取 `CLIS_LANG` / `LC_ALL` / `LANG` 按中英文往 `stderr` (标准错误输出流) 报明需要 `AppleSMC` (macOS 硬件传感器与风扇控制内核接口) 并立刻 `exit 1`。
 3. **根 `install.sh` 与 `install.ps1` (2 份)**: 根脚本里大段下载、解包和校验逻辑都是手写的, 同步脚本不是拿整份模板去覆写根脚本, 而是通过 `# BEGIN:GENERATED_TOOLS_<KEY>` 到 `# END:GENERATED_TOOLS_<KEY>` 围栏做定点替换 ([scripts/lib/tools-root-blocks.ts](../../scripts/lib/tools-root-blocks.ts))。就像活页手册里把常变的目录页夹在固定插槽中, 换清单只抽换围栏里那几块, 围栏以外的手写主逻辑一字不动; 缺了这套围栏, 要么手写逻辑被迫全塞进模板字符串里难以维护, 要么根菜单又得退回手工同步。受管围栏按两端分别如下:
    - `install.sh` 有 11 块围栏: `HELP_TOOLS_EN`、`HELP_ENV_EN`、`HELP_TOOLS_ZH`、`HELP_ENV_ZH`、`MENU_EN`、`MENU_ZH`、`MENU_CASE`、`NO_TOOL_EN`、`NO_TOOL_ZH`、`RESOLVE_TOOL_SPEC`、`GET_TOOL_ENV`;
    - `install.ps1` 有 8 块围栏: `HELP_TOOLS_EN`、`HELP_ENV_EN`、`HELP_TOOLS_ZH`、`HELP_ENV_ZH`、`RESOLVE_TOOL_SPEC`、`MENU_EN`、`MENU_ZH`、`MENU_SWITCH`。
@@ -92,14 +92,14 @@ scripts/new-tool.ts (bun run new:tool <name>)
 
 这层钉死机制不是一条写死就再也改不了的硬路径。如果用户后来手动删掉了当时钉死的系统 Bun 或 Node, `shim` 不会变成死链, 而是平滑回退到常规动态探测: 按绝对 `PATH` 顺次查找系统 `bun` -> 合格的系统 `node >= 22.18.0` -> 私有 `runtime/bun`。
 
-## 4. 五包 25 份启动器怎么统一模板又防劫持
+## 4. 全部 35 份启动器怎么统一模板又防劫持
 
 工具装进机器后, 真正把命令拉起来的是每个 CLI 包自带的 `bin/` 目录。这一块归 [scripts/generate-launchers.ts](../../scripts/generate-launchers.ts) 与两份模板模块 ([scripts/lib/launcher-template.ts](../../scripts/lib/launcher-template.ts)、[scripts/lib/launcher-mjs-template.ts](../../scripts/lib/launcher-mjs-template.ts)) 统一渲染。我刻意没有再给启动器另造第二份工具表, 而是让 `deriveLauncherSpec()` 直接从各 CLI 包的 `package.json` 推导规格:
 
 - `cliFile`: 从 `scripts.build` 里的 `--outfile=dist/<file>` 正则提取, 缺省为 `cli.js`;
 - `sourceFallback`: 读取 `package.json` 的可选字段 `clisLauncher.sourceFallback`, 仅显式设为 `false` 时禁用 `src/cli.ts` 回退。目前 `codd-cli` 与 `create-clis` 设为 `false`, 因为这两个包依赖构建期生成的模板资产, 没跑过 `build` 光靠源码跑不起来。
 
-每个 CLI 包固定产出 5 份文件, 5 个包加在一起共 25 份:
+每个 CLI 包固定产出 5 份文件, 当前 7 个包加在一起共 35 份:
 
 | 文件               | 是否进 npm 包 (`files`) | 角色                                                                                               |
 | ------------------ | ----------------------- | -------------------------------------------------------------------------------------------------- |
@@ -125,20 +125,21 @@ scripts/new-tool.ts (bun run new:tool <name>)
 - **Homebrew Formula 生成器 ([scripts/lib/homebrew-formula-core.ts](../../scripts/lib/homebrew-formula-core.ts))**: `buildHomebrewCatalog()` 直接把 `tools.manifest.json` 里的 `homebrew` 段映射成 `HOMEBREW_TOOL_CATALOG`; `discoverHomebrewClis()` 联合工作区 `package.json` 过滤出「已公开发布 (`private !== true`) 且运行期零外部依赖」的 CLI。渲染 Ruby `Formula` (Homebrew 的软件安装配方脚本) 时, 生成器自动注入 `CLIS_ENTRY_ARGV1`、`CLIS_BUN_ISOLATED=1`、`--config="#{libexec}/bin/bunfig.toml"` 与 `--no-env-file`, 并用 npm registry 的 `SRI` (子资源完整性校验, 支持 `sha512` / `sha256`) 或 `SHA-1` 核验 `tarball` (npm 分发的 `.tgz` 压缩包) 完整性。详细发布编排见 [Homebrew Tap 分发管线](homebrew-tap-pipeline.md)。
 - **安装器测试套件 ([scripts/install.test.ts](../../scripts/install.test.ts) 与 [scripts/sync-tools.test.ts](../../scripts/sync-tools.test.ts))**: 测试按 `tools.manifest.json` 动态遍历全部工具, 逐个校验单包脚本、根安装器围栏、`PINNED_RUNTIME` / `CLIS_PINNED_RUNTIME` 以及非 Windows 拒装逻辑。新增工具后测试自动覆盖, 不用手工加断言。
 
-Homebrew 配方生成与安装器测试都是从清单往外读; 反过来, 往清单里添新工具的动作也被我收成了一条命令 ([scripts/new-tool.ts](../../scripts/new-tool.ts))。跑一条 `bun run new:tool <name>` (支持 `--single` 单包、`--macos-only`、`--scope`、`--desc-zh`、`--desc-en`、`--dry-run`), 脚手架会按顺序做完 4 件事:
+Homebrew 配方生成与安装器测试都是从清单往外读; 反过来, 往清单里添新工具的动作也被我收成了一条命令 ([scripts/new-tool.ts](../../scripts/new-tool.ts))。跑一条 `bun run new:tool <name>` (支持 `--single` 单包、`--macos-only`、`--scope`、`--desc-zh`、`--desc-en`、`--dry-run`), 脚手架会按顺序做完 5 件事:
 
 1. 经 [scripts/lib/new-tool-templates.ts](../../scripts/lib/new-tool-templates.ts) 与 [scripts/lib/new-tool-cli-template.ts](../../scripts/lib/new-tool-cli-template.ts) 生成双包或单包骨架 (源码与构建、发布脚本不依赖 Bun 专属的 `import.meta.dir` / `import.meta.main`, 兼容 Node 与 Bun 双运行时; `--macos-only` 自动写入 `"os": ["darwin"]`);
 2. 双包模式时把新 API 包的源码映射插进根 `tsconfig.json` 的 `compilerOptions.paths`;
 3. 往 `tools.manifest.json` 追加新条目;
-4. 直接调用 `syncAllLaunchers()` 与 `syncTools()`, 一次性产出 5 份 `bin/*` 启动器、2 份单包安装脚本并刷新根 `install.{sh,ps1}`。
+4. 直接调用 `syncAllLaunchers()` 与 `syncTools()`, 一次性产出 5 份 `bin/*` 启动器、2 份单包安装脚本并刷新根 `install.{sh,ps1}`;
+5. 自动向根 `README.md` / `README.zh-CN.md` 追加包列表条目并调用 `bun fmt` 格式化全部新建与更新文件。
 
 ## 6. 平时改了东西该跑哪条命令
 
 整条流水线铺好之后, 平时维护不用再背那十几处散落文件的位置。不同改动该跑哪条命令, 记下面这四条就够了:
 
 - **新增一个 CLI 工具**: 跑 `bun run new:tool <name> --desc-zh "..." --desc-en "..."`, 随后跑 `bun install && bun run ci`; 如果准备公开发布到 npm, 再按 [包分类与发布协议](package-classification.md) 去掉 `"private": true` 并补齐 `packages/<pkg>/docs/`。
-- **改了工具描述、别名、平台支持或 Homebrew `caveats`**: 只改 `tools.manifest.json`, 然后跑 `bun run sync:tools` 刷新全部 12 份安装脚本; 跑 `bun run sync:tools --check` 验证零漂移。
-- **改了启动器逻辑**: 只改 `scripts/lib/launcher-template.ts` 或 `scripts/lib/launcher-mjs-template.ts`, 然后跑 `bun scripts/generate-launchers.ts` 同步全仓 25 份 `bin/*` 文件; 跑 `bun scripts/generate-launchers.ts --check` 验证零漂移。
+- **改了工具描述、别名、平台支持或 Homebrew `caveats`**: 只改 `tools.manifest.json`, 然后跑 `bun run sync:tools` 刷新全仓 16 份安装脚本; 跑 `bun run sync:tools --check` 验证零漂移。
+- **改了启动器逻辑**: 只改 `scripts/lib/launcher-template.ts` 或 `scripts/lib/launcher-mjs-template.ts`, 然后跑 `bun scripts/generate-launchers.ts` 同步全仓 35 份 `bin/*` 文件; 跑 `bun scripts/generate-launchers.ts --check` 验证零漂移。
 - **改了某包 `package.json` 的 `clisLauncher.sourceFallback` 或 `--outfile`**: 同样跑一次 `bun scripts/generate-launchers.ts`, 否则 `lint:cli` 会直接报错。
 
 平时只要改对源文件、跑对刷新命令, 剩下的派生安装脚本和启动器文件有没有漏改、有没有悄悄分叉, 全交给 `lint:tools` 和 `lint:cli` 去盯就行。
@@ -154,6 +155,7 @@ Homebrew 配方生成与安装器测试都是从清单往外读; 反过来, 往�
 | 日期       | 修订说明                                                                                                                     |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | 2026-12-04 | 初版: 依据 `tools.manifest.json`、`sync-tools.ts`、`generate-launchers.ts`、`new-tool.ts` 与 `homebrew-formula-core.ts` 整理 |
+| 2026-12-06 | 同步 7 个 CLI (16 份安装脚本、35 份启动器) 及 `new:tool` 自动追加根 README 与 `bun fmt` 步骤                                 |
 
 ## 相关
 

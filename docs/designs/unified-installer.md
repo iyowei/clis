@@ -28,7 +28,7 @@
 
 ### 根脚本收口与薄包装分流
 
-我把全部安装、校验、解包和卸载逻辑收死在仓库根目录的 [install.sh](../../install.sh) 与 [install.ps1](../../install.ps1), 各产品包目录只保留由 [scripts/sync-tools.ts](../../scripts/sync-tools.ts) 从 [tools.manifest.json](../../tools.manifest.json) 单源生成的薄包装入口 (详见 [工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)): 跨平台工具的薄包装脚本 (`install.sh` 约 227 行含逐跳防降级逻辑, `install.ps1` 约 137 行) 只负责把自己的工具名钉死、拒绝跨工具参数并把命令行转发给根脚本; 仅支持 macOS 的 `fan` 在 Windows 侧 ([packages/fan-cli/install.ps1](../../packages/fan-cli/install.ps1)) 则直接收成 9 行零外网拒装脚本, 不发起任何下载请求即可明确报错退出。仓库里五个带 `bin` 的 CLI 工具覆盖如下:
+我把全部安装、校验、解包和卸载逻辑收死在仓库根目录的 [install.sh](../../install.sh) 与 [install.ps1](../../install.ps1), 各产品包目录只保留由 [scripts/sync-tools.ts](../../scripts/sync-tools.ts) 从 [tools.manifest.json](../../tools.manifest.json) 单源生成的薄包装入口 (详见 [工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)): 跨平台工具的薄包装脚本 (`install.sh` 约 227 行含逐跳防降级逻辑, `install.ps1` 约 137 行) 只负责把自己的工具名钉死、拒绝跨工具参数并把命令行转发给根脚本; 仅支持 macOS 的 `fan` 在 Windows 侧 ([packages/fan-cli/install.ps1](../../packages/fan-cli/install.ps1)) 则直接收成 9 行零外网拒装脚本, 不发起任何下载请求即可明确报错退出。仓库里当前七个带 `bin` 的 CLI 工具覆盖如下 (注: `doze` 当前暂标 `private: true` 待首发, 首发前可通过 `--from-tarball` / `-FromTarball` 本地 `.tgz`/直链或 `--registry` / `-Registry` 私有源安装):
 
 | 工具名        | npm 包名            | 环境变量前缀  | 运行系统 | POSIX / Windows 薄包装                                                                                      |
 | ------------- | ------------------- | ------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
@@ -37,6 +37,8 @@
 | `sweep`       | `@iyowei/sweep-cli` | `SWEEP`       | 全平台   | [install.sh](../../packages/sweep-cli/install.sh) / [install.ps1](../../packages/sweep-cli/install.ps1)     |
 | `fan`         | `@iyowei/fan-cli`   | `FAN`         | 仅 macOS | [install.sh](../../packages/fan-cli/install.sh) / [install.ps1](../../packages/fan-cli/install.ps1)         |
 | `wake`        | `@iyowei/wake-cli`  | `WAKE`        | 全平台   | [install.sh](../../packages/wake-cli/install.sh) / [install.ps1](../../packages/wake-cli/install.ps1)       |
+| `rim`         | `@iyowei/rim-cli`   | `RIM`         | 全平台   | [install.sh](../../packages/rim-cli/install.sh) / [install.ps1](../../packages/rim-cli/install.ps1)         |
+| `doze`        | `@iyowei/doze-cli`  | `DOZE`        | 全平台   | [install.sh](../../packages/doze-cli/install.sh) / [install.ps1](../../packages/doze-cli/install.ps1)       |
 
 别看包装脚本结构轻薄, 里面藏着几道防走偏的细节。包装脚本只认自己专属的 `<TOOL>_INSTALLER_URL` (例如 `FAN_INSTALLER_URL`), 不读取公共的 `CLIS_INSTALLER_URL`, 避免某个工具自定义镜像把整台机器上其他脚本的下载地址也带偏; 如果没有传自定义地址且脚本就在本地仓库检出目录里 (`../../install.sh` 或 `../../install.ps1` 存在), 包装脚本会跳过网络下载直接调用本地根脚本并带上 `CLIS_INVOKED_BY_WRAPPER=1`, 这样本地调试和 E2E (端到端) 测试不用先推上 GitHub 就能跑通真实链路。需要从远端拉取数据时, 根脚本 [install.sh](../../install.sh) 与各包 POSIX 包装脚本对 `https://` 地址都会强锁 `curl --proto '=https' --proto-redir '=https'` (`wget` 回退路径统一关闭自动重定向 `--max-redirect=0` 并逐跳核验 `Location`) 阻断降级跳回明文 `http://` 或跨协议跳转, 显式传入的 `http://` 本地测试源仅允许 `http`/`https` 协议, Windows 侧则提前打开 TLS 1.2 并逐跳拦降级; 下载完成后还会先验第一行是不是 `#!/bin/sh` 或脚本正文含不含 `Invoke-ClisInstall`, 防止网络门户劫持返回一个 HTML 错误页也被当成脚本喂给解释器执行。
 
@@ -44,7 +46,7 @@
 
 ### 交互分流、参数校验与无 Python 依赖的 `fan`
 
-直接执行根脚本而不指定工具名时, 安装器会先看当前环境: 只要不在 `CI`、没有设 `CLIS_NON_INTERACTIVE` 也没传 `-y` / `--yes` / `-Yes`, 就通过终端或 `/dev/tty` 弹出 `1-5` 数字菜单让用户选一个工具; 在管道或非交互环境下如果没给工具名, 脚本直接报错退出, 并给出可直接复制执行的 `--tool` / `CLIS_TOOL` 示例。
+直接执行根脚本而不指定工具名时, 安装器会先看当前环境: 只要不在 `CI`、没有设 `CLIS_NON_INTERACTIVE` 也没传 `-y` / `--yes` / `-Yes`, 就通过终端或 `/dev/tty` 弹出 `1-7` 数字菜单 (随 `tools.manifest.json` 长度动态生成) 让用户选一个工具; 在管道或非交互环境下如果没给工具名, 脚本直接报错退出, 并给出可直接复制执行的 `--tool` / `CLIS_TOOL` 示例。
 
 平台检查会在下载任何东西之前立刻短路。如果有人在 Windows 的 Git Bash / MSYS / CYGWIN 里误跑了 `install.sh`, 脚本会直接提示改用 PowerShell 的 `install.ps1`, 不在半兼容环境里凑合往下走。如果目标工具是 `fan` (`ONLY_OS="darwin"`) 而当前系统不是 macOS, 无论 POSIX 还是 Windows 安装器都会直接拒绝并说明需要访问 macOS 的 AppleSMC (Mac 硬件传感器与风扇控制内核接口)。
 
@@ -97,7 +99,7 @@
 
 > 这一整套校验与解包流程的设计目标, 就是做到和 `@iyowei/cli-updater` 里的 `standalone` 更新通道 ([供应链校验与子进程隔离](../../packages/cli-updater/docs/designs/supply-chain-and-isolation.md)) 对等: 首次安装和日后自更新走同一套防线。
 
-仓库里大多数业务 CLI 都把 API 主包和私有共享库在构建期打进了单文件产物 (`dist/cli.js`), `dependencies` 为空, 解完包就已经齐全; 唯独 `create-clis` 因为要给用户代码跑格式化, 在运行时依赖 `prettier` 与 `@trivago/prettier-plugin-sort-imports` (如果硬打进单文件会触发插件动态加载异常)。解包脚本检测到 `package.json` 存在非空 `dependencies` 时, 会自动用 `--ignore-scripts` 在隔离的 `staging` 目录补装生产依赖 (禁止第三方依赖执行任意 `postinstall` 脚本): 优先用系统 Bun 或私有 Bun 跑 `bun install --production --ignore-scripts --no-save --no-cache`, 其次用系统 `npm install --omit=dev --ignore-scripts --no-audit --no-fund`; 万一机器上刚好只有系统 `node` (>= 22.18.0) 而没有 `npm`, 安装器还会现场补下私有 Bun 来完成这次依赖安装。
+仓库里大多数业务 CLI 都把 API 主包和私有共享库在构建期打进了单文件产物 (`dist/cli.js`), `dependencies` 为空, 解完包就已经齐全; 少数工具需在运行期携带外部包 (`create-clis` 携带 `prettier` 与 `@trivago/prettier-plugin-sort-imports`, `rim` 携带 `lighthouse` 与 `axe-core`)。解包脚本检测到 `package.json` 存在非空 `dependencies` 时, 会自动用 `--ignore-scripts` 在隔离的 `staging` 目录补装生产依赖 (禁止第三方依赖执行任意 `postinstall` 脚本): 优先用系统 Bun 或私有 Bun 跑 `bun install --production --ignore-scripts --no-save --no-cache`, 其次用系统 `npm install --omit=dev --ignore-scripts --no-audit --no-fund`; 万一机器上刚好只有系统 `node` (>= 22.18.0) 而没有 `npm`, 安装器还会现场补下私有 Bun 来完成这次依赖安装。
 
 ## 5. 装进磁盘后怎么抗工作目录劫持
 
@@ -124,7 +126,7 @@
 - **完整卸载优先委托 `<cli> uninstall --yes`**: 当用户重新执行 `install.sh --uninstall` 或 `install.ps1 -Uninstall` 时, 脚本如果看到命令入口和 `.clis-install.json` 都在, 会优先委托给 CLI 自身的卸载子命令 (POSIX 清空外层 `CLIS_ENTRY_ARGV1=""` 后调 `<BIN_PATH> uninstall --yes`; Windows 则在 `install.ps1` 里直接用解析出的 `$unRt.ActiveRuntime` 执行 `<APP_DIR>/bin/<entry> uninstall --yes`, 并在整个委托块外层清空 `Env:CLIS_ENTRY_ARGV1` 以同步清理命令入口并绕开正在运行的 `.cmd` 批处理在自删后返回错误码 `1` 的系统限制)。原因很现实: 像 `fan` 这种在 macOS 上可能装过 root 权限 `LaunchDaemon` (`com.iyowei.fan`, macOS 系统级后台守护进程) 的工具, 或者各工具在 `~/.config/<tool>` / `%APPDATA%\<tool>` 留下的配置文件, 只有 CLI 自己挂进 `@iyowei/cli-updater` 的声明式清理钩子才认识、也才能先停服务再删本体; 安装脚本只兜底在命令已经损坏或委托没删干净时先删 `APP_DIR`、成功后再删 `BIN_PATH`, 并发出手动检查守护与配置的提示。
 - **共享私有运行时的自动回收与 Windows 延迟清理**: 无论是 `@iyowei/cli-updater` 执行自卸载还是安装脚本走回退清理, 只要删完 `<APP_DIR>` 后检查 `apps/` 目录已经空了 (说明这是这台机器上最后一个通过一键脚本安装的 `clis` 工具), 就会顺手把不再使用的 `runtime/` 私有 Bun 与空根目录一并清掉, 做到来去干干净净。在 Windows 上, 若当前自卸载进程本身正跑在即将被删掉的 `runtime/bun.exe` 上, 进程退出前无法就地删除正在执行的可执行文件; `@iyowei/cli-updater` 会通过脱离 Windows Job Object 的后台延迟清理助手在主进程退出后接力回收 `runtime/`、`dataDir` 与 `.cmd` 垫片 (详见 [ADR 0032](../adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md))。
 
-整套逻辑的静态一致性 (五套包装脚本前缀、禁硬编码镜像域名、POSIX `sh -n`、PowerShell AST 语法树解析与 Windows 拒绝 `fan`)、真实隔离环境 E2E (模拟只装 Node v18 触发私有 Bun 下载与 SHA-256 拦截、模拟装有系统 Bun / Node 22+ 跳过下载、验证启动垫片 `isolated=1` 透传、包装定制镜像参数覆盖、以及 `--tarball-sha256` 校验与 HTTPS 防降级守卫) 由 [scripts/install.test.ts](../../scripts/install.test.ts)、[scripts/install-flows.test.ts](../../scripts/install-flows.test.ts) 与 [scripts/install-guards.test.ts](../../scripts/install-guards.test.ts) 守门, 并作为 `test` / `test:scripts` 步骤接在 [scripts/ci.ts](../../scripts/ci.ts) 的三平台门禁里。从一台什么都没装的裸机开始, 到装好、隔离运行、原地自更新再到连同私有运行时彻底退场, 整条通道都落在可验证的单一事实源上。
+整套逻辑的静态一致性 (按 `tools.manifest.json` 遍历全部 7 套包装脚本前缀、禁硬编码镜像域名、POSIX `sh -n`、PowerShell AST 语法树解析与 Windows 拒绝 `fan`)、真实隔离环境 E2E (模拟只装 Node v18 触发私有 Bun 下载与 SHA-256 拦截、模拟装有系统 Bun / Node 22+ 跳过下载、验证启动垫片 `isolated=1` 透传、包装定制镜像参数覆盖、以及 `--tarball-sha256` 校验与 HTTPS 防降级守卫) 由 [scripts/install.test.ts](../../scripts/install.test.ts)、[scripts/install-flows.test.ts](../../scripts/install-flows.test.ts) 与 [scripts/install-guards.test.ts](../../scripts/install-guards.test.ts) 守门, 并作为 `test` / `test:scripts` 步骤接在 [scripts/ci.ts](../../scripts/ci.ts) 的三平台门禁里。从一台什么都没装的裸机开始, 到装好、隔离运行、原地自更新再到连同私有运行时彻底退场, 整条通道都落在可验证的单一事实源上。
 
 ---
 
@@ -136,6 +138,7 @@
 | 2026-12-03 | 补充 `--tarball-sha256` / `-TarballSha256` 外层归档校验、`https://` 防降级重定向锁定及 `install-flows` / `install-guards` 测试守门索引                                           |
 | 2026-12-04 | 同步 `tools.manifest.json` + `sync:tools` 生成、`fan-cli/install.ps1` 9 行零外网拒装、`fan-helper` ~252 KiB、`PINNED_RUNTIME` / `CLIS_ENTRY_ARGV1` 与 Windows 卸载直调和延迟回收 |
 | 2026-12-06 | 同步原生助手 `fan-helper` 现行体积 (`~285 KiB` / `292,048` 字节) 与包级薄包装脚本实际行数口径 (`install.sh` 约 227 行、`install.ps1` 约 137 行)                                  |
+| 2026-12-06 | 同步工具清单至 7 个 CLI (`rim` 与待首发 `doze`), 更新 `1-7` 菜单与 `rim-cli` 运行期外部依赖口径                                                                                  |
 
 ## 相关
 
