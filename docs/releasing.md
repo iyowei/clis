@@ -65,7 +65,7 @@
 
 1. 编辑两个包的 `package.json`:
    - 移除 `"private": true`;
-   - 保留 `"version": "1.0.0"` 与:
+   - 确认 `"version"` (`new:tool` 模板初始为 `"0.1.0"`, 手工起步发 `0.0.1-stage` 后由自动链正式首发 `1.0.0`) 与:
      ```json
      "publishConfig": {
        "access": "public",
