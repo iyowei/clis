@@ -24,7 +24,7 @@
 开始发布前确认以下条件:
 
 1. **双运行时就绪**: 本机已安装 `bun` (版本与根 `package.json` 的 `packageManager` 一致) 与 `node >= 22.18.0`。
-2. **本地全绿**: 仓库工作树改动通过 `bun run ci` (或分步完成 `build` / `typecheck` / `lint` / `format-check` / `lint:refs` / `lint:examples` / `lint:deps` / `test`)。
+2. **本地全绿**: 仓库工作树改动通过 `bun run ci` (覆盖 `scripts/ci.ts` `VERIFY_GROUP` 全部 15 道门禁: `build`、`typecheck`、`test`、`smoke:install`、`lint`、`format-check`、`lint:refs`、`lint:examples`、`lint:deps`、`lint:cli`、`lint:tools`、`lint:c`、`lint:backups`、`lint:platform`、`lint:lockfile`)。
 3. **npm 账号权限 (路径 B 或修复 OIDC 时需要)**: 具备 `@iyowei` scope 发布权限与交互式浏览器 2FA / Passkey 验证环境。
 4. **GitHub 审批权限**: 具备 `iyowei/clis` 仓库 `environment: release` 的部署审批权限。
 
