@@ -86,6 +86,11 @@ export const CATALOG_ZH: HelpCatalog = {
       desc: '仅跑指定探针 (proto,sec,perf,quality,load)',
     },
     { flag: '--skip', arg: '<list>', desc: '跳过指定探针 (显式标记 disabled)' },
+    {
+      flag: '--rule',
+      arg: '<id>',
+      desc: '单条靶向复测规则 (可重复或逗号分隔)',
+    },
     { flag: '--strict', desc: 'CI 严格门禁 (超标、意外 SKIP 或零检查退 1)' },
     { flag: '--min-perf', arg: '<0-100>', desc: '性能最低分覆盖' },
     { flag: '--min-a11y', arg: '<0-100>', desc: '无障碍最低分覆盖' },
@@ -94,6 +99,11 @@ export const CATALOG_ZH: HelpCatalog = {
     { flag: '--max-long-tasks', arg: '<n>', desc: '主线程长任务 (>50ms) 上限' },
     { flag: '--cpu-slowdown', arg: '<n>', desc: 'CPU 节流倍率覆盖 (0.5-20)' },
     { flag: '--cold-gpu', desc: '禁用 GPU 着色器磁盘缓存 (冷启动基线)' },
+    {
+      flag: '--noise-retries',
+      arg: '<0-5>',
+      desc: '性能噪声边缘失败自动串行重跑次数',
+    },
     {
       flag: '--out-dir',
       arg: '<dir>',
@@ -235,6 +245,11 @@ export const CATALOG_EN: HelpCatalog = {
       desc: 'Run only probes (proto,sec,perf,quality,load)',
     },
     { flag: '--skip', arg: '<list>', desc: 'Disable selected probes' },
+    {
+      flag: '--rule',
+      arg: '<id>',
+      desc: 'Targeted single-rule replay (repeatable)',
+    },
     { flag: '--strict', desc: 'CI strict gate (fail on thresholds / SKIP)' },
     { flag: '--min-perf', arg: '<0-100>', desc: 'Min performance score' },
     { flag: '--min-a11y', arg: '<0-100>', desc: 'Min accessibility score' },
@@ -247,6 +262,11 @@ export const CATALOG_EN: HelpCatalog = {
     },
     { flag: '--cpu-slowdown', arg: '<n>', desc: 'CPU slowdown (0.5-20)' },
     { flag: '--cold-gpu', desc: 'Disable GPU shader disk cache' },
+    {
+      flag: '--noise-retries',
+      arg: '<0-5>',
+      desc: 'Sequential retries on borderline perf fail',
+    },
     { flag: '--out-dir', arg: '<dir>', desc: 'Lighthouse report output dir' },
     { flag: '--no-report', desc: 'Skip writing Lighthouse HTML/JSON files' },
     {

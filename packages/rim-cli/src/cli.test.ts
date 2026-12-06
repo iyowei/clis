@@ -60,7 +60,11 @@ describe('参数解析与 ADR 0034 (--lang 锁定, 严拒 --locale, --preset 与
       '--min-a11y',
       '92',
       '--only=proto,sec,perf',
+      '--rule=sec:hsts,proto:html-br-budget',
+      '--rule',
+      'perf:mobile:long-tasks',
       '--cold-gpu',
+      '--noise-retries=2',
       '--no-report',
       '--html=dist/summary.html',
       '--save-baseline',
@@ -78,7 +82,13 @@ describe('参数解析与 ADR 0034 (--lang 锁定, 严拒 --locale, --preset 与
       expect(ok.options.minPerf).toBe(98);
       expect(ok.options.minA11y).toBe(92);
       expect(ok.options.only).toEqual(['proto', 'sec', 'perf']);
+      expect(ok.options.rules).toEqual([
+        'sec:hsts',
+        'proto:html-br-budget',
+        'perf:mobile:long-tasks',
+      ]);
       expect(ok.options.coldGpu).toBe(true);
+      expect(ok.options.noiseRetries).toBe(2);
       expect(ok.options.writeReports).toBe(false);
       expect(ok.options.htmlReportPath).toBe('dist/summary.html');
       expect(ok.options.saveBaseline).toBe(true);
@@ -133,6 +143,9 @@ describe('参数解析与 ADR 0034 (--lang 锁定, 严拒 --locale, --preset 与
     expect(parseArgs(['--min-perf', '101'], 'en').ok).toBe(false);
     expect(parseArgs(['--min-perf', '-1'], 'en').ok).toBe(false);
     expect(parseArgs(['--only', 'bogus'], 'en').ok).toBe(false);
+    expect(parseArgs(['--rule', '  ,  '], 'en').ok).toBe(false);
+    expect(parseArgs(['--noise-retries', '6'], 'en').ok).toBe(false);
+    expect(parseArgs(['--noise-retries', '-1'], 'en').ok).toBe(false);
     expect(parseArgs(['--timeout', '0'], 'en').ok).toBe(false);
     expect(parseArgs(['baseline', 'invalid'], 'en').ok).toBe(false);
   });
@@ -147,6 +160,8 @@ describe('帮助页 80 列与零 ANSI / 零 CJK 契约', () => {
       expect(text).toContain('--strict');
       expect(text).toContain('--device');
       expect(text).toContain('--preset');
+      expect(text).toContain('--rule');
+      expect(text).toContain('--noise-retries');
       expect(text).toContain('baseline');
       if (locale === 'en') {
         expect(CJK_RE.test(text)).toBe(false);

@@ -7,6 +7,7 @@ import type {
   BuiltinAxeAuditResult,
   BuiltinTlsAuditResult,
   DeviceMode,
+  FindingOwner,
   GateCheckStatus,
   GateKind,
   LighthousePreset,
@@ -30,6 +31,7 @@ export type {
   DeviceMode,
   DoctorAdapterStatus,
   DoctorBuiltinCapability,
+  FindingOwner,
   GateCheckStatus,
   GateKind,
   HttpGateConfig,
@@ -40,6 +42,7 @@ export type {
   LoadProbeConfig,
   LocalServerConfig,
   ModuleExportKind,
+  PerfProbeConfig,
   ProbeId,
   ProbeStatus,
   ProtoProbeConfig,
@@ -76,6 +79,8 @@ export interface ProbeFinding {
   readonly waiverReason?: string;
   readonly route?: string;
   readonly device?: DeviceMode;
+  readonly owner?: FindingOwner;
+  readonly repro?: string;
 }
 
 /** 五大探针统一返回载荷 (`id / status / durationMs / metrics / findings[] / evidence`) */
@@ -134,6 +139,26 @@ export interface LighthouseFinding {
   readonly displayValue: string;
   readonly waived?: boolean;
   readonly waiverReason?: string;
+  readonly owner?: FindingOwner;
+}
+
+export interface PerfStabilizationSample {
+  readonly attempt: number;
+  readonly performance: number | null;
+  readonly longTasks: number;
+  readonly tbtMs: number | null;
+  readonly clsValue: number | null;
+  readonly passed: boolean;
+  readonly elapsedMs: number;
+}
+
+export interface PerfStabilizationInfo {
+  readonly retriesConfigured: number;
+  readonly attempts: number;
+  readonly retried: boolean;
+  readonly stabilized: boolean;
+  readonly triggeredRules: readonly string[];
+  readonly samples: readonly PerfStabilizationSample[];
 }
 
 export interface LighthouseMetrics {
@@ -160,6 +185,7 @@ export interface LighthousePresetSummary {
   readonly bootupTop: readonly LighthouseBootupItem[];
   readonly findings: readonly LighthouseFinding[];
   readonly runtimeError?: { readonly code?: string; readonly message: string };
+  readonly stabilization?: PerfStabilizationInfo;
   readonly htmlPath?: string;
   readonly jsonPath?: string;
   readonly elapsedMs: number;
@@ -224,6 +250,8 @@ export interface GateCheckItem {
   readonly code?: string;
   readonly message: string;
   readonly waiverReason?: string;
+  readonly owner?: FindingOwner;
+  readonly repro?: string;
 }
 
 export interface GateVerdict {
@@ -256,6 +284,8 @@ export interface BaselineEntry {
   readonly host: string;
   readonly preset: AuditPreset;
   readonly passed: boolean;
+  readonly gitCommit?: string | null;
+  readonly runtime?: RimRuntimeInfo;
   readonly metrics: {
     readonly htmlBrBytes?: number | null;
     readonly totalCriticalBrBytes?: number | null;
@@ -282,6 +312,8 @@ export interface BaselineDiffResult {
   readonly host: string;
   readonly previousTimestamp: string | null;
   readonly currentTimestamp: string;
+  readonly previousGitCommit?: string | null;
+  readonly currentGitCommit?: string | null;
   readonly deltas: readonly BaselineDeltaItem[];
   readonly regressedCount: number;
   readonly improvedCount: number;
@@ -320,6 +352,7 @@ export interface RunRimOptions {
   readonly presets?: readonly LighthousePreset[];
   readonly only?: readonly GateKind[];
   readonly skip?: readonly GateKind[];
+  readonly rules?: readonly string[];
   readonly strict?: boolean;
   readonly strictAllowSkip?: readonly string[];
   readonly minPerf?: number;
@@ -331,6 +364,7 @@ export interface RunRimOptions {
   readonly maxCls?: number;
   readonly cpuSlowdown?: number | null;
   readonly coldGpu?: boolean;
+  readonly noiseRetries?: number;
   readonly outDir?: string;
   readonly writeReports?: boolean;
   readonly htmlReportPath?: string;
@@ -350,6 +384,7 @@ export interface RimReport {
   readonly routes: readonly string[];
   readonly preset: AuditPreset;
   readonly devices: readonly DeviceMode[];
+  readonly rules?: readonly string[];
   readonly bridge: {
     readonly mode: RunningTarget['mode'];
     readonly detail: string;

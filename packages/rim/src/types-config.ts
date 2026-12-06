@@ -4,6 +4,9 @@
 
 /** 五大统一探针标识 */
 export type ProbeId = 'proto' | 'sec' | 'perf' | 'quality' | 'load';
+/** 发现项责任归属分类 (AI 分诊与路由协议字段) */
+export type FindingOwner =
+  'app-code' | 'edge-config' | 'infra-tls' | 'third-party' | 'test-env';
 /** 统一探针状态 (PASS | WARN | FAIL | WAIVED | SKIP) */
 export type ProbeStatus = 'PASS' | 'WARN' | 'FAIL' | 'WAIVED' | 'SKIP';
 /** 门禁预设档位: quick (零外依 proto+sec) | ci (proto+sec+perf+可选smoke) | full (全量已就绪探针) */
@@ -130,6 +133,12 @@ export interface SecProbeConfig {
   readonly runTestssl?: boolean;
 }
 
+export interface PerfProbeConfig {
+  readonly enabled?: boolean;
+  /** 噪声指标边缘失败时的自动串行重跑上限 (0-5, 默认 1) */
+  readonly noiseRetries?: number;
+}
+
 export interface QualityProbeConfig {
   readonly enabled?: boolean;
   readonly checkLinks?: boolean;
@@ -225,6 +234,7 @@ export interface RimConfig {
   readonly waivers?: readonly WaiverRule[];
   readonly proto?: ProtoProbeConfig;
   readonly sec?: SecProbeConfig;
+  readonly perf?: PerfProbeConfig;
   readonly quality?: QualityProbeConfig;
   readonly load?: LoadProbeConfig;
   readonly http?: HttpGateConfig;
@@ -233,6 +243,7 @@ export interface RimConfig {
   readonly writeReports?: boolean;
   readonly coldGpu?: boolean;
   readonly cpuSlowdown?: number | null;
+  readonly noiseRetries?: number;
   readonly strict?: boolean;
   readonly strictAllowSkip?: readonly string[];
   readonly timeoutMs?: number;

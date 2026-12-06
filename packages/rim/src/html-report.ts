@@ -10,6 +10,7 @@ import {
   computeBaselineDiff,
   extractBaselineEntry,
   loadBaselineHistory,
+  resolveGitHeadCommit,
   saveBaselineEntry,
 } from './baseline.ts';
 import { RimError } from './errors.ts';
@@ -82,6 +83,14 @@ export function renderHtmlReport(
     .map((p) => {
       const items = p.findings
         .map((f) => {
+          const owner =
+            f.owner !== undefined
+              ? ` <span class="badge owner">${escapeHtml(f.owner)}</span>`
+              : '';
+          const repro =
+            f.status !== 'PASS' && f.repro !== undefined
+              ? `<div class="repro">repro: <code>${escapeHtml(f.repro)}</code></div>`
+              : '';
           const waiver =
             f.waiverReason !== undefined
               ? `<div class="waiver">WAIVED: ${escapeHtml(f.waiverReason)}</div>`
@@ -92,9 +101,9 @@ export function renderHtmlReport(
               : '';
           return `<li>
             <span class="badge ${statusBadgeClass(f.status)}">${escapeHtml(f.status)}</span>
-            <code>${escapeHtml(f.id)}</code>
+            <code>${escapeHtml(f.id)}</code>${owner}
             <span>${escapeHtml(f.title)}</span>
-            ${detail}${waiver}
+            ${detail}${repro}${waiver}
           </li>`;
         })
         .join('\n');
@@ -138,7 +147,12 @@ export function renderHtmlReport(
     report.baselineDiff !== undefined
       ? `<section class="card">
           <h2>${escapeHtml(rimT(locale, '基线对比 Delta', 'Baseline Diff Delta'))}</h2>
-          <p class="meta">${escapeHtml(report.baselineDiff.previousTimestamp ?? rimT(locale, '首次记录', 'first run'))} -> ${escapeHtml(report.baselineDiff.currentTimestamp)}</p>
+          <p class="meta">${escapeHtml(report.baselineDiff.previousTimestamp ?? rimT(locale, '首次记录', 'first run'))} -> ${escapeHtml(report.baselineDiff.currentTimestamp)}${
+            report.baselineDiff.previousGitCommit ||
+            report.baselineDiff.currentGitCommit
+              ? ` · commit ${escapeHtml(report.baselineDiff.previousGitCommit?.slice(0, 7) ?? '-')} -> ${escapeHtml(report.baselineDiff.currentGitCommit?.slice(0, 7) ?? '-')}`
+              : ''
+          }</p>
           <table>
             <thead><tr><th>Metric</th><th>Before</th><th>After</th><th>Delta</th><th>Status</th></tr></thead>
             <tbody>
@@ -183,8 +197,10 @@ export function renderHtmlReport(
     .findings { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
     .findings li { font-size: 0.92rem; }
     .detail { color: #888; font-size: 0.84rem; margin-left: 16px; }
+    .repro { color: #64748b; font-size: 0.82rem; margin-left: 16px; }
     .waiver { color: #0b7285; font-size: 0.84rem; margin-left: 16px; }
     .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
+    .badge.owner { background: #6366f122; color: #6366f1; font-weight: 500; }
     .badge.pass { background: #16a34a22; color: #16a34a; }
     .badge.warn { background: #d9770622; color: #d97706; }
     .badge.fail { background: #dc262622; color: #dc2626; }
@@ -244,7 +260,13 @@ export async function finalizeBaselineAndHtml(input: {
       detail: rimT(locale, '处理历史水位线基线', 'Processing baseline history'),
     });
     const hostKey = resolveStableBaselineHostKey(bridgeMode, configName);
-    const entry = extractBaselineEntry(baseReport, undefined, hostKey);
+    const gitCommit = resolveGitHeadCommit(cwd);
+    const entry = extractBaselineEntry(
+      baseReport,
+      undefined,
+      hostKey,
+      gitCommit,
+    );
     if (options.diffBaseline === true) {
       const history = loadBaselineHistory(entry.host, {
         cacheDir: options.baselineCacheDir,

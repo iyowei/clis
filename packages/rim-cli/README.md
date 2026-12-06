@@ -65,7 +65,7 @@ rim init --yes
 - **`ci`** (default): pre-release gate running `proto` + `sec` + `perf`, plus `quality` when smoke is configured.
 - **`full`**: deep end-to-end audit enabling all five probes (including built-in TLS matrix, external links, bundled `axe-core`, and guarded load).
 
-Use `--only <list>` or `--skip <list>` to pick individual probes (`proto,sec,perf,quality,load`). Browser device profiles are controlled separately via `--device <mobile|desktop|both>`.
+Use `--only <list>` or `--skip <list>` to pick individual probes (`proto,sec,perf,quality,load`), or `--rule <id>` (repeatable / comma-separated) to replay a single rule in seconds without launching unrelated probes. Browser device profiles are controlled separately via `--device <mobile|desktop|both>`.
 
 ## Layer 1: Built-in Checks (Install `rim` Only, Zero Extra Setup)
 
@@ -90,7 +90,7 @@ Every check below ships directly inside `rim` and runs with no extra global CLI 
 
 - **Bundled `lighthouse@13.7.0`**: lazy-loaded in-process only when `perf` runs (zero startup cost otherwise); supports `mobile`, `desktop`, or `both` across multiple `--path` routes.
 - **Category scores & Web Vitals**: enforces thresholds on Performance, Accessibility, Best Practices, and SEO, and reports FCP, LCP, TBT, CLS, SI, and TTFB.
-- **Main-thread diagnostics**: reports main-thread long tasks (`> 50ms`), main-thread time breakdown, and top script bootup timings; supports `--cold-gpu` and `--cpu-slowdown`.
+- **Main-thread diagnostics**: reports main-thread long tasks (`> 50ms`), main-thread time breakdown, and top script bootup timings; supports `--cold-gpu`, `--cpu-slowdown`, and `--noise-retries <0-5>` (default `1`) to sequentially stabilize borderline performance jitter while never retrying deterministic failures.
 - **Transparent waivers**: rules matched by `waivers[]` appear explicitly as `WAIVED` with their reason instead of failing the gate.
 
 ### 4. `quality` (Runtime Smoke, Links & Accessibility)
@@ -123,7 +123,8 @@ You do not need any of these tools for daily development or CI — Layer 1 alrea
 
 ## Baselines, Reports & CLI Contract
 
-- **Host baselines**: stored in `~/.cache/rim/<host>/history.jsonl` via `--save-baseline`, `--diff`, and `rim baseline list|diff|prune`.
+- **Host baselines**: stored in `~/.cache/rim/<host>/history.jsonl` with optional `gitCommit` & `runtime` attribution via `--save-baseline`, `--diff`, and `rim baseline list|diff|prune`.
+- **AI-friendly feedback**: every finding and verdict check includes structured `owner` (`app-code` | `edge-config` | `infra-tls` | `third-party` | `test-env`) and a minimal copyable `repro` command (`rim ... --only <probe> --rule <id>`).
 - **Single-file summary report**: pass `--html <path>` for a self-contained, XSS-escaped HTML summary.
 - **Environment variables**: `RIM_CONFIG` (config path), `RIM_CHROME_PATH` / `CHROME_PATH` (browser path), `RIM_LANG` / `CLIS_LANG` (display language), `RIM_NO_COLOR` / `NO_COLOR` (disable ANSI color).
 - **Language & JSON contract**: language flag is locked to `--lang <system|en|zh>` (`--locale` is rejected); every command supports `--json` with deterministic `{ ok: true, ... }` / `{ ok: false, error: { code, message } }` envelopes.
@@ -133,3 +134,4 @@ You do not need any of these tools for daily development or CI — Layer 1 alrea
 
 - CLI command surface & JSON payloads: [packages/rim-cli/docs](https://github.com/iyowei/clis/tree/main/packages/rim-cli/docs/README.md)
 - Programmable API & ADRs (`0033-0036`): [`@iyowei/rim`](https://github.com/iyowei/clis/blob/main/packages/rim/README.md)
+- External Verifier JSON Protocol v1 & Roadmap (Web boundary + future Native App / Embedded HIL sibling CLIs): [verifier-protocol-and-roadmap.md](https://github.com/iyowei/clis/blob/main/packages/rim/docs/designs/verifier-protocol-and-roadmap.md)

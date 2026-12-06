@@ -65,7 +65,7 @@ rim init --yes
 - **`ci`** (默认): 上线前常规门禁, 跑 `proto` + `sec` + `perf`, 如果配置了冒烟则一并跑 `quality`。
 - **`full`**: 全链路深度体检, 五个探针全开 (包含内置 TLS 矩阵、跨源外链、随包 `axe-core` 无障碍与受控压测)。
 
-也可以用 `--only <list>` 或 `--skip <list>` 按需组合单个探针 (`proto,sec,perf,quality,load`), 设备档位独立用 `--device <mobile|desktop|both>` 控制。
+也可以用 `--only <list>` 或 `--skip <list>` 按需组合单个探针 (`proto,sec,perf,quality,load`), 或用 `--rule <id>` (支持重复或逗号分隔) 秒级单条靶向复测单规则, 设备档位独立用 `--device <mobile|desktop|both>` 控制。
 
 ## 第一层: 开箱内置检测 (只装 `rim`, 零额外安装)
 
@@ -90,7 +90,7 @@ rim init --yes
 
 - **随包内置 `lighthouse@13.7.0`**: 进程内懒加载执行 (不跑 `perf` 时零加载开销), 支持 `mobile` / `desktop` / `both` 与多路由 (`--path`)。
 - **四维评分与六大指标**: 检查 Performance、Accessibility、Best Practices、SEO 分数门槛, 以及 FCP、LCP、TBT、CLS、SI、TTFB。
-- **主线程与脚本诊断**: 统计主线程长任务 (`> 50ms`) 数量、主线程耗时拆解与脚本启动耗时 Top 列表, 支持 `--cold-gpu` 复现冷着色器缓存和 `--cpu-slowdown` 调节节流。
+- **主线程与脚本诊断**: 统计主线程长任务 (`> 50ms`) 数量、主线程耗时拆解与脚本启动耗时 Top 列表, 支持 `--cold-gpu`、`--cpu-slowdown` 与 `--noise-retries <0-5>` (默认 `1`) 对性能噪声边缘失败做严格串行稳定重跑 (绝不掩盖确定性失败)。
 - **透明规则豁免**: 命中配置中 `waivers[]` 的规则会明文标记 `WAIVED` 并附带理由, 不阻断门禁。
 
 ### 4. `quality` (运行时冒烟、全量链接与无障碍)
@@ -123,7 +123,8 @@ rim init --yes
 
 ## 基线、报告与 CLI 约定
 
-- **基线水位线**: 存档在 `~/.cache/rim/<host>/history.jsonl`, 支持 `--save-baseline`、`--diff` 以及 `rim baseline list|diff|prune`。
+- **基线水位线**: 存档在 `~/.cache/rim/<host>/history.jsonl` (附 `gitCommit` 与 `runtime` 归因), 支持 `--save-baseline`、`--diff` 以及 `rim baseline list|diff|prune`。
+- **AI 友好反馈字段**: 每条发现与裁定附带结构化 `owner` 归属 (`app-code` | `edge-config` | `infra-tls` | `third-party` | `test-env`) 与最小可复制 `repro` 复测命令 (`rim ... --only <probe> --rule <id>`)。
 - **单文件摘要报告**: 传 `--html <path>` 输出零外链、严格转义的单文件 HTML 报告。
 - **环境变量**: `RIM_CONFIG` (配置路径)、`RIM_CHROME_PATH` / `CHROME_PATH` (浏览器路径)、`RIM_LANG` / `CLIS_LANG` (显示语言)、`RIM_NO_COLOR` / `NO_COLOR` (禁用颜色)。
 - **语言与 JSON 契约**: 语言参数唯一锁定 `--lang <system|en|zh>` (拒绝 `--locale`); 全部命令支持 `--json`, 输出确定性 `{ ok: true, ... }` 或 `{ ok: false, error: { code, message } }`。
@@ -133,3 +134,4 @@ rim init --yes
 
 - CLI 命令面、选项与 JSON 契约: [packages/rim-cli/docs](https://github.com/iyowei/clis/tree/main/packages/rim-cli/docs/README.md)
 - 可编程 API 与架构决策 (ADR 0033-0036): [`@iyowei/rim`](https://github.com/iyowei/clis/blob/main/packages/rim/README.zh-CN.md)
+- 外部验证器 JSON 协议 v1 与多领域路线图 (Web 专属边界与未来原生 App / 嵌入式 HIL 兄弟工具规划): [verifier-protocol-and-roadmap.md](https://github.com/iyowei/clis/blob/main/packages/rim/docs/designs/verifier-protocol-and-roadmap.md)

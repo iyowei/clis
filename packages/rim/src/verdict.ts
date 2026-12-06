@@ -2,6 +2,7 @@
  * 确定性门禁裁定引擎与 `--strict` 防假绿 `SKIP` 策略 (`verdict.ts`, ADR 0034)。
  */
 import { type RimLocale, rimT } from './locale.ts';
+import { matchesAnyRule } from './rules.ts';
 import type {
   GateCheckItem,
   GateCheckStatus,
@@ -21,6 +22,7 @@ import { evaluateLighthouseChecks } from './verdict-lighthouse.ts';
 export interface EvaluateVerdictInput {
   readonly strict: boolean;
   readonly strictAllowSkip?: readonly string[];
+  readonly rules?: readonly string[];
   readonly thresholds: LighthouseThresholds;
   readonly waivers?: readonly WaiverRule[];
   readonly probes?: readonly ProbeResult[];
@@ -163,15 +165,42 @@ function evaluateSmokeChecks(
   checks.push({ id: 'smoke', gate: 'smoke', status: 'pass', message: passMsg });
 }
 
+function appendPerfSkippedFindings(
+  findings: readonly ProbeFinding[],
+  checks: GateCheckItem[],
+  startIdx: number,
+): void {
+  for (const f of findings) {
+    if (f.status !== 'SKIP') continue;
+    const exists = checks
+      .slice(startIdx)
+      .some((c) => matchesAnyRule(c.id, [f.id]));
+    if (!exists) {
+      checks.push({
+        id: f.id,
+        gate: 'perf',
+        status: 'skip',
+        code: 'PERF_SKIPPED',
+        message: formatProbeFindingMessage(f, 'skip'),
+      });
+    }
+  }
+}
+
 function evaluateUnifiedProbes(
   probes: readonly ProbeResult[],
   disabledProbes: readonly ProbeId[] | undefined,
   input: EvaluateVerdictInput,
   checks: GateCheckItem[],
 ): void {
+  const hasRuleFilter = input.rules !== undefined && input.rules.length > 0;
   for (const probe of probes) {
     if (probe.id === 'perf') {
+      const beforeLen = checks.length;
       evaluateLighthouseChecks(input, checks);
+      if (hasRuleFilter) {
+        appendPerfSkippedFindings(probe.findings, checks, beforeLen);
+      }
       continue;
     }
     if (probe.status === 'SKIP' && probe.findings.length === 0) {
@@ -191,12 +220,14 @@ function evaluateUnifiedProbes(
       continue;
     }
     if (probe.findings.length === 0) {
-      checks.push({
-        id: probe.id,
-        gate: probe.id,
-        status: probeStatusToCheckStatus(probe.status),
-        message: `${probe.id}: ${probe.status}`,
-      });
+      if (!hasRuleFilter) {
+        checks.push({
+          id: probe.id,
+          gate: probe.id,
+          status: probeStatusToCheckStatus(probe.status),
+          message: `${probe.id}: ${probe.status}`,
+        });
+      }
       continue;
     }
     for (const f of probe.findings) {
@@ -244,6 +275,24 @@ export function evaluateGateVerdict(input: EvaluateVerdictInput): GateVerdict {
     evaluateSmokeChecks(input.smoke, input.locale, checks);
   }
 
+  const activeRules =
+    input.rules !== undefined && input.rules.length > 0 ? input.rules : null;
+  const effectiveChecks =
+    activeRules === null
+      ? checks
+      : checks.filter((item) => {
+          if (item.status === 'disabled') return true;
+          if (
+            item.id.endsWith(':runtime') ||
+            item.id.endsWith(':unreachable') ||
+            item.id === 'load:requires-allow-load' ||
+            item.code === 'LIGHTHOUSE_SKIPPED'
+          ) {
+            return true;
+          }
+          return matchesAnyRule(item.id, activeRules);
+        });
+
   const allowSkip = new Set(input.strictAllowSkip ?? []);
   const failures: GateCheckItem[] = [];
   const warnings: GateCheckItem[] = [];
@@ -252,7 +301,7 @@ export function evaluateGateVerdict(input: EvaluateVerdictInput): GateVerdict {
   const disabled: GateCheckItem[] = [];
   let executedCount = 0;
 
-  for (const item of checks) {
+  for (const item of effectiveChecks) {
     if (item.status === 'disabled') {
       disabled.push(item);
       continue;
@@ -301,7 +350,7 @@ export function evaluateGateVerdict(input: EvaluateVerdictInput): GateVerdict {
   return {
     passed,
     strict: input.strict,
-    checks,
+    checks: effectiveChecks,
     failures,
     warnings,
     waived,

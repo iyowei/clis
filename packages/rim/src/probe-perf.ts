@@ -10,6 +10,11 @@ import {
   runLighthousePresetAudit,
 } from './lighthouse-gate.ts';
 import { type RimLocale, rimT } from './locale.ts';
+import {
+  DEFAULT_NOISE_RETRIES,
+  buildPerfFindings,
+  runWithPerfStabilization,
+} from './perf-stabilize.ts';
 import { resolveSameOriginUrl } from './runtime.ts';
 import type {
   ChromeSession,
@@ -19,13 +24,12 @@ import type {
   LighthouseRunnerOutput,
   LighthouseThresholds,
   PerfRunnerAdapter,
-  ProbeFinding,
   ProbeResult,
   ProbeStatus,
   RunRimOptions,
   WaiverRule,
 } from './types.ts';
-import { aggregateProbeStatus, applyWaiversToFindings } from './waivers.ts';
+import { aggregateProbeStatus } from './waivers.ts';
 
 export interface PerfProbeOutput {
   readonly probe: ProbeResult;
@@ -33,19 +37,6 @@ export interface PerfProbeOutput {
   readonly reason?: string;
   readonly summaries: readonly LighthousePresetSummary[];
 }
-
-const CAT_CHECKS: ReadonlyArray<{
-  readonly lhrKey: string;
-  readonly thresholdKey: keyof Pick<
-    LighthouseThresholds,
-    'performance' | 'accessibility' | 'bestPractices' | 'seo'
-  >;
-}> = [
-  { lhrKey: 'performance', thresholdKey: 'performance' },
-  { lhrKey: 'accessibility', thresholdKey: 'accessibility' },
-  { lhrKey: 'best-practices', thresholdKey: 'bestPractices' },
-  { lhrKey: 'seo', thresholdKey: 'seo' },
-];
 
 function checkAborted(
   signal: AbortSignal | undefined,
@@ -59,154 +50,115 @@ function checkAborted(
   }
 }
 
-function buildPerfFindings(
-  summaries: readonly LighthousePresetSummary[],
-  thresholds: LighthouseThresholds,
-  waivers: readonly WaiverRule[] | undefined,
-  locale: RimLocale,
-): ProbeFinding[] {
-  const rawFindings: ProbeFinding[] = [];
-  for (const s of summaries) {
-    if (s.runtimeError !== undefined) {
-      rawFindings.push({
-        id: `perf:${s.preset}:runtime`,
-        probe: 'perf',
-        status: 'FAIL',
-        title: `${s.preset} runtimeError (${s.runtimeError.code ?? 'ERROR'}): ${s.runtimeError.message}`,
-        device: s.preset,
-        route: s.route,
-      });
-    }
-    for (const cat of CAT_CHECKS) {
-      const score = s.scores[cat.lhrKey];
-      const minVal = thresholds[cat.thresholdKey];
-      if (score === null || score === undefined || !Number.isFinite(score)) {
-        rawFindings.push({
-          id: `perf:${s.preset}:${cat.lhrKey}`,
-          probe: 'perf',
-          status: 'SKIP',
-          title: rimT(
-            locale,
-            `${s.preset} ${cat.lhrKey} 得分缺失 (null)`,
-            `${s.preset} ${cat.lhrKey} score missing (null)`,
-          ),
-          value: null,
-          threshold: minVal,
-          device: s.preset,
-          route: s.route,
-        });
-      } else {
-        rawFindings.push({
-          id: `perf:${s.preset}:${cat.lhrKey}`,
-          probe: 'perf',
-          status: score < minVal ? 'FAIL' : 'PASS',
-          title: `${s.preset} ${cat.lhrKey}=${score} ${score < minVal ? '<' : '>='} ${minVal}`,
-          value: score,
-          threshold: minVal,
-          device: s.preset,
-          route: s.route,
-        });
-      }
-    }
-    if (!s.longTasksAuditPresent) {
-      rawFindings.push({
-        id: `perf:${s.preset}:long-tasks`,
-        probe: 'perf',
-        status: 'SKIP',
-        title: `${s.preset} long-tasks audit missing`,
-        device: s.preset,
-        route: s.route,
-      });
-    } else {
-      const over = s.longTasks.length > thresholds.maxLongTasks;
-      rawFindings.push({
-        id: `perf:${s.preset}:long-tasks`,
-        probe: 'perf',
-        status: over ? 'FAIL' : 'PASS',
-        title: `${s.preset} long-tasks=${s.longTasks.length} ${over ? '>' : '<='} ${thresholds.maxLongTasks}`,
-        value: s.longTasks.length,
-        threshold: thresholds.maxLongTasks,
-        device: s.preset,
-        route: s.route,
-      });
-    }
-    if (thresholds.maxTbtMs !== undefined) {
-      if (s.metrics.tbtMs === null) {
-        rawFindings.push({
-          id: `perf:${s.preset}:tbt`,
-          probe: 'perf',
-          status: 'SKIP',
-          title: `${s.preset} tbtMs is missing`,
-          value: null,
-          threshold: thresholds.maxTbtMs,
-          device: s.preset,
-          route: s.route,
-        });
-      } else {
-        const over = s.metrics.tbtMs > thresholds.maxTbtMs;
-        rawFindings.push({
-          id: `perf:${s.preset}:tbt`,
-          probe: 'perf',
-          status: over ? 'FAIL' : 'PASS',
-          title: `${s.preset} tbt=${s.metrics.tbtMs}ms ${over ? '>' : '<='} ${thresholds.maxTbtMs}ms`,
-          value: s.metrics.tbtMs,
-          threshold: thresholds.maxTbtMs,
-          device: s.preset,
-          route: s.route,
-        });
-      }
-    }
-    if (thresholds.maxCls !== undefined) {
-      if (s.metrics.clsValue === null) {
-        rawFindings.push({
-          id: `perf:${s.preset}:cls`,
-          probe: 'perf',
-          status: 'SKIP',
-          title: `${s.preset} cls is missing`,
-          value: null,
-          threshold: thresholds.maxCls,
-          device: s.preset,
-          route: s.route,
-        });
-      } else {
-        const over = s.metrics.clsValue > thresholds.maxCls;
-        rawFindings.push({
-          id: `perf:${s.preset}:cls`,
-          probe: 'perf',
-          status: over ? 'FAIL' : 'PASS',
-          title: `${s.preset} cls=${s.metrics.clsValue} ${over ? '>' : '<='} ${thresholds.maxCls}`,
-          value: s.metrics.clsValue,
-          threshold: thresholds.maxCls,
-          device: s.preset,
-          route: s.route,
-        });
-      }
-    }
-    for (const lf of s.findings) {
-      if (lf.waived === true) {
-        rawFindings.push({
-          id: lf.id,
-          probe: 'perf',
-          status: 'WAIVED',
-          title: `${s.preset} ${lf.id}: ${lf.title}`,
-          waiverReason: lf.waiverReason,
-          device: s.preset,
-          route: s.route,
-        });
-      }
-    }
-  }
-  return applyWaiversToFindings(rawFindings, waivers);
-}
-
 function toLegacyStatus(status: ProbeStatus): 'pass' | 'warn' | 'fail' {
   if (status === 'FAIL') return 'fail';
   if (status === 'WARN') return 'warn';
   return 'pass';
 }
 
-/** 运行统一 `perf` 探针 (跨路由 × 设备档位执行 Lighthouse 或可插拔 PerfRunnerAdapter) */
-export async function runPerfProbe(options: {
+async function runSinglePerfAttempt(input: {
+  readonly routeUrl: string;
+  readonly route: string;
+  readonly multiRoute: boolean;
+  readonly device: DeviceMode;
+  readonly chromePath: string;
+  readonly coldGpu: boolean;
+  readonly cpuSlowdown: number | null;
+  readonly outDir: string;
+  readonly writeReports: boolean;
+  readonly projectRoot: string;
+  readonly waivers?: readonly WaiverRule[];
+  readonly timeoutMs: number;
+  readonly locale: RimLocale;
+  readonly signal?: AbortSignal;
+  readonly lhWarmup: Promise<unknown> | null;
+  readonly launchFn: (opts: {
+    chromePath: string;
+    coldGpu: boolean;
+    timeoutMs: number;
+    locale: RimLocale;
+    extraFlags?: readonly string[];
+    signal?: AbortSignal;
+  }) => Promise<ChromeSession>;
+  readonly lighthouseRunner?: (
+    input: LighthouseRunnerInput,
+  ) => Promise<LighthouseRunnerOutput>;
+  readonly perfAdapter?: PerfRunnerAdapter;
+}): Promise<LighthousePresetSummary> {
+  checkAborted(input.signal, input.locale);
+  if (input.perfAdapter !== undefined) {
+    const out = await input.perfAdapter.run({
+      url: input.routeUrl,
+      route: input.route,
+      device: input.device,
+      chromePath: input.chromePath,
+      coldGpu: input.coldGpu,
+      cpuSlowdown: input.cpuSlowdown,
+      outDir: input.outDir,
+      writeReports: input.writeReports,
+      timeoutMs: input.timeoutMs,
+      locale: input.locale,
+      signal: input.signal,
+    });
+    return out.summary;
+  }
+  const session = await input.launchFn({
+    chromePath: input.chromePath,
+    coldGpu: input.coldGpu,
+    timeoutMs: Math.min(input.timeoutMs, 25_000),
+    locale: input.locale,
+    signal: input.signal,
+  });
+  try {
+    if (input.lhWarmup !== null) await input.lhWarmup;
+    return await runLighthousePresetAudit({
+      url: input.routeUrl,
+      route: input.route,
+      multiRoute: input.multiRoute,
+      port: session.port,
+      preset: input.device,
+      cpuSlowdown: input.cpuSlowdown,
+      outDir: input.outDir,
+      writeReports: input.writeReports,
+      cwd: input.projectRoot,
+      locale: input.locale,
+      waivers: input.waivers,
+      signal: input.signal,
+      runner: input.lighthouseRunner,
+    });
+  } finally {
+    await session.cleanup();
+  }
+}
+
+function buildPerfMetrics(
+  summaries: readonly LighthousePresetSummary[],
+): Record<string, unknown> {
+  const mobile = summaries.find((s) => s.preset === 'mobile');
+  const desktop = summaries.find((s) => s.preset === 'desktop');
+  const pick = (
+    prefix: 'mobile' | 'desktop',
+    s: LighthousePresetSummary | undefined,
+  ): Record<string, unknown> =>
+    s === undefined
+      ? {}
+      : {
+          [`${prefix}Perf`]: s.scores.performance,
+          [`${prefix}A11y`]: s.scores.accessibility,
+          [`${prefix}Bp`]: s.scores['best-practices'],
+          [`${prefix}Seo`]: s.scores.seo,
+          [`${prefix}LongTasks`]: s.longTasks.length,
+          [`${prefix}TbtMs`]: s.metrics.tbtMs,
+          [`${prefix}Cls`]: s.metrics.clsValue,
+        };
+  return {
+    runs: summaries.length,
+    ...pick('mobile', mobile),
+    ...pick('desktop', desktop),
+  };
+}
+
+export interface RunPerfProbeOptions {
   readonly targetUrl: string;
   readonly routes: readonly string[];
   readonly devices: readonly DeviceMode[];
@@ -214,6 +166,7 @@ export async function runPerfProbe(options: {
   readonly chromePath: string;
   readonly coldGpu: boolean;
   readonly cpuSlowdown: number | null;
+  readonly noiseRetries?: number;
   readonly outDir: string;
   readonly writeReports: boolean;
   readonly thresholds: LighthouseThresholds;
@@ -234,7 +187,12 @@ export async function runPerfProbe(options: {
     input: LighthouseRunnerInput,
   ) => Promise<LighthouseRunnerOutput>;
   readonly perfAdapter?: PerfRunnerAdapter;
-}): Promise<PerfProbeOutput> {
+}
+
+/** 运行统一 `perf` 探针 (跨路由 × 设备档位执行 Lighthouse 或可插拔 PerfRunnerAdapter) */
+export async function runPerfProbe(
+  options: RunPerfProbeOptions,
+): Promise<PerfProbeOutput> {
   const startedAt = performance.now();
   const {
     targetUrl,
@@ -283,6 +241,7 @@ export async function runPerfProbe(options: {
       : [`${parsedTarget.pathname}${parsedTarget.search}` || '/'];
   const multiRoute = effectiveRoutes.length > 1;
   const launchFn = options.launchChromeFn ?? launchChrome;
+  const noiseRetries = options.noiseRetries ?? DEFAULT_NOISE_RETRIES;
   const summaries: LighthousePresetSummary[] = [];
 
   const lhWarmup =
@@ -309,52 +268,43 @@ export async function runPerfProbe(options: {
         ),
       });
 
-      if (options.perfAdapter !== undefined) {
-        const out = await options.perfAdapter.run({
-          url: routeUrl,
-          route,
-          device,
-          chromePath,
-          coldGpu,
-          cpuSlowdown,
-          outDir,
-          writeReports,
-          timeoutMs,
-          locale,
-          signal,
-        });
-        summaries.push(out.summary);
-        continue;
-      }
-
-      const session = await launchFn({
-        chromePath,
-        coldGpu,
-        timeoutMs: Math.min(timeoutMs, 25_000),
-        locale,
-        signal,
+      const summary = await runWithPerfStabilization({
+        noiseRetries,
+        thresholds,
+        waivers,
+        runAttempt: () =>
+          runSinglePerfAttempt({
+            routeUrl,
+            route,
+            multiRoute,
+            device,
+            chromePath,
+            coldGpu,
+            cpuSlowdown,
+            outDir,
+            writeReports,
+            projectRoot,
+            waivers,
+            timeoutMs,
+            locale,
+            signal,
+            lhWarmup,
+            launchFn,
+            lighthouseRunner: options.lighthouseRunner,
+            perfAdapter: options.perfAdapter,
+          }),
+        onRetry: ({ attempt, maxAttempts, triggeredRules }) => {
+          onProgress?.({
+            phase: 'perf',
+            detail: rimT(
+              locale,
+              `噪声指标边缘未达标 (${triggeredRules.join(', ')}), 串行重跑 ${device} (${attempt}/${maxAttempts})`,
+              `Borderline perf failure (${triggeredRules.join(', ')}), retrying ${device} sequentially (${attempt}/${maxAttempts})`,
+            ),
+          });
+        },
       });
-      try {
-        if (lhWarmup !== null) await lhWarmup;
-        const summary = await runLighthousePresetAudit({
-          url: routeUrl,
-          route,
-          multiRoute,
-          port: session.port,
-          preset: device,
-          cpuSlowdown,
-          outDir,
-          writeReports,
-          cwd: projectRoot,
-          locale,
-          waivers,
-          signal,
-          runner: options.lighthouseRunner,
-        });
-        summaries.push(summary);
-      } finally {
-        await session.cleanup();
-      }
+      summaries.push(summary);
     }
   }
 
@@ -365,46 +315,31 @@ export async function runPerfProbe(options: {
     locale,
   );
   const probeStatus = aggregateProbeStatus(finalFindings, 'PASS');
-  const mobileSummary = summaries.find((s) => s.preset === 'mobile');
-  const desktopSummary = summaries.find((s) => s.preset === 'desktop');
+  const stabilizationRecords = summaries
+    .filter((s) => s.stabilization?.retried === true)
+    .map((s) => ({
+      device: s.preset,
+      route: s.route ?? '/',
+      ...s.stabilization!,
+    }));
 
   return {
     probe: {
       id: 'perf',
       status: probeStatus,
       durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-      metrics: {
-        runs: summaries.length,
-        ...(mobileSummary !== undefined
-          ? {
-              mobilePerf: mobileSummary.scores.performance,
-              mobileA11y: mobileSummary.scores.accessibility,
-              mobileBp: mobileSummary.scores['best-practices'],
-              mobileSeo: mobileSummary.scores.seo,
-              mobileLongTasks: mobileSummary.longTasks.length,
-              mobileTbtMs: mobileSummary.metrics.tbtMs,
-              mobileCls: mobileSummary.metrics.clsValue,
-            }
-          : {}),
-        ...(desktopSummary !== undefined
-          ? {
-              desktopPerf: desktopSummary.scores.performance,
-              desktopA11y: desktopSummary.scores.accessibility,
-              desktopBp: desktopSummary.scores['best-practices'],
-              desktopSeo: desktopSummary.scores.seo,
-              desktopLongTasks: desktopSummary.longTasks.length,
-              desktopTbtMs: desktopSummary.metrics.tbtMs,
-              desktopCls: desktopSummary.metrics.clsValue,
-            }
-          : {}),
-      },
+      metrics: buildPerfMetrics(summaries),
       findings: finalFindings,
       evidence: {
         adapter: options.perfAdapter?.name ?? 'lighthouse',
         coldGpu,
         cpuSlowdown,
+        noiseRetries,
         routes: effectiveRoutes,
         devices,
+        ...(stabilizationRecords.length > 0
+          ? { stabilization: stabilizationRecords }
+          : {}),
       },
     },
     status: toLegacyStatus(probeStatus),

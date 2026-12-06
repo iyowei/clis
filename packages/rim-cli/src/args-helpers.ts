@@ -5,6 +5,57 @@ import { type Locale, t } from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import type { AuditPreset, DeviceMode, ProbeId } from '@iyowei/rim';
 
+export type RimSubcommand =
+  'audit' | 'doctor' | 'init' | 'baseline' | 'lang' | 'update' | 'uninstall';
+
+export type BaselineAction = 'list' | 'diff' | 'prune';
+
+export interface ParsedRimArgs {
+  readonly command: RimSubcommand;
+  readonly baselineAction?: BaselineAction;
+  readonly baselineTarget?: string;
+  readonly keep?: number;
+  readonly version: boolean;
+  readonly help: boolean;
+  readonly json: boolean;
+  readonly url?: string;
+  readonly local?: boolean;
+  readonly paths?: readonly string[];
+  readonly configPath?: string;
+  readonly serveDir?: string;
+  readonly bridgeModule?: string;
+  readonly startCommand?: string;
+  readonly preset?: AuditPreset;
+  readonly devices?: readonly DeviceMode[];
+  readonly only?: readonly ProbeId[];
+  readonly skip?: readonly ProbeId[];
+  readonly rules?: readonly string[];
+  readonly strict?: boolean;
+  readonly minPerf?: number;
+  readonly minA11y?: number;
+  readonly minBp?: number;
+  readonly minSeo?: number;
+  readonly maxLongTasks?: number;
+  readonly cpuSlowdown?: number;
+  readonly coldGpu?: boolean;
+  readonly noiseRetries?: number;
+  readonly outDir?: string;
+  readonly writeReports?: boolean;
+  readonly htmlReportPath?: string;
+  readonly saveBaseline?: boolean;
+  readonly diffBaseline?: boolean;
+  readonly allowLoad?: boolean;
+  readonly chromePath?: string;
+  readonly timeoutMs?: number;
+  readonly yes: boolean;
+  readonly force: boolean;
+  readonly passthroughArgs?: readonly string[];
+}
+
+export type ParseArgsResult =
+  | { readonly ok: true; readonly options: ParsedRimArgs }
+  | { readonly ok: false; readonly message: string };
+
 export const MAIN_VALUE_FLAGS: readonly string[] = [
   '--lang',
   '-c',
@@ -18,12 +69,14 @@ export const MAIN_VALUE_FLAGS: readonly string[] = [
   '--device',
   '--only',
   '--skip',
+  '--rule',
   '--min-perf',
   '--min-a11y',
   '--min-bp',
   '--min-seo',
   '--max-long-tasks',
   '--cpu-slowdown',
+  '--noise-retries',
   '--out-dir',
   '--html',
   '--chrome-path',
@@ -137,6 +190,33 @@ export function parseProbeList(
     }
   }
   return out;
+}
+
+export function parseRuleList(
+  raw: string,
+  locale: Locale,
+): readonly string[] | string {
+  const parts = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p !== '');
+  if (parts.length === 0) {
+    return t(
+      locale,
+      '--rule 不能为空 (示例: --rule sec:hsts 或 --rule perf:mobile:long-tasks)',
+      '--rule cannot be empty (e.g. --rule sec:hsts or --rule perf:mobile:long-tasks)',
+    );
+  }
+  for (const part of parts) {
+    if (/[\0\r\n]/.test(part)) {
+      return t(
+        locale,
+        '--rule 包含非法控制字符',
+        '--rule contains forbidden control characters',
+      );
+    }
+  }
+  return parts;
 }
 
 export function parseBoundedNum(

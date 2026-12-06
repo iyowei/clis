@@ -44,7 +44,8 @@ Only install and enable an external tool when you specifically want its speciali
 
 - **SSRF & redirect protection**: DNS IP pinning (blocking loopback, private ranges, cloud metadata, CGNAT, NAT64, etc.), manual hop-by-hop redirect validation, and a 4 MiB decompression cap.
 - **Anti-false-green `strict` verdict**: fails on threshold misses, missing (`null`) scores, unexpected `SKIP`, `runtimeError`, or zero executed checks, while supporting transparent `waivers[]`.
-- **Deterministic lifecycle & reporting**: scrubbed child process environments (`buildSanitizedChildEnv`), LIFO cleanup (`LifecycleGuard`), per-host baselines (`~/.cache/rim/<host>/history.jsonl`), and strict XSS-escaped single-file HTML summaries (`renderHtmlReport`).
+- **AI-ready feedback & fast replay**: every finding and verdict check carries structured `owner` (`app-code` | `edge-config` | `infra-tls` | `third-party` | `test-env`) and a minimal copyable `repro` command; `rules` (`--rule <id>`) narrows probes and sub-stages for seconds-fast replay, and `noiseRetries` (`--noise-retries <0-5>`) sequentially stabilizes borderline Lighthouse jitter without masking deterministic failures.
+- **Deterministic lifecycle & reporting**: scrubbed child process environments (`buildSanitizedChildEnv`), LIFO cleanup (`LifecycleGuard`), per-host baselines with zero-subprocess `gitCommit` attribution (`~/.cache/rim/<host>/history.jsonl`), and strict XSS-escaped single-file HTML summaries (`renderHtmlReport`).
 
 ## Programmatic Usage
 
@@ -73,3 +74,4 @@ console.log(
 
 - CLI wrapper: [`@iyowei/rim-cli`](https://github.com/iyowei/clis/blob/main/packages/rim-cli/README.md)
 - Product architecture & ADRs (`0033-0036`): [packages/rim/docs](https://github.com/iyowei/clis/tree/main/packages/rim/docs/README.md)
+- External Verifier JSON Protocol v1 & Roadmap: [verifier-protocol-and-roadmap.md](https://github.com/iyowei/clis/blob/main/packages/rim/docs/designs/verifier-protocol-and-roadmap.md)

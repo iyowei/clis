@@ -6,7 +6,8 @@
 
 ## 包内文档
 
-- [架构、桥接与 API 面设计](designs/rim-architecture.md): 五大统一探针分层设计、Bun 优先桥接、SSRF 钉选安全边界、基线水位线与公开 API
+- [架构、桥接与 API 面设计](designs/rim-architecture.md): 五大统一探针分层设计、Bun 优先桥接、单条靶向复测与噪声稳定器、SSRF 钉选安全边界、基线水位线与公开 API
+- [外部验证器统一协议 v1 与多领域演进路线图 (ROADMAP)](designs/verifier-protocol-and-roadmap.md): `rim` Web 专属边界、可复用外部验证器 JSON 协议 v1 (`owner` / `repro` / `--rule` / `stabilization` / `baselineDiff`) 与原生 App / 嵌入式 HIL 兄弟验证器演进规划
 - [ADR 0033: 内置可编程 Lighthouse 与 Bun 优先默认桥接](adrs/0033-bundled-programmatic-lighthouse-and-bun-first-bridges.md): 为何随包声明锁定版 `lighthouse` 懒加载并默认提供零配置静态与 CDP 桥接
 - [ADR 0034: strict 防假绿 SKIP 策略与 --lang 唯一锁定](adrs/0034-strict-anti-false-green-skip-and-lang-lock.md): 为何 `--strict` 将意外 `skip` 与零检查判红并永久锁定 `--lang` 不兼容 `--locale`
 - [ADR 0035: 五大统一探针模型、DNS IP 钉选防 SSRF 与基线水位线契约](adrs/0035-five-probe-unified-model-and-ssrf-pinning.md): 统一 `ProbeResult`、分离 `--preset`/`--device`、IP 钉选客户端、豁免与基线设计

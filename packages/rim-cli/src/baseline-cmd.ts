@@ -79,8 +79,12 @@ export function runBaselineCommand(opts: BaselineCommandOptions): number {
     const lines = [paintSgr('rim baseline list', '1;36', color)];
     for (const h of hosts) {
       const st = paintPassedFlag(h.latestPassed, color);
+      const commitTag =
+        h.latestGitCommit !== undefined && h.latestGitCommit !== null
+          ? `  ${h.latestGitCommit.slice(0, 7)}`
+          : '';
       lines.push(
-        `  ${h.host.padEnd(28)} ${String(h.entries).padStart(3)} ${t(locale, '条', 'runs')}  ${st}  ${h.latestTimestamp ?? '-'}`,
+        `  ${h.host.padEnd(28)} ${String(h.entries).padStart(3)} ${t(locale, '条', 'runs')}  ${st}  ${h.latestTimestamp ?? '-'}${commitTag}`,
       );
     }
     out(lines.join('\n'));
@@ -120,9 +124,13 @@ export function runBaselineCommand(opts: BaselineCommandOptions): number {
       out(JSON.stringify({ ok: true, diff }, null, 2));
       return 0;
     }
+    const commitSuffix =
+      diff.previousGitCommit || diff.currentGitCommit
+        ? ` · commit ${diff.previousGitCommit?.slice(0, 7) ?? '-'} -> ${diff.currentGitCommit?.slice(0, 7) ?? '-'}`
+        : '';
     const lines = [
       paintSgr(`rim baseline diff (${diff.host})`, '1;36', color),
-      `  ${diff.previousTimestamp} -> ${diff.currentTimestamp}`,
+      `  ${diff.previousTimestamp} -> ${diff.currentTimestamp}${commitSuffix}`,
     ];
     for (const d of diff.deltas) {
       const sign =

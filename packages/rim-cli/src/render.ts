@@ -4,31 +4,14 @@
  */
 import { type Locale, sanitizeCliText, t } from '@iyowei/cli-i18n';
 import { paintSgr } from '@iyowei/cli-tty';
-import type {
-  BaselineDiffResult,
-  LighthousePresetSummary,
-  ProbeResult,
-  ProbeStatus,
-  RimReport,
-} from '@iyowei/rim';
+import type { ProbeResult, ProbeStatus, RimReport } from '@iyowei/rim';
+
+import {
+  renderBaselineDiffSection,
+  renderLighthouseSection,
+} from './render-sections.ts';
 
 export { renderDoctorReport } from './render-doctor.ts';
-
-function formatFindingTag(
-  waived: boolean | undefined,
-  score: number | null,
-  locale: Locale,
-): string {
-  if (waived === true) return 'WAIVED';
-  if (score === null) return t(locale, '提示', 'info');
-  return String(Math.round(score * 100));
-}
-
-function paintDeltaDirection(direction: string, color: boolean): string {
-  if (direction === 'improved') return p('▲', '1;32', color);
-  if (direction === 'regressed') return p('▼', '1;31', color);
-  return p('=', '2', color);
-}
 
 function p(text: string, code: string, color: boolean): string {
   return paintSgr(text, code, color);
@@ -48,13 +31,6 @@ function statusMark(status: ProbeStatus, color: boolean): string {
   if (status === 'FAIL') return p('✗', '1;31', color);
   if (status === 'WAIVED') return p('~', '1;36', color);
   return p('○', '2', color);
-}
-
-function formatScore(val: number | null | undefined, color: boolean): string {
-  if (val === null || val === undefined) return p('N/A', '1;31', color);
-  if (val >= 90) return p(String(val), '1;32', color);
-  if (val >= 50) return p(String(val), '1;33', color);
-  return p(String(val), '1;31', color);
 }
 
 function renderProbeSummaryTable(
@@ -171,124 +147,6 @@ function renderSecSection(
   return lines;
 }
 
-function renderLighthouseSection(
-  summary: LighthousePresetSummary,
-  locale: Locale,
-  color: boolean,
-): string[] {
-  const lines: string[] = [];
-  const routeTag =
-    summary.route !== undefined && summary.route !== '/'
-      ? ` ${summary.route}`
-      : '';
-  const label = `${summary.preset.toUpperCase()}${routeTag}`;
-  lines.push(
-    '',
-    p(`=== Lighthouse (${label}) [${summary.elapsedMs}ms] ===`, '1;36', color),
-  );
-
-  if (summary.runtimeError !== undefined) {
-    lines.push(
-      p(
-        `✗ ${t(locale, '运行期错误', 'Runtime Error')}: ${summary.runtimeError.message}`,
-        '1;31',
-        color,
-      ),
-    );
-  }
-
-  const sc = summary.scores;
-  lines.push(
-    locale === 'en'
-      ? `Scores: Perf ${formatScore(sc.performance, color)} | A11y ${formatScore(sc.accessibility, color)} | BP ${formatScore(sc['best-practices'], color)} | SEO ${formatScore(sc.seo, color)}`
-      : `评分: 性能 ${formatScore(sc.performance, color)} | 无障碍 ${formatScore(sc.accessibility, color)} | 最佳实践 ${formatScore(sc['best-practices'], color)} | SEO ${formatScore(sc.seo, color)}`,
-  );
-
-  const m = summary.metrics;
-  lines.push(
-    locale === 'en'
-      ? `Metrics: FCP ${m.fcp} | LCP ${m.lcp} | TBT ${m.tbt} | CLS ${m.cls} | SI ${m.si} | TTFB ${m.ttfb}`
-      : `指标: FCP ${m.fcp} | LCP ${m.lcp} | TBT ${m.tbt} | CLS ${m.cls} | SI ${m.si} | TTFB ${m.ttfb}`,
-  );
-
-  if (summary.longTasks.length === 0) {
-    lines.push(
-      p(
-        `✓ ${t(locale, '主线程长任务 (>50ms): 0 项', 'Main-thread long tasks (>50ms): 0')}`,
-        '32',
-        color,
-      ),
-    );
-  } else {
-    lines.push(
-      p(
-        `! ${t(locale, `主线程长任务 (>50ms): ${summary.longTasks.length} 项`, `Main-thread long tasks (>50ms): ${summary.longTasks.length}`)}`,
-        '33',
-        color,
-      ),
-    );
-    for (const task of summary.longTasks) {
-      lines.push(`  - ${task.durationMs}ms @ ${task.startMs}ms | ${task.url}`);
-    }
-  }
-
-  if (summary.mainThreadTop.length > 0) {
-    const breakdown = summary.mainThreadTop
-      .map((item) => `${item.groupLabel} ${item.durationMs}ms`)
-      .join(' / ');
-    lines.push(
-      `${t(locale, '主线程耗时拆解', 'Main-thread breakdown')}: ${breakdown}`,
-    );
-  }
-
-  if (summary.bootupTop.length > 0) {
-    const boot = summary.bootupTop
-      .map(
-        (b) =>
-          `${b.url.replace(/^https?:\/\/[^/]+/, '') || b.url} ${b.totalMs}ms (JS ${b.scriptingMs}ms)`,
-      )
-      .join(' | ');
-    lines.push(`${t(locale, '脚本启动耗时', 'Script bootup')}: ${boot}`);
-  }
-
-  if (summary.findings.length === 0) {
-    lines.push(
-      p(`✓ ${t(locale, '扣分与警告项: 无', 'Findings: none')}`, '32', color),
-    );
-  } else {
-    lines.push(
-      `${t(locale, `扣分与警告项 (${summary.findings.length})`, `Findings (${summary.findings.length})`)}:`,
-    );
-    for (const f of summary.findings.slice(0, 12)) {
-      const tag = formatFindingTag(f.waived, f.score, locale);
-      const waiverTail =
-        f.waived === true && f.waiverReason !== undefined
-          ? ` — ${f.waiverReason}`
-          : '';
-      lines.push(
-        `  - [${tag}] ${f.id}: ${f.title}${f.displayValue !== '' ? ` (${f.displayValue})` : ''}${waiverTail}`,
-      );
-    }
-    if (summary.findings.length > 12) {
-      lines.push(
-        p(
-          `  … ${t(locale, `其余 ${summary.findings.length - 12} 项详见完整报告`, `and ${summary.findings.length - 12} more in report`)}`,
-          '2',
-          color,
-        ),
-      );
-    }
-  }
-
-  if (summary.htmlPath !== undefined || summary.jsonPath !== undefined) {
-    const paths = [summary.htmlPath, summary.jsonPath]
-      .filter((item): item is string => item !== undefined)
-      .join(' | ');
-    lines.push(`${t(locale, '报告路径', 'Reports')}: ${paths}`);
-  }
-  return lines;
-}
-
 function renderLoadSection(probe: ProbeResult, color: boolean): string[] {
   const lines: string[] = [
     '',
@@ -305,31 +163,6 @@ function renderLoadSection(probe: ProbeResult, color: boolean): string[] {
         : '';
     lines.push(
       `  ${statusMark(f.status, color)} ${sanitizeCliText(f.title)}${detail}${waiver}`,
-    );
-  }
-  return lines;
-}
-
-function renderBaselineDiffSection(
-  diff: BaselineDiffResult,
-  locale: Locale,
-  color: boolean,
-): string[] {
-  const lines: string[] = [
-    '',
-    p(
-      `=== ${t(locale, '基线对比 Delta', 'Baseline Diff Delta')} (${diff.host}) ===`,
-      '1;36',
-      color,
-    ),
-    `  ${diff.previousTimestamp ?? t(locale, '(首次基线)', '(first baseline)')} -> ${diff.currentTimestamp}`,
-  ];
-  for (const d of diff.deltas) {
-    const sign =
-      d.delta !== null && d.delta > 0 ? `+${d.delta}` : String(d.delta ?? '-');
-    const tag = paintDeltaDirection(d.direction, color);
-    lines.push(
-      `  ${tag} ${d.metric.padEnd(24)} ${String(d.before ?? '-')}${d.unit} -> ${String(d.after ?? '-')}${d.unit} (${sign}${d.delta !== null ? d.unit : ''})`,
     );
   }
   return lines;
@@ -352,8 +185,12 @@ export function renderGateReport(
   }
 
   const { color, locale } = options;
+  const rulesMeta =
+    report.rules !== undefined && report.rules.length > 0
+      ? ` · rules=${sanitizeCliText(report.rules.join(','))}`
+      : '';
   const lines: string[] = [
-    `${p('rim', '1;36', color)} ${report.targetUrl} (preset=${report.preset} · ${report.bridge.mode} · ${report.runtime.name} ${report.runtime.version} · ${report.elapsedMs}ms)`,
+    `${p('rim', '1;36', color)} ${report.targetUrl} (preset=${report.preset}${rulesMeta} · ${report.bridge.mode} · ${report.runtime.name} ${report.runtime.version} · ${report.elapsedMs}ms)`,
   ];
 
   lines.push(...renderProbeSummaryTable(report.probes, locale, color));
@@ -468,9 +305,13 @@ export function renderGateReport(
         );
     lines.push('', header);
     for (const item of report.verdict.failures) {
+      const ownerTag = item.owner !== undefined ? ` (${item.owner})` : '';
       lines.push(
-        `  - [${item.code ?? item.gate}] ${sanitizeCliText(item.message)}`,
+        `  - [${item.code ?? item.gate}]${ownerTag} ${sanitizeCliText(item.message)}`,
       );
+      if (item.repro !== undefined) {
+        lines.push(p(`    repro: ${sanitizeCliText(item.repro)}`, '2', color));
+      }
     }
   } else {
     lines.push(

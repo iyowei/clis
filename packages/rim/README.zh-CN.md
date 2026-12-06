@@ -44,7 +44,8 @@ npm install @iyowei/rim
 
 - **SSRF 与重定向防线**: DNS 解析后 IP 钉选 (阻断回环、私网、云元数据、CGNAT、NAT64 等保留段) + 手动逐跳重定向校验 + 4 MiB 解压防炸弹上限。
 - **`strict` 防假绿**: 拦截阈值不达标、缺失分数 (`null`)、意外 `SKIP`、`runtimeError` 与零检查空跑, 支持显式 `waivers[]` 豁免。
-- **确定性运行治理**: 子进程环境净化 (`buildSanitizedChildEnv`)、LIFO 清理栈 (`LifecycleGuard`)、按域名历史水位线 (`~/.cache/rim/<host>/history.jsonl`) 与严格 XSS 转义单文件 HTML 摘要报告 (`renderHtmlReport`)。
+- **AI 友好反馈与快速复测**: 每条发现与裁定自带结构化 `owner` 归属与最小可复制 `repro` 命令; `rules` (`--rule <id>`) 自动裁剪最小探针与子阶段实现秒级靶向复测; `noiseRetries` (`--noise-retries <0-5>`) 仅对性能边缘噪声触发严格串行稳定重跑, 绝不掩盖确定性失败。
+- **确定性运行治理**: 子进程环境净化 (`buildSanitizedChildEnv`)、LIFO 清理栈 (`LifecycleGuard`)、按域名历史水位线 (附 `gitCommit` 与 `runtime` 归因, `~/.cache/rim/<host>/history.jsonl`) 与严格 XSS 转义单文件 HTML 摘要报告 (`renderHtmlReport`)。
 
 ## 可编程调用
 
@@ -73,3 +74,4 @@ console.log(
 
 - 命令行工具包: [`@iyowei/rim-cli`](https://github.com/iyowei/clis/blob/main/packages/rim-cli/README.zh-CN.md)
 - 产品架构设计与决策记录 (ADR 0033-0036): [packages/rim/docs](https://github.com/iyowei/clis/tree/main/packages/rim/docs/README.md)
+- 外部验证器 JSON 协议 v1 与多领域路线图 (ROADMAP): [verifier-protocol-and-roadmap.md](https://github.com/iyowei/clis/blob/main/packages/rim/docs/designs/verifier-protocol-and-roadmap.md)

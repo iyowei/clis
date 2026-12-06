@@ -18,6 +18,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { RimError } from './errors.ts';
+import { resolveGitHeadCommit } from './git-commit.ts';
 import { type RimLocale, rimT } from './locale.ts';
 import { isPathWithinRoot } from './runtime.ts';
 import { toSafeHostSlug } from './security.ts';
@@ -28,6 +29,8 @@ import type {
   BaselineEntry,
   RimReport,
 } from './types.ts';
+
+export { resolveGitHeadCommit };
 
 /** 解析基线缓存根目录 (优先显式指定 > XDG_CACHE_HOME > ~/.cache/rim) */
 export function resolveBaselineCacheRoot(
@@ -171,6 +174,7 @@ export function extractBaselineEntry(
   report: RimReport,
   timestamp: string = new Date().toISOString(),
   hostOverride?: string,
+  gitCommit?: string | null,
 ): BaselineEntry {
   const protoProbe = report.probes.find((p) => p.id === 'proto');
   const secProbe = report.probes.find((p) => p.id === 'sec');
@@ -212,6 +216,10 @@ export function extractBaselineEntry(
     ),
     preset: report.preset,
     passed: report.passed,
+    ...(gitCommit !== undefined && gitCommit !== null && gitCommit !== ''
+      ? { gitCommit }
+      : {}),
+    runtime: report.runtime,
     metrics: {
       ...(protoProbe !== undefined
         ? {
@@ -382,10 +390,19 @@ export function computeBaselineDiff(
   ).length;
   const improvedCount = deltas.filter((d) => d.direction === 'improved').length;
 
+  const hasCommitMeta =
+    previous?.gitCommit !== undefined || current.gitCommit !== undefined;
+
   return {
     host: current.host,
     previousTimestamp: previous?.timestamp ?? null,
     currentTimestamp: current.timestamp,
+    ...(hasCommitMeta
+      ? {
+          previousGitCommit: previous?.gitCommit ?? null,
+          currentGitCommit: current.gitCommit ?? null,
+        }
+      : {}),
     deltas,
     regressedCount,
     improvedCount,
@@ -398,6 +415,7 @@ export interface BaselineHostSummary {
   readonly latestTimestamp: string | null;
   readonly latestTargetUrl: string | null;
   readonly latestPassed: boolean | null;
+  readonly latestGitCommit?: string | null;
 }
 
 /** 列出全部已保存基线的域名清单 */
@@ -425,6 +443,9 @@ export function listBaselineHosts(
       latestTimestamp: latest?.timestamp ?? null,
       latestTargetUrl: latest?.targetUrl ?? null,
       latestPassed: latest?.passed ?? null,
+      ...(latest?.gitCommit !== undefined
+        ? { latestGitCommit: latest.gitCommit }
+        : {}),
     });
   }
   return out.sort((a, b) => a.host.localeCompare(b.host));

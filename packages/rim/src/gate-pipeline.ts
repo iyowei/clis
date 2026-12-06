@@ -1,7 +1,14 @@
 /**
  * `@iyowei/rim` 五大探针并发执行管线 (`gate-pipeline.ts`)。
  */
-import { RimError, isRimError } from './errors.ts';
+import { isRimError } from './errors.ts';
+import {
+  buildHttpGateResult,
+  checkAborted,
+  resolveEffectiveProtoConfig,
+  resolveEffectiveQualityConfig,
+  resolveWantH2H3,
+} from './gate-options.ts';
 import { finalizeBaselineAndHtml } from './html-report.ts';
 import { type RimLocale, rimT, sanitizeLine } from './locale.ts';
 import { runLoadProbe } from './probe-load.ts';
@@ -13,6 +20,7 @@ import {
 } from './probe-proto.ts';
 import { runQualityProbe } from './probe-quality.ts';
 import { runSecProbe } from './probe-sec.ts';
+import type { RuleSubstageHints } from './rules.ts';
 import {
   decompressBodySafe,
   resolveAndPinHost,
@@ -33,19 +41,7 @@ import type {
   SmokeGateResult,
 } from './types.ts';
 
-export { finalizeBaselineAndHtml };
-
-export function checkAborted(
-  signal: AbortSignal | undefined,
-  locale: RimLocale,
-): void {
-  if (signal?.aborted === true) {
-    throw new RimError(
-      'CANCELLED',
-      rimT(locale, '门禁执行已取消', 'Rim audit execution cancelled'),
-    );
-  }
-}
+export { checkAborted, finalizeBaselineAndHtml };
 
 export interface ProbePipelineInput {
   readonly target: RunningTarget;
@@ -57,6 +53,8 @@ export interface ProbePipelineInput {
   readonly chromePath: string | null;
   readonly coldGpu: boolean;
   readonly cpuSlowdown: number | null;
+  readonly noiseRetries: number;
+  readonly substages?: RuleSubstageHints;
   readonly outDir: string;
   readonly writeReports: boolean;
   readonly thresholds: LighthouseThresholds;
@@ -76,24 +74,6 @@ export interface ProbePipelineOutput {
   readonly smokeResult: SmokeGateResult;
 }
 
-function buildHttpGateResult(protoOut: ProtoProbeOutput): HttpGateResult {
-  const routeFailed = protoOut.routeProbeResults.some((r) => !r.passed);
-  const routeWarned = protoOut.routeProbeResults.some(
-    (r) => r.missingWarnHeaders.length > 0,
-  );
-  let status: 'pass' | 'warn' | 'fail' = 'pass';
-  if (routeFailed) status = 'fail';
-  else if (routeWarned) status = 'warn';
-  return {
-    status,
-    routes: protoOut.routeProbeResults,
-    elapsedMs: protoOut.probe.durationMs,
-    ...(protoOut.probe.reason !== undefined
-      ? { reason: protoOut.probe.reason }
-      : {}),
-  };
-}
-
 async function runProtoAndPerfStage(input: ProbePipelineInput): Promise<{
   protoOut: ProtoProbeOutput | null;
   perfProbe: ProbeResult | null;
@@ -104,12 +84,16 @@ async function runProtoAndPerfStage(input: ProbePipelineInput): Promise<{
   const { target, preset, enabled, config, options, deps, locale, timeoutMs } =
     input;
   const allowLoopback = target.isLocal;
-  const wantH2H3 =
-    config.proto?.checkH2H3 !== false &&
-    ((preset !== 'quick' && target.url.toLowerCase().startsWith('https://')) ||
-      config.proto?.checkH2H3 === true);
+  const sub = input.substages;
+  const wantH2H3 = resolveWantH2H3(preset, target.url, config, sub);
   // 同时跑 perf 与 H2/H3 时, 将 H2/H3 Chrome 延后至 perf 之后执行, 避免双无头浏览器争抢 CPU/GPU 污染长任务
   const deferH2H3 = wantH2H3 && enabled.has('perf');
+  const effectiveProtoConfig = resolveEffectiveProtoConfig(
+    config,
+    sub,
+    wantH2H3,
+    deferH2H3,
+  );
 
   const protoPromise = enabled.has('proto')
     ? (() => {
@@ -125,9 +109,7 @@ async function runProtoAndPerfStage(input: ProbePipelineInput): Promise<{
           targetUrl: target.url,
           allowLoopback,
           httpConfig: config.http,
-          protoConfig: deferH2H3
-            ? { ...config.proto, checkH2H3: false }
-            : config.proto,
+          protoConfig: effectiveProtoConfig,
           budgets: config.budgets,
           waivers: config.waivers,
           runH2H3: wantH2H3 && !deferH2H3,
@@ -166,6 +148,7 @@ async function runProtoAndPerfStage(input: ProbePipelineInput): Promise<{
         chromePath: input.chromePath!,
         coldGpu: input.coldGpu,
         cpuSlowdown: input.cpuSlowdown,
+        noiseRetries: input.noiseRetries,
         outDir: input.outDir,
         writeReports: input.writeReports,
         thresholds: input.thresholds,
@@ -226,6 +209,7 @@ async function runSecStage(input: {
   readonly primaryLinkHeaders: readonly string[];
   readonly preset: AuditPreset;
   readonly config: RimConfig;
+  readonly substages?: RuleSubstageHints;
   readonly timeoutMs: number;
   readonly locale: RimLocale;
   readonly options: RunRimOptions;
@@ -301,19 +285,30 @@ async function runSecStage(input: {
       };
     }
   }
+  const sub = input.substages;
   const wantTls =
-    config.sec?.checkTls !== false &&
-    (deps.tlsAuditFn !== undefined || deps.fetchFn === undefined) &&
-    (input.preset === 'full' || config.sec?.checkTls === true);
+    sub !== undefined
+      ? sub.secWantTls &&
+        config.sec?.checkTls !== false &&
+        (deps.tlsAuditFn !== undefined || deps.fetchFn === undefined)
+      : config.sec?.checkTls !== false &&
+        (deps.tlsAuditFn !== undefined || deps.fetchFn === undefined) &&
+        (input.preset === 'full' || config.sec?.checkTls === true);
+  const wantTestssl =
+    sub !== undefined ? sub.secWantTestssl : config.sec?.runTestssl === true;
+  const effectiveSecConfig =
+    sub !== undefined
+      ? { ...config.sec, checkTls: wantTls, runTestssl: wantTestssl }
+      : config.sec;
   const probe = await runSecProbe({
     targetUrl: input.targetUrl,
     allowLoopback: input.allowLoopback,
     headers: primaryHeaders,
     httpConfig: config.http,
-    secConfig: config.sec,
+    secConfig: effectiveSecConfig,
     waivers: config.waivers,
     runTls: wantTls,
-    runTestssl: config.sec?.runTestssl === true,
+    runTestssl: wantTestssl,
     timeoutMs,
     locale,
     signal: options.signal,
@@ -370,6 +365,7 @@ export async function executeProbePipeline(
       primaryLinkHeaders,
       preset,
       config,
+      substages: input.substages,
       timeoutMs,
       locale,
       options,
@@ -400,6 +396,7 @@ export async function executeProbePipeline(
         'Running quality probe (CDP smoke / links / anchors)',
       ),
     });
+    const sub = input.substages;
     const qOut = await runQualityProbe({
       targetUrl: target.url,
       allowLoopback,
@@ -407,14 +404,18 @@ export async function executeProbePipeline(
       linkHeaders: primaryLinkHeaders,
       chromePath: input.chromePath,
       smokeConfig: config.smoke,
-      qualityConfig: config.quality,
-      runSmoke: true,
+      qualityConfig: resolveEffectiveQualityConfig(config, sub),
+      runSmoke: sub !== undefined ? sub.qualityWantSmoke : true,
       checkExternalLinks:
-        config.quality?.checkExternalLinks !== false &&
-        (preset === 'full' || config.quality?.checkExternalLinks === true),
+        sub !== undefined
+          ? sub.qualityWantExternalLinks
+          : config.quality?.checkExternalLinks !== false &&
+            (preset === 'full' || config.quality?.checkExternalLinks === true),
       checkAxe:
-        config.quality?.checkAxe !== false &&
-        (preset === 'full' || config.quality?.checkAxe === true),
+        sub !== undefined
+          ? sub.qualityWantAxe && config.quality?.checkAxe !== false
+          : config.quality?.checkAxe !== false &&
+            (preset === 'full' || config.quality?.checkAxe === true),
       runOptionalAdapters: false,
       waivers: config.waivers,
       cwd: input.projectRoot,

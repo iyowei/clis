@@ -275,4 +275,41 @@ describe('非严格模式建议渲染与外部冒烟命令文案', () => {
     expect(text).not.toContain('Gate failed');
     expect(CJK_RE.test(text)).toBe(false);
   });
+
+  test('CLI 端到端支持 --rule 靶向复测、--noise-retries 与 --lang en 零 CJK 反馈输出', async () => {
+    const work = allocTmp('rim-cli-rule-');
+    mkdirSync(join(work, 'dist'), { recursive: true });
+    writeFileSync(join(work, 'dist', 'index.html'), '<h1>demo</h1>');
+    writeFileSync(
+      join(work, '.rim.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        bridge: { type: 'static', dir: 'dist' },
+        sec: { requireHeaders: ['content-security-policy'] },
+      }),
+    );
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runRimCli(
+      ['--rule', 'sec:csp-missing', '--strict', '--lang', 'en'],
+      {
+        cwd: work,
+        out: (line) => out.push(line),
+        err: (line) => err.push(line),
+        colorChannels: () => ({ stdout: false, stderr: false }),
+        isInteractive: () => false,
+        version: '1.0.0',
+      },
+    );
+    expect(code).toBe(1);
+    expect(err).toEqual([]);
+    const rendered = out.join('\n');
+    expect(rendered).toContain('rules=sec:csp-missing');
+    expect(rendered).toContain('(app-code)');
+    expect(rendered).toContain(
+      'repro: rim --local --only sec --rule sec:csp-missing --strict',
+    );
+    expect(CJK_RE.test(rendered)).toBe(false);
+  });
 });

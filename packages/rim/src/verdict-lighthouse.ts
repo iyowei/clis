@@ -11,6 +11,8 @@ import type {
 } from './types.ts';
 import { matchWaiver } from './waivers.ts';
 
+const KEBAB_AUDIT_RE = /^[a-z][a-z0-9-]{1,63}$/;
+
 const CATEGORY_MAP: ReadonlyArray<{
   readonly lhrKey: string;
   readonly thresholdKey: keyof Pick<
@@ -110,6 +112,7 @@ function evaluateSingleSummary(
   summary: LighthousePresetSummary,
   thresholds: LighthouseThresholds,
   waivers: readonly WaiverRule[] | undefined,
+  rules: readonly string[] | undefined,
   locale: RimLocale,
   checks: GateCheckItem[],
 ): void {
@@ -246,6 +249,40 @@ function evaluateSingleSummary(
       });
     }
   }
+
+  if (
+    rules !== undefined &&
+    rules.length > 0 &&
+    summary.runtimeError === undefined
+  ) {
+    for (const rawRule of rules) {
+      if (rawRule.includes('*')) continue;
+      const lower = rawRule.toLowerCase();
+      if (!KEBAB_AUDIT_RE.test(lower)) continue;
+      const hit = summary.findings.find((lf) => lf.id.toLowerCase() === lower);
+      if (hit !== undefined) {
+        if (hit.waived === true) continue;
+        checks.push({
+          id: hit.id,
+          gate: 'lighthouse',
+          status: 'fail',
+          code: 'AUDIT_FAILED',
+          message: `${p}${routeSuffix} ${hit.id}: ${hit.title}${hit.displayValue !== '' ? ` (${hit.displayValue})` : ''}`,
+        });
+      } else {
+        checks.push({
+          id: rawRule,
+          gate: 'lighthouse',
+          status: 'pass',
+          message: rimT(
+            locale,
+            `${p}${routeSuffix} ${rawRule} 靶向复测通过`,
+            `${p}${routeSuffix} ${rawRule} targeted audit passed`,
+          ),
+        });
+      }
+    }
+  }
 }
 
 /** 将 Lighthouse 各档位评分、长任务、TBT、CLS 与豁免展开为离散门禁检查项 */
@@ -256,6 +293,7 @@ export function evaluateLighthouseChecks(
     readonly lighthouseSummaries: readonly LighthousePresetSummary[];
     readonly thresholds: LighthouseThresholds;
     readonly waivers?: readonly WaiverRule[];
+    readonly rules?: readonly string[];
     readonly locale: RimLocale;
   },
   checks: GateCheckItem[],
@@ -266,6 +304,7 @@ export function evaluateLighthouseChecks(
     lighthouseSummaries,
     thresholds,
     waivers,
+    rules,
     locale,
   } = input;
   if (lighthouseStatus === 'disabled') {
@@ -299,6 +338,6 @@ export function evaluateLighthouseChecks(
   }
 
   for (const summary of lighthouseSummaries) {
-    evaluateSingleSummary(summary, thresholds, waivers, locale, checks);
+    evaluateSingleSummary(summary, thresholds, waivers, rules, locale, checks);
   }
 }

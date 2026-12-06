@@ -7,66 +7,29 @@ import { type Locale, t } from '@iyowei/cli-i18n';
 import type { AuditPreset, DeviceMode, ProbeId } from '@iyowei/rim';
 
 import {
+  type BaselineAction,
+  type ParseArgsResult,
+  type ParsedRimArgs,
+  type RimSubcommand,
   detectPreDashJson,
   extractSharedSubcommand,
   parseBoundedNum,
   parseDeviceValue,
   parsePresetValue,
   parseProbeList,
+  parseRuleList,
   resolveRimValueFlags,
   splitFlagEquals,
 } from './args-helpers.ts';
 
-export { detectPreDashJson, resolveRimValueFlags };
-
-export type RimSubcommand =
-  'audit' | 'doctor' | 'init' | 'baseline' | 'lang' | 'update' | 'uninstall';
-
-export type BaselineAction = 'list' | 'diff' | 'prune';
-
-export interface ParsedRimArgs {
-  readonly command: RimSubcommand;
-  readonly baselineAction?: BaselineAction;
-  readonly baselineTarget?: string;
-  readonly keep?: number;
-  readonly version: boolean;
-  readonly help: boolean;
-  readonly json: boolean;
-  readonly url?: string;
-  readonly local?: boolean;
-  readonly paths?: readonly string[];
-  readonly configPath?: string;
-  readonly serveDir?: string;
-  readonly bridgeModule?: string;
-  readonly startCommand?: string;
-  readonly preset?: AuditPreset;
-  readonly devices?: readonly DeviceMode[];
-  readonly only?: readonly ProbeId[];
-  readonly skip?: readonly ProbeId[];
-  readonly strict?: boolean;
-  readonly minPerf?: number;
-  readonly minA11y?: number;
-  readonly minBp?: number;
-  readonly minSeo?: number;
-  readonly maxLongTasks?: number;
-  readonly cpuSlowdown?: number;
-  readonly coldGpu?: boolean;
-  readonly outDir?: string;
-  readonly writeReports?: boolean;
-  readonly htmlReportPath?: string;
-  readonly saveBaseline?: boolean;
-  readonly diffBaseline?: boolean;
-  readonly allowLoad?: boolean;
-  readonly chromePath?: string;
-  readonly timeoutMs?: number;
-  readonly yes: boolean;
-  readonly force: boolean;
-  readonly passthroughArgs?: readonly string[];
-}
-
-export type ParseArgsResult =
-  | { readonly ok: true; readonly options: ParsedRimArgs }
-  | { readonly ok: false; readonly message: string };
+export {
+  type BaselineAction,
+  type ParseArgsResult,
+  type ParsedRimArgs,
+  type RimSubcommand,
+  detectPreDashJson,
+  resolveRimValueFlags,
+};
 
 interface MutableParseState {
   command: RimSubcommand;
@@ -88,6 +51,7 @@ interface MutableParseState {
   devices?: readonly DeviceMode[];
   only?: readonly ProbeId[];
   skip?: readonly ProbeId[];
+  rules: string[];
   strict?: boolean;
   minPerf?: number;
   minA11y?: number;
@@ -96,6 +60,7 @@ interface MutableParseState {
   maxLongTasks?: number;
   cpuSlowdown?: number;
   coldGpu?: boolean;
+  noiseRetries?: number;
   outDir?: string;
   writeReports?: boolean;
   htmlReportPath?: string;
@@ -212,6 +177,7 @@ const NUM_FLAG_SPECS: Readonly<
         | 'minSeo'
         | 'maxLongTasks'
         | 'cpuSlowdown'
+        | 'noiseRetries'
         | 'timeoutMs'
         | 'keep';
       min: number;
@@ -231,6 +197,12 @@ const NUM_FLAG_SPECS: Readonly<
     transform: (n) => Math.round(n),
   },
   '--cpu-slowdown': { field: 'cpuSlowdown', min: 0.5, max: 20 },
+  '--noise-retries': {
+    field: 'noiseRetries',
+    min: 0,
+    max: 5,
+    transform: (n) => Math.round(n),
+  },
   '--timeout': {
     field: 'timeoutMs',
     min: 1,
@@ -269,6 +241,17 @@ function applyValueFlag(options: {
     const val = take();
     if (val === null) return missing();
     state.paths.push(val);
+    return null;
+  }
+
+  if (flag === '--rule') {
+    const val = take();
+    if (val === null) return missing();
+    const list = parseRuleList(val, locale);
+    if (typeof list === 'string') return list;
+    for (const rule of list) {
+      if (!state.rules.includes(rule)) state.rules.push(rule);
+    }
     return null;
   }
 
@@ -354,6 +337,7 @@ export function parseArgs(
     help: false,
     json: false,
     paths: [],
+    rules: [],
     yes: false,
     force: false,
   };
@@ -452,12 +436,13 @@ export function parseArgs(
     };
   }
 
-  const { commandExplicit: _unused, paths, ...rest } = state;
+  const { commandExplicit: _unused, paths, rules, ...rest } = state;
   return {
     ok: true,
     options: {
       ...rest,
       ...(paths.length > 0 ? { paths } : {}),
+      ...(rules.length > 0 ? { rules } : {}),
     },
   };
 }

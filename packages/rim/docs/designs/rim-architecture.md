@@ -39,6 +39,7 @@
   - 内置原生 `node:tls` 体检 (`full` 档位或 `sec.checkTls: true` 自动运行): SSRF IP 钉选 + SNI, 并发探测 TLS `1.3`/`1.2`/`1.1`/`1.0` 协议矩阵、证书链与主机名校验、过期倒计时 (`< 7d` FAIL / `< 30d` WARN)、公钥强度 (`RSA >= 2048` / `EC >= 224`)、弱套件与 ALPN。
 - **`perf` (`probe-perf.ts` + `lighthouse-gate.ts`)**:
   - 随包懒加载可编程 `lighthouse@13.7.0`, 支持 `--device mobile|desktop|both`、多路由、`--cold-gpu` (macOS 自动启用 Metal ANGLE)、`--cpu-slowdown`、四维评分 + 六大指标 (FCP/LCP/TBT/CLS/SI/TTFB) + 主线程长任务 (`>50ms`) + 主线程拆解 Top 6 + 脚本启动耗时 Top 5 + `waivers[]` (`WAIVED`) + HTML/JSON 报告落盘;
+  - 内置噪声指标边缘稳定器 (`perf-stabilize.ts`, `--noise-retries <0-5>`, 默认 `1`): 仅对 `performance` 分数、`long-tasks`、`tbt`、`cls` 阈值附近边缘失败触发严格串行重跑 (`noiseRetries >= 2` 要求严格多数通过), 透明落盘每次样本与收敛状态, 绝不对无障碍/SEO/崩溃/远超阈值退化重试;
   - 预留 `PerfRunnerAdapter` 扩展接口 (`deps.perfAdapter`) 以对接 `sitespeed.io` / `Browsertime`。
 - **`quality` (`probe-quality.ts` + `probe-quality-axe.ts` + `probe-quality-links.ts` + `smoke-gate.ts`)**:
   - 原生 Chrome CDP 运行时冒烟 (0 未捕获异常、0 `console.error`、0 同源失败请求) 与声明式 `smoke.steps[]` E2E;
@@ -61,13 +62,14 @@
 ## 4. 裁定、豁免、基线与 HTML 摘要报告
 
 - **裁定与 `--strict` 防假绿 (`verdict.ts`, ADR 0034)**: 六态离散裁定 (`pass` / `warn` / `fail` / `waived` / `skip` / `disabled`), 命中 `waivers[]` 的规则显式展示 `WAIVED` 与理由且不阻断门禁; `--strict` 将任一 `fail`、未豁免 `skip` (`SKIP_IN_STRICT_MODE`) 或零检查 (`NO_CHECKS_EXECUTED`) 判红。
-- **域名基线水位线 (`baseline.ts`)**: 存档于 `~/.cache/rim/<safe-host-slug>/history.jsonl`, 支持 `--save-baseline`、`--diff` 及 `baseline list|diff|prune`。
+- **单条靶向复测与 AI 友好反馈 (`rules.ts` / `feedback.ts`)**: 支持 `--rule <id>` 自动推导最小探针与子阶段裁剪 (跳过无关重型探针与浏览器, 严禁对未适用或拼写错误规则造假绿, 并在报告根显式标明 `rules[]`); 所有发现与非禁用裁定项统一携带 `owner` (`app-code` | `edge-config` | `infra-tls` | `third-party` | `test-env`) 与最小可复制 `repro` 复测命令。跨领域协议与路线图见 [外部验证器统一协议 v1 与路线图](verifier-protocol-and-roadmap.md)。
+- **域名基线水位线 (`baseline.ts`)**: 存档于 `~/.cache/rim/<safe-host-slug>/history.jsonl` (附零子进程纯文件系统解析的 `gitCommit` 与 `runtime` 指纹), 支持 `--save-baseline`、`--diff` 及 `baseline list|diff|prune`。
 - **自包含 HTML 摘要报告 (`html-report.ts`)**: `--html <path>` 输出零外链单文件报告, 内置严格 `<meta http-equiv="Content-Security-Policy">` 并对全部动态值执行 `escapeHtml`。
 
 ## 5. 配置契约 (`.rim.json`)
 
 - **发现顺序**: `--config` > `RIM_CONFIG` > `.rim.json` > `rim.config.json` > `.rimrc.json` > `package.json#rim`。
-- **核心字段**: `name`、`baseUrl` / `url`、`routes[]`、`preset`、`devices[]`、`outDir`、`local` (`requireFiles[]` / `requireFilesHint` / `startCommand[]` / `port` / `healthPath` / `startupTimeoutMs` / `env`)、`bridge`、`budgets` (`htmlBrBytes` / `totalCriticalBrBytes` / `lighthouse`)、`waivers[]` (`{ ruleId, reason, probe? }`)、`proto`、`sec`、`quality`、`load`、`http`、`smoke`。
+- **核心字段**: `name`、`baseUrl` / `url`、`routes[]`、`preset`、`devices[]`、`outDir`、`noiseRetries`、`local` (`requireFiles[]` / `requireFilesHint` / `startCommand[]` / `port` / `healthPath` / `startupTimeoutMs` / `env`)、`bridge`、`budgets` (`htmlBrBytes` / `totalCriticalBrBytes` / `lighthouse`)、`waivers[]` (`{ ruleId, reason, probe? }`)、`proto`、`sec`、`perf` (`enabled` / `noiseRetries`)、`quality`、`load`、`http`、`smoke`。
 
 ## 6. 安全信任边界 (`security.ts`)
 
@@ -83,4 +85,5 @@
 - `runProtoProbe` / `runH2H3MtuProbe` / `runSecProbe` / `runPerfProbe` / `runQualityProbe` / `runLoadProbe`: 五大独立可组合探针与纯函数解析器 (`parseCsp` / `auditSecurityHeaders` / `scanHtmlResources` / `parseLinkPreloadHeader` / `computeLatencyPercentiles`);
 - `saveBaselineEntry` / `loadBaselineHistory` / `computeBaselineDiff` / `listBaselineHosts` / `pruneBaselineHistory` / `renderHtmlReport`: 基线水位线与自包含 HTML 报告引擎;
 - `classifyIpAddress` / `resolveAndPinHost` / `isLoopbackTarget` / `ssrfHttpRequest` / `buildSanitizedChildEnv` / `LifecycleGuard` / `toSafeHostSlug` / `escapeHtml`: 安全原语;
+- `classifyFindingOwner` / `buildFindingReproCommand` / `normalizeRuleFilters` / `matchesRulePattern` / `assessBorderlinePerfFailure` / `runWithPerfStabilization` / `resolveGitHeadCommit`: AI 反馈归属、单条靶向规则匹配、噪声边缘稳定与零子进程 Git 提交归因;
 - `loadRimConfig` / `validateRimConfig` / `createStaticSiteServer` / `resolveChromePath` / `launchChrome` / `CdpClient` / `evaluateGateVerdict` / `RimError`: 配置、桥接、浏览器与裁定引擎。

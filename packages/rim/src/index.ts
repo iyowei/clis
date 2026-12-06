@@ -1,3 +1,14 @@
+import {
+  type RuleExecutionPlan,
+  type RuleSubstageHints,
+  extractDeviceFromRuleId,
+  inferProbeFromRuleId,
+  matchesAnyRule,
+  matchesRulePattern,
+  normalizeRuleFilters,
+  planRuleExecution,
+} from './rules.ts';
+
 /**
  * `@iyowei/rim` 可编程 API 公共入口 (`sideEffects: false`, Bun 优先 / Node >= 22.18 回退, 原生双语)。
  */
@@ -10,6 +21,7 @@ export {
   parseBaselineJsonl,
   pruneBaselineHistory,
   resolveBaselineCacheRoot,
+  resolveGitHeadCommit,
   saveBaselineEntry,
 } from './baseline.ts';
 export {
@@ -44,6 +56,14 @@ export {
 } from './config.ts';
 export { diagnoseRim, probeWin32ChromeVersion } from './doctor.ts';
 export { RimError, type RimErrorCode, isRimError } from './errors.ts';
+export {
+  type FindingFeedbackContext,
+  annotateLighthouseSummariesWithOwner,
+  annotateProbeResultsWithFeedback,
+  annotateVerdictWithFeedback,
+  buildFindingReproCommand,
+  classifyFindingOwner,
+} from './feedback.ts';
 export { runRim } from './gate.ts';
 export { renderHtmlReport } from './html-report.ts';
 export {
@@ -65,6 +85,13 @@ export {
   toRouteReportSlug,
 } from './lighthouse-gate.ts';
 export { type RimLocale, pickLocale, sanitizeLine, rimT } from './locale.ts';
+export {
+  type BorderlineAssessment,
+  DEFAULT_NOISE_RETRIES,
+  MAX_NOISE_RETRIES,
+  assessBorderlinePerfFailure,
+  runWithPerfStabilization,
+} from './perf-stabilize.ts';
 export {
   type H2H3ComparisonResult,
   type ProtocolRunStats,
@@ -123,6 +150,18 @@ export {
   parseCspList,
   runSecProbe,
 } from './probe-sec.ts';
+
+export { filterProbeResultsByRules } from './rules-filter.ts';
+export {
+  type RuleExecutionPlan,
+  type RuleSubstageHints,
+  extractDeviceFromRuleId,
+  inferProbeFromRuleId,
+  matchesAnyRule,
+  matchesRulePattern,
+  normalizeRuleFilters,
+  planRuleExecution,
+};
 export {
   type LocalFetchServer,
   allocateFreePort,
@@ -178,6 +217,7 @@ export type {
   DeviceMode,
   DoctorAdapterStatus,
   DoctorBuiltinCapability,
+  FindingOwner,
   GateCheckItem,
   GateCheckStatus,
   GateKind,
@@ -202,7 +242,10 @@ export type {
   ModuleExportKind,
   PerfAdapterInput,
   PerfAdapterOutput,
+  PerfProbeConfig,
   PerfRunnerAdapter,
+  PerfStabilizationInfo,
+  PerfStabilizationSample,
   ProbeFinding,
   ProbeId,
   ProbeResult,

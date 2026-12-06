@@ -20,9 +20,10 @@
 - `--preset <quick|ci|full>`: 探针预设档位 (`quick` = 零浏览器 `proto+sec`, `ci` = 默认 `proto+sec+perf` 及已配置冒烟, `full` = 全量五探针)。
 - `--device <mobile|desktop|both>`: 浏览器/Lighthouse 设备档位 (默认 `both`, 不与 `--preset` 混用)。
 - `--only <list>` / `--skip <list>`: 精确筛选或禁用探针 (`proto,sec,perf,quality,load`)。
+- `--rule <id>`: 单条靶向复测 (可重复或逗号分隔, 如 `--rule sec:hsts` 或 `--rule perf:mobile:long-tasks`), 自动收敛最小探针、单端设备与子阶段并跳过无关重型检查; 报告根显式携带 `rules[]`。
 - `--strict`: CI 严格门禁模式 (任一 `FAIL`、未豁免 `SKIP` 或零检查均退 `1`)。
 - `--min-perf <n>` / `--min-a11y <n>` / `--min-bp <n>` / `--min-seo <n>` / `--max-long-tasks <n>`: 覆盖 Lighthouse 阈值。
-- `--cpu-slowdown <n>` / `--cold-gpu`: 自定义 CPU 节流倍率与冷 GPU 着色器缓存复现。
+- `--cpu-slowdown <n>` / `--cold-gpu` / `--noise-retries <0-5>`: 自定义 CPU 节流倍率、冷 GPU 着色器缓存复现与性能噪声边缘失败串行重跑次数 (默认 `1`, `0` 禁用)。
 - `--out-dir <dir>` / `--no-report` / `--html <path>`: Lighthouse 报告输出目录 (`report-mobile.{html,json}` / `report-desktop.{html,json}`)、禁用落盘、或输出自包含单文件 HTML 摘要报告。
 - `--save-baseline` / `--diff` / `--keep <n>`: 保存当前水位线、对比上一次基线 delta 与裁剪保留条数。
 - `--allow-load`: 显式授权对非回环公网目标执行受控短时并发压测。
@@ -48,7 +49,7 @@
 遵循 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md):
 
 - **元命令与共享子命令 (`stdout`)**: `--version --json` 返回 `{ ok: true, version }`; `--help --json` 返回 `{ ok: true, help }`; `lang` / `update` / `uninstall` 返回 `{ ok: true, ... }`。
-- **`rim [url] --json` (`stdout`)**: 通过返回 `{ ok: true, report }` (包含 `probes[]` 五大统一 `ProbeResult`、`disabledProbes[]`、`lighthouse`、`smoke`、`verdict`、`baselineDiff?`、`baselineSavedPath?`、`htmlReportPath?` 等); `--strict` 未通过时向 `stdout` 输出 `{ ok: false, code: "GATE_FAILED", report }` 并退出 `1`。
+- **`rim [url] --json` (`stdout`)**: 通过返回 `{ ok: true, report }` (包含 `probes[]` 五大统一 `ProbeResult`、`disabledProbes[]`、`rules[]?`、`lighthouse` (含边缘重跑 `stabilization?`)、`smoke`、`verdict` (每条发现与裁定均带 `owner` 与最小可复制 `repro`)、`baselineDiff?` (含 `previousGitCommit`/`currentGitCommit`)、`baselineSavedPath?`、`htmlReportPath?` 等); `--strict` 未通过时向 `stdout` 输出 `{ ok: false, code: "GATE_FAILED", report }` 并退出 `1`。
 - **`rim doctor --json` (`stdout`)**: 返回 `{ ok: true, doctor }` (含 `runtime`、`lighthouse`、`axeCore`、`builtins.{tls,load,links,axe}`、`chrome`、`adapters.{testssl,h2load,oha,lychee,axe}`、`config`、`defaultBridge`)。
 - **`rim init --json` / `rim baseline <action> --json` (`stdout`)**: 返回 `{ ok: true, ... }`。
 - **参数/运行期错误与取消 (`stderr`, `stdout` 为空)**: 单行无 ANSI `{ ok: false, error: { code, message } }`, 退出 `1` (取消为 `CANCELLED` 退 `130`)。
