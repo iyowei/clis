@@ -1,0 +1,339 @@
+/**
+ * 零外部依赖原生 WebSocket Chrome DevTools Protocol (CDP) 客户端。
+ * 同时兼容 Bun 与 Node.js (>= 22.18.0) 原生全局 WebSocket,
+ * 自动收集未捕获页面异常、console.error 与失败 HTTP 请求, 防悬垂 Promise 泄漏。
+ */
+import { SiteGateError } from './errors.ts';
+import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
+import { sleepMs } from './runtime.ts';
+import type { SmokeFailedRequest } from './types.ts';
+
+interface PendingCommand {
+  readonly resolve: (value: Record<string, unknown>) => void;
+  readonly reject: (err: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+interface CdpMessage {
+  readonly id?: number;
+  readonly result?: Record<string, unknown>;
+  readonly error?: { readonly message?: string };
+  readonly method?: string;
+  readonly params?: Record<string, unknown>;
+}
+
+/** 探测无头 Chrome 页面目标的 WebSocket 调试地址 */
+export async function waitForCdpPageWsUrl(options: {
+  debugPort: number;
+  timeoutMs?: number;
+  locale?: SiteGateLocale;
+  signal?: AbortSignal;
+  fetchFn?: typeof fetch;
+}): Promise<string> {
+  const locale = options.locale ?? 'zh';
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const fetchFn = options.fetchFn ?? fetch;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    if (options.signal?.aborted === true) {
+      throw new SiteGateError(
+        'CANCELLED',
+        sgT(locale, 'CDP 连接已取消', 'CDP connection cancelled'),
+      );
+    }
+    try {
+      const resp = await fetchFn(
+        `http://127.0.0.1:${options.debugPort}/json/list`,
+        { signal: options.signal },
+      );
+      if (resp.ok) {
+        const targets = (await resp.json()) as Array<{
+          type?: string;
+          webSocketDebuggerUrl?: string;
+        }>;
+        const page = targets.find(
+          (item) =>
+            item.type === 'page' &&
+            typeof item.webSocketDebuggerUrl === 'string',
+        );
+        if (page?.webSocketDebuggerUrl !== undefined) {
+          return page.webSocketDebuggerUrl;
+        }
+      }
+    } catch {
+      // 尚未就绪
+    }
+    await sleepMs(30, options.signal);
+  }
+
+  throw new SiteGateError(
+    'CDP_ERROR',
+    sgT(
+      locale,
+      `等待 Chrome CDP 页面目标 (${options.debugPort}) 超时`,
+      `Timed out waiting for Chrome CDP page target on port ${options.debugPort}`,
+    ),
+  );
+}
+
+/** 轻量原生 WebSocket CDP 会话客户端 */
+export class CdpClient {
+  private readonly ws: WebSocket;
+  private nextId = 1;
+  private closed = false;
+  private readonly pending = new Map<number, PendingCommand>();
+  private readonly requestUrls = new Map<string, string>();
+  public readonly consoleErrors: string[] = [];
+  public readonly pageExceptions: string[] = [];
+  public readonly failedRequests: SmokeFailedRequest[] = [];
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.addEventListener('message', (event) => {
+      this.handleMessage(String(event.data));
+    });
+    ws.addEventListener('close', () => {
+      this.rejectAll(new SiteGateError('CDP_ERROR', 'CDP WebSocket closed'));
+    });
+    ws.addEventListener('error', () => {
+      this.rejectAll(new SiteGateError('CDP_ERROR', 'CDP WebSocket error'));
+    });
+  }
+
+  public static async connect(
+    wsUrl: string,
+    timeoutMs = 10_000,
+  ): Promise<CdpClient> {
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        ws.close();
+        reject(
+          new SiteGateError('CDP_ERROR', `CDP connect timed out: ${wsUrl}`),
+        );
+      }, timeoutMs);
+      ws.addEventListener(
+        'open',
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+      ws.addEventListener(
+        'error',
+        () => {
+          clearTimeout(timer);
+          reject(
+            new SiteGateError(
+              'CDP_ERROR',
+              `CDP WebSocket connection failed: ${wsUrl}`,
+            ),
+          );
+        },
+        { once: true },
+      );
+    });
+    return new CdpClient(ws);
+  }
+
+  public send(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 15_000,
+  ): Promise<Record<string, unknown>> {
+    if (this.closed) {
+      return Promise.reject(
+        new SiteGateError('CDP_ERROR', `CDP already closed (${method})`),
+      );
+    }
+    const id = this.nextId;
+    this.nextId += 1;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(
+          new SiteGateError(
+            'CDP_ERROR',
+            `CDP command timed out after ${timeoutMs}ms: ${method}`,
+          ),
+        );
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(
+          new SiteGateError(
+            'CDP_ERROR',
+            `CDP send failed (${method}): ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+      }
+    });
+  }
+
+  public async evalValue<T>(
+    expression: string,
+    timeoutMs = 15_000,
+  ): Promise<T> {
+    const res = await this.send(
+      'Runtime.evaluate',
+      {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      timeoutMs,
+    );
+    const exc = res.exceptionDetails as
+      { text?: string; exception?: { description?: string } } | undefined;
+    if (exc !== undefined) {
+      throw new SiteGateError(
+        'CDP_ERROR',
+        `Eval error: ${sanitizeLine(exc.exception?.description || exc.text || 'unknown')}`,
+      );
+    }
+    const resultObj = res.result as { value?: T } | undefined;
+    return resultObj?.value as T;
+  }
+
+  public async waitUntil(
+    expression: string,
+    description: string,
+    timeoutMs = 10_000,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (signal?.aborted === true) {
+        throw new SiteGateError('CANCELLED', 'Cancelled');
+      }
+      const ok = await this.evalValue<boolean>(`Boolean(${expression})`);
+      if (ok) return;
+      await sleepMs(45, signal);
+    }
+    throw new SiteGateError(
+      'SMOKE_FAILED',
+      `Wait condition timed out (${timeoutMs}ms): ${description}`,
+    );
+  }
+
+  public close(): void {
+    this.rejectAll(new SiteGateError('CDP_ERROR', 'CDP session closed'));
+    try {
+      this.ws.close();
+    } catch {
+      // 忽略重复关闭
+    }
+  }
+
+  private rejectAll(err: Error): void {
+    this.closed = true;
+    for (const [, slot] of this.pending) {
+      clearTimeout(slot.timer);
+      slot.reject(err);
+    }
+    this.pending.clear();
+  }
+
+  private handleMessage(raw: string): void {
+    let msg: CdpMessage;
+    try {
+      msg = JSON.parse(raw) as CdpMessage;
+    } catch {
+      return;
+    }
+    if (typeof msg.id === 'number') {
+      const slot = this.pending.get(msg.id);
+      if (slot === undefined) return;
+      this.pending.delete(msg.id);
+      clearTimeout(slot.timer);
+      if (msg.error !== undefined) {
+        slot.reject(
+          new SiteGateError(
+            'CDP_ERROR',
+            sanitizeLine(msg.error.message || 'CDP command failed'),
+          ),
+        );
+      } else {
+        slot.resolve(msg.result ?? {});
+      }
+      return;
+    }
+    this.handleEvent(msg.method, msg.params);
+  }
+
+  private handleEvent(
+    method: string | undefined,
+    params: Record<string, unknown> | undefined,
+  ): void {
+    if (method === 'Runtime.exceptionThrown') {
+      const details = (params?.exceptionDetails ?? {}) as {
+        text?: string;
+        exception?: { description?: string };
+      };
+      this.pageExceptions.push(
+        sanitizeLine(
+          details.exception?.description || details.text || 'Unknown exception',
+        ),
+      );
+      return;
+    }
+    if (method === 'Runtime.consoleAPICalled') {
+      if (String(params?.type ?? '') !== 'error') return;
+      const args = (params?.args ?? []) as Array<{
+        value?: unknown;
+        description?: string;
+      }>;
+      const text = args
+        .map((arg) => String(arg.value ?? arg.description ?? ''))
+        .join(' ');
+      this.consoleErrors.push(sanitizeLine(text));
+      return;
+    }
+    if (method === 'Network.requestWillBeSent') {
+      const reqId = String(params?.requestId ?? '');
+      const req = params?.request as { url?: string } | undefined;
+      if (reqId !== '' && typeof req?.url === 'string') {
+        this.requestUrls.set(reqId, req.url);
+      }
+      return;
+    }
+    if (method === 'Network.responseReceived') {
+      const resp = params?.response as
+        { url?: string; status?: number; statusText?: string } | undefined;
+      if (
+        typeof resp?.status === 'number' &&
+        resp.status >= 400 &&
+        typeof resp.url === 'string'
+      ) {
+        this.failedRequests.push({
+          url: resp.url,
+          status: resp.status,
+          reason: sanitizeLine(resp.statusText || `HTTP ${resp.status}`),
+        });
+      }
+      return;
+    }
+    if (method === 'Network.loadingFinished') {
+      const reqId = String(params?.requestId ?? '');
+      if (reqId !== '') this.requestUrls.delete(reqId);
+      return;
+    }
+    if (method === 'Network.loadingFailed') {
+      const reqId = String(params?.requestId ?? '');
+      const url = this.requestUrls.get(reqId) ?? 'unknown';
+      if (reqId !== '') this.requestUrls.delete(reqId);
+      if (params?.canceled === true) return;
+      this.failedRequests.push({
+        url,
+        status: 0,
+        reason: sanitizeLine(String(params?.errorText ?? 'loadingFailed')),
+      });
+    }
+  }
+}

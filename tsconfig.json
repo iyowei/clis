@@ -18,7 +18,8 @@
       "@iyowei/wake": ["./packages/wake/src/index.ts"],
       "@iyowei/cli-updater": ["./packages/cli-updater/src/index.ts"],
       "@iyowei/cli-i18n": ["./packages/cli-i18n/src/index.ts"],
-      "@iyowei/cli-tty": ["./packages/cli-tty/src/index.ts"]
+      "@iyowei/cli-tty": ["./packages/cli-tty/src/index.ts"],
+      "@iyowei/site-gate": ["./packages/site-gate/src/index.ts"]
     },
 
     "strict": true,

@@ -1,0 +1,377 @@
+/**
+ * 统一目标桥接编排器:
+ * 1) 远端 / 直连 URL (`url`)
+ * 2) 进程内模块桥接 (`module`: 直接挂载 `fetch` / 工厂函数 / `start()` 到 127.0.0.1:0, 0 额外子进程)
+ * 3) 外部命令桥接 (`command`: 委托 `bridge-command.ts`)
+ * 4) 默认静态服务桥接 (`static` 或 `auto` 自动发现 `dist/web` / `dist` / `build` / `out` / `public` / `.`)
+ */
+import { existsSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { splitSafeCommand, startCommandBridge } from './bridge-command.ts';
+import { SiteGateError } from './errors.ts';
+import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
+import { assertSafeHttpUrl, startFetchServer } from './runtime.ts';
+import { createStaticSiteServer } from './static-server.ts';
+import type { BridgeConfig, ModuleExportKind, RunningTarget } from './types.ts';
+
+export { splitSafeCommand };
+
+const AUTO_STATIC_CANDIDATES = [
+  'dist/web',
+  'dist',
+  'build',
+  'out',
+  'public',
+  '.',
+] as const;
+
+/** 在目录中探测首个包含 `index.html` 的默认静态输出目录 */
+export function detectDefaultStaticDir(projectRoot: string): string | null {
+  for (const rel of AUTO_STATIC_CANDIDATES) {
+    const dirAbs = resolve(projectRoot, rel);
+    if (existsSync(join(dirAbs, 'index.html'))) {
+      return dirAbs;
+    }
+  }
+  return null;
+}
+
+function normalizeEntryPath(rawPath?: string): string {
+  const trimmed = rawPath?.trim() ?? '';
+  if (trimmed === '' || trimmed === '/') return '/';
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+function assertPathWithinProject(
+  projectRoot: string,
+  targetPath: string,
+  locale: SiteGateLocale,
+): string {
+  const realRoot = (realpathSync.native ?? realpathSync)(resolve(projectRoot));
+  const absTarget = resolve(projectRoot, targetPath);
+  if (!existsSync(absTarget)) {
+    throw new SiteGateError(
+      'BRIDGE_FAILED',
+      sgT(
+        locale,
+        `模块桥接入口不存在: ${targetPath}`,
+        `Module bridge entry does not exist: ${targetPath}`,
+      ),
+    );
+  }
+  const realTarget = (realpathSync.native ?? realpathSync)(absTarget);
+  const rel = relative(realRoot, realTarget);
+  if (rel.startsWith('..') || isAbsolute(rel)) {
+    throw new SiteGateError(
+      'BRIDGE_FAILED',
+      sgT(
+        locale,
+        `安全拦截: 模块桥接路径不可逃出项目根目录 (${targetPath})`,
+        `Security error: module bridge path must stay within project root (${targetPath})`,
+      ),
+    );
+  }
+  return realTarget;
+}
+
+type FetchFn = (req: Request) => Response | Promise<Response>;
+
+async function resolveModuleServer(
+  mod: Record<string, unknown>,
+  bridge: BridgeConfig,
+  locale: SiteGateLocale,
+): Promise<{
+  fetch?: FetchFn;
+  customServer?: { url: string; stop: () => Promise<void> };
+}> {
+  if (bridge.beforeStart !== undefined && bridge.beforeStart !== '') {
+    const hook = mod[bridge.beforeStart];
+    if (typeof hook !== 'function') {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          `模块桥接缺少 beforeStart 导出函数: ${bridge.beforeStart}`,
+          `Module bridge missing beforeStart export function: ${bridge.beforeStart}`,
+        ),
+      );
+    }
+    await (hook as () => unknown | Promise<unknown>)();
+  }
+
+  const kind: ModuleExportKind = bridge.exportKind ?? 'auto';
+  const rawExport =
+    bridge.export !== undefined && bridge.export !== ''
+      ? mod[bridge.export]
+      : (mod.startSiteGateServer ??
+        mod.fetch ??
+        mod.handleRequest ??
+        mod.default);
+
+  if (rawExport === undefined) {
+    throw new SiteGateError(
+      'BRIDGE_FAILED',
+      sgT(
+        locale,
+        `模块桥接未找到可用导出 (${bridge.export ?? 'startSiteGateServer | fetch | handleRequest | default'})`,
+        `Module bridge did not expose a usable export (${bridge.export ?? 'startSiteGateServer | fetch | handleRequest | default'})`,
+      ),
+    );
+  }
+
+  if (
+    kind === 'server' ||
+    (kind === 'auto' &&
+      bridge.export === undefined &&
+      typeof mod.startSiteGateServer === 'function')
+  ) {
+    const started = await (
+      rawExport as () => Promise<{
+        url: string;
+        stop?: () => Promise<void> | void;
+      }>
+    )();
+    if (typeof started?.url !== 'string') {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          'server 桥接未返回有效的 { url } 对象',
+          'Server bridge did not return a valid { url } object',
+        ),
+      );
+    }
+    return {
+      customServer: {
+        url: started.url,
+        stop: async () => {
+          await started.stop?.();
+        },
+      },
+    };
+  }
+
+  if (kind === 'factory') {
+    if (typeof rawExport !== 'function') {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          'factory 桥接导出必须为函数',
+          'Factory bridge export must be a function',
+        ),
+      );
+    }
+    const created = (await (
+      rawExport as () => unknown | Promise<unknown>
+    )()) as {
+      fetch?: unknown;
+    } | null;
+    if (typeof created?.fetch !== 'function') {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          'factory 桥接返回值缺少 fetch 函数',
+          'Factory bridge return value is missing a fetch function',
+        ),
+      );
+    }
+    return { fetch: created.fetch as FetchFn };
+  }
+
+  if (
+    typeof rawExport === 'object' &&
+    rawExport !== null &&
+    typeof (rawExport as { fetch?: unknown }).fetch === 'function'
+  ) {
+    return { fetch: (rawExport as { fetch: FetchFn }).fetch };
+  }
+  if (typeof rawExport === 'function') {
+    return { fetch: rawExport as FetchFn };
+  }
+
+  throw new SiteGateError(
+    'BRIDGE_FAILED',
+    sgT(
+      locale,
+      '模块桥接导出形态不受支持',
+      'Unsupported module bridge export shape',
+    ),
+  );
+}
+
+async function startModuleBridge(
+  projectRoot: string,
+  bridge: BridgeConfig,
+  entryPath: string,
+  locale: SiteGateLocale,
+): Promise<RunningTarget> {
+  if (bridge.entry === undefined || bridge.entry.trim() === '') {
+    throw new SiteGateError(
+      'CONFIG_INVALID',
+      sgT(
+        locale,
+        'module 桥接缺少 entry 文件路径',
+        'Module bridge is missing entry file path',
+      ),
+    );
+  }
+
+  const realRoot = (realpathSync.native ?? realpathSync)(resolve(projectRoot));
+  for (const reqFile of bridge.requireFiles ?? []) {
+    const absReq = resolve(projectRoot, reqFile);
+    const relReq = relative(realRoot, absReq);
+    if (relReq.startsWith('..') || isAbsolute(relReq)) {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          `安全拦截: requireFiles 路径不可逃出项目根目录 (${reqFile})`,
+          `Security error: requireFiles path must stay within project root (${reqFile})`,
+        ),
+      );
+    }
+    if (!existsSync(absReq)) {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          `缺少前置构建产物 ${reqFile}, 请先执行项目构建后再运行 site-gate`,
+          `Missing required build artifact ${reqFile}; build the project before running site-gate`,
+        ),
+      );
+    }
+    const realReq = (realpathSync.native ?? realpathSync)(absReq);
+    const relReal = relative(realRoot, realReq);
+    if (relReal.startsWith('..') || isAbsolute(relReal)) {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          `安全拦截: requireFiles 符号链接不可逃出项目根目录 (${reqFile})`,
+          `Security error: requireFiles symlink must stay within project root (${reqFile})`,
+        ),
+      );
+    }
+  }
+
+  const safeEntry = assertPathWithinProject(projectRoot, bridge.entry, locale);
+  let mod: Record<string, unknown>;
+  try {
+    mod = (await import(pathToFileURL(safeEntry).href)) as Record<
+      string,
+      unknown
+    >;
+  } catch (error) {
+    throw new SiteGateError(
+      'BRIDGE_FAILED',
+      sgT(
+        locale,
+        `加载模块桥接失败 (${bridge.entry}): ${sanitizeLine(error instanceof Error ? error.message : String(error))}`,
+        `Failed to load module bridge (${bridge.entry}): ${sanitizeLine(error instanceof Error ? error.message : String(error))}`,
+      ),
+      undefined,
+      error,
+    );
+  }
+
+  const resolved = await resolveModuleServer(mod, bridge, locale);
+  if (resolved.customServer !== undefined) {
+    const parsed = assertSafeHttpUrl(resolved.customServer.url, locale);
+    const fullUrl =
+      entryPath === '/' ? parsed.href : new URL(entryPath, parsed.origin).href;
+    return {
+      url: fullUrl,
+      origin: parsed.origin,
+      mode: 'module',
+      detail: `${bridge.entry} (${bridge.export ?? 'startSiteGateServer'})`,
+      stop: resolved.customServer.stop,
+    };
+  }
+
+  const server = await startFetchServer(resolved.fetch!, '127.0.0.1');
+  return {
+    url: `${server.url}${entryPath}`,
+    origin: server.url,
+    mode: 'module',
+    detail: `${bridge.entry}${bridge.export !== undefined ? `#${bridge.export}` : ''}`,
+    stop: server.stop,
+  };
+}
+
+/** 统一解析并启动目标站点桥接 (URL 直连 / 模块桥接 / 命令桥接 / 默认零配置静态服务) */
+export async function startTargetBridge(options: {
+  readonly projectRoot: string;
+  readonly url?: string;
+  readonly path?: string;
+  readonly bridge?: BridgeConfig;
+  readonly locale: SiteGateLocale;
+  readonly signal?: AbortSignal;
+  readonly fetchFn?: typeof fetch;
+}): Promise<RunningTarget> {
+  const { projectRoot, locale, signal, fetchFn } = options;
+  const entryPath = normalizeEntryPath(options.path);
+
+  if (options.url !== undefined && options.url.trim() !== '') {
+    const parsed = assertSafeHttpUrl(options.url.trim(), locale);
+    return {
+      url: parsed.href,
+      origin: parsed.origin,
+      mode: 'url',
+      detail: parsed.href,
+      stop: async () => {},
+    };
+  }
+
+  const bridge: BridgeConfig = options.bridge ?? { type: 'auto' };
+
+  if (bridge.type === 'module') {
+    return await startModuleBridge(projectRoot, bridge, entryPath, locale);
+  }
+  if (bridge.type === 'command') {
+    return await startCommandBridge({
+      projectRoot,
+      bridge,
+      entryPath,
+      locale,
+      signal,
+      fetchFn,
+    });
+  }
+  if (bridge.type === 'static') {
+    const dir = resolve(projectRoot, bridge.dir ?? 'dist');
+    return await createStaticSiteServer({
+      dir,
+      basePath: bridge.basePath,
+      spaFallback: bridge.spaFallback,
+      entryPath,
+      locale,
+    });
+  }
+
+  const autoDir =
+    bridge.dir !== undefined
+      ? resolve(projectRoot, bridge.dir)
+      : detectDefaultStaticDir(projectRoot);
+  if (autoDir !== null && existsSync(join(autoDir, 'index.html'))) {
+    return await createStaticSiteServer({
+      dir: autoDir,
+      basePath: bridge.basePath,
+      spaFallback: bridge.spaFallback,
+      entryPath,
+      locale,
+    });
+  }
+
+  throw new SiteGateError(
+    'TARGET_UNREACHABLE',
+    sgT(
+      locale,
+      '未指定目标 URL, 且当前目录未检测到配置或含 index.html 的构建目录 (dist/web, dist, build, out, public)。请传 URL、--serve-dir <dir> 或先运行 site-gate init',
+      'No target URL provided and no config or static directory with index.html (dist/web, dist, build, out, public) was detected. Pass a URL, --serve-dir <dir>, or run site-gate init',
+    ),
+  );
+}

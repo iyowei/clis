@@ -108,6 +108,23 @@
         "desc": "Subnet-aware Wake-on-LAN CLI with ordered SSH relay failover",
         "macosOnly": false
       }
+    },
+    {
+      "id": "site-gate",
+      "bin": "site-gate",
+      "package": "@iyowei/site-gate-cli",
+      "apiPackage": "@iyowei/site-gate",
+      "cliDir": "packages/site-gate-cli",
+      "apiDir": "packages/site-gate",
+      "envPrefix": "SITE_GATE",
+      "aliases": ["site-gate", "site-gate-cli", "@iyowei/site-gate-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "site-gate.mjs",
+      "distFile": "cli.js",
+      "descZh": "Bun 优先的站点质量门禁 (Lighthouse / HTTP / CDP 冒烟)",
+      "descEn": "Bun-first site quality gate (Lighthouse, HTTP & CDP smoke)",
+      "menuDescZh": "Bun 优先站点质量门禁 (Lighthouse / CDP 冒烟)",
+      "menuDescEn": "Bun-first site quality gate (Lighthouse & CDP smoke)"
     }
   ]
 }

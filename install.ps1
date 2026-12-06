@@ -58,11 +58,12 @@ Supported tools:
 '@ | Write-Output
     # BEGIN:GENERATED_TOOLS_HELP_TOOLS_EN
     @'
-  codd         @iyowei/codd-cli      Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
-  create-clis  create-clis           Standalone clis collection repository scaffolder
-  sweep        @iyowei/sweep-cli     Multi-toolchain workspace cleaner
-  fan          @iyowei/fan-cli       macOS only (exits with unsupported platform message on Windows)
-  wake         @iyowei/wake-cli      Subnet-aware Wake-on-LAN & SSH relay CLI
+  codd         @iyowei/codd-cli       Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
+  create-clis  create-clis            Standalone clis collection repository scaffolder
+  sweep        @iyowei/sweep-cli      Multi-toolchain workspace cleaner
+  fan          @iyowei/fan-cli        macOS only (exits with unsupported platform message on Windows)
+  wake         @iyowei/wake-cli       Subnet-aware Wake-on-LAN & SSH relay CLI
+  site-gate    @iyowei/site-gate-cli  Bun-first site quality gate (Lighthouse, HTTP & CDP smoke)
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     @'
@@ -86,7 +87,7 @@ Options:
 '@ | Write-Output
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     @'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / SITE_GATE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_ENV_EN
     @'
@@ -107,11 +108,12 @@ clis 统一一键安装脚本 (Windows PowerShell)
 '@ | Write-Output
   # BEGIN:GENERATED_TOOLS_HELP_TOOLS_ZH
   @'
-  codd         @iyowei/codd-cli      模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
-  create-clis  create-clis           独立 clis 集合仓脚手架生成器
-  sweep        @iyowei/sweep-cli     通用多技术栈工作区清理器
-  fan          @iyowei/fan-cli       仅支持 macOS (Windows 将直接提示不支持并中止)
-  wake         @iyowei/wake-cli      跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
+  codd         @iyowei/codd-cli       模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
+  create-clis  create-clis            独立 clis 集合仓脚手架生成器
+  sweep        @iyowei/sweep-cli      通用多技术栈工作区清理器
+  fan          @iyowei/fan-cli        仅支持 macOS (Windows 将直接提示不支持并中止)
+  wake         @iyowei/wake-cli       跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
+  site-gate    @iyowei/site-gate-cli  Bun 优先的站点质量门禁 (Lighthouse / HTTP / CDP 冒烟)
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   @'
@@ -135,7 +137,7 @@ clis 统一一键安装脚本 (Windows PowerShell)
 '@ | Write-Output
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   @'
-环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / SITE_GATE, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   @'
@@ -224,8 +226,19 @@ function Resolve-ToolSpec {
         OnlyOs = 'all'
       }
     }
+    { $_ -in @('site-gate', 'site-gate-cli', '@iyowei/site-gate-cli') } {
+      return @{
+        Key = 'site-gate'
+        EnvPrefix = 'SITE_GATE'
+        PackageName = '@iyowei/site-gate-cli'
+        BinName = 'site-gate'
+        EntryFile = 'site-gate.mjs'
+        DistFile = 'cli.js'
+        OnlyOs = 'all'
+      }
+    }
     default {
-      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake)"
+      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, site-gate)"
     }
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   }
@@ -275,7 +288,8 @@ function Prompt-ToolIfNeeded {
           Write-Host '  3) sweep        (Multi-toolchain workspace cleaner)'
           Write-Host '  4) fan          (macOS only)'
           Write-Host '  5) wake         (Subnet-aware Wake-on-LAN & SSH relay CLI)'
-          $choice = Read-Host 'Enter choice [1-5]'
+          Write-Host '  6) site-gate    (Bun-first site quality gate (Lighthouse & CDP smoke))'
+          $choice = Read-Host 'Enter choice [1-6]'
           # END:GENERATED_TOOLS_MENU_EN
         } else {
           Write-Host '请选择要安装的 CLI 工具:'
@@ -285,7 +299,8 @@ function Prompt-ToolIfNeeded {
           Write-Host '  3) sweep        (多技术栈工作区清理器)'
           Write-Host '  4) fan          (仅 macOS 可用)'
           Write-Host '  5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)'
-          $choice = Read-Host '输入序号 [1-5]'
+          Write-Host '  6) site-gate    (Bun 优先站点质量门禁 (Lighthouse / CDP 冒烟))'
+          $choice = Read-Host '输入序号 [1-6]'
           # END:GENERATED_TOOLS_MENU_ZH
         }
         switch ($choice.Trim()) {
@@ -300,6 +315,8 @@ function Prompt-ToolIfNeeded {
           'fan' { return 'fan' }
           '5' { return 'wake' }
           'wake' { return 'wake' }
+          '6' { return 'site-gate' }
+          'site-gate' { return 'site-gate' }
           # END:GENERATED_TOOLS_MENU_SWITCH
           default { Fail-Install "无效选择: $choice" }
         }

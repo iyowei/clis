@@ -23,6 +23,7 @@
 - **`@iyowei/codd-cli`**: `codd` 命令行工具, 面向 Podman 和 Kubernetes 的 MongoDB 9.0 部署包生成器, 安装与用法见 [README](packages/codd-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/codd`](packages/codd/README.zh-CN.md))。
 - **`@iyowei/fan-cli`**: `fan` 命令行工具, 经 AppleSMC 查看和手动控制 Mac 风扇转速 (支持重启/唤醒后自动恢复), 安装与用法见 [README](packages/fan-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/fan`](packages/fan/README.zh-CN.md))。
 - **`@iyowei/wake-cli`**: `wake` 命令行工具, 支持本机子网 Wake-on-LAN 唤醒与 SSH 中继故障转移, 安装与用法见 [README](packages/wake-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/wake`](packages/wake/README.zh-CN.md))。
+- **`@iyowei/site-gate-cli`**: Bun 优先的站点质量门禁 (Lighthouse / HTTP / CDP 冒烟), 安装与用法见 [README](packages/site-gate-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/site-gate`](packages/site-gate/README.zh-CN.md))。
 
 ## 写工具时守的几条规矩
 
