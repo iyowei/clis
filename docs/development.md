@@ -84,7 +84,7 @@ OIDC 免密发布有一处仓库外依赖: npm 侧的 Trusted Publisher 登记�
 
 `bun packages/sweep-cli/src/cli.ts` 可直接从源码运行, `node packages/sweep-cli/src/cli.ts` 则需先执行 `bun run build` 生成/更新 API 包 `dist/` 后运行 (调试 `sweep` 时可通过 `SWEEP_CONFIG` 指定测试配置路径, 缺省位置 `~/.config/sweep/config.json`)。**双运行时是项目的硬约束**, 改动须在两个载体上都验证, 而两个验证通道的行为不同:
 
-- **单测**已参数化: e2e 用例按 `bun` / `node` 各注册一遍, 跑一次 `bun run test` 即覆盖两侧, 且它在 pre-push 闸门内。**前提是机器上两个运行时都装了**: 缺哪一侧, 那一侧的用例会静默 skip, 整体仍显示全绿 (该 skip 是有意设计, 机制落点见 `packages/sweep-cli/src/cli.e2e.test.ts` 的 `RUNNERS` 与逐载体注册循环), 故 bun-only 机器上闸门不构成 node 侧的把关。
+- **单测**已参数化: e2e 用例按 `bun` / `node` 各注册一遍, 跑一次 `bun run test` 即覆盖两侧, 且它在 pre-push 闸门内。**前提是机器上两个运行时都装了**: 缺哪一侧, 那一侧的用例会静默 skip, 整体仍显示全绿 (该 skip 是有意设计, 机制落点见 `packages/sweep-cli/src/cli.e2e.fixtures.ts` 的 `RUNNERS`/`RUNNER_AVAILABILITY` 与 `packages/sweep-cli/src/cli.e2e.test.ts` 的逐载体注册循环), 故 bun-only 机器上闸门不构成 node 侧的把关。
 
 ## 提交与推送
 
