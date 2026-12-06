@@ -1,3 +1,10 @@
+# @iyowei/fan-cli [1.16.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.15.0...@iyowei/fan-cli@1.16.0) (2026-12-06)
+
+
+### Features
+
+* 优化 fan-cli 积极散热引导文案与 boost 状态面板 ([aeef8e0](https://github.com/iyowei/clis/commit/aeef8e0d1c1c25d10dbe3c08420af9e076a5faf5))
+
 # @iyowei/fan-cli [1.15.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.14.0...@iyowei/fan-cli@1.15.0) (2026-12-06)
 
 
