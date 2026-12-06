@@ -125,7 +125,7 @@ describe('本地守护 IPC 客户端 fail-closed 信任边界对抗', () => {
   );
 });
 
-describe('本地守护 IPC 服务端白名单、状态与对端认证对抗', () => {
+describe('本地守护 IPC 服务端 17 类载荷白名单对抗', () => {
   test.skipIf(NATIVE_HARNESS === null)(
     '拒绝 17 类注入/越界/伪造/超大载荷攻击, 零 SMC 写污染且守护持续存活',
     () => {
