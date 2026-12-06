@@ -78,6 +78,22 @@ describe('createMacOsDaemonIpc 跨平台参数与协议解码契约', () => {
       expect(isIpcUnavailableError(err)).toBe(true);
     }
 
+    const missingIpc = createMacOsDaemonIpc({
+      platform: 'darwin',
+      helperBin: '/missing/fan-helper',
+      exists: () => false,
+    });
+    expect(missingIpc.ping()).toBe(false);
+    try {
+      missingIpc.mutate({
+        requests: [{ kind: 'auto', fanIndex: 0 }],
+        persist: false,
+      });
+      throw new Error('Expected ipc_unavailable on missing helper');
+    } catch (err) {
+      expect(isIpcUnavailableError(err)).toBe(true);
+    }
+
     const calls: Array<{ cmd: string; args: string[] }> = [];
     const mocked = createMacOsDaemonIpc({
       platform: 'darwin',
