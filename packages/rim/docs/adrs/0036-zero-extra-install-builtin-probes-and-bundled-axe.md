@@ -48,7 +48,7 @@
    - `lighthouse@13.7.0` 已依赖 `axe-core@4.14.1` (0 生命周期脚本, 0 传递依赖)。在 `@iyowei/rim` 与 `@iyowei/rim-cli` 显式声明 `"axe-core": "4.14.1"` 并以 `--external axe-core` 保持包体轻盈, 磁盘增量 **0 字节**。
    - 懒读取并内存缓存 `axe-core/axe.min.js`, 经 `CdpClient` `Runtime.evaluate` 注入执行 (实测天然穿透严格 `script-src 'self'` CSP); 在 `quality` 同时启用 CDP 冒烟时通过 `afterSmokeHook` 复用同一已就绪 Chrome 会话执行 (额外耗时 ~85ms, 零二次启动浏览器), 违规规则直接以规则 ID 接入 `waivers[]`。
 5. **外部 CLI 保持显式可选覆盖与透明 `doctor` 体检**:
-   - `rim doctor` 同时展示 `axeCore` 与 `builtins.{tls,load,links,axe}` 就绪状态, 并在可选外部适配器 (`testssl` / `h2load` / `oha` / `lychee` / `axe`) 旁标明已由对应内置/随包引擎兜底; 外部工具仅在用户显式配置 (`sec.runTestssl`、`quality.runLychee`、`load.runner`) 时调用, `--preset full` 默认零缺失工具 `SKIP`。
+   - `rim doctor` 同时展示 `axeCore` 与 `builtins.{tls,load,links,axe}` 就绪状态, 并在可选外部适配器 (`testssl` / `h2load` / `oha` / `lychee` / `axe`) 旁标明已由对应内置/随包引擎兜底; 外部工具仅在用户显式配置 (`sec.runTestssl`、`quality.runLychee`、`quality.runAxe`、`load.runner`) 时调用, `--preset full` 默认零缺失工具 `SKIP`。
 
 ## 后果与权衡取舍
 

@@ -111,6 +111,19 @@ export async function runExternalAxeCliAdapter(options: {
       violations?: Array<{ id?: string; impact?: string; help?: string }>;
     }>;
     const violations = parsed?.[0]?.violations ?? [];
+    if (violations.length === 0) {
+      findings.push({
+        id: 'quality:axe',
+        probe: 'quality',
+        status: 'PASS',
+        title: rimT(
+          locale,
+          '外部 axe CLI 无障碍审计通过 (0 项违规)',
+          'External axe CLI accessibility audit passed (0 violations)',
+        ),
+        value: 0,
+      });
+    }
     let hasSevere = false;
     for (const v of violations) {
       const ruleId = String(v.id ?? 'axe-violation');
@@ -207,6 +220,7 @@ export async function runOptionalExternalQualityAdapters(options: {
   readonly targetUrl: string;
   readonly runLychee: boolean;
   readonly runExternalAxeCli: boolean;
+  readonly resolvedAxeBin?: string | null;
   readonly timeoutMs: number;
   readonly locale: RimLocale;
   readonly signal?: AbortSignal;
@@ -242,7 +256,10 @@ export async function runOptionalExternalQualityAdapters(options: {
   }
 
   if (options.runExternalAxeCli) {
-    const axeBin = resolver(['axe']);
+    const axeBin =
+      options.resolvedAxeBin !== undefined
+        ? options.resolvedAxeBin
+        : resolver(['axe']);
     adaptersEvidence.axe =
       axeBin === null
         ? {

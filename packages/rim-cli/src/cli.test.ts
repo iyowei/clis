@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { displayWidth } from '@iyowei/cli-i18n';
 
 import { parseArgs } from './args.ts';
-import { runRimCli } from './cli.ts';
+import { resolveRimColorChannels, runRimCli } from './cli.ts';
 import { helpText } from './help.ts';
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -399,9 +399,16 @@ describe('CLI 真实子进程与嵌套目录初始化契约', () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.doctor.lighthouse.version).toBe('13.7.0');
 
+    const envForRimColor = {
+      ...env,
+      TERM: 'xterm-256color',
+      RIM_LANG: 'en',
+      RIM_NO_COLOR: '1',
+    };
+    delete (envForRimColor as Record<string, string | undefined>).NO_COLOR;
     const envLangRes = spawnSync(process.execPath, [BIN_MJS, '--help'], {
       cwd: PKG_ROOT,
-      env: { ...env, RIM_LANG: 'en', RIM_NO_COLOR: '1' },
+      env: envForRimColor,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 20_000,
@@ -411,4 +418,44 @@ describe('CLI 真实子进程与嵌套目录初始化契约', () => {
     expect(ANSI_RE.test(envLangRes.stdout)).toBe(false);
     expect(envLangRes.stdout).toContain('RIM');
   }, 30_000);
+
+  test('RIM_NO_COLOR 在 TTY 通道下生效且 doctor --lang zh 零中英混杂回退文案', async () => {
+    expect(
+      resolveRimColorChannels(
+        { TERM: 'xterm-256color' },
+        { stdout: true, stderr: true },
+      ),
+    ).toEqual({ stdout: true, stderr: true });
+    expect(
+      resolveRimColorChannels(
+        { TERM: 'xterm-256color', RIM_NO_COLOR: '1' },
+        { stdout: true, stderr: true },
+      ),
+    ).toEqual({ stdout: false, stderr: false });
+    expect(
+      resolveRimColorChannels(
+        { TERM: 'xterm-256color', RIM_NO_COLOR: '' },
+        { stdout: true, stderr: true },
+      ),
+    ).toEqual({ stdout: true, stderr: true });
+
+    const outZh: string[] = [];
+    const errZh: string[] = [];
+    expect(
+      await runRimCli(['doctor', '--lang', 'zh'], {
+        cwd: PKG_ROOT,
+        out: (line) => outZh.push(line),
+        err: (line) => errZh.push(line),
+        colorChannels: () => ({ stdout: false, stderr: false }),
+        deps: {
+          resolveChrome: () => ({ path: '/mock/chrome', source: 'standard' }),
+          resolveAdapterBin: () => null,
+        },
+      }),
+    ).toBe(0);
+    expect(errZh).toEqual([]);
+    const zhDoctorText = outZh.join('\n');
+    expect(zhDoctorText).toContain('内置 SSRF 链接/锚点扫描器');
+    expect(zhDoctorText).not.toContain('SSRF link/anchor scanner');
+  });
 });

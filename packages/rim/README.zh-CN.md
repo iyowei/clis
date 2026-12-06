@@ -6,6 +6,13 @@
 
 如果你只需要命令行体验, 直接看 CLI 包 [`@iyowei/rim-cli`](https://github.com/iyowei/clis/blob/main/packages/rim-cli/README.zh-CN.md)。
 
+## 安装
+
+```shell
+bun add @iyowei/rim
+npm install @iyowei/rim
+```
+
 ## 分层能力设计
 
 ### 第一层: 开箱内置引擎 (随包就绪, 零额外全局工具)
@@ -23,7 +30,7 @@
 当需要更深度的专项扫描或替换默认引擎时, 才按需在配置里显式开启外部工具, 未安装时对默认全量体检无任何影响:
 
 - `testssl.sh` (`sec.runTestssl: true`): 深度历史 TLS CVE 与合规扫描。
-- `oha` / `h2load` (`load.runner`): 外部原生压测引擎。
+- `oha` / `h2load` (`load.runner: "oha" | "h2load"`): 外部原生压测引擎。
 - `lychee` (`quality.runLychee: true`): 大规模站点外链并发扫描。
 - `axe` (`quality.runAxe: true`): 外部独立版 `@axe-core/cli`。
 

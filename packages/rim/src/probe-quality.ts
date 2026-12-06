@@ -17,6 +17,7 @@ import {
   type LinkCheckRecord,
   scanAndVerifyHtmlLinks,
 } from './probe-quality-links.ts';
+import { resolveAbsoluteFromPath } from './runtime.ts';
 import { decompressBodySafe, ssrfHttpRequest } from './security.ts';
 import { runSmokeGate } from './smoke-gate.ts';
 import type {
@@ -279,15 +280,18 @@ export async function runQualityProbe(options: {
   const smokeCfg = qCfg.smoke ?? options.smokeConfig ?? {};
   const findings: ProbeFinding[] = [];
 
-  const wantExternalAxeOnly =
-    qCfg.checkAxe === false &&
-    (qCfg.runAxe === true || options.runOptionalAdapters === true);
+  const wantExternalAxeCli =
+    qCfg.runAxe === true ||
+    (qCfg.checkAxe === false && options.runOptionalAdapters === true);
+  const adapterResolver =
+    options.resolveAdapterBin ??
+    ((names: readonly string[]) => resolveAbsoluteFromPath(names));
+  const resolvedAxeBin = wantExternalAxeCli ? adapterResolver(['axe']) : null;
+  // 显式开启外部 axe CLI 且本机已安装时优先走外部覆盖, 避免重复跑两遍 axe; 仅在外部缺失或同时显式 checkAxe: true 时回退/并行随包引擎
   const wantBuiltinAxe =
-    !wantExternalAxeOnly &&
     qCfg.checkAxe !== false &&
-    (options.checkAxe === true ||
-      qCfg.checkAxe === true ||
-      qCfg.runAxe === true);
+    (qCfg.checkAxe === true ||
+      (resolvedAxeBin === null && options.checkAxe === true));
 
   const { smokeResult, builtinAxeResult } = await runSmokeAndBuiltinAxe({
     targetUrl,
@@ -358,7 +362,8 @@ export async function runQualityProbe(options: {
   const adaptersEvidence = await runOptionalExternalQualityAdapters({
     targetUrl,
     runLychee: qCfg.runLychee === true || options.runOptionalAdapters === true,
-    runExternalAxeCli: wantExternalAxeOnly,
+    runExternalAxeCli: wantExternalAxeCli,
+    ...(wantExternalAxeCli ? { resolvedAxeBin } : {}),
     timeoutMs: options.timeoutMs,
     locale,
     signal,

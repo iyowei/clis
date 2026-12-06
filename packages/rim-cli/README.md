@@ -6,6 +6,28 @@
 
 Install `rim` once and every probe works out of the box: protocol & compression, security headers & TLS, Lighthouse performance, runtime smoke, link/anchor scanning, WCAG accessibility, and bounded load testing — no extra global CLI tools required (browser-based probes simply reuse your local Chrome / Chromium / Edge). For programmatic use in scripts or pipelines, see [`@iyowei/rim`](https://github.com/iyowei/clis/blob/main/packages/rim/README.md).
 
+## Installation
+
+### 1. One-click script (macOS / Linux / Windows, no Node / Bun required)
+
+```shell
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/packages/rim-cli/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/iyowei/clis/main/packages/rim-cli/install.ps1 | iex
+```
+
+### 2. Package manager or zero-install run
+
+```shell
+bun install -g @iyowei/rim-cli
+npm install -g @iyowei/rim-cli
+bunx @iyowei/rim-cli --help
+```
+
 ## Quick Start
 
 ```shell
@@ -47,7 +69,7 @@ Every check below ships directly inside `rim` and runs with no extra global CLI 
 
 - **Status & TTFB**: verifies HTTP `200` on entry routes and optional `TTFB` ceilings.
 - **Exact 3-encoding wire bytes**: issues real `identity`, `gzip`, and `br` GET requests and measures exact compressed bytes on the wire (works accurately even for chunked responses); warns when compression or Brotli is missing.
-- **Caching & revalidation**: checks `Vary: Accept-Encoding`, `ETag` / `Last-Modified`, and `Cache-Control` (warns if HTML is marked `immutable` or uncached), and sends `If-None-Match` to verify `304 Not Modified`.
+- **Caching & revalidation**: checks `Vary: Accept-Encoding`, `ETag` / `Last-Modified`, and `Cache-Control` (warns if HTML is marked `immutable` or missing `Cache-Control`), and sends `If-None-Match` to verify `304 Not Modified`.
 - **First-packet budgets & preloads**: checks against QUIC (`12 KB`) / TCP IW10 (`14.6 KB`) guidelines plus custom hard limits (`htmlBrBytes`, `totalCriticalBrBytes`) across HTML and preloaded assets (`<link rel="preload">` and HTTP `Link` headers).
 - **HTTP/2 vs HTTP/3 (QUIC) path MTU probe**: on HTTPS targets in `ci`/`full`, compares H2 and H3 loads in headless Chrome to catch QUIC path MTU blackholes and silent protocol fallbacks.
 
@@ -82,7 +104,7 @@ Every check below ships directly inside `rim` and runs with no extra global CLI 
 You do not need any of these tools for daily development or CI — Layer 1 already covers every probe natively. Only install one if you want its specialized depth and enable it explicitly in config (run `rim doctor` anytime to see status and install hints):
 
 - **`testssl.sh`** (`sec.runTestssl: true`): exhaustive historical TLS CVE and compliance scanning beyond the built-in TLS matrix & certificate checks.
-- **`oha` / `h2load`** (`load.runner`): native Rust/C load generators when you want to swap or cross-check against the built-in `node:http2` runner.
+- **`oha` / `h2load`** (`load.runner: "oha" | "h2load"`): native Rust/C load generators when you want to swap or cross-check against the built-in `node:http2` runner.
 - **`lychee`** (`quality.runLychee: true`): high-concurrency external link checking for very large multi-hundred-link sites.
 - **`axe` (`@axe-core/cli`)** (`quality.runAxe: true`): external axe CLI runner when your pipeline pins a separate external version.
 

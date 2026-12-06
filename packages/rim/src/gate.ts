@@ -64,9 +64,11 @@ function resolveEnabledProbes(
     const smokeConfigured =
       config.quality?.enabled === true ||
       config.smoke?.enabled === true ||
+      config.quality?.smoke?.enabled === true ||
       (config.smoke?.steps?.length ?? 0) > 0 ||
       (config.quality?.smoke?.steps?.length ?? 0) > 0 ||
-      (config.smoke?.argv?.length ?? 0) > 0;
+      (config.smoke?.argv?.length ?? 0) > 0 ||
+      (config.quality?.smoke?.argv?.length ?? 0) > 0;
     if (smokeConfigured) active.add('quality');
   } else {
     for (const p of ALL_PROBES) active.add(p);
@@ -76,9 +78,12 @@ function resolveEnabledProbes(
     active.delete('proto');
   }
   if (config.sec?.enabled === false) active.delete('sec');
-  if (
-    (config.quality?.enabled === false || config.smoke?.enabled === false) &&
-    preset === 'ci'
+  if (config.quality?.enabled === false) {
+    active.delete('quality');
+  } else if (
+    config.smoke?.enabled === false &&
+    preset === 'ci' &&
+    config.quality?.enabled !== true
   ) {
     active.delete('quality');
   }

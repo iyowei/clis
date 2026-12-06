@@ -162,6 +162,18 @@ async function executeAuditFlow(input: {
   return report.passed ? 0 : 1;
 }
 
+/** 依据 `RIM_NO_COLOR` / `NO_COLOR` / `TERM=dumb` 与流 TTY 状态解析着色通道 */
+export function resolveRimColorChannels(
+  env: NodeJS.ProcessEnv = process.env,
+  tty?: { readonly stdout?: boolean; readonly stderr?: boolean },
+): { readonly stdout: boolean; readonly stderr: boolean } {
+  const colorEnv =
+    env.RIM_NO_COLOR !== undefined && env.RIM_NO_COLOR !== ''
+      ? { ...env, NO_COLOR: env.RIM_NO_COLOR }
+      : env;
+  return detectColorChannels(colorEnv, tty);
+}
+
 /** 运行 `rim` CLI 并返回标准退出码 (`0` / `1` / `130`) */
 export async function runRimCli(
   rawArgv: readonly string[],
@@ -174,11 +186,7 @@ export async function runRimCli(
     hooks.err ?? ((line: string) => process.stderr.write(`${line}\n`));
   const stderrWrite =
     hooks.stderrWrite ?? ((chunk: string) => process.stderr.write(chunk));
-  const colorEnv =
-    process.env.RIM_NO_COLOR !== undefined && process.env.RIM_NO_COLOR !== ''
-      ? { ...process.env, NO_COLOR: process.env.RIM_NO_COLOR }
-      : process.env;
-  const colors = hooks.colorChannels?.() ?? detectColorChannels(colorEnv);
+  const colors = hooks.colorChannels?.() ?? resolveRimColorChannels();
   const interactive =
     hooks.isInteractive ??
     (() => process.stdin.isTTY === true && process.stdout.isTTY === true);

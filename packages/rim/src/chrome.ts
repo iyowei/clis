@@ -117,10 +117,10 @@ export function resolveChromePath(
     return { path: null, source: 'none' };
   }
 
-  const fromEnv = env.RIM_CHROME_PATH?.trim() || env.CHROME_PATH?.trim();
-  if (fromEnv !== undefined && fromEnv !== '') {
-    if (isPlatformAbsolutePath(fromEnv, platform) && fileProbe(fromEnv)) {
-      return { path: fromEnv, source: 'env' };
+  for (const rawEnv of [env.RIM_CHROME_PATH, env.CHROME_PATH]) {
+    const p = rawEnv?.trim() ?? '';
+    if (p !== '' && isPlatformAbsolutePath(p, platform) && fileProbe(p)) {
+      return { path: p, source: 'env' };
     }
   }
 

@@ -54,7 +54,7 @@
 外部 CLI 均仅在配置显式开启时调用, 未安装时不影响第一层全量体检:
 
 - `testssl.sh` (`sec.runTestssl: true`): 深度历史 TLS CVE / 合规扫描。
-- `oha` / `h2load` (`load.runner`): 外部原生并发压测引擎。
+- `oha` / `h2load` (`load.runner: "oha" | "h2load"`): 外部原生并发压测引擎。
 - `lychee` (`quality.runLychee: true`): 海量链接高并发外部扫描器。
 - `axe` (`quality.runAxe: true`): 外部独立版 `@axe-core/cli`。
 

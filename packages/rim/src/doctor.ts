@@ -327,55 +327,54 @@ export function diagnoseRim(
     }
   }
 
-  const axeFallbackLabel = axeProbe.available
-    ? `bundled axe-core${axeProbe.version ? `@${axeProbe.version}` : ''}`
-    : 'bundled axe-core';
+  const probeExt = (
+    name: 'testssl' | 'h2load' | 'oha' | 'lychee' | 'axe',
+    binNames: readonly string[],
+    fallbackZh: string,
+    fallbackEn: string,
+  ): DoctorAdapterStatus =>
+    probeOptionalAdapter({
+      name,
+      binNames,
+      versionArgs: ['--version'],
+      builtinFallback: rimT(locale, fallbackZh, fallbackEn),
+      platform: runtime.platform,
+      resolveBin,
+      probeVersion,
+    });
+  const axeVer =
+    axeProbe.available && axeProbe.version ? `@${axeProbe.version}` : '';
   const adapters = {
-    testssl: probeOptionalAdapter({
-      name: 'testssl',
-      binNames: ['testssl.sh', 'testssl'],
-      versionArgs: ['--version'],
-      builtinFallback: 'built-in node:tls',
-      platform: runtime.platform,
-      resolveBin,
-      probeVersion,
-    }),
-    h2load: probeOptionalAdapter({
-      name: 'h2load',
-      binNames: ['h2load'],
-      versionArgs: ['--version'],
-      builtinFallback: 'built-in node:http2',
-      platform: runtime.platform,
-      resolveBin,
-      probeVersion,
-    }),
-    oha: probeOptionalAdapter({
-      name: 'oha',
-      binNames: ['oha'],
-      versionArgs: ['--version'],
-      builtinFallback: 'built-in node:http2 + keep-alive',
-      platform: runtime.platform,
-      resolveBin,
-      probeVersion,
-    }),
-    lychee: probeOptionalAdapter({
-      name: 'lychee',
-      binNames: ['lychee'],
-      versionArgs: ['--version'],
-      builtinFallback: 'built-in SSRF link/anchor scanner',
-      platform: runtime.platform,
-      resolveBin,
-      probeVersion,
-    }),
-    axe: probeOptionalAdapter({
-      name: 'axe',
-      binNames: ['axe'],
-      versionArgs: ['--version'],
-      builtinFallback: axeFallbackLabel,
-      platform: runtime.platform,
-      resolveBin,
-      probeVersion,
-    }),
+    testssl: probeExt(
+      'testssl',
+      ['testssl.sh', 'testssl'],
+      '内置 node:tls',
+      'built-in node:tls',
+    ),
+    h2load: probeExt(
+      'h2load',
+      ['h2load'],
+      '内置 node:http2',
+      'built-in node:http2',
+    ),
+    oha: probeExt(
+      'oha',
+      ['oha'],
+      '内置 node:http2 + Keep-Alive',
+      'built-in node:http2 + keep-alive',
+    ),
+    lychee: probeExt(
+      'lychee',
+      ['lychee'],
+      '内置 SSRF 链接/锚点扫描器',
+      'built-in SSRF link/anchor scanner',
+    ),
+    axe: probeExt(
+      'axe',
+      ['axe'],
+      `随包 axe-core${axeVer}`,
+      `bundled axe-core${axeVer}`,
+    ),
   };
 
   const builtins: RimDoctorReport['builtins'] = {

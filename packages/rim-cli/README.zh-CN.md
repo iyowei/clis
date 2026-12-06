@@ -6,6 +6,28 @@
 
 你只需要装一个 `rim`, 协议压缩、安全头与 TLS、Lighthouse 性能、运行时冒烟、死链与锚点、无障碍审计和受控并发压测就全部就绪, 无需额外全局安装其他检测工具 (浏览器类探针直接复用本机已有的 Chrome / Chromium / Edge)。如果要在代码或脚本里直接调用引擎, 请看核心 API 包 [`@iyowei/rim`](https://github.com/iyowei/clis/blob/main/packages/rim/README.zh-CN.md)。
 
+## 安装
+
+### 1. 一键脚本安装 (macOS / Linux / Windows, 无需预装 Node / Bun)
+
+```shell
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/packages/rim-cli/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/iyowei/clis/main/packages/rim-cli/install.ps1 | iex
+```
+
+### 2. 包管理器全局安装或免安装试跑
+
+```shell
+bun install -g @iyowei/rim-cli
+npm install -g @iyowei/rim-cli
+bunx @iyowei/rim-cli --help
+```
+
 ## 快速上手
 
 ```shell
@@ -47,7 +69,7 @@ rim init --yes
 
 - **状态码与首字节耗时**: 核验入口 HTTP `200` 状态码与可选 `TTFB` 上限。
 - **三编码真实线缆字节**: 分别发 `identity`、`gzip`、`br` 真实请求, 精确计量压缩后的线缆字节 (即使响应为 `chunked` 也能准确测量), 未开压缩或缺少 Brotli 时提醒。
-- **缓存与条件验证**: 检查 `Vary: Accept-Encoding`、`ETag` / `Last-Modified`、`Cache-Control` (拦截 HTML 误设 `immutable`), 并实发 `If-None-Match` 验证 `304 Not Modified`。
+- **缓存与条件验证**: 检查 `Vary: Accept-Encoding`、`ETag` / `Last-Modified`、`Cache-Control` (HTML 误设 `immutable` 或缺失 `Cache-Control` 时告警), 并实发 `If-None-Match` 验证 `304 Not Modified`。
 - **首包预算与预加载**: 对照 QUIC (`12 KB`) 与 TCP IW10 (`14.6 KB`) 首包基线以及配置中的 `htmlBrBytes` / `totalCriticalBrBytes` 预算, 自动识别 HTML `<link rel="preload">` 与 HTTP `Link` 头预加载资源并汇总体积。
 - **HTTP/2 与 HTTP/3 (QUIC) 路径 MTU 探测**: 针对 HTTPS 站点在 `ci`/`full` 档位下用本机 Chrome 分别测试 H2 与 H3 加载, 捕捉 QUIC 路径 MTU 黑洞与协商回退。
 
@@ -82,7 +104,7 @@ rim init --yes
 日常开发和 CI 完全不需要装下面这些工具, 上面第一层已经全部内置了等价能力。只有在需要更深度的专项扫描或想横向对比引擎时, 才按需安装并通过配置显式开启 (跑 `rim doctor` 可随时查看状态与安装命令):
 
 - **`testssl.sh`** (配置 `sec.runTestssl: true`): 需要对历史 TLS CVE 和合规细节做穷举扫描时使用。
-- **`oha` / `h2load`** (配置 `load.runner`): 需要用独立 Rust/C 压测器对比或替代内置 `node:http2` 压测引擎时使用。
+- **`oha` / `h2load`** (配置 `load.runner: "oha" | "h2load"`): 需要用独立 Rust/C 压测器对比或替代内置 `node:http2` 压测引擎时使用。
 - **`lychee`** (配置 `quality.runLychee: true`): 单个站点有海量外链、需要更高并发扫描时使用。
 - **`axe` (`@axe-core/cli`)** (配置 `quality.runAxe: true`): 团队流水线明确锁定外部独立版 axe CLI 时使用。
 

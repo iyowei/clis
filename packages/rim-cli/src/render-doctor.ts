@@ -31,13 +31,10 @@ function renderAdapterLine(
     const ver = adapter.version !== null ? ` (${adapter.version})` : '';
     return `  ${p('✓', '1;32', color)} ${adapter.name.padEnd(10)} ${adapter.path}${ver}`;
   }
-  const fallbackName = adapter.builtinFallback
-    ? adapter.builtinFallback.replace(/^(?:built-in|bundled)\s+/i, '')
-    : '';
   const covered = adapter.builtinFallback
     ? t(
         locale,
-        `未安装 (已内置 ${fallbackName}, 无需手动安装)`,
+        `未安装 (已有${adapter.builtinFallback}, 无需手动安装)`,
         `not installed (covered by ${adapter.builtinFallback})`,
       )
     : t(locale, '未安装 (可选)', 'missing (optional)');

@@ -128,6 +128,19 @@ describe('核心零分配解析与安全原语', () => {
     });
     expect(rimEnvFound).toEqual({ path: '/opt/rim/chrome', source: 'env' });
 
+    const rimEnvFallback = resolveChromePath({
+      platform: 'linux',
+      env: {
+        RIM_CHROME_PATH: '/opt/missing/chrome',
+        CHROME_PATH: '/opt/custom/chrome',
+      },
+      fileProbe: (p) => p === '/opt/custom/chrome',
+    });
+    expect(rimEnvFallback).toEqual({
+      path: '/opt/custom/chrome',
+      source: 'env',
+    });
+
     const winFound = resolveChromePath({
       platform: 'win32',
       env: { LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local' },

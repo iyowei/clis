@@ -414,9 +414,7 @@ export async function executeProbePipeline(
         (preset === 'full' || config.quality?.checkExternalLinks === true),
       checkAxe:
         config.quality?.checkAxe !== false &&
-        (preset === 'full' ||
-          config.quality?.checkAxe === true ||
-          config.quality?.runAxe === true),
+        (preset === 'full' || config.quality?.checkAxe === true),
       runOptionalAdapters: false,
       waivers: config.waivers,
       cwd: input.projectRoot,

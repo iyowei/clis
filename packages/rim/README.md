@@ -6,6 +6,13 @@
 
 If you want the command-line tool directly, see [`@iyowei/rim-cli`](https://github.com/iyowei/clis/blob/main/packages/rim-cli/README.md).
 
+## Installation
+
+```shell
+bun add @iyowei/rim
+npm install @iyowei/rim
+```
+
 ## Layered Capabilities
 
 ### Layer 1: Built-in & Bundled Engines (Zero Extra Global Tools)
@@ -23,7 +30,7 @@ If you want the command-line tool directly, see [`@iyowei/rim-cli`](https://gith
 Only install and enable an external tool when you specifically want its specialized depth; missing optional tools never degrade default built-in audits:
 
 - `testssl.sh` (`sec.runTestssl: true`): exhaustive historical TLS CVE and compliance scanning.
-- `oha` / `h2load` (`load.runner`): external native load generators.
+- `oha` / `h2load` (`load.runner: "oha" | "h2load"`): external native load generators.
 - `lychee` (`quality.runLychee: true`): high-concurrency external link checking for very large sites.
 - `axe` (`quality.runAxe: true`): external standalone `@axe-core/cli`.
 

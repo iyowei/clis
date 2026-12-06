@@ -295,7 +295,17 @@ function renderLoadSection(probe: ProbeResult, color: boolean): string[] {
     p(`=== LOAD [${probe.status}] (${probe.durationMs}ms) ===`, '1;36', color),
   ];
   for (const f of probe.findings) {
-    lines.push(`  ${statusMark(f.status, color)} ${f.title}`);
+    const waiver =
+      f.waiverReason !== undefined
+        ? ` [WAIVED: ${sanitizeCliText(f.waiverReason)}]`
+        : '';
+    const detail =
+      f.status !== 'PASS' && f.detail !== undefined && f.detail.trim() !== ''
+        ? ` — ${sanitizeCliText(f.detail)}`
+        : '';
+    lines.push(
+      `  ${statusMark(f.status, color)} ${sanitizeCliText(f.title)}${detail}${waiver}`,
+    );
   }
   return lines;
 }
