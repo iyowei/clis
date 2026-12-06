@@ -1,3 +1,15 @@
+# @iyowei/fan-cli [1.15.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.14.0...@iyowei/fan-cli@1.15.0) (2026-12-06)
+
+
+### Features
+
+* 将 fan boost 升级为起速与满速双阈值线性散热曲线 ([60073c5](https://github.com/iyowei/clis/commit/60073c55070c8f0a510533d0dcdb9d8ad48320d8))
+
+
+### Dependencies
+
+* **@iyowei/fan:** upgraded to 1.9.0
+
 # @iyowei/fan-cli [1.14.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.13.2...@iyowei/fan-cli@1.14.0) (2026-12-05)
 
 
