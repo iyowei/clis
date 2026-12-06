@@ -45,8 +45,10 @@ export function partitionScannedLinks(options: {
   externalTargets: Array<{ url: string; kind: string }>;
 } {
   const { scan, qualityConfig, seenInPageAnchors, brokenAnchors } = options;
-  const targetCleanUrl = options.targetUrl.split('#')[0]!;
-  const origin = new URL(options.targetUrl).origin;
+  const parsedTarget = new URL(options.targetUrl);
+  parsedTarget.hash = '';
+  const targetCleanUrl = parsedTarget.href;
+  const origin = parsedTarget.origin;
   const checkAnchors = qualityConfig.checkAnchors !== false;
   const maxSameOrigin = Math.min(qualityConfig.maxLinks ?? 40, 200);
   const maxExternal = Math.min(qualityConfig.maxExternalLinks ?? 30, 100);
@@ -113,6 +115,7 @@ export function appendLinkSummaries(options: {
   readonly externalLinkChecks: readonly LinkCheckRecord[];
   readonly brokenAnchors: readonly string[];
   readonly seenInPageAnchorCount: number;
+  readonly checkedCrossPageAnchorCount?: number;
   readonly checkLinks: boolean;
   readonly checkAnchors: boolean;
   readonly locale: SiteGateLocale;
@@ -123,9 +126,12 @@ export function appendLinkSummaries(options: {
     externalLinkChecks,
     brokenAnchors,
     seenInPageAnchorCount,
+    checkedCrossPageAnchorCount = 0,
     locale,
     findings,
   } = options;
+  const totalCheckedAnchors =
+    seenInPageAnchorCount + checkedCrossPageAnchorCount;
 
   if (options.checkLinks) {
     const deadLinks = linkChecks.filter((l) => !l.ok);
@@ -187,17 +193,17 @@ export function appendLinkSummaries(options: {
         ),
         value: brokenAnchors.length,
       });
-    } else if (seenInPageAnchorCount > 0) {
+    } else if (totalCheckedAnchors > 0) {
       findings.push({
         id: 'quality:anchors',
         probe: 'quality',
         status: 'PASS',
         title: sgT(
           locale,
-          `页内锚点校验通过 (${seenInPageAnchorCount} 项)`,
-          `In-page anchors verified (${seenInPageAnchorCount} unique)`,
+          `锚点校验通过 (${totalCheckedAnchors} 项)`,
+          `Anchors verified (${totalCheckedAnchors} unique)`,
         ),
-        value: seenInPageAnchorCount,
+        value: totalCheckedAnchors,
       });
     }
   }

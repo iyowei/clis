@@ -47,6 +47,27 @@ const ATTR_RE =
 const SCRIPT_SRC_TAG_RE = /<script\b([^>]*\bsrc\s*=[^>]*)>/gi;
 const ID_ATTR_FAST_RE = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 const NON_HTTP_SCHEME_RE = /^(?:mailto:|tel:|javascript:|data:|blob:|about:)/i;
+const HTML_ATTR_ENTITY_RE = /&(?:amp|quot|apos|lt|gt|#38|#39|#x26|#x27);/gi;
+const HTML_ATTR_ENTITY_MAP: Readonly<Record<string, string>> = {
+  '&amp;': '&',
+  '&#38;': '&',
+  '&#x26;': '&',
+  '&quot;': '"',
+  '&apos;': "'",
+  '&#39;': "'",
+  '&#x27;': "'",
+  '&lt;': '<',
+  '&gt;': '>',
+};
+
+/** 轻量解码 HTML 属性内常见字符实体 (无 `&` 时零分配快路径) */
+function decodeHtmlAttrEntities(value: string): string {
+  if (!value.includes('&')) return value;
+  return value.replace(
+    HTML_ATTR_ENTITY_RE,
+    (m) => HTML_ATTR_ENTITY_MAP[m.toLowerCase()] ?? m,
+  );
+}
 const LINK_RESOURCE_RELS = new Set([
   'icon',
   'shortcut',
@@ -213,7 +234,9 @@ function extractScriptSrcLinks(
     let am: RegExpExecArray | null;
     while ((am = ATTR_RE.exec(sm[1]!)) !== null) {
       if (am[1]!.toLowerCase() !== 'src') continue;
-      const src = (am[2] ?? am[3] ?? am[4] ?? '').trim();
+      const src = decodeHtmlAttrEntities(
+        (am[2] ?? am[3] ?? am[4] ?? '').trim(),
+      );
       if (src !== '') {
         const resolved = resolveWithParsedBase(src, parsedBase, baseOrigin);
         if (resolved !== null) {
@@ -268,12 +291,9 @@ export function scanHtmlResources(
     if (!RESOURCE_TAGS.has(tag)) {
       if (rawAttrs.includes('id') || rawAttrs.includes('ID')) {
         const idMatch = ID_ATTR_FAST_RE.exec(rawAttrs);
-        const idVal = (
-          idMatch?.[1] ??
-          idMatch?.[2] ??
-          idMatch?.[3] ??
-          ''
-        ).trim();
+        const idVal = decodeHtmlAttrEntities(
+          (idMatch?.[1] ?? idMatch?.[2] ?? idMatch?.[3] ?? '').trim(),
+        );
         if (idVal !== '') domIds.add(idVal);
       }
       continue;
@@ -291,7 +311,7 @@ export function scanHtmlResources(
     let am: RegExpExecArray | null;
     while ((am = ATTR_RE.exec(rawAttrs)) !== null) {
       const k = am[1]!.toLowerCase();
-      const v = am[2] ?? am[3] ?? am[4] ?? '';
+      const v = decodeHtmlAttrEntities(am[2] ?? am[3] ?? am[4] ?? '');
       if (k === 'id') idVal = v;
       else if (k === 'href') hrefVal = v;
       else if (k === 'src') srcVal = v;

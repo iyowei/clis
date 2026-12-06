@@ -134,7 +134,12 @@ async function checkSingleUrl(options: {
       signal,
       fetchFn,
     });
-    if (!needHtmlForHashes && (res.status === 405 || res.status === 501)) {
+    if (
+      !needHtmlForHashes &&
+      (res.status === 405 ||
+        res.status === 501 ||
+        (scope === 'external' && res.status === 403))
+    ) {
       res = await ssrfHttpRequest({
         url: item.url,
         method: 'GET',
@@ -254,8 +259,12 @@ export async function scanAndVerifyHtmlLinks(options: {
     brokenAnchors,
   });
 
+  let checkedCrossPageAnchorCount = 0;
   const perReqTimeout = Math.min(options.timeoutMs, 8_000);
   if (qualityConfig.checkLinks !== false) {
+    for (const t of sameOriginTargets) {
+      checkedCrossPageAnchorCount += t.hashes.length;
+    }
     const checkedSameOrigin = await runHostBoundedPool(
       sameOriginTargets,
       6,
@@ -308,6 +317,7 @@ export async function scanAndVerifyHtmlLinks(options: {
     externalLinkChecks,
     brokenAnchors,
     seenInPageAnchorCount: seenInPageAnchors.size,
+    checkedCrossPageAnchorCount,
     checkLinks: qualityConfig.checkLinks !== false,
     checkAnchors: qualityConfig.checkAnchors !== false,
     locale,

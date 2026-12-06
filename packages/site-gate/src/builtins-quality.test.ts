@@ -44,12 +44,13 @@ describe('内置全量链接/srcset/跨页锚点/SSRF 外链扫描', () => {
     ).toEqual(['/cdn/w_800,f_auto/a.webp', '/b.webp', '/c.webp']);
 
     const scan = scanHtmlResources(
-      '<img srcset="/a.webp 1x, /b.webp 2x"><video src="/v.mp4" poster="/p.jpg"></video><link rel="manifest" href="/site.webmanifest">',
+      '<img srcset="/a.webp 1x, /b.webp?w=200&amp;q=80 2x"><a href="/search?a=1&amp;b=2">q</a><video src="/v.mp4" poster="/p.jpg"></video><link rel="manifest" href="/site.webmanifest">',
       'https://example.test/',
     );
     const urls = scan.links.map((l) => l.resolvedUrl);
     expect(urls).toContain('https://example.test/a.webp');
-    expect(urls).toContain('https://example.test/b.webp');
+    expect(urls).toContain('https://example.test/b.webp?w=200&q=80');
+    expect(urls).toContain('https://example.test/search?a=1&b=2');
     expect(urls).toContain('https://example.test/v.mp4');
     expect(urls).toContain('https://example.test/p.jpg');
     expect(urls).toContain('https://example.test/site.webmanifest');
@@ -119,6 +120,56 @@ describe('内置全量链接/srcset/跨页锚点/SSRF 外链扫描', () => {
     )[0];
     expect(metaRec?.ok).toBe(false);
     expect(metaRec?.reason).toMatch(/SSRF|blocked|link-local/i);
+
+    // targetUrl 无尾斜杠时 /#anchor 应归为同页不重发请求; 仅跨页锚点全部通过时产出 quality:anchors PASS; 外链 HEAD 403 回退 GET 200
+    const fetchedUrls: string[] = [];
+    const normQ = await runQualityProbe({
+      targetUrl: 'http://127.0.0.1:41234',
+      allowLoopback: true,
+      html: '<h1 id="intro">Hi</h1><a href="/#intro">Same</a><a href="/about#team">Cross</a><a href="https://head403.ext/">Head403</a>',
+      chromePath: null,
+      runSmoke: false,
+      checkExternalLinks: true,
+      cwd: tmpdir(),
+      timeoutMs: 5000,
+      locale: 'en',
+      fetchFn: (async (url: unknown, init?: RequestInit) => {
+        const u = String(url);
+        fetchedUrls.push(`${init?.method ?? 'GET'} ${u}`);
+        if (u.endsWith('/about')) {
+          return new Response('<h2 id="team">Team</h2>', {
+            status: 200,
+            headers: { 'content-type': 'text/html' },
+          });
+        }
+        if (u.startsWith('https://head403.ext')) {
+          return new Response('', {
+            status: init?.method === 'HEAD' ? 403 : 200,
+          });
+        }
+        return new Response('', { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+    expect(
+      fetchedUrls.some((entry) => entry.endsWith('http://127.0.0.1:41234/')),
+    ).toBe(false);
+    expect(normQ.probe.evidence.brokenAnchors).toEqual([]);
+    expect(
+      normQ.probe.findings.some(
+        (f) => f.id === 'quality:anchors' && f.status === 'PASS',
+      ),
+    ).toBe(true);
+    const head403Rec = (
+      normQ.probe.evidence.externalLinkChecks as Array<{
+        url: string;
+        status: number;
+        ok: boolean;
+        rateLimited?: boolean;
+      }>
+    )[0];
+    expect(head403Rec?.status).toBe(200);
+    expect(head403Rec?.ok).toBe(true);
+    expect(head403Rec?.rateLimited).toBeUndefined();
   });
 });
 
@@ -243,6 +294,31 @@ describe('随包 axe-core@4.14.1、doctor 内置报告与真实 Chrome CDP 注�
     expect(qProbe?.metrics.axeViolations).toBe(0);
     const loadProbe = report.probes.find((p) => p.id === 'load');
     expect(loadProbe?.metrics.runner).toBe('builtin-h1');
+
+    // --strict 防假绿: 无 Chrome 时 quality:smoke 与 quality:axe 的 SKIP 必须被严格模式拦截, 不得静默放行
+    const strictNoChrome = await runSiteGate(
+      {
+        cwd: work,
+        serveDir: join(work, 'dist'),
+        preset: 'full',
+        only: ['quality'],
+        strict: true,
+        writeReports: false,
+        locale: 'en',
+      },
+      {
+        resolveChrome: () => ({ path: null, source: 'none' }),
+      },
+    );
+    expect(strictNoChrome.passed).toBe(false);
+    const skippedIds = strictNoChrome.verdict.skipped.map((s) => s.id);
+    expect(skippedIds).toContain('quality:smoke');
+    expect(skippedIds).toContain('quality:axe');
+    expect(
+      strictNoChrome.verdict.failures.some(
+        (f) => f.code === 'SKIP_IN_STRICT_MODE' && f.id === 'quality:axe',
+      ),
+    ).toBe(true);
   });
 
   test('真实本机 Chrome CDP 同会话注入随包 axe-core 穿透严格 CSP 检出无障碍违规', async () => {

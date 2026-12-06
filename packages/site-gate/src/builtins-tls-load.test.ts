@@ -72,13 +72,20 @@ function derUtcTime(d: Date): Buffer {
   return derTag(0x17, Buffer.from(s, 'ascii'));
 }
 
-/** 纯 `node:crypto` 生成本地自签 EC P-256 证书 (零 `openssl` 外部依赖, 三端通用) */
-function makeLocalTestCert(daysValid = 90): { cert: string; key: string } {
-  const { privateKey, publicKey } = generateKeyPairSync('ec', {
-    namedCurve: 'prime256v1',
-  });
+/** 纯 `node:crypto` 生成本地自签 EC P-256 或 RSA 证书 (零 `openssl` 外部依赖, 三端通用) */
+function makeLocalTestCert(
+  daysValid = 90,
+  rsaBits = 0,
+): { cert: string; key: string } {
+  const { privateKey, publicKey } =
+    rsaBits > 0
+      ? generateKeyPairSync('rsa', { modulusLength: rsaBits })
+      : generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const spki = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
-  const sigAlg = derSeq(derOid([1, 2, 840, 10045, 4, 3, 2]));
+  const sigAlg =
+    rsaBits > 0
+      ? derSeq(derOid([1, 2, 840, 113549, 1, 1, 11]), Buffer.from([5, 0]))
+      : derSeq(derOid([1, 2, 840, 10045, 4, 3, 2]));
   const cn = derSeq(
     derTag(
       0x31,
@@ -141,6 +148,12 @@ describe('内置零外依原生 node:tls 体检引擎', () => {
     ).toBe('client-unsupported');
     expect(
       classifyTlsProbeError({ code: 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION' }),
+    ).toBe('rejected');
+    expect(
+      classifyTlsProbeError({
+        code: 'ERR_SSL_UNSUPPORTED_PROTOCOL',
+        message: 'SSL routines::unsupported protocol',
+      }),
     ).toBe('rejected');
 
     const legacyFail = evaluateTlsAuditResult({

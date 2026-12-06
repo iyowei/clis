@@ -3,7 +3,7 @@
  * 负责 SSRF IP 钉选 TLS ALPN 协商、池化 `node:http2` 并发流执行与延迟分位数统计。
  */
 import { type ClientHttp2Session, connect as http2Connect } from 'node:http2';
-import { isIP } from 'node:net';
+import { isIP, connect as netConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 
 import { SiteGateError } from './errors.ts';
@@ -204,6 +204,9 @@ function executeH2Stream(options: {
         });
       });
       stream.once('error', failNow);
+      stream.once('close', () => {
+        if (!settled) failNow();
+      });
       stream.end();
     } catch {
       failNow();
@@ -216,7 +219,9 @@ function openPinnedH2Session(options: {
   readonly pin: ResolvedHostPin;
   readonly ca?: string | Buffer;
   readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
 }): Promise<ClientHttp2Session | null> {
+  if (options.signal?.aborted === true) return Promise.resolve(null);
   const isHttps = options.parsedUrl.protocol === 'https:';
   const cleanHost = options.parsedUrl.hostname.replace(/^\[|\]$/g, '');
   const port = resolveLoadPort(options.parsedUrl);
@@ -228,19 +233,20 @@ function openPinnedH2Session(options: {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       resolvePromise(s);
     };
-    const timer = setTimeout(
-      () => {
-        try {
-          session?.destroy();
-        } catch {
-          // ignore
-        }
-        finish(null);
-      },
-      Math.min(options.timeoutMs, 4000),
-    );
+    const abortSession = (): void => {
+      try {
+        session?.destroy();
+      } catch {
+        // ignore
+      }
+      finish(null);
+    };
+    const onAbort = (): void => abortSession();
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(abortSession, Math.min(options.timeoutMs, 4000));
 
     try {
       session = isHttps
@@ -254,7 +260,14 @@ function openPinnedH2Session(options: {
                 ALPNProtocols: ['h2'],
               }),
           })
-        : http2Connect(`http://${options.pin.address}:${port}`);
+        : http2Connect(options.parsedUrl.origin, {
+            createConnection: () =>
+              netConnect({
+                host: options.pin.address,
+                port,
+                family: options.pin.family,
+              }),
+          });
 
       session.on('error', () => finish(null));
       session.once('connect', () => finish(session));
@@ -283,6 +296,7 @@ export async function runBuiltinH2Load(options: {
         pin: options.pin,
         ca: options.ca,
         timeoutMs: options.durationMs + 2000,
+        signal: options.signal,
       }),
     ),
   );

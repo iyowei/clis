@@ -129,22 +129,17 @@ async function singlePinnedRequest(options: {
 
       const customLookup = (
         _hostname: string,
-        opts: unknown,
-        cb: (
-          err: NodeJS.ErrnoException | null,
-          address: string | Array<{ address: string; family: number }>,
-          family?: number,
-        ) => void,
+        optsOrCb: unknown,
+        maybeCb?: (...args: unknown[]) => void,
       ): void => {
+        const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+        if (typeof cb !== 'function') return;
         const wantAll =
-          typeof opts === 'object' &&
-          opts !== null &&
-          (opts as { all?: boolean }).all === true;
-        if (wantAll) {
-          cb(null, [{ address: pin.address, family: pin.family }]);
-        } else {
-          cb(null, pin.address, pin.family);
-        }
+          typeof optsOrCb === 'object' &&
+          optsOrCb !== null &&
+          (optsOrCb as { all?: boolean }).all === true;
+        if (wantAll) cb(null, [{ address: pin.address, family: pin.family }]);
+        else cb(null, pin.address, pin.family);
       };
 
       const req = reqFn(

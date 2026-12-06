@@ -29,17 +29,22 @@ export { type BuiltinLoadOutcome, computeLatencyStats, probeHttpsAlpn };
 function createPinnedLookup(pin: ResolvedHostPin) {
   return (
     _hostname: string,
-    opts: unknown,
-    cb: (
+    optsOrCb: unknown,
+    maybeCb?: (
       err: NodeJS.ErrnoException | null,
       address: string | Array<{ address: string; family: number }>,
       family?: number,
     ) => void,
   ): void => {
+    const cb =
+      typeof optsOrCb === 'function'
+        ? (optsOrCb as NonNullable<typeof maybeCb>)
+        : maybeCb;
+    if (cb === undefined) return;
     const wantAll =
-      typeof opts === 'object' &&
-      opts !== null &&
-      (opts as { all?: boolean }).all === true;
+      typeof optsOrCb === 'object' &&
+      optsOrCb !== null &&
+      (optsOrCb as { all?: boolean }).all === true;
     if (wantAll) {
       cb(null, [{ address: pin.address, family: pin.family }]);
     } else {
@@ -127,6 +132,12 @@ function executeH1Request(options: {
         res.once('error', () => {
           const totalMs = performance.now() - startedAt;
           finish({ status: 0, ok: false, ttfbMs, totalMs, bytes });
+        });
+        res.once('close', () => {
+          if (!settled) {
+            const totalMs = performance.now() - startedAt;
+            finish({ status: 0, ok: false, ttfbMs, totalMs, bytes });
+          }
         });
       },
     );

@@ -186,6 +186,11 @@ async function runSmokeAndBuiltinAxe(options: {
     smokeCfg.enabled !== false &&
     (options.chromePath === null || options.chromePath === '')
   ) {
+    const skipReason = sgT(
+      locale,
+      '未检测到本机 Chrome, 跳过 CDP 运行时冒烟',
+      'Chrome not detected; skipping CDP runtime smoke',
+    );
     smokeResult = {
       status: 'skip',
       mode: 'cdp',
@@ -194,12 +199,14 @@ async function runSmokeAndBuiltinAxe(options: {
       failedRequests: [],
       steps: [],
       elapsedMs: 0,
-      reason: sgT(
-        locale,
-        '未检测到本机 Chrome, 跳过 CDP 运行时冒烟',
-        'Chrome not detected; skipping CDP runtime smoke',
-      ),
+      reason: skipReason,
     };
+    findings.push({
+      id: 'quality:smoke',
+      probe: 'quality',
+      status: 'SKIP',
+      title: skipReason,
+    });
   }
 
   if (options.wantBuiltinAxe && builtinAxeResult === undefined) {

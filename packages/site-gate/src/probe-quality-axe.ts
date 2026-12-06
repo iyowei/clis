@@ -28,7 +28,21 @@ export function appendBuiltinAxeFindings(
   locale: SiteGateLocale,
   findings: ProbeFinding[],
 ): void {
-  if (axe.status === 'SKIP') return;
+  if (axe.status === 'SKIP') {
+    findings.push({
+      id: 'quality:axe',
+      probe: 'quality',
+      status: 'SKIP',
+      title:
+        axe.reason ??
+        sgT(
+          locale,
+          '内置 axe-core 无障碍审计已跳过',
+          'Bundled axe-core accessibility audit skipped',
+        ),
+    });
+    return;
+  }
   if (axe.violations.length === 0) {
     const ver = axe.axeVersion ? ` ${axe.axeVersion}` : '';
     findings.push({

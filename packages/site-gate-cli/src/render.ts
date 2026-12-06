@@ -364,10 +364,9 @@ export function renderGateReport(
 
   const qualityProbe = report.probes.find((pr) => pr.id === 'quality');
   if (report.smoke.status !== 'disabled') {
-    const sMark =
-      report.smoke.status === 'pass'
-        ? p('✓', '1;32', color)
-        : p('✗', '1;31', color);
+    let sMark = p('✗', '1;31', color);
+    if (report.smoke.status === 'pass') sMark = p('✓', '1;32', color);
+    else if (report.smoke.status === 'skip') sMark = p('○', '2', color);
     const smokeTitle =
       report.smoke.mode === 'command'
         ? `${t(locale, '外部冒烟命令', 'External Smoke Command')} (${report.smoke.elapsedMs}ms)`
@@ -380,7 +379,11 @@ export function renderGateReport(
       );
     }
     if (report.smoke.reason !== undefined) {
-      lines.push(p(`  ✗ ${report.smoke.reason}`, '1;31', color));
+      lines.push(
+        report.smoke.status === 'skip'
+          ? p(`  ○ ${report.smoke.reason}`, '2', color)
+          : p(`  ✗ ${report.smoke.reason}`, '1;31', color),
+      );
     }
   }
   if (qualityProbe !== undefined) {

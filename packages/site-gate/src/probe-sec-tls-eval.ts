@@ -16,10 +16,10 @@ const WEAK_CIPHER_RE =
   /(?:^|[-_])(?:NULL|EXPORT|EXP|RC4|RC2|DES|3DES|DES-CBC3|MD5|ANON|ADH|AECDH|IDEA|SEED)(?:$|[-_])/i;
 
 const CLIENT_UNSUPPORTED_RE =
-  /ERR_SSL_NO_PROTOCOLS_AVAILABLE|ERR_TLS_INVALID_PROTOCOL_VERSION|no protocols available|unsupported protocol/i;
+  /ERR_SSL_NO_PROTOCOLS_AVAILABLE|ERR_TLS_INVALID_PROTOCOL_VERSION|no protocols available/i;
 
 const SERVER_REJECTED_RE =
-  /TLSV1_ALERT_PROTOCOL_VERSION|UNSUPPORTED_PROTOCOL|HANDSHAKE_FAILURE|NO_CIPHERS_AVAILABLE|WRONG_VERSION_NUMBER|ECONNRESET|alert protocol version|handshake failure|socket hang up/i;
+  /TLSV1_ALERT_PROTOCOL_VERSION|UNSUPPORTED_PROTOCOL|unsupported protocol|HANDSHAKE_FAILURE|NO_CIPHERS_AVAILABLE|WRONG_VERSION_NUMBER|ECONNRESET|alert protocol version|handshake failure|socket hang up/i;
 
 /** 判断协商的 TLS 加密套件是否属于已知弱算法 (纯函数) */
 export function isWeakTlsCipher(
@@ -361,7 +361,7 @@ export function appendBuiltinTlsFindings(
       value: days,
       threshold: 7,
     });
-  } else if (days !== null && tls.status === 'WARN' && days < 365) {
+  } else if (days !== null) {
     const expiryWarn = tls.warnings.find((w) => /expir|过期/i.test(w));
     if (expiryWarn !== undefined) {
       findings.push({

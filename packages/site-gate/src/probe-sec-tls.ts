@@ -116,7 +116,7 @@ async function runSingleTlsHandshake(options: {
             : {}),
           ...(options.ca !== undefined ? { ca: options.ca } : {}),
           rejectUnauthorized: false,
-          ALPNProtocols: options.collectCert ? ['h2', 'http/1.1'] : undefined,
+          ...(options.collectCert ? { ALPNProtocols: ['h2', 'http/1.1'] } : {}),
         },
         () => {
           const sock = socket!;
@@ -193,6 +193,9 @@ async function probeSpecificTlsVersion(options: {
       collectCert: false,
     });
     if (retry.ok) return 'offered';
+    if (retry.errorMessage?.includes('INVALID_COMMAND') === true) {
+      return 'client-unsupported';
+    }
     return retry.errorKind ?? 'error';
   }
   return first.errorKind ?? 'error';
