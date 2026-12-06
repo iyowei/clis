@@ -132,7 +132,7 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
     expect(rootPs1).toContain('CLIS_BUN_ISOLATED=1');
   });
 
-  test('R10-B08 / R10-B09: parseToolsManifest 拦截路径穿越、重复别名与弯引号转义, syncTools 有错拒写磁盘', () => {
+  test('R10-B08 / R10-B09: parseToolsManifest 拦截路径穿越与弯引号转义, syncTools 有错拒写磁盘', () => {
     const baseTool = {
       id: 'demo',
       bin: 'demo',

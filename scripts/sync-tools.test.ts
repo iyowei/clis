@@ -50,7 +50,7 @@ describe('tools.manifest.json 与 scripts/sync-tools.ts', () => {
     expect(res.checkedFiles).toBe(manifest.tools.length * 2 + 2);
   });
 
-  test('parseToolsManifest 拒绝非法前缀、非法平台与重复 id', () => {
+  test('parseToolsManifest 拒绝非法前缀、别名、帮助正则与 caveats', () => {
     expect(() =>
       parseToolsManifest({
         schemaVersion: 1,
