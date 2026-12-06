@@ -94,6 +94,17 @@ export async function waitForCdpPageWsUrl(options: {
   );
 }
 
+export interface CdpNetworkRecord {
+  readonly requestId: string;
+  readonly url: string;
+  status?: number;
+  protocol?: string;
+  encodedDataLength: number;
+  finished: boolean;
+  failed: boolean;
+  errorText?: string;
+}
+
 /** 轻量原生 WebSocket CDP 会话客户端 */
 export class CdpClient {
   private readonly ws: WebSocket;
@@ -101,6 +112,7 @@ export class CdpClient {
   private closed = false;
   private readonly pending = new Map<number, PendingCommand>();
   private readonly requestUrls = new Map<string, string>();
+  public readonly networkRecords = new Map<string, CdpNetworkRecord>();
   public readonly consoleErrors: string[] = [];
   public readonly pageExceptions: string[] = [];
   public readonly failedRequests: SmokeFailedRequest[] = [];
@@ -355,12 +367,33 @@ export class CdpClient {
       const req = params?.request as { url?: string } | undefined;
       if (reqId !== '' && typeof req?.url === 'string') {
         this.requestUrls.set(reqId, req.url);
+        this.networkRecords.set(reqId, {
+          requestId: reqId,
+          url: req.url,
+          encodedDataLength: 0,
+          finished: false,
+          failed: false,
+        });
       }
       return;
     }
     if (method === 'Network.responseReceived') {
+      const reqId = String(params?.requestId ?? '');
       const resp = params?.response as
-        { url?: string; status?: number; statusText?: string } | undefined;
+        | {
+            url?: string;
+            status?: number;
+            statusText?: string;
+            protocol?: string;
+          }
+        | undefined;
+      if (reqId !== '' && resp !== undefined) {
+        const rec = this.networkRecords.get(reqId);
+        if (rec !== undefined) {
+          if (typeof resp.status === 'number') rec.status = resp.status;
+          if (typeof resp.protocol === 'string') rec.protocol = resp.protocol;
+        }
+      }
       if (
         typeof resp?.status === 'number' &&
         resp.status >= 400 &&
@@ -376,7 +409,16 @@ export class CdpClient {
     }
     if (method === 'Network.loadingFinished') {
       const reqId = String(params?.requestId ?? '');
-      if (reqId !== '') this.requestUrls.delete(reqId);
+      if (reqId !== '') {
+        this.requestUrls.delete(reqId);
+        const rec = this.networkRecords.get(reqId);
+        if (rec !== undefined) {
+          rec.finished = true;
+          if (typeof params?.encodedDataLength === 'number') {
+            rec.encodedDataLength = params.encodedDataLength;
+          }
+        }
+      }
       return;
     }
     if (method === 'Network.loadingFailed') {
@@ -384,10 +426,18 @@ export class CdpClient {
       const url = this.requestUrls.get(reqId) ?? 'unknown';
       if (reqId !== '') this.requestUrls.delete(reqId);
       if (params?.canceled === true) return;
+      const errText = sanitizeLine(
+        String(params?.errorText ?? 'loadingFailed'),
+      );
+      const rec = this.networkRecords.get(reqId);
+      if (rec !== undefined) {
+        rec.failed = true;
+        rec.errorText = errText;
+      }
       this.failedRequests.push({
         url,
         status: 0,
-        reason: sanitizeLine(String(params?.errorText ?? 'loadingFailed')),
+        reason: errText,
       });
     }
   }

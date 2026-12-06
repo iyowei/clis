@@ -3,7 +3,7 @@
  * 严格遵循跨 CLI 公共契约 (ADR 0028 / ADR 0031 / ADR 0034):
  * - 唯一锁定 `--lang <system|en|zh>`, 拒绝 `--locale`;
  * - 全命令支持确定性 `--json` 信封 (`{ ok: true, ... }` / `{ ok: false, error: { code, message } }`);
- * - 无 TTY / `--json` 永不挂死等待确认, `SIGINT` 清理子进程并退出 `130`。
+ * - 无 TTY / `--json` 永不挂死等待确认, `SIGINT`/`SIGTERM` 清理子进程并退出 `130`。
  */
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -31,6 +31,7 @@ import {
   parseArgs,
   resolveSiteGateValueFlags,
 } from './args.ts';
+import { runBaselineCommand } from './baseline-cmd.ts';
 import { runWithSiteGateInterrupt } from './cli-interrupt.ts';
 import { helpText } from './help.ts';
 import { runInitCommand } from './init.ts';
@@ -44,6 +45,7 @@ const DOCS_URL =
 export interface SiteGateCliRuntimeHooks {
   readonly deps?: SiteGateDeps;
   readonly cwd?: string;
+  readonly baselineCacheDir?: string;
   readonly out?: (line: string) => void;
   readonly err?: (line: string) => void;
   readonly stderrWrite?: (chunk: string) => void;
@@ -87,13 +89,23 @@ async function executeAuditFlow(input: {
       : never
     : never;
   readonly cwd: string;
+  readonly baselineCacheDir?: string;
   readonly locale: Locale;
   readonly colors: { stdout: boolean; stderr: boolean };
   readonly out: (line: string) => void;
   readonly stderrWrite: (chunk: string) => void;
   readonly deps?: SiteGateDeps;
 }): Promise<number> {
-  const { opts, cwd, locale, colors, out, stderrWrite, deps } = input;
+  const {
+    opts,
+    cwd,
+    baselineCacheDir,
+    locale,
+    colors,
+    out,
+    stderrWrite,
+    deps,
+  } = input;
   const showProgress = !opts.json && colors.stderr;
   let wroteProgress = false;
   const clearProgressLine = (): void => {
@@ -108,11 +120,13 @@ async function executeAuditFlow(input: {
         cwd,
         configPath: opts.configPath,
         url: opts.url,
-        path: opts.path,
+        local: opts.local,
+        paths: opts.paths,
         serveDir: opts.serveDir,
         bridgeModule: opts.bridgeModule,
         startCommand: opts.startCommand,
-        presets: opts.presets,
+        preset: opts.preset,
+        devices: opts.devices,
         only: opts.only,
         skip: opts.skip,
         strict: opts.strict,
@@ -125,6 +139,11 @@ async function executeAuditFlow(input: {
         coldGpu: opts.coldGpu,
         outDir: opts.outDir,
         writeReports: opts.writeReports,
+        htmlReportPath: opts.htmlReportPath,
+        saveBaseline: opts.saveBaseline,
+        diffBaseline: opts.diffBaseline,
+        baselineCacheDir,
+        allowLoad: opts.allowLoad,
         chromePath: opts.chromePath,
         timeoutMs: opts.timeoutMs,
         locale,
@@ -303,9 +322,24 @@ export async function runSiteGateCli(
       });
     }
 
+    if (opts.command === 'baseline') {
+      return runBaselineCommand({
+        action: opts.baselineAction,
+        target: opts.baselineTarget,
+        keep: opts.keep,
+        json: opts.json,
+        color: colors.stdout,
+        locale,
+        cacheDir: hooks.baselineCacheDir,
+        out,
+        err,
+      });
+    }
+
     return await executeAuditFlow({
       opts,
       cwd,
+      baselineCacheDir: hooks.baselineCacheDir,
       locale,
       colors,
       out,

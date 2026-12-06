@@ -16,6 +16,7 @@ import {
   sleepMs,
   waitWithTimeout,
 } from './runtime.ts';
+import { buildSanitizedChildEnv } from './security.ts';
 import type { BridgeConfig, RunningTarget } from './types.ts';
 
 const SHELL_META_RE = /[;&|`$<>()\r\n\0]/;
@@ -206,10 +207,11 @@ function signalProcessTree(
   }
 }
 
-/** 启动子进程命令桥接, 注入 PORT=freePort 并轮询 readyPath 直至就绪 */
+/** 启动子进程命令桥接, 注入 PORT=freePort (含 {port}/{{port}} 占位符) 并轮询 readyPath 直至就绪 */
 export async function startCommandBridge(options: {
   readonly projectRoot: string;
   readonly bridge: BridgeConfig;
+  readonly port?: number | 'auto';
   readonly entryPath: string;
   readonly locale: SiteGateLocale;
   readonly signal?: AbortSignal;
@@ -261,11 +263,23 @@ export async function startCommandBridge(options: {
     );
   }
 
-  const invocation = buildSafeSpawnInvocation(resolvedBin, argv.slice(1), {
+  const port =
+    typeof options.port === 'number' &&
+    Number.isInteger(options.port) &&
+    options.port > 0
+      ? options.port
+      : await allocateFreePort();
+  const expandedArgs = argv
+    .slice(1)
+    .map((arg) =>
+      arg
+        .replaceAll('{{port}}', String(port))
+        .replaceAll('{port}', String(port)),
+    );
+  const invocation = buildSafeSpawnInvocation(resolvedBin, expandedArgs, {
     locale,
   });
 
-  const port = await allocateFreePort();
   const origin = `http://127.0.0.1:${port}`;
   const entryUrl = resolveSameOriginUrl(origin, entryPath, locale, 'path');
   const readyUrl = resolveSameOriginUrl(
@@ -279,8 +293,7 @@ export async function startCommandBridge(options: {
   const child = spawn(invocation.command, [...invocation.args], {
     cwd: projectRoot,
     env: {
-      ...process.env,
-      ...bridge.env,
+      ...buildSanitizedChildEnv(process.env, bridge.env),
       HOST: '127.0.0.1',
       PORT: String(port),
     },
@@ -362,6 +375,7 @@ export async function startCommandBridge(options: {
             origin,
             mode: 'command',
             detail: argv.join(' '),
+            isLocal: true,
             stop,
           };
         }

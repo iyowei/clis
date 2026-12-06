@@ -2,6 +2,17 @@
  * `@iyowei/site-gate` 可编程 API 公共入口 (`sideEffects: false`, Bun 优先 / Node >= 22.18 回退, 原生双语)。
  */
 export {
+  type BaselineHostSummary,
+  computeBaselineDiff,
+  extractBaselineEntry,
+  listBaselineHosts,
+  loadBaselineHistory,
+  parseBaselineJsonl,
+  pruneBaselineHistory,
+  resolveBaselineCacheRoot,
+  saveBaselineEntry,
+} from './baseline.ts';
+export {
   type SafeSpawnInvocation,
   buildSafeSpawnInvocation,
 } from './bridge-command.ts';
@@ -10,7 +21,11 @@ export {
   splitSafeCommand,
   startTargetBridge,
 } from './bridge.ts';
-export { CdpClient, waitForCdpPageWsUrl } from './cdp.ts';
+export {
+  type CdpNetworkRecord,
+  CdpClient,
+  waitForCdpPageWsUrl,
+} from './cdp.ts';
 export {
   type ChromeDiscoveryResult,
   buildChromeLaunchFlags,
@@ -34,6 +49,15 @@ export {
   isSiteGateError,
 } from './errors.ts';
 export { runSiteGate } from './gate.ts';
+export { renderHtmlReport } from './html-report.ts';
+export {
+  type HtmlScanResult,
+  type PreloadEntry,
+  type ScannedLink,
+  parseLinkPreloadHeader,
+  resolveHtmlResourceUrl,
+  scanHtmlResources,
+} from './html-scan.ts';
 export { runHttpGate } from './http-gate.ts';
 export {
   buildLighthouseConfig,
@@ -41,6 +65,7 @@ export {
   loadLighthouseFn,
   probeLighthousePackage,
   runLighthousePresetAudit,
+  toRouteReportSlug,
 } from './lighthouse-gate.ts';
 export {
   type SiteGateLocale,
@@ -48,6 +73,40 @@ export {
   sanitizeLine,
   sgT,
 } from './locale.ts';
+export {
+  type H2H3ComparisonResult,
+  type ProtocolRunStats,
+  runH2H3MtuProbe,
+} from './probe-h2h3.ts';
+export {
+  type LoadLatencyStats,
+  MAX_LOAD_CONCURRENCY,
+  MAX_LOAD_DURATION_MS,
+  MAX_LOAD_REQUESTS,
+  computeLatencyPercentiles,
+  runLoadProbe,
+} from './probe-load.ts';
+export { type PerfProbeOutput, runPerfProbe } from './probe-perf.ts';
+export {
+  type EncodingSample,
+  type PreloadAssetMeasure,
+  type ProtoProbeOutput,
+  QUIC_FIRST_PACKET_BYTES,
+  TCP_IW10_FIRST_PACKET_BYTES,
+  runProtoProbe,
+} from './probe-proto.ts';
+export {
+  type LinkCheckRecord,
+  type QualityProbeOutput,
+  runQualityProbe,
+} from './probe-quality.ts';
+export {
+  type ParsedCsp,
+  auditCspHeader,
+  auditSecurityHeaders,
+  parseCsp,
+  runSecProbe,
+} from './probe-sec.ts';
 export {
   type LocalFetchServer,
   allocateFreePort,
@@ -59,6 +118,25 @@ export {
   resolveSameOriginUrl,
   startFetchServer,
 } from './runtime.ts';
+export {
+  type IpClass,
+  LifecycleGuard,
+  MAX_DECOMPRESSED_BODY_BYTES,
+  MAX_REDIRECT_HOPS,
+  MAX_WIRE_BODY_BYTES,
+  type PinnedHttpResponse,
+  type ResolvedHostPin,
+  buildSanitizedChildEnv,
+  classifyIpAddress,
+  decompressBodySafe,
+  escapeHtml,
+  isLoopbackIp,
+  isLoopbackTarget,
+  isPrivateOrReservedIp,
+  resolveAndPinHost,
+  ssrfHttpRequest,
+  toSafeHostSlug,
+} from './security.ts';
 export { runSmokeGate } from './smoke-gate.ts';
 export {
   type StaticSiteServerOptions,
@@ -69,9 +147,17 @@ export {
   normalizeStaticPath,
 } from './static-server.ts';
 export type {
+  AuditPreset,
+  BaselineDeltaItem,
+  BaselineDeviceMetrics,
+  BaselineDiffResult,
+  BaselineEntry,
   BridgeConfig,
   BridgeType,
+  BudgetsConfig,
   ChromeSession,
+  DeviceMode,
+  DoctorAdapterStatus,
   GateCheckItem,
   GateCheckStatus,
   GateKind,
@@ -81,6 +167,7 @@ export type {
   HttpRouteCheck,
   HttpRouteProbeResult,
   LighthouseBootupItem,
+  LighthouseBudgetConfig,
   LighthouseFinding,
   LighthouseLongTask,
   LighthouseMainThreadItem,
@@ -90,9 +177,21 @@ export type {
   LighthouseRunnerInput,
   LighthouseRunnerOutput,
   LighthouseThresholds,
+  LoadProbeConfig,
+  LocalServerConfig,
   ModuleExportKind,
+  PerfAdapterInput,
+  PerfAdapterOutput,
+  PerfRunnerAdapter,
+  ProbeFinding,
+  ProbeId,
+  ProbeResult,
+  ProbeStatus,
+  ProtoProbeConfig,
+  QualityProbeConfig,
   RunSiteGateOptions,
   RunningTarget,
+  SecProbeConfig,
   SiteGateConfig,
   SiteGateDeps,
   SiteGateDoctorReport,
@@ -104,5 +203,11 @@ export type {
   SmokeGateResult,
   SmokeStep,
   SmokeStepResult,
+  WaiverRule,
 } from './types.ts';
 export { type EvaluateVerdictInput, evaluateGateVerdict } from './verdict.ts';
+export {
+  aggregateProbeStatus,
+  applyWaiversToFindings,
+  matchWaiver,
+} from './waivers.ts';

@@ -17,6 +17,7 @@ import {
   resolveAbsoluteFromPath,
   resolveSameOriginUrl,
 } from './runtime.ts';
+import { buildSanitizedChildEnv } from './security.ts';
 import type {
   SmokeFailedRequest,
   SmokeGateConfig,
@@ -200,7 +201,9 @@ async function runExternalSmokeCommand(options: {
   return await new Promise<SmokeGateResult>((resolvePromise, rejectPromise) => {
     const child = spawn(invocation.command, [...invocation.args], {
       cwd: options.cwd,
-      env: { ...process.env, SITE_GATE_URL: options.targetUrl },
+      env: buildSanitizedChildEnv(process.env, {
+        SITE_GATE_URL: options.targetUrl,
+      }),
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: process.platform !== 'win32',
       windowsHide: true,

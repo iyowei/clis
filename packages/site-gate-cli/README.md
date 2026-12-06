@@ -2,27 +2,33 @@
 
 **English** | [中文](https://github.com/iyowei/clis/blob/main/packages/site-gate-cli/README.zh-CN.md)
 
-Fast, Bun-first site quality gate CLI (`site-gate`) with Node.js `>= 22.18.0` fallback. Ships pinned programmatic Lighthouse (`13.7.0`) out of the box (no separate global `lighthouse` install), built-in precompressed static server & optional module/command bridges, HTTP security-header probes, native Chrome CDP smoke / declarative E2E checks, and strict anti-false-green CI enforcement.
+Full-stack black-box website audit and release gate CLI (`site-gate`, Bun-first with Node.js `>= 22.18.0` fallback). Ships pinned programmatic Lighthouse (`13.7.0`) out of the box alongside five unified probes (`proto`, `sec`, `perf`, `quality`, `load`), DNS-pinned SSRF protection, waivers, per-host baseline diffs, and self-contained HTML reports.
 
 ## Quick Start
 
 ```sh
-# Auto-detect site-gate.config.json or local dist/web / dist and run all gates
+# Auto-detect .site-gate.json or local build output and run the CI preset
 site-gate
 
-# CI strict mode (fails on thresholds, long tasks, unexpected SKIP, or 0 checks)
-site-gate --strict
+# CI strict mode (proto + sec + perf, fails on thresholds, long tasks, or unexpected SKIP)
+site-gate --preset ci --strict
 
-# Audit a remote URL directly
-site-gate https://example.com --preset mobile --no-report
+# Zero-browser fast proto + sec audit against a remote URL
+site-gate https://example.com --preset quick --save-baseline --diff
 
-# Run Chrome CDP runtime smoke & E2E checks only
-site-gate --only smoke --strict
+# Audit a single device profile without writing Lighthouse report files
+site-gate https://example.com --device mobile --no-report
 
-# Inspect runtime, bundled lighthouse, Chrome binary, and default bridge
+# Run CDP runtime smoke, dead-link & anchor checks only
+site-gate --only quality --strict
+
+# Inspect runtime, bundled Lighthouse, Chrome, and all optional adapters
 site-gate doctor --json
 
-# Generate a starter site-gate.config.json non-interactively
+# Manage per-host baseline history
+site-gate baseline list --json
+
+# Generate a starter .site-gate.json non-interactively
 site-gate init --yes
 ```
 
@@ -34,4 +40,4 @@ site-gate init --yes
 ## Documentation
 
 - CLI contract & JSON payloads: [packages/site-gate-cli/docs](https://github.com/iyowei/clis/tree/main/packages/site-gate-cli/docs/README.md)
-- Programmable API & ADRs: [`@iyowei/site-gate`](https://github.com/iyowei/clis/tree/main/packages/site-gate#readme)
+- Programmable API & ADRs (`0033-0035`): [`@iyowei/site-gate`](https://github.com/iyowei/clis/tree/main/packages/site-gate#readme)

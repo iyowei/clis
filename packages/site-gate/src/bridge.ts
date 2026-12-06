@@ -19,7 +19,12 @@ import {
   startFetchServer,
 } from './runtime.ts';
 import { createStaticSiteServer } from './static-server.ts';
-import type { BridgeConfig, ModuleExportKind, RunningTarget } from './types.ts';
+import type {
+  BridgeConfig,
+  LocalServerConfig,
+  ModuleExportKind,
+  RunningTarget,
+} from './types.ts';
 
 export { splitSafeCommand };
 
@@ -207,6 +212,59 @@ async function resolveModuleServer(
   );
 }
 
+function assertRequiredFilesExist(
+  projectRoot: string,
+  requireFiles: readonly string[] | undefined,
+  hint: string | undefined,
+  locale: SiteGateLocale,
+): void {
+  if (requireFiles === undefined || requireFiles.length === 0) return;
+  const realRoot = (realpathSync.native ?? realpathSync)(resolve(projectRoot));
+  for (const reqFile of requireFiles) {
+    const absReq = resolve(projectRoot, reqFile);
+    if (!isPathWithinRoot(realRoot, absReq)) {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          `安全拦截: requireFiles 路径不可逃出项目根目录 (${reqFile})`,
+          `Security error: requireFiles path must stay within project root (${reqFile})`,
+        ),
+      );
+    }
+    if (!existsSync(absReq)) {
+      const hintText =
+        hint !== undefined && hint.trim() !== ''
+          ? hint.trim()
+          : sgT(
+              locale,
+              '请先执行项目构建后再运行 site-gate',
+              'build the project before running site-gate',
+            );
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          `缺少前置构建产物 ${reqFile}, ${hintText}`,
+          `Missing required build artifact ${reqFile}; ${hintText}`,
+        ),
+        { requireFile: reqFile, hint: hintText },
+      );
+    }
+    const realReq = (realpathSync.native ?? realpathSync)(absReq);
+    if (!isPathWithinRoot(realRoot, realReq)) {
+      throw new SiteGateError(
+        'BRIDGE_FAILED',
+        sgT(
+          locale,
+          `安全拦截: requireFiles 符号链接不可逃出项目根目录 (${reqFile})`,
+          `Security error: requireFiles symlink must stay within project root (${reqFile})`,
+        ),
+      );
+    }
+  }
+}
+
 async function startModuleBridge(
   projectRoot: string,
   bridge: BridgeConfig,
@@ -224,41 +282,12 @@ async function startModuleBridge(
     );
   }
 
-  const realRoot = (realpathSync.native ?? realpathSync)(resolve(projectRoot));
-  for (const reqFile of bridge.requireFiles ?? []) {
-    const absReq = resolve(projectRoot, reqFile);
-    if (!isPathWithinRoot(realRoot, absReq)) {
-      throw new SiteGateError(
-        'BRIDGE_FAILED',
-        sgT(
-          locale,
-          `安全拦截: requireFiles 路径不可逃出项目根目录 (${reqFile})`,
-          `Security error: requireFiles path must stay within project root (${reqFile})`,
-        ),
-      );
-    }
-    if (!existsSync(absReq)) {
-      throw new SiteGateError(
-        'BRIDGE_FAILED',
-        sgT(
-          locale,
-          `缺少前置构建产物 ${reqFile}, 请先执行项目构建后再运行 site-gate`,
-          `Missing required build artifact ${reqFile}; build the project before running site-gate`,
-        ),
-      );
-    }
-    const realReq = (realpathSync.native ?? realpathSync)(absReq);
-    if (!isPathWithinRoot(realRoot, realReq)) {
-      throw new SiteGateError(
-        'BRIDGE_FAILED',
-        sgT(
-          locale,
-          `安全拦截: requireFiles 符号链接不可逃出项目根目录 (${reqFile})`,
-          `Security error: requireFiles symlink must stay within project root (${reqFile})`,
-        ),
-      );
-    }
-  }
+  assertRequiredFilesExist(
+    projectRoot,
+    bridge.requireFiles,
+    bridge.requireFilesHint,
+    locale,
+  );
 
   const safeEntry = assertPathWithinProject(projectRoot, bridge.entry, locale);
   let mod: Record<string, unknown>;
@@ -292,6 +321,7 @@ async function startModuleBridge(
       origin: parsed.origin,
       mode: 'module',
       detail: `${bridge.entry} (${bridge.export ?? 'startSiteGateServer'})`,
+      isLocal: true,
       stop: resolved.customServer.stop,
     };
   }
@@ -309,16 +339,19 @@ async function startModuleBridge(
     origin: server.url,
     mode: 'module',
     detail: `${bridge.entry}${bridge.export !== undefined ? `#${bridge.export}` : ''}`,
+    isLocal: true,
     stop: server.stop,
   };
 }
 
-/** 统一解析并启动目标站点桥接 (URL 直连 / 模块桥接 / 命令桥接 / 默认零配置静态服务) */
+/** 统一解析并启动目标站点桥接 (URL 直连 / 本地 local 配置 / 模块桥接 / 命令桥接 / 默认零配置静态服务) */
 export async function startTargetBridge(options: {
   readonly projectRoot: string;
   readonly url?: string;
+  readonly localOnly?: boolean;
   readonly path?: string;
   readonly bridge?: BridgeConfig;
+  readonly local?: LocalServerConfig;
   readonly locale: SiteGateLocale;
   readonly signal?: AbortSignal;
   readonly fetchFn?: typeof fetch;
@@ -326,23 +359,58 @@ export async function startTargetBridge(options: {
   const { projectRoot, locale, signal, fetchFn } = options;
   const entryPath = normalizeEntryPath(options.path);
 
-  if (options.url !== undefined && options.url.trim() !== '') {
+  if (
+    options.localOnly !== true &&
+    options.url !== undefined &&
+    options.url.trim() !== ''
+  ) {
     const parsed = assertSafeHttpUrl(options.url.trim(), locale);
     const explicitPath = options.path?.trim();
     const resolvedUrl =
       explicitPath !== undefined && explicitPath !== ''
         ? resolveSameOriginUrl(parsed.origin, explicitPath, locale, 'path')
         : parsed.href;
+    const isLocalHost =
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '::1' ||
+      parsed.hostname === '[::1]';
     return {
       url: resolvedUrl,
       origin: parsed.origin,
       mode: 'url',
       detail: resolvedUrl,
+      isLocal: isLocalHost,
       stop: async () => {},
     };
   }
 
-  const bridge: BridgeConfig = options.bridge ?? { type: 'auto' };
+  // 优先执行 local.requireFiles 前置产物检查 (适用于任意本地桥接形态)
+  assertRequiredFilesExist(
+    projectRoot,
+    options.local?.requireFiles,
+    options.local?.requireFilesHint,
+    locale,
+  );
+
+  let effectiveBridge: BridgeConfig | undefined =
+    options.bridge ?? options.local?.bridge;
+  let explicitPort: number | 'auto' | undefined = options.local?.port;
+  if (
+    effectiveBridge === undefined &&
+    options.local?.startCommand !== undefined &&
+    options.local.startCommand.length > 0
+  ) {
+    effectiveBridge = {
+      type: 'command',
+      argv: options.local.startCommand,
+      readyPath: options.local.healthPath ?? entryPath,
+      readyTimeoutMs: options.local.startupTimeoutMs ?? 15_000,
+      ...(options.local.env !== undefined ? { env: options.local.env } : {}),
+    };
+  }
+
+  const bridge: BridgeConfig = effectiveBridge ?? { type: 'auto' };
 
   if (bridge.type === 'module') {
     return await startModuleBridge(projectRoot, bridge, entryPath, locale);
@@ -351,6 +419,7 @@ export async function startTargetBridge(options: {
     return await startCommandBridge({
       projectRoot,
       bridge,
+      port: explicitPort,
       entryPath,
       locale,
       signal,
@@ -358,6 +427,12 @@ export async function startTargetBridge(options: {
     });
   }
   if (bridge.type === 'static') {
+    assertRequiredFilesExist(
+      projectRoot,
+      bridge.requireFiles,
+      bridge.requireFilesHint,
+      locale,
+    );
     const dir = resolve(projectRoot, bridge.dir ?? 'dist');
     return await createStaticSiteServer({
       dir,

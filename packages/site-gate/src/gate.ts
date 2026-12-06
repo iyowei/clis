@@ -1,77 +1,144 @@
 /**
- * `@iyowei/site-gate` 主编排引擎 (`runSiteGate` + 只读体检 `diagnoseSiteGate`)。
- * 并发优化: 在首个无头 Chrome 冷启动窗口并发运行 HTTP/安全头探针, 让 HTTP 门禁净增耗时趋近 0ms。
+ * `@iyowei/site-gate` 五大统一探针主编排引擎 (`runSiteGate`)。
+ * - 解析配置、探针集合、预算阈值与桥接目标;
+ * - 全程挂载 `LifecycleGuard` LIFO 清理栈, 退出与中止时必清理本地桥接与浏览器进程;
+ * - 委托 `gate-pipeline.ts` 并发推进探针并完成基线/HTML 报告收口。
  */
 import { dirname, resolve } from 'node:path';
 
 import { startTargetBridge } from './bridge.ts';
-import { launchChrome, resolveChromePath } from './chrome.ts';
+import { resolveChromePath } from './chrome.ts';
 import { DEFAULT_THRESHOLDS, loadSiteGateConfig } from './config.ts';
 import { SiteGateError } from './errors.ts';
-import { runHttpGate } from './http-gate.ts';
 import {
-  loadLighthouseFn,
-  runLighthousePresetAudit,
-} from './lighthouse-gate.ts';
-import { type SiteGateLocale, pickLocale, sgT } from './locale.ts';
+  checkAborted,
+  executeProbePipeline,
+  finalizeBaselineAndHtml,
+} from './gate-pipeline.ts';
+import { pickLocale, sgT } from './locale.ts';
 import { getRuntimeInfo } from './runtime.ts';
-import { runSmokeGate } from './smoke-gate.ts';
+import { LifecycleGuard } from './security.ts';
 import type {
+  AuditPreset,
   BridgeConfig,
+  DeviceMode,
   GateKind,
-  HttpGateResult,
-  LighthousePreset,
-  LighthousePresetSummary,
   LighthouseThresholds,
+  ProbeId,
   RunSiteGateOptions,
   SiteGateConfig,
   SiteGateDeps,
   SiteGateReport,
-  SmokeGateResult,
 } from './types.ts';
 import { evaluateGateVerdict } from './verdict.ts';
 
-function resolveEnabledGates(
+const ALL_PROBES: readonly ProbeId[] = [
+  'proto',
+  'sec',
+  'perf',
+  'quality',
+  'load',
+];
+
+function expandGateKind(kind: GateKind): readonly ProbeId[] {
+  if (kind === 'http') return ['proto', 'sec'];
+  if (kind === 'lighthouse') return ['perf'];
+  if (kind === 'smoke') return ['quality'];
+  return [kind];
+}
+
+function resolveEnabledProbes(
+  preset: AuditPreset,
   config: SiteGateConfig,
   only?: readonly GateKind[],
   skip?: readonly GateKind[],
-): ReadonlySet<GateKind> {
-  const base = new Set<GateKind>(['http', 'lighthouse', 'smoke']);
-  if (config.http?.enabled === false) base.delete('http');
-  if (config.smoke?.enabled === false) base.delete('smoke');
+): { enabled: ReadonlySet<ProbeId>; disabled: readonly ProbeId[] } {
+  const active = new Set<ProbeId>();
+  if (preset === 'quick') {
+    active.add('proto');
+    active.add('sec');
+  } else if (preset === 'ci') {
+    active.add('proto');
+    active.add('sec');
+    active.add('perf');
+    const smokeConfigured =
+      config.quality?.enabled === true ||
+      config.smoke?.enabled === true ||
+      (config.smoke?.steps?.length ?? 0) > 0 ||
+      (config.quality?.smoke?.steps?.length ?? 0) > 0 ||
+      (config.smoke?.argv?.length ?? 0) > 0;
+    if (smokeConfigured) active.add('quality');
+  } else {
+    for (const p of ALL_PROBES) active.add(p);
+  }
+
+  if (config.proto?.enabled === false || config.http?.enabled === false) {
+    active.delete('proto');
+  }
+  if (config.sec?.enabled === false) active.delete('sec');
+  if (
+    (config.quality?.enabled === false || config.smoke?.enabled === false) &&
+    preset === 'ci'
+  ) {
+    active.delete('quality');
+  }
+  if (config.load?.enabled === false) active.delete('load');
 
   if (only !== undefined && only.length > 0) {
-    const next = new Set<GateKind>();
-    for (const gate of only) next.add(gate);
-    for (const skipped of skip ?? []) next.delete(skipped);
-    return next;
+    active.clear();
+    for (const k of only) {
+      for (const p of expandGateKind(k)) active.add(p);
+    }
   }
-  for (const skipped of skip ?? []) base.delete(skipped);
-  return base;
+  for (const k of skip ?? []) {
+    for (const p of expandGateKind(k)) active.delete(p);
+  }
+
+  const disabled = ALL_PROBES.filter((p) => !active.has(p));
+  return { enabled: active, disabled };
 }
 
 function mergeThresholds(
   config: SiteGateConfig,
   options: RunSiteGateOptions,
 ): LighthouseThresholds {
+  const b = config.budgets?.lighthouse;
   const c = config.thresholds;
   return {
     performance:
-      options.minPerf ?? c?.performance ?? DEFAULT_THRESHOLDS.performance,
+      options.minPerf ??
+      b?.minPerf ??
+      b?.performance ??
+      c?.performance ??
+      DEFAULT_THRESHOLDS.performance,
     accessibility:
-      options.minA11y ?? c?.accessibility ?? DEFAULT_THRESHOLDS.accessibility,
+      options.minA11y ??
+      b?.minA11y ??
+      b?.accessibility ??
+      c?.accessibility ??
+      DEFAULT_THRESHOLDS.accessibility,
     bestPractices:
-      options.minBp ?? c?.bestPractices ?? DEFAULT_THRESHOLDS.bestPractices,
-    seo: options.minSeo ?? c?.seo ?? DEFAULT_THRESHOLDS.seo,
+      options.minBp ??
+      b?.minBp ??
+      b?.bestPractices ??
+      c?.bestPractices ??
+      DEFAULT_THRESHOLDS.bestPractices,
+    seo:
+      options.minSeo ?? b?.minSeo ?? b?.seo ?? c?.seo ?? DEFAULT_THRESHOLDS.seo,
     maxLongTasks:
       options.maxLongTasks ??
+      b?.maxLongTasks ??
       c?.maxLongTasks ??
       DEFAULT_THRESHOLDS.maxLongTasks,
-    ...(options.maxTbtMs !== undefined || c?.maxTbtMs !== undefined
-      ? { maxTbtMs: options.maxTbtMs ?? c?.maxTbtMs }
+    ...(options.maxTbtMs !== undefined ||
+    b?.maxTbtMs !== undefined ||
+    c?.maxTbtMs !== undefined
+      ? { maxTbtMs: options.maxTbtMs ?? b?.maxTbtMs ?? c?.maxTbtMs }
       : {}),
-    ...(options.maxCls !== undefined || c?.maxCls !== undefined
-      ? { maxCls: options.maxCls ?? c?.maxCls }
+    ...(options.maxCls !== undefined ||
+    b?.maxCls !== undefined ||
+    c?.maxCls !== undefined
+      ? { maxCls: options.maxCls ?? b?.maxCls ?? c?.maxCls }
       : {}),
   };
 }
@@ -108,207 +175,90 @@ function resolveBridgeOverride(
   return config.bridge;
 }
 
-function checkAborted(
-  signal: AbortSignal | undefined,
-  locale: SiteGateLocale,
-): void {
-  if (signal?.aborted === true) {
-    throw new SiteGateError(
-      'CANCELLED',
-      sgT(locale, '门禁执行已取消', 'Site gate execution cancelled'),
-    );
+function pickRawRoutes(
+  config: SiteGateConfig,
+  options: RunSiteGateOptions,
+): readonly string[] {
+  if (options.paths !== undefined && options.paths.length > 0) {
+    return options.paths;
   }
+  if (options.path !== undefined && options.path.trim() !== '') {
+    return [options.path];
+  }
+  if (config.routes !== undefined && config.routes.length > 0) {
+    return config.routes;
+  }
+  if (config.path !== undefined && config.path.trim() !== '') {
+    return [config.path];
+  }
+  return ['/'];
 }
 
-interface ExecuteGatesInput {
-  readonly targetUrl: string;
-  readonly projectRoot: string;
-  readonly config: SiteGateConfig;
-  readonly enabledGates: ReadonlySet<GateKind>;
-  readonly presets: readonly LighthousePreset[];
-  readonly cpuSlowdown: number | null;
-  readonly coldGpu: boolean;
-  readonly outDir: string;
-  readonly writeReports: boolean;
-  readonly chromePath: string;
-  readonly timeoutMs: number;
-  readonly locale: SiteGateLocale;
-  readonly signal?: AbortSignal;
-  readonly onProgress?: RunSiteGateOptions['onProgress'];
-  readonly deps: SiteGateDeps;
+function normalizeRoutePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed === '/') return '/';
+  if (trimmed.startsWith('/')) return trimmed;
+  return `/${trimmed}`;
 }
 
-async function runLighthousePresets(input: ExecuteGatesInput): Promise<{
-  status: 'pass' | 'skip';
-  reason?: string;
-  summaries: LighthousePresetSummary[];
-}> {
-  const launchFn = input.deps.launchChromeFn ?? launchChrome;
-  const summaries: LighthousePresetSummary[] = [];
-  // 在首个无头 Chrome 冷启动窗口并发预热可编程 lighthouse ESM 模块, 免除串行加载延迟
-  const lhWarmup =
-    input.presets.length > 0 && input.deps.lighthouseRunner === undefined
-      ? loadLighthouseFn(input.projectRoot, input.locale).catch(() => {})
-      : null;
-
-  for (const preset of input.presets) {
-    checkAborted(input.signal, input.locale);
-    input.onProgress?.({
-      phase: 'lighthouse',
-      detail: sgT(
-        input.locale,
-        `运行 Lighthouse (${preset})`,
-        `Running Lighthouse (${preset})`,
-      ),
-    });
-    const session = await launchFn({
-      chromePath: input.chromePath,
-      coldGpu: input.coldGpu,
-      timeoutMs: Math.min(input.timeoutMs, 25_000),
-      locale: input.locale,
-      signal: input.signal,
-    });
-    try {
-      if (lhWarmup !== null) await lhWarmup;
-      const summary = await runLighthousePresetAudit({
-        url: input.targetUrl,
-        port: session.port,
-        preset,
-        cpuSlowdown: input.cpuSlowdown,
-        outDir: input.outDir,
-        writeReports: input.writeReports,
-        cwd: input.projectRoot,
-        locale: input.locale,
-        signal: input.signal,
-        runner: input.deps.lighthouseRunner,
-      });
-      summaries.push(summary);
-    } finally {
-      await session.cleanup();
+function resolveRoutesList(
+  config: SiteGateConfig,
+  options: RunSiteGateOptions,
+): string[] {
+  const raw = pickRawRoutes(config, options);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const r of raw) {
+    const norm = normalizeRoutePath(r);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
     }
   }
-  if (summaries.length === 0) {
-    return {
-      status: 'skip',
-      reason: sgT(
-        input.locale,
-        '未配置任何 Lighthouse 档位',
-        'No Lighthouse presets configured',
-      ),
-      summaries,
-    };
-  }
-  return { status: 'pass', summaries };
+  return out;
 }
 
-async function executeEnabledGates(input: ExecuteGatesInput): Promise<{
-  httpResult: HttpGateResult;
-  lhStatus: 'pass' | 'warn' | 'fail' | 'skip' | 'disabled';
-  lhReason?: string;
-  lhSummaries: LighthousePresetSummary[];
-  smokeResult: SmokeGateResult;
-}> {
-  const {
-    targetUrl,
-    projectRoot,
-    config,
-    enabledGates,
-    chromePath,
-    timeoutMs,
-    locale,
-    signal,
-    onProgress,
-    deps,
-  } = input;
-  const smokeRunner = deps.runSmokeFn ?? runSmokeGate;
+function resolveTargetInputs(
+  config: SiteGateConfig,
+  options: RunSiteGateOptions,
+  routes: readonly string[],
+): {
+  hasCliBridgeOverride: boolean;
+  effectiveUrl: string | undefined;
+  initialPath: string | undefined;
+} {
+  const hasCliBridgeOverride =
+    (options.bridgeModule !== undefined &&
+      options.bridgeModule.trim() !== '') ||
+    (options.startCommand !== undefined &&
+      options.startCommand.trim() !== '') ||
+    (options.serveDir !== undefined && options.serveDir.trim() !== '');
+  const hasLocalConfig =
+    options.local === true ||
+    hasCliBridgeOverride ||
+    config.bridge !== undefined ||
+    config.local !== undefined;
 
-  let httpResult: HttpGateResult = {
-    status: 'disabled',
-    routes: [],
-    elapsedMs: 0,
-  };
-  let lhStatus: 'pass' | 'warn' | 'fail' | 'skip' | 'disabled' = 'disabled';
-  let lhReason: string | undefined;
-  let lhSummaries: LighthousePresetSummary[] = [];
-  let smokeResult: SmokeGateResult = {
-    status: 'disabled',
-    mode: 'disabled',
-    pageExceptions: [],
-    consoleErrors: [],
-    failedRequests: [],
-    steps: [],
-    elapsedMs: 0,
-  };
-
-  checkAborted(signal, locale);
-  const httpPromise = enabledGates.has('http')
-    ? (() => {
-        onProgress?.({
-          phase: 'http',
-          detail: sgT(
-            locale,
-            `探测 HTTP ${targetUrl}`,
-            `Probing HTTP ${targetUrl}`,
-          ),
-        });
-        const p = runHttpGate({
-          targetUrl,
-          config: config.http ?? {},
-          timeoutMs: Math.min(timeoutMs, 20_000),
-          locale,
-          signal,
-          fetchFn: deps.fetchFn,
-        });
-        // 预先挂载空 catch 防前置分支抛错时产生 unhandledRejection
-        p.catch(() => {});
-        return p;
-      })()
-    : null;
-
-  let httpConsumed = false;
-  try {
-    if (enabledGates.has('lighthouse')) {
-      const lh = await runLighthousePresets(input);
-      lhStatus = lh.status;
-      lhReason = lh.reason;
-      lhSummaries = lh.summaries;
-    }
-
-    if (httpPromise !== null) {
-      httpConsumed = true;
-      httpResult = await httpPromise;
-    }
-
-    if (enabledGates.has('smoke')) {
-      checkAborted(signal, locale);
-      onProgress?.({
-        phase: 'smoke',
-        detail: sgT(
-          locale,
-          '运行 CDP 运行时冒烟检查',
-          'Running CDP runtime smoke checks',
-        ),
-      });
-      smokeResult = await smokeRunner({
-        targetUrl,
-        chromePath,
-        config: config.smoke ?? {},
-        cwd: projectRoot,
-        timeoutMs,
-        locale,
-        signal,
-      });
-    }
-  } finally {
-    if (httpPromise !== null && !httpConsumed) {
-      await httpPromise.catch(() => {});
-    }
+  let effectiveUrl: string | undefined;
+  if (options.url !== undefined && options.url.trim() !== '') {
+    effectiveUrl = options.url;
+  } else if (!hasLocalConfig) {
+    effectiveUrl = config.url ?? config.baseUrl;
   }
 
-  return { httpResult, lhStatus, lhReason, lhSummaries, smokeResult };
+  let initialPath: string | undefined;
+  if (options.paths !== undefined && options.paths.length > 0) {
+    initialPath = routes[0];
+  } else if (options.path !== undefined) {
+    initialPath = options.path;
+  } else if (effectiveUrl === undefined) {
+    initialPath = routes[0];
+  }
+
+  return { hasCliBridgeOverride, effectiveUrl, initialPath };
 }
 
-/** 端到端运行站点质量门禁 (HTTP + Lighthouse + CDP 冒烟) 并返回完整结构化报告 */
+/** 端到端运行五大统一站点质量探针并返回完整结构化报告 */
 export async function runSiteGate(
   options: RunSiteGateOptions = {},
   deps: SiteGateDeps = {},
@@ -326,11 +276,20 @@ export async function runSiteGate(
   const config = loaded.config;
   const projectRoot = loaded.path !== null ? dirname(loaded.path) : cwd;
 
-  const enabledGates = resolveEnabledGates(config, options.only, options.skip);
+  const preset: AuditPreset = options.preset ?? config.preset ?? 'ci';
+  const { enabled, disabled } = resolveEnabledProbes(
+    preset,
+    config,
+    options.only,
+    options.skip,
+  );
   const strict = options.strict ?? config.strict ?? false;
   const thresholds = mergeThresholds(config, options);
-  const presets: readonly LighthousePreset[] = options.presets ??
+  const devices: readonly DeviceMode[] = options.devices ??
+    options.presets ??
+    config.devices ??
     config.presets ?? ['mobile', 'desktop'];
+  const routes = resolveRoutesList(config, options);
   const cpuSlowdown = options.cpuSlowdown ?? config.cpuSlowdown ?? null;
   const coldGpu = options.coldGpu ?? config.coldGpu ?? false;
   const outDir =
@@ -341,17 +300,23 @@ export async function runSiteGate(
   const timeoutMs = options.timeoutMs ?? config.timeoutMs ?? 60_000;
   const strictAllowSkip = options.strictAllowSkip ?? config.strictAllowSkip;
 
-  const needsChrome =
-    enabledGates.has('lighthouse') ||
-    (enabledGates.has('smoke') && (config.smoke?.argv?.length ?? 0) === 0);
+  const hasExplicitSmokeCommand =
+    (config.quality?.smoke?.argv?.length ?? config.smoke?.argv?.length ?? 0) >
+    0;
+  const chromeRequired = enabled.has('perf');
+  const chromeUseful =
+    chromeRequired ||
+    (enabled.has('quality') && !hasExplicitSmokeCommand) ||
+    (enabled.has('proto') && preset !== 'quick');
 
-  let chromePath = '';
-  if (needsChrome) {
+  let chromePath: string | null = null;
+  if (chromeUseful) {
     const found =
       deps.resolveChrome !== undefined
         ? deps.resolveChrome(options.chromePath)
         : resolveChromePath({ explicitPath: options.chromePath });
-    if (found.path === null) {
+    chromePath = found.path;
+    if (chromeRequired && chromePath === null) {
       throw new SiteGateError(
         'CHROME_NOT_FOUND',
         sgT(
@@ -361,97 +326,127 @@ export async function runSiteGate(
         ),
       );
     }
-    chromePath = found.path;
   }
 
   options.onProgress?.({
     phase: 'bridge',
     detail: sgT(locale, '准备目标站点桥接', 'Preparing target site bridge'),
   });
-  const hasCliBridgeOverride =
-    (options.bridgeModule !== undefined &&
-      options.bridgeModule.trim() !== '') ||
-    (options.startCommand !== undefined &&
-      options.startCommand.trim() !== '') ||
-    (options.serveDir !== undefined && options.serveDir.trim() !== '');
+  const { hasCliBridgeOverride, effectiveUrl, initialPath } =
+    resolveTargetInputs(config, options, routes);
+
+  const guard = new LifecycleGuard();
+  guard.assertNotShuttingDown(locale);
   const target = await startTargetBridge({
     projectRoot: hasCliBridgeOverride ? cwd : projectRoot,
-    url: options.url ?? config.url,
-    path: options.path ?? config.path,
+    url: effectiveUrl,
+    localOnly: options.local === true,
+    path: initialPath,
     bridge: resolveBridgeOverride(config, options, cwd),
+    local: config.local,
     locale,
     signal: options.signal,
     fetchFn: deps.fetchFn,
   });
+  guard.register(() => target.stop());
 
-  let executed: Awaited<ReturnType<typeof executeEnabledGates>>;
+  let pipelineOut;
   try {
-    executed = await executeEnabledGates({
-      targetUrl: target.url,
+    pipelineOut = await executeProbePipeline({
+      target,
+      preset,
+      enabled,
+      routes,
+      devices,
       projectRoot,
-      config,
-      enabledGates,
-      presets,
-      cpuSlowdown,
+      chromePath,
       coldGpu,
+      cpuSlowdown,
       outDir,
       writeReports,
-      chromePath,
+      thresholds,
       timeoutMs,
       locale,
-      signal: options.signal,
-      onProgress: options.onProgress,
+      config,
+      options,
       deps,
     });
   } finally {
-    await target.stop().catch(() => {});
+    await guard.cleanupAll();
   }
 
-  let { lhStatus } = executed;
+  const orderMap = new Map<ProbeId, number>(
+    ALL_PROBES.map((id, idx) => [id, idx]),
+  );
+  pipelineOut.probeResults.sort(
+    (a, b) => (orderMap.get(a.id) ?? 99) - (orderMap.get(b.id) ?? 99),
+  );
+
   const verdict = evaluateGateVerdict({
     strict,
     strictAllowSkip,
     thresholds,
-    http: executed.httpResult,
-    lighthouseStatus: lhStatus,
-    lighthouseReason: executed.lhReason,
-    lighthouseSummaries: executed.lhSummaries,
-    smoke: executed.smokeResult,
+    waivers: config.waivers,
+    probes: pipelineOut.probeResults,
+    disabledProbes: disabled,
+    http: pipelineOut.httpResult,
+    lighthouseStatus: pipelineOut.lhStatus,
+    lighthouseReason: pipelineOut.lhReason,
+    lighthouseSummaries: pipelineOut.lhSummaries,
+    smoke: pipelineOut.smokeResult,
     locale,
   });
 
-  if (enabledGates.has('lighthouse') && lhStatus === 'pass') {
+  let lhStatus = pipelineOut.lhStatus;
+  if (enabled.has('perf') && lhStatus === 'pass') {
     const lhFailed = verdict.failures.some(
-      (item) => item.gate === 'lighthouse',
+      (item) => item.gate === 'lighthouse' || item.gate === 'perf',
     );
     const lhSkipped = verdict.skipped.some(
-      (item) => item.gate === 'lighthouse',
+      (item) => item.gate === 'lighthouse' || item.gate === 'perf',
     );
     if (lhFailed) lhStatus = 'fail';
     else if (lhSkipped) lhStatus = 'skip';
   }
 
-  options.onProgress?.({
-    phase: 'done',
-    detail: sgT(locale, '门禁检查完成', 'Site gate checks completed'),
-  });
-
-  return {
+  const baseReport: SiteGateReport = {
     targetUrl: target.url,
+    routes,
+    preset,
+    devices,
     bridge: { mode: target.mode, detail: target.detail },
     configPath: loaded.path,
     runtime: getRuntimeInfo(),
     strict,
     passed: verdict.passed,
     thresholds,
-    http: executed.httpResult,
+    probes: pipelineOut.probeResults,
+    disabledProbes: disabled,
+    http: pipelineOut.httpResult,
     lighthouse: {
       status: lhStatus,
-      summaries: executed.lhSummaries,
-      ...(executed.lhReason !== undefined ? { reason: executed.lhReason } : {}),
+      summaries: pipelineOut.lhSummaries,
+      ...(pipelineOut.lhReason !== undefined
+        ? { reason: pipelineOut.lhReason }
+        : {}),
     },
-    smoke: executed.smokeResult,
+    smoke: pipelineOut.smokeResult,
     verdict,
     elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
   };
+
+  const finalReport = await finalizeBaselineAndHtml({
+    baseReport,
+    targetUrl: target.url,
+    cwd,
+    locale,
+    options,
+  });
+
+  options.onProgress?.({
+    phase: 'done',
+    detail: sgT(locale, '门禁检查完成', 'Site gate checks completed'),
+  });
+
+  return finalReport;
 }

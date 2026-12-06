@@ -2,27 +2,33 @@
 
 [English](https://github.com/iyowei/clis/blob/main/packages/site-gate-cli/README.md) | **中文**
 
-Bun 第一优先的站点质量门禁命令行工具 (`site-gate`, 支持 Node.js `>= 22.18.0` 平滑回退)。随包内置精确锁定版可编程 Lighthouse (`13.7.0`), 无需单独全局安装 `lighthouse`, 开箱自带默认预压缩静态服务桥接、进程内模块/命令桥接、HTTP 安全头探测、原生 Chrome CDP 冒烟/声明式 E2E 与 `--strict` 防假绿 CI 门禁。
+面向个人站长、独立开发者与 AI Agent 的全链路黑盒站点体检与上线门禁 CLI (`site-gate`, Bun 第一优先, 支持 Node.js `>= 22.18.0` 回退)。随包锁定内置可编程 Lighthouse (`13.7.0`), 一条命令串联 `proto` / `sec` / `perf` / `quality` / `load` 五大统一探针、规则豁免、历史基线对比与自包含 HTML 摘要报告。
 
 ## 快速上手
 
 ```sh
-# 零配置自动发现 site-gate.config.json 或本地 dist/web / dist 目录并执行全量门禁
+# 零配置自动发现 .site-gate.json 或本地构建目录并运行默认 ci 门禁
 site-gate
 
-# CI 严格门禁模式 (拦截分数不达标、主线程长任务、意外 SKIP 或空跑)
-site-gate --strict
+# CI 严格门禁模式 (proto + sec + perf, 拦截分数不达标、长任务与意外 SKIP)
+site-gate --preset ci --strict
 
-# 直接审计线上域名或已运行的本地服务
-site-gate https://example.com --preset mobile --no-report
+# 零浏览器极速体检公网协议、压缩、安全头并保存/对比基线
+site-gate https://example.com --preset quick --save-baseline --diff
 
-# 仅执行原生 Chrome CDP 运行时冒烟与声明式 E2E 步骤
-site-gate --only smoke --strict
+# 单端设备审计并跳过 Lighthouse 报告落盘
+site-gate https://example.com --device mobile --no-report
 
-# 只读体检运行时、内置 Lighthouse、本机 Chrome 与默认桥接
+# 仅执行 CDP 运行时冒烟、死链与页内锚点质量检查
+site-gate --only quality --strict
+
+# 只读探测运行时、内置 Lighthouse、本机 Chrome 与全部可选外部适配器
 site-gate doctor --json
 
-# 非交互生成起步 site-gate.config.json
+# 查看按域名存档的历史水位线
+site-gate baseline list --json
+
+# 非交互生成起步 .site-gate.json
 site-gate init --yes
 ```
 
@@ -34,4 +40,4 @@ site-gate init --yes
 ## 文档
 
 - CLI 命令面与输出契约: [packages/site-gate-cli/docs](https://github.com/iyowei/clis/tree/main/packages/site-gate-cli/docs/README.md)
-- 可编程 API 与架构决策 (ADR 0033-0034): [`@iyowei/site-gate`](https://github.com/iyowei/clis/tree/main/packages/site-gate#readme)
+- 可编程 API 与架构决策 (ADR 0033-0035): [`@iyowei/site-gate`](https://github.com/iyowei/clis/tree/main/packages/site-gate#readme)

@@ -3,7 +3,7 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
-import type { GateKind, LighthousePreset } from '@iyowei/site-gate';
+import type { AuditPreset, DeviceMode, ProbeId } from '@iyowei/site-gate';
 
 export const MAIN_VALUE_FLAGS: readonly string[] = [
   '--lang',
@@ -15,6 +15,7 @@ export const MAIN_VALUE_FLAGS: readonly string[] = [
   '--bridge',
   '--start',
   '--preset',
+  '--device',
   '--only',
   '--skip',
   '--min-perf',
@@ -24,14 +25,24 @@ export const MAIN_VALUE_FLAGS: readonly string[] = [
   '--max-long-tasks',
   '--cpu-slowdown',
   '--out-dir',
+  '--html',
   '--chrome-path',
   '--timeout',
+  '--keep',
 ];
 
 const SHARED_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'lang',
   'update',
   'uninstall',
+]);
+
+const VALID_PROBES: ReadonlySet<ProbeId> = new Set([
+  'proto',
+  'sec',
+  'perf',
+  'quality',
+  'load',
 ]);
 
 /** 根据首子命令作用域返回当前命令的带值旗标集合 (供 stripLangArgs 与 JSON 预探测共用) */
@@ -94,11 +105,11 @@ export function splitFlagEquals(tok: string): {
   return { flag: tok.slice(0, eq), inlineVal: tok.slice(eq + 1) };
 }
 
-export function parseGateList(
+export function parseProbeList(
   raw: string,
   flag: string,
   locale: Locale,
-): readonly GateKind[] | string {
+): readonly ProbeId[] | string {
   const parts = raw
     .split(',')
     .map((p) => p.trim().toLowerCase())
@@ -106,23 +117,23 @@ export function parseGateList(
   if (parts.length === 0) {
     return t(
       locale,
-      `${flag} 不能为空 (可选: http, lighthouse, smoke)`,
-      `${flag} cannot be empty (choices: http, lighthouse, smoke)`,
+      `${flag} 不能为空 (可选: proto, sec, perf, quality, load)`,
+      `${flag} cannot be empty (choices: proto, sec, perf, quality, load)`,
     );
   }
-  const out: GateKind[] = [];
+  const out: ProbeId[] = [];
   const seen = new Set<string>();
   for (const part of parts) {
-    if (part !== 'http' && part !== 'lighthouse' && part !== 'smoke') {
+    if (!VALID_PROBES.has(part as ProbeId)) {
       return t(
         locale,
-        `${flag} 包含非法闸门名: ${part} (可选: http, lighthouse, smoke)`,
-        `${flag} contains invalid gate: ${part} (choices: http, lighthouse, smoke)`,
+        `${flag} 包含非法探针名: ${part} (可选: proto, sec, perf, quality, load)`,
+        `${flag} contains invalid probe: ${part} (choices: proto, sec, perf, quality, load)`,
       );
     }
     if (!seen.has(part)) {
       seen.add(part);
-      out.push(part);
+      out.push(part as ProbeId);
     }
   }
   return out;
@@ -150,15 +161,28 @@ export function parseBoundedNum(
 export function parsePresetValue(
   raw: string,
   locale: Locale,
-): readonly LighthousePreset[] | string {
+): AuditPreset | string {
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'quick' || norm === 'ci' || norm === 'full') return norm;
+  return t(
+    locale,
+    `--preset 非法值: ${raw} (仅支持 quick | ci | full; 设备档位请用 --device mobile|desktop|both)`,
+    `Invalid --preset value: ${raw} (expected quick | ci | full; use --device for mobile|desktop|both)`,
+  );
+}
+
+export function parseDeviceValue(
+  raw: string,
+  locale: Locale,
+): readonly DeviceMode[] | string {
   const norm = raw.trim().toLowerCase();
   if (norm === 'mobile') return ['mobile'];
   if (norm === 'desktop') return ['desktop'];
   if (norm === 'both') return ['mobile', 'desktop'];
   return t(
     locale,
-    `--preset 非法值: ${raw} (仅支持 mobile | desktop | both)`,
-    `Invalid --preset value: ${raw} (expected mobile | desktop | both)`,
+    `--device 非法值: ${raw} (仅支持 mobile | desktop | both)`,
+    `Invalid --device value: ${raw} (expected mobile | desktop | both)`,
   );
 }
 

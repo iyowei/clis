@@ -1,9 +1,9 @@
 /**
- * `site-gate init` 起步配置生成器: 自动探测项目静态产物目录或服务端入口并写出 `site-gate.config.json`。
+ * `site-gate init` 起步配置生成器: 自动探测项目静态产物目录或服务端入口并写出极简 `.site-gate.json`。
  * 遵循全仓非交互防挂死底线: 无 TTY 或加 `--json` 时必须显式传 `--yes`, 覆盖既有配置必须显式传 `--force`。
  */
 import { existsSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { promptConfirmOnce } from '@iyowei/cli-tty';
@@ -31,36 +31,47 @@ export interface InitCommandOptions {
 
 function buildStarterConfig(options: InitCommandOptions): SiteGateConfig {
   const { cwd } = options;
+  const siteName = basename(resolve(cwd)) || 'site';
+  const defaultBudgets = {
+    lighthouse: {
+      minPerf: DEFAULT_THRESHOLDS.performance,
+      minA11y: DEFAULT_THRESHOLDS.accessibility,
+      minBp: DEFAULT_THRESHOLDS.bestPractices,
+      minSeo: DEFAULT_THRESHOLDS.seo,
+      maxLongTasks: DEFAULT_THRESHOLDS.maxLongTasks,
+    },
+  };
+
   if (options.url !== undefined) {
     return {
       schemaVersion: 1,
-      url: options.url,
-      presets: ['mobile', 'desktop'],
-      thresholds: { ...DEFAULT_THRESHOLDS },
-      http: { enabled: true },
-      smoke: { enabled: true },
+      name: siteName,
+      baseUrl: options.url,
+      routes: ['/'],
+      devices: ['mobile', 'desktop'],
+      budgets: defaultBudgets,
       outDir: 'dist/lighthouse',
     };
   }
   if (options.bridgeModule !== undefined) {
     return {
       schemaVersion: 1,
+      name: siteName,
+      routes: ['/'],
       bridge: { type: 'module', entry: options.bridgeModule },
-      presets: ['mobile', 'desktop'],
-      thresholds: { ...DEFAULT_THRESHOLDS },
-      http: { enabled: true },
-      smoke: { enabled: true },
+      devices: ['mobile', 'desktop'],
+      budgets: defaultBudgets,
       outDir: 'dist/lighthouse',
     };
   }
   if (options.startCommand !== undefined) {
     return {
       schemaVersion: 1,
+      name: siteName,
+      routes: ['/'],
       bridge: { type: 'command', command: options.startCommand },
-      presets: ['mobile', 'desktop'],
-      thresholds: { ...DEFAULT_THRESHOLDS },
-      http: { enabled: true },
-      smoke: { enabled: true },
+      devices: ['mobile', 'desktop'],
+      budgets: defaultBudgets,
       outDir: 'dist/lighthouse',
     };
   }
@@ -77,19 +88,19 @@ function buildStarterConfig(options: InitCommandOptions): SiteGateConfig {
 
   return {
     schemaVersion: 1,
+    name: siteName,
+    routes: ['/'],
     bridge:
       detectedDir !== undefined
         ? { type: 'static', dir: detectedDir }
         : { type: 'auto' },
-    presets: ['mobile', 'desktop'],
-    thresholds: { ...DEFAULT_THRESHOLDS },
-    http: { enabled: true },
-    smoke: { enabled: true },
+    devices: ['mobile', 'desktop'],
+    budgets: defaultBudgets,
     outDir: 'dist/lighthouse',
   };
 }
 
-/** 执行 `site-gate init` 生成 `site-gate.config.json` */
+/** 执行 `site-gate init` 生成 `.site-gate.json` */
 export async function runInitCommand(
   options: InitCommandOptions,
 ): Promise<number> {
@@ -97,7 +108,7 @@ export async function runInitCommand(
   const targetPath =
     options.configPath !== undefined
       ? resolve(cwd, options.configPath)
-      : join(cwd, 'site-gate.config.json');
+      : join(cwd, '.site-gate.json');
   const existed = existsSync(targetPath);
 
   const emitErr = (code: string, message: string): number => {

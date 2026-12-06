@@ -1,16 +1,18 @@
 /**
  * `@iyowei/site-gate-cli` 命令行参数解析器 (`args.ts`)。
  * 永久锁定 `--lang` (由 `@iyowei/cli-i18n` 前置剥离), 显式拒绝 `--locale` (ADR 0034)。
+ * 严格分离 `--preset <quick|ci|full>` 与 `--device <mobile|desktop|both>`, 支持可重复 `--path`。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
-import type { GateKind, LighthousePreset } from '@iyowei/site-gate';
+import type { AuditPreset, DeviceMode, ProbeId } from '@iyowei/site-gate';
 
 import {
   detectPreDashJson,
   extractSharedSubcommand,
   parseBoundedNum,
-  parseGateList,
+  parseDeviceValue,
   parsePresetValue,
+  parseProbeList,
   resolveSiteGateValueFlags,
   splitFlagEquals,
 } from './args-helpers.ts';
@@ -18,22 +20,29 @@ import {
 export { detectPreDashJson, resolveSiteGateValueFlags };
 
 export type SiteGateSubcommand =
-  'audit' | 'doctor' | 'init' | 'lang' | 'update' | 'uninstall';
+  'audit' | 'doctor' | 'init' | 'baseline' | 'lang' | 'update' | 'uninstall';
+
+export type BaselineAction = 'list' | 'diff' | 'prune';
 
 export interface ParsedSiteGateArgs {
   readonly command: SiteGateSubcommand;
+  readonly baselineAction?: BaselineAction;
+  readonly baselineTarget?: string;
+  readonly keep?: number;
   readonly version: boolean;
   readonly help: boolean;
   readonly json: boolean;
   readonly url?: string;
-  readonly path?: string;
+  readonly local?: boolean;
+  readonly paths?: readonly string[];
   readonly configPath?: string;
   readonly serveDir?: string;
   readonly bridgeModule?: string;
   readonly startCommand?: string;
-  readonly presets?: readonly LighthousePreset[];
-  readonly only?: readonly GateKind[];
-  readonly skip?: readonly GateKind[];
+  readonly preset?: AuditPreset;
+  readonly devices?: readonly DeviceMode[];
+  readonly only?: readonly ProbeId[];
+  readonly skip?: readonly ProbeId[];
   readonly strict?: boolean;
   readonly minPerf?: number;
   readonly minA11y?: number;
@@ -44,6 +53,10 @@ export interface ParsedSiteGateArgs {
   readonly coldGpu?: boolean;
   readonly outDir?: string;
   readonly writeReports?: boolean;
+  readonly htmlReportPath?: string;
+  readonly saveBaseline?: boolean;
+  readonly diffBaseline?: boolean;
+  readonly allowLoad?: boolean;
   readonly chromePath?: string;
   readonly timeoutMs?: number;
   readonly yes: boolean;
@@ -58,18 +71,23 @@ export type ParseArgsResult =
 interface MutableParseState {
   command: SiteGateSubcommand;
   commandExplicit: boolean;
+  baselineAction?: BaselineAction;
+  baselineTarget?: string;
+  keep?: number;
   version: boolean;
   help: boolean;
   json: boolean;
   url?: string;
-  path?: string;
+  local?: boolean;
+  paths: string[];
   configPath?: string;
   serveDir?: string;
   bridgeModule?: string;
   startCommand?: string;
-  presets?: readonly LighthousePreset[];
-  only?: readonly GateKind[];
-  skip?: readonly GateKind[];
+  preset?: AuditPreset;
+  devices?: readonly DeviceMode[];
+  only?: readonly ProbeId[];
+  skip?: readonly ProbeId[];
   strict?: boolean;
   minPerf?: number;
   minA11y?: number;
@@ -80,11 +98,65 @@ interface MutableParseState {
   coldGpu?: boolean;
   outDir?: string;
   writeReports?: boolean;
+  htmlReportPath?: string;
+  saveBaseline?: boolean;
+  diffBaseline?: boolean;
+  allowLoad?: boolean;
   chromePath?: string;
   timeoutMs?: number;
   yes: boolean;
   force: boolean;
 }
+
+const BOOL_FLAG_SETTERS: Readonly<
+  Record<string, (state: MutableParseState) => void>
+> = {
+  '--json': (s) => {
+    s.json = true;
+  },
+  '-V': (s) => {
+    s.version = true;
+  },
+  '--version': (s) => {
+    s.version = true;
+  },
+  '-h': (s) => {
+    s.help = true;
+  },
+  '--help': (s) => {
+    s.help = true;
+  },
+  '--strict': (s) => {
+    s.strict = true;
+  },
+  '--local': (s) => {
+    s.local = true;
+  },
+  '--cold-gpu': (s) => {
+    s.coldGpu = true;
+  },
+  '--no-report': (s) => {
+    s.writeReports = false;
+  },
+  '--save-baseline': (s) => {
+    s.saveBaseline = true;
+  },
+  '--diff': (s) => {
+    s.diffBaseline = true;
+  },
+  '--allow-load': (s) => {
+    s.allowLoad = true;
+  },
+  '-y': (s) => {
+    s.yes = true;
+  },
+  '--yes': (s) => {
+    s.yes = true;
+  },
+  '--force': (s) => {
+    s.force = true;
+  },
+};
 
 function applyBooleanFlag(
   flag: string,
@@ -92,95 +164,17 @@ function applyBooleanFlag(
   state: MutableParseState,
   locale: Locale,
 ): string | null | undefined {
-  if (flag === '--json') {
-    if (inlineVal !== undefined) {
-      return t(
-        locale,
-        '--json 不接受赋值参数',
-        '--json does not accept a value',
-      );
-    }
-    state.json = true;
-    return null;
+  const setter = BOOL_FLAG_SETTERS[flag];
+  if (setter === undefined) return undefined;
+  if (inlineVal !== undefined) {
+    return t(
+      locale,
+      `${flag} 不接受赋值参数`,
+      `${flag} does not accept a value`,
+    );
   }
-  if (flag === '-V' || flag === '--version') {
-    if (inlineVal !== undefined) {
-      return t(
-        locale,
-        `${flag} 不接受赋值参数`,
-        `${flag} does not accept a value`,
-      );
-    }
-    state.version = true;
-    return null;
-  }
-  if (flag === '-h' || flag === '--help') {
-    if (inlineVal !== undefined) {
-      return t(
-        locale,
-        `${flag} 不接受赋值参数`,
-        `${flag} does not accept a value`,
-      );
-    }
-    state.help = true;
-    return null;
-  }
-  if (flag === '--strict') {
-    if (inlineVal !== undefined) {
-      return t(
-        locale,
-        '--strict 不接受赋值参数',
-        '--strict does not accept a value',
-      );
-    }
-    state.strict = true;
-    return null;
-  }
-  if (flag === '--cold-gpu') {
-    if (inlineVal !== undefined) {
-      return t(
-        locale,
-        '--cold-gpu 不接受赋值参数',
-        '--cold-gpu does not accept a value',
-      );
-    }
-    state.coldGpu = true;
-    return null;
-  }
-  if (flag === '--no-report') {
-    if (inlineVal !== undefined) {
-      return t(
-        locale,
-        '--no-report 不接受赋值参数',
-        '--no-report does not accept a value',
-      );
-    }
-    state.writeReports = false;
-    return null;
-  }
-  if (flag === '-y' || flag === '--yes') {
-    if (inlineVal !== undefined) {
-      return t(
-        locale,
-        `${flag} 不接受赋值参数`,
-        `${flag} does not accept a value`,
-      );
-    }
-    state.yes = true;
-    return null;
-  }
-  if (flag === '--force') {
-    if (inlineVal !== undefined) {
-      return t(
-        locale,
-        '--force 不接受赋值参数',
-        '--force does not accept a value',
-      );
-    }
-    state.force = true;
-    return null;
-  }
-  return undefined;
+  setter(state);
+  return null;
 }
 
 const STRING_FLAG_MAP: Readonly<
@@ -188,22 +182,22 @@ const STRING_FLAG_MAP: Readonly<
     string,
     | 'configPath'
     | 'url'
-    | 'path'
     | 'serveDir'
     | 'bridgeModule'
     | 'startCommand'
     | 'outDir'
+    | 'htmlReportPath'
     | 'chromePath'
   >
 > = {
   '-c': 'configPath',
   '--config': 'configPath',
   '--url': 'url',
-  '--path': 'path',
   '--serve-dir': 'serveDir',
   '--bridge': 'bridgeModule',
   '--start': 'startCommand',
   '--out-dir': 'outDir',
+  '--html': 'htmlReportPath',
   '--chrome-path': 'chromePath',
 };
 
@@ -218,7 +212,8 @@ const NUM_FLAG_SPECS: Readonly<
         | 'minSeo'
         | 'maxLongTasks'
         | 'cpuSlowdown'
-        | 'timeoutMs';
+        | 'timeoutMs'
+        | 'keep';
       min: number;
       max: number;
       transform?: (n: number) => number;
@@ -242,6 +237,12 @@ const NUM_FLAG_SPECS: Readonly<
     max: 600,
     transform: (n) => Math.round(n * 1000),
   },
+  '--keep': {
+    field: 'keep',
+    min: 0,
+    max: 1000,
+    transform: (n) => Math.round(n),
+  },
 };
 
 function applyValueFlag(options: {
@@ -263,6 +264,13 @@ function applyValueFlag(options: {
   };
   const missing = (): string =>
     t(locale, `选项 ${flag} 缺少参数值`, `Option ${flag} requires a value`);
+
+  if (flag === '--path') {
+    const val = take();
+    if (val === null) return missing();
+    state.paths.push(val);
+    return null;
+  }
 
   const strField = STRING_FLAG_MAP[flag];
   if (strField !== undefined) {
@@ -286,14 +294,30 @@ function applyValueFlag(options: {
     const val = take();
     if (val === null) return missing();
     const parsedPreset = parsePresetValue(val, locale);
-    if (typeof parsedPreset === 'string') return parsedPreset;
-    state.presets = parsedPreset;
+    if (
+      parsedPreset !== 'quick' &&
+      parsedPreset !== 'ci' &&
+      parsedPreset !== 'full'
+    ) {
+      return parsedPreset;
+    }
+    state.preset = parsedPreset;
     return null;
   }
+
+  if (flag === '--device') {
+    const val = take();
+    if (val === null) return missing();
+    const parsedDev = parseDeviceValue(val, locale);
+    if (typeof parsedDev === 'string') return parsedDev;
+    state.devices = parsedDev;
+    return null;
+  }
+
   if (flag === '--only' || flag === '--skip') {
     const val = take();
     if (val === null) return missing();
-    const list = parseGateList(val, flag, locale);
+    const list = parseProbeList(val, flag, locale);
     if (typeof list === 'string') return list;
     if (flag === '--only') state.only = list;
     else state.skip = list;
@@ -329,6 +353,7 @@ export function parseArgs(
     version: false,
     help: false,
     json: false,
+    paths: [],
     yes: false,
     force: false,
   };
@@ -378,12 +403,37 @@ export function parseArgs(
       !afterDash &&
       !state.commandExplicit &&
       state.url === undefined &&
-      (rawTok === 'audit' || rawTok === 'doctor' || rawTok === 'init')
+      (rawTok === 'audit' ||
+        rawTok === 'doctor' ||
+        rawTok === 'init' ||
+        rawTok === 'baseline')
     ) {
       state.command = rawTok;
       state.commandExplicit = true;
       continue;
     }
+
+    if (state.command === 'baseline') {
+      if (state.baselineAction === undefined) {
+        if (rawTok === 'list' || rawTok === 'diff' || rawTok === 'prune') {
+          state.baselineAction = rawTok;
+          continue;
+        }
+        return {
+          ok: false,
+          message: t(
+            locale,
+            `baseline 子命令无效: ${rawTok} (仅支持 list | diff | prune)`,
+            `Invalid baseline action: ${rawTok} (expected list | diff | prune)`,
+          ),
+        };
+      }
+      if (state.baselineTarget === undefined) {
+        state.baselineTarget = rawTok;
+        continue;
+      }
+    }
+
     if (
       state.command === 'audit' &&
       state.url === undefined &&
@@ -402,6 +452,12 @@ export function parseArgs(
     };
   }
 
-  const { commandExplicit: _unused, ...options } = state;
-  return { ok: true, options };
+  const { commandExplicit: _unused, paths, ...rest } = state;
+  return {
+    ok: true,
+    options: {
+      ...rest,
+      ...(paths.length > 0 ? { paths } : {}),
+    },
+  };
 }

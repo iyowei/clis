@@ -1,153 +1,79 @@
 /**
- * `@iyowei/site-gate` 公共配置、桥接、审计摘要、门禁裁定与可注入依赖类型契约。
+ * `@iyowei/site-gate` 运行时报告、五大探针结果、基线对比、体检与可注入依赖类型契约 (`types.ts`)。
  */
 import type { SiteGateLocale } from './locale.ts';
+import type {
+  AuditPreset,
+  DeviceMode,
+  GateCheckStatus,
+  GateKind,
+  LighthousePreset,
+  LighthouseThresholds,
+  ProbeId,
+  ProbeStatus,
+  SmokeGateConfig,
+  SmokeStep,
+} from './types-config.ts';
 
-export type GateKind = 'http' | 'lighthouse' | 'smoke';
-export type LighthousePreset = 'mobile' | 'desktop';
-export type GateCheckStatus = 'pass' | 'warn' | 'fail' | 'skip' | 'disabled';
-export type BridgeType = 'auto' | 'static' | 'module' | 'command';
-export type ModuleExportKind = 'auto' | 'fetch' | 'factory' | 'server';
-
-export interface BridgeConfig {
-  readonly type: BridgeType;
-  /** 静态目录路径 (type='static' 或 auto 回退) */
-  readonly dir?: string;
-  /** 可选站点子路径前缀 (如 '/bridge') */
-  readonly basePath?: string;
-  /** 静态服务是否对非资源路径回退 index.html (默认 true) */
-  readonly spaFallback?: boolean;
-  /** 进程内模块桥接文件路径 (type='module') */
-  readonly entry?: string;
-  /** 模块导出名 (如 'createBlankApp' / 'handleRequest') */
-  readonly export?: string;
-  /** 导出形态 ('auto' | 'fetch' | 'factory' | 'server') */
-  readonly exportKind?: ModuleExportKind;
-  /** 模块启动前钩子导出名 (如 'clearServerCaches') */
-  readonly beforeStart?: string;
-  /** 启动前必须存在的相对产物文件列表 (如 ['dist/web/index.html']) */
-  readonly requireFiles?: readonly string[];
-  /** 外部命令桥接参数数组 (type='command', 零 shell) */
-  readonly argv?: readonly string[];
-  /** 外部命令桥接单串 (无 shell 元字符时自动分词) */
-  readonly command?: string;
-  /** 外部命令就绪探测路径 (默认 '/') */
-  readonly readyPath?: string;
-  /** 外部命令就绪等待上限毫秒数 (默认 15_000) */
-  readonly readyTimeoutMs?: number;
-  /** 附加环境变量 (仅注入命令桥接子进程) */
-  readonly env?: Readonly<Record<string, string>>;
-}
-
-export interface LighthouseThresholds {
-  readonly performance: number;
-  readonly accessibility: number;
-  readonly bestPractices: number;
-  readonly seo: number;
-  readonly maxLongTasks: number;
-  readonly maxTbtMs?: number;
-  readonly maxCls?: number;
-}
-
-export interface HttpRouteCheck {
-  readonly path: string;
-  readonly method?: 'GET' | 'HEAD';
-  readonly expectStatus?: number;
-  readonly expectEncoding?: 'br' | 'gzip' | 'any';
-  readonly requireHeaders?: readonly string[];
-  readonly maxTtfbMs?: number;
-}
-
-export interface HttpGateConfig {
-  readonly enabled?: boolean;
-  readonly maxTtfbMs?: number;
-  readonly requireEncoding?: 'br' | 'gzip' | 'any';
-  readonly requireSecurityHeaders?: readonly string[];
-  readonly warnSecurityHeaders?: readonly string[];
-  readonly routes?: readonly HttpRouteCheck[];
-}
-
-export type SmokeStep =
-  | {
-      readonly action: 'viewport';
-      readonly width: number;
-      readonly height: number;
-      readonly mobile?: boolean;
-      readonly deviceScaleFactor?: number;
-      readonly label?: string;
-    }
-  | {
-      readonly action: 'navigate';
-      readonly path: string;
-      readonly label?: string;
-    }
-  | {
-      readonly action: 'waitUntil';
-      readonly expr: string;
-      readonly timeoutMs?: number;
-      readonly label?: string;
-    }
-  | {
-      readonly action: 'click';
-      readonly selector: string;
-      readonly label?: string;
-    }
-  | {
-      readonly action: 'setValue';
-      readonly selector: string;
-      readonly value: string;
-      readonly event?: 'input' | 'change';
-      readonly label?: string;
-    }
-  | {
-      readonly action: 'assert';
-      readonly expr: string;
-      readonly expected?: string | number | boolean;
-      readonly includes?: string;
-      readonly label?: string;
-    };
-
-export interface SmokeGateConfig {
-  readonly enabled?: boolean;
-  readonly viewport?: {
-    readonly width: number;
-    readonly height: number;
-    readonly mobile?: boolean;
-  };
-  readonly waitReadyTimeoutMs?: number;
-  readonly failOnConsoleError?: boolean;
-  readonly failOnPageError?: boolean;
-  readonly failOnRequestError?: boolean;
-  readonly ignoreRequestPaths?: readonly string[];
-  readonly steps?: readonly SmokeStep[];
-  /** 可选外部 E2E 命令桥接 (零 shell 参数数组) */
-  readonly argv?: readonly string[];
-}
-
-export interface SiteGateConfig {
-  readonly schemaVersion?: 1;
-  readonly url?: string;
-  readonly path?: string;
-  readonly bridge?: BridgeConfig;
-  readonly presets?: readonly LighthousePreset[];
-  readonly thresholds?: Partial<LighthouseThresholds>;
-  readonly http?: HttpGateConfig;
-  readonly smoke?: SmokeGateConfig;
-  readonly outDir?: string;
-  readonly writeReports?: boolean;
-  readonly coldGpu?: boolean;
-  readonly cpuSlowdown?: number | null;
-  readonly strict?: boolean;
-  readonly strictAllowSkip?: readonly string[];
-  readonly timeoutMs?: number;
-}
+export type {
+  AuditPreset,
+  BridgeConfig,
+  BridgeType,
+  BudgetsConfig,
+  DeviceMode,
+  GateCheckStatus,
+  GateKind,
+  HttpGateConfig,
+  HttpRouteCheck,
+  LighthouseBudgetConfig,
+  LighthousePreset,
+  LighthouseThresholds,
+  LoadProbeConfig,
+  LocalServerConfig,
+  ModuleExportKind,
+  ProbeId,
+  ProbeStatus,
+  ProtoProbeConfig,
+  QualityProbeConfig,
+  SecProbeConfig,
+  SiteGateConfig,
+  SmokeGateConfig,
+  SmokeStep,
+  WaiverRule,
+} from './types-config.ts';
 
 export interface RunningTarget {
   readonly url: string;
   readonly origin: string;
   readonly mode: 'url' | 'static' | 'module' | 'command';
   readonly detail: string;
+  readonly isLocal: boolean;
   readonly stop: () => Promise<void>;
+}
+
+/** 统一探针发现项 */
+export interface ProbeFinding {
+  readonly id: string;
+  readonly probe: ProbeId;
+  readonly status: ProbeStatus;
+  readonly title: string;
+  readonly detail?: string;
+  readonly value?: string | number | null;
+  readonly threshold?: string | number;
+  readonly waiverReason?: string;
+  readonly route?: string;
+  readonly device?: DeviceMode;
+}
+
+/** 五大探针统一返回载荷 (`id / status / durationMs / metrics / findings[] / evidence`) */
+export interface ProbeResult {
+  readonly id: ProbeId;
+  readonly status: ProbeStatus;
+  readonly durationMs: number;
+  readonly metrics: Readonly<Record<string, unknown>>;
+  readonly findings: readonly ProbeFinding[];
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly reason?: string;
 }
 
 export interface HttpRouteProbeResult {
@@ -193,6 +119,8 @@ export interface LighthouseFinding {
   readonly title: string;
   readonly score: number | null;
   readonly displayValue: string;
+  readonly waived?: boolean;
+  readonly waiverReason?: string;
 }
 
 export interface LighthouseMetrics {
@@ -209,6 +137,8 @@ export interface LighthouseMetrics {
 
 export interface LighthousePresetSummary {
   readonly preset: LighthousePreset;
+  readonly route?: string;
+  readonly url?: string;
   readonly scores: Readonly<Record<string, number | null>>;
   readonly metrics: LighthouseMetrics;
   readonly longTasks: readonly LighthouseLongTask[];
@@ -220,6 +150,31 @@ export interface LighthousePresetSummary {
   readonly htmlPath?: string;
   readonly jsonPath?: string;
   readonly elapsedMs: number;
+}
+
+/** 预留给 sitespeed.io / Browsertime 等扩展性能引擎的统一适配器接口 */
+export interface PerfAdapterInput {
+  readonly url: string;
+  readonly route: string;
+  readonly device: DeviceMode;
+  readonly chromePath: string;
+  readonly coldGpu: boolean;
+  readonly cpuSlowdown: number | null;
+  readonly outDir: string;
+  readonly writeReports: boolean;
+  readonly timeoutMs: number;
+  readonly locale: SiteGateLocale;
+  readonly signal?: AbortSignal;
+}
+
+export interface PerfAdapterOutput {
+  readonly summary: LighthousePresetSummary;
+  readonly extraMetrics?: Readonly<Record<string, unknown>>;
+}
+
+export interface PerfRunnerAdapter {
+  readonly name: string;
+  readonly run: (input: PerfAdapterInput) => Promise<PerfAdapterOutput>;
 }
 
 export interface SmokeStepResult {
@@ -255,6 +210,7 @@ export interface GateCheckItem {
   readonly status: GateCheckStatus;
   readonly code?: string;
   readonly message: string;
+  readonly waiverReason?: string;
 }
 
 export interface GateVerdict {
@@ -263,14 +219,76 @@ export interface GateVerdict {
   readonly checks: readonly GateCheckItem[];
   readonly failures: readonly GateCheckItem[];
   readonly warnings: readonly GateCheckItem[];
+  readonly waived: readonly GateCheckItem[];
   readonly skipped: readonly GateCheckItem[];
   readonly disabled: readonly GateCheckItem[];
   readonly executedCount: number;
 }
 
+/** 历史水位线单条 JSONL 记录 */
+export interface BaselineDeviceMetrics {
+  readonly performance: number | null;
+  readonly accessibility: number | null;
+  readonly bestPractices: number | null;
+  readonly seo: number | null;
+  readonly longTasks: number;
+  readonly tbtMs: number | null;
+  readonly cls: number | null;
+}
+
+export interface BaselineEntry {
+  readonly schemaVersion: 1;
+  readonly timestamp: string;
+  readonly targetUrl: string;
+  readonly host: string;
+  readonly preset: AuditPreset;
+  readonly passed: boolean;
+  readonly metrics: {
+    readonly htmlBrBytes?: number | null;
+    readonly totalCriticalBrBytes?: number | null;
+    readonly ttfbMs?: number | null;
+    readonly mobile?: BaselineDeviceMetrics;
+    readonly desktop?: BaselineDeviceMetrics;
+    readonly secWarnings?: number;
+    readonly secFailures?: number;
+    readonly loadRps?: number | null;
+    readonly loadP95Ms?: number | null;
+  };
+}
+
+export interface BaselineDeltaItem {
+  readonly metric: string;
+  readonly before: number | null;
+  readonly after: number | null;
+  readonly delta: number | null;
+  readonly unit: string;
+  readonly direction: 'improved' | 'regressed' | 'unchanged';
+}
+
+export interface BaselineDiffResult {
+  readonly host: string;
+  readonly previousTimestamp: string | null;
+  readonly currentTimestamp: string;
+  readonly deltas: readonly BaselineDeltaItem[];
+  readonly regressedCount: number;
+  readonly improvedCount: number;
+}
+
 export interface SiteGateProgressEvent {
   readonly phase:
-    'bridge' | 'http' | 'chrome' | 'lighthouse' | 'smoke' | 'done';
+    | 'bridge'
+    | 'proto'
+    | 'sec'
+    | 'http'
+    | 'chrome'
+    | 'perf'
+    | 'lighthouse'
+    | 'quality'
+    | 'smoke'
+    | 'load'
+    | 'baseline'
+    | 'html'
+    | 'done';
   readonly detail: string;
 }
 
@@ -278,10 +296,14 @@ export interface RunSiteGateOptions {
   readonly cwd?: string;
   readonly configPath?: string;
   readonly url?: string;
+  readonly local?: boolean;
   readonly path?: string;
+  readonly paths?: readonly string[];
   readonly serveDir?: string;
   readonly bridgeModule?: string;
   readonly startCommand?: string;
+  readonly preset?: AuditPreset;
+  readonly devices?: readonly DeviceMode[];
   readonly presets?: readonly LighthousePreset[];
   readonly only?: readonly GateKind[];
   readonly skip?: readonly GateKind[];
@@ -298,6 +320,11 @@ export interface RunSiteGateOptions {
   readonly coldGpu?: boolean;
   readonly outDir?: string;
   readonly writeReports?: boolean;
+  readonly htmlReportPath?: string;
+  readonly saveBaseline?: boolean;
+  readonly diffBaseline?: boolean;
+  readonly baselineCacheDir?: string;
+  readonly allowLoad?: boolean;
   readonly chromePath?: string;
   readonly timeoutMs?: number;
   readonly locale?: SiteGateLocale;
@@ -314,6 +341,9 @@ export interface SiteGateRuntimeInfo {
 
 export interface SiteGateReport {
   readonly targetUrl: string;
+  readonly routes: readonly string[];
+  readonly preset: AuditPreset;
+  readonly devices: readonly DeviceMode[];
   readonly bridge: {
     readonly mode: RunningTarget['mode'];
     readonly detail: string;
@@ -323,6 +353,8 @@ export interface SiteGateReport {
   readonly strict: boolean;
   readonly passed: boolean;
   readonly thresholds: LighthouseThresholds;
+  readonly probes: readonly ProbeResult[];
+  readonly disabledProbes: readonly ProbeId[];
   readonly http: HttpGateResult;
   readonly lighthouse: {
     readonly status: GateCheckStatus;
@@ -331,7 +363,19 @@ export interface SiteGateReport {
   };
   readonly smoke: SmokeGateResult;
   readonly verdict: GateVerdict;
+  readonly htmlReportPath?: string;
+  readonly baselineSavedPath?: string;
+  readonly baselineDiff?: BaselineDiffResult;
   readonly elapsedMs: number;
+}
+
+export interface DoctorAdapterStatus {
+  readonly name: string;
+  readonly available: boolean;
+  readonly path: string | null;
+  readonly version: string | null;
+  readonly status: 'ready' | 'missing';
+  readonly installHint: string;
 }
 
 export interface SiteGateDoctorReport {
@@ -345,7 +389,16 @@ export interface SiteGateDoctorReport {
   readonly chrome: {
     readonly available: boolean;
     readonly path: string | null;
+    readonly version: string | null;
     readonly source: 'option' | 'env' | 'standard' | 'path' | 'none';
+    readonly installHint?: string;
+  };
+  readonly adapters: {
+    readonly testssl: DoctorAdapterStatus;
+    readonly h2load: DoctorAdapterStatus;
+    readonly oha: DoctorAdapterStatus;
+    readonly lychee: DoctorAdapterStatus;
+    readonly axe: DoctorAdapterStatus;
   };
   readonly config: {
     readonly path: string | null;
@@ -359,7 +412,6 @@ export interface SiteGateDoctorReport {
   };
 }
 
-/** 可编程 Lighthouse 运行函数最小契约 (允许单测无浏览器注入) */
 export interface LighthouseRunnerInput {
   readonly url: string;
   readonly port: number;
@@ -393,11 +445,13 @@ export interface SiteGateDeps {
     coldGpu: boolean;
     timeoutMs: number;
     locale: SiteGateLocale;
+    extraFlags?: readonly string[];
     signal?: AbortSignal;
   }) => Promise<ChromeSession>;
   readonly lighthouseRunner?: (
     input: LighthouseRunnerInput,
   ) => Promise<LighthouseRunnerOutput>;
+  readonly perfAdapter?: PerfRunnerAdapter;
   readonly runSmokeFn?: (input: {
     targetUrl: string;
     chromePath: string;
@@ -407,4 +461,9 @@ export interface SiteGateDeps {
     locale: SiteGateLocale;
     signal?: AbortSignal;
   }) => Promise<SmokeGateResult>;
+  readonly resolveAdapterBin?: (names: readonly string[]) => string | null;
+  readonly probeBinVersion?: (
+    binPath: string,
+    args: readonly string[],
+  ) => string | null;
 }

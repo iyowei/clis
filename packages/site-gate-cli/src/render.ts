@@ -1,17 +1,53 @@
 /**
- * `@iyowei/site-gate-cli` 双语终端与统一 JSON 信封渲染器 (`render.ts`)。
- * 遵循 NO_COLOR 与非 TTY 降级红线, 使用 ✓ / ! / ✗ 文本符号保底可读性。
+ * `@iyowei/site-gate-cli` 双语终端红绿灯分组表格与统一 JSON 信封渲染器 (`render.ts`)。
+ * 遵循 NO_COLOR 与非 TTY 降级红线, 使用 ✓ / ! / ✗ / ○ 文本符号保底可读性。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { paintSgr } from '@iyowei/cli-tty';
 import type {
+  BaselineDiffResult,
   LighthousePresetSummary,
-  SiteGateDoctorReport,
+  ProbeResult,
+  ProbeStatus,
   SiteGateReport,
 } from '@iyowei/site-gate';
 
+export { renderDoctorReport } from './render-doctor.ts';
+
+function formatFindingTag(
+  waived: boolean | undefined,
+  score: number | null,
+  locale: Locale,
+): string {
+  if (waived === true) return 'WAIVED';
+  if (score === null) return t(locale, '提示', 'info');
+  return String(Math.round(score * 100));
+}
+
+function paintDeltaDirection(direction: string, color: boolean): string {
+  if (direction === 'improved') return p('▲', '1;32', color);
+  if (direction === 'regressed') return p('▼', '1;31', color);
+  return p('=', '2', color);
+}
+
 function p(text: string, code: string, color: boolean): string {
   return paintSgr(text, code, color);
+}
+
+function paintStatus(status: ProbeStatus, color: boolean): string {
+  if (status === 'PASS') return p('PASS  ', '1;32', color);
+  if (status === 'WARN') return p('WARN  ', '1;33', color);
+  if (status === 'FAIL') return p('FAIL  ', '1;31', color);
+  if (status === 'WAIVED') return p('WAIVED', '1;36', color);
+  return p('SKIP  ', '2', color);
+}
+
+function statusMark(status: ProbeStatus, color: boolean): string {
+  if (status === 'PASS') return p('✓', '1;32', color);
+  if (status === 'WARN') return p('!', '1;33', color);
+  if (status === 'FAIL') return p('✗', '1;31', color);
+  if (status === 'WAIVED') return p('~', '1;36', color);
+  return p('○', '2', color);
 }
 
 function formatScore(val: number | null | undefined, color: boolean): string {
@@ -21,13 +57,103 @@ function formatScore(val: number | null | undefined, color: boolean): string {
   return p(String(val), '1;31', color);
 }
 
+function renderProbeSummaryTable(
+  probes: readonly ProbeResult[],
+  locale: Locale,
+  color: boolean,
+): string[] {
+  if (probes.length === 0) return [];
+  const lines = [
+    '',
+    p(t(locale, '=== 探针总览 ===', '=== Probe Overview ==='), '1;36', color),
+  ];
+  for (const probe of probes) {
+    const failCnt = probe.findings.filter((f) => f.status === 'FAIL').length;
+    const warnCnt = probe.findings.filter((f) => f.status === 'WARN').length;
+    const waivedCnt = probe.findings.filter(
+      (f) => f.status === 'WAIVED',
+    ).length;
+    const counts = `${failCnt} fail / ${warnCnt} warn${waivedCnt > 0 ? ` / ${waivedCnt} waived` : ''}`;
+    lines.push(
+      `  ${statusMark(probe.status, color)} ${probe.id.padEnd(8)} ${paintStatus(probe.status, color)}  ${String(probe.durationMs).padStart(5)}ms  (${counts})`,
+    );
+  }
+  return lines;
+}
+
+function renderProtoSection(
+  probe: ProbeResult,
+  locale: Locale,
+  color: boolean,
+): string[] {
+  const lines: string[] = [
+    '',
+    p(`=== PROTO [${probe.status}] (${probe.durationMs}ms) ===`, '1;36', color),
+  ];
+  const m = probe.metrics;
+  const brB = m.htmlBrBytes ?? '-';
+  const gzB = m.htmlGzipBytes ?? '-';
+  const rawB = m.htmlRawBytes ?? '-';
+  const critB = m.totalCriticalBrBytes ?? 0;
+  lines.push(
+    locale === 'en'
+      ? `  Encodings: br=${String(brB)}B | gzip=${String(gzB)}B | raw=${String(rawB)}B | critical=${String(critB)}B | TTFB=${String(m.ttfbMs ?? '-')}ms`
+      : `  压缩体积: br=${String(brB)}B | gzip=${String(gzB)}B | raw=${String(rawB)}B | 关键预加载=${String(critB)}B | TTFB=${String(m.ttfbMs ?? '-')}ms`,
+  );
+  const h2h3 = probe.evidence.h2h3 as
+    { status?: string; reason?: string } | undefined;
+  if (h2h3 !== undefined && typeof h2h3.reason === 'string') {
+    lines.push(`  H2/H3: [${h2h3.status ?? 'SKIP'}] ${h2h3.reason}`);
+  }
+  for (const f of probe.findings) {
+    if (f.status === 'PASS') continue;
+    const w =
+      f.waiverReason !== undefined ? ` [WAIVED: ${f.waiverReason}]` : '';
+    lines.push(`  ${statusMark(f.status, color)} [${f.id}] ${f.title}${w}`);
+  }
+  return lines;
+}
+
+function renderSecSection(
+  probe: ProbeResult,
+  locale: Locale,
+  color: boolean,
+): string[] {
+  const lines: string[] = [
+    '',
+    p(`=== SEC [${probe.status}] (${probe.durationMs}ms) ===`, '1;36', color),
+  ];
+  const interesting = probe.findings.filter((f) => f.status !== 'PASS');
+  if (interesting.length === 0) {
+    lines.push(
+      `  ${p('✓', '1;32', color)} ${t(locale, '全部安全响应头与 CSP3 规则通过', 'All security headers and CSP3 checks passed')}`,
+    );
+  } else {
+    for (const f of interesting) {
+      const w =
+        f.waiverReason !== undefined ? ` [WAIVED: ${f.waiverReason}]` : '';
+      lines.push(`  ${statusMark(f.status, color)} [${f.id}] ${f.title}${w}`);
+    }
+  }
+  const testssl = probe.evidence.testssl as
+    { status?: string; reason?: string } | undefined;
+  if (testssl !== undefined && testssl.status === 'SKIP' && testssl.reason) {
+    lines.push(p(`  ○ testssl.sh: ${testssl.reason}`, '2', color));
+  }
+  return lines;
+}
+
 function renderLighthouseSection(
   summary: LighthousePresetSummary,
   locale: Locale,
   color: boolean,
 ): string[] {
   const lines: string[] = [];
-  const label = summary.preset.toUpperCase();
+  const routeTag =
+    summary.route !== undefined && summary.route !== '/'
+      ? ` ${summary.route}`
+      : '';
+  const label = `${summary.preset.toUpperCase()}${routeTag}`;
   lines.push(
     '',
     p(`=== Lighthouse (${label}) [${summary.elapsedMs}ms] ===`, '1;36', color),
@@ -106,12 +232,13 @@ function renderLighthouseSection(
       `${t(locale, `扣分与警告项 (${summary.findings.length})`, `Findings (${summary.findings.length})`)}:`,
     );
     for (const f of summary.findings.slice(0, 12)) {
-      const tag =
-        f.score === null
-          ? t(locale, '提示', 'info')
-          : String(Math.round(f.score * 100));
+      const tag = formatFindingTag(f.waived, f.score, locale);
+      const waiverTail =
+        f.waived === true && f.waiverReason !== undefined
+          ? ` — ${f.waiverReason}`
+          : '';
       lines.push(
-        `  - [${tag}] ${f.id}: ${f.title}${f.displayValue !== '' ? ` (${f.displayValue})` : ''}`,
+        `  - [${tag}] ${f.id}: ${f.title}${f.displayValue !== '' ? ` (${f.displayValue})` : ''}${waiverTail}`,
       );
     }
     if (summary.findings.length > 12) {
@@ -134,7 +261,43 @@ function renderLighthouseSection(
   return lines;
 }
 
-/** 渲染 `site-gate` 主报告 (人类可读文本或统一 JSON 信封) */
+function renderLoadSection(probe: ProbeResult, color: boolean): string[] {
+  const lines: string[] = [
+    '',
+    p(`=== LOAD [${probe.status}] (${probe.durationMs}ms) ===`, '1;36', color),
+  ];
+  for (const f of probe.findings) {
+    lines.push(`  ${statusMark(f.status, color)} ${f.title}`);
+  }
+  return lines;
+}
+
+function renderBaselineDiffSection(
+  diff: BaselineDiffResult,
+  locale: Locale,
+  color: boolean,
+): string[] {
+  const lines: string[] = [
+    '',
+    p(
+      `=== ${t(locale, '基线对比 Delta', 'Baseline Diff Delta')} (${diff.host}) ===`,
+      '1;36',
+      color,
+    ),
+    `  ${diff.previousTimestamp ?? t(locale, '(首次基线)', '(first baseline)')} -> ${diff.currentTimestamp}`,
+  ];
+  for (const d of diff.deltas) {
+    const sign =
+      d.delta !== null && d.delta > 0 ? `+${d.delta}` : String(d.delta ?? '-');
+    const tag = paintDeltaDirection(d.direction, color);
+    lines.push(
+      `  ${tag} ${d.metric.padEnd(24)} ${String(d.before ?? '-')}${d.unit} -> ${String(d.after ?? '-')}${d.unit} (${sign}${d.delta !== null ? d.unit : ''})`,
+    );
+  }
+  return lines;
+}
+
+/** 渲染 `site-gate` 主报告 (人类可读红绿灯分组文本或统一 JSON 信封) */
 export function renderGateReport(
   report: SiteGateReport,
   options: {
@@ -152,30 +315,26 @@ export function renderGateReport(
 
   const { color, locale } = options;
   const lines: string[] = [
-    `${p('site-gate', '1;36', color)} ${report.targetUrl} (${report.bridge.mode} · ${report.runtime.name} ${report.runtime.version} · ${report.elapsedMs}ms)`,
+    `${p('site-gate', '1;36', color)} ${report.targetUrl} (preset=${report.preset} · ${report.bridge.mode} · ${report.runtime.name} ${report.runtime.version} · ${report.elapsedMs}ms)`,
   ];
 
-  if (report.http.status !== 'disabled') {
-    let mark = p('✓', '1;32', color);
-    if (report.http.status === 'fail') mark = p('✗', '1;31', color);
-    else if (report.http.status === 'warn') mark = p('!', '1;33', color);
-    lines.push(
-      `${mark} HTTP (${report.http.routes.length} ${t(locale, '路由', 'routes')}, ${report.http.elapsedMs}ms)`,
-    );
-    for (const route of report.http.routes) {
-      const rMark = route.passed ? '✓' : '✗';
-      const enc =
-        route.contentEncoding !== null ? `, ${route.contentEncoding}` : '';
-      lines.push(
-        `  ${rMark} ${route.method} ${route.path} -> ${route.status} (${route.ttfbMs}ms${enc})${route.failureReason !== undefined ? ` [${route.failureReason}]` : ''}`,
-      );
-    }
+  lines.push(...renderProbeSummaryTable(report.probes, locale, color));
+
+  const protoProbe = report.probes.find((pr) => pr.id === 'proto');
+  if (protoProbe !== undefined) {
+    lines.push(...renderProtoSection(protoProbe, locale, color));
+  }
+
+  const secProbe = report.probes.find((pr) => pr.id === 'sec');
+  if (secProbe !== undefined) {
+    lines.push(...renderSecSection(secProbe, locale, color));
   }
 
   for (const summary of report.lighthouse.summaries) {
     lines.push(...renderLighthouseSection(summary, locale, color));
   }
 
+  const qualityProbe = report.probes.find((pr) => pr.id === 'quality');
   if (report.smoke.status !== 'disabled') {
     const sMark =
       report.smoke.status === 'pass'
@@ -195,6 +354,53 @@ export function renderGateReport(
     if (report.smoke.reason !== undefined) {
       lines.push(p(`  ✗ ${report.smoke.reason}`, '1;31', color));
     }
+  }
+  if (qualityProbe !== undefined) {
+    const extraFindings = qualityProbe.findings.filter(
+      (f) => f.id !== 'quality:smoke',
+    );
+    for (const f of extraFindings) {
+      lines.push(`  ${statusMark(f.status, color)} [${f.id}] ${f.title}`);
+    }
+  }
+
+  const loadProbe = report.probes.find((pr) => pr.id === 'load');
+  if (loadProbe !== undefined) {
+    lines.push(...renderLoadSection(loadProbe, color));
+  }
+
+  if (report.baselineDiff !== undefined) {
+    lines.push(
+      ...renderBaselineDiffSection(report.baselineDiff, locale, color),
+    );
+  }
+  if (report.baselineSavedPath !== undefined) {
+    lines.push(
+      p(
+        `✓ ${t(locale, '基线已存档', 'Baseline saved')}: ${report.baselineSavedPath}`,
+        '32',
+        color,
+      ),
+    );
+  }
+  if (report.htmlReportPath !== undefined) {
+    lines.push(
+      p(
+        `✓ ${t(locale, 'HTML 摘要报告', 'HTML summary report')}: ${report.htmlReportPath}`,
+        '32',
+        color,
+      ),
+    );
+  }
+
+  if (report.verdict.waived.length > 0) {
+    lines.push(
+      p(
+        `~ ${t(locale, `已豁免 (${report.verdict.waived.length})`, `Waived (${report.verdict.waived.length})`)}: ${report.verdict.waived.map((w) => w.message).join(' | ')}`,
+        '36',
+        color,
+      ),
+    );
   }
 
   if (report.verdict.disabled.length > 0) {
@@ -234,32 +440,5 @@ export function renderGateReport(
     );
   }
 
-  return lines.join('\n');
-}
-
-/** 渲染 `site-gate doctor` 只读体检报告 */
-export function renderDoctorReport(
-  doctor: SiteGateDoctorReport,
-  options: {
-    readonly color: boolean;
-    readonly json: boolean;
-    readonly locale: Locale;
-  },
-): string {
-  if (options.json) {
-    return JSON.stringify({ ok: true, doctor }, null, 2);
-  }
-  const { color, locale } = options;
-  const ok = (yes: boolean): string =>
-    yes ? p('✓', '1;32', color) : p('✗', '1;31', color);
-
-  const lines = [
-    p(`site-gate doctor`, '1;36', color),
-    `  ${ok(true)} ${t(locale, '运行时', 'Runtime')}: ${doctor.runtime.name} ${doctor.runtime.version} (${doctor.runtime.platform}/${doctor.runtime.arch})`,
-    `  ${ok(doctor.lighthouse.available)} Lighthouse: ${doctor.lighthouse.available ? `${doctor.lighthouse.version ?? 'ok'} (${doctor.lighthouse.resolvedPath ?? ''})` : (doctor.lighthouse.error ?? 'missing')}`,
-    `  ${ok(doctor.chrome.available)} Chrome: ${doctor.chrome.available ? `${doctor.chrome.path} [${doctor.chrome.source}]` : t(locale, '未检测到 Chrome / Chromium / Edge', 'Chrome / Chromium / Edge not found')}`,
-    `  ${ok(doctor.config.valid)} ${t(locale, '配置', 'Config')}: ${doctor.config.path ?? t(locale, '未配置 (走零配置默认模式)', 'none (zero-config defaults)')}${doctor.config.error !== undefined ? ` — ${doctor.config.error}` : ''}`,
-    `  ${ok(doctor.defaultBridge.detected)} ${t(locale, '默认桥接', 'Default bridge')}: ${doctor.defaultBridge.mode} (${doctor.defaultBridge.detail})`,
-  ];
   return lines.join('\n');
 }

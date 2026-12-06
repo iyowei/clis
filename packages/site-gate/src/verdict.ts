@@ -1,61 +1,56 @@
 /**
  * 确定性门禁裁定引擎与 `--strict` 防假绿 `SKIP` 策略 (`verdict.ts`, ADR 0034)。
- * 严格区分五态 (`pass` | `warn` | `fail` | `skip` | `disabled`):
- * - `--strict` 下任一 `fail` 必红;
- * - `--strict` 下任一未在 `strictAllowSkip` 显式豁免的 `skip` 升级为 `SKIP_IN_STRICT_MODE` 必红;
- * - `--strict` 下实际执行检查数为 0 时以 `NO_CHECKS_EXECUTED` 必红, 彻底杜绝假绿。
  */
 import { type SiteGateLocale, sgT } from './locale.ts';
 import type {
   GateCheckItem,
+  GateCheckStatus,
   GateVerdict,
   HttpGateResult,
   LighthousePresetSummary,
   LighthouseThresholds,
+  ProbeFinding,
+  ProbeId,
+  ProbeResult,
+  ProbeStatus,
   SmokeGateResult,
+  WaiverRule,
 } from './types.ts';
+import { evaluateLighthouseChecks } from './verdict-lighthouse.ts';
 
 export interface EvaluateVerdictInput {
   readonly strict: boolean;
   readonly strictAllowSkip?: readonly string[];
   readonly thresholds: LighthouseThresholds;
+  readonly waivers?: readonly WaiverRule[];
+  readonly probes?: readonly ProbeResult[];
+  readonly disabledProbes?: readonly ProbeId[];
   readonly http: HttpGateResult;
-  readonly lighthouseStatus: 'pass' | 'warn' | 'fail' | 'skip' | 'disabled';
+  readonly lighthouseStatus: GateCheckStatus;
   readonly lighthouseReason?: string;
   readonly lighthouseSummaries: readonly LighthousePresetSummary[];
   readonly smoke: SmokeGateResult;
   readonly locale: SiteGateLocale;
 }
 
-const CATEGORY_MAP: ReadonlyArray<{
-  readonly lhrKey: string;
-  readonly thresholdKey: keyof Pick<
-    LighthouseThresholds,
-    'performance' | 'accessibility' | 'bestPractices' | 'seo'
-  >;
-  readonly zhLabel: string;
-  readonly enLabel: string;
-}> = [
-  {
-    lhrKey: 'performance',
-    thresholdKey: 'performance',
-    zhLabel: '性能',
-    enLabel: 'performance',
-  },
-  {
-    lhrKey: 'accessibility',
-    thresholdKey: 'accessibility',
-    zhLabel: '无障碍',
-    enLabel: 'accessibility',
-  },
-  {
-    lhrKey: 'best-practices',
-    thresholdKey: 'bestPractices',
-    zhLabel: '最佳实践',
-    enLabel: 'best-practices',
-  },
-  { lhrKey: 'seo', thresholdKey: 'seo', zhLabel: 'SEO', enLabel: 'seo' },
-];
+function probeStatusToCheckStatus(status: ProbeStatus): GateCheckStatus {
+  if (status === 'PASS') return 'pass';
+  if (status === 'WARN') return 'warn';
+  if (status === 'FAIL') return 'fail';
+  if (status === 'WAIVED') return 'waived';
+  return 'skip';
+}
+
+function formatProbeFindingMessage(
+  f: ProbeFinding,
+  status: GateCheckStatus,
+): string {
+  if (status === 'waived' && f.waiverReason !== undefined) {
+    return `${f.title} (WAIVED: ${f.waiverReason})`;
+  }
+  if (f.detail !== undefined) return `${f.title}: ${f.detail}`;
+  return f.title;
+}
 
 function evaluateHttpChecks(
   http: HttpGateResult,
@@ -115,177 +110,6 @@ function evaluateHttpChecks(
   }
 }
 
-function evaluateLighthouseChecks(
-  input: EvaluateVerdictInput,
-  checks: GateCheckItem[],
-): void {
-  const {
-    lighthouseStatus,
-    lighthouseReason,
-    lighthouseSummaries,
-    thresholds,
-    locale,
-  } = input;
-  if (lighthouseStatus === 'disabled') {
-    checks.push({
-      id: 'lighthouse',
-      gate: 'lighthouse',
-      status: 'disabled',
-      message: sgT(locale, 'Lighthouse 门禁已禁用', 'Lighthouse gate disabled'),
-    });
-    return;
-  }
-  if (lighthouseStatus === 'skip' || lighthouseSummaries.length === 0) {
-    checks.push({
-      id: 'lighthouse',
-      gate: 'lighthouse',
-      status: 'skip',
-      code: 'LIGHTHOUSE_SKIPPED',
-      message:
-        lighthouseReason ??
-        sgT(
-          locale,
-          'Lighthouse 审计未产出有效档位结果',
-          'Lighthouse audit produced no preset results',
-        ),
-    });
-    return;
-  }
-
-  for (const summary of lighthouseSummaries) {
-    const p = summary.preset;
-    if (summary.runtimeError !== undefined) {
-      checks.push({
-        id: `lighthouse:${p}:runtime`,
-        gate: 'lighthouse',
-        status: 'fail',
-        code: 'LIGHTHOUSE_RUNTIME_ERROR',
-        message: `${p} runtimeError (${summary.runtimeError.code ?? 'ERROR'}): ${summary.runtimeError.message}`,
-      });
-    }
-
-    for (const cat of CATEGORY_MAP) {
-      const score = summary.scores[cat.lhrKey];
-      const minVal = thresholds[cat.thresholdKey];
-      const id = `lighthouse:${p}:${cat.lhrKey}`;
-      if (score === null || score === undefined || !Number.isFinite(score)) {
-        checks.push({
-          id,
-          gate: 'lighthouse',
-          status: 'skip',
-          code: 'MISSING_CATEGORY_SCORE',
-          message: sgT(
-            locale,
-            `${p} ${cat.zhLabel}得分缺失 (null), 无法通过严格门禁`,
-            `${p} ${cat.enLabel} score is missing (null)`,
-          ),
-        });
-      } else if (score < minVal) {
-        checks.push({
-          id,
-          gate: 'lighthouse',
-          status: 'fail',
-          code: 'SCORE_BELOW_THRESHOLD',
-          message: `${p} ${cat.lhrKey}=${score} < ${minVal}`,
-        });
-      } else {
-        checks.push({
-          id,
-          gate: 'lighthouse',
-          status: 'pass',
-          message: `${p} ${cat.lhrKey}=${score} >= ${minVal}`,
-        });
-      }
-    }
-
-    const ltId = `lighthouse:${p}:long-tasks`;
-    if (!summary.longTasksAuditPresent) {
-      checks.push({
-        id: ltId,
-        gate: 'lighthouse',
-        status: 'skip',
-        code: 'MISSING_LONG_TASKS_AUDIT',
-        message: sgT(
-          locale,
-          `${p} 缺少 long-tasks 审计条目`,
-          `${p} long-tasks audit is missing from LHR`,
-        ),
-      });
-    } else if (summary.longTasks.length > thresholds.maxLongTasks) {
-      checks.push({
-        id: ltId,
-        gate: 'lighthouse',
-        status: 'fail',
-        code: 'LONG_TASKS_EXCEEDED',
-        message: `${p} long-tasks=${summary.longTasks.length} > ${thresholds.maxLongTasks}`,
-      });
-    } else {
-      checks.push({
-        id: ltId,
-        gate: 'lighthouse',
-        status: 'pass',
-        message: `${p} long-tasks=${summary.longTasks.length} <= ${thresholds.maxLongTasks}`,
-      });
-    }
-
-    if (thresholds.maxTbtMs !== undefined) {
-      const tbtId = `lighthouse:${p}:tbt`;
-      if (summary.metrics.tbtMs === null) {
-        checks.push({
-          id: tbtId,
-          gate: 'lighthouse',
-          status: 'skip',
-          code: 'MISSING_TBT_METRIC',
-          message: `${p} tbtMs is missing`,
-        });
-      } else if (summary.metrics.tbtMs > thresholds.maxTbtMs) {
-        checks.push({
-          id: tbtId,
-          gate: 'lighthouse',
-          status: 'fail',
-          code: 'TBT_EXCEEDED',
-          message: `${p} tbt=${summary.metrics.tbtMs}ms > ${thresholds.maxTbtMs}ms`,
-        });
-      } else {
-        checks.push({
-          id: tbtId,
-          gate: 'lighthouse',
-          status: 'pass',
-          message: `${p} tbt=${summary.metrics.tbtMs}ms <= ${thresholds.maxTbtMs}ms`,
-        });
-      }
-    }
-
-    if (thresholds.maxCls !== undefined) {
-      const clsId = `lighthouse:${p}:cls`;
-      if (summary.metrics.clsValue === null) {
-        checks.push({
-          id: clsId,
-          gate: 'lighthouse',
-          status: 'skip',
-          code: 'MISSING_CLS_METRIC',
-          message: `${p} cls is missing`,
-        });
-      } else if (summary.metrics.clsValue > thresholds.maxCls) {
-        checks.push({
-          id: clsId,
-          gate: 'lighthouse',
-          status: 'fail',
-          code: 'CLS_EXCEEDED',
-          message: `${p} cls=${summary.metrics.clsValue} > ${thresholds.maxCls}`,
-        });
-      } else {
-        checks.push({
-          id: clsId,
-          gate: 'lighthouse',
-          status: 'pass',
-          message: `${p} cls=${summary.metrics.clsValue} <= ${thresholds.maxCls}`,
-        });
-      }
-    }
-  }
-}
-
 function evaluateSmokeChecks(
   smoke: SmokeGateResult,
   locale: SiteGateLocale,
@@ -336,24 +160,94 @@ function evaluateSmokeChecks(
           `CDP 冒烟通过 (${smoke.steps.length} 步, ${smoke.pageExceptions.length} 异常, ${smoke.consoleErrors.length} 控制台错误, ${smoke.failedRequests.length} 失败请求)`,
           `CDP smoke passed (${smoke.steps.length} steps, ${smoke.pageExceptions.length} exceptions, ${smoke.consoleErrors.length} console errors, ${smoke.failedRequests.length} failed requests)`,
         );
-  checks.push({
-    id: 'smoke',
-    gate: 'smoke',
-    status: 'pass',
-    message: passMsg,
-  });
+  checks.push({ id: 'smoke', gate: 'smoke', status: 'pass', message: passMsg });
+}
+
+function evaluateUnifiedProbes(
+  probes: readonly ProbeResult[],
+  disabledProbes: readonly ProbeId[] | undefined,
+  input: EvaluateVerdictInput,
+  checks: GateCheckItem[],
+): void {
+  for (const probe of probes) {
+    if (probe.id === 'perf') {
+      evaluateLighthouseChecks(input, checks);
+      continue;
+    }
+    if (probe.status === 'SKIP' && probe.findings.length === 0) {
+      checks.push({
+        id: probe.id,
+        gate: probe.id,
+        status: 'skip',
+        code: `${probe.id.toUpperCase()}_SKIPPED`,
+        message:
+          probe.reason ??
+          sgT(
+            input.locale,
+            `探针 ${probe.id} 被跳过`,
+            `Probe ${probe.id} was skipped`,
+          ),
+      });
+      continue;
+    }
+    if (probe.findings.length === 0) {
+      checks.push({
+        id: probe.id,
+        gate: probe.id,
+        status: probeStatusToCheckStatus(probe.status),
+        message: `${probe.id}: ${probe.status}`,
+      });
+      continue;
+    }
+    for (const f of probe.findings) {
+      const status = probeStatusToCheckStatus(f.status);
+      checks.push({
+        id: f.id,
+        gate: probe.id,
+        status,
+        ...(status === 'fail'
+          ? { code: `${probe.id.toUpperCase()}_FAILED` }
+          : {}),
+        ...(status === 'skip'
+          ? { code: `${probe.id.toUpperCase()}_SKIPPED` }
+          : {}),
+        ...(status === 'waived'
+          ? { code: 'WAIVED', waiverReason: f.waiverReason }
+          : {}),
+        message: formatProbeFindingMessage(f, status),
+      });
+    }
+  }
+
+  for (const disabledId of disabledProbes ?? []) {
+    checks.push({
+      id: disabledId,
+      gate: disabledId,
+      status: 'disabled',
+      message: sgT(
+        input.locale,
+        `探针 ${disabledId} 已禁用`,
+        `Probe ${disabledId} disabled`,
+      ),
+    });
+  }
 }
 
 /** 汇总所有闸门检查并依据 `--strict` 防假绿策略给出最终裁定 */
 export function evaluateGateVerdict(input: EvaluateVerdictInput): GateVerdict {
   const checks: GateCheckItem[] = [];
-  evaluateHttpChecks(input.http, input.locale, checks);
-  evaluateLighthouseChecks(input, checks);
-  evaluateSmokeChecks(input.smoke, input.locale, checks);
+  if (input.probes !== undefined) {
+    evaluateUnifiedProbes(input.probes, input.disabledProbes, input, checks);
+  } else {
+    evaluateHttpChecks(input.http, input.locale, checks);
+    evaluateLighthouseChecks(input, checks);
+    evaluateSmokeChecks(input.smoke, input.locale, checks);
+  }
 
   const allowSkip = new Set(input.strictAllowSkip ?? []);
   const failures: GateCheckItem[] = [];
   const warnings: GateCheckItem[] = [];
+  const waived: GateCheckItem[] = [];
   const skipped: GateCheckItem[] = [];
   const disabled: GateCheckItem[] = [];
   let executedCount = 0;
@@ -386,12 +280,13 @@ export function evaluateGateVerdict(input: EvaluateVerdictInput): GateVerdict {
     executedCount += 1;
     if (item.status === 'fail') failures.push(item);
     else if (item.status === 'warn') warnings.push(item);
+    else if (item.status === 'waived') waived.push(item);
   }
 
   if (input.strict && executedCount === 0) {
     failures.push({
       id: 'gate:zero-checks',
-      gate: 'http',
+      gate: 'proto',
       status: 'fail',
       code: 'NO_CHECKS_EXECUTED',
       message: sgT(
@@ -409,6 +304,7 @@ export function evaluateGateVerdict(input: EvaluateVerdictInput): GateVerdict {
     checks,
     failures,
     warnings,
+    waived,
     skipped,
     disabled,
     executedCount,

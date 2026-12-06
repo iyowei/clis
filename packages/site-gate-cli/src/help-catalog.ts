@@ -1,5 +1,5 @@
 /**
- * `@iyowei/site-gate-cli` 双语帮助文案目录 (中英两份独立结构, 零运行期拼接)。
+ * `@iyowei/site-gate-cli` 双语帮助文案目录 (中英两份独立结构, 零运行期拼接, 严格 <= 80 列)。
  */
 
 export interface HelpCatalog {
@@ -41,9 +41,9 @@ export interface HelpCatalog {
 }
 
 export const CATALOG_ZH: HelpCatalog = {
-  subtitle: '站点质量门禁 (Bun 优先)',
+  subtitle: '全链路黑盒站点体检与上线门禁',
   summary:
-    '零前置安装内置可编程 Lighthouse + HTTP 安全头 + 原生 Chrome CDP 冒烟门禁。',
+    '内置可编程 Lighthouse + 协议/H3/首包 + CSP3/安全头 + CDP 冒烟/死链 + 受控压测。',
   sections: {
     usage: '用法',
     subcommands: '子命令',
@@ -55,9 +55,10 @@ export const CATALOG_ZH: HelpCatalog = {
   },
   usageArgs: ['[url] [选项]', '<子命令> [选项]'],
   subcommands: [
-    { name: 'audit [url]', desc: '运行站点质量门禁 (默认命令)' },
-    { name: 'doctor', desc: '只读排查运行时、Lighthouse、Chrome 与默认桥接' },
-    { name: 'init', desc: '生成起步 site-gate.config.json (--yes / --force)' },
+    { name: 'audit [url]', desc: '运行五大探针站点体检与门禁 (默认命令)' },
+    { name: 'doctor', desc: '只读探测运行时、Lighthouse、Chrome 与外部适配器' },
+    { name: 'init', desc: '生成极简 .site-gate.json (--yes / --force)' },
+    { name: 'baseline', desc: '管理域名历史水位线 (list | diff | prune)' },
     { name: 'lang', desc: '查看或保存显示语言 (system | en | zh)' },
     { name: 'update', desc: '自动识别安装器升级到最新版 (--check 仅检查)' },
     {
@@ -68,33 +69,23 @@ export const CATALOG_ZH: HelpCatalog = {
   options: [
     { flag: '-c, --config', arg: '<path>', desc: '指定配置文件路径' },
     { flag: '--url', arg: '<url>', desc: '审计目标 URL (仅支持 http/https)' },
-    { flag: '--path', arg: '<path>', desc: '本地桥接初始访问路径 (默认 /)' },
+    { flag: '--local', desc: '强制启动本地桥接服务 (跳过 config.baseUrl)' },
+    { flag: '--path', arg: '<route>', desc: '待测子路径 (可重复传入多次)' },
+    { flag: '--serve-dir', arg: '<dir>', desc: '内置静态服务桥接指定目录' },
+    { flag: '--bridge', arg: '<file>', desc: '进程内模块桥接文件' },
+    { flag: '--start', arg: '<cmd>', desc: '外部启动命令桥接 (自动注入 PORT)' },
+    { flag: '--preset', arg: '<mode>', desc: '探针档位: quick | ci | full' },
     {
-      flag: '--serve-dir',
-      arg: '<dir>',
-      desc: '用默认内置静态服务桥接指定目录',
-    },
-    {
-      flag: '--bridge',
-      arg: '<file>',
-      desc: '进程内模块桥接文件 (fetch/factory)',
-    },
-    {
-      flag: '--start',
-      arg: '<cmd>',
-      desc: '外部服务启动命令桥接 (自动注入 PORT)',
-    },
-    {
-      flag: '--preset',
+      flag: '--device',
       arg: '<mode>',
-      desc: 'Lighthouse 档位: mobile | desktop | both',
+      desc: '设备档位: mobile | desktop | both',
     },
     {
       flag: '--only',
       arg: '<list>',
-      desc: '仅运行指定闸门 (http,lighthouse,smoke)',
+      desc: '仅跑指定探针 (proto,sec,perf,quality,load)',
     },
-    { flag: '--skip', arg: '<list>', desc: '跳过指定闸门 (显式标记 disabled)' },
+    { flag: '--skip', arg: '<list>', desc: '跳过指定探针 (显式标记 disabled)' },
     { flag: '--strict', desc: 'CI 严格门禁 (超标、意外 SKIP 或零检查退 1)' },
     { flag: '--min-perf', arg: '<0-100>', desc: '性能最低分覆盖' },
     { flag: '--min-a11y', arg: '<0-100>', desc: '无障碍最低分覆盖' },
@@ -108,17 +99,14 @@ export const CATALOG_ZH: HelpCatalog = {
       arg: '<dir>',
       desc: 'Lighthouse 报告目录 (默认 dist/lighthouse)',
     },
-    { flag: '--no-report', desc: '跳过 HTML/JSON 报告写盘' },
-    {
-      flag: '--chrome-path',
-      arg: '<path>',
-      desc: '显式指定 Chrome/Chromium 绝对路径',
-    },
-    {
-      flag: '--timeout',
-      arg: '<sec>',
-      desc: '单阶段超时秒数 (1-600, 默认 60)',
-    },
+    { flag: '--no-report', desc: '跳过 Lighthouse HTML/JSON 写盘' },
+    { flag: '--html', arg: '<path>', desc: '输出自包含单文件 HTML 摘要报告' },
+    { flag: '--save-baseline', desc: '存档本次指标到 ~/.cache/site-gate' },
+    { flag: '--diff', desc: '与该域名上一次基线对比输出 delta' },
+    { flag: '--allow-load', desc: '允许对非回环公网目标执行受控短时压测' },
+    { flag: '--keep', arg: '<n>', desc: 'baseline prune 保留最新记录数' },
+    { flag: '--chrome-path', arg: '<path>', desc: '显式指定 Chrome 绝对路径' },
+    { flag: '--timeout', arg: '<sec>', desc: '单阶段超时秒数 (1-600)' },
     { flag: '-y, --yes', desc: '非交互确认 (init / uninstall)' },
     { flag: '--force', desc: '覆盖已有配置文件 (init)' },
     { flag: '--json', desc: '输出确定性 JSON 信封 (适配脚本与 AI)' },
@@ -131,28 +119,33 @@ export const CATALOG_ZH: HelpCatalog = {
     { flag: '-h, --help', desc: '显示本帮助' },
   ],
   examples: [
+    { cmd: 'site-gate', desc: '自动发现 .site-gate.json 或静态目录跑 ci 门禁' },
     {
       cmd: 'site-gate',
-      desc: '零配置自动发现本地配置或静态产物并跑门禁',
+      tail: [
+        ['flag', '--preset'],
+        ['arg', 'ci'],
+        ['flag', '--strict'],
+      ],
+      desc: 'CI 严格门禁 (proto + sec + perf)',
     },
     {
       cmd: 'site-gate',
-      tail: [['flag', '--strict']],
-      desc: 'CI 严格门禁 (拦截低分、长任务与意外 SKIP)',
-    },
-    {
-      cmd: 'site-gate',
-      tail: [['arg', 'https://example.com']],
-      desc: '直接审计线上或已运行的站点 URL',
+      tail: [
+        ['arg', 'https://example.com'],
+        ['flag', '--preset'],
+        ['arg', 'quick'],
+      ],
+      desc: '零浏览器极速体检协议、压缩与安全头',
     },
     {
       cmd: 'site-gate',
       tail: [
         ['flag', '--only'],
-        ['arg', 'smoke'],
+        ['arg', 'quality'],
         ['flag', '--strict'],
       ],
-      desc: '仅运行 Chrome CDP 运行时冒烟与 E2E 步骤',
+      desc: '仅跑 CDP 冒烟、死链与页内锚点检查',
     },
     {
       cmd: 'site-gate',
@@ -160,17 +153,17 @@ export const CATALOG_ZH: HelpCatalog = {
         ['arg', 'doctor'],
         ['flag', '--json'],
       ],
-      desc: '以 JSON 只读体检运行时、Lighthouse 与 Chrome',
+      desc: 'JSON 只读探测运行时、Chrome 与 5 类适配器',
     },
   ],
   notes: [
     {
       label: '零前置',
-      desc: '已随包内置锁定版可编程 lighthouse, 无需全局安装。',
+      desc: '随包锁定可编程 lighthouse, 无需额外全局安装。',
     },
     {
-      label: '默认桥接',
-      desc: '无配置时自动探测 dist/web 等目录并启动内置静态服务。',
+      label: '压测护栏',
+      desc: '公网压测须带 --allow-load 且硬编码并发/时长上限。',
     },
     {
       label: '防假绿',
@@ -189,9 +182,9 @@ export const CATALOG_ZH: HelpCatalog = {
 };
 
 export const CATALOG_EN: HelpCatalog = {
-  subtitle: 'Site Quality Gate (Bun-First)',
+  subtitle: 'Full-Stack Website Audit & Release Gate',
   summary:
-    'Bundled programmatic Lighthouse + HTTP headers + zero-dep Chrome CDP smoke gate.',
+    'Bundled Lighthouse + proto/H3/budgets + CSP3/sec + CDP smoke/links + guarded load.',
   sections: {
     usage: 'Usage',
     subcommands: 'Commands',
@@ -203,18 +196,10 @@ export const CATALOG_EN: HelpCatalog = {
   },
   usageArgs: ['[url] [options]', '<command> [options]'],
   subcommands: [
-    {
-      name: 'audit [url]',
-      desc: 'Run full site quality gate (default command)',
-    },
-    {
-      name: 'doctor',
-      desc: 'Inspect runtime, Lighthouse, Chrome & default bridge',
-    },
-    {
-      name: 'init',
-      desc: 'Create starter site-gate.config.json (--yes / --force)',
-    },
+    { name: 'audit [url]', desc: 'Run 5-probe website audit & gate (default)' },
+    { name: 'doctor', desc: 'Inspect runtime, Lighthouse, Chrome & adapters' },
+    { name: 'init', desc: 'Create starter .site-gate.json (--yes / --force)' },
+    { name: 'baseline', desc: 'Manage host baselines (list | diff | prune)' },
     { name: 'lang', desc: 'Show or save display language (system | en | zh)' },
     { name: 'update', desc: 'Upgrade via detected installer (--check only)' },
     {
@@ -223,95 +208,58 @@ export const CATALOG_EN: HelpCatalog = {
     },
   ],
   options: [
-    {
-      flag: '-c, --config',
-      arg: '<path>',
-      desc: 'Path to site-gate config file',
-    },
-    {
-      flag: '--url',
-      arg: '<url>',
-      desc: 'Target URL to audit (http/https only)',
-    },
+    { flag: '-c, --config', arg: '<path>', desc: 'Path to site-gate config' },
+    { flag: '--url', arg: '<url>', desc: 'Target URL to audit (http/https)' },
+    { flag: '--local', desc: 'Force local bridge launch (skip baseUrl)' },
     {
       flag: '--path',
-      arg: '<path>',
-      desc: 'Initial local bridge path (default /)',
+      arg: '<route>',
+      desc: 'Route path to audit (repeatable)',
     },
-    {
-      flag: '--serve-dir',
-      arg: '<dir>',
-      desc: 'Serve directory via built-in static bridge',
-    },
-    {
-      flag: '--bridge',
-      arg: '<file>',
-      desc: 'In-process module bridge (fetch/factory)',
-    },
-    {
-      flag: '--start',
-      arg: '<cmd>',
-      desc: 'External server command bridge (sets PORT)',
-    },
+    { flag: '--serve-dir', arg: '<dir>', desc: 'Serve dir via static bridge' },
+    { flag: '--bridge', arg: '<file>', desc: 'In-process module bridge file' },
+    { flag: '--start', arg: '<cmd>', desc: 'Command bridge (injects PORT)' },
     {
       flag: '--preset',
       arg: '<mode>',
-      desc: 'Lighthouse preset: mobile | desktop | both',
+      desc: 'Probe preset: quick | ci | full',
+    },
+    {
+      flag: '--device',
+      arg: '<mode>',
+      desc: 'Device profile: mobile | desktop | both',
     },
     {
       flag: '--only',
       arg: '<list>',
-      desc: 'Run only selected gates (http,lighthouse,smoke)',
+      desc: 'Run only probes (proto,sec,perf,quality,load)',
     },
-    {
-      flag: '--skip',
-      arg: '<list>',
-      desc: 'Disable selected gates (marked disabled)',
-    },
-    { flag: '--strict', desc: 'CI strict gate (fails on thresholds or SKIP)' },
-    {
-      flag: '--min-perf',
-      arg: '<0-100>',
-      desc: 'Override minimum performance score',
-    },
-    {
-      flag: '--min-a11y',
-      arg: '<0-100>',
-      desc: 'Override minimum accessibility score',
-    },
-    {
-      flag: '--min-bp',
-      arg: '<0-100>',
-      desc: 'Override minimum best-practices score',
-    },
-    { flag: '--min-seo', arg: '<0-100>', desc: 'Override minimum SEO score' },
+    { flag: '--skip', arg: '<list>', desc: 'Disable selected probes' },
+    { flag: '--strict', desc: 'CI strict gate (fail on thresholds / SKIP)' },
+    { flag: '--min-perf', arg: '<0-100>', desc: 'Min performance score' },
+    { flag: '--min-a11y', arg: '<0-100>', desc: 'Min accessibility score' },
+    { flag: '--min-bp', arg: '<0-100>', desc: 'Min best-practices score' },
+    { flag: '--min-seo', arg: '<0-100>', desc: 'Min SEO score' },
     {
       flag: '--max-long-tasks',
       arg: '<n>',
       desc: 'Max main-thread long tasks (>50ms)',
     },
-    {
-      flag: '--cpu-slowdown',
-      arg: '<n>',
-      desc: 'Override CPU slowdown multiplier (0.5-20)',
-    },
+    { flag: '--cpu-slowdown', arg: '<n>', desc: 'CPU slowdown (0.5-20)' },
     { flag: '--cold-gpu', desc: 'Disable GPU shader disk cache' },
+    { flag: '--out-dir', arg: '<dir>', desc: 'Lighthouse report output dir' },
+    { flag: '--no-report', desc: 'Skip writing Lighthouse HTML/JSON files' },
     {
-      flag: '--out-dir',
-      arg: '<dir>',
-      desc: 'Report output dir (default dist/lighthouse)',
-    },
-    { flag: '--no-report', desc: 'Skip writing HTML/JSON Lighthouse reports' },
-    {
-      flag: '--chrome-path',
+      flag: '--html',
       arg: '<path>',
-      desc: 'Explicit absolute Chrome/Chromium path',
+      desc: 'Write self-contained HTML summary',
     },
-    {
-      flag: '--timeout',
-      arg: '<sec>',
-      desc: 'Per-stage timeout in seconds (1-600)',
-    },
+    { flag: '--save-baseline', desc: 'Save metrics to ~/.cache/site-gate' },
+    { flag: '--diff', desc: 'Diff against previous host baseline' },
+    { flag: '--allow-load', desc: 'Allow bounded load probe on public host' },
+    { flag: '--keep', arg: '<n>', desc: 'Entries to keep on baseline prune' },
+    { flag: '--chrome-path', arg: '<path>', desc: 'Explicit Chrome binary' },
+    { flag: '--timeout', arg: '<sec>', desc: 'Per-stage timeout (1-600s)' },
     { flag: '-y, --yes', desc: 'Non-interactive confirm (init / uninstall)' },
     { flag: '--force', desc: 'Overwrite existing config file (init)' },
     { flag: '--json', desc: 'Emit deterministic JSON envelope' },
@@ -324,28 +272,33 @@ export const CATALOG_EN: HelpCatalog = {
     { flag: '-h, --help', desc: 'Show this help' },
   ],
   examples: [
+    { cmd: 'site-gate', desc: 'Auto-detect .site-gate.json or static dir' },
     {
       cmd: 'site-gate',
-      desc: 'Auto-detect config or static dir and run gate',
+      tail: [
+        ['flag', '--preset'],
+        ['arg', 'ci'],
+        ['flag', '--strict'],
+      ],
+      desc: 'CI strict gate (proto + sec + perf)',
     },
     {
       cmd: 'site-gate',
-      tail: [['flag', '--strict']],
-      desc: 'CI strict gate (blocks low scores & SKIP)',
-    },
-    {
-      cmd: 'site-gate',
-      tail: [['arg', 'https://example.com']],
-      desc: 'Audit a remote or running site URL',
+      tail: [
+        ['arg', 'https://example.com'],
+        ['flag', '--preset'],
+        ['arg', 'quick'],
+      ],
+      desc: 'Zero-browser fast proto + sec audit',
     },
     {
       cmd: 'site-gate',
       tail: [
         ['flag', '--only'],
-        ['arg', 'smoke'],
+        ['arg', 'quality'],
         ['flag', '--strict'],
       ],
-      desc: 'Run Chrome CDP runtime smoke & E2E steps only',
+      desc: 'Run CDP smoke, dead-link & anchor checks only',
     },
     {
       cmd: 'site-gate',
@@ -353,7 +306,7 @@ export const CATALOG_EN: HelpCatalog = {
         ['arg', 'doctor'],
         ['flag', '--json'],
       ],
-      desc: 'Read-only JSON diagnostics for runtime & Chrome',
+      desc: 'Read-only JSON check for runtime & adapters',
     },
   ],
   notes: [
@@ -362,8 +315,8 @@ export const CATALOG_EN: HelpCatalog = {
       desc: 'Ships pinned programmatic lighthouse; zero global setup.',
     },
     {
-      label: 'Auto-bridge',
-      desc: 'Auto-serves dist/web or dist when no config is present.',
+      label: 'Load guard',
+      desc: 'Public load requires --allow-load with hardcoded caps.',
     },
     {
       label: 'Strict',

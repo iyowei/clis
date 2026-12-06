@@ -45,6 +45,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
+    "bench": "bun bench/run.ts",
     "prepublishOnly": "npm run build && npm run verify:release",
     "verify:release": "bun scripts/verify-release.ts",
     "typecheck": "bun check",

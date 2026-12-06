@@ -8,6 +8,7 @@ export type SiteGateErrorCode =
   | 'CONFIG_NOT_FOUND'
   | 'TARGET_UNREACHABLE'
   | 'BRIDGE_FAILED'
+  | 'SSRF_BLOCKED'
   | 'CHROME_NOT_FOUND'
   | 'CHROME_LAUNCH_FAILED'
   | 'CDP_ERROR'
@@ -15,6 +16,9 @@ export type SiteGateErrorCode =
   | 'LIGHTHOUSE_FAILED'
   | 'SMOKE_FAILED'
   | 'HTTP_GATE_FAILED'
+  | 'PROBE_FAILED'
+  | 'LOAD_GUARD_ERROR'
+  | 'BASELINE_ERROR'
   | 'GATE_FAILED'
   | 'CANCELLED';
 

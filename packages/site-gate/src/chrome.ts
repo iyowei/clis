@@ -20,6 +20,7 @@ import {
   sleepMs,
   waitWithTimeout,
 } from './runtime.ts';
+import { buildSanitizedChildEnv } from './security.ts';
 import type { ChromeSession, SiteGateDoctorReport } from './types.ts';
 
 const DEVTOOLS_LISTENING_RE = /DevTools listening on ws:\/\/[^:\s]+:(\d+)\//;
@@ -158,6 +159,7 @@ export function buildChromeLaunchFlags(options: {
   coldGpu: boolean;
   platform?: NodeJS.Platform;
   windowSize?: { width: number; height: number };
+  extraFlags?: readonly string[];
 }): string[] {
   const platform = options.platform ?? process.platform;
   const flags = [
@@ -185,6 +187,9 @@ export function buildChromeLaunchFlags(options: {
   }
   if (platform === 'linux' && process.getuid?.() === 0) {
     flags.push('--no-sandbox');
+  }
+  if (options.extraFlags !== undefined && options.extraFlags.length > 0) {
+    flags.push(...options.extraFlags);
   }
   flags.push('about:blank');
   return flags;
@@ -287,6 +292,7 @@ export async function launchChrome(options: {
   coldGpu: boolean;
   timeoutMs?: number;
   windowSize?: { width: number; height: number };
+  extraFlags?: readonly string[];
   locale?: SiteGateLocale;
   signal?: AbortSignal;
 }): Promise<ChromeSession> {
@@ -322,9 +328,11 @@ export async function launchChrome(options: {
     profileDir,
     coldGpu: options.coldGpu,
     windowSize: options.windowSize,
+    extraFlags: options.extraFlags,
   });
 
   const child = spawn(options.chromePath, flags, {
+    env: buildSanitizedChildEnv(),
     stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
   });

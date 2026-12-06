@@ -397,6 +397,7 @@ package-lock.json
 
 
 packages/sweep/bench/results/
+packages/site-gate/bench/results/
 
 
 .turbo/

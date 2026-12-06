@@ -334,6 +334,7 @@ export async function createStaticSiteServer(
     origin: server.url,
     mode: 'static',
     detail: realRoot,
+    isLocal: true,
     stop: server.stop,
   };
 }

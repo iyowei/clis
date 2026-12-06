@@ -42,6 +42,8 @@ describe('CLI 严格门禁失败信封、-- 终止符与双运行时自证', () 
         '--min-perf',
         '100',
         '--preset',
+        'ci',
+        '--device',
         'mobile',
         '--no-report',
         '--lang',
@@ -94,12 +96,18 @@ describe('CLI 严格门禁失败信封、-- 终止符与双运行时自证', () 
       code: string;
       report: {
         passed: boolean;
+        probes: Array<{ id: string; status: string }>;
         verdict: { failures: Array<{ code: string }> };
       };
     };
     expect(payload.ok).toBe(false);
     expect(payload.code).toBe('GATE_FAILED');
     expect(payload.report.passed).toBe(false);
+    expect(payload.report.probes.map((p) => p.id)).toEqual([
+      'proto',
+      'sec',
+      'perf',
+    ]);
     expect(CJK_RE.test(out.join('\n'))).toBe(false);
   });
 
@@ -121,7 +129,14 @@ describe('CLI 严格门禁失败信封、-- 终止符与双运行时自证', () 
     out.length = 0;
     err.length = 0;
     const code2 = await runSiteGateCli(
-      ['--strict', '--skip', 'http,lighthouse,smoke', '--lang', 'en', '--json'],
+      [
+        '--strict',
+        '--skip',
+        'proto,sec,perf,quality,load',
+        '--lang',
+        'en',
+        '--json',
+      ],
       {
         cwd: dir,
         out: (l) => out.push(l),
@@ -197,7 +212,9 @@ describe('非严格模式建议渲染与外部冒烟命令文案', () => {
       [
         '--min-perf',
         '100',
-        '--preset',
+        '--only',
+        'perf,quality',
+        '--device',
         'mobile',
         '--no-report',
         '--lang',

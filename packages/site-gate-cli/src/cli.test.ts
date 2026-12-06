@@ -1,5 +1,5 @@
 /**
- * `@iyowei/site-gate-cli` 参数解析、--lang 锁定 (--locale 拒收)、帮助页 80 列、JSON 信封与双运行时启动器测试。
+ * `@iyowei/site-gate-cli` 参数解析、--lang 锁定 (--locale 拒收)、帮助页 80 列、baseline、JSON 信封与双运行时启动器测试。
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
@@ -41,31 +41,61 @@ afterEach(() => {
   }
 }, 20_000);
 
-describe('参数解析与 ADR 0034 (--lang 锁定, 严拒 --locale)', () => {
-  test('支持位置 URL、= 赋值、范围校验并拒绝 --locale', () => {
+describe('参数解析与 ADR 0034 (--lang 锁定, 严拒 --locale, --preset 与 --device 分离)', () => {
+  test('支持位置 URL、= 赋值、可重复 --path、范围校验并拒绝 --locale 与误用 --preset', () => {
     const ok = parseArgs([
       'https://qipao.world',
       '--strict',
-      '--preset=mobile',
+      '--preset=ci',
+      '--device=mobile',
+      '--path',
+      '/',
+      '--path=/en',
       '--min-perf=98',
       '--min-a11y',
       '92',
-      '--only=http,lighthouse',
+      '--only=proto,sec,perf',
       '--cold-gpu',
       '--no-report',
+      '--html=dist/summary.html',
+      '--save-baseline',
+      '--diff',
+      '--allow-load',
       '--json',
     ]);
     expect(ok.ok).toBe(true);
     if (ok.ok) {
       expect(ok.options.url).toBe('https://qipao.world');
       expect(ok.options.strict).toBe(true);
-      expect(ok.options.presets).toEqual(['mobile']);
+      expect(ok.options.preset).toBe('ci');
+      expect(ok.options.devices).toEqual(['mobile']);
+      expect(ok.options.paths).toEqual(['/', '/en']);
       expect(ok.options.minPerf).toBe(98);
       expect(ok.options.minA11y).toBe(92);
-      expect(ok.options.only).toEqual(['http', 'lighthouse']);
+      expect(ok.options.only).toEqual(['proto', 'sec', 'perf']);
       expect(ok.options.coldGpu).toBe(true);
       expect(ok.options.writeReports).toBe(false);
+      expect(ok.options.htmlReportPath).toBe('dist/summary.html');
+      expect(ok.options.saveBaseline).toBe(true);
+      expect(ok.options.diffBaseline).toBe(true);
+      expect(ok.options.allowLoad).toBe(true);
       expect(ok.options.json).toBe(true);
+    }
+
+    // baseline 子命令解析
+    const bList = parseArgs(['baseline', 'list', '--json']);
+    expect(bList.ok).toBe(true);
+    if (bList.ok) {
+      expect(bList.options.command).toBe('baseline');
+      expect(bList.options.baselineAction).toBe('list');
+      expect(bList.options.json).toBe(true);
+    }
+    const bPrune = parseArgs(['baseline', 'prune', 'qipao.world', '--keep=5']);
+    expect(bPrune.ok).toBe(true);
+    if (bPrune.ok) {
+      expect(bPrune.options.baselineAction).toBe('prune');
+      expect(bPrune.options.baselineTarget).toBe('qipao.world');
+      expect(bPrune.options.keep).toBe(5);
     }
 
     // 明确拒绝 --locale (不提供兼容别名)
@@ -75,11 +105,19 @@ describe('参数解析与 ADR 0034 (--lang 锁定, 严拒 --locale)', () => {
       if (!res.ok) expect(res.message).toContain('--lang');
     }
 
+    // --preset 严格不重载 mobile/desktop
+    expect(parseArgs(['--preset', 'mobile'], 'en').ok).toBe(false);
+    expect(parseArgs(['--device', 'tablet'], 'en').ok).toBe(false);
+
     // 布尔旗标拒绝 =value 赋值 (防 --strict=false 静默误开 strict)
     for (const badBool of [
       ['--strict=false'],
+      ['--local=false'],
       ['--cold-gpu=0'],
       ['--no-report=false'],
+      ['--save-baseline=0'],
+      ['--diff=0'],
+      ['--allow-load=false'],
       ['--yes=false'],
       ['--force=0'],
     ]) {
@@ -89,9 +127,9 @@ describe('参数解析与 ADR 0034 (--lang 锁定, 严拒 --locale)', () => {
     // 边界越界拒绝
     expect(parseArgs(['--min-perf', '101'], 'en').ok).toBe(false);
     expect(parseArgs(['--min-perf', '-1'], 'en').ok).toBe(false);
-    expect(parseArgs(['--preset', 'tablet'], 'en').ok).toBe(false);
     expect(parseArgs(['--only', 'bogus'], 'en').ok).toBe(false);
     expect(parseArgs(['--timeout', '0'], 'en').ok).toBe(false);
+    expect(parseArgs(['baseline', 'invalid'], 'en').ok).toBe(false);
   });
 });
 
@@ -102,6 +140,9 @@ describe('帮助页 80 列与零 ANSI / 零 CJK 契约', () => {
       expect(ANSI_RE.test(text)).toBe(false);
       expect(text).toContain('--json');
       expect(text).toContain('--strict');
+      expect(text).toContain('--device');
+      expect(text).toContain('--preset');
+      expect(text).toContain('baseline');
       if (locale === 'en') {
         expect(CJK_RE.test(text)).toBe(false);
         expect(text).toContain('Exit Codes');
@@ -117,14 +158,16 @@ describe('帮助页 80 列与零 ANSI / 零 CJK 契约', () => {
 });
 
 describe('CLI 子命令与确定性 JSON 信封', () => {
-  test('--version / doctor / init / --locale 拒收与严格门禁失败信封', async () => {
+  test('--version / doctor (7类工具) / init (.site-gate.json) / baseline / --locale 拒收', async () => {
     const out: string[] = [];
     const err: string[] = [];
+    const cacheDir = allocTmp('sg-cli-cache-');
     const hooks = {
       out: (line: string) => out.push(line),
       err: (line: string) => err.push(line),
       colorChannels: () => ({ stdout: false, stderr: false }),
       isInteractive: () => false,
+      baselineCacheDir: cacheDir,
       version: '0.1.0',
     };
 
@@ -159,7 +202,7 @@ describe('CLI 子命令与确定性 JSON 信封', () => {
     ).toBe(1);
     expect(JSON.parse(err.join('\n')).error.code).toBe('CONFIRMATION_REQUIRED');
 
-    // init --yes --json 写入配置且可二次覆盖 (--force)
+    // init --yes --json 写入 .site-gate.json
     out.length = 0;
     err.length = 0;
     expect(
@@ -168,9 +211,9 @@ describe('CLI 子命令与确定性 JSON 信封', () => {
         cwd: work,
       }),
     ).toBe(0);
-    expect(existsSync(join(work, 'site-gate.config.json'))).toBe(true);
+    expect(existsSync(join(work, '.site-gate.json'))).toBe(true);
     const written = JSON.parse(
-      readFileSync(join(work, 'site-gate.config.json'), 'utf8'),
+      readFileSync(join(work, '.site-gate.json'), 'utf8'),
     ) as {
       bridge: { type: string; dir: string };
     };
@@ -187,7 +230,7 @@ describe('CLI 子命令与确定性 JSON 信封', () => {
     ).toBe(1);
     expect(JSON.parse(err.join('\n')).error.code).toBe('CONFIG_EXISTS');
 
-    // doctor --json 返回完整只读体检
+    // doctor --json 返回全部 7 类工具探测
     out.length = 0;
     err.length = 0;
     expect(
@@ -201,11 +244,82 @@ describe('CLI 子命令与确定性 JSON 信封', () => {
       doctor: {
         lighthouse: { available: boolean };
         defaultBridge: { mode: string };
+        adapters: Record<string, { name: string; installHint: string }>;
       };
     };
     expect(docPayload.ok).toBe(true);
     expect(docPayload.doctor.lighthouse.available).toBe(true);
     expect(docPayload.doctor.defaultBridge.mode).toBe('static');
+    expect(Object.keys(docPayload.doctor.adapters).sort()).toEqual([
+      'axe',
+      'h2load',
+      'lychee',
+      'oha',
+      'testssl',
+    ]);
+
+    // --preset quick --save-baseline + --diff + --html + baseline list/diff/prune 闭环
+    const htmlOut = join(work, 'summary.html');
+    for (let run = 0; run < 2; run += 1) {
+      out.length = 0;
+      err.length = 0;
+      expect(
+        await runSiteGateCli(
+          [
+            '--preset',
+            'quick',
+            '--save-baseline',
+            '--diff',
+            '--html',
+            htmlOut,
+            '--lang',
+            'en',
+            '--json',
+          ],
+          { ...hooks, cwd: work },
+        ),
+      ).toBe(0);
+    }
+    expect(existsSync(htmlOut)).toBe(true);
+    expect(readFileSync(htmlOut, 'utf8')).toContain('Content-Security-Policy');
+
+    out.length = 0;
+    expect(
+      await runSiteGateCli(
+        ['baseline', 'list', '--lang', 'en', '--json'],
+        hooks,
+      ),
+    ).toBe(0);
+    const listed = JSON.parse(out.join('\n')) as {
+      ok: boolean;
+      hosts: Array<{ host: string; entries: number }>;
+    };
+    expect(listed.ok).toBe(true);
+    expect(listed.hosts.length).toBeGreaterThanOrEqual(1);
+    const hostSlug = listed.hosts[0]!.host;
+
+    out.length = 0;
+    expect(
+      await runSiteGateCli(
+        [
+          'baseline',
+          'prune',
+          hostSlug,
+          '--keep',
+          '1',
+          '--lang',
+          'en',
+          '--json',
+        ],
+        hooks,
+      ),
+    ).toBe(0);
+    const pruned = JSON.parse(out.join('\n')) as {
+      ok: boolean;
+      result: { after: number };
+    };
+    expect(pruned.ok).toBe(true);
+    expect(pruned.result.after).toBeLessThanOrEqual(1);
   });
 
   test('bin/site-gate.mjs 真实子进程在隔离 HOME 下通过双语与 --json 契约', () => {

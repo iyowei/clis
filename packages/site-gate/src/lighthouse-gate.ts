@@ -1,7 +1,7 @@
 /**
  * 进程内懒加载可编程 Lighthouse 审计引擎 (`lighthouse-gate.ts`, ADR 0033)。
  * - 零全局前置安装: 随包锁定 `lighthouse@13.7.0`, 仅在运行审计时动态 `import('lighthouse')` 并缓存;
- * - 极速单趟 LHR 摘要提取: 保留缺失类别为 `null` (防假绿), 同步提取六大指标、长任务、主线程拆解、脚本启动与扣分项;
+ * - LHR 配置构造与零拷贝摘要提取委托给 `lighthouse-extract.ts`;
  * - 测试与集成方可通过 `deps.lighthouseRunner` 完全离线注入。
  */
 import { existsSync, readFileSync } from 'node:fs';
@@ -10,18 +10,23 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { SiteGateError } from './errors.ts';
+import {
+  LIGHTHOUSE_CATEGORIES,
+  buildLighthouseConfig,
+  extractLighthouseSummary,
+  toRouteReportSlug,
+} from './lighthouse-extract.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
 import { writeTextFile } from './runtime.ts';
 import type {
-  LighthouseBootupItem,
-  LighthouseFinding,
-  LighthouseLongTask,
-  LighthouseMainThreadItem,
   LighthousePreset,
   LighthousePresetSummary,
   LighthouseRunnerInput,
   LighthouseRunnerOutput,
+  WaiverRule,
 } from './types.ts';
+
+export { buildLighthouseConfig, extractLighthouseSummary, toRouteReportSlug };
 
 type ProgrammaticLighthouseFn = (
   url: string,
@@ -127,222 +132,6 @@ export async function loadLighthouseFn(
   );
 }
 
-/** 构造 Mobile / Desktop 档位 Lighthouse 配置 (纯函数) */
-export function buildLighthouseConfig(
-  preset: LighthousePreset,
-  cpuSlowdown: number | null,
-): Record<string, unknown> {
-  if (preset === 'desktop') {
-    return {
-      extends: 'lighthouse:default',
-      settings: {
-        formFactor: 'desktop',
-        screenEmulation: {
-          mobile: false,
-          width: 1350,
-          height: 940,
-          deviceScaleFactor: 1,
-          disabled: false,
-        },
-        throttling: {
-          rttMs: 40,
-          throughputKbps: 10240,
-          cpuSlowdownMultiplier: cpuSlowdown ?? 1,
-          requestLatencyMs: 0,
-          downloadThroughputKbps: 0,
-          uploadThroughputKbps: 0,
-        },
-      },
-    };
-  }
-  return {
-    extends: 'lighthouse:default',
-    settings: {
-      formFactor: 'mobile',
-      ...(cpuSlowdown !== null
-        ? {
-            throttling: {
-              rttMs: 150,
-              throughputKbps: 1638.4,
-              cpuSlowdownMultiplier: cpuSlowdown,
-              requestLatencyMs: 562.5,
-              downloadThroughputKbps: 1474.56,
-              uploadThroughputKbps: 675,
-            },
-          }
-        : {}),
-    },
-  };
-}
-
-interface RawAuditItem {
-  readonly id?: string;
-  readonly title?: string;
-  readonly score?: number | null;
-  readonly scoreDisplayMode?: string;
-  readonly errorMessage?: string;
-  readonly displayValue?: string;
-  readonly numericValue?: number;
-  readonly details?: { readonly items?: readonly Record<string, unknown>[] };
-}
-
-const CATEGORIES = [
-  'performance',
-  'accessibility',
-  'best-practices',
-  'seo',
-] as const;
-
-/**
- * 单趟轻量提取 Lighthouse LHR 摘要 (纯函数, 0 深拷贝)。
- * 严格保留缺失类别得分为 `null`, 确保 `--strict` 绝不会把缺失得分误判为通过。
- */
-export function extractLighthouseSummary(input: {
-  lhr: Record<string, unknown>;
-  preset: LighthousePreset;
-  elapsedMs: number;
-  htmlPath?: string;
-  jsonPath?: string;
-}): LighthousePresetSummary {
-  const { lhr, preset, elapsedMs, htmlPath, jsonPath } = input;
-  const categories = (lhr.categories ?? {}) as Record<
-    string,
-    { score?: unknown } | undefined
-  >;
-  const scores: Record<string, number | null> = {};
-  for (const key of CATEGORIES) {
-    const rawScore = categories[key]?.score;
-    scores[key] =
-      typeof rawScore === 'number' && Number.isFinite(rawScore)
-        ? Math.round(rawScore * 100)
-        : null;
-  }
-
-  const audits = (lhr.audits ?? {}) as Record<string, RawAuditItem | undefined>;
-  const longTaskAudit = audits['long-tasks'];
-  const longTasksAuditPresent =
-    longTaskAudit !== undefined &&
-    longTaskAudit.scoreDisplayMode !== 'error' &&
-    longTaskAudit.errorMessage === undefined;
-  const rawLongTasks = Array.isArray(longTaskAudit?.details?.items)
-    ? longTaskAudit.details.items
-    : [];
-  const longTasks: LighthouseLongTask[] = [];
-  for (const item of rawLongTasks) {
-    longTasks.push({
-      url: sanitizeLine(String(item.url ?? 'Unattributable')),
-      startMs: Math.round(Number(item.startTime ?? 0)),
-      durationMs: Math.round(Number(item.duration ?? 0)),
-    });
-  }
-
-  const mtItems = Array.isArray(
-    audits['mainthread-work-breakdown']?.details?.items,
-  )
-    ? audits['mainthread-work-breakdown']!.details!.items!
-    : [];
-  const mainThreadTop: LighthouseMainThreadItem[] = [];
-  for (const item of mtItems) {
-    const dur = Number(item.duration ?? 0);
-    if (dur < 5) continue;
-    mainThreadTop.push({
-      groupLabel: sanitizeLine(String(item.groupLabel ?? '')),
-      durationMs: Math.round(dur),
-    });
-    if (mainThreadTop.length >= 6) break;
-  }
-
-  const bootItems = Array.isArray(audits['bootup-time']?.details?.items)
-    ? audits['bootup-time']!.details!.items!
-    : [];
-  const bootupTop: LighthouseBootupItem[] = [];
-  const bootLimit = Math.min(5, bootItems.length);
-  for (let i = 0; i < bootLimit; i += 1) {
-    const item = bootItems[i]!;
-    bootupTop.push({
-      url: sanitizeLine(String(item.url ?? '')),
-      totalMs: Math.round(Number(item.total ?? 0)),
-      scriptingMs: Math.round(Number(item.scripting ?? 0)),
-    });
-  }
-
-  const findings: LighthouseFinding[] = [];
-  for (const id in audits) {
-    if (!Object.hasOwn(audits, id)) continue;
-    const audit = audits[id];
-    if (audit === undefined) continue;
-    const score = typeof audit.score === 'number' ? audit.score : null;
-    const mode = audit.scoreDisplayMode;
-    const isFail =
-      score !== null &&
-      score < 1 &&
-      mode !== 'manual' &&
-      mode !== 'notApplicable' &&
-      mode !== 'informative';
-    const isLongTaskWarn = id === 'long-tasks' && longTasks.length > 0;
-    if (isFail || isLongTaskWarn) {
-      findings.push({
-        id,
-        title: sanitizeLine(String(audit.title ?? id)),
-        score,
-        displayValue: sanitizeLine(String(audit.displayValue ?? '')),
-      });
-    }
-  }
-  findings.sort((a, b) => (a.score ?? 1) - (b.score ?? 1));
-
-  const tbtNum = audits['total-blocking-time']?.numericValue;
-  const clsNum = audits['cumulative-layout-shift']?.numericValue;
-  const ttfbNum = audits['server-response-time']?.numericValue;
-  const rawErr = lhr.runtimeError as
-    { code?: unknown; message?: unknown } | undefined;
-  const runtimeError =
-    rawErr !== undefined &&
-    (typeof rawErr.message === 'string' || typeof rawErr.code === 'string') &&
-    rawErr.code !== 'NO_ERROR'
-      ? {
-          ...(typeof rawErr.code === 'string' ? { code: rawErr.code } : {}),
-          message: sanitizeLine(
-            String(rawErr.message ?? rawErr.code ?? 'Runtime error'),
-          ),
-        }
-      : undefined;
-
-  return {
-    preset,
-    scores,
-    metrics: {
-      fcp: sanitizeLine(audits['first-contentful-paint']?.displayValue ?? '-'),
-      lcp: sanitizeLine(
-        audits['largest-contentful-paint']?.displayValue ?? '-',
-      ),
-      tbt: sanitizeLine(audits['total-blocking-time']?.displayValue ?? '-'),
-      tbtMs:
-        typeof tbtNum === 'number' && Number.isFinite(tbtNum)
-          ? Math.round(tbtNum)
-          : null,
-      cls: sanitizeLine(audits['cumulative-layout-shift']?.displayValue ?? '-'),
-      clsValue:
-        typeof clsNum === 'number' && Number.isFinite(clsNum) ? clsNum : null,
-      si: sanitizeLine(audits['speed-index']?.displayValue ?? '-'),
-      ttfb: sanitizeLine(audits['server-response-time']?.displayValue ?? '-'),
-      ttfbMs:
-        typeof ttfbNum === 'number' && Number.isFinite(ttfbNum)
-          ? Math.round(ttfbNum)
-          : null,
-    },
-    longTasks,
-    longTasksAuditPresent,
-    mainThreadTop,
-    bootupTop,
-    findings,
-    ...(runtimeError !== undefined ? { runtimeError } : {}),
-    ...(htmlPath !== undefined ? { htmlPath } : {}),
-    ...(jsonPath !== undefined ? { jsonPath } : {}),
-    elapsedMs,
-  };
-}
-
 /** 默认进程内可编程 Lighthouse 执行器 */
 export async function defaultLighthouseRunner(
   input: LighthouseRunnerInput,
@@ -356,7 +145,7 @@ export async function defaultLighthouseRunner(
       output: input.writeReports ? ['html', 'json'] : ['json'],
       logLevel: 'error',
       locale: input.locale,
-      onlyCategories: [...CATEGORIES],
+      onlyCategories: [...LIGHTHOUSE_CATEGORIES],
     },
     buildLighthouseConfig(input.preset, input.cpuSlowdown),
   );
@@ -420,6 +209,8 @@ async function raceWithAbort<T>(
 /** 执行单个档位 Lighthouse 审计并按需写入 HTML/JSON 报告 */
 export async function runLighthousePresetAudit(options: {
   url: string;
+  route?: string;
+  multiRoute?: boolean;
   port: number;
   preset: LighthousePreset;
   cpuSlowdown: number | null;
@@ -427,6 +218,7 @@ export async function runLighthousePresetAudit(options: {
   writeReports: boolean;
   cwd: string;
   locale: SiteGateLocale;
+  waivers?: readonly WaiverRule[];
   signal?: AbortSignal;
   runner?: (input: LighthouseRunnerInput) => Promise<LighthouseRunnerOutput>;
 }): Promise<LighthousePresetSummary> {
@@ -451,12 +243,18 @@ export async function runLighthousePresetAudit(options: {
   let jsonPath: string | undefined;
   if (options.writeReports) {
     const absOutDir = resolve(options.cwd, options.outDir);
+    const slugPart =
+      options.multiRoute === true &&
+      options.route !== undefined &&
+      options.route !== '/'
+        ? `${toRouteReportSlug(options.route)}-`
+        : '';
     if (out.htmlReport !== undefined) {
-      htmlPath = join(absOutDir, `report-${options.preset}.html`);
+      htmlPath = join(absOutDir, `report-${slugPart}${options.preset}.html`);
       await writeTextFile(htmlPath, out.htmlReport);
     }
     if (out.jsonReport !== undefined) {
-      jsonPath = join(absOutDir, `report-${options.preset}.json`);
+      jsonPath = join(absOutDir, `report-${slugPart}${options.preset}.json`);
       await writeTextFile(jsonPath, out.jsonReport);
     }
   }
@@ -465,8 +263,11 @@ export async function runLighthousePresetAudit(options: {
   return extractLighthouseSummary({
     lhr: out.lhr,
     preset: options.preset,
+    route: options.route,
+    url: options.url,
     elapsedMs,
     htmlPath,
     jsonPath,
+    waivers: options.waivers,
   });
 }

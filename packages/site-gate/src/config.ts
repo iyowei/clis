@@ -1,6 +1,6 @@
 /**
  * `site-gate` 配置发现、安全读取与默认值常量 (`config.ts`)。
- * 优先级: 显式 --config > SITE_GATE_CONFIG > cwd (site-gate.config.json / .site-gaterc.json / package.json#siteGate)。
+ * 优先级: 显式 --config > SITE_GATE_CONFIG > cwd (.site-gate.json / site-gate.config.json / .site-gaterc.json / package.json#siteGate)。
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -13,6 +13,7 @@ import type { LighthouseThresholds, SiteGateConfig } from './types.ts';
 export { validateSiteGateConfig };
 
 export const DEFAULT_CONFIG_FILENAMES = [
+  '.site-gate.json',
   'site-gate.config.json',
   '.site-gaterc.json',
 ] as const;
