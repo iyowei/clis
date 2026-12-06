@@ -324,15 +324,23 @@ function evaluateSmokeChecks(
     });
     return;
   }
+  const passMsg =
+    smoke.mode === 'command'
+      ? sgT(
+          locale,
+          `外部冒烟命令通过 (${smoke.elapsedMs}ms)`,
+          `External smoke command passed (${smoke.elapsedMs}ms)`,
+        )
+      : sgT(
+          locale,
+          `CDP 冒烟通过 (${smoke.steps.length} 步, ${smoke.pageExceptions.length} 异常, ${smoke.consoleErrors.length} 控制台错误, ${smoke.failedRequests.length} 失败请求)`,
+          `CDP smoke passed (${smoke.steps.length} steps, ${smoke.pageExceptions.length} exceptions, ${smoke.consoleErrors.length} console errors, ${smoke.failedRequests.length} failed requests)`,
+        );
   checks.push({
     id: 'smoke',
     gate: 'smoke',
     status: 'pass',
-    message: sgT(
-      locale,
-      `CDP 冒烟通过 (${smoke.steps.length} 步, 0 异常, 0 控制台错误, 0 失败请求)`,
-      `CDP smoke passed (${smoke.steps.length} steps, 0 exceptions, 0 console errors, 0 failed requests)`,
-    ),
+    message: passMsg,
   });
 }
 

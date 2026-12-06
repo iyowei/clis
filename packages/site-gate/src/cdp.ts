@@ -42,10 +42,19 @@ export async function waitForCdpPageWsUrl(options: {
         sgT(locale, 'CDP 连接已取消', 'CDP connection cancelled'),
       );
     }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    const probeCtrl = new AbortController();
+    const onParentAbort = (): void => probeCtrl.abort();
+    options.signal?.addEventListener('abort', onParentAbort, { once: true });
+    const probeTimer = setTimeout(
+      () => probeCtrl.abort(),
+      Math.min(remainingMs, 1500),
+    );
     try {
       const resp = await fetchFn(
         `http://127.0.0.1:${options.debugPort}/json/list`,
-        { signal: options.signal },
+        { signal: probeCtrl.signal },
       );
       if (resp.ok) {
         const targets = (await resp.json()) as Array<{
@@ -60,11 +69,19 @@ export async function waitForCdpPageWsUrl(options: {
         if (page?.webSocketDebuggerUrl !== undefined) {
           return page.webSocketDebuggerUrl;
         }
+      } else {
+        await resp.body?.cancel().catch(() => {});
       }
     } catch {
       // 尚未就绪
+    } finally {
+      clearTimeout(probeTimer);
+      options.signal?.removeEventListener('abort', onParentAbort);
     }
-    await sleepMs(30, options.signal);
+    const sleepBudget = Math.min(30, Math.max(0, deadline - Date.now()));
+    if (sleepBudget > 0) {
+      await sleepMs(sleepBudget, options.signal);
+    }
   }
 
   throw new SiteGateError(
@@ -104,36 +121,67 @@ export class CdpClient {
   public static async connect(
     wsUrl: string,
     timeoutMs = 10_000,
+    signal?: AbortSignal,
   ): Promise<CdpClient> {
+    if (signal?.aborted === true) {
+      throw new SiteGateError('CANCELLED', 'Cancelled');
+    }
     const ws = new WebSocket(wsUrl);
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        ws.close();
-        reject(
-          new SiteGateError('CDP_ERROR', `CDP connect timed out: ${wsUrl}`),
-        );
-      }, timeoutMs);
-      ws.addEventListener(
-        'open',
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-      ws.addEventListener(
-        'error',
-        () => {
-          clearTimeout(timer);
+      let settled = false;
+      const done = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onError);
+        ws.removeEventListener('close', onClose);
+        fn();
+      };
+      const onOpen = (): void => done(resolve);
+      const onError = (): void =>
+        done(() =>
           reject(
             new SiteGateError(
               'CDP_ERROR',
               `CDP WebSocket connection failed: ${wsUrl}`,
             ),
-          );
-        },
-        { once: true },
-      );
+          ),
+        );
+      const onClose = (): void =>
+        done(() =>
+          reject(
+            new SiteGateError(
+              'CDP_ERROR',
+              `CDP WebSocket closed during connect: ${wsUrl}`,
+            ),
+          ),
+        );
+      const onAbort = (): void => {
+        try {
+          ws.close();
+        } catch {
+          // 忽略
+        }
+        done(() => reject(new SiteGateError('CANCELLED', 'Cancelled')));
+      };
+      const timer = setTimeout(() => {
+        try {
+          ws.close();
+        } catch {
+          // 忽略
+        }
+        done(() =>
+          reject(
+            new SiteGateError('CDP_ERROR', `CDP connect timed out: ${wsUrl}`),
+          ),
+        );
+      }, timeoutMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onError, { once: true });
+      ws.addEventListener('close', onClose, { once: true });
     });
     return new CdpClient(ws);
   }
@@ -212,9 +260,16 @@ export class CdpClient {
       if (signal?.aborted === true) {
         throw new SiteGateError('CANCELLED', 'Cancelled');
       }
-      const ok = await this.evalValue<boolean>(`Boolean(${expression})`);
+      const remainingMs = Math.max(100, deadline - Date.now());
+      const ok = await this.evalValue<boolean>(
+        `Boolean(${expression})`,
+        remainingMs,
+      );
       if (ok) return;
-      await sleepMs(45, signal);
+      const sleepBudget = Math.min(45, Math.max(0, deadline - Date.now()));
+      if (sleepBudget > 0) {
+        await sleepMs(sleepBudget, signal);
+      }
     }
     throw new SiteGateError(
       'SMOKE_FAILED',

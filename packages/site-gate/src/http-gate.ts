@@ -4,6 +4,7 @@
  */
 import { SiteGateError } from './errors.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
+import { resolveSameOriginUrl } from './runtime.ts';
 import type {
   HttpGateConfig,
   HttpGateResult,
@@ -32,31 +33,7 @@ function resolveRouteUrl(
 ): string {
   const base = new URL(targetUrl);
   if (routePath === '' || routePath === '.') return base.href;
-  if (
-    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(routePath) ||
-    routePath.startsWith('//')
-  ) {
-    throw new SiteGateError(
-      'INVALID_ARGUMENT',
-      sgT(
-        locale,
-        `安全拦截: HTTP 路由路径不可指定外部协议或跨源地址 (${routePath})`,
-        `Security error: HTTP route path must be same-origin relative (${routePath})`,
-      ),
-    );
-  }
-  const resolved = new URL(routePath, base.origin);
-  if (resolved.origin !== base.origin) {
-    throw new SiteGateError(
-      'INVALID_ARGUMENT',
-      sgT(
-        locale,
-        `安全拦截: HTTP 路由解析结果逃出目标源 (${routePath})`,
-        `Security error: HTTP route resolved outside target origin (${routePath})`,
-      ),
-    );
-  }
-  return resolved.href;
+  return resolveSameOriginUrl(base.origin, routePath, locale, 'HTTP route');
 }
 
 function checkEncodingMatch(
@@ -101,10 +78,12 @@ async function probeSingleRoute(options: {
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
 
   const startedAt = performance.now();
+  const redirectMode =
+    expectStatus >= 300 && expectStatus < 400 ? 'manual' : 'follow';
   try {
     const response = await fetchFn(url, {
       method,
-      redirect: 'follow',
+      redirect: redirectMode,
       headers: {
         'Accept-Encoding': 'br, gzip, deflate',
         Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
@@ -112,8 +91,8 @@ async function probeSingleRoute(options: {
       signal: controller.signal,
     });
     const ttfbMs = Math.max(0, Math.round(performance.now() - startedAt));
-    // 排空响应体防止连接池句柄泄漏
-    await response.arrayBuffer().catch(() => {});
+    // 取消流式响应体防止大响应缓冲 OOM 与连接池句柄泄漏
+    await response.body?.cancel().catch(() => {});
 
     const headerMap = collectHeaderMap(response.headers);
     const contentEncoding = headerMap['content-encoding'] ?? null;

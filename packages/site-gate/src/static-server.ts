@@ -7,11 +7,16 @@
  */
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { extname, isAbsolute, join, posix, relative, resolve } from 'node:path';
+import { extname, join, posix, resolve } from 'node:path';
 
 import { SiteGateError } from './errors.ts';
 import { type SiteGateLocale, sgT } from './locale.ts';
-import { createBunFileResponse, startFetchServer } from './runtime.ts';
+import {
+  createBunFileResponse,
+  isPathWithinRoot,
+  resolveSameOriginUrl,
+  startFetchServer,
+} from './runtime.ts';
 import type { RunningTarget } from './types.ts';
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
@@ -114,7 +119,8 @@ export function normalizeStaticPath(
     return null;
   }
   if (/\p{Cc}/u.test(decoded)) return null;
-  if (decoded.split(/[\\/]/).includes('..')) return null;
+  if (decoded.includes('\\')) return null;
+  if (decoded.split('/').includes('..')) return null;
 
   const normBase = normalizeBasePath(basePath);
   let target = decoded;
@@ -129,7 +135,9 @@ export function normalizeStaticPath(
   const normalized = posix.normalize(
     target.startsWith('/') ? target : `/${target}`,
   );
-  if (normalized.includes('..') || !normalized.startsWith('/')) return null;
+  if (normalized.split('/').includes('..') || !normalized.startsWith('/')) {
+    return null;
+  }
   if (normalized === '/' || normalized.endsWith('/')) {
     return `${normalized}index.html`;
   }
@@ -144,8 +152,7 @@ function isInsideRoot(realRoot: string, candidatePath: string): string | null {
   } catch {
     return null;
   }
-  const rel = relative(realRoot, realCandidate);
-  if (rel.startsWith('..') || isAbsolute(rel)) return null;
+  if (!isPathWithinRoot(realRoot, realCandidate)) return null;
   try {
     if (!statSync(realCandidate).isFile()) return null;
   } catch {
@@ -257,7 +264,12 @@ export async function createStaticSiteServer(
       safeFile,
       req.headers.get('accept-encoding'),
     );
-    const st = statSync(chosen.filePath);
+    let st: ReturnType<typeof statSync>;
+    try {
+      st = statSync(chosen.filePath);
+    } catch {
+      return buildNotFoundResponse();
+    }
     const ext = extname(resolvedRel).toLowerCase();
     const isHtml = ext === '.html' || ext === '.htm';
     const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
@@ -292,16 +304,33 @@ export async function createStaticSiteServer(
   };
 
   const server = await startFetchServer(fetchHandler, '127.0.0.1');
-  const entryPath = options.entryPath?.startsWith('/')
-    ? options.entryPath
-    : `/${options.entryPath ?? ''}`;
-  const fullPath =
-    basePath !== '' && !entryPath.startsWith(basePath)
-      ? `${basePath}${entryPath}`
-      : entryPath;
+  const rawEntry = options.entryPath?.trim() ?? '';
+  let targetUrl: string;
+  if (rawEntry === '' || rawEntry === '/') {
+    targetUrl =
+      basePath !== '' ? `${server.url}${basePath}/` : `${server.url}/`;
+  } else {
+    const safeUrl = resolveSameOriginUrl(
+      server.url,
+      rawEntry,
+      locale,
+      'entryPath',
+    );
+    const parsedEntry = new URL(safeUrl);
+    const entryPathOnly = parsedEntry.pathname;
+    if (
+      basePath !== '' &&
+      entryPathOnly !== basePath &&
+      !entryPathOnly.startsWith(`${basePath}/`)
+    ) {
+      targetUrl = `${server.url}${basePath}${entryPathOnly}${parsedEntry.search}${parsedEntry.hash}`;
+    } else {
+      targetUrl = safeUrl;
+    }
+  }
 
   return {
-    url: `${server.url}${fullPath}`,
+    url: targetUrl,
     origin: server.url,
     mode: 'static',
     detail: realRoot,

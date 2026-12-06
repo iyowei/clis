@@ -114,6 +114,15 @@ function renderLighthouseSection(
         `  - [${tag}] ${f.id}: ${f.title}${f.displayValue !== '' ? ` (${f.displayValue})` : ''}`,
       );
     }
+    if (summary.findings.length > 12) {
+      lines.push(
+        p(
+          `  … ${t(locale, `其余 ${summary.findings.length - 12} 项详见完整报告`, `and ${summary.findings.length - 12} more in report`)}`,
+          '2',
+          color,
+        ),
+      );
+    }
   }
 
   if (summary.htmlPath !== undefined || summary.jsonPath !== undefined) {
@@ -172,10 +181,11 @@ export function renderGateReport(
       report.smoke.status === 'pass'
         ? p('✓', '1;32', color)
         : p('✗', '1;31', color);
-    lines.push(
-      '',
-      `${sMark} ${t(locale, 'CDP 运行时冒烟', 'CDP Runtime Smoke')} (${report.smoke.steps.length} ${t(locale, '步', 'steps')}, ${report.smoke.elapsedMs}ms)`,
-    );
+    const smokeTitle =
+      report.smoke.mode === 'command'
+        ? `${t(locale, '外部冒烟命令', 'External Smoke Command')} (${report.smoke.elapsedMs}ms)`
+        : `${t(locale, 'CDP 运行时冒烟', 'CDP Runtime Smoke')} (${report.smoke.steps.length} ${t(locale, '步', 'steps')}, ${report.smoke.elapsedMs}ms)`;
+    lines.push('', `${sMark} ${smokeTitle}`);
     for (const step of report.smoke.steps) {
       const icon = step.passed ? '✓' : '✗';
       lines.push(
@@ -198,14 +208,18 @@ export function renderGateReport(
   }
 
   if (report.verdict.failures.length > 0) {
-    lines.push(
-      '',
-      p(
-        `✗ ${t(locale, '门禁未通过', 'Gate failed')} (${report.verdict.failures.length}):`,
-        '1;31',
-        color,
-      ),
-    );
+    const header = report.strict
+      ? p(
+          `✗ ${t(locale, '门禁未通过', 'Gate failed')} (${report.verdict.failures.length}):`,
+          '1;31',
+          color,
+        )
+      : p(
+          `! ${t(locale, `建议模式发现 ${report.verdict.failures.length} 项未达标 (未开启 --strict, 退出码 0; 传 --strict 阻断)`, `Advisory: ${report.verdict.failures.length} check failure(s) (non-strict, exit 0; pass --strict to fail)`)}:`,
+          '1;33',
+          color,
+        );
+    lines.push('', header);
     for (const item of report.verdict.failures) {
       lines.push(`  - [${item.code ?? item.gate}] ${item.message}`);
     }

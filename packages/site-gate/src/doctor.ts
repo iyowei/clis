@@ -2,14 +2,20 @@
  * `@iyowei/site-gate` 只读环境体检 (`diagnoseSiteGate` / `site-gate doctor`)。
  * 严格零副作用: 不启动浏览器、不启动本地服务、不发外网请求。
  */
+import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-import { detectDefaultStaticDir } from './bridge.ts';
+import { detectDefaultStaticDir, splitSafeCommand } from './bridge.ts';
 import { resolveChromePath } from './chrome.ts';
 import { loadSiteGateConfig, resolveSiteGateConfigPath } from './config.ts';
 import { probeLighthousePackage } from './lighthouse-gate.ts';
 import { type SiteGateLocale, pickLocale, sgT } from './locale.ts';
-import { getRuntimeInfo } from './runtime.ts';
+import {
+  getRuntimeInfo,
+  isExistingFile,
+  isPlatformAbsolutePath,
+  resolveAbsoluteFromPath,
+} from './runtime.ts';
 import type {
   SiteGateConfig,
   SiteGateDeps,
@@ -55,6 +61,7 @@ export function diagnoseSiteGate(
     }
   }
 
+  const projectRoot = discovered !== null ? dirname(discovered.path) : cwd;
   let defaultBridge: SiteGateDoctorReport['defaultBridge'];
   if (loadedConfig.url !== undefined && loadedConfig.url.trim() !== '') {
     defaultBridge = {
@@ -63,14 +70,41 @@ export function diagnoseSiteGate(
       detail: loadedConfig.url,
     };
   } else if (loadedConfig.bridge?.type === 'module') {
+    const entry = loadedConfig.bridge.entry?.trim() ?? '';
+    const entryAbs = entry !== '' ? resolve(projectRoot, entry) : '';
+    const entryFound = entryAbs !== '' && isExistingFile(entryAbs);
     defaultBridge = {
-      detected: true,
+      detected: entryFound,
       mode: 'module',
-      detail: loadedConfig.bridge.entry ?? 'module',
+      detail: entryFound
+        ? entry
+        : sgT(
+            locale,
+            `模块桥接入口不存在: ${entry || '(空)'}`,
+            `Module bridge entry not found: ${entry || '(empty)'}`,
+          ),
     };
   } else if (loadedConfig.bridge?.type === 'command') {
+    let rawBin = '';
+    if (
+      loadedConfig.bridge.argv !== undefined &&
+      loadedConfig.bridge.argv.length > 0
+    ) {
+      rawBin = loadedConfig.bridge.argv[0] ?? '';
+    } else if (loadedConfig.bridge.command !== undefined) {
+      try {
+        rawBin = splitSafeCommand(loadedConfig.bridge.command, locale)[0] ?? '';
+      } catch {
+        rawBin = '';
+      }
+    }
+    const binOk =
+      rawBin !== '' &&
+      (isPlatformAbsolutePath(rawBin)
+        ? isExistingFile(rawBin)
+        : resolveAbsoluteFromPath([rawBin]) !== null);
     defaultBridge = {
-      detected: true,
+      detected: binOk,
       mode: 'command',
       detail:
         loadedConfig.bridge.argv?.join(' ') ??
@@ -78,17 +112,34 @@ export function diagnoseSiteGate(
         'command',
     };
   } else {
-    const projectRoot = discovered !== null ? dirname(discovered.path) : cwd;
+    const configuredDir = loadedConfig.bridge?.dir?.trim();
     const staticDir =
-      loadedConfig.bridge?.type === 'static' &&
-      loadedConfig.bridge.dir !== undefined
-        ? resolve(projectRoot, loadedConfig.bridge.dir)
+      configuredDir !== undefined && configuredDir !== ''
+        ? resolve(projectRoot, configuredDir)
         : detectDefaultStaticDir(projectRoot);
-    if (staticDir !== null) {
+    let dirExists = false;
+    if (staticDir !== null && existsSync(staticDir)) {
+      try {
+        dirExists = statSync(staticDir).isDirectory();
+      } catch {
+        dirExists = false;
+      }
+    }
+    if (staticDir !== null && dirExists) {
       defaultBridge = {
         detected: true,
         mode: 'static',
         detail: staticDir,
+      };
+    } else if (staticDir !== null) {
+      defaultBridge = {
+        detected: false,
+        mode: 'static',
+        detail: sgT(
+          locale,
+          `静态目录不存在: ${staticDir}`,
+          `Static directory does not exist: ${staticDir}`,
+        ),
       };
     } else {
       defaultBridge = {

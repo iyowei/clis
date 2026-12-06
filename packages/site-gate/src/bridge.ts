@@ -6,13 +6,18 @@
  * 4) 默认静态服务桥接 (`static` 或 `auto` 自动发现 `dist/web` / `dist` / `build` / `out` / `public` / `.`)
  */
 import { existsSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { splitSafeCommand, startCommandBridge } from './bridge-command.ts';
 import { SiteGateError } from './errors.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
-import { assertSafeHttpUrl, startFetchServer } from './runtime.ts';
+import {
+  assertSafeHttpUrl,
+  isPathWithinRoot,
+  resolveSameOriginUrl,
+  startFetchServer,
+} from './runtime.ts';
 import { createStaticSiteServer } from './static-server.ts';
 import type { BridgeConfig, ModuleExportKind, RunningTarget } from './types.ts';
 
@@ -62,8 +67,7 @@ function assertPathWithinProject(
     );
   }
   const realTarget = (realpathSync.native ?? realpathSync)(absTarget);
-  const rel = relative(realRoot, realTarget);
-  if (rel.startsWith('..') || isAbsolute(rel)) {
+  if (!isPathWithinRoot(realRoot, realTarget)) {
     throw new SiteGateError(
       'BRIDGE_FAILED',
       sgT(
@@ -223,8 +227,7 @@ async function startModuleBridge(
   const realRoot = (realpathSync.native ?? realpathSync)(resolve(projectRoot));
   for (const reqFile of bridge.requireFiles ?? []) {
     const absReq = resolve(projectRoot, reqFile);
-    const relReq = relative(realRoot, absReq);
-    if (relReq.startsWith('..') || isAbsolute(relReq)) {
+    if (!isPathWithinRoot(realRoot, absReq)) {
       throw new SiteGateError(
         'BRIDGE_FAILED',
         sgT(
@@ -245,8 +248,7 @@ async function startModuleBridge(
       );
     }
     const realReq = (realpathSync.native ?? realpathSync)(absReq);
-    const relReal = relative(realRoot, realReq);
-    if (relReal.startsWith('..') || isAbsolute(relReal)) {
+    if (!isPathWithinRoot(realRoot, realReq)) {
       throw new SiteGateError(
         'BRIDGE_FAILED',
         sgT(
@@ -282,7 +284,9 @@ async function startModuleBridge(
   if (resolved.customServer !== undefined) {
     const parsed = assertSafeHttpUrl(resolved.customServer.url, locale);
     const fullUrl =
-      entryPath === '/' ? parsed.href : new URL(entryPath, parsed.origin).href;
+      entryPath === '/'
+        ? parsed.href
+        : resolveSameOriginUrl(parsed.origin, entryPath, locale, 'path');
     return {
       url: fullUrl,
       origin: parsed.origin,
@@ -293,8 +297,15 @@ async function startModuleBridge(
   }
 
   const server = await startFetchServer(resolved.fetch!, '127.0.0.1');
+  let targetUrl: string;
+  try {
+    targetUrl = resolveSameOriginUrl(server.url, entryPath, locale, 'path');
+  } catch (error) {
+    await server.stop().catch(() => {});
+    throw error;
+  }
   return {
-    url: `${server.url}${entryPath}`,
+    url: targetUrl,
     origin: server.url,
     mode: 'module',
     detail: `${bridge.entry}${bridge.export !== undefined ? `#${bridge.export}` : ''}`,
@@ -317,11 +328,16 @@ export async function startTargetBridge(options: {
 
   if (options.url !== undefined && options.url.trim() !== '') {
     const parsed = assertSafeHttpUrl(options.url.trim(), locale);
+    const explicitPath = options.path?.trim();
+    const resolvedUrl =
+      explicitPath !== undefined && explicitPath !== ''
+        ? resolveSameOriginUrl(parsed.origin, explicitPath, locale, 'path')
+        : parsed.href;
     return {
-      url: parsed.href,
+      url: resolvedUrl,
       origin: parsed.origin,
       mode: 'url',
-      detail: parsed.href,
+      detail: resolvedUrl,
       stop: async () => {},
     };
   }

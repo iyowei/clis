@@ -3,19 +3,134 @@
  * 零 shell 元字符安全分词 + 绝对 PATH 解析 + 空闲 PORT 注入 + HTTP 就绪轮询 + 退出回收。
  */
 import { spawn } from 'node:child_process';
-import { isAbsolute } from 'node:path';
+import { win32 } from 'node:path';
 
 import { SiteGateError } from './errors.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
 import {
   allocateFreePort,
   isExistingFile,
+  isPlatformAbsolutePath,
   resolveAbsoluteFromPath,
+  resolveSameOriginUrl,
   sleepMs,
+  waitWithTimeout,
 } from './runtime.ts';
 import type { BridgeConfig, RunningTarget } from './types.ts';
 
 const SHELL_META_RE = /[;&|`$<>()\r\n\0]/;
+const CMD_BATCH_EXT_RE = /\.(?:cmd|bat)$/i;
+const CMD_META_OR_SPACE_RE = /[\s&|<>^()%!=;,]/;
+const CMD_FORBIDDEN_RE = /[\r\n\0"]/;
+const CMD_PERCENT_HAZARD_RE = /[&|<>^()]/;
+
+export interface SafeSpawnInvocation {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly windowsVerbatimArguments?: boolean;
+}
+
+function wrapCmdQuotes(segment: string): string {
+  return `"${segment.replace(/(\\+)$/, '$1$1')}"`;
+}
+
+function escapeWin32BatchToken(token: string, isPath: boolean): string | null {
+  if (CMD_FORBIDDEN_RE.test(token)) return null;
+  if (token.includes('%') && CMD_PERCENT_HAZARD_RE.test(token)) return null;
+  if (token === '') return isPath ? null : '""';
+  if (!isPath && !CMD_META_OR_SPACE_RE.test(token)) return token;
+  if (!/[%!]/.test(token)) return wrapCmdQuotes(token);
+  const esc = isPath ? '^' : '^^^';
+  let out = '';
+  let buf = '';
+  for (const ch of token) {
+    if (ch === '%' || ch === '!') {
+      if (buf !== '') {
+        out += wrapCmdQuotes(buf);
+        buf = '';
+      }
+      out += `${esc}${ch}`;
+    } else {
+      buf += ch;
+    }
+  }
+  if (buf !== '') out += wrapCmdQuotes(buf);
+  return out;
+}
+
+/** 构造跨平台安全 spawn 调用规格 (Windows `.cmd`/`.bat` 经 ComSpec `/d /s /c` + `windowsVerbatimArguments`) */
+export function buildSafeSpawnInvocation(
+  binPath: string,
+  args: readonly string[],
+  options: {
+    readonly platform?: NodeJS.Platform;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly locale?: SiteGateLocale;
+  } = {},
+): SafeSpawnInvocation {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const locale = options.locale ?? 'zh';
+  if (platform !== 'win32' || !CMD_BATCH_EXT_RE.test(binPath)) {
+    return { command: binPath, args: [...args] };
+  }
+  const all = [binPath, ...args];
+  if (
+    all.some((t) => t.includes('%')) &&
+    all.some((t) => CMD_PERCENT_HAZARD_RE.test(t))
+  ) {
+    throw new SiteGateError(
+      'INVALID_ARGUMENT',
+      sgT(
+        locale,
+        '安全拦截: Windows 批处理参数禁止同时包含 % 与元字符 (&|<>^())',
+        'Security error: Windows batch arguments cannot combine % with shell metacharacters',
+      ),
+    );
+  }
+  const escPath = escapeWin32BatchToken(binPath, true);
+  if (escPath === null) {
+    throw new SiteGateError(
+      'INVALID_ARGUMENT',
+      sgT(
+        locale,
+        `安全拦截: 批处理路径包含非法字符 (${binPath})`,
+        `Security error: invalid characters in batch executable path (${binPath})`,
+      ),
+    );
+  }
+  const escArgs: string[] = [];
+  for (const arg of args) {
+    const escaped = escapeWin32BatchToken(arg, false);
+    if (escaped === null) {
+      throw new SiteGateError(
+        'INVALID_ARGUMENT',
+        sgT(
+          locale,
+          '安全拦截: Windows 批处理参数包含禁止字符 (双引号或换行)',
+          'Security error: Windows batch argument contains forbidden characters (quotes/newlines)',
+        ),
+      );
+    }
+    escArgs.push(escaped);
+  }
+  const rawComSpec = env.ComSpec?.trim() || env.COMSPEC?.trim() || '';
+  const comSpec =
+    rawComSpec !== '' && isPlatformAbsolutePath(rawComSpec, 'win32')
+      ? rawComSpec
+      : win32.join(
+          env.SystemRoot?.trim() || 'C:\\Windows',
+          'System32',
+          'cmd.exe',
+        );
+  const cmdLine =
+    escArgs.length > 0 ? `${escPath} ${escArgs.join(' ')}` : escPath;
+  return {
+    command: comSpec,
+    args: ['/d', '/s', '/c', `"${cmdLine}"`],
+    windowsVerbatimArguments: true,
+  };
+}
 
 /** 安全拆分外部命令字符串 (支持单双引号, 严格拒绝 shell 元字符以防注入) */
 export function splitSafeCommand(
@@ -71,10 +186,24 @@ export function splitSafeCommand(
   return tokens;
 }
 
-function normalizePath(rawPath?: string): string {
-  const trimmed = rawPath?.trim() ?? '';
-  if (trimmed === '' || trimmed === '/') return '/';
-  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+function signalProcessTree(
+  child: ReturnType<typeof spawn>,
+  sig: NodeJS.Signals,
+): void {
+  const pid = child.pid;
+  if (process.platform !== 'win32' && typeof pid === 'number' && pid > 0) {
+    try {
+      process.kill(-pid, sig);
+      return;
+    } catch {
+      // 回退到单进程信号
+    }
+  }
+  try {
+    child.kill(sig);
+  } catch {
+    // 忽略已退出进程
+  }
 }
 
 /** 启动子进程命令桥接, 注入 PORT=freePort 并轮询 readyPath 直至就绪 */
@@ -88,6 +217,14 @@ export async function startCommandBridge(options: {
 }): Promise<RunningTarget> {
   const { projectRoot, bridge, entryPath, locale, signal } = options;
   const fetchFn = options.fetchFn ?? fetch;
+  const isAborted = (): boolean => signal?.aborted === true;
+
+  if (isAborted()) {
+    throw new SiteGateError(
+      'CANCELLED',
+      sgT(locale, '命令桥接启动已取消', 'Command bridge startup cancelled'),
+    );
+  }
 
   let argv: string[] = [];
   if (bridge.argv !== undefined && bridge.argv.length > 0) {
@@ -108,7 +245,7 @@ export async function startCommandBridge(options: {
 
   const rawBin = argv[0]!;
   let resolvedBin: string | null = null;
-  if (isAbsolute(rawBin)) {
+  if (isPlatformAbsolutePath(rawBin)) {
     resolvedBin = isExistingFile(rawBin) ? rawBin : null;
   } else {
     resolvedBin = resolveAbsoluteFromPath([rawBin]);
@@ -124,24 +261,22 @@ export async function startCommandBridge(options: {
     );
   }
 
+  const invocation = buildSafeSpawnInvocation(resolvedBin, argv.slice(1), {
+    locale,
+  });
+
   const port = await allocateFreePort();
   const origin = `http://127.0.0.1:${port}`;
-  const readyPath = normalizePath(bridge.readyPath ?? entryPath);
-  const readyParsed = new URL(readyPath, origin);
-  if (readyParsed.origin !== origin) {
-    throw new SiteGateError(
-      'INVALID_ARGUMENT',
-      sgT(
-        locale,
-        `安全拦截: readyPath 不可逃出本地服务源 (${readyPath})`,
-        `Security error: readyPath must stay on local server origin (${readyPath})`,
-      ),
-    );
-  }
-  const readyUrl = readyParsed.href;
+  const entryUrl = resolveSameOriginUrl(origin, entryPath, locale, 'path');
+  const readyUrl = resolveSameOriginUrl(
+    origin,
+    bridge.readyPath ?? entryPath,
+    locale,
+    'readyPath',
+  );
   const readyTimeoutMs = bridge.readyTimeoutMs ?? 15_000;
 
-  const child = spawn(resolvedBin, argv.slice(1), {
+  const child = spawn(invocation.command, [...invocation.args], {
     cwd: projectRoot,
     env: {
       ...process.env,
@@ -150,7 +285,11 @@ export async function startCommandBridge(options: {
       PORT: String(port),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
+    detached: process.platform !== 'win32',
     windowsHide: true,
+    ...(invocation.windowsVerbatimArguments === true
+      ? { windowsVerbatimArguments: true }
+      : {}),
   });
 
   let exited = false;
@@ -172,68 +311,82 @@ export async function startCommandBridge(options: {
     });
   });
 
+  let stopped = false;
   const stop = async (): Promise<void> => {
+    if (stopped) return;
+    stopped = true;
     if (exited) return;
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      // 忽略
-    }
-    await Promise.race([exitPromise, sleepMs(2500).catch(() => {})]);
+    signalProcessTree(child, 'SIGTERM');
+    await waitWithTimeout(exitPromise, 2500);
     if (!exited) {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // 忽略
-      }
-      await Promise.race([exitPromise, sleepMs(1000).catch(() => {})]);
+      signalProcessTree(child, 'SIGKILL');
+      await waitWithTimeout(exitPromise, 1000);
     }
   };
 
-  const deadline = Date.now() + readyTimeoutMs;
-  while (Date.now() < deadline) {
-    if (signal?.aborted === true) {
-      await stop();
-      throw new SiteGateError(
-        'CANCELLED',
-        sgT(locale, '命令桥接启动已取消', 'Command bridge startup cancelled'),
-      );
-    }
-    if (exited) {
-      const detail = sanitizeLine(stderrBuf).slice(0, 240);
-      throw new SiteGateError(
-        'BRIDGE_FAILED',
-        sgT(
-          locale,
-          `命令桥接在就绪前退出 (exit=${String(exitCode)})${detail !== '' ? `: ${detail}` : ''}`,
-          `Command bridge exited before becoming ready (exit=${String(exitCode)})${detail !== '' ? `: ${detail}` : ''}`,
-        ),
-      );
-    }
-    try {
-      const resp = await fetchFn(readyUrl, { signal });
-      if (resp.status < 500) {
-        return {
-          url: `${origin}${entryPath}`,
-          origin,
-          mode: 'command',
-          detail: argv.join(' '),
-          stop,
-        };
+  try {
+    const deadline = Date.now() + readyTimeoutMs;
+    while (Date.now() < deadline) {
+      if (isAborted()) {
+        throw new SiteGateError(
+          'CANCELLED',
+          sgT(locale, '命令桥接启动已取消', 'Command bridge startup cancelled'),
+        );
       }
-    } catch {
-      // 尚未就绪
+      if (exited) {
+        const detail = sanitizeLine(stderrBuf).slice(0, 240);
+        throw new SiteGateError(
+          'BRIDGE_FAILED',
+          sgT(
+            locale,
+            `命令桥接在就绪前退出 (exit=${String(exitCode)})${detail !== '' ? `: ${detail}` : ''}`,
+            `Command bridge exited before becoming ready (exit=${String(exitCode)})${detail !== '' ? `: ${detail}` : ''}`,
+          ),
+        );
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      const probeCtrl = new AbortController();
+      const onParentAbort = (): void => probeCtrl.abort();
+      signal?.addEventListener('abort', onParentAbort, { once: true });
+      const probeTimer = setTimeout(
+        () => probeCtrl.abort(),
+        Math.min(remainingMs, 1500),
+      );
+      try {
+        const resp = await fetchFn(readyUrl, { signal: probeCtrl.signal });
+        await resp.body?.cancel().catch(() => {});
+        if (resp.status < 500) {
+          return {
+            url: entryUrl,
+            origin,
+            mode: 'command',
+            detail: argv.join(' '),
+            stop,
+          };
+        }
+      } catch {
+        // 尚未就绪或单次探测超时
+      } finally {
+        clearTimeout(probeTimer);
+        signal?.removeEventListener('abort', onParentAbort);
+      }
+      const sleepBudget = Math.min(40, Math.max(0, deadline - Date.now()));
+      if (sleepBudget > 0) {
+        await sleepMs(sleepBudget, signal);
+      }
     }
-    await sleepMs(40, signal);
-  }
 
-  await stop();
-  throw new SiteGateError(
-    'BRIDGE_FAILED',
-    sgT(
-      locale,
-      `命令桥接 ${readyUrl} 未在 ${readyTimeoutMs}ms 内就绪`,
-      `Command bridge ${readyUrl} did not become ready within ${readyTimeoutMs}ms`,
-    ),
-  );
+    throw new SiteGateError(
+      'BRIDGE_FAILED',
+      sgT(
+        locale,
+        `命令桥接 ${readyUrl} 未在 ${readyTimeoutMs}ms 内就绪`,
+        `Command bridge ${readyUrl} did not become ready within ${readyTimeoutMs}ms`,
+      ),
+    );
+  } catch (error) {
+    await stop();
+    throw error;
+  }
 }

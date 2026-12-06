@@ -9,7 +9,10 @@ import { launchChrome, resolveChromePath } from './chrome.ts';
 import { DEFAULT_THRESHOLDS, loadSiteGateConfig } from './config.ts';
 import { SiteGateError } from './errors.ts';
 import { runHttpGate } from './http-gate.ts';
-import { runLighthousePresetAudit } from './lighthouse-gate.ts';
+import {
+  loadLighthouseFn,
+  runLighthousePresetAudit,
+} from './lighthouse-gate.ts';
 import { type SiteGateLocale, pickLocale, sgT } from './locale.ts';
 import { getRuntimeInfo } from './runtime.ts';
 import { runSmokeGate } from './smoke-gate.ts';
@@ -76,6 +79,7 @@ function mergeThresholds(
 function resolveBridgeOverride(
   config: SiteGateConfig,
   options: RunSiteGateOptions,
+  cwd: string,
 ): BridgeConfig | undefined {
   if (
     options.bridgeModule !== undefined &&
@@ -83,7 +87,7 @@ function resolveBridgeOverride(
   ) {
     return {
       type: 'module',
-      entry: options.bridgeModule.trim(),
+      entry: resolve(cwd, options.bridgeModule.trim()),
     };
   }
   if (
@@ -98,7 +102,7 @@ function resolveBridgeOverride(
   if (options.serveDir !== undefined && options.serveDir.trim() !== '') {
     return {
       type: 'static',
-      dir: options.serveDir.trim(),
+      dir: resolve(cwd, options.serveDir.trim()),
     };
   }
   return config.bridge;
@@ -116,7 +120,7 @@ function checkAborted(
   }
 }
 
-async function executeEnabledGates(input: {
+interface ExecuteGatesInput {
   readonly targetUrl: string;
   readonly projectRoot: string;
   readonly config: SiteGateConfig;
@@ -132,7 +136,72 @@ async function executeEnabledGates(input: {
   readonly signal?: AbortSignal;
   readonly onProgress?: RunSiteGateOptions['onProgress'];
   readonly deps: SiteGateDeps;
-}): Promise<{
+}
+
+async function runLighthousePresets(input: ExecuteGatesInput): Promise<{
+  status: 'pass' | 'skip';
+  reason?: string;
+  summaries: LighthousePresetSummary[];
+}> {
+  const launchFn = input.deps.launchChromeFn ?? launchChrome;
+  const summaries: LighthousePresetSummary[] = [];
+  // 在首个无头 Chrome 冷启动窗口并发预热可编程 lighthouse ESM 模块, 免除串行加载延迟
+  const lhWarmup =
+    input.presets.length > 0 && input.deps.lighthouseRunner === undefined
+      ? loadLighthouseFn(input.projectRoot, input.locale).catch(() => {})
+      : null;
+
+  for (const preset of input.presets) {
+    checkAborted(input.signal, input.locale);
+    input.onProgress?.({
+      phase: 'lighthouse',
+      detail: sgT(
+        input.locale,
+        `运行 Lighthouse (${preset})`,
+        `Running Lighthouse (${preset})`,
+      ),
+    });
+    const session = await launchFn({
+      chromePath: input.chromePath,
+      coldGpu: input.coldGpu,
+      timeoutMs: Math.min(input.timeoutMs, 25_000),
+      locale: input.locale,
+      signal: input.signal,
+    });
+    try {
+      if (lhWarmup !== null) await lhWarmup;
+      const summary = await runLighthousePresetAudit({
+        url: input.targetUrl,
+        port: session.port,
+        preset,
+        cpuSlowdown: input.cpuSlowdown,
+        outDir: input.outDir,
+        writeReports: input.writeReports,
+        cwd: input.projectRoot,
+        locale: input.locale,
+        signal: input.signal,
+        runner: input.deps.lighthouseRunner,
+      });
+      summaries.push(summary);
+    } finally {
+      await session.cleanup();
+    }
+  }
+  if (summaries.length === 0) {
+    return {
+      status: 'skip',
+      reason: sgT(
+        input.locale,
+        '未配置任何 Lighthouse 档位',
+        'No Lighthouse presets configured',
+      ),
+      summaries,
+    };
+  }
+  return { status: 'pass', summaries };
+}
+
+async function executeEnabledGates(input: ExecuteGatesInput): Promise<{
   httpResult: HttpGateResult;
   lhStatus: 'pass' | 'warn' | 'fail' | 'skip' | 'disabled';
   lhReason?: string;
@@ -144,11 +213,6 @@ async function executeEnabledGates(input: {
     projectRoot,
     config,
     enabledGates,
-    presets,
-    cpuSlowdown,
-    coldGpu,
-    outDir,
-    writeReports,
     chromePath,
     timeoutMs,
     locale,
@@ -156,7 +220,6 @@ async function executeEnabledGates(input: {
     onProgress,
     deps,
   } = input;
-  const launchFn = deps.launchChromeFn ?? launchChrome;
   const smokeRunner = deps.runSmokeFn ?? runSmokeGate;
 
   let httpResult: HttpGateResult = {
@@ -166,7 +229,7 @@ async function executeEnabledGates(input: {
   };
   let lhStatus: 'pass' | 'warn' | 'fail' | 'skip' | 'disabled' = 'disabled';
   let lhReason: string | undefined;
-  const lhSummaries: LighthousePresetSummary[] = [];
+  let lhSummaries: LighthousePresetSummary[] = [];
   let smokeResult: SmokeGateResult = {
     status: 'disabled',
     mode: 'disabled',
@@ -188,7 +251,7 @@ async function executeEnabledGates(input: {
             `Probing HTTP ${targetUrl}`,
           ),
         });
-        return runHttpGate({
+        const p = runHttpGate({
           targetUrl,
           config: config.http ?? {},
           timeoutMs: Math.min(timeoutMs, 20_000),
@@ -196,77 +259,50 @@ async function executeEnabledGates(input: {
           signal,
           fetchFn: deps.fetchFn,
         });
+        // 预先挂载空 catch 防前置分支抛错时产生 unhandledRejection
+        p.catch(() => {});
+        return p;
       })()
     : null;
 
-  if (enabledGates.has('lighthouse')) {
-    lhStatus = 'pass';
-    for (const preset of presets) {
+  let httpConsumed = false;
+  try {
+    if (enabledGates.has('lighthouse')) {
+      const lh = await runLighthousePresets(input);
+      lhStatus = lh.status;
+      lhReason = lh.reason;
+      lhSummaries = lh.summaries;
+    }
+
+    if (httpPromise !== null) {
+      httpConsumed = true;
+      httpResult = await httpPromise;
+    }
+
+    if (enabledGates.has('smoke')) {
       checkAborted(signal, locale);
       onProgress?.({
-        phase: 'lighthouse',
+        phase: 'smoke',
         detail: sgT(
           locale,
-          `运行 Lighthouse (${preset})`,
-          `Running Lighthouse (${preset})`,
+          '运行 CDP 运行时冒烟检查',
+          'Running CDP runtime smoke checks',
         ),
       });
-      const session = await launchFn({
+      smokeResult = await smokeRunner({
+        targetUrl,
         chromePath,
-        coldGpu,
-        timeoutMs: Math.min(timeoutMs, 25_000),
+        config: config.smoke ?? {},
+        cwd: projectRoot,
+        timeoutMs,
         locale,
         signal,
       });
-      try {
-        const summary = await runLighthousePresetAudit({
-          url: targetUrl,
-          port: session.port,
-          preset,
-          cpuSlowdown,
-          outDir,
-          writeReports,
-          cwd: projectRoot,
-          locale,
-          signal,
-          runner: deps.lighthouseRunner,
-        });
-        lhSummaries.push(summary);
-      } finally {
-        await session.cleanup();
-      }
     }
-    if (lhSummaries.length === 0) {
-      lhStatus = 'skip';
-      lhReason = sgT(
-        locale,
-        '未配置任何 Lighthouse 档位',
-        'No Lighthouse presets configured',
-      );
+  } finally {
+    if (httpPromise !== null && !httpConsumed) {
+      await httpPromise.catch(() => {});
     }
-  }
-
-  if (httpPromise !== null) httpResult = await httpPromise;
-
-  if (enabledGates.has('smoke')) {
-    checkAborted(signal, locale);
-    onProgress?.({
-      phase: 'smoke',
-      detail: sgT(
-        locale,
-        '运行 CDP 运行时冒烟检查',
-        'Running CDP runtime smoke checks',
-      ),
-    });
-    smokeResult = await smokeRunner({
-      targetUrl,
-      chromePath,
-      config: config.smoke ?? {},
-      cwd: projectRoot,
-      timeoutMs,
-      locale,
-      signal,
-    });
   }
 
   return { httpResult, lhStatus, lhReason, lhSummaries, smokeResult };
@@ -297,7 +333,10 @@ export async function runSiteGate(
     config.presets ?? ['mobile', 'desktop'];
   const cpuSlowdown = options.cpuSlowdown ?? config.cpuSlowdown ?? null;
   const coldGpu = options.coldGpu ?? config.coldGpu ?? false;
-  const outDir = options.outDir ?? config.outDir ?? 'dist/lighthouse';
+  const outDir =
+    options.outDir !== undefined
+      ? resolve(cwd, options.outDir)
+      : (config.outDir ?? 'dist/lighthouse');
   const writeReports = options.writeReports ?? config.writeReports ?? true;
   const timeoutMs = options.timeoutMs ?? config.timeoutMs ?? 60_000;
   const strictAllowSkip = options.strictAllowSkip ?? config.strictAllowSkip;
@@ -329,11 +368,17 @@ export async function runSiteGate(
     phase: 'bridge',
     detail: sgT(locale, '准备目标站点桥接', 'Preparing target site bridge'),
   });
+  const hasCliBridgeOverride =
+    (options.bridgeModule !== undefined &&
+      options.bridgeModule.trim() !== '') ||
+    (options.startCommand !== undefined &&
+      options.startCommand.trim() !== '') ||
+    (options.serveDir !== undefined && options.serveDir.trim() !== '');
   const target = await startTargetBridge({
-    projectRoot,
+    projectRoot: hasCliBridgeOverride ? cwd : projectRoot,
     url: options.url ?? config.url,
     path: options.path ?? config.path,
-    bridge: resolveBridgeOverride(config, options),
+    bridge: resolveBridgeOverride(config, options, cwd),
     locale,
     signal: options.signal,
     fetchFn: deps.fetchFn,

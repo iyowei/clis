@@ -180,6 +180,7 @@ interface RawAuditItem {
   readonly title?: string;
   readonly score?: number | null;
   readonly scoreDisplayMode?: string;
+  readonly errorMessage?: string;
   readonly displayValue?: string;
   readonly numericValue?: number;
   readonly details?: { readonly items?: readonly Record<string, unknown>[] };
@@ -219,7 +220,10 @@ export function extractLighthouseSummary(input: {
 
   const audits = (lhr.audits ?? {}) as Record<string, RawAuditItem | undefined>;
   const longTaskAudit = audits['long-tasks'];
-  const longTasksAuditPresent = longTaskAudit !== undefined;
+  const longTasksAuditPresent =
+    longTaskAudit !== undefined &&
+    longTaskAudit.scoreDisplayMode !== 'error' &&
+    longTaskAudit.errorMessage === undefined;
   const rawLongTasks = Array.isArray(longTaskAudit?.details?.items)
     ? longTaskAudit.details.items
     : [];

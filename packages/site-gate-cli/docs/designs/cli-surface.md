@@ -42,7 +42,7 @@
 遵循 [ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md)「所有新进仓工具从第 1 天起全命令走统一信封」的纪律:
 
 - **元命令与共享子命令 (`stdout`)**: `--version --json` 返回 `{ ok: true, version }`; `--help --json` 返回 `{ ok: true, help }`; `lang` / `update` / `uninstall` 委托共享库返回 `{ ok: true, ... }`。
-- **`site-gate [url] --json` (`stdout`)**: 成功通过返回 `{ ok: true, report }` (包含 `target`, `bridge`, `strict`, `passed`, `runtime`, `http`, `lighthouse`, `smoke`, `checks`, `failures`, `warnings`, `elapsedMs`); 当 `--strict` 门禁未通过时, 仍先向 `stdout` 输出完整 `{ ok: false, code: "GATE_FAILED", report }` 供 CI / Agent 读取明细, 并以退出码 `1` 结束。
+- **`site-gate [url] --json` (`stdout`)**: 成功通过返回 `{ ok: true, report }` (包含 `targetUrl`, `bridge`, `configPath`, `runtime`, `strict`, `passed`, `thresholds`, `http`, `lighthouse`, `smoke`, `verdict: { passed, strict, checks, failures, warnings, skipped, disabled, executedCount }`, `elapsedMs`); 当 `--strict` 门禁未通过时, 仍先向 `stdout` 输出完整 `{ ok: false, code: "GATE_FAILED", report }` 供 CI / Agent 读取明细, 并以退出码 `1` 结束。
 - **`site-gate doctor --json` (`stdout`)**: 返回 `{ ok: true, doctor }`。
 - **`site-gate init --json` (`stdout`)**: 返回 `{ ok: true, configPath, created, overwritten, config }`。
 - **参数/运行期错误与取消 (`stderr`, `stdout` 为空)**: 统一输出单行无 ANSI 的 `{ ok: false, error: { code, message } }`, 退出 `1` (取消为 `CANCELLED` 退 `130`)。

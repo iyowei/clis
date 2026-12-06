@@ -2,7 +2,12 @@
  * Bun 第一优先、Node.js (>= 22.18.0) 平滑回退的双运行时薄适配层 (ADR 0006 / ADR 0033)。
  * 严格遵循跨平台红线: 外部二进制仅允许绝对路径解析, 拒绝从 cwd 劫持裸可执行文件名。
  */
-import { existsSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  existsSync,
+  constants as fsConstants,
+  statSync,
+} from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import {
   type IncomingMessage,
@@ -10,7 +15,7 @@ import {
   createServer as createHttpServer,
 } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
-import { dirname, posix, win32 } from 'node:path';
+import { dirname, isAbsolute, posix, relative, win32 } from 'node:path';
 
 import { SiteGateError } from './errors.ts';
 import { type SiteGateLocale, sgT } from './locale.ts';
@@ -18,6 +23,8 @@ import type { SiteGateRuntimeInfo } from './types.ts';
 
 const WIN32_ABS_DIR_RE =
   /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
+const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const PARENT_ESCAPE_RE = /^\.\.(?:[\\/]|$)/;
 
 interface BunRuntimeApis {
   readonly sleep: (ms: number) => Promise<void>;
@@ -94,10 +101,39 @@ export function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** 等待异步操作完成或超时到达 (Promise 提前落定时立刻 clearTimeout 防定时器滞留) */
+export function waitWithTimeout(
+  promise: Promise<unknown>,
+  timeoutMs: number,
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(false);
+    }, timeoutMs);
     if (typeof (timer as { unref?: () => void }).unref === 'function') {
       (timer as { unref: () => void }).unref();
     }
-    signal?.addEventListener('abort', onAbort, { once: true });
+    void promise.then(
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      },
+    );
   });
 }
 
@@ -221,9 +257,20 @@ export async function startFetchServer(
   }
 
   return await new Promise<LocalFetchServer>((resolve, reject) => {
+    let boundPort = 0;
     const server = createHttpServer((req, res) => {
-      const origin = `http://${hostname}:${String((server.address() as { port?: number } | null)?.port ?? 0)}`;
-      const fullUrl = new URL(req.url ?? '/', origin).href;
+      const origin = `http://${hostname}:${String(boundPort)}`;
+      const rawReqUrl = req.url ?? '/';
+      // 拼接 origin + 路径, 防 `GET //evil.com` 经 new URL(raw, origin) 解析逃出本地源
+      const safeRel = rawReqUrl.startsWith('/') ? rawReqUrl : `/${rawReqUrl}`;
+      let fullUrl: string;
+      try {
+        fullUrl = new URL(`${origin}${safeRel}`).href;
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
+      }
       const headers = new Headers();
       for (const [key, value] of Object.entries(req.headers)) {
         if (typeof value === 'string') headers.set(key, value);
@@ -255,24 +302,115 @@ export async function startFetchServer(
     server.listen(0, hostname, () => {
       const addr = server.address();
       const port = addr !== null && typeof addr === 'object' ? addr.port : 0;
+      boundPort = port;
       resolve({
         port,
         url: `http://${hostname}:${port}`,
         stop: () =>
           new Promise<void>((resStop) => {
             server.close(() => resStop());
+            server.closeAllConnections?.();
           }),
       });
     });
   });
 }
 
-function isExecutableFile(candidate: string): boolean {
+function isRegularFile(candidate: string): boolean {
   try {
     return statSync(candidate).isFile();
   } catch {
     return false;
   }
+}
+
+function isExecutableFile(
+  candidate: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!isRegularFile(candidate)) return false;
+  if (platform === 'win32') return true;
+  try {
+    accessSync(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 按指定目标平台语义判断路径是否为绝对路径 (解耦宿主机 process.platform) */
+export function isPlatformAbsolutePath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'win32'
+    ? WIN32_ABS_DIR_RE.test(filePath)
+    : posix.isAbsolute(filePath);
+}
+
+/** 校验规范化后的目标路径严格位于根目录内 (放行 `..foo` 类合法文件名, 拦截 `..` 越界与跨盘符) */
+export function isPathWithinRoot(
+  realRoot: string,
+  realCandidate: string,
+): boolean {
+  const rel = relative(realRoot, realCandidate);
+  return !PARENT_ESCAPE_RE.test(rel) && !isAbsolute(rel);
+}
+
+/** 将用户/配置提供的相对路径安全解析至指定 origin 内 (严拒协议前缀与 `//host` 跨源逃逸) */
+export function resolveSameOriginUrl(
+  origin: string,
+  rawPath: string,
+  locale: SiteGateLocale = 'zh',
+  fieldLabel = 'path',
+): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '' || trimmed === '.') return `${origin}/`;
+  if (SCHEME_PREFIX_RE.test(trimmed) || trimmed.startsWith('//')) {
+    throw new SiteGateError(
+      'INVALID_ARGUMENT',
+      sgT(
+        locale,
+        `安全拦截: ${fieldLabel} 不可指定外部协议或跨源地址 (${rawPath})`,
+        `Security error: ${fieldLabel} must be same-origin relative (${rawPath})`,
+      ),
+    );
+  }
+  const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  if (normalized.startsWith('//')) {
+    throw new SiteGateError(
+      'INVALID_ARGUMENT',
+      sgT(
+        locale,
+        `安全拦截: ${fieldLabel} 不可使用协议相对路径 (${rawPath})`,
+        `Security error: ${fieldLabel} must not use protocol-relative path (${rawPath})`,
+      ),
+    );
+  }
+  let resolved: URL;
+  try {
+    resolved = new URL(normalized, origin);
+  } catch {
+    throw new SiteGateError(
+      'INVALID_ARGUMENT',
+      sgT(
+        locale,
+        `非法相对路径 (${fieldLabel}): ${rawPath}`,
+        `Invalid relative path (${fieldLabel}): ${rawPath}`,
+      ),
+    );
+  }
+  if (resolved.origin !== origin) {
+    throw new SiteGateError(
+      'INVALID_ARGUMENT',
+      sgT(
+        locale,
+        `安全拦截: ${fieldLabel} 解析结果逃出目标源 (${rawPath})`,
+        `Security error: ${fieldLabel} resolved outside target origin (${rawPath})`,
+      ),
+    );
+  }
+  return resolved.href;
 }
 
 /**
@@ -288,7 +426,9 @@ export function resolveAbsoluteFromPath(
 ): string | null {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const fileProbe = options.fileProbe ?? isExecutableFile;
+  const fileProbe =
+    options.fileProbe ??
+    ((candidate: string) => isExecutableFile(candidate, platform));
   const rawPath =
     env.PATH?.trim() || (platform === 'win32' ? env.Path?.trim() || '' : '');
   if (rawPath === '') return null;
@@ -352,5 +492,5 @@ export function assertSafeHttpUrl(
 
 /** 校验用户提供的显式绝对文件路径是否存在 */
 export function isExistingFile(filePath: string): boolean {
-  return existsSync(filePath) && isExecutableFile(filePath);
+  return existsSync(filePath) && isRegularFile(filePath);
 }

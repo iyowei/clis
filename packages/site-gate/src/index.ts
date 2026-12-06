@@ -2,6 +2,10 @@
  * `@iyowei/site-gate` 可编程 API 公共入口 (`sideEffects: false`, Bun 优先 / Node >= 22.18 回退, 原生双语)。
  */
 export {
+  type SafeSpawnInvocation,
+  buildSafeSpawnInvocation,
+} from './bridge-command.ts';
+export {
   detectDefaultStaticDir,
   splitSafeCommand,
   startTargetBridge,
@@ -50,7 +54,9 @@ export {
   assertSafeHttpUrl,
   getRuntimeInfo,
   isBunRuntime,
+  isPlatformAbsolutePath,
   resolveAbsoluteFromPath,
+  resolveSameOriginUrl,
   startFetchServer,
 } from './runtime.ts';
 export { runSmokeGate } from './smoke-gate.ts';

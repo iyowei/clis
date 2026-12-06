@@ -184,3 +184,70 @@ describe('CLI 严格门禁失败信封、-- 终止符与双运行时自证', () 
     expect(parsed.doctor.lighthouse.available).toBe(true);
   });
 });
+
+describe('非严格模式建议渲染与外部冒烟命令文案', () => {
+  test('非严格模式出现未达标项时输出清晰建议提示并退出 0, 外部冒烟命令渲染正确标题', async () => {
+    const dir = allocTmp('sg-cli-advisory-');
+    mkdirSync(join(dir, 'dist'), { recursive: true });
+    writeFileSync(join(dir, 'dist', 'index.html'), '<h1>adv</h1>');
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runSiteGateCli(
+      [
+        '--min-perf',
+        '100',
+        '--preset',
+        'mobile',
+        '--no-report',
+        '--lang',
+        'en',
+      ],
+      {
+        cwd: dir,
+        out: (l) => out.push(l),
+        err: (l) => err.push(l),
+        colorChannels: () => ({ stdout: false, stderr: false }),
+        deps: {
+          resolveChrome: () => ({ path: '/mock/chrome', source: 'standard' }),
+          launchChromeFn: async () => ({
+            port: 19222,
+            chromePath: '/mock/chrome',
+            cleanup: async () => {},
+          }),
+          lighthouseRunner: async () => ({
+            lhr: {
+              categories: {
+                performance: { score: 0.7 },
+                accessibility: { score: 1 },
+                'best-practices': { score: 1 },
+                seo: { score: 1 },
+              },
+              audits: {
+                'long-tasks': { score: 1, details: { items: [] } },
+              },
+            },
+          }),
+          runSmokeFn: async ({ targetUrl }) => ({
+            status: 'pass',
+            mode: 'command',
+            finalUrl: targetUrl,
+            pageExceptions: [],
+            consoleErrors: [],
+            failedRequests: [],
+            steps: [],
+            elapsedMs: 9,
+          }),
+        },
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(err).toEqual([]);
+    const text = out.join('\n');
+    expect(text).toContain('Advisory:');
+    expect(text).toContain('External Smoke Command');
+    expect(text).not.toContain('Gate failed');
+    expect(CJK_RE.test(text)).toBe(false);
+  });
+});

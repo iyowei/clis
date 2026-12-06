@@ -6,19 +6,23 @@
  * - 退出与中止时完整回收临时 user-data-dir (兼容 Windows 文件锁重试)。
  */
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, win32 } from 'node:path';
+import { join, win32 } from 'node:path';
 
 import { SiteGateError } from './errors.ts';
 import { type SiteGateLocale, sanitizeLine, sgT } from './locale.ts';
 import {
-  allocateFreePort,
   isExistingFile,
+  isPlatformAbsolutePath,
   resolveAbsoluteFromPath,
   sleepMs,
+  waitWithTimeout,
 } from './runtime.ts';
 import type { ChromeSession, SiteGateDoctorReport } from './types.ts';
+
+const DEVTOOLS_LISTENING_RE = /DevTools listening on ws:\/\/[^:\s]+:(\d+)\//;
 
 export interface ChromeDiscoveryResult {
   readonly path: string | null;
@@ -106,7 +110,7 @@ export function resolveChromePath(
 
   const explicit = options.explicitPath?.trim();
   if (explicit !== undefined && explicit !== '') {
-    if (isAbsolute(explicit) && fileProbe(explicit)) {
+    if (isPlatformAbsolutePath(explicit, platform) && fileProbe(explicit)) {
       return { path: explicit, source: 'option' };
     }
     return { path: null, source: 'none' };
@@ -114,7 +118,7 @@ export function resolveChromePath(
 
   const fromEnv = env.CHROME_PATH?.trim() || env.SITE_GATE_CHROME_PATH?.trim();
   if (fromEnv !== undefined && fromEnv !== '') {
-    if (isAbsolute(fromEnv) && fileProbe(fromEnv)) {
+    if (isPlatformAbsolutePath(fromEnv, platform) && fileProbe(fromEnv)) {
       return { path: fromEnv, source: 'env' };
     }
   }
@@ -220,21 +224,37 @@ export async function waitForDevToolsReady(options: {
         ),
       );
     }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    const probeCtrl = new AbortController();
+    const onParentAbort = (): void => probeCtrl.abort();
+    options.signal?.addEventListener('abort', onParentAbort, { once: true });
+    const probeTimer = setTimeout(
+      () => probeCtrl.abort(),
+      Math.min(remainingMs, 1500),
+    );
     try {
       const res = await fetchFn(
         `http://127.0.0.1:${options.port}/json/version`,
         {
-          signal: options.signal,
+          signal: probeCtrl.signal,
         },
       );
+      await res.body?.cancel().catch(() => {});
       if (res.ok) return;
     } catch {
       // 端口尚未监听, 按步进退避重试
+    } finally {
+      clearTimeout(probeTimer);
+      options.signal?.removeEventListener('abort', onParentAbort);
     }
     const stepMs =
       POLL_BACKOFF_MS[Math.min(attempt, POLL_BACKOFF_MS.length - 1)] ?? 50;
     attempt += 1;
-    await sleepMs(stepMs, options.signal);
+    const sleepBudget = Math.min(stepMs, Math.max(0, deadline - Date.now()));
+    if (sleepBudget > 0) {
+      await sleepMs(sleepBudget, options.signal);
+    }
   }
 
   throw new SiteGateError(
@@ -247,7 +267,21 @@ export async function waitForDevToolsReady(options: {
   );
 }
 
-/** 启动独立隔离的无头 Chrome 实例并返回可重入清理函数 */
+function readDevToolsActivePort(profileDir: string): number | null {
+  const filePath = join(profileDir, 'DevToolsActivePort');
+  if (!existsSync(filePath)) return null;
+  try {
+    const firstLine = readFileSync(filePath, 'utf8')
+      .split(/\r?\n/, 1)[0]
+      ?.trim();
+    const port = Number(firstLine);
+    return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 启动独立隔离的无头 Chrome 实例并返回可重入清理函数 (--remote-debugging-port=0 零端口竞争直出就绪端口) */
 export async function launchChrome(options: {
   chromePath: string;
   coldGpu: boolean;
@@ -258,7 +292,16 @@ export async function launchChrome(options: {
 }): Promise<ChromeSession> {
   const locale = options.locale ?? 'zh';
   const timeoutMs = options.timeoutMs ?? 15_000;
-  if (!isAbsolute(options.chromePath) || !isExistingFile(options.chromePath)) {
+  if (options.signal?.aborted === true) {
+    throw new SiteGateError(
+      'CANCELLED',
+      sgT(locale, '操作已取消', 'Operation cancelled'),
+    );
+  }
+  if (
+    !isPlatformAbsolutePath(options.chromePath) ||
+    !isExistingFile(options.chromePath)
+  ) {
     throw new SiteGateError(
       'CHROME_NOT_FOUND',
       sgT(
@@ -269,14 +312,13 @@ export async function launchChrome(options: {
     );
   }
 
-  const port = await allocateFreePort();
   const profileDir = await mkdtemp(join(tmpdir(), 'site-gate-chrome-'));
   if (process.platform !== 'win32') {
     await chmod(profileDir, 0o700).catch(() => {});
   }
 
   const flags = buildChromeLaunchFlags({
-    port,
+    port: 0,
     profileDir,
     coldGpu: options.coldGpu,
     windowSize: options.windowSize,
@@ -290,23 +332,37 @@ export async function launchChrome(options: {
   let exited = false;
   let exitCode: number | null = null;
   let stderrBuf = '';
+  let detectedPort: number | null = null;
+  let onPortDetected: ((port: number) => void) | null = null;
+  let onEarlyExit: (() => void) | null = null;
+
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
-    if (stderrBuf.length < 2048) {
+    if (stderrBuf.length < 4096) {
       stderrBuf += chunk;
+    }
+    if (detectedPort === null) {
+      const match = DEVTOOLS_LISTENING_RE.exec(stderrBuf);
+      if (match !== null) {
+        const parsed = Number(match[1]);
+        if (Number.isInteger(parsed) && parsed > 0) {
+          detectedPort = parsed;
+          onPortDetected?.(parsed);
+        }
+      }
     }
   });
 
   const exitPromise = new Promise<void>((resolve) => {
-    child.once('exit', (code) => {
+    const markExit = (code: number | null): void => {
+      if (exited) return;
       exited = true;
       exitCode = code;
+      onEarlyExit?.();
       resolve();
-    });
-    child.once('error', () => {
-      exited = true;
-      resolve();
-    });
+    };
+    child.once('exit', (code) => markExit(code));
+    child.once('error', () => markExit(null));
   });
 
   let cleaned = false;
@@ -319,14 +375,14 @@ export async function launchChrome(options: {
       } catch {
         // 进程已退出
       }
-      await Promise.race([exitPromise, sleepMs(2500).catch(() => {})]);
+      await waitWithTimeout(exitPromise, 2500);
       if (!exited) {
         try {
           child.kill('SIGKILL');
         } catch {
           // 忽略
         }
-        await Promise.race([exitPromise, sleepMs(1000).catch(() => {})]);
+        await waitWithTimeout(exitPromise, 1000);
       }
     }
     await rm(profileDir, {
@@ -337,13 +393,75 @@ export async function launchChrome(options: {
     }).catch(() => {});
   };
 
+  let boundPort: number;
   try {
-    await waitForDevToolsReady({
-      port,
-      timeoutMs,
-      locale,
-      signal: options.signal,
-      isExited: () => ({ exited, code: exitCode, stderr: stderrBuf }),
+    boundPort = await new Promise<number>((resolvePort, rejectPort) => {
+      if (detectedPort !== null) {
+        resolvePort(detectedPort);
+        return;
+      }
+      let settled = false;
+      const done = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutTimer);
+        clearInterval(filePoll);
+        onPortDetected = null;
+        onEarlyExit = null;
+        options.signal?.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const rejectEarlyExit = (): void => {
+        const detail = sanitizeLine(stderrBuf).slice(0, 240);
+        done(() =>
+          rejectPort(
+            new SiteGateError(
+              'CHROME_LAUNCH_FAILED',
+              sgT(
+                locale,
+                `无头 Chrome 在调试端口就绪前提前退出 (exit=${String(exitCode)})${detail !== '' ? `: ${detail}` : ''}`,
+                `Headless Chrome exited before DevTools port became ready (exit=${String(exitCode)})${detail !== '' ? `: ${detail}` : ''}`,
+              ),
+            ),
+          ),
+        );
+      };
+      const onAbort = (): void => {
+        done(() =>
+          rejectPort(
+            new SiteGateError(
+              'CANCELLED',
+              sgT(locale, '操作已取消', 'Operation cancelled'),
+            ),
+          ),
+        );
+      };
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      onPortDetected = (p: number) => {
+        done(() => resolvePort(p));
+      };
+      onEarlyExit = rejectEarlyExit;
+      const timeoutTimer = setTimeout(() => {
+        done(() =>
+          rejectPort(
+            new SiteGateError(
+              'CHROME_LAUNCH_FAILED',
+              sgT(
+                locale,
+                `Chrome 调试端口未在 ${timeoutMs}ms 内就绪`,
+                `Chrome DevTools port did not become ready within ${timeoutMs}ms`,
+              ),
+            ),
+          ),
+        );
+      }, timeoutMs);
+      const filePoll = setInterval(() => {
+        const fromFile = readDevToolsActivePort(profileDir);
+        if (fromFile !== null) {
+          done(() => resolvePort(fromFile));
+        }
+      }, 40);
+      if (exited) rejectEarlyExit();
     });
   } catch (error) {
     await cleanup();
@@ -351,7 +469,7 @@ export async function launchChrome(options: {
   }
 
   return {
-    port,
+    port: boundPort,
     chromePath: options.chromePath,
     cleanup,
   };

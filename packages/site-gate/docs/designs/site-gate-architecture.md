@@ -9,8 +9,8 @@
 2. **Bun 第一优先, Node 仅作回退**: 启动器与运行时原语一律优先走 Bun (`Bun.serve`、`Bun.file`、`Bun.write`、`Bun.sleep`), 在无 Bun 环境下平滑降级到 Node.js (`>= 22.18.0`, `node:http` / `node:fs/promises` / 原生全局 `WebSocket`), 共享同一份 TypeScript 单源实现 (对齐 [ADR 0006](../../../../docs/adrs/0006-dual-runtime-bun-first.md))。
 3. **性能第一优先的热路径设计**:
    - **懒加载 Lighthouse**: 仅当实际执行 Lighthouse 闸门时才动态 `import('lighthouse')` 并缓存模块实例; `--version`、`--help`、`doctor`、`init`、`http` 与 `smoke` 零解析开销 (Bun 冷启动维持 ~30ms), 多档位 (`mobile` + `desktop`) 共享单次加载免重复解析 (~107ms 仅付一次) 且免除每次重起外部 CLI 进程开销。
-   - **HTTP 探针与 Chrome 冷启动重叠**: 在无头 Chrome 启动与调试端口就绪窗口内并发执行 HTTP/安全头/压缩探测, 使 HTTP 质量门禁净增耗时趋近 `0ms`。
-   - **自适应 CDP 就绪轮询**: DevTools 端口就绪探测采用步进退避 (`15ms -> 25ms -> 50ms`) 替代固定 `100ms` 睡眠, 同时竞态监听 Chrome 提前崩溃退出, 故障秒报不空等。
+   - **HTTP 探针与 Chrome/Lighthouse 冷启动重叠**: 在无头 Chrome 启动 (`--remote-debugging-port=0` 零端口竞争直出就绪端口) 窗口内并发执行 HTTP/安全头/压缩探测并预热可编程 `lighthouse` ESM 模块, 使 HTTP 门禁与模块解析净增耗时趋近 `0ms`。
+   - **零端口竞争直出 + 自适应退避回退**: 无头 Chrome 使用 `--remote-debugging-port=0` 经 stderr `DevTools listening on ...` 与 `DevToolsActivePort` 秒获就绪端口并竞态捕获进程早退; 独立端口探测辅助 `waitForDevToolsReady` 采用有界单次超时的步进退避 (`15ms -> 25ms -> 50ms`)。
    - **零外部依赖原生 Chrome + CDP 客户端**: 直接复用 Bun / Node 22+ 原生全局 `WebSocket` 驱动 CDP (`Page` / `Runtime` / `Network` / `Emulation`), 不引入重型浏览器驱动框架。
    - **零分配静态路由热路径**: 内置静态桥接复用零正则 `indexOf` 路径/编码解析与预压缩 `.br`/`.gz` 协商直出, 响应头部表常驻内存。
    - **单趟 LHR 摘要提取**: 直接读取 `lhr.categories` 与 `lhr.audits` 关键字段生成紧凑 `LighthousePresetSummary`, 不深拷贝数 MB 级原始报告对象。
@@ -44,7 +44,7 @@
 3. **CDP 运行时冒烟与声明式 E2E 闸门 (`smoke-gate.ts`, 默认开启基础零配置冒烟)**:
    - 零配置默认检查: 打开目标页面待 `document.readyState === 'complete'`, 校验零未捕获页面异常 (`Runtime.exceptionThrown`)、零控制台错误 (`console.error`) 与零同源失败网络请求 (`status >= 400`, 可按路径豁免如 `/favicon.ico`)。
    - 声明式步骤 DSL (`smoke.steps[]`): 支持 `viewport`、`navigate`、`waitUntil`、`click`、`setValue` (派发 `input`/`change`) 与 `assert` (表达式真值 / 精确匹配 / 子串包含), 让复杂交互回归无需重复手写数百行 CDP 样板脚本。
-   - 可选外部命令桥接 (`smoke.command` / `smoke.argv`): 兼容项目既有自定义 E2E 脚本。
+   - 可选外部命令桥接 (`smoke.argv`): 兼容项目既有自定义 E2E 脚本 (无 shell 绝对路径解析, 自动处理 Windows `.cmd`/`.bat` 批处理安全调用与超时分级清理)。
 
 ## 4. 裁定引擎与 `--strict` 防假绿策略 (`verdict.ts`)
 
@@ -59,7 +59,7 @@
 ## 5. 配置契约 (`site-gate.config.json`)
 
 - **发现顺序**: 显式 `--config` > `SITE_GATE_CONFIG` 环境变量 > 工作目录依次查找 `site-gate.config.json`、`.site-gaterc.json`、`package.json` 的 `siteGate` 字段。
-- **优先级**: CLI 旗标 > `SITE_GATE_*` 环境变量 > 配置文件 > 内置默认值。
+- **优先级**: CLI 旗标 > 环境变量 (`SITE_GATE_CONFIG` / `SITE_GATE_CHROME_PATH` / `CHROME_PATH` / `SITE_GATE_LANG` / `CLIS_LANG`) > 配置文件 > 内置默认值。
 - **核心字段**:
   - `url` / `path`: 远端地址或本地初始访问路径 (默认 `/`)
   - `bridge`: `{ type: 'auto' | 'static' | 'module' | 'command', dir?, basePath?, spaFallback?, entry?, export?, beforeStart?, requireFiles?, argv?, command?, readyPath?, readyTimeoutMs? }`
