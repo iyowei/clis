@@ -86,7 +86,7 @@
     },
     "packages/rim": {
       "name": "@iyowei/rim",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "dependencies": {
         "axe-core": "4.14.1",
         "lighthouse": "13.7.0",
@@ -94,7 +94,7 @@
     },
     "packages/rim-cli": {
       "name": "@iyowei/rim-cli",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "bin": {
         "rim": "bin/rim.mjs",
       },
@@ -106,7 +106,7 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/rim": "0.1.0",
+        "@iyowei/rim": "1.0.0",
       },
     },
     "packages/sweep": {

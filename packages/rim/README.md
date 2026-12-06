@@ -1,5 +1,11 @@
 # `@iyowei/rim`
 
+[![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
+[![npm version](https://img.shields.io/npm/v/@iyowei/rim)](https://www.npmjs.com/package/@iyowei/rim)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/rim)](https://www.npmjs.com/package/@iyowei/rim)
+![node](https://img.shields.io/node/v/%40iyowei%2Frim)
+![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
+
 **English** | [中文](https://github.com/iyowei/clis/blob/main/packages/rim/README.zh-CN.md)
 
 `@iyowei/rim` is the core programmable API behind `rim`, an all-in-one black-box website audit and release gate engine (Bun-first, clean Node.js `>= 22.18.0` fallback, `sideEffects: false`).

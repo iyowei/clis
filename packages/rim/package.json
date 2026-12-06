@@ -1,8 +1,21 @@
 {
   "name": "@iyowei/rim",
-  "version": "0.1.0",
-  "private": true,
+  "version": "1.0.0",
   "description": "All-in-one black-box website audit and release gate API (proto, sec/TLS, perf/Lighthouse, quality, load). 全链路黑盒站点体检与上线门禁 API。",
+  "keywords": [
+    "rim",
+    "website-audit",
+    "release-gate",
+    "lighthouse",
+    "axe-core",
+    "csp",
+    "tls",
+    "http3",
+    "quic",
+    "cdp",
+    "bun",
+    "node"
+  ],
   "homepage": "https://github.com/iyowei/clis/tree/main/packages/rim#readme",
   "repository": {
     "type": "git",

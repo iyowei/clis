@@ -32,7 +32,7 @@
 
 ## 3. 路径 A: 日常版本迭代发布
 
-适用于已经在 npm 上完成首发的非 `private` 包 (例如 `@iyowei/codd` / `@iyowei/codd-cli`、`@iyowei/sweep` / `@iyowei/sweep-cli`、`@iyowei/fan` / `@iyowei/fan-cli`、`@iyowei/wake` / `@iyowei/wake-cli` 与 `create-clis`):
+适用于已经在 npm 上完成首发的非 `private` 包 (例如 `@iyowei/codd` / `@iyowei/codd-cli`、`@iyowei/sweep` / `@iyowei/sweep-cli`、`@iyowei/fan` / `@iyowei/fan-cli`、`@iyowei/wake` / `@iyowei/wake-cli`、`@iyowei/rim` / `@iyowei/rim-cli` 与 `create-clis`):
 
 1. **按 Conventional Commits 编写提交**:
    - `fix(...)`: 触发 patch 升级 (`1.0.0 -> 1.0.1`)

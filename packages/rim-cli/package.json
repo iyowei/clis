@@ -1,8 +1,22 @@
 {
   "name": "@iyowei/rim-cli",
-  "version": "0.1.0",
-  "private": true,
+  "version": "1.0.0",
   "description": "All-in-one black-box website audit and release gate CLI (proto, sec/TLS, perf/Lighthouse, quality, load). 全链路黑盒站点体检与上线门禁 CLI。",
+  "keywords": [
+    "cli",
+    "cli-tool",
+    "rim",
+    "website-audit",
+    "release-gate",
+    "lighthouse",
+    "axe-core",
+    "csp",
+    "tls",
+    "http3",
+    "cdp",
+    "bun",
+    "node"
+  ],
   "homepage": "https://github.com/iyowei/clis/tree/main/packages/rim-cli#readme",
   "repository": {
     "type": "git",
@@ -38,7 +52,7 @@
     "@iyowei/cli-i18n": "1.0.0",
     "@iyowei/cli-tty": "1.0.0",
     "@iyowei/cli-updater": "1.0.0",
-    "@iyowei/rim": "0.1.0"
+    "@iyowei/rim": "1.0.0"
   },
   "scripts": {
     "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --external lighthouse --external axe-core --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
