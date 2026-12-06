@@ -103,7 +103,7 @@ describe('三入口静态防线与 POSIX 实跑对照', () => {
     expect(mjs).toContain('bunArgs');
   });
 
-  test('bin/fan 在 PATH=":$PATH" 下绝不执行 cwd 中的恶意 ./bun', () => {
+  test('bin/fan 在 PATH=".:$PATH" 下绝不执行 cwd 中的恶意 ./bun', () => {
     if (process.platform === 'win32') return;
     const dir = mkdtempSync(join(tmpdir(), 'fan-probe-'));
     const evil = join(dir, 'bun');
