@@ -84,7 +84,7 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 - `generate`: 支持把单个或全部合格包的公式写到 `--out-dir <dir>/Formula/<name>.rb` (加 `--with-readme` 顺带生成 `Tap` 根目录的 `README.md`, `Tap` 即 Homebrew 的第三方配方仓库), 加上 `--from-local` 时可以不联网用全零占位 SHA-256 做离线预览, 加上 `--verify-ruby` 会逐个调用 `ruby -c` 核验语法;
 - `sync`: 浅克隆目标 `Tap` 仓库 (`iyowei/homebrew-tap`, `--depth 1`), 更新受管公式, 只在 `git status --porcelain` 确实有变更时才以 `github-actions[bot]` 身份提交并推送, 无变化直接零提交退出。如果将来 `iyowei/homebrew-tap` 里还手工放了别的非本仓公式 (`hasForeignFormula`), 在同步全量工具时不会贸然覆盖根目录 `README.md` (除非显式传 `--with-readme`), 也支持 `--dry-run` 预览完整 `git diff` 而不推送, 所有异常日志都会把 `HOMEBREW_TAP_TOKEN` 脱敏成 `***`。
 
-自动化触发入口是 [.github/workflows/homebrew-tap.yml](../../.github/workflows/homebrew-tap.yml), 守在 `CI & Release` 成功结束之后运行 (也支持手动 `workflow_dispatch` 指定 `--dry-run` 或单个 `--tool`), 具体操作步骤见 [npm 发布与新包首发操作指南](../releasing.md) §6。这条工作流里有三道特意加上的护栏:
+自动化触发入口是 [.github/workflows/homebrew-tap.yml](../../.github/workflows/homebrew-tap.yml), 守在 `CI & Release` 成功结束之后运行 (也支持手动 `workflow_dispatch` 指定 `dry_run` 或单个 `tool` 输入参数, 由工作流转换为 `--dry-run` / `--tool`), 具体操作步骤见 [npm 发布与新包首发操作指南](../releasing.md) §6。这条工作流里有三道特意加上的护栏:
 
 - **显式检出 `main` 分支**: `workflow_run` 事件默认检出上下文未必对齐刚被发版流程推进的 `main` 最新提交, 必须显式指定 `actions/checkout` 的 `ref: main`, 才能拿到递增后的最新 `workspaceVersion`。
 - **串行并发组防推送冲突**: 配置 `concurrency: { group: homebrew-tap-sync, cancel-in-progress: false }`, 连发两次版时第二个同步任务排队等前一个推完再开始, 不跟目标 `Tap` 仓库抢推送导致 non-fast-forward 拒收。
