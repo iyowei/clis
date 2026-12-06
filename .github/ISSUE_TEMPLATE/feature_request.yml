@@ -29,6 +29,8 @@ body:
         - Programmable API (@iyowei/fan)
         - CLI (wake)
         - Programmable API (@iyowei/wake)
+        - CLI (rim)
+        - Programmable API (@iyowei/rim)
         - CLI (doze)
         - Programmable API (@iyowei/doze)
         - Documentation / Governance
