@@ -93,6 +93,10 @@ describe('1. CSP style-src-elem / style-src-attr 细粒度审计与 WARN 豁免�
       "default-src 'none'; script-src 'self'; script-src-attr 'unsafe-inline'; style-src-elem 'self' 'sha256-abc='; style-src-attr 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
       "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
       "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "script-src 'self'; style-src-attr 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src-elem *; style-src-attr 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src-elem https:; style-src-attr 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src-elem 'self' data:; style-src-attr 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     ];
     for (const csp of mustWarn) {
       const res = auditCspHeader(csp, 'en', true);
@@ -102,6 +106,38 @@ describe('1. CSP style-src-elem / style-src-attr 细粒度审计与 WARN 豁免�
         ),
       ).toBe(true);
     }
+
+    // script-src-attr 'unsafe-inline' 必须判 FAIL 且绝不能误发 sec:csp-script-inline-safe PASS
+    const badScriptAttr = auditCspHeader(
+      "default-src 'none'; script-src 'self'; script-src-attr 'unsafe-inline'; style-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      'en',
+      true,
+    );
+    expect(
+      badScriptAttr.findings.some(
+        (f) => f.id === 'sec:csp-script-unsafe-inline' && f.status === 'FAIL',
+      ),
+    ).toBe(true);
+    expect(
+      badScriptAttr.findings.some((f) => f.id === 'sec:csp-script-inline-safe'),
+    ).toBe(false);
+
+    // 多策略交集: 第二条策略以 script-src-attr 'none' 拦截时应通过; 混合大小写指令与尾分号亦正确解析
+    const multiIntersect = auditCspHeader(
+      "DEFAULT-SRC 'unsafe-inline'; SCRIPT-SRC 'self'; script-src-attr 'unsafe-inline'; STYLE-SRC-ELEM 'self'; STYLE-SRC-ATTR 'unsafe-inline'; OBJECT-SRC 'none'; BASE-URI 'self'; FRAME-ANCESTORS 'none';, script-src-attr 'none'",
+      'en',
+      true,
+    );
+    expect(
+      multiIntersect.findings.some(
+        (f) => f.id === 'sec:csp-script-inline-safe' && f.status === 'PASS',
+      ),
+    ).toBe(true);
+    expect(
+      multiIntersect.findings.some(
+        (f) => f.id === 'sec:csp-style-unsafe-inline',
+      ),
+    ).toBe(false);
   });
 
   test('waivers[] 豁免 WARN 级 sec:csp-style-unsafe-inline 后置 WAIVED 并从 secWarnings 扣除', async () => {
@@ -316,6 +352,38 @@ describe('2. perf 分端阈值覆盖 (perf.{mobile,desktop}) 与显式 siteProfi
     );
     expect(landingAssess.passed).toBe(false);
     expect(landingAssess.retryable).toBe(false);
+
+    // 显式 CLI --site-profile 失败时的 repro 命令必须保留 --site-profile 以精准复现
+    const failReport = await runRim(
+      {
+        url: 'https://ui.example.test/',
+        only: ['perf'],
+        devices: ['mobile'],
+        siteProfile: 'docs-spa',
+        strict: true,
+        writeReports: false,
+        noiseRetries: 0,
+        locale: 'en',
+      },
+      {
+        fetchFn: (async () => new Response('ok')) as unknown as typeof fetch,
+        resolveChrome: () => ({ path: '/mock/chrome', source: 'option' }),
+        launchChromeFn: async () => ({
+          port: 19222,
+          chromePath: '/mock/chrome',
+          cleanup: async () => {},
+        }),
+        lighthouseRunner: async () => ({
+          lhr: makeLhr({ perf: 60, longTasks: 5 }),
+        }),
+      },
+    );
+    expect(failReport.passed).toBe(false);
+    expect(
+      failReport.verdict.failures.every((f) =>
+        f.repro?.includes('--site-profile docs-spa'),
+      ),
+    ).toBe(true);
   });
 });
 

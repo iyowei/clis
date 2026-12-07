@@ -118,6 +118,7 @@ function buildRimBaseReport(input: {
     bridgeMode: target.mode,
     isLocal: target.isLocal,
     strict,
+    siteProfile: options.siteProfile,
     allowLoad: options.allowLoad,
     configPath: options.configPath,
     multiRoute: routes.length > 1,

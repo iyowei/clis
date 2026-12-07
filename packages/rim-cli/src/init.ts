@@ -51,14 +51,19 @@ const CUSTOM_SERVER_FILES = [
 
 const CUSTOM_HEADER_FILES = [
   '_headers',
+  'public/_headers',
+  'static/_headers',
   'Caddyfile',
   'nginx.conf',
   'vercel.json',
   'netlify.toml',
+  'wrangler.toml',
+  'wrangler.jsonc',
+  'wrangler.json',
 ] as const;
 
 const CUSTOM_SERVER_SCRIPT_RE =
-  /(?:^|\s)(?:bun|node|tsx|deno)\s+(?:run\s+)?[^\s]*\.(?:[cm]?[tj]s)\b|\b(?:serve|server|preview)\.(?:[cm]?[tj]s)\b/i;
+  /(?:^|\s)(?:bun|node|tsx|deno)(?:\s+(?:run|--?[A-Za-z0-9_=-]+))*\s+[^\s]*\.(?:[cm]?[tj]s)\b|\b(?:serve|server|preview)\.(?:[cm]?[tj]s)\b/i;
 
 interface PackageJsonMeta {
   readonly packageManager?: string;
@@ -221,15 +226,21 @@ function buildStarterConfig(options: InitCommandOptions): {
     options.siteProfile !== undefined
       ? { siteProfile: options.siteProfile }
       : {};
-  const defaultBudgets = {
-    lighthouse: {
-      minPerf: DEFAULT_THRESHOLDS.performance,
-      minA11y: DEFAULT_THRESHOLDS.accessibility,
-      minBp: DEFAULT_THRESHOLDS.bestPractices,
-      minSeo: DEFAULT_THRESHOLDS.seo,
-      maxLongTasks: DEFAULT_THRESHOLDS.maxLongTasks,
-    },
-  };
+  const isCustomProfile =
+    options.siteProfile !== undefined && options.siteProfile !== 'landing';
+  const budgetsField = isCustomProfile
+    ? {}
+    : {
+        budgets: {
+          lighthouse: {
+            minPerf: DEFAULT_THRESHOLDS.performance,
+            minA11y: DEFAULT_THRESHOLDS.accessibility,
+            minBp: DEFAULT_THRESHOLDS.bestPractices,
+            minSeo: DEFAULT_THRESHOLDS.seo,
+            maxLongTasks: DEFAULT_THRESHOLDS.maxLongTasks,
+          },
+        },
+      };
 
   if (options.url !== undefined) {
     return {
@@ -240,7 +251,7 @@ function buildStarterConfig(options: InitCommandOptions): {
         baseUrl: options.url,
         routes: ['/'],
         devices: ['mobile', 'desktop'],
-        budgets: defaultBudgets,
+        ...budgetsField,
         outDir: 'dist/lighthouse',
       },
     };
@@ -254,7 +265,7 @@ function buildStarterConfig(options: InitCommandOptions): {
         routes: ['/'],
         bridge: { type: 'module', entry: options.bridgeModule },
         devices: ['mobile', 'desktop'],
-        budgets: defaultBudgets,
+        ...budgetsField,
         outDir: 'dist/lighthouse',
       },
     };
@@ -268,7 +279,7 @@ function buildStarterConfig(options: InitCommandOptions): {
         routes: ['/'],
         bridge: { type: 'command', command: options.startCommand },
         devices: ['mobile', 'desktop'],
-        budgets: defaultBudgets,
+        ...budgetsField,
         outDir: 'dist/lighthouse',
       },
     };
@@ -282,7 +293,7 @@ function buildStarterConfig(options: InitCommandOptions): {
         routes: ['/'],
         bridge: { type: 'static', dir: options.serveDir },
         devices: ['mobile', 'desktop'],
-        budgets: defaultBudgets,
+        ...budgetsField,
         outDir: 'dist/lighthouse',
       },
     };
@@ -297,7 +308,7 @@ function buildStarterConfig(options: InitCommandOptions): {
       routes: ['/'],
       bridge: auto.bridge,
       devices: ['mobile', 'desktop'],
-      budgets: defaultBudgets,
+      ...budgetsField,
       outDir: 'dist/lighthouse',
     },
     ...(auto.reason !== undefined ? { bridgeReason: auto.reason } : {}),

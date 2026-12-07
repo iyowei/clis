@@ -18,6 +18,7 @@ import type {
   ProbeResult,
   ProbeStatus,
   RunningTarget,
+  SiteProfile,
 } from './types.ts';
 
 const INFRA_TLS_EXACT: ReadonlySet<string> = new Set([
@@ -92,6 +93,7 @@ export interface FindingFeedbackContext {
   readonly bridgeMode: RunningTarget['mode'];
   readonly isLocal: boolean;
   readonly strict: boolean;
+  readonly siteProfile?: SiteProfile;
   readonly allowLoad?: boolean;
   readonly configPath?: string;
   readonly multiRoute?: boolean;
@@ -202,6 +204,7 @@ export function buildFindingReproCommand(input: {
   readonly route?: string;
   readonly device?: DeviceMode;
   readonly strict?: boolean;
+  readonly siteProfile?: SiteProfile;
   readonly allowLoad?: boolean;
   readonly configPath?: string;
   readonly multiRoute?: boolean;
@@ -262,6 +265,13 @@ export function buildFindingReproCommand(input: {
   if (probe === 'perf' && device !== undefined) {
     parts.push('--device', device);
   }
+  if (
+    probe === 'perf' &&
+    input.siteProfile !== undefined &&
+    input.siteProfile !== 'landing'
+  ) {
+    parts.push('--site-profile', input.siteProfile);
+  }
 
   const ruleArg = normalizeRuleIdForRepro(input.id);
   if (ruleArg !== null) {
@@ -301,6 +311,7 @@ function annotateFinding(
       route: finding.route,
       device: finding.device,
       strict: ctx.strict,
+      siteProfile: ctx.siteProfile,
       allowLoad: ctx.allowLoad,
       configPath: ctx.configPath,
       multiRoute: ctx.multiRoute,
@@ -377,6 +388,7 @@ function annotateCheckItem(
       bridgeMode: ctx.bridgeMode,
       route: extractRouteFromMessage(item.message, ctx.multiRoute),
       strict: ctx.strict,
+      siteProfile: ctx.siteProfile,
       allowLoad: ctx.allowLoad,
       configPath: ctx.configPath,
       multiRoute: ctx.multiRoute,

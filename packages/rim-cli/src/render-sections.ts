@@ -38,8 +38,8 @@ function formatScore(val: number | null | undefined, color: boolean): string {
 
 function formatSourceLoc(loc: LighthouseSourceLocation | null): string {
   if (loc === null) return '';
-  const shortUrl =
-    sanitizeCliText(loc.url).replace(/^https?:\/\/[^/]+/, '') || loc.url;
+  const cleanUrl = sanitizeCliText(loc.url);
+  const shortUrl = cleanUrl.replace(/^https?:\/\/[^/]+/, '') || cleanUrl;
   const line = loc.line !== null ? `:${loc.line}` : '';
   const col = loc.line !== null && loc.column !== null ? `:${loc.column}` : '';
   return ` @ ${shortUrl}${line}${col}`;

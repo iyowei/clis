@@ -68,14 +68,23 @@ export interface RawDiagnosticAuditItem {
 
 const MAX_OPPORTUNITIES = 5;
 const MAX_DIAGNOSTIC_ENTRIES = 20;
-const BACKTICK_API_RE = /`([^`]{1,120})`/;
+const STRIP_URLS_RE =
+  /(?:https?|wss?|chrome|devtools):\/\/[^\s"'<>)\u3000-\u303f\uff00-\uffef]+/gi;
+const BACKTICK_API_GLOBAL_RE = /`([^`]{2,120})`/g;
 const DEPRECATED_SUBJECT_RE =
-  /^([A-Za-z_][A-Za-z0-9_.()-]*(?:\s+[A-Za-z_][A-Za-z0-9_.()-]*){0,3})\s+(?:is|are|has been|will be)\s+(?:deprecated|removed|not standardized)/i;
-const DOTTED_API_RE =
-  /\b([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+(?:\(\))?)\b/;
+  /^(?:The\s+)?((?:(?!(?:is|are|has|have|will|may|deprecated|removed)\b)[A-Za-z_][A-Za-z0-9_.()-]*)(?:\s+(?!(?:is|are|has|have|will|may|deprecated|removed|on|in|for|from|by|with|to|of)\b)[A-Za-z_][A-Za-z0-9_.()-]*){0,3})\s+(?:(?:on|in|for|from)\s+[^.,;]{1,40}?\s+)?(?:is|are|has been|have been|will be|may no longer be)\s+(?:deprecated|removed|not standardized|vendor-specific|used|requested|supported)/i;
+const DOTTED_API_GLOBAL_RE =
+  /\b([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+(?:(?:\(\))|\b))/g;
+const KNOWN_WEB_API_RE =
+  /\b(XMLHttpRequest|XSLTProcessor|MutationEvent|SVGUseElement|SharedArrayBuffer|WebSQL|AppCache|webkitRequestAnimationFrame|webkitCancelAnimationFrame|webkitStorageInfo|Notification API|Fenced Frame API|Attribution Reporting|LanguageModel)\b/;
+const NON_API_SUFFIX_RE =
+  /\.(?:[cm]?[tj]sx?|css|scss|less|html?|json|map|svg|png|jpe?g|webp|avif|gif|ico|woff2?|ttf|eot|wasm|xml|txt|md|pdf|mp4|webm|com|org|net|io|dev|gle|app|gov|edu|co|uk|cn|de|fr|jp|world|site|xyz|info|biz|me|ai)$/i;
+const VERSION_TOKEN_RE = /^v?\d+(?:\.\d+)+$/i;
 const JS_ERROR_CLASS_RE =
-  /\b(?:Uncaught\s+)?((?:Type|Reference|Syntax|Range|URI|Eval|Aggregate|DOM|Security|Network|Abort)?Error)\b/;
+  /\b(?:Uncaught\s+)?((?:Type|Reference|Syntax|Range|URI|Eval|Aggregate|DOM|Security|Network|Abort)?Error|DOMException)\b/;
 const CSP_DIRECTIVE_RE = /Content Security Policy directive:\s*"([^"]{1,80})"/i;
+const PERMISSIONS_POLICY_RE =
+  /Permissions policy violation:\s*([A-Za-z0-9_-]{1,64})/i;
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -91,19 +100,16 @@ function cleanStr(v: unknown, maxLen = 0): string | null {
   return cleaned;
 }
 
-function roundFinite(v: unknown): number | null {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
-  return Math.round(v);
-}
-
 function roundNonNeg(v: unknown): number | null {
-  const n = roundFinite(v);
-  return n !== null && n >= 0 ? n : null;
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+  const n = Math.round(v);
+  return n >= 0 ? n : null;
 }
 
 function roundPercent(v: unknown): number | null {
-  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
-  return Math.round(v * 10) / 10;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0
+    ? Math.round(v * 10) / 10
+    : null;
 }
 
 function extractSourceLocation(
@@ -149,35 +155,35 @@ function readNodeFields(node: Record<string, unknown>, acc: LcpNodeAcc): void {
   if (acc.snippet === null) acc.snippet = cleanStr(node.snippet, 200);
 }
 
+const LCP_PHASE_MAP: Readonly<Record<string, keyof LcpPhaseAcc>> = {
+  timetofirstbyte: 'ttfbMs',
+  ttfb: 'ttfbMs',
+  resourceloaddelay: 'loadDelayMs',
+  'load delay': 'loadDelayMs',
+  'resource load delay': 'loadDelayMs',
+  资源加载延迟: 'loadDelayMs',
+  加载延迟: 'loadDelayMs',
+  resourceloadduration: 'loadDurationMs',
+  'load time': 'loadDurationMs',
+  'load duration': 'loadDurationMs',
+  'resource load duration': 'loadDurationMs',
+  资源加载时长: 'loadDurationMs',
+  加载时间: 'loadDurationMs',
+  elementrenderdelay: 'renderDelayMs',
+  'render delay': 'renderDelayMs',
+  'element render delay': 'renderDelayMs',
+  元素渲染延迟: 'renderDelayMs',
+};
+
 function applyLcpSubpartRow(
   row: Record<string, unknown>,
   acc: LcpPhaseAcc,
 ): void {
-  const rawKey = cleanStr(row.subpart ?? row.phase ?? row.label)?.toLowerCase();
+  const k = cleanStr(row.subpart ?? row.phase ?? row.label)?.toLowerCase();
   const dur = roundNonNeg(row.duration ?? row.timing);
-  if (rawKey === undefined || dur === null) return;
-  if (rawKey === 'timetofirstbyte' || rawKey === 'ttfb') {
-    acc.ttfbMs = dur;
-  } else if (
-    rawKey === 'resourceloaddelay' ||
-    rawKey === 'load delay' ||
-    rawKey === 'resource load delay'
-  ) {
-    acc.loadDelayMs = dur;
-  } else if (
-    rawKey === 'resourceloadduration' ||
-    rawKey === 'load time' ||
-    rawKey === 'load duration' ||
-    rawKey === 'resource load duration'
-  ) {
-    acc.loadDurationMs = dur;
-  } else if (
-    rawKey === 'elementrenderdelay' ||
-    rawKey === 'render delay' ||
-    rawKey === 'element render delay'
-  ) {
-    acc.renderDelayMs = dur;
-  }
+  if (k === undefined || dur === null) return;
+  const field = k.startsWith('第一字节时间') ? 'ttfbMs' : LCP_PHASE_MAP[k];
+  if (field !== undefined) acc[field] = dur;
 }
 
 function consumeLcpTableRows(
@@ -211,7 +217,6 @@ export function extractLcpElement(
     loadDurationMs: null,
     renderDelayMs: null,
   };
-
   for (const audit of candidates) {
     const items = audit?.details?.items;
     if (!Array.isArray(items)) continue;
@@ -221,9 +226,7 @@ export function extractLcpElement(
         readNodeFields(item, nodeAcc);
         continue;
       }
-      if (isObj(item.node)) {
-        readNodeFields(item.node, nodeAcc);
-      }
+      if (isObj(item.node)) readNodeFields(item.node, nodeAcc);
       if (item.type === 'table' && Array.isArray(item.items)) {
         consumeLcpTableRows(item.items, nodeAcc, phaseAcc);
       } else {
@@ -231,7 +234,6 @@ export function extractLcpElement(
       }
     }
   }
-
   if (
     nodeAcc.selector === null &&
     nodeAcc.nodeLabel === null &&
@@ -240,7 +242,6 @@ export function extractLcpElement(
   ) {
     return undefined;
   }
-
   return {
     selector: nodeAcc.selector,
     nodeLabel: nodeAcc.nodeLabel,
@@ -268,26 +269,16 @@ function opportunityImpactScore(item: LighthouseOpportunityItem): number {
   return item.totalBytes ?? 0;
 }
 
-const OPPORTUNITY_AUDIT_SPECS: ReadonlyArray<{
-  readonly canonicalId: LighthouseOpportunityAuditId;
-  readonly sourceIds: readonly string[];
-}> = [
-  {
-    canonicalId: 'unminified-javascript',
-    sourceIds: ['unminified-javascript'],
-  },
-  {
-    canonicalId: 'unused-javascript',
-    sourceIds: ['unused-javascript'],
-  },
-  {
-    canonicalId: 'cache-insight',
-    sourceIds: ['cache-insight', 'uses-long-cache-ttl'],
-  },
-  {
-    canonicalId: 'render-blocking-insight',
-    sourceIds: ['render-blocking-insight', 'render-blocking-resources'],
-  },
+const OPPORTUNITY_AUDIT_SPECS: ReadonlyArray<
+  readonly [LighthouseOpportunityAuditId, readonly string[]]
+> = [
+  ['unminified-javascript', ['unminified-javascript']],
+  ['unused-javascript', ['unused-javascript']],
+  ['cache-insight', ['cache-insight', 'uses-long-cache-ttl']],
+  [
+    'render-blocking-insight',
+    ['render-blocking-insight', 'render-blocking-resources'],
+  ],
 ];
 
 function collectAuditOpportunities(
@@ -295,8 +286,8 @@ function collectAuditOpportunities(
   audit: RawDiagnosticAuditItem | undefined,
   byKey: Map<string, LighthouseOpportunityItem>,
 ): void {
-  if (audit === undefined) return;
   if (
+    audit === undefined ||
     audit.score === 1 ||
     audit.scoreDisplayMode === 'notApplicable' ||
     audit.scoreDisplayMode === 'error'
@@ -305,7 +296,6 @@ function collectAuditOpportunities(
   }
   const items = audit.details?.items;
   if (!Array.isArray(items)) return;
-
   for (const row of items) {
     if (!isObj(row)) continue;
     const url = cleanStr(row.url, 512);
@@ -322,7 +312,6 @@ function collectAuditOpportunities(
         totalBytes !== null &&
         totalBytes > 0);
     if (!hasImpact) continue;
-
     const entry: LighthouseOpportunityItem = {
       auditId: canonicalId,
       url,
@@ -332,13 +321,13 @@ function collectAuditOpportunities(
       ...(wastedPercent !== null ? { wastedPercent } : {}),
       ...(cacheLifetimeMs !== null ? { cacheLifetimeMs } : {}),
     };
-    const dedupKey = `${canonicalId}|${url}`;
-    const prev = byKey.get(dedupKey);
+    const key = `${canonicalId}|${url}`;
+    const prev = byKey.get(key);
     if (
       prev === undefined ||
       opportunityImpactScore(entry) > opportunityImpactScore(prev)
     ) {
-      byKey.set(dedupKey, entry);
+      byKey.set(key, entry);
     }
   }
 }
@@ -348,49 +337,68 @@ export function extractTopOpportunities(
   audits: Readonly<Record<string, RawDiagnosticAuditItem | undefined>>,
 ): LighthouseOpportunityItem[] {
   const byKey = new Map<string, LighthouseOpportunityItem>();
-  for (const spec of OPPORTUNITY_AUDIT_SPECS) {
-    let audit: RawDiagnosticAuditItem | undefined;
-    for (const id of spec.sourceIds) {
-      if (audits[id] !== undefined) {
-        audit = audits[id];
-        break;
-      }
-    }
-    collectAuditOpportunities(spec.canonicalId, audit, byKey);
+  for (const [canonicalId, sourceIds] of OPPORTUNITY_AUDIT_SPECS) {
+    const id = sourceIds.find((sid) => audits[sid] !== undefined);
+    collectAuditOpportunities(
+      canonicalId,
+      id !== undefined ? audits[id] : undefined,
+      byKey,
+    );
   }
   return [...byKey.values()]
-    .sort((a, b) => {
-      const impactDiff = opportunityImpactScore(b) - opportunityImpactScore(a);
-      if (impactDiff !== 0) return impactDiff;
-      const msDiff = (b.wastedMs ?? 0) - (a.wastedMs ?? 0);
-      if (msDiff !== 0) return msDiff;
-      const bytesDiff = (b.totalBytes ?? 0) - (a.totalBytes ?? 0);
-      if (bytesDiff !== 0) return bytesDiff;
-      const idDiff = a.auditId.localeCompare(b.auditId);
-      if (idDiff !== 0) return idDiff;
-      return a.url.localeCompare(b.url);
-    })
+    .sort(
+      (a, b) =>
+        opportunityImpactScore(b) - opportunityImpactScore(a) ||
+        (b.wastedMs ?? 0) - (a.wastedMs ?? 0) ||
+        (b.totalBytes ?? 0) - (a.totalBytes ?? 0) ||
+        a.auditId.localeCompare(b.auditId) ||
+        a.url.localeCompare(b.url),
+    )
     .slice(0, MAX_OPPORTUNITIES);
+}
+
+function isLikelyApiToken(token: string): boolean {
+  const t = token.trim();
+  return (
+    t.length >= 2 &&
+    t.length <= 80 &&
+    /[A-Za-z]/.test(t) &&
+    !/^\([^)]*\)$/.test(t) &&
+    !VERSION_TOKEN_RE.test(t) &&
+    !t.includes('://') &&
+    !/^www\./i.test(t) &&
+    (t.endsWith('()') || !NON_API_SUFFIX_RE.test(t))
+  );
+}
+
+function findFirstValidMatch(text: string, pattern: RegExp): string | null {
+  for (const m of text.matchAll(pattern)) {
+    const candidate = m[1]?.trim();
+    if (candidate !== undefined && isLikelyApiToken(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function inferDeprecationApi(
   reason: string,
   explicitType: string | null,
 ): string | null {
-  const backtick = BACKTICK_API_RE.exec(reason);
-  if (backtick?.[1] !== undefined) return backtick[1].trim();
-  const subject = DEPRECATED_SUBJECT_RE.exec(reason);
-  if (subject?.[1] !== undefined) return subject[1].trim();
-  const dotted = DOTTED_API_RE.exec(reason);
-  if (dotted?.[1] !== undefined) return dotted[1].trim();
-  if (
-    explicitType !== null &&
+  const clean = reason.replace(STRIP_URLS_RE, ' ').trim();
+  const direct =
+    findFirstValidMatch(clean, BACKTICK_API_GLOBAL_RE) ??
+    findFirstValidMatch(clean, DOTTED_API_GLOBAL_RE) ??
+    KNOWN_WEB_API_RE.exec(clean)?.[1] ??
+    null;
+  if (direct !== null) return direct;
+  const subject = DEPRECATED_SUBJECT_RE.exec(clean)?.[1];
+  if (subject !== undefined && isLikelyApiToken(subject)) return subject.trim();
+  return explicitType !== null &&
     explicitType !== 'table' &&
     explicitType !== 'node'
-  ) {
-    return explicitType;
-  }
-  return null;
+    ? explicitType
+    : null;
 }
 
 function extractFirstSubItemLink(item: Record<string, unknown>): string | null {
@@ -404,23 +412,24 @@ function extractFirstSubItemLink(item: Record<string, unknown>): string | null {
   return null;
 }
 
+function auditItems(
+  audit: RawDiagnosticAuditItem | undefined,
+): readonly Record<string, unknown>[] {
+  if (audit === undefined || audit.score === 1) return [];
+  return Array.isArray(audit.details?.items) ? audit.details.items : [];
+}
+
 /** 提炼 `deprecations` 审计中的具体原因、API 名称与源码位置 */
 export function extractDeprecations(
   audits: Readonly<Record<string, RawDiagnosticAuditItem | undefined>>,
 ): LighthouseDeprecationItem[] {
-  const audit = audits.deprecations;
-  if (audit === undefined || audit.score === 1) return [];
-  const items = audit.details?.items;
-  if (!Array.isArray(items)) return [];
-
   const out: LighthouseDeprecationItem[] = [];
   const seen = new Set<string>();
-  for (const row of items) {
+  for (const row of auditItems(audits.deprecations)) {
     if (!isObj(row)) continue;
     const reason = cleanStr(row.value ?? row.message ?? row.description, 500);
     if (reason === null) continue;
-    const explicitType = cleanStr(row.type, 120);
-    const api = inferDeprecationApi(reason, explicitType);
+    const api = inferDeprecationApi(reason, cleanStr(row.type, 120));
     const sourceCodeLocation = extractSourceLocation(
       row.source ?? row.sourceLocation ?? row.sourceCodeLocation,
       row,
@@ -441,29 +450,26 @@ export function extractDeprecations(
 }
 
 function inferConsoleErrorApi(reason: string): string | null {
-  const errClass = JS_ERROR_CLASS_RE.exec(reason);
-  if (errClass?.[1] !== undefined) return errClass[1];
-  const csp = CSP_DIRECTIVE_RE.exec(reason);
-  if (csp?.[1] !== undefined) return `CSP:${csp[1].trim()}`;
-  const backtick = BACKTICK_API_RE.exec(reason);
-  if (backtick?.[1] !== undefined) return backtick[1].trim();
-  const dotted = DOTTED_API_RE.exec(reason);
-  if (dotted?.[1] !== undefined) return dotted[1].trim();
-  return null;
+  const clean = reason.replace(STRIP_URLS_RE, ' ').trim();
+  const errClass = JS_ERROR_CLASS_RE.exec(clean)?.[1];
+  if (errClass !== undefined) return errClass;
+  const csp = CSP_DIRECTIVE_RE.exec(clean)?.[1];
+  if (csp !== undefined) return `CSP:${csp.trim()}`;
+  const perm = PERMISSIONS_POLICY_RE.exec(clean)?.[1];
+  if (perm !== undefined) return `Permissions-Policy:${perm.trim()}`;
+  return (
+    findFirstValidMatch(clean, BACKTICK_API_GLOBAL_RE) ??
+    findFirstValidMatch(clean, DOTTED_API_GLOBAL_RE)
+  );
 }
 
 /** 提炼 `errors-in-console` 审计中的具体原因、来源、错误/API 标识与源码位置 */
 export function extractConsoleErrors(
   audits: Readonly<Record<string, RawDiagnosticAuditItem | undefined>>,
 ): LighthouseConsoleErrorItem[] {
-  const audit = audits['errors-in-console'];
-  if (audit === undefined || audit.score === 1) return [];
-  const items = audit.details?.items;
-  if (!Array.isArray(items)) return [];
-
   const out: LighthouseConsoleErrorItem[] = [];
   const seen = new Set<string>();
-  for (const row of items) {
+  for (const row of auditItems(audits['errors-in-console'])) {
     if (!isObj(row)) continue;
     const reason = cleanStr(row.description ?? row.text ?? row.message, 500);
     if (reason === null) continue;
@@ -476,12 +482,7 @@ export function extractConsoleErrors(
     const key = `${source ?? ''}|${reason}|${sourceCodeLocation?.url ?? ''}|${sourceCodeLocation?.line ?? ''}|${sourceCodeLocation?.column ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({
-      reason,
-      source,
-      api,
-      sourceCodeLocation,
-    });
+    out.push({ reason, source, api, sourceCodeLocation });
     if (out.length >= MAX_DIAGNOSTIC_ENTRIES) break;
   }
   return out;

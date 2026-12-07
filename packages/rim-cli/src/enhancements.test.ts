@@ -11,6 +11,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { loadRimConfig, mergeDeviceThresholds } from '@iyowei/rim';
+
 import { parseArgs } from './args.ts';
 import { runRimCli } from './cli.ts';
 
@@ -207,6 +209,37 @@ describe('CLI 分端阈值、siteProfile 与智能 init', () => {
       dir: 'storybook-static',
     });
     expect(sbRes.config.siteProfile).toBe('docs-spa');
+    // 关键回归: --site-profile docs-spa 生成的 .rim.json 绝不能被硬编码 90/LT=0 的 budgets.lighthouse 静默覆盖
+    const loadedSbCfg = loadRimConfig({ cwd: sbOnly, locale: 'en' }).config;
+    const sbThresholds = mergeDeviceThresholds(loadedSbCfg, {});
+    expect(sbThresholds.mobile.performance).toBe(70);
+    expect(sbThresholds.mobile.maxLongTasks).toBe(4);
+    expect(sbThresholds.desktop.performance).toBe(85);
+    expect(sbThresholds.desktop.maxLongTasks).toBe(2);
+
+    // public/_headers 与带标志位的 node 命令均触发 command 桥接建议
+    const cfPages = allocTmp('rim-init-cf-headers-');
+    mkdirSync(join(cfPages, 'dist'), { recursive: true });
+    mkdirSync(join(cfPages, 'public'), { recursive: true });
+    writeFileSync(join(cfPages, 'dist', 'index.html'), '<h1>cf</h1>');
+    writeFileSync(
+      join(cfPages, 'public', '_headers'),
+      '/*\n  X-Content-Type-Options: nosniff\n',
+    );
+    writeFileSync(
+      join(cfPages, 'package.json'),
+      JSON.stringify({
+        scripts: {
+          preview: 'node --experimental-strip-types scripts/custom.ts',
+        },
+      }),
+    );
+    const cfRes = await runInit(cfPages);
+    expect(cfRes.config.bridge).toEqual({
+      type: 'command',
+      argv: ['npm', 'run', 'preview'],
+      readyPath: '/',
+    });
 
     const sbServe = allocTmp('rim-init-sb-serve-');
     mkdirSync(join(sbServe, 'storybook-static'), { recursive: true });
