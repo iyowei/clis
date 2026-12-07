@@ -76,6 +76,11 @@ export const CATALOG_ZH: HelpCatalog = {
     { flag: '--start', arg: '<cmd>', desc: '外部启动命令桥接 (自动注入 PORT)' },
     { flag: '--preset', arg: '<mode>', desc: '探针档位: quick | ci | full' },
     {
+      flag: '--site-profile',
+      arg: '<p>',
+      desc: '显式站点画像: landing | app | docs-spa',
+    },
+    {
       flag: '--device',
       arg: '<mode>',
       desc: '设备档位: mobile | desktop | both',
@@ -97,6 +102,26 @@ export const CATALOG_ZH: HelpCatalog = {
     { flag: '--min-bp', arg: '<0-100>', desc: '最佳实践最低分覆盖' },
     { flag: '--min-seo', arg: '<0-100>', desc: 'SEO 最低分覆盖' },
     { flag: '--max-long-tasks', arg: '<n>', desc: '主线程长任务 (>50ms) 上限' },
+    {
+      flag: '--mobile-min-perf',
+      arg: '<n>',
+      desc: '移动端性能最低分覆盖 (0-100)',
+    },
+    {
+      flag: '--desktop-min-perf',
+      arg: '<n>',
+      desc: '桌面端性能最低分覆盖 (0-100)',
+    },
+    {
+      flag: '--mobile-max-long-tasks',
+      arg: '<n>',
+      desc: '移动端长任务 (>50ms) 上限覆盖',
+    },
+    {
+      flag: '--desktop-max-long-tasks',
+      arg: '<n>',
+      desc: '桌面端长任务 (>50ms) 上限覆盖',
+    },
     { flag: '--cpu-slowdown', arg: '<n>', desc: 'CPU 节流倍率覆盖 (0.5-20)' },
     { flag: '--cold-gpu', desc: '禁用 GPU 着色器磁盘缓存 (冷启动基线)' },
     {
@@ -235,6 +260,11 @@ export const CATALOG_EN: HelpCatalog = {
       desc: 'Probe preset: quick | ci | full',
     },
     {
+      flag: '--site-profile',
+      arg: '<p>',
+      desc: 'Site profile: landing | app | docs-spa',
+    },
+    {
       flag: '--device',
       arg: '<mode>',
       desc: 'Device profile: mobile | desktop | both',
@@ -259,6 +289,26 @@ export const CATALOG_EN: HelpCatalog = {
       flag: '--max-long-tasks',
       arg: '<n>',
       desc: 'Max main-thread long tasks (>50ms)',
+    },
+    {
+      flag: '--mobile-min-perf',
+      arg: '<n>',
+      desc: 'Mobile min performance score (0-100)',
+    },
+    {
+      flag: '--desktop-min-perf',
+      arg: '<n>',
+      desc: 'Desktop min performance score (0-100)',
+    },
+    {
+      flag: '--mobile-max-long-tasks',
+      arg: '<n>',
+      desc: 'Mobile max long tasks (>50ms)',
+    },
+    {
+      flag: '--desktop-max-long-tasks',
+      arg: '<n>',
+      desc: 'Desktop max long tasks (>50ms)',
     },
     { flag: '--cpu-slowdown', arg: '<n>', desc: 'CPU slowdown (0.5-20)' },
     { flag: '--cold-gpu', desc: 'Disable GPU shader disk cache' },

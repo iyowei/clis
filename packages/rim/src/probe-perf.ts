@@ -27,6 +27,7 @@ import type {
   ProbeResult,
   ProbeStatus,
   RunRimOptions,
+  SiteProfile,
   WaiverRule,
 } from './types.ts';
 import { aggregateProbeStatus } from './waivers.ts';
@@ -171,6 +172,10 @@ export interface RunPerfProbeOptions {
   readonly outDir: string;
   readonly writeReports: boolean;
   readonly thresholds: LighthouseThresholds;
+  readonly deviceThresholds?: Readonly<
+    Record<DeviceMode, LighthouseThresholds>
+  >;
+  readonly siteProfile?: SiteProfile;
   readonly waivers?: readonly WaiverRule[];
   readonly timeoutMs: number;
   readonly locale: RimLocale;
@@ -206,6 +211,8 @@ export async function runPerfProbe(
     outDir,
     writeReports,
     thresholds,
+    deviceThresholds,
+    siteProfile,
     waivers,
     timeoutMs,
     locale,
@@ -269,9 +276,10 @@ export async function runPerfProbe(
         ),
       });
 
+      const devThresholds = deviceThresholds?.[device] ?? thresholds;
       const summary = await runWithPerfStabilization({
         noiseRetries,
-        thresholds,
+        thresholds: devThresholds,
         waivers,
         activeRules: options.activeRules,
         runAttempt: () =>
@@ -315,6 +323,7 @@ export async function runPerfProbe(
     thresholds,
     waivers,
     locale,
+    deviceThresholds,
   );
   const probeStatus = aggregateProbeStatus(finalFindings, 'PASS');
   const stabilizationRecords = summaries
@@ -324,6 +333,14 @@ export async function runPerfProbe(
       route: s.route ?? '/',
       ...s.stabilization!,
     }));
+  const diagnostics = summaries.map((s) => ({
+    device: s.preset,
+    route: s.route ?? '/',
+    ...(s.lcpElement !== undefined ? { lcpElement: s.lcpElement } : {}),
+    opportunities: s.opportunities ?? [],
+    deprecations: s.deprecations ?? [],
+    consoleErrors: s.consoleErrors ?? [],
+  }));
 
   return {
     probe: {
@@ -334,11 +351,14 @@ export async function runPerfProbe(
       findings: finalFindings,
       evidence: {
         adapter: options.perfAdapter?.name ?? 'lighthouse',
+        ...(siteProfile !== undefined ? { siteProfile } : {}),
+        ...(deviceThresholds !== undefined ? { deviceThresholds } : {}),
         coldGpu,
         cpuSlowdown,
         noiseRetries,
         routes: effectiveRoutes,
         devices,
+        diagnostics,
         ...(stabilizationRecords.length > 0
           ? { stabilization: stabilizationRecords }
           : {}),

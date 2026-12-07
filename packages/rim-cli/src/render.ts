@@ -185,12 +185,16 @@ export function renderGateReport(
   }
 
   const { color, locale } = options;
+  const profileMeta =
+    report.siteProfile !== 'landing'
+      ? ` · profile=${sanitizeCliText(report.siteProfile)}`
+      : '';
   const rulesMeta =
     report.rules !== undefined && report.rules.length > 0
       ? ` · rules=${sanitizeCliText(report.rules.join(','))}`
       : '';
   const lines: string[] = [
-    `${p('rim', '1;36', color)} ${report.targetUrl} (preset=${report.preset}${rulesMeta} · ${report.bridge.mode} · ${report.runtime.name} ${report.runtime.version} · ${report.elapsedMs}ms)`,
+    `${p('rim', '1;36', color)} ${report.targetUrl} (preset=${report.preset}${profileMeta}${rulesMeta} · ${report.bridge.mode} · ${report.runtime.name} ${report.runtime.version} · ${report.elapsedMs}ms)`,
   ];
 
   lines.push(...renderProbeSummaryTable(report.probes, locale, color));

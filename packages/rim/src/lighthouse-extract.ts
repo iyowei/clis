@@ -2,6 +2,12 @@
  * Lighthouse 配置构造与单趟零拷贝 LHR 摘要提取纯函数 (`lighthouse-extract.ts`)。
  * 严格保留缺失类别得分为 `null` (防 `--strict` 假绿), 支持按路由规整报告文件名与豁免标签。
  */
+import {
+  extractConsoleErrors,
+  extractDeprecations,
+  extractLcpElement,
+  extractTopOpportunities,
+} from './lighthouse-diagnostics.ts';
 import { sanitizeLine } from './locale.ts';
 import type {
   LighthouseBootupItem,
@@ -29,7 +35,10 @@ interface RawAuditItem {
   readonly errorMessage?: string;
   readonly displayValue?: string;
   readonly numericValue?: number;
-  readonly details?: { readonly items?: readonly Record<string, unknown>[] };
+  readonly details?: {
+    readonly type?: string;
+    readonly items?: readonly Record<string, unknown>[];
+  };
 }
 
 /** 构造 Mobile / Desktop 档位 Lighthouse 配置 (纯函数) */
@@ -220,6 +229,11 @@ export function extractLighthouseSummary(input: {
         }
       : undefined;
 
+  const lcpElement = extractLcpElement(audits);
+  const opportunities = extractTopOpportunities(audits);
+  const deprecations = extractDeprecations(audits);
+  const consoleErrors = extractConsoleErrors(audits);
+
   return {
     preset,
     ...(input.route !== undefined ? { route: input.route } : {}),
@@ -250,6 +264,10 @@ export function extractLighthouseSummary(input: {
     mainThreadTop,
     bootupTop,
     findings,
+    ...(lcpElement !== undefined ? { lcpElement } : {}),
+    opportunities,
+    deprecations,
+    consoleErrors,
     ...(passedAuditIds.length > 0 ? { passedAuditIds } : {}),
     ...(runtimeError !== undefined ? { runtimeError } : {}),
     ...(htmlPath !== undefined ? { htmlPath } : {}),

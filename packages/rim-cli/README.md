@@ -89,7 +89,7 @@ Every check below ships directly inside `rim` and runs with no extra global CLI 
 
 ### 2. `sec` (Security Headers, CSP3 & Native TLS)
 
-- **CSP3 policy audit**: parses single or comma-separated `Content-Security-Policy` headers, checks `script-src` and `script-src-elem` independently, blocks bare `'unsafe-inline'` and JS `'unsafe-eval'`, allows `'wasm-unsafe-eval'`, and audits `style-src`, `frame-ancestors`, `base-uri`, and `object-src 'none'`.
+- **CSP3 policy audit**: parses single or comma-separated `Content-Security-Policy` headers, checks `script-src`/`script-src-elem`/`script-src-attr` and `style-src`/`style-src-elem`/`style-src-attr` independently, blocks bare `'unsafe-inline'` and JS `'unsafe-eval'`, allows `'wasm-unsafe-eval'`, avoids false-positive `sec:csp-style-unsafe-inline` warnings when scripts are strictly locked down and `style-src-elem` is converged (leaving only `style-src-attr 'unsafe-inline'` for inline `style="..."` attributes), and audits `frame-ancestors`, `base-uri`, and `object-src 'none'`. WARN rules matched by `waivers[]` become `WAIVED` and are deducted from `secWarnings`.
 - **Core security headers**: checks `HSTS` (HTTPS only, warns under 180 days), `X-Content-Type-Options: nosniff`, `X-Frame-Options`, `Referrer-Policy`, `COOP`, and `Permissions-Policy`.
 - **Server fingerprint leak checks**: flags exposed `Server` / `X-Powered-By` headers (extensible via `forbidHeaders`).
 - **Built-in native TLS audit (`node:tls`)**: automatic in `full` (or `sec.checkTls: true`); concurrently probes TLS `1.3` / `1.2` / `1.1` / `1.0` (fails if deprecated 1.0/1.1 is offered), validates trust chain and hostname, checks certificate expiry (`< 7d` fail, `< 30d` warn), public key strength (`RSA >= 2048`, `EC >= 224`), weak ciphers, and ALPN (`h2` / `http/1.1`).
@@ -97,8 +97,8 @@ Every check below ships directly inside `rim` and runs with no extra global CLI 
 ### 3. `perf` (Lighthouse Performance & Web Vitals)
 
 - **Bundled `lighthouse@13.7.0`**: lazy-loaded in-process only when `perf` runs (zero startup cost otherwise); supports `mobile`, `desktop`, or `both` across multiple `--path` routes.
-- **Category scores & Web Vitals**: enforces thresholds on Performance, Accessibility, Best Practices, and SEO, and reports FCP, LCP, TBT, CLS, SI, and TTFB.
-- **Main-thread diagnostics**: reports main-thread long tasks (`> 50ms`), main-thread time breakdown, and top script bootup timings; supports `--cold-gpu`, `--cpu-slowdown`, and `--noise-retries <0-5>` (default `1`) to sequentially stabilize borderline performance jitter while never retrying deterministic failures.
+- **Category scores, per-device budgets & explicit `siteProfile`**: enforces thresholds on Performance, Accessibility, Best Practices, and SEO, and reports FCP, LCP, TBT, CLS, SI, and TTFB. Supports per-device overrides (`perf.mobile` / `perf.desktop` in `.rim.json` or `--mobile-min-perf` / `--desktop-min-perf` / `--mobile-max-long-tasks` / `--desktop-max-long-tasks`) and optional explicit `--site-profile` (`landing` strictest default | `app` | `docs-spa`, recorded in `report.siteProfile` and `report.runtime.profile`, never auto-downgraded).
+- **Main-thread & AI root-cause diagnostics**: reports main-thread long tasks (`> 50ms`), main-thread breakdown, top script bootup timings, plus direct JSON root-cause summaries (`lcpElement` with DOM selector/nodeLabel/TTFB/renderDelay, Top 5 `opportunities` across `unminified-javascript`/`unused-javascript`/`cache-insight`/`render-blocking-insight`, and `deprecations` / `consoleErrors` with API name and `sourceCodeLocation`); supports `--cold-gpu`, `--cpu-slowdown`, and `--noise-retries <0-5>` (default `1`) to sequentially stabilize borderline performance jitter while never retrying deterministic failures.
 - **Transparent waivers**: rules matched by `waivers[]` appear explicitly as `WAIVED` with their reason instead of failing the gate.
 
 ### 4. `quality` (Runtime Smoke, Links & Accessibility)
@@ -126,7 +126,7 @@ You do not need any of these tools for daily development or CI — Layer 1 alrea
 
 - **Live URL**: pass `http(s)://...` directly (e.g. `rim https://example.com`) to skip local server startup.
 - **Config discovery**: `--config` > `RIM_CONFIG` > `.rim.json` > `rim.config.json` > `.rimrc.json` > `package.json#rim`.
-- **Zero-config static server**: if no config exists, `rim` looks for `index.html` in `dist/web`, `dist`, `build`, `out`, `public`, or `.` and serves it on `127.0.0.1:0` with `.br`/`.gz` negotiation and `304` support (override via `--serve-dir`).
+- **Zero-config static server & smart `rim init`**: if no config exists, `rim` looks for `index.html` in `dist/web`, `dist`, `storybook-static`, `.vitepress/dist`, `docs/.vitepress/dist`, `build`, `out`, `_site`, `site`, `public`, or `.` and serves it on `127.0.0.1:0` with `.br`/`.gz` negotiation and `304` support (override via `--serve-dir`). When `rim init` detects `package.json#scripts.serve` or `scripts.preview` without a static output dir or alongside custom server/header signals (such as `serve.ts` or `_headers`), it prefers generating `bridge.type: "command"` so audits test your real response headers and CSP.
 - **App bridges**: mount an in-process JS/TS module (`--bridge` / `bridge.type = "module"`) or run any command (`--start` / `bridge.type = "command"`), with automatic LIFO cleanup on exit or `Ctrl+C`.
 
 ## Baselines, Reports & CLI Contract

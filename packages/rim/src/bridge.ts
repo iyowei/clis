@@ -28,11 +28,16 @@ import type {
 
 export { splitSafeCommand };
 
-const AUTO_STATIC_CANDIDATES = [
+export const AUTO_STATIC_CANDIDATES = [
   'dist/web',
   'dist',
+  'storybook-static',
+  '.vitepress/dist',
+  'docs/.vitepress/dist',
   'build',
   'out',
+  '_site',
+  'site',
   'public',
   '.',
 ] as const;
@@ -458,8 +463,8 @@ export async function startTargetBridge(options: {
     'TARGET_UNREACHABLE',
     rimT(
       locale,
-      '未指定目标 URL, 且当前目录未检测到配置或含 index.html 的构建目录 (dist/web, dist, build, out, public)。请传 URL、--serve-dir <dir> 或先运行 rim init',
-      'No target URL provided and no config or static directory with index.html (dist/web, dist, build, out, public) was detected. Pass a URL, --serve-dir <dir>, or run rim init',
+      '未指定目标 URL, 且当前目录未检测到配置或含 index.html 的构建目录 (dist/web, dist, storybook-static, .vitepress/dist, build, out, public)。请传 URL、--serve-dir <dir> 或先运行 rim init',
+      'No target URL provided and no config or static directory with index.html (dist/web, dist, storybook-static, .vitepress/dist, build, out, public) was detected. Pass a URL, --serve-dir <dir>, or run rim init',
     ),
   );
 }

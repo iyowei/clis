@@ -1,6 +1,14 @@
 /**
  * `@iyowei/rim` 运行时报告、五大探针结果、基线对比、体检与可注入依赖类型契约 (`types.ts`)。
  */
+import type {
+  LighthouseConsoleErrorItem,
+  LighthouseDeprecationItem,
+  LighthouseLcpElementSummary,
+  LighthouseOpportunityAuditId,
+  LighthouseOpportunityItem,
+  LighthouseSourceLocation,
+} from './lighthouse-diagnostics.ts';
 import type { RimLocale } from './locale.ts';
 import type {
   AuditPreset,
@@ -12,51 +20,26 @@ import type {
   GateKind,
   LighthousePreset,
   LighthouseThresholds,
+  PerfDeviceThresholdsConfig,
   ProbeId,
   ProbeStatus,
   RimDoctorReport,
   RimRuntimeInfo,
+  SiteProfile,
   SmokeGateConfig,
   SmokeStep,
 } from './types-config.ts';
 
 export type {
-  AuditPreset,
-  AxeViolationSummary,
-  BridgeConfig,
-  BridgeType,
-  BudgetsConfig,
-  BuiltinAxeAuditResult,
-  BuiltinTlsAuditResult,
-  DeviceMode,
-  DoctorAdapterStatus,
-  DoctorBuiltinCapability,
-  FindingOwner,
-  GateCheckStatus,
-  GateKind,
-  HttpGateConfig,
-  HttpRouteCheck,
-  LighthouseBudgetConfig,
-  LighthousePreset,
-  LighthouseThresholds,
-  LoadProbeConfig,
-  LocalServerConfig,
-  ModuleExportKind,
-  PerfProbeConfig,
-  ProbeId,
-  ProbeStatus,
-  ProtoProbeConfig,
-  QualityProbeConfig,
-  SecProbeConfig,
-  RimConfig,
-  RimDoctorReport,
-  RimRuntimeInfo,
-  SmokeGateConfig,
-  SmokeStep,
-  TlsCertSummary,
-  TlsProtocolProbeState,
-  WaiverRule,
-} from './types-config.ts';
+  LighthouseConsoleErrorItem,
+  LighthouseDeprecationItem,
+  LighthouseLcpElementSummary,
+  LighthouseOpportunityAuditId,
+  LighthouseOpportunityItem,
+  LighthouseSourceLocation,
+};
+
+export type * from './types-config.ts';
 
 export interface RunningTarget {
   readonly url: string;
@@ -184,6 +167,10 @@ export interface LighthousePresetSummary {
   readonly mainThreadTop: readonly LighthouseMainThreadItem[];
   readonly bootupTop: readonly LighthouseBootupItem[];
   readonly findings: readonly LighthouseFinding[];
+  readonly lcpElement?: LighthouseLcpElementSummary;
+  readonly opportunities?: readonly LighthouseOpportunityItem[];
+  readonly deprecations?: readonly LighthouseDeprecationItem[];
+  readonly consoleErrors?: readonly LighthouseConsoleErrorItem[];
   readonly passedAuditIds?: readonly string[];
   readonly runtimeError?: { readonly code?: string; readonly message: string };
   readonly stabilization?: PerfStabilizationInfo;
@@ -349,6 +336,7 @@ export interface RunRimOptions {
   readonly bridgeModule?: string;
   readonly startCommand?: string;
   readonly preset?: AuditPreset;
+  readonly siteProfile?: SiteProfile;
   readonly devices?: readonly DeviceMode[];
   readonly presets?: readonly LighthousePreset[];
   readonly only?: readonly GateKind[];
@@ -363,6 +351,9 @@ export interface RunRimOptions {
   readonly maxLongTasks?: number;
   readonly maxTbtMs?: number;
   readonly maxCls?: number;
+  readonly deviceThresholds?: Partial<
+    Record<DeviceMode, PerfDeviceThresholdsConfig>
+  >;
   readonly cpuSlowdown?: number | null;
   readonly coldGpu?: boolean;
   readonly noiseRetries?: number;
@@ -384,6 +375,7 @@ export interface RimReport {
   readonly targetUrl: string;
   readonly routes: readonly string[];
   readonly preset: AuditPreset;
+  readonly siteProfile: SiteProfile;
   readonly devices: readonly DeviceMode[];
   readonly rules?: readonly string[];
   readonly bridge: {
@@ -395,6 +387,7 @@ export interface RimReport {
   readonly strict: boolean;
   readonly passed: boolean;
   readonly thresholds: LighthouseThresholds;
+  readonly deviceThresholds: Readonly<Record<DeviceMode, LighthouseThresholds>>;
   readonly probes: readonly ProbeResult[];
   readonly disabledProbes: readonly ProbeId[];
   readonly http: HttpGateResult;

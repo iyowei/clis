@@ -2,14 +2,16 @@
  * `rim init` 起步配置生成器: 自动探测项目静态产物目录或服务端入口并写出极简 `.rim.json`。
  * 遵循全仓非交互防挂死底线: 无 TTY 或加 `--json` 时必须显式传 `--yes`, 覆盖既有配置必须显式传 `--force`。
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { promptConfirmOnce } from '@iyowei/cli-tty';
 import {
+  type BridgeConfig,
   DEFAULT_THRESHOLDS,
   type RimConfig,
+  type SiteProfile,
   detectDefaultStaticDir,
 } from '@iyowei/rim';
 
@@ -20,6 +22,7 @@ export interface InitCommandOptions {
   readonly serveDir?: string;
   readonly bridgeModule?: string;
   readonly startCommand?: string;
+  readonly siteProfile?: SiteProfile;
   readonly yes: boolean;
   readonly force: boolean;
   readonly json: boolean;
@@ -29,9 +32,195 @@ export interface InitCommandOptions {
   readonly err: (line: string) => void;
 }
 
-function buildStarterConfig(options: InitCommandOptions): RimConfig {
-  const { cwd } = options;
+const CUSTOM_SERVER_FILES = [
+  'serve.ts',
+  'serve.mts',
+  'serve.mjs',
+  'serve.js',
+  'scripts/serve.ts',
+  'scripts/serve.mts',
+  'scripts/serve.mjs',
+  'scripts/serve.js',
+  'server.ts',
+  'server.mts',
+  'server.mjs',
+  'server.js',
+  'src/server.ts',
+  'src/server.js',
+] as const;
+
+const CUSTOM_HEADER_FILES = [
+  '_headers',
+  'Caddyfile',
+  'nginx.conf',
+  'vercel.json',
+  'netlify.toml',
+] as const;
+
+const CUSTOM_SERVER_SCRIPT_RE =
+  /(?:^|\s)(?:bun|node|tsx|deno)\s+(?:run\s+)?[^\s]*\.(?:[cm]?[tj]s)\b|\b(?:serve|server|preview)\.(?:[cm]?[tj]s)\b/i;
+
+interface PackageJsonMeta {
+  readonly packageManager?: string;
+  readonly scripts: Readonly<Record<string, string>>;
+}
+
+function readPackageJsonMeta(cwd: string): PackageJsonMeta | null {
+  const pkgPath = join(cwd, 'package.json');
+  if (!existsSync(pkgPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+      packageManager?: unknown;
+      scripts?: unknown;
+    };
+    const scripts: Record<string, string> = {};
+    if (
+      parsed.scripts !== null &&
+      typeof parsed.scripts === 'object' &&
+      !Array.isArray(parsed.scripts)
+    ) {
+      for (const [k, v] of Object.entries(
+        parsed.scripts as Record<string, unknown>,
+      )) {
+        if (typeof v === 'string' && v.trim() !== '') {
+          scripts[k] = v.trim();
+        }
+      }
+    }
+    return {
+      ...(typeof parsed.packageManager === 'string'
+        ? { packageManager: parsed.packageManager.trim() }
+        : {}),
+      scripts,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveScriptArgv(
+  cwd: string,
+  pkg: PackageJsonMeta | null,
+  scriptName: string,
+  scriptCmd: string,
+): readonly string[] {
+  const pm = pkg?.packageManager?.toLowerCase() ?? '';
+  if (
+    existsSync(join(cwd, 'bun.lock')) ||
+    existsSync(join(cwd, 'bun.lockb')) ||
+    pm.startsWith('bun@') ||
+    /^\s*bun\b/.test(scriptCmd)
+  ) {
+    return ['bun', 'run', scriptName];
+  }
+  if (existsSync(join(cwd, 'pnpm-lock.yaml')) || pm.startsWith('pnpm@')) {
+    return ['pnpm', 'run', scriptName];
+  }
+  if (existsSync(join(cwd, 'yarn.lock')) || pm.startsWith('yarn@')) {
+    return ['yarn', scriptName];
+  }
+  return ['npm', 'run', scriptName];
+}
+
+function detectAutoBridge(
+  cwd: string,
+  locale: Locale,
+): { readonly bridge: BridgeConfig; readonly reason?: string } {
+  const foundStatic = detectDefaultStaticDir(cwd);
+  const detectedDir =
+    foundStatic !== null
+      ? relative(cwd, foundStatic).replaceAll('\\', '/') || '.'
+      : undefined;
+
+  const pkg = readPackageJsonMeta(cwd);
+  let chosenScript: {
+    readonly name: 'serve' | 'preview';
+    readonly cmd: string;
+  } | null = null;
+  if (pkg?.scripts.serve !== undefined) {
+    chosenScript = { name: 'serve', cmd: pkg.scripts.serve };
+  } else if (pkg?.scripts.preview !== undefined) {
+    chosenScript = { name: 'preview', cmd: pkg.scripts.preview };
+  }
+
+  const customServerFile = CUSTOM_SERVER_FILES.find((rel) =>
+    existsSync(join(cwd, rel)),
+  );
+  const customHeaderFile = CUSTOM_HEADER_FILES.find((rel) =>
+    existsSync(join(cwd, rel)),
+  );
+  const scriptTargetsCustomServer =
+    chosenScript !== null && CUSTOM_SERVER_SCRIPT_RE.test(chosenScript.cmd);
+  const hasCustomServerSignal =
+    customServerFile !== undefined ||
+    customHeaderFile !== undefined ||
+    scriptTargetsCustomServer;
+
+  if (
+    chosenScript !== null &&
+    (detectedDir === undefined || hasCustomServerSignal)
+  ) {
+    const argv = resolveScriptArgv(
+      cwd,
+      pkg,
+      chosenScript.name,
+      chosenScript.cmd,
+    );
+    const reasonDetail = customServerFile ?? customHeaderFile;
+    const reason =
+      detectedDir === undefined
+        ? t(
+            locale,
+            `未检测到静态构建目录但发现 package.json#scripts.${chosenScript.name}, 已优先生成 command 桥接以贴合真实服务响应头`,
+            `Detected package.json#scripts.${chosenScript.name} with no static build dir; generated command bridge to match real server headers`,
+          )
+        : t(
+            locale,
+            `检测到自定义服务/安全头信号 (${reasonDetail ?? `scripts.${chosenScript.name}`}), 已优先生成 command 桥接避免通用静态服务掩盖真实响应头/CSP`,
+            `Detected custom server/header signal (${reasonDetail ?? `scripts.${chosenScript.name}`}); generated command bridge so real response headers/CSP are audited`,
+          );
+    return {
+      bridge: { type: 'command', argv, readyPath: '/' },
+      reason,
+    };
+  }
+
+  if (detectedDir === undefined && customServerFile !== undefined) {
+    const isTs = /\.m?ts$/i.test(customServerFile);
+    const argv =
+      isTs ||
+      existsSync(join(cwd, 'bun.lock')) ||
+      existsSync(join(cwd, 'bun.lockb'))
+        ? ['bun', 'run', customServerFile]
+        : ['node', customServerFile];
+    return {
+      bridge: { type: 'command', argv, readyPath: '/' },
+      reason: t(
+        locale,
+        `检测到自定义服务脚本 ${customServerFile}, 已优先生成 command 桥接`,
+        `Detected custom server script ${customServerFile}; generated command bridge`,
+      ),
+    };
+  }
+
+  return {
+    bridge:
+      detectedDir !== undefined
+        ? { type: 'static', dir: detectedDir }
+        : { type: 'auto' },
+  };
+}
+
+function buildStarterConfig(options: InitCommandOptions): {
+  readonly config: RimConfig;
+  readonly bridgeReason?: string;
+} {
+  const { cwd, locale } = options;
   const siteName = basename(resolve(cwd)) || 'site';
+  const profileField =
+    options.siteProfile !== undefined
+      ? { siteProfile: options.siteProfile }
+      : {};
   const defaultBudgets = {
     lighthouse: {
       minPerf: DEFAULT_THRESHOLDS.performance,
@@ -44,59 +233,74 @@ function buildStarterConfig(options: InitCommandOptions): RimConfig {
 
   if (options.url !== undefined) {
     return {
-      schemaVersion: 1,
-      name: siteName,
-      baseUrl: options.url,
-      routes: ['/'],
-      devices: ['mobile', 'desktop'],
-      budgets: defaultBudgets,
-      outDir: 'dist/lighthouse',
+      config: {
+        schemaVersion: 1,
+        name: siteName,
+        ...profileField,
+        baseUrl: options.url,
+        routes: ['/'],
+        devices: ['mobile', 'desktop'],
+        budgets: defaultBudgets,
+        outDir: 'dist/lighthouse',
+      },
     };
   }
   if (options.bridgeModule !== undefined) {
     return {
-      schemaVersion: 1,
-      name: siteName,
-      routes: ['/'],
-      bridge: { type: 'module', entry: options.bridgeModule },
-      devices: ['mobile', 'desktop'],
-      budgets: defaultBudgets,
-      outDir: 'dist/lighthouse',
+      config: {
+        schemaVersion: 1,
+        name: siteName,
+        ...profileField,
+        routes: ['/'],
+        bridge: { type: 'module', entry: options.bridgeModule },
+        devices: ['mobile', 'desktop'],
+        budgets: defaultBudgets,
+        outDir: 'dist/lighthouse',
+      },
     };
   }
   if (options.startCommand !== undefined) {
     return {
-      schemaVersion: 1,
-      name: siteName,
-      routes: ['/'],
-      bridge: { type: 'command', command: options.startCommand },
-      devices: ['mobile', 'desktop'],
-      budgets: defaultBudgets,
-      outDir: 'dist/lighthouse',
+      config: {
+        schemaVersion: 1,
+        name: siteName,
+        ...profileField,
+        routes: ['/'],
+        bridge: { type: 'command', command: options.startCommand },
+        devices: ['mobile', 'desktop'],
+        budgets: defaultBudgets,
+        outDir: 'dist/lighthouse',
+      },
+    };
+  }
+  if (options.serveDir !== undefined) {
+    return {
+      config: {
+        schemaVersion: 1,
+        name: siteName,
+        ...profileField,
+        routes: ['/'],
+        bridge: { type: 'static', dir: options.serveDir },
+        devices: ['mobile', 'desktop'],
+        budgets: defaultBudgets,
+        outDir: 'dist/lighthouse',
+      },
     };
   }
 
-  const detectedDir =
-    options.serveDir !== undefined
-      ? options.serveDir
-      : (() => {
-          const found = detectDefaultStaticDir(cwd);
-          return found !== null
-            ? relative(cwd, found).replaceAll('\\', '/') || '.'
-            : undefined;
-        })();
-
+  const auto = detectAutoBridge(cwd, locale);
   return {
-    schemaVersion: 1,
-    name: siteName,
-    routes: ['/'],
-    bridge:
-      detectedDir !== undefined
-        ? { type: 'static', dir: detectedDir }
-        : { type: 'auto' },
-    devices: ['mobile', 'desktop'],
-    budgets: defaultBudgets,
-    outDir: 'dist/lighthouse',
+    config: {
+      schemaVersion: 1,
+      name: siteName,
+      ...profileField,
+      routes: ['/'],
+      bridge: auto.bridge,
+      devices: ['mobile', 'desktop'],
+      budgets: defaultBudgets,
+      outDir: 'dist/lighthouse',
+    },
+    ...(auto.reason !== undefined ? { bridgeReason: auto.reason } : {}),
   };
 }
 
@@ -161,7 +365,7 @@ export async function runInitCommand(
     }
   }
 
-  const starter = buildStarterConfig(options);
+  const { config: starter, bridgeReason } = buildStarterConfig(options);
   mkdirSync(dirname(targetPath), { recursive: true });
   writeFileSync(targetPath, `${JSON.stringify(starter, null, 2)}\n`, 'utf8');
 
@@ -173,6 +377,7 @@ export async function runInitCommand(
           configPath: targetPath,
           created: !existed,
           overwritten: existed,
+          ...(bridgeReason !== undefined ? { bridgeReason } : {}),
           config: starter,
         },
         null,
@@ -189,5 +394,8 @@ export async function runInitCommand(
       `✓ Wrote starter config: ${targetPath}`,
     ),
   );
+  if (bridgeReason !== undefined) {
+    out(`  ℹ ${bridgeReason}`);
+  }
   return 0;
 }

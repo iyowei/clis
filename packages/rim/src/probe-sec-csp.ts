@@ -1,7 +1,8 @@
 /**
  * `sec` 探针 CSP3 零正则解析与策略审计子模块 (`probe-sec-csp.ts`)。
  * - 支持单策略与 RFC/CSP3 逗号分隔多策略交集语义 (兼容 CDN + 源站下发多条 CSP 头);
- * - 同名指令首条生效, 独立校验 `script-src` 与 `script-src-elem` 防止互相掩盖 `'unsafe-inline'`;
+ * - 同名指令首条生效, 独立校验 `script-src` / `script-src-elem` / `script-src-attr` 防止互相掩盖 `'unsafe-inline'`;
+ * - 独立校验 `style-src` / `style-src-elem` / `style-src-attr`: 当脚本已严格收敛且 `style-src-elem` 无裸 `'unsafe-inline'`、仅因内联 `style="..."` 保留 `style-src-attr 'unsafe-inline'` 时不再误报宽泛 `sec:csp-style-unsafe-inline`;
  * - 无 `script-src` 且无 `default-src` 时发出告警而非假绿。
  */
 import { type RimLocale, rimT, sanitizeLine } from './locale.ts';
@@ -124,11 +125,154 @@ function inspectScriptTokens(tokens: readonly string[]): {
   };
 }
 
-function hasStyleUnsafeInline(tokens: readonly string[]): boolean {
+function inspectStyleTokens(tokens: readonly string[]): {
+  hasUnsafeInline: boolean;
+  bareUnsafeInline: boolean;
+  hasHashOrNonce: boolean;
+} {
+  let hasUnsafeInline = false;
+  let hasHashOrNonce = false;
   for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i]!.toLowerCase() === "'unsafe-inline'") return true;
+    const tok = tokens[i]!;
+    const lower = tok.toLowerCase();
+    if (lower === "'unsafe-inline'") hasUnsafeInline = true;
+    else if (NONCE_OR_HASH_RE.test(tok)) hasHashOrNonce = true;
   }
-  return false;
+  return {
+    hasUnsafeInline,
+    bareUnsafeInline: hasUnsafeInline && !hasHashOrNonce,
+    hasHashOrNonce,
+  };
+}
+
+interface PolicyIntersectionState {
+  anyPolicyConstrainsScript: boolean;
+  anyPolicyBlocksBareInline: boolean;
+  anyPolicyBlocksEval: boolean;
+  anyPolicyAllowsEval: boolean;
+  anyPolicyAllowsScriptAttrInline: boolean;
+  anyPolicyBlocksScriptAttrInline: boolean;
+  unsafeInlineSample: string;
+  unsafeEvalSample: string;
+  anyPolicyConstrainsStyleElem: boolean;
+  anyPolicyBlocksStyleElemInline: boolean;
+  styleElemInlineSample: string;
+  anyPolicyConstrainsStyleAttr: boolean;
+  anyPolicyBlocksStyleAttrInline: boolean;
+  styleAttrInlineSample: string;
+  hasFrameAncestors: boolean;
+  hasBaseUri: boolean;
+  hasObjectSrcNone: boolean;
+  objectSrcSample: string;
+}
+
+function intersectCspPolicies(
+  policies: readonly ParsedCsp[],
+): PolicyIntersectionState {
+  const st: PolicyIntersectionState = {
+    anyPolicyConstrainsScript: false,
+    anyPolicyBlocksBareInline: false,
+    anyPolicyBlocksEval: false,
+    anyPolicyAllowsEval: false,
+    anyPolicyAllowsScriptAttrInline: false,
+    anyPolicyBlocksScriptAttrInline: false,
+    unsafeInlineSample: '',
+    unsafeEvalSample: '',
+    anyPolicyConstrainsStyleElem: false,
+    anyPolicyBlocksStyleElemInline: false,
+    styleElemInlineSample: '',
+    anyPolicyConstrainsStyleAttr: false,
+    anyPolicyBlocksStyleAttrInline: false,
+    styleAttrInlineSample: '',
+    hasFrameAncestors: false,
+    hasBaseUri: false,
+    hasObjectSrcNone: false,
+    objectSrcSample: '',
+  };
+
+  for (let i = 0; i < policies.length; i += 1) {
+    const pol = policies[i]!;
+    const scriptSrc = effectiveDirective(pol, 'script-src', true);
+    const scriptSrcElem = effectiveDirective(pol, 'script-src-elem', false);
+    const scriptSrcAttr = effectiveDirective(pol, 'script-src-attr', false);
+    if (scriptSrc !== undefined || scriptSrcElem !== undefined) {
+      st.anyPolicyConstrainsScript = true;
+      const srcCheck =
+        scriptSrc !== undefined
+          ? inspectScriptTokens(scriptSrc)
+          : { bareUnsafeInline: false, unsafeEval: false };
+      const elemCheck =
+        scriptSrcElem !== undefined
+          ? inspectScriptTokens(scriptSrcElem)
+          : { bareUnsafeInline: false, unsafeEval: false };
+      const policyInlineUnsafe =
+        srcCheck.bareUnsafeInline || elemCheck.bareUnsafeInline;
+      const policyEvalUnsafe = srcCheck.unsafeEval || elemCheck.unsafeEval;
+      if (!policyInlineUnsafe && scriptSrc !== undefined) {
+        st.anyPolicyBlocksBareInline = true;
+      } else if (policyInlineUnsafe && st.unsafeInlineSample === '') {
+        st.unsafeInlineSample = sanitizeLine(
+          [...(scriptSrc ?? []), ...(scriptSrcElem ?? [])].join(' '),
+        );
+      }
+      if (!policyEvalUnsafe && scriptSrc !== undefined) {
+        st.anyPolicyBlocksEval = true;
+      } else if (policyEvalUnsafe) {
+        st.anyPolicyAllowsEval = true;
+        if (st.unsafeEvalSample === '') {
+          st.unsafeEvalSample = sanitizeLine(
+            [...(scriptSrc ?? []), ...(scriptSrcElem ?? [])].join(' '),
+          );
+        }
+      }
+    }
+    const effScriptAttr = scriptSrcAttr ?? scriptSrc;
+    if (effScriptAttr !== undefined) {
+      if (inspectScriptTokens(effScriptAttr).bareUnsafeInline) {
+        st.anyPolicyAllowsScriptAttrInline = true;
+      } else {
+        st.anyPolicyBlocksScriptAttrInline = true;
+      }
+    }
+
+    const styleSrc = effectiveDirective(pol, 'style-src', true);
+    const styleSrcElem = effectiveDirective(pol, 'style-src-elem', false);
+    const styleSrcAttr = effectiveDirective(pol, 'style-src-attr', false);
+    const effStyleElem = styleSrcElem ?? styleSrc;
+    if (effStyleElem !== undefined) {
+      st.anyPolicyConstrainsStyleElem = true;
+      if (!inspectStyleTokens(effStyleElem).bareUnsafeInline) {
+        st.anyPolicyBlocksStyleElemInline = true;
+      } else if (st.styleElemInlineSample === '') {
+        st.styleElemInlineSample = sanitizeLine(effStyleElem.join(' '));
+      }
+    }
+    const effStyleAttr = styleSrcAttr ?? styleSrc;
+    if (effStyleAttr !== undefined) {
+      st.anyPolicyConstrainsStyleAttr = true;
+      if (!inspectStyleTokens(effStyleAttr).bareUnsafeInline) {
+        st.anyPolicyBlocksStyleAttrInline = true;
+      } else if (st.styleAttrInlineSample === '') {
+        st.styleAttrInlineSample = sanitizeLine(effStyleAttr.join(' '));
+      }
+    }
+
+    if (effectiveDirective(pol, 'frame-ancestors', false) !== undefined) {
+      st.hasFrameAncestors = true;
+    }
+    if (effectiveDirective(pol, 'base-uri', false) !== undefined) {
+      st.hasBaseUri = true;
+    }
+    const objSrc = effectiveDirective(pol, 'object-src', true);
+    if (objSrc !== undefined) {
+      if (objSrc.some((tok) => tok.toLowerCase() === "'none'")) {
+        st.hasObjectSrcNone = true;
+      } else if (st.objectSrcSample === '') {
+        st.objectSrcSample = sanitizeLine(objSrc.join(' '));
+      }
+    }
+  }
+  return st;
 }
 
 /** 审计单份或多份逗号分隔响应头中的 CSP3 规则 (严格遵循多策略交集语义) */
@@ -154,86 +298,9 @@ export function auditCspHeader(
 
   const policies = parseCspList(rawCsp);
   const parsed = policies.length === 1 ? policies[0]! : parseCsp(rawCsp);
+  const st = intersectCspPolicies(policies);
 
-  let anyPolicyConstrainsScript = false;
-  let anyPolicyBlocksBareInline = false;
-  let anyPolicyBlocksEval = false;
-  let anyPolicyAllowsEval = false;
-  let unsafeInlineSample = '';
-  let unsafeEvalSample = '';
-
-  let anyPolicyConstrainsStyle = false;
-  let anyPolicyBlocksStyleInline = false;
-  let styleInlineSample = '';
-
-  let hasFrameAncestors = false;
-  let hasBaseUri = false;
-  let hasObjectSrcNone = false;
-  let objectSrcSample = '';
-
-  for (let i = 0; i < policies.length; i += 1) {
-    const pol = policies[i]!;
-    const scriptSrc = effectiveDirective(pol, 'script-src', true);
-    const scriptSrcElem = effectiveDirective(pol, 'script-src-elem', false);
-    if (scriptSrc !== undefined || scriptSrcElem !== undefined) {
-      anyPolicyConstrainsScript = true;
-      const srcCheck =
-        scriptSrc !== undefined
-          ? inspectScriptTokens(scriptSrc)
-          : { bareUnsafeInline: false, unsafeEval: false };
-      const elemCheck =
-        scriptSrcElem !== undefined
-          ? inspectScriptTokens(scriptSrcElem)
-          : { bareUnsafeInline: false, unsafeEval: false };
-      const policyInlineUnsafe =
-        srcCheck.bareUnsafeInline || elemCheck.bareUnsafeInline;
-      const policyEvalUnsafe = srcCheck.unsafeEval || elemCheck.unsafeEval;
-      if (!policyInlineUnsafe && scriptSrc !== undefined) {
-        anyPolicyBlocksBareInline = true;
-      } else if (policyInlineUnsafe && unsafeInlineSample === '') {
-        unsafeInlineSample = sanitizeLine(
-          [...(scriptSrc ?? []), ...(scriptSrcElem ?? [])].join(' '),
-        );
-      }
-      if (!policyEvalUnsafe && scriptSrc !== undefined) {
-        anyPolicyBlocksEval = true;
-      } else if (policyEvalUnsafe) {
-        anyPolicyAllowsEval = true;
-        if (unsafeEvalSample === '') {
-          unsafeEvalSample = sanitizeLine(
-            [...(scriptSrc ?? []), ...(scriptSrcElem ?? [])].join(' '),
-          );
-        }
-      }
-    }
-
-    const styleSrc = effectiveDirective(pol, 'style-src', true);
-    if (styleSrc !== undefined) {
-      anyPolicyConstrainsStyle = true;
-      if (!hasStyleUnsafeInline(styleSrc)) {
-        anyPolicyBlocksStyleInline = true;
-      } else if (styleInlineSample === '') {
-        styleInlineSample = sanitizeLine(styleSrc.join(' '));
-      }
-    }
-
-    if (effectiveDirective(pol, 'frame-ancestors', false) !== undefined) {
-      hasFrameAncestors = true;
-    }
-    if (effectiveDirective(pol, 'base-uri', false) !== undefined) {
-      hasBaseUri = true;
-    }
-    const objSrc = effectiveDirective(pol, 'object-src', true);
-    if (objSrc !== undefined) {
-      if (objSrc.some((tok) => tok.toLowerCase() === "'none'")) {
-        hasObjectSrcNone = true;
-      } else if (objectSrcSample === '') {
-        objectSrcSample = sanitizeLine(objSrc.join(' '));
-      }
-    }
-  }
-
-  if (!anyPolicyConstrainsScript) {
+  if (!st.anyPolicyConstrainsScript) {
     findings.push({
       id: 'sec:csp-script-src-missing',
       probe: 'sec',
@@ -244,7 +311,7 @@ export function auditCspHeader(
         'CSP is missing both script-src and default-src; inline scripts and eval are unrestricted',
       ),
     });
-  } else if (!anyPolicyBlocksBareInline) {
+  } else if (!st.anyPolicyBlocksBareInline) {
     findings.push({
       id: 'sec:csp-script-unsafe-inline',
       probe: 'sec',
@@ -254,7 +321,7 @@ export function auditCspHeader(
         "CSP script-src 包含危险的 'unsafe-inline' 且无 hash/nonce 约束",
         "CSP script-src allows 'unsafe-inline' without hash/nonce",
       ),
-      value: unsafeInlineSample || 'unrestricted',
+      value: st.unsafeInlineSample || 'unrestricted',
     });
   } else {
     findings.push({
@@ -269,7 +336,8 @@ export function auditCspHeader(
     });
   }
 
-  if (anyPolicyAllowsEval && !anyPolicyBlocksEval) {
+  const scriptEvalUnsafe = st.anyPolicyAllowsEval && !st.anyPolicyBlocksEval;
+  if (scriptEvalUnsafe) {
     findings.push({
       id: 'sec:csp-script-unsafe-eval',
       probe: 'sec',
@@ -279,25 +347,49 @@ export function auditCspHeader(
         "CSP script-src 包含危险的 JS 'unsafe-eval'",
         "CSP script-src allows dangerous JS 'unsafe-eval'",
       ),
-      value: unsafeEvalSample,
+      value: st.unsafeEvalSample,
     });
   }
 
-  if (anyPolicyConstrainsStyle && !anyPolicyBlocksStyleInline) {
+  const scriptAttrUnsafe =
+    st.anyPolicyAllowsScriptAttrInline && !st.anyPolicyBlocksScriptAttrInline;
+  const scriptStrict =
+    st.anyPolicyConstrainsScript &&
+    st.anyPolicyBlocksBareInline &&
+    !scriptEvalUnsafe &&
+    !scriptAttrUnsafe;
+  const styleElemUnsafe =
+    st.anyPolicyConstrainsStyleElem && !st.anyPolicyBlocksStyleElemInline;
+  const styleAttrUnsafe =
+    st.anyPolicyConstrainsStyleAttr && !st.anyPolicyBlocksStyleAttrInline;
+
+  if (styleElemUnsafe) {
     findings.push({
       id: 'sec:csp-style-unsafe-inline',
       probe: 'sec',
       status: 'WARN',
       title: rimT(
         locale,
-        "CSP style-src 使用了 'unsafe-inline' (建议按需收紧为 hash)",
-        "CSP style-src uses 'unsafe-inline' (consider tightening to hashes)",
+        "CSP style-src / style-src-elem 使用了 'unsafe-inline' (建议按需收紧为 hash/nonce)",
+        "CSP style-src / style-src-elem uses 'unsafe-inline' (consider tightening to hash/nonce)",
       ),
-      value: styleInlineSample,
+      value: st.styleElemInlineSample,
+    });
+  } else if (styleAttrUnsafe && !scriptStrict) {
+    findings.push({
+      id: 'sec:csp-style-unsafe-inline',
+      probe: 'sec',
+      status: 'WARN',
+      title: rimT(
+        locale,
+        "CSP script-src 未完全收敛时 style-src-attr 仍包含 'unsafe-inline'",
+        "CSP style-src-attr uses 'unsafe-inline' while script-src is not strictly locked down",
+      ),
+      value: st.styleAttrInlineSample,
     });
   }
 
-  if (!hasFrameAncestors) {
+  if (!st.hasFrameAncestors) {
     findings.push({
       id: 'sec:csp-frame-ancestors',
       probe: 'sec',
@@ -310,7 +402,7 @@ export function auditCspHeader(
     });
   }
 
-  if (!hasBaseUri) {
+  if (!st.hasBaseUri) {
     findings.push({
       id: 'sec:csp-base-uri',
       probe: 'sec',
@@ -323,7 +415,7 @@ export function auditCspHeader(
     });
   }
 
-  if (!hasObjectSrcNone) {
+  if (!st.hasObjectSrcNone) {
     findings.push({
       id: 'sec:csp-object-src',
       probe: 'sec',
@@ -333,7 +425,7 @@ export function auditCspHeader(
         "CSP object-src 未锁定为 'none'",
         "CSP object-src is not locked to 'none'",
       ),
-      value: objectSrcSample || 'missing',
+      value: st.objectSrcSample || 'missing',
     });
   }
 

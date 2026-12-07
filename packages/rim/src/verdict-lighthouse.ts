@@ -3,6 +3,7 @@
  */
 import { type RimLocale, rimT } from './locale.ts';
 import type {
+  DeviceMode,
   GateCheckItem,
   GateCheckStatus,
   LighthousePresetSummary,
@@ -295,6 +296,9 @@ export function evaluateLighthouseChecks(
     readonly lighthouseReason?: string;
     readonly lighthouseSummaries: readonly LighthousePresetSummary[];
     readonly thresholds: LighthouseThresholds;
+    readonly deviceThresholds?: Readonly<
+      Record<DeviceMode, LighthouseThresholds>
+    >;
     readonly waivers?: readonly WaiverRule[];
     readonly rules?: readonly string[];
     readonly locale: RimLocale;
@@ -306,6 +310,7 @@ export function evaluateLighthouseChecks(
     lighthouseReason,
     lighthouseSummaries,
     thresholds,
+    deviceThresholds,
     waivers,
     rules,
     locale,
@@ -341,6 +346,14 @@ export function evaluateLighthouseChecks(
   }
 
   for (const summary of lighthouseSummaries) {
-    evaluateSingleSummary(summary, thresholds, waivers, rules, locale, checks);
+    const devThresholds = deviceThresholds?.[summary.preset] ?? thresholds;
+    evaluateSingleSummary(
+      summary,
+      devThresholds,
+      waivers,
+      rules,
+      locale,
+      checks,
+    );
   }
 }

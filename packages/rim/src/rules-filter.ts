@@ -4,12 +4,14 @@
 import { type RimLocale, rimT } from './locale.ts';
 import {
   KEBAB_AUDIT_RE,
+  extractDeviceFromRuleId,
   inferProbeFromRuleId,
   isKnownRuleForProbe,
   matchesAnyRule,
   matchesRulePattern,
 } from './rules.ts';
 import type {
+  DeviceMode,
   LighthousePresetSummary,
   LighthouseThresholds,
   ProbeFinding,
@@ -25,6 +27,9 @@ interface SkipCheckContext {
   readonly targetUrl: string;
   readonly config: RimConfig;
   readonly thresholds: LighthouseThresholds;
+  readonly deviceThresholds?: Readonly<
+    Record<DeviceMode, LighthouseThresholds>
+  >;
   readonly locale: RimLocale;
 }
 
@@ -168,11 +173,14 @@ function getSecSkipReason(ctx: SkipCheckContext): string | null {
 }
 
 function getPerfAndQualitySkipReason(ctx: SkipCheckContext): string | null {
-  const { lower, probe, thresholds, locale } = ctx;
+  const { ruleId, lower, probe, thresholds, deviceThresholds, locale } = ctx;
+  const dev = extractDeviceFromRuleId(ruleId);
+  const effTh =
+    dev !== null ? (deviceThresholds?.[dev] ?? thresholds) : thresholds;
   if (
     lower.endsWith(':tbt') &&
     (lower.startsWith('perf:') || lower.startsWith('lighthouse:')) &&
-    thresholds.maxTbtMs === undefined
+    effTh.maxTbtMs === undefined
   ) {
     return rimT(
       locale,
@@ -183,7 +191,7 @@ function getPerfAndQualitySkipReason(ctx: SkipCheckContext): string | null {
   if (
     lower.endsWith(':cls') &&
     (lower.startsWith('perf:') || lower.startsWith('lighthouse:')) &&
-    thresholds.maxCls === undefined
+    effTh.maxCls === undefined
   ) {
     return rimT(
       locale,
@@ -317,10 +325,21 @@ export function filterProbeResultsByRules(input: {
   readonly targetUrl: string;
   readonly config: RimConfig;
   readonly thresholds: LighthouseThresholds;
+  readonly deviceThresholds?: Readonly<
+    Record<DeviceMode, LighthouseThresholds>
+  >;
   readonly locale: RimLocale;
 }): ProbeResult[] {
-  const { probes, lhSummaries, rules, targetUrl, config, thresholds, locale } =
-    input;
+  const {
+    probes,
+    lhSummaries,
+    rules,
+    targetUrl,
+    config,
+    thresholds,
+    deviceThresholds,
+    locale,
+  } = input;
 
   return probes.map((probe) => {
     const matched = probe.findings.filter(
@@ -351,6 +370,7 @@ export function filterProbeResultsByRules(input: {
           targetUrl,
           config,
           thresholds,
+          deviceThresholds,
           locale,
         });
         if (skipReason !== null) {

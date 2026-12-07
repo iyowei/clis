@@ -20,7 +20,7 @@
 1. **`url` (直连远端目标)**: 位置参数 `http(s)://...` 或 `--url` (未传 `--local`), 仅校验 `http:` / `https:` 协议, 跳过本地拉起。
 2. **`local` / `module` (进程内模块桥接)**: `.rim.json` `bridge.type = "module"` 或 `--bridge <file>`; 先校验 `local.requireFiles` / `bridge.requireFiles` (缺失按 `requireFilesHint` 明确报错) 与项目根目录边界, 再经进程内 `Bun.serve` (Node 回退 `node:http`) 挂载至 `127.0.0.1:0` (默认探测 `startRimServer` / `fetch` / `handleRequest` / `default`)。
 3. **`local` / `command` (外部命令桥接)**: `.rim.json` `local.startCommand` / `bridge.type = "command"` / `--start`; 分配空闲端口 (支持 `port: "auto"` 与 `{port}` 占位符), 净化子进程环境并零 shell 绝对 PATH 启动, 轮询 `healthPath` 并挂载 LIFO 退出清理。
-4. **`static` (零配置静态桥接)**: `--serve-dir <dir>`、`bridge.type = "static"` 或自动探测 `dist/web` / `dist` / `build` / `out` / `public` / `.`; 内置预压缩静态服务器 (`127.0.0.1:0`, `.br`/`.gz` 协商、`ETag`/`304`、`basePath` 前缀、可选 SPA 回退与 `realpath` 越界拒收)。
+4. **`static` (零配置静态桥接)**: `--serve-dir <dir>`、`bridge.type = "static"` 或按序自动探测 `dist/web` / `dist` / `storybook-static` / `.vitepress/dist` / `docs/.vitepress/dist` / `build` / `out` / `_site` / `site` / `public` / `.`; 内置预压缩静态服务器 (`127.0.0.1:0`, `.br`/`.gz` 协商、`ETag`/`304`、`basePath` 前缀、可选 SPA 回退与 `realpath` 越界拒收)。
 
 ## 3. 五大统一 `Probe` 探针模型 (ADR 0035 / ADR 0036)
 
@@ -34,12 +34,12 @@
   - 首包预算校验 (QUIC `12 KB` / TCP IW10 `14.6 KB` + `budgets.htmlBrBytes` / `budgets.totalCriticalBrBytes` 硬门禁) 及 HTML `<link rel="preload">` / HTTP `Link` 预加载体积汇总;
   - 原生 Chrome CDP HTTP/2 (`--disable-quic`) vs HTTP/3 QUIC (`--enable-quic --origin-to-force-quic-on`) 路径 MTU 黑洞探针 (HTTPS 自动启用, HTTP 或无浏览器优雅 `SKIP`)。
 - **`sec` (`probe-sec.ts` + `probe-sec-csp.ts` + `probe-sec-tls.ts`)**:
-  - 严格 CSP3 解析 (支持逗号分隔多策略交集, 独立校验 `script-src` 与 `script-src-elem`, 拦截裸 `'unsafe-inline'` 与 JS `'unsafe-eval'`, 放行 `'wasm-unsafe-eval'`, 审计 `style-src` / `frame-ancestors` / `base-uri` / `object-src`);
-  - 审计 `HSTS` (仅 HTTPS)、`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`COOP`、`Permissions-Policy` 与 `Server` / `X-Powered-By` 指纹头泄漏;
+  - 严格 CSP3 解析 (支持逗号分隔多策略交集, 独立校验 `script-src`/`script-src-elem`/`script-src-attr` 与 `style-src`/`style-src-elem`/`style-src-attr`, 拦截裸 `'unsafe-inline'` 与 JS `'unsafe-eval'`, 放行 `'wasm-unsafe-eval'`; 当 `script-src` 已零裸 `'unsafe-inline'`/零 `'unsafe-eval'` 且 `style-src-elem` 已收敛, 仅保留 `style-src-attr 'unsafe-inline'` 时不再误报宽泛 `sec:csp-style-unsafe-inline`; 审计 `frame-ancestors` / `base-uri` / `object-src`);
+  - 审计 `HSTS` (仅 HTTPS)、`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`COOP`、`Permissions-Policy` 与 `Server` / `X-Powered-By` 指纹头泄漏; `waivers[]` 对 `WARN` 与 `FAIL` 规则统一置 `WAIVED` 并从 `sec.metrics.warnings` / `secWarnings` 扣除;
   - 内置原生 `node:tls` 体检 (`full` 档位或 `sec.checkTls: true` 自动运行): SSRF IP 钉选 + SNI, 并发探测 TLS `1.3`/`1.2`/`1.1`/`1.0` 协议矩阵、证书链与主机名校验、过期倒计时 (`< 7d` FAIL / `< 30d` WARN)、公钥强度 (`RSA >= 2048` / `EC >= 224`)、弱套件与 ALPN。
-- **`perf` (`probe-perf.ts` + `lighthouse-gate.ts`)**:
-  - 随包懒加载可编程 `lighthouse@13.7.0`, 支持 `--device mobile|desktop|both`、多路由、`--cold-gpu` (macOS 自动启用 Metal ANGLE)、`--cpu-slowdown`、四维评分 + 六大指标 (FCP/LCP/TBT/CLS/SI/TTFB) + 主线程长任务 (`>50ms`) + 主线程拆解 Top 6 + 脚本启动耗时 Top 5 + `waivers[]` (`WAIVED`) + HTML/JSON 报告落盘;
-  - 内置噪声指标边缘稳定器 (`perf-stabilize.ts`, `--noise-retries <0-5>`, 默认 `1`): 仅对 `performance` 分数、`long-tasks`、`tbt`、`cls` 阈值附近边缘失败触发严格串行重跑 (`noiseRetries >= 2` 要求严格多数通过), 透明落盘每次样本与收敛状态, 绝不对无障碍/SEO/崩溃/远超阈值退化重试;
+- **`perf` (`probe-perf.ts` + `lighthouse-gate.ts` + `lighthouse-diagnostics.ts`)**:
+  - 随包懒加载可编程 `lighthouse@13.7.0`, 支持 `--device mobile|desktop|both`、多路由、分端阈值覆盖 (`perf.mobile` / `perf.desktop`)、显式站点画像 `siteProfile` (`landing` 默认最严 | `app` | `docs-spa`, 仅显式声明生效并写入 `report.siteProfile` 与 `report.runtime.profile`, 无障碍/最佳实践/SEO/安全/协议零降级)、`--cold-gpu` (macOS 自动启用 Metal ANGLE)、`--cpu-slowdown`、四维评分 + 六大指标 (FCP/LCP/TBT/CLS/SI/TTFB) + 主线程长任务 (`>50ms`) + 主线程拆解 Top 6 + 脚本启动耗时 Top 5 + AI 根因诊断 (`lcpElement` / `opportunities` Top 5 / `deprecations` / `consoleErrors`) + `waivers[]` (`WAIVED`) + HTML/JSON 报告落盘;
+  - 内置噪声指标边缘稳定器 (`perf-stabilize.ts`, `--noise-retries <0-5>`, 默认 `1`): 按各设备生效阈值对 `performance` 分数、`long-tasks`、`tbt`、`cls` 阈值附近边缘失败触发严格串行重跑 (`noiseRetries >= 2` 要求严格多数通过), 透明落盘每次样本与收敛状态, 绝不对无障碍/SEO/崩溃/远超阈值退化重试;
   - 预留 `PerfRunnerAdapter` 扩展接口 (`deps.perfAdapter`) 以对接 `sitespeed.io` / `Browsertime`。
 - **`quality` (`probe-quality.ts` + `probe-quality-axe.ts` + `probe-quality-links.ts` + `smoke-gate.ts`)**:
   - 原生 Chrome CDP 运行时冒烟 (0 未捕获异常、0 `console.error`、0 同源失败请求) 与声明式 `smoke.steps[]` E2E;
@@ -69,7 +69,7 @@
 ## 5. 配置契约 (`.rim.json`)
 
 - **发现顺序**: `--config` > `RIM_CONFIG` > `.rim.json` > `rim.config.json` > `.rimrc.json` > `package.json#rim`。
-- **核心字段**: `name`、`baseUrl` / `url`、`routes[]`、`preset`、`devices[]`、`outDir`、`noiseRetries`、`local` (`requireFiles[]` / `requireFilesHint` / `startCommand[]` / `port` / `healthPath` / `startupTimeoutMs` / `env`)、`bridge`、`budgets` (`htmlBrBytes` / `totalCriticalBrBytes` / `lighthouse`)、`waivers[]` (`{ ruleId, reason, probe? }`)、`proto`、`sec`、`perf` (`enabled` / `noiseRetries`)、`quality`、`load`、`http`、`smoke`。
+- **核心字段**: `name`、`baseUrl` / `url`、`routes[]`、`preset`、`siteProfile` (`landing` | `app` | `docs-spa`)、`devices[]`、`outDir`、`noiseRetries`、`local` (`requireFiles[]` / `requireFilesHint` / `startCommand[]` / `port` / `healthPath` / `startupTimeoutMs` / `env`)、`bridge`、`budgets` (`htmlBrBytes` / `totalCriticalBrBytes` / `lighthouse`)、`waivers[]` (`{ ruleId, reason, probe? }`)、`proto`、`sec`、`perf` (`enabled` / `noiseRetries` / `mobile` / `desktop`)、`quality`、`load`、`http`、`smoke`。
 
 ## 6. 安全信任边界 (`security.ts`)
 

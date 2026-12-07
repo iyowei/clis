@@ -210,10 +210,18 @@ function buildSampleReport(): RimReport {
     },
     locale: 'en',
   });
+  const benchThresholds = {
+    performance: 98,
+    accessibility: 92,
+    bestPractices: 100,
+    seo: 100,
+    maxLongTasks: 0,
+  };
   return {
     targetUrl: 'https://qipao.world/',
     routes: ['/'],
     preset: 'ci',
+    siteProfile: 'landing',
     devices: ['mobile', 'desktop'],
     bridge: { mode: 'url', detail: 'https://qipao.world/' },
     configPath: null,
@@ -222,16 +230,12 @@ function buildSampleReport(): RimReport {
       version: '1.4.5',
       platform: 'darwin',
       arch: 'arm64',
+      profile: 'landing',
     },
     strict: true,
     passed: true,
-    thresholds: {
-      performance: 98,
-      accessibility: 92,
-      bestPractices: 100,
-      seo: 100,
-      maxLongTasks: 0,
-    },
+    thresholds: benchThresholds,
+    deviceThresholds: { mobile: benchThresholds, desktop: benchThresholds },
     probes,
     disabledProbes: ['quality', 'load'],
     http: { status: 'pass', routes: [], elapsedMs: 32 },

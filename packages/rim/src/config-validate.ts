@@ -21,10 +21,16 @@ import {
   validateWaivers,
 } from './config-validate-sections.ts';
 import type { RimLocale } from './locale.ts';
-import type { AuditPreset, DeviceMode, RimConfig } from './types.ts';
+import type {
+  AuditPreset,
+  DeviceMode,
+  RimConfig,
+  SiteProfile,
+} from './types.ts';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const AUDIT_PRESETS = new Set<AuditPreset>(['quick', 'ci', 'full']);
+const SITE_PROFILE_SET = new Set<SiteProfile>(['landing', 'app', 'docs-spa']);
 const LOAD_RUNNERS = new Set(['builtin', 'auto', 'h2load', 'oha']);
 
 function validateProbeConfigs(
@@ -58,6 +64,14 @@ function validateProbeConfigs(
     const obj = assertObj(raw.perf, 'perf', locale);
     assertOptBool(obj.enabled, 'perf.enabled', locale);
     assertOptBoundedInt(obj.noiseRetries, 'perf.noiseRetries', 0, 5, locale);
+    for (const dev of ['mobile', 'desktop'] as const) {
+      if (obj[dev] !== undefined) {
+        const devObj = assertObj(obj[dev], `perf.${dev}`, locale);
+        for (const [k, min, max] of THRESHOLD_BOUNDS) {
+          assertOptBounded(devObj[k], `perf.${dev}.${k}`, min, max, locale);
+        }
+      }
+    }
   }
   if (raw.quality !== undefined) {
     const obj = assertObj(raw.quality, 'quality', locale);
@@ -183,6 +197,7 @@ export function validateRimConfig(
   assertStr(raw.path, 'path', locale, false);
   assertOptStrArray(raw.routes, 'routes', locale);
   assertOptEnum(raw.preset, AUDIT_PRESETS, 'preset', locale);
+  assertOptEnum(raw.siteProfile, SITE_PROFILE_SET, 'siteProfile', locale);
   for (const k of ['strict', 'coldGpu', 'writeReports']) {
     assertOptBool(raw[k], k, locale);
   }

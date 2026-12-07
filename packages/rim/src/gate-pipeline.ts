@@ -38,6 +38,7 @@ import type {
   RimDeps,
   RunRimOptions,
   RunningTarget,
+  SiteProfile,
   SmokeGateResult,
 } from './types.ts';
 
@@ -59,6 +60,8 @@ export interface ProbePipelineInput {
   readonly outDir: string;
   readonly writeReports: boolean;
   readonly thresholds: LighthouseThresholds;
+  readonly deviceThresholds: Readonly<Record<DeviceMode, LighthouseThresholds>>;
+  readonly siteProfile: SiteProfile;
   readonly timeoutMs: number;
   readonly locale: RimLocale;
   readonly config: RimConfig;
@@ -154,6 +157,8 @@ async function runProtoAndPerfStage(input: ProbePipelineInput): Promise<{
         outDir: input.outDir,
         writeReports: input.writeReports,
         thresholds: input.thresholds,
+        deviceThresholds: input.deviceThresholds,
+        siteProfile: input.siteProfile,
         waivers: config.waivers,
         timeoutMs,
         locale,
@@ -263,21 +268,20 @@ async function runSecStage(input: {
       const errText = sanitizeLine(
         error instanceof Error ? error.message : String(error),
       );
+      const finding = {
+        id: 'sec:unreachable',
+        probe: 'sec' as const,
+        status: 'FAIL' as const,
+        title: rimT(locale, '目标不可达', 'Target unreachable'),
+        detail: errText,
+      };
       return {
         probe: {
           id: 'sec',
           status: 'FAIL',
           durationMs: 0,
           metrics: { reachable: false, failures: 1, warnings: 0 },
-          findings: [
-            {
-              id: 'sec:unreachable',
-              probe: 'sec',
-              status: 'FAIL',
-              title: rimT(locale, '目标不可达', 'Target unreachable'),
-              detail: errText,
-            },
-          ],
+          findings: [finding],
           evidence: { targetUrl: input.targetUrl, error: errText },
           reason: errText,
         },
@@ -288,14 +292,14 @@ async function runSecStage(input: {
     }
   }
   const sub = input.substages;
+  const tlsAllowed =
+    config.sec?.checkTls !== false &&
+    (deps.tlsAuditFn !== undefined || deps.fetchFn === undefined);
   const wantTls =
-    sub !== undefined
-      ? sub.secWantTls &&
-        config.sec?.checkTls !== false &&
-        (deps.tlsAuditFn !== undefined || deps.fetchFn === undefined)
-      : config.sec?.checkTls !== false &&
-        (deps.tlsAuditFn !== undefined || deps.fetchFn === undefined) &&
-        (input.preset === 'full' || config.sec?.checkTls === true);
+    tlsAllowed &&
+    (sub !== undefined
+      ? sub.secWantTls
+      : input.preset === 'full' || config.sec?.checkTls === true);
   const wantTestssl =
     sub !== undefined ? sub.secWantTestssl : config.sec?.runTestssl === true;
   const effectiveSecConfig =

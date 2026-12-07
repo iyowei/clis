@@ -15,8 +15,11 @@ export function matchWaiver(
   probe?: ProbeId,
 ): WaiverRule | undefined {
   if (waivers === undefined || waivers.length === 0) return undefined;
+  const target = ruleId.trim().toLowerCase();
   return waivers.find(
-    (w) => w.ruleId === ruleId && (w.probe === undefined || w.probe === probe),
+    (w) =>
+      w.ruleId.trim().toLowerCase() === target &&
+      (w.probe === undefined || w.probe === probe),
   );
 }
 

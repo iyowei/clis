@@ -214,7 +214,7 @@ export function renderHtmlReport(
     <h1>rim</h1>
     <span class="badge ${overallClass}">${escapeHtml(overallLabel)}</span>
     <a href="${safeHref(report.targetUrl)}" rel="noopener noreferrer">${escapeHtml(report.targetUrl)}</a>
-    <span class="meta">preset=${escapeHtml(report.preset)} · ${escapeHtml(report.bridge.mode)} · ${escapeHtml(report.runtime.name)} ${escapeHtml(report.runtime.version)} · ${report.elapsedMs}ms</span>
+    <span class="meta">preset=${escapeHtml(report.preset)}${report.siteProfile !== 'landing' ? ` · profile=${escapeHtml(report.siteProfile)}` : ''} · ${escapeHtml(report.bridge.mode)} · ${escapeHtml(report.runtime.name)} ${escapeHtml(report.runtime.version)} · ${report.elapsedMs}ms</span>
   </header>
   <section class="card">
     <h2>${escapeHtml(rimT(locale, '探针总览', 'Probe Overview'))}</h2>

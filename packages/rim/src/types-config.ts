@@ -13,6 +13,8 @@ export type ProbeStatus = 'PASS' | 'WARN' | 'FAIL' | 'WAIVED' | 'SKIP';
 export type AuditPreset = 'quick' | 'ci' | 'full';
 /** 浏览器/Lighthouse 设备档位 */
 export type DeviceMode = 'mobile' | 'desktop';
+/** 显式站点画像 (默认 landing 最严; 绝不自动降标) */
+export type SiteProfile = 'landing' | 'app' | 'docs-spa';
 
 /** 兼容旧类型别名 */
 export type LighthousePreset = DeviceMode;
@@ -83,6 +85,9 @@ export interface LighthouseBudgetConfig extends Partial<LighthouseThresholds> {
   readonly minSeo?: number;
 }
 
+/** 分端性能阈值覆盖 (`perf.mobile` / `perf.desktop`) */
+export type PerfDeviceThresholdsConfig = LighthouseBudgetConfig;
+
 export interface BudgetsConfig {
   readonly htmlBrBytes?: number;
   readonly totalCriticalBrBytes?: number;
@@ -137,6 +142,10 @@ export interface PerfProbeConfig {
   readonly enabled?: boolean;
   /** 噪声指标边缘失败时的自动串行重跑上限 (0-5, 默认 1) */
   readonly noiseRetries?: number;
+  /** 移动端分端阈值覆盖 (优先于全局 budgets.lighthouse / thresholds 与 siteProfile) */
+  readonly mobile?: PerfDeviceThresholdsConfig;
+  /** 桌面端分端阈值覆盖 (优先于全局 budgets.lighthouse / thresholds 与 siteProfile) */
+  readonly desktop?: PerfDeviceThresholdsConfig;
 }
 
 export interface QualityProbeConfig {
@@ -225,6 +234,8 @@ export interface RimConfig {
   readonly routes?: readonly string[];
   readonly path?: string;
   readonly preset?: AuditPreset;
+  /** 显式站点画像 (默认 'landing' 最严; 仅显式声明生效并写入报告 runtime.profile) */
+  readonly siteProfile?: SiteProfile;
   readonly devices?: readonly DeviceMode[];
   readonly presets?: readonly LighthousePreset[];
   readonly local?: LocalServerConfig;
@@ -336,6 +347,8 @@ export interface RimRuntimeInfo {
   readonly version: string;
   readonly platform: NodeJS.Platform;
   readonly arch: string;
+  /** 本次审计生效的显式站点画像 (由 runRim 写入报告与基线) */
+  readonly profile?: SiteProfile;
 }
 
 export interface RimDoctorReport {

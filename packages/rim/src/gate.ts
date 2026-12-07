@@ -15,11 +15,13 @@ import {
 } from './feedback.ts';
 import {
   ALL_PROBES,
+  mergeDeviceThresholds,
   mergeThresholds,
   resolveBridgeOverride,
   resolveEnabledProbes,
   resolveRequiredChromePath,
   resolveRoutesList,
+  resolveSiteProfile,
   resolveTargetInputs,
 } from './gate-options.ts';
 import {
@@ -40,6 +42,7 @@ import type {
   RimDeps,
   RimReport,
   RunRimOptions,
+  SiteProfile,
 } from './types.ts';
 import { evaluateGateVerdict } from './verdict.ts';
 
@@ -52,6 +55,7 @@ function buildRimBaseReport(input: {
   };
   readonly routes: readonly string[];
   readonly preset: AuditPreset;
+  readonly siteProfile: SiteProfile;
   readonly devices: readonly DeviceMode[];
   readonly activeRules: readonly string[];
   readonly enabled: ReadonlySet<ProbeId>;
@@ -61,6 +65,7 @@ function buildRimBaseReport(input: {
   readonly strict: boolean;
   readonly strictAllowSkip?: readonly string[];
   readonly thresholds: ReturnType<typeof mergeThresholds>;
+  readonly deviceThresholds: ReturnType<typeof mergeDeviceThresholds>;
   readonly pipelineOut: Awaited<ReturnType<typeof executeProbePipeline>>;
   readonly options: RunRimOptions;
   readonly locale: ReturnType<typeof pickLocale>;
@@ -70,6 +75,7 @@ function buildRimBaseReport(input: {
     target,
     routes,
     preset,
+    siteProfile,
     devices,
     activeRules,
     enabled,
@@ -79,6 +85,7 @@ function buildRimBaseReport(input: {
     strict,
     strictAllowSkip,
     thresholds,
+    deviceThresholds,
     pipelineOut,
     options,
     locale,
@@ -101,6 +108,7 @@ function buildRimBaseReport(input: {
           targetUrl: target.url,
           config,
           thresholds,
+          deviceThresholds,
           locale,
         })
       : pipelineOut.probeResults;
@@ -131,6 +139,7 @@ function buildRimBaseReport(input: {
     strictAllowSkip,
     ...(activeRules.length > 0 ? { rules: activeRules } : {}),
     thresholds,
+    deviceThresholds,
     waivers: config.waivers,
     probes: annotatedProbes,
     disabledProbes: disabled,
@@ -171,14 +180,16 @@ function buildRimBaseReport(input: {
     targetUrl: target.url,
     routes: effectiveReportRoutes,
     preset,
+    siteProfile,
     devices,
     ...(activeRules.length > 0 ? { rules: activeRules } : {}),
     bridge: { mode: target.mode, detail: target.detail },
     configPath,
-    runtime: getRuntimeInfo(),
+    runtime: { ...getRuntimeInfo(), profile: siteProfile },
     strict,
     passed: verdict.passed,
     thresholds,
+    deviceThresholds,
     probes: annotatedProbes,
     disabledProbes: disabled,
     http: pipelineOut.httpResult,
@@ -232,7 +243,9 @@ export async function runRim(
       ? { enabled: rulePlan.enabled, disabled: rulePlan.disabled }
       : resolveEnabledProbes(preset, config, options.only, options.skip);
   const strict = options.strict ?? config.strict ?? false;
-  const thresholds = mergeThresholds(config, options);
+  const siteProfile = resolveSiteProfile(config, options);
+  const thresholds = mergeThresholds(config, options, siteProfile);
+  const deviceThresholds = mergeDeviceThresholds(config, options, siteProfile);
   const devices = rulePlan !== null ? rulePlan.devices : defaultDevices;
   const routes = resolveRoutesList(config, options);
   const cpuSlowdown = options.cpuSlowdown ?? config.cpuSlowdown ?? null;
@@ -300,6 +313,8 @@ export async function runRim(
       outDir,
       writeReports,
       thresholds,
+      deviceThresholds,
+      siteProfile,
       timeoutMs,
       locale,
       config,
@@ -314,6 +329,7 @@ export async function runRim(
     target,
     routes,
     preset,
+    siteProfile,
     devices,
     activeRules,
     enabled,
@@ -323,6 +339,7 @@ export async function runRim(
     strict,
     strictAllowSkip,
     thresholds,
+    deviceThresholds,
     pipelineOut,
     options,
     locale,

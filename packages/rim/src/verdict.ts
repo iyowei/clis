@@ -8,6 +8,7 @@ import {
   matchesRulePattern,
 } from './rules.ts';
 import type {
+  DeviceMode,
   GateCheckItem,
   GateCheckStatus,
   GateVerdict,
@@ -28,6 +29,9 @@ export interface EvaluateVerdictInput {
   readonly strictAllowSkip?: readonly string[];
   readonly rules?: readonly string[];
   readonly thresholds: LighthouseThresholds;
+  readonly deviceThresholds?: Readonly<
+    Record<DeviceMode, LighthouseThresholds>
+  >;
   readonly waivers?: readonly WaiverRule[];
   readonly probes?: readonly ProbeResult[];
   readonly disabledProbes?: readonly ProbeId[];

@@ -26,8 +26,8 @@ npm install @iyowei/rim
 调用 `runRim()` 即可统一驱动五大探针 (各自返回标准 `ProbeResult`), 全部内置能力装完即用:
 
 - **`proto` (协议、压缩与首包预算)**: `raw` / `gzip` / `br` 真实线缆字节对比、`Vary: Accept-Encoding` / `ETag` / `304` 验证、QUIC (`12 KB`) / TCP IW10 (`14.6 KB`) 与自定义首包预算、预加载发现、以及原生 Chrome CDP HTTP/2 vs HTTP/3 (QUIC) 路径 MTU 探测。
-- **`sec` (安全头、CSP3 与原生 TLS)**: 严格 CSP3 策略审计 (拦截裸 `'unsafe-inline'` 与 JS `'unsafe-eval'`, 放行 `'wasm-unsafe-eval'`), 核心安全响应头与指纹头检查, 以及内置原生 `node:tls` 协议矩阵 (TLS 1.0-1.3)、证书链/有效期、弱密钥/弱套件与 ALPN 体检。
-- **`perf` (Lighthouse 性能)**: 随包锁定并按需懒加载 `lighthouse@13.7.0`, 支持多设备、多路由、`--cold-gpu`、长任务、主线程拆解、规则豁免 (`WAIVED`) 与自定义 `PerfRunnerAdapter`。
+- **`sec` (安全头、CSP3 与原生 TLS)**: 严格 CSP3 策略审计 (独立校验 `script-src`/`script-src-elem`/`script-src-attr` 与 `style-src`/`style-src-elem`/`style-src-attr`, 拦截裸 `'unsafe-inline'` 与 JS `'unsafe-eval'`, 放行 `'wasm-unsafe-eval'`; 当脚本与 `style-src-elem` 已收敛且仅保留 `style-src-attr 'unsafe-inline'` 时不再误报宽泛 `sec:csp-style-unsafe-inline`), `waivers[]` 对 WARN/FAIL 统一置 `WAIVED` 并从 `secWarnings` 扣除, 核心安全响应头与指纹头检查, 以及内置原生 `node:tls` 协议矩阵 (TLS 1.0-1.3)、证书链/有效期、弱密钥/弱套件与 ALPN 体检。
+- **`perf` (Lighthouse 性能)**: 随包锁定并按需懒加载 `lighthouse@13.7.0`, 支持多设备、多路由、分端阈值覆盖 (`perf.mobile` / `perf.desktop`)、显式可选 `siteProfile` (`landing` 缺省最严 | `app` | `docs-spa`, 绝不自动降标并写入 `report.siteProfile` 与 `report.runtime.profile`)、`--cold-gpu`、长任务、主线程拆解、面向 AI 的结构化根因诊断 (`lcpElement`、Top 5 `opportunities`、`deprecations`、`consoleErrors`)、规则豁免 (`WAIVED`) 与自定义 `PerfRunnerAdapter`。
 - **`quality` (冒烟、全链扫描与无障碍)**: 原生 Chrome CDP 运行时冒烟与声明式 E2E 步骤、内置同源/外链/`srcset`/媒体/重定向链/跨页 `#anchor` 扫描, 以及随包 `axe-core@4.14.1` 经 CDP 注入的 WCAG 无障碍审计 (穿透严格 CSP)。
 - **`load` (受控并发压测)**: 内置自动协商 ALPN 的 `node:http2` 多路复用流 + HTTP/1.1 Keep-Alive 连接池压测, 内置硬编码上限 (并发 `<= 20`、时长 `<= 15s`、总请求 `<= 500`, 禁跟重定向, 公网目标强制 `allowLoad: true`)。
 

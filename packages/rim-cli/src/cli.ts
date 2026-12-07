@@ -104,6 +104,35 @@ async function executeAuditFlow(input: {
     wroteProgress = false;
   };
 
+  const mobileOverrides = {
+    ...(opts.mobileMinPerf !== undefined
+      ? { minPerf: opts.mobileMinPerf }
+      : {}),
+    ...(opts.mobileMaxLongTasks !== undefined
+      ? { maxLongTasks: opts.mobileMaxLongTasks }
+      : {}),
+  };
+  const desktopOverrides = {
+    ...(opts.desktopMinPerf !== undefined
+      ? { minPerf: opts.desktopMinPerf }
+      : {}),
+    ...(opts.desktopMaxLongTasks !== undefined
+      ? { maxLongTasks: opts.desktopMaxLongTasks }
+      : {}),
+  };
+  const deviceThresholds =
+    Object.keys(mobileOverrides).length > 0 ||
+    Object.keys(desktopOverrides).length > 0
+      ? {
+          ...(Object.keys(mobileOverrides).length > 0
+            ? { mobile: mobileOverrides }
+            : {}),
+          ...(Object.keys(desktopOverrides).length > 0
+            ? { desktop: desktopOverrides }
+            : {}),
+        }
+      : undefined;
+
   const report = await runWithRimInterrupt(clearProgressLine, (signal) =>
     runRim(
       {
@@ -116,6 +145,7 @@ async function executeAuditFlow(input: {
         bridgeModule: opts.bridgeModule,
         startCommand: opts.startCommand,
         preset: opts.preset,
+        siteProfile: opts.siteProfile,
         devices: opts.devices,
         only: opts.only,
         skip: opts.skip,
@@ -126,6 +156,7 @@ async function executeAuditFlow(input: {
         minBp: opts.minBp,
         minSeo: opts.minSeo,
         maxLongTasks: opts.maxLongTasks,
+        ...(deviceThresholds !== undefined ? { deviceThresholds } : {}),
         cpuSlowdown: opts.cpuSlowdown,
         coldGpu: opts.coldGpu,
         noiseRetries: opts.noiseRetries,
@@ -316,6 +347,7 @@ export async function runRimCli(
         serveDir: opts.serveDir,
         bridgeModule: opts.bridgeModule,
         startCommand: opts.startCommand,
+        siteProfile: opts.siteProfile,
         yes: opts.yes,
         force: opts.force,
         json: opts.json,

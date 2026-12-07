@@ -4,7 +4,7 @@
 import { resolve } from 'node:path';
 
 import { resolveChromePath } from './chrome.ts';
-import { DEFAULT_THRESHOLDS } from './config.ts';
+import { DEFAULT_THRESHOLDS, SITE_PROFILE_THRESHOLDS } from './config.ts';
 import { RimError } from './errors.ts';
 import { type RimLocale, rimT } from './locale.ts';
 import type { ProtoProbeOutput } from './probe-proto.ts';
@@ -12,13 +12,17 @@ import { type RuleExecutionPlan } from './rules.ts';
 import type {
   AuditPreset,
   BridgeConfig,
+  DeviceMode,
   GateKind,
   HttpGateResult,
+  LighthouseBudgetConfig,
   LighthouseThresholds,
+  PerfDeviceThresholdsConfig,
   ProbeId,
   RimConfig,
   RimDeps,
   RunRimOptions,
+  SiteProfile,
 } from './types.ts';
 
 export const ALL_PROBES: readonly ProbeId[] = [
@@ -93,48 +97,136 @@ export function resolveEnabledProbes(
   return { enabled: active, disabled };
 }
 
-export function mergeThresholds(
+export function resolveSiteProfile(
   config: RimConfig,
   options: RunRimOptions,
-): LighthouseThresholds {
-  const b = config.budgets?.lighthouse;
-  const c = config.thresholds;
+): SiteProfile {
+  return options.siteProfile ?? config.siteProfile ?? 'landing';
+}
+
+function mergeSingleDeviceThresholds(input: {
+  readonly base: LighthouseThresholds;
+  readonly configGlobal?: LighthouseBudgetConfig;
+  readonly configThresholds?: Partial<LighthouseThresholds>;
+  readonly configDevice?: PerfDeviceThresholdsConfig;
+  readonly cliGlobal: RunRimOptions;
+  readonly cliDevice?: PerfDeviceThresholdsConfig;
+}): LighthouseThresholds {
+  const {
+    base,
+    configGlobal: b,
+    configThresholds: c,
+    configDevice: d,
+    cliGlobal: o,
+    cliDevice: co,
+  } = input;
+  const maxTbtMs =
+    co?.maxTbtMs ??
+    o.maxTbtMs ??
+    d?.maxTbtMs ??
+    b?.maxTbtMs ??
+    c?.maxTbtMs ??
+    base.maxTbtMs;
+  const maxCls =
+    co?.maxCls ??
+    o.maxCls ??
+    d?.maxCls ??
+    b?.maxCls ??
+    c?.maxCls ??
+    base.maxCls;
   return {
     performance:
-      options.minPerf ??
+      co?.minPerf ??
+      co?.performance ??
+      o.minPerf ??
+      d?.minPerf ??
+      d?.performance ??
       b?.minPerf ??
       b?.performance ??
       c?.performance ??
-      DEFAULT_THRESHOLDS.performance,
+      base.performance,
     accessibility:
-      options.minA11y ??
+      co?.minA11y ??
+      co?.accessibility ??
+      o.minA11y ??
+      d?.minA11y ??
+      d?.accessibility ??
       b?.minA11y ??
       b?.accessibility ??
       c?.accessibility ??
-      DEFAULT_THRESHOLDS.accessibility,
+      base.accessibility,
     bestPractices:
-      options.minBp ??
+      co?.minBp ??
+      co?.bestPractices ??
+      o.minBp ??
+      d?.minBp ??
+      d?.bestPractices ??
       b?.minBp ??
       b?.bestPractices ??
       c?.bestPractices ??
-      DEFAULT_THRESHOLDS.bestPractices,
+      base.bestPractices,
     seo:
-      options.minSeo ?? b?.minSeo ?? b?.seo ?? c?.seo ?? DEFAULT_THRESHOLDS.seo,
+      co?.minSeo ??
+      co?.seo ??
+      o.minSeo ??
+      d?.minSeo ??
+      d?.seo ??
+      b?.minSeo ??
+      b?.seo ??
+      c?.seo ??
+      base.seo,
     maxLongTasks:
-      options.maxLongTasks ??
+      co?.maxLongTasks ??
+      o.maxLongTasks ??
+      d?.maxLongTasks ??
       b?.maxLongTasks ??
       c?.maxLongTasks ??
-      DEFAULT_THRESHOLDS.maxLongTasks,
-    ...(options.maxTbtMs !== undefined ||
-    b?.maxTbtMs !== undefined ||
-    c?.maxTbtMs !== undefined
-      ? { maxTbtMs: options.maxTbtMs ?? b?.maxTbtMs ?? c?.maxTbtMs }
-      : {}),
-    ...(options.maxCls !== undefined ||
-    b?.maxCls !== undefined ||
-    c?.maxCls !== undefined
-      ? { maxCls: options.maxCls ?? b?.maxCls ?? c?.maxCls }
-      : {}),
+      base.maxLongTasks,
+    ...(maxTbtMs !== undefined ? { maxTbtMs } : {}),
+    ...(maxCls !== undefined ? { maxCls } : {}),
+  };
+}
+
+export function mergeThresholds(
+  config: RimConfig,
+  options: RunRimOptions,
+  siteProfile: SiteProfile = resolveSiteProfile(config, options),
+): LighthouseThresholds {
+  const base =
+    siteProfile === 'landing'
+      ? DEFAULT_THRESHOLDS
+      : SITE_PROFILE_THRESHOLDS[siteProfile].desktop;
+  return mergeSingleDeviceThresholds({
+    base,
+    configGlobal: config.budgets?.lighthouse,
+    configThresholds: config.thresholds,
+    cliGlobal: options,
+  });
+}
+
+export function mergeDeviceThresholds(
+  config: RimConfig,
+  options: RunRimOptions,
+  siteProfile: SiteProfile = resolveSiteProfile(config, options),
+): Readonly<Record<DeviceMode, LighthouseThresholds>> {
+  const profileDefaults = SITE_PROFILE_THRESHOLDS[siteProfile];
+  return {
+    mobile: mergeSingleDeviceThresholds({
+      base: profileDefaults.mobile,
+      configGlobal: config.budgets?.lighthouse,
+      configThresholds: config.thresholds,
+      configDevice: config.perf?.mobile,
+      cliGlobal: options,
+      cliDevice: options.deviceThresholds?.mobile,
+    }),
+    desktop: mergeSingleDeviceThresholds({
+      base: profileDefaults.desktop,
+      configGlobal: config.budgets?.lighthouse,
+      configThresholds: config.thresholds,
+      configDevice: config.perf?.desktop,
+      cliGlobal: options,
+      cliDevice: options.deviceThresholds?.desktop,
+    }),
   };
 }
 

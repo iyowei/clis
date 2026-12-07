@@ -43,6 +43,7 @@ const EDGE_CONFIG_EXACT: ReadonlySet<string> = new Set([
   'proto:ttfb',
   'uses-text-compression',
   'uses-long-cache-ttl',
+  'cache-insight',
   'server-response-time',
   'redirects-http',
 ]);

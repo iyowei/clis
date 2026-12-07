@@ -89,7 +89,7 @@ rim init --yes
 
 ### 2. `sec` (安全响应头、CSP3 与原生 TLS)
 
-- **CSP3 策略审计**: 解析单条或多条逗号分隔的 `Content-Security-Policy`, 独立校验 `script-src` 与 `script-src-elem`, 拦截裸 `'unsafe-inline'` 与 JS `'unsafe-eval'`, 放行 WebAssembly 所需的 `'wasm-unsafe-eval'`, 并检查 `style-src`、`frame-ancestors`、`base-uri` 与 `object-src 'none'`。
+- **CSP3 策略审计**: 解析单条或多条逗号分隔的 `Content-Security-Policy`, 独立校验 `script-src`/`script-src-elem`/`script-src-attr` 与 `style-src`/`style-src-elem`/`style-src-attr`, 拦截裸 `'unsafe-inline'` 与 JS `'unsafe-eval'`, 放行 WebAssembly 所需的 `'wasm-unsafe-eval'`; 当脚本已零 `'unsafe-inline'`/零 `'unsafe-eval'` 且 `style-src-elem` 已收敛, 仅因组件内联 `style="..."` 保留 `style-src-attr 'unsafe-inline'` 时不再误报宽泛的 `sec:csp-style-unsafe-inline` 告警; 同步检查 `frame-ancestors`、`base-uri` 与 `object-src 'none'`。命中 `waivers[]` 的 WARN 规则同样置为 `WAIVED` 并从 `secWarnings` 中扣除。
 - **核心安全响应头**: 检查 `HSTS` (仅 HTTPS, 低于 180 天告警)、`X-Content-Type-Options: nosniff`、`X-Frame-Options`、`Referrer-Policy`、`COOP`、`Permissions-Policy`。
 - **服务端指纹头防泄漏**: 检测 `Server`、`X-Powered-By` 等冗余指纹头 (支持按需自定义 `forbidHeaders`)。
 - **内置原生 TLS 体检 (`node:tls`)**: `full` 档位 (或配置 `sec.checkTls: true`) 自动启用; 并发探测 TLS `1.3` / `1.2` / `1.1` / `1.0` (仍开 1.0/1.1 直接判红), 校验信任链、域名匹配、证书剩余天数 (`< 7` 天判红, `< 30` 天告警)、公钥强度 (`RSA >= 2048` / `EC >= 224`)、弱加密套件与 ALPN (`h2` / `http/1.1`)。
@@ -97,8 +97,8 @@ rim init --yes
 ### 3. `perf` (Lighthouse 性能与 Web Vitals)
 
 - **随包内置 `lighthouse@13.7.0`**: 进程内懒加载执行 (不跑 `perf` 时零加载开销), 支持 `mobile` / `desktop` / `both` 与多路由 (`--path`)。
-- **四维评分与六大指标**: 检查 Performance、Accessibility、Best Practices、SEO 分数门槛, 以及 FCP、LCP、TBT、CLS、SI、TTFB。
-- **主线程与脚本诊断**: 统计主线程长任务 (`> 50ms`) 数量、主线程耗时拆解与脚本启动耗时 Top 列表, 支持 `--cold-gpu`、`--cpu-slowdown` 与 `--noise-retries <0-5>` (默认 `1`) 对性能噪声边缘失败做严格串行稳定重跑 (绝不掩盖确定性失败)。
+- **四维评分、分端门槛与显式 `siteProfile`**: 检查 Performance、Accessibility、Best Practices、SEO 分数门槛及 FCP、LCP、TBT、CLS、SI、TTFB。支持按设备拆分门槛 (`.rim.json` 中的 `perf.mobile` / `perf.desktop` 或 CLI `--mobile-min-perf` / `--desktop-min-perf` / `--mobile-max-long-tasks` / `--desktop-max-long-tasks`), 以及显式可选的 `--site-profile` (`landing` 缺省最严 | `app` | `docs-spa`, 仅显式声明生效并写入报告 `siteProfile` 与 `runtime.profile`, 绝不自动降标)。
+- **主线程与 AI 友好根因诊断**: 统计主线程长任务 (`> 50ms`)、主线程耗时拆解、脚本启动耗时 Top 列表, 并在 `--json` 与终端摘要中直接提炼 `lcpElement` (DOM selector / nodeLabel / TTFB / renderDelay)、`opportunities` Top 5 (`unminified-javascript` / `unused-javascript` / `cache-insight` / `render-blocking-insight` 的 URL 与 `wastedBytes`)、以及 `deprecations` 与 `consoleErrors` 的原因、API 名称与 `sourceCodeLocation` (URL + 行列号); 支持 `--cold-gpu`、`--cpu-slowdown` 与 `--noise-retries <0-5>` (默认 `1`) 对性能噪声边缘失败做严格串行稳定重跑 (绝不掩盖确定性失败)。
 - **透明规则豁免**: 命中配置中 `waivers[]` 的规则会明文标记 `WAIVED` 并附带理由, 不阻断门禁。
 
 ### 4. `quality` (运行时冒烟、全量链接与无障碍)
@@ -126,7 +126,7 @@ rim init --yes
 
 - **审计线上地址**: 直接传 `http(s)://...` (例如 `rim https://example.com`), 跳过本地启动。
 - **自动读取配置**: 按 `--config` > `RIM_CONFIG` > `.rim.json` > `rim.config.json` > `.rimrc.json` > `package.json#rim` 依次发现。
-- **零配置本地静态服务**: 无配置文件时自动查找 `dist/web`、`dist`、`build`、`out`、`public`、`.` 中的 `index.html`, 在 `127.0.0.1:0` 拉起支持 `.br`/`.gz` 和 `304` 的静态服务 (也可用 `--serve-dir` 指定)。
+- **零配置本地静态服务与智能 `rim init`**: 无配置文件时按序自动查找 `dist/web`、`dist`、`storybook-static`、`.vitepress/dist`、`docs/.vitepress/dist`、`build`、`out`、`_site`、`site`、`public`、`.` 中的 `index.html`, 在 `127.0.0.1:0` 拉起支持 `.br`/`.gz` 和 `304` 的静态服务 (也可用 `--serve-dir` 指定)。当 `rim init` 探测到 `package.json#scripts.serve` 或 `preview` 且无静态目录或存在自定义服务/安全头信号 (如 `serve.ts`、`_headers`) 时, 优先生成 `bridge.type: "command"` 配置建议, 避免通用静态服务测出与真实服务不一致的响应头/CSP。
 - **动态应用桥接**: 支持进程内模块挂载 (`--bridge` / `bridge.type = "module"`) 与任意语言启动命令 (`--start` / `bridge.type = "command"`), 退出或 `Ctrl+C` 时自动逆序清理全部子进程。
 
 ## 基线、报告与 CLI 约定

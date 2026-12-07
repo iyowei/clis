@@ -29,6 +29,7 @@ export {
   buildSafeSpawnInvocation,
 } from './bridge-command.ts';
 export {
+  AUTO_STATIC_CANDIDATES,
   detectDefaultStaticDir,
   splitSafeCommand,
   startTargetBridge,
@@ -48,6 +49,8 @@ export {
 export {
   DEFAULT_CONFIG_FILENAMES,
   DEFAULT_THRESHOLDS,
+  SITE_PROFILES,
+  SITE_PROFILE_THRESHOLDS,
   type DiscoveredConfigPath,
   type LoadedRimConfig,
   loadRimConfig,
@@ -64,6 +67,11 @@ export {
   buildFindingReproCommand,
   classifyFindingOwner,
 } from './feedback.ts';
+export {
+  mergeDeviceThresholds,
+  mergeThresholds,
+  resolveSiteProfile,
+} from './gate-options.ts';
 export { runRim } from './gate.ts';
 export { renderHtmlReport } from './html-report.ts';
 export {
@@ -76,6 +84,12 @@ export {
   scanHtmlResources,
 } from './html-scan.ts';
 export { runHttpGate } from './http-gate.ts';
+export {
+  extractConsoleErrors,
+  extractDeprecations,
+  extractLcpElement,
+  extractTopOpportunities,
+} from './lighthouse-diagnostics.ts';
 export {
   buildLighthouseConfig,
   extractLighthouseSummary,
@@ -228,20 +242,27 @@ export type {
   HttpRouteProbeResult,
   LighthouseBootupItem,
   LighthouseBudgetConfig,
+  LighthouseConsoleErrorItem,
+  LighthouseDeprecationItem,
   LighthouseFinding,
+  LighthouseLcpElementSummary,
   LighthouseLongTask,
   LighthouseMainThreadItem,
   LighthouseMetrics,
+  LighthouseOpportunityAuditId,
+  LighthouseOpportunityItem,
   LighthousePreset,
   LighthousePresetSummary,
   LighthouseRunnerInput,
   LighthouseRunnerOutput,
+  LighthouseSourceLocation,
   LighthouseThresholds,
   LoadProbeConfig,
   LocalServerConfig,
   ModuleExportKind,
   PerfAdapterInput,
   PerfAdapterOutput,
+  PerfDeviceThresholdsConfig,
   PerfProbeConfig,
   PerfRunnerAdapter,
   PerfStabilizationInfo,
@@ -255,6 +276,7 @@ export type {
   RunRimOptions,
   RunningTarget,
   SecProbeConfig,
+  SiteProfile,
   RimConfig,
   RimDeps,
   RimDoctorReport,

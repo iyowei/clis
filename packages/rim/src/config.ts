@@ -8,7 +8,12 @@ import { join, resolve } from 'node:path';
 import { validateRimConfig } from './config-validate.ts';
 import { RimError } from './errors.ts';
 import { type RimLocale, rimT, sanitizeLine } from './locale.ts';
-import type { LighthouseThresholds, RimConfig } from './types.ts';
+import type {
+  DeviceMode,
+  LighthouseThresholds,
+  RimConfig,
+  SiteProfile,
+} from './types.ts';
 
 export { validateRimConfig };
 
@@ -24,6 +29,59 @@ export const DEFAULT_THRESHOLDS: LighthouseThresholds = Object.freeze({
   bestPractices: 90,
   seo: 90,
   maxLongTasks: 0,
+});
+
+export const SITE_PROFILES: readonly SiteProfile[] = Object.freeze([
+  'landing',
+  'app',
+  'docs-spa',
+]);
+
+/**
+ * 显式站点画像默认分端阈值 (`siteProfile`):
+ * - `landing` (默认, 最严): 双端沿用 DEFAULT_THRESHOLDS (90/90/90/90, 0 长任务);
+ * - `app`: 交互式应用/控制台 (无障碍/最佳实践/SEO 仍锁 90, 安全与协议零降级);
+ * - `docs-spa`: 重型文档/组件工作台如 Storybook/Swagger (仅显式声明生效, 绝不自动降标)。
+ */
+export const SITE_PROFILE_THRESHOLDS: Readonly<
+  Record<SiteProfile, Readonly<Record<DeviceMode, LighthouseThresholds>>>
+> = Object.freeze({
+  landing: Object.freeze({
+    mobile: DEFAULT_THRESHOLDS,
+    desktop: DEFAULT_THRESHOLDS,
+  }),
+  app: Object.freeze({
+    mobile: Object.freeze({
+      performance: 80,
+      accessibility: 90,
+      bestPractices: 90,
+      seo: 90,
+      maxLongTasks: 2,
+    }),
+    desktop: Object.freeze({
+      performance: 90,
+      accessibility: 90,
+      bestPractices: 90,
+      seo: 90,
+      maxLongTasks: 1,
+    }),
+  }),
+  'docs-spa': Object.freeze({
+    mobile: Object.freeze({
+      performance: 70,
+      accessibility: 90,
+      bestPractices: 90,
+      seo: 90,
+      maxLongTasks: 4,
+    }),
+    desktop: Object.freeze({
+      performance: 85,
+      accessibility: 90,
+      bestPractices: 90,
+      seo: 90,
+      maxLongTasks: 2,
+    }),
+  }),
 });
 
 export interface DiscoveredConfigPath {

@@ -4,13 +4,20 @@
  * 严格分离 `--preset <quick|ci|full>` 与 `--device <mobile|desktop|both>`, 支持可重复 `--path`。
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
-import type { AuditPreset, DeviceMode, ProbeId } from '@iyowei/rim';
+import type {
+  AuditPreset,
+  DeviceMode,
+  ProbeId,
+  SiteProfile,
+} from '@iyowei/rim';
 
 import {
   type BaselineAction,
+  NUM_FLAG_SPECS,
   type ParseArgsResult,
   type ParsedRimArgs,
   type RimSubcommand,
+  STRING_FLAG_MAP,
   detectPreDashJson,
   extractSharedSubcommand,
   parseBoundedNum,
@@ -18,6 +25,7 @@ import {
   parsePresetValue,
   parseProbeList,
   parseRuleList,
+  parseSiteProfileValue,
   resolveRimValueFlags,
   splitFlagEquals,
 } from './args-helpers.ts';
@@ -48,6 +56,7 @@ interface MutableParseState {
   bridgeModule?: string;
   startCommand?: string;
   preset?: AuditPreset;
+  siteProfile?: SiteProfile;
   devices?: readonly DeviceMode[];
   only?: readonly ProbeId[];
   skip?: readonly ProbeId[];
@@ -58,6 +67,10 @@ interface MutableParseState {
   minBp?: number;
   minSeo?: number;
   maxLongTasks?: number;
+  mobileMinPerf?: number;
+  desktopMinPerf?: number;
+  mobileMaxLongTasks?: number;
+  desktopMaxLongTasks?: number;
   cpuSlowdown?: number;
   coldGpu?: boolean;
   noiseRetries?: number;
@@ -142,81 +155,6 @@ function applyBooleanFlag(
   return null;
 }
 
-const STRING_FLAG_MAP: Readonly<
-  Record<
-    string,
-    | 'configPath'
-    | 'url'
-    | 'serveDir'
-    | 'bridgeModule'
-    | 'startCommand'
-    | 'outDir'
-    | 'htmlReportPath'
-    | 'chromePath'
-  >
-> = {
-  '-c': 'configPath',
-  '--config': 'configPath',
-  '--url': 'url',
-  '--serve-dir': 'serveDir',
-  '--bridge': 'bridgeModule',
-  '--start': 'startCommand',
-  '--out-dir': 'outDir',
-  '--html': 'htmlReportPath',
-  '--chrome-path': 'chromePath',
-};
-
-const NUM_FLAG_SPECS: Readonly<
-  Record<
-    string,
-    {
-      field:
-        | 'minPerf'
-        | 'minA11y'
-        | 'minBp'
-        | 'minSeo'
-        | 'maxLongTasks'
-        | 'cpuSlowdown'
-        | 'noiseRetries'
-        | 'timeoutMs'
-        | 'keep';
-      min: number;
-      max: number;
-      transform?: (n: number) => number;
-    }
-  >
-> = {
-  '--min-perf': { field: 'minPerf', min: 0, max: 100 },
-  '--min-a11y': { field: 'minA11y', min: 0, max: 100 },
-  '--min-bp': { field: 'minBp', min: 0, max: 100 },
-  '--min-seo': { field: 'minSeo', min: 0, max: 100 },
-  '--max-long-tasks': {
-    field: 'maxLongTasks',
-    min: 0,
-    max: 1000,
-    transform: (n) => Math.round(n),
-  },
-  '--cpu-slowdown': { field: 'cpuSlowdown', min: 0.5, max: 20 },
-  '--noise-retries': {
-    field: 'noiseRetries',
-    min: 0,
-    max: 5,
-    transform: (n) => Math.round(n),
-  },
-  '--timeout': {
-    field: 'timeoutMs',
-    min: 1,
-    max: 600,
-    transform: (n) => Math.round(n * 1000),
-  },
-  '--keep': {
-    field: 'keep',
-    min: 0,
-    max: 1000,
-    transform: (n) => Math.round(n),
-  },
-};
-
 function applyValueFlag(options: {
   flag: string;
   inlineVal: string | undefined;
@@ -285,6 +223,21 @@ function applyValueFlag(options: {
       return parsedPreset;
     }
     state.preset = parsedPreset;
+    return null;
+  }
+
+  if (flag === '--site-profile') {
+    const val = take();
+    if (val === null) return missing();
+    const parsedProfile = parseSiteProfileValue(val, locale);
+    if (
+      parsedProfile !== 'landing' &&
+      parsedProfile !== 'app' &&
+      parsedProfile !== 'docs-spa'
+    ) {
+      return parsedProfile;
+    }
+    state.siteProfile = parsedProfile;
     return null;
   }
 

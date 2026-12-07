@@ -3,7 +3,12 @@
  */
 import { type Locale, t } from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
-import type { AuditPreset, DeviceMode, ProbeId } from '@iyowei/rim';
+import type {
+  AuditPreset,
+  DeviceMode,
+  ProbeId,
+  SiteProfile,
+} from '@iyowei/rim';
 
 export type RimSubcommand =
   'audit' | 'doctor' | 'init' | 'baseline' | 'lang' | 'update' | 'uninstall';
@@ -26,6 +31,7 @@ export interface ParsedRimArgs {
   readonly bridgeModule?: string;
   readonly startCommand?: string;
   readonly preset?: AuditPreset;
+  readonly siteProfile?: SiteProfile;
   readonly devices?: readonly DeviceMode[];
   readonly only?: readonly ProbeId[];
   readonly skip?: readonly ProbeId[];
@@ -36,6 +42,10 @@ export interface ParsedRimArgs {
   readonly minBp?: number;
   readonly minSeo?: number;
   readonly maxLongTasks?: number;
+  readonly mobileMinPerf?: number;
+  readonly desktopMinPerf?: number;
+  readonly mobileMaxLongTasks?: number;
+  readonly desktopMaxLongTasks?: number;
   readonly cpuSlowdown?: number;
   readonly coldGpu?: boolean;
   readonly noiseRetries?: number;
@@ -56,6 +66,99 @@ export type ParseArgsResult =
   | { readonly ok: true; readonly options: ParsedRimArgs }
   | { readonly ok: false; readonly message: string };
 
+export type StringFlagField =
+  | 'configPath'
+  | 'url'
+  | 'serveDir'
+  | 'bridgeModule'
+  | 'startCommand'
+  | 'outDir'
+  | 'htmlReportPath'
+  | 'chromePath';
+
+export type NumericFlagField =
+  | 'minPerf'
+  | 'minA11y'
+  | 'minBp'
+  | 'minSeo'
+  | 'maxLongTasks'
+  | 'mobileMinPerf'
+  | 'desktopMinPerf'
+  | 'mobileMaxLongTasks'
+  | 'desktopMaxLongTasks'
+  | 'cpuSlowdown'
+  | 'noiseRetries'
+  | 'timeoutMs'
+  | 'keep';
+
+export const STRING_FLAG_MAP: Readonly<Record<string, StringFlagField>> = {
+  '-c': 'configPath',
+  '--config': 'configPath',
+  '--url': 'url',
+  '--serve-dir': 'serveDir',
+  '--bridge': 'bridgeModule',
+  '--start': 'startCommand',
+  '--out-dir': 'outDir',
+  '--html': 'htmlReportPath',
+  '--chrome-path': 'chromePath',
+};
+
+export const NUM_FLAG_SPECS: Readonly<
+  Record<
+    string,
+    {
+      readonly field: NumericFlagField;
+      readonly min: number;
+      readonly max: number;
+      readonly transform?: (n: number) => number;
+    }
+  >
+> = {
+  '--min-perf': { field: 'minPerf', min: 0, max: 100 },
+  '--min-a11y': { field: 'minA11y', min: 0, max: 100 },
+  '--min-bp': { field: 'minBp', min: 0, max: 100 },
+  '--min-seo': { field: 'minSeo', min: 0, max: 100 },
+  '--max-long-tasks': {
+    field: 'maxLongTasks',
+    min: 0,
+    max: 1000,
+    transform: (n) => Math.round(n),
+  },
+  '--mobile-min-perf': { field: 'mobileMinPerf', min: 0, max: 100 },
+  '--desktop-min-perf': { field: 'desktopMinPerf', min: 0, max: 100 },
+  '--mobile-max-long-tasks': {
+    field: 'mobileMaxLongTasks',
+    min: 0,
+    max: 1000,
+    transform: (n) => Math.round(n),
+  },
+  '--desktop-max-long-tasks': {
+    field: 'desktopMaxLongTasks',
+    min: 0,
+    max: 1000,
+    transform: (n) => Math.round(n),
+  },
+  '--cpu-slowdown': { field: 'cpuSlowdown', min: 0.5, max: 20 },
+  '--noise-retries': {
+    field: 'noiseRetries',
+    min: 0,
+    max: 5,
+    transform: (n) => Math.round(n),
+  },
+  '--timeout': {
+    field: 'timeoutMs',
+    min: 1,
+    max: 600,
+    transform: (n) => Math.round(n * 1000),
+  },
+  '--keep': {
+    field: 'keep',
+    min: 0,
+    max: 1000,
+    transform: (n) => Math.round(n),
+  },
+};
+
 export const MAIN_VALUE_FLAGS: readonly string[] = [
   '--lang',
   '-c',
@@ -66,6 +169,7 @@ export const MAIN_VALUE_FLAGS: readonly string[] = [
   '--bridge',
   '--start',
   '--preset',
+  '--site-profile',
   '--device',
   '--only',
   '--skip',
@@ -75,6 +179,10 @@ export const MAIN_VALUE_FLAGS: readonly string[] = [
   '--min-bp',
   '--min-seo',
   '--max-long-tasks',
+  '--mobile-min-perf',
+  '--desktop-min-perf',
+  '--mobile-max-long-tasks',
+  '--desktop-max-long-tasks',
   '--cpu-slowdown',
   '--noise-retries',
   '--out-dir',
@@ -248,6 +356,19 @@ export function parsePresetValue(
     locale,
     `--preset 非法值: ${raw} (仅支持 quick | ci | full; 设备档位请用 --device mobile|desktop|both)`,
     `Invalid --preset value: ${raw} (expected quick | ci | full; use --device for mobile|desktop|both)`,
+  );
+}
+
+export function parseSiteProfileValue(
+  raw: string,
+  locale: Locale,
+): SiteProfile | string {
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'landing' || norm === 'app' || norm === 'docs-spa') return norm;
+  return t(
+    locale,
+    `--site-profile 非法值: ${raw} (仅支持 landing | app | docs-spa)`,
+    `Invalid --site-profile value: ${raw} (expected landing | app | docs-spa)`,
   );
 }
 

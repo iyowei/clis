@@ -1,9 +1,13 @@
 /**
  * `@iyowei/rim-cli` Lighthouse 与基线对比分段渲染子模块 (`render-sections.ts`)。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, sanitizeCliText, t } from '@iyowei/cli-i18n';
 import { paintSgr } from '@iyowei/cli-tty';
-import type { BaselineDiffResult, LighthousePresetSummary } from '@iyowei/rim';
+import type {
+  BaselineDiffResult,
+  LighthousePresetSummary,
+  LighthouseSourceLocation,
+} from '@iyowei/rim';
 
 function p(text: string, code: string, color: boolean): string {
   return paintSgr(text, code, color);
@@ -30,6 +34,101 @@ function formatScore(val: number | null | undefined, color: boolean): string {
   if (val >= 90) return p(String(val), '1;32', color);
   if (val >= 50) return p(String(val), '1;33', color);
   return p(String(val), '1;31', color);
+}
+
+function formatSourceLoc(loc: LighthouseSourceLocation | null): string {
+  if (loc === null) return '';
+  const shortUrl =
+    sanitizeCliText(loc.url).replace(/^https?:\/\/[^/]+/, '') || loc.url;
+  const line = loc.line !== null ? `:${loc.line}` : '';
+  const col = loc.line !== null && loc.column !== null ? `:${loc.column}` : '';
+  return ` @ ${shortUrl}${line}${col}`;
+}
+
+function formatBytesCompact(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function appendPerfDiagnosticsLines(
+  summary: LighthousePresetSummary,
+  locale: Locale,
+  lines: string[],
+): void {
+  if (summary.lcpElement !== undefined) {
+    const lcp = summary.lcpElement;
+    const parts: string[] = [];
+    if (lcp.selector !== null) parts.push(sanitizeCliText(lcp.selector));
+    if (lcp.nodeLabel !== null)
+      parts.push(`"${sanitizeCliText(lcp.nodeLabel)}"`);
+    const timing: string[] = [];
+    if (lcp.ttfbMs !== null) timing.push(`TTFB ${lcp.ttfbMs}ms`);
+    if (lcp.loadDelayMs !== undefined && lcp.loadDelayMs !== null) {
+      timing.push(`loadDelay ${lcp.loadDelayMs}ms`);
+    }
+    if (lcp.loadDurationMs !== undefined && lcp.loadDurationMs !== null) {
+      timing.push(`loadDuration ${lcp.loadDurationMs}ms`);
+    }
+    if (lcp.renderDelayMs !== null) {
+      timing.push(`renderDelay ${lcp.renderDelayMs}ms`);
+    }
+    const detail = [parts.join(' '), timing.join(' / ')]
+      .filter(Boolean)
+      .join(' | ');
+    if (detail !== '') {
+      lines.push(`${t(locale, 'LCP 元素', 'LCP element')}: ${detail}`);
+    }
+  }
+
+  const opps = summary.opportunities ?? [];
+  if (opps.length > 0) {
+    lines.push(
+      `${t(locale, `优化机会 Top ${opps.length}`, `Top ${opps.length} opportunities`)}:`,
+    );
+    for (const opp of opps) {
+      const shortUrl =
+        sanitizeCliText(opp.url).replace(/^https?:\/\/[^/]+/, '') ||
+        sanitizeCliText(opp.url);
+      const metrics: string[] = [];
+      if (opp.wastedBytes !== null) {
+        metrics.push(`wasted ${formatBytesCompact(opp.wastedBytes)}`);
+      }
+      if (opp.wastedMs !== undefined && opp.wastedMs !== null) {
+        metrics.push(`${opp.wastedMs}ms`);
+      }
+      const tail = metrics.length > 0 ? ` (${metrics.join(', ')})` : '';
+      lines.push(`  - [${opp.auditId}] ${shortUrl}${tail}`);
+    }
+  }
+
+  const deps = summary.deprecations ?? [];
+  if (deps.length > 0) {
+    lines.push(
+      `${t(locale, `弃用 API (${deps.length})`, `Deprecations (${deps.length})`)}:`,
+    );
+    for (const dep of deps.slice(0, 5)) {
+      const apiTag = dep.api !== null ? `[${sanitizeCliText(dep.api)}] ` : '';
+      lines.push(
+        `  - ${apiTag}${sanitizeCliText(dep.reason)}${formatSourceLoc(dep.sourceCodeLocation)}`,
+      );
+    }
+  }
+
+  const cerrs = summary.consoleErrors ?? [];
+  if (cerrs.length > 0) {
+    lines.push(
+      `${t(locale, `控制台错误 (${cerrs.length})`, `Console errors (${cerrs.length})`)}:`,
+    );
+    for (const ce of cerrs.slice(0, 5)) {
+      let tag = '';
+      if (ce.api !== null) tag = `[${sanitizeCliText(ce.api)}] `;
+      else if (ce.source !== null) tag = `[${sanitizeCliText(ce.source)}] `;
+      lines.push(
+        `  - ${tag}${sanitizeCliText(ce.reason)}${formatSourceLoc(ce.sourceCodeLocation)}`,
+      );
+    }
+  }
 }
 
 /** 渲染单个设备/路由档位的 Lighthouse 详情段落 */
@@ -112,6 +211,8 @@ export function renderLighthouseSection(
       .join(' | ');
     lines.push(`${t(locale, '脚本启动耗时', 'Script bootup')}: ${boot}`);
   }
+
+  appendPerfDiagnosticsLines(summary, locale, lines);
 
   if (summary.findings.length === 0) {
     lines.push(

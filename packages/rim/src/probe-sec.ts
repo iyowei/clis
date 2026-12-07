@@ -429,6 +429,7 @@ export async function runSecProbe(options: {
       leakedFingerprintCount: audited.leakedFingerprints.length,
       failures: finalFindings.filter((f) => f.status === 'FAIL').length,
       warnings: finalFindings.filter((f) => f.status === 'WARN').length,
+      waived: finalFindings.filter((f) => f.status === 'WAIVED').length,
       ...(certDaysRemaining !== undefined ? { certDaysRemaining } : {}),
       ...(tlsAudit !== undefined && tlsAudit.status !== 'SKIP'
         ? {

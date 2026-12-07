@@ -7,6 +7,7 @@
 import { type RimLocale, rimT } from './locale.ts';
 import { matchesAnyRule } from './rules.ts';
 import type {
+  DeviceMode,
   LighthouseFinding,
   LighthousePresetSummary,
   LighthouseThresholds,
@@ -364,9 +365,11 @@ export function buildPerfFindings(
   thresholds: LighthouseThresholds,
   waivers: readonly WaiverRule[] | undefined,
   locale: RimLocale,
+  deviceThresholds?: Readonly<Record<DeviceMode, LighthouseThresholds>>,
 ): ProbeFinding[] {
   const rawFindings: ProbeFinding[] = [];
   for (const s of summaries) {
+    const th = deviceThresholds?.[s.preset] ?? thresholds;
     if (s.runtimeError !== undefined) {
       rawFindings.push({
         id: `perf:${s.preset}:runtime`,
@@ -379,7 +382,7 @@ export function buildPerfFindings(
     }
     for (const cat of CAT_CHECKS) {
       const score = s.scores[cat.lhrKey];
-      const minVal = thresholds[cat.thresholdKey];
+      const minVal = th[cat.thresholdKey];
       if (score === null || score === undefined || !Number.isFinite(score)) {
         rawFindings.push({
           id: `perf:${s.preset}:${cat.lhrKey}`,
@@ -422,29 +425,29 @@ export function buildPerfFindings(
         id: `perf:${s.preset}:long-tasks`,
         label: 'long-tasks',
         value: s.longTasks.length,
-        limit: thresholds.maxLongTasks,
+        limit: th.maxLongTasks,
         unit: '',
         summary: s,
         out: rawFindings,
       });
     }
-    if (thresholds.maxTbtMs !== undefined) {
+    if (th.maxTbtMs !== undefined) {
       pushThresholdBoundFinding({
         id: `perf:${s.preset}:tbt`,
         label: 'tbt',
         value: s.metrics.tbtMs,
-        limit: thresholds.maxTbtMs,
+        limit: th.maxTbtMs,
         unit: 'ms',
         summary: s,
         out: rawFindings,
       });
     }
-    if (thresholds.maxCls !== undefined) {
+    if (th.maxCls !== undefined) {
       pushThresholdBoundFinding({
         id: `perf:${s.preset}:cls`,
         label: 'cls',
         value: s.metrics.clsValue,
-        limit: thresholds.maxCls,
+        limit: th.maxCls,
         unit: '',
         summary: s,
         out: rawFindings,

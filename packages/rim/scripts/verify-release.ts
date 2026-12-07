@@ -49,6 +49,7 @@ export const PACK_FILES_EXPECTED: readonly string[] = [
   'dist/http-gate.d.ts',
   'dist/index.d.ts',
   'dist/index.js',
+  'dist/lighthouse-diagnostics.d.ts',
   'dist/lighthouse-extract.d.ts',
   'dist/lighthouse-gate.d.ts',
   'dist/locale.d.ts',
