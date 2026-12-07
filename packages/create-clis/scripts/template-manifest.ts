@@ -73,6 +73,7 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
     'scripts/lib/launcher-template.ts',
     'scripts/lib/lint-cli-json.ts',
     'scripts/lib/lint-cross-platform-hooks.ts',
+    'scripts/lib/lint-cross-platform-mask.ts',
     'scripts/lib/lint-cross-platform-scan.ts',
     'scripts/lib/lint-cross-platform-scan.test.ts',
     'scripts/lib/npm-trust-parse.ts',

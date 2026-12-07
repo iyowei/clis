@@ -1,430 +1,414 @@
 /**
- * 跨平台测试超时扫描的词法与结构原语 (由 `lint-cross-platform-hooks.ts` 调用):
- * - 原位空格化单行字符串/正则字面量 (保持 1:1 列坐标对齐);
- * - 括号配平提取 `test(...)` / 钩子调用体与末参数;
- * - 收集同文件本地辅助函数的传递子进程调用权重 (4 跳闭包);
- * - 识别 `for`/`while` 循环体内的外部子进程调用。
+ * 跨平台测试超时扫描的辅助函数与循环结构分析原语 (由 `lint-cross-platform-hooks.ts` 调用):
+ * - 精确识别同文件 `function` (含泛型) 与 `const`/`let` 箭头辅助函数, 计算 4 跳传递权重、循环标记与内层超时;
+ * - 识别 `for` / `for await` / `while` / `do ... while` 循环体内的外部子进程调用。
  */
-export interface ScannedCall {
-  startLine: number;
-  endLine: number;
-  openCol: number;
-  endCol: number;
-  codeBodyText: string;
-  lastArgText: string;
-}
+import {
+  type Cursor,
+  escapeRegExp,
+  findMatchingClose,
+  findMaxInnerTimeoutMs,
+  hasLoopInBounds,
+  makeHelperCallRe,
+  skipWs,
+  sliceBounds,
+} from './lint-cross-platform-mask.ts';
+
+export {
+  hasSubprocessInsideLoop,
+  maskLiteralsKeepCols,
+  maskSourceKeepCols,
+} from './lint-cross-platform-mask.ts';
 
 export interface LocalHelperSpan {
   name: string;
   startLine: number;
   endLine: number;
+  bodyStartLine: number;
+  bodyStartCol: number;
   bodyText: string;
 }
 
-export type IterateCodeLines = (
-  lines: readonly string[],
-  visit: (idx: number, raw: string) => void,
-) => void;
-
-const REGEX_PREFIX_CHARS = new Set('([{,;:!?=&|^~+-*%<>');
-const REGEX_PREFIX_KEYWORD_RE =
-  /\b(?:return|case|throw|in|of|typeof|void|delete|await|yield)$/;
-const FUNC_DECL_RE =
-  /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/;
-const CONST_ARROW_RE =
-  /^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\(|[A-Za-z_$][\w$]*\s*=>)/;
-
-function findQuoteEnd(chars: readonly string[], start: number): number {
-  const quote = chars[start]!;
-  let j = start + 1;
-  while (j < chars.length) {
-    if (chars[j] === '\\') {
-      j += 2;
-      continue;
-    }
-    if (chars[j] === quote) return j;
-    j += 1;
-  }
-  return -1;
-}
-
-function findRegexEnd(chars: readonly string[], start: number): number {
-  let j = start + 1;
-  let inClass = false;
-  while (j < chars.length) {
-    const ch = chars[j]!;
-    if (ch === '\\') {
-      j += 2;
-      continue;
-    }
-    if (ch === '[') inClass = true;
-    else if (ch === ']') inClass = false;
-    else if (ch === '/' && !inClass) return j;
-    j += 1;
-  }
-  return -1;
-}
-
-function blankRange(chars: string[], from: number, to: number): void {
-  for (let m = from; m < to; m += 1) chars[m] = ' ';
-}
-
-/**
- * 原位空格化单行字符串与正则字面量内部, 保持与原行 1:1 列坐标对齐
- * (避免正则内的 `\)` / `,` 或字符串内容破坏括号深度与列切片)。
- */
-export function maskLiteralsKeepCols(lineNoComment: string): string {
-  const chars = [...lineNoComment];
-  let i = 0;
-  let prevNonSpace = '';
-  while (i < chars.length) {
-    const ch = chars[i]!;
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const end = findQuoteEnd(chars, i);
-      if (end !== -1) {
-        blankRange(chars, i + 1, end);
-        i = end + 1;
-        prevNonSpace = ch;
-        continue;
-      }
-    } else if (ch === '/' && chars[i + 1] !== '/' && chars[i + 1] !== '*') {
-      const canStartRegex =
-        prevNonSpace === '' ||
-        REGEX_PREFIX_CHARS.has(prevNonSpace) ||
-        REGEX_PREFIX_KEYWORD_RE.test(lineNoComment.slice(0, i).trimEnd());
-      const end = canStartRegex ? findRegexEnd(chars, i) : -1;
-      if (end !== -1) {
-        blankRange(chars, i + 1, end);
-        i = end + 1;
-        prevNonSpace = '/';
-        continue;
-      }
-    }
-    if (!/\s/.test(ch)) prevNonSpace = ch;
-    i += 1;
-  }
-  return chars.join('');
-}
-
-function sliceBetween(
-  lines: readonly string[],
-  startLine: number,
-  startCol: number,
-  endLine: number,
-  endCol: number,
-  stripLineComment: (line: string) => string,
-): string {
-  const slice = lines.slice(startLine, endLine + 1);
-  slice[0] = slice[0]!.slice(startCol);
-  const last = slice.length - 1;
-  const trimmedEnd =
-    startLine === endLine ? endCol - startCol : Math.max(0, endCol);
-  slice[last] = slice[last]!.slice(0, Math.max(0, trimmedEnd));
-  return slice
-    .map((line) => stripLineComment(line))
-    .join('\n')
-    .replace(/,\s*$/, '')
-    .trim();
-}
-
-function findLastNonEmptyArg(
-  lines: readonly string[],
-  commas: ReadonlyArray<{ line: number; col: number }>,
-  closeLine: number,
-  closeCol: number,
-  stripLineComment: (line: string) => string,
-): string {
-  // 跳过 Prettier 尾逗号 `, )` 造成的末尾空切片, 确保准确提取 timeout 参数
-  for (let idx = commas.length - 1; idx >= 0; idx -= 1) {
-    const start = commas[idx]!;
-    const endLine =
-      idx === commas.length - 1 ? closeLine : commas[idx + 1]!.line;
-    const endCol = idx === commas.length - 1 ? closeCol : commas[idx + 1]!.col;
-    const text = sliceBetween(
-      lines,
-      start.line,
-      start.col + 1,
-      endLine,
-      endCol,
-      stripLineComment,
-    );
-    if (text !== '') return text;
-  }
-  return '';
-}
-
-/** 扫描从 `(startIdx, openCol)` 开始的平衡括号调用, 提取完整代码体与最后一个非空参数 */
-export function scanCall(
-  lines: readonly string[],
-  maskedLines: readonly string[],
-  startIdx: number,
-  openCol: number,
-  stripLineComment: (line: string) => string,
-): ScannedCall {
-  let depth = 0;
-  const commas: Array<{ line: number; col: number }> = [];
-  const codeParts: string[] = [];
-
-  for (let j = startIdx; j < lines.length; j += 1) {
-    const clean = maskedLines[j]!;
-    const colStart = j === startIdx ? openCol : 0;
-    codeParts.push(clean.slice(colStart));
-    for (let k = colStart; k < clean.length; k += 1) {
-      const ch = clean[k]!;
-      if (ch === '(') depth += 1;
-      else if (ch === ',' && depth === 1) commas.push({ line: j, col: k });
-      else if (ch === ')') {
-        depth -= 1;
-        if (depth === 0) {
-          codeParts[codeParts.length - 1] = clean.slice(colStart, k + 1);
-          return {
-            startLine: startIdx,
-            endLine: j,
-            openCol,
-            endCol: k,
-            codeBodyText: codeParts.join('\n'),
-            lastArgText: findLastNonEmptyArg(
-              lines,
-              commas,
-              j,
-              k,
-              stripLineComment,
-            ),
-          };
-        }
-      }
-    }
-  }
-  return {
-    startLine: startIdx,
-    endLine: lines.length - 1,
-    openCol,
-    endCol: (lines[lines.length - 1] ?? '').length,
-    codeBodyText: codeParts.join('\n'),
-    lastArgText: '',
-  };
+export interface HelperSummary {
+  helpers: LocalHelperSpan[];
+  weights: Map<string, number>;
+  loopHelpers: Set<string>;
+  innerTimeouts: Map<string, number>;
 }
 
 const TYPE_BRACE_PREFIX_CHARS = new Set(':|&<([,');
+const FUNC_DECL_RE =
+  /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\b/;
+const CONST_DECL_RE = /^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\b/;
 
-function scanHelperEnd(
+function makeHelperSpan(
   maskedLines: readonly string[],
+  name: string,
   startLine: number,
-  isArrow: boolean,
-): { endLine: number; bodyText: string } {
-  let braceDepth = 0;
-  let parenDepth = 0;
-  let sawParamOpen = false;
-  let sawParamClose = isArrow;
-  let inReturnType = false;
-  let sawBodyBrace = false;
-  let sawArrow = !isArrow;
-  let prevNonSpace = '';
-  let endLine = startLine;
-  const bodyLines: string[] = [];
+  bodyStart: Cursor,
+  endCur: Cursor,
+): LocalHelperSpan {
+  return {
+    name,
+    startLine,
+    endLine: endCur.line,
+    bodyStartLine: bodyStart.line,
+    bodyStartCol: bodyStart.col,
+    bodyText: sliceBounds(maskedLines, {
+      startLine: bodyStart.line,
+      startCol: bodyStart.col,
+      endLine: endCur.line,
+      endCol: endCur.col,
+    }),
+  };
+}
 
-  for (let j = startLine; j < maskedLines.length; j += 1) {
-    const cur = maskedLines[j]!;
-    bodyLines.push(cur);
-    for (let k = 0; k < cur.length; k += 1) {
-      const ch = cur[k]!;
-      if (
-        !sawArrow &&
-        parenDepth === 0 &&
-        braceDepth === 0 &&
-        ch === '=' &&
-        cur[k + 1] === '>'
-      ) {
-        sawArrow = true;
+interface DelimDepth {
+  paren: number;
+  brace: number;
+  bracket: number;
+  angle: number;
+}
+
+function stepDelimDepth(ch: string, d: DelimDepth): void {
+  if (ch === '(') d.paren += 1;
+  else if (ch === ')') d.paren -= 1;
+  else if (ch === '{') d.brace += 1;
+  else if (ch === '}') d.brace -= 1;
+  else if (ch === '[') d.bracket += 1;
+  else if (ch === ']') d.bracket -= 1;
+  else if (ch === '<') d.angle += 1;
+  else if (ch === '>' && d.angle > 0) d.angle -= 1;
+}
+
+function scanBalancedTypeTo(
+  maskedLines: readonly string[],
+  colonCur: Cursor,
+  target: 'eq' | 'arrow' | 'brace',
+): Cursor | null {
+  const d: DelimDepth = { paren: 0, brace: 0, bracket: 0, angle: 0 };
+  let prevNonSpace = ':';
+  const maxLine = Math.min(maskedLines.length - 1, colonCur.line + 20);
+  for (let l = colonCur.line; l <= maxLine; l += 1) {
+    const text = maskedLines[l]!;
+    for (
+      let c = l === colonCur.line ? colonCur.col + 1 : 0;
+      c < text.length;
+      c += 1
+    ) {
+      const ch = text[c]!;
+      const atTop =
+        d.paren === 0 && d.brace === 0 && d.bracket === 0 && d.angle === 0;
+      if (ch === '=' && text[c + 1] === '>') {
+        if (target === 'arrow' && atTop) return { line: l, col: c };
         prevNonSpace = '>';
-        k += 1;
+        c += 1;
         continue;
       }
-      if (ch === '(') {
-        parenDepth += 1;
-        sawParamOpen = true;
-      } else if (ch === ')') {
-        parenDepth -= 1;
-        if (sawParamOpen && parenDepth === 0) sawParamClose = true;
-      } else if (
-        !isArrow &&
-        sawParamClose &&
-        !sawBodyBrace &&
-        parenDepth === 0 &&
-        braceDepth === 0 &&
-        ch === ':'
+      if (atTop && ch === ';') return null;
+      if (
+        target === 'eq' &&
+        atTop &&
+        ch === '=' &&
+        text[c + 1] !== '=' &&
+        text[c - 1] !== '!'
       ) {
-        inReturnType = true;
-      } else if (ch === '{') {
-        const isTypeBrace =
-          inReturnType && TYPE_BRACE_PREFIX_CHARS.has(prevNonSpace);
-        if (
-          !sawBodyBrace &&
-          sawArrow &&
-          sawParamClose &&
-          parenDepth === 0 &&
-          braceDepth === 0 &&
-          !isTypeBrace
-        ) {
-          inReturnType = false;
-          sawBodyBrace = true;
-        }
-        braceDepth += 1;
-      } else if (ch === '}') {
-        braceDepth -= 1;
+        return { line: l, col: c };
       }
+      if (
+        target === 'brace' &&
+        atTop &&
+        ch === '{' &&
+        !TYPE_BRACE_PREFIX_CHARS.has(prevNonSpace)
+      ) {
+        return { line: l, col: c };
+      }
+      stepDelimDepth(ch, d);
       if (!/\s/.test(ch)) prevNonSpace = ch;
-    }
-    endLine = j;
-    if (sawBodyBrace && braceDepth <= 0) break;
-    if (
-      !sawBodyBrace &&
-      sawArrow &&
-      parenDepth <= 0 &&
-      braceDepth <= 0 &&
-      cur.trimEnd().endsWith(';')
-    ) {
-      break;
-    }
-  }
-  return { endLine, bodyText: bodyLines.join('\n') };
-}
-
-/** 扫描单份文件内的本地辅助函数及其传递子进程调用权重 (支持 4 跳闭包) */
-export function collectLocalSubprocessHelpers(
-  lines: readonly string[],
-  maskedLines: readonly string[],
-  iterateCodeLines: IterateCodeLines,
-  directRe: RegExp,
-  directNames: ReadonlySet<string>,
-): { helpers: LocalHelperSpan[]; weights: Map<string, number> } {
-  const helpers: LocalHelperSpan[] = [];
-  iterateCodeLines(lines, (i) => {
-    const cl = maskedLines[i]!;
-    const fnMatch = cl.match(FUNC_DECL_RE);
-    const arrowMatch = fnMatch === null ? cl.match(CONST_ARROW_RE) : null;
-    const match = fnMatch ?? arrowMatch;
-    if (match === null) return;
-    const name = match[1]!;
-    if (directNames.has(name)) return;
-    const isArrow = arrowMatch !== null;
-    if (isArrow) {
-      const lookahead = maskedLines
-        .slice(i, Math.min(maskedLines.length, i + 8))
-        .join('\n');
-      if (!lookahead.includes('=>')) return;
-    }
-    const { endLine, bodyText } = scanHelperEnd(maskedLines, i, isArrow);
-    helpers.push({ name, startLine: i, endLine, bodyText });
-  });
-
-  const weights = new Map<string, number>();
-  const helperCallRes = new Map<string, RegExp>();
-  for (const h of helpers) {
-    const direct = (h.bodyText.match(directRe) ?? []).length;
-    weights.set(h.name, Math.max(weights.get(h.name) ?? 0, direct));
-    if (!helperCallRes.has(h.name)) {
-      helperCallRes.set(h.name, new RegExp(`\\b${h.name}\\s*\\(`, 'g'));
-    }
-  }
-  for (let pass = 0; pass < 4; pass += 1) {
-    let changed = false;
-    for (const h of helpers) {
-      let total = (h.bodyText.match(directRe) ?? []).length;
-      for (const [other, w] of weights) {
-        if (other === h.name || w === 0) continue;
-        const cnt = (h.bodyText.match(helperCallRes.get(other)!) ?? []).length;
-        total += cnt * w;
-      }
-      if (total > (weights.get(h.name) ?? 0)) {
-        weights.set(h.name, total);
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-  return { helpers, weights };
-}
-
-function findLoopHeaderEnd(
-  maskedLines: readonly string[],
-  startLine: number,
-  headerStartCol: number,
-  endLine: number,
-): { line: number; col: number } | null {
-  let depth = 0;
-  for (let m = startLine; m <= endLine; m += 1) {
-    const text = maskedLines[m]!;
-    const col0 = m === startLine ? headerStartCol : 0;
-    for (let k = col0; k < text.length; k += 1) {
-      if (text[k] === '(') depth += 1;
-      else if (text[k] === ')') {
-        depth -= 1;
-        if (depth === 0) return { line: m, col: k + 1 };
-      }
     }
   }
   return null;
 }
 
-function readLoopBody(
+function scanExprArrowEnd(
   maskedLines: readonly string[],
-  bodyStart: { line: number; col: number },
-  call: ScannedCall,
-  innerHelperLines: ReadonlySet<number>,
-): string {
-  let braceDepth = 0;
-  let parenDepth = 0;
-  let sawBrace = false;
-  const chunks: string[] = [];
-  for (let m = bodyStart.line; m <= call.endLine; m += 1) {
-    if (innerHelperLines.has(m)) continue;
-    const text = maskedLines[m]!;
-    const col0 = m === bodyStart.line ? bodyStart.col : 0;
-    const endLim = m === call.endLine ? call.endCol : text.length;
-    const slice = text.slice(col0, endLim);
-    chunks.push(slice);
-    for (const ch of slice) {
-      if (ch === '{') {
-        braceDepth += 1;
-        sawBrace = true;
-      } else if (ch === '}') braceDepth -= 1;
-      else if (ch === '(') parenDepth += 1;
-      else if (ch === ')') parenDepth -= 1;
-    }
-    if (sawBrace && braceDepth <= 0) break;
-    if (
-      !sawBrace &&
-      parenDepth <= 0 &&
-      braceDepth <= 0 &&
-      slice.includes(';')
+  startCur: Cursor,
+): Cursor {
+  const d: DelimDepth = { paren: 0, brace: 0, bracket: 0, angle: 0 };
+  for (let l = startCur.line; l < maskedLines.length; l += 1) {
+    const text = maskedLines[l]!;
+    for (
+      let c = l === startCur.line ? startCur.col : 0;
+      c < text.length;
+      c += 1
     ) {
-      break;
+      const ch = text[c]!;
+      if (
+        (ch === ')' && d.paren === 0) ||
+        (ch === '}' && d.brace === 0) ||
+        (ch === ']' && d.bracket === 0)
+      ) {
+        return { line: l, col: c };
+      }
+      if (ch === ';' && d.paren === 0 && d.brace === 0 && d.bracket === 0) {
+        return { line: l, col: c + 1 };
+      }
+      stepDelimDepth(ch, d);
     }
   }
-  return chunks.join('\n');
+  const last = maskedLines.length - 1;
+  return { line: last, col: (maskedLines[last] ?? '').length };
 }
 
-/** 扫描测试体内的 for/while 循环是否执行真实子进程 (先越过循环头括号, 避开字面量对象花括号干扰) */
-export function hasSubprocessInsideLoop(
+function skipOptGeneric(
   maskedLines: readonly string[],
-  call: ScannedCall,
-  innerHelperLines: ReadonlySet<number>,
-  anySubprocRe: RegExp,
-): boolean {
-  for (let l = call.startLine; l <= call.endLine; l += 1) {
-    if (innerHelperLines.has(l)) continue;
-    const loopMatch = maskedLines[l]!.match(/\b(?:for|while)\s*\(/);
-    if (loopMatch === null) continue;
-    const bodyStart = findLoopHeaderEnd(
-      maskedLines,
-      l,
-      loopMatch.index! + loopMatch[0].length - 1,
-      call.endLine,
-    );
-    if (bodyStart === null) continue;
-    const body = readLoopBody(maskedLines, bodyStart, call, innerHelperLines);
-    if (anySubprocRe.test(body)) return true;
+  cur: Cursor | null,
+): Cursor | null {
+  if (cur === null || maskedLines[cur.line]![cur.col] !== '<') return cur;
+  const after = findMatchingClose(maskedLines, cur, '<>', cur.line + 15);
+  return after === null ? null : skipWs(maskedLines, after, after.line + 15);
+}
+
+function charAt(maskedLines: readonly string[], cur: Cursor): string {
+  return maskedLines[cur.line]![cur.col] ?? '';
+}
+
+function parseFunctionHelper(
+  maskedLines: readonly string[],
+  startLine: number,
+  name: string,
+  afterNameCol: number,
+): LocalHelperSpan | null {
+  const start = skipWs(
+    maskedLines,
+    { line: startLine, col: afterNameCol },
+    startLine + 15,
+  );
+  let cur = skipOptGeneric(maskedLines, start);
+  if (cur === null || charAt(maskedLines, cur) !== '(') return null;
+  cur = findMatchingClose(maskedLines, cur, '()', cur.line + 25);
+  cur = cur === null ? null : skipWs(maskedLines, cur, cur.line + 15);
+  if (cur !== null && charAt(maskedLines, cur) === ':') {
+    cur = scanBalancedTypeTo(maskedLines, cur, 'brace');
   }
-  return false;
+  if (cur === null || charAt(maskedLines, cur) !== '{') return null;
+  const endCur = findMatchingClose(
+    maskedLines,
+    cur,
+    '{}',
+    maskedLines.length - 1,
+  );
+  return endCur === null
+    ? null
+    : makeHelperSpan(maskedLines, name, startLine, cur, endCur);
+}
+
+function locateArrowToken(
+  maskedLines: readonly string[],
+  start: Cursor,
+): Cursor | null {
+  const text = maskedLines[start.line]!;
+  if (text[start.col] === '(') {
+    const afterParams = findMatchingClose(
+      maskedLines,
+      start,
+      '()',
+      start.line + 25,
+    );
+    const afterWs =
+      afterParams === null
+        ? null
+        : skipWs(maskedLines, afterParams, afterParams.line + 10);
+    if (afterWs === null) return null;
+    const ch = charAt(maskedLines, afterWs);
+    if (ch === ':') return scanBalancedTypeTo(maskedLines, afterWs, 'arrow');
+    return ch === '=' && maskedLines[afterWs.line]![afterWs.col + 1] === '>'
+      ? afterWs
+      : null;
+  }
+  const idMatch = text.slice(start.col).match(/^([A-Za-z_$][\w$]*)\s*=>/);
+  return idMatch === null
+    ? null
+    : { line: start.line, col: start.col + idMatch[0].length - 2 };
+}
+
+function parseArrowHelper(
+  maskedLines: readonly string[],
+  startLine: number,
+  name: string,
+  afterNameCol: number,
+): LocalHelperSpan | null {
+  let cur = skipWs(
+    maskedLines,
+    { line: startLine, col: afterNameCol },
+    startLine + 10,
+  );
+  if (cur !== null && charAt(maskedLines, cur) === ':') {
+    cur = scanBalancedTypeTo(maskedLines, cur, 'eq');
+  }
+  if (cur === null) return null;
+  const eqLine = maskedLines[cur.line]!;
+  if (
+    eqLine[cur.col] !== '=' ||
+    eqLine[cur.col + 1] === '=' ||
+    eqLine[cur.col + 1] === '>'
+  ) {
+    return null;
+  }
+  cur = skipWs(
+    maskedLines,
+    { line: cur.line, col: cur.col + 1 },
+    cur.line + 10,
+  );
+  if (
+    cur !== null &&
+    /^async(?=\s|\(|<)/.test(maskedLines[cur.line]!.slice(cur.col))
+  ) {
+    cur = skipWs(
+      maskedLines,
+      { line: cur.line, col: cur.col + 5 },
+      cur.line + 10,
+    );
+  }
+  cur = skipOptGeneric(maskedLines, cur);
+  const arrowCur = cur === null ? null : locateArrowToken(maskedLines, cur);
+  if (arrowCur === null) return null;
+  const bodyStart = skipWs(
+    maskedLines,
+    { line: arrowCur.line, col: arrowCur.col + 2 },
+    arrowCur.line + 10,
+  );
+  if (bodyStart === null) return null;
+  const endCur =
+    charAt(maskedLines, bodyStart) === '{'
+      ? findMatchingClose(maskedLines, bodyStart, '{}', maskedLines.length - 1)
+      : scanExprArrowEnd(maskedLines, bodyStart);
+  return endCur === null
+    ? null
+    : makeHelperSpan(maskedLines, name, startLine, bodyStart, endCur);
+}
+
+function propagateLoopHelpers(
+  maskedLines: readonly string[],
+  helpers: readonly LocalHelperSpan[],
+  weights: ReadonlyMap<string, number>,
+  helperCallRes: ReadonlyMap<string, RegExp>,
+  directRe: RegExp,
+): Set<string> {
+  const weightedNames = [...weights.entries()]
+    .filter(([, w]) => w > 0)
+    .map(([name]) => `${escapeRegExp(name)}(?:\\s*<[^<>\\n]*>)?`);
+  const helperLoopRe = new RegExp(
+    `(?:${directRe.source}${weightedNames.length > 0 ? `|(?<![.\\w$])(?:${weightedNames.join('|')})\\s*\\(` : ''})`,
+  );
+  const emptySet = new Set<number>();
+  const loopHelpers = new Set<string>();
+  for (const h of helpers) {
+    if ((weights.get(h.name) ?? 0) === 0) continue;
+    const endCol = (maskedLines[h.endLine] ?? '').length;
+    if (
+      hasLoopInBounds(
+        maskedLines,
+        {
+          startLine: h.bodyStartLine,
+          startCol: h.bodyStartCol,
+          endLine: h.endLine,
+          endCol,
+        },
+        emptySet,
+        helperLoopRe,
+      )
+    ) {
+      loopHelpers.add(h.name);
+    }
+  }
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+    for (const h of helpers) {
+      if (loopHelpers.has(h.name)) continue;
+      for (const other of loopHelpers) {
+        if (
+          other !== h.name &&
+          (h.bodyText.match(helperCallRes.get(other)!) ?? []).length > 0
+        ) {
+          loopHelpers.add(h.name);
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  return loopHelpers;
+}
+
+/** 扫描单份文件内的本地辅助函数及其传递子进程权重、循环调用标记与内层超时 (4 跳闭包) */
+export function collectLocalSubprocessHelpers(
+  maskedLines: readonly string[],
+  directRe: RegExp,
+  directNames: ReadonlySet<string>,
+  fileConsts: ReadonlyMap<string, number>,
+): HelperSummary {
+  const helpers: LocalHelperSpan[] = [];
+  for (let i = 0; i < maskedLines.length; i += 1) {
+    const cl = maskedLines[i]!;
+    if (cl.trim() === '') continue;
+    const fnMatch = cl.match(FUNC_DECL_RE);
+    const constMatch = fnMatch === null ? cl.match(CONST_DECL_RE) : null;
+    const match = fnMatch ?? constMatch;
+    if (match === null || directNames.has(match[1]!)) continue;
+    const span =
+      fnMatch !== null
+        ? parseFunctionHelper(maskedLines, i, match[1]!, match[0].length)
+        : parseArrowHelper(maskedLines, i, match[1]!, match[0].length);
+    if (span !== null) helpers.push(span);
+  }
+
+  const weights = new Map<string, number>();
+  const helperCallRes = new Map<string, RegExp>();
+  const innerTimeouts = new Map<string, number>();
+  for (const h of helpers) {
+    const direct = (h.bodyText.match(directRe) ?? []).length;
+    weights.set(h.name, Math.max(weights.get(h.name) ?? 0, direct));
+    if (!helperCallRes.has(h.name))
+      helperCallRes.set(h.name, makeHelperCallRe(h.name));
+    if (direct > 0) {
+      const ms = findMaxInnerTimeoutMs(h.bodyText, fileConsts);
+      if (ms > (innerTimeouts.get(h.name) ?? 0)) innerTimeouts.set(h.name, ms);
+    }
+  }
+
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+    for (const h of helpers) {
+      let total = (h.bodyText.match(directRe) ?? []).length;
+      let maxMs = total > 0 ? findMaxInnerTimeoutMs(h.bodyText, fileConsts) : 0;
+      for (const [other, w] of weights) {
+        if (other === h.name || w === 0) continue;
+        const cnt = (h.bodyText.match(helperCallRes.get(other)!) ?? []).length;
+        if (cnt === 0) continue;
+        total += cnt * w;
+        const otherMs = innerTimeouts.get(other) ?? 0;
+        if (otherMs > maxMs) maxMs = otherMs;
+      }
+      if (total > (weights.get(h.name) ?? 0)) {
+        weights.set(h.name, total);
+        changed = true;
+      }
+      if (maxMs > (innerTimeouts.get(h.name) ?? 0)) {
+        innerTimeouts.set(h.name, maxMs);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  const loopHelpers = propagateLoopHelpers(
+    maskedLines,
+    helpers,
+    weights,
+    helperCallRes,
+    directRe,
+  );
+  return { helpers, weights, loopHelpers, innerTimeouts };
 }

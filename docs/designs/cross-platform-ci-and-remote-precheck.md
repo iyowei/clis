@@ -23,7 +23,7 @@
 
 ## 2. 把 GitHub Actions 踩坑压成 14 条静态红线
 
-很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` (协同 `scripts/lib/lint-cross-platform-hooks.ts` 与 `scripts/lib/lint-cross-platform-scan.ts`) 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 与远端真机上摔过的 14 类坑钉死在本地。
+很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` (协同 `scripts/lib/lint-cross-platform-hooks.ts`、`scripts/lib/lint-cross-platform-mask.ts` 与 `scripts/lib/lint-cross-platform-scan.ts`) 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 与远端真机上摔过的 14 类坑钉死在本地。
 
 其中有三类坑哪怕老手也很容易大意踩中:
 
@@ -113,9 +113,9 @@ GitHub Actions 上每个任务装依赖都强制带 `--frozen-lockfile`。以前
 
 ## 修订记录
 
-| 日期       | 修订                                                                                                                                                                                    |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-03 | 初稿: 整理 11 条跨平台静态红线、锁文件与 OIDC 预检、单源 `scripts/ci.ts` 四路分工、隔离 `HOME` 诱饵、`ci:remote` 真机预演与 `.agents/skills/` 隔离边界                                  |
-| 2026-12-03 | 沉淀实机与 GitHub Actions 新暴露防线: 扩充第 12 条 `macos-pty-eof-echo`, 收紧多子进程/真机 PowerShell 回收站超时及测试路径分隔符检查                                                    |
-| 2026-12-04 | 同步第 13 条 `win32-fsync-readonly-fd` 红线、11 项并行只读闸门 (`lint:tools`/`lint:c`)、三路 CI 分工 (`verify-macos` 含 `lint:c`)、`smoke:install` `EBADPLATFORM` 校验与第 7 节目录锚点 |
-| 2026-12-07 | 补强 `test-subprocess-timeout` 静态扫描 (`lint-cross-platform-scan.ts`): 新增同文件辅助函数 4 跳传递子进程计数、循环内子进程与内外超时失配拦截及正则字面量括号防误判                    |
+| 日期       | 修订                                                                                                                                                                                                                                                                                                                                                               |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-03 | 初稿: 整理 11 条跨平台静态红线、锁文件与 OIDC 预检、单源 `scripts/ci.ts` 四路分工、隔离 `HOME` 诱饵、`ci:remote` 真机预演与 `.agents/skills/` 隔离边界                                                                                                                                                                                                             |
+| 2026-12-03 | 沉淀实机与 GitHub Actions 新暴露防线: 扩充第 12 条 `macos-pty-eof-echo`, 收紧多子进程/真机 PowerShell 回收站超时及测试路径分隔符检查                                                                                                                                                                                                                               |
+| 2026-12-04 | 同步第 13 条 `win32-fsync-readonly-fd` 红线、11 项并行只读闸门 (`lint:tools`/`lint:c`)、三路 CI 分工 (`verify-macos` 含 `lint:c`)、`smoke:install` `EBADPLATFORM` 校验与第 7 节目录锚点                                                                                                                                                                            |
+| 2026-12-07 | 补强 `test-subprocess-timeout` 静态扫描 (`lint-cross-platform-mask.ts` / `lint-cross-platform-scan.ts`): 文件级 UTF-16 词法屏蔽 (兼容 emoji、多行/嵌套模板 `${...}` 与正则/注释)、同文件泛型/箭头辅助函数 4 跳权重与循环/内层超时传递、嵌套 `test.skipIf(...)` 与 Bun 选项对象超时解析, 并在 `create-clis` `tier.e2e.test.ts` 中对两档生成模板实跑 `lint:platform` |

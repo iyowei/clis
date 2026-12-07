@@ -116,6 +116,7 @@ for (const { runner, execPath } of RUNNER_AVAILABILITY) {
         };
         expect(persistParsed.label).toBe('com.iyowei.fan');
       },
+      30_000,
     );
 
     const canReadAppleSmc =
@@ -143,6 +144,7 @@ for (const { runner, execPath } of RUNNER_AVAILABILITY) {
         expect(res.status).toBe(1);
         expect(res.stderr).toContain('macOS');
       },
+      30_000,
     );
   });
 }

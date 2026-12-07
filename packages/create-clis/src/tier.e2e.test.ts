@@ -13,7 +13,7 @@ import { ORIGINAL, buildTemplate } from '../scripts/build-template.ts';
 import { REPO_ROOT } from '../scripts/template-manifest.ts';
 import { pruneTemplate, removeRulesFor } from './tier.ts';
 
-const TIMEOUT_MS = 60_000;
+const TIMEOUT_MS = 90_000;
 const SUBPROCESS_TIMEOUT_MS = 30_000;
 const RM_OPTS = {
   recursive: true,
@@ -29,14 +29,17 @@ afterEach(() => {
   }
 }, TIMEOUT_MS);
 
-/** 在生成/裁剪后的模板目录中执行 scripts/ci.ts 子进程 (隔离 stdin + 显式超时) */
-const runCi = (cwd: string, args: string[]) =>
-  spawnSync('bun', ['scripts/ci.ts', ...args], {
+/** 在生成/裁剪后的模板目录中执行 Bun 脚本子进程 (隔离 stdin + 显式超时) */
+const runBunScript = (cwd: string, scriptAndArgs: string[]) =>
+  spawnSync(process.execPath, scriptAndArgs, {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: SUBPROCESS_TIMEOUT_MS,
   });
+
+const runCi = (cwd: string, args: string[]) =>
+  runBunScript(cwd, ['scripts/ci.ts', ...args]);
 
 const formatSubprocDiag = (res: ReturnType<typeof runCi>): string =>
   `status=${String(res.status)} signal=${String(res.signal)} error=${res.error?.message ?? 'none'} stderr=${res.stderr}`;
@@ -110,6 +113,10 @@ function assertStandardTier(standardDir: string): void {
   const stdConf = runCi(standardDir, ['--conformance']);
   expect(stdConf.status, formatSubprocDiag(stdConf)).toBe(2);
   expect(stdConf.stderr).toContain('--conformance');
+  const stdPlatform = runBunScript(standardDir, [
+    'scripts/lint-cross-platform.ts',
+  ]);
+  expect(stdPlatform.status, formatSubprocDiag(stdPlatform)).toBe(0);
 }
 
 function assertCoreTier(coreDir: string): void {
@@ -160,6 +167,10 @@ function assertCoreTier(coreDir: string): void {
   const coreConf = runCi(coreDir, ['--conformance']);
   expect(coreConf.status, formatSubprocDiag(coreConf)).toBe(2);
   expect(coreConf.stderr).toContain('--conformance');
+  const corePlatform = runBunScript(coreDir, [
+    'scripts/lint-cross-platform.ts',
+  ]);
+  expect(corePlatform.status, formatSubprocDiag(corePlatform)).toBe(0);
 }
 
 describe('真实模板端到端', () => {
