@@ -204,6 +204,45 @@ function collectDeterministicEntries(
   return entries;
 }
 
+function appendTarEntryHeader(
+  chunks: Buffer[],
+  entry: { tarPath: string; mode: number; size: number; isDir: boolean },
+  paxCounter: { seq: number },
+): void {
+  const split = splitUstarPath(entry.tarPath);
+  if (split !== null) {
+    chunks.push(
+      buildUstarHeader({
+        name: split.name,
+        prefix: split.prefix,
+        mode: entry.mode,
+        size: entry.size,
+        typeflag: entry.isDir ? '5' : '0',
+      }),
+    );
+    return;
+  }
+  paxCounter.seq += 1;
+  const paxData = formatPaxRecord('path', entry.tarPath);
+  chunks.push(
+    buildUstarHeader({
+      name: `PaxHeaders/${paxCounter.seq}`,
+      prefix: '',
+      mode: 0o644,
+      size: paxData.byteLength,
+      typeflag: 'x',
+    }),
+    padToBlock(paxData),
+    buildUstarHeader({
+      name: `pax-entry-${paxCounter.seq}`,
+      prefix: '',
+      mode: entry.mode,
+      size: entry.size,
+      typeflag: entry.isDir ? '5' : '0',
+    }),
+  );
+}
+
 /** 将目录树确定性打包为 POSIX USTAR/PAX `.tar.gz` (三端逐字节一致) */
 export function packDirectoryToDeterministicTarGz(
   srcDir: string,
@@ -214,50 +253,16 @@ export function packDirectoryToDeterministicTarGz(
     throw new Error(`非法 tar 根目录前缀: "${rootPrefix}"`);
   }
   const entries = collectDeterministicEntries(srcDir, safePrefix);
-  const chunks: Buffer[] = [
-    buildUstarHeader({
-      name: `${safePrefix}/`,
-      prefix: '',
-      mode: 0o755,
-      size: 0,
-      typeflag: '5',
-    }),
-  ];
+  const chunks: Buffer[] = [];
+  const paxCounter = { seq: 0 };
+  appendTarEntryHeader(
+    chunks,
+    { tarPath: `${safePrefix}/`, mode: 0o755, size: 0, isDir: true },
+    paxCounter,
+  );
 
-  let paxSeq = 0;
   for (const entry of entries) {
-    const split = splitUstarPath(entry.tarPath);
-    if (split !== null) {
-      chunks.push(
-        buildUstarHeader({
-          name: split.name,
-          prefix: split.prefix,
-          mode: entry.mode,
-          size: entry.size,
-          typeflag: entry.isDir ? '5' : '0',
-        }),
-      );
-    } else {
-      paxSeq += 1;
-      const paxData = formatPaxRecord('path', entry.tarPath);
-      chunks.push(
-        buildUstarHeader({
-          name: `PaxHeaders/${paxSeq}`,
-          prefix: '',
-          mode: 0o644,
-          size: paxData.byteLength,
-          typeflag: 'x',
-        }),
-        padToBlock(paxData),
-        buildUstarHeader({
-          name: `pax-entry-${paxSeq}`,
-          prefix: '',
-          mode: entry.mode,
-          size: entry.size,
-          typeflag: entry.isDir ? '5' : '0',
-        }),
-      );
-    }
+    appendTarEntryHeader(chunks, entry, paxCounter);
     if (!entry.isDir) {
       const content = readFileSync(entry.absPath);
       if (content.byteLength !== entry.size) {
@@ -319,17 +324,29 @@ function parsePaxRecords(data: Buffer): Record<string, string> {
   let pos = 0;
   while (pos < data.byteLength) {
     const spaceIdx = data.indexOf(0x20, pos);
-    if (spaceIdx === -1) break;
-    const len = Number.parseInt(
-      data.subarray(pos, spaceIdx).toString('ascii'),
-      10,
-    );
-    if (!Number.isFinite(len) || len <= 0 || pos + len > data.byteLength) {
-      throw new Error('PAX 扩展头长度字段非法');
+    if (spaceIdx === -1) {
+      throw new Error('PAX 扩展头缺少长度分隔符');
+    }
+    const lenRaw = data.subarray(pos, spaceIdx).toString('ascii');
+    if (!/^[0-9]+$/.test(lenRaw)) {
+      throw new Error(`PAX 扩展头长度字段非法: "${lenRaw}"`);
+    }
+    const len = Number(lenRaw);
+    const minLen = spaceIdx - pos + 3;
+    if (
+      !Number.isSafeInteger(len) ||
+      len < minLen ||
+      pos + len > data.byteLength ||
+      data[pos + len - 1] !== 0x0a
+    ) {
+      throw new Error('PAX 扩展头长度字段非法或缺少换行终止符');
     }
     const line = data.subarray(spaceIdx + 1, pos + len - 1).toString('utf8');
     const eq = line.indexOf('=');
-    if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
+    if (eq <= 0) {
+      throw new Error('PAX 扩展头缺少键值分隔符');
+    }
+    out[line.slice(0, eq)] = line.slice(eq + 1);
     pos += len;
   }
   return out;
@@ -370,10 +387,19 @@ export function extractSafeTarGz(
     verifyHeaderChecksum(header);
     const typeflag = String.fromCharCode(header[156]!);
     const rawSize = parseOctalField(header, 124, 12);
-    const paxSizeRaw = nextPax?.size ?? globalPax.size;
-    const size =
-      paxSizeRaw !== undefined ? Number.parseInt(paxSizeRaw, 10) : rawSize;
-    if (!Number.isFinite(size) || size < 0) {
+    const isMetaHeader =
+      typeflag === 'x' || typeflag === 'g' || typeflag === 'L';
+    const paxSizeRaw = isMetaHeader
+      ? undefined
+      : (nextPax?.size ?? globalPax.size);
+    let size = rawSize;
+    if (paxSizeRaw !== undefined) {
+      if (!/^[0-9]+$/.test(paxSizeRaw)) {
+        throw new Error(`PAX size 字段非法: "${paxSizeRaw}"`);
+      }
+      size = Number(paxSizeRaw);
+    }
+    if (!Number.isSafeInteger(size) || size < 0) {
       throw new Error(`tar 条目体积非法: ${String(size)}`);
     }
     const dataStart = offset + BLOCK_SIZE;

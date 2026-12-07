@@ -35,6 +35,11 @@ import {
 } from './lib/homebrew-formula-core.ts';
 import { resolveOfflineBundleFormulaSpec } from './lib/homebrew-github-release.ts';
 import {
+  assertHttpUrl,
+  assertSafeGithubRepo,
+  maskSecrets,
+} from './lib/homebrew-http.ts';
+import {
   buildFormulaSpec,
   resolvePublishedFormulaSpec,
   resolvePublishedNpmTarball,
@@ -103,20 +108,6 @@ function runGit(
   };
 }
 
-function maskSecrets(
-  text: string,
-  secrets: readonly (string | undefined)[],
-): string {
-  let out = text;
-  for (const raw of secrets) {
-    const token = raw?.trim();
-    if (token !== undefined && token !== '') {
-      out = out.replaceAll(token, '***');
-    }
-  }
-  return out;
-}
-
 async function resolveSpecs(
   targets: readonly DiscoveredHomebrewCli[],
   flags: HomebrewCliFlags,
@@ -169,6 +160,8 @@ async function resolveSpecs(
 }
 
 async function runGenerate(flags: HomebrewCliFlags): Promise<void> {
+  assertHttpUrl(flags.registry, '--registry');
+  assertSafeGithubRepo(flags.releaseRepo, '--release-repo');
   const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);
   const specs = await resolveSpecs(targets, flags, {
     fromLocal: flags.fromLocal,
@@ -229,8 +222,12 @@ async function runGenerate(flags: HomebrewCliFlags): Promise<void> {
 }
 
 async function runBundle(flags: HomebrewCliFlags): Promise<void> {
+  assertHttpUrl(flags.registry, '--registry');
   if (flags.outDir === undefined) {
     throw new Error('bundle 子命令必须指定 --out-dir <dir>');
+  }
+  if (flags.offlineWorkspaceDeps && !flags.fromLocal) {
+    throw new Error('--offline-workspace-deps 仅允许配合 --from-local 使用');
   }
   const all = discoverHomebrewClis(REPO_ROOT);
   const selected = selectTargetClis(all, flags.tool).filter(
@@ -288,13 +285,9 @@ async function runBundle(flags: HomebrewCliFlags): Promise<void> {
 }
 
 async function runSync(flags: HomebrewCliFlags): Promise<void> {
-  const tapSegs = flags.tapRepo.split('/');
-  if (
-    !/^[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(flags.tapRepo) ||
-    tapSegs.some((seg) => seg === '.' || seg === '..')
-  ) {
-    throw new Error(`非法 --tap-repo 参数: "${flags.tapRepo}"`);
-  }
+  assertHttpUrl(flags.registry, '--registry');
+  assertSafeGithubRepo(flags.tapRepo, '--tap-repo');
+  assertSafeGithubRepo(flags.releaseRepo, '--release-repo');
   const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);
   const specs = await resolveSpecs(targets, flags, {
     fromLocal: false,

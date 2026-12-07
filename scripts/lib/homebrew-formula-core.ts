@@ -92,6 +92,8 @@ export interface DiscoveredHomebrewCli {
   workspaceVersion: string;
   /** 入口 bin 相对包根路径 (如 bin/fan.mjs) */
   binRel: string;
+  /** 构建主产物文件名 (默认 cli.js, 来自 tools.manifest.json#distFile) */
+  distFile?: string;
   /** 许可证标识 */
   license: string;
   /** 符合 Homebrew 规范的简介 */
@@ -328,7 +330,11 @@ export function discoverHomebrewClis(
   repoRoot: string,
 ): DiscoveredHomebrewCli[] {
   const pkgs = listWorkspacePackages(repoRoot);
-  const catalog = buildHomebrewCatalog(tryLoadToolsManifest(repoRoot));
+  const manifest = tryLoadToolsManifest(repoRoot);
+  const catalog = buildHomebrewCatalog(manifest);
+  const distFileByBin = new Map(
+    (manifest?.tools ?? []).map((t) => [t.bin, t.distFile]),
+  );
   const out: DiscoveredHomebrewCli[] = [];
 
   for (const pkg of pkgs) {
@@ -365,6 +371,7 @@ export function discoverHomebrewClis(
       dir: pkg.dir,
       workspaceVersion: version,
       binRel: bin.binRel,
+      distFile: distFileByBin.get(bin.binName) ?? 'cli.js',
       license,
       desc,
       homepage,

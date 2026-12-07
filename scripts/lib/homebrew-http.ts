@@ -3,6 +3,7 @@
  * 强制使用 `redirect: 'manual'`, 最多追踪 5 跳, 仅允许 `http:`/`https:`,
  * 且起始地址或任一跳命中 `https:` 后严禁降级跳转至明文 `http:`。
  */
+import { timingSafeEqual } from 'node:crypto';
 
 export type FetchLike = (
   input: string | URL,
@@ -139,4 +140,56 @@ export function isVersionAtLeast(actual: string, expected: string): boolean {
   if (actual.trim() === expected.trim()) return true;
   const cmp = compareSemverVersion(actual, expected);
   return cmp !== null && cmp >= 0;
+}
+
+const SAFE_GITHUB_REPO_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
+
+/** 校验 `owner/repo` 格式且不含点段穿越 */
+export function assertSafeGithubRepo(repo: string, label: string): string {
+  const cleaned = repo.trim();
+  if (
+    !SAFE_GITHUB_REPO_RE.test(cleaned) ||
+    cleaned.split('/').some((seg) => seg === '.' || seg === '..')
+  ) {
+    throw new Error(`非法 ${label} 参数: "${repo}"`);
+  }
+  return cleaned;
+}
+
+/** 校验 `http(s)://` 注册表 URL */
+export function assertHttpUrl(raw: string, label: string): string {
+  const cleaned = raw.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/\S+$/i.test(cleaned) || /[\0\r\n]/.test(cleaned)) {
+    throw new Error(`非法 ${label} 参数: "${raw}"`);
+  }
+  return cleaned;
+}
+
+/** 将文本中出现的任意非空密钥脱敏为 `***` */
+export function maskSecrets(
+  text: string,
+  secrets: readonly (string | undefined)[],
+): string {
+  let out = text;
+  for (const raw of secrets) {
+    const token = raw?.trim();
+    if (token !== undefined && token !== '') out = out.replaceAll(token, '***');
+  }
+  return out;
+}
+
+/** 校验可选的 `sha256:<64hex>` 摘要 (恒定时间比对) */
+export function verifyOptionalSha256Digest(
+  actualHex: string,
+  digest: string | undefined,
+  label: string,
+): void {
+  if (digest === undefined) return;
+  const match = /^sha256:([a-f0-9]{64})$/i.exec(digest.trim());
+  if (match === null) return;
+  const expected = Buffer.from(match[1]!.toLowerCase(), 'hex');
+  const actual = Buffer.from(actualHex.toLowerCase(), 'hex');
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+    throw new Error(`${label} SHA-256 摘要与 GitHub Release digest 不匹配`);
+  }
 }

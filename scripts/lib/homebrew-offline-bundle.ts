@@ -16,6 +16,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -31,6 +32,7 @@ import {
   type DiscoveredHomebrewCli,
   computeSha256Hex,
 } from './homebrew-formula-core.ts';
+import { assertHttpUrl } from './homebrew-http.ts';
 import {
   extractSafeTarGz,
   packDirectoryToDeterministicTarGz,
@@ -45,8 +47,13 @@ export {
   detectNativeBinaryMagic,
 };
 
-const UNSAFE_BUN_ENV_RE = /^(?:bun_options|bun_inspect_preload)$/i;
+const UNSAFE_INSTALL_ENV_RE =
+  /^(?:npm_config_|bun_config_|npm_lifecycle_|npm_package_json$|npm_execpath$|init_cwd$|bun_options$|bun_inspect_preload$|node_options$|node_tls_reject_unauthorized$)/i;
 const DEFAULT_INSTALL_TIMEOUT_MS = 180_000;
+const DEFAULT_INSTALL_MAX_ATTEMPTS = 3;
+const DEFAULT_INSTALL_RETRY_DELAY_MS = 2_000;
+const TRANSIENT_NM_DIR_RE =
+  /(?:^|[\\/])node_modules[\\/](?:\.bin|\.cache)(?:$|[\\/])/;
 
 export interface AssembledOfflineBundle {
   tarGzBytes: Uint8Array;
@@ -74,7 +81,7 @@ function buildIsolatedBunEnv(cfgDir: string): NodeJS.ProcessEnv {
   mkdirSync(cacheDir, { recursive: true });
   const base: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !UNSAFE_BUN_ENV_RE.test(k)) base[k] = v;
+    if (v !== undefined && !UNSAFE_INSTALL_ENV_RE.test(k)) base[k] = v;
   }
   return {
     ...base,
@@ -88,15 +95,52 @@ function buildIsolatedBunEnv(cfgDir: string): NodeJS.ProcessEnv {
   };
 }
 
-/** 在隔离配置与空家目录下以 `bun install --production --ignore-scripts --linker=hoisted` 补装生产依赖 */
-export function installProductionDepsWithBun(
+function stripTransientNodeModulesDirs(nmDir: string): void {
+  if (!existsSync(nmDir)) return;
+  for (const ent of readdirSync(nmDir, { withFileTypes: true })) {
+    const abs = join(nmDir, ent.name);
+    if (ent.name === '.bin' || ent.name === '.cache') {
+      rmSync(abs, { recursive: true, force: true });
+      continue;
+    }
+    if (ent.isDirectory()) {
+      stripTransientNodeModulesDirs(abs);
+    }
+  }
+}
+
+function moveDirAcrossMounts(src: string, dest: string): void {
+  rmSync(dest, { recursive: true, force: true });
+  try {
+    renameSync(src, dest);
+  } catch {
+    cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
+    rmSync(src, { recursive: true, force: true });
+  }
+}
+
+const delayMs = (ms: number): Promise<void> =>
+  new Promise((resolveTimer) => {
+    setTimeout(resolveTimer, ms);
+  });
+
+/** 在 `node_modules/pkg` 隔离壳、空家目录与清洗环境变量下补装生产依赖 (防祖先 workspaces/overrides 与环境投毒) */
+export async function installProductionDepsWithBun(
   packageDir: string,
   registry: string,
-  options: { bunBin?: string; timeoutMs?: number } = {},
-): void {
+  options: {
+    bunBin?: string;
+    timeoutMs?: number;
+    maxAttempts?: number;
+    retryDelayMs?: number;
+  } = {},
+): Promise<void> {
+  const safeRegistry = assertHttpUrl(registry, 'npm registry');
   const pkgPath = join(packageDir, 'package.json');
-  const originalRaw = readFileSync(pkgPath, 'utf8');
-  const parsed = JSON.parse(originalRaw) as Record<string, unknown>;
+  const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<
+    string,
+    unknown
+  >;
   assertSafeRegistryDependencies(parsed.dependencies);
   assertSafeRegistryDependencies(parsed.optionalDependencies);
 
@@ -115,8 +159,11 @@ export function installProductionDepsWithBun(
   try {
     const cleanBunfig = join(cfgDir, 'bunfig.toml');
     writeFileSync(cleanBunfig, 'env = false\npreload = []\n', 'utf8');
+    // 将临时包放入 node_modules/pkg 隔离壳, 切断 Bun 向上寻找祖先 workspaces/overrides 的路径 (对齐 install.sh R20-B02)
+    const isolatedPkgDir = join(cfgDir, 'node_modules', 'pkg');
+    mkdirSync(isolatedPkgDir, { recursive: true });
     writeFileSync(
-      pkgPath,
+      join(isolatedPkgDir, 'package.json'),
       `${JSON.stringify(prodManifest, null, 2)}\n`,
       'utf8',
     );
@@ -132,35 +179,51 @@ export function installProductionDepsWithBun(
       '--no-cache',
       '--linker=hoisted',
       '--backend=copyfile',
-      `--registry=${registry.replace(/\/+$/, '')}`,
+      `--registry=${safeRegistry}`,
     ];
-    const res = spawnSync(bunBin, args, {
-      cwd: packageDir,
-      env: buildIsolatedBunEnv(cfgDir),
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: options.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS,
-    });
-    if (res.error !== undefined || res.status !== 0) {
+    const maxAttempts = Math.max(
+      1,
+      options.maxAttempts ?? DEFAULT_INSTALL_MAX_ATTEMPTS,
+    );
+    const retryDelayMs = Math.max(
+      0,
+      options.retryDelayMs ?? DEFAULT_INSTALL_RETRY_DELAY_MS,
+    );
+    const env = buildIsolatedBunEnv(cfgDir);
+
+    let lastError = '';
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      rmSync(join(isolatedPkgDir, 'node_modules'), {
+        recursive: true,
+        force: true,
+      });
+      const res = spawnSync(bunBin, args, {
+        cwd: isolatedPkgDir,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: options.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS,
+      });
+      if (res.error === undefined && res.status === 0) {
+        lastError = '';
+        break;
+      }
       const detail =
         res.error?.message ?? (res.stderr || res.stdout || '').trim();
-      throw new Error(
-        `离线捆绑包补装运行期依赖失败 (exit ${String(res.status)}): ${detail}`,
-      );
+      lastError = `离线捆绑包补装运行期依赖失败 (第 ${attempt}/${maxAttempts} 次, exit ${String(res.status)}): ${detail}`;
+      if (attempt < maxAttempts && retryDelayMs > 0) {
+        await delayMs(retryDelayMs * attempt);
+      }
+    }
+    if (lastError !== '') throw new Error(lastError);
+
+    const installedNm = join(isolatedPkgDir, 'node_modules');
+    if (existsSync(installedNm)) {
+      stripTransientNodeModulesDirs(installedNm);
+      moveDirAcrossMounts(installedNm, join(packageDir, 'node_modules'));
     }
   } finally {
-    writeFileSync(pkgPath, originalRaw, 'utf8');
     rmSync(cfgDir, { recursive: true, force: true });
-  }
-
-  for (const stray of [
-    join(packageDir, 'node_modules', '.bin'),
-    join(packageDir, 'node_modules', '.cache'),
-    join(packageDir, 'bun.lock'),
-    join(packageDir, 'bun.lockb'),
-    join(packageDir, 'package-lock.json'),
-  ]) {
-    rmSync(stray, { recursive: true, force: true });
   }
 }
 
@@ -181,38 +244,68 @@ export function copyWorkspaceRuntimeDeps(
   const srcNm = join(repoRoot, 'node_modules');
   const dstNm = join(packageDir, 'node_modules');
   mkdirSync(dstNm, { recursive: true });
-  const visited = new Set<string>();
-  const queue = [
-    ...Object.keys(pkg.dependencies ?? {}),
-    ...Object.keys(pkg.optionalDependencies ?? {}),
-  ];
+  const visitedTop = new Set<string>();
+  const visitedNested = new Set<string>();
+  const queue: Array<{ name: string; required: boolean; parentDir?: string }> =
+    [
+      ...Object.keys(pkg.dependencies ?? {}).map((name) => ({
+        name,
+        required: true,
+      })),
+      ...Object.keys(pkg.optionalDependencies ?? {}).map((name) => ({
+        name,
+        required: false,
+      })),
+    ];
 
   while (queue.length > 0) {
-    const dep = queue.shift()!;
-    if (visited.has(dep)) continue;
-    visited.add(dep);
-    const srcPkgDir = join(srcNm, dep);
-    const srcPkgJson = join(srcPkgDir, 'package.json');
-    if (!existsSync(srcPkgJson)) {
-      if (pkg.dependencies !== undefined && dep in pkg.dependencies) {
-        throw new Error(`本仓 node_modules 缺少运行期依赖: ${dep}`);
+    const item = queue.shift()!;
+    const nestedDir =
+      item.parentDir !== undefined
+        ? join(item.parentDir, 'node_modules', item.name)
+        : undefined;
+    let resolvedDir: string;
+    if (
+      nestedDir !== undefined &&
+      existsSync(join(nestedDir, 'package.json'))
+    ) {
+      if (visitedNested.has(nestedDir)) continue;
+      visitedNested.add(nestedDir);
+      resolvedDir = nestedDir;
+    } else {
+      if (visitedTop.has(item.name)) continue;
+      visitedTop.add(item.name);
+      const srcPkgDir = join(srcNm, item.name);
+      if (!existsSync(join(srcPkgDir, 'package.json'))) {
+        if (item.required) {
+          throw new Error(`本仓 node_modules 缺少必需运行期依赖: ${item.name}`);
+        }
+        continue;
       }
-      continue;
+      const dstPkgDir = join(dstNm, item.name);
+      mkdirSync(join(dstPkgDir, '..'), { recursive: true });
+      cpSync(srcPkgDir, dstPkgDir, {
+        recursive: true,
+        dereference: true,
+        filter: (srcPath) => !TRANSIENT_NM_DIR_RE.test(srcPath),
+      });
+      resolvedDir = dstPkgDir;
     }
-    const dstPkgDir = join(dstNm, dep);
-    mkdirSync(join(dstPkgDir, '..'), { recursive: true });
-    cpSync(srcPkgDir, dstPkgDir, { recursive: true, dereference: true });
-    const depPkg = JSON.parse(readFileSync(srcPkgJson, 'utf8')) as {
+
+    const depPkg = JSON.parse(
+      readFileSync(join(resolvedDir, 'package.json'), 'utf8'),
+    ) as {
       dependencies?: Record<string, string>;
       optionalDependencies?: Record<string, string>;
     };
-    for (const next of [
-      ...Object.keys(depPkg.dependencies ?? {}),
-      ...Object.keys(depPkg.optionalDependencies ?? {}),
-    ]) {
-      if (!visited.has(next)) queue.push(next);
+    for (const next of Object.keys(depPkg.dependencies ?? {})) {
+      queue.push({ name: next, required: true, parentDir: resolvedDir });
+    }
+    for (const next of Object.keys(depPkg.optionalDependencies ?? {})) {
+      queue.push({ name: next, required: false, parentDir: resolvedDir });
     }
   }
+  stripTransientNodeModulesDirs(dstNm);
 }
 
 /** 打包本仓工作区 CLI 包为等价 npm `.tgz` 字节 (供 `--from-local` 本地离线装配与验证) */
@@ -267,7 +360,7 @@ export async function assembleOfflineHomebrewBundle(
 ): Promise<AssembledOfflineBundle> {
   const tmpRoot = makeTmpRoot('homebrew-bundle-');
   try {
-    const stageDir = join(tmpRoot, 'stage');
+    const stageDir = join(tmpRoot, 'stage', 'node_modules');
     extractSafeTarGz(options.npmTgzBytes, stageDir);
     const packageDir = join(stageDir, 'package');
     if (!existsSync(join(packageDir, 'package.json'))) {
@@ -289,6 +382,7 @@ export async function assembleOfflineHomebrewBundle(
       expectedPackageName: options.cli.packageName,
       expectedVersion: options.version,
       expectedBinRel: options.cli.binRel,
+      expectedDistFile: options.cli.distFile ?? 'cli.js',
       expectedRuntimeDeps: options.cli.runtimeDeps,
     });
 

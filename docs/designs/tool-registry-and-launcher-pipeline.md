@@ -58,9 +58,9 @@ scripts/new-tool.ts (bun run new:tool <name>)
 
 - **身份与目录坐标 (全必填)**: 定义一个工具的身份、落盘路径与暴露入口。包含 `id` (须匹配 `/^[a-z0-9][a-z0-9-]*$/`, 全清单唯一)、`bin` (暴露命令名, 全清单唯一)、`package` (npm CLI 包名)、`cliDir` (CLI 包相对仓根路径)、`envPrefix` (环境变量前缀, 须匹配 `/^[A-Z][A-Z0-9_]*$/` 且全清单唯一, 如 `CREATE_CLIS`)、`aliases` (非空别名数组, 供 `--tool` 路由识别)、`platforms` (非空平台数组, 仅接受 `darwin` / `linux` / `win32`)、`entryFile` (`bin/` 下的 `.mjs` 文件名) 与 `distFile` (`dist/` 下的构建产物文件名, 如 `cli.js` 或 `create-clis.js`); 如果是双包产品, 再额外补上可选的 `apiPackage` 与 `apiDir`。
 - **中英文展示与平台特化文案**: 管交互菜单和报错提示里的文字口径。`descZh` / `descEn` 必填; `menuDescZh` / `menuDescEn` 给交互式安装菜单提供更紧凑的短介绍; `windowsDescZh` / `windowsDescEn` 与 `windowsMenuDescZh` / `windowsMenuDescEn` 负责 Windows 帮助和菜单里的平台差异说明; `unsupportedOsReasonZh` / `unsupportedOsReasonEn` 则专门给不支持 Windows 的工具生成拒装提示。
-- **Homebrew 可选段 (`homebrew`)**: 只为能进 Homebrew 分发的工具填写。包含 `desc` (须符合 `brew audit --strict` 即 Homebrew 官方严格合规检查的 80 字符内英文简介)、可选的 `macosOnly` (缺省按 `platforms` 是否仅为 `['darwin']` 自动推导)、可选的 `caveats` (安装后提示, 例如 `fan` 会在这里交代 `LaunchDaemon` 即 macOS 系统级后台守护进程的卸载指令) 以及可选的 `testHelpMatch` (`test do` 校验 `--help --lang en` 时的期望子串, 缺省为 `Usage`)。
+- **Homebrew 可选段 (`homebrew`)**: 只为能进 Homebrew 分发的工具填写。包含 `desc` (须符合 `brew audit --strict` 即 Homebrew 官方严格合规检查的 80 字符内英文简介)、可选的 `macosOnly` (缺省按 `platforms` 是否仅为 `['darwin']` 自动推导)、可选的 `bundleMode` (`"npm-tarball"` 默认直用 npm `.tgz`; `"offline-bundle"` 用于纯 JS 运行期依赖 CLI 如 `rim`, 由流水线审计并挂载离线自包含包至 GitHub Release)、可选的 `caveats` (安装后提示, 例如 `fan` 会在这里交代 `LaunchDaemon` 即 macOS 系统级后台守护进程的卸载指令, `rim` 会说明内置引擎与本地浏览器复用) 以及可选的 `testHelpMatch` (`test do` 校验 `--help --lang en` 时的期望子串, 缺省为 `Usage`)。
 
-并不是每个工具都非得填满三层。像 `create-clis` 因为运行期依赖 `prettier`, 在 Homebrew 断网的离线构建沙箱里没法直接安装, 清单里就干脆不写 `homebrew` 段; 下游的 `discoverHomebrewClis()` 也会根据 `listRuntimeDeps(pkg).length > 0` 自动跳过 `create-clis`, 两边刚好对得上号。
+并不是每个工具都非得填满三层。像 `create-clis` 因为运行期依赖 `prettier` 且未登记 `offline-bundle`, 在 Homebrew 断网的离线构建沙箱里没法直接安装, 清单里就干脆不写 `homebrew` 段; 下游的 `discoverHomebrewClis()` 也会因 `listRuntimeDeps(pkg).length > 0 && bundleMode !== 'offline-bundle'` 自动跳过 `create-clis`, 两边刚好对得上号。
 
 ## 3. 一份清单怎么同步出全仓 16 份安装脚本
 
@@ -122,7 +122,7 @@ scripts/new-tool.ts (bun run new:tool <name>)
 
 如果只有安装脚本认 `tools.manifest.json`, 而 Homebrew 配方和测试还在各抄各的名单, 这条单源流水线就只修了一半。所以仓库里另外两条只读链路也直接挂在同一份清单上, 不再各养一份工具表:
 
-- **Homebrew Formula 生成器 ([scripts/lib/homebrew-formula-core.ts](../../scripts/lib/homebrew-formula-core.ts))**: `buildHomebrewCatalog()` 直接把 `tools.manifest.json` 里的 `homebrew` 段映射成 `HOMEBREW_TOOL_CATALOG`; `discoverHomebrewClis()` 联合工作区 `package.json` 过滤出「已公开发布 (`private !== true`) 且运行期零外部依赖」的 CLI。渲染 Ruby `Formula` (Homebrew 的软件安装配方脚本) 时, 生成器自动注入 `CLIS_ENTRY_ARGV1`、`CLIS_BUN_ISOLATED=1`、`--config="#{libexec}/bin/bunfig.toml"` 与 `--no-env-file`, 并用 npm registry 的 `SRI` (子资源完整性校验, 支持 `sha512` / `sha256`) 或 `SHA-1` 核验 `tarball` (npm 分发的 `.tgz` 压缩包) 完整性。详细发布编排见 [Homebrew Tap 分发管线](homebrew-tap-pipeline.md)。
+- **Homebrew Formula 生成器 ([scripts/lib/homebrew-formula-core.ts](../../scripts/lib/homebrew-formula-core.ts))**: `buildHomebrewCatalog()` 直接把 `tools.manifest.json` 里的 `homebrew` 段映射成 `HOMEBREW_TOOL_CATALOG`; `discoverHomebrewClis()` 联合工作区 `package.json` 过滤出「已公开发布 (`private !== true`) 且运行期零外部依赖 (`npm-tarball`) 或显式声明 `bundleMode: "offline-bundle"` (`rim`)」的 CLI, 同时带出 `distFile` 供离线捆绑包摘要核验。渲染 Ruby `Formula` (Homebrew 的软件安装配方脚本) 时, 生成器自动注入 `CLIS_ENTRY_ARGV1`、`CLIS_BUN_ISOLATED=1`、`--config="#{libexec}/bin/bunfig.toml"` 与 `--no-env-file`, 并用 npm registry 的 `SRI` (子资源完整性校验, 支持 `sha512` / `sha256`) 或 `SHA-1` 核验 `tarball` (npm 分发的 `.tgz` 压缩包) 完整性。详细发布编排见 [Homebrew Tap 分发管线](homebrew-tap-pipeline.md)。
 - **安装器测试套件 ([scripts/install.test.ts](../../scripts/install.test.ts) 与 [scripts/sync-tools.test.ts](../../scripts/sync-tools.test.ts))**: 测试按 `tools.manifest.json` 动态遍历全部工具, 逐个校验单包脚本、根安装器围栏、`PINNED_RUNTIME` / `CLIS_PINNED_RUNTIME` 以及非 Windows 拒装逻辑。新增工具后测试自动覆盖, 不用手工加断言。
 
 Homebrew 配方生成与安装器测试都是从清单往外读; 反过来, 往清单里添新工具的动作也被我收成了一条命令 ([scripts/new-tool.ts](../../scripts/new-tool.ts))。跑一条 `bun run new:tool <name>` (支持 `--single` 单包、`--macos-only`、`--scope`、`--desc-zh`、`--desc-en`、`--dry-run`), 脚手架会按顺序做完 5 件事:
@@ -156,6 +156,7 @@ Homebrew 配方生成与安装器测试都是从清单往外读; 反过来, 往�
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | 2026-12-04 | 初版: 依据 `tools.manifest.json`、`sync-tools.ts`、`generate-launchers.ts`、`new-tool.ts` 与 `homebrew-formula-core.ts` 整理 |
 | 2026-12-06 | 同步 7 个 CLI (16 份安装脚本、35 份启动器) 及 `new:tool` 自动追加根 README 与 `bun fmt` 步骤                                 |
+| 2026-12-07 | 同步 `homebrew.bundleMode: "offline-bundle"` 扩展 (`rim` 离线纯 JS 捆绑包模式与 `distFile` 摘要透传)                         |
 
 ## 相关
 

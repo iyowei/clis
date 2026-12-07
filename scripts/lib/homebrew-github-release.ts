@@ -10,8 +10,6 @@
  * - `Authorization` 凭据仅发往 `api.github.com` / `uploads.github.com`, 绝不随资产下载重定向外泄,
  *   所有错误文本统一脱敏 `GITHUB_TOKEN`。
  */
-import { timingSafeEqual } from 'node:crypto';
-
 import {
   DEFAULT_RELEASE_REPO,
   type DiscoveredHomebrewCli,
@@ -23,8 +21,11 @@ import {
 } from './homebrew-formula-core.ts';
 import {
   type FetchLike,
+  assertSafeGithubRepo,
   fetchWithRedirectGuard,
   isTransientHttpStatus,
+  maskSecrets,
+  verifyOptionalSha256Digest,
 } from './homebrew-http.ts';
 import {
   DEFAULT_FETCH_TIMEOUT_MS,
@@ -41,9 +42,11 @@ import {
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2022-11-28';
 const GITHUB_USER_AGENT = 'iyowei-clis-homebrew-sync';
-const SAFE_REPO_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
 const DEFAULT_RELEASE_WAIT_TIMEOUT_MS = 60_000;
 const DEFAULT_RELEASE_RETRY_INTERVAL_MS = 5_000;
+const ASSET_TRANSFER_TIMEOUT_MS = 120_000;
+const ASSET_DOWNLOAD_MAX_ATTEMPTS = 3;
+const ASSET_DOWNLOAD_RETRY_MS = 3_000;
 
 export interface GithubReleaseAsset {
   id: number;
@@ -77,24 +80,24 @@ export interface ResolveOfflineBundleOptions extends ResolvePublishedOptions {
 }
 
 const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolveTimer) => {
-    setTimeout(resolveTimer, ms);
-  });
+  new Promise((r) => setTimeout(r, ms));
 
-function maskSecret(text: string, token?: string): string {
-  const secret = token?.trim();
-  return secret ? text.replaceAll(secret, '***') : text;
-}
+const maskSecret = (text: string, token?: string): string =>
+  maskSecrets(text, [token]);
 
-function assertSafeRepo(repo: string): string {
-  const cleaned = repo.trim();
-  if (
-    !SAFE_REPO_RE.test(cleaned) ||
-    cleaned.split('/').some((seg) => seg === '.' || seg === '..')
-  ) {
-    throw new Error(`非法 --release-repo 参数: "${repo}"`);
+async function fetchMasked(
+  fetchFn: FetchLike,
+  url: string,
+  init: RequestInit,
+  label: string,
+  token: string,
+): Promise<Response> {
+  try {
+    return await fetchFn(url, init);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(maskSecret(`${label}: ${msg}`, token));
   }
-  return cleaned;
 }
 
 function buildGithubApiHeaders(
@@ -138,21 +141,6 @@ function parseAssetJson(raw: unknown): GithubReleaseAsset | null {
   };
 }
 
-function verifyOptionalSha256Digest(
-  actualHex: string,
-  digest: string | undefined,
-  label: string,
-): void {
-  if (digest === undefined) return;
-  const match = /^sha256:([a-f0-9]{64})$/i.exec(digest.trim());
-  if (match === null) return;
-  const expected = Buffer.from(match[1]!.toLowerCase(), 'hex');
-  const actual = Buffer.from(actualHex.toLowerCase(), 'hex');
-  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
-    throw new Error(`${label} SHA-256 摘要与 GitHub Release digest 不匹配`);
-  }
-}
-
 /** 按 tag 查询 GitHub Release (支持短暂 404/5xx 重试; 预览模式下可返回 null) */
 export async function fetchGithubReleaseByTag(input: {
   repo: string;
@@ -167,7 +155,7 @@ export async function fetchGithubReleaseByTag(input: {
   nowFn: () => number;
   logFn: (line: string) => void;
 }): Promise<GithubReleaseRecord | null> {
-  const repo = assertSafeRepo(input.repo);
+  const repo = assertSafeGithubRepo(input.repo, '--release-repo');
   const url = `${GITHUB_API_BASE}/repos/${repo}/releases/tags/${encodeURIComponent(input.tag)}`;
   const deadline = input.nowFn() + Math.max(0, input.waitTimeoutMs);
   let attempt = 0;
@@ -244,38 +232,66 @@ export async function fetchGithubReleaseByTag(input: {
   }
 }
 
-/** 下载已挂载的 GitHub Release 资产 (不附 Authorization 头) 并校验 SHA-256 */
+/** 下载已挂载的 GitHub Release 资产 (不附 Authorization 头、含瞬态重试) 并校验体积、gzip 头与 SHA-256 */
 export async function downloadAndVerifyReleaseAsset(input: {
   asset: GithubReleaseAsset;
   fetchTimeoutMs: number;
   fetchFn: FetchLike;
+  sleepFn?: (ms: number) => Promise<void>;
+  maxAttempts?: number;
+  retryDelayMs?: number;
 }): Promise<{ url: string; sha256: string; size: number }> {
   const url = input.asset.browserDownloadUrl.trim();
   if (!/^https:\/\//i.test(url)) {
     throw new Error(`拒绝非 HTTPS 的 GitHub Release 资产地址: "${url}"`);
   }
-  const guarded = await fetchWithRedirectGuard(
-    url,
-    {
-      headers: { 'User-Agent': GITHUB_USER_AGENT },
-      signal: AbortSignal.timeout(input.fetchTimeoutMs),
-    },
-    input.fetchFn,
+  const timeoutMs = Math.max(input.fetchTimeoutMs, ASSET_TRANSFER_TIMEOUT_MS);
+  const maxAttempts = Math.max(
+    1,
+    input.maxAttempts ?? ASSET_DOWNLOAD_MAX_ATTEMPTS,
   );
-  if (!guarded.ok) {
-    throw new Error(
-      `下载 Release 资产 ${input.asset.name} 失败: ${guarded.message}`,
+  const retryDelayMs = Math.max(
+    0,
+    input.retryDelayMs ?? ASSET_DOWNLOAD_RETRY_MS,
+  );
+  const sleepFn = input.sleepFn ?? defaultSleep;
+
+  let lastErr = '';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const guarded = await fetchWithRedirectGuard(
+      url,
+      {
+        headers: { 'User-Agent': GITHUB_USER_AGENT },
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      input.fetchFn,
     );
+    if (guarded.ok && guarded.response.ok) {
+      const bytes = new Uint8Array(await guarded.response.arrayBuffer());
+      if (input.asset.size > 0 && bytes.byteLength !== input.asset.size) {
+        throw new Error(
+          `Release 资产 ${input.asset.name} 下载体积不匹配 (期望 ${input.asset.size}, 实际 ${bytes.byteLength})`,
+        );
+      }
+      if (bytes.byteLength < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
+        throw new Error(
+          `Release 资产 ${input.asset.name} 不是合法 gzip 压缩包`,
+        );
+      }
+      const sha256 = computeSha256Hex(bytes);
+      verifyOptionalSha256Digest(sha256, input.asset.digest, input.asset.name);
+      return { url, sha256, size: bytes.byteLength };
+    }
+    const transient = guarded.ok
+      ? isTransientHttpStatus(guarded.response.status)
+      : guarded.transient;
+    lastErr = guarded.ok
+      ? `下载 Release 资产 ${input.asset.name} 失败 (HTTP ${guarded.response.status})`
+      : `下载 Release 资产 ${input.asset.name} 失败: ${guarded.message}`;
+    if (!transient || attempt >= maxAttempts) break;
+    if (retryDelayMs > 0) await sleepFn(retryDelayMs * attempt);
   }
-  if (!guarded.response.ok) {
-    throw new Error(
-      `下载 Release 资产 ${input.asset.name} 失败 (HTTP ${guarded.response.status})`,
-    );
-  }
-  const bytes = new Uint8Array(await guarded.response.arrayBuffer());
-  const sha256 = computeSha256Hex(bytes);
-  verifyOptionalSha256Digest(sha256, input.asset.digest, input.asset.name);
-  return { url, sha256, size: bytes.byteLength };
+  throw new Error(lastErr);
 }
 
 /** 将离线捆绑包上传至 GitHub Release (`uploads.github.com`), 如有残缺 starter 资产先清理 */
@@ -289,7 +305,7 @@ export async function uploadGithubReleaseAsset(input: {
   fetchTimeoutMs: number;
   fetchFn: FetchLike;
 }): Promise<{ url: string; sha256: string }> {
-  const repo = assertSafeRepo(input.repo);
+  const repo = assertSafeGithubRepo(input.repo, '--release-repo');
   const token = input.token.trim();
   if (token === '') {
     throw new Error(
@@ -298,13 +314,22 @@ export async function uploadGithubReleaseAsset(input: {
   }
 
   for (const stale of input.release.assets) {
-    if (stale.name === input.assetName && stale.state !== 'uploaded') {
-      const delUrl = `${GITHUB_API_BASE}/repos/${repo}/releases/assets/${stale.id}`;
-      await input.fetchFn(delUrl, {
+    if (stale.name !== input.assetName || stale.state === 'uploaded') continue;
+    const delUrl = `${GITHUB_API_BASE}/repos/${repo}/releases/assets/${stale.id}`;
+    const label = `清理残缺 Release 资产 ${input.assetName} (#${stale.id}) 失败`;
+    const delRes = await fetchMasked(
+      input.fetchFn,
+      delUrl,
+      {
         method: 'DELETE',
         headers: buildGithubApiHeaders(token),
         signal: AbortSignal.timeout(input.fetchTimeoutMs),
-      });
+      },
+      label,
+      token,
+    );
+    if (!delRes.ok && delRes.status !== 404) {
+      throw new Error(maskSecret(`${label} (HTTP ${delRes.status})`, token));
     }
   }
 
@@ -325,13 +350,21 @@ export async function uploadGithubReleaseAsset(input: {
   }
   parsedUpload.searchParams.set('name', input.assetName);
 
-  const res = await input.fetchFn(parsedUpload.toString(), {
-    method: 'POST',
-    headers: buildGithubApiHeaders(token, 'application/gzip'),
-    body: input.tarGzBytes,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(Math.max(input.fetchTimeoutMs, 120_000)),
-  });
+  const res = await fetchMasked(
+    input.fetchFn,
+    parsedUpload.toString(),
+    {
+      method: 'POST',
+      headers: buildGithubApiHeaders(token, 'application/gzip'),
+      body: input.tarGzBytes,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(
+        Math.max(input.fetchTimeoutMs, ASSET_TRANSFER_TIMEOUT_MS),
+      ),
+    },
+    `上传 Release 资产 ${input.assetName} 异常`,
+    token,
+  );
   if (!res.ok) {
     const body = maskSecret((await res.text().catch(() => '')).trim(), token);
     throw new Error(
@@ -342,12 +375,16 @@ export async function uploadGithubReleaseAsset(input: {
   if (uploaded === null || uploaded.state !== 'uploaded') {
     throw new Error(`GitHub Release 资产 ${input.assetName} 上传返回状态异常`);
   }
+  const downloadUrl = uploaded.browserDownloadUrl.trim();
+  if (!/^https:\/\//i.test(downloadUrl)) {
+    throw new Error(`GitHub Release 资产 ${input.assetName} 返回非 HTTPS 地址`);
+  }
   verifyOptionalSha256Digest(
     input.expectedSha256,
     uploaded.digest,
     input.assetName,
   );
-  return { url: uploaded.browserDownloadUrl, sha256: input.expectedSha256 };
+  return { url: downloadUrl, sha256: input.expectedSha256 };
 }
 
 /** 编排 `offline-bundle` CLI 的发布校验、幂等资产复用、离线装配与可选上传 */
@@ -355,8 +392,9 @@ export async function resolveOfflineBundleFormulaSpec(
   cli: DiscoveredHomebrewCli,
   options: ResolveOfflineBundleOptions,
 ): Promise<HomebrewFormulaSpec> {
-  const releaseRepo = assertSafeRepo(
+  const releaseRepo = assertSafeGithubRepo(
     options.releaseRepo ?? DEFAULT_RELEASE_REPO,
+    '--release-repo',
   );
   const uploadToRelease = options.uploadToRelease === true;
   const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
@@ -370,14 +408,18 @@ export async function resolveOfflineBundleFormulaSpec(
   const tag = buildGithubReleaseTag(cli.packageName, meta.version);
   const assetName = buildHomebrewBundleAssetName(cli.formula, meta.version);
 
+  const defaultReleaseWait = uploadToRelease
+    ? Math.min(
+        DEFAULT_RELEASE_WAIT_TIMEOUT_MS,
+        options.waitTimeoutMs ?? DEFAULT_RELEASE_WAIT_TIMEOUT_MS,
+      )
+    : 0;
   const release = await fetchGithubReleaseByTag({
     repo: releaseRepo,
     tag,
     token: options.githubToken,
     requireExists: uploadToRelease,
-    waitTimeoutMs:
-      options.releaseWaitTimeoutMs ??
-      (uploadToRelease ? DEFAULT_RELEASE_WAIT_TIMEOUT_MS : 0),
+    waitTimeoutMs: options.releaseWaitTimeoutMs ?? defaultReleaseWait,
     retryIntervalMs:
       options.releaseRetryIntervalMs ?? DEFAULT_RELEASE_RETRY_INTERVAL_MS,
     fetchTimeoutMs,
@@ -395,6 +437,7 @@ export async function resolveOfflineBundleFormulaSpec(
       asset: existing,
       fetchTimeoutMs,
       fetchFn,
+      sleepFn,
     });
     logFn(
       `✓ 复用已有 GitHub Release 离线捆绑包 ${assetName} (${(verified.size / (1024 * 1024)).toFixed(2)} MiB)`,

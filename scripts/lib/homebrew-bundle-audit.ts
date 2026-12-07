@@ -141,10 +141,17 @@ export function detectNativeBinaryMagic(
   }
 }
 
+const SAFE_DIST_FILE_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
 function auditDistManifestIntegrity(
   packageDir: string,
+  distFile: string,
   violations: string[],
 ): void {
+  if (!SAFE_DIST_FILE_RE.test(distFile) || distFile.split('/').includes('..')) {
+    violations.push(`非法的构建主产物路径 distFile: "${distFile}"`);
+    return;
+  }
   const manifestPath = join(packageDir, 'dist', 'manifest.json');
   if (!existsSync(manifestPath)) {
     violations.push('缺少产物清单 dist/manifest.json');
@@ -166,14 +173,14 @@ function auditDistManifestIntegrity(
     );
     return;
   }
-  const entryPath = join(packageDir, 'dist', 'cli.js');
+  const entryPath = join(packageDir, 'dist', distFile);
   if (!existsSync(entryPath)) {
-    violations.push('缺少主构建产物 dist/cli.js');
+    violations.push(`缺少主构建产物 dist/${distFile}`);
     return;
   }
   const actual = computeSha256Hex(readFileSync(entryPath));
   if (actual !== parsed.cliSha256) {
-    violations.push('dist/cli.js SHA-256 与 dist/manifest.json 记录不符');
+    violations.push(`dist/${distFile} SHA-256 与 dist/manifest.json 记录不符`);
   }
 }
 
@@ -239,6 +246,7 @@ export function auditPureJsBundleTree(input: {
   expectedPackageName: string;
   expectedVersion: string;
   expectedBinRel: string;
+  expectedDistFile?: string;
   expectedRuntimeDeps: readonly string[];
 }): OfflineBundleAuditReport {
   const { packageDir } = input;
@@ -248,10 +256,20 @@ export function auditPureJsBundleTree(input: {
   if (!existsSync(rootPkgPath)) {
     throw new Error('离线捆绑包根目录缺少 package.json');
   }
-  const rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
+  let rootPkg: {
     name?: unknown;
     version?: unknown;
+    dependencies?: unknown;
   };
+  try {
+    rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8')) as {
+      name?: unknown;
+      version?: unknown;
+      dependencies?: unknown;
+    };
+  } catch {
+    throw new Error('离线捆绑包根目录 package.json 不是合法 JSON');
+  }
   if (rootPkg.name !== input.expectedPackageName) {
     violations.push(
       `package.json name 不匹配 (期望 ${input.expectedPackageName}, 实际 ${String(rootPkg.name)})`,
@@ -262,15 +280,32 @@ export function auditPureJsBundleTree(input: {
       `package.json version 不匹配 (期望 ${input.expectedVersion}, 实际 ${String(rootPkg.version)})`,
     );
   }
+  auditDependencyPackageJson(rootPkgPath, 'package.json', violations);
   if (!existsSync(join(packageDir, 'bin', 'bunfig.toml'))) {
     violations.push('缺少隔离配置 bin/bunfig.toml');
   }
   if (!existsSync(join(packageDir, input.expectedBinRel))) {
     violations.push(`缺少 CLI 入口文件 ${input.expectedBinRel}`);
   }
-  auditDistManifestIntegrity(packageDir, violations);
+  auditDistManifestIntegrity(
+    packageDir,
+    input.expectedDistFile ?? 'cli.js',
+    violations,
+  );
 
-  for (const dep of input.expectedRuntimeDeps) {
+  const requiredDeps = new Set<string>(input.expectedRuntimeDeps);
+  if (
+    rootPkg.dependencies !== null &&
+    typeof rootPkg.dependencies === 'object' &&
+    !Array.isArray(rootPkg.dependencies)
+  ) {
+    for (const dep of Object.keys(
+      rootPkg.dependencies as Record<string, unknown>,
+    )) {
+      requiredDeps.add(dep);
+    }
+  }
+  for (const dep of requiredDeps) {
     if (!existsSync(join(packageDir, 'node_modules', dep, 'package.json'))) {
       violations.push(`node_modules 缺少已声明运行期依赖: ${dep}`);
     }
@@ -324,6 +359,6 @@ export function auditPureJsBundleTree(input: {
     dirCount,
     packageCount,
     totalBytes,
-    runtimeDeps: [...input.expectedRuntimeDeps],
+    runtimeDeps: [...requiredDeps].sort(),
   };
 }
