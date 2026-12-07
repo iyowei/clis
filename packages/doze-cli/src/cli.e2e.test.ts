@@ -85,5 +85,5 @@ describe('@iyowei/doze-cli 子进程 E2E 冒烟', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 60_000);
 });

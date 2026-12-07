@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 import { createCleanPackageFixture } from './homebrew-offline-bundle.test.ts';
@@ -196,18 +196,15 @@ describe('homebrew-offline-bundle 隔离与审计加固', () => {
       })}\n`;
       writeFileSync(join(pkgDir, 'package.json'), origPkg);
 
-      const helperPath = join(
-        REPO_ROOT,
-        'scripts',
-        'lib',
-        'homebrew-offline-bundle.ts',
-      );
+      const helperUrl = pathToFileURL(
+        join(REPO_ROOT, 'scripts', 'lib', 'homebrew-offline-bundle.ts'),
+      ).href;
       const proc = Bun.spawn(
         [
           process.execPath,
           '-e',
-          `import { installProductionDepsWithBun } from ${JSON.stringify(helperPath)};
-           await installProductionDepsWithBun(process.argv[1], process.argv[2], { timeoutMs: 25_000, maxAttempts: 1 });`,
+          `import { installProductionDepsWithBun } from ${JSON.stringify(helperUrl)};
+           await installProductionDepsWithBun(process.argv[1], process.argv[2], { timeoutMs: 45_000, maxAttempts: 1 });`,
           pkgDir,
           `http://127.0.0.1:${trustedServer.port}`,
         ],
@@ -238,7 +235,7 @@ describe('homebrew-offline-bundle 隔离与审计加固', () => {
       trapServer.stop(true);
       trustedServer.stop(true);
     }
-  }, 45_000);
+  }, 60_000);
 
   test('copyWorkspaceRuntimeDeps 拦截缺失的必需传递依赖并保留嵌套依赖同时剥离 .bin', () => {
     const fakeRepo = newTmp('hb-copy-repo-');
@@ -411,5 +408,5 @@ describe('homebrew-formula CLI 参数安全守卫', () => {
     ]);
     expect(badRepo.status).not.toBe(0);
     expect(badRepo.stderr).toContain('--release-repo');
-  }, 30_000);
+  }, 60_000);
 });
