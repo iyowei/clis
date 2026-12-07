@@ -20,8 +20,17 @@ import {
   computeSha256Hex,
   verifyTarballIntegrityOrShasum,
 } from './homebrew-formula-core.ts';
-import { type FetchLike, fetchWithRedirectGuard } from './homebrew-http.ts';
+import {
+  type FetchLike,
+  appendCacheBuster,
+  compareSemverVersion,
+  fetchWithRedirectGuard,
+  isTransientHttpStatus,
+  isVersionAtLeast,
+  parseSemverBasic,
+} from './homebrew-http.ts';
 
+export { appendCacheBuster, compareSemverVersion, isVersionAtLeast };
 export type { FetchLike };
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
@@ -48,50 +57,19 @@ export interface ResolvePublishedOptions {
   logFn?: (line: string) => void;
 }
 
-interface ParsedSemver {
-  major: number;
-  minor: number;
-  patch: number;
-  prerelease: string;
+export interface PublishedNpmMeta {
+  version: string;
+  tarballUrl: string;
+  integrity?: string;
+  shasum?: string;
+  waitedForMeta: boolean;
 }
 
-function parseSemverBasic(raw: string): ParsedSemver | null {
-  const m =
-    /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
-      raw.trim(),
-    );
-  if (m === null) return null;
-  return {
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: Number(m[3]),
-    prerelease: m[4] ?? '',
-  };
-}
-
-/** 比较两个 SemVer 版本 (-1: a < b, 0: a == b, 1: a > b, null: 任一非法) */
-export function compareSemverVersion(a: string, b: string): -1 | 0 | 1 | null {
-  const pa = parseSemverBasic(a);
-  const pb = parseSemverBasic(b);
-  if (pa === null || pb === null) return null;
-  for (const [x, y] of [
-    [pa.major, pb.major],
-    [pa.minor, pb.minor],
-    [pa.patch, pb.patch],
-  ] as const) {
-    if (x !== y) return x < y ? -1 : 1;
-  }
-  if (pa.prerelease === pb.prerelease) return 0;
-  if (pa.prerelease === '') return 1;
-  if (pb.prerelease === '') return -1;
-  return pa.prerelease < pb.prerelease ? -1 : 1;
-}
-
-/** 判断 `actual` 是否大于等于 `expected` */
-export function isVersionAtLeast(actual: string, expected: string): boolean {
-  if (actual.trim() === expected.trim()) return true;
-  const cmp = compareSemverVersion(actual, expected);
-  return cmp !== null && cmp >= 0;
+export interface PublishedNpmTarball {
+  version: string;
+  tarballUrl: string;
+  sha256: string;
+  bytes: Uint8Array;
 }
 
 type VersionMetaResult =
@@ -104,12 +82,15 @@ type VersionMetaResult =
     }
   | { ok: false; status?: number; transient: boolean; message: string };
 
-function isTransientHttpStatus(status: number): boolean {
-  return status === 404 || status === 408 || status === 429 || status >= 500;
-}
+/** `resolvePublished*` / `buildFormulaSpec` 接受的最小 CLI 规格 (兼容零依赖旧调用方省略 runtimeDeps/bundleMode) */
+export type PublishedFormulaCli = Omit<
+  DiscoveredHomebrewCli,
+  'runtimeDeps' | 'bundleMode'
+> &
+  Partial<Pick<DiscoveredHomebrewCli, 'runtimeDeps' | 'bundleMode'>>;
 
 async function fetchVersionMeta(
-  cli: DiscoveredHomebrewCli,
+  cli: PublishedFormulaCli,
   base: string,
   versionOrTag: string,
   fetchFn: FetchLike,
@@ -138,6 +119,11 @@ async function fetchVersionMeta(
       message: `查询 ${cli.packageName}@${versionOrTag} 失败 (HTTP ${res.status})`,
     };
   }
+  const fail = (message: string, transient = false): VersionMetaResult => ({
+    ok: false,
+    transient,
+    message,
+  });
   let meta: {
     version?: unknown;
     dist?: { tarball?: unknown; integrity?: unknown; shasum?: unknown };
@@ -145,11 +131,10 @@ async function fetchVersionMeta(
   try {
     meta = (await res.json()) as typeof meta;
   } catch {
-    return {
-      ok: false,
-      transient: true,
-      message: `解析 ${cli.packageName}@${versionOrTag} 元数据 JSON 失败`,
-    };
+    return fail(
+      `解析 ${cli.packageName}@${versionOrTag} 元数据 JSON 失败`,
+      true,
+    );
   }
   const version = typeof meta.version === 'string' ? meta.version.trim() : '';
   const tarballUrl =
@@ -157,18 +142,12 @@ async function fetchVersionMeta(
       ? meta.dist.tarball.trim()
       : buildNpmTarballUrl(cli.packageName, version, base);
   if (version === '' || !/^https?:\/\//i.test(tarballUrl)) {
-    return {
-      ok: false,
-      transient: false,
-      message: `npm 元数据缺少合法 version 或 tarball (${url})`,
-    };
+    return fail(`npm 元数据缺少合法 version 或 tarball (${url})`);
   }
   if (/^https:\/\//i.test(base) && !/^https:\/\//i.test(tarballUrl)) {
-    return {
-      ok: false,
-      transient: false,
-      message: `拒绝从 HTTPS 注册表降级至非 HTTPS 的 tarball 地址 (${tarballUrl})`,
-    };
+    return fail(
+      `拒绝从 HTTPS 注册表降级至非 HTTPS 的 tarball 地址 (${tarballUrl})`,
+    );
   }
   return {
     ok: true,
@@ -185,7 +164,7 @@ async function fetchVersionMeta(
 
 /** 构造与 `DiscoveredHomebrewCli` 对应的 `HomebrewFormulaSpec` */
 export function buildFormulaSpec(
-  cli: DiscoveredHomebrewCli,
+  cli: PublishedFormulaCli,
   version: string,
   tarballUrl: string,
   sha256: string,
@@ -207,26 +186,14 @@ export function buildFormulaSpec(
 }
 
 const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolveTimer) => {
-    setTimeout(resolveTimer, ms);
-  });
+  new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
 
-/** 为 `.tgz` 重试请求附加缓存穿透查询参数, 绕过边缘 CDN 的 404 负缓存 */
-export function appendCacheBuster(rawUrl: string, tag: string): string {
-  const url = new URL(rawUrl);
-  url.searchParams.set('_cb', tag);
-  return url.toString();
-}
-
-async function fetchTarballOnce(
+const fetchTarballOnce = (
   requestUrl: string,
   fetchFn: FetchLike,
   timeoutMs: number,
-): Promise<
-  | { ok: true; response: Response }
-  | { ok: false; transient: boolean; status?: number; message: string }
-> {
-  return await fetchWithRedirectGuard(
+) =>
+  fetchWithRedirectGuard(
     requestUrl,
     {
       headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
@@ -234,16 +201,18 @@ async function fetchTarballOnce(
     },
     fetchFn,
   );
-}
 
 async function downloadVerifiedTarball(
-  cli: DiscoveredHomebrewCli,
-  meta: Extract<VersionMetaResult, { ok: true }>,
+  cli: PublishedFormulaCli,
+  meta: Pick<
+    PublishedNpmMeta,
+    'version' | 'tarballUrl' | 'integrity' | 'shasum'
+  >,
   fetchFn: FetchLike,
   timeoutMs: number,
   cacheBustTag?: string,
 ): Promise<
-  | { ok: true; spec: HomebrewFormulaSpec }
+  | { ok: true; tarball: PublishedNpmTarball }
   | { ok: false; transient: boolean; message: string }
 > {
   const useCacheBust = cacheBustTag !== undefined;
@@ -291,12 +260,12 @@ async function downloadVerifiedTarball(
   );
   return {
     ok: true,
-    spec: buildFormulaSpec(
-      cli,
-      meta.version,
-      meta.tarballUrl,
-      computeSha256Hex(bytes),
-    ),
+    tarball: {
+      version: meta.version,
+      tarballUrl: meta.tarballUrl,
+      sha256: computeSha256Hex(bytes),
+      bytes,
+    },
   };
 }
 
@@ -305,7 +274,7 @@ type MetaProbeResult =
   | { ok: false; hardError?: string; waitReason: string };
 
 async function probePublishedMeta(
-  cli: DiscoveredHomebrewCli,
+  cli: PublishedFormulaCli,
   base: string,
   minVersion: string,
   hasMinVersion: boolean,
@@ -356,106 +325,175 @@ async function probePublishedMeta(
   };
 }
 
-/**
- * 拉取已发布版本并确保满足版本可见性屏障与 tarball 可下载校验。
- */
-export async function resolvePublishedFormulaSpec(
-  cli: DiscoveredHomebrewCli,
-  options: ResolvePublishedOptions,
-): Promise<HomebrewFormulaSpec> {
-  const base = options.registry.replace(/\/+$/, '');
-  const requireWorkspace = options.requireWorkspaceVersion !== false;
-  const waitTimeoutMs = Math.max(
-    0,
-    options.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
-  );
-  const retryIntervalMs = Math.max(
-    1,
-    options.retryIntervalMs ?? DEFAULT_RETRY_INTERVAL_MS,
-  );
-  const tarballSettleMs = Math.max(
-    0,
-    options.tarballSettleMs ?? DEFAULT_TARBALL_SETTLE_MS,
-  );
-  const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
-  const fetchFn = options.fetchFn ?? (fetch as FetchLike);
-  const sleepFn = options.sleepFn ?? defaultSleep;
-  const nowFn = options.nowFn ?? Date.now;
-  const logFn =
-    options.logFn ?? ((line: string) => process.stderr.write(`${line}\n`));
+interface NormalizedFetchOptions {
+  base: string;
+  requireWorkspace: boolean;
+  waitTimeoutMs: number;
+  retryIntervalMs: number;
+  tarballSettleMs: number;
+  fetchTimeoutMs: number;
+  fetchFn: FetchLike;
+  sleepFn: (ms: number) => Promise<void>;
+  nowFn: () => number;
+  logFn: (line: string) => void;
+}
 
+function normalizeOptions(
+  options: ResolvePublishedOptions,
+): NormalizedFetchOptions {
+  return {
+    base: options.registry.replace(/\/+$/, ''),
+    requireWorkspace: options.requireWorkspaceVersion !== false,
+    waitTimeoutMs: Math.max(
+      0,
+      options.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
+    ),
+    retryIntervalMs: Math.max(
+      1,
+      options.retryIntervalMs ?? DEFAULT_RETRY_INTERVAL_MS,
+    ),
+    tarballSettleMs: Math.max(
+      0,
+      options.tarballSettleMs ?? DEFAULT_TARBALL_SETTLE_MS,
+    ),
+    fetchTimeoutMs: options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS,
+    fetchFn: options.fetchFn ?? (fetch as FetchLike),
+    sleepFn: options.sleepFn ?? defaultSleep,
+    nowFn: options.nowFn ?? Date.now,
+    logFn:
+      options.logFn ?? ((line: string) => process.stderr.write(`${line}\n`)),
+  };
+}
+
+async function waitOrThrowRetry(
+  opts: NormalizedFetchOptions,
+  deadline: number,
+  attempt: number,
+  waitReason: string,
+): Promise<void> {
+  const remaining = deadline - opts.nowFn();
+  if (remaining <= 0) {
+    throw new Error(
+      `等待 npm 发布可见超时 (${Math.round(opts.waitTimeoutMs / 1000)}s, 共 ${attempt} 次): ${waitReason}`,
+    );
+  }
+  const pauseMs = Math.min(opts.retryIntervalMs, remaining);
+  opts.logFn(
+    `⏳ ${waitReason} — 第 ${attempt} 次探测未就绪, ${Math.max(1, Math.ceil(pauseMs / 1000))}s 后重试...`,
+  );
+  await opts.sleepFn(pauseMs);
+}
+
+async function resolveMetaLoop(
+  cli: PublishedFormulaCli,
+  opts: NormalizedFetchOptions,
+  deadline: number,
+): Promise<{ meta: PublishedNpmMeta; attempts: number }> {
   const minVersion = cli.workspaceVersion.trim();
   const hasMinVersion =
-    requireWorkspace && parseSemverBasic(minVersion) !== null;
-  const deadline = nowFn() + waitTimeoutMs;
+    opts.requireWorkspace && parseSemverBasic(minVersion) !== null;
   let attempt = 0;
-  let lockedMeta: Extract<VersionMetaResult, { ok: true }> | null = null;
   let waitedForMeta = false;
-  let settledAfterMeta = false;
-  let tarballAttempt = 0;
-
   while (true) {
     attempt += 1;
-    let waitReason = '';
-
-    if (lockedMeta === null) {
-      const probe = await probePublishedMeta(
-        cli,
-        base,
-        minVersion,
-        hasMinVersion,
-        fetchFn,
-        fetchTimeoutMs,
-      );
-      if (probe.ok) {
-        lockedMeta = probe.meta;
-        const remainingForSettle = deadline - nowFn();
-        if (
-          waitedForMeta &&
-          !settledAfterMeta &&
-          tarballSettleMs > 0 &&
-          remainingForSettle > 0
-        ) {
-          settledAfterMeta = true;
-          const settleMs = Math.min(tarballSettleMs, remainingForSettle);
-          logFn(
-            `⏳ ${cli.packageName}@${lockedMeta.version} 元数据刚可见, 等待 ${Math.max(1, Math.ceil(settleMs / 1000))}s 待 npm tarball 复制就绪...`,
-          );
-          await sleepFn(settleMs);
-        }
-      } else {
-        if (probe.hardError !== undefined) throw new Error(probe.hardError);
-        waitedForMeta = true;
-        waitReason = probe.waitReason;
-      }
-    }
-
-    if (lockedMeta !== null) {
-      tarballAttempt += 1;
-      const cacheBustTag =
-        tarballAttempt > 1 ? `${nowFn()}-${tarballAttempt}` : undefined;
-      const dl = await downloadVerifiedTarball(
-        cli,
-        lockedMeta,
-        fetchFn,
-        fetchTimeoutMs,
-        cacheBustTag,
-      );
-      if (dl.ok) return dl.spec;
-      if (!dl.transient) throw new Error(dl.message);
-      waitReason = dl.message;
-    }
-
-    const remaining = deadline - nowFn();
-    if (remaining <= 0) {
-      throw new Error(
-        `等待 npm 发布可见超时 (${Math.round(waitTimeoutMs / 1000)}s, 共 ${attempt} 次): ${waitReason}`,
-      );
-    }
-    const pauseMs = Math.min(retryIntervalMs, remaining);
-    logFn(
-      `⏳ ${waitReason} — 第 ${attempt} 次探测未就绪, ${Math.max(1, Math.ceil(pauseMs / 1000))}s 后重试...`,
+    const probe = await probePublishedMeta(
+      cli,
+      opts.base,
+      minVersion,
+      hasMinVersion,
+      opts.fetchFn,
+      opts.fetchTimeoutMs,
     );
-    await sleepFn(pauseMs);
+    if (probe.ok) {
+      return { meta: { ...probe.meta, waitedForMeta }, attempts: attempt };
+    }
+    if (probe.hardError !== undefined) throw new Error(probe.hardError);
+    waitedForMeta = true;
+    await waitOrThrowRetry(opts, deadline, attempt, probe.waitReason);
   }
+}
+
+async function downloadTarballLoop(
+  cli: PublishedFormulaCli,
+  meta: PublishedNpmMeta,
+  opts: NormalizedFetchOptions,
+  deadline: number,
+  startAttempt: number,
+): Promise<PublishedNpmTarball> {
+  const remainingForSettle = deadline - opts.nowFn();
+  if (
+    meta.waitedForMeta &&
+    opts.tarballSettleMs > 0 &&
+    remainingForSettle > 0
+  ) {
+    const settleMs = Math.min(opts.tarballSettleMs, remainingForSettle);
+    opts.logFn(
+      `⏳ ${cli.packageName}@${meta.version} 元数据刚可见, 等待 ${Math.max(1, Math.ceil(settleMs / 1000))}s 待 npm tarball 复制就绪...`,
+    );
+    await opts.sleepFn(settleMs);
+  }
+  let attempt = startAttempt;
+  let tarballAttempt = 0;
+  while (true) {
+    tarballAttempt += 1;
+    const tag =
+      tarballAttempt > 1 ? `${opts.nowFn()}-${tarballAttempt}` : undefined;
+    const dl = await downloadVerifiedTarball(
+      cli,
+      meta,
+      opts.fetchFn,
+      opts.fetchTimeoutMs,
+      tag,
+    );
+    if (dl.ok) return dl.tarball;
+    if (!dl.transient) throw new Error(dl.message);
+    await waitOrThrowRetry(opts, deadline, attempt, dl.message);
+    attempt += 1;
+  }
+}
+
+/** 仅执行 npm 版本可见性屏障探测, 确认满足工作区版本下限后返回已锁定元数据 */
+export async function resolvePublishedVersionMeta(
+  cli: PublishedFormulaCli,
+  options: ResolvePublishedOptions,
+): Promise<PublishedNpmMeta> {
+  const opts = normalizeOptions(options);
+  return (await resolveMetaLoop(cli, opts, opts.nowFn() + opts.waitTimeoutMs))
+    .meta;
+}
+
+/** 按已锁定 npm 元数据下载并校验 `.tgz` 字节 (含缓冲与 `_cb` 缓存穿透重试) */
+export async function downloadPublishedNpmTarball(
+  cli: PublishedFormulaCli,
+  meta: PublishedNpmMeta,
+  options: ResolvePublishedOptions,
+): Promise<PublishedNpmTarball> {
+  const opts = normalizeOptions(options);
+  return await downloadTarballLoop(
+    cli,
+    meta,
+    opts,
+    opts.nowFn() + opts.waitTimeoutMs,
+    1,
+  );
+}
+
+/** 拉取已发布版本并确保满足版本可见性屏障与 tarball 完整性校验, 返回原始 `.tgz` 字节 */
+export async function resolvePublishedNpmTarball(
+  cli: PublishedFormulaCli,
+  options: ResolvePublishedOptions,
+): Promise<PublishedNpmTarball> {
+  const opts = normalizeOptions(options);
+  const deadline = opts.nowFn() + opts.waitTimeoutMs;
+  const { meta, attempts } = await resolveMetaLoop(cli, opts, deadline);
+  return await downloadTarballLoop(cli, meta, opts, deadline, attempts);
+}
+
+/** 拉取已发布版本并确保满足版本可见性屏障与 tarball 可下载校验 */
+export async function resolvePublishedFormulaSpec(
+  cli: PublishedFormulaCli,
+  options: ResolvePublishedOptions,
+): Promise<HomebrewFormulaSpec> {
+  const res = await resolvePublishedNpmTarball(cli, options);
+  return buildFormulaSpec(cli, res.version, res.tarballUrl, res.sha256);
 }

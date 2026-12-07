@@ -81,3 +81,62 @@ export async function fetchWithRedirectGuard(
     message: `超过最大重定向次数 (${MAX_REDIRECT_HOPS}): ${initialUrl}`,
   };
 }
+
+/** 判定 HTTP 状态码是否属于可重试的瞬态传播/网关延迟 */
+export function isTransientHttpStatus(status: number): boolean {
+  return status === 404 || status === 408 || status === 429 || status >= 500;
+}
+
+/** 为 `.tgz` 重试请求附加缓存穿透查询参数, 绕过边缘 CDN 的 404 负缓存 */
+export function appendCacheBuster(rawUrl: string, tag: string): string {
+  const url = new URL(rawUrl);
+  url.searchParams.set('_cb', tag);
+  return url.toString();
+}
+
+export interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string;
+}
+
+/** 解析基础 SemVer 版本串 (可选 v 前缀、预发布与构建元信息) */
+export function parseSemverBasic(raw: string): ParsedSemver | null {
+  const m =
+    /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+      raw.trim(),
+    );
+  if (m === null) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] ?? '',
+  };
+}
+
+/** 比较两个 SemVer 版本 (-1: a < b, 0: a == b, 1: a > b, null: 任一非法) */
+export function compareSemverVersion(a: string, b: string): -1 | 0 | 1 | null {
+  const pa = parseSemverBasic(a);
+  const pb = parseSemverBasic(b);
+  if (pa === null || pb === null) return null;
+  for (const [x, y] of [
+    [pa.major, pb.major],
+    [pa.minor, pb.minor],
+    [pa.patch, pb.patch],
+  ] as const) {
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  if (pa.prerelease === pb.prerelease) return 0;
+  if (pa.prerelease === '') return 1;
+  if (pb.prerelease === '') return -1;
+  return pa.prerelease < pb.prerelease ? -1 : 1;
+}
+
+/** 判断 `actual` 是否大于等于 `expected` */
+export function isVersionAtLeast(actual: string, expected: string): boolean {
+  if (actual.trim() === expected.trim()) return true;
+  const cmp = compareSemverVersion(actual, expected);
+  return cmp !== null && cmp >= 0;
+}

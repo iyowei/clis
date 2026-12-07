@@ -29,9 +29,11 @@ macOS 和 Linux 开发者平时装命令行工具, 最顺手的指令往往不�
 最怕的事情是每次仓里新加一个工具或者发一版新版本号, 还得人工去别的地方改一份硬编码名单或版本号表, 改漏一处两边立刻脱节。因此 [scripts/lib/homebrew-formula-core.ts](../../scripts/lib/homebrew-formula-core.ts) 里的 `discoverHomebrewClis` 不读任何静态配置表, 而是直接复用工作区唯一事实源 `listWorkspacePackages` 扫描磁盘上的全部 `package.json`, 用两道硬门槛自动筛出符合条件的带 `bin` CLI 包:
 
 1. **必须已公开发布 (`private !== true`)**: 还在孵化或者准备首发阶段的包都会按 [包分类与发布协议](package-classification.md) 在 `package.json` 标上 `"private": true`, 扫描器自动跳过它们并记下跳过原因 (`包标记为 private: true`)。等这个包按 [npm 发布与新包首发操作指南](../releasing.md) 移除 `private` 完成首发后, 下一次同步自动纳管, 不用回来改公式生成代码。
-2. **必须声明零运行期外部依赖 (`listRuntimeDeps === []`)**: 扫描器把 `dependencies`、`peerDependencies` 与 `optionalDependencies` 并到一起检查 (构建期已经打进单文件产物的 `devDependencies` 不算在内)。只要运行期还留着外部包依赖, 在 Homebrew 的无网沙箱里就不可能仅靠拆包就跑起来, 必须额外维护一套极繁琐的 Ruby `resource` 块或补全离线依赖树。
+2. **默认零运行期外部依赖 (`npm-tarball`), 或显式登记纯 JS 离线捆绑模式 (`offline-bundle`)**: 扫描器把 `dependencies`、`peerDependencies` 与 `optionalDependencies` 并到一起检查 (构建期已经打进单文件产物的 `devDependencies` 不算在内)。
+   - **默认 `npm-tarball` 模式**: 零运行期依赖的包直接复用官方 npm `.tgz` (几百 KB), 在 Homebrew 无网沙箱里拆包即用;
+   - **显式 `offline-bundle` 模式**: 若某个公开发布 CLI 仅依赖纯 JS 运行期包 (例如 `rim` 依赖的 `lighthouse` 与 `axe-core`, 全依赖树 0 原生二进制、0 安装期生命周期脚本), 可在 [tools.manifest.json](../../tools.manifest.json) 的 `homebrew` 段显式声明 `"bundleMode": "offline-bundle"`。同步流水线在发版后自动基于验真后的 npm `.tgz`, 通过隔离 `bun install --production --ignore-scripts --linker=hoisted --backend=copyfile` 装配出三端逐字节一致的纯 JS 离线压缩包 (`<formula>-homebrew-<version>.tar.gz`, 经 [scripts/lib/homebrew-bundle-audit.ts](../../scripts/lib/homebrew-bundle-audit.ts) 强制核验 0 原生二进制 / ELF / Mach-O / PE 魔数、0 `binding.gyp` / `gypfile`、0 `preinstall`/`install`/`postinstall` 脚本、0 符号链接且 `dist/manifest.json` 摘要完好, 经 [scripts/lib/homebrew-tar.ts](../../scripts/lib/homebrew-tar.ts) 确定性打包), 并由 [scripts/lib/homebrew-github-release.ts](../../scripts/lib/homebrew-github-release.ts) 幂等挂载到本仓对应 GitHub Release (`<packageName>@<version>`)。npm 压缩包本身保持轻盈不变, Homebrew 用户同样在断网沙箱内零联网一键安装。
 
-当前仓库里 `fan` (仅限 macOS)、`sweep`、`codd` 和 `wake` 全部通过这两道门槛; 其余三个 CLI 会被自动跳过 (`eligible: false`): `create-clis` 与 `rim` (`@iyowei/rim-cli`) 因声明了运行期外部依赖 (`prettier` / `@trivago/prettier-plugin-sort-imports`、`lighthouse` / `axe-core`) 继续走包管理器与 [跨平台统一安装器](unified-installer.md), 而 `doze` (`@iyowei/doze-cli`) 当前标有 `"private": true` 尚未在 npm 公开发布, 待首发后自动纳管。
+当前仓库里 `fan` (仅限 macOS)、`sweep`、`codd`、`wake` (以上四者为 `npm-tarball` 模式) 以及 `rim` (`offline-bundle` 模式, 离线捆绑 `lighthouse` 与 `axe-core`) 全部符合资格 (`eligible: true`); 其余两个 CLI 会被自动跳过 (`eligible: false`): `create-clis` 声明了运行期外部依赖 (`prettier` / `@trivago/prettier-plugin-sort-imports`) 且未登记 `offline-bundle`, 继续走 `bun create` / `npm create` 与 [跨平台统一安装器](unified-installer.md), 而 `doze` (`@iyowei/doze-cli`) 当前标有 `"private": true` 尚未在 npm 公开发布, 待首发后自动纳管。
 
 ### 顺手过一遍 `brew audit --strict` 的元数据清洗
 
@@ -78,13 +80,14 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 
 ## 5. 怎么把公式安全写进仓库并且不踩并发
 
-同步逻辑统一收口在 [scripts/homebrew-formula.ts](../../scripts/homebrew-formula.ts), 提供三个子命令给本地维护者和 GitHub Actions 共用:
+同步逻辑统一收口在 [scripts/homebrew-formula.ts](../../scripts/homebrew-formula.ts), 提供四个子命令给本地维护者和 GitHub Actions 共用:
 
-- `list`: 离线扫描工作区全部带 `bin` 的包, 列出符合条件 (`[eligible]`) 与被跳过 (`[skipped]`) 的包及原因;
-- `generate`: 支持把单个或全部合格包的公式写到 `--out-dir <dir>/Formula/<name>.rb` (加 `--with-readme` 顺带生成 `Tap` 根目录的 `README.md`, `Tap` 即 Homebrew 的第三方配方仓库), 加上 `--from-local` 时可以不联网用全零占位 SHA-256 做离线预览, 加上 `--verify-ruby` 会逐个调用 `ruby -c` 核验语法;
-- `sync`: 浅克隆目标 `Tap` 仓库 (`iyowei/homebrew-tap`, `--depth 1`), 更新受管公式, 只在 `git status --porcelain` 确实有变更时才以 `github-actions[bot]` 身份提交并推送, 无变化直接零提交退出。如果将来 `iyowei/homebrew-tap` 里还手工放了别的非本仓公式 (`hasForeignFormula`), 在同步全量工具时不会贸然覆盖根目录 `README.md` (除非显式传 `--with-readme`), 也支持 `--dry-run` 预览完整 `git diff` 而不推送, 所有异常日志都会把 `HOMEBREW_TAP_TOKEN` 脱敏成 `***`。
+- `list`: 离线扫描工作区全部带 `bin` 的包, 列出符合条件 (`[eligible]`, 标注 `offline-bundle` 模式) 与被跳过 (`[skipped]`) 的包及原因;
+- `generate`: 支持把单个或全部合格包的公式写到 `--out-dir <dir>/Formula/<name>.rb` (加 `--with-readme` 顺带生成 `Tap` 根目录的 `README.md`, `Tap` 即 Homebrew 的第三方配方仓库), 加上 `--from-local` 时可以不联网用全零占位 SHA-256 做离线预览 (`offline-bundle` 包指向对应 GitHub Release 资产 URL), 加上 `--verify-ruby` 会逐个调用 `ruby -c` 核验语法;
+- `bundle`: 针对 `offline-bundle` 包 (`rim`) 在本地装配、审计并写出 `<formula>-homebrew-<version>.tar.gz` 与 `.sha256` (支持 `--from-local` + `--offline-workspace-deps` 零外网端到端自检);
+- `sync`: 对 `npm-tarball` 包拉取验真 npm `.tgz`, 对 `offline-bundle` 包先查对应 GitHub Release 是否已挂载完整离线资产 (已有则直接下载验真 SHA-256 幂等复用, 避免无关包发版重复打包或覆盖不可变资产; 缺失时现场装配、纯 JS 审计并在非 `--dry-run` 时经 `GITHUB_TOKEN` 上传至 `uploads.github.com` 取得权威 `browser_download_url`, `Authorization` 凭据严格限定 GitHub API/Upload 域且永不外泄至下载重定向); 随后浅克隆目标 `Tap` 仓库 (`iyowei/homebrew-tap`, `--depth 1`), 更新受管公式, 只在 `git status --porcelain` 确实有变更时才以 `github-actions[bot]` 身份提交并推送, 无变化直接零提交退出。如果将来 `iyowei/homebrew-tap` 里还手工放了别的非本仓公式 (`hasForeignFormula`), 在同步全量工具时不会贸然覆盖根目录 `README.md` (除非显式传 `--with-readme`), 也支持 `--dry-run` 预览完整 `git diff` 而不上传资产也不推送, 所有异常日志都会把 `HOMEBREW_TAP_TOKEN` 与 `GITHUB_TOKEN` 脱敏成 `***`。
 
-自动化触发入口是 [.github/workflows/homebrew-tap.yml](../../.github/workflows/homebrew-tap.yml), 守在 `CI & Release` 成功结束之后运行 (也支持手动 `workflow_dispatch` 指定 `dry_run` 或单个 `tool` 输入参数, 由工作流转换为 `--dry-run` / `--tool`), 具体操作步骤见 [npm 发布与新包首发操作指南](../releasing.md) §6。这条工作流里有三道特意加上的护栏:
+自动化触发入口是 [.github/workflows/homebrew-tap.yml](../../.github/workflows/homebrew-tap.yml), 守在 `CI & Release` 成功结束之后运行 (声明 `permissions: contents: write` 并注入内置 `GITHUB_TOKEN` 以向本仓 GitHub Release 挂载 `offline-bundle` 离线资产; 也支持手动 `workflow_dispatch` 指定 `dry_run` 或单个 `tool` 输入参数, 由工作流转换为 `--dry-run` / `--tool`), 具体操作步骤见 [npm 发布与新包首发操作指南](../releasing.md) §6。这条工作流里有三道特意加上的护栏:
 
 - **显式检出 `main` 分支**: `workflow_run` 事件默认检出上下文未必对齐刚被发版流程推进的 `main` 最新提交, 必须显式指定 `actions/checkout` 的 `ref: main`, 才能拿到递增后的最新 `workspaceVersion`。
 - **串行并发组防推送冲突**: 配置 `concurrency: { group: homebrew-tap-sync, cancel-in-progress: false }`, 连发两次版时第二个同步任务排队等前一个推完再开始, 不跟目标 `Tap` 仓库抢推送导致 non-fast-forward 拒收。
@@ -101,7 +104,7 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 3. **升级后核验 `opt/<formula>` 真实生效版本**: Homebrew 这边有时候 `brew upgrade` 跑完返回退出码 `0`, 实际却因为本地 `Tap` 缓存还没拉到刚刚发出的新配方、或者用户环境变量设了 `HOMEBREW_NO_AUTO_UPDATE`, 导致装完还停在旧版本。`@iyowei/cli-updater` 不会盲信退出码, 而是去读 `<prefix>/opt/<formula>/libexec/package.json` 的真实 `version`: 如果发现远端有新版而本地版本根本没动, 会明确提醒 `Tap` 可能尚未刷新, 并给出 `brew update && brew upgrade <tap>/<formula>` 命令。收尾还会再扫一遍 `PATH`, 如果在 Homebrew 目录前面还遮着以前通过 `npm` 或一键脚本装的同名命令 (`warnIfHomebrewBinShadowed`), 当场提醒以免升级完敲命令跑的还是旧副本。
 4. **卸载时先停守护、再卸公式、最后清配置**: 跑 `<cli> uninstall` 命中 Homebrew 来源时, `@iyowei/cli-updater` 照样严格遵循声明式钩子顺序: 先调工具专属钩子清理系统级资源 (比如 `fan` 先卸载 `LaunchDaemon`), 再执行 `brew uninstall <tap>/<formula>` 卸掉公式本体, 接着清理 `~/.config/<tool>` 标准配置 (除非传了 `--keep-config`), 最后复查 `PATH` 残影。
 
-配方发现、Ruby 语法离线自证 (`ruby -c`) 以及模拟 `/latest` 命中旧缓存、元数据锁定与 `tarballSettleMs` 缓冲、瞬态 404/503 重试、`_cb` 缓存穿透及严格镜像回退、超时失败与 `--allow-stale` 放行的全套契约均已在 [scripts/homebrew-formula.test.ts](../../scripts/homebrew-formula.test.ts) 纳入自动化测试。整条链跑通后, 仓里平时发一次普通的 `feat` 或 `fix` 提交, `npm` 发布与 `iyowei/homebrew-tap` 公式更新就能一次顺着发版流水线自动对齐, 从发包、同步配方到用户在终端敲下自更新, 彻底告别人工搬运版本号和 SHA-256。
+配方发现、Ruby 语法离线自证 (`ruby -c`)、纯 JS 离线捆绑包确定性 USTAR/PAX 打包、ELF/Mach-O/PE 原生二进制与安装脚本审计、GitHub Release 幂等资产复用与安全上传, 以及模拟 `/latest` 命中旧缓存、元数据锁定与 `tarballSettleMs` 缓冲、瞬态 404/503 重试、`_cb` 缓存穿透及严格镜像回退、超时失败与 `--allow-stale` 放行的全套契约均已在 [scripts/homebrew-formula.test.ts](../../scripts/homebrew-formula.test.ts)、[scripts/homebrew-offline-bundle.test.ts](../../scripts/homebrew-offline-bundle.test.ts) 与 [scripts/homebrew-github-release.test.ts](../../scripts/homebrew-github-release.test.ts) 纳入自动化测试。整条链跑通后, 仓里平时发一次普通的 `feat` 或 `fix` 提交, `npm` 发布与 `iyowei/homebrew-tap` 公式更新就能一次顺着发版流水线自动对齐, 从发包、同步配方到用户在终端敲下自更新, 彻底告别人工搬运版本号和 SHA-256。
 
 ---
 
@@ -112,10 +115,11 @@ Homebrew 官方规范 (`brew audit --strict`) 对公式里的 `desc` 挑剔得�
 | 2026-12-03 | 初稿: 轻量 npm tarball + `depends_on "bun"` 方案、自动准入发现、隔离 `libexec` 垫片、npm CDN 缓存绕过屏障、Tap 同步工作流与 `@iyowei/cli-updater` 对接设计 |
 | 2026-12-03 | 加固 npm 传播屏障: 锁定已就绪元数据、元数据刚可见后缓冲 `5s` 防撞 `.tgz` 复制竞态、`.tgz` 重试附加 `_cb` 穿透边缘 404 负缓存并将默认超时放宽至 `420s`      |
 | 2026-12-04 | 同步 `HOMEBREW_TOOL_CATALOG` 由 `tools.manifest.json` 经 `buildHomebrewCatalog()` 单源派生                                                                 |
+| 2026-12-07 | 新增 `offline-bundle` 纯 JS 离线捆绑模式 (纳管 `rim` / `brew install iyowei/tap/rim`): 确定性 USTAR/PAX 打包、零原生二进制审计与 GitHub Release 幂等挂载   |
 
 ## 相关
 
 - 孪生分发与同步专篇: [跨平台统一安装器](unified-installer.md)、[工具清单与启动器单源流水线](tool-registry-and-launcher-pipeline.md)
 - 架构决策记录: [ADR 0029](../adrs/0029-unified-installer-and-homebrew-distribution.md)、[ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)、[ADR 0009](../adrs/0009-npm-distribution-form.md)、[ADR 0026](../../packages/fan/docs/adrs/0026-native-macos-c-helper.md)、[ADR 0027](../../packages/cli-updater/docs/adrs/0027-cli-updater-inline-isolated-engine.md)
 - 治理与发布操作: [npm 发布与新包首发操作指南](../releasing.md)、[包分类与发布协议](package-classification.md)
-- 源码与测试守门: [scripts/homebrew-formula.ts](../../scripts/homebrew-formula.ts)、[scripts/lib/homebrew-formula-core.ts](../../scripts/lib/homebrew-formula-core.ts)、[scripts/lib/homebrew-npm-fetch.ts](../../scripts/lib/homebrew-npm-fetch.ts)、[.github/workflows/homebrew-tap.yml](../../.github/workflows/homebrew-tap.yml)、[scripts/homebrew-formula.test.ts](../../scripts/homebrew-formula.test.ts)
+- 源码与测试守门: [scripts/homebrew-formula.ts](../../scripts/homebrew-formula.ts)、[scripts/lib/homebrew-formula-core.ts](../../scripts/lib/homebrew-formula-core.ts)、[scripts/lib/homebrew-npm-fetch.ts](../../scripts/lib/homebrew-npm-fetch.ts)、[scripts/lib/homebrew-offline-bundle.ts](../../scripts/lib/homebrew-offline-bundle.ts)、[scripts/lib/homebrew-bundle-audit.ts](../../scripts/lib/homebrew-bundle-audit.ts)、[scripts/lib/homebrew-tar.ts](../../scripts/lib/homebrew-tar.ts)、[scripts/lib/homebrew-github-release.ts](../../scripts/lib/homebrew-github-release.ts)、[.github/workflows/homebrew-tap.yml](../../.github/workflows/homebrew-tap.yml)、[scripts/homebrew-formula.test.ts](../../scripts/homebrew-formula.test.ts)、[scripts/homebrew-offline-bundle.test.ts](../../scripts/homebrew-offline-bundle.test.ts)、[scripts/homebrew-github-release.test.ts](../../scripts/homebrew-github-release.test.ts)

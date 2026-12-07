@@ -1,10 +1,11 @@
 /**
- * Homebrew Formula 生成、语法验证与 Tap 同步脚本 (`iyowei/homebrew-tap`)。
+ * Homebrew Formula 生成、纯 JS 离线捆绑包装配、语法验证与 Tap 同步脚本 (`iyowei/homebrew-tap`)。
  *
  * 用法:
  * - `bun scripts/homebrew-formula.ts list`
- * - `bun scripts/homebrew-formula.ts generate [--out-dir <dir>] [--tool <name>] [--registry <url>] [--from-local] [--with-readme] [--verify-ruby]`
- * - `bun scripts/homebrew-formula.ts sync [--tap-repo <owner/repo>] [--branch <name>] [--tool <name>] [--registry <url>] [--dry-run] [--verify-ruby]`
+ * - `bun scripts/homebrew-formula.ts generate [--out-dir <dir>] [--tool <name>] [--registry <url>] [--release-repo <o/r>] [--from-local] [--with-readme] [--verify-ruby]`
+ * - `bun scripts/homebrew-formula.ts bundle --tool <name> --out-dir <dir> [--from-local] [--offline-workspace-deps] [--registry <url>]`
+ * - `bun scripts/homebrew-formula.ts sync [--tap-repo <o/r>] [--release-repo <o/r>] [--branch <name>] [--tool <name>] [--registry <url>] [--dry-run] [--verify-ruby]`
  */
 import { spawnSync } from 'node:child_process';
 import {
@@ -18,157 +19,35 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  DEFAULT_NPM_REGISTRY,
-  DEFAULT_TAP_REPO,
+  HOMEBREW_CLI_HELP,
+  type HomebrewCliFlags,
+  parseHomebrewCliFlags,
+} from './lib/homebrew-cli-args.ts';
+import {
   type DiscoveredHomebrewCli,
   type HomebrewFormulaSpec,
+  buildGithubReleaseAssetUrl,
+  buildHomebrewBundleAssetName,
   buildNpmTarballUrl,
   discoverHomebrewClis,
   renderHomebrewFormula,
   renderTapReadme,
 } from './lib/homebrew-formula-core.ts';
+import { resolveOfflineBundleFormulaSpec } from './lib/homebrew-github-release.ts';
 import {
-  DEFAULT_WAIT_TIMEOUT_MS,
   buildFormulaSpec,
   resolvePublishedFormulaSpec,
+  resolvePublishedNpmTarball,
 } from './lib/homebrew-npm-fetch.ts';
+import {
+  assembleOfflineHomebrewBundle,
+  copyWorkspaceRuntimeDeps,
+  packLocalWorkspaceCliTarball,
+} from './lib/homebrew-offline-bundle.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PLACEHOLDER_SHA256 = '0'.repeat(64);
-
-interface CliFlags {
-  subcommand: 'list' | 'generate' | 'sync' | 'help';
-  outDir?: string;
-  tool?: string;
-  registry: string;
-  tapRepo: string;
-  branch: string;
-  waitSeconds: number;
-  allowStale: boolean;
-  fromLocal: boolean;
-  withReadme: boolean;
-  verifyRuby: boolean;
-  dryRun: boolean;
-  ssh: boolean;
-}
-
-const HELP_TEXT = [
-  'Homebrew Formula 生成与 Tap 同步工具',
-  '',
-  '用法:',
-  '  bun scripts/homebrew-formula.ts list',
-  '  bun scripts/homebrew-formula.ts generate [--out-dir <dir>] [--tool <name>] [--registry <url>] [--from-local] [--with-readme] [--verify-ruby]',
-  '  bun scripts/homebrew-formula.ts sync [--tap-repo <owner/repo>] [--branch <name>] [--tool <name>] [--registry <url>] [--dry-run] [--verify-ruby]',
-  '',
-  '选项:',
-  '  --out-dir <dir>       输出目录 (generate 指定时写入 <dir>/Formula/<name>.rb)',
-  '  --tool <name>         仅处理指定单个工具 (如 fan / sweep / codd)',
-  `  --registry <url>      npm registry 地址 (默认 ${DEFAULT_NPM_REGISTRY})`,
-  `  --tap-repo <o/r>      Homebrew Tap GitHub 仓库 (默认 ${DEFAULT_TAP_REPO})`,
-  '  --branch <name>       Tap 目标分支 (默认 main)',
-  `  --wait-seconds <sec>  等待 npm 可见 >= 工作区版本的最长秒数 (默认 ${DEFAULT_WAIT_TIMEOUT_MS / 1000})`,
-  '  --allow-stale         允许 npm /latest 低于工作区版本 (跳过新版可见性屏障)',
-  '  --from-local          离线模式: 使用工作区版本与占位 SHA-256 生成 (本地预览/语法校验)',
-  '  --with-readme         同步在输出目录根生成 Tap README.md',
-  '  --verify-ruby         对生成的每个 .rb 文件调用 ruby -c 执行语法检查',
-  '  --dry-run             仅生成并显示 git diff 摘要, 不推送远端 Tap 仓库',
-  '  --ssh                 sync 时使用 git@github.com SSH 协议克隆与推送',
-  '  -h, --help            显示本帮助',
-  '',
-].join('\n');
-
-function parseFlags(argv: readonly string[]): CliFlags {
-  const flags: CliFlags = {
-    subcommand: 'help',
-    registry: DEFAULT_NPM_REGISTRY,
-    tapRepo: DEFAULT_TAP_REPO,
-    branch: 'main',
-    waitSeconds: DEFAULT_WAIT_TIMEOUT_MS / 1000,
-    allowStale: false,
-    fromLocal: false,
-    withReadme: false,
-    verifyRuby: false,
-    dryRun: false,
-    ssh: false,
-  };
-  const first = argv[0];
-  if (
-    first === undefined ||
-    first === '-h' ||
-    first === '--help' ||
-    first === 'help'
-  ) {
-    return flags;
-  }
-  if (first !== 'list' && first !== 'generate' && first !== 'sync') {
-    throw new Error(`未知子命令: ${first} (支持 list | generate | sync)`);
-  }
-  flags.subcommand = first;
-
-  const boolMap: Readonly<
-    Record<
-      string,
-      | 'allowStale'
-      | 'fromLocal'
-      | 'withReadme'
-      | 'verifyRuby'
-      | 'dryRun'
-      | 'ssh'
-    >
-  > = {
-    '--allow-stale': 'allowStale',
-    '--from-local': 'fromLocal',
-    '--with-readme': 'withReadme',
-    '--verify-ruby': 'verifyRuby',
-    '--dry-run': 'dryRun',
-    '--ssh': 'ssh',
-  };
-  const valMap: Readonly<
-    Record<string, 'outDir' | 'tool' | 'registry' | 'tapRepo' | 'branch'>
-  > = {
-    '--out-dir': 'outDir',
-    '--tool': 'tool',
-    '--registry': 'registry',
-    '--tap-repo': 'tapRepo',
-    '--branch': 'branch',
-  };
-
-  for (let i = 1; i < argv.length; i += 1) {
-    const arg = argv[i]!;
-    if (arg === '-h' || arg === '--help') {
-      flags.subcommand = 'help';
-      return flags;
-    }
-    const boolKey = boolMap[arg];
-    if (boolKey !== undefined) {
-      flags[boolKey] = true;
-      continue;
-    }
-    if (arg === '--wait-seconds') {
-      const raw = argv[i + 1];
-      const num = raw !== undefined ? Number(raw) : Number.NaN;
-      if (!Number.isFinite(num) || num < 0) {
-        throw new Error(`选项 --wait-seconds 需要非负数字: "${raw ?? ''}"`);
-      }
-      flags.waitSeconds = num;
-      i += 1;
-      continue;
-    }
-    const valKey = valMap[arg];
-    if (valKey !== undefined) {
-      const val = argv[i + 1];
-      if (val === undefined || val.startsWith('-')) {
-        throw new Error(`选项 ${arg} 缺少取值`);
-      }
-      flags[valKey] = val;
-      i += 1;
-      continue;
-    }
-    throw new Error(`未知参数: ${arg}`);
-  }
-  return flags;
-}
 
 function verifyRubySyntax(files: readonly string[]): void {
   for (const file of files) {
@@ -224,38 +103,77 @@ function runGit(
   };
 }
 
+function maskSecrets(
+  text: string,
+  secrets: readonly (string | undefined)[],
+): string {
+  let out = text;
+  for (const raw of secrets) {
+    const token = raw?.trim();
+    if (token !== undefined && token !== '') {
+      out = out.replaceAll(token, '***');
+    }
+  }
+  return out;
+}
+
 async function resolveSpecs(
   targets: readonly DiscoveredHomebrewCli[],
-  flags: CliFlags,
-  fromLocal: boolean,
+  flags: HomebrewCliFlags,
+  mode: { fromLocal: boolean; uploadToRelease: boolean },
 ): Promise<HomebrewFormulaSpec[]> {
+  const githubToken = process.env.GITHUB_TOKEN?.trim();
   const specs: HomebrewFormulaSpec[] = [];
   for (const cli of targets) {
-    specs.push(
-      fromLocal
-        ? buildFormulaSpec(
-            cli,
-            cli.workspaceVersion,
-            buildNpmTarballUrl(
+    if (mode.fromLocal) {
+      const url =
+        cli.bundleMode === 'offline-bundle'
+          ? buildGithubReleaseAssetUrl(
+              flags.releaseRepo,
+              cli.packageName,
+              cli.workspaceVersion,
+              cli.formula,
+            )
+          : buildNpmTarballUrl(
               cli.packageName,
               cli.workspaceVersion,
               flags.registry,
-            ),
-            PLACEHOLDER_SHA256,
-          )
-        : await resolvePublishedFormulaSpec(cli, {
-            registry: flags.registry,
-            requireWorkspaceVersion: !flags.allowStale,
-            waitTimeoutMs: flags.waitSeconds * 1000,
-          }),
+            );
+      specs.push(
+        buildFormulaSpec(cli, cli.workspaceVersion, url, PLACEHOLDER_SHA256),
+      );
+      continue;
+    }
+    if (cli.bundleMode === 'offline-bundle') {
+      specs.push(
+        await resolveOfflineBundleFormulaSpec(cli, {
+          registry: flags.registry,
+          releaseRepo: flags.releaseRepo,
+          githubToken,
+          uploadToRelease: mode.uploadToRelease,
+          requireWorkspaceVersion: !flags.allowStale,
+          waitTimeoutMs: flags.waitSeconds * 1000,
+        }),
+      );
+      continue;
+    }
+    specs.push(
+      await resolvePublishedFormulaSpec(cli, {
+        registry: flags.registry,
+        requireWorkspaceVersion: !flags.allowStale,
+        waitTimeoutMs: flags.waitSeconds * 1000,
+      }),
     );
   }
   return specs;
 }
 
-async function runGenerate(flags: CliFlags): Promise<void> {
+async function runGenerate(flags: HomebrewCliFlags): Promise<void> {
   const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);
-  const specs = await resolveSpecs(targets, flags, flags.fromLocal);
+  const specs = await resolveSpecs(targets, flags, {
+    fromLocal: flags.fromLocal,
+    uploadToRelease: false,
+  });
 
   if (flags.outDir === undefined) {
     const tmpDir = flags.verifyRuby
@@ -279,8 +197,9 @@ async function runGenerate(flags: CliFlags): Promise<void> {
         );
       }
     } finally {
-      if (tmpDir !== undefined)
+      if (tmpDir !== undefined) {
         rmSync(tmpDir, { recursive: true, force: true });
+      }
     }
     return;
   }
@@ -309,7 +228,66 @@ async function runGenerate(flags: CliFlags): Promise<void> {
   }
 }
 
-async function runSync(flags: CliFlags): Promise<void> {
+async function runBundle(flags: HomebrewCliFlags): Promise<void> {
+  if (flags.outDir === undefined) {
+    throw new Error('bundle 子命令必须指定 --out-dir <dir>');
+  }
+  const all = discoverHomebrewClis(REPO_ROOT);
+  const selected = selectTargetClis(all, flags.tool).filter(
+    (c) => c.bundleMode === 'offline-bundle',
+  );
+  if (selected.length === 0) {
+    throw new Error(
+      flags.tool !== undefined
+        ? `工具 "${flags.tool}" 不是 offline-bundle 模式 (无需装配离线依赖捆绑包)`
+        : '当前没有声明 offline-bundle 模式的 CLI 工具',
+    );
+  }
+  const outRoot = resolve(flags.outDir);
+  mkdirSync(outRoot, { recursive: true });
+
+  for (const cli of selected) {
+    let version = cli.workspaceVersion;
+    let npmTgzBytes: Uint8Array;
+    if (flags.fromLocal) {
+      npmTgzBytes = packLocalWorkspaceCliTarball(REPO_ROOT, cli);
+    } else {
+      const published = await resolvePublishedNpmTarball(cli, {
+        registry: flags.registry,
+        requireWorkspaceVersion: !flags.allowStale,
+        waitTimeoutMs: flags.waitSeconds * 1000,
+      });
+      version = published.version;
+      npmTgzBytes = published.bytes;
+    }
+
+    const bundle = await assembleOfflineHomebrewBundle({
+      cli,
+      version,
+      npmTgzBytes,
+      registry: flags.registry,
+      ...(flags.offlineWorkspaceDeps
+        ? {
+            installDepsFn: (pkgDir: string) =>
+              copyWorkspaceRuntimeDeps(REPO_ROOT, pkgDir),
+          }
+        : {}),
+    });
+
+    const assetName = buildHomebrewBundleAssetName(cli.formula, version);
+    const outPath = join(outRoot, assetName);
+    const shaPath = `${outPath}.sha256`;
+    writeFileSync(outPath, bundle.tarGzBytes);
+    writeFileSync(shaPath, `${bundle.sha256}  ${assetName}\n`, 'utf8');
+    const mib = (bundle.tarGzBytes.byteLength / (1024 * 1024)).toFixed(2);
+    process.stdout.write(
+      `✓ 写入 ${outPath} (${mib} MiB, ${bundle.audit.fileCount} 文件, ${bundle.audit.packageCount} 依赖包, 0 原生二进制)\n`,
+    );
+    process.stdout.write(`✓ 写入 ${shaPath} (sha256=${bundle.sha256})\n`);
+  }
+}
+
+async function runSync(flags: HomebrewCliFlags): Promise<void> {
   const tapSegs = flags.tapRepo.split('/');
   if (
     !/^[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(flags.tapRepo) ||
@@ -318,16 +296,18 @@ async function runSync(flags: CliFlags): Promise<void> {
     throw new Error(`非法 --tap-repo 参数: "${flags.tapRepo}"`);
   }
   const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);
-  const specs = await resolveSpecs(targets, flags, false);
+  const specs = await resolveSpecs(targets, flags, {
+    fromLocal: false,
+    uploadToRelease: !flags.dryRun,
+  });
   const token = process.env.HOMEBREW_TAP_TOKEN?.trim();
+  const secrets = [token, process.env.GITHUB_TOKEN];
   let remoteUrl = flags.ssh
     ? `git@github.com:${flags.tapRepo}.git`
     : `https://github.com/${flags.tapRepo}.git`;
   if (token !== undefined && token !== '') {
     remoteUrl = `https://x-access-token:${token}@github.com/${flags.tapRepo}.git`;
   }
-  const mask = (text: string): string =>
-    token ? text.replaceAll(token, '***') : text;
 
   const tmpRoot = makeTmpRoot('homebrew-tap-sync-');
   const cloneDir = join(tmpRoot, 'tap');
@@ -343,7 +323,7 @@ async function runSync(flags: CliFlags): Promise<void> {
     ]);
     if (cloneRes.status !== 0) {
       throw new Error(
-        `克隆 ${flags.tapRepo} (${flags.branch}) 失败: ${mask(cloneRes.stderr).trim()}`,
+        `克隆 ${flags.tapRepo} (${flags.branch}) 失败: ${maskSecrets(cloneRes.stderr, secrets).trim()}`,
       );
     }
 
@@ -415,7 +395,7 @@ async function runSync(flags: CliFlags): Promise<void> {
     const pushRes = runGit(cloneDir, ['push', 'origin', flags.branch]);
     if (pushRes.status !== 0) {
       throw new Error(
-        `推送 ${flags.tapRepo} 失败: ${mask(pushRes.stderr).trim()}`,
+        `推送 ${flags.tapRepo} 失败: ${maskSecrets(pushRes.stderr, secrets).trim()}`,
       );
     }
     process.stdout.write(`✓ 已同步至 ${flags.tapRepo}: ${summary}\n`);
@@ -425,30 +405,43 @@ async function runSync(flags: CliFlags): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const flags = parseFlags(process.argv.slice(2));
+  const flags = parseHomebrewCliFlags(process.argv.slice(2));
   if (flags.subcommand === 'help') {
-    process.stdout.write(HELP_TEXT);
+    process.stdout.write(HOMEBREW_CLI_HELP);
     return;
   }
   if (flags.subcommand === 'list') {
     for (const cli of discoverHomebrewClis(REPO_ROOT)) {
       const tag = cli.eligible ? '[eligible]' : '[skipped] ';
       const plat = cli.macosOnly ? 'macOS' : 'macOS/Linux';
+      const modeTag =
+        cli.bundleMode === 'offline-bundle' ? ', offline-bundle' : '';
       const detail = cli.eligible
-        ? `${cli.packageName}@${cli.workspaceVersion} (${plat})`
+        ? `${cli.packageName}@${cli.workspaceVersion} (${plat}${modeTag})`
         : `${cli.packageName}@${cli.workspaceVersion} — ${cli.skipReason}`;
       process.stdout.write(`${tag} ${cli.formula.padEnd(12)} ${detail}\n`);
     }
     return;
   }
-  await (flags.subcommand === 'generate' ? runGenerate(flags) : runSync(flags));
+  if (flags.subcommand === 'generate') {
+    await runGenerate(flags);
+    return;
+  }
+  if (flags.subcommand === 'bundle') {
+    await runBundle(flags);
+    return;
+  }
+  await runSync(flags);
 }
 
 if (import.meta.main) {
   main().catch((error: unknown) => {
-    process.stderr.write(
-      `错误: ${error instanceof Error ? error.message : String(error)}\n`,
-    );
+    const raw = error instanceof Error ? error.message : String(error);
+    const safe = maskSecrets(raw, [
+      process.env.HOMEBREW_TAP_TOKEN,
+      process.env.GITHUB_TOKEN,
+    ]);
+    process.stderr.write(`错误: ${safe}\n`);
     process.exitCode = 1;
   });
 }

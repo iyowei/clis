@@ -121,6 +121,19 @@ describe('tools.manifest.json 与 scripts/sync-tools.ts', () => {
         ],
       }),
     ).toThrow(/caveats/);
+    expect(() =>
+      parseToolsManifest({
+        schemaVersion: 1,
+        repo: 'iyowei/clis',
+        defaultBranch: 'main',
+        tools: [
+          {
+            ...baseTool,
+            homebrew: { desc: 'Demo', bundleMode: 'compiled-binary' },
+          },
+        ],
+      }),
+    ).toThrow(/bundleMode/);
   });
 });
 

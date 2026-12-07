@@ -53,7 +53,7 @@
 
 **代价与边界**:
 
-- 由于 `@iyowei/rim-cli` 声明了运行期外部依赖 `lighthouse`, 依据 [ADR 0029](../../../../docs/adrs/0029-unified-installer-and-homebrew-distribution.md) 的离线沙箱规则, 该包与 `create-clis` 一样不自动生成 Homebrew Formula, 通过 `bun add -g` / `npm i -g` / `bunx` 及仓内跨平台一键安装器 (`install.sh` / `install.ps1`) 分发;
+- `@iyowei/rim-cli` 声明了纯 JS 运行期外部依赖 (`lighthouse` 与 `axe-core`), 为保持 npm 压缩包轻盈并满足 [ADR 0029](../../../../docs/adrs/0029-unified-installer-and-homebrew-distribution.md) 的 Homebrew 离线沙箱约束, 在 [tools.manifest.json](../../../../tools.manifest.json) 显式登记为 `homebrew.bundleMode: "offline-bundle"`: `bun add -g` / `npm i -g` / `bunx` 及仓内跨平台一键安装器 (`install.sh` / `install.ps1`) 继续直接消费轻量 npm `.tgz`, 而 Homebrew (`brew install iyowei/tap/rim`) 消费由同步流水线在对应 GitHub Release 上审计并挂载的纯 JS 离线自包含压缩包 (0 原生二进制、0 安装期脚本), 无需用户联网补装依赖;
 - 宿主机仍需具备任意可用的 Chrome / Chromium / Edge 浏览器二进制 (自动跨三端发现或经 `RIM_CHROME_PATH` / `CHROME_PATH` / `--chrome-path` 指定)。
 
 ## 关联引用

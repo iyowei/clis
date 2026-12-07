@@ -8,11 +8,15 @@ import { join, resolve } from 'node:path';
 
 export type SupportedPlatform = 'darwin' | 'linux' | 'win32';
 
+export type HomebrewBundleMode = 'npm-tarball' | 'offline-bundle';
+
 export interface ToolHomebrewSpec {
   desc: string;
   macosOnly?: boolean;
   caveats?: string;
   testHelpMatch?: string;
+  /** Homebrew 分发包形态: 默认 'npm-tarball' (直用 npm .tgz); 'offline-bundle' 为纯 JS 依赖离线自包含包 */
+  bundleMode?: HomebrewBundleMode;
 }
 
 export interface ToolManifestEntry {
@@ -192,11 +196,24 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
       }
       testHelpMatch = hb.testHelpMatch.trim();
     }
+    let bundleMode: HomebrewBundleMode | undefined;
+    if (hb.bundleMode !== undefined) {
+      if (
+        hb.bundleMode !== 'npm-tarball' &&
+        hb.bundleMode !== 'offline-bundle'
+      ) {
+        throw new Error(
+          `${label}.homebrew.bundleMode 仅支持 "npm-tarball" 或 "offline-bundle": "${String(hb.bundleMode)}"`,
+        );
+      }
+      bundleMode = hb.bundleMode;
+    }
     homebrew = {
       desc: assertNonEmptyString(hb, 'desc', `${label}.homebrew`),
       ...(typeof hb.macosOnly === 'boolean' ? { macosOnly: hb.macosOnly } : {}),
       ...(caveats !== undefined ? { caveats } : {}),
       ...(testHelpMatch !== undefined ? { testHelpMatch } : {}),
+      ...(bundleMode !== undefined ? { bundleMode } : {}),
     };
   }
 

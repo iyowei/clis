@@ -124,7 +124,13 @@
       "descZh": "开箱即用的站点体检与上线门禁 (协议 / 安全 / 性能 / 质量 / 压测)",
       "descEn": "All-in-one website audit & release gate (proto, sec, perf, quality, load)",
       "menuDescZh": "全链路站点体检与上线门禁",
-      "menuDescEn": "All-in-one website audit & release gate"
+      "menuDescEn": "All-in-one website audit & release gate",
+      "homebrew": {
+        "desc": "All-in-one black-box website audit and release gate CLI",
+        "macosOnly": false,
+        "bundleMode": "offline-bundle",
+        "caveats": "rim bundles lighthouse and axe-core for offline use with zero extra CLI installs.\nBrowser-based probes (perf, quality smoke/axe, H2/H3) reuse your local Chrome / Chromium / Edge.\nRun `rim doctor` anytime to inspect runtime, browser, and optional external tools."
+      }
     },
     {
       "id": "doze",

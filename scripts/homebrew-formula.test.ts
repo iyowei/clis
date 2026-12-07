@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   type DiscoveredHomebrewCli,
+  buildGithubReleaseAssetUrl,
   buildNpmTarballUrl,
   computeSha256Hex,
   discoverHomebrewClis,
@@ -24,6 +25,7 @@ import {
   DEFAULT_TARBALL_SETTLE_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
   appendCacheBuster,
+  buildFormulaSpec,
   compareSemverVersion,
   isVersionAtLeast,
   resolvePublishedFormulaSpec,
@@ -84,7 +86,7 @@ describe('homebrew-formula-core 纯函数契约', () => {
     );
   });
 
-  test('discoverHomebrewClis 自动纳入公开零依赖 CLI 并说明跳过原因', () => {
+  test('discoverHomebrewClis 自动纳入公开零依赖与声明 offline-bundle 的 CLI 并说明跳过原因', () => {
     const m = new Map(
       discoverHomebrewClis(REPO_ROOT).map((c) => [c.formula, c]),
     );
@@ -92,28 +94,35 @@ describe('homebrew-formula-core 纯函数契约', () => {
     expect(m.get('sweep')).toMatchObject({ eligible: true, macosOnly: false });
     expect(m.get('codd')?.eligible).toBe(true);
     expect(m.get('wake')).toMatchObject({ eligible: true, macosOnly: false });
+    expect(m.get('rim')).toMatchObject({
+      eligible: true,
+      macosOnly: false,
+      bundleMode: 'offline-bundle',
+      runtimeDeps: ['axe-core', 'lighthouse'],
+    });
     expect(m.get('doze')).toMatchObject({ eligible: false, macosOnly: false });
     expect(m.get('doze')?.skipReason).toContain('private: true');
     expect(m.get('create-clis')?.eligible).toBe(false);
     expect(m.get('create-clis')?.skipReason).toContain('运行期外部依赖');
   });
+});
 
+describe('homebrew-formula-core 渲染与 ruby -c 校验', () => {
   test('renderHomebrewFormula 产出含 bun 隔离包装、前置 -- 保护与 caveats 的 Ruby 公式', () => {
-    const sha = computeSha256Hex(new TextEncoder().encode('sample-tarball'));
-    const rb = renderHomebrewFormula({
+    const baseSpec = {
       formula: 'fan',
       packageName: '@iyowei/fan-cli',
       version: '1.9.0',
       desc: 'Inspect and control Mac fan speeds via AppleSMC IOKit',
       homepage: 'https://github.com/iyowei/clis/tree/main/packages/fan-cli',
-      tarballUrl:
-        'https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-1.9.0.tgz',
-      sha256: sha,
+      tarballUrl: buildNpmTarballUrl('@iyowei/fan-cli', '1.9.0'),
+      sha256: computeSha256Hex(new TextEncoder().encode('sample-tarball')),
       license: 'MIT',
       binRel: 'bin/fan.mjs',
       macosOnly: true,
       caveats: 'Line 1\n  fan auto && fan persist uninstall',
-    });
+    };
+    const rb = renderHomebrewFormula(baseSpec);
 
     expect(rb).toContain('class Fan < Formula');
     expect(rb).toContain('depends_on "bun"');
@@ -126,51 +135,31 @@ describe('homebrew-formula-core 纯函数契约', () => {
     expect(rb).toContain("<<~'EOS'");
     expect(rb).toContain('assert_equal version.to_s');
     expect(() =>
-      renderHomebrewFormula({
-        formula: 'fan',
-        packageName: '@iyowei/fan-cli',
-        version: '1.9.0',
-        desc: 'desc',
-        homepage: 'https://example.com',
-        tarballUrl: 'https://example.com/a.tgz',
-        sha256: 'not-a-sha256',
-        license: 'MIT',
-        binRel: 'bin/fan.mjs',
-        macosOnly: true,
-      }),
+      renderHomebrewFormula({ ...baseSpec, sha256: 'not-a-sha256' }),
     ).toThrow();
   });
 
   test('renderTapReadme 列出全部公式安装命令与平台表', () => {
     const sha = 'a'.repeat(64);
-    const md = renderTapReadme([
-      {
-        formula: 'sweep',
-        packageName: '@iyowei/sweep-cli',
-        version: '1.0.2',
-        desc: 'Multi-toolchain workspace cleaner',
-        homepage: 'https://github.com/iyowei/clis/tree/main/packages/sweep-cli',
-        tarballUrl:
-          'https://registry.npmjs.org/@iyowei/sweep-cli/-/sweep-cli-1.0.2.tgz',
+    const md = renderTapReadme(
+      (
+        [
+          ['sweep', '1.0.2', 'Multi-toolchain workspace cleaner', false],
+          ['fan', '1.9.0', 'Inspect and control Mac fan speeds', true],
+        ] as const
+      ).map(([f, ver, desc, macosOnly]) => ({
+        formula: f,
+        packageName: `@iyowei/${f}-cli`,
+        version: ver,
+        desc,
+        homepage: `https://github.com/iyowei/clis/tree/main/packages/${f}-cli`,
+        tarballUrl: buildNpmTarballUrl(`@iyowei/${f}-cli`, ver),
         sha256: sha,
         license: 'MIT',
-        binRel: 'bin/sweep.mjs',
-        macosOnly: false,
-      },
-      {
-        formula: 'fan',
-        packageName: '@iyowei/fan-cli',
-        version: '1.9.0',
-        desc: 'Inspect and control Mac fan speeds',
-        homepage: 'https://github.com/iyowei/clis/tree/main/packages/fan-cli',
-        tarballUrl:
-          'https://registry.npmjs.org/@iyowei/fan-cli/-/fan-cli-1.9.0.tgz',
-        sha256: sha,
-        license: 'MIT',
-        binRel: 'bin/fan.mjs',
-        macosOnly: true,
-      },
-    ]);
+        binRel: `bin/${f}.mjs`,
+        macosOnly,
+      })),
+    );
     expect(md).toContain(
       'Official Homebrew tap for tools published by [iyowei](https://github.com/iyowei).',
     );
@@ -198,22 +187,28 @@ describe('homebrew-formula-core 纯函数契约', () => {
       const eligible = discoverHomebrewClis(REPO_ROOT).filter(
         (c) => c.eligible,
       );
-      expect(eligible.length).toBeGreaterThanOrEqual(3);
+      expect(eligible.length).toBeGreaterThanOrEqual(5);
+      expect(eligible.some((c) => c.formula === 'rim')).toBe(true);
       for (const cli of eligible) {
-        const rb = renderHomebrewFormula({
-          formula: cli.formula,
-          packageName: cli.packageName,
-          version: cli.workspaceVersion,
-          desc: cli.desc,
-          homepage: cli.homepage,
-          tarballUrl: buildNpmTarballUrl(cli.packageName, cli.workspaceVersion),
-          sha256: '0'.repeat(64),
-          license: cli.license,
-          binRel: cli.binRel,
-          macosOnly: cli.macosOnly,
-          ...(cli.caveats !== undefined ? { caveats: cli.caveats } : {}),
-          testHelpMatch: cli.testHelpMatch,
-        });
+        expect(cli.desc.length).toBeLessThanOrEqual(80);
+        expect(/[^\x20-\x7e]/.test(cli.desc)).toBe(false);
+        const tarballUrl =
+          cli.bundleMode === 'offline-bundle'
+            ? buildGithubReleaseAssetUrl(
+                'iyowei/clis',
+                cli.packageName,
+                cli.workspaceVersion,
+                cli.formula,
+              )
+            : buildNpmTarballUrl(cli.packageName, cli.workspaceVersion);
+        const rb = renderHomebrewFormula(
+          buildFormulaSpec(
+            cli,
+            cli.workspaceVersion,
+            tarballUrl,
+            '0'.repeat(64),
+          ),
+        );
         const filePath = join(tmpRoot, `${cli.formula}.rb`);
         writeFileSync(filePath, rb, 'utf8');
         const check = spawnSync('ruby', ['-c', filePath], {
@@ -240,6 +235,8 @@ const SAMPLE_CLI: DiscoveredHomebrewCli = {
   homepage: 'https://github.com/iyowei/clis/tree/main/packages/fan-cli',
   macosOnly: true,
   testHelpMatch: 'Usage',
+  runtimeDeps: [],
+  bundleMode: 'npm-tarball',
   eligible: true,
 };
 const TGZ_BYTES = new TextEncoder().encode('fake-fan-1.10.0-tgz');

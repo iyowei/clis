@@ -13,13 +13,14 @@ on:
         default: false
         type: boolean
       tool:
-        description: 'Optional single CLI tool name (e.g. fan / sweep / codd)'
+        description: 'Optional single CLI tool name (e.g. fan / sweep / codd / wake / rim)'
         required: false
         default: ''
         type: string
 
 permissions:
-  contents: read
+  # offline-bundle 模式 (如 rim) 需将审计通过的纯 JS 离线依赖压缩包挂载至对应 GitHub Release 资产
+  contents: write
 
 concurrency:
   group: homebrew-tap-sync
@@ -69,6 +70,7 @@ jobs:
       - name: Sync Homebrew formulas to iyowei/homebrew-tap
         if: steps.guard.outputs.skip != 'true'
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_TOOL: ${{ inputs.tool }}

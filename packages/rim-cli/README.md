@@ -14,7 +14,15 @@ Install `rim` once and every probe works out of the box: protocol & compression,
 
 ## Installation
 
-### 1. One-click script (macOS / Linux / Windows, no Node / Bun required)
+### 1. Homebrew (macOS / Linux)
+
+Installs from the official tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) using Homebrew's `bun` runtime with pre-bundled offline `lighthouse` and `axe-core` dependencies (zero extra installs):
+
+```shell
+brew install iyowei/tap/rim
+```
+
+### 2. One-click script (macOS / Linux / Windows, no Node / Bun required)
 
 ```shell
 # macOS / Linux
@@ -26,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/packages/rim-cli/i
 irm https://raw.githubusercontent.com/iyowei/clis/main/packages/rim-cli/install.ps1 | iex
 ```
 
-### 2. Package manager or zero-install run
+### 3. Package manager or zero-install run
 
 ```shell
 bun install -g @iyowei/rim-cli

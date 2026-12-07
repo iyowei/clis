@@ -14,7 +14,15 @@
 
 ## 安装
 
-### 1. 一键脚本安装 (macOS / Linux / Windows, 无需预装 Node / Bun)
+### 1. Homebrew (macOS / Linux)
+
+通过官方 Tap ([`iyowei/homebrew-tap`](https://github.com/iyowei/homebrew-tap)) 安装, 自动关联 Homebrew `bun` 运行时并自带纯 JS 离线打包好的 `lighthouse` 与 `axe-core` (零额外安装):
+
+```shell
+brew install iyowei/tap/rim
+```
+
+### 2. 一键脚本安装 (macOS / Linux / Windows, 无需预装 Node / Bun)
 
 ```shell
 # macOS / Linux
@@ -26,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/packages/rim-cli/i
 irm https://raw.githubusercontent.com/iyowei/clis/main/packages/rim-cli/install.ps1 | iex
 ```
 
-### 2. 包管理器全局安装或免安装试跑
+### 3. 包管理器全局安装或免安装试跑
 
 ```shell
 bun install -g @iyowei/rim-cli
