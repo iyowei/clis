@@ -154,7 +154,7 @@ const readCalls = (logPath: string): string =>
 afterEach(() => {
   for (const dir of sandboxes.splice(0))
     rmSync(dir, { recursive: true, force: true });
-});
+}, 30_000);
 
 describe.skipIf(!hasGit || isWindows)('install-git-hooks 守卫', () => {
   test('包根即 git 根 (本包检出态): 调 lefthook install', () => {
@@ -274,7 +274,7 @@ describe.skipIf(!hasGit || isWindows)('install-git-hooks 守卫', () => {
 
     expect(result.status).toBe(0);
     expect(result.stderr).toContain('未找到 lefthook');
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -380,7 +380,7 @@ describe.skipIf(!hasGit || !hasLefthook || isWindows)(
       expect(calls).toContain('run pre-commit');
       expect(calls).toContain(configured.split(/\s+/)[1] ?? '');
       expect(result.status).toBe(0);
-    });
+    }, 30_000);
 
     test('无 lefthook 且未配兜底命令: 钩子退非零 (响亮失败, 不静默放行)', () => {
       const root = makeSandbox();
@@ -410,6 +410,6 @@ describe.skipIf(!hasGit || !hasLefthook || isWindows)(
       expect(`${result.stdout}${result.stderr}`).toContain(
         "Can't find lefthook in PATH",
       );
-    });
+    }, 30_000);
   },
 );

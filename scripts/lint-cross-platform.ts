@@ -15,7 +15,7 @@
  * - macos-pty-eof-echo:     禁止测试直接向 macOS `script -q /dev/null` 发送裸 `\x04` 依赖内核回显而不隔离环境;
  * - win32-fsync-readonly-fd: 禁止对 `openSync(..., 'r')` 只读句柄调用 `fsyncSync` (Win32 `FlushFileBuffers` 需要写权限, 必报 EPERM);
  * - test-hook-timeout:       含扩展超时/重夹具文件的 I/O 或子进程测试钩子 (beforeEach/afterEach/beforeAll/afterAll) 须显式设 >=10_000ms 超时 (防 Bun 默认 5s 超时);
- * - test-subprocess-timeout: 测试与测试夹具中的 spawnSync/execFileSync 外部子进程超时须 >=10_000ms (防 3~4 核冷启动 CI VM / xcrun 代理 5s 抖动);
+ * - test-subprocess-timeout: 测试与测试夹具中的 spawnSync/execFileSync 外部子进程超时须 >=10_000ms, 且单条测试经直接/本地辅助函数传递调用 >=3 次、循环内拉起子进程或内层子进程超时 >=10_000ms 时外层 test() 须显式设扩展超时 (防 3~4 核冷启动 CI VM / xcrun 代理 5s 抖动);
  * - win32-bare-exec-cwd:     生产包源码 (`packages/<pkg>/src/`) 禁止向 spawn/execFile 传无路径分隔符的裸可执行文件名 (Windows CreateProcessW 优先搜索 cwd 导致任意目录二进制劫持)。
  *
  * 用法: bun scripts/lint-cross-platform.ts
@@ -74,6 +74,7 @@ const TEST_OR_FIXTURE_RE =
 const IGNORED_PATH_PARTS: ReadonlySet<string> = new Set([
   'scripts/lint-cross-platform.ts',
   'scripts/lint-cross-platform.test.ts',
+  'scripts/lib/lint-cross-platform-scan.test.ts',
 ]);
 
 function stripLineComment(line: string): string {

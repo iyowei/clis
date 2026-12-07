@@ -2,6 +2,14 @@
  * 跨平台测试生命周期钩子、git 临时仓库、多子进程与真机 COM 测试超时扫描原语
  * (由 `lint-cross-platform.ts` 调用)。
  */
+import {
+  type IterateCodeLines,
+  collectLocalSubprocessHelpers,
+  hasSubprocessInsideLoop,
+  maskLiteralsKeepCols,
+  scanCall,
+} from './lint-cross-platform-scan.ts';
+
 export interface HookTimeoutFinding {
   rule: 'test-hook-timeout' | 'test-subprocess-timeout';
   file: string;
@@ -15,20 +23,12 @@ export interface HookTimeoutScanInput {
   lines: readonly string[];
   stripLineComment: (line: string) => string;
   stripQuotedStrings: (line: string) => string;
-  iterateCodeLines: (
-    lines: readonly string[],
-    visit: (idx: number, raw: string) => void,
-  ) => void;
+  iterateCodeLines: IterateCodeLines;
   hasRuleIgnore: (
     lines: readonly string[],
     idx: number,
     rule: 'test-hook-timeout' | 'test-subprocess-timeout',
   ) => boolean;
-}
-
-interface ScannedCall {
-  codeBodyText: string;
-  lastArgText: string;
 }
 
 const HOOK_CALL_RE = /\b(beforeEach|afterEach|beforeAll|afterAll)\s*\(/;
@@ -39,108 +39,15 @@ const HOOK_IO_RE =
 const GIT_FIXTURE_RE = /\bmakeTempRepo\s*\(/;
 const E2E_RUNCLI_IMPORT_RE =
   /import\s*\{[^}]*\brunCli\b[^}]*\}\s*from\s*['"][^'"]*e2e\.fixtures[^'"]*['"]/;
-const REAL_SUBPROCESS_RE =
-  /\b(?:spawnSync|execFileSync|runAsync|runPty\w*)\s*\(/g;
-const REAL_SUBPROCESS_WITH_RUNCLI_RE =
-  /\b(?:spawnSync|execFileSync|runAsync|runPty\w*|runCli)\s*\(/g;
+const CHILD_PROCESS_SPAWN_IMPORT_RE =
+  /import\s*\{[^}]*\bspawn\b[^}]*\}\s*from\s*['"]node:child_process['"]/;
 const REAL_SUBPROCESS_TEST_RE =
-  /\b(?:spawnSync|execFileSync|runAsync|runPty\w*)\s*\(/;
+  /(?:\b(?:spawnSync|execFileSync|runAsync|runPty\w*)|\bBun\.spawn)\s*\(/;
 const WIN_TRASH_CALL_RE = /\bmoveToTrash\s*\(/;
 const EXTENDED_TEST_TIMEOUT_RE =
   /,\s*(?:1\d_?000|[2-9]\d_?000|[1-6]\d\d_?000|[A-Z0-9_]*TIMEOUT[A-Z0-9_]*)\s*,?\s*\)/;
 const HEAVY_FIXTURE_RE = /\b(?:makeWideTree|hdiutil)\b/;
-
-function sliceBetween(
-  lines: readonly string[],
-  startLine: number,
-  startCol: number,
-  endLine: number,
-  endCol: number,
-  stripLineComment: (line: string) => string,
-): string {
-  const slice = lines.slice(startLine, endLine + 1);
-  slice[0] = slice[0]!.slice(startCol);
-  const last = slice.length - 1;
-  const trimmedEnd =
-    startLine === endLine ? endCol - startCol : Math.max(0, endCol);
-  slice[last] = slice[last]!.slice(0, Math.max(0, trimmedEnd));
-  return slice
-    .map((line) => stripLineComment(line))
-    .join('\n')
-    .replace(/,\s*$/, '')
-    .trim();
-}
-
-function findLastNonEmptyArg(
-  lines: readonly string[],
-  commas: ReadonlyArray<{ line: number; col: number }>,
-  closeLine: number,
-  closeCol: number,
-  stripLineComment: (line: string) => string,
-): string {
-  // 跳过 Prettier 尾逗号 `, )` 造成的末尾空切片, 确保准确提取 timeout 参数
-  for (let idx = commas.length - 1; idx >= 0; idx -= 1) {
-    const start = commas[idx]!;
-    const endLine =
-      idx === commas.length - 1 ? closeLine : commas[idx + 1]!.line;
-    const endCol = idx === commas.length - 1 ? closeCol : commas[idx + 1]!.col;
-    const text = sliceBetween(
-      lines,
-      start.line,
-      start.col + 1,
-      endLine,
-      endCol,
-      stripLineComment,
-    );
-    if (text !== '') return text;
-  }
-  return '';
-}
-
-function scanCall(
-  lines: readonly string[],
-  startIdx: number,
-  openCol: number,
-  stripLineComment: (line: string) => string,
-  stripQuotedStrings: (line: string) => string,
-): ScannedCall {
-  let depth = 0;
-  const commas: Array<{ line: number; col: number }> = [];
-  const rawParts: string[] = [];
-  const codeParts: string[] = [];
-
-  for (let j = startIdx; j < lines.length; j += 1) {
-    const rawNoComment = stripLineComment(lines[j]!);
-    const clean = stripQuotedStrings(rawNoComment);
-    const colStart = j === startIdx ? openCol : 0;
-    rawParts.push(rawNoComment.slice(colStart));
-    codeParts.push(clean.slice(colStart));
-    for (let k = colStart; k < clean.length; k += 1) {
-      const ch = clean[k]!;
-      if (ch === '(') depth += 1;
-      else if (ch === ',' && depth === 1) commas.push({ line: j, col: k });
-      else if (ch === ')') {
-        depth -= 1;
-        if (depth === 0) {
-          return {
-            codeBodyText: codeParts.join('\n'),
-            lastArgText: findLastNonEmptyArg(
-              lines,
-              commas,
-              j,
-              k,
-              stripLineComment,
-            ),
-          };
-        }
-      }
-    }
-  }
-  return {
-    codeBodyText: codeParts.join('\n'),
-    lastArgText: '',
-  };
-}
+const INNER_TIMEOUT_OPT_RE = /\b(?:timeout|timeoutMs)\s*:\s*(\d[\d_]*)\b/g;
 
 function meetsTimeoutFloor(argText: string, minMs: number): boolean {
   const trimmed = argText.trim();
@@ -150,8 +57,18 @@ function meetsTimeoutFloor(argText: string, minMs: number): boolean {
   );
 }
 
+function findMaxInnerTimeoutMs(codeText: string): number {
+  let maxMs = 0;
+  for (const match of codeText.matchAll(INNER_TIMEOUT_OPT_RE)) {
+    const ms = Number(match[1]!.replaceAll('_', ''));
+    if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
+  }
+  return maxMs;
+}
+
 function scanHeavyTestTimeouts(
   input: HookTimeoutScanInput,
+  maskedLines: readonly string[],
   findings: HookTimeoutFinding[],
 ): void {
   const {
@@ -159,36 +76,70 @@ function scanHeavyTestTimeouts(
     content,
     lines,
     stripLineComment,
-    stripQuotedStrings,
     iterateCodeLines,
     hasRuleIgnore,
   } = input;
 
   const hasE2eRunCli = E2E_RUNCLI_IMPORT_RE.test(content);
+  const hasChildSpawn = CHILD_PROCESS_SPAWN_IMPORT_RE.test(content);
   if (
     !GIT_FIXTURE_RE.test(content) &&
     !REAL_SUBPROCESS_TEST_RE.test(content) &&
     !hasE2eRunCli &&
+    !hasChildSpawn &&
     !WIN_TRASH_CALL_RE.test(content)
   ) {
     return;
   }
 
+  const directNameList = [
+    'spawnSync',
+    'execFileSync',
+    'runAsync',
+    'runPty\\w*',
+  ];
+  const directNameSet = new Set(['spawnSync', 'execFileSync', 'runAsync']);
+  if (hasE2eRunCli) {
+    directNameList.push('runCli');
+    directNameSet.add('runCli');
+  }
+  if (hasChildSpawn) {
+    directNameList.push('spawn');
+    directNameSet.add('spawn');
+  }
+  const directRe = new RegExp(
+    `(?:\\b(?:${directNameList.join('|')})|\\bBun\\.spawn)\\s*\\(`,
+    'g',
+  );
+  const { helpers, weights } = collectLocalSubprocessHelpers(
+    lines,
+    maskedLines,
+    iterateCodeLines,
+    directRe,
+    directNameSet,
+  );
+  const weightedHelpers = [...weights.entries()].filter(([, w]) => w > 0);
+  const weightedHelperRes = weightedHelpers.map(([name, weight]) => ({
+    weight,
+    re: new RegExp(`\\b${name}\\s*\\(`, 'g'),
+  }));
+  const anySubprocParts = [
+    ...directNameList,
+    ...weightedHelpers.map(([name]) => name),
+  ];
+  const anySubprocRe = new RegExp(
+    `(?:\\b(?:${anySubprocParts.join('|')})|\\bBun\\.spawn)\\s*\\(`,
+  );
+
   iterateCodeLines(lines, (i, raw) => {
     const lineNoComment = stripLineComment(raw);
-    const clean = stripQuotedStrings(lineNoComment);
+    const clean = maskedLines[i]!;
     const match = clean.match(TEST_CALL_RE);
     if (match === null || hasRuleIgnore(lines, i, 'test-subprocess-timeout')) {
       return;
     }
     const openCol = match.index! + match[0].length - 1;
-    const call = scanCall(
-      lines,
-      i,
-      openCol,
-      stripLineComment,
-      stripQuotedStrings,
-    );
+    const call = scanCall(lines, maskedLines, i, openCol, stripLineComment);
 
     // 1. Windows 真机 PowerShell + COM 回收站测试在冷 VM 下单次可达 15~25s, 须显式 >= 60_000ms
     const isWin32Test =
@@ -224,17 +175,74 @@ function scanHeavyTestTimeouts(
       return;
     }
 
-    // 3. 单条测试内多次 (>= 3) 拉起真实外部子进程易在 ARM / 并发 CI VM 下命中 Bun 5s 默认超时
-    const subprocRe = hasE2eRunCli
-      ? REAL_SUBPROCESS_WITH_RUNCLI_RE
-      : REAL_SUBPROCESS_RE;
-    const subprocCount = (call.codeBodyText.match(subprocRe) ?? []).length;
+    // 剥除在 test() 内部声明的局部 helper 定义体, 防止定义处与调用处重复计数
+    const innerHelperLines = new Set<number>();
+    for (const h of helpers) {
+      if (h.startLine > call.startLine && h.endLine <= call.endLine) {
+        for (let l = h.startLine; l <= h.endLine; l += 1) {
+          innerHelperLines.add(l);
+        }
+      }
+    }
+    const execLines: string[] = [];
+    for (let l = call.startLine; l <= call.endLine; l += 1) {
+      if (innerHelperLines.has(l)) continue;
+      const lineText = maskedLines[l]!;
+      const start = l === call.startLine ? call.openCol : 0;
+      const end = l === call.endLine ? call.endCol + 1 : lineText.length;
+      execLines.push(lineText.slice(start, end));
+    }
+    const execText = execLines.join('\n');
+
+    let subprocCount = (execText.match(directRe) ?? []).length;
+    for (const { re, weight } of weightedHelperRes) {
+      subprocCount += (execText.match(re) ?? []).length * weight;
+    }
+
+    // 3. 单条测试内多次 (>= 3, 含同文件辅助函数传递调用) 拉起真实外部子进程易超 Bun 5s 默认超时
     if (subprocCount >= 3 && !meetsTimeoutFloor(call.lastArgText, 15_000)) {
       findings.push({
         rule: 'test-subprocess-timeout',
         file: relFile,
         line: i + 1,
-        message: `单条测试调用了 ${String(subprocCount)} 次外部子进程且未设 >= 15_000ms 扩展超时, 在 ARM / 并发 CI VM 下易超 Bun 5s 默认超时`,
+        message: `单条测试调用了 ${String(subprocCount)} 次外部子进程 (含本地辅助函数封装) 且未设 >= 15_000ms 扩展超时, 在 ARM / 并发 CI VM 下易超 Bun 5s 默认超时`,
+      });
+      return;
+    }
+
+    // 4. 在 for/while 循环内执行外部子进程易累积超出 Bun 5s 默认超时
+    if (
+      subprocCount >= 1 &&
+      hasSubprocessInsideLoop(
+        maskedLines,
+        call,
+        innerHelperLines,
+        anySubprocRe,
+      ) &&
+      !meetsTimeoutFloor(call.lastArgText, 15_000)
+    ) {
+      findings.push({
+        rule: 'test-subprocess-timeout',
+        file: relFile,
+        line: i + 1,
+        message:
+          '测试在循环内拉起外部子进程且未设 >= 15_000ms 扩展超时, 在并发 CI VM 下易超 Bun 5s 默认超时',
+      });
+      return;
+    }
+
+    // 5. 测试内子进程已显式设 >= 10_000ms 超时, 但外层 test() 仍留默认 5s 超时会被 Bun 提前强杀
+    const maxInnerMs = findMaxInnerTimeoutMs(call.codeBodyText);
+    if (
+      subprocCount >= 1 &&
+      maxInnerMs >= 10_000 &&
+      !meetsTimeoutFloor(call.lastArgText, 10_000)
+    ) {
+      findings.push({
+        rule: 'test-subprocess-timeout',
+        file: relFile,
+        line: i + 1,
+        message: `测试内子进程已设 ${String(maxInnerMs)}ms 超时但外层 test() 未设 >= 10_000ms 扩展超时, 到达 Bun 5s 默认超时前即会被强杀`,
       });
     }
   });
@@ -249,13 +257,15 @@ export function scanTestHookAndFixtureTimeouts(
     content,
     lines,
     stripLineComment,
-    stripQuotedStrings,
     iterateCodeLines,
     hasRuleIgnore,
   } = input;
   const findings: HookTimeoutFinding[] = [];
+  const maskedLines = lines.map((line) =>
+    maskLiteralsKeepCols(stripLineComment(line)),
+  );
 
-  scanHeavyTestTimeouts(input, findings);
+  scanHeavyTestTimeouts(input, maskedLines, findings);
 
   if (
     !EXTENDED_TEST_TIMEOUT_RE.test(content) &&
@@ -264,17 +274,17 @@ export function scanTestHookAndFixtureTimeouts(
     return findings;
   }
 
-  iterateCodeLines(lines, (i, raw) => {
-    const clean = stripQuotedStrings(stripLineComment(raw));
+  iterateCodeLines(lines, (i) => {
+    const clean = maskedLines[i]!;
     const match = clean.match(HOOK_CALL_RE);
     if (match === null || hasRuleIgnore(lines, i, 'test-hook-timeout')) return;
     const openCol = match.index! + match[1]!.length;
     const { codeBodyText, lastArgText } = scanCall(
       lines,
+      maskedLines,
       i,
       openCol,
       stripLineComment,
-      stripQuotedStrings,
     );
     if (!HOOK_IO_RE.test(codeBodyText)) return;
     if (!meetsTimeoutFloor(lastArgText, 10_000)) {

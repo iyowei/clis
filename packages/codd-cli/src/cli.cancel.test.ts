@@ -33,7 +33,7 @@ describe('codd wizard 取消态与退出码 130', () => {
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   test('缺失清单失败时绝不先向 stdout 吐出「已读取配置文件」成功顶栏', () => {
     const workDir = mkdtempSync(join(tmpdir(), 'codd-missing-header-'));
@@ -50,5 +50,5 @@ describe('codd wizard 取消态与退出码 130', () => {
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 });

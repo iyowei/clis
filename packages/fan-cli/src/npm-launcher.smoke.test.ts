@@ -268,7 +268,7 @@ describe('npm 启动器 · 产物自证与工作目录隔离', () => {
     } finally {
       pkg.cleanup();
     }
-  });
+  }, 30_000);
 
   test('工作目录含损坏 bunfig.toml 与恶意 preload 时仍安全隔离执行', () => {
     const dirtyCwd = realpathNative(mkdtempSync(join(tmpdir(), 'fan-dirty-')));
@@ -316,5 +316,5 @@ describe('npm 启动器 · 产物自证与工作目录隔离', () => {
         retryDelay: 100,
       });
     }
-  });
+  }, 30_000);
 });

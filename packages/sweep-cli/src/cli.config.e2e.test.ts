@@ -31,6 +31,7 @@ import {
   runCli,
 } from './cli.e2e.fixtures.ts';
 
+const E2E_TIMEOUT_MS = 30_000;
 const dirs: string[] = [];
 const { make, cleanup: cleanupWorkspaces } = createWorkspaceTracker();
 
@@ -56,7 +57,7 @@ afterEach(async () => {
     }
   }
   dirs.length = 0;
-});
+}, E2E_TIMEOUT_MS);
 
 function writeConfigFile(dir: string): string {
   const file = join(dir, 'sweep-config.json');
@@ -97,6 +98,7 @@ function defineQueryCases(runner: string, available: boolean): void {
         expect(result.stdout).toContain(current);
         expect(result.stdout).toContain('  ░ 文件状态: 不存在');
       },
+      E2E_TIMEOUT_MS,
     );
 
     test.skipIf(!available)(
@@ -122,6 +124,7 @@ function defineQueryCases(runner: string, available: boolean): void {
         expect(viaEnv.stdout).toContain(envConfig);
         expect(viaEnv.stdout).toContain('文件状态: 存在');
       },
+      E2E_TIMEOUT_MS,
     );
 
     test.skipIf(!available)(
@@ -137,6 +140,7 @@ function defineQueryCases(runner: string, available: boolean): void {
         expect(bad.status).toBe(1);
         expect(bad.stderr).toContain('不支持');
       },
+      E2E_TIMEOUT_MS,
     );
 
     test.skipIf(!available)(
@@ -155,6 +159,7 @@ function defineQueryCases(runner: string, available: boolean): void {
         expect(result.stderr).toContain('不能为空数组');
         expect(result.stderr).toContain(emptyRootsCfg);
       },
+      E2E_TIMEOUT_MS,
     );
 
     const canRunPty =
@@ -181,6 +186,7 @@ function defineQueryCases(runner: string, available: boolean): void {
         expect(result.stdout).not.toContain('SWEEP-NM');
         expect(result.stdout).not.toContain('\x1b[');
       },
+      E2E_TIMEOUT_MS,
     );
   });
 }
@@ -223,6 +229,7 @@ function defineInitAndMigrateCases(runner: string, available: boolean): void {
         expect(second.status).toBe(1);
         expect(second.stderr).toContain('非交互模式下拒绝静默覆盖');
       },
+      E2E_TIMEOUT_MS,
     );
 
     test.skipIf(!available)(
@@ -269,6 +276,7 @@ function defineInitAndMigrateCases(runner: string, available: boolean): void {
         expect(migrated.version).toBe(2);
         expect(Object.keys(migrated.presets)).toEqual(['node']);
       },
+      E2E_TIMEOUT_MS,
     );
 
     test.skipIf(!available)(
@@ -299,6 +307,7 @@ function defineInitAndMigrateCases(runner: string, available: boolean): void {
         expect(second.status).toBe(0);
         expect(second.stdout).toContain('当前配置已是最新版 v2, 无需迁移');
       },
+      E2E_TIMEOUT_MS,
     );
 
     test.skipIf(!available)(
@@ -322,6 +331,7 @@ function defineInitAndMigrateCases(runner: string, available: boolean): void {
           ).toHaveLength(0);
         }
       },
+      E2E_TIMEOUT_MS,
     );
   });
 }

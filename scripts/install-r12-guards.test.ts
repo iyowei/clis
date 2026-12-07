@@ -107,7 +107,7 @@ describe('install.ps1 第 16 轮管线与摘要校验回归 (R16-B01 / R16-B02)'
     );
     expect(res.status).toBe(3);
     expect(res.stderr).toContain('Missing required registry integrity digest');
-  });
+  }, 25_000);
 
   if (process.platform === 'win32') {
     test('Windows 实测: R16-B01 Detect-ExistingRuntime 仅返回单一 Hashtable (零 Write-Output 管线污染)', async () => {
@@ -296,7 +296,7 @@ describe('install.sh & install.ps1 第 17 轮安全与混合布局回归 (R17-B0
       },
     );
     expect(badHex.status).toBe(3);
-  });
+  }, 25_000);
 
   if (process.platform !== 'win32') {
     test('POSIX 实测: R17-B03 混合嵌套+旧平铺回退卸载保留 runtime 且非法 HOME 在委托前 fail-closed', async () => {

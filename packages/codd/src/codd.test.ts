@@ -312,7 +312,7 @@ describe('系统核心目录黑名单与 Makefile 路径门禁', () => {
         expect(envRun(d), d).toBe(1);
       }
     }
-  });
+  }, 30_000);
 });
 
 describe('零冲突指纹路径、模板渲染与 SSH 解析', () => {

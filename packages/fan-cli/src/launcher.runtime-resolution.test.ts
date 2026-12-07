@@ -138,5 +138,5 @@ describe('三入口静态防线与 POSIX 实跑对照', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

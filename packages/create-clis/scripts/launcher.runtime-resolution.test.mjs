@@ -377,5 +377,5 @@ describe('POSIX 实跑对照 (防 cwd 劫持与软链环拦截)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

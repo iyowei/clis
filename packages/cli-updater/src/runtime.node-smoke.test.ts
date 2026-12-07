@@ -78,5 +78,6 @@ describe('cli-updater 双运行时冒烟 (Node.js 加载 dist/index.js)', () => 
         hasFlags: true,
       });
     },
+    30_000,
   );
 });

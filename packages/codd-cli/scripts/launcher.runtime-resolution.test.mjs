@@ -272,5 +272,5 @@ describe('POSIX 实跑对照 (当前目录不参与解析)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

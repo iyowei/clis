@@ -275,5 +275,5 @@ describe('POSIX 实跑对照 (PATH 含空段或相对条目不命中 cwd 恶意�
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

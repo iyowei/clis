@@ -37,7 +37,7 @@ describe('R21 codd-cli 原始流异常守卫、ANSI/OSC 净化与重复 --lang',
     });
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('CANCELLED_OK');
-  });
+  }, 20_000);
 
   test('R21-B08: withRawModeSession 捕获 stdin error (模拟 PTY EIO) 并收敛为 PromptCancelledError', () => {
     const rawUrl = pathToFileURL(RAW_SESSION_TS).href;
@@ -67,7 +67,7 @@ describe('R21 codd-cli 原始流异常守卫、ANSI/OSC 净化与重复 --lang',
     });
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('EIO_CANCELLED_OK');
-  });
+  }, 20_000);
 
   test('R21-B07/NB02: printAlert 与 codd 文本/JSON 错误路径剥离 ANSI SGR 与 OSC 8 序列', () => {
     const widgetsUrl = pathToFileURL(WIDGETS_TS).href;

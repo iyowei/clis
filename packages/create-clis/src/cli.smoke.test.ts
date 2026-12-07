@@ -44,19 +44,23 @@ for (const runner of ['bun', 'node']) {
     spawnSync(runner, ['--version'], { encoding: 'utf8' }).status === 0;
 
   describe(`cli 入口冒烟 [${runner}]`, () => {
-    test.skipIf(!available)('--help / -h: 退 0 且给出用法与旗标', () => {
-      for (const flag of ['--help', '-h']) {
-        const result = spawnSync(runner, [CLI, flag], {
-          encoding: 'utf8',
-          timeout: TIMEOUT_MS,
-        });
-        const detail = `status=${result.status} stdout=${result.stdout} stderr=${result.stderr}`;
-        expect(result.status, `应退 0 (${detail})`).toBe(0);
-        for (const text of ['create-clis', '--tier', '--no-install']) {
-          expect(result.stdout).toContain(text);
+    test.skipIf(!available)(
+      '--help / -h: 退 0 且给出用法与旗标',
+      () => {
+        for (const flag of ['--help', '-h']) {
+          const result = spawnSync(runner, [CLI, flag], {
+            encoding: 'utf8',
+            timeout: TIMEOUT_MS,
+          });
+          const detail = `status=${result.status} stdout=${result.stdout} stderr=${result.stderr}`;
+          expect(result.status, `应退 0 (${detail})`).toBe(0);
+          for (const text of ['create-clis', '--tier', '--no-install']) {
+            expect(result.stdout).toContain(text);
+          }
         }
-      }
-    });
+      },
+      30_000,
+    );
 
     test.skipIf(!available)(
       '--version / -V: 退 0 且输出与 package.json 一致的版本号',
@@ -71,6 +75,7 @@ for (const runner of ['bun', 'node']) {
           expect(result.stdout.trim(), `flag=${flag}`).toBe(PKG_VERSION);
         }
       },
+      30_000,
     );
   });
 }

@@ -29,7 +29,7 @@ afterEach(() => {
   for (const root of createdRoots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 function fakeResult(patch: Partial<HookSpawnResult>): HookSpawnResult {
   return {
@@ -349,7 +349,7 @@ describe('generateProject 独立 {{SCOPE}} 替换与全量占位零残留 (CREAT
         original: ORIGINAL,
       }),
     ).resolves.toEqual({ executed: [] });
-  });
+  }, 30_000);
 
   test('NB-1: assertTargetAvailable 拒绝尾斜杠软链与祖先符号链接目录', () => {
     if (process.platform === 'win32') return;

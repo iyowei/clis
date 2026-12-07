@@ -23,7 +23,7 @@
 
 ## 2. 把 GitHub Actions 踩坑压成 14 条静态红线
 
-很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` (协同 `scripts/lib/lint-cross-platform-hooks.ts`) 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 与远端真机上摔过的 14 类坑钉死在本地。
+很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` (协同 `scripts/lib/lint-cross-platform-hooks.ts` 与 `scripts/lib/lint-cross-platform-scan.ts`) 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 与远端真机上摔过的 14 类坑钉死在本地。
 
 其中有三类坑哪怕老手也很容易大意踩中:
 
@@ -33,22 +33,22 @@
 
 除了这三条最反直觉的写法, 完整 14 条红线覆盖了从环境变量回退、路径切分、`shim` (包管理器生成的命令包装入口, 在 POSIX 下是软链或脚本, Windows 下则是 `.cmd` 与 `.ps1` 包装文件)、Windows 裸名 `cwd` 劫持、macOS 伪终端回显、Windows 只读句柄 `fsync` 到并发超时余量的全链路拦截,
 
-| 规则号                        | 拦截对象                                                         | 真实踩坑诱因                                                         |
-| ----------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `win32-cmd-verbatim`          | `cmd.exe` / `ComSpec` 传裸 `['/c', ...]`                         | 双引号被转义成 `\"` 导致参数静默失效                                 |
-| `env-empty-fallback`          | 直接用 `??` 回退 `HOME` 或 `ComSpec`                             | 空串 `""` 截断回退, 且 Windows 环境块大小写 `COMSPEC` 混用           |
-| `posix-on-runtime-home`       | 对运行期家目录调 `path.posix` 或测试未经归一直接匹配 `${dir}/`   | Windows 反斜杠路径切不开或跨盘符比较失配, 须按 `sep` / `[\\/]+` 处理 |
-| `isolated-home-win32`         | 子进程测试只覆写 `HOME` 未覆写 `USERPROFILE`                     | Windows 下子进程绕过 `HOME` 穿透回真实用户目录                       |
-| `win32-bare-cmd-shim`         | 直接 `spawn` 裸 `npm` / `npx` / `pnpm` / `yarn`                  | Windows 上它们都是 `.cmd` 包装脚本, 不经解析直接报 `ENOENT`          |
-| `darwin-usr-bin-make`         | 测试直调 `make` 或 `/usr/bin/make`                               | 隔离 `HOME` 下触发 `xcrun` 代理冷启动扫路径超时                      |
-| `python-inline-arg`           | 测试向 `python -c` 传变量或大段内联脚本                          | 撞穿 Windows `CreateProcessW` 32,767 字符上限静默挂死                |
-| `win32-fileurltopath-host`    | 跨平台分支调 `fileURLToPath` 未传 `{ windows }`                  | 测试结果偷偷绑死在宿主机 `process.platform` 上                       |
-| `pty-wizard-unisolated-probe` | 伪终端 `init` 测试未隔离 `PATH`                                  | 跑出虚拟机自带网卡的实时 ARP 邻居表, 导致本地与 CI 漂移              |
-| `macos-pty-eof-echo`          | 伪终端 EOF / `Ctrl+C` 测试未剥 `^D\b\b` 直接匹配换行呼吸 regex   | `macos-26` BSD `script(1)` 关管瞬间在空行间打印 `^D\b\b` 击穿正则    |
-| `win32-fsync-readonly-fd`     | 对 `openSync(..., "r")` 只读句柄调用 `fsyncSync`                 | Win32 `FlushFileBuffers` 要求写权限, 只读句柄必抛 `EPERM`            |
-| `test-hook-timeout`           | 含重夹具测试的清理钩子未设扩展超时                               | 并发下文件清理撞穿 Bun 默认 5s 钩子超时限制                          |
-| `test-subprocess-timeout`     | 外部子进程、`makeTempRepo`、多子进程与真机 COM 测试超时不足      | 冷启动 VM、ARM 单核与真机 PowerShell COM 轻易超 5s/30s 触发偶发红灯  |
-| `win32-bare-exec-cwd`         | 生产源码裸名调用 `reg.exe` / `powershell.exe` / `git` 等系统命令 | Windows `CreateProcessW` 优先检索当前工作目录 `cwd`, 引发二进制劫持  |
+| 规则号                        | 拦截对象                                                                                                         | 真实踩坑诱因                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `win32-cmd-verbatim`          | `cmd.exe` / `ComSpec` 传裸 `['/c', ...]`                                                                         | 双引号被转义成 `\"` 导致参数静默失效                                               |
+| `env-empty-fallback`          | 直接用 `??` 回退 `HOME` 或 `ComSpec`                                                                             | 空串 `""` 截断回退, 且 Windows 环境块大小写 `COMSPEC` 混用                         |
+| `posix-on-runtime-home`       | 对运行期家目录调 `path.posix` 或测试未经归一直接匹配 `${dir}/`                                                   | Windows 反斜杠路径切不开或跨盘符比较失配, 须按 `sep` / `[\\/]+` 处理               |
+| `isolated-home-win32`         | 子进程测试只覆写 `HOME` 未覆写 `USERPROFILE`                                                                     | Windows 下子进程绕过 `HOME` 穿透回真实用户目录                                     |
+| `win32-bare-cmd-shim`         | 直接 `spawn` 裸 `npm` / `npx` / `pnpm` / `yarn`                                                                  | Windows 上它们都是 `.cmd` 包装脚本, 不经解析直接报 `ENOENT`                        |
+| `darwin-usr-bin-make`         | 测试直调 `make` 或 `/usr/bin/make`                                                                               | 隔离 `HOME` 下触发 `xcrun` 代理冷启动扫路径超时                                    |
+| `python-inline-arg`           | 测试向 `python -c` 传变量或大段内联脚本                                                                          | 撞穿 Windows `CreateProcessW` 32,767 字符上限静默挂死                              |
+| `win32-fileurltopath-host`    | 跨平台分支调 `fileURLToPath` 未传 `{ windows }`                                                                  | 测试结果偷偷绑死在宿主机 `process.platform` 上                                     |
+| `pty-wizard-unisolated-probe` | 伪终端 `init` 测试未隔离 `PATH`                                                                                  | 跑出虚拟机自带网卡的实时 ARP 邻居表, 导致本地与 CI 漂移                            |
+| `macos-pty-eof-echo`          | 伪终端 EOF / `Ctrl+C` 测试未剥 `^D\b\b` 直接匹配换行呼吸 regex                                                   | `macos-26` BSD `script(1)` 关管瞬间在空行间打印 `^D\b\b` 击穿正则                  |
+| `win32-fsync-readonly-fd`     | 对 `openSync(..., "r")` 只读句柄调用 `fsyncSync`                                                                 | Win32 `FlushFileBuffers` 要求写权限, 只读句柄必抛 `EPERM`                          |
+| `test-hook-timeout`           | 含重夹具测试的清理钩子未设扩展超时                                                                               | 并发下文件清理撞穿 Bun 默认 5s 钩子超时限制                                        |
+| `test-subprocess-timeout`     | 外部子进程、`makeTempRepo`、多子进程 (含同文件辅助函数传递调用与循环内拉起)、内外超时失配与真机 COM 测试超时不足 | 冷启动 VM、ARM 并发与真机 PowerShell COM 轻易撞穿 Bun 默认 5s/30s 超时触发偶发红灯 |
+| `win32-bare-exec-cwd`         | 生产源码裸名调用 `reg.exe` / `powershell.exe` / `git` 等系统命令                                                 | Windows `CreateProcessW` 优先检索当前工作目录 `cwd`, 引发二进制劫持                |
 
 确实有些跨平台语义暂时没法靠文本规则静态拦住, 比如单测构建固定路径样例时必须显式传递 `POSIX_STYLE` / `WIN32_STYLE` 并让 `platform` 参数贯穿内部逻辑, Windows 下对比 `LCOV` (行覆盖率标准报告格式, 源码行以 `SF:` 开头) 路径前缀要忽略盘符大小写, 以及把 `AppleSMC` 与 `LaunchDaemon` 一类系统专属接口解耦成可注入参数等, 这些都收口在 [AGENTS.md](../../AGENTS.md) 的防线清单里作为编码纪律人工守住。
 
@@ -118,3 +118,4 @@ GitHub Actions 上每个任务装依赖都强制带 `--frozen-lockfile`。以前
 | 2026-12-03 | 初稿: 整理 11 条跨平台静态红线、锁文件与 OIDC 预检、单源 `scripts/ci.ts` 四路分工、隔离 `HOME` 诱饵、`ci:remote` 真机预演与 `.agents/skills/` 隔离边界                                  |
 | 2026-12-03 | 沉淀实机与 GitHub Actions 新暴露防线: 扩充第 12 条 `macos-pty-eof-echo`, 收紧多子进程/真机 PowerShell 回收站超时及测试路径分隔符检查                                                    |
 | 2026-12-04 | 同步第 13 条 `win32-fsync-readonly-fd` 红线、11 项并行只读闸门 (`lint:tools`/`lint:c`)、三路 CI 分工 (`verify-macos` 含 `lint:c`)、`smoke:install` `EBADPLATFORM` 校验与第 7 节目录锚点 |
+| 2026-12-07 | 补强 `test-subprocess-timeout` 静态扫描 (`lint-cross-platform-scan.ts`): 新增同文件辅助函数 4 跳传递子进程计数、循环内子进程与内外超时失配拦截及正则字面量括号防误判                    |

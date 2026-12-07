@@ -96,7 +96,7 @@ if (process.platform !== 'win32') {
       );
       expect(uninstConflict.status).not.toBe(0);
       expect(uninstConflict.stderr).toContain('--uninstall');
-    });
+    }, 30_000);
 
     test('非静默提示: 无用或部分生效参数及本地直调 --installer-url 均明确告知用户', async () => {
       const base = mock.url();
@@ -171,7 +171,7 @@ if (process.platform !== 'win32') {
         '/custom-mirror/clis-install.sh',
       );
       expect(localWrap.stderr).not.toContain('当前已在主安装脚本内运行');
-    });
+    }, 45_000);
   });
 
   describe('POSIX install.sh 包入口防误配、manifest 自证与真实产物闭环', () => {

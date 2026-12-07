@@ -321,7 +321,7 @@ describe('npm 启动器 · 产物自证', () => {
     } finally {
       pkg.cleanup();
     }
-  });
+  }, 30_000);
 
   test('未隔离 Bun 在空 PATH 下直接重派 process.execPath 进入隔离态 (不扫 PATH 也不误降级)', () => {
     const pkg = makePackage();
@@ -347,7 +347,7 @@ describe('npm 启动器 · 产物自证', () => {
     } finally {
       pkg.cleanup();
     }
-  });
+  }, 30_000);
 });
 
 describe('npm 启动器 · 工作目录配置与环境变量隔离', () => {

@@ -313,7 +313,7 @@ if (process.platform !== 'win32') {
       expect(hits).toContain('/reg/@iyowei%2Fcodd-cli/latest');
       expect(existsSync(join(dataDir, 'runtime', 'bun'))).toBe(true);
       expect(existsSync(join(binDir, 'codd'))).toBe(true);
-    });
+    }, 45_000);
 
     test('独立环境变量前缀 CODD_INSTALLER_URL 生效且拒绝非法 URL', async () => {
       const base = mock.url();
@@ -388,6 +388,6 @@ if (process.platform !== 'win32') {
         '"%CLIS_RUN%" "--config=%CLIS_BUNFIG%" --no-env-file "%CLIS_ENTRY%" -- %*',
       );
       expect(ps1Text).not.toContain('if "%~1"');
-    });
+    }, 45_000);
   });
 }

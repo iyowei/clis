@@ -321,7 +321,7 @@ describe('scripts/new-tool.ts 零摩擦新增工具闭环', () => {
     );
     expect(macPs1).not.toContain('is is macOS');
     expect(macPs1).not.toContain('Windows 不受支持, Windows 不受支持');
-  });
+  }, 45_000);
 });
 
 function prepareNewToolTemplateFixture(root: string): {

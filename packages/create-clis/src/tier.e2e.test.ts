@@ -13,12 +13,33 @@ import { ORIGINAL, buildTemplate } from '../scripts/build-template.ts';
 import { REPO_ROOT } from '../scripts/template-manifest.ts';
 import { pruneTemplate, removeRulesFor } from './tier.ts';
 
+const TIMEOUT_MS = 60_000;
+const SUBPROCESS_TIMEOUT_MS = 30_000;
+const RM_OPTS = {
+  recursive: true,
+  force: true,
+  maxRetries: 5,
+  retryDelay: 100,
+};
+
 const createdRoots: string[] = [];
 afterEach(() => {
   for (const root of createdRoots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, RM_OPTS);
   }
-});
+}, TIMEOUT_MS);
+
+/** 在生成/裁剪后的模板目录中执行 scripts/ci.ts 子进程 (隔离 stdin + 显式超时) */
+const runCi = (cwd: string, args: string[]) =>
+  spawnSync('bun', ['scripts/ci.ts', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: SUBPROCESS_TIMEOUT_MS,
+  });
+
+const formatSubprocDiag = (res: ReturnType<typeof runCi>): string =>
+  `status=${String(res.status)} signal=${String(res.signal)} error=${res.error?.message ?? 'none'} stderr=${res.stderr}`;
 
 /** 真实模板副本: buildTemplate 产物整棵拷一份 (每档一份, 互不干扰) */
 const buildTemplateCopy = (root: string, label: string): string => {
@@ -82,18 +103,12 @@ function assertStandardTier(standardDir: string): void {
   expect(readFileSync(join(standardDir, 'scripts/ci.ts'), 'utf8')).not.toMatch(
     /conformance/i,
   );
-  const stdHelp = spawnSync('bun', ['scripts/ci.ts', '--help'], {
-    cwd: standardDir,
-    encoding: 'utf8',
-  });
-  expect(stdHelp.status).toBe(0);
+  const stdHelp = runCi(standardDir, ['--help']);
+  expect(stdHelp.status, formatSubprocDiag(stdHelp)).toBe(0);
   expect(stdHelp.stdout).toContain('lint:deps');
   expect(stdHelp.stdout).not.toContain('--conformance');
-  const stdConf = spawnSync('bun', ['scripts/ci.ts', '--conformance'], {
-    cwd: standardDir,
-    encoding: 'utf8',
-  });
-  expect(stdConf.status).toBe(2);
+  const stdConf = runCi(standardDir, ['--conformance']);
+  expect(stdConf.status, formatSubprocDiag(stdConf)).toBe(2);
   expect(stdConf.stderr).toContain('--conformance');
 }
 
@@ -135,35 +150,33 @@ function assertCoreTier(coreDir: string): void {
     "import { makeTmpRoot } from './lib/tmp-root.ts';",
   );
 
-  const help = spawnSync('bun', ['scripts/ci.ts', '--help'], {
-    cwd: coreDir,
-    encoding: 'utf8',
-  });
-  expect(help.status).toBe(0);
+  const help = runCi(coreDir, ['--help']);
+  expect(help.status, formatSubprocDiag(help)).toBe(0);
   const printed = help.stdout;
   expect(printed).toContain('lint:backups');
   expect(printed).toContain('typecheck');
   expect(printed).not.toContain('--conformance');
   expect(printed).not.toContain('lint:deps');
-  const coreConf = spawnSync('bun', ['scripts/ci.ts', '--conformance'], {
-    cwd: coreDir,
-    encoding: 'utf8',
-  });
-  expect(coreConf.status).toBe(2);
+  const coreConf = runCi(coreDir, ['--conformance']);
+  expect(coreConf.status, formatSubprocDiag(coreConf)).toBe(2);
   expect(coreConf.stderr).toContain('--conformance');
 }
 
 describe('真实模板端到端', () => {
-  test('两档 (standard / core) 裁剪后结构完整; core 档 bun scripts/ci.ts --help 仍可跑', () => {
-    const root = makeTmpRoot('create-clis-tier-e2e-');
-    createdRoots.push(root);
+  test(
+    '两档 (standard / core) 裁剪后结构完整; core 档 bun scripts/ci.ts --help 仍可跑',
+    () => {
+      const root = makeTmpRoot('create-clis-tier-e2e-');
+      createdRoots.push(root);
 
-    const standardDir = buildTemplateCopy(root, 'standard');
-    pruneTemplate(standardDir, removeRulesFor('standard'));
-    assertStandardTier(standardDir);
+      const standardDir = buildTemplateCopy(root, 'standard');
+      pruneTemplate(standardDir, removeRulesFor('standard'));
+      assertStandardTier(standardDir);
 
-    const coreDir = buildTemplateCopy(root, 'core');
-    pruneTemplate(coreDir, removeRulesFor('core'));
-    assertCoreTier(coreDir);
-  });
+      const coreDir = buildTemplateCopy(root, 'core');
+      pruneTemplate(coreDir, removeRulesFor('core'));
+      assertCoreTier(coreDir);
+    },
+    TIMEOUT_MS,
+  );
 });
