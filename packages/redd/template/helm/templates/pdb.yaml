@@ -1,0 +1,25 @@
+{{- if .Values.sentinel.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "redd.fullname" . }}
+  labels:
+    {{- include "redd.labels" . | nindent 4 }}
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      {{- include "redd.selectorLabels" . | nindent 6 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "redd.fullname" . }}-sentinel
+  labels:
+    {{- include "redd.labels" . | nindent 4 }}
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      {{- include "redd.sentinelSelectorLabels" . | nindent 6 }}
+{{- end }}

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+NAMESPACE="{{NAMESPACE}}"
+RELEASE_NAME="{{RELEASE_NAME}}"
+
+{{SECRET_STEP}}
+
+helm upgrade --install "${RELEASE_NAME}" "${SCRIPT_DIR}/chart" \
+  --namespace "${NAMESPACE}" \
+  --create-namespace \
+  -f "${SCRIPT_DIR}/values.generated.yaml" \
+  --atomic \
+  --wait \
+  --timeout 5m
+
+echo "{{#zh}}Helm Release ${RELEASE_NAME} 已部署至命名空间 ${NAMESPACE} ✓{{/zh}}{{#en}}Helm release ${RELEASE_NAME} deployed to namespace ${NAMESPACE}{{/en}}"

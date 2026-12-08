@@ -1,0 +1,63 @@
+#!/bin/sh
+# redd 启动器 (POSIX): 仅从绝对 PATH 目录安全挑选运行时 (Bun 优先, 其次 Node) 后交给 bin/redd.mjs。
+# - 清空 CDPATH 防切目录; 循环 readlink 解析符号链接 (40 跳上限防死循环)
+# - 仅扫描 PATH 中 `/` 开头绝对目录, 跳过空段与相对目录防当前目录 ./bun 劫持
+# - 选中 Bun 时强制附加 --config="$root/bin/bunfig.toml" --no-env-file 并透传 CLIS_BUN_ISOLATED=1
+
+CDPATH=
+target=$0
+hops=0
+while [ -L "$target" ]; do
+  hops=$((hops + 1))
+  if [ "$hops" -gt 40 ]; then
+    echo "redd: 符号链接解析超过 40 跳上限, 已中止" >&2
+    exit 1
+  fi
+  link=$(readlink "$target" 2>/dev/null) || break
+  case "$link" in
+    /*) target=$link ;;
+    *) target="$(dirname "$target")/$link" ;;
+  esac
+done
+root=$(CDPATH= cd -- "$(dirname "$target")/.." && pwd)
+
+find_abs_exec() {
+  cmd=$1
+  rest="${PATH:-}:"
+  while [ -n "$rest" ]; do
+    dir=${rest%%:*}
+    rest=${rest#*:}
+    case "$dir" in
+      /*)
+        cand="${dir%/}/$cmd"
+        if [ -f "$cand" ] && [ -x "$cand" ]; then
+          printf '%s\n' "$cand"
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+export CLIS_ENTRY_ARGV1="$0"
+
+if bun_bin=$(find_abs_exec bun); then
+  if [ ! -f "$root/bin/bunfig.toml" ]; then
+    echo "redd: 缺少启动器隔离配置 (bin/bunfig.toml), 为防工作目录 bunfig.toml 劫持已拒绝执行" >&2
+    exit 1
+  fi
+  unset BUN_OPTIONS BUN_INSPECT_PRELOAD
+  export CLIS_BUN_ISOLATED=1
+  if [ "${1:-}" = "--" ]; then
+    set -- -- "$@"
+  fi
+  exec "$bun_bin" --config="$root/bin/bunfig.toml" --no-env-file "$root/bin/redd.mjs" "$@"
+fi
+
+if node_bin=$(find_abs_exec node); then
+  exec "$node_bin" "$root/bin/redd.mjs" "$@"
+fi
+
+echo "redd: bun or node not found in PATH" >&2
+exit 1

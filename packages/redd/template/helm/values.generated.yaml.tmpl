@@ -1,0 +1,77 @@
+{{#zh}}# Redd 自动生成的 Helm Values ({{DEPLOY_ID}})
+# 硬件配额: {{HARDWARE_SUMMARY}}
+# 公式摘要: {{FORMULA_SUMMARY}}
+# 零明文密码: 所有 ACL 与口令均通过 existingSecret ({{EXISTING_SECRET}}) 注入{{/zh}}{{#en}}# Redd Generated Helm Values ({{DEPLOY_ID}})
+# Hardware: {{HARDWARE_SUMMARY}}
+# Formulas: {{FORMULA_SUMMARY}}
+# Zero plaintext secrets: all ACL rules and passwords are injected via existingSecret ({{EXISTING_SECRET}}){{/en}}
+
+fingerprint: "{{FINGERPRINT}}"
+replicaCount: {{REPLICA_COUNT}}
+timezone: "{{TZ}}"
+terminationGracePeriodSeconds: {{STOP_GRACE_PERIOD}}
+
+image:
+  repository: "{{IMAGE_REPOSITORY}}"
+  tag: "{{IMAGE_TAG}}"
+  pullPolicy: IfNotPresent
+
+auth:
+  existingSecret: "{{EXISTING_SECRET}}"
+  adminUsername: "{{ADMIN_USERNAME}}"
+  probeUsername: "{{PROBE_USERNAME}}"
+  backupUsername: "{{BACKUP_USERNAME}}"
+  replUsername: "{{REPL_USERNAME}}"
+  sentinelUsername: "{{SENTINEL_USERNAME}}"
+
+redis:
+  port: {{PORT}}
+  databases: {{DATABASES}}
+  maxmemoryBytes: {{MAXMEMORY_BYTES}}
+  maxmemoryPolicy: "{{MAXMEMORY_POLICY}}"
+  ioThreads: {{IO_THREADS}}
+  ioThreadsDoReads: "{{IO_THREADS_DO_READS}}"
+  activedefrag: "{{ACTIVEDEFRAG_YN}}"
+  lazyfree: "{{LAZYFREE_YN}}"
+  jemallocBgThread: "{{JEMALLOC_BG_YN}}"
+  maxclients: {{MAXCLIENTS}}
+  tcpBacklog: {{TCP_BACKLOG}}
+  replBacklogSizeMb: {{REPL_BACKLOG_SIZE_MB}}
+  replBufHardMb: {{REPL_BUF_HARD_MB}}
+  replBufSoftMb: {{REPL_BUF_SOFT_MB}}
+  autoAofRewriteMinSizeMb: {{AUTO_AOF_REWRITE_MIN_SIZE_MB}}
+  slowlogLogSlowerThanUs: {{SLOWLOG_US}}
+  hz: {{HZ}}
+
+persistence:
+  enabled: {{PERSISTENCE_ENABLED}}
+  mode: "{{PERSISTENCE_MODE}}"
+  size: "{{PERSISTENCE_SIZE}}"
+  storageClass: "{{STORAGE_CLASS}}"
+
+sentinel:
+  enabled: {{SENTINEL_ENABLED}}
+  masterName: "{{SENTINEL_MASTER_NAME}}"
+  port: {{SENTINEL_PORT}}
+  nodePort: {{SENTINEL_NODE_PORT}}
+  quorum: 2
+
+service:
+  type: "{{SERVICE_TYPE}}"
+  port: {{PORT}}
+  nodePort: {{NODE_PORT}}
+
+resources:
+  limits:
+    cpu: "{{CPU_LIMIT}}"
+    memory: "{{K8S_LIMIT_MEMORY}}"
+  requests:
+    cpu: "{{K8S_REQUEST_CPU}}"
+    memory: "{{K8S_REQUEST_MEMORY}}"
+
+podAntiAffinity:
+  enabled: {{ANTI_AFFINITY_ENABLED}}
+  type: "{{ANTI_AFFINITY_TYPE}}"
+
+networkPolicy:
+  enabled: {{NETWORK_POLICY_ENABLED}}

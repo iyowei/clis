@@ -1,0 +1,20 @@
+{{#zh}}# Redis Sentinel 8 无敏初始配置 ({{DEPLOY_ID}} / {{NODE_NAME}})
+# 首次启动时由容器复制至可写卷 /data/sentinel.conf (0600) 并从 .env.secrets 注入认证口令{{/zh}}{{#en}}# Redis Sentinel 8 Non-Sensitive Initial Configuration ({{DEPLOY_ID}} / {{NODE_NAME}})
+# Copied to writable /data/sentinel.conf (0600) on first boot with auth passwords injected from .env.secrets{{/en}}
+
+port {{REDIS_SENTINEL_PORT}}
+dir /data
+daemonize no
+protected-mode yes
+
+sentinel announce-ip {{ANNOUNCE_IP}}
+sentinel announce-port {{REDIS_SENTINEL_PORT}}
+sentinel resolve-hostnames yes
+sentinel announce-hostnames no
+
+sentinel monitor {{SENTINEL_MASTER_NAME}} {{PRIMARY_HOST}} {{REDIS_PORT}} 2
+sentinel auth-user {{SENTINEL_MASTER_NAME}} {{REDIS_SENTINEL_USER}}
+sentinel down-after-milliseconds {{SENTINEL_MASTER_NAME}} 5000
+sentinel failover-timeout {{SENTINEL_MASTER_NAME}} 60000
+sentinel parallel-syncs {{SENTINEL_MASTER_NAME}} 1
+sentinel deny-scripts-reconfig yes

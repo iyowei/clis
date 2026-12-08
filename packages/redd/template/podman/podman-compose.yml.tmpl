@@ -1,0 +1,55 @@
+{{#zh}}# Redd 自动生成的 Podman/Docker Compose 清单 ({{DEPLOY_ID}} / {{NODE_NAME}} / {{NODE_ROLE}})
+# 硬件配额: {{HARDWARE_SUMMARY}}
+# 公式摘要: {{FORMULA_SUMMARY}}{{/zh}}{{#en}}# Redd Generated Podman/Docker Compose Manifest ({{DEPLOY_ID}} / {{NODE_NAME}} / {{NODE_ROLE}})
+# Hardware: {{HARDWARE_SUMMARY}}
+# Formulas: {{FORMULA_SUMMARY}}{{/en}}
+
+name: {{STACK_PREFIX}}-{{FINGERPRINT}}
+
+services:
+  redis:
+    image: ${REDIS_IMAGE_NAME}{{REDIS_IMAGE_SEP}}${REDIS_IMAGE_TAG}
+    container_name: {{STACK_PREFIX}}-${FINGERPRINT}-redis
+    restart: unless-stopped
+    stop_grace_period: {{STOP_GRACE_PERIOD}}s
+    env_file:
+      - ./.env.secrets
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      REDIS_PORT: "${REDIS_PORT}"
+      REDIS_PROBE_USER: "${REDIS_PROBE_USER}"
+{{REDIS_COMMAND_SECTION}}
+    volumes:
+      - {{REDIS_CONF_VOLUME}}
+      - ./users.acl.tmpl:/usr/local/etc/redis/users.acl.tmpl:ro{{MOUNT_SUFFIX}}
+      - redis-data:/data{{DATA_MOUNT_SUFFIX}}
+{{REDIS_NETWORK_SECTION}}
+    deploy:
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT}"
+          memory: ${MEMORY_LIMIT}
+        reservations:
+          memory: ${MEMORY_RESERVATION}
+    mem_swappiness: 0
+    ulimits:
+      nofile:
+        soft: {{NOFILE_ULIMIT}}
+        hard: {{NOFILE_ULIMIT}}
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/redd/probe.pass)\" redis-cli -p \"$$REDIS_PORT\" --user \"$$REDIS_PROBE_USER\" ping | grep -q PONG"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{LOG_MAX_SIZE}}"
+{{SENTINEL_SERVICE_SECTION}}{{TOP_NETWORKS_SECTION}}
+
+volumes:
+  redis-data:
+    name: {{STACK_PREFIX}}-${FINGERPRINT}-data
+    driver: local
+{{SENTINEL_VOLUME_SECTION}}

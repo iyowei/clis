@@ -1,0 +1,66 @@
+{
+  "name": "@iyowei/redd-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Template-driven Redis 8 provisioning CLI for Podman / Docker (Linux / macOS / Windows) and Kubernetes (Helm): deterministic hardware sizing formulas, Redis 8 ACL v2, 100% collision-free fingerprint isolation, and interactive terminal wizard. 模板化 Redis 8 高性能部署装配 CLI。",
+  "keywords": [
+    "acl",
+    "cli",
+    "cli-tool",
+    "devops",
+    "generator",
+    "helm",
+    "kubernetes",
+    "podman",
+    "podman-compose",
+    "provisioning",
+    "redis",
+    "redis-sentinel",
+    "valkey"
+  ],
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/redd-cli#readme",
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/redd-cli"
+  },
+  "bin": {
+    "redd": "bin/redd.mjs"
+  },
+  "files": [
+    "bin/redd.mjs",
+    "bin/bunfig.toml",
+    "dist",
+    "assets"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "bun scripts/sync-assets.ts && bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test --preload ../cli-i18n/test-preload.ts src scripts"
+  },
+  "devDependencies": {
+    "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/cli-tty": "1.0.0",
+    "@iyowei/cli-updater": "1.0.0",
+    "@iyowei/db-state": "1.0.0",
+    "@iyowei/redd": "0.1.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "clisLauncher": {
+    "sourceFallback": false
+  }
+}

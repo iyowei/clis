@@ -1,0 +1,134 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "redd.fullname" . }}-config
+  labels:
+    {{- include "redd.labels" . | nindent 4 }}
+data:
+  redis.conf: |
+    bind 0.0.0.0 -::*
+    port {{ .Values.redis.port }}
+    protected-mode yes
+    tcp-backlog {{ .Values.redis.tcpBacklog }}
+    timeout 0
+    tcp-keepalive 300
+    maxclients {{ .Values.redis.maxclients }}
+    aclfile /run/secrets/redd/users.acl
+    acllog-max-len 128
+    daemonize no
+    pidfile /tmp/redis_{{ .Values.redis.port }}.pid
+    loglevel notice
+    logfile ""
+    databases {{ .Values.redis.databases }}
+    always-show-logo no
+    dir /data
+    dbfilename dump.rdb
+    stop-writes-on-bgsave-error yes
+    rdbcompression yes
+    rdbchecksum yes
+    rdb-del-sync-files no
+    rdb-save-incremental-fsync yes
+    {{- if eq .Values.persistence.mode "memory-only" }}
+    save ""
+    appendonly no
+    {{- else if eq .Values.persistence.mode "rdb" }}
+    save 900 1
+    save 300 10
+    save 60 10000
+    appendonly no
+    {{- else if eq .Values.persistence.mode "aof" }}
+    save ""
+    appendonly yes
+    appendfilename "appendonly.aof"
+    appenddirname "appendonlydir"
+    appendfsync everysec
+    no-appendfsync-on-rewrite no
+    auto-aof-rewrite-percentage 100
+    auto-aof-rewrite-min-size {{ .Values.redis.autoAofRewriteMinSizeMb }}mb
+    aof-load-truncated yes
+    aof-use-rdb-preamble yes
+    aof-timestamp-enabled no
+    aof-rewrite-incremental-fsync yes
+    {{- else }}
+    save 900 1
+    save 300 10
+    save 60 10000
+    appendonly yes
+    appendfilename "appendonly.aof"
+    appenddirname "appendonlydir"
+    appendfsync everysec
+    no-appendfsync-on-rewrite no
+    auto-aof-rewrite-percentage 100
+    auto-aof-rewrite-min-size {{ .Values.redis.autoAofRewriteMinSizeMb }}mb
+    aof-load-truncated yes
+    aof-use-rdb-preamble yes
+    aof-timestamp-enabled no
+    aof-rewrite-incremental-fsync yes
+    {{- end }}
+    maxmemory {{ .Values.redis.maxmemoryBytes | int64 }}
+    maxmemory-policy {{ .Values.redis.maxmemoryPolicy }}
+    activedefrag {{ .Values.redis.activedefrag }}
+    {{- if eq .Values.redis.activedefrag "yes" }}
+    active-defrag-ignore-bytes 100mb
+    active-defrag-threshold-lower 15
+    active-defrag-threshold-upper 90
+    active-defrag-cycle-min 1
+    active-defrag-cycle-max 25
+    {{- end }}
+    lazyfree-lazy-eviction {{ .Values.redis.lazyfree }}
+    lazyfree-lazy-expire {{ .Values.redis.lazyfree }}
+    lazyfree-lazy-server-del {{ .Values.redis.lazyfree }}
+    replica-lazy-flush {{ .Values.redis.lazyfree }}
+    lazyfree-lazy-user-del {{ .Values.redis.lazyfree }}
+    lazyfree-lazy-user-flush {{ .Values.redis.lazyfree }}
+    jemalloc-bg-thread {{ .Values.redis.jemallocBgThread }}
+    oom-score-adj no
+    disable-thp yes
+    io-threads {{ .Values.redis.ioThreads }}
+    io-threads-do-reads {{ .Values.redis.ioThreadsDoReads }}
+    replica-serve-stale-data yes
+    replica-read-only yes
+    repl-diskless-sync yes
+    repl-diskless-sync-delay 5
+    repl-diskless-sync-max-replicas 0
+    repl-diskless-load disabled
+    repl-disable-tcp-nodelay no
+    replica-priority 100
+    repl-backlog-size {{ .Values.redis.replBacklogSizeMb }}mb
+    repl-backlog-ttl 3600
+    client-output-buffer-limit normal 0 0 0
+    client-output-buffer-limit replica {{ .Values.redis.replBufHardMb }}mb {{ .Values.redis.replBufSoftMb }}mb 60
+    client-output-buffer-limit pubsub 32mb 8mb 60
+    slowlog-log-slower-than {{ .Values.redis.slowlogLogSlowerThanUs | int64 }}
+    slowlog-max-len 256
+    latency-monitor-threshold 100
+    hash-max-listpack-entries 512
+    hash-max-listpack-value 64
+    list-max-listpack-size -2
+    list-compress-depth 0
+    set-max-intset-entries 512
+    set-max-listpack-entries 128
+    set-max-listpack-value 64
+    zset-max-listpack-entries 128
+    zset-max-listpack-value 64
+    hll-sparse-max-bytes 3000
+    stream-node-max-bytes 4096
+    stream-node-max-entries 100
+    activerehashing yes
+    hz {{ .Values.redis.hz }}
+    dynamic-hz yes
+{{- if .Values.sentinel.enabled }}
+  sentinel.conf.base: |
+    port {{ .Values.sentinel.port }}
+    dir /data
+    daemonize no
+    protected-mode yes
+    sentinel resolve-hostnames yes
+    sentinel announce-hostnames yes
+    sentinel monitor {{ .Values.sentinel.masterName }} {{ include "redd.fullname" . }}-0.{{ include "redd.fullname" . }}-headless.{{ .Release.Namespace }}.svc.cluster.local {{ .Values.redis.port }} {{ .Values.sentinel.quorum }}
+    sentinel auth-user {{ .Values.sentinel.masterName }} {{ .Values.auth.sentinelUsername }}
+    sentinel down-after-milliseconds {{ .Values.sentinel.masterName }} 5000
+    sentinel failover-timeout {{ .Values.sentinel.masterName }} 60000
+    sentinel parallel-syncs {{ .Values.sentinel.masterName }} 1
+    sentinel deny-scripts-reconfig yes
+{{- end }}

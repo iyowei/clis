@@ -1,0 +1,24 @@
+Redd Redis 8 deployed!
+Release:   {{ .Release.Name }}
+Namespace: {{ .Release.Namespace }}
+Mode:      {{- if .Values.sentinel.enabled }} k8s-sentinel (3 Redis + 3 Sentinel){{- else }} k8s-single (1 Redis){{- end }}
+Persist:   {{ .Values.persistence.mode }}
+
+In-cluster endpoints:
+{{- if .Values.sentinel.enabled }}
+  Sentinel: {{ include "redd.fullname" . }}-sentinel.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.sentinel.port }} (master={{ .Values.sentinel.masterName }})
+{{- else }}
+  Redis:    {{ include "redd.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+{{- end }}
+
+Verify health via least-privilege probe account:
+  kubectl -n {{ .Release.Namespace }} exec {{ include "redd.fullname" . }}-0 -- sh -c 'redis-cli -p "$REDIS_PORT" --user "$REDIS_PROBE_USER" ping'
+
+Port-forward locally:
+{{- if .Values.sentinel.enabled }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "redd.fullname" . }}-sentinel {{ .Values.sentinel.port }}:{{ .Values.sentinel.port }}
+  # Discover active primary via Sentinel before connecting directly:
+  kubectl -n {{ .Release.Namespace }} exec {{ include "redd.fullname" . }}-sentinel-0 -- sh -c 'redis-cli -p "$REDIS_SENTINEL_PORT" SENTINEL get-master-addr-by-name {{ .Values.sentinel.masterName }}'
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "redd.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+{{- end }}

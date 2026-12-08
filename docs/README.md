@@ -27,6 +27,9 @@
 - **`doze` (跨平台 SSH 远程休眠与睡眠锁诊断, 双包)**:
   - 主包 / API 包 (`@iyowei/doze`, `packages/doze`): [主包文档入口](../packages/doze/docs/README.md) (含免配置 SSH 解析、Windows P/Invoke 脱离休眠载荷、跨 OS 唤醒锁诊断与 ADR `0037`);
   - CLI 薄壳包 (`@iyowei/doze-cli`, `packages/doze-cli`, 命令 `doze`): [CLI 包文档入口](../packages/doze-cli/docs/README.md) (命令面、选项、退出码与 JSON 口径)。
+- **`redd` (Redis 8 部署装配器, 双包, 待首发 `private: true`)**:
+  - 主包 / API 包 (`@iyowei/redd`, `packages/redd`): [主包文档入口](../packages/redd/docs/README.md) (含 COW 预留 `maxmemory` / 四层内核联动公式、Redis 8 ACL v2、四拓扑 `single`/`sentinel`/`k8s-single`/`k8s-sentinel` 与产品 ADR `0038-0040`);
+  - CLI 薄壳包 (`@iyowei/redd-cli`, `packages/redd-cli`, 命令 `redd`): [CLI 包文档入口](../packages/redd-cli/docs/README.md) (命令面、4 步向导、退出码、无敏伴生锁 `<stem>.lock.json` / 全局索引与 JSON 口径)。
 - **`@iyowei/db-state` (仓内私有共享库)**: 为 `codd` 与 `redd` 统一提供无敏伴生锁 (`<stem>.lock.json`)、软链守卫与硬链排他锁、无敏落盘红线校验、全局 XDG 索引与跨工具端口冲突检测、服务优先命名及一次性凭据载荷原语 (源码位于 `packages/db-state/`, 不对外发布; 见 [README](../packages/db-state/README.md) 与 [ADR 0041](adrs/0041-non-sensitive-db-state-and-split-credentials.md))。
 - **`@iyowei/cli-updater` (仓内私有共享库)**: 为仓内全部 CLI 提供统一 `update` 自更新与 `uninstall` 卸载引擎 (跨一键脚本 / Homebrew / `bun` / `npm` / `pnpm` / `yarn` / `volta` 识别安装源并隔离执行更新或清理, 源码位于 `packages/cli-updater/`, 不对外发布; 见 [包级文档入口](../packages/cli-updater/docs/README.md) / [README](../packages/cli-updater/README.md))。
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。

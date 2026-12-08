@@ -1,0 +1,27 @@
+{
+  "$schema": "./deploy.schema.json",
+  "mode": "single",
+  "name": "shared",
+  "hardware": {
+    "cpuCores": 1,
+    "memoryGb": 2,
+    "diskGb": 20,
+    "workload": "cache"
+  },
+  "persistence": "memory-only",
+  "port": 6479,
+  "apps": [
+    {
+      "name": "app",
+      "user": "appuser",
+      "keyPrefix": "app:"
+    }
+  ],
+  "nodes": [
+    {
+      "os": "linux",
+      "bindIp": "127.0.0.1",
+      "backupDir": "/var/backups/redd"
+    }
+  ]
+}

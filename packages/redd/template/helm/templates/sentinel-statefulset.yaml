@@ -1,0 +1,179 @@
+{{- if .Values.sentinel.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "redd.fullname" . }}-sentinel
+  labels:
+    {{- include "redd.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "redd.fullname" . }}-sentinel-headless
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "redd.sentinelSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      labels:
+        {{- include "redd.labels" . | nindent 8 }}
+        {{- include "redd.sentinelSelectorLabels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.podAntiAffinity.enabled }}
+      affinity:
+        podAntiAffinity:
+          {{- if eq .Values.podAntiAffinity.type "hard" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "redd.sentinelSelectorLabels" . | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "redd.sentinelSelectorLabels" . | nindent 20 }}
+                topologyKey: kubernetes.io/hostname
+          {{- end }}
+      {{- end }}
+      initContainers:
+        - name: init-sentinel
+          image: {{ include "redd.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              cpu: "100m"
+              memory: "64Mi"
+            requests:
+              cpu: "100m"
+              memory: "64Mi"
+          env:
+            - name: SENTINEL_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "redd.secretName" . }}
+                  key: sentinel-password
+          command:
+            - sh
+            - -ec
+            - |
+              if [ ! -f /data/sentinel.conf ]; then
+                clean="$(printf '%s' "$SENTINEL_PASS" | tr -d '\r\n')"
+                if [ "$clean" != "$SENTINEL_PASS" ]; then
+                  echo "ERROR: sentinel-password must not contain CR/LF characters" >&2
+                  exit 1
+                fi
+                ESCAPED_PASS="$(printf '%s' "$SENTINEL_PASS" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+                SENTINEL_SVC="{{ include "redd.fullname" . }}-sentinel.{{ .Release.Namespace }}.svc.cluster.local"
+                CURRENT_MASTER="$(REDISCLI_AUTH="$SENTINEL_PASS" redis-cli --no-auth-warning -h "$SENTINEL_SVC" -p {{ .Values.sentinel.port }} SENTINEL get-master-addr-by-name "{{ .Values.sentinel.masterName }}" 2>/dev/null | sed -n '1p' | tr -d '\r\n' || true)"
+                if [ -n "$CURRENT_MASTER" ]; then
+                  awk -v host="$CURRENT_MASTER" '$1=="sentinel" && $2=="monitor" { $4=host } { print }' \
+                    /etc/redis-base/sentinel.conf.base > /data/sentinel.conf
+                else
+                  cp /etc/redis-base/sentinel.conf.base /data/sentinel.conf
+                fi
+                chmod 0600 /data/sentinel.conf
+                {
+                  printf 'requirepass "%s"\n' "${ESCAPED_PASS}"
+                  printf 'sentinel auth-pass %s "%s"\n' "{{ .Values.sentinel.masterName }}" "${ESCAPED_PASS}"
+                  printf 'sentinel announce-ip %s.%s-sentinel-headless.%s.svc.cluster.local\n' "$(hostname)" "{{ include "redd.fullname" . }}" "{{ .Release.Namespace }}"
+                  printf 'sentinel announce-port %s\n' "{{ .Values.sentinel.port }}"
+                } >> /data/sentinel.conf
+              fi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/redis-base
+              readOnly: true
+            - name: sentinel-data
+              mountPath: /data
+      containers:
+        - name: sentinel
+          image: {{ include "redd.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - redis-sentinel
+            - /data/sentinel.conf
+          ports:
+            - name: sentinel
+              containerPort: {{ .Values.sentinel.port }}
+              protocol: TCP
+          env:
+            - name: TZ
+              value: {{ .Values.timezone | quote }}
+            - name: REDIS_SENTINEL_PORT
+              value: {{ .Values.sentinel.port | quote }}
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "redd.secretName" . }}
+                  key: sentinel-password
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'redis-cli -p "$REDIS_SENTINEL_PORT" ping | grep -q PONG'
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'redis-cli -p "$REDIS_SENTINEL_PORT" ping | grep -q PONG'
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: sentinel-data
+              mountPath: /data
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "redd.fullname" . }}-config
+        {{- if not .Values.persistence.enabled }}
+        - name: sentinel-data
+          emptyDir: {}
+        {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: sentinel-data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- if .Values.persistence.storageClass }}
+        storageClassName: {{ .Values.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: "1Gi"
+  {{- end }}
+{{- end }}

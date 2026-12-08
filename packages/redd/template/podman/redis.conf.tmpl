@@ -1,0 +1,110 @@
+{{#zh}}# Redis 8 静态渲染配置 ({{DEPLOY_ID}} / {{NODE_NAME}} / {{NODE_ROLE}})
+# 硬件基线: {{HARDWARE_SUMMARY}}
+# 公式推导: {{FORMULA_SUMMARY}}
+# 宿主机内核建议 (请运行 ./tune-linux-host.sh 核对):
+#   net.core.somaxconn = {{VM_SOMAXCONN}}
+#   net.ipv4.tcp_max_syn_backlog = {{VM_TCP_MAX_SYN_BACKLOG}}
+#   fs.file-max = {{VM_FILE_MAX}}
+#   vm.overcommit_memory = {{VM_OVERCOMMIT_MEMORY}}
+#   ulimit -n = {{NOFILE_ULIMIT}}{{/zh}}{{#en}}# Redis 8 Static Rendered Configuration ({{DEPLOY_ID}} / {{NODE_NAME}} / {{NODE_ROLE}})
+# Hardware: {{HARDWARE_SUMMARY}}
+# Formulas: {{FORMULA_SUMMARY}}
+# Host Linux kernel recommendations (verify via ./tune-linux-host.sh):
+#   net.core.somaxconn = {{VM_SOMAXCONN}}
+#   net.ipv4.tcp_max_syn_backlog = {{VM_TCP_MAX_SYN_BACKLOG}}
+#   fs.file-max = {{VM_FILE_MAX}}
+#   vm.overcommit_memory = {{VM_OVERCOMMIT_MEMORY}}
+#   ulimit -n = {{NOFILE_ULIMIT}}{{/en}}
+
+# ==================== Network ====================
+{{REDIS_BIND_LINE}}
+port {{REDIS_PORT}}
+protected-mode yes
+tcp-backlog {{TCP_BACKLOG}}
+timeout 0
+tcp-keepalive 300
+maxclients {{MAXCLIENTS}}
+
+# ==================== Security (Redis 8 ACL v2) ====================
+aclfile /run/redd/users.acl
+acllog-max-len 128
+
+# ==================== General ====================
+daemonize no
+pidfile /tmp/redis_{{REDIS_PORT}}.pid
+loglevel notice
+logfile ""
+databases {{DATABASES}}
+always-show-logo no
+set-proc-title yes
+proc-title-template "{title} {listen-addr} {server-mode}"
+locale-collate ""
+
+# ==================== Persistence ({{PERSISTENCE_MODE}}) ====================
+dir /data
+dbfilename dump.rdb
+stop-writes-on-bgsave-error yes
+rdbcompression yes
+rdbchecksum yes
+rdb-del-sync-files no
+rdb-save-incremental-fsync yes
+{{PERSISTENCE_SECTION}}
+
+# ==================== Memory Management ====================
+# Derived maxmemory = {{MAXMEMORY_MB}} MiB (exact bytes avoid decimal/binary unit ambiguity)
+maxmemory {{MAXMEMORY_BYTES}}
+maxmemory-policy {{MAXMEMORY_POLICY}}
+{{ACTIVEDEFRAG_SECTION}}
+lazyfree-lazy-eviction {{LAZYFREE_YN}}
+lazyfree-lazy-expire {{LAZYFREE_YN}}
+lazyfree-lazy-server-del {{LAZYFREE_YN}}
+replica-lazy-flush {{LAZYFREE_YN}}
+lazyfree-lazy-user-del {{LAZYFREE_YN}}
+lazyfree-lazy-user-flush {{LAZYFREE_YN}}
+jemalloc-bg-thread {{JEMALLOC_BG_YN}}
+oom-score-adj no
+disable-thp yes
+
+# ==================== Threaded I/O ====================
+# Redis 8 async I/O threads handle reads and writes natively; io-threads-do-reads is retained for 7.x compatibility
+io-threads {{IO_THREADS}}
+io-threads-do-reads {{IO_THREADS_DO_READS}}
+
+# ==================== Replication ====================
+replica-serve-stale-data yes
+replica-read-only yes
+repl-diskless-sync yes
+repl-diskless-sync-delay 5
+repl-diskless-sync-max-replicas 0
+repl-diskless-load disabled
+repl-disable-tcp-nodelay no
+replica-priority 100
+repl-backlog-size {{REPL_BACKLOG_SIZE_MB}}mb
+repl-backlog-ttl 3600
+{{REPLICATION_SECTION}}
+
+# ==================== Client Buffers & Observability ====================
+client-output-buffer-limit normal 0 0 0
+client-output-buffer-limit replica {{REPL_BUF_HARD_MB}}mb {{REPL_BUF_SOFT_MB}}mb 60
+client-output-buffer-limit pubsub 32mb 8mb 60
+slowlog-log-slower-than {{SLOWLOG_US}}
+slowlog-max-len 256
+latency-monitor-threshold 100
+notify-keyspace-events ""
+
+# ==================== Data Structures (listpack) ====================
+hash-max-listpack-entries 512
+hash-max-listpack-value 64
+list-max-listpack-size -2
+list-compress-depth 0
+set-max-intset-entries 512
+set-max-listpack-entries 128
+set-max-listpack-value 64
+zset-max-listpack-entries 128
+zset-max-listpack-value 64
+hll-sparse-max-bytes 3000
+stream-node-max-bytes 4096
+stream-node-max-entries 100
+activerehashing yes
+hz {{HZ}}
+dynamic-hz yes

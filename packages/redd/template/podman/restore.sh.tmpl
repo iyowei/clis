@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+{{#zh}}# Redd Redis 安全恢复脚本 ({{DEPLOY_ID}} / {{NODE_NAME}})
+# 支持 dump-*.rdb.gz (含 aof/hybrid 自动 RDB->AOF 转换) 与 aof-*.tar.gz (appendonlydir 归档){{/zh}}{{#en}}# Redd Safe Redis Restore Script ({{DEPLOY_ID}} / {{NODE_NAME}})
+# Supports dump-*.rdb.gz (with automatic RDB->AOF conversion in aof/hybrid modes) and aof-*.tar.gz (appendonlydir archive){{/en}}
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: $0 <path-to-dump.rdb.gz|aof.tar.gz>" >&2
+  exit 2
+fi
+
+ARCHIVE="$1"
+if [ ! -f "${ARCHIVE}" ]; then
+  echo "ERROR: Backup archive not found: ${ARCHIVE}" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ ! -f "${SCRIPT_DIR}/.env.secrets" ]; then
+  echo "ERROR: Missing ${SCRIPT_DIR}/.env.secrets" >&2
+  exit 1
+fi
+set -a
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/.env"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/.env.secrets"
+set +a
+
+CONTAINER="${STACK_PREFIX}-${FINGERPRINT}-redis"
+DATA_VOLUME="${STACK_PREFIX}-${FINGERPRINT}-data"
+REDIS_IMAGE="${REDIS_IMAGE_NAME}{{REDIS_IMAGE_SEP}}${REDIS_IMAGE_TAG}"
+COMPOSE_CMD="$(if command -v podman-compose >/dev/null 2>&1; then echo "podman-compose"; else echo "${PODMAN_BIN} compose"; fi)"
+RESTORE_WAIT_SEC="${RESTORE_WAIT_SEC:-180}"
+
+IS_AOF_ARCHIVE=0
+case "${ARCHIVE}" in
+  *.tar.gz|*.tgz)
+    IS_AOF_ARCHIVE=1
+    ;;
+esac
+
+TMP_RDB=""
+cleanup() {
+  if [ -n "${TMP_RDB}" ]; then
+    rm -f "${TMP_RDB}"
+  fi
+}
+trap cleanup EXIT
+
+if [ "${IS_AOF_ARCHIVE}" -eq 1 ]; then
+  TAR_LIST="$(tar -tzf "${ARCHIVE}")"
+  if [ -z "${TAR_LIST}" ]; then
+    echo "ERROR: AOF archive is empty: ${ARCHIVE}" >&2
+    exit 1
+  fi
+  HAS_APPENDONLYDIR=0
+  while IFS= read -r entry; do
+    case "${entry}" in
+      /*|..|../*|*/..|*/../*)
+        echo "ERROR: Unsafe path entry in archive: ${entry}" >&2
+        exit 1
+        ;;
+      appendonlydir|appendonlydir/*|./appendonlydir|./appendonlydir/*)
+        HAS_APPENDONLYDIR=1
+        ;;
+    esac
+  done <<< "${TAR_LIST}"
+  if [ "${HAS_APPENDONLYDIR}" -ne 1 ]; then
+    echo "ERROR: AOF archive does not contain appendonlydir/: ${ARCHIVE}" >&2
+    exit 1
+  fi
+
+  echo "{{#zh}}停止 Redis 容器并恢复 AOF 目录归档...{{/zh}}{{#en}}Stopping Redis container and restoring AOF archive...{{/en}}"
+  ${COMPOSE_CMD} --env-file "${SCRIPT_DIR}/.env" -f "${SCRIPT_DIR}/podman-compose.yml" stop redis
+  "${PODMAN_BIN}" run --rm -i --network none \
+    -v "${DATA_VOLUME}:/data{{DATA_MOUNT_SUFFIX}}" \
+    "${REDIS_IMAGE}" sh -ec \
+    'rm -rf /data/appendonlydir /data/dump.rdb && tar -xzf - -C /data && chown -R 999:999 /data' \
+    < "${ARCHIVE}"
+else
+  gzip -t "${ARCHIVE}"
+  TMP_RDB="$(mktemp)"
+  gzip -dc "${ARCHIVE}" > "${TMP_RDB}"
+  MAGIC="$(head -c 5 "${TMP_RDB}" || true)"
+  if [ "${MAGIC}" != "REDIS" ]; then
+    echo "ERROR: Archive is not a valid Redis RDB snapshot (missing REDIS header): ${ARCHIVE}" >&2
+    exit 1
+  fi
+
+  echo "{{#zh}}停止 Redis 容器并写入恢复快照...{{/zh}}{{#en}}Stopping Redis container and restoring RDB snapshot...{{/en}}"
+  ${COMPOSE_CMD} --env-file "${SCRIPT_DIR}/.env" -f "${SCRIPT_DIR}/podman-compose.yml" stop redis
+
+  if [ "${PERSISTENCE_MODE}" = "aof" ] || [ "${PERSISTENCE_MODE}" = "hybrid" ]; then
+    echo "{{#zh}}检测到 ${PERSISTENCE_MODE} 模式, 正在将 RDB 转换为一致的 appendonlydir...{{/zh}}{{#en}}Detected ${PERSISTENCE_MODE} mode; converting RDB into consistent appendonlydir...{{/en}}"
+    RESTORE_WAIT_SEC="${RESTORE_WAIT_SEC}" "${PODMAN_BIN}" run --rm -i --network none \
+      -e RESTORE_WAIT_SEC \
+      -v "${DATA_VOLUME}:/data{{DATA_MOUNT_SUFFIX}}" \
+      "${REDIS_IMAGE}" sh -ec '
+        WAIT_LIMIT="${RESTORE_WAIT_SEC:-180}"
+        rm -rf /data/appendonlydir /data/dump.rdb
+        cat > /data/dump.rdb
+        chmod 0600 /data/dump.rdb
+        redis-server --dir /data --dbfilename dump.rdb --appendonly no --save "" \
+          --port 0 --unixsocket /tmp/redd-restore.sock --unixsocketperm 600 \
+          --daemonize yes --logfile /tmp/redd-restore.log
+        i=0
+        rdb_ready=0
+        while [ "$i" -lt "${WAIT_LIMIT}" ]; do
+          out="$(redis-cli -s /tmp/redd-restore.sock ping 2>&1 || true)"
+          if [ "$out" = "PONG" ]; then
+            rdb_ready=1
+            break
+          fi
+          i=$((i + 1))
+          sleep 1
+        done
+        if [ "${rdb_ready}" -ne 1 ]; then
+          echo "ERROR: Timed out loading RDB before AOF conversion" >&2
+          cat /tmp/redd-restore.log >&2 || true
+          exit 1
+        fi
+        redis-cli -s /tmp/redd-restore.sock CONFIG SET appendonly yes >/dev/null
+        i=0
+        aof_done=0
+        while [ "$i" -lt "${WAIT_LIMIT}" ]; do
+          pinfo="$(redis-cli -s /tmp/redd-restore.sock INFO persistence 2>/dev/null | tr -d "\r" || true)"
+          in_prog="$(printf "%s\n" "${pinfo}" | awk -F: "/^aof_rewrite_in_progress:/{print \$2}")"
+          sched="$(printf "%s\n" "${pinfo}" | awk -F: "/^aof_rewrite_scheduled:/{print \$2}")"
+          last_st="$(printf "%s\n" "${pinfo}" | awk -F: "/^aof_last_bgrewrite_status:/{print \$2}")"
+          if [ "${in_prog}" = "0" ] && [ "${sched:-0}" = "0" ]; then
+            if [ -n "${last_st}" ] && [ "${last_st}" != "ok" ]; then
+              echo "ERROR: Redis RDB->AOF rewrite failed (aof_last_bgrewrite_status=${last_st})" >&2
+              cat /tmp/redd-restore.log >&2 || true
+              redis-cli -s /tmp/redd-restore.sock SHUTDOWN NOSAVE >/dev/null 2>&1 || true
+              exit 1
+            fi
+            if [ "${last_st}" = "ok" ] && [ -s /data/appendonlydir/appendonly.aof.manifest ]; then
+              aof_done=1
+              break
+            fi
+          fi
+          i=$((i + 1))
+          sleep 1
+        done
+        redis-cli -s /tmp/redd-restore.sock SHUTDOWN NOSAVE >/dev/null 2>&1 || true
+        if [ "${aof_done}" -ne 1 ]; then
+          echo "ERROR: Timed out or incomplete RDB->AOF conversion (manifest missing)" >&2
+          cat /tmp/redd-restore.log >&2 || true
+          exit 1
+        fi
+        chown -R 999:999 /data
+      ' < "${TMP_RDB}"
+  else
+    "${PODMAN_BIN}" run --rm -i --network none \
+      -v "${DATA_VOLUME}:/data{{DATA_MOUNT_SUFFIX}}" \
+      "${REDIS_IMAGE}" sh -ec \
+      'rm -rf /data/appendonlydir /data/dump.rdb && cat > /data/dump.rdb && chown 999:999 /data/dump.rdb && chmod 0600 /data/dump.rdb' \
+      < "${TMP_RDB}"
+  fi
+fi
+
+${COMPOSE_CMD} --env-file "${SCRIPT_DIR}/.env" -f "${SCRIPT_DIR}/podman-compose.yml" start redis
+
+DEADLINE=$(( $(date +%s) + RESTORE_WAIT_SEC ))
+READY=0
+while true; do
+  PING_OUT="$(REDISCLI_AUTH="${REDIS_PROBE_PASSWORD}" "${PODMAN_BIN}" exec -e REDISCLI_AUTH "${CONTAINER}" \
+    redis-cli --no-auth-warning -p "${REDIS_PORT}" --user "${REDIS_PROBE_USER}" ping 2>&1 || true)"
+  if printf '%s' "${PING_OUT}" | grep -q "PONG"; then
+    DBSIZE_OUT="$(REDISCLI_AUTH="${REDIS_ADMIN_PASSWORD}" "${PODMAN_BIN}" exec -e REDISCLI_AUTH "${CONTAINER}" \
+      redis-cli --no-auth-warning -p "${REDIS_PORT}" --user "${REDIS_ADMIN_USER}" DBSIZE 2>&1 || true)"
+    if [ -n "${DBSIZE_OUT}" ] && ! printf '%s' "${DBSIZE_OUT}" | grep -qiE "LOADING|ERR|Could not connect"; then
+      echo "${PING_OUT}"
+      echo "${DBSIZE_OUT}"
+      READY=1
+      break
+    fi
+  fi
+  if [ "$(date +%s)" -ge "${DEADLINE}" ]; then
+    echo "ERROR: Timed out waiting for Redis to finish loading restored data (${PING_OUT})" >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+if [ "${READY}" -ne 1 ]; then
+  exit 1
+fi
+echo "RESTORE OK: ${ARCHIVE}"

@@ -1,0 +1,1347 @@
+#Requires -Version 5.1
+{{#zh}}# Redd Windows 原生运维脚本 ({{DEPLOY_ID}} / {{NODE_NAME}})
+# 兼容 Windows PowerShell 5.1 与 PowerShell 7+, 支持 Podman Desktop 与 Docker Desktop{{/zh}}{{#en}}# Redd Native Windows Operations Script ({{DEPLOY_ID}} / {{NODE_NAME}})
+# Compatible with Windows PowerShell 5.1 and PowerShell 7+; supports Podman Desktop and Docker Desktop{{/en}}
+
+[CmdletBinding()]
+param(
+  [Parameter(Position = 0)]
+  [ValidateSet(
+    'help',
+    'check-env',
+    'up',
+    'down',
+    'restart',
+    'status',
+    'logs',
+    'cli',
+    'info',
+    'slowlog',
+    'backup',
+    'drill',
+    'restore',
+    'bench',
+    'acl-reload',
+    'add-app',
+    'apply-secrets',
+    'schedule-backup',
+    'unschedule-backup'
+  )]
+  [string]$Action = 'help',
+
+  [Parameter(Position = 1)]
+  [string]$File = ''
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ComposeFile = Join-Path $ScriptDir 'podman-compose.yml'
+$IsSentinel = '{{IS_SENTINEL}}' -eq '1'
+$SensitiveFiles = '{{SENSITIVE_FILES}}'.Split(' ') | Where-Object { $_ -ne '' }
+$TaskName = 'ReddRedisBackup-{{FINGERPRINT}}'
+
+function Show-Help {
+{{#zh}}  Write-Host 'Redd Windows 运维脚本 ({{DEPLOY_ID}} / {{NODE_NAME}})'
+  Write-Host ''
+  Write-Host '用法: .\redd.cmd <命令> [参数]  (或 .\redd.ps1 <命令> [参数])'
+  Write-Host ''
+  Write-Host '可用命令:'
+  Write-Host '  check-env          校验必需文件、探测 Podman/Docker 并收紧敏感文件 NTFS ACL'
+  Write-Host '  up                 执行 check-env 后后台启动 Redis 容器'
+  Write-Host '  down               停止并移除本实例容器'
+  Write-Host '  restart            强制重建并重启容器'
+  Write-Host '  status             查看容器状态并以最小权限 probe 账号探活 (PING)'
+  Write-Host '  logs               实时跟踪最近 100 行容器日志'
+  Write-Host '  cli                以 admin 账号进入交互式 redis-cli'
+  Write-Host '  info               查看 server/memory/stats/clients/replication/persistence 指标'
+  Write-Host '  slowlog            查看最近 20 条慢查询'
+  Write-Host '  backup             执行确定性 BGSAVE 备份 (含 AOF 归档与日/周轮转)'
+  Write-Host '  drill              在隔离临时目录执行备份演练并校验完整性 (不污染线上目录)'
+  Write-Host '  restore <文件>     从 dump-*.rdb.gz (支持 RDB->AOF 转换) 或 aof-*.tar.gz 恢复'
+  Write-Host '  bench              创建临时最小权限 ACL 账号运行压测并自动回收'
+  Write-Host '  acl-reload         宿主机渲染 users.acl.tmpl + .env.secrets 写入 /run/redd/ 并执行 ACL LOAD'
+  Write-Host '  add-app            从 stdin (role:password) 或遮蔽输入向 .env.secrets 增量追加应用口令'
+  Write-Host '  apply-secrets      从 stdin 白名单键值更新 .env.secrets (轮转后配合 acl-reload 生效)'
+  Write-Host '  schedule-backup    注册当前用户的 Windows 每日 03:30 计划任务'
+  Write-Host '  unschedule-backup  移除当前用户的定时备份计划任务'{{/zh}}{{#en}}  Write-Host 'Redd Windows Operations Script ({{DEPLOY_ID}} / {{NODE_NAME}})'
+  Write-Host ''
+  Write-Host 'Usage: .\redd.cmd <action> [args]  (or .\redd.ps1 <action> [args])'
+  Write-Host ''
+  Write-Host 'Actions:'
+  Write-Host '  check-env          Validate required files, detect Podman/Docker, and tighten NTFS ACLs'
+  Write-Host '  up                 Run check-env and start Redis containers in background'
+  Write-Host '  down               Stop and remove stack containers'
+  Write-Host '  restart            Force-recreate and restart containers'
+  Write-Host '  status             Show container status and PING via least-privilege probe user'
+  Write-Host '  logs               Follow last 100 lines of container logs'
+  Write-Host '  cli                Open interactive redis-cli as admin user'
+  Write-Host '  info               Query server/memory/stats/clients/replication/persistence INFO'
+  Write-Host '  slowlog            Show last 20 slowlog entries'
+  Write-Host '  backup             Run deterministic BGSAVE backup (incl. AOF archive & retention)'
+  Write-Host '  drill              Verify backup integrity in an isolated temp directory'
+  Write-Host '  restore <file>     Restore from dump-*.rdb.gz (with RDB->AOF conversion) or aof-*.tar.gz'
+  Write-Host '  bench              Run benchmark with an ephemeral least-privilege ACL user'
+  Write-Host '  acl-reload         Render users.acl.tmpl + .env.secrets on host, push to /run/redd/, run ACL LOAD'
+  Write-Host '  add-app            Append app credential (role:password via stdin or masked prompt) to .env.secrets'
+  Write-Host '  apply-secrets      Update whitelisted keys in .env.secrets from stdin (then run acl-reload)'
+  Write-Host '  schedule-backup    Register daily 03:30 Windows Task Scheduler backup job'
+  Write-Host '  unschedule-backup  Remove scheduled backup task'{{/en}}
+}
+
+$SecretKeys = @(
+  'REDIS_ADMIN_PASSWORD',
+  'REDIS_PROBE_PASSWORD',
+  'REDIS_BACKUP_PASSWORD',
+  'REDIS_REPL_PASSWORD',
+  'REDIS_SENTINEL_PASSWORD',
+  'REDIS_APP_PASSWORDS'
+)
+$ReservedRoles = @('admin', 'probe', 'backup', 'repl', 'sentinel', 'default')
+
+function Import-EnvFileMap {
+  param(
+    [string]$FilePath,
+    [switch]$RejectSecretKeys
+  )
+  $map = @{}
+  foreach ($rawLine in (Get-Content -LiteralPath $FilePath -Encoding UTF8)) {
+    $line = $rawLine.Trim()
+    if ($line -eq '' -or $line.StartsWith('#')) { continue }
+    $eqIdx = $line.IndexOf('=')
+    if ($eqIdx -le 0) { continue }
+    $key = $line.Substring(0, $eqIdx).Trim()
+    if ($RejectSecretKeys -and ($SecretKeys -contains $key)) {
+      throw "ERROR: Secret key '$key' must not be placed in .env; move it to .env.secrets"
+    }
+    $val = $line.Substring($eqIdx + 1)
+    if ($val.Length -ge 2) {
+      if (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'"))) {
+        $val = $val.Substring(1, $val.Length - 2)
+      }
+    }
+    $map[$key] = $val
+  }
+  return $map
+}
+
+function Import-ReddEnv {
+  param(
+    [string]$EnvPath,
+    [string]$SecretsPath
+  )
+  if (-not (Test-Path -LiteralPath $EnvPath -PathType Leaf)) {
+    throw "Missing .env file: $EnvPath"
+  }
+  if (-not (Test-Path -LiteralPath $SecretsPath -PathType Leaf)) {
+    throw "Missing .env.secrets file: $SecretsPath"
+  }
+  $map = Import-EnvFileMap -FilePath $EnvPath -RejectSecretKeys
+  $secMap = Import-EnvFileMap -FilePath $SecretsPath
+  foreach ($k in $secMap.Keys) {
+    $map[$k] = $secMap[$k]
+  }
+  return $map
+}
+
+function Write-SecretsFileAtomic {
+  param(
+    [string]$SecretsPath,
+    [hashtable]$Updates
+  )
+  if (-not (Test-Path -LiteralPath $SecretsPath -PathType Leaf)) {
+    throw "Missing .env.secrets file: $SecretsPath"
+  }
+  $lines = [System.Collections.Generic.List[string]]::new()
+  $seen = @{}
+  foreach ($rawLine in (Get-Content -LiteralPath $SecretsPath -Encoding UTF8)) {
+    $trimmed = $rawLine.Trim()
+    $eqIdx = $trimmed.IndexOf('=')
+    if ($eqIdx -gt 0 -and -not $trimmed.StartsWith('#')) {
+      $key = $trimmed.Substring(0, $eqIdx).Trim()
+      if ($Updates.ContainsKey($key)) {
+        $lines.Add("${key}=$($Updates[$key])")
+        $seen[$key] = $true
+        continue
+      }
+    }
+    $lines.Add($rawLine)
+  }
+  foreach ($k in $SecretKeys) {
+    if ($Updates.ContainsKey($k) -and -not $seen.ContainsKey($k)) {
+      $lines.Add("${k}=$($Updates[$k])")
+    }
+  }
+  $tmpPath = Join-Path (Split-Path -Parent $SecretsPath) ('.env.secrets.tmp.' + (New-RandomHex 6))
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  $payload = ($lines -join "`n") + "`n"
+  try {
+    [System.IO.File]::WriteAllText($tmpPath, $payload, $utf8NoBom)
+    Protect-SecretPath -TargetPath $tmpPath
+    Move-Item -LiteralPath $tmpPath -Destination $SecretsPath -Force
+    Protect-SecretPath -TargetPath $SecretsPath
+  } catch {
+    if (Test-Path -LiteralPath $tmpPath) {
+      Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
+}
+
+function Get-EnvRequired {
+  param(
+    [hashtable]$Map,
+    [string]$Key
+  )
+  if (-not $Map.ContainsKey($Key) -or [string]::IsNullOrEmpty($Map[$Key])) {
+    $src = if ($SecretKeys -contains $Key) { '.env.secrets' } else { '.env' }
+    throw "Missing required key '$Key' in $src"
+  }
+  return [string]$Map[$Key]
+}
+
+function Protect-SecretPath {
+  param(
+    [string]$TargetPath,
+    [switch]$IsDirectory
+  )
+  $sid = '*' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $grant = if ($IsDirectory) { "${sid}:(OI)(CI)(F)" } else { "${sid}:(R,W)" }
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $out = & icacls.exe $TargetPath /inheritance:r /grant:r $grant 2>&1
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  if ($code -ne 0) {
+    throw "icacls failed for '$TargetPath' (exit $code): $($out -join ' ')"
+  }
+}
+
+function Test-NativeCommandOk {
+  param(
+    [string]$Executable,
+    [string[]]$Arguments
+  )
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $Executable @Arguments *> $null
+    return ($LASTEXITCODE -eq 0)
+  } catch {
+    return $false
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+}
+
+function Resolve-ContainerRuntime {
+  param([string]$ConfiguredBin)
+  if ([string]::IsNullOrWhiteSpace($ConfiguredBin)) {
+    $ConfiguredBin = 'podman'
+  }
+  if ((Test-Path -LiteralPath $ConfiguredBin -PathType Leaf) -or (Get-Command -Name $ConfiguredBin -ErrorAction SilentlyContinue)) {
+    return $ConfiguredBin
+  }
+  if ($ConfiguredBin -eq 'podman' -or $ConfiguredBin -eq 'podman.exe') {
+    if (Get-Command -Name 'docker' -ErrorAction SilentlyContinue) {
+{{#zh}}      Write-Warning "[redd] 未在 PATH 中找到 '$ConfiguredBin', 已自动切换为 'docker' (如使用 Docker Desktop 可在配置清单设置 podmanBin='docker')"{{/zh}}{{#en}}      Write-Warning "[redd] '$ConfiguredBin' not found in PATH; falling back to 'docker' (set podmanBin='docker' in your manifest for Docker Desktop)"{{/en}}
+      return 'docker'
+    }
+  }
+{{#zh}}  throw "未找到容器运行时 '$ConfiguredBin' (也未检测到 docker)。请先安装并启动 Podman Desktop (https://podman-desktop.io) 或 Docker Desktop (https://www.docker.com/products/docker-desktop/)。"{{/zh}}{{#en}}  throw "Container runtime '$ConfiguredBin' (and fallback 'docker') not found. Install and start Podman Desktop (https://podman-desktop.io) or Docker Desktop (https://www.docker.com/products/docker-desktop/)."{{/en}}
+}
+
+function Resolve-ComposeSpec {
+  param([string]$RuntimeBin)
+  $baseName = [System.IO.Path]::GetFileNameWithoutExtension($RuntimeBin).ToLowerInvariant()
+  if ($baseName -eq 'podman') {
+    if (Get-Command -Name 'podman-compose' -ErrorAction SilentlyContinue) {
+      return @{ Executable = 'podman-compose'; PrefixArgs = @() }
+    }
+    if (Test-NativeCommandOk -Executable $RuntimeBin -Arguments @('compose', 'version')) {
+      return @{ Executable = $RuntimeBin; PrefixArgs = @('compose') }
+    }
+{{#zh}}    throw '已找到 podman 但缺少可用的 compose 引擎。请安装 podman-compose / Docker Compose 插件, 或在 Podman Desktop 中启用 Compose Provider。'{{/zh}}{{#en}}    throw 'Found podman but no compose provider is available. Install podman-compose / Docker Compose plugin, or enable a Compose provider in Podman Desktop.'{{/en}}
+  }
+  if (Test-NativeCommandOk -Executable $RuntimeBin -Arguments @('compose', 'version')) {
+    return @{ Executable = $RuntimeBin; PrefixArgs = @('compose') }
+  }
+  if (Get-Command -Name 'docker-compose' -ErrorAction SilentlyContinue) {
+    return @{ Executable = 'docker-compose'; PrefixArgs = @() }
+  }
+{{#zh}}  throw "未检测到可用的 compose 命令 ($RuntimeBin compose / docker-compose)。请确认 Docker Desktop / Podman Desktop 已正确安装。"{{/zh}}{{#en}}  throw "No working compose command found ($RuntimeBin compose / docker-compose). Verify Docker Desktop or Podman Desktop is installed."{{/en}}
+}
+
+function Invoke-Compose {
+  param(
+    [hashtable]$ComposeSpec,
+    [string[]]$ComposeArgs
+  )
+  $envFile = Join-Path $ScriptDir '.env'
+  $allArgs = @($ComposeSpec.PrefixArgs) + @('--env-file', $envFile, '-f', $ComposeFile) + $ComposeArgs
+  & $ComposeSpec.Executable @allArgs
+  if ($LASTEXITCODE -ne 0) {
+    throw "Compose command failed (exit $LASTEXITCODE): $($ComposeSpec.Executable) $($allArgs -join ' ')"
+  }
+}
+
+function Invoke-RedisCli {
+  param(
+    [string]$RuntimeBin,
+    [string]$Container,
+    [string]$Port,
+    [string]$User,
+    [string]$Password,
+    [string[]]$CliArgs = @(),
+    [switch]$Interactive,
+    [switch]$CaptureOutput,
+    [switch]$AllowFailure
+  )
+  $execArgs = @('exec')
+  if ($Interactive) {
+    $execArgs += '-it'
+  }
+  $execArgs += @('-e', 'REDISCLI_AUTH', $Container, 'redis-cli', '--no-auth-warning', '-p', $Port, '--user', $User)
+  $execArgs += $CliArgs
+
+  $prevAuth = [System.Environment]::GetEnvironmentVariable('REDISCLI_AUTH', 'Process')
+  $prevEap = $ErrorActionPreference
+  $env:REDISCLI_AUTH = $Password
+  if ($AllowFailure) {
+    $ErrorActionPreference = 'Continue'
+  }
+  try {
+    if ($CaptureOutput) {
+      $output = & $RuntimeBin @execArgs 2>&1
+      $code = $LASTEXITCODE
+      $text = (@($output) | ForEach-Object { $_.ToString() }) -join "`n"
+      if (-not $AllowFailure -and $code -ne 0) {
+        throw "redis-cli failed (exit $code): $text"
+      }
+      return @{ ExitCode = $code; Output = $text }
+    }
+    & $RuntimeBin @execArgs
+    $code = $LASTEXITCODE
+    if (-not $AllowFailure -and $code -ne 0) {
+      throw "redis-cli exited with code $code"
+    }
+    return @{ ExitCode = $code; Output = '' }
+  } finally {
+    $ErrorActionPreference = $prevEap
+    if ($null -eq $prevAuth) {
+      Remove-Item Env:REDISCLI_AUTH -ErrorAction SilentlyContinue
+    } else {
+      $env:REDISCLI_AUTH = $prevAuth
+    }
+  }
+}
+
+function New-RandomHex {
+  param([int]$ByteCount)
+  $bytes = New-Object byte[] $ByteCount
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try {
+    $rng.GetBytes($bytes)
+  } finally {
+    $rng.Dispose()
+  }
+  return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
+function Get-InfoField {
+  param(
+    [string]$InfoText,
+    [string]$FieldName
+  )
+  $prefix = "${FieldName}:"
+  foreach ($rawLine in ($InfoText -split "`n")) {
+    $line = $rawLine.Trim()
+    if ($line.StartsWith($prefix)) {
+      return $line.Substring($prefix.Length).Trim()
+    }
+  }
+  return ''
+}
+
+function Compress-GzipFile {
+  param(
+    [string]$SourcePath,
+    [string]$DestPath
+  )
+  $inStream = [System.IO.File]::OpenRead($SourcePath)
+  try {
+    $outStream = [System.IO.File]::Create($DestPath)
+    try {
+      $gzipStream = New-Object System.IO.Compression.GZipStream(
+        $outStream,
+        [System.IO.Compression.CompressionMode]::Compress
+      )
+      try {
+        $inStream.CopyTo($gzipStream)
+      } finally {
+        $gzipStream.Dispose()
+      }
+    } finally {
+      $outStream.Dispose()
+    }
+  } finally {
+    $inStream.Dispose()
+  }
+}
+
+function Expand-AndVerifyRdbGzip {
+  param(
+    [string]$ArchivePath,
+    [string]$OutRdbPath = ''
+  )
+  $magicBytes = New-Object byte[] 5
+  $magicCount = 0
+  $buffer = New-Object byte[] 65536
+  $inStream = [System.IO.File]::OpenRead($ArchivePath)
+  try {
+    $gzipStream = New-Object System.IO.Compression.GZipStream(
+      $inStream,
+      [System.IO.Compression.CompressionMode]::Decompress
+    )
+    try {
+      $outStream = $null
+      if ($OutRdbPath -ne '') {
+        $outStream = [System.IO.File]::Create($OutRdbPath)
+      }
+      try {
+        while (($read = $gzipStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+          if ($magicCount -lt 5) {
+            $take = [Math]::Min(5 - $magicCount, $read)
+            [System.Array]::Copy($buffer, 0, $magicBytes, $magicCount, $take)
+            $magicCount += $take
+          }
+          if ($null -ne $outStream) {
+            $outStream.Write($buffer, 0, $read)
+          }
+        }
+      } finally {
+        if ($null -ne $outStream) {
+          $outStream.Dispose()
+        }
+      }
+    } finally {
+      $gzipStream.Dispose()
+    }
+  } finally {
+    $inStream.Dispose()
+  }
+  $magic = [System.Text.Encoding]::ASCII.GetString($magicBytes, 0, $magicCount)
+  if ($magic -ne 'REDIS') {
+    throw "ERROR: Archive is not a valid Redis RDB snapshot (missing REDIS header): $ArchivePath"
+  }
+}
+
+function Invoke-ContainerShellScript {
+  param(
+    [string]$RuntimeBin,
+    [string[]]$PrefixArgs,
+    [string]$Target,
+    [string]$ScriptBody
+  )
+  $lfBody = $ScriptBody -replace "`r`n", "`n"
+  $b64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($lfBody))
+  $prevB64 = [System.Environment]::GetEnvironmentVariable('REDD_SCRIPT_B64', 'Process')
+  $env:REDD_SCRIPT_B64 = $b64
+  try {
+    & $RuntimeBin @PrefixArgs -e REDD_SCRIPT_B64 $Target sh -ec 'printf %s $REDD_SCRIPT_B64 | base64 -d | sh -e'
+    return $LASTEXITCODE
+  } finally {
+    if ($null -eq $prevB64) {
+      Remove-Item Env:REDD_SCRIPT_B64 -ErrorAction SilentlyContinue
+    } else {
+      $env:REDD_SCRIPT_B64 = $prevB64
+    }
+  }
+}
+
+function Invoke-CheckEnv {
+  param([hashtable]$EnvMap)
+  $required = @('.env', '.env.secrets', 'redis.conf', 'users.acl.tmpl', 'podman-compose.yml')
+  if ($IsSentinel) {
+    $required += 'sentinel.conf.init'
+  }
+  foreach ($rel in $required) {
+    $abs = Join-Path $ScriptDir $rel
+    if (-not (Test-Path -LiteralPath $abs -PathType Leaf)) {
+      throw "Missing required file: $abs"
+    }
+  }
+  foreach ($rel in $SensitiveFiles) {
+    $abs = Join-Path $ScriptDir $rel
+    if (Test-Path -LiteralPath $abs -PathType Leaf) {
+      Protect-SecretPath -TargetPath $abs
+    }
+  }
+  foreach ($checkFile in @('.env', '.env.secrets')) {
+    $rawText = [System.IO.File]::ReadAllText((Join-Path $ScriptDir $checkFile), [System.Text.Encoding]::UTF8)
+    if ($rawText.Contains('CHANGE_ME')) {
+      throw "ERROR: $checkFile still contains CHANGE_ME placeholder"
+    }
+  }
+  $requiredSecrets = @('REDIS_ADMIN_PASSWORD', 'REDIS_PROBE_PASSWORD', 'REDIS_BACKUP_PASSWORD')
+  if ($IsSentinel) {
+    $requiredSecrets += @('REDIS_REPL_PASSWORD', 'REDIS_SENTINEL_PASSWORD')
+  }
+  foreach ($sk in $requiredSecrets) {
+    Get-EnvRequired -Map $EnvMap -Key $sk | Out-Null
+  }
+  $runtimeBin = Resolve-ContainerRuntime -ConfiguredBin ($EnvMap['PODMAN_BIN'])
+  $composeSpec = Resolve-ComposeSpec -RuntimeBin $runtimeBin
+{{#zh}}  Write-Host "环境与 NTFS ACL 检查通过 ✓ ({{DEPLOY_ID}} · 运行时: $runtimeBin · Compose: $($composeSpec.Executable))"{{/zh}}{{#en}}  Write-Host "Environment and NTFS ACL check passed ({{DEPLOY_ID}} - runtime: $runtimeBin - compose: $($composeSpec.Executable))"{{/en}}
+  return @{ RuntimeBin = $runtimeBin; ComposeSpec = $composeSpec }
+}
+
+function Invoke-ContainerStdinWrite {
+  param(
+    [string]$RuntimeBin,
+    [string]$Container,
+    [string]$ContainerScript,
+    [string]$StdinText
+  )
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $RuntimeBin
+  $escapedScript = $ContainerScript.Replace('"', '\"')
+  $psi.Arguments = "exec -i $Container sh -ec `"$escapedScript`""
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardError = $true
+  $psi.RedirectStandardOutput = $true
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  try {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($StdinText -replace "`r`n", "`n"))
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $proc.StandardInput.BaseStream.Flush()
+    $proc.StandardInput.Close()
+    $proc.WaitForExit()
+    $null = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
+    if ($proc.ExitCode -ne 0) {
+      throw "Container stdin write failed (exit $($proc.ExitCode)): $stderr"
+    }
+  } finally {
+    $proc.Dispose()
+  }
+}
+
+function Invoke-AclReload {
+  param(
+    [hashtable]$EnvMap,
+    [string]$RuntimeBin
+  )
+  $tmplPath = Join-Path $ScriptDir 'users.acl.tmpl'
+  if (-not (Test-Path -LiteralPath $tmplPath -PathType Leaf)) {
+    throw "Missing users.acl.tmpl: $tmplPath"
+  }
+  $rendered = [System.IO.File]::ReadAllText($tmplPath, [System.Text.Encoding]::UTF8) -replace "`r`n", "`n"
+  $rendered = $rendered.Replace('__REDD_SECRET_ADMIN__', (Get-EnvRequired $EnvMap 'REDIS_ADMIN_PASSWORD'))
+  $rendered = $rendered.Replace('__REDD_SECRET_PROBE__', (Get-EnvRequired $EnvMap 'REDIS_PROBE_PASSWORD'))
+  $rendered = $rendered.Replace('__REDD_SECRET_BACKUP__', (Get-EnvRequired $EnvMap 'REDIS_BACKUP_PASSWORD'))
+  if ($EnvMap.ContainsKey('REDIS_REPL_PASSWORD') -and $EnvMap['REDIS_REPL_PASSWORD'] -ne '') {
+    $rendered = $rendered.Replace('__REDD_SECRET_REPL__', [string]$EnvMap['REDIS_REPL_PASSWORD'])
+  }
+  if ($EnvMap.ContainsKey('REDIS_SENTINEL_PASSWORD') -and $EnvMap['REDIS_SENTINEL_PASSWORD'] -ne '') {
+    $rendered = $rendered.Replace('__REDD_SECRET_SENTINEL__', [string]$EnvMap['REDIS_SENTINEL_PASSWORD'])
+  }
+  $appPairsRaw = if ($EnvMap.ContainsKey('REDIS_APP_PASSWORDS')) { [string]$EnvMap['REDIS_APP_PASSWORDS'] } else { '' }
+  if (-not [string]::IsNullOrWhiteSpace($appPairsRaw)) {
+    foreach ($entry in ($appPairsRaw -split ',')) {
+      if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+      $colonIdx = $entry.IndexOf(':')
+      if ($colonIdx -le 0) {
+        throw 'ERROR: Malformed REDIS_APP_PASSWORDS entry in .env.secrets'
+      }
+      $role = $entry.Substring(0, $colonIdx)
+      $pass = $entry.Substring($colonIdx + 1)
+      $rendered = $rendered.Replace("__REDD_SECRET_APP_${role}__", $pass)
+    }
+  }
+  if ($rendered.Contains('__REDD_SECRET_')) {
+    throw 'ERROR: Unresolved __REDD_SECRET_* placeholder remains in users.acl.tmpl; update .env.secrets via add-app or apply-secrets first'
+  }
+  $stackPrefix = Get-EnvRequired $EnvMap 'STACK_PREFIX'
+  $fp = Get-EnvRequired $EnvMap 'FINGERPRINT'
+  $container = "${stackPrefix}-${fp}-redis"
+  $port = Get-EnvRequired $EnvMap 'REDIS_PORT'
+  $adminUser = Get-EnvRequired $EnvMap 'REDIS_ADMIN_USER'
+  $adminPass = Get-EnvRequired $EnvMap 'REDIS_ADMIN_PASSWORD'
+  $probePass = Get-EnvRequired $EnvMap 'REDIS_PROBE_PASSWORD'
+
+  Invoke-ContainerStdinWrite `
+    -RuntimeBin $RuntimeBin `
+    -Container $container `
+    -ContainerScript 'mkdir -p /run/redd && umask 077 && cat > /run/redd/users.acl.tmp && chown 999:999 /run/redd/users.acl.tmp && chmod 0600 /run/redd/users.acl.tmp && mv /run/redd/users.acl.tmp /run/redd/users.acl' `
+    -StdinText $rendered
+
+  Invoke-ContainerStdinWrite `
+    -RuntimeBin $RuntimeBin `
+    -Container $container `
+    -ContainerScript 'mkdir -p /run/redd && umask 077 && cat > /run/redd/probe.pass.tmp && chown 999:999 /run/redd/probe.pass.tmp && chmod 0600 /run/redd/probe.pass.tmp && mv /run/redd/probe.pass.tmp /run/redd/probe.pass' `
+    -StdinText $probePass
+
+  Invoke-RedisCli `
+    -RuntimeBin $RuntimeBin `
+    -Container $container `
+    -Port $port `
+    -User $adminUser `
+    -Password $adminPass `
+    -CliArgs @('ACL', 'LOAD') | Out-Null
+
+{{#zh}}  Write-Host 'ACL 已从宿主机 .env.secrets 重载至 /run/redd/users.acl 与 /run/redd/probe.pass ✓'{{/zh}}{{#en}}  Write-Host 'ACL reloaded from host .env.secrets into /run/redd/users.acl and /run/redd/probe.pass'{{/en}}
+}
+
+function Invoke-AddApp {
+  param([string]$SecretsPath)
+  if (-not (Test-Path -LiteralPath $SecretsPath -PathType Leaf)) {
+    throw "ERROR: Missing .env.secrets file: $SecretsPath"
+  }
+  $role = ''
+  $pass = ''
+  if ([Console]::IsInputRedirected) {
+    $line = [Console]::In.ReadLine()
+    if ([string]::IsNullOrWhiteSpace($line)) {
+      throw 'ERROR: Expected role:password on stdin'
+    }
+    $trimmed = $line.Trim()
+    $colonIdx = $trimmed.IndexOf(':')
+    if ($colonIdx -le 0) {
+      throw 'ERROR: Expected role:password format on stdin'
+    }
+    $role = $trimmed.Substring(0, $colonIdx)
+    $pass = $trimmed.Substring($colonIdx + 1)
+  } else {
+    $role = (Read-Host 'App role name').Trim()
+    $secPass = Read-Host 'App password' -AsSecureString
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secPass)
+    try {
+      $pass = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+      [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+  }
+  if ($role -notmatch '^[A-Za-z0-9_-]{1,63}$') {
+    throw "ERROR: Invalid app role '$role' (expected [A-Za-z0-9_-]{1,63})"
+  }
+  if ($ReservedRoles -contains $role) {
+    throw "ERROR: App role '$role' is reserved for system accounts"
+  }
+  if ($pass -notmatch '^[A-Za-z0-9]+$' -or $pass -eq 'CHANGE_ME') {
+    throw 'ERROR: App password must be non-placeholder alphanumeric (^[A-Za-z0-9]+$)'
+  }
+  $secMap = Import-EnvFileMap -FilePath $SecretsPath
+  $existingRaw = if ($secMap.ContainsKey('REDIS_APP_PASSWORDS')) { [string]$secMap['REDIS_APP_PASSWORDS'] } else { '' }
+  $entries = [System.Collections.Generic.List[string]]::new()
+  if (-not [string]::IsNullOrWhiteSpace($existingRaw)) {
+    foreach ($entry in ($existingRaw -split ',')) {
+      if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+      $cIdx = $entry.IndexOf(':')
+      if ($cIdx -gt 0 -and $entry.Substring(0, $cIdx) -eq $role) {
+        throw "ERROR: App role '$role' already exists in .env.secrets (use apply-secrets to rotate)"
+      }
+      $entries.Add($entry)
+    }
+  }
+  $entries.Add("${role}:${pass}")
+  Write-SecretsFileAtomic -SecretsPath $SecretsPath -Updates @{ REDIS_APP_PASSWORDS = ($entries -join ',') }
+{{#zh}}  Write-Host "已将应用口令追加写入 .env.secrets: $role (下一步执行 .\redd.cmd acl-reload 使其生效)"{{/zh}}{{#en}}  Write-Host "App credential added to .env.secrets: $role (run .\redd.cmd acl-reload next)"{{/en}}
+}
+
+function Invoke-ApplySecrets {
+  param([string]$SecretsPath)
+  if (-not (Test-Path -LiteralPath $SecretsPath -PathType Leaf)) {
+    throw "ERROR: Missing .env.secrets file: $SecretsPath"
+  }
+  if (-not [Console]::IsInputRedirected) {
+    throw 'ERROR: apply-secrets reads whitelisted KEY=VALUE lines from stdin (non-interactive)'
+  }
+  $rawInput = [Console]::In.ReadToEnd()
+  $updates = @{}
+  $updatedNames = [System.Collections.Generic.List[string]]::new()
+  foreach ($rawLine in ($rawInput -split "`r?`n")) {
+    $line = $rawLine.Trim()
+    if ($line -eq '' -or $line.StartsWith('#')) { continue }
+    $eqIdx = $line.IndexOf('=')
+    if ($eqIdx -le 0) {
+      throw 'ERROR: Invalid line in stdin (expected KEY=VALUE)'
+    }
+    $key = $line.Substring(0, $eqIdx).Trim()
+    $val = $line.Substring($eqIdx + 1)
+    if ($SecretKeys -notcontains $key) {
+      throw "ERROR: Key '$key' is not in the .env.secrets whitelist"
+    }
+    if ($key -eq 'REDIS_APP_PASSWORDS') {
+      if ($val -ne '') {
+        $seenRoles = @{}
+        foreach ($entry in ($val -split ',')) {
+          $cIdx = $entry.IndexOf(':')
+          if ($cIdx -le 0) {
+            throw 'ERROR: Invalid REDIS_APP_PASSWORDS entry format'
+          }
+          $r = $entry.Substring(0, $cIdx)
+          $p = $entry.Substring($cIdx + 1)
+          if ($r -notmatch '^[A-Za-z0-9_-]{1,63}$' -or ($ReservedRoles -contains $r) -or $seenRoles.ContainsKey($r)) {
+            throw "ERROR: Invalid or duplicate role '$r' in REDIS_APP_PASSWORDS"
+          }
+          if ($p -notmatch '^[A-Za-z0-9]+$' -or $p -eq 'CHANGE_ME') {
+            throw "ERROR: Invalid password value for role '$r' in REDIS_APP_PASSWORDS"
+          }
+          $seenRoles[$r] = $true
+        }
+      }
+    } else {
+      if ($val -notmatch '^[A-Za-z0-9]+$' -or $val -eq 'CHANGE_ME') {
+        throw "ERROR: Invalid password format for key '$key'"
+      }
+    }
+    $updates[$key] = $val
+    if (-not $updatedNames.Contains($key)) {
+      $updatedNames.Add($key)
+    }
+  }
+  if ($updates.Count -eq 0) {
+    throw 'ERROR: No whitelisted secret keys provided on stdin'
+  }
+  Write-SecretsFileAtomic -SecretsPath $SecretsPath -Updates $updates
+{{#zh}}  Write-Host ("已更新 .env.secrets 键: " + ($updatedNames -join ', ') + ' (下一步执行 .\redd.cmd acl-reload 使其生效)'){{/zh}}{{#en}}  Write-Host ('Updated .env.secrets keys: ' + ($updatedNames -join ', ') + ' (run .\redd.cmd acl-reload next)'){{/en}}
+}
+
+function Assert-FreeSpaceMb {
+  param(
+    [string]$TargetPath,
+    [long]$MinFreeMb
+  )
+  if ($MinFreeMb -le 0) { return }
+  $root = [System.IO.Path]::GetPathRoot($TargetPath)
+  if ([string]::IsNullOrEmpty($root)) { return }
+  $drive = New-Object System.IO.DriveInfo($root)
+  $availMb = [long][Math]::Floor($drive.AvailableFreeSpace / 1MB)
+  if ($availMb -lt $MinFreeMb) {
+    throw "ERROR: Available space $availMb MiB < BACKUP_MIN_FREE_MB ($MinFreeMb MiB)"
+  }
+}
+
+function Prune-Backups {
+  param(
+    [string]$DirPath,
+    [int]$KeepCount,
+    [string]$Filter
+  )
+  if (-not (Test-Path -LiteralPath $DirPath -PathType Container)) { return }
+  $files = @(Get-ChildItem -LiteralPath $DirPath -File -Filter $Filter | Sort-Object Name -Descending)
+  if ($files.Count -le $KeepCount) { return }
+  foreach ($old in ($files | Select-Object -Skip $KeepCount)) {
+    Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Invoke-Backup {
+  param(
+    [hashtable]$EnvMap,
+    [string]$RuntimeBin,
+    [switch]$Drill
+  )
+  $stackPrefix = Get-EnvRequired $EnvMap 'STACK_PREFIX'
+  $fp = Get-EnvRequired $EnvMap 'FINGERPRINT'
+  $container = "${stackPrefix}-${fp}-redis"
+  $port = Get-EnvRequired $EnvMap 'REDIS_PORT'
+  $backupUser = Get-EnvRequired $EnvMap 'REDIS_BACKUP_USER'
+  $backupPass = Get-EnvRequired $EnvMap 'REDIS_BACKUP_PASSWORD'
+  $backupDir = Get-EnvRequired $EnvMap 'BACKUP_DIR'
+  $persistenceMode = Get-EnvRequired $EnvMap 'PERSISTENCE_MODE'
+  $minFreeMb = [long](Get-EnvRequired $EnvMap 'BACKUP_MIN_FREE_MB')
+  $maxTotalMb = [long](Get-EnvRequired $EnvMap 'BACKUP_MAX_TOTAL_MB')
+  $keepDaily = [int](Get-EnvRequired $EnvMap 'KEEP_DAILY')
+  $keepWeekly = [int](Get-EnvRequired $EnvMap 'KEEP_WEEKLY')
+
+  $ts = (Get-Date).ToString('yyyyMMdd_HHmmss')
+  $dailyDir = Join-Path $backupDir 'daily'
+  $weeklyDir = Join-Path $backupDir 'weekly'
+  $drillDir = ''
+  $tmpRdb = ''
+  $outRdbPartial = ''
+  $outAofPartial = ''
+  $containerAofTmp = ''
+
+  try {
+    if ($Drill) {
+      $drillDir = Join-Path ([System.IO.Path]::GetTempPath()) ("redd-drill-" + (New-RandomHex 6))
+      New-Item -ItemType Directory -Path $drillDir -Force | Out-Null
+      Protect-SecretPath -TargetPath $drillDir -IsDirectory
+      $targetDir = $drillDir
+      if (Test-Path -LiteralPath $backupDir -PathType Container) {
+        Assert-FreeSpaceMb -TargetPath $backupDir -MinFreeMb $minFreeMb
+      }
+    } else {
+      New-Item -ItemType Directory -Path $dailyDir -Force | Out-Null
+      New-Item -ItemType Directory -Path $weeklyDir -Force | Out-Null
+      Protect-SecretPath -TargetPath $backupDir -IsDirectory
+      Protect-SecretPath -TargetPath $dailyDir -IsDirectory
+      Protect-SecretPath -TargetPath $weeklyDir -IsDirectory
+      $targetDir = $dailyDir
+      Assert-FreeSpaceMb -TargetPath $backupDir -MinFreeMb $minFreeMb
+    }
+
+    $beforeRes = Invoke-RedisCli -RuntimeBin $RuntimeBin -Container $container -Port $port -User $backupUser -Password $backupPass -CliArgs @('LASTSAVE') -CaptureOutput
+    $beforeSave = $beforeRes.Output.Trim()
+    $nowSec = [string][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if ($beforeSave -eq $nowSec) {
+      Start-Sleep -Seconds 1
+    }
+
+    $persistRes = Invoke-RedisCli -RuntimeBin $RuntimeBin -Container $container -Port $port -User $backupUser -Password $backupPass -CliArgs @('INFO', 'persistence') -CaptureOutput -AllowFailure
+    $bgsaveActive = Get-InfoField -InfoText $persistRes.Output -FieldName 'rdb_bgsave_in_progress'
+    if ($bgsaveActive -ne '1') {
+      Invoke-RedisCli -RuntimeBin $RuntimeBin -Container $container -Port $port -User $backupUser -Password $backupPass -CliArgs @('BGSAVE', 'SCHEDULE') -CaptureOutput | Out-Null
+    }
+
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(180)
+    $afterSave = $beforeSave
+    while ($true) {
+      $afterRes = Invoke-RedisCli -RuntimeBin $RuntimeBin -Container $container -Port $port -User $backupUser -Password $backupPass -CliArgs @('LASTSAVE') -CaptureOutput
+      $afterSave = $afterRes.Output.Trim()
+      if ($afterSave -ne $beforeSave) { break }
+      $nowInfo = Invoke-RedisCli -RuntimeBin $RuntimeBin -Container $container -Port $port -User $backupUser -Password $backupPass -CliArgs @('INFO', 'persistence') -CaptureOutput -AllowFailure
+      $inProg = Get-InfoField -InfoText $nowInfo.Output -FieldName 'rdb_bgsave_in_progress'
+      $lastStatus = Get-InfoField -InfoText $nowInfo.Output -FieldName 'rdb_last_bgsave_status'
+      if ($inProg -eq '0' -and $lastStatus -ne '' -and $lastStatus -ne 'ok') {
+        throw "ERROR: Redis BGSAVE failed (rdb_last_bgsave_status=$lastStatus)"
+      }
+      if ([DateTimeOffset]::UtcNow -ge $deadline) {
+        throw 'ERROR: Timed out waiting for Redis BGSAVE to complete'
+      }
+      Start-Sleep -Seconds 1
+    }
+
+    $tmpRdb = Join-Path $targetDir ".dump-${ts}.rdb.partial"
+    $outRdb = Join-Path $targetDir "dump-${ts}.rdb.gz"
+    $outRdbPartial = "${outRdb}.partial"
+
+    & $RuntimeBin cp "${container}:/data/dump.rdb" $tmpRdb
+    if ($LASTEXITCODE -ne 0) {
+      throw "ERROR: Failed to copy /data/dump.rdb from container '$container'"
+    }
+    Compress-GzipFile -SourcePath $tmpRdb -DestPath $outRdbPartial
+    Protect-SecretPath -TargetPath $outRdbPartial
+    Expand-AndVerifyRdbGzip -ArchivePath $outRdbPartial
+    Move-Item -LiteralPath $outRdbPartial -Destination $outRdb -Force
+    $outRdbPartial = ''
+    Remove-Item -LiteralPath $tmpRdb -Force
+    $tmpRdb = ''
+
+    $outAof = ''
+    if ($persistenceMode -eq 'aof' -or $persistenceMode -eq 'hybrid') {
+      $outAof = Join-Path $targetDir "aof-${ts}.tar.gz"
+      $outAofPartial = "${outAof}.partial"
+      $containerAofTmp = "/tmp/redd-aof-${ts}-" + (New-RandomHex 6) + '.tar.gz'
+      $tarScript = @'
+rc=0
+tar -czf "${AOF_OUT}" -C /data appendonlydir || rc=$?
+if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 1 ]; then
+  rm -f "${AOF_OUT}"
+  exit "${rc}"
+fi
+test -s "${AOF_OUT}"
+tar -tzf "${AOF_OUT}" | grep -qE '^(\./)?appendonlydir(/|$)'
+'@
+      $tarRc = Invoke-ContainerShellScript `
+        -RuntimeBin $RuntimeBin `
+        -PrefixArgs @('exec', '-e', "AOF_OUT=$containerAofTmp") `
+        -Target $container `
+        -ScriptBody $tarScript
+      if ($tarRc -ne 0) {
+        throw "ERROR: Failed to create or validate AOF archive inside container '$container'"
+      }
+      & $RuntimeBin cp "${container}:${containerAofTmp}" $outAofPartial
+      if ($LASTEXITCODE -ne 0) {
+        throw "ERROR: Failed to copy AOF archive from container '$container'"
+      }
+      if (-not (Test-Path -LiteralPath $outAofPartial -PathType Leaf) -or (Get-Item -LiteralPath $outAofPartial).Length -le 0) {
+        throw 'ERROR: AOF archive is empty'
+      }
+      Protect-SecretPath -TargetPath $outAofPartial
+      Move-Item -LiteralPath $outAofPartial -Destination $outAof -Force
+      $outAofPartial = ''
+    }
+
+    if ($Drill) {
+      Write-Host "DRILL OK: verified isolated backup integrity (LASTSAVE $beforeSave -> $afterSave)"
+      return
+    }
+
+    if ((Get-Date).DayOfWeek -eq [System.DayOfWeek]::Sunday -and $keepWeekly -gt 0) {
+      Copy-Item -LiteralPath $outRdb -Destination (Join-Path $weeklyDir "dump-${ts}.rdb.gz") -Force
+      Protect-SecretPath -TargetPath (Join-Path $weeklyDir "dump-${ts}.rdb.gz")
+      if ($outAof -ne '') {
+        Copy-Item -LiteralPath $outAof -Destination (Join-Path $weeklyDir "aof-${ts}.tar.gz") -Force
+        Protect-SecretPath -TargetPath (Join-Path $weeklyDir "aof-${ts}.tar.gz")
+      }
+    }
+
+    Prune-Backups -DirPath $dailyDir -KeepCount $keepDaily -Filter 'dump-*.rdb.gz'
+    Prune-Backups -DirPath $dailyDir -KeepCount $keepDaily -Filter 'aof-*.tar.gz'
+    if ($keepWeekly -gt 0) {
+      Prune-Backups -DirPath $weeklyDir -KeepCount $keepWeekly -Filter 'dump-*.rdb.gz'
+      Prune-Backups -DirPath $weeklyDir -KeepCount $keepWeekly -Filter 'aof-*.tar.gz'
+    }
+
+    if ($maxTotalMb -gt 0) {
+      $totalBytes = 0L
+      foreach ($item in @(Get-ChildItem -LiteralPath $backupDir -File -Recurse -ErrorAction SilentlyContinue)) {
+        $totalBytes += $item.Length
+      }
+      $totalMb = [long][Math]::Floor($totalBytes / 1MB)
+      if ($totalMb -gt $maxTotalMb) {
+        Write-Warning "Backup dir $totalMb MiB exceeds BACKUP_MAX_TOTAL_MB ($maxTotalMb MiB); consider lowering KEEP_DAILY/KEEP_WEEKLY"
+      }
+    }
+
+    Write-Host "BACKUP OK: $outRdb"
+  } finally {
+    if ($containerAofTmp -ne '') {
+      $prevEap = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        & $RuntimeBin exec $container rm -f $containerAofTmp *> $null
+      } catch {
+      } finally {
+        $ErrorActionPreference = $prevEap
+      }
+    }
+    foreach ($tmp in @($tmpRdb, $outRdbPartial, $outAofPartial)) {
+      if ($tmp -ne '' -and (Test-Path -LiteralPath $tmp)) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+      }
+    }
+    if ($drillDir -ne '' -and (Test-Path -LiteralPath $drillDir)) {
+      Remove-Item -LiteralPath $drillDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+function Invoke-Restore {
+  param(
+    [hashtable]$EnvMap,
+    [string]$RuntimeBin,
+    [hashtable]$ComposeSpec,
+    [string]$ArchivePath
+  )
+  if ([string]::IsNullOrWhiteSpace($ArchivePath)) {
+    throw 'Usage: .\redd.cmd restore <path-to-dump.rdb.gz|aof.tar.gz>'
+  }
+  if (-not (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) {
+    throw "ERROR: Backup archive not found: $ArchivePath"
+  }
+  $resolvedArchive = (Resolve-Path -LiteralPath $ArchivePath).Path
+  $stackPrefix = Get-EnvRequired $EnvMap 'STACK_PREFIX'
+  $fp = Get-EnvRequired $EnvMap 'FINGERPRINT'
+  $container = "${stackPrefix}-${fp}-redis"
+  $dataVolume = "${stackPrefix}-${fp}-data"
+  $port = Get-EnvRequired $EnvMap 'REDIS_PORT'
+  $probeUser = Get-EnvRequired $EnvMap 'REDIS_PROBE_USER'
+  $probePass = Get-EnvRequired $EnvMap 'REDIS_PROBE_PASSWORD'
+  $adminUser = Get-EnvRequired $EnvMap 'REDIS_ADMIN_USER'
+  $adminPass = Get-EnvRequired $EnvMap 'REDIS_ADMIN_PASSWORD'
+  $persistenceMode = Get-EnvRequired $EnvMap 'PERSISTENCE_MODE'
+  $imageName = Get-EnvRequired $EnvMap 'REDIS_IMAGE_NAME'
+  $imageTag = Get-EnvRequired $EnvMap 'REDIS_IMAGE_TAG'
+  $redisImage = "${imageName}{{REDIS_IMAGE_SEP}}${imageTag}"
+  $waitSec = 180
+  if ($env:RESTORE_WAIT_SEC -and ($env:RESTORE_WAIT_SEC -match '^\d+$')) {
+    $waitSec = [int]$env:RESTORE_WAIT_SEC
+  }
+
+  $lowerArchive = $resolvedArchive.ToLowerInvariant()
+  $isAofArchive = $lowerArchive.EndsWith('.tar.gz') -or $lowerArchive.EndsWith('.tgz')
+  $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("redd-restore-" + (New-RandomHex 6))
+  New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+  Protect-SecretPath -TargetPath $stageDir -IsDirectory
+
+  try {
+    if ($isAofArchive) {
+      Copy-Item -LiteralPath $resolvedArchive -Destination (Join-Path $stageDir 'archive.tar.gz') -Force
+      $validateScript = @'
+TAR_LIST="$(tar -tzf /redd-restore/archive.tar.gz)"
+if [ -z "${TAR_LIST}" ]; then
+  echo "ERROR: AOF archive is empty" >&2
+  exit 1
+fi
+printf '%s\n' "${TAR_LIST}" | while IFS= read -r entry; do
+  case "${entry}" in
+    /*|..|../*|*/..|*/../*)
+      echo "ERROR: Unsafe path entry in archive: ${entry}" >&2
+      exit 1
+      ;;
+  esac
+done
+if ! printf '%s\n' "${TAR_LIST}" | grep -qE '^(\./)?appendonlydir(/|$)'; then
+  echo "ERROR: AOF archive does not contain appendonlydir/" >&2
+  exit 1
+fi
+'@
+      $valRc = Invoke-ContainerShellScript `
+        -RuntimeBin $RuntimeBin `
+        -PrefixArgs @('run', '--rm', '--network', 'none', '-v', "${stageDir}:/redd-restore:ro") `
+        -Target $redisImage `
+        -ScriptBody $validateScript
+      if ($valRc -ne 0) {
+        throw "ERROR: AOF archive validation failed: $resolvedArchive"
+      }
+
+{{#zh}}      Write-Host '停止 Redis 容器并恢复 AOF 目录归档...'{{/zh}}{{#en}}      Write-Host 'Stopping Redis container and restoring AOF archive...'{{/en}}
+      Invoke-Compose -ComposeSpec $ComposeSpec -ComposeArgs @('stop', 'redis')
+      $extractRc = Invoke-ContainerShellScript `
+        -RuntimeBin $RuntimeBin `
+        -PrefixArgs @('run', '--rm', '--network', 'none', '-v', "${stageDir}:/redd-restore:ro", '-v', "${dataVolume}:/data") `
+        -Target $redisImage `
+        -ScriptBody 'rm -rf /data/appendonlydir /data/dump.rdb && tar -xzf /redd-restore/archive.tar.gz -C /data && chown -R 999:999 /data'
+      if ($extractRc -ne 0) {
+        throw "ERROR: Failed to extract AOF archive into volume '$dataVolume'"
+      }
+    } else {
+      $stagedRdb = Join-Path $stageDir 'dump.rdb'
+      Expand-AndVerifyRdbGzip -ArchivePath $resolvedArchive -OutRdbPath $stagedRdb
+      Protect-SecretPath -TargetPath $stagedRdb
+
+{{#zh}}      Write-Host '停止 Redis 容器并写入恢复快照...'{{/zh}}{{#en}}      Write-Host 'Stopping Redis container and restoring RDB snapshot...'{{/en}}
+      Invoke-Compose -ComposeSpec $ComposeSpec -ComposeArgs @('stop', 'redis')
+
+      if ($persistenceMode -eq 'aof' -or $persistenceMode -eq 'hybrid') {
+{{#zh}}        Write-Host "检测到 $persistenceMode 模式, 正在将 RDB 转换为一致的 appendonlydir..."{{/zh}}{{#en}}        Write-Host "Detected $persistenceMode mode; converting RDB into consistent appendonlydir..."{{/en}}
+        $convertScript = @'
+WAIT_LIMIT="${RESTORE_WAIT_SEC:-180}"
+rm -rf /data/appendonlydir /data/dump.rdb
+cp /redd-restore/dump.rdb /data/dump.rdb
+chmod 0600 /data/dump.rdb
+redis-server --dir /data --dbfilename dump.rdb --appendonly no --save "" \
+  --port 0 --unixsocket /tmp/redd-restore.sock --unixsocketperm 600 \
+  --daemonize yes --logfile /tmp/redd-restore.log
+i=0
+rdb_ready=0
+while [ "$i" -lt "${WAIT_LIMIT}" ]; do
+  out="$(redis-cli -s /tmp/redd-restore.sock ping 2>&1 || true)"
+  if [ "$out" = "PONG" ]; then
+    rdb_ready=1
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+if [ "${rdb_ready}" -ne 1 ]; then
+  echo "ERROR: Timed out loading RDB before AOF conversion" >&2
+  cat /tmp/redd-restore.log >&2 || true
+  exit 1
+fi
+redis-cli -s /tmp/redd-restore.sock CONFIG SET appendonly yes >/dev/null
+i=0
+aof_done=0
+while [ "$i" -lt "${WAIT_LIMIT}" ]; do
+  pinfo="$(redis-cli -s /tmp/redd-restore.sock INFO persistence 2>/dev/null | tr -d "\r" || true)"
+  in_prog="$(printf "%s\n" "${pinfo}" | awk -F: '/^aof_rewrite_in_progress:/{print $2}')"
+  sched="$(printf "%s\n" "${pinfo}" | awk -F: '/^aof_rewrite_scheduled:/{print $2}')"
+  last_st="$(printf "%s\n" "${pinfo}" | awk -F: '/^aof_last_bgrewrite_status:/{print $2}')"
+  if [ "${in_prog}" = "0" ] && [ "${sched:-0}" = "0" ]; then
+    if [ -n "${last_st}" ] && [ "${last_st}" != "ok" ]; then
+      echo "ERROR: Redis RDB->AOF rewrite failed (aof_last_bgrewrite_status=${last_st})" >&2
+      cat /tmp/redd-restore.log >&2 || true
+      redis-cli -s /tmp/redd-restore.sock SHUTDOWN NOSAVE >/dev/null 2>&1 || true
+      exit 1
+    fi
+    if [ "${last_st}" = "ok" ] && [ -s /data/appendonlydir/appendonly.aof.manifest ]; then
+      aof_done=1
+      break
+    fi
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+redis-cli -s /tmp/redd-restore.sock SHUTDOWN NOSAVE >/dev/null 2>&1 || true
+if [ "${aof_done}" -ne 1 ]; then
+  echo "ERROR: Timed out or incomplete RDB->AOF conversion (manifest missing)" >&2
+  cat /tmp/redd-restore.log >&2 || true
+  exit 1
+fi
+chown -R 999:999 /data
+'@
+        $convRc = Invoke-ContainerShellScript `
+          -RuntimeBin $RuntimeBin `
+          -PrefixArgs @('run', '--rm', '--network', 'none', '-e', "RESTORE_WAIT_SEC=$waitSec", '-v', "${stageDir}:/redd-restore:ro", '-v', "${dataVolume}:/data") `
+          -Target $redisImage `
+          -ScriptBody $convertScript
+        if ($convRc -ne 0) {
+          throw 'ERROR: RDB to AOF conversion failed'
+        }
+      } else {
+        $copyRc = Invoke-ContainerShellScript `
+          -RuntimeBin $RuntimeBin `
+          -PrefixArgs @('run', '--rm', '--network', 'none', '-v', "${stageDir}:/redd-restore:ro", '-v', "${dataVolume}:/data") `
+          -Target $redisImage `
+          -ScriptBody 'rm -rf /data/appendonlydir /data/dump.rdb && cp /redd-restore/dump.rdb /data/dump.rdb && chown 999:999 /data/dump.rdb && chmod 0600 /data/dump.rdb'
+        if ($copyRc -ne 0) {
+          throw "ERROR: Failed to copy dump.rdb into volume '$dataVolume'"
+        }
+      }
+    }
+
+    Invoke-Compose -ComposeSpec $ComposeSpec -ComposeArgs @('start', 'redis')
+
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($waitSec)
+    $ready = $false
+    $lastPing = ''
+    while ($true) {
+      $pingRes = Invoke-RedisCli -RuntimeBin $RuntimeBin -Container $container -Port $port -User $probeUser -Password $probePass -CliArgs @('ping') -CaptureOutput -AllowFailure
+      $lastPing = $pingRes.Output.Trim()
+      if ($lastPing -match 'PONG') {
+        $dbRes = Invoke-RedisCli -RuntimeBin $RuntimeBin -Container $container -Port $port -User $adminUser -Password $adminPass -CliArgs @('DBSIZE') -CaptureOutput -AllowFailure
+        $dbOut = $dbRes.Output.Trim()
+        if ($dbOut -ne '' -and $dbOut -notmatch 'LOADING|ERR|Could not connect') {
+          Write-Host $lastPing
+          Write-Host $dbOut
+          $ready = $true
+          break
+        }
+      }
+      if ([DateTimeOffset]::UtcNow -ge $deadline) {
+        throw "ERROR: Timed out waiting for Redis to finish loading restored data ($lastPing)"
+      }
+      Start-Sleep -Seconds 1
+    }
+
+    if (-not $ready) {
+      throw 'ERROR: Redis failed to become ready after restore'
+    }
+    Write-Host "RESTORE OK: $resolvedArchive"
+  } finally {
+    if (Test-Path -LiteralPath $stageDir) {
+      Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+function Invoke-Bench {
+  param(
+    [hashtable]$EnvMap,
+    [string]$RuntimeBin
+  )
+  $stackPrefix = Get-EnvRequired $EnvMap 'STACK_PREFIX'
+  $fp = Get-EnvRequired $EnvMap 'FINGERPRINT'
+  $container = "${stackPrefix}-${fp}-redis"
+  $port = Get-EnvRequired $EnvMap 'REDIS_PORT'
+  $adminUser = Get-EnvRequired $EnvMap 'REDIS_ADMIN_USER'
+  $adminPass = Get-EnvRequired $EnvMap 'REDIS_ADMIN_PASSWORD'
+  $clients = if ($env:BENCH_CLIENTS -and ($env:BENCH_CLIENTS -match '^\d+$')) { $env:BENCH_CLIENTS } else { '50' }
+  $requests = if ($env:BENCH_REQUESTS -and ($env:BENCH_REQUESTS -match '^\d+$')) { $env:BENCH_REQUESTS } else { '100000' }
+
+  $benchUser = '__redd_bench_' + (New-RandomHex 6)
+  $benchPass = New-RandomHex 16
+  $created = $false
+
+  $prevAuth = [System.Environment]::GetEnvironmentVariable('REDISCLI_AUTH', 'Process')
+  $prevBenchPass = [System.Environment]::GetEnvironmentVariable('BENCH_PASS', 'Process')
+  try {
+    $env:REDISCLI_AUTH = $adminPass
+    $aclCmd = "ACL SETUSER $benchUser on >$benchPass resetkeys ~__redd_bench__:* resetchannels &__redd_bench__:* -@all +ping +set +get"
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      $aclOut = $aclCmd | & $RuntimeBin exec -i -e REDISCLI_AUTH $container redis-cli --no-auth-warning -p $port --user $adminUser 2>&1
+      $aclCode = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    $aclText = (@($aclOut) | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($aclCode -ne 0 -or $aclText.Trim() -ne 'OK') {
+      throw "ERROR: Failed to create ephemeral benchmark ACL user: $aclText"
+    }
+    $created = $true
+    Remove-Item Env:REDISCLI_AUTH -ErrorAction SilentlyContinue
+
+    $env:BENCH_PASS = $benchPass
+    Write-Host "=== Single-command SET/GET (-c $clients -n $requests) ==="
+    $singleRc = Invoke-ContainerShellScript `
+      -RuntimeBin $RuntimeBin `
+      -PrefixArgs @('exec', '-e', 'BENCH_PASS', '-e', "REDIS_PORT=$port", '-e', "BENCH_USER=$benchUser", '-e', "BENCH_CLIENTS=$clients", '-e', "BENCH_REQUESTS=$requests") `
+      -Target $container `
+      -ScriptBody 'redis-benchmark -p "$REDIS_PORT" --user "$BENCH_USER" -a "$BENCH_PASS" -c "$BENCH_CLIENTS" -n "$BENCH_REQUESTS" -r 10000 -q SET __redd_bench__:__rand_int__ x && exec redis-benchmark -p "$REDIS_PORT" --user "$BENCH_USER" -a "$BENCH_PASS" -c "$BENCH_CLIENTS" -n "$BENCH_REQUESTS" -r 10000 -q GET __redd_bench__:__rand_int__'
+    if ($singleRc -ne 0) {
+      throw 'ERROR: Single-command redis-benchmark failed'
+    }
+
+    Write-Host '=== Pipeline (-P 16) ==='
+    $pipeRc = Invoke-ContainerShellScript `
+      -RuntimeBin $RuntimeBin `
+      -PrefixArgs @('exec', '-e', 'BENCH_PASS', '-e', "REDIS_PORT=$port", '-e', "BENCH_USER=$benchUser", '-e', "BENCH_CLIENTS=$clients", '-e', "BENCH_REQUESTS=$requests") `
+      -Target $container `
+      -ScriptBody 'redis-benchmark -p "$REDIS_PORT" --user "$BENCH_USER" -a "$BENCH_PASS" -c "$BENCH_CLIENTS" -n "$BENCH_REQUESTS" -P 16 -r 10000 -q SET __redd_bench__:__rand_int__ x && exec redis-benchmark -p "$REDIS_PORT" --user "$BENCH_USER" -a "$BENCH_PASS" -c "$BENCH_CLIENTS" -n "$BENCH_REQUESTS" -P 16 -r 10000 -q GET __redd_bench__:__rand_int__'
+    if ($pipeRc -ne 0) {
+      throw 'ERROR: Pipeline redis-benchmark failed'
+    }
+  } finally {
+    if ($created) {
+      try {
+        Invoke-RedisCli -RuntimeBin $RuntimeBin -Container $container -Port $port -User $adminUser -Password $adminPass -CliArgs @('ACL', 'DELUSER', $benchUser) -CaptureOutput -AllowFailure | Out-Null
+      } catch {
+      }
+    }
+    if ($null -eq $prevAuth) {
+      Remove-Item Env:REDISCLI_AUTH -ErrorAction SilentlyContinue
+    } else {
+      $env:REDISCLI_AUTH = $prevAuth
+    }
+    if ($null -eq $prevBenchPass) {
+      Remove-Item Env:BENCH_PASS -ErrorAction SilentlyContinue
+    } else {
+      $env:BENCH_PASS = $prevBenchPass
+    }
+  }
+}
+
+function Invoke-ScheduleBackup {
+  $scriptPath = Join-Path $ScriptDir 'redd.ps1'
+  $argStr = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" backup"
+  if (Get-Command -Name 'Register-ScheduledTask' -ErrorAction SilentlyContinue) {
+    $taskAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argStr -WorkingDirectory $ScriptDir
+    $taskTrigger = New-ScheduledTaskTrigger -Daily -At '03:30'
+    Register-ScheduledTask -TaskName $TaskName -Action $taskAction -Trigger $taskTrigger -Force | Out-Null
+  } else {
+    $cmdPath = Join-Path $ScriptDir 'redd.cmd'
+    $taskCmd = "`"$cmdPath`" backup"
+    & schtasks.exe /Create /F /SC DAILY /ST 03:30 /TN $TaskName /TR $taskCmd
+    if ($LASTEXITCODE -ne 0) {
+      throw "ERROR: Failed to register Windows Task Scheduler job '$TaskName'"
+    }
+  }
+{{#zh}}  Write-Host "已注册每日 03:30 自动备份计划任务: $TaskName"{{/zh}}{{#en}}  Write-Host "Registered daily 03:30 scheduled backup task: $TaskName"{{/en}}
+}
+
+function Invoke-UnscheduleBackup {
+  if (Get-Command -Name 'Unregister-ScheduledTask' -ErrorAction SilentlyContinue) {
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+  } else {
+    & schtasks.exe /Delete /F /TN $TaskName
+    if ($LASTEXITCODE -ne 0) {
+      throw "ERROR: Failed to delete Windows Task Scheduler job '$TaskName'"
+    }
+  }
+{{#zh}}  Write-Host "已移除自动备份计划任务: $TaskName"{{/zh}}{{#en}}  Write-Host "Removed scheduled backup task: $TaskName"{{/en}}
+}
+
+if ($Action -eq 'help') {
+  Show-Help
+  exit 0
+}
+if ($Action -eq 'schedule-backup') {
+  Invoke-ScheduleBackup
+  exit 0
+}
+if ($Action -eq 'unschedule-backup') {
+  Invoke-UnscheduleBackup
+  exit 0
+}
+
+$SecretsPath = Join-Path $ScriptDir '.env.secrets'
+if ($Action -eq 'add-app') {
+  Invoke-AddApp -SecretsPath $SecretsPath
+  exit 0
+}
+if ($Action -eq 'apply-secrets') {
+  Invoke-ApplySecrets -SecretsPath $SecretsPath
+  exit 0
+}
+
+$EnvMap = Import-ReddEnv -EnvPath (Join-Path $ScriptDir '.env') -SecretsPath $SecretsPath
+$StackPrefix = Get-EnvRequired $EnvMap 'STACK_PREFIX'
+$Fingerprint = Get-EnvRequired $EnvMap 'FINGERPRINT'
+$Container = "${StackPrefix}-${Fingerprint}-redis"
+$Port = Get-EnvRequired $EnvMap 'REDIS_PORT'
+
+if ($Action -eq 'check-env') {
+  Invoke-CheckEnv -EnvMap $EnvMap | Out-Null
+  exit 0
+}
+
+if ($Action -eq 'up') {
+  $envCtx = Invoke-CheckEnv -EnvMap $EnvMap
+  Invoke-Compose -ComposeSpec $envCtx.ComposeSpec -ComposeArgs @('up', '-d')
+  exit 0
+}
+
+$RuntimeBin = Resolve-ContainerRuntime -ConfiguredBin ($EnvMap['PODMAN_BIN'])
+$ComposeSpec = Resolve-ComposeSpec -RuntimeBin $RuntimeBin
+
+switch ($Action) {
+  'down' {
+    Invoke-Compose -ComposeSpec $ComposeSpec -ComposeArgs @('down')
+  }
+  'restart' {
+    $envCtx = Invoke-CheckEnv -EnvMap $EnvMap
+    Invoke-Compose -ComposeSpec $envCtx.ComposeSpec -ComposeArgs @('up', '-d', '--force-recreate')
+  }
+  'status' {
+    & $RuntimeBin ps --filter "name=${StackPrefix}-${Fingerprint}" --format "table {{.Names}}`t{{.Status}}`t{{.Ports}}"
+    if ($LASTEXITCODE -ne 0) {
+      throw "Failed to inspect container status (exit $LASTEXITCODE)"
+    }
+    Invoke-RedisCli `
+      -RuntimeBin $RuntimeBin `
+      -Container $Container `
+      -Port $Port `
+      -User (Get-EnvRequired $EnvMap 'REDIS_PROBE_USER') `
+      -Password (Get-EnvRequired $EnvMap 'REDIS_PROBE_PASSWORD') `
+      -CliArgs @('ping') | Out-Null
+  }
+  'logs' {
+    Invoke-Compose -ComposeSpec $ComposeSpec -ComposeArgs @('logs', '-f', '--tail=100')
+  }
+  'cli' {
+    Invoke-RedisCli `
+      -RuntimeBin $RuntimeBin `
+      -Container $Container `
+      -Port $Port `
+      -User (Get-EnvRequired $EnvMap 'REDIS_ADMIN_USER') `
+      -Password (Get-EnvRequired $EnvMap 'REDIS_ADMIN_PASSWORD') `
+      -Interactive | Out-Null
+  }
+  'info' {
+    Invoke-RedisCli `
+      -RuntimeBin $RuntimeBin `
+      -Container $Container `
+      -Port $Port `
+      -User (Get-EnvRequired $EnvMap 'REDIS_ADMIN_USER') `
+      -Password (Get-EnvRequired $EnvMap 'REDIS_ADMIN_PASSWORD') `
+      -CliArgs @('INFO', 'server', 'memory', 'stats', 'clients', 'replication', 'persistence') | Out-Null
+  }
+  'slowlog' {
+    Invoke-RedisCli `
+      -RuntimeBin $RuntimeBin `
+      -Container $Container `
+      -Port $Port `
+      -User (Get-EnvRequired $EnvMap 'REDIS_ADMIN_USER') `
+      -Password (Get-EnvRequired $EnvMap 'REDIS_ADMIN_PASSWORD') `
+      -CliArgs @('SLOWLOG', 'GET', '20') | Out-Null
+  }
+  'backup' {
+    Invoke-Backup -EnvMap $EnvMap -RuntimeBin $RuntimeBin
+  }
+  'drill' {
+    Invoke-Backup -EnvMap $EnvMap -RuntimeBin $RuntimeBin -Drill
+  }
+  'restore' {
+    Invoke-Restore -EnvMap $EnvMap -RuntimeBin $RuntimeBin -ComposeSpec $ComposeSpec -ArchivePath $File
+  }
+  'bench' {
+    Invoke-Bench -EnvMap $EnvMap -RuntimeBin $RuntimeBin
+  }
+  'acl-reload' {
+    Invoke-AclReload -EnvMap $EnvMap -RuntimeBin $RuntimeBin
+  }
+}

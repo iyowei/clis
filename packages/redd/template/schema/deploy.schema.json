@@ -1,0 +1,498 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/iyowei/clis/main/packages/redd/template/schema/deploy.schema.json",
+  "title": "Redd Redis 8 Deployment Manifest",
+  "description": "Declarative manifest for @iyowei/redd to generate collision-free Redis 8 Podman/Docker (Linux, macOS, Windows) or Kubernetes Helm deployment bundles.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mode", "name", "apps"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema reference for editor validation."
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["single", "sentinel", "k8s-single", "k8s-sentinel"],
+      "description": "Deployment topology: Podman single/sentinel or Kubernetes Helm k8s-single/k8s-sentinel."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "maxLength": 32,
+      "description": "Logical instance name (DNS-1123 label, <= 32 chars)."
+    },
+    "stackPrefix": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "maxLength": 32,
+      "default": "redis",
+      "description": "Naming prefix for directories, containers, volumes, and networks."
+    },
+    "hardware": {
+      "type": "object",
+      "description": "Hardware quota used to deterministically derive memory, threads, buffers, and Linux kernel limits.",
+      "additionalProperties": false,
+      "required": ["cpuCores", "memoryGb", "diskGb"],
+      "properties": {
+        "cpuCores": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 256,
+          "description": "Allocated CPU cores (0.5-256)."
+        },
+        "memoryGb": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 1024,
+          "description": "Allocated RAM in GiB (0.5-1024)."
+        },
+        "diskGb": {
+          "type": "number",
+          "minimum": 5,
+          "maximum": 65536,
+          "description": "Allocated disk size in GiB (5-65536)."
+        },
+        "workload": {
+          "type": "string",
+          "enum": ["cache", "balanced", "write-heavy", "read-heavy"],
+          "default": "cache",
+          "description": "Primary workload profile affecting maxmemory ratio and eviction policy."
+        },
+        "expectedAppConnections": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional expected concurrent application connections (scaled by 1.25x and RAM-capped)."
+        }
+      }
+    },
+    "persistence": {
+      "type": "string",
+      "enum": ["memory-only", "rdb", "aof", "hybrid"],
+      "default": "memory-only",
+      "description": "Persistence mode controlling RDB/AOF settings and COW memory headroom."
+    },
+    "maxmemoryPolicy": {
+      "type": "string",
+      "enum": [
+        "allkeys-lru",
+        "allkeys-lfu",
+        "volatile-lru",
+        "volatile-lfu",
+        "allkeys-random",
+        "volatile-random",
+        "volatile-ttl",
+        "noeviction"
+      ],
+      "description": "Optional explicit Redis eviction policy override."
+    },
+    "databases": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 128,
+      "default": 16,
+      "description": "Number of logical Redis databases (1-128)."
+    },
+    "imageName": {
+      "type": "string",
+      "default": "redis",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:-]{0,254}$",
+      "description": "OCI container image repository."
+    },
+    "imageTag": {
+      "type": "string",
+      "default": "8.12.1",
+      "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?:@sha256:[0-9a-f]{64})?|@?sha256:[0-9a-f]{64})$",
+      "description": "OCI image tag and/or @sha256 digest pin."
+    },
+    "tz": {
+      "type": "string",
+      "default": "Asia/Shanghai",
+      "pattern": "^[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}$",
+      "description": "IANA timezone identifier passed into container TZ."
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535,
+      "default": 6479,
+      "description": "Redis listening TCP port (1024-65535)."
+    },
+    "hostPort": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535,
+      "description": "Optional host published TCP port for Podman bridge mode (defaults to port)."
+    },
+    "sentinelPort": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535,
+      "default": 26479,
+      "description": "Redis Sentinel listening TCP port (1024-65535, must differ from port in sentinel modes)."
+    },
+    "masterName": {
+      "type": "string",
+      "default": "mymaster",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+      "description": "Sentinel monitored master name."
+    },
+    "networkMode": {
+      "type": "string",
+      "enum": ["bridge", "host"],
+      "default": "bridge",
+      "description": "Podman container network mode."
+    },
+    "multiNetAlias": {
+      "type": "boolean",
+      "default": false,
+      "description": "Omit generic 'redis' bridge alias so multiple instances can safely join a shared network."
+    },
+    "keepDaily": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 7,
+      "description": "Number of daily backups to retain in backup.sh."
+    },
+    "keepWeekly": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 4,
+      "description": "Number of weekly backups to retain in backup.sh (0 disables weekly archival)."
+    },
+    "backupMinFreeMb": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Minimum free MiB required before starting backup.sh (0 disables guard)."
+    },
+    "backupMaxTotalMb": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Soft total backup directory quota in MiB triggering a warning (0 disables warning)."
+    },
+    "apps": {
+      "type": "array",
+      "description": "Least-privilege application ACL accounts (blocks @dangerous and @admin).",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "user"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,63}$",
+            "not": {
+              "enum": [
+                "default",
+                "admin",
+                "backup",
+                "probe",
+                "repl",
+                "sentinel",
+                "CHANGE_ME"
+              ]
+            },
+            "description": "Logical application role identifier (cannot use reserved system role names or CHANGE_ME)."
+          },
+          "user": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,63}$",
+            "not": {
+              "enum": [
+                "default",
+                "admin",
+                "backup",
+                "probe",
+                "repl",
+                "sentinel",
+                "CHANGE_ME"
+              ]
+            },
+            "description": "Redis ACL username (cannot use reserved system usernames or CHANGE_ME)."
+          },
+          "password": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9]+$",
+            "not": { "const": "CHANGE_ME" },
+            "description": "Optional explicit alphanumeric password (auto-generated and persisted when omitted)."
+          },
+          "keyPrefix": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^(?:|[A-Za-z0-9._:/-]+(?:\\*)?)$",
+            "description": "Optional key/channel prefix restriction (empty string grants full keyspace ~* &*)."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "default": false,
+            "description": "Restrict application ACL grants to read-only commands when true."
+          }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "description": "Optional system ACL username/password overrides or external K8s Secret name.",
+      "additionalProperties": false,
+      "properties": {
+        "adminUsername": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,63}$",
+          "not": { "enum": ["default", "CHANGE_ME"] },
+          "description": "Custom admin ACL username."
+        },
+        "adminPassword": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+$",
+          "not": { "const": "CHANGE_ME" },
+          "description": "Optional explicit admin alphanumeric password."
+        },
+        "backupUsername": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,63}$",
+          "not": { "enum": ["default", "CHANGE_ME"] },
+          "description": "Custom backup ACL username."
+        },
+        "backupPassword": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+$",
+          "not": { "const": "CHANGE_ME" },
+          "description": "Optional explicit backup alphanumeric password."
+        },
+        "probeUsername": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,63}$",
+          "not": { "enum": ["default", "CHANGE_ME"] },
+          "description": "Custom health-probe ACL username."
+        },
+        "probePassword": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+$",
+          "not": { "const": "CHANGE_ME" },
+          "description": "Optional explicit health-probe alphanumeric password."
+        },
+        "replUsername": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,63}$",
+          "not": { "enum": ["default", "CHANGE_ME"] },
+          "description": "Custom replication ACL username."
+        },
+        "replPassword": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+$",
+          "not": { "const": "CHANGE_ME" },
+          "description": "Optional explicit replication alphanumeric password."
+        },
+        "sentinelUsername": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,63}$",
+          "not": { "enum": ["default", "CHANGE_ME"] },
+          "description": "Custom Sentinel ACL username."
+        },
+        "sentinelPassword": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+$",
+          "not": { "const": "CHANGE_ME" },
+          "description": "Optional explicit Sentinel alphanumeric password."
+        },
+        "existingSecret": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(?:|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)$",
+          "description": "Existing Kubernetes Secret name managed externally (Vault/ExternalSecrets)."
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "description": "Target Podman host definitions (1 item for single, 3 items for sentinel).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["os", "backupDir"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "description": "Optional node label (defaults to main / node1..3)."
+          },
+          "os": {
+            "type": "string",
+            "enum": ["linux", "macos", "windows"],
+            "description": "Target node operating system (linux, macos, or windows)."
+          },
+          "bindIp": {
+            "type": "string",
+            "pattern": "^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$",
+            "description": "IPv4 bind address (must be a non-loopback/non-wildcard private IP in sentinel mode)."
+          },
+          "host": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "description": "Optional advertised host or IP for replication and Sentinel."
+          },
+          "sshTarget": {
+            "type": "string",
+            "description": "Optional SSH target (e.g. ops@10.0.0.10 or ssh -p 2222 ops@10.0.0.10) used to render upload hints."
+          },
+          "backupDir": {
+            "type": "string",
+            "pattern": "^(?:/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*/?|[A-Za-z]:[/\\\\][A-Za-z0-9._@+-]+(?:[/\\\\][A-Za-z0-9._@+-]+)*[/\\\\]?)$",
+            "description": "Safe absolute backup base directory on the target host (POSIX '/...' or Windows drive path 'C:/...')."
+          },
+          "stackDir": {
+            "type": "string",
+            "pattern": "^(?:/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*/?|[A-Za-z]:[/\\\\][A-Za-z0-9._@+-]+(?:[/\\\\][A-Za-z0-9._@+-]+)*[/\\\\]?)$",
+            "description": "Optional safe absolute stack deployment directory on the target host (POSIX '/...' or Windows drive path 'C:/...')."
+          },
+          "podmanBin": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._-]*|/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*|[A-Za-z]:[/\\\\][A-Za-z0-9._@+-]+(?:[/\\\\][A-Za-z0-9._@+-]+)*)$",
+            "description": "Optional safe command name or absolute path for podman/docker executable."
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": { "os": { "const": "windows" } },
+              "required": ["os"]
+            },
+            "then": {
+              "properties": {
+                "backupDir": {
+                  "pattern": "^[A-Za-z]:[/\\\\][A-Za-z0-9._@+-]+(?:[/\\\\][A-Za-z0-9._@+-]+)*[/\\\\]?$"
+                },
+                "stackDir": {
+                  "pattern": "^[A-Za-z]:[/\\\\][A-Za-z0-9._@+-]+(?:[/\\\\][A-Za-z0-9._@+-]+)*[/\\\\]?$"
+                },
+                "podmanBin": {
+                  "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z]:[/\\\\][A-Za-z0-9._@+-]+(?:[/\\\\][A-Za-z0-9._@+-]+)*)$"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": { "os": { "enum": ["linux", "macos"] } },
+              "required": ["os"]
+            },
+            "then": {
+              "properties": {
+                "backupDir": {
+                  "pattern": "^/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*/?$"
+                },
+                "stackDir": {
+                  "pattern": "^/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*/?$"
+                },
+                "podmanBin": {
+                  "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._-]*|/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*)$"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "k8s": {
+      "type": "object",
+      "description": "Kubernetes Helm chart placement, service exposure, and network isolation options.",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "description": "Target Kubernetes namespace."
+        },
+        "releaseName": {
+          "type": "string",
+          "maxLength": 43,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "description": "Optional Helm release name (<= 43 chars so <fullname>-sentinel stays within K8s 52-char StatefulSet ceiling)."
+        },
+        "storageClass": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(?:|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)$",
+          "description": "Optional PVC StorageClass name (empty string uses cluster default)."
+        },
+        "serviceType": {
+          "type": "string",
+          "enum": ["ClusterIP", "NodePort"],
+          "default": "ClusterIP",
+          "description": "Kubernetes Service exposure type."
+        },
+        "nodePort": {
+          "type": "integer",
+          "minimum": 30000,
+          "maximum": 32767,
+          "description": "Optional Redis NodePort (30000-32767) when serviceType is NodePort."
+        },
+        "sentinelNodePort": {
+          "type": "integer",
+          "minimum": 30000,
+          "maximum": 32767,
+          "description": "Optional Sentinel NodePort (30000-32767) when serviceType is NodePort."
+        },
+        "podAntiAffinity": {
+          "type": "string",
+          "enum": ["hard", "soft"],
+          "description": "Pod anti-affinity scheduling strictness."
+        },
+        "existingSecret": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(?:|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)$",
+          "description": "Existing Kubernetes Secret name managed externally."
+        },
+        "enableNetworkPolicy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Render NetworkPolicy restricting ingress and DNS/cluster egress."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "mode": { "const": "single" } },
+        "required": ["mode"]
+      },
+      "then": {
+        "required": ["nodes"],
+        "properties": {
+          "nodes": {
+            "minItems": 1,
+            "maxItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "mode": { "const": "sentinel" } },
+        "required": ["mode"]
+      },
+      "then": {
+        "required": ["nodes"],
+        "properties": {
+          "nodes": {
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "required": ["os", "backupDir", "bindIp"],
+              "properties": {
+                "bindIp": {
+                  "not": { "enum": ["127.0.0.1", "0.0.0.0"] }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

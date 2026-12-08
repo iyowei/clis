@@ -15,6 +15,10 @@ packages/codd-cli/assets
 packages/fan/assets
 packages/fan-cli/assets
 packages/fan/native
-# packages/codd/template 仅排除含模板插值的 helm 与 *.tmpl, 其余纯 JSON/TS/JS 脚本保持受 bun fmt 统一格式化
+packages/redd/assets
+packages/redd-cli/assets
+# packages/codd/template 与 packages/redd/template 仅排除含模板插值的 helm 与 *.tmpl, 其余纯 JSON/TS/JS 脚本保持受 bun fmt 统一格式化
 packages/codd/template/helm
 packages/codd/template/podman/*.tmpl
+packages/redd/template/helm
+packages/redd/template/podman/*.tmpl

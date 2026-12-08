@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+{{#zh}}# Redd Linux 宿主机四层内核调优脚本 ({{DEPLOY_ID}} / {{NODE_NAME}})
+# 硬件配额: {{HARDWARE_SUMMARY}}
+# 数学联动保证: VM somaxconn >= 2 x tcp-backlog ({{TCP_BACKLOG}}), VM file-max >= 4 x nofile ({{NOFILE_ULIMIT}}){{/zh}}{{#en}}# Redd Linux Host Kernel Tuning Script ({{DEPLOY_ID}} / {{NODE_NAME}})
+# Hardware: {{HARDWARE_SUMMARY}}
+# Aligned guarantees: VM somaxconn >= 2 x tcp-backlog ({{TCP_BACKLOG}}), VM file-max >= 4 x nofile ({{NOFILE_ULIMIT}}){{/en}}
+
+if [ "$(uname -s)" != "Linux" ]; then
+  echo "{{#zh}}非 Linux 宿主机 ($(uname -s)): 跳过内核 sysctl 与 THP 调优 (macOS 由 Podman VM 管理内核)。{{/zh}}{{#en}}Non-Linux host ($(uname -s)): skipping kernel sysctl and THP tuning (macOS kernel is managed by Podman VM).{{/en}}"
+  exit 0
+fi
+
+SYSCTL_FILE="/etc/sysctl.d/99-redd-{{FINGERPRINT}}.conf"
+LIMITS_FILE="/etc/security/limits.d/99-redd-{{FINGERPRINT}}.conf"
+
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+  echo "{{#zh}}请以 root 或 sudo 运行本脚本以写入 ${SYSCTL_FILE} 并禁用透明大页 (THP)。{{/zh}}{{#en}}Please run as root or via sudo to write ${SYSCTL_FILE} and disable Transparent Huge Pages (THP).{{/en}}" >&2
+  exit 1
+fi
+
+cat > "${SYSCTL_FILE}" <<'EOF'
+# Managed by Redd ({{DEPLOY_ID}} / fp={{FINGERPRINT}})
+# Layer 2 (VM / Host) aligned to Redis tcp-backlog={{TCP_BACKLOG}}, maxclients={{MAXCLIENTS}}, nofile={{NOFILE_ULIMIT}}
+net.core.somaxconn = {{VM_SOMAXCONN}}
+net.ipv4.tcp_max_syn_backlog = {{VM_TCP_MAX_SYN_BACKLOG}}
+net.core.netdev_max_backlog = {{VM_SOMAXCONN}}
+net.ipv4.tcp_tw_reuse = 1
+net.ipv4.tcp_fin_timeout = 30
+net.ipv4.tcp_keepalive_time = 600
+net.ipv4.tcp_keepalive_intvl = 30
+net.ipv4.tcp_keepalive_probes = 3
+net.ipv4.ip_local_port_range = 10000 65535
+fs.file-max = {{VM_FILE_MAX}}
+vm.overcommit_memory = {{VM_OVERCOMMIT_MEMORY}}
+vm.swappiness = {{VM_SWAPPINESS}}
+EOF
+
+if [ -f /proc/sys/net/netfilter/nf_conntrack_max ]; then
+  echo "net.netfilter.nf_conntrack_max = {{VM_NF_CONNTRACK_MAX}}" >> "${SYSCTL_FILE}"
+fi
+
+sysctl --system >/dev/null
+
+cat > "${LIMITS_FILE}" <<'EOF'
+# Managed by Redd ({{DEPLOY_ID}} / fp={{FINGERPRINT}})
+* soft nofile {{NOFILE_ULIMIT}}
+* hard nofile {{NOFILE_ULIMIT}}
+EOF
+
+if [ -w /sys/kernel/mm/transparent_hugepage/enabled ]; then
+  echo never > /sys/kernel/mm/transparent_hugepage/enabled
+fi
+if [ -w /sys/kernel/mm/transparent_hugepage/defrag ]; then
+  echo never > /sys/kernel/mm/transparent_hugepage/defrag
+fi
+
+echo "{{#zh}}VM 层内核调优与 THP 禁用已完成 ✓ (${SYSCTL_FILE}){{/zh}}{{#en}}VM kernel tuning and THP disable applied (${SYSCTL_FILE}){{/en}}"
+echo ""
+echo "{{#zh}}--- PVE / 物理宿主机参考 sysctl (仅在多层虚拟化宿主机手工核对) ---{{/zh}}{{#en}}--- PVE / Physical Hypervisor Reference sysctl (apply manually on hypervisor if virtualized) ---{{/en}}"
+echo "net.core.somaxconn = {{PVE_SOMAXCONN}}"
+echo "fs.file-max = {{PVE_FILE_MAX}}"
+echo "net.netfilter.nf_conntrack_max = {{PVE_NF_CONNTRACK_MAX}}"
+echo "vm.overcommit_memory = {{VM_OVERCOMMIT_MEMORY}}"
+echo "vm.swappiness = {{VM_SWAPPINESS}}"

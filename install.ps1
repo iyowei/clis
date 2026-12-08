@@ -66,6 +66,7 @@ Supported tools:
   rim          @iyowei/rim-cli        All-in-one website audit & release gate (proto, sec, perf, quality, load)
   doze         @iyowei/doze-cli       Cross-OS remote sleep CLI via SSH (Windows / Linux / macOS)
   watermark    @iyowei/watermark-cli  High-performance image watermarking CLI powered by libvips
+  redd         @iyowei/redd-cli       Template-driven Redis 8 provisioning generator (Podman / K8s Helm)
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     @'
@@ -89,7 +90,7 @@ Options:
 '@ | Write-Output
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     @'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_ENV_EN
     @'
@@ -118,6 +119,7 @@ clis 统一一键安装脚本 (Windows PowerShell)
   rim          @iyowei/rim-cli        开箱即用的站点体检与上线门禁 (协议 / 安全 / 性能 / 质量 / 压测)
   doze         @iyowei/doze-cli       跨平台远程休眠与睡眠锁诊断工具 (Windows / Linux / macOS)
   watermark    @iyowei/watermark-cli  命令行图片水印工具 (基于 libvips 的高性能贴图)
+  redd         @iyowei/redd-cli       模板化 Redis 8 部署装配器 (Podman / K8s Helm)
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   @'
@@ -141,7 +143,7 @@ clis 统一一键安装脚本 (Windows PowerShell)
 '@ | Write-Output
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   @'
-环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   @'
@@ -263,8 +265,19 @@ function Resolve-ToolSpec {
         OnlyOs = 'all'
       }
     }
+    { $_ -in @('redd', 'redd-cli', '@iyowei/redd-cli') } {
+      return @{
+        Key = 'redd'
+        EnvPrefix = 'REDD'
+        PackageName = '@iyowei/redd-cli'
+        BinName = 'redd'
+        EntryFile = 'redd.mjs'
+        DistFile = 'cli.js'
+        OnlyOs = 'all'
+      }
+    }
     default {
-      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark)"
+      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd)"
     }
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   }
@@ -317,7 +330,8 @@ function Prompt-ToolIfNeeded {
           Write-Host '  6) rim          (All-in-one website audit & release gate)'
           Write-Host '  7) doze         (Cross-OS remote sleep CLI via SSH)'
           Write-Host '  8) watermark    (High-performance image watermarking CLI powered by libvips)'
-          $choice = Read-Host 'Enter choice [1-8]'
+          Write-Host '  9) redd         (Template-driven Redis 8 provisioning generator)'
+          $choice = Read-Host 'Enter choice [1-9]'
           # END:GENERATED_TOOLS_MENU_EN
         } else {
           Write-Host '请选择要安装的 CLI 工具:'
@@ -330,7 +344,8 @@ function Prompt-ToolIfNeeded {
           Write-Host '  6) rim          (全链路站点体检与上线门禁)'
           Write-Host '  7) doze         (跨平台 SSH 远程休眠与睡眠锁诊断)'
           Write-Host '  8) watermark    (命令行图片水印工具 (基于 libvips 的高性能贴图))'
-          $choice = Read-Host '输入序号 [1-8]'
+          Write-Host '  9) redd         (模板化 Redis 8 部署装配器)'
+          $choice = Read-Host '输入序号 [1-9]'
           # END:GENERATED_TOOLS_MENU_ZH
         }
         switch ($choice.Trim()) {
@@ -351,6 +366,8 @@ function Prompt-ToolIfNeeded {
           'doze' { return 'doze' }
           '8' { return 'watermark' }
           'watermark' { return 'watermark' }
+          '9' { return 'redd' }
+          'redd' { return 'redd' }
           # END:GENERATED_TOOLS_MENU_SWITCH
           default { Fail-Install "无效选择: $choice" }
         }

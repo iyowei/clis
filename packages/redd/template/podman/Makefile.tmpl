@@ -1,0 +1,148 @@
+{{#zh}}# Redd 运维入口 ({{DEPLOY_ID}} / {{NODE_NAME}})
+# 无敏配置 .env (0644) 与服务器凭据 .env.secrets (0600) 物理分离; 严禁顶层 -include $(SECRETS_SRC){{/zh}}{{#en}}# Redd Operations Makefile ({{DEPLOY_ID}} / {{NODE_NAME}})
+# Non-sensitive .env (0644) and server-side .env.secrets (0600) are strictly separated; never -include $(SECRETS_SRC) at top level{{/en}}
+.PHONY: check-env up down restart status logs cli info slowlog acl-reload add-app apply-secrets backup restore drill bench tune-host help
+
+ENV ?= .env
+ENV_SRC := $(if $(filter /%,$(ENV)),$(ENV),./$(ENV))
+SECRETS ?= .env.secrets
+SECRETS_SRC := $(if $(filter /%,$(SECRETS)),$(SECRETS),./$(SECRETS))
+-include $(ENV_SRC)
+
+PODMAN ?= {{PODMAN_BIN}}
+COMPOSE ?= $(shell if command -v podman-compose >/dev/null 2>&1; then echo "podman-compose"; else echo "$(PODMAN) compose"; fi)
+CONTAINER := $(STACK_PREFIX)-$(FINGERPRINT)-redis
+
+help:
+	@echo "{{#zh}}常用目标: check-env | up | down | restart | status | logs | cli | info | slowlog | acl-reload | add-app | apply-secrets | backup | restore FILE=... | drill | bench | tune-host{{/zh}}{{#en}}Targets: check-env | up | down | restart | status | logs | cli | info | slowlog | acl-reload | add-app | apply-secrets | backup | restore FILE=... | drill | bench | tune-host{{/en}}"
+
+check-env:
+	@test -f "$(ENV_SRC)" || { echo "Missing $(ENV_SRC)" >&2; exit 1; }
+	@test -f "$(SECRETS_SRC)" || { echo "Missing $(SECRETS_SRC) (server-side 0600 secrets)" >&2; exit 1; }
+	@test -f redis.conf || { echo "Missing redis.conf" >&2; exit 1; }
+	@test -f users.acl.tmpl || { echo "Missing users.acl.tmpl" >&2; exit 1; }{{CHECK_ENV_EXTRA}}
+	@if grep -qE '^[[:space:]]*(REDIS_(ADMIN|PROBE|BACKUP|REPL|SENTINEL)_PASSWORD|REDIS_APP_PASSWORDS)=' "$(ENV_SRC)"; then \
+		echo "{{#zh}}错误: $(ENV_SRC) 不得包含敏感口令键, 请仅保存在 $(SECRETS_SRC){{/zh}}{{#en}}ERROR: $(ENV_SRC) must not contain secret password keys; store them exclusively in $(SECRETS_SRC){{/en}}" >&2; \
+		exit 1; \
+	fi
+	@if grep -q 'CHANGE_ME' "$(ENV_SRC)"; then \
+		echo "{{#zh}}错误: $(ENV_SRC) 中仍含占位值 CHANGE_ME{{/zh}}{{#en}}ERROR: $(ENV_SRC) still contains CHANGE_ME placeholder{{/en}}" >&2; \
+		exit 1; \
+	fi
+	@if grep -q 'CHANGE_ME' "$(SECRETS_SRC)"; then \
+		echo "{{#zh}}错误: $(SECRETS_SRC) 中仍含占位值 CHANGE_ME{{/zh}}{{#en}}ERROR: $(SECRETS_SRC) still contains CHANGE_ME placeholder{{/en}}" >&2; \
+		exit 1; \
+	fi
+	@chmod 0600 "$(SECRETS_SRC)"
+	@set -e; set -a; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; set +a; \
+	for k in {{REQUIRED_SECRET_KEYS}}; do \
+		eval "v=\$$$${k:-}"; \
+		if [ -z "$$v" ]; then echo "ERROR: Missing required secret key $$k in $(SECRETS_SRC)" >&2; exit 1; fi; \
+	done
+	@echo "{{#zh}}环境与权限检查通过 ✓ ({{DEPLOY_ID}}){{/zh}}{{#en}}Environment and permissions check passed ({{DEPLOY_ID}}){{/en}}"
+
+up: check-env
+	$(COMPOSE) --env-file "$(ENV)" -f podman-compose.yml up -d
+
+down:
+	$(COMPOSE) --env-file "$(ENV)" -f podman-compose.yml down
+
+restart: check-env
+	$(COMPOSE) --env-file "$(ENV)" -f podman-compose.yml up -d --force-recreate
+
+status:
+	@$(PODMAN) ps --filter "name=$(STACK_PREFIX)-$(FINGERPRINT)" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+	@set -e; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; \
+	REDISCLI_AUTH="$$REDIS_PROBE_PASSWORD" $(PODMAN) exec -e REDISCLI_AUTH "$(CONTAINER)" redis-cli --no-auth-warning -p "$$REDIS_PORT" --user "$$REDIS_PROBE_USER" ping
+
+logs:
+	$(COMPOSE) --env-file "$(ENV)" -f podman-compose.yml logs -f --tail=100
+
+cli:
+	@set -e; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; \
+	REDISCLI_AUTH="$$REDIS_ADMIN_PASSWORD" $(PODMAN) exec -it -e REDISCLI_AUTH "$(CONTAINER)" redis-cli --no-auth-warning -p "$$REDIS_PORT" --user "$$REDIS_ADMIN_USER"
+
+info:
+	@set -e; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; \
+	REDISCLI_AUTH="$$REDIS_ADMIN_PASSWORD" $(PODMAN) exec -e REDISCLI_AUTH "$(CONTAINER)" redis-cli --no-auth-warning -p "$$REDIS_PORT" --user "$$REDIS_ADMIN_USER" INFO server memory stats clients replication persistence
+
+slowlog:
+	@set -e; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; \
+	REDISCLI_AUTH="$$REDIS_ADMIN_PASSWORD" $(PODMAN) exec -e REDISCLI_AUTH "$(CONTAINER)" redis-cli --no-auth-warning -p "$$REDIS_PORT" --user "$$REDIS_ADMIN_USER" SLOWLOG GET 20
+
+acl-reload: check-env
+	@set -eu; umask 077; \
+	set -a; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; set +a; \
+	TMP_ACL="$$(mktemp)"; \
+	trap 'rm -f "$$TMP_ACL"' EXIT; \
+	awk 'BEGIN { map["__REDD_SECRET_ADMIN__"]=ENVIRON["REDIS_ADMIN_PASSWORD"]; map["__REDD_SECRET_PROBE__"]=ENVIRON["REDIS_PROBE_PASSWORD"]; map["__REDD_SECRET_BACKUP__"]=ENVIRON["REDIS_BACKUP_PASSWORD"]; map["__REDD_SECRET_REPL__"]=ENVIRON["REDIS_REPL_PASSWORD"]; map["__REDD_SECRET_SENTINEL__"]=ENVIRON["REDIS_SENTINEL_PASSWORD"]; n=split(ENVIRON["REDIS_APP_PASSWORDS"], pairs, ","); for (i=1; i<=n; i++) { if (pairs[i]=="") continue; idx=index(pairs[i], ":"); if (idx<=1) { print "ERROR: invalid REDIS_APP_PASSWORDS entry" > "/dev/stderr"; exit 1 } map["__REDD_SECRET_APP_" substr(pairs[i], 1, idx-1) "__"]=substr(pairs[i], idx+1) } } { line=$$0; for (tok in map) { pos=index(line, tok); if (pos>0) { if (map[tok]=="") { print "ERROR: missing secret for " tok > "/dev/stderr"; exit 1 } line=substr(line, 1, pos-1) map[tok] substr(line, pos+length(tok)) } } if (index(line, "__REDD_SECRET_")>0) { print "ERROR: unresolved ACL placeholder" > "/dev/stderr"; exit 1 } print line }' users.acl.tmpl > "$$TMP_ACL"; \
+	$(PODMAN) exec -i "$(CONTAINER)" sh -ec 'umask 077; cat > /run/redd/users.acl.tmp && chown 999:999 /run/redd/users.acl.tmp && chmod 0600 /run/redd/users.acl.tmp && mv /run/redd/users.acl.tmp /run/redd/users.acl' < "$$TMP_ACL"; \
+	printf '%s' "$$REDIS_PROBE_PASSWORD" | $(PODMAN) exec -i "$(CONTAINER)" sh -ec 'umask 077; cat > /run/redd/probe.pass.tmp && chown 999:999 /run/redd/probe.pass.tmp && chmod 0600 /run/redd/probe.pass.tmp && mv /run/redd/probe.pass.tmp /run/redd/probe.pass'; \
+	REDISCLI_AUTH="$$REDIS_ADMIN_PASSWORD" $(PODMAN) exec -e REDISCLI_AUTH "$(CONTAINER)" redis-cli --no-auth-warning -p "$$REDIS_PORT" --user "$$REDIS_ADMIN_USER" ACL LOAD; \
+	echo "{{#zh}}ACL 已原子注入容器并热重载完成 ✓{{/zh}}{{#en}}ACL rendered, injected, and reloaded in container{{/en}}"
+
+add-app:
+	@set -eu; umask 077; \
+	test -f "$(SECRETS_SRC)" || { echo "ERROR: Missing $(SECRETS_SRC)" >&2; exit 1; }; \
+	IFS= read -r ENTRY || true; \
+	ENTRY="$$(printf '%s' "$$ENTRY" | tr -d '\r')"; \
+	if [ -z "$$ENTRY" ]; then echo "ERROR: expected role:password via stdin" >&2; exit 1; fi; \
+	ROLE="$${ENTRY%%:*}"; PASS="$${ENTRY#*:}"; \
+	if [ "$$ROLE" = "$$ENTRY" ] || [ -z "$$ROLE" ] || [ -z "$$PASS" ]; then echo "ERROR: invalid entry format (expected role:password)" >&2; exit 1; fi; \
+	case "$$ROLE" in default|admin|backup|probe|repl|sentinel) echo "ERROR: reserved role name '$$ROLE'" >&2; exit 1 ;; esac; \
+	printf '%s' "$$ROLE" | grep -qE '^[A-Za-z0-9_-]{1,63}$$' || { echo "ERROR: invalid role name '$$ROLE'" >&2; exit 1; }; \
+	printf '%s' "$$PASS" | grep -qE '^[A-Za-z0-9]+$$' && [ "$$PASS" != "CHANGE_ME" ] || { echo "ERROR: password for role '$$ROLE' must be non-placeholder alphanumeric" >&2; exit 1; }; \
+	DIR="$$(dirname "$(SECRETS_SRC)")"; \
+	TMP_FILE="$$(mktemp "$$DIR/.redd-secrets.XXXXXX")"; \
+	trap 'rm -f "$$TMP_FILE"' EXIT; \
+	ADD_ROLE="$$ROLE" ADD_ENTRY="$$ENTRY" awk 'BEGIN { role=ENVIRON["ADD_ROLE"]; entry=ENVIRON["ADD_ENTRY"]; found=0 } /^REDIS_APP_PASSWORDS=/ { found=1; val=substr($$0, index($$0, "=")+1); n=split(val, arr, ","); for (i=1; i<=n; i++) { if (arr[i]=="") continue; k=substr(arr[i], 1, index(arr[i], ":")-1); if (k==role) { print "ERROR: role " role " already exists in REDIS_APP_PASSWORDS" > "/dev/stderr"; exit 2 } } if (val=="") print "REDIS_APP_PASSWORDS=" entry; else print "REDIS_APP_PASSWORDS=" val "," entry; next } { print } END { if (!found) print "REDIS_APP_PASSWORDS=" entry }' "$(SECRETS_SRC)" > "$$TMP_FILE"; \
+	chmod 0600 "$$TMP_FILE"; \
+	mv "$$TMP_FILE" "$(SECRETS_SRC)"; \
+	echo "{{#zh}}已将业务角色 '$$ROLE' 凭据原子追加至 $(SECRETS_SRC) ✓{{/zh}}{{#en}}Appended credentials for role '$$ROLE' to $(SECRETS_SRC){{/en}}"
+
+apply-secrets:
+	@set -eu; umask 077; \
+	test -f "$(SECRETS_SRC)" || { echo "ERROR: Missing $(SECRETS_SRC)" >&2; exit 1; }; \
+	DIR="$$(dirname "$(SECRETS_SRC)")"; \
+	TMP_UP="$$(mktemp "$$DIR/.redd-up.XXXXXX")"; \
+	TMP_OUT="$$(mktemp "$$DIR/.redd-out.XXXXXX")"; \
+	trap 'rm -f "$$TMP_UP" "$$TMP_OUT"' EXIT; \
+	COUNT=0; \
+	while IFS= read -r RAW || [ -n "$$RAW" ]; do \
+		LINE="$$(printf '%s' "$$RAW" | tr -d '\r')"; \
+		case "$$LINE" in ""|\#*) continue ;; esac; \
+		KEY="$${LINE%%=*}"; VAL="$${LINE#*=}"; \
+		if [ "$$KEY" = "$$LINE" ]; then echo "ERROR: expected KEY=VALUE line" >&2; exit 1; fi; \
+		case "$$KEY" in REDIS_ADMIN_PASSWORD|REDIS_PROBE_PASSWORD|REDIS_BACKUP_PASSWORD|REDIS_REPL_PASSWORD|REDIS_SENTINEL_PASSWORD|REDIS_APP_PASSWORDS) ;; *) echo "ERROR: key '$$KEY' is not in allowed secrets whitelist" >&2; exit 1 ;; esac; \
+		if [ "$$KEY" = "REDIS_APP_PASSWORDS" ]; then \
+			printf '%s' "$$VAL" | grep -qE '^([A-Za-z0-9_-]{1,63}:[A-Za-z0-9]+(,[A-Za-z0-9_-]{1,63}:[A-Za-z0-9]+)*)?$$' || { echo "ERROR: invalid value format for $$KEY" >&2; exit 1; }; \
+			if [ -n "$$VAL" ]; then \
+				VAL_CHK="$$VAL" awk 'BEGIN { n=split(ENVIRON["VAL_CHK"], arr, ","); for (i=1; i<=n; i++) { idx=index(arr[i], ":"); r=substr(arr[i], 1, idx-1); p=substr(arr[i], idx+1); if (r=="default" || r=="admin" || r=="backup" || r=="probe" || r=="repl" || r=="sentinel") { print "ERROR: reserved role " r > "/dev/stderr"; exit 1 } if (p=="CHANGE_ME") { print "ERROR: CHANGE_ME not allowed" > "/dev/stderr"; exit 1 } if (r in seen) { print "ERROR: duplicate role " r > "/dev/stderr"; exit 1 } seen[r]=1 } }' || exit 1; \
+			fi; \
+		else \
+			printf '%s' "$$VAL" | grep -qE '^[A-Za-z0-9]+$$' && [ "$$VAL" != "CHANGE_ME" ] || { echo "ERROR: invalid value format for $$KEY" >&2; exit 1; }; \
+		fi; \
+		printf '%s=%s\n' "$$KEY" "$$VAL" >> "$$TMP_UP"; \
+		COUNT=$$((COUNT + 1)); \
+	done; \
+	if [ "$$COUNT" -eq 0 ]; then echo "ERROR: no secret updates received on stdin" >&2; exit 1; fi; \
+	awk 'NR==FNR { idx=index($$0, "="); k=substr($$0, 1, idx-1); up[k]=$$0; next } { idx=index($$0, "="); if (idx>1) { k=substr($$0, 1, idx-1); if (k in up) { print up[k]; seen[k]=1; next } } print } END { for (k in up) { if (!(k in seen)) print up[k] } }' "$$TMP_UP" "$(SECRETS_SRC)" > "$$TMP_OUT"; \
+	chmod 0600 "$$TMP_OUT"; \
+	mv "$$TMP_OUT" "$(SECRETS_SRC)"; \
+	echo "{{#zh}}已按白名单原地原子更新 $$COUNT 项凭据 (0600) ✓{{/zh}}{{#en}}Updated $$COUNT whitelisted secret key(s) in $(SECRETS_SRC) (0600){{/en}}"
+
+backup:
+	@./backup.sh
+
+restore:
+	@test -n "$(FILE)" || (echo "Usage: make restore FILE=/path/to/dump.rdb.gz|aof.tar.gz" && exit 1)
+	@./restore.sh "$(FILE)"
+
+drill:
+	@./backup.sh --drill
+
+bench:
+	@./bench.sh
+
+tune-host:
+	@./tune-linux-host.sh

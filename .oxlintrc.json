@@ -52,6 +52,9 @@
     "packages/codd/template/**",
     "packages/codd-cli/assets/**",
     "packages/fan/assets/**",
-    "packages/fan-cli/assets/**"
+    "packages/fan-cli/assets/**",
+    "packages/redd/assets/**",
+    "packages/redd/template/**",
+    "packages/redd-cli/assets/**"
   ]
 }

@@ -128,8 +128,8 @@
       "homebrew": {
         "desc": "All-in-one black-box website audit and release gate CLI",
         "macosOnly": false,
-        "bundleMode": "offline-bundle",
-        "caveats": "rim bundles lighthouse and axe-core for offline use with zero extra CLI installs.\nBrowser-based probes (perf, quality smoke/axe, H2/H3) reuse your local Chrome / Chromium / Edge.\nRun `rim doctor` anytime to inspect runtime, browser, and optional external tools."
+        "caveats": "rim bundles lighthouse and axe-core for offline use with zero extra CLI installs.\nBrowser-based probes (perf, quality smoke/axe, H2/H3) reuse your local Chrome / Chromium / Edge.\nRun `rim doctor` anytime to inspect runtime, browser, and optional external tools.",
+        "bundleMode": "offline-bundle"
       }
     },
     {
@@ -173,6 +173,27 @@
         "bundleMode": "offline-bundle",
         "nativeScopes": ["@img"],
         "caveats": "watermark bundles sharp and its prebuilt libvips binaries for offline use (no network needed at install time).\nRun `watermark --help` for usage; supports PNG, JPEG, WebP, GIF, TIFF, AVIF, SVG and BMP inputs."
+      }
+    },
+    {
+      "id": "redd",
+      "bin": "redd",
+      "package": "@iyowei/redd-cli",
+      "apiPackage": "@iyowei/redd",
+      "cliDir": "packages/redd-cli",
+      "apiDir": "packages/redd",
+      "envPrefix": "REDD",
+      "aliases": ["redd", "redd-cli", "@iyowei/redd-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "redd.mjs",
+      "distFile": "cli.js",
+      "descZh": "模板化 Redis 8 部署装配器 (Podman / K8s Helm)",
+      "descEn": "Template-driven Redis 8 provisioning generator (Podman / K8s Helm)",
+      "menuDescZh": "模板化 Redis 8 部署装配器",
+      "menuDescEn": "Template-driven Redis 8 provisioning generator",
+      "homebrew": {
+        "desc": "Template-driven Redis 8 provisioning generator for Podman and Helm",
+        "macosOnly": false
       }
     }
   ]

@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+{{#zh}}# Redd 确定性 Redis 备份脚本 ({{DEPLOY_ID}} / {{NODE_NAME}})
+# 特性: BGSAVE SCHEDULE + 状态轮询 + 空间底线/总量配额守卫 + 日/周轮转 (含 AOF) + 隔离 --drill 自检{{/zh}}{{#en}}# Redd Deterministic Redis Backup Script ({{DEPLOY_ID}} / {{NODE_NAME}})
+# Features: BGSAVE SCHEDULE + status polling, free-space/total-cap guards, daily/weekly retention (incl. AOF), isolated --drill check{{/en}}
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ ! -f "${SCRIPT_DIR}/.env.secrets" ]; then
+  echo "ERROR: Missing ${SCRIPT_DIR}/.env.secrets" >&2
+  exit 1
+fi
+set -a
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/.env"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/.env.secrets"
+set +a
+
+DRILL_MODE=0
+if [ "${1:-}" = "--drill" ]; then
+  DRILL_MODE=1
+fi
+
+CONTAINER="${STACK_PREFIX}-${FINGERPRINT}-redis"
+TS="$(date +%Y%m%d_%H%M%S)"
+DAY_OF_WEEK="$(date +%u)"
+DAILY_DIR="${BACKUP_DIR}/daily"
+WEEKLY_DIR="${BACKUP_DIR}/weekly"
+
+DRILL_WORK_DIR=""
+TMP_RDB=""
+OUT_RDB_PARTIAL=""
+OUT_AOF_PARTIAL=""
+
+cleanup() {
+  if [ -n "${TMP_RDB}" ]; then
+    rm -f "${TMP_RDB}"
+  fi
+  if [ -n "${OUT_RDB_PARTIAL}" ]; then
+    rm -f "${OUT_RDB_PARTIAL}"
+  fi
+  if [ -n "${OUT_AOF_PARTIAL}" ]; then
+    rm -f "${OUT_AOF_PARTIAL}"
+  fi
+  if [ -n "${DRILL_WORK_DIR}" ]; then
+    rm -rf "${DRILL_WORK_DIR}"
+  fi
+}
+trap cleanup EXIT
+
+if [ "${DRILL_MODE}" -eq 1 ]; then
+  DRILL_WORK_DIR="$(mktemp -d)"
+  chmod 0700 "${DRILL_WORK_DIR}"
+  TARGET_DIR="${DRILL_WORK_DIR}"
+  if [ "${BACKUP_MIN_FREE_MB}" -gt 0 ] && [ -d "${BACKUP_DIR}" ]; then
+    AVAIL_MB="$(df -Pm "${BACKUP_DIR}" | awk 'NR==2 {print $4}')"
+    if [ "${AVAIL_MB}" -lt "${BACKUP_MIN_FREE_MB}" ]; then
+      echo "ERROR: Available space ${AVAIL_MB} MiB < BACKUP_MIN_FREE_MB (${BACKUP_MIN_FREE_MB} MiB)" >&2
+      exit 1
+    fi
+  fi
+else
+  mkdir -p "${DAILY_DIR}" "${WEEKLY_DIR}"
+  chmod 0700 "${BACKUP_DIR}" "${DAILY_DIR}" "${WEEKLY_DIR}"
+  TARGET_DIR="${DAILY_DIR}"
+  if [ "${BACKUP_MIN_FREE_MB}" -gt 0 ]; then
+    AVAIL_MB="$(df -Pm "${BACKUP_DIR}" | awk 'NR==2 {print $4}')"
+    if [ "${AVAIL_MB}" -lt "${BACKUP_MIN_FREE_MB}" ]; then
+      echo "ERROR: Available space ${AVAIL_MB} MiB < BACKUP_MIN_FREE_MB (${BACKUP_MIN_FREE_MB} MiB)" >&2
+      exit 1
+    fi
+  fi
+fi
+
+redis_backup_cli() {
+  REDISCLI_AUTH="${REDIS_BACKUP_PASSWORD}" "${PODMAN_BIN}" exec -e REDISCLI_AUTH "${CONTAINER}" \
+    redis-cli --no-auth-warning -p "${REDIS_PORT}" --user "${REDIS_BACKUP_USER}" "$@"
+}
+
+BEFORE_SAVE="$(redis_backup_cli LASTSAVE | tr -d '\r\n')"
+NOW_SEC="$(date +%s)"
+if [ "${BEFORE_SAVE}" = "${NOW_SEC}" ]; then
+  sleep 1
+fi
+
+PERSIST_INFO="$(redis_backup_cli INFO persistence 2>/dev/null | tr -d '\r' || true)"
+BGSAVE_ACTIVE="$(printf '%s\n' "${PERSIST_INFO}" | awk -F: '/^rdb_bgsave_in_progress:/{print $2}')"
+if [ "${BGSAVE_ACTIVE}" != "1" ]; then
+  redis_backup_cli BGSAVE SCHEDULE >/dev/null
+fi
+
+DEADLINE=$(( $(date +%s) + 180 ))
+while true; do
+  AFTER_SAVE="$(redis_backup_cli LASTSAVE | tr -d '\r\n')"
+  if [ "${AFTER_SAVE}" != "${BEFORE_SAVE}" ]; then
+    break
+  fi
+  PERSIST_NOW="$(redis_backup_cli INFO persistence 2>/dev/null | tr -d '\r' || true)"
+  IN_PROG="$(printf '%s\n' "${PERSIST_NOW}" | awk -F: '/^rdb_bgsave_in_progress:/{print $2}')"
+  LAST_STATUS="$(printf '%s\n' "${PERSIST_NOW}" | awk -F: '/^rdb_last_bgsave_status:/{print $2}')"
+  if [ "${IN_PROG}" = "0" ] && [ -n "${LAST_STATUS}" ] && [ "${LAST_STATUS}" != "ok" ]; then
+    echo "ERROR: Redis BGSAVE failed (rdb_last_bgsave_status=${LAST_STATUS})" >&2
+    exit 1
+  fi
+  if [ "$(date +%s)" -ge "${DEADLINE}" ]; then
+    echo "ERROR: Timed out waiting for Redis BGSAVE to complete" >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+TMP_RDB="${TARGET_DIR}/.dump-${TS}.rdb.partial"
+OUT_RDB="${TARGET_DIR}/dump-${TS}.rdb.gz"
+OUT_RDB_PARTIAL="${OUT_RDB}.partial"
+
+"${PODMAN_BIN}" cp "${CONTAINER}:/data/dump.rdb" "${TMP_RDB}"
+gzip -c "${TMP_RDB}" > "${OUT_RDB_PARTIAL}"
+chmod 0600 "${OUT_RDB_PARTIAL}"
+gzip -t "${OUT_RDB_PARTIAL}"
+mv "${OUT_RDB_PARTIAL}" "${OUT_RDB}"
+OUT_RDB_PARTIAL=""
+rm -f "${TMP_RDB}"
+TMP_RDB=""
+
+OUT_AOF=""
+if [ "${PERSISTENCE_MODE}" = "aof" ] || [ "${PERSISTENCE_MODE}" = "hybrid" ]; then
+  OUT_AOF="${TARGET_DIR}/aof-${TS}.tar.gz"
+  OUT_AOF_PARTIAL="${OUT_AOF}.partial"
+  set +e
+  "${PODMAN_BIN}" exec "${CONTAINER}" tar -czf - -C /data appendonlydir > "${OUT_AOF_PARTIAL}"
+  TAR_RC=$?
+  set -e
+  if [ "${TAR_RC}" -ne 0 ] && [ "${TAR_RC}" -ne 1 ]; then
+    echo "ERROR: tar failed archiving appendonlydir (exit ${TAR_RC})" >&2
+    exit 1
+  fi
+  if [ ! -s "${OUT_AOF_PARTIAL}" ]; then
+    echo "ERROR: AOF archive is empty (tar exit ${TAR_RC})" >&2
+    exit 1
+  fi
+  chmod 0600 "${OUT_AOF_PARTIAL}"
+  AOF_ENTRIES="$(tar -tzf "${OUT_AOF_PARTIAL}")"
+  if [ -z "${AOF_ENTRIES}" ] || ! printf '%s\n' "${AOF_ENTRIES}" | grep -qE '^(\./)?appendonlydir(/|$)'; then
+    echo "ERROR: AOF archive is invalid or missing appendonlydir/" >&2
+    exit 1
+  fi
+  mv "${OUT_AOF_PARTIAL}" "${OUT_AOF}"
+  OUT_AOF_PARTIAL=""
+fi
+
+if [ "${DRILL_MODE}" -eq 1 ]; then
+  echo "DRILL OK: verified isolated backup integrity (LASTSAVE ${BEFORE_SAVE} -> ${AFTER_SAVE})"
+  exit 0
+fi
+
+if [ "${DAY_OF_WEEK}" = "7" ] && [ "${KEEP_WEEKLY}" -gt 0 ]; then
+  WEEKLY_RDB="${WEEKLY_DIR}/dump-${TS}.rdb.gz"
+  ln "${OUT_RDB}" "${WEEKLY_RDB}" 2>/dev/null || cp "${OUT_RDB}" "${WEEKLY_RDB}"
+  if [ -n "${OUT_AOF}" ]; then
+    WEEKLY_AOF="${WEEKLY_DIR}/aof-${TS}.tar.gz"
+    ln "${OUT_AOF}" "${WEEKLY_AOF}" 2>/dev/null || cp "${OUT_AOF}" "${WEEKLY_AOF}"
+  fi
+fi
+
+prune_dir() {
+  local dir="$1"
+  local keep="$2"
+  local pattern="$3"
+  local count=0
+  local file
+  while IFS= read -r file; do
+    [ -z "${file}" ] && continue
+    count=$((count + 1))
+    if [ "${count}" -gt "${keep}" ]; then
+      rm -f "${file}"
+    fi
+  done < <(find "${dir}" -maxdepth 1 -type f -name "${pattern}" | sort -r)
+}
+
+prune_dir "${DAILY_DIR}" "${KEEP_DAILY}" "dump-*.rdb.gz"
+prune_dir "${DAILY_DIR}" "${KEEP_DAILY}" "aof-*.tar.gz"
+if [ "${KEEP_WEEKLY}" -gt 0 ]; then
+  prune_dir "${WEEKLY_DIR}" "${KEEP_WEEKLY}" "dump-*.rdb.gz"
+  prune_dir "${WEEKLY_DIR}" "${KEEP_WEEKLY}" "aof-*.tar.gz"
+fi
+
+if [ "${BACKUP_MAX_TOTAL_MB}" -gt 0 ]; then
+  TOTAL_MB="$(du -sm "${BACKUP_DIR}" | awk '{print $1}')"
+  if [ "${TOTAL_MB}" -gt "${BACKUP_MAX_TOTAL_MB}" ]; then
+    echo "WARN: Backup dir ${TOTAL_MB} MiB exceeds BACKUP_MAX_TOTAL_MB (${BACKUP_MAX_TOTAL_MB} MiB); consider lowering KEEP_DAILY/KEEP_WEEKLY" >&2
+  fi
+fi
+
+echo "BACKUP OK: ${OUT_RDB}"

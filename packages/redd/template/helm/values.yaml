@@ -1,0 +1,69 @@
+fingerprint: "default00000"
+replicaCount: 1
+timezone: "Asia/Shanghai"
+terminationGracePeriodSeconds: 30
+
+image:
+  repository: redis
+  tag: "8.12.1"
+  pullPolicy: IfNotPresent
+
+auth:
+  existingSecret: ""
+  adminUsername: "admin"
+  probeUsername: "probe"
+  backupUsername: "backup"
+  replUsername: "repl"
+  sentinelUsername: "sentinel"
+
+redis:
+  port: 6479
+  databases: 16
+  maxmemoryBytes: 1610612736
+  maxmemoryPolicy: "allkeys-lru"
+  ioThreads: 1
+  ioThreadsDoReads: "no"
+  activedefrag: "no"
+  lazyfree: "no"
+  jemallocBgThread: "no"
+  maxclients: 2000
+  tcpBacklog: 2048
+  replBacklogSizeMb: 32
+  replBufHardMb: 256
+  replBufSoftMb: 64
+  autoAofRewriteMinSizeMb: 128
+  slowlogLogSlowerThanUs: 10000
+  hz: 10
+
+persistence:
+  enabled: false
+  mode: "memory-only"
+  size: "20Gi"
+  storageClass: ""
+
+sentinel:
+  enabled: false
+  masterName: "mymaster"
+  port: 26479
+  nodePort: 30579
+  quorum: 2
+
+service:
+  type: ClusterIP
+  port: 6479
+  nodePort: 30479
+
+resources:
+  limits:
+    cpu: "0.9"
+    memory: "2Gi"
+  requests:
+    cpu: "0.9"
+    memory: "2Gi"
+
+podAntiAffinity:
+  enabled: false
+  type: "soft"
+
+networkPolicy:
+  enabled: false

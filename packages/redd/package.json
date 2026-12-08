@@ -1,0 +1,61 @@
+{
+  "name": "@iyowei/redd",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Programmable API and template assets for Redis 8 provisioning on Podman / Docker (Linux / macOS / Windows) and Kubernetes (Helm): deterministic hardware sizing, Redis 8 ACL v2, and 100% collision-free fingerprint isolation. 模板化 Redis 8 部署装配可编程 API 与模板资产包。",
+  "keywords": [
+    "redis",
+    "redis-sentinel",
+    "valkey",
+    "podman",
+    "podman-compose",
+    "kubernetes",
+    "helm",
+    "acl",
+    "devops",
+    "provisioning",
+    "generator"
+  ],
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/redd#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/redd"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "assets"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@iyowei/db-state": "1.0.0"
+  },
+  "scripts": {
+    "build": "bun scripts/build-assets.ts && bun scripts/build.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test src scripts"
+  }
+}

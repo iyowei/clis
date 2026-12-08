@@ -1,0 +1,227 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "redd.fullname" . }}
+  labels:
+    {{- include "redd.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "redd.fullname" . }}-headless
+  replicas: {{ .Values.replicaCount }}
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      {{- include "redd.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      labels:
+        {{- include "redd.labels" . | nindent 8 }}
+        {{- include "redd.selectorLabels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.podAntiAffinity.enabled }}
+      affinity:
+        podAntiAffinity:
+          {{- if eq .Values.podAntiAffinity.type "hard" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "redd.selectorLabels" . | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "redd.selectorLabels" . | nindent 20 }}
+                topologyKey: kubernetes.io/hostname
+          {{- end }}
+      {{- end }}
+      initContainers:
+        - name: init-config
+          image: {{ include "redd.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              cpu: "100m"
+              memory: "64Mi"
+            requests:
+              cpu: "100m"
+              memory: "64Mi"
+          {{- if .Values.sentinel.enabled }}
+          env:
+            - name: REPL_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "redd.secretName" . }}
+                  key: repl-password
+            - name: SENTINEL_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "redd.secretName" . }}
+                  key: sentinel-password
+          {{- end }}
+          command:
+            - sh
+            - -ec
+            - |
+              cp /etc/redis-base/redis.conf /etc/redis-runtime/redis.conf
+              chmod 0600 /etc/redis-runtime/redis.conf
+              {{- if .Values.sentinel.enabled }}
+              escape_redis_quoted() {
+                clean="$(printf '%s' "$1" | tr -d '\r\n')"
+                if [ "$clean" != "$1" ]; then
+                  echo "ERROR: secret value must not contain CR/LF characters" >&2
+                  exit 1
+                fi
+                printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+              }
+              ESCAPED_REPL_PASS="$(escape_redis_quoted "$REPL_PASS")"
+              HEADLESS="{{ include "redd.fullname" . }}-headless.{{ .Release.Namespace }}.svc.cluster.local"
+              SENTINEL_SVC="{{ include "redd.fullname" . }}-sentinel.{{ .Release.Namespace }}.svc.cluster.local"
+              PRIMARY="{{ include "redd.fullname" . }}-0.${HEADLESS}"
+              SELF_FQDN="$(hostname).${HEADLESS}"
+              {
+                printf 'masteruser %s\n' "{{ .Values.auth.replUsername }}"
+                printf 'masterauth "%s"\n' "${ESCAPED_REPL_PASS}"
+                printf 'replica-announce-ip %s\n' "${SELF_FQDN}"
+                printf 'replica-announce-port %s\n' "{{ .Values.redis.port }}"
+                printf 'min-replicas-to-write 1\n'
+                printf 'min-replicas-max-lag 10\n'
+              } >> /etc/redis-runtime/redis.conf
+              MASTER_HOST=""
+              attempt=0
+              while [ "$attempt" -lt 3 ]; do
+                MASTER_HOST="$(REDISCLI_AUTH="$SENTINEL_PASS" redis-cli --no-auth-warning -h "$SENTINEL_SVC" -p {{ .Values.sentinel.port }} SENTINEL get-master-addr-by-name "{{ .Values.sentinel.masterName }}" 2>/dev/null | sed -n '1p' | tr -d '\r\n' || true)"
+                if [ -n "$MASTER_HOST" ]; then
+                  break
+                fi
+                attempt=$((attempt + 1))
+                sleep 1
+              done
+              if [ -n "$MASTER_HOST" ]; then
+                if [ "$MASTER_HOST" != "$SELF_FQDN" ] && [ "$MASTER_HOST" != "$(hostname)" ]; then
+                  printf 'replicaof %s %s\n' "${MASTER_HOST}" "{{ .Values.redis.port }}" >> /etc/redis-runtime/redis.conf
+                fi
+              elif [ "$(hostname)" != "{{ include "redd.fullname" . }}-0" ]; then
+                printf 'replicaof %s %s\n' "${PRIMARY}" "{{ .Values.redis.port }}" >> /etc/redis-runtime/redis.conf
+              fi
+              {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/redis-base
+              readOnly: true
+            - name: runtime-config
+              mountPath: /etc/redis-runtime
+      containers:
+        - name: redis
+          image: {{ include "redd.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - redis-server
+            - /etc/redis-runtime/redis.conf
+          ports:
+            - name: redis
+              containerPort: {{ .Values.redis.port }}
+              protocol: TCP
+          env:
+            - name: TZ
+              value: {{ .Values.timezone | quote }}
+            - name: REDIS_PORT
+              value: {{ .Values.redis.port | quote }}
+            - name: REDIS_PROBE_USER
+              value: {{ .Values.auth.probeUsername | quote }}
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "redd.secretName" . }}
+                  key: probe-password
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          startupProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'redis-cli -p "$REDIS_PORT" --user "$REDIS_PROBE_USER" ping | grep -q PONG'
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'out="$(redis-cli -p "$REDIS_PORT" --user "$REDIS_PROBE_USER" ping 2>&1 || true)"; printf "%s" "$out" | grep -qE "PONG|LOADING"'
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'redis-cli -p "$REDIS_PORT" --user "$REDIS_PROBE_USER" ping | grep -q PONG'
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: runtime-config
+              mountPath: /etc/redis-runtime
+            - name: auth-secret
+              mountPath: /run/secrets/redd
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "redd.fullname" . }}-config
+        - name: runtime-config
+          emptyDir:
+            medium: Memory
+        - name: auth-secret
+          secret:
+            secretName: {{ include "redd.secretName" . }}
+            defaultMode: 292 # 0444 (non-root UID 999 read-only; K8s does not apply fsGroup to Secret volumes)
+            items:
+              - key: users.acl
+                path: users.acl
+        {{- if not .Values.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- if .Values.persistence.storageClass }}
+        storageClassName: {{ .Values.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size | quote }}
+  {{- end }}

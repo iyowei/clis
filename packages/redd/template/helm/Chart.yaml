@@ -1,0 +1,11 @@
+apiVersion: v2
+name: redd-redis
+description: Template-driven Redis 8 Helm chart with ACL v2, hardware-derived sizing, and Sentinel HA
+type: application
+version: 0.1.0
+appVersion: "8.12.1"
+keywords:
+  - redis
+  - sentinel
+  - cache
+  - acl
