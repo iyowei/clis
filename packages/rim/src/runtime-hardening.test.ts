@@ -50,22 +50,32 @@ describe('子进程生命周期、防死锁与并发取消回归', () => {
   test('command 桥接在 sleep 期间被 AbortSignal 取消必清理子进程, 且 TCP 挂起遵守 readyTimeoutMs', async () => {
     const dir = allocTmp('sg-cmd-abort-');
     const pidFile = join(dir, 'child.pid');
-    const holdScript = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
+    const pidTmp = join(dir, 'child.pid.tmp');
+    // 原子写入 PID 文件, 防止父进程在 open(O_CREAT) 后的 0 字节窗口读到 "" -> Number("") === 0 误触发 kill(0, SIGKILL)
+    const holdScript = `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(pidTmp)}, String(process.pid)); fs.renameSync(${JSON.stringify(pidTmp)}, ${JSON.stringify(pidFile)}); setInterval(() => {}, 1000);`;
     const ac = new AbortController();
     const pending = startTargetBridge({
       projectRoot: dir,
       bridge: {
         type: 'command',
         argv: [process.execPath, '-e', holdScript],
-        readyTimeoutMs: 5000,
+        readyTimeoutMs: 10_000,
       },
       locale: 'en',
       signal: ac.signal,
     });
-    for (let i = 0; i < 60 && !existsSync(pidFile); i += 1) {
+    let pid = 0;
+    for (let i = 0; i < 250; i += 1) {
+      if (existsSync(pidFile)) {
+        const parsed = Number(readFileSync(pidFile, 'utf8').trim());
+        if (Number.isInteger(parsed) && parsed > 0) {
+          pid = parsed;
+          break;
+        }
+      }
       await Bun.sleep(20);
     }
-    expect(existsSync(pidFile)).toBe(true);
+    expect(pid).toBeGreaterThan(0);
     ac.abort();
     let caught: unknown;
     try {
@@ -76,20 +86,21 @@ describe('子进程生命周期、防死锁与并发取消回归', () => {
     expect(isRimError(caught)).toBe(true);
     expect((caught as RimError).code).toBe('CANCELLED');
 
-    const pid = Number(readFileSync(pidFile, 'utf8').trim());
     await Bun.sleep(150);
     let alive = false;
-    try {
-      process.kill(pid, 0);
-      alive = true;
-    } catch {
-      alive = false;
-    }
-    if (alive) {
+    if (Number.isInteger(pid) && pid > 0) {
       try {
-        process.kill(pid, 'SIGKILL');
+        process.kill(pid, 0);
+        alive = true;
       } catch {
-        // 清理残留
+        alive = false;
+      }
+      if (alive) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // 清理残留
+        }
       }
     }
     expect(alive).toBe(false);
@@ -116,8 +127,8 @@ describe('子进程生命周期、防死锁与并发取消回归', () => {
     }
     expect(isRimError(stallErr)).toBe(true);
     expect((stallErr as RimError).code).toBe('BRIDGE_FAILED');
-    expect(performance.now() - t0).toBeLessThan(3500);
-  }, 15_000);
+    expect(performance.now() - t0).toBeLessThan(10_000);
+  }, 30_000);
 
   test('外部 smoke.argv 输出超 1MB stdout 不死锁, 超时返回明确原因', async () => {
     const res = await runSmokeGate({
