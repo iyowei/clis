@@ -1575,7 +1575,7 @@ const isSafeVersionOrTag = (v) => {
   if (!v || v.startsWith(".") || v.startsWith("-")) return false;
   if (LOCAL_ARCHIVE_SPEC_RE.test(v)) return false;
   if (v.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(v)) return false;
-  if (/[\/:\\]/.test(v)) return false;
+  if (/[/:\\]/.test(v)) return false;
   if (v.split(/\s+/).some((tok) => tok.startsWith(".") || LOCAL_ARCHIVE_SPEC_RE.test(tok))) return false;
   return SAFE_SEMVER_OR_TAG_RE.test(v);
 };
@@ -1933,7 +1933,7 @@ assert_safe_uninstall_paths() {
     fi
   fi
   case "$_low_bin" in
-    /|/bin|/sbin|/usr|/usr/bin|/usr/sbin|/etc|/var|/private|/private/etc|/private/tmp|/private/var|/system|/library|/applications|/system/*)
+    /|/bin|/sbin|/usr|/usr/bin|/usr/sbin|/etc|/var|/private|/private/etc|/private/var|/system|/library|/applications|/system/*)
       die "拒绝在系统保留目录执行命令入口清理: $BIN_DIR"
       ;;
   esac
