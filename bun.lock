@@ -36,14 +36,14 @@
     },
     "packages/codd": {
       "name": "@iyowei/codd",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "devDependencies": {
         "@iyowei/db-state": "1.0.0",
       },
     },
     "packages/codd-cli": {
       "name": "@iyowei/codd-cli",
-      "version": "1.9.2",
+      "version": "1.10.0",
       "bin": {
         "codd": "bin/codd.mjs",
       },
@@ -51,13 +51,13 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/codd": "1.7.0",
+        "@iyowei/codd": "1.7.1",
         "@iyowei/db-state": "1.0.0",
       },
     },
     "packages/create-clis": {
       "name": "create-clis",
-      "version": "2.0.1",
+      "version": "2.0.2",
       "bin": {
         "create-clis": "bin/create-clis.mjs",
       },
@@ -98,7 +98,7 @@
     },
     "packages/fan-cli": {
       "name": "@iyowei/fan-cli",
-      "version": "1.16.0",
+      "version": "1.16.1",
       "bin": {
         "fan": "bin/fan.mjs",
       },
@@ -132,7 +132,7 @@
     },
     "packages/rim": {
       "name": "@iyowei/rim",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "dependencies": {
         "axe-core": "4.14.1",
         "lighthouse": "13.7.0",
@@ -140,7 +140,7 @@
     },
     "packages/rim-cli": {
       "name": "@iyowei/rim-cli",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "bin": {
         "rim": "bin/rim.mjs",
       },
@@ -152,7 +152,7 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/rim": "1.0.0",
+        "@iyowei/rim": "1.1.0",
       },
     },
     "packages/sweep": {
