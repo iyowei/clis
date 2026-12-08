@@ -182,7 +182,11 @@ describe('合成与来源防护', () => {
   });
 
   test('非法 file: URL -> INVALID_ARGUMENT', async () => {
-    for (const bad of ['file://evil/x.png', 'file:///a%2Fb.png']) {
+    for (const bad of [
+      'file://evil/x.png',
+      new URL('file://evil/x.png'),
+      'file:///a%2Fb.png',
+    ]) {
       expect(await codeOf(watermark(bad, paperPath))).toBe('INVALID_ARGUMENT');
     }
   });

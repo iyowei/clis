@@ -178,7 +178,16 @@ async function readLocal(path: string, ctx: LoadContext): Promise<LoadedImage> {
 
 function fileUrlToPath(url: string | URL, ctx: LoadContext): string {
   try {
-    return fileURLToPath(url);
+    const parsed = url instanceof URL ? url : new URL(url);
+    if (
+      parsed.hostname !== '' &&
+      parsed.hostname.toLowerCase() !== 'localhost'
+    ) {
+      throw new Error(
+        `Remote file: URL host is not allowed (${parsed.hostname})`,
+      );
+    }
+    return fileURLToPath(parsed);
   } catch (error) {
     throw new WatermarkError(
       'INVALID_ARGUMENT',
