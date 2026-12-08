@@ -253,7 +253,11 @@ describe('emit-k8s & emit-podman security and rendering hardening', () => {
     );
     expect(conf1).toContain('replica-announce-ip 192.168.10.11');
     expect(sent1).toContain('sentinel announce-ip 192.168.10.11');
-    expect(res.nextSteps[0]!).toContain('/opt/stacks/redis-nat-ha-');
+    expect(res.nextSteps[0]!).toMatch(
+      process.platform === 'win32'
+        ? /scp -r.*redis-nat-ha-.*:\/opt\/stacks\//
+        : /\/opt\/stacks\/redis-nat-ha-/,
+    );
   });
 
   test('direct emitK8sBundle and emitPodmanBundles guard symlinked outDir when stagingOutDir is omitted', () => {
@@ -358,27 +362,20 @@ describe('emit-podman-config & emit-podman-helpers hardening', () => {
       bundleDirName: 'redis-demo-aabbccddeeff',
       remoteStackDir: '~/srv/stacks/redis-demo-aabbccddeeff',
     };
-    const hostNet = buildNetworkFragments({
+    const netBase = {
       manifest,
-      networkMode: 'host',
       node,
       stackPrefix: 'redis',
       fingerprint: 'aabbccddeeff',
       port: 6479,
       hostPort: 6479,
       sentinelPort: 26479,
-    });
+    };
+    const hostNet = buildNetworkFragments({ ...netBase, networkMode: 'host' });
     expect(hostNet.redisNetworkSection).toContain('network_mode: host');
-
     const aliasNet = buildNetworkFragments({
-      manifest,
+      ...netBase,
       networkMode: 'bridge',
-      node,
-      stackPrefix: 'redis',
-      fingerprint: 'aabbccddeeff',
-      port: 6479,
-      hostPort: 6479,
-      sentinelPort: 26479,
     });
     expect(aliasNet.redisNetworkSection).not.toContain('- redis\n');
 

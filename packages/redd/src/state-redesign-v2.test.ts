@@ -114,7 +114,11 @@ describe('§5.1 Zero-plaintext red-line & 4-scenario ephemeralCredentials matrix
     expect(r2.fingerprint).toBe(r1.fingerprint);
     expect(r2.ephemeralCredentials).toBeUndefined();
     expect(existsSync(join(r2.bundleDirs[0]!, '.env.secrets'))).toBe(false);
-    expect(r2.nextSteps[0]).toContain("--exclude='.env.secrets'");
+    if (process.platform === 'win32') {
+      expect(r2.nextSteps[0]).toContain('scp -r');
+    } else {
+      expect(r2.nextSteps[0]).toContain("--exclude='.env.secrets'");
+    }
     const dist2Text = collectAllText(r2.bundleDirs[0]!);
     for (const secret of initialSecrets) {
       expect(dist2Text).not.toContain(secret);
