@@ -85,7 +85,14 @@ describe('§5.3 Podman Makefile 运行期安全门禁', () => {
       manifest: baseManifest({
         name: 'mktest',
         nodes: [
-          { os: 'linux', bindIp: '127.0.0.1', backupDir: join(dir, 'backups') },
+          {
+            os: 'linux',
+            bindIp: '127.0.0.1',
+            backupDir:
+              process.platform === 'win32'
+                ? '/home/ops/backups'
+                : join(dir, 'backups'),
+          },
         ],
       }),
     });
