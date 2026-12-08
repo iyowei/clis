@@ -1,3 +1,10 @@
+## @iyowei/wake-cli [1.1.3](https://github.com/iyowei/clis/compare/@iyowei/wake-cli@1.1.2...@iyowei/wake-cli@1.1.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* 收紧全仓 CLI 帮助页列宽与文案以消除折行并补充契约闸门 ([8d24005](https://github.com/iyowei/clis/commit/8d24005481ff884826cd5fafc829780a47d36eba))
+
 ## @iyowei/wake-cli [1.1.2](https://github.com/iyowei/clis/compare/@iyowei/wake-cli@1.1.1...@iyowei/wake-cli@1.1.2) (2026-12-05)
 
 
