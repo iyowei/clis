@@ -231,7 +231,7 @@ describe('CODD-P0-3 / P0-4 / P0-7: K8s existingSecret、指纹防截断与 YAML 
     );
     expect(statefulSet).toContain('medium: Memory');
     if (process.platform !== 'win32') {
-      expect(spawnSync('sh', ['-n', join(kDir, 'deploy.sh')]).status).toBe(0);
+      expect(spawnSync('bash', ['-n', join(kDir, 'deploy.sh')]).status).toBe(0);
     }
   });
 

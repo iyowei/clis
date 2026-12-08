@@ -414,16 +414,15 @@ describe('生成产物完整性、Shell 语法与可选 Helm 校验', () => {
         }
       }
       if (process.platform !== 'win32') {
-        for (const s of [
-          join(macDir, 'tune-linux-host.sh'),
+        for (const [shell, s] of [
+          ['sh', join(macDir, 'tune-linux-host.sh')],
           ...[k1Dir, k3Dir].flatMap((d) => [
-            join(d, 'create-secret.sh'),
-            join(d, 'deploy.sh'),
+            ['bash', join(d, 'create-secret.sh')],
+            ['bash', join(d, 'deploy.sh')],
           ]),
-        ]) {
-          expect(spawnSync('sh', ['-n', s], { encoding: 'utf8' }).status).toBe(
-            0,
-          );
+        ] as const) {
+          const check = spawnSync(shell, ['-n', s], { encoding: 'utf8' });
+          expect(check.status, check.stderr).toBe(0);
         }
       }
 

@@ -233,7 +233,7 @@ describe('§5.3 Podman Makefile 运行期安全门禁', () => {
 });
 
 describe('§5.3 K8s 零明文更新与 codd migrate --to 运行期鉴权', () => {
-  test('K8s 二次更新不生成 create-secret.sh; 增量新增生成零明文 patch-secret-apps.sh 且通过 sh -n', () => {
+  test('K8s 二次更新不生成 create-secret.sh; 增量新增生成零明文 patch-secret-apps.sh 且通过 bash -n', () => {
     const dir = makeTempDir();
     const stateDir = join(dir, 'state');
     const mPath = join(dir, 'mongodb-k8s.json');
@@ -288,11 +288,16 @@ describe('§5.3 K8s 零明文更新与 codd migrate --to 运行期鉴权', () =>
     expect(logsPwd).toBeTruthy();
     expect(patchSh).not.toContain(logsPwd);
     if (process.platform !== 'win32') {
-      expect(
-        spawnSync('sh', ['-n', join(kDir3, 'patch-secret-apps.sh')], {
+      const check = spawnSync(
+        'bash',
+        ['-n', join(kDir3, 'patch-secret-apps.sh')],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
           timeout: 20_000,
-        }).status,
-      ).toBe(0);
+        },
+      );
+      expect(check.status, check.stderr).toBe(0);
     }
   }, 30_000);
 
