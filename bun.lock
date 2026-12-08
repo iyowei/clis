@@ -111,14 +111,14 @@
     },
     "packages/redd": {
       "name": "@iyowei/redd",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "devDependencies": {
         "@iyowei/db-state": "1.0.0",
       },
     },
     "packages/redd-cli": {
       "name": "@iyowei/redd-cli",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "bin": {
         "redd": "bin/redd.mjs",
       },
@@ -127,7 +127,7 @@
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
         "@iyowei/db-state": "1.0.0",
-        "@iyowei/redd": "0.1.0",
+        "@iyowei/redd": "1.0.0",
       },
     },
     "packages/rim": {
