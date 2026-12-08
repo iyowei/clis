@@ -1,7 +1,6 @@
 {
   "name": "@iyowei/redd",
   "version": "0.1.0",
-  "private": true,
   "description": "Programmable API and template assets for Redis 8 provisioning on Podman / Docker (Linux / macOS / Windows) and Kubernetes (Helm): deterministic hardware sizing, Redis 8 ACL v2, and 100% collision-free fingerprint isolation. 模板化 Redis 8 部署装配可编程 API 与模板资产包。",
   "keywords": [
     "redis",

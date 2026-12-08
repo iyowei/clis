@@ -1,14 +1,16 @@
 # @iyowei/redd
 
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
+[![npm version](https://img.shields.io/npm/v/@iyowei/redd)](https://www.npmjs.com/package/@iyowei/redd)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/redd)](https://www.npmjs.com/package/@iyowei/redd)
+![node](https://img.shields.io/node/v/%40iyowei%2Fredd)
+![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
 [English](https://github.com/iyowei/clis/blob/main/packages/redd/README.md) | **中文**
 
-> **发布状态**: 当前版本 `0.1.0` (`package.json` 暂标 `private: true` 待首发, 尚未公开发布至 npm), 请通过克隆仓库或工作区依赖使用。
-
 `@iyowei/redd` 是面向 Podman / Docker (Linux / macOS / Windows) 与 Kubernetes (Helm) 的模板化 Redis 8 高性能部署装配可编程 API 与模板资产包: 根据硬件规格与持久化模式确定性推算 `maxmemory`、线程、连接与四层内核参数, 采用本地零明文伴生锁、`.env`/`.env.secrets` 凭据物理拆分与 Redis 8 ACL v2 最小权限体系, 输出 100% 零命名冲突的自包含部署包。
 
-本包为**纯可编程 API 库** (不提供 `bin` 命令); 如需 4 步交互式终端向导与 `redd` 命令行工具, 请使用伴生 CLI 包 [`@iyowei/redd-cli`](https://github.com/iyowei/clis/blob/main/packages/redd-cli/README.zh-CN.md)。
+本包为**纯可编程 API 库** (不提供 `bin` 命令); 如需 4 步交互式终端向导与 `redd` 命令行工具, 请安装伴生 CLI 包 [`@iyowei/redd-cli`](https://www.npmjs.com/package/@iyowei/redd-cli)。
 
 ## 设计模型: 声明式源码 + 领域编译器
 
@@ -31,6 +33,13 @@
 - **双运行时**: 原生兼容 Bun 与 Node.js (`>= 22.18.0`, 与 `package.json` 中的 `engines.node` 一致), 均可直接导入 ESM 模块。
 - **零第三方运行时依赖**: 仅依赖运行时内置 `node:` 标准库 (`sideEffects: false`)。
 - **类型与模板随包附带**: 随包提供完整 TypeScript 类型声明 (`dist/index.d.ts`) 与参数化模板资产 (`assets/template/`), 无需额外拉取外部模板。
+
+## 安装
+
+```shell
+npm install @iyowei/redd
+bun add @iyowei/redd
+```
 
 ## TypeScript 快速开始: 校验、推导与预览装配
 

@@ -26,7 +26,7 @@ See each package's README for installation and usage.
 - **`@iyowei/rim-cli`**: the `rim` CLI for all-in-one black-box website audits and release gates (protocol, security/TLS, Lighthouse performance, links/a11y/smoke, and guarded load); install and usage live in its [README](packages/rim-cli/README.md) (API: [`@iyowei/rim`](packages/rim/README.md)).
 - **`@iyowei/doze-cli`**: the `doze` cross-OS remote sleep CLI via SSH (Windows / Linux / macOS; currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/doze-cli/README.md) (API: [`@iyowei/doze`](packages/doze/README.md)).
 - **`@iyowei/watermark-cli`**: High-performance image watermarking CLI powered by libvips; install and usage live in its [README](packages/watermark-cli/README.md) (API: [`@iyowei/watermark`](packages/watermark/README.md)).
-- **`@iyowei/redd-cli`**: the `redd` CLI for template-driven Redis 8 provisioning targeting Podman and Kubernetes (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/redd-cli/README.md) (API: [`@iyowei/redd`](packages/redd/README.md)).
+- **`@iyowei/redd-cli`**: the `redd` CLI for template-driven Redis 8 provisioning targeting Podman and Kubernetes; install and usage live in its [README](packages/redd-cli/README.md) (API: [`@iyowei/redd`](packages/redd/README.md)).
 
 ## Ground Rules I Stick To
 

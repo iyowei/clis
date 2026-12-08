@@ -1,12 +1,16 @@
 # @iyowei/redd-cli
 
-[![CI](https://github.com/iyowei/clis/actions/workflows/ci.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/ci.yml)
+[![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
+[![npm version](https://img.shields.io/npm/v/@iyowei/redd-cli)](https://www.npmjs.com/package/@iyowei/redd-cli)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/redd-cli)](https://www.npmjs.com/package/@iyowei/redd-cli)
+![node](https://img.shields.io/node/v/%40iyowei%2Fredd-cli)
+![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
 [English](https://github.com/iyowei/clis/blob/main/packages/redd-cli/README.md) | **中文**
 
 模板化 Redis 8 高性能部署装配 CLI (`redd`), 面向 Podman / Docker (Linux / macOS / Windows) 与 Kubernetes (Helm): 根据服务器 CPU、内存、磁盘与负载特征确定性推导 `maxmemory`、留核 `io-threads`、连接上限、四层内核调优参数与 Redis 8 原生 ACL v2, 采用本地零明文伴生锁与 `.env`/`.env.secrets` 物理拆分, 一键导出自包含、100% 零命名冲突的上线部署包。
 
-本包是纯编程 API 与模板资产主包 [`@iyowei/redd`](https://github.com/iyowei/clis/tree/main/packages/redd#readme) 的命令行薄壳 (参数解析、4 步交互式配置向导与终端排版 UI)。如需在脚本或自动化流水线中以 TypeScript / JavaScript 编程调用, 请直接使用 `@iyowei/redd`。
+本包是纯编程 API 与模板资产主包 [`@iyowei/redd`](https://www.npmjs.com/package/@iyowei/redd) 的命令行薄壳 (参数解析、4 步交互式配置向导与终端排版 UI)。如需在脚本或自动化流水线中以 TypeScript / JavaScript 编程调用, 请直接使用 `@iyowei/redd`。
 
 ## 设计理念: 声明式源码 + 领域编译器
 
@@ -40,8 +44,6 @@ redis-shared.json + redis-shared.lock.json (可入库声明式源码)
 - **跨平台安全启动器**: 支持 macOS、Linux 与 Windows; 内置 PATH 绝对化防当前目录劫持、独立 `bin/bunfig.toml` 隔离 (阻断工作目录配置与 `.env` 注入) 以及 `dist/manifest.json` SHA-256 产物自证 (`sourceFallback: false`, 仅认构建产物)。
 
 ## 安装
-
-> **发布状态**: 当前 `0.1.0` (`private: true` 仓内开发态, 尚未发布至公开 npm 与 Homebrew Tap)。以下渠道 1-4 在正式首发后即可直接使用; 首发前请通过 **5. 本地源码运行**。
 
 ### 1. Homebrew (macOS / Linux 推荐)
 
@@ -196,7 +198,7 @@ redd -- -staging.json
 redd lang zh
 redd lang en
 
-# 检查更新或预览卸载 (公开发布后自动识别当前安装器)
+# 检查更新或预览卸载 (自动识别当前安装器)
 redd update --check
 redd uninstall --dry-run
 ```

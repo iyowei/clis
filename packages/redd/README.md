@@ -1,14 +1,16 @@
 # @iyowei/redd
 
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
+[![npm version](https://img.shields.io/npm/v/@iyowei/redd)](https://www.npmjs.com/package/@iyowei/redd)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/redd)](https://www.npmjs.com/package/@iyowei/redd)
+![node](https://img.shields.io/node/v/%40iyowei%2Fredd)
+![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
 **English** | [中文](https://github.com/iyowei/clis/blob/main/packages/redd/README.zh-CN.md)
 
-> **Release status**: Currently `0.1.0` (`private: true` in-repo workspace package, pending first public npm release). Use from a repository clone or workspace dependency.
-
 Programmable API and template assets for template-driven Redis 8 provisioning on Podman / Docker (Linux / macOS / Windows) and Kubernetes (Helm): deterministic hardware and 4-layer kernel sizing, Redis 8 ACL v2, zero-plaintext local companion locks, split runtime credentials, and 100% collision-free fingerprint isolation.
 
-This package is a **pure programmable library** (no `bin` command). For the interactive 4-step terminal wizard and `redd` CLI command, see the companion [`@iyowei/redd-cli`](https://github.com/iyowei/clis/tree/main/packages/redd-cli#readme) package.
+This package is a **pure programmable library** (no `bin` command). For the interactive 4-step terminal wizard and `redd` CLI command, install the companion [`@iyowei/redd-cli`](https://www.npmjs.com/package/@iyowei/redd-cli) package.
 
 ## Design Model: Declarative Source + Domain Compiler
 
@@ -31,6 +33,13 @@ This package is a **pure programmable library** (no `bin` command). For the inte
 - **Dual runtime**: Bun or Node.js (`>= 22.18.0`, matching `engines.node`).
 - Zero third-party runtime dependencies (built-in runtime APIs only).
 - Full TypeScript declarations (`dist/index.d.ts`) and bundled Podman / Helm templates (`assets/template/`) shipped alongside the ESM bundle.
+
+## Installation
+
+```shell
+npm install @iyowei/redd
+bun add @iyowei/redd
+```
 
 ## Quick start (TypeScript)
 

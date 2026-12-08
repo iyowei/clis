@@ -32,7 +32,7 @@
 
 ## 3. 路径 A: 日常版本迭代发布
 
-适用于已经在 npm 上完成首发的非 `private` 包 (例如 `@iyowei/codd` / `@iyowei/codd-cli`、`@iyowei/sweep` / `@iyowei/sweep-cli`、`@iyowei/fan` / `@iyowei/fan-cli`、`@iyowei/wake` / `@iyowei/wake-cli`、`@iyowei/rim` / `@iyowei/rim-cli` 与 `create-clis`):
+适用于已经在 npm 上完成首发的非 `private` 包 (例如 `@iyowei/codd` / `@iyowei/codd-cli`、`@iyowei/redd` / `@iyowei/redd-cli`、`@iyowei/sweep` / `@iyowei/sweep-cli`、`@iyowei/fan` / `@iyowei/fan-cli`、`@iyowei/wake` / `@iyowei/wake-cli`、`@iyowei/rim` / `@iyowei/rim-cli` 与 `create-clis`):
 
 1. **按 Conventional Commits 编写提交**:
    - `fix(...)`: 触发 patch 升级 (`1.0.0 -> 1.0.1`)
@@ -204,7 +204,7 @@ npm view @iyowei/<cli-pkg> version dist-tags --registry=https://registry.npmjs.o
 
 本仓采用「轻量 npm tarball + `depends_on "bun"`」分发模式 (零依赖 CLI 直接复用 npm `.tgz`; 对在 `tools.manifest.json` 显式声明 `bundleMode: "offline-bundle"` 的纯 JS 依赖 CLI 如 `rim`, 保持 npm `.tgz` 轻盈不变, 同时由流水线装配并审计零原生二进制的离线依赖压缩包 `<formula>-homebrew-<version>.tar.gz` 挂载至对应 GitHub Release, 确保 Homebrew 沙箱内同样全离线安装), 通过 [homebrew-formula.ts](../scripts/homebrew-formula.ts) 与 [.github/workflows/homebrew-tap.yml](../.github/workflows/homebrew-tap.yml) 维持与 npm 发版的单向同步 (管线设计见 [Homebrew Tap 分发管线](designs/homebrew-tap-pipeline.md)):
 
-1. **查看当前符合资格的 CLI 包** (自动筛选已公开发布且零运行期依赖或显式声明 `offline-bundle` 的 CLI, 如 `fan` / `sweep` / `codd` / `wake` / `rim`):
+1. **查看当前符合资格的 CLI 包** (自动筛选已公开发布且零运行期依赖或显式声明 `offline-bundle` 的 CLI, 如 `fan` / `sweep` / `codd` / `redd` / `wake` / `rim`):
    ```shell
    bun scripts/homebrew-formula.ts list
    ```

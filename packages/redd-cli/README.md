@@ -1,12 +1,16 @@
 # @iyowei/redd-cli
 
 [![CI & Release](https://github.com/iyowei/clis/actions/workflows/release.yml/badge.svg)](https://github.com/iyowei/clis/actions/workflows/release.yml)
+[![npm version](https://img.shields.io/npm/v/@iyowei/redd-cli)](https://www.npmjs.com/package/@iyowei/redd-cli)
+[![npm downloads](https://img.shields.io/npm/dm/@iyowei/redd-cli)](https://www.npmjs.com/package/@iyowei/redd-cli)
+![node](https://img.shields.io/node/v/%40iyowei%2Fredd-cli)
+![bun](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fiyowei%2Fclis%2Fmain%2Fpackage.json&query=%24.packageManager&label=bun)
 
 **English** | [中文](https://github.com/iyowei/clis/blob/main/packages/redd-cli/README.zh-CN.md)
 
 Template-driven Redis 8 provisioning CLI (`redd`) for Podman / Docker (Linux, macOS & Windows) and Kubernetes (Helm): derive COW-aware `maxmemory`, core-reserving `io-threads`, connection and `nofile` limits, 4-layer Linux VM and PVE kernel sysctl tuning, and Redis 8 ACL v2 deterministically from server hardware specs, and emit self-contained, 100% collision-free deployment bundles with zero plaintext secrets stored on your workstation.
 
-This package is a thin CLI shell (argument parser, interactive 4-step terminal wizard, and HIG-style terminal UI) over the programmable API package [`@iyowei/redd`](https://github.com/iyowei/clis/tree/main/packages/redd#readme). For programmatic use in scripts or pipelines, import `@iyowei/redd` directly.
+This package is a thin CLI shell (argument parser, interactive 4-step terminal wizard, and HIG-style terminal UI) over the programmable API package [`@iyowei/redd`](https://www.npmjs.com/package/@iyowei/redd). For programmatic use in scripts or pipelines, import `@iyowei/redd` directly.
 
 ## Design Philosophy: Declarative Source + Domain Compiler
 
@@ -40,8 +44,6 @@ redis-shared.json + redis-shared.lock.json (Git-safe source)
 - **Zero third-party runtime dependencies**: built-in runtime APIs only; template assets are bundled inside `assets/template/`.
 
 ## Installation
-
-> **Release status**: Currently `0.1.0` (`private: true` in-repo workspace package, pending first public npm and Homebrew release). Channels 1-4 below work once published; use **5. From source** to run from a repository clone today.
 
 ### 1. Homebrew (macOS / Linux, recommended)
 
