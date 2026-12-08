@@ -320,15 +320,17 @@ describe('§5.2 多实例同目录隔离、跨目录复用与前缀去重', () =
       templateDir: SOURCE_TEMPLATE_ROOT,
       manifest: baseManifest({ name: 'mongo', port: 27119 }),
     });
-    expect(rDedupe1.bundleDirs[0]).toEndWith(`/mongo-${rDedupe1.fingerprint}`);
+    expect(basename(rDedupe1.bundleDirs[0]!)).toBe(
+      `mongo-${rDedupe1.fingerprint}`,
+    );
     const rDedupe2 = generateBundle({
       workDir: dir,
       globalStateDir: stateDir,
       templateDir: SOURCE_TEMPLATE_ROOT,
       manifest: baseManifest({ name: 'mongodb-prod', port: 27120 }),
     });
-    expect(rDedupe2.bundleDirs[0]).toEndWith(
-      `/mongo-prod-${rDedupe2.fingerprint}`,
+    expect(basename(rDedupe2.bundleDirs[0]!)).toBe(
+      `mongo-prod-${rDedupe2.fingerprint}`,
     );
   });
 
