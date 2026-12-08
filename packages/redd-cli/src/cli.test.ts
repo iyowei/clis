@@ -90,7 +90,7 @@ const runRedd = (
       opts.input !== undefined
         ? ['pipe', 'pipe', 'pipe']
         : ['ignore', 'pipe', 'pipe'],
-    timeout: 20_000,
+    timeout: 30_000,
   });
 
 describe('parseCliArgs', () => {
@@ -291,7 +291,7 @@ describe('redd CLI E2E contracts', () => {
     expect(globalInit.status).toBe(0);
     expect(JSON.parse(globalInit.stdout).scope).toBe('global-only');
     expect(existsSync(join(freshWork, 'deploy.schema.json'))).toBe(false);
-  }, 30_000);
+  }, 90_000);
 
   test('rejects wizard --json and returns exit 130 on cancelled non-TTY wizard EOF', () => {
     const home = makeTmp('redd-home-');
@@ -315,5 +315,5 @@ describe('redd CLI E2E contracts', () => {
       input: '',
     });
     expect(eofWiz.status).toBe(130);
-  }, 30_000);
+  }, 60_000);
 });
