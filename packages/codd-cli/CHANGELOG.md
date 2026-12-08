@@ -1,3 +1,15 @@
+# @iyowei/codd-cli [1.10.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.9.2...@iyowei/codd-cli@1.10.0) (2026-12-08)
+
+
+### Features
+
+* 升级 codd 无敏伴生锁架构并新增 migrate 数据库迁移 ([6a39e54](https://github.com/iyowei/clis/commit/6a39e545c494236efcb651ab3f478c55b93c4460))
+
+
+### Dependencies
+
+* **@iyowei/codd:** upgraded to 1.7.1
+
 ## @iyowei/codd-cli [1.9.2](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.9.1...@iyowei/codd-cli@1.9.2) (2026-12-05)
 
 
