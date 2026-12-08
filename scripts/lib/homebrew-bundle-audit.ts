@@ -4,7 +4,7 @@
  * 审计口径:
  * 1. `package.json` 身份匹配 (`name`/`version`)、`bin/bunfig.toml` 与入口存在、`dist/manifest.json` 摘要一致;
  * 2. 所有已声明运行期依赖均实际落盘在 `node_modules/<dep>/package.json`;
- * 3. 零符号链接/特殊文件、零原生二进制 (扩展名白名单 + ELF/Mach-O/Fat Mach-O/PE 魔数探测)、
+ * 3. 零符号链接/特殊文件、零原生二进制 (仅 `allowNativeScopes` 声明的 scope 目录例外) (扩展名白名单 + ELF/Mach-O/Fat Mach-O/PE 魔数探测)、
  *    零 `binding.gyp` / `gypfile: true`、零依赖安装期生命周期脚本 (`preinstall`/`install`/`postinstall`)。
  */
 import {
@@ -221,17 +221,20 @@ function auditFileEntry(
   name: string,
   size: number,
   violations: string[],
+  allowNative: boolean,
 ): boolean {
   const lowerName = name.toLowerCase();
   if (lowerName === 'binding.gyp') {
     violations.push(`检测到原生构建脚本 binding.gyp: ${rel}`);
   }
-  if (NATIVE_EXTS.has(extname(lowerName))) {
-    violations.push(`检测到原生二进制文件扩展名: ${rel}`);
-  }
-  const magic = detectNativeBinaryMagic(abs, size);
-  if (magic !== null) {
-    violations.push(`检测到原生二进制魔数 (${magic}): ${rel}`);
+  if (!allowNative) {
+    if (NATIVE_EXTS.has(extname(lowerName))) {
+      violations.push(`检测到原生二进制文件扩展名: ${rel}`);
+    }
+    const magic = detectNativeBinaryMagic(abs, size);
+    if (magic !== null) {
+      violations.push(`检测到原生二进制魔数 (${magic}): ${rel}`);
+    }
   }
   if (rel.startsWith('node_modules/') && name === 'package.json') {
     auditDependencyPackageJson(abs, rel, violations);
@@ -248,8 +251,13 @@ export function auditPureJsBundleTree(input: {
   expectedBinRel: string;
   expectedDistFile?: string;
   expectedRuntimeDeps: readonly string[];
+  /** 允许携带原生预编译二进制的 npm scope (如 `@img`), 仅放行 `node_modules/<scope>/` 下的原生文件, 其余口径不变 */
+  allowNativeScopes?: readonly string[];
 }): OfflineBundleAuditReport {
   const { packageDir } = input;
+  const nativePrefixes = (input.allowNativeScopes ?? []).map(
+    (scope) => `node_modules/${scope}/`,
+  );
   const violations: string[] = [];
 
   const rootPkgPath = join(packageDir, 'package.json');
@@ -336,7 +344,12 @@ export function auditPureJsBundleTree(input: {
       }
       fileCount += 1;
       totalBytes += st.size;
-      if (auditFileEntry(abs, rel, ent.name, st.size, violations)) {
+      const allowNative = nativePrefixes.some((prefix) =>
+        rel.startsWith(prefix),
+      );
+      if (
+        auditFileEntry(abs, rel, ent.name, st.size, violations, allowNative)
+      ) {
         packageCount += 1;
       }
     }

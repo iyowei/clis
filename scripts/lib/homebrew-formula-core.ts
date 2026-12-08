@@ -7,10 +7,16 @@
  *   `npm-tarball` 形态直用已发布 `.tgz` (Homebrew macOS 沙箱在 `def install` 阶段禁止联网拉依赖);
  * - 对在 `tools.manifest.json` 显式声明 `homebrew.bundleMode: "offline-bundle"` 的纯 JS 依赖 CLI
  *   (如 `rim`), 通过审计过的离线纯 JS 自包含压缩包 (托管于对应 GitHub Release 资产) 同样离线安装;
+ * - `homebrew.nativeScopes` (如 `watermark` 的 sharp `@img`) 允许离线捆绑包携带这些 scope 下的原生预编译包,
+ *   并按 4 个 Homebrew 平台各出一份捆绑包, 公式用 `on_macos` / `on_linux` 选对应下载 (安装零联网, 只下本平台那份);
  * - 未首发包 (`private: true`) 与未登记 `offline-bundle` 的运行期外部依赖包 (`create-clis`) 自动跳过并报告原因。
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 
+import {
+  type HomebrewPlatformAsset,
+  renderPlatformSourceLines,
+} from './homebrew-platform-assets.ts';
 import {
   type HomebrewBundleMode,
   type ToolsManifest,
@@ -49,6 +55,8 @@ export interface HomebrewToolProfile {
   testHelpMatch?: string;
   /** 分发包形态 (默认 'npm-tarball'; 'offline-bundle' 为纯 JS 依赖离线捆绑包) */
   bundleMode?: HomebrewBundleMode;
+  /** 允许携带原生预编译包的 npm scope (仅 offline-bundle) */
+  nativeScopes?: string[];
 }
 
 /** 从 tools.manifest.json 派生 Homebrew 产品补充目录 (单一事实源, 零手工复制) */
@@ -70,6 +78,9 @@ export function buildHomebrewCatalog(
         : {}),
       ...(tool.homebrew.bundleMode !== undefined
         ? { bundleMode: tool.homebrew.bundleMode }
+        : {}),
+      ...(tool.homebrew.nativeScopes !== undefined
+        ? { nativeScopes: tool.homebrew.nativeScopes }
         : {}),
     };
   }
@@ -110,6 +121,8 @@ export interface DiscoveredHomebrewCli {
   runtimeDeps: string[];
   /** 分发包形态: 'npm-tarball' (直用 npm .tgz) 或 'offline-bundle' (纯 JS 离线自包含压缩包) */
   bundleMode: HomebrewBundleMode;
+  /** 允许携带原生预编译包的 npm scope (缺省或空表示纯 JS) */
+  nativeScopes?: string[];
   /** 是否满足离线 Homebrew 安装条件 */
   eligible: boolean;
   /** 若不满足资格, 给出确定性跳过原因 */
@@ -130,6 +143,8 @@ export interface HomebrewFormulaSpec {
   macosOnly: boolean;
   caveats?: string;
   testHelpMatch?: string;
+  /** 按平台分发的捆绑包 (带原生预编译依赖的 CLI); 设置后公式用 `on_macos` / `on_linux` 选择下载地址, 顶层 url / sha256 不再渲染 */
+  platformAssets?: HomebrewPlatformAsset[];
 }
 
 /** 计算二进制内容的 64 位小写 SHA-256 摘要 */
@@ -238,61 +253,11 @@ export function buildNpmTarballUrl(
   return `${base}/${packageName}/-/${unscoped}-${version}.tgz`;
 }
 
-const SAFE_REPO_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
-const SAFE_FORMULA_SLUG_RE = /^[a-z0-9][a-z0-9-]*$/i;
-const SAFE_VERSION_RE = /^[0-9A-Za-z._+-]+$/;
-const SAFE_PKG_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
-
-/** 构造 multi-semantic-release 对应的 GitHub Release tag (形如 `@iyowei/rim-cli@1.0.0`) */
-export function buildGithubReleaseTag(
-  packageName: string,
-  version: string,
-): string {
-  const pkg = packageName.trim();
-  const ver = version.trim();
-  if (!SAFE_PKG_NAME_RE.test(pkg) || pkg.includes('..')) {
-    throw new Error(`非法 npm 包名: "${packageName}"`);
-  }
-  if (!SAFE_VERSION_RE.test(ver) || ver.includes('..')) {
-    throw new Error(`非法版本号: "${version}"`);
-  }
-  return `${pkg}@${ver}`;
-}
-
-/** 构造纯 JS 离线 Homebrew 捆绑包文件名 (形如 `rim-homebrew-1.0.0.tar.gz`) */
-export function buildHomebrewBundleAssetName(
-  formula: string,
-  version: string,
-): string {
-  const slug = formula.trim();
-  const ver = version.trim();
-  if (!SAFE_FORMULA_SLUG_RE.test(slug)) {
-    throw new Error(`非法 Homebrew Formula 名称: "${formula}"`);
-  }
-  if (!SAFE_VERSION_RE.test(ver) || ver.includes('..')) {
-    throw new Error(`非法版本号: "${version}"`);
-  }
-  return `${slug}-homebrew-${ver}.tar.gz`;
-}
-
-/** 构造离线捆绑包在 GitHub Releases 上的标准下载 URL (对含 `/` 的 scoped tag 进行百分号编码) */
-export function buildGithubReleaseAssetUrl(
-  repo: string,
-  packageName: string,
-  version: string,
-  formula: string,
-): string {
-  const cleanedRepo = repo.trim();
-  if (
-    !SAFE_REPO_RE.test(cleanedRepo) ||
-    cleanedRepo.split('/').some((seg) => seg === '.' || seg === '..')
-  ) {
-    throw new Error(`非法 GitHub 仓库标识: "${repo}"`);
-  }
-  const tag = buildGithubReleaseTag(packageName, version);
-  const asset = buildHomebrewBundleAssetName(formula, version);
-  return `https://github.com/${cleanedRepo}/releases/download/${encodeURIComponent(tag)}/${asset}`;
-}
+export {
+  buildGithubReleaseAssetUrl,
+  buildGithubReleaseTag,
+  buildHomebrewBundleAssetName,
+} from './homebrew-release-names.ts';
 
 function escapeRubyDoubleQuoted(value: string): string {
   return value
@@ -380,6 +345,7 @@ export function discoverHomebrewClis(
       testHelpMatch: profile?.testHelpMatch ?? 'Usage',
       runtimeDeps,
       bundleMode,
+      nativeScopes: profile?.nativeScopes ?? [],
       eligible: skipReason === undefined,
       ...(skipReason !== undefined ? { skipReason } : {}),
     });
@@ -429,8 +395,9 @@ export function renderHomebrewFormula(spec: HomebrewFormulaSpec): string {
     `class ${className} < Formula`,
     `  desc "${desc}"`,
     `  homepage "${homepage}"`,
-    `  url "${tarballUrl}"`,
-    `  sha256 "${sha256}"`,
+    ...(spec.platformAssets !== undefined
+      ? renderPlatformSourceLines(spec.platformAssets, spec.version)
+      : [`  url "${tarballUrl}"`, `  sha256 "${sha256}"`]),
     `  license "${license}"`,
     '',
     '  depends_on "bun"',

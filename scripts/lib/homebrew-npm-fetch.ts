@@ -85,9 +85,11 @@ type VersionMetaResult =
 /** `resolvePublished*` / `buildFormulaSpec` 接受的最小 CLI 规格 (兼容零依赖旧调用方省略 runtimeDeps/bundleMode) */
 export type PublishedFormulaCli = Omit<
   DiscoveredHomebrewCli,
-  'runtimeDeps' | 'bundleMode'
+  'runtimeDeps' | 'bundleMode' | 'nativeScopes'
 > &
-  Partial<Pick<DiscoveredHomebrewCli, 'runtimeDeps' | 'bundleMode'>>;
+  Partial<
+    Pick<DiscoveredHomebrewCli, 'runtimeDeps' | 'bundleMode' | 'nativeScopes'>
+  >;
 
 async function fetchVersionMeta(
   cli: PublishedFormulaCli,

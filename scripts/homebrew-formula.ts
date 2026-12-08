@@ -40,6 +40,10 @@ import {
   maskSecrets,
 } from './lib/homebrew-http.ts';
 import {
+  HOMEBREW_NATIVE_TARGETS,
+  type NativeTarget,
+} from './lib/homebrew-native-bundle.ts';
+import {
   buildFormulaSpec,
   resolvePublishedFormulaSpec,
   resolvePublishedNpmTarball,
@@ -49,6 +53,8 @@ import {
   copyWorkspaceRuntimeDeps,
   packLocalWorkspaceCliTarball,
 } from './lib/homebrew-offline-bundle.ts';
+import { platformAssetSuffix } from './lib/homebrew-platform-assets.ts';
+import { buildPreviewPlatformFormulaSpec } from './lib/homebrew-platform-spec.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -117,6 +123,19 @@ async function resolveSpecs(
   const specs: HomebrewFormulaSpec[] = [];
   for (const cli of targets) {
     if (mode.fromLocal) {
+      if (
+        cli.bundleMode === 'offline-bundle' &&
+        (cli.nativeScopes?.length ?? 0) > 0
+      ) {
+        specs.push(
+          buildPreviewPlatformFormulaSpec(
+            cli,
+            flags.releaseRepo,
+            PLACEHOLDER_SHA256,
+          ),
+        );
+        continue;
+      }
       const url =
         cli.bundleMode === 'offline-bundle'
           ? buildGithubReleaseAssetUrl(
@@ -258,29 +277,44 @@ async function runBundle(flags: HomebrewCliFlags): Promise<void> {
       npmTgzBytes = published.bytes;
     }
 
-    const bundle = await assembleOfflineHomebrewBundle({
-      cli,
-      version,
-      npmTgzBytes,
-      registry: flags.registry,
-      ...(flags.offlineWorkspaceDeps
-        ? {
-            installDepsFn: (pkgDir: string) =>
-              copyWorkspaceRuntimeDeps(REPO_ROOT, pkgDir),
-          }
-        : {}),
-    });
+    const targets: ReadonlyArray<NativeTarget | undefined> =
+      (cli.nativeScopes?.length ?? 0) > 0
+        ? HOMEBREW_NATIVE_TARGETS
+        : [undefined];
+    for (const target of targets) {
+      const bundle = await assembleOfflineHomebrewBundle({
+        cli,
+        version,
+        npmTgzBytes,
+        registry: flags.registry,
+        ...(target !== undefined ? { target } : {}),
+        ...(flags.offlineWorkspaceDeps
+          ? {
+              installDepsFn: (pkgDir: string) =>
+                copyWorkspaceRuntimeDeps(REPO_ROOT, pkgDir),
+            }
+          : {}),
+      });
 
-    const assetName = buildHomebrewBundleAssetName(cli.formula, version);
-    const outPath = join(outRoot, assetName);
-    const shaPath = `${outPath}.sha256`;
-    writeFileSync(outPath, bundle.tarGzBytes);
-    writeFileSync(shaPath, `${bundle.sha256}  ${assetName}\n`, 'utf8');
-    const mib = (bundle.tarGzBytes.byteLength / (1024 * 1024)).toFixed(2);
-    process.stdout.write(
-      `✓ 写入 ${outPath} (${mib} MiB, ${bundle.audit.fileCount} 文件, ${bundle.audit.packageCount} 依赖包, 0 原生二进制)\n`,
-    );
-    process.stdout.write(`✓ 写入 ${shaPath} (sha256=${bundle.sha256})\n`);
+      const assetName = buildHomebrewBundleAssetName(
+        cli.formula,
+        version,
+        target === undefined ? undefined : platformAssetSuffix(target),
+      );
+      const outPath = join(outRoot, assetName);
+      const shaPath = `${outPath}.sha256`;
+      writeFileSync(outPath, bundle.tarGzBytes);
+      writeFileSync(shaPath, `${bundle.sha256}  ${assetName}\n`, 'utf8');
+      const mib = (bundle.tarGzBytes.byteLength / (1024 * 1024)).toFixed(2);
+      const nativeNote =
+        target === undefined
+          ? '0 原生二进制'
+          : `仅含 ${target.os}-${target.cpu} 原生预编译包`;
+      process.stdout.write(
+        `✓ 写入 ${outPath} (${mib} MiB, ${bundle.audit.fileCount} 文件, ${bundle.audit.packageCount} 依赖包, ${nativeNote})\n`,
+      );
+      process.stdout.write(`✓ 写入 ${shaPath} (sha256=${bundle.sha256})\n`);
+    }
   }
 }
 
@@ -408,7 +442,7 @@ async function main(): Promise<void> {
       const tag = cli.eligible ? '[eligible]' : '[skipped] ';
       const plat = cli.macosOnly ? 'macOS' : 'macOS/Linux';
       const modeTag =
-        cli.bundleMode === 'offline-bundle' ? ', offline-bundle' : '';
+        cli.bundleMode === 'npm-tarball' ? '' : `, ${cli.bundleMode}`;
       const detail = cli.eligible
         ? `${cli.packageName}@${cli.workspaceVersion} (${plat}${modeTag})`
         : `${cli.packageName}@${cli.workspaceVersion} — ${cli.skipReason}`;

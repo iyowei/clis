@@ -15,8 +15,14 @@ export interface ToolHomebrewSpec {
   macosOnly?: boolean;
   caveats?: string;
   testHelpMatch?: string;
-  /** Homebrew 分发包形态: 默认 'npm-tarball' (直用 npm .tgz); 'offline-bundle' 为纯 JS 依赖离线自包含包 */
+  /** Homebrew 分发包形态: 默认 'npm-tarball' (直用 npm .tgz); 'offline-bundle' 为依赖离线自包含包 */
   bundleMode?: HomebrewBundleMode;
+  /**
+   * 允许携带原生预编译二进制的 npm scope (仅 `offline-bundle` 有效, 如 sharp 的 `@img`):
+   * 捆绑包按 Homebrew 支持的平台 (macOS / Linux × arm64 / x64) 补装并合并这些 scope 下的平台包,
+   * 公式安装时按 `os` / `cpu` 字段仅保留本机匹配项; 其余目录仍严格审计 (零原生二进制)。
+   */
+  nativeScopes?: string[];
 }
 
 export interface ToolManifestEntry {
@@ -79,6 +85,34 @@ function assertNonEmptyString(
     throw new Error(`${label}.${field} 禁止包含换行符或 NUL 字符`);
   }
   return value.trim();
+}
+
+/** 校验 `homebrew.nativeScopes` (非空 npm scope 数组, 且仅允许与 `offline-bundle` 同用) */
+function parseNativeScopes(
+  hb: Record<string, unknown>,
+  bundleMode: HomebrewBundleMode | undefined,
+  label: string,
+): string[] | undefined {
+  const raw = hb.nativeScopes;
+  if (raw === undefined) return undefined;
+  if (
+    !Array.isArray(raw) ||
+    raw.length === 0 ||
+    !raw.every(
+      (scope) =>
+        typeof scope === 'string' && /^@[a-z0-9][a-z0-9._-]*$/.test(scope),
+    )
+  ) {
+    throw new Error(
+      `${label}.homebrew.nativeScopes 必须是非空的 npm scope 数组 (如 ["@img"])`,
+    );
+  }
+  if (bundleMode !== 'offline-bundle') {
+    throw new Error(
+      `${label}.homebrew.nativeScopes 仅允许与 bundleMode: "offline-bundle" 同用`,
+    );
+  }
+  return [...(raw as string[])];
 }
 
 function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
@@ -208,12 +242,14 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
       }
       bundleMode = hb.bundleMode;
     }
+    const nativeScopes = parseNativeScopes(hb, bundleMode, label);
     homebrew = {
       desc: assertNonEmptyString(hb, 'desc', `${label}.homebrew`),
       ...(typeof hb.macosOnly === 'boolean' ? { macosOnly: hb.macosOnly } : {}),
       ...(caveats !== undefined ? { caveats } : {}),
       ...(testHelpMatch !== undefined ? { testHelpMatch } : {}),
       ...(bundleMode !== undefined ? { bundleMode } : {}),
+      ...(nativeScopes !== undefined ? { nativeScopes } : {}),
     };
   }
 

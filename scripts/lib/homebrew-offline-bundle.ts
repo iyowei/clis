@@ -34,6 +34,11 @@ import {
 } from './homebrew-formula-core.ts';
 import { assertHttpUrl } from './homebrew-http.ts';
 import {
+  type NativeTarget,
+  assertTargetHasNative,
+  stripBindingGyp,
+} from './homebrew-native-bundle.ts';
+import {
   extractSafeTarGz,
   packDirectoryToDeterministicTarGz,
 } from './homebrew-tar.ts';
@@ -64,6 +69,8 @@ export interface AssembledOfflineBundle {
 export type InstallDepsFn = (
   packageDir: string,
   registry: string,
+  /** 带原生预编译依赖的包按目标平台装配 (纯 JS 包为 undefined) */
+  target?: NativeTarget,
 ) => Promise<void> | void;
 
 export interface AssembleOfflineBundleOptions {
@@ -72,6 +79,8 @@ export interface AssembleOfflineBundleOptions {
   npmTgzBytes: Uint8Array;
   registry: string;
   installDepsFn?: InstallDepsFn;
+  /** 目标平台: 带原生预编译依赖 (`cli.nativeScopes`) 的包必须指定, 装配只含该平台的预编译包 */
+  target?: NativeTarget;
 }
 
 function buildIsolatedBunEnv(cfgDir: string): NodeJS.ProcessEnv {
@@ -133,6 +142,8 @@ export async function installProductionDepsWithBun(
     timeoutMs?: number;
     maxAttempts?: number;
     retryDelayMs?: number;
+    /** 交叉补装目标平台 (`--os` / `--cpu` / `--libc`), 缺省按本机 */
+    target?: NativeTarget;
   } = {},
 ): Promise<void> {
   const safeRegistry = assertHttpUrl(registry, 'npm registry');
@@ -180,6 +191,15 @@ export async function installProductionDepsWithBun(
       '--linker=hoisted',
       '--backend=copyfile',
       `--registry=${safeRegistry}`,
+      ...(options.target !== undefined
+        ? [
+            `--os=${options.target.os}`,
+            `--cpu=${options.target.cpu}`,
+            ...(options.target.libc !== undefined
+              ? [`--libc=${options.target.libc}`]
+              : []),
+          ]
+        : []),
     ];
     const maxAttempts = Math.max(
       1,
@@ -374,8 +394,26 @@ export async function assembleOfflineHomebrewBundle(
     assertSafeRegistryDependencies(pkg.dependencies);
     assertSafeRegistryDependencies(pkg.optionalDependencies);
 
-    const installer = options.installDepsFn ?? installProductionDepsWithBun;
-    await installer(packageDir, options.registry);
+    const nativeScopes = options.cli.nativeScopes ?? [];
+    if (nativeScopes.length > 0 && options.target === undefined) {
+      throw new Error(
+        `${options.cli.packageName} 声明了原生预编译依赖 (${nativeScopes.join(', ')}), 装配须指定目标平台 target`,
+      );
+    }
+    const installer: InstallDepsFn =
+      options.installDepsFn ??
+      ((dir, registry, target) =>
+        installProductionDepsWithBun(
+          dir,
+          registry,
+          target !== undefined ? { target } : {},
+        ));
+    await installer(packageDir, options.registry, options.target);
+    if (nativeScopes.length > 0 && options.target !== undefined) {
+      const nm = join(packageDir, 'node_modules');
+      stripBindingGyp(nm);
+      assertTargetHasNative(nm, nativeScopes, options.target);
+    }
 
     const audit = auditPureJsBundleTree({
       packageDir,
@@ -384,6 +422,7 @@ export async function assembleOfflineHomebrewBundle(
       expectedBinRel: options.cli.binRel,
       expectedDistFile: options.cli.distFile ?? 'cli.js',
       expectedRuntimeDeps: options.cli.runtimeDeps,
+      ...(nativeScopes.length > 0 ? { allowNativeScopes: nativeScopes } : {}),
     });
 
     const tarGzBytes = packDirectoryToDeterministicTarGz(packageDir, 'package');
