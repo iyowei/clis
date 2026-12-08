@@ -454,14 +454,15 @@ export async function launchChrome(options: {
       };
       onEarlyExit = rejectEarlyExit;
       const timeoutTimer = setTimeout(() => {
+        const detail = sanitizeLine(stderrBuf).slice(0, 240);
         done(() =>
           rejectPort(
             new RimError(
               'CHROME_LAUNCH_FAILED',
               rimT(
                 locale,
-                `Chrome 调试端口未在 ${timeoutMs}ms 内就绪`,
-                `Chrome DevTools port did not become ready within ${timeoutMs}ms`,
+                `Chrome 调试端口未在 ${timeoutMs}ms 内就绪${detail !== '' ? `: ${detail}` : ''}`,
+                `Chrome DevTools port did not become ready within ${timeoutMs}ms${detail !== '' ? `: ${detail}` : ''}`,
               ),
             ),
           ),
