@@ -33,7 +33,7 @@ export interface HelpCatalog {
 export const CATALOG_ZH: HelpCatalog = {
   subtitle: '跨平台远程休眠工具 (Windows / Linux / macOS)',
   summary:
-    '零配置直连 ~/.ssh/config 别名或 user@host 触发远程休眠, 脱离延迟防断链并轮询确认下线。',
+    '零配置直连 ~/.ssh/config 别名或 user@host 远程休眠, 脱离延迟防断链并确认下线。',
   usageArgs: ['[<target>] [选项]', '<command> [args] [选项]'],
   sections: {
     usage: '用法',
@@ -47,7 +47,7 @@ export const CATALOG_ZH: HelpCatalog = {
   subcommands: [
     {
       name: '[<target>]',
-      desc: '休眠指定 SSH 目标或已保存别名 (省略时休眠默认主机)',
+      desc: '休眠指定 SSH 目标或已保存别名 (省略休眠默认主机)',
     },
     { name: 'list', desc: '查看已保存的可选主机配置与默认目标' },
     { name: 'init', desc: '引导保存主机别名、系统类型与默认目标 (可选)' },
@@ -62,7 +62,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       name: 'uninstall',
-      desc: '彻底卸载 doze 与配置 (--dry-run 预览 / --keep-config)',
+      desc: '彻底卸载 doze 与配置 (--dry-run / --keep-config)',
     },
   ],
   options: [
@@ -164,7 +164,7 @@ export const CATALOG_ZH: HelpCatalog = {
     {
       cmd: 'doze',
       tail: [
-        ['arg', 'linux-box'],
+        ['arg', 'linux'],
         ['flag', '--delay'],
         ['arg', '5'],
       ],
@@ -188,31 +188,31 @@ export const CATALOG_ZH: HelpCatalog = {
   notes: [
     {
       label: '免配置优先',
-      desc: '直接传 SSH 别名 (如 doze win) 或 user@host 即可使用, 无需先 init',
+      desc: '直接传 SSH 别名 (如 doze win) 或 user@host 即可使用',
     },
     {
       label: '可选配置',
-      desc: '~/.config/doze/config.json (Win: %APPDATA%\\doze\\config.json)',
+      desc: '~/.config/doze/config.json (Win: %APPDATA%\\doze)',
     },
     {
       label: '免密前提',
-      desc: '需先配置免密 SSH (BatchMode=yes), Windows 需具备休眠特权',
+      desc: '需配好免密 SSH (BatchMode=yes), Win 需休眠特权',
     },
     {
       label: '纯文本模式',
-      desc: '设置 NO_COLOR、TERM=dumb 或管道输出时自动省略 ANSI 颜色',
+      desc: 'NO_COLOR、TERM=dumb 或管道输出时自动去 ANSI',
     },
   ],
   exitCodes: [
     {
       label: '0',
       tone: 'green',
-      desc: '已休眠 / 已离线 / 预览或无等待受理 / 只读诊断与管理命令',
+      desc: '已休眠 / 已离线 / 预览或无等待受理 / 只读与管理',
     },
     {
       label: '1',
       tone: 'red',
-      desc: '参数无效、权限不足、SSH 失败、模式不支持或等待下线超时',
+      desc: '参数无效、权限不足、SSH 失败、不支持或下线超时',
     },
     {
       label: '130',
@@ -225,7 +225,7 @@ export const CATALOG_ZH: HelpCatalog = {
 export const CATALOG_EN: HelpCatalog = {
   subtitle: 'Cross-OS Remote Sleep via SSH (Windows / Linux / macOS)',
   summary:
-    'Zero-config remote sleep using ~/.ssh/config aliases or user@host with detached delay and offline confirmation.',
+    'Zero-config SSH remote sleep via ~/.ssh/config with offline confirmation.',
   usageArgs: ['[<target>] [options]', '<command> [args] [options]'],
   sections: {
     usage: 'Usage',
@@ -239,13 +239,13 @@ export const CATALOG_EN: HelpCatalog = {
   subcommands: [
     {
       name: '[<target>]',
-      desc: 'Sleep SSH host or saved alias (uses defaultTarget if omitted)',
+      desc: 'Sleep SSH host or alias (defaults to defaultTarget)',
     },
     { name: 'list', desc: 'Show optional saved targets and defaultTarget' },
     { name: 'init', desc: 'Save a target alias, OS hint, and defaultTarget' },
     {
       name: 'doctor [<target>]',
-      desc: 'Read-only check of SSH, sleep privilege, and sleep blockers',
+      desc: 'Read-only check of SSH, privilege, and blockers',
     },
     {
       name: 'lang [lang]',
@@ -264,7 +264,7 @@ export const CATALOG_EN: HelpCatalog = {
     {
       flag: '-c, --config',
       arg: '<path>',
-      desc: 'Use custom optional config file (overrides DOZE_CONFIG)',
+      desc: 'Custom optional config file (overrides DOZE_CONFIG)',
     },
     {
       flag: '-o, --os',
@@ -273,22 +273,22 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       flag: '--hibernate',
-      desc: 'Enter S4 hibernation (Windows / Linux; rejected on macOS)',
+      desc: 'Enter S4 hibernation (Win / Linux; rejected on macOS)',
     },
     {
       flag: '-d, --delay',
       arg: '<sec>',
-      desc: 'Detached remote delay in seconds (0-600, default 1.5)',
+      desc: 'Detached remote delay in sec (0-600, default 1.5)',
     },
     {
       flag: '-t, --timeout',
       arg: '<sec>',
-      desc: 'Max seconds to wait for host offline (1-300, default 30)',
+      desc: 'Max sec to wait for offline (1-300, default 30)',
     },
     {
       flag: '--ssh-timeout',
       arg: '<sec>',
-      desc: 'Single SSH call timeout in seconds (2-60, default 10)',
+      desc: 'Single SSH call timeout in sec (2-60, default 10)',
     },
     {
       flag: '-H, --host',
@@ -298,19 +298,19 @@ export const CATALOG_EN: HelpCatalog = {
     {
       flag: '-p, --port',
       arg: '<port>',
-      desc: 'Explicit TCP port for offline polling (default ssh -G)',
+      desc: 'Explicit TCP port for offline polling (default ssh)',
     },
     {
       flag: '--no-wait',
-      desc: 'Exit immediately after remote dispatch without waiting',
+      desc: 'Exit right after remote dispatch without waiting',
     },
     {
       flag: '--dry-run',
-      desc: 'Preview resolved target and sleep plan without executing',
+      desc: 'Preview resolved target and sleep plan only',
     },
     {
       flag: '--force',
-      desc: 'Skip offline precheck; allow overwriting alias on init',
+      desc: 'Skip offline precheck; allow overwriting on init',
     },
     {
       flag: '--name',
@@ -359,7 +359,7 @@ export const CATALOG_EN: HelpCatalog = {
     {
       cmd: 'doze',
       tail: [
-        ['arg', 'linux-box'],
+        ['arg', 'linux'],
         ['flag', '--delay'],
         ['arg', '5'],
       ],
@@ -376,7 +376,7 @@ export const CATALOG_EN: HelpCatalog = {
     {
       cmd: 'doze doctor',
       tail: [['arg', 'win']],
-      desc: 'Read-only check of SSH, privilege, and sleep blockers',
+      desc: 'Read-only check of SSH, privilege, and blockers',
     },
     {
       cmd: 'doze init',
@@ -386,31 +386,31 @@ export const CATALOG_EN: HelpCatalog = {
   notes: [
     {
       label: 'Zero Config',
-      desc: 'Pass any ~/.ssh/config alias (doze win) or user@host directly',
+      desc: 'Pass any ~/.ssh/config alias (doze win) or user@host',
     },
     {
       label: 'Config File',
-      desc: '~/.config/doze/config.json (Win: %APPDATA%\\doze\\config.json)',
+      desc: '~/.config/doze/config.json (Win: %APPDATA%\\doze)',
     },
     {
       label: 'SSH Setup',
-      desc: 'Requires passwordless SSH (BatchMode=yes) and sleep permission',
+      desc: 'Needs passwordless SSH (BatchMode=yes) & permission',
     },
     {
       label: 'Plain Output',
-      desc: 'Omits ANSI codes under NO_COLOR, TERM=dumb, or non-TTY streams',
+      desc: 'Omits ANSI on NO_COLOR, TERM=dumb, or non-TTY',
     },
   ],
   exitCodes: [
     {
       label: '0',
       tone: 'green',
-      desc: 'Asleep / offline / dry-run / dispatched / management & read-only',
+      desc: 'Asleep / offline / dry-run / dispatched / read-only',
     },
     {
       label: '1',
       tone: 'red',
-      desc: 'Validation error, SSH/permission error, unsupported mode, timeout',
+      desc: 'Invalid args, SSH/permission error, or timeout',
     },
     {
       label: '130',

@@ -100,13 +100,13 @@ export const printUsage = (locale: Locale): void => {
         ['uninstall', 'Remove CLI and config (--dry-run / --keep-config)'],
       ]
     : [
-        ['wizard', '启动 4 步交互式向导生成安装包 (同 -i / --wizard)'],
-        ['migrate', '跨主机/跨版本安全迁移 MongoDB (支持改名与验真)'],
+        ['wizard', '启动 4 步交互向导生成安装包 (同 -i / --wizard)'],
+        ['migrate', '跨主机/跨版本安全迁移 MongoDB (支持改名验真)'],
         ['init', '导出 deploy.schema.json、示例清单与 .gitignore'],
-        ['list', '查看全局索引与跨实例端口冲突 (同 ls, 支持 --local)'],
+        ['list', '查看全局索引与端口冲突 (同 ls, 支持 --local)'],
         ['lang', '查看/设置显示语言 (system | en | zh, 默认 system)'],
         ['update', '自动识别安装器升级到最新版 (--check 仅检查)'],
-        ['uninstall', '彻底卸载 CLI 与配置 (--dry-run 预览 / --keep-config)'],
+        ['uninstall', '彻底卸载 CLI 与配置 (--dry-run / --keep-config)'],
       ];
 
   const options: ReadonlyArray<HelpRowInput> = isEn
@@ -114,15 +114,12 @@ export const printUsage = (locale: Locale): void => {
         ['-c, --config', 'JSON manifest path (cwd or global index)', '<path>'],
         ['-o, --out', 'Bundle output dir (default: <manifest>/dist)', '<dir>'],
         ['--local', 'Limit codd ls to current directory only'],
-        [
-          '--global-only',
-          'Store lock & bundle in global XDG dir (no cwd writes)',
-        ],
+        ['--global-only', 'Store lock & bundle in XDG dir (no cwd writes)'],
         ['--rotate', 'Rotate app and backup user passwords'],
         ['--rotate-all', 'Rotate all credentials & keyFile including root'],
         [
           '--new-fingerprint',
-          'Mint a fresh fingerprint for side-by-side deploys',
+          'Mint fresh fingerprint for side-by-side deploys',
         ],
         ['--dry-run', 'Validate manifest and preview sizing (no writes)'],
         ['--json', 'Emit structured JSON output (for scripts & agents)'],
@@ -141,7 +138,7 @@ export const printUsage = (locale: Locale): void => {
         ['--global-only', '仅落全局 XDG 状态与数据目录 (零当前目录写入)'],
         ['--rotate', '轮换业务库与备份账号密码 (线上同步后生效)'],
         ['--rotate-all', '轮换含 root 在内的全部密码与密钥 (全新部署前)'],
-        ['--new-fingerprint', '生成全新的实例唯一指纹 (同机并行部署新一套库)'],
+        ['--new-fingerprint', '生成全新的实例唯一指纹 (同机并行部署新一套)'],
         ['--dry-run', '只检查配置并预览参数配比, 不写入任何磁盘文件'],
         ['--json', '以结构化 JSON 格式输出结果 (便于脚本与 AI 集成)'],
         ['--init-schema', '与 codd init 等效, 导出 Schema 与参考清单'],
@@ -165,7 +162,7 @@ export const printUsage = (locale: Locale): void => {
         ['codd migrate -i', 'Open interactive database migration wizard'],
         ['codd ls', 'List all tracked instances & port conflicts'],
         ['codd init', 'Export schema, 2C2G example & .gitignore'],
-        ['codd mongodb-shared.json --dry-run', 'Preview sizing (no writes)'],
+        ['codd app.json --dry-run', 'Preview sizing (no writes)'],
         ['codd lang en', 'Pin display language to English'],
       ]
     : [
@@ -173,40 +170,35 @@ export const printUsage = (locale: Locale): void => {
         ['codd migrate -i', '打开交互式数据库迁移向导'],
         ['codd ls', '查看全局所有实例状态与端口冲突'],
         ['codd init', '导出 Schema、示例清单与 .gitignore'],
-        ['codd mongodb-shared.json --dry-run', '预览参数配比 (零写入)'],
+        ['codd app.json --dry-run', '预览参数配比 (零写入)'],
       ];
 
   const exitCodes: ReadonlyArray<HelpRowInput> = isEn
     ? [
         [
           '0',
-          'Success (--help, --version, init, --dry-run, lang, update, uninstall, bundle)',
+          'Success (bundle, preview, help, or subcommands)',
           undefined,
           'green',
         ],
         [
           '1',
-          'Error (bad flags, manifest/state, update/uninstall, or I/O failure)',
+          'Error (bad flags, manifest/state, or I/O failure)',
           undefined,
           'red',
         ],
         [
           '130',
-          'Cancelled (interactive wizard interrupted via Ctrl+C or EOF)',
+          'Cancelled (wizard interrupted via Ctrl+C or EOF)',
           undefined,
           'amber',
         ],
       ]
     : [
-        [
-          '0',
-          '成功 (--help, --version, init, --dry-run, lang, update, uninstall, bundle)',
-          undefined,
-          'green',
-        ],
+        ['0', '成功 (生成部署包、预览、查询及各子命令)', undefined, 'green'],
         [
           '1',
-          '错误 (参数错, 清单/状态异常, update/uninstall 或 I/O 失败)',
+          '错误 (参数错、清单/状态异常、更新卸载或 I/O 失败)',
           undefined,
           'red',
         ],
@@ -218,20 +210,23 @@ export const printUsage = (locale: Locale): void => {
         ],
       ];
 
-  // 全页五组两栏区统一汇总左侧列宽, 保证右侧说明垂直左对齐
-  const descCol = computeHelpDescColumn([
-    ...collectHelpRowLefts(commands),
-    ...collectHelpRowLefts(options),
-    ...collectHelpRowLefts(metaOptions),
-    ...collectHelpRowLefts(examples),
-    ...collectHelpRowLefts(exitCodes),
-  ]);
+  // 全页五组两栏区统一汇总左侧列宽, 保证右侧说明垂直左对齐且全行单行不折行
+  const descCol = computeHelpDescColumn(
+    [
+      ...collectHelpRowLefts(commands),
+      ...collectHelpRowLefts(options),
+      ...collectHelpRowLefts(metaOptions),
+      ...collectHelpRowLefts(examples),
+      ...collectHelpRowLefts(exitCodes),
+    ],
+    2,
+  );
 
   printHeader(
     isEn ? 'MongoDB 9.0 Provisioning Generator' : 'MongoDB 部署配置生成器',
     isEn
-      ? 'Derives WiredTiger cache, compression, and security parameters from your server specs and emits ready-to-ship Podman or Helm bundles.'
-      : '根据你的服务器硬件自动推导缓存、压缩与安全参数, 一键导出可直接上线的 MongoDB 9.0 安装包。',
+      ? 'Derives WiredTiger & security sizing into Podman or Helm bundles.'
+      : '按硬件推导缓存、压缩与安全参数, 一键导出 MongoDB 9.0 部署包。',
   );
 
   printHelpSection(isEn ? 'Usage' : '用法');

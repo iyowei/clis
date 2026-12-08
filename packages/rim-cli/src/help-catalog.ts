@@ -55,16 +55,13 @@ export const CATALOG_ZH: HelpCatalog = {
   },
   usageArgs: ['[url] [选项]', '<子命令> [选项]'],
   subcommands: [
-    { name: 'audit [url]', desc: '运行五大探针站点体检与门禁 (默认命令)' },
-    { name: 'doctor', desc: '只读探测运行时、Lighthouse、Chrome 与外部适配器' },
+    { name: 'audit [url]', desc: '运行五大探针站点体检与门禁 (默认)' },
+    { name: 'doctor', desc: '只读探测运行时、Lighthouse 与外部适配器' },
     { name: 'init', desc: '生成极简 .rim.json (--yes / --force)' },
     { name: 'baseline', desc: '管理域名历史水位线 (list | diff | prune)' },
     { name: 'lang', desc: '查看或保存显示语言 (system | en | zh)' },
-    { name: 'update', desc: '自动识别安装器升级到最新版 (--check 仅检查)' },
-    {
-      name: 'uninstall',
-      desc: '彻底卸载 CLI 与配置 (--dry-run / --keep-config)',
-    },
+    { name: 'update', desc: '自动识别安装器升级 (--check 仅检查)' },
+    { name: 'uninstall', desc: '彻底卸载 CLI 与配置 (--dry-run 预览)' },
   ],
   options: [
     { flag: '-c, --config', arg: '<path>', desc: '指定配置文件路径' },
@@ -166,12 +163,8 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       cmd: 'rim',
-      tail: [
-        ['arg', 'https://example.com'],
-        ['flag', '--preset'],
-        ['arg', 'quick'],
-      ],
-      desc: '零浏览器极速体检协议、压缩与安全头',
+      tail: [['arg', 'https://example.com']],
+      desc: '远程体检 (加 --preset quick 零浏览器)',
     },
     {
       cmd: 'rim',
@@ -194,15 +187,15 @@ export const CATALOG_ZH: HelpCatalog = {
   notes: [
     {
       label: '零前置',
-      desc: '内置 Lighthouse/axe-core/TLS/H2 压测/链接扫描, 装即能用。',
+      desc: '内置 Lighthouse/TLS/H2 压测/链接扫描',
     },
     {
       label: '压测护栏',
-      desc: '公网压测须带 --allow-load 且硬编码并发/时长上限。',
+      desc: '公网压测须带 --allow-load 且限并发时长',
     },
     {
       label: '防假绿',
-      desc: '--strict 将缺失得分、意外 SKIP 或零检查均判失败。',
+      desc: '--strict 将缺分、意外 SKIP 或零检判败',
     },
   ],
   exitCodes: [
@@ -232,14 +225,14 @@ export const CATALOG_EN: HelpCatalog = {
   usageArgs: ['[url] [options]', '<command> [options]'],
   subcommands: [
     { name: 'audit [url]', desc: 'Run 5-probe website audit & gate (default)' },
-    { name: 'doctor', desc: 'Inspect runtime, Lighthouse, Chrome & adapters' },
+    { name: 'doctor', desc: 'Inspect runtime, Lighthouse, Chrome & tools' },
     { name: 'init', desc: 'Create starter .rim.json (--yes / --force)' },
     { name: 'baseline', desc: 'Manage host baselines (list | diff | prune)' },
-    { name: 'lang', desc: 'Show or save display language (system | en | zh)' },
+    { name: 'lang', desc: 'Show or save language (system | en | zh)' },
     { name: 'update', desc: 'Upgrade via detected installer (--check only)' },
     {
       name: 'uninstall',
-      desc: 'Remove CLI and config (--dry-run / --keep-config)',
+      desc: 'Remove CLI & config (--dry-run/--keep-config)',
     },
   ],
   options: [
@@ -354,12 +347,8 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       cmd: 'rim',
-      tail: [
-        ['arg', 'https://example.com'],
-        ['flag', '--preset'],
-        ['arg', 'quick'],
-      ],
-      desc: 'Zero-browser fast proto + sec audit',
+      tail: [['arg', 'https://example.com']],
+      desc: 'Remote audit (add --preset quick for fast)',
     },
     {
       cmd: 'rim',
@@ -368,7 +357,7 @@ export const CATALOG_EN: HelpCatalog = {
         ['arg', 'quality'],
         ['flag', '--strict'],
       ],
-      desc: 'Run CDP smoke, dead-link & anchor checks only',
+      desc: 'Run CDP smoke, dead-link & anchor checks',
     },
     {
       cmd: 'rim',
@@ -382,15 +371,15 @@ export const CATALOG_EN: HelpCatalog = {
   notes: [
     {
       label: 'Bundled',
-      desc: 'Ships Lighthouse, axe-core, native TLS, H2 load & link scan.',
+      desc: 'Ships Lighthouse, axe, TLS, H2 load & links',
     },
     {
       label: 'Load guard',
-      desc: 'Public load requires --allow-load with hardcoded caps.',
+      desc: 'Public load needs --allow-load with caps',
     },
     {
       label: 'Strict',
-      desc: '--strict fails on missing scores, SKIP, or zero checks.',
+      desc: '--strict fails on missing scores or SKIP',
     },
   ],
   exitCodes: [
@@ -398,7 +387,7 @@ export const CATALOG_EN: HelpCatalog = {
     {
       label: '1',
       tone: 'red',
-      desc: 'Invalid args, runtime error, or strict failure',
+      desc: 'Invalid args, runtime error, or strict fail',
     },
     { label: '130', tone: 'amber', desc: 'Cancelled via Ctrl+C (SIGINT)' },
   ],

@@ -27,7 +27,7 @@ doze win
 doze win --hibernate
 
 # 远端延迟 5 秒脱离触发休眠
-doze linux-box --delay 5
+doze linux --delay 5
 
 # 仅预览解析结果与计划指令, 绝不执行休眠
 doze mac --dry-run

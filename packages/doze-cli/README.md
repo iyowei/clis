@@ -27,7 +27,7 @@ doze win
 doze win --hibernate
 
 # Sleep after a 5-second detached delay
-doze linux-box --delay 5
+doze linux --delay 5
 
 # Preview planned remote action without executing
 doze mac --dry-run

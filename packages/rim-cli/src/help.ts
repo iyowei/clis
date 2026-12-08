@@ -26,15 +26,18 @@ function examplePlainParts(item: HelpCatalog['examples'][number]): string[] {
 }
 
 function computeDescColumn(cat: HelpCatalog): number {
-  return computeHelpDescColumn([
-    ...cat.subcommands.map((s) => s.name),
-    ...cat.options.map((o) =>
-      o.arg !== undefined ? `${o.flag} ${o.arg}` : o.flag,
-    ),
-    ...cat.examples.map((ex) => examplePlainParts(ex).join(' ')),
-    ...cat.notes.map((n) => n.label),
-    ...cat.exitCodes.map((e) => e.label),
-  ]);
+  return computeHelpDescColumn(
+    [
+      ...cat.subcommands.map((s) => s.name),
+      ...cat.options.map((o) =>
+        o.arg !== undefined ? `${o.flag} ${o.arg}` : o.flag,
+      ),
+      ...cat.examples.map((ex) => examplePlainParts(ex).join(' ')),
+      ...cat.notes.map((n) => n.label),
+      ...cat.exitCodes.map((e) => e.label),
+    ],
+    2,
+  );
 }
 
 function formatWrappedRow(

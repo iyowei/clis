@@ -33,7 +33,7 @@ export interface HelpCatalog {
 export const CATALOG_ZH: HelpCatalog = {
   subtitle: '远程开机工具 (Wake-on-LAN)',
   summary:
-    '同局域网可直接广播开机, 隔着外网或 VPN 也可借路家里其他常开机器 SSH 代发开机包。',
+    '局域网直发 WoL 广播开机, 外网或 VPN 也可借家里常开主机 SSH 代发唤醒包。',
   usageArgs: ['<target> [选项]', '<command> [args] [选项]'],
   sections: {
     usage: '用法',
@@ -47,19 +47,19 @@ export const CATALOG_ZH: HelpCatalog = {
   subcommands: [
     { name: '<target>', desc: '唤醒指定别名的电脑 (不填则唤醒默认电脑)' },
     { name: 'list', desc: '查看已保存的电脑、MAC、跳板机与默认目标' },
-    { name: 'init', desc: '引导添加或更新电脑 (自动扫局域网设备少手敲 MAC)' },
+    { name: 'init', desc: '引导添加或更新电脑 (自动扫局域网少敲 MAC)' },
     {
       name: 'doctor [<target>]',
-      desc: '只读检查配置、本机网卡和跳板机是否通畅 (不会开机)',
+      desc: '只读检查配置、本机网卡与跳板机 (不会开机)',
     },
     { name: 'lang [lang]', desc: '查看或固定显示语言 (system | en | zh)' },
     {
       name: 'update',
-      desc: '检查或升级 wake 到最新版 (--check 只检查不更新)',
+      desc: '检查或升级 wake 到最新版 (--check 仅检查)',
     },
     {
       name: 'uninstall',
-      desc: '彻底卸载 wake 与配置 (--dry-run 预览 / --keep-config)',
+      desc: '彻底卸载 wake 与配置 (--dry-run / --keep-config)',
     },
   ],
   options: [
@@ -91,7 +91,7 @@ export const CATALOG_ZH: HelpCatalog = {
     {
       flag: '-r, --relay',
       arg: '<ssh>',
-      desc: '用来代发开机包的跳板机 (填 SSH 别名或 user@host, 连不上自动换下一台)',
+      desc: 'SSH 跳板机代发 (别名或 user@host, 依次回退)',
     },
     {
       flag: '-t, --timeout',
@@ -104,7 +104,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       flag: '--force',
-      desc: '就算检测到在线也再发一遍唤醒包; init 下允许覆盖同名配置',
+      desc: '在线也再发唤醒包; init 下允许覆盖同名配置',
     },
     {
       flag: '--local-only',
@@ -112,7 +112,7 @@ export const CATALOG_ZH: HelpCatalog = {
     },
     {
       flag: '--no-local-fallback',
-      desc: '跳板机全连不上时直接报错, 不退回当前电脑发广播',
+      desc: '跳板机全失败时直接报错, 不退回本地广播',
     },
     {
       flag: '--name',
@@ -169,31 +169,31 @@ export const CATALOG_ZH: HelpCatalog = {
   notes: [
     {
       label: '配置文件',
-      desc: '~/.config/wake/config.json (Windows: %APPDATA%\\wake\\config.json)',
+      desc: '~/.config/wake/config.json (Win: %APPDATA%\\wake)',
     },
     {
       label: '跳板机前提',
-      desc: '须先配好免密 SSH (~/.ssh/config), 且跳板机上已装 wake',
+      desc: '配好免密 SSH (~/.ssh/config) 且远端已装 wake',
     },
     {
       label: '显示语言',
-      desc: '默认跟随系统语言; 运行 wake lang <system|en|zh> 可持久切换',
+      desc: '默认跟随系统; 跑 wake lang <system|en|zh> 切换',
     },
     {
       label: '纯文本模式',
-      desc: '设置 NO_COLOR、TERM=dumb 或管道输出时自动去掉 ANSI 颜色',
+      desc: 'NO_COLOR、TERM=dumb 或管道输出时自动去 ANSI',
     },
   ],
   exitCodes: [
     {
       label: '0',
       tone: 'green',
-      desc: '已在线 / 唤醒成功 / 已发包 (--no-wait) / 只读检查与帮助',
+      desc: '已在线 / 唤醒成功 / 已发包 / 只读检查与帮助',
     },
     {
       label: '1',
       tone: 'red',
-      desc: '参数无效、等待开机超时、缺配置文件或跳板机与本地发包全失败',
+      desc: '参数错、等待超时、缺配置或跳板机与本地全失败',
     },
     {
       label: '130',
@@ -206,7 +206,7 @@ export const CATALOG_ZH: HelpCatalog = {
 export const CATALOG_EN: HelpCatalog = {
   subtitle: 'Remote Power-On via Wake-on-LAN',
   summary:
-    'Send WoL magic packets directly on your LAN, or bounce via SSH jump hosts when remote.',
+    'Send WoL magic packets on LAN, or relay via SSH jump hosts when remote.',
   usageArgs: ['<target> [options]', '<command> [args] [options]'],
   sections: {
     usage: 'Usage',
@@ -220,23 +220,23 @@ export const CATALOG_EN: HelpCatalog = {
   subcommands: [
     {
       name: '<target>',
-      desc: 'Wake saved target by alias (uses defaultTarget if omitted)',
+      desc: 'Wake saved alias (defaultTarget if omitted)',
     },
     {
       name: 'list',
-      desc: 'Show saved targets, MACs, SSH jump hosts, and default',
+      desc: 'Show saved targets, MACs, relays, and default',
     },
     {
       name: 'init',
-      desc: 'Add or update a target (scans LAN ARP table to prefill MAC)',
+      desc: 'Add or update target (scans LAN ARP for MAC)',
     },
     {
       name: 'doctor [<target>]',
-      desc: 'Read-only check of config, NICs, and SSH jump hosts (never wakes)',
+      desc: 'Read-only check of config, NICs, and relays',
     },
     {
       name: 'lang [lang]',
-      desc: 'Show or save display language (system | en | zh)',
+      desc: 'Show or save language (system | en | zh)',
     },
     {
       name: 'update',
@@ -256,17 +256,17 @@ export const CATALOG_EN: HelpCatalog = {
     {
       flag: '-m, --mac',
       arg: '<mac>',
-      desc: 'Target NIC MAC address (repeatable or comma-separated)',
+      desc: 'Target NIC MAC (repeatable or comma-separated)',
     },
     {
       flag: '-H, --host',
       arg: '<host>',
-      desc: 'Target IP or hostname for online check & boot wait',
+      desc: 'Target IP/hostname for online check & boot wait',
     },
     {
       flag: '-p, --port',
       arg: '<port>',
-      desc: 'TCP port polled to confirm boot readiness (default 22)',
+      desc: 'TCP port polled for boot readiness (default 22)',
     },
     {
       flag: '-b, --broadcast',
@@ -276,28 +276,28 @@ export const CATALOG_EN: HelpCatalog = {
     {
       flag: '-r, --relay',
       arg: '<ssh>',
-      desc: 'SSH jump host on target LAN (alias or user@host; falls back in order)',
+      desc: 'SSH jump host on target LAN (alias or user@host)',
     },
     {
       flag: '-t, --timeout',
       arg: '<sec>',
-      desc: 'Max seconds to wait for target to come online (default 90)',
+      desc: 'Max sec to wait for boot readiness (default 90)',
     },
     {
       flag: '--no-wait',
-      desc: 'Exit immediately after sending packets without waiting',
+      desc: 'Exit right after sending packets without wait',
     },
     {
       flag: '--force',
-      desc: 'Send packet even if online; allow overwrite on init',
+      desc: 'Send even if online; allow overwrite on init',
     },
     {
       flag: '--local-only',
-      desc: 'Ignore saved SSH jump hosts and broadcast locally only',
+      desc: 'Ignore saved SSH relays and broadcast locally',
     },
     {
       flag: '--no-local-fallback',
-      desc: 'Fail instead of falling back locally if all jump hosts fail',
+      desc: 'Fail if all SSH relays fail (no local fallback)',
     },
     {
       flag: '--name',
@@ -350,41 +350,41 @@ export const CATALOG_EN: HelpCatalog = {
     },
     {
       cmd: 'wake init',
-      desc: 'Start setup wizard with local ARP neighbor discovery',
+      desc: 'Start setup wizard with LAN ARP discovery',
     },
     {
       cmd: 'wake doctor',
-      desc: 'Read-only check of local interfaces and SSH jump hosts',
+      desc: 'Read-only check of local NICs and SSH relays',
     },
   ],
   notes: [
     {
       label: 'Config File',
-      desc: '~/.config/wake/config.json (Windows: %APPDATA%\\wake\\config.json)',
+      desc: '~/.config/wake/config.json (Win: %APPDATA%\\wake)',
     },
     {
       label: 'Jump Hosts',
-      desc: 'Requires passwordless SSH (~/.ssh/config) and wake in remote PATH',
+      desc: 'Needs passwordless SSH & wake in remote PATH',
     },
     {
       label: 'Language',
-      desc: 'Follows OS locale by default; run wake lang <system|en|zh> to persist',
+      desc: 'Follows OS locale; run wake lang <system|en|zh>',
     },
     {
       label: 'Plain Output',
-      desc: 'Omits ANSI escape codes under NO_COLOR, TERM=dumb, or non-TTY streams',
+      desc: 'Omits ANSI on NO_COLOR, TERM=dumb, or non-TTY',
     },
   ],
   exitCodes: [
     {
       label: '0',
       tone: 'green',
-      desc: 'Online / woken / dispatched (--no-wait) / read-only check & help',
+      desc: 'Online / woken / dispatched / read-only & help',
     },
     {
       label: '1',
       tone: 'red',
-      desc: 'Validation error, timeout, missing config, or dispatch failure',
+      desc: 'Invalid args, timeout, missing config, or fail',
     },
     {
       label: '130',

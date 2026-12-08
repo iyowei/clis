@@ -178,28 +178,31 @@ function buildCatalogEn(configPath: string): SweepHelpCatalog {
       {
         label: 'Default Config',
         rawFirstLine: configPath,
-        paragraphs: ["Run 'sweep config' with --config or SWEEP_CONFIG"],
+        paragraphs: [],
+      },
+      {
+        label: 'Config Source',
+        paragraphs: ['Use --config or SWEEP_CONFIG; run sweep config'],
       },
       {
         label: 'Project Anchor',
-        paragraphs: [
-          'node/rust/python/java/cpp verify project anchors',
-          'Custom rules use trash; never falls back to rm',
-        ],
+        paragraphs: ['node/rust/python/java/cpp verify project anchors'],
+      },
+      {
+        label: 'Trash Safety',
+        paragraphs: ['Custom rules use trash; never falls back to rm'],
       },
       {
         label: 'Name Matching',
-        paragraphs: [
-          '--exclude/--include match exact case-sensitive dirs',
-          'Exclude wins on conflict; 32 default guardrails',
-        ],
+        paragraphs: ['--exclude/--include match exact dir names'],
+      },
+      {
+        label: 'Guardrails',
+        paragraphs: ['Exclude wins on conflict; 32 default guardrails'],
       },
       {
         label: 'Real Anchors',
-        paragraphs: [
-          '--force includes suspect trees; roots must be real',
-          'Symlinks (/tmp, /var) reject --yes; pass real path',
-        ],
+        paragraphs: ['--force allows trees; --yes rejects symlink roots'],
       },
       {
         label: 'Plain Output',
@@ -314,32 +317,35 @@ function buildCatalogZh(configPath: string): SweepHelpCatalog {
       {
         label: '默认配置',
         rawFirstLine: configPath,
-        paragraphs: ['仅平台默认; 设 SWEEP_CONFIG 或 --config 请跑 config'],
+        paragraphs: [],
+      },
+      {
+        label: '配置来源',
+        paragraphs: ['覆盖请设 SWEEP_CONFIG 或 --config, 跑 sweep config'],
       },
       {
         label: '预设锚定',
-        paragraphs: [
-          'node/rust/python/java/cpp 均校验项目锚点防误删',
-          'rules 默认进回收站; 回收站失败严禁降级永久删除',
-        ],
+        paragraphs: ['node/rust/python/java/cpp 校验锚点防误删'],
+      },
+      {
+        label: '回收站',
+        paragraphs: ['rules 默认进回收站; 失败严禁降级永久删除'],
       },
       {
         label: '名单口径',
-        paragraphs: [
-          '--exclude / --include 按目录名精确匹配, 任一级命中',
-          '同时命中 exclude 优先; 默认启用 32 项安全护栏',
-        ],
+        paragraphs: ['--exclude / --include 按目录名精确匹配'],
+      },
+      {
+        label: '冲突护栏',
+        paragraphs: ['同时命中 exclude 优先; 默认 32 项安全护栏'],
       },
       {
         label: '删除安全',
-        paragraphs: [
-          '--force 仅放行疑似安装树; 根及祖先链须为真实路径',
-          '--yes 拒 /tmp、/var 软链; 改用 /private/tmp/x 放行',
-        ],
+        paragraphs: ['--force 放行安装树; --yes 拒 /tmp 等软链根'],
       },
       {
         label: '输出降级',
-        paragraphs: ['设 NO_COLOR、TERM=dumb 或非 TTY 自动降级无色纯文本'],
+        paragraphs: ['设 NO_COLOR、TERM=dumb 或非 TTY 自动降级纯文本'],
       },
     ],
   };

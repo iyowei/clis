@@ -133,6 +133,7 @@ function checkHelpOutput(
     maxCols?: number;
     requireExitCodes?: boolean;
     forbidCjk?: boolean;
+    forbidWrappedLines?: boolean;
   },
   violations: string[],
 ): string | null {
@@ -161,7 +162,8 @@ function checkHelpOutput(
   }
   if (options.maxCols !== undefined) {
     const home = env.HOME;
-    for (const line of res.stdout.split('\n')) {
+    const lines = res.stdout.split('\n');
+    for (const line of lines) {
       const normalized = home ? line.replaceAll(home, '~') : line;
       // 独立 URL 行不可人工折行 (折行会破坏终端点击跳转), 仅对纯 ASCII RFC 3986 URL 豁免 80 列上限
       if (
@@ -174,6 +176,24 @@ function checkHelpOutput(
         violations.push(
           `${tag}: line width ${w} > ${options.maxCols}: ${line}`,
         );
+      }
+    }
+    if (options.forbidWrappedLines === true) {
+      const ruleIdx = lines.findIndex((l) => l.includes('────'));
+      if (ruleIdx > 0) {
+        const headerLines = lines
+          .slice(0, ruleIdx)
+          .filter((l) => l.trim() !== '');
+        if (headerLines.length > 2) {
+          violations.push(
+            `${tag}: header subtitle wrapped into ${headerLines.length} lines before divider`,
+          );
+        }
+      }
+      for (const line of lines) {
+        if (/^ {8,}\S/.test(line)) {
+          violations.push(`${tag}: soft-wrapped continuation line: ${line}`);
+        }
       }
     }
   }
@@ -254,7 +274,11 @@ function verifyBinEntry(opts: {
     }
   }
 
-  const helpOpts = { maxCols: 80, requireExitCodes: true };
+  const helpOpts = {
+    maxCols: 80,
+    requireExitCodes: true,
+    forbidWrappedLines: opts.binName.length <= 14,
+  };
   const checkHelp = (args: readonly string[], forbidCjk = false) =>
     checkHelpOutput(
       label,

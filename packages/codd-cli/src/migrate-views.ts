@@ -141,19 +141,19 @@ export const printMigrateUsage = (locale: Locale): void => {
   const modeOpts: ReadonlyArray<HelpRow> = isEn
     ? [
         ['-i, --wizard', 'Interactive 4-step migration wizard'],
-        ['--dry-run', 'Preflight checks & risk plan only (no writes)'],
-        ['--stream', 'Stream dump | restore without staging archive'],
-        ['--oplog', 'Consistent RS snapshot (no rename / filters)'],
-        ['--drop', 'Drop matching collections (never dropDatabase)'],
+        ['--dry-run', 'Preflight checks & preview (no writes)'],
+        ['--stream', 'Stream dump | restore (no staging file)'],
+        ['--oplog', 'RS snapshot (no rename or filters)'],
+        ['--drop', 'Drop matching collections only'],
         ['--strip-deprecated-index-options', 'Rebuild sanitized v:2 indexes'],
         ['--no-index-restore', 'Skip restoring secondary indexes'],
-        ['--keep-archive', 'Keep local temp archive for troubleshooting'],
+        ['--keep-archive', 'Keep local temp archive for debugging'],
         ['--post-backup', 'Run make backup on target codd stack'],
-        ['--tools', 'Toolchain mode (auto | local | container)', '<mode>'],
+        ['--tools', 'Toolchain (auto | local | container)', '<mode>'],
         ['--tools-image', 'Container image override for tools', '<img>'],
-        ['--local', 'Resolve --to manifest from current directory'],
+        ['--local', 'Resolve --to manifest from cwd'],
         ['-y, --yes', 'Skip interactive confirmation prompts'],
-        ['--json', 'Structured JSON to stdout, logs to stderr'],
+        ['--json', 'JSON to stdout, logs to stderr'],
         ['--lang', 'Override language (system | en | zh)', '<lang>'],
         ['-h, --help', 'Show this help message'],
       ]
@@ -176,15 +176,22 @@ export const printMigrateUsage = (locale: Locale): void => {
         ['-h, --help', '显示本帮助说明'],
       ];
 
+  const envRows: ReadonlyArray<HelpRow> = isEn
+    ? [
+        ['CODD_FROM_PASSWORD', 'Source password (never on CLI)'],
+        ['CODD_TO_PASSWORD', 'Target password (URI or manifest)'],
+        ['CODD_TO_APP_PASSWORD', 'Optional target app password'],
+      ]
+    : [
+        ['CODD_FROM_PASSWORD', '源库密码 (严禁进命令行)'],
+        ['CODD_TO_PASSWORD', '目标库密码 (URI 或清单)'],
+        ['CODD_TO_APP_PASSWORD', '可选目标业务库验真密码'],
+      ];
+
   const exitCodes: ReadonlyArray<HelpRow> = isEn
     ? [
-        ['0', 'Migration or --dry-run preflight succeeded', undefined, 'green'],
-        [
-          '1',
-          'Validation, preflight block, or runtime error',
-          undefined,
-          'red',
-        ],
+        ['0', 'Migration or preflight dry-run succeeded', undefined, 'green'],
+        ['1', 'Validation, preflight, or runtime error', undefined, 'red'],
         ['130', 'Cancelled via Ctrl+C, SIGTERM, or EOF', undefined, 'amber'],
       ]
     : [
@@ -194,20 +201,24 @@ export const printMigrateUsage = (locale: Locale): void => {
       ];
 
   const descCol = Math.min(
-    36,
-    computeHelpDescColumn([
-      ...collectLefts(sourceOpts),
-      ...collectLefts(targetOpts),
-      ...collectLefts(modeOpts),
-      ...collectLefts(exitCodes),
-    ]),
+    34,
+    computeHelpDescColumn(
+      [
+        ...collectLefts(sourceOpts),
+        ...collectLefts(targetOpts),
+        ...collectLefts(modeOpts),
+        ...collectLefts(envRows),
+        ...collectLefts(exitCodes),
+      ],
+      2,
+    ),
   );
 
   printHeader(
     isEn ? 'MongoDB Database Migration' : 'MongoDB 数据库安全迁移',
     isEn
-      ? 'Cross-host, cross-major-version migration with orthogonal SSH tunnels, namespace renaming, SHA-256 verification, and app-account reconciliation.'
-      : '跨形态、跨主机、跨大版本安全迁移: 通道解耦、命名空间改名、SHA-256 验真与业务账号全量对账。',
+      ? 'Cross-host, cross-version MongoDB migration with SHA-256 verification.'
+      : '跨主机、跨大版本安全迁移: 通道解耦、改库名、SHA-256 验真与账号对账。',
   );
 
   printHelpSection(isEn ? 'Usage' : '用法');
@@ -225,15 +236,7 @@ export const printMigrateUsage = (locale: Locale): void => {
   printHelpRows(modeOpts, descCol);
 
   printHelpSection(isEn ? 'Environment' : '环境变量');
-  console.log(
-    `    ${palette.mono('CODD_FROM_PASSWORD')}   ${palette.muted(isEn ? 'Source password (never on CLI)' : '源库密码 (严禁进命令行)')}`,
-  );
-  console.log(
-    `    ${palette.mono('CODD_TO_PASSWORD')}     ${palette.muted(isEn ? 'Target password (URI or manifest)' : '目标库密码 (URI 或清单)')}`,
-  );
-  console.log(
-    `    ${palette.mono('CODD_TO_APP_PASSWORD')} ${palette.muted(isEn ? 'Optional target app password' : '可选目标业务库验真密码')}`,
-  );
+  printHelpRows(envRows, descCol);
 
   printHelpSection(isEn ? 'Exit Codes' : '退出码');
   printHelpRows(exitCodes, descCol);

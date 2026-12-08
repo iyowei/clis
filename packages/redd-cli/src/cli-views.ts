@@ -94,12 +94,12 @@ export const printUsage = (locale: Locale): void => {
         ['uninstall', 'Remove CLI and config (--dry-run / --keep-config)'],
       ]
     : [
-        ['wizard', '启动 4 步交互式向导生成安装包 (同 -i / --wizard)'],
+        ['wizard', '启动 4 步交互向导生成安装包 (同 -i / --wizard)'],
         ['init', '导出 deploy.schema.json、示例清单与 .gitignore'],
-        ['list', '查看全局索引与跨实例端口冲突 (同 ls, 支持 --local)'],
+        ['list', '查看全局索引与端口冲突 (同 ls, 支持 --local)'],
         ['lang', '查看/设置显示语言 (system | en | zh, 默认 system)'],
         ['update', '自动识别安装器升级到最新版 (--check 仅检查)'],
-        ['uninstall', '彻底卸载 CLI 与配置 (--dry-run 预览 / --keep-config)'],
+        ['uninstall', '彻底卸载 CLI 与配置 (--dry-run / --keep-config)'],
       ];
 
   const options: ReadonlyArray<HelpRowInput> = isEn
@@ -107,18 +107,12 @@ export const printUsage = (locale: Locale): void => {
         ['-c, --config', 'JSON manifest path (cwd or global index)', '<path>'],
         ['-o, --out', 'Bundle output dir (default: <manifest>/dist)', '<dir>'],
         ['--local', 'Limit redd ls to current directory only'],
-        [
-          '--global-only',
-          'Store lock & bundle in global XDG dir (no cwd writes)',
-        ],
+        ['--global-only', 'Store lock & bundle in XDG dir (no cwd writes)'],
         ['--rotate', 'Rotate app, backup, and probe ACL passwords'],
-        [
-          '--rotate-all',
-          'Rotate all credentials including admin/repl/sentinel',
-        ],
+        ['--rotate-all', 'Rotate all credentials (admin/repl/sentinel)'],
         [
           '--new-fingerprint',
-          'Mint a fresh fingerprint for side-by-side deploys',
+          'Mint fresh fingerprint for side-by-side deploys',
         ],
         ['--dry-run', 'Validate manifest and preview sizing (no writes)'],
         ['--json', 'Emit structured JSON output (for scripts & agents)'],
@@ -135,7 +129,7 @@ export const printUsage = (locale: Locale): void => {
         ['-o, --out', '指定安装包导出目录 (默认 <清单目录>/dist)', '<目录>'],
         ['--local', '仅限 redd ls 只扫描当前目录 (不看全局索引)'],
         ['--global-only', '仅落全局 XDG 状态与数据目录 (零当前目录写入)'],
-        ['--rotate', '轮换业务、备份与探活 ACL 账号密码 (不动 admin/repl)'],
+        ['--rotate', '轮换业务、备份与探活 ACL 密码 (不动 admin/repl)'],
         ['--rotate-all', '轮换含 admin/repl/sentinel 在内的全部凭据'],
         ['--new-fingerprint', '生成全新的实例唯一指纹 (同机并行部署新一套)'],
         ['--dry-run', '只检查配置并预览参数配比, 不写入任何磁盘文件'],
@@ -160,47 +154,42 @@ export const printUsage = (locale: Locale): void => {
         ['redd wizard', 'Open interactive provisioning wizard'],
         ['redd ls', 'List all tracked instances & port conflicts'],
         ['redd init', 'Export schema, 1C2G example & .gitignore'],
-        ['redd redis-shared.json --dry-run', 'Preview sizing (no writes)'],
+        ['redd app.json --dry-run', 'Preview sizing (no writes)'],
         ['redd lang en', 'Pin display language to English'],
       ]
     : [
         ['redd wizard', '打开交互式配置向导'],
         ['redd ls', '查看全局所有实例状态与端口冲突'],
         ['redd init', '导出 Schema、示例清单与 .gitignore'],
-        ['redd redis-shared.json --dry-run', '预览参数配比 (零写入)'],
+        ['redd app.json --dry-run', '预览参数配比 (零写入)'],
       ];
 
   const exitCodes: ReadonlyArray<HelpRowInput> = isEn
     ? [
         [
           '0',
-          'Success (--help, --version, init, --dry-run, lang, update, uninstall, bundle)',
+          'Success (bundle, preview, help, or subcommands)',
           undefined,
           'green',
         ],
         [
           '1',
-          'Error (bad flags, manifest/state, update/uninstall, or I/O failure)',
+          'Error (bad flags, manifest/state, or I/O failure)',
           undefined,
           'red',
         ],
         [
           '130',
-          'Cancelled (interactive wizard interrupted via Ctrl+C or EOF)',
+          'Cancelled (wizard interrupted via Ctrl+C or EOF)',
           undefined,
           'amber',
         ],
       ]
     : [
-        [
-          '0',
-          '成功 (--help, --version, init, --dry-run, lang, update, uninstall, bundle)',
-          undefined,
-          'green',
-        ],
+        ['0', '成功 (生成部署包、预览、查询及各子命令)', undefined, 'green'],
         [
           '1',
-          '错误 (参数错, 清单/状态异常, update/uninstall 或 I/O 失败)',
+          '错误 (参数错、清单/状态异常、更新卸载或 I/O 失败)',
           undefined,
           'red',
         ],
@@ -212,19 +201,22 @@ export const printUsage = (locale: Locale): void => {
         ],
       ];
 
-  const descCol = computeHelpDescColumn([
-    ...collectHelpRowLefts(commands),
-    ...collectHelpRowLefts(options),
-    ...collectHelpRowLefts(metaOptions),
-    ...collectHelpRowLefts(examples),
-    ...collectHelpRowLefts(exitCodes),
-  ]);
+  const descCol = computeHelpDescColumn(
+    [
+      ...collectHelpRowLefts(commands),
+      ...collectHelpRowLefts(options),
+      ...collectHelpRowLefts(metaOptions),
+      ...collectHelpRowLefts(examples),
+      ...collectHelpRowLefts(exitCodes),
+    ],
+    2,
+  );
 
   printHeader(
     isEn ? 'Redis 8 Provisioning Generator' : 'Redis 部署配置生成器',
     isEn
-      ? 'Derives maxmemory, I/O threads, kernel sysctl, and Redis 8 ACL v2 from server specs and emits ready-to-ship Podman or Helm bundles.'
-      : '根据服务器硬件自动推导 maxmemory、I/O 线程、四层内核调优与 Redis 8 ACL v2, 一键导出可上线部署包。',
+      ? 'Derives maxmemory, sysctl & Redis 8 ACL v2 into Podman or Helm bundles.'
+      : '按硬件推导 maxmemory、I/O 线程、内核调优与 ACL v2, 一键导出部署包。',
   );
 
   printHelpSection(isEn ? 'Usage' : '用法');
