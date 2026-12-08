@@ -1,3 +1,19 @@
+# @iyowei/rim [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/rim@1.0.0...@iyowei/rim@1.1.0) (2026-12-08)
+
+
+### Bug Fixes
+
+* **rim:** harden --rule filtering, noise-retries validation and repro/gitCommit accuracy ([9b10a58](https://github.com/iyowei/clis/commit/9b10a58208f95c207376df6757775ce9dfac3df0))
+* **rim:** 修复 init --site-profile 预算覆盖、CSP script-src-attr/宽泛 style-src-elem 盲区与真实 Chrome API 推断误提取 ([51681b7](https://github.com/iyowei/clis/commit/51681b7d62790278c5c2bb92670247e5147cf50c))
+
+
+### Features
+
+* **rim:** add --rule targeted replay, borderline noise retries, owner/repro feedback and protocol roadmap ([ea0758b](https://github.com/iyowei/clis/commit/ea0758b21939ebe26870b1d4e0f730fc77fe4c65))
+* **rim:** 增强 CSP style 细粒度审计、分端 perf 门槛与 siteProfile、本地探测及 AI 根因诊断 ([2c59ac4](https://github.com/iyowei/clis/commit/2c59ac431667ba24150617bdf8ab10d71e5a9d36))
+* **rim:** 支持 Homebrew 纯 JS 离线捆绑安装方式 ([75d8906](https://github.com/iyowei/clis/commit/75d89061e09f8224830b043ee06508c4d006bf8b))
+* 为 rim 的 Chrome 启动超时错误附加 stderr 诊断信息 ([ec1c01f](https://github.com/iyowei/clis/commit/ec1c01f325379931123290904169e970f9140773))
+
 # @iyowei/rim 1.0.0 (2026-12-06)
 
 
