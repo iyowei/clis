@@ -38,7 +38,7 @@ packages/*/package.json (bin / scripts.build / clisLauncher)
         └── 为全部 7 个 CLI 包生成 7 x 5 = 35 份 bin/* 文件
 
 scripts/new-tool.ts (bun run new:tool <name>)
-  └── 建包 -> 写 tsconfig.json paths -> 写 tools.manifest.json -> 串联 generate-launchers + sync-tools -> 追加根 README + bun fmt
+  └── 建包(含 5 渠道 CLI README) -> 写 tsconfig.json paths -> 写 tools.manifest.json -> 串联 generate-launchers + sync-tools -> 同步根 README/CONTRIBUTING/docs + bun fmt
 ```
 
 ## 2. 怎么靠一份总清单管住全部工具元数据
@@ -125,13 +125,13 @@ scripts/new-tool.ts (bun run new:tool <name>)
 - **Homebrew Formula 生成器 ([scripts/lib/homebrew-formula-core.ts](../../scripts/lib/homebrew-formula-core.ts))**: `buildHomebrewCatalog()` 直接把 `tools.manifest.json` 里的 `homebrew` 段映射成 `HOMEBREW_TOOL_CATALOG`; `discoverHomebrewClis()` 联合工作区 `package.json` 过滤出「已公开发布 (`private !== true`) 且运行期零外部依赖 (`npm-tarball`) 或显式声明 `bundleMode: "offline-bundle"` (`rim`)」的 CLI, 同时带出 `distFile` 供离线捆绑包摘要核验。渲染 Ruby `Formula` (Homebrew 的软件安装配方脚本) 时, 生成器自动注入 `CLIS_ENTRY_ARGV1`、`CLIS_BUN_ISOLATED=1`、`--config="#{libexec}/bin/bunfig.toml"` 与 `--no-env-file`, 并用 npm registry 的 `SRI` (子资源完整性校验, 支持 `sha512` / `sha256`) 或 `SHA-1` 核验 `tarball` (npm 分发的 `.tgz` 压缩包) 完整性。详细发布编排见 [Homebrew Tap 分发管线](homebrew-tap-pipeline.md)。
 - **安装器测试套件 ([scripts/install.test.ts](../../scripts/install.test.ts) 与 [scripts/sync-tools.test.ts](../../scripts/sync-tools.test.ts))**: 测试按 `tools.manifest.json` 动态遍历全部工具, 逐个校验单包脚本、根安装器围栏、`PINNED_RUNTIME` / `CLIS_PINNED_RUNTIME` 以及非 Windows 拒装逻辑。新增工具后测试自动覆盖, 不用手工加断言。
 
-Homebrew 配方生成与安装器测试都是从清单往外读; 反过来, 往清单里添新工具的动作也被我收成了一条命令 ([scripts/new-tool.ts](../../scripts/new-tool.ts))。跑一条 `bun run new:tool <name>` (支持 `--single` 单包、`--macos-only`、`--scope`、`--desc-zh`、`--desc-en`、`--dry-run`), 脚手架会按顺序做完 5 件事:
+Homebrew 配方生成与安装器测试都是从清单往外读; 反过来, 往清单里添新工具的动作也被我收成了一条命令 ([scripts/new-tool.ts](../../scripts/new-tool.ts))。跑一条 `bun run new:tool <name>` (支持 `--single` 单包、`--macos-only`、`--scope`、`--desc-zh`、`--desc-en`、`--menu-desc-zh`、`--menu-desc-en`、`--homebrew-desc`、`--dry-run`), 脚手架会按顺序做完 5 件事:
 
-1. 经 [scripts/lib/new-tool-templates.ts](../../scripts/lib/new-tool-templates.ts) 与 [scripts/lib/new-tool-cli-template.ts](../../scripts/lib/new-tool-cli-template.ts) 生成双包或单包骨架 (源码与构建、发布脚本不依赖 Bun 专属的 `import.meta.dir` / `import.meta.main`, 兼容 Node 与 Bun 双运行时; `--macos-only` 自动写入 `"os": ["darwin"]`);
+1. 经 [scripts/lib/new-tool-templates.ts](../../scripts/lib/new-tool-templates.ts)、[scripts/lib/new-tool-cli-template.ts](../../scripts/lib/new-tool-cli-template.ts) 与 [scripts/lib/new-tool-readme-template.ts](../../scripts/lib/new-tool-readme-template.ts) 生成双包或单包骨架 (源码与构建、发布脚本兼容 Node 与 Bun 双运行时; `--macos-only` 自动写入 `"os": ["darwin"]` 与 Windows 拒装原因; CLI 包内置参考 `fan-cli` 的 5 渠道安装说明与契约文档, API 可编程包维持纯库精简形态);
 2. 双包模式时把新 API 包的源码映射插进根 `tsconfig.json` 的 `compilerOptions.paths`;
-3. 往 `tools.manifest.json` 追加新条目;
+3. 前置校验 `id` / `bin` / `envPrefix` / 包名零碰撞后往 `tools.manifest.json` 追加新条目;
 4. 直接调用 `syncAllLaunchers()` 与 `syncTools()`, 一次性产出 5 份 `bin/*` 启动器、2 份单包安装脚本并刷新根 `install.{sh,ps1}`;
-5. 自动向根 `README.md` / `README.zh-CN.md` 追加包列表条目并调用 `bun fmt` 格式化全部新建与更新文件。
+5. 经 [scripts/lib/new-tool-root-sync.ts](../../scripts/lib/new-tool-root-sync.ts) 自动向根 `README.{md,zh-CN.md}`、`CONTRIBUTING.{md,zh-CN.md}` 与 `docs/README.md` 追加条目并调用 `bun fmt` 格式化全部新建与更新文件 (`--dry-run` 零写盘预览全部新建与同步清单)。
 
 ## 6. 平时改了东西该跑哪条命令
 
@@ -157,6 +157,7 @@ Homebrew 配方生成与安装器测试都是从清单往外读; 反过来, 往�
 | 2026-12-04 | 初版: 依据 `tools.manifest.json`、`sync-tools.ts`、`generate-launchers.ts`、`new-tool.ts` 与 `homebrew-formula-core.ts` 整理 |
 | 2026-12-06 | 同步 7 个 CLI (16 份安装脚本、35 份启动器) 及 `new:tool` 自动追加根 README 与 `bun fmt` 步骤                                 |
 | 2026-12-07 | 同步 `homebrew.bundleMode: "offline-bundle"` 扩展 (`rim` 离线纯 JS 捆绑包模式与 `distFile` 摘要透传)                         |
+| 2026-12-07 | 深度完善 `new:tool` 脚手架: CLI 包自动生成 5 渠道安装与契约双语 README、补齐 `CONTRIBUTING`/`docs/README` 同步与碰撞预检     |
 
 ## 相关
 

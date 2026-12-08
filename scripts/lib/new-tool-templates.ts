@@ -5,6 +5,12 @@
  */
 
 export { renderCliEntryTs } from './new-tool-cli-template.ts';
+export {
+  renderApiReadmeEn,
+  renderApiReadmeZh,
+  renderCliReadmeEn,
+  renderCliReadmeZh,
+} from './new-tool-readme-template.ts';
 
 export interface NewToolSpec {
   id: string;
@@ -14,6 +20,9 @@ export interface NewToolSpec {
   macosOnly: boolean;
   descZh: string;
   descEn: string;
+  menuDescZh?: string;
+  menuDescEn?: string;
+  homebrewDesc?: string;
   envPrefix: string;
   repo: string;
   apiDir?: string;

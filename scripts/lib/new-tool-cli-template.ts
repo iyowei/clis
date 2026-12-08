@@ -10,7 +10,7 @@ function renderHelpSnippet(spec: NewToolSpec): string {
   const commands: ReadonlyArray<readonly [string, string]> = isEn
     ? [
         ['lang', 'Show or save display language (system | en | zh)'],
-        ['update', 'Upgrade CLI via detected installer (--check only)'],
+        ['update', 'Upgrade CLI via detected installer (--check to inspect)'],
         ['uninstall', 'Remove CLI and config (--dry-run / --keep-config)'],
       ]
     : [
