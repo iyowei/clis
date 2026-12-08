@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -350,19 +351,36 @@ describe('进程被 process.exit 终止时清理临时文件', () => {
     '写入窗口内 process.exit -> 不残留 .wm.tmp',
     () => {
       const out = join(dir, 'exit-clean');
+      const target = join(out, 'out.bin');
       const writeUrl = new URL('./write.ts', import.meta.url).href;
+      // 借 rename 前的 signal.aborted 检查点在 .wm.tmp 落盘后确定性触发 process.exit,
+      // 消除 400MB 分配与短定时器在 CI 并发下的竞态
       const script = `
-      import { writeAtomically } from ${JSON.stringify(writeUrl)};
-      setTimeout(() => process.exit(143), 3);
-      await writeAtomically(${JSON.stringify(join(out, 'big.bin'))}, new Uint8Array(400 * 1024 * 1024), 'en', undefined);
-    `;
+        import { existsSync, readdirSync } from 'node:fs';
+        import { writeAtomically } from ${JSON.stringify(writeUrl)};
+        const out = ${JSON.stringify(out)};
+        const signal = {
+          get aborted() {
+            if (
+              existsSync(out) &&
+              readdirSync(out).some((f) => f.endsWith('.wm.tmp'))
+            ) {
+              process.exit(143);
+            }
+            return false;
+          },
+        };
+        await writeAtomically(${JSON.stringify(target)}, new Uint8Array(1024), 'en', signal);
+      `;
       const res = spawnSync(process.execPath, ['-e', script], {
         encoding: 'utf8',
-        timeout: 60_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
       });
       expect(res.status).toBe(143);
       expect(readdirSync(out).filter((f) => f.endsWith('.wm.tmp'))).toEqual([]);
+      expect(existsSync(target)).toBe(false);
     },
-    90_000,
+    60_000,
   );
 });
