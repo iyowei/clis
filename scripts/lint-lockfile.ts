@@ -248,6 +248,22 @@ export function checkReleaseNpmIsolation(
         message: "缺少 npm_config_workspaces_update: 'false' 环境变量兜底",
       });
     }
+    const activeYml = releaseYml
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*#/.test(line))
+      .join('\n');
+    const msrIdx = activeYml.search(/\bmulti-semantic-release\b/);
+    const buildIdx = activeYml.search(
+      /\bbun\s+run\s+(?:ci\s+--\s+--only\s+build|build)\b/,
+    );
+    if (msrIdx !== -1 && (buildIdx === -1 || buildIdx > msrIdx)) {
+      issues.push({
+        workspace: '<root>',
+        field: '.github/workflows/release.yml',
+        message:
+          'release job 在 multi-semantic-release 前缺少 bun run ci -- --only build 预构建 (冷启动 runner 缺私有共享库 dist/*.d.ts 会致发布期 tsc 失败)',
+      });
+    }
   }
   return issues;
 }

@@ -56,6 +56,10 @@ jobs:
       # 登记的全量核对 (含 environment 声明), 失配在发布前当场点名。必须放本 job: environment
       # 声明来自 job 的 environment, 无 environment 的 job 换证会被 npm 以误导性的 404 拒绝
       - run: bun run ci -- --only npm-trust
+      # 预构建工作区拓扑产物 (含不参与发布的 private 共享库 dist/*.d.ts):
+      # multi-semantic-release 在冷启动 runner 上逐包调用 prepublishOnly -> build 时仅构建当前公开包,
+      # 依赖 private 共享库类型声明的 API 包 (tsconfig.build.json 清空 paths) 须先产出工作区依赖 dist/
+      - run: bun run ci -- --only build
       - name: Release (multi-semantic-release, OIDC)
         run: bunx --no-install multi-semantic-release
         env:

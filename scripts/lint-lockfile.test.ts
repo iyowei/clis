@@ -176,13 +176,21 @@ describe('lint-lockfile 锁文件一致性闸门', () => {
     mkdirSync(join(badRoot, '.github', 'workflows'), { recursive: true });
     writeFileSync(
       join(badRoot, '.github', 'workflows', 'release.yml'),
-      "env:\n  npm_config_package_lock: 'false'\n",
+      "steps:\n  - run: bunx --no-install multi-semantic-release\n    env:\n      npm_config_package_lock: 'false'\n",
     );
+    const badRelIssues = checkReleaseNpmIsolation(badRoot);
     expect(
-      checkReleaseNpmIsolation(badRoot).some(
+      badRelIssues.some(
         (i) =>
           i.field === '.github/workflows/release.yml' &&
           i.message.includes('npm_config_workspaces_update'),
+      ),
+    ).toBe(true);
+    expect(
+      badRelIssues.some(
+        (i) =>
+          i.field === '.github/workflows/release.yml' &&
+          i.message.includes('--only build'),
       ),
     ).toBe(true);
 
