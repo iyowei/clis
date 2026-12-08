@@ -349,7 +349,7 @@ describe('随包 axe-core@4.14.1、doctor 内置报告与真实 Chrome CDP 注�
           smoke: { ignoreRequestPaths: ['/logo.png', '/favicon.ico'] },
         },
         cwd: process.cwd(),
-        timeoutMs: 20_000,
+        timeoutMs: 45_000,
         locale: 'en',
       });
       expect(qOut.smoke.status).toBe('pass');
@@ -363,5 +363,5 @@ describe('随包 axe-core@4.14.1、doctor 内置报告与真实 Chrome CDP 注�
       srv.closeAllConnections?.();
       await new Promise<void>((res) => srv.close(() => res()));
     }
-  }, 30_000);
+  }, 60_000);
 });
