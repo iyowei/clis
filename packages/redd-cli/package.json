@@ -1,6 +1,6 @@
 {
   "name": "@iyowei/redd-cli",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Template-driven Redis 8 provisioning CLI for Podman / Docker (Linux / macOS / Windows) and Kubernetes (Helm): deterministic hardware sizing formulas, Redis 8 ACL v2, 100% collision-free fingerprint isolation, and interactive terminal wizard. 模板化 Redis 8 高性能部署装配 CLI。",
   "keywords": [
     "acl",
@@ -54,7 +54,7 @@
     "@iyowei/cli-tty": "1.0.0",
     "@iyowei/cli-updater": "1.0.0",
     "@iyowei/db-state": "1.0.0",
-    "@iyowei/redd": "0.1.0"
+    "@iyowei/redd": "1.0.0"
   },
   "engines": {
     "node": ">=22.18.0"
