@@ -182,17 +182,8 @@ export interface CleanupManager {
   dispose: () => void;
 }
 
-export const killChildGracefully = async (
-  child: ChildProcess,
-  waitMs = 300,
-): Promise<void> => {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    return;
-  }
-  await new Promise<void>((resolve) => {
+const waitForChildExit = (child: ChildProcess, waitMs: number): Promise<void> =>
+  new Promise<void>((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) {
       resolve();
       return;
@@ -208,12 +199,25 @@ export const killChildGracefully = async (
     };
     child.once('exit', onExit);
   });
+
+export const killChildGracefully = async (
+  child: ChildProcess,
+  waitMs = 300,
+): Promise<void> => {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    return;
+  }
+  await waitForChildExit(child, waitMs);
   if (child.exitCode === null && child.signalCode === null) {
     try {
       child.kill('SIGKILL');
     } catch {
-      // already exited
+      return;
     }
+    await waitForChildExit(child, 1500);
   }
 };
 

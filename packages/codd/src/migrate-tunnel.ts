@@ -5,11 +5,15 @@
  * - 主动 TCP 探活确认本地端口真正就绪后再返回, 消除竞态 `ECONNREFUSED`;
  * - 接入 `CleanupManager`, 保证正常完成、异常或 `SIGINT`/`SIGTERM` 时彻底终止 SSH 子进程无僵尸残留。
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createConnection, createServer } from 'node:net';
 
 import { type CoddLocale, loc } from './locale.ts';
-import { type CleanupManager, resolveSshBinary } from './migrate-exec.ts';
+import {
+  type CleanupManager,
+  killChildGracefully,
+  resolveSshBinary,
+} from './migrate-exec.ts';
 import { MigrateError } from './migrate-types.ts';
 import { redactMongoUris } from './migrate-uri.ts';
 import { parseSshInput } from './ssh.ts';
@@ -106,32 +110,6 @@ const probeTcpPortOnce = (
     sock.once('error', () => done(false));
   });
 
-const terminateChild = async (child: ChildProcess): Promise<void> => {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    return;
-  }
-  await Promise.race([
-    new Promise<void>((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        resolve();
-        return;
-      }
-      child.once('exit', () => resolve());
-    }),
-    new Promise<void>((resolve) => setTimeout(resolve, 400)),
-  ]);
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      // ignore
-    }
-  }
-};
-
 export interface OpenSshTunnelOptions {
   sshTarget: string | ParsedSshTarget;
   remoteHost: string;
@@ -209,7 +187,7 @@ export const openSshTunnel = async (
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
-    await terminateChild(child);
+    await killChildGracefully(child, 400);
     untrack?.();
   };
   const removeHook = cleanup?.addHook(close);
