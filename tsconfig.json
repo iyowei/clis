@@ -19,8 +19,11 @@
       "@iyowei/cli-updater": ["./packages/cli-updater/src/index.ts"],
       "@iyowei/cli-i18n": ["./packages/cli-i18n/src/index.ts"],
       "@iyowei/cli-tty": ["./packages/cli-tty/src/index.ts"],
+      "@iyowei/db-state": ["./packages/db-state/src/index.ts"],
       "@iyowei/rim": ["./packages/rim/src/index.ts"],
-      "@iyowei/doze": ["./packages/doze/src/index.ts"]
+      "@iyowei/doze": ["./packages/doze/src/index.ts"],
+      "@iyowei/watermark": ["./packages/watermark/src/index.ts"],
+      "@iyowei/redd": ["./packages/redd/src/index.ts"]
     },
 
     "strict": true,
