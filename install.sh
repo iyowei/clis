@@ -66,13 +66,14 @@ Supported tools:
 EOF
     # BEGIN:GENERATED_TOOLS_HELP_TOOLS_EN
     cat <<'EOF'
-  codd         @iyowei/codd-cli      Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
-  create-clis  create-clis           Standalone clis collection repository scaffolder
-  sweep        @iyowei/sweep-cli     Multi-toolchain workspace cleaner
-  fan          @iyowei/fan-cli       macOS AppleSMC fan monitor & controller (macOS only)
-  wake         @iyowei/wake-cli      Subnet-aware Wake-on-LAN & SSH relay CLI
-  rim          @iyowei/rim-cli       All-in-one website audit & release gate (proto, sec, perf, quality, load)
-  doze         @iyowei/doze-cli      Cross-OS remote sleep CLI via SSH (Windows / Linux / macOS)
+  codd         @iyowei/codd-cli       Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
+  create-clis  create-clis            Standalone clis collection repository scaffolder
+  sweep        @iyowei/sweep-cli      Multi-toolchain workspace cleaner
+  fan          @iyowei/fan-cli        macOS AppleSMC fan monitor & controller (macOS only)
+  wake         @iyowei/wake-cli       Subnet-aware Wake-on-LAN & SSH relay CLI
+  rim          @iyowei/rim-cli        All-in-one website audit & release gate (proto, sec, perf, quality, load)
+  doze         @iyowei/doze-cli       Cross-OS remote sleep CLI via SSH (Windows / Linux / macOS)
+  watermark    @iyowei/watermark-cli  High-performance image watermarking CLI powered by libvips
 EOF
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     cat <<'EOF'
@@ -94,7 +95,7 @@ Options:
 EOF
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
     # END:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
@@ -115,13 +116,14 @@ clis 统一一键安装脚本 (macOS / Linux)
 EOF
   # BEGIN:GENERATED_TOOLS_HELP_TOOLS_ZH
   cat <<'EOF'
-  codd         @iyowei/codd-cli      模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
-  create-clis  create-clis           独立 clis 集合仓脚手架生成器
-  sweep        @iyowei/sweep-cli     通用多技术栈工作区清理器
-  fan          @iyowei/fan-cli       macOS 风扇查看与手动控制器 (仅 macOS)
-  wake         @iyowei/wake-cli      跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
-  rim          @iyowei/rim-cli       开箱即用的站点体检与上线门禁 (协议 / 安全 / 性能 / 质量 / 压测)
-  doze         @iyowei/doze-cli      跨平台远程休眠与睡眠锁诊断工具 (Windows / Linux / macOS)
+  codd         @iyowei/codd-cli       模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
+  create-clis  create-clis            独立 clis 集合仓脚手架生成器
+  sweep        @iyowei/sweep-cli      通用多技术栈工作区清理器
+  fan          @iyowei/fan-cli        macOS 风扇查看与手动控制器 (仅 macOS)
+  wake         @iyowei/wake-cli       跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
+  rim          @iyowei/rim-cli        开箱即用的站点体检与上线门禁 (协议 / 安全 / 性能 / 质量 / 压测)
+  doze         @iyowei/doze-cli       跨平台远程休眠与睡眠锁诊断工具 (Windows / Linux / macOS)
+  watermark    @iyowei/watermark-cli  命令行图片水印工具 (基于 libvips 的高性能贴图)
 EOF
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   cat <<'EOF'
@@ -143,7 +145,7 @@ EOF
 EOF
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
-环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
@@ -321,7 +323,8 @@ Select a CLI tool to install:
   5) wake         (Subnet-aware Wake-on-LAN & SSH relay CLI)
   6) rim          (All-in-one website audit & release gate)
   7) doze         (Cross-OS remote sleep CLI via SSH)
-Enter choice [1-7]: "
+  8) watermark    (High-performance image watermarking CLI powered by libvips)
+Enter choice [1-8]: "
         # END:GENERATED_TOOLS_MENU_EN
       else
         # BEGIN:GENERATED_TOOLS_MENU_ZH
@@ -334,7 +337,8 @@ Enter choice [1-7]: "
   5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)
   6) rim          (全链路站点体检与上线门禁)
   7) doze         (跨平台 SSH 远程休眠与睡眠锁诊断)
-输入序号 [1-7]: "
+  8) watermark    (命令行图片水印工具 (基于 libvips 的高性能贴图))
+输入序号 [1-8]: "
         # END:GENERATED_TOOLS_MENU_ZH
       fi
       if [ "$_tty_out" = "stdout" ]; then
@@ -357,6 +361,7 @@ Enter choice [1-7]: "
       5|wake) TOOL_ARG="wake" ;;
       6|rim) TOOL_ARG="rim" ;;
       7|doze) TOOL_ARG="doze" ;;
+      8|watermark) TOOL_ARG="watermark" ;;
       # END:GENERATED_TOOLS_MENU_CASE
       "") ;;
       *)
@@ -373,12 +378,12 @@ Enter choice [1-7]: "
     _hint_url="${EXPLICIT_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}"
     if [ "$IS_EN" -eq 1 ]; then
       # BEGIN:GENERATED_TOOLS_NO_TOOL_EN
-      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim|doze>, for example:
+      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark>, for example:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
       # END:GENERATED_TOOLS_NO_TOOL_EN
     fi
     # BEGIN:GENERATED_TOOLS_NO_TOOL_ZH
-    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim|doze>, 例如:
+    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark>, 例如:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
     # END:GENERATED_TOOLS_NO_TOOL_ZH
   fi
@@ -450,8 +455,17 @@ resolve_tool_spec() {
       DIST_FILE="cli.js"
       ONLY_OS="all"
       ;;
+    watermark|watermark-cli|@iyowei/watermark-cli)
+      TOOL_KEY="watermark"
+      TOOL_PREFIX="WATERMARK"
+      PKG_NAME="@iyowei/watermark-cli"
+      BIN_NAME="watermark"
+      ENTRY_FILE="watermark.mjs"
+      DIST_FILE="cli.js"
+      ONLY_OS="all"
+      ;;
     *)
-      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim, doze)"
+      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark)"
       ;;
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   esac
@@ -468,6 +482,7 @@ get_tool_env() {
     wake:INSTALLER_URL)          printf '%s' "${WAKE_INSTALLER_URL:-}" ;;
     rim:INSTALLER_URL)           printf '%s' "${RIM_INSTALLER_URL:-}" ;;
     doze:INSTALLER_URL)          printf '%s' "${DOZE_INSTALLER_URL:-}" ;;
+    watermark:INSTALLER_URL)     printf '%s' "${WATERMARK_INSTALLER_URL:-}" ;;
     codd:BUN_URL)                printf '%s' "${CODD_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     create-clis:BUN_URL)         printf '%s' "${CREATE_CLIS_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     sweep:BUN_URL)               printf '%s' "${SWEEP_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
@@ -475,6 +490,7 @@ get_tool_env() {
     wake:BUN_URL)                printf '%s' "${WAKE_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     rim:BUN_URL)                 printf '%s' "${RIM_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     doze:BUN_URL)                printf '%s' "${DOZE_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    watermark:BUN_URL)           printf '%s' "${WATERMARK_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     codd:BUN_VERSION)            printf '%s' "${CODD_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     create-clis:BUN_VERSION)     printf '%s' "${CREATE_CLIS_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     sweep:BUN_VERSION)           printf '%s' "${SWEEP_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
@@ -482,6 +498,7 @@ get_tool_env() {
     wake:BUN_VERSION)            printf '%s' "${WAKE_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     rim:BUN_VERSION)             printf '%s' "${RIM_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     doze:BUN_VERSION)            printf '%s' "${DOZE_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    watermark:BUN_VERSION)       printf '%s' "${WATERMARK_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     codd:REGISTRY)               printf '%s' "${CODD_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     create-clis:REGISTRY)        printf '%s' "${CREATE_CLIS_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     sweep:REGISTRY)              printf '%s' "${SWEEP_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
@@ -489,6 +506,7 @@ get_tool_env() {
     wake:REGISTRY)               printf '%s' "${WAKE_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     rim:REGISTRY)                printf '%s' "${RIM_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     doze:REGISTRY)               printf '%s' "${DOZE_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    watermark:REGISTRY)          printf '%s' "${WATERMARK_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     codd:VERSION)                printf '%s' "${CODD_VERSION:-${CLIS_VERSION:-}}" ;;
     create-clis:VERSION)         printf '%s' "${CREATE_CLIS_VERSION:-${CLIS_VERSION:-}}" ;;
     sweep:VERSION)               printf '%s' "${SWEEP_VERSION:-${CLIS_VERSION:-}}" ;;
@@ -496,6 +514,7 @@ get_tool_env() {
     wake:VERSION)                printf '%s' "${WAKE_VERSION:-${CLIS_VERSION:-}}" ;;
     rim:VERSION)                 printf '%s' "${RIM_VERSION:-${CLIS_VERSION:-}}" ;;
     doze:VERSION)                printf '%s' "${DOZE_VERSION:-${CLIS_VERSION:-}}" ;;
+    watermark:VERSION)           printf '%s' "${WATERMARK_VERSION:-${CLIS_VERSION:-}}" ;;
     codd:INSTALL_HOME)           printf '%s' "${CODD_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     create-clis:INSTALL_HOME)    printf '%s' "${CREATE_CLIS_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     sweep:INSTALL_HOME)          printf '%s' "${SWEEP_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
@@ -503,6 +522,7 @@ get_tool_env() {
     wake:INSTALL_HOME)           printf '%s' "${WAKE_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     rim:INSTALL_HOME)            printf '%s' "${RIM_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     doze:INSTALL_HOME)           printf '%s' "${DOZE_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    watermark:INSTALL_HOME)      printf '%s' "${WATERMARK_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     codd:BIN_DIR)                printf '%s' "${CODD_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     create-clis:BIN_DIR)         printf '%s' "${CREATE_CLIS_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     sweep:BIN_DIR)               printf '%s' "${SWEEP_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
@@ -510,6 +530,7 @@ get_tool_env() {
     wake:BIN_DIR)                printf '%s' "${WAKE_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     rim:BIN_DIR)                 printf '%s' "${RIM_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     doze:BIN_DIR)                printf '%s' "${DOZE_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    watermark:BIN_DIR)           printf '%s' "${WATERMARK_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     codd:NO_MODIFY_PATH)         printf '%s' "${CODD_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     create-clis:NO_MODIFY_PATH)  printf '%s' "${CREATE_CLIS_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     sweep:NO_MODIFY_PATH)        printf '%s' "${SWEEP_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
@@ -517,6 +538,7 @@ get_tool_env() {
     wake:NO_MODIFY_PATH)         printf '%s' "${WAKE_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     rim:NO_MODIFY_PATH)          printf '%s' "${RIM_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     doze:NO_MODIFY_PATH)         printf '%s' "${DOZE_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    watermark:NO_MODIFY_PATH)    printf '%s' "${WATERMARK_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     # END:GENERATED_TOOLS_GET_TOOL_ENV
   esac
 }
@@ -1531,7 +1553,7 @@ const isSafeVersionOrTag = (v) => {
   if (!v || v.startsWith(".") || v.startsWith("-")) return false;
   if (LOCAL_ARCHIVE_SPEC_RE.test(v)) return false;
   if (v.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(v)) return false;
-  if (/[/:\\]/.test(v)) return false;
+  if (/[\/:\\]/.test(v)) return false;
   if (v.split(/\s+/).some((tok) => tok.startsWith(".") || LOCAL_ARCHIVE_SPEC_RE.test(tok))) return false;
   return SAFE_SEMVER_OR_TAG_RE.test(v);
 };

@@ -1,0 +1,49 @@
+{
+  "name": "@iyowei/watermark-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "High-performance image watermarking CLI powered by libvips. 命令行图片水印工具 (基于 libvips 的高性能贴图)。",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/watermark-cli#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/watermark-cli"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "bin": {
+    "watermark": "bin/watermark.mjs"
+  },
+  "files": [
+    "bin/watermark.mjs",
+    "bin/bunfig.toml",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "dependencies": {
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/cli-tty": "1.0.0",
+    "@iyowei/cli-updater": "1.0.0",
+    "@iyowei/watermark": "0.1.0"
+  },
+  "scripts": {
+    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --external sharp --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test --preload ../cli-i18n/test-preload.ts"
+  }
+}

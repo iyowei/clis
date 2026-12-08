@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 clis 统一 Windows 一键安装脚本
 
@@ -58,13 +58,14 @@ Supported tools:
 '@ | Write-Output
     # BEGIN:GENERATED_TOOLS_HELP_TOOLS_EN
     @'
-  codd         @iyowei/codd-cli      Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
-  create-clis  create-clis           Standalone clis collection repository scaffolder
-  sweep        @iyowei/sweep-cli     Multi-toolchain workspace cleaner
-  fan          @iyowei/fan-cli       macOS only (exits with unsupported platform message on Windows)
-  wake         @iyowei/wake-cli      Subnet-aware Wake-on-LAN & SSH relay CLI
-  rim          @iyowei/rim-cli       All-in-one website audit & release gate (proto, sec, perf, quality, load)
-  doze         @iyowei/doze-cli      Cross-OS remote sleep CLI via SSH (Windows / Linux / macOS)
+  codd         @iyowei/codd-cli       Template-driven MongoDB 9.0 provisioning generator (Podman / K8s Helm)
+  create-clis  create-clis            Standalone clis collection repository scaffolder
+  sweep        @iyowei/sweep-cli      Multi-toolchain workspace cleaner
+  fan          @iyowei/fan-cli        macOS only (exits with unsupported platform message on Windows)
+  wake         @iyowei/wake-cli       Subnet-aware Wake-on-LAN & SSH relay CLI
+  rim          @iyowei/rim-cli        All-in-one website audit & release gate (proto, sec, perf, quality, load)
+  doze         @iyowei/doze-cli       Cross-OS remote sleep CLI via SSH (Windows / Linux / macOS)
+  watermark    @iyowei/watermark-cli  High-performance image watermarking CLI powered by libvips
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     @'
@@ -88,7 +89,7 @@ Options:
 '@ | Write-Output
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     @'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_ENV_EN
     @'
@@ -109,13 +110,14 @@ clis 统一一键安装脚本 (Windows PowerShell)
 '@ | Write-Output
   # BEGIN:GENERATED_TOOLS_HELP_TOOLS_ZH
   @'
-  codd         @iyowei/codd-cli      模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
-  create-clis  create-clis           独立 clis 集合仓脚手架生成器
-  sweep        @iyowei/sweep-cli     通用多技术栈工作区清理器
-  fan          @iyowei/fan-cli       仅支持 macOS (Windows 将直接提示不支持并中止)
-  wake         @iyowei/wake-cli      跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
-  rim          @iyowei/rim-cli       开箱即用的站点体检与上线门禁 (协议 / 安全 / 性能 / 质量 / 压测)
-  doze         @iyowei/doze-cli      跨平台远程休眠与睡眠锁诊断工具 (Windows / Linux / macOS)
+  codd         @iyowei/codd-cli       模板化 MongoDB 9.0 部署装配器 (Podman / K8s Helm)
+  create-clis  create-clis            独立 clis 集合仓脚手架生成器
+  sweep        @iyowei/sweep-cli      通用多技术栈工作区清理器
+  fan          @iyowei/fan-cli        仅支持 macOS (Windows 将直接提示不支持并中止)
+  wake         @iyowei/wake-cli       跨网段 Wake-on-LAN 与 SSH 中继远程唤醒器
+  rim          @iyowei/rim-cli        开箱即用的站点体检与上线门禁 (协议 / 安全 / 性能 / 质量 / 压测)
+  doze         @iyowei/doze-cli       跨平台远程休眠与睡眠锁诊断工具 (Windows / Linux / macOS)
+  watermark    @iyowei/watermark-cli  命令行图片水印工具 (基于 libvips 的高性能贴图)
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   @'
@@ -139,7 +141,7 @@ clis 统一一键安装脚本 (Windows PowerShell)
 '@ | Write-Output
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   @'
-环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   @'
@@ -250,8 +252,19 @@ function Resolve-ToolSpec {
         OnlyOs = 'all'
       }
     }
+    { $_ -in @('watermark', 'watermark-cli', '@iyowei/watermark-cli') } {
+      return @{
+        Key = 'watermark'
+        EnvPrefix = 'WATERMARK'
+        PackageName = '@iyowei/watermark-cli'
+        BinName = 'watermark'
+        EntryFile = 'watermark.mjs'
+        DistFile = 'cli.js'
+        OnlyOs = 'all'
+      }
+    }
     default {
-      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, rim, doze)"
+      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark)"
     }
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   }
@@ -303,7 +316,8 @@ function Prompt-ToolIfNeeded {
           Write-Host '  5) wake         (Subnet-aware Wake-on-LAN & SSH relay CLI)'
           Write-Host '  6) rim          (All-in-one website audit & release gate)'
           Write-Host '  7) doze         (Cross-OS remote sleep CLI via SSH)'
-          $choice = Read-Host 'Enter choice [1-7]'
+          Write-Host '  8) watermark    (High-performance image watermarking CLI powered by libvips)'
+          $choice = Read-Host 'Enter choice [1-8]'
           # END:GENERATED_TOOLS_MENU_EN
         } else {
           Write-Host '请选择要安装的 CLI 工具:'
@@ -315,7 +329,8 @@ function Prompt-ToolIfNeeded {
           Write-Host '  5) wake         (跨网段 Wake-on-LAN 与 SSH 中继唤醒器)'
           Write-Host '  6) rim          (全链路站点体检与上线门禁)'
           Write-Host '  7) doze         (跨平台 SSH 远程休眠与睡眠锁诊断)'
-          $choice = Read-Host '输入序号 [1-7]'
+          Write-Host '  8) watermark    (命令行图片水印工具 (基于 libvips 的高性能贴图))'
+          $choice = Read-Host '输入序号 [1-8]'
           # END:GENERATED_TOOLS_MENU_ZH
         }
         switch ($choice.Trim()) {
@@ -334,6 +349,8 @@ function Prompt-ToolIfNeeded {
           'rim' { return 'rim' }
           '7' { return 'doze' }
           'doze' { return 'doze' }
+          '8' { return 'watermark' }
+          'watermark' { return 'watermark' }
           # END:GENERATED_TOOLS_MENU_SWITCH
           default { Fail-Install "无效选择: $choice" }
         }
@@ -1046,7 +1063,7 @@ const isSafeVersionOrTag = (v) => {
   if (!v || v.startsWith(".") || v.startsWith("-")) return false;
   if (LOCAL_ARCHIVE_SPEC_RE.test(v)) return false;
   if (v.startsWith("~") && !/^~(?:\s*[vV]?\d|=)/.test(v)) return false;
-  if (/[/:\\]/.test(v)) return false;
+  if (/[\/:\\]/.test(v)) return false;
   if (v.split(/\s+/).some((tok) => tok.startsWith(".") || LOCAL_ARCHIVE_SPEC_RE.test(tok))) return false;
   return SAFE_SEMVER_OR_TAG_RE.test(v);
 };

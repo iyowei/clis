@@ -25,6 +25,7 @@
 - **`@iyowei/wake-cli`**: `wake` 命令行工具, 支持本机子网 Wake-on-LAN 唤醒与 SSH 中继故障转移, 安装与用法见 [README](packages/wake-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/wake`](packages/wake/README.zh-CN.md))。
 - **`@iyowei/rim-cli`**: `rim` 命令行工具, 开箱即用的全链路网站体检与上线门禁 (协议、安全与 TLS、Lighthouse 性能、冒烟/死链/无障碍、受控压测), 安装与用法见 [README](packages/rim-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/rim`](packages/rim/README.zh-CN.md))。
 - **`@iyowei/doze-cli`**: `doze` 跨平台 SSH 远程休眠与睡眠锁诊断命令行工具 (Windows / Linux / macOS; 当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/doze-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/doze`](packages/doze/README.zh-CN.md))。
+- **`@iyowei/watermark-cli`**: 命令行图片水印工具 (基于 libvips 的高性能贴图), 安装与用法见 [README](packages/watermark-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/watermark`](packages/watermark/README.zh-CN.md))。
 
 ## 写工具时守的几条规矩
 

@@ -152,6 +152,28 @@
         "desc": "Cross-OS remote sleep CLI via SSH (Windows / Linux / macOS)",
         "macosOnly": false
       }
+    },
+    {
+      "id": "watermark",
+      "bin": "watermark",
+      "package": "@iyowei/watermark-cli",
+      "apiPackage": "@iyowei/watermark",
+      "cliDir": "packages/watermark-cli",
+      "apiDir": "packages/watermark",
+      "envPrefix": "WATERMARK",
+      "aliases": ["watermark", "watermark-cli", "@iyowei/watermark-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "watermark.mjs",
+      "distFile": "cli.js",
+      "descZh": "命令行图片水印工具 (基于 libvips 的高性能贴图)",
+      "descEn": "High-performance image watermarking CLI powered by libvips",
+      "homebrew": {
+        "desc": "High-performance image watermarking CLI powered by libvips",
+        "macosOnly": false,
+        "bundleMode": "offline-bundle",
+        "nativeScopes": ["@img"],
+        "caveats": "watermark bundles sharp and its prebuilt libvips binaries for offline use (no network needed at install time).\nRun `watermark --help` for usage; supports PNG, JPEG, WebP, GIF, TIFF, AVIF, SVG and BMP inputs."
+      }
     }
   ]
 }
