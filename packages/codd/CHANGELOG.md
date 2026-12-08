@@ -1,3 +1,16 @@
+# @iyowei/codd [1.7.0](https://github.com/iyowei/clis/compare/@iyowei/codd@1.6.1...@iyowei/codd@1.7.0) (2026-12-08)
+
+
+### Bug Fixes
+
+* 统一 codd 子进程终止逻辑并在 SIGKILL 后等待退出 ([b1771ec](https://github.com/iyowei/clis/commit/b1771ec6a95e0066b4e8e2557db14a1b76d42ba2))
+
+
+### Features
+
+* **codd:** 补全 Podman .env.secrets.tmpl 凭据模板 ([140549b](https://github.com/iyowei/clis/commit/140549bc477e9c11e6a9a56aa23804c182212dff))
+* 升级 codd 无敏伴生锁架构并新增 migrate 数据库迁移 ([6a39e54](https://github.com/iyowei/clis/commit/6a39e545c494236efcb651ab3f478c55b93c4460))
+
 ## @iyowei/codd [1.6.1](https://github.com/iyowei/clis/compare/@iyowei/codd@1.6.0...@iyowei/codd@1.6.1) (2026-12-05)
 
 
