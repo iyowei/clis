@@ -1,3 +1,10 @@
+## @iyowei/codd [1.7.1](https://github.com/iyowei/clis/compare/@iyowei/codd@1.7.0...@iyowei/codd@1.7.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* 为 codd 与 redd 构建脚本补充 db-state 冷启动兜底构建 ([66a4061](https://github.com/iyowei/clis/commit/66a4061180eb52598b05a6821f1cc39efbf48263))
+
 # @iyowei/codd [1.7.0](https://github.com/iyowei/clis/compare/@iyowei/codd@1.6.1...@iyowei/codd@1.7.0) (2026-12-08)
 
 
