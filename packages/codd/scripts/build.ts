@@ -4,7 +4,13 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -152,6 +158,20 @@ const runBuild = (): number => {
     { stdio: 'inherit' },
   );
   if (bundle.status !== 0) return bundle.status ?? 1;
+
+  // 2.5 确保工作区私有共享库 @iyowei/db-state 已产出类型声明 (独立 prepublishOnly 冷启动兜底)
+  const dbStateDir = resolve(PACKAGE_ROOT, '../db-state');
+  if (
+    !existsSync(join(dbStateDir, 'dist/index.d.ts')) &&
+    existsSync(join(dbStateDir, 'package.json'))
+  ) {
+    const depBuild = spawnSync('bun', ['run', 'build'], {
+      cwd: dbStateDir,
+      stdio: ['ignore', 'inherit', 'inherit'],
+      timeout: 120_000,
+    });
+    if (depBuild.status !== 0) return depBuild.status ?? 1;
+  }
 
   // 3. 类型声明: 独立 tsconfig.build.json (emitDeclarationOnly; --no-install 防误拉外部包)
   const types = spawnSync(
