@@ -23,7 +23,7 @@
 
 ## 2. 把 GitHub Actions 踩坑压成 14 条静态红线
 
-很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` (协同 `scripts/lib/lint-cross-platform-hooks.ts`、`scripts/lib/lint-cross-platform-mask.ts` 与 `scripts/lib/lint-cross-platform-scan.ts`) 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 与远端真机上摔过的 14 类坑钉死在本地。
+很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` (协同 `scripts/lib/lint-cross-platform-hooks.ts`、`scripts/lib/lint-cross-platform-mask.ts` 与 `scripts/lib/lint-cross-platform-scan.ts`) 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 与远端真机上摔过的 15 类坑钉死在本地。
 
 其中有三类坑哪怕老手也很容易大意踩中:
 
@@ -31,7 +31,7 @@
 - **macOS 代理扫描超时 (`darwin-usr-bin-make`)**: 测试里想跑一下 `make`, 随手写个 `make` 或 `/usr/bin/make`, 本地机器因为早就装好命令行工具、路径也在缓存里, 毫秒级就过了; 到了 macOS 隔离 `HOME` 的冷启动虚拟机上, `/usr/bin/make` 其实是交给 `xcrun` (macOS 定位 Xcode 命令行工具的代理跳板程序) 分发的空壳, 冷启动下会满系统扫描工具链导致直接卡超时, 必须改调 `/Library/Developer/CommandLineTools/usr/bin/make` 或走依赖注入桩。
 - **Windows 命令行字符天花板 (`python-inline-arg`)**: Windows 底层创建进程的原生接口 `CreateProcessW` 整条命令行上限只有 32,767 个字符。测试要是用模板往 `python -c` 里塞大段内联代码, 在 POSIX 上跑得好好的, 到 Windows 一旦撑破上限就会以 `status: null` 静默崩溃, 所以超过 120 字符的内联字面量以外的动态参数一律禁传, 改写进临时文件或走标准输入。
 
-除了这三条最反直觉的写法, 完整 14 条红线覆盖了从环境变量回退、路径切分、`shim` (包管理器生成的命令包装入口, 在 POSIX 下是软链或脚本, Windows 下则是 `.cmd` 与 `.ps1` 包装文件)、Windows 裸名 `cwd` 劫持、macOS 伪终端回显、Windows 只读句柄 `fsync` 到并发超时余量的全链路拦截,
+除了这三条最反直觉的写法, 完整 15 条红线覆盖了从环境变量回退、路径切分、`shim` (包管理器生成的命令包装入口, 在 POSIX 下是软链或脚本, Windows 下则是 `.cmd` 与 `.ps1` 包装文件)、Windows 裸名 `cwd` 劫持、PowerShell `-Command` 传参陷阱、macOS 伪终端回显、Windows 只读句柄 `fsync` 到并发超时余量的全链路拦截,
 
 | 规则号                        | 拦截对象                                                                                                         | 真实踩坑诱因                                                                       |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -49,6 +49,7 @@
 | `test-hook-timeout`           | 含重夹具测试的清理钩子未设扩展超时                                                                               | 并发下文件清理撞穿 Bun 默认 5s 钩子超时限制                                        |
 | `test-subprocess-timeout`     | 外部子进程、`makeTempRepo`、多子进程 (含同文件辅助函数传递调用与循环内拉起)、内外超时失配与真机 COM 测试超时不足 | 冷启动 VM、ARM 并发与真机 PowerShell COM 轻易撞穿 Bun 默认 5s/30s 超时触发偶发红灯 |
 | `win32-bare-exec-cwd`         | 生产源码裸名调用 `reg.exe` / `powershell.exe` / `git` 等系统命令                                                 | Windows `CreateProcessW` 优先检索当前工作目录 `cwd`, 引发二进制劫持                |
+| `pwsh-command-args`           | PowerShell `-Command` 脚本混用 `$args[...]` 传后续参数                                                           | PowerShell `-Command` 将后续参数按空格拼入脚本而非绑定 `$args`, 必报语法错         |
 
 确实有些跨平台语义暂时没法靠文本规则静态拦住, 比如单测构建固定路径样例时必须显式传递 `POSIX_STYLE` / `WIN32_STYLE` 并让 `platform` 参数贯穿内部逻辑, Windows 下对比 `LCOV` (行覆盖率标准报告格式, 源码行以 `SF:` 开头) 路径前缀要忽略盘符大小写, 以及把 `AppleSMC` 与 `LaunchDaemon` 一类系统专属接口解耦成可注入参数等, 这些都收口在 [AGENTS.md](../../AGENTS.md) 的防线清单里作为编码纪律人工守住。
 

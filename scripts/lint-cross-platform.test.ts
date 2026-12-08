@@ -421,37 +421,53 @@ describe('lint-cross-platform 扩展规则与全仓基线', () => {
     ).toEqual([]);
   });
 
-  test('拦截生产包源码对外部二进制的裸名 spawn/execFile (防 Windows CWD 劫持), 放行绝对路径与测试文件', () => {
-    const bareReg =
-      "spawnSync('reg.exe', ['query', 'HKCU\\\\Control Panel'], { encoding: 'utf8' });\n";
+  test('拦截生产包源码裸名 spawn、PowerShell -Command $args[0] 与路径 .toEndWith("/...")', () => {
+    const rules = (f: string, src: string): string[] =>
+      scanSourceForCrossPlatformIssues(f, src).map((x) => x.rule);
     expect(
-      scanSourceForCrossPlatformIssues(
+      rules(
         'packages/demo/src/detect.ts',
-        bareReg,
-      ).map((f) => f.rule),
+        "spawnSync('reg.exe', ['query', 'HKCU\\\\Control Panel']);\n",
+      ),
     ).toEqual(['win32-bare-exec-cwd']);
-
-    const bareGit = "spawnSync('git', ['config', 'user.name']);\n";
     expect(
-      scanSourceForCrossPlatformIssues(
+      rules(
         'packages/demo/src/variables.ts',
-        bareGit,
-      ).map((f) => f.rule),
+        "spawnSync('git', ['config', 'user.name']);\n",
+      ),
     ).toEqual(['win32-bare-exec-cwd']);
-
-    const absDefaults = "spawnSync('/usr/bin/defaults', ['read', '-g']);\n";
     expect(
-      scanSourceForCrossPlatformIssues(
+      rules(
         'packages/demo/src/detect.ts',
-        absDefaults,
+        "spawnSync('/usr/bin/defaults', ['read', '-g']);\n",
       ),
     ).toEqual([]);
-
     expect(
-      scanSourceForCrossPlatformIssues(
+      rules(
         'packages/demo/src/variables.test.ts',
         "spawnSync('git', ['status'], { timeout: 20_000 });\n",
       ),
+    ).toEqual([]);
+    expect(
+      rules(
+        'src/win.test.ts',
+        "spawnSync(psBin, ['-NoProfile', '-Command', 'ParseFile($args[0])', psFile], { timeout: 20_000 });\n",
+      ),
+    ).toEqual(['pwsh-command-args']);
+    expect(
+      rules(
+        'src/win.test.ts',
+        "spawnSync(psBin, ['-NoProfile', '-Command', 'ParseFile($env:SCRIPT_PATH)'], { env: { ...process.env, SCRIPT_PATH: psFile }, timeout: 20_000 });\n",
+      ),
+    ).toEqual([]);
+    expect(
+      rules(
+        'src/path.test.ts',
+        'expect(result.bundleDirs[0]).toEndWith(`/app-${fp}`);\n',
+      ),
+    ).toEqual(['posix-on-runtime-home']);
+    expect(
+      rules('src/path.test.ts', 'expect(targetUrl).toEndWith("/health");\n'),
     ).toEqual([]);
   });
 

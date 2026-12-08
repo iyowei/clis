@@ -16,7 +16,8 @@
  * - win32-fsync-readonly-fd: 禁止对 `openSync(..., 'r')` 只读句柄调用 `fsyncSync` (Win32 `FlushFileBuffers` 需要写权限, 必报 EPERM);
  * - test-hook-timeout:       含扩展超时/重夹具文件的 I/O 或子进程测试钩子 (beforeEach/afterEach/beforeAll/afterAll) 须显式设 >=10_000ms 超时 (防 Bun 默认 5s 超时);
  * - test-subprocess-timeout: 测试与测试夹具中的 spawnSync/execFileSync 外部子进程超时须 >=10_000ms, 且单条测试经直接/本地辅助函数传递调用 >=3 次、循环内拉起子进程或内层子进程超时 >=10_000ms 时外层 test() 须显式设扩展超时 (防 3~4 核冷启动 CI VM / xcrun 代理 5s 抖动);
- * - win32-bare-exec-cwd:     生产包源码 (`packages/<pkg>/src/`) 禁止向 spawn/execFile 传无路径分隔符的裸可执行文件名 (Windows CreateProcessW 优先搜索 cwd 导致任意目录二进制劫持)。
+ * - win32-bare-exec-cwd:     生产包源码 (`packages/<pkg>/src/`) 禁止向 spawn/execFile 传无路径分隔符的裸可执行文件名 (Windows CreateProcessW 优先搜索 cwd 导致任意目录二进制劫持);
+ * - pwsh-command-args:       禁止向 pwsh / powershell 的 `-Command` 传 `$args[...]` 搭配后续 CLI 参数 (PowerShell `-Command` 会把后续参数拼入命令串而非绑定 `$args`, 请改用 `$env:...` 环境变量传参)。
  *
  * 用法: bun scripts/lint-cross-platform.ts
  * 退出码: 0 全绿; 1 检出违规 (逐条输出规则号、路径与行号)。
@@ -41,7 +42,8 @@ export type CrossPlatformRuleId =
   | 'win32-fsync-readonly-fd'
   | 'test-hook-timeout'
   | 'test-subprocess-timeout'
-  | 'win32-bare-exec-cwd';
+  | 'win32-bare-exec-cwd'
+  | 'pwsh-command-args';
 
 export interface CrossPlatformFinding {
   rule: CrossPlatformRuleId;
@@ -156,6 +158,8 @@ const RULE_MESSAGES: Record<CrossPlatformRuleId, string> = {
     '测试/夹具中的 spawnSync/execFileSync 超时低于 10_000ms, 冷启动 3~4 核 CI VM 或 macOS xcrun 代理易触发偶发超时, 请设 >= 20_000ms',
   'win32-bare-exec-cwd':
     '生产包源码禁止对外部二进制做裸名 spawn/execFile (Windows CreateProcessW 优先检索 cwd 致任意目录劫持), 请改用 SystemRoot/System32 或严格绝对 PATH 解析',
+  'pwsh-command-args':
+    'PowerShell -Command 不会将后续 argv 绑定到 $args (而是按空格拼成整段命令文本导致语法错误), 请改用环境变量 ($env:...) 或 -File 传参',
 };
 
 function pushRule(
@@ -234,7 +238,10 @@ function checkCoreRules(
     ) ||
       (ctx.isTest &&
         !ctx.fileNormalizesSlashes &&
-        /\.startsWith\(\s*`\$\{[^}]+\}\/`\s*\)/.test(codeNoComment)))
+        (/\.startsWith\(\s*`\$\{[^}]+\}\/`\s*\)/.test(codeNoComment) ||
+          /(?:Dir|Dirs|Path|Paths|File|Files)\b[^)]*\)\.toEndWith\(\s*(?:`\/|['"]\/)/.test(
+            sliceWindow(lines, idx, 0, 2),
+          ))))
   ) {
     pushRule(findings, ctx, 'posix-on-runtime-home');
   }
@@ -407,6 +414,17 @@ function checkExtendedRules(
       pushRule(findings, ctx, 'win32-bare-exec-cwd');
     }
   }
+
+  // 15. pwsh-command-args
+  if (
+    !hasRuleIgnore(lines, idx, 'pwsh-command-args') &&
+    /['"]-Command['"]/i.test(codeNoComment)
+  ) {
+    const cmdWin = sliceWindow(lines, idx, 0, 5);
+    if (/\$args\s*\[/.test(cmdWin) && !/&\s*\{/.test(cmdWin)) {
+      pushRule(findings, ctx, 'pwsh-command-args');
+    }
+  }
 }
 
 /** 扫描单份源码文本并返回跨平台红线违规项 (纯函数, 便于单测直接覆盖) */
@@ -488,7 +506,7 @@ export function scanRepoCrossPlatformIssues(
 function main(): void {
   const findings = scanRepoCrossPlatformIssues();
   if (findings.length === 0) {
-    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (14 项红线规则零违规)\n');
+    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (15 项红线规则零违规)\n');
     return;
   }
   process.stderr.write(`检出 ${findings.length} 项跨平台 CI 红线违规:\n`);
