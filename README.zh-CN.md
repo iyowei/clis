@@ -32,7 +32,7 @@
 
 1. **给人用, 也给 AI 用**: 写操作都留了非交互参数 (如 `--yes`), 没终端交互直接报错退出而不是卡死; 危险动作默认先预览或 `--dry-run`, 护栏写死在代码里; 输出和报错统一支持 `--json` (`{ ok: false, error: { code, message } }`), 背后再配一套同名的 `@iyowei/<name>` 可编程 API。
 2. **按 [clig.dev](https://clig.dev) 的直觉来**: `stdout` 只放主数据, 进度和报错全走 `stderr`; 任何命令都能随时 `-h` / `--help` 看真实示例; 报错要说清原因和下一步怎么改。
-3. **守老规矩 (POSIX / GNU)**: 常见短旗标 (`-h` / `-V`)、长选项统一用 `kebab-case`, 支持 `--` 结束选项解析, 退出码老老实实用 `0` / `1` / `130`。
+3. **守老规矩 (POSIX / GNU)**: 常见短旗标 (`-h` / `-V`), 长选项统一用 `kebab-case`, 支持 `--` 结束选项解析, 退出码老老实实用 `0` / `1` / `130`。
 4. **尊重 `NO_COLOR` ([no-color.org](https://no-color.org))**: 设了 `NO_COLOR`、遇到 `TERM=dumb` 或输出被重定向时, 把 ANSI 颜色剥干净; 关键状态同时配 `✓` / `!` / `✗`, 不靠颜色硬撑。
 5. **别弄脏家目录 (XDG)**: 配置收进 `~/.config/<tool>/`, 私有运行时收进 `~/.local/share/clis/runtime` (Windows 走 `%APPDATA%` / `%LOCALAPPDATA%`), 不在 `~` 根目录散落点文件。
 6. **核心逻辑和壳分开 (12-Factor CLI)**: 干活的代码留在无副作用的 API 包 (`@iyowei/<name>`), CLI 包 (`@iyowei/<name>-cli`) 只做参数解析和终端输出; 默认输出克制不啰嗦, 配置优先级固定为「命令行旗标 > 工具环境变量 > `CLIS_*` > 配置文件 > 默认值」。
