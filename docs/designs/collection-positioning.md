@@ -41,7 +41,7 @@
 - 不把通用 AI 研发工作流技能与跨语言转写框架耦合进产品仓 (通用治理技能与转写流水线已归口独立技能库, 本仓聚焦 CLI 产品与仓库级工程门禁);
 - 不在冷启动收益未显现时为 `@iyowei/cli-updater` 拆出多 chunk 懒加载产物 (维持单文件零外依分发, 决策与触发重审阈值见 [ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md) 与 [技术债登记](tech-debt.md) `TD-09`);
 - 不再维护 CLI 层「正则中文→英文反译表」 (所有领域报错、告警与状态文本由各 API 包源头按 `locale` 原生双语生成, 并由 `lint:cli` 强制校验 `--lang en` 零 CJK 泄漏);
-- 不把仓内私有共享库 (`@iyowei/cli-i18n` / `@iyowei/cli-tty` / `@iyowei/cli-updater`) 公开发布到 npm, 始终以 `devDependencies` 在构建期内联进各 CLI 单文件产物 (详见 [包分类与发布协议](package-classification.md));
+- 不把仓内私有共享库 (`@iyowei/cli-i18n` / `@iyowei/cli-tty` / `@iyowei/cli-updater` / `@iyowei/db-state`) 公开发布到 npm, 始终以 `devDependencies` 在构建期内联进各产物包 (详见 [包分类与发布协议](package-classification.md));
 - 不急于为各 CLI 抽象重型共享参数解析框架 (各 CLI 现行零依赖手写解析器轻量且贴合各自子命令语义, 仅在后续新增工具出现明显重复维护痛点时再评估收敛);
 - 不对仓内工程治理、设计文档与 ADR 做全量中英双语维护 (面向外部用户与贡献者的根与包级 `README` 及 `CONTRIBUTING*.md` 保持中英双语, 内部工程文档与 ADR 维持中文单源以避免全量双份翻译同步税)。
 
@@ -55,3 +55,4 @@
 | 2026-12-02 | 补全「人机共用、为 AI Agent 提供确定性执行层」定位维度与全仓统一 `--json` 契约, 保持三层身份与明确不做边界不变                                                      |
 | 2026-12-03 | 将生成器包 `create-*` unscoped 命名固化为永久发布契约 (对应 `TD-01` 结项归档)                                                                                       |
 | 2026-12-04 | 明确 `create-clis` 为面向公众的通用脚手架 (消除原 L29 与 L39 口径冲突), 沉淀 `cli-updater` 不拆包、技能迁出、私有库不公发、暂不抽共享参数框架与内部工程文档单语边界 |
+| 2026-12-08 | 将 `@iyowei/db-state` 纳入仓内私有共享库不公发边界 ([ADR 0041](../adrs/0041-non-sensitive-db-state-and-split-credentials.md))                                       |

@@ -8,11 +8,11 @@
 
 本仓每个包都恰好属于下面三类之一 (全部由 `package.json` 确定性字段推导, 无人工维护分类表):
 
-| 类别           | 判定依据 (确定性字段)                                                                       | 发布              | 例子                                                           |
-| -------------- | ------------------------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------- |
-| **CLI 工具**   | `package.json` 有 `bin` 字段                                                                | 非 private 发 npm | `create-clis` / `@iyowei/codd-cli` / `@iyowei/sweep-cli`       |
-| **公开库**     | 没有 `bin`, 且非 `"private": true` (或暂标 `private: true` 且无 `"clisRole": "shared-lib"`) | 发 npm            | `@iyowei/codd` / `@iyowei/sweep`                               |
-| **仓内私有库** | 没有 `bin`, 自身标 `"private": true` 且显式声明 `"clisRole": "shared-lib"`                  | 不发 npm          | `@iyowei/cli-updater` / `@iyowei/cli-i18n` / `@iyowei/cli-tty` |
+| 类别           | 判定依据 (确定性字段)                                                                       | 发布              | 例子                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------- |
+| **CLI 工具**   | `package.json` 有 `bin` 字段                                                                | 非 private 发 npm | `create-clis` / `@iyowei/codd-cli` / `@iyowei/sweep-cli`                            |
+| **公开库**     | 没有 `bin`, 且非 `"private": true` (或暂标 `private: true` 且无 `"clisRole": "shared-lib"`) | 发 npm            | `@iyowei/codd` / `@iyowei/sweep`                                                    |
+| **仓内私有库** | 没有 `bin`, 自身标 `"private": true` 且显式声明 `"clisRole": "shared-lib"`                  | 不发 npm          | `@iyowei/cli-updater` / `@iyowei/cli-i18n` / `@iyowei/cli-tty` / `@iyowei/db-state` |
 
 > **待首发隔离与共享私库消歧边界**:
 >
@@ -49,15 +49,16 @@
 
 ## 修订记录
 
-| 日期       | 修订                                                                                                                                                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 2026-09-30 | 初稿: 三类包字段判定、工程要求与入仓门槛                                                                                                                                 |
-| 2026-10-01 | 改判据: 包隔离字段改为 npm 原生 `"private": true`                                                                                                                        |
-| 2026-11-19 | 确立默认双包工具范式 (API 主包 + CLI 薄壳包), 泛化待首发包边界, 去除对特定产品的反向外链耦合                                                                             |
-| 2026-11-20 | 同步 `@iyowei/sweep` / `@iyowei/sweep-cli` 命名与待首发 `private: true` 隔离状态                                                                                         |
-| 2026-11-21 | 移除已发布的 `@iyowei/codd` / `@iyowei/codd-cli` 待首发标注, 纠正「补打首发 tag」过时表述并补齐覆盖台账闸门                                                              |
-| 2026-12-01 | 移除 `@iyowei/sweep` / `@iyowei/sweep-cli` 待首发 `private: true` 标注, 准备首次公开发布                                                                                 |
-| 2026-12-03 | 「仓内私有库」例子补齐 `@iyowei/cli-i18n` 与 `@iyowei/cli-tty`, 明确脚手架纯白名单模板隔离边界                                                                           |
-| 2026-12-03 | 收敛为「既有四套保留双包 + 新增按维护者显式选择决定单/双包」策略, 并注明 CLI 启动器须由单一生成器产出                                                                    |
-| 2026-12-04 | 引入 `tools.manifest.json`、`sync:tools` 与 `new:tool` 零摩擦新增流, 外迁通用研发技能 (见 [ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md)) |
-| 2026-12-06 | 同步现行六套双包 (`sweep`/`codd`/`fan`/`wake`/`rim`/`doze`)、补充 `@iyowei/rim-cli` 运行期外部依赖口径及 `new:tool` 自动同步根 README 行为                               |
+| 日期       | 修订                                                                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-09-30 | 初稿: 三类包字段判定、工程要求与入仓门槛                                                                                                                                  |
+| 2026-10-01 | 改判据: 包隔离字段改为 npm 原生 `"private": true`                                                                                                                         |
+| 2026-11-19 | 确立默认双包工具范式 (API 主包 + CLI 薄壳包), 泛化待首发包边界, 去除对特定产品的反向外链耦合                                                                              |
+| 2026-11-20 | 同步 `@iyowei/sweep` / `@iyowei/sweep-cli` 命名与待首发 `private: true` 隔离状态                                                                                          |
+| 2026-11-21 | 移除已发布的 `@iyowei/codd` / `@iyowei/codd-cli` 待首发标注, 纠正「补打首发 tag」过时表述并补齐覆盖台账闸门                                                               |
+| 2026-12-01 | 移除 `@iyowei/sweep` / `@iyowei/sweep-cli` 待首发 `private: true` 标注, 准备首次公开发布                                                                                  |
+| 2026-12-03 | 「仓内私有库」例子补齐 `@iyowei/cli-i18n` 与 `@iyowei/cli-tty`, 明确脚手架纯白名单模板隔离边界                                                                            |
+| 2026-12-03 | 收敛为「既有四套保留双包 + 新增按维护者显式选择决定单/双包」策略, 并注明 CLI 启动器须由单一生成器产出                                                                     |
+| 2026-12-04 | 引入 `tools.manifest.json`、`sync:tools` 与 `new:tool` 零摩擦新增流, 外迁通用研发技能 (见 [ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md))  |
+| 2026-12-06 | 同步现行六套双包 (`sweep`/`codd`/`fan`/`wake`/`rim`/`doze`)、补充 `@iyowei/rim-cli` 运行期外部依赖口径及 `new:tool` 自动同步根 README 行为                                |
+| 2026-12-08 | 「仓内私有库」例子补齐 `@iyowei/db-state` (服务 `codd` 与 `redd` 无敏伴生状态与全局索引底座, 见 [ADR 0041](../adrs/0041-non-sensitive-db-state-and-split-credentials.md)) |

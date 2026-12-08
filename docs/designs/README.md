@@ -22,3 +22,4 @@
 | 12   | [跨平台 CI 防线与远端真机预演](cross-platform-ci-and-remote-precheck.md) | 工程防线: 14 条跨平台静态红线、锁文件与 OIDC 预检、单源 CI 三路分工、隔离 `HOME` 诱饵与 `ci:remote`                                                                                     |
 | 13   | [重定位执行与验证](collection-relocation.md)                             | 落地归档: 三阶段重定位计划与发布链零受损验证清单                                                                                                                                        |
 | 14   | [技术债登记](tech-debt.md)                                               | 台账: 未偿债与偿付纪律 (编号与状态见文档内表格)                                                                                                                                         |
+| 15   | [`codd` 与 `redd` 状态凭据减负设计](db-state-and-credential-redesign.md) | 已落地 ([ADR 0041](../adrs/0041-non-sensitive-db-state-and-split-credentials.md)): 共享无敏锁 (`*.lock.json`)、全局 XDG 索引、`.env`/`.env.secrets` 拆分与服务优先命名                  |

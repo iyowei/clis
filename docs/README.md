@@ -27,13 +27,14 @@
 - **`doze` (跨平台 SSH 远程休眠与睡眠锁诊断, 双包)**:
   - 主包 / API 包 (`@iyowei/doze`, `packages/doze`): [主包文档入口](../packages/doze/docs/README.md) (含免配置 SSH 解析、Windows P/Invoke 脱离休眠载荷、跨 OS 唤醒锁诊断与 ADR `0037`);
   - CLI 薄壳包 (`@iyowei/doze-cli`, `packages/doze-cli`, 命令 `doze`): [CLI 包文档入口](../packages/doze-cli/docs/README.md) (命令面、选项、退出码与 JSON 口径)。
+- **`@iyowei/db-state` (仓内私有共享库)**: 为 `codd` 与 `redd` 统一提供无敏伴生锁 (`<stem>.lock.json`)、软链守卫与硬链排他锁、无敏落盘红线校验、全局 XDG 索引与跨工具端口冲突检测、服务优先命名及一次性凭据载荷原语 (源码位于 `packages/db-state/`, 不对外发布; 见 [README](../packages/db-state/README.md) 与 [ADR 0041](adrs/0041-non-sensitive-db-state-and-split-credentials.md))。
 - **`@iyowei/cli-updater` (仓内私有共享库)**: 为仓内全部 CLI 提供统一 `update` 自更新与 `uninstall` 卸载引擎 (跨一键脚本 / Homebrew / `bun` / `npm` / `pnpm` / `yarn` / `volta` 识别安装源并隔离执行更新或清理, 源码位于 `packages/cli-updater/`, 不对外发布; 见 [包级文档入口](../packages/cli-updater/docs/README.md) / [README](../packages/cli-updater/README.md))。
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。
 - **`@iyowei/cli-tty` (仓内私有共享库)**: 零依赖终端显示列宽与折行、色彩能力探测与 ANSI SGR 样式、Braille 进度旋转器与流光渲染以及交互式 `readline` 确认会话 (`readline-session`) 统一原语库 (源码位于 `packages/cli-tty/`, 不对外发布; 见 [README](../packages/cli-tty/README.md))。
 
 ## 仓库级决策 (ADR)
 
-- [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构、文档分层、跨 CLI 契约 ([ADR 0028](adrs/0028-cross-cli-contract-and-json-envelope.md))、一键安装 / Homebrew 分发 ([ADR 0029](adrs/0029-unified-installer-and-homebrew-distribution.md))、单文件内联与工具清单收敛 ([ADR 0030](adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md))、主包原生双语与 SIGINT 分流 ([ADR 0031](adrs/0031-native-library-locale-and-sigint-contract.md)) 及 OS 平台拒装与 Windows 延迟自卸载 ([ADR 0032](adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md)) 等仓级重大决策。
+- [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构、文档分层、跨 CLI 契约 ([ADR 0028](adrs/0028-cross-cli-contract-and-json-envelope.md))、一键安装 / Homebrew 分发 ([ADR 0029](adrs/0029-unified-installer-and-homebrew-distribution.md))、单文件内联与工具清单收敛 ([ADR 0030](adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md))、主包原生双语与 SIGINT 分流 ([ADR 0031](adrs/0031-native-library-locale-and-sigint-contract.md))、OS 平台拒装与 Windows 延迟自卸载 ([ADR 0032](adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md)) 及数据库工具无敏状态与凭据拆分 ([ADR 0041](adrs/0041-non-sensitive-db-state-and-split-credentials.md)) 等仓级重大决策。
 
 ## 仓库级设计 (治理与脚手架)
 
@@ -41,6 +42,6 @@
 
 ## 开发与协作
 
-- [开发指南](development.md): 环境准备、常用命令、双运行时验证、发布链与提交钩子。
+- [开发指南](development.md): 环境准备、常用命令、双运行时验证和发布流程
 - [npm 发布与新包首发操作指南](releasing.md): 日常迭代发版、新包 `0.0.1-stage` 起步发布、Trusted Publisher 登记与排错手册。
 - [贡献指南 (English)](../CONTRIBUTING.md) / [贡献指南 (中文)](../CONTRIBUTING.zh-CN.md) / [安全策略](../SECURITY.md)。
