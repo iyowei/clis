@@ -54,6 +54,8 @@ describe('R21 cli-i18n 重复 --lang、非吞噬占位与 JSON 错误净化', ()
       binName: 'demo',
       argv: ['--unknown-\u001b[31mRED\u001b[0m', '--json'],
       flag: 'en',
+      env: { CLIS_TEST_OS_LOCALE: 'en' },
+      out: () => {},
       err: (line) => errs.push(line),
     });
     expect(code).toBe(1);
