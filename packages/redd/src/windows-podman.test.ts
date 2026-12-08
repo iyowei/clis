@@ -399,17 +399,21 @@ describe('Windows Podman / Docker bundle emission', () => {
           psBin,
           [
             '-NoProfile',
+            '-NonInteractive',
             '-Command',
-            `$errors = $null; $tokens = $null; [System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }`,
-            psFile,
+            '$errors = $null; $tokens = $null; [System.Management.Automation.Language.Parser]::ParseFile($env:REDD_PS1_FILE, [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }',
           ],
           {
             encoding: 'utf8',
+            env: { ...process.env, REDD_PS1_FILE: psFile },
             stdio: ['ignore', 'pipe', 'pipe'],
-            timeout: 15_000,
+            timeout: 20_000,
           },
         );
-        expect(parseCheck.status).toBe(0);
+        expect(
+          parseCheck.status,
+          `${parseCheck.stdout}\n${parseCheck.stderr}`.trim(),
+        ).toBe(0);
       }
     }
   }, 60_000);
