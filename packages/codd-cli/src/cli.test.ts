@@ -31,11 +31,14 @@ const PKG_VERSION = (
 describe('parseCliArgs 参数解析', () => {
   test('默认参数、子命令与短/长旗标解析正确', () => {
     expect(parseCliArgs([])).toEqual({
+      local: false,
+      globalOnly: false,
       rotate: 'none',
       newFingerprint: false,
       dryRun: false,
       wizard: false,
       initSchema: false,
+      list: false,
       update: false,
       uninstall: false,
       json: false,
@@ -46,6 +49,19 @@ describe('parseCliArgs 参数解析', () => {
     expect(parseCliArgs(['wizard'])).toMatchObject({ wizard: true });
     expect(parseCliArgs(['-i'])).toMatchObject({ wizard: true });
     expect(parseCliArgs(['init'])).toMatchObject({ initSchema: true });
+    expect(parseCliArgs(['init', '--local'])).toMatchObject({
+      initSchema: true,
+      local: true,
+    });
+    expect(parseCliArgs(['list'])).toMatchObject({ list: true, local: false });
+    expect(parseCliArgs(['ls', '--local', '--json'])).toMatchObject({
+      list: true,
+      local: true,
+      json: true,
+    });
+    expect(() => parseCliArgs(['list', '--dry-run'])).toThrow(ConfigError);
+    expect(() => parseCliArgs(['list', 'deploy.json'])).toThrow(ConfigError);
+    expect(() => parseCliArgs(['list', 'init'])).toThrow(ConfigError);
     expect(parseCliArgs(['--init-schema'])).toMatchObject({ initSchema: true });
     expect(parseCliArgs(['-h'])).toMatchObject({ help: true });
     expect(parseCliArgs(['--help', 'update'])).toMatchObject({ help: true });
@@ -131,9 +147,9 @@ describe('parseCliArgs 参数解析', () => {
   });
 });
 
-describe('CLI 端到端行为 (源码直跑)', () => {
-  const cliEntry = join(PACKAGE_ROOT, 'src/cli.ts');
+const cliEntry = join(PACKAGE_ROOT, 'src/cli.ts');
 
+describe('CLI 端到端行为 (源码直跑)', () => {
   test('--help 展示 codd init 与全部核心命令, --version 与 package.json 动态一致', () => {
     const helpRes = spawnSync('bun', [cliEntry, '--help'], {
       encoding: 'utf8',
@@ -208,24 +224,34 @@ describe('CLI 端到端行为 (源码直跑)', () => {
       });
     }
   }, 30_000);
+});
 
+describe('CLI 端到端行为 (init 与向导)', () => {
   test('--init-schema 首次创建 .gitignore 并明确提示, 二次运行跳过且明确提示; --dry-run 零落盘', () => {
     const workDir = mkdtempSync(join(tmpdir(), 'codd-cli-e2e-'));
+    const isoGlobal = mkdtempSync(join(tmpdir(), 'codd-cli-global-'));
+    const env = { ...process.env, CODD_HOME: isoGlobal };
     try {
-      const init1 = spawnSync('bun', [cliEntry, 'init'], {
+      const init1 = spawnSync('bun', [cliEntry, 'init', '--local'], {
         cwd: workDir,
+        env,
         encoding: 'utf8',
       });
       expect(init1.status).toBe(0);
       expect(existsSync(join(workDir, 'deploy.schema.json'))).toBe(true);
-      expect(existsSync(join(workDir, 'deploy-2c2g.json'))).toBe(true);
+      expect(existsSync(join(workDir, 'mongodb-2c2g.example.json'))).toBe(true);
       expect(existsSync(join(workDir, '.gitignore'))).toBe(true);
+      const giContent = readFileSync(join(workDir, '.gitignore'), 'utf8');
+      expect(giContent).toContain('dist/');
+      expect(giContent).toContain('.env.secrets');
+      expect(giContent).not.toContain('.codd-state');
       expect(init1.stdout).toContain('已创建');
       // printAlert 按终端宽度自动折行, Windows 不同长度临时路径可能在词内或词间断行, 折叠全部空白再断言
       expect(init1.stdout.replace(/\s+/g, '')).toContain('.gitignore');
 
-      const init2 = spawnSync('bun', [cliEntry, '--init-schema'], {
+      const init2 = spawnSync('bun', [cliEntry, '--init-schema', '--local'], {
         cwd: workDir,
+        env,
         encoding: 'utf8',
       });
       expect(init2.status).toBe(0);
@@ -235,8 +261,12 @@ describe('CLI 端到端行为 (源码直跑)', () => {
 
       const dryRes = spawnSync(
         'bun',
-        [cliEntry, 'deploy-2c2g.json', '--dry-run'],
-        { cwd: workDir, encoding: 'utf8' },
+        [cliEntry, 'mongodb-2c2g.example.json', '--dry-run', '--local'],
+        {
+          cwd: workDir,
+          env,
+          encoding: 'utf8',
+        },
       );
       expect(dryRes.status).toBe(0);
       expect(dryRes.stdout).toContain('配置校验与参数预览');
@@ -247,6 +277,7 @@ describe('CLI 端到端行为 (源码直跑)', () => {
       // 致命错误应走 stderr 而非 stdout (CODDCLI-P1-1)
       const badRes = spawnSync('bun', [cliEntry, '-c', '--dry-run'], {
         cwd: workDir,
+        env,
         encoding: 'utf8',
       });
       expect(badRes.status).toBe(1);
@@ -268,6 +299,7 @@ describe('CLI 端到端行为 (源码直跑)', () => {
       ].join('\n');
       const pipeRes = spawnSync('bun', [cliEntry, 'wizard', '--dry-run'], {
         cwd: workDir,
+        env,
         input: `${pipeAnswers}\n`,
         encoding: 'utf8',
       });
@@ -300,6 +332,7 @@ describe('CLI 端到端行为 (源码直跑)', () => {
       ].join('\n');
       const rsPipeRes = spawnSync('bun', [cliEntry, 'wizard', '--dry-run'], {
         cwd: workDir,
+        env,
         input: `${rsPipeAnswers}\n`,
         encoding: 'utf8',
       });
@@ -322,8 +355,9 @@ describe('CLI 端到端行为 (源码直跑)', () => {
         'y', // 保存配置清单
         'deploy-recport.json', // 清单文件名
       ].join('\n');
-      const recRes = spawnSync('bun', [cliEntry, 'wizard'], {
+      const recRes = spawnSync('bun', [cliEntry, 'wizard', '--local'], {
         cwd: workDir,
+        env,
         input: `${recPortAnswers}\n`,
         encoding: 'utf8',
       });
@@ -338,6 +372,12 @@ describe('CLI 端到端行为 (源码直跑)', () => {
       expect(savedManifest.port).toBeLessThanOrEqual(29997);
       expect([3, 6, 9]).toContain(digitalRoot(savedManifest.port));
     } finally {
+      rmSync(isoGlobal, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
       rmSync(workDir, {
         recursive: true,
         force: true,
@@ -383,33 +423,38 @@ describe('构建产物双运行时与工作目录隔离验证 (Bun & Node)', () 
             'utf8',
           );
 
-          const genRes = spawnSync(runtime, [binEntry, 'deploy-staging.json'], {
-            cwd: workDir,
-            encoding: 'utf8',
-          });
+          const genRes = spawnSync(
+            runtime,
+            [binEntry, 'deploy-staging.json', '--local'],
+            {
+              cwd: workDir,
+              env: {
+                ...process.env,
+                CODD_STATE_HOME: join(workDir, '.iso-state'),
+              },
+              encoding: 'utf8',
+            },
+          );
           expect(genRes.status).toBe(0);
           const generatedBundles = readdirSync(join(workDir, 'dist'));
           expect(generatedBundles.length).toBe(1);
           expect(generatedBundles[0]?.startsWith('mongo-staging-')).toBe(true);
           const bundleRoot = join(workDir, 'dist', generatedBundles[0]!);
-          const bundleEnv = readFileSync(join(bundleRoot, '.env'), 'utf8');
+          const readBundle = (f: string) =>
+            readFileSync(join(bundleRoot, f), 'utf8');
+          const bundleEnv = readBundle('.env');
           expect(bundleEnv).toContain('BACKUP_MIN_FREE_MB=2560');
           expect(bundleEnv).toContain('BACKUP_MAX_TOTAL_MB=76800');
-          expect(readFileSync(join(bundleRoot, 'backup.ts'), 'utf8')).toContain(
-            'pruneByTotalBudget',
-          );
-          expect(readFileSync(join(bundleRoot, 'Makefile'), 'utf8')).toContain(
-            'rotate-backup-log:',
-          );
-          expect(
-            readFileSync(join(bundleRoot, 'restore.ts'), 'utf8'),
-          ).toContain('resolveBackupArchivePath');
-          expect(readFileSync(join(bundleRoot, 'drill.ts'), 'utf8')).toContain(
+          expect(readBundle('backup.ts')).toContain('pruneByTotalBudget');
+          expect(readBundle('Makefile')).toContain('rotate-backup-log:');
+          expect(readBundle('restore.ts')).toContain(
             'resolveBackupArchivePath',
           );
-          expect(existsSync(join(workDir, '.codd-state/.gitignore'))).toBe(
+          expect(readBundle('drill.ts')).toContain('resolveBackupArchivePath');
+          expect(existsSync(join(workDir, 'deploy-staging.lock.json'))).toBe(
             true,
           );
+          expect(existsSync(join(workDir, '.codd-state'))).toBe(false);
 
           if (process.platform !== 'win32') {
             writeFileSync(

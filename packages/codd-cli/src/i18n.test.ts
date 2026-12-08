@@ -33,11 +33,15 @@ function makeTempDir(): string {
 const CJK_RE = /[\u4e00-\u9fff]/;
 
 function makeIsoEnv(home: string, osLocale = 'zh-CN'): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { ...process.env };
+  delete clean.CODD_HOME;
   return {
-    ...process.env,
+    ...clean,
     HOME: home,
     USERPROFILE: home,
     APPDATA: join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: join(home, 'AppData', 'Local'),
+    XDG_DATA_HOME: join(home, '.local', 'share'),
     NO_COLOR: '1',
     CLIS_TEST_OS_LOCALE: osLocale,
   };
@@ -62,11 +66,15 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
   test('中文系统下 codd lang en 持久化切换为英文并正确渲染 init / --dry-run / --help', () => {
     const home = makeTempDir();
     const work = makeTempDir();
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanEnv.CODD_HOME;
     const env = {
-      ...process.env,
+      ...cleanEnv,
       HOME: home,
       USERPROFILE: home,
       APPDATA: join(home, 'AppData', 'Roaming'),
+      LOCALAPPDATA: join(home, 'AppData', 'Local'),
+      XDG_DATA_HOME: join(home, '.local', 'share'),
       NO_COLOR: '1',
       CLIS_TEST_OS_LOCALE: 'zh-Hans-SG',
     };
@@ -112,12 +120,16 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
     expect(rInit.status).toBe(0);
     expect(rInit.stdout).toContain('Starter Templates Exported');
 
-    const rDry = spawnSync('bun', [CLI, 'deploy-2c2g.json', '--dry-run'], {
-      cwd: work,
-      encoding: 'utf8',
-      env,
-      timeout: 20_000,
-    });
+    const rDry = spawnSync(
+      'bun',
+      [CLI, 'mongodb-2c2g.example.json', '--dry-run'],
+      {
+        cwd: work,
+        encoding: 'utf8',
+        env,
+        timeout: 20_000,
+      },
+    );
     expect(rDry.status).toBe(0);
     expect(rDry.stdout).toContain('Optimal Sizing Parameters');
     expect(rDry.stdout).toContain('WiredTiger Cache');
@@ -160,7 +172,12 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
     const rMissing = spawnSync(
       'bun',
       [CLI, '--lang', 'en', join(work, 'missing-manifest.json')],
-      { cwd: work, encoding: 'utf8', env, timeout: 20_000 },
+      {
+        cwd: work,
+        encoding: 'utf8',
+        env,
+        timeout: 20_000,
+      },
     );
     expect(rMissing.status).toBe(1);
     expect(rMissing.stderr).toContain('Manifest file not found');
@@ -178,8 +195,13 @@ describe('codd-cli 英文界面与独立语言偏好', () => {
 
     const rDryJson = spawnSync(
       'bun',
-      [CLI, 'deploy-2c2g.json', '--dry-run', '--json'],
-      { cwd: work, encoding: 'utf8', env, timeout: 20_000 },
+      [CLI, 'mongodb-2c2g.example.json', '--dry-run', '--json'],
+      {
+        cwd: work,
+        encoding: 'utf8',
+        env,
+        timeout: 20_000,
+      },
     );
     expect(rDryJson.status).toBe(0);
     expect(JSON.parse(rDryJson.stdout)).toMatchObject({
@@ -408,7 +430,7 @@ describe('codd-cli --lang en / --lang en --json 错误与向导零 CJK 契约', 
       expect(parsed.error.message).not.toMatch(CJK_RE);
     }
 
-    // 损坏状态文件在 --lang en --json 下零 CJK
+    // 损坏伴生锁文件在 --lang en --json 下零 CJK
     const validPath = join(work, 'valid.json');
     writeFileSync(
       validPath,
@@ -420,13 +442,12 @@ describe('codd-cli --lang en / --lang en --json 错误与向导零 CJK 契约', 
       }),
       'utf8',
     );
-    mkdirSync(join(work, '.codd-state'), { recursive: true });
-    writeFileSync(
-      join(work, '.codd-state', 'single-stapp.state.json'),
-      '{ corrupt',
-      'utf8',
+    writeFileSync(join(work, 'valid.lock.json'), '{ corrupt', 'utf8');
+    const rCorrupt = runCodd(
+      work,
+      ['--lang', 'en', '--local', validPath, '--json'],
+      env,
     );
-    const rCorrupt = runCodd(work, ['--lang', 'en', validPath, '--json'], env);
     expect(rCorrupt.status).toBe(1);
     expect(rCorrupt.stdout).not.toMatch(CJK_RE);
     expect(rCorrupt.stderr).not.toMatch(CJK_RE);

@@ -23,8 +23,8 @@ import {
   assertSafeStateDir,
   assertSafeStateFile,
   joinRawUncollapsed,
-} from './state-guard.ts';
-import { prepareStateDir } from './state.ts';
+  writeInstanceLock,
+} from './state.ts';
 
 describe('codd 状态目录软链守卫加固', () => {
   test('assertSafeStateDir 拦截经 symlink/.. 绕过祖先检查的路径', () => {
@@ -48,29 +48,48 @@ describe('codd 状态目录软链守卫加固', () => {
     }
   });
 
-  test('prepareStateDir 遇到悬空 .gitignore 软链时硬拒绝且绝不穿透写入目标文件', () => {
+  test('writeInstanceLock 遇到悬空伴生锁软链时硬拒绝且绝不穿透写入目标文件', () => {
     if (process.platform === 'win32') return;
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'codd-dangling-')));
     try {
-      const stateDir = join(base, '.codd-state');
+      const lockPath = join(base, 'mongodb-demo.lock.json');
       const victim = join(base, 'victim.txt');
-      mkdirSync(stateDir, { recursive: true });
-      symlinkSync(victim, join(stateDir, '.gitignore'));
+      symlinkSync(victim, lockPath);
 
-      expect(() => prepareStateDir(stateDir, 'en')).toThrow(/symlink/i);
+      expect(() =>
+        writeInstanceLock(
+          lockPath,
+          {
+            schemaVersion: 2,
+            tool: 'codd',
+            mode: 'single',
+            name: 'demo',
+            stackPrefix: 'mongo',
+            fingerprint: 'a1b2c3d4e5f6',
+            targets: [],
+            rootUsername: 'root',
+            backupUsername: 'backup',
+            primaryAppDb: 'app',
+            provisionedApps: [{ db: 'app', user: 'app' }],
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+          { locale: 'en' },
+        ),
+      ).toThrow(/symlink/i);
       expect(existsSync(victim)).toBe(false);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
   });
 
-  test('single 模式显式配置 auth.keyFile 时正确写入 .env 的 MONGO_KEYFILE (R2-B11)', () => {
+  test('single 模式显式配置 auth.keyFile 时写入 .env.secrets 且 .env 零明文密钥 (R2-B11)', () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'codd-single-kf-')));
     try {
       const explicitKey = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/==';
       const outDir = join(base, 'out');
-      const stateDir = join(base, '.codd-state');
+      const globalStateDir = join(base, 'state');
       const res = generateBundle({
+        workDir: base,
         manifest: {
           mode: 'single',
           name: 'demo-single',
@@ -81,10 +100,15 @@ describe('codd 状态目录软链守卫加固', () => {
           apps: [{ db: 'appdb', user: 'appuser' }],
         },
         outDir,
-        stateDir,
+        globalStateDir,
       });
       const envText = readFileSync(join(res.bundleDirs[0]!, '.env'), 'utf8');
-      expect(envText).toContain(`MONGO_KEYFILE=${explicitKey}`);
+      const secretsText = readFileSync(
+        join(res.bundleDirs[0]!, '.env.secrets'),
+        'utf8',
+      );
+      expect(envText).not.toContain('MONGO_KEYFILE');
+      expect(secretsText).toContain(`MONGO_KEYFILE=${explicitKey}`);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -116,7 +140,7 @@ describe('codd 状态目录软链守卫加固', () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'codd-ro-bak-')));
     try {
       const outDir = join(base, 'dist');
-      const stateDir = join(base, '.codd-state');
+      const globalStateDir = join(base, 'state');
       const manifest = {
         mode: 'single' as const,
         name: 'demo-ro',
@@ -125,12 +149,22 @@ describe('codd 状态目录软链守卫加固', () => {
         ],
         apps: [{ db: 'appdb', user: 'appuser' }],
       };
-      const first = generateBundle({ manifest, outDir, stateDir });
+      const first = generateBundle({
+        workDir: base,
+        manifest,
+        outDir,
+        globalStateDir,
+      });
       const roSub = join(first.bundleDirs[0]!, 'readonly-sub');
       mkdirSync(roSub, { recursive: true });
       writeFileSync(join(roSub, 'keep.txt'), 'locked\n');
       chmodSync(roSub, 0o555);
-      const second = generateBundle({ manifest, outDir, stateDir });
+      const second = generateBundle({
+        workDir: base,
+        manifest,
+        outDir,
+        globalStateDir,
+      });
       expect(second.bundleDirs.length).toBe(1);
       const backups = readdirSync(outDir).filter((n) =>
         n.startsWith('.codd-backup-'),
@@ -152,6 +186,7 @@ describe('codd 状态目录软链守卫加固', () => {
         expect(() =>
           generateBundle({
             workDir: `${sym}/..`,
+            globalStateDir: join(base, 'state'),
             manifest: {
               mode: 'single',
               name: 'sym-work',
@@ -173,6 +208,7 @@ describe('codd 状态目录软链守卫加固', () => {
       mkdirSync(k8sWork, { recursive: true });
       const res = generateBundle({
         workDir: k8sWork,
+        globalStateDir: join(base, 'state'),
         locale: 'en',
         manifest: {
           mode: 'k8s-single',
@@ -233,7 +269,8 @@ describe('codd 空 workDir 与未折叠状态文件软链守卫 (R16-B08)', () =
       expect(() =>
         generateBundle({
           workDir: '',
-          stateDir: 'evil-link/../.codd-state',
+          lockFile: 'evil-link/../mongodb-empty-wd.lock.json',
+          globalStateDir: join(base, 'state'),
           outDir: 'dist',
           manifest,
           locale: 'en',
@@ -242,6 +279,7 @@ describe('codd 空 workDir 与未折叠状态文件软链守卫 (R16-B08)', () =
       expect(() =>
         generateBundle({
           workDir: '',
+          globalStateDir: join(base, 'state'),
           outDir: 'evil-link/dist-podman',
           manifest,
           locale: 'en',

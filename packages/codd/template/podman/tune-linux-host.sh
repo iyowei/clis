@@ -5,15 +5,16 @@
 #   - macOS 宿主机: 容器运行在 podman machine 拉起的 Linux 虚拟机内核之上, 脚本自动通过
 #                   podman machine ssh 进入该 Linux 虚拟机完成巡检或持久化调优 (无需宿主机 sudo)
 # 用法:
-#   sh ./tune-linux-host.sh --check [容器名] [.env路径]   # 只读巡检 (Linux 宿主机或 macOS Podman VM)
-#   sudo sh ./tune-linux-host.sh --apply                  # Linux 宿主机立即生效并写入开机持久化
-#   sh ./tune-linux-host.sh --apply                       # macOS 自动进入 Podman Linux VM 生效并持久化
+#   sh ./tune-linux-host.sh --check [容器名] [.env路径] [.env.secrets路径]   # 只读巡检 (Linux 宿主机或 macOS Podman VM)
+#   sudo sh ./tune-linux-host.sh --apply                                     # Linux 宿主机立即生效并写入开机持久化
+#   sh ./tune-linux-host.sh --apply                                          # macOS 自动进入 Podman Linux VM 生效并持久化
 
 set -eu
 
 MODE="${1:---check}"
 CONTAINER="${2:-}"
 ENV_FILE="${3:-}"
+SECRETS_FILE="${4:-}"
 
 normalize_locale() {
   raw_loc="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d "\"' \t\r")"
@@ -208,9 +209,20 @@ check_kernel_view() {
 
   if [ -n "$CONTAINER" ] && [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ]; then
     if podman container exists "$CONTAINER" 2>/dev/null; then
+      eff_secrets="$SECRETS_FILE"
+      if [ -z "$eff_secrets" ]; then
+        env_dir="$(dirname "$ENV_FILE")"
+        if [ -f "$env_dir/.env.secrets" ]; then
+          eff_secrets="$env_dir/.env.secrets"
+        fi
+      fi
       set -a
       # shellcheck disable=SC1090
       . "$ENV_FILE"
+      if [ -n "$eff_secrets" ] && [ -f "$eff_secrets" ]; then
+        # shellcheck disable=SC1090
+        . "$eff_secrets"
+      fi
       set +a
       msg \
         "=== 容器运行态 ulimit 与 MongoDB startupWarnings ===" \
@@ -349,8 +361,8 @@ apply_tuning() {
 case "$MODE" in
   --help|-h)
     msg \
-      "用法: sh ./tune-linux-host.sh [--check | --apply] [容器名] [.env路径]" \
-      "Usage: sh ./tune-linux-host.sh [--check | --apply] [container] [env-file]"
+      "用法: sh ./tune-linux-host.sh [--check | --apply] [容器名] [.env路径] [.env.secrets路径]" \
+      "Usage: sh ./tune-linux-host.sh [--check | --apply] [container] [env-file] [secrets-file]"
     ;;
   --check)
     check_kernel_view
@@ -363,8 +375,8 @@ case "$MODE" in
     ;;
   *)
     msg \
-      "用法: sh ./tune-linux-host.sh [--check | --apply] [容器名] [.env路径]" \
-      "Usage: sh ./tune-linux-host.sh [--check | --apply] [container] [env-file]"
+      "用法: sh ./tune-linux-host.sh [--check | --apply] [容器名] [.env路径] [.env.secrets路径]" \
+      "Usage: sh ./tune-linux-host.sh [--check | --apply] [container] [env-file] [secrets-file]"
     exit 1
     ;;
 esac

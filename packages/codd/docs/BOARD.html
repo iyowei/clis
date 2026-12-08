@@ -2657,7 +2657,7 @@ cd ~/srv/stacks/mongo-app-&lt;fp&gt;
 make tune-host
 make check-env
 
-# 确认生成的关键环境变量与公式参数 (完整连接串见开发机 .codd-state/)
+# 确认生成的关键无敏环境变量与公式参数 (口令独立存放在服务器 0600 .env.secrets)
 grep -E \
   -e '^STACK_PREFIX=' \
   -e '^FINGERPRINT=' \
@@ -2862,7 +2862,7 @@ podman exec "$C" mongosh \
                   role="region"
                   aria-label="Step 5 和 Step 6 命令模板"
                   tabindex="0"
-                ><code># [业务配置] 同网络容器连接串 (完整密钥见开发机 .codd-state/single-&lt;name&gt;.credentials.txt)
+                ><code># [业务配置] 同网络容器连接串 (新口令由首次/轮换一次性凭据卡片输出, 线上位于服务器 .env.secrets)
 # 需挂 ${STACK_PREFIX}-${FINGERPRINT}-net (external: true, 默认端口 27117)
 mongodb://&lt;USER&gt;:&lt;PWD&gt;@mongo:&lt;PORT&gt;/&lt;DB&gt;?authSource=&lt;DB&gt;
 

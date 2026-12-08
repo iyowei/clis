@@ -3,7 +3,7 @@
  * 交互态走 `withRawModeSession` (细竖线光标 + 灰色幽灵默认值 + 空输入 `Tab`/`→` 填入默认值 +
  * `Home`/`End`/`Ctrl+U`/左右移/超宽横向滚动视窗 + 实时校验提示符变色); 非交互/管道态走 `readNonInteractiveLine`。
  */
-import { stdout } from 'node:process';
+import { stdin, stdout } from 'node:process';
 
 import { ct } from '../i18n.ts';
 import {
@@ -21,7 +21,10 @@ import {
   truncateDisplay,
   wrapMultiline,
 } from './ansi.ts';
-import { readNonInteractiveLine } from './line-reader.ts';
+import {
+  closeSharedLineReader,
+  readNonInteractiveLine,
+} from './line-reader.ts';
 import { PromptCancelledError, withRawModeSession } from './raw-session.ts';
 import { printCompletedRow } from './widgets.ts';
 
@@ -32,6 +35,8 @@ export interface AskTextConfig {
   placeholder?: string;
   defaultVal?: string;
   emptySummary?: string;
+  /** 隐藏明文回显 (用于密码输入, 终端渲染圆点且完成摘要不回显明文) */
+  mask?: boolean;
   validate?: (v: string) => string | null;
 }
 
@@ -144,20 +149,82 @@ const buildTextFooter = (
   return `    ${parts.join('   ')}`;
 };
 
+const formatMaskedCompleted = (
+  value: string,
+  emptySummary: string,
+  mask: boolean,
+): string => {
+  if (!value) return emptySummary;
+  return mask ? '••••••••' : value;
+};
+
+const readMaskedDumbTtyLine = (promptText: string): Promise<string | null> =>
+  new Promise((resolve) => {
+    closeSharedLineReader();
+    stdout.write(promptText);
+    const wasRaw = Boolean(stdin.isRaw);
+    if (stdin.setRawMode) stdin.setRawMode(true);
+    stdin.resume();
+    let buf = '';
+    const cleanup = (): void => {
+      stdin.off('data', onData);
+      stdin.off('end', onEnd);
+      if (stdin.setRawMode) stdin.setRawMode(wasRaw);
+      stdin.pause();
+    };
+    const onEnd = (): void => {
+      cleanup();
+      stdout.write('\n');
+      resolve(null);
+    };
+    const onData = (chunk: Buffer): void => {
+      const text = chunk.toString('utf8');
+      for (const ch of text) {
+        if (ch === '\u0003' || ch === '\u0004') {
+          cleanup();
+          stdout.write('\n');
+          resolve(null);
+          return;
+        }
+        if (ch === '\r' || ch === '\n') {
+          cleanup();
+          stdout.write('\n');
+          resolve(buf);
+          return;
+        }
+        if (ch === '\u007f' || ch === '\b') {
+          buf = [...buf].slice(0, -1).join('');
+          continue;
+        }
+        if ((ch.codePointAt(0) ?? 0) >= 32) {
+          buf += ch;
+        }
+      }
+    };
+    stdin.on('data', onData);
+    stdin.once('end', onEnd);
+  });
+
 const askTextNonInteractive = async (cfg: AskTextConfig): Promise<string> => {
   const {
     label,
     summaryLabel,
     defaultVal = '',
     emptySummary = ct('未填写 (使用默认设置)', 'Empty (using default)'),
+    mask = false,
     validate,
   } = cfg;
   const summaryKey = summaryLabel ?? label;
   for (;;) {
-    const defText = defaultVal
-      ? ct(` [默认: ${defaultVal}]`, ` [default: ${defaultVal}]`)
-      : '';
-    const raw = await readNonInteractiveLine(`    ${label}${defText}: `);
+    const defText =
+      defaultVal && !mask
+        ? ct(` [默认: ${defaultVal}]`, ` [default: ${defaultVal}]`)
+        : '';
+    const promptLine = `    ${label}${defText}: `;
+    const raw =
+      mask && stdin.isTTY && stdout.isTTY
+        ? await readMaskedDumbTtyLine(promptLine)
+        : await readNonInteractiveLine(promptLine);
     if (raw === null) {
       throw new PromptCancelledError(
         ct(
@@ -166,10 +233,13 @@ const askTextNonInteractive = async (cfg: AskTextConfig): Promise<string> => {
         ),
       );
     }
-    const val = raw.trim() || defaultVal;
+    const val = mask ? raw || defaultVal : raw.trim() || defaultVal;
     const err = validate ? validate(val) : null;
     if (!err) {
-      printCompletedRow(summaryKey, val || emptySummary);
+      printCompletedRow(
+        summaryKey,
+        formatMaskedCompleted(val, emptySummary, mask),
+      );
       return val;
     }
     console.log(`    ${palette.red(`✕ ${err}`)}`);
@@ -199,6 +269,7 @@ export const askText = async (cfg: AskTextConfig): Promise<string> => {
     placeholder,
     defaultVal = '',
     emptySummary = ct('未填写 (使用默认设置)', 'Empty (using default)'),
+    mask = false,
     validate,
   } = cfg;
   const summaryKey = summaryLabel ?? label;
@@ -254,15 +325,16 @@ export const askText = async (cfg: AskTextConfig): Promise<string> => {
 
     if (currentStr.length === 0) {
       const ghostRaw =
-        defaultVal ||
+        (!mask ? defaultVal : '') ||
         placeholder ||
         ct('可留空, 直接按回车跳过', 'Optional, press Enter to skip');
       const ghostClipped = truncateDisplay(ghostRaw, fieldInnerBudget);
       fieldContent = `  ${promptGlyph}  ${palette.dim(ghostClipped)}`;
       cursorColumn1Based = Math.min(termCols, 10);
     } else {
-      let visBefore = editBuf.chars.slice(0, editBuf.cursor).join('');
-      const after = editBuf.chars.slice(editBuf.cursor).join('');
+      const shownChars = mask ? editBuf.chars.map(() => '•') : editBuf.chars;
+      let visBefore = shownChars.slice(0, editBuf.cursor).join('');
+      const after = shownChars.slice(editBuf.cursor).join('');
       while (
         displayWidth(visBefore) > fieldInnerBudget - 2 &&
         visBefore.length > 1
@@ -325,13 +397,21 @@ export const askText = async (cfg: AskTextConfig): Promise<string> => {
             render();
             dirty = false;
           }
-          const finalVal = editBuf.chars.join('').trim() || defaultVal;
+          const rawEntered = editBuf.chars.join('');
+          const finalVal = mask
+            ? rawEntered || defaultVal
+            : rawEntered.trim() || defaultVal;
           const err = validate ? validate(finalVal) : null;
           moveCursorToBottom();
           if (!err) {
+            const completedText = formatMaskedCompleted(
+              finalVal,
+              emptySummary,
+              mask,
+            );
             controls.finish(finalVal, () => {
               eraseBlock(renderedLines);
-              printCompletedRow(summaryKey, finalVal || emptySummary);
+              printCompletedRow(summaryKey, completedText);
             });
             return;
           }

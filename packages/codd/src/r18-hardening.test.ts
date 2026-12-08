@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { generateBundle } from './generate.ts';
-import { assertSafeStateDir, joinRawUncollapsed } from './state-guard.ts';
+import { assertSafeStateDir, joinRawUncollapsed } from './state.ts';
 
 describe('R18 codd UNC/设备路径锚定、演练清理与 K8s TZ 透传', () => {
   test('R18-B03: joinRawUncollapsed 保留正斜杠/混斜杠 UNC 与设备前缀锚点不丢根', () => {
@@ -42,6 +42,7 @@ describe('R18 codd UNC/设备路径锚定、演练清理与 K8s TZ 透传', () =
     try {
       const res = generateBundle({
         workDir: tmp,
+        globalStateDir: join(tmp, 'state'),
         manifest: {
           name: 'tz-demo',
           mode: 'k8s-single',

@@ -56,48 +56,57 @@ const writeManifest = (
   return p;
 };
 
-describe('Podman 单节点、密码轮换与 P0/P1 修复验证', () => {
-  test('single 模式输出带指纹部署目录、0600 凭证、.codd-state/.gitignore 与零残留占位符', () => {
+describe('Podman 单节点、无敏伴生锁、密码轮换与 P0/P1 修复验证', () => {
+  test('single 模式输出带指纹部署目录、.env/.env.secrets 分离、无敏伴生锁与零残留占位符', () => {
     const ws = makeTestWorkspace();
     try {
-      const mPath = writeManifest(ws.tmpDir, {
-        mode: 'single',
-        name: 'core',
-        keepWeekly: 0,
-        hardware: {
-          cpuCores: 4,
-          memoryGb: 8,
-          diskGb: 100,
-          workload: 'balanced',
-        },
-        apps: [
-          { db: 'orders', user: 'ordersu' },
-          { db: 'billing', user: 'billu' },
-        ],
-        nodes: [
-          {
-            name: 'host1',
-            os: 'macos',
-            bindIp: '0.0.0.0',
-            host: '127.0.0.1',
-            backupDir: '/Users/alice/srv/backups/mongo-core',
-            stackDir: '/Users/alice/custom-stacks',
+      const mPath = writeManifest(
+        ws.tmpDir,
+        {
+          mode: 'single',
+          name: 'core',
+          keepWeekly: 0,
+          hardware: {
+            cpuCores: 4,
+            memoryGb: 8,
+            diskGb: 100,
+            workload: 'balanced',
           },
-        ],
-      });
+          apps: [
+            { db: 'orders', user: 'ordersu' },
+            { db: 'billing', user: 'billu' },
+          ],
+          nodes: [
+            {
+              name: 'host1',
+              os: 'macos',
+              bindIp: '0.0.0.0',
+              host: '127.0.0.1',
+              backupDir: '/Users/alice/srv/backups/mongo-core',
+              stackDir: '/Users/alice/custom-stacks',
+            },
+          ],
+        },
+        'mongodb-core.json',
+      );
 
       const r1 = generateBundle({
         workDir: ws.tmpDir,
         manifestPath: mPath,
         outDir: ws.outDir,
-        stateDir: ws.stateDir,
+        globalStateDir: ws.stateDir,
       });
       expect(r1.bundleDirs.length).toBe(1);
       expect(readdirSync(ws.outDir)).toEqual([`mongo-core-${r1.fingerprint}`]);
       expect(r1.backupDirs).toEqual([
         `/Users/alice/srv/backups/mongo-core-${r1.fingerprint}`,
       ]);
-      expect(readFileSync(join(ws.stateDir, '.gitignore'), 'utf8')).toBe('*\n');
+      expect(existsSync(join(ws.tmpDir, '.codd-state'))).toBe(false);
+      expect(r1.lockFile).toBe(join(ws.tmpDir, 'mongodb-core.lock.json'));
+      const lockText = readFileSync(r1.lockFile, 'utf8');
+      expect(lockText).toContain('"schemaVersion": 2');
+      expect(lockText).not.toContain('rootPassword');
+      expect(lockText).not.toContain('keyFile');
       const expectedRemoteDir = `/Users/alice/custom-stacks/mongo-core-${r1.fingerprint}`;
       expect(r1.nextSteps[0]).toContain(
         process.platform === 'win32' ? `scp -r` : `${expectedRemoteDir}/`,
@@ -125,17 +134,26 @@ describe('Podman 单节点、密码轮换与 P0/P1 修复验证', () => {
       expect(env1).toContain('KEEP_WEEKLY=0');
       expect(env1).toContain('WT_CACHE_GB=3.5');
       expect(env1).toContain('MEMORY_LIMIT=8g');
+      expect(env1).not.toContain('MONGO_INITDB_ROOT_PASSWORD');
+      expect(env1).not.toContain('MONGO_KEYFILE');
+
+      const secrets1 = readFileSync(join(b1, '.env.secrets'), 'utf8');
+      expect(secrets1).toContain('MONGO_INITDB_ROOT_PASSWORD=');
+      expect(secrets1).toContain('MONGO_APP_PASSWORD=');
+      expect(secrets1).toContain('MONGO_BACKUP_PASSWORD=');
+      expect(secrets1).toContain('MONGO_EXTRA_APPS=billing:billu:');
+      expect(secrets1).toContain('MONGO_KEYFILE=');
       if (process.platform !== 'win32') {
-        expect(statSync(join(b1, '.env')).mode % 0o1000).toBe(0o600);
+        expect(statSync(join(b1, '.env.secrets')).mode % 0o1000).toBe(0o600);
       }
 
-      const creds1 = readFileSync(r1.credentialsFile, 'utf8');
-      expect(creds1).toContain('全网卡监听连接串');
-      expect(creds1).toContain(
-        '@127.0.0.1:27117/orders?authSource=orders&directConnection=true\n',
+      expect(r1.ephemeralCredentials?.reason).toBe('initial');
+      const ordersUris =
+        r1.ephemeralCredentials?.apps?.[0]?.uris.join('\n') ?? '';
+      expect(ordersUris).toContain(
+        '@127.0.0.1:27117/orders?authSource=orders&directConnection=true',
       );
-      expect(creds1).toContain('@mongo:27117/orders?authSource=orders\n');
-      expect(creds1).toContain('snappy,zstd,zlib');
+      expect(ordersUris).toContain('@mongo:27117/orders?authSource=orders');
       expect(readFileSync(join(b1, 'mongod.conf'), 'utf8')).toContain(
         'compressors: "snappy,zstd,zlib"',
       );
@@ -148,54 +166,60 @@ describe('Podman 单节点、密码轮换与 P0/P1 修复验证', () => {
         'tune-host:',
       );
 
+      // 场景 2: 二次更新无新账号 -> 不生成 .env.secrets 且无 ephemeralCredentials
       const r2 = generateBundle({
         workDir: ws.tmpDir,
         manifestPath: mPath,
         outDir: ws.outDir,
-        stateDir: ws.stateDir,
+        globalStateDir: ws.stateDir,
       });
       expect(r2.fingerprint).toBe(r1.fingerprint);
       expect(readFileSync(join(b1, '.env'), 'utf8')).toBe(env1);
+      expect(existsSync(join(b1, '.env.secrets'))).toBe(false);
+      expect(r2.ephemeralCredentials).toBeUndefined();
 
-      generateBundle({
+      // 场景 4a: --rotate 仅轮换 apps + backup, 绝不触碰 root / keyFile, 不写 .env.secrets
+      const r3 = generateBundle({
         workDir: ws.tmpDir,
         manifestPath: mPath,
         outDir: ws.outDir,
-        stateDir: ws.stateDir,
+        globalStateDir: ws.stateDir,
         rotate: 'apps',
       });
-      const env3 = readFileSync(join(b1, '.env'), 'utf8');
-      const getK = (t: string, k: string) =>
-        t.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1];
-      expect(getK(env3, 'MONGO_INITDB_ROOT_PASSWORD')).toBe(
-        getK(env1, 'MONGO_INITDB_ROOT_PASSWORD'),
-      );
-      expect(getK(env3, 'MONGO_APP_PASSWORD')).not.toBe(
-        getK(env1, 'MONGO_APP_PASSWORD'),
+      expect(existsSync(join(b1, '.env.secrets'))).toBe(false);
+      expect(r3.ephemeralCredentials?.reason).toBe('rotate');
+      expect(r3.ephemeralCredentials?.system?.root).toBeUndefined();
+      expect(r3.ephemeralCredentials?.keyFile).toBeUndefined();
+      expect(r3.ephemeralCredentials?.system?.backup?.password).toBeDefined();
+      expect(r3.ephemeralCredentials?.apps?.[0]?.password).not.toBe(
+        r1.ephemeralCredentials?.apps?.[0]?.password,
       );
 
       const r4 = generateBundle({
         workDir: ws.tmpDir,
         manifestPath: mPath,
         outDir: ws.outDir,
-        stateDir: ws.stateDir,
+        globalStateDir: ws.stateDir,
         newFingerprint: true,
       });
       expect(r4.fingerprint).not.toBe(r1.fingerprint);
       expect(r4.bundleDirs[0]).not.toBe(r1.bundleDirs[0]);
       expect(r4.backupDirs[0]).not.toBe(r1.backupDirs[0]);
+      expect(existsSync(join(r4.bundleDirs[0]!, '.env.secrets'))).toBe(true);
     } finally {
       ws.cleanup();
     }
   });
+});
 
-  test('multiNetAlias=true 隔离容器别名与连接串, host+0.0.0.0 使用 127.0.0.1 作为客户端目标, 损坏状态文件抛 ConfigError', () => {
+describe('多网络别名、host 绑定与损坏伴生锁拦截', () => {
+  test('multiNetAlias=true 隔离容器别名与连接串, host+0.0.0.0 使用 127.0.0.1 作为客户端目标, 损坏锁文件抛 ConfigError', () => {
     const ws = makeTestWorkspace();
     try {
       const rAlias = generateBundle({
         workDir: ws.tmpDir,
         outDir: ws.outDir,
-        stateDir: ws.stateDir,
+        globalStateDir: ws.stateDir,
         manifest: {
           mode: 'single',
           name: 'multi',
@@ -212,13 +236,14 @@ describe('Podman 单节点、密码轮换与 P0/P1 修复验证', () => {
       expect(composeAlias).toContain(`- ${aliasHost}`);
       expect(composeAlias).not.toContain('- mongo\n');
       expect(composeAlias).toContain(`MONGO_HOST: ${aliasHost}`);
-      const credsAlias = readFileSync(rAlias.credentialsFile, 'utf8');
-      expect(credsAlias).toContain(`@${aliasHost}:27117/app?authSource=app\n`);
+      const aliasUris =
+        rAlias.ephemeralCredentials?.apps?.[0]?.uris.join('\n') ?? '';
+      expect(aliasUris).toContain(`@${aliasHost}:27117/app?authSource=app`);
 
       const rHost = generateBundle({
         workDir: ws.tmpDir,
         outDir: ws.outDir,
-        stateDir: ws.stateDir,
+        globalStateDir: ws.stateDir,
         manifest: {
           mode: 'single',
           name: 'hostzero',
@@ -242,13 +267,13 @@ describe('Podman 单节点、密码轮换与 P0/P1 修复验证', () => {
         'MONGO_HOST: ${MONGO_BIND_IP:-0.0.0.0}',
       );
 
-      // 写入损坏的 .state.json, 应包装为 ConfigError 而非裸 SyntaxError
-      writeFileSync(rHost.stateFile, '{ broken json', 'utf8');
+      // 写入损坏的 .lock.json, 应包装为 ConfigError 而非裸 SyntaxError
+      writeFileSync(rHost.lockFile, '{ broken json', 'utf8');
       expect(() =>
         generateBundle({
           workDir: ws.tmpDir,
           outDir: ws.outDir,
-          stateDir: ws.stateDir,
+          globalStateDir: ws.stateDir,
           manifest: {
             mode: 'single',
             name: 'hostzero',
@@ -274,39 +299,43 @@ describe('多节点副本集、Kubernetes 与红线拦截验证', () => {
   test('replica-set 模式输出 3 台物理节点隔离套件并拦截 macOS + host 网络混配', () => {
     const ws = makeTestWorkspace();
     try {
-      const mPath = writeManifest(ws.tmpDir, {
-        mode: 'replica-set',
-        name: 'ha',
-        networkMode: 'host',
-        hardware: { cpuCores: 4, memoryGb: 8, diskGb: 100 },
-        apps: [{ db: 'app', user: 'appu' }],
-        nodes: [
-          {
-            name: 'node1',
-            os: 'linux',
-            bindIp: '10.8.0.11',
-            backupDir: '/home/ops/srv/backups',
-          },
-          {
-            name: 'node2',
-            os: 'linux',
-            bindIp: '10.8.0.12',
-            backupDir: '/home/ops/srv/backups',
-          },
-          {
-            name: 'node3',
-            os: 'linux',
-            bindIp: '10.8.0.13',
-            backupDir: '/home/ops/srv/backups',
-          },
-        ],
-      });
+      const mPath = writeManifest(
+        ws.tmpDir,
+        {
+          mode: 'replica-set',
+          name: 'ha',
+          networkMode: 'host',
+          hardware: { cpuCores: 4, memoryGb: 8, diskGb: 100 },
+          apps: [{ db: 'app', user: 'appu' }],
+          nodes: [
+            {
+              name: 'node1',
+              os: 'linux',
+              bindIp: '10.8.0.11',
+              backupDir: '/home/ops/srv/backups',
+            },
+            {
+              name: 'node2',
+              os: 'linux',
+              bindIp: '10.8.0.12',
+              backupDir: '/home/ops/srv/backups',
+            },
+            {
+              name: 'node3',
+              os: 'linux',
+              bindIp: '10.8.0.13',
+              backupDir: '/home/ops/srv/backups',
+            },
+          ],
+        },
+        'mongodb-ha.json',
+      );
 
       const res = generateBundle({
         workDir: ws.tmpDir,
         manifestPath: mPath,
         outDir: ws.outDir,
-        stateDir: ws.stateDir,
+        globalStateDir: ws.stateDir,
       });
       expect(res.bundleDirs.length).toBe(3);
       expect(new Set(res.backupDirs).size).toBe(3);
@@ -319,9 +348,8 @@ describe('多节点副本集、Kubernetes 与红线拦截验证', () => {
       expect(env0).toContain('RS_ROLE=primary');
       expect(env0).toContain('RS_PEER_1=node2:10.8.0.12');
       expect(compose0).toContain('network_mode: host');
-      const credsRs = readFileSync(res.credentialsFile, 'utf8');
-      expect(credsRs).toContain('?replicaSet=rs0&authSource=app\n');
-      expect(credsRs).toContain('snappy,zstd,zlib');
+      const rsUris = res.ephemeralCredentials?.apps?.[0]?.uris.join('\n') ?? '';
+      expect(rsUris).toContain('?replicaSet=rs0&authSource=app');
 
       expect(() =>
         generateBundle({
@@ -334,7 +362,7 @@ describe('多节点副本集、Kubernetes 与红线拦截验证', () => {
             nodes: [{ os: 'macos', backupDir: '/Users/ops/srv/backups' }],
           },
           outDir: ws.outDir,
-          stateDir: ws.stateDir,
+          globalStateDir: ws.stateDir,
         }),
       ).toThrow(ConfigError);
     } finally {
@@ -345,27 +373,31 @@ describe('多节点副本集、Kubernetes 与红线拦截验证', () => {
   test('k8s-rs 模式输出自包含 chart/ 目录并严格拦截手写 fingerprint 与 overrides', () => {
     const ws = makeTestWorkspace();
     try {
-      const mPath = writeManifest(ws.tmpDir, {
-        mode: 'k8s-rs',
-        name: 'cluster',
-        hardware: {
-          cpuCores: 4,
-          memoryGb: 8,
-          diskGb: 100,
-          workload: 'write-heavy',
+      const mPath = writeManifest(
+        ws.tmpDir,
+        {
+          mode: 'k8s-rs',
+          name: 'cluster',
+          hardware: {
+            cpuCores: 4,
+            memoryGb: 8,
+            diskGb: 100,
+            workload: 'write-heavy',
+          },
+          apps: [
+            { db: 'main', user: 'mainu' },
+            { db: 'logs', user: 'logsu' },
+          ],
+          k8s: { namespace: 'prod-db', storageClass: 'gp3' },
         },
-        apps: [
-          { db: 'main', user: 'mainu' },
-          { db: 'logs', user: 'logsu' },
-        ],
-        k8s: { namespace: 'prod-db', storageClass: 'gp3' },
-      });
+        'mongodb-cluster.json',
+      );
 
       const res = generateBundle({
         workDir: ws.tmpDir,
         manifestPath: mPath,
         outDir: ws.outDir,
-        stateDir: ws.stateDir,
+        globalStateDir: ws.stateDir,
       });
       const kDir = res.bundleDirs[0]!;
       expect(existsSync(join(kDir, 'chart/Chart.yaml'))).toBe(true);
@@ -392,9 +424,9 @@ describe('多节点副本集、Kubernetes 与红线拦截验证', () => {
       expect(readFileSync(join(kDir, 'deploy.sh'), 'utf8')).toContain(
         '"$SCRIPT_DIR/chart"',
       );
-      const credsK8s = readFileSync(res.credentialsFile, 'utf8');
-      expect(credsK8s).toContain('?replicaSet=rs0&authSource=main\n');
-      expect(credsK8s).toContain('snappy,zstd,zlib');
+      const k8sUris =
+        res.ephemeralCredentials?.apps?.[0]?.uris.join('\n') ?? '';
+      expect(k8sUris).toContain('?replicaSet=rs0&authSource=main');
 
       const mBadFp = writeManifest(
         ws.tmpDir,
@@ -412,7 +444,7 @@ describe('多节点副本集、Kubernetes 与红线拦截验证', () => {
           workDir: ws.tmpDir,
           manifestPath: mBadFp,
           outDir: ws.outDir,
-          stateDir: ws.stateDir,
+          globalStateDir: ws.stateDir,
         }),
       ).toThrow(ConfigError);
 
@@ -432,7 +464,7 @@ describe('多节点副本集、Kubernetes 与红线拦截验证', () => {
           workDir: ws.tmpDir,
           manifestPath: mBadOv,
           outDir: ws.outDir,
-          stateDir: ws.stateDir,
+          globalStateDir: ws.stateDir,
         }),
       ).toThrow(ConfigError);
     } finally {

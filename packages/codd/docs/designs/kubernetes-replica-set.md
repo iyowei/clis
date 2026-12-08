@@ -11,6 +11,7 @@
 | ---------- | ----------------------------------------------------------------------- |
 | 2026-11-18 | 初稿: K8s 3 副本硬反亲和 StatefulSet、Headless DNS 与全凭据 Secret 隔离 |
 | 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一命令为 `codd`                             |
+| 2026-12-08 | 对齐服务优先清单名 (`mongodb-ha.json`) 与无敏伴生锁二次更新零明文说明   |
 
 > 轻量单副本测试见 [Kubernetes 单副本部署手册](kubernetes-single.md); 纯主机 3 物理节点部署见 [Podman 三物理节点高可用手册](podman-replica-set.md) 与 [可视化看板](../BOARD.html)。
 
@@ -43,7 +44,7 @@
 
 ```shell
 # [本地开发机] 1) 生成内嵌 chart/ 的可移植部署包
-codd deploy.json
+codd mongodb-ha.json
 
 # [K8s 管控机] 2) 直接执行或整包复制到管控跳板机运行
 bash dist/mongo-ha-<fp>-k8s/deploy.sh

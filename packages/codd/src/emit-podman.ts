@@ -1,8 +1,6 @@
 /**
  * Podman 部署包渲染器 (支持 `single` 单节点与 `replica-set` 3 物理节点高可用副本集)。
- * 上游由 `generate.ts` 调用, 下游复用 `assets.ts`、`render.ts`、`emit-podman-helpers.ts`、`emit-podman-image.ts`、`ssh.ts` 与 `state.ts`。
- * 关键约束: 所有文本以 LF 写盘, `.env` 走 `writeSecretFile(..., 0o600)` 原子写, `tune-linux-host.sh` 赋 `0755`,
- * 静态运维资产含 `init.js`/`.dockerignore`/`lib.ts`/`backup.ts`/`drill.ts`/`restore.ts`/`tune-linux-host.sh`, macOS 节点额外生成 `.plist` 定时备份配置。
+ * 严格分离 `.env` (0644 纯无敏, 随时安全覆写) 与 `.env.secrets` (0600 凭据, 仅首次创建时产出)。
  */
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,12 +8,12 @@ import { join } from 'node:path';
 import { readTemplateFile } from './assets.ts';
 import {
   type ResolvedPodmanNode,
-  appendSingleCreds,
   buildMongodBindLine,
   buildNetworkFragments,
+  buildPodmanAppUris,
   computeRsMemberHost,
   emitMacosPlist,
-  formatSinglePostUploadSteps,
+  formatScenarioPostSteps,
   formatUploadNextStep,
   writeLfFile,
 } from './emit-podman-helpers.ts';
@@ -25,22 +23,23 @@ import {
   resolveMongoImageSep,
   resolveToolsImageTagExpr,
 } from './emit-podman-image.ts';
+import { resolvePodmanNodesAndTargets } from './emit-podman-nodes.ts';
 import type { ComputedSizing, HardwareSpec } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
 import { renderTemplate } from './render.ts';
-import {
-  deriveRemoteHome,
-  parseSshInput,
-  resolveServerStackDir,
-} from './ssh.ts';
+import { parseSshInput } from './ssh.ts';
+import type { CoddCredentialPlan } from './state-plan.ts';
 import { writeSecretFile } from './state.ts';
 import type {
   AppInput,
   DeployManifest,
-  GenerateState,
+  InstanceLock,
   NetworkMode,
+  PodmanTargetSummary,
 } from './types.ts';
 import { IPV4_RE } from './validate.ts';
+
+export { resolvePodmanNodesAndTargets };
 
 const STATIC_PODMAN_FILES = [
   'init.js',
@@ -60,19 +59,25 @@ export interface PodmanEmitContext {
   manifest: DeployManifest;
   hw: HardwareSpec;
   sizing: ComputedSizing;
-  state: GenerateState;
-  backupDirs: string[];
+  plan: CoddCredentialPlan;
+  prevLock: InstanceLock | null;
   bundleDirs: string[];
-  credLines: string[];
   nextSteps: string[];
   warnings: string[];
   locale?: CoddLocale;
+}
+
+export interface PodmanEmitOutput {
+  targets: PodmanTargetSummary[];
+  backupDirs: string[];
+  appUrisByDb: Record<string, string[]>;
 }
 
 interface PodmanTemplates {
   composeTmpl: string;
   mongodTmpl: string;
   envTmpl: string;
+  envSecretsTmpl: string;
   plistTmpl: string;
   makeRendered: string;
   dockerfileRendered: string;
@@ -81,7 +86,7 @@ interface PodmanTemplates {
   toolsLock: string;
 }
 
-interface SharedNodeVarsInput {
+const buildNodeSharedVars = (input: {
   ctx: PodmanEmitContext;
   node: ResolvedPodmanNode;
   stackPrefix: string;
@@ -89,11 +94,9 @@ interface SharedNodeVarsInput {
   hostPort: number;
   rsName: string;
   rsRole: string;
-}
-
-const buildNodeSharedVars = (input: SharedNodeVarsInput) => {
+}) => {
   const { ctx, node, stackPrefix, port, hostPort, rsName, rsRole } = input;
-  const { deployId, manifest, sizing, state } = ctx;
+  const { deployId, manifest, sizing, plan } = ctx;
   const imageTag = manifest.imageTag ?? '9.0.8';
   const toolsTag = resolveToolsImageTagExpr(imageTag);
   return {
@@ -102,7 +105,7 @@ const buildNodeSharedVars = (input: SharedNodeVarsInput) => {
     HARDWARE_SUMMARY: sizing.hardwareSummary,
     FORMULA_SUMMARY: sizing.formulaSummary,
     STACK_PREFIX: stackPrefix,
-    FINGERPRINT: state.fingerprint,
+    FINGERPRINT: plan.fingerprint,
     CODD_LOCALE: ctx.locale === 'en' ? 'en' : 'zh',
     TZ: manifest.tz ?? 'Asia/Shanghai',
     MONGO_IMAGE_NAME: manifest.imageName ?? 'mongo',
@@ -136,13 +139,10 @@ const emitSinglePodmanNode = (opts: {
   rsMembers: string;
   primaryApp: AppInput;
   extraAppsStr: string;
-}): {
-  remoteStackDir: string;
-  parsedSsh: ReturnType<typeof parseSshInput> | null;
-} => {
+}): ReturnType<typeof parseSshInput> | null => {
   const { ctx, tpls, resolvedNodes, idx, rsMembers, primaryApp, extraAppsStr } =
     opts;
-  const { podmanTplDir, outDir, deployId, manifest, hw, sizing, state } = ctx;
+  const { podmanTplDir, outDir, deployId, manifest, hw, sizing, plan } = ctx;
   const node = resolvedNodes[idx]!;
   const stackPrefix = manifest.stackPrefix ?? 'mongo';
   const port = manifest.port ?? 27117;
@@ -150,10 +150,7 @@ const emitSinglePodmanNode = (opts: {
   const rsName = manifest.rsName ?? 'rs0';
   const networkMode: NetworkMode = manifest.networkMode ?? 'bridge';
 
-  const dirName =
-    manifest.mode === 'single'
-      ? `${stackPrefix}-${manifest.name}-${state.fingerprint}`
-      : `${stackPrefix}-${manifest.name}-${state.fingerprint}-${node.nodeName}`;
+  const dirName = node.bundleDirName;
   const bundleDir = join(outDir, dirName);
   const writeDir =
     ctx.stagingOutDir !== undefined
@@ -177,7 +174,7 @@ const emitSinglePodmanNode = (opts: {
     networkMode,
     node,
     stackPrefix,
-    fingerprint: state.fingerprint,
+    fingerprint: plan.fingerprint,
     port,
     hostPort,
   });
@@ -249,27 +246,18 @@ const emitSinglePodmanNode = (opts: {
     tpls.envTmpl,
     {
       ...sharedVars,
-      MONGO_INITDB_ROOT_USERNAME: state.rootUsername,
-      MONGO_INITDB_ROOT_PASSWORD: state.rootPassword,
+      MONGO_INITDB_ROOT_USERNAME: plan.rootUsername,
       MONGO_APP_DATABASE: primaryApp.db,
       MONGO_APP_USER: primaryApp.user,
-      MONGO_APP_PASSWORD: state.appPasswords[primaryApp.db]!,
-      MONGO_EXTRA_APPS: extraAppsStr,
-      MONGO_BACKUP_USER: state.backupUsername,
-      MONGO_BACKUP_PASSWORD: state.backupPassword,
+      MONGO_BACKUP_USER: plan.backupUsername,
       RS_MEMBER_HOST: computeRsMemberHost({
         manifest,
         networkMode,
         host: node.host,
         port,
         stackPrefix,
-        fingerprint: state.fingerprint,
+        fingerprint: plan.fingerprint,
       }),
-      MONGO_KEYFILE:
-        manifest.mode === 'replica-set' ||
-        (manifest.auth?.keyFile?.trim() ?? '') !== ''
-          ? state.keyFile
-          : '',
       RS_SELF_HOST: manifest.mode === 'replica-set' ? node.host : '',
       RS_MEMBERS: rsMembers,
       RS_PEER_1: peers[0] ? `${peers[0].host}:${peers[0].bindIp}` : '',
@@ -286,7 +274,35 @@ const emitSinglePodmanNode = (opts: {
   writeLfFile(join(writeDir, 'bunfig.toml'), tpls.bunfigRendered);
   writeLfFile(join(writeDir, 'package.json'), tpls.toolsPkg);
   writeLfFile(join(writeDir, 'bun.lock'), tpls.toolsLock);
-  writeSecretFile(join(writeDir, '.env'), envRendered, 0o600, ctx.locale);
+  writeLfFile(join(writeDir, '.env'), envRendered);
+
+  // 物理铁律: 仅首次创建 (emitSecrets=true) 写出 0600 .env.secrets; 二次更新/增量/轮换 dist/ 100% 无敏
+  if (plan.emitSecrets) {
+    const secretsRendered = renderTemplate(
+      '.env.secrets.tmpl',
+      tpls.envSecretsTmpl,
+      {
+        DEPLOY_ID: deployId,
+        NODE_NAME: node.nodeName,
+        MONGO_INITDB_ROOT_PASSWORD: plan.generatedRootPassword!,
+        MONGO_APP_PASSWORD: plan.generatedAppPasswords[primaryApp.db]!,
+        MONGO_EXTRA_APPS: extraAppsStr,
+        MONGO_BACKUP_PASSWORD: plan.generatedBackupPassword!,
+        MONGO_KEYFILE:
+          manifest.mode === 'replica-set' ||
+          (manifest.auth?.keyFile?.trim() ?? '') !== ''
+            ? (plan.generatedKeyFile ?? '')
+            : '',
+      },
+      ctx.locale,
+    );
+    writeSecretFile(
+      join(writeDir, '.env.secrets'),
+      secretsRendered,
+      0o600,
+      ctx.locale,
+    );
+  }
 
   if (node.os === 'macos') {
     emitMacosPlist({
@@ -295,7 +311,7 @@ const emitSinglePodmanNode = (opts: {
       dirName,
       stackPrefix,
       manifestName: manifest.name,
-      fingerprint: state.fingerprint,
+      fingerprint: plan.fingerprint,
       plistTmpl: tpls.plistTmpl,
       warnings: ctx.warnings,
       locale: ctx.locale,
@@ -305,51 +321,23 @@ const emitSinglePodmanNode = (opts: {
   const parsedSsh = node.sshTarget
     ? parseSshInput(node.sshTarget, 'sshTarget', ctx.locale)
     : null;
-  const remoteStackDir = node.stackDir
-    ? resolveServerStackDir(
-        node.stackDir,
-        deriveRemoteHome(node.isolatedBackupDir, node.os) ?? '~',
-        dirName,
-        stackPrefix,
-        manifest.name,
-        state.fingerprint,
-      )
-    : `~/srv/stacks/${dirName}`;
   ctx.nextSteps.push(
     formatUploadNextStep({
       nodeName: node.nodeName,
       rsRole,
       bundleDir,
-      remoteStackDir,
+      remoteStackDir: node.remoteStackDir,
       parsedSsh,
+      excludeSecrets: !plan.emitSecrets,
       locale: ctx.locale,
     }),
   );
-  return { remoteStackDir, parsedSsh };
+  return parsedSsh;
 };
 
-/**
- * 渲染并写出 Podman 部署包 (`single` 产出 1 个目录, `replica-set` 产出 3 个节点目录),
- * 同时就地回填 `ctx.bundleDirs`、`ctx.credLines`、`ctx.nextSteps` 与 `ctx.warnings`。
- *
- * 关键默认值: `stackPrefix='mongo'`, `port=27117`, `hostPort=port`, `rsName='rs0'`,
- * `networkMode='bridge'`, `tz='Asia/Shanghai'`, `imageName='mongo'`, `imageTag='9.0.8'`,
- * `bunImage='oven/bun:1.4.5-slim'`, `keepDaily=7`, `keepWeekly=4`。
- *
- * ### 数据流转示例
- * ```text
- * Input:  ctx = { manifest: { mode: 'single', name: 'app', apps: [{ db: 'shop', user: 'u' }],
- *                             nodes: [{ os: 'linux', backupDir: '/home/ops/srv/backups' }] },
- *                 state: { fingerprint: 'a1b2c3d4e5f6', ... }, sizing, outDir: '/work/dist', ... }
- * Step 1: 读取 tools.package.json / tools.bun.lock (替换包名为 `<prefix>-tools`) 及 5 份 `.tmpl` 模板
- * Step 2: 逐节点清空并重建 `<outDir>/<prefix>-<name>-<fp>[-<node>]/`: 写入 9 个静态脚本 (含 backup/restore/drill),
- *         渲染 podman-compose.yml / mongod.conf / Makefile / .env (0600), macOS 节点补写 `.plist`
- * Step 3: 按单机或副本集追加连接串至 ctx.credLines 与上传/启动指引至 ctx.nextSteps
- * Output: void (产物落盘至 ctx.bundleDirs, 凭证与指引写入 ctx)
- * ```
- */
-export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
-  const { podmanTplDir, deployId, manifest, state } = ctx;
+/** 渲染并写出 Podman 部署包, 返回无敏拓扑摘要、备份目录与本次新生成账号的即用连接 URI */
+export const emitPodmanBundles = (ctx: PodmanEmitContext): PodmanEmitOutput => {
+  const { podmanTplDir, deployId, manifest, plan, prevLock } = ctx;
   const stackPrefix = manifest.stackPrefix ?? 'mongo';
   const toolsImageName = `${stackPrefix}-tools`;
   const port = manifest.port ?? 27117;
@@ -357,24 +345,26 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
   const rsName = manifest.rsName ?? 'rs0';
   const networkMode: NetworkMode = manifest.networkMode ?? 'bridge';
 
-  const primaryApp = manifest.apps[0]!;
-  const extraAppsStr = manifest.apps
-    .slice(1)
-    .map((a) => `${a.db}:${a.user}:${state.appPasswords[a.db]}`)
-    .join(',');
+  const primaryApp = plan.orderedApps[0]!;
+  const extraAppsStr = plan.emitSecrets
+    ? plan.orderedApps
+        .slice(1)
+        .map((a) => `${a.db}:${a.user}:${plan.generatedAppPasswords[a.db]!}`)
+        .join(',')
+    : '';
 
   const { toolsPkg, toolsLock } = buildToolsPackageFiles(
     podmanTplDir,
     toolsImageName,
     ctx.locale,
   );
-
   const imageTag = manifest.imageTag ?? '9.0.8';
   const toolsTag = resolveToolsImageTagExpr(imageTag);
   const tpls: PodmanTemplates = {
     composeTmpl: readTemplateFile(podmanTplDir, 'podman-compose.yml.tmpl'),
     mongodTmpl: readTemplateFile(podmanTplDir, 'mongod.conf.tmpl'),
     envTmpl: readTemplateFile(podmanTplDir, '.env.tmpl'),
+    envSecretsTmpl: readTemplateFile(podmanTplDir, '.env.secrets.tmpl'),
     plistTmpl: readTemplateFile(podmanTplDir, 'mongo-backup.plist.tmpl'),
     makeRendered: renderTemplate(
       'Makefile.tmpl',
@@ -405,16 +395,11 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
     toolsLock,
   };
 
-  const resolvedNodes: ResolvedPodmanNode[] = manifest.nodes!.map((n, idx) => {
-    const nodeName =
-      n.name || (manifest.mode === 'single' ? 'main' : `node${idx + 1}`);
-    return {
-      ...n,
-      nodeName,
-      host: n.host || (manifest.mode === 'single' ? '127.0.0.1' : nodeName),
-      bindIp: n.bindIp ?? '127.0.0.1',
-      isolatedBackupDir: ctx.backupDirs[idx]!,
-    };
+  const { resolvedNodes, targets, backupDirs } = resolvePodmanNodesAndTargets({
+    manifest,
+    fingerprint: plan.fingerprint,
+    prevLock,
+    newFingerprint: plan.scenario === 'initial',
   });
 
   const rsMembers =
@@ -422,12 +407,9 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
       ? resolvedNodes.map((n) => `${n.host}:${port}`).join(',')
       : '';
 
-  const emittedMeta: Array<{
-    remoteStackDir: string;
-    parsedSsh: ReturnType<typeof parseSshInput> | null;
-  }> = [];
+  const parsedSshes: Array<ReturnType<typeof parseSshInput> | null> = [];
   for (let idx = 0; idx < resolvedNodes.length; idx += 1) {
-    emittedMeta.push(
+    parsedSshes.push(
       emitSinglePodmanNode({
         ctx,
         tpls,
@@ -440,49 +422,33 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): void => {
     );
   }
 
-  if (manifest.mode === 'single') {
-    const primaryNode = resolvedNodes[0]!;
-    const primaryMeta = emittedMeta[0]!;
-    appendSingleCreds({
+  ctx.nextSteps.push(
+    ...formatScenarioPostSteps({
+      plan,
+      mode: manifest.mode as 'single' | 'replica-set',
+      nodes: resolvedNodes,
+      parsedSshes,
+      locale: ctx.locale,
+    }),
+  );
+
+  const appUrisByDb: Record<string, string[]> = {};
+  for (const app of plan.orderedApps) {
+    const pwd = plan.generatedAppPasswords[app.db];
+    if (!pwd) continue;
+    appUrisByDb[app.db] = buildPodmanAppUris({
       manifest,
-      state,
+      app,
+      password: pwd,
       networkMode,
       stackPrefix,
+      fingerprint: plan.fingerprint,
       port,
       hostPort,
-      rawBindIp: primaryNode.bindIp,
-      credLines: ctx.credLines,
-      locale: ctx.locale,
+      rsName,
+      resolvedNodes,
     });
-    ctx.nextSteps.push(
-      ...formatSinglePostUploadSteps({
-        remoteStackDir: primaryMeta.remoteStackDir,
-        parsedSsh: primaryMeta.parsedSsh,
-        os: primaryNode.os,
-        fingerprint: state.fingerprint,
-        locale: ctx.locale,
-      }),
-    );
-  } else {
-    const hostsJoined = resolvedNodes.map((n) => `${n.host}:${port}`).join(',');
-    ctx.credLines.push(
-      loc(
-        ctx.locale,
-        '# 3 物理节点高可用自动切主连接串 (若 host 为节点短名, 需在业务端与各宿主配好 DNS / /etc/hosts 解析):',
-        '# 3-node HA automatic-failover URIs (if using short hostnames, configure DNS or /etc/hosts on clients and hosts):',
-      ),
-    );
-    for (const app of manifest.apps) {
-      ctx.credLines.push(
-        `mongodb://${app.user}:${state.appPasswords[app.db]}@${hostsJoined}/${app.db}?replicaSet=${rsName}&authSource=${app.db}`,
-      );
-    }
-    ctx.nextSteps.push(
-      loc(
-        ctx.locale,
-        '先在两台 secondary 节点跑 make check-env && make up, 再在 primary 节点跑 make check-env && make up',
-        'Run make check-env && make up on both secondary nodes first, then on the primary node',
-      ),
-    );
   }
+
+  return { targets, backupDirs, appUrisByDb };
 };

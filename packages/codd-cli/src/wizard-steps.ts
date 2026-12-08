@@ -14,6 +14,7 @@ import {
   validateNodeBindIp,
   validateSafeAbsPath,
 } from '@iyowei/codd';
+import { dedupeStackNameSegment } from '@iyowei/db-state';
 
 import { ct, getCoddLocale } from './i18n.ts';
 import { askText, printSubGroup, selectOption } from './ui/index.ts';
@@ -48,8 +49,8 @@ export const validateAppsInput = (v: string): string | null => {
     const p = e.split(':');
     if (p.length !== 2) {
       return ct(
-        `「${e}」写法不对: 中间用英文冒号连接「库名:账号名」(正确示例: app:appuser)`,
-        `Invalid entry '${e}': use 'db:user' separated by ':' (e.g. app:appuser)`,
+        `「${e}」写法不对: 中间用英文冒号连接「库名:业务账号名」(正确示例: app:appuser)`,
+        `Invalid entry '${e}': use 'db:appUser' separated by ':' (e.g. app:appuser)`,
       );
     }
     const [db, user] = p as [string, string];
@@ -337,6 +338,7 @@ export const collectPodmanNodes = async (
 
     const defBackup =
       nodeOs === 'macos' ? macBackupDefault : '/home/ops/srv/backups';
+    const backupSeg = dedupeStackNameSegment('mongo', name);
     const backupDir = await askText({
       label: ct(
         '服务器上的数据库备份存放在哪个文件夹?',
@@ -346,12 +348,12 @@ export const collectPodmanNodes = async (
       hint:
         nodeOs === 'macos'
           ? ct(
-              `填【目标 Mac 服务器】上的绝对路径 (如 /Users/... 或外挂盘 /Volumes/..., 避开 /System、/etc 等系统目录)。按 Tab 可修改默认路径; 自动加上 /mongo-${name}-<指纹> 防重名`,
-              `Absolute path on the target Mac (e.g. /Users/... or /Volumes/...); appends /mongo-${name}-<fp>`,
+              `填【目标 Mac 服务器】上的绝对路径 (如 /Users/... 或外挂盘 /Volumes/..., 避开 /System、/etc 等系统目录)。按 Tab 可修改默认路径; 自动加上 /${backupSeg}-<指纹> 防重名`,
+              `Absolute path on the target Mac (e.g. /Users/... or /Volumes/...); appends /${backupSeg}-<fp>`,
             )
           : ct(
-              `填【目标 Linux 服务器】上的绝对路径 (避开 /proc、/etc、/usr/bin 等系统目录)。按 Tab 可修改默认路径; 自动加上 /mongo-${name}-<指纹> 防重名`,
-              `Absolute path on the target Linux host; automatically appends /mongo-${name}-<fp>`,
+              `填【目标 Linux 服务器】上的绝对路径 (避开 /proc、/etc、/usr/bin 等系统目录)。按 Tab 可修改默认路径; 自动加上 /${backupSeg}-<指纹> 防重名`,
+              `Absolute path on the target Linux host; automatically appends /${backupSeg}-<fp>`,
             ),
       defaultVal: defBackup,
       validate: (v) => validateSafeAbsPath(v, nodeOs, getCoddLocale()),

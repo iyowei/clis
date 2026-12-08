@@ -40,6 +40,7 @@ export const NPM_UNSHIPPABLE_BASENAMES = new Set([
   '.dockerignore',
   '.helmignore',
   '.env.tmpl',
+  '.env.secrets.tmpl',
 ]);
 
 /**
@@ -58,6 +59,8 @@ export const PACK_FILES_BASE: readonly string[] = [
   `dist/${ENTRY_FILE}`,
   `dist/${MANIFEST_FILE}`,
   'dist/locale.d.ts',
+  'dist/migrate-types.d.ts',
+  'dist/migrate.d.ts',
   'dist/render.d.ts',
   'dist/ssh.d.ts',
   'dist/state.d.ts',
@@ -87,11 +90,42 @@ export type { PackExpectation };
 export type VerifyFacts = ReleaseFacts & {
   /** 含相对 '.ts' specifier 残留的 .d.ts 相对路径; 空数组即干净 */
   dtsTsSpecifierHits: string[];
+  /** 含仓内私有裸包名引用的 .d.ts 命中列表; 空数组即干净 */
+  dtsPrivateSpecifierHits?: string[];
 };
 
 const DTS_TS_FROM_RE = /from\s+['"]\.[^'"]+\.ts['"]/;
 const DTS_TS_IMPORT_RE = /import\s+['"]\.[^'"]+\.ts['"]/;
 const DTS_TS_DYNAMIC_RE = /import\(\s*['"]\.[^'"]+\.ts['"]\s*\)/;
+const DTS_PRIVATE_PKG_RE =
+  /['"]@iyowei\/(?:db-state|cli-i18n|cli-tty|cli-updater)(?:\/[^'"]*)?['"]/;
+
+/** 递归扫描 dist/ 下所有 .d.ts 是否泄漏仓内私有共享库裸包名引用 */
+export const findDtsPrivateSpecifiers = (
+  distDir: string,
+  relPrefix = '',
+): string[] => {
+  const hits: string[] = [];
+  try {
+    for (const entry of readdirSync(distDir, { withFileTypes: true })) {
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const abs = join(distDir, entry.name);
+      if (entry.isDirectory()) {
+        hits.push(...findDtsPrivateSpecifiers(abs, rel));
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith('.d.ts')) continue;
+      const text = readFileSync(abs, 'utf8');
+      const match = DTS_PRIVATE_PKG_RE.exec(text);
+      if (match !== null) {
+        hits.push(`${rel} -> ${match[0].slice(1, -1)}`);
+      }
+    }
+  } catch {
+    // dist 不在时由产物缺失分支统一报出
+  }
+  return hits.sort();
+};
 
 /** 递归扫描 dist/ 下所有 .d.ts 是否残留相对 .ts specifier */
 export const findDtsTsSpecifiers = (
@@ -170,6 +204,9 @@ export const judgeRelease = (
     () => {
       if (facts.dtsTsSpecifierHits.length > 0) {
         return `d.ts 残留 '.ts' specifier (消费方 TS 解析不了): ${facts.dtsTsSpecifierHits.join(', ')}; 检查 build.ts 的 d.ts 后处理`;
+      }
+      if ((facts.dtsPrivateSpecifierHits?.length ?? 0) > 0) {
+        return `d.ts 泄漏仓内私有共享库裸包名 (npm 下游会报 TS2307): ${facts.dtsPrivateSpecifierHits!.join(', ')}; 请在公开 types.ts 独立声明结构兼容接口`;
       }
       return expectation.issue;
     },

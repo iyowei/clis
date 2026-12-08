@@ -1,7 +1,7 @@
 {
   "$schema": "./deploy.schema.json",
   "mode": "single",
-  "name": "app",
+  "name": "shared",
   "hardware": {
     "cpuCores": 2,
     "memoryGb": 2,

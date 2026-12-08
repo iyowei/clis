@@ -25,6 +25,23 @@ export const resolveMongoImageSep = (imageTag: string): string => {
 };
 
 /**
+ * 推导本地构建的 `mongo-tools` 实际 OCI 标签字面量 (单源供 compose / Makefile / `codd migrate` 共用):
+ * - 纯 tag (无 sha256 摘要): 原样沿用 `imageTag`;
+ * - 含 `@sha256:` 或 `sha256:` 摘要: 派生合法 OCI 本地 tag (`<tag>-<12hex>` 或 `sha256-<12hex>`, <= 128 字符)。
+ */
+export const resolveToolsImageTagLiteral = (imageTag: string): string => {
+  const digestIdx = imageTag.indexOf('sha256:');
+  if (digestIdx === -1) return imageTag;
+  const hexStart = digestIdx + 'sha256:'.length;
+  const shortHex = imageTag.slice(hexStart, hexStart + 12);
+  const rawPrefix =
+    imageTag.startsWith('@sha256:') || imageTag.startsWith('sha256:')
+      ? 'sha256'
+      : imageTag.slice(0, imageTag.indexOf('@sha256:')).slice(0, 115);
+  return `${rawPrefix}-${shortHex}`;
+};
+
+/**
  * 推导本地构建的 `mongo-tools` 镜像标签表达式:
  * - 纯 tag (无 sha256 摘要): 沿用 `MONGO_IMAGE_TAG`;
  * - 含 `@sha256:` 或 `sha256:` 摘要: 派生合法 OCI 本地 tag (`<tag>-<12hex>` 或 `sha256-<12hex>`, <= 128 字符),
@@ -33,20 +50,13 @@ export const resolveMongoImageSep = (imageTag: string): string => {
 export const resolveToolsImageTagExpr = (
   imageTag: string,
 ): { composeTagExpr: string; makeTagExpr: string } => {
-  const digestIdx = imageTag.indexOf('sha256:');
-  if (digestIdx === -1) {
+  if (!imageTag.includes('sha256:')) {
     return {
       composeTagExpr: '${MONGO_IMAGE_TAG}',
       makeTagExpr: '$(MONGO_IMAGE_TAG)',
     };
   }
-  const hexStart = digestIdx + 'sha256:'.length;
-  const shortHex = imageTag.slice(hexStart, hexStart + 12);
-  const rawPrefix =
-    imageTag.startsWith('@sha256:') || imageTag.startsWith('sha256:')
-      ? 'sha256'
-      : imageTag.slice(0, imageTag.indexOf('@sha256:')).slice(0, 115);
-  const safeTag = `${rawPrefix}-${shortHex}`;
+  const safeTag = resolveToolsImageTagLiteral(imageTag);
   return {
     composeTagExpr: `\${TOOLS_IMAGE_TAG:-${safeTag}}`,
     makeTagExpr: `$(or $(TOOLS_IMAGE_TAG),${safeTag})`,

@@ -1,7 +1,7 @@
 /**
  * Podman 渲染器的纯模板辅助与交付文案工具, 由 `emit-podman.ts` 调用。
  * 覆盖 `mongod.conf` 绑定线、compose 网络拓扑片段、macOS LaunchAgent `.plist` 渲染、
- * 跨平台 (POSIX rsync / Windows scp) 上传指引、单机启动步骤与连接串汇总。
+ * 跨平台 (POSIX rsync / Windows scp) 四场景上传与运维指引及即用连接 URI 构造。
  */
 import { writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -9,12 +9,12 @@ import { join, posix } from 'node:path';
 import { type CoddLocale, loc } from './locale.ts';
 import { renderTemplate } from './render.ts';
 import { deriveRemoteHome, resolveServerStackDir } from './ssh.ts';
+import type { CoddCredentialPlan } from './state-plan.ts';
 import type {
+  AppInput,
   DeployManifest,
-  GenerateState,
   NetworkMode,
   NodeInput,
-  NodeOs,
   ParsedSshTarget,
 } from './types.ts';
 
@@ -23,18 +23,8 @@ export interface ResolvedPodmanNode extends NodeInput {
   host: string;
   bindIp: string;
   isolatedBackupDir: string;
-}
-
-export interface SingleCredsInput {
-  manifest: DeployManifest;
-  state: GenerateState;
-  networkMode: NetworkMode;
-  stackPrefix: string;
-  port: number;
-  hostPort: number;
-  rawBindIp: string;
-  credLines: string[];
-  locale?: CoddLocale;
+  bundleDirName: string;
+  remoteStackDir: string;
 }
 
 export interface NetworkFragments {
@@ -59,14 +49,6 @@ export const escapeXml = (str: string): string =>
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
 
-/**
- * 推导 mongod.conf net 段绑定配置:
- * - bridge 模式由宿主机 ports 映射控制暴露网卡, 容器内维持 bindIpAll: true;
- * - host 模式严禁默认 bindIpAll: true 架空 bindIp:
- *   - 127.0.0.1 -> 仅绑定本机回环;
- *   - 自定义私网/WireGuard IP -> 绑定 127.0.0.1,<bindIp> (保本机探活/make shell 可达且不暴露公网);
- *   - 显式 0.0.0.0 -> 尊重自定义渲染 bindIpAll: true。
- */
 export const buildMongodBindLine = (
   networkMode: NetworkMode,
   bindIp: string,
@@ -96,7 +78,6 @@ export const computeRsMemberHost = (opts: {
   return '';
 };
 
-/** 生成 `podman-compose.yml` 网络配置片段与客户端连接主机名 (`multiNetAlias` 仅在 `single + bridge` 生效) */
 export const buildNetworkFragments = (opts: {
   manifest: DeployManifest;
   networkMode: NetworkMode;
@@ -186,12 +167,6 @@ export const escapePosixSingleQuoted = (cmd: string): string =>
 const escapeWinDoubleQuoted = (str: string): string =>
   str.replaceAll('"', '\\"');
 
-/**
- * 对 POSIX 路径参数安全加引号:
- * - 以 `~/` 开头且后续仅含安全路径字符时保持裸写以保留家目录展开;
- * - 以 `~/` 开头但含空格或 `$` / `` ` `` / `"` / `\` 等字符时使用 `~/"..."` 并转义双引号内元字符;
- * - 其余路径统一双引号包裹并转义 `\`、`"`、`$`、`` ` ``。
- */
 export const formatPosixDirArg = (dirPath: string): string => {
   if (dirPath.startsWith('~/')) {
     const rest = dirPath.slice(2);
@@ -209,6 +184,7 @@ export const formatUploadNextStep = (opts: {
   bundleDir: string;
   remoteStackDir: string;
   parsedSsh: ParsedSshTarget | null;
+  excludeSecrets?: boolean;
   platform?: NodeJS.Platform;
   locale?: CoddLocale;
 }): string => {
@@ -218,9 +194,11 @@ export const formatUploadNextStep = (opts: {
     bundleDir,
     remoteStackDir,
     parsedSsh,
+    excludeSecrets = false,
     platform = process.platform,
     locale,
   } = opts;
+  const excludeFlag = excludeSecrets ? "--exclude='.env.secrets' " : '';
   if (platform === 'win32') {
     const scpFlags: string[] = [];
     if (parsedSsh?.port && parsedSsh.port !== 22) {
@@ -233,18 +211,25 @@ export const formatUploadNextStep = (opts: {
     const winBundleArg = `"${escapeWinDoubleQuoted(bundleDir)}"`;
     const winRemoteDir = escapeWinDoubleQuoted(remoteStackDir);
     const remoteMkdirArg = formatPosixDirArg(remoteStackDir);
+    const secretNote = excludeSecrets
+      ? loc(
+          locale,
+          '; 远端 .env.secrets 保持不动',
+          '; remote .env.secrets is preserved',
+        )
+      : '';
     if (parsedSsh) {
       const sshCmd = formatSshCommand(parsedSsh);
       return loc(
         locale,
-        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteMkdirArg} && scp -r ${optStr}${winBundleArg} "${parsedSsh.target}:${winRemoteDir}" (Windows 提示: 如在 Git Bash/WSL 中执行可改用 rsync)`,
-        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteMkdirArg} && scp -r ${optStr}${winBundleArg} "${parsedSsh.target}:${winRemoteDir}" (Windows tip: use rsync in Git Bash/WSL)`,
+        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteMkdirArg} && scp -r ${optStr}${winBundleArg} "${parsedSsh.target}:${winRemoteDir}" (Windows 提示: 如在 Git Bash/WSL 中执行可改用 rsync${secretNote})`,
+        `[${nodeName}/${rsRole}] ${sshCmd} mkdir -p ${remoteMkdirArg} && scp -r ${optStr}${winBundleArg} "${parsedSsh.target}:${winRemoteDir}" (Windows tip: use rsync in Git Bash/WSL${secretNote})`,
       );
     }
     return loc(
       locale,
-      `[${nodeName}/${rsRole}] scp -r ${optStr}${winBundleArg} "<user@host>:${winRemoteDir}" (Windows 提示: 请先在目标机创建父目录, 如在 Git Bash/WSL 中执行可改用 rsync)`,
-      `[${nodeName}/${rsRole}] scp -r ${optStr}${winBundleArg} "<user@host>:${winRemoteDir}" (Windows tip: create the parent directory on the target host first, or use rsync in Git Bash/WSL)`,
+      `[${nodeName}/${rsRole}] scp -r ${optStr}${winBundleArg} "<user@host>:${winRemoteDir}" (Windows 提示: 请先在目标机创建父目录, 如在 Git Bash/WSL 中执行可改用 rsync${secretNote})`,
+      `[${nodeName}/${rsRole}] scp -r ${optStr}${winBundleArg} "<user@host>:${winRemoteDir}" (Windows tip: create the parent directory on the target host first, or use rsync in Git Bash/WSL${secretNote})`,
     );
   }
 
@@ -254,57 +239,131 @@ export const formatUploadNextStep = (opts: {
     const sshCmd = formatSshCommand(parsedSsh);
     const remoteMkdir = escapePosixSingleQuoted(`mkdir -p ${dirArg}`);
     const remoteDstArg = `"${escapePosixDoubleQuoted(`${parsedSsh.target}:${remoteStackDir}/`)}"`;
-    return `[${nodeName}/${rsRole}] ${sshCmd} ${remoteMkdir} && rsync -av ${parsedSsh.rsyncRshFlag}${bundleSrcArg} ${remoteDstArg}`;
+    return `[${nodeName}/${rsRole}] ${sshCmd} ${remoteMkdir} && rsync -av ${excludeFlag}${parsedSsh.rsyncRshFlag}${bundleSrcArg} ${remoteDstArg}`;
   }
   const localDstArg = formatPosixDirArg(`${remoteStackDir}/`);
-  return `[${nodeName}/${rsRole}] mkdir -p ${dirArg} && rsync -av ${bundleSrcArg} ${localDstArg}`;
+  return `[${nodeName}/${rsRole}] mkdir -p ${dirArg} && rsync -av ${excludeFlag}${bundleSrcArg} ${localDstArg}`;
 };
 
-export const formatSinglePostUploadSteps = (opts: {
-  remoteStackDir: string;
-  parsedSsh: ParsedSshTarget | null;
-  os: NodeOs;
-  fingerprint: string;
+export const formatScenarioPostSteps = (opts: {
+  plan: CoddCredentialPlan;
+  mode: 'single' | 'replica-set';
+  nodes: readonly ResolvedPodmanNode[];
+  parsedSshes: ReadonlyArray<ParsedSshTarget | null>;
   locale?: CoddLocale;
 }): string[] => {
-  const { remoteStackDir, parsedSsh, os, fingerprint, locale } = opts;
-  const dirArg = formatPosixDirArg(remoteStackDir);
+  const { plan, mode, nodes, parsedSshes, locale } = opts;
   const steps: string[] = [];
-  if (parsedSsh) {
-    const sshCmd = formatSshCommand(parsedSsh);
-    const remoteCmd = escapePosixSingleQuoted(
-      `cd ${dirArg} && make up && make status`,
-    );
-    steps.push(
-      loc(
-        locale,
-        `[启动与验证] ${sshCmd} ${remoteCmd} (可选: 首次部署前执行 make tune-host 完成内核调优)`,
-        `[Start & Verify] ${sshCmd} ${remoteCmd} (optional: run make tune-host before first deploy for kernel tuning)`,
-      ),
-    );
-  } else {
-    steps.push(
-      loc(
-        locale,
-        `[启动与验证] 登录目标服务器执行: cd ${dirArg} && make up && make status (可选: 首次部署前执行 make tune-host 完成内核调优)`,
-        `[Start & Verify] On the target server run: cd ${dirArg} && make up && make status (optional: run make tune-host before first deploy for kernel tuning)`,
-      ),
-    );
+  const primaryNode = nodes[0]!;
+  const primarySsh = parsedSshes[0] ?? null;
+  const primaryDirArg = formatPosixDirArg(primaryNode.remoteStackDir);
+
+  if (plan.scenario === 'initial') {
+    if (mode === 'single') {
+      if (primarySsh) {
+        const sshCmd = formatSshCommand(primarySsh);
+        const remoteCmd = escapePosixSingleQuoted(
+          `cd ${primaryDirArg} && make up && make status`,
+        );
+        steps.push(
+          loc(
+            locale,
+            `[启动与验证] ${sshCmd} ${remoteCmd} (可选: 首次部署前执行 make tune-host 完成内核调优)`,
+            `[Start & Verify] ${sshCmd} ${remoteCmd} (optional: run make tune-host before first deploy for kernel tuning)`,
+          ),
+        );
+      } else {
+        steps.push(
+          loc(
+            locale,
+            `[启动与验证] 登录目标服务器执行: cd ${primaryDirArg} && make up && make status (可选: 首次部署前执行 make tune-host 完成内核调优)`,
+            `[Start & Verify] On the target server run: cd ${primaryDirArg} && make up && make status (optional: run make tune-host before first deploy for kernel tuning)`,
+          ),
+        );
+      }
+    } else {
+      steps.push(
+        loc(
+          locale,
+          '先在两台 secondary 节点跑 make check-env && make up, 再在 primary 节点跑 make check-env && make up',
+          'Run make check-env && make up on both secondary nodes first, then on the primary node',
+        ),
+      );
+    }
+    if (primaryNode.os === 'macos' && mode === 'single') {
+      const plistFile = `com.codd.mongo-backup-${plan.fingerprint}.plist`;
+      steps.push(
+        loc(
+          locale,
+          `[macOS 定时备份 (可选)] 在目标 Mac 执行: mkdir -p ~/Library/LaunchAgents ~/srv/logs && cp ${primaryDirArg}/${plistFile} ~/Library/LaunchAgents/ && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/${plistFile}`,
+          `[macOS Scheduled Backup (optional)] On the target Mac run: mkdir -p ~/Library/LaunchAgents ~/srv/logs && cp ${primaryDirArg}/${plistFile} ~/Library/LaunchAgents/ && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/${plistFile}`,
+        ),
+      );
+    }
+    return steps;
   }
-  if (os === 'macos') {
-    const plistFile = `com.codd.mongo-backup-${fingerprint}.plist`;
+
+  if (plan.scenario === 'update') {
     steps.push(
       loc(
         locale,
-        `[macOS 定时备份 (可选)] 在目标 Mac 执行: mkdir -p ~/Library/LaunchAgents ~/srv/logs && cp ${dirArg}/${plistFile} ~/Library/LaunchAgents/ && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/${plistFile}`,
-        `[macOS Scheduled Backup (optional)] On the target Mac run: mkdir -p ~/Library/LaunchAgents ~/srv/logs && cp ${dirArg}/${plistFile} ~/Library/LaunchAgents/ && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/${plistFile}`,
+        mode === 'single'
+          ? `[生效更新] cd ${primaryDirArg} && make up (远端 .env.secrets 保持不变)`
+          : '[生效更新] 在全部节点分别执行 make up (远端 .env.secrets 保持不变)',
+        mode === 'single'
+          ? `[Apply Update] cd ${primaryDirArg} && make up (remote .env.secrets untouched)`
+          : '[Apply Update] Run make up on all nodes (remote .env.secrets untouched)',
       ),
     );
+    return steps;
   }
+
+  if (plan.scenario === 'incremental') {
+    const addedList = plan.appDiff.added
+      .map((a) => `${a.db}:${a.user}:<password>`)
+      .join(' / ');
+    steps.push(
+      loc(
+        locale,
+        `[全部节点追加凭据] 在全部节点通过 stdin 执行: printf '%s\\n' '${addedList}' | make add-extra-app (从上方一次性凭据卡片复制实际密码, 保证各节点备份一致)`,
+        `[Append on All Nodes] Pipe each new entry via stdin on every node: printf '%s\\n' '${addedList}' | make add-extra-app (copy password from the one-time card above)`,
+      ),
+      loc(
+        locale,
+        `[主节点建号] 在主节点执行 1 次: cd ${primaryDirArg} && make init`,
+        `[Provision on Primary] Run once on the primary node: cd ${primaryDirArg} && make init`,
+      ),
+    );
+    return steps;
+  }
+
+  if (plan.scenario === 'rotate') {
+    steps.push(
+      loc(
+        locale,
+        '[全部节点受控轮换] 在全部节点通过 stdin 执行 make apply-secrets 更新 MONGO_BACKUP_PASSWORD / MONGO_APP_PASSWORD / MONGO_EXTRA_APPS (从上方一次性卡片复制新密码; root 与 keyFile 保持不变)',
+        '[Controlled Rotation on All Nodes] Pipe updated MONGO_BACKUP_PASSWORD / MONGO_APP_PASSWORD / MONGO_EXTRA_APPS via stdin into make apply-secrets on all nodes (root & keyFile untouched)',
+      ),
+      loc(
+        locale,
+        `[主节点生效] 在主节点执行 1 次: cd ${primaryDirArg} && make init`,
+        `[Activate on Primary] Run once on the primary node: cd ${primaryDirArg} && make init`,
+      ),
+    );
+    return steps;
+  }
+
+  // rotate-all
+  steps.push(
+    loc(
+      locale,
+      '[全量轮换警告] 严禁直接覆盖既有服务器 .env.secrets; 请在维护窗口先于集群内修改 root 密码, 再在全部节点经 stdin 执行 make apply-secrets 并逐节点平滑重启',
+      '[Full Rotation Warning] Never overwrite live .env.secrets via rsync; rotate root in-cluster during a maintenance window, apply via stdin to make apply-secrets on all nodes, then perform rolling restart',
+    ),
+  );
   return steps;
 };
 
-/** 渲染 macOS 节点每日定时备份 LaunchAgent `.plist`; 无法从 `backupDir` 推导 `/Users/<user>` 时写入占位符并追加告警 */
 export const emitMacosPlist = (opts: {
   node: ResolvedPodmanNode;
   bundleDir: string;
@@ -378,65 +437,39 @@ export const emitMacosPlist = (opts: {
   );
 };
 
-export const appendSingleCreds = (input: SingleCredsInput): void => {
-  const {
-    manifest,
-    state,
-    networkMode,
-    stackPrefix,
-    port,
-    hostPort,
-    rawBindIp,
-    credLines,
-    locale,
-  } = input;
-  if (networkMode === 'bridge') {
-    const bridgeHost = manifest.multiNetAlias
-      ? `${stackPrefix}-${state.fingerprint}`
+export const buildPodmanAppUris = (opts: {
+  manifest: DeployManifest;
+  app: AppInput;
+  password: string;
+  networkMode: NetworkMode;
+  stackPrefix: string;
+  fingerprint: string;
+  port: number;
+  hostPort: number;
+  rsName: string;
+  resolvedNodes: readonly ResolvedPodmanNode[];
+}): string[] => {
+  const { app, password, port, resolvedNodes } = opts;
+  if (opts.manifest.mode !== 'single') {
+    const hostsJoined = resolvedNodes.map((n) => `${n.host}:${port}`).join(',');
+    return [
+      `mongodb://${app.user}:${password}@${hostsJoined}/${app.db}?replicaSet=${opts.rsName}&authSource=${app.db}`,
+    ];
+  }
+  const uris: string[] = [];
+  const primaryNode = resolvedNodes[0]!;
+  if (opts.networkMode === 'bridge') {
+    const bridgeHost = opts.manifest.multiNetAlias
+      ? `${opts.stackPrefix}-${opts.fingerprint}`
       : 'mongo';
-    credLines.push(
-      loc(
-        locale,
-        `# 同网络容器连接串 (需挂 ${stackPrefix}-${state.fingerprint}-net):`,
-        `# Same-network container URIs (attach to ${stackPrefix}-${state.fingerprint}-net):`,
-      ),
-    );
-    for (const app of manifest.apps) {
-      credLines.push(
-        `mongodb://${app.user}:${state.appPasswords[app.db]}@${bridgeHost}:${port}/${app.db}?authSource=${app.db}`,
-      );
-    }
-    credLines.push('');
-  }
-  const singleHostIp = rawBindIp === '0.0.0.0' ? '127.0.0.1' : rawBindIp;
-  if (rawBindIp === '0.0.0.0') {
-    credLines.push(
-      loc(
-        locale,
-        '# 全网卡监听连接串 (本机填 127.0.0.1, 局域网或 WireGuard 远程免隧道直连直接把 127.0.0.1 换成服务器内网/WG IP):',
-        '# All-interface URIs (use 127.0.0.1 locally, or replace 127.0.0.1 with the server LAN/WireGuard IP for direct remote access):',
-      ),
-    );
-  } else if (singleHostIp === '127.0.0.1') {
-    credLines.push(
-      loc(
-        locale,
-        '# 宿主机回环连接串 (Compass 远程连请在 Advanced -> Proxy/SSH 勾 SSH with Identity File):',
-        '# Host loopback URIs (for Compass remote access, enable Advanced -> Proxy/SSH -> SSH with Identity File):',
-      ),
-    );
-  } else {
-    credLines.push(
-      loc(
-        locale,
-        `# 绑定网卡 (${singleHostIp}) 连接串:`,
-        `# Bound interface (${singleHostIp}) URIs:`,
-      ),
+    uris.push(
+      `mongodb://${app.user}:${password}@${bridgeHost}:${port}/${app.db}?authSource=${app.db}`,
     );
   }
-  for (const app of manifest.apps) {
-    credLines.push(
-      `mongodb://${app.user}:${state.appPasswords[app.db]}@${singleHostIp}:${hostPort}/${app.db}?authSource=${app.db}&directConnection=true`,
-    );
-  }
+  const singleHostIp =
+    primaryNode.bindIp === '0.0.0.0' ? '127.0.0.1' : primaryNode.bindIp;
+  uris.push(
+    `mongodb://${app.user}:${password}@${singleHostIp}:${opts.hostPort}/${app.db}?authSource=${app.db}&directConnection=true`,
+  );
+  return uris;
 };

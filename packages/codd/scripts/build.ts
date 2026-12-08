@@ -21,9 +21,30 @@ export const INTERNAL_DTS_FILES: readonly string[] = [
   'emit-podman.d.ts',
   'emit-podman-helpers.d.ts',
   'emit-podman-image.d.ts',
+  'emit-podman-nodes.d.ts',
   'formulas-text.d.ts',
-  'state-guard.d.ts',
-  'state-lock.d.ts',
+  'migrate-backend-types.d.ts',
+  'migrate-codd-secrets.d.ts',
+  'migrate-codd-target.d.ts',
+  'migrate-compat.d.ts',
+  'migrate-connect.d.ts',
+  'migrate-exec.d.ts',
+  'migrate-io.d.ts',
+  'migrate-local-container.d.ts',
+  'migrate-namespace.d.ts',
+  'migrate-pipeline.d.ts',
+  'migrate-preflight.d.ts',
+  'migrate-probe.d.ts',
+  'migrate-reconcile.d.ts',
+  'migrate-remote-ssh.d.ts',
+  'migrate-remote-tools.d.ts',
+  'migrate-tools.d.ts',
+  'migrate-transfer.d.ts',
+  'migrate-tunnel.d.ts',
+  'migrate-uri.d.ts',
+  'migrate-validate.d.ts',
+  'state-commit.d.ts',
+  'state-plan.d.ts',
   'validate-nodes.d.ts',
   'validate-primitives.d.ts',
   'validate-sections.d.ts',
@@ -55,7 +76,15 @@ export const rewriteDtsSpecifiers = (dir: string): number => {
   return rewrittenCount;
 };
 
-/** 清理未导出内部模块 .d.ts 并防御性核对公开 .d.ts 未引用被清理模块 */
+/** 严禁泄漏进公开发行 .d.ts 的仓内私有共享库裸包名 */
+export const PRIVATE_WORKSPACE_PACKAGES: readonly string[] = [
+  '@iyowei/db-state',
+  '@iyowei/cli-i18n',
+  '@iyowei/cli-tty',
+  '@iyowei/cli-updater',
+];
+
+/** 清理未导出内部模块 .d.ts 并防御性核对公开 .d.ts 未引用被清理模块或仓内私有裸包名 */
 export const pruneInternalDts = (distDir: string): string[] => {
   for (const file of INTERNAL_DTS_FILES) {
     rmSync(join(distDir, file), { force: true });
@@ -63,6 +92,12 @@ export const pruneInternalDts = (distDir: string): string[] => {
   const internalStems = INTERNAL_DTS_FILES.map((f) =>
     f.slice(0, -'.d.ts'.length),
   );
+  const privatePkgMatchers = PRIVATE_WORKSPACE_PACKAGES.map((pkg) => ({
+    pkg,
+    re: new RegExp(
+      `['"]${pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\/[^'"]*)?['"]`,
+    ),
+  }));
   const leakedRefs: string[] = [];
   const walk = (dir: string, prefix = ''): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -77,6 +112,11 @@ export const pruneInternalDts = (distDir: string): string[] => {
       for (const stem of internalStems) {
         if (new RegExp(`['"]\\./${stem}\\.(?:js|ts)['"]`).test(text)) {
           leakedRefs.push(`${rel} -> ${stem}`);
+        }
+      }
+      for (const { pkg, re } of privatePkgMatchers) {
+        if (re.test(text)) {
+          leakedRefs.push(`${rel} -> ${pkg}`);
         }
       }
     }

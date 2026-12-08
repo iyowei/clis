@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   formatPosixDirArg,
-  formatSinglePostUploadSteps,
+  formatScenarioPostSteps,
   formatUploadNextStep,
 } from './emit-podman-helpers.ts';
 import {
@@ -24,6 +24,7 @@ import {
   generateBundle,
   validateManifest,
 } from './index.ts';
+import { planCoddCredentials } from './state-plan.ts';
 
 const SOURCE_TEMPLATE_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -170,6 +171,7 @@ describe('镜像 @sha256: 摘要钉死校验与拼接', () => {
     for (const c of cases) {
       const res = generateBundle({
         workDir: dir,
+        globalStateDir: join(dir, 'state'),
         templateDir: SOURCE_TEMPLATE_ROOT,
         manifest: {
           ...baseSingle(),
@@ -217,6 +219,7 @@ describe('镜像 @sha256: 摘要钉死校验与拼接', () => {
       ] as const) {
         const kRes = generateBundle({
           workDir: dir,
+          globalStateDir: join(dir, 'state'),
           templateDir: SOURCE_TEMPLATE_ROOT,
           manifest: {
             mode: 'k8s-single',
@@ -295,11 +298,29 @@ describe('emit-podman-helpers 上传与启动指引 POSIX Shell 转义加固', (
     expect(localUpload).toContain('~/"srv/\\$HOME/\\`id\\`/\\"q\\""');
     expect(localUpload).toContain('\\$HOME/\\`id\\`/\\"quoted\\"\\\\dir/');
 
-    const postSteps = formatSinglePostUploadSteps({
-      remoteStackDir: dangerousRemote,
-      parsedSsh: ssh,
-      os: 'macos',
-      fingerprint: 'a1b2c3d4e5f6',
+    const plan = planCoddCredentials({
+      prevLock: null,
+      manifest: baseSingle(),
+      rotate: 'none',
+      newFingerprint: false,
+      locale: 'en',
+    });
+    const postSteps = formatScenarioPostSteps({
+      plan,
+      mode: 'single',
+      nodes: [
+        {
+          os: 'macos',
+          backupDir: '/Users/ops/srv/backups',
+          nodeName: 'main',
+          host: '127.0.0.1',
+          bindIp: '127.0.0.1',
+          isolatedBackupDir: '/Users/ops/srv/backups/mongo-app-a1b2c3d4e5f6',
+          bundleDirName: 'mongo-app-a1b2c3d4e5f6',
+          remoteStackDir: dangerousRemote,
+        },
+      ],
+      parsedSshes: [ssh],
       locale: 'en',
     });
     expect(postSteps[0]).toContain('\\$HOME');
@@ -352,6 +373,7 @@ describe('emit-podman-helpers 上传与启动指引 POSIX Shell 转义加固', (
       );
       const k8sRes = generateBundle({
         workDir: evilWorkDir,
+        globalStateDir: join(makeTempDir(), 'state'),
         templateDir: SOURCE_TEMPLATE_ROOT,
         manifest: {
           mode: 'k8s-single',

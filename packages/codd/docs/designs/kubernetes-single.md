@@ -7,16 +7,17 @@
 
 ## 修订记录
 
-| 日期       | 修订                                                          |
-| ---------- | ------------------------------------------------------------- |
-| 2026-11-18 | 初稿: K8s 单副本 StatefulSet + 内嵌自包含 Helm Chart 交付规范 |
-| 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一命令为 `codd`                   |
+| 日期       | 修订                                                                                                                                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-18 | 初稿: K8s 单副本 StatefulSet + 内嵌自包含 Helm Chart 交付规范                                                                               |
+| 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一命令为 `codd`                                                                                                 |
+| 2026-12-08 | 适配无敏伴生锁、K8s 二次更新零明文与一次性凭据交付 ([ADR 0041](../../../../docs/adrs/0041-non-sensitive-db-state-and-split-credentials.md)) |
 
 > 需抵御节点故障与零停机切换请改用 [Kubernetes 三副本高可用手册](kubernetes-replica-set.md) (`replicaCount=3`, 1 主 2 从 `PSS`); 纯主机容器部署见 [Podman 单副本装配手册](podman-single.md)。
 
 ## 一、用生成器产出可移植 K8s 部署包 (推荐)
 
-通用 Helm Chart 位于 [`packages/codd/template/helm/`](../../template/helm)。在 `deploy.json` 配置 `mode: "k8s-single"` 与目标 `hardware`, 生成器自动将等额内存 `requests/limits`、`cacheSizeGB`、`maxIncomingConnections`、`oplogSizeMB`、`tz` (经容器 `TZ` 环境变量透传至 StatefulSet 与初始化 Job) 与优雅停机窗口写入 `dist/<release>-k8s/values.generated.yaml` (零密码明文), 并将完整 `chart/` 子目录、`create-secret.sh` 与 `deploy.sh` 打包在一起:
+通用 Helm Chart 位于 [`packages/codd/template/helm/`](../../template/helm)。在 `mongodb-shared.json` 配置 `mode: "k8s-single"` 与目标 `hardware`, 生成器自动将等额内存 `requests/limits`、`cacheSizeGB`、`maxIncomingConnections`、`oplogSizeMB`、`tz` (经容器 `TZ` 环境变量透传至 StatefulSet 与初始化 Job) 与优雅停机窗口写入 `dist/<release>-k8s/values.generated.yaml` (零密码明文), 并将完整 `chart/` 子目录与 `deploy.sh` 打包在一起 (`create-secret.sh` 仅在首次建库且未指定 `existingSecret` 时产出; 二次无敏更新零明文, 增量加库时产出零明文 `patch-secret-apps.sh`):
 
 ```json
 {
@@ -39,13 +40,13 @@
 
 ```shell
 # [本地开发机] 1) 生成内嵌 chart/ 的可移植部署包
-codd deploy.json
+codd mongodb-shared.json
 
 # [K8s 管控机] 2) 直接执行或将 dist/mongo-app-<fp>-k8s/ 拷到管控跳板机执行
 bash dist/mongo-app-<fp>-k8s/deploy.sh
 ```
 
-完整连接串保存在**本地开发机** `.codd-state/k8s-single-<name>.credentials.txt` (`0600`)。
+新生成的口令与完整连接串仅在首次建库或轮换时通过终端一次性凭据卡片 (及 `--json` `ephemeralCredentials`) 输出, 请妥善记录至密码库, 本机伴生锁 `<stem>.lock.json` 不保存明文密码。
 
 ## 二、[K8s 管控机] 手工预建 Secret + 直调 Helm Chart
 

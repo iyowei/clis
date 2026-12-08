@@ -12,6 +12,7 @@ import {
   PACKAGE_ROOT,
   type PackExpectation,
   type VerifyFacts,
+  findDtsPrivateSpecifiers,
   findDtsTsSpecifiers,
   judgeRelease,
   normalizeCommit,
@@ -37,6 +38,7 @@ export const collectFacts = (
     gitHead: normalizeCommit(readGitText(root, ['rev-parse', 'HEAD'])),
     dist: readDistState(distDir),
     dtsTsSpecifierHits: findDtsTsSpecifiers(distDir),
+    dtsPrivateSpecifierHits: findDtsPrivateSpecifiers(distDir),
     pack: packOverride ?? readPackFiles(root),
   };
 };

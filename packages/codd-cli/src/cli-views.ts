@@ -1,22 +1,16 @@
 /**
  * codd CLI 帮助页、`codd init` 模板导出与部署包结果面板渲染视图 (中英双语)。
  */
-import { closeSync, lstatSync, openSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import {
   type Locale,
   alignHelpRow,
   computeHelpDescColumn,
   sanitizeCliText,
 } from '@iyowei/cli-i18n';
-import {
-  ConfigError,
-  type GenerateResult,
-  copyTemplateFile,
-  resolveTemplateRoot,
-} from '@iyowei/codd';
+import { type GenerateResult } from '@iyowei/codd';
+import { formatEphemeralCredentialsCard } from '@iyowei/db-state';
 
+import { type InitExportResult, exportSchemaAndSample } from './cli-init.ts';
 import { ct, getCoddLocale } from './i18n.ts';
 import { displayWidth, getTermCols } from './ui/ansi.ts';
 import {
@@ -26,14 +20,9 @@ import {
   printSummaryCard,
   wrapMultiline,
 } from './ui/index.ts';
+import type { WorkspaceScope } from './workspace.ts';
 
-const quoteCatPath = (
-  filePath: string,
-  platform: NodeJS.Platform = process.platform,
-): string =>
-  platform === 'win32'
-    ? `'${filePath.replaceAll("'", "''")}'`
-    : `'${filePath.replaceAll("'", "'\\''")}'`;
+export { type InitExportResult, exportSchemaAndSample };
 
 const printHelpSection = (title: string): void => {
   console.log('');
@@ -103,14 +92,18 @@ export const printUsage = (locale: Locale): void => {
   const commands: ReadonlyArray<HelpRowInput> = isEn
     ? [
         ['wizard', 'Interactive 4-step setup wizard (-i, --wizard)'],
-        ['init', 'Export schema, 2C2G starter manifest & .gitignore'],
+        ['migrate', 'Safely migrate MongoDB across hosts & versions'],
+        ['init', 'Export schema, 2C2G example & .gitignore'],
+        ['list', 'List global instances & conflicts (alias: ls)'],
         ['lang', 'Show or save display language (system | en | zh)'],
         ['update', 'Upgrade CLI via detected installer (--check only)'],
         ['uninstall', 'Remove CLI and config (--dry-run / --keep-config)'],
       ]
     : [
         ['wizard', '启动 4 步交互式向导生成安装包 (同 -i / --wizard)'],
-        ['init', '导出 deploy.schema.json、参考清单与 .gitignore'],
+        ['migrate', '跨主机/跨版本安全迁移 MongoDB (支持改名与验真)'],
+        ['init', '导出 deploy.schema.json、示例清单与 .gitignore'],
+        ['list', '查看全局索引与跨实例端口冲突 (同 ls, 支持 --local)'],
         ['lang', '查看/设置显示语言 (system | en | zh, 默认 system)'],
         ['update', '自动识别安装器升级到最新版 (--check 仅检查)'],
         ['uninstall', '彻底卸载 CLI 与配置 (--dry-run 预览 / --keep-config)'],
@@ -118,12 +111,13 @@ export const printUsage = (locale: Locale): void => {
 
   const options: ReadonlyArray<HelpRowInput> = isEn
     ? [
+        ['-c, --config', 'JSON manifest path (cwd or global index)', '<path>'],
+        ['-o, --out', 'Bundle output dir (default: <manifest>/dist)', '<dir>'],
+        ['--local', 'Limit codd ls to current directory only'],
         [
-          '-c, --config',
-          'JSON manifest file path (default: ./deploy.json)',
-          '<path>',
+          '--global-only',
+          'Store lock & bundle in global XDG dir (no cwd writes)',
         ],
-        ['-o, --out', 'Bundle output directory (default: ./dist)', '<dir>'],
         ['--rotate', 'Rotate app and backup user passwords'],
         ['--rotate-all', 'Rotate all credentials & keyFile including root'],
         [
@@ -132,7 +126,7 @@ export const printUsage = (locale: Locale): void => {
         ],
         ['--dry-run', 'Validate manifest and preview sizing (no writes)'],
         ['--json', 'Emit structured JSON output (for scripts & agents)'],
-        ['--init-schema', 'Alias for codd init (export schema & starter)'],
+        ['--init-schema', 'Alias for codd init (export schema & example)'],
         [
           '--lang',
           'Override language for this run (system | en | zh)',
@@ -141,18 +135,16 @@ export const printUsage = (locale: Locale): void => {
         ['--', 'Stop flag parsing; treat next token as file path'],
       ]
     : [
-        [
-          '-c, --config',
-          '指定 JSON 配置文件路径 (默认 ./deploy.json)',
-          '<路径>',
-        ],
-        ['-o, --out', '指定安装包的导出位置 (默认 ./dist)', '<目录>'],
-        ['--rotate', '轮换业务库与备份账号密码 (线上 make init 生效)'],
+        ['-c, --config', '指定 JSON 清单路径 (当前目录或全局索引)', '<路径>'],
+        ['-o, --out', '指定安装包导出目录 (默认 <清单目录>/dist)', '<目录>'],
+        ['--local', '仅限 codd ls 只扫描当前目录 (不看全局索引)'],
+        ['--global-only', '仅落全局 XDG 状态与数据目录 (零当前目录写入)'],
+        ['--rotate', '轮换业务库与备份账号密码 (线上同步后生效)'],
         ['--rotate-all', '轮换含 root 在内的全部密码与密钥 (全新部署前)'],
         ['--new-fingerprint', '生成全新的实例唯一指纹 (同机并行部署新一套库)'],
         ['--dry-run', '只检查配置并预览参数配比, 不写入任何磁盘文件'],
         ['--json', '以结构化 JSON 格式输出结果 (便于脚本与 AI 集成)'],
-        ['--init-schema', '与 codd init 等效, 导出 Schema 与参考模板'],
+        ['--init-schema', '与 codd init 等效, 导出 Schema 与参考清单'],
         ['--lang', '单次覆盖显示语言 (system | en | zh)', '<语言>'],
         ['--', '终止选项解析, 其后按清单路径处理 (如 -- -a.json)'],
       ];
@@ -170,14 +162,18 @@ export const printUsage = (locale: Locale): void => {
   const examples: ReadonlyArray<HelpRowInput> = isEn
     ? [
         ['codd wizard', 'Open interactive provisioning wizard'],
-        ['codd init', 'Export schema & 2C2G starter manifest'],
-        ['codd prod.json --dry-run', 'Preview sizing without writing files'],
+        ['codd migrate -i', 'Open interactive database migration wizard'],
+        ['codd ls', 'List all tracked instances & port conflicts'],
+        ['codd init', 'Export schema, 2C2G example & .gitignore'],
+        ['codd mongodb-shared.json --dry-run', 'Preview sizing (no writes)'],
         ['codd lang en', 'Pin display language to English'],
       ]
     : [
         ['codd wizard', '打开交互式配置向导'],
-        ['codd init', '导出 Schema 与 2C2G 参考清单'],
-        ['codd prod.json --dry-run', '预览参数配比与公式, 不写入文件'],
+        ['codd migrate -i', '打开交互式数据库迁移向导'],
+        ['codd ls', '查看全局所有实例状态与端口冲突'],
+        ['codd init', '导出 Schema、示例清单与 .gitignore'],
+        ['codd mongodb-shared.json --dry-run', '预览参数配比 (零写入)'],
       ];
 
   const exitCodes: ReadonlyArray<HelpRowInput> = isEn
@@ -265,132 +261,10 @@ export const printUsage = (locale: Locale): void => {
   console.log('');
 };
 
-export interface InitExportResult {
-  schemaFile: string;
-  sampleFile: string;
-  sampleCreated: boolean;
-  gitignoreFile: string;
-  gitignoreCreated: boolean;
-}
-
-export const exportSchemaAndSample = (
-  workDir: string,
-  entryMetaUrl: string,
-  json = false,
-  locale: Locale = getCoddLocale(),
-): InitExportResult => {
-  const schemaTplDir = join(
-    resolveTemplateRoot(undefined, entryMetaUrl, locale),
-    'schema',
-  );
-  const assertInitTargetNotSymlink = (targetPath: string): boolean => {
-    try {
-      const st = lstatSync(targetPath);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        throw new ConfigError(
-          locale === 'en'
-            ? `Refused to write symlink or non-regular file: ${targetPath}`
-            : `拒绝写入符号链接或非普通文件: ${targetPath}`,
-        );
-      }
-      return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw err;
-    }
-  };
-  const dstSchema = join(workDir, 'deploy.schema.json');
-  const dstSample = join(workDir, 'deploy-2c2g.json');
-  copyTemplateFile(schemaTplDir, 'deploy.schema.json', dstSchema, locale);
-  let sampleCreated = false;
-  if (!assertInitTargetNotSymlink(dstSample)) {
-    copyTemplateFile(schemaTplDir, 'deploy-2c2g.json', dstSample, locale);
-    sampleCreated = true;
-  }
-
-  const gitignorePath = join(workDir, '.gitignore');
-  let gitignoreCreated = false;
-  if (!assertInitTargetNotSymlink(gitignorePath)) {
-    let fd: number | null = null;
-    try {
-      fd = openSync(gitignorePath, 'wx', 0o644);
-      writeFileSync(
-        fd,
-        'dist/\n.codd-state/\ndeploy*.json\n!deploy-2c2g.json\n!deploy.schema.json\n',
-        'utf8',
-      );
-      gitignoreCreated = true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-    } finally {
-      if (fd !== null) closeSync(fd);
-    }
-  }
-
-  const result: InitExportResult = {
-    schemaFile: dstSchema,
-    sampleFile: dstSample,
-    sampleCreated,
-    gitignoreFile: gitignorePath,
-    gitignoreCreated,
-  };
-  if (json) {
-    process.stdout.write(
-      `${JSON.stringify({ ok: true, ...result }, null, 2)}\n`,
-    );
-    return result;
-  }
-
-  printHeader(
-    ct('配置模板已导出', 'Starter Templates Exported'),
-    ct(
-      '已在当前目录准备 JSON Schema 与 2C2G 参考清单。',
-      'Prepared JSON Schema and 2C2G starter manifest in the current directory.',
-    ),
-  );
-  console.log('');
-  printAlert('ok', ct(`已写入 ${dstSchema}`, `Wrote ${dstSchema}`));
-  if (sampleCreated) {
-    printAlert(
-      'ok',
-      ct(
-        `已创建参考配置 ${dstSample} (可复制为 deploy.json 后运行 codd deploy.json)`,
-        `Created sample manifest ${dstSample} (copy to deploy.json and run codd deploy.json)`,
-      ),
-    );
-  } else {
-    printAlert(
-      'warn',
-      ct(
-        `${dstSample} 已存在, 已跳过覆盖`,
-        `${dstSample} already exists; skipped`,
-      ),
-    );
-  }
-  if (gitignoreCreated) {
-    printAlert(
-      'ok',
-      ct(
-        `已创建 ${gitignorePath} (自动忽略 dist/、.codd-state/ 与本地 deploy*.json)`,
-        `Created ${gitignorePath} (ignores dist/, .codd-state/, and local deploy*.json)`,
-      ),
-    );
-  } else {
-    printAlert(
-      'warn',
-      ct(
-        `${gitignorePath} 已存在, 已跳过写入 (请确认已忽略 dist/ 与 .codd-state/)`,
-        `${gitignorePath} already exists; verify dist/ and .codd-state/ are ignored`,
-      ),
-    );
-  }
-  console.log('');
-  return result;
-};
-
 export const printBundleOutcome = (
   res: GenerateResult,
   dryRun: boolean,
+  workspace?: { workDir: string; scope: WorkspaceScope },
 ): void => {
   for (const w of res.warnings) {
     console.log('');
@@ -403,24 +277,27 @@ export const printBundleOutcome = (
         'Dry-Run Preview (No Files Written)',
       )
     : ct('安装包已准备就绪', 'Deployment Bundle Ready');
-  const credRow: [string, string] = dryRun
+  const lockRow: [string, string] = dryRun
     ? [
-        ct('计划凭证文件 (未落盘)', 'Credentials (planned)'),
+        ct('计划无敏伴生锁 (未落盘)', 'Companion Lock (planned)'),
         ct(
-          `${res.credentialsFile} (正式生成时按 0600 写出)`,
-          `${res.credentialsFile} (written 0600 on full run)`,
+          `${res.lockFile} (纯无敏, 可安全纳入 Git)`,
+          `${res.lockFile} (zero-secret, safe for Git)`,
         ),
       ]
     : [
-        ct('账号密码与连接串', 'Credentials & URIs'),
+        ct('无敏伴生锁文件', 'Companion Lock File'),
         ct(
-          `${res.credentialsFile} (仅本机可读 0600, 请勿上传服务器)`,
-          `${res.credentialsFile} (mode 0600, keep local only)`,
+          `${res.lockFile} (纯无敏, 可安全纳入 Git)`,
+          `${res.lockFile} (zero-secret, safe for Git)`,
         ),
       ];
-  const stateRow: [string, string] = dryRun
-    ? [ct('计划状态锁文件 (未落盘)', 'State Lock (planned)'), res.stateFile]
-    : [ct('本机状态锁文件', 'Local State Lock'), res.stateFile];
+  const indexRow: [string, string] = dryRun
+    ? [
+        ct('计划全局索引 (未落盘)', 'Global Index (planned)'),
+        res.globalIndexFile,
+      ]
+    : [ct('全局只读索引', 'Global Index'), res.globalIndexFile];
 
   printSummaryCard(
     summaryTitle,
@@ -429,6 +306,22 @@ export const printBundleOutcome = (
       `${res.deployId} · fp ${res.fingerprint}`,
     ),
     [
+      ...(workspace
+        ? [
+            [
+              ct('工作模式', 'Storage Mode'),
+              workspace.scope === 'global-only'
+                ? ct(
+                    `${workspace.workDir} (全局托管 --global-only, 零当前目录落盘)`,
+                    `${workspace.workDir} (--global-only, zero cwd writes)`,
+                  )
+                : ct(
+                    `${workspace.workDir} (清单同目录伴生锁 + 全局自动索引)`,
+                    `${workspace.workDir} (companion lock + global index)`,
+                  ),
+            ] as [string, string],
+          ]
+        : []),
       [
         ct('唯一实例指纹', 'Instance Fingerprint'),
         ct(
@@ -436,8 +329,8 @@ export const printBundleOutcome = (
           `${res.fingerprint} (isolates dirs, volumes, & networks)`,
         ),
       ],
-      credRow,
-      stateRow,
+      lockRow,
+      indexRow,
       ...res.bundleDirs.map(
         (d, i) =>
           [
@@ -459,6 +352,15 @@ export const printBundleOutcome = (
     ],
   );
 
+  if (!dryRun && res.ephemeralCredentials !== undefined) {
+    const lines = formatEphemeralCredentialsCard(res.ephemeralCredentials, {
+      locale: getCoddLocale(),
+    });
+    for (const line of lines) {
+      console.log(line);
+    }
+  }
+
   console.log('');
   console.log(
     `  ${palette.title(
@@ -470,17 +372,6 @@ export const printBundleOutcome = (
   for (let idx = 0; idx < res.nextSteps.length; idx += 1) {
     console.log(
       `    ${palette.blue(`${idx + 1}.`, true)}  ${palette.mono(sanitizeCliText(res.nextSteps[idx]!))}`,
-    );
-  }
-  if (!dryRun) {
-    const quotedCredPath = quoteCatPath(sanitizeCliText(res.credentialsFile));
-    console.log(
-      `    ${palette.blue(`${res.nextSteps.length + 1}.`, true)}  ${palette.muted(
-        ct(
-          `查看自动生成的数据库账号密码与连接地址: cat ${quotedCredPath}`,
-          `Inspect generated credentials & connection URIs: cat ${quotedCredPath}`,
-        ),
-      )}`,
     );
   }
   console.log('');

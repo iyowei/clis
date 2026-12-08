@@ -465,7 +465,7 @@ describe('deploy.schema.json 与 validateManifest 双向等价对拍', () => {
     readFileSync(join(SOURCE_SCHEMA_DIR, 'deploy.schema.json'), 'utf8'),
   ) as JsonSchema;
   const sample2c2g = JSON.parse(
-    readFileSync(join(SOURCE_SCHEMA_DIR, 'deploy-2c2g.json'), 'utf8'),
+    readFileSync(join(SOURCE_SCHEMA_DIR, 'mongodb-2c2g.example.json'), 'utf8'),
   ) as unknown;
 
   test('轻量 Schema 执行器完整支持 deploy.schema.json 全部关键字', () => {

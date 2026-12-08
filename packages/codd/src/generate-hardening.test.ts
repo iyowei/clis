@@ -13,7 +13,6 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -194,15 +193,18 @@ describe('CODD-P0-1 & P0-2: networkMode=host 绑定隔离与 RS_SELF_HOST 映射
     expect(
       macRs.warnings.some((w) => w.includes('cannot assign requested address')),
     ).toBe(true);
-    expect(readFileSync(macRs.credentialsFile, 'utf8')).toContain('/etc/hosts');
+    expect(macRs.ephemeralCredentials?.apps?.[0]?.uris.join('\n')).toContain(
+      'replicaSet=rs0',
+    );
   });
 });
 
 describe('CODD-P0-3 / P0-4 / P0-7: K8s existingSecret、指纹防截断与 YAML 引号', () => {
-  test('显式 existingSecret 时 deploy.sh 跳过 create-secret.sh 改做存在性校验', () => {
+  test('显式 existingSecret 时 deploy.sh 跳过 create-secret.sh 改做存在性校验且零明文脚本落盘', () => {
     const dir = makeTempDir();
     const res = generateBundle({
       workDir: dir,
+      globalStateDir: join(dir, 'state'),
       templateDir: SOURCE_TEMPLATE_ROOT,
       manifest: {
         mode: 'k8s-rs',
@@ -217,17 +219,12 @@ describe('CODD-P0-3 / P0-4 / P0-7: K8s existingSecret、指纹防截断与 YAML 
     expect(deploySh).toContain(
       'kubectl -n "prod" get secret "vault-managed-mongo" >/dev/null',
     );
-    expect(existsSync(join(kDir, 'create-secret.sh'))).toBe(true);
-    const createSecret = readFileSync(join(kDir, 'create-secret.sh'), 'utf8');
-    expect(createSecret).toContain('existingSecret');
-    expect(createSecret).toContain('<REPLACE_WITH_ROOT_PASSWORD>');
-    expect(createSecret).toContain('<REPLACE_WITH_MONGODB_KEYFILE>');
-    const state = JSON.parse(readFileSync(res.stateFile, 'utf8')) as {
-      rootPassword: string;
-      keyFile: string;
-    };
-    expect(createSecret).not.toContain(state.rootPassword);
-    expect(createSecret).not.toContain(state.keyFile);
+    expect(existsSync(join(kDir, 'create-secret.sh'))).toBe(false);
+    expect(res.ephemeralCredentials).toBeUndefined();
+    const lockText = readFileSync(res.lockFile, 'utf8');
+    expect(lockText).toContain('"usesExternalSecret": true');
+    expect(lockText).not.toContain('rootPassword');
+    expect(lockText).not.toContain('keyFile');
     const statefulSet = readFileSync(
       join(kDir, 'chart/templates/statefulset.yaml'),
       'utf8',
@@ -242,6 +239,7 @@ describe('CODD-P0-3 / P0-4 / P0-7: K8s existingSecret、指纹防截断与 YAML 
     const dir = makeTempDir();
     const res = generateBundle({
       workDir: dir,
+      globalStateDir: join(dir, 'state'),
       templateDir: SOURCE_TEMPLATE_ROOT,
       manifest: {
         mode: 'k8s-single',
@@ -266,9 +264,10 @@ describe('CODD-P0-3 / P0-4 / P0-7: K8s existingSecret、指纹防截断与 YAML 
   });
 });
 
-describe('CODD-P0-5 & P0-8: 状态校验、空 keyFile 保护与排他锁', () => {
-  test('auth.keyFile 空串不清空既有状态, 篡改状态与并发写锁均被拦截, --rotate-all 告警', () => {
+describe('CODD-P0-5 & P0-8: 无敏伴生锁校验、空 keyFile 保护与排他锁', () => {
+  test('auth.keyFile 空串不破坏既有伴生锁, 篡改/注入敏感键与并发写锁均被拦截, --rotate-all 告警', () => {
     const dir = makeTempDir();
+    const globalStateDir = join(dir, 'state');
     const manifest: DeployManifest = {
       mode: 'single',
       name: 'sec',
@@ -277,60 +276,65 @@ describe('CODD-P0-5 & P0-8: 状态校验、空 keyFile 保护与排他锁', () =
     };
     const r1 = generateBundle({
       workDir: dir,
+      globalStateDir,
       templateDir: SOURCE_TEMPLATE_ROOT,
       manifest,
     });
-    const state1 = JSON.parse(readFileSync(r1.stateFile, 'utf8')) as {
-      keyFile: string;
-      fingerprint: string;
-    };
-    expect(existsSync(`${r1.stateFile}.lock`)).toBe(false);
-    if (process.platform !== 'win32') {
-      expect(statSync(dirname(r1.stateFile)).mode % 0o1000).toBe(0o700);
-    }
+    const lock1 = JSON.parse(readFileSync(r1.lockFile, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(existsSync(`${r1.lockFile}.lock`)).toBe(false);
+    expect(lock1.schemaVersion).toBe(2);
+    expect(lock1.rootPassword).toBeUndefined();
+    expect(lock1.keyFile).toBeUndefined();
 
-    generateBundle({
+    const r2 = generateBundle({
       workDir: dir,
+      globalStateDir,
       templateDir: SOURCE_TEMPLATE_ROOT,
       manifest: { ...manifest, auth: { keyFile: '' } },
     });
-    const state2 = JSON.parse(readFileSync(r1.stateFile, 'utf8')) as {
-      keyFile: string;
-    };
-    expect(state2.keyFile).toBe(state1.keyFile);
+    expect(r2.fingerprint).toBe(r1.fingerprint);
+    expect(existsSync(join(r2.bundleDirs[0]!, '.env.secrets'))).toBe(false);
 
     const rRot = generateBundle({
       workDir: dir,
+      globalStateDir,
       templateDir: SOURCE_TEMPLATE_ROOT,
       manifest,
       rotate: 'all',
     });
     expect(rRot.warnings.some((w) => w.includes('--rotate-all'))).toBe(true);
+    expect(rRot.ephemeralCredentials?.reason).toBe('rotate-all');
+    expect(rRot.ephemeralCredentials?.keyFile).toBeDefined();
 
-    writeFileSync(`${r1.stateFile}.lock`, `pid=${process.pid}\n`, 'utf8');
+    writeFileSync(`${r1.lockFile}.lock`, `pid=${process.pid}\n`, 'utf8');
     expect(() =>
       generateBundle({
         workDir: dir,
+        globalStateDir,
         templateDir: SOURCE_TEMPLATE_ROOT,
         manifest,
       }),
     ).toThrow(ConfigError);
-    rmSync(`${r1.stateFile}.lock`, { force: true });
+    rmSync(`${r1.lockFile}.lock`, { force: true });
 
     for (const tampered of [
       { fingerprint: '../escape' },
-      { rootPassword: 'bad"quote' },
-      { keyFile: 'line1\nline2' },
-      { appPasswords: { app: 'evil;id' } },
+      { rootPassword: 'leaked-password' },
+      { keyFile: 'leaked-keyfile' },
+      { appPasswords: { app: 'leaked-app-pwd' } },
     ]) {
       writeFileSync(
-        r1.stateFile,
-        JSON.stringify({ ...state1, ...tampered }),
+        r1.lockFile,
+        JSON.stringify({ ...lock1, ...tampered }),
         'utf8',
       );
       expect(() =>
         generateBundle({
           workDir: dir,
+          globalStateDir,
           templateDir: SOURCE_TEMPLATE_ROOT,
           manifest,
         }),

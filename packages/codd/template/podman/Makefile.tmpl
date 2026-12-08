@@ -2,9 +2,12 @@
 
 ENV ?= .env
 ENV_SRC := $(if $(filter /%,$(ENV)),$(ENV),./$(ENV))
+SECRETS ?= .env.secrets
+SECRETS_SRC := $(if $(filter /%,$(SECRETS)),$(SECRETS),./$(SECRETS))
 COMPOSE_FILE := podman-compose.yml
 COMPOSE := podman-compose --env-file $(ENV) -f $(COMPOSE_FILE)
 TOOLS := $(COMPOSE) --profile tools run --rm --no-deps mongo-tools
+# {{#zh}}仅加载无敏 .env, 严禁在顶层 -include $(SECRETS_SRC) 防凭据泄漏给无关子进程{{/zh}}{{#en}}Include non-sensitive .env only; never -include $(SECRETS_SRC) at top level{{/en}}
 -include $(ENV_SRC)
 STACK_PREFIX := $(or $(STACK_PREFIX),{{STACK_PREFIX}})
 TOOLS_IMAGE_NAME := $(or $(TOOLS_IMAGE_NAME),{{TOOLS_IMAGE_NAME}})
@@ -14,10 +17,10 @@ TOOLS_IMAGE := $(TOOLS_IMAGE_NAME):{{TOOLS_IMAGE_MAKE_TAG}}
 CONTAINER := $(STACK_PREFIX)-$(FINGERPRINT)
 BACKUP_LOG_MAX_BYTES ?= 5242880
 
-.PHONY: help up down logs status init tools tools-rebuild backup rotate-backup-log drill restore stats shell check-env check-perf tune-host
+.PHONY: help up down logs status init tools tools-rebuild backup rotate-backup-log drill restore stats shell check-env check-perf tune-host add-extra-app apply-secrets
 
 help:
-{{#zh}}	@echo "可用命令 (可通过 ENV=.env.other 指定环境文件, 默认 .env):"
+{{#zh}}	@echo "可用命令 (无敏配置 ENV=.env, 服务器凭据 SECRETS=.env.secrets):"
 	@echo "  make tune-host     - 一键开启并持久化内核 THP / swappiness 调优 (Linux 宿主机或 macOS Podman VM)"
 	@echo "  make up            - 启动并自动初始化 (副本集, 全业务库账号, 自动建 0700 指纹备份目录)"
 	@echo "  make down          - 停止并移除容器 (数据卷保留)"
@@ -25,6 +28,8 @@ help:
 	@echo "  make status        - 容器状态与资源占用"
 	@echo "  make check-perf    - 检查内核 THP / swappiness / ulimit 及 MongoDB 启动告警"
 	@echo "  make init          - 重跑副本集与全业务库账号初始化 (幂等, 新增库或轮换密码后执行)"
+	@echo "  make add-extra-app - 从 stdin 读取 db:user:password 原子追加至 .env.secrets (不经命令行参数)"
+	@echo "  make apply-secrets - 从 stdin 按白名单原地原子更新 .env.secrets 指定敏感键 (0600)"
 	@echo "  make tools         - 构建工具镜像 (备份, 恢复, 演练依赖它)"
 	@echo "  make tools-rebuild - 强制无缓存重建工具镜像 (升级 MongoDB 或 Bun 依赖后执行)"
 	@echo "  make backup        - 立即备份所有已配置业务库 (主库 + MONGO_EXTRA_APPS, 从节点优先读取)"
@@ -32,7 +37,7 @@ help:
 	@echo "  make restore FILE=<备份文件名> CONFIRM=yes - 按归档文件名自动识别库名并真恢复"
 	@echo "  make stats         - 内存和 CPU 实时占用"
 	@echo "  make shell         - 进入 mongosh (root)"
-	@echo "说明: 没有 reset 这类删卷命令, 删卷请手动执行 podman volume rm, 防止误操作。"{{/zh}}{{#en}}	@echo "Available commands (override env file via ENV=.env.other, default .env):"
+	@echo "说明: 没有 reset 这类删卷命令, 删卷请手动执行 podman volume rm, 防止误操作。"{{/zh}}{{#en}}	@echo "Available commands (non-sensitive ENV=.env, server secrets SECRETS=.env.secrets):"
 	@echo "  make tune-host     - Enable and persist kernel THP / swappiness tuning (Linux host or macOS Podman VM)"
 	@echo "  make up            - Start and auto-initialize (replica set, app users, 0700 fingerprint backup dir)"
 	@echo "  make down          - Stop and remove containers (volumes are preserved)"
@@ -40,6 +45,8 @@ help:
 	@echo "  make status        - Container status and resource usage"
 	@echo "  make check-perf    - Inspect kernel THP / swappiness / ulimit and MongoDB startupWarnings"
 	@echo "  make init          - Re-run replica set & app user initialization (idempotent, after adding DBs or rotating passwords)"
+	@echo "  make add-extra-app - Read db:user:password from stdin and atomically append to .env.secrets"
+	@echo "  make apply-secrets - Read whitelisted KEY=VALUE lines from stdin and atomically update .env.secrets (0600)"
 	@echo "  make tools         - Build tools image (required for backup, restore, and drill)"
 	@echo "  make tools-rebuild - Rebuild tools image without cache (after upgrading MongoDB or Bun deps)"
 	@echo "  make backup        - Back up all configured app databases immediately (primary + MONGO_EXTRA_APPS, secondaryPreferred)"
@@ -53,7 +60,11 @@ check-env:
 	@command -v podman >/dev/null 2>&1 || { echo "{{#zh}}错误: 未找到 podman, macOS 请执行 brew install podman{{/zh}}{{#en}}Error: podman not found; on macOS run: brew install podman{{/en}}"; exit 1; }
 	@command -v podman-compose >/dev/null 2>&1 || { echo "{{#zh}}错误: 未找到 podman-compose, macOS 请执行 brew install podman-compose (Linux 用包管理器或 pipx 安装){{/zh}}{{#en}}Error: podman-compose not found; on macOS run: brew install podman-compose (on Linux install via package manager or pipx){{/en}}"; exit 1; }
 	@[ -f "$(ENV)" ] || { echo "{{#zh}}缺少 $(ENV), 请先使用 codd 生成部署目录{{/zh}}{{#en}}Missing $(ENV); generate the deployment bundle with codd first{{/en}}"; exit 1; }
+	@[ -f "$(SECRETS)" ] || { echo "{{#zh}}缺少服务器凭据文件 $(SECRETS), 请确认首次部署已上传 .env.secrets (0600){{/zh}}{{#en}}Missing server credentials file $(SECRETS); ensure initial .env.secrets (0600) is present{{/en}}"; exit 1; }
+	@chmod 600 "$(SECRETS)" 2>/dev/null || true
+	@! grep -Eq '^[[:space:]]*(MONGO_INITDB_ROOT_PASSWORD|MONGO_APP_PASSWORD|MONGO_EXTRA_APPS|MONGO_BACKUP_PASSWORD|MONGO_KEYFILE)=' "$(ENV)" || { echo "{{#zh}}错误: $(ENV) 不得包含敏感凭据键 (请移至 $(SECRETS)){{/zh}}{{#en}}Error: $(ENV) must not contain sensitive credential keys (move them to $(SECRETS)){{/en}}"; exit 1; }
 	@! grep -q 'CHANGE_ME' "$(ENV)" || { echo "{{#zh}}错误: $(ENV) 里仍有模板占位值 CHANGE_ME, 请先全部替换{{/zh}}{{#en}}Error: $(ENV) still contains placeholder CHANGE_ME; replace all placeholders first{{/en}}"; exit 1; }
+	@! grep -q 'CHANGE_ME' "$(SECRETS)" || { echo "{{#zh}}错误: $(SECRETS) 里仍有模板占位值 CHANGE_ME, 请先全部替换{{/zh}}{{#en}}Error: $(SECRETS) still contains placeholder CHANGE_ME; replace all placeholders first{{/en}}"; exit 1; }
 	@printf '%s' "$(STACK_PREFIX)" | grep -Eq '^[a-z0-9-]+$$' || { echo "{{#zh}}错误: STACK_PREFIX 只允许小写字母, 数字和连字符, 当前为 '$(STACK_PREFIX)'{{/zh}}{{#en}}Error: STACK_PREFIX only allows lowercase letters, digits, and hyphens (got '$(STACK_PREFIX)'){{/en}}"; exit 1; }
 	@printf '%s' "$(FINGERPRINT)" | grep -Eq '^[a-z0-9-]+$$' || { echo "{{#zh}}错误: FINGERPRINT 只允许小写字母, 数字和连字符, 当前为 '$(FINGERPRINT)'{{/zh}}{{#en}}Error: FINGERPRINT only allows lowercase letters, digits, and hyphens (got '$(FINGERPRINT)'){{/en}}"; exit 1; }
 	@[ -n "$(MONGO_IMAGE_TAG)" ] || { echo "{{#zh}}错误: 请在 $(ENV) 设置 MONGO_IMAGE_TAG{{/zh}}{{#en}}Error: set MONGO_IMAGE_TAG in $(ENV){{/en}}"; exit 1; }
@@ -76,12 +87,6 @@ check-env:
 	@if [ ! -d "$(BACKUP_DIR)" ]; then \
 		mkdir -p "$(BACKUP_DIR)" && chmod 700 "$(BACKUP_DIR)" || { echo "{{#zh}}错误: 无法创建备份目录 $(BACKUP_DIR), 请检查父目录权限{{/zh}}{{#en}}Error: failed to create backup directory $(BACKUP_DIR); check parent directory permissions{{/en}}"; exit 1; }; \
 	fi
-	@if [ -n "$(MONGO_EXTRA_APPS)" ]; then \
-		printf '%s\n' "$(MONGO_EXTRA_APPS)" | tr ',' '\n' | while IFS= read -r item; do \
-			[ -z "$$item" ] && continue; \
-			printf '%s' "$$item" | grep -Eq '^[A-Za-z0-9_-]+:[A-Za-z0-9]+:[A-Za-z0-9]+$$' || { echo "{{#zh}}错误: MONGO_EXTRA_APPS 条目不合法 (须为 库名:字母数字用户:字母数字密码): $$item{{/zh}}{{#en}}Error: invalid MONGO_EXTRA_APPS entry (expected db:alnumUser:alnumPassword): $$item{{/en}}"; exit 1; }; \
-		done; \
-	fi
 	@for p in "$(MONGO_PORT)" "$(MONGO_HOST_PORT)"; do \
 		printf '%s' "$$p" | grep -Eq '^[0-9]{4,5}$$' && [ "$$p" -ge 1024 ] && [ "$$p" -le 65535 ] || { echo "{{#zh}}错误: MONGO_PORT / MONGO_HOST_PORT 须为 1024-65535 整数 (推荐 27117), 当前为 '$$p'{{/zh}}{{#en}}Error: MONGO_PORT / MONGO_HOST_PORT must be an integer in 1024-65535 (recommended 27117), got '$$p'{{/en}}"; exit 1; }; \
 	done
@@ -89,10 +94,6 @@ check-env:
 		printf '%s' "$(MONGO_BIND_IP)" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$$' || { echo "{{#zh}}错误: MONGO_BIND_IP 必须是合法 IPv4 地址 (如 127.0.0.1 或内网 IP): $(MONGO_BIND_IP){{/zh}}{{#en}}Error: MONGO_BIND_IP must be a valid IPv4 address (e.g. 127.0.0.1 or LAN IP): $(MONGO_BIND_IP){{/en}}"; exit 1; }; \
 	fi
 	@[ -z "$(RS_ROLE)" ] || [ "$(RS_ROLE)" = "primary" ] || [ "$(RS_ROLE)" = "secondary" ] || { echo "{{#zh}}错误: RS_ROLE 只允许 primary 或 secondary, 当前为 '$(RS_ROLE)'{{/zh}}{{#en}}Error: RS_ROLE must be 'primary' or 'secondary' (got '$(RS_ROLE)'){{/en}}"; exit 1; }
-	@if [ -n "$(MONGO_KEYFILE)" ]; then \
-		kf="$(MONGO_KEYFILE)"; \
-		printf '%s' "$$kf" | grep -Eq '^[A-Za-z0-9+/=]+$$' && [ "$${#kf}" -ge 16 ] && [ "$${#kf}" -le 1024 ] || { echo "{{#zh}}错误: MONGO_KEYFILE 格式不合法 (须为 16-1024 位单行 base64 字符串){{/zh}}{{#en}}Error: invalid MONGO_KEYFILE format (must be a 16-1024 char single-line base64 string){{/en}}"; exit 1; }; \
-	fi
 	@if [ -n "$(RS_SELF_HOST)" ]; then \
 		printf '%s' "$(RS_SELF_HOST)" | grep -Eq '^[A-Za-z0-9._-]+$$' || { echo "{{#zh}}错误: RS_SELF_HOST 只允许主机名或域名字符: $(RS_SELF_HOST){{/zh}}{{#en}}Error: RS_SELF_HOST only allows hostname characters: $(RS_SELF_HOST){{/en}}"; exit 1; }; \
 	fi
@@ -101,22 +102,137 @@ check-env:
 			[ -z "$$item" ] && continue; \
 			printf '%s' "$$item" | grep -Eq '^[A-Za-z0-9._-]+:[0-9]{1,5}$$' || { echo "{{#zh}}错误: RS_MEMBERS 条目格式不合法 (须为 主机:端口): $$item{{/zh}}{{#en}}Error: invalid RS_MEMBERS entry (expected host:port): $$item{{/en}}"; exit 1; }; \
 		done; \
-		case "$(RS_MEMBERS)" in *,*) [ -n "$(MONGO_KEYFILE)" ] || { echo "{{#zh}}错误: 多节点副本集 (RS_MEMBERS 含多个成员) 必须在 $(ENV) 设置三机一致的 MONGO_KEYFILE{{/zh}}{{#en}}Error: multi-node replica set (multiple RS_MEMBERS) requires a shared MONGO_KEYFILE in $(ENV){{/en}}"; exit 1; } ;; esac; \
 	fi
 	@for peer in "$(RS_PEER_1)" "$(RS_PEER_2)"; do \
 		[ -z "$$peer" ] && continue; \
 		printf '%s' "$$peer" | grep -Eq '^[A-Za-z0-9._-]+:[0-9]{1,3}(\.[0-9]{1,3}){3}$$' || { echo "{{#zh}}错误: RS_PEER_1 / RS_PEER_2 格式必须为 <主机名>:<IPv4>: $$peer{{/zh}}{{#en}}Error: RS_PEER_1 / RS_PEER_2 must use format <hostname>:<IPv4>: $$peer{{/en}}"; exit 1; }; \
 	done
+	@( set -a; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; set +a; \
+		for k in MONGO_INITDB_ROOT_PASSWORD MONGO_APP_PASSWORD MONGO_BACKUP_PASSWORD; do \
+			eval "v=\$$$${k:-}"; \
+			printf '%s' "$$v" | grep -Eq '^[A-Za-z0-9]+$$' || { echo "{{#zh}}错误: $(SECRETS) 中 $$k 缺失或格式非法 (须为非空字母数字){{/zh}}{{#en}}Error: $$k in $(SECRETS) is missing or invalid (must be non-empty alphanumeric){{/en}}"; exit 1; }; \
+		done; \
+		if [ -n "$${MONGO_EXTRA_APPS:-}" ]; then \
+			idx=0; \
+			printf '%s\n' "$$MONGO_EXTRA_APPS" | tr ',' '\n' | while IFS= read -r item; do \
+				[ -z "$$item" ] && continue; \
+				idx=$$((idx + 1)); \
+				entry_db="<redacted>"; \
+				case "$$item" in *:*) \
+					cand_db="$${item%%:*}"; \
+					if printf '%s' "$$cand_db" | grep -Eq '^[A-Za-z0-9_-]{1,63}$$'; then entry_db="$$cand_db"; fi ;; \
+				esac; \
+				printf '%s' "$$item" | grep -Eq '^[A-Za-z0-9_-]+:[A-Za-z0-9]+:[A-Za-z0-9]+$$' || { echo "{{#zh}}错误: $(SECRETS) 中 MONGO_EXTRA_APPS 第 $$idx 项 (db=$$entry_db) 格式不合法 (须为 库名:字母数字用户:字母数字密码){{/zh}}{{#en}}Error: invalid MONGO_EXTRA_APPS entry #$$idx (db=$$entry_db) in $(SECRETS) (expected db:alnumUser:alnumPassword){{/en}}"; exit 1; }; \
+			done || exit 1; \
+		fi; \
+		if [ -n "$${MONGO_KEYFILE:-}" ]; then \
+			kf="$$MONGO_KEYFILE"; \
+			printf '%s' "$$kf" | grep -Eq '^[A-Za-z0-9+/=]+$$' && [ "$${#kf}" -ge 16 ] && [ "$${#kf}" -le 1024 ] || { echo "{{#zh}}错误: $(SECRETS) 中 MONGO_KEYFILE 格式不合法 (须为 16-1024 位单行 base64 字符串){{/zh}}{{#en}}Error: invalid MONGO_KEYFILE format in $(SECRETS) (must be a 16-1024 char single-line base64 string){{/en}}"; exit 1; }; \
+		fi; \
+		case "$${RS_MEMBERS:-}" in *,*) [ -n "$${MONGO_KEYFILE:-}" ] || { echo "{{#zh}}错误: 多节点副本集 (RS_MEMBERS 含多个成员) 必须在 $(SECRETS) 设置三机一致的 MONGO_KEYFILE{{/zh}}{{#en}}Error: multi-node replica set (multiple RS_MEMBERS) requires a shared MONGO_KEYFILE in $(SECRETS){{/en}}"; exit 1; } ;; esac; \
+	)
+
+add-extra-app:
+	@set -eu; \
+	[ -f "$(ENV)" ] || { echo "{{#zh}}错误: 缺少 $(ENV){{/zh}}{{#en}}Error: missing $(ENV){{/en}}"; exit 1; }; \
+	[ -f "$(SECRETS)" ] || { echo "{{#zh}}错误: 缺少 $(SECRETS){{/zh}}{{#en}}Error: missing $(SECRETS){{/en}}"; exit 1; }; \
+	IFS= read -r entry || true; \
+	entry="$$(printf '%s' "$$entry" | tr -d '\r')"; \
+	[ -n "$$entry" ] || { echo "{{#zh}}错误: 请通过 stdin 传入 db:user:password (例如 printf '%s\n' 'billing:billu:<pwd>' | make add-extra-app){{/zh}}{{#en}}Error: pipe db:user:password via stdin (e.g. printf '%s\n' 'billing:billu:<pwd>' | make add-extra-app){{/en}}"; exit 1; }; \
+	printf '%s' "$$entry" | grep -Eq '^[A-Za-z0-9_-]{1,63}:[A-Za-z0-9]+:[A-Za-z0-9]+$$' || { echo "{{#zh}}错误: 输入格式不合法, 须为 db:alnumUser:alnumPassword{{/zh}}{{#en}}Error: invalid format; expected db:alnumUser:alnumPassword{{/en}}"; exit 1; }; \
+	new_db="$$(printf '%s' "$$entry" | cut -d: -f1)"; \
+	case "$$new_db" in admin|local|config) echo "{{#zh}}错误: 禁止使用保留系统库名 $$new_db{{/zh}}{{#en}}Error: reserved system database name: $$new_db{{/en}}"; exit 1 ;; esac; \
+	printf '%s' "$$entry" | grep -qv 'CHANGE_ME' || { echo "{{#zh}}错误: 不允许包含占位符 CHANGE_ME{{/zh}}{{#en}}Error: CHANGE_ME placeholder is not allowed{{/en}}"; exit 1; }; \
+	set -a; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; set +a; \
+	[ "$$new_db" != "$${MONGO_APP_DATABASE:-}" ] || { echo "{{#zh}}错误: 业务库 $$new_db 已是主业务库 MONGO_APP_DATABASE{{/zh}}{{#en}}Error: database $$new_db is already primary MONGO_APP_DATABASE{{/en}}"; exit 1; }; \
+	if [ -n "$${MONGO_EXTRA_APPS:-}" ]; then \
+		printf '%s\n' "$$MONGO_EXTRA_APPS" | tr ',' '\n' | while IFS= read -r cur; do \
+			[ -z "$$cur" ] && continue; \
+			cur_db="$$(printf '%s' "$$cur" | cut -d: -f1)"; \
+			[ "$$cur_db" != "$$new_db" ] || { echo "{{#zh}}错误: MONGO_EXTRA_APPS 已存在库 $$new_db{{/zh}}{{#en}}Error: database $$new_db already exists in MONGO_EXTRA_APPS{{/en}}"; exit 1; }; \
+		done; \
+		next_extra="$${MONGO_EXTRA_APPS},$${entry}"; \
+	else \
+		next_extra="$$entry"; \
+	fi; \
+	umask 077; \
+	secrets_dir="$$(dirname "$(SECRETS_SRC)")"; \
+	tmp_file="$$(mktemp "$$secrets_dir/.codd-secrets.XXXXXX")"; \
+	trap 'rm -f "$$tmp_file"' EXIT; \
+	found=0; \
+	while IFS= read -r line || [ -n "$$line" ]; do \
+		case "$$line" in \
+			MONGO_EXTRA_APPS=*) printf 'MONGO_EXTRA_APPS=%s\n' "$$next_extra" >> "$$tmp_file"; found=1 ;; \
+			*) printf '%s\n' "$$line" >> "$$tmp_file" ;; \
+		esac; \
+	done < "$(SECRETS)"; \
+	if [ "$$found" -eq 0 ]; then printf 'MONGO_EXTRA_APPS=%s\n' "$$next_extra" >> "$$tmp_file"; fi; \
+	chmod 600 "$$tmp_file"; \
+	mv -f "$$tmp_file" "$(SECRETS)"; \
+	trap - EXIT; \
+	echo "{{#zh}}已将业务库 $$new_db 原子追加至 $(SECRETS) (0600); 请在主节点执行 make init 使新账号生效{{/zh}}{{#en}}Atomically appended database $$new_db to $(SECRETS) (0600); run 'make init' on the primary node to provision{{/en}}"
+
+apply-secrets:
+	@set -eu; \
+	[ -f "$(SECRETS)" ] || { echo "{{#zh}}错误: 缺少 $(SECRETS){{/zh}}{{#en}}Error: missing $(SECRETS){{/en}}"; exit 1; }; \
+	umask 077; \
+	secrets_dir="$$(dirname "$(SECRETS_SRC)")"; \
+	work_file="$$(mktemp "$$secrets_dir/.codd-apply.XXXXXX")"; \
+	next_file="$$(mktemp "$$secrets_dir/.codd-apply-next.XXXXXX")"; \
+	cat "$(SECRETS)" > "$$work_file"; \
+	chmod 600 "$$work_file" "$$next_file"; \
+	trap 'rm -f "$$work_file" "$$next_file"' EXIT; \
+	applied=0; \
+	while IFS= read -r raw_line || [ -n "$$raw_line" ]; do \
+		line="$$(printf '%s' "$$raw_line" | tr -d '\r')"; \
+		case "$$line" in ''|'#'*) continue ;; esac; \
+		key="$${line%%=*}"; \
+		val="$${line#*=}"; \
+		[ "$$key" != "$$line" ] || { echo "{{#zh}}错误: 输入行缺少 '=' 分隔符{{/zh}}{{#en}}Error: input line missing '=' separator{{/en}}"; exit 1; }; \
+		case "$$key" in \
+			MONGO_INITDB_ROOT_PASSWORD|MONGO_APP_PASSWORD|MONGO_BACKUP_PASSWORD) \
+				printf '%s' "$$val" | grep -Eq '^[A-Za-z0-9]+$$' && [ "$$val" != "CHANGE_ME" ] || { echo "{{#zh}}错误: $$key 值格式非法 (须为非空字母数字){{/zh}}{{#en}}Error: invalid value for $$key (must be non-empty alphanumeric){{/en}}"; exit 1; } ;; \
+			MONGO_EXTRA_APPS) \
+				if [ -n "$$val" ]; then \
+					printf '%s\n' "$$val" | tr ',' '\n' | while IFS= read -r item; do \
+						[ -z "$$item" ] && continue; \
+						printf '%s' "$$item" | grep -Eq '^[A-Za-z0-9_-]{1,63}:[A-Za-z0-9]+:[A-Za-z0-9]+$$' && printf '%s' "$$item" | grep -qv 'CHANGE_ME' || { echo "{{#zh}}错误: MONGO_EXTRA_APPS 条目格式非法{{/zh}}{{#en}}Error: invalid MONGO_EXTRA_APPS entry{{/en}}"; exit 1; }; \
+					done; \
+				fi ;; \
+			MONGO_KEYFILE) \
+				if [ -n "$$val" ]; then \
+					printf '%s' "$$val" | grep -Eq '^[A-Za-z0-9+/=]+$$' && [ "$${#val}" -ge 16 ] && [ "$${#val}" -le 1024 ] || { echo "{{#zh}}错误: MONGO_KEYFILE 格式非法{{/zh}}{{#en}}Error: invalid MONGO_KEYFILE format{{/en}}"; exit 1; }; \
+				fi ;; \
+			*) echo "{{#zh}}错误: 拒绝更新白名单外键 '$$key'{{/zh}}{{#en}}Error: key '$$key' is not in the secrets whitelist{{/en}}"; exit 1 ;; \
+		esac; \
+		: > "$$next_file"; \
+		found=0; \
+		while IFS= read -r cur || [ -n "$$cur" ]; do \
+			case "$$cur" in \
+				"$$key="*) printf '%s=%s\n' "$$key" "$$val" >> "$$next_file"; found=1 ;; \
+				*) printf '%s\n' "$$cur" >> "$$next_file" ;; \
+			esac; \
+		done < "$$work_file"; \
+		if [ "$$found" -eq 0 ]; then printf '%s=%s\n' "$$key" "$$val" >> "$$next_file"; fi; \
+		cat "$$next_file" > "$$work_file"; \
+		applied=$$((applied + 1)); \
+	done; \
+	[ "$$applied" -gt 0 ] || { echo "{{#zh}}错误: stdin 未提供任何有效的 KEY=VALUE 凭据更新{{/zh}}{{#en}}Error: no KEY=VALUE updates provided on stdin{{/en}}"; exit 1; }; \
+	rm -f "$$next_file"; \
+	chmod 600 "$$work_file"; \
+	mv -f "$$work_file" "$(SECRETS)"; \
+	trap - EXIT; \
+	echo "{{#zh}}已原子更新 $(SECRETS) 中的 $$applied 项凭据 (0600){{/zh}}{{#en}}Atomically updated $$applied secret key(s) in $(SECRETS) (0600){{/en}}"
 
 tune-host:
 	@if [ "$$(uname -s)" = "Linux" ] && [ "$$(id -u)" -ne 0 ]; then \
-		sudo CODD_LANG="$$CODD_LANG" sh ./tune-linux-host.sh --apply "$(CONTAINER)" "$(ENV_SRC)"; \
+		sudo CODD_LANG="$$CODD_LANG" sh ./tune-linux-host.sh --apply "$(CONTAINER)" "$(ENV_SRC)" "$(SECRETS_SRC)"; \
 	else \
-		sh ./tune-linux-host.sh --apply "$(CONTAINER)" "$(ENV_SRC)"; \
+		sh ./tune-linux-host.sh --apply "$(CONTAINER)" "$(ENV_SRC)" "$(SECRETS_SRC)"; \
 	fi
 
 check-perf: check-env
-	@sh ./tune-linux-host.sh --check "$(CONTAINER)" "$(ENV_SRC)"
+	@sh ./tune-linux-host.sh --check "$(CONTAINER)" "$(ENV_SRC)" "$(SECRETS_SRC)"
 
 up: check-env
 	$(COMPOSE) up -d
@@ -179,7 +295,7 @@ stats: check-env
 	podman stats $(CONTAINER)
 
 shell: check-env
-	@set -a; . "$(ENV_SRC)"; set +a; \
+	@set -a; . "$(ENV_SRC)"; . "$(SECRETS_SRC)"; set +a; \
 	MONGO_PORT="$${MONGO_PORT:-{{MONGO_PORT}}}" \
 	podman exec -it \
 	  -e MONGO_INITDB_ROOT_USERNAME \

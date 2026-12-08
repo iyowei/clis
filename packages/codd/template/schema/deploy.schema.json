@@ -184,7 +184,7 @@
           "password": {
             "type": "string",
             "pattern": "^[A-Za-z0-9]+$",
-            "description": "[选填] 显式指定密码 (仅字母数字且不可为 CHANGE_ME)。不填则首次随机生成 24 位字母数字并锁存进 .codd-state/, 后续重跑自动复用直到显式传 --rotate / --rotate-all。"
+            "description": "[选填] 显式指定密码 (仅字母数字且不可为 CHANGE_ME)。不填则首次随机生成 24 位并在终端一次性展示、写入首次 .env.secrets / K8s Secret, 绝不落盘本地伴生锁。"
           }
         }
       }
@@ -192,7 +192,7 @@
     "auth": {
       "type": "object",
       "additionalProperties": false,
-      "description": "[选填] 高阶认证覆盖。不填整个对象时, 默认启用用户名 \"root\" 与 \"backup\", 全部密码及 keyFile 由生成器自动随机生成并锁存进 .codd-state/ (推荐留空交给生成器管)。",
+      "description": "[选填] 高阶认证覆盖。不填整个对象时, 默认启用用户名 \"root\" 与 \"backup\", 全部密码及 keyFile 由生成器在首次创建时一次性随机生成并仅留存于服务器 .env.secrets / K8s Secret (推荐留空交给生成器管)。",
       "properties": {
         "rootUsername": {
           "type": "string",

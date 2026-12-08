@@ -7,11 +7,12 @@
 
 ## 修订记录
 
-| 日期       | 修订                                                                                          |
-| ---------- | --------------------------------------------------------------------------------------------- |
-| 2026-11-18 | 初稿: 日常运维巡检、渐进增库、口令轮换、升配重算、容器内沙箱演练与安全恢复流程                |
-| 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一命令为 `codd`                                                   |
-| 2026-11-20 | 对齐 `make drill` Unix Domain Socket 沙箱、`make tools` / `make tools-rebuild` 与空库演练说明 |
+| 日期       | 修订                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| 2026-11-18 | 初稿: 日常运维巡检、渐进增库、口令轮换、升配重算、容器内沙箱演练与安全恢复流程                         |
+| 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一命令为 `codd`                                                            |
+| 2026-11-20 | 对齐 `make drill` Unix Domain Socket 沙箱、`make tools` / `make tools-rebuild` 与空库演练说明          |
+| 2026-12-08 | 适配无敏伴生锁 (`<stem>.lock.json`)、`.env`/`.env.secrets` 拆分与 `add-extra-app`/`apply-secrets` 流程 |
 
 > 适用于通过 `codd` ([`@iyowei/codd-cli`](../../../codd-cli/README.zh-CN.md) / [`@iyowei/codd`](../../README.zh-CN.md)) 基于 [`packages/codd/template/`](../../template) 渲染部署的所有单副本、跨机副本集与 Kubernetes 实例。文中 `<STACK_PREFIX>` 默认为 `mongo`。
 
@@ -48,18 +49,20 @@ make up            # 启动或配置变更后重建容器 (自动核验并确保
 
 ### 1. 同实例新增业务库或轮换密码
 
-1. **[本地开发机] 新增业务库**: 在本地 `deploy.json` 的 `apps` 数组追加 `{ "db": "<新库>", "user": "<新账号>" }`, 执行 `codd deploy.json` (`.codd-state/` 会自动锁定原有 `FINGERPRINT`、交付目录名、原库密码、`root` 与 `keyFile`, 仅给新库生成随机密码)。
-2. **[本地开发机] 轮换业务与备份密码**: 执行 `codd deploy.json --rotate` (`root` 与 `keyFile` 不变)。
-3. **[本地开发机推送 -> 目标服务器生效]**: 在本地开发机将 `dist/` 更新后的节点目录 `rsync -av` 推送到服务器; 随后 SSH 登录**目标服务器**进入部署目录执行 `make check-env && make init` 即幂等生效。
+1. **[本地开发机] 新增业务库**: 在本地 `mongodb-shared.json` 的 `apps` 数组追加 `{ "db": "<新库>", "user": "<新账号>" }`, 执行 `codd mongodb-shared.json` (`<stem>.lock.json` 会自动锁定原有 `FINGERPRINT` 与交付目录名, 仅给新库生成一次性口令并在终端展示, 二次编译的 `dist/` 不含 `.env.secrets` 绝不覆盖线上已有密码)。
+2. **[本地开发机] 轮换业务与备份密码**: 执行 `codd mongodb-shared.json --rotate` (`FINGERPRINT`、`root` 与 `keyFile` 不变, 终端一次性展示新口令; `dist/` 仍保持零 `.env.secrets` 以防意外覆盖线上机密)。
+3. **[本地开发机推送 -> 目标服务器生效]**: 在本地开发机将 `dist/` 更新后的非敏感部署文件 `rsync -av` 推送到服务器; 随后 SSH 登录**目标服务器**进入部署目录:
+   - 新增业务库: 按一次性凭据卡片提示通过 stdin 运行 `make add-extra-app` 原子追加至服务器 `0600` `.env.secrets`, 再执行 `make check-env && make init` 生效;
+   - 轮换口令: 通过 stdin 运行 `make apply-secrets` 白名单原地刷新服务器 `.env.secrets`, 再执行 `make check-env && make init` 生效。
 4. **[目标服务器] 新库演练验收**: 空库虽可通过 `make backup` (仅拒 `0` 字节并做 `verifyGzip` 完整解压校验), 但 `make drill` 要求恢复后至少存在 1 个实体集合; 新库写入首批集合前若需全链路验收, 先向新库插入至少 1 条文档再跑 `make backup && make drill`。
 
 ### 2. 同机多实例零冲突并存与共网接入
 
-生成器已将 `FINGERPRINT` 自动嵌入部署栈目录、服务器端 `BACKUP_DIR`、容器名、数据卷、密钥卷、网络与 `.plist`, 只需将第二个实例的 `port` (或 `hostPort`) 错开即可在同一台服务器无冲突运行。若单个业务容器需同时挂载多个不同实例的隔离网络, 在 `deploy.json` 设置 `"multiNetAlias": true` 重跑 `codd deploy.json`, 线上执行 `make init`, 并将连接串主机名改用 `<STACK_PREFIX>-<FINGERPRINT>:<MONGO_PORT>`。
+生成器已将 `FINGERPRINT` 自动嵌入部署栈目录、服务器端 `BACKUP_DIR`、容器名、数据卷、密钥卷、网络与 `.plist`, 只需将第二个实例的 `port` (或 `hostPort`) 错开即可在同一台服务器无冲突运行 (`codd ls` 与编译阶段会自动做跨实例及跨 `redd` 端口冲突预警)。若单个业务容器需同时挂载多个不同实例的隔离网络, 在清单中设置 `"multiNetAlias": true` 重跑 `codd`, 线上执行 `make init`, 并将连接串主机名改用 `<STACK_PREFIX>-<FINGERPRINT>:<MONGO_PORT>`。
 
 ## 三、监控信号与按公式重算升配
 
-Compose 里的 `MEMORY_LIMIT`、`CPU_LIMIT` 都是上限而不是预分配。出现以下任一真实信号时, 提高本地 `deploy.json` 中 `hardware` 后重跑 `codd deploy.json`, 再 `rsync` 上机跑 `make up` 热重建即可 (数据卷原地保留):
+Compose 里的 `MEMORY_LIMIT`、`CPU_LIMIT` 都是上限而不是预分配。出现以下任一真实信号时, 提高本地清单中 `hardware` 后重跑 `codd` (只更新纯无敏 `.env` 与配置, 不触碰线上 `.env.secrets`), 再 `rsync` 上机跑 `make up` 热重建即可 (数据卷原地保留):
 
 | 信号              | 查看方式                                                                                   | 动作                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------- |

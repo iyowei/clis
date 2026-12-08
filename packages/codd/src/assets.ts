@@ -16,16 +16,31 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  DbStateError,
+  assertSafeStateFile as assertSafeDbStateFile,
+} from '@iyowei/db-state';
+
 import { type CoddLocale, loc } from './locale.ts';
-import { assertSafeStateFile } from './state-guard.ts';
+import { ConfigError } from './types.ts';
+
+const assertSafeStateFile = (filePath: string, locale?: CoddLocale): void => {
+  try {
+    assertSafeDbStateFile(filePath, locale);
+  } catch (err) {
+    if (err instanceof DbStateError) throw new ConfigError(err.message);
+    throw err;
+  }
+};
 
 /**
  * 真实模板文件名 -> 发行资产载体文件名映射 (单源定义, 构建与生成两端共用):
- * 防止 npm / yarn / pnpm / bun 打包或解包时剔除 .dockerignore / .helmignore / .env.tmpl。
+ * 防止 npm / yarn / pnpm / bun 打包或解包时剔除 .dockerignore / .helmignore / .env.tmpl / .env.secrets.tmpl。
  */
 export const ASSET_CARRIERS: Readonly<Record<string, string>> = {
   '.dockerignore': '_dockerignore',
   '.env.tmpl': 'env.tmpl',
+  '.env.secrets.tmpl': 'env.secrets.tmpl',
   '.helmignore': '_helmignore',
 };
 

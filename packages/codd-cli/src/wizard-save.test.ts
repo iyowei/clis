@@ -16,6 +16,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { assertSafeManifestSavePath } from './wizard-save.ts';
+import {
+  normalizeManifestFileNameInput,
+  validateManifestFileName,
+  validateManifestFileNameInput,
+} from './wizard.ts';
 
 describe('assertSafeManifestSavePath (R8-B02)', () => {
   test('POSIX 上拒绝经由 workDir/C: 符号链接的 C:/link/deploy.json 相对路径穿越', () => {
@@ -69,5 +74,39 @@ describe('assertSafeManifestSavePath (R8-B02)', () => {
       process.chdir(prevCwd);
       rmSync(base, { recursive: true, force: true });
     }
+  });
+});
+
+describe('manifest filename auto-.json normalization & validation', () => {
+  test('appends .json only when omitted while preserving strict CLI validation and rejecting unsafe stems', () => {
+    expect(normalizeManifestFileNameInput('woz-mongodb-deploy')).toEqual({
+      path: 'woz-mongodb-deploy.json',
+      appendedJson: true,
+    });
+    expect(normalizeManifestFileNameInput('woz-mongodb-deploy.json')).toEqual({
+      path: 'woz-mongodb-deploy.json',
+      appendedJson: false,
+    });
+    expect(normalizeManifestFileNameInput('configs/prod')).toEqual({
+      path: 'configs/prod.json',
+      appendedJson: true,
+    });
+    expect(normalizeManifestFileNameInput('deploy.JSON')).toEqual({
+      path: 'deploy.json',
+      appendedJson: true,
+    });
+
+    expect(validateManifestFileNameInput('woz-mongodb-deploy')).toBeNull();
+    expect(validateManifestFileNameInput('configs/prod')).toBeNull();
+    expect(validateManifestFileNameInput('deploy.json')).toBeNull();
+    expect(validateManifestFileNameInput('')).not.toBeNull();
+    expect(validateManifestFileNameInput('configs/')).not.toBeNull();
+    expect(validateManifestFileNameInput('woz.')).not.toBeNull();
+    expect(validateManifestFileNameInput('.json')).not.toBeNull();
+    expect(validateManifestFileNameInput('bad:name')).not.toBeNull();
+
+    // Pre-bound CLI path validator remains strict
+    expect(validateManifestFileName('woz-mongodb-deploy')).not.toBeNull();
+    expect(validateManifestFileName('woz-mongodb-deploy.json')).toBeNull();
   });
 });

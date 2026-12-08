@@ -14,7 +14,7 @@
   - CLI 薄壳包 (`@iyowei/sweep-cli`, `packages/sweep-cli`, 命令 `sweep`): [CLI 包文档入口](../packages/sweep-cli/docs/README.md) (命令面、自动 `init`/`migrate`、输出与交互契约)。
 - **`codd` (MongoDB 9.0 部署装配器, 双包)**:
   - 主包 / API 包 (`@iyowei/codd`): [主包文档入口](../packages/codd/docs/README.md) (含公式设计、Podman / Kubernetes 运维分册、可视化看板 `BOARD.html` 与产品 ADR `0012-0018`);
-  - CLI 薄壳包 (`@iyowei/codd-cli`): [CLI 包文档入口](../packages/codd-cli/docs/README.md) (命令面、向导交互、退出码与状态文件契约)。
+  - CLI 薄壳包 (`@iyowei/codd-cli`): [CLI 包文档入口](../packages/codd-cli/docs/README.md) (命令面、向导交互、退出码、无敏伴生锁 `<stem>.lock.json` 与全局索引契约)。
 - **`fan` (macOS 风扇转速控制器, 双包)**:
   - 主包 / API 包 (`@iyowei/fan`, `packages/fan`): [主包文档入口](../packages/fan/docs/README.md) (含 AppleSMC 键值契约、API 面设计与原生 C 助手 ADR 0026);
   - CLI 薄壳包 (`@iyowei/fan-cli`, `packages/fan-cli`, 命令 `fan`): [CLI 包文档入口](../packages/fan-cli/docs/README.md) (命令面、选项与渲染契约)。

@@ -30,6 +30,7 @@ import {
   PACK_FILES_BASE,
   type PackExpectation,
   type VerifyFacts,
+  findDtsPrivateSpecifiers,
   findDtsTsSpecifiers,
   judgePackFiles,
   judgeRelease,
@@ -158,6 +159,18 @@ describe('模板资产构建与 .d.ts 后处理', () => {
       'utf8',
     );
     expect(pruneInternalDts(dir)).toEqual(['generate.d.ts -> emit-k8s']);
+
+    writeFileSync(
+      join(dir, 'generate.d.ts'),
+      "export type Leak = import('@iyowei/db-state').InstanceLockV2;\n",
+      'utf8',
+    );
+    expect(pruneInternalDts(dir)).toEqual([
+      'generate.d.ts -> @iyowei/db-state',
+    ]);
+    expect(findDtsPrivateSpecifiers(dir)).toEqual([
+      'generate.d.ts -> @iyowei/db-state',
+    ]);
   });
 });
 
@@ -231,6 +244,14 @@ describe('judgeRelease API 发布闸门拒绝矩阵', () => {
         { ...validFacts(), dtsTsSpecifierHits: ['index.d.ts'] },
         EXPECTATION_OK,
         'index.d.ts',
+      ],
+      [
+        {
+          ...validFacts(),
+          dtsPrivateSpecifierHits: ['types.d.ts -> @iyowei/db-state'],
+        },
+        EXPECTATION_OK,
+        '@iyowei/db-state',
       ],
       [
         validFacts(),

@@ -1,47 +1,54 @@
 /**
- * `@iyowei/codd` 部署包生成主编排器: 上游供 `@iyowei/codd-cli` 与编程式调用,
- * 下游依次编排 `validate.ts` -> `formulas.ts` -> `state.ts` -> `emit-podman.ts` / `emit-k8s.ts`。
- *
- * 路径与写盘约束: 内置模板相对包根解析 (`assets/template/`), 而清单、`dist/` 与 `.codd-state/`
- * 相对 `workDir` 解析; 缺省 `hardware` 回退 2C/2G/32G 并记告警; `dryRun` 不加锁不写盘,
- * 正式生成在 `withStateLock` 排他锁内执行并以 `0600` 原子写状态与凭证文件。
+ * `@iyowei/codd` 部署包生成主编排器:
+ * 编排 `validate.ts` -> `formulas.ts` -> 无敏伴生锁 (`<stem>.lock.json`) -> 跨工具冲突检测
+ * -> `emit-podman.ts` / `emit-k8s.ts` -> 原子写锁 + staging 切换 + 全局 XDG `index.json` 登记。
  */
 import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+
 import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-} from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+  DbStateError,
+  defaultManifestFileName,
+  ensureSafeDir,
+  readGlobalIndex,
+  resolveGlobalIndexPath,
+  resolveGlobalStateDir,
+  resolvePeerToolStateDir,
+} from '@iyowei/db-state';
 
 import { resolveTemplateRoot } from './assets.ts';
 import { emitK8sBundle } from './emit-k8s.ts';
 import { emitPodmanBundles } from './emit-podman.ts';
 import { type HardwareSpec, computeSizing } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
-import { resolveServerBackupDir } from './ssh.ts';
+import {
+  buildEphemeralPayload,
+  commitStagedBundles,
+  registerGlobalIndexEntry,
+  runConflictCheck,
+  runDryRunPreview,
+} from './state-commit.ts';
+import { planCoddCredentials } from './state-plan.ts';
 import {
   assertSafeStateDir,
   assertSafeStateFile,
+  deriveCompanionLockPath,
+  deriveGlobalOnlyLockPath,
   joinRawUncollapsed,
+  readInstanceLock,
   readManifestFileText,
   removeDirBestEffort,
-} from './state-guard.ts';
-import {
-  loadOrUpdateState,
-  prepareStateDir,
   withStateLock,
-  writeSecretFile,
 } from './state.ts';
 import {
   ConfigError,
   type DeployManifest,
   type GenerateOptions,
   type GenerateResult,
-  type GenerateState,
+  type InstanceLock,
   type RotateMode,
+  type TargetSummary,
 } from './types.ts';
 import { validateManifest } from './validate.ts';
 
@@ -52,246 +59,303 @@ const DEFAULT_HARDWARE: HardwareSpec = {
   workload: 'balanced',
 };
 
-const rotateAllWarning = (locale?: CoddLocale): string =>
-  loc(
-    locale,
-    '已启用 --rotate-all 重置管理员 root 密码与 keyFile, 若目标服务器已有运行中的数据库卷, 请勿直接重启覆盖, 应先在旧集群内完成改密或仅用于全新部署',
-    '--rotate-all resets the root password and keyFile; do not restart directly over an existing database volume — rotate credentials inside the running cluster first or use for fresh deployments only',
-  );
+const wrapDbErr = <T>(fn: () => T): T => {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof DbStateError) throw new ConfigError(err.message);
+    throw err;
+  }
+};
 
 const loadManifestInput = (
   rawWorkDir: string,
   workDir: string,
   options: GenerateOptions,
-): DeployManifest => {
-  if (options.manifest) return options.manifest;
-  const rawManifestPath = joinRawUncollapsed(
-    rawWorkDir,
-    options.manifestPath ?? 'deploy.json',
-  );
-  // 读清单前同样校验未折叠原始路径链, 防 `evil-link/..`、`regular-file/..` 与尾 `/.` 被 resolve() 提前消去
+): { manifest: DeployManifest; manifestAbsPath: string | null } => {
+  if (options.manifest) {
+    const manifestAbsPath = options.manifestPath
+      ? resolve(workDir, options.manifestPath)
+      : null;
+    return { manifest: options.manifest, manifestAbsPath };
+  }
+  const relPath = options.manifestPath ?? 'mongodb.json';
+  const rawManifestPath = joinRawUncollapsed(rawWorkDir, relPath);
   assertSafeStateFile(rawManifestPath, options.locale);
-  const manifestPath = resolve(workDir, options.manifestPath ?? 'deploy.json');
+  const manifestAbsPath = resolve(workDir, relPath);
   try {
-    return JSON.parse(readManifestFileText(manifestPath, options.locale));
+    const manifest = JSON.parse(
+      readManifestFileText(manifestAbsPath, options.locale),
+    ) as DeployManifest;
+    return { manifest, manifestAbsPath };
   } catch (err) {
     if (err instanceof ConfigError) throw err;
     const d = err instanceof Error ? err.message : String(err);
     throw new ConfigError(
       loc(
         options.locale,
-        `解析 JSON 清单文件失败 (${manifestPath}): ${d}`,
-        `Failed to parse JSON manifest (${manifestPath}): ${d}`,
+        `解析 JSON 清单文件失败 (${manifestAbsPath}): ${d}`,
+        `Failed to parse JSON manifest (${manifestAbsPath}): ${d}`,
       ),
     );
   }
 };
 
-const buildBackupDirs = (
-  manifest: DeployManifest,
-  stackPrefix: string,
-  fingerprint: string,
-): string[] => {
-  const backupDirs: string[] = [];
-  if (manifest.mode !== 'single' && manifest.mode !== 'replica-set') {
-    return backupDirs;
-  }
-  const nodes = manifest.nodes!;
-  for (let i = 0; i < nodes.length; i += 1) {
-    const n = nodes[i]!;
-    const fallbackName = manifest.mode === 'single' ? 'main' : `node${i + 1}`;
-    const nodeName = n.name || fallbackName;
-    const nodeSuffix = manifest.mode === 'replica-set' ? nodeName : undefined;
-    backupDirs.push(
-      resolveServerBackupDir(
-        n.backupDir,
-        stackPrefix,
-        manifest.name,
-        fingerprint,
-        nodeSuffix,
-      ),
-    );
-  }
-  return backupDirs;
-};
-
-const buildBaseCredLines = (
-  deployId: string,
-  port: number,
-  sizing: ReturnType<typeof computeSizing>,
-  manifest: DeployManifest,
-  state: GenerateState,
-  locale?: CoddLocale,
-): string[] => [
-  loc(
-    locale,
-    `# Codd 生成凭证 (${deployId})`,
-    `# Codd Generated Credentials (${deployId})`,
-  ),
-  `HARDWARE=${sizing.hardwareSummary}`,
-  `FORMULAS=${sizing.formulaSummary}`,
-  `FINGERPRINT=${state.fingerprint}`,
-  `PORT=${port}`,
-  `ROOT_USER=${state.rootUsername}`,
-  `ROOT_PASSWORD=${state.rootPassword}`,
-  `BACKUP_USER=${state.backupUsername}`,
-  `BACKUP_PASSWORD=${state.backupPassword}`,
-  '',
-  loc(locale, '# 各业务库账号与密码:', '# Application Database Credentials:'),
-  ...manifest.apps.map(
-    (a) => `- ${a.db}: user=${a.user} password=${state.appPasswords[a.db]}`,
-  ),
-  '',
-];
-
-interface SwappedBundleEntry {
-  targetDir: string;
-  backupDir: string;
-  hadPrevious: boolean;
-}
-
-const rollbackSwappedBundles = (
-  swapped: readonly SwappedBundleEntry[],
-): boolean => {
-  let allRestored = true;
-  for (let i = swapped.length - 1; i >= 0; i -= 1) {
-    const item = swapped[i]!;
-    try {
-      if (existsSync(item.targetDir)) {
-        rmSync(item.targetDir, { recursive: true, force: true });
-      }
-      if (item.hadPrevious && existsSync(item.backupDir)) {
-        renameSync(item.backupDir, item.targetDir);
-      }
-    } catch {
-      allRestored = false;
-    }
-  }
-  return allRestored;
-};
-
-const restoreSecretFileBestEffort = (
-  filePath: string,
-  prevRaw: string | null,
-  locale?: CoddLocale,
-): void => {
-  try {
-    if (prevRaw !== null) writeSecretFile(filePath, prevRaw, 0o600, locale);
-    else rmSync(filePath, { force: true });
-  } catch {
-    // 尽力恢复原状态或凭证文件
-  }
-};
-
-const swapSingleBundle = (
-  stagedDir: string,
-  targetDir: string,
-  backupDir: string,
-  swapped: SwappedBundleEntry[],
-): void => {
-  const hadPrevious = existsSync(targetDir);
-  if (hadPrevious) renameSync(targetDir, backupDir);
-  // 备份就位即登记进 swapped, 避免 stagedDir->targetDir 失败且局部回滚失败时 finally 误删唯一备份
-  swapped.push({ targetDir, backupDir, hadPrevious });
-  renameSync(stagedDir, targetDir);
-};
-
-const commitStagedBundles = (opts: {
-  stagingOutDir: string;
-  outDir: string;
-  bundleDirs: readonly string[];
-  stateFile: string;
-  credentialsFile: string;
-  prevStateRaw: string | null;
-  prevCredsRaw: string | null;
-  nextStateRaw: string;
-  nextCredsRaw: string;
-  locale?: CoddLocale;
-}): void => {
+const resolveLockFileTarget = (opts: {
+  options: GenerateOptions;
+  workDir: string;
+  rawWorkDir: string;
+  manifest: DeployManifest;
+  manifestAbsPath: string | null;
+  globalIndexFile: string;
+}): { lockFile: string; prevLock: InstanceLock | null } => {
   const {
-    stagingOutDir,
-    outDir,
-    bundleDirs,
-    stateFile,
-    credentialsFile,
-    prevStateRaw,
-    prevCredsRaw,
-    nextStateRaw,
-    nextCredsRaw,
-    locale,
+    options,
+    workDir,
+    rawWorkDir,
+    manifest,
+    manifestAbsPath,
+    globalIndexFile,
   } = opts;
-  const backupOutDir = join(
-    outDir,
-    `.codd-backup-${process.pid}-${randomBytes(6).toString('hex')}`,
+  if (options.lockFile) {
+    const rawLock = joinRawUncollapsed(rawWorkDir, options.lockFile);
+    assertSafeStateFile(rawLock, options.locale);
+    const lockFile = resolve(workDir, options.lockFile);
+    return { lockFile, prevLock: readInstanceLock(lockFile, options.locale) };
+  }
+  if (options.globalOnly) {
+    if (!options.newFingerprint && existsSync(globalIndexFile)) {
+      const idx = wrapDbErr(() =>
+        readGlobalIndex(globalIndexFile, 'codd', options.locale),
+      );
+      const matched = Object.values(idx.entries).find(
+        (e) =>
+          e.storage === 'global-only' &&
+          e.mode === manifest.mode &&
+          e.name === manifest.name &&
+          existsSync(e.lockPath),
+      );
+      if (matched) {
+        return {
+          lockFile: matched.lockPath,
+          prevLock: readInstanceLock(matched.lockPath, options.locale),
+        };
+      }
+    }
+    return { lockFile: '', prevLock: null };
+  }
+  const anchorManifest =
+    manifestAbsPath ??
+    resolve(workDir, defaultManifestFileName('codd', manifest.name));
+  const lockFile = deriveCompanionLockPath(anchorManifest);
+  return { lockFile, prevLock: readInstanceLock(lockFile, options.locale) };
+};
+
+const runLockedGenerate = (ctx: {
+  lockFile: string;
+  templateRoot: string;
+  outDir: string;
+  deployId: string;
+  stackPrefix: string;
+  manifest: DeployManifest;
+  manifestAbsPath: string | null;
+  hw: HardwareSpec;
+  sizing: ReturnType<typeof computeSizing>;
+  rotate: RotateMode;
+  newFingerprint: boolean;
+  reservedFingerprint?: string;
+  globalOnly: boolean;
+  globalStateDir: string;
+  peerStateDir: string | null;
+  globalIndexFile: string;
+  warnings: string[];
+  locale?: CoddLocale;
+}): GenerateResult => {
+  const { lockFile, manifest, sizing, warnings, locale } = ctx;
+  const prevLock = readInstanceLock(lockFile, locale);
+  const plan = planCoddCredentials({
+    prevLock,
+    manifest,
+    rotate: ctx.rotate,
+    newFingerprint: ctx.newFingerprint,
+    reservedFingerprint: ctx.reservedFingerprint,
+    locale,
+  });
+  warnings.push(...plan.warnings);
+
+  const bundleDirs: string[] = [];
+  const nextSteps: string[] = [];
+  const stagingOutDir = join(
+    ctx.outDir,
+    `.codd-staging-${process.pid}-${randomBytes(6).toString('hex')}`,
   );
-  mkdirSync(backupOutDir, { recursive: true });
-  const swapped: SwappedBundleEntry[] = [];
-  let wroteState = false;
-  let wroteCreds = false;
-  let keepBackup = false;
+  mkdirSync(stagingOutDir, { recursive: true });
+
+  let targets: TargetSummary[] = [];
+  let backupDirs: string[] = [];
+  let appUrisByDb: Record<string, string[]> = {};
+  let emittedSecretsToDist = false;
 
   try {
-    writeSecretFile(stateFile, nextStateRaw, 0o600, locale);
-    wroteState = true;
-    writeSecretFile(credentialsFile, nextCredsRaw, 0o600, locale);
-    wroteCreds = true;
+    if (manifest.mode === 'single' || manifest.mode === 'replica-set') {
+      const out = emitPodmanBundles({
+        podmanTplDir: join(ctx.templateRoot, 'podman'),
+        outDir: ctx.outDir,
+        stagingOutDir,
+        deployId: ctx.deployId,
+        manifest,
+        hw: ctx.hw,
+        sizing,
+        plan,
+        prevLock,
+        bundleDirs,
+        nextSteps,
+        warnings,
+        locale,
+      });
+      targets = out.targets;
+      backupDirs = out.backupDirs;
+      appUrisByDb = out.appUrisByDb;
+      emittedSecretsToDist = plan.emitSecrets;
+    } else {
+      const out = emitK8sBundle({
+        helmTplDir: join(ctx.templateRoot, 'helm'),
+        outDir: ctx.outDir,
+        stagingOutDir,
+        deployId: ctx.deployId,
+        manifest,
+        sizing,
+        plan,
+        prevLock,
+        bundleDirs,
+        nextSteps,
+        locale,
+      });
+      targets = [out.target];
+      appUrisByDb = out.appUrisByDb;
+      emittedSecretsToDist = out.emittedCreateSecret;
+    }
 
-    for (const targetDir of bundleDirs) {
-      const dirName = basename(targetDir);
-      swapSingleBundle(
-        join(stagingOutDir, dirName),
-        targetDir,
-        join(backupOutDir, dirName),
-        swapped,
-      );
-    }
-  } catch (err) {
-    keepBackup = !rollbackSwappedBundles(swapped);
-    if (wroteState)
-      restoreSecretFileBestEffort(stateFile, prevStateRaw, locale);
-    if (wroteCreds) {
-      restoreSecretFileBestEffort(credentialsFile, prevCredsRaw, locale);
-    }
-    throw err;
+    runConflictCheck({
+      targets,
+      fingerprint: plan.fingerprint,
+      globalStateDir: ctx.globalStateDir,
+      peerStateDir: ctx.peerStateDir,
+      warnings,
+      locale,
+    });
+
+    const updatedAt = new Date().toISOString();
+    const nextLock: InstanceLock = {
+      schemaVersion: 2,
+      tool: 'codd',
+      mode: manifest.mode,
+      name: manifest.name,
+      stackPrefix: ctx.stackPrefix,
+      fingerprint: plan.fingerprint,
+      targets,
+      rootUsername: plan.rootUsername,
+      backupUsername: plan.backupUsername,
+      primaryAppDb: plan.primaryAppDb,
+      provisionedApps: plan.orderedApps.map((a) => ({
+        db: a.db,
+        user: a.user,
+      })),
+      updatedAt,
+    };
+
+    commitStagedBundles({
+      stagingOutDir,
+      outDir: ctx.outDir,
+      bundleDirs,
+      lockFile,
+      prevLock,
+      nextLock,
+      forbiddenSecrets: plan.forbiddenSecrets,
+      locale,
+    });
+    registerGlobalIndexEntry({
+      globalIndexFile: ctx.globalIndexFile,
+      fingerprint: plan.fingerprint,
+      name: manifest.name,
+      mode: manifest.mode,
+      globalOnly: ctx.globalOnly,
+      manifestAbsPath: ctx.manifestAbsPath,
+      lockFile,
+      targets,
+      updatedAt,
+      locale,
+    });
   } finally {
-    if (!keepBackup) {
-      removeDirBestEffort(backupOutDir);
-    }
+    removeDirBestEffort(stagingOutDir);
   }
+
+  if (process.platform === 'win32' && emittedSecretsToDist) {
+    warnings.push(
+      loc(
+        locale,
+        '当前在 Windows 环境写出首次敏感凭据文件 (.env.secrets / create-secret.sh), POSIX 0600/0700 权限不会在 NTFS 上强制生效, 请通过 icacls 核查目录 ACL 并在部署确认后及时清理 dist/',
+        'Initial sensitive credential files (.env.secrets / create-secret.sh) were written on Windows where POSIX 0600/0700 permissions are not enforced on NTFS; verify ACLs with icacls and clean dist/ after deployment',
+      ),
+    );
+  }
+
+  const ephemeralCredentials = buildEphemeralPayload({
+    plan,
+    appUrisByDb,
+    emittedSecretsToDist,
+    locale,
+  });
+
+  return {
+    tool: 'codd',
+    deployId: ctx.deployId,
+    mode: manifest.mode,
+    name: manifest.name,
+    fingerprint: plan.fingerprint,
+    sizing,
+    lockFile,
+    globalIndexFile: ctx.globalIndexFile,
+    bundleDirs,
+    backupDirs,
+    ...(ephemeralCredentials !== undefined ? { ephemeralCredentials } : {}),
+    warnings,
+    nextSteps,
+  };
 };
 
-const appendWireCompressionHints = (
-  credLines: string[],
+const resolveOutPaths = (
+  options: GenerateOptions,
+  rawWorkDir: string,
+  workDir: string,
+  manifestAbsPath: string | null,
+): { rawOut: string; outDir: string } => {
+  if (options.outDir) {
+    return {
+      rawOut: joinRawUncollapsed(rawWorkDir, options.outDir),
+      outDir: resolve(workDir, options.outDir),
+    };
+  }
+  if (manifestAbsPath !== null && !options.globalOnly) {
+    const manifestDist = join(dirname(manifestAbsPath), 'dist');
+    return { rawOut: manifestDist, outDir: resolve(manifestDist) };
+  }
+  return {
+    rawOut: joinRawUncollapsed(rawWorkDir, 'dist'),
+    outDir: resolve(workDir, 'dist'),
+  };
+};
+
+const resolvePeerDir = (
+  options: GenerateOptions,
   locale?: CoddLocale,
-): void => {
-  credLines.push(
-    '',
-    loc(
-      locale,
-      '# 传输压缩 (可选): 服务端已启用 snappy,zstd,zlib; 默认连接串省略 compressors 以兼容 Compass 与零依赖驱动',
-      '# Wire compression (optional): server enables snappy,zstd,zlib; omitted by default for Compass and zero-dependency driver compatibility',
-    ),
-    loc(
-      locale,
-      '# 如需开启压缩, 可在连接串末尾追加 &compressors=zlib (Compass/各语言原生内置) 或安装 @mongodb-js/zstd 后追加 &compressors=zstd',
-      '# To enable, append &compressors=zlib (built-in for Compass/drivers) or install @mongodb-js/zstd and append &compressors=zstd',
-    ),
-  );
+): string | null => {
+  if (options.peerStateDir !== undefined) return options.peerStateDir;
+  if (options.globalStateDir) return null;
+  return wrapDbErr(() => resolvePeerToolStateDir('codd', { locale }));
 };
 
-/**
- * 执行完整部署包生成 (或 `--dry-run` 校验与公式测算), 返回汇总结果 `GenerateResult`。
- *
- * ### 数据流转示例
- * ```text
- * Input:  options = { workDir: '/work', manifestPath: 'deploy.json', outDir: 'dist', rotate: 'none' }
- * Step 1: 解析模板根 -> 读取 deploy.json -> validateManifest 校验 -> computeSizing 推导硬件参数
- * Step 2: 若 dryRun=true, 纯内存合并状态并返回预览结果 (bundleDirs=[], 不写盘不加锁)
- * Step 3: prepareStateDir(.codd-state, 0700) -> withStateLock 加锁 -> loadOrUpdateState 合并指纹与凭证
- * Step 4: 按 mode 分流 emitPodmanBundles 或 emitK8sBundle -> 0600 原子写 state.json 与 credentials.txt
- * Output: GenerateResult { deployId, mode, fingerprint, sizing, bundleDirs, backupDirs, stateFile, credentialsFile, warnings, nextSteps }
- * ```
- */
+/** 执行完整 MongoDB 部署包生成 (或 `--dry-run` 校验与公式测算), 零本地明文落盘 */
 export const generateBundle = (
   options: GenerateOptions = {},
 ): GenerateResult => {
@@ -306,21 +370,29 @@ export const generateBundle = (
     import.meta.url,
     locale,
   );
-  const podmanTplDir = join(templateRoot, 'podman');
 
-  const rawState = joinRawUncollapsed(
+  const { manifest, manifestAbsPath } = loadManifestInput(
     rawWorkDir,
-    options.stateDir ?? '.codd-state',
+    workDir,
+    options,
   );
-  const rawOut = joinRawUncollapsed(rawWorkDir, options.outDir ?? 'dist');
-  // 必须先按未折叠原始拼写逐段检验符号链接, 防止 `resolve()` 提前消去 `link/..`
-  assertSafeStateDir(rawState, locale);
-  if (!options.dryRun) assertSafeStateDir(rawOut, locale);
-  const outDir = resolve(workDir, options.outDir ?? 'dist');
-  const stateDir = resolve(workDir, options.stateDir ?? '.codd-state');
+  const { rawOut, outDir } = resolveOutPaths(
+    options,
+    rawWorkDir,
+    workDir,
+    manifestAbsPath,
+  );
+  if (!options.dryRun) {
+    assertSafeStateDir(rawOut, locale, process.platform, true);
+  }
   const rotate: RotateMode = options.rotate ?? 'none';
 
-  const manifest = loadManifestInput(rawWorkDir, workDir, options);
+  const globalStateDir = options.globalStateDir
+    ? resolve(workDir, options.globalStateDir)
+    : wrapDbErr(() => resolveGlobalStateDir('codd', { locale }));
+  const peerStateDir = resolvePeerDir(options, locale);
+  const globalIndexFile = resolveGlobalIndexPath(globalStateDir);
+
   const warnings = validateManifest(manifest, locale);
   const hw = manifest.hardware ?? DEFAULT_HARDWARE;
   if (!manifest.hardware) {
@@ -336,163 +408,69 @@ export const generateBundle = (
   warnings.push(...sizing.warnings);
 
   const deployId = `${manifest.mode}-${manifest.name}`;
-  const stateFile = join(stateDir, `${deployId}.state.json`);
-  const credentialsFile = join(stateDir, `${deployId}.credentials.txt`);
   const stackPrefix = manifest.stackPrefix ?? 'mongo';
-  const port = manifest.port ?? 27117;
+  const lockLookup = resolveLockFileTarget({
+    options,
+    workDir,
+    rawWorkDir,
+    manifest,
+    manifestAbsPath,
+    globalIndexFile,
+  });
 
   if (options.dryRun) {
-    const hadPrevState = existsSync(stateFile);
-    if (rotate === 'all' && hadPrevState) {
-      warnings.push(rotateAllWarning(locale));
-    }
-    const state = loadOrUpdateState(
-      stateFile,
+    return runDryRunPreview({
       manifest,
-      rotate,
-      Boolean(options.newFingerprint),
-      locale,
-    );
-    return {
-      deployId,
-      mode: manifest.mode,
-      fingerprint: state.fingerprint,
       sizing,
-      bundleDirs: [],
-      backupDirs: buildBackupDirs(manifest, stackPrefix, state.fingerprint),
-      stateFile,
-      credentialsFile,
+      deployId,
+      prevLock: lockLookup.prevLock,
+      lockFileCandidate: lockLookup.lockFile,
+      globalStateDir,
+      peerStateDir,
+      globalIndexFile,
+      rotate,
+      newFingerprint: Boolean(options.newFingerprint),
       warnings,
-      nextSteps: [
-        loc(
-          locale,
-          '--dry-run 校验与公式测算通过, 未写出文件',
-          '--dry-run validation and sizing preview passed; no files written',
-        ),
-      ],
-    };
+      locale,
+    });
   }
 
   mkdirSync(outDir, { recursive: true });
-  prepareStateDir(stateDir, locale);
+  const prePlan = planCoddCredentials({
+    prevLock: lockLookup.prevLock,
+    manifest,
+    rotate,
+    newFingerprint: Boolean(options.newFingerprint),
+    locale,
+  });
+  const lockFile =
+    lockLookup.lockFile ||
+    deriveGlobalOnlyLockPath(globalStateDir, prePlan.fingerprint);
+  wrapDbErr(() => ensureSafeDir(dirname(lockFile), 0o755, locale, true));
 
   return withStateLock(
-    stateFile,
-    () => {
-      const hadPrevState = existsSync(stateFile);
-      if (rotate === 'all' && hadPrevState) {
-        warnings.push(rotateAllWarning(locale));
-      }
-      const state = loadOrUpdateState(
-        stateFile,
-        manifest,
-        rotate,
-        Boolean(options.newFingerprint),
-        locale,
-      );
-      const bundleDirs: string[] = [];
-      const backupDirs = buildBackupDirs(
-        manifest,
-        stackPrefix,
-        state.fingerprint,
-      );
-      const nextSteps: string[] = [];
-      const credLines = buildBaseCredLines(
-        deployId,
-        port,
-        sizing,
-        manifest,
-        state,
-        locale,
-      );
-
-      assertSafeStateFile(credentialsFile, locale);
-      const prevStateRaw = hadPrevState
-        ? readFileSync(stateFile, 'utf8')
-        : null;
-      const prevCredsRaw = existsSync(credentialsFile)
-        ? readFileSync(credentialsFile, 'utf8')
-        : null;
-      const stagingOutDir = join(
+    lockFile,
+    () =>
+      runLockedGenerate({
+        lockFile,
+        templateRoot,
         outDir,
-        `.codd-staging-${process.pid}-${randomBytes(6).toString('hex')}`,
-      );
-      mkdirSync(stagingOutDir, { recursive: true });
-
-      try {
-        if (manifest.mode === 'single' || manifest.mode === 'replica-set') {
-          emitPodmanBundles({
-            podmanTplDir,
-            outDir,
-            stagingOutDir,
-            deployId,
-            manifest,
-            hw,
-            sizing,
-            state,
-            backupDirs,
-            bundleDirs,
-            credLines,
-            nextSteps,
-            warnings,
-            locale,
-          });
-        } else {
-          emitK8sBundle({
-            helmTplDir: join(templateRoot, 'helm'),
-            outDir,
-            stagingOutDir,
-            deployId,
-            manifest,
-            sizing,
-            state,
-            bundleDirs,
-            credLines,
-            nextSteps,
-            locale,
-          });
-        }
-
-        appendWireCompressionHints(credLines, locale);
-        commitStagedBundles({
-          stagingOutDir,
-          outDir,
-          bundleDirs,
-          stateFile,
-          credentialsFile,
-          prevStateRaw,
-          prevCredsRaw,
-          nextStateRaw: `${JSON.stringify(state, null, 2)}\n`,
-          nextCredsRaw: `${credLines.join('\n')}\n`,
-          locale,
-        });
-      } finally {
-        removeDirBestEffort(stagingOutDir);
-      }
-
-      if (process.platform === 'win32') {
-        warnings.push(
-          loc(
-            locale,
-            '当前在 Windows 环境写出敏感凭证文件 (.env / .codd-state / create-secret.sh), POSIX 0600/0700 权限不会在 NTFS 上强制生效, 请通过 icacls 核查目录 ACL 仅限当前用户访问',
-            'Sensitive credential files (.env / .codd-state / create-secret.sh) were written on Windows where POSIX 0600/0700 permissions are not enforced on NTFS; verify directory ACLs with icacls to restrict access to the current user',
-          ),
-        );
-      }
-
-      return {
         deployId,
-        mode: manifest.mode,
-        fingerprint: state.fingerprint,
+        stackPrefix,
+        manifest,
+        manifestAbsPath,
+        hw,
         sizing,
-        bundleDirs,
-        backupDirs,
-        stateFile,
-        credentialsFile,
+        rotate,
+        newFingerprint: Boolean(options.newFingerprint),
+        reservedFingerprint: prePlan.fingerprint,
+        globalOnly: Boolean(options.globalOnly),
+        globalStateDir,
+        peerStateDir,
+        globalIndexFile,
         warnings,
-        nextSteps,
-      };
-    },
+        locale,
+      }),
     locale,
   );
 };

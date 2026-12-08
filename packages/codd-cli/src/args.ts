@@ -5,12 +5,19 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
-  scopeValueFlagsForSubcommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import { ConfigError, type RotateMode } from '@iyowei/codd';
+
+import {
+  MIGRATE_VALUE_FLAGS,
+  peelJsonFromSubArgs,
+  resolveCoddValueFlags,
+} from './cli-flags-scope.ts';
+
+export { MIGRATE_VALUE_FLAGS, resolveCoddValueFlags };
 
 /** CLI 参数解析错误 (继承 `ConfigError` 保持既有捕获兼容, 但 JSON 错误码统一收口为 `INVALID_ARGUMENT`) */
 export class CliArgError extends ConfigError {
@@ -23,12 +30,17 @@ export class CliArgError extends ConfigError {
 export interface CliFlags {
   manifestPath?: string;
   outDir?: string;
+  local: boolean;
+  globalOnly: boolean;
   rotate: RotateMode;
   newFingerprint: boolean;
   dryRun: boolean;
   json: boolean;
   wizard: boolean;
   initSchema: boolean;
+  list: boolean;
+  migrate?: boolean;
+  migrateArgs?: string[];
   lang?: LangPreference;
   langSubcommand?: boolean;
   langArgs?: string[];
@@ -104,7 +116,22 @@ const assignManifestPath = (
   flags.manifestPath = token;
 };
 
+const hasGenerateFlags = (flags: CliFlags): boolean =>
+  flags.dryRun ||
+  flags.outDir !== undefined ||
+  flags.rotate !== 'none' ||
+  flags.newFingerprint;
+
 const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
+  if (flags.local && flags.globalOnly) {
+    throw new CliArgError(
+      t(
+        locale,
+        '--local 与 --global-only 为互斥选项, 请仅指定其中之一',
+        '--local and --global-only are mutually exclusive; specify only one',
+      ),
+    );
+  }
   if (flags.initSchema && flags.wizard) {
     throw new CliArgError(
       t(
@@ -123,18 +150,33 @@ const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
       ),
     );
   }
-  if (
-    flags.initSchema &&
-    (flags.dryRun ||
-      flags.outDir !== undefined ||
-      flags.rotate !== 'none' ||
-      flags.newFingerprint)
-  ) {
+  if (flags.initSchema && hasGenerateFlags(flags)) {
     throw new CliArgError(
       t(
         locale,
         'init 子命令会直接导出 schema/参考清单, 不支持与 --dry-run / --out / --rotate / --new-fingerprint 组合使用',
         "'init' cannot be combined with --dry-run, --out, --rotate, or --new-fingerprint",
+      ),
+    );
+  }
+  if (flags.list && (flags.wizard || flags.initSchema)) {
+    throw new CliArgError(
+      t(
+        locale,
+        'list 与 init / wizard 为互斥子命令, 请分别执行',
+        "'list' cannot be combined with 'init' or 'wizard'; run them separately",
+      ),
+    );
+  }
+  if (
+    flags.list &&
+    (flags.manifestPath !== undefined || hasGenerateFlags(flags))
+  ) {
+    throw new CliArgError(
+      t(
+        locale,
+        'list 子命令仅用于查看工作区现有清单与状态, 不支持与清单路径 / --dry-run / --out / --rotate / --new-fingerprint 组合使用',
+        "'list' only inspects workspace inventory and cannot be combined with a manifest path, --dry-run, --out, --rotate, or --new-fingerprint",
       ),
     );
   }
@@ -195,54 +237,17 @@ const extractLeadingLang = (
   return { rest: argv.slice(i), json, ...(lang !== undefined ? { lang } : {}) };
 };
 
-const peelJsonFromSubArgs = (
-  args: string[],
-  leadingJson: boolean,
-  valueFlags: ReadonlySet<string>,
-): { json: boolean; clean: string[] } => {
-  let json = leadingJson;
-  let afterDash = false;
-  let expectValue = false;
-  const clean: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const tok = args[i]!;
-    if (afterDash) {
-      clean.push(tok);
-      continue;
-    }
-    if (expectValue) {
-      expectValue = false;
-      if (tok === '--json') {
-        json = true;
-        clean.push(tok);
-        continue;
-      }
-      if (tok === '--' || !tok.startsWith('-')) {
-        clean.push(tok);
-        continue;
-      }
-    }
-    if (tok === '--') {
-      afterDash = true;
-      clean.push(tok);
-      continue;
-    }
-    if (tok === '--json') {
-      json = true;
-      continue;
-    }
-    if (valueFlags.has(tok)) expectValue = true;
-    clean.push(tok);
-  }
-  return { json, clean };
-};
-
 const tryApplyLeadingSubcommand = (
   leading: { rest: string[]; lang?: LangPreference; json: boolean },
   flags: CliFlags,
 ): boolean => {
   const head = leading.rest[0];
-  if (head !== 'update' && head !== 'uninstall' && head !== 'lang') {
+  if (
+    head !== 'update' &&
+    head !== 'uninstall' &&
+    head !== 'lang' &&
+    head !== 'migrate'
+  ) {
     return false;
   }
   let valueFlags: ReadonlySet<string>;
@@ -250,6 +255,8 @@ const tryApplyLeadingSubcommand = (
     valueFlags = new Set([...UPDATE_VALUE_FLAGS, '--lang']);
   } else if (head === 'uninstall') {
     valueFlags = new Set([...UNINSTALL_VALUE_FLAGS, '--lang']);
+  } else if (head === 'migrate') {
+    valueFlags = new Set(MIGRATE_VALUE_FLAGS);
   } else {
     valueFlags = new Set(['--lang']);
   }
@@ -265,6 +272,9 @@ const tryApplyLeadingSubcommand = (
   } else if (head === 'uninstall') {
     flags.uninstall = true;
     flags.uninstallArgs = peeled.clean;
+  } else if (head === 'migrate') {
+    flags.migrate = true;
+    flags.migrateArgs = peeled.clean;
   } else {
     flags.langSubcommand = true;
     flags.langArgs = peeled.clean;
@@ -278,11 +288,7 @@ export const parseCliArgs = (
   rawLocale: Locale = 'zh',
   systemLocale?: Locale,
 ): CliFlags => {
-  const preValueFlags = scopeValueFlagsForSubcommand(argv, {
-    rootFlags: ['-c', '--config', '-o', '--out'],
-    updateFlags: [...UPDATE_VALUE_FLAGS],
-    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
-  });
+  const preValueFlags = resolveCoddValueFlags(argv);
   const preLang = stripLangArgs(argv, {
     fallbackLocale: rawLocale,
     systemLocale,
@@ -294,12 +300,15 @@ export const parseCliArgs = (
     locale = systemLocale;
   }
   const flags: CliFlags = {
+    local: false,
+    globalOnly: false,
     rotate: 'none',
     newFingerprint: false,
     dryRun: false,
     json: false,
     wizard: false,
     initSchema: false,
+    list: false,
     update: false,
     uninstall: false,
     help: false,
@@ -334,11 +343,19 @@ export const parseCliArgs = (
       i += 1;
       continue;
     }
-    if (arg === 'update' || arg === 'uninstall' || arg === 'lang') {
+    if (
+      arg === 'update' ||
+      arg === 'uninstall' ||
+      arg === 'lang' ||
+      arg === 'migrate'
+    ) {
       const hasDomainFlags =
+        flags.local ||
+        flags.globalOnly ||
         flags.dryRun ||
         flags.wizard ||
         flags.initSchema ||
+        flags.list ||
         flags.newFingerprint ||
         flags.rotate !== 'none' ||
         flags.manifestPath !== undefined ||
@@ -361,6 +378,12 @@ export const parseCliArgs = (
           'uninstall 必须作为首个子命令使用 (正确用法: codd uninstall [--dry-run | --keep-config | --yes])',
           "'uninstall' must be the first subcommand (usage: codd uninstall [--dry-run | --keep-config | --yes])",
         );
+      } else if (arg === 'migrate') {
+        message = t(
+          locale,
+          'migrate 必须作为首个子命令使用 (正确用法: codd migrate [--from <uri> | --from-archive <path>] --to <deploy.json|uri> ...)',
+          "'migrate' must be the first subcommand (usage: codd migrate [--from <uri> | --from-archive <path>] --to <deploy.json|uri> ...)",
+        );
       } else {
         message = t(
           locale,
@@ -378,8 +401,14 @@ export const parseCliArgs = (
       flags.wizard = true;
     } else if (arg === 'init' || arg === '--init-schema') {
       flags.initSchema = true;
+    } else if (arg === 'list' || arg === 'ls') {
+      flags.list = true;
     } else if (arg === '--dry-run') {
       flags.dryRun = true;
+    } else if (arg === '--local') {
+      flags.local = true;
+    } else if (arg === '--global-only') {
+      flags.globalOnly = true;
     } else if (arg === '--json') {
       flags.json = true;
     } else if (arg === '--new-fingerprint') {

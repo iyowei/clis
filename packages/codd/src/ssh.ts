@@ -5,6 +5,8 @@
  */
 import { posix } from 'node:path';
 
+import { dedupeStackNameSegment } from '@iyowei/db-state';
+
 import { type CoddLocale, loc } from './locale.ts';
 import { ConfigError, type NodeOs, type ParsedSshTarget } from './types.ts';
 
@@ -36,15 +38,16 @@ export const resolveServerBackupDir = (
   nodeSuffix?: string,
 ): string => {
   const clean = posix.normalize(rawBackupDir).replace(/\/+$/, '') || '/';
+  const baseSeg = dedupeStackNameSegment(stackPrefix, name);
   const unitSlug = nodeSuffix
-    ? `${stackPrefix}-${name}-${fingerprint}-${nodeSuffix}`
-    : `${stackPrefix}-${name}-${fingerprint}`;
+    ? `${baseSeg}-${fingerprint}-${nodeSuffix}`
+    : `${baseSeg}-${fingerprint}`;
 
   const base = posix.basename(clean);
   if (base === unitSlug) {
     return clean;
   }
-  if (nodeSuffix && base === `${stackPrefix}-${name}-${fingerprint}`) {
+  if (nodeSuffix && base === `${baseSeg}-${fingerprint}`) {
     return posix.join(posix.dirname(clean), unitSlug);
   }
   if (!nodeSuffix && clean.split('/').includes(unitSlug)) {
@@ -52,10 +55,15 @@ export const resolveServerBackupDir = (
   }
 
   const legacySlugs = new Set([
+    baseSeg,
     `${stackPrefix}-${name}`,
     name,
     ...(nodeSuffix
-      ? [`${stackPrefix}-${name}-${nodeSuffix}`, `${name}-${nodeSuffix}`]
+      ? [
+          `${baseSeg}-${nodeSuffix}`,
+          `${stackPrefix}-${name}-${nodeSuffix}`,
+          `${name}-${nodeSuffix}`,
+        ]
       : []),
   ]);
 
@@ -80,14 +88,18 @@ export const resolveServerStackDir = (
     return posix.join(home, 'srv/stacks', dirName);
   }
   const clean = posix.normalize(rawStackDir).replace(/\/+$/, '') || '/';
+  const baseSeg = dedupeStackNameSegment(stackPrefix, name);
   const base = posix.basename(clean);
   if (base === dirName || clean.split('/').includes(dirName)) {
     return clean;
   }
-  if (base === `${stackPrefix}-${name}-${fingerprint}`) {
+  if (
+    base === `${baseSeg}-${fingerprint}` ||
+    base === `${stackPrefix}-${name}-${fingerprint}`
+  ) {
     return posix.join(posix.dirname(clean), dirName);
   }
-  if (base === `${stackPrefix}-${name}` || base === name) {
+  if (base === baseSeg || base === `${stackPrefix}-${name}` || base === name) {
     return posix.join(posix.dirname(clean), dirName);
   }
   return posix.join(clean, dirName);

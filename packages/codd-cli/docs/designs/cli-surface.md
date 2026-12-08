@@ -1,26 +1,30 @@
 # codd CLI 命令面与交互契约
 
 > **状态**: 已定稿 (Accepted)
-> **日期**: 2026-11-19 (2026-12-04 演进同步: 补齐 `--json` 全局结构化输出、原生双语与环境变量优先级契约)
+> **日期**: 2026-11-19 (2026-12-08 演进同步: 无敏伴生锁 `<stem>.lock.json`、全局无敏 XDG 索引、`--global-only`、服务优先命名、无参智能探测与一次性凭据卡片, 见 [ADR 0041](../../../../docs/adrs/0041-non-sensitive-db-state-and-split-credentials.md))
 > **架构范式**: 对称双包 (`@iyowei/codd` 纯 API + 模板资产, `@iyowei/codd-cli` CLI 薄壳, 对齐 ADR 0010 / ADR 0019)
-> **关联文档**: [codd 主包文档入口](../../../codd/docs/README.md) · [生成器与科学公式详解](../../../codd/docs/designs/generator-and-formulas.md)
+> **关联文档**: [codd 主包文档入口](../../../codd/docs/README.md) · [生成器与科学公式详解](../../../codd/docs/designs/generator-and-formulas.md) · [数据库迁移设计 (codd migrate)](../../../codd/docs/designs/migration.md) · [状态与凭据改造设计](../../../../docs/designs/db-state-and-credential-redesign.md)
 
 ## 命令面
 
 ```text
-codd wizard                    打开 4 步交互式配置向导 (等效于 -i / --wizard)
-codd init                      导出 deploy.schema.json、deploy-2c2g.json 与安全 .gitignore (等效于 --init-schema)
+codd wizard                    打开 4 步交互式配置向导 (等效于 -i / --wizard, 默认在 cwd 保存 mongodb-<name>.json)
+codd migrate [选项]            安全迁移任意形态 MongoDB 至目标实例 (支持 --from/--from-archive、--from-ssh/--to-ssh、--to <manifest|uri>、--from-db/--to-db/--map、--include/--exclude、-i/--wizard、--dry-run、--stream、--oplog、--drop、--strip-deprecated-index-options、--no-index-restore、--keep-archive、--post-backup、--tools、--yes、--json)
+codd init                      在当前目录导出 deploy.schema.json、mongodb-2c2g.example.json 与 Git 友好 .gitignore (等效于 --init-schema; 加 --global-only 写全局 XDG 目录)
+codd list                      只读盘点全局 XDG 索引中全部实例、伴生锁指纹、缺失文件与跨工具端口冲突 (同 ls; 支持 --local 仅查 cwd 与 --json)
 codd lang [system|en|zh]       查看或独立持久化显示语言偏好 (默认 system 自动跟随操作系统语言)
 codd update                    自动识别当前安装来源 (Homebrew / 一键脚本独立安装 / bun / npm / pnpm / yarn / volta) 升级到最新版 (支持 --check / --pm / --registry / --force / --verbose / --json)
-codd uninstall                 彻底卸载 CLI 与默认配置目录 (支持 --dry-run / --keep-config / -y / --pm / --verbose / --json)
-codd [配置文件.json]            按指定 JSON 清单生成部署包 (缺省读 ./deploy.json)
-codd -c, --config <路径>       显式指定 JSON 清单文件路径 (与位置参数互斥)
-codd -o, --out <目录>          指定部署包输出目录 (缺省 ./dist)
-codd --rotate                  仅轮换业务库与备份账号密码 (保留指纹、root 与 keyFile)
-codd --rotate-all              轮换包括 root 与 keyFile 在内的全部凭证 (仅限全新部署前)
+codd uninstall                 彻底卸载 CLI 与默认配置目录 (支持 --dry-run / --keep-config / -y / --pm / --verbose / --json; 保留全局 XDG 数据目录)
+codd [配置文件.json]            按指定清单编译部署包 (无参按 mongodb.json > 唯一 mongodb-*.json 智能探测; 裸名优先查 cwd 再回查全局索引)
+codd -c, --config <路径>       显式指定 JSON 清单文件路径或全局索引裸名 (与位置参数互斥)
+codd -o, --out <目录>          指定部署包输出目录 (缺省 <清单目录>/dist, --global-only 下为 <全局数据目录>/dist; 相对路径按 cwd 锚定)
+codd --local                   限定 codd ls / list 仅扫描当前目录清单与伴生锁 (与 --global-only 互斥)
+codd --global-only             零当前目录落盘模式: 锁文件存全局 XDG 状态目录, 清单与 dist/ 存全局 XDG 数据目录 (零 cwd 写入)
+codd --rotate                  仅轮换业务库与备份账号密码 (保留指纹、root 与 keyFile, 一次性展示新凭据)
+codd --rotate-all              轮换包括 root 与 keyFile 在内的全部凭证 (仅限全新部署前, 一次性展示新凭据)
 codd --new-fingerprint         重新生成 12 位十六进制唯一实例指纹 (同机并行部署新实例)
-codd --dry-run                 只校验清单并预览公式推导结果, 零磁盘落盘
-codd --json                    以结构化 JSON 格式输出 (覆盖生成/预览/init/lang/update/uninstall/-V/-h 及错误载荷, 并禁用交互向导)
+codd --dry-run                 只校验清单并预览公式推导结果, 零磁盘落盘、零凭据输出
+codd --json                    以结构化 JSON 格式输出 (覆盖生成/预览/init/list/lang/update/uninstall/-V/-h 及错误载荷, 并禁用交互向导)
 codd --lang <语言>             单次覆盖显示语言 (system | en | zh; 优先级高于 CODD_LANG / CLIS_LANG / ~/.config/codd/lang.json)
 codd -- <文件路径>             终止旗标解析, 其后 token 按位置清单路径处理
 codd -V, -v, --version         输出当前 @iyowei/codd-cli 版本号
@@ -29,75 +33,81 @@ codd -h, --help                输出帮助说明
 
 ### 参数解析规则 (`src/args.ts`)
 
-- `lang` / `update` / `uninstall` 首位透传与帮助兼容: 首位出现 `lang`、`update` 或 `uninstall` (允许前置 `--lang` 与 `--json`) 时通过 `peelJsonFromSubArgs` 剥离 `--` 之前的 `--json`, 将其余参数原样透传给 `@iyowei/cli-i18n` / `@iyowei/cli-updater` 独立解析; 非首位出现时, 若 `--` 前携带 `-h` / `--help` (如 `codd --help update`) 友好返回 `help: true` 并退出码 `0`, 否则抛出 `CliArgError` 提示正确用法并退出码 `1`。
-- `init` (`--init-schema`) 互斥规则: 仅用于导出 Schema 与参考清单, 禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`--out`、`--rotate` / `--rotate-all`、`--new-fingerprint` 同时使用 (即便同时携带 `-h` / `--help` 或 `-V` / `--version` 亦直接以 `INVALID_ARGUMENT` 拒行, 不掩盖参数冲突)。
-- `--json` 预嗅探与向导互斥: 入口预先提取 `--` 前是否包含 `--json` 以确保参数解析阶段的 `CliArgError` 也能输出结构化错误 JSON; 进入主流程后, 只要判定触发向导 (`opts.wizard`, 或未传清单路径、`./deploy.json` 不存在且处于双流 TTY) 且同时携带 `--json`, 立即抛出 `ConfigError` 拒行 (提示传入清单路径如 `codd deploy.json --json` 或先运行 `codd init --json`), 绝不进入交互式问答。
-- `-c` / `--config` 与 `-o` / `--out` 必须携带非空且不以 `-` 开头的取值; 缺值或紧跟另一旗标 (如 `codd -c --dry-run`) 立即报错并退出码 `1`。
-- `--config=` 与 `--out=` 若等号后为空串同样报错拒绝。
-- 遇到 `--` 后进入纯位置参数模式, 其后以 `-` 开头的 token 不再按旗标解析。
-- 仅允许指定一份清单文件: 重复提供多个位置参数或同时用 `-c` 和位置参数均判错拒绝。
-- 未指定清单路径参数、`./deploy.json` 不存在且 `stdin` / `stdout` 均为 TTY 时自动进入向导 (`codd wizard`, 未携带 `--json` 时); 非 TTY 环境缺 `./deploy.json` 时明确报错并提示执行 `codd init` 或指定路径。
+- `lang` / `update` / `uninstall` / `migrate` 首位透传与帮助兼容: 首位出现子命令 (允许前置 `--lang` 与 `--json`) 时通过 `peelJsonFromSubArgs` 剥离 `--` 之前的 `--json`, 将其余参数原样透传给对应引擎解析; 非首位出现时, 若 `--` 前携带 `-h` / `--help` (如 `codd --help update`) 友好返回 `help: true` 并退出码 `0`, 否则抛出 `CliArgError` 提示正确用法并退出码 `1`。
+- `init` (`--init-schema`)、`list` (`ls`)、`--local` 与 `--global-only` 互斥规则:
+  - `--local` 与 `--global-only` 全局互斥;
+  - `init` 允许与 `--global-only` / `--json` / `--lang` 组合; `list` 允许与 `--local` / `--json` / `--lang` 组合 (禁止与 `--global-only` 组合);
+  - `init` 与 `list` 彼此互斥, 且均禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`--out`、`--rotate` / `--rotate-all`、`--new-fingerprint` 同时使用 (即便同时携带 `-h` / `--help` 或 `-V` / `--version` 亦以 `INVALID_ARGUMENT` 拒行)。
+- `--json` 预嗅探与向导互斥: 入口预先提取 `--` 前是否包含 `--json` 以确保参数解析阶段的 `CliArgError` 也能输出结构化错误 JSON; 进入主流程后, 只要判定触发向导 (`opts.wizard` 或空白目录双流 TTY 无参启动) 且同时携带 `--json`, 立即抛出 `ConfigError` 拒行, 绝不进入交互式问答。
+- `-c` / `--config` 与 `-o` / `--out` 必须携带非空且不以 `-` 开头的取值; 缺值、紧跟另一旗标或 `--config=`/`--out=` 空串均报错退 `1`。
+- 遇到 `--` 后进入纯位置参数模式; 仅允许指定一份清单文件。
+- **本地优先寻址、全局 XDG 状态/数据目录与无参智能探测 (`src/workspace.ts` & `src/cli-detect.ts`)**:
+  - **全局无敏状态目录 (`stateDir`)**: 按 `CODD_STATE_HOME` > `CODD_HOME/state` > POSIX `$XDG_STATE_HOME/codd` (`~/.local/state/codd`) / Windows `%LOCALAPPDATA%\codd\state` 解析 (仅接受安全绝对路径, 拒相对路径与 Win32 设备路径), 持久化全局无敏索引 `index.json` 及 `--global-only` 伴生锁 (`instances/<fingerprint>.lock.json`);
+  - **全局数据目录 (`dataDir`)**: 按 `CODD_HOME` > POSIX `$XDG_DATA_HOME/codd` (`~/.local/share/codd`) / Windows `%LOCALAPPDATA%\codd` 解析, 供 `codd init --global-only`、向导 `--global-only` 清单落盘与 `--global-only` 默认 `dist/` 输出使用; 二者均与 `~/.config/codd/` 配置目录物理隔离以防 `codd uninstall` 误删生产索引与产物。
+  - **显式清单寻址**: 含路径分隔符或显式 `./`/`../` 直接按自身路径定位; 裸名 (如 `mongodb-shared` 或 `mongodb-shared.json`) 优先匹配 `cwd` 中的常规文件, 未命中时再回查全局 `index.json` 中已登记的绝对路径 (含全局数据目录下的清单)。
+  - **无参智能探测**: 未传清单路径时, 在扫描目录 (常规为 `cwd`, `--global-only` 为全局数据目录) 经 `lstatSync` 跳过符号链接并严格排除 `*.lock.json`、`*.schema.json`、`*.example.json`:
+    1. 精确命中 `mongodb.json` 则直接选用;
+    2. 扫描 `mongodb-*.json`: 唯一命中时自动选用并打印提示; 命中多个时, TTY 模式提供方向键选择列表, 非 TTY 或 `--json` 模式返回结构化错误 `AMBIGUOUS_MANIFEST` (退出码 `1`) 并列出候选路径;
+    3. 均未命中时, 双流 TTY 且无 `--json` 自动启动向导 (`wizard`), 非 TTY / `--json` 报错提示运行 `codd init` 或显式传入路径。
 
 ## 4 步交互式向导 (`src/wizard.ts` & `src/ui/`)
 
 向导分 4 个有序步骤收集最小必要信息, 并实时校验与展示公式卡片:
 
-1. **拓扑与实例名**: 选择 `single` / `replica-set` / `k8s-single` / `k8s-rs`, 填写合规 DNS-1123 标签项目名 (`<= 32` 字符) 与监听端口 (交互向导动态推荐数根为 `3 / 6 / 9` 的 5 位安全端口, 提示中说明常规默认 `27117`; 非交互清单省略 `port` 时保持确定性默认 `27117`)。
+1. **拓扑与实例标识名**: 选择 `single` / `replica-set` / `k8s-single` / `k8s-rs`, 填写合规 DNS-1123 标签实例标识名 (`<= 32` 字符, 默认中性词 `shared`) 与监听端口 (交互向导动态推荐数根为 `3 / 6 / 9` 的 5 位安全端口, 同时基于全局索引及同机 `redd` 索引做宿主机+端口冲突预警)。
 2. **硬件与负载**: 选用预设 (`2c2g` / `4c8g` / `8c16g`) 或自定义 CPU/内存/磁盘与负载特征 (`balanced` / `write-heavy` / `read-heavy`), 立即调用 `computeSizing()` 渲染参数配比卡片。
-3. **业务库与最小权限账号**: 以 `db:user` 逗号分隔格式录入业务库, 禁止系统保留库 (`admin` / `local` / `config`) 与重复库名。
-4. **目标位置与落盘**:
-   - Podman 拓扑收集节点操作系统 (`linux` / `macos`)、绑定 IP、安全绝对备份目录 (禁止 `..` 与 Shell 元字符, 采用系统核心目录黑名单拦截 `/proc`、`/sys`、`/dev`、`/etc`、`/usr/bin` 及 macOS `/System`、`/Applications` 等, 放行 `/Users`、`/Volumes`、`/opt`、`/var` 等任意数据路径) 与可选 SSH 目标;
-   - K8s 拓扑收集合规 DNS 标签 Namespace 与可选 StorageClass。
-   - **预览与覆写保护**: `--dry-run` 下明确提示跳过保存清单而不提问; 非 `--dry-run` 保存清单前自动递归创建父目录, 目标文件已存在时增加覆写二次确认 (默认不覆盖)。
+3. **业务库与最小权限账号**: 明确标注此处仅配置业务应用专用的最小权限 `readWrite` 访问账号 (集群管理员 `root` 与运维备份账号 `backup` 由 `codd` 自动生成高强度随机口令并仅在首次/轮换时一次性输出), 以 `db:user` 逗号分隔格式录入业务库, 禁止系统保留库 (`admin` / `local` / `config`) 与重复库名。
+4. **目标位置与落盘 (`src/wizard-manifest-save.ts`)**:
+   - Podman 拓扑收集节点操作系统 (`linux` / `macos`)、绑定 IP、安全绝对备份目录 (禁止 `..` 与 Shell 元字符, 拦截系统核心目录黑名单) 与可选 SSH 目标;
+   - K8s 拓扑收集合规 DNS 标签 Namespace 与可选 StorageClass;
+   - **服务优先默认命名与 4 级同名冲突推导**: 默认文件名按 `mongodb-<name>.json` 推导 (含 `mongo` / `mongodb` / `mongo-*` / `mongodb-*` 前缀去重); 未传 `--global-only` 时默认保存在当前目录 (传 `--global-only` 时写入全局数据目录)。目标文件已存在时只读解析既有清单并提供双分支:
+     - **原地更新已有实例 (保留指纹)**: 覆盖同名清单并复用既有 `<stem>.lock.json` 的指纹与线上凭据;
+     - **新建独立实例**: 自动按 4 级语义推导新默认文件名 (`宿主机/Namespace 不同` -> `内存配额不同` -> `负载特征不同` -> `递增编号 -2/-3...`), 经 `.json` 自动补全确认与软链守卫后原子落盘。`--dry-run` 下跳过保存清单且零磁盘写入。
 
 ### 终端交互与降级纪律
 
-- **宽字符与零宽字符**: `charWidth` 对 CJK / Emoji 计 2 列, 对 `\p{Mn}` 组合标记、变体选择符与零宽控制符计 0 列; `widgets` 在落框前统一按 `\r?\n` 拆行, 杜绝多行值撑裂圆角框。
-- **色彩主题与双流降级**: 支持 `CODD_THEME=light|dark` 显式切换浅色/深色主题 (未设时参考 `COLORFGBG`, 默认深色); `Apple_Terminal` (仅 256 色) 不走 24-bit TrueColor; `stdout` 与 `stderr` 独立判定 `isTTY` (`hasColor` / `hasStderrColor`), `printAlert('err', ...)` 在 `stderr` 重定向为非 TTY 时严格降级为无 ANSI 纯文本; 设 `NO_COLOR`、对应流非 TTY 或 `TERM=dumb` 时均输出零 ANSI 纯文本。
-- **信号与异常清理**: Raw mode 全程监听 `stdin` 的 `end`/`close` 与 `stdout` 的 `resize`, 任一退出/取消 (`Ctrl+C`) 路径均立即关闭 raw mode、恢复默认光标并抛出 `PromptCancelledError` 交上层统一收口返回退出码 `130`, 严禁底层静默挂起或裸调 `process.exit`。
-- **非交互单选/确认**: 输入无效值 (如非数字序号) 报错重问, 不静默回退默认项。
+- **宽字符与零宽字符**: `charWidth` 对 CJK / Emoji 计 2 列, 对 `\p{Mn}` 组合标记、变体选择符与零宽控制符计 0 列; `widgets` 与一次性凭据卡片 (`formatEphemeralCredentialsCard`, 严格 `<= 80` 列) 在落框前统一按 `\r?\n` 拆行。
+- **色彩主题与双流降级**: 支持 `CODD_THEME=light|dark` (回退 `COLORFGBG`, 默认深色); `Apple_Terminal` 降级 256 色; `stdout` 与 `stderr` 独立判定 `isTTY`, `NO_COLOR` 或 `TERM=dumb` 严格零 ANSI 纯文本。
+- **信号与异常清理**: Raw mode 全程监听 `stdin` 的 `end`/`close` 与 `stdout` 的 `resize`, 任一退出/取消 (`Ctrl+C`) 路径恢复终端并抛 `PromptCancelledError` 收口为退出码 `130`。
 
 ## 结构化 JSON 输出规格 (`--json`)
 
-携带 `--json` 时禁止交互提问与终端彩色排版, 成功载荷全部输出至 `stdout` (2 空格缩进), 错误与取消载荷全部输出至 `stderr` (`cli.ts` & `cli-views.ts`):
+携带 `--json` 时禁止交互提问与终端彩色排版, 成功载荷输出至 `stdout` (2 空格缩进), 错误与取消载荷输出至 `stderr` (`cli.ts` & `cli-views.ts`):
 
-- **部署包生成与预览 (`generateBundle` JSON 输出)**: 传清单执行生成或加 `--dry-run` 预览时, 不渲染终端卡片, 向 `stdout` 输出:
-  `{ ok: true, dryRun, deployId, mode, fingerprint, sizing, bundleDirs, backupDirs, stateFile, credentialsFile, warnings }`
-  其中 `sizing` 与 `warnings` 均由 `@iyowei/codd` 按当前 `locale` 原生输出中英文, 返回退出码 `0`。
-- **`codd init --json`**: 导出模板与 `.gitignore` 后向 `stdout` 输出 `{ ok: true, schemaFile, sampleFile, sampleCreated, gitignoreFile, gitignoreCreated }`, 退 `0`。
-- **`--version --json` / `--help --json`**:
-  - `-V` / `-v` / `--version --json`: 向 `stdout` 输出 `{ ok: true, version }`, 退 `0`;
-  - `-h` / `--help --json`: 向 `stdout` 输出 `{ ok: true, help }` (`help` 为 `capturePlainUsage(locale)` 剥除 ANSI 转义后的纯文本帮助页), 退 `0`。
-- **公共子命令 `lang` / `update` / `uninstall --json`**:
-  - `codd lang --json`: 委托 `@iyowei/cli-i18n` (`supportsJson: true`) 返回 `{ ok: true, tool: "codd", ... }` / `{ ok: true, updated: true, tool: "codd", savedPreference, ... }` 或 `{ ok: true, help }`; 前置语言参数解析出错时按 `INVALID_ARGUMENT` 输出错误 JSON 至 `stderr` 退 `1`;
-  - `codd update --json` / `codd uninstall --json`: 委托 `@iyowei/cli-updater` 分别输出更新检查/执行 JSON、卸载预览 (`--dry-run --json`) JSON 或 `{ ok: true, help }`; 正式 `uninstall --json` 必须显式传 `--yes` (否则以 `CONFIRMATION_REQUIRED` 退 `1`)。
-- **`wizard --json` 拒行与统一错误/取消载荷**:
-  - 触发向导路径但带有 `--json` 时抛出 `ConfigError`, 由 `emitCoddError` 向 `stderr` 输出 `{ ok: false, error: { code: "CONFIG_ERROR", message } }` 并退 `1`;
-  - 一般异常统一按 `{ ok: false, error: { code, message } }` 输出至 `stderr` 并退 `1` (`CliArgError` 收口为 `INVALID_ARGUMENT`, `ConfigError` 收口为 `CONFIG_ERROR`, 其余为 `CODD_ERROR`);
-  - 捕获 `PromptCancelledError` 且处于 `--json` 上下文时向 `stderr` 输出 `{ ok: false, error: { code: "CANCELLED", message } }` 并返回退出码 `130`。
+- **部署包生成与预览 (`generateBundle` JSON 输出)**:
+  `{ ok: true, dryRun, tool, mode, name, deployId, fingerprint, lockFile, globalIndexFile, sizing, bundleDirs, backupDirs, ephemeralCredentials?, warnings, nextSteps }`
+  其中 `ephemeralCredentials` 仅在首次建库、增量新增业务库、`--rotate` 或 `--rotate-all` 真正生成新口令且非 `--dry-run` 时出现 (`{ tool, reason, generatedAt, system, apps, keyFile? }`), 二次无敏更新与 `--dry-run` 严格省略该字段; `warnings` 与 `nextSteps` 均由引擎按当前 `locale` 原生输出双语, 退出码 `0`。
+- **`codd init --json`**: 向 `stdout` 输出 `{ ok: true, scope, workDir, schemaFile, sampleFile, sampleCreated, gitignoreFile, gitignoreCreated }`, 退 `0`。
+- **`codd list --json` / `codd ls --json`**: 只读扫描全局索引 (或 `--local` 扫描 `cwd`) 后向 `stdout` 输出 `{ ok: true, scope, stateDir, indexFile, workDir, instances, conflicts }` (`instances` 含 `status` / `tool` / `storage` / `deployId?` / `manifestFile?` / `manifestPath` / `lockPath?` / `mode?` / `name?` / `fingerprint?` / `endpoints` / `updatedAt?` / `error?`, 零口令字段), 退 `0`。
+- **`codd migrate --json`**: 进度日志写入 `stderr`, 成功载荷写入 `stdout`: `{ ok: true, dryRun, preflight, transfers, crossVersionWarnings, reconciled, postBackup?, preservedArchives, warnings, durationMs }` (全部 URI 凭据强制打码 `[**REDACTED**]`), 退 `0`; `codd migrate --help --json` 返回 `{ ok: true, help }`; 失败与取消向 `stderr` 输出 `{ ok: false, error: { code, message } }` (`CANCELLED` 退 `130`, 其余退 `1`)。
+- **`--version --json` / `--help --json` / `lang` / `update` / `uninstall`**: 对齐跨 CLI 统一信封契约 ([ADR 0028](../../../../docs/adrs/0028-cross-cli-contract-and-json-envelope.md))。
+- **错误与取消载荷**: `{ ok: false, error: { code, message } }` 输出至 `stderr` (`CliArgError` -> `INVALID_ARGUMENT`, 多候选无参探测 -> `AMBIGUOUS_MANIFEST`, `ConfigError` -> `CONFIG_ERROR`, 取消 -> `CANCELLED` 退 `130`, 其余 -> `CODD_ERROR` 退 `1`)。
 
 ## 退出码
 
-| 退出码 | 含义                                                                                                                           |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `0`    | 成功完成 (`--help`、`--version`、`init`、`--dry-run`、`lang`、`update`、`uninstall`、正常生成部署包)                           |
-| `1`    | 任一错误 (参数解析错误、清单校验/注入拦截、`wizard --json` 拒行、`update`/`uninstall` 失败、状态文件损坏、模板缺失或 I/O 失败) |
-| `130`  | 交互向导被用户取消 (`Ctrl+C` 或 stdin 提前关闭; `--json` 下对应输出 `CANCELLED` 错误载荷)                                      |
+| 退出码 | 含义                                                                                                                                    |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`    | 成功完成 (`--help`、`--version`、`init`、`list`、`--dry-run`、`lang`、`update`、`uninstall`、正常生成部署包)                            |
+| `1`    | 任一错误 (参数解析错误、清单校验/注入拦截、`AMBIGUOUS_MANIFEST`、`wizard --json` 拒行、`update`/`uninstall` 失败、伴生锁损坏、I/O 失败) |
+| `130`  | 交互向导被用户取消 (`Ctrl+C` 或 stdin 提前关闭; `--json` 下对应输出 `CANCELLED` 错误载荷)                                               |
 
 ## 环境变量
 
+- `CODD_STATE_HOME`: 覆盖全局 XDG 非敏感状态目录 (保存全局无敏 `index.json` 与 `--global-only` 伴生锁 `instances/<fingerprint>.lock.json`; 仅接受安全绝对路径; 默认依次回退 `CODD_HOME/state` > POSIX `$XDG_STATE_HOME/codd` 或 `~/.local/state/codd` / Windows `%LOCALAPPDATA%\codd\state`)。
+- `CODD_HOME`: 覆盖全局 XDG 数据目录 (`init --global-only`、`--global-only` 默认 `dist/` 与向导落盘目录; 仅接受安全绝对路径; POSIX 默认 `$XDG_DATA_HOME/codd` 或 `~/.local/share/codd`, Windows 默认 `%LOCALAPPDATA%\codd`; 未设 `CODD_STATE_HOME` 时状态目录同步派生为 `$CODD_HOME/state`)。
+- `CODD_FROM_PASSWORD` / `CODD_TO_PASSWORD`: `codd migrate` 源端与目标端密码环境变量 (严禁经命令行参数或 URI 内联明文传密)。
 - `CODD_LANG` / `CLIS_LANG`: 覆盖显示语言偏好 (`system` / `en` / `zh`, 优先级次于显式 `--lang`, 高于 `~/.config/codd/lang.json`)。
 - `CODD_THEME`: 显式指定 `light` 或 `dark` 切换浅色/深色终端配色主题 (未设置时自动参考 `COLORFGBG`, 默认深色)。
-- `NO_COLOR` / `TERM=dumb`: 禁用终端 ANSI 颜色转义 (`stdout` 与 `stderr` 同时各自独立判定 `isTTY`, 重定向至非 TTY 流时严格降级为纯文本)。
+- `NO_COLOR` / `TERM=dumb`: 禁用终端 ANSI 颜色转义 (`stdout` 与 `stderr` 同时各自独立判定 `isTTY`)。
 - `CODD_TEMPLATE_DIR`: 覆盖内置 `assets/template/` 模板根目录的自定义路径。
-- `CODD_REGISTRY` / `CLIS_REGISTRY` / `NPM_CONFIG_REGISTRY`: `codd update` 在未传 `--registry` 时按优先级采用的 npm 注册表地址 (依次回退小写 `npm_config_registry`)。
+- `CODD_REGISTRY` / `CLIS_REGISTRY` / `NPM_CONFIG_REGISTRY`: `codd update` 在未传 `--registry` 时按优先级采用的 npm 注册表地址。
 
-## `.codd-state/` 状态与凭证契约
+## 无敏伴生锁 (`<stem>.lock.json`) 与全局索引契约
 
-- 默认落盘于 `<workDir>/.codd-state/` (目录权限 `0700`, 内置 `.gitignore` 内容为 `*`, 防明文凭证误提交业务 Git 仓)。
-- `<mode>-<name>.state.json` (`0600`): 幂等锁存 `fingerprint`、三类账号密码与 `keyFile`; 损坏 JSON 或非对象结构时包装为 `ConfigError` 明确报错, 不覆盖或静默重建。
-- `<mode>-<name>.credentials.txt` (`0600`): 输出各业务库最小权限开箱即连连接串 (省略可选 `compressors` 以兼容 Compass 与零三方依赖驱动, 注释注明按需追加 `zlib`/`zstd`; 仅留存本机, 严禁同步到目标服务器)。
-- `codd init` / `--init-schema` 在 `<workDir>` 写入 `deploy.schema.json`、`deploy-2c2g.json` (已存在不覆盖) 与 `.gitignore` (已存在跳过并明确提醒核对 `dist/` 与 `.codd-state/` 忽略规则)。
+- **本地伴生无敏锁 (`<manifestDir>/<stem>.lock.json`, `0644`)**: 与清单文件 1:1 绑定 (可安全提交 Git), 仅记录 `schemaVersion: 2`、`tool: "codd"`、`fingerprint`、`mode`、`name`、`targets`、系统账号名 (`rootUsername`/`backupUsername`) 与 `provisionedApps` 列表; 写入前强制经过 `@iyowei/db-state` `assertNoSensitiveKeys()` 红线检查, 损坏 JSON 或夹带敏感键一律抛 `ConfigError` 拒载。
+- **全局无敏 XDG 索引 (`$CODD_STATE_HOME/index.json` / `~/.local/state/codd/index.json`)**: 每次正式编译在排他文件锁内自动登记实例路径、伴生锁路径、指纹与目标宿主机/端口, 支撑跨目录 `codd ls`、裸名重跑与跨 `codd`/`redd` 端口冲突预警; 同样受 `assertNoSensitiveKeys()` 保护。传 `--global-only` 时锁文件落盘于 `$CODD_STATE_HOME/instances/<fingerprint>.lock.json`, `dist/` 落盘于全局数据目录, `cwd` 零写入。
+- **运行期凭据物理拆分**: 本地彻底移除 `.codd-state/` 与 `*.credentials.txt`。Podman `.env` 纯无敏可随时覆写, `0600` `.env.secrets` 仅在首次建库或 `--new-fingerprint` 产出并由服务器长期持有; 二次无敏更新、增量新增业务库或 `--rotate`/`--rotate-all` 均不在 `dist/` 输出 `.env.secrets`, 而是按需在终端一次性展示 `ephemeralCredentials` 并提供 `make add-extra-app` / `make apply-secrets` (stdin) 或 K8s `patch-secret-apps.sh` 安全引导。
+- **`codd init` / `--init-schema`**: 默认在 `cwd` (传 `--global-only` 在全局数据目录) 经符号链接预检后写入 `deploy.schema.json`、`mongodb-2c2g.example.json` (已存在不覆盖) 与仅含 `dist/` + `.env.secrets` 的 `.gitignore`。
 
 ## 双运行时与产物自证规则
 
@@ -109,7 +119,7 @@ codd -h, --help                输出帮助说明
 3. **运行时解析与防劫持**:
    - 按 PATH 绝对目录解析运行时 (跳过空与相对条目, 杜绝 Windows/POSIX 当前目录同名可执行文件劫持);
    - Bun 优先, Node 回退且硬性要求 Node `>= 22.18.0`; Windows `bin/codd.cmd` 仅在成功命中 Bun 后同时置位 `IS_BUN=1` 与 `CLIS_BUN_ISOLATED=1`, 不污染 Node 回退;
-   - 若当前进程已是最终运行时 (如经 `bin/codd` 以 Bun 隔离模式拉起, 或无 Bun 且当前 Node 满足下限), `bin/codd.mjs` 在完成自证后直接同进程 `import()` 加载 `dist/cli.js`, 消除双重子进程派生。
+   - 若当前进程已是最终运行时, `bin/codd.mjs` 在完成自证后直接同进程 `import()` 加载 `dist/cli.js`, 消除双重子进程派生。
 4. **构建与发布自证闸门**:
    - 产物 `dist/cli.js` 在执行前必须与 `dist/manifest.json` (`schemaVersion: 1`, `cliSha256`) SHA-256 校验一致, 不符即拒收;
    - `bun run build` 先经 `scripts/sync-assets.ts` 从 `@iyowei/codd` 同步 `assets/template/` 与 `assets/manifest.json`, 再打包 `dist/cli.js` 并落盘 `dist/manifest.json`, 保证发包后 100% 自包含、零外部运行时依赖;

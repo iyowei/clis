@@ -189,9 +189,12 @@ describe('Podman locale=en 全套渲染产物零 CJK 与向后兼容', () => {
     expect(mongodEn).toContain('write-heavy prefers low-overhead snappy');
     expect(mongodEn).toContain('non-cache RAM safe ceiling');
 
-    const credsEn = readFileSync(enMac.credentialsFile, 'utf8');
-    expect(credsEn).not.toMatch(CJK_RE);
-    expect(credsEn).toContain('Codd Generated Credentials');
+    expect(enMac.ephemeralCredentials).toBeDefined();
+    expect(JSON.stringify(enMac.ephemeralCredentials)).not.toMatch(CJK_RE);
+    expect(
+      readFileSync(join(macDir, '.env.secrets'), 'utf8'),
+      'single en .env.secrets',
+    ).not.toMatch(CJK_RE);
 
     if (process.platform !== 'win32') {
       const helpOut = spawnSync(resolveMakeBin(), ['-C', macDir, 'help'], {
@@ -206,6 +209,7 @@ describe('Podman locale=en 全套渲染产物零 CJK 与向后兼容', () => {
     // 单核 + replica-set 覆盖所有 blockCompressor 分支与副本集连接串注释
     const enRs = generateBundle({
       workDir: dir,
+      globalStateDir: join(dir, 'state'),
       templateDir: SOURCE_TEMPLATE_ROOT,
       locale: 'en',
       manifest: {
@@ -235,11 +239,12 @@ describe('Podman locale=en 全套渲染产物零 CJK 与向后兼容', () => {
         'single-core low-overhead snappy',
       );
     }
-    expect(readFileSync(enRs.credentialsFile, 'utf8')).not.toMatch(CJK_RE);
+    expect(JSON.stringify(enRs.ephemeralCredentials)).not.toMatch(CJK_RE);
 
     // 省略 locale / 显式 zh 向后兼容
     const zhRes = generateBundle({
       workDir: dir,
+      globalStateDir: join(dir, 'state'),
       templateDir: SOURCE_TEMPLATE_ROOT,
       manifest: {
         mode: 'single',
@@ -379,11 +384,11 @@ describe('生成的运维脚本双语实测 (CODD_LANG > .env CODD_LOCALE > zh)'
     expect(restoreZh.status).toBe(1);
     expect(restoreZh.stdout).toContain('错误:');
 
-    const backupBadDb = runSub(
-      'bun',
-      [join(bDir, 'backup.ts'), 'unknown_db'],
-      enEnv,
-    );
+    const backupBadDb = runSub('bun', [join(bDir, 'backup.ts'), 'unknown_db'], {
+      ...enEnv,
+      MONGO_BACKUP_PASSWORD: 'TestBackupPassword123',
+      MONGO_APP_PASSWORD: 'TestAppPassword123',
+    });
     expect(backupBadDb.status).toBe(1);
     expect(backupBadDb.stdout).toContain('is not configured in .env');
     expect(backupBadDb.stdout).not.toMatch(CJK_RE);

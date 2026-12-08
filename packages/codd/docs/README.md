@@ -9,7 +9,7 @@ codd 是面向 Podman 与 Kubernetes 的模板化 MongoDB 9.0 高性能部署装
 
 ## 产品设计
 
-生成器公式与清单规格 / Podman 单机与三物理节点分册 / Kubernetes 单副本与三副本分册 / 日常运维灾备手册 / mongosh 指令速查, 入口见[产品设计索引](designs/README.md)。
+生成器公式与清单规格 / Podman 单机与三物理节点分册 / Kubernetes 单副本与三副本分册 / 日常运维灾备手册 / mongosh 指令速查 / 跨形态跨大版本迁移 (`codd migrate`), 入口见[产品设计索引](designs/README.md)。
 
 ## 可视化看板
 

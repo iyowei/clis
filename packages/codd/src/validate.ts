@@ -6,6 +6,11 @@
  */
 import { posix } from 'node:path';
 
+import {
+  detectManifestPlaintextSecrets,
+  formatManifestPlaintextWarning,
+} from '@iyowei/db-state';
+
 import { type CoddLocale, loc } from './locale.ts';
 import {
   type AppInput,
@@ -345,8 +350,8 @@ export const validateManifest = (
     throw new ConfigError(
       loc(
         locale,
-        'fingerprint 由生成器自动生成并锁存 .codd-state/, 不得在 deploy.json 中配置 (确需换指纹请用 CLI 参数 --new-fingerprint)',
-        'fingerprint is managed automatically in .codd-state/ and cannot be set in deploy.json (use --new-fingerprint to regenerate)',
+        'fingerprint 由生成器自动生成并锁存于伴生锁 (<stem>.lock.json), 不得在清单中手写 (确需换指纹请用 CLI 参数 --new-fingerprint)',
+        'fingerprint is managed automatically in the companion lock file (<stem>.lock.json) and cannot be set in the manifest (use --new-fingerprint to regenerate)',
       ),
     );
   }
@@ -464,6 +469,13 @@ export const validateManifest = (
       validators: { validateSafeAbsPath, validateNodeBindIp },
       locale,
     });
+  }
+
+  const plaintextSecretFields = detectManifestPlaintextSecrets(manifest);
+  if (plaintextSecretFields.length > 0) {
+    warnings.push(
+      formatManifestPlaintextWarning(plaintextSecretFields, locale),
+    );
   }
 
   return warnings;

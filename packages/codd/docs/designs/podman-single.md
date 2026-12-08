@@ -12,8 +12,9 @@
 | 2026-11-18 | 初稿: 单副本 `rs0` + `27117` 跨平台装配流程、macOS Podman VM 内核持久化调优与远程直连方案 |
 | 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一命令为 `codd`                                               |
 | 2026-11-20 | 对齐空库备份校验 (`0` 字节拦截 + `verifyGzip`) 与 `make drill` 实体集合校验说明           |
+| 2026-12-08 | 适配 `.env`/`.env.secrets` 物理拆分、服务优先清单名 (`mongodb-*.json`) 与一次性凭据交付   |
 
-> **双端操作分工**: **[本地开发机]** 只负责运行 `codd wizard` / `codd [deploy.json]` 生成带唯一指纹的 `dist/` 部署包并通过 `rsync` 推上服务器; **[目标服务器]** 免装 `codd`、免装 Bun 与 MongoDB, 只需接收该目录并运行 `make` 命令完成内核调优、容器启动与备份 (`make check-env` 会自动以 `0700` 权限创建带指纹的备份目录)。同机多业务请在清单 `apps` 列多个库 (见 [ADR 0017](../adrs/0017-single-replica-set-multi-db-isolation.md)); 跨 3 台物理机高可用见 [Podman 三物理节点高可用手册](podman-replica-set.md)。
+> **双端操作分工**: **[本地开发机]** 只负责运行 `codd wizard` / `codd [mongodb-shared.json]` 生成带唯一指纹的 `dist/` 部署包并通过 `rsync` 推上服务器 (首次生成在终端一次性展示凭据并产出 `0600` `.env.secrets`, 后续无敏更新不再产出 `.env.secrets`); **[目标服务器]** 免装 `codd`、免装 Bun 与 MongoDB, 只需接收该目录并运行 `make` 命令完成内核调优、容器启动与备份 (`make check-env` 会自动以 `0700` 权限创建带指纹的备份目录)。同机多业务请在清单 `apps` 列多个库 (见 [ADR 0017](../adrs/0017-single-replica-set-multi-db-isolation.md)); 跨 3 台物理机高可用见 [Podman 三物理节点高可用手册](podman-replica-set.md)。
 
 ## 一、[目标服务器] 核对环境与目标端口空闲
 
@@ -50,12 +51,12 @@ podman --version && podman-compose --version && make --version && podman info >/
 在**本地开发机**任意工作目录终端执行:
 
 ```shell
-# [本地开发机] 运行交互式向导 (推荐), 或准备 deploy-<环境>.json 后运行 codd deploy-<环境>.json
+# [本地开发机] 运行交互式向导 (推荐), 或准备 mongodb-<标识>.json 后运行 codd mongodb-<标识>.json
 codd wizard
 
 # [本地开发机] 在远程服务器准备父目录并上传安装包
 ssh user@target-host 'mkdir -p ~/srv/stacks ~/srv/logs'
-rsync -av dist/mongo-app-<fp>/ user@target-host:~/srv/stacks/mongo-app-<fp>/
+rsync -av dist/mongo-shared-<fp>/ user@target-host:~/srv/stacks/mongo-shared-<fp>/
 ```
 
 ## 三、[目标服务器] 内核调优、启动数据库与基线巡检
@@ -79,7 +80,7 @@ make check-perf  # 核验 THP / ulimit / GLIBC_TUNABLES 及 startupWarnings 是�
 继续在**目标服务器**部署目录内执行:
 
 ```shell
-set -a && . ./.env && set +a
+set -a && . ./.env && . ./.env.secrets && set +a
 C="${STACK_PREFIX}-${FINGERPRINT}"
 ROOT_AUTH="${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}"
 APP_AUTH="${MONGO_APP_USER}:${MONGO_APP_PASSWORD}"
@@ -106,7 +107,7 @@ podman exec "$C" mongosh "$APP_URI" --quiet --eval 'db.__deploy_smoke.drop()'
 
 ## 五、业务接入与每日自动备份
 
-### 1. 连接串 (完整凭据已存放在开发机 `.codd-state/single-<name>.credentials.txt`)
+### 1. 连接串 (新口令仅在首次生成或轮换时通过终端一次性凭据卡片输出, 线上由服务器 `0600` `.env.secrets` 持有)
 
 - **同桥接网络业务容器** (挂 external 网络 `${STACK_PREFIX}-${FINGERPRINT}-net`): `mongodb://<USER>:<PWD>@mongo:<PORT>/<DB>?authSource=<DB>`
 - **宿主机本机进程** (`bindIp` 默认 `127.0.0.1`): `mongodb://<USER>:<PWD>@127.0.0.1:<HOST_PORT>/<DB>?authSource=<DB>&directConnection=true`

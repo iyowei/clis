@@ -47,6 +47,9 @@
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
+  "devDependencies": {
+    "@iyowei/db-state": "1.0.0"
+  },
   "scripts": {
     "build": "bun scripts/build-assets.ts && bun scripts/build.ts",
     "prepublishOnly": "npm run build && npm run verify:release",

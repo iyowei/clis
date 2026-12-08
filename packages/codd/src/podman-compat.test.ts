@@ -311,16 +311,18 @@ describe('digitalRoot 与数根 3/6/9 安全 5 位端口推荐', () => {
     };
     const first = generateBundle({
       workDir: work,
+      globalStateDir: join(work, 'state'),
       templateDir: tplCopy,
       manifest,
     });
     const envBefore = readFileSync(join(first.bundleDirs[0]!, '.env'), 'utf8');
-    const stateBefore = readFileSync(first.stateFile, 'utf8');
+    const lockBefore = readFileSync(first.lockFile, 'utf8');
 
     writeFileSync(join(tplCopy, 'podman/.env.tmpl'), '{{UNKNOWN_VAR}}', 'utf8');
     expect(() =>
       generateBundle({
         workDir: work,
+        globalStateDir: join(work, 'state'),
         templateDir: tplCopy,
         manifest,
         rotate: 'all',
@@ -329,7 +331,7 @@ describe('digitalRoot 与数根 3/6/9 安全 5 位端口推荐', () => {
     expect(readFileSync(join(first.bundleDirs[0]!, '.env'), 'utf8')).toBe(
       envBefore,
     );
-    expect(readFileSync(first.stateFile, 'utf8')).toBe(stateBefore);
+    expect(readFileSync(first.lockFile, 'utf8')).toBe(lockBefore);
     expect(
       readdirSync(join(work, 'dist')).some((n) => n.startsWith('.codd-')),
     ).toBe(false);
@@ -339,29 +341,35 @@ describe('digitalRoot 与数根 3/6/9 安全 5 位端口推荐', () => {
       join(tplCopy, 'podman/.env.tmpl'),
     );
     writeFileSync(
-      `${first.stateFile}.lock`,
+      `${first.lockFile}.lock`,
       'pid=99999999\ncreatedAt=2026-01-01T00:00:00.000Z\n',
       'utf8',
     );
     const recovered = generateBundle({
       workDir: work,
+      globalStateDir: join(work, 'state'),
       templateDir: tplCopy,
       manifest,
     });
     expect(recovered.fingerprint).toBe(first.fingerprint);
-    expect(existsSync(`${first.stateFile}.lock`)).toBe(false);
+    expect(existsSync(`${first.lockFile}.lock`)).toBe(false);
 
     writeFileSync(
-      `${first.stateFile}.lock`,
+      `${first.lockFile}.lock`,
       `pid=${process.pid}\ncreatedAt=2026-01-01T00:00:00.000Z\n`,
       'utf8',
     );
     try {
       expect(() =>
-        generateBundle({ workDir: work, templateDir: tplCopy, manifest }),
+        generateBundle({
+          workDir: work,
+          globalStateDir: join(work, 'state'),
+          templateDir: tplCopy,
+          manifest,
+        }),
       ).toThrow(ConfigError);
     } finally {
-      rmSync(`${first.stateFile}.lock`, { force: true });
+      rmSync(`${first.lockFile}.lock`, { force: true });
     }
   });
 

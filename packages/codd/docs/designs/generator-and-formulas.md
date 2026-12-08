@@ -8,12 +8,13 @@
 
 ## 修订记录
 
-| 日期       | 修订                                                                                                                                                       |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-11-18 | 初稿: 沉淀硬件推导公式、`deploy.json` 字段契约与 12 位指纹隔离规范                                                                                         |
-| 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一为独立 `codd` CLI 与工作目录解耦模型                                                                                         |
-| 2026-11-22 | 对齐 `expectedAppConnections` 上浮与 `130 连接/GB` 硬顶算式, 补齐 `slowOpThresholdMs` 与 `logMaxSize`                                                      |
-| 2026-12-04 | 补充 `CoddLocale` 模板与运维脚本原生双语、`imageTag` `@sha256` 镜像摘要钉死、`.codd-state/` 符号链接防护 (`state-guard.ts`) 及上传/启动 Shell 路径转义加固 |
+| 日期       | 修订                                                                                                                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-18 | 初稿: 沉淀硬件推导公式、`deploy.json` 字段契约与 12 位指纹隔离规范                                                                                                                                                   |
+| 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一为独立 `codd` CLI 与工作目录解耦模型                                                                                                                                                   |
+| 2026-11-22 | 对齐 `expectedAppConnections` 上浮与 `130 连接/GB` 硬顶算式, 补齐 `slowOpThresholdMs` 与 `logMaxSize`                                                                                                                |
+| 2026-12-04 | 补充 `CoddLocale` 模板与运维脚本原生双语、`imageTag` `@sha256` 镜像摘要钉死、符号链接防护及上传/启动 Shell 路径转义加固                                                                                              |
+| 2026-12-08 | 切入无敏伴生锁 (`<stem>.lock.json`)、全局无敏 XDG 索引、Podman `.env`/`.env.secrets` 物理拆分、K8s 二次零明文与服务优先命名 ([ADR 0041](../../../../docs/adrs/0041-non-sensitive-db-state-and-split-credentials.md)) |
 
 ## 一、设计准则
 
@@ -35,24 +36,24 @@
 
 > 资源配额、缓存、连接上限、`oplogSizeMB` 与块压缩均由 `hardware` 公式严格锁定, 禁止在清单中手写 `overrides` 覆盖; 只需调高 `hardware` 并重跑 `codd` 即可联动升配。
 
-## 三、用户输入清单 (`deploy.json`) 与 CLI 用法
+## 三、用户输入清单 (`mongodb-*.json`) 与 CLI 用法
 
-包内内置 2C2G 起步预设 [deploy-2c2g.json](../../template/schema/deploy-2c2g.json) 与完整字段校验规范 [deploy.schema.json](../../template/schema/deploy.schema.json) (可通过 `codd init` 或兼容别名 `codd --init-schema` 一键导出到任意工作目录)。以下命令均在 **[本地开发机]** 任意目录执行:
+包内内置 2C2G 起步参考示例 [mongodb-2c2g.example.json](../../template/schema/mongodb-2c2g.example.json) 与完整字段校验规范 [deploy.schema.json](../../template/schema/deploy.schema.json) (可通过 `codd init` 或兼容别名 `codd --init-schema` 一键导出到任意工作目录)。以下命令均在 **[本地开发机]** 任意目录执行:
 
 ```shell
-codd wizard                           # 交互式配置向导 (支持保存为 deploy-<name>.json)
-codd                                  # 默认读取 ./deploy.json 生成部署包进 ./dist
-codd deploy-prod.json                 # 直接传入任意 JSON 清单生成 (支持同目录并存多份配置)
-codd deploy.ha.json --dry-run         # 仅核验指定清单与公式推导结果, 不写文件
-codd deploy-prod.json --rotate        # 安全轮换业务/备份密码 (FINGERPRINT、root 与 keyFile 保持不变)
-codd --rotate-all                     # 轮换全部秘密含 root 与 keyFile (仅用于全新实例)
-codd --new-fingerprint                # 重生成 FINGERPRINT (创建全新独立目录、卷与网络命名)
-codd init                             # 导出 deploy.schema.json、deploy-2c2g.json 与安全 .gitignore (兼容 --init-schema)
+codd wizard                           # 交互式配置向导 (保存为 mongodb-<name>.json 与无敏伴生锁)
+codd                                  # 无参智能探测 ./mongodb.json > 唯一 ./mongodb-*.json 并编译进 ./dist
+codd mongodb-shared.json              # 直接传入任意 JSON 清单编译 (支持同目录并存多份清单)
+codd mongodb-ha.json --dry-run        # 仅核验指定清单与公式推导结果, 零写盘、零凭据输出
+codd mongodb-shared.json --rotate     # 安全轮换业务/备份密码 (FINGERPRINT、root 与 keyFile 保持不变)
+codd mongodb-shared.json --rotate-all # 轮换全部秘密含 root 与 keyFile (仅用于全新实例)
+codd mongodb-shared.json --new-fingerprint # 重生成 FINGERPRINT (创建全新独立目录、卷与网络命名)
+codd init                             # 导出 deploy.schema.json、mongodb-2c2g.example.json 与 Git 友好 .gitignore
 ```
 
 ### 清单全量支持字段
 
-> `fingerprint` 与资源配额全权由生成器自动计算并锁存进 `.codd-state/`, 清单禁止手写 `fingerprint` 或 `overrides`, 发现即报错拒收。
+> `fingerprint` 与资源配额全权由生成器自动计算并锁存进无敏伴生锁 `<stem>.lock.json`, 清单禁止手写 `fingerprint` 或 `overrides`, 发现即报错拒收; 清单内手写明文密码或 `keyFile` 会触发安全告警。
 
 | 字段                                   | 必填          | 默认行为                                                                                                                                      | 说明                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -69,16 +70,16 @@ codd init                             # 导出 deploy.schema.json、deploy-2c2g.
 | `multiNetAlias`                        | 否            | `false` (默认宣告 `mongo:<port>`)                                                                                                             | 仅 `single` + `bridge`: 业务容器跨多隔离网时设为 `true`, 成员改用 `<stackPrefix>-<fingerprint>:<port>`                                                                                                                                                                                                                                                                                |
 | `keepDaily` / `keepWeekly`             | 否            | `7` / `4`                                                                                                                                     | 各业务库独立的每日备份保留份数与周日长期归档保留份数 (周日优先硬链接零复制复用物理块)                                                                                                                                                                                                                                                                                                 |
 | `backupMinFreeMb` / `backupMaxTotalMb` | 否            | 按 `diskGb` 自动推导: 底线 `clamp(round256(5% diskGb), 1024, 10240) MB`, 总配额 `clamp(round1024(1.5x diskGb), 4096, 524288) MB`              | 备份四重防爆守卫: 前置可用空间硬门禁 (`256MB` 步长取整并叠加 1.5x 上次归档体积, 设 `0` 禁用) 与备份目录总物理容量硬上限 (`1024MB` 步长取整, inode 去重裁剪, 每库死守最新 1 份; 设 `0` 仅按份数裁剪); 另自动清理过期 `.partial` 并在 `make backup` 原地轮转超 5 MiB 定时日志                                                                                                           |
-| `apps`                                 | 是            | 无 (至少 1 项)                                                                                                                                | `[{ db, user, password? }]`; 第 1 项主库, 余项进 `extraApps`; 省去 `password` 则首次随机 24 位并锁存                                                                                                                                                                                                                                                                                  |
-| `auth`                                 | 否            | `"root"` / `"backup"` + 自动随机并锁存                                                                                                        | `{ rootUsername?, rootPassword?, backupUsername?, backupPassword?, keyFile?, existingSecret? }`                                                                                                                                                                                                                                                                                       |
+| `apps`                                 | 是            | 无 (至少 1 项)                                                                                                                                | `[{ db, user, password? }]`; 第 1 项主库, 余项进 `extraApps`; 省去 `password` 则首次/新增/轮换时随机生成 24 位并一次性输出 (不写锁文件)                                                                                                                                                                                                                                               |
+| `auth`                                 | 否            | `"root"` / `"backup"` + 自动随机一次性输出                                                                                                    | `{ rootUsername?, rootPassword?, backupUsername?, backupPassword?, keyFile?, existingSecret? }`                                                                                                                                                                                                                                                                                       |
 | `nodes`                                | Podman 必填   | K8s 忽略; Podman 必须填                                                                                                                       | `single` 1 项 / `replica-set` 3 项 (`{ os, backupDir, name?, bindIp?, host?, sshTarget?, stackDir?, podmanBin? }`): `os` 与 `backupDir` 必填 (`replica-set` 另必填私网/WG `bindIp`); `backupDir` 与 `stackDir` 采用系统核心目录黑名单 (拦截 `/proc`、`/sys`、`/dev`、`/etc`、`/usr/bin` 及 macOS `/System`、`/Applications` 等, 放行 `/Users`、`/Volumes`、`/opt`、`/var` 等数据路径) |
 | `k8s`                                  | 否 (K8s 生效) | `namespace="data"`, `releaseName="<prefix>-<name>-<fp>"`, `ClusterIP` (`nodePort=30117`), 默认 `StorageClass=""`, `k8s-rs` 默认 `hard` 反亲和 | `{ namespace?, releaseName?, storageClass?, serviceType?, nodePort?, podAntiAffinity?, existingSecret? }`                                                                                                                                                                                                                                                                             |
 
 ## 四、零命名冲突保证与 `dist/` 生成物
 
 - **全链路指纹隔离**: 无论用户输入备份根目录 (如 `/Users/ops/srv/backups`) 还是带实例名的路径 (如 `/Users/ops/srv/backups/mongo-hola`), 生成器均幂等归一为 `/Users/ops/srv/backups/mongo-hola-<fingerprint>` (3 节点模式还会附加 `-node1..3`)。连同 `dist/mongo-hola-<fingerprint>/`、服务器栈目录 `~/srv/stacks/mongo-hola-<fingerprint>/`、容器名、数据/密钥命名卷、桥接网络、macOS `.plist` 与日志路径, 同一台主机并行部署多个同名逻辑实例也 100% 互不覆盖。
-- **Podman 单副本 (`mode: "single"`)**: `dist/<stackPrefix>-<name>-<fingerprint>/` 内含 `.env` (`0600`)、`podman-compose.yml`、`mongod.conf`、`Makefile`、`tune-linux-host.sh` (`0755`)、`Dockerfile`、`.dockerignore`、`init.js`、`package.json`、`bun.lock`、`bunfig.toml`、4 个 `.ts` 运行时脚本, 以及 macOS 节点的 `com.codd.mongo-backup-<fingerprint>.plist`。
-- **Podman 3 物理节点 (`mode: "replica-set"`)**: `dist/` 下生成 **3 个各自独立的节点目录** (`...-node1/`、`...-node2/`、`...-node3/`), 共享指纹、`MONGO_KEYFILE`、三服务全覆盖的 `RS_PEER_1/2` 与完全对等的硬件配额。
-- **Kubernetes (`k8s-single` / `k8s-rs`)**: `dist/<release>-k8s/` 内含自包含的 `chart/` 目录、`values.generated.yaml` (零密码明文, `extra-apps` 全部收纳进 K8s `Secret`)、`create-secret.sh` (`0700`) 与可跨机独立执行的 `deploy.sh` (`0700`)。
-- **状态锁、双语渲染与安全边界 (`.codd-state/`)**: 首次随机生成的 `FINGERPRINT`、密码与 `keyFile` 写入本地 `.codd-state/<mode>-<name>.state.json` (`0600`), 准备状态目录与读写凭据前均由 `state-guard.ts` 校验无符号链接穿越, 重跑稳定复用; 完整连接串写在 `.codd-state/<mode>-<name>.credentials.txt` (`0600`, 自动内建 `.gitignore` 保护, 永不传上服务器); 模板渲染器与 Podman / K8s 生成产物、运维脚本及凭证注释按 `CoddLocale` (`'zh' | 'en'`) 原生输出双语 ([ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md)), 生成结果中的上传/启动 Shell 指引 (`rsync`/`scp`/`ssh`) 均执行跨平台参数转义防路径元字符注入。
-- **Podman Compose 环境变量凭据边界**: Podman 模式生成的 `.env` (`0600`) 会以环境变量向容器注入初始化凭据 (`MONGO_INITDB_ROOT_PASSWORD` / `MONGO_BACKUP_PASSWORD` / `MONGO_EXTRA_APPS`), 宿主机上具有同 UID 或容器 inspect 权限的进程可通过 `podman inspect` / `/proc/<pid>/environ` 读取容器环境变量; 生产多租户宿主机须确保运行用户独占与 `.env` `0600` 权限, 或改用 Kubernetes (`k8s-single` / `k8s-rs`) + `existingSecret` 模式。
+- **Podman 单副本 (`mode: "single"`)**: `dist/<stackPrefix>-<name>-<fingerprint>/` 内含纯无敏 `.env`、按需产出的 `.env.secrets` (`0600`, 仅首次建库或 `--new-fingerprint` 落盘; 二次更新、增量加库与 `--rotate`/`--rotate-all` 均不产出)、`podman-compose.yml`、`mongod.conf`、`Makefile` (`check-env`/`add-extra-app`/`apply-secrets`/`tune-host`/`up`/`backup`/`drill`)、`tune-linux-host.sh` (`0755`)、`Dockerfile`、`.dockerignore`、`init.js`、`package.json`、`bun.lock`、`bunfig.toml`、4 个 `.ts` 运行时脚本, 以及 macOS 节点的 `com.codd.mongo-backup-<fingerprint>.plist`。
+- **Podman 3 物理节点 (`mode: "replica-set"`)**: `dist/` 下生成 **3 个各自独立的节点目录** (`...-node1/`、`...-node2/`、`...-node3/`), 共享指纹、三服务全覆盖的 `RS_PEER_1/2` 与完全对等的硬件配额 (首次或 `--new-fingerprint` 时 3 节点同步产出一致的 `.env.secrets`, 含同一 `MONGO_KEYFILE`)。
+- **Kubernetes (`k8s-single` / `k8s-rs`)**: `dist/<release>-k8s/` 内含自包含的 `chart/` 目录、`values.generated.yaml` (零密码明文, `extra-apps` 全部收纳进 K8s `Secret`) 与可跨机独立执行的 `deploy.sh` (`0700`, 不误覆写既有 Secret); `create-secret.sh` (`0700`) 仅在首次建库且未指定 `existingSecret` 时产出, 增量新增业务库时产出零明文 `patch-secret-apps.sh` (`0700`)。
+- **无敏伴生锁、双语渲染与一次性凭据边界 (`<stem>.lock.json`)**: `FINGERPRINT`、目标摘要、系统账号名与业务账号列表写入同目录无敏伴生锁 `<stem>.lock.json` (`0644`, 可安全提交 Git) 并同步至全局无敏 XDG 索引 (`index.json`), 读写全程经 `@iyowei/db-state` 校验无符号链接穿越、排他文件锁与零敏感键红线; 彻底移除 `.codd-state/` 与 `*.credentials.txt`, 新生成的口令仅在首次/增量加库/`--rotate`/`--rotate-all` 时通过终端一次性凭据卡片与 `--json` `ephemeralCredentials` 交付; 模板渲染器与 Podman / K8s 生成产物按 `CoddLocale` (`'zh' | 'en'`) 原生输出双语 ([ADR 0031](../../../../docs/adrs/0031-native-library-locale-and-sigint-contract.md)), 生成结果中的上传/启动 Shell 指引 (`rsync`/`scp`/`ssh`) 均执行跨平台参数转义防路径元字符注入。
+- **Podman Compose 环境变量凭据边界**: Podman 模式经 `env_file: [./.env.secrets]` (`0600`, 由服务器长期持有) 向容器注入初始化凭据 (`MONGO_INITDB_ROOT_PASSWORD` / `MONGO_BACKUP_PASSWORD` / `MONGO_EXTRA_APPS`), 宿主机上具有同 UID 或容器 inspect 权限的进程可通过 `podman inspect` / `/proc/<pid>/environ` 读取容器环境变量; 生产多租户宿主机须确保运行用户独占与 `.env.secrets` `0600` 权限, 或改用 Kubernetes (`k8s-single` / `k8s-rs`) + `existingSecret` 模式。

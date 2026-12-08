@@ -21,8 +21,8 @@ import {
   computeSizing,
   digitalRoot,
   generateBundle,
-  loadOrUpdateState,
   parseSshInput,
+  readInstanceLock,
   renderTemplate,
   resolveTemplateRoot,
   validateAppInput,
@@ -342,7 +342,7 @@ describe('@iyowei/codd generateBundle 与 state 锁/损坏原生英文零 CJK', 
     const dryRes = generateBundle({
       workDir: dir,
       outDir,
-      stateDir,
+      globalStateDir: stateDir,
       dryRun: true,
       locale: 'en',
       manifest: {
@@ -367,7 +367,7 @@ describe('@iyowei/codd generateBundle 与 state 锁/损坏原生英文零 CJK', 
     const macRes = generateBundle({
       workDir: dir,
       outDir,
-      stateDir,
+      globalStateDir: stateDir,
       locale: 'en',
       manifest: {
         mode: 'single',
@@ -381,11 +381,16 @@ describe('@iyowei/codd generateBundle 与 state 锁/损坏原生英文零 CJK', 
     );
     for (const w of macRes.warnings) expectNoCjk(w, 'macRes.warning');
     for (const s of macRes.nextSteps) expectNoCjk(s, 'macRes.nextStep');
+    expect(macRes.ephemeralCredentials).toBeDefined();
+    expectNoCjk(
+      JSON.stringify(macRes.ephemeralCredentials),
+      'ephemeralCredentials',
+    );
 
     const rotRes = generateBundle({
       workDir: dir,
       outDir,
-      stateDir,
+      globalStateDir: stateDir,
       rotate: 'all',
       locale: 'en',
       manifest: {
@@ -401,7 +406,7 @@ describe('@iyowei/codd generateBundle 与 state 锁/损坏原生英文零 CJK', 
     const rsRes = generateBundle({
       workDir: dir,
       outDir,
-      stateDir,
+      globalStateDir: stateDir,
       locale: 'en',
       manifest: {
         mode: 'replica-set',
@@ -429,7 +434,7 @@ describe('@iyowei/codd generateBundle 与 state 锁/损坏原生英文零 CJK', 
     expectNoCjk(winStep, 'winStep');
 
     mkdirSync(stateDir, { recursive: true });
-    const lockStateFile = join(stateDir, 'lock-test.state.json');
+    const lockStateFile = join(stateDir, 'lock-test.lock.json');
     writeFileSync(`${lockStateFile}.lock`, `pid=${process.pid}\n`, 'utf8');
     const lockErr = captureError(() =>
       withStateLock(lockStateFile, noop, 'en'),
@@ -438,18 +443,15 @@ describe('@iyowei/codd generateBundle 与 state 锁/损坏原生英文零 CJK', 
     expectNoCjk(lockErr.message, 'lockErr');
     rmSync(`${lockStateFile}.lock`, { force: true });
 
-    const manifestForState = baseSingle();
     for (const content of [
       '{ broken',
       '[]',
-      JSON.stringify({ fingerprint: '../bad' }),
+      JSON.stringify({ schemaVersion: 2, tool: 'codd', fingerprint: '../bad' }),
     ]) {
       writeFileSync(lockStateFile, content, 'utf8');
-      const err = captureError(() =>
-        loadOrUpdateState(lockStateFile, manifestForState, 'none', false, 'en'),
-      );
+      const err = captureError(() => readInstanceLock(lockStateFile, 'en'));
       expect(err).toBeInstanceOf(ConfigError);
-      expectNoCjk(err.message, `state=${content}`);
+      expectNoCjk(err.message, `lock=${content}`);
     }
   });
 });

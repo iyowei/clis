@@ -1,6 +1,6 @@
 # {{#zh}}由 Codd 生成器 ({{DEPLOY_ID}} / {{NODE_NAME}}) 渲染{{/zh}}{{#en}}Rendered by Codd ({{DEPLOY_ID}} / {{NODE_NAME}}){{/en}}
 # {{#zh}}公式推导: {{/zh}}{{#en}}Computed sizing: {{/en}}{{FORMULA_SUMMARY}}
-# {{#zh}}所有容器, 网络, 数据卷与密钥卷统一由 STACK_PREFIX + FINGERPRINT 派生。{{/zh}}{{#en}}All containers, networks, data volumes, and keyfile volumes are derived from STACK_PREFIX + FINGERPRINT.{{/en}}
+# {{#zh}}所有容器, 网络, 数据卷与密钥卷统一由 STACK_PREFIX + FINGERPRINT 派生; 敏感凭据仅经 env_file 注入。{{/zh}}{{#en}}All containers, networks, data volumes, and keyfile volumes are derived from STACK_PREFIX + FINGERPRINT; secrets are injected via env_file only.{{/en}}
 name: {{STACK_PREFIX}}-${FINGERPRINT:?{{#zh}}请在 .env 设置 FINGERPRINT{{/zh}}{{#en}}Set FINGERPRINT in .env{{/en}}}
 
 services:
@@ -9,14 +9,14 @@ services:
     container_name: {{STACK_PREFIX}}-${FINGERPRINT}
     restart: unless-stopped
     stop_grace_period: {{STOP_GRACE_PERIOD}}s
+    env_file:
+      - ./.env.secrets
     environment:
       TZ: ${TZ:-{{TZ}}}
       GLIBC_TUNABLES: glibc.pthread.rseq=0
       MONGO_PORT: ${MONGO_PORT:-{{MONGO_PORT}}}
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?{{#zh}}请在 .env 设置 MONGO_INITDB_ROOT_USERNAME{{/zh}}{{#en}}Set MONGO_INITDB_ROOT_USERNAME in .env{{/en}}}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?{{#zh}}请在 .env 设置 MONGO_INITDB_ROOT_PASSWORD{{/zh}}{{#en}}Set MONGO_INITDB_ROOT_PASSWORD in .env{{/en}}}
       RS_ROLE: ${RS_ROLE:-{{RS_ROLE}}}
-      MONGO_KEYFILE: ${MONGO_KEYFILE:-}
     # {{#zh}}单机在命名卷空时自动生成 keyfile; 多节点写入共享 MONGO_KEYFILE, 从节点跳过本地 root 以免阻塞初始同步{{/zh}}{{#en}}Single-node auto-generates keyfile when volume is empty; multi-node writes shared MONGO_KEYFILE, and secondaries skip local root creation to avoid blocking initial sync{{/en}}
     entrypoint:
       - sh
@@ -83,6 +83,8 @@ services:
     extra_hosts:
 {{RS_SELF_HOST_EXTRA}}      - "${RS_PEER_1:-unused-peer1.invalid:127.0.0.1}"
       - "${RS_PEER_2:-unused-peer2.invalid:127.0.0.1}"
+    env_file:
+      - ./.env.secrets
     environment:
       CODD_LOCALE: ${CODD_LOCALE:-{{CODD_LOCALE}}}
       CODD_LANG: ${CODD_LANG:-}
@@ -93,13 +95,9 @@ services:
       RS_MEMBER_HOST: ${RS_MEMBER_HOST:-}
       RS_MEMBERS: ${RS_MEMBERS:-}
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
       MONGO_APP_DATABASE: ${MONGO_APP_DATABASE:?{{#zh}}请在 .env 设置 MONGO_APP_DATABASE{{/zh}}{{#en}}Set MONGO_APP_DATABASE in .env{{/en}}}
       MONGO_APP_USER: ${MONGO_APP_USER:?{{#zh}}请在 .env 设置 MONGO_APP_USER{{/zh}}{{#en}}Set MONGO_APP_USER in .env{{/en}}}
-      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?{{#zh}}请在 .env 设置 MONGO_APP_PASSWORD{{/zh}}{{#en}}Set MONGO_APP_PASSWORD in .env{{/en}}}
-      MONGO_EXTRA_APPS: ${MONGO_EXTRA_APPS:-}
       MONGO_BACKUP_USER: ${MONGO_BACKUP_USER:?{{#zh}}请在 .env 设置 MONGO_BACKUP_USER{{/zh}}{{#en}}Set MONGO_BACKUP_USER in .env{{/en}}}
-      MONGO_BACKUP_PASSWORD: ${MONGO_BACKUP_PASSWORD:?{{#zh}}请在 .env 设置 MONGO_BACKUP_PASSWORD{{/zh}}{{#en}}Set MONGO_BACKUP_PASSWORD in .env{{/en}}}
     volumes:
       - ./init.js:/init/init.js:ro
     entrypoint: ["mongosh", "--nodb", "--quiet", "--file", "/init/init.js"]
@@ -118,6 +116,8 @@ services:
     extra_hosts:
 {{RS_SELF_HOST_EXTRA}}      - "${RS_PEER_1:-unused-peer1.invalid:127.0.0.1}"
       - "${RS_PEER_2:-unused-peer2.invalid:127.0.0.1}"
+    env_file:
+      - ./.env.secrets
     environment:
       TZ: ${TZ:-{{TZ}}}
       CODD_LOCALE: ${CODD_LOCALE:-{{CODD_LOCALE}}}
@@ -127,13 +127,9 @@ services:
       RS_NAME: ${RS_NAME:-{{RS_NAME}}}
       RS_MEMBERS: ${RS_MEMBERS:-}
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
       MONGO_APP_DATABASE: ${MONGO_APP_DATABASE}
       MONGO_APP_USER: ${MONGO_APP_USER}
-      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD}
-      MONGO_EXTRA_APPS: ${MONGO_EXTRA_APPS:-}
       MONGO_BACKUP_USER: ${MONGO_BACKUP_USER}
-      MONGO_BACKUP_PASSWORD: ${MONGO_BACKUP_PASSWORD}
       BACKUP_CONCURRENCY: ${BACKUP_CONCURRENCY:-{{BACKUP_CONCURRENCY}}}
       BACKUP_MIN_FREE_MB: ${BACKUP_MIN_FREE_MB:-{{BACKUP_MIN_FREE_MB}}}
       BACKUP_MAX_TOTAL_MB: ${BACKUP_MAX_TOTAL_MB:-{{BACKUP_MAX_TOTAL_MB}}}

@@ -1,7 +1,5 @@
 /**
  * `@iyowei/codd` 核心引擎公共导出入口: 供 `@iyowei/codd-cli` 与编程式调用方消费。
- * 统一汇聚模板资产定位、硬件资源公式、部署清单校验、SSH 解析、幂等凭证状态机、
- * 严格模板渲染与 `generateBundle` 编排入口, 保持单一事实来源。
  */
 export {
   ASSET_CARRIERS,
@@ -25,6 +23,58 @@ export {
 } from './formulas.ts';
 export { generateBundle } from './generate.ts';
 export { type CoddLocale } from './locale.ts';
+export {
+  analyzeCrossVersionRisks,
+  assertNoOrphanCoddDatabases,
+  assertSupportedSourceVersion,
+  buildMongoConnectionUri,
+  buildMongorestoreNsArgs,
+  escapeNsPattern,
+  extractCrossVersionWarnings,
+  isCrossVersionRestoreWarning,
+  loadCoddMigrationTarget,
+  migrateDatabase,
+  parseDbMappings,
+  parseMongoUri,
+  parseMongoVersion,
+  redactMongoUris,
+  validateDbNameForMigrate,
+} from './migrate.ts';
+export {
+  type ArchiveTransferResult,
+  type CollectionReconcileEntry,
+  type DbMapping,
+  type DbReconcileReport,
+  type DiskSpaceCheck,
+  MigrateError,
+  type MigrateErrorCode,
+  type MigrateOptions,
+  type MigratePreflightReport,
+  type MigrateProgressEvent,
+  type MigrateResult,
+  type MigrateRiskItem,
+  type MigrateSource,
+  type MigrateSourceArchive,
+  type MigrateSourceUri,
+  type MigrateTarget,
+  type MigrateTargetCoddManifest,
+  type MigrateTargetUri,
+  type MigrateToolBackendKind,
+  type MigrateToolsInfo,
+  type MigrateToolStrategy,
+  type MongoCollectionInfo,
+  type MongoDbInspectInfo,
+  type MongoEndpointProbe,
+  type MongoHostPort,
+  type MongoIndexInfo,
+  type MongoSemver,
+  type MongoTopologyKind,
+  type ParsedMongoUri,
+  type PostBackupResult,
+  type ResolvedCoddMigrationTarget,
+  type ResolvedCoddTargetApp,
+  type RiskSeverity,
+} from './migrate-types.ts';
 export { renderTemplate, TemplateRenderError } from './render.ts';
 export {
   deriveRemoteHome,
@@ -33,26 +83,37 @@ export {
   resolveServerStackDir,
 } from './ssh.ts';
 export {
-  loadOrUpdateState,
-  prepareStateDir,
+  deriveCompanionLockPath,
+  deriveGlobalOnlyLockPath,
   randomAlnumSecret,
   randomFingerprint,
   randomKeyFile,
+  readInstanceLock,
   withStateLock,
+  writeInstanceLock,
+  writeSecretFile,
 } from './state.ts';
 export {
   type AppInput,
+  type CoddProvisionedApp,
   ConfigError,
   type DeployManifest,
   type DeployMode,
+  type EphemeralAppCredential,
+  type EphemeralCredentialReason,
+  type EphemeralCredentials,
+  type EphemeralSystemAccount,
   type GenerateOptions,
   type GenerateResult,
-  type GenerateState,
+  type InstanceLock,
+  type K8sTargetSummary,
   type NetworkMode,
   type NodeInput,
   type NodeOs,
   type ParsedSshTarget,
+  type PodmanTargetSummary,
   type RotateMode,
+  type TargetSummary,
 } from './types.ts';
 export {
   ALNUM_RE,

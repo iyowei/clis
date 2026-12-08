@@ -2,33 +2,43 @@
  * codd CLI 薄壳入口 (`@iyowei/codd-cli`, 支持中英双语、操作系统语言自动探测与独立 `lang` 偏好持久化):
  * 退出码契约: `0` 成功 (含 help/version/init/dry-run/lang/update/uninstall), `1` 错误, `130` 交互取消。
  */
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { stderr, stdin, stdout } from 'node:process';
+import { stderr, stdout } from 'node:process';
 
 import {
   isCliEntry,
   resolveCliLocale,
   runLangCommand,
   sanitizeCliText,
-  scopeValueFlagsForSubcommand,
   stripLangArgs,
 } from '@iyowei/cli-i18n';
 import { stripAnsi } from '@iyowei/cli-tty';
-import {
-  UNINSTALL_VALUE_FLAGS,
-  UPDATE_VALUE_FLAGS,
-  runSelfUninstall,
-  runSelfUpdate,
-} from '@iyowei/cli-updater';
+import { runSelfUninstall, runSelfUpdate } from '@iyowei/cli-updater';
 import {
   ConfigError,
   type DeployManifest,
+  MigrateError,
   generateBundle,
   readPackageVersion,
+  redactMongoUris,
 } from '@iyowei/codd';
 
-import { CliArgError, parseCliArgs } from './args.ts';
+import {
+  CliArgError,
+  type CliFlags,
+  parseCliArgs,
+  resolveCoddValueFlags,
+} from './args.ts';
+import {
+  CliAmbiguousManifestError,
+  resolveZeroArgIntent,
+} from './cli-detect.ts';
+import {
+  formatExistingGlobalHint,
+  printWorkspaceInventory,
+  scanGlobalInventory,
+  scanLocalInventory,
+} from './cli-list.ts';
+import { runMigrateCommand } from './cli-migrate.ts';
 import {
   exportSchemaAndSample,
   printBundleOutcome,
@@ -38,11 +48,17 @@ import { ct, setCoddLocale } from './i18n.ts';
 import { hasColor, hasStderrColor } from './ui/ansi.ts';
 import {
   isPromptCancelledError,
+  palette,
   printAlert,
   printFormulaCard,
   printHeader,
 } from './ui/index.ts';
 import { runWizard } from './wizard.ts';
+import {
+  resolveCliOutDir,
+  resolveCliWorkspace,
+  resolveManifestLookupPath,
+} from './workspace.ts';
 
 const capturePlainUsage = (locale: 'zh' | 'en'): string => {
   const lines: string[] = [];
@@ -98,13 +114,160 @@ function detectRawJson(
   return false;
 }
 
+const runGenerateFlow = async (
+  opts: CliFlags,
+  locale: 'zh' | 'en',
+): Promise<number> => {
+  const ws = resolveCliWorkspace({
+    local: opts.local,
+    globalOnly: opts.globalOnly,
+    locale,
+  });
+
+  if (opts.list) {
+    const inv = opts.local
+      ? scanLocalInventory({
+          localDir: ws.localDir,
+          stateDir: ws.globalStateDir,
+          indexFile: ws.globalIndexFile,
+          locale,
+        })
+      : scanGlobalInventory({
+          stateDir: ws.globalStateDir,
+          peerStateDir: ws.peerStateDir,
+          workDir: ws.localDir,
+          locale,
+        });
+    printWorkspaceInventory(inv, opts.json, locale);
+    return 0;
+  }
+
+  if (opts.initSchema) {
+    exportSchemaAndSample(
+      opts.globalOnly ? ws.globalDir : ws.localDir,
+      import.meta.url,
+      opts.json,
+      locale,
+      ws.scope,
+    );
+    return 0;
+  }
+
+  const intent = await resolveZeroArgIntent(opts, ws.localDir, locale);
+  if (intent.useWizard && opts.json) {
+    throw new ConfigError(
+      ct(
+        '--json 模式不支持交互向导, 请显式传入清单路径 (如 codd mongodb-shared.json --json) 或先运行 codd init --json',
+        "Interactive wizard is disabled under --json; pass a manifest path (e.g. 'codd mongodb-shared.json --json') or run 'codd init --json' first",
+      ),
+    );
+  }
+
+  let manifest: DeployManifest | undefined;
+  let resolvedManifestPath: string | undefined;
+  if (intent.useWizard) {
+    const existingHint =
+      formatExistingGlobalHint(ws.globalStateDir, locale) ?? undefined;
+    const wiz = await runWizard(ws.workDir, opts.manifestPath, opts.dryRun, {
+      globalOnly: opts.globalOnly,
+      globalStateDir: ws.globalStateDir,
+      peerStateDir: ws.peerStateDir,
+      ...(existingHint !== undefined ? { existingHint } : {}),
+    });
+    manifest = wiz.manifest;
+    resolvedManifestPath = wiz.manifestPath;
+  } else {
+    resolvedManifestPath =
+      intent.manifestPath ??
+      resolveManifestLookupPath(opts.manifestPath, {
+        localDir: ws.localDir,
+        globalIndexFile: ws.globalIndexFile,
+        locale,
+      });
+  }
+
+  const resolvedOutDir = resolveCliOutDir(opts.outDir, ws.localDir, {
+    globalDir: ws.globalDir,
+    globalOnly: opts.globalOnly,
+  });
+
+  const res = generateBundle({
+    workDir: ws.workDir,
+    manifest,
+    manifestPath: resolvedManifestPath,
+    outDir: resolvedOutDir,
+    globalStateDir: ws.globalStateDir,
+    peerStateDir: ws.peerStateDir,
+    globalOnly: opts.globalOnly,
+    rotate: opts.rotate,
+    newFingerprint: opts.newFingerprint,
+    dryRun: opts.dryRun,
+    locale,
+  });
+
+  if (opts.json) {
+    stdout.write(
+      `${JSON.stringify(
+        {
+          ok: true,
+          dryRun: opts.dryRun,
+          tool: res.tool,
+          mode: res.mode,
+          name: res.name,
+          deployId: res.deployId,
+          fingerprint: res.fingerprint,
+          lockFile: res.lockFile,
+          globalIndexFile: res.globalIndexFile,
+          sizing: res.sizing,
+          bundleDirs: res.bundleDirs,
+          backupDirs: res.backupDirs,
+          ...(res.ephemeralCredentials !== undefined
+            ? { ephemeralCredentials: res.ephemeralCredentials }
+            : {}),
+          warnings: res.warnings,
+          nextSteps: res.nextSteps,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return 0;
+  }
+
+  if (!intent.useWizard) {
+    if (intent.matchedHint) {
+      console.log(`  ${palette.muted(intent.matchedHint)}`);
+    }
+    printHeader(
+      opts.dryRun
+        ? ct(
+            'MongoDB 配置校验与参数预览',
+            'Dry-Run Configuration & Sizing Preview',
+          )
+        : ct('MongoDB 部署包生成', 'MongoDB Deployment Bundle'),
+      opts.dryRun
+        ? ct(
+            '已读取配置文件并完成干跑校验与参数测算 (不会写出任何磁盘文件)。',
+            'Validated manifest and computed hardware sizing (no files written to disk).',
+          )
+        : ct(
+            '已读取配置文件并自动为你测算参数与绑定无敏伴生锁。',
+            'Loaded manifest, computed sizing parameters, and bound zero-secret companion lock.',
+          ),
+    );
+    printFormulaCard(res.sizing.hardwareSummary, res.sizing.steps);
+  }
+
+  printBundleOutcome(res, opts.dryRun, {
+    workDir: ws.workDir,
+    scope: ws.scope,
+  });
+  return 0;
+};
+
 const main = async (): Promise<number> => {
   const rawArgv = process.argv.slice(2);
-  const valueFlags = scopeValueFlagsForSubcommand(rawArgv, {
-    rootFlags: ['-c', '--config', '-o', '--out'],
-    updateFlags: [...UPDATE_VALUE_FLAGS],
-    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
-  });
+  const valueFlags = resolveCoddValueFlags(rawArgv);
   let wantJson = detectRawJson(rawArgv, valueFlags);
 
   const baseResolved = resolveCliLocale({ toolName: 'codd' });
@@ -151,6 +314,28 @@ const main = async (): Promise<number> => {
       });
     }
 
+    if (opts.migrate) {
+      const stripped = stripLangArgs(opts.migrateArgs ?? [], {
+        fallbackLocale: locale,
+        systemLocale,
+        valueFlags,
+      });
+      if (stripped.error !== undefined) {
+        emitCoddError(stripped.error, opts.json, 'INVALID_ARGUMENT');
+        return 1;
+      }
+      const migrateLocale =
+        stripped.lang !== undefined
+          ? resolveCliLocale({ toolName: 'codd', flag: stripped.lang }).locale
+          : locale;
+      setCoddLocale(migrateLocale);
+      return await runMigrateCommand({
+        argv: stripped.argv,
+        locale: migrateLocale,
+        json: opts.json,
+      });
+    }
+
     if (opts.version) {
       const version = readPackageVersion(import.meta.url);
       stdout.write(
@@ -193,91 +378,7 @@ const main = async (): Promise<number> => {
       });
     }
 
-    const workDir = resolve(process.cwd());
-    if (opts.initSchema) {
-      exportSchemaAndSample(workDir, import.meta.url, opts.json, locale);
-      return 0;
-    }
-
-    const defaultCfg = join(workDir, 'deploy.json');
-    let manifest: DeployManifest | undefined;
-    const usingWizard =
-      opts.wizard ||
-      (!opts.manifestPath &&
-        !existsSync(defaultCfg) &&
-        stdin.isTTY &&
-        stdout.isTTY);
-
-    if (usingWizard && opts.json) {
-      throw new ConfigError(
-        ct(
-          '--json 模式不支持交互向导, 请显式传入清单路径 (如 codd deploy.json --json) 或先运行 codd init --json',
-          "Interactive wizard is disabled under --json; pass a manifest path (e.g. 'codd deploy.json --json') or run 'codd init --json' first",
-        ),
-      );
-    }
-
-    if (usingWizard) {
-      manifest = await runWizard(workDir, opts.manifestPath, opts.dryRun);
-    }
-
-    const res = generateBundle({
-      workDir,
-      manifest,
-      manifestPath: opts.manifestPath,
-      outDir: opts.outDir,
-      rotate: opts.rotate,
-      newFingerprint: opts.newFingerprint,
-      dryRun: opts.dryRun,
-      locale,
-    });
-
-    if (opts.json) {
-      stdout.write(
-        `${JSON.stringify(
-          {
-            ok: true,
-            dryRun: opts.dryRun,
-            deployId: res.deployId,
-            mode: res.mode,
-            fingerprint: res.fingerprint,
-            sizing: res.sizing,
-            bundleDirs: res.bundleDirs,
-            backupDirs: res.backupDirs,
-            stateFile: res.stateFile,
-            credentialsFile: res.credentialsFile,
-            warnings: res.warnings,
-          },
-          null,
-          2,
-        )}\n`,
-      );
-      return 0;
-    }
-
-    if (!usingWizard) {
-      printHeader(
-        opts.dryRun
-          ? ct(
-              'MongoDB 配置校验与参数预览',
-              'Dry-Run Configuration & Sizing Preview',
-            )
-          : ct('MongoDB 部署包生成', 'MongoDB Deployment Bundle'),
-        opts.dryRun
-          ? ct(
-              '已读取配置文件并完成干跑校验与参数测算 (不会写出任何磁盘文件)。',
-              'Validated manifest and computed hardware sizing (no files written to disk).',
-            )
-          : ct(
-              '已读取配置文件并自动为你测算参数与生成唯一实例指纹。',
-              'Loaded manifest, computed sizing parameters, and bound collision-free fingerprint.',
-            ),
-      );
-      printFormulaCard(res.sizing.hardwareSummary, res.sizing.steps);
-    }
-
-    printBundleOutcome(res, opts.dryRun);
-    return 0;
+    return await runGenerateFlow(opts, locale);
   } catch (err) {
     if (isPromptCancelledError(err)) {
       const msg = err.message || ct('已取消配置向导', 'Wizard cancelled');
@@ -290,9 +391,28 @@ const main = async (): Promise<number> => {
       }
       return 130;
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    const envSecrets = [
+      process.env.CODD_FROM_PASSWORD,
+      process.env.CODD_TO_PASSWORD,
+      process.env.CODD_TO_APP_PASSWORD,
+    ].filter((v): v is string => typeof v === 'string' && v.length > 0);
+    if (err instanceof MigrateError && err.code === 'CANCELLED') {
+      const msg = redactMongoUris(err.message, envSecrets);
+      if (wantJson) {
+        emitCoddError(msg, true, 'CANCELLED');
+      } else {
+        stderr.write('\n');
+        printAlert('warn', msg, 'stderr');
+        stderr.write('\n');
+      }
+      return 130;
+    }
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const msg = redactMongoUris(rawMsg, envSecrets);
     let code = 'CODD_ERROR';
     if (err instanceof CliArgError) code = 'INVALID_ARGUMENT';
+    else if (err instanceof CliAmbiguousManifestError) code = err.code;
+    else if (err instanceof MigrateError) code = err.code;
     else if (err instanceof ConfigError) code = 'CONFIG_ERROR';
     emitCoddError(msg, wantJson, code);
     return 1;

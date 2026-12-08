@@ -1,7 +1,7 @@
 /**
  * template/ 常驻 CI 完整性回归测试:
  * 1) 单元测试 template/podman/lib.ts 纯函数 (无需真 Mongo)
- * 2) 校验 deploy.schema.json 与 deploy-2c2g.json 双向有效
+ * 2) 校验 deploy.schema.json 与 mongodb-2c2g.example.json 双向有效
  * 3) 校验 Podman / K8s 生成产物零未替换占位符、良构 XML、关键安全与 Helm 模板守卫
  * 4) 非 Windows 下 sh -n 校验全部 shell 脚本语法; 本机存在 helm 时附跑 helm lint 与 helm template
  */
@@ -43,6 +43,8 @@ const SOURCE_TEMPLATE_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
   '../template',
 );
+const readTpl = (rel: string): string =>
+  readFileSync(join(SOURCE_TEMPLATE_ROOT, rel), 'utf8');
 
 const applyTempEnv = (
   patch: Record<string, string | undefined>,
@@ -167,17 +169,14 @@ describe('template/podman/lib.ts 纯函数单测', () => {
 });
 
 describe('Schema 与模板源码结构守卫', () => {
-  test('deploy.schema.json 与 deploy-2c2g.json 合法且通过校验与生成', () => {
-    const tplRoot = SOURCE_TEMPLATE_ROOT;
-    const schema = JSON.parse(
-      readFileSync(join(tplRoot, 'schema/deploy.schema.json'), 'utf8'),
-    ) as {
+  test('deploy.schema.json 与 mongodb-2c2g.example.json 合法且通过校验与生成', () => {
+    const schema = JSON.parse(readTpl('schema/deploy.schema.json')) as {
       $schema?: string;
       required?: string[];
       properties?: Record<string, unknown>;
     };
     const sample = JSON.parse(
-      readFileSync(join(tplRoot, 'schema/deploy-2c2g.json'), 'utf8'),
+      readTpl('schema/mongodb-2c2g.example.json'),
     ) as DeployManifest;
 
     expect(schema.$schema).toContain('draft-07');
@@ -189,6 +188,7 @@ describe('Schema 与模板源码结构守卫', () => {
     try {
       const res = generateBundle({
         workDir: ws,
+        globalStateDir: join(ws, 'state'),
         templateDir: SOURCE_TEMPLATE_ROOT,
         manifest: sample,
       });
@@ -199,11 +199,7 @@ describe('Schema 与模板源码结构守卫', () => {
   });
 
   test('Helm 与 Podman 模板保留所有关键安全与正确性守卫', () => {
-    const tplRoot = SOURCE_TEMPLATE_ROOT;
-    const sts = readFileSync(
-      join(tplRoot, 'helm/templates/statefulset.yaml'),
-      'utf8',
-    );
+    const sts = readTpl('helm/templates/statefulset.yaml');
     expect(sts).toContain('{{- if .Values.persistence.storageClass }}');
     expect(sts).toContain('{{- if or $hasNodeAffinity $hasPodAntiAffinity }}');
     expect(sts.indexOf('name: fix-keyfile-permissions')).toBeLessThan(
@@ -214,13 +210,11 @@ describe('Schema 与模板源码结构守卫', () => {
     expect(mainContainerPart).not.toContain('MONGO_INITDB_ROOT_PASSWORD');
     expect(mainContainerPart).not.toContain('MONGO_INITDB_ROOT_USERNAME');
 
-    const secret = readFileSync(
-      join(tplRoot, 'helm/templates/secret.yaml'),
-      'utf8',
+    expect(readTpl('helm/templates/secret.yaml')).toContain(
+      'lookup "v1" "Secret"',
     );
-    expect(secret).toContain('lookup "v1" "Secret"');
 
-    const values = readFileSync(join(tplRoot, 'helm/values.yaml'), 'utf8');
+    const values = readTpl('helm/values.yaml');
     expect(values).not.toMatch(/^\s*metrics:/m);
     const persistenceBlock = values.slice(
       values.indexOf('persistence:'),
@@ -229,12 +223,11 @@ describe('Schema 与模板源码结构守卫', () => {
     expect(persistenceBlock).not.toMatch(/^\s+enabled:/m);
     expect(persistenceBlock).toContain('accessMode:');
 
-    const makeTpl = readFileSync(join(tplRoot, 'podman/Makefile.tmpl'), 'utf8');
+    const makeTpl = readTpl('podman/Makefile.tmpl');
     expect(makeTpl).not.toContain('bun run generate');
     expect(makeTpl).toContain('请先使用 codd 生成部署目录');
 
-    const bunfig = readFileSync(join(tplRoot, 'podman/bunfig.toml'), 'utf8');
-    const activeLines = bunfig
+    const activeLines = readTpl('podman/bunfig.toml')
       .split('\n')
       .filter((l) => l.trim() !== '' && !l.trim().startsWith('#'));
     expect(
@@ -245,10 +238,7 @@ describe('Schema 与模板源码结构守卫', () => {
       ),
     ).toBe(true);
 
-    const tuneSh = readFileSync(
-      join(tplRoot, 'podman/tune-linux-host.sh'),
-      'utf8',
-    );
+    const tuneSh = readTpl('podman/tune-linux-host.sh');
     for (const p of ['enabled', 'defrag', 'khugepaged/max_ptes_none']) {
       expect(tuneSh).toContain(
         `[ -f /sys/kernel/mm/transparent_hugepage/${p} ]`,
@@ -257,18 +247,12 @@ describe('Schema 与模板源码结构守卫', () => {
   });
 
   test('init-configmap.yaml 与 podman/init.js 报错不打印密码且拦截弱占位符与超长库名', () => {
-    const initCm = readFileSync(
-      join(SOURCE_TEMPLATE_ROOT, 'helm/templates/init-configmap.yaml'),
-      'utf8',
-    );
+    const initCm = readTpl('helm/templates/init-configmap.yaml');
     const k8sSrc =
       /const RESERVED =[\s\S]*?function parseAndValidateInitConfig\(envObj\) \{[\s\S]*?\n {4}\}/.exec(
         initCm,
       )?.[0] ?? '';
-    const podmanInit = readFileSync(
-      join(SOURCE_TEMPLATE_ROOT, 'podman/init.js'),
-      'utf8',
-    );
+    const podmanInit = readTpl('podman/init.js');
     const podmanSrc = podmanInit.slice(0, podmanInit.indexOf('if (rsRole ==='));
     expect(k8sSrc.length > 0 && podmanSrc.length > 0).toBe(true);
 
@@ -335,25 +319,29 @@ describe('Schema 与模板源码结构守卫', () => {
       { MONGO_EXTRA_APPS: `${db63a}:u2:p2` },
       { MONGO_EXTRA_APPS: 'orders:u2:p2,orders:u3:p3' },
     ];
+    const expectRedactedThrow = (fn: () => unknown, expected: unknown) => {
+      let caught = '';
+      try {
+        fn();
+      } catch (e) {
+        caught = String(e);
+      }
+      expect(caught).toContain(String(expected));
+      expect(caught).not.toContain(canary);
+    };
     for (const patch of badEnvPatches) {
       const merged = { ...validEnv, ...patch };
       for (const runner of [runK8s, runPodman]) {
-        expect(() => runner(merged)).toThrow('QUIT_1');
-        try {
-          runner(merged);
-        } catch (e) {
-          expect(String(e)).not.toContain(canary);
-        }
+        expectRedactedThrow(() => runner(merged), 'QUIT_1');
       }
     }
     expect(() => parseExtraApps(`orders:u2:${canary}:colon`, 'shop')).toThrow(
       FatalError,
     );
-    try {
-      parseExtraApps(`orders:u2:${canary}:colon`, 'shop');
-    } catch (e) {
-      expect(String(e)).not.toContain(canary);
-    }
+    expectRedactedThrow(
+      () => parseExtraApps(`orders:u2:${canary}:colon`, 'shop'),
+      'MONGO_EXTRA_APPS',
+    );
     expect(() => validateDbName('d'.repeat(64), 'DB')).toThrow(FatalError);
   });
 });
@@ -413,28 +401,29 @@ describe('生成产物完整性、Shell 语法与可选 Helm 校验', () => {
       const k1Dir = k1Res.bundleDirs[0]!;
       const k3Dir = k3Res.bundleDirs[0]!;
 
+      const k8sFiles = [
+        'values.generated.yaml',
+        'create-secret.sh',
+        'deploy.sh',
+      ];
       for (const dir of [k1Dir, k3Dir]) {
-        for (const f of [
-          'values.generated.yaml',
-          'create-secret.sh',
-          'deploy.sh',
-        ]) {
-          const content = readFileSync(join(dir, f), 'utf8');
-          expect(/\{\{[A-Z0-9_]+\}\}/.test(content)).toBe(false);
+        for (const f of k8sFiles) {
+          expect(
+            /\{\{[A-Z0-9_]+\}\}/.test(readFileSync(join(dir, f), 'utf8')),
+          ).toBe(false);
         }
       }
-
       if (process.platform !== 'win32') {
-        const shScripts = [
+        for (const s of [
           join(macDir, 'tune-linux-host.sh'),
-          join(k1Dir, 'create-secret.sh'),
-          join(k1Dir, 'deploy.sh'),
-          join(k3Dir, 'create-secret.sh'),
-          join(k3Dir, 'deploy.sh'),
-        ];
-        for (const script of shScripts) {
-          const check = spawnSync('sh', ['-n', script], { encoding: 'utf8' });
-          expect(check.status).toBe(0);
+          ...[k1Dir, k3Dir].flatMap((d) => [
+            join(d, 'create-secret.sh'),
+            join(d, 'deploy.sh'),
+          ]),
+        ]) {
+          expect(spawnSync('sh', ['-n', s], { encoding: 'utf8' }).status).toBe(
+            0,
+          );
         }
       }
 
