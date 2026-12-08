@@ -25,6 +25,10 @@ export const assertSafeManifestSavePath = (
   workDir: string,
   saveFile: string,
   platform: NodeJS.Platform = process.platform,
+  deps: {
+    cwd?: string;
+    lstat?: typeof lstatSync;
+  } = {},
 ): void => {
   const isWin = platform === 'win32';
   const pathSep = isWin ? '\\' : '/';
@@ -62,7 +66,8 @@ export const assertSafeManifestSavePath = (
       ),
     );
   }
-  const cwd = process.cwd();
+  const cwd = deps.cwd ?? process.cwd();
+  const lstat = deps.lstat ?? lstatSync;
   let anchoredWorkDir: string;
   if (workDir === '') {
     anchoredWorkDir = cwd;
@@ -147,7 +152,7 @@ export const assertSafeManifestSavePath = (
       continue;
     }
     try {
-      const st = lstatSync(seg);
+      const st = lstat(seg);
       if (
         st.isSymbolicLink() ||
         ((!isLeaf || traversedAsDir) && !st.isDirectory()) ||

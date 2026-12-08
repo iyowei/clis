@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -163,13 +164,47 @@ describe('wizard-save path guards & atomic write', () => {
       assertSafeManifestSavePath('C:\\work', 'C:rel.json', 'win32'),
     ).toThrow(ConfigError);
 
-    // Win32 & POSIX anchoring paths (non-existent paths pass without touching disk)
-    assertSafeManifestSavePath('', 'nonexistent-deploy.json', 'linux');
-    assertSafeManifestSavePath('rel-dir', 'sub/../deploy.json', 'linux');
-    assertSafeManifestSavePath('C:\\work', '\\sub\\deploy.json', 'win32');
-    assertSafeManifestSavePath('\\\\srv\\share', '\\deploy.json', 'win32');
-    assertSafeManifestSavePath('\\rel-root', 'deploy.json', 'win32');
-    assertSafeManifestSavePath('rel-win', 'D:\\abs\\deploy.json', 'win32');
+    // Win32 & POSIX anchoring paths (use injected ENOENT lstat to avoid real SMB/FS lookups on win32)
+    const probed: string[] = [];
+    const missingLstat = ((p: Parameters<typeof lstatSync>[0]) => {
+      probed.push(String(p));
+      const err = new Error('ENOENT') as NodeJS.ErrnoException;
+      err.code = 'ENOENT';
+      throw err;
+    }) as typeof lstatSync;
+    const probeAnchor = (
+      wd: string,
+      sf: string,
+      plat: NodeJS.Platform,
+      cwd: string,
+    ): string[] => {
+      probed.length = 0;
+      assertSafeManifestSavePath(wd, sf, plat, { cwd, lstat: missingLstat });
+      return [...probed];
+    };
+    expect(
+      probeAnchor('', 'nonexistent-deploy.json', 'linux', '/work'),
+    ).toEqual(['/work', '/work/nonexistent-deploy.json']);
+    expect(
+      probeAnchor('rel-dir', 'sub/../deploy.json', 'linux', '/work'),
+    ).toEqual([
+      '/work',
+      '/work/rel-dir',
+      '/work/rel-dir/sub',
+      '/work/rel-dir/deploy.json',
+    ]);
+    expect(
+      probeAnchor('C:\\work', '\\sub\\deploy.json', 'win32', 'D:\\repo'),
+    ).toEqual(['C:\\sub', 'C:\\sub\\deploy.json']);
+    expect(
+      probeAnchor('\\\\srv\\share', '\\deploy.json', 'win32', 'D:\\repo'),
+    ).toEqual(['\\\\srv\\share\\deploy.json']);
+    expect(
+      probeAnchor('\\rel-root', 'deploy.json', 'win32', 'D:\\repo'),
+    ).toEqual(['D:\\rel-root', 'D:\\rel-root\\deploy.json']);
+    expect(
+      probeAnchor('rel-win', 'D:\\abs\\deploy.json', 'win32', 'C:\\repo'),
+    ).toEqual(['D:\\abs', 'D:\\abs\\deploy.json']);
 
     mkdirSync(join(dir, 'asdir'));
     expect(() => assertSafeManifestSavePath(dir, 'asdir')).toThrow(ConfigError);
