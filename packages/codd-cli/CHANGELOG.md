@@ -1,3 +1,10 @@
+## @iyowei/codd-cli [1.10.1](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.10.0...@iyowei/codd-cli@1.10.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* 收紧全仓 CLI 帮助页列宽与文案以消除折行并补充契约闸门 ([8d24005](https://github.com/iyowei/clis/commit/8d24005481ff884826cd5fafc829780a47d36eba))
+
 # @iyowei/codd-cli [1.10.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.9.2...@iyowei/codd-cli@1.10.0) (2026-12-08)
 
 
