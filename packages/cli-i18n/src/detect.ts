@@ -163,6 +163,7 @@ function detectMacOsPreferred(
         ['read', '-g', 'AppleLanguages'],
         {
           encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
           timeout: 400,
         },
       );
@@ -247,6 +248,7 @@ function detectWindowsUiLanguage(
     try {
       const res = spawnSync(regExe, ['query', regKey, '/v', valueName], {
         encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 500,
         windowsHide: true,
       });
