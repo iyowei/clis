@@ -1,3 +1,10 @@
+## @iyowei/fan-cli [1.16.1](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.16.0...@iyowei/fan-cli@1.16.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ci:** 修复跨平台超时扫描器词法与辅助函数盲区并补齐模板骨架超时与自检 ([97e9b97](https://github.com/iyowei/clis/commit/97e9b97a345774c9a8d1f4f984202e88e6bf26e4))
+
 # @iyowei/fan-cli [1.16.0](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.15.0...@iyowei/fan-cli@1.16.0) (2026-12-06)
 
 
