@@ -31,6 +31,9 @@
   - 主包 / API 包 (`@iyowei/redd`, `packages/redd`): [主包文档入口](../packages/redd/docs/README.md) (含 COW 预留 `maxmemory` / 四层内核联动公式、Redis 8 ACL v2、四拓扑 `single`/`sentinel`/`k8s-single`/`k8s-sentinel` 与产品 ADR `0038-0040`);
   - CLI 薄壳包 (`@iyowei/redd-cli`, `packages/redd-cli`, 命令 `redd`): [CLI 包文档入口](../packages/redd-cli/docs/README.md) (命令面、4 步向导、退出码、无敏伴生锁 `<stem>.lock.json` / 全局索引与 JSON 口径)。
 - **`@iyowei/db-state` (仓内私有共享库)**: 为 `codd` 与 `redd` 统一提供无敏伴生锁 (`<stem>.lock.json`)、软链守卫与硬链排他锁、无敏落盘红线校验、全局 XDG 索引与跨工具端口冲突检测、服务优先命名及一次性凭据载荷原语 (源码位于 `packages/db-state/`, 不对外发布; 见 [README](../packages/db-state/README.md) 与 [ADR 0041](adrs/0041-non-sensitive-db-state-and-split-credentials.md))。
+- **`rig` (服务端工程与容器就绪度门禁 (12-Factor / 容器 / 编排 / 技术栈), 双包, 待首发 `private: true`)**:
+  - 主包 / API 包 (`@iyowei/rig`, `packages/rig`): [包 README](../packages/rig/README.zh-CN.md);
+  - CLI 薄壳包 (`@iyowei/rig-cli`, `packages/rig-cli`, 命令 `rig`): [CLI README](../packages/rig-cli/README.zh-CN.md)。
 - **`@iyowei/cli-updater` (仓内私有共享库)**: 为仓内全部 CLI 提供统一 `update` 自更新与 `uninstall` 卸载引擎 (跨一键脚本 / Homebrew / `bun` / `npm` / `pnpm` / `yarn` / `volta` 识别安装源并隔离执行更新或清理, 源码位于 `packages/cli-updater/`, 不对外发布; 见 [包级文档入口](../packages/cli-updater/docs/README.md) / [README](../packages/cli-updater/README.md))。
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。
 - **`@iyowei/cli-tty` (仓内私有共享库)**: 零依赖终端显示列宽与折行、色彩能力探测与 ANSI SGR 样式、Braille 进度旋转器与流光渲染以及交互式 `readline` 确认会话 (`readline-session`) 统一原语库 (源码位于 `packages/cli-tty/`, 不对外发布; 见 [README](../packages/cli-tty/README.md))。

@@ -1,0 +1,50 @@
+{
+  "name": "@iyowei/rig",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Server engineering & container readiness gate (12-Factor, container, compose, stack). 服务端工程与容器就绪度门禁 (12-Factor / 容器 / 编排 / 技术栈)。",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/rig#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/rig"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/index.js",
+    "dist/**/*.d.ts",
+    "dist/manifest.json",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test"
+  }
+}

@@ -170,9 +170,9 @@
       "homebrew": {
         "desc": "High-performance image watermarking CLI powered by libvips",
         "macosOnly": false,
+        "caveats": "watermark bundles sharp and its prebuilt libvips binaries for offline use (no network needed at install time).\nRun `watermark --help` for usage; supports PNG, JPEG, WebP, GIF, TIFF, AVIF, SVG and BMP inputs.",
         "bundleMode": "offline-bundle",
-        "nativeScopes": ["@img"],
-        "caveats": "watermark bundles sharp and its prebuilt libvips binaries for offline use (no network needed at install time).\nRun `watermark --help` for usage; supports PNG, JPEG, WebP, GIF, TIFF, AVIF, SVG and BMP inputs."
+        "nativeScopes": ["@img"]
       }
     },
     {
@@ -193,6 +193,27 @@
       "menuDescEn": "Template-driven Redis 8 provisioning generator",
       "homebrew": {
         "desc": "Template-driven Redis 8 provisioning generator for Podman and Helm",
+        "macosOnly": false
+      }
+    },
+    {
+      "id": "rig",
+      "bin": "rig",
+      "package": "@iyowei/rig-cli",
+      "apiPackage": "@iyowei/rig",
+      "cliDir": "packages/rig-cli",
+      "apiDir": "packages/rig",
+      "envPrefix": "RIG",
+      "aliases": ["rig", "rig-cli", "@iyowei/rig-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "rig.mjs",
+      "distFile": "cli.js",
+      "descZh": "服务端工程与容器就绪度门禁 (12-Factor / 容器 / 编排 / 技术栈)",
+      "descEn": "Server engineering & container readiness gate (12-Factor, container, compose, stack)",
+      "menuDescZh": "服务端工程与容器就绪度门禁",
+      "menuDescEn": "Server & container readiness gate",
+      "homebrew": {
+        "desc": "Server & container readiness gate CLI (12-Factor, container, compose)",
         "macosOnly": false
       }
     }

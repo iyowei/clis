@@ -130,6 +130,23 @@
         "@iyowei/redd": "1.0.0",
       },
     },
+    "packages/rig": {
+      "name": "@iyowei/rig",
+      "version": "0.1.0",
+    },
+    "packages/rig-cli": {
+      "name": "@iyowei/rig-cli",
+      "version": "0.1.0",
+      "bin": {
+        "rig": "bin/rig.mjs",
+      },
+      "devDependencies": {
+        "@iyowei/cli-i18n": "1.0.0",
+        "@iyowei/cli-tty": "1.0.0",
+        "@iyowei/cli-updater": "1.0.0",
+        "@iyowei/rig": "0.1.0",
+      },
+    },
     "packages/rim": {
       "name": "@iyowei/rim",
       "version": "1.1.0",
@@ -329,6 +346,10 @@
     "@iyowei/redd": ["@iyowei/redd@workspace:packages/redd"],
 
     "@iyowei/redd-cli": ["@iyowei/redd-cli@workspace:packages/redd-cli"],
+
+    "@iyowei/rig": ["@iyowei/rig@workspace:packages/rig"],
+
+    "@iyowei/rig-cli": ["@iyowei/rig-cli@workspace:packages/rig-cli"],
 
     "@iyowei/rim": ["@iyowei/rim@workspace:packages/rim"],
 

@@ -34,6 +34,8 @@
 - `packages/doze`: `doze` 的可编程 API 包, `@iyowei/doze` (待首发, `private: true`)。
 - `packages/redd-cli`: `redd` 模板化 Redis 8 部署装配 CLI (Podman / K8s Helm), 发布为 `@iyowei/redd-cli`。
 - `packages/redd`: `redd` 的可编程 API 与模板资产包, 发布为 `@iyowei/redd`。
+- `packages/rig-cli`: `rig` 命令行工具, 服务端工程与容器就绪度门禁 (12-Factor / 容器 / 编排 / 技术栈), `@iyowei/rig-cli` (待首发, `private: true`)。
+- `packages/rig`: `rig` 的可编程 API 包, `@iyowei/rig` (待首发, `private: true`)。
 - `packages/cli-updater`: 零外部依赖的跨包管理器自更新与卸载引擎, 内联打包进各 CLI 的 `update` 与 `uninstall` 子命令 (`@iyowei/cli-updater`, 仓内私有共享库, `private: true`)。
 - `packages/cli-i18n`: 零外部依赖的中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测与通用帮助视觉原语 (`@iyowei/cli-i18n`, 仓内私有共享库, `private: true`)。
 - `packages/cli-tty`: 零外部依赖的终端列宽、色彩能力探测、ANSI SGR 样式与 Braille 进度旋转器原语 (`@iyowei/cli-tty`, 仓内私有共享库, `private: true`)。

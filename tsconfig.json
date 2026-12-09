@@ -23,7 +23,8 @@
       "@iyowei/rim": ["./packages/rim/src/index.ts"],
       "@iyowei/doze": ["./packages/doze/src/index.ts"],
       "@iyowei/watermark": ["./packages/watermark/src/index.ts"],
-      "@iyowei/redd": ["./packages/redd/src/index.ts"]
+      "@iyowei/redd": ["./packages/redd/src/index.ts"],
+      "@iyowei/rig": ["./packages/rig/src/index.ts"]
     },
 
     "strict": true,

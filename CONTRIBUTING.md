@@ -34,6 +34,8 @@ The repository is a monorepo whose packages live under `packages/`:
 - `packages/doze`: the programmable API behind `doze`, `@iyowei/doze` (pending first npm release, `private: true`).
 - `packages/redd-cli`: the `redd` template-driven Redis 8 provisioning CLI (Podman / K8s Helm), published as `@iyowei/redd-cli`.
 - `packages/redd`: the programmable API and template asset package behind `redd`, published as `@iyowei/redd`.
+- `packages/rig-cli`: the `rig` CLI, Server engineering & container readiness gate (12-Factor, container, compose, stack), `@iyowei/rig-cli` (pending first npm release, `private: true`).
+- `packages/rig`: the programmable API behind `rig`, `@iyowei/rig` (pending first npm release, `private: true`).
 - `packages/cli-updater`: zero-dependency cross-package-manager self-update and uninstall engine bundled into every CLI's `update` and `uninstall` subcommands (`@iyowei/cli-updater`, internal shared library, `private: true`).
 - `packages/cli-i18n`: zero-dependency bilingual (`zh` / `en`) locale resolution, OS UI language detection, and shared help visual primitives (`@iyowei/cli-i18n`, internal shared library, `private: true`).
 - `packages/cli-tty`: zero-dependency terminal display width, color capability, ANSI SGR styling, and Braille spinner primitives (`@iyowei/cli-tty`, internal shared library, `private: true`).

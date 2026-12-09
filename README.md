@@ -27,6 +27,7 @@ See each package's README for installation and usage.
 - **`@iyowei/doze-cli`**: the `doze` cross-OS remote sleep CLI via SSH (Windows / Linux / macOS; currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/doze-cli/README.md) (API: [`@iyowei/doze`](packages/doze/README.md)).
 - **`@iyowei/watermark-cli`**: High-performance image watermarking CLI powered by libvips; install and usage live in its [README](packages/watermark-cli/README.md) (API: [`@iyowei/watermark`](packages/watermark/README.md)).
 - **`@iyowei/redd-cli`**: the `redd` CLI for template-driven Redis 8 provisioning targeting Podman and Kubernetes; install and usage live in its [README](packages/redd-cli/README.md) (API: [`@iyowei/redd`](packages/redd/README.md)).
+- **`@iyowei/rig-cli`**: the `rig` CLI, Server engineering & container readiness gate (12-Factor, container, compose, stack) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/rig-cli/README.md) (API: [`@iyowei/rig`](packages/rig/README.md)).
 
 ## Ground Rules I Stick To
 
