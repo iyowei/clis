@@ -163,7 +163,7 @@ export const emitK8sBundle = (ctx: K8sEmitContext): K8sEmitOutput => {
     manifest,
     fingerprint: plan.fingerprint,
     prevLock,
-    newFingerprint: plan.scenario === 'initial',
+    newFingerprint: plan.isFreshFingerprint,
   });
   const { namespace: ns, releaseName, secretName, usesExternalSecret } = target;
   const serviceType = manifest.k8s?.serviceType ?? 'ClusterIP';

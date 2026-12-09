@@ -381,7 +381,7 @@ export const emitPodmanBundles = (ctx: PodmanEmitContext): PodmanEmitOutput => {
     manifest,
     fingerprint: plan.fingerprint,
     prevLock,
-    newFingerprint: plan.scenario === 'initial',
+    newFingerprint: plan.isFreshFingerprint,
   });
 
   const emittedMeta: Array<{

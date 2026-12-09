@@ -255,6 +255,8 @@ describe('§5.3 K8s 零明文更新与 codd migrate --to 运行期鉴权', () =>
     expect(existsSync(join(kDir, 'create-secret.sh'))).toBe(true);
     expect(readFileSync(join(kDir, 'deploy.sh'), 'utf8')).toContain('NotFound');
 
+    // 模拟首次部署并清理本地 dist/ 后二次更新 -> 不重新生成 create-secret.sh
+    rmSync(kDir, { recursive: true, force: true });
     const r2 = generateBundle({
       workDir: dir,
       manifestPath: mPath,

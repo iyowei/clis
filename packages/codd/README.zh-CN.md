@@ -17,7 +17,7 @@
 `@iyowei/codd` 是 `codd` 背后的 MongoDB 9.0 领域编译器引擎。调用方与 `infra` 仓库只需维护一份极简的声明式 `DeployManifest` (`mongodb-<name>.json`) 及其一对一的无敏伴生锁 (`<stem>.lock.json`), 不再跨主机维护散落的 `podman-compose.yml`、`mongod.conf` 与调优备份脚本 (禁止手写 `overrides` 与 `fingerprint`)。
 
 - **可安全入库的声明式源码与伴生锁**: `<stem>.lock.json` (`0644`, 带符号链接边界守卫与硬链排他写锁) 仅持久记录非敏感元数据 (12 位实例指纹、目标节点摘要、系统账号名、`primaryAppDb` 与 `provisionedApps` 列表), 绝不落盘任何密码或 `keyFile`。
-- **运行时凭据物理拆分与一次性交付**: Podman 部署包严格拆分非敏感 `.env` (二次更新可随时安全覆盖) 与 `0600` `.env.secrets` (**仅**首次建库或 `--new-fingerprint` 产出, 服务器长期持有; 二次更新、增量加库与 `--rotate`/`--rotate-all` 产出的 `dist/` 均 100% 零明文); Kubernetes 二次更新与 `existingSecret` 场景不再产出 `create-secret.sh`, 增量加库时产出零明文 `patch-secret-apps.sh`。新生成的凭据仅通过 `result.ephemeralCredentials` 一次性返回。
+- **运行时凭据物理拆分与一次性交付**: Podman 部署包严格拆分非敏感 `.env` (二次更新可随时安全覆盖) 与 `0600` `.env.secrets` (**仅**首次建库、`bootstrap: true` 或 `--new-fingerprint` 产出, 服务器长期持有; 二次更新、增量加库与 `--rotate`/`--rotate-all` 产出的 `dist/` 均 100% 零明文); Kubernetes 二次更新与 `existingSecret` 场景不再产出 `create-secret.sh`, 增量加库时产出零明文 `patch-secret-apps.sh`。新生成的凭据仅通过 `result.ephemeralCredentials` 一次性返回。
 - **最佳实践随编译器演进**: `generateBundle()` 将声明确定性地编译为自包含 Podman 或 Helm 运行套件, 统一收口 WiredTiger 缓存/连接/oplog/压缩公式、MongoDB 9.0 per-CPU TCMalloc 内核调优 (`tune-linux-host.sh`)、最小权限隔离账号以及容器化备份与 Unix Socket 沙箱零污染演练 (`backup.ts` / `drill.ts`)。升级本包后用同一份声明重新编译即可平滑同步, 业务仓库只需消费连接串。
 
 ## 要求

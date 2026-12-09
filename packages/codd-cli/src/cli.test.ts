@@ -34,6 +34,7 @@ describe('parseCliArgs 参数解析', () => {
       local: false,
       globalOnly: false,
       rotate: 'none',
+      bootstrap: false,
       newFingerprint: false,
       dryRun: false,
       wizard: false,

@@ -33,6 +33,7 @@ export interface CliFlags {
   local: boolean;
   globalOnly: boolean;
   rotate: RotateMode;
+  bootstrap: boolean;
   newFingerprint: boolean;
   dryRun: boolean;
   json: boolean;
@@ -52,6 +53,10 @@ export interface CliFlags {
   version: boolean;
 }
 
+function failArg(locale: Locale, zh: string, en: string): never {
+  throw new CliArgError(t(locale, zh, en));
+}
+
 const takeFlagValue = (
   argv: string[],
   index: number,
@@ -60,12 +65,10 @@ const takeFlagValue = (
 ): string => {
   const next = argv[index + 1];
   if (next === undefined || next.trim() === '' || next.startsWith('-')) {
-    throw new CliArgError(
-      t(
-        locale,
-        `参数 ${flag} 缺少取值 (正确用法: ${flag} <路径>), 请运行 codd --help 查看说明`,
-        `Option ${flag} requires a value (usage: ${flag} <path>); run 'codd --help' for details`,
-      ),
+    failArg(
+      locale,
+      `参数 ${flag} 缺少取值 (正确用法: ${flag} <路径>), 请运行 codd --help 查看说明`,
+      `Option ${flag} requires a value (usage: ${flag} <path>); run 'codd --help' for details`,
     );
   }
   return next;
@@ -78,12 +81,10 @@ const takeInlineValue = (
 ): string => {
   const val = arg.slice(prefix.length);
   if (val.trim() === '') {
-    throw new CliArgError(
-      t(
-        locale,
-        `参数 ${prefix.slice(0, -1)} 缺少取值`,
-        `Option ${prefix.slice(0, -1)} requires a value`,
-      ),
+    failArg(
+      locale,
+      `参数 ${prefix.slice(0, -1)} 缺少取值`,
+      `Option ${prefix.slice(0, -1)} requires a value`,
     );
   }
   return val;
@@ -96,21 +97,17 @@ const assignManifestPath = (
   locale: Locale,
 ): void => {
   if (token.trim() === '') {
-    throw new CliArgError(
-      t(
-        locale,
-        `${source} 不能为空字符串, 请提供有效的 JSON 清单路径`,
-        `${source} cannot be empty; provide a valid JSON manifest path`,
-      ),
+    failArg(
+      locale,
+      `${source} 不能为空字符串, 请提供有效的 JSON 清单路径`,
+      `${source} cannot be empty; provide a valid JSON manifest path`,
     );
   }
   if (flags.manifestPath !== undefined) {
-    throw new CliArgError(
-      t(
-        locale,
-        `重复指定配置文件路径「${token}」(已指定「${flags.manifestPath}」), 请仅指定一份清单或运行 codd --help 查看用法`,
-        `Duplicate manifest path '${token}' (already set to '${flags.manifestPath}'); specify only one manifest`,
-      ),
+    failArg(
+      locale,
+      `重复指定配置文件路径「${token}」(已指定「${flags.manifestPath}」), 请仅指定一份清单或运行 codd --help 查看用法`,
+      `Duplicate manifest path '${token}' (already set to '${flags.manifestPath}'); specify only one manifest`,
     );
   }
   flags.manifestPath = token;
@@ -120,64 +117,58 @@ const hasGenerateFlags = (flags: CliFlags): boolean =>
   flags.dryRun ||
   flags.outDir !== undefined ||
   flags.rotate !== 'none' ||
+  flags.bootstrap ||
   flags.newFingerprint;
 
 const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
+  const gen = hasGenerateFlags(flags);
+  if (flags.bootstrap && flags.rotate !== 'none') {
+    failArg(
+      locale,
+      '--bootstrap 仅用于尚未首次部署的实例重新生成初始凭据, 不能与 --rotate / --rotate-all 同时使用',
+      '--bootstrap is only for re-emitting initial bundles before first deployment and cannot be combined with --rotate or --rotate-all',
+    );
+  }
   if (flags.local && flags.globalOnly) {
-    throw new CliArgError(
-      t(
-        locale,
-        '--local 与 --global-only 为互斥选项, 请仅指定其中之一',
-        '--local and --global-only are mutually exclusive; specify only one',
-      ),
+    failArg(
+      locale,
+      '--local 与 --global-only 为互斥选项, 请仅指定其中之一',
+      '--local and --global-only are mutually exclusive; specify only one',
     );
   }
   if (flags.initSchema && flags.wizard) {
-    throw new CliArgError(
-      t(
-        locale,
-        'init 与 wizard 为互斥子命令, 请分别执行 codd init 或 codd wizard',
-        "'init' and 'wizard' are mutually exclusive; run 'codd init' or 'codd wizard' separately",
-      ),
+    failArg(
+      locale,
+      'init 与 wizard 为互斥子命令, 请分别执行 codd init 或 codd wizard',
+      "'init' and 'wizard' are mutually exclusive; run 'codd init' or 'codd wizard' separately",
     );
   }
   if (flags.initSchema && flags.manifestPath !== undefined) {
-    throw new CliArgError(
-      t(
-        locale,
-        `init 子命令仅用于导出参考模板, 不能与清单路径「${flags.manifestPath}」同时使用`,
-        `'init' exports starter templates and cannot be combined with manifest path '${flags.manifestPath}'`,
-      ),
+    failArg(
+      locale,
+      `init 子命令仅用于导出参考模板, 不能与清单路径「${flags.manifestPath}」同时使用`,
+      `'init' exports starter templates and cannot be combined with manifest path '${flags.manifestPath}'`,
     );
   }
-  if (flags.initSchema && hasGenerateFlags(flags)) {
-    throw new CliArgError(
-      t(
-        locale,
-        'init 子命令会直接导出 schema/参考清单, 不支持与 --dry-run / --out / --rotate / --new-fingerprint 组合使用',
-        "'init' cannot be combined with --dry-run, --out, --rotate, or --new-fingerprint",
-      ),
+  if (flags.initSchema && gen) {
+    failArg(
+      locale,
+      'init 子命令会直接导出 schema/参考清单, 不支持与 --dry-run / --out / --rotate / --bootstrap / --new-fingerprint 组合使用',
+      "'init' cannot be combined with --dry-run, --out, --rotate, --bootstrap, or --new-fingerprint",
     );
   }
   if (flags.list && (flags.wizard || flags.initSchema)) {
-    throw new CliArgError(
-      t(
-        locale,
-        'list 与 init / wizard 为互斥子命令, 请分别执行',
-        "'list' cannot be combined with 'init' or 'wizard'; run them separately",
-      ),
+    failArg(
+      locale,
+      'list 与 init / wizard 为互斥子命令, 请分别执行',
+      "'list' cannot be combined with 'init' or 'wizard'; run them separately",
     );
   }
-  if (
-    flags.list &&
-    (flags.manifestPath !== undefined || hasGenerateFlags(flags))
-  ) {
-    throw new CliArgError(
-      t(
-        locale,
-        'list 子命令仅用于查看工作区现有清单与状态, 不支持与清单路径 / --dry-run / --out / --rotate / --new-fingerprint 组合使用',
-        "'list' only inspects workspace inventory and cannot be combined with a manifest path, --dry-run, --out, --rotate, or --new-fingerprint",
-      ),
+  if (flags.list && (flags.manifestPath !== undefined || gen)) {
+    failArg(
+      locale,
+      'list 子命令仅用于查看工作区现有清单与状态, 不支持与清单路径 / --dry-run / --out / --rotate / --bootstrap / --new-fingerprint 组合使用',
+      "'list' only inspects workspace inventory and cannot be combined with a manifest path, --dry-run, --out, --rotate, --bootstrap, or --new-fingerprint",
     );
   }
 };
@@ -303,6 +294,7 @@ export const parseCliArgs = (
     local: false,
     globalOnly: false,
     rotate: 'none',
+    bootstrap: false,
     newFingerprint: false,
     dryRun: false,
     json: false,
@@ -356,6 +348,7 @@ export const parseCliArgs = (
         flags.wizard ||
         flags.initSchema ||
         flags.list ||
+        flags.bootstrap ||
         flags.newFingerprint ||
         flags.rotate !== 'none' ||
         flags.manifestPath !== undefined ||
@@ -411,6 +404,8 @@ export const parseCliArgs = (
       flags.globalOnly = true;
     } else if (arg === '--json') {
       flags.json = true;
+    } else if (arg === '--bootstrap') {
+      flags.bootstrap = true;
     } else if (arg === '--new-fingerprint') {
       flags.newFingerprint = true;
     } else if (arg === '--rotate-all') {

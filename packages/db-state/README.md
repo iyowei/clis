@@ -10,3 +10,4 @@ Internal zero-dependency shared library (`private: true`, `clisRole: "shared-lib
 - `global-index`: XDG / Windows state directory resolution, exclusive `index.json` read/upsert, `ls` status inspection, and cross-instance + cross-tool host/port conflict detection.
 - `naming`: Service-first default manifest naming (`mongodb-<name>.json` / `redis-<name>.json`) with prefix deduplication, zero-arg manifest discovery, and 4-tier conflict filename derivation.
 - `ephemeral-creds`: One-time terminal credential card formatting and `--json` `ephemeralCredentials` payload builders.
+- `dist-secrets`: Safe preservation of existing regular `.env.secrets` / `create-secret.sh` files across pure non-sensitive secondary updates and actionable warning builders (`resolvePreserveDistSecretFiles`, `preserveRegularDistSecrets`, `detectLeftoverDistSecrets`).

@@ -54,6 +54,7 @@ const hasCjk = (text: string): boolean => /[\u4E00-\u9FFF]/.test(text);
 
 const makeSamplePlan = (): ReddCredentialPlan => ({
   scenario: 'initial',
+  isFreshFingerprint: true,
   fingerprint: 'aabbccddeeff',
   adminUsername: 'admin',
   backupUsername: 'backup',

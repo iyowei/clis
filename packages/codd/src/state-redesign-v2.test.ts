@@ -143,7 +143,8 @@ describe('§5.1 安全红线: 零明文落盘、4 场景矩阵、主库锚定与
       }
     }
 
-    // 场景 2: 二次更新 (无新账号) -> dist/ 零 .env.secrets 且零任何初始密码残留, ephemeralCredentials=undefined
+    // 场景 2: 首次上线清理 dist/ 后的二次更新 (无新账号) -> dist/ 零 .env.secrets 且零任何初始密码残留, ephemeralCredentials=undefined
+    rmSync(join(dir, 'dist'), { recursive: true, force: true });
     const m2 = {
       ...m1,
       hardware: {

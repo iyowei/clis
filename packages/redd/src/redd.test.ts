@@ -290,7 +290,8 @@ describe('generateBundle end-to-end across all 4 topologies', () => {
       }
     }
 
-    // Idempotent rerun preserves fingerprint, omits .env.secrets & ephemeralCredentials, and lock contains zero passwords
+    // After post-deploy cleanup, idempotent rerun preserves fingerprint, omits .env.secrets & ephemeralCredentials, and lock contains zero passwords
+    rmSync(bundle, { recursive: true, force: true });
     const second = generateBundle({
       workDir,
       globalStateDir: gState,

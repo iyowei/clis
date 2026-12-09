@@ -166,6 +166,8 @@ export interface GenerateOptions {
   /** 纯全局托管模式: 不在当前目录写任何清单或 `.lock.json`, 锁落 `<globalStateDir>/instances/<fp>.lock.json` */
   globalOnly?: boolean;
   rotate?: RotateMode;
+  /** 是否保留当前指纹并重新生成含 `.env.secrets` / `create-secret.sh` 的首次安装包 (仅适用于尚未部署的实例; 与 `rotate` 互斥) */
+  bootstrap?: boolean;
   newFingerprint?: boolean;
   dryRun?: boolean;
   /** 输出消息与推导说明语言 (`'zh'` 默认, `'en'` 原生英文) */

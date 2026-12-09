@@ -28,6 +28,8 @@ export type GenerationScenario =
 
 export interface ReddCredentialPlan {
   scenario: GenerationScenario;
+  /** 仅无伴生锁或显式 `--new-fingerprint` 时为 true (决定是否重新派生指纹与目录锚点; `--bootstrap` 保留原指纹时为 false) */
+  isFreshFingerprint: boolean;
   fingerprint: string;
   adminUsername: string;
   backupUsername: string;
@@ -146,12 +148,32 @@ const pushDiffWarnings = (
   }
 };
 
+const resolveMergedSystemUsernames = (
+  manifest: DeployManifest,
+  prevLock: InstanceLock | null,
+  isFreshFingerprint: boolean,
+) => {
+  const locked = isFreshFingerprint ? null : prevLock;
+  return {
+    adminUsername:
+      manifest.auth?.adminUsername ?? locked?.adminUsername ?? 'admin',
+    backupUsername:
+      manifest.auth?.backupUsername ?? locked?.backupUsername ?? 'backup',
+    probeUsername:
+      manifest.auth?.probeUsername ?? locked?.probeUsername ?? 'probe',
+    replUsername: manifest.auth?.replUsername ?? locked?.replUsername ?? 'repl',
+    sentinelUsername:
+      manifest.auth?.sentinelUsername ?? locked?.sentinelUsername ?? 'sentinel',
+  };
+};
+
 /** 基于现有伴生锁 (或 null)、清单与旗标推导本次生成场景与一次性凭据计划 */
 export function planReddCredentials(opts: {
   prevLock: InstanceLock | null;
   manifest: DeployManifest;
   rotate: RotateMode;
   newFingerprint: boolean;
+  bootstrap?: boolean;
   reservedFingerprint?: string;
   locale?: ReddLocale;
 }): ReddCredentialPlan {
@@ -160,32 +182,30 @@ export function planReddCredentials(opts: {
     manifest,
     rotate,
     newFingerprint,
+    bootstrap = false,
     reservedFingerprint,
     locale,
   } = opts;
+  if (bootstrap && rotate !== 'none') {
+    throw new ConfigError(
+      loc(
+        locale,
+        '--bootstrap 仅用于尚未首次部署的实例重新生成初始凭据, 不能与 --rotate / --rotate-all 同时使用',
+        '--bootstrap is only for re-emitting initial bundles before first deployment and cannot be combined with --rotate or --rotate-all',
+      ),
+    );
+  }
   const warnings: string[] = [];
-  const isInitial = prevLock === null || newFingerprint;
+  const isFreshFingerprint = prevLock === null || newFingerprint;
+  const isInitial = isFreshFingerprint || bootstrap;
 
-  const adminUsername =
-    manifest.auth?.adminUsername ??
-    (!isInitial ? prevLock.adminUsername : undefined) ??
-    'admin';
-  const backupUsername =
-    manifest.auth?.backupUsername ??
-    (!isInitial ? prevLock.backupUsername : undefined) ??
-    'backup';
-  const probeUsername =
-    manifest.auth?.probeUsername ??
-    (!isInitial ? prevLock.probeUsername : undefined) ??
-    'probe';
-  const replUsername =
-    manifest.auth?.replUsername ??
-    (!isInitial ? prevLock.replUsername : undefined) ??
-    'repl';
-  const sentinelUsername =
-    manifest.auth?.sentinelUsername ??
-    (!isInitial ? prevLock.sentinelUsername : undefined) ??
-    'sentinel';
+  const {
+    adminUsername,
+    backupUsername,
+    probeUsername,
+    replUsername,
+    sentinelUsername,
+  } = resolveMergedSystemUsernames(manifest, prevLock, isFreshFingerprint);
 
   assertDistinctMergedUsers({
     manifest,
@@ -206,7 +226,7 @@ export function planReddCredentials(opts: {
       ...(a.readOnly !== undefined ? { readOnly: a.readOnly } : {}),
     })),
   );
-  const fingerprint = isInitial
+  const fingerprint = isFreshFingerprint
     ? (reservedFingerprint ?? randomFingerprint())
     : prevLock.fingerprint;
 
@@ -243,6 +263,15 @@ export function planReddCredentials(opts: {
     scenario = 'initial';
     ephemeralReason = 'initial';
     emitSecrets = true;
+    if (bootstrap && !isFreshFingerprint) {
+      warnings.push(
+        loc(
+          locale,
+          `已启用 --bootstrap: 保留既有指纹 ${fingerprint} 并重新生成全套初始凭据与 .env.secrets / create-secret.sh。仅适用于尚未首次部署到服务器的实例; 若服务器已在线运行, 严禁覆盖远端凭据文件, 请改用 --rotate / --rotate-all`,
+          `--bootstrap enabled: retained fingerprint ${fingerprint} and re-emitted a full initial credential set (.env.secrets / create-secret.sh). Use ONLY before first deployment; never overwrite live server secrets — use --rotate or --rotate-all instead`,
+        ),
+      );
+    }
     generatedAdminPassword =
       manifest.auth?.adminPassword ?? randomAlnumSecret(12);
     generatedBackupPassword =
@@ -309,6 +338,7 @@ export function planReddCredentials(opts: {
 
   return {
     scenario,
+    isFreshFingerprint,
     fingerprint,
     adminUsername,
     backupUsername,

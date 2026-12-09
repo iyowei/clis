@@ -115,8 +115,19 @@ describe('parseCliArgs', () => {
     const dashFile = parseCliArgs(['--', '-weird.json']);
     expect(dashFile.manifestPath).toBe('-weird.json');
 
+    const boot = parseCliArgs(['redis-shared.json', '--bootstrap']);
+    expect(boot.bootstrap).toBe(true);
+
     expect(() => parseCliArgs(['init', 'wizard'])).toThrow(CliArgError);
     expect(() => parseCliArgs(['init', '--dry-run'])).toThrow(CliArgError);
+    expect(() => parseCliArgs(['init', '--bootstrap'])).toThrow(CliArgError);
+    expect(() => parseCliArgs(['list', '--bootstrap'])).toThrow(CliArgError);
+    expect(() => parseCliArgs(['--bootstrap', '--rotate'])).toThrow(
+      CliArgError,
+    );
+    expect(() => parseCliArgs(['--bootstrap', '--rotate-all'])).toThrow(
+      CliArgError,
+    );
     expect(() => parseCliArgs(['-c', '--dry-run'])).toThrow(CliArgError);
     expect(() => parseCliArgs(['--unknown'])).toThrow(CliArgError);
     expect(() => parseCliArgs(['a.json', 'b.json'])).toThrow(CliArgError);
@@ -267,7 +278,7 @@ describe('redd CLI E2E contracts', () => {
     expect(existsSync(genPayload.lockFile)).toBe(true);
     expect(existsSync(join(work, '.redd-state'))).toBe(false);
 
-    // Secondary run omits ephemeralCredentials & .env.secrets
+    // Secondary run before cleaning dist/ preserves existing .env.secrets while omitting ephemeralCredentials
     const gen2 = runRedd(['redis-shared.json', '--json', '--lang', 'en'], {
       cwd: work,
       home,
@@ -276,9 +287,29 @@ describe('redd CLI E2E contracts', () => {
     const gen2Payload = JSON.parse(gen2.stdout) as {
       ephemeralCredentials?: unknown;
       bundleDirs: string[];
+      warnings: string[];
     };
     expect(gen2Payload.ephemeralCredentials).toBeUndefined();
     expect(existsSync(join(gen2Payload.bundleDirs[0]!, '.env.secrets'))).toBe(
+      true,
+    );
+    expect(gen2Payload.warnings.some((w) => w.includes('Preserved'))).toBe(
+      true,
+    );
+
+    // Secondary run after post-deploy dist/ cleanup emits zero-plaintext bundle (no .env.secrets)
+    rmSync(join(work, 'dist'), { recursive: true, force: true });
+    const gen3 = runRedd(['redis-shared.json', '--json', '--lang', 'en'], {
+      cwd: work,
+      home,
+    });
+    expect(gen3.status).toBe(0);
+    const gen3Payload = JSON.parse(gen3.stdout) as {
+      ephemeralCredentials?: unknown;
+      bundleDirs: string[];
+    };
+    expect(gen3Payload.ephemeralCredentials).toBeUndefined();
+    expect(existsSync(join(gen3Payload.bundleDirs[0]!, '.env.secrets'))).toBe(
       false,
     );
 

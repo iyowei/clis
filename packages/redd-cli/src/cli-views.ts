@@ -110,6 +110,7 @@ export const printUsage = (locale: Locale): void => {
         ['--global-only', 'Store lock & bundle in XDG dir (no cwd writes)'],
         ['--rotate', 'Rotate app, backup, and probe ACL passwords'],
         ['--rotate-all', 'Rotate all credentials (admin/repl/sentinel)'],
+        ['--bootstrap', 'Re-emit initial .env.secrets (undeployed only)'],
         [
           '--new-fingerprint',
           'Mint fresh fingerprint for side-by-side deploys',
@@ -131,6 +132,7 @@ export const printUsage = (locale: Locale): void => {
         ['--global-only', '仅落全局 XDG 状态与数据目录 (零当前目录写入)'],
         ['--rotate', '轮换业务、备份与探活 ACL 密码 (不动 admin/repl)'],
         ['--rotate-all', '轮换含 admin/repl/sentinel 在内的全部凭据'],
+        ['--bootstrap', '重出首次凭据与 .env.secrets (仅限未部署实例)'],
         ['--new-fingerprint', '生成全新的实例唯一指纹 (同机并行部署新一套)'],
         ['--dry-run', '只检查配置并预览参数配比, 不写入任何磁盘文件'],
         ['--json', '以结构化 JSON 格式输出结果 (便于脚本与 AI 集成)'],

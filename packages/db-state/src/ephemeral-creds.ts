@@ -1,6 +1,6 @@
 /**
  * 一次性终端凭据卡片模型、`--json` `ephemeralCredentials` 载荷构造与纯文本渲染原语。
- * 凭据仅在首次创建、增量新增、显式 `--rotate` 或 `--rotate-all` 时构造与展示, 绝不写入本地状态文件。
+ * 凭据仅在首次创建 (`initial` / `--bootstrap`)、增量新增、显式 `--rotate` 或 `--rotate-all` 时构造与展示, 绝不写入本地状态文件。
  */
 import { type DbStateLocale, dbLoc } from './types.ts';
 

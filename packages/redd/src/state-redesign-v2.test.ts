@@ -100,7 +100,8 @@ describe('§5.1 Zero-plaintext red-line & 4-scenario ephemeralCredentials matrix
     }
     expect(lockRaw).not.toMatch(/Password|password|secret/i);
 
-    // Scenario 2: Secondary non-sensitive update (e.g. hardware scaling)
+    // Scenario 2: Secondary non-sensitive update after post-deploy dist/ cleanup (e.g. hardware scaling)
+    rmSync(join(work, 'dist'), { recursive: true, force: true });
     const m2 = baseManifest({
       hardware: { cpuCores: 4, memoryGb: 8, diskGb: 100, workload: 'balanced' },
     });

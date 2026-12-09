@@ -277,7 +277,8 @@ describe('§5.3 K8s secondary zero-plaintext & incremental patch-secret-apps.sh'
     );
     const initialAclB64 = /printf '%s' '([^']+)'/.exec(createSecretRaw)![1]!;
 
-    // Secondary update omits create-secret.sh & ephemeralCredentials
+    // Simulate post-deploy local dist/ cleanup; secondary update omits create-secret.sh & ephemeralCredentials
+    rmSync(k8sDir, { recursive: true, force: true });
     const r2 = generateBundle({
       workDir: work,
       manifestPath,

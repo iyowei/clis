@@ -200,6 +200,7 @@ const runGenerateFlow = async (
     peerStateDir: ws.peerStateDir,
     globalOnly: opts.globalOnly,
     rotate: opts.rotate,
+    bootstrap: opts.bootstrap,
     newFingerprint: opts.newFingerprint,
     dryRun: opts.dryRun,
     locale,

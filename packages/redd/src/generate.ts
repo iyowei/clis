@@ -22,7 +22,7 @@ import { type HardwareSpec, computeSizing } from './formulas.ts';
 import { type ReddLocale, loc } from './locale.ts';
 import {
   buildEphemeralPayload,
-  commitStagedBundles,
+  commitBundlesWithSecretGuard,
   formatWin32CredentialNotice,
   registerGlobalIndexEntry,
   resolveLockFileTarget,
@@ -135,6 +135,7 @@ const runLockedGenerate = (ctx: {
   hw: HardwareSpec;
   sizing: ReturnType<typeof computeSizing>;
   rotate: RotateMode;
+  bootstrap: boolean;
   newFingerprint: boolean;
   reservedFingerprint?: string;
   globalOnly: boolean;
@@ -150,6 +151,7 @@ const runLockedGenerate = (ctx: {
     prevLock,
     manifest,
     rotate: ctx.rotate,
+    bootstrap: ctx.bootstrap,
     newFingerprint: ctx.newFingerprint,
     reservedFingerprint: ctx.reservedFingerprint,
     locale,
@@ -242,14 +244,16 @@ const runLockedGenerate = (ctx: {
       updatedAt,
     };
 
-    commitStagedBundles({
+    commitBundlesWithSecretGuard({
       stagingOutDir,
       outDir: ctx.outDir,
       bundleDirs,
       lockFile,
       prevLock,
       nextLock,
-      forbiddenSecrets: plan.forbiddenSecrets,
+      plan,
+      manifest,
+      warnings,
       locale,
     });
     registerGlobalIndexEntry({
@@ -410,6 +414,7 @@ export const generateBundle = (
       peerStateDir,
       globalIndexFile,
       rotate,
+      bootstrap: Boolean(options.bootstrap),
       newFingerprint: Boolean(options.newFingerprint),
       warnings,
       locale,
@@ -421,6 +426,7 @@ export const generateBundle = (
     prevLock: lockLookup.prevLock,
     manifest,
     rotate,
+    bootstrap: Boolean(options.bootstrap),
     newFingerprint: Boolean(options.newFingerprint),
     locale,
   });
@@ -444,6 +450,7 @@ export const generateBundle = (
         hw,
         sizing,
         rotate,
+        bootstrap: Boolean(options.bootstrap),
         newFingerprint: Boolean(options.newFingerprint),
         reservedFingerprint: prePlan.fingerprint,
         globalOnly: Boolean(options.globalOnly),

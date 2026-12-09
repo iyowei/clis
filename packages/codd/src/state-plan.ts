@@ -31,6 +31,8 @@ export type GenerationScenario =
 
 export interface CoddCredentialPlan {
   scenario: GenerationScenario;
+  /** 仅无伴生锁或显式 `--new-fingerprint` 时为 true (决定是否重新派生指纹与目录锚点; `--bootstrap` 保留原指纹时为 false) */
+  isFreshFingerprint: boolean;
   fingerprint: string;
   rootUsername: string;
   backupUsername: string;
@@ -82,6 +84,7 @@ export function planCoddCredentials(opts: {
   manifest: DeployManifest;
   rotate: RotateMode;
   newFingerprint: boolean;
+  bootstrap?: boolean;
   reservedFingerprint?: string;
   locale?: CoddLocale;
 }): CoddCredentialPlan {
@@ -90,19 +93,30 @@ export function planCoddCredentials(opts: {
     manifest,
     rotate,
     newFingerprint,
+    bootstrap = false,
     reservedFingerprint,
     locale,
   } = opts;
+  if (bootstrap && rotate !== 'none') {
+    throw new ConfigError(
+      loc(
+        locale,
+        '--bootstrap 仅用于尚未首次部署的实例重新生成初始凭据, 不能与 --rotate / --rotate-all 同时使用',
+        '--bootstrap is only for re-emitting initial bundles before first deployment and cannot be combined with --rotate or --rotate-all',
+      ),
+    );
+  }
   const warnings: string[] = [];
-  const isInitial = prevLock === null || newFingerprint;
+  const isFreshFingerprint = prevLock === null || newFingerprint;
+  const isInitial = isFreshFingerprint || bootstrap;
 
   const rootUsername =
     manifest.auth?.rootUsername ??
-    (!isInitial ? prevLock.rootUsername : undefined) ??
+    (!isFreshFingerprint ? prevLock.rootUsername : undefined) ??
     'root';
   const backupUsername =
     manifest.auth?.backupUsername ??
-    (!isInitial ? prevLock.backupUsername : undefined) ??
+    (!isFreshFingerprint ? prevLock.backupUsername : undefined) ??
     'backup';
 
   const appDiff = diffCoddApps(
@@ -120,9 +134,15 @@ export function planCoddCredentials(opts: {
     );
   }
 
-  const primaryAppDb = isInitial ? manifest.apps[0]!.db : prevLock.primaryAppDb;
+  let primaryAppDb = manifest.apps[0]!.db;
+  if (
+    !isFreshFingerprint &&
+    manifest.apps.some((a) => a.db === prevLock.primaryAppDb)
+  ) {
+    primaryAppDb = prevLock.primaryAppDb;
+  }
   const orderedApps = reorderWithPrimaryFirst(manifest.apps, primaryAppDb);
-  const fingerprint = isInitial
+  const fingerprint = isFreshFingerprint
     ? (reservedFingerprint ?? randomFingerprint())
     : prevLock.fingerprint;
 
@@ -171,6 +191,15 @@ export function planCoddCredentials(opts: {
     scenario = 'initial';
     ephemeralReason = 'initial';
     emitSecrets = true;
+    if (bootstrap && !isFreshFingerprint) {
+      warnings.push(
+        loc(
+          locale,
+          `已启用 --bootstrap: 保留既有指纹 ${fingerprint} 并重新生成全套初始凭据与 .env.secrets / create-secret.sh。仅适用于尚未首次部署到服务器的实例; 若服务器已在线运行, 严禁覆盖远端凭据文件, 请改用 --rotate / --rotate-all`,
+          `--bootstrap enabled: retained fingerprint ${fingerprint} and re-emitted a full initial credential set (.env.secrets / create-secret.sh). Use ONLY before first deployment; never overwrite live server secrets — use --rotate or --rotate-all instead`,
+        ),
+      );
+    }
     generatedRootPassword =
       manifest.auth?.rootPassword ?? randomAlnumSecret(12);
     generatedBackupPassword =
@@ -228,6 +257,7 @@ export function planCoddCredentials(opts: {
 
   return {
     scenario,
+    isFreshFingerprint,
     fingerprint,
     rootUsername,
     backupUsername,

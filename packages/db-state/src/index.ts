@@ -104,4 +104,26 @@ export {
   buildCleanupDistHint,
   buildEphemeralNotice,
   formatEphemeralCredentialsCard,
+  formatEphemeralReasonLabel,
 } from './ephemeral-creds.ts';
+
+export {
+  type DefaultBackupDirOptions,
+  type ResolveRemoteUserOptions,
+  type ResolvedRemoteUser,
+  type TargetNodeOs,
+  formatDefaultBackupDir,
+  matchSshHostPatterns,
+  parseSshTargetHints,
+  resolveSshConfigUser,
+  resolveTargetRemoteUser,
+} from './ssh-config.ts';
+
+export {
+  detectLeftoverDistSecrets,
+  formatPreservedDistSecretsWarning,
+  formatRemovedDistSecretsWarning,
+  preserveRegularDistSecrets,
+  resolvePreserveDistSecretFiles,
+  runDistSecretAwareCommit,
+} from './dist-secrets.ts';

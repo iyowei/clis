@@ -14,7 +14,9 @@ import {
   defaultManifestFileName,
   detectEndpointConflicts,
   formatEndpointConflictWarning,
+  preserveRegularDistSecrets,
   readGlobalIndex,
+  runDistSecretAwareCommit,
   upsertGlobalIndexEntry,
 } from '@iyowei/db-state';
 
@@ -198,8 +200,9 @@ export const commitStagedBundles = (opts: {
   prevLock: InstanceLock | null;
   nextLock: InstanceLock;
   forbiddenSecrets: readonly string[];
+  preserveSecretFiles?: readonly string[];
   locale?: CoddLocale;
-}): void => {
+}): { preservedSecrets: string[] } => {
   const {
     stagingOutDir,
     outDir,
@@ -208,6 +211,7 @@ export const commitStagedBundles = (opts: {
     prevLock,
     nextLock,
     forbiddenSecrets,
+    preserveSecretFiles,
     locale,
   } = opts;
   const backupOutDir = join(
@@ -216,6 +220,7 @@ export const commitStagedBundles = (opts: {
   );
   mkdirSync(backupOutDir, { recursive: true });
   const swapped: SwappedBundleEntry[] = [];
+  const preservedSecrets: string[] = [];
   let wroteLock = false;
   let keepBackup = false;
 
@@ -230,7 +235,20 @@ export const commitStagedBundles = (opts: {
       if (hadPrevious) renameSync(targetDir, backupDir);
       swapped.push({ targetDir, backupDir, hadPrevious });
       renameSync(join(stagingOutDir, dirName), targetDir);
+      if (
+        hadPrevious &&
+        preserveSecretFiles &&
+        preserveSecretFiles.length > 0
+      ) {
+        preserveRegularDistSecrets(
+          backupDir,
+          targetDir,
+          preserveSecretFiles,
+          preservedSecrets,
+        );
+      }
     }
+    return { preservedSecrets };
   } catch (err) {
     keepBackup = !rollbackSwappedBundles(swapped);
     if (wroteLock) {
@@ -246,6 +264,52 @@ export const commitStagedBundles = (opts: {
   } finally {
     if (!keepBackup) removeDirBestEffort(backupOutDir);
   }
+};
+
+export const commitBundlesWithSecretGuard = (opts: {
+  stagingOutDir: string;
+  outDir: string;
+  bundleDirs: readonly string[];
+  lockFile: string;
+  prevLock: InstanceLock | null;
+  nextLock: InstanceLock;
+  plan: CoddCredentialPlan;
+  manifest: DeployManifest;
+  warnings: string[];
+  locale?: CoddLocale;
+}): void => {
+  const { manifest, plan, prevLock } = opts;
+  const isPodman =
+    manifest.mode === 'single' || manifest.mode === 'replica-set';
+  runDistSecretAwareCommit({
+    hasPrevLock: prevLock !== null,
+    emitSecrets: plan.emitSecrets,
+    scenario: plan.scenario,
+    isPodman,
+    usesExternalSecret:
+      !isPodman &&
+      Boolean(
+        manifest.k8s?.existingSecret?.trim() ||
+        manifest.auth?.existingSecret?.trim(),
+      ),
+    bundleDirs: opts.bundleDirs,
+    fingerprint: plan.fingerprint,
+    lockFile: opts.lockFile,
+    warnings: opts.warnings,
+    locale: opts.locale,
+    commit: (preserveSecretFiles) =>
+      commitStagedBundles({
+        stagingOutDir: opts.stagingOutDir,
+        outDir: opts.outDir,
+        bundleDirs: opts.bundleDirs,
+        lockFile: opts.lockFile,
+        prevLock,
+        nextLock: opts.nextLock,
+        forbiddenSecrets: plan.forbiddenSecrets,
+        preserveSecretFiles,
+        locale: opts.locale,
+      }),
+  });
 };
 
 export const buildEphemeralPayload = (opts: {
@@ -302,6 +366,7 @@ export const runDryRunPreview = (opts: {
   peerStateDir: string | null;
   globalIndexFile: string;
   rotate: RotateMode;
+  bootstrap?: boolean;
   newFingerprint: boolean;
   warnings: string[];
   locale?: CoddLocale;
@@ -310,6 +375,7 @@ export const runDryRunPreview = (opts: {
     prevLock: opts.prevLock,
     manifest: opts.manifest,
     rotate: opts.rotate,
+    bootstrap: opts.bootstrap,
     newFingerprint: opts.newFingerprint,
     locale: opts.locale,
   });
@@ -325,14 +391,14 @@ export const runDryRunPreview = (opts: {
         manifest: opts.manifest,
         fingerprint: plan.fingerprint,
         prevLock: opts.prevLock,
-        newFingerprint: plan.scenario === 'initial',
+        newFingerprint: plan.isFreshFingerprint,
       }).targets
     : [
         resolveK8sTarget({
           manifest: opts.manifest,
           fingerprint: plan.fingerprint,
           prevLock: opts.prevLock,
-          newFingerprint: plan.scenario === 'initial',
+          newFingerprint: plan.isFreshFingerprint,
         }),
       ];
   const backupDirs = isPodman

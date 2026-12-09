@@ -289,6 +289,8 @@ describe('CODD-P0-5 & P0-8: 无敏伴生锁校验、空 keyFile 保护与排他�
     expect(lock1.rootPassword).toBeUndefined();
     expect(lock1.keyFile).toBeUndefined();
 
+    // 模拟首次部署上线后清理本地 dist/
+    rmSync(r1.bundleDirs[0]!, { recursive: true, force: true });
     const r2 = generateBundle({
       workDir: dir,
       globalStateDir,

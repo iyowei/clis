@@ -14,7 +14,9 @@ import {
   defaultManifestFileName,
   detectEndpointConflicts,
   formatEndpointConflictWarning,
+  preserveRegularDistSecrets,
   readGlobalIndex,
+  runDistSecretAwareCommit,
   upsertGlobalIndexEntry,
 } from '@iyowei/db-state';
 
@@ -208,10 +210,13 @@ export interface CommitStagedBundlesInput {
   prevLock: InstanceLock | null;
   nextLock: InstanceLock;
   forbiddenSecrets: readonly string[];
+  preserveSecretFiles?: readonly string[];
   locale?: ReddLocale;
 }
 
-export const commitStagedBundles = (opts: CommitStagedBundlesInput): void => {
+export const commitStagedBundles = (
+  opts: CommitStagedBundlesInput,
+): { preservedSecrets: string[] } => {
   const {
     stagingOutDir,
     outDir,
@@ -220,6 +225,7 @@ export const commitStagedBundles = (opts: CommitStagedBundlesInput): void => {
     prevLock,
     nextLock,
     forbiddenSecrets,
+    preserveSecretFiles,
     locale,
   } = opts;
   const resolvedOutDir = resolve(outDir);
@@ -242,6 +248,7 @@ export const commitStagedBundles = (opts: CommitStagedBundlesInput): void => {
   );
   mkdirSync(backupOutDir, { recursive: true });
   const swapped: SwappedBundleEntry[] = [];
+  const preservedSecrets: string[] = [];
   let wroteLock = false;
   let keepBackup = false;
 
@@ -256,7 +263,20 @@ export const commitStagedBundles = (opts: CommitStagedBundlesInput): void => {
       if (hadPrevious) renameSync(targetDir, backupDir);
       swapped.push({ targetDir, backupDir, hadPrevious });
       renameSync(join(stagingOutDir, dirName), targetDir);
+      if (
+        hadPrevious &&
+        preserveSecretFiles &&
+        preserveSecretFiles.length > 0
+      ) {
+        preserveRegularDistSecrets(
+          backupDir,
+          targetDir,
+          preserveSecretFiles,
+          preservedSecrets,
+        );
+      }
     }
+    return { preservedSecrets };
   } catch (err) {
     keepBackup = !rollbackSwappedBundles(swapped);
     if (wroteLock) {
@@ -276,6 +296,51 @@ export const commitStagedBundles = (opts: CommitStagedBundlesInput): void => {
   }
 };
 
+export const commitBundlesWithSecretGuard = (opts: {
+  stagingOutDir: string;
+  outDir: string;
+  bundleDirs: readonly string[];
+  lockFile: string;
+  prevLock: InstanceLock | null;
+  nextLock: InstanceLock;
+  plan: ReddCredentialPlan;
+  manifest: DeployManifest;
+  warnings: string[];
+  locale?: ReddLocale;
+}): void => {
+  const { manifest, plan, prevLock } = opts;
+  const isPodman = manifest.mode === 'single' || manifest.mode === 'sentinel';
+  runDistSecretAwareCommit({
+    hasPrevLock: prevLock !== null,
+    emitSecrets: plan.emitSecrets,
+    scenario: plan.scenario,
+    isPodman,
+    usesExternalSecret:
+      !isPodman &&
+      Boolean(
+        manifest.k8s?.existingSecret?.trim() ||
+        manifest.auth?.existingSecret?.trim(),
+      ),
+    bundleDirs: opts.bundleDirs,
+    fingerprint: plan.fingerprint,
+    lockFile: opts.lockFile,
+    warnings: opts.warnings,
+    locale: opts.locale,
+    commit: (preserveSecretFiles) =>
+      commitStagedBundles({
+        stagingOutDir: opts.stagingOutDir,
+        outDir: opts.outDir,
+        bundleDirs: opts.bundleDirs,
+        lockFile: opts.lockFile,
+        prevLock,
+        nextLock: opts.nextLock,
+        forbiddenSecrets: plan.forbiddenSecrets,
+        preserveSecretFiles,
+        locale: opts.locale,
+      }),
+  });
+};
+
 export const buildEphemeralPayload = (opts: {
   manifest: DeployManifest;
   plan: ReddCredentialPlan;
@@ -287,35 +352,17 @@ export const buildEphemeralPayload = (opts: {
   if (!plan.ephemeralReason) return undefined;
 
   const system: Record<string, { user: string; password: string }> = {};
-  if (plan.generatedAdminPassword) {
-    system.admin = {
-      user: plan.adminUsername,
-      password: plan.generatedAdminPassword,
-    };
-  }
-  if (plan.generatedBackupPassword) {
-    system.backup = {
-      user: plan.backupUsername,
-      password: plan.generatedBackupPassword,
-    };
-  }
-  if (plan.generatedProbePassword) {
-    system.probe = {
-      user: plan.probeUsername,
-      password: plan.generatedProbePassword,
-    };
-  }
-  if (plan.generatedReplPassword) {
-    system.repl = {
-      user: plan.replUsername,
-      password: plan.generatedReplPassword,
-    };
-  }
-  if (plan.generatedSentinelPassword) {
-    system.sentinel = {
-      user: plan.sentinelUsername,
-      password: plan.generatedSentinelPassword,
-    };
+  const systemRoles: ReadonlyArray<
+    readonly [string, string, string | undefined]
+  > = [
+    ['admin', plan.adminUsername, plan.generatedAdminPassword],
+    ['backup', plan.backupUsername, plan.generatedBackupPassword],
+    ['probe', plan.probeUsername, plan.generatedProbePassword],
+    ['repl', plan.replUsername, plan.generatedReplPassword],
+    ['sentinel', plan.sentinelUsername, plan.generatedSentinelPassword],
+  ];
+  for (const [role, user, password] of systemRoles) {
+    if (password) system[role] = { user, password };
   }
 
   const apps = manifest.apps
@@ -351,6 +398,7 @@ export const runDryRunPreview = (opts: {
   peerStateDir: string | null;
   globalIndexFile: string;
   rotate: RotateMode;
+  bootstrap?: boolean;
   newFingerprint: boolean;
   warnings: string[];
   locale?: ReddLocale;
@@ -359,6 +407,7 @@ export const runDryRunPreview = (opts: {
     prevLock: opts.prevLock,
     manifest: opts.manifest,
     rotate: opts.rotate,
+    bootstrap: opts.bootstrap,
     newFingerprint: opts.newFingerprint,
     locale: opts.locale,
   });
@@ -374,14 +423,14 @@ export const runDryRunPreview = (opts: {
         manifest: opts.manifest,
         fingerprint: plan.fingerprint,
         prevLock: opts.prevLock,
-        newFingerprint: plan.scenario === 'initial',
+        newFingerprint: plan.isFreshFingerprint,
       }).targets
     : [
         resolveK8sTarget({
           manifest: opts.manifest,
           fingerprint: plan.fingerprint,
           prevLock: opts.prevLock,
-          newFingerprint: plan.scenario === 'initial',
+          newFingerprint: plan.isFreshFingerprint,
         }),
       ];
   const backupDirs = isPodman

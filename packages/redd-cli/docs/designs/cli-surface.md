@@ -23,6 +23,7 @@ redd --local                   限定 redd ls / list 仅扫描当前目录清单
 redd --global-only             零当前目录落盘模式: 锁文件存全局 XDG 状态目录, 清单与 dist/ 存全局 XDG 数据目录 (零 cwd 写入)
 redd --rotate                  轮换业务、备份与探活 ACL 密码 (保留指纹与 admin/repl/sentinel 密码, 一次性展示新凭据)
 redd --rotate-all              轮换含 admin/repl/sentinel 在内的全部凭证 (仅限全新部署前, 一次性展示新凭据)
+redd --bootstrap               保留当前指纹并重出首次凭据与 .env.secrets / create-secret.sh (仅限尚未首次部署的实例; 与 --rotate* 互斥)
 redd --new-fingerprint         重新生成 12 位十六进制唯一实例指纹 (同机并行部署新实例)
 redd --dry-run                 只校验清单并预览公式推导结果, 零磁盘落盘、零凭据输出
 redd --json                    以结构化 JSON 格式输出 (覆盖生成/预览/init/list/lang/update/uninstall/-V/-h 及错误载荷, 并禁用交互向导)
@@ -40,7 +41,7 @@ redd -h, --help                输出帮助说明
 - **`init`、`list`、`--local` 与 `--global-only` 互斥规则**:
   - `--local` 与 `--global-only` 全局互斥;
   - `init` 允许与 `--global-only` / `--json` / `--lang` 组合; `list` (`ls`) 允许与 `--local` / `--json` / `--lang` 组合 (禁止与 `--global-only` 组合);
-  - `init` 与 `list` 彼此互斥, 且均禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`-o` / `--out`、`--rotate` / `--rotate-all`、`--new-fingerprint` 共存 (优先级高于 `-h` / `-V`, 直接以 `INVALID_ARGUMENT` 拒行)。
+  - `init` 与 `list` 彼此互斥, 且均禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`-o` / `--out`、`--rotate` / `--rotate-all`、`--bootstrap`、`--new-fingerprint` 共存 (优先级高于 `-h` / `-V`, 直接以 `INVALID_ARGUMENT` 拒行); `--bootstrap` 与 `--rotate` / `--rotate-all` 互斥。
 - **优先级、取值旗标与 `--` 终止符**: `--version` 优先于 `--help`; `--rotate-all` 优先于 `--rotate`; 空格分隔的 `-c`/`-o`/`--lang` 拒绝缺值、纯空白或 `-` 开头; 仅允许指定一份清单; 入口先经 `detectRawJson` 预嗅探 `--` 前的 `--json`。
 - **本地优先寻址、全局 XDG 状态/数据目录与无参智能探测 (`src/workspace.ts` & `src/cli-detect.ts`)**:
   - **全局无敏状态目录 (`stateDir`)**: 按 `REDD_STATE_HOME` > `REDD_HOME/state` > POSIX `$XDG_STATE_HOME/redd` (`~/.local/state/redd`) / Windows `%LOCALAPPDATA%\redd\state` 解析 (仅接受安全绝对路径), 持久化全局无敏索引 `index.json` 及 `--global-only` 伴生锁 (`instances/<fingerprint>.lock.json`);
@@ -132,7 +133,7 @@ redd -h, --help                输出帮助说明
 
 - **本地伴生无敏锁 (`<manifestDir>/<stem>.lock.json`, `0644`)**: 与清单 1:1 绑定, 仅记录 `schemaVersion: 2`、`tool: "redd"`、`fingerprint`、`mode`、`name`、`targets`、系统 ACL 用户名与 `provisionedApps` 列表; 经 `@iyowei/db-state` `assertSafeStateFile`、`withStateLock` 与 `assertNoSensitiveKeys()` 守卫原子落盘, 损坏或夹带敏感键直接抛 `ConfigError` 拒载; `--dry-run` 不加锁且零写盘。
 - **全局无敏 XDG 索引 (`$REDD_STATE_HOME/index.json` / `~/.local/state/redd/index.json`)**: 每次正式编译自动登记无敏实例元数据, 支撑 `redd ls` 全局盘点、裸名查找与跨 `redd`/`codd` 宿主机+端口/`sentinelPort` 冲突预警。传 `--global-only` 时锁落于 `$REDD_STATE_HOME/instances/<fingerprint>.lock.json`, `dist/` 落盘于全局数据目录, `cwd` 零写入。
-- **运行期凭据物理拆分**: 彻底移除 `.redd-state/` 与 `*.credentials.txt`。Podman/Docker 输出纯无敏 `.env`、零明文 `users.acl.tmpl`/`redis.conf`/`sentinel.conf.init`, 仅在首次建库或 `--new-fingerprint` 产出 `0600` `.env.secrets` (二次更新、增量加账号与 `--rotate`/`--rotate-all` 均不在 `dist/` 写 `.env.secrets`); 宿主机侧 `make acl-reload` / `.\redd.cmd acl-reload` 经 stdin 渲染 `/run/redd/users.acl` 与 `/run/redd/probe.pass` 实现热重载 (`--rotate-all` 需经 `apply-secrets` + `restart` 生效)。Windows 下写出 `.env.secrets` 或 `create-secret.sh` 时自动提示经 `icacls` 收紧 NTFS ACL。
+- **运行期凭据物理拆分**: 彻底移除 `.redd-state/` 与 `*.credentials.txt`。Podman/Docker 输出纯无敏 `.env`、零明文 `users.acl.tmpl`/`redis.conf`/`sentinel.conf.init`, 仅在首次建库、`--bootstrap` (仅限尚未首次部署的实例, 保留指纹) 或 `--new-fingerprint` 产出 `0600` `.env.secrets`; 纯非敏感二次更新若检测到旧 `dist/` 仍含常规 `.env.secrets` / `create-secret.sh`, 会原样保留并给出首次上传 / 线上清理提示 (防部署前微调配置作废已存口令), 增量加账号与 `--rotate`/`--rotate-all` 则移除已过期的旧凭据文件并告警指引 `--bootstrap`; 宿主机侧 `make acl-reload` / `.\redd.cmd acl-reload` 经 stdin 渲染 `/run/redd/users.acl` 与 `/run/redd/probe.pass` 实现热重载 (`--rotate-all` 需经 `apply-secrets` + `restart` 生效)。Windows 下写出 `.env.secrets` 或 `create-secret.sh` 时自动提示经 `icacls` 收紧 NTFS ACL。
 
 ## 双运行时与交付自证规格
 

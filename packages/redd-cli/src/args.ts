@@ -26,6 +26,7 @@ export interface CliFlags {
   local: boolean;
   globalOnly: boolean;
   rotate: RotateMode;
+  bootstrap: boolean;
   newFingerprint: boolean;
   dryRun: boolean;
   json: boolean;
@@ -107,9 +108,31 @@ const hasGenerateFlags = (flags: CliFlags): boolean =>
   flags.dryRun ||
   flags.outDir !== undefined ||
   flags.rotate !== 'none' ||
+  flags.bootstrap ||
   flags.newFingerprint;
 
+const hasDomainFlag = (flags: CliFlags): boolean =>
+  flags.local ||
+  flags.globalOnly ||
+  flags.dryRun ||
+  flags.wizard ||
+  flags.initSchema ||
+  flags.list ||
+  flags.bootstrap ||
+  flags.newFingerprint ||
+  flags.rotate !== 'none' ||
+  flags.manifestPath !== undefined ||
+  flags.outDir !== undefined;
+
 const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
+  const gen = hasGenerateFlags(flags);
+  if (flags.bootstrap && flags.rotate !== 'none') {
+    failArg(
+      locale,
+      '--bootstrap 仅用于尚未首次部署的实例重新生成初始凭据, 不能与 --rotate / --rotate-all 同时使用',
+      '--bootstrap is only for re-emitting initial bundles before first deployment and cannot be combined with --rotate or --rotate-all',
+    );
+  }
   if (flags.local && flags.globalOnly) {
     failArg(
       locale,
@@ -131,11 +154,11 @@ const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
       `'init' exports starter templates and cannot be combined with manifest path '${flags.manifestPath}'`,
     );
   }
-  if (flags.initSchema && hasGenerateFlags(flags)) {
+  if (flags.initSchema && gen) {
     failArg(
       locale,
-      'init 子命令会直接导出 schema/参考清单, 不支持与 --dry-run / --out / --rotate / --new-fingerprint 组合使用',
-      "'init' cannot be combined with --dry-run, --out, --rotate, or --new-fingerprint",
+      'init 子命令会直接导出 schema/参考清单, 不支持与 --dry-run / --out / --rotate / --bootstrap / --new-fingerprint 组合使用',
+      "'init' cannot be combined with --dry-run, --out, --rotate, --bootstrap, or --new-fingerprint",
     );
   }
   if (flags.list && (flags.wizard || flags.initSchema)) {
@@ -147,14 +170,12 @@ const validateExclusiveModes = (flags: CliFlags, locale: Locale): void => {
   }
   if (
     flags.list &&
-    (flags.globalOnly ||
-      flags.manifestPath !== undefined ||
-      hasGenerateFlags(flags))
+    (flags.globalOnly || flags.manifestPath !== undefined || gen)
   ) {
     failArg(
       locale,
-      'list 子命令仅用于查看全局索引或当前目录清单, 不支持与 --global-only / 清单路径 / --dry-run / --out / --rotate / --new-fingerprint 组合使用',
-      "'list' only inspects inventory and cannot be combined with --global-only, a manifest path, --dry-run, --out, --rotate, or --new-fingerprint",
+      'list 子命令仅用于查看全局索引或当前目录清单, 不支持与 --global-only / 清单路径 / --dry-run / --out / --rotate / --bootstrap / --new-fingerprint 组合使用',
+      "'list' only inspects inventory and cannot be combined with --global-only, a manifest path, --dry-run, --out, --rotate, --bootstrap, or --new-fingerprint",
     );
   }
 };
@@ -312,6 +333,7 @@ export const parseCliArgs = (
     local: false,
     globalOnly: false,
     rotate: 'none',
+    bootstrap: false,
     newFingerprint: false,
     dryRun: false,
     json: false,
@@ -353,40 +375,21 @@ export const parseCliArgs = (
       continue;
     }
     if (arg === 'update' || arg === 'uninstall' || arg === 'lang') {
-      const hasDomainFlags =
-        flags.local ||
-        flags.globalOnly ||
-        flags.dryRun ||
-        flags.wizard ||
-        flags.initSchema ||
-        flags.list ||
-        flags.newFingerprint ||
-        flags.rotate !== 'none' ||
-        flags.manifestPath !== undefined ||
-        flags.outDir !== undefined;
-      if (hasHelpFlag && !hasDomainFlags) {
+      if (hasHelpFlag && !hasDomainFlag(flags)) {
         flags.help = true;
         i += 1;
         continue;
       }
-      if (arg === 'update') {
-        failArg(
-          locale,
-          'update 必须作为首个子命令使用 (正确用法: redd update [--check | --force | --pm <name> | --registry <url> | --verbose])',
-          "'update' must be the first subcommand (usage: redd update [--check | --force | --pm <name> | --registry <url> | --verbose])",
-        );
-      }
-      if (arg === 'uninstall') {
-        failArg(
-          locale,
-          'uninstall 必须作为首个子命令使用 (正确用法: redd uninstall [--dry-run | --keep-config | --yes])',
-          "'uninstall' must be the first subcommand (usage: redd uninstall [--dry-run | --keep-config | --yes])",
-        );
-      }
+      const usageMap: Record<'update' | 'uninstall' | 'lang', string> = {
+        update:
+          'redd update [--check | --force | --pm <name> | --registry <url> | --verbose]',
+        uninstall: 'redd uninstall [--dry-run | --keep-config | --yes]',
+        lang: 'redd lang [system|en|zh]',
+      };
       failArg(
         locale,
-        'lang 必须作为首个子命令使用 (正确用法: redd lang [system|en|zh])',
-        "'lang' must be the first subcommand (usage: redd lang [system|en|zh])",
+        `${arg} 必须作为首个子命令使用 (正确用法: ${usageMap[arg]})`,
+        `'${arg}' must be the first subcommand (usage: ${usageMap[arg]})`,
       );
     }
     if (arg === '--help' || arg === '-h') {
@@ -407,6 +410,8 @@ export const parseCliArgs = (
       flags.globalOnly = true;
     } else if (arg === '--json') {
       flags.json = true;
+    } else if (arg === '--bootstrap') {
+      flags.bootstrap = true;
     } else if (arg === '--new-fingerprint') {
       flags.newFingerprint = true;
     } else if (arg === '--rotate-all') {

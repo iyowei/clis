@@ -22,6 +22,7 @@ codd --local                   限定 codd ls / list 仅扫描当前目录清单
 codd --global-only             零当前目录落盘模式: 锁文件存全局 XDG 状态目录, 清单与 dist/ 存全局 XDG 数据目录 (零 cwd 写入)
 codd --rotate                  仅轮换业务库与备份账号密码 (保留指纹、root 与 keyFile, 一次性展示新凭据)
 codd --rotate-all              轮换包括 root 与 keyFile 在内的全部凭证 (仅限全新部署前, 一次性展示新凭据)
+codd --bootstrap               保留当前指纹并重出首次凭据与 .env.secrets / create-secret.sh (仅限尚未首次部署的实例; 与 --rotate* 互斥)
 codd --new-fingerprint         重新生成 12 位十六进制唯一实例指纹 (同机并行部署新实例)
 codd --dry-run                 只校验清单并预览公式推导结果, 零磁盘落盘、零凭据输出
 codd --json                    以结构化 JSON 格式输出 (覆盖生成/预览/init/list/lang/update/uninstall/-V/-h 及错误载荷, 并禁用交互向导)
@@ -37,7 +38,7 @@ codd -h, --help                输出帮助说明
 - `init` (`--init-schema`)、`list` (`ls`)、`--local` 与 `--global-only` 互斥规则:
   - `--local` 与 `--global-only` 全局互斥;
   - `init` 允许与 `--global-only` / `--json` / `--lang` 组合; `list` 允许与 `--local` / `--json` / `--lang` 组合 (禁止与 `--global-only` 组合);
-  - `init` 与 `list` 彼此互斥, 且均禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`--out`、`--rotate` / `--rotate-all`、`--new-fingerprint` 同时使用 (即便同时携带 `-h` / `--help` 或 `-V` / `--version` 亦以 `INVALID_ARGUMENT` 拒行)。
+  - `init` 与 `list` 彼此互斥, 且均禁止与 `wizard` (`-i` / `--wizard`)、清单路径、`--dry-run`、`--out`、`--rotate` / `--rotate-all`、`--bootstrap`、`--new-fingerprint` 同时使用 (即便同时携带 `-h` / `--help` 或 `-V` / `--version` 亦以 `INVALID_ARGUMENT` 拒行); `--bootstrap` 与 `--rotate` / `--rotate-all` 互斥。
 - `--json` 预嗅探与向导互斥: 入口预先提取 `--` 前是否包含 `--json` 以确保参数解析阶段的 `CliArgError` 也能输出结构化错误 JSON; 进入主流程后, 只要判定触发向导 (`opts.wizard` 或空白目录双流 TTY 无参启动) 且同时携带 `--json`, 立即抛出 `ConfigError` 拒行, 绝不进入交互式问答。
 - `-c` / `--config` 与 `-o` / `--out` 必须携带非空且不以 `-` 开头的取值; 缺值、紧跟另一旗标或 `--config=`/`--out=` 空串均报错退 `1`。
 - 遇到 `--` 后进入纯位置参数模式; 仅允许指定一份清单文件。
@@ -106,7 +107,7 @@ codd -h, --help                输出帮助说明
 
 - **本地伴生无敏锁 (`<manifestDir>/<stem>.lock.json`, `0644`)**: 与清单文件 1:1 绑定 (可安全提交 Git), 仅记录 `schemaVersion: 2`、`tool: "codd"`、`fingerprint`、`mode`、`name`、`targets`、系统账号名 (`rootUsername`/`backupUsername`) 与 `provisionedApps` 列表; 写入前强制经过 `@iyowei/db-state` `assertNoSensitiveKeys()` 红线检查, 损坏 JSON 或夹带敏感键一律抛 `ConfigError` 拒载。
 - **全局无敏 XDG 索引 (`$CODD_STATE_HOME/index.json` / `~/.local/state/codd/index.json`)**: 每次正式编译在排他文件锁内自动登记实例路径、伴生锁路径、指纹与目标宿主机/端口, 支撑跨目录 `codd ls`、裸名重跑与跨 `codd`/`redd` 宿主机+端口冲突预警; 同样受 `assertNoSensitiveKeys()` 保护。传 `--global-only` 时锁文件落盘于 `$CODD_STATE_HOME/instances/<fingerprint>.lock.json`, `dist/` 落盘于全局数据目录, `cwd` 零写入。
-- **运行期凭据物理拆分**: 本地彻底移除 `.codd-state/` 与 `*.credentials.txt`。Podman `.env` 纯无敏可随时覆写, `0600` `.env.secrets` 仅在首次建库或 `--new-fingerprint` 产出并由服务器长期持有; 二次无敏更新、增量新增业务库或 `--rotate`/`--rotate-all` 均不在 `dist/` 输出 `.env.secrets`, 而是按需在终端一次性展示 `ephemeralCredentials` 并提供 `make add-extra-app` / `make apply-secrets` (stdin) 或 K8s `patch-secret-apps.sh` 安全引导。
+- **运行期凭据物理拆分**: 本地彻底移除 `.codd-state/` 与 `*.credentials.txt`。Podman `.env` 纯无敏可随时覆写, `0600` `.env.secrets` 仅在首次建库、`--bootstrap` (仅限尚未首次部署的实例, 保留指纹) 或 `--new-fingerprint` 产出并由服务器长期持有; 纯非敏感二次更新若检测到旧 `dist/` 仍含常规 `.env.secrets` / `create-secret.sh`, 会原样保留并提示首次上传 / 线上清理 (防部署前改配置作废已存口令), 增量新增业务库或 `--rotate`/`--rotate-all` 则移除已过期的旧凭据文件并告警指引 `--bootstrap`, 仅按需在终端一次性展示 `ephemeralCredentials` 并提供 `make add-extra-app` / `make apply-secrets` (stdin) 或 K8s `patch-secret-apps.sh` 安全引导。
 - **`codd init` / `--init-schema`**: 默认在 `cwd` (传 `--global-only` 在全局数据目录) 经符号链接预检后写入 `deploy.schema.json`、`mongodb-2c2g.example.json` (已存在不覆盖) 与仅含 `dist/` + `.env.secrets` 的 `.gitignore`。
 
 ## 双运行时与产物自证规则

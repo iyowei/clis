@@ -262,6 +262,8 @@ export interface GenerateOptions {
   globalOnly?: boolean;
   /** 凭证轮换策略 (`'none'` 默认保留, `'apps'` 轮换业务与 backup/probe 且绝不动 admin/repl/sentinel, `'all'` 轮换全部账号) */
   rotate?: RotateMode;
+  /** 是否保留当前指纹并重新生成含 `.env.secrets` / `create-secret.sh` 的首次安装包 (仅适用于尚未部署的实例; 与 `rotate` 互斥) */
+  bootstrap?: boolean;
   /** 是否强制生成新实例指纹 (缺省 `false`, 复用伴生锁已有指纹) */
   newFingerprint?: boolean;
   /** 仅校验清单、测算公式与冲突检测, 不加锁、不落盘 (缺省 `false`) */

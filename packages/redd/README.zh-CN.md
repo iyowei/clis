@@ -17,7 +17,7 @@
 `@iyowei/redd` 是 `redd` 背后的 Redis 8 领域编译器引擎。调用方与 `infra` 仓库只需维护一份紧凑的声明式 `DeployManifest` (`redis-<name>.json`) 及其一对一无敏伴生锁 (`<stem>.lock.json`), 不必跨机手写 `redis.conf`、`rename-command`、内核 `sysctl` 或备份脚本 (禁止手写 `overrides` 与 `fingerprint`)。
 
 - **可安全入库的声明式源码与伴生锁**: `<stem>.lock.json` (`0644`, 带祖先链软链守卫与硬链排他写锁) 仅保存非敏感元数据 (12 位实例指纹、目标节点摘要、系统 ACL 用户名与 `provisionedApps` 列表), 绝不落盘任何明文口令。
-- **零明文配置与运行时凭据拆分**: Podman / Docker 部署包严格拆分纯无敏 `.env` (随时覆写) 与 `0600` `.env.secrets` (**仅**首次建库或 `--new-fingerprint` 产出, 服务器长期持有; 二次更新、增量加应用与 `--rotate`/`--rotate-all` 产出的 `dist/` 均 100% 零明文)。`users.acl.tmpl`、`redis.conf`、`sentinel.conf.init` 均不含静态密码, 容器启动与宿主机侧 `make acl-reload` / `.\redd.cmd acl-reload` 经 stdin 渲染 `/run/redd/users.acl`、`/run/redd/repl-auth.conf` 与 `/run/redd/probe.pass`; Kubernetes 二次更新或 `existingSecret` 场景不产出 `create-secret.sh`, 增量加应用时产出零明文 `patch-secret-apps.sh`。新凭据仅经 `result.ephemeralCredentials` 一次性返回。
+- **零明文配置与运行时凭据拆分**: Podman / Docker 部署包严格拆分纯无敏 `.env` (随时覆写) 与 `0600` `.env.secrets` (**仅**首次建库、`bootstrap: true` 或 `--new-fingerprint` 产出, 服务器长期持有; 二次更新、增量加应用与 `--rotate`/`--rotate-all` 产出的 `dist/` 均 100% 零明文)。`users.acl.tmpl`、`redis.conf`、`sentinel.conf.init` 均不含静态密码, 容器启动与宿主机侧 `make acl-reload` / `.\redd.cmd acl-reload` 经 stdin 渲染 `/run/redd/users.acl`、`/run/redd/repl-auth.conf` 与 `/run/redd/probe.pass`; Kubernetes 二次更新或 `existingSecret` 场景不产出 `create-secret.sh`, 增量加应用时产出零明文 `patch-secret-apps.sh`。新凭据仅经 `result.ephemeralCredentials` 一次性返回。
 - **最佳实践随编译器演进**: `generateBundle()` 将声明确定性地编译为自包含 Podman / Docker 或 Helm 运行套件; 当编译器演进出更严谨的加固与运维策略时, 升级后用同一份声明重新编译同步即可, 业务仓库只需消费 Redis 连接串。
 
 ## Redis 8 模板化装配特性 (Podman / Kubernetes)

@@ -166,7 +166,8 @@ describe('Podman 单节点、无敏伴生锁、密码轮换与 P0/P1 修复验�
         'tune-host:',
       );
 
-      // 场景 2: 二次更新无新账号 -> 不生成 .env.secrets 且无 ephemeralCredentials
+      // 场景 2: 模拟首次部署并清理本地 dist/ 后二次更新 -> 不生成 .env.secrets 且无 ephemeralCredentials
+      rmSync(b1, { recursive: true, force: true });
       const r2 = generateBundle({
         workDir: ws.tmpDir,
         manifestPath: mPath,
