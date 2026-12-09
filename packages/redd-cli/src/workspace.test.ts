@@ -152,8 +152,8 @@ describe('redd-cli workspace, companion lock & global index resolution', () => {
       '', // default apps
       '1', // linux
       '', // 127.0.0.1
-      '', // default backupDir
       '', // sshTarget
+      '', // default backupDir
       'y', // save manifest
       'redis-shared', // omitted .json
       'y', // confirm auto-.json

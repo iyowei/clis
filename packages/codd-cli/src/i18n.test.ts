@@ -467,10 +467,10 @@ describe('codd-cli --lang en / --lang en --json 错误与向导零 CJK 契约', 
       'app:appu',
       '1',
       '127.0.0.1',
-      '/etc/bak',
-      '/home/ops/srv/backups',
       'ssh -J jump host',
       '',
+      '/etc/bak',
+      '/home/ops/srv/backups',
     ].join('\n');
     const rWiz = runCodd(
       work,

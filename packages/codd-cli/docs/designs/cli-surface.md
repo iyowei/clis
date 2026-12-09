@@ -59,7 +59,7 @@ codd -h, --help                输出帮助说明
 2. **硬件与负载**: 选用预设 (`2c2g` / `4c8g` / `8c16g`) 或自定义 CPU/内存/磁盘与负载特征 (`balanced` / `write-heavy` / `read-heavy`), 立即调用 `computeSizing()` 渲染参数配比卡片。
 3. **业务库与最小权限账号**: 明确标注此处仅配置业务应用专用的最小权限 `readWrite` 访问账号 (集群管理员 `root` 与运维备份账号 `backup` 由 `codd` 自动生成高强度随机口令并仅在首次/轮换时一次性输出), 以 `db:user` 逗号分隔格式录入业务库, 禁止系统保留库 (`admin` / `local` / `config`) 与重复库名。
 4. **目标位置与落盘 (`src/wizard-manifest-save.ts`)**:
-   - Podman 拓扑收集节点操作系统 (`linux` / `macos`)、绑定 IP、安全绝对备份目录 (禁止 `..` 与 Shell 元字符, 拦截系统核心目录黑名单) 与可选 SSH 目标;
+   - Podman 拓扑依次收集节点操作系统 (`linux` / `macos`)、绑定 IP、可选 SSH 目标 (支持离线解析 `~/.ssh/config` 别名或 `user@host` 自动推导目标主机用户名) 与安全绝对备份目录 (禁止 `..` 与 Shell 元字符, 拦截系统核心目录黑名单);
    - K8s 拓扑收集合规 DNS 标签 Namespace 与可选 StorageClass;
    - **服务优先默认命名与 4 级同名冲突推导**: 默认文件名按 `mongodb-<name>.json` 推导 (含 `mongo` / `mongodb` / `mongo-*` / `mongodb-*` 前缀去重); 未传 `--global-only` 时默认保存在当前目录 (传 `--global-only` 时写入全局数据目录)。目标文件已存在时只读解析既有清单并提供双分支:
      - **原地更新已有实例 (保留指纹)**: 覆盖同名清单并复用既有 `<stem>.lock.json` 的指纹与线上凭据;

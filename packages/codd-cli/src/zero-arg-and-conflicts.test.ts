@@ -182,8 +182,8 @@ describe('§5.2 codd 无参智能探测 (§4.4.3) 与向导 4 级冲突命名 (�
       'app:appu', // apps
       '1', // linux
       '127.0.0.1', // bindIp
-      '/home/ops/bak', // backupDir
       'ops@ecs-sh', // sshTarget -> 触发第 1 级推导: mongodb-shared-ecs-sh.json
+      '/home/ops/bak', // backupDir
       'y', // save manifest
       '', // default: mongodb-shared.json -> 触发同名冲突菜单
       '2', // create new independent instance

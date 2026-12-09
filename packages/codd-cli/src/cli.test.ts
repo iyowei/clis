@@ -295,8 +295,8 @@ describe('CLI 端到端行为 (init 与向导)', () => {
         'app:appu', // apps
         '1', // os: linux
         '127.0.0.1', // bindIp
-        '/home/ops/srv/backups', // backupDir
         '', // sshTarget skip
+        '/home/ops/srv/backups', // backupDir
       ].join('\n');
       const pipeRes = spawnSync('bun', [cliEntry, 'wizard', '--dry-run'], {
         cwd: workDir,
@@ -319,17 +319,17 @@ describe('CLI 端到端行为 (init 与向导)', () => {
         'app:appu', // apps
         '1', // node1 linux
         '10.8.0.11', // node1 ip
-        '/home/ops/srv/backups', // node1 backup
         '', // node1 ssh
+        '/home/ops/srv/backups', // node1 backup
         '1', // node2 linux
         '10.8.0.11', // node2 duplicate ip -> 应拦截提示
         '10.8.0.12', // node2 corrected ip
-        '/home/ops/srv/backups', // node2 backup
         '', // node2 ssh
+        '/home/ops/srv/backups', // node2 backup
         '1', // node3 linux
         '10.8.0.13', // node3 ip
-        '/home/ops/srv/backups', // node3 backup
         '', // node3 ssh
+        '/home/ops/srv/backups', // node3 backup
       ].join('\n');
       const rsPipeRes = spawnSync('bun', [cliEntry, 'wizard', '--dry-run'], {
         cwd: workDir,
@@ -351,8 +351,8 @@ describe('CLI 端到端行为 (init 与向导)', () => {
         'app:appu', // apps
         '1', // os: linux
         '127.0.0.1', // bindIp
-        '/home/ops/srv/backups', // backupDir
         '', // sshTarget skip
+        '/home/ops/srv/backups', // backupDir
         'y', // 保存配置清单
         'deploy-recport.json', // 清单文件名
       ].join('\n');

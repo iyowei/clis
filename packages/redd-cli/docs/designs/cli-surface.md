@@ -86,7 +86,7 @@ redd -h, --help                输出帮助说明
 3. **业务最小权限 ACL 账号**:
    - 配置业务应用最小权限 ACL 账号 (`role:user[:keyPrefix]`, 默认 `app:appuser:app:`), 拦截系统保留账号与重复角色/用户名; 系统账号口令由 `redd` 自动生成并仅在首次/轮换时一次性输出。
 4. **目标位置、兜底校验与服务优先落盘 (`src/wizard-manifest-save.ts`)**:
-   - Podman / Docker 收集节点 OS (`linux` / `macos` / `windows`)、绑定 IPv4、安全绝对备份目录与可选 SSH 目标; K8s 收集 Namespace 与按需 `StorageClass`;
+   - Podman / Docker 依次收集节点 OS (`linux` / `macos` / `windows`)、绑定 IPv4、可选 SSH 目标 (支持离线解析 `~/.ssh/config` 别名或 `user@host` 推导目标主机用户名) 与安全绝对备份目录; K8s 收集 Namespace 与按需 `StorageClass`;
    - **服务优先默认命名与 4 级同名冲突推导**: 默认文件名按 `redis-<name>.json` 推导 (含 `redis` / `redis-*` 前缀去重); 未传 `--global-only` 默认保存到当前目录 (传 `--global-only` 保存到全局数据目录)。目标文件已存在时只读解析既有清单并提供双分支:
      - **原地更新已有实例 (保留指纹)**: 覆盖同名清单并复用既有 `<stem>.lock.json` 指纹与线上凭据;
      - **新建独立实例**: 按 4 级语义推导新默认文件名 (`宿主机/Namespace 不同` -> `内存配额不同` -> `负载特征不同` -> `递增编号 -2/-3...`), 经 `.json` 自动补全、软链守卫 `assertSafeManifestSavePath` 与原子落盘 `writeManifestAtomic` 写出。`--dry-run` 下跳过保存清单且零写盘。

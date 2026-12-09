@@ -285,8 +285,8 @@ describe('runWizard 4-step end-to-end flows', () => {
         '\r', // apps: default
         '1\r', // os: linux
         '\r', // bindIp: 127.0.0.1
-        '\r', // backupDir: default
         '\r', // sshTarget: empty
+        '\r', // backupDir: default
         'y\r', // save manifest: yes
         '\r', // filename: redis-shared.json
       ],
@@ -330,8 +330,8 @@ describe('runWizard 4-step end-to-end flows', () => {
         '\r', // apps: default
         '3\r', // os: windows
         '\r', // bindIp: 127.0.0.1
-        '\r', // backupDir: default Windows path
         '\r', // sshTarget: empty (local deploy)
+        '\r', // backupDir: default Windows path
         'n\r', // one-off (skip save)
       ],
       () => runWizard(work),
@@ -352,8 +352,8 @@ describe('runWizard 4-step end-to-end flows', () => {
         '\r', // apps
         '1\r', // os: linux
         '\r', // bindIp
-        '\r', // backupDir
         '\r', // sshTarget
+        '\r', // backupDir
         'y\r', // save manifest: yes
         'woz-redis-deploy\r', // omitted .json -> auto-appends .json
         'n\r', // re-enter instead of confirming
@@ -388,8 +388,8 @@ describe('runWizard 4-step end-to-end flows', () => {
         // Node 1
         '1\r',
         '10.0.0.11\r',
-        '\r',
         ['bad ssh target\r', '\u0015ops@10.0.0.11\r'],
+        '\r',
         // Node 2 (duplicate bindIp 10.0.0.11 rejected, retries with 10.0.0.12)
         '1\r',
         ['10.0.0.11\r', '\u001510.0.0.12\r'],

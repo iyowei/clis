@@ -176,8 +176,8 @@ describe('§5.4 Zero-arg manifest smart detection & wizard 4-tier conflict namin
       '', // default apps
       '1', // linux
       '', // 127.0.0.1
-      '', // default backupDir
       'ops@10.0.0.55', // distinct SSH host -> Tier 1 suggestion redis-shared-10-0-0-55.json
+      '', // default backupDir (inferred from ops@10.0.0.55)
       'y', // save manifest
       '', // accept default redis-shared.json -> hits conflict prompt
       '2', // create new independent instance (suggested)

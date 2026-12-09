@@ -204,8 +204,8 @@ describe('codd-cli local companion lock & --global-only E2E', () => {
       'app:appu', // apps
       '1', // linux
       '127.0.0.1', // bindIp
-      '/home/ops/srv/backups', // backupDir
       '', // sshTarget
+      '/home/ops/srv/backups', // backupDir
       'y', // save manifest
       '', // default file: mongodb-shared.json
     ].join('\n');

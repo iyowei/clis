@@ -1,9 +1,10 @@
 /**
  * 交互式向导分步收集与校验器 (硬件、持久化、ACL 应用账号、Podman 节点、K8s 目标)。
  */
-import { homedir } from 'node:os';
-
-import { dedupeStackNameSegment } from '@iyowei/db-state';
+import {
+  dedupeStackNameSegment,
+  formatDefaultBackupDir,
+} from '@iyowei/db-state';
 import {
   type AppInput,
   DNS_LABEL_RE,
@@ -353,37 +354,16 @@ export const collectPodmanNodes = async (
         return null;
       },
     });
-    const backupSlug = dedupeStackNameSegment('redis', instanceName);
-    let defaultBackup: string;
-    if (os === 'windows') {
-      const candidateHome =
-        process.platform === 'win32'
-          ? `${homedir()}\\redd-backups\\${backupSlug}`
-          : '';
-      defaultBackup =
-        candidateHome && validateSafeAbsPath(candidateHome, 'windows') === null
-          ? candidateHome
-          : `C:\\Users\\dev\\redd-backups\\${backupSlug}`;
-    } else if (os === 'macos') {
-      defaultBackup = `/Users/ops/srv/backups/${backupSlug}`;
-    } else {
-      defaultBackup = `/var/backups/redd/${backupSlug}`;
-    }
-    const backupDir = await askText({
-      label: rt(
-        `${labelPrefix}服务器备份绝对目录?`,
-        `${labelPrefix}Absolute backup directory?`,
-      ),
-      summaryLabel: rt(`${labelPrefix}备份目录`, `${labelPrefix}Backup Dir`),
-      defaultVal: defaultBackup,
-      validate: (v) => validateSafeAbsPath(v, os, locale),
-    });
     const sshRaw = await askText({
       label: rt(
         `${labelPrefix}SSH 连接目标 (可选, 本机部署直接回车跳过)?`,
         `${labelPrefix}SSH target (optional, Enter to skip for local deploy)?`,
       ),
       summaryLabel: rt(`${labelPrefix}SSH 目标`, `${labelPrefix}SSH Target`),
+      hint: rt(
+        '支持 user@host、~/.ssh/config 别名 (如 woz) 或 ssh 命令; 将据此自动推导目标备份目录用户名',
+        'Accepts user@host, ~/.ssh/config alias, or ssh command; used to infer the default backup user',
+      ),
       placeholder: 'ops@10.0.0.11',
       validate: (v) => {
         if (v.trim() === '') return null;
@@ -395,12 +375,33 @@ export const collectPodmanNodes = async (
         }
       },
     });
+    const sshTrimmed = sshRaw.trim();
+    const backupSlug = dedupeStackNameSegment('redis', instanceName);
+    const defaultBackup = formatDefaultBackupDir({
+      tool: 'redd',
+      targetOs: os,
+      instanceName,
+      ...(sshTrimmed !== '' ? { sshTarget: sshTrimmed } : {}),
+    });
+    const backupDir = await askText({
+      label: rt(
+        `${labelPrefix}服务器备份绝对目录?`,
+        `${labelPrefix}Absolute backup directory?`,
+      ),
+      summaryLabel: rt(`${labelPrefix}备份目录`, `${labelPrefix}Backup Dir`),
+      hint: rt(
+        `已按目标主机用户推导默认值; 按 Tab 可直接修改, 生成时自动附带 /${backupSlug}-<指纹>`,
+        `Inferred from target SSH/local user; press Tab to edit; appends /${backupSlug}-<fp> automatically`,
+      ),
+      defaultVal: defaultBackup,
+      validate: (v) => validateSafeAbsPath(v, os, locale),
+    });
     nodes.push({
       ...(count > 1 ? { name: `node${i + 1}`, host: bindIp } : {}),
       os,
       bindIp,
       backupDir,
-      ...(sshRaw.trim() !== '' ? { sshTarget: sshRaw.trim() } : {}),
+      ...(sshTrimmed !== '' ? { sshTarget: sshTrimmed } : {}),
     });
   }
   return nodes;

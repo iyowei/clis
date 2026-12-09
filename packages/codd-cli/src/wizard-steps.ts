@@ -1,8 +1,6 @@
 /**
  * 交互式向导子步骤收集器 (支持中英双语): 硬件配额、业务库校验、Podman 节点与 Kubernetes 配置。
  */
-import { userInfo } from 'node:os';
-
 import {
   type DeployMode,
   HARDWARE_BOUNDS,
@@ -14,24 +12,13 @@ import {
   validateNodeBindIp,
   validateSafeAbsPath,
 } from '@iyowei/codd';
-import { dedupeStackNameSegment } from '@iyowei/db-state';
+import {
+  dedupeStackNameSegment,
+  formatDefaultBackupDir,
+} from '@iyowei/db-state';
 
 import { ct, getCoddLocale } from './i18n.ts';
 import { askText, printSubGroup, selectOption } from './ui/index.ts';
-
-const detectMacDefaultBackupRoot = (): string => {
-  if (process.platform === 'darwin') {
-    try {
-      const u = userInfo().username;
-      if (u && u !== 'root' && /^[A-Za-z0-9._-]+$/.test(u)) {
-        return `/Users/${u}/srv/backups`;
-      }
-    } catch {
-      // ignore and fallback
-    }
-  }
-  return '/Users/ops/srv/backups';
-};
 
 export const validateAppsInput = (v: string): string | null => {
   const entries = v
@@ -247,7 +234,6 @@ export const collectPodmanNodes = async (
   const count = mode === 'single' ? 1 : 3;
   const nodes: NodeInput[] = [];
   const usedBindIps = new Set<string>();
-  const macBackupDefault = detectMacDefaultBackupRoot();
 
   for (let i = 0; i < count; i += 1) {
     const defName = mode === 'single' ? 'main' : `node${i + 1}`;
@@ -336,29 +322,6 @@ export const collectPodmanNodes = async (
     });
     usedBindIps.add(bindIp);
 
-    const defBackup =
-      nodeOs === 'macos' ? macBackupDefault : '/home/ops/srv/backups';
-    const backupSeg = dedupeStackNameSegment('mongo', name);
-    const backupDir = await askText({
-      label: ct(
-        '服务器上的数据库备份存放在哪个文件夹?',
-        'Backup root directory on the target server?',
-      ),
-      summaryLabel: ct(`${defName} 备份根目录`, `${defName} Backup Dir`),
-      hint:
-        nodeOs === 'macos'
-          ? ct(
-              `填【目标 Mac 服务器】上的绝对路径 (如 /Users/... 或外挂盘 /Volumes/..., 避开 /System、/etc 等系统目录)。按 Tab 可修改默认路径; 自动加上 /${backupSeg}-<指纹> 防重名`,
-              `Absolute path on the target Mac (e.g. /Users/... or /Volumes/...); appends /${backupSeg}-<fp>`,
-            )
-          : ct(
-              `填【目标 Linux 服务器】上的绝对路径 (避开 /proc、/etc、/usr/bin 等系统目录)。按 Tab 可修改默认路径; 自动加上 /${backupSeg}-<指纹> 防重名`,
-              `Absolute path on the target Linux host; automatically appends /${backupSeg}-<fp>`,
-            ),
-      defaultVal: defBackup,
-      validate: (v) => validateSafeAbsPath(v, nodeOs, getCoddLocale()),
-    });
-
     const sshRaw = await askText({
       label: ct(
         '服务器的 SSH 目标地址或命令 (选填, 可直接回车跳过)',
@@ -366,8 +329,8 @@ export const collectPodmanNodes = async (
       ),
       summaryLabel: ct(`${defName} SSH 地址`, `${defName} SSH Target`),
       hint: ct(
-        '支持填 root@192.168.1.10、~/.ssh/config 主机名, 或粘贴 ssh myserver 命令。仅用于拼好 rsync 上传命令, 不会现在连服务器',
-        'Accepts user@host, ~/.ssh/config alias, or ssh command; only formats rsync commands locally',
+        '支持填 root@192.168.1.10、~/.ssh/config 主机名, 或粘贴 ssh myserver 命令。仅用于拼好 rsync 上传命令并自动推导备份目录用户名, 不会现在连服务器',
+        'Accepts user@host, ~/.ssh/config alias, or ssh command; formats rsync commands and infers backup user locally',
       ),
       placeholder: ct(
         '填 账号@IP、主机别名或 ssh 命令, 不填按 Enter 跳过',
@@ -393,6 +356,33 @@ export const collectPodmanNodes = async (
     const sshNormalized = sshRaw
       ? parseSshInput(sshRaw, 'sshTarget', getCoddLocale()).normalized
       : '';
+
+    const defBackup = formatDefaultBackupDir({
+      tool: 'codd',
+      targetOs: nodeOs,
+      instanceName: name,
+      ...(sshNormalized ? { sshTarget: sshNormalized } : {}),
+    });
+    const backupSeg = dedupeStackNameSegment('mongo', name);
+    const backupDir = await askText({
+      label: ct(
+        '服务器上的数据库备份存放在哪个文件夹?',
+        'Backup root directory on the target server?',
+      ),
+      summaryLabel: ct(`${defName} 备份根目录`, `${defName} Backup Dir`),
+      hint:
+        nodeOs === 'macos'
+          ? ct(
+              `填【目标 Mac 服务器】上的绝对路径 (如 /Users/... 或外挂盘 /Volumes/..., 避开 /System、/etc 等系统目录)。按 Tab 可修改默认路径; 自动加上 /${backupSeg}-<指纹> 防重名`,
+              `Absolute path on the target Mac (e.g. /Users/... or /Volumes/...); appends /${backupSeg}-<fp>`,
+            )
+          : ct(
+              `填【目标 Linux 服务器】上的绝对路径 (避开 /proc、/etc、/usr/bin 等系统目录)。按 Tab 可修改默认路径; 自动加上 /${backupSeg}-<指纹> 防重名`,
+              `Absolute path on the target Linux host; automatically appends /${backupSeg}-<fp>`,
+            ),
+      defaultVal: defBackup,
+      validate: (v) => validateSafeAbsPath(v, nodeOs, getCoddLocale()),
+    });
 
     nodes.push({
       name: defName,
