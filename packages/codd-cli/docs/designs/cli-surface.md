@@ -106,7 +106,7 @@ codd -h, --help                输出帮助说明
 ## 无敏伴生锁 (`<stem>.lock.json`) 与全局索引契约
 
 - **本地伴生无敏锁 (`<manifestDir>/<stem>.lock.json`, `0644`)**: 与清单文件 1:1 绑定 (可安全提交 Git), 仅记录 `schemaVersion: 2`、`tool: "codd"`、`fingerprint`、`mode`、`name`、`targets`、系统账号名 (`rootUsername`/`backupUsername`) 与 `provisionedApps` 列表; 写入前强制经过 `@iyowei/db-state` `assertNoSensitiveKeys()` 红线检查, 损坏 JSON 或夹带敏感键一律抛 `ConfigError` 拒载。
-- **全局无敏 XDG 索引 (`$CODD_STATE_HOME/index.json` / `~/.local/state/codd/index.json`)**: 每次正式编译在排他文件锁内自动登记实例路径、伴生锁路径、指纹与目标宿主机/端口, 支撑跨目录 `codd ls`、裸名重跑与跨 `codd`/`redd` 宿主机+端口冲突预警; 同样受 `assertNoSensitiveKeys()` 保护。传 `--global-only` 时锁文件落盘于 `$CODD_STATE_HOME/instances/<fingerprint>.lock.json`, `dist/` 落盘于全局数据目录, `cwd` 零写入。
+- **全局无敏 XDG 索引 (`$CODD_STATE_HOME/index.json` / `~/.local/state/codd/index.json`)**: 每次正式编译在排他文件锁内自动登记实例路径、伴生锁路径、指纹与目标宿主机/端口, 支撑跨目录 `codd ls`、裸名重跑与跨 `codd`/`redd` 端口冲突预警; 同样受 `assertNoSensitiveKeys()` 保护。传 `--global-only` 时锁文件落盘于 `$CODD_STATE_HOME/instances/<fingerprint>.lock.json`, `dist/` 落盘于全局数据目录, `cwd` 零写入。
 - **运行期凭据物理拆分**: 本地彻底移除 `.codd-state/` 与 `*.credentials.txt`。Podman `.env` 纯无敏可随时覆写, `0600` `.env.secrets` 仅在首次建库、`--bootstrap` (仅限尚未首次部署的实例, 保留指纹) 或 `--new-fingerprint` 产出并由服务器长期持有; 纯非敏感二次更新若检测到旧 `dist/` 仍含常规 `.env.secrets` / `create-secret.sh`, 会原样保留并提示首次上传 / 线上清理 (防部署前改配置作废已存口令), 增量新增业务库或 `--rotate`/`--rotate-all` 则移除已过期的旧凭据文件并告警指引 `--bootstrap`, 仅按需在终端一次性展示 `ephemeralCredentials` 并提供 `make add-extra-app` / `make apply-secrets` (stdin) 或 K8s `patch-secret-apps.sh` 安全引导。
 - **`codd init` / `--init-schema`**: 默认在 `cwd` (传 `--global-only` 在全局数据目录) 经符号链接预检后写入 `deploy.schema.json`、`mongodb-2c2g.example.json` (已存在不覆盖) 与仅含 `dist/` + `.env.secrets` 的 `.gitignore`。
 
