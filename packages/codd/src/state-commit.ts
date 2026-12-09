@@ -3,7 +3,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 import {
   DbStateError,
@@ -11,8 +11,10 @@ import {
   buildEndpointsFromTargets,
   buildEphemeralNotice,
   collectActiveConflictCandidates,
+  defaultManifestFileName,
   detectEndpointConflicts,
   formatEndpointConflictWarning,
+  readGlobalIndex,
   upsertGlobalIndexEntry,
 } from '@iyowei/db-state';
 
@@ -22,7 +24,11 @@ import type { ComputedSizing } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
 import { type CoddCredentialPlan, planCoddCredentials } from './state-plan.ts';
 import {
+  assertSafeStateFile,
+  deriveCompanionLockPath,
   deriveGlobalOnlyLockPath,
+  joinRawUncollapsed,
+  readInstanceLock,
   removeDirBestEffort,
   writeInstanceLock,
 } from './state.ts';
@@ -31,11 +37,66 @@ import {
   type DeployManifest,
   type DeployMode,
   type EphemeralCredentials,
+  type GenerateOptions,
   type GenerateResult,
   type InstanceLock,
   type RotateMode,
   type TargetSummary,
 } from './types.ts';
+
+export const resolveLockFileTarget = (opts: {
+  options: GenerateOptions;
+  workDir: string;
+  rawWorkDir: string;
+  manifest: DeployManifest;
+  manifestAbsPath: string | null;
+  globalIndexFile: string;
+}): { lockFile: string; prevLock: InstanceLock | null } => {
+  const {
+    options,
+    workDir,
+    rawWorkDir,
+    manifest,
+    manifestAbsPath,
+    globalIndexFile,
+  } = opts;
+  if (options.lockFile) {
+    const rawLock = joinRawUncollapsed(rawWorkDir, options.lockFile);
+    assertSafeStateFile(rawLock, options.locale);
+    const lockFile = resolve(workDir, options.lockFile);
+    return { lockFile, prevLock: readInstanceLock(lockFile, options.locale) };
+  }
+  if (options.globalOnly) {
+    if (!options.newFingerprint && existsSync(globalIndexFile)) {
+      let idx: ReturnType<typeof readGlobalIndex>;
+      try {
+        idx = readGlobalIndex(globalIndexFile, 'codd', options.locale);
+      } catch (err) {
+        if (err instanceof DbStateError) throw new ConfigError(err.message);
+        throw err;
+      }
+      const matched = Object.values(idx.entries).find(
+        (e) =>
+          e.storage === 'global-only' &&
+          e.mode === manifest.mode &&
+          e.name === manifest.name &&
+          existsSync(e.lockPath),
+      );
+      if (matched) {
+        return {
+          lockFile: matched.lockPath,
+          prevLock: readInstanceLock(matched.lockPath, options.locale),
+        };
+      }
+    }
+    return { lockFile: '', prevLock: null };
+  }
+  const anchorManifest =
+    manifestAbsPath ??
+    resolve(workDir, defaultManifestFileName('codd', manifest.name));
+  const lockFile = deriveCompanionLockPath(anchorManifest);
+  return { lockFile, prevLock: readInstanceLock(lockFile, options.locale) };
+};
 
 export const runConflictCheck = (opts: {
   targets: readonly TargetSummary[];

@@ -4,14 +4,12 @@
  * -> `emit-podman.ts` / `emit-k8s.ts` -> 原子写锁 + staging 切换 + 全局 XDG `index.json` 登记。
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import {
   DbStateError,
-  defaultManifestFileName,
   ensureSafeDir,
-  readGlobalIndex,
   resolveGlobalIndexPath,
   resolveGlobalStateDir,
   resolvePeerToolStateDir,
@@ -26,6 +24,7 @@ import {
   buildEphemeralPayload,
   commitStagedBundles,
   registerGlobalIndexEntry,
+  resolveLockFileTarget,
   runConflictCheck,
   runDryRunPreview,
 } from './state-commit.ts';
@@ -33,7 +32,6 @@ import { planCoddCredentials } from './state-plan.ts';
 import {
   assertSafeStateDir,
   assertSafeStateFile,
-  deriveCompanionLockPath,
   deriveGlobalOnlyLockPath,
   joinRawUncollapsed,
   readInstanceLock,
@@ -99,56 +97,6 @@ const loadManifestInput = (
       ),
     );
   }
-};
-
-const resolveLockFileTarget = (opts: {
-  options: GenerateOptions;
-  workDir: string;
-  rawWorkDir: string;
-  manifest: DeployManifest;
-  manifestAbsPath: string | null;
-  globalIndexFile: string;
-}): { lockFile: string; prevLock: InstanceLock | null } => {
-  const {
-    options,
-    workDir,
-    rawWorkDir,
-    manifest,
-    manifestAbsPath,
-    globalIndexFile,
-  } = opts;
-  if (options.lockFile) {
-    const rawLock = joinRawUncollapsed(rawWorkDir, options.lockFile);
-    assertSafeStateFile(rawLock, options.locale);
-    const lockFile = resolve(workDir, options.lockFile);
-    return { lockFile, prevLock: readInstanceLock(lockFile, options.locale) };
-  }
-  if (options.globalOnly) {
-    if (!options.newFingerprint && existsSync(globalIndexFile)) {
-      const idx = wrapDbErr(() =>
-        readGlobalIndex(globalIndexFile, 'codd', options.locale),
-      );
-      const matched = Object.values(idx.entries).find(
-        (e) =>
-          e.storage === 'global-only' &&
-          e.mode === manifest.mode &&
-          e.name === manifest.name &&
-          existsSync(e.lockPath),
-      );
-      if (matched) {
-        return {
-          lockFile: matched.lockPath,
-          prevLock: readInstanceLock(matched.lockPath, options.locale),
-        };
-      }
-    }
-    return { lockFile: '', prevLock: null };
-  }
-  const anchorManifest =
-    manifestAbsPath ??
-    resolve(workDir, defaultManifestFileName('codd', manifest.name));
-  const lockFile = deriveCompanionLockPath(anchorManifest);
-  return { lockFile, prevLock: readInstanceLock(lockFile, options.locale) };
 };
 
 const runLockedGenerate = (ctx: {
