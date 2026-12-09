@@ -5,9 +5,7 @@ import {
   type Locale,
   alignHelpRow,
   computeHelpDescColumn,
-  sanitizeCliText,
 } from '@iyowei/cli-i18n';
-import { formatEphemeralCredentialsCard } from '@iyowei/db-state';
 import { type GenerateResult } from '@iyowei/redd';
 
 import { type InitExportResult, exportSchemaAndSample } from './cli-init.ts';
@@ -16,7 +14,9 @@ import { displayWidth, getTermCols } from './ui/ansi.ts';
 import {
   palette,
   printAlert,
+  printEphemeralCredentialsCard,
   printHeader,
+  printNextSteps,
   printSummaryCard,
   wrapWidgetText,
 } from './ui/index.ts';
@@ -337,27 +337,16 @@ export const printBundleOutcome = (
     ],
   );
 
+  const locale = getReddLocale();
   if (!dryRun && res.ephemeralCredentials !== undefined) {
-    const lines = formatEphemeralCredentialsCard(res.ephemeralCredentials, {
-      locale: getReddLocale(),
-    });
-    for (const line of lines) {
-      console.log(line);
-    }
+    printEphemeralCredentialsCard(res.ephemeralCredentials, { locale });
   }
 
-  console.log('');
-  console.log(
-    `  ${palette.title(
-      dryRun
-        ? rt('预览结论:', 'Preview Summary:')
-        : rt('接下来只需按顺序执行:', 'Next steps:'),
-    )}`,
+  printNextSteps(
+    dryRun
+      ? rt('预览结论', 'Preview Summary')
+      : rt('接下来只需按顺序执行', 'Next Steps'),
+    res.nextSteps,
+    { locale, dryRun },
   );
-  for (let idx = 0; idx < res.nextSteps.length; idx += 1) {
-    console.log(
-      `    ${palette.blue(`${idx + 1}.`, true)}  ${palette.mono(sanitizeCliText(res.nextSteps[idx]!))}`,
-    );
-  }
-  console.log('');
 };

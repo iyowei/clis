@@ -66,7 +66,7 @@ codd -h, --help                输出帮助说明
 
 ### 终端交互与降级纪律
 
-- **宽字符与零宽字符**: `charWidth` 对 CJK / Emoji 计 2 列, 对 `\p{Mn}` 组合标记、变体选择符与零宽控制符计 0 列; `widgets` 与一次性凭据卡片 (`formatEphemeralCredentialsCard`, 严格 `<= 80` 列) 在落框前统一按 `\r?\n` 拆行。
+- **宽字符与零宽字符**: `charWidth` 对 CJK / Emoji 计 2 列, 对 `\p{Mn}` 组合标记、变体选择符与零宽控制符计 0 列; `ui/widgets.ts` 与 `ui/outcome-widgets.ts` (一次性凭据卡片与后续步骤视图, 纯文本回退 `formatEphemeralCredentialsCard` 严格 `<= 80` 列) 统一按 `\r?\n` 拆行并按可见列宽折行, 同时对口令、`keyFile`、URI 与 Shell 命令保留独立无右框行确保终端安全复制。
 - **色彩主题与双流降级**: 支持 `CODD_THEME=light|dark` (回退 `COLORFGBG`, 默认深色); `Apple_Terminal` 降级 256 色; `stdout` 与 `stderr` 独立判定 `isTTY`, `NO_COLOR` 或 `TERM=dumb` 严格零 ANSI 纯文本。
 - **信号与异常清理**: Raw mode 全程监听 `stdin` 的 `end`/`close` 与 `stdout` 的 `resize`, 任一退出/取消 (`Ctrl+C`) 路径恢复终端并抛 `PromptCancelledError` 收口为退出码 `130`。
 
@@ -105,7 +105,7 @@ codd -h, --help                输出帮助说明
 ## 无敏伴生锁 (`<stem>.lock.json`) 与全局索引契约
 
 - **本地伴生无敏锁 (`<manifestDir>/<stem>.lock.json`, `0644`)**: 与清单文件 1:1 绑定 (可安全提交 Git), 仅记录 `schemaVersion: 2`、`tool: "codd"`、`fingerprint`、`mode`、`name`、`targets`、系统账号名 (`rootUsername`/`backupUsername`) 与 `provisionedApps` 列表; 写入前强制经过 `@iyowei/db-state` `assertNoSensitiveKeys()` 红线检查, 损坏 JSON 或夹带敏感键一律抛 `ConfigError` 拒载。
-- **全局无敏 XDG 索引 (`$CODD_STATE_HOME/index.json` / `~/.local/state/codd/index.json`)**: 每次正式编译在排他文件锁内自动登记实例路径、伴生锁路径、指纹与目标宿主机/端口, 支撑跨目录 `codd ls`、裸名重跑与跨 `codd`/`redd` 端口冲突预警; 同样受 `assertNoSensitiveKeys()` 保护。传 `--global-only` 时锁文件落盘于 `$CODD_STATE_HOME/instances/<fingerprint>.lock.json`, `dist/` 落盘于全局数据目录, `cwd` 零写入。
+- **全局无敏 XDG 索引 (`$CODD_STATE_HOME/index.json` / `~/.local/state/codd/index.json`)**: 每次正式编译在排他文件锁内自动登记实例路径、伴生锁路径、指纹与目标宿主机/端口, 支撑跨目录 `codd ls`、裸名重跑与跨 `codd`/`redd` 宿主机+端口冲突预警; 同样受 `assertNoSensitiveKeys()` 保护。传 `--global-only` 时锁文件落盘于 `$CODD_STATE_HOME/instances/<fingerprint>.lock.json`, `dist/` 落盘于全局数据目录, `cwd` 零写入。
 - **运行期凭据物理拆分**: 本地彻底移除 `.codd-state/` 与 `*.credentials.txt`。Podman `.env` 纯无敏可随时覆写, `0600` `.env.secrets` 仅在首次建库或 `--new-fingerprint` 产出并由服务器长期持有; 二次无敏更新、增量新增业务库或 `--rotate`/`--rotate-all` 均不在 `dist/` 输出 `.env.secrets`, 而是按需在终端一次性展示 `ephemeralCredentials` 并提供 `make add-extra-app` / `make apply-secrets` (stdin) 或 K8s `patch-secret-apps.sh` 安全引导。
 - **`codd init` / `--init-schema`**: 默认在 `cwd` (传 `--global-only` 在全局数据目录) 经符号链接预检后写入 `deploy.schema.json`、`mongodb-2c2g.example.json` (已存在不覆盖) 与仅含 `dist/` + `.env.secrets` 的 `.gitignore`。
 

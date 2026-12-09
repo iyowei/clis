@@ -68,7 +68,7 @@ redd -h, --help                输出帮助说明
 
 终端渲染、色彩降级与按键会话原语集中实现于 `src/ui/`:
 
-- **宽字符、零宽字符与折行防撑裂**: `charWidth` (`@iyowei/cli-tty`) 对宽字符计 2 列、组合标记与控制符计 0 列; `ui/widgets.ts` 与一次性凭据卡片 (`formatEphemeralCredentialsCard`, 严格 `<= 80` 列) 剥除 ANSI、双向符与控制符后按可见列宽折行。
+- **宽字符、零宽字符与折行防撑裂**: `charWidth` (`@iyowei/cli-tty`) 对宽字符计 2 列、组合标记与控制符计 0 列; `ui/widgets.ts` 与 `ui/outcome-widgets.ts` (一次性凭据卡片与后续执行步骤视图, 底层纯文本回退 `formatEphemeralCredentialsCard` 严格 `<= 80` 列) 剥除 ANSI、双向符与控制符后按可见列宽折行, 同时对口令、URI 与 Shell 命令保持独立无右框行以便终端干净复制。
 - **双流独立 `isTTY`、`NO_COLOR` 与 `TERM=dumb` 降级**: `stdout` 与 `stderr` 各自独立判定 `isTTY`; `TERM=dumb` 或非 TTY 管道自动降级为 `createLineQueueReader` 行队列问答, 遇 EOF 或 `SIGINT` 抛 `PromptCancelledError` 退 `130`。
 - **Raw-Mode 键盘操作与信号收口**: `withRawModeSession` 托管单选、确认、文本输入与 `resize` 防抖; `Ctrl+C` / `Ctrl+D` / `SIGINT` 恢复光标并退 `130`; `SIGTERM` / `SIGHUP` 恢复终端后向自身重发原信号 (重发失败分别回退 `143` / `129`)。
 

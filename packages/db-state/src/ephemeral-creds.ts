@@ -1,5 +1,5 @@
 /**
- * 一次性终端凭据卡片模型、`--json` `ephemeralCredentials` 载荷构造与渲染原语。
+ * 一次性终端凭据卡片模型、`--json` `ephemeralCredentials` 载荷构造与纯文本渲染原语。
  * 凭据仅在首次创建、增量新增、显式 `--rotate` 或 `--rotate-all` 时构造与展示, 绝不写入本地状态文件。
  */
 import { type DbStateLocale, dbLoc } from './types.ts';
@@ -44,7 +44,8 @@ export const buildCleanupDistHint = (locale?: DbStateLocale): string =>
     'After uploading the bundle and verifying the service is healthy, remove the temporary local dist/ directory (which contains initial .env.secrets or create-secret.sh).',
   );
 
-const reasonLabel = (
+/** 返回一次性凭据生成原因的本地化短标签 (供 CLI 终端卡片与纯文本回退共用单一事实来源) */
+export const formatEphemeralReasonLabel = (
   reason: EphemeralCredentialReason,
   locale?: DbStateLocale,
 ): string => {
@@ -76,39 +77,135 @@ const reasonLabel = (
   }
 };
 
+const isWideCodePoint = (cp: number): boolean =>
+  cp === 0x3000 ||
+  (cp >= 0x1100 && cp <= 0x115f) ||
+  (cp >= 0x2e80 && cp <= 0xa4cf) ||
+  (cp >= 0xac00 && cp <= 0xd7a3) ||
+  (cp >= 0xf900 && cp <= 0xfaff) ||
+  (cp >= 0xfe10 && cp <= 0xfe19) ||
+  (cp >= 0xfe30 && cp <= 0xfe6f) ||
+  (cp >= 0xff01 && cp <= 0xff60) ||
+  (cp >= 0xffe0 && cp <= 0xffe6) ||
+  (cp >= 0x1f300 && cp <= 0x1faff) ||
+  (cp >= 0x20000 && cp <= 0x3fffd);
+
+const plainCharWidth = (ch: string): number => {
+  const cp = ch.codePointAt(0) ?? 0;
+  if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return 0;
+  return isWideCodePoint(cp) ? 2 : 1;
+};
+
+const plainDisplayWidth = (text: string): number => {
+  let w = 0;
+  for (const ch of text) w += plainCharWidth(ch);
+  return w;
+};
+
+const padPlainEnd = (text: string, targetWidth: number): string => {
+  const gap = Math.max(0, targetWidth - plainDisplayWidth(text));
+  return `${text}${' '.repeat(gap)}`;
+};
+
+const wrapPlainText = (text: string, maxCols: number): string[] => {
+  const limit = Math.max(16, maxCols);
+  const out: string[] = [];
+  for (const rawParagraph of text.replace(/\r\n?/g, '\n').split('\n')) {
+    const clean = rawParagraph.trim();
+    if (!clean) {
+      out.push('');
+      continue;
+    }
+    let line = '';
+    let lineW = 0;
+    let lastSpaceIdx = -1;
+    for (const ch of clean) {
+      const cw = plainCharWidth(ch);
+      if (lineW + cw > limit && line.length > 0) {
+        if (lastSpaceIdx > 0 && cw === 1 && ch !== ' ') {
+          const head = line.slice(0, lastSpaceIdx).trimEnd();
+          const tail = line.slice(lastSpaceIdx + 1);
+          out.push(head);
+          line = tail + ch;
+          lineW = plainDisplayWidth(line);
+          lastSpaceIdx = line.lastIndexOf(' ');
+        } else {
+          out.push(line.trimEnd());
+          line = ch === ' ' ? '' : ch;
+          lineW = plainDisplayWidth(line);
+          lastSpaceIdx = line === ' ' ? 0 : -1;
+        }
+        continue;
+      }
+      if (ch === ' ') lastSpaceIdx = line.length;
+      line += ch;
+      lineW += cw;
+    }
+    if (line.trimEnd().length > 0) out.push(line.trimEnd());
+  }
+  return out.length > 0 ? out : [''];
+};
+
 export interface FormatCardOptions {
   locale?: DbStateLocale;
   extraHints?: readonly string[];
+  maxWidth?: number;
 }
 
-/** 渲染纯文本一次性凭据告警卡片 (无 ANSI, 便于终端与 NO_COLOR=1 一致呈现) */
+/** 渲染纯文本一次性凭据告警卡片 (无 ANSI, 严格折行 <= maxWidth, 供纯文本/程序化回退消费) */
 export function formatEphemeralCredentialsCard(
   creds: EphemeralCredentialsPayload,
   opts: FormatCardOptions = {},
 ): string[] {
   const locale = opts.locale;
-  const bar =
-    '========================================================================';
+  const maxW = Math.max(48, Math.min(88, opts.maxWidth ?? 76));
+  const rule = '─'.repeat(maxW);
+  const heading = dbLoc(locale, '一次性凭据', 'ONE-TIME CREDENTIALS');
+  const reason = formatEphemeralReasonLabel(creds.reason, locale);
+  const headerGap = Math.max(
+    2,
+    maxW - plainDisplayWidth(heading) - plainDisplayWidth(reason),
+  );
+
   const lines: string[] = [
     '',
-    bar,
-    dbLoc(
-      locale,
-      `[!] 一次性凭据 · ${reasonLabel(creds.reason, locale)}`,
-      `[!] ONE-TIME CREDENTIALS · ${reasonLabel(creds.reason, locale)}`,
-    ),
-    `    ${creds.notice}`,
-    bar,
+    `  ${heading}${' '.repeat(headerGap)}${reason}`,
+    `  ${rule}`,
   ];
 
+  const noticeLines = wrapPlainText(creds.notice, maxW - 5);
+  for (let i = 0; i < noticeLines.length; i += 1) {
+    const prefix = i === 0 ? '    !  ' : '       ';
+    lines.push(`${prefix}${noticeLines[i]!}`);
+  }
+
   const systemEntries = creds.system ? Object.entries(creds.system) : [];
+  const allRoles = [
+    ...systemEntries.map(([r]) => r),
+    ...(creds.apps ?? []).map((a) => a.id),
+  ];
+  const allUsers = [
+    ...systemEntries.map(([, acc]) => `user=${acc.user}`),
+    ...(creds.apps ?? []).map((a) => `user=${a.user}`),
+  ];
+  const roleW = Math.min(
+    18,
+    Math.max(6, ...allRoles.map((r) => plainDisplayWidth(r))),
+  );
+  const userW = Math.min(
+    24,
+    Math.max(8, ...allUsers.map((u) => plainDisplayWidth(u))),
+  );
+
   if (systemEntries.length > 0 || creds.keyFile) {
-    lines.push('', dbLoc(locale, '  系统账号:', '  System accounts:'));
+    lines.push('', dbLoc(locale, '    系统账号', '    System Accounts'));
     for (const [role, acc] of systemEntries) {
-      lines.push(`    ${role}: user=${acc.user}  password=${acc.password}`);
+      const roleCol = padPlainEnd(role, roleW);
+      const userCol = padPlainEnd(`user=${acc.user}`, userW);
+      lines.push(`      ${roleCol}  ${userCol}  password=${acc.password}`);
     }
     if (creds.keyFile) {
-      lines.push(`    keyFile: ${creds.keyFile}`);
+      lines.push(`      keyFile: ${creds.keyFile}`);
     }
   }
 
@@ -117,33 +214,42 @@ export function formatEphemeralCredentialsCard(
       '',
       dbLoc(
         locale,
-        '  业务账号与即用连接 URI:',
-        '  Application accounts & ready-to-copy URIs:',
+        '    业务账号与即用连接 URI',
+        '    Application Accounts & Connection URIs',
       ),
     );
     for (const app of creds.apps) {
       const meta: string[] = [];
       if (app.keyPrefix) meta.push(`prefix=${app.keyPrefix}`);
       if (app.readOnly) meta.push('mode=ro');
-      const suffix = meta.length > 0 ? ` (${meta.join(', ')})` : '';
+      const suffix = meta.length > 0 ? `  (${meta.join(', ')})` : '';
+      const roleCol = padPlainEnd(app.id, roleW);
+      const userCol = padPlainEnd(`user=${app.user}`, userW);
       lines.push(
-        `    - ${app.id}: user=${app.user}  password=${app.password}${suffix}`,
+        `      ${roleCol}  ${userCol}  password=${app.password}${suffix}`,
       );
       for (const uri of app.uris) {
-        lines.push(`      ${uri}`);
+        lines.push(`        ${uri}`);
       }
     }
   }
 
   if (creds.cleanupHint) {
-    lines.push('', `  [!] ${creds.cleanupHint}`);
+    lines.push('');
+    const hintLines = wrapPlainText(creds.cleanupHint, maxW - 5);
+    for (let i = 0; i < hintLines.length; i += 1) {
+      const prefix = i === 0 ? '    !  ' : '       ';
+      lines.push(`${prefix}${hintLines[i]!}`);
+    }
   }
   if (opts.extraHints && opts.extraHints.length > 0) {
     for (const hint of opts.extraHints) {
-      lines.push(`      ${hint}`);
+      for (const ln of wrapPlainText(hint, maxW - 5)) {
+        lines.push(`       ${ln}`);
+      }
     }
   }
 
-  lines.push(bar, `    ${creds.notice}`, bar, '');
+  lines.push(`  ${rule}`, '');
   return lines;
 }

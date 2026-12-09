@@ -51,6 +51,16 @@ export {
 } from './raw-session.ts';
 export { type AskTextConfig, askText } from './text-input.ts';
 export {
+  type EphemeralCardRenderOptions,
+  type NextStepsRenderOptions,
+  type ParsedNextStep,
+  formatEphemeralCredentialsLines,
+  formatNextStepsLines,
+  parseNextStepDisplay,
+  printEphemeralCredentialsCard,
+  printNextSteps,
+} from './outcome-widgets.ts';
+export {
   drawBox,
   formatBoxLines,
   formatFormulaCardLines,
