@@ -240,6 +240,9 @@ const runLockedGenerate = (ctx: {
         user: a.user,
         ...(a.keyPrefix ? { keyPrefix: a.keyPrefix } : {}),
         ...(a.readOnly !== undefined ? { readOnly: a.readOnly } : {}),
+        ...(a.subscribeChannels && a.subscribeChannels.length > 0
+          ? { subscribeChannels: [...a.subscribeChannels] }
+          : {}),
       })),
       updatedAt,
     };

@@ -260,6 +260,108 @@ describe('lock-file: 伴生锁 v2 读写、路径推导与业务账号 diff', ()
   });
 });
 
+describe('redd subscribeChannels: 伴生锁校验与 diff', () => {
+  const makeBaseReddLock = (): ReddInstanceLockV2 => ({
+    schemaVersion: 2,
+    tool: 'redd',
+    mode: 'single',
+    name: 'shared',
+    stackPrefix: 'redis',
+    fingerprint: '112233445566',
+    targets: [],
+    updatedAt: '2026-12-15T00:00:00.000Z',
+    persistence: 'memory-only',
+    adminUsername: 'admin',
+    backupUsername: 'backup',
+    probeUsername: 'probe',
+    replUsername: 'repl',
+    sentinelUsername: 'sentinel',
+    provisionedApps: [
+      { name: 'web', user: 'webu', keyPrefix: 'web:' },
+      { name: 'old', user: 'oldu' },
+    ],
+  });
+
+  test('diffReddApps 识别 subscribeChannels 增删并忽略顺序置换', () => {
+    const prev = makeBaseReddLock();
+    const subAdded = diffReddApps(prev, [
+      {
+        name: 'web',
+        user: 'webu',
+        keyPrefix: 'web:',
+        subscribeChannels: ['users:auth:revoked'],
+      },
+      { name: 'old', user: 'oldu' },
+    ]);
+    expect(subAdded.aclChanged.map((c) => c.name)).toEqual(['web']);
+
+    const prevWithSubs: ReddInstanceLockV2 = {
+      ...prev,
+      provisionedApps: [
+        {
+          name: 'web',
+          user: 'webu',
+          keyPrefix: 'web:',
+          subscribeChannels: ['users:auth:revoked', 'sys:events'],
+        },
+        { name: 'old', user: 'oldu' },
+      ],
+    };
+    const subReordered = diffReddApps(prevWithSubs, [
+      {
+        name: 'web',
+        user: 'webu',
+        keyPrefix: 'web:',
+        subscribeChannels: ['sys:events', 'users:auth:revoked'],
+      },
+      { name: 'old', user: 'oldu' },
+    ]);
+    expect(subReordered.aclChanged).toEqual([]);
+  });
+
+  test('validateInstanceLockV2 持久化并严格校验 redd subscribeChannels 禁止通配符与注入', () => {
+    const dir = makeTmp();
+    const lockPath = join(dir, 'redis-sub.lock.json');
+    const validLock: ReddInstanceLockV2 = {
+      ...makeBaseReddLock(),
+      provisionedApps: [
+        {
+          name: 'links',
+          user: 'links',
+          keyPrefix: 'links',
+          subscribeChannels: ['users:auth:revoked'],
+        },
+      ],
+    };
+    writeInstanceLock(lockPath, validLock);
+    const loaded = readInstanceLock<ReddInstanceLockV2>(lockPath, 'redd');
+    expect(loaded?.provisionedApps[0]?.subscribeChannels).toEqual([
+      'users:auth:revoked',
+    ]);
+
+    for (const bad of [
+      ['users:*'],
+      ['users:auth:revoked +@all'],
+      ['__sentinel__:hello'],
+      ['users:auth:revoked', 'users:auth:revoked'],
+    ]) {
+      expect(() =>
+        writeInstanceLock(join(dir, 'bad.lock.json'), {
+          ...validLock,
+          provisionedApps: [
+            {
+              name: 'links',
+              user: 'links',
+              keyPrefix: 'links',
+              subscribeChannels: bad,
+            },
+          ],
+        }),
+      ).toThrow(DbStateError);
+    }
+  });
+});
+
 describe('fs-guard & ephemeral-creds: 锁/原子写/软链守卫与一次性卡片', () => {
   test('writeFileAtomic、withFileLock 与路径安全守卫', () => {
     const dir = makeTmp();

@@ -55,6 +55,7 @@ const ALLOWED_APP_KEYS = new Set([
   'password',
   'keyPrefix',
   'readOnly',
+  'subscribeChannels',
 ]);
 const ALLOWED_AUTH_KEYS = new Set([
   'adminUsername',

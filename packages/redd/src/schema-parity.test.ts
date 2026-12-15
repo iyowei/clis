@@ -111,6 +111,14 @@ describe('schema parity', () => {
     expect(keyPrefixRe.test('app:*')).toBe(true);
     expect(keyPrefixRe.test('bad prefix')).toBe(false);
 
+    const subChanProp = appProps?.subscribeChannels;
+    expect(subChanProp).toBeDefined();
+    const subChanRe = new RegExp(subChanProp?.items?.pattern ?? '');
+    expect(subChanRe.test('users:auth:revoked')).toBe(true);
+    expect(subChanRe.test('users:*')).toBe(false);
+    expect(subChanRe.test('users:auth +@all')).toBe(false);
+    expect(subChanRe.test('')).toBe(false);
+
     const reserved = [
       'default',
       'admin',

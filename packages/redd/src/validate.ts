@@ -94,6 +94,10 @@ export const ALNUM_RE = /^[A-Za-z0-9]+$/;
 export const APP_NAME_RE = /^[A-Za-z0-9_-]{1,63}$/;
 /** 合规 ACL 键与频道命名空间前缀 (允许字母、数字及 `._:/-`, 末尾可选单个 `*`) */
 export const ACL_KEY_PREFIX_RE = /^[A-Za-z0-9._:/-]+(?:\*)?$/;
+/** 合规跨应用只读订阅频道名 (严格精确频道名, 仅允许 1-128 位字母/数字及 `._:/-`, 彻底禁止通配符与 ACL 元字符注入) */
+export const ACL_SUBSCRIBE_CHANNEL_RE = /^[A-Za-z0-9._:/-]{1,128}$/;
+/** 单个业务角色允许声明的跨应用订阅频道数量上限 */
+export const MAX_SUBSCRIBE_CHANNELS = 32;
 /** 安全 POSIX 绝对路径字符集 (以 `/` 开头, 禁止空白、引号与 Shell 元字符) */
 export const SAFE_ABS_PATH_RE =
   /^\/[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*\/?$/;
@@ -179,6 +183,45 @@ export const validateAppInput = (
       `业务角色 '${name}' 的 readOnly 必须为布尔值`,
       `readOnly for '${name}' must be a boolean`,
     );
+  }
+  if (app.subscribeChannels !== undefined) {
+    if (!Array.isArray(app.subscribeChannels)) {
+      return loc(
+        locale,
+        `业务角色 '${name}' 的 subscribeChannels 必须为字符串数组`,
+        `subscribeChannels for '${name}' must be an array of strings`,
+      );
+    }
+    if (app.subscribeChannels.length > MAX_SUBSCRIBE_CHANNELS) {
+      return loc(
+        locale,
+        `业务角色 '${name}' 的 subscribeChannels 数量超过上限 (${MAX_SUBSCRIBE_CHANNELS})`,
+        `subscribeChannels for '${name}' exceeds maximum limit (${MAX_SUBSCRIBE_CHANNELS})`,
+      );
+    }
+    const seenChannels = new Set<string>();
+    for (let i = 0; i < app.subscribeChannels.length; i += 1) {
+      const ch = app.subscribeChannels[i];
+      if (
+        typeof ch !== 'string' ||
+        !ACL_SUBSCRIBE_CHANNEL_RE.test(ch) ||
+        ch.startsWith('__sentinel__:')
+      ) {
+        return loc(
+          locale,
+          `业务角色 '${name}' 的 subscribeChannels[${i}] '${String(ch)}' 非法 (仅允许 1-128 位精确频道名 [A-Za-z0-9._:/-], 禁止通配符、空白、ACL 元字符及 __sentinel__: 前缀)`,
+          `Invalid subscribeChannels[${i}] '${String(ch)}' for '${name}' (1-128 chars from [A-Za-z0-9._:/-]; wildcards, whitespace, ACL metacharacters, and '__sentinel__:' prefix are forbidden)`,
+        );
+      }
+      if (seenChannels.has(ch)) {
+        return loc(
+          locale,
+          `业务角色 '${name}' 的 subscribeChannels 中存在重复频道: '${ch}'`,
+          `Duplicate channel '${ch}' in subscribeChannels for '${name}'`,
+        );
+      }
+      seenChannels.add(ch);
+    }
   }
   return null;
 };

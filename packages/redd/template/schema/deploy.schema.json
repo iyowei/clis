@@ -227,6 +227,18 @@
             "type": "boolean",
             "default": false,
             "description": "Restrict application ACL grants to read-only commands when true."
+          },
+          "subscribeChannels": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._:/-]+$"
+            },
+            "description": "Optional cross-app read-only Pub/Sub channel allowlist (exact channel names without wildcards; granted via a least-privilege Redis 8 ACL selector (+subscribe +unsubscribe &<channel>) that blocks cross-namespace PUBLISH)."
           }
         }
       }

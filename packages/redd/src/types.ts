@@ -34,6 +34,8 @@ export interface AppInput {
   keyPrefix?: string;
   /** 可选只读角色开关 (true 仅授予 `+@read` 类权限, 禁用写与危险命令) */
   readOnly?: boolean;
+  /** 可选跨应用只读 Pub/Sub 订阅频道白名单 (如 `["users:auth:revoked"]`, 严格精确频道名禁止通配符, 经 Redis 8 ACL 选择器 `(+subscribe +unsubscribe &<channel>)` 仅授只读订阅且禁止跨命名空间 PUBLISH) */
+  subscribeChannels?: string[];
 }
 
 /** Podman 目标节点配置 (`single` 需 1 个节点, `sentinel` 需 3 个节点) */
@@ -191,6 +193,7 @@ export interface ReddProvisionedApp {
   user: string;
   keyPrefix?: string;
   readOnly?: boolean;
+  subscribeChannels?: string[];
 }
 
 /** 持久化于 `<stem>.lock.json` (或 `--global-only` 全局锁) 的 v2 无敏实例伴生锁 (零密码) */

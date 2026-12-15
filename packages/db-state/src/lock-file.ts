@@ -82,6 +82,7 @@ export interface ReddProvisionedApp {
   user: string;
   keyPrefix?: string;
   readOnly?: boolean;
+  subscribeChannels?: string[];
 }
 
 export interface ReddInstanceLockV2 extends BaseInstanceLockV2 {
@@ -241,6 +242,13 @@ export interface ReddAppDiff {
 const normPrefix = (p: string | undefined): string =>
   (p ?? '').replace(/\*+$/, '');
 
+const normSubscribeChannels = (
+  channels: readonly string[] | undefined,
+): string =>
+  channels && channels.length > 0
+    ? [...new Set(channels)].sort().join('\0')
+    : '';
+
 /** 计算 `redd` 清单业务 ACL 账号相对伴生锁的新增/删除/规则变更 */
 export function diffReddApps(
   prevLock: ReddInstanceLockV2 | null,
@@ -270,7 +278,9 @@ export function diffReddApps(
     const changed =
       prev.user !== app.user ||
       normPrefix(prev.keyPrefix) !== normPrefix(app.keyPrefix) ||
-      Boolean(prev.readOnly) !== Boolean(app.readOnly);
+      Boolean(prev.readOnly) !== Boolean(app.readOnly) ||
+      normSubscribeChannels(prev.subscribeChannels) !==
+        normSubscribeChannels(app.subscribeChannels);
     if (changed) aclChanged.push({ name: app.name, prev, next: app });
     else unchanged.push(app);
   }

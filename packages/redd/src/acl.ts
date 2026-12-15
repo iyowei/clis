@@ -30,9 +30,33 @@ export const formatAppAclCommandGrant = (readOnly?: boolean): string =>
     ? '+@read +@connection +ping +echo +select +hello -@dangerous -@admin'
     : '+@all -@dangerous -@admin';
 
-/** 构造单条业务 ACL 权限后缀 (不含 `user <u >on ><pass>`) */
-export const formatAppAclRuleSuffix = (app: AppInput): string =>
-  `resetkeys ${formatAclKeyPattern(app.keyPrefix)} resetchannels ${formatAclChannelPattern(app.keyPrefix)} ${formatAppAclCommandGrant(app.readOnly)}`;
+/**
+ * 构造跨应用只读 Pub/Sub 订阅 ACL 选择器 (Redis 8 ACL v2 Selector):
+ * 仅授予指定精确频道的 `+subscribe +unsubscribe &<channel>`, 绝不放行跨命名空间 `PUBLISH` 或通配符订阅。
+ */
+export const formatAclSubscribeSelector = (
+  subscribeChannels?: readonly string[],
+): string => {
+  if (!subscribeChannels || subscribeChannels.length === 0) return '';
+  const uniqueChannels: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of subscribeChannels) {
+    const ch = raw.trim();
+    if (!ch || seen.has(ch)) continue;
+    seen.add(ch);
+    uniqueChannels.push(ch);
+  }
+  if (uniqueChannels.length === 0) return '';
+  const patterns = uniqueChannels.map((ch) => `&${ch}`).join(' ');
+  return `(+subscribe +unsubscribe ${patterns})`;
+};
+
+/** 构造单条业务 ACL 权限后缀 (不含 `user <u> on ><pass>`) */
+export const formatAppAclRuleSuffix = (app: AppInput): string => {
+  const base = `resetkeys ${formatAclKeyPattern(app.keyPrefix)} resetchannels ${formatAclChannelPattern(app.keyPrefix)} ${formatAppAclCommandGrant(app.readOnly)}`;
+  const subSelector = formatAclSubscribeSelector(app.subscribeChannels);
+  return subSelector ? `${base} ${subSelector}` : base;
+};
 
 export interface RenderUsersAclInput {
   deployId: string;

@@ -21,6 +21,8 @@ import {
 } from './types.ts';
 
 const FINGERPRINT_RE = /^[a-z0-9-]{6,32}$/;
+const ACL_SUBSCRIBE_CHANNEL_RE = /^[A-Za-z0-9._:/-]{1,128}$/;
+const MAX_SUBSCRIBE_CHANNELS = 32;
 const VALID_OS = new Set(['linux', 'macos', 'windows']);
 const VALID_NET_MODE = new Set(['bridge', 'host']);
 const VALID_PERSISTENCE = new Set(['memory-only', 'rdb', 'aof', 'hybrid']);
@@ -343,6 +345,37 @@ const validateReddSpecific = (
         locale,
       );
     }
+    let validatedChannels: string[] | undefined;
+    if (entry.subscribeChannels !== undefined) {
+      assertField(
+        Array.isArray(entry.subscribeChannels) &&
+          entry.subscribeChannels.length <= MAX_SUBSCRIBE_CHANNELS,
+        filePath,
+        `provisionedApps[${i}].subscribeChannels`,
+        locale,
+      );
+      const seenChannels = new Set<string>();
+      const list: string[] = [];
+      for (
+        let j = 0;
+        j < (entry.subscribeChannels as unknown[]).length;
+        j += 1
+      ) {
+        const ch = (entry.subscribeChannels as unknown[])[j];
+        assertField(
+          typeof ch === 'string' &&
+            ACL_SUBSCRIBE_CHANNEL_RE.test(ch) &&
+            !ch.startsWith('__sentinel__:') &&
+            !seenChannels.has(ch),
+          filePath,
+          `provisionedApps[${i}].subscribeChannels[${j}]`,
+          locale,
+        );
+        seenChannels.add(ch as string);
+        list.push(ch as string);
+      }
+      if (list.length > 0) validatedChannels = list;
+    }
     const item: ReddProvisionedApp = {
       name: entry.name as string,
       user: entry.user as string,
@@ -351,6 +384,9 @@ const validateReddSpecific = (
       item.keyPrefix = entry.keyPrefix as string;
     }
     if (entry.readOnly === true) item.readOnly = true;
+    if (validatedChannels !== undefined) {
+      item.subscribeChannels = validatedChannels;
+    }
     apps.push(item);
   }
   return {
