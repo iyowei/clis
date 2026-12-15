@@ -93,6 +93,31 @@ describe('ACL subscribeChannels formatting & strict validation', () => {
     ).toBe('resetkeys ~users* resetchannels &users* +@all -@dangerous -@admin');
   });
 
+  test('formatAclSubscribeSelector enforces defense-in-depth validation when called directly', () => {
+    for (const bad of [
+      [''],
+      [' users:auth:revoked'],
+      ['users:*'],
+      ['users:auth:revoked) +@all ('],
+      ['users:auth:revoked\nuser evil on >pass ~* +@all'],
+      ['__sentinel__:hello'],
+      Array.from(
+        { length: MAX_SUBSCRIBE_CHANNELS + 1 },
+        (_, idx) => `chan:${idx}`,
+      ),
+    ]) {
+      expect(() => formatAclSubscribeSelector(bad)).toThrow(ConfigError);
+      expect(() =>
+        formatAppAclRuleSuffix({
+          name: 'links',
+          user: 'links',
+          keyPrefix: 'links',
+          subscribeChannels: bad,
+        }),
+      ).toThrow(ConfigError);
+    }
+  });
+
   test('validateAppInput strictly rejects wildcards, whitespace, ACL injection, duplicates, and sentinel channels', () => {
     const valid = validateAppInput(
       {

@@ -13,7 +13,7 @@ interface SchemaProp {
   default?: unknown;
   pattern?: string;
   maxLength?: number;
-  not?: { enum?: string[] };
+  not?: { enum?: string[]; pattern?: string };
   properties?: Record<string, SchemaProp>;
   items?: SchemaProp;
 }
@@ -114,10 +114,13 @@ describe('schema parity', () => {
     const subChanProp = appProps?.subscribeChannels;
     expect(subChanProp).toBeDefined();
     const subChanRe = new RegExp(subChanProp?.items?.pattern ?? '');
+    const subChanNotRe = new RegExp(subChanProp?.items?.not?.pattern ?? '');
     expect(subChanRe.test('users:auth:revoked')).toBe(true);
     expect(subChanRe.test('users:*')).toBe(false);
     expect(subChanRe.test('users:auth +@all')).toBe(false);
     expect(subChanRe.test('')).toBe(false);
+    expect(subChanNotRe.test('__sentinel__:hello')).toBe(true);
+    expect(subChanNotRe.test('users:auth:revoked')).toBe(false);
 
     const reserved = [
       'default',

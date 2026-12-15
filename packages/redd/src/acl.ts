@@ -8,7 +8,11 @@
  */
 import { type ReddLocale, loc } from './locale.ts';
 import type { ReddCredentialPlan } from './state-plan.ts';
-import type { AppInput, DeployManifest } from './types.ts';
+import { type AppInput, ConfigError, type DeployManifest } from './types.ts';
+import {
+  ACL_SUBSCRIBE_CHANNEL_RE,
+  MAX_SUBSCRIBE_CHANNELS,
+} from './validate.ts';
 
 /** 构造键模式 (若指定 `keyPrefix` 如 `shop:` -> `~shop:*`, 否则 `~*`) */
 export const formatAclKeyPattern = (keyPrefix?: string): string => {
@@ -33,16 +37,30 @@ export const formatAppAclCommandGrant = (readOnly?: boolean): string =>
 /**
  * 构造跨应用只读 Pub/Sub 订阅 ACL 选择器 (Redis 8 ACL v2 Selector):
  * 仅授予指定精确频道的 `+subscribe +unsubscribe &<channel>`, 绝不放行跨命名空间 `PUBLISH` 或通配符订阅。
+ * 渲染期亦执行纵深防御校验, 拦截绕过 `validateManifest` 直接调用的通配符、空白、ACL 元字符或 `__sentinel__:` 注入。
  */
 export const formatAclSubscribeSelector = (
   subscribeChannels?: readonly string[],
 ): string => {
   if (!subscribeChannels || subscribeChannels.length === 0) return '';
+  if (subscribeChannels.length > MAX_SUBSCRIBE_CHANNELS) {
+    throw new ConfigError(
+      `subscribeChannels exceeds maximum limit (${MAX_SUBSCRIBE_CHANNELS})`,
+    );
+  }
   const uniqueChannels: string[] = [];
   const seen = new Set<string>();
-  for (const raw of subscribeChannels) {
-    const ch = raw.trim();
-    if (!ch || seen.has(ch)) continue;
+  for (const ch of subscribeChannels) {
+    if (
+      typeof ch !== 'string' ||
+      !ACL_SUBSCRIBE_CHANNEL_RE.test(ch) ||
+      ch.startsWith('__sentinel__:')
+    ) {
+      throw new ConfigError(
+        `Invalid subscribeChannel '${String(ch)}' for ACL selector rendering`,
+      );
+    }
+    if (seen.has(ch)) continue;
     seen.add(ch);
     uniqueChannels.push(ch);
   }

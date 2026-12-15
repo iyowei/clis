@@ -236,9 +236,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
-              "pattern": "^[A-Za-z0-9._:/-]+$"
+              "pattern": "^[A-Za-z0-9._:/-]+$",
+              "not": { "pattern": "^__sentinel__:" }
             },
-            "description": "Optional cross-app read-only Pub/Sub channel allowlist (exact channel names without wildcards; granted via a least-privilege Redis 8 ACL selector (+subscribe +unsubscribe &<channel>) that blocks cross-namespace PUBLISH)."
+            "description": "Optional cross-app read-only Pub/Sub channel allowlist (exact channel names without wildcards or __sentinel__: prefix; granted via a least-privilege Redis 8 ACL selector (+subscribe +unsubscribe &<channel>) that blocks cross-namespace PUBLISH)."
           }
         }
       }
