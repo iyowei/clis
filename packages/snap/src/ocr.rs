@@ -1549,8 +1549,10 @@ fn scan_adjacent_glyph_edge(
         if cols == 0 || ink < 2 {
             return true;
         }
-        // 拒绝实心 UI 色块
-        if cols >= 4 && ink * 100 > cols * params.band_h * 80 {
+        // 拒绝实心 UI 色块; 细长竖笔画 (如 "|" / "I" 主干) 宽度远小于行高, 虽然带内填充率很高
+        // 仍属正常字形, 仅当宽度达到行高比例阈值时才按实心色块拒判.
+        let solid_block_min_cols = (params.line_h * 0.30).ceil().max(6.0) as usize;
+        if cols >= solid_block_min_cols && ink * 100 > cols * params.band_h * 80 {
             return false;
         }
         let y_span = max_y.saturating_sub(min_y) + 1;
@@ -3784,6 +3786,17 @@ mod tests {
                     exp_r
                 );
             }
+
+            // 确定性模拟 macOS 26 Vision 把第 3 行包围盒截短到 954.1 的情况:
+            // 横向扩展必须能恢复尾部 "&& ||" 的高窄竖笔画覆盖 (right >= 981).
+            let mut truncated = lines.clone();
+            truncated[3].w = (954.1 - truncated[3].x).max(1.0);
+            extend_boxes_to_adjacent_ink_rgba(&mut truncated, pm.data(), w, h);
+            assert!(
+                truncated[3].right() >= 981.0,
+                "dark={dark}: expected truncated Vision box (right=954.1) to recover trailing symbols, got {:?}",
+                truncated[3]
+            );
         }
     }
 
@@ -3855,6 +3868,59 @@ mod tests {
             deduped.len(),
             2,
             "expected duplicate & contained sliver dropped while keeping seam continuation: {deduped:?}"
+        );
+    }
+
+    #[test]
+    fn extend_boxes_captures_tall_vertical_glyph_strokes_not_like_solid_blocks() {
+        // 模拟 Vision 在 macOS 26 上把包围盒截短在操作符 "&&" 之后:
+        // 尾部 "||" 是两条高窄竖笔画, 在文字带内填充率接近 100%, 不能被误判成实心 UI 色块.
+        let (w, h) = (320_u32, 200_u32);
+        let mut rgba = vec![0_u8; (w * h * 4) as usize];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            *px = [22, 24, 30, 255];
+        }
+        let mut paint_rect = |rx: usize, ry: usize, rw: usize, rh: usize| {
+            for y in ry..(ry + rh).min(h as usize) {
+                for x in rx..(rx + rw).min(w as usize) {
+                    let idx = (y * (w as usize) + x) * 4;
+                    rgba[idx] = 232;
+                    rgba[idx + 1] = 236;
+                    rgba[idx + 2] = 245;
+                }
+            }
+        };
+        // Row 0: 截短包围盒右边界 114, 紧邻空白后是两条 4px 宽、26px 高的竖线 "||"
+        paint_rect(120, 37, 4, 26);
+        paint_rect(132, 37, 4, 26);
+        // Row 1: 20px 宽实心 UI 色块, 必须继续被拒绝
+        paint_rect(200, 110, 20, 60);
+
+        let mut lines = vec![
+            TextLineBox {
+                x: 40.0,
+                y: 36.0,
+                w: 74.0,
+                h: 28.0,
+            },
+            TextLineBox {
+                x: 40.0,
+                y: 130.0,
+                w: 150.0,
+                h: 28.0,
+            },
+        ];
+        extend_boxes_to_adjacent_ink_rgba(&mut lines, &rgba, w, h);
+
+        assert!(
+            (lines[0].right() - 136.0).abs() < 0.01,
+            "expected tall vertical bars (||) captured to right=136, got {:?}",
+            lines[0]
+        );
+        assert!(
+            (lines[1].right() - 190.0).abs() < 0.01,
+            "expected wide solid UI block still rejected, got {:?}",
+            lines[1]
         );
     }
 
