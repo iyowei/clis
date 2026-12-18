@@ -1,0 +1,50 @@
+{
+  "name": "@iyowei/slim-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lossless-first image compressor (PNG, JPEG, AVIF, WebP). 默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP)。",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/slim-cli#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/slim-cli"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "bin": {
+    "slim": "bin/slim.mjs"
+  },
+  "files": [
+    "bin/slim.mjs",
+    "bin/bunfig.toml",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "dependencies": {
+    "@napi-rs/image": "1.16.1",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/cli-tty": "1.0.0",
+    "@iyowei/cli-updater": "1.0.0",
+    "@iyowei/slim": "0.1.0"
+  },
+  "scripts": {
+    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --external sharp --external @napi-rs/image --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test --preload ../cli-i18n/test-preload.ts"
+  }
+}
