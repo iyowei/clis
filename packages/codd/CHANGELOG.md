@@ -1,3 +1,11 @@
+# @iyowei/codd [1.8.0](https://github.com/iyowei/clis/compare/@iyowei/codd@1.7.1...@iyowei/codd@1.8.0) (2026-12-18)
+
+
+### Features
+
+* 新增 '--bootstrap' 参数并防误删保留未清理首次凭据 ([080be3a](https://github.com/iyowei/clis/commit/080be3a6c49ff4c54d065e319cceb65a3f55c19a))
+* 新增 codd top 实时监控面板与单应用连接池预算 ([c6bd7e8](https://github.com/iyowei/clis/commit/c6bd7e88f2db77ffd33f3d66e13b0510a3cc4926))
+
 ## @iyowei/codd [1.7.1](https://github.com/iyowei/clis/compare/@iyowei/codd@1.7.0...@iyowei/codd@1.7.1) (2026-12-08)
 
 
