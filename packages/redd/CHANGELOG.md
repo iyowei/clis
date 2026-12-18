@@ -1,3 +1,17 @@
+# @iyowei/redd [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/redd@1.0.0...@iyowei/redd@1.1.0) (2026-12-18)
+
+
+### Bug Fixes
+
+* **redd:** 加固 ACL 订阅选择器渲染期纵深校验、补齐 Schema __sentinel__ 拦截与文档同步 ([38175b4](https://github.com/iyowei/clis/commit/38175b42d58106c1620067c29d1ae798a4988bb9))
+
+
+### Features
+
+* **redd:** 支持业务 ACL 声明式跨应用只读 Pub/Sub 订阅频道 (subscribeChannels) ([ac5e842](https://github.com/iyowei/clis/commit/ac5e8426ac62c8eae8aaa8a41a936ae393c01c32))
+* 新增 '--bootstrap' 参数并防误删保留未清理首次凭据 ([080be3a](https://github.com/iyowei/clis/commit/080be3a6c49ff4c54d065e319cceb65a3f55c19a))
+* 新增 redd top 实时监控面板与指标采样器 ([b20e3a1](https://github.com/iyowei/clis/commit/b20e3a177e68d0ad9ed5b4508566ce8ad85fd83d))
+
 # @iyowei/redd 1.0.0 (2026-12-08)
 
 
