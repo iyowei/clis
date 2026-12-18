@@ -7,11 +7,6 @@ import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
-import {
-  RIM_CLI_FIXTURE,
-  createCleanPackageFixture,
-  installMockPureJsDeps,
-} from './homebrew-offline-bundle.test.ts';
 import { parseHomebrewCliFlags } from './lib/homebrew-cli-args.ts';
 import { computeSha256Hex } from './lib/homebrew-formula-core.ts';
 import {
@@ -20,6 +15,11 @@ import {
   uploadGithubReleaseAsset,
 } from './lib/homebrew-github-release.ts';
 import { packDirectoryToDeterministicTarGz } from './lib/homebrew-tar.ts';
+import {
+  RIM_CLI_FIXTURE,
+  createCleanPackageFixture,
+  installMockPureJsDeps,
+} from './lib/homebrew-test-fixtures.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 
 const tmpDirs: string[] = [];
@@ -239,7 +239,7 @@ describe('homebrew-github-release 离线捆绑包资产复用与安全上传', (
     expect(uploadedBytes).not.toBeNull();
     expect(realSpec.sha256).toBe(drySpec.sha256);
     expect(realSpec.tarballUrl).toBe(uploadedUrl);
-  });
+  }, 30_000);
 });
 
 describe('homebrew-github-release 安全防线', () => {

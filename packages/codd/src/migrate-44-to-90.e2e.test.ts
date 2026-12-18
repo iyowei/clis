@@ -24,7 +24,7 @@ import {
   startEphemeralSshd,
   waitMongo44Ready,
   waitMongoReady,
-} from './migrate-e2e-harness.test.ts';
+} from './migrate-e2e-harness.ts';
 import { killChildGracefully } from './migrate-exec.ts';
 import { runMigratePipeline } from './migrate-pipeline.ts';
 import { openSshTunnel } from './migrate-tunnel.ts';

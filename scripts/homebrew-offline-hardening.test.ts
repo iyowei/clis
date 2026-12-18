@@ -21,7 +21,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-import { createCleanPackageFixture } from './homebrew-offline-bundle.test.ts';
 import { auditPureJsBundleTree } from './lib/homebrew-bundle-audit.ts';
 import { computeSha256Hex } from './lib/homebrew-formula-core.ts';
 import { copyWorkspaceRuntimeDeps } from './lib/homebrew-offline-bundle.ts';
@@ -29,6 +28,7 @@ import {
   extractSafeTarGz,
   packDirectoryToDeterministicTarGz,
 } from './lib/homebrew-tar.ts';
+import { createCleanPackageFixture } from './lib/homebrew-test-fixtures.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');

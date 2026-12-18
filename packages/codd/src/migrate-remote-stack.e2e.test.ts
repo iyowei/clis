@@ -28,7 +28,7 @@ import {
   runCmd,
   startEphemeralSshd,
   waitMongoReady,
-} from './migrate-e2e-harness.test.ts';
+} from './migrate-e2e-harness.ts';
 import { killChildGracefully, resolveAbsoluteBinary } from './migrate-exec.ts';
 import {
   type MigratePipelineDeps,
