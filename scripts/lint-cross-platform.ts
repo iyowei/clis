@@ -42,6 +42,7 @@ export type CrossPlatformRuleId =
   | 'win32-fsync-readonly-fd'
   | 'test-hook-timeout'
   | 'test-subprocess-timeout'
+  | 'no-cross-test-import'
   | 'win32-bare-exec-cwd'
   | 'pwsh-command-args';
 
@@ -100,34 +101,33 @@ function stripLineComment(line: string): string {
   return line;
 }
 
-function stripQuotedStrings(code: string): string {
-  return code
+const stripQuotedStrings = (code: string): string =>
+  code
     .replace(/'(?:\\.|[^'\\])*'/g, "''")
     .replace(/"(?:\\.|[^"\\])*"/g, '""')
     .replace(/`(?:\\.|[^`\\])*`/g, '``');
-}
 
-function hasRuleIgnore(
+const hasRuleIgnore = (
   lines: readonly string[],
   idx: number,
   rule: CrossPlatformRuleId,
-): boolean {
-  const cur = lines[idx] ?? '';
-  const prev = lines[idx - 1] ?? '';
+): boolean => {
   const marker = `xp-lint-ignore: ${rule}`;
-  return cur.includes(marker) || prev.includes(marker);
-}
+  return (
+    (lines[idx] ?? '').includes(marker) ||
+    (lines[idx - 1] ?? '').includes(marker)
+  );
+};
 
-function sliceWindow(
+const sliceWindow = (
   lines: readonly string[],
   idx: number,
   before: number,
   after: number,
-): string {
-  return lines
+): string =>
+  lines
     .slice(Math.max(0, idx - before), Math.min(lines.length, idx + after))
     .join('\n');
-}
 
 const RULE_MESSAGES: Record<CrossPlatformRuleId, string> = {
   'win32-cmd-verbatim':
@@ -156,6 +156,8 @@ const RULE_MESSAGES: Record<CrossPlatformRuleId, string> = {
     '生命周期钩子执行文件系统清理/子进程操作且所在测试含扩展超时或重夹具, 须显式传入 >= 10_000ms 超时参数 (防 CI 并发下命中 Bun 5s 默认钩子超时)',
   'test-subprocess-timeout':
     '测试/夹具中的 spawnSync/execFileSync 超时低于 10_000ms, 冷启动 3~4 核 CI VM 或 macOS xcrun 代理易触发偶发超时, 请设 >= 20_000ms',
+  'no-cross-test-import':
+    '禁止 *.test.ts 互相 import (Bun 会重复注册并执行被导入测试套件), 请将共享夹具抽离至非 *.test.ts 模块',
   'win32-bare-exec-cwd':
     '生产包源码禁止对外部二进制做裸名 spawn/execFile (Windows CreateProcessW 优先检索 cwd 致任意目录劫持), 请改用 SystemRoot/System32 或严格绝对 PATH 解析',
   'pwsh-command-args':
@@ -425,6 +427,16 @@ function checkExtendedRules(
       pushRule(findings, ctx, 'pwsh-command-args');
     }
   }
+
+  // 16. no-cross-test-import
+  if (
+    ctx.isTest &&
+    /\bfrom\s*['"][^'"]+\.(?:test|spec)\.(?:ts|mts|mjs|js)['"]/.test(
+      codeNoComment,
+    ) &&
+    !hasRuleIgnore(lines, idx, 'no-cross-test-import')
+  )
+    pushRule(findings, ctx, 'no-cross-test-import');
 }
 
 /** 扫描单份源码文本并返回跨平台红线违规项 (纯函数, 便于单测直接覆盖) */
@@ -449,13 +461,14 @@ export function scanSourceForCrossPlatformIssues(
 
   iterateCodeLines(lines, (i, raw) => {
     const codeNoComment = stripLineComment(raw);
+    const codeNoStrings = stripQuotedStrings(codeNoComment);
     const ctx: LineContext = {
       relFile,
       lines,
       idx: i,
       lineNo: i + 1,
       codeNoComment,
-      codeNoStrings: stripQuotedStrings(codeNoComment),
+      codeNoStrings,
       isTest,
       isTestOrFixture,
       fileSpawnsSubprocess,
@@ -468,7 +481,7 @@ export function scanSourceForCrossPlatformIssues(
     checkCoreRules(ctx, findings);
     checkExtendedRules(ctx, findings);
   });
-  if (isTest) {
+  if (isTest)
     findings.push(
       ...scanTestHookAndFixtureTimeouts({
         relFile,
@@ -480,7 +493,6 @@ export function scanSourceForCrossPlatformIssues(
         hasRuleIgnore,
       }),
     );
-  }
 
   return findings;
 }
@@ -489,14 +501,10 @@ export function scanSourceForCrossPlatformIssues(
 export function scanRepoCrossPlatformIssues(
   root: string = REPO_ROOT,
 ): CrossPlatformFinding[] {
-  const files = walkFiles(root, CODE_EXTS).filter(
-    (rel) =>
-      !rel.endsWith('.d.ts') &&
-      !rel.endsWith('.d.mts') &&
-      !IGNORED_PATH_PARTS.has(rel),
-  );
   const findings: CrossPlatformFinding[] = [];
-  for (const rel of files) {
+  for (const rel of walkFiles(root, CODE_EXTS)) {
+    if (rel.endsWith('.d.ts') || rel.endsWith('.d.mts')) continue;
+    if (IGNORED_PATH_PARTS.has(rel)) continue;
     const content = readFileSync(join(root, rel), 'utf8');
     findings.push(...scanSourceForCrossPlatformIssues(rel, content));
   }
@@ -506,13 +514,12 @@ export function scanRepoCrossPlatformIssues(
 function main(): void {
   const findings = scanRepoCrossPlatformIssues();
   if (findings.length === 0) {
-    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (15 项红线规则零违规)\n');
+    process.stdout.write('跨平台 CI 稳定性闸门全绿 ✓ (16 项红线规则零违规)\n');
     return;
   }
   process.stderr.write(`检出 ${findings.length} 项跨平台 CI 红线违规:\n`);
-  for (const f of findings) {
+  for (const f of findings)
     process.stderr.write(`  [${f.rule}] ${f.file}:${f.line} — ${f.message}\n`);
-  }
   process.exitCode = 1;
 }
 

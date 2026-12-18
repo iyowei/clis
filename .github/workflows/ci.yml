@@ -20,7 +20,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -36,6 +36,30 @@ jobs:
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-
+      - name: Install Rust Linux build dependencies
+        if: hashFiles('Cargo.toml') != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake nasm libclang-dev \
+            libegl-dev libgl-dev libx11-dev libxkbcommon-dev \
+            libxcb1-dev libxrandr-dev libxfixes-dev \
+            libwayland-dev libpipewire-0.3-dev libspa-0.2-dev \
+            libdbus-1-dev libgbm-dev libdrm-dev
+      - name: Ensure Rust toolchain components
+        if: hashFiles('Cargo.toml') != ''
+        run: rustup component add rustfmt clippy
+      - name: Cache Cargo artifacts
+        if: hashFiles('Cargo.toml') != ''
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
       - name: Install
         run: bun install --frozen-lockfile
       # 验证组 (步骤集合的单一事实来源在 scripts/ci.ts, 与本地全链 / Release 前置门禁同集合)
@@ -47,14 +71,14 @@ jobs:
   # npm pack 白名单; 经 scripts/ci.ts --verify-windows 统一收口并限并发。
   verify-windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - name: Exclude workspace from Windows Defender
         shell: pwsh
         run: |
           try {
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:RUNNER_TEMP", "$env:USERPROFILE\.bun"
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:RUNNER_TEMP", "$env:USERPROFILE\.bun", "$env:USERPROFILE\.cargo"
           } catch {
             Write-Host "Skip Defender exclusion: $_"
           }
@@ -71,6 +95,37 @@ jobs:
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-
+      - name: Install Windows native build dependencies
+        if: hashFiles('Cargo.toml') != ''
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y
+          }
+          if (Test-Path 'C:\Program Files\NASM') {
+            'C:\Program Files\NASM' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          if (-not (Get-Command perl -ErrorAction SilentlyContinue)) {
+            if (Test-Path 'C:\Program Files\Git\usr\bin\perl.exe') {
+              'C:\Program Files\Git\usr\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              choco install strawberryperl -y
+            }
+          }
+      - name: Ensure Rust toolchain components
+        if: hashFiles('Cargo.toml') != ''
+        run: rustup component add rustfmt clippy
+      - name: Cache Cargo artifacts
+        if: hashFiles('Cargo.toml') != ''
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
       - name: Install
         run: bun install --frozen-lockfile
       - name: Verify Windows (ci.ts --verify-windows)
@@ -79,7 +134,7 @@ jobs:
   # macOS OS 兼容专项 (真实全量测试 + 启动器/产物验证 + 跨包管理器装包冒烟):
   verify-macos:
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -95,6 +150,23 @@ jobs:
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-
+      - name: Install macOS native build dependencies
+        if: hashFiles('Cargo.toml') != ''
+        run: command -v nasm >/dev/null 2>&1 || brew install nasm
+      - name: Ensure Rust toolchain components
+        if: hashFiles('Cargo.toml') != ''
+        run: rustup component add rustfmt clippy
+      - name: Cache Cargo artifacts
+        if: hashFiles('Cargo.toml') != ''
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
       - name: Install
         run: bun install --frozen-lockfile
       - name: Verify macOS (ci.ts --verify-macos)

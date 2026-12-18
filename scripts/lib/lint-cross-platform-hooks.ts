@@ -53,6 +53,8 @@ const CHILD_PROCESS_SPAWN_IMPORT_RE =
 const REAL_SUBPROCESS_TEST_RE =
   /(?:(?<![.\w$])(?:spawnSync|execFileSync|runAsync|runPty\w*)|\bBun\.spawn(?:Sync)?)\s*\(/;
 const WIN_TRASH_CALL_RE = /\bmoveToTrash\s*\(/;
+const NATIVE_CODEC_CALL_RE =
+  /(?:\.avif\s*\(|\boptimizeLossless(?:Png|Jpeg)\s*\()/;
 const EXTENDED_TEST_TIMEOUT_RE =
   /(?:,\s*|\btimeout\s*:\s*)(?:1\d_?000|[2-9]\d_?000|[1-6]\d\d_?000|[A-Z0-9_]*TIMEOUT[A-Z0-9_]*)\s*,?\s*[})]/;
 const HEAVY_FIXTURE_RE = /\b(?:makeWideTree|hdiutil)\b/;
@@ -247,7 +249,8 @@ function scanHeavyTestTimeouts(
     !REAL_SUBPROCESS_TEST_RE.test(content) &&
     !hasE2eRunCli &&
     !hasChildSpawn &&
-    !WIN_TRASH_CALL_RE.test(content)
+    !WIN_TRASH_CALL_RE.test(content) &&
+    !NATIVE_CODEC_CALL_RE.test(content)
   ) {
     return;
   }
@@ -338,6 +341,21 @@ function scanHeavyTestTimeouts(
         line: i + 1,
         message:
           '包含 makeTempRepo (git init/commit) 的测试须显式传入 >= 10_000ms 超时参数 (防 Windows/ARM 并发下命中 Bun 5s 默认超时)',
+      });
+      continue;
+    }
+
+    // 2b. 重型原生图像编码 (AVIF / 无损 PNG/JPEG 竞速) 在 4 核 ARM/CI VM 下易超 Bun 5s 默认超时
+    if (
+      NATIVE_CODEC_CALL_RE.test(call.codeBodyText) &&
+      !hasSufficientTimeout(call, 15_000, fileConsts)
+    ) {
+      findings.push({
+        rule: 'test-subprocess-timeout',
+        file: relFile,
+        line: i + 1,
+        message:
+          '包含重型原生图像编码 (.avif / optimizeLosslessPng / optimizeLosslessJpeg) 的测试须显式传入 >= 15_000ms 超时参数 (防 4 核 ARM/CI 并发下命中 Bun 5s 默认超时)',
       });
       continue;
     }

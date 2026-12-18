@@ -386,11 +386,11 @@ export function buildWindowsPrepScript(
     '$ErrorActionPreference = "Stop"',
     `$dir = ${dirLit}`,
     'New-Item -ItemType Directory -Force -Path $dir | Out-Null',
-    'Get-ChildItem -Force -LiteralPath $dir | Where-Object { $_.Name -notin @("node_modules", ".turbo") } | Remove-Item -Recurse -Force',
+    'Get-ChildItem -Force -LiteralPath $dir | Where-Object { $_.Name -notin @("node_modules", ".turbo", "target") } | Remove-Item -Recurse -Force',
   ].join('\n');
 }
 
-/** 构造 POSIX 远端目录预备脚本 (保留 node_modules 与 .turbo 缓存, 清除其余旧文件防删档残留) */
+/** 构造 POSIX 远端目录预备脚本 (保留 node_modules、.turbo 与 Cargo target 缓存, 清除其余旧文件防删档残留) */
 export function buildPosixPrepScript(
   remoteDir: string,
   clean: boolean,
@@ -403,7 +403,7 @@ export function buildPosixPrepScript(
   return [
     'set -eu',
     `mkdir -p -- ${qDir}`,
-    `find ${qDir} -mindepth 1 -maxdepth 1 ! -name node_modules ! -name .turbo -exec rm -rf -- {} +`,
+    `find ${qDir} -mindepth 1 -maxdepth 1 ! -name node_modules ! -name .turbo ! -name target -exec rm -rf -- {} +`,
   ].join('; ');
 }
 
@@ -419,6 +419,8 @@ export function buildWindowsRunScript(
   const lines = [
     '$ErrorActionPreference = "Stop"',
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'if (Test-Path -LiteralPath "$env:USERPROFILE\\.cargo\\bin") { $env:PATH = "$env:USERPROFILE\\.cargo\\bin;$env:PATH" }',
+    'if (-not (Get-Command perl -ErrorAction SilentlyContinue)) { $gitCmd = (Get-Command git -ErrorAction SilentlyContinue).Source; if ($gitCmd) { $gitUsrBin = Join-Path (Split-Path (Split-Path $gitCmd)) "usr\\bin"; if (Test-Path -LiteralPath (Join-Path $gitUsrBin "perl.exe")) { $env:PATH = "$env:PATH;$gitUsrBin" } } }',
     '$env:CI = "1"',
     '$env:TURBO_TELEMETRY_DISABLED = "1"',
     `Set-Location -LiteralPath ${dirLit}`,
@@ -452,6 +454,7 @@ export function buildPosixRunScript(
   const qCiArgs = ciArgs.map(quotePosixArg).join(' ');
   const parts = [
     'set -eu',
+    'if [ -d "$HOME/.cargo/bin" ]; then PATH="$HOME/.cargo/bin:$PATH"; export PATH; fi',
     'export CI=1 TURBO_TELEMETRY_DISABLED=1',
     `cd -- ${qDir}`,
     'rm -rf .git',

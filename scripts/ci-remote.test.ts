@@ -140,12 +140,15 @@ describe('ci-remote 跨主机真机预演纯逻辑单测', () => {
       'C:/Users/Demo/.cache/remote-ci/r',
       false,
     );
-    expect(winPrep).toContain('"node_modules", ".turbo"');
+    expect(winPrep).toContain('"node_modules", ".turbo", "target"');
     const winRun = buildWindowsRunScript(
       'C:/Users/Demo/.cache/remote-ci/r',
       ['--verify-windows'],
       false,
     );
+    expect(winRun).toContain('$env:USERPROFILE\\.cargo\\bin');
+    expect(winRun).toContain('Get-Command perl');
+    expect(winRun).toContain('$env:PATH = "$env:PATH;$gitUsrBin"');
     expect(winRun).toContain('bun install --frozen-lockfile');
     expect(winRun).toContain("bun scripts/ci.ts '--verify-windows'");
     expect(winRun).toContain('$LASTEXITCODE');
@@ -154,12 +157,15 @@ describe('ci-remote 跨主机真机预演纯逻辑单测', () => {
       '/home/demo/.cache/remote-ci/r',
       false,
     );
-    expect(posixPrep).toContain('! -name node_modules ! -name .turbo');
+    expect(posixPrep).toContain(
+      '! -name node_modules ! -name .turbo ! -name target',
+    );
     const posixRun = buildPosixRunScript(
       '/home/demo/.cache/remote-ci/r',
       ['--verify'],
       true,
     );
+    expect(posixRun).toContain('$HOME/.cargo/bin');
     expect(posixRun).not.toContain('bun install --frozen-lockfile');
     expect(posixRun).toContain("bun scripts/ci.ts '--verify'");
     expect(posixPrep).toContain("mkdir -p -- '/home/demo/.cache/remote-ci/r'");

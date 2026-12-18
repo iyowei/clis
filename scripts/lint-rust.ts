@@ -134,7 +134,7 @@ export function runRustCheck(options: {
       cargoBin,
       ['clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'],
       repoRoot,
-      300_000,
+      900_000,
       'cargo clippy --workspace',
     );
     messages.push(r.message);
@@ -146,7 +146,7 @@ export function runRustCheck(options: {
       cargoBin,
       ['test', '--workspace'],
       repoRoot,
-      300_000,
+      900_000,
       'cargo test --workspace',
     );
     messages.push(r.message);

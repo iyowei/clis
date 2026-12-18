@@ -176,7 +176,7 @@ function createWorkspaceSnapshot(
   fileCount: number;
   sizeBytes: number;
 } {
-  const tmpDir = makeTmpRoot('ci-remote-snap-');
+  const tmpDir = makeTmpRoot('ci-remote-archive-');
   const listPath = join(tmpDir, 'files.nul');
   const tgzPath = join(tmpDir, 'workspace.tar.gz');
   writeFileSync(listPath, `${files.join('\0')}\0`);

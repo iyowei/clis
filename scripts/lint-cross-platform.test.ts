@@ -421,53 +421,63 @@ describe('lint-cross-platform 扩展规则与全仓基线', () => {
     ).toEqual([]);
   });
 
-  test('拦截生产包源码裸名 spawn、PowerShell -Command $args[0] 与路径 .toEndWith("/...")', () => {
-    const rules = (f: string, src: string): string[] =>
+  test('拦截生产包源码裸名 spawn、PowerShell -Command $args[0]、.toEndWith、重型编码超时与互引测试', () => {
+    const r = (f: string, src: string): string[] =>
       scanSourceForCrossPlatformIssues(f, src).map((x) => x.rule);
     expect(
-      rules(
-        'packages/demo/src/detect.ts',
-        "spawnSync('reg.exe', ['query', 'HKCU\\\\Control Panel']);\n",
-      ),
+      r('packages/demo/src/detect.ts', "spawnSync('reg.exe', ['query']);\n"),
     ).toEqual(['win32-bare-exec-cwd']);
     expect(
-      rules(
-        'packages/demo/src/variables.ts',
-        "spawnSync('git', ['config', 'user.name']);\n",
-      ),
+      r('packages/demo/src/variables.ts', "spawnSync('git', ['config']);\n"),
     ).toEqual(['win32-bare-exec-cwd']);
     expect(
-      rules(
+      r(
         'packages/demo/src/detect.ts',
-        "spawnSync('/usr/bin/defaults', ['read', '-g']);\n",
+        "spawnSync('/usr/bin/defaults', ['read']);\n",
       ),
     ).toEqual([]);
     expect(
-      rules(
+      r(
         'packages/demo/src/variables.test.ts',
         "spawnSync('git', ['status'], { timeout: 20_000 });\n",
       ),
     ).toEqual([]);
     expect(
-      rules(
+      r(
         'src/win.test.ts',
         "spawnSync(psBin, ['-NoProfile', '-Command', 'ParseFile($args[0])', psFile], { timeout: 20_000 });\n",
       ),
     ).toEqual(['pwsh-command-args']);
     expect(
-      rules(
+      r(
         'src/win.test.ts',
         "spawnSync(psBin, ['-NoProfile', '-Command', 'ParseFile($env:SCRIPT_PATH)'], { env: { ...process.env, SCRIPT_PATH: psFile }, timeout: 20_000 });\n",
       ),
     ).toEqual([]);
     expect(
-      rules(
+      r(
         'src/path.test.ts',
         'expect(result.bundleDirs[0]).toEndWith(`/app-${fp}`);\n',
       ),
     ).toEqual(['posix-on-runtime-home']);
     expect(
-      rules('src/path.test.ts', 'expect(targetUrl).toEndWith("/health");\n'),
+      r('src/path.test.ts', 'expect(targetUrl).toEndWith("/health");\n'),
+    ).toEqual([]);
+    expect(
+      r(
+        'src/c.test.ts',
+        "import { f } from './other.test.ts';\ntest('a', async () => { await enc.avif().toBuffer(); });\ntest('b', async () => { await optimizeLosslessPng(buf); });\n",
+      ),
+    ).toEqual([
+      'no-cross-test-import',
+      'test-subprocess-timeout',
+      'test-subprocess-timeout',
+    ]);
+    expect(
+      r(
+        'src/c.test.ts',
+        "import { f } from './other-fixtures.ts';\ntest('a', async () => { await enc.avif().toBuffer(); }, 60_000);\ntest('b', async () => { await optimizeLosslessPng(buf); }, 60_000);\n",
+      ),
     ).toEqual([]);
   });
 
