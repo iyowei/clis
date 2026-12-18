@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { assertSafeRegistryDependencies } from './dep-safety.ts';
 import { isValidPackageName } from './semver.ts';
 import {
   assertSafeStandaloneCleanupOrigin,
@@ -299,79 +300,7 @@ const STRIPPED_STAGING_PKG_FIELDS = [
   'bundleDependencies',
 ] as const;
 
-const SAFE_DEP_NAME_RE =
-  /^(?:@[a-z0-9~_][a-z0-9._~-]*\/)?[a-z0-9~_][a-z0-9._~-]*$/i;
-const SAFE_DEP_VERSION_RE = /^[a-zA-Z0-9._*xX^~<>=|+\-\s]+$/;
-const LOCAL_ARCHIVE_SPEC_RE = /\.(?:tgz|tar\.gz|tar)$/i;
-function hasDepControlChar(s: string): boolean {
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
-function isSafeDepVersionOrTag(v: string): boolean {
-  if (v === '' || v.startsWith('.') || v.startsWith('-')) return false;
-  if (LOCAL_ARCHIVE_SPEC_RE.test(v)) return false;
-  if (v.startsWith('~') && !/^~(?:\s*[vV]?\d|=)/.test(v)) return false;
-  if (/[/:\\]/.test(v)) return false;
-  if (
-    v
-      .split(/\s+/)
-      .some((tok) => tok.startsWith('.') || LOCAL_ARCHIVE_SPEC_RE.test(tok))
-  ) {
-    return false;
-  }
-  return SAFE_DEP_VERSION_RE.test(v);
-}
-
-function isSafeRegistryDepSpec(rawSpec: unknown): boolean {
-  if (typeof rawSpec !== 'string') return false;
-  const spec = rawSpec.trim();
-  if (spec === '' || spec.length > 256 || hasDepControlChar(spec)) {
-    return false;
-  }
-  if (spec.startsWith('npm:')) {
-    const rest = spec.slice(4);
-    const atIdx = rest.startsWith('@')
-      ? rest.indexOf('@', 1)
-      : rest.indexOf('@');
-    const aliasPkg = atIdx === -1 ? rest : rest.slice(0, atIdx);
-    const aliasVer = atIdx === -1 ? '' : rest.slice(atIdx + 1).trim();
-    if (
-      !SAFE_DEP_NAME_RE.test(aliasPkg) ||
-      aliasPkg.split('/').some((seg) => seg === '.' || seg === '..')
-    ) {
-      return false;
-    }
-    return atIdx === -1 ? true : isSafeDepVersionOrTag(aliasVer);
-  }
-  return isSafeDepVersionOrTag(spec);
-}
-
-/** 强制校验解包 package.json 的 dependencies 仅含合法注册表版本/tag 范围, 拒收 URL / file: / git / workspace 等非注册表协议 */
-export function assertSafeRegistryDependencies(deps: unknown): void {
-  if (deps === undefined || deps === null) return;
-  if (typeof deps !== 'object' || Array.isArray(deps)) {
-    throw new Error('package.json dependencies field is invalid');
-  }
-  for (const [depName, depSpec] of Object.entries(
-    deps as Record<string, unknown>,
-  )) {
-    if (
-      !SAFE_DEP_NAME_RE.test(depName) ||
-      depName.split('/').some((seg) => seg === '.' || seg === '..')
-    ) {
-      throw new Error(`Refusing invalid dependency name: ${depName}`);
-    }
-    if (!isSafeRegistryDepSpec(depSpec)) {
-      throw new Error(
-        `Refusing non-registry or unsafe dependency specifier: ${depName}@${String(depSpec)}`,
-      );
-    }
-  }
-}
+export { assertSafeRegistryDependencies } from './dep-safety.ts';
 
 /** 在暂存目录清除根级不受信任配置/预装 node_modules/锁文件, 校验 dependencies 协议白名单并剥离非生产 package.json 字段 */
 export function sanitizeStagingPackageJson(stagingDir: string): void {
@@ -452,6 +381,8 @@ export function buildDepInstallEnv(
       low === 'init_cwd' ||
       low === 'bun_options' ||
       low === 'bun_inspect_preload' ||
+      low === 'node_path' ||
+      low === 'node_extra_ca_certs' ||
       low === 'node_options' ||
       low === 'node_tls_reject_unauthorized'
     ) {

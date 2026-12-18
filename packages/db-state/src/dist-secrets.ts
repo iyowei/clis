@@ -4,10 +4,20 @@
  *   原样复制保留并强制收紧 `0600`/`0700` 权限 (拒绝符号链接), 避免首次部署前反复改配置导致已保存口令作废;
  * - 增量加账号或 `--rotate`/`--rotate-all` 时: 旧凭据文件已与新凭据失配, 移除并给出 `--bootstrap` 引导告警。
  */
-import { chmodSync, copyFileSync, existsSync, lstatSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  constants as fsConstants,
+  lstatSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join } from 'node:path';
 
-import { type DbStateLocale, dbLoc } from './types.ts';
+import { assertSafeStateDir } from './fs-guard.ts';
+import { DbStateError, type DbStateLocale, dbLoc } from './types.ts';
 
 const INITIAL_DIST_SECRET_NAMES = ['.env.secrets', 'create-secret.sh'] as const;
 
@@ -59,15 +69,61 @@ export function preserveRegularDistSecrets(
   secretNames: readonly string[],
   preserved: string[],
 ): void {
+  assertSafeStateDir(backupDir);
+  assertSafeStateDir(targetDir);
+  const noFollow =
+    typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
   for (const name of secretNames) {
     const prevPath = join(backupDir, name);
     const nextPath = join(targetDir, name);
-    if (!existsSync(prevPath) || existsSync(nextPath)) continue;
-    const st = lstatSync(prevPath);
-    if (!st.isFile() || st.isSymbolicLink()) continue;
-    copyFileSync(prevPath, nextPath);
+    let prevStat;
+    try {
+      prevStat = lstatSync(prevPath);
+    } catch {
+      continue;
+    }
+    if (!prevStat.isFile() || prevStat.isSymbolicLink()) continue;
+    let nextExists = false;
+    try {
+      const nextStat = lstatSync(nextPath);
+      nextExists = true;
+      if (nextStat.isSymbolicLink() || !nextStat.isFile()) {
+        throw new DbStateError(
+          dbLoc(
+            undefined,
+            `拒绝向符号链接或非常规文件写入首次凭据: ${nextPath}`,
+            `Refused to write initial secret through symlink or non-regular file: ${nextPath}`,
+          ),
+        );
+      }
+    } catch (err) {
+      if (err instanceof DbStateError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    if (nextExists) continue;
+    const fdIn = openSync(prevPath, fsConstants.O_RDONLY + noFollow);
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(fdIn);
+    } finally {
+      closeSync(fdIn);
+    }
+    const mode = name === 'create-secret.sh' ? 0o700 : 0o600;
+    const fdOut = openSync(
+      nextPath,
+      fsConstants.O_WRONLY +
+        fsConstants.O_CREAT +
+        fsConstants.O_EXCL +
+        noFollow,
+      mode,
+    );
+    try {
+      writeFileSync(fdOut, bytes);
+    } finally {
+      closeSync(fdOut);
+    }
     if (process.platform !== 'win32') {
-      chmodSync(nextPath, name === 'create-secret.sh' ? 0o700 : 0o600);
+      chmodSync(nextPath, mode);
     }
     if (!preserved.includes(name)) preserved.push(name);
   }

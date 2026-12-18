@@ -212,6 +212,43 @@ describe('extractNpmTarball 安全解包', () => {
     }
   });
 
+  test('拦截 Win32 尾点/尾空格穿越、ADS、保留设备名与控制字符路径段', () => {
+    const cases: readonly BuildTarInputEntry[][] = [
+      [{ name: 'package/sub/.. /escape.txt', content: 'pwn' }],
+      [{ name: 'package/sub/.../escape.txt', content: 'pwn' }],
+      [{ name: 'package/dist/trailing.', content: 'x' }],
+      [{ name: 'package/dist/trailing ', content: 'x' }],
+      [{ name: 'package/dist/evil.txt:stream', content: 'x' }],
+      [{ name: 'package/dist/CON', content: 'x' }],
+      [{ name: 'package/dist/NUL.txt', content: 'x' }],
+      [{ name: 'package/dist/COM1.log', content: 'x' }],
+      [{ name: 'package/dist/bad\u0007.txt', content: 'x' }],
+      [
+        {
+          name: 'package/dist/fallback.txt',
+          paxPath: 'package/sub/.. /pax.txt',
+          content: 'x',
+        },
+      ],
+    ];
+
+    for (const entries of cases) {
+      const tgz = buildTestTgz(entries);
+      const dest = makeTempDir();
+      expect(() => extractNpmTarball(tgz, dest)).toThrow();
+    }
+
+    const safeDest = makeTempDir();
+    const safeTgz = buildTestTgz([
+      { name: 'package/dist/file.min.js', content: 'ok' },
+      { name: 'package/dist/.hidden', content: 'ok' },
+    ]);
+    expect(extractNpmTarball(safeTgz, safeDest)).toBe(2);
+    expect(readFileSync(join(safeDest, 'dist', 'file.min.js'), 'utf8')).toBe(
+      'ok',
+    );
+  });
+
   test('拒绝校验和损坏的 tar 头部', () => {
     const hdr = writeTarHeader({
       name: 'package/package.json',

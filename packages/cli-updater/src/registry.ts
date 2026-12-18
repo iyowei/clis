@@ -24,6 +24,7 @@ import {
   parseRegistryFromNpmrc as parseRegistryFromNpmrcInternal,
 } from './config-parse.ts';
 import { type PackageManager, joinForPath } from './detect.ts';
+import { readResponseJsonWithLimit } from './response-read.ts';
 import {
   isValidPackageName,
   isValidRegistryUrl,
@@ -239,7 +240,6 @@ export function resolveRegistryAuthToken(
 
 const MAX_SAFE_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-
 /** 校验 tarball URL 是否合法且未相对 registry 发生 HTTPS -> HTTP 降级 */
 export function isAllowedTarballUrl(
   rawUrl: string,
@@ -436,6 +436,7 @@ export async function fetchLatestVersion(
   }
 
   if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel().catch(() => {});
     return {
       ok: false,
       code: 'auth',
@@ -448,6 +449,7 @@ export async function fetchLatestVersion(
     };
   }
   if (response.status === 404) {
+    await response.body?.cancel().catch(() => {});
     return {
       ok: false,
       code: 'not-found',
@@ -460,6 +462,7 @@ export async function fetchLatestVersion(
     };
   }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     return {
       ok: false,
       code: 'http',
@@ -472,20 +475,26 @@ export async function fetchLatestVersion(
     };
   }
 
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
+  const bodyRead = await readResponseJsonWithLimit(response);
+  if (!bodyRead.ok) {
     return {
       ok: false,
       code: 'invalid-response',
-      message: t(
-        locale,
-        `包注册表返回的内容不是合法 JSON (${base})`,
-        `Registry returned invalid JSON (${base})`,
-      ),
+      message:
+        bodyRead.reason === 'over-limit'
+          ? t(
+              locale,
+              `包注册表元数据超过安全上限 (${base})`,
+              `Registry metadata exceeds safety limit (${base})`,
+            )
+          : t(
+              locale,
+              `包注册表返回的内容不是合法 JSON (${base})`,
+              `Registry returned invalid JSON (${base})`,
+            ),
     };
   }
+  const body: unknown = bodyRead.value;
 
   const version =
     typeof body === 'object' && body !== null && !Array.isArray(body)

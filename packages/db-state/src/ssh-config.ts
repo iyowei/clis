@@ -2,10 +2,17 @@
  * 本地离线 SSH 配置用户解析与目标节点默认备份路径推导 (零子进程、零网络、零外部依赖)。
  * 按优先级提取远端登录用户: 显式 `user@host` / `-l user` > `~/.ssh/config` (支持 `Include` 与 `Host` 通配) > 本机默认登录用户。
  */
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, win32 } from 'node:path';
 
+import { matchGlobPattern } from './glob-match.ts';
 import { dedupeStackNameSegment } from './naming.ts';
 import type { DbToolId } from './types.ts';
 
@@ -32,7 +39,10 @@ const SKIP_NEXT_ARG_FLAGS = new Set([
   '-Q',
   '-S',
   '-w',
+  '-o',
 ]);
+const MAX_SSH_CONFIG_BYTES = 1024 * 1024;
+const CTRL_OR_BIDI_RE = /[\p{Cc}\p{Cf}]/u;
 const SKIP_BOOL_FLAGS = /^-[46AaCfGgKkMNnqsTtVvXxYy]+$/;
 
 const isValidRemoteUsername = (u: string | undefined | null): u is string =>
@@ -100,21 +110,6 @@ export function parseSshTargetHints(rawSshTarget: string): ParsedSshHints {
   return { explicitUser, hostAlias: hostToken };
 }
 
-const globPatternToRegExp = (
-  pattern: string,
-  caseInsensitive: boolean,
-): RegExp => {
-  let expr = '^';
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!;
-    if (ch === '*') expr += '.*';
-    else if (ch === '?') expr += '.';
-    else expr += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  }
-  expr += '$';
-  return new RegExp(expr, caseInsensitive ? 'i' : '');
-};
-
 /** OpenSSH `Host` 模式匹配 (支持 `*`/`?` 通配与 `!` 否定; 任一否定命中即排除) */
 export function matchSshHostPatterns(
   host: string,
@@ -126,7 +121,7 @@ export function matchSshHostPatterns(
     const negated = raw.startsWith('!');
     const pat = negated ? raw.slice(1) : raw;
     if (!pat) continue;
-    if (globPatternToRegExp(pat, true).test(host)) {
+    if (matchGlobPattern(pat, host, true)) {
       if (negated) return false;
       positiveMatched = true;
     }
@@ -217,9 +212,8 @@ const expandIncludePattern = (
   }
 
   try {
-    const re = globPatternToRegExp(filePattern, false);
     return readdirSync(parentDir)
-      .filter((name) => re.test(name))
+      .filter((name) => matchGlobPattern(filePattern, name, false))
       .sort((a, b) => a.localeCompare(b))
       .map((name) => join(parentDir, name));
   } catch {
@@ -281,6 +275,14 @@ const scanSshConfigFile = (opts: {
 
   let content: string;
   try {
+    const stat = statSync(canonical);
+    if (
+      stat.isSymbolicLink() ||
+      !stat.isFile() ||
+      stat.size > MAX_SSH_CONFIG_BYTES
+    ) {
+      return null;
+    }
     content = readFileSync(canonical, 'utf8');
   } catch {
     return null;
@@ -325,14 +327,27 @@ const scanSshConfigFile = (opts: {
   return null;
 };
 
+const isSafeAbsoluteHome = (p: string): boolean => {
+  if (p === '' || p.includes('\0') || CTRL_OR_BIDI_RE.test(p)) return false;
+  return isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p);
+};
+
 const resolveRuntimeHomeDir = (explicitHome?: string): string => {
-  if (explicitHome?.trim()) return resolve(explicitHome.trim());
+  const candidate = (raw: string | undefined): string => {
+    const trimmed = raw?.trim() ?? '';
+    return isSafeAbsoluteHome(trimmed) ? trimmed : '';
+  };
+  if (explicitHome !== undefined) return candidate(explicitHome);
   if (process.platform === 'win32') {
     const winHome =
-      process.env.USERPROFILE?.trim() || process.env.HOME?.trim() || homedir();
-    return winHome;
+      candidate(process.env.USERPROFILE) || candidate(process.env.HOME);
+    if (winHome !== '') return winHome;
+    const fromWin = candidate(win32.isAbsolute(homedir()) ? homedir() : '');
+    return fromWin;
   }
-  return process.env.HOME?.trim() || homedir();
+  const envHome = candidate(process.env.HOME);
+  if (envHome !== '') return envHome;
+  return candidate(homedir());
 };
 
 const detectLocalUsername = (explicitUser?: string): string | null => {
@@ -353,6 +368,7 @@ export function resolveSshConfigUser(
   const cleanHost = hostAlias.trim();
   if (!cleanHost) return null;
   const homeDir = resolveRuntimeHomeDir(opts.homeDir);
+  if (homeDir === '') return null;
   const sshDir = join(homeDir, '.ssh');
   const configPath = join(sshDir, 'config');
   return scanSshConfigFile({

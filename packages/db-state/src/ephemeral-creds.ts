@@ -2,6 +2,7 @@
  * 一次性终端凭据卡片模型、`--json` `ephemeralCredentials` 载荷构造与纯文本渲染原语。
  * 凭据仅在首次创建 (`initial` / `--bootstrap`)、增量新增、显式 `--rotate` 或 `--rotate-all` 时构造与展示, 绝不写入本地状态文件。
  */
+import { sanitizeDisplayField } from './display-sanitize.ts';
 import { type DbStateLocale, dbLoc } from './types.ts';
 
 export type EphemeralCredentialReason =
@@ -173,20 +174,47 @@ export function formatEphemeralCredentialsCard(
     `  ${rule}`,
   ];
 
-  const noticeLines = wrapPlainText(creds.notice, maxW - 5);
+  const safeNotice = sanitizeDisplayField(creds.notice, 1024);
+  const noticeLines = wrapPlainText(safeNotice, maxW - 5);
   for (let i = 0; i < noticeLines.length; i += 1) {
     const prefix = i === 0 ? '    !  ' : '       ';
     lines.push(`${prefix}${noticeLines[i]!}`);
   }
 
-  const systemEntries = creds.system ? Object.entries(creds.system) : [];
-  const allRoles = [
-    ...systemEntries.map(([r]) => r),
-    ...(creds.apps ?? []).map((a) => a.id),
-  ];
+  const systemEntries = creds.system
+    ? Object.entries(creds.system)
+        .slice(0, 64)
+        .map(
+          ([role, acc]) =>
+            [
+              sanitizeDisplayField(role, 128),
+              {
+                user: sanitizeDisplayField(acc.user, 128),
+                password: sanitizeDisplayField(acc.password, 512),
+              },
+            ] as const,
+        )
+    : [];
+  const apps = (creds.apps ?? []).slice(0, 64).map((app) => ({
+    ...app,
+    id: sanitizeDisplayField(app.id, 128),
+    user: sanitizeDisplayField(app.user, 128),
+    password: sanitizeDisplayField(app.password, 512),
+    ...(app.keyPrefix !== undefined
+      ? { keyPrefix: sanitizeDisplayField(app.keyPrefix, 128) }
+      : {}),
+    uris: (Array.isArray(app.uris) ? app.uris : [])
+      .slice(0, 16)
+      .map((uri) => sanitizeDisplayField(uri, 1024)),
+  }));
+  const keyFile =
+    creds.keyFile !== undefined
+      ? sanitizeDisplayField(creds.keyFile, 512)
+      : undefined;
+  const allRoles = [...systemEntries.map(([r]) => r), ...apps.map((a) => a.id)];
   const allUsers = [
     ...systemEntries.map(([, acc]) => `user=${acc.user}`),
-    ...(creds.apps ?? []).map((a) => `user=${a.user}`),
+    ...apps.map((a) => `user=${a.user}`),
   ];
   const roleW = Math.min(
     18,
@@ -197,19 +225,19 @@ export function formatEphemeralCredentialsCard(
     Math.max(8, ...allUsers.map((u) => plainDisplayWidth(u))),
   );
 
-  if (systemEntries.length > 0 || creds.keyFile) {
+  if (systemEntries.length > 0 || keyFile !== undefined) {
     lines.push('', dbLoc(locale, '    系统账号', '    System Accounts'));
     for (const [role, acc] of systemEntries) {
       const roleCol = padPlainEnd(role, roleW);
       const userCol = padPlainEnd(`user=${acc.user}`, userW);
       lines.push(`      ${roleCol}  ${userCol}  password=${acc.password}`);
     }
-    if (creds.keyFile) {
-      lines.push(`      keyFile: ${creds.keyFile}`);
+    if (keyFile !== undefined) {
+      lines.push(`      keyFile: ${keyFile}`);
     }
   }
 
-  if (creds.apps && creds.apps.length > 0) {
+  if (apps.length > 0) {
     lines.push(
       '',
       dbLoc(
@@ -218,7 +246,7 @@ export function formatEphemeralCredentialsCard(
         '    Application Accounts & Connection URIs',
       ),
     );
-    for (const app of creds.apps) {
+    for (const app of apps) {
       const meta: string[] = [];
       if (app.keyPrefix) meta.push(`prefix=${app.keyPrefix}`);
       if (app.readOnly) meta.push('mode=ro');
@@ -236,15 +264,21 @@ export function formatEphemeralCredentialsCard(
 
   if (creds.cleanupHint) {
     lines.push('');
-    const hintLines = wrapPlainText(creds.cleanupHint, maxW - 5);
+    const hintLines = wrapPlainText(
+      sanitizeDisplayField(creds.cleanupHint, 1024),
+      maxW - 5,
+    );
     for (let i = 0; i < hintLines.length; i += 1) {
       const prefix = i === 0 ? '    !  ' : '       ';
       lines.push(`${prefix}${hintLines[i]!}`);
     }
   }
   if (opts.extraHints && opts.extraHints.length > 0) {
-    for (const hint of opts.extraHints) {
-      for (const ln of wrapPlainText(hint, maxW - 5)) {
+    for (const hint of opts.extraHints.slice(0, 16)) {
+      for (const ln of wrapPlainText(
+        sanitizeDisplayField(hint, 1024),
+        maxW - 5,
+      )) {
         lines.push(`       ${ln}`);
       }
     }

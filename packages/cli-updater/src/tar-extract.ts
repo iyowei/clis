@@ -3,15 +3,14 @@
  * 零外部依赖, 无位运算, 严格阻断 Zip-Slip、链接逃逸与高倍率 Gzip/Tar 解压炸弹。
  */
 import { createHash } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+
+import {
+  ensureSafeDirNoSymlinks,
+  writeArchiveFileNoSymlink,
+} from './tar-extract-fs.ts';
 
 /** 压缩态 `.tgz` 最大允许输入字节数 (64 MiB) */
 export const MAX_TARBALL_COMPRESSED_BYTES = 64 * 1024 * 1024;
@@ -100,9 +99,44 @@ function parsePaxRecords(data: Uint8Array): Record<string, string> {
   return out;
 }
 
+const WINDOWS_RESERVED_DEVICE_NAME_RE =
+  /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i;
+
+function hasArchiveControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function assertSafeArchivePathSegment(segment: string, rawName: string): void {
+  if (hasArchiveControlChar(segment)) {
+    throw new Error(
+      `Unsafe archive path segment contains control character: ${rawName}`,
+    );
+  }
+  if (segment.includes(':')) {
+    throw new Error(
+      `Unsafe archive path segment contains colon/ADS: ${rawName}`,
+    );
+  }
+  // Win32 会静默剥离路径段尾部点与空格, 可将 ".. " 归一为 ".." 造成目录穿越
+  if (segment.endsWith('.') || segment.endsWith(' ')) {
+    throw new Error(
+      `Unsafe archive path segment ends with dot/space: ${rawName}`,
+    );
+  }
+  if (WINDOWS_RESERVED_DEVICE_NAME_RE.test(segment)) {
+    throw new Error(
+      `Unsafe archive path uses reserved Windows device name: ${rawName}`,
+    );
+  }
+}
+
 function sanitizeArchiveRelativePath(rawName: string): string | null {
-  if (rawName.includes('\0')) {
-    throw new Error('Unsafe archive entry contains NUL byte');
+  if (hasArchiveControlChar(rawName)) {
+    throw new Error('Unsafe archive entry contains control character');
   }
   const slashNorm = rawName.replaceAll('\\', '/').replace(/^\.\//, '');
   if (slashNorm.startsWith('/') || /^[a-zA-Z]:/.test(slashNorm)) {
@@ -112,6 +146,7 @@ function sanitizeArchiveRelativePath(rawName: string): string | null {
   if (parts.includes('..')) {
     throw new Error(`Unsafe traversal archive path: ${rawName}`);
   }
+  for (const seg of parts) assertSafeArchivePathSegment(seg, rawName);
   // npm pack 默认以 `package/` 为顶层目录, 剥离首段
   if (parts.length <= 1) return null;
   const rel = parts.slice(1).join('/');
@@ -243,7 +278,8 @@ export function extractNpmTarball(
   });
   const entries = parseNpmTarArchive(tarBytes);
   const absRoot = resolve(destDir);
-  mkdirSync(absRoot, { recursive: true });
+  mkdirSync(absRoot, { recursive: true, mode: 0o755 });
+  ensureSafeDirNoSymlinks(absRoot, '.');
   const rootPrefix = absRoot.endsWith(sep) ? absRoot : `${absRoot}${sep}`;
 
   let fileCount = 0;
@@ -252,13 +288,14 @@ export function extractNpmTarball(
     if (!absTarget.startsWith(rootPrefix)) {
       throw new Error(`Archive target escapes destination: ${entry.relPath}`);
     }
+    const relDir = dirname(entry.relPath).replaceAll('\\', '/');
     if (entry.type === 'dir') {
-      mkdirSync(absTarget, { recursive: true });
+      ensureSafeDirNoSymlinks(absRoot, entry.relPath);
       continue;
     }
-    mkdirSync(dirname(absTarget), { recursive: true });
-    writeFileSync(absTarget, entry.data);
+    ensureSafeDirNoSymlinks(absRoot, relDir === '.' ? '' : relDir);
     const safeMode = hasAnyExecuteBit(entry.mode) ? 0o755 : 0o644;
+    writeArchiveFileNoSymlink(absTarget, entry.data, entry.relPath, safeMode);
     try {
       chmodSync(absTarget, safeMode);
     } catch {

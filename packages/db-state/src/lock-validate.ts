@@ -1,6 +1,7 @@
 /**
  * Schema v2 伴生锁字段级严格校验器 (供 `lock-file.ts` 内部复用)。
  */
+import { isSafeDisplayString } from './display-sanitize.ts';
 import type {
   BaseInstanceLockV2,
   CoddInstanceLockV2,
@@ -26,12 +27,18 @@ const MAX_SUBSCRIBE_CHANNELS = 32;
 const VALID_OS = new Set(['linux', 'macos', 'windows']);
 const VALID_NET_MODE = new Set(['bridge', 'host']);
 const VALID_PERSISTENCE = new Set(['memory-only', 'rdb', 'aof', 'hybrid']);
+const MAX_LOCK_TARGETS = 32;
+const MAX_PROVISIONED_APPS = 128;
+const MAX_LOCK_STRING_LEN = 512;
 
 const isPlainObj = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
 
 const isNonEmptyStr = (v: unknown): v is string =>
-  typeof v === 'string' && v.trim() !== '';
+  isSafeDisplayString(v, MAX_LOCK_STRING_LEN);
+
+const isSafeOptionalStr = (v: unknown): v is string =>
+  v === '' || isSafeDisplayString(v, MAX_LOCK_STRING_LEN);
 
 const isPortInt = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 65535;
@@ -74,7 +81,7 @@ const validatePodmanTarget = (
   );
   if (item.sshTarget !== undefined) {
     assertField(
-      typeof item.sshTarget === 'string',
+      isSafeOptionalStr(item.sshTarget),
       filePath,
       `${p}.sshTarget`,
       locale,
@@ -239,7 +246,8 @@ const validateCoddSpecific = (
     locale,
   );
   assertField(
-    Array.isArray(raw.provisionedApps),
+    Array.isArray(raw.provisionedApps) &&
+      raw.provisionedApps.length <= MAX_PROVISIONED_APPS,
     filePath,
     'provisionedApps',
     locale,
@@ -307,7 +315,8 @@ const validateReddSpecific = (
     seenSystemUsers.add(val as string);
   }
   assertField(
-    Array.isArray(raw.provisionedApps),
+    Array.isArray(raw.provisionedApps) &&
+      raw.provisionedApps.length <= MAX_PROVISIONED_APPS,
     filePath,
     'provisionedApps',
     locale,
@@ -331,7 +340,7 @@ const validateReddSpecific = (
     );
     if (entry.keyPrefix !== undefined) {
       assertField(
-        typeof entry.keyPrefix === 'string',
+        isSafeOptionalStr(entry.keyPrefix),
         filePath,
         `provisionedApps[${i}].keyPrefix`,
         locale,
@@ -422,7 +431,12 @@ export function validateInstanceLockV2(
     'fingerprint',
     locale,
   );
-  assertField(Array.isArray(raw.targets), filePath, 'targets', locale);
+  assertField(
+    Array.isArray(raw.targets) && raw.targets.length <= MAX_LOCK_TARGETS,
+    filePath,
+    'targets',
+    locale,
+  );
   assertField(isNonEmptyStr(raw.updatedAt), filePath, 'updatedAt', locale);
 
   const targets = (raw.targets as unknown[]).map((t, i) =>

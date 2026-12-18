@@ -158,6 +158,9 @@ export function resolvePmInvocation(
   return { command: found.path, args: [...pmArgs] };
 }
 
+/** 升级/卸载包管理器子进程默认超时 (5 分钟, 防恶意或挂死进程永久阻塞) */
+export const DEFAULT_PM_EXEC_TIMEOUT_MS = 300_000;
+
 /** 判断 Yarn 版本号是否为 v2+ (Berry 已移除 yarn global add) */
 export function isYarnBerryVersion(versionText: string | null): boolean {
   if (versionText === null) return false;
@@ -176,8 +179,11 @@ const STRIPPED_LIFECYCLE_ENV_LOWER = new Set([
   'bun_options',
   'bun_inspect_preload',
   'node_options',
+  'node_path',
+  'node_extra_ca_certs',
   'node_tls_reject_unauthorized',
 ]);
+const STRIPPED_ENV_PREFIX_LOWER = ['npm_config_', 'bun_config_'] as const;
 
 export function buildIsolatedEnv(
   baseEnv: NodeJS.ProcessEnv,
@@ -185,7 +191,11 @@ export function buildIsolatedEnv(
 ): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...baseEnv };
   for (const key of Object.keys(next)) {
-    if (STRIPPED_LIFECYCLE_ENV_LOWER.has(key.toLowerCase())) {
+    const lower = key.toLowerCase();
+    if (
+      STRIPPED_LIFECYCLE_ENV_LOWER.has(lower) ||
+      STRIPPED_ENV_PREFIX_LOWER.some((prefix) => lower.startsWith(prefix))
+    ) {
       delete next[key];
     }
   }

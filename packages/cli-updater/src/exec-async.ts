@@ -9,6 +9,7 @@ import { join } from 'node:path';
 
 import {
   type CommandSpec,
+  DEFAULT_PM_EXEC_TIMEOUT_MS,
   type SpawnLike,
   buildIsolatedEnv,
 } from './executor.ts';
@@ -59,6 +60,10 @@ export interface ExecuteUpgradeAsyncOptions {
   spawnAsync?: SpawnAsyncLike;
   /** 时钟源 (默认 Date.now) */
   now?: () => number;
+  /** 子进程最大运行时间 (默认 300_000ms, 超时先 SIGTERM 后 SIGKILL 防永久挂死) */
+  timeoutMs?: number;
+  /** SIGTERM 到 SIGKILL 的宽限时间 (默认 1_500ms) */
+  killGraceMs?: number;
 }
 
 /** 固定内存上限的尾部字节缓冲区 (超出上限自动丢弃最老头部, 解码时对齐 UTF-8 字符边界) */
@@ -160,6 +165,18 @@ export async function executeUpgradePlanAsync(
   const verbose = options.verbose === true;
   const spawnAsync = options.spawnAsync ?? (spawn as unknown as SpawnAsyncLike);
   const now = options.now ?? (() => Date.now());
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? Math.round(options.timeoutMs)
+      : DEFAULT_PM_EXEC_TIMEOUT_MS;
+  const killGraceMs =
+    typeof options.killGraceMs === 'number' &&
+    Number.isFinite(options.killGraceMs) &&
+    options.killGraceMs >= 0
+      ? Math.round(options.killGraceMs)
+      : 1_500;
   const startedAt = now();
 
   try {
@@ -196,8 +213,12 @@ export async function executeUpgradePlanAsync(
         }
 
         let settled = false;
+        let timedOut = false;
         let sawSigInt = false;
         let sawSigTerm = false;
+        let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+        let killTimer: ReturnType<typeof setTimeout> | null = null;
+        let finalTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
         const forwardSigInt = (): void => {
           sawSigInt = true;
           if (process.platform === 'win32') return;
@@ -219,7 +240,18 @@ export async function executeUpgradePlanAsync(
         const cleanup = (): void => {
           process.off('SIGINT', forwardSigInt);
           process.off('SIGTERM', forwardSigTerm);
+          if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+          if (killTimer !== null) clearTimeout(killTimer);
+          if (finalTimeoutTimer !== null) clearTimeout(finalTimeoutTimer);
+          timeoutTimer = null;
+          killTimer = null;
+          finalTimeoutTimer = null;
         };
+
+        const timeoutError = (): Error =>
+          new Error(
+            `Package manager command timed out after ${String(timeoutMs)}ms`,
+          );
 
         const finish = (partial: {
           status: number | null;
@@ -241,7 +273,12 @@ export async function executeUpgradePlanAsync(
             : tail.toResult();
           let effectiveSignal = partial.signal ?? null;
           let effectiveStatus = partial.status;
-          if (effectiveSignal === null && (sawSigInt || sawSigTerm)) {
+          let effectiveError = partial.error;
+          if (timedOut) {
+            effectiveSignal = partial.signal ?? 'SIGTERM';
+            effectiveStatus = null;
+            effectiveError = effectiveError ?? timeoutError();
+          } else if (effectiveSignal === null && (sawSigInt || sawSigTerm)) {
             effectiveSignal = sawSigInt ? 'SIGINT' : 'SIGTERM';
             effectiveStatus = null;
           }
@@ -249,6 +286,7 @@ export async function executeUpgradePlanAsync(
             ...partial,
             status: effectiveStatus,
             signal: effectiveSignal,
+            ...(effectiveError !== undefined ? { error: effectiveError } : {}),
             capturedOutput: captured.text,
             truncated: captured.truncated,
             durationMs: Math.max(0, now() - startedAt),
@@ -257,6 +295,33 @@ export async function executeUpgradePlanAsync(
 
         process.on('SIGINT', forwardSigInt);
         process.on('SIGTERM', forwardSigTerm);
+
+        timeoutTimer = setTimeout(() => {
+          if (settled) return;
+          timedOut = true;
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // 子进程已退出时忽略
+          }
+          killTimer = setTimeout(() => {
+            if (settled) return;
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // 子进程已退出时忽略
+            }
+          }, killGraceMs);
+          killTimer.unref?.();
+          finalTimeoutTimer = setTimeout(
+            () => {
+              finish({ status: null, signal: 'SIGTERM' });
+            },
+            killGraceMs + Math.min(500, Math.max(50, killGraceMs)),
+          );
+          finalTimeoutTimer.unref?.();
+        }, timeoutMs);
+        timeoutTimer.unref?.();
 
         child.once('error', (error) => {
           finish({ status: null, error });

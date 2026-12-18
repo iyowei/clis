@@ -101,21 +101,48 @@ const emptyIndex = (tool: DbToolId): GlobalIndexV1 => ({
   entries: {},
 });
 
+const FORBIDDEN_INDEX_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isIndexPlainObj = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+const isIndexEntryValid = (v: unknown): v is GlobalIndexEntry => {
+  if (!isIndexPlainObj(v)) return false;
+  return (
+    typeof v.fingerprint === 'string' &&
+    (v.tool === 'codd' || v.tool === 'redd') &&
+    typeof v.name === 'string' &&
+    typeof v.mode === 'string' &&
+    (v.storage === 'local-lock' || v.storage === 'global-only') &&
+    (v.manifestPath === null || typeof v.manifestPath === 'string') &&
+    typeof v.lockPath === 'string' &&
+    Array.isArray(v.endpoints) &&
+    v.endpoints.every((ep) => isIndexPlainObj(ep)) &&
+    typeof v.updatedAt === 'string'
+  );
+};
+
 const isValidIndexShape = (
   raw: unknown,
   tool: DbToolId,
 ): raw is GlobalIndexV1 => {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isIndexPlainObj(raw)) {
     return false;
   }
   const obj = raw as Record<string, unknown>;
-  return (
-    obj.schemaVersion === 1 &&
-    obj.tool === tool &&
-    obj.entries !== null &&
-    typeof obj.entries === 'object' &&
-    !Array.isArray(obj.entries)
-  );
+  if (
+    obj.schemaVersion !== 1 ||
+    obj.tool !== tool ||
+    !isIndexPlainObj(obj.entries)
+  ) {
+    return false;
+  }
+  for (const [key, entry] of Object.entries(
+    obj.entries as Record<string, unknown>,
+  )) {
+    if (FORBIDDEN_INDEX_KEYS.has(key) || !isIndexEntryValid(entry)) {
+      return false;
+    }
+  }
+  return true;
 };
 
 /** 只读加载全局索引 (不存在返回空索引; 损坏或含敏感字段抛 DbStateError) */
@@ -166,6 +193,15 @@ export function upsertGlobalIndexEntry(
     indexFile,
     () => {
       const current = readGlobalIndex(indexFile, tool, locale);
+      if (FORBIDDEN_INDEX_KEYS.has(entry.fingerprint)) {
+        throw new DbStateError(
+          dbLoc(
+            locale,
+            `拒绝非法的全局索引条目键名: ${entry.fingerprint}`,
+            `Refusing unsafe global index entry key: ${entry.fingerprint}`,
+          ),
+        );
+      }
       const nextEntries: Record<string, GlobalIndexEntry> = {};
       const keys = Object.keys(current.entries)
         .filter((k) => k !== entry.fingerprint)

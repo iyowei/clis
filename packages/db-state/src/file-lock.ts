@@ -17,6 +17,7 @@ import {
 import { DbStateError, type DbStateLocale, dbLoc } from './types.ts';
 
 const EMPTY_LOCK_STALE_MS = 2000;
+const MAX_LOCK_FILE_BYTES = 64 * 1024;
 
 interface LockInfo {
   exists: boolean;
@@ -93,6 +94,15 @@ const inspectLockFile = (lockPath: string): LockInfo => {
       pid: null,
       token: null,
       emptyAgeMs: Math.max(0, Date.now() - st.mtimeMs),
+    };
+  }
+  if (st.size > MAX_LOCK_FILE_BYTES) {
+    return {
+      exists: true,
+      unsafe: true,
+      pid: null,
+      token: null,
+      emptyAgeMs: 0,
     };
   }
   try {

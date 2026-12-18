@@ -7,6 +7,7 @@ import { type Locale, t } from '@iyowei/cli-i18n';
 
 import { type PackageManager } from './detect.ts';
 import {
+  DEFAULT_PM_EXEC_TIMEOUT_MS,
   type PmInvocation,
   type SpawnLike,
   buildIsolatedEnv,
@@ -32,6 +33,7 @@ export {
   type PmInvocation,
   type ProbeGlobalRootsOptions,
   type SpawnLike,
+  DEFAULT_PM_EXEC_TIMEOUT_MS,
   buildIsolatedEnv,
   isYarnBerryVersion,
   probeGlobalRoots,
@@ -233,6 +235,7 @@ export function executeUpgradePlan(
   plan: CommandSpec,
   env: NodeJS.ProcessEnv = process.env,
   spawnFn: SpawnLike = spawnSync as unknown as SpawnLike,
+  timeoutMs: number = DEFAULT_PM_EXEC_TIMEOUT_MS,
 ): { status: number | null; signal?: NodeJS.Signals | null; error?: Error } {
   try {
     return withIsolatedCwd((cwd) => {
@@ -240,6 +243,7 @@ export function executeUpgradePlan(
         cwd,
         env: buildIsolatedEnv(env, plan.envOverlay),
         stdio: 'inherit',
+        timeout: Math.max(1, timeoutMs),
         ...(plan.windowsVerbatimArguments === true
           ? { windowsVerbatimArguments: true }
           : {}),

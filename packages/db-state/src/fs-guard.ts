@@ -5,6 +5,8 @@ import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
+  constants as fsConstants,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -13,7 +15,6 @@ import {
   readdirSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
@@ -386,11 +387,23 @@ export function readRegularTextFile(
   opts: ReadRegularFileOptions = {},
 ): string {
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_FILE_BYTES;
-  let st;
+  const noFollow =
+    typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+  let fd: number;
   try {
     const lst = lstatSync(filePath);
-    st = lst.isSymbolicLink() ? statSync(filePath) : lst;
+    if (lst.isSymbolicLink()) {
+      throw new DbStateError(
+        dbLoc(
+          opts.locale,
+          `拒绝经由符号链接读取文件: ${filePath}`,
+          `Refused to read file through symlink: ${filePath}`,
+        ),
+      );
+    }
+    fd = openSync(filePath, fsConstants.O_RDONLY + noFollow);
   } catch (err) {
+    if (err instanceof DbStateError) throw err;
     if (getErrCode(err) === 'ENOENT') {
       throw new DbStateError(
         opts.notFoundMessage ??
@@ -409,14 +422,19 @@ export function readRegularTextFile(
       ),
     );
   }
-  if (!st.isFile() || st.size > maxBytes) {
-    throw new DbStateError(
-      dbLoc(
-        opts.locale,
-        `路径必须为不超过 ${Math.round(maxBytes / (1024 * 1024))} MiB 的普通文件: ${filePath}`,
-        `Path must be a regular file no larger than ${Math.round(maxBytes / (1024 * 1024))} MiB: ${filePath}`,
-      ),
-    );
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) {
+      throw new DbStateError(
+        dbLoc(
+          opts.locale,
+          `路径必须为不超过 ${Math.round(maxBytes / (1024 * 1024))} MiB 的普通文件: ${filePath}`,
+          `Path must be a regular file no larger than ${Math.round(maxBytes / (1024 * 1024))} MiB: ${filePath}`,
+        ),
+      );
+    }
+    return readFileSync(fd, 'utf8').replace(/^\uFEFF/, '');
+  } finally {
+    closeSync(fd);
   }
-  return readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
 }

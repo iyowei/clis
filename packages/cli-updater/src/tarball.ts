@@ -14,6 +14,10 @@ import {
   normalizeRegistryUrl,
 } from './registry.ts';
 import {
+  readResponseBytesWithLimit,
+  readResponseJsonWithLimit,
+} from './response-read.ts';
+import {
   isValidPackageName,
   isValidRegistryUrl,
   isValidTargetSpec,
@@ -141,6 +145,7 @@ export async function fetchTarballMetadata(input: {
   }
 
   if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel().catch(() => {});
     return {
       ok: false,
       code: 'auth',
@@ -153,6 +158,7 @@ export async function fetchTarballMetadata(input: {
     };
   }
   if (response.status === 404) {
+    await response.body?.cancel().catch(() => {});
     return {
       ok: false,
       code: 'not-found',
@@ -165,6 +171,7 @@ export async function fetchTarballMetadata(input: {
     };
   }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     return {
       ok: false,
       code: 'http',
@@ -177,20 +184,23 @@ export async function fetchTarballMetadata(input: {
     };
   }
 
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
+  const metaRead = await readResponseJsonWithLimit(response);
+  if (!metaRead.ok) {
     return {
       ok: false,
       code: 'invalid-response',
       message: t(
         locale,
-        `包元数据不是合法 JSON (${base})`,
-        `Package metadata is not valid JSON (${base})`,
+        metaRead.reason === 'over-limit'
+          ? `包元数据超过安全上限 (${String(metaRead.size ?? 0)} 字节)`
+          : `包元数据不是合法 JSON (${base})`,
+        metaRead.reason === 'over-limit'
+          ? `Package metadata exceeds safety limit (${String(metaRead.size ?? 0)} bytes)`
+          : `Package metadata is not valid JSON (${base})`,
       ),
     };
   }
+  const body: unknown = metaRead.value;
 
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return {
@@ -285,6 +295,14 @@ export function verifyTarballDigest(
         ),
       };
     }
+    return {
+      ok: false,
+      message: t(
+        locale,
+        'Tarball 元数据 integrity 仅含不受支持或畸形的摘要算法, 已拒绝降级到弱 SHA-1 校验',
+        'Tarball integrity contains only unsupported or malformed digest algorithms; refused to downgrade to weak SHA-1',
+      ),
+    };
   }
 
   if (shasum !== undefined && /^[0-9a-f]{40}$/i.test(shasum)) {
@@ -333,39 +351,9 @@ async function readResponseWithLimit(
       `Tarball size exceeds limit (${size} > ${maxBytes} bytes)`,
     ),
   });
-  const contentLengthHeader = response.headers.get('content-length');
-  if (contentLengthHeader !== null) {
-    const declaredLen = Number.parseInt(contentLengthHeader.trim(), 10);
-    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
-      await response.body?.cancel().catch(() => {});
-      return overLimit(declaredLen);
-    }
-  }
-  if (response.body === null || typeof response.body.getReader !== 'function') {
-    const rawBuf = Buffer.from(await response.arrayBuffer());
-    return rawBuf.length > maxBytes
-      ? overLimit(rawBuf.length)
-      : { ok: true, bytes: rawBuf };
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined || value.byteLength === 0) continue;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return overLimit(totalBytes);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return { ok: true, bytes: Buffer.concat(chunks, totalBytes) };
+  const read = await readResponseBytesWithLimit(response, maxBytes);
+  if (!read.ok) return overLimit(read.size);
+  return { ok: true, bytes: read.bytes };
 }
 
 /** 下载 tarball 并完成签名摘要校验 (仅同源附带 authToken, 绝不跨域名泄漏) */
@@ -431,6 +419,7 @@ export async function downloadAndVerifyTarball(input: {
   }
 
   if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel().catch(() => {});
     return {
       ok: false,
       code: 'auth',
@@ -443,6 +432,7 @@ export async function downloadAndVerifyTarball(input: {
     };
   }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     return {
       ok: false,
       code: 'http',
