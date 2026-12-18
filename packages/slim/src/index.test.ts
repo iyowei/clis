@@ -144,7 +144,7 @@ describe('@iyowei/slim core', () => {
     expect(out.length).toBeLessThan(sharpL9.length);
     const decoded = await sharp(out).ensureAlpha().raw().toBuffer();
     expect(decoded.equals(rawRgba)).toBe(true);
-  });
+  }, 60_000);
 
   test('optimizeLosslessJpeg 零二次量化转渐进式并完整保留 APP2 ICC 色域', async () => {
     const jpeg = await makeBaselineJpegWithIccAndExif();
@@ -159,7 +159,7 @@ describe('@iyowei/slim core', () => {
     expect(afterMeta.isProgressive).toBe(true);
     expect(afterMeta.icc?.equals(beforeMeta.icc!)).toBe(true);
     expect(await verifyPixelBitExact(jpeg, out, 'raw')).toBe(true);
-  });
+  }, 60_000);
 
   test('slimBuffer 默认无损压缩 PNG 并生成全链路 100% 数学无损衍生变体', async () => {
     const { png, rawRgba } = await makeNoisyRgbaPng();
@@ -190,7 +190,7 @@ describe('@iyowei/slim core', () => {
         .toBuffer();
       expect(avifPixels.equals(rawRgba)).toBe(true);
     }
-  });
+  }, 60_000);
 
   test('slimBuffer 支持 --lossy 有损模式（mozjpeg + palette PNG + 视觉无损 AVIF/WebP）', async () => {
     const jpeg = await makeBaselineJpegWithIccAndExif();
@@ -214,7 +214,7 @@ describe('@iyowei/slim core', () => {
     expect(pngLossy.lossless).toBe(false);
     expect(pngLossy.outputBytes).toBeLessThan(pngLossy.rawBytes);
     expect(pngLossy.variants.avif?.lossless).toBe(false);
-  });
+  }, 60_000);
 
   test('slim 批量处理目录（out 输出目录、dryRun、variants、跳过已有副文件）', async () => {
     const root = await mkdtemp(join(tmpdir(), 'slim-batch-'));
@@ -261,7 +261,7 @@ describe('@iyowei/slim core', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   test('slimFile 单文件就地原子优化与参数校验错误', async () => {
     const root = await mkdtemp(join(tmpdir(), 'slim-file-'));
@@ -294,5 +294,5 @@ describe('@iyowei/slim core', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });

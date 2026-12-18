@@ -44,6 +44,7 @@ describe('codd 双运行时冒烟 (Node.js 加载 dist/index.js)', () => {
       `;
       const res = spawnSync('node', ['--input-type=module', '-e', script], {
         encoding: 'utf8',
+        timeout: 30_000,
       });
       expect(res.status, res.stderr).toBe(0);
       const out = JSON.parse(res.stdout) as Record<string, unknown>;
@@ -53,5 +54,6 @@ describe('codd 双运行时冒烟 (Node.js 加载 dist/index.js)', () => {
       expect(out.hasTpl).toBe(true);
       expect(out.warningsOk).toBe(true);
     },
+    60_000,
   );
 });

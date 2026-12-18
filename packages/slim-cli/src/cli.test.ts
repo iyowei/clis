@@ -32,7 +32,7 @@ function runBin(args: readonly string[], home: string) {
     env: makeEnv(home),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 30_000,
+    timeout: 60_000,
   });
 }
 

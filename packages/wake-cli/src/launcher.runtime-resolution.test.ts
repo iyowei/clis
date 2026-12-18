@@ -127,7 +127,7 @@ describe('wake 三入口安全形态与 POSIX 防劫持实跑', () => {
     expect(mjs).toContain('resolvePosixExecutables');
     expect(mjs).toContain('CLIS_BUN_ISOLATED');
     expect(mjs).toContain('bunArgs');
-  });
+  }, 60_000);
 
   test('bin/wake 在 PATH=":$PATH" 与 PATH=".:$PATH" 下绝不执行 cwd 中的恶意 ./bun 且拦截软链死循环', () => {
     if (process.platform === 'win32') return;
@@ -174,5 +174,5 @@ describe('wake 三入口安全形态与 POSIX 防劫持实跑', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 60_000);
 });

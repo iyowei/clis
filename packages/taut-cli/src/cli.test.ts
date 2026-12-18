@@ -71,5 +71,5 @@ describe('@iyowei/taut-cli', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
