@@ -27,7 +27,7 @@ const isFileAt = (filePath: string): boolean => {
   }
 };
 
-/** 清洗安装期环境变量: 剥离 npm_execpath 与 npm_lifecycle_* 防宿主包管理器上下文干扰 bun install */
+/** 清洗安装期环境变量: 剥离宿主包管理器/运行时上下文 (npm_* 生命周期、BUN_OPTIONS 预加载与 NODE_PATH 劫持面) */
 export function cleanInstallEnv(
   sourceEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
@@ -35,7 +35,13 @@ export function cleanInstallEnv(
   for (const [key, value] of Object.entries(sourceEnv)) {
     if (value === undefined) continue;
     const lower = key.toLowerCase();
-    if (lower === 'npm_execpath' || lower.startsWith('npm_lifecycle_')) {
+    if (
+      lower === 'npm_execpath' ||
+      lower.startsWith('npm_lifecycle_') ||
+      lower === 'bun_options' ||
+      lower === 'bun_inspect_preload' ||
+      lower === 'node_path'
+    ) {
       continue;
     }
     env[key] = value;

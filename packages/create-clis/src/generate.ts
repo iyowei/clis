@@ -21,6 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
 import { dirname, join, posix, resolve, win32 } from 'node:path';
 
 import type { Locale } from '@iyowei/cli-i18n';
@@ -38,6 +39,13 @@ import {
   listTemplateFiles,
 } from './template-snapshot.ts';
 import { type Tier, pruneTemplate, removeRulesFor } from './tier.ts';
+import {
+  validateBinName,
+  validateName,
+  validateOwner,
+  validateRepoUrl,
+  validateScope,
+} from './variables.ts';
 
 /** 收尾动作: 由调用方注入真实实现, 未提供的动作不执行 */
 export interface GenerateHooks {
@@ -224,7 +232,11 @@ export function assertTargetAvailable(
  * Output: targetDir 内路径与内容均完成占位代入
  * ```
  */
-function substituteVocabulary(targetDir: string, vocabulary: Vocabulary): void {
+function substituteVocabulary(
+  targetDir: string,
+  vocabulary: Vocabulary,
+): Set<string> {
+  const changed = new Set<string>();
   for (const rel of listTemplateFiles(targetDir)) {
     const srcPath = join(targetDir, rel);
     const { mode } = statSync(srcPath);
@@ -232,7 +244,10 @@ function substituteVocabulary(targetDir: string, vocabulary: Vocabulary): void {
     const source = readFileSync(srcPath, 'utf8');
     const rendered = renderTemplate(source, vocabulary, TEMPLATE_VOCABULARY);
     if (next === rel) {
-      if (rendered !== source) writeFileSync(srcPath, rendered, { mode });
+      if (rendered !== source) {
+        writeFileSync(srcPath, rendered, { mode });
+        changed.add(rel);
+      }
       continue;
     }
     const destination = join(targetDir, next);
@@ -240,6 +255,7 @@ function substituteVocabulary(targetDir: string, vocabulary: Vocabulary): void {
     writeFileSync(destination, rendered, { mode });
     if (process.platform !== 'win32') chmodSync(destination, mode);
     rmSync(srcPath);
+    changed.add(next);
   }
   // 先深后浅 (路径长度降序即深度降序): 只有子目录清空后父目录才可能空
   for (const rel of listTemplateDirs(targetDir).sort(
@@ -248,6 +264,7 @@ function substituteVocabulary(targetDir: string, vocabulary: Vocabulary): void {
     const full = join(targetDir, rel);
     if (existsSync(full) && readdirSync(full).length === 0) rmdirSync(full);
   }
+  return changed;
 }
 
 /**
@@ -255,35 +272,52 @@ function substituteVocabulary(targetDir: string, vocabulary: Vocabulary): void {
  * 非载体名原样不动。只改名, 不动内容。
  * 外部副作用: 原地重命名 targetDir 内文件 (仅命中载体表的路径)。
  */
-function restoreCarrierNames(targetDir: string): void {
+function restoreCarrierNames(targetDir: string): string[] {
+  const restoredPaths: string[] = [];
   for (const rel of listTemplateFiles(targetDir)) {
     const restored = fromCarrierPath(rel);
     if (restored === rel) continue;
     renameSync(join(targetDir, rel), join(targetDir, restored));
+    restoredPaths.push(restored);
   }
+  return restoredPaths;
 }
 
 /**
- * 格式化收口: 按产物自带的 `.prettierrc` / `.prettierignore` 对全树跑一遍 prettier,
- * 使替换与裁剪后的产物回到 prettier 稳定态 (生成物 format-check 的直接前提)。
+ * 格式化收口: 仅对内容实际变更或新建 (含改名) 的文件按产物自带 `.prettierrc` / `.prettierignore`
+ * 以有界并发跑 prettier, 使变更后的产物回到 prettier 稳定态 (未变更的模板文件在构建期已稳定)。
  * 插件取生成器自带的绝对路径 (产物的 `.prettierrc` 只声明插件名, 此刻依赖未装解析不到)。
  * 外部副作用: 按格式化结果原地重写 targetDir 内文件 (仅变更文件落盘)。
  *
  * ### 数据流转示例
  * ```text
- * Input:  root/.prettierrc + 可选 root/.prettierignore + targetDir 全树模板文件
+ * Input:  root/.prettierrc + 可选 root/.prettierignore + 变更文件相对路径集
  * Step 1: 解析生成器内 `@trivago/prettier-plugin-sort-imports` 绝对路径并合并 `.prettierrc`
- * Step 2: 逐文件调 getFileInfo (跳过 ignored 或无 parser 文件), 格式化有变化的文件写回
- * Output: return void (targetDir 全树回到 prettier 稳定态)
+ * Step 2: 以有界并发逐文件调 getFileInfo (跳过 ignored 或无 parser 文件), 格式化有变化的文件写回
+ * Output: return void (targetDir 内变更文件回到 prettier 稳定态)
  * ```
  */
-async function formatTree(root: string): Promise<void> {
+async function formatTree(
+  root: string,
+  changedRels: ReadonlySet<string>,
+): Promise<void> {
   const configPath = join(root, '.prettierrc');
   if (!existsSync(configPath)) {
     throw new Error(
       `模板缺少 .prettierrc: 无可用的格式化收口配置 (模板形态预期不符)`,
     );
   }
+  const rels = [...changedRels]
+    .filter((rel) => {
+      try {
+        return statSync(join(root, rel)).isFile();
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+  if (rels.length === 0) return;
+
   const prettier = await import('prettier');
   const prettierPlugin = createRequire(import.meta.url).resolve(
     '@trivago/prettier-plugin-sort-imports',
@@ -297,10 +331,10 @@ async function formatTree(root: string): Promise<void> {
   };
   if (existsSync(ignorePath)) fileInfoOptions.ignorePath = ignorePath;
 
-  for (const rel of listTemplateFiles(root)) {
+  const formatOne = async (rel: string): Promise<void> => {
     const filePath = join(root, rel);
     const info = await prettier.getFileInfo(filePath, fileInfoOptions);
-    if (info.ignored || info.inferredParser === null) continue;
+    if (info.ignored || info.inferredParser === null) return;
     const source = readFileSync(filePath, 'utf8');
     let output: string;
     try {
@@ -314,7 +348,33 @@ async function formatTree(root: string): Promise<void> {
       );
     }
     if (output !== source) writeFileSync(filePath, output);
-  }
+  };
+
+  const concurrency = Math.min(8, Math.max(1, availableParallelism()));
+  let cursor = 0;
+  let firstError: Error | undefined;
+  const workers = Array.from(
+    { length: Math.min(concurrency, rels.length) },
+    async () => {
+      for (;;) {
+        if (firstError !== undefined) return;
+        const index = cursor;
+        cursor += 1;
+        if (index >= rels.length) return;
+        try {
+          await formatOne(rels[index]!);
+        } catch (error) {
+          if (firstError === undefined) {
+            firstError =
+              error instanceof Error ? error : new Error(String(error));
+          }
+          return;
+        }
+      }
+    },
+  );
+  await Promise.all(workers);
+  if (firstError !== undefined) throw firstError;
 }
 
 /**
@@ -375,6 +435,39 @@ async function runHooks(
 }
 
 /**
+ * 防御式词汇校验: 即便调用方绕过 CLI `resolveVocabulary` 直调 `generateProject`, 也拒绝
+ * 会导致路径穿越/模板注入的非法词汇 (name/scope/binName/owner/repoUrl 与可选的 author)。
+ */
+function assertVocabularySafe(vocabulary: Vocabulary, locale: Locale): void {
+  const checks: readonly (readonly [string, string | null])[] = [
+    ['name', validateName(vocabulary.name, locale)],
+    ['scope', validateScope(vocabulary.scope, locale)],
+    ['binName', validateBinName(vocabulary.binName, locale)],
+    ['owner', validateOwner(vocabulary.owner, locale)],
+    ['repoUrl', validateRepoUrl(vocabulary.repoUrl, locale)],
+  ];
+  for (const [field, error] of checks) {
+    if (error !== null) {
+      throw new Error(
+        locale === 'en'
+          ? `Invalid vocabulary field ${field}: ${error}`
+          : `非法词汇字段 ${field}: ${error}`,
+      );
+    }
+  }
+  if (
+    vocabulary.author !== undefined &&
+    (vocabulary.author.length > 200 || /\p{Cc}/u.test(vocabulary.author))
+  ) {
+    throw new Error(
+      locale === 'en'
+        ? 'Invalid vocabulary field author: contains unsafe characters'
+        : '非法词汇字段 author: 含不安全字符',
+    );
+  }
+}
+
+/**
  * 生成独立的新项目目录 (全流程见文件头)。
  *
  * 失败语义: 目标不可用抛 `TargetRejectedError` (未写入); 写入开始后任一步抛错即中止,
@@ -398,14 +491,20 @@ export async function generateProject(
 ): Promise<GenerateResult> {
   const { templateDir, targetDir, vocabulary, tier, original } = options;
   const locale = options.locale ?? 'zh';
+  assertVocabularySafe(vocabulary, locale);
 
   const resolvedLeaf = assertTargetNoSymlinkChain(targetDir, locale);
   assertTargetAvailable(targetDir, locale);
   cpSync(templateDir, resolvedLeaf, { recursive: true });
-  restoreCarrierNames(resolvedLeaf);
-  pruneTemplate(resolvedLeaf, removeRulesFor(tier));
-  substituteVocabulary(resolvedLeaf, vocabulary);
-  await formatTree(resolvedLeaf);
+  const changedFiles = new Set<string>();
+  for (const rel of restoreCarrierNames(resolvedLeaf)) changedFiles.add(rel);
+  for (const rel of pruneTemplate(resolvedLeaf, removeRulesFor(tier))) {
+    changedFiles.add(rel);
+  }
+  for (const rel of substituteVocabulary(resolvedLeaf, vocabulary)) {
+    changedFiles.add(rel);
+  }
+  await formatTree(resolvedLeaf, changedFiles);
   assertNoResidual(resolvedLeaf, vocabulary, original);
 
   const executed = await runHooks(options.hooks ?? {}, resolvedLeaf, locale);

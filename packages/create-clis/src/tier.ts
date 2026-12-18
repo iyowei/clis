@@ -95,10 +95,11 @@ export function removeRulesFor(tier: Tier): RemoveRule {
  *         - pruneCiSource 摘除 STEPS 条目与组引用并验证括号配平
  *         - planTechDebtDocPrunes 将 `docs/designs/README.md` 的技术债行替换为无死链占位
  * Step 2: 统一落盘 (删除 deletePaths 并回写 ci.ts / docs/designs/README.md 等受影响文件)
- * Output: targetDir 完成精简档裁剪 (`standard` 档为空规则, 原样保留全套标准机制)
+ * Output: targetDir 完成精简档裁剪 (`standard` 档为空规则, 原样保留全套标准机制); 返回被改写文件的
+ *         相对路径列表 (供 `formatTree` 仅格式化实际变更文件)
  * ```
  */
-export function pruneTemplate(targetDir: string, rules: RemoveRule): void {
+export function pruneTemplate(targetDir: string, rules: RemoveRule): string[] {
   for (const path of rules.deletePaths) {
     if (!existsSync(join(targetDir, path))) {
       throw new Error(`裁剪路径不存在: ${path} (裁剪规则与模板不同步)`);
@@ -128,7 +129,10 @@ export function pruneTemplate(targetDir: string, rules: RemoveRule): void {
       rules.deletePaths,
     );
   }
-  const prunedWorkflows = new Map<string, string>();
+  const prunedWorkflows = new Map<
+    string,
+    { rel: string; path: string; content: string }
+  >();
   const workflowJobs = rules.workflowJobs ?? [];
   if (workflowJobs.length > 0) {
     const foundWorkflows: { rel: string; path: string; source: string }[] = [];
@@ -165,7 +169,11 @@ export function pruneTemplate(targetDir: string, rules: RemoveRule): void {
           `workflow 裁剪自检未过 (${wf.rel}): 仍残留 ${residuals.join(', ')}`,
         );
       }
-      prunedWorkflows.set(wf.path, pruned);
+      prunedWorkflows.set(wf.path, {
+        rel: wf.rel,
+        path: wf.path,
+        content: pruned,
+      });
     }
   }
   const prunedDocs = planTechDebtDocPrunes(
@@ -176,16 +184,24 @@ export function pruneTemplate(targetDir: string, rules: RemoveRule): void {
   for (const path of rules.deletePaths) {
     rmSync(join(targetDir, path), { recursive: true, force: true });
   }
-  if (prunedCi !== null) writeFileSync(ciPath, prunedCi);
+  const changed: string[] = [];
+  if (prunedCi !== null) {
+    writeFileSync(ciPath, prunedCi);
+    changed.push(CI_SCRIPT);
+  }
   if (prunedPackageJson !== null) {
     writeFileSync(packageJsonPath, prunedPackageJson);
+    changed.push(ROOT_PACKAGE_JSON);
   }
-  for (const [wfPath, content] of prunedWorkflows) {
-    writeFileSync(wfPath, content);
+  for (const wf of prunedWorkflows.values()) {
+    writeFileSync(wf.path, wf.content);
+    changed.push(wf.rel);
   }
   for (const [docPath, content] of prunedDocs) {
     writeFileSync(docPath, content);
+    changed.push(DESIGNS_README);
   }
+  return changed;
 }
 
 /** 裁剪 core 档删除 tech-debt.md 时, 同步将 docs/designs/README.md 的登记行替换为无死链空表占位 */
