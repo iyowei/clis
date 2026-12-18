@@ -80,7 +80,9 @@ const readLocalEnvKey = (filePath: string, key: string): string | undefined => {
 };
 
 /** 容器内单趟只读采集脚本 (零密码参数, 依赖环境 REDISCLI_AUTH) */
-const CONTAINER_PROBE_SCRIPT = [
+export const CONTAINER_PROBE_PUBSUB_BATCH_SIZE = 200;
+
+export const CONTAINER_PROBE_SCRIPT = [
   'PORT="$1"',
   'USER="$2"',
   'echo "===REDD_TOP_SECTION:INFO==="',
@@ -88,7 +90,7 @@ const CONTAINER_PROBE_SCRIPT = [
   'echo "===REDD_TOP_SECTION:CLIENTS==="',
   'redis-cli --no-auth-warning -p "$PORT" --user "$USER" CLIENT LIST || true',
   'echo "===REDD_TOP_SECTION:PUBSUB==="',
-  'redis-cli --no-auth-warning -p "$PORT" --user "$USER" --raw PUBSUB CHANNELS | while IFS= read -r ch; do [ -n "$ch" ] || continue; redis-cli --no-auth-warning -p "$PORT" --user "$USER" --raw PUBSUB NUMSUB "$ch"; done || true',
+  `redis-cli --no-auth-warning -p "$PORT" --user "$USER" --raw PUBSUB CHANNELS | { batch=0; set --; while IFS= read -r ch; do [ -n "$ch" ] || continue; set -- "$@" "$ch"; batch=$((batch + 1)); if [ "$batch" -ge ${CONTAINER_PROBE_PUBSUB_BATCH_SIZE} ]; then redis-cli --no-auth-warning -p "$PORT" --user "$USER" --raw PUBSUB NUMSUB "$@"; set --; batch=0; fi; done; if [ "$batch" -gt 0 ]; then redis-cli --no-auth-warning -p "$PORT" --user "$USER" --raw PUBSUB NUMSUB "$@"; fi; } || true`,
   'echo "===REDD_TOP_SECTION:SLOWLOG==="',
   'redis-cli --no-auth-warning -p "$PORT" --user "$USER" SLOWLOG GET 16 || true',
   'echo "===REDD_TOP_SECTION:END==="',

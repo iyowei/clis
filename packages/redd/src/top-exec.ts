@@ -101,24 +101,30 @@ export interface ExecResult {
   stderr: string;
 }
 
+/** 探针子进程 stdout + stderr 累计输出上限 (防异常/恶意输出撑爆内存) */
+export const MAX_PROBE_OUTPUT_BYTES = 16 * 1024 * 1024;
+
 export const runReddExec = (opts: {
   bin: string;
   args: readonly string[];
   env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   signal?: AbortSignal;
+  maxOutputBytes?: number;
 }): Promise<ExecResult> =>
   new Promise<ExecResult>((resolve, reject) => {
     if (opts.signal?.aborted) {
       reject(new RedisTopError('CANCELLED', 'Cancelled'));
       return;
     }
+    const maxOutputBytes = opts.maxOutputBytes ?? MAX_PROBE_OUTPUT_BYTES;
     const child = spawn(opts.bin, [...opts.args], {
       env: opts.env ?? process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
+    let receivedBytes = 0;
     let settled = false;
     let timedOut = false;
 
@@ -150,8 +156,30 @@ export const runReddExec = (opts: {
     }, opts.timeoutMs);
     timer.unref?.();
 
-    child.stdout.on('data', (c: Buffer) => outChunks.push(c));
-    child.stderr.on('data', (c: Buffer) => errChunks.push(c));
+    const collect = (target: Buffer[], chunk: Buffer): void => {
+      if (settled) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > maxOutputBytes) {
+        settled = true;
+        cleanup();
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        reject(
+          new RedisTopError(
+            'PROBE_ERROR',
+            `Redis probe output exceeded ${maxOutputBytes} byte limit`,
+          ),
+        );
+        return;
+      }
+      target.push(chunk);
+    };
+
+    child.stdout.on('data', (c: Buffer) => collect(outChunks, c));
+    child.stderr.on('data', (c: Buffer) => collect(errChunks, c));
     child.on('error', (err) => {
       if (settled) return;
       settled = true;

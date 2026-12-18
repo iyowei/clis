@@ -98,9 +98,11 @@ export {
 export {
   buildMongoIndexAudit,
   buildMongoTopSnapshot,
+} from './top-collector.ts';
+export {
   collectMongoTopSnapshot,
   createMongoTopSampler,
-} from './top-collector.ts';
+} from './top-sampler.ts';
 export { parseMongoSentinelJson } from './top-probe.ts';
 export { loadMongoTopTarget } from './top-target.ts';
 export {

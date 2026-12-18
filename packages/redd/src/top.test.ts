@@ -5,7 +5,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { type AddressInfo, type Socket, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,6 +15,7 @@ import {
   buildRedisTopSnapshot,
   createRedisTopSampler,
 } from './top-collector.ts';
+import { runReddExec } from './top-exec.ts';
 import {
   parseRedisClientList,
   parseRedisInfo,
@@ -20,12 +23,21 @@ import {
   parseRedisSlowlogText,
   redactRedisSecrets,
 } from './top-parser.ts';
-import { parseReddProbeOutput } from './top-probe.ts';
-import { tryParseRespValue } from './top-resp.ts';
+import {
+  CONTAINER_PROBE_PUBSUB_BATCH_SIZE,
+  CONTAINER_PROBE_SCRIPT,
+  parseReddProbeOutput,
+} from './top-probe.ts';
+import {
+  MAX_RESP_BUFFER_BYTES,
+  probeRedisOverTcp,
+  tryParseRespValue,
+} from './top-resp.ts';
 import { loadRedisTopTarget } from './top-target.ts';
-import type { RedisTopRawSample, RedisTopTarget } from './top-types.ts';
+import { type RedisTopRawSample, type RedisTopTarget } from './top-types.ts';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
+const onSocketError = (): void => {};
 
 const makeTarget = (): RedisTopTarget => ({
   deployId: 'single-shared',
@@ -161,6 +173,83 @@ describe('redd top parsers & RESP2', () => {
     expect(full.ok).toBe(true);
     expect(full.value).toEqual(['foo', 42]);
   });
+
+  test('RESP/TCP/exec enforce depth, malformed header and output size limits', async () => {
+    const cases: Array<[string, string]> = [
+      ['*1\r\n'.repeat(5000), 'depth'],
+      ['$abc\r\n', 'bulk'],
+      ['*xyz\r\n', 'array'],
+      [':nope\r\n', 'integer'],
+      [`$${String(MAX_RESP_BUFFER_BYTES + 1)}\r\n`, 'exceeds'],
+    ];
+    for (const [raw, msg] of cases)
+      expect(tryParseRespValue(Buffer.from(raw), 0).error).toContain(msg);
+    const server = createServer((socket: Socket): void => {
+      socket.on('error', onSocketError);
+      socket.write(Buffer.alloc(MAX_RESP_BUFFER_BYTES + 4096, 0x78));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as AddressInfo).port;
+    await expect(
+      probeRedisOverTcp({ host: '127.0.0.1', port, timeoutMs: 5_000 }),
+    ).rejects.toThrow('size limit');
+    await new Promise<void>((r) => server.close(() => r()));
+    const script = 'process.stdout.write("x".repeat(2 * 1024 * 1024))';
+    await expect(
+      runReddExec({
+        bin: process.execPath,
+        args: ['-e', script],
+        timeoutMs: 10_000,
+        maxOutputBytes: 1024 * 1024,
+      }),
+    ).rejects.toThrow('output exceeded');
+  });
+
+  test('container probe batches PUBSUB NUMSUB with safe arbitrary channel names', () => {
+    if (process.platform === 'win32') return;
+    const dir = mkdtempSync(join(tmpdir(), 'redd-probe-batch-'));
+    try {
+      const channels = ['plain', 'a b', '$H', '-x', "'q'", '`b`', 'a;|*?'];
+      const total = CONTAINER_PROBE_PUBSUB_BATCH_SIZE * 2 + 5;
+      for (let i = channels.length; i < total; i += 1)
+        channels.push(`ch:${String(i)}`);
+      const channelsFile = join(dir, 'channels.txt');
+      writeFileSync(channelsFile, `${channels.join('\n')}\n`, 'utf8');
+      const fakeCli = join(dir, 'redis-cli');
+      writeFileSync(
+        fakeCli,
+        '#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != PUBSUB ]; do shift; done; shift\nif [ "$1" = CHANNELS ]; then cat "$FAKE_CHANNELS_FILE"; elif [ "$1" = NUMSUB ]; then shift; echo __B__; printf "%s\\n" "$@"; fi\n',
+        'utf8',
+      );
+      chmodSync(fakeCli, 0o755);
+      const env = {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH ?? ''}`,
+        REDISCLI_AUTH: 'p',
+        FAKE_CHANNELS_FILE: channelsFile,
+      };
+      const res = spawnSync(
+        'sh',
+        ['-eu', '-c', CONTAINER_PROBE_SCRIPT, '_', '6379', 'admin'],
+        { encoding: 'utf8', timeout: 10_000, env },
+      );
+      expect(res.status).toBe(0);
+      const pub =
+        (res.stdout ?? '').split('===REDD_TOP_SECTION:PUBSUB===\n')[1] ?? '';
+      const body = (
+        pub.split('===REDD_TOP_SECTION:SLOWLOG===')[0] ?? ''
+      ).trimEnd();
+      const batches = body
+        .split('__B__\n')
+        .slice(1)
+        .map((b) => b.trimEnd().split('\n'));
+      expect(batches.map((b) => b.length)).toEqual([200, 200, total - 400]);
+      expect(batches.flat()).toEqual(channels);
+      expect(CONTAINER_PROBE_SCRIPT).not.toContain('PUBSUB NUMSUB "$ch"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test('parseReddProbeOutput parses sectioned sentinel output', () => {
     const raw = [

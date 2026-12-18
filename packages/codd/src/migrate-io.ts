@@ -13,6 +13,10 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 
 import { type CleanupManager, killChildGracefully } from './migrate-exec.ts';
+import { MigrateError } from './migrate-types.ts';
+
+/** 子进程 stdout + stderr 累计输出上限 (防异常/恶意输出撑爆内存) */
+export const MAX_SPAWN_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 export interface SpawnCheckedResult {
   code: number;
@@ -32,6 +36,7 @@ export const spawnChecked = (opts: {
   timeoutMs?: number;
   cleanup?: CleanupManager;
   cwd?: string;
+  maxOutputBytes?: number;
 }): Promise<SpawnCheckedResult> =>
   new Promise((resolve, reject) => {
     if (opts.cleanup?.cancelled) {
@@ -54,8 +59,11 @@ export const spawnChecked = (opts: {
       stdio: [hasStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
     const untrack = opts.cleanup?.trackChild(child);
+    const maxOutputBytes = opts.maxOutputBytes ?? MAX_SPAWN_OUTPUT_BYTES;
     let stdout = '';
     let stderr = '';
+    let receivedBytes = 0;
+    let settled = false;
     let timedOut = false;
     let fileStream: ReturnType<typeof createReadStream> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -85,14 +93,39 @@ export const spawnChecked = (opts: {
       }, opts.timeoutMs);
       timer.unref?.();
     }
+    const failOutputLimit = (): void => {
+      if (settled) return;
+      settled = true;
+      fileStream?.destroy();
+      clearTimers();
+      untrack?.();
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      reject(
+        new MigrateError(
+          'MIGRATE_ERROR',
+          `Subprocess output exceeded ${maxOutputBytes} byte limit (${opts.bin})`,
+          { bin: opts.bin, limitBytes: maxOutputBytes },
+        ),
+      );
+    };
+    const collect = (chunk: string, sink: 'stdout' | 'stderr'): void => {
+      if (settled) return;
+      receivedBytes += Buffer.byteLength(chunk, 'utf8');
+      if (receivedBytes > maxOutputBytes) {
+        failOutputLimit();
+        return;
+      }
+      if (sink === 'stdout') stdout += chunk;
+      else stderr += chunk;
+    };
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr?.on('data', (chunk: string) => {
-      stderr += chunk;
-    });
+    child.stdout?.on('data', (chunk: string) => collect(chunk, 'stdout'));
+    child.stderr?.on('data', (chunk: string) => collect(chunk, 'stderr'));
     if (child.stdin) {
       child.stdin.on('error', () => {
         // 子进程提前关闭管道时由 close 事件处理
@@ -113,12 +146,16 @@ export const spawnChecked = (opts: {
       }
     }
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       fileStream?.destroy();
       clearTimers();
       untrack?.();
       reject(err);
     });
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
       fileStream?.destroy();
       clearTimers();
       untrack?.();

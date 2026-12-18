@@ -5,7 +5,7 @@
  * - Podman 本地模式经 `child_process` env 注入凭据;
  * - URI 直连模式通过 `CODD_TOP_URI` 环境变量喂给本地 `mongosh --nodb --quiet --file /dev/stdin`。
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -24,6 +24,7 @@ import {
   resolveSshBinary,
 } from './migrate-exec.ts';
 import { redactMongoUris } from './migrate-uri.ts';
+import { type ExecResult, execWithStdin } from './top-exec.ts';
 import {
   MONGO_TOP_INDEX_SCRIPT,
   MONGO_TOP_SENTINEL,
@@ -79,91 +80,6 @@ const readLocalEnvKey = (filePath: string, key: string): string | undefined => {
   }
   return undefined;
 };
-
-interface ExecResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
-
-const execWithStdin = (opts: {
-  bin: string;
-  args: readonly string[];
-  stdinData: string;
-  env?: NodeJS.ProcessEnv;
-  timeoutMs: number;
-  signal?: AbortSignal;
-}): Promise<ExecResult> =>
-  new Promise<ExecResult>((resolve, reject) => {
-    if (opts.signal?.aborted) {
-      reject(new MongoTopError('CANCELLED', 'Cancelled'));
-      return;
-    }
-    const child = spawn(opts.bin, [...opts.args], {
-      env: opts.env ?? process.env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    const outChunks: Buffer[] = [];
-    const errChunks: Buffer[] = [];
-    let settled = false;
-    let timedOut = false;
-
-    const cleanup = (): void => {
-      clearTimeout(timer);
-      opts.signal?.removeEventListener('abort', onAbort);
-    };
-    const onAbort = (): void => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      reject(new MongoTopError('CANCELLED', 'Cancelled'));
-    };
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      timedOut = true;
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
-    }, opts.timeoutMs);
-    timer.unref?.();
-
-    child.stdout.on('data', (chunk: Buffer) => outChunks.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => errChunks.push(chunk));
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    });
-    child.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (timedOut) {
-        reject(new Error(`Timed out after ${opts.timeoutMs}ms`));
-        return;
-      }
-      resolve({
-        code,
-        stdout: Buffer.concat(outChunks).toString('utf8'),
-        stderr: Buffer.concat(errChunks).toString('utf8'),
-      });
-    });
-
-    child.stdin.on('error', () => {
-      // ignore EPIPE if child exits early
-    });
-    child.stdin.end(opts.stdinData, 'utf8');
-  });
 
 /** 从探针标准输出提取带哨兵前缀的单行 JSON 载荷 */
 export const parseMongoSentinelJson = <T>(

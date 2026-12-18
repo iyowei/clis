@@ -32,6 +32,29 @@ function makeTempDir(): string {
 }
 
 describe('@iyowei/taut core probes', () => {
+  test('parseRustBinNames 拒绝路径穿越与非法可执行名', () => {
+    const evil = [
+      '[[bin]]',
+      'name = "../../../../etc/passwd"',
+      '[[bin]]',
+      'name = "-rf"',
+      '[[bin]]',
+      'name = ".."',
+    ].join('\n');
+    expect(parseRustBinNames(evil)).toEqual([]);
+
+    const mixed = [
+      '[[bin]]',
+      'name = "snap"',
+      '[[bin]]',
+      'name = "../escape"',
+    ].join('\n');
+    expect(parseRustBinNames(mixed)).toEqual(['snap']);
+
+    const evilPkg = '[package]\nname = "../evil"\n';
+    expect(parseRustBinNames(evilPkg)).toEqual([]);
+  });
+
   test('detectStacks 精准识别 rust / swift / macos-native / ts-bun', () => {
     const rustDir = makeTempDir();
     try {
@@ -322,4 +345,60 @@ describe('@iyowei/taut dead & safety guards', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('@iyowei/taut probeTools dimension scoping', () => {
+  test('probeTools 仅探测 selectedDims 所需维度工具', () => {
+    const dir = makeTempDir();
+    try {
+      writeFileSync(
+        join(dir, 'Cargo.toml'),
+        '[package]\nname = "demo"\n[dependencies]\nobjc2 = "0.6"\n',
+      );
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name: 'demo' }),
+      );
+      writeFileSync(join(dir, 'bun.lock'), '{}');
+      const probed: string[] = [];
+      const exec: TautExecFn = (cmd, args) => {
+        const isProbe =
+          args.includes('--version') ||
+          args.includes('-help') ||
+          args.includes('--help') ||
+          args[0] === 'version';
+        if (isProbe) probed.push(`${cmd} ${args.join(' ')}`);
+        return {
+          status: isProbe ? 0 : 1,
+          stdout: isProbe ? '1.0.0\n' : '',
+          stderr: '',
+        };
+      };
+      runTaut({
+        targetDir: dir,
+        only: ['artifact'],
+        platform: 'darwin',
+        locale: 'en',
+        exec,
+      });
+      expect(probed.some((c) => c.includes('lipo'))).toBe(true);
+      expect(probed.some((c) => c.includes('otool'))).toBe(true);
+      expect(probed.some((c) => c.includes('knip'))).toBe(false);
+      expect(probed.some((c) => c.includes('oxlint'))).toBe(false);
+      expect(probed.some((c) => c.includes('cargo-machete'))).toBe(false);
+      probed.length = 0;
+      runTaut({
+        targetDir: dir,
+        only: ['dead'],
+        platform: 'darwin',
+        locale: 'en',
+        exec,
+      });
+      expect(probed.some((c) => c.includes('lipo'))).toBe(false);
+      expect(probed.some((c) => c.includes('otool'))).toBe(false);
+      expect(probed.some((c) => c.includes('cargo-machete'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

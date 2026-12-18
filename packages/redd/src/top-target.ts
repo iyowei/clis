@@ -81,6 +81,26 @@ const resolvePodmanNode = (
   );
 };
 
+const parseUriCredentialPart = (
+  raw: string,
+  part: 'username' | 'password',
+  locale?: ReddLocale,
+): string | undefined => {
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new RedisTopError(
+      'TARGET_ERROR',
+      loc(
+        locale,
+        `Redis URI 的 ${part} 包含非法百分号编码`,
+        `Redis URI ${part} contains invalid percent-encoding`,
+      ),
+    );
+  }
+};
+
 const loadFromUri = (rawUri: string, locale?: ReddLocale): RedisTopTarget => {
   let url: URL;
   try {
@@ -117,8 +137,8 @@ const loadFromUri = (rawUri: string, locale?: ReddLocale): RedisTopTarget => {
       ),
     );
   }
-  const username = url.username ? decodeURIComponent(url.username) : undefined;
-  const password = url.password ? decodeURIComponent(url.password) : undefined;
+  const username = parseUriCredentialPart(url.username, 'username', locale);
+  const password = parseUriCredentialPart(url.password, 'password', locale);
   const displayHost = `${host}:${port}`;
   return {
     deployId: `uri-${displayHost}`,

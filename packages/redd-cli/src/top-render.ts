@@ -3,7 +3,7 @@
  * 涵盖内存/RSS/碎片率、命中率/驱逐/OPS、连接数仪表条,
  * 以及 3 大视图: [1] ACL 应用与 Pub/Sub 频道、[2] 命令耗时与 Slowlog、[3] 持久化与键空间。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, sanitizeCliText, t } from '@iyowei/cli-i18n';
 import type { RedisTopSnapshot } from '@iyowei/redd';
 
 import {
@@ -68,6 +68,10 @@ const renderMeterBar = (
 const fitLine = (line: string, cols: number): string =>
   truncateDisplay(line, Math.max(40, cols));
 
+/** 剥除服务端/客户端可控文本中的 ANSI/OSC/C0/C1/BiDi 控制序列, 防止终端转义注入 */
+const safeField = (raw: string | undefined): string =>
+  raw === undefined ? '' : sanitizeCliText(raw);
+
 const renderHeaderBlock = (opts: RenderRedisTopOptions): string[] => {
   const { snapshot: s, locale, cols, paused, intervalSec, isLive } = opts;
   const w = Math.max(60, Math.min(120, cols));
@@ -80,8 +84,8 @@ const renderHeaderBlock = (opts: RenderRedisTopOptions): string[] => {
   }
   const head =
     `  ${palette.title('redd top')} ${modeBadge}  ` +
-    `${palette.mono(s.target.deployId)} ${palette.dim(`(${s.target.hostLabel})`)}  ` +
-    `${palette.muted(`Redis ${s.server.version} · ${s.server.mode}/${s.persistence.role} · up ${formatDuration(s.server.uptimeSec)}`)}`;
+    `${palette.mono(safeField(s.target.deployId))} ${palette.dim(`(${safeField(s.target.hostLabel)})`)}  ` +
+    `${palette.muted(`Redis ${safeField(s.server.version)} · ${safeField(s.server.mode)}/${safeField(s.persistence.role)} · up ${formatDuration(s.server.uptimeSec)}`)}`;
   const meta =
     `  ${palette.dim(t(locale, '采样时间', 'Sampled'))} ${palette.muted(s.collectedAt.slice(11, 19))}  ` +
     `${palette.dim(t(locale, '耗时', 'RTT'))} ${palette.muted(`${s.durationMs}ms`)}` +
@@ -90,7 +94,9 @@ const renderHeaderBlock = (opts: RenderRedisTopOptions): string[] => {
       : '');
   const lines = [fitLine(head, w), fitLine(meta, w), rule];
   if (opts.lastError) {
-    lines.push(fitLine(`  ${palette.red(`! ${opts.lastError}`, true)}`, w));
+    lines.push(
+      fitLine(`  ${palette.red(`! ${safeField(opts.lastError)}`, true)}`, w),
+    );
   }
   return lines;
 };
@@ -116,7 +122,7 @@ const renderGaugesBlock = (opts: RenderRedisTopOptions): string[] => {
     `${palette.title(`${formatBytes(s.memory.usedBytes)} / ${maxStr}`)} ` +
     `(${s.memory.usedPct.toFixed(1)}%)  ` +
     `${palette.muted(`RSS ${formatBytes(s.memory.rssBytes)} · frag `)}${fragStyled} ` +
-    `${palette.dim(`(alloc ${s.memory.allocatorFragRatio.toFixed(2)}x · ${s.memory.maxmemoryPolicy})`)}`;
+    `${palette.dim(`(alloc ${s.memory.allocatorFragRatio.toFixed(2)}x · ${safeField(s.memory.maxmemoryPolicy)})`)}`;
 
   const cliLabel = padEndDisplay(
     palette.title(t(locale, '连接数', 'Clients')),
@@ -155,7 +161,10 @@ const renderGaugesBlock = (opts: RenderRedisTopOptions): string[] => {
     lines.push('');
     for (const warn of s.warnings.slice(0, 3)) {
       lines.push(
-        fitLine(`  ${palette.amber('!', true)} ${palette.amber(warn)}`, w),
+        fitLine(
+          `  ${palette.amber('!', true)} ${palette.amber(safeField(warn))}`,
+          w,
+        ),
       );
     }
   }
@@ -189,13 +198,15 @@ const renderAclAndPubsubSection = (opts: RenderRedisTopOptions): string[] => {
     );
   } else {
     for (const u of s.aclUsers.slice(0, 10)) {
+      const userName = safeField(u.user);
       const nameStyled = u.isSystem
-        ? palette.dim(u.user)
-        : palette.primary(u.user);
+        ? palette.dim(userName)
+        : palette.primary(userName);
       let scope = '-';
       if (u.isSystem) scope = '[system]';
-      else if (u.keyPrefix) scope = `${u.appName ?? u.user} (${u.keyPrefix}:*)`;
-      else if (u.appName) scope = u.appName;
+      else if (u.keyPrefix) {
+        scope = `${safeField(u.appName ?? u.user)} (${safeField(u.keyPrefix)}:*)`;
+      } else if (u.appName) scope = safeField(u.appName);
       const row =
         `  ${padEndDisplay(truncateDisplay(nameStyled, 14), 14)} ` +
         `${padEndDisplay(truncateDisplay(palette.muted(scope), 18), 18)} ` +
@@ -229,7 +240,7 @@ const renderAclAndPubsubSection = (opts: RenderRedisTopOptions): string[] => {
           : palette.amber('0 sub', true);
       lines.push(
         fitLine(
-          `    ${palette.mono(padEndDisplay(truncateDisplay(ch.channel, 36), 36))}  ${subBadge}`,
+          `    ${palette.mono(padEndDisplay(truncateDisplay(safeField(ch.channel), 36), 36))}  ${subBadge}`,
           w,
         ),
       );
@@ -268,7 +279,7 @@ const renderCommandsAndSlowlogSection = (
         ? `${c.intervalUsecPerCall.toFixed(1)}`
         : '--';
     const row =
-      `  ${padEndDisplay(palette.mono(c.command), 18)} ` +
+      `  ${padEndDisplay(palette.mono(safeField(c.command)), 18)} ` +
       `${padEndDisplay(palette.title(qpsStr), 10)} ` +
       `${padEndDisplay(palette.muted(String(c.calls)), 12)} ` +
       `${padEndDisplay(avgStyled, 10)} ` +
@@ -299,7 +310,7 @@ const renderCommandsAndSlowlogSection = (
           : palette.amber(durMs);
       lines.push(
         fitLine(
-          `    ${padEndDisplay(durStyled, 10)} ${palette.primary(item.command)} ${palette.dim(item.clientAddr)}`,
+          `    ${padEndDisplay(durStyled, 10)} ${palette.primary(safeField(item.command))} ${palette.dim(safeField(item.clientAddr))}`,
           w,
         ),
       );
@@ -320,7 +331,7 @@ const renderPersistenceAndKeyspaceSection = (
     ),
     fitLine(
       `  ${palette.muted(
-        `Mode: ${s.target.persistence ?? 'unknown'} · AOF: ${s.persistence.aofEnabled ? 'on' : 'off'} · RDB: ${s.persistence.rdbLastBgsaveStatus} (dirty ${s.persistence.rdbChangesSinceLastSave}) · Role: ${s.persistence.role} (replicas ${s.persistence.connectedSlaves}) · hz ${s.server.hz}`,
+        `Mode: ${safeField(s.target.persistence ?? 'unknown')} · AOF: ${s.persistence.aofEnabled ? 'on' : 'off'} · RDB: ${safeField(s.persistence.rdbLastBgsaveStatus)} (dirty ${s.persistence.rdbChangesSinceLastSave}) · Role: ${safeField(s.persistence.role)} (replicas ${s.persistence.connectedSlaves}) · hz ${s.server.hz}`,
       )}`,
       w,
     ),
@@ -345,7 +356,7 @@ const renderPersistenceAndKeyspaceSection = (
         db.avgTtlMs > 0 ? formatDuration(Math.round(db.avgTtlMs / 1000)) : '-';
       lines.push(
         fitLine(
-          `  ${padEndDisplay(palette.mono(db.db), 8)} ` +
+          `  ${padEndDisplay(palette.mono(safeField(db.db)), 8)} ` +
             `${padEndDisplay(palette.title(String(db.keys)), 12)} ` +
             `${padEndDisplay(palette.muted(String(db.expires)), 12)} ` +
             `${palette.dim(ttlStr)}`,

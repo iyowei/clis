@@ -27,6 +27,8 @@ export function stripAnsi(text: string): string {
 
 /** 判定单个码点是否占用 0 列终端宽度 (C0/C1、软连字符、零宽控制符、变体选择符与组合标记) */
 export function isZeroWidthCodePoint(ch: string, code: number): boolean {
+  // 可打印 ASCII 快路径: 避免对每帧文本触发 Unicode 属性正则
+  if (code >= 0x20 && code <= 0x7e) return false;
   return (
     code < 32 ||
     (code >= 0x7f && code <= 0x9f) ||

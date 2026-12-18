@@ -11,6 +11,15 @@ import { parseReddTopArgs, printReddTopUsage } from './top-args.ts';
 import { renderRedisTopFrame } from './top-render.ts';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
+const ESC = String.fromCharCode(0x1b);
+const SGR_RE = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
+const hasForbiddenControl = (text: string): boolean => {
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+};
 
 const makeSnapshot = (): RedisTopSnapshot => ({
   collectedAt: '2026-12-13T12:00:00.000Z',
@@ -222,5 +231,66 @@ describe('redd top renderer', () => {
     expect(liveTab2).toContain('[PAUSED]');
     expect(liveTab2).toContain('45.0/s');
     expect(liveTab2).toContain('[q] Quit');
+  });
+
+  test('renderRedisTopFrame neutralizes terminal escape injection from server-controlled fields', () => {
+    const osc52 = '\x1b]52;c;cHduZWQ=\x07spoof';
+    const bidi = '\u202e';
+    const snap = makeSnapshot();
+    snap.target.deployId = `single-${osc52}`;
+    snap.target.hostLabel = `host${osc52}`;
+    snap.target.persistence = `memory-only${osc52}`;
+    snap.server.version = `8.12${osc52}`;
+    snap.server.mode = `standalone${osc52}`;
+    snap.memory.maxmemoryPolicy = `allkeys-lru${osc52}`;
+    snap.persistence.rdbLastBgsaveStatus = `ok${osc52}`;
+    snap.persistence.role = `master${osc52}`;
+    snap.aclUsers[0] = {
+      ...snap.aclUsers[0]!,
+      user: `links${osc52}${bidi}`,
+      appName: `links${osc52}`,
+      keyPrefix: `links${osc52}`,
+    };
+    snap.pubsubChannels[0] = {
+      channel: `users:auth${osc52}`,
+      subscribers: 4,
+    };
+    snap.commandStats[0] = {
+      ...snap.commandStats[0]!,
+      command: `get${osc52}`,
+    };
+    snap.slowlog[0] = {
+      ...snap.slowlog[0]!,
+      command: `SCAN${osc52}`,
+      clientAddr: `10.0.0.2${osc52}`,
+    };
+    snap.keyspace[0] = {
+      ...snap.keyspace[0]!,
+      db: `db0${osc52}`,
+    };
+    snap.warnings = [`warn${osc52}`];
+
+    for (const tab of [1, 2, 3] as const) {
+      for (const isLive of [true, false]) {
+        const frame = renderRedisTopFrame({
+          snapshot: snap,
+          tab,
+          paused: false,
+          intervalSec: 2,
+          locale: 'en',
+          cols: 120,
+          isLive,
+          lastError: `err${osc52}`,
+        });
+        expect(frame).not.toContain(']52;');
+        expect(frame).not.toContain('\x1b]52');
+        expect(frame).not.toContain(bidi);
+        const withoutOwnSgr = frame.replace(SGR_RE, '');
+        for (const line of withoutOwnSgr.split('\n')) {
+          expect(hasForbiddenControl(line)).toBe(false);
+        }
+        expect(withoutOwnSgr).toContain('spoof');
+      }
+    }
   });
 });

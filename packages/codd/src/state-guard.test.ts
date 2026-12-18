@@ -19,12 +19,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { generateBundle } from './generate.ts';
+import { commitStagedBundles } from './state-commit.ts';
 import {
   assertSafeStateDir,
   assertSafeStateFile,
   joinRawUncollapsed,
   writeInstanceLock,
 } from './state.ts';
+import { ConfigError } from './types.ts';
 
 describe('codd 状态目录软链守卫加固', () => {
   test('assertSafeStateDir 拦截经 symlink/.. 绕过祖先检查的路径', () => {
@@ -346,6 +348,49 @@ describe('codd Win32 裸盘符/UNC/设备前缀与只读清单未折叠守卫 (R
           locale: 'en',
         }),
       ).toThrow(/symlink/i);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('codd commitStagedBundles bundleDir 归属守卫', () => {
+  test('拒绝 outDir 之外的 bundleDir 防止越界目录替换或删除', () => {
+    const base = realpathSync(
+      mkdtempSync(join(tmpdir(), 'codd-commit-guard-')),
+    );
+    try {
+      const outDir = join(base, 'out');
+      const staging = join(outDir, '.codd-staging-test');
+      const outside = join(base, 'outside-bundle');
+      mkdirSync(staging, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      expect(() =>
+        commitStagedBundles({
+          stagingOutDir: staging,
+          outDir,
+          bundleDirs: [outside],
+          lockFile: join(base, 'demo.lock.json'),
+          prevLock: null,
+          nextLock: {
+            schemaVersion: 2,
+            tool: 'codd',
+            mode: 'single',
+            name: 'demo',
+            stackPrefix: 'mongo',
+            fingerprint: 'a1b2c3d4e5f6',
+            targets: [],
+            rootUsername: 'root',
+            backupUsername: 'backup',
+            primaryAppDb: 'app',
+            provisionedApps: [{ db: 'app', user: 'app' }],
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+          forbiddenSecrets: [],
+          locale: 'en',
+        }),
+      ).toThrow(ConfigError);
+      expect(existsSync(outside)).toBe(true);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

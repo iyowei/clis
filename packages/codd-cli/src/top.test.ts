@@ -11,6 +11,15 @@ import { parseCoddTopArgs, printCoddTopUsage } from './top-args.ts';
 import { renderMongoTopFrame } from './top-render.ts';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
+const ESC = String.fromCharCode(0x1b);
+const SGR_RE = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
+const hasForbiddenControl = (text: string): boolean => {
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+};
 
 const makeSnapshot = (): MongoTopSnapshot => ({
   collectedAt: '2026-12-13T12:00:00.000Z',
@@ -291,5 +300,62 @@ describe('codd top renderer', () => {
     expect(liveTab3).toContain('[PAUSED]');
     expect(liveTab3).toContain('unused_idx');
     expect(liveTab3).toContain('[q] Quit');
+  });
+
+  test('renderMongoTopFrame neutralizes terminal escape injection from server-controlled fields', () => {
+    const osc52 = '\x1b]52;c;cHduZWQ=\x07spoof';
+    const bidi = '\u202e';
+    const snap = makeSnapshot();
+    snap.target.deployId = `single-${osc52}`;
+    snap.target.hostLabel = `host${osc52}`;
+    snap.server.version = `9.0${osc52}`;
+    snap.server.rsName = `rs0${osc52}`;
+    snap.server.role = `PRIMARY\x1b[31m`;
+    snap.apps[0] = {
+      ...snap.apps[0]!,
+      appName: `api${osc52}${bidi}`,
+      users: [`world${osc52}`],
+    };
+    snap.slowOps[0] = {
+      ...snap.slowOps[0]!,
+      appName: `api${osc52}`,
+      ns: `w${osc52}`,
+      op: `query${osc52}`,
+      planSummary: `COLLSCAN${osc52}`,
+      desc: `d${osc52}`,
+    };
+    const db = snap.indexAudit!.databases[0]!;
+    db.db = `w${osc52}`;
+    db.deadIndexes[0] = {
+      ...db.deadIndexes[0]!,
+      db: `w${osc52}`,
+      collection: `p${osc52}`,
+      name: `idx${osc52}`,
+    };
+    snap.warnings = [`warn${osc52}`];
+
+    for (const tab of [1, 2, 3] as const) {
+      for (const isLive of [true, false]) {
+        const frame = renderMongoTopFrame({
+          snapshot: snap,
+          tab,
+          paused: false,
+          intervalSec: 2,
+          locale: 'en',
+          cols: 120,
+          isLive,
+          lastError: `err${osc52}`,
+        });
+        expect(frame).not.toContain(']52;');
+        expect(frame).not.toContain('\x1b]52');
+        expect(frame).not.toContain(bidi);
+        // 仅允许 palette 自身生成的 SGR 序列 (ESC[...m)
+        const withoutOwnSgr = frame.replace(SGR_RE, '');
+        for (const line of withoutOwnSgr.split('\n')) {
+          expect(hasForbiddenControl(line)).toBe(false);
+        }
+        expect(withoutOwnSgr).toContain('spoof');
+      }
+    }
   });
 });

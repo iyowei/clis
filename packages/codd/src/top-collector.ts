@@ -1,13 +1,10 @@
 /**
  * `codd top` 指标归约、差分速率计算、单应用连接预算对照与状态化采样器:
  * - 纯函数 `buildMongoTopSnapshot` / `buildMongoIndexAudit` 支持 100% 离线单测;
- * - 采样器 `createMongoTopSampler` 自动维护前后帧基线以计算实时 QPS、延迟与 WiredTiger 驱逐速率。
+ * - 采样器见 `top-sampler.ts`。
  */
 import type { CoddLocale } from './locale.ts';
-import { createMongoTopProbeRunner } from './top-probe.ts';
-import { loadMongoTopTarget } from './top-target.ts';
 import type {
-  CollectMongoTopOptions,
   MongoAppBudgetStatus,
   MongoAppConnectionEntry,
   MongoDbIndexReport,
@@ -17,8 +14,6 @@ import type {
   MongoOpRatesMetrics,
   MongoTopRawIndexScan,
   MongoTopRawTick,
-  MongoTopSampler,
-  MongoTopSamplerOptions,
   MongoTopSnapshot,
   MongoTopTarget,
   MongoWiredTigerMetrics,
@@ -391,88 +386,4 @@ export const buildMongoTopSnapshot = (input: {
     ...base,
     warnings: buildMongoTopWarnings({ snapshot: base, locale: input.locale }),
   };
-};
-
-/** 创建带 SSH 连接复用与前后帧差分基线的 MongoDB 采样器 */
-export const createMongoTopSampler = (
-  target: MongoTopTarget,
-  opts?: MongoTopSamplerOptions,
-): MongoTopSampler => {
-  const timeoutMs = opts?.timeoutMs ?? 12_000;
-  const indexTimeoutMs = opts?.indexTimeoutMs ?? 30_000;
-  const runner =
-    opts?.executeTick && opts?.executeIndexScan
-      ? null
-      : createMongoTopProbeRunner(target, opts?.locale);
-
-  let prevRaw: MongoTopRawTick | undefined;
-  let prevMs: number | undefined;
-  let lastIndexAudit: MongoIndexAuditSnapshot | undefined;
-
-  const scanIndexes = async (
-    signal?: AbortSignal,
-  ): Promise<MongoIndexAuditSnapshot> => {
-    const start = Date.now();
-    const raw = opts?.executeIndexScan
-      ? await opts.executeIndexScan(signal)
-      : await runner!.runIndexScan(indexTimeoutMs, signal);
-    const now = Date.now();
-    lastIndexAudit = buildMongoIndexAudit(
-      raw,
-      new Date(now).toISOString(),
-      now - start,
-    );
-    return lastIndexAudit;
-  };
-
-  return {
-    target,
-    async sample(sampleOpts) {
-      const start = Date.now();
-      const rawTick = opts?.executeTick
-        ? await opts.executeTick(sampleOpts?.signal)
-        : await runner!.runTick(timeoutMs, sampleOpts?.signal);
-      const tickEnd = Date.now();
-      if (sampleOpts?.includeIndexes) {
-        await scanIndexes(sampleOpts.signal);
-      }
-      const snapshot = buildMongoTopSnapshot({
-        target,
-        rawTick,
-        prevRawTick: prevRaw,
-        prevTimestampMs: prevMs,
-        nowMs: tickEnd,
-        durationMs: tickEnd - start,
-        indexAudit: lastIndexAudit,
-        locale: opts?.locale,
-      });
-      prevRaw = rawTick;
-      prevMs = tickEnd;
-      return snapshot;
-    },
-    scanIndexes,
-    async close() {
-      if (runner) await runner.close();
-    },
-  };
-};
-
-/** 一次性采集 MongoDB 运行快照 (自动管理 SSH 连接与回收) */
-export const collectMongoTopSnapshot = async (
-  opts: CollectMongoTopOptions,
-): Promise<MongoTopSnapshot> => {
-  const target = loadMongoTopTarget(opts);
-  const sampler = createMongoTopSampler(target, {
-    locale: opts.locale,
-    timeoutMs: opts.timeoutMs,
-    indexTimeoutMs: opts.indexTimeoutMs,
-  });
-  try {
-    return await sampler.sample({
-      includeIndexes: opts.includeIndexes,
-      signal: opts.signal,
-    });
-  } finally {
-    await sampler.close();
-  }
 };

@@ -337,12 +337,18 @@ export interface MongoTopSamplerOptions {
   /** 可选自定义探针执行器 (供单元测试离线注入) */
   executeTick?: (signal?: AbortSignal) => Promise<MongoTopRawTick>;
   executeIndexScan?: (signal?: AbortSignal) => Promise<MongoTopRawIndexScan>;
+  /** 后台索引审计完成后回调 (供 TUI 刷新画面) */
+  onIndexAuditUpdated?: (audit: MongoIndexAuditSnapshot) => void;
+  /** 后台索引审计失败时回调 */
+  onIndexAuditError?: (err: unknown) => void;
 }
 
 export interface MongoTopSampler {
   readonly target: MongoTopTarget;
   sample: (opts?: {
     includeIndexes?: boolean;
+    /** 为 true 时阻塞等待本次索引扫描完成 (供 --once 一次性报告); 默认后台异步刷新 */
+    awaitIndexes?: boolean;
     signal?: AbortSignal;
   }) => Promise<MongoTopSnapshot>;
   scanIndexes: (signal?: AbortSignal) => Promise<MongoIndexAuditSnapshot>;

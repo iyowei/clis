@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -151,5 +158,30 @@ describe('@iyowei/rig-cli', () => {
     expect(
       (JSON.parse(badLocale.err) as { error: { code: string } }).error.code,
     ).toBe('INVALID_ARGUMENT');
+  });
+
+  it('init refuses to write through a .rig.json symlink even with --force', async () => {
+    const victim = join(tmpRoot, 'victim.txt');
+    writeFileSync(victim, 'ORIGINAL', 'utf8');
+    const link = join(tmpRoot, '.rig.json');
+    try {
+      symlinkSync(victim, link);
+    } catch {
+      // Windows 无符号链接权限时跳过
+      return;
+    }
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(['init', '--force', '--json', '--lang', 'en'], {
+      cwd: tmpRoot,
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      colorChannels: () => ({ stdout: false, stderr: false }),
+    });
+    expect(code).toBe(1);
+    expect(
+      (JSON.parse(err.join('\n')) as { error: { code: string } }).error.code,
+    ).toBe('UNSAFE_CONFIG_PATH');
+    expect(readFileSync(victim, 'utf8')).toBe('ORIGINAL');
   });
 });

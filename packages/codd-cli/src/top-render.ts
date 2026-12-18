@@ -3,7 +3,7 @@
  * 涵盖顶部资源仪表条、WiredTiger 缓存/脏页/驱逐、Ticket 排队、Oplog 窗口、读写 QPS/延迟,
  * 以及 3 大实战视图: [1] 应用连接预算对照、[2] 慢查询/COLLSCAN、[3] 按库死索引与索引膨胀。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, sanitizeCliText, t } from '@iyowei/cli-i18n';
 import type {
   MongoAppBudgetStatus,
   MongoIndexAuditSnapshot,
@@ -80,6 +80,9 @@ const renderBudgetBadge = (status: MongoAppBudgetStatus): string => {
 const fitLine = (line: string, cols: number): string =>
   truncateDisplay(line, Math.max(40, cols));
 
+/** 剥除服务端/客户端可控文本中的 ANSI/OSC/C0/C1/BiDi 控制序列, 防止终端转义注入 */
+const safeField = (raw = ''): string => sanitizeCliText(raw);
+
 const renderHeaderBlock = (opts: RenderMongoTopOptions): string[] => {
   const { snapshot: s, locale, cols, paused, intervalSec, isLive } = opts;
   const w = Math.max(60, Math.min(120, cols));
@@ -90,13 +93,13 @@ const renderHeaderBlock = (opts: RenderMongoTopOptions): string[] => {
       ? palette.amber('[PAUSED]', true)
       : palette.badge('LIVE');
   }
-  const rsTag = s.server.rsName
-    ? `${s.server.rsName}/${s.server.role}`
-    : s.server.role;
+  const role = safeField(s.server.role);
+  const rsName = safeField(s.server.rsName);
+  const rsTag = rsName ? `${rsName}/${role}` : role;
   const head =
     `  ${palette.title('codd top')} ${modeBadge}  ` +
-    `${palette.mono(s.target.deployId)} ${palette.dim(`(${s.target.hostLabel})`)}  ` +
-    `${palette.muted(`MongoDB ${s.server.version} · ${rsTag} · up ${formatDuration(s.server.uptimeSec)}`)}`;
+    `${palette.mono(safeField(s.target.deployId))} ${palette.dim(`(${safeField(s.target.hostLabel)})`)}  ` +
+    `${palette.muted(`MongoDB ${safeField(s.server.version)} · ${rsTag} · up ${formatDuration(s.server.uptimeSec)}`)}`;
   const meta =
     `  ${palette.dim(t(locale, '采样时间', 'Sampled'))} ${palette.muted(s.collectedAt.slice(11, 19))}  ` +
     `${palette.dim(t(locale, '耗时', 'RTT'))} ${palette.muted(`${s.durationMs}ms`)}` +
@@ -105,7 +108,8 @@ const renderHeaderBlock = (opts: RenderMongoTopOptions): string[] => {
       : '');
   const lines = [fitLine(head, w), fitLine(meta, w), rule];
   if (opts.lastError) {
-    lines.push(fitLine(`  ${palette.red(`! ${opts.lastError}`, true)}`, w));
+    const errText = safeField(opts.lastError);
+    lines.push(fitLine(`  ${palette.red(`! ${errText}`, true)}`, w));
   }
   return lines;
 };
@@ -176,8 +180,9 @@ const renderGaugesBlock = (opts: RenderMongoTopOptions): string[] => {
   if (s.warnings.length > 0) {
     lines.push('');
     for (const warn of s.warnings.slice(0, 3)) {
+      const warnText = safeField(warn);
       lines.push(
-        fitLine(`  ${palette.amber('!', true)} ${palette.amber(warn)}`, w),
+        fitLine(`  ${palette.amber('!', true)} ${palette.amber(warnText)}`, w),
       );
     }
   }
@@ -226,9 +231,9 @@ const renderAppsSection = (opts: RenderMongoTopOptions): string[] => {
 
   for (const app of s.apps.slice(0, 14)) {
     const rawName = app.isSelfProbe ? `${app.appName} (self)` : app.appName;
-    let styledName = palette.primary(rawName);
-    if (app.isUnnamed) styledName = palette.amber(rawName, true);
-    else if (app.isSelfProbe) styledName = palette.dim(rawName);
+    let styledName = palette.primary(safeField(rawName));
+    if (app.isUnnamed) styledName = palette.amber(safeField(rawName), true);
+    else if (app.isSelfProbe) styledName = palette.dim(safeField(rawName));
     const barPct =
       app.budgetUsedPct ??
       (s.connections.total > 0 ? (app.total / s.connections.total) * 100 : 0);
@@ -241,7 +246,7 @@ const renderAppsSection = (opts: RenderMongoTopOptions): string[] => {
     const statusCell = app.isSelfProbe
       ? palette.dim('SELF')
       : renderBudgetBadge(app.budgetStatus);
-    const users = app.users.join(',') || '-';
+    const users = app.users.map((u) => safeField(u)).join(',') || '-';
     const row =
       `  ${padEndDisplay(truncateDisplay(styledName, 24), 24)} ` +
       `${padEndDisplay(connsCell, 16)} ` +
@@ -285,14 +290,14 @@ const renderSlowOpsSection = (opts: RenderMongoTopOptions): string[] => {
         ? `${op.secsRunning}s`
         : `${Math.round(op.microsecsRunning / 1000)}ms`;
     const planText = op.isCollscan
-      ? palette.red(op.planSummary || 'COLLSCAN', true)
-      : palette.muted(op.planSummary || '-');
+      ? palette.red(safeField(op.planSummary) || 'COLLSCAN', true)
+      : palette.muted(safeField(op.planSummary) || '-');
     const lockTag = op.waitingForLock ? ` ${palette.amber('[LOCK]')}` : '';
     const row =
       `  ${padEndDisplay(palette.amber(dur, true), 10)} ` +
-      `${padEndDisplay(truncateDisplay(palette.primary(op.appName), 18), 18)} ` +
-      `${padEndDisplay(palette.mono(op.op), 9)} ` +
-      `${padEndDisplay(truncateDisplay(palette.muted(op.ns), 24), 24)} ` +
+      `${padEndDisplay(truncateDisplay(palette.primary(safeField(op.appName)), 18), 18)} ` +
+      `${padEndDisplay(palette.mono(safeField(op.op)), 9)} ` +
+      `${padEndDisplay(truncateDisplay(palette.muted(safeField(op.ns)), 24), 24)} ` +
       `${planText}${lockTag}`;
     lines.push(fitLine(row, w));
   }
@@ -368,7 +373,7 @@ const renderIndexAuditSection = (
     if (db.actionableDeadIndexCount > 0) dStyled = palette.amber(dText, true);
     else if (db.deadIndexCount > 0) dStyled = palette.dim(dText);
     const row =
-      `  ${padEndDisplay(truncateDisplay(palette.primary(db.db), 16), 16)} ` +
+      `  ${padEndDisplay(truncateDisplay(palette.primary(safeField(db.db)), 16), 16)} ` +
       `${padEndDisplay(palette.muted(String(db.collections)), 6)} ` +
       `${padEndDisplay(palette.muted(formatBytes(db.dataSizeBytes)), 11)} ` +
       `${padEndDisplay(palette.muted(formatBytes(db.indexSizeBytes)), 11)} ` +
@@ -413,8 +418,8 @@ const renderIndexAuditSection = (
       const sizeStr =
         idx.sizeBytes !== undefined ? formatBytes(idx.sizeBytes) : '-';
       const row =
-        `    ${bullet} ${palette.primary(`${idx.db}.${idx.collection}`)} ` +
-        `${palette.mono(idx.name)} ${palette.dim(sizeStr)} ${tagStr}`;
+        `    ${bullet} ${palette.primary(`${safeField(idx.db)}.${safeField(idx.collection)}`)} ` +
+        `${palette.mono(safeField(idx.name))} ${palette.dim(sizeStr)} ${tagStr}`;
       lines.push(fitLine(row, w));
     }
     if (allDead.length > 12) {

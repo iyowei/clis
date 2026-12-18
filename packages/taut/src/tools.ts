@@ -169,11 +169,14 @@ export function probeTools(
   detectedStacks: readonly TautStackId[],
   platform: NodeJS.Platform,
   exec: TautExecFn,
+  selectedDims?: readonly TautDimension[],
 ): TautToolInfo[] {
   const stackSet = new Set(detectedStacks);
+  const dimSet = selectedDims ? new Set(selectedDims) : null;
   const results: TautToolInfo[] = [];
 
   for (const spec of TOOL_SPECS) {
+    if (dimSet && !dimSet.has(spec.dimension)) continue;
     const applicable =
       (!spec.darwinOnly || platform === 'darwin') &&
       spec.stacks.some((s) => stackSet.has(s));

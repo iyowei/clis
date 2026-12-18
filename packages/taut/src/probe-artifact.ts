@@ -23,12 +23,22 @@ import type {
 
 const RUST_SOURCE_EXTS = new Set(['.rs', '.swift', '.c', '.h', '.toml']);
 
+/** Cargo 可执行名白名单: 禁止路径分隔符与 `..` 穿越 (防 `[[bin]] name` 越界探测任意文件) */
+const SAFE_BIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+const isSafeBinName = (name: string): boolean =>
+  SAFE_BIN_NAME_RE.test(name) && !name.includes('..');
+
 export function parseRustBinNames(cargoToml: string): string[] {
   const names: string[] = [];
   const binRe = /\[\[bin\]\][\s\S]*?(?=\n\[|$)/g;
   for (const m of cargoToml.matchAll(binRe)) {
     const nameMatch = /^\s*name\s*=\s*"([^"]+)"/m.exec(m[0]);
-    if (nameMatch?.[1] && !names.includes(nameMatch[1])) {
+    if (
+      nameMatch?.[1] &&
+      isSafeBinName(nameMatch[1]) &&
+      !names.includes(nameMatch[1])
+    ) {
       names.push(nameMatch[1]);
     }
   }
@@ -37,7 +47,7 @@ export function parseRustBinNames(cargoToml: string): string[] {
     const pkgName = pkgSec
       ? /^\s*name\s*=\s*"([^"]+)"/m.exec(pkgSec)?.[1]
       : undefined;
-    if (pkgName) names.push(pkgName);
+    if (pkgName && isSafeBinName(pkgName)) names.push(pkgName);
   }
   return names;
 }

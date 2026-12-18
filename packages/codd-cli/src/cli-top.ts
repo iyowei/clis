@@ -66,11 +66,16 @@ const runLiveTui = async (opts: {
   indexIntervalSec: number;
   includeIndexes: boolean;
   locale: Locale;
+  registerIndexCallbacks?: (cb: {
+    onUpdated: () => void;
+    onError: (err: unknown) => void;
+  }) => void;
 }): Promise<number> => {
   const { sampler, intervalSec, indexIntervalSec, locale } = opts;
   let tab: 1 | 2 | 3 = opts.initialTab;
   let paused = false;
   let indexScanning = false;
+  let pendingIndexRefresh = false;
   let lastError: string | undefined;
   let latest: MongoTopSnapshot | undefined;
   let lastIndexAt = 0;
@@ -91,7 +96,7 @@ const runLiveTui = async (opts: {
       indexScanning,
       lastError,
     });
-    stdout.write(`\x1b[H\x1b[2J${frame}`);
+    stdout.write(`\x1b[H${frame}\x1b[0J`);
   };
 
   let tickInFlight = false;
@@ -119,11 +124,33 @@ const runLiveTui = async (opts: {
         lastError = err instanceof Error ? err.message : String(err);
       }
     } finally {
-      indexScanning = false;
+      if (!doIndex) indexScanning = false;
       tickInFlight = false;
       draw();
+      if (pendingIndexRefresh && !exiting) {
+        pendingIndexRefresh = false;
+        void runTick(false);
+      }
     }
   };
+
+  opts.registerIndexCallbacks?.({
+    onUpdated: () => {
+      if (exiting) return;
+      indexScanning = false;
+      if (tickInFlight) {
+        pendingIndexRefresh = true;
+      } else {
+        void runTick(false);
+      }
+    },
+    onError: (err) => {
+      if (exiting) return;
+      indexScanning = false;
+      lastError = err instanceof Error ? err.message : String(err);
+      draw();
+    },
+  });
 
   // 进入全屏备用缓冲区前先采首帧, 若凭据或连接失败则以清晰错误退出而非闪烁清屏
   latest = await sampler.sample({
@@ -239,7 +266,13 @@ export const runTopCommand = async (opts: {
     locale: opts.locale,
   });
 
-  const sampler = createMongoTopSampler(target, { locale: opts.locale });
+  let indexCallbacks:
+    { onUpdated: () => void; onError: (err: unknown) => void } | undefined;
+  const sampler = createMongoTopSampler(target, {
+    locale: opts.locale,
+    onIndexAuditUpdated: () => indexCallbacks?.onUpdated(),
+    onIndexAuditError: (err) => indexCallbacks?.onError(err),
+  });
   try {
     const singleShot = flags.once || flags.json || !isInteractive();
     if (singleShot) {
@@ -271,6 +304,9 @@ export const runTopCommand = async (opts: {
       indexIntervalSec: flags.indexIntervalSec,
       includeIndexes: flags.includeIndexes,
       locale: opts.locale,
+      registerIndexCallbacks: (cb) => {
+        indexCallbacks = cb;
+      },
     });
   } finally {
     await sampler.close();

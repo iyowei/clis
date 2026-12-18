@@ -13,9 +13,10 @@ import { computeAppPoolBudget } from './formulas.ts';
 import {
   buildMongoIndexAudit,
   buildMongoTopSnapshot,
-  createMongoTopSampler,
 } from './top-collector.ts';
+import { execWithStdin } from './top-exec.ts';
 import { parseMongoSentinelJson } from './top-probe.ts';
+import { createMongoTopSampler } from './top-sampler.ts';
 import { MONGO_TOP_SENTINEL } from './top-scripts.ts';
 import { loadMongoTopTarget } from './top-target.ts';
 import {
@@ -353,7 +354,10 @@ describe('codd top sampler & target loader', () => {
       }),
     });
 
-    const first = await sampler.sample({ includeIndexes: true });
+    const first = await sampler.sample({
+      includeIndexes: true,
+      awaitIndexes: true,
+    });
     expect(first.ops.isDelta).toBe(false);
     expect(first.indexAudit?.totalDatabases).toBe(1);
 
@@ -449,5 +453,24 @@ describe('codd top sampler & target loader', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('codd top probe runner hardening', () => {
+  test('execWithStdin kills child and rejects when output exceeds maxOutputBytes', async () => {
+    let caught: unknown;
+    try {
+      await execWithStdin({
+        bin: process.execPath,
+        args: ['-e', 'process.stdout.write("x".repeat(2 * 1024 * 1024))'],
+        stdinData: '',
+        timeoutMs: 10_000,
+        maxOutputBytes: 1024 * 1024,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(String((caught as Error).message)).toContain('output exceeded');
   });
 });

@@ -85,7 +85,7 @@ const runLiveTui = async (opts: {
       isLive: true,
       lastError,
     });
-    stdout.write(`\x1b[H\x1b[2J${frame}`);
+    stdout.write(`\x1b[H${frame}\x1b[0J`);
   };
 
   let inFlight = false;

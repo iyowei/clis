@@ -18,6 +18,27 @@ const SENSITIVE_COMMANDS = new Set([
   'RESTORE',
 ]);
 
+const escapeRegExp = (raw: string): string =>
+  raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const REDIS_SHORT_SECRET_CONTEXT_RES = (
+  raw: string,
+  encoded: string,
+): RegExp[] => {
+  const alts =
+    raw === encoded
+      ? [raw]
+      : [raw, encoded].sort((a, b) => b.length - a.length);
+  const altExpr = alts.map(escapeRegExp).join('|');
+  return [
+    new RegExp(
+      `((?:requirepass|password|passwd|pwd|REDISCLI_AUTH|--pass)\\b["']?\\s*[:=]?\\s*["']?)(?:${altExpr})(?=["'\\s,;&)]|$)`,
+      'gi',
+    ),
+    new RegExp(`(\\bAUTH\\s+(?:\\S+\\s+)?)(?:${altExpr})(?=["'\\s]|$)`, 'gi'),
+  ];
+};
+
 /** 脱敏 Redis URI 与运行期口令, 防止报错日志泄露密码 */
 export const redactRedisSecrets = (
   text: string,
@@ -25,8 +46,15 @@ export const redactRedisSecrets = (
 ): string => {
   let out = text.replace(/\b(rediss?:\/\/[^:/@\s]*):([^@\s]+)@/gi, '$1:***@');
   for (const s of secrets) {
-    if (s && s.length >= 4) {
+    if (!s) continue;
+    const encoded = encodeURIComponent(s);
+    if (s.length >= 4) {
       out = out.replaceAll(s, '***');
+      if (encoded !== s) out = out.replaceAll(encoded, '***');
+    } else {
+      for (const re of REDIS_SHORT_SECRET_CONTEXT_RES(s, encoded)) {
+        out = out.replace(re, '$1***');
+      }
     }
   }
   return out;

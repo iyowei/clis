@@ -109,7 +109,7 @@ export function runTaut(options: TautOptions = {}): TautReport {
   const needsTools =
     selectedDims.includes('dead') || selectedDims.includes('artifact');
   const tools = needsTools
-    ? probeTools(targetDir, detectedStacks, platform, exec)
+    ? probeTools(targetDir, detectedStacks, platform, exec, selectedDims)
     : [];
 
   const dimensions: TautDimensionResult[] = [];

@@ -5,7 +5,7 @@
  * - 全命令支持确定性 `--json` 信封；
  * - 无 TTY / `--json` 永不挂死，收到 SIGINT/SIGTERM 退 130。
  */
-import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -147,7 +147,27 @@ function runInitSubcommand(params: {
   const { targetDir, force, json, stderrColor, locale, deps, out, errOut } =
     params;
   const configFile = join(targetDir, '.rig.json');
-  if (existsSync(configFile) && !force) {
+  let existing: ReturnType<typeof lstatSync> | null = null;
+  try {
+    existing = lstatSync(configFile);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    emitError(
+      t(
+        locale,
+        `拒绝写入符号链接或非常规文件: ${configFile}`,
+        `Refused to write symlink or non-regular path: ${configFile}`,
+      ),
+      'UNSAFE_CONFIG_PATH',
+      json,
+      stderrColor,
+      errOut,
+    );
+    return 1;
+  }
+  if (existing && !force) {
     emitError(
       t(
         locale,
@@ -177,7 +197,10 @@ function runInitSubcommand(params: {
     ...composeEntry,
     waivers: [],
   };
-  writeFileSync(configFile, `${JSON.stringify(starter, null, 2)}\n`, 'utf8');
+  writeFileSync(configFile, `${JSON.stringify(starter, null, 2)}\n`, {
+    encoding: 'utf8',
+    flag: existing ? 'w' : 'wx',
+  });
   out(
     json
       ? JSON.stringify({

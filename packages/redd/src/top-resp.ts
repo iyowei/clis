@@ -19,6 +19,13 @@ import {
 
 export type RespValue = string | number | null | RespValue[];
 
+/** RESP2 解析安全上限: 防恶意/异常服务端栈溢出或内存耗尽 */
+const MAX_RESP_DEPTH = 32;
+const MAX_RESP_ARRAY_ELEMENTS = 100_000;
+const MAX_RESP_LINE_BYTES = 1024 * 1024;
+/** 单次采样 socket 接收缓冲上限 (16 MiB) */
+export const MAX_RESP_BUFFER_BYTES = 16 * 1024 * 1024;
+
 const encodeRespCommand = (args: readonly string[]): Buffer => {
   const parts: Buffer[] = [Buffer.from(`*${args.length}\r\n`, 'utf8')];
   for (const arg of args) {
@@ -46,11 +53,28 @@ const findCrlf = (buf: Buffer, start: number): number => {
 export const tryParseRespValue = (
   buf: Buffer,
   offset: number,
+  depth = 0,
 ): ParseOutcome => {
   if (offset >= buf.length) return { ok: false, nextOffset: offset };
+  if (depth > MAX_RESP_DEPTH) {
+    return {
+      ok: true,
+      error: 'RESP nesting depth exceeded',
+      nextOffset: offset,
+    };
+  }
   const prefix = String.fromCharCode(buf[offset]!);
   const lineEnd = findCrlf(buf, offset + 1);
-  if (lineEnd === -1) return { ok: false, nextOffset: offset };
+  if (lineEnd === -1) {
+    if (buf.length - offset > MAX_RESP_LINE_BYTES) {
+      return {
+        ok: true,
+        error: 'RESP header line exceeds size limit',
+        nextOffset: offset,
+      };
+    }
+    return { ok: false, nextOffset: offset };
+  }
   const header = buf.subarray(offset + 1, lineEnd).toString('utf8');
 
   if (prefix === '+') {
@@ -60,11 +84,33 @@ export const tryParseRespValue = (
     return { ok: true, error: header, nextOffset: lineEnd + 2 };
   }
   if (prefix === ':') {
-    return { ok: true, value: Number(header), nextOffset: lineEnd + 2 };
+    const value = Number(header);
+    if (header.trim() === '' || !Number.isFinite(value)) {
+      return {
+        ok: true,
+        error: `Invalid RESP integer '${header.slice(0, 32)}'`,
+        nextOffset: lineEnd + 2,
+      };
+    }
+    return { ok: true, value, nextOffset: lineEnd + 2 };
   }
   if (prefix === '$') {
     const len = Number(header);
     if (len < 0) return { ok: true, value: null, nextOffset: lineEnd + 2 };
+    if (header.trim() === '' || !Number.isInteger(len)) {
+      return {
+        ok: true,
+        error: `Invalid RESP bulk length '${header.slice(0, 32)}'`,
+        nextOffset: lineEnd + 2,
+      };
+    }
+    if (len > MAX_RESP_BUFFER_BYTES) {
+      return {
+        ok: true,
+        error: 'RESP bulk length exceeds size limit',
+        nextOffset: lineEnd + 2,
+      };
+    }
     const bodyStart = lineEnd + 2;
     const bodyEnd = bodyStart + len;
     if (bodyEnd + 2 > buf.length) return { ok: false, nextOffset: offset };
@@ -77,10 +123,24 @@ export const tryParseRespValue = (
   if (prefix === '*') {
     const count = Number(header);
     if (count < 0) return { ok: true, value: null, nextOffset: lineEnd + 2 };
+    if (header.trim() === '' || !Number.isInteger(count)) {
+      return {
+        ok: true,
+        error: `Invalid RESP array length '${header.slice(0, 32)}'`,
+        nextOffset: lineEnd + 2,
+      };
+    }
+    if (count > MAX_RESP_ARRAY_ELEMENTS) {
+      return {
+        ok: true,
+        error: 'RESP array length exceeds size limit',
+        nextOffset: lineEnd + 2,
+      };
+    }
     const arr: RespValue[] = [];
     let cursor = lineEnd + 2;
     for (let i = 0; i < count; i += 1) {
-      const item = tryParseRespValue(buf, cursor);
+      const item = tryParseRespValue(buf, cursor, depth + 1);
       if (!item.ok) return { ok: false, nextOffset: offset };
       if (item.error !== undefined) {
         return { ok: true, error: item.error, nextOffset: item.nextOffset };
@@ -145,11 +205,23 @@ const connectRespClient = (opts: {
     };
 
     socket.on('data', (chunk: Buffer) => {
+      if (buffer.length + chunk.length > MAX_RESP_BUFFER_BYTES) {
+        const overflowErr = new RedisTopError(
+          'PROBE_ERROR',
+          `Redis RESP response exceeded ${MAX_RESP_BUFFER_BYTES} byte limit`,
+        );
+        cleanup();
+        socket.destroy(overflowErr);
+        if (!connected) reject(overflowErr);
+        else failAll(overflowErr);
+        return;
+      }
       buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
       while (waiters.length > 0) {
         const parsed = tryParseRespValue(buffer, 0);
         if (!parsed.ok) break;
-        buffer = buffer.subarray(parsed.nextOffset);
+        buffer =
+          parsed.nextOffset > 0 ? buffer.subarray(parsed.nextOffset) : buffer;
         const w = waiters.shift()!;
         if (parsed.error !== undefined) {
           w.rej(

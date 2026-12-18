@@ -50,6 +50,11 @@ describe('charWidth 与 displayWidth', () => {
   });
 
   test('C0/C1 控制符、组合记号、ZWJ 与变体选择符按 0 列计', () => {
+    for (let code = 0x20; code <= 0x7e; code += 1) {
+      const ch = String.fromCharCode(code);
+      expect(isZeroWidthCodePoint(ch, code)).toBe(false);
+      expect(charWidth(ch)).toBe(1);
+    }
     for (const ch of [
       '\u0007',
       '\u0085',

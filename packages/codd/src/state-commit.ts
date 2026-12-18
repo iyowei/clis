@@ -3,7 +3,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import {
   DbStateError,
@@ -26,6 +26,7 @@ import type { AppPoolBudget, ComputedSizing } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
 import { type CoddCredentialPlan, planCoddCredentials } from './state-plan.ts';
 import {
+  assertSafeStateDir,
   assertSafeStateFile,
   deriveCompanionLockPath,
   deriveGlobalOnlyLockPath,
@@ -214,6 +215,20 @@ export const commitStagedBundles = (opts: {
     preserveSecretFiles,
     locale,
   } = opts;
+  const resolvedOutDir = resolve(outDir);
+  assertSafeStateDir(outDir, locale, process.platform, true);
+  for (const targetDir of bundleDirs) {
+    assertSafeStateDir(targetDir, locale);
+    if (dirname(resolve(targetDir)) !== resolvedOutDir) {
+      throw new ConfigError(
+        loc(
+          locale,
+          `拒绝提交位于输出目录之外的部署目录: ${targetDir}`,
+          `Refused to commit bundle directory outside outDir: ${targetDir}`,
+        ),
+      );
+    }
+  }
   const backupOutDir = join(
     outDir,
     `.codd-backup-${process.pid}-${randomBytes(6).toString('hex')}`,

@@ -25,6 +25,24 @@ const decodeSafe = (raw: string): string => {
   }
 };
 
+const escapeRegExp = (raw: string): string =>
+  raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const MONGO_SHORT_SECRET_CONTEXT_RE = (
+  raw: string,
+  encoded: string,
+): RegExp => {
+  const alts =
+    raw === encoded
+      ? [raw]
+      : [raw, encoded].sort((a, b) => b.length - a.length);
+  const altExpr = alts.map(escapeRegExp).join('|');
+  return new RegExp(
+    `((?:password|passwd|pwd|secret)\\b["']?\\s*[:=]\\s*["']?)(?:${altExpr})(?=["'\\s,;&)]|$)`,
+    'gi',
+  );
+};
+
 /** 将文本中所有 MongoDB URI 凭据段与已知明文口令统一打码为 `[**REDACTED**]` */
 export const redactMongoUris = (
   text: string,
@@ -33,12 +51,19 @@ export const redactMongoUris = (
   let out = text.replace(MONGO_URI_CRED_RE, '$1[**REDACTED**]@');
   if (extraSecrets !== undefined) {
     for (const secret of extraSecrets) {
+      if (secret.length === 0) continue;
+      const encoded = encodeURIComponent(secret);
       if (secret.length >= 4) {
         out = out.replaceAll(secret, '[**REDACTED**]');
-        const encoded = encodeURIComponent(secret);
         if (encoded !== secret) {
           out = out.replaceAll(encoded, '[**REDACTED**]');
         }
+      } else {
+        // 短密码 (1~3 字符) 仅在凭据上下文标记后精确替换, 避免全局误伤普通文本
+        out = out.replace(
+          MONGO_SHORT_SECRET_CONTEXT_RE(secret, encoded),
+          '$1[**REDACTED**]',
+        );
       }
     }
   }
