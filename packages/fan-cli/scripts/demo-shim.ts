@@ -168,8 +168,9 @@ const daemonStatus = (installed: boolean): PersistDaemonStatus => ({
   state: sim.persisted,
 });
 
-const rawLocale = process.env.FAN_DEMO_LOCALE?.trim();
-const locale = rawLocale === 'zh' ? 'zh' : 'en';
+const rawLocale = process.env.FAN_DEMO_LOCALE?.trim().toLowerCase();
+const explicitLocale =
+  rawLocale === 'zh' || rawLocale === 'en' ? rawLocale : undefined;
 
 const code = await runCli(process.argv.slice(2), {
   transport,
@@ -181,7 +182,7 @@ const code = await runCli(process.argv.slice(2), {
     ensure: () => ({ status: daemonStatus(true), action: 'unchanged' }),
   },
   platform: 'darwin',
-  locale,
+  ...(explicitLocale !== undefined ? { locale: explicitLocale } : {}),
   stdoutColor: true,
   stderrColor: true,
   liveSettle: true,
