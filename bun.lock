@@ -36,14 +36,14 @@
     },
     "packages/codd": {
       "name": "@iyowei/codd",
-      "version": "1.7.1",
+      "version": "1.8.0",
       "devDependencies": {
         "@iyowei/db-state": "1.0.0",
       },
     },
     "packages/codd-cli": {
       "name": "@iyowei/codd-cli",
-      "version": "1.10.1",
+      "version": "1.11.0",
       "bin": {
         "codd": "bin/codd.mjs",
       },
@@ -51,7 +51,7 @@
         "@iyowei/cli-i18n": "1.0.0",
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
-        "@iyowei/codd": "1.7.1",
+        "@iyowei/codd": "1.8.0",
         "@iyowei/db-state": "1.0.0",
       },
     },
@@ -111,14 +111,14 @@
     },
     "packages/redd": {
       "name": "@iyowei/redd",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "devDependencies": {
         "@iyowei/db-state": "1.0.0",
       },
     },
     "packages/redd-cli": {
       "name": "@iyowei/redd-cli",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "bin": {
         "redd": "bin/redd.mjs",
       },
@@ -127,7 +127,7 @@
         "@iyowei/cli-tty": "1.0.0",
         "@iyowei/cli-updater": "1.0.0",
         "@iyowei/db-state": "1.0.0",
-        "@iyowei/redd": "1.0.0",
+        "@iyowei/redd": "1.1.0",
       },
     },
     "packages/reel": {
