@@ -152,22 +152,35 @@ describe('redd top args & help', () => {
   });
 
   test('printReddTopUsage fits <= 80 columns in both zh and en with zero CJK in en', () => {
-    for (const loc of ['zh', 'en'] as const) {
-      const lines: string[] = [];
-      const orig = console.log;
-      console.log = (...args: unknown[]) => {
-        lines.push(stripAnsi(args.map(String).join(' ')));
-      };
-      try {
-        printReddTopUsage(loc);
-      } finally {
-        console.log = orig;
+    const desc = Object.getOwnPropertyDescriptor(process.stdout, 'columns');
+    const origLog = console.log;
+    try {
+      for (const columns of [80, 120]) {
+        Object.defineProperty(process.stdout, 'columns', {
+          value: columns,
+          configurable: true,
+        });
+        for (const loc of ['zh', 'en'] as const) {
+          const lines: string[] = [];
+          console.log = (...args: unknown[]) => {
+            lines.push(stripAnsi(args.map(String).join(' ')));
+          };
+          try {
+            printReddTopUsage(loc);
+          } finally {
+            console.log = origLog;
+          }
+          const joined = lines.join('\n');
+          if (loc === 'en') expect(CJK_RE.test(joined)).toBe(false);
+          for (const line of lines) {
+            expect(displayWidth(line)).toBeLessThanOrEqual(80);
+          }
+        }
       }
-      const joined = lines.join('\n');
-      if (loc === 'en') expect(CJK_RE.test(joined)).toBe(false);
-      for (const line of lines) {
-        expect(displayWidth(line)).toBeLessThanOrEqual(80);
-      }
+    } finally {
+      console.log = origLog;
+      if (desc) Object.defineProperty(process.stdout, 'columns', desc);
+      else Reflect.deleteProperty(process.stdout, 'columns');
     }
   });
 });

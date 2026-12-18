@@ -41,14 +41,15 @@ export const printCompletedRow = (label: string, value: string): void => {
 };
 
 export const printHeader = (subtitle: string, lead?: string): void => {
-  const w = getBoxWidth();
-  const cleanSub = sanitizeSingleLine(subtitle);
-  const leftPlain = ` Codd   ${cleanSub}`;
+  // 含 2 格左缩进后严格 <= 80 列 (窄屏仍按 getBoxWidth() 自适应)
+  const w = Math.min(getBoxWidth(), 78);
+  const badgePlain = ' Codd ';
+  const leftPrefixW = displayWidth(badgePlain) + 2;
   const rightPlain = 'MongoDB 9.0';
-  const gap = Math.max(
-    2,
-    w - displayWidth(leftPlain) - displayWidth(rightPlain),
-  );
+  const rightW = displayWidth(rightPlain);
+  const maxSubW = Math.max(1, w - leftPrefixW - 2 - rightW);
+  const cleanSub = truncateDisplay(sanitizeSingleLine(subtitle), maxSubW);
+  const gap = Math.max(2, w - leftPrefixW - displayWidth(cleanSub) - rightW);
 
   console.log('');
   console.log(
