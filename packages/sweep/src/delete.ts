@@ -22,6 +22,8 @@ import {
   type PathMapping,
   type PathStyle,
   type RejectedTarget,
+  dedupeKey,
+  insideAnyRoot,
   nativeStyle,
   validateTargets,
 } from './guard.ts';
@@ -190,6 +192,35 @@ function describeSurvivor(
  */
 const REMOVAL_CONCURRENCY = 4;
 
+/** 批次内是否存在重复或祖先/后代嵌套目标 (此类目标严禁并发清理, 否则父删子导致 ENOENT/碰撞) */
+function hasNestedOrDuplicateTargets(
+  targets: readonly string[],
+  style: PathStyle,
+): boolean {
+  if (targets.length < 2) return false;
+  const keys = targets.map((target) => dedupeKey(target, style));
+  for (let i = 0; i < targets.length; i += 1) {
+    for (let j = i + 1; j < targets.length; j += 1) {
+      if (
+        keys[i] === keys[j] ||
+        insideAnyRoot(targets[i]!, [targets[j]!], style) ||
+        insideAnyRoot(targets[j]!, [targets[i]!], style)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** 嵌套/重复目标串行调度序: 后代先于祖先, 避免先删父目录导致子目标复核出现组件消失 */
+function buildSerialRemovalOrder(targets: readonly string[]): number[] {
+  return targets
+    .map((target, index) => ({ index, length: target.length }))
+    .sort((a, b) => b.length - a.length || a.index - b.index)
+    .map((item) => item.index);
+}
+
 /**
  * 单条的处理归属 (按批次索引收集, 排空后重排; undefined = 未派发 / 取消前未尝试)。
  * 带 target 便于重排时直取, 免二次索引收窄。
@@ -351,6 +382,13 @@ export async function removeTargets(
   const trashDeps = options?.trashDeps;
   /** 进度事件发射器 (options 省略时零开销) */
   const emit = options?.onProgress;
+  /** 嵌套/重复目标降级为串行, 避免 4 路并发下父子目标互删碰撞 */
+  const nestedBatch = hasNestedOrDuplicateTargets(targets, style);
+  const concurrency = nestedBatch ? 1 : REMOVAL_CONCURRENCY;
+  const dispatchOrder = nestedBatch
+    ? buildSerialRemovalOrder(targets)
+    : targets.map((_, index) => index);
+  let nextOrderPos = 0;
 
   /** 逐条归属 (按批次索引收集; 未派发 / 取消前未尝试的保持 undefined) */
   const slots: (RemovalSlot | undefined)[] = Array.from({
@@ -375,7 +413,6 @@ export async function removeTargets(
   let cancelled = false;
   /** 未预期异常暂存 (只留首个; 排空后原样抛出, 不因并发而静默丢弃) */
   const failures: unknown[] = [];
-  let next = 0;
   let active = 0;
   let resolveDrained: (() => void) | null = null;
   const drained = new Promise<void>((resolve) => {
@@ -388,9 +425,13 @@ export async function removeTargets(
 
   /** 补齐并发空位; 排空 (无在飞且无待派发) 时释放等待方 */
   function pump(): void {
-    while (active < REMOVAL_CONCURRENCY && next < targets.length && !halted()) {
-      const index = next;
-      next += 1;
+    while (
+      active < concurrency &&
+      nextOrderPos < dispatchOrder.length &&
+      !halted()
+    ) {
+      const index = dispatchOrder[nextOrderPos]!;
+      nextOrderPos += 1;
       active += 1;
       void removeOne(index);
     }

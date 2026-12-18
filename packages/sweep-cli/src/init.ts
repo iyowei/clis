@@ -24,6 +24,7 @@ import {
   findUnexpandableTildeTokens,
   formatRootCheckErrors,
   isAnyFilesystemRoot,
+  isWinDriveRelativeRoot,
   parseNameList,
   parsePathList,
   parsePresetList,
@@ -187,6 +188,23 @@ async function promptValidRoots(
       defaultHint,
     );
     if (rootsAnswer === null) return null;
+    const rawTokens = splitAnswer(rootsAnswer);
+    const driveRelative = rawTokens.find((token) =>
+      isWinDriveRelativeRoot(token),
+    );
+    if (driveRelative !== undefined) {
+      io.print(
+        statusErrorLine(
+          t(
+            locale,
+            `不能使用盘符相对路径作为扫描根: ${sanitizeLine(driveRelative)} (请填写完整绝对路径)`,
+            `Cannot use drive-relative path as scan root: ${sanitizeLine(driveRelative)} (enter a full absolute path)`,
+          ),
+          color,
+        ),
+      );
+      continue;
+    }
     const badTildes = findUnexpandableTildeTokens(rootsAnswer, home);
     if (badTildes.length > 0) {
       io.print(

@@ -130,8 +130,18 @@ export async function runSweepUpdaterSubcommand(ctx: {
   });
 }
 
+/**
+ * CLI JSON 序列化统一出口: 额外转义 U+2028/U+2029 行分隔符, 防止原始行分隔符进入逐行消费面,
+ * 同时保持 JSON.parse 往返语义等价。
+ */
+export function stringifyCliJson(value: unknown, space?: number): string {
+  return JSON.stringify(value, null, space)
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029');
+}
+
 export function formatSweepErrorJson(code: string, message: string): string {
-  return JSON.stringify({
+  return stringifyCliJson({
     ok: false,
     error: { code, message: sanitizeOutputLine(message) },
   });
@@ -175,7 +185,7 @@ export function emitSweepRunOutcome(ctx: {
     );
     if (json) {
       process.stderr.write(
-        `${JSON.stringify({
+        `${stringifyCliJson({
           ok: false,
           error: {
             code: 'BATCH_REJECTED',
@@ -249,7 +259,7 @@ export function formatSweepPlanJson(
     (sum, entry) => sum + (entry.bytes ?? 0),
     0,
   );
-  return JSON.stringify(
+  return stringifyCliJson(
     {
       ok: true,
       mode: 'preview',
@@ -275,7 +285,6 @@ export function formatSweepPlanJson(
       trailer: plan.trailer ?? [],
       warnings,
     },
-    null,
     2,
   );
 }
@@ -285,7 +294,7 @@ export function formatSweepRunJson(
   summary: SweepSummary,
   warnings: readonly string[],
 ): string {
-  return JSON.stringify(
+  return stringifyCliJson(
     {
       ok: summary.failed === 0 && summary.unprocessed === 0 && !summary.aborted,
       mode: 'execute',
@@ -305,7 +314,6 @@ export function formatSweepRunJson(
         : {}),
       warnings,
     },
-    null,
     2,
   );
 }

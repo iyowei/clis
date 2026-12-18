@@ -41,6 +41,7 @@ import {
   resolveSweepValueFlags,
   runSweepLangSubcommand,
   runSweepUpdaterSubcommand,
+  stringifyCliJson,
 } from './cli-json.ts';
 import { helpText } from './help.ts';
 import { formatSweepError } from './i18n-messages.ts';
@@ -328,14 +329,12 @@ async function main(): Promise<number> {
 
   if (options.version) {
     const version = readCliVersion();
-    print(
-      options.json ? JSON.stringify({ ok: true, version }, null, 2) : version,
-    );
+    print(options.json ? stringifyCliJson({ ok: true, version }, 2) : version);
     return 0;
   }
   if (options.help) {
     const help = helpText(options.json ? false : colors.stdout, locale);
-    print(options.json ? JSON.stringify({ ok: true, help }, null, 2) : help);
+    print(options.json ? stringifyCliJson({ ok: true, help }, 2) : help);
     return 0;
   }
 
@@ -402,7 +401,7 @@ async function main(): Promise<number> {
       if (outcome.state === 'error') return 1;
       if (options.json) {
         print(
-          JSON.stringify(
+          stringifyCliJson(
             {
               ok: true,
               state: outcome.state,
@@ -410,7 +409,6 @@ async function main(): Promise<number> {
                 ? { backupPath: outcome.backupPath, config: outcome.config }
                 : {}),
             },
-            null,
             2,
           ),
         );

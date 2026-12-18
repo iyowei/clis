@@ -106,29 +106,59 @@ export function validateRuleMatch(
   return null;
 }
 
-/** 将简单文件名通配 (`*` / `?`) 编译为确定性匹配函数 (零外部依赖) */
+/** JS 正则 `.` 不匹配的四个行终止符 (保持与旧正则编译结果一致的 `?` / `*` 语义) */
+function isLineTerminator(ch: string): boolean {
+  return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+}
+
+/**
+ * 将简单文件名通配 (`*` / `?`) 编译为确定性匹配函数 (零外部依赖, 零正则, 线性有界防 ReDoS)。
+ * 采用经典双指针回溯算法: 仅记录最近一个 `*` 的位置, 不构造正则表达式, 避免
+ * `*a*a*a*...` / `*?*?*?...` 等模式在 JS 正则回溯引擎上指数放大 (旧实现仅折叠连续 `*`
+ * 无法阻止交错通配符组合的灾难性回溯)。`*` 与 `?` 按 JS 正则 `.` 语义不匹配行终止符,
+ * 字面字符仍逐 UTF-16 码元精确比对; 复杂度 O(name.length * pattern.length) 且 name 为单段文件名。
+ */
 export function compileNameMatcher(pattern: string): (name: string) => boolean {
   if (!pattern.includes('*') && !pattern.includes('?')) {
     return (name: string): boolean => name === pattern;
   }
-  // 折叠连续 '*' 防多次通配导致正则回溯放大
+  // 折叠连续 '*' (`***` 与 `*` 等价), 并缩短回溯跨度
   const collapsed = pattern.replace(/\*+/g, '*');
-  let regexText = '^';
-  for (let i = 0; i < collapsed.length; i += 1) {
-    const ch = collapsed[i]!;
-    if (ch === '*') {
-      regexText += '.*';
-    } else if (ch === '?') {
-      regexText += '.';
-    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
-      regexText += `\\${ch}`;
-    } else {
-      regexText += ch;
+  const patternLength = collapsed.length;
+  return (name: string): boolean => {
+    let p = 0;
+    let n = 0;
+    let star = -1;
+    let mark = 0;
+    while (n < name.length) {
+      const pc = p < patternLength ? collapsed[p] : undefined;
+      const nc = name[n]!;
+      if (
+        pc !== undefined &&
+        pc !== '*' &&
+        (pc === '?' ? !isLineTerminator(nc) : pc === nc)
+      ) {
+        p += 1;
+        n += 1;
+        continue;
+      }
+      if (pc === '*') {
+        star = p;
+        mark = n;
+        p += 1;
+        continue;
+      }
+      if (star !== -1 && !isLineTerminator(name[mark]!)) {
+        mark += 1;
+        n = mark;
+        p = star + 1;
+        continue;
+      }
+      return false;
     }
-  }
-  regexText += '$';
-  const re = new RegExp(regexText);
-  return (name: string): boolean => re.test(name);
+    while (p < patternLength && collapsed[p] === '*') p += 1;
+    return p === patternLength;
+  };
 }
 
 /** 判定条目实体形态是否匹配规则的 `kind` */

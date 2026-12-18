@@ -26,7 +26,7 @@ import {
   isOlderThanDays,
   ruleMatchesKind,
 } from './rules.ts';
-import type { HitSource } from './types.ts';
+import type { HitSource, ScanHit } from './types.ts';
 
 interface ActivePreset {
   readonly spec: PresetSpec;
@@ -55,10 +55,23 @@ export interface TargetMatchResult {
   readonly source: HitSource;
 }
 
-/** 扫描期目录/文件名归一化键: 全平台统一 Unicode NFC (防 macOS APFS NFD 漏匹配), 大小写不敏感风味 (win32) 同步折叠大小写 */
+/**
+ * 扫描期名称比较是否按大小写不敏感处理:
+ * - WIN32_STYLE (`caseInsensitive: true`) 恒折叠;
+ * - macOS 默认 APFS 卷大小写不敏感, 即使 `POSIX_STYLE.caseInsensitive` 为 false, 同一目录的
+ *   `.GRADLE`/`.NPM`/`.TRASH` 大小写变体在磁盘上仍是 `DEFAULT_EXCLUDE` / 预设保护对象, 必须折叠匹配。
+ */
+export function isCaseInsensitiveScanStyle(style: PathStyle): boolean {
+  return (
+    style.caseInsensitive ||
+    (style.name === 'posix' && process.platform === 'darwin')
+  );
+}
+
+/** 扫描期目录/文件名归一化键: 全平台统一 Unicode NFC (防 macOS APFS NFD 漏匹配), 大小写不敏感风味同步折叠大小写 */
 export function normalizeScanName(name: string, style: PathStyle): string {
   const nfc = name.normalize('NFC');
-  return style.caseInsensitive ? nfc.toLowerCase() : nfc;
+  return isCaseInsensitiveScanStyle(style) ? nfc.toLowerCase() : nfc;
 }
 
 /** 合并动作: 任一命中来源要求回收站时, 保守优先取 `'trash'` */
@@ -67,6 +80,28 @@ export function mergeCleanupActions(
   b: CleanupAction,
 ): CleanupAction {
   return a === 'trash' || b === 'trash' ? 'trash' : 'delete';
+}
+
+/**
+ * 嵌套根场景下剔除被同批祖先目标覆盖的后代命中: 例如 roots = ['/w', '/w/proj/node_modules/pkg']
+ * 时, `/w/proj/node_modules` 已命中并覆盖其内部全部后代, 后代目标不再并发/重复进入删除批次。
+ */
+export function dropNestedHitDescendants(
+  hits: Map<string, ScanHit>,
+  style: PathStyle,
+): void {
+  if (hits.size < 2) return;
+  const keys = new Set(hits.keys());
+  for (const key of hits.keys()) {
+    let cursor = style.ops.dirname(key);
+    while (cursor !== '' && cursor !== style.ops.dirname(cursor)) {
+      if (keys.has(cursor)) {
+        hits.delete(key);
+        break;
+      }
+      cursor = style.ops.dirname(cursor);
+    }
+  }
 }
 
 /** 构建扫描期匹配器 (未显式传 presets 且未传 rules 时缺省启用 `{ node: {} }`) */
@@ -196,7 +231,7 @@ export function canBypassDefaultGradleExclude(
   siblingFiles: ReadonlySet<string>,
   matcher: CompiledScanMatcher,
 ): boolean {
-  const folded = matcher.style.caseInsensitive
+  const folded = isCaseInsensitiveScanStyle(matcher.style)
     ? entryName.toLowerCase()
     : entryName;
   if (folded !== '.gradle') return false;
@@ -217,9 +252,10 @@ export function shouldPruneUnmatchedDir(
   bypassedExclude: boolean,
   style?: PathStyle,
 ): boolean {
-  const isGradle = style?.caseInsensitive
-    ? entryName.toLowerCase() === '.gradle'
-    : entryName === '.gradle';
+  const isGradle =
+    style !== undefined && isCaseInsensitiveScanStyle(style)
+      ? entryName.toLowerCase() === '.gradle'
+      : entryName === '.gradle';
   return bypassedExclude || isGradle;
 }
 
@@ -303,7 +339,7 @@ export async function evaluateTargetMatch(
   // 任何名为 .gradle 的目录候选在评估预设与自定义规则前均死守家目录本体护栏 (含软链根 realpath 核验)
   const isGradleDir =
     input.kind === 'dir' &&
-    (matcher.style.caseInsensitive
+    (isCaseInsensitiveScanStyle(matcher.style)
       ? input.name.toLowerCase() === '.gradle'
       : input.name === '.gradle');
   if (isGradleDir) {

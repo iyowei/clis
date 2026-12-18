@@ -1,13 +1,13 @@
 /**
  * `@iyowei/sweep` API 包构建脚本 (由 `package.json` 的 `build` / `prepublishOnly` 调用)。
  * 上下游: 依赖根仓 `scripts/lib/git-env.ts` 隔离 git 环境变量; 产出的 `dist/` 与 `dist/manifest.json` 交由 `scripts/verify-release.ts` 验收。
- * 核心红线: 全量清空 `dist/` 后重建, 剔除 14 个内部 `.d.ts` 并拦截引用泄漏, 确定性改写相对 `.ts` specifier 为 `.js` (兼容消费方 TS)。
+ * 核心红线: 全量清空 `dist/` 后重建, 剔除 16 个内部 `.d.ts` 并拦截引用泄漏, 确定性改写相对 `.ts` specifier 为 `.js` (兼容消费方 TS)。
  * 说明: typescript 7.0.2 的 `rewriteRelativeImportExtensions` 在本配置 declaration emit 下未生效, 故第 4 步对
  * `from '...'` / `import '...'` / `import('...')` 三种相对 `.ts` specifier 做幂等后处理。
  *
  * ### 数据流转示例
  * - Input: `src/index.ts` + `tsconfig.build.json` + git HEAD/status
- * - 流程: 1. 清 `dist/` -> 2. `bun build` 出 `dist/index.js` -> 3. `tsc` 出 `.d.ts` -> 3.5 删 14 个内部 `.d.ts`
+ * - 流程: 1. 清 `dist/` -> 2. `bun build` 出 `dist/index.js` -> 3. `tsc` 出 `.d.ts` -> 3.5 删 16 个内部 `.d.ts`
  *   -> 4. 改写三种 `.ts` specifier 为 `.js` 并校验零内部模块泄漏 -> 5. 算 `index.js` sha256 写 `dist/manifest.json`
  * - Output: 仅含 `index.js`、`manifest.json` 与 19 个公开 `.d.ts` 的纯净 `dist/` 目录 (任一步失败即非零退出)
  */
@@ -21,17 +21,19 @@ import { cleanGitEnv } from '../../../scripts/lib/git-env.ts';
 const ROOT = join(import.meta.dir, '..');
 const DIST = join(ROOT, 'dist');
 
-/** 14 个非公开内部实现模块产出的 .d.ts (不被 index.d.ts 链引用, 清理出发行面) */
+/** 16 个非公开内部实现模块产出的 .d.ts (不被 index.d.ts 链引用, 清理出发行面) */
 const INTERNAL_DTS_FILES: readonly string[] = [
   'config-validate.d.ts',
   'delete-review.d.ts',
   'guard-device.d.ts',
+  'guard-probe.d.ts',
   'scan-match.d.ts',
   'scan-native.d.ts',
   'scan-parallel.d.ts',
   'scan-prune.d.ts',
   'scan-roots.d.ts',
   'size-du-parse.d.ts',
+  'size-du-run.d.ts',
   'size-du.d.ts',
   'size-js.d.ts',
   'stale.d.ts',
@@ -76,7 +78,7 @@ const types = spawnSync(
 );
 if (types.status !== 0) process.exit(types.status ?? 1);
 
-// 3.5 清理 14 个内部实现 .d.ts (公开模块直接 import 的内部实现仍会被 tsc 跟随 emit, 但公开类型面零引用)
+// 3.5 清理 16 个内部实现 .d.ts (公开模块直接 import 的内部实现仍会被 tsc 跟随 emit, 但公开类型面零引用)
 for (const file of INTERNAL_DTS_FILES) {
   rmSync(join(DIST, file), { force: true });
 }

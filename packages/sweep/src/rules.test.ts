@@ -141,6 +141,32 @@ describe('rules 纯函数校验与编译', () => {
     expect(compiled[1]?.rule.action).toBe('delete');
   });
 
+  test('compileNameMatcher 线性匹配抗 ReDoS 并保持通配与字面语义', () => {
+    // 交错通配符会让旧的正则编译实现发生指数回溯 (*a*a*... / *?*?*...); 新实现必须瞬间返回
+    const adversarial = compileNameMatcher(`${'*a'.repeat(40)}*b`);
+    const started = performance.now();
+    expect(adversarial('a'.repeat(80))).toBe(false);
+    expect(adversarial(`${'a'.repeat(80)}b`)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(1000);
+
+    const questionBomb = compileNameMatcher(`${'*?'.repeat(40)}*z`);
+    expect(questionBomb('a'.repeat(80))).toBe(false);
+
+    // 正则元字符按字面匹配 (不得被当作正则解释)
+    const literalMeta = compileNameMatcher('file.(1)+[a].tmp');
+    expect(literalMeta('file.(1)+[a].tmp')).toBe(true);
+    expect(literalMeta('filex(1)+[a].tmp')).toBe(false);
+
+    // 连续 '*' 折叠、零字符通配与典型边界
+    expect(compileNameMatcher('a***b')('ab')).toBe(true);
+    expect(compileNameMatcher('*')('abc')).toBe(true);
+    expect(compileNameMatcher('*')('')).toBe(true);
+    expect(compileNameMatcher('?.log')('a.log')).toBe(true);
+    expect(compileNameMatcher('?.log')('.log')).toBe(false);
+    expect(compileNameMatcher('a*b*c')('aXXbYYc')).toBe(true);
+    expect(compileNameMatcher('a*b*c')('aXXbYY')).toBe(false);
+  });
+
   test('配置解析强制保证 rules[].action 缺省为 trash', async () => {
     const root = await makeTempRoot();
     const cfgPath = join(root, 'config.json');

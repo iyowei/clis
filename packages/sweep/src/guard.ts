@@ -10,7 +10,7 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 
-import type { GuardCode } from './codes.ts';
+import type { EntryKind, GuardCode } from './codes.ts';
 import { SweepError } from './errors.ts';
 import {
   guardCancelMessage,
@@ -24,6 +24,13 @@ import {
   safeOsHomedir,
   stripWinSegmentNoise,
 } from './guard-device.ts';
+import {
+  GUARD_CONCURRENCY,
+  type TargetProbeResult,
+  generalTargetViolation,
+  mapConcurrent,
+  probeTargetEntity,
+} from './guard-probe.ts';
 import type { SweepLocale } from './locale.ts';
 
 /** 纯判定依赖的最小 path 能力集 (node:path 的 posix / win32 均满足) */
@@ -251,6 +258,8 @@ export interface ValidateOptions {
   allowGeneralTargets?: boolean;
   /** 可选叶名白名单校验器 (如编排层按激活预设与规则生成), 与 allowGeneralTargets 叠加收紧 */
   allowedLeaf?: (leaf: string) => boolean;
+  /** 编排层期望的原始实体形态 (如扫描命中的 dir/file): 若提供则复核原始 lstat 形态一致 */
+  expectedKinds?: ReadonlyMap<string, EntryKind>;
   /** 文案语言 (缺省 `'zh'`) */
   locale?: SweepLocale;
 }
@@ -326,44 +335,6 @@ async function collectAnchorLinks(
     if (item !== null) links.push(item);
   }
   return links;
-}
-
-/** 安全闸与设备探针只读元数据并发上限 */
-const GUARD_CONCURRENCY = 32;
-
-/** 有界并发按索引映射, 派发前检查取消信号, 保持输出与输入下标严格对齐 */
-async function mapConcurrent<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-  signal?: AbortSignal,
-  locale?: SweepLocale,
-): Promise<R[]> {
-  const out: R[] = Array.from({ length: items.length });
-  if (items.length === 0) return out;
-  let next = 0;
-  let cancelled = false;
-  const workerCount = Math.min(limit, items.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (!cancelled) {
-        if (signal?.aborted) {
-          cancelled = true;
-          return;
-        }
-        const idx = next;
-        if (idx >= items.length) return;
-        next += 1;
-        out[idx] = await fn(items[idx]!, idx);
-      }
-    }),
-  );
-  if (cancelled || signal?.aborted) {
-    throw new SweepError('CANCELLED', guardCancelMessage(locale), {
-      phase: 'validate',
-    });
-  }
-  return out;
 }
 
 /**
@@ -487,26 +458,13 @@ export async function validateTargets(
     return true;
   };
 
-  // 阶段 A: 对通过同步末段校验的目标有界并发执行 realpath (严控并发上限并响应取消)
-  type RealProbe =
-    | { leafInvalid: true }
-    | { leafInvalid: false; real: string; errno?: undefined }
-    | { leafInvalid: false; real: null; errno: string | undefined };
-
+  // 阶段 A: 对通过同步末段校验的目标有界并发执行 lstat + realpath (严控并发上限并响应取消)
   const probedTargets = await mapConcurrent(
     targets,
     GUARD_CONCURRENCY,
-    async (target): Promise<RealProbe> => {
+    async (target): Promise<TargetProbeResult> => {
       if (!checkLeaf(target)) return { leafInvalid: true };
-      try {
-        return { leafInvalid: false, real: await realpath(target) };
-      } catch (error) {
-        return {
-          leafInvalid: false,
-          real: null,
-          errno: (error as { code?: string }).code,
-        };
-      }
+      return { leafInvalid: false, ...(await probeTargetEntity(target)) };
     },
     options.signal,
     locale,
@@ -549,6 +507,23 @@ export async function validateTargets(
       }
       reject(target, code, { errno: probed.errno });
       continue;
+    }
+
+    // 泛化模式 (扫描结果/规则目标) 复核原始实体类型并拒绝真实路径跨叶名重定向:
+    // 扫描命中对象必为普通文件/目录, 若原始目标被替换为符号链接或实体类型与计划不符, 按 TOCTOU 拒绝;
+    // realpath 末段必须与原始目标末段折叠一致, 防同根内软链换向到另一叶名目标。
+    if (allowGeneral) {
+      const violation = generalTargetViolation({
+        originalKind: probed.originalKind,
+        expectedKind: options.expectedKinds?.get(target),
+        realLeaf: style.ops.basename(real),
+        targetLeaf: style.ops.basename(target),
+        fold: (value) => fold(value, style),
+      });
+      if (violation !== null) {
+        reject(target, 'GUARD_INVALID_LEAF', undefined, violation === 'leaf');
+        continue;
+      }
     }
 
     const brokenAnchor = brokenAnchors.find((anchor) =>

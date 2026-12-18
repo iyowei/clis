@@ -25,7 +25,7 @@ export const PACKAGE_ROOT = resolve(import.meta.dir, '..');
 /**
  * 发行包 (`npm pack`) 25 项白名单: 4 个根元文件 (LICENSE / README.md / README.zh-CN.md / package.json)
  * + `dist/index.js` + `dist/manifest.json` + 19 个公开 `.d.ts`。
- * 14 个内部模块的 `.d.ts` 已由 `scripts/build.ts` 的 `INTERNAL_DTS_FILES` 剔除;
+ * 16 个内部模块的 `.d.ts` 已由 `scripts/build.ts` 的 `INTERNAL_DTS_FILES` 剔除;
  * 增删公开产物文件须同步本表, 闸门拒绝时会指出差集。
  */
 export const PACK_FILES_EXPECTED: readonly string[] = [

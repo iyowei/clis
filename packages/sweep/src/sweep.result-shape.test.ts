@@ -6,13 +6,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import {
-  existsSync,
-  mkdirSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-} from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -368,31 +362,6 @@ describe('执行面 (run)', () => {
     expect(summary.succeeded).toBe(0);
     expect(summary.unprocessed).toBe(2);
     expect(summary.aborted).toBe(false);
-  });
-
-  test('original !== real (根内符号链接目标): 经 validation.mappings 映射查桶, 不崩溃且正常归 removed', async () => {
-    const { root } = await make({ projects: [{ dir: 'alpha' }] });
-    const original = join(root, 'alpha/node_modules');
-    const realParent = join(root, 'real-dir');
-    const realTarget = join(realParent, 'node_modules');
-    const sweeper = createSweeper({ roots: [root], exclude: [] });
-    const report = await sweeper.run({
-      // 计划成型之后、安全闸之前把原目录搬到根内另一处并在原位放符号链接 (使 original !== real 且均在 root 内)
-      onProgress: onPhaseDone('plan', () => {
-        mkdirSync(realParent, { recursive: true });
-        renameSync(original, realTarget);
-        symlinkSync(realTarget, original, 'dir');
-      }),
-    });
-
-    expect(report.status).toBe('executed');
-    expect(report.validation?.mappings).toEqual([
-      { original, real: realTarget },
-    ]);
-    expect(report.removal?.removed).toEqual([realTarget]);
-    expect(report.entries[0]?.outcome).toEqual({ kind: 'removed' });
-    expect(report.releasedBytes).toBeGreaterThan(0);
-    expect(existsSync(realTarget)).toBe(false);
   });
 
   test('staleTargets: missing: 已消失目标摘出, 健康目标照删', async () => {

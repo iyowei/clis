@@ -31,8 +31,9 @@ const POSIX_BARE_PATH_RE = /^[A-Za-z0-9_./:@~+-]+$/;
 function quoteCommandPath(rawPath: string, platform: NodeJS.Platform): string {
   const clean = sanitizeLine(rawPath);
   if (platform === 'win32') {
-    const escaped = clean.replaceAll('"', '`"');
-    return `"${escaped}"`;
+    // PowerShell 单引号字面量不做变量/子表达式/反引号展开, 内部单引号按 '' 转义
+    const escaped = clean.replaceAll("'", "''");
+    return `'${escaped}'`;
   }
   if (POSIX_BARE_PATH_RE.test(clean)) return clean;
   return `'${clean.replaceAll("'", "'\\''")}'`;

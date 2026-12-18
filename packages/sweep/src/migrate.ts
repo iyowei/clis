@@ -427,6 +427,8 @@ export interface ApplyMigrationOptions {
   locale?: SweepLocale;
 }
 
+const WRITE_OPTS = { encoding: 'utf8', flag: 'wx', mode: 0o600 } as const;
+
 /**
  * 执行无损配置迁移:
  * 1. 对目标与备份路径均执行写入侧符号链接锚点安全检查 (BC-40);
@@ -482,13 +484,10 @@ export async function applyMigration(
     }
   }
 
-  // 强制写前备份 (wx 防覆盖已有备份; 失败立即中止, 绝不覆写原配置)
+  // 强制写前备份 (wx 防覆盖已有备份; 显式 0600; 失败立即中止, 绝不覆写原配置)
   try {
     await mkdir(dirname(backupPath), { recursive: true });
-    await writeFile(backupPath, plan.rawSource, {
-      encoding: 'utf8',
-      flag: 'wx',
-    });
+    await writeFile(backupPath, plan.rawSource, WRITE_OPTS);
   } catch (error) {
     throw new SweepError(
       'CONFIG_MIGRATION_FAILED',
@@ -515,10 +514,11 @@ export async function applyMigration(
         ),
       );
     }
-    await writeFile(tmpPath, `${JSON.stringify(plan.stored, null, 2)}\n`, {
-      encoding: 'utf8',
-      flag: 'wx',
-    });
+    await writeFile(
+      tmpPath,
+      `${JSON.stringify(plan.stored, null, 2)}\n`,
+      WRITE_OPTS,
+    );
     await renameFileWithWinRetry(tmpPath, plan.targetPath);
   } catch (error) {
     await unlink(tmpPath).catch(() => {});

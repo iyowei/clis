@@ -20,6 +20,7 @@ import {
   type TargetMatchResult,
   canBypassDefaultGradleExclude,
   createScanMatcher,
+  dropNestedHitDescendants,
   evaluateTargetMatch,
   isPotentialTarget,
   mergeCleanupActions,
@@ -496,7 +497,8 @@ export function createParallelScanner(): Scanner {
         locale,
       };
 
-      if (validRoots.length > 1 && !hasNestedRoots(validRoots, style)) {
+      const nestedRoots = hasNestedRoots(validRoots, style);
+      if (validRoots.length > 1 && !nestedRoots) {
         await walkRoots(
           validRoots.map((r) => r.root),
           context,
@@ -506,6 +508,7 @@ export function createParallelScanner(): Scanner {
           await walkRoots([item.root], context);
         }
       }
+      if (nestedRoots) dropNestedHitDescendants(hitsByRealTarget, style);
 
       const hits = [...hitsByRealTarget.values()].sort(compareTarget);
       const excludeMatches = options.exclude.map((name) => ({

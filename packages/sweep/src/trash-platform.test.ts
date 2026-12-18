@@ -155,6 +155,7 @@ describe('Linux 跨挂载点 $topdir 回收站与防线', () => {
           s === evilMount || s.startsWith(`${evilMount}${sep}`);
         return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
           dev: onDataDisk ? 8192 : 1,
+          uid: s.startsWith(xdgDataHome) ? 501 : st.uid,
         });
       }) as unknown as NonNullable<TrashDeps['lstat']>,
       rename: async () => {

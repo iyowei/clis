@@ -116,13 +116,19 @@ export function parsePresetList(
   return { ok: true, presets };
 }
 
-/** 判定给定路径拼写是否为任意平台的文件系统根目录 (如 /、C:\、C:\ 、\、\\srv\share\、\\?\UNC\srv\share\) */
+/** 判定给定路径拼写是否为 Win32 盘符相对路径 (如 `C:` / `C:foo`, 非盘根绝对路径) */
+export function isWinDriveRelativeRoot(rawRoot: string): boolean {
+  return /^[A-Za-z]:(?![/\\])/.test(rawRoot.trim());
+}
+
+/** 判定给定路径拼写是否为任意平台的文件系统根目录 (如 /、C:\、C:\ 、\、\\srv\share\、\\?\UNC\srv\share\ 或 C:/C:foo 盘符相对根) */
 export function isAnyFilesystemRoot(
   rawRoot: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   const trimmed = rawRoot.trim();
   if (trimmed === '') return false;
+  if (isWinDriveRelativeRoot(trimmed)) return true;
   const isWinShape =
     /^(?:[A-Za-z]:[/\\]|\\|[\\/]{2,}[?.][\\/])/.test(trimmed) ||
     (platform === 'win32' && trimmed.startsWith('//'));

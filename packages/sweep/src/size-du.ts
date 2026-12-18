@@ -4,7 +4,6 @@
  * 探针与口径: 仅探测绝对路径 `/usr/bin/du` 与 `/bin/du`, win32 一律禁用 (EC-03); 报磁盘占用 (按块取整, >= 逻辑字节)。
  * 安全红线: 固定 `LC_ALL=C` + `--` 终止选项 + 每批 <= 128 KiB 防 `E2BIG` + 含 `\n`/`\r` 前置拒收 + 集合不符整批 fail-safe 降级。
  */
-import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { availableParallelism } from 'node:os';
 
@@ -13,6 +12,7 @@ import { SweepError } from './errors.ts';
 import type { SweepLocale } from './locale.ts';
 import * as duParse from './size-du-parse.ts';
 import type { DuFailure } from './size-du-parse.ts';
+import { type DuRunResult, runDu } from './size-du-run.ts';
 import type {
   MeasureOptions,
   MeasureProgressEvent,
@@ -71,6 +71,18 @@ const DU_PARALLEL_MIN_TARGETS = 5;
 /** 有界并发 du 进程上限 (2~6 路自适应 CPU 核心数, 实测 4~6 路进入平台期) */
 const DU_CONCURRENCY = Math.min(6, Math.max(2, availableParallelism()));
 
+/** 单批 du 子进程默认超时 (ms): 防 NFS/FUSE 卡死导致 measure 永不返回 */
+export const DU_RUN_TIMEOUT_MS = 120_000;
+
+/** 终止信号宽限 (ms): SIGTERM 后仍未退出则升级 SIGKILL, 再兜底硬收尾 */
+const DU_KILL_GRACE_MS = 1_000;
+
+/** createDuSizer 的可注入运行时参数 (测试用; 生产调用不传) */
+export interface DuSizerOptions {
+  timeoutMs?: number;
+  killGraceMs?: number;
+}
+
 /** 按 UTF-8 字节长度 (+1 NUL 终止符) 将目标列表拆分为多批, 每批至少 1 条 */
 export function chunkTargetsByBytes(
   targets: readonly string[],
@@ -125,14 +137,6 @@ function partitionTargetsForDu(
   return { batches, concurrency: Math.min(DU_CONCURRENCY, batches.length) };
 }
 
-interface DuRunResult {
-  stdout: string;
-  stderr: string;
-  exitCode: number | null;
-  signal: NodeJS.Signals | null;
-  spawnError: Error | null;
-}
-
 /** macOS BSD du 设 UTF-8 + LC_MESSAGES=C 防路径被替换成 `?`, 其余保持 LC_ALL=C */
 function createDuEnv(bin: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, LANG: 'C' };
@@ -143,50 +147,6 @@ function createDuEnv(bin: string): NodeJS.ProcessEnv {
       ? { LC_MESSAGES: 'C', LC_CTYPE: 'UTF-8' }
       : { LC_ALL: 'C' },
   );
-}
-
-/** spawn 一次 `du -sk --` 汇总本批 target, 固定 C locale 并按 UTF-8 收回 stdout / stderr */
-function runDu(
-  bin: string,
-  targets: string[],
-  env: NodeJS.ProcessEnv,
-): Promise<DuRunResult> {
-  return new Promise((resolve) => {
-    const child = spawn(bin, ['-sk', '--', ...targets], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env,
-    });
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    const outChunks: string[] = [];
-    const errChunks: string[] = [];
-    let settled = false;
-    const finish = (result: DuRunResult): void => {
-      if (settled) return;
-      settled = true;
-      resolve(result);
-    };
-    child.stdout.on('data', (chunk: string) => outChunks.push(chunk));
-    child.stderr.on('data', (chunk: string) => errChunks.push(chunk));
-    child.on('error', (error) => {
-      finish({
-        stdout: outChunks.join(''),
-        stderr: errChunks.join(''),
-        exitCode: null,
-        signal: null,
-        spawnError: error,
-      });
-    });
-    child.on('close', (exitCode, signal) => {
-      finish({
-        stdout: outChunks.join(''),
-        stderr: errChunks.join(''),
-        exitCode,
-        signal,
-        spawnError: null,
-      });
-    });
-  });
 }
 
 interface BatchCollectState {
@@ -287,6 +247,7 @@ async function measureDuBatches(
   safeTargets: readonly string[],
   maxBatchBytes: number,
   options: MeasureOptions | undefined,
+  runtime: Required<DuSizerOptions>,
 ): Promise<BatchCollectState> {
   const signal = options?.signal;
   const locale = options?.locale;
@@ -318,7 +279,11 @@ async function measureDuBatches(
       const batch = batches[nextIdx];
       if (batch === undefined) return;
       nextIdx += 1;
-      const run = await runDu(bin, batch, env);
+      const run = await runDu(bin, batch, env, {
+        timeoutMs: runtime.timeoutMs,
+        killGraceMs: runtime.killGraceMs,
+        signal,
+      });
       try {
         applyDuBatchResult(batch, run, state, signal);
       } catch (error) {
@@ -363,7 +328,12 @@ async function measureDuBatches(
 export function createDuSizer(
   bin: string | null = findDu(),
   maxBatchBytes: number = DU_BATCH_MAX_BYTES,
+  runtimeOptions: DuSizerOptions = {},
 ): Sizer {
+  const runtime: Required<DuSizerOptions> = {
+    timeoutMs: runtimeOptions.timeoutMs ?? DU_RUN_TIMEOUT_MS,
+    killGraceMs: runtimeOptions.killGraceMs ?? DU_KILL_GRACE_MS,
+  };
   return {
     name: 'du',
     basis: 'disk-usage',
@@ -431,7 +401,13 @@ export function createDuSizer(
       const safeTargets = sorted.filter((target) => !hasControlChar(target));
       const { sizes, failures, degraded, warnings, emitted } =
         safeTargets.length > 0
-          ? await measureDuBatches(bin, safeTargets, maxBatchBytes, options)
+          ? await measureDuBatches(
+              bin,
+              safeTargets,
+              maxBatchBytes,
+              options,
+              runtime,
+            )
           : {
               sizes: new Map<string, number>(),
               failures: new Map<string, DuFailure>(),

@@ -14,6 +14,7 @@ import {
   loadResolvedConfig,
 } from '@iyowei/sweep';
 
+import { stringifyCliJson } from './cli-json.ts';
 import {
   firstNonDirectoryAncestor,
   pathExists,
@@ -112,9 +113,8 @@ export async function reportConfig(
   }
   if (json) {
     print(
-      JSON.stringify(
+      stringifyCliJson(
         { ok: true, source: resolved.source, path: effectivePath, exists },
-        null,
         2,
       ),
     );
@@ -210,14 +210,13 @@ export async function handleInitCommand(params: {
     if (result.state === 'conflict') return 1;
     if (json) {
       print(
-        JSON.stringify(
+        stringifyCliJson(
           {
             ok: true,
             state: result.state,
             configPath: collapseConfigPath(configPath),
             ...(result.state === 'written' ? { config: result.config } : {}),
           },
-          null,
           2,
         ),
       );

@@ -85,6 +85,68 @@ function failLinuxTrash(
   };
 }
 
+/**
+ * 校验 XDG 回收站目录安全形态: 拒绝符号链接、非目录与他属主目录 (与跨挂载回退分支对齐)。
+ * lstat ENOENT 视为可接受 (调用方刚 mkdir 或测试桩未提供目录实体); 其余错误 fail-closed。
+ */
+async function validateTrashDirectory(
+  dir: string,
+  uid: number,
+  deps: Pick<LinuxTrashDeps, 'lstat'>,
+  locale?: SweepLocale,
+): Promise<{ ok: true } | { ok: false; detail: string; errno?: string }> {
+  let st: Stats;
+  try {
+    st = await deps.lstat(dir);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === 'ENOENT') return { ok: true };
+    return {
+      ok: false,
+      detail: loc(
+        locale,
+        `无法校验回收站目录 ${dir} (${code ?? (error as Error).message})`,
+        `failed to inspect trash directory ${dir} (${code ?? (error as Error).message})`,
+      ),
+      errno: code,
+    };
+  }
+  if (st.isSymbolicLink()) {
+    return {
+      ok: false,
+      detail: loc(
+        locale,
+        `回收站目录不得为符号链接 (${dir})`,
+        `trash directory must not be a symlink (${dir})`,
+      ),
+      errno: 'ELOOP',
+    };
+  }
+  if (!st.isDirectory()) {
+    return {
+      ok: false,
+      detail: loc(
+        locale,
+        `回收站路径不是目录 (${dir})`,
+        `trash path is not a directory (${dir})`,
+      ),
+      errno: 'ENOTDIR',
+    };
+  }
+  if (uid >= 0 && typeof st.uid === 'number' && st.uid !== uid) {
+    return {
+      ok: false,
+      detail: loc(
+        locale,
+        `回收站目录属主不符 (${dir}: uid ${st.uid} != ${uid})`,
+        `trash directory owner mismatch (${dir}: uid ${st.uid} != ${uid})`,
+      ),
+      errno: 'EPERM',
+    };
+  }
+  return { ok: true };
+}
+
 /** 在指定回收站根目录下完成原子 `.trashinfo` 占位与 `rename` 移入 */
 async function moveIntoTrashDir(
   target: string,
@@ -113,6 +175,19 @@ async function moveIntoTrashDir(
       code,
       locale,
     );
+  }
+
+  let uid = -1;
+  try {
+    uid = deps.getuid();
+  } catch {
+    uid = -1;
+  }
+  for (const dir of [trashRoot, filesDir, infoDir]) {
+    const checked = await validateTrashDirectory(dir, uid, deps, locale);
+    if (!checked.ok) {
+      return failLinuxTrash(target, checked.detail, checked.errno, locale);
+    }
   }
 
   const base = pathOpsFor(target).basename(target);

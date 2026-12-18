@@ -441,6 +441,9 @@ async function executeRun(
     const allowedLeaf = (leaf: string): boolean =>
       matchesAnyActivePresetLeaf(leaf, resolved.presets) ||
       matchesAnyRuleLeaf(leaf, resolved.rules);
+    const expectedKinds = new Map(
+      plan.entries.map((entry) => [entry.target, entry.entryKind] as const),
+    );
     const raw = await withPhase('validate', emit, signal, locale, () =>
       validateTargets(face, {
         roots: [...resolved.roots],
@@ -449,6 +452,7 @@ async function executeRun(
         signal,
         allowGeneralTargets: true,
         allowedLeaf,
+        expectedKinds,
         locale,
       }),
     );

@@ -60,18 +60,30 @@ describe('buildConfigQuickCommands 三端平台快捷指令', () => {
     expect(list.some((c) => c.includes('open -e'))).toBe(false);
   });
 
-  test('Windows (win32): 含 sweep config、Get-Content 与 notepad, 保留原路径并用双引号包裹', () => {
+  test('Windows (win32): 含 sweep config、Get-Content 与 notepad, 保留原路径并用单引号字面量包裹', () => {
     const winPath = 'C:\\Users\\alice\\AppData\\Roaming\\sweep\\config.json';
     const cmds = buildConfigQuickCommands(winPath, 'win32', 'C:\\Users\\alice');
     const list = cmds.map((c) => c.command);
 
     expect(list).toEqual([
       'sweep config',
-      `Get-Content "${winPath}"`,
-      `notepad "${winPath}"`,
+      `Get-Content '${winPath}'`,
+      `notepad '${winPath}'`,
     ]);
     expect(list.some((c) => c.includes('cat '))).toBe(false);
     expect(list.some((c) => c.includes('open -e'))).toBe(false);
+  });
+
+  test('Windows PowerShell 快捷指令将 $()/反引号视为单引号字面量且内部单引号按双重转义', () => {
+    const winPath = "C:\\Users\\alice\\$(calc)\\`whoami`\\o'brien\\config.json";
+    const cmds = buildConfigQuickCommands(winPath, 'win32', 'C:\\Users\\alice');
+    const gcCmd = cmds.find((c) =>
+      c.command.startsWith('Get-Content '),
+    )!.command;
+    expect(gcCmd).toBe(
+      "Get-Content 'C:\\Users\\alice\\$(calc)\\`whoami`\\o''brien\\config.json'",
+    );
+    expect(gcCmd).not.toContain('"');
   });
 
   test('含 ANSI / 控制字符 / 空格 / 引号的恶意路径统一过 OF-14 净化且 shell 引用安全', () => {
@@ -93,7 +105,7 @@ describe('buildConfigQuickCommands 三端平台快捷指令', () => {
     expect(gcCmd).not.toContain('\u001b');
     expect(gcCmd).not.toContain('\n');
     expect(gcCmd).toBe(
-      'Get-Content "C:\\Users\\my `"bad`"[31m path\\config.json"',
+      'Get-Content \'C:\\Users\\my "bad"[31m path\\config.json\'',
     );
   });
 

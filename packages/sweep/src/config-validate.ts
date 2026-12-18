@@ -383,6 +383,8 @@ export function parseV2ConfigObject(
   const isFsRoot = (rawRoot: string): boolean => {
     const trimmed = rawRoot.trim();
     if (trimmed === '') return false;
+    // Win32 盘符相对根 (C: / C:foo): 运行期 createSweeper 与删除复核均拒收, 配置装载同侧 fail-closed
+    if (/^[A-Za-z]:(?![/\\])/.test(trimmed)) return true;
     const isWinShape =
       /^(?:[A-Za-z]:[/\\]|\\|[\\/]{2,}[?.][\\/])/.test(trimmed) ||
       (process.platform === 'win32' && trimmed.startsWith('//'));
