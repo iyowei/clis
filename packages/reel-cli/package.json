@@ -1,0 +1,46 @@
+{
+  "name": "@iyowei/reel-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HD terminal demo video & GIF renderer (VHS, 1080p, centered frame). 高清终端演示视频与 GIF 渲染器 (VHS / 1080P / 居中浮窗)。",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/reel-cli#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/reel-cli"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "bin": {
+    "reel": "bin/reel.mjs"
+  },
+  "files": [
+    "bin/reel.mjs",
+    "bin/bunfig.toml",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/cli-tty": "1.0.0",
+    "@iyowei/cli-updater": "1.0.0",
+    "@iyowei/reel": "0.1.0"
+  },
+  "scripts": {
+    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test --preload ../cli-i18n/test-preload.ts"
+  }
+}
