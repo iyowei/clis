@@ -55,12 +55,14 @@ const stripUnsafeBunEnv = (baseEnv) =>
     ),
   );
 
-/** 探测命令是否可执行 (Bun 看退出码 0, Node 另校验 >= 22.18.0) */
-const available = (command) => {
+/** 探测命令是否可执行 (Bun 看退出码 0, Node 另校验 >= 22.18.0; 带超时防异常 PATH 二进制挂死) */
+export const available = (command, timeoutMs = 5_000) => {
   const isBun = isBunRuntime(command);
   const res = spawnSync(command, ['--version'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: timeoutMs,
+    windowsHide: true,
     ...(isBun ? { env: stripUnsafeBunEnv(process.env) } : undefined),
   });
   return res.status === 0 && (isBun || isSupportedNodeVersion(res.stdout));

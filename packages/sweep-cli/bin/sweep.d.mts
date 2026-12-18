@@ -4,6 +4,11 @@
  */
 export declare const isSupportedNodeVersion: (rawVersion: unknown) => boolean;
 
+export declare const available: (
+  command: string,
+  timeoutMs?: number,
+) => boolean;
+
 export declare const resolveWin32Executables: (
   name: string,
   pathEnv: string,
