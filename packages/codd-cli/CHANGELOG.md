@@ -1,3 +1,23 @@
+# @iyowei/codd-cli [1.11.0](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.10.1...@iyowei/codd-cli@1.11.0) (2026-12-18)
+
+
+### Bug Fixes
+
+* 钳制 codd/redd top 头部宽度至 80 列内并补宽终端测试 ([456c40f](https://github.com/iyowei/clis/commit/456c40f68e9df130970e9da4375e697a7d61f9d2))
+
+
+### Features
+
+* 支持离线 SSH 配置推导默认备份目录 ([be09599](https://github.com/iyowei/clis/commit/be0959962c39ff4b7e9966877949a0d0b4f4a9cd))
+* 新增 '--bootstrap' 参数并防误删保留未清理首次凭据 ([080be3a](https://github.com/iyowei/clis/commit/080be3a6c49ff4c54d065e319cceb65a3f55c19a))
+* 新增 codd top 实时监控面板与单应用连接池预算 ([c6bd7e8](https://github.com/iyowei/clis/commit/c6bd7e88f2db77ffd33f3d66e13b0510a3cc4926))
+* 重构一次性凭据卡片与后续步骤终端视图 ([ac8c1da](https://github.com/iyowei/clis/commit/ac8c1da72583ab89549c2e9229fb6c7c566479b2))
+
+
+### Dependencies
+
+* **@iyowei/codd:** upgraded to 1.8.0
+
 ## @iyowei/codd-cli [1.10.1](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.10.0...@iyowei/codd-cli@1.10.1) (2026-12-08)
 
 
