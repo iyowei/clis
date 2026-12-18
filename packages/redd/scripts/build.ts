@@ -32,6 +32,8 @@ export const INTERNAL_DTS_FILES: readonly string[] = [
   'formulas-text.d.ts',
   'state-commit.d.ts',
   'state-plan.d.ts',
+  'top-exec.d.ts',
+  'top-resp.d.ts',
   'validate-nodes.d.ts',
   'validate-primitives.d.ts',
   'validate-sections.d.ts',

@@ -5,12 +5,19 @@ import {
   type LangPreference,
   type Locale,
   parseLangPreference,
-  scopeValueFlagsForSubcommand,
   stripLangArgs,
   t,
 } from '@iyowei/cli-i18n';
 import { UNINSTALL_VALUE_FLAGS, UPDATE_VALUE_FLAGS } from '@iyowei/cli-updater';
 import { ConfigError, type RotateMode } from '@iyowei/redd';
+
+import {
+  TOP_VALUE_FLAGS,
+  peelJsonFromSubArgs,
+  resolveReddValueFlags,
+} from './cli-flags-scope.ts';
+
+export { TOP_VALUE_FLAGS, resolveReddValueFlags };
 
 /** CLI 参数解析错误 (JSON 错误码统一收口为 `INVALID_ARGUMENT`) */
 export class CliArgError extends ConfigError {
@@ -33,6 +40,8 @@ export interface CliFlags {
   wizard: boolean;
   initSchema: boolean;
   list: boolean;
+  top?: boolean;
+  topArgs?: string[];
   lang?: LangPreference;
   langSubcommand?: boolean;
   langArgs?: string[];
@@ -231,54 +240,17 @@ const extractLeadingLang = (
   return { rest: argv.slice(i), json, ...(lang !== undefined ? { lang } : {}) };
 };
 
-const peelJsonFromSubArgs = (
-  args: string[],
-  leadingJson: boolean,
-  valueFlags: ReadonlySet<string>,
-): { json: boolean; clean: string[] } => {
-  let json = leadingJson;
-  let afterDash = false;
-  let expectValue = false;
-  const clean: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const tok = args[i]!;
-    if (afterDash) {
-      clean.push(tok);
-      continue;
-    }
-    if (expectValue) {
-      expectValue = false;
-      if (tok === '--json') {
-        json = true;
-        clean.push(tok);
-        continue;
-      }
-      if (!tok.startsWith('-')) {
-        clean.push(tok);
-        continue;
-      }
-    }
-    if (tok === '--') {
-      afterDash = true;
-      clean.push(tok);
-      continue;
-    }
-    if (tok === '--json') {
-      json = true;
-      continue;
-    }
-    if (valueFlags.has(tok)) expectValue = true;
-    clean.push(tok);
-  }
-  return { json, clean };
-};
-
 const tryApplyLeadingSubcommand = (
   leading: { rest: string[]; lang?: LangPreference; json: boolean },
   flags: CliFlags,
 ): boolean => {
   const head = leading.rest[0];
-  if (head !== 'update' && head !== 'uninstall' && head !== 'lang') {
+  if (
+    head !== 'update' &&
+    head !== 'uninstall' &&
+    head !== 'lang' &&
+    head !== 'top'
+  ) {
     return false;
   }
   let valueFlags: ReadonlySet<string>;
@@ -286,6 +258,8 @@ const tryApplyLeadingSubcommand = (
     valueFlags = new Set([...UPDATE_VALUE_FLAGS, '--lang']);
   } else if (head === 'uninstall') {
     valueFlags = new Set([...UNINSTALL_VALUE_FLAGS, '--lang']);
+  } else if (head === 'top') {
+    valueFlags = new Set(TOP_VALUE_FLAGS);
   } else {
     valueFlags = new Set(['--lang']);
   }
@@ -301,6 +275,9 @@ const tryApplyLeadingSubcommand = (
   } else if (head === 'uninstall') {
     flags.uninstall = true;
     flags.uninstallArgs = peeled.clean;
+  } else if (head === 'top') {
+    flags.top = true;
+    flags.topArgs = peeled.clean;
   } else {
     flags.langSubcommand = true;
     flags.langArgs = peeled.clean;
@@ -314,11 +291,7 @@ export const parseCliArgs = (
   rawLocale: Locale = 'zh',
   systemLocale?: Locale,
 ): CliFlags => {
-  const preValueFlags = scopeValueFlagsForSubcommand(argv, {
-    rootFlags: ['-c', '--config', '-o', '--out'],
-    updateFlags: [...UPDATE_VALUE_FLAGS],
-    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
-  });
+  const preValueFlags = resolveReddValueFlags(argv);
   const preLang = stripLangArgs(argv, {
     fallbackLocale: rawLocale,
     systemLocale,
@@ -374,18 +347,25 @@ export const parseCliArgs = (
       i += 1;
       continue;
     }
-    if (arg === 'update' || arg === 'uninstall' || arg === 'lang') {
+    if (
+      arg === 'update' ||
+      arg === 'uninstall' ||
+      arg === 'lang' ||
+      arg === 'top'
+    ) {
       if (hasHelpFlag && !hasDomainFlag(flags)) {
         flags.help = true;
         i += 1;
         continue;
       }
-      const usageMap: Record<'update' | 'uninstall' | 'lang', string> = {
-        update:
-          'redd update [--check | --force | --pm <name> | --registry <url> | --verbose]',
-        uninstall: 'redd uninstall [--dry-run | --keep-config | --yes]',
-        lang: 'redd lang [system|en|zh]',
-      };
+      const usageMap: Record<'update' | 'uninstall' | 'lang' | 'top', string> =
+        {
+          update:
+            'redd update [--check | --force | --pm <name> | --registry <url> | --verbose]',
+          uninstall: 'redd uninstall [--dry-run | --keep-config | --yes]',
+          top: 'redd top [manifest.json] [--once | --json | --uri <redis://...>]',
+          lang: 'redd lang [system|en|zh]',
+        };
       failArg(
         locale,
         `${arg} 必须作为首个子命令使用 (正确用法: ${usageMap[arg]})`,

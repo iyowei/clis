@@ -9,24 +9,25 @@ import {
   resolveCliLocale,
   runLangCommand,
   sanitizeCliText,
-  scopeValueFlagsForSubcommand,
   stripLangArgs,
 } from '@iyowei/cli-i18n';
 import { stripAnsi } from '@iyowei/cli-tty';
-import {
-  UNINSTALL_VALUE_FLAGS,
-  UPDATE_VALUE_FLAGS,
-  runSelfUninstall,
-  runSelfUpdate,
-} from '@iyowei/cli-updater';
+import { runSelfUninstall, runSelfUpdate } from '@iyowei/cli-updater';
 import {
   ConfigError,
   type DeployManifest,
+  RedisTopError,
   generateBundle,
   readPackageVersion,
+  redactRedisSecrets,
 } from '@iyowei/redd';
 
-import { CliArgError, type CliFlags, parseCliArgs } from './args.ts';
+import {
+  CliArgError,
+  type CliFlags,
+  parseCliArgs,
+  resolveReddValueFlags,
+} from './args.ts';
 import {
   CliAmbiguousManifestError,
   resolveZeroArgIntent,
@@ -37,6 +38,7 @@ import {
   scanGlobalInventory,
   scanLocalInventory,
 } from './cli-list.ts';
+import { runReddTopCommand } from './cli-top.ts';
 import {
   exportSchemaAndSample,
   printBundleOutcome,
@@ -267,11 +269,7 @@ const runGenerateFlow = async (
 
 const main = async (): Promise<number> => {
   const rawArgv = process.argv.slice(2);
-  const valueFlags = scopeValueFlagsForSubcommand(rawArgv, {
-    rootFlags: ['-c', '--config', '-o', '--out'],
-    updateFlags: [...UPDATE_VALUE_FLAGS],
-    uninstallFlags: [...UNINSTALL_VALUE_FLAGS],
-  });
+  const valueFlags = resolveReddValueFlags(rawArgv);
   let wantJson = detectRawJson(rawArgv, valueFlags);
 
   const baseResolved = resolveCliLocale({ toolName: 'redd' });
@@ -315,6 +313,28 @@ const main = async (): Promise<number> => {
         supportsJson: true,
         json: opts.json,
         color: { stdout: hasColor(), stderr: hasStderrColor() },
+      });
+    }
+
+    if (opts.top) {
+      const stripped = stripLangArgs(opts.topArgs ?? [], {
+        fallbackLocale: locale,
+        systemLocale,
+        valueFlags,
+      });
+      if (stripped.error !== undefined) {
+        emitReddError(stripped.error, opts.json, 'INVALID_ARGUMENT');
+        return 1;
+      }
+      const topLocale =
+        stripped.lang !== undefined
+          ? resolveCliLocale({ toolName: 'redd', flag: stripped.lang }).locale
+          : locale;
+      setReddLocale(topLocale);
+      return await runReddTopCommand({
+        argv: stripped.argv,
+        locale: topLocale,
+        json: opts.json,
       });
     }
 
@@ -373,10 +393,23 @@ const main = async (): Promise<number> => {
       }
       return 130;
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof RedisTopError && err.code === 'CANCELLED') {
+      const msg = redactRedisSecrets(err.message);
+      if (wantJson) {
+        emitReddError(msg, true, 'CANCELLED');
+      } else {
+        stderr.write('\n');
+        printAlert('warn', msg, 'stderr');
+        stderr.write('\n');
+      }
+      return 130;
+    }
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const msg = redactRedisSecrets(rawMsg);
     let code = 'REDD_ERROR';
     if (err instanceof CliArgError) code = 'INVALID_ARGUMENT';
     else if (err instanceof CliAmbiguousManifestError) code = err.code;
+    else if (err instanceof RedisTopError) code = err.code;
     else if (err instanceof ConfigError) code = 'CONFIG_ERROR';
     emitReddError(msg, wantJson, code);
     return 1;

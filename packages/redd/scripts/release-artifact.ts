@@ -56,6 +56,11 @@ export const PACK_FILES_BASE: readonly string[] = [
   'dist/render.d.ts',
   'dist/ssh.d.ts',
   'dist/state.d.ts',
+  'dist/top-collector.d.ts',
+  'dist/top-parser.d.ts',
+  'dist/top-probe.d.ts',
+  'dist/top-target.d.ts',
+  'dist/top-types.d.ts',
   'dist/types.d.ts',
   'dist/validate.d.ts',
 ];

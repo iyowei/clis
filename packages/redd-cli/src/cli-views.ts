@@ -87,6 +87,7 @@ export const printUsage = (locale: Locale): void => {
   const commands: ReadonlyArray<HelpRowInput> = isEn
     ? [
         ['wizard', 'Interactive 4-step setup wizard (-i, --wizard)'],
+        ['top', 'Live Redis TUI & snapshot (mem, hit, ACL, cmds)'],
         ['init', 'Export schema, 1C2G example & .gitignore'],
         ['list', 'List global instances & conflicts (alias: ls)'],
         ['lang', 'Show or save display language (system | en | zh)'],
@@ -95,6 +96,7 @@ export const printUsage = (locale: Locale): void => {
       ]
     : [
         ['wizard', '启动 4 步交互向导生成安装包 (同 -i / --wizard)'],
+        ['top', '实时监控面板 (内存碎片/命中率/ACL/命令耗时)'],
         ['init', '导出 deploy.schema.json、示例清单与 .gitignore'],
         ['list', '查看全局索引与端口冲突 (同 ls, 支持 --local)'],
         ['lang', '查看/设置显示语言 (system | en | zh, 默认 system)'],
@@ -154,6 +156,7 @@ export const printUsage = (locale: Locale): void => {
   const examples: ReadonlyArray<HelpRowInput> = isEn
     ? [
         ['redd wizard', 'Open interactive provisioning wizard'],
+        ['redd top app.json', 'Launch live Redis resource & latency monitor'],
         ['redd ls', 'List all tracked instances & port conflicts'],
         ['redd init', 'Export schema, 1C2G example & .gitignore'],
         ['redd app.json --dry-run', 'Preview sizing (no writes)'],
@@ -161,6 +164,7 @@ export const printUsage = (locale: Locale): void => {
       ]
     : [
         ['redd wizard', '打开交互式配置向导'],
+        ['redd top app.json', '打开实时 Redis 内存与命令耗时监控面板'],
         ['redd ls', '查看全局所有实例状态与端口冲突'],
         ['redd init', '导出 Schema、示例清单与 .gitignore'],
         ['redd app.json --dry-run', '预览参数配比 (零写入)'],

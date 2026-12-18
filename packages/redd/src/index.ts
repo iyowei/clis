@@ -50,6 +50,45 @@ export {
   writeSecretFile,
 } from './state.ts';
 export {
+  buildRedisTopSnapshot,
+  collectRedisTopSnapshot,
+  createRedisTopSampler,
+} from './top-collector.ts';
+export {
+  formatSafeSlowlogCommand,
+  parseRedisClientList,
+  parseRedisInfo,
+  parseRedisPubsubNumsub,
+  parseRedisSlowlogText,
+  redactRedisSecrets,
+} from './top-parser.ts';
+export { parseReddProbeOutput } from './top-probe.ts';
+export { loadRedisTopTarget } from './top-target.ts';
+export {
+  type CollectRedisTopOptions,
+  type LoadRedisTopTargetOptions,
+  type RedisAclUserEntry,
+  type RedisClientsMetrics,
+  type RedisCommandStatEntry,
+  type RedisKeyspaceDbEntry,
+  type RedisMemoryMetrics,
+  type RedisPersistenceMetrics,
+  type RedisPubsubChannelEntry,
+  type RedisSlowlogEntry,
+  type RedisStatsMetrics,
+  type RedisTopDeclaredApp,
+  RedisTopError,
+  type RedisTopErrorCode,
+  type RedisTopRawClient,
+  type RedisTopRawCommandStat,
+  type RedisTopRawSample,
+  type RedisTopSampler,
+  type RedisTopSamplerOptions,
+  type RedisTopSnapshot,
+  type RedisTopTarget,
+  type RedisTopTransport,
+} from './top-types.ts';
+export {
   type AppInput,
   ConfigError,
   type DeployManifest,
