@@ -106,7 +106,9 @@ export function renderWakeReport(
   if (report.dispatched) {
     const pktSummary =
       report.destinations.length > 0
-        ? `${String(report.packetsSent)} (${report.destinations.join(', ')})`
+        ? `${String(report.packetsSent)} (${report.destinations
+            .map((destination) => sanitizeOutputLine(destination))
+            .join(', ')})`
         : String(report.packetsSent);
     rows.push([t(locale, '发包', 'Packets'), pktSummary, undefined]);
   }

@@ -187,11 +187,16 @@ export function parseRelayWakeOutput(
   }
   const defaultPackets = obj.status === 'already-online' ? 0 : 1;
   const packetsSent =
-    typeof obj.packetsSent === 'number' && Number.isFinite(obj.packetsSent)
-      ? obj.packetsSent
+    typeof obj.packetsSent === 'number' &&
+    Number.isFinite(obj.packetsSent) &&
+    obj.packetsSent >= 0
+      ? Math.min(1_000_000, Math.floor(obj.packetsSent))
       : defaultPackets;
   const destinations = Array.isArray(obj.destinations)
-    ? obj.destinations.filter((d): d is string => typeof d === 'string')
+    ? obj.destinations
+        .filter((d): d is string => typeof d === 'string')
+        .slice(0, 32)
+        .map((d) => sanitizeLine(d).slice(0, 128))
     : [];
   return { ok: true, packetsSent, destinations };
 }

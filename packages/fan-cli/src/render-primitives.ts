@@ -1,7 +1,7 @@
 /**
  * `@iyowei/fan-cli` 终端原子样式、列宽度量、渐变进度块与 `--watch` 底栏/单行降级渲染原语。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, sanitizeCliText, t } from '@iyowei/cli-i18n';
 import {
   displayWidth,
   padEndDisplay,
@@ -265,14 +265,18 @@ export function renderWarningLines(
   color: boolean,
 ): string[] {
   if (warning.code === 'DAEMON_SYNC_FAILED') {
-    const head =
+    const detail =
       warning.detail !== undefined && warning.detail !== ''
+        ? sanitizeCliText(warning.detail)
+        : undefined;
+    const head =
+      detail !== undefined
         ? t(
             locale,
-            `后台守护暂未完成同步 · ${warning.detail}`,
-            `Background daemon sync skipped · ${warning.detail}`,
+            `后台守护暂未完成同步 · ${detail}`,
+            `Background daemon sync skipped · ${detail}`,
           )
-        : warning.message;
+        : sanitizeCliText(warning.message);
     return [
       warnNoteLine(head, color),
       hintNoteLine(
@@ -292,14 +296,15 @@ export function formatWarningMessage(
   warning: FanWarning,
   locale: Locale,
 ): string {
+  const cleanMessage = sanitizeCliText(warning.message);
   if (
     warning.code === 'STATE_CORRUPT' &&
     locale === 'en' &&
-    !warning.message.startsWith('Persisted state')
+    !cleanMessage.startsWith('Persisted state')
   ) {
-    return `Persisted state file is corrupted or unreadable (${warning.message})`;
+    return `Persisted state file is corrupted or unreadable (${cleanMessage})`;
   }
-  return warning.message;
+  return cleanMessage;
 }
 
 function formatSingleEntry(

@@ -1,7 +1,7 @@
 /**
  * `@iyowei/fan-cli` `fan persist` 守护状态面板渲染。
  */
-import { type Locale, t } from '@iyowei/cli-i18n';
+import { type Locale, sanitizeCliText, t } from '@iyowei/cli-i18n';
 import {
   DEFAULT_BOOST_FULL_TEMP_C,
   DEFAULT_BOOST_TEMP_C,
@@ -44,8 +44,8 @@ export function renderPersistStatus(
     : paint('○', '2', options.color);
   const stateLabel =
     locale === 'en'
-      ? `${dot} ${status.installed ? 'Installed' : 'Not installed'} · ${status.running ? 'Running' : 'Stopped'} (${status.label})`
-      : `${dot} ${status.installed ? '已安装' : '未安装'} · ${status.running ? '运行中' : '未运行'} (${status.label})`;
+      ? `${dot} ${status.installed ? 'Installed' : 'Not installed'} · ${status.running ? 'Running' : 'Stopped'} (${sanitizeCliText(status.label)})`
+      : `${dot} ${status.installed ? '已安装' : '未安装'} · ${status.running ? '运行中' : '未运行'} (${sanitizeCliText(status.label)})`;
 
   const ipcRow: readonly [string, string, boolean?][] =
     status.socketPath !== undefined
@@ -64,7 +64,7 @@ export function renderPersistStatus(
                     'Ready (passwordless writes)',
                   )
                 : t(locale, '未就绪', 'Inactive')
-            } · ${paint(status.socketPath, '2', options.color)}`,
+            } · ${paint(sanitizeCliText(status.socketPath), '2', options.color)}`,
             true,
           ],
         ]
@@ -91,10 +91,10 @@ export function renderPersistStatus(
             `Auto & floor ${boostStr}°C..${fullStr}°C · Lid/sleep auto · Wake restore`,
           ],
           ...ipcRow,
-          ['State File', status.statePath],
-          ['Daemon Binary', status.daemonScriptPath],
-          ['Launchd Plist', status.plistPath],
-          ['Log File', status.logPath],
+          ['State File', sanitizeCliText(status.statePath)],
+          ['Daemon Binary', sanitizeCliText(status.daemonScriptPath)],
+          ['Launchd Plist', sanitizeCliText(status.plistPath)],
+          ['Log File', sanitizeCliText(status.logPath)],
         ]
       : [
           ['运行状态', stateLabel, true],
@@ -108,10 +108,10 @@ export function renderPersistStatus(
             `auto/保底 ${boostStr}°C->${fullStr}°C 提速 · 合盖/睡眠停转 · 唤醒恢复`,
           ],
           ...ipcRow,
-          ['状态文件', status.statePath],
-          ['守护程序', status.daemonScriptPath],
-          ['服务配置', status.plistPath],
-          ['运行日志', status.logPath],
+          ['状态文件', sanitizeCliText(status.statePath)],
+          ['守护程序', sanitizeCliText(status.daemonScriptPath)],
+          ['服务配置', sanitizeCliText(status.plistPath)],
+          ['运行日志', sanitizeCliText(status.logPath)],
         ];
 
   const keyCol = locale === 'en' ? 15 : 11;
@@ -131,12 +131,13 @@ export function renderPersistStatus(
   ];
   const persistFooters: string[] = [];
   if (status.stateError !== undefined) {
+    const stateError = sanitizeCliText(status.stateError);
     persistFooters.push(
       warnNoteLine(
         t(
           locale,
-          `状态文件异常: ${status.stateError}`,
-          `State file error: ${status.stateError}`,
+          `状态文件异常: ${stateError}`,
+          `State file error: ${stateError}`,
         ),
         options.color,
       ),

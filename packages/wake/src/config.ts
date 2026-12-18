@@ -28,6 +28,7 @@ export { resolveDefaultWakeConfigPath, resolveWakeConfigPath };
 
 export const DEFAULT_WAIT_TIMEOUT_MS = 90_000;
 export const DEFAULT_RELAY_TIMEOUT_MS = 10_000;
+export const MAX_WAKE_CONFIG_BYTES = 1024 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -358,6 +359,13 @@ export function loadWakeConfig(
       locale,
       `拒绝从符号链接或非常规文件加载配置: ${resolvedPath}`,
       `Refused to load configuration from symlink or non-regular file: ${resolvedPath}`,
+    );
+  }
+  if (stat.size > MAX_WAKE_CONFIG_BYTES) {
+    throw invalidConfig(
+      locale,
+      `wake 配置文件体积超出上限 (${String(MAX_WAKE_CONFIG_BYTES)} 字节): ${resolvedPath}`,
+      `Wake configuration file exceeds size limit (${String(MAX_WAKE_CONFIG_BYTES)} bytes): ${resolvedPath}`,
     );
   }
 
