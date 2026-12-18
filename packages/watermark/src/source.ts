@@ -15,7 +15,9 @@ import {
 import type { ImageSource } from './types.ts';
 
 /** 单个输入图片的体积上限 (字节), 远程取数与本地读取共用 */
-export const MAX_INPUT_BYTES = 512 * 1024 * 1024;
+export const MAX_INPUT_BYTES = 128 * 1024 * 1024;
+/** 单张输入图片的像素上限 (约 256 MiB 解码后 RGBA 峰值, 覆盖 8K 画布同时防解压炸弹 OOM) */
+export const MAX_INPUT_PIXELS = 64_000_000;
 
 export interface LoadedImage {
   bytes: Uint8Array;
@@ -68,9 +70,21 @@ async function readRemote(url: string, ctx: LoadContext): Promise<LoadedImage> {
     );
   }
   const shown = redactUrl(url);
-  const timeout = AbortSignal.timeout(ctx.fetchTimeoutMs);
-  const signal =
-    ctx.signal === undefined ? timeout : AbortSignal.any([ctx.signal, timeout]);
+  const timeoutValue = ctx.fetchTimeoutMs;
+  if (
+    !Number.isFinite(timeoutValue) ||
+    timeoutValue <= 0 ||
+    timeoutValue > 2_147_483_647
+  ) {
+    throw new WatermarkError(
+      'INVALID_ARGUMENT',
+      loc(
+        ctx.locale,
+        `fetchTimeoutMs 必须是 1..2147483647 之间的有限毫秒数, 收到: ${String(timeoutValue)}`,
+        `fetchTimeoutMs must be a finite number of milliseconds within 1..2147483647, got: ${String(timeoutValue)}`,
+      ),
+    );
+  }
   const fail = (detail: string): WatermarkError =>
     new WatermarkError(
       'FETCH_FAILED',
@@ -81,13 +95,21 @@ async function readRemote(url: string, ctx: LoadContext): Promise<LoadedImage> {
       ),
     );
   try {
+    const timeout = AbortSignal.timeout(timeoutValue);
+    const signal =
+      ctx.signal === undefined
+        ? timeout
+        : AbortSignal.any([ctx.signal, timeout]);
     const res = await fetch(url, { signal, redirect: 'follow' });
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
       throw fail(`HTTP ${res.status}`);
     }
     const declared = Number(res.headers.get('content-length') ?? 0);
-    if (declared > MAX_INPUT_BYTES) throw tooLarge(shown, ctx);
+    if (declared > MAX_INPUT_BYTES) {
+      await res.body?.cancel().catch(() => undefined);
+      throw tooLarge(shown, ctx);
+    }
     const chunks: Uint8Array[] = [];
     let total = 0;
     const reader = res.body?.getReader();

@@ -24,7 +24,7 @@ import {
   throwIfAborted,
 } from './errors.ts';
 import { type ClipRegion, normalizeOptions, planPlacement } from './layout.ts';
-import { type LoadedImage, loadImage } from './source.ts';
+import { type LoadedImage, MAX_INPUT_PIXELS, loadImage } from './source.ts';
 import type {
   ImageSource,
   MarkPlacement,
@@ -73,7 +73,10 @@ function sharpInputOf(
   image: LoadedImage,
   locale: WatermarkLocale | undefined,
 ): { input: Uint8Array; options: SharpOptions; bmp: boolean } {
-  const base: SharpOptions = { failOn: 'error' };
+  const base: SharpOptions = {
+    failOn: 'error',
+    limitInputPixels: MAX_INPUT_PIXELS,
+  };
   if (!isBmp(image.bytes))
     return { input: image.bytes, options: base, bmp: false };
   const raw = decodeBmp(image.bytes, locale, { compact: true });

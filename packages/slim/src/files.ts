@@ -1,19 +1,16 @@
-import { randomBytes } from 'node:crypto';
-import {
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, extname, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { normalizeBufferOptions, slimBuffer } from './codecs.ts';
 import { SlimError } from './errors.ts';
+import {
+  type TargetPair,
+  assertUniqueOutputTargets,
+  pathKey,
+  writeFileAtomic,
+} from './file-io.ts';
 import type {
   NormalizedSlimOptions,
   SlimFileResult,
@@ -22,6 +19,9 @@ import type {
   SlimResult,
   SlimVariantFileResult,
 } from './types.ts';
+
+/** 单个输入图片文件体积上限 (字节), 防止超大/非图像输入一次性读入内存 OOM */
+export const MAX_INPUT_BYTES = 128 * 1024 * 1024;
 
 export const DEFAULT_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.png',
@@ -70,54 +70,6 @@ export function normalizeSlimOptions(
     dryRun: options.dryRun === true,
     concurrency,
   };
-}
-
-function pathKey(absPath: string): string {
-  return process.platform === 'win32' ? absPath.toLowerCase() : absPath;
-}
-
-const WINDOWS_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-
-/** 原子写入文件（同目录临时文件 + rename，含 Windows NTFS 短暂占用退避重试） */
-async function writeFileAtomic(
-  targetPath: string,
-  data: Buffer,
-): Promise<void> {
-  const dir = dirname(targetPath);
-  await mkdir(dir, { recursive: true });
-  const tmpPath = join(
-    dir,
-    `.${basename(targetPath)}.slim-${randomBytes(6).toString('hex')}.tmp`,
-  );
-  try {
-    await writeFile(tmpPath, data);
-    const maxAttempts = process.platform === 'win32' ? 5 : 1;
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      try {
-        await rename(tmpPath, targetPath);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
-        if (
-          attempt < maxAttempts &&
-          code !== undefined &&
-          WINDOWS_RENAME_RETRY_CODES.has(code)
-        ) {
-          await new Promise<void>((r) => setTimeout(r, attempt * 25));
-          continue;
-        }
-        throw error;
-      }
-    }
-  } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
-    throw error;
-  }
-}
-
-interface TargetPair {
-  input: string;
-  output: string;
 }
 
 function isSidecarOfBaseImage(
@@ -241,27 +193,27 @@ async function collectTargets(
     }
   }
 
+  let pairs: TargetPair[];
   if (opts.out === undefined) {
-    return discovered.map((d) => ({ input: d.input, output: d.input }));
+    pairs = discovered.map((d) => ({ input: d.input, output: d.input }));
+  } else {
+    const outAbs = resolve(opts.out);
+    const outIsDir = await resolveOutIsDirectory(
+      opts.out,
+      discovered.length > 1 || inputs.length > 1,
+      hasDirInput,
+    );
+    pairs = outIsDir
+      ? discovered.map((d) => {
+          const rel =
+            d.rootDir !== undefined
+              ? relative(d.rootDir, d.input)
+              : basename(d.input);
+          return { input: d.input, output: join(outAbs, rel) };
+        })
+      : discovered.map((d) => ({ input: d.input, output: outAbs }));
   }
-
-  const outAbs = resolve(opts.out);
-  const outIsDir = await resolveOutIsDirectory(
-    opts.out,
-    discovered.length > 1 || inputs.length > 1,
-    hasDirInput,
-  );
-  if (!outIsDir) {
-    return discovered.map((d) => ({ input: d.input, output: outAbs }));
-  }
-
-  return discovered.map((d) => {
-    const rel =
-      d.rootDir !== undefined
-        ? relative(d.rootDir, d.input)
-        : basename(d.input);
-    return { input: d.input, output: join(outAbs, rel) };
-  });
+  return assertUniqueOutputTargets(pairs, opts.locale);
 }
 
 async function runWithConcurrency<T, R>(
@@ -304,6 +256,40 @@ async function processOnePair(
   pair: TargetPair,
   opts: NormalizedSlimOptions,
 ): Promise<SlimFileResult> {
+  let inputStat;
+  try {
+    inputStat = await stat(pair.input);
+  } catch (error) {
+    throw new SlimError(
+      'IO_ERROR',
+      msg(
+        opts.locale,
+        `读取文件失败 (${pair.input}): ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to read file (${pair.input}): ${error instanceof Error ? error.message : String(error)}`,
+      ),
+      { cause: error },
+    );
+  }
+  if (!inputStat.isFile()) {
+    throw new SlimError(
+      'INVALID_ARGUMENT',
+      msg(
+        opts.locale,
+        `输入不是普通文件: ${pair.input}`,
+        `Input is not a regular file: ${pair.input}`,
+      ),
+    );
+  }
+  if (inputStat.size > MAX_INPUT_BYTES) {
+    throw new SlimError(
+      'INVALID_ARGUMENT',
+      msg(
+        opts.locale,
+        `输入图片过大 (上限 ${MAX_INPUT_BYTES / 1024 / 1024} MiB, 实际 ${inputStat.size} 字节): ${pair.input}`,
+        `Input image is too large (limit ${MAX_INPUT_BYTES / 1024 / 1024} MiB, got ${inputStat.size} bytes): ${pair.input}`,
+      ),
+    );
+  }
   let raw: Buffer;
   try {
     raw = await readFile(pair.input);
@@ -318,6 +304,16 @@ async function processOnePair(
       { cause: error },
     );
   }
+  if (raw.length > MAX_INPUT_BYTES) {
+    throw new SlimError(
+      'INVALID_ARGUMENT',
+      msg(
+        opts.locale,
+        `输入图片过大 (上限 ${MAX_INPUT_BYTES / 1024 / 1024} MiB, 实际 ${raw.length} 字节): ${pair.input}`,
+        `Input image is too large (limit ${MAX_INPUT_BYTES / 1024 / 1024} MiB, got ${raw.length} bytes): ${pair.input}`,
+      ),
+    );
+  }
 
   const res = await slimBuffer(raw, opts);
   const inPlace = pathKey(pair.input) === pathKey(pair.output);
@@ -325,8 +321,16 @@ async function processOnePair(
 
   if (!opts.dryRun) {
     if (res.optimized || !inPlace) {
+      let targetMode = inPlace ? inputStat.mode % 0o10000 : 0o644;
+      if (!inPlace) {
+        try {
+          targetMode = (await stat(pair.output)).mode % 0o10000;
+        } catch {
+          // 新输出文件沿用常规 0644
+        }
+      }
       try {
-        await writeFileAtomic(pair.output, res.data);
+        await writeFileAtomic(pair.output, res.data, targetMode);
         written = true;
       } catch (error) {
         throw new SlimError(
@@ -408,7 +412,17 @@ export async function slim(
   const inputList = typeof inputs === 'string' ? [inputs] : [...inputs];
   const pairs = await collectTargets(inputList, opts);
 
-  const files = await runWithConcurrency(pairs, opts.concurrency, (pair) =>
+  // 文件级并发同时受 CPU 核数约束（每文件最多多路原生编码器, 再由 codecs 全局编码器信号量限流）
+  const fileConcurrencyBudget = Math.max(
+    1,
+    Math.floor(availableParallelism() / 2),
+  );
+  const effectiveConcurrency = Math.min(
+    opts.concurrency,
+    fileConcurrencyBudget,
+  );
+
+  const files = await runWithConcurrency(pairs, effectiveConcurrency, (pair) =>
     processOnePair(pair, opts),
   );
 

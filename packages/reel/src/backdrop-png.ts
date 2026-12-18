@@ -4,12 +4,30 @@
  * - `samplePngTopLeftRgb`: 从 VHS 产出的首帧 PNG 读取精确窗口底色, 保证窗口内框零色差无缝衔接;
  * - `renderBackdropPng`: 使用圆角矩形 SDF 距离场 + 柔和投影 + 1px 玻璃高光描边 + 抗锯齿红黄绿交通灯渲染底图。
  */
-import { readFileSync } from 'node:fs';
-import { crc32, deflateSync, inflateSync } from 'node:zlib';
+import {
+  closeSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import {
+  crc32,
+  deflateSync,
+  inflateSync,
+  constants as zlibConstants,
+} from 'node:zlib';
 
 import type { ResolvedLayout, RgbColor } from './types.ts';
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+/** 首帧 PNG 读入体积上限 (字节): 4K 无损帧远低于此值, 防异常大文件/设备节点造成 OOM 或阻塞 */
+export const MAX_FRAME_PNG_BYTES = 32 * 1024 * 1024;
+/** 首帧 PNG 像素上限: 防声明超大尺寸的像素炸弹 */
+export const MAX_FRAME_PIXELS = 64_000_000;
+/** 仅解压首像素所需字节时的 inflate 输出窗口上限 (字节, 防高压缩比数据一次产出全图) */
+const INFLATE_PREFIX_WINDOW_BYTES = 8192;
 
 function makePngChunk(type: string, data: Buffer): Buffer {
   const len = Buffer.alloc(4);
@@ -55,55 +73,145 @@ export function encodeRgbPng(
   ]);
 }
 
+/**
+ * 仅解压足够读取首行首像素的前缀 IDAT 字节:
+ * PNG 任意 filter 在像素 (0,0) 处左侧/上方均为 0, 解码结果恒等于未滤波原值, 故只需前 `neededBytes` 字节。
+ * 通过二分压缩前缀 + Z_SYNC_FLUSH 限制单次最多产出 `windowBytes`, 避免整图 inflate 与解压炸弹 OOM。
+ */
+function inflateFirstPixelBytes(
+  idat: Buffer,
+  neededBytes: number,
+  windowBytes: number,
+): Buffer | null {
+  let lo = 2; // zlib 头至少 2 字节
+  let hi = idat.length;
+  let best: Buffer | null = null;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    let out: Buffer;
+    try {
+      out = inflateSync(idat.subarray(0, mid), {
+        finishFlush: zlibConstants.Z_SYNC_FLUSH,
+        maxOutputLength: windowBytes,
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ERR_BUFFER_TOO_LARGE') {
+        // 该前缀产出超过窗口上限: 缩小压缩前缀
+        hi = mid - 1;
+        continue;
+      }
+      if (mid >= idat.length) return null;
+      // 截断前缀不完整时按"数据不足"推进向右边界
+      lo = mid + 1;
+      continue;
+    }
+    if (out.length >= neededBytes) {
+      best = out;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return best;
+}
+
+function parsePngTopLeftRgb(buf: Buffer): RgbColor | null {
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return null;
+  }
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  let plte: Buffer | null = null;
+  const idatChunks: Buffer[] = [];
+
+  while (offset + 12 <= buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > buf.length) break;
+    const data = buf.subarray(dataStart, dataEnd);
+    if (type === 'IHDR' && length >= 13) {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8]!;
+      colorType = data[9]!;
+    } else if (type === 'PLTE') {
+      plte = data;
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+
+  if (
+    width === 0 ||
+    height === 0 ||
+    width > MAX_FRAME_PIXELS ||
+    height > MAX_FRAME_PIXELS ||
+    width * height > MAX_FRAME_PIXELS
+  ) {
+    return null;
+  }
+  if (bitDepth !== 8 || idatChunks.length === 0) return null;
+  let neededBytes = 0;
+  if (colorType === 3 && plte !== null) neededBytes = 2;
+  else if (colorType === 2 || colorType === 6) neededBytes = 4;
+  if (neededBytes === 0) return null;
+  const idat = Buffer.concat(idatChunks);
+  const inflated = inflateFirstPixelBytes(
+    idat,
+    neededBytes,
+    INFLATE_PREFIX_WINDOW_BYTES,
+  );
+  if (inflated === null) return null;
+  // 第 0 行 (0, 0) 像素左侧与上方均为 0, 5 种 PNG filter 在首像素处均恒等于未滤波原值
+  if (colorType === 2 || colorType === 6) {
+    if (inflated.length < 4) return null;
+    return { r: inflated[1]!, g: inflated[2]!, b: inflated[3]! };
+  }
+  if (colorType === 3 && plte && inflated.length >= 2) {
+    const idx = inflated[1]! * 3;
+    if (idx + 2 < plte.length) {
+      return { r: plte[idx]!, g: plte[idx + 1]!, b: plte[idx + 2]! };
+    }
+  }
+  return null;
+}
+
 /** 从 PNG 文件读取左上角 (0, 0) 像素的精确 RGB (支持 8-bit RGB / RGBA / Indexed PLTE) */
 export function samplePngTopLeftRgb(pngPath: string): RgbColor | null {
+  let fd: number | null = null;
   try {
-    const buf = readFileSync(pngPath);
-    if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    // 先 stat 拒绝 FIFO/设备/超大文件, 再 open 读取并用 fstat 复核 TOCTOU
+    const st = statSync(pngPath);
+    if (!st.isFile() || st.size < 33 || st.size > MAX_FRAME_PNG_BYTES) {
       return null;
     }
-    let offset = 8;
-    let bitDepth = 0;
-    let colorType = -1;
-    let plte: Buffer | null = null;
-    const idatChunks: Buffer[] = [];
-
-    while (offset + 12 <= buf.length) {
-      const length = buf.readUInt32BE(offset);
-      const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
-      const dataStart = offset + 8;
-      const dataEnd = dataStart + length;
-      if (dataEnd + 4 > buf.length) break;
-      const data = buf.subarray(dataStart, dataEnd);
-      if (type === 'IHDR' && length >= 13) {
-        bitDepth = data[8]!;
-        colorType = data[9]!;
-      } else if (type === 'PLTE') {
-        plte = data;
-      } else if (type === 'IDAT') {
-        idatChunks.push(data);
-      } else if (type === 'IEND') {
-        break;
-      }
-      offset = dataEnd + 4;
+    fd = openSync(pngPath, 'r');
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.size < 33 || fst.size > MAX_FRAME_PNG_BYTES) {
+      return null;
     }
-
-    if (bitDepth !== 8 || idatChunks.length === 0) return null;
-    const inflated = inflateSync(Buffer.concat(idatChunks));
-    // 第 0 行 (0, 0) 像素左侧与上方均为 0, 5 种 PNG filter 在首像素处均恒等于未滤波原值
-    if (colorType === 2 || colorType === 6) {
-      if (inflated.length < 4) return null;
-      return { r: inflated[1]!, g: inflated[2]!, b: inflated[3]! };
-    }
-    if (colorType === 3 && plte && inflated.length >= 2) {
-      const idx = inflated[1]! * 3;
-      if (idx + 2 < plte.length) {
-        return { r: plte[idx]!, g: plte[idx + 1]!, b: plte[idx + 2]! };
-      }
-    }
-    return null;
+    const buf = readFileSync(fd);
+    if (buf.length > MAX_FRAME_PNG_BYTES) return null;
+    return parsePngTopLeftRgb(buf);
   } catch {
     return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
   }
 }
 

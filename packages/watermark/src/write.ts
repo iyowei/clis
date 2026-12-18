@@ -73,12 +73,18 @@ export async function writeAtomically(
   };
   process.once('exit', cleanupOnExit);
   try {
-    await writeFile(tmp, data);
+    // 临时文件以 0600 + wx 独占创建: 防止共享目录预置软链/同名文件被写穿, 也避免写入窗口期权限过宽
+    await writeFile(tmp, data, { flag: 'wx', mode: 0o600 });
+    let targetMode = 0o644;
     try {
-      const mode = (await stat(target)).mode % 0o10000;
-      await chmod(tmp, mode);
+      targetMode = (await stat(target)).mode % 0o10000;
     } catch {
-      // 目标尚不存在或平台不支持 chmod: 沿用默认权限
+      // 目标尚不存在: 新文件沿用常规 0644 权限
+    }
+    try {
+      await chmod(tmp, targetMode);
+    } catch {
+      // 平台不支持 chmod 时保留 0600 安全默认
     }
     throwIfAborted(signal, locale);
     await rename(tmp, target);

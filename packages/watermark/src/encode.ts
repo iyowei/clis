@@ -74,13 +74,13 @@ export function resolveOutputName(
       format: paperFormat,
     };
   }
-  if (/[\\/]/.test(filename)) {
+  if (/[\\/:]/.test(filename) || filename === '.' || filename === '..') {
     throw new WatermarkError(
       'INVALID_ARGUMENT',
       loc(
         locale,
-        `输出文件名不能包含路径分隔符: "${filename}" (请改用 output.path 指定目录)`,
-        `Output filename must not contain path separators: "${filename}" (use output.path for the directory)`,
+        `输出文件名不能包含路径分隔符或冒号, 也不能是 . / ..: "${filename}" (请改用 output.path 指定目录)`,
+        `Output filename must not contain path separators or colons, nor be . / ..: "${filename}" (use output.path for the directory)`,
       ),
     );
   }

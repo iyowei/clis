@@ -41,10 +41,27 @@ export function quoteTapeString(value: string): string {
       'Tape string value must not contain newlines or NUL bytes',
     );
   }
-  if (!value.includes('"')) return `"${value}"`;
-  if (!value.includes("'")) return `'${value}'`;
-  if (!value.includes('`')) return `\`${value}\``;
-  return `"${value.replaceAll('"', '\\"')}"`;
+  // VHS 词法器不支持引号内的反斜杠转义 (\"), 因此必须选择值中未出现的分隔符;
+  // 三者同时出现时无法用单个 VHS 字面量无损表示, fail-closed 拒绝以免引号逃逸注入额外指令。
+  for (const delimiter of ['"', "'", '`'] as const) {
+    if (!value.includes(delimiter)) {
+      return `${delimiter}${value}${delimiter}`;
+    }
+  }
+  throw new ReelError(
+    'INVALID_ARGUMENT',
+    'Tape string value must not contain all three VHS quote characters (" , \' , `)',
+  );
+}
+
+/** 将字符串编码为 POSIX shell ANSI-C 字面量 ($'...'): 全部字节以 \xHH 表示, 杜绝 $()/反引号/引号注入 */
+function shellAnsiCString(value: string): string {
+  const bytes = Buffer.from(value, 'utf8');
+  let encoded = "$'";
+  for (const byte of bytes) {
+    encoded += `\\x${byte.toString(16).padStart(2, '0')}`;
+  }
+  return `${encoded}'`;
 }
 
 /** 解析现有 `.tape` 内容, 提取设置项、原 Output 与核心动作流 */
@@ -216,12 +233,12 @@ export function buildCommandsBodyLines(opts: {
   if (shellLower === 'zsh') {
     const zshPrompt = opts.prompt !== undefined ? opts.prompt : '%F{cyan}❯%f ';
     lines.push(
-      `Type ${quoteTapeString(`PROMPT=${JSON.stringify(zshPrompt)} && clear`)}`,
+      `Type ${quoteTapeString(`unsetopt prompt_subst 2>/dev/null && PROMPT=${shellAnsiCString(zshPrompt)} && clear`)}`,
     );
     lines.push('Enter');
   } else if (shellLower === 'bash') {
     lines.push(
-      `Type ${quoteTapeString(`PS1=${JSON.stringify(promptText)} && clear`)}`,
+      `Type ${quoteTapeString(`shopt -u promptvars 2>/dev/null && PS1=${shellAnsiCString(promptText)} && clear`)}`,
     );
     lines.push('Enter');
   } else {

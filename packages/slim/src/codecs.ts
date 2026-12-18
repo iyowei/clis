@@ -1,12 +1,13 @@
 import { performance } from 'node:perf_hooks';
 
-import {
-  PngRowFilter,
-  compressJpeg,
-  losslessCompressPng,
-} from '@napi-rs/image';
-import sharp, { type Metadata } from 'sharp';
+import type { Metadata } from 'sharp';
 
+import {
+  loadNapiImage,
+  loadSharp,
+  pngRowFilters,
+  withEncoderSlot,
+} from './engines.ts';
 import { SlimError } from './errors.ts';
 import {
   extractJpegAppSegments,
@@ -28,13 +29,8 @@ import type {
 
 export { normalizeBufferOptions } from './options.ts';
 
-const ALL_PNG_ROW_FILTERS: PngRowFilter[] = [
-  PngRowFilter.None,
-  PngRowFilter.Sub,
-  PngRowFilter.Up,
-  PngRowFilter.Average,
-  PngRowFilter.Paeth,
-];
+/** 单张图片像素上限 (约 256 MiB 解码后 RGBA 峰值, 覆盖 8K 画布同时防像素炸弹 OOM) */
+export const MAX_INPUT_PIXELS = 64_000_000;
 
 function msg(locale: SlimLocale, zh: string, en: string): string {
   return locale === 'zh' ? zh : en;
@@ -64,13 +60,16 @@ export async function verifyPixelBitExact(
   after: Buffer,
   channelMode: 'rgba' | 'raw' = 'rgba',
 ): Promise<boolean> {
+  const sharp = await loadSharp();
   const decode = async (buf: Buffer): Promise<Buffer> => {
     const pipe = sharp(buf);
     return channelMode === 'rgba'
       ? pipe.ensureAlpha().raw().toBuffer()
       : pipe.raw().toBuffer();
   };
-  const [a, b] = await Promise.all([decode(before), decode(after)]);
+  // 顺序解码: 避免两路整帧原生解码 + 原始缓冲同时驻留造成的瞬时峰值翻倍
+  const a = await decode(before);
+  const b = await decode(after);
   return a.equals(b);
 }
 
@@ -82,6 +81,8 @@ export async function optimizeLosslessPng(
   input: Buffer,
   options?: OptimizeLosslessPngOptions,
 ): Promise<Buffer> {
+  const sharp = await loadSharp();
+  const napi = await loadNapiImage();
   const meta = await sharp(input).metadata();
   const needsRotate = Boolean(meta.orientation && meta.orientation !== 1);
   const hasIcc = Boolean(meta.icc && meta.icc.length > 0);
@@ -91,20 +92,22 @@ export async function optimizeLosslessPng(
   if (needsRotate) sharpPipe = sharpPipe.rotate();
   if (hasIcc && !strip) sharpPipe = sharpPipe.keepIccProfile();
 
-  const sharpLossless = await sharpPipe
-    .png({
-      compressionLevel: 9,
-      adaptiveFiltering: true,
-      palette: false,
-    })
-    .toBuffer();
+  const sharpLossless = await withEncoderSlot(() =>
+    sharpPipe
+      .png({
+        compressionLevel: 9,
+        adaptiveFiltering: true,
+        palette: false,
+      })
+      .toBuffer(),
+  );
 
   const candidates: Buffer[] = needsRotate
     ? [sharpLossless]
     : [input, sharpLossless];
 
   const oxiOpts = {
-    filter: ALL_PNG_ROW_FILTERS,
+    filter: pngRowFilters(napi),
     bitDepthReduction: true,
     colorTypeReduction: true,
     paletteReduction: true,
@@ -114,10 +117,16 @@ export async function optimizeLosslessPng(
   };
 
   const oxiTasks: Promise<Buffer | null>[] = [
-    losslessCompressPng(sharpLossless, oxiOpts).catch(() => null),
+    withEncoderSlot(() =>
+      napi.losslessCompressPng(sharpLossless, oxiOpts).catch(() => null),
+    ),
   ];
   if (!needsRotate) {
-    oxiTasks.push(losslessCompressPng(input, oxiOpts).catch(() => null));
+    oxiTasks.push(
+      withEncoderSlot(() =>
+        napi.losslessCompressPng(input, oxiOpts).catch(() => null),
+      ),
+    );
   }
 
   for (const buf of await Promise.all(oxiTasks)) {
@@ -141,6 +150,8 @@ export async function optimizeLosslessJpeg(
   input: Buffer,
   options?: OptimizeLosslessJpegOptions,
 ): Promise<Buffer> {
+  const sharp = await loadSharp();
+  const napi = await loadNapiImage();
   const preserveIcc = options?.preserveIcc ?? true;
   const preserveOrientation = options?.preserveOrientation ?? true;
   const meta = await sharp(input).metadata();
@@ -153,10 +164,12 @@ export async function optimizeLosslessJpeg(
     exif: preserveOrientation && hasNonDefaultOrientation,
   });
 
-  const transcoded = await compressJpeg(input, {
-    quality: 100,
-    optimizeScans: true,
-  });
+  const transcoded = await withEncoderSlot(() =>
+    napi.compressJpeg(input, {
+      quality: 100,
+      optimizeScans: true,
+    }),
+  );
   if (
     transcoded.length < 2 ||
     transcoded[0] !== 0xff ||
@@ -186,6 +199,7 @@ async function encodePrimary(
   hasIcc: boolean,
   opts: NormalizedBufferOptions,
 ): Promise<PrimaryOutcome> {
+  const sharp = await loadSharp();
   let output: Buffer = input;
   let lossless = true;
   let progressive = meta.isProgressive === true;
@@ -200,9 +214,9 @@ async function encodePrimary(
     } else {
       let pipe = sharp(input).rotate();
       if (hasIcc && opts.preserveIcc) pipe = pipe.keepIccProfile();
-      const paletteBuf = await pipe
-        .png({ compressionLevel: 9, palette: true, effort: 8 })
-        .toBuffer();
+      const paletteBuf = await withEncoderSlot(() =>
+        pipe.png({ compressionLevel: 9, palette: true, effort: 8 }).toBuffer(),
+      );
       if (paletteBuf.length < input.length) output = paletteBuf;
       lossless = false;
     }
@@ -222,9 +236,11 @@ async function encodePrimary(
     } else {
       let pipe = sharp(input).rotate();
       if (hasIcc && opts.preserveIcc) pipe = pipe.keepIccProfile();
-      const mozBuf = await pipe
-        .jpeg({ quality: opts.jpegQuality, progressive: true, mozjpeg: true })
-        .toBuffer();
+      const mozBuf = await withEncoderSlot(() =>
+        pipe
+          .jpeg({ quality: opts.jpegQuality, progressive: true, mozjpeg: true })
+          .toBuffer(),
+      );
       if (mozBuf.length <= Math.ceil(input.length * 1.02)) {
         output = mozBuf;
         progressive = true;
@@ -237,22 +253,25 @@ async function encodePrimary(
   let pipe = sharp(input).rotate();
   if (hasIcc && opts.preserveIcc) pipe = pipe.keepIccProfile();
   const isLossless = opts.mode === 'lossless';
-  const encoded =
-    format === 'webp'
-      ? await pipe
-          .webp(
-            isLossless
-              ? { lossless: true, effort: opts.webpEffort }
-              : { quality: opts.webpQuality, effort: opts.webpEffort },
-          )
-          .toBuffer()
-      : await pipe
-          .avif(
-            isLossless
-              ? { lossless: true, effort: opts.avifEffort }
-              : { quality: opts.avifQuality, effort: opts.avifEffort },
-          )
-          .toBuffer();
+  const encodePipe = (): Promise<Buffer> =>
+    withEncoderSlot(() =>
+      format === 'webp'
+        ? pipe
+            .webp(
+              isLossless
+                ? { lossless: true, effort: opts.webpEffort }
+                : { quality: opts.webpQuality, effort: opts.webpEffort },
+            )
+            .toBuffer()
+        : pipe
+            .avif(
+              isLossless
+                ? { lossless: true, effort: opts.avifEffort }
+                : { quality: opts.avifQuality, effort: opts.avifEffort },
+            )
+            .toBuffer(),
+    );
+  const encoded = await encodePipe();
   if (encoded.length < input.length) output = encoded;
   return { output, lossless: isLossless, progressive };
 }
@@ -264,6 +283,7 @@ async function encodeModernVariants(
   hasIcc: boolean,
   opts: NormalizedBufferOptions,
 ): Promise<{ avif?: SlimVariantBuffer; webp?: SlimVariantBuffer }> {
+  const sharp = await loadSharp();
   const variantLossless =
     opts.variantMode === 'lossless' ||
     (opts.variantMode === 'auto' &&
@@ -283,20 +303,24 @@ async function encodeModernVariants(
   }
 
   const [avifBuf, webpBuf] = await Promise.all([
-    avifPipe
-      .avif(
-        variantLossless
-          ? { lossless: true, effort: opts.avifEffort }
-          : { quality: opts.avifQuality, effort: opts.avifEffort },
-      )
-      .toBuffer(),
-    webpPipe
-      .webp(
-        variantLossless
-          ? { lossless: true, effort: opts.webpEffort }
-          : { quality: opts.webpQuality, effort: opts.webpEffort },
-      )
-      .toBuffer(),
+    withEncoderSlot(() =>
+      avifPipe
+        .avif(
+          variantLossless
+            ? { lossless: true, effort: opts.avifEffort }
+            : { quality: opts.avifQuality, effort: opts.avifEffort },
+        )
+        .toBuffer(),
+    ),
+    withEncoderSlot(() =>
+      webpPipe
+        .webp(
+          variantLossless
+            ? { lossless: true, effort: opts.webpEffort }
+            : { quality: opts.webpQuality, effort: opts.webpEffort },
+        )
+        .toBuffer(),
+    ),
   ]);
 
   const variants: { avif?: SlimVariantBuffer; webp?: SlimVariantBuffer } = {};
@@ -373,6 +397,7 @@ export async function slimBuffer(
     );
   }
 
+  const sharp = await loadSharp();
   let meta: Metadata;
   try {
     meta = await sharp(input).metadata();
@@ -385,6 +410,19 @@ export async function slimBuffer(
         `Unable to decode input image: ${error instanceof Error ? error.message : String(error)}`,
       ),
       { cause: error },
+    );
+  }
+
+  const width = meta.width ?? 0;
+  const height = meta.height ?? 0;
+  if (width * height > MAX_INPUT_PIXELS) {
+    throw new SlimError(
+      'INVALID_ARGUMENT',
+      msg(
+        opts.locale,
+        `输入图片像素数超过上限 (${width}×${height} > ${MAX_INPUT_PIXELS} 像素)`,
+        `Input image exceeds pixel limit (${width}×${height} > ${MAX_INPUT_PIXELS} pixels)`,
+      ),
     );
   }
 

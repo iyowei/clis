@@ -1,7 +1,14 @@
 /**
  * `@iyowei/reel` 确定性录制计划规划器 (`--dry-run` 与正式录制共用单一真源)。
  */
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  lstatSync,
+  readFileSync,
+  renameSync,
+  statSync,
+} from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 
 import { ReelError, loc } from './errors.ts';
@@ -29,6 +36,7 @@ import type {
   OutputTargetPlan,
   ParsedTapeInfo,
   ReelDeps,
+  ReelLocale,
   ReelPlan,
   RenderReelOptions,
   RgbColor,
@@ -42,6 +50,19 @@ const ALLOWED_PRESETS: ReadonlySet<EncoderPreset> = new Set([
   'slow',
   'slower',
 ]);
+
+/** 输入 .tape 文件体积上限 (字节): 防超大文件/设备节点一次性读入内存造成 OOM 或阻塞 */
+export const MAX_TAPE_BYTES = 1024 * 1024;
+
+/** 目标路径是否已存在任意目录项（含悬空符号链接, `existsSync` 会漏判悬空软链） */
+function pathEntryExists(targetPath: string): boolean {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function defaultShellForPlatform(platform: NodeJS.Platform): string {
   if (platform === 'darwin') return 'zsh';
@@ -121,10 +142,66 @@ function resolveSourceInput(
       ),
     );
   }
+  let tapeStat;
+  try {
+    tapeStat = statSync(sourceTapeFile);
+  } catch {
+    throw new ReelError(
+      'INPUT_NOT_FOUND',
+      loc(
+        locale,
+        `找不到输入的 .tape 文件: ${sourceTapeFile}`,
+        `Input .tape file not found: ${sourceTapeFile}`,
+      ),
+    );
+  }
+  if (!tapeStat.isFile()) {
+    throw new ReelError(
+      'INVALID_ARGUMENT',
+      loc(
+        locale,
+        `输入 .tape 必须是普通文件: ${sourceTapeFile}`,
+        `Input .tape must be a regular file: ${sourceTapeFile}`,
+      ),
+    );
+  }
+  if (tapeStat.size > MAX_TAPE_BYTES) {
+    throw new ReelError(
+      'INVALID_ARGUMENT',
+      loc(
+        locale,
+        `输入 .tape 文件过大 (上限 ${MAX_TAPE_BYTES / 1024} KiB, 实际 ${tapeStat.size} 字节): ${sourceTapeFile}`,
+        `Input .tape file is too large (limit ${MAX_TAPE_BYTES / 1024} KiB, got ${tapeStat.size} bytes): ${sourceTapeFile}`,
+      ),
+    );
+  }
+  let tapeContent: string;
+  try {
+    tapeContent = readFileSync(sourceTapeFile, 'utf8');
+  } catch (error) {
+    throw new ReelError(
+      'INVALID_ARGUMENT',
+      loc(
+        locale,
+        `读取 .tape 文件失败: ${sourceTapeFile} (${error instanceof Error ? error.message : String(error)})`,
+        `Failed to read .tape file: ${sourceTapeFile} (${error instanceof Error ? error.message : String(error)})`,
+      ),
+    );
+  }
+  if (Buffer.byteLength(tapeContent, 'utf8') > MAX_TAPE_BYTES) {
+    throw new ReelError(
+      'INVALID_ARGUMENT',
+      loc(
+        locale,
+        `输入 .tape 文件过大 (上限 ${MAX_TAPE_BYTES / 1024} KiB): ${sourceTapeFile}`,
+        `Input .tape file is too large (limit ${MAX_TAPE_BYTES / 1024} KiB): ${sourceTapeFile}`,
+      ),
+    );
+  }
   return {
     mode: 'tape',
     sourceTapeFile,
-    parsedTape: parseTapeContent(readFileSync(sourceTapeFile, 'utf8'), locale),
+    parsedTape: parseTapeContent(tapeContent, locale),
   };
 }
 
@@ -155,7 +232,7 @@ function resolveOutputTargets(
 
   if (options.overwrite === false) {
     for (const target of outputs) {
-      if (existsSync(target.path)) {
+      if (pathEntryExists(target.path)) {
         throw new ReelError(
           'OUTPUT_EXISTS',
           loc(
@@ -168,6 +245,40 @@ function resolveOutputTargets(
     }
   }
   return outputs;
+}
+
+/**
+ * 将已完成编码的临时文件提交到最终输出路径:
+ * - `overwrite === false`: 用同文件系统硬链原子占位（目标已存在含悬空软链一律 EEXIST -> OUTPUT_EXISTS），
+ *   消除规划期 existsSync 检查到提交之间的 TOCTOU 覆盖窗口；
+ * - 默认允许覆盖: 原子 rename 替换目标。
+ */
+export function commitStagedOutput(
+  stagedPath: string,
+  targetPath: string,
+  overwrite: boolean | undefined,
+  locale: ReelLocale | undefined,
+): void {
+  if (overwrite !== false) {
+    renameSync(stagedPath, targetPath);
+    return;
+  }
+  try {
+    linkSync(stagedPath, targetPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') {
+      throw new ReelError(
+        'OUTPUT_EXISTS',
+        loc(
+          locale,
+          `输出文件已存在 (未允许覆盖): ${targetPath}`,
+          `Output file already exists (overwrite disabled): ${targetPath}`,
+        ),
+      );
+    }
+    throw error;
+  }
 }
 
 /** 仅构造并校验录制计划 (纯规划, `--dry-run` 与正式执行共用单一真源) */

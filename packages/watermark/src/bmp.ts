@@ -5,6 +5,7 @@
  */
 /* oxlint-disable no-bitwise -- 位掩码与字节拆装是 BMP 位域格式本身的语义 */
 import { WatermarkError, type WatermarkLocale, loc } from './errors.ts';
+import { MAX_INPUT_PIXELS } from './source.ts';
 
 export interface RawImage {
   data: Uint8Array;
@@ -14,8 +15,8 @@ export interface RawImage {
   channels: 3 | 4;
 }
 
-/** 单图像素上限 (解码后 RGBA 峰值约 400 MB; 1 位色深文件可放大约 32 倍, 故按像素而非文件字节限额) */
-const MAX_PIXELS = 100_000_000;
+/** 单图像素上限 (与 watermark 主输入像素预算对齐, 约 256 MB RGBA 峰值; 1 位色深文件可放大约 32 倍, 故按像素而非文件字节限额) */
+const MAX_PIXELS = MAX_INPUT_PIXELS;
 
 /** 判断字节流是否带 BMP 魔数 */
 export function isBmp(bytes: Uint8Array): boolean {

@@ -5,6 +5,7 @@
  * - 三阶衍生（`variants: true`）：PNG 源图全链路 100% 数学无损（`.webp` / `.avif` 强制 `lossless: true`），严格体积门控。
  */
 export {
+  MAX_INPUT_PIXELS,
   normalizeBufferOptions,
   optimizeLosslessJpeg,
   optimizeLosslessPng,
@@ -14,6 +15,7 @@ export {
 export { SlimError, isSlimError, type SlimErrorCode } from './errors.ts';
 export {
   DEFAULT_IMAGE_EXTENSIONS,
+  MAX_INPUT_BYTES,
   normalizeSlimOptions,
   slim,
   slimFile,

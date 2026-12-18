@@ -20,6 +20,7 @@ import { type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32 } from 'node:zlib';
 
 import sharp from 'sharp';
 
@@ -34,7 +35,7 @@ import {
 import { decodeBmp, encodeBmp } from './bmp.ts';
 import { isWatermarkError } from './errors.ts';
 import { planPlacement } from './layout.ts';
-import { redactUrl } from './source.ts';
+import { MAX_INPUT_BYTES, MAX_INPUT_PIXELS, redactUrl } from './source.ts';
 import { watermark, watermarkToBuffer } from './watermark.ts';
 import { writeAtomically } from './write.ts';
 
@@ -56,7 +57,14 @@ beforeAll(async () => {
     paperPath,
     await solidRgbPng(20, 20, { r: 255, g: 255, b: 255 }),
   );
-  server = createServer((_req, res) => {
+  server = createServer((req, res) => {
+    if (req.url === '/huge-header.png') {
+      res.statusCode = 200;
+      res.setHeader('content-type', 'image/png');
+      res.setHeader('content-length', String(MAX_INPUT_BYTES + 1));
+      res.flushHeaders();
+      return;
+    }
     res.statusCode = 404;
     res.end('nope');
   });
@@ -101,6 +109,30 @@ function bmpHeader(opts: {
   v.setUint32(30, opts.compression, true);
   v.setUint32(46, opts.colorsUsed ?? 0, true);
   return out;
+}
+
+/** 构造仅含合法 IHDR 的超大尺寸 PNG, 用于触发像素上限保护（无需真实像素载荷） */
+function hugePngHeader(width: number, height: number): Uint8Array {
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const typeBuf = Buffer.from(type, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([len, typeBuf, data, crc]);
+  };
+  return Buffer.concat([
+    signature,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', Buffer.from([0x78, 0x9c, 0x63, 0, 0, 0, 2, 0, 1])),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 describe('畸形 BMP 只抛 WatermarkError', () => {
@@ -218,8 +250,16 @@ describe('合成与来源防护', () => {
     expect(redactUrl('not a url')).toBe('<invalid url>');
   });
 
-  test('输出文件名含路径分隔符被拒 (防逃出 output.path)', async () => {
-    for (const name of ['../esc.png', 'a/b.png', 'a\\b.png']) {
+  test('输出文件名含路径分隔符/冒号/点目录被拒 (防逃出 output.path 与 Windows 盘符 ADS)', async () => {
+    for (const name of [
+      '../esc.png',
+      'a/b.png',
+      'a\\b.png',
+      'C:evil.png',
+      'evil.png:ads',
+      '.',
+      '..',
+    ]) {
       expect(
         await codeOf(
           watermark(markPath, paperPath, {
@@ -228,6 +268,32 @@ describe('合成与来源防护', () => {
         ),
       ).toBe('INVALID_ARGUMENT');
     }
+  });
+
+  test('非法 fetchTimeoutMs 归为 WatermarkError(INVALID_ARGUMENT) 而非裸 RangeError', async () => {
+    for (const badTimeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const code = await codeOf(
+        watermark(`${base}/missing.png`, paperPath, {
+          fetchTimeoutMs: badTimeout,
+        }),
+      );
+      expect(code).toBe('INVALID_ARGUMENT');
+    }
+  });
+
+  test('远程 Content-Length 超限: INPUT_TOO_LARGE 且取消响应体不阻挂', async () => {
+    expect(MAX_INPUT_BYTES).toBeLessThanOrEqual(128 * 1024 * 1024);
+    expect(await codeOf(watermark(`${base}/huge-header.png`, paperPath))).toBe(
+      'INPUT_TOO_LARGE',
+    );
+  });
+
+  test('超像素上限 PNG 在解码前被拒为 INPUT_TOO_LARGE', async () => {
+    expect(MAX_INPUT_PIXELS).toBeLessThanOrEqual(64_000_000);
+    const huge = hugePngHeader(10_000, 7_000);
+    expect(await codeOf(watermarkToBuffer(markPath, huge))).toBe(
+      'INPUT_TOO_LARGE',
+    );
   });
 });
 
@@ -241,6 +307,18 @@ describe('原子写入语义', () => {
     });
     expect(statSync(target).mode % 0o1000).toBe(0o600);
   });
+
+  test.skipIf(!POSIX)(
+    '新建输出文件写入完成后权限为 0644 且不残留临时文件',
+    async () => {
+      const target = join(dir, 'fresh-mode.png');
+      await watermark(markPath, paperPath, {
+        output: { path: dir, filename: 'fresh-mode.png' },
+      });
+      expect(statSync(target).mode % 0o1000).toBe(0o644);
+      expect(readdirSync(dir).filter((f) => f.endsWith('.wm.tmp'))).toEqual([]);
+    },
+  );
 
   test.skipIf(!POSIX)(
     '输出路径是符号链接: 写穿真实文件并保留链接',

@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,4 +128,15 @@ describe('@iyowei/slim-cli E2E', () => {
       rmSync(work, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test.skipIf(!existsSync(join(PKG_ROOT, 'dist', 'cli.js')))(
+    'dist/cli.js 对原生图像库仅动态按需导入, 冷路径不静态加载',
+    () => {
+      const bundle = readFileSync(join(PKG_ROOT, 'dist', 'cli.js'), 'utf8');
+      expect(bundle).toContain('import("sharp")');
+      expect(bundle).toContain('import("@napi-rs/image")');
+      expect(bundle).not.toMatch(/from\s*["']sharp["']/);
+      expect(bundle).not.toMatch(/from\s*["']@napi-rs\/image["']/);
+    },
+  );
 });

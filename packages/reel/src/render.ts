@@ -7,7 +7,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -18,7 +17,8 @@ import { renderBackdropPng, samplePngTopLeftRgb } from './backdrop-png.ts';
 import { defaultExecAbsolute, resolveExecutableOnPath } from './env-tools.ts';
 import { ReelError, loc } from './errors.ts';
 import { buildFfmpegEncodeArgs, probeOutputArtifact } from './ffmpeg.ts';
-import { planReel } from './plan.ts';
+import { commitStagedOutput, planReel } from './plan.ts';
+import { quoteTapeString } from './tape.ts';
 import type {
   OutputArtifactInfo,
   ReelDeps,
@@ -90,9 +90,12 @@ export function renderReel(
   const backdropPath = join(tempDir, 'backdrop.png');
 
   try {
+    const normalizedFramesDir = framesDir
+      .replaceAll('\\', '/')
+      .replace(/\/+$/, '');
     const runtimeTape = plan.tapeContent.replace(
-      '<tmp>/frames/',
-      `${framesDir.replaceAll('\\', '/').replace(/\/+$/, '')}/`,
+      /^Output .*$/m,
+      () => `Output ${quoteTapeString(`${normalizedFramesDir}/`)}`,
     );
     writeFileSync(runtimeTapePath, runtimeTape, 'utf8');
 
@@ -148,10 +151,9 @@ export function renderReel(
     for (const target of plan.outputs) {
       const outDir = dirname(target.path);
       mkdirSync(outDir, { recursive: true });
-      const stagePath = join(
-        outDir,
-        `.reel-tmp-${process.pid}-${Date.now()}${extname(target.path)}`,
-      );
+      // 私有随机 0700 落盘目录 + 同文件系统 rename: 防输出目录被共享时预测式临时文件名符号链接覆盖任意文件
+      const stageDir = mkdtempSync(join(outDir, '.reel-stage-'));
+      const stagePath = join(stageDir, `output${extname(target.path)}`);
       const ffArgs = buildFfmpegEncodeArgs({
         backdropPath,
         framesDir,
@@ -184,10 +186,9 @@ export function renderReel(
             ),
           );
         }
-        renameSync(stagePath, target.path);
-      } catch (err) {
-        rmSync(stagePath, { force: true });
-        throw err;
+        commitStagedOutput(stagePath, target.path, options.overwrite, locale);
+      } finally {
+        rmSync(stageDir, { recursive: true, force: true });
       }
 
       artifacts.push(
