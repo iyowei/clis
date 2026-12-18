@@ -1,0 +1,45 @@
+{
+  "name": "@iyowei/taut-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts). 代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净)。",
+  "homepage": "https://github.com/iyowei/clis/tree/main/packages/taut-cli#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iyowei/clis.git",
+    "directory": "packages/taut-cli"
+  },
+  "bugs": {
+    "url": "https://github.com/iyowei/clis/issues"
+  },
+  "license": "MIT",
+  "author": "iTonyYo (https://github.com/iTonyYo)",
+  "type": "module",
+  "bin": {
+    "taut": "bin/taut.mjs"
+  },
+  "files": [
+    "bin/taut.mjs",
+    "bin/bunfig.toml",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@iyowei/cli-i18n": "1.0.0",
+    "@iyowei/cli-updater": "1.0.0",
+    "@iyowei/taut": "0.1.0"
+  },
+  "scripts": {
+    "build": "bun build src/cli.ts --target=node --minify-whitespace --minify-syntax --outfile=dist/cli.js && bun scripts/write-dist-manifest.ts",
+    "prepublishOnly": "npm run build && npm run verify:release",
+    "verify:release": "bun scripts/verify-release.ts",
+    "typecheck": "bun check",
+    "test": "bun test --preload ../cli-i18n/test-preload.ts"
+  }
+}
