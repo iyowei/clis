@@ -14,6 +14,7 @@
 >   - `rim` 产品 ADR (`0033-0036`): 见 [packages/rim/docs/README.md](../../packages/rim/docs/README.md) (目录 [packages/rim/docs/adrs/](../../packages/rim/docs/adrs/))
 >   - `doze` 产品 ADR (`0037`): 见 [packages/doze/docs/README.md](../../packages/doze/docs/README.md) (目录 [packages/doze/docs/adrs/](../../packages/doze/docs/adrs/))
 >   - `redd` 产品 ADR (`0038-0040`): 见 [packages/redd/docs/README.md](../../packages/redd/docs/README.md) (目录 [packages/redd/docs/adrs/](../../packages/redd/docs/adrs/))
+>   - `snap` 产品 ADR (`0043-0051`, `0053-0054`): 见 [packages/snap/docs/README.md](../../packages/snap/docs/README.md) (目录 [packages/snap/docs/adrs/](../../packages/snap/docs/adrs/))
 
 | 编号                                                                 | 标题                                                           | 状态   | 日期       |
 | -------------------------------------------------------------------- | -------------------------------------------------------------- | ------ | ---------- |
