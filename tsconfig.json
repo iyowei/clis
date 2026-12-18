@@ -24,7 +24,10 @@
       "@iyowei/doze": ["./packages/doze/src/index.ts"],
       "@iyowei/watermark": ["./packages/watermark/src/index.ts"],
       "@iyowei/redd": ["./packages/redd/src/index.ts"],
-      "@iyowei/rig": ["./packages/rig/src/index.ts"]
+      "@iyowei/rig": ["./packages/rig/src/index.ts"],
+      "@iyowei/reel": ["./packages/reel/src/index.ts"],
+      "@iyowei/slim": ["./packages/slim/src/index.ts"],
+      "@iyowei/taut": ["./packages/taut/src/index.ts"]
     },
 
     "strict": true,

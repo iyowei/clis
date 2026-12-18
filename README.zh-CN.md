@@ -28,6 +28,9 @@
 - **`@iyowei/watermark-cli`**: 命令行图片水印工具 (基于 libvips 的高性能贴图), 安装与用法见 [README](packages/watermark-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/watermark`](packages/watermark/README.zh-CN.md))。
 - **`@iyowei/redd-cli`**: `redd` 命令行工具, 面向 Podman 和 Kubernetes 的模板化 Redis 8 部署装配器, 安装与用法见 [README](packages/redd-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/redd`](packages/redd/README.zh-CN.md))。
 - **`@iyowei/rig-cli`**: `rig` 命令行工具, 服务端工程与容器就绪度门禁 (12-Factor / 容器 / 编排 / 技术栈) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/rig-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/rig`](packages/rig/README.zh-CN.md))。
+- **`@iyowei/reel-cli`**: `reel` 命令行工具, 高清终端演示视频与 GIF 渲染器 (VHS / 1080P / 居中浮窗) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/reel-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/reel`](packages/reel/README.zh-CN.md))。
+- **`@iyowei/slim-cli`**: `slim` 命令行工具, 默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/slim-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/slim`](packages/slim/README.zh-CN.md))。
+- **`@iyowei/taut-cli`**: `taut` 命令行工具, 代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/taut-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/taut`](packages/taut/README.zh-CN.md))。
 
 ## 写工具时守的几条规矩
 

@@ -76,6 +76,9 @@ EOF
   watermark    @iyowei/watermark-cli  High-performance image watermarking CLI powered by libvips
   redd         @iyowei/redd-cli       Template-driven Redis 8 provisioning generator (Podman / K8s Helm)
   rig          @iyowei/rig-cli        Server engineering & container readiness gate (12-Factor, container, compose, stack)
+  reel         @iyowei/reel-cli       HD terminal demo video & GIF renderer (VHS, 1080p, centered frame)
+  slim         @iyowei/slim-cli       Lossless-first image compressor (PNG, JPEG, AVIF, WebP)
+  taut         @iyowei/taut-cli       Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts)
 EOF
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     cat <<'EOF'
@@ -97,7 +100,7 @@ Options:
 EOF
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
     # END:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
@@ -128,6 +131,9 @@ EOF
   watermark    @iyowei/watermark-cli  命令行图片水印工具 (基于 libvips 的高性能贴图)
   redd         @iyowei/redd-cli       模板化 Redis 8 部署装配器 (Podman / K8s Helm)
   rig          @iyowei/rig-cli        服务端工程与容器就绪度门禁 (12-Factor / 容器 / 编排 / 技术栈)
+  reel         @iyowei/reel-cli       高清终端演示视频与 GIF 渲染器 (VHS / 1080P / 居中浮窗)
+  slim         @iyowei/slim-cli       默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP)
+  taut         @iyowei/taut-cli       代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净)
 EOF
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   cat <<'EOF'
@@ -149,7 +155,7 @@ EOF
 EOF
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
-环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
@@ -330,7 +336,10 @@ Select a CLI tool to install:
   8) watermark    (High-performance image watermarking CLI powered by libvips)
   9) redd         (Template-driven Redis 8 provisioning generator)
   10) rig          (Server & container readiness gate)
-Enter choice [1-10]: "
+  11) reel         (HD terminal demo video & GIF renderer)
+  12) slim         (Lossless-first image compressor & progressive transcoder)
+  13) taut         (Code & runtime hygiene reverse checkup gate)
+Enter choice [1-13]: "
         # END:GENERATED_TOOLS_MENU_EN
       else
         # BEGIN:GENERATED_TOOLS_MENU_ZH
@@ -346,7 +355,10 @@ Enter choice [1-10]: "
   8) watermark    (命令行图片水印工具 (基于 libvips 的高性能贴图))
   9) redd         (模板化 Redis 8 部署装配器)
   10) rig          (服务端工程与容器就绪度门禁)
-输入序号 [1-10]: "
+  11) reel         (高清终端演示视频与 GIF 渲染器)
+  12) slim         (默认无损的图片压缩与渐进式转码器)
+  13) taut         (代码与运行态反向体检门禁)
+输入序号 [1-13]: "
         # END:GENERATED_TOOLS_MENU_ZH
       fi
       if [ "$_tty_out" = "stdout" ]; then
@@ -372,6 +384,9 @@ Enter choice [1-10]: "
       8|watermark) TOOL_ARG="watermark" ;;
       9|redd) TOOL_ARG="redd" ;;
       10|rig) TOOL_ARG="rig" ;;
+      11|reel) TOOL_ARG="reel" ;;
+      12|slim) TOOL_ARG="slim" ;;
+      13|taut) TOOL_ARG="taut" ;;
       # END:GENERATED_TOOLS_MENU_CASE
       "") ;;
       *)
@@ -388,12 +403,12 @@ Enter choice [1-10]: "
     _hint_url="${EXPLICIT_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}"
     if [ "$IS_EN" -eq 1 ]; then
       # BEGIN:GENERATED_TOOLS_NO_TOOL_EN
-      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig>, for example:
+      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut>, for example:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
       # END:GENERATED_TOOLS_NO_TOOL_EN
     fi
     # BEGIN:GENERATED_TOOLS_NO_TOOL_ZH
-    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig>, 例如:
+    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut>, 例如:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
     # END:GENERATED_TOOLS_NO_TOOL_ZH
   fi
@@ -492,8 +507,35 @@ resolve_tool_spec() {
       DIST_FILE="cli.js"
       ONLY_OS="all"
       ;;
+    reel|reel-cli|@iyowei/reel-cli)
+      TOOL_KEY="reel"
+      TOOL_PREFIX="REEL"
+      PKG_NAME="@iyowei/reel-cli"
+      BIN_NAME="reel"
+      ENTRY_FILE="reel.mjs"
+      DIST_FILE="cli.js"
+      ONLY_OS="all"
+      ;;
+    slim|slim-cli|@iyowei/slim-cli)
+      TOOL_KEY="slim"
+      TOOL_PREFIX="SLIM"
+      PKG_NAME="@iyowei/slim-cli"
+      BIN_NAME="slim"
+      ENTRY_FILE="slim.mjs"
+      DIST_FILE="cli.js"
+      ONLY_OS="all"
+      ;;
+    taut|taut-cli|@iyowei/taut-cli)
+      TOOL_KEY="taut"
+      TOOL_PREFIX="TAUT"
+      PKG_NAME="@iyowei/taut-cli"
+      BIN_NAME="taut"
+      ENTRY_FILE="taut.mjs"
+      DIST_FILE="cli.js"
+      ONLY_OS="all"
+      ;;
     *)
-      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig)"
+      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut)"
       ;;
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   esac
@@ -513,6 +555,9 @@ get_tool_env() {
     watermark:INSTALLER_URL)     printf '%s' "${WATERMARK_INSTALLER_URL:-}" ;;
     redd:INSTALLER_URL)          printf '%s' "${REDD_INSTALLER_URL:-}" ;;
     rig:INSTALLER_URL)           printf '%s' "${RIG_INSTALLER_URL:-}" ;;
+    reel:INSTALLER_URL)          printf '%s' "${REEL_INSTALLER_URL:-}" ;;
+    slim:INSTALLER_URL)          printf '%s' "${SLIM_INSTALLER_URL:-}" ;;
+    taut:INSTALLER_URL)          printf '%s' "${TAUT_INSTALLER_URL:-}" ;;
     codd:BUN_URL)                printf '%s' "${CODD_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     create-clis:BUN_URL)         printf '%s' "${CREATE_CLIS_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     sweep:BUN_URL)               printf '%s' "${SWEEP_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
@@ -523,6 +568,9 @@ get_tool_env() {
     watermark:BUN_URL)           printf '%s' "${WATERMARK_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     redd:BUN_URL)                printf '%s' "${REDD_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     rig:BUN_URL)                 printf '%s' "${RIG_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    reel:BUN_URL)                printf '%s' "${REEL_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    slim:BUN_URL)                printf '%s' "${SLIM_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    taut:BUN_URL)                printf '%s' "${TAUT_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     codd:BUN_VERSION)            printf '%s' "${CODD_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     create-clis:BUN_VERSION)     printf '%s' "${CREATE_CLIS_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     sweep:BUN_VERSION)           printf '%s' "${SWEEP_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
@@ -533,6 +581,9 @@ get_tool_env() {
     watermark:BUN_VERSION)       printf '%s' "${WATERMARK_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     redd:BUN_VERSION)            printf '%s' "${REDD_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     rig:BUN_VERSION)             printf '%s' "${RIG_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    reel:BUN_VERSION)            printf '%s' "${REEL_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    slim:BUN_VERSION)            printf '%s' "${SLIM_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    taut:BUN_VERSION)            printf '%s' "${TAUT_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     codd:REGISTRY)               printf '%s' "${CODD_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     create-clis:REGISTRY)        printf '%s' "${CREATE_CLIS_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     sweep:REGISTRY)              printf '%s' "${SWEEP_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
@@ -543,6 +594,9 @@ get_tool_env() {
     watermark:REGISTRY)          printf '%s' "${WATERMARK_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     redd:REGISTRY)               printf '%s' "${REDD_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     rig:REGISTRY)                printf '%s' "${RIG_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    reel:REGISTRY)               printf '%s' "${REEL_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    slim:REGISTRY)               printf '%s' "${SLIM_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    taut:REGISTRY)               printf '%s' "${TAUT_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     codd:VERSION)                printf '%s' "${CODD_VERSION:-${CLIS_VERSION:-}}" ;;
     create-clis:VERSION)         printf '%s' "${CREATE_CLIS_VERSION:-${CLIS_VERSION:-}}" ;;
     sweep:VERSION)               printf '%s' "${SWEEP_VERSION:-${CLIS_VERSION:-}}" ;;
@@ -553,6 +607,9 @@ get_tool_env() {
     watermark:VERSION)           printf '%s' "${WATERMARK_VERSION:-${CLIS_VERSION:-}}" ;;
     redd:VERSION)                printf '%s' "${REDD_VERSION:-${CLIS_VERSION:-}}" ;;
     rig:VERSION)                 printf '%s' "${RIG_VERSION:-${CLIS_VERSION:-}}" ;;
+    reel:VERSION)                printf '%s' "${REEL_VERSION:-${CLIS_VERSION:-}}" ;;
+    slim:VERSION)                printf '%s' "${SLIM_VERSION:-${CLIS_VERSION:-}}" ;;
+    taut:VERSION)                printf '%s' "${TAUT_VERSION:-${CLIS_VERSION:-}}" ;;
     codd:INSTALL_HOME)           printf '%s' "${CODD_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     create-clis:INSTALL_HOME)    printf '%s' "${CREATE_CLIS_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     sweep:INSTALL_HOME)          printf '%s' "${SWEEP_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
@@ -563,6 +620,9 @@ get_tool_env() {
     watermark:INSTALL_HOME)      printf '%s' "${WATERMARK_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     redd:INSTALL_HOME)           printf '%s' "${REDD_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     rig:INSTALL_HOME)            printf '%s' "${RIG_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    reel:INSTALL_HOME)           printf '%s' "${REEL_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    slim:INSTALL_HOME)           printf '%s' "${SLIM_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    taut:INSTALL_HOME)           printf '%s' "${TAUT_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     codd:BIN_DIR)                printf '%s' "${CODD_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     create-clis:BIN_DIR)         printf '%s' "${CREATE_CLIS_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     sweep:BIN_DIR)               printf '%s' "${SWEEP_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
@@ -573,6 +633,9 @@ get_tool_env() {
     watermark:BIN_DIR)           printf '%s' "${WATERMARK_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     redd:BIN_DIR)                printf '%s' "${REDD_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     rig:BIN_DIR)                 printf '%s' "${RIG_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    reel:BIN_DIR)                printf '%s' "${REEL_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    slim:BIN_DIR)                printf '%s' "${SLIM_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    taut:BIN_DIR)                printf '%s' "${TAUT_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     codd:NO_MODIFY_PATH)         printf '%s' "${CODD_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     create-clis:NO_MODIFY_PATH)  printf '%s' "${CREATE_CLIS_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     sweep:NO_MODIFY_PATH)        printf '%s' "${SWEEP_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
@@ -583,6 +646,9 @@ get_tool_env() {
     watermark:NO_MODIFY_PATH)    printf '%s' "${WATERMARK_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     redd:NO_MODIFY_PATH)         printf '%s' "${REDD_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     rig:NO_MODIFY_PATH)          printf '%s' "${RIG_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    reel:NO_MODIFY_PATH)         printf '%s' "${REEL_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    slim:NO_MODIFY_PATH)         printf '%s' "${SLIM_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    taut:NO_MODIFY_PATH)         printf '%s' "${TAUT_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     # END:GENERATED_TOOLS_GET_TOOL_ENV
   esac
 }

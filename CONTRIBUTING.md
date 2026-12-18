@@ -36,6 +36,12 @@ The repository is a monorepo whose packages live under `packages/`:
 - `packages/redd`: the programmable API and template asset package behind `redd`, published as `@iyowei/redd`.
 - `packages/rig-cli`: the `rig` CLI, Server engineering & container readiness gate (12-Factor, container, compose, stack), `@iyowei/rig-cli` (pending first npm release, `private: true`).
 - `packages/rig`: the programmable API behind `rig`, `@iyowei/rig` (pending first npm release, `private: true`).
+- `packages/reel-cli`: the `reel` CLI, HD terminal demo video & GIF renderer (VHS, 1080p, centered frame), `@iyowei/reel-cli` (pending first npm release, `private: true`).
+- `packages/reel`: the programmable API behind `reel`, `@iyowei/reel` (pending first npm release, `private: true`).
+- `packages/slim-cli`: the `slim` CLI, Lossless-first image compressor (PNG, JPEG, AVIF, WebP), `@iyowei/slim-cli` (pending first npm release, `private: true`).
+- `packages/slim`: the programmable API behind `slim`, `@iyowei/slim` (pending first npm release, `private: true`).
+- `packages/taut-cli`: the `taut` CLI, Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts), `@iyowei/taut-cli` (pending first npm release, `private: true`).
+- `packages/taut`: the programmable API behind `taut`, `@iyowei/taut` (pending first npm release, `private: true`).
 - `packages/cli-updater`: zero-dependency cross-package-manager self-update and uninstall engine bundled into every CLI's `update` and `uninstall` subcommands (`@iyowei/cli-updater`, internal shared library, `private: true`).
 - `packages/cli-i18n`: zero-dependency bilingual (`zh` / `en`) locale resolution, OS UI language detection, and shared help visual primitives (`@iyowei/cli-i18n`, internal shared library, `private: true`).
 - `packages/cli-tty`: zero-dependency terminal display width, color capability, ANSI SGR styling, and Braille spinner primitives (`@iyowei/cli-tty`, internal shared library, `private: true`).

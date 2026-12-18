@@ -216,6 +216,72 @@
         "desc": "Server & container readiness gate CLI (12-Factor, container, compose)",
         "macosOnly": false
       }
+    },
+    {
+      "id": "reel",
+      "bin": "reel",
+      "package": "@iyowei/reel-cli",
+      "apiPackage": "@iyowei/reel",
+      "cliDir": "packages/reel-cli",
+      "apiDir": "packages/reel",
+      "envPrefix": "REEL",
+      "aliases": ["reel", "reel-cli", "@iyowei/reel-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "reel.mjs",
+      "distFile": "cli.js",
+      "descZh": "高清终端演示视频与 GIF 渲染器 (VHS / 1080P / 居中浮窗)",
+      "descEn": "HD terminal demo video & GIF renderer (VHS, 1080p, centered frame)",
+      "menuDescZh": "高清终端演示视频与 GIF 渲染器",
+      "menuDescEn": "HD terminal demo video & GIF renderer",
+      "homebrew": {
+        "desc": "HD terminal demo video & GIF renderer powered by VHS and FFmpeg",
+        "macosOnly": false
+      }
+    },
+    {
+      "id": "slim",
+      "bin": "slim",
+      "package": "@iyowei/slim-cli",
+      "apiPackage": "@iyowei/slim",
+      "cliDir": "packages/slim-cli",
+      "apiDir": "packages/slim",
+      "envPrefix": "SLIM",
+      "aliases": ["slim", "slim-cli", "@iyowei/slim-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "slim.mjs",
+      "distFile": "cli.js",
+      "descZh": "默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP)",
+      "descEn": "Lossless-first image compressor (PNG, JPEG, AVIF, WebP)",
+      "menuDescZh": "默认无损的图片压缩与渐进式转码器",
+      "menuDescEn": "Lossless-first image compressor & progressive transcoder",
+      "homebrew": {
+        "desc": "Lossless-first image compressor for PNG, JPEG, WebP, and AVIF",
+        "macosOnly": false,
+        "caveats": "slim bundles sharp (libvips) and @napi-rs/image (oxipng/mozjpeg) native binaries for offline use.\nDefault mode is 100% mathematically lossless for PNG and JPEG with ICC color profile preservation.\nRun `slim --help` for usage.",
+        "bundleMode": "offline-bundle",
+        "nativeScopes": ["@img", "@napi-rs"]
+      }
+    },
+    {
+      "id": "taut",
+      "bin": "taut",
+      "package": "@iyowei/taut-cli",
+      "apiPackage": "@iyowei/taut",
+      "cliDir": "packages/taut-cli",
+      "apiDir": "packages/taut",
+      "envPrefix": "TAUT",
+      "aliases": ["taut", "taut-cli", "@iyowei/taut-cli"],
+      "platforms": ["darwin", "linux", "win32"],
+      "entryFile": "taut.mjs",
+      "distFile": "cli.js",
+      "descZh": "代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净)",
+      "descEn": "Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts)",
+      "menuDescZh": "代码与运行态反向体检门禁",
+      "menuDescEn": "Code & runtime hygiene reverse checkup gate",
+      "homebrew": {
+        "desc": "Code & runtime hygiene gate (dead code, memory, zero-copy, artifacts)",
+        "macosOnly": false
+      }
     }
   ]
 }

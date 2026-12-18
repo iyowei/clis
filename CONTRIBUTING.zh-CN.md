@@ -36,6 +36,12 @@
 - `packages/redd`: `redd` 的可编程 API 与模板资产包, 发布为 `@iyowei/redd`。
 - `packages/rig-cli`: `rig` 命令行工具, 服务端工程与容器就绪度门禁 (12-Factor / 容器 / 编排 / 技术栈), `@iyowei/rig-cli` (待首发, `private: true`)。
 - `packages/rig`: `rig` 的可编程 API 包, `@iyowei/rig` (待首发, `private: true`)。
+- `packages/reel-cli`: `reel` 命令行工具, 高清终端演示视频与 GIF 渲染器 (VHS / 1080P / 居中浮窗), `@iyowei/reel-cli` (待首发, `private: true`)。
+- `packages/reel`: `reel` 的可编程 API 包, `@iyowei/reel` (待首发, `private: true`)。
+- `packages/slim-cli`: `slim` 命令行工具, 默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP), `@iyowei/slim-cli` (待首发, `private: true`)。
+- `packages/slim`: `slim` 的可编程 API 包, `@iyowei/slim` (待首发, `private: true`)。
+- `packages/taut-cli`: `taut` 命令行工具, 代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净), `@iyowei/taut-cli` (待首发, `private: true`)。
+- `packages/taut`: `taut` 的可编程 API 包, `@iyowei/taut` (待首发, `private: true`)。
 - `packages/cli-updater`: 零外部依赖的跨包管理器自更新与卸载引擎, 内联打包进各 CLI 的 `update` 与 `uninstall` 子命令 (`@iyowei/cli-updater`, 仓内私有共享库, `private: true`)。
 - `packages/cli-i18n`: 零外部依赖的中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测与通用帮助视觉原语 (`@iyowei/cli-i18n`, 仓内私有共享库, `private: true`)。
 - `packages/cli-tty`: 零外部依赖的终端列宽、色彩能力探测、ANSI SGR 样式与 Braille 进度旋转器原语 (`@iyowei/cli-tty`, 仓内私有共享库, `private: true`)。

@@ -28,6 +28,9 @@ See each package's README for installation and usage.
 - **`@iyowei/watermark-cli`**: High-performance image watermarking CLI powered by libvips; install and usage live in its [README](packages/watermark-cli/README.md) (API: [`@iyowei/watermark`](packages/watermark/README.md)).
 - **`@iyowei/redd-cli`**: the `redd` CLI for template-driven Redis 8 provisioning targeting Podman and Kubernetes; install and usage live in its [README](packages/redd-cli/README.md) (API: [`@iyowei/redd`](packages/redd/README.md)).
 - **`@iyowei/rig-cli`**: the `rig` CLI, Server engineering & container readiness gate (12-Factor, container, compose, stack) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/rig-cli/README.md) (API: [`@iyowei/rig`](packages/rig/README.md)).
+- **`@iyowei/reel-cli`**: the `reel` CLI, HD terminal demo video & GIF renderer (VHS, 1080p, centered frame) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/reel-cli/README.md) (API: [`@iyowei/reel`](packages/reel/README.md)).
+- **`@iyowei/slim-cli`**: the `slim` CLI, Lossless-first image compressor (PNG, JPEG, AVIF, WebP) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/slim-cli/README.md) (API: [`@iyowei/slim`](packages/slim/README.md)).
+- **`@iyowei/taut-cli`**: the `taut` CLI, Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/taut-cli/README.md) (API: [`@iyowei/taut`](packages/taut/README.md)).
 
 ## Ground Rules I Stick To
 
