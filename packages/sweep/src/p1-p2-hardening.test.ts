@@ -38,7 +38,7 @@ import { join } from 'node:path';
 import { parseV2ConfigObject } from './config-validate.ts';
 import { DEFAULT_EXCLUDE } from './config.ts';
 import { removeTargets } from './delete.ts';
-import { POSIX_STYLE, validateTargets } from './guard.ts';
+import { nativeStyle, validateTargets } from './guard.ts';
 import { applyMigration, detectMigration } from './migrate.ts';
 import { createParallelScanner } from './scan-parallel.ts';
 import { createDuSizer } from './size-du.ts';
@@ -381,7 +381,7 @@ describe('P2 扫描 APFS 大小写排除与嵌套根父子目标', () => {
     const removal = await removeTargets([parent, childTarget], {
       roots: [{ configured: root, real: root }],
       allowGeneralTargets: true,
-      style: POSIX_STYLE,
+      style: nativeStyle(),
     });
     expect(removal.failed).toEqual([]);
     expect(removal.removed.length + removal.missing.length).toBe(2);

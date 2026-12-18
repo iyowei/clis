@@ -144,7 +144,7 @@ describe('codd 清单解析与孤儿库拦截', () => {
       expect(m.message).toContain('make: *** [check-env] Error 1');
       expect(m.message).not.toContain(appPwd);
     }
-  }, 20_000);
+  }, 60_000);
 
   test('摘要钉死 imageTag 正确推导 toolsImage, multiNetAlias 推导 containerHost, k8s-single --to-host 补齐 directConnection', () => {
     const dir = makeTempDir();

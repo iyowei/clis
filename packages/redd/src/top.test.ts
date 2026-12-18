@@ -218,7 +218,7 @@ describe('redd top parsers & RESP2', () => {
       const fakeCli = join(dir, 'redis-cli');
       writeFileSync(
         fakeCli,
-        '#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != PUBSUB ]; do shift; done; shift\nif [ "$1" = CHANNELS ]; then cat "$FAKE_CHANNELS_FILE"; elif [ "$1" = NUMSUB ]; then shift; echo __B__; printf "%s\\n" "$@"; fi\n',
+        '#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != PUBSUB ]; do shift; done\nif [ $# -gt 0 ]; then shift; fi\nif [ "${1:-}" = CHANNELS ]; then cat "$FAKE_CHANNELS_FILE"; elif [ "${1:-}" = NUMSUB ]; then shift; echo __B__; printf "%s\\n" "$@"; fi\n',
         'utf8',
       );
       chmodSync(fakeCli, 0o755);
