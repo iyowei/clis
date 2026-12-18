@@ -1,3 +1,23 @@
+# @iyowei/redd-cli [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/redd-cli@1.0.0...@iyowei/redd-cli@1.1.0) (2026-12-18)
+
+
+### Bug Fixes
+
+* 钳制 codd/redd top 头部宽度至 80 列内并补宽终端测试 ([456c40f](https://github.com/iyowei/clis/commit/456c40f68e9df130970e9da4375e697a7d61f9d2))
+
+
+### Features
+
+* 支持离线 SSH 配置推导默认备份目录 ([be09599](https://github.com/iyowei/clis/commit/be0959962c39ff4b7e9966877949a0d0b4f4a9cd))
+* 新增 '--bootstrap' 参数并防误删保留未清理首次凭据 ([080be3a](https://github.com/iyowei/clis/commit/080be3a6c49ff4c54d065e319cceb65a3f55c19a))
+* 新增 redd top 实时监控面板与指标采样器 ([b20e3a1](https://github.com/iyowei/clis/commit/b20e3a177e68d0ad9ed5b4508566ce8ad85fd83d))
+* 重构一次性凭据卡片与后续步骤终端视图 ([ac8c1da](https://github.com/iyowei/clis/commit/ac8c1da72583ab89549c2e9229fb6c7c566479b2))
+
+
+### Dependencies
+
+* **@iyowei/redd:** upgraded to 1.1.0
+
 # @iyowei/redd-cli 1.0.0 (2026-12-08)
 
 
