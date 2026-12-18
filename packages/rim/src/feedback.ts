@@ -84,7 +84,8 @@ const TEST_ENV_CODES: ReadonlySet<string> = new Set([
   'SMOKE_SKIPPED',
 ]);
 
-const SAFE_SHELL_TOKEN_RE = /^[A-Za-z0-9_./:@=?&%-]+$/;
+// 安全裸词白名单: 严禁包含 `&` / `?` 等 shell 控制符与通配符, 防止恶意目标 URL 污染可复制复测命令
+const SAFE_SHELL_TOKEN_RE = /^[A-Za-z0-9_./:@=%-]+$/;
 const DEVICE_IN_RULE_RE = /^(?:perf|lighthouse):(mobile|desktop):/i;
 const WAIVED_LH_RE = /^lighthouse:(mobile|desktop):waived:(.+)$/i;
 

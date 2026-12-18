@@ -8,18 +8,16 @@ import {
   constants as fsConstants,
   statSync,
 } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
-import {
-  type IncomingMessage,
-  type ServerResponse,
-  createServer as createHttpServer,
-} from 'node:http';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
-import { dirname, isAbsolute, posix, relative, win32 } from 'node:path';
+import { isAbsolute, posix, relative, win32 } from 'node:path';
 
 import { RimError } from './errors.ts';
+import { readIncomingBody, writeWebResponseToNode } from './http-body.ts';
 import { type RimLocale, rimT } from './locale.ts';
 import type { RimRuntimeInfo } from './types.ts';
+
+export { writeTextFile } from './safe-fs.ts';
 
 const WIN32_ABS_DIR_RE =
   /^(?:[A-Za-z]:[/\\]|\\\\(?![?.][/\\])[^\\/]+[/\\][^\\/]+)/;
@@ -137,20 +135,6 @@ export function waitWithTimeout(
   });
 }
 
-/** 写入 UTF-8 文本文件 (自动建父目录; Bun 优先走 Bun.write, Node 回退 writeFile) */
-export async function writeTextFile(
-  filePath: string,
-  content: string,
-): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
-  const bun = getBunApis();
-  if (bun !== null) {
-    await bun.write(filePath, content);
-    return;
-  }
-  await writeFile(filePath, content, 'utf8');
-}
-
 /** 探测本机空闲 TCP 端口 (Bun 优先走 Bun.serve 零长尾快路径, Node 回退 node:net) */
 export function allocateFreePort(): Promise<number> {
   const bun = getBunApis();
@@ -190,44 +174,6 @@ export interface LocalFetchServer {
   readonly port: number;
   readonly url: string;
   readonly stop: () => Promise<void>;
-}
-
-async function readIncomingBody(
-  req: IncomingMessage,
-): Promise<Uint8Array | undefined> {
-  if (req.method === 'GET' || req.method === 'HEAD') return undefined;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  if (chunks.length === 0) return undefined;
-  return new Uint8Array(Buffer.concat(chunks));
-}
-
-function writeWebResponseToNode(
-  webRes: Response,
-  nodeRes: ServerResponse,
-  isHead: boolean,
-): Promise<void> {
-  const headersObj: Record<string, string | string[]> = {};
-  for (const [key, value] of webRes.headers.entries()) {
-    const existing = headersObj[key];
-    if (existing === undefined) {
-      headersObj[key] = value;
-    } else if (Array.isArray(existing)) {
-      existing.push(value);
-    } else {
-      headersObj[key] = [existing, value];
-    }
-  }
-  nodeRes.writeHead(webRes.status, headersObj);
-  if (isHead || webRes.body === null) {
-    nodeRes.end();
-    return Promise.resolve();
-  }
-  return webRes.arrayBuffer().then((buf) => {
-    nodeRes.end(Buffer.from(buf));
-  });
 }
 
 /**
@@ -290,8 +236,20 @@ export async function startFetchServer(
         .then((webRes) =>
           writeWebResponseToNode(webRes, res, method === 'HEAD'),
         )
-        .catch(() => {
+        .catch((err: unknown) => {
+          const isTooLarge =
+            err !== null &&
+            typeof err === 'object' &&
+            'statusCode' in err &&
+            (err as { statusCode?: unknown }).statusCode === 413;
           if (!res.headersSent) {
+            if (isTooLarge) {
+              res.writeHead(413, {
+                'Content-Type': 'text/plain; charset=utf-8',
+              });
+              res.end('Payload Too Large');
+              return;
+            }
             res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
           }
           res.end('Internal Server Error');

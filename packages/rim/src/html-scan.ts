@@ -3,6 +3,12 @@
  * - 剥离注释与 `<script>` / `<style>` 内容后再做单趟标签扫描, 避免 JS 字符串误报死链;
  * - 热路径零多余对象分配: 非链接/资源标签仅在含 `id` 时提取锚点, 根相对 URL 走零 `new URL()` 拼接快路径。
  */
+import {
+  isWordCode,
+  scanHtmlTags,
+  stripHtmlComments,
+  stripNonMarkup,
+} from './html-scan-linear.ts';
 
 export interface PreloadEntry {
   readonly rawHref: string;
@@ -27,12 +33,8 @@ export interface HtmlScanResult {
   readonly domIds: ReadonlySet<string>;
 }
 
-const LINK_HEADER_ITEM_RE = /<([^>]+)>([^,]*)/g;
 const LINK_REL_RE = /;\s*rel\s*=\s*"?([^";\s]+)"?/i;
 const LINK_AS_RE = /;\s*as\s*=\s*"?([^";\s]+)"?/i;
-const HTML_COMMENTS_RE = /<!--[\s\S]*?-->/g;
-const STRIP_NON_MARKUP_RE =
-  /<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi;
 
 function hasUnsafeRootRelChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -41,12 +43,11 @@ function hasUnsafeRootRelChar(value: string): boolean {
   }
   return false;
 }
-const TAG_RE = /<([a-zA-Z][a-zA-Z0-9-]*)\s+([^>]+)>/g;
 const ATTR_RE =
   /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-const SCRIPT_SRC_TAG_RE = /<script\b([^>]*\bsrc\s*=[^>]*)>/gi;
 const ID_ATTR_FAST_RE = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 const NON_HTTP_SCHEME_RE = /^(?:mailto:|tel:|javascript:|data:|blob:|about:)/i;
+
 const HTML_ATTR_ENTITY_RE = /&(?:amp|quot|apos|lt|gt|#38|#39|#x26|#x27);/gi;
 const HTML_ATTR_ENTITY_MAP: Readonly<Record<string, string>> = {
   '&amp;': '&',
@@ -178,11 +179,17 @@ function parseLinkPreloadWithBase(
   for (let i = 0; i < linkHeaders.length; i += 1) {
     const header = linkHeaders[i]!;
     if (header.trim() === '') continue;
-    LINK_HEADER_ITEM_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = LINK_HEADER_ITEM_RE.exec(header)) !== null) {
-      const rawHref = m[1]!.trim();
-      const params = m[2] ?? '';
+    let cursor = 0;
+    while (cursor < header.length) {
+      const open = header.indexOf('<', cursor);
+      if (open === -1) break;
+      const close = header.indexOf('>', open + 1);
+      if (close === -1) break;
+      const rawHref = header.slice(open + 1, close).trim();
+      let paramsEnd = header.indexOf(',', close + 1);
+      if (paramsEnd === -1) paramsEnd = header.length;
+      const params = header.slice(close + 1, paramsEnd);
+      cursor = paramsEnd < header.length ? paramsEnd + 1 : header.length;
       const relMatch = LINK_REL_RE.exec(params);
       const rel = relMatch?.[1]?.toLowerCase();
       if (rel !== 'preload' && rel !== 'modulepreload') continue;
@@ -227,12 +234,33 @@ function extractScriptSrcLinks(
   links: ScannedLink[],
 ): void {
   if (!html.includes('<script') && !html.includes('<SCRIPT')) return;
-  SCRIPT_SRC_TAG_RE.lastIndex = 0;
-  let sm: RegExpExecArray | null;
-  while ((sm = SCRIPT_SRC_TAG_RE.exec(html)) !== null) {
+  let search = 0;
+  let nextGt = -1;
+  while (search < html.length) {
+    const lt = html.indexOf('<', search);
+    if (lt === -1) break;
+    const c1 = html.charCodeAt(lt + 1);
+    if (
+      (c1 !== 115 /* s */ && c1 !== 83) /* S */ ||
+      lt + 7 > html.length ||
+      html.slice(lt + 1, lt + 7).toLowerCase() !== 'script'
+    ) {
+      search = lt + 1;
+      continue;
+    }
+    const afterIdx = lt + 7;
+    if (afterIdx < html.length && isWordCode(html.charCodeAt(afterIdx))) {
+      search = lt + 1;
+      continue;
+    }
+    if (nextGt < afterIdx) nextGt = html.indexOf('>', afterIdx);
+    if (nextGt === -1) break;
+    const rawAttrs = html.slice(afterIdx, nextGt);
+    search = nextGt + 1;
+    if (!/\bsrc\s*=/.test(rawAttrs)) continue;
     ATTR_RE.lastIndex = 0;
     let am: RegExpExecArray | null;
-    while ((am = ATTR_RE.exec(sm[1]!)) !== null) {
+    while ((am = ATTR_RE.exec(rawAttrs)) !== null) {
       if (am[1]!.toLowerCase() !== 'src') continue;
       const src = decodeHtmlAttrEntities(
         (am[2] ?? am[3] ?? am[4] ?? '').trim(),
@@ -274,18 +302,12 @@ export function scanHtmlResources(
   const hashAnchors: string[] = [];
   const domIds = new Set<string>();
 
-  const withoutComments = html.includes('<!--')
-    ? html.replace(HTML_COMMENTS_RE, ' ')
-    : html;
+  const withoutComments = stripHtmlComments(html);
   extractScriptSrcLinks(withoutComments, parsedBase, baseOrigin, links);
 
-  const stripped = withoutComments.replace(STRIP_NON_MARKUP_RE, ' ');
-  TAG_RE.lastIndex = 0;
-  let tm: RegExpExecArray | null;
-  while ((tm = TAG_RE.exec(stripped)) !== null) {
-    const rawAttrs = tm[2];
-    if (rawAttrs === undefined || rawAttrs === '') continue;
-    const tag = tm[1]!.toLowerCase();
+  const stripped = stripNonMarkup(withoutComments);
+  scanHtmlTags(stripped, (tag, rawAttrs) => {
+    if (rawAttrs === '') return;
 
     // 非链接/资源标签快速路径: 仅检查 id 属性, 零对象分配
     if (!RESOURCE_TAGS.has(tag)) {
@@ -296,7 +318,7 @@ export function scanHtmlResources(
         );
         if (idVal !== '') domIds.add(idVal);
       }
-      continue;
+      return;
     }
 
     let idVal = '';
@@ -327,13 +349,13 @@ export function scanHtmlResources(
     if (tag === 'a' || tag === 'area') {
       if (tag === 'a' && nameVal.trim() !== '') domIds.add(nameVal.trim());
       const href = hrefVal.trim();
-      if (href === '') continue;
+      if (href === '') return;
       if (href.charCodeAt(0) === 35 /* '#' */) {
         const targetId = href.slice(1).trim();
         if (targetId !== '' && targetId.toLowerCase() !== 'top') {
           hashAnchors.push(targetId);
         }
-        continue;
+        return;
       }
       const resolved = resolveWithParsedBase(href, parsedBase, baseOrigin);
       if (resolved !== null) {
@@ -346,12 +368,12 @@ export function scanHtmlResources(
           ...(hash !== undefined && hash !== '' ? { hash } : {}),
         });
       }
-      continue;
+      return;
     }
 
     if (tag === 'link') {
       const href = hrefVal.trim();
-      if (href === '' || relVal === '') continue;
+      if (href === '' || relVal === '') return;
       const relTokens = relVal.toLowerCase().split(/\s+/).filter(Boolean);
       const isModulePreload = relTokens.includes('modulepreload');
       const isPreload = !isModulePreload && relTokens.includes('preload');
@@ -363,10 +385,10 @@ export function scanHtmlResources(
         !isStylesheet &&
         relTokens.some((tok) => LINK_RESOURCE_RELS.has(tok));
       if (!isModulePreload && !isPreload && !isStylesheet && !isOtherResource) {
-        continue;
+        return;
       }
       const resolved = resolveWithParsedBase(href, parsedBase, baseOrigin);
-      if (resolved === null) continue;
+      if (resolved === null) return;
       if (isPreload || isModulePreload) {
         const asLower = asVal.trim().toLowerCase();
         preloads.push({
@@ -383,7 +405,7 @@ export function scanHtmlResources(
           kind: isStylesheet ? 'stylesheet' : 'link',
         });
       }
-      continue;
+      return;
     }
 
     const pushCandidate = (raw: string, kind: ScannedLink['kind']): void => {
@@ -402,12 +424,12 @@ export function scanHtmlResources(
           pushCandidate(candidate, 'img');
         }
       }
-      continue;
+      return;
     }
 
     if (tag === 'iframe') {
       pushCandidate(srcVal, 'iframe');
-      continue;
+      return;
     }
 
     // source / video / audio
@@ -418,7 +440,7 @@ export function scanHtmlResources(
         pushCandidate(candidate, 'media');
       }
     }
-  }
+  });
 
   return { preloads, links, hashAnchors, domIds };
 }

@@ -14,6 +14,26 @@ interface PendingCommand {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
+/** 单页 CDP 事件采集上限: 防恶意/异常页面大量 console.error / 异常 / 网络请求撑爆宿主内存 */
+const MAX_CONSOLE_ERRORS = 200;
+const MAX_PAGE_EXCEPTIONS = 200;
+const MAX_FAILED_REQUESTS = 500;
+const MAX_NETWORK_RECORDS = 5000;
+const MAX_CDP_TEXT_LENGTH = 2048;
+const MAX_CDP_URL_LENGTH = 2048;
+
+function capCdpText(raw: string, maxLen: number = MAX_CDP_TEXT_LENGTH): string {
+  const clean = sanitizeLine(raw);
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+function capCdpUrl(raw: string): string {
+  const cleaned = sanitizeLine(raw);
+  return cleaned.length > MAX_CDP_URL_LENGTH
+    ? `${cleaned.slice(0, MAX_CDP_URL_LENGTH - 1)}…`
+    : cleaned;
+}
+
 interface CdpMessage {
   readonly id?: number;
   readonly result?: Record<string, unknown>;
@@ -341,11 +361,15 @@ export class CdpClient {
         text?: string;
         exception?: { description?: string };
       };
-      this.pageExceptions.push(
-        sanitizeLine(
-          details.exception?.description || details.text || 'Unknown exception',
-        ),
-      );
+      if (this.pageExceptions.length < MAX_PAGE_EXCEPTIONS) {
+        this.pageExceptions.push(
+          capCdpText(
+            details.exception?.description ||
+              details.text ||
+              'Unknown exception',
+          ),
+        );
+      }
       return;
     }
     if (method === 'Runtime.consoleAPICalled') {
@@ -357,21 +381,29 @@ export class CdpClient {
       const text = args
         .map((arg) => String(arg.value ?? arg.description ?? ''))
         .join(' ');
-      this.consoleErrors.push(sanitizeLine(text));
+      if (this.consoleErrors.length < MAX_CONSOLE_ERRORS) {
+        this.consoleErrors.push(capCdpText(text));
+      }
       return;
     }
     if (method === 'Network.requestWillBeSent') {
       const reqId = String(params?.requestId ?? '');
       const req = params?.request as { url?: string } | undefined;
       if (reqId !== '' && typeof req?.url === 'string') {
-        this.requestUrls.set(reqId, req.url);
-        this.networkRecords.set(reqId, {
-          requestId: reqId,
-          url: req.url,
-          encodedDataLength: 0,
-          finished: false,
-          failed: false,
-        });
+        if (!this.requestUrls.has(reqId)) {
+          if (this.requestUrls.size >= MAX_NETWORK_RECORDS) return;
+          const safeUrl = capCdpUrl(req.url);
+          this.requestUrls.set(reqId, safeUrl);
+          this.networkRecords.set(reqId, {
+            requestId: reqId,
+            url: safeUrl,
+            encodedDataLength: 0,
+            finished: false,
+            failed: false,
+          });
+        } else {
+          this.requestUrls.set(reqId, capCdpUrl(req.url));
+        }
       }
       return;
     }
@@ -395,12 +427,13 @@ export class CdpClient {
       if (
         typeof resp?.status === 'number' &&
         resp.status >= 400 &&
-        typeof resp.url === 'string'
+        typeof resp.url === 'string' &&
+        this.failedRequests.length < MAX_FAILED_REQUESTS
       ) {
         this.failedRequests.push({
-          url: resp.url,
+          url: capCdpUrl(resp.url),
           status: resp.status,
-          reason: sanitizeLine(resp.statusText || `HTTP ${resp.status}`),
+          reason: capCdpText(resp.statusText || `HTTP ${resp.status}`, 240),
         });
       }
       return;
@@ -424,19 +457,22 @@ export class CdpClient {
       const url = this.requestUrls.get(reqId) ?? 'unknown';
       if (reqId !== '') this.requestUrls.delete(reqId);
       if (params?.canceled === true) return;
-      const errText = sanitizeLine(
+      const errText = capCdpText(
         String(params?.errorText ?? 'loadingFailed'),
+        240,
       );
       const rec = this.networkRecords.get(reqId);
       if (rec !== undefined) {
         rec.failed = true;
         rec.errorText = errText;
       }
-      this.failedRequests.push({
-        url,
-        status: 0,
-        reason: errText,
-      });
+      if (this.failedRequests.length < MAX_FAILED_REQUESTS) {
+        this.failedRequests.push({
+          url: capCdpUrl(url),
+          status: 0,
+          reason: errText,
+        });
+      }
     }
   }
 }

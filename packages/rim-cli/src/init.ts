@@ -2,7 +2,13 @@
  * `rim init` 起步配置生成器: 自动探测项目静态产物目录或服务端入口并写出极简 `.rim.json`。
  * 遵循全仓非交互防挂死底线: 无 TTY 或加 `--json` 时必须显式传 `--yes`, 覆盖既有配置必须显式传 `--force`。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import { type Locale, t } from '@iyowei/cli-i18n';
@@ -324,7 +330,6 @@ export async function runInitCommand(
     options.configPath !== undefined
       ? resolve(cwd, options.configPath)
       : join(cwd, '.rim.json');
-  const existed = existsSync(targetPath);
 
   const emitErr = (code: string, message: string): number => {
     if (json) {
@@ -334,6 +339,42 @@ export async function runInitCommand(
     }
     return 1;
   };
+  let lstat: ReturnType<typeof lstatSync> | null = null;
+  try {
+    lstat = lstatSync(targetPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return emitErr(
+        'CONFIG_WRITE_FAILED',
+        t(
+          locale,
+          `无法检查配置文件路径 ${targetPath}: ${(err as Error).message}`,
+          `Failed to inspect config path ${targetPath}: ${(err as Error).message}`,
+        ),
+      );
+    }
+  }
+  if (lstat !== null && lstat.isSymbolicLink()) {
+    return emitErr(
+      'UNSAFE_CONFIG_PATH',
+      t(
+        locale,
+        `安全拦截: 拒绝经符号链接读写配置文件 (${targetPath})`,
+        `Security error: refused symlink config path (${targetPath})`,
+      ),
+    );
+  }
+  if (lstat !== null && !lstat.isFile()) {
+    return emitErr(
+      'CONFIG_WRITE_FAILED',
+      t(
+        locale,
+        `配置文件路径不是普通文件: ${targetPath}`,
+        `Config path is not a regular file: ${targetPath}`,
+      ),
+    );
+  }
+  const existed = lstat !== null;
 
   if (existed && !options.force) {
     return emitErr(
@@ -377,8 +418,25 @@ export async function runInitCommand(
   }
 
   const { config: starter, bridgeReason } = buildStarterConfig(options);
-  mkdirSync(dirname(targetPath), { recursive: true });
-  writeFileSync(targetPath, `${JSON.stringify(starter, null, 2)}\n`, 'utf8');
+  try {
+    mkdirSync(dirname(targetPath), { recursive: true });
+    writeFileSync(
+      targetPath,
+      `${JSON.stringify(starter, null, 2)}\n`,
+      existed
+        ? { encoding: 'utf8' }
+        : { encoding: 'utf8', flag: 'wx', mode: 0o600 },
+    );
+  } catch (err) {
+    return emitErr(
+      'CONFIG_WRITE_FAILED',
+      t(
+        locale,
+        `写入配置文件失败 (${targetPath}): ${(err as Error).message}`,
+        `Failed to write config (${targetPath}): ${(err as Error).message}`,
+      ),
+    );
+  }
 
   if (json) {
     out(

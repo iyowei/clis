@@ -5,14 +5,19 @@
  * - 热路径零正则 `extractPathname` 与快速 `acceptsEncoding`;
  * - 严格安全边界: 拒收控制字符 / `%00` / `..` 及经 `realpathSync` 逃出根目录的符号链接。
  */
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import {
+  existsSync,
+  constants as fsConstants,
+  lstatSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { open } from 'node:fs/promises';
 import { extname, join, posix, resolve } from 'node:path';
 
 import { RimError } from './errors.ts';
 import { type RimLocale, rimT } from './locale.ts';
 import {
-  createBunFileResponse,
   isPathWithinRoot,
   resolveSameOriginUrl,
   startFetchServer,
@@ -144,8 +149,39 @@ export function normalizeStaticPath(
   return normalized;
 }
 
+function hasSymlinkComponent(realRoot: string, candidatePath: string): boolean {
+  const rel = candidatePath
+    .slice(realRoot.length)
+    .split(/[\\/]+/)
+    .filter((s) => s !== '');
+  let cursor = realRoot;
+  for (const part of rel) {
+    cursor = join(cursor, part);
+    try {
+      if (lstatSync(cursor).isSymbolicLink()) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function readStaticFileNoSymlink(filePath: string): Promise<Buffer> {
+  const noFollow =
+    typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+  const handle = await open(filePath, fsConstants.O_RDONLY + noFollow);
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) throw new Error('Not a regular file');
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
 function isInsideRoot(realRoot: string, candidatePath: string): string | null {
   if (!existsSync(candidatePath)) return null;
+  if (hasSymlinkComponent(realRoot, candidatePath)) return null;
   let realCandidate: string;
   try {
     realCandidate = (realpathSync.native ?? realpathSync)(candidatePath);
@@ -297,9 +333,10 @@ export async function createStaticSiteServer(
     if (method === 'HEAD') {
       return new Response(null, { status: 200, headers });
     }
-    const bunResponse = createBunFileResponse(chosen.filePath, headers);
-    if (bunResponse !== null) return bunResponse;
-    const bytes = await readFile(chosen.filePath);
+    const bytes = await readStaticFileNoSymlink(chosen.filePath).catch(
+      () => null,
+    );
+    if (bytes === null) return buildNotFoundResponse();
     return new Response(bytes, { status: 200, headers });
   };
 
