@@ -40,7 +40,7 @@
 
 ## 仓库级决策 (ADR)
 
-- [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构、文档分层、跨 CLI 契约 ([ADR 0028](adrs/0028-cross-cli-contract-and-json-envelope.md))、一键安装 / Homebrew 分发 ([ADR 0029](adrs/0029-unified-installer-and-homebrew-distribution.md))、单文件内联与工具清单收敛 ([ADR 0030](adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md))、主包原生双语与 SIGINT 分流 ([ADR 0031](adrs/0031-native-library-locale-and-sigint-contract.md))、OS 平台拒装与 Windows 延迟自卸载 ([ADR 0032](adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md)) 及数据库工具无敏状态与凭据拆分 ([ADR 0041](adrs/0041-non-sensitive-db-state-and-split-credentials.md)) 等仓级重大决策。
+- [仓库级架构决策记录索引](adrs/README.md): 收录集合仓工程基建、双运行时、分发形态、双包结构、文档分层、跨 CLI 契约 ([ADR 0028](adrs/0028-cross-cli-contract-and-json-envelope.md))、一键安装 / Homebrew 分发 ([ADR 0029](adrs/0029-unified-installer-and-homebrew-distribution.md))、单文件内联与工具清单收敛 ([ADR 0030](adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md))、主包原生双语与 SIGINT 分流 ([ADR 0031](adrs/0031-native-library-locale-and-sigint-contract.md))、OS 平台拒装与 Windows 延迟自卸载 ([ADR 0032](adrs/0032-os-restricted-publishing-and-win32-delayed-uninstall.md))、数据库工具无敏状态与凭据拆分 ([ADR 0041](adrs/0041-non-sensitive-db-state-and-split-credentials.md)) 及 Rust Workspace 平行赛道引入 ([ADR 0042](adrs/0042-rust-workspace-and-native-cli-ecosystem.md)) 等仓级重大决策。
 
 ## 仓库级设计 (治理与脚手架)
 

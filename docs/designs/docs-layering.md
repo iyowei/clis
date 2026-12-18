@@ -9,7 +9,7 @@
 文档只分两级, 按归属直接落位:
 
 - **给整个仓库用** (集合仓治理、工程基建、脚手架机制、仓级开发指南) → **仓库级**, 落 `docs/`;
-- **给某个产品或单个包用** (该产品的架构/公式/运维手册、可编程 API 面、产品 ADR、单包 CLI 命令面与可选社区发布素材) → **包级**, 落 `packages/<pkg>/docs/`。
+- **给某个产品或单个包用** (该产品的架构/公式/运维手册、可编程 API 面、产品 ADR、单包 CLI 命令面与可选社区发布素材) → **包级**, 统一落 `packages/<pkg>/docs/` (TS 包与遵循 [ADR 0042](../adrs/0042-rust-workspace-and-native-cli-ecosystem.md) 的 Rust 原生包共用同一路径规范)。
 
 不再在仓根设立 `docs/<product>/` 产品区, 仓库根 `docs/` 保持 100% 纯工程治理。
 
@@ -43,7 +43,7 @@ docs/README.md ──(各包与产品入口)──▶ packages/<product>/docs/RE
 
 ## ADR 编号与索引纪律
 
-- **全局唯一四位递增编号, 永不重编**: 无论新增仓级 ADR 还是包级 ADR, 编号均接全仓最大号顺延; 引用闸门同时扫描 `docs/adrs/` 与全部 `packages/*/docs/adrs/`, 拦截幽灵编号与跨目录重号碰撞;
+- **全局唯一四位递增编号, 永不重编**: 无论新增仓级 ADR 还是包级 ADR (含 TS 包与 Rust 包), 编号均接全仓最大号顺延; 引用闸门统一扫描 `docs/adrs/` 与全部 `packages/*/docs/adrs/`, 拦截幽灵编号与跨目录重号碰撞;
 - **分层索引 (不手抄全仓大表)**: `docs/adrs/README.md` 仅登记仓库级工程 ADR; 各产品主包的 ADR 登记在其主包 `docs/README.md` 中, 消除跨产品垂直决策混排噪声与多处手抄漂移。
 
 ## 与生成器 / 模板的关系
@@ -58,3 +58,4 @@ docs/README.md ──(各包与产品入口)──▶ packages/<product>/docs/RE
 | 2026-11-19 | 按 [ADR 0019](../adrs/0019-two-tier-package-owned-docs.md) 回归极简两级: 撤销根级产品区、包级 docs 按需创建、移除易漂移手工全量总表、新增包根 README npm 外链闸门                                                    |
 | 2026-11-21 | 仓库级增设 `docs/conformance/` 收纳跨包共享的转写方法论、对抗评审指令、TS 暗坑核查表与目标语言通用模板; 包级 `packages/<pkg>/docs/protocol/` 收口为单包专属契约、语料、覆盖表与可选领域补充                          |
 | 2026-12-04 | 随 [ADR 0030](../adrs/0030-cli-updater-single-bundle-and-explicit-boundaries.md) 移除已迁出仓外的 `docs/conformance/` 与 `protocol/` 描述; 正式确立 CLI 包按需留存 `packages/<cli>/docs/social.txt` 社区宣传素材约定 |
+| 2026-12-18 | 随 [ADR 0042](../adrs/0042-rust-workspace-and-native-cli-ecosystem.md) 明确 Rust 原生包直接复用既有 `packages/<pkg>/docs/` 与 `packages/*/docs/adrs/` 两级结构, 不新设并行文档路径                                   |

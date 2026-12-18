@@ -45,6 +45,7 @@
   },
   "ignorePatterns": [
     "**/dist/**",
+    "**/target/**",
     "**/node_modules/**",
     "packages/create-clis/assets/**",
     "packages/create-clis/scripts/template-skeletons/**",

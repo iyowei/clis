@@ -113,6 +113,11 @@ const STEPS: Readonly<Record<string, Step>> = {
     parallel: true,
     whenExists: 'scripts/lint-native-c.ts',
   },
+  'lint:rust': {
+    command: 'bun',
+    args: ['scripts/lint-rust.ts', '--check'],
+    whenExists: 'scripts/lint-rust.ts',
+  },
   'lint:backups': {
     command: 'bun',
     args: ['scripts/lint-stray-backups.ts'],
@@ -153,6 +158,7 @@ const VERIFY_GROUP: readonly string[] = [
   'lint:backups',
   'lint:platform',
   'lint:lockfile',
+  'lint:rust',
 ];
 
 /** Windows OS 兼容组 (跳过 OS 无关静态检查与已在 Linux 全量校验的并发包内 npm pack; 末尾串行执行跨包管理器装包冒烟) */
@@ -161,6 +167,7 @@ const VERIFY_WINDOWS_GROUP: readonly string[] = [
   'test:windows',
   'test:scripts',
   'smoke:install',
+  'lint:rust',
 ];
 
 /** macOS OS 兼容组 (真实运行工作区全量单测、启动器 E2E 与跨包管理器装包冒烟) */
@@ -169,6 +176,7 @@ const VERIFY_MACOS_GROUP: readonly string[] = [
   'test',
   'smoke:install',
   'lint:c',
+  'lint:rust',
 ];
 
 /** 跑一步串行步骤 (stdio 透传), 失败即携其退出码终止 */

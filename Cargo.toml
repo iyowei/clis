@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+# Rust 包与既有 TS 包同住在 `packages/<name>/` (不含 package.json), 由 Cargo 显式登记成员, 复用既有目录与文档分层体系
+members = ["packages/snap"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/iyowei/clis"
+authors = ["iTonyYo <https://github.com/iTonyYo>"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "fat"
+strip = "symbols"
+codegen-units = 1
