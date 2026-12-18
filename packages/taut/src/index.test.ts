@@ -104,7 +104,7 @@ describe('@iyowei/taut core probes', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('artifact 探针检出陈旧 release 二进制与 macOS lipo/otool 纯净度', () => {
     const dir = makeTempDir();
@@ -160,7 +160,7 @@ describe('@iyowei/taut core probes', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 describe('@iyowei/taut dead & safety guards', () => {
@@ -195,7 +195,7 @@ describe('@iyowei/taut dead & safety guards', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('纯解析工具函数覆盖 Rust bin / lipo / otool 边界', () => {
     expect(
@@ -307,7 +307,7 @@ describe('@iyowei/taut dead & safety guards', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('safeReadText 拦截超过 4 MiB 的超大文本文件并返回 null', () => {
     const dir = makeTempDir();

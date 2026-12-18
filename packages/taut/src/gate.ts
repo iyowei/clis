@@ -106,7 +106,11 @@ export function runTaut(options: TautOptions = {}): TautReport {
     options.only && options.only.length > 0 ? options.only : ALL_DIMENSIONS;
 
   const detectedStacks = detectStacks(targetDir, platform);
-  const tools = probeTools(targetDir, detectedStacks, platform, exec);
+  const needsTools =
+    selectedDims.includes('dead') || selectedDims.includes('artifact');
+  const tools = needsTools
+    ? probeTools(targetDir, detectedStacks, platform, exec)
+    : [];
 
   const dimensions: TautDimensionResult[] = [];
   for (const dim of selectedDims) {
