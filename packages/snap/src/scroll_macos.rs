@@ -19,7 +19,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer,
+    NSDate, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer,
 };
 use objc2_quartz_core::kCACornerCurveContinuous;
 
@@ -55,6 +55,9 @@ unsafe extern "C" {
 const GUIDE_OUTSET_PT: f64 = 8.0;
 const HUD_HEIGHT_PT: f64 = 42.0;
 const AUTO_SCROLL_STOP_AFTER_UNCHANGED: u32 = 8;
+/// 滚动截长图定时抓屏基础周期 (110ms); 连续 Unchanged 时按 2x 指数退避, 最多退到 4x (440ms).
+const SCROLL_TICK_BASE_SECS: f64 = 0.11;
+const SCROLL_TICK_MAX_BACKOFF_STEP: u32 = 2;
 
 #[derive(Clone, Copy)]
 struct LockedCrop {
@@ -89,11 +92,15 @@ struct ScrollSessionState {
     dim_label: Option<Retained<NSTextField>>,
     auto_btn: Option<Retained<NSButton>>,
     timer: Option<Retained<NSTimer>>,
+    capture_scratch: Vec<u8>,
+    capture_backoff_step: u32,
     finished: bool,
 }
 
 impl ScrollSessionState {
-    fn capture_interior_frame(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+    /// 抓取当前裁剪区域到复用的 `capture_scratch` 缓冲 (避免每 tick 重新分配整帧像素).
+    /// 返回稳定后的逻辑裁剪尺寸 `(w, h)`; 若尚未锁定裁剪则锁定为本次抓取的原始尺寸.
+    fn capture_interior_frame_into(&mut self) -> Option<(u32, u32)> {
         // 第 0 帧在引导框显示前走 OptionOnScreenOnly; 第 1..N 帧严格抓取 guide_win (level=1000) 下方,
         // 自动排除 guide_win (1000)、hud_win (1001) 与 guide_banner_win (1001) 全部 3 个自身浮窗.
         let below_win = self.guide_win.as_ref().and_then(|w| {
@@ -103,7 +110,11 @@ impl ScrollSessionState {
                 None
             }
         });
-        let (raw_w, raw_h, raw_rgba) = pal::macos::capture_macos_rect_rgba(self.rect, below_win)?;
+        let (raw_w, raw_h) = pal::macos::capture_macos_rect_rgba_into(
+            self.rect,
+            below_win,
+            &mut self.capture_scratch,
+        )?;
         if raw_w < 16 || raw_h < 16 {
             return None;
         }
@@ -118,12 +129,12 @@ impl ScrollSessionState {
                     effective_scale,
                 };
                 self.locked_crop = Some(c);
-                return Some((raw_w, raw_h, raw_rgba));
+                return Some((raw_w, raw_h));
             }
         };
 
         if raw_w == locked.crop_w && raw_h == locked.crop_h {
-            return Some((raw_w, raw_h, raw_rgba));
+            return Some((raw_w, raw_h));
         }
         // 兼容跨屏或亚像素舍入导致的 ±1..8px 尺寸微抖动, 保持与第 0 帧完全一致的列宽供 ScrollStitcher 拼接
         if raw_w.abs_diff(locked.crop_w) > 8 || raw_h.abs_diff(locked.crop_h) > 8 {
@@ -135,26 +146,31 @@ impl ScrollSessionState {
         let src_h = raw_h as usize;
         let copy_w = dst_w.min(src_w);
         let copy_h = dst_h.min(src_h);
-        let mut out = vec![0_u8; dst_w * dst_h * 4];
-        for r in 0..copy_h {
-            let src_row = &raw_rgba[r * src_w * 4..r * src_w * 4 + copy_w * 4];
-            let dst_row = &mut out[r * dst_w * 4..r * dst_w * 4 + dst_w * 4];
-            dst_row[..copy_w * 4].copy_from_slice(src_row);
-            if copy_w < dst_w && copy_w > 0 {
-                let edge_px = &src_row[(copy_w - 1) * 4..copy_w * 4];
-                for x in copy_w..dst_w {
-                    dst_row[x * 4..(x + 1) * 4].copy_from_slice(edge_px);
+        let out = {
+            let raw_rgba = &self.capture_scratch;
+            let mut out = vec![0_u8; dst_w * dst_h * 4];
+            for r in 0..copy_h {
+                let src_row = &raw_rgba[r * src_w * 4..r * src_w * 4 + copy_w * 4];
+                let dst_row = &mut out[r * dst_w * 4..r * dst_w * 4 + dst_w * 4];
+                dst_row[..copy_w * 4].copy_from_slice(src_row);
+                if copy_w < dst_w && copy_w > 0 {
+                    let edge_px = &src_row[(copy_w - 1) * 4..copy_w * 4];
+                    for x in copy_w..dst_w {
+                        dst_row[x * 4..(x + 1) * 4].copy_from_slice(edge_px);
+                    }
                 }
             }
-        }
-        if copy_h < dst_h && copy_h > 0 {
-            let last_row_start = (copy_h - 1) * dst_w * 4;
-            let last_row = out[last_row_start..last_row_start + dst_w * 4].to_vec();
-            for r in copy_h..dst_h {
-                out[r * dst_w * 4..(r + 1) * dst_w * 4].copy_from_slice(&last_row);
+            if copy_h < dst_h && copy_h > 0 {
+                let last_row_start = (copy_h - 1) * dst_w * 4;
+                let last_row = out[last_row_start..last_row_start + dst_w * 4].to_vec();
+                for r in copy_h..dst_h {
+                    out[r * dst_w * 4..(r + 1) * dst_w * 4].copy_from_slice(&last_row);
+                }
             }
-        }
-        Some((locked.crop_w, locked.crop_h, out))
+            out
+        };
+        self.capture_scratch = out;
+        Some((locked.crop_w, locked.crop_h))
     }
 
     fn update_hud_labels(&self) {
@@ -255,7 +271,10 @@ impl ScrollSessionState {
             .stitcher
             .take()
             .map(ScrollStitcher::finalize)
-            .or_else(|| self.capture_interior_frame());
+            .or_else(|| {
+                self.capture_interior_frame_into()
+                    .map(|(w, h)| (w, h, std::mem::take(&mut self.capture_scratch)))
+            });
 
         self.shutdown();
 
@@ -441,7 +460,7 @@ define_class!(
 
     impl ScrollController {
         #[unsafe(method(onTick:))]
-        fn on_tick(&self, _timer: &NSTimer) {
+        fn on_tick(&self, timer: &NSTimer) {
             let mut st = self.ivars().state.borrow_mut();
             if st.finished {
                 return;
@@ -463,30 +482,46 @@ define_class!(
                     }
                 }
             }
-            if let Some((w, h, rgba)) = st.capture_interior_frame() {
+            let mut backoff = true;
+            if let Some((w, h)) = st.capture_interior_frame_into() {
                 if st.stitcher.is_none() {
+                    let rgba = std::mem::take(&mut st.capture_scratch);
                     st.stitcher = Some(ScrollStitcher::new(w, h, rgba));
                     st.update_hud_labels();
-                } else if let Some(stitcher) = st.stitcher.as_mut() {
-                    match stitcher.push_frame(h, &rgba) {
-                        ScrollStepOutcome::Unchanged => {
-                            if st.auto_scroll {
-                                st.unchanged_ticks = st.unchanged_ticks.saturating_add(1);
-                                if st.unchanged_ticks >= AUTO_SCROLL_STOP_AFTER_UNCHANGED {
-                                    st.auto_scroll = false;
-                                    st.unchanged_ticks = 0;
-                                    st.update_hud_labels();
+                    backoff = false;
+                } else {
+                    let outcome = {
+                        let ScrollSessionState {
+                            stitcher,
+                            capture_scratch,
+                            ..
+                        } = &mut *st;
+                        stitcher
+                            .as_mut()
+                            .map(|s| s.push_frame(h, capture_scratch))
+                    };
+                    if let Some(outcome) = outcome {
+                        match outcome {
+                            ScrollStepOutcome::Unchanged => {
+                                if st.auto_scroll {
+                                    st.unchanged_ticks = st.unchanged_ticks.saturating_add(1);
+                                    if st.unchanged_ticks >= AUTO_SCROLL_STOP_AFTER_UNCHANGED {
+                                        st.auto_scroll = false;
+                                        st.unchanged_ticks = 0;
+                                        st.update_hud_labels();
+                                    }
                                 }
                             }
-                        }
-                        ScrollStepOutcome::Appended { .. } => {
-                            st.unchanged_ticks = 0;
-                            st.update_hud_labels();
-                        }
-                        ScrollStepOutcome::LimitReached { .. } => {
-                            st.auto_scroll = false;
-                            st.limit_reached = true;
-                            st.update_hud_labels();
+                            ScrollStepOutcome::Appended { .. } => {
+                                st.unchanged_ticks = 0;
+                                st.update_hud_labels();
+                                backoff = false;
+                            }
+                            ScrollStepOutcome::LimitReached { .. } => {
+                                st.auto_scroll = false;
+                                st.limit_reached = true;
+                                st.update_hud_labels();
+                            }
                         }
                     }
                 }
@@ -494,6 +529,15 @@ define_class!(
             if st.auto_scroll {
                 st.post_scroll_step();
             }
+            // 连续 Unchanged (或抓屏暂不可用) 按 2x 指数退避 110ms -> 220ms -> 440ms; 任意帧变化立刻恢复 110ms.
+            if backoff {
+                st.capture_backoff_step =
+                    (st.capture_backoff_step + 1).min(SCROLL_TICK_MAX_BACKOFF_STEP);
+            } else {
+                st.capture_backoff_step = 0;
+            }
+            let delay = SCROLL_TICK_BASE_SECS * f64::from(1_u32 << st.capture_backoff_step);
+            timer.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(delay));
         }
 
         #[unsafe(method(onToggleAuto:))]
@@ -527,6 +571,10 @@ define_class!(
             }
             st.auto_scroll = !st.auto_scroll;
             st.unchanged_ticks = 0;
+            st.capture_backoff_step = 0;
+            if let Some(t) = st.timer.as_ref() {
+                t.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(SCROLL_TICK_BASE_SECS));
+            }
             if st.auto_scroll {
                 st.warp_cursor_to_scroll_center();
                 st.post_scroll_step();
@@ -780,6 +828,8 @@ pub fn run_scroll_window_macos(
         dim_label: None,
         auto_btn: None,
         timer: None,
+        capture_scratch: Vec::new(),
+        capture_backoff_step: 0,
         finished: false,
     };
 
@@ -794,7 +844,8 @@ pub fn run_scroll_window_macos(
     // 预先抓取第 0 帧用于锁定物理裁剪边界及显示初始分辨率
     {
         let mut st = controller.ivars().state.borrow_mut();
-        if let Some((w, h, rgba)) = st.capture_interior_frame() {
+        if let Some((w, h)) = st.capture_interior_frame_into() {
+            let rgba = std::mem::take(&mut st.capture_scratch);
             st.stitcher = Some(ScrollStitcher::new(w, h, rgba));
         } else {
             st.locked_crop = Some(LockedCrop {

@@ -2867,11 +2867,14 @@ mod mac_vision {
             width,
             height,
         };
-        let mut boxes = recognize_text_boxes_view_tile(view, 0, 0, width, height, locale)?;
-        // 大图整帧未识别出文字时回退至并行 2D 分块网格, 挽救 4K/5K 全屏小字识别
-        if boxes.is_empty()
-            && (width > VISION_TILE_TRIGGER_DIM_PX || height > VISION_TILE_TRIGGER_DIM_PX)
+        // 与 `detect_text_lines_macos_vision_view` 保持一致的尺寸策略:
+        // 超过阈值的大尺寸 4K/5K 截图直接走并行 2D 重叠瓦片, 避免先整帧降采样跑一遍 Vision
+        // 再回退瓦片造成双倍耗时; 小图仍走单次整帧以保留原有精度.
+        let mut boxes = if width <= VISION_TILE_TRIGGER_DIM_PX
+            && height <= VISION_TILE_TRIGGER_DIM_PX
         {
+            recognize_text_boxes_view_tile(view, 0, 0, width, height, locale)?
+        } else {
             let tiles = compute_vision_tile_rects(width, height);
             let tiled: Vec<(TextLineBox, String)> = tiles
                 .into_par_iter()
@@ -2885,8 +2888,8 @@ mod mac_vision {
                     items
                 })
                 .collect();
-            boxes = dedup_overlapping_text_boxes(tiled);
-        }
+            dedup_overlapping_text_boxes(tiled)
+        };
 
         if boxes.is_empty() {
             return Ok(String::new());
@@ -3263,6 +3266,39 @@ mod tests {
         assert!(
             txt.contains("识别") && txt.contains("ocr.rs"),
             "expected small dark-mode CJK+code recognition, got {txt:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn local_ocr_tiles_4k_canvas_directly_for_text_recognition() {
+        TextEngine::preload_for_locale(Locale::En);
+        let (w, h) = (3840_u32, 2160_u32);
+        let mut pm = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        pm.fill(tiny_skia::Color::WHITE);
+        TextEngine::global().draw(
+            &mut pm.as_mut(),
+            "SNAP4K TILE RECOGNITION",
+            80.0,
+            100.0,
+            34.0,
+            [18, 18, 22, 255],
+            true,
+        );
+        TextEngine::global().draw(
+            &mut pm.as_mut(),
+            "BOTTOM SEAM CHECK",
+            1400.0,
+            1320.0,
+            34.0,
+            [18, 18, 22, 255],
+            true,
+        );
+        let txt = recognize_text_local(w, h, pm.data(), Locale::En).expect("vision ocr ok");
+        let upper = txt.to_ascii_uppercase();
+        assert!(
+            upper.contains("SNAP4K") && upper.contains("BOTTOM") && upper.contains("SEAM"),
+            "expected direct 4K tiled Vision recognition to include both lines, got {txt:?}"
         );
     }
 

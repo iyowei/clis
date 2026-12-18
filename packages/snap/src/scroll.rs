@@ -4,6 +4,19 @@ use rayon::prelude::*;
 
 /// 单次滚动截长图最大高度上限 (物理像素), 防止无限滚动导致内存无界增长.
 pub const MAX_SCROLL_HEIGHT_PX: u32 = 32_000;
+/// 单次滚动截长图总像素字节上限 (画布条带 + 最终拼接输出), 防止 6K/8K 超宽屏在高度上限内占用 GB 级内存.
+pub const MAX_SCROLL_TOTAL_BYTES: usize = 512 * 1024 * 1024;
+
+fn max_scroll_height_for_budget(width: u32, max_total_bytes: usize) -> u32 {
+    let row_bytes = (width as usize).saturating_mul(4);
+    if row_bytes == 0 {
+        return 0;
+    }
+    let rows = max_total_bytes / row_bytes;
+    u32::try_from(rows)
+        .unwrap_or(u32::MAX)
+        .min(MAX_SCROLL_HEIGHT_PX)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollStepOutcome {
@@ -30,11 +43,21 @@ pub struct ScrollStitcher {
     cur_sigs: Vec<u32>,
     candidates: Vec<(u64, u32)>,
     prev_sigs_valid: bool,
+    max_total_bytes: usize,
 }
 
 impl ScrollStitcher {
     #[must_use]
     pub fn new(width: u32, frame_h: u32, first_rgba: Vec<u8>) -> Self {
+        Self::with_max_total_bytes(width, frame_h, first_rgba, MAX_SCROLL_TOTAL_BYTES)
+    }
+
+    fn with_max_total_bytes(
+        width: u32,
+        frame_h: u32,
+        first_rgba: Vec<u8>,
+        max_total_bytes: usize,
+    ) -> Self {
         let expected = (width as usize)
             .checked_mul(4)
             .and_then(|rb| rb.checked_mul(frame_h as usize))
@@ -59,7 +82,12 @@ impl ScrollStitcher {
             cur_sigs: Vec::with_capacity(frame_h as usize),
             candidates: Vec::with_capacity(frame_h as usize),
             prev_sigs_valid: false,
+            max_total_bytes,
         }
+    }
+
+    fn max_height_px(&self) -> u32 {
+        max_scroll_height_for_budget(self.width, self.max_total_bytes)
     }
 
     #[must_use]
@@ -77,7 +105,7 @@ impl ScrollStitcher {
         if self.width < 16 || frame_h != self.frame_h || frame_rgba.len() != expected_len {
             return ScrollStepOutcome::Unchanged;
         }
-        if self.total_height_px() >= MAX_SCROLL_HEIGHT_PX {
+        if self.total_height_px() >= self.max_height_px() {
             return ScrollStepOutcome::LimitReached {
                 total_h: self.total_height_px(),
             };
@@ -149,7 +177,7 @@ impl ScrollStitcher {
             return ScrollStepOutcome::Unchanged;
         };
 
-        let avail = MAX_SCROLL_HEIGHT_PX.saturating_sub(self.total_height_px());
+        let avail = self.max_height_px().saturating_sub(self.total_height_px());
         let append_rows = dy.min(avail);
         if append_rows == 0 {
             return ScrollStepOutcome::LimitReached {
@@ -581,5 +609,50 @@ mod tests {
         let (fw, fh, stitched) = stitcher.finalize();
         assert_eq!((fw, fh), (w, total_h));
         assert_eq!(stitched, doc);
+    }
+
+    #[test]
+    fn byte_budget_caps_max_height_for_ultrawide_frames() {
+        assert_eq!(
+            max_scroll_height_for_budget(3840, MAX_SCROLL_TOTAL_BYTES),
+            MAX_SCROLL_HEIGHT_PX
+        );
+        let expected_8k = (MAX_SCROLL_TOTAL_BYTES / (7680 * 4)) as u32;
+        assert_eq!(
+            max_scroll_height_for_budget(7680, MAX_SCROLL_TOTAL_BYTES),
+            expected_8k
+        );
+        assert!(expected_8k < MAX_SCROLL_HEIGHT_PX);
+        assert_eq!(max_scroll_height_for_budget(0, MAX_SCROLL_TOTAL_BYTES), 0);
+    }
+
+    #[test]
+    fn push_frame_stops_at_total_byte_budget_before_height_limit() {
+        let (w, total_h, win_h) = (240_u32, 520_u32, 200_u32);
+        let doc = make_synthetic_doc(w, total_h);
+        let row_bytes = (w as usize) * 4;
+        let budget = 400 * row_bytes;
+        let mut stitcher =
+            ScrollStitcher::with_max_total_bytes(w, win_h, slice_frame(&doc, w, 0, win_h), budget);
+        assert_eq!(stitcher.max_height_px(), 400);
+        assert_eq!(
+            stitcher.push_frame(win_h, &slice_frame(&doc, w, 90, win_h)),
+            ScrollStepOutcome::Appended {
+                delta_y: 90,
+                total_h: 290,
+            }
+        );
+        assert_eq!(
+            stitcher.push_frame(win_h, &slice_frame(&doc, w, 200, win_h)),
+            ScrollStepOutcome::Appended {
+                delta_y: 110,
+                total_h: 400,
+            }
+        );
+        assert_eq!(
+            stitcher.push_frame(win_h, &slice_frame(&doc, w, 320, win_h)),
+            ScrollStepOutcome::LimitReached { total_h: 400 }
+        );
+        assert_eq!(stitcher.total_height_px(), 400);
     }
 }

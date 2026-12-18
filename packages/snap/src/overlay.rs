@@ -311,7 +311,15 @@ struct AxSnapCacheEntry {
 
 type AxSnapCache = Option<AxSnapCacheEntry>;
 
-type MarkerOcrRx = mpsc::Receiver<((usize, PhysicalRect), Vec<TextLineBox>)>;
+const MARKER_OCR_DEBOUNCE: Duration = Duration::from_millis(80);
+
+#[derive(Clone, Copy)]
+struct MarkerOcrPending {
+    key: (usize, PhysicalRect),
+    due: Instant,
+}
+
+type MarkerOcrRx = mpsc::Receiver<((usize, PhysicalRect), u64, Vec<TextLineBox>)>;
 
 struct OverlayApp {
     warm_mode: bool,
@@ -390,6 +398,8 @@ struct OverlayApp {
     toolbar_keys: Vec<Option<ToolbarCacheKey>>,
     marker_ocr_key: Option<(usize, PhysicalRect)>,
     marker_ocr_rx: Option<MarkerOcrRx>,
+    marker_ocr_pending: Option<MarkerOcrPending>,
+    marker_ocr_generation: Arc<AtomicU64>,
     scratch: OverlayScratch,
     dirty_mask: MonitorDirtyMask,
     outcome: Result<InteractiveOutcome, OverlayError>,
@@ -573,8 +583,7 @@ impl OverlayApp {
         self.session = next_session;
         self.plugins = next_plugins;
         if self.plugins.marker.is_none() {
-            self.marker_ocr_key = None;
-            self.marker_ocr_rx = None;
+            self.invalidate_marker_ocr();
         }
         if let Some(active) = self.active_tool {
             let still_ok = match active {
@@ -1612,8 +1621,7 @@ impl OverlayApp {
         self.snapped_app_per_mon.clear();
         self.snapped_window_id_per_mon.clear();
         self.last_ax_cache = None;
-        self.marker_ocr_key = None;
-        self.marker_ocr_rx = None;
+        self.invalidate_marker_ocr();
         self.toolbar_layouts.clear();
         self.toolbar_keys.clear();
         self.preview_prims.clear();
@@ -2783,8 +2791,11 @@ impl OverlayApp {
     }
 
     fn invalidate_marker_ocr(&mut self) {
+        self.marker_ocr_generation.fetch_add(1, Ordering::AcqRel);
         self.marker_ocr_key = None;
-        self.marker_ocr_rx = None;
+        self.marker_ocr_pending = None;
+        // 保留 marker_ocr_rx 作为单飞行哨兵: 仍在运行的旧 worker 结果到达后会被丢弃,
+        // 期间新请求只排队最新选区, 不再并发 spawn 更多 Vision OCR 线程.
         if let Some(marker) = self.plugins.marker.as_mut() {
             marker.clear_text_lines();
         }
@@ -2821,26 +2832,53 @@ impl OverlayApp {
         if let Some(marker) = self.plugins.marker.as_mut() {
             marker.clear_text_lines();
         }
+        self.marker_ocr_key = Some(key);
+        // 轻量去抖: 快速连续选中/缩放仅在停顿后启动一次最新选区 OCR; 单飞行限制由 marker_ocr_rx 保证.
+        self.marker_ocr_pending = Some(MarkerOcrPending {
+            key,
+            due: Instant::now() + MARKER_OCR_DEBOUNCE,
+        });
+    }
+
+    fn start_marker_ocr_worker(&mut self) {
+        let Some(pending) = self.marker_ocr_pending.take() else {
+            return;
+        };
+        let key = pending.key;
+        if self.marker_ocr_key != Some(key) || self.marker_ocr_rx.is_some() {
+            return;
+        }
+        let Some(surf) = self.surfaces.get(key.0) else {
+            self.marker_ocr_key = None;
+            return;
+        };
         let orig_argb = Arc::clone(&surf.cache.orig_argb);
         let stride_px = surf.cache.width_px;
         let locale = self.locale;
         let (tx, rx) = mpsc::channel();
-        self.marker_ocr_key = Some(key);
+        let generation = Arc::clone(&self.marker_ocr_generation);
+        let token = generation.load(Ordering::Acquire);
         self.marker_ocr_rx = Some(rx);
         std::thread::spawn(move || {
-            let lines = detect_text_lines_from_argb_crop(&orig_argb, stride_px, clamped, locale);
-            let _ = tx.send((key, lines));
+            if generation.load(Ordering::Acquire) != token {
+                return;
+            }
+            let lines = detect_text_lines_from_argb_crop(&orig_argb, stride_px, key.1, locale);
+            if generation.load(Ordering::Acquire) != token {
+                return;
+            }
+            let _ = tx.send((key, token, lines));
         });
     }
 
     fn poll_marker_ocr(&mut self) {
-        let Some(rx) = self.marker_ocr_rx.as_ref() else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok((key, lines)) => {
+        let recv_result = self.marker_ocr_rx.as_ref().map(|rx| rx.try_recv());
+        match recv_result {
+            Some(Ok((key, token, lines))) => {
                 self.marker_ocr_rx = None;
-                if self.marker_ocr_key == Some(key) {
+                if self.marker_ocr_key == Some(key)
+                    && self.marker_ocr_generation.load(Ordering::Acquire) == token
+                {
                     if let Some(marker) = self.plugins.marker.as_mut() {
                         marker.set_text_lines(lines);
                     }
@@ -2867,10 +2905,17 @@ impl OverlayApp {
                     }
                 }
             }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => {
+            Some(Err(mpsc::TryRecvError::Empty)) => {}
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.marker_ocr_rx = None;
             }
+            None => {}
+        }
+        if self.marker_ocr_rx.is_none()
+            && let Some(pending) = self.marker_ocr_pending
+            && Instant::now() >= pending.due
+        {
+            self.start_marker_ocr_worker();
         }
     }
 
@@ -3237,8 +3282,8 @@ impl OverlayApp {
                     marker.text_snap = !marker.text_snap;
                     if marker.text_snap {
                         self.ensure_marker_text_lines();
-                    } else if self.marker_ocr_rx.take().is_some() {
-                        self.marker_ocr_key = None;
+                    } else {
+                        self.invalidate_marker_ocr();
                     }
                 }
             }
@@ -4808,6 +4853,9 @@ impl ApplicationHandler for OverlayApp {
         if self.marker_ocr_rx.is_some() {
             next_wake = next_wake.min(now + Duration::from_millis(16));
         }
+        if let Some(pending) = self.marker_ocr_pending {
+            next_wake = next_wake.min(pending.due);
+        }
         if let Some((_, started)) = self.tooltip_hover_since
             && !self.tooltip_visible
         {
@@ -6145,6 +6193,8 @@ impl OverlayApp {
             toolbar_keys: Vec::new(),
             marker_ocr_key: None,
             marker_ocr_rx: None,
+            marker_ocr_pending: None,
+            marker_ocr_generation: Arc::new(AtomicU64::new(0)),
             scratch: OverlayScratch::default(),
             dirty_mask: MonitorDirtyMask::all(),
             outcome: Ok(InteractiveOutcome::Cancelled),

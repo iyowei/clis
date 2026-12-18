@@ -1284,7 +1284,7 @@ pub fn enforce_macos_overlay_frame(
     }
 }
 
-/// macOS 原生零拷贝屏幕抓取句柄 (持有 `CGImageRef`, 可直接挂接 `CALayer.contents` 秒级冻结, 亦可单遍直拷 BGRA -> `Vec<u32>` ARGB).
+/// macOS 原生零拷贝屏幕抓取句柄 (持有 `CGImageRef`, 可直接挂接 `CALayer.contents` 秒级冻结, 亦可单遍直拷 BGRA -> `PixelU32Buffer` ARGB).
 pub struct CapturedCgDisplay {
     pub meta: MonitorMeta,
     cg_image: *const c_void,
@@ -1608,11 +1608,13 @@ pub fn list_display_summaries_macos() -> Result<Vec<DisplaySummary>, String> {
 
 /// 纯 CoreGraphics 仅抓取指定逻辑矩形区域 RGBA 像素 (供 `scroll_macos.rs` 替代整屏 4K `xcap::Monitor::capture_image`,
 /// 内存占用下降 ~10–20×, 且通过 `below_window_num` 严格排除自身引导框与 HUD).
+/// 写入调用方复用的 `dst` 缓冲区, 避免滚动截长图 9Hz 定时抓屏每 tick 重新分配整帧像素.
 #[must_use]
-pub fn capture_macos_rect_rgba(
+pub fn capture_macos_rect_rgba_into(
     rect: LogicalRect,
     below_window_num: Option<u32>,
-) -> Option<(u32, u32, Vec<u8>)> {
+    dst: &mut Vec<u8>,
+) -> Option<(u32, u32)> {
     const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1;
     const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_BELOW_WINDOW: u32 = 1 << 2;
 
@@ -1637,26 +1639,28 @@ pub fn capture_macos_rect_rgba(
     }
     let _img_guard = CfGuard(img);
 
-    let (w_usize, h_usize, rgba) =
-        with_cg_image_raw_pixels(img, |w, h, bpr, is_bgra_le, _, _, raw| {
-            let row_bytes = w.saturating_mul(4);
-            let mut out = vec![0_u8; row_bytes.saturating_mul(h)];
-            out.par_chunks_exact_mut(row_bytes)
-                .enumerate()
-                .for_each(|(y, dst_row)| {
-                    let src_row = &raw[y * bpr..y * bpr + row_bytes];
-                    convert_row_to_rgba(src_row, dst_row, is_bgra_le);
-                });
-            (w, h, out)
-        })
-        .ok()?;
+    let (w_usize, h_usize) = with_cg_image_raw_pixels(img, |w, h, bpr, is_bgra_le, _, _, raw| {
+        let row_bytes = w.saturating_mul(4);
+        let total_bytes = row_bytes.saturating_mul(h);
+        if dst.len() != total_bytes {
+            dst.resize(total_bytes, 0);
+        }
+        dst.par_chunks_exact_mut(row_bytes)
+            .enumerate()
+            .for_each(|(y, dst_row)| {
+                let src_row = &raw[y * bpr..y * bpr + row_bytes];
+                convert_row_to_rgba(src_row, dst_row, is_bgra_le);
+            });
+        (w, h)
+    })
+    .ok()?;
 
     let w = u32::try_from(w_usize).ok()?;
     let h = u32::try_from(h_usize).ok()?;
     if w == 0 || h == 0 {
         return None;
     }
-    Some((w, h, rgba))
+    Some((w, h))
 }
 
 static CACHED_MAC_GEOMS: Mutex<Option<(Vec<u32>, Vec<MacDisplayGeometry>)>> = Mutex::new(None);
