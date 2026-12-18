@@ -332,67 +332,73 @@ fn capture_all_displays_and_windows_inner(
             primary_height_logical = primary_fallback.max(1.0);
         }
 
-        // 并行抓取每个显示器画面 + 并行枚举可见窗口, 将冷启动延时压到最低
+        fn capture_one_monitor(mon: xcap::Monitor) -> Result<MonitorSnapshot, CaptureError> {
+            let id = mon.id().unwrap_or(0);
+            let name = mon.name().unwrap_or_else(|_| format!("Display {id}"));
+            let is_primary = mon.is_primary().unwrap_or(false);
+            let x = f64::from(mon.x().unwrap_or(0));
+            let y = f64::from(mon.y().unwrap_or(0));
+            let width_logical = f64::from(mon.width().unwrap_or(0));
+            let height_logical = f64::from(mon.height().unwrap_or(0));
+            let scale_factor = f64::from(mon.scale_factor().unwrap_or(1.0));
+
+            let img = mon.capture_image().map_err(|e| CaptureError {
+                kind: CaptureErrorKind::CaptureFailed,
+                message: format!("failed to capture display {name}: {e}"),
+            })?;
+            let width_px = img.width();
+            let height_px = img.height();
+            let effective_scale = if width_logical > 0.0 {
+                f64::from(width_px) / width_logical
+            } else {
+                scale_factor
+            };
+            Ok(MonitorSnapshot {
+                meta: MonitorMeta {
+                    display_id: id,
+                    name,
+                    is_primary,
+                    is_builtin: false,
+                    safe_area_top_pt: 0.0,
+                    physical_corner_radius_pt: 0.0,
+                    origin_logical: LogicalPt { x, y },
+                    width_logical,
+                    height_logical,
+                    scale_factor: effective_scale,
+                    width_px,
+                    height_px,
+                },
+                rgba: img.into_raw(),
+            })
+        }
+
+        // 并行枚举可见窗口 + 抓取每个显示器画面 (Windows 上 `xcap::Monitor` 含 `!Send` `HMONITOR`, 留在当前线程顺序抓取避免跨线程 GDI/COM 风险, 非 Windows 多屏继续并行)
         let (captured_monitors, windows): (
             Vec<Result<MonitorSnapshot, CaptureError>>,
             Vec<WindowInfo>,
         ) = std::thread::scope(|scope| {
             let win_handle = scope.spawn(collect_visible_windows);
-            let handles: Vec<_> = raw_monitors
-                .into_iter()
-                .map(|mon| {
-                    scope.spawn(move || {
-                        let id = mon.id().unwrap_or(0);
-                        let name = mon.name().unwrap_or_else(|_| format!("Display {id}"));
-                        let is_primary = mon.is_primary().unwrap_or(false);
-                        let x = f64::from(mon.x().unwrap_or(0));
-                        let y = f64::from(mon.y().unwrap_or(0));
-                        let width_logical = f64::from(mon.width().unwrap_or(0));
-                        let height_logical = f64::from(mon.height().unwrap_or(0));
-                        let scale_factor = f64::from(mon.scale_factor().unwrap_or(1.0));
-
-                        let img = mon.capture_image().map_err(|e| CaptureError {
-                            kind: CaptureErrorKind::CaptureFailed,
-                            message: format!("failed to capture display {name}: {e}"),
-                        })?;
-                        let width_px = img.width();
-                        let height_px = img.height();
-                        let effective_scale = if width_logical > 0.0 {
-                            f64::from(width_px) / width_logical
-                        } else {
-                            scale_factor
-                        };
-                        Ok(MonitorSnapshot {
-                            meta: MonitorMeta {
-                                display_id: id,
-                                name,
-                                is_primary,
-                                is_builtin: false,
-                                safe_area_top_pt: 0.0,
-                                physical_corner_radius_pt: 0.0,
-                                origin_logical: LogicalPt { x, y },
-                                width_logical,
-                                height_logical,
-                                scale_factor: effective_scale,
-                                width_px,
-                                height_px,
-                            },
-                            rgba: img.into_raw(),
+            #[cfg(target_os = "windows")]
+            let mons: Vec<Result<MonitorSnapshot, CaptureError>> =
+                raw_monitors.into_iter().map(capture_one_monitor).collect();
+            #[cfg(not(target_os = "windows"))]
+            let mons: Vec<Result<MonitorSnapshot, CaptureError>> = {
+                let handles: Vec<_> = raw_monitors
+                    .into_iter()
+                    .map(|mon| scope.spawn(move || capture_one_monitor(mon)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err(CaptureError {
+                                kind: CaptureErrorKind::CaptureFailed,
+                                message: "display capture thread panicked".to_string(),
+                            })
                         })
                     })
-                })
-                .collect();
-            let mons = handles
-                .into_iter()
-                .map(|h| {
-                    h.join().unwrap_or_else(|_| {
-                        Err(CaptureError {
-                            kind: CaptureErrorKind::CaptureFailed,
-                            message: "display capture thread panicked".to_string(),
-                        })
-                    })
-                })
-                .collect();
+                    .collect()
+            };
             let wins = win_handle.join().unwrap_or_default();
             (mons, wins)
         });
@@ -411,6 +417,7 @@ fn capture_all_displays_and_windows_inner(
 }
 
 /// 仅枚举当前可见窗口边界 (供热待机/快路径在 Frame 1 显露后再异步补齐窗口吸附数据).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[must_use]
 pub fn collect_window_rects_only(_monitors: &[MonitorMeta]) -> Vec<WindowInfo> {
     collect_visible_windows()

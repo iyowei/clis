@@ -59,6 +59,7 @@ impl PixelU32Buffer {
         Self::Vec(vec![0xFF00_0000; len])
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     #[must_use]
     pub fn from_vec(vec: Vec<u32>) -> Self {
         Self::Vec(vec)
@@ -599,6 +600,7 @@ impl MonitorCanvasCache {
     }
 
     /// 直接从已按 `0xAA_RR_GG_BB` 排列的像素缓冲构造画布缓存 (macOS CGImage 直拷贝零 RGBA↔BGRA 换序, 无缝兼容 `PixelU32Buffer` 与 `Vec<u32>`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     #[must_use]
     pub fn from_argb_u32(
         width_px: u32,

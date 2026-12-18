@@ -28,7 +28,7 @@ pub struct PlatformTheme {
     pub ui_font_paths: &'static [&'static str],
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub mono_font_paths: &'static [&'static str],
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[allow(dead_code)]
     pub cjk_font_paths: &'static [&'static str],
 }
 

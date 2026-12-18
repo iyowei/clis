@@ -18,6 +18,7 @@ use crate::i18n::{LangPref, Locale};
 use crate::pal;
 use crate::plugin::optimize::{LosslessLevel, OptimizePlugin};
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MAX_VISIBLE_HUD_CARDS: usize = 6;
 const COORDINATOR_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const IDLE_SHUTDOWN_GRACE: Duration = Duration::from_millis(400);
@@ -307,6 +308,7 @@ struct ExecutedExportInfo {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum JobPhase {
     Queued,
     Running {

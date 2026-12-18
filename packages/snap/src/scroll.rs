@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use rayon::prelude::*;
 
 /// 单次滚动截长图最大高度上限 (物理像素), 防止无限滚动导致内存无界增长.

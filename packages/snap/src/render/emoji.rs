@@ -167,6 +167,7 @@ fn rasterize_emoji_pixmap(_emoji: &str, _size_px: u32) -> Option<Pixmap> {
     None
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn add_subtle_shadow(pm: &mut Pixmap, size_px: u32) {
     let w = size_px as usize;
     let h = size_px as usize;

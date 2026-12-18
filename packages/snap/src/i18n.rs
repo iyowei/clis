@@ -966,6 +966,7 @@ impl V4UiStrings {
 }
 
 /// V6 闭环交互与设置面板本地化文案 (涵盖 13 门语言: 马克笔 / 数字贴纸 / 背景美化 / 像素贴边 / 纵横比 / 快速模式 / 捕捉后行为 / 历史 / 关于 / 滚动权限引导).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub struct V6UiStrings {
     pub marker_label: &'static str,

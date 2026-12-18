@@ -22,6 +22,7 @@ const MAX_UPSCALE_LONG_SIDE_PX: u32 = 2560;
 const VISION_BORDER_PAD_PX: u32 = 16;
 /// 触发 2D 重叠分块识别的物理边长阈值 (高于此尺寸时 Vision 内部缩放会漏检 4K/5K 12pt Retina 小字).
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const VISION_TILE_TRIGGER_DIM_PX: u32 = 1800;
 /// 2D 分块单块最大边长 (兼顾 100% 12pt Retina 召回与单块 ~150ms 耗时).
 #[cfg(any(target_os = "macos", test))]
@@ -65,7 +66,7 @@ impl TextLineBox {
 }
 
 /// 100% 本地离线检测图像中的文字行包围盒 (macOS 走神经 `VNRecognizeTextRequest` 精准行检测, 严禁任何网络请求).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(any(not(test), not(target_os = "macos")), allow(dead_code))]
 #[must_use]
 pub fn detect_text_lines_local(
     width: u32,

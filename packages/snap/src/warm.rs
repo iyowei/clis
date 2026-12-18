@@ -1,3 +1,4 @@
+#[cfg(any(target_os = "macos", all(test, unix)))]
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
@@ -49,6 +50,7 @@ impl WarmTriggerRequest {
 }
 
 /// 客户端尝试走热待机极速通道的结果.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarmTriggerResult {
     Dispatched,
@@ -56,6 +58,7 @@ pub enum WarmTriggerResult {
 }
 
 /// 热待机服务端事件循环接收到的控制指令.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub enum WarmServerCommand {
     Trigger(Box<WarmTriggerRequest>),
@@ -197,6 +200,7 @@ pub fn try_trigger_warm_standby(req: &WarmTriggerRequest) -> WarmTriggerResult {
 }
 
 /// 通知当前运行中的热待机服务端优雅退出 (用于关闭设置项或清理残留进程).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn shutdown_warm_standby() {
     #[cfg(target_os = "macos")]
     {
@@ -206,6 +210,7 @@ pub fn shutdown_warm_standby() {
 }
 
 /// 若当前无热待机服务端运行, 在后台独立派生 `<current_exe> _warm` 进程 (仅 macOS 生效, 不阻塞调用方).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn spawn_warm_standby_detached() {
     #[cfg(target_os = "macos")]
     {
@@ -366,6 +371,7 @@ where
 }
 
 /// 启动热待机 Unix Socket 监听线程 (0% 空闲 CPU, 超过空闲 TTL 或检测到二进制指纹变更时自动退出).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn start_warm_listener<F>(idle_timeout_secs: u64, on_event: F) -> Result<(), String>
 where
     F: Fn(WarmServerCommand) + Send + 'static,

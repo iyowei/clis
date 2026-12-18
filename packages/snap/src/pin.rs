@@ -468,7 +468,12 @@ impl ApplicationHandler for PinApp {
         if self.window.is_some() {
             return;
         }
-        let has_transparency = self.orig_rgba.chunks_exact(4).any(|px| px[3] < 250);
+        let has_transparency = self
+            .orig_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[3] < 250);
         let attrs = WindowAttributes::default()
             .with_title("snap pin")
             .with_decorations(false)

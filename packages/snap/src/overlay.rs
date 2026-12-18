@@ -1598,6 +1598,7 @@ impl OverlayApp {
 
     /// 显式释放本轮交互会话持有的全部大像素缓冲 (`MonitorCanvasCache` / `MetalSurface` / 窗口列表 / OCR 缓存 / scratch),
     /// 确保热待机会话一结束即刻归还全部内存与 GPU 资源.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn release_session_buffers(&mut self) {
         self.surfaces.clear();
         self.surfaces.shrink_to_fit();

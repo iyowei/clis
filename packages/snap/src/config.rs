@@ -86,6 +86,7 @@ pub fn is_builtin_plugin_id(id: &str) -> bool {
     })
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[must_use]
 pub fn is_builtin_preset_name(name: &str) -> bool {
     matches!(name, "minimal" | "mosaic" | "full")
@@ -266,6 +267,7 @@ impl SnapConfig {
     }
 
     /// 基于选定插件集合创建新预设 (拒绝空名称或同名覆盖).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn create_preset(&mut self, name: &str, plugins: Vec<String>) -> Result<String, String> {
         let clean = name.trim();
         if clean.is_empty() {
@@ -291,6 +293,7 @@ impl SnapConfig {
     }
 
     /// 删除自定义预设 (内置预设 `minimal` / `mosaic` / `full` 受保护不可删除).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn delete_preset(&mut self, name: &str) -> bool {
         if is_builtin_preset_name(name) || self.presets.remove(name).is_none() {
             return false;
@@ -302,6 +305,7 @@ impl SnapConfig {
     }
 
     /// 向指定预设添加单个插件 (去重).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn add_plugin_to_preset(&mut self, preset_name: &str, plugin_id: &str) -> bool {
         let Some(preset) = self.presets.get_mut(preset_name) else {
             return false;
@@ -317,6 +321,7 @@ impl SnapConfig {
     }
 
     /// 从指定预设移除单个插件.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn remove_plugin_from_preset(&mut self, preset_name: &str, plugin_id: &str) -> bool {
         let Some(preset) = self.presets.get_mut(preset_name) else {
             return false;

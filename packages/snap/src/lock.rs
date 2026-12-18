@@ -158,6 +158,7 @@ pub struct SettingsInstanceLock {
 #[derive(Debug)]
 pub enum SettingsLockOutcome {
     Acquired(SettingsInstanceLock),
+    #[cfg_attr(not(unix), allow(dead_code))]
     AlreadyRunning(Option<i32>),
 }
 
@@ -209,18 +210,24 @@ mod tests {
         let _ = fs::remove_file(&path);
 
         let first = SettingsInstanceLock::try_acquire_at(&path).expect("acquire first");
-        let SettingsLockOutcome::Acquired(_guard) = first else {
+        let SettingsLockOutcome::Acquired(guard) = first else {
             panic!("expected first lock acquisition to succeed");
         };
 
-        let second = SettingsInstanceLock::try_acquire_at(&path).expect("probe second");
-        match second {
-            SettingsLockOutcome::AlreadyRunning(Some(pid)) => {
-                assert_eq!(pid, std::process::id() as i32);
+        let recorded = fs::read_to_string(&path).expect("read settings lock pid");
+        assert_eq!(recorded.trim(), std::process::id().to_string());
+
+        #[cfg(unix)]
+        {
+            let second = SettingsInstanceLock::try_acquire_at(&path).expect("probe second");
+            match second {
+                SettingsLockOutcome::AlreadyRunning(Some(pid)) => {
+                    assert_eq!(pid, std::process::id() as i32);
+                }
+                other => panic!("expected AlreadyRunning with PID, got {other:?}"),
             }
-            other => panic!("expected AlreadyRunning with PID, got {other:?}"),
         }
-        drop(_guard);
+        drop(guard);
         let _ = fs::remove_file(&path);
     }
 

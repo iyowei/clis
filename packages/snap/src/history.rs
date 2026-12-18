@@ -244,6 +244,7 @@ pub fn record_capture_to_dir(
     Some(entry)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[must_use]
 pub fn load_entries() -> Vec<HistoryEntry> {
     history_root_dir().map_or_else(Vec::new, |r| load_entries_from_dir(&r))
@@ -273,12 +274,14 @@ fn save_entries_to_dir(root: &Path, entries: &[HistoryEntry]) -> Result<(), Stri
     })
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn delete_entry(id: &str) {
     if let Some(root) = history_root_dir() {
         delete_entry_from_dir(&root, id);
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn delete_entry_from_dir(root: &Path, id: &str) {
     let mut entries = load_entries_from_dir(root);
     entries.retain(|e| {
@@ -293,12 +296,14 @@ pub fn delete_entry_from_dir(root: &Path, id: &str) {
     let _ = save_entries_to_dir(root, &entries);
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn clear_all() {
     if let Some(root) = history_root_dir() {
         clear_all_in_dir(&root);
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn clear_all_in_dir(root: &Path) {
     for e in load_entries_from_dir(root) {
         remove_safe_item_file(root, &e.image_path);
@@ -307,6 +312,7 @@ pub fn clear_all_in_dir(root: &Path) {
     let _ = fs::remove_file(root.join("index.json"));
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[must_use]
 pub fn format_from_str(s: &str) -> OutputFormat {
     match s.to_ascii_lowercase().as_str() {
@@ -316,6 +322,7 @@ pub fn format_from_str(s: &str) -> OutputFormat {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[must_use]
 pub fn relative_time_label(timestamp_secs: u64, locale: Locale) -> String {
     let now = now_epoch_secs();

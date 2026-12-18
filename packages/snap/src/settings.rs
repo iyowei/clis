@@ -2096,7 +2096,7 @@ pub fn run_settings_window(initial_locale: Locale) -> Result<(), String> {
         };
         TextEngine::preload_for_locale(loc);
 
-        let builder = EventLoop::builder();
+        let mut builder = EventLoop::builder();
         let event_loop = builder
             .build()
             .map_err(|e| format!("settings event loop error: {e}"))?;
