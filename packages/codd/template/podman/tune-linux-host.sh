@@ -241,6 +241,36 @@ check_kernel_view() {
           const lbl = process.env.UI_LANG === "en" ? "  startupWarnings count: " : "  startupWarnings 数量: ";
           print(lbl + w.length);
           w.forEach((line) => print("    - " + line));
+          try {
+            const st = admin.serverStatus();
+            const cur = st.connections ? st.connections.current : 0;
+            const avail = st.connections ? st.connections.available : 0;
+            const total = cur + avail;
+            const pct = total > 0 ? ((cur / total) * 100).toFixed(1) : "0.0";
+            const wt = st.wiredTiger && st.wiredTiger.cache ? st.wiredTiger.cache : null;
+            const wtCurMb = wt ? (wt["bytes currently in the cache"] / 1048576).toFixed(1) : "n/a";
+            const wtMaxMb = wt ? (wt["maximum bytes configured"] / 1048576).toFixed(1) : "n/a";
+            const wtPct = wt && wt["maximum bytes configured"] > 0 ? ((wt["bytes currently in the cache"] / wt["maximum bytes configured"]) * 100).toFixed(1) : "n/a";
+            if (process.env.UI_LANG === "en") {
+              print("  Active connections: " + cur + " / " + total + " (" + pct + "%) | WT Cache: " + wtCurMb + " / " + wtMaxMb + " MiB (" + wtPct + "%)");
+            } else {
+              print("  当前连接占比: " + cur + " / " + total + " (" + pct + "%) | WT 缓存: " + wtCurMb + " / " + wtMaxMb + " MiB (" + wtPct + "%)");
+            }
+            const ops = (admin.aggregate([{ $currentOp: { allUsers: true, idleConnections: true } }]).toArray() || []);
+            const byApp = {};
+            for (const op of ops) {
+              if (op.type !== "op" && op.type !== "idleSession" && !op.client) continue;
+              const name = (op.appName && String(op.appName).trim()) || "(unnamed)";
+              byApp[name] = (byApp[name] || 0) + 1;
+            }
+            const ranked = Object.entries(byApp).sort((a, b) => b[1] - a[1]).slice(0, 8);
+            if (ranked.length > 0) {
+              const appLbl = process.env.UI_LANG === "en" ? "  Connections by appName: " : "  按 appName 连接分布: ";
+              print(appLbl + ranked.map(([k, v]) => k + "=" + v).join(", "));
+            }
+          } catch (_) {
+            // ignore non-critical runtime stats error
+          }
         ' 2>/dev/null || true
     fi
   fi

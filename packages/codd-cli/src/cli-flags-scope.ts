@@ -27,6 +27,17 @@ export const MIGRATE_VALUE_FLAGS: readonly string[] = [
   '--lang',
 ];
 
+export const TOP_VALUE_FLAGS: readonly string[] = [
+  '-n',
+  '--interval',
+  '--index-interval',
+  '--ssh',
+  '--node',
+  '--uri',
+  '--tab',
+  '--lang',
+];
+
 export const resolveCoddValueFlags = (
   argv: readonly string[],
 ): ReadonlySet<string> => {
@@ -49,6 +60,7 @@ export const resolveCoddValueFlags = (
     break;
   }
   if (argv[i] === 'migrate') return new Set(MIGRATE_VALUE_FLAGS);
+  if (argv[i] === 'top') return new Set(TOP_VALUE_FLAGS);
   return scopeValueFlagsForSubcommand(argv, {
     rootFlags: ['-c', '--config', '-o', '--out'],
     updateFlags: [...UPDATE_VALUE_FLAGS],

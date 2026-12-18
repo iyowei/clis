@@ -4,7 +4,11 @@
  * 关键约束: 独立声明结构兼容的公开接口 (严禁向 `.d.ts` 泄漏仓内私有库 `@iyowei/db-state`);
  * 清单中的 `fingerprint` 与 `overrides` 禁止手写。
  */
-import type { ComputedSizing, HardwareSpec } from './formulas.ts';
+import type {
+  AppPoolBudget,
+  ComputedSizing,
+  HardwareSpec,
+} from './formulas.ts';
 import type { CoddLocale } from './locale.ts';
 
 export type DeployMode = 'single' | 'replica-set' | 'k8s-single' | 'k8s-rs';
@@ -182,6 +186,7 @@ export interface GenerateResult {
   name: string;
   fingerprint: string;
   sizing: ComputedSizing;
+  appPoolBudget?: AppPoolBudget;
   lockFile: string;
   globalIndexFile: string;
   bundleDirs: string[];

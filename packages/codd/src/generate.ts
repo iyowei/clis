@@ -18,7 +18,12 @@ import {
 import { resolveTemplateRoot } from './assets.ts';
 import { emitK8sBundle } from './emit-k8s.ts';
 import { emitPodmanBundles } from './emit-podman.ts';
-import { type HardwareSpec, computeSizing } from './formulas.ts';
+import {
+  type AppPoolBudget,
+  type HardwareSpec,
+  computeAppPoolBudget,
+  computeSizing,
+} from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
 import {
   buildEphemeralPayload,
@@ -109,6 +114,7 @@ const runLockedGenerate = (ctx: {
   manifestAbsPath: string | null;
   hw: HardwareSpec;
   sizing: ReturnType<typeof computeSizing>;
+  appPoolBudget: AppPoolBudget;
   rotate: RotateMode;
   bootstrap: boolean;
   newFingerprint: boolean;
@@ -266,6 +272,7 @@ const runLockedGenerate = (ctx: {
     name: manifest.name,
     fingerprint: plan.fingerprint,
     sizing,
+    appPoolBudget: ctx.appPoolBudget,
     lockFile,
     globalIndexFile: ctx.globalIndexFile,
     bundleDirs,
@@ -358,6 +365,14 @@ export const generateBundle = (
   }
   const sizing = computeSizing(hw, locale);
   warnings.push(...sizing.warnings);
+  const appPoolBudget = computeAppPoolBudget(
+    sizing.maxIncomingConnections,
+    manifest.apps.length,
+    locale,
+  );
+  if (appPoolBudget.warning) {
+    warnings.push(appPoolBudget.warning);
+  }
 
   const deployId = `${manifest.mode}-${manifest.name}`;
   const stackPrefix = manifest.stackPrefix ?? 'mongo';
@@ -374,6 +389,7 @@ export const generateBundle = (
     return runDryRunPreview({
       manifest,
       sizing,
+      appPoolBudget,
       deployId,
       prevLock: lockLookup.prevLock,
       lockFileCandidate: lockLookup.lockFile,
@@ -415,6 +431,7 @@ export const generateBundle = (
         manifestAbsPath,
         hw,
         sizing,
+        appPoolBudget,
         rotate,
         bootstrap: Boolean(options.bootstrap),
         newFingerprint: Boolean(options.newFingerprint),

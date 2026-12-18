@@ -13,11 +13,12 @@ import { ConfigError, type RotateMode } from '@iyowei/codd';
 
 import {
   MIGRATE_VALUE_FLAGS,
+  TOP_VALUE_FLAGS,
   peelJsonFromSubArgs,
   resolveCoddValueFlags,
 } from './cli-flags-scope.ts';
 
-export { MIGRATE_VALUE_FLAGS, resolveCoddValueFlags };
+export { MIGRATE_VALUE_FLAGS, TOP_VALUE_FLAGS, resolveCoddValueFlags };
 
 /** CLI 参数解析错误 (继承 `ConfigError` 保持既有捕获兼容, 但 JSON 错误码统一收口为 `INVALID_ARGUMENT`) */
 export class CliArgError extends ConfigError {
@@ -42,6 +43,8 @@ export interface CliFlags {
   list: boolean;
   migrate?: boolean;
   migrateArgs?: string[];
+  top?: boolean;
+  topArgs?: string[];
   lang?: LangPreference;
   langSubcommand?: boolean;
   langArgs?: string[];
@@ -237,7 +240,8 @@ const tryApplyLeadingSubcommand = (
     head !== 'update' &&
     head !== 'uninstall' &&
     head !== 'lang' &&
-    head !== 'migrate'
+    head !== 'migrate' &&
+    head !== 'top'
   ) {
     return false;
   }
@@ -248,6 +252,8 @@ const tryApplyLeadingSubcommand = (
     valueFlags = new Set([...UNINSTALL_VALUE_FLAGS, '--lang']);
   } else if (head === 'migrate') {
     valueFlags = new Set(MIGRATE_VALUE_FLAGS);
+  } else if (head === 'top') {
+    valueFlags = new Set(TOP_VALUE_FLAGS);
   } else {
     valueFlags = new Set(['--lang']);
   }
@@ -266,6 +272,9 @@ const tryApplyLeadingSubcommand = (
   } else if (head === 'migrate') {
     flags.migrate = true;
     flags.migrateArgs = peeled.clean;
+  } else if (head === 'top') {
+    flags.top = true;
+    flags.topArgs = peeled.clean;
   } else {
     flags.langSubcommand = true;
     flags.langArgs = peeled.clean;
@@ -339,7 +348,8 @@ export const parseCliArgs = (
       arg === 'update' ||
       arg === 'uninstall' ||
       arg === 'lang' ||
-      arg === 'migrate'
+      arg === 'migrate' ||
+      arg === 'top'
     ) {
       const hasDomainFlags =
         flags.local ||
@@ -358,33 +368,26 @@ export const parseCliArgs = (
         i += 1;
         continue;
       }
-      let message: string;
-      if (arg === 'update') {
-        message = t(
+      const usageByCmd: Record<
+        'update' | 'uninstall' | 'lang' | 'migrate' | 'top',
+        string
+      > = {
+        update:
+          'codd update [--check | --force | --pm <name> | --registry <url> | --verbose]',
+        uninstall: 'codd uninstall [--dry-run | --keep-config | --yes]',
+        migrate:
+          'codd migrate [--from <uri> | --from-archive <path>] --to <deploy.json|uri> ...',
+        top: 'codd top [manifest.json] [--once | --json | --include-indexes]',
+        lang: 'codd lang [system|en|zh]',
+      };
+      const usage = usageByCmd[arg];
+      throw new CliArgError(
+        t(
           locale,
-          'update 必须作为首个子命令使用 (正确用法: codd update [--check | --force | --pm <name> | --registry <url> | --verbose])',
-          "'update' must be the first subcommand (usage: codd update [--check | --force | --pm <name> | --registry <url> | --verbose])",
-        );
-      } else if (arg === 'uninstall') {
-        message = t(
-          locale,
-          'uninstall 必须作为首个子命令使用 (正确用法: codd uninstall [--dry-run | --keep-config | --yes])',
-          "'uninstall' must be the first subcommand (usage: codd uninstall [--dry-run | --keep-config | --yes])",
-        );
-      } else if (arg === 'migrate') {
-        message = t(
-          locale,
-          'migrate 必须作为首个子命令使用 (正确用法: codd migrate [--from <uri> | --from-archive <path>] --to <deploy.json|uri> ...)',
-          "'migrate' must be the first subcommand (usage: codd migrate [--from <uri> | --from-archive <path>] --to <deploy.json|uri> ...)",
-        );
-      } else {
-        message = t(
-          locale,
-          'lang 必须作为首个子命令使用 (正确用法: codd lang [system|en|zh])',
-          "'lang' must be the first subcommand (usage: codd lang [system|en|zh])",
-        );
-      }
-      throw new CliArgError(message);
+          `${arg} 必须作为首个子命令使用 (正确用法: ${usage})`,
+          `'${arg}' must be the first subcommand (usage: ${usage})`,
+        ),
+      );
     }
     if (arg === '--help' || arg === '-h') {
       flags.help = true;

@@ -11,8 +11,10 @@ export {
   resolveTemplateRoot,
 } from './assets.ts';
 export {
+  type AppPoolBudget,
   type ComputedSizing,
   HARDWARE_BOUNDS,
+  computeAppPoolBudget,
   computeSizing,
   digitalRoot,
   type FormulaStep,
@@ -93,6 +95,40 @@ export {
   writeInstanceLock,
   writeSecretFile,
 } from './state.ts';
+export {
+  buildMongoIndexAudit,
+  buildMongoTopSnapshot,
+  collectMongoTopSnapshot,
+  createMongoTopSampler,
+} from './top-collector.ts';
+export { parseMongoSentinelJson } from './top-probe.ts';
+export { loadMongoTopTarget } from './top-target.ts';
+export {
+  type CollectMongoTopOptions,
+  type LoadMongoTopTargetOptions,
+  type MongoAppBudgetStatus,
+  type MongoAppConnectionEntry,
+  type MongoConnectionsMetrics,
+  type MongoDbIndexReport,
+  type MongoDeadIndexClass,
+  type MongoDeadIndexEntry,
+  type MongoIndexAuditSnapshot,
+  type MongoOpRatesMetrics,
+  type MongoOplogMetrics,
+  type MongoSlowOpEntry,
+  type MongoTicketBucket,
+  type MongoTicketsMetrics,
+  MongoTopError,
+  type MongoTopErrorCode,
+  type MongoTopRawIndexScan,
+  type MongoTopRawTick,
+  type MongoTopSampler,
+  type MongoTopSamplerOptions,
+  type MongoTopSnapshot,
+  type MongoTopTarget,
+  type MongoTopTransport,
+  type MongoWiredTigerMetrics,
+} from './top-types.ts';
 export {
   type AppInput,
   type CoddProvisionedApp,

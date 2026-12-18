@@ -22,7 +22,7 @@ import {
 
 import { resolveK8sTarget } from './emit-k8s.ts';
 import { resolvePodmanNodesAndTargets } from './emit-podman.ts';
-import type { ComputedSizing } from './formulas.ts';
+import type { AppPoolBudget, ComputedSizing } from './formulas.ts';
 import { type CoddLocale, loc } from './locale.ts';
 import { type CoddCredentialPlan, planCoddCredentials } from './state-plan.ts';
 import {
@@ -359,6 +359,7 @@ export const buildEphemeralPayload = (opts: {
 export const runDryRunPreview = (opts: {
   manifest: DeployManifest;
   sizing: ComputedSizing;
+  appPoolBudget?: AppPoolBudget;
   deployId: string;
   prevLock: InstanceLock | null;
   lockFileCandidate: string;
@@ -421,6 +422,9 @@ export const runDryRunPreview = (opts: {
     name: opts.manifest.name,
     fingerprint: plan.fingerprint,
     sizing: opts.sizing,
+    ...(opts.appPoolBudget !== undefined
+      ? { appPoolBudget: opts.appPoolBudget }
+      : {}),
     lockFile,
     globalIndexFile: opts.globalIndexFile,
     bundleDirs: [],

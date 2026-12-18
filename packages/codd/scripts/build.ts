@@ -51,6 +51,8 @@ export const INTERNAL_DTS_FILES: readonly string[] = [
   'migrate-validate.d.ts',
   'state-commit.d.ts',
   'state-plan.d.ts',
+  'top-scripts.d.ts',
+  'top-warnings.d.ts',
   'validate-nodes.d.ts',
   'validate-primitives.d.ts',
   'validate-sections.d.ts',

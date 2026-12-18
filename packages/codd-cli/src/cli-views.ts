@@ -92,6 +92,7 @@ export const printUsage = (locale: Locale): void => {
   const commands: ReadonlyArray<HelpRowInput> = isEn
     ? [
         ['wizard', 'Interactive 4-step setup wizard (-i, --wizard)'],
+        ['top', 'Live monitor TUI & snapshot (pool, WT, indexes)'],
         ['migrate', 'Safely migrate MongoDB across hosts & versions'],
         ['init', 'Export schema, 2C2G example & .gitignore'],
         ['list', 'List global instances & conflicts (alias: ls)'],
@@ -101,6 +102,7 @@ export const printUsage = (locale: Locale): void => {
       ]
     : [
         ['wizard', '启动 4 步交互向导生成安装包 (同 -i / --wizard)'],
+        ['top', '实时监控面板 (连接池/WT 缓存/应用预算/死索引)'],
         ['migrate', '跨主机/跨版本安全迁移 MongoDB (支持改名验真)'],
         ['init', '导出 deploy.schema.json、示例清单与 .gitignore'],
         ['list', '查看全局索引与端口冲突 (同 ls, 支持 --local)'],
@@ -161,6 +163,7 @@ export const printUsage = (locale: Locale): void => {
   const examples: ReadonlyArray<HelpRowInput> = isEn
     ? [
         ['codd wizard', 'Open interactive provisioning wizard'],
+        ['codd top app.json', 'Launch live MongoDB resource monitor'],
         ['codd migrate -i', 'Open interactive database migration wizard'],
         ['codd ls', 'List all tracked instances & port conflicts'],
         ['codd init', 'Export schema, 2C2G example & .gitignore'],
@@ -169,6 +172,7 @@ export const printUsage = (locale: Locale): void => {
       ]
     : [
         ['codd wizard', '打开交互式配置向导'],
+        ['codd top app.json', '打开实时 MongoDB 资源与连接监控面板'],
         ['codd migrate -i', '打开交互式数据库迁移向导'],
         ['codd ls', '查看全局所有实例状态与端口冲突'],
         ['codd init', '导出 Schema、示例清单与 .gitignore'],
@@ -326,6 +330,14 @@ export const printBundleOutcome = (
           `${res.fingerprint} (isolates dirs, volumes, & networks)`,
         ),
       ],
+      ...(res.appPoolBudget !== undefined
+        ? [
+            [
+              ct('推荐单应用连接池', 'Per-App Pool Budget'),
+              res.appPoolBudget.summary,
+            ] as [string, string],
+          ]
+        : []),
       lockRow,
       indexRow,
       ...res.bundleDirs.map(

@@ -7,12 +7,13 @@
 
 ## 修订记录
 
-| 日期       | 修订                                                                                                   |
-| ---------- | ------------------------------------------------------------------------------------------------------ |
-| 2026-11-18 | 初稿: 日常运维巡检、渐进增库、口令轮换、升配重算、容器内沙箱演练与安全恢复流程                         |
-| 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一命令为 `codd`                                                            |
-| 2026-11-20 | 对齐 `make drill` Unix Domain Socket 沙箱、`make tools` / `make tools-rebuild` 与空库演练说明          |
-| 2026-12-08 | 适配无敏伴生锁 (`<stem>.lock.json`)、`.env`/`.env.secrets` 拆分与 `add-extra-app`/`apply-secrets` 流程 |
+| 日期       | 修订                                                                                                                               |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-18 | 初稿: 日常运维巡检、渐进增库、口令轮换、升配重算、容器内沙箱演练与安全恢复流程                                                     |
+| 2026-11-19 | 补记: 迁入 `clis` 集合仓, 统一命令为 `codd`                                                                                        |
+| 2026-11-20 | 对齐 `make drill` Unix Domain Socket 沙箱、`make tools` / `make tools-rebuild` 与空库演练说明                                      |
+| 2026-12-08 | 适配无敏伴生锁 (`<stem>.lock.json`)、`.env`/`.env.secrets` 拆分与 `add-extra-app`/`apply-secrets` 流程                             |
+| 2026-12-13 | 沉淀多业务共享实例客户端接入最佳实践 (`appName`、`maxPoolSize` 预算、零依赖 `zlib`、`maxTimeMS`、索引同步长超时与 BSON `Date` TTL) |
 
 > 适用于通过 `codd` ([`@iyowei/codd-cli`](../../../codd-cli/README.zh-CN.md) / [`@iyowei/codd`](../../README.zh-CN.md)) 基于 [`packages/codd/template/`](../../template) 渲染部署的所有单副本、跨机副本集与 Kubernetes 实例。文中 `<STACK_PREFIX>` 默认为 `mongo`。
 
@@ -39,13 +40,18 @@ make up            # 启动或配置变更后重建容器 (自动核验并确保
 
 ## 二、业务接入、新增业务库与密码轮换
 
-| 参数               | 值                                              | 说明                                                                                                                |
-| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| 主机 / 端口        | `mongo` / `27117` (可改)                        | 单网络容器内使用服务名 `mongo:${MONGO_PORT}`; 宿主机访问使用 `127.0.0.1:${MONGO_HOST_PORT}`                         |
-| 数据库             | 主库或 `MONGO_EXTRA_APPS` 中的 `<库名>`         | 按业务划分的独立数据库                                                                                              |
-| `authSource`       | 与该业务库名一致                                | 每个业务账号仅创建在各自库名下, 漏传或写错会鉴权失败                                                                |
-| `directConnection` | `true` (单机宿主机时); 3 节点高可用**禁止**附带 | 宿主机单机访问防重定向容器短名 `mongo`; 3 节点 HA 必须省略以便驱动自动切主                                          |
-| `compressors`      | 可选 `zlib` (零依赖) 或 `zstd` (需装原生包)     | 服务端已启用 `net.compression.compressors: snappy,zstd,zlib`; 默认连接串不附带以兼容 Compass 与零依赖驱动, 按需追加 |
+| 参数                               | 值                                                                         | 说明                                                                                                                                                                                                                                    |
+| ---------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 主机 / 端口                        | `mongo` / `27117` (可改)                                                   | 单网络容器内使用服务名 `mongo:${MONGO_PORT}`; 宿主机访问使用 `127.0.0.1:${MONGO_HOST_PORT}`                                                                                                                                             |
+| 数据库                             | 主库或 `MONGO_EXTRA_APPS` 中的 `<库名>`                                    | 按业务划分的独立数据库                                                                                                                                                                                                                  |
+| `authSource`                       | 与该业务库名一致                                                           | 每个业务账号仅创建在各自库名下, 漏传或写错会鉴权失败                                                                                                                                                                                    |
+| `directConnection`                 | `true` (单机宿主机时); 3 节点高可用**禁止**附带                            | 宿主机单机访问防重定向容器短名 `mongo`; 3 节点 HA 必须省略以便驱动自动切主                                                                                                                                                              |
+| `compressors`                      | 零依赖推荐 `zlib` (`zlibCompressionLevel=1`); `zstd`/`snappy` 需额外原生包 | 服务端已启用 `net.compression.compressors: snappy,zstd,zlib`; Node/Bun `mongodb` 驱动在未装原生可选依赖时传 `snappy`/`zstd` 会抛 `MongoMissingDependencyError`。大文档业务推荐 `zlib` (level 1), 百字节超短热路径建议省略压缩以保零延迟 |
+| `appName`                          | 必填业务服务名 (如 `api-world`)                                            | 多业务共享实例下用于 `make check-perf` 与 `currentOp` 连接归因及慢查询定责                                                                                                                                                              |
+| `maxPoolSize`                      | 严格遵循 `codd` 推导的 `appPoolBudget`                                     | 按 `(maxIncomingConnections - max(15, 20%)) / apps.length - 2` 分配 (预留系统与每应用 2 条 SDAM 监控连接), 严禁低配辅助服务超配反噬共享库                                                                                               |
+| `waitQueueTimeoutMS` / `maxTimeMS` | 建议 `waitQueueTimeoutMS=5000`、查询级 `maxTimeMS=2000~5000`               | 防连接池打满无限排队; 客户端 `socketTimeoutMS` 断开不会中止服务端慢查, 必须配 `maxTimeMS` 保护共享实例 CPU                                                                                                                              |
+| 索引同步超时                       | 独立脚本配 `socketTimeoutMS >= 120000`                                     | 生产关闭 `autoIndex` 后由独立 `sync-indexes` 脚本建索引; 切勿复用业务 5s `socketTimeoutMS` 以免大集合建索引中途断连                                                                                                                     |
+| TTL 与多文档事务                   | TTL 字段必用 BSON `Date`; 单节点 `rs0` 原生支持事务                        | MongoDB TTL 索引对 ISO 8601 字符串静默不生效; 跨集合写直接利用单节点 `rs0` 短事务, 避免半途失败产生双表孤儿或计数漂移                                                                                                                   |
 
 ### 1. 同实例新增业务库或轮换密码
 

@@ -121,6 +121,18 @@ export const formatConnectionCapWarning = (
     `Requested ${expected} connections exceeds safe ceiling for ${memGb} GB RAM: capped at ${ceiling} connections; increase memoryGb or tighten application maxPoolSize`,
   );
 
+export const formatTightAppPoolWarning = (
+  appCount: number,
+  maxIncomingConnections: number,
+  recommendedMaxPoolSize: number,
+  locale?: CoddLocale,
+): string =>
+  loc(
+    locale,
+    `当前 ${appCount} 个业务库共享 maxIncomingConnections=${maxIncomingConnections}, 扣除系统预留与驱动 SDAM 监控连接后每应用安全连接池上限仅约 maxPoolSize=${recommendedMaxPoolSize}; 建议调高 memoryGb / expectedAppConnections 或严格收紧各服务连接池并显式设置 appName`,
+    `${appCount} apps share maxIncomingConnections=${maxIncomingConnections}; after reserving system & driver SDAM sockets, safe per-app pool budget is only ~maxPoolSize=${recommendedMaxPoolSize}. Raise memoryGb/expectedAppConnections or strictly cap per-service maxPoolSize and set appName`,
+  );
+
 export const buildSizingPresentation = (
   input: SizingTextInput,
 ): { hardwareSummary: string; steps: FormulaStepData[] } => {

@@ -17,6 +17,7 @@ import {
   ConfigError,
   type DeployManifest,
   MigrateError,
+  MongoTopError,
   generateBundle,
   readPackageVersion,
   redactMongoUris,
@@ -39,6 +40,7 @@ import {
   scanLocalInventory,
 } from './cli-list.ts';
 import { runMigrateCommand } from './cli-migrate.ts';
+import { runTopCommand } from './cli-top.ts';
 import {
   exportSchemaAndSample,
   printBundleOutcome,
@@ -337,6 +339,28 @@ const main = async (): Promise<number> => {
       });
     }
 
+    if (opts.top) {
+      const stripped = stripLangArgs(opts.topArgs ?? [], {
+        fallbackLocale: locale,
+        systemLocale,
+        valueFlags,
+      });
+      if (stripped.error !== undefined) {
+        emitCoddError(stripped.error, opts.json, 'INVALID_ARGUMENT');
+        return 1;
+      }
+      const topLocale =
+        stripped.lang !== undefined
+          ? resolveCliLocale({ toolName: 'codd', flag: stripped.lang }).locale
+          : locale;
+      setCoddLocale(topLocale);
+      return await runTopCommand({
+        argv: stripped.argv,
+        locale: topLocale,
+        json: opts.json,
+      });
+    }
+
     if (opts.version) {
       const version = readPackageVersion(import.meta.url);
       stdout.write(
@@ -408,12 +432,24 @@ const main = async (): Promise<number> => {
       }
       return 130;
     }
+    if (err instanceof MongoTopError && err.code === 'CANCELLED') {
+      const msg = redactMongoUris(err.message, envSecrets);
+      if (wantJson) {
+        emitCoddError(msg, true, 'CANCELLED');
+      } else {
+        stderr.write('\n');
+        printAlert('warn', msg, 'stderr');
+        stderr.write('\n');
+      }
+      return 130;
+    }
     const rawMsg = err instanceof Error ? err.message : String(err);
     const msg = redactMongoUris(rawMsg, envSecrets);
     let code = 'CODD_ERROR';
     if (err instanceof CliArgError) code = 'INVALID_ARGUMENT';
     else if (err instanceof CliAmbiguousManifestError) code = err.code;
     else if (err instanceof MigrateError) code = err.code;
+    else if (err instanceof MongoTopError) code = err.code;
     else if (err instanceof ConfigError) code = 'CONFIG_ERROR';
     emitCoddError(msg, wantJson, code);
     return 1;

@@ -10,6 +10,7 @@ import {
   buildSizingPresentation,
   formatConnectionCapWarning,
   formatLowMemoryWarning,
+  formatTightAppPoolWarning,
 } from './formulas-text.ts';
 import { type CoddLocale, loc } from './locale.ts';
 
@@ -29,6 +30,18 @@ export interface FormulaStep {
   value: string;
   formula: string;
   plainReason: string;
+}
+
+export interface AppPoolBudget {
+  appCount: number;
+  maxIncomingConnections: number;
+  reservedSystemConnections: number;
+  sdamConnectionsPerApp: number;
+  usableAppConnections: number;
+  recommendedMaxPoolSize: number;
+  tight: boolean;
+  summary: string;
+  warning?: string;
 }
 
 export interface ComputedSizing {
@@ -408,4 +421,67 @@ export const recommendSafePort = (rng?: () => number): number => {
   return SAFE_PORT_CANDIDATES[
     Math.floor(clamped * SAFE_PORT_CANDIDATES.length)
   ]!;
+};
+
+const SDAM_CONNECTIONS_PER_APP = 2;
+const MIN_SYSTEM_RESERVED_CONNECTIONS = 15;
+const SYSTEM_RESERVE_RATIO = 0.2;
+
+/**
+ * 根据实例最大入站连接数与共享业务库数量，推算每个应用推荐的 `maxPoolSize` 安全预算:
+ * - 为备份、运维、`mongo-init` 及副本集内部心跳预留 `max(15, ceil(20% * maxConns))` 连接;
+ * - 每个应用驱动除业务连接池外还会额外占用约 2 条 SDAM 拓扑监控连接;
+ * - 当单应用可用连接池不足 5 时标记 `tight=true` 并输出双语告警，防止低配辅助服务超配反噬共享库。
+ */
+export const computeAppPoolBudget = (
+  maxIncomingConnections: number,
+  appCount: number,
+  locale?: CoddLocale,
+): AppPoolBudget => {
+  const safeMaxConns =
+    Number.isFinite(maxIncomingConnections) && maxIncomingConnections >= 1
+      ? Math.floor(maxIncomingConnections)
+      : 100;
+  const safeAppCount =
+    Number.isFinite(appCount) && appCount >= 1 ? Math.floor(appCount) : 1;
+  const reservedSystemConnections = Math.min(
+    safeMaxConns,
+    Math.max(
+      MIN_SYSTEM_RESERVED_CONNECTIONS,
+      Math.ceil(safeMaxConns * SYSTEM_RESERVE_RATIO),
+    ),
+  );
+  const usableAppConnections = Math.max(
+    0,
+    safeMaxConns - reservedSystemConnections,
+  );
+  const rawPerAppPool =
+    Math.floor(usableAppConnections / safeAppCount) - SDAM_CONNECTIONS_PER_APP;
+  const recommendedMaxPoolSize = Math.max(2, rawPerAppPool);
+  const tight = rawPerAppPool < 5;
+  const summary = loc(
+    locale,
+    `每应用推荐 maxPoolSize <= ${recommendedMaxPoolSize} (${safeAppCount} 业务库共享 ${safeMaxConns} 连接, 预留 ${reservedSystemConnections} 系统连接 + 每应用 ${SDAM_CONNECTIONS_PER_APP} 条 SDAM)`,
+    `Recommended maxPoolSize <= ${recommendedMaxPoolSize}/app (${safeAppCount} app(s) sharing ${safeMaxConns} conns; ${reservedSystemConnections} system reserved + ${SDAM_CONNECTIONS_PER_APP} SDAM/app)`,
+  );
+  const warning = tight
+    ? formatTightAppPoolWarning(
+        safeAppCount,
+        safeMaxConns,
+        recommendedMaxPoolSize,
+        locale,
+      )
+    : undefined;
+
+  return {
+    appCount: safeAppCount,
+    maxIncomingConnections: safeMaxConns,
+    reservedSystemConnections,
+    sdamConnectionsPerApp: SDAM_CONNECTIONS_PER_APP,
+    usableAppConnections,
+    recommendedMaxPoolSize,
+    tight,
+    summary,
+    ...(warning !== undefined ? { warning } : {}),
+  };
 };
