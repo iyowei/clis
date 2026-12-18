@@ -10,10 +10,5 @@
     "Vim",
     "Archives"
   ],
-  "custom": [
-    "package-lock.json",
-    "*.modified",
-    "*.deleted",
-    ".turbo/"
-  ]
+  "custom": ["package-lock.json", "*.modified", "*.deleted", ".turbo/"]
 }
