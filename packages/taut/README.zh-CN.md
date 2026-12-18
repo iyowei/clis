@@ -18,9 +18,9 @@
 ## 用法
 
 ```ts
-import { run } from '@iyowei/taut';
+import { diagnoseTaut } from '@iyowei/taut';
 
-console.log(run({ locale: 'zh' }));
+console.log(diagnoseTaut({ locale: 'zh' }));
 ```
 
 ## 开发与文档

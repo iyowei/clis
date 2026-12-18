@@ -18,9 +18,9 @@ This package is a **pure programmable library** (no `bin` command). For the `tau
 ## Usage
 
 ```ts
-import { run } from '@iyowei/taut';
+import { diagnoseTaut } from '@iyowei/taut';
 
-console.log(run({ locale: 'en' }));
+console.log(diagnoseTaut({ locale: 'en' }));
 ```
 
 ## Development & Documentation

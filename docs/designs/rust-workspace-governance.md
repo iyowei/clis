@@ -77,8 +77,9 @@
 2. **`scripts/ci.ts` 与 `lefthook.yml` 挂接**:
    - [scripts/ci.ts](../../scripts/ci.ts) 的 `STEPS` 登记 `lint:rust` (携带 `whenExists: 'scripts/lint-rust.ts'`), 并在 Linux (`--verify`)、Windows (`--verify-windows`) 与 macOS (`--verify-macos`) 三组同步触发;
    - [lefthook.yml](../../lefthook.yml) 的 `pre-commit` 新增仅匹配 `*.rs` 的 `fmt-rs` 钩子, 通过存在性判定 `existsSync('scripts/lint-rust.ts')` 后运行 `cargo fmt` 并自动 `stage_fixed: true`, 对只写 TS 的提交零耗时影响。
-3. **GitHub Actions 三平台工具链 (Phase 3/4 随跨平台分发一起接入 `.github/workflows/ci.yml`)**:
-   - 在 `verify` (`ubuntu-latest`)、`verify-windows` (`windows-latest`) 与 `verify-macos` (`macos-latest`) 接入稳定 `rust-toolchain` (`rustfmt`, `clippy`) 与分 OS Cargo 缓存; Linux runner 按需补齐 X11/Wayland 系统开发头文件。
+3. **GitHub Actions 三平台工具链 (已接入 `.github/workflows/ci.yml`, 统一以 `if: hashFiles('Cargo.toml') != ''` 守卫以兼容纯 TS 脚手架新仓)**:
+   - `verify` (`ubuntu-latest`)、`verify-windows` (`windows-latest`) 与 `verify-macos` (`macos-latest`) 均设 `timeout-minutes: 30`, 自动补齐 `rustup component add rustfmt clippy` 并经 `actions/cache@v5` 按 `Cargo.lock` 缓存 `~/.cargo/registry`、`~/.cargo/git` 与 `target`; `scripts/lint-rust.ts` 为 `cargo clippy` / `cargo test` 设 `900_000ms` 超时以兜底冷启动原生编解码编译;
+   - 平台原生构建依赖按 OS 精确注入: Linux 装 `pkg-config`、`cmake`、`nasm`、`libclang-dev`、`libegl-dev`、`libgl-dev`、`libx11-dev`、`libxkbcommon-dev`、`libxcb1-dev`、`libxrandr-dev`、`libxfixes-dev`、`libwayland-dev`、`libpipewire-0.3-dev`、`libspa-0.2-dev`、`libdbus-1-dev`、`libgbm-dev`、`libdrm-dev`; Windows 装 `nasm` + `perl` (含 Defender 排除 `$env:USERPROFILE\.cargo`); macOS 按需确保 `nasm`。
 4. **`create-clis` 零泄漏守卫**:
    - [template-manifest.ts](../../packages/create-clis/scripts/template-manifest.ts) 采用纯白名单制, `Cargo.toml`、`scripts/lint-rust.ts` 与任何 Rust 包目录默认**不入模**;
    - `whenExists: 'scripts/lint-rust.ts'` 保证快照进新仓的 `scripts/ci.ts` 与 `lefthook.yml` 在纯 TS 新工程下自动静默跳过。
@@ -117,7 +118,8 @@ Rust CLI 工具不通过 npm registry 与 `.mjs` 垫片包装分发, 避免额�
 
 ## 6. 修订记录
 
-| 日期       | 修订                                                                                                                                                                                                                    |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-18 | 初稿: 确立复用于 `packages/*` 的 Rust Workspace 目录布局、Crate 分类与依赖方向、跨 CLI 契约对齐清单、门禁接入与三端原生分发蓝图 (对应 [ADR 0042](../adrs/0042-rust-workspace-and-native-cli-ecosystem.md))              |
-| 2026-12-18 | 新增 §4.5「原生 CLI 性能、内存与安全交付基线」, 将产物新鲜度与 `taut` 门禁、FFI `catch_unwind` / `unsafe` 自包含校验、Unix 私有目录/文件防软链与有界读取、长生命周期子进程回收及平台条件依赖沉淀为全仓原生 CLI 通用规范 |
+| 日期       | 修订                                                                                                                                                                                                                          |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-18 | 初稿: 确立复用于 `packages/*` 的 Rust Workspace 目录布局、Crate 分类与依赖方向、跨 CLI 契约对齐清单、门禁接入与三端原生分发蓝图 (对应 [ADR 0042](../adrs/0042-rust-workspace-and-native-cli-ecosystem.md))                    |
+| 2026-12-18 | 新增 §4.5「原生 CLI 性能、内存与安全交付基线」, 将产物新鲜度与 `taut` 门禁、FFI `catch_unwind` / `unsafe` 自包含校验、Unix 私有目录/文件防软链与有界读取、长生命周期子进程回收及平台条件依赖沉淀为全仓原生 CLI 通用规范       |
+| 2026-12-19 | 同步 §4.3 GitHub Actions 三平台 Rust CI 正式落地状态 (`hashFiles('Cargo.toml') != ''` 守卫、Linux `libegl-dev`/`libpipewire-0.3-dev`/`cmake`/`nasm`、Windows `nasm`+`perl`、Cargo `target` 缓存与 `900s` `lint-rust.ts` 超时) |
