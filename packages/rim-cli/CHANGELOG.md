@@ -1,3 +1,10 @@
+# @iyowei/rim-cli [1.3.0](https://github.com/iyowei/clis/compare/@iyowei/rim-cli@1.2.0...@iyowei/rim-cli@1.3.0) (2026-12-19)
+
+
+### Features
+
+* 新增本地发布预检脚本并补 rim-cli 真实 npm pack 白名单测试 ([9941ee6](https://github.com/iyowei/clis/commit/9941ee6d61f7182e3c0b7c2404be985e8fb0a028))
+
 # @iyowei/rim-cli [1.2.0](https://github.com/iyowei/clis/compare/@iyowei/rim-cli@1.1.2...@iyowei/rim-cli@1.2.0) (2026-12-19)
 
 
