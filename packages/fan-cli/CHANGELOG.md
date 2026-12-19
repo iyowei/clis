@@ -1,3 +1,10 @@
+## @iyowei/fan-cli [1.16.2](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.16.1...@iyowei/fan-cli@1.16.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* 净化 wake、fan-cli 与 doze 终端输出并限制配置体积（OSC 52/1 MiB） ([67b7ea8](https://github.com/iyowei/clis/commit/67b7ea82b31bafed29186caa0d574a529509c714))
+
 ## @iyowei/fan-cli [1.16.1](https://github.com/iyowei/clis/compare/@iyowei/fan-cli@1.16.0...@iyowei/fan-cli@1.16.1) (2026-12-08)
 
 
