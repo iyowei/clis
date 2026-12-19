@@ -1,3 +1,10 @@
+## @iyowei/codd [1.8.2](https://github.com/iyowei/clis/compare/@iyowei/codd@1.8.1...@iyowei/codd@1.8.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* 加固 codd spawnChecked 子进程退出收尾防偶发挂死 ([a4c77a2](https://github.com/iyowei/clis/commit/a4c77a2966c9acd2dff2f208374a8d009afc98e7))
+
 ## @iyowei/codd [1.8.1](https://github.com/iyowei/clis/compare/@iyowei/codd@1.8.0...@iyowei/codd@1.8.1) (2026-12-19)
 
 
