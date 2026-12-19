@@ -68,9 +68,34 @@ export const spawnChecked = (opts: {
     let fileStream: ReturnType<typeof createReadStream> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let closeFallback: ReturnType<typeof setTimeout> | undefined;
+    let exited = false;
+    let exitCode: number | null | undefined;
+    let stdoutClosed = !child.stdout;
+    let stderrClosed = !child.stderr;
     const clearTimers = (): void => {
       if (timer !== undefined) clearTimeout(timer);
       if (killTimer !== undefined) clearTimeout(killTimer);
+      if (closeFallback !== undefined) clearTimeout(closeFallback);
+    };
+    const finalize = (code: number | null): void => {
+      if (settled) return;
+      settled = true;
+      fileStream?.destroy();
+      clearTimers();
+      untrack?.();
+      resolve({
+        code: code ?? (opts.cleanup?.cancelled ? 130 : 1),
+        stdout,
+        stderr,
+        timedOut,
+        cancelled: opts.cleanup?.cancelled === true,
+      });
+    };
+    const maybeFinalize = (): void => {
+      if (exited && stdoutClosed && stderrClosed) {
+        finalize(exitCode ?? null);
+      }
     };
     if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
       timer = setTimeout(() => {
@@ -126,6 +151,14 @@ export const spawnChecked = (opts: {
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => collect(chunk, 'stdout'));
     child.stderr?.on('data', (chunk: string) => collect(chunk, 'stderr'));
+    child.stdout?.on('close', () => {
+      stdoutClosed = true;
+      maybeFinalize();
+    });
+    child.stderr?.on('close', () => {
+      stderrClosed = true;
+      maybeFinalize();
+    });
     if (child.stdin) {
       child.stdin.on('error', () => {
         // 子进程提前关闭管道时由 close 事件处理
@@ -153,19 +186,17 @@ export const spawnChecked = (opts: {
       untrack?.();
       reject(err);
     });
-    child.on('close', (code) => {
+    child.on('exit', (code) => {
+      exited = true;
+      exitCode = code;
       if (settled) return;
-      settled = true;
-      fileStream?.destroy();
-      clearTimers();
-      untrack?.();
-      resolve({
-        code: code ?? (opts.cleanup?.cancelled ? 130 : 1),
-        stdout,
-        stderr,
-        timedOut,
-        cancelled: opts.cleanup?.cancelled === true,
-      });
+      // 兜底: 若运行时的 ChildProcess close 事件丢失, 待流关闭或短宽限后主动收尾
+      closeFallback = setTimeout(() => finalize(exitCode ?? null), 500);
+      closeFallback.unref?.();
+      maybeFinalize();
+    });
+    child.on('close', (code) => {
+      finalize(code);
     });
   });
 
