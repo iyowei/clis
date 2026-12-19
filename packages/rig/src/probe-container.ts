@@ -3,6 +3,7 @@
  */
 import { safeReadText, toPosixRelPath } from './fs-scan.ts';
 import { type ParsedContainerfile, parseContainerfile } from './parsers.ts';
+import { checkOciHealthcheck } from './probe-container-healthcheck.ts';
 import {
   buildReproCommand,
   computeProbeStatus,
@@ -381,6 +382,9 @@ function checkBuildHygiene(ctx: ContainerCheckCtx): ProbeFinding[] {
       }),
     );
   }
+
+  const ociHealthcheck = checkOciHealthcheck(ctx);
+  if (ociHealthcheck !== null) out.push(ociHealthcheck);
 
   return out;
 }

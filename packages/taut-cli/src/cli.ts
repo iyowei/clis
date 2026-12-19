@@ -23,6 +23,7 @@ import {
 import {
   ALL_DIMENSIONS,
   type TautDimension,
+  type TautRuntimeOptions,
   diagnoseTaut,
   runTaut,
 } from '@iyowei/taut';
@@ -35,6 +36,12 @@ import {
   renderHelp,
   renderReportHuman,
 } from './cli-render.ts';
+import {
+  RUNTIME_VALUE_FLAGS,
+  type RuntimeParseState,
+  finalizeRuntimeOptions,
+  tryParseRuntimeFlag,
+} from './cli-runtime.ts';
 
 interface ParsedRunOptions {
   readonly wantVersion: boolean;
@@ -42,6 +49,7 @@ interface ParsedRunOptions {
   readonly strict: boolean;
   readonly only?: TautDimension[];
   readonly diffPath?: string;
+  readonly runtime?: TautRuntimeOptions;
   readonly targetDir?: string;
   readonly error?: string;
 }
@@ -146,7 +154,7 @@ function subcommandValueFlags(argv: readonly string[]): ReadonlySet<string> {
   if (head === 'uninstall')
     return new Set([...UNINSTALL_VALUE_FLAGS, '--lang']);
   if (head === 'lang') return new Set(['--lang']);
-  return new Set(['--lang', '--only', '--diff']);
+  return new Set(['--lang', '--only', '--diff', ...RUNTIME_VALUE_FLAGS]);
 }
 
 function parseOnlyDimensions(
@@ -173,8 +181,8 @@ function parseOnlyDimensions(
     return {
       error: t(
         locale,
-        '--only 至少需要一个维度 (dead,copy,artifact)',
-        '--only requires at least one dimension (dead,copy,artifact)',
+        '--only 至少需要一个维度 (dead,copy,artifact,runtime)',
+        '--only requires at least one dimension (dead,copy,artifact,runtime)',
       ),
     };
   }
@@ -194,6 +202,7 @@ function parseRunOptions(
   let diffPath: string | undefined;
   let targetDir: string | undefined;
   let afterDash = false;
+  const runtimeState: RuntimeParseState = { cfg: {}, hasFlag: false };
 
   const fail = (error: string): ParsedRunOptions => ({
     wantVersion,
@@ -269,6 +278,20 @@ function parseRunOptions(
       diffPath = val;
       continue;
     }
+    if (!afterDash && mode === 'run') {
+      const parsedRuntime = tryParseRuntimeFlag(
+        arg,
+        clean,
+        i,
+        locale,
+        runtimeState,
+      );
+      if (parsedRuntime.matched) {
+        if (parsedRuntime.error !== undefined) return fail(parsedRuntime.error);
+        i = parsedRuntime.nextIndex;
+        continue;
+      }
+    }
     if (!afterDash && arg.startsWith('-')) {
       return fail(t(locale, `未知参数: ${arg}`, `Unknown argument: ${arg}`));
     }
@@ -279,7 +302,21 @@ function parseRunOptions(
     return fail(t(locale, `未知参数: ${arg}`, `Unknown argument: ${arg}`));
   }
 
-  return { wantVersion, wantHelp, strict, only, diffPath, targetDir };
+  const finalizedRuntime = finalizeRuntimeOptions(runtimeState, only, locale);
+  if (finalizedRuntime.error !== undefined) {
+    return fail(finalizedRuntime.error);
+  }
+  const runtime = finalizedRuntime.runtime;
+
+  return {
+    wantVersion,
+    wantHelp,
+    strict,
+    only,
+    diffPath,
+    ...(runtime !== undefined ? { runtime } : {}),
+    targetDir,
+  };
 }
 
 export async function runCli(argv: readonly string[]): Promise<number> {
@@ -390,6 +427,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       strict: parsed.strict,
       diffPath: parsed.diffPath,
       locale,
+      ...(parsed.runtime !== undefined ? { runtime: parsed.runtime } : {}),
     });
     process.stdout.write(
       json

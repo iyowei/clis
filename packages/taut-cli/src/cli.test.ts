@@ -19,6 +19,30 @@ describe('@iyowei/taut-cli', () => {
     expect(await runCli(['--diff', '--strict', '--json'])).toBe(2);
     expect(await runCli(['--diff', '--json'])).toBe(2);
     expect(await runCli(['--diff=', '--json'])).toBe(2);
+    expect(await runCli(['--only', 'runtime', '--json'])).toBe(2);
+    expect(await runCli(['--runtime-pid', '--json'])).toBe(2);
+    expect(await runCli(['--runtime-pid', 'abc', '--json'])).toBe(2);
+    expect(await runCli(['--runtime-max-rss-mb', '0', '--json'])).toBe(2);
+    expect(await runCli(['--runtime-pid', '123', '--json'])).toBe(1);
+  });
+
+  test('--help 声明 runtime 选项且英文模式零 CJK', async () => {
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+      chunks.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      expect(await runCli(['--help', '--lang', 'en', '--json'])).toBe(0);
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    const help = chunks.join('');
+    expect(help).toContain('--runtime-pid');
+    expect(help).toContain('--runtime-cmd');
+    expect(help).toContain('--runtime-max-rss-mb');
+    expect(/[\u4E00-\u9FFF]/.test(help)).toBe(false);
   });
 
   test('支持 -- 后接收短横线开头目录名作为位置参数', async () => {

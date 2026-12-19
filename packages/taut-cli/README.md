@@ -126,6 +126,10 @@ $bin = "$env:USERPROFILE\tools\clis\packages\taut-cli\bin"
 taut
 taut --json
 
+# Sample runtime memory/CPU steady state for a live PID or a spawned command
+taut --runtime-pid 1234 --runtime-max-rss-mb 32 --json
+taut --runtime-cmd my-server --runtime-arg server.js --runtime-window-ms 5000 --json
+
 # Switch display language (defaults to system, following OS UI language)
 taut lang
 taut lang en
@@ -142,16 +146,28 @@ taut uninstall --dry-run
 
 ## Commands and flags
 
-| Command / Flag               | Description                                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `taut lang [system\|en\|zh]` | Show or save display language preference (`~/.config/taut/lang.json` / `%APPDATA%\taut\lang.json`)     |
-| `taut update`                | Upgrade CLI via detected installer (`--check`, `--pm`, `--registry`, `--force`, `--verbose`, `--json`) |
-| `taut uninstall`             | Remove CLI and config (`--dry-run`, `--keep-config`, `-y/--yes`, `--pm`, `--verbose`, `--json`)        |
-| `--json`                     | Emit structured JSON to `stdout` and error payloads to `stderr`                                        |
-| `--lang <system\|en\|zh>`    | Override display language for this invocation                                                          |
-| `--`                         | Stop option parsing for subsequent tokens                                                              |
-| `-V, --version`              | Print CLI version                                                                                      |
-| `-h, --help`                 | Show usage help                                                                                        |
+| Command / Flag                 | Description                                                                                            |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `taut lang [system\|en\|zh]`   | Show or save display language preference (`~/.config/taut/lang.json` / `%APPDATA%\taut\lang.json`)     |
+| `taut update`                  | Upgrade CLI via detected installer (`--check`, `--pm`, `--registry`, `--force`, `--verbose`, `--json`) |
+| `taut uninstall`               | Remove CLI and config (`--dry-run`, `--keep-config`, `-y/--yes`, `--pm`, `--verbose`, `--json`)        |
+| `--only <dims>`                | Run selected dimensions (`dead`, `copy`, `artifact`, `runtime`; default `dead,copy,artifact`)          |
+| `--runtime-pid <pid>`          | Sample RSS/growth/CPU/threads steady state of a live PID                                               |
+| `--runtime-cmd <cmd>`          | Spawn a command without shell, sample it, then `SIGTERM` it on completion                              |
+| `--runtime-arg <arg>`          | Argument for `--runtime-cmd` (repeatable)                                                              |
+| `--runtime-window-ms <ms>`     | Sampling window in ms (`1000..30000`, default `5000`)                                                  |
+| `--runtime-interval-ms <ms>`   | Sampling interval in ms (`100..5000`, default `500`)                                                   |
+| `--runtime-max-rss-mb <mb>`    | Peak RSS budget in MiB                                                                                 |
+| `--runtime-max-anon-mb <mb>`   | Peak `RssAnon` budget in MiB (Linux `/proc`)                                                           |
+| `--runtime-max-cpu-pct <pct>`  | Average CPU budget in percent (`100` = one full core)                                                  |
+| `--runtime-max-growth-mb <mb>` | Max RSS growth in the sampling window in MiB (default `16`)                                            |
+| `--strict`                     | Fail on warnings (exit `1`) or missing tools (exit `3`)                                                |
+| `--diff <file>`                | Compare against a previous JSON report baseline                                                        |
+| `--json`                       | Emit structured JSON to `stdout` and error payloads to `stderr`                                        |
+| `--lang <system\|en\|zh>`      | Override display language for this invocation                                                          |
+| `--`                           | Stop option parsing for subsequent tokens                                                              |
+| `-V, --version`                | Print CLI version                                                                                      |
+| `-h, --help`                   | Show usage help                                                                                        |
 
 ## Exit codes
 

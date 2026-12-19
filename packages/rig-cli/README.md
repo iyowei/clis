@@ -145,6 +145,24 @@ rig --help
 
 > **`--json` envelope**: Passing runs write `{ ok: true, report }` to `stdout` (exit `0`); gate failures write `{ ok: false, code: "GATE_FAILED", report }` to `stdout` (exit `1`); usage/runtime errors write `{ ok: false, error: { code, message } }` to `stderr` (exit `1`).
 
+### Live runtime budgets
+
+When `rig . --runtime` runs a temporary read-only container, define optional budgets in `.rig.json` to sample `MemUsage` / `CPUPerc` with `stats --no-stream`:
+
+```json
+{
+  "runtime": {
+    "enabled": true,
+    "memoryLimitMb": 32,
+    "memoryGrowthLimitMb": 4,
+    "cpuLimitPct": 5,
+    "statsIntervalMs": 1000
+  }
+}
+```
+
+This enables `12f:runtime-memory-budget`, `12f:runtime-memory-growth`, and `12f:runtime-cpu-budget`. Static container audits also emit `container:oci-healthcheck` when `HEALTHCHECK` appears in a `Containerfile` (OCI format drops it).
+
 ## Commands and flags
 
 | Command / Flag              | Description                                                                                            |

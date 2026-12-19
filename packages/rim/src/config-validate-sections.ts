@@ -347,6 +347,14 @@ export function validateHttpConfig(raw: unknown, locale: RimLocale): void {
     );
     assertOptStrArray(route.requireHeaders, `${p}.requireHeaders`, locale);
     assertOptBounded(route.maxTtfbMs, `${p}.maxTtfbMs`, 1, 120_000, locale);
+    // 与 security.ts 的 MAX_WIRE_BODY_BYTES 保持一致 (4 MiB 上限)
+    assertOptBounded(
+      route.maxWireBytes,
+      `${p}.maxWireBytes`,
+      1,
+      4 * 1024 * 1024,
+      locale,
+    );
   }
 }
 

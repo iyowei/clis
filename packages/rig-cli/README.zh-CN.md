@@ -145,6 +145,24 @@ rig --help
 
 > **`--json` 输出口径**: 门禁通过写向 `stdout` (`{ ok: true, report }`, 退 `0`); 门禁未通过写向 `stdout` (`{ ok: false, code: "GATE_FAILED", report }`, 退 `1`); 参数或运行期错误写向 `stderr` (`{ ok: false, error: { code, message } }`, 退 `1`)。
 
+### 运行态资源预算
+
+当 `rig . --runtime` 拉起临时只读容器时, 可在 `.rig.json` 配置预算, 通过 `stats --no-stream` 采样 `MemUsage` / `CPUPerc` 并核验稳态:
+
+```json
+{
+  "runtime": {
+    "enabled": true,
+    "memoryLimitMb": 32,
+    "memoryGrowthLimitMb": 4,
+    "cpuLimitPct": 5,
+    "statsIntervalMs": 1000
+  }
+}
+```
+
+对应启用 `12f:runtime-memory-budget`、`12f:runtime-memory-growth` 与 `12f:runtime-cpu-budget`。静态容器审计还会在 `Containerfile` 出现 `HEALTHCHECK` 时给出 `container:oci-healthcheck` 告警 (OCI 格式会丢弃该指令)。
+
 ## 命令与旗标
 
 | 命令 / 旗标                 | 说明                                                                                             |

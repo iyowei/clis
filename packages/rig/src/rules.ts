@@ -1,6 +1,7 @@
 /**
  * `@iyowei/rig` 规则注册表与靶向复测/探针裁决原语 (单一事实来源)。
  */
+import { RUNTIME_AND_OCI_RULES } from './rules-runtime.ts';
 import type {
   ProbeFinding,
   ProbeStatus,
@@ -107,7 +108,6 @@ export const RIG_RULES: readonly RigRuleMeta[] = [
     summaryEn:
       'Pass release SHA via ARG/LABEL for Factor V build-release traceability',
   },
-
   // compose 探针规则 (编排运行态约束与容器加固)
   {
     id: 'compose:read-only-rootfs',
@@ -297,7 +297,6 @@ export const RIG_RULES: readonly RigRuleMeta[] = [
     summaryEn:
       'Sends SIGTERM via container stop and verifies clean exit code 0',
   },
-
   // stack 探针规则 (按技术栈指纹自动激活)
   {
     id: 'stack:bun:serve-graceful-stop',
@@ -414,6 +413,7 @@ export const RIG_RULES: readonly RigRuleMeta[] = [
     summaryZh: '防止容器缓冲 stdout 导致崩溃前关键日志丢失',
     summaryEn: 'Avoid buffered stdout hiding crash logs in containers',
   },
+  ...RUNTIME_AND_OCI_RULES,
 ];
 
 const RULE_BY_ID = new Map<string, RigRuleMeta>(

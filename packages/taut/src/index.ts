@@ -16,13 +16,35 @@ export {
 } from './probe-artifact.ts';
 export { runCopyProbe } from './probe-copy.ts';
 export {
+  DEFAULT_MAX_GROWTH_MB,
+  DEFAULT_RUNTIME_INTERVAL_MS,
+  DEFAULT_RUNTIME_WINDOW_MS,
+  computeRuntimeMetrics,
+  parseProcStatCpuSeconds,
+  parseProcStatusMetrics,
+  parsePsProcessMetrics,
+  parsePsTimeSeconds,
+  runRuntimeProbe,
+  sampleProcessOnce,
+} from './probe-runtime.ts';
+export type {
+  TautProcessSnapshot,
+  TautRuntimeProbeDeps,
+  TautRuntimeSample,
+  TautSpawnedChild,
+} from './probe-runtime.ts';
+export {
   parseCargoClippyJson,
   parseOxlintJson,
   runDeadProbe,
   scanRustUnusedFeaturesAndDefaults,
 } from './probe-dead.ts';
 export { defaultExec, diagnoseTaut, probeTools, TOOL_SPECS } from './tools.ts';
-export { ALL_DIMENSIONS, normalizeLocale } from './types.ts';
+export {
+  ALL_DIMENSIONS,
+  DEFAULT_DIMENSIONS,
+  normalizeLocale,
+} from './types.ts';
 export type {
   TautArtifactMetric,
   TautArtifactSizeDelta,
@@ -36,6 +58,8 @@ export type {
   TautLocale,
   TautOptions,
   TautReport,
+  TautRuntimeMetrics,
+  TautRuntimeOptions,
   TautSeverity,
   TautStackId,
   TautSummary,

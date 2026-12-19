@@ -108,6 +108,8 @@ export interface HttpRouteCheck {
   readonly expectEncoding?: 'br' | 'gzip' | 'any';
   readonly requireHeaders?: readonly string[];
   readonly maxTtfbMs?: number;
+  /** 单路由响应线缆字节上限 (按实际传输字节核验, 超出即失败) */
+  readonly maxWireBytes?: number;
 }
 
 export interface HttpGateConfig {

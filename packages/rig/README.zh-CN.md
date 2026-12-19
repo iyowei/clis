@@ -34,6 +34,29 @@ console.log(
 );
 ```
 
+## 运行态资源预算实测
+
+配合 `rig . --runtime` 与 `.rig.json` 的 `runtime` 预算, 对临时只读容器执行 `stats --no-stream` 采样并校验稳态资源上限:
+
+```json
+{
+  "runtime": {
+    "enabled": true,
+    "memoryLimitMb": 32,
+    "memoryGrowthLimitMb": 4,
+    "cpuLimitPct": 5,
+    "statsIntervalMs": 1000
+  }
+}
+```
+
+- `12f:runtime-memory-budget`: 峰值内存 (`MiB`) 不超过 `runtime.memoryLimitMb`;
+- `12f:runtime-memory-growth`: 两次采样之间的内存增长不超过 `runtime.memoryGrowthLimitMb`;
+- `12f:runtime-cpu-budget`: 容器 CPU 百分比不超过 `runtime.cpuLimitPct`;
+- `container:oci-healthcheck`: `Containerfile` 中声明 `HEALTHCHECK` 时告警 (OCI 镜像格式会忽略该指令), 请在 `compose.yaml` 定义健康检查或改用 `docker` 格式构建。
+
+主包同时导出纯函数 `parseDockerSizeBytes` 与 `parseContainerStatsOutput`, 便于自定义 `--runtime` 流水线复用。
+
 ## 开发与文档
 
 - [开发指南](https://github.com/iyowei/clis/blob/main/docs/development.md)

@@ -105,6 +105,16 @@ describe('@iyowei/taut core probes', () => {
           '  // taut-ignore: copy/rust-calayer-contents-leak',
           '  layer.removeFromSuperlayer();',
           '}',
+          'pub fn sse(ev: &Event) {',
+          '  let frame = format!("event: edge\\ndata: {}\\n\\n", ev.data_json());',
+          '}',
+          'pub fn copy_body(cached: &Cached) {',
+          '  let body = cached.json.as_str().to_owned();',
+          '}',
+          'pub fn ignored_copy(cached: &Cached) {',
+          '  // taut-ignore: copy/rust-body-buffer-copy',
+          '  let body = cached.json.as_str().to_owned();',
+          '}',
         ].join('\n'),
       );
       const report = runTaut({
@@ -119,9 +129,14 @@ describe('@iyowei/taut core probes', () => {
       const rules = findings.map((f) => f.rule);
       expect(rules).toContain('copy/rust-calayer-contents-leak');
       expect(rules).toContain('copy/rust-ungated-fallback-dep');
+      expect(rules).toContain('copy/rust-format-json-frame');
+      expect(rules).toContain('copy/rust-body-buffer-copy');
       expect(
         findings.filter((f) => f.rule === 'copy/rust-calayer-contents-leak')
           .length,
+      ).toBe(1);
+      expect(
+        findings.filter((f) => f.rule === 'copy/rust-body-buffer-copy').length,
       ).toBe(1);
       expect(/[\u4E00-\u9FFF]/.test(JSON.stringify(report))).toBe(false);
     } finally {

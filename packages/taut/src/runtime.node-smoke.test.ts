@@ -87,7 +87,7 @@ describe('taut 双运行时冒烟 (Node.js 加载 dist/index.js)', () => {
       expect(out.badDylibs).toEqual(['/opt/homebrew/lib/libfoo.dylib']);
       expect(out.doctorOk).toBe(true);
       expect(out.toolCount).toBeGreaterThan(0);
-      expect(out.dims).toEqual(['dead', 'copy', 'artifact']);
+      expect(out.dims).toEqual(['dead', 'copy', 'artifact', 'runtime']);
     },
     60_000,
   );

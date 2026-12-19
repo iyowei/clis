@@ -120,6 +120,14 @@ export interface RigRuntimeTestConfig {
   readonly port?: number;
   readonly startupWaitMs?: number;
   readonly stopTimeoutSec?: number;
+  /** 运行态内存上限 (MiB, 读取 `stats --no-stream` 的 MemUsage) */
+  readonly memoryLimitMb?: number;
+  /** 采样窗口内允许的内存增长上限 (MiB) */
+  readonly memoryGrowthLimitMb?: number;
+  /** 运行态平均 CPU 占用上限 (百分比, 单核满载 = 100) */
+  readonly cpuLimitPct?: number;
+  /** 内存增长二次采样间隔毫秒数 (默认 1000) */
+  readonly statsIntervalMs?: number;
 }
 
 export interface RigConfig {

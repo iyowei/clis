@@ -175,6 +175,59 @@ function scanRustFile(
         ),
       });
     }
+
+    // 规则 4: SSE/HTTP 帧通过 format! 拼接 serde_json 中间 String (双份缓冲拷贝)
+    if (
+      /\bformat!\s*\(/.test(line) &&
+      /(?:serde_json::to_string\s*\(|\.data_json\s*\()/.test(line) &&
+      !hasIgnoreComment(lines, i, 'copy/rust-format-json-frame')
+    ) {
+      findings.push({
+        id: `copy:format-json:${relPath}:${String(i + 1)}`,
+        dimension: 'copy',
+        severity: 'warn',
+        rule: 'copy/rust-format-json-frame',
+        file: relPath,
+        line: i + 1,
+        message: msg(
+          locale,
+          'format! 拼接了 serde_json 中间字符串 (双份缓冲拷贝), 建议用 serde_json::to_writer 直接写入单帧缓冲',
+          'format! wraps an intermediate serde_json String (double buffer copy); write directly with serde_json::to_writer',
+        ),
+        hint: msg(
+          locale,
+          '改用 serde_json::to_writer(&mut buf, ...) 并在帧头后一次性写出',
+          'Use serde_json::to_writer(&mut buf, ...) to build the frame in one buffer',
+        ),
+      });
+    }
+
+    // 规则 5: 热响应路径对缓存/请求体/响应体做整块 String/Vec 拷贝 (违背 Arc/Bytes 零拷贝共享)
+    if (
+      /\b[a-z0-9_]*(?:cached|body|payload|response)[a-z0-9_]*\b(?:\.[a-z0-9_]+)?\.(?:as_str\(\)\s*\.to_owned\(\)|as_bytes\(\)\s*\.to_vec\(\)|to_vec\(\))/i.test(
+        line,
+      ) &&
+      !hasIgnoreComment(lines, i, 'copy/rust-body-buffer-copy')
+    ) {
+      findings.push({
+        id: `copy:body-copy:${relPath}:${String(i + 1)}`,
+        dimension: 'copy',
+        severity: 'warn',
+        rule: 'copy/rust-body-buffer-copy',
+        file: relPath,
+        line: i + 1,
+        message: msg(
+          locale,
+          '对响应/缓存/请求体调用整块 String/Vec 拷贝 (.to_owned()/.to_vec()), 建议改用 Bytes/Arc 引用计数共享',
+          'Full String/Vec copy (.to_owned()/.to_vec()) of cached/request/response body; prefer ref-counted Bytes/Arc sharing',
+        ),
+        hint: msg(
+          locale,
+          '将缓存体存为 Bytes 或 Arc<str>, 响应时 clone() 句柄实现零拷贝',
+          'Store cached bodies as Bytes or Arc<str> and clone the handle for zero-copy responses',
+        ),
+      });
+    }
   }
 }
 

@@ -46,6 +46,27 @@ function checkEncodingMatch(
   return norm === expected;
 }
 
+async function measureWireBytes(
+  response: Response,
+  maxBytes: number,
+): Promise<number> {
+  const body = response.body;
+  if (body === null) return 0;
+  let total = 0;
+  const reader = body.getReader();
+  try {
+    while (total <= maxBytes) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      total += chunk.value.byteLength;
+    }
+    if (total > maxBytes) await reader.cancel().catch(() => {});
+  } finally {
+    reader.releaseLock();
+  }
+  return total;
+}
+
 async function probeSingleRoute(options: {
   targetUrl: string;
   route: HttpRouteCheck;
@@ -91,8 +112,14 @@ async function probeSingleRoute(options: {
       signal: controller.signal,
     });
     const ttfbMs = Math.max(0, Math.round(performance.now() - startedAt));
-    // 取消流式响应体防止大响应缓冲 OOM 与连接池句柄泄漏
-    await response.body?.cancel().catch(() => {});
+
+    let wireBytes: number | undefined;
+    if (route.maxWireBytes !== undefined) {
+      wireBytes = await measureWireBytes(response, route.maxWireBytes);
+    } else {
+      // 取消流式响应体防止大响应缓冲 OOM 与连接池句柄泄漏
+      await response.body?.cancel().catch(() => {});
+    }
 
     const headerMap = collectHeaderMap(response.headers);
     const contentEncoding = headerMap['content-encoding'] ?? null;
@@ -117,6 +144,13 @@ async function probeSingleRoute(options: {
     }
     if (maxTtfbMs !== undefined && ttfbMs > maxTtfbMs) {
       reasons.push(`TTFB ${ttfbMs}ms > ${maxTtfbMs}ms`);
+    }
+    if (
+      route.maxWireBytes !== undefined &&
+      wireBytes !== undefined &&
+      wireBytes > route.maxWireBytes
+    ) {
+      reasons.push(`wire ${wireBytes} B > ${route.maxWireBytes} B`);
     }
     if (!checkEncodingMatch(contentEncoding, expectEncoding)) {
       reasons.push(
@@ -144,6 +178,7 @@ async function probeSingleRoute(options: {
       status: response.status,
       ttfbMs,
       contentEncoding,
+      ...(wireBytes !== undefined ? { wireBytes } : {}),
       headers: headerMap,
       missingRequiredHeaders,
       missingWarnHeaders,

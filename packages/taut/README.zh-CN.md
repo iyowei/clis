@@ -18,9 +18,23 @@
 ## 用法
 
 ```ts
-import { diagnoseTaut } from '@iyowei/taut';
+import { diagnoseTaut, runTaut } from '@iyowei/taut';
 
 console.log(diagnoseTaut({ locale: 'zh' }));
+
+// 未提供运行态目标时默认维度为 ['dead', 'copy', 'artifact'];
+// 传入 runtime 选项后自动纳入 runtime 稳态采样维度
+const report = runTaut({
+  targetDir: '.',
+  runtime: {
+    command: 'my-server',
+    args: ['--port', '0'],
+    sampleWindowMs: 5000,
+    maxRssMb: 64,
+    maxGrowthMb: 8,
+  },
+});
+console.log(report.summary);
 ```
 
 ## 开发与文档

@@ -84,6 +84,8 @@ export interface HttpRouteProbeResult {
   readonly status: number;
   readonly ttfbMs: number;
   readonly contentEncoding: string | null;
+  /** 线缆字节数 (仅在配置 maxWireBytes 时测量) */
+  readonly wireBytes?: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly missingRequiredHeaders: readonly string[];
   readonly missingWarnHeaders: readonly string[];

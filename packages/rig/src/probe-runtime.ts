@@ -4,7 +4,9 @@
 import { execFile } from 'node:child_process';
 
 import { resolveExecutableOnPath } from './fs-scan.ts';
-import { buildReproCommand, getRuleTitle, pickText } from './rules.ts';
+import { makeRuntimeFinding, shouldRun } from './probe-runtime-shared.ts';
+import { collectRuntimeBudgetFindings } from './probe-runtime-stats.ts';
+import { pickText } from './rules.ts';
 import type {
   ProbeFinding,
   RigDeps,
@@ -13,15 +15,13 @@ import type {
   RigRuntimeTestConfig,
 } from './types.ts';
 
+export {
+  parseContainerStatsOutput,
+  parseDockerSizeBytes,
+} from './probe-runtime-stats.ts';
+
 const ESC = String.fromCharCode(0x1b);
 const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*m`);
-
-function shouldRun(
-  ruleId: string,
-  allowedRules?: ReadonlySet<string>,
-): boolean {
-  return allowedRules === undefined || allowedRules.has(ruleId);
-}
 
 function defaultExecFile(
   absBinPath: string,
@@ -92,24 +92,6 @@ function evaluateNdjsonLogs(lines: readonly string[]): {
   return { validJsonLines, nonJsonLines, hasAnsi };
 }
 
-function makeRuntimeFinding(
-  id: string,
-  status: 'PASS' | 'WARN' | 'FAIL' | 'SKIP',
-  locale: RigLocale,
-  detail: string,
-  owner: 'container-file' | 'app-code' | 'test-env',
-): ProbeFinding {
-  return {
-    id,
-    probe: 'twelve-factor',
-    status,
-    title: getRuleTitle(id, locale),
-    detail,
-    owner,
-    repro: buildReproCommand('twelve-factor', id),
-  };
-}
-
 function collectPostStopFindings(params: {
   readonly exitCode: number;
   readonly combinedLogs: readonly string[];
@@ -166,6 +148,39 @@ function collectPostStopFindings(params: {
   }
 }
 
+function pushMissingEngineFindings(input: {
+  readonly runtimeCfg: RigRuntimeTestConfig;
+  readonly locale: RigLocale;
+  readonly allowedRules?: ReadonlySet<string>;
+  readonly findings: ProbeFinding[];
+}): void {
+  const { runtimeCfg, locale, allowedRules, findings } = input;
+  const msg = pickText(
+    locale,
+    'PATH 中未检测到 podman 或 docker，无法执行 --runtime 容器实测',
+    'Neither podman nor docker found on PATH; cannot run --runtime checks',
+  );
+  const allRuntimeIds: string[] = [
+    '12f:runtime-readonly-boot',
+    '12f:runtime-json-stdout',
+    '12f:runtime-sigterm-exit0',
+  ];
+  if (runtimeCfg.memoryLimitMb !== undefined) {
+    allRuntimeIds.push('12f:runtime-memory-budget');
+  }
+  if (runtimeCfg.memoryGrowthLimitMb !== undefined) {
+    allRuntimeIds.push('12f:runtime-memory-growth');
+  }
+  if (runtimeCfg.cpuLimitPct !== undefined) {
+    allRuntimeIds.push('12f:runtime-cpu-budget');
+  }
+  for (const id of allRuntimeIds) {
+    if (shouldRun(id, allowedRules)) {
+      findings.push(makeRuntimeFinding(id, 'SKIP', locale, msg, 'test-env'));
+    }
+  }
+}
+
 export async function runLiveRuntimeChecks(input: {
   readonly targetDir: string;
   readonly containerfilePath: string | null;
@@ -189,20 +204,7 @@ export async function runLiveRuntimeChecks(input: {
 
   const engine = resolveContainerEngine(runtimeCfg.engine, resolveBin);
   if (engine === null) {
-    const msg = pickText(
-      locale,
-      'PATH 中未检测到 podman 或 docker，无法执行 --runtime 容器实测',
-      'Neither podman nor docker found on PATH; cannot run --runtime checks',
-    );
-    for (const id of [
-      '12f:runtime-readonly-boot',
-      '12f:runtime-json-stdout',
-      '12f:runtime-sigterm-exit0',
-    ]) {
-      if (shouldRun(id, allowedRules)) {
-        findings.push(makeRuntimeFinding(id, 'SKIP', locale, msg, 'test-env'));
-      }
-    }
+    pushMissingEngineFindings({ runtimeCfg, locale, allowedRules, findings });
     return { findings, evidence };
   }
 
@@ -315,6 +317,19 @@ export async function runLiveRuntimeChecks(input: {
           'container-file',
         ),
       );
+    }
+
+    if (isRunning) {
+      await collectRuntimeBudgetFindings({
+        execFn,
+        engineBinPath: engine.binPath,
+        containerName,
+        runtimeCfg,
+        locale,
+        allowedRules,
+        findings,
+        evidence,
+      });
     }
 
     const stopTimeout = String(runtimeCfg.stopTimeoutSec ?? 10);

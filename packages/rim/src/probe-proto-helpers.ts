@@ -59,6 +59,7 @@ export async function safeProtoRequest(options: {
   readonly followRedirects?: boolean;
   readonly timeoutMs: number;
   readonly readBody?: boolean;
+  readonly maxWireBytes?: number;
   readonly locale: RimLocale;
   readonly signal?: AbortSignal;
   readonly fetchFn?: typeof fetch;
@@ -318,6 +319,7 @@ export async function probeExtraHttpRoutes(options: {
             );
       const expectStatus = route.expectStatus ?? 200;
       const followRedirects = !(expectStatus >= 300 && expectStatus < 400);
+      const measureWireBytes = route.maxWireBytes !== undefined;
       const resp = await safeProtoRequest({
         url: resolvedUrl,
         method,
@@ -325,7 +327,15 @@ export async function probeExtraHttpRoutes(options: {
         allowLoopback: options.allowLoopback,
         followRedirects,
         timeoutMs: options.timeoutMs,
-        readBody: false,
+        readBody: measureWireBytes,
+        ...(measureWireBytes
+          ? {
+              maxWireBytes: Math.min(
+                4 * 1024 * 1024,
+                Math.max(256 * 1024, route.maxWireBytes! * 2),
+              ),
+            }
+          : {}),
         locale,
         signal: options.signal,
         fetchFn: options.fetchFn,
@@ -365,6 +375,12 @@ export async function probeExtraHttpRoutes(options: {
       }
       if (route.maxTtfbMs !== undefined && r.ttfbMs > route.maxTtfbMs) {
         reasons.push(`TTFB ${r.ttfbMs}ms > ${route.maxTtfbMs}ms`);
+      }
+      if (
+        route.maxWireBytes !== undefined &&
+        r.wireBytes > route.maxWireBytes
+      ) {
+        reasons.push(`wire ${r.wireBytes} B > ${route.maxWireBytes} B`);
       }
       if (!checkEncodingMatch(r.contentEncoding, route.expectEncoding)) {
         reasons.push(
@@ -406,6 +422,7 @@ export async function probeExtraHttpRoutes(options: {
         status: r.status,
         ttfbMs: r.ttfbMs,
         contentEncoding: r.contentEncoding,
+        ...(measureWireBytes ? { wireBytes: r.wireBytes } : {}),
         headers: r.headers,
         missingRequiredHeaders: missingHdrs,
         missingWarnHeaders: [],

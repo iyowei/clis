@@ -8,8 +8,14 @@ import { detectStacks, safeReadText } from './detect.ts';
 import { runArtifactProbe } from './probe-artifact.ts';
 import { runCopyProbe } from './probe-copy.ts';
 import { runDeadProbe } from './probe-dead.ts';
+import { runRuntimeProbe } from './probe-runtime.ts';
 import { defaultExec, probeTools } from './tools.ts';
-import { ALL_DIMENSIONS, msg, normalizeLocale } from './types.ts';
+import {
+  ALL_DIMENSIONS,
+  DEFAULT_DIMENSIONS,
+  msg,
+  normalizeLocale,
+} from './types.ts';
 import type {
   TautArtifactMetric,
   TautArtifactSizeDelta,
@@ -102,8 +108,14 @@ export function runTaut(options: TautOptions = {}): TautReport {
   const platform = options.platform ?? process.platform;
   const exec = options.exec ?? defaultExec;
   const strict = options.strict === true;
-  const selectedDims: readonly TautDimension[] =
-    options.only && options.only.length > 0 ? options.only : ALL_DIMENSIONS;
+  let selectedDims: readonly TautDimension[];
+  if (options.only && options.only.length > 0) {
+    selectedDims = options.only;
+  } else if (options.runtime !== undefined) {
+    selectedDims = ALL_DIMENSIONS;
+  } else {
+    selectedDims = DEFAULT_DIMENSIONS;
+  }
 
   const detectedStacks = detectStacks(targetDir, platform);
   const needsTools =
@@ -142,6 +154,15 @@ export function runTaut(options: TautOptions = {}): TautReport {
           platform,
           exec,
           homeDir: options.homeDir,
+        }),
+      );
+    } else if (dim === 'runtime') {
+      dimensions.push(
+        runRuntimeProbe({
+          runtime: options.runtime,
+          locale,
+          platform,
+          exec,
         }),
       );
     }

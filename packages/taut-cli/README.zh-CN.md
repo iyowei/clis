@@ -126,6 +126,10 @@ $bin = "$env:USERPROFILE\tools\clis\packages\taut-cli\bin"
 taut
 taut --json
 
+# 采样存量进程或派生命令的运行态内存/CPU 稳态
+taut --runtime-pid 1234 --runtime-max-rss-mb 32 --json
+taut --runtime-cmd my-server --runtime-arg server.js --runtime-window-ms 5000 --json
+
 # 查看或切换显示语言 (默认 system 自动跟随操作系统语言)
 taut lang
 taut lang zh
@@ -142,16 +146,28 @@ taut uninstall --dry-run
 
 ## 命令与旗标
 
-| 命令 / 旗标                  | 说明                                                                                             |
-| ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `taut lang [system\|en\|zh]` | 查看或持久化显示语言偏好 (`~/.config/taut/lang.json` / `%APPDATA%\taut\lang.json`)               |
-| `taut update`                | 自动识别安装来源升级到最新版 (`--check`、`--pm`、`--registry`、`--force`、`--verbose`、`--json`) |
-| `taut uninstall`             | 彻底卸载 CLI 与配置 (`--dry-run`、`--keep-config`、`-y/--yes`、`--pm`、`--verbose`、`--json`)    |
-| `--json`                     | 以结构化 JSON 输出至 `stdout`, 错误载荷输出至 `stderr`                                           |
-| `--lang <system\|en\|zh>`    | 单次覆盖显示语言                                                                                 |
-| `--`                         | 终止选项解析, 其后参数按位置参数处理                                                             |
-| `-V, --version`              | 输出当前版本号                                                                                   |
-| `-h, --help`                 | 显示帮助信息                                                                                     |
+| 命令 / 旗标                    | 说明                                                                                             |
+| ------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `taut lang [system\|en\|zh]`   | 查看或持久化显示语言偏好 (`~/.config/taut/lang.json` / `%APPDATA%\taut\lang.json`)               |
+| `taut update`                  | 自动识别安装来源升级到最新版 (`--check`、`--pm`、`--registry`、`--force`、`--verbose`、`--json`) |
+| `taut uninstall`               | 彻底卸载 CLI 与配置 (`--dry-run`、`--keep-config`、`-y/--yes`、`--pm`、`--verbose`、`--json`)    |
+| `--json`                       | 以结构化 JSON 输出至 `stdout`, 错误载荷输出至 `stderr`                                           |
+| `--only <dims>`                | 按逗号筛选运行维度 (`dead`、`copy`、`artifact`、`runtime`, 默认 `dead,copy,artifact`)            |
+| `--runtime-pid <pid>`          | 采样存量进程的 RSS 峰值、窗口增长、平均 CPU 与线程数峰值                                         |
+| `--runtime-cmd <cmd>`          | 零 shell 派生受测命令并采样, 结束后发送 `SIGTERM` 清理                                           |
+| `--runtime-arg <arg>`          | `--runtime-cmd` 的参数 (可重复传入)                                                              |
+| `--runtime-window-ms <ms>`     | 采样窗口毫秒数 (`1000..30000`, 默认 `5000`)                                                      |
+| `--runtime-interval-ms <ms>`   | 采样间隔毫秒数 (`100..5000`, 默认 `500`)                                                         |
+| `--runtime-max-rss-mb <mb>`    | RSS 峰值预算 (MiB)                                                                               |
+| `--runtime-max-anon-mb <mb>`   | `RssAnon` 峰值预算 (MiB, Linux `/proc`)                                                          |
+| `--runtime-max-cpu-pct <pct>`  | 平均 CPU 占用预算 (百分比, 单核满载 = `100`)                                                     |
+| `--runtime-max-growth-mb <mb>` | 采样窗口内 RSS 增长上限 (MiB, 默认 `16`)                                                         |
+| `--strict`                     | 严格门禁: 告警视同失败 (退出 `1`), 缺失必需第三方工具退出 `3`                                    |
+| `--diff <file>`                | 与历史 `--json` 报告基线对比                                                                     |
+| `--lang <system\|en\|zh>`      | 单次覆盖显示语言                                                                                 |
+| `--`                           | 终止选项解析, 其后参数按位置参数处理                                                             |
+| `-V, --version`                | 输出当前版本号                                                                                   |
+| `-h, --help`                   | 显示帮助信息                                                                                     |
 
 ## 退出码
 

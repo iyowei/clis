@@ -18,9 +18,23 @@ This package is a **pure programmable library** (no `bin` command). For the `tau
 ## Usage
 
 ```ts
-import { diagnoseTaut } from '@iyowei/taut';
+import { diagnoseTaut, runTaut } from '@iyowei/taut';
 
 console.log(diagnoseTaut({ locale: 'en' }));
+
+// Static dimensions default to ['dead', 'copy', 'artifact'].
+// Passing runtime options auto-selects all dimensions, including steady-state sampling.
+const report = runTaut({
+  targetDir: '.',
+  runtime: {
+    command: 'my-server',
+    args: ['--port', '0'],
+    sampleWindowMs: 5000,
+    maxRssMb: 64,
+    maxGrowthMb: 8,
+  },
+});
+console.log(report.summary);
 ```
 
 ## Development & Documentation

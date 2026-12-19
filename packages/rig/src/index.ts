@@ -31,6 +31,10 @@ export {
   type ParsedContainerfile,
 } from './parsers.ts';
 export {
+  parseContainerStatsOutput,
+  parseDockerSizeBytes,
+} from './probe-runtime.ts';
+export {
   ALL_PROBE_IDS,
   buildReproCommand,
   computeProbeStatus,

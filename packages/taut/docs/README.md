@@ -5,11 +5,11 @@
 > 配套 CLI 薄壳包文档: [packages/taut-cli/docs/README.md](../../taut-cli/docs/README.md)
 > 返回仓库级总索引: [docs/README.md](../../../docs/README.md)
 
-`taut` 是面向人机共用的代码与运行态反向体检门禁, 补齐 `clis` 集合仓「外缘 `rim` × 运维 `rig` × 内功 `taut`」确定性体检三支柱: 以第三方成熟工具为第一优先, 覆盖 0 死代码、0 冗余依赖与特性、废弃 API、0 拷贝热边界与发行产物新鲜度/纯净度体检, 并通过统一 `--json` / `--strict` / `--diff` 协议供人类开发者与 AI Agent 闭环消费。
+`taut` 是面向人机共用的代码与运行态反向体检门禁, 补齐 `clis` 集合仓「外缘 `rim` × 运维 `rig` × 内功 `taut`」确定性体检三支柱: 以第三方成熟工具为第一优先, 覆盖 0 死代码、0 冗余依赖与特性、废弃 API、0 拷贝热边界、运行态内存/CPU 稳态与发行产物新鲜度/纯净度体检, 并通过统一 `--json` / `--strict` / `--diff` 协议供人类开发者与 AI Agent 闭环消费。
 
 ## 设计文档
 
-- [系统架构、三支柱边界与第三方优先探针协议](designs/taut-architecture.md): 定位边界 (`rim` / `rig` / `taut`)、5 维演进路线、第三方工具编排矩阵、废弃 API 与未引用 Cargo feature 静态体检规则、退出码与基线 `--diff` 契约。
+- [系统架构、三支柱边界与第三方优先探针协议](designs/taut-architecture.md): 定位边界 (`rim` / `rig` / `taut`)、维度演进路线、第三方工具编排矩阵、废弃 API 与未引用 Cargo feature 静态体检规则、运行态 `runtime` 稳态探针协议、退出码与基线 `--diff` 契约。
 
 ## 产品架构决策记录 (ADR)
 

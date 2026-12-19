@@ -85,6 +85,7 @@ rim init --yes
 - **三编码真实线缆字节**: 分别发 `identity`、`gzip`、`br` 真实请求, 精确计量压缩后的线缆字节 (即使响应为 `chunked` 也能准确测量), 未开压缩或缺少 Brotli 时提醒。
 - **缓存与条件验证**: 检查 `Vary: Accept-Encoding`、`ETag` / `Last-Modified`、`Cache-Control` (HTML 误设 `immutable` 或缺失 `Cache-Control` 时告警), 并实发 `If-None-Match` 验证 `304 Not Modified`。
 - **首包预算与预加载**: 对照 QUIC (`12 KB`) 与 TCP IW10 (`14.6 KB`) 首包基线以及配置中的 `htmlBrBytes` / `totalCriticalBrBytes` 预算, 自动识别 HTML `<link rel="preload">` 与 HTTP `Link` 头预加载资源并汇总体积。
+- **单路由线缆字节预算**: `http.routes[].maxWireBytes` 对 API/SSE 水合接口 (如 `/api/summary`、`/api/history?range=14d&format=col2`) 按真实线缆字节 (含 `gzip` / `br` 压缩体积) 设置硬上限。
 - **HTTP/2 与 HTTP/3 (QUIC) 路径 MTU 探测**: 针对 HTTPS 站点在 `ci`/`full` 档位下用本机 Chrome 分别测试 H2 与 H3 加载, 捕捉 QUIC 路径 MTU 黑洞与协商回退。
 
 ### 2. `sec` (安全响应头、CSP3 与原生 TLS)

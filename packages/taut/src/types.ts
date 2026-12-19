@@ -7,7 +7,7 @@ export type TautLocale = 'zh' | 'en';
 export type TautStackId =
   'rust' | 'ts-bun' | 'ts-node' | 'swift' | 'macos-native';
 
-export type TautDimension = 'dead' | 'copy' | 'artifact';
+export type TautDimension = 'dead' | 'copy' | 'artifact' | 'runtime';
 
 export type TautSeverity = 'error' | 'warn' | 'info';
 
@@ -67,6 +67,8 @@ export interface TautDimensionResult {
   readonly missingTools: readonly TautToolInfo[];
   readonly findings: readonly TautFinding[];
   readonly artifacts?: readonly TautArtifactMetric[];
+  readonly runtime?: TautRuntimeMetrics;
+  readonly reason?: string;
 }
 
 export interface TautDoctorReport {
@@ -114,6 +116,40 @@ export interface TautReport {
   readonly diff?: TautBaselineDiff;
 }
 
+export interface TautRuntimeOptions {
+  /** 采样已运行进程 PID (与 command 二选一, 同时存在时优先 pid) */
+  readonly pid?: number;
+  /** 启动并采样的可执行文件路径/名称 (无 shell) */
+  readonly command?: string;
+  /** 传给 command 的参数数组 */
+  readonly args?: readonly string[];
+  /** 采样窗口毫秒数 (1000..30000, 默认 5000) */
+  readonly sampleWindowMs?: number;
+  /** 采样间隔毫秒数 (100..5000, 默认 500) */
+  readonly sampleIntervalMs?: number;
+  /** 最大常驻内存 RSS 预算 (MiB) */
+  readonly maxRssMb?: number;
+  /** 最大匿名堆内存 RssAnon 预算 (MiB, Linux /proc 可用时生效) */
+  readonly maxAnonMb?: number;
+  /** 最大平均 CPU 占用百分比 (单核满载 = 100) */
+  readonly maxCpuPct?: number;
+  /** 窗口内 RSS 增长上限 (MiB, 默认 16) */
+  readonly maxGrowthMb?: number;
+}
+
+export interface TautRuntimeMetrics {
+  readonly pid: number;
+  readonly platform: NodeJS.Platform;
+  readonly samples: number;
+  readonly windowMs: number;
+  readonly rssMbMax: number;
+  readonly rssMbLast: number;
+  readonly anonMbMax: number | null;
+  readonly growthMb: number;
+  readonly cpuPctAvg: number;
+  readonly threadsMax: number;
+}
+
 export interface TautOptions {
   readonly targetDir?: string;
   readonly only?: readonly TautDimension[];
@@ -123,12 +159,21 @@ export interface TautOptions {
   readonly platform?: NodeJS.Platform;
   readonly exec?: TautExecFn;
   readonly homeDir?: string;
+  readonly runtime?: TautRuntimeOptions;
 }
+
+/** 默认 Phase 1 维度 (runtime 为可选 Phase 2 维度: 未显式请求或未提供 runtime 目标时不强制运行) */
+export const DEFAULT_DIMENSIONS: readonly TautDimension[] = [
+  'dead',
+  'copy',
+  'artifact',
+] as const;
 
 export const ALL_DIMENSIONS: readonly TautDimension[] = [
   'dead',
   'copy',
   'artifact',
+  'runtime',
 ] as const;
 
 export function msg(locale: TautLocale, zh: string, en: string): string {

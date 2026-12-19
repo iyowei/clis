@@ -85,6 +85,7 @@ Every check below ships directly inside `rim` and runs with no extra global CLI 
 - **Exact 3-encoding wire bytes**: issues real `identity`, `gzip`, and `br` GET requests and measures exact compressed bytes on the wire (works accurately even for chunked responses); warns when compression or Brotli is missing.
 - **Caching & revalidation**: checks `Vary: Accept-Encoding`, `ETag` / `Last-Modified`, and `Cache-Control` (warns if HTML is marked `immutable` or missing `Cache-Control`), and sends `If-None-Match` to verify `304 Not Modified`.
 - **First-packet budgets & preloads**: checks against QUIC (`12 KB`) / TCP IW10 (`14.6 KB`) guidelines plus custom hard limits (`htmlBrBytes`, `totalCriticalBrBytes`) across HTML and preloaded assets (`<link rel="preload">` and HTTP `Link` headers).
+- **Per-route wire budgets**: `http.routes[].maxWireBytes` enforces an exact wire-byte ceiling on API/SSE-hydration endpoints (e.g. `/api/summary`, `/api/history?range=14d&format=col2`) including compressed responses.
 - **HTTP/2 vs HTTP/3 (QUIC) path MTU probe**: on HTTPS targets in `ci`/`full`, compares H2 and H3 loads in headless Chrome to catch QUIC path MTU blackholes and silent protocol fallbacks.
 
 ### 2. `sec` (Security Headers, CSP3 & Native TLS)

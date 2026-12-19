@@ -34,6 +34,29 @@ console.log(
 );
 ```
 
+## Live runtime resource budgets
+
+Combining `rig . --runtime` with `.rig.json` `runtime` budgets samples the temporary read-only container via `stats --no-stream` and enforces steady-state resource limits:
+
+```json
+{
+  "runtime": {
+    "enabled": true,
+    "memoryLimitMb": 32,
+    "memoryGrowthLimitMb": 4,
+    "cpuLimitPct": 5,
+    "statsIntervalMs": 1000
+  }
+}
+```
+
+- `12f:runtime-memory-budget`: peak memory (`MiB`) within `runtime.memoryLimitMb`.
+- `12f:runtime-memory-growth`: memory growth between two samples within `runtime.memoryGrowthLimitMb`.
+- `12f:runtime-cpu-budget`: container CPU percentage within `runtime.cpuLimitPct`.
+- `container:oci-healthcheck`: warns when a `Containerfile` defines `HEALTHCHECK`, which OCI image format drops; declare healthchecks in `compose.yaml` or build with the `docker` format instead.
+
+The library also exports the pure helpers `parseDockerSizeBytes` and `parseContainerStatsOutput` for custom `--runtime` pipelines.
+
 ## Development & Documentation
 
 - [Development guide](https://github.com/iyowei/clis/blob/main/docs/development.md)

@@ -32,6 +32,7 @@
   - `raw` / `gzip` / `br` 三编码真实 `GET` 精确线缆字节对比 (兼容 chunked 响应);
   - `Vary: Accept-Encoding`、`ETag`、`Last-Modified`、`Cache-Control` (拦截 HTML `immutable`) 与实发 `If-None-Match` 的 `304 Not Modified` 验证;
   - 首包预算校验 (QUIC `12 KB` / TCP IW10 `14.6 KB` + `budgets.htmlBrBytes` / `budgets.totalCriticalBrBytes` 硬门禁) 及 HTML `<link rel="preload">` / HTTP `Link` 预加载体积汇总;
+  - 附加路由 (`http.routes[]`) 逐路由核验状态码、`TTFB`、压缩编码与响应头, 配置 `maxWireBytes` 时按真实线缆字节 (含 `gzip`/`br` 压缩体积) 校验单路由流量预算;
   - 原生 Chrome CDP HTTP/2 (`--disable-quic`) vs HTTP/3 QUIC (`--enable-quic --origin-to-force-quic-on`) 路径 MTU 黑洞探针 (HTTPS 自动启用, HTTP 或无浏览器优雅 `SKIP`)。
 - **`sec` (`probe-sec.ts` + `probe-sec-csp.ts` + `probe-sec-tls.ts`)**:
   - 严格 CSP3 解析 (支持逗号分隔多策略交集, 独立校验 `script-src`/`script-src-elem`/`script-src-attr` 与 `style-src`/`style-src-elem`/`style-src-attr`, 拦截裸 `'unsafe-inline'` 与 JS `'unsafe-eval'`, 放行 `'wasm-unsafe-eval'`; 当 `script-src` 已零裸 `'unsafe-inline'`/零 `'unsafe-eval'` 且 `style-src-elem` 已收敛, 仅保留 `style-src-attr 'unsafe-inline'` 时不再误报宽泛 `sec:csp-style-unsafe-inline`; 审计 `frame-ancestors` / `base-uri` / `object-src`);
@@ -69,7 +70,7 @@
 ## 5. 配置契约 (`.rim.json`)
 
 - **发现顺序**: `--config` > `RIM_CONFIG` > `.rim.json` > `rim.config.json` > `.rimrc.json` > `package.json#rim`。
-- **核心字段**: `name`、`baseUrl` / `url`、`routes[]`、`preset`、`siteProfile` (`landing` | `app` | `docs-spa`)、`devices[]`、`outDir`、`noiseRetries`、`local` (`requireFiles[]` / `requireFilesHint` / `startCommand[]` / `port` / `healthPath` / `startupTimeoutMs` / `env`)、`bridge`、`budgets` (`htmlBrBytes` / `totalCriticalBrBytes` / `lighthouse`)、`waivers[]` (`{ ruleId, reason, probe? }`)、`proto`、`sec`、`perf` (`enabled` / `noiseRetries` / `mobile` / `desktop`)、`quality`、`load`、`http`、`smoke`。
+- **核心字段**: `name`、`baseUrl` / `url`、`routes[]`、`preset`、`siteProfile` (`landing` | `app` | `docs-spa`)、`devices[]`、`outDir`、`noiseRetries`、`local` (`requireFiles[]` / `requireFilesHint` / `startCommand[]` / `port` / `healthPath` / `startupTimeoutMs` / `env`)、`bridge`、`budgets` (`htmlBrBytes` / `totalCriticalBrBytes` / `lighthouse`)、`waivers[]` (`{ ruleId, reason, probe? }`)、`proto`、`sec`、`perf` (`enabled` / `noiseRetries` / `mobile` / `desktop`)、`quality`、`load`、`http` (`enabled` / `maxTtfbMs` / `requireEncoding` / `requireSecurityHeaders` / `warnSecurityHeaders` / `routes[]`: `path` / `method` / `expectStatus` / `expectEncoding` / `requireHeaders` / `maxTtfbMs` / `maxWireBytes`)、`smoke`。
 
 ## 6. 安全信任边界 (`security.ts`)
 

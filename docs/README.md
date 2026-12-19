@@ -41,7 +41,7 @@
   - 主包 / API 包 (`@iyowei/slim`, `packages/slim`): [包 README](../packages/slim/README.zh-CN.md);
   - CLI 薄壳包 (`@iyowei/slim-cli`, `packages/slim-cli`, 命令 `slim`): [CLI README](../packages/slim-cli/README.zh-CN.md)。
 - **`taut` (代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净), 双包, 待首发 `private: true`)**:
-  - 主包 / API 包 (`@iyowei/taut`, `packages/taut`): [主包文档入口](../packages/taut/docs/README.md) (含 `rim` × `rig` × `taut` 三支柱边界、第三方优先探针矩阵、废弃 API / 未引用 Cargo feature / 0 拷贝 / 产物新鲜度体检与产品 ADR `0052`);
+  - 主包 / API 包 (`@iyowei/taut`, `packages/taut`): [主包文档入口](../packages/taut/docs/README.md) (含 `rim` × `rig` × `taut` 三支柱边界、第三方优先探针矩阵、废弃 API / 未引用 Cargo feature / 0 拷贝 / 产物新鲜度 / 运行态内存与 CPU 稳态体检与产品 ADR `0052`);
   - CLI 薄壳包 (`@iyowei/taut-cli`, `packages/taut-cli`, 命令 `taut`): [CLI 包文档入口](../packages/taut-cli/docs/README.md) (命令面、退出码与 `--json` / `--strict` / `--diff` 契约)。
 - **`@iyowei/cli-updater` (仓内私有共享库)**: 为仓内全部 CLI 提供统一 `update` 自更新与 `uninstall` 卸载引擎 (跨一键脚本 / Homebrew / `bun` / `npm` / `pnpm` / `yarn` / `volta` 识别安装源并隔离执行更新或清理, 源码位于 `packages/cli-updater/`, 不对外发布; 见 [包级文档入口](../packages/cli-updater/docs/README.md) / [README](../packages/cli-updater/README.md))。
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。
