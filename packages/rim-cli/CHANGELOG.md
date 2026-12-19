@@ -1,3 +1,15 @@
+## @iyowei/rim-cli [1.1.2](https://github.com/iyowei/clis/compare/@iyowei/rim-cli@1.1.1...@iyowei/rim-cli@1.1.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* 加固 rim HTML 扫描、CDP 限流与文件写入安全（ReDoS/软链） ([c147cd1](https://github.com/iyowei/clis/commit/c147cd16ff03709cba03a847eba831ba1bb947e1))
+
+
+### Dependencies
+
+* **@iyowei/rim:** upgraded to 1.1.2
+
 ## @iyowei/rim-cli [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/rim-cli@1.1.0...@iyowei/rim-cli@1.1.1) (2026-12-08)
 
 
