@@ -1,3 +1,10 @@
+## @iyowei/rim [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/rim@1.1.0...@iyowei/rim@1.1.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* 加固 rim HTML 扫描、CDP 限流与文件写入安全（ReDoS/软链） ([c147cd1](https://github.com/iyowei/clis/commit/c147cd16ff03709cba03a847eba831ba1bb947e1))
+
 # @iyowei/rim [1.1.0](https://github.com/iyowei/clis/compare/@iyowei/rim@1.0.0...@iyowei/rim@1.1.0) (2026-12-08)
 
 
