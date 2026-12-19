@@ -33,7 +33,8 @@
     "test": "turbo run test && bun test ./scripts/",
     "bench": "turbo run bench",
     "ci": "bun scripts/ci.ts",
-    "ci:remote": "bun scripts/ci-remote.ts"
+    "ci:remote": "bun scripts/ci-remote.ts",
+    "preflight:release": "bun scripts/preflight-release.ts"
   },
   "devDependencies": {
     "@lidofinance/multi-semantic-release": "1.0.3",

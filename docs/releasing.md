@@ -44,6 +44,10 @@
    bun run format
    bun run ci
    ```
+   涉及发布面 (`package.json` / `verify-release.ts` / `assets` / 新包等) 变更时, 在干净提交后补跑本地发布预检, 提前拦截 `npm pack` 白名单漂移与 `bun.lock` 失配:
+   ```shell
+   bun run preflight:release
+   ```
 3. **推送至 `main`**:
    ```shell
    git push origin main
