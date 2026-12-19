@@ -1,3 +1,10 @@
+## @iyowei/codd-cli [1.11.2](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.11.1...@iyowei/codd-cli@1.11.2) (2026-12-19)
+
+
+### Dependencies
+
+* **@iyowei/codd:** upgraded to 1.8.2
+
 ## @iyowei/codd-cli [1.11.1](https://github.com/iyowei/clis/compare/@iyowei/codd-cli@1.11.0...@iyowei/codd-cli@1.11.1) (2026-12-19)
 
 
