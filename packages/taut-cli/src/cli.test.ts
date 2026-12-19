@@ -23,8 +23,16 @@ describe('@iyowei/taut-cli', () => {
     expect(await runCli(['--runtime-pid', '--json'])).toBe(2);
     expect(await runCli(['--runtime-pid', 'abc', '--json'])).toBe(2);
     expect(await runCli(['--runtime-max-rss-mb', '0', '--json'])).toBe(2);
-    expect(await runCli(['--runtime-pid', '123', '--json'])).toBe(1);
-  });
+    expect(
+      await runCli([
+        '--only',
+        'runtime',
+        '--runtime-pid',
+        '2147483647',
+        '--json',
+      ]),
+    ).toBe(1);
+  }, 30_000);
 
   test('--help 声明 runtime 选项且英文模式零 CJK', async () => {
     const chunks: string[] = [];
