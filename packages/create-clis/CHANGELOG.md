@@ -1,3 +1,10 @@
+## create-clis [2.0.3](https://github.com/iyowei/clis/compare/create-clis@2.0.2...create-clis@2.0.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* 加固 create-clis 词汇校验、环境剥离与格式化性能 ([4f098dd](https://github.com/iyowei/clis/commit/4f098ddef307ce6736015266f0503ff3561a2e2f))
+
 ## create-clis [2.0.2](https://github.com/iyowei/clis/compare/create-clis@2.0.1...create-clis@2.0.2) (2026-12-08)
 
 
