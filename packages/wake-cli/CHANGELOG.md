@@ -1,3 +1,15 @@
+## @iyowei/wake-cli [1.1.4](https://github.com/iyowei/clis/compare/@iyowei/wake-cli@1.1.3...@iyowei/wake-cli@1.1.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* 净化 wake、fan-cli 与 doze 终端输出并限制配置体积（OSC 52/1 MiB） ([67b7ea8](https://github.com/iyowei/clis/commit/67b7ea82b31bafed29186caa0d574a529509c714))
+
+
+### Dependencies
+
+* **@iyowei/wake:** upgraded to 1.1.3
+
 ## @iyowei/wake-cli [1.1.3](https://github.com/iyowei/clis/compare/@iyowei/wake-cli@1.1.2...@iyowei/wake-cli@1.1.3) (2026-12-08)
 
 
