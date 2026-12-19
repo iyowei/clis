@@ -1,3 +1,10 @@
+# @iyowei/rim [1.2.0](https://github.com/iyowei/clis/compare/@iyowei/rim@1.1.2...@iyowei/rim@1.2.0) (2026-12-19)
+
+
+### Features
+
+* 沉淀运行态资源与流量预算体检到 taut / rig / rim ([494ec9f](https://github.com/iyowei/clis/commit/494ec9fa63a64410d28c66914b74596903f96088))
+
 ## @iyowei/rim [1.1.2](https://github.com/iyowei/clis/compare/@iyowei/rim@1.1.1...@iyowei/rim@1.1.2) (2026-12-19)
 
 
