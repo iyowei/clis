@@ -1,3 +1,10 @@
+## @iyowei/sweep [1.1.2](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.1.1...@iyowei/sweep@1.1.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* 加固 sweep 规则匹配、安全闸与删除链路（ReDoS/TOCTOU） ([342d2cb](https://github.com/iyowei/clis/commit/342d2cb1b6723f7b9bfeed2a8b9c6c25b911a0c3))
+
 ## @iyowei/sweep [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/sweep@1.1.0...@iyowei/sweep@1.1.1) (2026-12-05)
 
 
