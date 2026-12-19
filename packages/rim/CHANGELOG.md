@@ -1,3 +1,10 @@
+## @iyowei/rim [1.1.2](https://github.com/iyowei/clis/compare/@iyowei/rim@1.1.1...@iyowei/rim@1.1.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* 补齐 rim 发布白名单并增加真实 npm pack 对齐测试 ([d6d2cdd](https://github.com/iyowei/clis/commit/d6d2cdd86ed2ae1477bbb453e5a196d35d4f3672))
+
 ## @iyowei/rim [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/rim@1.1.0...@iyowei/rim@1.1.1) (2026-12-19)
 
 
