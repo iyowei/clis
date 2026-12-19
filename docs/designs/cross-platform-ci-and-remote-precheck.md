@@ -3,7 +3,7 @@
 ## 目录
 
 - [1. 本地全绿上 CI 照挂的真实原因](#1-本地全绿上-ci-照挂的真实原因)
-- [2. 把 GitHub Actions 踩坑压成 16 条静态红线](#2-把-github-actions-踩坑压成-16-条静态红线)
+- [2. 把 GitHub Actions 踩坑压成 19 条静态红线](#2-把-github-actions-踩坑压成-19-条静态红线)
 - [3. 锁文件对齐与 OIDC 发布凭据前置拦截](#3-锁文件对齐与-oidc-发布凭据前置拦截)
 - [4. 单源步骤清单与三路 CI 分工](#4-单源步骤清单与三路-ci-分工)
 - [5. 隔离 HOME 与宿主机探测诱饵](#5-隔离-home-与宿主机探测诱饵)
@@ -21,9 +21,9 @@
 
 这几次事故逼出了一条简单的工程铁律: 本地跑全绿只是在同一台 macOS 上对着同一堆既有缓存自嗨, 不能靠人脑记规矩防重演。凡是能被脚本静态扫描或环境隔离抓出来的坑, 一律写死进本地物理闸门; 本地硬件和内核无论如何模拟不出来的差异, 推送前直接通过 SSH 扔到真实 Windows 和 Linux 宿主机跑一遍。
 
-## 2. 把 GitHub Actions 踩坑压成 16 条静态红线
+## 2. 把 GitHub Actions 踩坑压成 19 条静态红线
 
-很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` (协同 `scripts/lib/lint-cross-platform-hooks.ts`、`scripts/lib/lint-cross-platform-mask.ts` 与 `scripts/lib/lint-cross-platform-scan.ts`) 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 与远端真机上摔过的 16 类坑钉死在本地。
+很多跨平台问题其实不需要等到上虚拟机才能发现, 它们在源码里就长着固定的危险写法。`scripts/lint-cross-platform.ts` (协同 `scripts/lib/lint-cross-platform-hooks.ts`、`scripts/lib/lint-cross-platform-mask.ts` 与 `scripts/lib/lint-cross-platform-scan.ts`) 作为 `lint:platform` 并行只读闸门挂在 `scripts/ci.ts` 里, 每次本地预演和 `pre-push` 都会把全仓脚本、源码与测试扫一遍, 专门把在 GitHub Actions 与远端真机上摔过的 19 类坑钉死在本地。
 
 其中有三类坑哪怕老手也很容易大意踩中:
 
@@ -31,7 +31,7 @@
 - **macOS 代理扫描超时 (`darwin-usr-bin-make`)**: 测试里想跑一下 `make`, 随手写个 `make` 或 `/usr/bin/make`, 本地机器因为早就装好命令行工具、路径也在缓存里, 毫秒级就过了; 到了 macOS 隔离 `HOME` 的冷启动虚拟机上, `/usr/bin/make` 其实是交给 `xcrun` (macOS 定位 Xcode 命令行工具的代理跳板程序) 分发的空壳, 冷启动下会满系统扫描工具链导致直接卡超时, 必须改调 `/Library/Developer/CommandLineTools/usr/bin/make` 或走依赖注入桩。
 - **Windows 命令行字符天花板 (`python-inline-arg`)**: Windows 底层创建进程的原生接口 `CreateProcessW` 整条命令行上限只有 32,767 个字符。测试要是用模板往 `python -c` 里塞大段内联代码, 在 POSIX 上跑得好好的, 到 Windows 一旦撑破上限就会以 `status: null` 静默崩溃, 所以超过 120 字符的内联字面量以外的动态参数一律禁传, 改写进临时文件或走标准输入。
 
-除了这三条最反直觉的写法, 完整 16 条红线覆盖了从环境变量回退、路径切分、`shim` (包管理器生成的命令包装入口, 在 POSIX 下是软链或脚本, Windows 下则是 `.cmd` 与 `.ps1` 包装文件)、Windows 裸名 `cwd` 劫持、PowerShell `-Command` 传参陷阱、macOS 伪终端回显、Windows 只读句柄 `fsync`、原生编解码/子进程超时余量到跨测试文件直接 `import` 防止 Bun 重复注册用例的全链路拦截,
+除了这三条最反直觉的写法, 完整 19 条红线覆盖了从环境变量回退、路径切分、`shim` (包管理器生成的命令包装入口, 在 POSIX 下是软链或脚本, Windows 下则是 `.cmd` 与 `.ps1` 包装文件)、Windows 裸名 `cwd` 劫持、PowerShell `-Command` 传参陷阱、macOS 伪终端回显、Windows 只读句柄 `fsync`、原生编解码/子进程超时余量到跨测试文件直接 `import` 防止 Bun 重复注册用例的全链路拦截,
 
 | 规则号                        | 拦截对象                                                                                                                                                       | 真实踩坑诱因                                                                                       |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -51,6 +51,9 @@
 | `win32-bare-exec-cwd`         | 生产源码裸名调用 `reg.exe` / `powershell.exe` / `git` 等系统命令                                                                                               | Windows `CreateProcessW` 优先检索当前工作目录 `cwd`, 引发二进制劫持                                |
 | `pwsh-command-args`           | PowerShell `-Command` 脚本混用 `$args[...]` 传后续参数                                                                                                         | PowerShell `-Command` 将后续参数按空格拼入脚本而非绑定 `$args`, 必报语法错                         |
 | `no-cross-test-import`        | 测试文件直接 `import` 另一个 `*.test.*` 文件                                                                                                                   | Bun 测试运行器会在导入方重复注册被导入文件的全部 `test()`, 引发并发串扰与重复执行                  |
+| `test-runtime-fixed-pid`      | 测试向 `--runtime-pid` 传固定小整数                                                                                                                            | macOS/CI runner 上该 PID 真实存在时探测会挂满 5s 采样窗口触发超时                                  |
+| `test-sh-naked-shift`         | 测试夹具中的 `#!/bin/sh` 脚本裸用 `shift` 且无 `$#`/`$1` 条件守卫                                                                                              | Linux `dash` 在 `$#=0` 时 `shift` 退出码 2, 击穿假 `redis-cli` 等夹具脚本                          |
+| `test-temp-path-posix-style`  | 对 `mkdtemp` 真实临时目录调用 `removeTargets`/`validateTargets` 时硬编码 `POSIX_STYLE`                                                                         | Windows 路径分隔符不同, 嵌套根删除/校验断言在真机失败, 须用 `nativeStyle()`                        |
 
 确实有些跨平台语义暂时没法靠文本规则静态拦住, 比如单测构建固定路径样例时必须显式传递 `POSIX_STYLE` / `WIN32_STYLE` 并让 `platform` 参数贯穿内部逻辑, Windows 下对比 `LCOV` (行覆盖率标准报告格式, 源码行以 `SF:` 开头) 路径前缀要忽略盘符大小写, 以及把 `AppleSMC` 与 `LaunchDaemon` 一类系统专属接口解耦成可注入参数等, 这些都收口在 [AGENTS.md](../../AGENTS.md) 的防线清单里作为编码纪律人工守住。
 
@@ -122,3 +125,4 @@ GitHub Actions 上每个任务装依赖都强制带 `--frozen-lockfile`。以前
 | 2026-12-04 | 同步第 13 条 `win32-fsync-readonly-fd` 红线、11 项并行只读闸门 (`lint:tools`/`lint:c`)、三路 CI 分工 (`verify-macos` 含 `lint:c`)、`smoke:install` `EBADPLATFORM` 校验与第 7 节目录锚点                                                                                                                                                                            |
 | 2026-12-07 | 补强 `test-subprocess-timeout` 静态扫描 (`lint-cross-platform-mask.ts` / `lint-cross-platform-scan.ts`): 文件级 UTF-16 词法屏蔽 (兼容 emoji、多行/嵌套模板 `${...}` 与正则/注释)、同文件泛型/箭头辅助函数 4 跳权重与循环/内层超时传递、嵌套 `test.skipIf(...)` 与 Bun 选项对象超时解析, 并在 `create-clis` `tier.e2e.test.ts` 中对两档生成模板实跑 `lint:platform` |
 | 2026-12-19 | 扩充第 16 条红线 `no-cross-test-import` 与原生编解码超时扫描; 同步 `ci:remote` Rust `target/` 缓存保留、`.cargo/bin`/`perl` 非登录 shell `PATH` 注入及远端 Windows (`nasm`/`perl`) 与 Linux (`libegl-dev`) 真机预演沉淀                                                                                                                                            |
+| 2026-12-20 | 扩充第 17~19 条红线 `test-runtime-fixed-pid` / `test-sh-naked-shift` / `test-temp-path-posix-style`, 新增 `bun run preflight:release` 本地发布预检脚本与 `rim-cli` 真实 `npm pack` 白名单对齐测试                                                                                                                                                                  |
