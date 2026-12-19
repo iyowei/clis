@@ -1,3 +1,10 @@
+# create-clis [2.1.0](https://github.com/iyowei/clis/compare/create-clis@2.0.3...create-clis@2.1.0) (2026-12-19)
+
+
+### Features
+
+* 扩充跨平台静态闸门至 19 项红线 ([586b987](https://github.com/iyowei/clis/commit/586b987ea790f57f3bbc853fd9e218cb6eb66ce0))
+
 ## create-clis [2.0.3](https://github.com/iyowei/clis/compare/create-clis@2.0.2...create-clis@2.0.3) (2026-12-19)
 
 
