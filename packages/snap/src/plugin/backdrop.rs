@@ -1,5 +1,6 @@
 use rayon::prelude::*;
 
+use crate::coords::PhysicalRect;
 use crate::plugin::{ToolGroup, ToolMeta};
 
 #[must_use]
@@ -424,6 +425,258 @@ fn rounded_box_sdf(dx: f32, dy: f32, half_w: f32, half_h: f32, radius: f32) -> f
     }
 }
 
+/// 在交互叠加层的 `0xFFRRGGBB` 缓冲中实时所见即所得预览背景美化 (`Backdrop`):
+/// 复刻导出链 `apply_backdrop_rgba` 的渐变 / 自模糊背衬、柔和卡片投影与前景圆角/异形蒙版合成,
+/// 仅修改选区外扩 `padding_px` 范围内的可见像素, 返回受影响的屏幕区域供增量脏区追踪.
+#[must_use]
+pub fn render_backdrop_preview_argb(
+    buf: &mut [u32],
+    mon_w: u32,
+    mon_h: u32,
+    sel: PhysicalRect,
+    cfg: &BackdropConfig,
+    shape_mask: Option<&[u8]>,
+    fg_scratch: &mut [u32],
+) -> Option<PhysicalRect> {
+    if cfg.style == BackdropStyle::None || sel.w == 0 || sel.h == 0 || mon_w == 0 || mon_h == 0 {
+        return None;
+    }
+    let stride = mon_w as usize;
+    let total_needed = stride.saturating_mul(mon_h as usize);
+    if buf.len() < total_needed {
+        return None;
+    }
+    let sx0 = sel.x.max(0) as usize;
+    let sy0 = sel.y.max(0) as usize;
+    let fg_w = sel.w as usize;
+    let fg_h = sel.h as usize;
+    let fg_len = fg_w.saturating_mul(fg_h);
+    if sx0 + fg_w > stride || sy0 + fg_h > mon_h as usize || fg_scratch.len() < fg_len {
+        return None;
+    }
+
+    let pad = i32::try_from(cfg.padding_px()).unwrap_or(0);
+    let out_x = sel.x.saturating_sub(pad);
+    let out_y = sel.y.saturating_sub(pad);
+    let out_w = sel.w.saturating_add(cfg.padding_px().saturating_mul(2));
+    let out_h = sel.h.saturating_add(cfg.padding_px().saturating_mul(2));
+    if out_w == 0 || out_h == 0 {
+        return None;
+    }
+
+    let vis_x0 = out_x.clamp(0, i32::try_from(mon_w).unwrap_or(i32::MAX)) as usize;
+    let vis_y0 = out_y.clamp(0, i32::try_from(mon_h).unwrap_or(i32::MAX)) as usize;
+    let vis_x1 = out_x
+        .saturating_add(i32::try_from(out_w).unwrap_or(0))
+        .clamp(0, i32::try_from(mon_w).unwrap_or(i32::MAX)) as usize;
+    let vis_y1 = out_y
+        .saturating_add(i32::try_from(out_h).unwrap_or(0))
+        .clamp(0, i32::try_from(mon_h).unwrap_or(i32::MAX)) as usize;
+    if vis_x1 <= vis_x0 || vis_y1 <= vis_y0 {
+        return None;
+    }
+
+    // 复用调用方 `ScratchU32` 暂存当前选区前景 (稳态 0 B 堆分配, macOS 匿名 mmap 零 xzone 残留)
+    let fg_argb = &mut fg_scratch[..fg_len];
+    for ry in 0..fg_h {
+        let src_start = (sy0 + ry) * stride + sx0;
+        fg_argb[ry * fg_w..(ry + 1) * fg_w].copy_from_slice(&buf[src_start..src_start + fg_w]);
+    }
+
+    // 若为 SelfBlur, 构建与导出一致的 <=96px 3 趟盒式模糊背景小图 (<0.3ms)
+    let blur_grid: Option<(Vec<[f32; 3]>, usize, usize)> = if cfg.style == BackdropStyle::SelfBlur {
+        let small_w = sel.w.clamp(16, 96) as usize;
+        let small_h = ((u64::from(sel.h) * (small_w as u64)) / u64::from(sel.w.max(1)))
+            .clamp(16, 96) as usize;
+        let mut small = vec![[0.0_f32; 3]; small_w * small_h];
+        for sy in 0..small_h {
+            let fy = ((((sy as f32) + 0.5) * (fg_h as f32) / (small_h as f32))
+                .clamp(0.0, (fg_h - 1) as f32)) as usize;
+            for sx in 0..small_w {
+                let fx = ((((sx as f32) + 0.5) * (fg_w as f32) / (small_w as f32))
+                    .clamp(0.0, (fg_w - 1) as f32)) as usize;
+                let idx = fy * fg_w + fx;
+                let px = fg_argb[idx];
+                let a = shape_mask
+                    .and_then(|m| m.get(idx).copied())
+                    .map_or(1.0_f32, |v| f32::from(v) / 255.0);
+                let r = f32::from(((px >> 16) & 0xff) as u8);
+                let g = f32::from(((px >> 8) & 0xff) as u8);
+                let b = f32::from((px & 0xff) as u8);
+                small[sy * small_w + sx] = [
+                    r * a + 44.0 * (1.0 - a),
+                    g * a + 50.0 * (1.0 - a),
+                    b * a + 64.0 * (1.0 - a),
+                ];
+            }
+        }
+        let br = 5_i32;
+        let mut tmp = vec![[0.0_f32; 3]; small.len()];
+        let sw_i = small_w as i32;
+        let sh_i = small_h as i32;
+        for _ in 0..3 {
+            for y in 0..sh_i {
+                let row = (y as usize) * small_w;
+                for x in 0..sw_i {
+                    let mut acc = [0.0_f32; 3];
+                    let mut cnt = 0.0_f32;
+                    for k in -br..=br {
+                        let nx = (x + k).clamp(0, sw_i - 1) as usize;
+                        let p = small[row + nx];
+                        acc[0] += p[0];
+                        acc[1] += p[1];
+                        acc[2] += p[2];
+                        cnt += 1.0;
+                    }
+                    tmp[row + (x as usize)] = [acc[0] / cnt, acc[1] / cnt, acc[2] / cnt];
+                }
+            }
+            for y in 0..sh_i {
+                for x in 0..sw_i {
+                    let mut acc = [0.0_f32; 3];
+                    let mut cnt = 0.0_f32;
+                    for k in -br..=br {
+                        let ny = (y + k).clamp(0, sh_i - 1) as usize;
+                        let p = tmp[ny * small_w + (x as usize)];
+                        acc[0] += p[0];
+                        acc[1] += p[1];
+                        acc[2] += p[2];
+                        cnt += 1.0;
+                    }
+                    small[(y as usize) * small_w + (x as usize)] =
+                        [acc[0] / cnt, acc[1] / cnt, acc[2] / cnt];
+                }
+            }
+        }
+        Some((small, small_w, small_h))
+    } else {
+        None
+    };
+
+    let (c0, c1) = cfg.style.preview_colors();
+    let r0 = f32::from(c0[0]);
+    let g0 = f32::from(c0[1]);
+    let b0 = f32::from(c0[2]);
+    let dr = f32::from(c1[0]) - r0;
+    let dg = f32::from(c1[1]) - g0;
+    let db = f32::from(c1[2]) - b0;
+    let w_denom = (out_w.saturating_sub(1)).max(1) as f32;
+    let h_denom = (out_h.saturating_sub(1)).max(1) as f32;
+
+    let pad_f = cfg.padding_px() as f32;
+    let radius = cfg.corner_radius_px().min((sel.w.min(sel.h) as f32) * 0.45);
+    let half_w = (sel.w as f32) * 0.5;
+    let half_h = (sel.h as f32) * 0.5;
+    let card_cx = (sel.x as f32) + half_w;
+    let card_cy = (sel.y as f32) + half_h;
+    let shadow_dy = (pad_f * 0.24).clamp(4.0, 22.0);
+    let shadow_spread = (pad_f * 0.55).clamp(8.0, 38.0);
+    let shadow_cy = card_cy + shadow_dy;
+
+    let sx1 = sx0 + fg_w;
+    let sy1 = sy0 + fg_h;
+    let r_ceil = (radius.ceil() as usize + 1).min(fg_w / 2).min(fg_h / 2);
+
+    buf[vis_y0 * stride..vis_y1 * stride]
+        .par_chunks_mut(stride)
+        .enumerate()
+        .for_each(|(off_y, row)| {
+            let vy = vis_y0 + off_y;
+            let oy = (vy as i32) - out_y;
+            let vy_t = ((oy as f32) / h_denom) * 0.42;
+            let py_f = (vy as f32) + 0.5;
+            let in_sel_y = vy >= sy0 && vy < sy1;
+            let fy = vy.saturating_sub(sy0);
+            let in_corner_y = in_sel_y && radius > 0.5 && (fy < r_ceil || fy >= fg_h - r_ceil);
+
+            for (vx, dst) in row[vis_x0..vis_x1].iter_mut().enumerate() {
+                let vx = vis_x0 + vx;
+                let ox = (vx as i32) - out_x;
+
+                // 1. 背景色 (SelfBlur 双线性采样 或 对角渐变)
+                let (mut br, mut bg, mut bb) = if let Some((ref small, sw, sh)) = blur_grid {
+                    let u = ((ox.max(0) as f32) / (out_w.max(1) as f32)) * ((sw - 1) as f32);
+                    let v = ((oy.max(0) as f32) / (out_h.max(1) as f32)) * ((sh - 1) as f32);
+                    let x0 = (u.floor() as usize).min(sw - 1);
+                    let x1 = (x0 + 1).min(sw - 1);
+                    let y0 = (v.floor() as usize).min(sh - 1);
+                    let y1 = (y0 + 1).min(sh - 1);
+                    let wx = u - (x0 as f32);
+                    let wy = v - (y0 as f32);
+                    let p00 = small[y0 * sw + x0];
+                    let p10 = small[y0 * sw + x1];
+                    let p01 = small[y1 * sw + x0];
+                    let p11 = small[y1 * sw + x1];
+                    let ch = |i: usize| {
+                        let top = p00[i] + (p10[i] - p00[i]) * wx;
+                        let bot = p01[i] + (p11[i] - p01[i]) * wx;
+                        (top + (bot - top) * wy) * 0.90 + 10.0
+                    };
+                    (ch(0), ch(1), ch(2))
+                } else {
+                    let xt = ((ox as f32) / w_denom) * 0.58;
+                    let t = (xt + vy_t).clamp(0.0, 1.0);
+                    (r0 + dr * t, g0 + dg * t, b0 + db * t)
+                };
+
+                // 2. 柔和卡片投影 (与 draw_soft_card_shadow 数学等价)
+                let px_f = (vx as f32) + 0.5;
+                let sdist =
+                    rounded_box_sdf(px_f - card_cx, py_f - shadow_cy, half_w, half_h, radius);
+                if sdist < shadow_spread {
+                    let norm = (sdist.max(0.0) / shadow_spread).clamp(0.0, 1.0);
+                    let falloff = (1.0 - norm) * (1.0 - norm);
+                    let inv = 1.0 - falloff * 0.32;
+                    br *= inv;
+                    bg *= inv;
+                    bb *= inv;
+                }
+
+                // 3. 前景合成 (圆角裁切 + 可选异形蒙版)
+                if in_sel_y && vx >= sx0 && vx < sx1 {
+                    let fx = vx - sx0;
+                    let corner_cov = if in_corner_y && (fx < r_ceil || fx >= fg_w - r_ceil) {
+                        let d =
+                            rounded_box_sdf(px_f - card_cx, py_f - card_cy, half_w, half_h, radius);
+                        (0.5 - d).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let mask_cov = shape_mask
+                        .and_then(|m| m.get(fy * fg_w + fx).copied())
+                        .map_or(1.0_f32, |v| f32::from(v) / 255.0);
+                    let cov = corner_cov * mask_cov;
+                    if cov > 0.001 {
+                        let fg_px = fg_argb[fy * fg_w + fx];
+                        if cov >= 0.999 {
+                            *dst = 0xFF00_0000 | (fg_px & 0x00FF_FFFF);
+                            continue;
+                        }
+                        let fr = f32::from(((fg_px >> 16) & 0xff) as u8);
+                        let fg_g = f32::from(((fg_px >> 8) & 0xff) as u8);
+                        let fb = f32::from((fg_px & 0xff) as u8);
+                        let inv = 1.0 - cov;
+                        br = fr * cov + br * inv;
+                        bg = fg_g * cov + bg * inv;
+                        bb = fb * cov + bb * inv;
+                    }
+                }
+
+                let rr = br.round().clamp(0.0, 255.0) as u32;
+                let gg = bg.round().clamp(0.0, 255.0) as u32;
+                let bb_u = bb.round().clamp(0.0, 255.0) as u32;
+                *dst = 0xFF00_0000 | (rr << 16) | (gg << 8) | bb_u;
+            }
+        });
+
+    Some(PhysicalRect {
+        x: i32::try_from(vis_x0).unwrap_or(0),
+        y: i32::try_from(vis_y0).unwrap_or(0),
+        w: u32::try_from(vis_x1 - vis_x0).unwrap_or(1),
+        h: u32::try_from(vis_y1 - vis_y0).unwrap_or(1),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +697,84 @@ mod tests {
         let (padded, w1, h1) = apply_backdrop_rgba(&fg, 40, 30, &cfg);
         assert_eq!((w1, h1), (80, 70));
         assert_eq!(padded.len(), 80 * 70 * 4);
+    }
+
+    #[test]
+    fn live_backdrop_preview_paints_padding_and_respects_corner_radius() {
+        let mon_w = 160_u32;
+        let mon_h = 120_u32;
+        let sel = PhysicalRect {
+            x: 40,
+            y: 30,
+            w: 80,
+            h: 60,
+        };
+        let mut buf_sharp = vec![0xFF10_1010_u32; (mon_w * mon_h) as usize];
+        for y in sel.y..sel.y + sel.h as i32 {
+            for x in sel.x..sel.x + sel.w as i32 {
+                buf_sharp[(y as usize) * (mon_w as usize) + (x as usize)] = 0xFF20_2020;
+            }
+        }
+        let mut buf_round = buf_sharp.clone();
+
+        let sharp_cfg = BackdropConfig {
+            style: BackdropStyle::SunsetPeach,
+            padding_pt: 16.0,
+            corner_radius_pt: 0.0,
+            scale: 1.0,
+        };
+        let round_cfg = BackdropConfig {
+            corner_radius_pt: 18.0,
+            ..sharp_cfg
+        };
+        let mut scratch = vec![0_u32; (sel.w * sel.h) as usize];
+        let vis = render_backdrop_preview_argb(
+            &mut buf_sharp,
+            mon_w,
+            mon_h,
+            sel,
+            &sharp_cfg,
+            None,
+            &mut scratch,
+        )
+        .expect("visible backdrop rect");
+        assert_eq!(
+            vis,
+            PhysicalRect {
+                x: 24,
+                y: 14,
+                w: 112,
+                h: 92,
+            }
+        );
+        render_backdrop_preview_argb(
+            &mut buf_round,
+            mon_w,
+            mon_h,
+            sel,
+            &round_cfg,
+            None,
+            &mut scratch,
+        )
+        .expect("visible rounded backdrop rect");
+
+        // 外扩边距区已着上暖色渐变, 而外围暗幕区未被破坏
+        let pad_px = buf_sharp[18 * (mon_w as usize) + 30];
+        assert_ne!(
+            pad_px, 0xFF10_1010,
+            "padding ring should show backdrop gradient"
+        );
+        assert_eq!(
+            buf_sharp[2 * (mon_w as usize) + 2],
+            0xFF10_1010,
+            "outside backdrop bounds must stay untouched"
+        );
+        // 选区左上角极点: 直角下保留前景深灰, 圆角下露出渐变底色
+        let corner_idx = (sel.y as usize) * (mon_w as usize) + (sel.x as usize);
+        assert_eq!(buf_sharp[corner_idx], 0xFF20_2020);
+        assert_ne!(
+            buf_round[corner_idx], 0xFF20_2020,
+            "rounded corner should reveal backdrop gradient at corner vertex"
+        );
     }
 }

@@ -733,6 +733,143 @@ impl DrawPrimitive {
             Self::Arrow { .. } | Self::PixelateStroke { .. } | Self::MarkerStroke { .. } => {}
         }
     }
+
+    /// 围绕图元自身几何中心等比放大/缩小 (供任意标注元素的鼠标滚轮缩放使用).
+    /// `factor > 1.0` 放大, `< 1.0` 缩小; 返回值表示图元是否发生实际尺寸变化.
+    pub fn scale_uniform(&mut self, factor: f32, max_w: f32, max_h: f32) -> bool {
+        if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() < 1e-4 {
+            return false;
+        }
+        let f = factor.clamp(0.5, 2.0);
+        let cw = max_w.max(24.0);
+        let ch = max_h.max(24.0);
+        let before = self.clone();
+
+        match self {
+            Self::Arrow {
+                start,
+                end,
+                stroke_px,
+                ..
+            } => {
+                let mx = (start.x + end.x) * 0.5;
+                let my = (start.y + end.y) * 0.5;
+                let hx = (end.x - start.x) * 0.5;
+                let hy = (end.y - start.y) * 0.5;
+                let cur_len = (hx * 2.0).hypot(hy * 2.0);
+                let next_len = (cur_len * f).clamp(12.0, cw.hypot(ch).max(24.0));
+                if cur_len > 1e-3 {
+                    let ratio = next_len / cur_len;
+                    start.x = (mx - hx * ratio).clamp(0.0, cw);
+                    start.y = (my - hy * ratio).clamp(0.0, ch);
+                    end.x = (mx + hx * ratio).clamp(0.0, cw);
+                    end.y = (my + hy * ratio).clamp(0.0, ch);
+                }
+                let stroke_ratio = 1.0 + (f - 1.0) * 0.6;
+                *stroke_px = (*stroke_px * stroke_ratio).clamp(1.5, 36.0);
+            }
+            Self::ShapeAnnotate {
+                x,
+                y,
+                w,
+                h,
+                stroke_px,
+                ..
+            } => {
+                let cx = *x + *w * 0.5;
+                let cy = *y + *h * 0.5;
+                let nw = (*w * f).clamp(12.0, cw);
+                let nh = (*h * f).clamp(12.0, ch);
+                *x = (cx - nw * 0.5).clamp(0.0, (cw - nw).max(0.0));
+                *y = (cy - nh * 0.5).clamp(0.0, (ch - nh).max(0.0));
+                *w = nw;
+                *h = nh;
+                let stroke_ratio = 1.0 + (f - 1.0) * 0.45;
+                *stroke_px = (*stroke_px * stroke_ratio).clamp(1.5, 36.0);
+            }
+            Self::PixelateRect { x, y, w, h, .. } | Self::SpotlightHighlight { x, y, w, h, .. } => {
+                let cx = *x + *w * 0.5;
+                let cy = *y + *h * 0.5;
+                let nw = (*w * f).clamp(12.0, cw);
+                let nh = (*h * f).clamp(12.0, ch);
+                *x = (cx - nw * 0.5).clamp(0.0, (cw - nw).max(0.0));
+                *y = (cy - nh * 0.5).clamp(0.0, (ch - nh).max(0.0));
+                *w = nw;
+                *h = nh;
+            }
+            Self::TextSticker {
+                pos, text, font_px, ..
+            } => {
+                let (old_w, old_h) = measure_text_sticker(text, *font_px);
+                let next_font = (*font_px * f).clamp(12.0, 160.0);
+                let (new_w, new_h) = measure_text_sticker(text, next_font);
+                pos.x = (pos.x + (old_w - new_w) * 0.5).clamp(0.0, (cw - new_w).max(0.0));
+                pos.y = (pos.y + (old_h - new_h) * 0.5).clamp(0.0, (ch - new_h).max(0.0));
+                *font_px = next_font;
+            }
+            Self::MarkerStroke {
+                points,
+                width_px,
+                snapped,
+                ..
+            } => {
+                if !points.is_empty() {
+                    let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                        (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for p in points.iter() {
+                        min_x = min_x.min(p.x);
+                        min_y = min_y.min(p.y);
+                        max_x = max_x.max(p.x);
+                        max_y = max_y.max(p.y);
+                    }
+                    let cx = (min_x + max_x) * 0.5;
+                    let cy = (min_y + max_y) * 0.5;
+                    if *snapped && points.len() == 2 {
+                        let half_w = ((max_x - min_x) * 0.5 * f).clamp(6.0, cw * 0.5);
+                        points[0].x = (cx - half_w).clamp(0.0, cw);
+                        points[1].x = (cx + half_w).clamp(0.0, cw);
+                    } else {
+                        for p in points.iter_mut() {
+                            p.x = (cx + (p.x - cx) * f).clamp(0.0, cw);
+                            p.y = (cy + (p.y - cy) * f).clamp(0.0, ch);
+                        }
+                    }
+                }
+                *width_px = (*width_px * f).clamp(6.0, 180.0);
+            }
+            Self::StepCounter { radius_px, .. } => {
+                *radius_px = (*radius_px * f).clamp(10.0, 72.0);
+            }
+            Self::CalloutSticker { size_px, .. } | Self::EmojiSticker { size_px, .. } => {
+                *size_px = (*size_px * f).clamp(22.0, 260.0);
+            }
+            Self::PixelateStroke {
+                points, radius_px, ..
+            } => {
+                if !points.is_empty() {
+                    let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                        (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for p in points.iter() {
+                        min_x = min_x.min(p.x);
+                        min_y = min_y.min(p.y);
+                        max_x = max_x.max(p.x);
+                        max_y = max_y.max(p.y);
+                    }
+                    let cx = (min_x + max_x) * 0.5;
+                    let cy = (min_y + max_y) * 0.5;
+                    for p in points.iter_mut() {
+                        p.x = (cx + (p.x - cx) * f).clamp(0.0, cw);
+                        p.y = (cy + (p.y - cy) * f).clamp(0.0, ch);
+                    }
+                }
+                *radius_px = (*radius_px * f).clamp(6.0, 140.0);
+            }
+            Self::MagnifierLoupe { radius_px, .. } => {
+                *radius_px = (*radius_px * f).clamp(20.0, 320.0);
+            }
+        }
+        *self != before
+    }
 }
 
 fn point_segment_dist(p: CanvasLocalPt, a: CanvasLocalPt, b: CanvasLocalPt) -> f32 {
@@ -825,6 +962,16 @@ impl SceneHistory {
     }
 
     pub fn commit_replace(&mut self, edits: Vec<(u64, DrawPrimitive, DrawPrimitive)>) -> bool {
+        self.commit_replace_coalesced(edits, false)
+    }
+
+    /// 提交替换操作; 当 `coalesce == true` 且栈顶同为针对完全相同 ID 集合的 `Replace` 时, 保留初始 `before` 并更新 `after`,
+    /// 使连续鼠标滚轮缩放可在一次 `Cmd+Z` 中完整撤销.
+    pub fn commit_replace_coalesced(
+        &mut self,
+        edits: Vec<(u64, DrawPrimitive, DrawPrimitive)>,
+        coalesce: bool,
+    ) -> bool {
         if edits.is_empty() {
             return false;
         }
@@ -836,6 +983,20 @@ impl SceneHistory {
             if let Some(it) = self.items.iter_mut().find(|i| i.id == *id) {
                 it.primitive = after.clone();
             }
+        }
+        if coalesce
+            && let Some(SceneCommand::Replace(prev_edits)) = self.undo_stack.last_mut()
+            && prev_edits.len() == edits.len()
+            && prev_edits
+                .iter()
+                .zip(&edits)
+                .all(|((pid, _, _), (nid, _, _))| pid == nid)
+        {
+            for (prev, (_, _, next_after)) in prev_edits.iter_mut().zip(edits) {
+                prev.2 = next_after;
+            }
+            self.redo_stack.clear();
+            return true;
         }
         self.undo_stack.push(SceneCommand::Replace(edits));
         self.redo_stack.clear();
@@ -934,18 +1095,6 @@ impl SceneHistory {
                         && it.primitive.hit_test(pt, tol)
                 })
             })
-            .map(|it| it.id)
-    }
-
-    #[must_use]
-    pub fn hit_test_top_matching<F>(&self, pt: CanvasLocalPt, tol: f32, pred: F) -> Option<u64>
-    where
-        F: Fn(&DrawPrimitive) -> bool,
-    {
-        self.items
-            .iter()
-            .rev()
-            .find(|it| pred(&it.primitive) && it.primitive.hit_test(pt, tol))
             .map(|it| it.id)
     }
 
@@ -1281,5 +1430,137 @@ mod tests {
             }
             _ => panic!("expected StepCounter"),
         }
+    }
+
+    #[test]
+    fn scale_uniform_resizes_every_annotation_kind_and_coalesces_wheel_undo() {
+        use crate::plugin::{ArrowStyle, StickerKind};
+
+        let samples: Vec<DrawPrimitive> = vec![
+            DrawPrimitive::Arrow {
+                start: CanvasLocalPt { x: 80.0, y: 80.0 },
+                end: CanvasLocalPt { x: 180.0, y: 120.0 },
+                color: [255, 59, 48, 255],
+                stroke_px: 4.0,
+                style: ArrowStyle::Single,
+            },
+            DrawPrimitive::ShapeAnnotate {
+                kind: AnnotateShapeKind::Rect,
+                filled: false,
+                x: 60.0,
+                y: 60.0,
+                w: 120.0,
+                h: 80.0,
+                color: [255, 59, 48, 255],
+                stroke_px: 4.0,
+            },
+            DrawPrimitive::TextSticker {
+                pos: CanvasLocalPt { x: 100.0, y: 100.0 },
+                text: "测试文字".to_string(),
+                color: [255, 59, 48, 255],
+                font_px: 28.0,
+            },
+            DrawPrimitive::MarkerStroke {
+                points: vec![
+                    CanvasLocalPt { x: 80.0, y: 80.0 },
+                    CanvasLocalPt { x: 200.0, y: 80.0 },
+                ],
+                color: [255, 214, 10, 200],
+                width_px: 18.0,
+                snapped: true,
+            },
+            DrawPrimitive::StepCounter {
+                center: CanvasLocalPt { x: 140.0, y: 140.0 },
+                number: 1,
+                color: [255, 59, 48, 255],
+                radius_px: 18.0,
+            },
+            DrawPrimitive::CalloutSticker {
+                center: CanvasLocalPt { x: 160.0, y: 160.0 },
+                size_px: 48.0,
+                kind: StickerKind::Exclamation,
+                color: [255, 59, 48, 255],
+                pointer_angle: None,
+            },
+            DrawPrimitive::EmojiSticker {
+                center: CanvasLocalPt { x: 180.0, y: 180.0 },
+                size_px: 52.0,
+                emoji: "🎉".to_string(),
+            },
+            DrawPrimitive::PixelateRect {
+                x: 60.0,
+                y: 60.0,
+                w: 100.0,
+                h: 80.0,
+                block_px: 12,
+            },
+            DrawPrimitive::PixelateStroke {
+                points: vec![
+                    CanvasLocalPt { x: 80.0, y: 80.0 },
+                    CanvasLocalPt { x: 160.0, y: 120.0 },
+                ],
+                radius_px: 16.0,
+                block_px: 12,
+            },
+            DrawPrimitive::SpotlightHighlight {
+                x: 60.0,
+                y: 60.0,
+                w: 140.0,
+                h: 90.0,
+                corner_radius_px: 8.0,
+                dim_alpha: 130,
+                show_outline: true,
+            },
+            DrawPrimitive::MagnifierLoupe {
+                center: CanvasLocalPt { x: 200.0, y: 200.0 },
+                sample_center: CanvasLocalPt { x: 200.0, y: 200.0 },
+                radius_px: 64.0,
+                zoom: 2.0,
+                border_px: 4.0,
+            },
+        ];
+
+        for orig in samples {
+            let mut grown = orig.clone();
+            assert!(grown.scale_uniform(1.25, 800.0, 600.0), "grow {orig:?}");
+            let b0 = orig.bounds();
+            let b1 = grown.bounds();
+            assert!(
+                b1.width() > b0.width() || b1.height() > b0.height(),
+                "expected bounds growth for {orig:?}: {b0:?} -> {b1:?}"
+            );
+
+            let mut shrunk = orig.clone();
+            assert!(shrunk.scale_uniform(0.8, 800.0, 600.0), "shrink {orig:?}");
+            let b2 = shrunk.bounds();
+            assert!(
+                b2.width() < b0.width() || b2.height() < b0.height(),
+                "expected bounds shrink for {orig:?}: {b0:?} -> {b2:?}"
+            );
+        }
+
+        // 连续滚轮缩放合并为单条 Undo 记录, 一次 undo 即完整回到初始尺寸
+        let mut hist = SceneHistory::new();
+        let initial = DrawPrimitive::EmojiSticker {
+            center: CanvasLocalPt { x: 100.0, y: 100.0 },
+            size_px: 48.0,
+            emoji: "🚀".to_string(),
+        };
+        let id = hist.push_op(AnnotationOp {
+            tool_id: "builtin.emoji",
+            primitives: vec![initial.clone()],
+        })[0];
+
+        let mut step1 = initial.clone();
+        step1.scale_uniform(1.1, 600.0, 400.0);
+        assert!(hist.commit_replace_coalesced(vec![(id, initial.clone(), step1.clone())], false));
+
+        let mut step2 = step1.clone();
+        step2.scale_uniform(1.1, 600.0, 400.0);
+        assert!(hist.commit_replace_coalesced(vec![(id, step1, step2.clone())], true));
+        assert_eq!(hist.items()[0].primitive, step2);
+
+        assert!(hist.undo());
+        assert_eq!(hist.items()[0].primitive, initial);
     }
 }

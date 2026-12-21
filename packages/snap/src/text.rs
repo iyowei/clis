@@ -27,6 +27,7 @@ type GlyphEntry = (Metrics, Box<[u8]>);
 struct ComplexLineVariant {
     size_key: u32,
     mono: bool,
+    bold: bool,
     width: u32,
     height: u32,
     alpha: Box<[u8]>,
@@ -44,11 +45,6 @@ impl MacComplexLineCache {
             static_entries: HashMap::with_capacity(48),
             dynamic_entries: HashMap::with_capacity(32),
         }
-    }
-
-    fn clear(&mut self) {
-        self.static_entries.clear();
-        self.dynamic_entries.clear();
     }
 
     /// 识别拖拽期高频变动的纯数值/尺寸/坐标/色值标签 (如 `"1920 × 1080"`, `"#1E2430"`, `"2.0×"`),
@@ -86,7 +82,13 @@ impl MacComplexLineCache {
         has_digit
     }
 
-    fn get(&self, text: &str, size_key: u32, mono: bool) -> Option<&ComplexLineVariant> {
+    fn get(
+        &self,
+        text: &str,
+        size_key: u32,
+        mono: bool,
+        bold: bool,
+    ) -> Option<&ComplexLineVariant> {
         let map = if Self::is_dynamic_metric_label(text) {
             &self.dynamic_entries
         } else {
@@ -94,14 +96,16 @@ impl MacComplexLineCache {
         };
         map.get(text)?
             .iter()
-            .find(|v| v.size_key == size_key && v.mono == mono)
+            .find(|v| v.size_key == size_key && v.mono == mono && v.bold == bold)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert(
         &mut self,
         text: &str,
         size_key: u32,
         mono: bool,
+        bold: bool,
         width: u32,
         height: u32,
         alpha: Box<[u8]>,
@@ -117,7 +121,7 @@ impl MacComplexLineCache {
         let variants = map.entry(text.to_string()).or_default();
         if let Some(existing) = variants
             .iter_mut()
-            .find(|v| v.size_key == size_key && v.mono == mono)
+            .find(|v| v.size_key == size_key && v.mono == mono && v.bold == bold)
         {
             existing.width = width;
             existing.height = height;
@@ -126,6 +130,7 @@ impl MacComplexLineCache {
             variants.push(ComplexLineVariant {
                 size_key,
                 mono,
+                bold,
                 width,
                 height,
                 alpha,
@@ -303,24 +308,16 @@ impl TextEngine {
         })
     }
 
-    /// 释放已缓存的光栅化位图, 供热待机回落空闲态时归还堆内存.
+    /// 仅清理会话期间产生的动态坐标/色值徽章缓存, 保留静态 HUD/工具栏标签字形以加速热待机下次首帧唤醒.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn clear_cache(&self) {
+    pub fn clear_dynamic_cache(&self) {
         #[cfg(target_os = "macos")]
         {
             let mut guard = self
                 .complex_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.clear();
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let mut guard = self
-                .glyph_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.clear();
+            guard.dynamic_entries.clear();
         }
     }
 
@@ -431,16 +428,16 @@ impl TextEngine {
                 .complex_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(v) = guard.get(text, size_key, mono) {
+            if let Some(v) = guard.get(text, size_key, mono, false) {
                 return Some((v.width, v.height));
             }
         }
-        let (w, h, alpha) = rasterize_complex_line_macos(text, size_px, mono)?;
+        let (w, h, alpha) = rasterize_complex_line_macos(text, size_px, mono, false)?;
         let mut guard = self
             .complex_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(text, size_key, mono, w, h, alpha);
+        guard.insert(text, size_key, mono, false, w, h, alpha);
         Some((w, h))
     }
 
@@ -481,6 +478,124 @@ impl TextEngine {
         }
     }
 
+    /// 按通用「光学视觉中心」(`alpha_optical_center`, 融合不透明度加权质心与紧凑墨迹外框中心)
+    /// 将单行文本精准居中到 `(cx, cy)`, 自动消除 `"1"`/`"4"`/`"7"`/`"▶"` 等非对称字形的视觉偏心.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_centered_ink(
+        &self,
+        pm: &mut PixmapMut<'_>,
+        text: &str,
+        cx: f32,
+        cy: f32,
+        size_px: f32,
+        color: [u8; 4],
+        mono: bool,
+        bold: bool,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if Self::should_use_macos_native_line(text) {
+                let size_key = (size_px * 10.0).round().max(10.0) as u32;
+                let blit_centered = |pm: &mut PixmapMut<'_>, alpha: &[u8], bw: u32, bh: u32| {
+                    let (opt_cx, opt_cy) = alpha_optical_center(alpha, bw, bh)
+                        .unwrap_or((bw as f32 * 0.5, bh as f32 * 0.5));
+                    let x0 = (cx - opt_cx).round() as i32;
+                    let y0 = (cy - opt_cy).round() as i32;
+                    blit_alpha_mask(pm, alpha, bw, bh, x0, y0, color);
+                };
+                {
+                    let guard = self
+                        .complex_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(v) = guard.get(text, size_key, mono, bold) {
+                        blit_centered(pm, &v.alpha, v.width, v.height);
+                        return;
+                    }
+                }
+                if let Some((bw, bh, alpha)) =
+                    rasterize_complex_line_macos(text, size_px, mono, bold)
+                {
+                    blit_centered(pm, &alpha, bw, bh);
+                    let mut guard = self
+                        .complex_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.insert(text, size_key, mono, bold, bw, bh, alpha);
+                    return;
+                }
+            }
+            let (tw, th) = self.measure(text, size_px, mono);
+            self.draw(pm, text, cx - tw * 0.5, cy - th * 0.5, size_px, color, mono);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = bold;
+            if self.ui_font().is_none() && self.mono_font().is_none() {
+                let (tw, th) = self.measure(text, size_px, mono);
+                self.draw(pm, text, cx - tw * 0.5, cy - th * 0.5, size_px, color, mono);
+                return;
+            }
+            let ascent = self
+                .ui_font()
+                .or_else(|| self.mono_font())
+                .and_then(|f| f.horizontal_line_metrics(size_px))
+                .map_or(size_px * 0.82, |m| m.ascent);
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            let mut sum_w = 0.0_f64;
+            let mut sum_wx = 0.0_f64;
+            let mut sum_wy = 0.0_f64;
+            let mut pen_x = 0.0_f32;
+            for ch in text.chars() {
+                if let Some((_, font, gid)) = self.pick_font_slot_gid(ch, mono) {
+                    let (m, bitmap) = font.rasterize_indexed(gid, size_px);
+                    if m.width > 0 && m.height > 0 {
+                        let gx0 = pen_x + m.xmin as f32;
+                        let gy0 = ascent - (m.height as f32) - (m.ymin as f32);
+                        for row in 0..m.height {
+                            for col in 0..m.width {
+                                let cov = bitmap[row * m.width + col];
+                                if cov >= 16 {
+                                    let px = gx0 + col as f32;
+                                    let py = gy0 + row as f32;
+                                    min_x = min_x.min(px);
+                                    max_x = max_x.max(px + 1.0);
+                                    min_y = min_y.min(py);
+                                    max_y = max_y.max(py + 1.0);
+                                    let w = f64::from(cov);
+                                    sum_w += w;
+                                    sum_wx += w * (f64::from(px) + 0.5);
+                                    sum_wy += w * (f64::from(py) + 0.5);
+                                }
+                            }
+                        }
+                    }
+                    pen_x += m.advance_width;
+                } else {
+                    pen_x += size_px * 0.55;
+                }
+            }
+            if min_x < max_x && min_y < max_y && sum_w > 0.0 {
+                let bbox_cx = (min_x + max_x) * 0.5;
+                let bbox_cy = (min_y + max_y) * 0.5;
+                let mass_cx = (sum_wx / sum_w) as f32;
+                let mass_cy = (sum_wy / sum_w) as f32;
+                let opt_cx = mass_cx * 0.72 + bbox_cx * 0.28;
+                let opt_cy = mass_cy * 0.35 + bbox_cy * 0.65;
+                self.draw(pm, text, cx - opt_cx, cy - opt_cy, size_px, color, mono);
+            } else {
+                let (tw, th) = self.measure(text, size_px, mono);
+                self.draw(pm, text, cx - tw * 0.5, cy - th * 0.5, size_px, color, mono);
+            }
+        }
+    }
+
     /// 以左上角 `(x, y)` 为锚点绘制抗锯齿文本至预乘 RGBA `PixmapMut`.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -507,18 +622,20 @@ impl TextEngine {
                         .complex_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(v) = guard.get(text, size_key, mono) {
+                    if let Some(v) = guard.get(text, size_key, mono, false) {
                         blit_alpha_mask(pm, &v.alpha, v.width, v.height, x0, y0, color);
                         return;
                     }
                 }
-                if let Some((bw, bh, alpha)) = rasterize_complex_line_macos(text, size_px, mono) {
+                if let Some((bw, bh, alpha)) =
+                    rasterize_complex_line_macos(text, size_px, mono, false)
+                {
                     blit_alpha_mask(pm, &alpha, bw, bh, x0, y0, color);
                     let mut guard = self
                         .complex_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.insert(text, size_key, mono, bw, bh, alpha);
+                    guard.insert(text, size_key, mono, false, bw, bh, alpha);
                     return;
                 }
             }
@@ -691,6 +808,52 @@ fn draw_bitmap_fallback(
     }
 }
 
+/// 计算光栅化字形 alpha 掩码的通用「光学视觉中心」`(optical_cx, optical_cy)`:
+/// 融合不透明度加权质心 (`mass_cx/cy`) 与紧凑墨迹外框中心 (`bbox_cx/cy`),
+/// 既保持对称字形 (`0`/`8`/`28`) 严格居中, 又自动补偿 `"1"`/`"4"`/`"7"`/`"▶"` 等非对称字形的视觉重心偏移.
+#[cfg(target_os = "macos")]
+fn alpha_optical_center(mask: &[u8], bw: u32, bh: u32) -> Option<(f32, f32)> {
+    let bw_usize = bw as usize;
+    let bh_usize = bh as usize;
+    if bw_usize == 0 || bh_usize == 0 || mask.len() < bw_usize.saturating_mul(bh_usize) {
+        return None;
+    }
+    let mut min_x = usize::MAX;
+    let mut max_x = 0_usize;
+    let mut min_y = usize::MAX;
+    let mut max_y = 0_usize;
+    let mut sum_w = 0.0_f64;
+    let mut sum_wx = 0.0_f64;
+    let mut sum_wy = 0.0_f64;
+    for row in 0..bh_usize {
+        let row_slice = &mask[row * bw_usize..(row + 1) * bw_usize];
+        let y_mid = row as f64 + 0.5;
+        for (col, &cov) in row_slice.iter().enumerate() {
+            if cov >= 16 {
+                min_x = min_x.min(col);
+                max_x = max_x.max(col);
+                min_y = min_y.min(row);
+                max_y = max_y.max(row);
+                let w = f64::from(cov);
+                sum_w += w;
+                sum_wx += w * (col as f64 + 0.5);
+                sum_wy += w * y_mid;
+            }
+        }
+    }
+    if min_x > max_x || min_y > max_y || sum_w <= 0.0 {
+        return None;
+    }
+    let bbox_cx = (min_x as f32 + max_x as f32 + 1.0) * 0.5;
+    let bbox_cy = (min_y as f32 + max_y as f32 + 1.0) * 0.5;
+    let mass_cx = (sum_wx / sum_w) as f32;
+    let mass_cy = (sum_wy / sum_w) as f32;
+    Some((
+        mass_cx * 0.72 + bbox_cx * 0.28,
+        mass_cy * 0.35 + bbox_cy * 0.65,
+    ))
+}
+
 #[cfg(target_os = "macos")]
 fn blit_alpha_mask(
     pm: &mut PixmapMut<'_>,
@@ -747,13 +910,15 @@ fn rasterize_complex_line_macos(
     text: &str,
     size_px: f32,
     mono: bool,
+    bold: bool,
 ) -> Option<(u32, u32, Box<[u8]>)> {
     use objc2::AnyThread;
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{
         NSBitmapFormat, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSColor, NSFont,
-        NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSStringDrawing,
+        NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName,
+        NSGraphicsContext, NSStringDrawing,
     };
     use objc2_core_foundation::CGPoint;
     use objc2_foundation::{NSDictionary, NSString};
@@ -769,6 +934,9 @@ fn rasterize_complex_line_macos(
         let font = if mono {
             NSFont::userFixedPitchFontOfSize(font_pt)
                 .unwrap_or_else(|| NSFont::monospacedSystemFontOfSize_weight(font_pt, 0.0))
+        } else if bold {
+            // SAFETY: `NSFontWeightSemibold` 为 AppKit 静态常量.
+            NSFont::systemFontOfSize_weight(font_pt, unsafe { NSFontWeightSemibold })
         } else {
             NSFont::systemFontOfSize(font_pt)
         };
@@ -913,6 +1081,7 @@ mod tests {
             "⌘, 设置",
             220,
             false,
+            false,
             80,
             24,
             vec![255; 80 * 24].into_boxed_slice(),
@@ -920,6 +1089,7 @@ mod tests {
         cache.insert(
             "保存",
             220,
+            false,
             false,
             48,
             24,
@@ -936,22 +1106,24 @@ mod tests {
                 &label,
                 220,
                 true,
+                false,
                 100,
                 24,
                 vec![128; 100 * 24].into_boxed_slice(),
             );
         }
         assert!(
-            cache.get("⌘, 设置", 220, false).is_some(),
+            cache.get("⌘, 设置", 220, false, false).is_some(),
             "static settings pill label must survive 500 dynamic drag badges"
         );
         assert!(
-            cache.get("保存", 220, false).is_some(),
+            cache.get("保存", 220, false, false).is_some(),
             "static toolbar label must survive 500 dynamic drag badges"
         );
         assert!(cache.dynamic_entries.len() <= DYNAMIC_LINE_CACHE_CAP);
-        cache.clear();
-        assert!(cache.static_entries.is_empty() && cache.dynamic_entries.is_empty());
+        cache.dynamic_entries.clear();
+        assert!(cache.dynamic_entries.is_empty());
+        assert!(!cache.static_entries.is_empty());
     }
 
     #[cfg(not(target_os = "macos"))]

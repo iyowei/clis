@@ -20,10 +20,11 @@ use winit::platform::macos::{
 };
 
 use crate::compositor::{
-    ActiveTool, AspectBarParams, EmojiPickerLayoutParams, EnabledToolbarTools, HandleKind,
-    MAG_PRESETS, MonitorCanvasCache, OverlayRenderState, OverlayScratch, SnapDetectMode,
-    ToolbarButton, ToolbarHit, ToolbarLayout, composite_crop_rgba, compute_hover_settings_rect,
-    export_selection_rgba_from_cache, render_overlay_frame, selection_handles,
+    ActiveTool, AspectBarParams, ElementVariantHit, EmojiPickerLayoutParams, EnabledToolbarTools,
+    HandleKind, MAG_PRESETS, MonitorCanvasCache, OverlayRenderState, OverlayScratch,
+    SnapDetectMode, ToolbarButton, ToolbarHit, ToolbarLayout, composite_crop_rgba,
+    compute_element_variant_bar, compute_hover_settings_rect, export_selection_rgba_from_cache,
+    render_overlay_frame, selection_handles,
 };
 use crate::config::{
     CaptureHistoryEntry, RuntimeSessionConfig, WindowBackgroundMode, execute_external_action,
@@ -37,7 +38,7 @@ use crate::export::{
     encode_standard_image, encode_with_optional_plugin,
 };
 use crate::export_queue::{ExportJobRequest, enqueue_export_job};
-use crate::i18n::{LangPref, Locale, resolve_locale};
+use crate::i18n::{LangPref, Locale, V4UiStrings, resolve_locale};
 use crate::lock::SingleInstanceLock;
 use crate::ocr::{TextLineBox, detect_text_lines_from_argb_crop};
 use crate::pal::{self, CaptureErrorKind, MonitorSnapshot};
@@ -59,6 +60,10 @@ use crate::plugin::{
     ToolEvent, ToolOutput,
 };
 use crate::render::DisplaySurface;
+use crate::render::sketch::{
+    clamp_char_boundary, hit_test_text_cursor, measure_text_sticker, text_cursor_visual_offset,
+    text_edit_box_padding,
+};
 use crate::scene::{CanvasBounds, SceneHistory, SelectionShape};
 use crate::text::TextEngine;
 
@@ -188,6 +193,7 @@ struct ActiveTextSession {
     item_id: Option<u64>,
     pos: CanvasLocalPt,
     text: String,
+    cursor: usize,
     preedit: String,
 }
 
@@ -199,6 +205,7 @@ struct EmojiPickerState {
     search_query: String,
     search_preedit: String,
     search_focused: bool,
+    anchor_rect: Option<PhysicalRect>,
 }
 
 /// 多显示器脏位掩码追踪器: 拖拽/标注停留在同一块屏幕时仅标记该屏脏, 跨屏切换时同时标脏上一活跃屏,
@@ -246,19 +253,25 @@ struct MonitorSurface {
     display: DisplaySurface,
     last_cursor: CursorIcon,
     ime_allowed: bool,
+    ime_level_lowered: bool,
     prev_dirty_bounds: Option<PhysicalRect>,
+    prev_unbounded_full: bool,
     prev_mode_tag: u8,
 }
 
 fn pad_dirty_rect(r: PhysicalRect, pad: i32, mw: u32, mh: u32) -> PhysicalRect {
-    let x1 = r.x.saturating_sub(pad);
-    let y1 = r.y.saturating_sub(pad);
+    pad_dirty_rect_xy(r, pad, pad, mw, mh)
+}
+
+fn pad_dirty_rect_xy(r: PhysicalRect, pad_x: i32, pad_y: i32, mw: u32, mh: u32) -> PhysicalRect {
+    let x1 = r.x.saturating_sub(pad_x);
+    let y1 = r.y.saturating_sub(pad_y);
     let x2 =
         r.x.saturating_add(i32::try_from(r.w).unwrap_or(0))
-            .saturating_add(pad);
+            .saturating_add(pad_x);
     let y2 =
         r.y.saturating_add(i32::try_from(r.h).unwrap_or(0))
-            .saturating_add(pad);
+            .saturating_add(pad_y);
     PhysicalRect {
         x: x1,
         y: y1,
@@ -266,6 +279,38 @@ fn pad_dirty_rect(r: PhysicalRect, pad: i32, mw: u32, mh: u32) -> PhysicalRect {
         h: u32::try_from(y2.saturating_sub(y1).max(0)).unwrap_or(0),
     }
     .clamp_to_bounds(mw, mh)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_surface_dirty_rect(
+    prev_mode_tag: &mut u8,
+    prev_unbounded_full: &mut bool,
+    prev_dirty_bounds: &mut Option<PhysicalRect>,
+    cur_mode_tag: u8,
+    cur_supports_dirty: bool,
+    cur_bounds: Option<PhysicalRect>,
+    mw: u32,
+    mh: u32,
+) -> Option<PhysicalRect> {
+    // 只有当前帧与上一帧均处于有界脏区状态 (`!*prev_unbounded_full`) 时才能使用局部上传;
+    // 刚从无界全帧 UI (如关闭 Emoji 选择器、比例下拉菜单、文字编辑、背景框、历史条) 切回时,
+    // 须强制走一次干净的 `None` 全帧上传以重置三缓冲 `DrawableDirtyTracker`,
+    // 避免其余交换链纹理保留旧弹窗像素并只擦除顶部导致半截残影闪烁.
+    let can_use_dirty =
+        cur_supports_dirty && !*prev_unbounded_full && *prev_mode_tag == cur_mode_tag;
+    let dirty_rect = if can_use_dirty {
+        union_dirty_rects(*prev_dirty_bounds, cur_bounds).filter(|r| {
+            let area = u64::from(r.w).saturating_mul(u64::from(r.h));
+            let total = u64::from(mw).saturating_mul(u64::from(mh)).max(1);
+            area.saturating_mul(4) < total.saturating_mul(3)
+        })
+    } else {
+        None
+    };
+    *prev_mode_tag = cur_mode_tag;
+    *prev_unbounded_full = !cur_supports_dirty;
+    *prev_dirty_bounds = if cur_supports_dirty { cur_bounds } else { None };
+    dirty_rect
 }
 
 fn union_dirty_rects(a: Option<PhysicalRect>, b: Option<PhysicalRect>) -> Option<PhysicalRect> {
@@ -297,6 +342,7 @@ type ToolbarCacheKey = (
     usize,
     usize,
     String,
+    Option<PhysicalRect>,
     bool,
 );
 
@@ -394,6 +440,10 @@ struct OverlayApp {
     preview_prims: Vec<DrawPrimitive>,
     modifiers: ModifiersState,
     last_click_at: Option<(Instant, PhysicalPx, usize)>,
+    last_text_click: Option<(Instant, u64, PhysicalPx)>,
+    last_wheel_scale: Option<(Instant, Vec<u64>)>,
+    #[cfg(target_os = "macos")]
+    last_focus_retry: Option<Instant>,
     toolbar_layouts: Vec<ToolbarLayout>,
     toolbar_keys: Vec<Option<ToolbarCacheKey>>,
     marker_ocr_key: Option<(usize, PhysicalRect)>,
@@ -598,6 +648,7 @@ impl OverlayApp {
                 ActiveTool::Highlight => self.plugins.highlight.is_some(),
                 ActiveTool::Loupe => self.plugins.loupe.is_some(),
                 ActiveTool::Backdrop => self.plugins.backdrop.is_some(),
+                ActiveTool::Aspect => self.plugins.aspect_enabled,
                 ActiveTool::Select | ActiveTool::Shape => true,
             };
             if !still_ok {
@@ -860,24 +911,28 @@ impl OverlayApp {
             if surf.ime_allowed != enable {
                 surf.window.set_ime_allowed(enable);
                 surf.ime_allowed = enable;
+            }
+            if surf.ime_level_lowered != want_ime {
+                surf.ime_level_lowered = want_ime;
                 #[cfg(target_os = "macos")]
-                pal::macos::set_macos_overlay_ime_mode(&surf.window, enable);
+                pal::macos::set_macos_overlay_ime_mode(&surf.window, want_ime, enable);
             }
             if enable {
                 let s = surf.meta.scale_factor.clamp(1.0, 3.0);
+                let max_lx = (f64::from(surf.cache.width_px) / s - 24.0).max(4.0);
+                let max_ly = (f64::from(surf.cache.height_px) / s - 24.0).max(4.0);
                 let mut cursor_area: Option<(LogicalPosition<f64>, LogicalSize<f64>)> = None;
                 if let Some(ts) = active_ts
                     && let Some((_, rect)) = selected_rect
                 {
                     let font_px = text_font_px_opt.unwrap_or(24.0 * (s as f32));
-                    let last_line = ts.text.rsplit('\n').next().unwrap_or("");
-                    let (lw, _) = TextEngine::global().measure(last_line, font_px, false);
-                    let line_idx = ts.text.matches('\n').count() as f32;
-                    let line_h = (font_px * 1.24).max(16.0);
-                    let lx = (f64::from(rect.x) + f64::from(ts.pos.x + lw)) / s;
-                    let ly = (f64::from(rect.y) + f64::from(ts.pos.y + line_idx * line_h)) / s;
+                    let (cx_off, cy_off) = text_cursor_visual_offset(&ts.text, ts.cursor, font_px);
+                    let lx =
+                        ((f64::from(rect.x) + f64::from(ts.pos.x + cx_off)) / s).clamp(4.0, max_lx);
+                    let ly =
+                        ((f64::from(rect.y) + f64::from(ts.pos.y + cy_off)) / s).clamp(4.0, max_ly);
                     cursor_area = Some((
-                        LogicalPosition::new(lx.max(4.0), ly.max(4.0)),
+                        LogicalPosition::new(lx, ly),
                         LogicalSize::new(2.0, (f64::from(font_px) / s).max(16.0)),
                     ));
                 } else if shape_editing
@@ -887,7 +942,10 @@ impl OverlayApp {
                         .find(|h| h.hit == ToolbarHit::ShapeTextBox)
                 {
                     cursor_area = Some((
-                        LogicalPosition::new(f64::from(b.rect.x) / s, f64::from(b.rect.y) / s),
+                        LogicalPosition::new(
+                            (f64::from(b.rect.x) / s).clamp(4.0, max_lx),
+                            (f64::from(b.rect.y) / s).clamp(4.0, max_ly),
+                        ),
                         LogicalSize::new(f64::from(b.rect.w) / s, f64::from(b.rect.h) / s),
                     ));
                 } else if search_focused
@@ -895,7 +953,10 @@ impl OverlayApp {
                     && let Some(sr) = ep.search_rect
                 {
                     cursor_area = Some((
-                        LogicalPosition::new(f64::from(sr.x) / s, f64::from(sr.y) / s),
+                        LogicalPosition::new(
+                            (f64::from(sr.x) / s).clamp(4.0, max_lx),
+                            (f64::from(sr.y) / s).clamp(4.0, max_ly),
+                        ),
                         LogicalSize::new(f64::from(sr.w) / s, f64::from(sr.h) / s),
                     ));
                 }
@@ -983,7 +1044,10 @@ impl OverlayApp {
                         {
                             CursorIcon::Pointer
                         } else if (self.active_tool.is_none()
-                            || self.active_tool == Some(ActiveTool::Shape))
+                            || matches!(
+                                self.active_tool,
+                                Some(ActiveTool::Shape | ActiveTool::Aspect)
+                            ))
                             && let Some(kind) = hit_test_selection_handle(rect, pos, scale_f64)
                         {
                             cursor_for_handle(kind)
@@ -992,8 +1056,7 @@ impl OverlayApp {
                                 Some(ActiveTool::Select) | None => {
                                     if self.active_tool.is_none()
                                         || self
-                                            .history
-                                            .hit_test_top_prioritized(local, 8.0 * scale)
+                                            .hit_test_interactive_annotation(local, 8.0 * scale)
                                             .is_some()
                                     {
                                         CursorIcon::Grab
@@ -1001,16 +1064,35 @@ impl OverlayApp {
                                         CursorIcon::Crosshair
                                     }
                                 }
-                                Some(ActiveTool::Shape | ActiveTool::Backdrop) => CursorIcon::Grab,
+                                Some(
+                                    ActiveTool::Shape | ActiveTool::Backdrop | ActiveTool::Aspect,
+                                ) => CursorIcon::Grab,
                                 Some(ActiveTool::Text) => {
-                                    if self.hit_test_for_active_tool(local, 8.0 * scale).is_some() {
+                                    if self.active_text_session.is_some() {
+                                        if self.hit_test_active_text(local, 8.0 * scale) {
+                                            CursorIcon::Text
+                                        } else if self
+                                            .hit_test_interactive_annotation(local, 8.0 * scale)
+                                            .is_some()
+                                        {
+                                            CursorIcon::Grab
+                                        } else {
+                                            CursorIcon::Text
+                                        }
+                                    } else if self
+                                        .hit_test_interactive_annotation(local, 8.0 * scale)
+                                        .is_some()
+                                    {
                                         CursorIcon::Grab
                                     } else {
                                         CursorIcon::Text
                                     }
                                 }
                                 Some(ActiveTool::Marker) => {
-                                    if self.hit_test_for_active_tool(local, 2.0 * scale).is_some() {
+                                    if self
+                                        .hit_test_interactive_annotation(local, 8.0 * scale)
+                                        .is_some()
+                                    {
                                         CursorIcon::Grab
                                     } else if self.hovered_marker_line_for_monitor(idx).is_some() {
                                         CursorIcon::Text
@@ -1026,7 +1108,10 @@ impl OverlayApp {
                                     }
                                 }
                                 Some(_) => {
-                                    if self.hit_test_for_active_tool(local, 8.0 * scale).is_some() {
+                                    if self
+                                        .hit_test_interactive_annotation(local, 8.0 * scale)
+                                        .is_some()
+                                    {
                                         CursorIcon::Grab
                                     } else {
                                         CursorIcon::Crosshair
@@ -1140,7 +1225,10 @@ impl OverlayApp {
                 if monitor_idx == idx
                     && self.select_drag.is_none()
                     && (self.active_tool.is_none()
-                        || self.active_tool == Some(ActiveTool::Shape)) =>
+                        || matches!(
+                            self.active_tool,
+                            Some(ActiveTool::Shape | ActiveTool::Aspect)
+                        )) =>
             {
                 if let Some(c) = self.cursor_px_per_mon[idx]
                     && self.toolbar_layouts[idx].hit_test(c).is_none()
@@ -1169,6 +1257,7 @@ impl OverlayApp {
                 self.emoji_picker.group_idx,
                 self.emoji_picker.scroll_row,
                 self.emoji_picker.search_query.clone(),
+                self.emoji_picker.anchor_rect,
                 self.aspect_menu_open,
             );
             if self.toolbar_keys[idx].as_ref() != Some(&key) {
@@ -1185,6 +1274,7 @@ impl OverlayApp {
                         group_idx: self.emoji_picker.group_idx,
                         scroll_row: self.emoji_picker.scroll_row,
                         query: &self.emoji_picker.search_query,
+                        anchor_rect: self.emoji_picker.anchor_rect,
                     },
                     AspectBarParams {
                         menu_open: self.aspect_menu_open,
@@ -1192,6 +1282,47 @@ impl OverlayApp {
                 );
                 self.toolbar_keys[idx] = Some(key);
             }
+            let show_variant_bar = matches!(
+                self.mode,
+                InteractionMode::Selected { monitor_idx, .. } if monitor_idx == idx
+            ) && self.selected_ids.len() == 1
+                && self.select_drag.is_none()
+                && self.active_text_session.is_none()
+                && !self.emoji_picker.open
+                && !self.aspect_menu_open;
+            self.toolbar_layouts[idx].variant_bar = if show_variant_bar
+                && let Some(item) = self
+                    .history
+                    .items()
+                    .iter()
+                    .find(|i| i.id == self.selected_ids[0])
+            {
+                let avoid: Vec<PhysicalRect> = [
+                    self.toolbar_layouts[idx].main_rect,
+                    self.toolbar_layouts[idx].sub_rect,
+                    self.toolbar_layouts[idx].aspect_bar_rect,
+                    self.toolbar_layouts[idx].aspect_menu_rect,
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let loupe_mode = self
+                    .plugins
+                    .loupe
+                    .as_ref()
+                    .map_or(LoupeDragMode::Lens, |l| l.drag_mode);
+                compute_element_variant_bar(
+                    &item.primitive,
+                    sel,
+                    mw,
+                    mh,
+                    scale_factor,
+                    loupe_mode,
+                    &avoid,
+                )
+            } else {
+                None
+            };
         } else if self.toolbar_keys[idx].is_some() {
             self.toolbar_layouts[idx] = ToolbarLayout::default();
             self.toolbar_keys[idx] = None;
@@ -1223,12 +1354,13 @@ impl OverlayApp {
             self.plugins
                 .text
                 .as_ref()
-                .map(|tp| (ts.pos, ts.text.as_str(), tp.color, tp.font_px()))
+                .map(|tp| (ts.pos, ts.text.as_str(), tp.color, tp.font_px(), ts.cursor))
         });
         let active_text_preedit = self
             .active_text_session
             .as_ref()
             .map(|ts| ts.preedit.as_str());
+        let editing_text_item_id = self.active_text_session.as_ref().and_then(|ts| ts.item_id);
 
         let state = OverlayRenderState {
             locale: self.locale,
@@ -1301,6 +1433,7 @@ impl OverlayApp {
                 .map_or(TEXT_FONT_SIZES[1], |p| p.font_pt),
             active_text_edit,
             active_text_preedit,
+            editing_text_item_id,
             sticker_kind: self
                 .plugins
                 .sticker
@@ -1425,21 +1558,40 @@ impl OverlayApp {
         let s = scale_factor.clamp(1.0, 3.0) as f32;
         let cur_bounds = selection.map(|sel| {
             let mut u = pad_dirty_rect(sel, (96.0 * s).ceil() as i32, mw, mh);
-            let tb_pad = (48.0 * s).ceil() as i32;
+            let tb_pad_x = (220.0 * s).ceil() as i32;
+            let tb_pad_y = (72.0 * s).ceil() as i32;
+            let pop_pad = (48.0 * s).ceil() as i32;
             if let Some(r) = state.toolbar.main_rect {
-                u = union_dirty_rects(Some(u), Some(pad_dirty_rect(r, tb_pad, mw, mh)))
-                    .unwrap_or(u);
+                u = union_dirty_rects(
+                    Some(u),
+                    Some(pad_dirty_rect_xy(r, tb_pad_x, tb_pad_y, mw, mh)),
+                )
+                .unwrap_or(u);
             }
             if let Some(r) = state.toolbar.sub_rect {
-                u = union_dirty_rects(Some(u), Some(pad_dirty_rect(r, tb_pad, mw, mh)))
+                u = union_dirty_rects(
+                    Some(u),
+                    Some(pad_dirty_rect_xy(r, tb_pad_x, tb_pad_y, mw, mh)),
+                )
+                .unwrap_or(u);
+            }
+            if let Some(ep) = &state.toolbar.emoji_picker
+                && let Some(r) = ep.popover_rect
+            {
+                u = union_dirty_rects(Some(u), Some(pad_dirty_rect(r, pop_pad, mw, mh)))
                     .unwrap_or(u);
             }
             if let Some(r) = state.toolbar.aspect_bar_rect {
-                u = union_dirty_rects(
-                    Some(u),
-                    Some(pad_dirty_rect(r, (32.0 * s).ceil() as i32, mw, mh)),
-                )
-                .unwrap_or(u);
+                u = union_dirty_rects(Some(u), Some(pad_dirty_rect(r, pop_pad, mw, mh)))
+                    .unwrap_or(u);
+            }
+            if let Some(r) = state.toolbar.aspect_menu_rect {
+                u = union_dirty_rects(Some(u), Some(pad_dirty_rect(r, pop_pad, mw, mh)))
+                    .unwrap_or(u);
+            }
+            if let Some(vb) = &state.toolbar.variant_bar {
+                u = union_dirty_rects(Some(u), Some(pad_dirty_rect(vb.bar_rect, pop_pad, mw, mh)))
+                    .unwrap_or(u);
             }
             if state.show_magnifier
                 && let Some(pt) = state.magnifier_focus.or(state.cursor_px)
@@ -1460,9 +1612,8 @@ impl OverlayApp {
         });
 
         let surf = &mut self.surfaces[idx];
-        let can_use_dirty = !is_hovering
+        let cur_supports_dirty = !is_hovering
             && cur_mode_tag != 0
-            && surf.prev_mode_tag == cur_mode_tag
             && cur_bounds.is_some()
             && state.backdrop_style == BackdropStyle::None
             && state.marquee_local.is_none()
@@ -1470,17 +1621,16 @@ impl OverlayApp {
             && !state.emoji_picker_open
             && !state.aspect_menu_open
             && state.history_indicator.is_none();
-        let dirty_rect = if can_use_dirty {
-            union_dirty_rects(surf.prev_dirty_bounds, cur_bounds).filter(|r| {
-                let area = u64::from(r.w).saturating_mul(u64::from(r.h));
-                let total = u64::from(mw).saturating_mul(u64::from(mh)).max(1);
-                area.saturating_mul(4) < total.saturating_mul(3)
-            })
-        } else {
-            None
-        };
-        surf.prev_mode_tag = cur_mode_tag;
-        surf.prev_dirty_bounds = if cur_mode_tag != 0 { cur_bounds } else { None };
+        let dirty_rect = resolve_surface_dirty_rect(
+            &mut surf.prev_mode_tag,
+            &mut surf.prev_unbounded_full,
+            &mut surf.prev_dirty_bounds,
+            cur_mode_tag,
+            cur_supports_dirty,
+            cur_bounds,
+            mw,
+            mh,
+        );
 
         let cache = &surf.cache;
         let scratch = &mut self.scratch;
@@ -1656,7 +1806,16 @@ impl OverlayApp {
     }
 
     fn hide_all_overlay_windows(&mut self) {
-        for surf in &self.surfaces {
+        for surf in &mut self.surfaces {
+            if surf.ime_allowed {
+                surf.window.set_ime_allowed(false);
+                surf.ime_allowed = false;
+            }
+            if surf.ime_level_lowered {
+                surf.ime_level_lowered = false;
+                #[cfg(target_os = "macos")]
+                pal::macos::set_macos_overlay_ime_mode(&surf.window, false, false);
+            }
             #[cfg(target_os = "macos")]
             pal::macos::hide_macos_overlay_window(&surf.window);
             #[cfg(not(target_os = "macos"))]
@@ -2331,6 +2490,50 @@ impl OverlayApp {
         self.finish_session(event_loop);
     }
 
+    fn handle_escape_key(&mut self, event_loop: &ActiveEventLoop) {
+        if self.active_text_session.is_some() {
+            if let Some(ts) = self.active_text_session.as_mut() {
+                ts.preedit.clear();
+            }
+            self.commit_active_text_session();
+            self.redraw_all();
+            return;
+        }
+        if self.shape_text_editing {
+            self.shape_text_editing = false;
+            self.shape_text_preedit.clear();
+            self.redraw_all();
+            return;
+        }
+        if self.emoji_picker.open {
+            self.emoji_picker.open = false;
+            self.emoji_picker.anchor_rect = None;
+            self.emoji_picker.search_focused = false;
+            self.emoji_picker.search_preedit.clear();
+            self.redraw_all();
+            return;
+        }
+        if self.aspect_editing_w || self.aspect_editing_h || self.aspect_menu_open {
+            self.aspect_editing_w = false;
+            self.aspect_editing_h = false;
+            self.aspect_menu_open = false;
+            self.redraw_all();
+            return;
+        }
+        if let Some((monitor_idx, rect)) = match self.mode {
+            InteractionMode::DrawingTool { monitor_idx, rect } => Some((monitor_idx, rect)),
+            _ => None,
+        } {
+            let _ = self.dispatch_tool_event(ToolEvent::Cancel);
+            self.mode = InteractionMode::Selected { monitor_idx, rect };
+            self.update_cursor_icon(monitor_idx);
+            self.redraw_all();
+            return;
+        }
+        // 非文本输入/弹窗/拖拽绘制态下, 单次 `Esc` 直接退出截图, 避免连按多次才能退出
+        self.cancel_and_exit(event_loop);
+    }
+
     fn cancel_and_exit(&mut self, event_loop: &ActiveEventLoop) {
         self.release_instance_lock();
         self.outcome = Ok(InteractiveOutcome::Cancelled);
@@ -2374,10 +2577,14 @@ impl OverlayApp {
         self.shape_text_preedit.clear();
         self.aspect_editing_w = false;
         self.aspect_editing_h = false;
+        if self.active_tool != Some(ActiveTool::Aspect) {
+            self.aspect_menu_open = false;
+        }
         self.emoji_picker.search_focused = false;
         self.emoji_picker.search_preedit.clear();
         if self.active_tool != Some(ActiveTool::Emoji) {
             self.emoji_picker.open = false;
+            self.emoji_picker.anchor_rect = None;
         }
         self.preview_prims.clear();
     }
@@ -2436,6 +2643,7 @@ impl OverlayApp {
 
     fn toggle_tool(&mut self, tool: ActiveTool) {
         self.commit_active_text_session();
+        self.commit_aspect_field_edit();
         let allowed = match tool {
             ActiveTool::Select | ActiveTool::Shape => true,
             ActiveTool::Arrow => self.plugins.arrow.is_some(),
@@ -2449,16 +2657,22 @@ impl OverlayApp {
             ActiveTool::Highlight => self.plugins.highlight.is_some(),
             ActiveTool::Loupe => self.plugins.loupe.is_some(),
             ActiveTool::Backdrop => self.plugins.backdrop.is_some(),
+            ActiveTool::Aspect => self.plugins.aspect_enabled,
         };
         if !allowed {
             return;
         }
+        self.emoji_picker.anchor_rect = None;
         if self.active_tool == Some(tool) {
             self.active_tool = None;
             self.emoji_picker.open = false;
+            self.aspect_menu_open = false;
         } else {
             self.active_tool = Some(tool);
             self.emoji_picker.open = tool == ActiveTool::Emoji;
+            if tool != ActiveTool::Aspect {
+                self.aspect_menu_open = false;
+            }
         }
         if self.active_tool != Some(ActiveTool::Select) {
             self.selected_ids.clear();
@@ -2539,10 +2753,14 @@ impl OverlayApp {
         if self.selected_ids.is_empty() {
             return;
         }
+        let editing_id = self.active_text_session.as_ref().and_then(|ts| ts.item_id);
         let color = tp.color;
         let font_px = tp.font_px();
         let mut edits = Vec::new();
         for item in self.history.items() {
+            if editing_id == Some(item.id) {
+                continue;
+            }
             if self.selected_ids.contains(&item.id)
                 && let DrawPrimitive::TextSticker { pos, ref text, .. } = item.primitive
             {
@@ -2556,6 +2774,91 @@ impl OverlayApp {
             }
         }
         self.history.commit_replace(edits);
+    }
+
+    fn hit_test_active_text(&self, local_pt: CanvasLocalPt, tol: f32) -> bool {
+        let Some(ts) = self.active_text_session.as_ref() else {
+            return false;
+        };
+        let font_px = self
+            .plugins
+            .text
+            .as_ref()
+            .map_or(24.0, crate::plugin::TextAnnotatePlugin::font_px);
+        let (pad_x, pad_y) = text_edit_box_padding(font_px);
+        let combined = compose_text_with_preedit(&ts.text, ts.cursor, &ts.preedit);
+        let (tw, th) = if combined.is_empty() {
+            let ph = V4UiStrings::for_locale(self.locale).text_placeholder;
+            let (pw, ph_h) = measure_text_sticker(ph, font_px);
+            (pw.max(font_px * 3.0), ph_h)
+        } else {
+            measure_text_sticker(&combined, font_px)
+        };
+        local_pt.x >= ts.pos.x - pad_x - tol
+            && local_pt.x <= ts.pos.x + tw + pad_x + tol
+            && local_pt.y >= ts.pos.y - pad_y - tol
+            && local_pt.y <= ts.pos.y + th + pad_y + tol
+    }
+
+    fn is_double_click_on_text(&mut self, item_id: u64, pos: PhysicalPx) -> bool {
+        let now = Instant::now();
+        if let Some((last_t, last_id, last_p)) = self.last_text_click
+            && last_id == item_id
+            && last_t.elapsed() < Duration::from_millis(380)
+            && (pos.x - last_p.x).abs() <= 8
+            && (pos.y - last_p.y).abs() <= 8
+        {
+            self.last_text_click = None;
+            return true;
+        }
+        self.last_text_click = Some((now, item_id, pos));
+        false
+    }
+
+    fn open_text_item_for_editing(
+        &mut self,
+        item_id: u64,
+        scale: f32,
+        click_local: Option<CanvasLocalPt>,
+    ) -> bool {
+        let Some(item) = self.history.items().iter().find(|i| i.id == item_id) else {
+            return false;
+        };
+        let DrawPrimitive::TextSticker {
+            pos: tpos,
+            text,
+            color,
+            font_px,
+        } = &item.primitive
+        else {
+            return false;
+        };
+        let tpos = *tpos;
+        let text = text.clone();
+        let color = *color;
+        let font_px = *font_px;
+        let Some(tp) = self.plugins.text.as_mut() else {
+            return false;
+        };
+        tp.font_pt = (font_px / scale.max(1.0)).clamp(12.0, 72.0);
+        tp.color = color;
+        if let Some(c_idx) = ARROW_PALETTE.iter().position(|c| *c == color) {
+            self.text_color_idx = c_idx;
+        }
+        let cursor = click_local.map_or(text.len(), |pt| {
+            hit_test_text_cursor(&text, tpos, font_px, pt)
+        });
+        self.active_tool = Some(ActiveTool::Text);
+        self.selected_ids = vec![item_id];
+        self.select_drag = None;
+        self.active_text_session = Some(ActiveTextSession {
+            item_id: Some(item_id),
+            pos: tpos,
+            text,
+            cursor,
+            preedit: String::new(),
+        });
+        true
     }
 
     fn restyle_selected_callouts(&mut self) {
@@ -2614,6 +2917,235 @@ impl OverlayApp {
             }
         }
         self.history.commit_replace(edits);
+    }
+
+    fn restyle_selected_emojis_glyph(&mut self, next_emoji: &str) {
+        if self.selected_ids.is_empty() {
+            return;
+        }
+        let mut edits = Vec::new();
+        for item in self.history.items() {
+            if self.selected_ids.contains(&item.id)
+                && let DrawPrimitive::EmojiSticker {
+                    center, size_px, ..
+                } = item.primitive
+            {
+                let after = DrawPrimitive::EmojiSticker {
+                    center,
+                    size_px,
+                    emoji: next_emoji.to_string(),
+                };
+                if after != item.primitive {
+                    edits.push((item.id, item.primitive.clone(), after));
+                }
+            }
+        }
+        self.history.commit_replace(edits);
+    }
+
+    /// 响应选中元素旁浮现的衍生/变种形态条点击: 原地变更当前选中元素并支持 `Cmd+Z` 撤销, 同时同步对应工具预设.
+    fn apply_element_variant(&mut self, variant: ElementVariantHit) {
+        let Some(&target_id) = self.selected_ids.first() else {
+            return;
+        };
+        let Some(before) = self
+            .history
+            .items()
+            .iter()
+            .find(|i| i.id == target_id)
+            .map(|i| i.primitive.clone())
+        else {
+            return;
+        };
+        let scale = self.selected_monitor_scale().max(1.0);
+        let mut after = before.clone();
+
+        match variant {
+            ElementVariantHit::ArrowStyle(next_style) => {
+                if let Some(arrow) = self.plugins.arrow.as_mut() {
+                    arrow.style = next_style;
+                }
+                if let DrawPrimitive::Arrow { style, .. } = &mut after {
+                    *style = next_style;
+                }
+            }
+            ElementVariantHit::ShapeKind(next_kind) => {
+                if let Some(shape) = self.plugins.shape_annotate.as_mut() {
+                    shape.kind = next_kind;
+                }
+                if let DrawPrimitive::ShapeAnnotate { kind, .. } = &mut after {
+                    *kind = next_kind;
+                }
+            }
+            ElementVariantHit::ShapeFilled(next_filled) => {
+                if let Some(shape) = self.plugins.shape_annotate.as_mut() {
+                    shape.filled = next_filled;
+                }
+                if let DrawPrimitive::ShapeAnnotate { filled, .. } = &mut after {
+                    *filled = next_filled;
+                }
+            }
+            ElementVariantHit::StickerKind(next_kind) => {
+                if let Some(sp) = self.plugins.sticker.as_mut() {
+                    sp.kind = next_kind;
+                }
+                if let DrawPrimitive::CalloutSticker { kind, .. } = &mut after {
+                    *kind = next_kind;
+                }
+            }
+            ElementVariantHit::StickerPointer => {
+                if let DrawPrimitive::CalloutSticker { pointer_angle, .. } = &mut after {
+                    let next_on = pointer_angle.is_none();
+                    *pointer_angle = next_on.then_some(-std::f32::consts::FRAC_PI_4);
+                    if let Some(sp) = self.plugins.sticker.as_mut() {
+                        sp.pointer_mode = next_on;
+                    }
+                }
+            }
+            ElementVariantHit::HighlightRounded(rounded) => {
+                if let Some(hl) = self.plugins.highlight.as_mut() {
+                    hl.set_rounded(rounded);
+                }
+                if let DrawPrimitive::SpotlightHighlight {
+                    w,
+                    h,
+                    corner_radius_px,
+                    ..
+                } = &mut after
+                {
+                    *corner_radius_px = self
+                        .plugins
+                        .highlight
+                        .as_ref()
+                        .map_or(if rounded { 12.0 * scale } else { 0.0 }, |hl| {
+                            hl.corner_radius_px(*w, *h)
+                        });
+                }
+            }
+            ElementVariantHit::HighlightRadiusStep(delta) => {
+                if let DrawPrimitive::SpotlightHighlight {
+                    w,
+                    h,
+                    corner_radius_px,
+                    ..
+                } = &mut after
+                {
+                    let cur_pt = (*corner_radius_px / scale.max(1.0)).clamp(0.0, 36.0);
+                    let next_pt = if delta == 0 {
+                        if cur_pt >= 0.5 { 0.0 } else { 12.0 }
+                    } else {
+                        (cur_pt + f32::from(delta) * 4.0).clamp(0.0, 36.0)
+                    };
+                    if let Some(hl) = self.plugins.highlight.as_mut() {
+                        hl.set_corner_radius_pt(next_pt);
+                        *corner_radius_px = hl.corner_radius_px(*w, *h);
+                    } else {
+                        *corner_radius_px = if next_pt < 0.5 {
+                            0.0
+                        } else {
+                            (next_pt * scale.max(1.0)).min(*w * 0.45).min(*h * 0.45)
+                        };
+                    }
+                }
+            }
+            ElementVariantHit::HighlightOutline => {
+                if let DrawPrimitive::SpotlightHighlight { show_outline, .. } = &mut after {
+                    *show_outline = !*show_outline;
+                    if let Some(hl) = self.plugins.highlight.as_mut() {
+                        hl.show_outline = *show_outline;
+                    }
+                }
+            }
+            ElementVariantHit::HighlightDim(idx) => {
+                if let Some(&alpha) = HIGHLIGHT_DIM_PRESETS.get(idx) {
+                    if let Some(hl) = self.plugins.highlight.as_mut() {
+                        hl.dim_alpha = alpha;
+                    }
+                    if let DrawPrimitive::SpotlightHighlight { dim_alpha, .. } = &mut after {
+                        *dim_alpha = alpha;
+                    }
+                }
+            }
+            ElementVariantHit::LoupeDrag(mode) => {
+                if let Some(lp) = self.plugins.loupe.as_mut() {
+                    lp.drag_mode = mode;
+                }
+                return;
+            }
+            ElementVariantHit::LoupeZoom(idx) => {
+                if let Some(&z) = LOUPE_ZOOMS.get(idx) {
+                    self.loupe_zoom_idx = Some(idx);
+                    if let Some(lp) = self.plugins.loupe.as_mut() {
+                        lp.zoom = z;
+                    }
+                    if let DrawPrimitive::MagnifierLoupe { zoom, .. } = &mut after {
+                        *zoom = z;
+                    }
+                }
+            }
+            ElementVariantHit::MosaicBlock(idx) => {
+                if let Some(&block_pt) = MOSAIC_BLOCK_SIZES.get(idx) {
+                    self.mosaic_block_idx = Some(idx);
+                    if let Some(m) = self.plugins.mosaic.as_mut() {
+                        m.block_pt = block_pt;
+                    }
+                    let next_px = ((block_pt as f32) * scale).round().max(4.0) as u32;
+                    match &mut after {
+                        DrawPrimitive::PixelateRect { block_px, .. }
+                        | DrawPrimitive::PixelateStroke { block_px, .. } => {
+                            *block_px = next_px;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ElementVariantHit::CounterStep(delta) => {
+                if delta == 0 {
+                    return;
+                }
+                if let DrawPrimitive::StepCounter { number, .. } = &mut after {
+                    let next_num = if delta < 0 {
+                        number.saturating_sub(1).max(1)
+                    } else {
+                        number.saturating_add(1).min(999)
+                    };
+                    *number = next_num;
+                    if let Some(cp) = self.plugins.counter.as_mut() {
+                        cp.next_number = next_num.saturating_add(1).min(999);
+                    }
+                }
+            }
+            ElementVariantHit::EmojiSwap => {
+                if self.plugins.emoji.is_some() {
+                    let anchor = self.selected_monitor_and_rect().map(|(mon_idx, sel)| {
+                        self.toolbar_layouts
+                            .get(mon_idx)
+                            .and_then(|tl| tl.variant_bar.as_ref())
+                            .map(|vb| vb.bar_rect)
+                            .unwrap_or_else(|| {
+                                let b = before.bounds();
+                                PhysicalRect {
+                                    x: sel.x + b.min_x.floor() as i32,
+                                    y: sel.y + b.min_y.floor() as i32,
+                                    w: b.width().ceil().max(1.0) as u32,
+                                    h: b.height().ceil().max(1.0) as u32,
+                                }
+                            })
+                    });
+                    self.emoji_picker.anchor_rect = anchor;
+                    self.emoji_picker.open = true;
+                    self.emoji_picker.search_focused = false;
+                    self.emoji_picker.search_preedit.clear();
+                    self.selected_ids = vec![target_id];
+                }
+                return;
+            }
+        }
+
+        if after != before {
+            self.history
+                .commit_replace(vec![(target_id, before, after)]);
+        }
     }
 
     fn restyle_selected_loupes(&mut self, update_zoom: bool, update_border: bool) {
@@ -2943,7 +3475,10 @@ impl OverlayApp {
         }
         let scale = self.surfaces.get(idx)?.meta.scale_factor as f32;
         let local = rect.to_canvas_local(pos);
-        if self.hit_test_for_active_tool(local, 2.0 * scale).is_some() {
+        if self
+            .hit_test_interactive_annotation(local, 8.0 * scale)
+            .is_some()
+        {
             return None;
         }
         marker.hovered_text_band(local, false)
@@ -2991,49 +3526,66 @@ impl OverlayApp {
         }
     }
 
-    fn hit_test_for_active_tool(&self, local_pt: CanvasLocalPt, tol: f32) -> Option<u64> {
-        match self.active_tool {
-            Some(ActiveTool::Arrow) => self
-                .history
-                .hit_test_top_matching(local_pt, tol, |p| matches!(p, DrawPrimitive::Arrow { .. })),
-            Some(ActiveTool::ShapeAnnotate) => {
-                self.history.hit_test_top_matching(local_pt, tol, |p| {
-                    matches!(p, DrawPrimitive::ShapeAnnotate { .. })
-                })
-            }
-            Some(ActiveTool::Marker) => self.history.hit_test_top_matching(local_pt, tol, |p| {
-                matches!(p, DrawPrimitive::MarkerStroke { .. })
-            }),
-            Some(ActiveTool::Counter) => self.history.hit_test_top_matching(local_pt, tol, |p| {
-                matches!(p, DrawPrimitive::StepCounter { .. })
-            }),
-            Some(ActiveTool::Text) => self.history.hit_test_top_matching(local_pt, tol, |p| {
-                matches!(p, DrawPrimitive::TextSticker { .. })
-            }),
-            Some(ActiveTool::Sticker) => self.history.hit_test_top_matching(local_pt, tol, |p| {
-                matches!(p, DrawPrimitive::CalloutSticker { .. })
-            }),
-            Some(ActiveTool::Emoji) => self.history.hit_test_top_matching(local_pt, tol, |p| {
-                matches!(p, DrawPrimitive::EmojiSticker { .. })
-            }),
-            Some(ActiveTool::Highlight) => self.history.hit_test_top_matching(local_pt, tol, |p| {
-                matches!(p, DrawPrimitive::SpotlightHighlight { .. })
-            }),
-            Some(ActiveTool::Loupe) => self.history.hit_test_top_matching(local_pt, tol, |p| {
-                matches!(p, DrawPrimitive::MagnifierLoupe { .. })
-            }),
-            Some(ActiveTool::Mosaic)
-                if self
-                    .plugins
-                    .mosaic
-                    .as_ref()
-                    .is_some_and(|p| p.mode == MosaicMode::Rect) =>
-            {
-                self.history.hit_test_top_matching(local_pt, tol, |p| {
-                    matches!(p, DrawPrimitive::PixelateRect { .. })
-                })
-            }
-            _ => None,
+    /// 跨工具统一元素命中检测: 无论当前激活哪个标注工具 (放大镜/箭头/文字/Emoji/马赛克/高亮/荧光笔等),
+    /// 悬停或点击任意已有元素均优先响应对该元素的操作意图 (选中、拖拽、缩放、删除、双击编辑文字),
+    /// 仅在空白画布区域才由当前工具新建标注.
+    fn hit_test_interactive_annotation(&self, local_pt: CanvasLocalPt, tol: f32) -> Option<u64> {
+        let editing_id = self.active_text_session.as_ref().and_then(|ts| ts.item_id);
+        let skip_mosaic_brush_stroke = self.active_tool == Some(ActiveTool::Mosaic)
+            && self
+                .plugins
+                .mosaic
+                .as_ref()
+                .is_some_and(|p| p.mode == MosaicMode::Brush);
+        let highlight_full_area = matches!(
+            self.active_tool,
+            None | Some(ActiveTool::Select | ActiveTool::Highlight)
+        );
+        let marker_tight_tol = if self.active_tool == Some(ActiveTool::Marker) {
+            tol.min(4.0)
+        } else {
+            tol
+        };
+        hit_test_interactive_items(
+            self.history.items(),
+            local_pt,
+            tol,
+            marker_tight_tol,
+            editing_id,
+            skip_mosaic_brush_stroke,
+            highlight_full_area,
+        )
+    }
+
+    fn keep_active_text_in_canvas(&mut self, include_placeholder: bool) {
+        let Some((idx, rect)) = self.selected_monitor_and_rect() else {
+            return;
+        };
+        let scale = self
+            .surfaces
+            .get(idx)
+            .map_or(1.0, |s| s.meta.scale_factor as f32);
+        let font_px = self.plugins.text.as_ref().map_or(
+            24.0 * scale.max(1.0),
+            crate::plugin::TextAnnotatePlugin::font_px,
+        );
+        let placeholder = if include_placeholder {
+            V4UiStrings::for_locale(self.locale).text_placeholder
+        } else {
+            ""
+        };
+        if let Some(ts) = self.active_text_session.as_mut() {
+            ts.pos = clamp_text_pos_in_canvas(
+                ts.pos,
+                &ts.text,
+                ts.cursor,
+                &ts.preedit,
+                placeholder,
+                font_px,
+                rect.w as f32,
+                rect.h as f32,
+                scale,
+            );
         }
     }
 
@@ -3042,7 +3594,6 @@ impl OverlayApp {
         idx: usize,
         rect: PhysicalRect,
         pos: PhysicalPx,
-        same_tool_only: bool,
     ) -> bool {
         self.sync_tool_scale(idx);
         let scale = self.surfaces[idx].meta.scale_factor as f32;
@@ -3073,17 +3624,7 @@ impl OverlayApp {
             });
             return true;
         }
-        let tol = if same_tool_only && self.active_tool == Some(ActiveTool::Marker) {
-            2.0 * scale
-        } else {
-            8.0 * scale
-        };
-        let hit_id = if same_tool_only {
-            self.hit_test_for_active_tool(local_pt, tol)
-        } else {
-            self.history.hit_test_top_prioritized(local_pt, tol)
-        };
-        let Some(hit_id) = hit_id else {
+        let Some(hit_id) = self.hit_test_interactive_annotation(local_pt, 8.0 * scale) else {
             return false;
         };
         if self.modifiers.shift_key() {
@@ -3175,6 +3716,7 @@ impl OverlayApp {
             }
             ToolbarHit::Button(ToolbarButton::Loupe) => self.toggle_tool(ActiveTool::Loupe),
             ToolbarHit::Button(ToolbarButton::Backdrop) => self.toggle_tool(ActiveTool::Backdrop),
+            ToolbarHit::Button(ToolbarButton::Aspect) => self.toggle_tool(ActiveTool::Aspect),
             ToolbarHit::Button(ToolbarButton::Undo) => {
                 self.history.undo();
                 self.history.retain_existing(&mut self.selected_ids);
@@ -3404,9 +3946,11 @@ impl OverlayApp {
                 }
             }
             ToolbarHit::EmojiPickerToggle => {
+                self.emoji_picker.anchor_rect = None;
                 self.emoji_picker.open = !self.emoji_picker.open;
                 if !self.emoji_picker.open {
                     self.emoji_picker.search_focused = false;
+                    self.emoji_picker.search_preedit.clear();
                 }
             }
             ToolbarHit::EmojiSize(idx) => {
@@ -3439,17 +3983,26 @@ impl OverlayApp {
                 self.emoji_picker.search_focused = false;
             }
             ToolbarHit::EmojiPickerItem(rel_idx) => {
-                if let Some((_, _)) = self.selected_monitor_and_rect() {
-                    let chosen = self.toolbar_layouts.iter().find_map(|tl| {
-                        tl.emoji_picker
-                            .as_ref()
-                            .and_then(|ep| ep.visible_emojis.get(rel_idx).copied())
-                    });
+                if let Some((mon_idx, _)) = self.selected_monitor_and_rect() {
+                    let chosen = self
+                        .toolbar_layouts
+                        .get(mon_idx)
+                        .and_then(|tl| tl.emoji_picker.as_ref())
+                        .and_then(|ep| ep.visible_emojis.get(rel_idx).copied())
+                        .or_else(|| {
+                            self.toolbar_layouts.iter().find_map(|tl| {
+                                tl.emoji_picker
+                                    .as_ref()
+                                    .and_then(|ep| ep.visible_emojis.get(rel_idx).copied())
+                            })
+                        });
                     if let Some(em) = chosen
                         && let Some(ep) = self.plugins.emoji.as_mut()
                     {
                         ep.selected_emoji = em.to_string();
+                        self.restyle_selected_emojis_glyph(em);
                         self.emoji_picker.open = false;
+                        self.emoji_picker.anchor_rect = None;
                         self.emoji_picker.search_focused = false;
                         self.emoji_picker.search_preedit.clear();
                     }
@@ -3597,6 +4150,9 @@ impl OverlayApp {
                     self.on_selection_changed();
                 }
             }
+            ToolbarHit::Variant(variant) => {
+                self.apply_element_variant(variant);
+            }
             ToolbarHit::HoverSettings => self.open_settings_and_finish(event_loop),
             ToolbarHit::Button(
                 ToolbarButton::Ocr
@@ -3657,7 +4213,11 @@ impl OverlayApp {
                 .as_mut()
                 .map_or(ToolOutput::None, |p| p.handle_event(event)),
             Some(
-                ActiveTool::Select | ActiveTool::Shape | ActiveTool::Text | ActiveTool::Backdrop,
+                ActiveTool::Select
+                | ActiveTool::Shape
+                | ActiveTool::Text
+                | ActiveTool::Backdrop
+                | ActiveTool::Aspect,
             )
             | None => ToolOutput::None,
         };
@@ -3767,6 +4327,9 @@ impl OverlayApp {
             return None;
         }
         let target_id = self.selected_ids[0];
+        if self.active_text_session.as_ref().and_then(|ts| ts.item_id) == Some(target_id) {
+            return None;
+        }
         let item = self.history.items().iter().find(|i| i.id == target_id)?;
         let mut best: Option<(f32, HandleKind)> = None;
         for (hk, hpt) in item.primitive.resize_handles() {
@@ -3811,12 +4374,7 @@ impl OverlayApp {
                 };
             }
             InteractionMode::Selected { monitor_idx, rect } if monitor_idx == idx => {
-                if let Some(hit_box) = self.toolbar_layouts[idx]
-                    .boxes
-                    .iter()
-                    .find(|b| b.rect.contains(pos))
-                    .cloned()
-                {
+                if let Some(hit_box) = self.toolbar_layouts[idx].hit_test_box(pos) {
                     let hit = hit_box.hit;
                     if !matches!(hit, ToolbarHit::ShapeKind(5) | ToolbarHit::ShapeTextBox) {
                         self.shape_text_editing = false;
@@ -3824,7 +4382,9 @@ impl OverlayApp {
                     }
                     if !matches!(
                         hit,
-                        ToolbarHit::EmojiSearchBox | ToolbarHit::EmojiSearchClear
+                        ToolbarHit::EmojiSearchBox
+                            | ToolbarHit::EmojiSearchClear
+                            | ToolbarHit::PanelBackground
                     ) {
                         self.emoji_picker.search_focused = false;
                         self.emoji_picker.search_preedit.clear();
@@ -3840,18 +4400,37 @@ impl OverlayApp {
                 self.shape_text_editing = false;
                 self.shape_text_preedit.clear();
                 self.commit_aspect_field_edit();
+                let had_aspect_menu = self.aspect_menu_open;
                 self.aspect_menu_open = false;
                 self.emoji_picker.search_focused = false;
                 self.emoji_picker.search_preedit.clear();
                 if self.emoji_picker.open {
                     self.emoji_picker.open = false;
+                    self.emoji_picker.anchor_rect = None;
+                    return;
+                }
+                if had_aspect_menu {
+                    return;
                 }
 
                 if self.active_tool == Some(ActiveTool::Select) && rect.contains(pos) {
-                    if self.begin_annotation_selection(idx, rect, pos, false) {
+                    let scale = self.surfaces[idx].meta.scale_factor as f32;
+                    let local_pt = rect.to_canvas_local(pos);
+                    if let Some(hit_id) =
+                        self.hit_test_interactive_annotation(local_pt, 8.0 * scale)
+                        && self.history.items().iter().any(|it| {
+                            it.id == hit_id
+                                && matches!(it.primitive, DrawPrimitive::TextSticker { .. })
+                        })
+                        && self.is_double_click_on_text(hit_id, pos)
+                        && self.open_text_item_for_editing(hit_id, scale, Some(local_pt))
+                    {
                         return;
                     }
-                    let local_pt = rect.to_canvas_local(pos);
+                    if self.begin_annotation_selection(idx, rect, pos) {
+                        return;
+                    }
+                    self.last_text_click = None;
                     if !self.modifiers.shift_key() {
                         self.selected_ids.clear();
                     }
@@ -3866,49 +4445,110 @@ impl OverlayApp {
                     self.sync_tool_scale(idx);
                     let scale = self.surfaces[idx].meta.scale_factor as f32;
                     let local_pt = rect.to_canvas_local(pos);
-                    // 优先命中文案框四周 Resize 手柄, 避免点 Corner Handle 时误触发输入态
-                    if let Some((item_id, handle, origin)) =
-                        self.find_annotation_resize_handle_at(local_pt, 13.0 * scale)
-                    {
-                        self.commit_active_text_session();
-                        self.select_drag = Some(SelectDragMode::ResizeAnnotation {
-                            item_id,
-                            handle,
-                            origin,
-                            canvas_w: rect.w as f32,
-                            canvas_h: rect.h as f32,
+
+                    // 1. 正在编辑文字时: 点击该文字本体直接移动输入光标位置, 点击外部则确认提交
+                    if self.active_text_session.is_some() {
+                        if self.hit_test_active_text(local_pt, 8.0 * scale) {
+                            let font_px = self
+                                .plugins
+                                .text
+                                .as_ref()
+                                .map_or(24.0, crate::plugin::TextAnnotatePlugin::font_px);
+                            if let Some(ts) = self.active_text_session.as_mut() {
+                                ts.preedit.clear();
+                                ts.cursor =
+                                    hit_test_text_cursor(&ts.text, ts.pos, font_px, local_pt);
+                            }
+                            return;
+                        }
+                        let is_empty_new = self.active_text_session.as_ref().is_some_and(|ts| {
+                            ts.item_id.is_none()
+                                && ts.text.trim().is_empty()
+                                && ts.preedit.is_empty()
                         });
+                        if is_empty_new {
+                            if let Some(hit_id) =
+                                self.hit_test_interactive_annotation(local_pt, 8.0 * scale)
+                            {
+                                self.active_text_session = None;
+                                if self.history.items().iter().any(|it| {
+                                    it.id == hit_id
+                                        && matches!(it.primitive, DrawPrimitive::TextSticker { .. })
+                                }) && self.is_double_click_on_text(hit_id, pos)
+                                    && self.open_text_item_for_editing(
+                                        hit_id,
+                                        scale,
+                                        Some(local_pt),
+                                    )
+                                {
+                                    return;
+                                }
+                                let _ = self.begin_annotation_selection(idx, rect, pos);
+                                return;
+                            }
+                            if let Some(ts) = self.active_text_session.as_mut() {
+                                ts.pos = local_pt;
+                                ts.cursor = 0;
+                            }
+                            self.keep_active_text_in_canvas(true);
+                            return;
+                        }
+                        self.commit_active_text_session();
+                        // 提交后若正好点中另一处已有元素, 立即选中并允许拖拽; 点空白处则停留在刚提交文字的选中态
+                        if let Some(hit_id) =
+                            self.hit_test_interactive_annotation(local_pt, 8.0 * scale)
+                        {
+                            if self.history.items().iter().any(|it| {
+                                it.id == hit_id
+                                    && matches!(it.primitive, DrawPrimitive::TextSticker { .. })
+                            }) {
+                                let _ = self.is_double_click_on_text(hit_id, pos);
+                            }
+                            let _ = self.begin_annotation_selection(idx, rect, pos);
+                        }
                         return;
                     }
-                    self.commit_active_text_session();
-                    if let Some(hit_id) = self.hit_test_for_active_tool(local_pt, 8.0 * scale)
-                        && let Some(item) = self.history.items().iter().find(|i| i.id == hit_id)
-                        && let DrawPrimitive::TextSticker {
-                            pos: tpos,
-                            text,
-                            font_px,
-                            ..
-                        } = &item.primitive
+
+                    // 2. 优先命中已选元素四周手柄, 避免点 Handle 时误触发文字新建
+                    if self
+                        .find_annotation_resize_handle_at(local_pt, 13.0 * scale)
+                        .is_some()
+                        || self.find_arrow_handle_at(local_pt, 13.0 * scale).is_some()
+                        || self
+                            .find_sticker_pointer_handle_at(local_pt, 13.0 * scale)
+                            .is_some()
                     {
-                        if let Some(tp) = self.plugins.text.as_mut() {
-                            tp.font_pt = (*font_px / scale.max(1.0)).clamp(12.0, 72.0);
-                        }
-                        self.selected_ids = vec![hit_id];
-                        self.active_text_session = Some(ActiveTextSession {
-                            item_id: Some(hit_id),
-                            pos: *tpos,
-                            text: text.clone(),
-                            preedit: String::new(),
-                        });
-                    } else {
-                        self.selected_ids.clear();
-                        self.active_text_session = Some(ActiveTextSession {
-                            item_id: None,
-                            pos: local_pt,
-                            text: String::new(),
-                            preedit: String::new(),
-                        });
+                        let _ = self.begin_annotation_selection(idx, rect, pos);
+                        return;
                     }
+
+                    // 3. 命中任意已有标注元素: 单击选中并可直接拖拽/删除/缩放, 双击文字进入重新编辑态
+                    if let Some(hit_id) =
+                        self.hit_test_interactive_annotation(local_pt, 8.0 * scale)
+                    {
+                        if self.history.items().iter().any(|it| {
+                            it.id == hit_id
+                                && matches!(it.primitive, DrawPrimitive::TextSticker { .. })
+                        }) && self.is_double_click_on_text(hit_id, pos)
+                            && self.open_text_item_for_editing(hit_id, scale, Some(local_pt))
+                        {
+                            return;
+                        }
+                        let _ = self.begin_annotation_selection(idx, rect, pos);
+                        return;
+                    }
+
+                    // 4. 点空白画布: 新建文字内联输入框 (自动夹紧在选区内防止占位提示越界被裁切)
+                    self.last_text_click = None;
+                    self.selected_ids.clear();
+                    self.active_text_session = Some(ActiveTextSession {
+                        item_id: None,
+                        pos: local_pt,
+                        text: String::new(),
+                        cursor: 0,
+                        preedit: String::new(),
+                    });
+                    self.keep_active_text_in_canvas(true);
                     return;
                 }
 
@@ -3927,11 +4567,23 @@ impl OverlayApp {
                     )
                 ) && rect.contains(pos)
                 {
-                    if self.begin_annotation_selection(idx, rect, pos, true) {
+                    let scale = self.surfaces[idx].meta.scale_factor as f32;
+                    let local_pt = rect.to_canvas_local(pos);
+                    if let Some(hit_id) =
+                        self.hit_test_interactive_annotation(local_pt, 8.0 * scale)
+                        && self.history.items().iter().any(|it| {
+                            it.id == hit_id
+                                && matches!(it.primitive, DrawPrimitive::TextSticker { .. })
+                        })
+                        && self.is_double_click_on_text(hit_id, pos)
+                        && self.open_text_item_for_editing(hit_id, scale, Some(local_pt))
+                    {
+                        return;
+                    }
+                    if self.begin_annotation_selection(idx, rect, pos) {
                         return;
                     }
                     self.sync_tool_scale(idx);
-                    let local_pt = rect.to_canvas_local(pos);
                     let mods = self.current_modifiers();
                     self.mode = InteractionMode::DrawingTool { monitor_idx, rect };
                     let _ = self.dispatch_tool_event(ToolEvent::PointerDown {
@@ -3944,6 +4596,7 @@ impl OverlayApp {
                 if self.active_tool.is_none()
                     || self.active_tool == Some(ActiveTool::Shape)
                     || self.active_tool == Some(ActiveTool::Backdrop)
+                    || self.active_tool == Some(ActiveTool::Aspect)
                 {
                     let scale = self.surfaces[idx].meta.scale_factor;
                     if let Some(kind) = hit_test_selection_handle(rect, pos, scale) {
@@ -3958,12 +4611,28 @@ impl OverlayApp {
                         return;
                     }
                     if rect.contains(pos) {
-                        if self.active_tool.is_none()
-                            && self.begin_annotation_selection(idx, rect, pos, false)
-                        {
-                            return;
-                        }
                         if self.active_tool.is_none() {
+                            let scale_f32 = scale as f32;
+                            let local_pt = rect.to_canvas_local(pos);
+                            if let Some(hit_id) = self
+                                .history
+                                .hit_test_top_prioritized(local_pt, 8.0 * scale_f32)
+                                && self.history.items().iter().any(|it| {
+                                    it.id == hit_id
+                                        && matches!(it.primitive, DrawPrimitive::TextSticker { .. })
+                                })
+                                && self.is_double_click_on_text(hit_id, pos)
+                                && self.open_text_item_for_editing(
+                                    hit_id,
+                                    scale_f32,
+                                    Some(local_pt),
+                                )
+                            {
+                                return;
+                            }
+                            if self.begin_annotation_selection(idx, rect, pos) {
+                                return;
+                            }
                             self.selected_ids.clear();
                         }
                         if let Some((last_t, last_p, last_i)) = self.last_click_at
@@ -4437,6 +5106,36 @@ impl OverlayApp {
         if dy.abs() < 0.08 {
             return;
         }
+        // 1. 若指针位于打开的 Emoji 选择器弹窗内, 优先滚动弹窗网格 (不限于底部工具栏态, 也覆盖就近弹出的选盘)
+        if self.emoji_picker.open
+            && self.cursor_px_per_mon[idx].is_some_and(|c| {
+                self.toolbar_layouts[idx]
+                    .emoji_picker
+                    .as_ref()
+                    .and_then(|ep| ep.popover_rect)
+                    .is_some_and(|r| r.contains(c))
+            })
+        {
+            let all_count =
+                filter_unicode_emojis(self.emoji_picker.group_idx, &self.emoji_picker.search_query)
+                    .len();
+            let total_rows = all_count.div_ceil(EMOJI_PICKER_COLS).max(1);
+            let max_scroll = total_rows.saturating_sub(EMOJI_PICKER_VISIBLE_ROWS);
+            let step = dy.round() as isize;
+            let next = if dy > 0.0 {
+                self.emoji_picker
+                    .scroll_row
+                    .saturating_sub(step.unsigned_abs().max(1))
+            } else {
+                (self.emoji_picker.scroll_row + step.unsigned_abs().max(1)).min(max_scroll)
+            };
+            if next != self.emoji_picker.scroll_row {
+                self.emoji_picker.scroll_row = next;
+                self.request_redraw_all();
+            }
+            return;
+        }
+
         let mag_visible = match self.mode {
             InteractionMode::Hovering
             | InteractionMode::DraggingSelection { .. }
@@ -4445,7 +5144,10 @@ impl OverlayApp {
                 if monitor_idx == idx
                     && self.select_drag.is_none()
                     && (self.active_tool.is_none()
-                        || self.active_tool == Some(ActiveTool::Shape)) =>
+                        || matches!(
+                            self.active_tool,
+                            Some(ActiveTool::Shape | ActiveTool::Aspect)
+                        )) =>
             {
                 let scale = self.surfaces.get(idx).map_or(1.0, |s| s.meta.scale_factor);
                 self.cursor_px_per_mon[idx]
@@ -4465,6 +5167,75 @@ impl OverlayApp {
                 self.request_redraw_all();
             }
             return;
+        }
+
+        // 2. 悬停在截图内任意已放置元素 (或正在编辑中的文字) 上时, 滚动滚轮直接等比放大/缩小该元素
+        if let InteractionMode::Selected { monitor_idx, rect } = self.mode
+            && monitor_idx == idx
+            && self.select_drag.is_none()
+            && let Some(cursor_px) = self.cursor_px_per_mon[idx]
+            && rect.contains(cursor_px)
+            && self.toolbar_layouts[idx].hit_test_box(cursor_px).is_none()
+        {
+            let scale = self.surfaces[idx].meta.scale_factor as f32;
+            let local_pt = rect.to_canvas_local(cursor_px);
+            let factor = 1.08_f32.powf(dy.clamp(-6.0, 6.0));
+            let cw = rect.w as f32;
+            let ch = rect.h as f32;
+
+            if self.active_text_session.is_some()
+                && self.hit_test_active_text(local_pt, 8.0 * scale)
+            {
+                if let Some(tp) = self.plugins.text.as_mut() {
+                    let old_px = tp.font_px();
+                    let next_pt = (tp.font_pt * factor).clamp(12.0, 128.0 / scale.max(1.0));
+                    if (next_pt - tp.font_pt).abs() > 1e-3 {
+                        self.text_size_idx = None;
+                        tp.font_pt = next_pt;
+                        let new_px = tp.font_px();
+                        if let Some(ts) = self.active_text_session.as_mut() {
+                            let combined =
+                                compose_text_with_preedit(&ts.text, ts.cursor, &ts.preedit);
+                            let (ow, oh) = measure_text_sticker(&combined, old_px);
+                            let (nw, nh) = measure_text_sticker(&combined, new_px);
+                            ts.pos.x = (ts.pos.x + (ow - nw) * 0.5).clamp(0.0, (cw - nw).max(0.0));
+                            ts.pos.y = (ts.pos.y + (oh - nh) * 0.5).clamp(0.0, (ch - nh).max(0.0));
+                        }
+                        self.redraw_active_monitor(idx);
+                    }
+                }
+                return;
+            }
+
+            if let Some(hit_id) = self.history.hit_test_top_prioritized(local_pt, 8.0 * scale) {
+                let target_ids: Vec<u64> =
+                    if self.selected_ids.len() > 1 && self.selected_ids.contains(&hit_id) {
+                        self.selected_ids.clone()
+                    } else {
+                        vec![hit_id]
+                    };
+                let mut edits = Vec::with_capacity(target_ids.len());
+                for &id in &target_ids {
+                    if let Some(it) = self.history.items().iter().find(|i| i.id == id) {
+                        let before = it.primitive.clone();
+                        let mut after = before.clone();
+                        if after.scale_uniform(factor, cw, ch) {
+                            edits.push((id, before, after));
+                        }
+                    }
+                }
+                if !edits.is_empty() {
+                    let now = Instant::now();
+                    let coalesce = self.last_wheel_scale.as_ref().is_some_and(|(t, ids)| {
+                        t.elapsed() < Duration::from_millis(400) && *ids == target_ids
+                    });
+                    if self.history.commit_replace_coalesced(edits, coalesce) {
+                        self.last_wheel_scale = Some((now, target_ids));
+                        self.redraw_active_monitor(idx);
+                    }
+                }
+                return;
+            }
         }
         match self.active_tool {
             Some(ActiveTool::Arrow) => {
@@ -4499,8 +5270,14 @@ impl OverlayApp {
                 }
             }
             Some(ActiveTool::Backdrop) => {
+                let adjust_radius = self.modifiers.shift_key()
+                    || self.hovered_toolbar == Some(ToolbarHit::BackdropRadiusToggle);
                 if let Some(bd) = self.plugins.backdrop.as_mut() {
-                    bd.padding_pt = (bd.padding_pt + dy * 4.0).clamp(16.0, 96.0);
+                    if adjust_radius {
+                        bd.corner_radius_pt = (bd.corner_radius_pt + dy * 2.0).clamp(0.0, 36.0);
+                    } else {
+                        bd.padding_pt = (bd.padding_pt + dy * 4.0).clamp(16.0, 96.0);
+                    }
                     self.request_redraw_all();
                 }
             }
@@ -4690,7 +5467,7 @@ impl OverlayApp {
                 }
                 self.request_redraw_all();
             }
-            Some(ActiveTool::Select | ActiveTool::Shape) | None => {}
+            Some(ActiveTool::Select | ActiveTool::Shape | ActiveTool::Aspect) | None => {}
         }
     }
 }
@@ -4804,7 +5581,9 @@ impl ApplicationHandler for OverlayApp {
                 display,
                 last_cursor: CursorIcon::Crosshair,
                 ime_allowed: false,
+                ime_level_lowered: false,
                 prev_dirty_bounds: None,
+                prev_unbounded_full: true,
                 prev_mode_tag: 0,
             });
             self.cursor_px_per_mon.push(None);
@@ -4957,6 +5736,16 @@ impl ApplicationHandler for OverlayApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                #[cfg(target_os = "macos")]
+                if matches!(self.mode, InteractionMode::Hovering)
+                    && !self.surfaces[idx].window.has_focus()
+                    && self
+                        .last_focus_retry
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(180))
+                {
+                    self.last_focus_retry = Some(Instant::now());
+                    pal::macos::activate_macos_overlay_window(&self.surfaces[idx].window);
+                }
                 let win_sz = self.surfaces[idx].window.inner_size();
                 let cw = self.surfaces[idx].cache.width_px.max(1);
                 let ch = self.surfaces[idx].cache.height_px.max(1);
@@ -5103,15 +5892,21 @@ impl ApplicationHandler for OverlayApp {
                             self.emoji_picker.search_preedit = text;
                             dirty = true;
                         }
+                        if dirty && self.active_text_session.is_some() {
+                            self.keep_active_text_in_canvas(false);
+                        }
                     }
                     Ime::Commit(text) => {
                         if let Some(ts) = self.active_text_session.as_mut() {
                             ts.preedit.clear();
-                            for ch in text.chars() {
-                                if !ch.is_control() && ts.text.chars().count() < 240 {
-                                    ts.text.push(ch);
-                                    dirty = true;
-                                }
+                            if insert_text_at_cursor(
+                                &mut ts.text,
+                                &mut ts.cursor,
+                                &text,
+                                240,
+                                false,
+                            ) {
+                                dirty = true;
                             }
                         } else if self.shape_text_editing {
                             self.shape_text_preedit.clear();
@@ -5137,6 +5932,9 @@ impl ApplicationHandler for OverlayApp {
                                 }
                             }
                         }
+                        if dirty && self.active_text_session.is_some() {
+                            self.keep_active_text_in_canvas(false);
+                        }
                     }
                 }
                 if dirty {
@@ -5161,61 +5959,183 @@ impl ApplicationHandler for OverlayApp {
                 let shift = self.modifiers.shift_key();
 
                 if self.active_text_session.is_some() {
+                    let alt = self.modifiers.alt_key();
+                    if matches!(key_ev.logical_key, Key::Named(NamedKey::Escape)) {
+                        if let Some(ts) = self.active_text_session.as_mut() {
+                            ts.preedit.clear();
+                        }
+                        self.commit_active_text_session();
+                        self.redraw_all();
+                        return;
+                    }
+                    if matches!(key_ev.logical_key, Key::Named(NamedKey::Enter)) && cmd {
+                        if let Some(ts) = self.active_text_session.as_mut() {
+                            ts.preedit.clear();
+                        }
+                        self.commit_active_text_session();
+                        self.redraw_all();
+                        return;
+                    }
+                    if is_backspace_key(&key_ev) {
+                        if let Some(ts) = self.active_text_session.as_mut() {
+                            // 抵达 KeyboardInput 说明 IME 未消费该退格键, 清理可能残留的 preedit 避免锁死退格
+                            ts.preedit.clear();
+                            if backspace_at_cursor(&mut ts.text, &mut ts.cursor, cmd) {
+                                self.redraw_all();
+                            }
+                        }
+                        return;
+                    }
+                    if is_forward_delete_key(&key_ev) {
+                        if let Some(ts) = self.active_text_session.as_mut() {
+                            ts.preedit.clear();
+                            if delete_forward_at_cursor(&mut ts.text, &mut ts.cursor) {
+                                self.redraw_all();
+                            }
+                        }
+                        return;
+                    }
                     if self.has_active_preedit() {
                         return;
+                    }
+                    let font_px = self
+                        .plugins
+                        .text
+                        .as_ref()
+                        .map_or(24.0, crate::plugin::TextAnnotatePlugin::font_px);
+                    match key_ev.logical_key {
+                        Key::Named(NamedKey::ArrowLeft) => {
+                            if let Some(ts) = self.active_text_session.as_mut()
+                                && move_cursor_horizontal(&ts.text, &mut ts.cursor, false, cmd, alt)
+                            {
+                                self.redraw_all();
+                            }
+                            return;
+                        }
+                        Key::Named(NamedKey::ArrowRight) => {
+                            if let Some(ts) = self.active_text_session.as_mut()
+                                && move_cursor_horizontal(&ts.text, &mut ts.cursor, true, cmd, alt)
+                            {
+                                self.redraw_all();
+                            }
+                            return;
+                        }
+                        Key::Named(NamedKey::ArrowUp) => {
+                            if let Some(ts) = self.active_text_session.as_mut()
+                                && move_cursor_vertical(
+                                    &ts.text,
+                                    &mut ts.cursor,
+                                    false,
+                                    font_px,
+                                    cmd,
+                                )
+                            {
+                                self.redraw_all();
+                            }
+                            return;
+                        }
+                        Key::Named(NamedKey::ArrowDown) => {
+                            if let Some(ts) = self.active_text_session.as_mut()
+                                && move_cursor_vertical(
+                                    &ts.text,
+                                    &mut ts.cursor,
+                                    true,
+                                    font_px,
+                                    cmd,
+                                )
+                            {
+                                self.redraw_all();
+                            }
+                            return;
+                        }
+                        Key::Named(NamedKey::Home) => {
+                            if let Some(ts) = self.active_text_session.as_mut() {
+                                let moved = if cmd {
+                                    move_cursor_vertical(
+                                        &ts.text,
+                                        &mut ts.cursor,
+                                        false,
+                                        font_px,
+                                        true,
+                                    )
+                                } else {
+                                    move_cursor_horizontal(
+                                        &ts.text,
+                                        &mut ts.cursor,
+                                        false,
+                                        true,
+                                        false,
+                                    )
+                                };
+                                if moved {
+                                    self.redraw_all();
+                                }
+                            }
+                            return;
+                        }
+                        Key::Named(NamedKey::End) => {
+                            if let Some(ts) = self.active_text_session.as_mut() {
+                                let moved = if cmd {
+                                    move_cursor_vertical(
+                                        &ts.text,
+                                        &mut ts.cursor,
+                                        true,
+                                        font_px,
+                                        true,
+                                    )
+                                } else {
+                                    move_cursor_horizontal(
+                                        &ts.text,
+                                        &mut ts.cursor,
+                                        true,
+                                        true,
+                                        false,
+                                    )
+                                };
+                                if moved {
+                                    self.redraw_all();
+                                }
+                            }
+                            return;
+                        }
+                        _ => {}
                     }
                     if cmd
                         && matches!(key_ev.physical_key, PhysicalKey::Code(KeyCode::KeyV))
                         && let Some(pasted) = read_clipboard_text()
-                        && let Some(ts) = self.active_text_session.as_mut()
                     {
-                        let mut changed = false;
-                        for ch in pasted.chars() {
-                            if (!ch.is_control() || ch == '\n') && ts.text.chars().count() < 240 {
-                                ts.text.push(ch);
-                                changed = true;
-                            }
-                        }
+                        let changed = self.active_text_session.as_mut().is_some_and(|ts| {
+                            insert_text_at_cursor(&mut ts.text, &mut ts.cursor, &pasted, 240, true)
+                        });
                         if changed {
+                            self.keep_active_text_in_canvas(false);
                             self.redraw_all();
                         }
                         return;
                     }
                     match key_ev.logical_key {
-                        Key::Named(NamedKey::Escape) => {
-                            self.commit_active_text_session();
-                            self.redraw_all();
-                        }
-                        Key::Named(NamedKey::Enter) if cmd => {
-                            self.commit_active_text_session();
-                            self.redraw_all();
-                        }
                         Key::Named(NamedKey::Enter) => {
-                            if let Some(ts) = self.active_text_session.as_mut()
-                                && ts.text.chars().count() < 240
-                            {
-                                ts.text.push('\n');
-                                self.redraw_all();
-                            }
-                        }
-                        Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                            if let Some(ts) = self.active_text_session.as_mut() {
-                                ts.text.pop();
+                            let changed = self.active_text_session.as_mut().is_some_and(|ts| {
+                                insert_text_at_cursor(&mut ts.text, &mut ts.cursor, "\n", 240, true)
+                            });
+                            if changed {
+                                self.keep_active_text_in_canvas(false);
                                 self.redraw_all();
                             }
                         }
                         _ if !cmd => {
-                            if let Some(txt) = key_ev.text.as_deref()
-                                && let Some(ts) = self.active_text_session.as_mut()
-                            {
-                                let mut changed = false;
-                                for ch in txt.chars() {
-                                    if !ch.is_control() && ts.text.chars().count() < 240 {
-                                        ts.text.push(ch);
-                                        changed = true;
-                                    }
-                                }
+                            if let Some(txt) = key_ev.text.as_deref() {
+                                let changed = self.active_text_session.as_mut().is_some_and(|ts| {
+                                    insert_text_at_cursor(
+                                        &mut ts.text,
+                                        &mut ts.cursor,
+                                        txt,
+                                        240,
+                                        false,
+                                    )
+                                });
                                 if changed {
+                                    self.keep_active_text_in_canvas(false);
                                     self.redraw_all();
                                 }
                             }
@@ -5226,6 +6146,24 @@ impl ApplicationHandler for OverlayApp {
                 }
 
                 if self.shape_text_editing {
+                    if matches!(
+                        key_ev.logical_key,
+                        Key::Named(NamedKey::Escape | NamedKey::Enter)
+                    ) {
+                        self.shape_text_editing = false;
+                        self.shape_text_preedit.clear();
+                        self.redraw_all();
+                        return;
+                    }
+                    if is_delete_key(&key_ev) {
+                        self.shape_text_preedit.clear();
+                        if delete_last_line_or_char(&mut self.custom_shape_text, cmd) {
+                            self.selection_shape =
+                                SelectionShape::Text(self.custom_shape_text.clone());
+                            self.redraw_all();
+                        }
+                        return;
+                    }
                     if self.has_active_preedit() {
                         return;
                     }
@@ -5247,42 +6185,41 @@ impl ApplicationHandler for OverlayApp {
                         }
                         return;
                     }
-                    match key_ev.logical_key {
-                        Key::Named(NamedKey::Escape | NamedKey::Enter) => {
-                            self.shape_text_editing = false;
-                            self.shape_text_preedit.clear();
-                            self.redraw_all();
+                    if !cmd && let Some(txt) = key_ev.text.as_deref() {
+                        let mut changed = false;
+                        for ch in txt.chars() {
+                            if !ch.is_control() && self.custom_shape_text.chars().count() < 24 {
+                                self.custom_shape_text.push(ch);
+                                changed = true;
+                            }
                         }
-                        Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                            self.custom_shape_text.pop();
+                        if changed {
                             self.selection_shape =
                                 SelectionShape::Text(self.custom_shape_text.clone());
                             self.redraw_all();
                         }
-                        _ if !cmd => {
-                            if let Some(txt) = key_ev.text.as_deref() {
-                                let mut changed = false;
-                                for ch in txt.chars() {
-                                    if !ch.is_control()
-                                        && self.custom_shape_text.chars().count() < 24
-                                    {
-                                        self.custom_shape_text.push(ch);
-                                        changed = true;
-                                    }
-                                }
-                                if changed {
-                                    self.selection_shape =
-                                        SelectionShape::Text(self.custom_shape_text.clone());
-                                    self.redraw_all();
-                                }
-                            }
-                        }
-                        _ => {}
                     }
                     return;
                 }
 
                 if self.emoji_picker.open && self.emoji_picker.search_focused {
+                    if matches!(
+                        key_ev.logical_key,
+                        Key::Named(NamedKey::Escape | NamedKey::Enter)
+                    ) {
+                        self.emoji_picker.search_focused = false;
+                        self.emoji_picker.search_preedit.clear();
+                        self.redraw_all();
+                        return;
+                    }
+                    if is_delete_key(&key_ev) {
+                        self.emoji_picker.search_preedit.clear();
+                        if delete_last_line_or_char(&mut self.emoji_picker.search_query, cmd) {
+                            self.emoji_picker.scroll_row = 0;
+                            self.redraw_all();
+                        }
+                        return;
+                    }
                     if self.has_active_preedit() {
                         return;
                     }
@@ -5305,35 +6242,20 @@ impl ApplicationHandler for OverlayApp {
                         }
                         return;
                     }
-                    match key_ev.logical_key {
-                        Key::Named(NamedKey::Escape | NamedKey::Enter) => {
-                            self.emoji_picker.search_focused = false;
-                            self.emoji_picker.search_preedit.clear();
-                            self.redraw_all();
+                    if !cmd && let Some(txt) = key_ev.text.as_deref() {
+                        let mut changed = false;
+                        for ch in txt.chars() {
+                            if !ch.is_control()
+                                && self.emoji_picker.search_query.chars().count() < 48
+                            {
+                                self.emoji_picker.search_query.push(ch);
+                                changed = true;
+                            }
                         }
-                        Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                            self.emoji_picker.search_query.pop();
+                        if changed {
                             self.emoji_picker.scroll_row = 0;
                             self.redraw_all();
                         }
-                        _ if !cmd => {
-                            if let Some(txt) = key_ev.text.as_deref() {
-                                let mut changed = false;
-                                for ch in txt.chars() {
-                                    if !ch.is_control()
-                                        && self.emoji_picker.search_query.chars().count() < 48
-                                    {
-                                        self.emoji_picker.search_query.push(ch);
-                                        changed = true;
-                                    }
-                                }
-                                if changed {
-                                    self.emoji_picker.scroll_row = 0;
-                                    self.redraw_all();
-                                }
-                            }
-                        }
-                        _ => {}
                     }
                     return;
                 }
@@ -5406,6 +6328,14 @@ impl ApplicationHandler for OverlayApp {
                     return;
                 }
 
+                if is_delete_key(&key_ev) && !self.selected_ids.is_empty() {
+                    if self.history.delete_ids(&self.selected_ids) {
+                        self.selected_ids.clear();
+                        self.redraw_all();
+                    }
+                    return;
+                }
+
                 match key_ev.logical_key {
                     Key::Named(NamedKey::Space) => {
                         if !self.space_held {
@@ -5415,25 +6345,7 @@ impl ApplicationHandler for OverlayApp {
                         return;
                     }
                     Key::Named(NamedKey::Escape) => {
-                        if let Some((monitor_idx, rect)) = match self.mode {
-                            InteractionMode::DrawingTool { monitor_idx, rect } => {
-                                Some((monitor_idx, rect))
-                            }
-                            _ => None,
-                        } {
-                            let _ = self.dispatch_tool_event(ToolEvent::Cancel);
-                            self.mode = InteractionMode::Selected { monitor_idx, rect };
-                            self.update_cursor_icon(monitor_idx);
-                            self.redraw_all();
-                        } else if !self.selected_ids.is_empty() {
-                            self.selected_ids.clear();
-                            self.redraw_all();
-                        } else if self.active_tool.is_some() {
-                            self.deactivate_tool();
-                            self.redraw_all();
-                        } else {
-                            self.cancel_and_exit(event_loop);
-                        }
+                        self.handle_escape_key(event_loop);
                         return;
                     }
                     Key::Named(NamedKey::Enter) => {
@@ -5442,15 +6354,6 @@ impl ApplicationHandler for OverlayApp {
                             shift,
                             self.modifiers.alt_key() && self.plugins.optimize.is_some(),
                         );
-                        return;
-                    }
-                    Key::Named(NamedKey::Backspace | NamedKey::Delete)
-                        if !self.selected_ids.is_empty() =>
-                    {
-                        if self.history.delete_ids(&self.selected_ids) {
-                            self.selected_ids.clear();
-                            self.redraw_all();
-                        }
                         return;
                     }
                     Key::Named(NamedKey::F1)
@@ -5906,6 +6809,365 @@ impl ApplicationHandler for OverlayApp {
     }
 }
 
+fn is_backspace_key(key_ev: &winit::event::KeyEvent) -> bool {
+    matches!(key_ev.logical_key, Key::Named(NamedKey::Backspace))
+        || matches!(key_ev.physical_key, PhysicalKey::Code(KeyCode::Backspace))
+}
+
+fn is_forward_delete_key(key_ev: &winit::event::KeyEvent) -> bool {
+    matches!(key_ev.logical_key, Key::Named(NamedKey::Delete))
+        || matches!(key_ev.physical_key, PhysicalKey::Code(KeyCode::Delete))
+}
+
+fn is_delete_key(key_ev: &winit::event::KeyEvent) -> bool {
+    is_backspace_key(key_ev) || is_forward_delete_key(key_ev)
+}
+
+fn compose_text_with_preedit(text: &str, cursor: usize, preedit: &str) -> String {
+    if preedit.is_empty() {
+        return text.to_string();
+    }
+    let cur = clamp_char_boundary(text, cursor);
+    let mut out = String::with_capacity(text.len() + preedit.len());
+    out.push_str(&text[..cur]);
+    out.push_str(preedit);
+    out.push_str(&text[cur..]);
+    out
+}
+
+/// 将编辑中文字左上角坐标夹紧在选区画布内, 确保占位提示、光标与输入文本不越过虚线选区框线被裁切.
+#[allow(clippy::too_many_arguments)]
+fn clamp_text_pos_in_canvas(
+    pos: CanvasLocalPt,
+    text: &str,
+    cursor: usize,
+    preedit: &str,
+    placeholder: &str,
+    font_px: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+    scale: f32,
+) -> CanvasLocalPt {
+    let s = scale.max(1.0);
+    let (pad_x, pad_y) = text_edit_box_padding(font_px);
+    let margin_x = (pad_x + 4.0 * s).min(canvas_w * 0.25).max(0.0);
+    let margin_y = (pad_y + 4.0 * s).min(canvas_h * 0.25).max(0.0);
+    let combined = compose_text_with_preedit(text, cursor, preedit);
+    let measure_str = if combined.is_empty() {
+        placeholder
+    } else {
+        combined.as_str()
+    };
+    let (content_w, content_h) = if measure_str.is_empty() {
+        (4.0 * s, (font_px * 1.24).max(16.0))
+    } else {
+        let (w, h) = measure_text_sticker(measure_str, font_px);
+        (w + 8.0 * s, h)
+    };
+    let max_x = (canvas_w - content_w - margin_x).max(margin_x);
+    let max_y = (canvas_h - content_h - margin_y).max(margin_y);
+    CanvasLocalPt {
+        x: pos.x.clamp(margin_x, max_x),
+        y: pos.y.clamp(margin_y, max_y),
+    }
+}
+
+/// 跨工具统一元素命中检测纯函数 (按顶层到底层优先前景元素, 再回退高亮框边框/全区).
+fn hit_test_interactive_items(
+    items: &[crate::scene::AnnotationItem],
+    local_pt: CanvasLocalPt,
+    tol: f32,
+    marker_tight_tol: f32,
+    editing_id: Option<u64>,
+    skip_mosaic_brush_stroke: bool,
+    highlight_full_area: bool,
+) -> Option<u64> {
+    if let Some(it) = items.iter().rev().find(|it| {
+        if editing_id == Some(it.id) {
+            return false;
+        }
+        if matches!(it.primitive, DrawPrimitive::SpotlightHighlight { .. }) {
+            return false;
+        }
+        if skip_mosaic_brush_stroke && matches!(it.primitive, DrawPrimitive::PixelateStroke { .. })
+        {
+            return false;
+        }
+        let item_tol = if matches!(it.primitive, DrawPrimitive::MarkerStroke { .. }) {
+            marker_tight_tol
+        } else {
+            tol
+        };
+        it.primitive.hit_test(local_pt, item_tol)
+    }) {
+        return Some(it.id);
+    }
+
+    items
+        .iter()
+        .rev()
+        .find(|it| {
+            let DrawPrimitive::SpotlightHighlight { x, y, w, h, .. } = it.primitive else {
+                return false;
+            };
+            if highlight_full_area || w < 48.0 || h < 48.0 {
+                return it.primitive.hit_test(local_pt, tol);
+            }
+            let reach = tol.max(10.0);
+            let outer = local_pt.x >= x - reach
+                && local_pt.x <= x + w + reach
+                && local_pt.y >= y - reach
+                && local_pt.y <= y + h + reach;
+            let inner = local_pt.x >= x + reach
+                && local_pt.x <= x + w - reach
+                && local_pt.y >= y + reach
+                && local_pt.y <= y + h - reach;
+            outer && !inner
+        })
+        .map(|it| it.id)
+}
+
+/// 在光标字节偏移处插入文本 (按字符上限截断, 过滤控制字符与 macOS PUA 功能键码点).
+fn insert_text_at_cursor(
+    text: &mut String,
+    cursor: &mut usize,
+    raw: &str,
+    max_chars: usize,
+    allow_newline: bool,
+) -> bool {
+    let cur = clamp_char_boundary(text, *cursor);
+    *cursor = cur;
+    let mut existing = text.chars().count();
+    let mut buf = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if existing >= max_chars {
+            break;
+        }
+        let normalized = if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                let _ = chars.next();
+            }
+            if allow_newline { '\n' } else { continue }
+        } else {
+            ch
+        };
+        let is_pua_fn = ('\u{F700}'..='\u{F8FF}').contains(&normalized);
+        if (!normalized.is_control() && !is_pua_fn) || (allow_newline && normalized == '\n') {
+            buf.push(normalized);
+            existing += 1;
+        }
+    }
+    if buf.is_empty() {
+        return false;
+    }
+    text.insert_str(cur, &buf);
+    *cursor = cur + buf.len();
+    true
+}
+
+/// 在光标处执行向左退格: 普通退格删前 1 个字符, `Cmd+Backspace` 删除当前行内光标前内容 (若在行首则删前一个换行符).
+fn backspace_at_cursor(text: &mut String, cursor: &mut usize, cmd: bool) -> bool {
+    let cur = clamp_char_boundary(text, *cursor);
+    *cursor = cur;
+    if cur == 0 {
+        return false;
+    }
+    if cmd {
+        let line_start = text[..cur].rfind('\n').map_or(0, |nl| nl + 1);
+        let del_start = if line_start < cur {
+            line_start
+        } else {
+            cur - 1
+        };
+        text.drain(del_start..cur);
+        *cursor = del_start;
+        return true;
+    }
+    let Some((prev_idx, _)) = text[..cur].char_indices().next_back() else {
+        return false;
+    };
+    text.drain(prev_idx..cur);
+    *cursor = prev_idx;
+    true
+}
+
+/// 在光标处执行向前删除 (`Fn+Delete`): 删除光标右侧 1 个字符.
+fn delete_forward_at_cursor(text: &mut String, cursor: &mut usize) -> bool {
+    let cur = clamp_char_boundary(text, *cursor);
+    *cursor = cur;
+    let Some(ch) = text[cur..].chars().next() else {
+        return false;
+    };
+    text.drain(cur..(cur + ch.len_utf8()));
+    true
+}
+
+fn char_jump_class(ch: char) -> u8 {
+    if ch == '\n' {
+        0
+    } else if ch.is_whitespace() {
+        1
+    } else if ch.is_ascii_alphanumeric() || ch == '_' {
+        2
+    } else if ch.is_ascii_punctuation() {
+        3
+    } else {
+        4
+    }
+}
+
+/// 水平移动光标: 普通按字符, `word_jump` (`Option`) 按词类边界, `line_edge` (`Cmd` / `Home` / `End`) 跳当前行首/行尾.
+fn move_cursor_horizontal(
+    text: &str,
+    cursor: &mut usize,
+    right: bool,
+    line_edge: bool,
+    word_jump: bool,
+) -> bool {
+    let cur = clamp_char_boundary(text, *cursor);
+    let next = if line_edge {
+        if right {
+            text[cur..].find('\n').map_or(text.len(), |off| cur + off)
+        } else {
+            text[..cur].rfind('\n').map_or(0, |nl| nl + 1)
+        }
+    } else if word_jump {
+        if right {
+            let mut pos = cur;
+            while let Some(ch) = text[pos..].chars().next() {
+                if ch == '\n' {
+                    if pos == cur {
+                        pos += 1;
+                    }
+                    break;
+                }
+                if ch.is_whitespace() {
+                    pos += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if let Some(first) = text[pos..].chars().next()
+                && first != '\n'
+            {
+                let cls = char_jump_class(first);
+                while let Some(ch) = text[pos..].chars().next() {
+                    if char_jump_class(ch) != cls {
+                        break;
+                    }
+                    pos += ch.len_utf8();
+                }
+            }
+            pos
+        } else {
+            let mut pos = cur;
+            while let Some((idx, ch)) = text[..pos].char_indices().next_back() {
+                if ch == '\n' {
+                    if pos == cur {
+                        pos = idx;
+                    }
+                    break;
+                }
+                if ch.is_whitespace() {
+                    pos = idx;
+                } else {
+                    break;
+                }
+            }
+            if let Some((_, last)) = text[..pos].char_indices().next_back()
+                && last != '\n'
+            {
+                let cls = char_jump_class(last);
+                while let Some((idx, ch)) = text[..pos].char_indices().next_back() {
+                    if char_jump_class(ch) != cls {
+                        break;
+                    }
+                    pos = idx;
+                }
+            }
+            pos
+        }
+    } else if right {
+        text[cur..]
+            .chars()
+            .next()
+            .map_or(text.len(), |ch| cur + ch.len_utf8())
+    } else {
+        text[..cur].char_indices().next_back().map_or(0, |(i, _)| i)
+    };
+    *cursor = next;
+    next != cur
+}
+
+/// 垂直移动光标: 普通按相邻行保持视觉 X 对齐 (首行向上到文首, 末行向下到文尾), `doc_edge` (`Cmd`) 跳全文首/尾.
+fn move_cursor_vertical(
+    text: &str,
+    cursor: &mut usize,
+    down: bool,
+    font_px: f32,
+    doc_edge: bool,
+) -> bool {
+    let cur = clamp_char_boundary(text, *cursor);
+    let next = if doc_edge {
+        if down { text.len() } else { 0 }
+    } else {
+        let cur_line = text[..cur].matches('\n').count();
+        let total_lines = text.matches('\n').count() + 1;
+        let line_h = (font_px * 1.24).max(16.0);
+        let (cur_x, _) = text_cursor_visual_offset(text, cur, font_px);
+        if !down {
+            if cur_line == 0 {
+                0
+            } else {
+                let target_y = ((cur_line - 1) as f32 + 0.5) * line_h;
+                hit_test_text_cursor(
+                    text,
+                    CanvasLocalPt { x: 0.0, y: 0.0 },
+                    font_px,
+                    CanvasLocalPt {
+                        x: cur_x,
+                        y: target_y,
+                    },
+                )
+            }
+        } else if cur_line + 1 >= total_lines {
+            text.len()
+        } else {
+            let target_y = ((cur_line + 1) as f32 + 0.5) * line_h;
+            hit_test_text_cursor(
+                text,
+                CanvasLocalPt { x: 0.0, y: 0.0 },
+                font_px,
+                CanvasLocalPt {
+                    x: cur_x,
+                    y: target_y,
+                },
+            )
+        }
+    };
+    *cursor = next;
+    next != cur
+}
+
+/// 退格删除文本内容: 普通退格删除最后一个 Unicode 标量值, `Cmd+Backspace` 删除当前行 (到上一个换行符).
+fn delete_last_line_or_char(text: &mut String, cmd: bool) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if cmd {
+        if text.ends_with('\n') {
+            text.pop();
+        } else if let Some(nl) = text.rfind('\n') {
+            text.truncate(nl + 1);
+        } else {
+            text.clear();
+        }
+        return true;
+    }
+    text.pop().is_some()
+}
+
 fn hit_test_selection_handle(
     rect: PhysicalRect,
     pos: PhysicalPx,
@@ -6189,6 +7451,10 @@ impl OverlayApp {
             preview_prims: Vec::new(),
             modifiers: ModifiersState::default(),
             last_click_at: None,
+            last_text_click: None,
+            last_wheel_scale: None,
+            #[cfg(target_os = "macos")]
+            last_focus_retry: None,
             toolbar_layouts: Vec::new(),
             toolbar_keys: Vec::new(),
             marker_ocr_key: None,
@@ -6203,6 +7469,63 @@ impl OverlayApp {
     }
 }
 
+#[cfg(target_os = "macos")]
+enum ColdOverlayEvent {
+    GlobalEscape,
+}
+
+#[cfg(target_os = "macos")]
+struct ColdOverlayRunner {
+    app: OverlayApp,
+    proxy: winit::event_loop::EventLoopProxy<ColdOverlayEvent>,
+    esc_monitor: Option<pal::macos::MacosGlobalEscMonitor>,
+}
+
+#[cfg(target_os = "macos")]
+impl ApplicationHandler<ColdOverlayEvent> for ColdOverlayRunner {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        ApplicationHandler::resumed(&mut self.app, event_loop);
+        if self.esc_monitor.is_none() && !self.app.finished {
+            let proxy = self.proxy.clone();
+            self.esc_monitor = pal::macos::MacosGlobalEscMonitor::install(move || {
+                let _ = proxy.send_event(ColdOverlayEvent::GlobalEscape);
+            });
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: ColdOverlayEvent) {
+        match event {
+            ColdOverlayEvent::GlobalEscape => {
+                if !self.app.finished {
+                    self.app.handle_escape_key(event_loop);
+                }
+                if self.app.finished {
+                    self.esc_monitor = None;
+                }
+            }
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        ApplicationHandler::window_event(&mut self.app, event_loop, window_id, event);
+        if self.app.finished {
+            self.esc_monitor = None;
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        ApplicationHandler::about_to_wait(&mut self.app, event_loop);
+        if self.app.finished {
+            self.esc_monitor = None;
+        }
+    }
+}
+
 /// 启动冻结全屏交互截屏叠加层.
 pub fn run_interactive_capture(
     output_path: Option<PathBuf>,
@@ -6210,7 +7533,7 @@ pub fn run_interactive_capture(
     session: &RuntimeSessionConfig,
     source: InteractiveSessionSource,
 ) -> Result<InteractiveOutcome, OverlayError> {
-    let lock = match SingleInstanceLock::try_acquire_or_replace() {
+    let lock = match SingleInstanceLock::try_acquire() {
         Ok(Some(l)) => l,
         Ok(None) => return Ok(InteractiveOutcome::AlreadyRunning),
         Err(msg) => {
@@ -6239,18 +7562,7 @@ pub fn run_interactive_capture(
         OverlayError { code, message }
     })?;
 
-    let mut builder = EventLoop::builder();
-    #[cfg(target_os = "macos")]
-    {
-        builder
-            .with_activation_policy(ActivationPolicy::Accessory)
-            .with_default_menu(false);
-    }
-    let event_loop = builder.build().map_err(|e| OverlayError {
-        code: "EVENT_LOOP_FAILED",
-        message: e.to_string(),
-    })?;
-
+    #[allow(unused_mut)]
     let mut app = OverlayApp::new_common(
         false,
         Some(lock),
@@ -6263,13 +7575,44 @@ pub fn run_interactive_capture(
         capture.primary_height_logical,
     );
 
-    event_loop.run_app(&mut app).map_err(|e| OverlayError {
-        code: "EVENT_LOOP_FAILED",
-        message: e.to_string(),
-    })?;
+    #[cfg(target_os = "macos")]
+    {
+        let mut builder = EventLoop::<ColdOverlayEvent>::with_user_event();
+        builder
+            .with_activation_policy(ActivationPolicy::Accessory)
+            .with_default_menu(false);
+        let event_loop = builder.build().map_err(|e| OverlayError {
+            code: "EVENT_LOOP_FAILED",
+            message: e.to_string(),
+        })?;
+        let proxy = event_loop.create_proxy();
+        let mut runner = ColdOverlayRunner {
+            app,
+            proxy,
+            esc_monitor: None,
+        };
+        event_loop.run_app(&mut runner).map_err(|e| OverlayError {
+            code: "EVENT_LOOP_FAILED",
+            message: e.to_string(),
+        })?;
+        runner.esc_monitor = None;
+        runner.app.release_instance_lock();
+        runner.app.outcome
+    }
 
-    app.release_instance_lock();
-    app.outcome
+    #[cfg(not(target_os = "macos"))]
+    {
+        let event_loop = EventLoop::builder().build().map_err(|e| OverlayError {
+            code: "EVENT_LOOP_FAILED",
+            message: e.to_string(),
+        })?;
+        event_loop.run_app(&mut app).map_err(|e| OverlayError {
+            code: "EVENT_LOOP_FAILED",
+            message: e.to_string(),
+        })?;
+        app.release_instance_lock();
+        app.outcome
+    }
 }
 
 /// 启动轻量热待机服务 (`snap _warm`): 预连接 WindowServer 并保留隐藏全屏窗口,
@@ -6290,6 +7633,7 @@ mod warm_macos {
     use crate::coords::LogicalPt;
     use crate::warm::{WarmServerCommand, WarmTriggerRequest, start_warm_listener};
     use objc2::rc::autoreleasepool;
+    use std::sync::atomic::AtomicBool;
     use winit::event_loop::EventLoopProxy;
 
     const WARM_IDLE_TIMEOUT_SECS: u64 = 1800;
@@ -6325,6 +7669,7 @@ mod warm_macos {
 
     enum WarmEvent {
         Command(WarmServerCommand),
+        GlobalEscape,
         PrepReady {
             generation: u64,
             lock: Option<SingleInstanceLock>,
@@ -6361,6 +7706,9 @@ mod warm_macos {
     struct WarmStandbyApp {
         proxy: EventLoopProxy<WarmEvent>,
         listener_started: bool,
+        session_active: Arc<AtomicBool>,
+        _app_nap_guard: pal::macos::MacosAppNapGuard,
+        esc_monitor: Option<pal::macos::MacosGlobalEscMonitor>,
         warm_windows: Vec<WarmWindowSlot>,
         primary_height_logical: f64,
         generation: u64,
@@ -6374,6 +7722,9 @@ mod warm_macos {
             Self {
                 proxy,
                 listener_started: false,
+                session_active: Arc::new(AtomicBool::new(false)),
+                _app_nap_guard: pal::macos::MacosAppNapGuard::acquire(),
+                esc_monitor: None,
                 warm_windows: Vec::new(),
                 primary_height_logical: 1.0,
                 generation: 0,
@@ -6429,36 +7780,31 @@ mod warm_macos {
             if !self.warm_windows.is_empty() {
                 return;
             }
-            // 启动时同步探测一次显示器拓扑并预热 WindowServer/TCC 通道, 随后立即释放 CGImage (空闲零 4K 显存占用)
-            let Ok(captures) = pal::macos::capture_macos_cg_displays() else {
-                return;
-            };
-            if captures.is_empty() {
+            // 启动时仅通过 CoreGraphics 元数据查询显示器拓扑 (<0.5ms, 零 `CGWindowListCreateImage` / `replayd` 阻塞),
+            // 立即预创建隐藏叠加窗并尽快绑定 Unix Socket, 消除热待机启动时的数秒卡顿.
+            let metas = pal::macos::query_macos_active_display_metas();
+            if metas.is_empty() {
                 return;
             }
-            let primary_h = captures
+            let primary_h = metas
                 .iter()
-                .find(|c| c.meta.is_primary)
-                .map_or_else(
-                    || captures[0].meta.height_logical,
-                    |c| c.meta.height_logical,
-                )
+                .find(|m| m.is_primary)
+                .map_or_else(|| metas[0].height_logical, |m| m.height_logical)
                 .max(1.0);
             self.primary_height_logical = primary_h;
-            for cap in &captures {
-                let rect = cap.meta.logical_rect();
+            for meta in &metas {
+                let rect = meta.logical_rect();
                 if let Ok(slot) = Self::create_hidden_warm_window(
                     event_loop,
-                    cap.meta.display_id,
-                    cap.meta.is_primary,
+                    meta.display_id,
+                    meta.is_primary,
                     rect,
                     primary_h,
-                    cap.meta.scale_factor,
+                    meta.scale_factor,
                 ) {
                     self.warm_windows.push(slot);
                 }
             }
-            drop(captures);
         }
 
         fn windows_match_captures(&self, captures: &[pal::macos::CapturedCgDisplay]) -> bool {
@@ -6507,8 +7853,11 @@ mod warm_macos {
 
         fn deactivate_session(&mut self) {
             self.generation = self.generation.wrapping_add(1);
+            self.esc_monitor = None;
             // 先隐藏并将视图层从 CAMetalLayer 切换为 1×1 idle_dim (让 CAContext 先脱离 4K IOSurface 引用), 再释放 OverlayApp / MetalSurface
             for slot in &self.warm_windows {
+                slot.window.set_ime_allowed(false);
+                pal::macos::set_macos_overlay_ime_mode(&slot.window, false, false);
                 pal::macos::detach_fast_freeze_layer(&slot.window);
                 pal::macos::hide_macos_overlay_window(&slot.window);
                 pal::macos::reset_macos_overlay_layer(&slot.window);
@@ -6519,7 +7868,8 @@ mod warm_macos {
                 drop(app);
             }
             let _ = self.pending.take();
-            TextEngine::global().clear_cache();
+            self.session_active.store(false, Ordering::Release);
+            TextEngine::global().clear_dynamic_cache();
             schedule_delayed_idle_heap_trim();
             self.active_tcc_host = (None, None);
         }
@@ -6558,12 +7908,15 @@ mod warm_macos {
             let Some(mut app) = self.active.take() else {
                 return;
             };
+            self.esc_monitor = None;
             let lang_override = app.source.lang_override;
             let outcome = app.outcome.clone();
             let tcc_host = self.active_tcc_host.clone();
 
             // 先隐藏并将视图层切回 1×1 idle_dim 脱离 CAContext 对 CAMetalLayer IOSurface 的引用, 再释放 OverlayApp / MetalSurface
             for slot in &self.warm_windows {
+                slot.window.set_ime_allowed(false);
+                pal::macos::set_macos_overlay_ime_mode(&slot.window, false, false);
                 pal::macos::detach_fast_freeze_layer(&slot.window);
                 pal::macos::hide_macos_overlay_window(&slot.window);
                 pal::macos::reset_macos_overlay_layer(&slot.window);
@@ -6571,7 +7924,8 @@ mod warm_macos {
             app.release_instance_lock();
             app.release_session_buffers();
             drop(app);
-            TextEngine::global().clear_cache();
+            self.session_active.store(false, Ordering::Release);
+            TextEngine::global().clear_dynamic_cache();
             schedule_delayed_idle_heap_trim();
             self.active_tcc_host = (None, None);
 
@@ -6588,15 +7942,21 @@ mod warm_macos {
         }
 
         fn handle_trigger(&mut self, event_loop: &ActiveEventLoop, req: WarmTriggerRequest) {
+            // 若当前已处于截图交互态或正在进入截图态, 严格忽略重复触发, 绝不销毁正在编辑中的截图会话
+            if self.active.is_some() || self.pending.is_some() {
+                return;
+            }
             // 取消任何排队中的延迟空闲堆释放, 避免在活跃抓屏期执行 malloc_zone_pressure_relief
             IDLE_TRIM_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            // 仅当前一次会话仍处于活跃/挂起态时才隐藏释放; 空闲唤醒零多余 CATransaction 冲刷
-            if self.active.is_some() || self.pending.is_some() {
-                self.deactivate_session();
-            } else {
-                self.generation = self.generation.wrapping_add(1);
-            }
+            self.session_active.store(true, Ordering::Release);
+            self.generation = self.generation.wrapping_add(1);
             let generation = self.generation;
+            if self.esc_monitor.is_none() {
+                let proxy = self.proxy.clone();
+                self.esc_monitor = pal::macos::MacosGlobalEscMonitor::install(move || {
+                    let _ = proxy.send_event(WarmEvent::GlobalEscape);
+                });
+            }
 
             // Phase 1 (极速 <=16ms 响应): 先无激活置前轻量 42% 暗幕底板 (不打断前台 App 焦点, 避免 hidesOnDeactivate 浮窗在抓屏前消失),
             // 紧接着原子完成下方抓屏 + `collect_window_rects_only` (~0.7ms), 挂接冻结层后再激活键盘焦点, 兼顾极速显露与窗口吸附 100% 同步!
@@ -6677,6 +8037,7 @@ mod warm_macos {
                     (captures, windows, primary_h, cursor_logical, pre_focus)
                 } else {
                     if !self.ensure_warm_windows(event_loop, &captures, primary_h) {
+                        self.deactivate_session();
                         return;
                     }
                     let cursor_logical = pal::cursor_logical_position(primary_h);
@@ -6706,9 +8067,11 @@ mod warm_macos {
                 }
             } else {
                 let Ok(captures) = pal::macos::capture_macos_cg_displays() else {
+                    self.deactivate_session();
                     return;
                 };
                 if captures.is_empty() {
+                    self.deactivate_session();
                     return;
                 }
                 let metas: Vec<MonitorMeta> = captures.iter().map(|c| c.meta.clone()).collect();
@@ -6722,6 +8085,7 @@ mod warm_macos {
                     )
                     .max(1.0);
                 if !self.ensure_warm_windows(event_loop, &captures, primary_h) {
+                    self.deactivate_session();
                     return;
                 }
                 let cursor_logical = pal::cursor_logical_position(primary_h);
@@ -6765,7 +8129,11 @@ mod warm_macos {
                 .name("snap-warm-prep".to_string())
                 .spawn(move || {
                     autoreleasepool(|_| {
-                        let lock = SingleInstanceLock::try_acquire_or_replace().ok().flatten();
+                        let Some(lock) = SingleInstanceLock::try_acquire().ok().flatten() else {
+                            let _ = proxy.send_event(WarmEvent::PrepFailed { generation });
+                            return;
+                        };
+                        let lock = Some(lock);
                         let lang_override = req.locale.as_deref().and_then(LangPref::parse);
                         let locale = resolve_locale(lang_override);
                         let _ = std::thread::Builder::new()
@@ -6882,6 +8250,7 @@ mod warm_macos {
                 return;
             }
 
+            #[allow(unused_mut)]
             let mut app = OverlayApp::new_common(
                 true,
                 lock,
@@ -6915,7 +8284,9 @@ mod warm_macos {
                     display,
                     last_cursor: CursorIcon::Crosshair,
                     ime_allowed: false,
+                    ime_level_lowered: false,
                     prev_dirty_bounds: None,
+                    prev_unbounded_full: true,
                     prev_mode_tag: 0,
                 });
                 app.cursor_px_per_mon.push(None);
@@ -6956,11 +8327,15 @@ mod warm_macos {
                 app.update_hover(pending.focus_idx, px);
             }
 
-            // 同步渲染 Metal 首帧后原子摘除 fast-freeze CALayer, 切换过程零黑屏零闪烁
+            // 同步渲染 Metal 首帧后原子摘除 fast-freeze CALayer, 并在视图层切换完毕后复固主焦点窗,
+            // 防止 `DisplaySurface::create` 替换 `CAMetalLayer` 后丢失键盘焦点导致 `Esc` 无响应.
             app.redraw_all();
-            for surf in &mut app.surfaces {
+            for (i, surf) in app.surfaces.iter_mut().enumerate() {
                 pal::macos::detach_fast_freeze_layer(&surf.window);
                 surf.display.finish_initial_reveal();
+                if i == pending.focus_idx {
+                    pal::macos::activate_macos_overlay_window(&surf.window);
+                }
             }
 
             self.active_tcc_host = (pending.tcc_host_app, pending.tcc_host_path);
@@ -6975,7 +8350,8 @@ mod warm_macos {
                 if !self.listener_started {
                     self.listener_started = true;
                     let proxy = self.proxy.clone();
-                    if start_warm_listener(WARM_IDLE_TIMEOUT_SECS, move |cmd| {
+                    let active_flag = self.session_active.clone();
+                    if start_warm_listener(WARM_IDLE_TIMEOUT_SECS, active_flag, move |cmd| {
                         let _ = proxy.send_event(WarmEvent::Command(cmd));
                     })
                     .is_err()
@@ -6996,6 +8372,15 @@ mod warm_macos {
                 }
                 WarmEvent::Command(WarmServerCommand::Trigger(req)) => {
                     self.handle_trigger(event_loop, *req);
+                }
+                WarmEvent::GlobalEscape => {
+                    if let Some(active) = self.active.as_mut() {
+                        active.handle_escape_key(event_loop);
+                        self.finish_active_if_done(event_loop);
+                    } else if self.pending.is_some() {
+                        self.deactivate_session();
+                        event_loop.set_control_flow(ControlFlow::Wait);
+                    }
                 }
                 WarmEvent::PrepFailed { generation } => {
                     if self
@@ -7223,5 +8608,284 @@ mod tests {
         assert!(!mask.take_dirty(0));
         assert!(!mask.take_dirty(1));
         assert!(mask.take_dirty(2));
+    }
+
+    #[test]
+    fn delete_last_line_or_char_handles_cjk_and_cmd_line_delete() {
+        let mut s = "你好世界".to_string();
+        assert!(delete_last_line_or_char(&mut s, false));
+        assert_eq!(s, "你好世");
+        assert!(delete_last_line_or_char(&mut s, true));
+        assert!(s.is_empty());
+        assert!(!delete_last_line_or_char(&mut s, false));
+
+        let mut multi = "第一行\n第二行文字".to_string();
+        assert!(delete_last_line_or_char(&mut multi, true));
+        assert_eq!(multi, "第一行\n");
+        assert!(delete_last_line_or_char(&mut multi, true));
+        assert_eq!(multi, "第一行");
+        assert!(delete_last_line_or_char(&mut multi, true));
+        assert!(multi.is_empty());
+    }
+
+    #[test]
+    fn text_cursor_insert_delete_and_navigation_work_in_middle_with_cjk_and_multiline() {
+        let mut text = "你好世界\nhello world".to_string();
+        let mut cursor = "你好".len();
+
+        // 光标中间插入文字 (含换行与控制字符过滤)
+        assert!(insert_text_at_cursor(
+            &mut text,
+            &mut cursor,
+            "，\x07中文",
+            240,
+            false
+        ));
+        assert_eq!(text, "你好，中文世界\nhello world");
+        assert_eq!(cursor, "你好，中文".len());
+
+        // 向左退格只删光标左侧字符
+        assert!(backspace_at_cursor(&mut text, &mut cursor, false));
+        assert_eq!(text, "你好，中世界\nhello world");
+        assert_eq!(cursor, "你好，中".len());
+
+        // 向前删除只删光标右侧字符
+        assert!(delete_forward_at_cursor(&mut text, &mut cursor));
+        assert_eq!(text, "你好，中界\nhello world");
+        assert_eq!(cursor, "你好，中".len());
+
+        // 左右移动 (普通 / Cmd 行首尾 / Option 词边界)
+        assert!(move_cursor_horizontal(
+            &text,
+            &mut cursor,
+            false,
+            false,
+            false
+        ));
+        assert_eq!(cursor, "你好，".len());
+        assert!(move_cursor_horizontal(
+            &text,
+            &mut cursor,
+            false,
+            true,
+            false
+        ));
+        assert_eq!(cursor, 0);
+        assert!(move_cursor_horizontal(
+            &text,
+            &mut cursor,
+            true,
+            true,
+            false
+        ));
+        assert_eq!(cursor, "你好，中界".len());
+
+        // 向下移动跨行, 再用 Option+Right 按词跳转
+        assert!(move_cursor_vertical(&text, &mut cursor, true, 24.0, false));
+        let line2_start = "你好，中界\n".len();
+        assert!(cursor >= line2_start);
+        cursor = line2_start;
+        assert!(move_cursor_horizontal(
+            &text,
+            &mut cursor,
+            true,
+            false,
+            true
+        ));
+        assert_eq!(cursor, line2_start + "hello".len());
+        assert!(move_cursor_horizontal(
+            &text,
+            &mut cursor,
+            true,
+            false,
+            true
+        ));
+        assert_eq!(cursor, text.len());
+
+        // Cmd+Backspace 删当前行内光标前内容, 行首再按删换行符
+        cursor = line2_start + "hello".len();
+        assert!(backspace_at_cursor(&mut text, &mut cursor, true));
+        assert_eq!(text, "你好，中界\n world");
+        assert_eq!(cursor, line2_start);
+        assert!(backspace_at_cursor(&mut text, &mut cursor, true));
+        assert_eq!(text, "你好，中界 world");
+        assert_eq!(cursor, "你好，中界".len());
+
+        // Cmd+Up / Cmd+Down 跳文首/文尾
+        assert!(move_cursor_vertical(&text, &mut cursor, false, 24.0, true));
+        assert_eq!(cursor, 0);
+        assert!(move_cursor_vertical(&text, &mut cursor, true, 24.0, true));
+        assert_eq!(cursor, text.len());
+    }
+
+    #[test]
+    fn closing_unbounded_popover_forces_one_clean_full_frame_before_resuming_dirty_upload() {
+        let mut prev_mode = 2_u8;
+        let mut prev_unbounded = false;
+        let mut prev_bounds = Some(PhysicalRect {
+            x: 100,
+            y: 100,
+            w: 400,
+            h: 300,
+        });
+        let small = Some(PhysicalRect {
+            x: 100,
+            y: 100,
+            w: 400,
+            h: 300,
+        });
+
+        // Frame 1: Emoji 选择器打开 (`cur_supports_dirty = false`) -> 全帧上传
+        assert_eq!(
+            resolve_surface_dirty_rect(
+                &mut prev_mode,
+                &mut prev_unbounded,
+                &mut prev_bounds,
+                2,
+                false,
+                small,
+                3840,
+                2160,
+            ),
+            None
+        );
+        assert!(prev_unbounded);
+
+        // Frame 2: 切换至高亮工具/关闭 Emoji 选择器 (`cur_supports_dirty = true`) ->
+        // 必须强制返回 `None` 刷新交换链, 避免旧纹理残留半截 Emoji 选择器并随帧闪烁
+        assert_eq!(
+            resolve_surface_dirty_rect(
+                &mut prev_mode,
+                &mut prev_unbounded,
+                &mut prev_bounds,
+                2,
+                true,
+                small,
+                3840,
+                2160,
+            ),
+            None
+        );
+        assert!(!prev_unbounded);
+
+        // Frame 3: 交换链重置后的后续悬停帧可安全恢复脏矩形局部上传
+        assert_eq!(
+            resolve_surface_dirty_rect(
+                &mut prev_mode,
+                &mut prev_unbounded,
+                &mut prev_bounds,
+                2,
+                true,
+                small,
+                3840,
+                2160,
+            ),
+            small
+        );
+    }
+
+    #[test]
+    fn clamp_text_pos_keeps_placeholder_and_typed_text_inside_selection_canvas() {
+        let clamped = clamp_text_pos_in_canvas(
+            CanvasLocalPt { x: 580.0, y: 380.0 },
+            "",
+            0,
+            "",
+            "输入标注文字...",
+            32.0,
+            600.0,
+            400.0,
+            2.0,
+        );
+        let (pw, ph) = measure_text_sticker("输入标注文字...", 32.0);
+        assert!(
+            clamped.x + pw < 600.0,
+            "placeholder must not cross right border"
+        );
+        assert!(
+            clamped.y + ph < 400.0,
+            "placeholder must not cross bottom border"
+        );
+        assert!(clamped.x >= 12.0 && clamped.y >= 12.0);
+    }
+
+    #[test]
+    fn cross_tool_hit_test_detects_emoji_and_other_elements_from_loupe_mode() {
+        let items = vec![
+            crate::scene::AnnotationItem {
+                id: 1,
+                tool_id: "builtin.highlight",
+                primitive: DrawPrimitive::SpotlightHighlight {
+                    x: 40.0,
+                    y: 40.0,
+                    w: 300.0,
+                    h: 220.0,
+                    corner_radius_px: 12.0,
+                    dim_alpha: 150,
+                    show_outline: false,
+                },
+            },
+            crate::scene::AnnotationItem {
+                id: 2,
+                tool_id: "builtin.emoji",
+                primitive: DrawPrimitive::EmojiSticker {
+                    center: CanvasLocalPt { x: 180.0, y: 140.0 },
+                    size_px: 64.0,
+                    emoji: "🔥".to_string(),
+                },
+            },
+        ];
+
+        // 处于放大镜等前景工具时 (`highlight_full_area = false`), 指针移到 Emoji 上须优先命中 Emoji
+        assert_eq!(
+            hit_test_interactive_items(
+                &items,
+                CanvasLocalPt { x: 180.0, y: 140.0 },
+                12.0,
+                12.0,
+                None,
+                false,
+                false,
+            ),
+            Some(2)
+        );
+        // 移到高亮框边线上仍可抓取高亮框
+        assert_eq!(
+            hit_test_interactive_items(
+                &items,
+                CanvasLocalPt { x: 42.0, y: 140.0 },
+                12.0,
+                12.0,
+                None,
+                false,
+                false,
+            ),
+            Some(1)
+        );
+        // 移到高亮框内部空白处返回 None, 允许在聚光区域内新建放大镜/箭头/Emoji
+        assert_eq!(
+            hit_test_interactive_items(
+                &items,
+                CanvasLocalPt { x: 260.0, y: 200.0 },
+                12.0,
+                12.0,
+                None,
+                false,
+                false,
+            ),
+            None
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_ime_window_level_sits_below_scim_candidate_bar_and_above_normal_apps() {
+        const {
+            assert!(pal::macos::OVERLAY_NORMAL_WINDOW_LEVEL == 1000);
+            // macOS 简体中文输入方式 (SCIM) 候选框窗口层级为 kCGDockWindowLevel (20),
+            // IME 激活期覆盖窗须严格低于 20 且高于普通/浮动/模态/手势层 (0..=16).
+            assert!(pal::macos::OVERLAY_IME_WINDOW_LEVEL < 20);
+            assert!(pal::macos::OVERLAY_IME_WINDOW_LEVEL > 16);
+        }
     }
 }

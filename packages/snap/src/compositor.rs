@@ -491,6 +491,7 @@ pub struct OverlayScratch {
     blur_rgba: ScratchBytes,
     pixmap_buf: ScratchBytes,
     loupe_src: ScratchU32,
+    backdrop_fg: ScratchU32,
     cached_shape_mask: Option<ShapeMask>,
     frosted_cache: FrostedBackdropCache,
     active_cache_ptr: usize,
@@ -631,6 +632,7 @@ pub enum ActiveTool {
     Highlight,
     Loupe,
     Backdrop,
+    Aspect,
 }
 
 /// 启用的工具栏插件集合 (按预设或命令行解析结果动态裁剪 Toolbar, 未启用插件绝不注入).
@@ -764,6 +766,7 @@ pub enum ToolbarButton {
     Highlight,
     Loupe,
     Backdrop,
+    Aspect,
     Undo,
     Redo,
     Ocr,
@@ -829,8 +832,39 @@ pub enum ToolbarHit {
     AspectSwap,
     AspectDropdownToggle,
     AspectPresetItem(AspectRatioPreset),
+    Variant(ElementVariantHit),
     HoverSettings,
     PanelBackground,
+}
+
+/// 选中单个带衍生态标注元素时, 贴近该元素浮现的衍生/变种形态快捷切换按钮.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementVariantHit {
+    ArrowStyle(ArrowStyle),
+    ShapeKind(AnnotateShapeKind),
+    ShapeFilled(bool),
+    StickerKind(StickerKind),
+    StickerPointer,
+    HighlightRounded(bool),
+    HighlightRadiusStep(i8),
+    HighlightOutline,
+    HighlightDim(usize),
+    LoupeDrag(LoupeDragMode),
+    LoupeZoom(usize),
+    MosaicBlock(usize),
+    CounterStep(i8),
+    EmojiSwap,
+}
+
+/// 选中元素旁浮现的衍生/变种形态条物理像素布局.
+#[derive(Debug, Clone)]
+pub struct ElementVariantBarLayout {
+    pub bar_rect: PhysicalRect,
+    pub dividers_x: Vec<(i32, i32, i32)>,
+    pub items: Vec<(HitBox, bool)>,
+    pub counter_label: Option<String>,
+    pub radius_label: Option<String>,
+    pub emoji_glyph: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -857,6 +891,8 @@ pub struct EmojiPickerLayoutParams<'a> {
     pub group_idx: usize,
     pub scroll_row: usize,
     pub query: &'a str,
+    /// 可选就近锚点 (例如选中 Emoji 旁浮现的衍生形态浮条位置); 为 `None` 时锚定到底部工具栏.
+    pub anchor_rect: Option<PhysicalRect>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -879,6 +915,7 @@ pub struct ToolbarLayout {
     pub aspect_dividers_x: Vec<(i32, i32, i32)>,
     pub aspect_menu_rect: Option<PhysicalRect>,
     pub aspect_sep_lines_y: Vec<i32>,
+    pub variant_bar: Option<ElementVariantBarLayout>,
 }
 
 /// 悬停阶段角落 `⌘, 设置` 入口胶囊位置 (极简预设下默认隐藏; 圆角屏自动避让物理玻璃圆角与高亮描边).
@@ -1007,6 +1044,9 @@ impl ToolbarLayout {
         if enabled.backdrop {
             g1.push(ToolbarButton::Backdrop);
         }
+        if enabled.aspect {
+            g1.push(ToolbarButton::Aspect);
+        }
         if enabled.has_annotation_plugins() {
             g1.push(ToolbarButton::Select);
             g1.push(ToolbarButton::Shape);
@@ -1068,6 +1108,7 @@ impl ToolbarLayout {
             Some(ActiveTool::Highlight) => enabled.highlight,
             Some(ActiveTool::Loupe) => enabled.loupe,
             Some(ActiveTool::Backdrop) => enabled.backdrop,
+            Some(ActiveTool::Aspect) => enabled.aspect,
             Some(ActiveTool::Shape) => true,
             Some(ActiveTool::Select) | None => false,
         };
@@ -1120,6 +1161,7 @@ impl ToolbarLayout {
         let mut highlight_center_x = main_x + main_w / 3;
         let mut loupe_center_x = main_x + main_w / 2;
         let mut backdrop_center_x = main_x + main_w / 2;
+        let mut aspect_center_x = main_x + main_w / 2;
         let mut shape_center_x = main_x + main_w / 2;
 
         for (g_idx, grp) in groups.iter().enumerate() {
@@ -1140,6 +1182,7 @@ impl ToolbarLayout {
                     ToolbarButton::Highlight => highlight_center_x = bx + (bw as i32) / 2,
                     ToolbarButton::Loupe => loupe_center_x = bx + (bw as i32) / 2,
                     ToolbarButton::Backdrop => backdrop_center_x = bx + (bw as i32) / 2,
+                    ToolbarButton::Aspect => aspect_center_x = bx + (bw as i32) / 2,
                     ToolbarButton::Shape => shape_center_x = bx + (bw as i32) / 2,
                     _ => {}
                 }
@@ -1175,6 +1218,7 @@ impl ToolbarLayout {
             Some(ActiveTool::Highlight) => highlight_center_x,
             Some(ActiveTool::Loupe) => loupe_center_x,
             Some(ActiveTool::Backdrop) => backdrop_center_x,
+            Some(ActiveTool::Aspect) => aspect_center_x,
             Some(ActiveTool::Shape) => shape_center_x,
             _ => arrow_center_x,
         };
@@ -2004,11 +2048,13 @@ impl ToolbarLayout {
         let mut aspect_dividers_x = Vec::new();
         let mut aspect_menu_rect = None;
         let mut aspect_sep_lines_y = Vec::new();
-        if enabled.aspect {
+        if active_tool == Some(ActiveTool::Aspect) && enabled.aspect {
             let (ab_rect, ab_menu) = layout_aspect_controls(
-                selection,
                 main_rect,
-                sub_rect,
+                anchor_center_x,
+                sub_y,
+                sub_h,
+                sub_placed_below,
                 mon_wi,
                 mon_hi,
                 s,
@@ -2021,7 +2067,9 @@ impl ToolbarLayout {
             aspect_menu_rect = ab_menu;
         }
 
-        let emoji_picker = if picker.open && active_tool == Some(ActiveTool::Emoji) && enabled.emoji
+        let emoji_picker = if picker.open
+            && enabled.emoji
+            && (active_tool == Some(ActiveTool::Emoji) || picker.anchor_rect.is_some())
         {
             Some(compute_emoji_picker_layout(
                 main_rect,
@@ -2050,46 +2098,82 @@ impl ToolbarLayout {
             aspect_dividers_x,
             aspect_menu_rect,
             aspect_sep_lines_y,
+            variant_bar: None,
         }
     }
 
+    /// 统一命中检测 (供点击分发与悬停高亮共用单源, 覆盖 Emoji 选盘、选中元素衍生形态条、主/次工具栏与背景).
     #[must_use]
-    pub fn hit_test(&self, pt: PhysicalPx) -> Option<ToolbarHit> {
+    pub fn hit_test_box(&self, pt: PhysicalPx) -> Option<HitBox> {
         if let Some(ep) = &self.emoji_picker {
             for b in &ep.boxes {
                 if b.rect.contains(pt) {
-                    return Some(b.hit);
+                    return Some(b.clone());
                 }
             }
-            if ep.popover_rect.is_some_and(|r| r.contains(pt)) {
-                return Some(ToolbarHit::PanelBackground);
+            if let Some(r) = ep.popover_rect
+                && r.contains(pt)
+            {
+                return Some(HitBox {
+                    rect: r,
+                    hit: ToolbarHit::PanelBackground,
+                });
+            }
+        }
+        if let Some(vb) = &self.variant_bar {
+            for (b, _) in &vb.items {
+                if b.rect.contains(pt) {
+                    return Some(b.clone());
+                }
+            }
+            if vb.bar_rect.contains(pt) {
+                return Some(HitBox {
+                    rect: vb.bar_rect,
+                    hit: ToolbarHit::PanelBackground,
+                });
             }
         }
         for b in &self.boxes {
             if b.rect.contains(pt) {
-                return Some(b.hit);
+                return Some(b.clone());
             }
         }
-        if self.main_rect.is_some_and(|r| r.contains(pt))
-            || self.sub_rect.is_some_and(|r| r.contains(pt))
-            || self.aspect_bar_rect.is_some_and(|r| r.contains(pt))
-            || self.aspect_menu_rect.is_some_and(|r| r.contains(pt))
+        for bg in [
+            self.aspect_menu_rect,
+            self.aspect_bar_rect,
+            self.sub_rect,
+            self.main_rect,
+        ]
+        .into_iter()
+        .flatten()
         {
-            return Some(ToolbarHit::PanelBackground);
+            if bg.contains(pt) {
+                return Some(HitBox {
+                    rect: bg,
+                    hit: ToolbarHit::PanelBackground,
+                });
+            }
         }
         None
+    }
+
+    #[must_use]
+    pub fn hit_test(&self, pt: PhysicalPx) -> Option<ToolbarHit> {
+        self.hit_test_box(pt).map(|b| b.hit)
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn layout_aspect_controls(
-    selection: PhysicalRect,
     main_rect: PhysicalRect,
-    sub_rect: Option<PhysicalRect>,
+    anchor_center_x: i32,
+    sub_y: i32,
+    sub_h: i32,
+    sub_placed_below: bool,
     mon_wi: i32,
     mon_hi: i32,
     s: f64,
-    _aspect: &AspectBarParams,
+    aspect: &AspectBarParams,
     boxes: &mut Vec<HitBox>,
     dividers_x: &mut Vec<(i32, i32, i32)>,
     sep_lines_y: &mut Vec<i32>,
@@ -2107,37 +2191,9 @@ fn layout_aspect_controls(
     let drop_w = px(42.0);
     let pill_h = px(24.0);
     let bar_w = pad_x * 2 + field_w * 2 + mul_w + gap + swap_w + sep_gap + drop_w;
-    let bar_h = i32::try_from(main_rect.h).unwrap_or(px(42.0));
-
-    let main_right = main_rect.x + i32::try_from(main_rect.w).unwrap_or(0);
-    let right_x = main_right + px(8.0);
-    let left_x = main_rect.x - px(8.0) - bar_w;
-    let overlaps_sub = |x: i32, y: i32| -> bool {
-        sub_rect.is_some_and(|sr| {
-            let sr_r = sr.x + i32::try_from(sr.w).unwrap_or(0);
-            let sr_b = sr.y + i32::try_from(sr.h).unwrap_or(0);
-            x < sr_r && x + bar_w > sr.x && y < sr_b && y + bar_h > sr.y
-        })
-    };
-
-    let (bar_x, bar_y) = if right_x + bar_w <= mon_wi - margin
-        && !overlaps_sub(right_x, main_rect.y)
-    {
-        (right_x, main_rect.y)
-    } else if left_x >= margin && !overlaps_sub(left_x, main_rect.y) {
-        (left_x, main_rect.y)
-    } else {
-        let sel_right = selection.x + i32::try_from(selection.w).unwrap_or(0);
-        let fallback_x = (sel_right - bar_w).clamp(margin, (mon_wi - bar_w - margin).max(margin));
-        let above_y = selection.y - margin - bar_h;
-        let below_all_y = main_rect.y + i32::try_from(main_rect.h).unwrap_or(0) + px(8.0);
-        let y = if above_y >= margin && !overlaps_sub(fallback_x, above_y) {
-            above_y
-        } else {
-            below_all_y.clamp(margin, (mon_hi - bar_h - margin).max(margin))
-        };
-        (fallback_x, y)
-    };
+    let bar_h = sub_h.max(px(34.0));
+    let bar_x = (anchor_center_x - bar_w / 2).clamp(margin, (mon_wi - bar_w - margin).max(margin));
+    let bar_y = sub_y;
 
     let bar_rect = PhysicalRect {
         x: bar_x,
@@ -2178,7 +2234,7 @@ fn layout_aspect_controls(
         hit: ToolbarHit::AspectSwap,
     });
     cx += swap_w;
-    dividers_x.push((cx + sep_gap / 2, bar_y + px(9.0), bar_y + bar_h - px(9.0)));
+    dividers_x.push((cx + sep_gap / 2, bar_y + px(8.0), bar_y + bar_h - px(8.0)));
     cx += sep_gap;
     let drop_x = cx;
     boxes.push(HitBox {
@@ -2191,7 +2247,7 @@ fn layout_aspect_controls(
         hit: ToolbarHit::AspectDropdownToggle,
     });
 
-    let menu_rect = if _aspect.menu_open {
+    let menu_rect = if aspect.menu_open {
         let menu_w = px(158.0);
         let row_h = px(23.0);
         let pad_v = px(6.0);
@@ -2203,11 +2259,20 @@ fn layout_aspect_controls(
         let menu_h =
             pad_v * 2 + (AspectRatioPreset::ALL.len() as i32) * row_h + sep_count * div_extra;
         let mx = (bar_x + bar_w - menu_w).clamp(margin, (mon_wi - menu_w - margin).max(margin));
+        let main_bottom = main_rect.y + i32::try_from(main_rect.h).unwrap_or(0);
         let below_my = bar_y + bar_h + px(6.0);
-        let my = if below_my + menu_h <= mon_hi - margin {
-            below_my
+        let above_my = bar_y - px(6.0) - menu_h;
+        let my = if sub_placed_below {
+            if below_my + menu_h <= mon_hi - margin {
+                below_my
+            } else {
+                (main_rect.y - px(6.0) - menu_h)
+                    .clamp(margin, (mon_hi - menu_h - margin).max(margin))
+            }
+        } else if above_my >= margin {
+            above_my
         } else {
-            (bar_y - px(6.0) - menu_h).clamp(margin, (mon_hi - menu_h - margin).max(margin))
+            (main_bottom + px(6.0)).clamp(margin, (mon_hi - menu_h - margin).max(margin))
         };
         let mut ry = my + pad_v;
         for &preset in &AspectRatioPreset::ALL {
@@ -2239,6 +2304,329 @@ fn layout_aspect_controls(
     (bar_rect, menu_rect)
 }
 
+/// 为当前单选的标注元素计算贴身浮现的「衍生/变种形态」快捷浮条布局 (无衍生态的元素返回 `None`).
+///
+/// 覆盖全部含衍生态图元:
+/// - `Arrow`: 单箭头 / 双箭头 / 直线
+/// - `ShapeAnnotate`: 矩形 / 椭圆 | 空心 / 实心
+/// - `CalloutSticker`: 感叹号 / 问号 / 对勾 / 叉号 | 指向尾翼开关
+/// - `SpotlightHighlight`: 圆角 / 直角 | 描边开关 | 柔/中/深压暗
+/// - `MagnifierLoupe`: 移镜框 / 移内容 | 1.5× / 2.0× / 3.0× 倍率
+/// - `PixelateRect` / `PixelateStroke`: 细 / 中 / 粗马赛克粒度
+/// - `StepCounter`: 序号 -1 / 当前序号 / +1
+/// - `EmojiSticker`: 一键打开选择器就地替换当前表情
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn compute_element_variant_bar(
+    primitive: &DrawPrimitive,
+    selection: PhysicalRect,
+    mon_w: u32,
+    mon_h: u32,
+    scale: f64,
+    loupe_drag_mode: LoupeDragMode,
+    avoid_rects: &[PhysicalRect],
+) -> Option<ElementVariantBarLayout> {
+    let s = scale.clamp(1.0, 3.0);
+    let px = |pt: f64| -> i32 { (pt * s).round() as i32 };
+
+    #[derive(Clone, Copy)]
+    enum Slot {
+        Btn {
+            hit: ElementVariantHit,
+            width_pt: f64,
+            active: bool,
+        },
+        Sep,
+    }
+
+    let mut slots: Vec<Slot> = Vec::with_capacity(12);
+    let mut counter_label: Option<String> = None;
+    let mut radius_label: Option<String> = None;
+    let mut emoji_glyph: Option<String> = None;
+
+    match primitive {
+        DrawPrimitive::Arrow { style, .. } => {
+            for st in [ArrowStyle::Single, ArrowStyle::Double, ArrowStyle::Line] {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::ArrowStyle(st),
+                    width_pt: 26.0,
+                    active: *style == st,
+                });
+            }
+        }
+        DrawPrimitive::ShapeAnnotate { kind, filled, .. } => {
+            for k in [AnnotateShapeKind::Rect, AnnotateShapeKind::Ellipse] {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::ShapeKind(k),
+                    width_pt: 26.0,
+                    active: *kind == k,
+                });
+            }
+            slots.push(Slot::Sep);
+            for f in [false, true] {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::ShapeFilled(f),
+                    width_pt: 26.0,
+                    active: *filled == f,
+                });
+            }
+        }
+        DrawPrimitive::CalloutSticker {
+            kind,
+            pointer_angle,
+            ..
+        } => {
+            for k in [
+                StickerKind::Exclamation,
+                StickerKind::Question,
+                StickerKind::Check,
+                StickerKind::Cross,
+            ] {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::StickerKind(k),
+                    width_pt: 26.0,
+                    active: *kind == k,
+                });
+            }
+            slots.push(Slot::Sep);
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::StickerPointer,
+                width_pt: 26.0,
+                active: pointer_angle.is_some(),
+            });
+        }
+        DrawPrimitive::SpotlightHighlight {
+            corner_radius_px,
+            dim_alpha,
+            show_outline,
+            ..
+        } => {
+            let is_rounded = *corner_radius_px >= 1.0;
+            let radius_pt = ((*corner_radius_px as f64) / s).round().clamp(0.0, 48.0) as u32;
+            radius_label = Some(format!("R{radius_pt}"));
+            for r_flag in [true, false] {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::HighlightRounded(r_flag),
+                    width_pt: 26.0,
+                    active: is_rounded == r_flag,
+                });
+            }
+            slots.push(Slot::Sep);
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::HighlightRadiusStep(-1),
+                width_pt: 22.0,
+                active: false,
+            });
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::HighlightRadiusStep(0),
+                width_pt: 32.0,
+                active: is_rounded,
+            });
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::HighlightRadiusStep(1),
+                width_pt: 22.0,
+                active: false,
+            });
+            slots.push(Slot::Sep);
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::HighlightOutline,
+                width_pt: 26.0,
+                active: *show_outline,
+            });
+            slots.push(Slot::Sep);
+            for (idx, &preset_alpha) in HIGHLIGHT_DIM_PRESETS.iter().enumerate() {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::HighlightDim(idx),
+                    width_pt: 24.0,
+                    active: dim_alpha.abs_diff(preset_alpha) <= 10,
+                });
+            }
+        }
+        DrawPrimitive::MagnifierLoupe { zoom, .. } => {
+            for m in [LoupeDragMode::Lens, LoupeDragMode::Content] {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::LoupeDrag(m),
+                    width_pt: 26.0,
+                    active: loupe_drag_mode == m,
+                });
+            }
+            slots.push(Slot::Sep);
+            for (idx, &z) in LOUPE_ZOOMS.iter().enumerate() {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::LoupeZoom(idx),
+                    width_pt: 34.0,
+                    active: (*zoom - z).abs() <= 0.15,
+                });
+            }
+        }
+        DrawPrimitive::PixelateRect { block_px, .. }
+        | DrawPrimitive::PixelateStroke { block_px, .. } => {
+            let block_pt = ((*block_px as f64) / s).round() as u32;
+            for (idx, &preset) in MOSAIC_BLOCK_SIZES.iter().enumerate() {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::MosaicBlock(idx),
+                    width_pt: 26.0,
+                    active: block_pt.abs_diff(preset) <= 2,
+                });
+            }
+        }
+        DrawPrimitive::StepCounter { number, .. } => {
+            counter_label = Some(format!("#{number}"));
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::CounterStep(-1),
+                width_pt: 24.0,
+                active: false,
+            });
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::CounterStep(0),
+                width_pt: 38.0,
+                active: true,
+            });
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::CounterStep(1),
+                width_pt: 24.0,
+                active: false,
+            });
+        }
+        DrawPrimitive::EmojiSticker { emoji, .. } => {
+            emoji_glyph = Some(emoji.clone());
+            slots.push(Slot::Btn {
+                hit: ElementVariantHit::EmojiSwap,
+                width_pt: 44.0,
+                active: false,
+            });
+        }
+        DrawPrimitive::TextSticker { .. } | DrawPrimitive::MarkerStroke { .. } => return None,
+    }
+
+    if slots.is_empty() {
+        return None;
+    }
+
+    let pad_x = px(5.0);
+    let pad_y = px(4.0);
+    let btn_h = px(24.0);
+    let gap = px(3.0);
+    let sep_w = px(9.0);
+    let bar_h = btn_h + pad_y * 2;
+
+    let mut content_w = 0_i32;
+    for (i, slot) in slots.iter().enumerate() {
+        match slot {
+            Slot::Btn { width_pt, .. } => {
+                content_w += px(*width_pt);
+                if i + 1 < slots.len() && !matches!(slots[i + 1], Slot::Sep) {
+                    content_w += gap;
+                }
+            }
+            Slot::Sep => {
+                content_w += sep_w;
+            }
+        }
+    }
+    let bar_w = content_w + pad_x * 2;
+    let margin = px(8.0);
+    let clearance = px(14.0);
+    let mon_wi = i32::try_from(mon_w).unwrap_or(1);
+    let mon_hi = i32::try_from(mon_h).unwrap_or(1);
+
+    let b = primitive.bounds();
+    let elem_x1 = selection.x + b.min_x.floor() as i32;
+    let elem_y1 = selection.y + b.min_y.floor() as i32;
+    let elem_x2 = selection.x + b.max_x.ceil() as i32;
+    let elem_y2 = selection.y + b.max_y.ceil() as i32;
+    let elem_cx = (elem_x1 + elem_x2) / 2;
+    let elem_cy = (elem_y1 + elem_y2) / 2;
+
+    let clamp_x = |x: i32| x.clamp(margin, (mon_wi - bar_w - margin).max(margin));
+    let clamp_y = |y: i32| y.clamp(margin, (mon_hi - bar_h - margin).max(margin));
+    let overlaps_any = |cand: PhysicalRect| {
+        avoid_rects.iter().any(|r| {
+            cand.x < r.x + i32::try_from(r.w).unwrap_or(0)
+                && cand.x + i32::try_from(cand.w).unwrap_or(0) > r.x
+                && cand.y < r.y + i32::try_from(r.h).unwrap_or(0)
+                && cand.y + i32::try_from(cand.h).unwrap_or(0) > r.y
+        })
+    };
+    let in_bounds = |x: i32, y: i32| {
+        x >= margin && y >= margin && x + bar_w <= mon_wi - margin && y + bar_h <= mon_hi - margin
+    };
+
+    let candidates = [
+        (clamp_x(elem_cx - bar_w / 2), elem_y1 - bar_h - clearance),
+        (clamp_x(elem_cx - bar_w / 2), elem_y2 + clearance),
+        (elem_x2 + clearance, clamp_y(elem_cy - bar_h / 2)),
+        (elem_x1 - bar_w - clearance, clamp_y(elem_cy - bar_h / 2)),
+    ];
+    let mut chosen = PhysicalRect {
+        x: clamp_x(elem_cx - bar_w / 2),
+        y: clamp_y(elem_y1 - bar_h - clearance),
+        w: u32::try_from(bar_w).unwrap_or(1),
+        h: u32::try_from(bar_h).unwrap_or(1),
+    };
+    for (cx, cy) in candidates {
+        let cand = PhysicalRect {
+            x: cx,
+            y: cy,
+            w: u32::try_from(bar_w).unwrap_or(1),
+            h: u32::try_from(bar_h).unwrap_or(1),
+        };
+        if in_bounds(cx, cy) && !overlaps_any(cand) {
+            chosen = cand;
+            break;
+        }
+    }
+
+    let mut cur_x = chosen.x + pad_x;
+    let btn_y = chosen.y + pad_y;
+    let mut dividers_x = Vec::new();
+    let mut items = Vec::with_capacity(slots.len());
+    for (i, slot) in slots.iter().enumerate() {
+        match *slot {
+            Slot::Btn {
+                hit,
+                width_pt,
+                active,
+            } => {
+                let w = px(width_pt);
+                items.push((
+                    HitBox {
+                        rect: PhysicalRect {
+                            x: cur_x,
+                            y: btn_y,
+                            w: u32::try_from(w).unwrap_or(1),
+                            h: u32::try_from(btn_h).unwrap_or(1),
+                        },
+                        hit: ToolbarHit::Variant(hit),
+                    },
+                    active,
+                ));
+                cur_x += w;
+                if i + 1 < slots.len() && !matches!(slots[i + 1], Slot::Sep) {
+                    cur_x += gap;
+                }
+            }
+            Slot::Sep => {
+                dividers_x.push((
+                    cur_x + sep_w / 2,
+                    chosen.y + px(7.0),
+                    chosen.y + bar_h - px(7.0),
+                ));
+                cur_x += sep_w;
+            }
+        }
+    }
+
+    Some(ElementVariantBarLayout {
+        bar_rect: chosen,
+        dividers_x,
+        items,
+        counter_label,
+        radius_label,
+        emoji_glyph,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_emoji_picker_layout(
     main_rect: PhysicalRect,
@@ -2267,29 +2655,60 @@ fn compute_emoji_picker_layout(
     let pop_h = pad + search_h + px(7.0) + cats_h + px(7.0) + grid_h + pad;
     let margin = px(10.0);
 
-    let pop_x = (anchor_center_x - pop_w / 3).clamp(margin, (mon_wi - pop_w - margin).max(margin));
-    let sub_anchor = sub_rect.unwrap_or(main_rect);
-    let (top_edge, bot_edge) = if sub_placed_below {
-        (
-            main_rect.y,
-            sub_anchor.y + i32::try_from(sub_anchor.h).unwrap_or(0),
-        )
+    let (pop_x, pop_y) = if let Some(anchor) = picker.anchor_rect {
+        let anchor_cx = anchor.x + i32::try_from(anchor.w).unwrap_or(0) / 2;
+        let anchor_right = anchor.x + i32::try_from(anchor.w).unwrap_or(0);
+        let anchor_bottom = anchor.y + i32::try_from(anchor.h).unwrap_or(0);
+        let gap_p = px(8.0);
+        let centered_x =
+            (anchor_cx - pop_w / 2).clamp(margin, (mon_wi - pop_w - margin).max(margin));
+        let above_y = anchor.y - gap_p - pop_h;
+        let below_y = anchor_bottom + gap_p;
+        let right_x = anchor_right + gap_p;
+        let left_x = anchor.x - gap_p - pop_w;
+        let side_y = (anchor.y + i32::try_from(anchor.h).unwrap_or(0) / 2 - pop_h / 2)
+            .clamp(margin, (mon_hi - pop_h - margin).max(margin));
+        if above_y >= margin {
+            (centered_x, above_y)
+        } else if right_x + pop_w <= mon_wi - margin {
+            (right_x, side_y)
+        } else if left_x >= margin {
+            (left_x, side_y)
+        } else if below_y + pop_h <= mon_hi - margin {
+            (centered_x, below_y)
+        } else {
+            (
+                centered_x,
+                above_y.clamp(margin, (mon_hi - pop_h - margin).max(margin)),
+            )
+        }
     } else {
-        (
-            sub_anchor.y,
-            main_rect.y + i32::try_from(main_rect.h).unwrap_or(0),
-        )
-    };
-    let below_pop_y = bot_edge + px(8.0);
-    let above_pop_y = top_edge - px(8.0) - pop_h;
-    let pop_y = if !sub_placed_below && above_pop_y >= margin {
-        above_pop_y
-    } else if below_pop_y + pop_h <= mon_hi - margin {
-        below_pop_y
-    } else if above_pop_y >= margin {
-        above_pop_y
-    } else {
-        (mon_hi - pop_h - margin).max(margin)
+        let pop_x =
+            (anchor_center_x - pop_w / 3).clamp(margin, (mon_wi - pop_w - margin).max(margin));
+        let sub_anchor = sub_rect.unwrap_or(main_rect);
+        let (top_edge, bot_edge) = if sub_placed_below {
+            (
+                main_rect.y,
+                sub_anchor.y + i32::try_from(sub_anchor.h).unwrap_or(0),
+            )
+        } else {
+            (
+                sub_anchor.y,
+                main_rect.y + i32::try_from(main_rect.h).unwrap_or(0),
+            )
+        };
+        let below_pop_y = bot_edge + px(8.0);
+        let above_pop_y = top_edge - px(8.0) - pop_h;
+        let pop_y = if !sub_placed_below && above_pop_y >= margin {
+            above_pop_y
+        } else if below_pop_y + pop_h <= mon_hi - margin {
+            below_pop_y
+        } else if above_pop_y >= margin {
+            above_pop_y
+        } else {
+            (mon_hi - pop_h - margin).max(margin)
+        };
+        (pop_x, pop_y)
     };
 
     let popover_rect = PhysicalRect {
@@ -2474,8 +2893,10 @@ pub struct OverlayRenderState<'a> {
     pub text_color_idx: usize,
     pub text_size_idx: Option<usize>,
     pub text_font_pt: f32,
-    pub active_text_edit: Option<(CanvasLocalPt, &'a str, [u8; 4], f32)>,
+    pub active_text_edit: Option<(CanvasLocalPt, &'a str, [u8; 4], f32, usize)>,
     pub active_text_preedit: Option<&'a str>,
+    /// 正在内联重编辑的既有 `TextSticker` ID (渲染时跳过底层的旧文字副本, 防止叠画导致退格不可见).
+    pub editing_text_item_id: Option<u64>,
     pub sticker_kind: StickerKind,
     pub sticker_color_idx: usize,
     pub sticker_pointer_mode: bool,
@@ -2610,8 +3031,10 @@ pub fn render_overlay_frame(
             .map(|it| &it.primitive)
             .chain(state.preview.iter())
             .any(|p| matches!(p, DrawPrimitive::MagnifierLoupe { .. }));
-    let has_selection_effects =
-        state.selection.is_some() && (!state.items.is_empty() || !state.preview.is_empty());
+    let has_selection_effects = state.selection.is_some()
+        && (!state.items.is_empty()
+            || !state.preview.is_empty()
+            || state.backdrop_style != BackdropStyle::None);
 
     let buf_ptr = buf.as_ptr() as usize;
     let cache_ptr = cache.orig_argb.as_ptr() as usize;
@@ -2888,6 +3311,9 @@ pub fn render_overlay_frame(
                 );
             }
             for item in state.items {
+                if state.editing_text_item_id == Some(item.id) {
+                    continue;
+                }
                 draw_vector_primitive(sel_pm, local_sel, &item.primitive);
             }
             for prim in state.preview {
@@ -2895,7 +3321,7 @@ pub fn render_overlay_frame(
                 draw_mosaic_live_preview_outline(sel_pm, local_sel, prim, s, &theme);
                 draw_highlight_live_preview_outline(sel_pm, local_sel, prim, s);
             }
-            if let Some((tpos, tstr, tcol, tfpx)) = state.active_text_edit {
+            if let Some((tpos, tstr, tcol, tfpx, tcur)) = state.active_text_edit {
                 draw_text_sticker(
                     sel_pm,
                     CanvasLocalPt {
@@ -2907,18 +3333,24 @@ pub fn render_overlay_frame(
                     tcol,
                     tfpx,
                     true,
+                    Some(tcur),
                     Some(v4.text_placeholder),
                 );
             }
-            draw_selected_annotation_overlays(
-                sel_pm,
-                local_sel,
-                state.items,
-                state.selected_ids,
-                state.marquee_local,
-                s,
-                &theme,
-            );
+            // 将标注与编辑中占位文本严格裁切到选区边界内 (与导出所见即所得一致)
+            clip_pixmap_to_rect(sel_pm, local_sel);
+            if state.backdrop_style == BackdropStyle::None {
+                draw_selected_annotation_overlays(
+                    sel_pm,
+                    local_sel,
+                    state.items,
+                    state.selected_ids,
+                    state.editing_text_item_id,
+                    state.marquee_local,
+                    s,
+                    &theme,
+                );
+            }
         });
     }
 
@@ -2947,6 +3379,85 @@ pub fn render_overlay_frame(
                 draw_captured_cursor_arrow(pm, lr.x as f32, lr.y as f32, s);
             },
         );
+    }
+
+    // 1c. 若启用背景美化 (`Backdrop`), 所见即所得实时渲染外扩背景、柔和投影与前景圆角/异形合成
+    let live_backdrop_rect = if !state.is_hovering
+        && state.backdrop_style != BackdropStyle::None
+        && let Some(sel) = state.selection
+    {
+        let clamped_sel = sel.clamp_to_bounds(mon_w, mon_h);
+        let bd_cfg = crate::plugin::backdrop::BackdropConfig {
+            style: state.backdrop_style,
+            padding_pt: state.backdrop_padding_pt,
+            corner_radius_pt: state.backdrop_corner_radius_pt,
+            scale: s,
+        };
+        let fg_need = (clamped_sel.w as usize).saturating_mul(clamped_sel.h as usize);
+        scratch.backdrop_fg.ensure_len(fg_need);
+        let OverlayScratch {
+            backdrop_fg,
+            cached_shape_mask,
+            cur_overlay_rects,
+            ..
+        } = scratch;
+        let backdrop_shape_mask: Option<&[u8]> = if has_nonrect_mask {
+            cached_shape_mask
+                .as_ref()
+                .filter(|m| {
+                    m.width == clamped_sel.w
+                        && m.height == clamped_sel.h
+                        && &m.shape == state.selection_shape
+                })
+                .map(|m| m.alpha.as_slice())
+        } else {
+            None
+        };
+        let vis = crate::plugin::backdrop::render_backdrop_preview_argb(
+            buf,
+            mon_w,
+            mon_h,
+            clamped_sel,
+            &bd_cfg,
+            backdrop_shape_mask,
+            backdrop_fg.as_mut_slice(),
+        );
+        if let Some(vr) = vis
+            && vr.w > 0
+            && vr.h > 0
+        {
+            cur_overlay_rects.push(vr);
+        }
+        vis
+    } else {
+        None
+    };
+
+    // 1d. 若背景美化已绘制, 将选中标注虚线框与操作手柄叠绘于背景卡之上避免被遮挡
+    if live_backdrop_rect.is_some()
+        && let Some(sel) = state.selection
+        && (!state.selected_ids.is_empty() || state.marquee_local.is_some())
+        && let Some(dirty_rect) = compute_annotation_dirty_rect(sel, state, s)
+    {
+        let pad = (24.0 * s).ceil() as i32;
+        scratch.render_subrect(buf, mon_w, mon_h, dirty_rect, pad, |sel_pm, local_dirty| {
+            let local_sel = PhysicalRect {
+                x: sel.x - (dirty_rect.x - local_dirty.x),
+                y: sel.y - (dirty_rect.y - local_dirty.y),
+                w: sel.w,
+                h: sel.h,
+            };
+            draw_selected_annotation_overlays(
+                sel_pm,
+                local_sel,
+                state.items,
+                state.selected_ids,
+                state.editing_text_item_id,
+                state.marquee_local,
+                s,
+                &theme,
+            );
+        });
     }
 
     // 2. macOS 原生黑白交替 4pt 虚线选区轮廓 / 异形矢量描边 / 区分物理屏幕形状的窗口吸附边框
@@ -3015,36 +3526,55 @@ pub fn render_overlay_frame(
             }
         }
     } else if let Some(sel) = state.selection {
-        match state.selection_shape {
-            SelectionShape::Rect | SelectionShape::Text(_) => {
-                draw_dashed_rect_direct(buf, mon_w, mon_h, sel, s);
-                let bpad = (4.0 * s).ceil() as i32;
-                push_rect_border_strips(
-                    &mut scratch.cur_overlay_rects,
-                    sel.clamp_to_bounds(mon_w, mon_h),
-                    bpad,
-                    bpad,
-                    mon_w,
-                    mon_h,
-                );
-            }
-            _ => {
-                draw_dashed_shape_outline(
-                    buf,
-                    scratch,
-                    mon_w,
-                    mon_h,
-                    sel,
-                    state.selection_shape,
-                    s,
-                );
-                let exp = expand_rect_clamped(sel, (8.0 * s).ceil() as i32, mon_w, mon_h);
-                scratch.record_overlay_rect(exp);
+        if let Some(bd_r) = live_backdrop_rect {
+            // 背景美化预览开启时, 虚线框标记最终导出画布外框, 保持内部截图卡片圆角/异形与投影清晰无遮挡
+            draw_dashed_rect_direct(buf, mon_w, mon_h, bd_r, s);
+            let bpad = (4.0 * s).ceil() as i32;
+            push_rect_border_strips(
+                &mut scratch.cur_overlay_rects,
+                bd_r.clamp_to_bounds(mon_w, mon_h),
+                bpad,
+                bpad,
+                mon_w,
+                mon_h,
+            );
+        } else {
+            match state.selection_shape {
+                SelectionShape::Rect | SelectionShape::Text(_) => {
+                    draw_dashed_rect_direct(buf, mon_w, mon_h, sel, s);
+                    let bpad = (4.0 * s).ceil() as i32;
+                    push_rect_border_strips(
+                        &mut scratch.cur_overlay_rects,
+                        sel.clamp_to_bounds(mon_w, mon_h),
+                        bpad,
+                        bpad,
+                        mon_w,
+                        mon_h,
+                    );
+                }
+                _ => {
+                    draw_dashed_shape_outline(
+                        buf,
+                        scratch,
+                        mon_w,
+                        mon_h,
+                        sel,
+                        state.selection_shape,
+                        s,
+                    );
+                    let exp = expand_rect_clamped(sel, (8.0 * s).ceil() as i32, mon_w, mon_h);
+                    scratch.record_overlay_rect(exp);
+                }
             }
         }
 
-        // 未激活画图工具 (或切换形状) 时绘制现代圆角 L 形角标与侧边药丸手柄
-        if state.active_tool.is_none() || state.active_tool == Some(ActiveTool::Shape) {
+        // 未激活画图工具 (或切换形状/比例) 时绘制现代圆角 L 形角标与侧边药丸手柄
+        if state.active_tool.is_none()
+            || matches!(
+                state.active_tool,
+                Some(ActiveTool::Shape | ActiveTool::Aspect)
+            )
+        {
             let pad = (10.0 * s).ceil() as i32;
             for (kind, handle) in selection_handles(sel, state.scale) {
                 scratch.render_subrect(buf, mon_w, mon_h, handle, pad, |h_pm, lh| {
@@ -3099,29 +3629,15 @@ pub fn render_overlay_frame(
                     scratch,
                 );
             }
-            if let Some(ep) = &state.toolbar.emoji_picker
-                && let Some(pop_r) = ep.popover_rect
-            {
-                apply_frosted_backdrop(
-                    buf,
-                    mon_w,
-                    mon_h,
-                    pop_r,
-                    theme.toolbar_radius_pt * s,
-                    blur_r,
-                    theme.panel_tint,
-                    scratch,
-                );
-            }
             if let Some(ab_r) = state.toolbar.aspect_bar_rect {
                 apply_frosted_backdrop(
                     buf,
                     mon_w,
                     mon_h,
                     ab_r,
-                    theme.toolbar_radius_pt * s,
+                    theme.sub_radius_pt * s,
                     blur_r,
-                    theme.panel_tint,
+                    theme.sub_panel_tint,
                     scratch,
                 );
             }
@@ -3155,11 +3671,6 @@ pub fn render_overlay_frame(
             if let Some(sub_r) = state.toolbar.sub_rect {
                 union_r = merge_rect(union_r, sub_r);
             }
-            if let Some(ep) = &state.toolbar.emoji_picker
-                && let Some(pop_r) = ep.popover_rect
-            {
-                union_r = merge_rect(union_r, pop_r);
-            }
             if let Some(ab_r) = state.toolbar.aspect_bar_rect {
                 union_r = merge_rect(union_r, ab_r);
             }
@@ -3180,6 +3691,60 @@ pub fn render_overlay_frame(
                     draw_toolbar(tb_pm, state, s, &theme, origin);
                 },
             );
+            if let Some(ep) = &state.toolbar.emoji_picker
+                && let Some(pop_r) = ep.popover_rect
+            {
+                apply_frosted_backdrop(
+                    buf,
+                    mon_w,
+                    mon_h,
+                    pop_r,
+                    theme.toolbar_radius_pt * s,
+                    blur_r,
+                    theme.panel_tint,
+                    scratch,
+                );
+                scratch.render_subrect(
+                    buf,
+                    mon_w,
+                    mon_h,
+                    pop_r,
+                    (12.0 * s).ceil() as i32,
+                    |ep_pm, local_pop| {
+                        let origin = PhysicalPx {
+                            x: pop_r.x - local_pop.x,
+                            y: pop_r.y - local_pop.y,
+                        };
+                        draw_emoji_picker_popover(ep_pm, state, ep, s, &theme, origin);
+                    },
+                );
+            }
+            if let Some(vb) = &state.toolbar.variant_bar {
+                apply_frosted_backdrop(
+                    buf,
+                    mon_w,
+                    mon_h,
+                    vb.bar_rect,
+                    theme.sub_radius_pt * s,
+                    blur_r,
+                    theme.sub_panel_tint,
+                    scratch,
+                );
+                scratch.render_subrect(
+                    buf,
+                    mon_w,
+                    mon_h,
+                    vb.bar_rect,
+                    (10.0 * s).ceil() as i32,
+                    |vb_pm, local_bar| {
+                        let vb_origin = PhysicalPx {
+                            x: vb.bar_rect.x - local_bar.x,
+                            y: vb.bar_rect.y - local_bar.y,
+                        };
+                        draw_element_variant_bar(vb_pm, state, vb, s, &theme, vb_origin);
+                    },
+                );
+            }
         }
     }
 
@@ -5627,6 +6192,46 @@ fn draw_highlight_live_preview_outline(
     }
 }
 
+fn clip_pixmap_to_rect(pm: &mut PixmapMut<'_>, rect: PhysicalRect) {
+    let pw = pm.width() as usize;
+    let ph = pm.height() as usize;
+    let x0 = usize::try_from(rect.x.max(0)).unwrap_or(0).min(pw);
+    let y0 = usize::try_from(rect.y.max(0)).unwrap_or(0).min(ph);
+    let x1 = usize::try_from(
+        rect.x
+            .saturating_add(i32::try_from(rect.w).unwrap_or(0))
+            .max(0),
+    )
+    .unwrap_or(0)
+    .min(pw);
+    let y1 = usize::try_from(
+        rect.y
+            .saturating_add(i32::try_from(rect.h).unwrap_or(0))
+            .max(0),
+    )
+    .unwrap_or(0)
+    .min(ph);
+    let data = pm.data_mut();
+    let row_bytes = pw * 4;
+    if y0 > 0 {
+        data[..y0 * row_bytes].fill(0);
+    }
+    if y1 < ph {
+        data[y1 * row_bytes..].fill(0);
+    }
+    if x0 > 0 || x1 < pw {
+        for y in y0..y1 {
+            let row = &mut data[y * row_bytes..(y + 1) * row_bytes];
+            if x0 > 0 {
+                row[..x0 * 4].fill(0);
+            }
+            if x1 < pw {
+                row[x1 * 4..].fill(0);
+            }
+        }
+    }
+}
+
 fn compute_annotation_dirty_rect(
     sel: PhysicalRect,
     state: &OverlayRenderState<'_>,
@@ -5675,11 +6280,13 @@ fn compute_annotation_dirty_rect(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_selected_annotation_overlays(
     pm: &mut PixmapMut<'_>,
     sel: PhysicalRect,
     items: &[AnnotationItem],
     selected_ids: &[u64],
+    editing_text_item_id: Option<u64>,
     marquee_local: Option<CanvasBounds>,
     scale: f32,
     theme: &PlatformTheme,
@@ -5689,14 +6296,30 @@ fn draw_selected_annotation_overlays(
     if !selected_ids.is_empty() {
         let dash = StrokeDash::new(vec![5.0 * scale, 3.5 * scale], 0.0);
         for item in items {
-            if !selected_ids.contains(&item.id) {
+            if !selected_ids.contains(&item.id) || editing_text_item_id == Some(item.id) {
                 continue;
             }
-            let b = item.primitive.bounds();
-            let bw = b.width().max(6.0);
-            let bh = b.height().max(6.0);
-            if let Some(rect) = tiny_skia::Rect::from_xywh(sx + b.min_x, sy + b.min_y, bw, bh) {
-                let path = PathBuilder::from_rect(rect);
+            let outline_path = match item.primitive {
+                DrawPrimitive::SpotlightHighlight {
+                    x,
+                    y,
+                    w,
+                    h,
+                    corner_radius_px,
+                    ..
+                } if corner_radius_px > 0.5 => {
+                    let eff_r = corner_radius_px.min(w.min(h) * 0.5);
+                    rounded_rect_path(sx + x, sy + y, w.max(6.0), h.max(6.0), eff_r)
+                }
+                _ => {
+                    let b = item.primitive.bounds();
+                    let bw = b.width().max(6.0);
+                    let bh = b.height().max(6.0);
+                    tiny_skia::Rect::from_xywh(sx + b.min_x, sy + b.min_y, bw, bh)
+                        .map(PathBuilder::from_rect)
+                }
+            };
+            if let Some(path) = outline_path {
                 stroke_solid_path(
                     pm,
                     &path,
@@ -5890,6 +6513,7 @@ fn draw_vector_primitive(pm: &mut PixmapMut<'_>, sel: PhysicalRect, prim: &DrawP
                 *color,
                 *font_px,
                 false,
+                None,
                 None,
             );
         }
@@ -6604,6 +7228,13 @@ fn compute_tooltip_layout(
                 .iter()
                 .flat_map(|ep| ep.boxes.iter()),
         )
+        .chain(
+            state
+                .toolbar
+                .variant_bar
+                .iter()
+                .flat_map(|vb| vb.items.iter().map(|(b, _)| b)),
+        )
         .find(|b| b.hit == hovered)?;
     let ui = UiStrings::for_locale(state.locale);
     let v3 = V3UiStrings::for_locale(state.locale);
@@ -6626,6 +7257,7 @@ fn compute_tooltip_layout(
         ToolbarHit::Button(ToolbarButton::Highlight) => Cow::Owned(format!("{}  H", v3.highlight)),
         ToolbarHit::Button(ToolbarButton::Loupe) => Cow::Borrowed(v4.loupe_tip),
         ToolbarHit::Button(ToolbarButton::Backdrop) => Cow::Borrowed(v6.backdrop_tip),
+        ToolbarHit::Button(ToolbarButton::Aspect) => Cow::Borrowed(v6.aspect_tip),
         ToolbarHit::Button(ToolbarButton::Undo) => Cow::Owned(format!("{}  Cmd+Z", ui.undo)),
         ToolbarHit::Button(ToolbarButton::Redo) => Cow::Owned(format!("{}  Shift+Cmd+Z", ui.redo)),
         ToolbarHit::Button(ToolbarButton::Ocr) => Cow::Borrowed(v4.ocr_tip),
@@ -6696,7 +7328,11 @@ fn compute_tooltip_layout(
             v6.backdrop_padding,
             state.backdrop_padding_pt.round() as i32
         )),
-        ToolbarHit::BackdropRadiusToggle => Cow::Borrowed(v6.backdrop_tip),
+        ToolbarHit::BackdropRadiusToggle => Cow::Owned(format!(
+            "{} · R{}pt",
+            v6.backdrop_tip,
+            state.backdrop_corner_radius_pt.round() as i32
+        )),
         ToolbarHit::AspectWidthField
         | ToolbarHit::AspectHeightField
         | ToolbarHit::AspectDropdownToggle => Cow::Borrowed(v6.aspect_tip),
@@ -6781,6 +7417,54 @@ fn compute_tooltip_layout(
             state.loupe_border_pt.round() as i32,
             v4.loupe_tip
         )),
+        ToolbarHit::Variant(v) => match v {
+            ElementVariantHit::ArrowStyle(st) => Cow::Borrowed(match st {
+                ArrowStyle::Single => v4.arrow_single,
+                ArrowStyle::Double => v4.arrow_double,
+                ArrowStyle::Line => v4.arrow_line,
+            }),
+            ElementVariantHit::ShapeKind(k) => Cow::Borrowed(match k {
+                AnnotateShapeKind::Rect => v4.shape_box_rect,
+                AnnotateShapeKind::Ellipse => v4.shape_box_ellipse,
+            }),
+            ElementVariantHit::ShapeFilled(filled) => Cow::Borrowed(if filled {
+                v6.shape_filled_tip
+            } else {
+                v6.shape_outline_tip
+            }),
+            ElementVariantHit::StickerKind(_) => Cow::Borrowed(v4.sticker_tip),
+            ElementVariantHit::StickerPointer => Cow::Borrowed(v4.sticker_pointer_tip),
+            ElementVariantHit::HighlightRounded(rounded) => Cow::Borrowed(if rounded {
+                v3.highlight_rounded
+            } else {
+                v3.highlight_sharp
+            }),
+            ElementVariantHit::HighlightRadiusStep(_) => Cow::Owned(format!(
+                "{} ({}px)",
+                v4.highlight_radius_tip,
+                state.highlight_corner_radius_pt.round() as i32
+            )),
+            ElementVariantHit::HighlightOutline => Cow::Borrowed(v3.highlight_outline),
+            ElementVariantHit::HighlightDim(idx) => Cow::Borrowed(match idx {
+                0 => v3.highlight_soft,
+                1 => v3.highlight_medium,
+                _ => v3.highlight_deep,
+            }),
+            ElementVariantHit::LoupeDrag(mode) => Cow::Borrowed(match mode {
+                LoupeDragMode::Lens => v4.loupe_mode_lens,
+                LoupeDragMode::Content => v4.loupe_mode_content,
+            }),
+            ElementVariantHit::LoupeZoom(idx) => {
+                let z = LOUPE_ZOOMS.get(idx).copied().unwrap_or(2.0);
+                Cow::Owned(format!("{z:.1}×"))
+            }
+            ElementVariantHit::MosaicBlock(idx) => {
+                let blk = MOSAIC_BLOCK_SIZES.get(idx).copied().unwrap_or(14);
+                Cow::Owned(format!("{} {blk}px", ui.mosaic))
+            }
+            ElementVariantHit::CounterStep(_) => Cow::Borrowed(v6.counter_label),
+            ElementVariantHit::EmojiSwap => Cow::Borrowed(v4.emoji_tip),
+        },
         _ => return None,
     };
 
@@ -6804,28 +7488,66 @@ fn compute_tooltip_layout(
         main_r.y >= sel_bot - (6.0 * s) as i32
     });
 
+    let th_i = i32::try_from(th_u).unwrap_or(0);
+    let pop_rect_opt = state
+        .toolbar
+        .emoji_picker
+        .as_ref()
+        .and_then(|ep| ep.popover_rect);
+    let top_bar_y = state
+        .toolbar
+        .sub_rect
+        .map_or(main_r.y, |sr| main_r.y.min(sr.y));
+    let hit_in_emoji_picker = matches!(
+        hovered,
+        ToolbarHit::EmojiPickerItem(_)
+            | ToolbarHit::EmojiGroup(_)
+            | ToolbarHit::EmojiSearchBox
+            | ToolbarHit::EmojiSearchClear
+    );
+
     let hit_in_sub = !matches!(hovered, ToolbarHit::Button(_));
-    let ty = if hit_in_sub {
+    let mut ty = if matches!(hovered, ToolbarHit::Variant(_))
+        && let Some(vb) = &state.toolbar.variant_bar
+    {
+        let above_vb = vb.bar_rect.y - th_i - gap;
+        let below_vb = vb.bar_rect.y + i32::try_from(vb.bar_rect.h).unwrap_or(0) + gap;
+        if above_vb >= 6 {
+            above_vb
+        } else {
+            below_vb.min(mon_hi - th_i - 6)
+        }
+    } else if hit_in_emoji_picker && let Some(pop_r) = pop_rect_opt {
+        let below_pop = pop_r.y + i32::try_from(pop_r.h).unwrap_or(0) + gap;
+        let above_bars = top_bar_y - th_i - gap;
+        if below_pop + th_i <= mon_hi - 6 {
+            below_pop
+        } else if above_bars >= 6 {
+            above_bars
+        } else {
+            (pop_r.y - th_i - gap).max(6)
+        }
+    } else if hit_in_sub {
         if let Some(sub_r) = state.toolbar.sub_rect {
             if state.toolbar.sub_placed_below {
                 let below_sub = sub_r.y + i32::try_from(sub_r.h).unwrap_or(0) + gap;
-                if below_sub + i32::try_from(th_u).unwrap_or(0) <= mon_hi - 6 {
+                if below_sub + th_i <= mon_hi - 6 {
                     below_sub
                 } else {
-                    (main_r.y - i32::try_from(th_u).unwrap_or(0) - gap).max(6)
+                    (main_r.y - th_i - gap).max(6)
                 }
             } else {
-                (sub_r.y - i32::try_from(th_u).unwrap_or(0) - gap).max(6)
+                (sub_r.y - th_i - gap).max(6)
             }
         } else {
-            (main_r.y - i32::try_from(th_u).unwrap_or(0) - gap).max(6)
+            (main_r.y - th_i - gap).max(6)
         }
     } else if !state.toolbar.sub_placed_below && state.toolbar.sub_rect.is_some() {
         let below_main = main_r.y + i32::try_from(main_r.h).unwrap_or(0) + gap;
-        if below_main + i32::try_from(th_u).unwrap_or(0) <= mon_hi - 6 {
+        if below_main + th_i <= mon_hi - 6 {
             below_main
         } else {
-            (main_r.y - i32::try_from(th_u).unwrap_or(0) - gap).max(6)
+            (main_r.y - th_i - gap).max(6)
         }
     } else if main_is_below_sel {
         let anchor_bot = match state.toolbar.sub_rect {
@@ -6835,24 +7557,45 @@ fn compute_tooltip_layout(
             _ => main_r.y + i32::try_from(main_r.h).unwrap_or(0),
         };
         let below_all = anchor_bot + gap;
-        if below_all + i32::try_from(th_u).unwrap_or(0) <= mon_hi - 6 {
+        if below_all + th_i <= mon_hi - 6 {
             below_all
         } else if let Some(sr) = sel {
             let sel_bot = sr.y + i32::try_from(sr.h).unwrap_or(0);
-            (sel_bot - i32::try_from(th_u).unwrap_or(0) - (14.0 * s).round() as i32)
-                .max(sr.y + (10.0 * s).round() as i32)
+            (sel_bot - th_i - (14.0 * s).round() as i32).max(sr.y + (10.0 * s).round() as i32)
         } else {
-            (main_r.y - i32::try_from(th_u).unwrap_or(0) - (16.0 * s).round() as i32).max(6)
+            (main_r.y - th_i - (16.0 * s).round() as i32).max(6)
         }
     } else {
-        let above_main = main_r.y - i32::try_from(th_u).unwrap_or(0) - (12.0 * s).round() as i32;
+        let above_main = main_r.y - th_i - (12.0 * s).round() as i32;
         if above_main >= 6 {
             above_main
         } else {
-            (main_r.y + i32::try_from(main_r.h).unwrap_or(0) + gap)
-                .min(mon_hi - i32::try_from(th_u).unwrap_or(0) - 6)
+            (main_r.y + i32::try_from(main_r.h).unwrap_or(0) + gap).min(mon_hi - th_i - 6)
         }
     };
+
+    // Emoji 选择器打开时, 若工具栏提示条与其重叠, 主动翻转至工具栏上方或选盘下方, 避免遮挡搜索框与表情网格
+    if let Some(pop_r) = pop_rect_opt {
+        let cand = PhysicalRect {
+            x: tx,
+            y: ty,
+            w: tw_u,
+            h: th_u,
+        };
+        let overlaps_pop = cand.x < pop_r.x + i32::try_from(pop_r.w).unwrap_or(0)
+            && cand.x + i32::try_from(cand.w).unwrap_or(0) > pop_r.x
+            && cand.y < pop_r.y + i32::try_from(pop_r.h).unwrap_or(0)
+            && cand.y + i32::try_from(cand.h).unwrap_or(0) > pop_r.y;
+        if overlaps_pop {
+            let above_bars = top_bar_y - th_i - gap;
+            let below_pop = pop_r.y + i32::try_from(pop_r.h).unwrap_or(0) + gap;
+            if above_bars >= 6 {
+                ty = above_bars;
+            } else if below_pop + th_i <= mon_hi - 6 {
+                ty = below_pop;
+            }
+        }
+    }
 
     Some((
         PhysicalRect {
@@ -6939,8 +7682,11 @@ fn draw_toolbar(
                         | (ToolbarButton::Highlight, Some(ActiveTool::Highlight))
                         | (ToolbarButton::Loupe, Some(ActiveTool::Loupe))
                         | (ToolbarButton::Backdrop, Some(ActiveTool::Backdrop))
+                        | (ToolbarButton::Aspect, Some(ActiveTool::Aspect))
                 ) || (btn == ToolbarButton::Backdrop
-                    && state.backdrop_style != BackdropStyle::None);
+                    && state.backdrop_style != BackdropStyle::None)
+                    || (btn == ToolbarButton::Aspect
+                        && state.aspect_preset != AspectRatioPreset::Freeform);
                 let enabled = match btn {
                     ToolbarButton::Undo => state.can_undo,
                     ToolbarButton::Redo => state.can_redo,
@@ -7400,13 +8146,145 @@ fn draw_toolbar(
             | ToolbarHit::EmojiSearchClear
             | ToolbarHit::EmojiGroup(_)
             | ToolbarHit::EmojiPickerItem(_)
+            | ToolbarHit::Variant(_)
             | ToolbarHit::HoverSettings
             | ToolbarHit::PanelBackground => {}
         }
     }
+}
 
-    if let Some(ep) = &state.toolbar.emoji_picker {
-        draw_emoji_picker_popover(pm, state, ep, scale, theme, origin);
+fn draw_element_variant_bar(
+    pm: &mut PixmapMut<'_>,
+    state: &OverlayRenderState<'_>,
+    vb: &ElementVariantBarLayout,
+    scale: f32,
+    theme: &PlatformTheme,
+    origin: PhysicalPx,
+) {
+    let shift = |r: PhysicalRect| PhysicalRect {
+        x: r.x - origin.x,
+        y: r.y - origin.y,
+        w: r.w,
+        h: r.h,
+    };
+    let bar_r = shift(vb.bar_rect);
+    draw_panel_chrome(pm, bar_r, theme.sub_radius_pt * scale, theme, true);
+
+    for &(dx, y1, y2) in &vb.dividers_x {
+        let lx = (dx - origin.x) as f32;
+        draw_rect_solid(
+            pm,
+            lx,
+            (y1 - origin.y) as f32,
+            (1.0 * scale).max(1.0),
+            (y2 - y1).max(1) as f32,
+            [255, 255, 255, 42],
+        );
+    }
+
+    for (hb, active) in &vb.items {
+        let is_hovered = state.hovered_toolbar == Some(hb.hit);
+        let rect = shift(hb.rect);
+        let ToolbarHit::Variant(v) = hb.hit else {
+            continue;
+        };
+        if let Some(bg) = pill_state_color(*active, is_hovered, theme) {
+            fill_rounded_rect(pm, rect, 5.5 * scale, bg);
+        } else if matches!(
+            v,
+            ElementVariantHit::CounterStep(-1 | 1)
+                | ElementVariantHit::HighlightRadiusStep(-1 | 1)
+                | ElementVariantHit::EmojiSwap
+        ) {
+            fill_rounded_rect(pm, rect, 5.5 * scale, [255, 255, 255, 16]);
+        }
+        match v {
+            ElementVariantHit::ArrowStyle(st) => {
+                draw_arrow_style_icon(pm, rect, st, theme.icon_fg, scale);
+            }
+            ElementVariantHit::ShapeKind(k) => {
+                draw_shape_box_kind_icon(pm, rect, k, theme.icon_fg, scale);
+            }
+            ElementVariantHit::ShapeFilled(filled) => {
+                draw_shape_fill_toggle_icon(pm, rect, filled, theme.icon_fg, scale);
+            }
+            ElementVariantHit::StickerKind(k) => {
+                draw_callout_badge_icon(pm, rect, k, theme.icon_fg, scale);
+            }
+            ElementVariantHit::StickerPointer => {
+                draw_sticker_pointer_toggle_icon(pm, rect, theme.icon_fg, scale);
+            }
+            ElementVariantHit::HighlightRounded(rounded) => {
+                draw_highlight_corner_icon(pm, rect, rounded, theme.icon_fg, scale);
+            }
+            ElementVariantHit::HighlightRadiusStep(delta) => {
+                if delta == 0 {
+                    let txt = vb.radius_label.as_deref().unwrap_or("R8");
+                    draw_centered_text(pm, rect, txt, 9.8 * scale, theme.icon_fg, true);
+                } else {
+                    let sym = if delta < 0 { "−" } else { "+" };
+                    draw_centered_text(pm, rect, sym, 12.0 * scale, theme.icon_fg, true);
+                }
+            }
+            ElementVariantHit::HighlightOutline => {
+                draw_highlight_outline_icon(pm, rect, theme.icon_fg, scale);
+            }
+            ElementVariantHit::HighlightDim(idx) => {
+                draw_dim_level_icon(pm, rect, idx, theme.icon_fg, scale);
+            }
+            ElementVariantHit::LoupeDrag(mode) => {
+                draw_loupe_mode_icon(pm, rect, mode, theme.icon_fg, scale);
+            }
+            ElementVariantHit::LoupeZoom(idx) => {
+                if let Some(&z) = LOUPE_ZOOMS.get(idx) {
+                    let txt = format!("{z:.1}×");
+                    draw_centered_text(pm, rect, &txt, 10.0 * scale, theme.icon_fg, true);
+                }
+            }
+            ElementVariantHit::MosaicBlock(idx) => {
+                draw_mosaic_size_icon(pm, rect, idx, theme.icon_fg, scale);
+            }
+            ElementVariantHit::CounterStep(delta) => {
+                if delta == 0 {
+                    let txt = vb.counter_label.as_deref().unwrap_or("#1");
+                    draw_centered_text(pm, rect, txt, 10.0 * scale, theme.icon_fg, true);
+                } else {
+                    let sym = if delta < 0 { "−" } else { "+" };
+                    draw_centered_text(pm, rect, sym, 12.0 * scale, theme.icon_fg, true);
+                }
+            }
+            ElementVariantHit::EmojiSwap => {
+                let em = vb.emoji_glyph.as_deref().unwrap_or(state.emoji_selected);
+                let em_cx = rect.x as f32 + (rect.w as f32) * 0.36;
+                let em_cy = rect.y as f32 + (rect.h as f32) * 0.5;
+                render_emoji_sticker(
+                    pm,
+                    CanvasLocalPt { x: em_cx, y: em_cy },
+                    (rect.h as f32) * 0.80,
+                    em,
+                );
+                let ch_x = rect.x as f32 + (rect.w as f32) * 0.76;
+                let ch_y = rect.y as f32 + (rect.h as f32) * 0.52;
+                let d = 2.5 * scale;
+                let mut pb = PathBuilder::new();
+                pb.move_to(ch_x - d, ch_y - d * 0.5);
+                pb.line_to(ch_x, ch_y + d * 0.6);
+                pb.line_to(ch_x + d, ch_y - d * 0.5);
+                if let Some(p) = pb.finish() {
+                    stroke_solid_path(
+                        pm,
+                        &p,
+                        theme.icon_fg,
+                        &Stroke {
+                            width: (1.5 * scale).max(1.2),
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            ..Stroke::default()
+                        },
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -7822,7 +8700,7 @@ fn draw_aspect_chrome(
         h: r.h,
     };
     if let Some(ab_r) = state.toolbar.aspect_bar_rect.map(shift) {
-        draw_panel_chrome(pm, ab_r, theme.toolbar_radius_pt * scale, theme, true);
+        draw_panel_chrome(pm, ab_r, theme.sub_radius_pt * scale, theme, true);
         for &div in &state.toolbar.aspect_dividers_x {
             draw_toolbar_divider(pm, origin, div, scale, theme);
         }
@@ -8898,6 +9776,15 @@ fn draw_button_icon(
             }
             return;
         }
+        ToolbarButton::Aspect => {
+            // 裁切/宽高比互锁折角图标
+            pb.move_to(cx - d * 0.58, cy - d * 0.90);
+            pb.line_to(cx - d * 0.58, cy + d * 0.58);
+            pb.line_to(cx + d * 0.90, cy + d * 0.58);
+            pb.move_to(cx - d * 0.90, cy - d * 0.52);
+            pb.line_to(cx + d * 0.52, cy - d * 0.52);
+            pb.line_to(cx + d * 0.52, cy + d * 0.90);
+        }
         ToolbarButton::PixelSnap => {
             // 四角向内吸附箭头瞄准中心小图标
             if let Some(core) = rounded_rect_path(
@@ -9724,6 +10611,7 @@ mod tests {
             text_font_pt: 24.0,
             active_text_edit: None,
             active_text_preedit: None,
+            editing_text_item_id: None,
             sticker_kind: StickerKind::Exclamation,
             sticker_color_idx: 0,
             sticker_pointer_mode: true,
@@ -9855,6 +10743,7 @@ mod tests {
             text_font_pt: 24.0,
             active_text_edit: None,
             active_text_preedit: None,
+            editing_text_item_id: None,
             sticker_kind: StickerKind::Exclamation,
             sticker_color_idx: 0,
             sticker_pointer_mode: true,
@@ -9963,6 +10852,7 @@ mod tests {
             text_font_pt: 24.0,
             active_text_edit: None,
             active_text_preedit: None,
+            editing_text_item_id: None,
             sticker_kind: StickerKind::Exclamation,
             sticker_color_idx: 0,
             sticker_pointer_mode: true,
@@ -10086,6 +10976,7 @@ mod tests {
             text_font_pt: 24.0,
             active_text_edit: None,
             active_text_preedit: None,
+            editing_text_item_id: None,
             sticker_kind: StickerKind::Exclamation,
             sticker_color_idx: 0,
             sticker_pointer_mode: true,
@@ -10198,6 +11089,7 @@ mod tests {
             text_font_pt: 24.0,
             active_text_edit: None,
             active_text_preedit: None,
+            editing_text_item_id: None,
             sticker_kind: StickerKind::Exclamation,
             sticker_color_idx: 0,
             sticker_pointer_mode: true,
@@ -10299,6 +11191,7 @@ mod tests {
             text_font_pt: 24.0,
             active_text_edit: None,
             active_text_preedit: None,
+            editing_text_item_id: None,
             sticker_kind: StickerKind::Exclamation,
             sticker_color_idx: 0,
             sticker_pointer_mode: true,
@@ -10396,6 +11289,7 @@ mod tests {
             text_font_pt: 24.0,
             active_text_edit: None,
             active_text_preedit: None,
+            editing_text_item_id: None,
             sticker_kind: StickerKind::Exclamation,
             sticker_color_idx: 0,
             sticker_pointer_mode: true,
@@ -10577,6 +11471,7 @@ mod tests {
                 group_idx: 0,
                 scroll_row: 1,
                 query: "火",
+                anchor_rect: None,
             },
             AspectBarParams::default(),
         );
@@ -10592,12 +11487,453 @@ mod tests {
             .iter()
             .find(|b| matches!(b.hit, ToolbarHit::EmojiPickerItem(0)))
             .expect("first emoji grid item");
+        let pt = PhysicalPx {
+            x: item_box.rect.x + 4,
+            y: item_box.rect.y + 4,
+        };
+        assert_eq!(layout.hit_test(pt), Some(ToolbarHit::EmojiPickerItem(0)));
         assert_eq!(
-            layout.hit_test(PhysicalPx {
-                x: item_box.rect.x + 4,
-                y: item_box.rect.y + 4,
-            }),
+            layout.hit_test_box(pt).map(|b| b.hit),
             Some(ToolbarHit::EmojiPickerItem(0))
+        );
+        let group_box = ep
+            .boxes
+            .iter()
+            .find(|b| matches!(b.hit, ToolbarHit::EmojiGroup(2)))
+            .expect("third emoji group");
+        assert_eq!(
+            layout
+                .hit_test_box(PhysicalPx {
+                    x: group_box.rect.x + 2,
+                    y: group_box.rect.y + 2,
+                })
+                .map(|b| b.hit),
+            Some(ToolbarHit::EmojiGroup(2))
+        );
+        // 弹窗边缘空白区命中 PanelBackground, 不穿透到底层画布
+        assert_eq!(
+            layout
+                .hit_test_box(PhysicalPx {
+                    x: pop.x + 2,
+                    y: pop.y + 2,
+                })
+                .map(|b| b.hit),
+            Some(ToolbarHit::PanelBackground)
+        );
+
+        // 打开 Emoji 选择器时, 悬停表情格或主工具栏按钮的 Tooltip 均不得覆盖弹窗本体
+        let base_state = OverlayRenderState {
+            locale: Locale::ZhCn,
+            is_hovering: false,
+            show_crosshair: false,
+            show_magnifier: false,
+            magnifier_focus: None,
+            magnifier_zoom_idx: 0,
+            show_tooltip: true,
+            show_hover_settings_hint: false,
+            show_shortcut_hud: false,
+            snap_detect_mode: SnapDetectMode::Window,
+            ax_trusted: true,
+            captured_cursor_px: None,
+            history_indicator: None,
+            snapped_window: None,
+            snapped_app_name: None,
+            selection: Some(sel),
+            selection_shape: &SelectionShape::Rect,
+            shape_text_editing: false,
+            cursor_px: None,
+            scale: 2.0,
+            display_corner_radius_pt: 0.0,
+            safe_area_top_pt: 0.0,
+            items: &[],
+            selected_ids: &[],
+            marquee_local: None,
+            preview: &[],
+            active_tool: Some(ActiveTool::Emoji),
+            can_undo: false,
+            can_redo: false,
+            arrow_style: ArrowStyle::Single,
+            arrow_color_idx: 0,
+            arrow_width_idx: Some(1),
+            arrow_stroke_pt: ARROW_WIDTHS[1],
+            shape_kind_box: AnnotateShapeKind::Rect,
+            shape_color_idx: 0,
+            shape_width_idx: Some(1),
+            shape_stroke_pt: ARROW_WIDTHS[1],
+            text_color_idx: 0,
+            text_size_idx: Some(1),
+            text_font_pt: 24.0,
+            active_text_edit: None,
+            active_text_preedit: None,
+            editing_text_item_id: None,
+            sticker_kind: StickerKind::Exclamation,
+            sticker_color_idx: 0,
+            sticker_pointer_mode: true,
+            emoji_selected: "🔥",
+            emoji_size_idx: Some(1),
+            emoji_size_pt: EMOJI_SIZES[1],
+            emoji_search_query: "火",
+            emoji_search_preedit: "",
+            emoji_search_focused: false,
+            emoji_picker_open: true,
+            mosaic_mode: MosaicMode::Rect,
+            mosaic_block_idx: Some(1),
+            mosaic_block_pt: MOSAIC_BLOCK_SIZES[1],
+            mosaic_brush_radius_pt: 12.0,
+            highlight_rounded: true,
+            highlight_corner_radius_pt: 12.0,
+            highlight_outline: false,
+            highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
+            loupe_drag_mode: LoupeDragMode::Lens,
+            loupe_zoom_idx: Some(1),
+            loupe_zoom: LOUPE_ZOOMS[1],
+            loupe_radius_pt: 90.0,
+            loupe_border_idx: Some(1),
+            loupe_border_pt: LOUPE_BORDER_WIDTHS[1],
+            shape_filled: false,
+            marker_color_idx: 0,
+            marker_width_idx: Some(1),
+            marker_width_pt: MARKER_WIDTHS[1],
+            marker_text_snap: true,
+            marker_hover_line: None,
+            counter_next_number: 1,
+            counter_color_idx: 0,
+            counter_size_idx: Some(1),
+            backdrop_style: BackdropStyle::None,
+            backdrop_padding_pt: 24.0,
+            backdrop_corner_radius_pt: 12.0,
+            aspect_preset: AspectRatioPreset::Freeform,
+            aspect_width_input: "",
+            aspect_height_input: "",
+            aspect_editing_w: false,
+            aspect_editing_h: false,
+            aspect_menu_open: false,
+            toolbar: &layout,
+            hovered_toolbar: Some(ToolbarHit::EmojiPickerItem(0)),
+            external_names: &[],
+        };
+        let overlaps = |a: PhysicalRect, b: PhysicalRect| {
+            a.x < b.x + i32::try_from(b.w).unwrap_or(0)
+                && a.x + i32::try_from(a.w).unwrap_or(0) > b.x
+                && a.y < b.y + i32::try_from(b.h).unwrap_or(0)
+                && a.y + i32::try_from(a.h).unwrap_or(0) > b.y
+        };
+        let (tt_item, _) =
+            compute_tooltip_layout(&base_state, 1920, 1080, 2.0).expect("emoji tooltip");
+        assert!(
+            !overlaps(tt_item, pop),
+            "emoji item tooltip {tt_item:?} must not occlude popover {pop:?}"
+        );
+
+        let mut btn_state = base_state;
+        btn_state.hovered_toolbar = Some(ToolbarHit::Button(ToolbarButton::Loupe));
+        let (tt_btn, _) =
+            compute_tooltip_layout(&btn_state, 1920, 1080, 2.0).expect("toolbar tooltip");
+        assert!(
+            !overlaps(tt_btn, pop),
+            "toolbar tooltip {tt_btn:?} must not occlude popover {pop:?}"
+        );
+    }
+
+    #[test]
+    fn element_variant_bar_covers_all_variant_bearing_primitives_and_avoids_toolbar() {
+        let sel = PhysicalRect {
+            x: 120,
+            y: 120,
+            w: 900,
+            h: 600,
+        };
+        let main_tb = PhysicalRect {
+            x: 200,
+            y: 740,
+            w: 600,
+            h: 48,
+        };
+        let cases: Vec<(DrawPrimitive, usize)> = vec![
+            (
+                DrawPrimitive::Arrow {
+                    start: CanvasLocalPt { x: 100.0, y: 120.0 },
+                    end: CanvasLocalPt { x: 240.0, y: 220.0 },
+                    color: ARROW_PALETTE[0],
+                    stroke_px: 8.0,
+                    style: ArrowStyle::Single,
+                },
+                3,
+            ),
+            (
+                DrawPrimitive::ShapeAnnotate {
+                    kind: AnnotateShapeKind::Rect,
+                    x: 80.0,
+                    y: 80.0,
+                    w: 160.0,
+                    h: 100.0,
+                    color: ARROW_PALETTE[0],
+                    stroke_px: 6.0,
+                    filled: false,
+                },
+                4,
+            ),
+            (
+                DrawPrimitive::CalloutSticker {
+                    center: CanvasLocalPt { x: 200.0, y: 200.0 },
+                    size_px: 64.0,
+                    kind: StickerKind::Exclamation,
+                    color: ARROW_PALETTE[0],
+                    pointer_angle: Some(-0.7),
+                },
+                5,
+            ),
+            (
+                DrawPrimitive::SpotlightHighlight {
+                    x: 100.0,
+                    y: 100.0,
+                    w: 240.0,
+                    h: 140.0,
+                    corner_radius_px: 12.0,
+                    dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
+                    show_outline: false,
+                },
+                9,
+            ),
+            (
+                DrawPrimitive::MagnifierLoupe {
+                    center: CanvasLocalPt { x: 240.0, y: 240.0 },
+                    sample_center: CanvasLocalPt { x: 240.0, y: 240.0 },
+                    radius_px: 90.0,
+                    zoom: 2.0,
+                    border_px: 4.0,
+                },
+                2 + LOUPE_ZOOMS.len(),
+            ),
+            (
+                DrawPrimitive::PixelateRect {
+                    x: 80.0,
+                    y: 80.0,
+                    w: 140.0,
+                    h: 80.0,
+                    block_px: 28,
+                },
+                MOSAIC_BLOCK_SIZES.len(),
+            ),
+            (
+                DrawPrimitive::StepCounter {
+                    center: CanvasLocalPt { x: 180.0, y: 180.0 },
+                    radius_px: 28.0,
+                    number: 4,
+                    color: ARROW_PALETTE[1],
+                },
+                3,
+            ),
+            (
+                DrawPrimitive::EmojiSticker {
+                    center: CanvasLocalPt { x: 220.0, y: 200.0 },
+                    size_px: 64.0,
+                    emoji: "🔥".to_string(),
+                },
+                1,
+            ),
+        ];
+
+        for (prim, expected_items) in cases {
+            let vb = compute_element_variant_bar(
+                &prim,
+                sel,
+                1920,
+                1080,
+                2.0,
+                LoupeDragMode::Lens,
+                &[main_tb],
+            )
+            .expect("variant bar should exist");
+            assert_eq!(vb.items.len(), expected_items);
+            assert!(vb.bar_rect.w > 40 && vb.bar_rect.h > 24);
+            // 至少有一个命中测试可精准落回 Variant 按钮
+            let first = &vb.items[0].0;
+            let mut tl = ToolbarLayout {
+                variant_bar: Some(vb.clone()),
+                ..ToolbarLayout::default()
+            };
+            assert_eq!(
+                tl.hit_test(PhysicalPx {
+                    x: first.rect.x + 2,
+                    y: first.rect.y + 2,
+                }),
+                Some(first.hit)
+            );
+            tl.variant_bar = None;
+        }
+
+        // 无结构衍生态的纯文字标注不展示多余衍生浮条
+        let text_prim = DrawPrimitive::TextSticker {
+            pos: CanvasLocalPt { x: 100.0, y: 100.0 },
+            text: "Hi".to_string(),
+            color: ARROW_PALETTE[0],
+            font_px: 28.0,
+        };
+        assert!(
+            compute_element_variant_bar(
+                &text_prim,
+                sel,
+                1920,
+                1080,
+                2.0,
+                LoupeDragMode::Lens,
+                &[main_tb],
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn editing_text_item_id_hides_stale_history_text_when_backspaced() {
+        let (w, h) = (320_u32, 200_u32);
+        let bg = pack_rgb(30, 34, 42);
+        let cache = MonitorCanvasCache::from_argb_u32(w, h, vec![bg; (w * h) as usize]);
+        let sel = PhysicalRect {
+            x: 20,
+            y: 20,
+            w: 280,
+            h: 160,
+        };
+        let shape_rect = SelectionShape::Rect;
+        let empty_tb = ToolbarLayout::default();
+        let old_item = AnnotationItem {
+            id: 42,
+            tool_id: "builtin.text",
+            primitive: DrawPrimitive::TextSticker {
+                pos: CanvasLocalPt { x: 24.0, y: 24.0 },
+                text: "HELLO".to_string(),
+                color: [255, 59, 48, 255],
+                font_px: 32.0,
+            },
+        };
+        let mut base_state = OverlayRenderState {
+            locale: Locale::ZhCn,
+            is_hovering: false,
+            show_crosshair: false,
+            show_magnifier: false,
+            magnifier_focus: None,
+            magnifier_zoom_idx: 1,
+            show_tooltip: false,
+            show_hover_settings_hint: false,
+            show_shortcut_hud: false,
+            snap_detect_mode: SnapDetectMode::Window,
+            ax_trusted: false,
+            captured_cursor_px: None,
+            history_indicator: None,
+            snapped_window: None,
+            snapped_app_name: None,
+            selection: Some(sel),
+            selection_shape: &shape_rect,
+            shape_text_editing: false,
+            cursor_px: None,
+            scale: 1.0,
+            display_corner_radius_pt: 0.0,
+            safe_area_top_pt: 0.0,
+            items: std::slice::from_ref(&old_item),
+            selected_ids: &[42],
+            marquee_local: None,
+            preview: &[],
+            active_tool: Some(ActiveTool::Text),
+            can_undo: true,
+            can_redo: false,
+            arrow_style: ArrowStyle::Single,
+            arrow_color_idx: 0,
+            arrow_width_idx: Some(1),
+            arrow_stroke_pt: ARROW_WIDTHS[1],
+            shape_kind_box: AnnotateShapeKind::Rect,
+            shape_color_idx: 0,
+            shape_width_idx: Some(1),
+            shape_stroke_pt: ARROW_WIDTHS[1],
+            text_color_idx: 0,
+            text_size_idx: Some(1),
+            text_font_pt: 32.0,
+            active_text_edit: Some((
+                CanvasLocalPt { x: 24.0, y: 24.0 },
+                "H",
+                [255, 59, 48, 255],
+                32.0,
+                1,
+            )),
+            active_text_preedit: None,
+            editing_text_item_id: Some(42),
+            sticker_kind: StickerKind::Exclamation,
+            sticker_color_idx: 0,
+            sticker_pointer_mode: true,
+            emoji_selected: "🔥",
+            emoji_size_idx: Some(1),
+            emoji_size_pt: EMOJI_SIZES[1],
+            emoji_search_query: "",
+            emoji_search_preedit: "",
+            emoji_search_focused: false,
+            emoji_picker_open: false,
+            mosaic_mode: MosaicMode::Rect,
+            mosaic_block_idx: Some(1),
+            mosaic_block_pt: MOSAIC_BLOCK_SIZES[1],
+            mosaic_brush_radius_pt: 12.0,
+            highlight_rounded: true,
+            highlight_corner_radius_pt: 8.0,
+            highlight_outline: false,
+            highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
+            loupe_drag_mode: LoupeDragMode::Lens,
+            loupe_zoom_idx: Some(1),
+            loupe_zoom: LOUPE_ZOOMS[1],
+            loupe_radius_pt: 60.0,
+            loupe_border_idx: Some(1),
+            loupe_border_pt: LOUPE_BORDER_WIDTHS[1],
+            shape_filled: false,
+            marker_color_idx: 0,
+            marker_width_idx: Some(1),
+            marker_width_pt: MARKER_WIDTHS[1],
+            marker_text_snap: true,
+            marker_hover_line: None,
+            counter_next_number: 1,
+            counter_color_idx: 0,
+            counter_size_idx: Some(1),
+            backdrop_style: BackdropStyle::None,
+            backdrop_padding_pt: 36.0,
+            backdrop_corner_radius_pt: 14.0,
+            aspect_preset: AspectRatioPreset::Freeform,
+            aspect_width_input: "",
+            aspect_height_input: "",
+            aspect_editing_w: false,
+            aspect_editing_h: false,
+            aspect_menu_open: false,
+            toolbar: &empty_tb,
+            hovered_toolbar: None,
+            external_names: &[],
+        };
+        let mut buf_editing_empty = vec![0_u32; (w * h) as usize];
+        let mut scratch = OverlayScratch::default();
+        render_overlay_frame(&mut buf_editing_empty, &cache, &base_state, &mut scratch);
+
+        base_state.editing_text_item_id = None;
+        let mut buf_with_stale_item = vec![0_u32; (w * h) as usize];
+        render_overlay_frame(&mut buf_with_stale_item, &cache, &base_state, &mut scratch);
+
+        // 检查 "HELLO" 所在右半区 (x: 80..180, y: 44..76): 隐藏旧文字时不得残留红色墨迹像素
+        let count_red_pixels = |buf: &[u32]| -> usize {
+            let mut n = 0usize;
+            for y in 44..76 {
+                for x in 80..180 {
+                    let px = buf[(y * w + x) as usize];
+                    let r = (px >> 16) & 0xff;
+                    let g = (px >> 8) & 0xff;
+                    if r > 180 && g < 110 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(
+            count_red_pixels(&buf_with_stale_item) > 20,
+            "expected stale HELLO red pixels when editing_text_item_id is None"
+        );
+        assert_eq!(
+            count_red_pixels(&buf_editing_empty),
+            0,
+            "editing_text_item_id must suppress stale history text so backspacing is immediately visible"
         );
     }
 
@@ -10715,6 +12051,7 @@ mod tests {
                 text_font_pt: TEXT_FONT_SIZES[1],
                 active_text_edit: None,
                 active_text_preedit: None,
+                editing_text_item_id: None,
                 sticker_kind: StickerKind::Exclamation,
                 sticker_color_idx: 0,
                 sticker_pointer_mode: true,
@@ -10944,5 +12281,115 @@ mod tests {
             &mut fresh_scratch,
         );
         assert_eq!(buf3, buf3_ref);
+    }
+
+    #[test]
+    fn aspect_plugin_is_collapsed_by_default_and_expands_on_click() {
+        let sel = PhysicalRect {
+            x: 320,
+            y: 120,
+            w: 800,
+            h: 480,
+        };
+        let collapsed = ToolbarLayout::compute_with_extras(
+            sel,
+            1920,
+            1080,
+            2.0,
+            None,
+            EnabledToolbarTools::default(),
+            Locale::ZhCn,
+            EmojiPickerLayoutParams::default(),
+            AspectBarParams::default(),
+        );
+        assert!(
+            collapsed
+                .boxes
+                .iter()
+                .any(|b| b.hit == ToolbarHit::Button(ToolbarButton::Aspect)),
+            "enabled aspect plugin should expose a main toolbar toggle button"
+        );
+        assert!(
+            collapsed.aspect_bar_rect.is_none(),
+            "aspect controls should remain collapsed until the Aspect button is clicked"
+        );
+
+        let expanded = ToolbarLayout::compute_with_extras(
+            sel,
+            1920,
+            1080,
+            2.0,
+            Some(ActiveTool::Aspect),
+            EnabledToolbarTools::default(),
+            Locale::ZhCn,
+            EmojiPickerLayoutParams::default(),
+            AspectBarParams { menu_open: true },
+        );
+        let ab = expanded
+            .aspect_bar_rect
+            .expect("aspect bar should expand when ActiveTool::Aspect is active");
+        let main = expanded.main_rect.expect("main toolbar");
+        assert!(
+            ab.y >= main.y + main.h as i32 || ab.y + ab.h as i32 <= main.y,
+            "aspect bar should sit in the secondary sub-toolbar slot rather than beside main bar"
+        );
+        assert!(
+            expanded
+                .boxes
+                .iter()
+                .any(|b| b.hit == ToolbarHit::AspectWidthField)
+        );
+        assert!(
+            expanded
+                .boxes
+                .iter()
+                .any(|b| b.hit == ToolbarHit::AspectDropdownToggle)
+        );
+        assert!(expanded.aspect_menu_rect.is_some());
+    }
+
+    #[test]
+    fn emoji_picker_with_anchor_rect_opens_near_element_without_switching_tool() {
+        let sel = PhysicalRect {
+            x: 200,
+            y: 120,
+            w: 1400,
+            h: 820,
+        };
+        let variant_pill = PhysicalRect {
+            x: 520,
+            y: 720,
+            w: 96,
+            h: 64,
+        };
+        let layout = ToolbarLayout::compute_with_extras(
+            sel,
+            2560,
+            1440,
+            2.0,
+            Some(ActiveTool::Arrow),
+            EnabledToolbarTools::default(),
+            Locale::ZhCn,
+            EmojiPickerLayoutParams {
+                open: true,
+                group_idx: 0,
+                scroll_row: 0,
+                query: "",
+                anchor_rect: Some(variant_pill),
+            },
+            AspectBarParams::default(),
+        );
+        let ep = layout
+            .emoji_picker
+            .as_ref()
+            .expect("anchored emoji picker should open even when ActiveTool::Emoji is inactive");
+        let pop = ep.popover_rect.expect("popover rect");
+        let main = layout.main_rect.expect("main toolbar");
+        let dist_to_anchor = ((pop.y + pop.h as i32) - variant_pill.y).abs();
+        let dist_to_main = (main.y - (pop.y + pop.h as i32)).abs();
+        assert!(
+            dist_to_anchor < dist_to_main,
+            "popover {pop:?} should anchor near variant pill {variant_pill:?}, not bottom toolbar {main:?}"
+        );
     }
 }

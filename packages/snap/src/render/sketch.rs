@@ -493,17 +493,8 @@ pub fn draw_step_counter(
         2 => r * 1.06,
         _ => r * 0.88,
     };
-    let eng = TextEngine::global();
-    let (tw, _) = eng.measure(&label, font_px, false);
-    eng.draw(
-        pm,
-        &label,
-        center.x - tw * 0.5,
-        center.y - font_px * 0.47,
-        font_px,
-        fg,
-        false,
-    );
+    TextEngine::global()
+        .draw_centered_ink(pm, &label, center.x, center.y, font_px, fg, false, true);
 }
 
 fn build_sketch_rect(x: f32, y: f32, w: f32, h: f32, seed: u64) -> Option<Path> {
@@ -858,6 +849,147 @@ fn build_circle_path(cx: f32, cy: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
+/// 将任意字节偏移夹紧到合法的 UTF-8 字符边界 (向下对齐).
+#[must_use]
+pub fn clamp_char_boundary(text: &str, byte_idx: usize) -> usize {
+    let mut idx = byte_idx.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// 计算指定光标字节偏移相对于文字左上角 `pos` 的像素坐标 `(x_offset, y_offset)`.
+#[must_use]
+pub fn text_cursor_visual_offset(text: &str, cursor_byte: usize, font_px: f32) -> (f32, f32) {
+    let eng = TextEngine::global();
+    let line_h = (font_px * 1.24).max(16.0);
+    let idx = clamp_char_boundary(text, cursor_byte);
+    let before = &text[..idx];
+    let line_idx = before.matches('\n').count();
+    let line_prefix = before.rsplit('\n').next().unwrap_or("");
+    let x = if line_prefix.is_empty() {
+        0.0
+    } else {
+        eng.measure(line_prefix, font_px, false).0
+    };
+    (x, (line_idx as f32) * line_h)
+}
+
+/// 根据鼠标点击位置 (画布局部坐标) 反推多行文字中最接近的 UTF-8 光标字节偏移.
+#[must_use]
+pub fn hit_test_text_cursor(
+    text: &str,
+    pos: CanvasLocalPt,
+    font_px: f32,
+    pt: CanvasLocalPt,
+) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let eng = TextEngine::global();
+    let line_h = (font_px * 1.24).max(16.0);
+    let mut line_ranges: Vec<(usize, &str)> = Vec::new();
+    let mut start = 0usize;
+    for part in text.split('\n') {
+        line_ranges.push((start, part));
+        start += part.len() + 1;
+    }
+    let raw_line = ((pt.y - pos.y) / line_h).floor();
+    let target_line = if raw_line <= 0.0 {
+        0
+    } else {
+        (raw_line as usize).min(line_ranges.len().saturating_sub(1))
+    };
+    let (line_start, line_str) = line_ranges[target_line];
+    let rel_x = pt.x - pos.x;
+    if rel_x <= 0.0 || line_str.is_empty() {
+        return line_start;
+    }
+
+    let mut prev_w = 0.0_f32;
+    let mut prev_byte = 0usize;
+    for (byte_idx, ch) in line_str.char_indices() {
+        let next_byte = byte_idx + ch.len_utf8();
+        let next_w = eng.measure(&line_str[..next_byte], font_px, false).0;
+        let mid = (prev_w + next_w) * 0.5;
+        if rel_x < mid {
+            return line_start + prev_byte;
+        }
+        prev_w = next_w;
+        prev_byte = next_byte;
+    }
+    line_start + line_str.len()
+}
+
+/// 编辑态浮动输入框内边距 `(pad_x, pad_y)` (供渲染、选区夹紧与点击命中共用单源).
+#[must_use]
+pub fn text_edit_box_padding(font_px: f32) -> (f32, f32) {
+    (
+        (font_px * 0.38).clamp(8.0, 20.0),
+        (font_px * 0.24).clamp(5.0, 14.0),
+    )
+}
+
+fn draw_text_edit_chrome(
+    pm: &mut PixmapMut<'_>,
+    pos: CanvasLocalPt,
+    content_w: f32,
+    content_h: f32,
+    font_px: f32,
+) {
+    let (pad_x, pad_y) = text_edit_box_padding(font_px);
+    let x = pos.x - pad_x;
+    let y = pos.y - pad_y;
+    let w = content_w + pad_x * 2.0;
+    let h = content_h + pad_y * 2.0;
+    let radius = (font_px * 0.28).clamp(6.0, 14.0);
+    let border_w = (font_px * 0.065).clamp(1.6, 2.6);
+
+    // 1. 柔和悬浮阴影, 让编辑框在任意深浅底图上明显浮起
+    if let Some(sh) = build_rounded_rect_path(x, y + (border_w * 1.4), w, h, radius) {
+        pm.fill_path(
+            &sh,
+            &solid_paint([0, 0, 0, 110]),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+    // 2. 高不透明深色隔离底板 + 外圈微白描边 + 焦点蓝边框, 彻底隔绝背后密集文字干扰
+    if let Some(bg) = build_rounded_rect_path(x, y, w, h, radius) {
+        pm.fill_path(
+            &bg,
+            &solid_paint([18, 20, 28, 232]),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        let outer_stroke = Stroke {
+            width: border_w + 1.4,
+            ..Stroke::default()
+        };
+        pm.stroke_path(
+            &bg,
+            &solid_paint([255, 255, 255, 82]),
+            &outer_stroke,
+            Transform::identity(),
+            None,
+        );
+        let focus_stroke = Stroke {
+            width: border_w,
+            ..Stroke::default()
+        };
+        pm.stroke_path(
+            &bg,
+            &solid_paint([10, 132, 255, 248]),
+            &focus_stroke,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
 /// Skitch 模切贴纸文字渲染: 多角度纯白轮廓描边 + 柔暗抬升阴影, 确保任何色彩(包括炭黑)在深/浅底图上均高对比可辨.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_sticker(
@@ -868,6 +1000,7 @@ pub fn draw_text_sticker(
     color: [u8; 4],
     font_px: f32,
     cursor_visible: bool,
+    cursor_byte: Option<usize>,
     placeholder: Option<&str>,
 ) {
     let eng = TextEngine::global();
@@ -878,14 +1011,16 @@ pub fn draw_text_sticker(
 
     if text.is_empty() && active_preedit.is_none() {
         if cursor_visible {
+            let ph_w = placeholder.map_or(0.0, |ph| eng.measure(ph, font_px, false).0 + 8.0);
+            draw_text_edit_chrome(pm, pos, ph_w.max(font_px * 3.0), line_h, font_px);
             if let Some(ph) = placeholder {
                 eng.draw(
                     pm,
                     ph,
-                    pos.x + 4.0,
+                    pos.x + 5.0,
                     pos.y,
                     font_px,
-                    [255, 255, 255, 165],
+                    [198, 204, 218, 225],
                     false,
                 );
             }
@@ -894,22 +1029,39 @@ pub fn draw_text_sticker(
         return;
     }
 
-    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    let mut preedit_prefix_w = 0.0_f32;
-    let mut preedit_span_w = 0.0_f32;
-    if let Some(pe) = active_preedit
-        && let Some(last) = lines.last_mut()
-    {
-        let (base_w, _) = eng.measure(last, font_px, false);
-        preedit_prefix_w = base_w;
-        last.push_str(pe);
-        let (full_w, _) = eng.measure(last, font_px, false);
-        preedit_span_w = (full_w - base_w).max(font_px * 0.45);
-    }
-    let mut last_line_end_x = pos.x;
-    let mut last_line_y = pos.y;
+    let c_idx = clamp_char_boundary(text, cursor_byte.unwrap_or(text.len()));
+    let before = &text[..c_idx];
+    let after = &text[c_idx..];
+    let caret_line_idx = before.matches('\n').count();
+    let before_line_prefix = before.rsplit('\n').next().unwrap_or("");
+    let base_prefix_w = if before_line_prefix.is_empty() {
+        0.0
+    } else {
+        eng.measure(before_line_prefix, font_px, false).0
+    };
 
-    for (idx, line) in lines.iter().enumerate() {
+    let (display_owned, preedit_span_w, caret_x_offset) = if let Some(pe) = active_preedit {
+        let mut combined_prefix = String::with_capacity(before_line_prefix.len() + pe.len());
+        combined_prefix.push_str(before_line_prefix);
+        combined_prefix.push_str(pe);
+        let full_w = eng.measure(&combined_prefix, font_px, false).0;
+        let span_w = (full_w - base_prefix_w).max(font_px * 0.45);
+        let mut full = String::with_capacity(text.len() + pe.len());
+        full.push_str(before);
+        full.push_str(pe);
+        full.push_str(after);
+        (Some(full), span_w, full_w)
+    } else {
+        (None, 0.0, base_prefix_w)
+    };
+    let display_text = display_owned.as_deref().unwrap_or(text);
+
+    if cursor_visible {
+        let (cw, ch) = measure_text_sticker(display_text, font_px);
+        draw_text_edit_chrome(pm, pos, cw.max(caret_x_offset + 6.0), ch, font_px);
+    }
+
+    for (idx, line) in display_text.split('\n').enumerate() {
         let ly = pos.y + (idx as f32) * line_h;
         if !line.is_empty() {
             // 1. 柔暗抬升投影
@@ -951,15 +1103,13 @@ pub fn draw_text_sticker(
             // 3. 饱和核心字符填充
             eng.draw(pm, line, pos.x, ly, font_px, color, false);
         }
-        let (lw, _) = eng.measure(line, font_px, false);
-        last_line_end_x = pos.x + lw + 2.0;
-        last_line_y = ly;
     }
 
+    let caret_y = pos.y + (caret_line_idx as f32) * line_h;
     if preedit_span_w > 0.0
         && let Some(ul) = tiny_skia::Rect::from_xywh(
-            pos.x + preedit_prefix_w,
-            last_line_y + font_px * 1.08,
+            pos.x + base_prefix_w,
+            caret_y + font_px * 1.08,
             preedit_span_w,
             (font_px * 0.09).clamp(1.8, 3.5),
         )
@@ -973,7 +1123,12 @@ pub fn draw_text_sticker(
     }
 
     if cursor_visible {
-        draw_text_caret(pm, last_line_end_x, last_line_y, font_px);
+        let caret_nudge = if after.is_empty() || after.starts_with('\n') {
+            1.5
+        } else {
+            0.0
+        };
+        draw_text_caret(pm, pos.x + caret_x_offset + caret_nudge, caret_y, font_px);
     }
 }
 
@@ -1084,5 +1239,124 @@ mod tests {
         assert_eq!(h1, 26);
         assert_eq!(h2, 26);
         assert_eq!(h_big, 96);
+    }
+
+    #[test]
+    fn hit_test_text_cursor_and_visual_offset_roundtrip_cjk_and_multiline() {
+        let text = "你好世界\nABcd";
+        let pos = CanvasLocalPt { x: 40.0, y: 60.0 };
+        let font_px = 28.0;
+
+        // 左侧越界回退行首, 右侧越界落行尾
+        assert_eq!(
+            hit_test_text_cursor(text, pos, font_px, CanvasLocalPt { x: 10.0, y: 65.0 }),
+            0
+        );
+        assert_eq!(
+            hit_test_text_cursor(text, pos, font_px, CanvasLocalPt { x: 999.0, y: 65.0 }),
+            "你好世界".len()
+        );
+
+        // 对每个合法字符边界, 其 visual_offset 附近点击应精确映射回同一字节偏移
+        for (byte_idx, _) in text.char_indices() {
+            let (ox, oy) = text_cursor_visual_offset(text, byte_idx, font_px);
+            let mapped = hit_test_text_cursor(
+                text,
+                pos,
+                font_px,
+                CanvasLocalPt {
+                    x: pos.x + ox + 0.5,
+                    y: pos.y + oy + font_px * 0.5,
+                },
+            );
+            assert_eq!(mapped, byte_idx, "mismatch at byte {byte_idx}");
+        }
+
+        // 在文字中间插入 preedit 并渲染不应 panic 且须绘制编辑态隔离底板与焦点蓝框
+        let mut pm = tiny_skia::Pixmap::new(400, 200).expect("pixmap");
+        draw_text_sticker(
+            &mut pm.as_mut(),
+            pos,
+            text,
+            Some("zhong"),
+            [255, 59, 48, 255],
+            font_px,
+            true,
+            Some("你好".len()),
+            None,
+        );
+        assert!(pm.data().as_chunks::<4>().0.iter().any(|px| px[3] > 200));
+
+        // 空编辑态占位文字须带高对比隔离深色底板, 防止与背后底图文字混在一起
+        let mut empty_pm = tiny_skia::Pixmap::new(400, 140).expect("pixmap");
+        draw_text_sticker(
+            &mut empty_pm.as_mut(),
+            CanvasLocalPt { x: 40.0, y: 40.0 },
+            "",
+            None,
+            [255, 59, 48, 255],
+            28.0,
+            true,
+            Some(0),
+            Some("输入标注文字..."),
+        );
+        let backdrop_px = empty_pm.pixel(36, 42).expect("inside edit box chrome");
+        assert!(
+            backdrop_px.alpha() >= 200,
+            "active text editor must render opaque backdrop behind placeholder"
+        );
+    }
+
+    #[test]
+    fn step_counter_digit_ink_is_optically_centered_inside_circle() {
+        let center = CanvasLocalPt { x: 80.0, y: 80.0 };
+        let radius = 32.0;
+        for num in [1_u32, 4, 7, 28, 105] {
+            let mut pm = tiny_skia::Pixmap::new(160, 160).expect("pixmap");
+            // 使用纯黑圆底 + 纯白数字, 验证光学重心 (质心与外框融合) 落在圆心容差内
+            draw_step_counter(&mut pm.as_mut(), center, num, [24, 24, 28, 255], radius);
+            let mut min_x = u32::MAX;
+            let mut max_x = 0_u32;
+            let mut min_y = u32::MAX;
+            let mut max_y = 0_u32;
+            let mut sum_w = 0.0_f64;
+            let mut sum_wx = 0.0_f64;
+            let mut sum_wy = 0.0_f64;
+            for y in 52..108 {
+                for x in 52..108 {
+                    let dx = x as f32 - center.x;
+                    let dy = y as f32 - center.y;
+                    if dx * dx + dy * dy <= (radius - 5.0).powi(2) {
+                        let px = pm.pixel(x, y).expect("pixel");
+                        if px.red() > 80 && px.green() > 80 && px.blue() > 80 {
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                            let w = f64::from(px.red());
+                            sum_w += w;
+                            sum_wx += w * (f64::from(x) + 0.5);
+                            sum_wy += w * (f64::from(y) + 0.5);
+                        }
+                    }
+                }
+            }
+            assert!(
+                min_x < max_x && min_y < max_y && sum_w > 0.0,
+                "digit {num} must draw ink"
+            );
+            let bbox_cx = (min_x as f32 + max_x as f32 + 1.0) * 0.5;
+            let bbox_cy = (min_y as f32 + max_y as f32 + 1.0) * 0.5;
+            let mass_cx = (sum_wx / sum_w) as f32;
+            let mass_cy = (sum_wy / sum_w) as f32;
+            let opt_cx = mass_cx * 0.72 + bbox_cx * 0.28;
+            let opt_cy = mass_cy * 0.35 + bbox_cy * 0.65;
+            assert!(
+                (opt_cx - center.x).abs() <= 1.8 && (opt_cy - center.y).abs() <= 1.8,
+                "digit {num} optically off-center: opt=({opt_cx:.1}, {opt_cy:.1}) mass=({mass_cx:.1}, {mass_cy:.1}) bbox=({bbox_cx:.1}, {bbox_cy:.1}) vs center=({:.1}, {:.1})",
+                center.x,
+                center.y
+            );
+        }
     }
 }

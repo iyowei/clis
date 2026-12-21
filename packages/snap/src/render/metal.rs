@@ -740,6 +740,45 @@ mod tests {
     }
 
     #[test]
+    fn dirty_tracker_full_frame_reset_evicts_stale_popover_from_all_swapchain_textures() {
+        let mut tracker = DrawableDirtyTracker::new();
+        let (w, h) = (3840_usize, 2160_usize);
+        let (tex_a, tex_b, tex_c) = (0x2001_usize, 0x2002_usize, 0x2003_usize);
+        let small = PhysicalRect {
+            x: 200,
+            y: 200,
+            w: 500,
+            h: 220,
+        };
+
+        // Frame 1 (Emoji 选择器打开, 全帧): tex_a 写入含弹窗的整帧
+        assert_eq!(
+            tracker.resolve_upload_region(tex_a, w, h, None),
+            (0, 0, w, h)
+        );
+        // Frame 2 (Emoji 选择器关闭, 过渡帧强制全帧): tex_b 写入干净整帧并清空旧纹理追踪
+        assert_eq!(
+            tracker.resolve_upload_region(tex_b, w, h, None),
+            (0, 0, w, h)
+        );
+        // Frame 3 (悬停局部脏区): tex_a 曾画过旧弹窗, 因已被清空追踪必须整帧重传彻底擦除旧弹窗
+        assert_eq!(
+            tracker.resolve_upload_region(tex_a, w, h, Some(small)),
+            (0, 0, w, h)
+        );
+        // Frame 4 (悬停局部脏区): tex_c 未见过干净帧, 同样整帧重传
+        assert_eq!(
+            tracker.resolve_upload_region(tex_c, w, h, Some(small)),
+            (0, 0, w, h)
+        );
+        // Frame 5 (悬停局部脏区): tex_b 自 Frame 2 起已干净, 可安全恢复局部上传
+        assert_eq!(
+            tracker.resolve_upload_region(tex_b, w, h, Some(small)),
+            (200, 200, 500, 220)
+        );
+    }
+
+    #[test]
     fn subrect_upload_params_compute_exact_offset_and_stride() {
         let (region, offset, bpr) = subrect_upload_params(4128, 120, 340, 200, 150);
         assert_eq!(region.origin.x, 120);
