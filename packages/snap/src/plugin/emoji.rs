@@ -125,7 +125,24 @@ fn chinese_emoji_search_keywords(query: &str) -> Vec<&'static str> {
     out
 }
 
-/// 按当前分类标签 (空搜索词) 或中英文模糊关键词过滤官方 Unicode Emoji 全集.
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle_lower.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    if nb.len() > hb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|win| {
+        win.iter()
+            .zip(nb.iter())
+            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+    })
+}
+
+/// 按当前分类标签 (空搜索词) 或中英文模糊关键词过滤官方 Unicode Emoji 全集 (零逐项 String 堆分配).
 #[must_use]
 pub fn filter_unicode_emojis(group_idx: usize, query: &str) -> Vec<&'static emojis::Emoji> {
     let clean = query.trim();
@@ -140,17 +157,14 @@ pub fn filter_unicode_emojis(group_idx: usize, query: &str) -> Vec<&'static emoj
             if e.as_str() == clean || e.as_str().contains(clean) {
                 return true;
             }
-            let name_lc = e.name().to_ascii_lowercase();
-            if name_lc.contains(&lower)
-                || e.shortcodes()
-                    .any(|sc| sc.to_ascii_lowercase().contains(&lower))
+            let name = e.name();
+            if contains_ascii_ci(name, &lower)
+                || e.shortcodes().any(|sc| contains_ascii_ci(sc, &lower))
             {
                 return true;
             }
             aliases.iter().any(|kw| {
-                name_lc.contains(kw)
-                    || e.shortcodes()
-                        .any(|sc| sc.to_ascii_lowercase().contains(kw))
+                contains_ascii_ci(name, kw) || e.shortcodes().any(|sc| contains_ascii_ci(sc, kw))
             })
         })
         .collect()

@@ -6,7 +6,7 @@ use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
 
 use crate::coords::CanvasLocalPt;
 
-type EmojiCacheMap = HashMap<(String, u32), Arc<Pixmap>>;
+type EmojiCacheMap = HashMap<u32, HashMap<String, Arc<Pixmap>>>;
 static EMOJI_CACHE: OnceLock<Mutex<EmojiCacheMap>> = OnceLock::new();
 
 /// 在目标画布指定中心点绘制苹果彩色 Emoji 贴纸 (带尺寸分桶缓存与柔暗立体阴影).
@@ -49,18 +49,23 @@ pub fn render_emoji_sticker(
 
 fn get_or_rasterize_emoji(emoji: &str, size_px: u32) -> Option<Arc<Pixmap>> {
     let cache = EMOJI_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    // 两级分桶缓存 (size_px -> &str 借用查询): 命中路径 0 次 String 堆分配
     if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&(emoji.to_string(), size_px))
+        && let Some(hit) = guard.get(&size_px).and_then(|bucket| bucket.get(emoji))
     {
         return Some(hit.clone());
     }
     let rendered = rasterize_emoji_pixmap(emoji, size_px)?;
     let arc = Arc::new(rendered);
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 512 {
+        let total: usize = guard.values().map(HashMap::len).sum();
+        if total > 512 {
             guard.clear();
         }
-        guard.insert((emoji.to_string(), size_px), arc.clone());
+        guard
+            .entry(size_px)
+            .or_default()
+            .insert(emoji.to_string(), arc.clone());
     }
     Some(arc)
 }
@@ -176,27 +181,24 @@ fn add_subtle_shadow(pm: &mut Pixmap, size_px: u32) {
     let w = size_px as usize;
     let h = size_px as usize;
     let shift_y = ((size_px as f32) * 0.045).round().clamp(1.0, 4.0) as usize;
-    let fg = pm.data().to_vec();
     let out = pm.data_mut();
 
-    for y in 0..h {
+    // 自底向上原位叠加柔和投影 (仅读取上方未修改行 `y - shift_y`, 零整图克隆)
+    for y in (shift_y..h).rev() {
+        let dst_row = y * w;
+        let src_row = (y - shift_y) * w;
         for x in 0..w {
-            let di = (y * w + x) * 4;
-            let fa = u16::from(fg[di + 3]);
+            let di = (dst_row + x) * 4;
+            let fa = u16::from(out[di + 3]);
             if fa >= 250 {
                 continue;
             }
-            let sy = y.saturating_sub(shift_y);
-            let si = (sy * w + x) * 4;
-            let sa = (u16::from(fg[si + 3]) * 52) >> 8;
+            let si = (src_row + x) * 4;
+            let sa = (u16::from(out[si + 3]) * 52) >> 8;
             if sa > 0 {
                 let inv = 255 - fa;
                 let s_prem = ((sa * inv) >> 8).min(255) as u8;
-                // 在前景色(预乘 RGBA)后合成纯黑半透明阴影
-                out[di] = fg[di];
-                out[di + 1] = fg[di + 1];
-                out[di + 2] = fg[di + 2];
-                out[di + 3] = fg[di + 3].saturating_add(s_prem);
+                out[di + 3] = out[di + 3].saturating_add(s_prem);
             }
         }
     }

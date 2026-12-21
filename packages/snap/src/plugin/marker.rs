@@ -571,11 +571,27 @@ impl MarkerPlugin {
     }
 
     fn find_line_index(&self, pos: CanvasLocalPt) -> Option<usize> {
+        let n = self.text_lines.len();
+        if n == 0 {
+            return None;
+        }
         let s = self.scale.max(1.0);
         let pad_x = 4.0 * s;
         let pad_y = 1.0 * s;
+        // `text_lines` 按视觉行 Y 升序排列: 二分定位垂直窗口后仅扫相邻行 (`O(log N + K)`), 加速 120Hz 指针悬停吸附
+        let search_margin = (120.0 * s).max(64.0);
+        let lo_y = pos.y - search_margin;
+        let hi_y = pos.y + search_margin;
+        let start = self
+            .text_lines
+            .partition_point(|l| l.mid_y() < lo_y)
+            .saturating_sub(2);
         let mut best: Option<(usize, bool, f32)> = None;
-        for (idx, &l) in self.text_lines.iter().enumerate() {
+        for idx in start..n {
+            let l = self.text_lines[idx];
+            if l.mid_y() > hi_y && best.is_some() {
+                break;
+            }
             let center_y = self.resolved_center_y(idx);
             let half_h = self.resolved_bar_h(idx) * 0.5;
             let band_top = center_y - half_h;

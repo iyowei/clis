@@ -576,6 +576,16 @@ pub fn render_backdrop_preview_argb(
     let sx1 = sx0 + fg_w;
     let sy1 = sy0 + fg_h;
     let r_ceil = (radius.ceil() as usize + 1).min(fg_w / 2).min(fg_h / 2);
+    let opaque_fast_x0 = if shape_mask.is_none() {
+        (sx0 + r_ceil).max(vis_x0)
+    } else {
+        vis_x1
+    };
+    let opaque_fast_x1 = if shape_mask.is_none() {
+        sx1.saturating_sub(r_ceil).min(vis_x1)
+    } else {
+        vis_x0
+    };
 
     buf[vis_y0 * stride..vis_y1 * stride]
         .par_chunks_mut(stride)
@@ -588,9 +598,10 @@ pub fn render_backdrop_preview_argb(
             let in_sel_y = vy >= sy0 && vy < sy1;
             let fy = vy.saturating_sub(sy0);
             let in_corner_y = in_sel_y && radius > 0.5 && (fy < r_ceil || fy >= fg_h - r_ceil);
+            let has_opaque_interior =
+                shape_mask.is_none() && in_sel_y && !in_corner_y && opaque_fast_x0 < opaque_fast_x1;
 
-            for (vx, dst) in row[vis_x0..vis_x1].iter_mut().enumerate() {
-                let vx = vis_x0 + vx;
+            let paint_px = |vx: usize, dst: &mut u32| {
                 let ox = (vx as i32) - out_x;
 
                 // 1. 背景色 (SelfBlur 双线性采样 或 对角渐变)
@@ -650,7 +661,7 @@ pub fn render_backdrop_preview_argb(
                         let fg_px = fg_argb[fy * fg_w + fx];
                         if cov >= 0.999 {
                             *dst = 0xFF00_0000 | (fg_px & 0x00FF_FFFF);
-                            continue;
+                            return;
                         }
                         let fr = f32::from(((fg_px >> 16) & 0xff) as u8);
                         let fg_g = f32::from(((fg_px >> 8) & 0xff) as u8);
@@ -666,6 +677,28 @@ pub fn render_backdrop_preview_argb(
                 let gg = bg.round().clamp(0.0, 255.0) as u32;
                 let bb_u = bb.round().clamp(0.0, 255.0) as u32;
                 *dst = 0xFF00_0000 | (rr << 16) | (gg << 8) | bb_u;
+            };
+
+            if has_opaque_interior {
+                // 跳过不透明前景核心矩形区 (~85% 像素): 仅对左右边距与圆角带计算背景和投影, 核心区直拷原前景
+                for (i, dst) in row[vis_x0..opaque_fast_x0].iter_mut().enumerate() {
+                    paint_px(vis_x0 + i, dst);
+                }
+                let src_row = &fg_argb
+                    [fy * fg_w + (opaque_fast_x0 - sx0)..fy * fg_w + (opaque_fast_x1 - sx0)];
+                for (dst, &fg_px) in row[opaque_fast_x0..opaque_fast_x1]
+                    .iter_mut()
+                    .zip(src_row.iter())
+                {
+                    *dst = 0xFF00_0000 | (fg_px & 0x00FF_FFFF);
+                }
+                for (i, dst) in row[opaque_fast_x1..vis_x1].iter_mut().enumerate() {
+                    paint_px(opaque_fast_x1 + i, dst);
+                }
+            } else {
+                for (i, dst) in row[vis_x0..vis_x1].iter_mut().enumerate() {
+                    paint_px(vis_x0 + i, dst);
+                }
             }
         });
 

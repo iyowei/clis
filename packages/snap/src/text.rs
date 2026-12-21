@@ -31,11 +31,14 @@ struct ComplexLineVariant {
     width: u32,
     height: u32,
     alpha: Box<[u8]>,
+    optical_center: Option<(f32, f32)>,
+    stamp: u64,
 }
 #[cfg(target_os = "macos")]
 struct MacComplexLineCache {
     static_entries: HashMap<String, Vec<ComplexLineVariant>>,
     dynamic_entries: HashMap<String, Vec<ComplexLineVariant>>,
+    clock: u64,
 }
 
 #[cfg(target_os = "macos")]
@@ -44,6 +47,7 @@ impl MacComplexLineCache {
         Self {
             static_entries: HashMap::with_capacity(48),
             dynamic_entries: HashMap::with_capacity(32),
+            clock: 0,
         }
     }
 
@@ -110,14 +114,29 @@ impl MacComplexLineCache {
         height: u32,
         alpha: Box<[u8]>,
     ) {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
         let (map, cap) = if Self::is_dynamic_metric_label(text) {
             (&mut self.dynamic_entries, DYNAMIC_LINE_CACHE_CAP)
         } else {
             (&mut self.static_entries, STATIC_LINE_CACHE_CAP)
         };
         if !map.contains_key(text) && map.len() >= cap {
-            map.clear();
+            // 平滑 LRU 淘汰最老的 25% 槽位, 消除 120Hz 拖拽标签整表清空引起的周期性抖动
+            let evict_n = (cap / 4).max(1);
+            let mut ages: Vec<(u64, String)> = map
+                .iter()
+                .map(|(k, vs)| {
+                    let latest = vs.iter().map(|v| v.stamp).max().unwrap_or(0);
+                    (latest, k.clone())
+                })
+                .collect();
+            ages.sort_unstable_by_key(|(st, _)| *st);
+            for (_, old_k) in ages.into_iter().take(evict_n) {
+                map.remove(&old_k);
+            }
         }
+        let optical_center = alpha_optical_center(&alpha, width, height);
         let variants = map.entry(text.to_string()).or_default();
         if let Some(existing) = variants
             .iter_mut()
@@ -126,6 +145,8 @@ impl MacComplexLineCache {
             existing.width = width;
             existing.height = height;
             existing.alpha = alpha;
+            existing.optical_center = optical_center;
+            existing.stamp = stamp;
         } else {
             variants.push(ComplexLineVariant {
                 size_key,
@@ -134,6 +155,8 @@ impl MacComplexLineCache {
                 width,
                 height,
                 alpha,
+                optical_center,
+                stamp,
             });
         }
     }
@@ -499,27 +522,34 @@ impl TextEngine {
         {
             if Self::should_use_macos_native_line(text) {
                 let size_key = (size_px * 10.0).round().max(10.0) as u32;
-                let blit_centered = |pm: &mut PixmapMut<'_>, alpha: &[u8], bw: u32, bh: u32| {
-                    let (opt_cx, opt_cy) = alpha_optical_center(alpha, bw, bh)
-                        .unwrap_or((bw as f32 * 0.5, bh as f32 * 0.5));
-                    let x0 = (cx - opt_cx).round() as i32;
-                    let y0 = (cy - opt_cy).round() as i32;
-                    blit_alpha_mask(pm, alpha, bw, bh, x0, y0, color);
-                };
+                let blit_centered =
+                    |pm: &mut PixmapMut<'_>,
+                     alpha: &[u8],
+                     bw: u32,
+                     bh: u32,
+                     cached_center: Option<(f32, f32)>| {
+                        let (opt_cx, opt_cy) = cached_center
+                            .or_else(|| alpha_optical_center(alpha, bw, bh))
+                            .unwrap_or((bw as f32 * 0.5, bh as f32 * 0.5));
+                        let x0 = (cx - opt_cx).round() as i32;
+                        let y0 = (cy - opt_cy).round() as i32;
+                        blit_alpha_mask(pm, alpha, bw, bh, x0, y0, color);
+                    };
                 {
                     let guard = self
                         .complex_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(v) = guard.get(text, size_key, mono, bold) {
-                        blit_centered(pm, &v.alpha, v.width, v.height);
+                        blit_centered(pm, &v.alpha, v.width, v.height, v.optical_center);
                         return;
                     }
                 }
                 if let Some((bw, bh, alpha)) =
                     rasterize_complex_line_macos(text, size_px, mono, bold)
                 {
-                    blit_centered(pm, &alpha, bw, bh);
+                    let center = alpha_optical_center(&alpha, bw, bh);
+                    blit_centered(pm, &alpha, bw, bh, center);
                     let mut guard = self
                         .complex_cache
                         .lock()
@@ -855,6 +885,12 @@ fn alpha_optical_center(mask: &[u8], bw: u32, bh: u32) -> Option<(f32, f32)> {
 }
 
 #[cfg(target_os = "macos")]
+#[inline]
+fn div255_u16(x: u16) -> u16 {
+    (x + 1 + (x >> 8)) >> 8
+}
+
+#[cfg(target_os = "macos")]
 fn blit_alpha_mask(
     pm: &mut PixmapMut<'_>,
     mask: &[u8],
@@ -866,41 +902,48 @@ fn blit_alpha_mask(
 ) {
     let pm_w = pm.width() as i32;
     let pm_h = pm.height() as i32;
-    let fg_a = f32::from(color[3]) / 255.0;
+    let r_start = (-y0).max(0) as usize;
+    let r_end = (bh as i32).min(pm_h - y0).max(0) as usize;
+    let c_start = (-x0).max(0) as usize;
+    let c_end = (bw as i32).min(pm_w - x0).max(0) as usize;
+    if r_start >= r_end || c_start >= c_end {
+        return;
+    }
     let pixels = pm.data_mut();
     let bw_usize = bw as usize;
+    let pm_w_usize = pm_w as usize;
+    let fg_a = u16::from(color[3]);
+    let fg_r = u16::from(color[0]);
+    let fg_g = u16::from(color[1]);
+    let fg_b = u16::from(color[2]);
 
-    for row in 0..bh as usize {
-        let dy = y0 + row as i32;
-        if dy < 0 || dy >= pm_h {
-            continue;
-        }
-        for col in 0..bw_usize {
-            let dx = x0 + col as i32;
-            if dx < 0 || dx >= pm_w {
-                continue;
-            }
-            let cov = mask[row * bw_usize + col];
+    for row in r_start..r_end {
+        let dy = (y0 + row as i32) as usize;
+        let mask_slice = &mask[row * bw_usize + c_start..row * bw_usize + c_end];
+        let dst_start = (dy * pm_w_usize + (x0 + c_start as i32) as usize) * 4;
+        let dst_end = dst_start + (c_end - c_start) * 4;
+        let dst_slice = &mut pixels[dst_start..dst_end];
+        let (dst_chunks, _) = dst_slice.as_chunks_mut::<4>();
+        for (&cov, px) in mask_slice.iter().zip(dst_chunks) {
             if cov == 0 {
                 continue;
             }
-            let sa = if color[3] == 255 {
+            let sa = if fg_a == 255 {
                 u16::from(cov)
             } else {
-                ((f32::from(cov) / 255.0) * fg_a * 255.0).round() as u16
+                div255_u16(u16::from(cov) * fg_a)
             };
             if sa == 0 {
                 continue;
             }
-            let sr = (u16::from(color[0]) * sa) / 255;
-            let sg = (u16::from(color[1]) * sa) / 255;
-            let sb = (u16::from(color[2]) * sa) / 255;
+            let sr = div255_u16(fg_r * sa);
+            let sg = div255_u16(fg_g * sa);
+            let sb = div255_u16(fg_b * sa);
             let inv = 255 - sa;
-            let idx = ((dy as usize) * (pm_w as usize) + (dx as usize)) * 4;
-            pixels[idx] = (sr + ((u16::from(pixels[idx]) * inv) / 255)).min(255) as u8;
-            pixels[idx + 1] = (sg + ((u16::from(pixels[idx + 1]) * inv) / 255)).min(255) as u8;
-            pixels[idx + 2] = (sb + ((u16::from(pixels[idx + 2]) * inv) / 255)).min(255) as u8;
-            pixels[idx + 3] = (sa + ((u16::from(pixels[idx + 3]) * inv) / 255)).min(255) as u8;
+            px[0] = (sr + div255_u16(u16::from(px[0]) * inv)).min(255) as u8;
+            px[1] = (sg + div255_u16(u16::from(px[1]) * inv)).min(255) as u8;
+            px[2] = (sb + div255_u16(u16::from(px[2]) * inv)).min(255) as u8;
+            px[3] = (sa + div255_u16(u16::from(px[3]) * inv)).min(255) as u8;
         }
     }
 }

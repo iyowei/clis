@@ -222,15 +222,19 @@ impl ScrollStitcher {
         } else {
             0
         };
-        let total_bytes: usize = self
+        let extra_bytes: usize = self
             .canvas_slabs
             .iter()
+            .skip(1)
             .map(Vec::len)
             .sum::<usize>()
             .saturating_add(footer_bytes);
-        let mut out = Vec::with_capacity(total_bytes);
-        for slab in &self.canvas_slabs {
-            out.extend_from_slice(slab);
+        // 复用首块 slab 并逐块 drain 释放剩余条带, 避免长图收尾时峰值内存翻倍至 2×
+        let mut slabs = self.canvas_slabs.into_iter();
+        let mut out = slabs.next().unwrap_or_default();
+        out.reserve(extra_bytes);
+        for slab in slabs {
+            out.extend_from_slice(&slab);
         }
         if has_footer {
             out.extend_from_slice(&self.footer_rgba);

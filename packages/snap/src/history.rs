@@ -434,6 +434,9 @@ fn downscale_thumbnail_rgba(w: u32, h: u32, rgba: &[u8], max_w: u32) -> (u32, u3
     }
     let tw = max_w.max(16);
     let th = ((u64::from(h) * u64::from(tw)) / u64::from(w.max(1))).clamp(12, 320) as u32;
+    if let Some(scaled) = crate::pal::downscale_rgba_accelerated(rgba, w, h, tw, th) {
+        return (tw, th, scaled);
+    }
     let mut out = vec![0_u8; (tw as usize) * (th as usize) * 4];
     for ty in 0..th {
         let sy =
