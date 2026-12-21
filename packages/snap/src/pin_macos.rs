@@ -36,13 +36,23 @@ enum PinHoverZone {
     None,
     Close,
     Copy,
-    Zoom,
-    Opacity,
+    Save,
+    OpacitySlider,
 }
 
 const MIN_ZOOM: f64 = 0.25;
 const MAX_ZOOM: f64 = 4.0;
 const MIN_OPACITY: f64 = 0.15;
+
+struct PinBarLayout {
+    bar: NSRect,
+    close: NSRect,
+    copy: Option<NSRect>,
+    save: Option<NSRect>,
+    divider_x: Option<f64>,
+    slider_hit: Option<NSRect>,
+    slider_track: Option<NSRect>,
+}
 
 #[derive(Clone, Copy)]
 struct PinColors;
@@ -75,6 +85,7 @@ struct PinHudState {
     opacity: Cell<f64>,
     hovered: Cell<bool>,
     hover_zone: Cell<PinHoverZone>,
+    dragging_opacity: Cell<bool>,
     hud_text: RefCell<Option<String>>,
 }
 
@@ -134,61 +145,66 @@ define_class!(
             let hud = &self.ivars().hud;
             let bounds = self.bounds();
             let has_hud = hud.hud_text.borrow().as_ref().is_some_and(|t| !t.is_empty());
-            if !hud.hovered.get() && !has_hud {
+            if !hud.hovered.get() && !hud.dragging_opacity.get() && !has_hud {
                 return;
             }
 
-            // 悬浮时展示 Apple 级透明浮动控键: 左上 × (仅关此枚) / 顶部缩放徽章 / 右上透明度 / 底部居中 Copy 胶囊 (复制后不关闭)
-            if hud.hovered.get() && bounds.size.width >= 38.0 && bounds.size.height >= 38.0 {
+            // 悬浮时在左上角展示一体化图标控键栏: [ × | 📋 | ↓ | 透明度滑杆 ] (零缩放百分比干扰)
+            if (hud.hovered.get() || hud.dragging_opacity.get())
+                && let Some(lay) = compute_pin_bar_layout(bounds)
+            {
                 let z = hud.hover_zone.get();
-                let c_rect = close_button_rect(bounds);
-                let pill = NSBezierPath::bezierPathWithOvalInRect(c_rect);
-                if z == PinHoverZone::Close {
-                    NSColor::colorWithSRGBRed_green_blue_alpha(0.92, 0.24, 0.22, 0.94).setFill();
-                } else {
-                    NSColor::colorWithSRGBRed_green_blue_alpha(0.11, 0.11, 0.13, 0.78).setFill();
-                }
-                pill.fill();
-                pill.setLineWidth(0.75);
-                NSColor::whiteColor().colorWithAlphaComponent(0.32).setStroke();
-                pill.stroke();
+                let dragging = hud.dragging_opacity.get();
+                let bar_rad = lay.bar.size.height * 0.5;
+                let bar_bg = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                    lay.bar, bar_rad, bar_rad,
+                );
+                NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.09, 0.11, 0.84).setFill();
+                bar_bg.fill();
+                bar_bg.setLineWidth(0.75);
+                NSColor::whiteColor().colorWithAlphaComponent(0.24).setStroke();
+                bar_bg.stroke();
 
-                let cx = c_rect.origin.x + c_rect.size.width * 0.5;
-                let cy = c_rect.origin.y + c_rect.size.height * 0.5;
-                let arm = c_rect.size.width * 0.22;
-                let x_path = NSBezierPath::bezierPath();
-                x_path.moveToPoint(NSPoint::new(cx - arm, cy - arm));
-                x_path.lineToPoint(NSPoint::new(cx + arm, cy + arm));
-                x_path.moveToPoint(NSPoint::new(cx + arm, cy - arm));
-                x_path.lineToPoint(NSPoint::new(cx - arm, cy + arm));
-                x_path.setLineWidth(1.55);
-                x_path.setLineCapStyle(objc2_app_kit::NSLineCapStyle::Round);
-                NSColor::whiteColor().colorWithAlphaComponent(0.95).setStroke();
-                x_path.stroke();
+                // 1. 关闭图标按钮 (×)
+                draw_pin_icon_btn_bg(
+                    lay.close,
+                    z == PinHoverZone::Close,
+                    true,
+                );
+                draw_close_glyph(lay.close);
 
-                if let Some(zr) = zoom_pill_rect(bounds) {
-                    draw_pin_pill_text(
-                        zr,
-                        &format!("{:.0}%", hud.zoom.get() * 100.0),
-                        z == PinHoverZone::Zoom,
-                        false,
-                    );
+                // 2. 复制图标按钮 (双页叠放)
+                if let Some(cr) = lay.copy {
+                    draw_pin_icon_btn_bg(cr, z == PinHoverZone::Copy, false);
+                    draw_copy_glyph(cr);
                 }
-                if let Some(or) = opacity_pill_rect(bounds) {
-                    draw_pin_pill_text(
-                        or,
-                        &format!("α{:.0}%", hud.opacity.get() * 100.0),
-                        z == PinHoverZone::Opacity,
-                        false,
-                    );
+
+                // 3. 保存图标按钮 (托盘向下箭头)
+                if let Some(sr) = lay.save {
+                    draw_pin_icon_btn_bg(sr, z == PinHoverZone::Save, false);
+                    draw_save_glyph(sr);
                 }
-                if let Some(cr) = copy_button_rect(bounds) {
-                    let label = if hud.locale.is_zh() { "复制" } else { "Copy" };
-                    draw_pin_pill_text(cr, label, z == PinHoverZone::Copy, true);
+
+                // 4. 分隔线
+                if let Some(dx) = lay.divider_x {
+                    let div = NSBezierPath::bezierPath();
+                    div.moveToPoint(NSPoint::new(dx, lay.bar.origin.y + 6.0));
+                    div.lineToPoint(NSPoint::new(dx, lay.bar.origin.y + lay.bar.size.height - 6.0));
+                    div.setLineWidth(0.8);
+                    NSColor::whiteColor().colorWithAlphaComponent(0.22).setStroke();
+                    div.stroke();
+                }
+
+                // 5. 连续透明度滑杆 (支持拖拽与点选轨道任意位置)
+                if let Some(track) = lay.slider_track {
+                    let alpha = hud.opacity.get().clamp(MIN_OPACITY, 1.0);
+                    let frac = ((alpha - MIN_OPACITY) / (1.0 - MIN_OPACITY)).clamp(0.0, 1.0);
+                    let active = dragging || z == PinHoverZone::OpacitySlider;
+                    draw_opacity_slider(track, frac, active);
                 }
             }
 
-            // 滚轮缩放 / 透明度 / 复制提示胶囊 HUD
+            // 仅在复制 / 保存 / OCR / 重置等操作时展示轻量 Toast 提示 (缩放不弹窗)
             if let Some(ref text) = *hud.hud_text.borrow()
                 && !text.is_empty()
             {
@@ -210,13 +226,7 @@ define_class!(
                 let pill_w = (text_sz.width + 18.0).min((bounds.size.width - 12.0).max(40.0));
                 let pill_h = 22.0;
                 let px = ((bounds.size.width - pill_w) * 0.5).max(4.0);
-                let bottom_offset: f64 =
-                    if hud.hovered.get() && copy_button_rect(bounds).is_some() {
-                        42.0
-                    } else {
-                        10.0
-                    };
-                let py = bottom_offset
+                let py = 10.0_f64
                     .min((bounds.size.height - pill_h) * 0.5)
                     .max(4.0);
                 let pill_rect = NSRect::new(NSPoint::new(px, py), NSSize::new(pill_w, pill_h));
@@ -298,16 +308,21 @@ define_class!(
                     self.copy_to_clipboard();
                     return;
                 }
-                PinHoverZone::Zoom => {
-                    self.apply_zoom(1.0);
-                    self.show_hud("100%");
+                PinHoverZone::Save => {
+                    self.save_to_disk();
                     return;
                 }
-                PinHoverZone::Opacity => {
-                    self.cycle_opacity();
+                PinHoverZone::OpacitySlider => {
+                    self.ivars().hud.dragging_opacity.set(true);
+                    self.update_opacity_from_point(bounds, pt);
                     return;
                 }
-                PinHoverZone::None => {}
+                PinHoverZone::None => {
+                    // 点击在顶栏背景间隙时吞掉事件, 避免误拖整窗
+                    if compute_pin_bar_layout(bounds).is_some_and(|l| point_in_rect(pt, l.bar)) {
+                        return;
+                    }
+                }
             }
             if event.clickCount() == 2 {
                 self.copy_to_clipboard();
@@ -315,6 +330,26 @@ define_class!(
             }
             if let Some(win) = self.window() {
                 win.performWindowDragWithEvent(event);
+            }
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            if self.ivars().hud.dragging_opacity.get() {
+                let bounds = self.bounds();
+                let pt = self.convertPoint_fromView(event.locationInWindow(), None);
+                self.update_opacity_from_point(bounds, pt);
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let iv = self.ivars();
+            if iv.hud.dragging_opacity.get() {
+                iv.hud.dragging_opacity.set(false);
+                let pt = self.convertPoint_fromView(event.locationInWindow(), None);
+                iv.hud.hover_zone.set(hit_pin_hover_zone(self.bounds(), pt));
+                iv.hud_view.setNeedsDisplay(true);
             }
         }
 
@@ -343,11 +378,7 @@ define_class!(
 
             if opacity_mode {
                 let next_alpha = (iv.hud.opacity.get() + step).clamp(MIN_OPACITY, 1.0);
-                iv.hud.opacity.set(next_alpha);
-                if let Some(win) = self.window() {
-                    win.setAlphaValue(next_alpha);
-                }
-                self.show_hud(&format!("α {:.0}%", next_alpha * 100.0));
+                self.set_opacity(next_alpha);
                 return;
             }
 
@@ -355,11 +386,9 @@ define_class!(
             let old_zoom = iv.hud.zoom.get();
             let next_zoom = (old_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
             if (next_zoom - old_zoom).abs() < 0.0005 {
-                self.show_hud(&format!("{:.0}%", next_zoom * 100.0));
                 return;
             }
             self.apply_zoom(next_zoom);
-            self.show_hud(&format!("{:.0}%", next_zoom * 100.0));
         }
 
         #[unsafe(method(keyDown:))]
@@ -499,32 +528,30 @@ impl PinView {
         iv.hud_view.setNeedsDisplay(true);
     }
 
-    fn cycle_opacity(&self) {
+    fn set_opacity(&self, next_alpha: f64) {
         let iv = self.ivars();
-        let cur = iv.hud.opacity.get();
-        let next = if cur > 0.85 {
-            0.70
-        } else if cur > 0.55 {
-            0.40
-        } else {
-            1.0
-        };
-        iv.hud.opacity.set(next);
+        let clamped = next_alpha.clamp(MIN_OPACITY, 1.0);
+        iv.hud.opacity.set(clamped);
         if let Some(win) = self.window() {
-            win.setAlphaValue(next);
+            win.setAlphaValue(clamped);
         }
-        self.show_hud(&format!("α {:.0}%", next * 100.0));
         iv.hud_view.setNeedsDisplay(true);
     }
 
-    fn reset_view(&self) {
-        let iv = self.ivars();
-        iv.hud.opacity.set(1.0);
-        if let Some(win) = self.window() {
-            win.setAlphaValue(1.0);
+    fn update_opacity_from_point(&self, bounds: NSRect, pt: NSPoint) {
+        if let Some(lay) = compute_pin_bar_layout(bounds)
+            && let Some(track) = lay.slider_track
+        {
+            let span = track.size.width.max(1.0);
+            let frac = ((pt.x - track.origin.x) / span).clamp(0.0, 1.0);
+            let next_alpha = MIN_OPACITY + frac * (1.0 - MIN_OPACITY);
+            self.set_opacity(next_alpha);
         }
+    }
+
+    fn reset_view(&self) {
+        self.set_opacity(1.0);
         self.apply_zoom(1.0);
-        self.show_hud("100%");
     }
 
     fn show_hud(&self, msg: &str) {
@@ -742,6 +769,7 @@ pub fn run_pin_window_macos(
         opacity: Cell::new(1.0),
         hovered: Cell::new(false),
         hover_zone: Cell::new(PinHoverZone::None),
+        dragging_opacity: Cell::new(false),
         hud_text: RefCell::new(None),
     });
     let hud_view: Retained<PinHudView> = {
@@ -909,120 +937,218 @@ fn unregister_pin_pid() {
     }
 }
 
-fn close_button_rect(bounds: NSRect) -> NSRect {
-    let d = 22.0;
-    let pad = 8.0;
-    NSRect::new(
-        NSPoint::new(pad, (bounds.size.height - d - pad).max(4.0)),
-        NSSize::new(d, d),
-    )
-}
-
-fn zoom_pill_rect(bounds: NSRect) -> Option<NSRect> {
-    if bounds.size.width < 118.0 || bounds.size.height < 60.0 {
+fn compute_pin_bar_layout(bounds: NSRect) -> Option<PinBarLayout> {
+    if bounds.size.width < 36.0 || bounds.size.height < 36.0 {
         return None;
     }
-    let w = 44.0;
-    let h = 20.0;
-    let pad = 8.0;
-    Some(NSRect::new(
-        NSPoint::new(
-            (bounds.size.width - w) * 0.5,
-            (bounds.size.height - h - pad).max(4.0),
-        ),
-        NSSize::new(w, h),
-    ))
-}
+    let margin = 8.0;
+    let pad_x = 3.0;
+    let btn = 22.0;
+    let gap = 2.0;
+    let bar_h = 28.0;
+    let avail_w = (bounds.size.width - margin * 2.0).max(btn + pad_x * 2.0);
+    let y = (bounds.size.height - bar_h - margin).max(4.0);
+    let btn_y = y + (bar_h - btn) * 0.5;
 
-fn opacity_pill_rect(bounds: NSRect) -> Option<NSRect> {
-    if bounds.size.width < 168.0 || bounds.size.height < 60.0 {
-        return None;
-    }
-    let w = 46.0;
-    let h = 20.0;
-    let pad = 8.0;
-    Some(NSRect::new(
-        NSPoint::new(
-            (bounds.size.width - w - pad).max(4.0),
-            (bounds.size.height - h - pad).max(4.0),
-        ),
-        NSSize::new(w, h),
-    ))
-}
+    let include_copy = avail_w >= 54.0;
+    let include_save = avail_w >= 162.0;
+    let slider_track_w = if avail_w >= 162.0 {
+        56.0
+    } else if avail_w >= 114.0 {
+        44.0
+    } else {
+        0.0
+    };
+    let include_slider = slider_track_w > 0.0;
 
-fn copy_button_rect(bounds: NSRect) -> Option<NSRect> {
-    if bounds.size.width < 72.0 || bounds.size.height < 64.0 {
-        return None;
-    }
-    let w = 72.0_f64.min(bounds.size.width - 16.0).max(52.0);
-    let h = 24.0;
-    Some(NSRect::new(
-        NSPoint::new((bounds.size.width - w) * 0.5, 10.0),
-        NSSize::new(w, h),
-    ))
+    let mut cur_x = margin + pad_x;
+    let close = NSRect::new(NSPoint::new(cur_x, btn_y), NSSize::new(btn, btn));
+    cur_x += btn;
+
+    let copy = if include_copy {
+        cur_x += gap;
+        let r = NSRect::new(NSPoint::new(cur_x, btn_y), NSSize::new(btn, btn));
+        cur_x += btn;
+        Some(r)
+    } else {
+        None
+    };
+
+    let save = if include_save {
+        cur_x += gap;
+        let r = NSRect::new(NSPoint::new(cur_x, btn_y), NSSize::new(btn, btn));
+        cur_x += btn;
+        Some(r)
+    } else {
+        None
+    };
+
+    let (divider_x, slider_hit, slider_track) = if include_slider {
+        let div_x = cur_x + 5.0;
+        let hit_x = div_x + 5.0;
+        let track_pad = 6.0;
+        let track_x = hit_x + track_pad;
+        let track_h = 3.2;
+        let track_y = y + (bar_h - track_h) * 0.5;
+        let hit_w = slider_track_w + track_pad * 2.0;
+        cur_x = hit_x + hit_w;
+        (
+            Some(div_x),
+            Some(NSRect::new(
+                NSPoint::new(hit_x, y),
+                NSSize::new(hit_w, bar_h),
+            )),
+            Some(NSRect::new(
+                NSPoint::new(track_x, track_y),
+                NSSize::new(slider_track_w, track_h),
+            )),
+        )
+    } else {
+        (None, None, None)
+    };
+
+    let bar_w = (cur_x + pad_x) - margin;
+    Some(PinBarLayout {
+        bar: NSRect::new(NSPoint::new(margin, y), NSSize::new(bar_w, bar_h)),
+        close,
+        copy,
+        save,
+        divider_x,
+        slider_hit,
+        slider_track,
+    })
 }
 
 fn hit_pin_hover_zone(bounds: NSRect, pt: NSPoint) -> PinHoverZone {
-    if bounds.size.width < 38.0 || bounds.size.height < 38.0 {
+    let Some(lay) = compute_pin_bar_layout(bounds) else {
         return PinHoverZone::None;
-    }
-    if point_in_rect(pt, close_button_rect(bounds)) {
+    };
+    if point_in_rect(pt, lay.close) {
         return PinHoverZone::Close;
     }
-    if copy_button_rect(bounds).is_some_and(|r| point_in_rect(pt, r)) {
+    if lay.copy.is_some_and(|r| point_in_rect(pt, r)) {
         return PinHoverZone::Copy;
     }
-    if zoom_pill_rect(bounds).is_some_and(|r| point_in_rect(pt, r)) {
-        return PinHoverZone::Zoom;
+    if lay.save.is_some_and(|r| point_in_rect(pt, r)) {
+        return PinHoverZone::Save;
     }
-    if opacity_pill_rect(bounds).is_some_and(|r| point_in_rect(pt, r)) {
-        return PinHoverZone::Opacity;
+    if lay.slider_hit.is_some_and(|r| point_in_rect(pt, r)) {
+        return PinHoverZone::OpacitySlider;
     }
     PinHoverZone::None
 }
 
-fn draw_pin_pill_text(rect: NSRect, label: &str, hovered: bool, light_style: bool) {
-    let rad = rect.size.height * 0.5;
-    let pill = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, rad, rad);
-    if light_style {
-        let a = if hovered { 0.96 } else { 0.88 };
-        NSColor::colorWithSRGBRed_green_blue_alpha(0.98, 0.98, 0.99, a).setFill();
-        pill.fill();
-        pill.setLineWidth(0.7);
-        NSColor::blackColor()
-            .colorWithAlphaComponent(0.18)
-            .setStroke();
-        pill.stroke();
-    } else {
-        let a = if hovered { 0.88 } else { 0.72 };
-        NSColor::colorWithSRGBRed_green_blue_alpha(0.10, 0.10, 0.12, a).setFill();
-        pill.fill();
-        pill.setLineWidth(0.7);
-        NSColor::whiteColor()
-            .colorWithAlphaComponent(0.28)
-            .setStroke();
-        pill.stroke();
+fn draw_pin_icon_btn_bg(rect: NSRect, hovered: bool, danger: bool) {
+    if !hovered {
+        return;
     }
+    let pill = NSBezierPath::bezierPathWithOvalInRect(rect);
+    if danger {
+        NSColor::colorWithSRGBRed_green_blue_alpha(0.92, 0.24, 0.22, 0.94).setFill();
+    } else {
+        NSColor::whiteColor()
+            .colorWithAlphaComponent(0.22)
+            .setFill();
+    }
+    pill.fill();
+}
 
-    let font =
-        NSFont::monospacedDigitSystemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold });
-    let fg = if light_style {
-        NSColor::colorWithSRGBRed_green_blue_alpha(0.08, 0.08, 0.10, 1.0)
+fn draw_close_glyph(rect: NSRect) {
+    let cx = rect.origin.x + rect.size.width * 0.5;
+    let cy = rect.origin.y + rect.size.height * 0.5;
+    let arm = 4.3;
+    let p = NSBezierPath::bezierPath();
+    p.moveToPoint(NSPoint::new(cx - arm, cy - arm));
+    p.lineToPoint(NSPoint::new(cx + arm, cy + arm));
+    p.moveToPoint(NSPoint::new(cx + arm, cy - arm));
+    p.lineToPoint(NSPoint::new(cx - arm, cy + arm));
+    p.setLineWidth(1.55);
+    p.setLineCapStyle(objc2_app_kit::NSLineCapStyle::Round);
+    NSColor::whiteColor()
+        .colorWithAlphaComponent(0.95)
+        .setStroke();
+    p.stroke();
+}
+
+fn draw_copy_glyph(rect: NSRect) {
+    let cx = rect.origin.x + rect.size.width * 0.5;
+    let cy = rect.origin.y + rect.size.height * 0.5;
+    let back = NSRect::new(NSPoint::new(cx - 4.4, cy - 2.6), NSSize::new(7.2, 8.2));
+    let front = NSRect::new(NSPoint::new(cx - 2.0, cy - 5.2), NSSize::new(7.2, 8.2));
+    let bp = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(back, 1.6, 1.6);
+    bp.setLineWidth(1.3);
+    NSColor::whiteColor()
+        .colorWithAlphaComponent(0.62)
+        .setStroke();
+    bp.stroke();
+    let fp = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(front, 1.6, 1.6);
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.09, 0.11, 0.92).setFill();
+    fp.fill();
+    fp.setLineWidth(1.35);
+    NSColor::whiteColor()
+        .colorWithAlphaComponent(0.95)
+        .setStroke();
+    fp.stroke();
+}
+
+fn draw_save_glyph(rect: NSRect) {
+    let cx = rect.origin.x + rect.size.width * 0.5;
+    let cy = rect.origin.y + rect.size.height * 0.5;
+    let p = NSBezierPath::bezierPath();
+    // 向下箭头
+    p.moveToPoint(NSPoint::new(cx, cy + 4.8));
+    p.lineToPoint(NSPoint::new(cx, cy - 2.2));
+    p.moveToPoint(NSPoint::new(cx - 2.8, cy + 0.4));
+    p.lineToPoint(NSPoint::new(cx, cy - 2.4));
+    p.lineToPoint(NSPoint::new(cx + 2.8, cy + 0.4));
+    // 底部托盘
+    p.moveToPoint(NSPoint::new(cx - 4.6, cy - 2.4));
+    p.lineToPoint(NSPoint::new(cx - 4.6, cy - 4.6));
+    p.lineToPoint(NSPoint::new(cx + 4.6, cy - 4.6));
+    p.lineToPoint(NSPoint::new(cx + 4.6, cy - 2.4));
+    p.setLineWidth(1.35);
+    p.setLineCapStyle(objc2_app_kit::NSLineCapStyle::Round);
+    p.setLineJoinStyle(objc2_app_kit::NSLineJoinStyle::Round);
+    NSColor::whiteColor()
+        .colorWithAlphaComponent(0.95)
+        .setStroke();
+    p.stroke();
+}
+
+fn draw_opacity_slider(track: NSRect, frac: f64, active: bool) {
+    let rad = track.size.height * 0.5;
+    let bg = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(track, rad, rad);
+    NSColor::whiteColor()
+        .colorWithAlphaComponent(0.24)
+        .setFill();
+    bg.fill();
+
+    let fill_w = (track.size.width * frac).max(track.size.height);
+    let fill_rect = NSRect::new(track.origin, NSSize::new(fill_w, track.size.height));
+    let fg = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(fill_rect, rad, rad);
+    if active {
+        NSColor::systemBlueColor()
+            .colorWithAlphaComponent(0.96)
+            .setFill();
     } else {
         NSColor::whiteColor()
-    };
-    let keys = [PinColors::font_attr_key(), PinColors::fg_attr_key()];
-    let font_obj: &AnyObject = unsafe { &*((&*font) as *const NSFont as *const AnyObject) };
-    let fg_obj: &AnyObject = unsafe { &*((&*fg) as *const NSColor as *const AnyObject) };
-    let vals = [font_obj, fg_obj];
-    let attrs = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&keys, &vals);
-    let ns_str = NSString::from_str(label);
-    let text_sz = unsafe { ns_str.sizeWithAttributes(Some(&attrs)) };
-    let tx = rect.origin.x + (rect.size.width - text_sz.width) * 0.5;
-    let ty = rect.origin.y + (rect.size.height - text_sz.height) * 0.5;
-    unsafe {
-        ns_str.drawAtPoint_withAttributes(NSPoint::new(tx, ty), Some(&attrs));
+            .colorWithAlphaComponent(0.86)
+            .setFill();
     }
+    fg.fill();
+
+    let knob_d = if active { 12.0 } else { 10.5 };
+    let kx = track.origin.x + track.size.width * frac - knob_d * 0.5;
+    let ky = track.origin.y + (track.size.height - knob_d) * 0.5;
+    let knob_rect = NSRect::new(NSPoint::new(kx, ky), NSSize::new(knob_d, knob_d));
+    let knob = NSBezierPath::bezierPathWithOvalInRect(knob_rect);
+    NSColor::whiteColor().setFill();
+    knob.fill();
+    knob.setLineWidth(0.75);
+    NSColor::blackColor()
+        .colorWithAlphaComponent(0.28)
+        .setStroke();
+    knob.stroke();
 }
 
 fn point_in_rect(pt: NSPoint, r: NSRect) -> bool {
