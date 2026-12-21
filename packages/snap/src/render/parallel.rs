@@ -32,15 +32,6 @@ pub fn rgba_to_argb_into_parallel(rgba: &[u8], dst: &mut [u32]) {
     }
 }
 
-/// 多核并行将 RGBA8 抓屏帧转换为 Metal `BGRA8Unorm` / `softbuffer` 共用的 `0xFFRRGGBB` 缓冲.
-#[allow(dead_code)]
-#[must_use]
-pub fn rgba_to_argb_parallel(rgba: &[u8], px_count: usize) -> Vec<u32> {
-    let mut argb = vec![0xFF00_0000_u32; px_count];
-    rgba_to_argb_into_parallel(rgba, &mut argb);
-    argb
-}
-
 /// 仅对给定局部脏矩形 `clip` 写入纯中性黑色暗幕 (50% 亮度) + 选区/异形蒙版原图揭示 (120Hz 增量渲染热路径, 与全屏 `blit_dimmed_with_reveal_parallel` 逐比特等价).
 pub fn blit_dimmed_with_reveal_subrect(
     dst: &mut [u32],

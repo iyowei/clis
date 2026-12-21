@@ -624,7 +624,6 @@ pub fn list_display_summaries() -> Result<Vec<DisplaySummary>, String> {
 }
 
 /// 硬件加速 3 遍 Box Blur 近似高斯模糊 (macOS 直调 `Accelerate/vImageBoxConvolve_ARGB8888` NEON+AMX 多线程硬件路径, 非 macOS 返回 `false` 交由上层 CPU 路径回退).
-#[allow(dead_code)]
 #[must_use]
 pub fn box_blur_rgba_in_place(rgba: &mut [u8], width: u32, height: u32, radius: u32) -> bool {
     #[cfg(target_os = "macos")]
