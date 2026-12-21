@@ -288,6 +288,17 @@ impl PermissionsProbe {
         }
     }
 
+    /// 仅刷新两个布尔权限位, 复用已缓存的宿主进程路径与二进制路径, 消除每次点击/聚焦时重复遍历父进程与 `canonicalize`.
+    fn refresh_flags(&mut self) -> bool {
+        let next_screen = crate::pal::macos::has_screen_recording_permission();
+        let next_ax = crate::pal::macos::has_accessibility_permission();
+        let changed =
+            next_screen != self.screen_recording_granted || next_ax != self.accessibility_granted;
+        self.screen_recording_granted = next_screen;
+        self.accessibility_granted = next_ax;
+        changed
+    }
+
     fn target_path(&self) -> PathBuf {
         self.host_app
             .as_ref()
@@ -999,6 +1010,7 @@ struct SettingsBridgeState {
     active_locale: Locale,
     preset_create_error: Option<String>,
     persist_to_disk: bool,
+    cached_perms: Option<PermissionsProbe>,
 }
 
 impl SettingsBridgeState {
@@ -1016,7 +1028,12 @@ impl SettingsBridgeState {
             active_locale,
             preset_create_error: None,
             persist_to_disk,
+            cached_perms: None,
         }
+    }
+
+    fn perms_mut(&mut self) -> &mut PermissionsProbe {
+        self.cached_perms.get_or_insert_with(PermissionsProbe::live)
     }
 
     fn effective_locale(&self) -> Locale {
@@ -1327,15 +1344,13 @@ impl SettingsBridgeState {
             }
             "reveal_permission_target" => {
                 if allow_side_effects {
-                    let probe = PermissionsProbe::live();
-                    let target = probe.target_path();
+                    let target = self.perms_mut().target_path();
                     crate::pal::macos::reveal_in_finder(&target);
                 }
             }
             "copy_permission_path" => {
                 if allow_side_effects {
-                    let probe = PermissionsProbe::live();
-                    let target = probe.target_path();
+                    let target = self.perms_mut().target_path();
                     let _ = crate::pal::copy_text_to_clipboard(&target.to_string_lossy());
                 }
             }
@@ -1368,13 +1383,31 @@ unsafe extern "C" fn on_swift_action(ctx: *mut c_void, action_json: *const c_cha
         let state = unsafe { &mut *(ctx.cast::<SettingsBridgeState>()) };
         // SAFETY: `action_json` is a valid NUL-terminated UTF-8 C string from Swift's `withCString`.
         let raw = unsafe { CStr::from_ptr(action_json) };
+        let mut kind_str = String::new();
+        let prev_mtime = state.config_mtime;
         if let Ok(text) = raw.to_str()
             && let Ok(action) = serde_json::from_str::<SettingsAction>(text)
         {
+            kind_str.clone_from(&action.kind);
             state.apply_action(action, true);
         }
 
-        let perms = PermissionsProbe::live();
+        // 仅在显式刷新或权限按钮触发时查询 TCC 布尔位, 常规配置切换零进程树遍历与零冗余权限查询
+        let perms_changed = match kind_str.as_str() {
+            "refresh_state" | "request_screen_recording" | "request_accessibility" => {
+                state.perms_mut().refresh_flags()
+            }
+            "window_will_close"
+            | "open_history"
+            | "reveal_permission_target"
+            | "copy_permission_path" => return std::ptr::null_mut(),
+            _ => false,
+        };
+        if kind_str == "refresh_state" && !perms_changed && state.config_mtime == prev_mtime {
+            return std::ptr::null_mut();
+        }
+
+        let perms = state.perms_mut().clone();
         let snapshot = state.build_snapshot(&perms);
         let Ok(json) = serde_json::to_string(&snapshot) else {
             return std::ptr::null_mut();
@@ -1467,7 +1500,7 @@ pub fn run_settings_window_macos(initial_locale: Locale) -> Result<(), String> {
 
     let mut state =
         SettingsBridgeState::new(cfg, main_config_mtime(), scan_external_plugins(), loc, true);
-    let initial_perms = PermissionsProbe::live();
+    let initial_perms = state.perms_mut().clone();
     let initial_snapshot = state.build_snapshot(&initial_perms);
     let initial_json = serde_json::to_string(&initial_snapshot)
         .map_err(|e| format!("failed to serialize settings snapshot: {e}"))?;

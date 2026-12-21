@@ -292,17 +292,22 @@ struct NavEntry: Equatable {
 }
 
 @available(macOS 13.0, *)
+struct NavState: Equatable {
+    var selectedTab: SettingsTab = .general
+    var presetPage: PresetPage = .list
+    var back: [NavEntry] = []
+    var forward: [NavEntry] = []
+    var mountedTabs: Set<SettingsTab> = [.general]
+}
+
+@available(macOS 13.0, *)
 @MainActor
 final class SettingsStore: ObservableObject {
     @Published var snapshot: SettingsSnapshot
-    @Published var selectedTab: SettingsTab = .general
-    @Published var presetPage: PresetPage = .list
+    @Published var nav: NavState = NavState()
     @Published var draftPresetName: String = ""
     @Published var draftPresetPlugins: Set<String> = []
     @Published var copiedPathRecently: Bool = false
-
-    @Published private(set) var navBack: [NavEntry] = []
-    @Published private(set) var navForward: [NavEntry] = []
 
     weak var window: NSWindow?
 
@@ -331,8 +336,10 @@ final class SettingsStore: ObservableObject {
         copiedResetTimer?.invalidate()
     }
 
-    var canGoBack: Bool { !navBack.isEmpty }
-    var canGoForward: Bool { !navForward.isEmpty }
+    var selectedTab: SettingsTab { nav.selectedTab }
+    var presetPage: PresetPage { nav.presetPage }
+    var canGoBack: Bool { !nav.back.isEmpty }
+    var canGoForward: Bool { !nav.forward.isEmpty }
 
     var allCatalogPlugins: [PluginItem] {
         snapshot.builtinPlugins + snapshot.externalPlugins
@@ -340,14 +347,14 @@ final class SettingsStore: ObservableObject {
 
     var currentNavigationTitle: String {
         let c = snapshot.copy
-        switch selectedTab {
+        switch nav.selectedTab {
         case .general: return c.tabGeneral
         case .afterCapture: return c.tabAfterCapture
         case .plugins: return c.tabPlugins
         case .language: return c.tabLanguage
         case .about: return c.tabAbout
         case .presets:
-            switch presetPage {
+            switch nav.presetPage {
             case .list:
                 return c.tabPresets
             case .detail(let name):
@@ -359,7 +366,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func selectTab(_ nextTab: SettingsTab) {
-        let nextPage: PresetPage = (nextTab == .presets) ? presetPage : .list
+        let nextPage: PresetPage = (nextTab == .presets) ? nav.presetPage : .list
         navigate(to: NavEntry(tab: nextTab, presetPage: nextPage))
     }
 
@@ -370,43 +377,62 @@ final class SettingsStore: ObservableObject {
     func openCreatePreset() {
         draftPresetName = suggestPresetName()
         draftPresetPlugins = []
-        snapshot.presetCreateError = nil
+        if snapshot.presetCreateError != nil {
+            snapshot.presetCreateError = nil
+        }
         navigate(to: NavEntry(tab: .presets, presetPage: .createNew))
     }
 
     func cancelCreatePreset() {
-        snapshot.presetCreateError = nil
+        if snapshot.presetCreateError != nil {
+            snapshot.presetCreateError = nil
+        }
         navigate(to: NavEntry(tab: .presets, presetPage: .list))
     }
 
     func goBack() {
-        guard let prev = navBack.popLast() else { return }
-        navForward.append(NavEntry(tab: selectedTab, presetPage: presetPage))
-        applyNavigationEntry(prev)
+        var nextNav = nav
+        guard let prev = nextNav.back.popLast() else { return }
+        nextNav.forward.append(NavEntry(tab: nextNav.selectedTab, presetPage: nextNav.presetPage))
+        nextNav.selectedTab = prev.tab
+        nextNav.presetPage = prev.presetPage
+        commitNav(nextNav)
     }
 
     func goForward() {
-        guard let next = navForward.popLast() else { return }
-        navBack.append(NavEntry(tab: selectedTab, presetPage: presetPage))
-        applyNavigationEntry(next)
+        var nextNav = nav
+        guard let next = nextNav.forward.popLast() else { return }
+        nextNav.back.append(NavEntry(tab: nextNav.selectedTab, presetPage: nextNav.presetPage))
+        nextNav.selectedTab = next.tab
+        nextNav.presetPage = next.presetPage
+        commitNav(nextNav)
     }
 
     private func navigate(to entry: NavEntry) {
-        let current = NavEntry(tab: selectedTab, presetPage: presetPage)
+        let current = NavEntry(tab: nav.selectedTab, presetPage: nav.presetPage)
         if current == entry { return }
-        navBack.append(current)
-        if navBack.count > 32 {
-            navBack.removeFirst()
+        var nextNav = nav
+        nextNav.back.append(current)
+        if nextNav.back.count > 32 {
+            nextNav.back.removeFirst()
         }
-        navForward.removeAll()
-        applyNavigationEntry(entry)
+        nextNav.forward.removeAll()
+        nextNav.selectedTab = entry.tab
+        nextNav.presetPage = entry.presetPage
+        commitNav(nextNav)
     }
 
-    private func applyNavigationEntry(_ entry: NavEntry) {
-        selectedTab = entry.tab
-        presetPage = entry.presetPage
-        if entry.tab == .about {
-            refreshState()
+    private func commitNav(_ nextNav: NavState) {
+        // 单次原子赋值 + 惰性常驻缓存已访问 Tab 的分组 Form, 二次切回 0ms 瞬切且保留滚动位置
+        var updated = nextNav
+        updated.mountedTabs.insert(updated.selectedTab)
+        nav = updated
+        if updated.selectedTab == .about {
+            // 推迟到下一帧主循环再异步核验权限, 确保侧边栏切入「关于」零卡顿首帧直出
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.nav.selectedTab == .about else { return }
+                self.refreshState()
+            }
         }
         updatePermissionPolling()
     }
@@ -447,14 +473,16 @@ final class SettingsStore: ObservableObject {
               let updated = try? decoder.decode(SettingsSnapshot.self, from: respData) else {
             return
         }
-        snapshot = updated
-        if let win = window, win.title != updated.windowTitle {
-            win.title = updated.windowTitle
+        if updated != snapshot {
+            snapshot = updated
+            if let win = window, win.title != updated.windowTitle {
+                win.title = updated.windowTitle
+            }
         }
         // Keep preset detail valid if a preset was deleted externally.
-        if case .detail(let name) = presetPage,
+        if case .detail(let name) = nav.presetPage,
            !updated.presets.contains(where: { $0.name == name }) {
-            presetPage = .list
+            nav.presetPage = .list
         }
         updatePermissionPolling()
     }
@@ -478,7 +506,7 @@ final class SettingsStore: ObservableObject {
     func deletePreset(_ name: String) {
         send(SettingsActionPayload(type: "delete_preset", name: name))
         if !snapshot.presets.contains(where: { $0.name == name }) {
-            presetPage = .list
+            nav.presetPage = .list
         }
     }
 
@@ -545,7 +573,7 @@ private final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
             object: nil,
             queue: .main
         ) { [weak store] _ in
-            Task { @MainActor in
+            DispatchQueue.main.async {
                 store?.refreshState()
             }
         }
@@ -555,10 +583,6 @@ private final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
         if let obs = activeObserver {
             NotificationCenter.default.removeObserver(obs)
         }
-    }
-
-    func windowDidBecomeKey(_ notification: Notification) {
-        store.refreshState()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -628,7 +652,7 @@ private func runSwiftUISettingsWindow(
     let delegate = SettingsWindowDelegate(store: store)
     window.delegate = delegate
 
-    app.activate(ignoringOtherApps: true)
+    snapActivateAppModern()
     window.makeKeyAndOrderFront(nil)
 
     withExtendedLifetime(delegate) {
@@ -847,20 +871,40 @@ private struct DetailRouterView: View {
     @ObservedObject var store: SettingsStore
 
     var body: some View {
-        switch store.selectedTab {
-        case .general:
-            GeneralSettingsView(store: store)
-        case .afterCapture:
-            AfterCaptureSettingsView(store: store)
-        case .plugins:
-            PluginsSettingsView(store: store)
-        case .presets:
-            PresetsSettingsView(store: store)
-        case .language:
-            LanguageSettingsView(store: store)
-        case .about:
-            AboutSettingsView(store: store)
+        ZStack {
+            if store.nav.mountedTabs.contains(.general) {
+                tabSlot(.general) { GeneralSettingsView(store: store) }
+            }
+            if store.nav.mountedTabs.contains(.afterCapture) {
+                tabSlot(.afterCapture) { AfterCaptureSettingsView(store: store) }
+            }
+            if store.nav.mountedTabs.contains(.plugins) {
+                tabSlot(.plugins) { PluginsSettingsView(store: store) }
+            }
+            if store.nav.mountedTabs.contains(.presets) {
+                tabSlot(.presets) { PresetsSettingsView(store: store) }
+            }
+            if store.nav.mountedTabs.contains(.language) {
+                tabSlot(.language) { LanguageSettingsView(store: store) }
+            }
+            if store.nav.mountedTabs.contains(.about) {
+                tabSlot(.about) { AboutSettingsView(store: store) }
+            }
         }
+        .transaction { $0.animation = nil }
+    }
+
+    @ViewBuilder
+    private func tabSlot<Content: View>(
+        _ tab: SettingsTab,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let isActive = store.selectedTab == tab
+        content()
+            .opacity(isActive ? 1 : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 1 : 0)
     }
 }
 
@@ -1042,12 +1086,15 @@ private struct WindowBackgroundOptionTile: View {
                         Spacer()
                     }
                     .frame(width: 96, height: 46)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color(nsColor: .windowBackgroundColor).opacity(0.88))
+                    )
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .strokeBorder(.white.opacity(0.25), lineWidth: 0.75)
                     )
-                    .shadow(color: .black.opacity(isTransparentMode ? 0.14 : 0.32), radius: 5, y: 2)
+                    .shadow(color: .black.opacity(isTransparentMode ? 0.12 : 0.26), radius: 4, y: 1.5)
                 }
                 .frame(height: 76)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -1085,19 +1132,16 @@ private struct WindowBackgroundOptionTile: View {
 private struct CheckerboardPreviewBackdrop: View {
     var body: some View {
         Canvas { context, size in
-            let cell: CGFloat = 9
+            let cell: CGFloat = 10
             let cols = Int(ceil(size.width / cell))
             let rows = Int(ceil(size.height / cell))
+            var lightPath = Path()
             for r in 0..<rows {
-                for c in 0..<cols {
-                    let isLight = (r + c).isMultiple(of: 2)
-                    let rect = CGRect(x: CGFloat(c) * cell, y: CGFloat(r) * cell, width: cell, height: cell)
-                    context.fill(
-                        Path(rect),
-                        with: .color(isLight ? Color.primary.opacity(0.10) : Color.primary.opacity(0.03))
-                    )
+                for c in 0..<cols where (r + c).isMultiple(of: 2) {
+                    lightPath.addRect(CGRect(x: CGFloat(c) * cell, y: CGFloat(r) * cell, width: cell, height: cell))
                 }
             }
+            context.fill(lightPath, with: .color(Color.primary.opacity(0.09)))
         }
         .background(Color(nsColor: .controlBackgroundColor))
     }
@@ -1634,10 +1678,6 @@ private struct AboutSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear {
-            store.refreshState()
-            store.updatePermissionPolling()
-        }
         .onDisappear {
             store.updatePermissionPolling()
         }
@@ -1685,11 +1725,12 @@ private struct SettingRowLabel: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .foregroundStyle(.primary)
+                .lineLimit(1)
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2)
             }
         }
     }
