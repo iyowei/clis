@@ -21,23 +21,35 @@ Run `m3f doctor` (or `m3f doctor --json`) anytime to inspect Tier 1 status, cach
 
 ### 1. Homebrew (macOS / Linux)
 
-Install `m3f` and (for optional Stage-2 real G-code & roundtrip auditing) Bambu Studio:
+Homebrew core/tap formulas cannot declare `depends_on cask:` (Homebrew explicitly forbids formula-to-cask dependencies). Therefore `m3f` ships with a `caveats` notice, a built-in `m3f doctor` readiness check, and a bundled [Brewfile](https://github.com/iyowei/clis/blob/main/packages/m3f/Brewfile) declaring both `brew "iyowei/tap/m3f"` and `cask "bambu-studio"` for one-command macOS installation:
 
 ```shell
-# Core m3f CLI (once published to iyowei/homebrew-tap)
-brew install iyowei/tap/m3f
+# One-step macOS install of m3f + optional Stage-2 Bambu Studio CLI
+brew bundle --file=packages/m3f/Brewfile
 
-# Optional Tier 2 dependency for Stage-2 G-code & config roundtrip auditing (macOS)
+# Or install separately:
+brew install iyowei/tap/m3f
 brew install --cask bambu-studio
 ```
 
-Or install Stage-2 dependencies in one step with the bundled [Brewfile](https://github.com/iyowei/clis/blob/main/packages/m3f/Brewfile):
+### 2. One-Click Native Binary Installer (macOS / Linux / Windows)
+
+Downloads and SHA-256 verifies the pure-Rust native binary directly (zero Bun / Node / Python runtime installed or required):
 
 ```shell
-brew bundle --file=packages/m3f/Brewfile
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/iyowei/clis/main/packages/m3f/install.sh | sh
+
+# Offline tarball with SHA-256 verification
+sh packages/m3f/install.sh --from-tarball ./m3f-0.1.0-aarch64-apple-darwin.tar.gz --tarball-sha256 <sha256>
 ```
 
-### 2. From Source (macOS / Linux / Windows)
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/iyowei/clis/main/packages/m3f/install.ps1 | iex
+```
+
+### 3. From Source (macOS / Linux / Windows)
 
 Requires Rust (`cargo` / `rustc` 1.85+):
 
@@ -49,7 +61,7 @@ cargo build --release -p m3f
 - **macOS / Linux**: copy or symlink `target/release/m3f` into `~/.local/bin/m3f` (verify via `m3f doctor`).
 - **Windows (PowerShell)**: copy `target\release\m3f.exe` to a directory on `PATH` and verify via `m3f doctor`.
 
-### 3. Installing Bambu Studio CLI for Tier 2
+### 4. Installing Bambu Studio CLI for Tier 2
 
 - **macOS**: `brew install --cask bambu-studio` (default probe path: `/Applications/BambuStudio.app/Contents/MacOS/BambuStudio`).
 - **Linux**: install Bambu Studio AppImage or native package and add `bambu-studio` to `PATH`, or point `M3F_SLICER_BIN` to the executable.
@@ -83,9 +95,10 @@ m3f audit model.bambu.3mf --track production --package bicycle-fork-bracket --wi
 m3f receipt verify model.bambu.3mf slice_audit.json --json
 
 # 7. Evaluate closed-form FDM physics solvers
-m3f solve ilf --material PETG-CF --bed-type "Engineering Plate" --json
+m3f solve initial-layer-flow --material PETG-CF --bed-type "Engineering Plate" --json
+m3f solve vlh-safe-speed --material bambu_petg_cf --heights 0.20,0.12 --json
 m3f solve warping --material ABS --span 180 --height 60 --json
-m3f solve adhesion --material PETG-CF --nozzle-temp 255 --bed-temp 70 --json
+m3f solve interlayer-adhesion --material PETG-CF --nozzle-temp 255 --bed-temp 70 --json
 
 # 8. List built-in material physics profiles and stock catalog
 m3f materials --json
@@ -93,17 +106,17 @@ m3f materials --json
 
 ## Subcommands & Global Options
 
-| Command                           | Purpose                                                                                                                                                                                                                                      |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `m3f audit <file.3mf>`            | Run Track 2 universal preflight (`--track universal`) or Track 1 strict static/Stage-2 audit (`--track production`, `--package <name>`, `--profile draft\|production\|precision_cf`, `--with-cli`, `--plates 1,2`, `--write-receipt <path>`) |
-| `m3f interop <file.3mf>`          | Pure-Rust 3MF Core 1.3, Production UUID, OPC relationships, XML XXE/bomb guard & manifold checker                                                                                                                                            |
-| `m3f roundtrip <file.3mf>`        | Verify Bambu Studio CLI `project_settings.config` roundtrip fidelity (detects silent parameter drops/replacements)                                                                                                                           |
-| `m3f receipt verify <3mf> <json>` | Verify SHA-256, policy gates, profile, and optional slicer version of a `slice_audit.json` receipt                                                                                                                                           |
-| `m3f solve <solver>`              | Closed-form FDM solvers: `ilf`, `bridge`, `speed`, `scarf`, `warping`, `tipping`, `overhang`, `adhesion`, `delamination`, `buildup`, `chamber`, `hdt`, `ambient`                                                                             |
-| `m3f record`                      | Atomically update drying, flow/PA calibration, custom TDS, and shop-floor readiness ledger                                                                                                                                                   |
-| `m3f materials`                   | List built-in material thermal/rheology profiles, build plates, and stock filament catalog                                                                                                                                                   |
-| `m3f doctor`                      | Check pure-Rust engine status, paths, env vars, and Bambu Studio CLI availability                                                                                                                                                            |
-| `m3f lang [zh\|en\|system]`       | Inspect or persist display language preference                                                                                                                                                                                               |
+| Command                           | Purpose                                                                                                                                                                                                                                                                                                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `m3f audit <file.3mf>`            | Run Track 2 universal preflight (`--track universal`) or Track 1 strict static/Stage-2 audit (`--track production`, `--package <name>`, `--profile draft\|prototype\|production\|precision_cf\|mechanical_fit`, `--policy-json <path>`, `--ambient-json <path>`, `--with-cli`/`--with-gcode`, `--roundtrip`, `--plates 1,2`, `--write-receipt <path>`) |
+| `m3f interop <file.3mf>`          | Pure-Rust 3MF Core 1.3, Production UUID, OPC relationships, XML XXE/bomb guard & manifold checker                                                                                                                                                                                                                                                      |
+| `m3f roundtrip <file.3mf>`        | Verify Bambu Studio CLI `project_settings.config` roundtrip fidelity (detects silent parameter drops/replacements)                                                                                                                                                                                                                                     |
+| `m3f receipt verify <3mf> <json>` | Verify SHA-256, policy gates, profile, and optional slicer version of a `slice_audit.json` receipt                                                                                                                                                                                                                                                     |
+| `m3f solve <solver>`              | Closed-form FDM solvers: `initial-layer-flow` (`ilf`), `bridge`, `vlh-safe-speed` (`vlh`), `overhang-cooling` (`overhang`), `interlayer-adhesion` (`adhesion`), `safe-speed` (`speed`), `scarf-seam` (`scarf`), `warping`, `tipping`, `delamination`, `buildup` (`anti-buildup`), `chamber`, `hdt`, `ambient`                                          |
+| `m3f record`                      | Atomically update drying, flow/PA calibration, custom TDS, and shop-floor readiness ledger                                                                                                                                                                                                                                                             |
+| `m3f materials`                   | List built-in material thermal/rheology profiles, build plates, and stock filament catalog                                                                                                                                                                                                                                                             |
+| `m3f doctor`                      | Check pure-Rust engine status, paths, env vars, and Bambu Studio CLI availability                                                                                                                                                                                                                                                                      |
+| `m3f lang [zh\|en\|system]`       | Inspect or persist display language preference                                                                                                                                                                                                                                                                                                         |
 
 **Global flags**: `--json`, `--lang <zh|en|system>`, `-j, --jobs <N>` (`0`=auto, `1`=serial byte-identical), `-V, --version`, `-h, --help`.
 
@@ -126,6 +139,18 @@ m3f materials --json
 | `3`   | Missing physical prerequisites (`NEEDS_PREREQUISITES`)                                  |
 | `4`   | Bambu Studio CLI missing or failed (`SLICER_NOT_FOUND`)                                 |
 | `130` | Interrupted by `SIGINT` (`CANCELLED`)                                                   |
+
+## Performance Benchmark (Apple Silicon macOS)
+
+Measured against the legacy Python + `lib3mf` implementation across all 16 production `.bambu.3mf` archives (bit-exact JSON output parity between `-j 0`, `-j 1`, and frozen baseline, `0` mismatches):
+
+| Workload                                                   | Legacy Python + `lib3mf`                | Pure-Rust `m3f` (`-j 0`)           | Speedup / Memory Reduction                                     |
+| ---------------------------------------------------------- | --------------------------------------- | ---------------------------------- | -------------------------------------------------------------- |
+| Cold CLI startup (`--version` / `--help`)                  | `1,191.3 ms`                            | `3.28 ms`                          | **362.9× faster**                                              |
+| Single static audit (`bicycle-fork-bracket`, 1.4 MB)       | `1,377.8 ms` cold (`170.9 ms` warm)     | `37.4 ms` (`50.6 ms` `-j 1`)       | **36.8× faster cold** (`4.6×` vs warm in-process)              |
+| Large static audit (`jet-blower-mods`, 17.8 MB, 1.3M tris) | `18,412.2 ms` cold (`17,339.1 ms` warm) | `169.0 ms` (`1,080.0 ms` `-j 1`)   | **108.9× faster cold** (`102.6×` warm, **6.39×** `-j` scaling) |
+| Full 16-archive batch sweep (10 production packages)       | `37,570.3 ms` warm                      | `1,496.4 ms` (`7,075.2 ms` `-j 1`) | **25.1× faster** (**4.73×** `-j` scaling, 16 cold processes)   |
+| Peak RSS (`bicycle-fork-bracket` / `jet-blower-mods`)      | `456.6 MB` / `1,626.1 MB`               | `45.3 MB` / `656.5 MB`             | **10.1× / 2.5× lower peak RSS**                                |
 
 ## Architecture & Parity Governance
 

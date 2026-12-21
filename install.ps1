@@ -71,6 +71,7 @@ Supported tools:
   reel         @iyowei/reel-cli       HD terminal demo video & GIF renderer (VHS, 1080p, centered frame)
   slim         @iyowei/slim-cli       Lossless-first image compressor (PNG, JPEG, AVIF, WebP)
   taut         @iyowei/taut-cli       Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts)
+  m3f          m3f                    Pure-Rust deterministic 3MF / FDM auditor, physics solver & preflight CLI
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     @'
@@ -94,7 +95,7 @@ Options:
 '@ | Write-Output
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     @'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_ENV_EN
     @'
@@ -128,6 +129,7 @@ clis 统一一键安装脚本 (Windows PowerShell)
   reel         @iyowei/reel-cli       高清终端演示视频与 GIF 渲染器 (VHS / 1080P / 居中浮窗)
   slim         @iyowei/slim-cli       默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP)
   taut         @iyowei/taut-cli       代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净)
+  m3f          m3f                    纯 Rust 3MF / FDM 确定性工程审计、物理闭式求解与打印前置体检 CLI
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   @'
@@ -151,7 +153,7 @@ clis 统一一键安装脚本 (Windows PowerShell)
 '@ | Write-Output
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   @'
-环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   @'
@@ -193,6 +195,7 @@ function Resolve-ToolSpec {
         BinName = 'codd'
         EntryFile = 'codd.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -204,6 +207,7 @@ function Resolve-ToolSpec {
         BinName = 'create-clis'
         EntryFile = 'create-clis.mjs'
         DistFile = 'create-clis.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -215,6 +219,7 @@ function Resolve-ToolSpec {
         BinName = 'sweep'
         EntryFile = 'sweep.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -226,6 +231,7 @@ function Resolve-ToolSpec {
         BinName = 'fan'
         EntryFile = 'fan.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'darwin'
       }
     }
@@ -237,6 +243,7 @@ function Resolve-ToolSpec {
         BinName = 'wake'
         EntryFile = 'wake.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -248,6 +255,7 @@ function Resolve-ToolSpec {
         BinName = 'rim'
         EntryFile = 'rim.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -259,6 +267,7 @@ function Resolve-ToolSpec {
         BinName = 'doze'
         EntryFile = 'doze.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -270,6 +279,7 @@ function Resolve-ToolSpec {
         BinName = 'watermark'
         EntryFile = 'watermark.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -281,6 +291,7 @@ function Resolve-ToolSpec {
         BinName = 'redd'
         EntryFile = 'redd.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -292,6 +303,7 @@ function Resolve-ToolSpec {
         BinName = 'rig'
         EntryFile = 'rig.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -303,6 +315,7 @@ function Resolve-ToolSpec {
         BinName = 'reel'
         EntryFile = 'reel.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -314,6 +327,7 @@ function Resolve-ToolSpec {
         BinName = 'slim'
         EntryFile = 'slim.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
         OnlyOs = 'all'
       }
     }
@@ -325,11 +339,24 @@ function Resolve-ToolSpec {
         BinName = 'taut'
         EntryFile = 'taut.mjs'
         DistFile = 'cli.js'
+        Runtime = 'bun'
+        OnlyOs = 'all'
+      }
+    }
+    'm3f' {
+      return @{
+        Key = 'm3f'
+        EnvPrefix = 'M3F'
+        PackageName = 'm3f'
+        BinName = 'm3f'
+        EntryFile = 'm3f'
+        DistFile = 'm3f'
+        Runtime = 'native-binary'
         OnlyOs = 'all'
       }
     }
     default {
-      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut)"
+      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut, m3f)"
     }
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   }
@@ -387,7 +414,8 @@ function Prompt-ToolIfNeeded {
           Write-Host '  11) reel         (HD terminal demo video & GIF renderer)'
           Write-Host '  12) slim         (Lossless-first image compressor & progressive transcoder)'
           Write-Host '  13) taut         (Code & runtime hygiene reverse checkup gate)'
-          $choice = Read-Host 'Enter choice [1-13]'
+          Write-Host '  14) m3f          (Pure-Rust 3MF / FDM auditor & physics solver)'
+          $choice = Read-Host 'Enter choice [1-14]'
           # END:GENERATED_TOOLS_MENU_EN
         } else {
           Write-Host '请选择要安装的 CLI 工具:'
@@ -405,7 +433,8 @@ function Prompt-ToolIfNeeded {
           Write-Host '  11) reel         (高清终端演示视频与 GIF 渲染器)'
           Write-Host '  12) slim         (默认无损的图片压缩与渐进式转码器)'
           Write-Host '  13) taut         (代码与运行态反向体检门禁)'
-          $choice = Read-Host '输入序号 [1-13]'
+          Write-Host '  14) m3f          (纯 Rust 3MF / FDM 工程审计与物理求解器)'
+          $choice = Read-Host '输入序号 [1-14]'
           # END:GENERATED_TOOLS_MENU_ZH
         }
         switch ($choice.Trim()) {
@@ -436,6 +465,8 @@ function Prompt-ToolIfNeeded {
           'slim' { return 'slim' }
           '13' { return 'taut' }
           'taut' { return 'taut' }
+          '14' { return 'm3f' }
+          'm3f' { return 'm3f' }
           # END:GENERATED_TOOLS_MENU_SWITCH
           default { Fail-Install "无效选择: $choice" }
         }
@@ -1582,7 +1613,11 @@ function Invoke-ClisInstall {
   $RuntimeDir = Join-Path $DataDir 'runtime'
   $AppsDir = Join-Path $DataDir 'apps'
   $AppDir = Join-Path $AppsDir $spec.BinName
-  $BinPath = Join-Path $BinDir "$($spec.BinName).cmd"
+  $BinPath = if ($spec.Runtime -eq 'native-binary') {
+    Join-Path $BinDir "$($spec.BinName).exe"
+  } else {
+    Join-Path $BinDir "$($spec.BinName).cmd"
+  }
 
   $assertNoAncestorReparse = {
     param([string]$TargetPath)
@@ -1806,7 +1841,7 @@ function Invoke-ClisInstall {
 
     $markerFile = Join-Path $AppDir '.clis-install.json'
     $delegatedDone = $false
-    if ((Test-Path -LiteralPath $BinPath -PathType Leaf) -and (Test-Path -LiteralPath $markerFile -PathType Leaf)) {
+    if (($spec.Runtime -ne 'native-binary') -and (Test-Path -LiteralPath $BinPath -PathType Leaf) -and (Test-Path -LiteralPath $markerFile -PathType Leaf)) {
       $entryScript = Join-Path $AppDir "bin\$($spec.EntryFile)"
       $bunfigFile = Join-Path $AppDir 'bin\bunfig.toml'
       $unRt = Detect-ExistingRuntime -RuntimeDir $RuntimeDir -ExplicitBunUrl ''
@@ -1979,6 +2014,237 @@ function Invoke-ClisInstall {
   $stagingDir = ''
 
   try {
+    if ($spec.Runtime -eq 'native-binary') {
+      Write-Output "准备安装原生二进制 CLI: $($spec.PackageName) ($($spec.BinName))..."
+      if (-not [string]::IsNullOrWhiteSpace($BunUrl)) {
+        [Console]::Error.WriteLine("警告: 原生二进制工具 ($($spec.BinName)) 不依赖 Bun/Node 运行时, 已忽略 -BunUrl")
+      }
+      if (-not [string]::IsNullOrWhiteSpace($Registry)) {
+        [Console]::Error.WriteLine("警告: 原生二进制工具 ($($spec.BinName)) 从 GitHub Releases 分发, 已忽略 -Registry")
+      }
+
+      $nativeRepo = 'iyowei/clis'
+      $pkgVer = ''
+      $zipFile = ''
+      if (-not [string]::IsNullOrWhiteSpace($FromTarball)) {
+        if ($fromTarballIsUrl) {
+          $zipFile = Join-Path $tmpRoot 'native.zip'
+          Write-Output "→ 正在从自定义直链下载原生压缩包: $FromTarball..."
+          try {
+            Invoke-SafeWebDownload -Uri $FromTarball -OutFile $zipFile -TimeoutSec 180
+          } catch {
+            Fail-Install "下载自定义原生压缩包失败 ($FromTarball): $($_.Exception.Message)"
+          }
+        } else {
+          $zipFile = (Get-Item -LiteralPath $FromTarball -ErrorAction Stop).FullName
+          Write-Output "→ 使用本地离线原生压缩包: $zipFile"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($tarballSha256Val)) {
+          $actualSha = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $tarballSha256Val) {
+            Fail-Install "原生压缩包 SHA-256 校验失败 (期望: $tarballSha256Val, 实际: $actualSha)"
+          }
+          Write-Output '✓ 原生压缩包 SHA-256 校验通过'
+        }
+      } else {
+        $arch = $env:PROCESSOR_ARCHITECTURE
+        if ([System.Environment]::Is64BitOperatingSystem -and $env:PROCESSOR_ARCHITEW6432) {
+          $arch = $env:PROCESSOR_ARCHITEW6432
+        }
+        $triple = if ($arch -match 'ARM64|aarch64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+        $tag = ''
+        $cleanVer = ''
+        if ($resolvedVersion -eq 'latest') {
+          $relApi = "https://api.github.com/repos/$nativeRepo/releases?per_page=30"
+          Write-Output "→ 正在查询 GitHub Releases 最新版本 ($($spec.BinName)@v*)..."
+          try {
+            $relResp = Invoke-SafeHttpRequest -Uri $relApi -Headers @{ Accept = 'application/vnd.github+json' } -TimeoutSec 20
+            $releases = $relResp.Content | ConvertFrom-Json
+          } catch {
+            Fail-Install "查询 GitHub Releases 失败 ($relApi): $($_.Exception.Message) (可改传 -Version <ver> 或 -FromTarball <path|url>)"
+          }
+          $tagPrefix = "$($spec.BinName)@v"
+          foreach ($rel in @($releases)) {
+            if ($null -ne $rel -and -not $rel.draft -and ($rel.tag_name -is [string]) -and $rel.tag_name.StartsWith($tagPrefix)) {
+              $tag = $rel.tag_name
+              $cleanVer = $tag.Substring($tagPrefix.Length)
+              break
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            Fail-Install "GitHub Releases ($nativeRepo) 尚未公开发布 $($spec.BinName)@v* 原生二进制。可传 -FromTarball <path|url> 离线安装, 或通过 cargo 源码编译安装。"
+          }
+        } else {
+          $cleanVer = $resolvedVersion
+          if ($cleanVer.StartsWith("$($spec.BinName)@")) { $cleanVer = $cleanVer.Substring($spec.BinName.Length + 1) }
+          $cleanVer = $cleanVer.TrimStart('v')
+          $tag = "$($spec.BinName)@v$cleanVer"
+        }
+        $pkgVer = $cleanVer
+        $assetName = "$($spec.BinName)-$cleanVer-$triple.zip"
+        $releaseBase = "https://github.com/$nativeRepo/releases/download/$tag"
+        $sumUrl = "$releaseBase/SHA256SUMS"
+        $assetUrl = "$releaseBase/$assetName"
+        $sumPath = Join-Path $tmpRoot 'SHA256SUMS'
+        Write-Output "→ 正在下载校验清单 ($sumUrl)..."
+        try {
+          Invoke-SafeWebDownload -Uri $sumUrl -OutFile $sumPath -TimeoutSec 30
+          $sumText = Get-Content -LiteralPath $sumPath -Raw -Encoding UTF8
+          $expectedSha = Find-ShaSumEntry -SumText $sumText -ZipName $assetName
+        } catch {
+          Fail-Install "下载 SHA256SUMS 失败 ($sumUrl): $($_.Exception.Message)"
+        }
+        if (-not $expectedSha) {
+          Fail-Install "SHA256SUMS 中未找到 $assetName 的 SHA-256 摘要"
+        }
+        $zipFile = Join-Path $tmpRoot 'native.zip'
+        Write-Output "→ 正在下载 $assetName..."
+        try {
+          Invoke-SafeWebDownload -Uri $assetUrl -OutFile $zipFile -TimeoutSec 180
+        } catch {
+          Fail-Install "下载 $assetName 失败 ($assetUrl): $($_.Exception.Message)"
+        }
+        $actualSha = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha -ne $expectedSha) {
+          Fail-Install "原生二进制下载包 SHA-256 校验失败 (期望: $expectedSha, 实际: $actualSha)"
+        }
+        Write-Output "✓ $assetName SHA-256 校验通过"
+      }
+
+      $zipInfo = Get-Item -LiteralPath $zipFile -ErrorAction Stop
+      if ($zipInfo.Length -gt 134217728) {
+        Fail-Install "原生二进制压缩包体积超出 128 MiB 安全上限 ($($zipInfo.Length) bytes)"
+      }
+
+      $unpackDir = Join-Path $tmpRoot 'native-unpacked'
+      New-Item -ItemType Directory -Path $unpackDir -Force | Out-Null
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      $unpackFull = [System.IO.Path]::GetFullPath($unpackDir)
+      if (-not $unpackFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+        $unpackFull += [System.IO.Path]::DirectorySeparatorChar
+      }
+      $zipArchive = [System.IO.Compression.ZipFile]::OpenRead($zipFile)
+      try {
+        if ($zipArchive.Entries.Count -gt 500) {
+          Fail-Install "原生二进制压缩包条目数超出 500 安全上限 ($($zipArchive.Entries.Count))"
+        }
+        [long]$totalUncompressed = 0
+        foreach ($entry in $zipArchive.Entries) {
+          $normName = $entry.FullName.Replace('\', '/')
+          if ($normName.StartsWith('/') -or ($normName -match '^[A-Za-z]:') -or (($normName -split '/') -contains '..')) {
+            Fail-Install "拒绝不安全的压缩包路径条目: $($entry.FullName)"
+          }
+          $unixMode = ([int]($entry.ExternalAttributes -shr 16)) -band 0xF000
+          if ($unixMode -eq 0xA000) {
+            Fail-Install "拒绝包含符号链接条目的压缩包: $($entry.FullName)"
+          }
+          $totalUncompressed += $entry.Length
+          if ($totalUncompressed -gt 268435456) {
+            Fail-Install '原生二进制压缩包解压体积超出 256 MiB 安全上限'
+          }
+          $destPath = [System.IO.Path]::GetFullPath((Join-Path $unpackDir $normName))
+          if (-not $destPath.StartsWith($unpackFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Fail-Install "拦截压缩包 Zip-Slip 路径穿越: $($entry.FullName)"
+          }
+          if ($normName.EndsWith('/')) {
+            New-Item -ItemType Directory -Path $destPath -Force | Out-Null
+          } else {
+            $parentDir = Split-Path -Path $destPath -Parent
+            if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
+              New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+            }
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+          }
+        }
+      } finally {
+        $zipArchive.Dispose()
+      }
+
+      $exeName = "$($spec.BinName).exe"
+      $foundExe = Get-ChildItem -LiteralPath $unpackDir -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ieq $exeName } |
+        Select-Object -First 1
+      if ($null -eq $foundExe) {
+        Fail-Install "解压原生压缩包后未找到可执行文件: $exeName"
+      }
+
+      New-Item -ItemType Directory -Path $AppsDir -Force | Out-Null
+      New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
+      $swapId = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+      $stagingShell = Join-Path $AppsDir ".staging-$($spec.BinName)-$swapId"
+      $stagingDir = Join-Path $stagingShell 'pkg'
+      $backupDir = Join-Path $AppsDir ".backup-$($spec.BinName)-$swapId"
+      if (Test-Path -LiteralPath $stagingShell) { Remove-Item -LiteralPath $stagingShell -Recurse -Force }
+      if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+      New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+
+      $stagedExe = Join-Path $stagingDir $exeName
+      Copy-Item -LiteralPath $foundExe.FullName -Destination $stagedExe -Force
+
+      $probe = Invoke-SafeNativeCapture -ExePath $stagedExe -Arguments @('--version')
+      if ($probe.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($probe.FirstLine)) {
+        Remove-Item -LiteralPath $stagingShell -Recurse -Force -ErrorAction SilentlyContinue
+        Fail-Install "解压得到的原生二进制无法在本机正常运行: $stagedExe"
+      }
+      if ([string]::IsNullOrWhiteSpace($pkgVer)) {
+        if ($probe.FirstLine -match 'v?(\d+\.\d+\.\d+[A-Za-z0-9._-]*)') {
+          $pkgVer = $Matches[1]
+        } else {
+          $pkgVer = 'tarball'
+        }
+      }
+
+      $markerObj = [ordered]@{
+        schemaVersion = 1
+        method = 'script'
+        runtime = 'native-binary'
+        tool = $spec.Key
+        packageName = $spec.PackageName
+        dataDir = $DataDir
+        appDir = $AppDir
+        binPath = $BinPath
+        version = $pkgVer
+        updatedAt = [DateTime]::UtcNow.ToString('o')
+      }
+      $markerJson = ($markerObj | ConvertTo-Json -Depth 4) + "`n"
+      Write-Utf8NoBom -Path (Join-Path $stagingDir '.clis-install.json') -Text $markerJson
+
+      if (Test-Path -LiteralPath $AppDir) {
+        Move-Item -LiteralPath $AppDir -Destination $backupDir -Force
+      }
+      try {
+        Move-Item -LiteralPath $stagingDir -Destination $AppDir -Force
+      } catch {
+        if (Test-Path -LiteralPath $backupDir) {
+          Move-Item -LiteralPath $backupDir -Destination $AppDir -Force -ErrorAction SilentlyContinue
+        }
+        Fail-Install "切换安装目录失败 ($AppDir): $($_.Exception.Message)"
+      }
+      if (Test-Path -LiteralPath $stagingShell) {
+        Remove-Item -LiteralPath $stagingShell -Recurse -Force -ErrorAction SilentlyContinue
+      }
+      if (Test-Path -LiteralPath $backupDir) {
+        try { [void](& $removeDirSafeNoReparse $backupDir) } catch {}
+      }
+
+      $tmpExe = "$BinPath.tmp.$swapId.exe"
+      Copy-Item -LiteralPath (Join-Path $AppDir $exeName) -Destination $tmpExe -Force
+      Move-Item -LiteralPath $tmpExe -Destination $BinPath -Force
+
+      $skipPath = $NoPath.IsPresent -or ($envNoPath -in @('1', 'true', 'TRUE', 'yes', 'YES'))
+      $pathAdded = Add-ToUserPathIfNeeded -BinDir $BinDir -SkipPathModify $skipPath
+
+      Write-Output ''
+      Write-Output "✓ 已完成安装: $($spec.PackageName)@$pkgVer"
+      Write-Output "  入口命令: $BinPath"
+      Write-Output "  安装目录: $AppDir"
+      Write-Output '  运行引擎: 原生二进制 (零 Bun / Node / Python 运行时依赖)'
+      if ($pathAdded) {
+        Write-Output "  环境提示: 已将 $BinDir 添加到用户 PATH (当前终端可直接使用；其他已开终端重开后生效)。"
+      }
+      return
+    }
+
     Write-Output "准备安装 $($spec.PackageName) ($($spec.BinName))..."
     $rt = Detect-ExistingRuntime -RuntimeDir $RuntimeDir -ExplicitBunUrl $(if (-not [string]::IsNullOrWhiteSpace($BunUrl)) { $BunUrl.Trim() } else { '' })
     if (-not $rt.ActiveRuntime) {

@@ -1769,6 +1769,7 @@ pub fn audit_3mf_preflight(
                 max_inner_wall_core_temp_drop_c: None,
                 forbid_brim: false,
                 ambient: Some(&amb),
+                precomputed_mesh_integrity: None,
             };
             let orig_prv = audit_six_pillars_static(&ctx, &orig_opts);
             all_failures.extend(orig_prv.failures);

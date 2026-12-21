@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $Tool = 'rig'
 $AllowedTools = @('rig', 'rig-cli', '@iyowei/rig-cli')
 $InstallerUrl = 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1'

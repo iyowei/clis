@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $Tool = 'watermark'
 $AllowedTools = @('watermark', 'watermark-cli', '@iyowei/watermark-cli')
 $InstallerUrl = 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1'

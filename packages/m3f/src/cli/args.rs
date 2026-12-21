@@ -59,6 +59,7 @@ pub enum Command {
         plate: i32,
         slicer_bin: Option<PathBuf>,
         fail_on_dropped_keys: bool,
+        ignore_prefixes: Vec<String>,
     },
     ReceiptVerify {
         file: PathBuf,
@@ -78,6 +79,8 @@ pub struct AuditArgs {
     pub track: String,
     pub package: Option<String>,
     pub profile: Option<String>,
+    pub policy_json: Option<PathBuf>,
+    pub ambient_json: Option<PathBuf>,
     pub with_cli: bool,
     pub roundtrip: bool,
     pub plates: Option<Vec<i32>>,
@@ -132,6 +135,7 @@ pub struct SolveArgs {
     pub bed_type: String,
     pub nozzle_diameter_mm: f64,
     pub layer_height_mm: f64,
+    pub heights_mm: Option<Vec<f64>>,
     pub line_width_mm: f64,
     pub nozzle_temp_c: Option<f64>,
     pub bed_temp_c: Option<f64>,
@@ -160,6 +164,7 @@ impl Default for SolveArgs {
             bed_type: "Engineering Plate".into(),
             nozzle_diameter_mm: 0.40,
             layer_height_mm: 0.20,
+            heights_mm: None,
             line_width_mm: 0.45,
             nozzle_temp_c: None,
             bed_temp_c: None,
@@ -613,6 +618,7 @@ fn parse_roundtrip_sub(
     let mut plate = 1_i32;
     let mut slicer_bin = None;
     let mut fail_on_dropped_keys = true;
+    let mut ignore_prefixes: Vec<String> = Vec::new();
     let mut after_dd = false;
     let mut i = 0;
     while i < args.len() {
@@ -644,6 +650,11 @@ fn parse_roundtrip_sub(
             slicer_bin = Some(PathBuf::from(v));
         } else if !after_dd && let Some(v) = a.strip_prefix("--slicer-bin=") {
             slicer_bin = Some(PathBuf::from(v));
+        } else if !after_dd && a == "--ignore-prefix" {
+            let v = next_val(args, &mut i, a, lang, json)?;
+            ignore_prefixes.push(v.to_string());
+        } else if !after_dd && let Some(v) = a.strip_prefix("--ignore-prefix=") {
+            ignore_prefixes.push(v.to_string());
         } else if !after_dd && a == "--allow-dropped-keys" {
             fail_on_dropped_keys = false;
         } else if !after_dd && a.starts_with('-') {
@@ -672,6 +683,7 @@ fn parse_roundtrip_sub(
         plate,
         slicer_bin,
         fail_on_dropped_keys,
+        ignore_prefixes,
     })
 }
 
@@ -746,6 +758,8 @@ fn parse_audit_sub(
     let mut track = "universal".to_string();
     let mut package = None;
     let mut profile = None;
+    let mut policy_json = None;
+    let mut ambient_json = None;
     let mut with_cli = false;
     let mut roundtrip = false;
     let mut plates: Option<Vec<i32>> = None;
@@ -798,6 +812,7 @@ fn parse_audit_sub(
                     low.as_str(),
                     "universal"
                         | "universal_preflight"
+                        | "preflight_production"
                         | "production"
                         | "production_strict"
                         | "repo_production"
@@ -818,6 +833,8 @@ fn parse_audit_sub(
             }
             "--package" => package = Some(take_v(&mut i)?),
             "--profile" => profile = Some(take_v(&mut i)?),
+            "--policy-json" => policy_json = Some(PathBuf::from(take_v(&mut i)?)),
+            "--ambient-json" => ambient_json = Some(PathBuf::from(take_v(&mut i)?)),
             "--with-cli" | "--with-gcode" if inline_v.is_none() => with_cli = true,
             "--roundtrip" if inline_v.is_none() => roundtrip = true,
             "--plates" => {
@@ -885,8 +902,8 @@ fn parse_audit_sub(
             json,
         )
     })?;
-    // If --package or --profile is explicitly given without --track universal, default to production!
-    if (package.is_some() || profile.is_some())
+    // If --package, --profile, or --policy-json is explicitly given without --track, default to production!
+    if (package.is_some() || profile.is_some() || policy_json.is_some())
         && !args
             .iter()
             .any(|x| x == "--track" || x.starts_with("--track="))
@@ -899,6 +916,8 @@ fn parse_audit_sub(
         track,
         package,
         profile,
+        policy_json,
+        ambient_json,
         with_cli,
         roundtrip,
         plates,
@@ -1065,6 +1084,24 @@ fn parse_solve_sub(
                 let v = take_v(&mut i)?;
                 s.layer_height_mm = parse_f64_opt(&v, "--layer-height", lang, json)?;
             }
+            "--heights" => {
+                let v = take_v(&mut i)?;
+                let mut hs = Vec::new();
+                for part in v.split(',') {
+                    let t = part.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    hs.push(parse_f64_opt(t, "--heights", lang, json)?);
+                }
+                if hs.is_empty() {
+                    return Err(CliError::invalid_arg(
+                        lang.pick("--heights 不能为空", "--heights cannot be empty"),
+                        json,
+                    ));
+                }
+                s.heights_mm = Some(hs);
+            }
             "--line-width" => {
                 let v = take_v(&mut i)?;
                 s.line_width_mm = parse_f64_opt(&v, "--line-width", lang, json)?;
@@ -1144,8 +1181,8 @@ fn parse_solve_sub(
     if s.solver.is_empty() {
         return Err(CliError::invalid_arg(
             lang.pick(
-                "solve 需要指定求解器名称 (ilf|bridge|speed|scarf|warping|tipping|overhang|adhesion|delamination|buildup|chamber|hdt|ambient)",
-                "solve requires a solver name (ilf|bridge|speed|scarf|warping|tipping|overhang|adhesion|delamination|buildup|chamber|hdt|ambient)",
+                "solve 需要指定求解器名称 (initial-layer-flow|bridge|vlh-safe-speed|overhang-cooling|interlayer-adhesion|safe-speed|scarf-seam|warping|tipping|delamination|buildup|chamber|hdt|ambient)",
+                "solve requires a solver name (initial-layer-flow|bridge|vlh-safe-speed|overhang-cooling|interlayer-adhesion|safe-speed|scarf-seam|warping|tipping|delamination|buildup|chamber|hdt|ambient)",
             ),
             json,
         ));

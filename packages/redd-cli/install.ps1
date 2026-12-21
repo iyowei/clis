@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $Tool = 'redd'
 $AllowedTools = @('redd', 'redd-cli', '@iyowei/redd-cli')
 $InstallerUrl = 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1'

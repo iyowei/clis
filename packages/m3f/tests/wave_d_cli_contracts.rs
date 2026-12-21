@@ -1326,3 +1326,122 @@ fn wave_d_live_sigint_exits_130_with_localized_json_cancelled() {
         );
     }
 }
+
+#[test]
+fn wave_d_blueprint_solve_topics_and_policy_ambient_json() {
+    let td = tempfile::tempdir().expect("tempdir");
+    let home = td.path();
+
+    // All 7 Blueprint Section C canonical solver topic names + short aliases
+    for topic in [
+        "initial-layer-flow",
+        "ilf",
+        "bridge",
+        "vlh-safe-speed",
+        "vlh",
+        "overhang-cooling",
+        "overhang",
+        "interlayer-adhesion",
+        "adhesion",
+        "safe-speed",
+        "speed",
+        "scarf-seam",
+        "scarf",
+        "warping",
+        "tipping",
+        "delamination",
+        "buildup",
+        "chamber",
+        "hdt",
+        "ambient",
+    ] {
+        let (rc, out, err) = run_m3f_isolated(
+            &[
+                "solve",
+                topic,
+                "--material",
+                "PETG-CF",
+                "--offline",
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(rc, 0, "solve {topic} failed: out={out} err={err}");
+        assert!(err.is_empty(), "solve {topic} stderr: {err}");
+        assert!(
+            !contains_cjk(&out),
+            "solve {topic} --lang en leaked CJK: {out}"
+        );
+        let parsed: Value = serde_json::from_str(&out).expect("valid solver JSON");
+        assert_eq!(parsed["ok"], true);
+        assert!(parsed["result"].is_object());
+    }
+
+    // Multi-height vlh-safe-speed with --heights 0.20,0.12,0.08
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "solve",
+            "vlh-safe-speed",
+            "--material",
+            "bambu_pla_basic",
+            "--heights",
+            "0.20,0.12,0.08",
+            "--offline",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 0, "vlh-safe-speed multi-height failed: {err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["result"]["multi_vlh_stack_plan"]["feasible"], true);
+    assert_eq!(
+        v["result"]["multi_vlh_stack_plan"]["bands"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Custom --policy-json & --ambient-json override test
+    let sample_3mf = home.join("policy_override.3mf");
+    std::fs::write(&sample_3mf, build_synthetic_valid_3mf()).unwrap();
+    let pol_path = home.join("custom_policy.json");
+    std::fs::write(
+        &pol_path,
+        r#"{"forbid_brim": true, "forbid_support": true, "enforce_3mf_interop": true}"#,
+    )
+    .unwrap();
+    let amb_path = home.join("custom_ambient.json");
+    std::fs::write(
+        &amb_path,
+        r#"{"indoor_temp_c": 22.0, "indoor_rh_pct": 42.0, "source": "custom_test"}"#,
+    )
+    .unwrap();
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "audit",
+            &sample_3mf.to_string_lossy(),
+            "--policy-json",
+            &pol_path.to_string_lossy(),
+            "--ambient-json",
+            &amb_path.to_string_lossy(),
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert!(rc == 0 || rc == 1, "unexpected exit code {rc}: {err}");
+    assert!(err.is_empty(), "unexpected stderr: {err}");
+    assert!(!contains_cjk(&out), "--lang en leaked CJK: {out}");
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["track"], "production");
+}

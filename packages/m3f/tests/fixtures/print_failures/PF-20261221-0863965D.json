@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "sample_id": "PF-20261221-0863965D",
+  "recorded_at": "2026-12-21T19:44:11+08:00",
+  "package_name": "butane-canister-mods",
+  "part_name": "tactical_tailcap",
+  "plate_id": 6,
+  "risk_class": "A",
+  "recurrence": true,
+  "material": {
+    "slot_key": "black_petg_cf",
+    "brand": "Bambu Lab",
+    "material_type": "PETG-CF",
+    "color": "Black",
+    "nozzle_temp_c": 255.0,
+    "bed_temp_c": 75.0,
+    "bed_type": "Engineering Plate",
+    "nozzle_diameter_mm": 0.4,
+    "nozzle_flat_width_mm": 1.0,
+    "filament_dry_ok": true,
+    "storage_condition": "AMS with molecular sieve desiccant; zero stringing on part surface",
+    "flow_ratio_used": 0.95,
+    "flow_verified_physical": false,
+    "initial_layer_flow_ratio": 1.034
+  },
+  "observed_failure": {
+    "symptoms": ["over_extrusion_blobs", "hotend_nozzle_buildup"],
+    "progress_when_noticed_pct": "<50% (M73 P50 = Layer 32, Z=5.12 mm)",
+    "progress_at_capture": {
+      "m73_pct": 84,
+      "layer": 108,
+      "total_layers": 186,
+      "z_mm": 16.96
+    },
+    "buildup_morphology": {
+      "shape": "concave circular washer/saucer laminated radially around nozzle flat",
+      "diameter_mm": 8.0,
+      "thickness_mm": 2.5,
+      "estimated_volume_mm3": 75.4,
+      "estimated_mass_g": 0.094,
+      "central_orifice_hole_mm": 0.5,
+      "inner_surface_texture": "glossy concentric stepped spiral rings facing nozzle/silicone sock",
+      "outer_surface_texture": "matte PETG-CF, zero bubbles, zero charring, zero stringing hairs"
+    },
+    "evidence_photo_sha256": {
+      "progress_screenshot": "e59ccc62593e318ee418211b533f0bb2e5f1dce2781ecb243a9dc00dc61d1e9e",
+      "macro_side_profile": "archived_in_cache/print_failures/butane-canister-mods/PF-20261221-0863965D.json",
+      "macro_outer_orifice": "archived_in_cache/print_failures/butane-canister-mods/PF-20261221-0863965D.json",
+      "macro_inner_concentric_rings": "archived_in_cache/print_failures/butane-canister-mods/PF-20261221-0863965D.json"
+    }
+  },
+  "forensic_gcode_metrics": {
+    "vlh_layer_heights_mm": [0.2, 0.12, 0.24],
+    "band_1_vlh_012": {
+      "layers": [2, 18],
+      "z_mm": [0.32, 2.24],
+      "m73_pct": [3, 10],
+      "inner_wall_speed_mm_s": 175.0,
+      "internal_solid_speed_mm_s": 155.0,
+      "sparse_infill_speed_mm_s": 192.0,
+      "outer_wall_speed_mm_s": 72.0,
+      "outer_wall_line_width_mm": 0.45,
+      "outer_wall_wh_gt35_pct": 66.9,
+      "couette_shear_inner_s_inv": 1458.0,
+      "relative_squeeze_pressure_vs_020_inner": 4.5,
+      "first_layer_buffer_layers": 0
+    },
+    "band_bridge_sealing_10mms": {
+      "layers": [28, 33],
+      "z_mm": [4.24, 5.32],
+      "m73_pct": [13, 60],
+      "continuous_10mms_dwell_min": 128.0,
+      "min_volumetric_flow_mm3s": 0.57,
+      "melt_residence_time_s": 52.3,
+      "nozzle_flat_dwell_ms": 100.0,
+      "thermal_penetration_ratio_delta_t_over_h": 0.52
+    },
+    "band_2_vlh_012_thread": {
+      "layers": [67, 186],
+      "z_mm": [12.04, 26.3],
+      "m73_pct": [72, 100],
+      "inner_wall_scarf_enabled": true,
+      "scarf_start_height_pct": 10.0,
+      "scarf_min_clearance_um": 12.0,
+      "inner_wall_scarf_total_length_m": 27.5,
+      "inner_wall_scarf_to_L108_m": 12.4,
+      "outer_wall_wh_gt35_pct": 55.8,
+      "arachne_inner_wall_max_wh": 4.15
+    }
+  },
+  "root_causes": [
+    {
+      "code": "VLH-SQZ-01",
+      "mechanism": "Constant-MVS inverted speed scaling at H=0.12 mm spiked Couette gap shear rate 2.92x (500->1458 s^-1) and power-law nozzle-flat squeeze pressure 4.50x",
+      "equation": "P_sq ~ K * (v/H)^n * (D_flat/H)^2, n=0.45, D_flat=2.5*D_n"
+    },
+    {
+      "code": "VLH-W-01",
+      "mechanism": "outer_wall_line_width (0.45 mm, W/H=3.75) and sparse_infill_line_width (0.45 mm) remained unclamped at H=0.12 mm",
+      "equation": "W_ow <= 3.20*H (0.38 mm), W_in/sol/sp <= 3.05*H (0.36 mm) for High metal stickiness"
+    },
+    {
+      "code": "SCARF-VLH-01",
+      "mechanism": "seam_slope_inner_walls=1 with percentage start_height=10% shrank clearance to 12 um across 28.5 m of invisible inner walls at 175 mm/s",
+      "equation": "High stickiness thin VLH: seam_slope_inner_walls=0; h0 = h_start*H >= 24 um (CF) / 20 um (neat)"
+    },
+    {
+      "code": "VLH-BUF-01",
+      "mechanism": "Zero normal-height buffer between Layer 1 (k_first=1.034) and Layer 2 (H=0.12 mm 100% solid bottom shell) seeded initial melt collar by P5-10%",
+      "equation": "When k_first > 1.005 on High stickiness, thin VLH (H<=0.36*D_n) requires min_z >= H_1 + 2*H_nom"
+    },
+    {
+      "code": "BRG-DWELL-01",
+      "mechanism": "Zone 2 post-bridge recovery layers (+3+) remained at 10 mm/s for 128 min total dwell (delta_T/H = 0.52), thermally softening seeded ring",
+      "equation": "delta_T = sqrt(alpha * D_flat / v) <= 0.36*H => Zone 2 recovery v >= 25 mm/s (Layer 0/+1/+2 remain 10 mm/s)"
+    }
+  ],
+  "generalized_multi_vlh_gates": [
+    "VLH-CF-MIN-01 (CF H_min >= 0.25*D_n; neat H_min >= 0.15*D_n)",
+    "VLH-STEP-01 (adjacent Z-band step ratio H_hi/H_lo <= 2.0, e.g. 0.20->0.12->0.08)",
+    "VLH-OWQ-01 (coupled multi-height outer-wall volumetric flow balance via solve_multi_vlh_stack_plan)"
+  ],
+  "linked_regression_test": "packages/hardware-kit/tests/test_vlh_anti_buildup_pf_regression.py",
+  "s7_verification_artifact": "cache/butane-canister-mods/s7_pf_verify/pf_0863965d_s7_verify.bambu.3mf"
+}

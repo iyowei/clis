@@ -147,10 +147,52 @@ pub fn check_mesh_manifold_and_oriented(mesh: &MeshData) -> (bool, bool) {
     }
 
     // Track directed half-edges: for a closed oriented 2-manifold without boundary,
-    // every directed half-edge (u -> v) appears exactly once, and its twin (v -> u) appears once.
+    // every undirected edge {a, b} (a < b) must appear exactly twice: once as (a -> b) and once as (b -> a).
+    let mut is_valid = true;
+    if nv < (1usize << 31) {
+        let mut edges: Vec<u64> = Vec::with_capacity(nt * 3);
+        for &[a, b, c] in &mesh.tris {
+            if (a as usize) >= nv || (b as usize) >= nv || (c as usize) >= nv {
+                return (false, false);
+            }
+            if a == b || b == c || c == a {
+                is_valid = false;
+                continue;
+            }
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let (lo, hi, dir) = if u < v {
+                    (u as u64, v as u64, 0u64)
+                } else {
+                    (v as u64, u as u64, 1u64)
+                };
+                edges.push((lo << 32) | (hi << 1) | dir);
+            }
+        }
+        if !is_valid {
+            return (false, false);
+        }
+        if !edges.len().is_multiple_of(2) {
+            return (true, false);
+        }
+        edges.sort_unstable();
+        let mut prev_undir = u64::MAX;
+        let mut idx = 0usize;
+        while idx + 1 < edges.len() {
+            let e0 = edges[idx];
+            let e1 = edges[idx + 1];
+            idx += 2;
+            let u0 = e0 >> 1;
+            let u1 = e1 >> 1;
+            if u0 != u1 || (e0 & 1) != 0 || (e1 & 1) != 1 || u0 == prev_undir {
+                return (true, false);
+            }
+            prev_undir = u0;
+        }
+        return (true, true);
+    }
+
     let mut directed: FxHashMap<(u32, u32), u32> = FxHashMap::default();
     directed.reserve(nt * 3);
-    let mut is_valid = true;
 
     for &[a, b, c] in &mesh.tris {
         if (a as usize) >= nv || (b as usize) >= nv || (c as usize) >= nv {
@@ -296,6 +338,138 @@ pub fn parse_transform_12(s: &str) -> Result<[f64; 12], String> {
         ));
     }
     Ok(out)
+}
+
+fn parse_xyz_attrs(tag_body: &[u8]) -> Result<[f64; 3], String> {
+    let mut x: Option<f64> = None;
+    let mut y: Option<f64> = None;
+    let mut z: Option<f64> = None;
+    let mut i = 0usize;
+    let n = tag_body.len();
+    while i < n {
+        while i < n && is_ws(tag_body[i]) {
+            i += 1;
+        }
+        if i >= n || tag_body[i] == b'/' || tag_body[i] == b'>' {
+            break;
+        }
+        let k_start = i;
+        while i < n
+            && !is_ws(tag_body[i])
+            && tag_body[i] != b'='
+            && tag_body[i] != b'>'
+            && tag_body[i] != b'/'
+        {
+            i += 1;
+        }
+        let k_slice = &tag_body[k_start..i];
+        while i < n && is_ws(tag_body[i]) {
+            i += 1;
+        }
+        if i >= n || tag_body[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < n && is_ws(tag_body[i]) {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let quote = tag_body[i];
+        if quote != b'"' && quote != b'\'' {
+            while i < n && !is_ws(tag_body[i]) && tag_body[i] != b'>' {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+        let v_start = i;
+        while i < n && tag_body[i] != quote {
+            i += 1;
+        }
+        let v_slice = &tag_body[v_start..i];
+        if i < n {
+            i += 1;
+        }
+        match local_tag_name(k_slice) {
+            b"x" if x.is_none() => x = Some(parse_f64_strict(v_slice)?),
+            b"y" if y.is_none() => y = Some(parse_f64_strict(v_slice)?),
+            b"z" if z.is_none() => z = Some(parse_f64_strict(v_slice)?),
+            _ => {}
+        }
+    }
+    Ok([
+        x.ok_or("vertex 缺少 x 属性")?,
+        y.ok_or("vertex 缺少 y 属性")?,
+        z.ok_or("vertex 缺少 z 属性")?,
+    ])
+}
+
+fn parse_v123_attrs(tag_body: &[u8]) -> Result<[u32; 3], String> {
+    let mut v1: Option<u32> = None;
+    let mut v2: Option<u32> = None;
+    let mut v3: Option<u32> = None;
+    let mut i = 0usize;
+    let n = tag_body.len();
+    while i < n {
+        while i < n && is_ws(tag_body[i]) {
+            i += 1;
+        }
+        if i >= n || tag_body[i] == b'/' || tag_body[i] == b'>' {
+            break;
+        }
+        let k_start = i;
+        while i < n
+            && !is_ws(tag_body[i])
+            && tag_body[i] != b'='
+            && tag_body[i] != b'>'
+            && tag_body[i] != b'/'
+        {
+            i += 1;
+        }
+        let k_slice = &tag_body[k_start..i];
+        while i < n && is_ws(tag_body[i]) {
+            i += 1;
+        }
+        if i >= n || tag_body[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < n && is_ws(tag_body[i]) {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let quote = tag_body[i];
+        if quote != b'"' && quote != b'\'' {
+            while i < n && !is_ws(tag_body[i]) && tag_body[i] != b'>' {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+        let v_start = i;
+        while i < n && tag_body[i] != quote {
+            i += 1;
+        }
+        let v_slice = &tag_body[v_start..i];
+        if i < n {
+            i += 1;
+        }
+        match local_tag_name(k_slice) {
+            b"v1" if v1.is_none() => v1 = Some(parse_u32_strict(v_slice)?),
+            b"v2" if v2.is_none() => v2 = Some(parse_u32_strict(v_slice)?),
+            b"v3" if v3.is_none() => v3 = Some(parse_u32_strict(v_slice)?),
+            _ => {}
+        }
+    }
+    Ok([
+        v1.ok_or("triangle 缺少 v1 属性")?,
+        v2.ok_or("triangle 缺少 v2 属性")?,
+        v3.ok_or("triangle 缺少 v3 属性")?,
+    ])
 }
 
 /// Zero-`unsafe` single-pass Rust parser for 3MF `.model` XML meshes, `<components>`, and `<build><item>`.
@@ -445,25 +619,10 @@ pub fn parse_3mf_model_meshes_core(xml_bytes: &[u8]) -> Result<ParsedModelMeshes
 
         match tag {
             b"vertex" if in_vertices => {
-                let x =
-                    parse_f64_strict(find_attr_value(attrs, b"x").ok_or("vertex 缺少 x 属性")?)?;
-                let y =
-                    parse_f64_strict(find_attr_value(attrs, b"y").ok_or("vertex 缺少 y 属性")?)?;
-                let z =
-                    parse_f64_strict(find_attr_value(attrs, b"z").ok_or("vertex 缺少 z 属性")?)?;
-                cur_verts.push([x, y, z]);
+                cur_verts.push(parse_xyz_attrs(attrs)?);
             }
             b"triangle" if in_triangles => {
-                let v1 = parse_u32_strict(
-                    find_attr_value(attrs, b"v1").ok_or("triangle 缺少 v1 属性")?,
-                )?;
-                let v2 = parse_u32_strict(
-                    find_attr_value(attrs, b"v2").ok_or("triangle 缺少 v2 属性")?,
-                )?;
-                let v3 = parse_u32_strict(
-                    find_attr_value(attrs, b"v3").ok_or("triangle 缺少 v3 属性")?,
-                )?;
-                cur_tris.push([v1, v2, v3]);
+                cur_tris.push(parse_v123_attrs(attrs)?);
             }
             b"component" if in_components => {
                 if let Some(coid_b) = find_attr_value(attrs, b"objectid") {

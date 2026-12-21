@@ -1357,3 +1357,484 @@ fn phase3_all_10_packages_52_plates_stage2_cli_parity() {
         "expected ~52 plates across 10 packages, checked {total_plates}"
     );
 }
+
+/// Real print-failure fixture regression suite (`PF-20261221-0863965D.json` & all
+/// `fixtures/print_failures/*.json`): verifies every root cause and generalized multi-VLH gate
+/// (`VLH-SQZ-01`, `VLH-W-01`, `SCARF-VLH-01`, `VLH-BUF-01`, `BRG-DWELL-01`,
+/// `VLH-CF-MIN-01`, `VLH-STEP-01`, `VLH-OWQ-01` + `SC-05` consistency) is 100% caught.
+#[test]
+fn phase3_real_print_failure_pf_20261221_0863965d_fixture_coverage() {
+    use m3f::physics::mechanics_speed::{
+        SafeSpeedParams, calc_post_bridge_dwell_recovery_speed, calc_vlh_min_safe_layer_height_mm,
+        calc_vlh_scarf_clearance_override, calc_vlh_squeeze_speed_cap, calc_vlh_thin_layer_widths,
+        solve_multi_vlh_stack_plan, solve_safe_speed_budget,
+    };
+
+    let fx_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("print_failures");
+    let manifest_raw = std::fs::read_to_string(fx_dir.join("manifest.json"))
+        .expect("read bundled print_failures/manifest.json");
+    let manifest: Value = serde_json::from_str(&manifest_raw).expect("parse manifest.json");
+    let samples = manifest["samples"].as_array().expect("samples array");
+    assert!(
+        samples
+            .iter()
+            .any(|s| s["sample_id"].as_str() == Some("PF-20261221-0863965D")),
+        "manifest must list PF-20261221-0863965D"
+    );
+
+    // Load every PF-*.json fixture (bundled + any additional solidware fixtures when present)
+    let mut fixture_paths: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(&fx_dir).expect("read fixtures dir") {
+        let p = entry.unwrap().path();
+        if p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("PF-") && n.ends_with(".json"))
+        {
+            fixture_paths.push(p);
+        }
+    }
+    let sw = solidware_root();
+    if !sw.as_os_str().is_empty() {
+        let sw_fx = sw.join("packages/hardware-kit/tests/fixtures/print_failures");
+        if sw_fx.is_dir() {
+            for entry in std::fs::read_dir(&sw_fx).unwrap() {
+                let p = entry.unwrap().path();
+                if p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("PF-") && n.ends_with(".json"))
+                    && !fixture_paths.iter().any(|x| x.file_name() == p.file_name())
+                {
+                    fixture_paths.push(p);
+                }
+            }
+        }
+    }
+    assert!(
+        !fixture_paths.is_empty(),
+        "expected at least PF-20261221-0863965D.json fixture"
+    );
+
+    let pf_path = fx_dir.join("PF-20261221-0863965D.json");
+    let pf: Value = serde_json::from_str(
+        &std::fs::read_to_string(&pf_path).expect("read PF-20261221-0863965D.json"),
+    )
+    .expect("parse PF-20261221-0863965D.json");
+    assert_eq!(pf["sample_id"], "PF-20261221-0863965D");
+
+    let root_cause_codes: Vec<&str> = pf["root_causes"]
+        .as_array()
+        .expect("root_causes")
+        .iter()
+        .filter_map(|rc| rc["code"].as_str())
+        .collect();
+    assert_eq!(
+        root_cause_codes,
+        vec![
+            "VLH-SQZ-01",
+            "VLH-W-01",
+            "SCARF-VLH-01",
+            "VLH-BUF-01",
+            "BRG-DWELL-01"
+        ]
+    );
+
+    // 1. Closed-form cross-material physics verification tied directly to PF-20261221-0863965D
+    let b1 = &pf["forensic_gcode_metrics"]["band_1_vlh_012"];
+    let b2 = &pf["forensic_gcode_metrics"]["band_2_vlh_012_thread"];
+    let brg = &pf["forensic_gcode_metrics"]["band_bridge_sealing_10mms"];
+    let mat_nozzle = pf["material"]["nozzle_diameter_mm"].as_f64().unwrap();
+    let k_first_pf = pf["material"]["initial_layer_flow_ratio"].as_f64().unwrap();
+    assert!((k_first_pf - 1.034).abs() < 1e-6);
+
+    assert!(
+        calc_vlh_squeeze_speed_cap("bambu_petg_cf", 0.20, mat_nozzle, "inner_wall")
+            .unwrap()
+            .is_none()
+    );
+    let v_cf = calc_vlh_squeeze_speed_cap("bambu_petg_cf", 0.12, mat_nozzle, "inner_wall")
+        .unwrap()
+        .unwrap();
+    let v_abs = calc_vlh_squeeze_speed_cap("bambu_abs", 0.12, mat_nozzle, "inner_wall")
+        .unwrap()
+        .unwrap();
+    let v_pla = calc_vlh_squeeze_speed_cap("bambu_pla_basic", 0.12, mat_nozzle, "inner_wall")
+        .unwrap()
+        .unwrap();
+    assert!(v_cf < v_abs && v_abs < v_pla);
+    assert!((v_cf - 66.0).abs() <= 0.5, "v_cf={v_cf}");
+    assert!(b1["inner_wall_speed_mm_s"].as_f64().unwrap() > v_cf);
+    assert!(
+        (calc_vlh_squeeze_speed_cap("bambu_petg_cf", 0.12, mat_nozzle, "internal_solid")
+            .unwrap()
+            .unwrap()
+            - 60.0)
+            .abs()
+            <= 0.5
+    );
+    assert!(
+        (calc_vlh_squeeze_speed_cap("bambu_petg_cf", 0.12, mat_nozzle, "sparse_infill")
+            .unwrap()
+            .unwrap()
+            - 75.0)
+            .abs()
+            <= 0.5
+    );
+
+    let mut sp = SafeSpeedParams::defaults_for("bambu_petg_cf");
+    sp.layer_height_mm = 0.20;
+    sp.max_volumetric_speed_mm3s = Some(11.5);
+    let spd_b = solve_safe_speed_budget(&sp).unwrap();
+    assert!(spd_b.vlh_012_inner_wall_speed_mm_s <= 66.0);
+    assert!(spd_b.vlh_012_internal_solid_infill_speed_mm_s <= 60.0);
+    assert!(spd_b.vlh_012_sparse_infill_speed_mm_s <= 75.0);
+
+    let w_cf =
+        calc_vlh_thin_layer_widths("bambu_petg_cf", 0.12, mat_nozzle, 0.45, 0.45, 0.45, 0.45)
+            .unwrap();
+    assert!((w_cf["outer_wall_line_width"] - 0.38).abs() < 1e-6);
+    assert!((w_cf["inner_wall_line_width"] - 0.36).abs() < 1e-6);
+    assert!(b1["outer_wall_line_width_mm"].as_f64().unwrap() > w_cf["outer_wall_line_width"]);
+
+    let sc_cf = calc_vlh_scarf_clearance_override("bambu_petg_cf", 0.12, mat_nozzle)
+        .unwrap()
+        .expect("CF scarf clearance override");
+    assert_eq!(sc_cf, (false, "20%".to_string()));
+    assert_eq!(
+        calc_vlh_scarf_clearance_override("polymaker_petg", 0.12, mat_nozzle).unwrap(),
+        Some((false, "17%".to_string()))
+    );
+    assert!(
+        calc_vlh_scarf_clearance_override("bambu_pla_basic", 0.12, mat_nozzle)
+            .unwrap()
+            .is_none()
+    );
+    assert!(b2["inner_wall_scarf_enabled"].as_bool().unwrap());
+    assert!(b2["scarf_min_clearance_um"].as_f64().unwrap() < 24.0);
+
+    let v_rec =
+        calc_post_bridge_dwell_recovery_speed("bambu_petg_cf", 0.20, mat_nozzle, 0.36).unwrap();
+    assert!((25.0..=40.0).contains(&v_rec), "v_rec={v_rec}");
+    assert!(
+        brg["thermal_penetration_ratio_delta_t_over_h"]
+            .as_f64()
+            .unwrap()
+            > 0.36
+    );
+
+    // 2. Generalized multi-VLH stack solver checks (VLH-CF-MIN-01, VLH-STEP-01, VLH-OWQ-01)
+    let plan_cf_bad = solve_multi_vlh_stack_plan(
+        "bambu_petg_cf",
+        &[0.20, 0.12, 0.08],
+        0.40,
+        "Engineering Plate",
+        None,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        1.35,
+        1.45,
+        0.20,
+        None,
+    )
+    .unwrap();
+    assert!(!plan_cf_bad.feasible);
+    assert!(
+        plan_cf_bad
+            .violations
+            .iter()
+            .any(|v| v.contains("VLH-CF-MIN-01"))
+    );
+    assert!(
+        (calc_vlh_min_safe_layer_height_mm("bambu_petg_cf", 0.40).unwrap() - 0.10).abs() < 1e-6
+    );
+
+    let plan_jump = solve_multi_vlh_stack_plan(
+        "bambu_pla_basic",
+        &[0.20, 0.08],
+        0.40,
+        "Engineering Plate",
+        None,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        1.35,
+        1.45,
+        0.20,
+        None,
+    )
+    .unwrap();
+    assert!(!plan_jump.feasible);
+    assert!(
+        plan_jump
+            .violations
+            .iter()
+            .any(|v| v.contains("VLH-STEP-01"))
+    );
+
+    // 3. Real 3MF archive bad-sample mutants built directly from PF-20261221-0863965D.json metrics
+    let td = tempfile::tempdir().expect("tempdir");
+    let pol = make_bambu_audit_policy(AuditProfile::Production);
+    let amb = AmbientEnvironment::nominal();
+
+    let make_pf_ps = || -> Map<String, Value> {
+        let mut ps = base_project_settings();
+        ps.insert(
+            "initial_layer_flow_ratio".into(),
+            json!(format!("{k_first_pf}")),
+        );
+        ps.insert("wall_loops".into(), json!("6"));
+        ps.insert("top_shell_layers".into(), json!("5"));
+        ps.insert("bottom_shell_layers".into(), json!("5"));
+        ps.insert("top_surface_pattern".into(), json!("monotonic"));
+        ps.insert("seam_slope_type".into(), json!("contour"));
+        ps.insert("seam_slope_conditional".into(), json!("1"));
+        ps.insert("seam_slope_inner_walls".into(), json!("1"));
+        ps.insert("seam_slope_start_height".into(), json!("15%"));
+        ps.insert("seam_slope_min_length".into(), json!("20"));
+        ps.insert("seam_slope_steps".into(), json!("10"));
+        ps.insert("scarf_angle_threshold".into(), json!("120"));
+        ps.insert("filament_scarf_seam_type".into(), json!(["contour"]));
+        ps.insert("filament_scarf_height".into(), json!(["15%"]));
+        ps.insert("filament_scarf_length".into(), json!(["20"]));
+        ps.insert("filament_scarf_gap".into(), json!(["15%"]));
+        ps
+    };
+
+    let run_lcr_mutant = |name: &str, lcr_xml: &str| {
+        let ps = make_pf_ps();
+        let p = write_mutant_3mf(
+            td.path(),
+            name,
+            &ps,
+            "",
+            &[("Metadata/layer_config_ranges.xml", lcr_xml.as_bytes())],
+        );
+        audit_bambu_3mf_static(&p, Some(&pol), Some(&amb), "", None).expect("static audit")
+    };
+
+    // Mutant 1 (VLH-SQZ-01): exact accident speeds 175 / 155 / 192 at H=0.12
+    let r_sqz = run_lcr_mutant(
+        "pf_bad_sqz.3mf",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="0.60" max_z="6.00">
+            <option opt_key="layer_height">0.12</option>
+            <option opt_key="outer_wall_speed">65</option>
+            <option opt_key="inner_wall_speed">{}</option>
+            <option opt_key="internal_solid_infill_speed">{}</option>
+            <option opt_key="sparse_infill_speed">{}</option>
+            <option opt_key="outer_wall_line_width">0.38</option>
+            <option opt_key="inner_wall_line_width">0.36</option>
+            <option opt_key="internal_solid_infill_line_width">0.36</option>
+            <option opt_key="sparse_infill_line_width">0.36</option>
+            <option opt_key="seam_slope_inner_walls">0</option>
+            <option opt_key="seam_slope_start_height">20%</option>
+            </range></object></objects>"#,
+            b1["inner_wall_speed_mm_s"].as_f64().unwrap(),
+            b1["internal_solid_speed_mm_s"].as_f64().unwrap(),
+            b1["sparse_infill_speed_mm_s"].as_f64().unwrap(),
+        ),
+    );
+    assert!(
+        !r_sqz.passed && r_sqz.failures.iter().any(|f| f.contains("VLH-SQZ-01")),
+        "PF-20261221-0863965D VLH-SQZ-01 must fire, got: {:?}",
+        r_sqz.failures
+    );
+
+    // Mutant 2 (VLH-W-01): exact accident unclamped outer_wall_line_width=0.45 (W/H=3.75)
+    let r_w = run_lcr_mutant(
+        "pf_bad_w.3mf",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="0.60" max_z="6.00">
+            <option opt_key="layer_height">0.12</option>
+            <option opt_key="outer_wall_speed">65</option>
+            <option opt_key="inner_wall_speed">65</option>
+            <option opt_key="internal_solid_infill_speed">60</option>
+            <option opt_key="sparse_infill_speed">75</option>
+            <option opt_key="outer_wall_line_width">{}</option>
+            <option opt_key="inner_wall_line_width">0.40</option>
+            <option opt_key="internal_solid_infill_line_width">0.40</option>
+            <option opt_key="sparse_infill_line_width">0.45</option>
+            <option opt_key="seam_slope_inner_walls">0</option>
+            <option opt_key="seam_slope_start_height">20%</option>
+            </range></object></objects>"#,
+            b1["outer_wall_line_width_mm"].as_f64().unwrap(),
+        ),
+    );
+    assert!(
+        !r_w.passed && r_w.failures.iter().any(|f| f.contains("VLH-W-01")),
+        "PF-20261221-0863965D VLH-W-01 must fire, got: {:?}",
+        r_w.failures
+    );
+
+    // Mutant 3 (SCARF-VLH-01): exact accident inner scarf enabled + 10% start_height (12 um)
+    let r_sc = run_lcr_mutant(
+        "pf_bad_scarf.3mf",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="0.60" max_z="6.00">
+            <option opt_key="layer_height">0.12</option>
+            <option opt_key="outer_wall_speed">65</option>
+            <option opt_key="inner_wall_speed">65</option>
+            <option opt_key="internal_solid_infill_speed">60</option>
+            <option opt_key="sparse_infill_speed">75</option>
+            <option opt_key="outer_wall_line_width">0.38</option>
+            <option opt_key="inner_wall_line_width">0.36</option>
+            <option opt_key="internal_solid_infill_line_width">0.36</option>
+            <option opt_key="sparse_infill_line_width">0.36</option>
+            <option opt_key="seam_slope_inner_walls">1</option>
+            <option opt_key="seam_slope_start_height">{}%</option>
+            </range></object></objects>"#,
+            b2["scarf_start_height_pct"].as_f64().unwrap() as i64,
+        ),
+    );
+    assert!(
+        !r_sc.passed && r_sc.failures.iter().any(|f| f.contains("SCARF-VLH-01")),
+        "PF-20261221-0863965D SCARF-VLH-01 must fire, got: {:?}",
+        r_sc.failures
+    );
+
+    // Mutant 4 (SC-05 consistency): 0.20 mm disabling seam_slope_inner_walls still caught by SC-05
+    let r_sc05 = run_lcr_mutant(
+        "pf_bad_sc05.3mf",
+        r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="2.00" max_z="6.00">
+        <option opt_key="layer_height">0.20</option>
+        <option opt_key="seam_slope_inner_walls">0</option>
+        </range></object></objects>"#,
+    );
+    assert!(
+        !r_sc05.passed && r_sc05.failures.iter().any(|f| f.contains("SC-05")),
+        "SC-05 consistency check must fire at 0.20 mm, got: {:?}",
+        r_sc05.failures
+    );
+
+    // Mutant 5 (VLH-BUF-01): zero first-layer buffer (min_z=0.20 with k_first=1.034)
+    let r_buf = run_lcr_mutant(
+        "pf_bad_buf.3mf",
+        r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="0.20" max_z="2.20">
+        <option opt_key="layer_height">0.12</option>
+        <option opt_key="outer_wall_speed">65</option>
+        <option opt_key="inner_wall_speed">65</option>
+        <option opt_key="internal_solid_infill_speed">60</option>
+        <option opt_key="sparse_infill_speed">75</option>
+        <option opt_key="outer_wall_line_width">0.38</option>
+        <option opt_key="inner_wall_line_width">0.36</option>
+        <option opt_key="internal_solid_infill_line_width">0.36</option>
+        <option opt_key="sparse_infill_line_width">0.36</option>
+        <option opt_key="seam_slope_inner_walls">0</option>
+        <option opt_key="seam_slope_start_height">20%</option>
+        </range></object></objects>"#,
+    );
+    assert!(
+        !r_buf.passed && r_buf.failures.iter().any(|f| f.contains("VLH-BUF-01")),
+        "PF-20261221-0863965D VLH-BUF-01 must fire, got: {:?}",
+        r_buf.failures
+    );
+
+    // Mutant 6 (BRG-DWELL-01): post-bridge recovery layer 0.45 mm width at slow 10 mm/s dwell
+    let r_dwell = run_lcr_mutant(
+        "pf_bad_dwell.3mf",
+        r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="5.00" max_z="5.40">
+        <option opt_key="layer_height">0.20</option>
+        <option opt_key="internal_solid_infill_line_width">0.45</option>
+        <option opt_key="internal_solid_infill_speed">10</option>
+        </range></object></objects>"#,
+    );
+    assert!(
+        !r_dwell.passed && r_dwell.failures.iter().any(|f| f.contains("BRG-DWELL-01")),
+        "PF-20261221-0863965D BRG-DWELL-01 must fire, got: {:?}",
+        r_dwell.failures
+    );
+
+    // Mutant 7 & 8 (VLH-CF-MIN-01 + VLH-STEP-01): PETG-CF at 0.08 mm jumping directly from 0.20 mm
+    let r_cf008 = run_lcr_mutant(
+        "pf_bad_cf008.3mf",
+        r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="2.00" max_z="4.00">
+        <option opt_key="layer_height">0.08</option>
+        <option opt_key="outer_wall_speed">25</option>
+        </range></object></objects>"#,
+    );
+    assert!(
+        !r_cf008.passed
+            && r_cf008.failures.iter().any(|f| f.contains("VLH-CF-MIN-01"))
+            && r_cf008.failures.iter().any(|f| f.contains("VLH-STEP-01")),
+        "VLH-CF-MIN-01 + VLH-STEP-01 must both fire, got: {:?}",
+        r_cf008.failures
+    );
+
+    // Mutant 9 (VLH-OWQ-01): physically impossible multi-VLH owQ spread (0.28/0.16/0.08 mm on PETG)
+    let plan_owq_bad = solve_multi_vlh_stack_plan(
+        "polymaker_petg",
+        &[0.28, 0.16, 0.08],
+        0.40,
+        "Engineering Plate",
+        None,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        1.35,
+        1.45,
+        0.20,
+        None,
+    )
+    .unwrap();
+    assert!(
+        !plan_owq_bad.feasible
+            && plan_owq_bad
+                .violations
+                .iter()
+                .any(|v| v.contains("VLH-OWQ-01")),
+        "VLH-OWQ-01 must fire on impossible owQ budget, got: {:?}",
+        plan_owq_bad.violations
+    );
+
+    // Valid multi-VLH combinations must be feasible
+    let plan_pla_ok = solve_multi_vlh_stack_plan(
+        "bambu_pla_basic",
+        &[0.20, 0.12, 0.08],
+        0.40,
+        "Engineering Plate",
+        None,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        1.35,
+        1.45,
+        0.20,
+        None,
+    )
+    .unwrap();
+    assert!(
+        plan_pla_ok.feasible,
+        "PLA 0.20/0.12/0.08 must be feasible: {:?}",
+        plan_pla_ok.violations
+    );
+    assert!(plan_pla_ok.outer_wall_q_ratio <= 1.36);
+
+    let plan_cf_ok = solve_multi_vlh_stack_plan(
+        "bambu_petg_cf",
+        &[0.20, 0.12, 0.10],
+        0.40,
+        "Engineering Plate",
+        None,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        1.35,
+        1.45,
+        0.20,
+        None,
+    )
+    .unwrap();
+    assert!(
+        plan_cf_ok.feasible,
+        "PETG-CF 0.20/0.12/0.10 must be feasible: {:?}",
+        plan_cf_ok.violations
+    );
+}

@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -11,7 +13,9 @@ use crate::archive::context::{
 };
 use crate::geometry::geom_common::{cross3, norm3, sub3};
 use crate::geometry::geom2d::nearest_dist_2d_core;
-use crate::geometry::mesh_integrity::analyze_indexed_mesh_integrity_core;
+use crate::geometry::mesh_integrity::{
+    IndexedMeshIntegrityReport, analyze_indexed_mesh_integrity_core,
+};
 use crate::geometry::mesh_topology::analyze_delamination_contour_core;
 use crate::geometry::surface_patterns::{
     audit_bottom_surface_pattern_carriers, audit_ironing_carriers,
@@ -132,6 +136,7 @@ pub struct SixPillarsStaticOptions<'a> {
     pub max_inner_wall_core_temp_drop_c: Option<f64>,
     pub forbid_brim: bool,
     pub ambient: Option<&'a AmbientEnvironment>,
+    pub precomputed_mesh_integrity: Option<&'a BTreeMap<i64, IndexedMeshIntegrityReport>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,37 +298,211 @@ fn point_in_polygon_2d(px: f64, py: f64, poly: &[[f64; 2]]) -> bool {
     inside
 }
 
-fn point_to_segment_dist_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+#[inline]
+fn point_to_segment_dist_sq_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let vx = b[0] - a[0];
     let vy = b[1] - a[1];
     let wx = p[0] - a[0];
     let wy = p[1] - a[1];
     let c1 = vx * wx + vy * wy;
     if c1 <= 0.0 {
-        return wx.hypot(wy);
+        return wx * wx + wy * wy;
     }
     let c2 = vx * vx + vy * vy;
     if c2 <= c1 {
-        return (p[0] - b[0]).hypot(p[1] - b[1]);
+        let dx = p[0] - b[0];
+        let dy = p[1] - b[1];
+        return dx * dx + dy * dy;
     }
     let t = c1 / c2;
-    (p[0] - (a[0] + t * vx)).hypot(p[1] - (a[1] + t * vy))
+    let dx = p[0] - (a[0] + t * vx);
+    let dy = p[1] - (a[1] + t * vy);
+    dx * dx + dy * dy
 }
 
-fn min_dist_points_to_segments_2d(pts: &[[f64; 2]], segs: &[([f64; 2], [f64; 2])]) -> f64 {
-    if pts.is_empty() || segs.is_empty() {
-        return f64::INFINITY;
-    }
-    let mut best = f64::INFINITY;
-    for &p in pts {
-        for &(a, b) in segs {
-            let d = point_to_segment_dist_2d(p, a, b);
-            if d < best {
-                best = d;
+#[derive(Clone, Copy)]
+struct Bvh2dNode {
+    bmin: [f64; 2],
+    bmax: [f64; 2],
+    left: u32,
+    right: u32,
+    start: u32,
+    count: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Seg2dItem {
+    a: [f64; 2],
+    b: [f64; 2],
+    bmin: [f64; 2],
+    bmax: [f64; 2],
+    cent: [f64; 2],
+}
+
+fn build_seg_bvh_2d(
+    items: &mut [Seg2dItem],
+    start: usize,
+    end: usize,
+    nodes: &mut Vec<Bvh2dNode>,
+) -> u32 {
+    let mut bmin = [f64::INFINITY; 2];
+    let mut bmax = [f64::NEG_INFINITY; 2];
+    let mut cmin = [f64::INFINITY; 2];
+    let mut cmax = [f64::NEG_INFINITY; 2];
+    for it in &items[start..end] {
+        for k in 0..2 {
+            if it.bmin[k] < bmin[k] {
+                bmin[k] = it.bmin[k];
+            }
+            if it.bmax[k] > bmax[k] {
+                bmax[k] = it.bmax[k];
+            }
+            if it.cent[k] < cmin[k] {
+                cmin[k] = it.cent[k];
+            }
+            if it.cent[k] > cmax[k] {
+                cmax[k] = it.cent[k];
             }
         }
     }
-    best
+    let count = end - start;
+    let node_idx = nodes.len() as u32;
+    nodes.push(Bvh2dNode {
+        bmin,
+        bmax,
+        left: 0,
+        right: 0,
+        start: start as u32,
+        count: 0,
+    });
+    if count <= 8 {
+        nodes[node_idx as usize].count = count as u32;
+        return node_idx;
+    }
+    let ext0 = cmax[0] - cmin[0];
+    let ext1 = cmax[1] - cmin[1];
+    let axis = usize::from(ext1 > ext0);
+    if (cmax[axis] - cmin[axis]) <= 1e-12 {
+        nodes[node_idx as usize].count = count as u32;
+        return node_idx;
+    }
+    let mid = start + count / 2;
+    items[start..end]
+        .select_nth_unstable_by(mid - start, |x, y| x.cent[axis].total_cmp(&y.cent[axis]));
+    let left = build_seg_bvh_2d(items, start, mid, nodes);
+    let right = build_seg_bvh_2d(items, mid, end, nodes);
+    nodes[node_idx as usize].left = left;
+    nodes[node_idx as usize].right = right;
+    node_idx
+}
+
+#[inline]
+fn point_aabb_dist_sq_2d(p: [f64; 2], bmin: [f64; 2], bmax: [f64; 2]) -> f64 {
+    let dx = (bmin[0] - p[0]).max(0.0).max(p[0] - bmax[0]);
+    let dy = (bmin[1] - p[1]).max(0.0).max(p[1] - bmax[1]);
+    dx * dx + dy * dy
+}
+
+fn min_dist_points_to_segments_2d_bounded(
+    pts: &[[f64; 2]],
+    segs: &[([f64; 2], [f64; 2])],
+    upper_bound: f64,
+) -> f64 {
+    if pts.is_empty() || segs.is_empty() {
+        return upper_bound;
+    }
+    let mut best_sq = if upper_bound.is_finite() {
+        upper_bound * upper_bound
+    } else {
+        f64::INFINITY
+    };
+    if segs.len() <= 32 || pts.len() * segs.len() <= 2048 {
+        for &p in pts {
+            for &(a, b) in segs {
+                let dsq = point_to_segment_dist_sq_2d(p, a, b);
+                if dsq < best_sq {
+                    best_sq = dsq;
+                }
+            }
+        }
+        return best_sq.sqrt();
+    }
+
+    let mut items: Vec<Seg2dItem> = segs
+        .iter()
+        .map(|&(a, b)| {
+            let bmin = [a[0].min(b[0]), a[1].min(b[1])];
+            let bmax = [a[0].max(b[0]), a[1].max(b[1])];
+            Seg2dItem {
+                a,
+                b,
+                bmin,
+                bmax,
+                cent: [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1])],
+            }
+        })
+        .collect();
+    let n_items = items.len();
+    let mut nodes: Vec<Bvh2dNode> = Vec::with_capacity(n_items / 2 + 16);
+    let root = build_seg_bvh_2d(&mut items, 0, n_items, &mut nodes);
+
+    let mut stack = [(0u32, 0.0_f64); 96];
+    for &p in pts {
+        let d_root = point_aabb_dist_sq_2d(p, nodes[root as usize].bmin, nodes[root as usize].bmax);
+        if d_root >= best_sq {
+            continue;
+        }
+        let mut sp = 0usize;
+        stack[sp] = (root, d_root);
+        sp += 1;
+        while sp > 0 {
+            sp -= 1;
+            let (nid, d_box) = stack[sp];
+            if d_box >= best_sq {
+                continue;
+            }
+            let node = nodes[nid as usize];
+            if node.count > 0 {
+                let s = node.start as usize;
+                let e = s + node.count as usize;
+                for it in &items[s..e] {
+                    let dsq = point_to_segment_dist_sq_2d(p, it.a, it.b);
+                    if dsq < best_sq {
+                        best_sq = dsq;
+                    }
+                }
+            } else {
+                let l = node.left;
+                let r = node.right;
+                let dl = point_aabb_dist_sq_2d(p, nodes[l as usize].bmin, nodes[l as usize].bmax);
+                let dr = point_aabb_dist_sq_2d(p, nodes[r as usize].bmin, nodes[r as usize].bmax);
+                if dl <= dr {
+                    if dr < best_sq && sp < stack.len() {
+                        stack[sp] = (r, dr);
+                        sp += 1;
+                    }
+                    if dl < best_sq && sp < stack.len() {
+                        stack[sp] = (l, dl);
+                        sp += 1;
+                    }
+                } else {
+                    if dl < best_sq && sp < stack.len() {
+                        stack[sp] = (l, dl);
+                        sp += 1;
+                    }
+                    if dr < best_sq && sp < stack.len() {
+                        stack[sp] = (r, dr);
+                        sp += 1;
+                    }
+                }
+            }
+        }
+    }
+    best_sq.sqrt()
+}
+
+fn min_dist_points_to_segments_2d(pts: &[[f64; 2]], segs: &[([f64; 2], [f64; 2])]) -> f64 {
+    min_dist_points_to_segments_2d_bounded(pts, segs, f64::INFINITY)
 }
 
 fn min_dist_points_to_polygon(pts: &[[f64; 2]], poly: &[[f64; 2]]) -> f64 {
@@ -464,7 +643,6 @@ fn estimate_outer_corner_radius_mm(bed_pts_xy: &[[f64; 2]]) -> f64 {
 }
 
 type Seg2d = ([f64; 2], [f64; 2]);
-type Tri2dBbox = ([f64; 2], [f64; 2], [f64; 2], f64, f64, f64, f64);
 
 fn unique_edges_in_aabb(
     verts_xy: &[[f64; 2]],
@@ -475,7 +653,7 @@ fn unique_edges_in_aabb(
     y1: f64,
 ) -> (Vec<[u32; 3]>, Vec<Seg2d>) {
     let mut t_sub = Vec::new();
-    let mut edge_set: BTreeSet<(i64, i64, i64, i64)> = BTreeSet::new();
+    let mut edge_set: FxHashSet<(i64, i64, i64, i64)> = FxHashSet::default();
     for &[i0, i1, i2] in tris {
         let (Some(&p0), Some(&p1), Some(&p2)) = (
             verts_xy.get(i0 as usize),
@@ -514,7 +692,9 @@ fn unique_edges_in_aabb(
             }
         }
     }
-    let segs = edge_set
+    let mut keys: Vec<(i64, i64, i64, i64)> = edge_set.into_iter().collect();
+    keys.sort_unstable();
+    let segs = keys
         .into_iter()
         .map(|(a, b, c, d)| {
             (
@@ -526,48 +706,195 @@ fn unique_edges_in_aabb(
     (t_sub, segs)
 }
 
+#[inline]
+fn seg_pair_intersects_2d(
+    pa: ([f64; 2], [f64; 2]),
+    amin: [f64; 2],
+    amax: [f64; 2],
+    pb: ([f64; 2], [f64; 2]),
+    bmin: [f64; 2],
+    bmax: [f64; 2],
+) -> bool {
+    if amax[0] < bmin[0] - 1e-9
+        || bmax[0] < amin[0] - 1e-9
+        || amax[1] < bmin[1] - 1e-9
+        || bmax[1] < amin[1] - 1e-9
+    {
+        return false;
+    }
+    let (pa0, pa1) = pa;
+    let (pb0, pb1) = pb;
+    let rx = pa1[0] - pa0[0];
+    let ry = pa1[1] - pa0[1];
+    let sx = pb1[0] - pb0[0];
+    let sy = pb1[1] - pb0[1];
+    let rxs = rx * sy - ry * sx;
+    let qmpx = pb0[0] - pa0[0];
+    let qmpy = pb0[1] - pa0[1];
+    let qmpxr = qmpx * ry - qmpy * rx;
+    if rxs.abs() > 1e-12 {
+        let qmpxs = qmpx * sy - qmpy * sx;
+        let t = qmpxs / rxs;
+        let u = qmpxr / rxs;
+        (-1e-9..=1.0 + 1e-9).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&u)
+    } else {
+        qmpxr.abs() <= 1e-7
+    }
+}
+
 fn segments_intersect_2d(segs_a: &[([f64; 2], [f64; 2])], segs_b: &[([f64; 2], [f64; 2])]) -> bool {
     if segs_a.is_empty() || segs_b.is_empty() {
         return false;
     }
-    for &(pa0, pa1) in segs_a {
-        let rx = pa1[0] - pa0[0];
-        let ry = pa1[1] - pa0[1];
-        let axmin = pa0[0].min(pa1[0]);
-        let axmax = pa0[0].max(pa1[0]);
-        let aymin = pa0[1].min(pa1[1]);
-        let aymax = pa0[1].max(pa1[1]);
-        for &(pb0, pb1) in segs_b {
-            let bxmin = pb0[0].min(pb1[0]);
-            let bxmax = pb0[0].max(pb1[0]);
-            let bymin = pb0[1].min(pb1[1]);
-            let bymax = pb0[1].max(pb1[1]);
-            if axmax < bxmin - 1e-9
-                || bxmax < axmin - 1e-9
-                || aymax < bymin - 1e-9
-                || bymax < aymin - 1e-9
-            {
-                continue;
-            }
-            let sx = pb1[0] - pb0[0];
-            let sy = pb1[1] - pb0[1];
-            let rxs = rx * sy - ry * sx;
-            let qmpx = pb0[0] - pa0[0];
-            let qmpy = pb0[1] - pa0[1];
-            let qmpxr = qmpx * ry - qmpy * rx;
-            if rxs.abs() > 1e-12 {
-                let qmpxs = qmpx * sy - qmpy * sx;
-                let t = qmpxs / rxs;
-                let u = qmpxr / rxs;
-                if (-1e-9..=1.0 + 1e-9).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&u) {
+    if segs_a.len() * segs_b.len() <= 4096 {
+        for &(pa0, pa1) in segs_a {
+            let amin = [pa0[0].min(pa1[0]), pa0[1].min(pa1[1])];
+            let amax = [pa0[0].max(pa1[0]), pa0[1].max(pa1[1])];
+            for &(pb0, pb1) in segs_b {
+                let bmin = [pb0[0].min(pb1[0]), pb0[1].min(pb1[1])];
+                let bmax = [pb0[0].max(pb1[0]), pb0[1].max(pb1[1])];
+                if seg_pair_intersects_2d((pa0, pa1), amin, amax, (pb0, pb1), bmin, bmax) {
                     return true;
                 }
-            } else if qmpxr.abs() <= 1e-7 {
-                return true;
+            }
+        }
+        return false;
+    }
+
+    let mut items: Vec<Seg2dItem> = segs_b
+        .iter()
+        .map(|&(a, b)| {
+            let bmin = [a[0].min(b[0]), a[1].min(b[1])];
+            let bmax = [a[0].max(b[0]), a[1].max(b[1])];
+            Seg2dItem {
+                a,
+                b,
+                bmin,
+                bmax,
+                cent: [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1])],
+            }
+        })
+        .collect();
+    let n_items = items.len();
+    let mut nodes: Vec<Bvh2dNode> = Vec::with_capacity(n_items / 2 + 16);
+    let root = build_seg_bvh_2d(&mut items, 0, n_items, &mut nodes);
+
+    let mut stack = [0u32; 96];
+    for &(pa0, pa1) in segs_a {
+        let amin = [pa0[0].min(pa1[0]), pa0[1].min(pa1[1])];
+        let amax = [pa0[0].max(pa1[0]), pa0[1].max(pa1[1])];
+        let rn = &nodes[root as usize];
+        if amax[0] < rn.bmin[0] - 1e-9
+            || rn.bmax[0] < amin[0] - 1e-9
+            || amax[1] < rn.bmin[1] - 1e-9
+            || rn.bmax[1] < amin[1] - 1e-9
+        {
+            continue;
+        }
+        let mut sp = 1usize;
+        stack[0] = root;
+        while sp > 0 {
+            sp -= 1;
+            let node = nodes[stack[sp] as usize];
+            if node.count > 0 {
+                let s = node.start as usize;
+                let e = s + node.count as usize;
+                for it in &items[s..e] {
+                    if seg_pair_intersects_2d(
+                        (pa0, pa1),
+                        amin,
+                        amax,
+                        (it.a, it.b),
+                        it.bmin,
+                        it.bmax,
+                    ) {
+                        return true;
+                    }
+                }
+            } else {
+                for child in [node.left, node.right] {
+                    let cn = &nodes[child as usize];
+                    if amax[0] >= cn.bmin[0] - 1e-9
+                        && cn.bmax[0] >= amin[0] - 1e-9
+                        && amax[1] >= cn.bmin[1] - 1e-9
+                        && cn.bmax[1] >= amin[1] - 1e-9
+                        && sp < stack.len()
+                    {
+                        stack[sp] = child;
+                        sp += 1;
+                    }
+                }
             }
         }
     }
     false
+}
+
+#[derive(Clone, Copy)]
+struct Tri2dItem {
+    a: [f64; 2],
+    b: [f64; 2],
+    c: [f64; 2],
+    bmin: [f64; 2],
+    bmax: [f64; 2],
+    cent: [f64; 2],
+}
+
+fn build_tri_bvh_2d(
+    items: &mut [Tri2dItem],
+    start: usize,
+    end: usize,
+    nodes: &mut Vec<Bvh2dNode>,
+) -> u32 {
+    let mut bmin = [f64::INFINITY; 2];
+    let mut bmax = [f64::NEG_INFINITY; 2];
+    let mut cmin = [f64::INFINITY; 2];
+    let mut cmax = [f64::NEG_INFINITY; 2];
+    for it in &items[start..end] {
+        for k in 0..2 {
+            if it.bmin[k] < bmin[k] {
+                bmin[k] = it.bmin[k];
+            }
+            if it.bmax[k] > bmax[k] {
+                bmax[k] = it.bmax[k];
+            }
+            if it.cent[k] < cmin[k] {
+                cmin[k] = it.cent[k];
+            }
+            if it.cent[k] > cmax[k] {
+                cmax[k] = it.cent[k];
+            }
+        }
+    }
+    let count = end - start;
+    let node_idx = nodes.len() as u32;
+    nodes.push(Bvh2dNode {
+        bmin,
+        bmax,
+        left: 0,
+        right: 0,
+        start: start as u32,
+        count: 0,
+    });
+    if count <= 8 {
+        nodes[node_idx as usize].count = count as u32;
+        return node_idx;
+    }
+    let ext0 = cmax[0] - cmin[0];
+    let ext1 = cmax[1] - cmin[1];
+    let axis = usize::from(ext1 > ext0);
+    if (cmax[axis] - cmin[axis]) <= 1e-12 {
+        nodes[node_idx as usize].count = count as u32;
+        return node_idx;
+    }
+    let mid = start + count / 2;
+    items[start..end]
+        .select_nth_unstable_by(mid - start, |x, y| x.cent[axis].total_cmp(&y.cent[axis]));
+    let left = build_tri_bvh_2d(items, start, mid, nodes);
+    let right = build_tri_bvh_2d(items, mid, end, nodes);
+    nodes[node_idx as usize].left = left;
+    nodes[node_idx as usize].right = right;
+    node_idx
 }
 
 fn any_point_in_triangles_2d(pts: &[[f64; 2]], verts_xy: &[[f64; 2]], tris: &[[u32; 3]]) -> bool {
@@ -584,7 +911,7 @@ fn any_point_in_triangles_2d(pts: &[[f64; 2]], verts_xy: &[[f64; 2]], tris: &[[u
         py0 = py0.min(y);
         py1 = py1.max(y);
     }
-    let mut kept: Vec<Tri2dBbox> = Vec::new();
+    let mut kept: Vec<Tri2dItem> = Vec::new();
     for &[i0, i1, i2] in tris {
         let (Some(&a), Some(&b), Some(&c)) = (
             verts_xy.get(i0 as usize),
@@ -604,23 +931,98 @@ fn any_point_in_triangles_2d(pts: &[[f64; 2]], verts_xy: &[[f64; 2]], tris: &[[u
         if tx1 < px0 - 1e-6 || tx0 > px1 + 1e-6 || ty1 < py0 - 1e-6 || ty0 > py1 + 1e-6 {
             continue;
         }
-        kept.push((a, b, c, tx0, tx1, ty0, ty1));
+        kept.push(Tri2dItem {
+            a,
+            b,
+            c,
+            bmin: [tx0, ty0],
+            bmax: [tx1, ty1],
+            cent: [0.5 * (tx0 + tx1), 0.5 * (ty0 + ty1)],
+        });
     }
     if kept.is_empty() {
         return false;
     }
-    for &p in pts {
-        for &(a, b, c, tx0, tx1, ty0, ty1) in &kept {
-            if p[0] < tx0 - 1e-7 || p[0] > tx1 + 1e-7 || p[1] < ty0 - 1e-7 || p[1] > ty1 + 1e-7 {
-                continue;
+    if pts.len() * kept.len() <= 4096 {
+        for &p in pts {
+            for it in &kept {
+                if p[0] < it.bmin[0] - 1e-7
+                    || p[0] > it.bmax[0] + 1e-7
+                    || p[1] < it.bmin[1] - 1e-7
+                    || p[1] > it.bmax[1] + 1e-7
+                {
+                    continue;
+                }
+                let d0 =
+                    (it.b[0] - it.a[0]) * (p[1] - it.a[1]) - (it.b[1] - it.a[1]) * (p[0] - it.a[0]);
+                let d1 =
+                    (it.c[0] - it.b[0]) * (p[1] - it.b[1]) - (it.c[1] - it.b[1]) * (p[0] - it.b[0]);
+                let d2 =
+                    (it.a[0] - it.c[0]) * (p[1] - it.c[1]) - (it.a[1] - it.c[1]) * (p[0] - it.c[0]);
+                let has_neg = d0 < -1e-7 || d1 < -1e-7 || d2 < -1e-7;
+                let has_pos = d0 > 1e-7 || d1 > 1e-7 || d2 > 1e-7;
+                if !(has_neg && has_pos) {
+                    return true;
+                }
             }
-            let d0 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-            let d1 = (c[0] - b[0]) * (p[1] - b[1]) - (c[1] - b[1]) * (p[0] - b[0]);
-            let d2 = (a[0] - c[0]) * (p[1] - c[1]) - (a[1] - c[1]) * (p[0] - c[0]);
-            let has_neg = d0 < -1e-7 || d1 < -1e-7 || d2 < -1e-7;
-            let has_pos = d0 > 1e-7 || d1 > 1e-7 || d2 > 1e-7;
-            if !(has_neg && has_pos) {
-                return true;
+        }
+        return false;
+    }
+
+    let n_kept = kept.len();
+    let mut nodes: Vec<Bvh2dNode> = Vec::with_capacity(n_kept / 2 + 16);
+    let root = build_tri_bvh_2d(&mut kept, 0, n_kept, &mut nodes);
+    let mut stack = [0u32; 96];
+    for &p in pts {
+        let rn = &nodes[root as usize];
+        if p[0] < rn.bmin[0] - 1e-7
+            || p[0] > rn.bmax[0] + 1e-7
+            || p[1] < rn.bmin[1] - 1e-7
+            || p[1] > rn.bmax[1] + 1e-7
+        {
+            continue;
+        }
+        let mut sp = 1usize;
+        stack[0] = root;
+        while sp > 0 {
+            sp -= 1;
+            let node = nodes[stack[sp] as usize];
+            if node.count > 0 {
+                let s = node.start as usize;
+                let e = s + node.count as usize;
+                for it in &kept[s..e] {
+                    if p[0] < it.bmin[0] - 1e-7
+                        || p[0] > it.bmax[0] + 1e-7
+                        || p[1] < it.bmin[1] - 1e-7
+                        || p[1] > it.bmax[1] + 1e-7
+                    {
+                        continue;
+                    }
+                    let d0 = (it.b[0] - it.a[0]) * (p[1] - it.a[1])
+                        - (it.b[1] - it.a[1]) * (p[0] - it.a[0]);
+                    let d1 = (it.c[0] - it.b[0]) * (p[1] - it.b[1])
+                        - (it.c[1] - it.b[1]) * (p[0] - it.b[0]);
+                    let d2 = (it.a[0] - it.c[0]) * (p[1] - it.c[1])
+                        - (it.a[1] - it.c[1]) * (p[0] - it.c[0]);
+                    let has_neg = d0 < -1e-7 || d1 < -1e-7 || d2 < -1e-7;
+                    let has_pos = d0 > 1e-7 || d1 > 1e-7 || d2 > 1e-7;
+                    if !(has_neg && has_pos) {
+                        return true;
+                    }
+                }
+            } else {
+                for child in [node.left, node.right] {
+                    let cn = &nodes[child as usize];
+                    if p[0] >= cn.bmin[0] - 1e-7
+                        && p[0] <= cn.bmax[0] + 1e-7
+                        && p[1] >= cn.bmin[1] - 1e-7
+                        && p[1] <= cn.bmax[1] + 1e-7
+                        && sp < stack.len()
+                    {
+                        stack[sp] = child;
+                        sp += 1;
+                    }
+                }
             }
         }
     }
@@ -628,7 +1030,7 @@ fn any_point_in_triangles_2d(pts: &[[f64; 2]], verts_xy: &[[f64; 2]], tris: &[[u
 }
 
 fn unique_quant_pts(segs: &[([f64; 2], [f64; 2])], fallback: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let mut set: BTreeSet<(i64, i64)> = BTreeSet::new();
+    let mut set: FxHashSet<(i64, i64)> = FxHashSet::default();
     if !segs.is_empty() {
         for &(a, b) in segs {
             set.insert(((a[0] * 1e4).round() as i64, (a[1] * 1e4).round() as i64));
@@ -639,7 +1041,9 @@ fn unique_quant_pts(segs: &[([f64; 2], [f64; 2])], fallback: &[[f64; 2]]) -> Vec
             set.insert(((x * 1e4).round() as i64, (y * 1e4).round() as i64));
         }
     }
-    set.into_iter()
+    let mut keys: Vec<(i64, i64)> = set.into_iter().collect();
+    keys.sort_unstable();
+    keys.into_iter()
         .map(|(x, y)| [x as f64 / 1e4, y as f64 / 1e4])
         .collect()
 }
@@ -726,10 +1130,14 @@ fn exact_2d_mesh_clearance_mm(
         d_best = d_best.min(mn);
     }
     if !pts_a.is_empty() && !segs_b.is_empty() {
-        d_best = d_best.min(min_dist_points_to_segments_2d(&pts_a, &segs_b));
+        d_best = d_best.min(min_dist_points_to_segments_2d_bounded(
+            &pts_a, &segs_b, d_best,
+        ));
     }
     if !pts_b.is_empty() && !segs_a.is_empty() {
-        d_best = d_best.min(min_dist_points_to_segments_2d(&pts_b, &segs_a));
+        d_best = d_best.min(min_dist_points_to_segments_2d_bounded(
+            &pts_b, &segs_a, d_best,
+        ));
     }
     d_best
 }
@@ -3282,114 +3690,150 @@ pub fn audit_six_pillars_static(
             .iter()
             .map(|entry| (entry.0, entry))
             .collect();
+        let mut oid_instance_counts: BTreeMap<i64, usize> = BTreeMap::new();
+        for entry in &ctx.object_instance_meshes {
+            *oid_instance_counts.entry(entry.1).or_insert(0) += 1;
+        }
 
-        for (idx0, item) in root_pm.build_items.iter().enumerate() {
-            let build_item_idx_g = idx0 + 1;
-            let oid_int = item.object_id.parse::<i64>().unwrap_or(0);
-            let om_opt = ctx.model_settings.objects.get(&oid_int);
-            let oname = om_opt
-                .map(|o| o.name.clone())
-                .unwrap_or_else(|| format!("object_{}", item.object_id));
-            let pid = ctx
-                .model_settings
-                .object_to_plate
-                .get(&oid_int)
-                .copied()
-                .unwrap_or(1);
+        #[derive(Default)]
+        struct BuildItemGeomOutcome {
+            failures: Vec<String>,
+            brim_req_name: Option<String>,
+            brim_req_id: Option<i64>,
+            brim_exempt_pid: Option<i64>,
+            min_warp_sf: Option<f64>,
+            min_tip_sf: Option<f64>,
+            min_dlm_sf: Option<f64>,
+            min_ila_ratio: Option<f64>,
+            plate_item: Option<(i64, PlateItemGeom)>,
+        }
 
-            // LAY-06 transform check
-            if let Some(ref tf_raw) = item.raw_transform {
-                let tf_vals: Vec<Option<f64>> = tf_raw
-                    .split_whitespace()
-                    .map(parse_strict_float_str)
-                    .collect();
-                if tf_vals.len() != 12 || tf_vals.iter().any(Option::is_none) {
-                    if opts.enforce_plate_layout_safety {
-                        failures.push(format!(
-                            "LAY-06: 对象 {oname:?} <item transform> 非 12 元有限仿射矩阵: {tf_raw:?}"
-                        ));
-                    }
-                    continue;
-                }
-                let v: Vec<f64> = tf_vals.into_iter().map(Option::unwrap).collect();
-                let det_val = v[0] * (v[4] * v[8] - v[7] * v[5])
-                    - v[3] * (v[1] * v[8] - v[7] * v[2])
-                    + v[6] * (v[1] * v[5] - v[4] * v[2]);
-                if !det_val.is_finite() || det_val <= 1e-9 {
-                    if opts.enforce_plate_layout_safety {
-                        failures.push(format!(
-                            "LAY-06: 对象 {oname:?} <item transform> 行列式 det={det_val:.4} <= 0 (非法镜像/退化变换)"
-                        ));
-                    }
-                    continue;
-                }
-            }
+        let per_build_outcomes: Vec<BuildItemGeomOutcome> = root_pm
+            .build_items
+            .par_iter()
+            .enumerate()
+            .map(|(idx0, item)| {
+                let mut item_out = BuildItemGeomOutcome::default();
+                let failures = &mut item_out.failures;
+                let build_item_idx_g = idx0 + 1;
+                let oid_int = item.object_id.parse::<i64>().unwrap_or(0);
+                let om_opt = ctx.model_settings.objects.get(&oid_int);
+                let oname = om_opt
+                    .map(|o| o.name.clone())
+                    .unwrap_or_else(|| format!("object_{}", item.object_id));
+                let pid = ctx
+                    .model_settings
+                    .object_to_plate
+                    .get(&oid_int)
+                    .copied()
+                    .unwrap_or(1);
 
-            let Some(&(_, _, _, mesh)) = inst_by_bidx.get(&build_item_idx_g) else {
-                continue;
-            };
-            if mesh.verts.is_empty() || mesh.tris.is_empty() {
-                continue;
-            }
-            let verts_all = &mesh.verts;
-            let tris_all = &mesh.tris;
-
-            // Merge object + <part> strictest brim attributes
-            let mut obj_brim_type = om_opt
-                .and_then(|o| o.own_meta.get("brim_type"))
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or_else(|| global_brim_type.clone());
-            let mut obj_brim_w = om_opt
-                .and_then(|o| o.own_meta.get("brim_width"))
-                .and_then(|s| parse_float_str(s))
-                .unwrap_or(global_brim_width);
-            let mut obj_brim_gap = om_opt
-                .and_then(|o| o.own_meta.get("brim_object_gap"))
-                .and_then(|s| parse_float_str(s))
-                .unwrap_or(global_brim_gap);
-            if let Some(om) = om_opt {
-                for part in &om.parts {
-                    if let Some(bt) = part.meta.get("brim_type")
-                        && !bt.trim().is_empty()
-                    {
-                        obj_brim_type = bt.trim().to_ascii_lowercase();
+                // LAY-06 transform check
+                if let Some(ref tf_raw) = item.raw_transform {
+                    let tf_vals: Vec<Option<f64>> = tf_raw
+                        .split_whitespace()
+                        .map(parse_strict_float_str)
+                        .collect();
+                    if tf_vals.len() != 12 || tf_vals.iter().any(Option::is_none) {
+                        if opts.enforce_plate_layout_safety {
+                            failures.push(format!(
+                                "LAY-06: 对象 {oname:?} <item transform> 非 12 元有限仿射矩阵: {tf_raw:?}"
+                            ));
+                        }
+                        return item_out;
                     }
-                    if let Some(pw) = part.meta.get("brim_width").and_then(|s| parse_float_str(s)) {
-                        obj_brim_w = obj_brim_w.min(pw);
-                    }
-                    if let Some(pg) = part
-                        .meta
-                        .get("brim_object_gap")
-                        .and_then(|s| parse_float_str(s))
-                    {
-                        obj_brim_gap = obj_brim_gap.max(pg);
+                    let v: Vec<f64> = tf_vals.into_iter().map(Option::unwrap).collect();
+                    let det_val = v[0] * (v[4] * v[8] - v[7] * v[5])
+                        - v[3] * (v[1] * v[8] - v[7] * v[2])
+                        + v[6] * (v[1] * v[5] - v[4] * v[2]);
+                    if !det_val.is_finite() || det_val <= 1e-9 {
+                        if opts.enforce_plate_layout_safety {
+                            failures.push(format!(
+                                "LAY-06: 对象 {oname:?} <item transform> 行列式 det={det_val:.4} <= 0 (非法镜像/退化变换)"
+                            ));
+                        }
+                        return item_out;
                     }
                 }
-            }
-            let eff_outer_brim_w =
-                if obj_brim_type == "outer_only" || obj_brim_type == "outer_and_inner" {
-                    obj_brim_w
-                } else {
-                    0.0
+
+                let Some(&(_, _, _, mesh)) = inst_by_bidx.get(&build_item_idx_g) else {
+                    return item_out;
                 };
+                if mesh.verts.is_empty() || mesh.tris.is_empty() {
+                    return item_out;
+                }
+                let verts_all = &mesh.verts;
+                let tris_all = &mesh.tris;
 
-            let slot_idx = om_opt
-                .and_then(|o| o.own_meta.get("extruder"))
-                .and_then(|s| s.trim().parse::<usize>().ok())
-                .filter(|&ex| ex >= 1 && ex <= n_slots.max(1))
-                .map(|ex| ex - 1)
-                .unwrap_or(0);
-            let (spec_opt, slabel) = resolve_slot_material_spec(slot_idx, ps);
-            let eff_mat_key = spec_opt
-                .as_ref()
-                .map(|s| s.material_key)
-                .unwrap_or("bambu_petg_cf");
+                // Merge object + <part> strictest brim attributes
+                let mut obj_brim_type = om_opt
+                    .and_then(|o| o.own_meta.get("brim_type"))
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| global_brim_type.clone());
+                let mut obj_brim_w = om_opt
+                    .and_then(|o| o.own_meta.get("brim_width"))
+                    .and_then(|s| parse_float_str(s))
+                    .unwrap_or(global_brim_width);
+                let mut obj_brim_gap = om_opt
+                    .and_then(|o| o.own_meta.get("brim_object_gap"))
+                    .and_then(|s| parse_float_str(s))
+                    .unwrap_or(global_brim_gap);
+                if let Some(om) = om_opt {
+                    for part in &om.parts {
+                        if let Some(bt) = part.meta.get("brim_type")
+                            && !bt.trim().is_empty()
+                        {
+                            obj_brim_type = bt.trim().to_ascii_lowercase();
+                        }
+                        if let Some(pw) =
+                            part.meta.get("brim_width").and_then(|s| parse_float_str(s))
+                        {
+                            obj_brim_w = obj_brim_w.min(pw);
+                        }
+                        if let Some(pg) = part
+                            .meta
+                            .get("brim_object_gap")
+                            .and_then(|s| parse_float_str(s))
+                        {
+                            obj_brim_gap = obj_brim_gap.max(pg);
+                        }
+                    }
+                }
+                let eff_outer_brim_w =
+                    if obj_brim_type == "outer_only" || obj_brim_type == "outer_and_inner" {
+                        obj_brim_w
+                    } else {
+                        0.0
+                    };
 
-            let Ok(mesh_raw) =
-                analyze_indexed_mesh_integrity_core(verts_all, tris_all, 0.10, 0.15, 1e-4)
-            else {
-                continue;
-            };
+                let slot_idx = om_opt
+                    .and_then(|o| o.own_meta.get("extruder"))
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .filter(|&ex| ex >= 1 && ex <= n_slots.max(1))
+                    .map(|ex| ex - 1)
+                    .unwrap_or(0);
+                let (spec_opt, slabel) = resolve_slot_material_spec(slot_idx, ps);
+                let eff_mat_key = spec_opt
+                    .as_ref()
+                    .map(|s| s.material_key)
+                    .unwrap_or("bambu_petg_cf");
+
+                let mesh_raw_owned;
+                let mesh_raw = if oid_instance_counts.get(&oid_int).copied().unwrap_or(0) == 1
+                    && let Some(cached) =
+                        opts.precomputed_mesh_integrity.and_then(|m| m.get(&oid_int))
+                {
+                    cached
+                } else {
+                    match analyze_indexed_mesh_integrity_core(verts_all, tris_all, 0.10, 0.15, 1e-4)
+                    {
+                        Ok(r) => {
+                            mesh_raw_owned = r;
+                            &mesh_raw_owned
+                        }
+                        Err(_) => return item_out,
+                    }
+                };
             let height_mm = mesh_raw.height_mm;
             let z_min_obj = mesh_raw.z_min_mm;
             let bed_area = mesh_raw.bed_contact_area_mm2;
@@ -3601,8 +4045,8 @@ pub fn audit_six_pillars_static(
                         Some(amb),
                         None,
                         None,
-                        false,
-                        0.0,
+                        true,
+                        18.0,
                         "unknown",
                         t_bc,
                         6.0,
@@ -3679,8 +4123,9 @@ pub fn audit_six_pillars_static(
                         opts.ambient,
                     ),
                 ) {
-                    min_warp_sf_obs = Some(
-                        min_warp_sf_obs
+                    item_out.min_warp_sf = Some(
+                        item_out
+                            .min_warp_sf
                             .map(|m| m.min(warp_eff.safety_factor))
                             .unwrap_or(warp_eff.safety_factor),
                     );
@@ -3706,9 +4151,9 @@ pub fn audit_six_pillars_static(
                             }
                         }
                         if wrp_brim_spec_ok && warp_eff.safety_factor >= warp_req_sf - 1e-6 {
-                            brim_required_names.insert(oname.clone());
-                            brim_required_ids.insert(oid_int);
-                            brim_exempt_plates.insert(pid);
+                            item_out.brim_req_name = Some(oname.clone());
+                            item_out.brim_req_id = Some(oid_int);
+                            item_out.brim_exempt_pid = Some(pid);
                         }
                     }
                     if warp_eff.safety_factor < warp_req_sf - 1e-6 {
@@ -3940,13 +4385,15 @@ pub fn audit_six_pillars_static(
 
                 match solve_interlayer_adhesion_window(&dlm_params) {
                     Ok(dlm_rep) => {
-                        min_dlm_sf_obs = Some(
-                            min_dlm_sf_obs
+                        item_out.min_dlm_sf = Some(
+                            item_out
+                                .min_dlm_sf
                                 .map(|m| m.min(dlm_rep.sf_dlm))
                                 .unwrap_or(dlm_rep.sf_dlm),
                         );
-                        min_ila_ratio_obs = Some(
-                            min_ila_ratio_obs
+                        item_out.min_ila_ratio = Some(
+                            item_out
+                                .min_ila_ratio
                                 .map(|m| m.min(dlm_rep.eta_ila_as_printed))
                                 .unwrap_or(dlm_rep.eta_ila_as_printed),
                         );
@@ -4055,8 +4502,9 @@ pub fn audit_six_pillars_static(
                         tip_req_sf,
                     ),
                 ) {
-                    min_tip_sf_obs = Some(
-                        min_tip_sf_obs
+                    item_out.min_tip_sf = Some(
+                        item_out
+                            .min_tip_sf
                             .map(|m| m.min(tip_eff.safety_factor))
                             .unwrap_or(tip_eff.safety_factor),
                     );
@@ -4094,9 +4542,9 @@ pub fn audit_six_pillars_static(
                                 ));
                             }
                             if brim_ok_here {
-                                brim_required_names.insert(oname.clone());
-                                brim_required_ids.insert(oid_int);
-                                brim_exempt_plates.insert(pid);
+                                item_out.brim_req_name = Some(oname.clone());
+                                item_out.brim_req_id = Some(oid_int);
+                                item_out.brim_exempt_pid = Some(pid);
                             }
                         }
                     }
@@ -4370,61 +4818,107 @@ pub fn audit_six_pillars_static(
                     }
                 }
 
-                plate_items.entry(pid).or_default().push(PlateItemGeom {
-                    name: oname,
-                    verts: local_verts,
-                    tris: tris_all.to_vec(),
-                    bed_verts: bed_local_verts,
-                    bed_tris: bed_local_tris,
-                    brim_w: eff_outer_brim_w,
-                    aabb: (vx0, vx1, vy0, vy1),
-                });
+                item_out.plate_item = Some((
+                    pid,
+                    PlateItemGeom {
+                        name: oname,
+                        verts: local_verts,
+                        tris: tris_all.to_vec(),
+                        bed_verts: bed_local_verts,
+                        bed_tris: bed_local_tris,
+                        brim_w: eff_outer_brim_w,
+                        aabb: (vx0, vx1, vy0, vy1),
+                    },
+                ));
+            }
+            item_out
+        })
+        .collect();
+
+        for item_out in per_build_outcomes {
+            failures.extend(item_out.failures);
+            if let Some(nm) = item_out.brim_req_name {
+                brim_required_names.insert(nm);
+            }
+            if let Some(id) = item_out.brim_req_id {
+                brim_required_ids.insert(id);
+            }
+            if let Some(pid) = item_out.brim_exempt_pid {
+                brim_exempt_plates.insert(pid);
+            }
+            if let Some(v) = item_out.min_warp_sf {
+                min_warp_sf_obs = Some(min_warp_sf_obs.map(|m| m.min(v)).unwrap_or(v));
+            }
+            if let Some(v) = item_out.min_tip_sf {
+                min_tip_sf_obs = Some(min_tip_sf_obs.map(|m| m.min(v)).unwrap_or(v));
+            }
+            if let Some(v) = item_out.min_dlm_sf {
+                min_dlm_sf_obs = Some(min_dlm_sf_obs.map(|m| m.min(v)).unwrap_or(v));
+            }
+            if let Some(v) = item_out.min_ila_ratio {
+                min_ila_ratio_obs = Some(min_ila_ratio_obs.map(|m| m.min(v)).unwrap_or(v));
+            }
+            if let Some((pid, pi)) = item_out.plate_item {
+                plate_items.entry(pid).or_default().push(pi);
             }
         }
 
         if opts.enforce_plate_layout_safety {
-            for (pid, items) in &plate_items {
+            let mut candidate_pairs: Vec<(i64, usize, usize)> = Vec::new();
+            for (&pid, items) in &plate_items {
                 let m = items.len();
                 for i in 0..m {
                     let ia = &items[i];
                     let (ax0, ax1, ay0, ay1) = ia.aabb;
-                    for ib in &items[i + 1..] {
+                    for (j, ib) in items.iter().enumerate().skip(i + 1) {
                         let (bx0, bx1, by0, by1) = ib.aabb;
                         let brim_sum = ia.brim_w + ib.brim_w;
                         let broad_gap = (ax0 - bx1).max(bx0 - ax1).max(ay0 - by1).max(by0 - ay1);
-                        if broad_gap >= brim_sum + 2.0 {
-                            continue;
-                        }
-                        let d_all = exact_2d_mesh_clearance_mm(
-                            &ia.verts,
-                            &ia.tris,
-                            &ib.verts,
-                            &ib.tris,
-                            brim_sum + 2.5,
-                        );
-                        if d_all < 1.5 - 1e-6 {
-                            failures.push(format!(
-                                "LAY-01: 盘 {pid} 对象 {:?} 与 {:?} 实体 2D 净距 {d_all:.2} mm < 1.50 mm (同盘实体碰撞/过密)",
-                                ia.name, ib.name
-                            ));
-                        } else if brim_sum > 0.0 {
-                            let d_bed = exact_2d_mesh_clearance_mm(
-                                &ia.bed_verts,
-                                &ia.bed_tris,
-                                &ib.bed_verts,
-                                &ib.bed_tris,
-                                brim_sum + 2.5,
-                            );
-                            if d_bed - brim_sum < 1.0 - 1e-6 {
-                                failures.push(format!(
-                                    "LAY-02: 盘 {pid} 对象 {:?} (brim {} mm) 与 {:?} (brim {} mm) 底面净距 {d_bed:.2} mm - 裙边和 {brim_sum} mm = {:.2} mm < 1.00 mm (外裙边互撞粘连)",
-                                    ia.name, ia.brim_w, ib.name, ib.brim_w, d_bed - brim_sum
-                                ));
-                            }
+                        if broad_gap < brim_sum + 2.0 {
+                            candidate_pairs.push((pid, i, j));
                         }
                     }
                 }
             }
+            let pair_failures: Vec<Option<String>> = candidate_pairs
+                .into_par_iter()
+                .map(|(pid, i, j)| {
+                    let items = &plate_items[&pid];
+                    let ia = &items[i];
+                    let ib = &items[j];
+                    let brim_sum = ia.brim_w + ib.brim_w;
+                    let d_all = exact_2d_mesh_clearance_mm(
+                        &ia.verts,
+                        &ia.tris,
+                        &ib.verts,
+                        &ib.tris,
+                        brim_sum + 2.5,
+                    );
+                    if d_all < 1.5 - 1e-6 {
+                        return Some(format!(
+                            "LAY-01: 盘 {pid} 对象 {:?} 与 {:?} 实体 2D 净距 {d_all:.2} mm < 1.50 mm (同盘实体碰撞/过密)",
+                            ia.name, ib.name
+                        ));
+                    }
+                    if brim_sum > 0.0 {
+                        let d_bed = exact_2d_mesh_clearance_mm(
+                            &ia.bed_verts,
+                            &ia.bed_tris,
+                            &ib.bed_verts,
+                            &ib.bed_tris,
+                            brim_sum + 2.5,
+                        );
+                        if d_bed - brim_sum < 1.0 - 1e-6 {
+                            return Some(format!(
+                                "LAY-02: 盘 {pid} 对象 {:?} (brim {} mm) 与 {:?} (brim {} mm) 底面净距 {d_bed:.2} mm - 裙边和 {brim_sum} mm = {:.2} mm < 1.00 mm (外裙边互撞粘连)",
+                                ia.name, ia.brim_w, ib.name, ib.brim_w, d_bed - brim_sum
+                            ));
+                        }
+                    }
+                    None
+                })
+                .collect();
+            failures.extend(pair_failures.into_iter().flatten());
         }
     }
 

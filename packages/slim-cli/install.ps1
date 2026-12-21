@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $Tool = 'slim'
 $AllowedTools = @('slim', 'slim-cli', '@iyowei/slim-cli')
 $InstallerUrl = 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1'

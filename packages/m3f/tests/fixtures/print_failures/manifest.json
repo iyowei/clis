@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "description": "solidware 结构化实打失败样本库 (回归门禁与多物理场反演真源)",
+  "samples": [
+    {
+      "sample_id": "PF-20261220-5E8B0E06",
+      "package_name": "butane-canister-mods",
+      "part_name": "tactical_shell",
+      "symptom_summary": "PETG-CF 钛灰热端积料 (flow=0.9975~1.045 + 6墙 + 25% overlap + reduce_infill_retraction_mode=Enabled)",
+      "codified_gates": [
+        "AB-01..06",
+        "forbid_sticky_infill_retraction_skip",
+        "enforce_anti_buildup_budget"
+      ],
+      "regression_test": "packages/hardware-kit/tests/test_bambu_audit.py::test_anti_buildup_red_team_mutants_mut01_through_mut10"
+    },
+    {
+      "sample_id": "PF-20261221-0863965D",
+      "package_name": "butane-canister-mods",
+      "part_name": "tactical_tailcap",
+      "fixture_file": "PF-20261221-0863965D.json",
+      "symptom_summary": "黑色 PETG-CF 0.12 mm VLH 喷嘴平底挤压微米铲料凹盖 (Ø8×2.5mm, 4.5x挤压压力 + 未钳位W/H=3.75 + 12um内墙斜接缝 + 首层零缓冲 + 桥后128min慢烤)",
+      "codified_gates": [
+        "VLH-SQZ-01",
+        "VLH-W-01",
+        "SCARF-VLH-01",
+        "VLH-BUF-01",
+        "BRG-DWELL-01",
+        "VLH-CF-MIN-01",
+        "VLH-STEP-01",
+        "VLH-OWQ-01"
+      ],
+      "regression_test": "packages/hardware-kit/tests/test_vlh_anti_buildup_pf_regression.py"
+    }
+  ]
+}

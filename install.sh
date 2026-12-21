@@ -6,6 +6,8 @@ set -eu
 
 DEFAULT_REGISTRY="https://registry.npmjs.org"
 DEFAULT_INSTALLER_URL="https://raw.githubusercontent.com/iyowei/clis/main/install.sh"
+DEFAULT_GITHUB_REPO="iyowei/clis"
+TOOL_RUNTIME="bun"
 
 TOOL_ARG="${CLIS_TOOL:-}"
 POSITIONAL_TOOL_SEEN=0
@@ -79,6 +81,7 @@ EOF
   reel         @iyowei/reel-cli       HD terminal demo video & GIF renderer (VHS, 1080p, centered frame)
   slim         @iyowei/slim-cli       Lossless-first image compressor (PNG, JPEG, AVIF, WebP)
   taut         @iyowei/taut-cli       Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts)
+  m3f          m3f                    Pure-Rust deterministic 3MF / FDM auditor, physics solver & preflight CLI
 EOF
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     cat <<'EOF'
@@ -100,7 +103,7 @@ Options:
 EOF
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
     # END:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
@@ -134,6 +137,7 @@ EOF
   reel         @iyowei/reel-cli       高清终端演示视频与 GIF 渲染器 (VHS / 1080P / 居中浮窗)
   slim         @iyowei/slim-cli       默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP)
   taut         @iyowei/taut-cli       代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净)
+  m3f          m3f                    纯 Rust 3MF / FDM 确定性工程审计、物理闭式求解与打印前置体检 CLI
 EOF
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   cat <<'EOF'
@@ -155,7 +159,7 @@ EOF
 EOF
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
-环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
@@ -339,7 +343,8 @@ Select a CLI tool to install:
   11) reel         (HD terminal demo video & GIF renderer)
   12) slim         (Lossless-first image compressor & progressive transcoder)
   13) taut         (Code & runtime hygiene reverse checkup gate)
-Enter choice [1-13]: "
+  14) m3f          (Pure-Rust 3MF / FDM auditor & physics solver)
+Enter choice [1-14]: "
         # END:GENERATED_TOOLS_MENU_EN
       else
         # BEGIN:GENERATED_TOOLS_MENU_ZH
@@ -358,7 +363,8 @@ Enter choice [1-13]: "
   11) reel         (高清终端演示视频与 GIF 渲染器)
   12) slim         (默认无损的图片压缩与渐进式转码器)
   13) taut         (代码与运行态反向体检门禁)
-输入序号 [1-13]: "
+  14) m3f          (纯 Rust 3MF / FDM 工程审计与物理求解器)
+输入序号 [1-14]: "
         # END:GENERATED_TOOLS_MENU_ZH
       fi
       if [ "$_tty_out" = "stdout" ]; then
@@ -387,6 +393,7 @@ Enter choice [1-13]: "
       11|reel) TOOL_ARG="reel" ;;
       12|slim) TOOL_ARG="slim" ;;
       13|taut) TOOL_ARG="taut" ;;
+      14|m3f) TOOL_ARG="m3f" ;;
       # END:GENERATED_TOOLS_MENU_CASE
       "") ;;
       *)
@@ -403,12 +410,12 @@ Enter choice [1-13]: "
     _hint_url="${EXPLICIT_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}"
     if [ "$IS_EN" -eq 1 ]; then
       # BEGIN:GENERATED_TOOLS_NO_TOOL_EN
-      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut>, for example:
+      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut|m3f>, for example:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
       # END:GENERATED_TOOLS_NO_TOOL_EN
     fi
     # BEGIN:GENERATED_TOOLS_NO_TOOL_ZH
-    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut>, 例如:
+    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut|m3f>, 例如:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
     # END:GENERATED_TOOLS_NO_TOOL_ZH
   fi
@@ -424,6 +431,7 @@ resolve_tool_spec() {
       BIN_NAME="codd"
       ENTRY_FILE="codd.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     create-clis)
@@ -433,6 +441,7 @@ resolve_tool_spec() {
       BIN_NAME="create-clis"
       ENTRY_FILE="create-clis.mjs"
       DIST_FILE="create-clis.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     sweep|sweep-cli|@iyowei/sweep-cli)
@@ -442,6 +451,7 @@ resolve_tool_spec() {
       BIN_NAME="sweep"
       ENTRY_FILE="sweep.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     fan|fan-cli|@iyowei/fan-cli)
@@ -451,6 +461,7 @@ resolve_tool_spec() {
       BIN_NAME="fan"
       ENTRY_FILE="fan.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="darwin"
       ;;
     wake|wake-cli|@iyowei/wake-cli)
@@ -460,6 +471,7 @@ resolve_tool_spec() {
       BIN_NAME="wake"
       ENTRY_FILE="wake.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     rim|rim-cli|@iyowei/rim-cli)
@@ -469,6 +481,7 @@ resolve_tool_spec() {
       BIN_NAME="rim"
       ENTRY_FILE="rim.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     doze|doze-cli|@iyowei/doze-cli)
@@ -478,6 +491,7 @@ resolve_tool_spec() {
       BIN_NAME="doze"
       ENTRY_FILE="doze.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     watermark|watermark-cli|@iyowei/watermark-cli)
@@ -487,6 +501,7 @@ resolve_tool_spec() {
       BIN_NAME="watermark"
       ENTRY_FILE="watermark.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     redd|redd-cli|@iyowei/redd-cli)
@@ -496,6 +511,7 @@ resolve_tool_spec() {
       BIN_NAME="redd"
       ENTRY_FILE="redd.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     rig|rig-cli|@iyowei/rig-cli)
@@ -505,6 +521,7 @@ resolve_tool_spec() {
       BIN_NAME="rig"
       ENTRY_FILE="rig.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     reel|reel-cli|@iyowei/reel-cli)
@@ -514,6 +531,7 @@ resolve_tool_spec() {
       BIN_NAME="reel"
       ENTRY_FILE="reel.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     slim|slim-cli|@iyowei/slim-cli)
@@ -523,6 +541,7 @@ resolve_tool_spec() {
       BIN_NAME="slim"
       ENTRY_FILE="slim.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
       ONLY_OS="all"
       ;;
     taut|taut-cli|@iyowei/taut-cli)
@@ -532,10 +551,21 @@ resolve_tool_spec() {
       BIN_NAME="taut"
       ENTRY_FILE="taut.mjs"
       DIST_FILE="cli.js"
+      TOOL_RUNTIME="bun"
+      ONLY_OS="all"
+      ;;
+    m3f)
+      TOOL_KEY="m3f"
+      TOOL_PREFIX="M3F"
+      PKG_NAME="m3f"
+      BIN_NAME="m3f"
+      ENTRY_FILE="m3f"
+      DIST_FILE="m3f"
+      TOOL_RUNTIME="native-binary"
       ONLY_OS="all"
       ;;
     *)
-      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut)"
+      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut, m3f)"
       ;;
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   esac
@@ -558,6 +588,7 @@ get_tool_env() {
     reel:INSTALLER_URL)          printf '%s' "${REEL_INSTALLER_URL:-}" ;;
     slim:INSTALLER_URL)          printf '%s' "${SLIM_INSTALLER_URL:-}" ;;
     taut:INSTALLER_URL)          printf '%s' "${TAUT_INSTALLER_URL:-}" ;;
+    m3f:INSTALLER_URL)           printf '%s' "${M3F_INSTALLER_URL:-}" ;;
     codd:BUN_URL)                printf '%s' "${CODD_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     create-clis:BUN_URL)         printf '%s' "${CREATE_CLIS_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     sweep:BUN_URL)               printf '%s' "${SWEEP_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
@@ -571,6 +602,7 @@ get_tool_env() {
     reel:BUN_URL)                printf '%s' "${REEL_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     slim:BUN_URL)                printf '%s' "${SLIM_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     taut:BUN_URL)                printf '%s' "${TAUT_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    m3f:BUN_URL)                 printf '%s' "${M3F_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     codd:BUN_VERSION)            printf '%s' "${CODD_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     create-clis:BUN_VERSION)     printf '%s' "${CREATE_CLIS_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     sweep:BUN_VERSION)           printf '%s' "${SWEEP_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
@@ -584,6 +616,7 @@ get_tool_env() {
     reel:BUN_VERSION)            printf '%s' "${REEL_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     slim:BUN_VERSION)            printf '%s' "${SLIM_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     taut:BUN_VERSION)            printf '%s' "${TAUT_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    m3f:BUN_VERSION)             printf '%s' "${M3F_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     codd:REGISTRY)               printf '%s' "${CODD_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     create-clis:REGISTRY)        printf '%s' "${CREATE_CLIS_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     sweep:REGISTRY)              printf '%s' "${SWEEP_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
@@ -597,6 +630,7 @@ get_tool_env() {
     reel:REGISTRY)               printf '%s' "${REEL_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     slim:REGISTRY)               printf '%s' "${SLIM_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     taut:REGISTRY)               printf '%s' "${TAUT_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    m3f:REGISTRY)                printf '%s' "${M3F_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     codd:VERSION)                printf '%s' "${CODD_VERSION:-${CLIS_VERSION:-}}" ;;
     create-clis:VERSION)         printf '%s' "${CREATE_CLIS_VERSION:-${CLIS_VERSION:-}}" ;;
     sweep:VERSION)               printf '%s' "${SWEEP_VERSION:-${CLIS_VERSION:-}}" ;;
@@ -610,6 +644,7 @@ get_tool_env() {
     reel:VERSION)                printf '%s' "${REEL_VERSION:-${CLIS_VERSION:-}}" ;;
     slim:VERSION)                printf '%s' "${SLIM_VERSION:-${CLIS_VERSION:-}}" ;;
     taut:VERSION)                printf '%s' "${TAUT_VERSION:-${CLIS_VERSION:-}}" ;;
+    m3f:VERSION)                 printf '%s' "${M3F_VERSION:-${CLIS_VERSION:-}}" ;;
     codd:INSTALL_HOME)           printf '%s' "${CODD_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     create-clis:INSTALL_HOME)    printf '%s' "${CREATE_CLIS_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     sweep:INSTALL_HOME)          printf '%s' "${SWEEP_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
@@ -623,6 +658,7 @@ get_tool_env() {
     reel:INSTALL_HOME)           printf '%s' "${REEL_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     slim:INSTALL_HOME)           printf '%s' "${SLIM_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     taut:INSTALL_HOME)           printf '%s' "${TAUT_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    m3f:INSTALL_HOME)            printf '%s' "${M3F_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     codd:BIN_DIR)                printf '%s' "${CODD_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     create-clis:BIN_DIR)         printf '%s' "${CREATE_CLIS_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     sweep:BIN_DIR)               printf '%s' "${SWEEP_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
@@ -636,6 +672,7 @@ get_tool_env() {
     reel:BIN_DIR)                printf '%s' "${REEL_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     slim:BIN_DIR)                printf '%s' "${SLIM_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     taut:BIN_DIR)                printf '%s' "${TAUT_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    m3f:BIN_DIR)                 printf '%s' "${M3F_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     codd:NO_MODIFY_PATH)         printf '%s' "${CODD_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     create-clis:NO_MODIFY_PATH)  printf '%s' "${CREATE_CLIS_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     sweep:NO_MODIFY_PATH)        printf '%s' "${SWEEP_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
@@ -649,6 +686,7 @@ get_tool_env() {
     reel:NO_MODIFY_PATH)         printf '%s' "${REEL_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     slim:NO_MODIFY_PATH)         printf '%s' "${SLIM_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     taut:NO_MODIFY_PATH)         printf '%s' "${TAUT_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    m3f:NO_MODIFY_PATH)          printf '%s' "${M3F_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     # END:GENERATED_TOOLS_GET_TOOL_ENV
   esac
 }
@@ -2033,7 +2071,7 @@ assert_safe_uninstall_paths() {
 perform_uninstall() {
   assert_safe_uninstall_paths
   # 优先委托已安装 CLI 自带的 `<cli> uninstall --yes`, 确保同步清理守护进程 (如 fan LaunchDaemon) 与 ~/.config/<tool>
-  if [ -x "$BIN_PATH" ] && [ -f "$APP_DIR/.clis-install.json" ]; then
+  if [ "$TOOL_RUNTIME" != "native-binary" ] && [ -x "$BIN_PATH" ] && [ -f "$APP_DIR/.clis-install.json" ]; then
     _delegated_ok=0
     if [ "$IS_EN" -eq 1 ]; then
       (unset BUN_OPTIONS BUN_INSPECT_PRELOAD NODE_OPTIONS; CLIS_ENTRY_ARGV1="" exec "$BIN_PATH" uninstall --yes --lang en) && _delegated_ok=1
@@ -2203,6 +2241,220 @@ process.exit(res.status === null ? 1 : res.status);
 ' -- "$_cwd" "$_bin" "$_env_mode" "$_p1" "$_p2" "$@"
 }
 
+select_native_rust_triple() {
+  _arch=$(uname -m 2>/dev/null || printf 'unknown')
+  if [ "$HOST_OS" = "darwin" ]; then
+    if [ "$_arch" = "arm64" ] || [ "$_arch" = "aarch64" ]; then
+      printf 'aarch64-apple-darwin'
+      return 0
+    fi
+    if [ "$_arch" = "x86_64" ]; then
+      if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || printf 0)" = "1" ]; then
+        printf 'aarch64-apple-darwin'
+      else
+        printf 'x86_64-apple-darwin'
+      fi
+      return 0
+    fi
+    die "不支持的 macOS 架构: $_arch"
+  fi
+  case "$_arch" in
+    aarch64|arm64) printf 'aarch64-unknown-linux-gnu' ;;
+    x86_64|amd64) printf 'x86_64-unknown-linux-gnu' ;;
+    *) die "不支持的 Linux 架构: $_arch (原生预编译仅覆盖 x86_64 / aarch64)" ;;
+  esac
+}
+
+extract_native_tar_gz_safe() {
+  _tgz="$1"
+  _dest="$2"
+  command -v tar >/dev/null 2>&1 || die "系统缺少 tar, 无法安全解包原生二进制压缩包"
+  _sz=$(wc -c < "$_tgz" | tr -d '[:space:]')
+  case "$_sz" in
+    ""|*[!0-9]*) die "无法读取压缩包体积: $_tgz" ;;
+  esac
+  if [ "$_sz" -gt 134217728 ]; then
+    die "原生二进制压缩包体积超出 128 MiB 安全上限 (${_sz} bytes)"
+  fi
+  _tar_v=$(tar -tvzf "$_tgz" 2>/dev/null || true)
+  [ -n "$_tar_v" ] || die "无法预检原生二进制压缩包清单: $_tgz"
+  if printf '%s\n' "$_tar_v" | awk '$1 ~ /^[lhcbps]/ { found=1; exit 0 } END { exit !found }'; then
+    die "拒绝包含符号链接、硬链接或特殊设备的压缩包: $_tgz"
+  fi
+  _tar_entries=$(tar -tzf "$_tgz" 2>/dev/null || true)
+  [ -n "$_tar_entries" ] || die "无法读取原生二进制压缩包条目列表: $_tgz"
+  _entry_cnt=$(printf '%s\n' "$_tar_entries" | wc -l | tr -d '[:space:]')
+  if [ "$_entry_cnt" -gt 500 ]; then
+    die "原生二进制压缩包条目数超出 500 安全上限 (${_entry_cnt})"
+  fi
+  printf '%s\n' "$_tar_entries" | while IFS= read -r _entry; do
+    [ -n "$_entry" ] || continue
+    case "$_entry" in
+      /*|\\*|..|../*|*/../*|*/..|*"\\.."*|*"..\\"*)
+        die "拒绝不安全的压缩包路径条目: $_entry"
+        ;;
+    esac
+  done
+  mkdir -p "$_dest"
+  tar -xzf "$_tgz" -C "$_dest"
+  _found_link=$(find "$_dest" -type l 2>/dev/null | head -n 1 || true)
+  if [ -n "$_found_link" ]; then
+    rm -rf "$_dest"
+    die "原生二进制压缩包包含符号链接条目, 已拒绝安装"
+  fi
+}
+
+json_escape_sh() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+write_native_marker_file() {
+  _marker_file="$1"
+  _ver="$2"
+  _ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '1970-01-01T00:00:00Z')
+  cat > "$_marker_file" <<EOF
+{
+  "schemaVersion": 1,
+  "method": "script",
+  "runtime": "native-binary",
+  "tool": "$(json_escape_sh "$TOOL_KEY")",
+  "packageName": "$(json_escape_sh "$PKG_NAME")",
+  "dataDir": "$(json_escape_sh "$DATA_DIR")",
+  "appDir": "$(json_escape_sh "$APP_DIR")",
+  "binPath": "$(json_escape_sh "$BIN_PATH")",
+  "version": "$(json_escape_sh "$_ver")",
+  "updatedAt": "$(json_escape_sh "$_ts")"
+}
+EOF
+}
+
+install_native_binary_tool() {
+  say "准备安装原生二进制 CLI: $PKG_NAME ($BIN_NAME)..."
+  if [ -n "$EXPLICIT_BUN_URL" ]; then
+    warn "原生二进制工具 ($BIN_NAME) 不依赖 Bun/Node 运行时, 已忽略 --bun-url"
+  fi
+  if [ -n "$EXPLICIT_REGISTRY" ]; then
+    warn "原生二进制工具 ($BIN_NAME) 从 GitHub Releases 分发, 已忽略 --registry"
+  fi
+
+  _pkg_ver=""
+  if [ -n "$FROM_TARBALL" ]; then
+    if [ "$FROM_TARBALL_IS_URL" -eq 1 ]; then
+      check_downloader
+      [ -n "$DL_TOOL" ] || die "缺少 curl 或 wget, 无法下载原生二进制压缩包: $FROM_TARBALL"
+      say "→ 正在从自定义直链下载原生压缩包: $FROM_TARBALL..."
+      http_download_with_status "$FROM_TARBALL" "$TMP_ROOT/native.tar.gz" "$TMP_ROOT/tar.code" "application/octet-stream" || \
+        die "下载自定义原生压缩包失败 (HTTP $(cat "$TMP_ROOT/tar.code" 2>/dev/null || printf unknown)): $FROM_TARBALL"
+      _tgz_file="$TMP_ROOT/native.tar.gz"
+    else
+      _tgz_file="$FROM_TARBALL"
+      say "→ 使用本地离线原生压缩包: $_tgz_file"
+    fi
+    if [ -n "$TARBALL_SHA256" ]; then
+      _actual_sha=$(compute_sha256_file "$_tgz_file")
+      if [ "$_actual_sha" != "$TARBALL_SHA256" ]; then
+        die "原生压缩包 SHA-256 校验失败 (期望: $TARBALL_SHA256, 实际: $_actual_sha)"
+      fi
+      say "✓ 原生压缩包 SHA-256 校验通过"
+    fi
+  else
+    check_downloader
+    [ -n "$DL_TOOL" ] || die "缺少 curl 或 wget, 无法访问 GitHub Releases"
+    _triple=$(select_native_rust_triple)
+    _tag=""
+    _clean_ver=""
+    if [ "$TARGET_VERSION" = "latest" ]; then
+      _rel_api="https://api.github.com/repos/${DEFAULT_GITHUB_REPO}/releases?per_page=30"
+      say "→ 正在查询 GitHub Releases 最新版本 (${BIN_NAME}@v*)..."
+      if ! http_download_with_status "$_rel_api" "$TMP_ROOT/releases.json" "$TMP_ROOT/rel.code" "application/vnd.github+json" 15 30; then
+        _rc=$(cat "$TMP_ROOT/rel.code" 2>/dev/null || printf unknown)
+        die "查询 GitHub Releases 失败 (HTTP $_rc): $_rel_api (可改传 --version <ver> 或 --from-tarball <path|url>)"
+      fi
+      _tag=$(tr ',' '\n' < "$TMP_ROOT/releases.json" | sed -n "s/.*\"tag_name\"[[:space:]]*:[[:space:]]*\"\(${BIN_NAME}@v[0-9][A-Za-z0-9._-]*\)\".*/\1/p" | head -n 1 || true)
+      if [ -z "$_tag" ]; then
+        die "GitHub Releases (${DEFAULT_GITHUB_REPO}) 尚未公开发布 ${BIN_NAME}@v* 原生二进制。可传 --from-tarball <path|url> 离线安装, 或通过 Homebrew (`brew install iyowei/tap/${BIN_NAME}`) /源码编译安装。"
+      fi
+      _clean_ver="${_tag#${BIN_NAME}@v}"
+    else
+      _clean_ver="${TARGET_VERSION#${BIN_NAME}@}"
+      _clean_ver="${_clean_ver#v}"
+      _tag="${BIN_NAME}@v${_clean_ver}"
+    fi
+    _pkg_ver="$_clean_ver"
+    _asset_name="${BIN_NAME}-${_clean_ver}-${_triple}.tar.gz"
+    _release_base="https://github.com/${DEFAULT_GITHUB_REPO}/releases/download/${_tag}"
+    _sum_url="${_release_base}/SHA256SUMS"
+    _asset_url="${_release_base}/${_asset_name}"
+
+    say "→ 正在下载校验清单 (${_sum_url})..."
+    http_download_with_status "$_sum_url" "$TMP_ROOT/SHA256SUMS" "$TMP_ROOT/sum.code" "text/plain" 15 30 || \
+      die "下载 SHA256SUMS 失败 (HTTP $(cat "$TMP_ROOT/sum.code" 2>/dev/null || printf unknown)): $_sum_url"
+    _expected_sha=$(parse_shasum_entry "$TMP_ROOT/SHA256SUMS" "$_asset_name")
+    [ -n "$_expected_sha" ] || die "SHA256SUMS 中未找到 ${_asset_name} 的 SHA-256 摘要"
+
+    say "→ 正在下载 ${_asset_name}..."
+    http_download_with_status "$_asset_url" "$TMP_ROOT/native.tar.gz" "$TMP_ROOT/asset.code" "application/octet-stream" 15 180 || \
+      die "下载 ${_asset_name} 失败 (HTTP $(cat "$TMP_ROOT/asset.code" 2>/dev/null || printf unknown)): $_asset_url"
+    _actual_sha=$(compute_sha256_file "$TMP_ROOT/native.tar.gz")
+    if [ "$_actual_sha" != "$_expected_sha" ]; then
+      die "原生二进制下载包 SHA-256 校验失败 (期望: $_expected_sha, 实际: $_actual_sha)"
+    fi
+    say "✓ ${_asset_name} SHA-256 校验通过"
+    _tgz_file="$TMP_ROOT/native.tar.gz"
+  fi
+
+  _unpack_dir="$TMP_ROOT/native-unpacked"
+  extract_native_tar_gz_safe "$_tgz_file" "$_unpack_dir"
+  _found_bin=$(find "$_unpack_dir" -maxdepth 2 -type f -name "$BIN_NAME" | head -n 1 || true)
+  [ -n "$_found_bin" ] || die "解压原生压缩包后未找到可执行文件: $BIN_NAME"
+
+  mkdir -p "$APPS_DIR" "$BIN_DIR"
+  _staging_shell=$(mktemp -d "$APPS_DIR/.staging-${BIN_NAME}.XXXXXX")
+  _staging_dir="$_staging_shell/pkg"
+  mkdir -p "$_staging_dir"
+  _backup_dir="$APPS_DIR/.backup-${BIN_NAME}.$$.$(date +%s 2>/dev/null || printf 0)"
+  rm -rf "$_backup_dir"
+
+  cp "$_found_bin" "$_staging_dir/$BIN_NAME"
+  chmod 0755 "$_staging_dir/$BIN_NAME"
+
+  _probe_ver=$("$_staging_dir/$BIN_NAME" --version 2>/dev/null | head -n 1 || true)
+  [ -n "$_probe_ver" ] || {
+    rm -rf "$_staging_shell"
+    die "解压得到的原生二进制无法在本机正常运行: $_staging_dir/$BIN_NAME"
+  }
+  if [ -z "$_pkg_ver" ]; then
+    _extracted_ver=$(printf '%s' "$_probe_ver" | awk '{for(i=1;i<=NF;i++) if ($i ~ /^v?[0-9]+\.[0-9]+\.[0-9]+/) { sub(/^v/, "", $i); print $i; exit }}')
+    _pkg_ver="${_extracted_ver:-tarball}"
+  fi
+
+  write_native_marker_file "$_staging_dir/.clis-install.json" "$_pkg_ver"
+
+  if [ -d "$APP_DIR" ]; then
+    mv "$APP_DIR" "$_backup_dir"
+  fi
+  if ! mv "$_staging_dir" "$APP_DIR"; then
+    if [ -d "$_backup_dir" ]; then
+      mv "$_backup_dir" "$APP_DIR" || true
+    fi
+    rm -rf "$_staging_shell"
+    die "切换安装目录失败: $APP_DIR"
+  fi
+  rm -rf "$_staging_shell" "$_backup_dir"
+
+  _bin_tmp=$(mktemp "$BIN_DIR/.${BIN_NAME}.bin.XXXXXX")
+  cp "$APP_DIR/$BIN_NAME" "$_bin_tmp"
+  chmod 0755 "$_bin_tmp"
+  mv -f "$_bin_tmp" "$BIN_PATH"
+
+  say ""
+  say "✓ 已完成安装: $PKG_NAME@$_pkg_ver"
+  say "  入口命令: $BIN_PATH"
+  say "  安装目录: $APP_DIR"
+  say "  运行引擎: 原生二进制 (零 Bun / Node / Python 运行时依赖)"
+  check_path_guidance
+}
+
 main() {
   parse_args "$@"
   if [ "$SHOW_HELP" -eq 1 ]; then
@@ -2222,6 +2474,11 @@ main() {
 
   TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/clis-install.XXXXXX")
   trap 'rm -rf "$TMP_ROOT"' EXIT INT TERM
+
+  if [ "$TOOL_RUNTIME" = "native-binary" ]; then
+    install_native_binary_tool
+    exit 0
+  fi
 
   say "准备安装 $PKG_NAME ($BIN_NAME)..."
   detect_existing_runtime

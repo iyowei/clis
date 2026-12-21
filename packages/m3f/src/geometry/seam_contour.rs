@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
@@ -70,66 +71,64 @@ fn quant_pt(x: f64, y: f64) -> (i64, i64) {
     ((x * 1e4).round() as i64, (y * 1e4).round() as i64)
 }
 
-pub fn slice_triangles_at_z(tris: &[[[f64; 3]; 3]], z_plane: f64) -> Vec<Vec<(f64, f64)>> {
-    let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::new();
-
-    for tri in tris {
-        let a = tri[0];
-        let b = tri[1];
-        let c = tri[2];
-        let zmin = a[2].min(b[2]).min(c[2]);
-        let zmax = a[2].max(b[2]).max(c[2]);
-        if z_plane < zmin || z_plane > zmax || (zmax - zmin) < 1e-12 {
-            continue;
-        }
-
-        let verts = [a, b, c];
-        let above = [a[2] >= z_plane, b[2] >= z_plane, c[2] >= z_plane];
-        let n_above = above.iter().filter(|&&f| f).count();
-        if n_above == 0 || n_above == 3 {
-            continue;
-        }
-
-        let mut cross_pts: [(f64, f64); 2] = [(0.0, 0.0); 2];
-        let mut ci = 0usize;
-        for e in 0..3 {
-            let p0 = verts[e];
-            let p1 = verts[(e + 1) % 3];
-            if above[e] != above[(e + 1) % 3] {
-                let dz = p1[2] - p0[2];
-                if dz.abs() < 1e-12 {
-                    continue;
-                }
-                let t = ((z_plane - p0[2]) / dz).clamp(0.0, 1.0);
-                if ci < 2 {
-                    cross_pts[ci] = (p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]));
-                    ci += 1;
-                }
+#[inline]
+fn intersect_tri_at_z(
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    z_plane: f64,
+) -> Option<((f64, f64), (f64, f64))> {
+    let zmin = a[2].min(b[2]).min(c[2]);
+    let zmax = a[2].max(b[2]).max(c[2]);
+    if z_plane < zmin || z_plane > zmax || (zmax - zmin) < 1e-12 {
+        return None;
+    }
+    let verts = [a, b, c];
+    let above = [a[2] >= z_plane, b[2] >= z_plane, c[2] >= z_plane];
+    let n_above = above.iter().filter(|&&f| f).count();
+    if n_above == 0 || n_above == 3 {
+        return None;
+    }
+    let mut cross_pts: [(f64, f64); 2] = [(0.0, 0.0); 2];
+    let mut ci = 0usize;
+    for e in 0..3 {
+        let p0 = verts[e];
+        let p1 = verts[(e + 1) % 3];
+        if above[e] != above[(e + 1) % 3] {
+            let dz = p1[2] - p0[2];
+            if dz.abs() < 1e-12 {
+                continue;
+            }
+            let t = ((z_plane - p0[2]) / dz).clamp(0.0, 1.0);
+            if ci < 2 {
+                cross_pts[ci] = (p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]));
+                ci += 1;
             }
         }
-        if ci != 2 {
-            continue;
-        }
-        let mut p0 = cross_pts[0];
-        let mut p1 = cross_pts[1];
-        if (p1.0 - p0.0).hypot(p1.1 - p0.1) < 1e-7 {
-            continue;
-        }
-
-        let n = cross3(sub3(b, a), sub3(c, a));
-        let tx = p1.0 - p0.0;
-        let ty = p1.1 - p0.1;
-        if tx * n[1] - ty * n[0] > 0.0 {
-            std::mem::swap(&mut p0, &mut p1);
-        }
-        segs.push((p0, p1));
     }
+    if ci != 2 {
+        return None;
+    }
+    let mut p0 = cross_pts[0];
+    let mut p1 = cross_pts[1];
+    if (p1.0 - p0.0).hypot(p1.1 - p0.1) < 1e-7 {
+        return None;
+    }
+    let n = cross3(sub3(b, a), sub3(c, a));
+    let tx = p1.0 - p0.0;
+    let ty = p1.1 - p0.1;
+    if tx * n[1] - ty * n[0] > 0.0 {
+        std::mem::swap(&mut p0, &mut p1);
+    }
+    Some((p0, p1))
+}
 
+fn stitch_segments_into_loops(segs: Vec<((f64, f64), (f64, f64))>) -> Vec<Vec<(f64, f64)>> {
     if segs.is_empty() {
         return Vec::new();
     }
-
-    let mut adj: FxHashMap<(i64, i64), Vec<usize>> = FxHashMap::default();
+    let mut adj: FxHashMap<(i64, i64), Vec<usize>> =
+        FxHashMap::with_capacity_and_hasher(segs.len(), Default::default());
     for (idx, &(p0, _)) in segs.iter().enumerate() {
         adj.entry(quant_pt(p0.0, p0.1)).or_default().push(idx);
     }
@@ -182,6 +181,52 @@ pub fn slice_triangles_at_z(tris: &[[[f64; 3]; 3]], z_plane: f64) -> Vec<Vec<(f6
     loops
 }
 
+pub fn slice_triangles_at_z(tris: &[[[f64; 3]; 3]], z_plane: f64) -> Vec<Vec<(f64, f64)>> {
+    let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    for tri in tris {
+        if let Some(seg) = intersect_tri_at_z(tri[0], tri[1], tri[2], z_plane) {
+            segs.push(seg);
+        }
+    }
+    stitch_segments_into_loops(segs)
+}
+
+pub fn slice_triangle_subset_at_z(
+    tris: &[[[f64; 3]; 3]],
+    indices: &[usize],
+    z_plane: f64,
+) -> Vec<Vec<(f64, f64)>> {
+    let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::with_capacity(indices.len());
+    for &ti in indices {
+        let tri = tris[ti];
+        if let Some(seg) = intersect_tri_at_z(tri[0], tri[1], tri[2], z_plane) {
+            segs.push(seg);
+        }
+    }
+    stitch_segments_into_loops(segs)
+}
+
+pub fn slice_indexed_subset_at_z(
+    verts: &[[f64; 3]],
+    faces: &[[u32; 3]],
+    indices: &[usize],
+    z_plane: f64,
+) -> Vec<Vec<(f64, f64)>> {
+    let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::with_capacity(indices.len());
+    for &ti in indices {
+        let [u0, u1, u2] = faces[ti];
+        if let Some(seg) = intersect_tri_at_z(
+            verts[u0 as usize],
+            verts[u1 as usize],
+            verts[u2 as usize],
+            z_plane,
+        ) {
+            segs.push(seg);
+        }
+    }
+    stitch_segments_into_loops(segs)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn analyze_mesh_seam_contours_core(
     tris: &[[[f64; 3]; 3]],
@@ -223,10 +268,32 @@ pub fn analyze_mesh_seam_contours_core(
     let mut overhang_area = vec![0.0_f64; n_slices];
     let mut bridge_area = vec![0.0_f64; n_slices];
 
-    for tri in tris {
+    let slice_zs: Vec<f64> = (0..n_slices)
+        .map(|k| {
+            let mut zk = z_min + (k as f64 + 0.5) * step + 1.37e-4;
+            if zk >= z_max - 1e-4 {
+                zk = z_min + (k as f64 + 0.5) * step - 1.37e-4;
+            }
+            zk.clamp(z_min + 1e-5, z_max - 1e-5)
+        })
+        .collect();
+
+    let mut buckets: Vec<Vec<usize>> = (0..n_slices).map(|_| Vec::new()).collect();
+    for (ti, tri) in tris.iter().enumerate() {
         let a = tri[0];
         let b = tri[1];
         let c = tri[2];
+        let tz_min = a[2].min(b[2]).min(c[2]);
+        let tz_max = a[2].max(b[2]).max(c[2]);
+        if tz_max - tz_min >= 1e-12 {
+            let mut k = (((tz_min - z_min) / step).floor() as isize - 1).max(0) as usize;
+            while k < n_slices && slice_zs[k] <= tz_max {
+                if slice_zs[k] >= tz_min {
+                    buckets[k].push(ti);
+                }
+                k += 1;
+            }
+        }
         let cr = cross3(sub3(b, a), sub3(c, a));
         let mag = norm3(cr);
         if mag < 1e-12 {
@@ -251,77 +318,74 @@ pub fn analyze_mesh_seam_contours_core(
         }
     }
 
-    let mut slices: Vec<SliceContourMetrics> = Vec::with_capacity(n_slices);
-    for k in 0..n_slices {
-        let mut zk = z_min + (k as f64 + 0.5) * step + 1.37e-4;
-        if zk >= z_max - 1e-4 {
-            zk = z_min + (k as f64 + 0.5) * step - 1.37e-4;
-        }
-        zk = zk.clamp(z_min + 1e-5, z_max - 1e-5);
+    let mut slices: Vec<SliceContourMetrics> = (0..n_slices)
+        .into_par_iter()
+        .map(|k| {
+            let zk = slice_zs[k];
+            let loops = slice_triangle_subset_at_z(tris, &buckets[k], zk);
+            let mut outer_count = 0usize;
+            let mut hole_count = 0usize;
+            let mut p_outer_sum = 0.0_f64;
+            let mut area_outer_sum = 0.0_f64;
+            let mut theta_min_outer = 180.0_f64;
+            let mut theta_p05_outer = 180.0_f64;
+            let mut theta_all_min = 180.0_f64;
+            let mut concave_cnt = 0usize;
+            let mut convex_cnt = 0usize;
 
-        let loops = slice_triangles_at_z(tris, zk);
-        let mut outer_count = 0usize;
-        let mut hole_count = 0usize;
-        let mut p_outer_sum = 0.0_f64;
-        let mut area_outer_sum = 0.0_f64;
-        let mut theta_min_outer = 180.0_f64;
-        let mut theta_p05_outer = 180.0_f64;
-        let mut theta_all_min = 180.0_f64;
-        let mut concave_cnt = 0usize;
-        let mut convex_cnt = 0usize;
-
-        for lp in &loops {
-            let ca = analyze_closed_polygon_corners(lp, angle_threshold_deg, 0.02);
-            if ca.perimeter_mm < 1e-4 {
-                continue;
-            }
-            if ca.signed_area_mm2 > 0.0 {
-                outer_count += 1;
-                p_outer_sum += ca.perimeter_mm;
-                area_outer_sum += ca.signed_area_mm2;
-                if ca.theta_min_deg < theta_min_outer {
-                    theta_min_outer = ca.theta_min_deg;
+            for lp in &loops {
+                let ca = analyze_closed_polygon_corners(lp, angle_threshold_deg, 0.02);
+                if ca.perimeter_mm < 1e-4 {
+                    continue;
                 }
-                if ca.theta_p05_deg < theta_p05_outer {
-                    theta_p05_outer = ca.theta_p05_deg;
-                }
-                if ca.theta_min_deg < theta_all_min {
-                    theta_all_min = ca.theta_min_deg;
-                }
-                concave_cnt += ca.concave_tuck_corners.len();
-                convex_cnt += ca.convex_tuck_corners.len();
-            } else {
-                hole_count += 1;
-                if check_holes && ca.theta_min_deg < theta_all_min {
-                    theta_all_min = ca.theta_min_deg;
+                if ca.signed_area_mm2 > 0.0 {
+                    outer_count += 1;
+                    p_outer_sum += ca.perimeter_mm;
+                    area_outer_sum += ca.signed_area_mm2;
+                    if ca.theta_min_deg < theta_min_outer {
+                        theta_min_outer = ca.theta_min_deg;
+                    }
+                    if ca.theta_p05_deg < theta_p05_outer {
+                        theta_p05_outer = ca.theta_p05_deg;
+                    }
+                    if ca.theta_min_deg < theta_all_min {
+                        theta_all_min = ca.theta_min_deg;
+                    }
+                    concave_cnt += ca.concave_tuck_corners.len();
+                    convex_cnt += ca.convex_tuck_corners.len();
+                } else {
+                    hole_count += 1;
+                    if check_holes && ca.theta_min_deg < theta_all_min {
+                        theta_all_min = ca.theta_min_deg;
+                    }
                 }
             }
-        }
 
-        let step_thresh = 6.0_f64.max(0.03 * area_outer_sum);
-        let has_step = horiz_area[k] > step_thresh;
-        let has_ov_br = overhang_area[k] > 2.0 || bridge_area[k] > 1.0;
+            let step_thresh = 6.0_f64.max(0.03 * area_outer_sum);
+            let has_step = horiz_area[k] > step_thresh;
+            let has_ov_br = overhang_area[k] > 2.0 || bridge_area[k] > 1.0;
 
-        slices.push(SliceContourMetrics {
-            z_mm: (zk * 1000.0).round() / 1000.0,
-            outer_loop_count: outer_count,
-            hole_loop_count: hole_count,
-            p_outer_mm: p_outer_sum,
-            area_outer_mm2: area_outer_sum,
-            theta_min_deg: theta_min_outer,
-            theta_p05_deg: theta_p05_outer,
-            theta_all_min_deg: theta_all_min,
-            concave_tuck_count: concave_cnt,
-            convex_tuck_count: convex_cnt,
-            has_horizontal_step: has_step,
-            has_overhang_or_bridge: has_ov_br,
-            has_topology_change: false,
-            has_area_or_perimeter_jump: false,
-            is_interrupted: has_step || has_ov_br,
-            buffered_interrupted: false,
-            recommended_branch: BRANCH_CONDITIONAL_SCARF.into(),
-        });
-    }
+            SliceContourMetrics {
+                z_mm: (zk * 1000.0).round() / 1000.0,
+                outer_loop_count: outer_count,
+                hole_loop_count: hole_count,
+                p_outer_mm: p_outer_sum,
+                area_outer_mm2: area_outer_sum,
+                theta_min_deg: theta_min_outer,
+                theta_p05_deg: theta_p05_outer,
+                theta_all_min_deg: theta_all_min,
+                concave_tuck_count: concave_cnt,
+                convex_tuck_count: convex_cnt,
+                has_horizontal_step: has_step,
+                has_overhang_or_bridge: has_ov_br,
+                has_topology_change: false,
+                has_area_or_perimeter_jump: false,
+                is_interrupted: has_step || has_ov_br,
+                buffered_interrupted: false,
+                recommended_branch: BRANCH_CONDITIONAL_SCARF.into(),
+            }
+        })
+        .collect();
 
     for k in 1..slices.len() {
         let topo_chg = slices[k].outer_loop_count != slices[k - 1].outer_loop_count
@@ -589,45 +653,52 @@ pub fn analyze_3mf_seam_contours(
     angle_threshold_deg: f64,
     smooth_threshold_deg: f64,
 ) -> Result<BTreeMap<i64, MeshSeamContourAnalysis>, String> {
-    let mut out = BTreeMap::new();
-    for (&oid, mesh) in &ctx.object_world_meshes {
-        if let Some(tset) = object_ids
-            && !tset.contains(&oid)
-        {
-            continue;
-        }
-        let mut tris: Vec<[[f64; 3]; 3]> = Vec::with_capacity(mesh.tris.len());
-        for &[i0, i1, i2] in &mesh.tris {
-            if let (Some(&a), Some(&b), Some(&c)) = (
-                mesh.verts.get(i0 as usize),
-                mesh.verts.get(i1 as usize),
-                mesh.verts.get(i2 as usize),
-            ) {
-                tris.push([a, b, c]);
+    let targets: Vec<(i64, &crate::archive::MeshData)> = ctx
+        .object_world_meshes
+        .iter()
+        .filter(|(oid, _)| object_ids.is_none_or(|tset| tset.contains(oid)))
+        .map(|(&oid, mesh)| (oid, mesh))
+        .collect();
+    let results: Result<Vec<Option<(i64, MeshSeamContourAnalysis)>>, String> = targets
+        .into_par_iter()
+        .map(|(oid, mesh)| {
+            let mut tris: Vec<[[f64; 3]; 3]> = Vec::with_capacity(mesh.tris.len());
+            for &[i0, i1, i2] in &mesh.tris {
+                if let (Some(&a), Some(&b), Some(&c)) = (
+                    mesh.verts.get(i0 as usize),
+                    mesh.verts.get(i1 as usize),
+                    mesh.verts.get(i2 as usize),
+                ) {
+                    tris.push([a, b, c]);
+                }
             }
-        }
-        if tris.is_empty() {
-            continue;
-        }
-        let mut rep = analyze_mesh_seam_contours_core(
-            &tris,
-            z_step_mm,
-            angle_threshold_deg,
-            smooth_threshold_deg,
-            60.0,
-            320.0,
-            4.0,
-            1.0,
-            true,
-        )?;
-        rep.object_id = Some(oid);
-        rep.object_name = ctx
-            .model_settings
-            .objects
-            .get(&oid)
-            .map(|o| o.name.clone())
-            .unwrap_or_else(|| format!("object_{oid}"));
-        out.insert(oid, rep);
+            if tris.is_empty() {
+                return Ok(None);
+            }
+            let mut rep = analyze_mesh_seam_contours_core(
+                &tris,
+                z_step_mm,
+                angle_threshold_deg,
+                smooth_threshold_deg,
+                60.0,
+                320.0,
+                4.0,
+                1.0,
+                true,
+            )?;
+            rep.object_id = Some(oid);
+            rep.object_name = ctx
+                .model_settings
+                .objects
+                .get(&oid)
+                .map(|o| o.name.clone())
+                .unwrap_or_else(|| format!("object_{oid}"));
+            Ok(Some((oid, rep)))
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    for entry in results?.into_iter().flatten() {
+        out.insert(entry.0, entry.1);
     }
     Ok(out)
 }

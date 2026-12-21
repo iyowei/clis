@@ -13,10 +13,12 @@ use serde_json::Value;
 
 use crate::archive::context::ThreeMFArchiveContext;
 use crate::archive::interop::{
-    InteropCheckOptions, MAX_3MF_BYTES_DEFAULT, ThreeMFInteropReport, audit_3mf_interop_bytes,
+    InteropCheckOptions, MAX_3MF_BYTES_DEFAULT, ThreeMFInteropReport, audit_3mf_interop_bundle,
 };
 use crate::archive::xml::parse_safe_xml;
-use crate::geometry::mesh_integrity::audit_3mf_mesh_structural_integrity;
+use crate::geometry::mesh_integrity::{
+    IndexedMeshIntegrityReport, audit_3mf_mesh_structural_integrity,
+};
 use crate::geometry::seam_contour::analyze_3mf_seam_contours;
 use crate::geometry::surface_patterns::{
     IRN_INSET_RANGE_MM, IRN_SPACING_RANGE_MM, audit_bottom_surface_pattern_carriers,
@@ -1041,18 +1043,24 @@ pub fn audit_bambu_3mf_static_bytes(
     ironing_scenario: &str,
     enclosure_state: Option<&str>,
 ) -> Result<BambuStaticAuditReport, String> {
-    let interop_rep = if pol.enforce_3mf_interop {
+    let (interop_rep, ctx_res) = if pol.enforce_3mf_interop {
         let opts = InteropCheckOptions {
             max_uncompressed_bytes: pol.max_uncompressed_bytes,
             ..Default::default()
         };
         let label = archive_path.to_string_lossy();
-        Some(audit_3mf_interop_bytes(&label, raw.to_vec(), &opts))
+        let bundle = audit_3mf_interop_bundle(&label, raw.to_vec(), &opts, true);
+        let ir = bundle.report.clone();
+        let ctx_r = ThreeMFArchiveContext::from_interop_bundle(archive_path.to_path_buf(), bundle);
+        (Some(ir), ctx_r)
     } else {
-        None
+        (
+            None,
+            ThreeMFArchiveContext::from_bytes(archive_path.to_path_buf(), raw.to_vec()),
+        )
     };
 
-    let ctx = match ThreeMFArchiveContext::from_bytes(archive_path.to_path_buf(), raw.to_vec()) {
+    let ctx = match ctx_res {
         Ok(c) => c,
         Err(exc) => {
             let err_list = if let Some(ref ir) = interop_rep
@@ -2552,7 +2560,7 @@ pub fn audit_bambu_3mf_static_bytes(
                         v < SCARF_MIN_LENGTH_MM - 1e-6 || v > SCARF_MAX_LENGTH_MM + 1e-6
                     }) {
                         out.push(format!(
-                            "{label} 偷改 seam_slope_min_length={ml_s:?} 越出 [{SCARF_MIN_LENGTH_MM}, {SCARF_MAX_LENGTH_MM}] mm (SC-09h 拦截)"
+                            "{label} 偷改 seam_slope_min_length='{ml_s}' 越出 [{SCARF_MIN_LENGTH_MM}, {SCARF_MAX_LENGTH_MM}] mm (SC-09h 拦截)"
                         ));
                     }
                 }
@@ -4978,8 +4986,8 @@ pub fn audit_bambu_3mf_static_bytes(
                 Some(amb),
                 Some(max_part_z_mm),
                 None,
-                false,
-                0.0,
+                true,
+                18.0,
                 "unknown",
                 eff_bed_t,
                 6.0,
@@ -5213,6 +5221,7 @@ pub fn audit_bambu_3mf_static_bytes(
         || pol.enforce_infill_wall_overlap_floor
         || pol.enforce_3mf_mesh_structural_integrity;
 
+    let mut precomputed_mesh_integrity: Option<BTreeMap<i64, IndexedMeshIntegrityReport>> = None;
     if pillar_a_active {
         let g_lh_str = parse_float_val(ps.get("layer_height")).unwrap_or(0.20);
         let g_h1_str = parse_float_val(ps.get("initial_layer_print_height")).unwrap_or(g_lh_str);
@@ -5895,7 +5904,10 @@ pub fn audit_bambu_3mf_static_bytes(
             match audit_3mf_mesh_structural_integrity(
                 &ctx, noz_d_brg, &brim_type, brim_w_val, 1.0, 0.10, 1.0, true, 2000, None,
             ) {
-                Ok(mesh_rep) => failures.extend(mesh_rep.failures),
+                Ok(mesh_rep) => {
+                    failures.extend(mesh_rep.failures);
+                    precomputed_mesh_integrity = Some(mesh_rep.raw_by_object_id);
+                }
                 Err(exc) => failures.push(format!(
                     "STR-07: 3MF 内嵌网格结构完整性体检异常 (fail-closed): {exc}"
                 )),
@@ -7279,6 +7291,7 @@ pub fn audit_bambu_3mf_static_bytes(
         max_inner_wall_core_temp_drop_c: pol.max_inner_wall_core_temp_drop_c,
         forbid_brim: pol.forbid_brim,
         ambient,
+        precomputed_mesh_integrity: precomputed_mesh_integrity.as_ref(),
     };
     let six_rep = audit_six_pillars_static(&ctx, &six_opts);
     for sf_msg in &six_rep.failures {

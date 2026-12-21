@@ -32,7 +32,9 @@ use crate::physics::materials::{
     BUILD_PLATE_PROFILES, brand_material_profiles, fdm_material_profiles, get_material_profile,
 };
 use crate::physics::mechanics_speed::{
-    SafeSpeedParams, solve_overhang_cooling_coupling, solve_safe_speed_budget,
+    SafeSpeedParams, calc_post_bridge_dwell_recovery_speed, calc_vlh_min_safe_layer_height_mm,
+    calc_vlh_scarf_clearance_override, calc_vlh_squeeze_speed_cap, calc_vlh_thin_layer_widths,
+    solve_multi_vlh_stack_plan, solve_overhang_cooling_coupling, solve_safe_speed_budget,
     solve_tipping_stability_margin, solve_warping_risk_budget,
 };
 use crate::physics::thermal_bridge::{
@@ -303,6 +305,17 @@ fn localize_preflight_report_en(
 }
 
 pub fn execute(parsed: &ParsedCli) -> ExecOutput {
+    if parsed.jobs > 0
+        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
+            .num_threads(parsed.jobs)
+            .build()
+    {
+        return pool.install(|| execute_inner(parsed));
+    }
+    execute_inner(parsed)
+}
+
+fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
     let resolved = resolve_lang_detail(parsed.lang_override);
     let lang = resolved.locale;
     let json_mode = parsed.json;
@@ -342,11 +355,13 @@ pub fn execute(parsed: &ParsedCli) -> ExecOutput {
             plate,
             slicer_bin,
             fail_on_dropped_keys,
+            ignore_prefixes,
         } => run_roundtrip(
             file,
             *plate,
             slicer_bin.as_deref(),
             *fail_on_dropped_keys,
+            ignore_prefixes,
             lang,
             json_mode,
         ),
@@ -615,14 +630,21 @@ fn run_roundtrip(
     plate: i32,
     slicer_bin: Option<&Path>,
     fail_on_dropped_keys: bool,
+    ignore_prefixes: &[String],
     lang: Lang,
     json_mode: bool,
 ) -> ExecOutput {
+    let custom_refs: Vec<&str> = ignore_prefixes.iter().map(|s| s.as_str()).collect();
+    let effective_prefixes: &[&str] = if custom_refs.is_empty() {
+        DEFAULT_ROUNDTRIP_IGNORE_PREFIXES
+    } else {
+        &custom_refs
+    };
     match audit_bambu_config_roundtrip(
         file,
         plate,
         slicer_bin,
-        DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
+        effective_prefixes,
         fail_on_dropped_keys,
     ) {
         Ok(rep) => {
@@ -757,6 +779,35 @@ fn resolve_policy_for_audit(
     lang: Lang,
     json_mode: bool,
 ) -> Result<(BambuAuditPolicy, String), CliError> {
+    if let Some(ref pol_path) = args.policy_json {
+        let raw = crate::io_util::read_bounded_bytes(pol_path, 1024 * 1024).map_err(|e| {
+            CliError::invalid_arg(
+                lang.pick(
+                    &format!("无法读取 --policy-json {}: {e}", pol_path.display()),
+                    &format!("failed to read --policy-json {}: {e}", pol_path.display()),
+                ),
+                json_mode,
+            )
+        })?;
+        let mut pol: BambuAuditPolicy = serde_json::from_slice(&raw).map_err(|e| {
+            CliError::invalid_arg(
+                lang.pick(
+                    &format!("--policy-json JSON 解析失败: {e}"),
+                    &format!("invalid --policy-json payload: {e}"),
+                ),
+                json_mode,
+            )
+        })?;
+        if args.roundtrip {
+            pol.verify_config_roundtrip = true;
+        }
+        let prof_name = args
+            .profile
+            .as_deref()
+            .map(|p| p.trim().to_ascii_uppercase())
+            .unwrap_or_else(|| "CUSTOM".to_string());
+        return Ok((pol, prof_name));
+    }
     let rt_override = args.roundtrip.then_some(true);
     if let Some(ref pkg) = args.package {
         if let Some(ref p) = args.profile {
@@ -802,7 +853,32 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         args.track.as_str(),
         "production" | "production_strict" | "repo_production"
     );
-    let ambient = if args.offline {
+    let ambient = if let Some(ref amb_path) = args.ambient_json {
+        let raw = match crate::io_util::read_bounded_bytes(amb_path, 64 * 1024) {
+            Ok(b) => b,
+            Err(e) => {
+                return err_for_lang(
+                    "INVALID_ARGUMENT",
+                    &format!("无法读取 --ambient-json {}: {e}", amb_path.display()),
+                    1,
+                    lang,
+                    json_mode,
+                );
+            }
+        };
+        match serde_json::from_slice::<AmbientEnvironment>(&raw) {
+            Ok(a) => a,
+            Err(e) => {
+                return err_for_lang(
+                    "INVALID_ARGUMENT",
+                    &format!("--ambient-json JSON 解析失败: {e}"),
+                    1,
+                    lang,
+                    json_mode,
+                );
+            }
+        }
+    } else if args.offline {
         AmbientEnvironment::nominal()
     } else {
         fetch_or_resolve_ambient_environment(None, false, None, None)
@@ -847,6 +923,8 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                         "passed": full.passed,
                         "exit_code": code,
                         "archive_path": args.file.display().to_string(),
+                        "archive_sha256": full.archive_sha256,
+                        "slicer_version": full.slicer_version,
                         "static_report": full.static_report,
                         "plates": full.plates,
                         "config_roundtrip": full.config_roundtrip,
@@ -884,7 +962,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             };
         }
 
-        let irn_sc = args.ironing_scenario.as_deref().unwrap_or("");
+        let irn_sc = args.ironing_scenario.as_deref().unwrap_or("slide");
         let rep = match audit_bambu_3mf_static(
             &args.file,
             Some(&pol),
@@ -970,9 +1048,14 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         };
     }
 
-    // Track 2: universal_preflight
+    // Track 2: universal_preflight (or preflight_production -> repo_production)
+    let preflight_track = if args.track == "preflight_production" {
+        "repo_production"
+    } else {
+        "universal_preflight"
+    };
     let opts = PreflightOptions {
-        track: "universal_preflight",
+        track: preflight_track,
         context_path: args.context.as_deref(),
         package_dir: args.package_dir.as_deref(),
         enclosure_state: args.enclosure.as_deref(),
@@ -1208,8 +1291,9 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         fetch_or_resolve_ambient_environment(None, false, None, None)
     };
 
-    let result: Result<Value, String> = match args.solver.as_str() {
-        "ilf" => {
+    let norm_solver = args.solver.replace('_', "-");
+    let result: Result<Value, String> = match norm_solver.as_str() {
+        "ilf" | "initial-layer-flow" => {
             let mut p = InitialLayerFlowParams::defaults_for(&args.material, &args.bed_type);
             p.nozzle_diameter_mm = args.nozzle_diameter_mm;
             p.initial_layer_line_width_mm = args.line_width_mm;
@@ -1233,7 +1317,103 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             Some(&amb),
         )
         .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
-        "speed" => {
+        "vlh-safe-speed" | "vlh" => (|| -> Result<Value, String> {
+            let eval_h = if args.heights_mm.is_some() {
+                args.heights_mm
+                    .as_ref()
+                    .and_then(|hs| hs.iter().copied().reduce(f64::min))
+                    .unwrap_or(0.12)
+            } else if (args.layer_height_mm - 0.20).abs() > 1e-6 {
+                args.layer_height_mm
+            } else {
+                0.12
+            };
+            let heights = args.heights_mm.clone().unwrap_or_else(|| {
+                if (eval_h - 0.20).abs() > 1e-6 {
+                    vec![0.20, eval_h]
+                } else {
+                    vec![0.20, 0.12]
+                }
+            });
+            let stack = solve_multi_vlh_stack_plan(
+                &args.material,
+                &heights,
+                args.nozzle_diameter_mm,
+                &args.bed_type,
+                None,
+                args.line_width_mm,
+                0.45,
+                0.45,
+                0.45,
+                1.35,
+                1.45,
+                0.20,
+                Some(&amb),
+            )?;
+            let h_min_safe =
+                calc_vlh_min_safe_layer_height_mm(&args.material, args.nozzle_diameter_mm)?;
+            let sqz_ow = calc_vlh_squeeze_speed_cap(
+                &args.material,
+                eval_h,
+                args.nozzle_diameter_mm,
+                "outer_wall",
+            )?;
+            let sqz_iw = calc_vlh_squeeze_speed_cap(
+                &args.material,
+                eval_h,
+                args.nozzle_diameter_mm,
+                "inner_wall",
+            )?;
+            let sqz_sol = calc_vlh_squeeze_speed_cap(
+                &args.material,
+                eval_h,
+                args.nozzle_diameter_mm,
+                "internal_solid",
+            )?;
+            let sqz_sp = calc_vlh_squeeze_speed_cap(
+                &args.material,
+                eval_h,
+                args.nozzle_diameter_mm,
+                "sparse_infill",
+            )?;
+            let thin_w = calc_vlh_thin_layer_widths(
+                &args.material,
+                eval_h,
+                args.nozzle_diameter_mm,
+                args.line_width_mm,
+                0.45,
+                0.45,
+                0.45,
+            )?;
+            let scarf_ov =
+                calc_vlh_scarf_clearance_override(&args.material, eval_h, args.nozzle_diameter_mm)?;
+            let dwell_rec_v = calc_post_bridge_dwell_recovery_speed(
+                &args.material,
+                args.layer_height_mm,
+                args.nozzle_diameter_mm,
+                0.36,
+            )?;
+            Ok(json!({
+                "material_id": args.material,
+                "nozzle_diameter_mm": args.nozzle_diameter_mm,
+                "evaluated_thin_height_mm": eval_h,
+                "min_safe_layer_height_mm": h_min_safe,
+                "squeeze_speed_caps_mm_s": {
+                    "outer_wall": sqz_ow,
+                    "inner_wall": sqz_iw,
+                    "internal_solid": sqz_sol,
+                    "sparse_infill": sqz_sp,
+                },
+                "thin_layer_widths_mm": thin_w,
+                "scarf_clearance_override": scarf_ov.map(|(iw, sh)| json!({
+                    "seam_slope_inner_walls": iw,
+                    "seam_slope_start_height": sh,
+                })),
+                "post_bridge_dwell_recovery_speed_mm_s": dwell_rec_v,
+                "multi_vlh_stack_plan": stack,
+            }))
+        })(),
+        "speed" | "safe-speed" => {
             let mut p = SafeSpeedParams::defaults_for(&args.material);
             p.layer_height_mm = args.layer_height_mm;
             p.outer_wall_line_width_mm = args.line_width_mm;
@@ -1242,7 +1422,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             solve_safe_speed_budget(&p)
                 .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
         }
-        "scarf" => derive_scarf_physics_closed_form(
+        "scarf" | "scarf-seam" => derive_scarf_physics_closed_form(
             &args.material,
             args.layer_height_mm,
             None,
@@ -1296,7 +1476,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             )
             .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
         }
-        "overhang" => solve_overhang_cooling_coupling(
+        "overhang" | "overhang-cooling" => solve_overhang_cooling_coupling(
             &args.material,
             args.angle_deg,
             args.layer_height_mm,
@@ -1310,7 +1490,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             Some(&amb),
         )
         .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
-        "adhesion" => {
+        "adhesion" | "interlayer-adhesion" => {
             let mut p = InterlayerAdhesionWindowParams::default_for(&args.material);
             p.nozzle_temp_c = args.nozzle_temp_c;
             p.bed_temp_c = args.bed_temp_c;
@@ -1371,7 +1551,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 }))
             })
         }
-        "buildup" => solve_anti_buildup_process_budget(
+        "buildup" | "anti-buildup" => solve_anti_buildup_process_budget(
             &args.material,
             args.nozzle_diameter_mm,
             args.layer_height_mm,

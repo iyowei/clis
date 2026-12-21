@@ -114,7 +114,7 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
     expect(rootSh).toContain('--bun-url');
     expect(rootSh).toContain('--registry');
     expect(rootSh).toContain('--from-tarball');
-    for (const tool of bunTools) {
+    for (const tool of manifest.tools) {
       expect(rootSh).toContain(`${tool.envPrefix}_INSTALLER_URL`);
     }
     expect(rootSh).not.toContain('gh-proxy.com');

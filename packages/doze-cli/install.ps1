@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $Tool = 'doze'
 $AllowedTools = @('doze', 'doze-cli', '@iyowei/doze-cli')
 $InstallerUrl = 'https://raw.githubusercontent.com/iyowei/clis/main/install.ps1'

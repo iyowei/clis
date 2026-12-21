@@ -1,10 +1,11 @@
 use std::f64::consts::PI;
 
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::geom_common::{cross3, norm3, simplify_closed_polygon_rdp, sub3};
-use crate::geometry::seam_contour::slice_triangles_at_z;
+use crate::geometry::seam_contour::slice_indexed_subset_at_z;
 
 const TSP_MIN_CIRCULARITY: f64 = 0.96;
 const TSP_MAX_RADIAL_RUNOUT: f64 = 0.04;
@@ -837,10 +838,10 @@ pub fn analyze_delamination_contour_core(
         }
     }
     let n_verts = verts.len();
-    let mut tris: Vec<[[f64; 3]; 3]> = Vec::with_capacity(faces.len());
     let mut z_min = f64::INFINITY;
     let mut z_max = f64::NEG_INFINITY;
     let mut horiz_step_faces: Vec<(f64, f64, f64)> = Vec::new();
+    let mut face_z_bounds: Vec<(f64, f64)> = Vec::with_capacity(faces.len());
 
     for &[u0, u1, u2] in faces {
         let (i0, i1, i2) = (u0 as usize, u1 as usize, u2 as usize);
@@ -852,14 +853,15 @@ pub fn analyze_delamination_contour_core(
         let a = verts[i0];
         let b = verts[i1];
         let c = verts[i2];
-        for p in [a, b, c] {
-            if p[2] < z_min {
-                z_min = p[2];
-            }
-            if p[2] > z_max {
-                z_max = p[2];
-            }
+        let tz_min = a[2].min(b[2]).min(c[2]);
+        let tz_max = a[2].max(b[2]).max(c[2]);
+        if tz_min < z_min {
+            z_min = tz_min;
         }
+        if tz_max > z_max {
+            z_max = tz_max;
+        }
+        face_z_bounds.push((tz_min, tz_max));
         let cr = cross3(sub3(b, a), sub3(c, a));
         let mag = norm3(cr);
         if mag >= 1e-12 {
@@ -869,7 +871,6 @@ pub fn analyze_delamination_contour_core(
                 horiz_step_faces.push((zm, 0.5 * mag, nz));
             }
         }
-        tris.push([a, b, c]);
     }
 
     let height = (z_max - z_min).max(0.0);
@@ -880,33 +881,60 @@ pub fn analyze_delamination_contour_core(
     let step = z_step_mm.clamp(0.1, 10.0);
     let n_slices = ((height / step).floor() as usize).max(1);
 
-    let mut slice_zs: Vec<f64> = Vec::with_capacity(n_slices);
+    let slice_zs: Vec<f64> = (0..n_slices)
+        .map(|k| {
+            let mut zk = z_min + (k as f64 + 0.5) * step + 1.37e-4;
+            if zk >= z_max - 1e-4 {
+                zk = z_min + (k as f64 + 0.5) * step - 1.37e-4;
+            }
+            zk.clamp(z_min + 1e-5, z_max - 1e-5)
+        })
+        .collect();
+
+    let mut buckets: Vec<Vec<usize>> = (0..n_slices).map(|_| Vec::new()).collect();
+    for (ti, &(tz_min, tz_max)) in face_z_bounds.iter().enumerate() {
+        if tz_max - tz_min < 1e-12 {
+            continue;
+        }
+        let mut k = (((tz_min - z_min) / step).floor() as isize - 1).max(0) as usize;
+        while k < n_slices && slice_zs[k] <= tz_max {
+            if slice_zs[k] >= tz_min {
+                buckets[k].push(ti);
+            }
+            k += 1;
+        }
+    }
+
+    let per_slice: Vec<(f64, f64)> = (0..n_slices)
+        .into_par_iter()
+        .map(|k| {
+            let zk = slice_zs[k];
+            let loops = slice_indexed_subset_at_z(verts, faces, &buckets[k], zk);
+            let mut net_area = 0.0_f64;
+            let mut slice_max_span = 0.0_f64;
+            for lp in &loops {
+                let sa = polygon_signed_area_2d(lp);
+                net_area += sa;
+                if sa > 1e-6 {
+                    let sp = max_straight_wall_span_for_loop(lp);
+                    if sp > slice_max_span {
+                        slice_max_span = sp;
+                    }
+                }
+            }
+            (net_area.max(0.0), slice_max_span)
+        })
+        .collect();
+
     let mut slice_net_areas: Vec<f64> = Vec::with_capacity(n_slices);
     let mut max_span = 0.0_f64;
     let mut max_span_z = z_min;
-
-    for k in 0..n_slices {
-        let mut zk = z_min + (k as f64 + 0.5) * step + 1.37e-4;
-        if zk >= z_max - 1e-4 {
-            zk = z_min + (k as f64 + 0.5) * step - 1.37e-4;
+    for (k, (net_area, sp)) in per_slice.into_iter().enumerate() {
+        slice_net_areas.push(net_area);
+        if sp > max_span {
+            max_span = sp;
+            max_span_z = slice_zs[k];
         }
-        zk = zk.clamp(z_min + 1e-5, z_max - 1e-5);
-
-        let loops = slice_triangles_at_z(&tris, zk);
-        let mut net_area = 0.0_f64;
-        for lp in &loops {
-            let sa = polygon_signed_area_2d(lp);
-            net_area += sa;
-            if sa > 1e-6 {
-                let sp = max_straight_wall_span_for_loop(lp);
-                if sp > max_span {
-                    max_span = sp;
-                    max_span_z = zk;
-                }
-            }
-        }
-        slice_zs.push(zk);
-        slice_net_areas.push(net_area.max(0.0));
     }
 
     let mut max_jump_ratio = 0.0_f64;

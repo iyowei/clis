@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::archive::mesh_3mf::{
     MeshData, ParsedModelMeshes, Transform4x4, apply_transform_point,
     check_mesh_manifold_and_oriented, mat4_mul, parse_3mf_model_meshes_core, parse_transform_12,
 };
-use crate::archive::xml::{XmlElement, parse_safe_xml, validate_strict_xml_bytes};
+use crate::archive::xml::{XmlElement, parse_safe_xml, validate_strict_xml_submodel_bytes};
 use crate::archive::zip::{ZipArchive, ZipReadLimits};
 
 pub const NS_3MF_CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
@@ -158,109 +160,6 @@ fn collect_prod_prefixes(el: &XmlElement) -> Vec<String> {
     out
 }
 
-fn check_sub_model_header_and_structure(
-    sub_name: &str,
-    data: &[u8],
-    core_issues: &mut Vec<String>,
-) {
-    // Scan only model root + object/component/build headers without allocating DOM for millions of vertices!
-    let head_len = data.len().min(4096);
-    let head_str = String::from_utf8_lossy(&data[..head_len]);
-    if !head_str.contains(NS_3MF_PRODUCTION) {
-        core_issues.push(format!(
-            "{sub_name}: 缺少 Production Extension 命名空间声明 xmlns:p"
-        ));
-    }
-
-    // Use quick-xml streaming scan to check <model>, <object>, <component>, <build> attributes
-    let mut reader = quick_xml::Reader::from_reader(data);
-    let mut buf = Vec::with_capacity(4096);
-    let mut seen_sub_ids: BTreeSet<String> = BTreeSet::new();
-    let mut prod_prefixes: Vec<String> = Vec::new();
-
-    loop {
-        buf.clear();
-        match reader.read_event_into(&mut buf) {
-            Ok(quick_xml::events::Event::Start(ref e))
-            | Ok(quick_xml::events::Event::Empty(ref e)) => {
-                let name_bytes = e.name();
-                let qname = String::from_utf8_lossy(name_bytes.as_ref());
-                let local = qname.rsplit_once(':').map_or(qname.as_ref(), |(_, l)| l);
-                if matches!(local, "model" | "object" | "component" | "build") {
-                    let mut attrs: BTreeMap<String, String> = BTreeMap::new();
-                    for a in e.attributes().flatten() {
-                        if let (Ok(k), Ok(v)) = (
-                            std::str::from_utf8(a.key.as_ref()),
-                            a.normalized_value(quick_xml::XmlVersion::Implicit1_0),
-                        ) {
-                            attrs.insert(k.to_string(), v.into_owned());
-                        }
-                    }
-                    match local {
-                        "model" => {
-                            for (k, v) in &attrs {
-                                if v == NS_3MF_PRODUCTION
-                                    && let Some(pfx) = k.strip_prefix("xmlns:")
-                                {
-                                    prod_prefixes.push(pfx.to_string());
-                                }
-                            }
-                            let unit = attrs.get("unit").map(String::as_str);
-                            if unit != Some("millimeter") {
-                                core_issues
-                                    .push(format!("{sub_name}: unit={unit:?} != 'millimeter'"));
-                            }
-                            let req_ext: BTreeSet<&str> = attrs
-                                .get("requiredextensions")
-                                .map(|s| s.split_whitespace().collect())
-                                .unwrap_or_default();
-                            if !req_ext.contains("p") {
-                                core_issues.push(format!(
-                                    "{sub_name}: <model> 缺少 requiredextensions='p'"
-                                ));
-                            }
-                        }
-                        "object" => {
-                            let oid = attrs.get("id").map(String::as_str).unwrap_or("");
-                            if oid.is_empty() || !seen_sub_ids.insert(oid.to_string()) {
-                                core_issues.push(format!("{sub_name}: 缺失或重复对象 id={oid:?}"));
-                            }
-                            let uuid_v = prod_prefixes
-                                .iter()
-                                .find_map(|p| attrs.get(&format!("{p}:UUID")).map(String::as_str))
-                                .or_else(|| attrs.get("p:UUID").map(String::as_str));
-                            if !is_valid_uuid36(uuid_v) {
-                                core_issues.push(format!(
-                                    "{sub_name}: <object id={oid:?}> 缺少合法 36 位 p:UUID"
-                                ));
-                            }
-                        }
-                        "component" => {
-                            core_issues.push(format!(
-                                "{sub_name}: 禁止二级嵌套外部组件引用 (外部引用深度必须严格为 1 层)"
-                            ));
-                        }
-                        "build" => {
-                            let uuid_v = prod_prefixes
-                                .iter()
-                                .find_map(|p| attrs.get(&format!("{p}:UUID")).map(String::as_str))
-                                .or_else(|| attrs.get("p:UUID").map(String::as_str));
-                            if !is_valid_uuid36(uuid_v) {
-                                core_issues
-                                    .push(format!("{sub_name}: <build> 缺少合法 36 位 p:UUID"));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok(quick_xml::events::Event::Eof) => break,
-            Err(_) => break,
-            _ => {}
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn expand_bbox_recursive(
     model_path: &str,
@@ -357,11 +256,39 @@ pub fn audit_3mf_interop(
     ))
 }
 
+pub struct InteropArchiveBundle {
+    pub report: ThreeMFInteropReport,
+    pub member_names: BTreeSet<String>,
+    pub member_bytes: BTreeMap<String, Vec<u8>>,
+    pub parsed_dom: BTreeMap<String, XmlElement>,
+    pub parsed_models: BTreeMap<String, ParsedModelMeshes>,
+    pub member_sha256: BTreeMap<String, String>,
+}
+
+fn sha256_hex_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 pub fn audit_3mf_interop_bytes(
     archive_label: &str,
     raw: Vec<u8>,
     opts: &InteropCheckOptions,
 ) -> ThreeMFInteropReport {
+    audit_3mf_interop_bundle(archive_label, raw, opts, false).report
+}
+
+pub fn audit_3mf_interop_bundle(
+    archive_label: &str,
+    raw: Vec<u8>,
+    opts: &InteropCheckOptions,
+    compute_hashes: bool,
+) -> InteropArchiveBundle {
     let compressed_bytes = raw.len();
     let mut failures: Vec<String> = Vec::new();
     let mut dangling_rels: Vec<String> = Vec::new();
@@ -381,25 +308,32 @@ pub fn audit_3mf_interop_bytes(
         Ok(a) => a,
         Err(e) => {
             failures.push(e.to_string());
-            return ThreeMFInteropReport {
-                archive_path: archive_label.to_string(),
-                zip_ok: false,
-                compressed_bytes,
-                uncompressed_bytes: 0,
-                xml_files_checked: 0,
-                rels_checked: 0,
-                dangling_rels,
-                missing_content_types: missing_ct,
-                core_production_issues: core_issues,
-                strict_3mf_passed: false,
-                strict_3mf_warnings: strict_warnings,
-                build_item_count: 0,
-                mesh_object_count: 0,
-                total_vertices: 0,
-                total_triangles: 0,
-                item_bboxes_mm: item_bboxes,
-                failures,
-                passed: false,
+            return InteropArchiveBundle {
+                report: ThreeMFInteropReport {
+                    archive_path: archive_label.to_string(),
+                    zip_ok: false,
+                    compressed_bytes,
+                    uncompressed_bytes: 0,
+                    xml_files_checked: 0,
+                    rels_checked: 0,
+                    dangling_rels,
+                    missing_content_types: missing_ct,
+                    core_production_issues: core_issues,
+                    strict_3mf_passed: false,
+                    strict_3mf_warnings: strict_warnings,
+                    build_item_count: 0,
+                    mesh_object_count: 0,
+                    total_vertices: 0,
+                    total_triangles: 0,
+                    item_bboxes_mm: item_bboxes,
+                    failures,
+                    passed: false,
+                },
+                member_names: BTreeSet::new(),
+                member_bytes: BTreeMap::new(),
+                parsed_dom: BTreeMap::new(),
+                parsed_models: BTreeMap::new(),
+                member_sha256: BTreeMap::new(),
             };
         }
     };
@@ -408,19 +342,18 @@ pub fn audit_3mf_interop_bytes(
     let entries_meta = archive.entries().clone();
     let names_set: BTreeSet<String> = entries_meta.keys().cloned().collect();
 
-    // Decompress & CRC-32 verify every member in single pass (anti-ZIP-bomb protected).
+    // Parallel bounded decompression & CRC-32 verification across all entries (deterministic order).
     let hard_read_cap =
         crate::archive::zip::HARD_MAX_UNCOMPRESSED_BYTES.max(opts.max_uncompressed_bytes);
     let mut member_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut zip_ok = true;
     let mut actual_uncompressed: u64 = 0;
 
-    for name in &names_set {
-        let remaining = hard_read_cap.saturating_sub(actual_uncompressed);
-        match archive.read_entry(name, remaining) {
+    for (name, res) in archive.read_all_parallel(hard_read_cap) {
+        match res {
             Ok(bytes) => {
                 actual_uncompressed = actual_uncompressed.saturating_add(bytes.len() as u64);
-                member_bytes.insert(name.clone(), bytes);
+                member_bytes.insert(name, bytes);
             }
             Err(e) => {
                 zip_ok = false;
@@ -438,45 +371,208 @@ pub fn audit_3mf_interop_bytes(
         ));
     }
 
-    // 1. Strict XML 1.0 check on all XML candidates (streaming for large sub-models, DOM for small metadata/root).
+    // 1 + 4b + 5a: Single-pass parallel XML 1.0 + sub-model Production check + mesh parse + manifold + SHA-256.
+    struct MemberAuditResult {
+        name: String,
+        is_xml: bool,
+        xml_error: Option<String>,
+        dom: Option<XmlElement>,
+        sub_core_issues: Vec<String>,
+        model_parse_result: Option<Result<ParsedModelMeshes, String>>,
+        mesh_checks: Vec<(String, usize, usize, bool, bool)>,
+        sha256: Option<String>,
+    }
+
+    let member_refs: Vec<(&String, &Vec<u8>)> = member_bytes.iter().collect();
+    let per_member: Vec<MemberAuditResult> = member_refs
+        .into_par_iter()
+        .map(|(name, data)| {
+            let low = name.to_ascii_lowercase();
+            let mut is_xml =
+                low.ends_with(".model") || low.ends_with(".xml") || low.ends_with(".rels");
+            if !is_xml && low.ends_with(".config") {
+                let trimmed = data
+                    .iter()
+                    .position(|b| !b.is_ascii_whitespace())
+                    .map(|idx| &data[idx..])
+                    .unwrap_or(&[]);
+                if trimmed.starts_with(b"<") {
+                    is_xml = true;
+                }
+            }
+            let need_hash = compute_hashes
+                && ((name.starts_with("Metadata/") && name.ends_with(".config"))
+                    || name == "Metadata/layer_config_ranges.xml"
+                    || (name.starts_with("3D/") && name.ends_with(".model")));
+
+            if !is_xml {
+                let sha256 = need_hash.then(|| sha256_hex_bytes(data));
+                return MemberAuditResult {
+                    name: name.clone(),
+                    is_xml: false,
+                    xml_error: None,
+                    dom: None,
+                    sub_core_issues: Vec::new(),
+                    model_parse_result: None,
+                    mesh_checks: Vec::new(),
+                    sha256,
+                };
+            }
+
+            let is_sub_model = name.starts_with("3D/Objects/") && name.ends_with(".model");
+            let mut xml_error = None;
+            let mut dom = None;
+            let mut sub_core_issues = Vec::new();
+            let mut model_parse_result = None;
+            let mut mesh_checks = Vec::new();
+            let sha256;
+
+            if is_sub_model {
+                let (xml_res, (pm_res, hash_opt)) = rayon::join(
+                    || validate_strict_xml_submodel_bytes(data, name, NS_3MF_PRODUCTION),
+                    || {
+                        rayon::join(
+                            || parse_3mf_model_meshes_core(data),
+                            || need_hash.then(|| sha256_hex_bytes(data)),
+                        )
+                    },
+                );
+                sha256 = hash_opt;
+                match xml_res {
+                    Ok(issues) => {
+                        sub_core_issues = issues;
+                        if let Ok(ref pm) = pm_res {
+                            let name_map: BTreeMap<&str, &str> = pm
+                                .object_names
+                                .iter()
+                                .map(|(k, v)| (k.as_str(), v.as_str()))
+                                .collect();
+                            for (oid, mesh) in &pm.meshes {
+                                let nv = mesh.verts.len();
+                                let nt = mesh.tris.len();
+                                let m_label = name_map
+                                    .get(oid.as_str())
+                                    .copied()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("{name}#mesh_{oid}"));
+                                let (is_valid, is_mo) = if nv < 4 || nt < 4 {
+                                    (false, false)
+                                } else {
+                                    check_mesh_manifold_and_oriented(mesh)
+                                };
+                                mesh_checks.push((m_label, nv, nt, is_valid, is_mo));
+                            }
+                        }
+                        model_parse_result = Some(pm_res);
+                    }
+                    Err(e) => {
+                        xml_error = Some(format!("严格 XML 1.0 解析失败 ({name}): {e}"));
+                    }
+                }
+            } else {
+                sha256 = need_hash.then(|| sha256_hex_bytes(data));
+                match parse_safe_xml(data, name) {
+                    Ok(el) => {
+                        if name.ends_with(".model") {
+                            let pm_res = parse_3mf_model_meshes_core(data);
+                            if let Ok(ref pm) = pm_res {
+                                let name_map: BTreeMap<&str, &str> = pm
+                                    .object_names
+                                    .iter()
+                                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                                    .collect();
+                                for (oid, mesh) in &pm.meshes {
+                                    let nv = mesh.verts.len();
+                                    let nt = mesh.tris.len();
+                                    let m_label = name_map
+                                        .get(oid.as_str())
+                                        .copied()
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| format!("{name}#mesh_{oid}"));
+                                    let (is_valid, is_mo) = if nv < 4 || nt < 4 {
+                                        (false, false)
+                                    } else {
+                                        check_mesh_manifold_and_oriented(mesh)
+                                    };
+                                    mesh_checks.push((m_label, nv, nt, is_valid, is_mo));
+                                }
+                            }
+                            model_parse_result = Some(pm_res);
+                        }
+                        dom = Some(el);
+                    }
+                    Err(e) => {
+                        xml_error = Some(format!("严格 XML 1.0 解析失败 ({name}): {e}"));
+                    }
+                }
+            }
+
+            MemberAuditResult {
+                name: name.clone(),
+                is_xml: true,
+                xml_error,
+                dom,
+                sub_core_issues,
+                model_parse_result,
+                mesh_checks,
+                sha256,
+            }
+        })
+        .collect();
+
     let mut xml_files_checked = 0usize;
     let mut parsed_dom: BTreeMap<String, XmlElement> = BTreeMap::new();
-    let mut xml_valid_models: BTreeSet<String> = BTreeSet::new();
+    let mut parsed_models: BTreeMap<String, ParsedModelMeshes> = BTreeMap::new();
+    let mut member_sha256: BTreeMap<String, String> = BTreeMap::new();
+    let mut sub_model_core_issues: Vec<String> = Vec::new();
+    let mut strict_errors: Vec<String> = Vec::new();
+    let mut mesh_object_count = 0usize;
+    let mut total_vertices = 0usize;
+    let mut total_triangles = 0usize;
+    let mut per_model_mesh_errors: Vec<String> = Vec::new();
 
-    for (name, data) in &member_bytes {
-        let low = name.to_ascii_lowercase();
-        let mut is_xml = low.ends_with(".model") || low.ends_with(".xml") || low.ends_with(".rels");
-        if !is_xml && low.ends_with(".config") {
-            let trimmed = data
-                .iter()
-                .position(|b| !b.is_ascii_whitespace())
-                .map(|idx| &data[idx..])
-                .unwrap_or(&[]);
-            if trimmed.starts_with(b"<") {
-                is_xml = true;
-            }
+    for res in per_member {
+        if let Some(h) = res.sha256 {
+            member_sha256.insert(res.name.clone(), h);
         }
-        if !is_xml {
-            continue;
+        if res.is_xml {
+            xml_files_checked += 1;
         }
-        xml_files_checked += 1;
-        let is_sub_model = name.starts_with("3D/Objects/") && name.ends_with(".model");
-        if is_sub_model {
-            match validate_strict_xml_bytes(data, name) {
-                Ok(()) => {
-                    xml_valid_models.insert(name.clone());
-                }
-                Err(e) => failures.push(format!("严格 XML 1.0 解析失败 ({name}): {e}")),
-            }
-        } else {
-            match parse_safe_xml(data, name) {
-                Ok(el) => {
-                    if name.ends_with(".model") {
-                        xml_valid_models.insert(name.clone());
+        if let Some(err) = res.xml_error {
+            failures.push(err);
+        }
+        if let Some(el) = res.dom {
+            parsed_dom.insert(res.name.clone(), el);
+        }
+        sub_model_core_issues.extend(res.sub_core_issues);
+        if let Some(pm_res) = res.model_parse_result {
+            match pm_res {
+                Ok(pm) => {
+                    parsed_models.insert(res.name.clone(), pm);
+                    for (m_label, nv, nt, is_valid, is_mo) in res.mesh_checks {
+                        mesh_object_count += 1;
+                        total_vertices += nv;
+                        total_triangles += nt;
+                        if nv < 4 || nt < 4 {
+                            per_model_mesh_errors.push(format!(
+                                "3MF 严格网格 {m_label:?} 顶点数/面数异常 (verts={nv}, tris={nt})"
+                            ));
+                            continue;
+                        }
+                        if !is_valid {
+                            per_model_mesh_errors
+                                .push(format!("3MF 严格网格 {m_label:?} 拓扑无效 (IsValid=False)"));
+                        }
+                        if !is_mo {
+                            per_model_mesh_errors.push(format!(
+                                "3MF 严格网格 {m_label:?} 非流形或法向不一致 (IsManifoldAndOriented=False)"
+                            ));
+                        }
                     }
-                    parsed_dom.insert(name.clone(), el);
                 }
-                Err(e) => failures.push(format!("严格 XML 1.0 解析失败 ({name}): {e}")),
+                Err(e) => {
+                    strict_errors.push(format!("3MF 严格模型解析失败 ({}): {e}", res.name));
+                }
             }
         }
     }
@@ -671,144 +767,66 @@ pub fn audit_3mf_interop_bytes(
         core_issues.push("缺少或无法解析根模型 3D/3dmodel.model".to_string());
     }
 
-    for sub_name in names_set
-        .iter()
-        .filter(|n| n.starts_with("3D/Objects/") && n.ends_with(".model"))
-    {
-        if !xml_valid_models.contains(sub_name) {
-            continue;
-        }
-        if let Some(data) = member_bytes.get(sub_name) {
-            check_sub_model_header_and_structure(sub_name, data, &mut core_issues);
-        }
-    }
+    core_issues.extend(sub_model_core_issues);
     failures.extend(core_issues.iter().cloned());
 
     // 5. Pure-Rust 3MF Strict Mesh & Build-Item Geometry Validation (replaces C++ lib3mf).
-    let mut strict_errors: Vec<String> = Vec::new();
-    let mut parsed_models: BTreeMap<String, ParsedModelMeshes> = BTreeMap::new();
-    let mut mesh_object_count = 0usize;
-    let mut total_vertices = 0usize;
-    let mut total_triangles = 0usize;
+    strict_errors.extend(per_model_mesh_errors);
     let mut build_item_count = 0usize;
 
-    for mname in &xml_valid_models {
-        let Some(data) = member_bytes.get(mname) else {
-            continue;
-        };
-        match parse_3mf_model_meshes_core(data) {
-            Ok(pm) => {
-                parsed_models.insert(mname.clone(), pm);
-            }
-            Err(e) => {
-                strict_errors.push(format!("3MF 严格模型解析失败 ({mname}): {e}"));
-            }
-        }
-    }
-
-    // Validate all mesh objects across root & sub-models (matching lib3mf GetMeshObjects)
-    // Collect names from model_settings.config if present as fallback for display
-    let mut obj_display_names: BTreeMap<String, String> = BTreeMap::new();
-    if let Some(root_pm) = parsed_models.get(root_model_name) {
-        for (oid, oname) in &root_pm.object_names {
-            obj_display_names.insert(oid.clone(), oname.clone());
-        }
-    }
-    if let Some(ms_el) = parsed_dom.get("Metadata/model_settings.config") {
-        for obj_el in ms_el.children_named("object") {
-            if let Some(oid) = obj_el.attr("id") {
-                for md in obj_el.children_named("metadata") {
-                    if md.attr("key") == Some("name")
-                        && let Some(val) = md.attr("value")
-                        && !val.trim().is_empty()
-                    {
-                        obj_display_names
-                            .entry(oid.to_string())
-                            .or_insert_with(|| val.trim().to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    for (mname, pm) in &parsed_models {
-        let name_map: BTreeMap<&str, &str> = pm
-            .object_names
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        for (oid, mesh) in &pm.meshes {
-            mesh_object_count += 1;
-            let nv = mesh.verts.len();
-            let nt = mesh.tris.len();
-            total_vertices += nv;
-            total_triangles += nt;
-            let m_label = name_map
-                .get(oid.as_str())
-                .copied()
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{mname}#mesh_{oid}"));
-            if nv < 4 || nt < 4 {
-                strict_errors.push(format!(
-                    "3MF 严格网格 {m_label:?} 顶点数/面数异常 (verts={nv}, tris={nt})"
-                ));
-                continue;
-            }
-            let (is_valid, is_manifold_oriented) = check_mesh_manifold_and_oriented(mesh);
-            if !is_valid {
-                strict_errors.push(format!("3MF 严格网格 {m_label:?} 拓扑无效 (IsValid=False)"));
-            }
-            if !is_manifold_oriented {
-                strict_errors.push(format!(
-                    "3MF 严格网格 {m_label:?} 非流形或法向不一致 (IsManifoldAndOriented=False)"
-                ));
-            }
-        }
-    }
-
-    // Evaluate build items & transformed world outboxes
+    // Evaluate build items & transformed world outboxes in parallel (preserving build_item order)
     if let Some(root_pm) = parsed_models.get(root_model_name) {
         let root_names: BTreeMap<&str, &str> = root_pm
             .object_names
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        for (idx, item) in root_pm.build_items.iter().enumerate() {
-            build_item_count += 1;
-            let oname = root_names
-                .get(item.object_id.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|s| (*s).to_string())
-                .unwrap_or_else(|| format!("item_{}", idx + 1));
-            let mut min_pt = [0.0f64; 3];
-            let mut max_pt = [0.0f64; 3];
-            let mut has_any = false;
-            expand_bbox_recursive(
-                root_model_name,
-                &item.object_id,
-                item.transform,
-                0,
-                &parsed_models,
-                &mut min_pt,
-                &mut max_pt,
-                &mut has_any,
-                &mut strict_errors,
-            );
-            let dims = if has_any {
-                [
-                    ((max_pt[0] - min_pt[0]) * 1e4).round() / 1e4,
-                    ((max_pt[1] - min_pt[1]) * 1e4).round() / 1e4,
-                    ((max_pt[2] - min_pt[2]) * 1e4).round() / 1e4,
-                ]
-            } else {
-                [0.0, 0.0, 0.0]
-            };
-            item_bboxes.push((oname.clone(), dims));
-            if dims.iter().any(|&d| !d.is_finite() || d <= 1e-3) {
-                strict_errors.push(format!(
-                    "3MF 构建项 {oname:?} 存在零/负/非法包围盒尺寸 {dims:?}"
-                ));
-            }
+        build_item_count = root_pm.build_items.len();
+        let per_item: Vec<(String, [f64; 3], Vec<String>)> = root_pm
+            .build_items
+            .par_iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let oname = root_names
+                    .get(item.object_id.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| (*s).to_string())
+                    .unwrap_or_else(|| format!("item_{}", idx + 1));
+                let mut min_pt = [0.0f64; 3];
+                let mut max_pt = [0.0f64; 3];
+                let mut has_any = false;
+                let mut item_errs = Vec::new();
+                expand_bbox_recursive(
+                    root_model_name,
+                    &item.object_id,
+                    item.transform,
+                    0,
+                    &parsed_models,
+                    &mut min_pt,
+                    &mut max_pt,
+                    &mut has_any,
+                    &mut item_errs,
+                );
+                let dims = if has_any {
+                    [
+                        ((max_pt[0] - min_pt[0]) * 1e4).round() / 1e4,
+                        ((max_pt[1] - min_pt[1]) * 1e4).round() / 1e4,
+                        ((max_pt[2] - min_pt[2]) * 1e4).round() / 1e4,
+                    ]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+                if dims.iter().any(|&d| !d.is_finite() || d <= 1e-3) {
+                    item_errs.push(format!(
+                        "3MF 构建项 {oname:?} 存在零/负/非法包围盒尺寸 {dims:?}"
+                    ));
+                }
+                (oname, dims, item_errs)
+            })
+            .collect();
+        for (oname, dims, item_errs) in per_item {
+            item_bboxes.push((oname, dims));
+            strict_errors.extend(item_errs);
         }
     }
 
@@ -861,7 +879,7 @@ pub fn audit_3mf_interop_bytes(
     failures.extend(strict_errors);
 
     let passed = failures.is_empty();
-    ThreeMFInteropReport {
+    let report = ThreeMFInteropReport {
         archive_path: PathBuf::from(archive_label).display().to_string(),
         zip_ok,
         compressed_bytes,
@@ -880,6 +898,15 @@ pub fn audit_3mf_interop_bytes(
         item_bboxes_mm: item_bboxes,
         failures,
         passed,
+    };
+
+    InteropArchiveBundle {
+        report,
+        member_names: names_set,
+        member_bytes,
+        parsed_dom,
+        parsed_models,
+        member_sha256,
     }
 }
 

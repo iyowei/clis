@@ -44,7 +44,8 @@ impl AuditProfile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SeamForbiddenZone {
     pub name: String,
     #[serde(default)]
@@ -105,6 +106,7 @@ impl SeamForbiddenZone {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BambuAuditPolicy {
     pub forbid_brim: bool,
     pub forbid_support: bool,

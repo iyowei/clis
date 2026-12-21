@@ -20,6 +20,7 @@ pub const AMBIENT_CACHE_TTL_HOURS: f64 = 6.0;
 pub const AMBIENT_CACHE_MAX_STALE_HOURS: f64 = 72.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct AmbientEnvironment {
     pub outdoor_temp_c: Option<f64>,
     pub outdoor_rh_pct: Option<f64>,

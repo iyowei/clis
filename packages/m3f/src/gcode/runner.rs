@@ -937,14 +937,8 @@ pub fn audit_bambu_3mf_with_cli(
         .map(|b| format!("{b:02x}"))
         .collect();
 
-    let static_rep = audit_bambu_3mf_static_bytes(
-        &abs_path,
-        &archive_raw,
-        pol,
-        ambient,
-        "flat_non_mating",
-        None,
-    )?;
+    let static_rep =
+        audit_bambu_3mf_static_bytes(&abs_path, &archive_raw, pol, ambient, "slide", None)?;
     let target_plates: Vec<i32> = match plates {
         Some(p) => p.to_vec(),
         None => static_rep.plate_ids.clone(),

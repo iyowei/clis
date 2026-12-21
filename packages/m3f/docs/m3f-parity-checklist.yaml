@@ -592,3 +592,33 @@ cross_platform_and_clis_contracts:
   - id: SW-INT-01
     name: solidware switchover to m3f CLI + AGENTS.md/repo_policy/docs/skills + SW-P0-01 fix + full reaudit & pytest 100% pass
     status: verified
+
+performance_benchmark_macos_arm64:
+  measured_at: '2026-12-22'
+  bit_exact_mismatches_16_files: 0
+  cold_start_ms:
+    python_legacy: 1191.3
+    m3f_release: 3.28
+    speedup: 362.9
+  single_static_bicycle_fork_bracket_ms:
+    python_cold: 1377.8
+    python_warm: 170.9
+    m3f_j0: 37.4
+    m3f_j1: 50.6
+    rss_python_mb: 456.6
+    rss_m3f_mb: 45.3
+  large_static_jet_blower_mods_ms:
+    python_cold: 18412.2
+    python_warm: 17339.1
+    m3f_j0: 169.0
+    m3f_j1: 1080.0
+    parallel_speedup: 6.39
+    warm_speedup: 102.6
+    rss_python_mb: 1626.1
+    rss_m3f_mb: 656.5
+  batch_16_files_ms:
+    python_warm: 37570.3
+    m3f_j0: 1496.4
+    m3f_j1: 7075.2
+    parallel_speedup: 4.73
+    warm_speedup: 25.11

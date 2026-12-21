@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flate2::read::DeflateDecoder;
+use rayon::prelude::*;
 
 /// Default hard cap on compressed 3MF archive size (512 MiB).
 pub const HARD_MAX_COMPRESSED_BYTES: usize = 512 * 1024 * 1024;
@@ -399,7 +401,7 @@ impl ZipArchive {
             }
             8 => {
                 let cap = usize::try_from(meta.uncompressed_size.min(max_bytes)).unwrap_or(0);
-                let mut buf = Vec::with_capacity(cap.min(8 * 1024 * 1024));
+                let mut buf = Vec::with_capacity(cap.min(32 * 1024 * 1024));
                 let mut dec = DeflateDecoder::new(compressed).take(max_bytes.saturating_add(1));
                 dec.read_to_end(&mut buf)
                     .map_err(|e| ZipError::DecompressFailed {
@@ -461,5 +463,62 @@ impl ZipArchive {
             out.insert(name.clone(), data);
         }
         Ok(out)
+    }
+
+    /// Parallel bounded decompression + CRC-32 verification across all entries, returning results
+    /// in deterministic sorted member-name order (100% identical across `-j 1` and `-j 0`).
+    pub fn read_all_parallel(&self, hard_cap: u64) -> Vec<(String, Result<Vec<u8>, ZipError>)> {
+        let names: Vec<String> = self.entries.keys().cloned().collect();
+        if self.total_declared_uncompressed > hard_cap || names.len() <= 2 {
+            let mut actual_uncomp: u64 = 0;
+            let mut out = Vec::with_capacity(names.len());
+            for name in names {
+                let remaining = hard_cap.saturating_sub(actual_uncomp);
+                let res = self.read_entry(&name, remaining);
+                if let Ok(ref b) = res {
+                    actual_uncomp = actual_uncomp.saturating_add(b.len() as u64);
+                }
+                out.push((name, res));
+            }
+            return out;
+        }
+
+        let atomic_total = AtomicU64::new(0);
+        let raw_results: Vec<(String, Result<Vec<u8>, ZipError>)> = names
+            .into_par_iter()
+            .map(|name| {
+                let cur = atomic_total.load(Ordering::Relaxed);
+                let budget = hard_cap.saturating_sub(cur);
+                let res = self.read_entry(&name, budget);
+                if let Ok(ref b) = res {
+                    atomic_total.fetch_add(b.len() as u64, Ordering::Relaxed);
+                }
+                (name, res)
+            })
+            .collect();
+
+        // Deterministic cumulative check in sorted member order (guards against lying headers).
+        let mut actual_uncomp: u64 = 0;
+        let mut out = Vec::with_capacity(raw_results.len());
+        for (name, res) in raw_results {
+            match res {
+                Ok(bytes) => {
+                    let remaining = hard_cap.saturating_sub(actual_uncomp);
+                    if (bytes.len() as u64) > remaining {
+                        out.push((
+                            name.clone(),
+                            Err(ZipError::ZipBomb(format!(
+                                "成员 {name:?} 实际解压超过上限 {remaining} B"
+                            ))),
+                        ));
+                    } else {
+                        actual_uncomp = actual_uncomp.saturating_add(bytes.len() as u64);
+                        out.push((name, Ok(bytes)));
+                    }
+                }
+                Err(e) => out.push((name, Err(e))),
+            }
+        }
+        out
     }
 }

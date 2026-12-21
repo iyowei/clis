@@ -207,13 +207,14 @@ function syncTextFile(options: {
     rawText !== null
       ? rawText.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n')
       : null;
-  if (existingNorm === expected) return;
+  const wantBom = preserveBom === true;
+  if (existingNorm === expected && (!wantBom || hasBom)) return;
   if (checkOnly) {
     drifted.push(displayPath);
     return;
   }
   mkdirSync(dirname(absPath), { recursive: true });
-  const prefix = preserveBom === true && hasBom ? '\uFEFF' : '';
+  const prefix = wantBom ? '\uFEFF' : '';
   writeFileSync(absPath, `${prefix}${expected}`, 'utf8');
   if (executable === true && process.platform !== 'win32') {
     chmodSync(absPath, 0o755);
@@ -235,15 +236,12 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
     return { checkedFiles, updated, drifted, errors };
   }
 
-  const bunTools = manifest.tools.filter((t) => !isNativeBinaryTool(t));
-  const bunManifest: ToolsManifest = { ...manifest, tools: bunTools };
-
-  for (const tool of bunTools) {
+  for (const tool of manifest.tools) {
     checkedFiles += 2;
     syncTextFile({
       absPath: join(root, tool.cliDir, 'install.sh'),
       displayPath: `${tool.cliDir}/install.sh`,
-      expected: renderToolInstallSh(bunManifest, tool),
+      expected: renderToolInstallSh(manifest, tool),
       executable: true,
       checkOnly,
       drifted,
@@ -252,7 +250,7 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
     syncTextFile({
       absPath: join(root, tool.cliDir, 'install.ps1'),
       displayPath: `${tool.cliDir}/install.ps1`,
-      expected: renderToolInstallPs1(bunManifest, tool),
+      expected: renderToolInstallPs1(manifest, tool),
       preserveBom: true,
       checkOnly,
       drifted,
@@ -266,7 +264,7 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
     const raw = readFileSync(rootShPath, 'utf8').replaceAll('\r\n', '\n');
     const applied = applyGeneratedBlocks(
       raw,
-      buildRootShBlocks(bunManifest),
+      buildRootShBlocks(manifest),
       'install.sh',
     );
     errors.push(...applied.errors);
@@ -291,7 +289,7 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
       .replaceAll('\r\n', '\n');
     const applied = applyGeneratedBlocks(
       raw,
-      buildRootPs1Blocks(bunManifest),
+      buildRootPs1Blocks(manifest),
       'install.ps1',
     );
     errors.push(...applied.errors);

@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
@@ -80,7 +81,8 @@ pub fn analyze_indexed_mesh_integrity_core(
     let mut has_non_finite = false;
     let mut z_min = f64::INFINITY;
     let mut z_max = f64::NEG_INFINITY;
-    let mut q_map: FxHashMap<(i64, i64, i64), usize> = FxHashMap::default();
+    let mut q_map: FxHashMap<(i64, i64, i64), usize> =
+        FxHashMap::with_capacity_and_hasher(verts.len(), Default::default());
     let mut vert_canon: Vec<usize> = Vec::with_capacity(verts.len());
     let mut next_cid = 0usize;
 
@@ -138,7 +140,7 @@ pub fn analyze_indexed_mesh_integrity_core(
 
     let n_tri = tris.len();
     let mut uf = UnionFind::new(n_tri);
-    let mut edge_counts: FxHashMap<(usize, usize), (u32, usize)> =
+    let mut edge_counts: FxHashMap<u64, (u32, usize)> =
         FxHashMap::with_capacity_and_hasher(n_tri * 3 / 2, Default::default());
 
     let mut degen_cnt = 0usize;
@@ -209,7 +211,12 @@ pub fn analyze_indexed_mesh_integrity_core(
             if u == v {
                 continue;
             }
-            let ek = if u < v { (u, v) } else { (v, u) };
+            let (lo, hi) = if u < v {
+                (u as u64, v as u64)
+            } else {
+                (v as u64, u as u64)
+            };
+            let ek = (lo << 32) | hi;
             match edge_counts.get_mut(&ek) {
                 Some(entry) => {
                     entry.0 += 1;
@@ -374,6 +381,8 @@ pub struct ThreeMFMeshStructuralReport {
     pub failures: Vec<String>,
     pub warnings: Vec<String>,
     pub passed: bool,
+    #[serde(skip, default)]
+    pub raw_by_object_id: BTreeMap<i64, IndexedMeshIntegrityReport>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -390,150 +399,170 @@ pub fn audit_3mf_mesh_structural_integrity(
     object_ids: Option<&BTreeSet<i64>>,
 ) -> Result<ThreeMFMeshStructuralReport, String> {
     let min_printable_wall = 1.5 * nozzle_diameter_mm;
+    let targets: Vec<(i64, &crate::archive::MeshData)> = ctx
+        .object_world_meshes
+        .iter()
+        .filter(|(oid, _)| object_ids.is_none_or(|tset| tset.contains(oid)))
+        .map(|(&oid, mesh)| (oid, mesh))
+        .collect();
+
+    let per_obj: Result<Vec<(i64, IndexedMeshIntegrityReport, ThreeMFObjectMeshIntegrity)>, String> =
+        targets
+            .into_par_iter()
+            .map(|(oid, mesh)| {
+                let oname = ctx
+                    .model_settings
+                    .objects
+                    .get(&oid)
+                    .map(|o| o.name.clone())
+                    .unwrap_or_else(|| format!("object_{oid}"));
+
+                let raw = analyze_indexed_mesh_integrity_core(
+                    &mesh.verts,
+                    &mesh.tris,
+                    0.10,
+                    0.15,
+                    1e-4,
+                )?;
+                let mut obj_fails = Vec::new();
+                let mut obj_warns = Vec::new();
+
+                if raw.has_non_finite {
+                    obj_fails.push(format!("对象 {oname:?}: 网格含 NaN/Inf 非有限顶点坐标"));
+                }
+                if raw.open_edges > 0 || raw.non_manifold_edges > 0 {
+                    obj_fails.push(format!(
+                        "对象 {oname:?}: 网格非严格水密 2-流形 (open_edges={}, non_manifold_edges={}) (STR-07 拦截)",
+                        raw.open_edges, raw.non_manifold_edges
+                    ));
+                }
+                if raw.degenerate_tri_pct > max_degenerate_pct + 1e-6 {
+                    obj_fails.push(format!(
+                        "对象 {oname:?}: 零面积退化面占比 {:.2}% > {max_degenerate_pct}% (STR-07 拦截)",
+                        raw.degenerate_tri_pct
+                    ));
+                }
+                if raw.signed_volume_mm3 <= 0.0 {
+                    obj_fails.push(format!(
+                        "对象 {oname:?}: 有符号体积 {:.3} mm³ <= 0 (法向翻转或里外颠倒) (STR-07 拦截)",
+                        raw.signed_volume_mm3
+                    ));
+                }
+                if raw.floating_positive_shells > 0 {
+                    obj_fails.push(format!(
+                        "对象 {oname:?}: 检出 {} 个悬空正体积浮岛壳体 (V_shell > 1e-3 mm³, z_min > item_z_min + 0.15 mm) (STR-07 拦截)",
+                        raw.floating_positive_shells
+                    ));
+                }
+                if raw.z_min_mm.abs() > max_bed_z_abs_mm + 1e-6 {
+                    obj_fails.push(format!(
+                        "对象 {oname:?}: 打印床底面高度 |z_min|={:.3} mm > {max_bed_z_abs_mm} mm (未贴床)",
+                        raw.z_min_mm.abs()
+                    ));
+                }
+                if raw.bed_contact_area_mm2 < min_bed_contact_area_mm2 - 1e-6 {
+                    obj_fails.push(format!(
+                        "对象 {oname:?}: 底面着床面积 {:.2} mm² < {min_bed_contact_area_mm2} mm² (点接触/未放平)",
+                        raw.bed_contact_area_mm2
+                    ));
+                }
+
+                let eff_brim = ctx
+                    .model_settings
+                    .objects
+                    .get(&oid)
+                    .and_then(|o| o.own_meta.get("brim_type"))
+                    .map(|s| s.as_str())
+                    .unwrap_or(global_brim_type);
+                let has_brim = !eff_brim.is_empty() && eff_brim != "no_brim";
+                let cg_allow = if has_brim {
+                    global_brim_width_mm.max(2.0)
+                } else {
+                    2.0
+                };
+                if raw.height_mm >= 20.0 && raw.centroid_overhang_margin_mm > cg_allow + 1e-6 {
+                    obj_fails.push(format!(
+                        "对象 {oname:?}: 高件质心悬空倾覆风险 (H={:.1} mm, 质心超出底面接触区 {:.2} mm > {cg_allow:.1} mm)",
+                        raw.height_mm, raw.centroid_overhang_margin_mm
+                    ));
+                }
+                if raw.height_mm >= 35.0 && raw.slenderness_h_over_d_eq > 4.5 && !has_brim {
+                    obj_warns.push(format!(
+                        "对象 {oname:?}: 高细长比无裙边预警 (H={:.1} mm, H/D_eq={:.2} > 4.5, brim={eff_brim:?})",
+                        raw.height_mm, raw.slenderness_h_over_d_eq
+                    ));
+                }
+
+                let (mut w_p02, mut valid_rays) = (None, 0usize);
+                if check_wall_thickness
+                    && !raw.has_non_finite
+                    && raw.open_edges == 0
+                    && raw.signed_volume_mm3 > 0.0
+                {
+                    (w_p02, valid_rays) =
+                        estimate_mesh_min_wall_p02(&mesh.verts, &mesh.tris, wall_sample_count, 42);
+                    if let Some(wp) = w_p02
+                        && valid_rays >= 16
+                    {
+                        if wp < min_printable_wall - 1e-6 {
+                            obj_fails.push(format!(
+                                "对象 {oname:?}: 不可打印亚喷嘴薄壁 w_p02={wp:.3} mm < 1.5*D_n ({min_printable_wall:.2} mm)"
+                            ));
+                        } else if raw.height_mm > 3.0
+                            && raw.signed_volume_mm3 > 1000.0
+                            && wp < 1.20 - 1e-6
+                        {
+                            obj_warns.push(format!(
+                                "对象 {oname:?}: 结构薄壁预警 w_p02={wp:.3} mm < 1.20 mm (建议核查承力壁厚)"
+                            ));
+                        }
+                    }
+                }
+
+                let passed = obj_fails.is_empty();
+                let obj_rep = ThreeMFObjectMeshIntegrity {
+                    object_id: oid,
+                    object_name: oname,
+                    vertex_count: raw.vertex_count,
+                    triangle_count: raw.triangle_count,
+                    has_non_finite: raw.has_non_finite,
+                    open_edges: raw.open_edges,
+                    non_manifold_edges: raw.non_manifold_edges,
+                    is_watertight: raw.is_watertight,
+                    degenerate_tri_count: raw.degenerate_tri_count,
+                    degenerate_tri_pct: raw.degenerate_tri_pct,
+                    signed_volume_mm3: raw.signed_volume_mm3,
+                    centroid_xyz: raw.centroid_xyz,
+                    z_min_mm: raw.z_min_mm,
+                    z_max_mm: raw.z_max_mm,
+                    height_mm: raw.height_mm,
+                    shell_count: raw.shell_count,
+                    positive_shell_count: raw.positive_shell_count,
+                    negative_cavity_shell_count: raw.negative_cavity_shell_count,
+                    floating_positive_shells: raw.floating_positive_shells,
+                    bed_contact_area_mm2: raw.bed_contact_area_mm2,
+                    bed_d_eq_mm: raw.bed_d_eq_mm,
+                    slenderness_h_over_d_eq: raw.slenderness_h_over_d_eq,
+                    centroid_overhang_margin_mm: raw.centroid_overhang_margin_mm,
+                    min_wall_p02_mm: w_p02,
+                    valid_wall_rays: valid_rays,
+                    failures: obj_fails,
+                    warnings: obj_warns,
+                    passed,
+                };
+                Ok((oid, raw, obj_rep))
+            })
+            .collect();
+
     let mut obj_reports = Vec::new();
     let mut all_failures = Vec::new();
     let mut all_warnings = Vec::new();
-
-    for (&oid, mesh) in &ctx.object_world_meshes {
-        if let Some(tset) = object_ids
-            && !tset.contains(&oid)
-        {
-            continue;
-        }
-        let oname = ctx
-            .model_settings
-            .objects
-            .get(&oid)
-            .map(|o| o.name.clone())
-            .unwrap_or_else(|| format!("object_{oid}"));
-
-        let raw = analyze_indexed_mesh_integrity_core(&mesh.verts, &mesh.tris, 0.10, 0.15, 1e-4)?;
-        let mut obj_fails = Vec::new();
-        let mut obj_warns = Vec::new();
-
-        if raw.has_non_finite {
-            obj_fails.push(format!("对象 {oname:?}: 网格含 NaN/Inf 非有限顶点坐标"));
-        }
-        if raw.open_edges > 0 || raw.non_manifold_edges > 0 {
-            obj_fails.push(format!(
-                "对象 {oname:?}: 网格非严格水密 2-流形 (open_edges={}, non_manifold_edges={}) (STR-07 拦截)",
-                raw.open_edges, raw.non_manifold_edges
-            ));
-        }
-        if raw.degenerate_tri_pct > max_degenerate_pct + 1e-6 {
-            obj_fails.push(format!(
-                "对象 {oname:?}: 零面积退化面占比 {:.2}% > {max_degenerate_pct}% (STR-07 拦截)",
-                raw.degenerate_tri_pct
-            ));
-        }
-        if raw.signed_volume_mm3 <= 0.0 {
-            obj_fails.push(format!(
-                "对象 {oname:?}: 有符号体积 {:.3} mm³ <= 0 (法向翻转或里外颠倒) (STR-07 拦截)",
-                raw.signed_volume_mm3
-            ));
-        }
-        if raw.floating_positive_shells > 0 {
-            obj_fails.push(format!(
-                "对象 {oname:?}: 检出 {} 个悬空正体积浮岛壳体 (V_shell > 1e-3 mm³, z_min > item_z_min + 0.15 mm) (STR-07 拦截)",
-                raw.floating_positive_shells
-            ));
-        }
-        if raw.z_min_mm.abs() > max_bed_z_abs_mm + 1e-6 {
-            obj_fails.push(format!(
-                "对象 {oname:?}: 打印床底面高度 |z_min|={:.3} mm > {max_bed_z_abs_mm} mm (未贴床)",
-                raw.z_min_mm.abs()
-            ));
-        }
-        if raw.bed_contact_area_mm2 < min_bed_contact_area_mm2 - 1e-6 {
-            obj_fails.push(format!(
-                "对象 {oname:?}: 底面着床面积 {:.2} mm² < {min_bed_contact_area_mm2} mm² (点接触/未放平)",
-                raw.bed_contact_area_mm2
-            ));
-        }
-
-        let eff_brim = ctx
-            .model_settings
-            .objects
-            .get(&oid)
-            .and_then(|o| o.own_meta.get("brim_type"))
-            .map(|s| s.as_str())
-            .unwrap_or(global_brim_type);
-        let has_brim = !eff_brim.is_empty() && eff_brim != "no_brim";
-        let cg_allow = if has_brim {
-            global_brim_width_mm.max(2.0)
-        } else {
-            2.0
-        };
-        if raw.height_mm >= 20.0 && raw.centroid_overhang_margin_mm > cg_allow + 1e-6 {
-            obj_fails.push(format!(
-                "对象 {oname:?}: 高件质心悬空倾覆风险 (H={:.1} mm, 质心超出底面接触区 {:.2} mm > {cg_allow:.1} mm)",
-                raw.height_mm, raw.centroid_overhang_margin_mm
-            ));
-        }
-        if raw.height_mm >= 35.0 && raw.slenderness_h_over_d_eq > 4.5 && !has_brim {
-            obj_warns.push(format!(
-                "对象 {oname:?}: 高细长比无裙边预警 (H={:.1} mm, H/D_eq={:.2} > 4.5, brim={eff_brim:?})",
-                raw.height_mm, raw.slenderness_h_over_d_eq
-            ));
-        }
-
-        let (mut w_p02, mut valid_rays) = (None, 0usize);
-        if check_wall_thickness
-            && !raw.has_non_finite
-            && raw.open_edges == 0
-            && raw.signed_volume_mm3 > 0.0
-        {
-            (w_p02, valid_rays) =
-                estimate_mesh_min_wall_p02(&mesh.verts, &mesh.tris, wall_sample_count, 42);
-            if let Some(wp) = w_p02
-                && valid_rays >= 16
-            {
-                if wp < min_printable_wall - 1e-6 {
-                    obj_fails.push(format!(
-                        "对象 {oname:?}: 不可打印亚喷嘴薄壁 w_p02={wp:.3} mm < 1.5*D_n ({min_printable_wall:.2} mm)"
-                    ));
-                } else if raw.height_mm > 3.0 && raw.signed_volume_mm3 > 1000.0 && wp < 1.20 - 1e-6
-                {
-                    obj_warns.push(format!(
-                        "对象 {oname:?}: 结构薄壁预警 w_p02={wp:.3} mm < 1.20 mm (建议核查承力壁厚)"
-                    ));
-                }
-            }
-        }
-
-        all_failures.extend(obj_fails.iter().cloned());
-        all_warnings.extend(obj_warns.iter().cloned());
-        let passed = obj_fails.is_empty();
-        obj_reports.push(ThreeMFObjectMeshIntegrity {
-            object_id: oid,
-            object_name: oname,
-            vertex_count: raw.vertex_count,
-            triangle_count: raw.triangle_count,
-            has_non_finite: raw.has_non_finite,
-            open_edges: raw.open_edges,
-            non_manifold_edges: raw.non_manifold_edges,
-            is_watertight: raw.is_watertight,
-            degenerate_tri_count: raw.degenerate_tri_count,
-            degenerate_tri_pct: raw.degenerate_tri_pct,
-            signed_volume_mm3: raw.signed_volume_mm3,
-            centroid_xyz: raw.centroid_xyz,
-            z_min_mm: raw.z_min_mm,
-            z_max_mm: raw.z_max_mm,
-            height_mm: raw.height_mm,
-            shell_count: raw.shell_count,
-            positive_shell_count: raw.positive_shell_count,
-            negative_cavity_shell_count: raw.negative_cavity_shell_count,
-            floating_positive_shells: raw.floating_positive_shells,
-            bed_contact_area_mm2: raw.bed_contact_area_mm2,
-            bed_d_eq_mm: raw.bed_d_eq_mm,
-            slenderness_h_over_d_eq: raw.slenderness_h_over_d_eq,
-            centroid_overhang_margin_mm: raw.centroid_overhang_margin_mm,
-            min_wall_p02_mm: w_p02,
-            valid_wall_rays: valid_rays,
-            failures: obj_fails,
-            warnings: obj_warns,
-            passed,
-        });
+    let mut raw_by_object_id = BTreeMap::new();
+    for (oid, raw, obj_rep) in per_obj? {
+        all_failures.extend(obj_rep.failures.iter().cloned());
+        all_warnings.extend(obj_rep.warnings.iter().cloned());
+        raw_by_object_id.insert(oid, raw);
+        obj_reports.push(obj_rep);
     }
 
     let passed = all_failures.is_empty();
@@ -544,5 +573,6 @@ pub fn audit_3mf_mesh_structural_integrity(
         failures: all_failures,
         warnings: all_warnings,
         passed,
+        raw_by_object_id,
     })
 }

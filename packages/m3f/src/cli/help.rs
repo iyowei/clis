@@ -117,6 +117,8 @@ Options:
   --track <mode>        universal (default) or production / repo_production
   --package <name>      Apply solidware package audit policy by name
   --profile <name>      draft|prototype|production|precision_cf|mechanical_fit
+  --policy-json <path>  Load full BambuAuditPolicy override JSON
+  --ambient-json <path> Load AmbientEnvironment override JSON
   --with-cli            Run Stage-2 Bambu Studio CLI G-code (alias --with-gcode)
   --roundtrip           Verify Bambu Studio CLI config roundtrip fidelity
   --plates <1,2>        Comma-separated 1-based plate IDs to slice
@@ -153,6 +155,8 @@ m3f audit {VERSION}
   --track <mode>        universal (默认) 或 production / repo_production
   --package <name>      按包名加载 solidware 生产审计策略
   --profile <name>      draft|prototype|production|precision_cf|mechanical_fit
+  --policy-json <path>  加载完整 BambuAuditPolicy JSON 覆写
+  --ambient-json <path> 加载 AmbientEnvironment JSON 覆写
   --with-cli            启用 Stage-2 Bambu Studio CLI 真切 (别名 --with-gcode)
   --roundtrip           启用 Bambu Studio CLI 配置往返零替换校验
   --plates <1,2>        逗号分隔的 1 基盘号子集
@@ -324,14 +328,17 @@ Usage:
   m3f solve <solver> [options]
 
 Solvers:
-  ilf | bridge | speed | scarf | warping | tipping | overhang
-  adhesion | delamination | buildup | chamber | hdt | ambient
+  initial-layer-flow (ilf) | bridge | vlh-safe-speed (vlh)
+  overhang-cooling (overhang) | interlayer-adhesion (adhesion)
+  safe-speed (speed) | scarf-seam (scarf) | warping | tipping
+  delamination | buildup | chamber | hdt | ambient
 
 Common Options:
   --material <id>       Material ID (default PETG-CF)
   --bed-type <name>     Build plate (default Engineering Plate)
   --nozzle <mm>         Nozzle diameter mm (default 0.4)
   --layer-height <mm>   Layer height mm (default 0.2)
+  --heights <0.2,0.12>  Comma-separated VLH heights mm (vlh-safe-speed)
   --line-width <mm>     Line width mm (default 0.45)
   --nozzle-temp <C>     Nozzle temperature C
   --bed-temp <C>        Bed temperature C
@@ -360,14 +367,17 @@ m3f solve {VERSION}
   m3f solve <solver> [选项]
 
 求解器:
-  ilf | bridge | speed | scarf | warping | tipping | overhang
-  adhesion | delamination | buildup | chamber | hdt | ambient
+  initial-layer-flow (ilf) | bridge | vlh-safe-speed (vlh)
+  overhang-cooling (overhang) | interlayer-adhesion (adhesion)
+  safe-speed (speed) | scarf-seam (scarf) | warping | tipping
+  delamination | buildup | chamber | hdt | ambient
 
 常用选项:
   --material <id>       耗材标识 (默认 PETG-CF)
   --bed-type <name>     热床面板 (默认 Engineering Plate)
   --nozzle <mm>         喷嘴直径 mm (默认 0.4)
   --layer-height <mm>   层高 mm (默认 0.2)
+  --heights <0.2,0.12>  逗号分隔 VLH 多档层高 mm (vlh-safe-speed)
   --line-width <mm>     线宽 mm (默认 0.45)
   --nozzle-temp <C>     喷嘴温度 C
   --bed-temp <C>        热床温度 C

@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::archive::interop::MAX_3MF_BYTES_DEFAULT;
+use crate::archive::interop::{InteropArchiveBundle, MAX_3MF_BYTES_DEFAULT};
 use crate::archive::mesh_3mf::{
     MeshData, ParsedModelMeshes, Transform4x4, apply_transform, mat4_mul, merge_meshes,
     parse_3mf_model_meshes_core,
@@ -364,7 +365,299 @@ fn collect_object_mesh_recursive(
     }
 }
 
+type BuiltObjectMeshes = (
+    BTreeMap<usize, i64>,
+    BTreeMap<i64, MeshData>,
+    BTreeMap<i64, MeshData>,
+    Vec<(usize, i64, String, MeshData)>,
+);
+
+fn build_object_meshes_parallel(
+    parsed_models: &BTreeMap<String, ParsedModelMeshes>,
+    model_settings: &ModelSettingsData,
+) -> BuiltObjectMeshes {
+    let mut build_idx_to_oid = BTreeMap::new();
+    let mut object_world_meshes: BTreeMap<i64, MeshData> = BTreeMap::new();
+    let mut object_bed_meshes: BTreeMap<i64, MeshData> = BTreeMap::new();
+    let mut object_instance_meshes: Vec<(usize, i64, String, MeshData)> = Vec::new();
+
+    let empty_set = BTreeSet::new();
+    let Some(root_pm) = parsed_models.get("3D/3dmodel.model") else {
+        return (
+            build_idx_to_oid,
+            object_world_meshes,
+            object_bed_meshes,
+            object_instance_meshes,
+        );
+    };
+
+    type BuiltItemMesh = (usize, i64, String, MeshData, MeshData);
+    let per_item: Vec<Option<BuiltItemMesh>> = root_pm
+        .build_items
+        .par_iter()
+        .enumerate()
+        .map(|(idx0, item)| {
+            let bidx = idx0 + 1;
+            let oid = item.object_id.parse::<i64>().ok()?;
+            let ignored = model_settings
+                .ignored_part_ids_by_obj
+                .get(&oid)
+                .unwrap_or(&empty_set);
+            let mut parts = Vec::new();
+            collect_object_mesh_recursive(
+                "3D/3dmodel.model",
+                &item.object_id,
+                item.transform,
+                0,
+                ignored,
+                parsed_models,
+                &mut parts,
+            );
+            if parts.is_empty() {
+                return None;
+            }
+            let world = merge_meshes(&parts);
+            let mut bed = world.clone();
+            if let Some((mn, _)) = bed.bbox() {
+                let z_shift = mn[2];
+                for v in &mut bed.verts {
+                    v[2] -= z_shift;
+                }
+            }
+            let oname = model_settings
+                .objects
+                .get(&oid)
+                .map(|o| o.name.clone())
+                .unwrap_or_else(|| format!("object_{oid}"));
+            Some((bidx, oid, oname, world, bed))
+        })
+        .collect();
+
+    for (idx0, item) in root_pm.build_items.iter().enumerate() {
+        if let Ok(oid) = item.object_id.parse::<i64>() {
+            build_idx_to_oid.insert(idx0 + 1, oid);
+        }
+    }
+    for entry in per_item.into_iter().flatten() {
+        let (bidx, oid, oname, world, bed) = entry;
+        object_instance_meshes.push((bidx, oid, oname, world.clone()));
+        object_world_meshes.entry(oid).or_insert(world);
+        object_bed_meshes.entry(oid).or_insert(bed);
+    }
+
+    (
+        build_idx_to_oid,
+        object_world_meshes,
+        object_bed_meshes,
+        object_instance_meshes,
+    )
+}
+
 impl ThreeMFArchiveContext {
+    pub fn from_interop_bundle(
+        archive_path: PathBuf,
+        mut bundle: InteropArchiveBundle,
+    ) -> Result<Self, String> {
+        let member_names = bundle.member_names;
+        let ps_bytes = bundle
+            .member_bytes
+            .get("Metadata/project_settings.config")
+            .ok_or_else(|| {
+                "3MF 缺少或无法读取 Metadata/project_settings.config: 缺失成员".to_string()
+            })?;
+        let project_settings = parse_json_object(ps_bytes, "Metadata/project_settings.config")?;
+        bundle
+            .member_sha256
+            .entry("Metadata/project_settings.config".to_string())
+            .or_insert_with(|| sha256_hex(ps_bytes));
+
+        let mut snap_parse_errors = Vec::new();
+        let mut process_settings = None;
+        if let Some(b) = bundle
+            .member_bytes
+            .get("Metadata/process_settings_1.config")
+        {
+            bundle
+                .member_sha256
+                .entry("Metadata/process_settings_1.config".to_string())
+                .or_insert_with(|| sha256_hex(b));
+            match parse_json_object(b, "Metadata/process_settings_1.config") {
+                Ok(m) => process_settings = Some(m),
+                Err(e) => snap_parse_errors.push(e),
+            }
+        }
+
+        let mut filament_settings = BTreeMap::new();
+        for name in &member_names {
+            if let Some(rest) = name.strip_prefix("Metadata/filament_settings_")
+                && let Some(num_s) = rest.strip_suffix(".config")
+                && let Ok(slot_idx) = num_s.parse::<usize>()
+                && let Some(b) = bundle.member_bytes.get(name)
+            {
+                bundle
+                    .member_sha256
+                    .entry(name.clone())
+                    .or_insert_with(|| sha256_hex(b));
+                match parse_json_object(b, name) {
+                    Ok(m) => {
+                        filament_settings.insert(slot_idx, m);
+                    }
+                    Err(e) => snap_parse_errors.push(e),
+                }
+            }
+        }
+
+        let raw_model_settings_xml = bundle.member_bytes.remove("Metadata/model_settings.config");
+        let model_settings = if let Some(ref ms_bytes) = raw_model_settings_xml {
+            bundle
+                .member_sha256
+                .entry("Metadata/model_settings.config".to_string())
+                .or_insert_with(|| sha256_hex(ms_bytes));
+            if let Some(root) = bundle.parsed_dom.get("Metadata/model_settings.config") {
+                parse_model_settings(root)
+            } else {
+                let root = parse_safe_xml(ms_bytes, "Metadata/model_settings.config")?;
+                parse_model_settings(&root)
+            }
+        } else {
+            ModelSettingsData::default()
+        };
+
+        let raw_layer_config_ranges_xml = bundle
+            .member_bytes
+            .remove("Metadata/layer_config_ranges.xml");
+        let mut lcr_parse_error = None;
+        let (layer_config_ranges, lcr_duplicate_object_ids) =
+            if let Some(ref lcr_bytes) = raw_layer_config_ranges_xml {
+                bundle
+                    .member_sha256
+                    .entry("Metadata/layer_config_ranges.xml".to_string())
+                    .or_insert_with(|| sha256_hex(lcr_bytes));
+                if let Some(root) = bundle.parsed_dom.get("Metadata/layer_config_ranges.xml") {
+                    parse_layer_config_ranges_dom(root)
+                } else {
+                    match parse_safe_xml(lcr_bytes, "Metadata/layer_config_ranges.xml") {
+                        Ok(root) => parse_layer_config_ranges_dom(&root),
+                        Err(e) => {
+                            lcr_parse_error = Some(e);
+                            (BTreeMap::new(), Vec::new())
+                        }
+                    }
+                }
+            } else {
+                (BTreeMap::new(), Vec::new())
+            };
+
+        let mut provenance = None;
+        let mut provenance_parse_error = None;
+        if let Some(b) = bundle.member_bytes.get(PROVENANCE_ZIP_PATH) {
+            match serde_json::from_slice::<Value>(b).map_err(|e| e.to_string()) {
+                Ok(v) if v.is_object() => provenance = Some(v),
+                Ok(_) => provenance_parse_error = Some("JSON 非对象".to_string()),
+                Err(e) => provenance_parse_error = Some(e),
+            }
+        }
+
+        let mut thread_bands_raw = None;
+        let mut thread_bands_parse_error = None;
+        if let Some(b) = bundle.member_bytes.get(THREAD_BANDS_CONFIG_ZIP_PATH) {
+            bundle
+                .member_sha256
+                .entry(THREAD_BANDS_CONFIG_ZIP_PATH.to_string())
+                .or_insert_with(|| sha256_hex(b));
+            match serde_json::from_slice::<Value>(b).map_err(|e| e.to_string()) {
+                Ok(v) if v.is_object() => thread_bands_raw = Some(v),
+                Ok(_) => thread_bands_parse_error = Some("JSON 非对象".to_string()),
+                Err(e) => thread_bands_parse_error = Some(e),
+            }
+        }
+
+        for name in &member_names {
+            if name.starts_with("Metadata/")
+                && name.ends_with(".config")
+                && !bundle.member_sha256.contains_key(name)
+                && let Some(b) = bundle.member_bytes.get(name)
+            {
+                bundle.member_sha256.insert(name.clone(), sha256_hex(b));
+            }
+        }
+
+        let raw_root_model_xml = bundle.member_bytes.remove("3D/3dmodel.model");
+        if let Some(ref rb) = raw_root_model_xml {
+            bundle
+                .member_sha256
+                .entry("3D/3dmodel.model".to_string())
+                .or_insert_with(|| sha256_hex(rb));
+        }
+
+        let mut parsed_models = BTreeMap::new();
+        if let Some(pm) = bundle.parsed_models.remove("3D/3dmodel.model") {
+            parsed_models.insert("3D/3dmodel.model".to_string(), pm);
+        } else if let Some(ref root_bytes) = raw_root_model_xml {
+            let pm = parse_3mf_model_meshes_core(root_bytes)?;
+            parsed_models.insert("3D/3dmodel.model".to_string(), pm);
+        }
+
+        let mut missing_submodels: Vec<(&String, &[u8])> = Vec::new();
+        for name in &member_names {
+            if name.starts_with("3D/") && name.ends_with(".model") && name != "3D/3dmodel.model" {
+                if let Some(pm) = bundle.parsed_models.remove(name) {
+                    if name.starts_with("3D/Objects/") {
+                        parsed_models.insert(name.clone(), pm);
+                    }
+                } else if let Some(bytes) = bundle.member_bytes.get(name) {
+                    bundle
+                        .member_sha256
+                        .entry(name.clone())
+                        .or_insert_with(|| sha256_hex(bytes));
+                    if name.starts_with("3D/Objects/") {
+                        missing_submodels.push((name, bytes.as_slice()));
+                    }
+                }
+            }
+        }
+        if !missing_submodels.is_empty() {
+            let extra: Result<Vec<(String, ParsedModelMeshes)>, String> = missing_submodels
+                .into_par_iter()
+                .map(|(name, bytes)| {
+                    parse_3mf_model_meshes_core(bytes).map(|pm| (name.clone(), pm))
+                })
+                .collect();
+            for (name, pm) in extra? {
+                parsed_models.insert(name, pm);
+            }
+        }
+
+        let (build_idx_to_oid, object_world_meshes, object_bed_meshes, object_instance_meshes) =
+            build_object_meshes_parallel(&parsed_models, &model_settings);
+
+        Ok(Self {
+            archive_path,
+            member_names,
+            project_settings,
+            process_settings,
+            filament_settings,
+            snap_parse_errors,
+            model_settings,
+            layer_config_ranges,
+            lcr_duplicate_object_ids,
+            raw_layer_config_ranges_xml,
+            raw_model_settings_xml,
+            raw_root_model_xml,
+            provenance,
+            provenance_parse_error,
+            thread_bands_raw,
+            thread_bands_parse_error,
+            lcr_parse_error,
+            member_sha256: bundle.member_sha256,
+            parsed_models,
+            build_idx_to_oid,
+            object_world_meshes,
+            object_bed_meshes,
+            object_instance_meshes,
+        })
+    }
+
     pub fn open(archive_path: &Path) -> Result<Self, String> {
         let meta = std::fs::metadata(archive_path)
             .map_err(|e| format!("无法读取 3MF 文件 {}: {e}", archive_path.display()))?;
@@ -535,65 +828,38 @@ impl ThreeMFArchiveContext {
             let pm = parse_3mf_model_meshes_core(root_bytes)?;
             parsed_models.insert("3D/3dmodel.model".to_string(), pm);
         }
-        for name in &member_names {
-            if name.starts_with("3D/") && name.ends_with(".model") && name != "3D/3dmodel.model" {
-                let bytes = zip
-                    .read_entry(name, 256 * 1024 * 1024)
-                    .map_err(|e| format!("读取 {name} 失败: {e}"))?;
-                member_sha256.insert(name.clone(), sha256_hex(&bytes));
-                if name.starts_with("3D/Objects/") {
-                    let pm = parse_3mf_model_meshes_core(&bytes)?;
-                    parsed_models.insert(name.clone(), pm);
-                }
+        let extra_model_names: Vec<String> = member_names
+            .iter()
+            .filter(|n| {
+                n.starts_with("3D/") && n.ends_with(".model") && n.as_str() != "3D/3dmodel.model"
+            })
+            .cloned()
+            .collect();
+        let extra_results: Result<Vec<(String, String, Option<ParsedModelMeshes>)>, String> =
+            extra_model_names
+                .into_par_iter()
+                .map(|name| {
+                    let bytes = zip
+                        .read_entry(&name, 256 * 1024 * 1024)
+                        .map_err(|e| format!("读取 {name} 失败: {e}"))?;
+                    let hash = sha256_hex(&bytes);
+                    let pm = if name.starts_with("3D/Objects/") {
+                        Some(parse_3mf_model_meshes_core(&bytes)?)
+                    } else {
+                        None
+                    };
+                    Ok((name, hash, pm))
+                })
+                .collect();
+        for (name, hash, pm_opt) in extra_results? {
+            member_sha256.insert(name.clone(), hash);
+            if let Some(pm) = pm_opt {
+                parsed_models.insert(name, pm);
             }
         }
 
-        let mut build_idx_to_oid = BTreeMap::new();
-        let mut object_world_meshes: BTreeMap<i64, MeshData> = BTreeMap::new();
-        let mut object_bed_meshes: BTreeMap<i64, MeshData> = BTreeMap::new();
-        let mut object_instance_meshes: Vec<(usize, i64, String, MeshData)> = Vec::new();
-
-        let empty_set = BTreeSet::new();
-        if let Some(root_pm) = parsed_models.get("3D/3dmodel.model") {
-            for (idx0, item) in root_pm.build_items.iter().enumerate() {
-                let bidx = idx0 + 1;
-                if let Ok(oid) = item.object_id.parse::<i64>() {
-                    build_idx_to_oid.insert(bidx, oid);
-                    let ignored = model_settings
-                        .ignored_part_ids_by_obj
-                        .get(&oid)
-                        .unwrap_or(&empty_set);
-                    let mut parts = Vec::new();
-                    collect_object_mesh_recursive(
-                        "3D/3dmodel.model",
-                        &item.object_id,
-                        item.transform,
-                        0,
-                        ignored,
-                        &parsed_models,
-                        &mut parts,
-                    );
-                    if !parts.is_empty() {
-                        let world = merge_meshes(&parts);
-                        let mut bed = world.clone();
-                        if let Some((mn, _)) = bed.bbox() {
-                            let z_shift = mn[2];
-                            for v in &mut bed.verts {
-                                v[2] -= z_shift;
-                            }
-                        }
-                        let oname = model_settings
-                            .objects
-                            .get(&oid)
-                            .map(|o| o.name.clone())
-                            .unwrap_or_else(|| format!("object_{oid}"));
-                        object_instance_meshes.push((bidx, oid, oname, world.clone()));
-                        object_world_meshes.entry(oid).or_insert(world);
-                        object_bed_meshes.entry(oid).or_insert(bed);
-                    }
-                }
-            }
-        }
+        let (build_idx_to_oid, object_world_meshes, object_bed_meshes, object_instance_meshes) =
+            build_object_meshes_parallel(&parsed_models, &model_settings);
 
         Ok(Self {
             archive_path,
