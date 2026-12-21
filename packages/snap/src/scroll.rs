@@ -95,6 +95,14 @@ impl ScrollStitcher {
         self.canvas_h.saturating_add(self.sticky_bottom_rows)
     }
 
+    /// 返回当前可滚动内容区的物理像素高度 (剔除已识别的固定顶栏与固定底栏).
+    #[must_use]
+    pub fn scrollable_content_height_px(&self) -> u32 {
+        self.frame_h
+            .saturating_sub(self.sticky_top_rows)
+            .saturating_sub(self.sticky_bottom_rows)
+    }
+
     pub fn push_frame(&mut self, frame_h: u32, frame_rgba: &[u8]) -> ScrollStepOutcome {
         let Some(row_bytes) = (self.width as usize).checked_mul(4) else {
             return ScrollStepOutcome::Unchanged;
@@ -231,6 +239,12 @@ impl ScrollStitcher {
     }
 }
 
+fn effective_compare_width(width: u32) -> u32 {
+    // 排除右侧 macOS 浮层滚动条通道 (最宽 40px, 且不超过总宽度的 1/10), 防止滚动条显隐误判页面仍在滚动
+    let scrollbar_margin = (width / 10).min(40);
+    width.saturating_sub(scrollbar_margin).max(16.min(width))
+}
+
 fn row_has_variation(row: &[u8]) -> bool {
     if row.len() < 8 {
         return false;
@@ -250,14 +264,16 @@ fn row_has_variation(row: &[u8]) -> bool {
 }
 
 fn rows_match_mad(a: &[u8], b: &[u8], width: u32, max_mad: u32) -> bool {
-    let step_px = (width / 64).clamp(1, 8) as usize;
+    let cmp_w = effective_compare_width(width) as usize;
+    let byte_len = (cmp_w * 4).min(a.len()).min(b.len());
+    let step_px = (cmp_w / 64).clamp(1, 8);
     let mut sum = 0_u32;
     let mut cnt = 0_u32;
-    for (pa, pb) in a
+    for (pa, pb) in a[..byte_len]
         .as_chunks::<4>()
         .0
         .iter()
-        .zip(b.as_chunks::<4>().0.iter())
+        .zip(b[..byte_len].as_chunks::<4>().0.iter())
         .step_by(step_px)
     {
         sum += u32::from(pa[0].abs_diff(pb[0]))
@@ -270,14 +286,42 @@ fn rows_match_mad(a: &[u8], b: &[u8], width: u32, max_mad: u32) -> bool {
 
 fn frames_nearly_identical(a: &[u8], b: &[u8], width: u32, height: u32) -> bool {
     let row_bytes = (width as usize) * 4;
-    let step_y = (height / 24).clamp(1, 16) as usize;
+    let cmp_bytes = (effective_compare_width(width) as usize) * 4;
+    let step_y = (height / 32).clamp(1, 14) as usize;
+    let step_px = ((effective_compare_width(width) as usize) / 48).clamp(1, 8);
+    let mut changed_rows = 0_u32;
+    let mut sampled_px = 0_u32;
+    let mut changed_px = 0_u32;
     for y in (0..height as usize).step_by(step_y) {
         let off = y * row_bytes;
-        if !rows_match_mad(&a[off..off + row_bytes], &b[off..off + row_bytes], width, 2) {
-            return false;
+        let ra = &a[off..off + cmp_bytes];
+        let rb = &b[off..off + cmp_bytes];
+        let mut row_diff = 0_u32;
+        let mut row_cnt = 0_u32;
+        for (pa, pb) in ra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rb.as_chunks::<4>().0.iter())
+            .step_by(step_px)
+        {
+            let d = u32::from(pa[0].abs_diff(pb[0]))
+                + u32::from(pa[1].abs_diff(pb[1]))
+                + u32::from(pa[2].abs_diff(pb[2]));
+            row_diff += d;
+            row_cnt += 3;
+            sampled_px += 1;
+            if d > 18 {
+                changed_px += 1;
+            }
+        }
+        if row_cnt > 0 && (row_diff / row_cnt) > 3 {
+            changed_rows += 1;
         }
     }
-    true
+    // 容忍极局部闪烁 (例如终端光标闪烁 / 单行状态时间跳动 <1.2% 像素且 <=1 采样行变化),
+    // 彻底避免页面已到底部却因光标或滚动条闪烁导致自动滚动停不下来
+    changed_rows <= 1 && (changed_px * 1000) <= (sampled_px * 12)
 }
 
 fn detect_sticky_chrome(prev: &[u8], cur: &[u8], width: u32, height: u32) -> (u32, u32) {
@@ -327,9 +371,11 @@ fn detect_sticky_chrome(prev: &[u8], cur: &[u8], width: u32, height: u32) -> (u3
 }
 
 fn row_signature(row: &[u8], width: u32) -> u32 {
-    let step_px = (width / 48).clamp(1, 10) as usize;
+    let cmp_w = effective_compare_width(width) as usize;
+    let byte_len = (cmp_w * 4).min(row.len());
+    let step_px = (cmp_w / 48).clamp(1, 10);
     let mut acc = 0_u32;
-    for px in row.as_chunks::<4>().0.iter().step_by(step_px) {
+    for px in row[..byte_len].as_chunks::<4>().0.iter().step_by(step_px) {
         acc = acc.wrapping_add(u32::from(px[0]) * 3 + u32::from(px[1]) * 6 + u32::from(px[2]));
     }
     acc
@@ -373,13 +419,36 @@ fn find_downward_scroll_offset(
     let content_h = content_end.saturating_sub(content_top);
     let row_bytes = (width as usize) * 4;
 
-    let primary = content_h.clamp(20, 64);
+    let primary = content_h.clamp(24, 56);
     let anchors = [primary, 20];
     let anchor_cnt = if primary > 20 { 2 } else { 1 };
 
     for &anchor_h in &anchors[..anchor_cnt] {
         if content_h <= anchor_h + 6 {
             continue;
+        }
+        // 优先从靠近底缘选取有足够纵向纹理变化的锚点带 (避开底部空白留白/纯色页脚导致误匹配)
+        let mut anchor_start = content_end - anchor_h;
+        let min_anchor_start = content_top + content_h / 4;
+        let mut best_start = anchor_start;
+        let mut best_var = strip_variance(prev_sigs, content_top, anchor_start, anchor_h);
+        if best_var < 200 {
+            let mut probe = anchor_start.saturating_sub(24);
+            while probe >= min_anchor_start {
+                let v = strip_variance(prev_sigs, content_top, probe, anchor_h);
+                if v > best_var {
+                    best_var = v;
+                    best_start = probe;
+                    if v >= 400 {
+                        break;
+                    }
+                }
+                if probe < 24 {
+                    break;
+                }
+                probe -= 24;
+            }
+            anchor_start = best_start;
         }
         if let Some(dy) = match_anchor_strip(
             prev,
@@ -388,7 +457,7 @@ fn find_downward_scroll_offset(
             row_bytes,
             content_top,
             content_end,
-            content_h,
+            anchor_start,
             anchor_h,
             prev_sigs,
             cur_sigs,
@@ -396,8 +465,36 @@ fn find_downward_scroll_offset(
         ) {
             return Some(dy);
         }
+        // 若上移后的锚点未命中, 退回紧贴底缘尝试一次
+        let bottom_start = content_end - anchor_h;
+        if anchor_start != bottom_start
+            && let Some(dy) = match_anchor_strip(
+                prev,
+                cur,
+                width,
+                row_bytes,
+                content_top,
+                content_end,
+                bottom_start,
+                anchor_h,
+                prev_sigs,
+                cur_sigs,
+                candidates,
+            )
+        {
+            return Some(dy);
+        }
     }
     None
+}
+
+fn strip_variance(sigs: &[u32], content_top: u32, strip_start: u32, strip_h: u32) -> u32 {
+    let rel = (strip_start.saturating_sub(content_top)) as usize;
+    let end = (rel + strip_h as usize).min(sigs.len());
+    if end <= rel + 1 {
+        return 0;
+    }
+    sigs[rel..end].windows(2).map(|w| w[0].abs_diff(w[1])).sum()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -408,19 +505,20 @@ fn match_anchor_strip(
     row_bytes: usize,
     content_top: u32,
     content_end: u32,
-    content_h: u32,
+    anchor_start: u32,
     anchor_h: u32,
     prev_sigs: &[u32],
     cur_sigs: &[u32],
     candidates: &mut Vec<(u64, u32)>,
 ) -> Option<u32> {
-    let anchor_start = content_end - anchor_h;
-    let max_dy = content_h - anchor_h;
+    let max_dy = anchor_start.saturating_sub(content_top);
+    if max_dy < 4 {
+        return None;
+    }
     let anchor_rel = (anchor_start - content_top) as usize;
     let anchor_sigs = &prev_sigs[anchor_rel..anchor_rel + anchor_h as usize];
 
-    // 检查锚点条带自身是否具备足够的纹理信息 (避免纯白/纯黑区间误匹配到最小位移)
-    let anchor_var: u32 = anchor_sigs.windows(2).map(|w| w[0].abs_diff(w[1])).sum();
+    let anchor_var = strip_variance(prev_sigs, content_top, anchor_start, anchor_h);
     let sample_step = if anchor_var == 0 || anchor_h <= 24 {
         1
     } else {
@@ -443,7 +541,11 @@ fn match_anchor_strip(
         candidates[..k].sort_by_key(|c| (c.0, c.1));
     }
 
-    // 对前 16 个最佳候选执行真像素多列 MAD 精细验证
+    let cmp_w = effective_compare_width(width) as usize;
+    let cmp_bytes = cmp_w * 4;
+    let step_px = (cmp_w / 72).clamp(1, 8);
+
+    // 对前 16 个最佳候选执行真像素多列 MAD 精细验证 + 全局重叠区交叉校验
     let mut best: Option<(u32, u32)> = None;
     for &(_, dy) in candidates.iter().take(16) {
         let cur_start = anchor_start - dy;
@@ -452,9 +554,8 @@ fn match_anchor_strip(
         for r in (0..anchor_h).step_by(2) {
             let p_off = ((anchor_start + r) as usize) * row_bytes;
             let c_off = ((cur_start + r) as usize) * row_bytes;
-            let pa_slice = &prev[p_off..p_off + row_bytes];
-            let pb_slice = &cur[c_off..c_off + row_bytes];
-            let step_px = (width / 72).clamp(1, 8) as usize;
+            let pa_slice = &prev[p_off..p_off + cmp_bytes];
+            let pb_slice = &cur[c_off..c_off + cmp_bytes];
             for (pa, pb) in pa_slice
                 .as_chunks::<4>()
                 .0
@@ -472,7 +573,41 @@ fn match_anchor_strip(
             continue;
         }
         let mad = (total_diff / samples) as u32;
-        if mad <= 8 && best.is_none_or(|(bm, _)| mad < bm) {
+        if mad > 8 {
+            continue;
+        }
+        // 全局重叠区多行交叉验证: 剔除重复底色/条纹导致的伪位移匹配
+        let overlap_h = content_end.saturating_sub(content_top + dy);
+        if overlap_h >= 24 {
+            let checks = 6_u32;
+            let mut ov_diff = 0_u64;
+            let mut ov_samples = 0_u64;
+            for i in 0..checks {
+                let rel_y = (i * (overlap_h - 1)) / (checks - 1).max(1);
+                let prev_y = content_top + dy + rel_y;
+                let cur_y = content_top + rel_y;
+                let p_off = (prev_y as usize) * row_bytes;
+                let c_off = (cur_y as usize) * row_bytes;
+                let pa_slice = &prev[p_off..p_off + cmp_bytes];
+                let pb_slice = &cur[c_off..c_off + cmp_bytes];
+                for (pa, pb) in pa_slice
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(pb_slice.as_chunks::<4>().0.iter())
+                    .step_by(step_px)
+                {
+                    ov_diff += u64::from(pa[0].abs_diff(pb[0]))
+                        + u64::from(pa[1].abs_diff(pb[1]))
+                        + u64::from(pa[2].abs_diff(pb[2]));
+                    ov_samples += 3;
+                }
+            }
+            if ov_samples > 0 && ((ov_diff / ov_samples) as u32) > 12 {
+                continue;
+            }
+        }
+        if best.is_none_or(|(bm, _)| mad < bm) {
             best = Some((mad, dy));
             if mad == 0 {
                 break;
@@ -654,5 +789,62 @@ mod tests {
             ScrollStepOutcome::LimitReached { total_h: 400 }
         );
         assert_eq!(stitcher.total_height_px(), 400);
+    }
+
+    #[test]
+    fn scrollbar_fade_and_blinking_cursor_report_unchanged_at_bottom() {
+        let (w, win_h) = (400_u32, 300_u32);
+        let base = make_synthetic_doc(w, win_h);
+        let mut mutated = base.clone();
+        // 1. 右侧滚动条通道完全变色 (最右侧 20px)
+        for y in 40..180 {
+            for x in (w - 18)..w {
+                let idx = ((y * w + x) * 4) as usize;
+                mutated[idx] = 180;
+                mutated[idx + 1] = 180;
+                mutated[idx + 2] = 180;
+            }
+        }
+        // 2. 模拟单个终端闪烁光标 (8x14px 块)
+        for y in 120..134 {
+            for x in 40..48 {
+                let idx = ((y * w + x) * 4) as usize;
+                mutated[idx] = 255;
+                mutated[idx + 1] = 255;
+                mutated[idx + 2] = 255;
+            }
+        }
+        let mut stitcher = ScrollStitcher::new(w, win_h, base);
+        assert_eq!(
+            stitcher.push_frame(win_h, &mutated),
+            ScrollStepOutcome::Unchanged
+        );
+    }
+
+    #[test]
+    fn large_step_scroll_with_blank_bottom_margin_stitches_bit_exact() {
+        let (w, total_h, win_h) = (320_u32, 900_u32, 300_u32);
+        let mut doc = make_synthetic_doc(w, total_h);
+        // 在首次视口底缘 220..300 制造纯白留白, 验证自适应高纹理锚点上移
+        for y in 220..300 {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                doc[idx] = 250;
+                doc[idx + 1] = 250;
+                doc[idx + 2] = 250;
+            }
+        }
+        let mut stitcher = ScrollStitcher::new(w, win_h, slice_frame(&doc, w, 0, win_h));
+        // 大步距 170px (视口高度的 56.7%) 连续向下滚动
+        for pos in [170_u32, 340, 510, 600] {
+            let out = stitcher.push_frame(win_h, &slice_frame(&doc, w, pos, win_h));
+            assert!(
+                matches!(out, ScrollStepOutcome::Appended { .. }),
+                "expected append at pos={pos}, got {out:?}"
+            );
+        }
+        let (fw, fh, stitched) = stitcher.finalize();
+        assert_eq!((fw, fh), (w, total_h));
+        assert_eq!(stitched, doc);
     }
 }

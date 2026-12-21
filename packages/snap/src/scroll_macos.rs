@@ -5,6 +5,8 @@ use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::ptr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -25,9 +27,8 @@ use objc2_quartz_core::kCACornerCurveContinuous;
 
 use crate::config::{load_config, save_config};
 use crate::coords::LogicalRect;
-use crate::export::{
-    OutputFormat, downscale_retina_if_enabled, encode_standard_image, encode_with_optional_plugin,
-};
+use crate::export::{OutputFormat, downscale_retina_if_enabled, encode_with_optional_plugin};
+use crate::export_queue::{ExportJobRequest, enqueue_export_job};
 use crate::i18n::{Locale, V6UiStrings, format_scroll_perm_hint};
 use crate::overlay::{default_pictures_path_for, short_id, write_png_bytes};
 use crate::pal;
@@ -54,10 +55,36 @@ unsafe extern "C" {
 
 const GUIDE_OUTSET_PT: f64 = 8.0;
 const HUD_HEIGHT_PT: f64 = 42.0;
-const AUTO_SCROLL_STOP_AFTER_UNCHANGED: u32 = 8;
-/// 滚动截长图定时抓屏基础周期 (110ms); 连续 Unchanged 时按 2x 指数退避, 最多退到 4x (440ms).
-const SCROLL_TICK_BASE_SECS: f64 = 0.11;
-const SCROLL_TICK_MAX_BACKOFF_STEP: u32 = 2;
+
+/// 手动滚动监听的基础周期 (120ms), 无变化时温和退避至 240ms.
+const MANUAL_TICK_BASE_SECS: f64 = 0.12;
+const MANUAL_TICK_MAX_BACKOFF: u32 = 1;
+
+/// 自动滚动状态机节拍: 发送大步距滚轮 -> 等待 180ms 惯性/弹性回弹稳定 -> 抓帧拼接 -> 立即下一跳.
+const AUTO_NEXT_STEP_SECS: f64 = 0.03;
+const AUTO_SETTLE_SECS: f64 = 0.18;
+const AUTO_RETRY_SETTLE_SECS: f64 = 0.22;
+const AUTO_BOTTOM_CONFIRM_SECS: f64 = 0.18;
+
+/// 自动滚动期间若用户主动将鼠标移离中心超过此距离 (pt), 立刻安全暂停自动滚动, 绝不抢鼠标或误滚其他窗口.
+const USER_MOUSE_ESCAPE_PT: f64 = 52.0;
+
+/// 自动滚动单步期望推进的可滚动视口比例 (~46%, 保留 >50% 重叠供无损精匹配).
+const TARGET_VIEWPORT_FRACTION: f64 = 0.46;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScrollPhase {
+    /// 手动待机/暂停: 静默监听用户手滚并自动拼接, 不发送合成滚轮事件.
+    Manual,
+    /// 自动滚动中 - 准备发送下一次自适应大步距滚轮.
+    AutoScrolling,
+    /// 自动滚动中 - 已发送滚轮事件, 等待页面平滑滚动与回弹稳定后再抓帧.
+    AutoSettling,
+    /// 疑似触底确认态: 停止一切滚轮输出, 再静候一次复核帧; 确认无增量即自动保存并复制.
+    BottomConfirming,
+    /// 已收口 (不可重入).
+    Finished,
+}
 
 #[derive(Clone, Copy)]
 struct LockedCrop {
@@ -76,8 +103,11 @@ struct ScrollSessionState {
     locale: Locale,
     locked_crop: Option<LockedCrop>,
     stitcher: Option<ScrollStitcher>,
-    auto_scroll: bool,
-    unchanged_ticks: u32,
+    phase: ScrollPhase,
+    scroll_gain: f64,
+    unchanged_streak: u32,
+    paused_by_mouse: bool,
+    auto_cursor_cg: CGPoint,
     limit_reached: bool,
     guide_win: Option<Retained<NSWindow>>,
     hud_win: Option<Retained<NSWindow>>,
@@ -92,17 +122,42 @@ struct ScrollSessionState {
     dim_label: Option<Retained<NSTextField>>,
     auto_btn: Option<Retained<NSButton>>,
     timer: Option<Retained<NSTimer>>,
+    global_esc: Option<pal::macos::MacosGlobalEscMonitor>,
+    esc_triggered: Arc<AtomicBool>,
     capture_scratch: Vec<u8>,
-    capture_backoff_step: u32,
-    finished: bool,
+    manual_backoff_step: u32,
 }
 
 impl ScrollSessionState {
+    fn is_auto_active(&self) -> bool {
+        matches!(
+            self.phase,
+            ScrollPhase::AutoScrolling | ScrollPhase::AutoSettling | ScrollPhase::BottomConfirming
+        )
+    }
+
+    fn scroll_center_cg(&self) -> CGPoint {
+        CGPoint::new(
+            self.rect.x + self.rect.w * 0.5,
+            self.rect.y + self.rect.h * 0.5,
+        )
+    }
+
+    fn current_mouse_cg(&self) -> CGPoint {
+        let loc = NSEvent::mouseLocation();
+        CGPoint::new(loc.x, self.primary_h - loc.y)
+    }
+
+    fn user_moved_mouse_away(&self) -> bool {
+        let cur = self.current_mouse_cg();
+        let dx = cur.x - self.auto_cursor_cg.x;
+        let dy = cur.y - self.auto_cursor_cg.y;
+        (dx * dx + dy * dy).sqrt() > USER_MOUSE_ESCAPE_PT
+    }
+
     /// 抓取当前裁剪区域到复用的 `capture_scratch` 缓冲 (避免每 tick 重新分配整帧像素).
-    /// 返回稳定后的逻辑裁剪尺寸 `(w, h)`; 若尚未锁定裁剪则锁定为本次抓取的原始尺寸.
+    /// 返回稳定后的物理裁剪尺寸 `(w, h)`; 若尚未锁定裁剪则锁定为本次抓取的原始尺寸.
     fn capture_interior_frame_into(&mut self) -> Option<(u32, u32)> {
-        // 第 0 帧在引导框显示前走 OptionOnScreenOnly; 第 1..N 帧严格抓取 guide_win (level=1000) 下方,
-        // 自动排除 guide_win (1000)、hud_win (1001) 与 guide_banner_win (1001) 全部 3 个自身浮窗.
         let below_win = self.guide_win.as_ref().and_then(|w| {
             if w.isVisible() {
                 u32::try_from(w.windowNumber()).ok().filter(|&n| n > 0)
@@ -136,7 +191,6 @@ impl ScrollSessionState {
         if raw_w == locked.crop_w && raw_h == locked.crop_h {
             return Some((raw_w, raw_h));
         }
-        // 兼容跨屏或亚像素舍入导致的 ±1..8px 尺寸微抖动, 保持与第 0 帧完全一致的列宽供 ScrollStitcher 拼接
         if raw_w.abs_diff(locked.crop_w) > 8 || raw_h.abs_diff(locked.crop_h) > 8 {
             return None;
         }
@@ -177,23 +231,56 @@ impl ScrollSessionState {
         let zh = self.locale.is_zh();
         if let Some(lbl) = &self.dim_label {
             let text = if let Some(st) = &self.stitcher {
-                if self.limit_reached {
-                    if zh {
-                        format!("{} × {} px · 已达上限", st.width, st.total_height_px())
-                    } else {
-                        format!("{} × {} px · Limit", st.width, st.total_height_px())
-                    }
+                let status = if self.limit_reached {
+                    if zh { "已达上限" } else { "Limit" }
                 } else {
-                    format!("{} × {} px", st.width, st.total_height_px())
-                }
+                    match self.phase {
+                        ScrollPhase::AutoScrolling | ScrollPhase::AutoSettling => {
+                            if zh {
+                                "自动滚动中…"
+                            } else {
+                                "Scrolling…"
+                            }
+                        }
+                        ScrollPhase::BottomConfirming => {
+                            if zh {
+                                "确认底部…"
+                            } else {
+                                "Finishing…"
+                            }
+                        }
+                        ScrollPhase::Manual if self.paused_by_mouse => {
+                            if zh {
+                                "已暂停"
+                            } else {
+                                "Paused"
+                            }
+                        }
+                        ScrollPhase::Manual => {
+                            if zh {
+                                "可手滚"
+                            } else {
+                                "Ready"
+                            }
+                        }
+                        ScrollPhase::Finished => {
+                            if zh {
+                                "保存中…"
+                            } else {
+                                "Saving…"
+                            }
+                        }
+                    }
+                };
+                format!("{} × {} · {status}", st.width, st.total_height_px())
             } else {
                 "...".to_string()
             };
             lbl.setStringValue(&NSString::from_str(&text));
         }
         if let Some(btn) = &self.auto_btn {
-            let title = match (self.auto_scroll, zh) {
-                (true, true) => "⏸ 暂停滚动",
+            let title = match (self.is_auto_active(), zh) {
+                (true, true) => "⏸ 暂停",
                 (true, false) => "⏸ Pause",
                 (false, true) => "▶ 自动滚动",
                 (false, false) => "▶ Auto",
@@ -202,39 +289,72 @@ impl ScrollSessionState {
         }
     }
 
-    fn post_scroll_step(&self) {
-        let pt = CGPoint::new(
-            self.rect.x + self.rect.w * 0.5,
-            self.rect.y + self.rect.h * 0.5,
-        );
-        // SAFETY: CoreGraphics event API takes non-null valid source optional and returns owned CF object released immediately below.
+    /// 计算并发送一次平滑自适应大步距向下滚轮 (约 46% 视口高度, 分 4 枚像素脉冲投递, 兼顾高速与跨 App 稳定性).
+    fn post_adaptive_scroll_step(&self, nudge_mult: f64) {
+        let base_pt = (self.rect.h * TARGET_VIEWPORT_FRACTION).clamp(160.0, 440.0);
+        let total_px = (base_pt * self.scroll_gain * nudge_mult)
+            .round()
+            .clamp(140.0, 720.0) as i32;
+        let pulses = 4_i32;
+        let base_pulse = total_px / pulses;
+        let rem = total_px - base_pulse * pulses;
+        let pt = self.scroll_center_cg();
+
+        // SAFETY: CoreGraphics `CGEventCreateScrollWheelEvent2` / `CGEventSetLocation` / `CGEventPost` / `CFRelease` 均传有效参数并即时释放.
         unsafe {
-            let ev = CGEventCreateScrollWheelEvent2(ptr::null(), 0, 1, -44, 0, 0);
-            if !ev.is_null() {
-                CGEventSetLocation(ev, pt);
-                CGEventPost(0, ev);
-                CFRelease(ev.cast_const());
+            for i in 0..pulses {
+                let delta = -(base_pulse + if i == pulses - 1 { rem } else { 0 });
+                if delta == 0 {
+                    continue;
+                }
+                let ev = CGEventCreateScrollWheelEvent2(ptr::null(), 0, 1, delta, 0, 0);
+                if !ev.is_null() {
+                    CGEventSetLocation(ev, pt);
+                    CGEventPost(0, ev);
+                    CFRelease(ev.cast_const());
+                }
             }
         }
     }
 
-    fn warp_cursor_to_scroll_center(&self) {
-        let pt = CGPoint::new(
-            self.rect.x + self.rect.w * 0.5,
-            self.rect.y + self.rect.h * 0.5,
-        );
-        // SAFETY: Valid finite coordinates within display space.
+    fn warp_cursor_to_scroll_center(&mut self) {
+        let pt = self.scroll_center_cg();
+        self.auto_cursor_cg = pt;
+        // SAFETY: 有效屏幕坐标.
         unsafe {
             let _ = CGWarpMouseCursorPosition(pt);
         }
     }
 
+    fn adapt_scroll_gain(&mut self, delta_y: u32) {
+        let content_h = self
+            .stitcher
+            .as_ref()
+            .map_or(480, ScrollStitcher::scrollable_content_height_px)
+            .max(120) as f64;
+        let target_px = (content_h * TARGET_VIEWPORT_FRACTION).clamp(140.0, 960.0);
+        let dy = f64::from(delta_y);
+        if dy < target_px * 0.42 {
+            self.scroll_gain = (self.scroll_gain * 1.45).clamp(0.45, 3.2);
+        } else if dy > content_h * 0.65 {
+            self.scroll_gain = (self.scroll_gain * 0.72).clamp(0.45, 3.2);
+        }
+    }
+
+    fn pause_auto(&mut self, by_mouse: bool) {
+        self.phase = ScrollPhase::Manual;
+        self.unchanged_streak = 0;
+        self.paused_by_mouse = by_mouse;
+        self.manual_backoff_step = 0;
+        self.update_hud_labels();
+    }
+
     fn shutdown(&mut self) {
-        if self.finished {
+        if self.phase == ScrollPhase::Finished {
             return;
         }
-        self.finished = true;
-        self.auto_scroll = false;
+        self.phase = ScrollPhase::Finished;
+        self.global_esc = None;
         if let Some(t) = self.timer.take() {
             t.invalidate();
         }
@@ -266,6 +386,9 @@ impl ScrollSessionState {
     }
 
     fn finish_with_action(&mut self, action: FinishAction) {
+        if self.phase == ScrollPhase::Finished {
+            return;
+        }
         let scale = self.locked_crop.map_or(2.0, |c| c.effective_scale).max(1.0);
         let stitched = self
             .stitcher
@@ -283,39 +406,50 @@ impl ScrollSessionState {
         };
 
         match action {
-            FinishAction::Copy => {
-                let (w, h, rgba) =
-                    downscale_retina_if_enabled(raw_w, raw_h, raw_rgba, scale, self.downscale_2x);
-                if let Ok(bytes) = encode_standard_image(w, h, &rgba, self.format)
-                    && pal::copy_image_to_clipboard(w, h, &rgba, &bytes, self.format).is_ok()
-                {
-                    crate::history::record_capture(
-                        load_config().save_capture_history,
-                        w,
-                        h,
-                        &rgba,
-                        &bytes,
-                        self.format,
-                    );
-                    if self.locale.is_zh() {
-                        println!("已复制滚动长图 {w}x{h} 到剪贴板");
-                    } else {
-                        println!("Copied {w}x{h} scrolling capture to clipboard");
-                    }
-                }
-            }
-            FinishAction::Save => {
-                let (w, h, rgba) =
-                    downscale_retina_if_enabled(raw_w, raw_h, raw_rgba, scale, self.downscale_2x);
+            FinishAction::SaveAndCopy => {
                 let target = default_pictures_path_for(self.format);
+                let cfg = load_config();
+                let req = ExportJobRequest {
+                    width: raw_w,
+                    height: raw_h,
+                    rgba: raw_rgba.clone(),
+                    scale_factor: scale,
+                    downscale_retina_2x: self.downscale_2x,
+                    format: self.format,
+                    lossless_level: self.lossless,
+                    explicit_optimize_action: false,
+                    save_to_disk: true,
+                    output_path: Some(target.clone()),
+                    copy_to_clipboard: true,
+                    save_capture_history: cfg.save_capture_history,
+                    locale: self.locale,
+                    lang_override: Some(crate::i18n::LangPref::Fixed(self.locale)),
+                };
+                if enqueue_export_job(req).is_ok() {
+                    if self.locale.is_zh() {
+                        println!(
+                            "已自动保存并复制滚动长图 {raw_w}x{raw_h} 到 {}",
+                            target.display()
+                        );
+                    } else {
+                        println!(
+                            "Saved & copied {raw_w}x{raw_h} scrolling capture to {}",
+                            target.display()
+                        );
+                    }
+                    return;
+                }
+                // 队列投递异常时同步落盘 + 复制剪贴板, 绝不丢图
+                let (w, h, rgba) =
+                    downscale_retina_if_enabled(raw_w, raw_h, raw_rgba, scale, self.downscale_2x);
                 let opt = (self.lossless != LosslessLevel::Off)
                     .then(|| OptimizePlugin::new(self.lossless));
                 let opt_ref = opt.as_ref().map(|p| p as &dyn ExportOptimizePlugin);
-                if let Ok(bytes) = encode_with_optional_plugin(w, h, &rgba, self.format, opt_ref)
-                    && write_png_bytes(&target, &bytes).is_ok()
-                {
+                if let Ok(bytes) = encode_with_optional_plugin(w, h, &rgba, self.format, opt_ref) {
+                    let _ = write_png_bytes(&target, &bytes);
+                    let _ = pal::copy_image_to_clipboard(w, h, &rgba, &bytes, self.format);
                     crate::history::record_capture(
-                        load_config().save_capture_history,
+                        cfg.save_capture_history,
                         w,
                         h,
                         &rgba,
@@ -323,9 +457,12 @@ impl ScrollSessionState {
                         self.format,
                     );
                     if self.locale.is_zh() {
-                        println!("已保存滚动长图 {w}x{h} 到 {}", target.display());
+                        println!("已保存并复制滚动长图 {w}x{h} 到 {}", target.display());
                     } else {
-                        println!("Saved {w}x{h} scrolling capture to {}", target.display());
+                        println!(
+                            "Saved & copied {w}x{h} scrolling capture to {}",
+                            target.display()
+                        );
                     }
                 }
             }
@@ -391,8 +528,7 @@ impl ScrollSessionState {
 
 #[derive(Clone, Copy)]
 enum FinishAction {
-    Copy,
-    Save,
+    SaveAndCopy,
     Pin,
     Cancel,
 }
@@ -418,9 +554,12 @@ define_class!(
                     (bounds.size.height - (GUIDE_OUTSET_PT - 2.5) * 2.0).max(8.0),
                 ),
             );
-            let outer = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame_rect, 6.0, 6.0);
+            let outer =
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame_rect, 6.0, 6.0);
             outer.setLineWidth(2.5);
-            NSColor::systemBlueColor().colorWithAlphaComponent(0.92).setStroke();
+            NSColor::systemBlueColor()
+                .colorWithAlphaComponent(0.92)
+                .setStroke();
             outer.stroke();
 
             let halo_rect = NSRect::new(
@@ -430,9 +569,12 @@ define_class!(
                     (bounds.size.height - (GUIDE_OUTSET_PT - 5.0) * 2.0).max(8.0),
                 ),
             );
-            let halo = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(halo_rect, 8.0, 8.0);
+            let halo =
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(halo_rect, 8.0, 8.0);
             halo.setLineWidth(1.5);
-            NSColor::whiteColor().colorWithAlphaComponent(0.42).setStroke();
+            NSColor::whiteColor()
+                .colorWithAlphaComponent(0.42)
+                .setStroke();
             halo.stroke();
         }
     }
@@ -462,7 +604,11 @@ define_class!(
         #[unsafe(method(onTick:))]
         fn on_tick(&self, timer: &NSTimer) {
             let mut st = self.ivars().state.borrow_mut();
-            if st.finished {
+            if st.phase == ScrollPhase::Finished {
+                return;
+            }
+            if st.esc_triggered.swap(false, Ordering::Relaxed) {
+                st.finish_with_action(FinishAction::Cancel);
                 return;
             }
             if !st.ax_perm_ok && pal::macos::has_accessibility_permission() {
@@ -482,120 +628,216 @@ define_class!(
                     }
                 }
             }
-            let mut backoff = true;
-            if let Some((w, h)) = st.capture_interior_frame_into() {
-                if st.stitcher.is_none() {
-                    let rgba = std::mem::take(&mut st.capture_scratch);
-                    st.stitcher = Some(ScrollStitcher::new(w, h, rgba));
-                    st.update_hud_labels();
-                    backoff = false;
-                } else {
-                    let outcome = {
-                        let ScrollSessionState {
-                            stitcher,
-                            capture_scratch,
-                            ..
-                        } = &mut *st;
-                        stitcher
-                            .as_mut()
-                            .map(|s| s.push_frame(h, capture_scratch))
-                    };
-                    if let Some(outcome) = outcome {
-                        match outcome {
-                            ScrollStepOutcome::Unchanged => {
-                                if st.auto_scroll {
-                                    st.unchanged_ticks = st.unchanged_ticks.saturating_add(1);
-                                    if st.unchanged_ticks >= AUTO_SCROLL_STOP_AFTER_UNCHANGED {
-                                        st.auto_scroll = false;
-                                        st.unchanged_ticks = 0;
-                                        st.update_hud_labels();
-                                    }
+
+            let next_delay = match st.phase {
+                ScrollPhase::Finished => return,
+                ScrollPhase::Manual => {
+                    let mut changed = false;
+                    if let Some((w, h)) = st.capture_interior_frame_into() {
+                        if st.stitcher.is_none() {
+                            let rgba = std::mem::take(&mut st.capture_scratch);
+                            st.stitcher = Some(ScrollStitcher::new(w, h, rgba));
+                            st.update_hud_labels();
+                            changed = true;
+                        } else {
+                            let outcome = {
+                                let ScrollSessionState {
+                                    stitcher,
+                                    capture_scratch,
+                                    ..
+                                } = &mut *st;
+                                stitcher
+                                    .as_mut()
+                                    .map(|s| s.push_frame(h, capture_scratch))
+                            };
+                            match outcome {
+                                Some(ScrollStepOutcome::Appended { .. }) => {
+                                    st.paused_by_mouse = false;
+                                    st.update_hud_labels();
+                                    changed = true;
                                 }
-                            }
-                            ScrollStepOutcome::Appended { .. } => {
-                                st.unchanged_ticks = 0;
-                                st.update_hud_labels();
-                                backoff = false;
-                            }
-                            ScrollStepOutcome::LimitReached { .. } => {
-                                st.auto_scroll = false;
-                                st.limit_reached = true;
-                                st.update_hud_labels();
+                                Some(ScrollStepOutcome::LimitReached { .. }) => {
+                                    st.limit_reached = true;
+                                    st.update_hud_labels();
+                                    st.finish_with_action(FinishAction::SaveAndCopy);
+                                    return;
+                                }
+                                _ => {}
                             }
                         }
                     }
+                    if changed {
+                        st.manual_backoff_step = 0;
+                    } else {
+                        st.manual_backoff_step =
+                            (st.manual_backoff_step + 1).min(MANUAL_TICK_MAX_BACKOFF);
+                    }
+                    MANUAL_TICK_BASE_SECS * f64::from(1_u32 << st.manual_backoff_step)
                 }
+                ScrollPhase::AutoScrolling => {
+                    if st.user_moved_mouse_away() {
+                        st.pause_auto(true);
+                        MANUAL_TICK_BASE_SECS
+                    } else {
+                        let nudge = if st.unchanged_streak > 0 { 1.35 } else { 1.0 };
+                        st.post_adaptive_scroll_step(nudge);
+                        st.phase = ScrollPhase::AutoSettling;
+                        if st.unchanged_streak > 0 {
+                            AUTO_RETRY_SETTLE_SECS
+                        } else {
+                            AUTO_SETTLE_SECS
+                        }
+                    }
+                }
+                ScrollPhase::AutoSettling => {
+                    if st.user_moved_mouse_away() {
+                        st.pause_auto(true);
+                        MANUAL_TICK_BASE_SECS
+                    } else if let Some((w, h)) = st.capture_interior_frame_into() {
+                        if st.stitcher.is_none() {
+                            let rgba = std::mem::take(&mut st.capture_scratch);
+                            st.stitcher = Some(ScrollStitcher::new(w, h, rgba));
+                            st.phase = ScrollPhase::AutoScrolling;
+                            st.update_hud_labels();
+                            AUTO_NEXT_STEP_SECS
+                        } else {
+                            let outcome = {
+                                let ScrollSessionState {
+                                    stitcher,
+                                    capture_scratch,
+                                    ..
+                                } = &mut *st;
+                                stitcher
+                                    .as_mut()
+                                    .map(|s| s.push_frame(h, capture_scratch))
+                            };
+                            match outcome {
+                                Some(ScrollStepOutcome::Appended { delta_y, .. }) => {
+                                    st.unchanged_streak = 0;
+                                    st.adapt_scroll_gain(delta_y);
+                                    st.phase = ScrollPhase::AutoScrolling;
+                                    st.update_hud_labels();
+                                    AUTO_NEXT_STEP_SECS
+                                }
+                                Some(ScrollStepOutcome::LimitReached { .. }) => {
+                                    st.limit_reached = true;
+                                    st.update_hud_labels();
+                                    st.finish_with_action(FinishAction::SaveAndCopy);
+                                    return;
+                                }
+                                Some(ScrollStepOutcome::Unchanged) | None => {
+                                    st.unchanged_streak = st.unchanged_streak.saturating_add(1);
+                                    if st.unchanged_streak == 1 {
+                                        // 首次无变化: 稍微加力试探一次, 排除懒加载瞬间卡顿
+                                        st.phase = ScrollPhase::AutoScrolling;
+                                        AUTO_NEXT_STEP_SECS
+                                    } else {
+                                        // 二次仍无变化: 立即停止发送任何滚轮事件, 进入纯静默触底复核
+                                        st.phase = ScrollPhase::BottomConfirming;
+                                        st.update_hud_labels();
+                                        AUTO_BOTTOM_CONFIRM_SECS
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        st.phase = ScrollPhase::BottomConfirming;
+                        st.update_hud_labels();
+                        AUTO_BOTTOM_CONFIRM_SECS
+                    }
+                }
+                ScrollPhase::BottomConfirming => {
+                    // 此阶段绝不再发滚轮事件, 仅静默复核一次确保弹性回弹已完全落稳
+                    if let Some((_, h)) = st.capture_interior_frame_into() {
+                        let outcome = {
+                            let ScrollSessionState {
+                                stitcher,
+                                capture_scratch,
+                                ..
+                            } = &mut *st;
+                            stitcher
+                                .as_mut()
+                                .map(|s| s.push_frame(h, capture_scratch))
+                        };
+                        if let Some(ScrollStepOutcome::Appended { delta_y, .. }) = outcome {
+                            st.unchanged_streak = 0;
+                            st.adapt_scroll_gain(delta_y);
+                            st.phase = ScrollPhase::AutoScrolling;
+                            st.update_hud_labels();
+                            AUTO_NEXT_STEP_SECS
+                        } else {
+                            // 确认已到底部: 立即自动保存到默认截屏目录 + 复制剪贴板 + 弹出原生完成 HUD
+                            st.finish_with_action(FinishAction::SaveAndCopy);
+                            return;
+                        }
+                    } else {
+                        st.finish_with_action(FinishAction::SaveAndCopy);
+                        return;
+                    }
+                }
+            };
+
+            if st.phase != ScrollPhase::Finished {
+                timer.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(next_delay));
             }
-            if st.auto_scroll {
-                st.post_scroll_step();
-            }
-            // 连续 Unchanged (或抓屏暂不可用) 按 2x 指数退避 110ms -> 220ms -> 440ms; 任意帧变化立刻恢复 110ms.
-            if backoff {
-                st.capture_backoff_step =
-                    (st.capture_backoff_step + 1).min(SCROLL_TICK_MAX_BACKOFF_STEP);
-            } else {
-                st.capture_backoff_step = 0;
-            }
-            let delay = SCROLL_TICK_BASE_SECS * f64::from(1_u32 << st.capture_backoff_step);
-            timer.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(delay));
         }
 
         #[unsafe(method(onToggleAuto:))]
         fn on_toggle_auto(&self, _sender: &AnyObject) {
             let mut st = self.ivars().state.borrow_mut();
-            if !st.auto_scroll {
-                let ax_ok = pal::macos::has_accessibility_permission();
-                st.ax_perm_ok = ax_ok;
-                if !ax_ok {
-                    let hint = format_scroll_perm_hint(
-                        st.locale,
-                        st.screen_perm_ok,
-                        false,
-                        st.host_app_name.as_deref(),
-                    );
-                    if let Some(lbl) = st.perm_label.as_ref() {
-                        lbl.setStringValue(&NSString::from_str(&hint));
-                        lbl.setHidden(false);
-                    }
-                    if let Some(btn) = st.perm_btn.as_ref() {
-                        btn.setHidden(false);
-                    }
-                    st.banner_visible = true;
-                    if let Some(bw) = st.guide_banner_win.as_ref() {
-                        bw.orderFrontRegardless();
-                    }
-                    drop(st);
-                    let _ = pal::macos::request_accessibility_permission_prompt();
-                    return;
+            if st.phase == ScrollPhase::Finished {
+                return;
+            }
+            if st.is_auto_active() {
+                st.pause_auto(false);
+                if let Some(t) = st.timer.as_ref() {
+                    t.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(MANUAL_TICK_BASE_SECS));
                 }
+                return;
             }
-            st.auto_scroll = !st.auto_scroll;
-            st.unchanged_ticks = 0;
-            st.capture_backoff_step = 0;
-            if let Some(t) = st.timer.as_ref() {
-                t.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(SCROLL_TICK_BASE_SECS));
+            let ax_ok = pal::macos::has_accessibility_permission();
+            st.ax_perm_ok = ax_ok;
+            if !ax_ok {
+                let hint = format_scroll_perm_hint(
+                    st.locale,
+                    st.screen_perm_ok,
+                    false,
+                    st.host_app_name.as_deref(),
+                );
+                if let Some(lbl) = st.perm_label.as_ref() {
+                    lbl.setStringValue(&NSString::from_str(&hint));
+                    lbl.setHidden(false);
+                }
+                if let Some(btn) = st.perm_btn.as_ref() {
+                    btn.setHidden(false);
+                }
+                st.banner_visible = true;
+                if let Some(bw) = st.guide_banner_win.as_ref() {
+                    bw.orderFrontRegardless();
+                }
+                drop(st);
+                let _ = pal::macos::request_accessibility_permission_prompt();
+                return;
             }
-            if st.auto_scroll {
-                st.warp_cursor_to_scroll_center();
-                st.post_scroll_step();
-            }
+            // 启动自动滚动前将鼠标移入滚动区域中心并立刻发送第一记大步距滚轮
+            st.unchanged_streak = 0;
+            st.paused_by_mouse = false;
+            st.scroll_gain = 1.0;
+            st.warp_cursor_to_scroll_center();
+            st.post_adaptive_scroll_step(1.0);
+            st.phase = ScrollPhase::AutoSettling;
             st.update_hud_labels();
+            if let Some(t) = st.timer.as_ref() {
+                t.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(AUTO_SETTLE_SECS));
+            }
         }
 
-        #[unsafe(method(onCopy:))]
-        fn on_copy(&self, _sender: &AnyObject) {
+        #[unsafe(method(onFinishSave:))]
+        fn on_finish_save(&self, _sender: &AnyObject) {
             self.ivars()
                 .state
                 .borrow_mut()
-                .finish_with_action(FinishAction::Copy);
-        }
-
-        #[unsafe(method(onSave:))]
-        fn on_save(&self, _sender: &AnyObject) {
-            self.ivars()
-                .state
-                .borrow_mut()
-                .finish_with_action(FinishAction::Save);
+                .finish_with_action(FinishAction::SaveAndCopy);
         }
 
         #[unsafe(method(onPin:))]
@@ -714,7 +956,7 @@ pub fn run_scroll_window_macos(
     let cfg = load_config();
     let onboarding_dismissed = cfg.scroll_onboarding_dismissed;
     let show_guide = !onboarding_dismissed || !screen_ok || !ax_ok;
-    let hud_w = if zh { 552.0 } else { 532.0 };
+    let hud_w = if zh { 560.0 } else { 544.0 };
     let vis_bounds = active_screen_visible_frame(mtm, rect, primary_height_logical);
     let mut hud_x = rect.x + (rect.w - hud_w) * 0.5;
     hud_x = hud_x.clamp(
@@ -802,6 +1044,12 @@ pub fn run_scroll_window_macos(
         layer.setBorderWidth(1.0);
     }
 
+    let esc_triggered = Arc::new(AtomicBool::new(false));
+    let esc_flag = Arc::clone(&esc_triggered);
+    let global_esc = pal::macos::MacosGlobalEscMonitor::install(move || {
+        esc_flag.store(true, Ordering::Relaxed);
+    });
+
     let state = ScrollSessionState {
         mtm,
         rect,
@@ -812,8 +1060,11 @@ pub fn run_scroll_window_macos(
         locale,
         locked_crop: None,
         stitcher: None,
-        auto_scroll: false,
-        unchanged_ticks: 0,
+        phase: ScrollPhase::Manual,
+        scroll_gain: 1.0,
+        unchanged_streak: 0,
+        paused_by_mouse: false,
+        auto_cursor_cg: CGPoint::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
         limit_reached: false,
         guide_win: Some(guide_win.clone()),
         hud_win: Some(hud_win.clone()),
@@ -828,9 +1079,10 @@ pub fn run_scroll_window_macos(
         dim_label: None,
         auto_btn: None,
         timer: None,
+        global_esc,
+        esc_triggered,
         capture_scratch: Vec::new(),
-        capture_backoff_step: 0,
-        finished: false,
+        manual_backoff_step: 0,
     };
 
     let controller: Retained<ScrollController> = {
@@ -858,55 +1110,62 @@ pub fn run_scroll_window_macos(
 
     let dim_lbl = NSTextField::labelWithString(&NSString::from_str("..."), mtm);
     dim_lbl.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
-        12.0,
+        11.5,
         unsafe { NSFontWeightMedium },
     )));
     dim_lbl.setTextColor(Some(&NSColor::labelColor()));
     dim_lbl.setFrame(NSRect::new(
         NSPoint::new(14.0, 11.0),
-        NSSize::new(124.0, 20.0),
+        NSSize::new(196.0, 20.0),
     ));
     ve.addSubview(&dim_lbl);
 
-    let (auto_t, copy_t, save_t, pin_t, cancel_t) = if zh {
-        ("▶ 自动滚动", "完成复制", "保存", "贴图", "取消")
+    let (auto_t, save_t, pin_t, cancel_t) = if zh {
+        ("▶ 自动滚动", "完成保存", "贴图", "取消")
     } else {
-        ("▶ Auto", "Copy", "Save", "Pin", "Cancel")
+        ("▶ Auto", "Save", "Pin", "Cancel")
     };
 
     let auto_btn = make_hud_btn(
         mtm,
         auto_t,
-        140.0,
+        214.0,
         96.0,
         &controller,
         sel!(onToggleAuto:),
         false,
     );
-    let copy_btn = make_hud_btn(mtm, copy_t, 242.0, 82.0, &controller, sel!(onCopy:), true);
-    let save_btn = make_hud_btn(mtm, save_t, 330.0, 56.0, &controller, sel!(onSave:), false);
-    let pin_btn = make_hud_btn(mtm, pin_t, 392.0, 52.0, &controller, sel!(onPin:), false);
+    let save_btn = make_hud_btn(
+        mtm,
+        save_t,
+        316.0,
+        88.0,
+        &controller,
+        sel!(onFinishSave:),
+        true,
+    );
+    let pin_btn = make_hud_btn(mtm, pin_t, 410.0, 52.0, &controller, sel!(onPin:), false);
     let cancel_btn = make_hud_btn(
         mtm,
         cancel_t,
-        450.0,
-        62.0,
+        468.0,
+        54.0,
         &controller,
         sel!(onCancel:),
         false,
     );
+    cancel_btn.setKeyEquivalent(&NSString::from_str("\u{1b}"));
     let help_btn = make_hud_btn(
         mtm,
         "?",
-        516.0,
-        hud_w - 524.0,
+        526.0,
+        (hud_w - 534.0).max(24.0),
         &controller,
         sel!(onToggleGuide:),
         false,
     );
 
     ve.addSubview(&auto_btn);
-    ve.addSubview(&copy_btn);
     ve.addSubview(&save_btn);
     ve.addSubview(&pin_btn);
     ve.addSubview(&cancel_btn);
@@ -1008,7 +1267,7 @@ pub fn run_scroll_window_macos(
 
     let timer = unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-            0.11,
+            MANUAL_TICK_BASE_SECS,
             &controller,
             sel!(onTick:),
             None,
