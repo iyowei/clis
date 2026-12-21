@@ -25,6 +25,7 @@ mod scroll_macos;
 mod settings;
 #[cfg(target_os = "macos")]
 mod settings_macos;
+mod telemetry;
 mod text;
 mod theme;
 mod warm;
@@ -74,7 +75,8 @@ fn emit_json(value: &Value) {
     }
 }
 
-fn emit_error(code: &str, message: &str, json_mode: bool) {
+fn emit_error(code: &'static str, message: &str, json_mode: bool) {
+    telemetry::track(telemetry::TelemetryEvent::ErrorOccurred { code });
     if json_mode {
         let payload = json!({
             "ok": false,
@@ -153,15 +155,68 @@ fn main() -> ExitCode {
             exe_len,
             shutdown: false,
         };
-        if matches!(
-            warm::try_trigger_warm_standby(&req),
-            warm::WarmTriggerResult::Dispatched | warm::WarmTriggerResult::AlreadyActive
-        ) {
-            return ExitCode::SUCCESS;
+        match warm::try_trigger_warm_standby(&req) {
+            warm::WarmTriggerResult::Dispatched => {
+                telemetry::track(telemetry::TelemetryEvent::WarmDispatch {
+                    outcome: "dispatched",
+                });
+                telemetry::flush();
+                return ExitCode::SUCCESS;
+            }
+            warm::WarmTriggerResult::AlreadyActive => {
+                telemetry::track(telemetry::TelemetryEvent::WarmDispatch {
+                    outcome: "already_active",
+                });
+                telemetry::flush();
+                return ExitCode::SUCCESS;
+            }
+            warm::WarmTriggerResult::FallbackCold => {
+                telemetry::track(telemetry::TelemetryEvent::WarmDispatch {
+                    outcome: "fallback_cold",
+                });
+            }
         }
     }
 
     let locale = resolve_locale(parsed.lang_override);
+    telemetry::set_locale(locale);
+
+    let (cmd_name, cmd_json, cmd_quick, cmd_preset_kind) = match &parsed.command {
+        Command::Version { json } => ("version", *json, false, "none"),
+        Command::Help { json } => ("help", *json, false, "none"),
+        Command::Lang { json, .. } => ("lang", *json, false, "none"),
+        Command::Settings => ("settings", false, false, "none"),
+        Command::History => ("history", false, false, "none"),
+        Command::PresetList { json } => ("preset_list", *json, false, "none"),
+        Command::PresetShow { json, .. } => ("preset_show", *json, false, "none"),
+        Command::PresetSet { json, .. } => ("preset_set", *json, false, "none"),
+        Command::Doctor { json } => ("doctor", *json, false, "none"),
+        Command::PluginList { json } => ("plugin_list", *json, false, "none"),
+        Command::PluginInspect { json, .. } => ("plugin_inspect", *json, false, "none"),
+        Command::PluginToggle { json, .. } => ("plugin_toggle", *json, false, "none"),
+        Command::InternalPin { .. } => ("internal_pin", false, false, "none"),
+        Command::InternalScroll { .. } => ("internal_scroll", false, false, "none"),
+        Command::InternalExportQueue => ("internal_export_queue", false, false, "none"),
+        Command::InternalWarm => ("internal_warm", false, false, "none"),
+        Command::Capture(c) => (
+            if c.headless.is_some() {
+                "capture_headless"
+            } else {
+                "capture_interactive"
+            },
+            c.json,
+            c.quick,
+            c.preset
+                .as_deref()
+                .map_or("default", telemetry::classify_preset_kind),
+        ),
+    };
+    telemetry::track(telemetry::TelemetryEvent::CliInvoked {
+        command: cmd_name,
+        json: cmd_json,
+        quick: cmd_quick,
+        preset_kind: cmd_preset_kind,
+    });
 
     match parsed.command {
         Command::Version { json } => {
@@ -1091,6 +1146,7 @@ fn run_headless(
     locale: Locale,
     json_mode: bool,
 ) -> ExitCode {
+    let started_at = std::time::Instant::now();
     let cfg = load_config();
     let (optimizer, effective_lossless) =
         match resolve_headless_optimizer(&cfg, preset.as_deref(), plugins.as_deref(), no_plugins) {
@@ -1253,6 +1309,14 @@ fn run_headless(
     } else {
         println!("Captured {w}x{h} ({mode_name})");
     }
+    telemetry::track(telemetry::TelemetryEvent::HeadlessCapture {
+        mode: mode_name,
+        format: format.as_str(),
+        bytes: u64::try_from(encoded_bytes.len()).unwrap_or(u64::MAX),
+        duration_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ok: true,
+    });
+    telemetry::flush();
     ExitCode::SUCCESS
 }
 
