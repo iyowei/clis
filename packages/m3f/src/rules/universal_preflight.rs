@@ -1503,13 +1503,23 @@ pub fn audit_3mf_preflight(
     let amb = if let Some(a) = opts.ambient.clone() {
         a
     } else if opts.offline_ambient {
-        if !manifest.ambient_snapshot.is_empty() {
-            ambient_from_snapshot(&manifest.ambient_snapshot).unwrap_or_default()
+        if !manifest.ambient_snapshot.is_empty()
+            && let Ok(snap_amb) = ambient_from_snapshot(&manifest.ambient_snapshot)
+        {
+            snap_amb
         } else {
             fetch_or_resolve_ambient_environment(None, true, None, None)
         }
     } else {
-        fetch_or_resolve_ambient_environment(None, false, None, None)
+        let resolved = fetch_or_resolve_ambient_environment(None, false, None, None);
+        if resolved.source == "nominal_default"
+            && !manifest.ambient_snapshot.is_empty()
+            && let Ok(snap_amb) = ambient_from_snapshot(&manifest.ambient_snapshot)
+        {
+            snap_amb
+        } else {
+            resolved
+        }
     };
 
     let raw_bytes =

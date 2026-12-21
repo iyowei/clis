@@ -1444,4 +1444,122 @@ fn wave_d_blueprint_solve_topics_and_policy_ambient_json() {
     let parsed: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["track"], "production");
+
+    // Track 2 `--offline --context <ledger>` must honor `manifest.ambient_snapshot` (never clobber with nominal_default)
+    let ledger_path = home.join("readiness_with_ambient.json");
+    std::fs::write(
+        &ledger_path,
+        r#"{
+  "schema_version": 1,
+  "ambient_snapshot": {
+    "outdoor_temp_c": 2.0,
+    "outdoor_rh_pct": 85.0,
+    "ambient_temp_c": 14.0,
+    "ambient_rh_pct": 70.0,
+    "source": "readiness_snapshot"
+  },
+  "shop_floor_context": {
+    "enclosure_state": "enclosed_exhaust_100",
+    "print_intent": "functional_indoor",
+    "nozzle_hrc": 60
+  },
+  "filament_dry_records": {
+    "bambu_petg_cf": {
+      "filament_key": "bambu_petg_cf",
+      "dried_at": "2026-12-21",
+      "drying_temp_c": 65.0,
+      "drying_hours": 12.0,
+      "sealed_container": true
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    let (rc_amb, out_amb, err_amb) = run_m3f_isolated(
+        &[
+            "audit",
+            &sample_3mf.to_string_lossy(),
+            "--track",
+            "universal",
+            "--context",
+            &ledger_path.to_string_lossy(),
+            "--enclosure",
+            "enclosed_exhaust_100",
+            "--intent",
+            "functional_indoor",
+            "--offline",
+            "--allow-uncalibrated-trial",
+            "--today",
+            "2026-12-21",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert!(
+        rc_amb == 0 || rc_amb == 1 || rc_amb == 2,
+        "Track 2 with ledger ambient_snapshot rc={rc_amb}, err={err_amb}"
+    );
+    assert!(!contains_cjk(&out_amb), "Track 2 EN leaked CJK: {out_amb}");
+    let v_amb: Value = serde_json::from_str(&out_amb).unwrap();
+    assert_eq!(
+        v_amb["auto_extracted"]["ambient_source"].as_str(),
+        Some("readiness_snapshot"),
+        "Track 2 --offline must honor ledger ambient_snapshot, got: {}",
+        v_amb["auto_extracted"]
+    );
+    assert_eq!(
+        v_amb["auto_extracted"]["ambient_outdoor_temp_c"].as_f64(),
+        Some(2.0)
+    );
+    assert_eq!(
+        v_amb["auto_extracted"]["ambient_outdoor_rh_pct"].as_f64(),
+        Some(85.0)
+    );
+
+    // EN error localization regression: `solve bridge --layer-height 0 --lang en --json` must not truncate to `"> 0"`
+    let (rc_brg, out_brg, err_brg) = run_m3f_isolated(
+        &[
+            "solve",
+            "bridge",
+            "--layer-height",
+            "0",
+            "--offline",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_brg, 1);
+    assert!(out_brg.trim().is_empty());
+    assert!(!contains_cjk(&err_brg));
+    let v_brg: Value = serde_json::from_str(err_brg.trim()).unwrap();
+    let msg_brg = v_brg["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        msg_brg.contains("strictly positive") && msg_brg != "> 0",
+        "unexpected truncated EN error message: {msg_brg:?}"
+    );
+
+    // `roundtrip --no-default-ignore-prefixes` parses cleanly and fails closed on missing slicer
+    let (rc_rt, _out_rt, err_rt) = run_m3f_isolated(
+        &[
+            "roundtrip",
+            &sample_3mf.to_string_lossy(),
+            "--no-default-ignore-prefixes",
+            "--slicer-bin",
+            &home.join("nonexistent-slicer").to_string_lossy(),
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_rt, 4);
+    let v_rt: Value = serde_json::from_str(err_rt.trim()).unwrap();
+    assert_eq!(v_rt["error"]["code"], "SLICER_NOT_FOUND");
 }

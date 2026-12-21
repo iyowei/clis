@@ -13,7 +13,7 @@ use crate::gcode::receipt::{
     build_slice_audit_receipt, verify_slice_audit_receipt, write_slice_audit_receipt,
 };
 use crate::gcode::runner::{
-    DEFAULT_ROUNDTRIP_IGNORE_PREFIXES, audit_bambu_3mf_with_cli, audit_bambu_config_roundtrip,
+    DEFAULT_ROUNDTRIP_IGNORE_PREFIXES, audit_bambu_3mf_with_cli_opts, audit_bambu_config_roundtrip,
 };
 use crate::i18n::{
     Lang, LangPref, lang_config_path, localize_json_for_lang, localize_message,
@@ -356,12 +356,14 @@ fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
             slicer_bin,
             fail_on_dropped_keys,
             ignore_prefixes,
+            no_default_ignore_prefixes,
         } => run_roundtrip(
             file,
             *plate,
             slicer_bin.as_deref(),
             *fail_on_dropped_keys,
             ignore_prefixes,
+            *no_default_ignore_prefixes,
             lang,
             json_mode,
         ),
@@ -625,20 +627,22 @@ fn run_interop(file: &Path, max_mb: u64, lang: Lang, json_mode: bool) -> ExecOut
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_roundtrip(
     file: &Path,
     plate: i32,
     slicer_bin: Option<&Path>,
     fail_on_dropped_keys: bool,
     ignore_prefixes: &[String],
+    no_default_ignore_prefixes: bool,
     lang: Lang,
     json_mode: bool,
 ) -> ExecOutput {
     let custom_refs: Vec<&str> = ignore_prefixes.iter().map(|s| s.as_str()).collect();
-    let effective_prefixes: &[&str] = if custom_refs.is_empty() {
-        DEFAULT_ROUNDTRIP_IGNORE_PREFIXES
-    } else {
+    let effective_prefixes: &[&str] = if !custom_refs.is_empty() || no_default_ignore_prefixes {
         &custom_refs
+    } else {
+        DEFAULT_ROUNDTRIP_IGNORE_PREFIXES
     };
     match audit_bambu_config_roundtrip(
         file,
@@ -853,7 +857,8 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         args.track.as_str(),
         "production" | "production_strict" | "repo_production"
     );
-    let ambient = if let Some(ref amb_path) = args.ambient_json {
+    let explicit_ambient: Option<AmbientEnvironment> = if let Some(ref amb_path) = args.ambient_json
+    {
         let raw = match crate::io_util::read_bounded_bytes(amb_path, 64 * 1024) {
             Ok(b) => b,
             Err(e) => {
@@ -867,7 +872,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             }
         };
         match serde_json::from_slice::<AmbientEnvironment>(&raw) {
-            Ok(a) => a,
+            Ok(a) => Some(a),
             Err(e) => {
                 return err_for_lang(
                     "INVALID_ARGUMENT",
@@ -878,20 +883,29 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                 );
             }
         }
-    } else if args.offline {
-        AmbientEnvironment::nominal()
     } else {
-        fetch_or_resolve_ambient_environment(None, false, None, None)
+        None
+    };
+    let resolve_prod_ambient = || -> AmbientEnvironment {
+        if let Some(ref a) = explicit_ambient {
+            a.clone()
+        } else if args.offline {
+            AmbientEnvironment::nominal()
+        } else {
+            fetch_or_resolve_ambient_environment(None, false, None, None)
+        }
     };
 
     if is_production {
+        let ambient = resolve_prod_ambient();
         let (pol, prof_name) = match resolve_policy_for_audit(args, lang, json_mode) {
             Ok(v) => v,
             Err(e) => return ExecOutput::err(e.code, &e.message, e.exit_code, json_mode),
         };
+        let irn_sc = args.ironing_scenario.as_deref().unwrap_or("slide");
 
         if args.with_cli {
-            let full = match audit_bambu_3mf_with_cli(
+            let full = match audit_bambu_3mf_with_cli_opts(
                 &args.file,
                 args.plates.as_deref(),
                 Some(&pol),
@@ -899,6 +913,8 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                 jobs,
                 !args.no_cache,
                 Some(&ambient),
+                irn_sc,
+                args.enclosure.as_deref(),
             ) {
                 Ok(r) => r,
                 Err(e) => {
@@ -962,7 +978,6 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             };
         }
 
-        let irn_sc = args.ironing_scenario.as_deref().unwrap_or("slide");
         let rep = match audit_bambu_3mf_static(
             &args.file,
             Some(&pol),
@@ -1062,7 +1077,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         print_intent: args.intent.as_deref(),
         ironing_scenario: args.ironing_scenario.as_deref(),
         allow_uncalibrated_trial: args.allow_uncalibrated_trial,
-        ambient: Some(ambient.clone()),
+        ambient: explicit_ambient.clone(),
         offline_ambient: args.offline,
         today: args.today,
     };
@@ -1078,18 +1093,21 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
     let mut stage2_report: Option<Value> = None;
     let mut rt_only_report: Option<Value> = None;
     if args.with_cli && rep.exit_code != 3 {
+        let stage2_ambient = resolve_prod_ambient();
         let mut pol = make_bambu_audit_policy(AuditProfile::Production);
         if args.roundtrip {
             pol.verify_config_roundtrip = true;
         }
-        let full = match audit_bambu_3mf_with_cli(
+        let full = match audit_bambu_3mf_with_cli_opts(
             &args.file,
             args.plates.as_deref(),
             Some(&pol),
             args.slicer_bin.as_deref(),
             jobs,
             !args.no_cache,
-            Some(&ambient),
+            Some(&stage2_ambient),
+            args.ironing_scenario.as_deref().unwrap_or("slide"),
+            args.enclosure.as_deref(),
         ) {
             Ok(r) => r,
             Err(e) => {

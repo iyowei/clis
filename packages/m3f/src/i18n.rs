@@ -469,7 +469,13 @@ fn extract_ascii_context(msg: &str) -> String {
                 }
             }
         } else {
-            let clean = trimmed.trim_matches(|c: char| matches!(c, ',' | ';'));
+            let mut clean = trimmed.trim_matches(|c: char| matches!(c, ',' | ';'));
+            while clean.starts_with('(') && !clean.contains(')') {
+                clean = &clean[1..];
+            }
+            while clean.ends_with(')') && !clean.contains('(') {
+                clean = &clean[..clean.len() - 1];
+            }
             if !clean.is_empty() {
                 kept.push(clean);
             }
@@ -502,11 +508,40 @@ pub fn localize_message(msg: &str, lang: Lang) -> String {
             format!("file or resource missing/unreadable: {ctx}")
         };
     }
-    if msg.contains("必须 > 0") || msg.contains("必须为正") {
+    if msg.contains("未声明") {
         return if ctx.is_empty() {
+            "undeclared OPC content type or archive entry".to_string()
+        } else {
+            format!("undeclared entry/extension: {ctx}")
+        };
+    }
+    if msg.contains("必须 > 0")
+        || msg.contains("必须为正")
+        || msg.contains("须 > 0")
+        || msg.contains("需 > 0")
+        || msg.contains("应 > 0")
+        || msg.contains("大于 0")
+        || (msg.contains("> 0") && !msg.contains("ZIP") && !msg.contains("3MF"))
+    {
+        return if ctx.is_empty() || ctx == "> 0" {
             "parameter must be strictly positive (> 0)".to_string()
         } else {
             format!("parameter must be strictly positive: {ctx}")
+        };
+    }
+    if msg.contains("必须 >= ") || msg.contains("须 >= ") || msg.contains("需 >= ") {
+        return if ctx.is_empty() {
+            "parameter below minimum allowed value".to_string()
+        } else {
+            format!("parameter below minimum allowed value: {ctx}")
+        };
+    }
+    if msg.contains("超出上限") || msg.contains("超过上限") || msg.contains("超过防炸弹阈值")
+    {
+        return if ctx.is_empty() {
+            "archive or parameter exceeds safety limit".to_string()
+        } else {
+            format!("exceeds safety limit: {ctx}")
         };
     }
     if msg.contains("越出") || msg.contains("物理范围") || msg.contains("定义域") {

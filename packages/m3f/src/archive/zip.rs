@@ -357,6 +357,16 @@ impl ZipArchive {
     }
 
     pub fn read_entry(&self, name: &str, max_bytes: u64) -> Result<Vec<u8>, ZipError> {
+        self.read_entry_with_shared_budget(name, max_bytes, None, max_bytes)
+    }
+
+    fn read_entry_with_shared_budget(
+        &self,
+        name: &str,
+        max_bytes: u64,
+        shared_total: Option<&AtomicU64>,
+        shared_cap: u64,
+    ) -> Result<Vec<u8>, ZipError> {
         let meta = self
             .entries
             .get(name)
@@ -392,26 +402,64 @@ impl ZipArchive {
 
         let out = match meta.method {
             0 => {
-                if compressed.len() as u64 > max_bytes {
+                let len = compressed.len() as u64;
+                if len > max_bytes {
                     return Err(ZipError::ZipBomb(format!(
                         "成员 {name:?} 体积超过上限 {max_bytes} B"
                     )));
+                }
+                if let Some(acc) = shared_total {
+                    let prev = acc.fetch_add(len, Ordering::AcqRel);
+                    if prev.saturating_add(len) > shared_cap {
+                        return Err(ZipError::ZipBomb(format!(
+                            "归档累计解压体积超出上限 {shared_cap} B"
+                        )));
+                    }
                 }
                 compressed.to_vec()
             }
             8 => {
                 let cap = usize::try_from(meta.uncompressed_size.min(max_bytes)).unwrap_or(0);
                 let mut buf = Vec::with_capacity(cap.min(32 * 1024 * 1024));
-                let mut dec = DeflateDecoder::new(compressed).take(max_bytes.saturating_add(1));
-                dec.read_to_end(&mut buf)
-                    .map_err(|e| ZipError::DecompressFailed {
-                        name: name.to_string(),
-                        detail: e.to_string(),
-                    })?;
-                if (buf.len() as u64) > max_bytes {
-                    return Err(ZipError::ZipBomb(format!(
-                        "成员 {name:?} 实际解压超过上限 {max_bytes} B"
-                    )));
+                if let Some(acc) = shared_total {
+                    let mut dec = DeflateDecoder::new(compressed);
+                    let mut chunk = [0u8; 64 * 1024];
+                    loop {
+                        let n = dec
+                            .read(&mut chunk)
+                            .map_err(|e| ZipError::DecompressFailed {
+                                name: name.to_string(),
+                                detail: e.to_string(),
+                            })?;
+                        if n == 0 {
+                            break;
+                        }
+                        let next_entry_len = (buf.len() as u64).saturating_add(n as u64);
+                        if next_entry_len > max_bytes {
+                            return Err(ZipError::ZipBomb(format!(
+                                "成员 {name:?} 实际解压超过上限 {max_bytes} B"
+                            )));
+                        }
+                        let prev = acc.fetch_add(n as u64, Ordering::AcqRel);
+                        if prev.saturating_add(n as u64) > shared_cap {
+                            return Err(ZipError::ZipBomb(format!(
+                                "归档累计解压体积超出上限 {shared_cap} B"
+                            )));
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                } else {
+                    let mut dec = DeflateDecoder::new(compressed).take(max_bytes.saturating_add(1));
+                    dec.read_to_end(&mut buf)
+                        .map_err(|e| ZipError::DecompressFailed {
+                            name: name.to_string(),
+                            detail: e.to_string(),
+                        })?;
+                    if (buf.len() as u64) > max_bytes {
+                        return Err(ZipError::ZipBomb(format!(
+                            "成员 {name:?} 实际解压超过上限 {max_bytes} B"
+                        )));
+                    }
                 }
                 let actual_len = buf.len() as u64;
                 if actual_len >= RATIO_CHECK_MIN_UNCOMPRESSED {
@@ -443,6 +491,20 @@ impl ZipArchive {
         Ok(out)
     }
 
+    fn read_all_sequential(&self, hard_cap: u64) -> Vec<(String, Result<Vec<u8>, ZipError>)> {
+        let mut actual_uncomp: u64 = 0;
+        let mut out = Vec::with_capacity(self.entries.len());
+        for name in self.entries.keys() {
+            let remaining = hard_cap.saturating_sub(actual_uncomp);
+            let res = self.read_entry(name, remaining);
+            if let Ok(ref b) = res {
+                actual_uncomp = actual_uncomp.saturating_add(b.len() as u64);
+            }
+            out.push((name.clone(), res));
+        }
+        out
+    }
+
     /// Read and CRC-verify all entries in deterministic sorted order while enforcing a cumulative
     /// decompressed byte ceiling across the entire archive.
     pub fn read_all_checked(
@@ -470,55 +532,139 @@ impl ZipArchive {
     pub fn read_all_parallel(&self, hard_cap: u64) -> Vec<(String, Result<Vec<u8>, ZipError>)> {
         let names: Vec<String> = self.entries.keys().cloned().collect();
         if self.total_declared_uncompressed > hard_cap || names.len() <= 2 {
-            let mut actual_uncomp: u64 = 0;
-            let mut out = Vec::with_capacity(names.len());
-            for name in names {
-                let remaining = hard_cap.saturating_sub(actual_uncomp);
-                let res = self.read_entry(&name, remaining);
-                if let Ok(ref b) = res {
-                    actual_uncomp = actual_uncomp.saturating_add(b.len() as u64);
-                }
-                out.push((name, res));
-            }
-            return out;
+            return self.read_all_sequential(hard_cap);
         }
 
         let atomic_total = AtomicU64::new(0);
         let raw_results: Vec<(String, Result<Vec<u8>, ZipError>)> = names
             .into_par_iter()
             .map(|name| {
-                let cur = atomic_total.load(Ordering::Relaxed);
-                let budget = hard_cap.saturating_sub(cur);
-                let res = self.read_entry(&name, budget);
-                if let Ok(ref b) = res {
-                    atomic_total.fetch_add(b.len() as u64, Ordering::Relaxed);
-                }
+                let res = self.read_entry_with_shared_budget(
+                    &name,
+                    hard_cap,
+                    Some(&atomic_total),
+                    hard_cap,
+                );
                 (name, res)
             })
             .collect();
 
-        // Deterministic cumulative check in sorted member order (guards against lying headers).
-        let mut actual_uncomp: u64 = 0;
-        let mut out = Vec::with_capacity(raw_results.len());
-        for (name, res) in raw_results {
-            match res {
-                Ok(bytes) => {
-                    let remaining = hard_cap.saturating_sub(actual_uncomp);
-                    if (bytes.len() as u64) > remaining {
-                        out.push((
-                            name.clone(),
-                            Err(ZipError::ZipBomb(format!(
-                                "成员 {name:?} 实际解压超过上限 {remaining} B"
-                            ))),
-                        ));
-                    } else {
-                        actual_uncomp = actual_uncomp.saturating_add(bytes.len() as u64);
-                        out.push((name, Ok(bytes)));
-                    }
-                }
-                Err(e) => out.push((name, Err(e))),
-            }
+        // If the concurrent shared budget was exceeded by a lying-header archive, replay
+        // deterministically in sorted sequential order so `-j 1` and `-j 0` are byte-identical.
+        if atomic_total.load(Ordering::Acquire) > hard_cap {
+            drop(raw_results);
+            return self.read_all_sequential(hard_cap);
         }
+        raw_results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::DeflateEncoder;
+    use std::io::Write;
+
+    fn make_lying_header_zip(entry_count: usize, actual_entry_len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for idx in 0..entry_count {
+            let name = format!("e_{idx:02}.bin");
+            let mut data = Vec::with_capacity(actual_entry_len);
+            let mut x: u32 = 0x1234_5678u32.wrapping_add((idx as u32).wrapping_mul(2_654_435_761));
+            for _ in 0..actual_entry_len {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                data.push((x >> 24) as u8);
+            }
+            let crc = crc32fast::hash(&data);
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(&data).unwrap();
+            let comp = enc.finish().unwrap();
+            let offset = out.len() as u32;
+            let nb = name.as_bytes();
+            let fake_uncomp = 64u32;
+
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&8u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            out.extend_from_slice(&fake_uncomp.to_le_bytes());
+            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(nb);
+            out.extend_from_slice(&comp);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&8u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            central.extend_from_slice(&fake_uncomp.to_le_bytes());
+            central.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(nb);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entry_count as u16).to_le_bytes());
+        out.extend_from_slice(&(entry_count as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
         out
+    }
+
+    #[test]
+    fn read_all_parallel_is_deterministic_under_lying_header_zip_bomb() {
+        let raw = make_lying_header_zip(12, 200_000);
+        let limits = ZipReadLimits::default();
+        let archive = ZipArchive::from_bytes(raw, &limits).expect("parse zip");
+        let cap = 700_000u64;
+
+        let seq: Vec<(String, Result<usize, String>)> = archive
+            .read_all_sequential(cap)
+            .into_iter()
+            .map(|(k, r)| (k, r.map(|b| b.len()).map_err(|e| e.to_string())))
+            .collect();
+
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(6)
+            .build()
+            .expect("pool");
+        for _ in 0..8 {
+            let par: Vec<(String, Result<usize, String>)> = pool.install(|| {
+                archive
+                    .read_all_parallel(cap)
+                    .into_iter()
+                    .map(|(k, r)| (k, r.map(|b| b.len()).map_err(|e| e.to_string())))
+                    .collect()
+            });
+            assert_eq!(
+                par, seq,
+                "parallel lying-header ZIP bomb output must match serial"
+            );
+        }
+        assert!(
+            seq.iter().any(|(_, r)| r.is_err()),
+            "must reject lying bomb"
+        );
     }
 }

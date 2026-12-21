@@ -60,6 +60,7 @@ pub enum Command {
         slicer_bin: Option<PathBuf>,
         fail_on_dropped_keys: bool,
         ignore_prefixes: Vec<String>,
+        no_default_ignore_prefixes: bool,
     },
     ReceiptVerify {
         file: PathBuf,
@@ -619,6 +620,7 @@ fn parse_roundtrip_sub(
     let mut slicer_bin = None;
     let mut fail_on_dropped_keys = true;
     let mut ignore_prefixes: Vec<String> = Vec::new();
+    let mut no_default_ignore_prefixes = false;
     let mut after_dd = false;
     let mut i = 0;
     while i < args.len() {
@@ -657,6 +659,8 @@ fn parse_roundtrip_sub(
             ignore_prefixes.push(v.to_string());
         } else if !after_dd && a == "--allow-dropped-keys" {
             fail_on_dropped_keys = false;
+        } else if !after_dd && a == "--no-default-ignore-prefixes" {
+            no_default_ignore_prefixes = true;
         } else if !after_dd && a.starts_with('-') {
             return Err(reject_unknown(a, lang, json));
         } else if file.is_none() {
@@ -684,6 +688,7 @@ fn parse_roundtrip_sub(
         slicer_bin,
         fail_on_dropped_keys,
         ignore_prefixes,
+        no_default_ignore_prefixes,
     })
 }
 

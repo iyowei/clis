@@ -2281,20 +2281,40 @@ extract_native_tar_gz_safe() {
   if printf '%s\n' "$_tar_v" | awk '$1 ~ /^[lhcbps]/ { found=1; exit 0 } END { exit !found }'; then
     die "拒绝包含符号链接、硬链接或特殊设备的压缩包: $_tgz"
   fi
-  _tar_entries=$(tar -tzf "$_tgz" 2>/dev/null || true)
-  [ -n "$_tar_entries" ] || die "无法读取原生二进制压缩包条目列表: $_tgz"
-  _entry_cnt=$(printf '%s\n' "$_tar_entries" | wc -l | tr -d '[:space:]')
+  _total_uncomp=$(printf '%s\n' "$_tar_v" | awk '
+    {
+      sz = 0
+      if ($2 ~ /\// && $3 ~ /^[0-9]+$/) {
+        sz = $3 + 0
+      } else if ($2 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/) {
+        sz = $5 + 0
+      }
+      total += sz
+    }
+    END { printf "%.0f\n", total }
+  ')
+  case "$_total_uncomp" in
+    ""|*[!0-9]*) die "无法解析原生压缩包解压总体积: $_tgz" ;;
+  esac
+  if [ "$_total_uncomp" -gt 268435456 ]; then
+    die "原生二进制压缩包解压体积超出 256 MiB 安全上限 (${_total_uncomp} bytes)"
+  fi
+  _entries_file="$TMP_ROOT/tar-entries.txt"
+  if ! tar -tzf "$_tgz" > "$_entries_file" 2>/dev/null || [ ! -s "$_entries_file" ]; then
+    die "无法读取原生二进制压缩包条目列表: $_tgz"
+  fi
+  _entry_cnt=$(wc -l < "$_entries_file" | tr -d '[:space:]')
   if [ "$_entry_cnt" -gt 500 ]; then
     die "原生二进制压缩包条目数超出 500 安全上限 (${_entry_cnt})"
   fi
-  printf '%s\n' "$_tar_entries" | while IFS= read -r _entry; do
+  while IFS= read -r _entry; do
     [ -n "$_entry" ] || continue
     case "$_entry" in
       /*|\\*|..|../*|*/../*|*/..|*"\\.."*|*"..\\"*)
         die "拒绝不安全的压缩包路径条目: $_entry"
         ;;
     esac
-  done
+  done < "$_entries_file"
   mkdir -p "$_dest"
   tar -xzf "$_tgz" -C "$_dest"
   _found_link=$(find "$_dest" -type l 2>/dev/null | head -n 1 || true)
@@ -2302,6 +2322,117 @@ extract_native_tar_gz_safe() {
     rm -rf "$_dest"
     die "原生二进制压缩包包含符号链接条目, 已拒绝安装"
   fi
+}
+
+# Parse GitHub /releases JSON array in POSIX awk:
+# selects the first non-draft, non-prerelease release whose top-level tag_name matches "<bin>@v<ver>".
+parse_github_latest_release_tag() {
+  _json_file="$1"
+  _prefix="${2}@v"
+  awk -v pfx="$_prefix" '
+    function flush_release(   t, rest) {
+      if (rel_tag != "" && rel_draft == 0 && rel_pre == 0) {
+        if (index(rel_tag, pfx) == 1) {
+          rest = substr(rel_tag, length(pfx) + 1)
+          if (rest ~ /^[0-9][A-Za-z0-9._-]*$/) {
+            print rel_tag
+            found = 1
+          }
+        }
+      }
+      rel_tag = ""; rel_draft = 0; rel_pre = 0; pending_key = ""; expect_val = 0; raw_val = ""
+    }
+    function commit_scalar(key, val,   v) {
+      v = val
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      if (key == "draft" && v == "true") rel_draft = 1
+      else if (key == "prerelease" && v == "true") rel_pre = 1
+    }
+    BEGIN {
+      depth = 0; in_str = 0; esc = 0; cur_str = ""
+      rel_tag = ""; rel_draft = 0; rel_pre = 0
+      pending_key = ""; expect_val = 0; raw_val = ""; found = 0
+    }
+    {
+      if (found) next
+      line = $0 "\n"
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (in_str) {
+          if (esc) {
+            cur_str = cur_str c
+            esc = 0
+          } else if (c == "\\") {
+            esc = 1
+          } else if (c == "\"") {
+            in_str = 0
+            if (depth == 1) {
+              if (expect_val) {
+                if (pending_key == "tag_name") rel_tag = cur_str
+                pending_key = ""
+                expect_val = 0
+                raw_val = ""
+              } else {
+                pending_key = cur_str
+              }
+            }
+          } else {
+            cur_str = cur_str c
+          }
+          continue
+        }
+        if (c == "\"") {
+          in_str = 1
+          esc = 0
+          cur_str = ""
+          continue
+        }
+        if (c == "{" || c == "[") {
+          if (c == "{" && depth == 0) {
+            rel_tag = ""; rel_draft = 0; rel_pre = 0; pending_key = ""; expect_val = 0; raw_val = ""
+            depth = 1
+          } else if (depth >= 1) {
+            if (depth == 1 && expect_val) {
+              pending_key = ""
+              expect_val = 0
+              raw_val = ""
+            }
+            depth++
+          }
+          continue
+        }
+        if (c == "}" || c == "]") {
+          if (depth == 1 && c == "}") {
+            if (expect_val && raw_val != "") {
+              commit_scalar(pending_key, raw_val)
+            }
+            flush_release()
+            depth = 0
+            if (found) exit 0
+          } else if (depth > 1) {
+            depth--
+          }
+          continue
+        }
+        if (depth == 1) {
+          if (c == ":" && pending_key != "" && !expect_val) {
+            expect_val = 1
+            raw_val = ""
+          } else if (c == ",") {
+            if (expect_val && raw_val != "") {
+              commit_scalar(pending_key, raw_val)
+            }
+            pending_key = ""
+            expect_val = 0
+            raw_val = ""
+          } else if (expect_val) {
+            raw_val = raw_val c
+          }
+        }
+      }
+    }
+  ' "$_json_file"
 }
 
 json_escape_sh() {
@@ -2329,12 +2460,24 @@ EOF
 }
 
 install_native_binary_tool() {
-  say "准备安装原生二进制 CLI: $PKG_NAME ($BIN_NAME)..."
+  if [ "$IS_EN" -eq 1 ]; then
+    say "Installing native binary CLI: $PKG_NAME ($BIN_NAME)..."
+  else
+    say "准备安装原生二进制 CLI: $PKG_NAME ($BIN_NAME)..."
+  fi
   if [ -n "$EXPLICIT_BUN_URL" ]; then
-    warn "原生二进制工具 ($BIN_NAME) 不依赖 Bun/Node 运行时, 已忽略 --bun-url"
+    if [ "$IS_EN" -eq 1 ]; then
+      warn "Native binary tool ($BIN_NAME) does not require Bun/Node; ignoring --bun-url"
+    else
+      warn "原生二进制工具 ($BIN_NAME) 不依赖 Bun/Node 运行时, 已忽略 --bun-url"
+    fi
   fi
   if [ -n "$EXPLICIT_REGISTRY" ]; then
-    warn "原生二进制工具 ($BIN_NAME) 从 GitHub Releases 分发, 已忽略 --registry"
+    if [ "$IS_EN" -eq 1 ]; then
+      warn "Native binary tool ($BIN_NAME) is distributed via GitHub Releases; ignoring --registry"
+    else
+      warn "原生二进制工具 ($BIN_NAME) 从 GitHub Releases 分发, 已忽略 --registry"
+    fi
   fi
 
   _pkg_ver=""
@@ -2348,14 +2491,22 @@ install_native_binary_tool() {
       _tgz_file="$TMP_ROOT/native.tar.gz"
     else
       _tgz_file="$FROM_TARBALL"
-      say "→ 使用本地离线原生压缩包: $_tgz_file"
+      if [ "$IS_EN" -eq 1 ]; then
+        say "-> Using local offline native tarball: $_tgz_file"
+      else
+        say "→ 使用本地离线原生压缩包: $_tgz_file"
+      fi
     fi
     if [ -n "$TARBALL_SHA256" ]; then
       _actual_sha=$(compute_sha256_file "$_tgz_file")
       if [ "$_actual_sha" != "$TARBALL_SHA256" ]; then
         die "原生压缩包 SHA-256 校验失败 (期望: $TARBALL_SHA256, 实际: $_actual_sha)"
       fi
-      say "✓ 原生压缩包 SHA-256 校验通过"
+      if [ "$IS_EN" -eq 1 ]; then
+        say "✓ Verified native tarball SHA-256"
+      else
+        say "✓ 原生压缩包 SHA-256 校验通过"
+      fi
     fi
   else
     check_downloader
@@ -2363,16 +2514,33 @@ install_native_binary_tool() {
     _triple=$(select_native_rust_triple)
     _tag=""
     _clean_ver=""
+    _rel_api_override="${CLIS_NATIVE_RELEASES_API_URL:-}"
+    if [ -n "$_rel_api_override" ]; then
+      validate_http_url "CLIS_NATIVE_RELEASES_API_URL" "$_rel_api_override"
+    fi
+    _dl_base_override="${CLIS_NATIVE_RELEASE_DOWNLOAD_BASE:-}"
+    if [ -n "$_dl_base_override" ]; then
+      validate_http_url "CLIS_NATIVE_RELEASE_DOWNLOAD_BASE" "$_dl_base_override"
+      _dl_base_override="${_dl_base_override%/}"
+    fi
     if [ "$TARGET_VERSION" = "latest" ]; then
-      _rel_api="https://api.github.com/repos/${DEFAULT_GITHUB_REPO}/releases?per_page=30"
-      say "→ 正在查询 GitHub Releases 最新版本 (${BIN_NAME}@v*)..."
+      _rel_api="${_rel_api_override:-https://api.github.com/repos/${DEFAULT_GITHUB_REPO}/releases?per_page=30}"
+      if [ "$IS_EN" -eq 1 ]; then
+        say "-> Querying GitHub Releases for latest ${BIN_NAME}@v*..."
+      else
+        say "→ 正在查询 GitHub Releases 最新版本 (${BIN_NAME}@v*)..."
+      fi
       if ! http_download_with_status "$_rel_api" "$TMP_ROOT/releases.json" "$TMP_ROOT/rel.code" "application/vnd.github+json" 15 30; then
         _rc=$(cat "$TMP_ROOT/rel.code" 2>/dev/null || printf unknown)
         die "查询 GitHub Releases 失败 (HTTP $_rc): $_rel_api (可改传 --version <ver> 或 --from-tarball <path|url>)"
       fi
-      _tag=$(tr ',' '\n' < "$TMP_ROOT/releases.json" | sed -n "s/.*\"tag_name\"[[:space:]]*:[[:space:]]*\"\(${BIN_NAME}@v[0-9][A-Za-z0-9._-]*\)\".*/\1/p" | head -n 1 || true)
+      _tag=$(parse_github_latest_release_tag "$TMP_ROOT/releases.json" "$BIN_NAME" || true)
       if [ -z "$_tag" ]; then
-        die "GitHub Releases (${DEFAULT_GITHUB_REPO}) 尚未公开发布 ${BIN_NAME}@v* 原生二进制。可传 --from-tarball <path|url> 离线安装, 或通过 Homebrew (`brew install iyowei/tap/${BIN_NAME}`) /源码编译安装。"
+        if [ "$IS_EN" -eq 1 ]; then
+          die "No published stable ${BIN_NAME}@v* release found on GitHub Releases (${DEFAULT_GITHUB_REPO}). Use --from-tarball <path|url>, Homebrew (brew install iyowei/tap/${BIN_NAME}), or build from source."
+        else
+          die "GitHub Releases (${DEFAULT_GITHUB_REPO}) 尚未公开发布 ${BIN_NAME}@v* 原生二进制。可传 --from-tarball <path|url> 离线安装, 或通过 Homebrew (brew install iyowei/tap/${BIN_NAME}) / 源码编译安装。"
+        fi
       fi
       _clean_ver="${_tag#${BIN_NAME}@v}"
     else
@@ -2382,24 +2550,36 @@ install_native_binary_tool() {
     fi
     _pkg_ver="$_clean_ver"
     _asset_name="${BIN_NAME}-${_clean_ver}-${_triple}.tar.gz"
-    _release_base="https://github.com/${DEFAULT_GITHUB_REPO}/releases/download/${_tag}"
+    _release_base="${_dl_base_override:-https://github.com/${DEFAULT_GITHUB_REPO}/releases/download}/${_tag}"
     _sum_url="${_release_base}/SHA256SUMS"
     _asset_url="${_release_base}/${_asset_name}"
 
-    say "→ 正在下载校验清单 (${_sum_url})..."
+    if [ "$IS_EN" -eq 1 ]; then
+      say "-> Downloading checksum manifest (${_sum_url})..."
+    else
+      say "→ 正在下载校验清单 (${_sum_url})..."
+    fi
     http_download_with_status "$_sum_url" "$TMP_ROOT/SHA256SUMS" "$TMP_ROOT/sum.code" "text/plain" 15 30 || \
       die "下载 SHA256SUMS 失败 (HTTP $(cat "$TMP_ROOT/sum.code" 2>/dev/null || printf unknown)): $_sum_url"
     _expected_sha=$(parse_shasum_entry "$TMP_ROOT/SHA256SUMS" "$_asset_name")
     [ -n "$_expected_sha" ] || die "SHA256SUMS 中未找到 ${_asset_name} 的 SHA-256 摘要"
 
-    say "→ 正在下载 ${_asset_name}..."
+    if [ "$IS_EN" -eq 1 ]; then
+      say "-> Downloading ${_asset_name}..."
+    else
+      say "→ 正在下载 ${_asset_name}..."
+    fi
     http_download_with_status "$_asset_url" "$TMP_ROOT/native.tar.gz" "$TMP_ROOT/asset.code" "application/octet-stream" 15 180 || \
       die "下载 ${_asset_name} 失败 (HTTP $(cat "$TMP_ROOT/asset.code" 2>/dev/null || printf unknown)): $_asset_url"
     _actual_sha=$(compute_sha256_file "$TMP_ROOT/native.tar.gz")
     if [ "$_actual_sha" != "$_expected_sha" ]; then
       die "原生二进制下载包 SHA-256 校验失败 (期望: $_expected_sha, 实际: $_actual_sha)"
     fi
-    say "✓ ${_asset_name} SHA-256 校验通过"
+    if [ "$IS_EN" -eq 1 ]; then
+      say "✓ Verified ${_asset_name} SHA-256"
+    else
+      say "✓ ${_asset_name} SHA-256 校验通过"
+    fi
     _tgz_file="$TMP_ROOT/native.tar.gz"
   fi
 
@@ -2448,10 +2628,17 @@ install_native_binary_tool() {
   mv -f "$_bin_tmp" "$BIN_PATH"
 
   say ""
-  say "✓ 已完成安装: $PKG_NAME@$_pkg_ver"
-  say "  入口命令: $BIN_PATH"
-  say "  安装目录: $APP_DIR"
-  say "  运行引擎: 原生二进制 (零 Bun / Node / Python 运行时依赖)"
+  if [ "$IS_EN" -eq 1 ]; then
+    say "✓ Installed: $PKG_NAME@$_pkg_ver"
+    say "  Command:   $BIN_PATH"
+    say "  Directory: $APP_DIR"
+    say "  Runtime:   native binary (zero Bun / Node / Python runtime dependency)"
+  else
+    say "✓ 已完成安装: $PKG_NAME@$_pkg_ver"
+    say "  入口命令: $BIN_PATH"
+    say "  安装目录: $APP_DIR"
+    say "  运行引擎: 原生二进制 (零 Bun / Node / Python 运行时依赖)"
+  fi
   check_path_guidance
 }
 

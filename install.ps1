@@ -2015,12 +2015,24 @@ function Invoke-ClisInstall {
 
   try {
     if ($spec.Runtime -eq 'native-binary') {
-      Write-Output "准备安装原生二进制 CLI: $($spec.PackageName) ($($spec.BinName))..."
+      if ($script:IsEn) {
+        Write-Output "Installing native binary CLI: $($spec.PackageName) ($($spec.BinName))..."
+      } else {
+        Write-Output "准备安装原生二进制 CLI: $($spec.PackageName) ($($spec.BinName))..."
+      }
       if (-not [string]::IsNullOrWhiteSpace($BunUrl)) {
-        [Console]::Error.WriteLine("警告: 原生二进制工具 ($($spec.BinName)) 不依赖 Bun/Node 运行时, 已忽略 -BunUrl")
+        if ($script:IsEn) {
+          [Console]::Error.WriteLine("Warning: native binary tool ($($spec.BinName)) does not require Bun/Node; ignoring -BunUrl")
+        } else {
+          [Console]::Error.WriteLine("警告: 原生二进制工具 ($($spec.BinName)) 不依赖 Bun/Node 运行时, 已忽略 -BunUrl")
+        }
       }
       if (-not [string]::IsNullOrWhiteSpace($Registry)) {
-        [Console]::Error.WriteLine("警告: 原生二进制工具 ($($spec.BinName)) 从 GitHub Releases 分发, 已忽略 -Registry")
+        if ($script:IsEn) {
+          [Console]::Error.WriteLine("Warning: native binary tool ($($spec.BinName)) is distributed via GitHub Releases; ignoring -Registry")
+        } else {
+          [Console]::Error.WriteLine("警告: 原生二进制工具 ($($spec.BinName)) 从 GitHub Releases 分发, 已忽略 -Registry")
+        }
       }
 
       $nativeRepo = 'iyowei/clis'
@@ -2029,7 +2041,11 @@ function Invoke-ClisInstall {
       if (-not [string]::IsNullOrWhiteSpace($FromTarball)) {
         if ($fromTarballIsUrl) {
           $zipFile = Join-Path $tmpRoot 'native.zip'
-          Write-Output "→ 正在从自定义直链下载原生压缩包: $FromTarball..."
+          if ($script:IsEn) {
+            Write-Output "-> Downloading native archive from URL: $FromTarball..."
+          } else {
+            Write-Output "→ 正在从自定义直链下载原生压缩包: $FromTarball..."
+          }
           try {
             Invoke-SafeWebDownload -Uri $FromTarball -OutFile $zipFile -TimeoutSec 180
           } catch {
@@ -2037,14 +2053,22 @@ function Invoke-ClisInstall {
           }
         } else {
           $zipFile = (Get-Item -LiteralPath $FromTarball -ErrorAction Stop).FullName
-          Write-Output "→ 使用本地离线原生压缩包: $zipFile"
+          if ($script:IsEn) {
+            Write-Output "-> Using local offline native archive: $zipFile"
+          } else {
+            Write-Output "→ 使用本地离线原生压缩包: $zipFile"
+          }
         }
         if (-not [string]::IsNullOrWhiteSpace($tarballSha256Val)) {
           $actualSha = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actualSha -ne $tarballSha256Val) {
             Fail-Install "原生压缩包 SHA-256 校验失败 (期望: $tarballSha256Val, 实际: $actualSha)"
           }
-          Write-Output '✓ 原生压缩包 SHA-256 校验通过'
+          if ($script:IsEn) {
+            Write-Output '✓ Verified native archive SHA-256'
+          } else {
+            Write-Output '✓ 原生压缩包 SHA-256 校验通过'
+          }
         }
       } else {
         $arch = $env:PROCESSOR_ARCHITECTURE
@@ -2054,9 +2078,21 @@ function Invoke-ClisInstall {
         $triple = if ($arch -match 'ARM64|aarch64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
         $tag = ''
         $cleanVer = ''
+        $relApiOverride = if ($env:CLIS_NATIVE_RELEASES_API_URL) { $env:CLIS_NATIVE_RELEASES_API_URL.Trim() } else { '' }
+        if ($relApiOverride) {
+          Assert-HttpUrl -FlagName 'CLIS_NATIVE_RELEASES_API_URL' -UrlValue $relApiOverride
+        }
+        $dlBaseOverride = if ($env:CLIS_NATIVE_RELEASE_DOWNLOAD_BASE) { $env:CLIS_NATIVE_RELEASE_DOWNLOAD_BASE.Trim().TrimEnd('/') } else { '' }
+        if ($dlBaseOverride) {
+          Assert-HttpUrl -FlagName 'CLIS_NATIVE_RELEASE_DOWNLOAD_BASE' -UrlValue $dlBaseOverride
+        }
         if ($resolvedVersion -eq 'latest') {
-          $relApi = "https://api.github.com/repos/$nativeRepo/releases?per_page=30"
-          Write-Output "→ 正在查询 GitHub Releases 最新版本 ($($spec.BinName)@v*)..."
+          $relApi = if ($relApiOverride) { $relApiOverride } else { "https://api.github.com/repos/$nativeRepo/releases?per_page=30" }
+          if ($script:IsEn) {
+            Write-Output "-> Querying GitHub Releases for latest $($spec.BinName)@v*..."
+          } else {
+            Write-Output "→ 正在查询 GitHub Releases 最新版本 ($($spec.BinName)@v*)..."
+          }
           try {
             $relResp = Invoke-SafeHttpRequest -Uri $relApi -Headers @{ Accept = 'application/vnd.github+json' } -TimeoutSec 20
             $releases = $relResp.Content | ConvertFrom-Json
@@ -2065,14 +2101,18 @@ function Invoke-ClisInstall {
           }
           $tagPrefix = "$($spec.BinName)@v"
           foreach ($rel in @($releases)) {
-            if ($null -ne $rel -and -not $rel.draft -and ($rel.tag_name -is [string]) -and $rel.tag_name.StartsWith($tagPrefix)) {
+            if ($null -ne $rel -and -not $rel.draft -and -not $rel.prerelease -and ($rel.tag_name -is [string]) -and $rel.tag_name.StartsWith($tagPrefix)) {
               $tag = $rel.tag_name
               $cleanVer = $tag.Substring($tagPrefix.Length)
               break
             }
           }
           if ([string]::IsNullOrWhiteSpace($tag)) {
-            Fail-Install "GitHub Releases ($nativeRepo) 尚未公开发布 $($spec.BinName)@v* 原生二进制。可传 -FromTarball <path|url> 离线安装, 或通过 cargo 源码编译安装。"
+            if ($script:IsEn) {
+              Fail-Install "No published stable $($spec.BinName)@v* release found on GitHub Releases ($nativeRepo). Use -FromTarball <path|url> or build from source via cargo."
+            } else {
+              Fail-Install "GitHub Releases ($nativeRepo) 尚未公开发布 $($spec.BinName)@v* 原生二进制。可传 -FromTarball <path|url> 离线安装, 或通过 cargo 源码编译安装。"
+            }
           }
         } else {
           $cleanVer = $resolvedVersion
@@ -2082,11 +2122,15 @@ function Invoke-ClisInstall {
         }
         $pkgVer = $cleanVer
         $assetName = "$($spec.BinName)-$cleanVer-$triple.zip"
-        $releaseBase = "https://github.com/$nativeRepo/releases/download/$tag"
+        $releaseBase = if ($dlBaseOverride) { "$dlBaseOverride/$tag" } else { "https://github.com/$nativeRepo/releases/download/$tag" }
         $sumUrl = "$releaseBase/SHA256SUMS"
         $assetUrl = "$releaseBase/$assetName"
         $sumPath = Join-Path $tmpRoot 'SHA256SUMS'
-        Write-Output "→ 正在下载校验清单 ($sumUrl)..."
+        if ($script:IsEn) {
+          Write-Output "-> Downloading checksum manifest ($sumUrl)..."
+        } else {
+          Write-Output "→ 正在下载校验清单 ($sumUrl)..."
+        }
         try {
           Invoke-SafeWebDownload -Uri $sumUrl -OutFile $sumPath -TimeoutSec 30
           $sumText = Get-Content -LiteralPath $sumPath -Raw -Encoding UTF8
@@ -2098,7 +2142,11 @@ function Invoke-ClisInstall {
           Fail-Install "SHA256SUMS 中未找到 $assetName 的 SHA-256 摘要"
         }
         $zipFile = Join-Path $tmpRoot 'native.zip'
-        Write-Output "→ 正在下载 $assetName..."
+        if ($script:IsEn) {
+          Write-Output "-> Downloading $assetName..."
+        } else {
+          Write-Output "→ 正在下载 $assetName..."
+        }
         try {
           Invoke-SafeWebDownload -Uri $assetUrl -OutFile $zipFile -TimeoutSec 180
         } catch {
@@ -2108,7 +2156,11 @@ function Invoke-ClisInstall {
         if ($actualSha -ne $expectedSha) {
           Fail-Install "原生二进制下载包 SHA-256 校验失败 (期望: $expectedSha, 实际: $actualSha)"
         }
-        Write-Output "✓ $assetName SHA-256 校验通过"
+        if ($script:IsEn) {
+          Write-Output "✓ Verified $assetName SHA-256"
+        } else {
+          Write-Output "✓ $assetName SHA-256 校验通过"
+        }
       }
 
       $zipInfo = Get-Item -LiteralPath $zipFile -ErrorAction Stop
@@ -2128,7 +2180,10 @@ function Invoke-ClisInstall {
         if ($zipArchive.Entries.Count -gt 500) {
           Fail-Install "原生二进制压缩包条目数超出 500 安全上限 ($($zipArchive.Entries.Count))"
         }
-        [long]$totalUncompressed = 0
+        [long]$maxUncompressedBytes = 268435456
+        [long]$totalDeclared = 0
+        [long]$totalActual = 0
+        $copyBuf = New-Object byte[] 65536
         foreach ($entry in $zipArchive.Entries) {
           $normName = $entry.FullName.Replace('\', '/')
           if ($normName.StartsWith('/') -or ($normName -match '^[A-Za-z]:') -or (($normName -split '/') -contains '..')) {
@@ -2138,8 +2193,8 @@ function Invoke-ClisInstall {
           if ($unixMode -eq 0xA000) {
             Fail-Install "拒绝包含符号链接条目的压缩包: $($entry.FullName)"
           }
-          $totalUncompressed += $entry.Length
-          if ($totalUncompressed -gt 268435456) {
+          $totalDeclared += $entry.Length
+          if ($totalDeclared -gt $maxUncompressedBytes) {
             Fail-Install '原生二进制压缩包解压体积超出 256 MiB 安全上限'
           }
           $destPath = [System.IO.Path]::GetFullPath((Join-Path $unpackDir $normName))
@@ -2153,7 +2208,22 @@ function Invoke-ClisInstall {
             if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
               New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
             }
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+            $inStream = $entry.Open()
+            $outStream = [System.IO.File]::Create($destPath)
+            try {
+              while ($true) {
+                $nRead = $inStream.Read($copyBuf, 0, $copyBuf.Length)
+                if ($nRead -le 0) { break }
+                $totalActual += $nRead
+                if ($totalActual -gt $maxUncompressedBytes) {
+                  Fail-Install '原生二进制压缩包实际解压体积超出 256 MiB 安全上限'
+                }
+                $outStream.Write($copyBuf, 0, $nRead)
+              }
+            } finally {
+              $outStream.Dispose()
+              $inStream.Dispose()
+            }
           }
         }
       } finally {
@@ -2235,12 +2305,22 @@ function Invoke-ClisInstall {
       $pathAdded = Add-ToUserPathIfNeeded -BinDir $BinDir -SkipPathModify $skipPath
 
       Write-Output ''
-      Write-Output "✓ 已完成安装: $($spec.PackageName)@$pkgVer"
-      Write-Output "  入口命令: $BinPath"
-      Write-Output "  安装目录: $AppDir"
-      Write-Output '  运行引擎: 原生二进制 (零 Bun / Node / Python 运行时依赖)'
-      if ($pathAdded) {
-        Write-Output "  环境提示: 已将 $BinDir 添加到用户 PATH (当前终端可直接使用；其他已开终端重开后生效)。"
+      if ($script:IsEn) {
+        Write-Output "✓ Installed: $($spec.PackageName)@$pkgVer"
+        Write-Output "  Command:   $BinPath"
+        Write-Output "  Directory: $AppDir"
+        Write-Output '  Runtime:   native binary (zero Bun / Node / Python runtime dependency)'
+        if ($pathAdded) {
+          Write-Output "  PATH note: Added $BinDir to User PATH (available now; restart other open terminals)."
+        }
+      } else {
+        Write-Output "✓ 已完成安装: $($spec.PackageName)@$pkgVer"
+        Write-Output "  入口命令: $BinPath"
+        Write-Output "  安装目录: $AppDir"
+        Write-Output '  运行引擎: 原生二进制 (零 Bun / Node / Python 运行时依赖)'
+        if ($pathAdded) {
+          Write-Output "  环境提示: 已将 $BinDir 添加到用户 PATH (当前终端可直接使用；其他已开终端重开后生效)。"
+        }
       }
       return
     }

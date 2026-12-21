@@ -923,6 +923,31 @@ pub fn audit_bambu_3mf_with_cli(
     use_cache: bool,
     ambient: Option<&AmbientEnvironment>,
 ) -> Result<BambuFullAuditReport, String> {
+    audit_bambu_3mf_with_cli_opts(
+        archive_path,
+        plates,
+        policy,
+        bambu_cli,
+        jobs,
+        use_cache,
+        ambient,
+        "slide",
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn audit_bambu_3mf_with_cli_opts(
+    archive_path: &Path,
+    plates: Option<&[i32]>,
+    policy: Option<&BambuAuditPolicy>,
+    bambu_cli: Option<&Path>,
+    jobs: usize,
+    use_cache: bool,
+    ambient: Option<&AmbientEnvironment>,
+    ironing_scenario: &str,
+    enclosure_state: Option<&str>,
+) -> Result<BambuFullAuditReport, String> {
     let cli_path = require_bambu_slicer(bambu_cli)?;
     let default_pol = BambuAuditPolicy::default();
     let pol = policy.unwrap_or(&default_pol);
@@ -937,8 +962,14 @@ pub fn audit_bambu_3mf_with_cli(
         .map(|b| format!("{b:02x}"))
         .collect();
 
-    let static_rep =
-        audit_bambu_3mf_static_bytes(&abs_path, &archive_raw, pol, ambient, "slide", None)?;
+    let static_rep = audit_bambu_3mf_static_bytes(
+        &abs_path,
+        &archive_raw,
+        pol,
+        ambient,
+        ironing_scenario,
+        enclosure_state,
+    )?;
     let target_plates: Vec<i32> = match plates {
         Some(p) => p.to_vec(),
         None => static_rep.plate_ids.clone(),
