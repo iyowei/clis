@@ -55,7 +55,8 @@ pub fn resolve_slice_cache_dir(archive_path: &Path) -> PathBuf {
     {
         return PathBuf::from(env_dir.trim()).join("slice_cache");
     }
-    if let Ok(canon) = archive_path.canonicalize() {
+    let canon = crate::io_util::canonicalize_clean(archive_path);
+    if canon.exists() {
         for parent in canon.ancestors().skip(1) {
             if (parent.join(".git").exists() || parent.join("pyproject.toml").is_file())
                 && parent.join("packages").is_dir()
@@ -272,7 +273,7 @@ pub fn try_load_slice_cache(
 ) -> Option<(PlateGcodeMetrics, Option<BambuConfigRoundtripReport>)> {
     let prefix = &cache_key[..cache_key.len().min(32)];
     let cfile = cache_dir.join(format!("{prefix}.json"));
-    let text = std::fs::read_to_string(&cfile).ok()?;
+    let text = crate::io_util::read_bounded_utf8_nofollow(&cfile, 16 * 1024 * 1024).ok()?;
     let mut payload: SliceCachePayload = serde_json::from_str(&text).ok()?;
     if payload.version != SLICE_CACHE_VERSION {
         return None;
@@ -293,25 +294,14 @@ pub fn save_slice_cache(
     if !metrics.passed || roundtrip.is_some_and(|r| !r.passed) {
         return;
     }
-    if std::fs::create_dir_all(cache_dir).is_err() {
-        return;
-    }
     let prefix = &cache_key[..cache_key.len().min(32)];
     let cfile = cache_dir.join(format!("{prefix}.json"));
-    let pid = std::process::id();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = cache_dir.join(format!(".{prefix}.{pid}.{nanos}.tmp"));
     let payload = SliceCachePayload {
         version: SLICE_CACHE_VERSION.to_string(),
         metrics: metrics.clone(),
         roundtrip: roundtrip.cloned(),
     };
-    if let Ok(bytes) = serde_json::to_vec(&payload)
-        && std::fs::write(&tmp, bytes).is_ok()
-    {
-        let _ = std::fs::rename(&tmp, &cfile);
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = crate::io_util::write_private_atomic(&cfile, &bytes);
     }
 }

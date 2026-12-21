@@ -337,7 +337,7 @@ fn collect_object_mesh_recursive(
     };
     if !ignored_parts.contains(object_id) {
         for (mid, mesh) in &pm.meshes {
-            if mid == object_id {
+            if mid == object_id && !mesh.verts.is_empty() && !mesh.tris.is_empty() {
                 out_parts.push(apply_transform(mesh, &tf));
             }
         }
@@ -375,7 +375,7 @@ impl ThreeMFArchiveContext {
                 MAX_3MF_BYTES_DEFAULT
             ));
         }
-        let raw = std::fs::read(archive_path)
+        let raw = crate::io_util::read_bounded_bytes(archive_path, MAX_3MF_BYTES_DEFAULT)
             .map_err(|e| format!("读取 3MF 失败 {}: {e}", archive_path.display()))?;
         Self::from_bytes(archive_path.to_path_buf(), raw)
     }

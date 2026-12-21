@@ -12249,7 +12249,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12323,7 +12323,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/alligator-clip-base",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/alligator-clip-base",
         "package_environment_profile": "indoor_ambient_paint_mist",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -12352,7 +12352,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -12364,7 +12364,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12390,7 +12390,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/bicycle-fork-bracket",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/bicycle-fork-bracket",
         "package_environment_profile": "outdoor_vibration_uv",
         "package_service_temp_max_c": 55.0,
         "printer_settings_id": "P2S 0.4",
@@ -12419,7 +12419,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -12431,7 +12431,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12457,7 +12457,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/build-plate-holder",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/build-plate-holder",
         "package_environment_profile": "indoor_near_printer",
         "package_service_temp_max_c": 45.0,
         "printer_settings_id": "P2S 0.4",
@@ -12486,7 +12486,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -12498,7 +12498,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12572,7 +12572,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/butane-canister-mods",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/butane-canister-mods",
         "package_environment_profile": "outdoor_thermal_near_flame",
         "package_service_temp_max_c": 60.0,
         "printer_settings_id": "P2S 0.4",
@@ -12601,7 +12601,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -12613,7 +12613,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12655,7 +12655,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/cr2032-battery-case",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/cr2032-battery-case",
         "package_environment_profile": "pocket_daily_carry",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -12684,7 +12684,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -12696,7 +12696,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12738,7 +12738,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box",
         "package_environment_profile": "indoor_desktop",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -12767,7 +12767,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -12775,12 +12775,12 @@
       "warnings": []
     },
     "packages/gridfinity-screw-box/models/screw-kits/bins-m2-torx.bambu.3mf": {
-      "archive_path": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box/models/screw-kits/bins-m2-torx.bambu.3mf",
+      "archive_path": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box/models/screw-kits/bins-m2-torx.bambu.3mf",
       "auto_extracted": {
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12806,7 +12806,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box",
         "package_environment_profile": "indoor_desktop",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -12843,7 +12843,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -12860,12 +12860,12 @@
       "warnings": []
     },
     "packages/gridfinity-screw-box/models/screw-kits/bins-m2.5-torx.bambu.3mf": {
-      "archive_path": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box/models/screw-kits/bins-m2.5-torx.bambu.3mf",
+      "archive_path": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box/models/screw-kits/bins-m2.5-torx.bambu.3mf",
       "auto_extracted": {
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12891,7 +12891,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box",
         "package_environment_profile": "indoor_desktop",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -12928,7 +12928,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -12945,12 +12945,12 @@
       "warnings": []
     },
     "packages/gridfinity-screw-box/models/screw-kits/bins-m3-torx.bambu.3mf": {
-      "archive_path": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box/models/screw-kits/bins-m3-torx.bambu.3mf",
+      "archive_path": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box/models/screw-kits/bins-m3-torx.bambu.3mf",
       "auto_extracted": {
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -12976,7 +12976,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box",
         "package_environment_profile": "indoor_desktop",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -13013,7 +13013,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -13030,12 +13030,12 @@
       "warnings": []
     },
     "packages/gridfinity-screw-box/models/screw-kits/bins-m4-torx.bambu.3mf": {
-      "archive_path": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box/models/screw-kits/bins-m4-torx.bambu.3mf",
+      "archive_path": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box/models/screw-kits/bins-m4-torx.bambu.3mf",
       "auto_extracted": {
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -13061,7 +13061,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box",
         "package_environment_profile": "indoor_desktop",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -13098,7 +13098,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -13115,12 +13115,12 @@
       "warnings": []
     },
     "packages/gridfinity-screw-box/models/screw-kits/bins-m5-torx.bambu.3mf": {
-      "archive_path": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box/models/screw-kits/bins-m5-torx.bambu.3mf",
+      "archive_path": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box/models/screw-kits/bins-m5-torx.bambu.3mf",
       "auto_extracted": {
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -13146,7 +13146,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/gridfinity-screw-box",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/gridfinity-screw-box",
         "package_environment_profile": "indoor_desktop",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -13183,7 +13183,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -13204,7 +13204,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -13278,7 +13278,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/jet-blower-mods",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/jet-blower-mods",
         "package_environment_profile": "handheld_motor_vibration_warm",
         "package_service_temp_max_c": 55.0,
         "printer_settings_id": "P2S 0.4",
@@ -13307,7 +13307,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -13319,7 +13319,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -13377,7 +13377,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/motorized-turntable",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/motorized-turntable",
         "package_environment_profile": "indoor_ambient_paint_mist",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -13406,7 +13406,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -13418,7 +13418,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -13460,7 +13460,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/pencil-case",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/pencil-case",
         "package_environment_profile": "indoor_backpack_drop",
         "package_service_temp_max_c": 42.0,
         "printer_settings_id": "P2S 0.4",
@@ -13489,7 +13489,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -13501,7 +13501,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -13559,7 +13559,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/racing-seat-phone-stand",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/racing-seat-phone-stand",
         "package_environment_profile": "indoor_desktop",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -13588,7 +13588,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],
@@ -13600,7 +13600,7 @@
         "ambient_outdoor_rh_pct": null,
         "ambient_outdoor_temp_c": null,
         "ambient_source": "nominal_default",
-        "context_ledger_path": "/Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json",
+        "context_ledger_path": "<SOLIDWARE_ROOT>/docs/print_readiness.json",
         "curr_bed_type": "Engineering Plate",
         "detected_filaments": [
           {
@@ -13658,7 +13658,7 @@
         "layer_height_mm": 0.2,
         "nozzle_diameter_mm": 0.4,
         "outer_wall_line_width_mm": 0.45,
-        "package_dir": "/Users/iyowei/workspace/self/development/solidware/packages/racing-seat-phone-stand",
+        "package_dir": "<SOLIDWARE_ROOT>/packages/racing-seat-phone-stand",
         "package_environment_profile": "indoor_desktop",
         "package_service_temp_max_c": 40.0,
         "printer_settings_id": "P2S 0.4",
@@ -13687,7 +13687,7 @@
           "physics_reason": "斜接缝间隙、首层防铲料流量 k_first 与防积料门禁强依赖真实稳态流量与 PA 压力提前; 未实测时不允许签发 VERIFIED 正式量产通过。",
           "prompt_zh": "耗材「bambu_petg_cf」(账本记录 PETG-CF 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)): 请提供该卷料实测的 PA K 值与巡航流量, 或显式选择「按官方默认基准试打」。",
           "question_id": "Q_FLOW_PA_CALIBRATION:bambu_petg_cf",
-          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context /Users/iyowei/workspace/self/development/solidware/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
+          "record_hint": "uv run python -m hardware_kit.audit_3mf record --context <SOLIDWARE_ROOT>/docs/print_readiness.json --calibration bambu_petg_cf --material-type PETG-CF --flow 0.95 --pa-k 0.020 --temp 255 --mvs 11.5 --verified"
         }
       ],
       "panoramic_checked_gates": [],

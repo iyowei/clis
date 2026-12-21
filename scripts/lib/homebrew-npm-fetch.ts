@@ -183,6 +183,7 @@ export function buildFormulaSpec(
     binRel: cli.binRel,
     macosOnly: cli.macosOnly,
     ...(cli.caveats !== undefined ? { caveats: cli.caveats } : {}),
+    ...(cli.runtime !== undefined ? { runtime: cli.runtime } : {}),
     testHelpMatch: cli.testHelpMatch,
   };
 }

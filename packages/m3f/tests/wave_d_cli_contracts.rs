@@ -641,3 +641,688 @@ fn wave_d_doctor_materials_solvers_and_synthetic_e2e_cross_platform() {
     assert_eq!(se["ok"], false);
     assert_eq!(se["error"]["code"], "SLICER_NOT_FOUND");
 }
+
+fn build_synthetic_custom_material_3mf(
+    custom_name: &str,
+    nozzle_temp_c: &str,
+    mvs_mm3s: &str,
+) -> Vec<u8> {
+    let ct = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+  <Default Extension="config" ContentType="text/xml"/>
+</Types>"#;
+    let rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>"#;
+    let model = br#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="20" y="0" z="0"/>
+          <vertex x="20" y="20" z="0"/>
+          <vertex x="0" y="20" z="0"/>
+          <vertex x="0" y="0" z="10"/>
+          <vertex x="20" y="0" z="10"/>
+          <vertex x="20" y="20" z="10"/>
+          <vertex x="0" y="20" z="10"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/>
+          <triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="4" v2="5" v3="6"/>
+          <triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/>
+          <triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="1" v2="2" v3="6"/>
+          <triangle v1="1" v2="6" v3="5"/>
+          <triangle v1="2" v2="3" v3="7"/>
+          <triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="3" v2="0" v3="4"/>
+          <triangle v1="3" v2="4" v3="7"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1"/>
+  </build>
+</model>"#;
+    let ps = format!(
+        r#"{{
+  "curr_bed_type": "Engineering Plate",
+  "nozzle_diameter": ["0.4"],
+  "layer_height": "0.2",
+  "initial_layer_print_height": "0.2",
+  "filament_type": ["{custom_name}"],
+  "filament_settings_id": ["{custom_name}"],
+  "filament_vendor": ["Acme"],
+  "nozzle_temperature": ["{nozzle_temp_c}"],
+  "eng_plate_temp": ["60"],
+  "filament_flow_ratio": ["0.98"],
+  "filament_max_volumetric_speed": ["{mvs_mm3s}"],
+  "wall_loops": "4",
+  "sparse_infill_pattern": "gyroid",
+  "sparse_infill_density": "20%"
+}}"#
+    );
+    let ms = br#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="extruder" value="1"/></object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate>
+</config>"#;
+    build_zip_bytes(&[
+        ("[Content_Types].xml", ct.as_slice()),
+        ("_rels/.rels", rels.as_slice()),
+        ("3D/3dmodel.model", model.as_slice()),
+        ("Metadata/project_settings.config", ps.as_bytes()),
+        ("Metadata/model_settings.config", ms.as_slice()),
+    ])
+}
+
+#[test]
+fn wave_d_regressions_record_custom_tds_intent_hints_en_zero_cjk_and_fail_closed() {
+    let td = tempfile::tempdir().unwrap();
+    let home = td.path();
+
+    // 1. Custom material TDS + --intent persistence + CUSTOM-TDS-01 & CUSTOM-TDS-02 enforcement
+    let custom_3mf = home.join("custom_tds_box.bambu.3mf");
+    std::fs::write(
+        &custom_3mf,
+        build_synthetic_custom_material_3mf("AcmeSpecialBio", "250", "22"),
+    )
+    .unwrap();
+    let custom_str = custom_3mf.to_string_lossy().into_owned();
+    let ledger = home.join("custom_ledger.json");
+    let ledger_str = ledger.to_string_lossy().into_owned();
+
+    // Record custom TDS + intent + drying + verified calibration + enclosure (using BOTH canonical & alias flags)
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "record",
+            "--context",
+            &ledger_str,
+            "--custom-material",
+            "AcmeSpecialBio",
+            "--base-family",
+            "PLA",
+            "--temp-min",
+            "195",
+            "--temp-max",
+            "215",
+            "--hdt",
+            "55",
+            "--mvs",
+            "14",
+            "--fiber",
+            "--intent",
+            "functional_outdoor_warm",
+            "--dry",
+            "AcmeSpecialBio",
+            "--dry-date",
+            "2026-12-21",
+            "--dry-temp",
+            "55",
+            "--dry-hours",
+            "8",
+            "--sealed",
+            "--calibration",
+            "AcmeSpecialBio",
+            "--material-type",
+            "PLA",
+            "--flow",
+            "0.98",
+            "--pa-k",
+            "0.020",
+            "--temp",
+            "250",
+            "--verified",
+            "--enclosure",
+            "door_open_or_lid_vented",
+            "--nozzle-hrc",
+            "60",
+            "--today",
+            "2026-12-21",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 0, "record custom TDS + intent failed: {out} {err}");
+    assert!(!contains_cjk(&out), "CJK leaked in record --lang en: {out}");
+
+    // Verify ledger actually persisted canonical temp_window_c, mvs_04mm, is_fiber_filled, and default_print_intent
+    let ledger_val: Value =
+        serde_json::from_str(&std::fs::read_to_string(&ledger).unwrap()).unwrap();
+    assert_eq!(
+        ledger_val["shop_floor_context"]["default_print_intent"],
+        "functional_outdoor_warm"
+    );
+    let cm = &ledger_val["shop_floor_context"]["custom_materials"]["AcmeSpecialBio"];
+    assert_eq!(cm["temp_window_c"], serde_json::json!([195.0, 215.0]));
+    assert_eq!(cm["mvs_04mm"], 14.0);
+    assert_eq!(cm["is_fiber_filled"], true);
+
+    // Run audit WITHOUT passing --intent on CLI (must honor saved default_print_intent and trigger CUSTOM-TDS-01/02 + HDT-01!)
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "audit",
+            &custom_str,
+            "--track",
+            "universal",
+            "--context",
+            &ledger_str,
+            "--offline",
+            "--today",
+            "2026-12-21",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 1, "expected FAIL (1) on CUSTOM-TDS-01/02: {out} {err}");
+    assert!(
+        !contains_cjk(&out),
+        "CJK leaked in audit --lang en --json: {out}"
+    );
+    let av: Value = serde_json::from_str(&out).unwrap();
+    assert!(av["missing_prerequisites"].as_array().unwrap().is_empty());
+    let fails_joined = av["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        fails_joined.contains("CUSTOM-TDS-01"),
+        "missing CUSTOM-TDS-01 in failures: {fails_joined}"
+    );
+    assert!(
+        fails_joined.contains("CUSTOM-TDS-02"),
+        "missing CUSTOM-TDS-02 in failures: {fails_joined}"
+    );
+    assert!(
+        fails_joined.contains("HDT-01"),
+        "missing HDT-01 (from saved default_print_intent=functional_outdoor_warm): {fails_joined}"
+    );
+
+    // 2. Verify emitted record_hint commands actually execute cleanly without INVALID_ARGUMENT!
+    let sample_3mf = home.join("hint_box.bambu.3mf");
+    std::fs::write(&sample_3mf, build_synthetic_valid_3mf()).unwrap();
+    let sample_str = sample_3mf.to_string_lossy().into_owned();
+    let hint_ledger = home.join("hint_ledger.json");
+    let hint_ledger_str = hint_ledger.to_string_lossy().into_owned();
+    let (rc, out, _) = run_m3f_isolated(
+        &[
+            "audit",
+            &sample_str,
+            "--context",
+            &hint_ledger_str,
+            "--offline",
+            "--today",
+            "2026-12-21",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 3, "expected NEEDS_PREREQUISITES (3), got {rc}: {out}");
+    assert!(
+        !contains_cjk(&out),
+        "CJK leaked in NEEDS_PREREQUISITES --lang en --json: {out}"
+    );
+    let hv: Value = serde_json::from_str(&out).unwrap();
+    let detail_s = hv["detail"].as_str().unwrap_or("");
+    assert!(
+        detail_s.starts_with("[NEEDS_PREREQUISITES]"),
+        "English NEEDS_PREREQUISITES detail malformed: {detail_s}"
+    );
+    assert!(
+        !out.contains("deterministic engineering audit violation")
+            && !out.contains("file or resource missing/unreadable"),
+        "English NEEDS_PREREQUISITES fell back to generic stub text: {out}"
+    );
+    for q in hv["missing_prerequisites"].as_array().unwrap() {
+        for opt in q["options"].as_array().unwrap() {
+            let lbl = opt["label"].as_str().unwrap_or("");
+            assert!(
+                lbl.len() >= 10 && !lbl.starts_with('('),
+                "English prerequisite option label malformed: {opt}"
+            );
+        }
+        let hint = q["record_hint"].as_str().unwrap();
+        if let Some(rest) = hint.strip_prefix("m3f ") {
+            let mut toks: Vec<&str> = rest.split_whitespace().collect();
+            toks.push("--json");
+            let (hrc, hout, herr) = run_m3f_isolated(&toks, home, &[]);
+            assert_eq!(
+                hrc, 0,
+                "emitted record_hint failed to execute: `{hint}` -> rc={hrc} out={hout} err={herr}"
+            );
+        }
+    }
+
+    // 3. receipt verify --check-slicer-version with missing slicer -> MUST fail closed (exit 4, SLICER_NOT_FOUND)!
+    let dummy_receipt = home.join("dummy_receipt.json");
+    std::fs::write(&dummy_receipt, r#"{"schema_version":1,"slicer_version":"02.09.02.65","passed":true,"plates":[{"plate_id":1,"passed":true}]}"#).unwrap();
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "receipt",
+            "verify",
+            &sample_str,
+            &dummy_receipt.to_string_lossy(),
+            "--check-slicer-version",
+            "--slicer-bin",
+            "/nonexistent/bambu-slicer-bin",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(
+        rc, 4,
+        "receipt verify --check-slicer-version must fail closed exit 4, got {rc}: out={out} err={err}"
+    );
+    assert!(out.trim().is_empty());
+    assert!(!contains_cjk(&err));
+    let rerr: Value = serde_json::from_str(err.trim()).unwrap();
+    assert_eq!(rerr["ok"], false);
+    assert_eq!(rerr["error"]["code"], "SLICER_NOT_FOUND");
+
+    // 4. POSIX `--` separator + spaces & Unicode in file path
+    let sub_dir = home.join("dir with spaces 测试");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let dash_file = sub_dir.join("-leading-dash 3mf.bambu.3mf");
+    std::fs::write(&dash_file, build_synthetic_valid_3mf()).unwrap();
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "interop",
+            "--lang",
+            "en",
+            "--json",
+            "--",
+            &dash_file.to_string_lossy(),
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(
+        rc, 0,
+        "interop with `--` + spaces/Unicode failed: {out} {err}"
+    );
+    assert!(
+        !contains_cjk(&out),
+        "CJK leaked in interop --lang en: {out}"
+    );
+
+    // 5. Missing file error under --lang en -> zero CJK + FILE_NOT_FOUND
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "interop",
+            &home.join("no_such_archive.3mf").to_string_lossy(),
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 1);
+    assert!(out.trim().is_empty());
+    assert!(
+        !contains_cjk(&err),
+        "CJK leaked in FILE_NOT_FOUND error: {err}"
+    );
+    let nfe: Value = serde_json::from_str(err.trim()).unwrap();
+    assert_eq!(nfe["error"]["code"], "FILE_NOT_FOUND");
+
+    // 6. --profile mechanical_fit, --profile prototype, --track repo_production, --with-gcode, --roundtrip
+    for extra in [
+        vec!["--profile", "mechanical_fit"],
+        vec!["--profile", "prototype"],
+        vec!["--track", "repo_production"],
+    ] {
+        let mut a = vec!["audit", &sample_str, "--offline", "--lang", "en", "--json"];
+        a.extend(extra);
+        let (rc, out, err) = run_m3f_isolated(&a, home, &[]);
+        assert!(
+            rc == 0 || rc == 1,
+            "unexpected rc={rc} for {a:?}: out={out} err={err}"
+        );
+        assert!(!contains_cjk(&out), "CJK leaked for {a:?}: {out}");
+    }
+    for stage2_flag in ["--with-gcode", "--roundtrip"] {
+        let (rc, out, err) = run_m3f_isolated(
+            &[
+                "audit",
+                &sample_str,
+                "--track",
+                "production",
+                stage2_flag,
+                "--slicer-bin",
+                "/nonexistent/missing-slicer",
+                "--offline",
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(
+            rc, 4,
+            "{stage2_flag} must fail closed exit 4, got {rc}: {out} {err}"
+        );
+        assert!(!contains_cjk(&err));
+    }
+
+    // 7. solve: all 13 solvers under --lang en --json have zero CJK, delamination has distinct inverse,
+    //    --line-width 0.42 is NOT silently clamped to 0.45, and invalid args emit zero-CJK error
+    for solver in [
+        "ilf",
+        "bridge",
+        "speed",
+        "scarf",
+        "warping",
+        "tipping",
+        "overhang",
+        "adhesion",
+        "delamination",
+        "buildup",
+        "chamber",
+        "hdt",
+        "ambient",
+    ] {
+        let (rc, out, err) = run_m3f_isolated(
+            &["solve", solver, "--offline", "--lang", "en", "--json"],
+            home,
+            &[],
+        );
+        assert_eq!(rc, 0, "solve {solver} failed: {out} {err}");
+        assert!(
+            !contains_cjk(&out),
+            "CJK leaked in `solve {solver} --lang en --json`: {out}"
+        );
+    }
+    let (_, out_delam, _) = run_m3f_isolated(
+        &["solve", "delamination", "--lang", "en", "--json"],
+        home,
+        &[],
+    );
+    let vd: Value = serde_json::from_str(&out_delam).unwrap();
+    assert!(
+        vd["result"]["delamination_geometry_inverse"].is_object(),
+        "solve delamination must include delamination_geometry_inverse"
+    );
+    let (_, out_ilf_42, _) = run_m3f_isolated(
+        &[
+            "solve",
+            "ilf",
+            "--line-width",
+            "0.42",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    let (_, out_ilf_50, _) = run_m3f_isolated(
+        &[
+            "solve",
+            "ilf",
+            "--line-width",
+            "0.50",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_ne!(
+        out_ilf_42, out_ilf_50,
+        "solve ilf must honor explicit --line-width 0.42 instead of clamping"
+    );
+    let (rc, _, err) = run_m3f_isolated(
+        &["solve", "ilf", "--nozzle", "0", "--lang", "en", "--json"],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 1);
+    assert!(!contains_cjk(&err), "CJK leaked in solve error: {err}");
+
+    // 8. io_util security: bounded read rejects oversized file & private write/dir refuses symlinks
+    let big_file = home.join("oversized.bin");
+    std::fs::write(&big_file, vec![0u8; 2048]).unwrap();
+    assert!(m3f::io_util::read_bounded_bytes(&big_file, 1024).is_err());
+    assert!(m3f::io_util::read_bounded_bytes(&big_file, 2048).is_ok());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real_target = home.join("real_target.txt");
+        std::fs::write(&real_target, "keep").unwrap();
+        let sym_file = home.join("sym_target.txt");
+        symlink(&real_target, &sym_file).unwrap();
+        assert!(m3f::io_util::write_private_atomic(&sym_file, b"evil").is_err());
+        assert!(m3f::io_util::read_bounded_utf8_nofollow(&sym_file, 1024).is_err());
+        assert_eq!(std::fs::read_to_string(&real_target).unwrap(), "keep");
+
+        let real_dir = home.join("real_dir");
+        std::fs::create_dir(&real_dir).unwrap();
+        let sym_dir = home.join("sym_dir");
+        symlink(&real_dir, &sym_dir).unwrap();
+        assert!(m3f::io_util::ensure_private_dir(&sym_dir).is_err());
+    }
+
+    // 9. Strict 3MF interop must fail closed on empty meshes (<mesh><vertices/><triangles/></mesh> and <mesh/>)
+    for (label, mesh_xml) in [
+        ("empty_tags", "<mesh><vertices/><triangles/></mesh>"),
+        ("self_closing", "<mesh/>"),
+    ] {
+        let model_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">{mesh_xml}</object>
+  </resources>
+  <build><item objectid="1"/></build>
+</model>"#
+        );
+        let empty_3mf = home.join(format!("empty_mesh_{label}.3mf"));
+        std::fs::write(
+            &empty_3mf,
+            build_zip_bytes(&[
+                (
+                    "[Content_Types].xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#.as_slice(),
+                ),
+                (
+                    "_rels/.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#.as_slice(),
+                ),
+                ("3D/3dmodel.model", model_xml.as_bytes()),
+            ]),
+        )
+        .unwrap();
+        let (rc, out, err) = run_m3f_isolated(
+            &[
+                "interop",
+                &empty_3mf.to_string_lossy(),
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(rc, 1, "empty mesh ({label}) must fail interop: {out} {err}");
+        assert!(
+            !contains_cjk(&out),
+            "CJK leaked in empty-mesh interop: {out}"
+        );
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["passed"], false);
+        assert_eq!(v["strict_3mf_passed"], false);
+        assert!(
+            v["failures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f.as_str().unwrap_or("").contains("verts=0")),
+            "empty mesh ({label}) must report verts=0, got: {out}"
+        );
+    }
+
+    // 10. Spaces & Unicode paths + Windows verbatim prefix hygiene
+    let unicode_dir = home.join("dir with spaces").join("测试目录");
+    std::fs::create_dir_all(&unicode_dir).unwrap();
+    let unicode_3mf = unicode_dir.join("测试 box 01.bambu.3mf");
+    std::fs::write(&unicode_3mf, build_synthetic_valid_3mf()).unwrap();
+    let (rc, out, err) = run_m3f_isolated(
+        &["interop", &unicode_3mf.to_string_lossy(), "--json"],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 0, "unicode/space path interop failed: {out} {err}");
+    let uv: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(uv["passed"], true);
+    let path_str = uv["archive_path"].as_str().unwrap_or("");
+    assert!(!path_str.is_empty(), "missing archive_path in {out}");
+    assert!(
+        !path_str.starts_with(r"\\?\"),
+        "interop JSON leaked Windows verbatim prefix: {path_str}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn wave_d_live_sigint_exits_130_with_localized_json_cancelled() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let td = tempfile::tempdir().unwrap();
+    let home = td.path();
+
+    // Build a large valid synthetic 3MF (~350k vertices) so m3f spends >200ms parsing/checking
+    // even in --release mode, giving deterministic time to deliver a real OS SIGINT (`kill -INT`).
+    let mut xml = String::with_capacity(18_000_000);
+    xml.push_str(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources><object id="1" type="model"><mesh><vertices>"#,
+    );
+    for i in 0..350_000 {
+        xml.push_str(&format!(
+            r#"<vertex x="{}.1" y="{}.2" z="{}.3"/>"#,
+            i % 100,
+            (i / 100) % 100,
+            i / 10_000
+        ));
+    }
+    xml.push_str("</vertices><triangles>");
+    for i in 0..349_990 {
+        xml.push_str(&format!(
+            r#"<triangle v1="{}" v2="{}" v3="{}"/>"#,
+            i,
+            i + 1,
+            i + 2
+        ));
+    }
+    xml.push_str(
+        "</triangles></mesh></object></resources><build><item objectid=\"1\"/></build></model>",
+    );
+    let big_3mf = home.join("sigint_target.3mf");
+    std::fs::write(
+        &big_3mf,
+        build_zip_bytes(&[
+            (
+                "[Content_Types].xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#.as_slice(),
+            ),
+            (
+                "_rels/.rels",
+                br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#.as_slice(),
+            ),
+            ("3D/3dmodel.model", xml.as_bytes()),
+        ]),
+    )
+    .unwrap();
+
+    for (lang_flag, expect_cjk) in [("en", false), ("zh", true)] {
+        let mut hit_130 = false;
+        for delay_ms in [15u64, 30, 50, 80] {
+            let mut child = Command::new(m3f_bin())
+                .args([
+                    "interop",
+                    &big_3mf.to_string_lossy(),
+                    "--lang",
+                    lang_flag,
+                    "--json",
+                ])
+                .env("HOME", home)
+                .env("NO_COLOR", "1")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn m3f for SIGINT test");
+
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            let pid = child.id().to_string();
+            let _ = Command::new("kill").args(["-INT", &pid]).status();
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let status = loop {
+                if let Some(st) = child.try_wait().unwrap() {
+                    break st;
+                }
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    panic!("m3f did not terminate after SIGINT");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let out = child.wait_with_output().unwrap();
+            let code = status.code().unwrap_or(-1);
+            let stdout_s = String::from_utf8_lossy(&out.stdout);
+            let stderr_s = String::from_utf8_lossy(&out.stderr);
+            if code == 130 {
+                assert!(
+                    stdout_s.trim().is_empty(),
+                    "SIGINT must leave stdout empty, got: {stdout_s}"
+                );
+                let parsed: Value = serde_json::from_str(stderr_s.trim())
+                    .unwrap_or_else(|e| panic!("invalid SIGINT stderr JSON ({e}): {stderr_s}"));
+                assert_eq!(parsed["ok"], false);
+                assert_eq!(parsed["error"]["code"], "CANCELLED");
+                let msg = parsed["error"]["message"].as_str().unwrap_or("");
+                assert_eq!(
+                    contains_cjk(msg),
+                    expect_cjk,
+                    "SIGINT message locale mismatch for --lang {lang_flag}: {msg}"
+                );
+                hit_130 = true;
+                break;
+            }
+        }
+        assert!(
+            hit_130,
+            "failed to trigger exit 130 SIGINT handler for --lang {lang_flag}"
+        );
+    }
+}

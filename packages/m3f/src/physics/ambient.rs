@@ -561,7 +561,7 @@ pub fn default_ambient_cache_path() -> Option<PathBuf> {
 }
 
 pub fn load_ambient_cache(path: &Path, max_age_hours: f64) -> Option<AmbientEnvironment> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = crate::io_util::read_bounded_utf8_nofollow(path, 64 * 1024).ok()?;
     let payload: CachedAmbientPayload = serde_json::from_str(&raw).ok()?;
     let obs = DateTime::parse_from_rfc3339(&payload.observed_at_utc).ok()?;
     let age_s = (Utc::now() - obs.with_timezone(&Utc)).num_seconds() as f64;
@@ -589,9 +589,6 @@ pub fn save_ambient_cache(
     outdoor_rh_pct: f64,
     observed_at_utc: &str,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
-    }
     let payload = CachedAmbientPayload {
         schema_version: 1,
         outdoor_temp_c: round_n(outdoor_temp_c, 2),
@@ -600,9 +597,8 @@ pub fn save_ambient_cache(
         source: "cached_weather".to_string(),
     };
     let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("写缓存临时文件失败: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("原子落盘缓存失败: {e}"))
+    crate::io_util::write_private_atomic(path, format!("{text}\n").as_bytes())
+        .map_err(|e| format!("原子落盘缓存失败: {e}"))
 }
 
 /// Pure-Rust HTTPS GET (rustls + ring + webpki-roots, zero OpenSSL/dylib deps).
@@ -611,6 +607,8 @@ pub fn https_get_json_body(
     path_and_query: &str,
     timeout_secs: u64,
 ) -> Result<serde_json::Value, String> {
+    use std::net::ToSocketAddrs;
+
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     #[allow(deprecated)]
@@ -626,8 +624,29 @@ pub fn https_get_json_body(
         .map_err(|e| format!("TLS 握手初始化失败: {e}"))?;
 
     let addr = format!("{host}:443");
-    let tcp = TcpStream::connect(&addr).map_err(|e| format!("连接 {addr} 失败: {e}"))?;
-    let timeout = Duration::from_secs(timeout_secs);
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+    let mut sock_addrs = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS 解析 {addr} 失败: {e}"))?;
+    let mut last_err = None;
+    let mut tcp_opt = None;
+    for sa in &mut sock_addrs {
+        match TcpStream::connect_timeout(&sa, timeout) {
+            Ok(s) => {
+                tcp_opt = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = tcp_opt.ok_or_else(|| {
+        format!(
+            "连接 {addr} 失败: {}",
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "no resolved addresses".into())
+        )
+    })?;
     let _ = tcp.set_read_timeout(Some(timeout));
     let _ = tcp.set_write_timeout(Some(timeout));
 

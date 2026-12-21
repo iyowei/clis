@@ -199,7 +199,7 @@ impl<'a> PreflightOptions<'a> {
 }
 
 fn find_repo_root(start: &Path) -> Option<PathBuf> {
-    let cur = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    let cur = crate::io_util::canonicalize_clean(start);
     let dir = if cur.is_file() {
         cur.parent().unwrap_or(&cur)
     } else {
@@ -223,7 +223,7 @@ pub fn resolve_default_context_path(
     explicit_context: Option<&Path>,
 ) -> PathBuf {
     if let Some(p) = explicit_context {
-        return p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        return crate::io_util::canonicalize_clean(p);
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     if let Some(repo) = find_repo_root(archive_path).or_else(|| find_repo_root(&cwd)) {
@@ -237,12 +237,10 @@ pub fn resolve_default_context_path(
 
 fn detect_package_dir(archive_path: &Path, explicit_package: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit_package {
-        let abs = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let abs = crate::io_util::canonicalize_clean(p);
         return abs.is_dir().then_some(abs);
     }
-    let abs = archive_path
-        .canonicalize()
-        .unwrap_or_else(|_| archive_path.to_path_buf());
+    let abs = crate::io_util::canonicalize_clean(archive_path);
     for parent in abs.ancestors().skip(1) {
         if parent
             .parent()
@@ -262,7 +260,7 @@ fn infer_package_service_temp(pkg_dir: Option<&Path>) -> (Option<String>, Option
         return (None, None);
     };
     let tpath = dir.join("docs").join("traveler.json");
-    let Ok(raw) = std::fs::read_to_string(&tpath) else {
+    let Ok(raw) = crate::io_util::read_bounded_utf8(&tpath, 2 * 1024 * 1024) else {
         return (None, None);
     };
     let Ok(v) = serde_json::from_str::<Value>(&raw) else {
@@ -704,6 +702,17 @@ fn resolve_effective_profile(
         let lo = a.min(b);
         let hi = a.max(b);
         ((lo, hi), round_n(0.5 * (lo + hi), 1))
+    } else if let (Some(a), Some(b)) = (
+        c_hit
+            .and_then(|m| m.get("temp_min_c"))
+            .and_then(|v| v.as_f64()),
+        c_hit
+            .and_then(|m| m.get("temp_max_c"))
+            .and_then(|v| v.as_f64()),
+    ) {
+        let lo = a.min(b);
+        let hi = a.max(b);
+        ((lo, hi), round_n(0.5 * (lo + hi), 1))
     } else {
         (base_prof.temp_window_c, base_prof.recommended_temp_c)
     };
@@ -714,6 +723,11 @@ fn resolve_effective_profile(
     let mvs_val = c_hit
         .and_then(|m| m.get("mvs_04mm"))
         .and_then(|v| v.as_f64())
+        .or_else(|| {
+            c_hit
+                .and_then(|m| m.get("max_volumetric_speed_04mm"))
+                .and_then(|v| v.as_f64())
+        })
         .unwrap_or(base_prof.max_volumetric_speed_04mm);
     let phys_key = base_prof.material_id.to_string();
     Ok(EffectiveMaterialOverlay {
@@ -1081,7 +1095,7 @@ pub fn collect_missing_prerequisites(
                         },
                     ],
                     record_hint: format!(
-                        "m3f record {ctx_flag} --calibration {} --material-type {} --flow {def_flow} --pa-k 0.020 --temp {def_temp} --mvs {def_mvs} --verified",
+                        "m3f record {ctx_flag} --calibration {} --material-type {} --flow {def_flow} --pa-k 0.020 --nozzle-temp {def_temp} --mvs {def_mvs} --verified-physical",
                         sl.material_key, sl.base_material_id
                     ),
                 });
@@ -1467,9 +1481,7 @@ pub fn audit_3mf_preflight(
     archive_path: &Path,
     opts: &PreflightOptions<'_>,
 ) -> Result<UniversalThreeMFAuditReport, String> {
-    let path = archive_path
-        .canonicalize()
-        .unwrap_or_else(|_| archive_path.to_path_buf());
+    let path = crate::io_util::canonicalize_clean(archive_path);
     if !path.is_file() {
         return Err(format!("3MF 文件不存在: {}", path.display()));
     }
@@ -1501,7 +1513,8 @@ pub fn audit_3mf_preflight(
     };
 
     let raw_bytes =
-        std::fs::read(&path).map_err(|e| format!("读取 3MF 失败 {}: {e}", path.display()))?;
+        crate::io_util::read_bounded_bytes(&path, crate::archive::interop::MAX_3MF_BYTES_DEFAULT)
+            .map_err(|e| format!("读取 3MF 失败 {}: {e}", path.display()))?;
     let ctx = ThreeMFArchiveContext::from_bytes(path.clone(), raw_bytes.clone())?;
     let custom_map = extract_custom_materials(&manifest);
     let (mut facts, detected_slots) = extract_3mf_auto_facts(&ctx, &custom_map)?;
@@ -2023,6 +2036,7 @@ pub struct LedgerUpdateRequest {
     pub cal_verified_physical: bool,
     pub enclosure_state: Option<String>,
     pub active_build_plate: Option<String>,
+    pub print_intent: Option<String>,
     pub tpu_external_spool: Option<bool>,
     pub nozzle_hrc: Option<i32>,
     pub custom_material: Option<Map<String, Value>>,
@@ -2033,9 +2047,7 @@ pub fn update_print_context_ledger(
     context_path: &Path,
     req: &LedgerUpdateRequest,
 ) -> Result<PathBuf, String> {
-    let path = context_path
-        .canonicalize()
-        .unwrap_or_else(|_| context_path.to_path_buf());
+    let path = crate::io_util::canonicalize_clean(context_path);
     let cur_day = req
         .today
         .unwrap_or_else(|| Local::now().date_naive())
@@ -2098,6 +2110,16 @@ pub fn update_print_context_ledger(
         manifest
             .shop_floor_context
             .insert("active_build_plate".into(), Value::String(plate.clone()));
+    }
+    if let Some(ref intent) = req.print_intent {
+        if !VALID_PRINT_INTENTS.contains(&intent.as_str()) {
+            return Err(format!(
+                "print_intent 必须属于 {VALID_PRINT_INTENTS:?}, 收到 {intent:?}"
+            ));
+        }
+        manifest
+            .shop_floor_context
+            .insert("default_print_intent".into(), Value::String(intent.clone()));
     }
     if let Some(tpu_ext) = req.tpu_external_spool {
         manifest

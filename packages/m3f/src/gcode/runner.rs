@@ -342,10 +342,8 @@ pub fn audit_bambu_config_roundtrip(
     fail_on_dropped_keys: bool,
 ) -> Result<BambuConfigRoundtripReport, String> {
     let cli_path = require_bambu_slicer(bambu_cli)?;
-    let abs_path = archive_path
-        .canonicalize()
-        .unwrap_or_else(|_| archive_path.to_path_buf());
-    let raw_in = std::fs::read(&abs_path)
+    let abs_path = crate::io_util::canonicalize_clean(archive_path);
+    let raw_in = crate::io_util::read_bounded_bytes(&abs_path, MAX_3MF_BYTES_DEFAULT)
         .map_err(|e| format!("failed to read 3MF {}: {e}", abs_path.display()))?;
     let zin = ZipArchive::from_bytes(raw_in, &ZipReadLimits::default())
         .map_err(|e| format!("invalid 3MF ZIP: {e}"))?;
@@ -395,8 +393,8 @@ pub fn audit_bambu_config_roundtrip(
             passed: false,
         });
     }
-    let out_raw =
-        std::fs::read(&out_3mf).map_err(|e| format!("failed to read exported 3MF: {e}"))?;
+    let out_raw = crate::io_util::read_bounded_bytes(&out_3mf, 512 * 1024 * 1024)
+        .map_err(|e| format!("failed to read exported 3MF: {e}"))?;
     let zout = ZipArchive::from_bytes(out_raw, &ZipReadLimits::default())
         .map_err(|e| format!("invalid exported 3MF ZIP: {e}"))?;
     let Ok(ps_out_bytes) = zout.read_entry("Metadata/project_settings.config", 32 * 1024 * 1024)
@@ -607,7 +605,8 @@ fn slice_and_audit_plate_with_roundtrip(
         return Ok((analyze_gcode_text("", &inp), rt_rep));
     }
 
-    let out_raw = std::fs::read(&out_3mf).map_err(|e| format!("failed to read sliced 3MF: {e}"))?;
+    let out_raw = crate::io_util::read_bounded_bytes(&out_3mf, 512 * 1024 * 1024)
+        .map_err(|e| format!("failed to read sliced 3MF: {e}"))?;
     let sliced_limits = ZipReadLimits {
         max_compressed_bytes: 512 * 1024 * 1024,
         max_uncompressed_bytes: 2 * 1024 * 1024 * 1024,
@@ -927,18 +926,8 @@ pub fn audit_bambu_3mf_with_cli(
     let cli_path = require_bambu_slicer(bambu_cli)?;
     let default_pol = BambuAuditPolicy::default();
     let pol = policy.unwrap_or(&default_pol);
-    let abs_path = archive_path
-        .canonicalize()
-        .unwrap_or_else(|_| archive_path.to_path_buf());
-    let meta = std::fs::metadata(&abs_path)
-        .map_err(|e| format!("无法读取 3MF {}: {e}", abs_path.display()))?;
-    if meta.len() as usize > MAX_3MF_BYTES_DEFAULT {
-        return Err(format!(
-            "3MF 文件大小 {} B 超出上限 {MAX_3MF_BYTES_DEFAULT} B",
-            meta.len()
-        ));
-    }
-    let archive_raw = std::fs::read(&abs_path)
+    let abs_path = crate::io_util::canonicalize_clean(archive_path);
+    let archive_raw = crate::io_util::read_bounded_bytes(&abs_path, MAX_3MF_BYTES_DEFAULT)
         .map_err(|e| format!("读取 3MF 失败 {}: {e}", abs_path.display()))?;
     let mut sha_h = Sha256::new();
     sha_h.update(&archive_raw);

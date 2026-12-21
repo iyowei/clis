@@ -15,14 +15,18 @@ use crate::gcode::receipt::{
 use crate::gcode::runner::{
     DEFAULT_ROUNDTRIP_IGNORE_PREFIXES, audit_bambu_3mf_with_cli, audit_bambu_config_roundtrip,
 };
-use crate::i18n::{Lang, LangPref, lang_config_path, resolve_lang_detail, save_lang_pref};
+use crate::i18n::{
+    Lang, LangPref, lang_config_path, localize_json_for_lang, localize_message,
+    resolve_lang_detail, save_lang_pref,
+};
 use crate::physics::ambient::{AmbientEnvironment, fetch_or_resolve_ambient_environment};
 use crate::physics::ilf_buildup::{
     InitialLayerFlowParams, derive_scarf_physics_closed_form, solve_anti_buildup_process_budget,
     solve_initial_layer_flow,
 };
 use crate::physics::interlayer_adhesion::{
-    InterlayerAdhesionWindowParams, solve_interlayer_adhesion_window,
+    InterlayerAdhesionWindowParams, solve_delamination_geometry_inverse,
+    solve_interlayer_adhesion_window,
 };
 use crate::physics::materials::{
     BUILD_PLATE_PROFILES, brand_material_profiles, fdm_material_profiles, get_material_profile,
@@ -37,6 +41,7 @@ use crate::physics::thermal_bridge::{
 use crate::rules::bambu_audit::audit_bambu_3mf_static;
 use crate::rules::profiles::{
     AuditProfile, BambuAuditPolicy, make_bambu_audit_policy, make_package_audit_policy,
+    package_audit_profile,
 };
 use crate::rules::stock_catalog::FILAMENT_STOCK_CATALOG;
 use crate::rules::universal_preflight::{
@@ -95,15 +100,36 @@ impl ExecOutput {
     }
 }
 
+fn ok_json_for_lang(mut val: Value, exit_code: i32, lang: Lang) -> ExecOutput {
+    localize_json_for_lang(&mut val, lang);
+    ExecOutput::ok_json(&val, exit_code)
+}
+
+fn err_for_lang(
+    code: &str,
+    message: &str,
+    exit_code: i32,
+    lang: Lang,
+    json_mode: bool,
+) -> ExecOutput {
+    let localized = localize_message(message, lang);
+    ExecOutput::err(code, &localized, exit_code, json_mode)
+}
+
 fn parse_audit_profile(raw: &str, lang: Lang, json: bool) -> Result<AuditProfile, CliError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "draft" => Ok(AuditProfile::Draft),
+        "draft" | "prototype" => Ok(AuditProfile::Draft),
         "production" | "prod" => Ok(AuditProfile::Production),
         "precision_cf" | "precision-cf" | "cf" => Ok(AuditProfile::PrecisionCf),
+        "mechanical_fit" | "mechanical-fit" | "mech" => Ok(AuditProfile::MechanicalFit),
         _ => Err(CliError::invalid_arg(
             lang.pick(
-                &format!("未知 --profile: {raw} (可选: draft | production | precision_cf)"),
-                &format!("unknown --profile: {raw} (expected: draft | production | precision_cf)"),
+                &format!(
+                    "未知 --profile: {raw} (可选: draft | prototype | production | precision_cf | mechanical_fit)"
+                ),
+                &format!(
+                    "unknown --profile: {raw} (expected: draft | prototype | production | precision_cf | mechanical_fit)"
+                ),
             ),
             json,
         )),
@@ -113,11 +139,166 @@ fn parse_audit_profile(raw: &str, lang: Lang, json: bool) -> Result<AuditProfile
 fn classify_err_code(err: &str) -> (&'static str, i32) {
     if err.contains("SLICER_NOT_FOUND") {
         ("SLICER_NOT_FOUND", 4)
-    } else if err.contains("不存在") || err.contains("No such file") || err.contains("not found")
+    } else if err.contains("不存在")
+        || err.contains("No such file")
+        || err.contains("cannot find the file")
+        || err.contains("cannot find the path")
+        || err.contains("os error 2")
+        || err.contains("not found")
     {
         ("FILE_NOT_FOUND", 1)
     } else {
         ("AUDIT_ERROR", 1)
+    }
+}
+
+fn localize_preflight_report_en(
+    rep: &mut crate::rules::universal_preflight::UniversalThreeMFAuditReport,
+) {
+    let fname = Path::new(&rep.archive_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rep.archive_path.clone());
+    rep.detail = format!(
+        "[{}] {fname}: failures={}, warnings={}, missing_prerequisites={}",
+        rep.verdict,
+        rep.failures.len(),
+        rep.warnings.len(),
+        rep.missing_prerequisites.len()
+    );
+    for q in &mut rep.missing_prerequisites {
+        let key = q
+            .question_id
+            .split_once(':')
+            .map_or(q.question_id.as_str(), |(_, k)| k);
+        q.prompt_zh = match q.category.as_str() {
+            "material_tds" => format!(
+                "Unknown material ({key}): provide base polymer family and official TDS parameters (base_family/HDT/temp window/MVS/fiber)."
+            ),
+            "drying" => format!(
+                "Filament drying status required ({key}): confirm spool drying date/temp/hours and sealed storage."
+            ),
+            "calibration" => format!(
+                "Flow / Pressure Advance calibration required ({key}): record measured flow ratio & PA K, or pass --allow-uncalibrated-trial."
+            ),
+            "enclosure" => {
+                "Enclosure-sensitive filament detected: confirm current printer door/lid & exhaust fan state."
+                    .to_string()
+            }
+            "intent" => {
+                "Service temperature / print intent required: confirm prototype_fit_test vs functional indoor/outdoor/high-temp intent."
+                    .to_string()
+            }
+            "hardware" if q.question_id == "Q_TPU_DIRECT_FEED" => {
+                "Flexible TPU detected: confirm external direct spool feed (bypassing AMS)."
+                    .to_string()
+            }
+            "hardware" => {
+                "Fiber-filled filament detected: confirm hardened steel / tungsten carbide nozzle (HRC >= 40)."
+                    .to_string()
+            }
+            "ironing" => {
+                "Ironing enabled in 3MF: confirm target ironing scenario (slide | seal | cosmetic_flat)."
+                    .to_string()
+            }
+            _ => localize_message(&q.prompt_zh, Lang::En),
+        };
+        q.physics_reason = match q.category.as_str() {
+            "material_tds" => {
+                "Closed-form thermal, flow, and HDT gates require verified polymer family & TDS limits."
+                    .to_string()
+            }
+            "drying" => {
+                "Fick-Arrhenius moisture kinetics show wet filament vapor bubbles inflate die swell and cause stringing/buildup; dry status must be confirmed physically."
+                    .to_string()
+            }
+            "calibration" => {
+                "Scarf seam gap, initial-layer flow k_first, and anti-buildup gates depend on measured flow ratio and Pressure Advance K; uncalibrated runs cannot earn PASS_VERIFIED."
+                    .to_string()
+            }
+            "enclosure" => {
+                "Low-Tg filaments (PLA/TPU) risk heat-creep clogs in closed chambers (T_ch > Tg - 15 K), while high-temp polymers (ABS/ASA/PA) warp/delaminate in open air (T_ch < 40 C)."
+                    .to_string()
+            }
+            "intent" => {
+                "HDT-01 requires >= 10 K safety margin between material HDT(0.45 MPa) and real service temperature, distinguishing prototypes from functional loads."
+                    .to_string()
+            }
+            "hardware" if q.question_id == "Q_TPU_DIRECT_FEED" => {
+                "Elastomer TPU buckles under AMS PTFE push loads and must feed directly from an external spool."
+                    .to_string()
+            }
+            "hardware" => {
+                "Brass/stainless nozzles wear rapidly on short-fiber CF/GF filaments, shifting extrusion width and flow calibration."
+                    .to_string()
+            }
+            "ironing" => {
+                "IRN decision tree permits ironing only for slide, seal, or unreinforced cosmetic_flat (>= 400 mm^2) surfaces."
+                    .to_string()
+            }
+            _ => localize_message(&q.physics_reason, Lang::En),
+        };
+        if q.category == "intent" {
+            q.record_hint = "--intent prototype_fit_test (or --intent functional_indoor | m3f record --intent functional_indoor)".to_string();
+        }
+        for opt in &mut q.options {
+            opt.label = match opt.value.as_str() {
+                "PLA" => "PLA family (low-Tg rigid)".into(),
+                "PLA-CF" => "PLA-CF carbon-fiber family".into(),
+                "PETG" => "PETG family (tough, hygroscopic)".into(),
+                "PETG-CF" => "PETG-CF carbon-fiber family".into(),
+                "ABS" => "ABS family (enclosed warm chamber)".into(),
+                "ASA" => "ASA family (UV-resistant, enclosed chamber)".into(),
+                "PA" => "PA nylon family (high-temp, highly hygroscopic)".into(),
+                "PA-CF" => "PA-CF carbon-fiber nylon family (stiff, highly hygroscopic)".into(),
+                "TPU" => "TPU elastomer family (direct feed, low retraction)".into(),
+                "dried_sealed" => {
+                    "Dried at recommended temp/duration and stored sealed (record today)".into()
+                }
+                "fresh_vacuum_sealed" => {
+                    "Freshly opened vacuum-sealed spool kept dry (record baseline)".into()
+                }
+                "not_dried" => "Not dried yet (dry spool before printing)".into(),
+                "record_measured" => {
+                    "Record measured PA K & flow ratio into ledger (PASS_VERIFIED)".into()
+                }
+                "allow_uncalibrated_trial" => {
+                    "Run provisional trial with defaults (--allow-uncalibrated-trial)".into()
+                }
+                "door_open_or_lid_vented" => {
+                    "Door open or top lid vented (recommended for PLA / PLA-CF / TPU)".into()
+                }
+                "enclosed_exhaust_100" => {
+                    "Door closed + 100% chamber exhaust (recommended for PETG / PETG-CF)".into()
+                }
+                "enclosed_sealed_warm" => {
+                    "Door closed & warm chamber (recommended for ABS / ASA / PA6-CF)".into()
+                }
+                "open_frame" => "Open-frame printer without enclosure".into(),
+                "prototype_fit_test" => {
+                    "Dimensional/fit prototype only (exempts HDT service-temp block)".into()
+                }
+                "functional_indoor" => "Functional indoor service (<= 40 C)".into(),
+                "functional_outdoor_warm" => "Functional outdoor / warm service (<= 60 C)".into(),
+                "functional_high_temp" => {
+                    "Functional automotive / high-temp service (> 65 C)".into()
+                }
+                "hardened_or_carbide" => {
+                    "Hardened steel / tungsten carbide nozzle installed (HRC >= 40)".into()
+                }
+                "brass_abort" => {
+                    "Brass / stainless nozzle installed (replace before printing)".into()
+                }
+                "external_spool" => "External direct spool feed confirmed (bypassing AMS)".into(),
+                "ams_abort" => "Currently loaded in AMS (move to external spool first)".into(),
+                "slide" => "Low-friction sliding / guide surface (slide)".into(),
+                "seal" => "Flat sealing / dust-gasket face (seal)".into(),
+                "cosmetic_flat" => {
+                    "Unreinforced large cosmetic flat surface (cosmetic_flat, >= 400 mm^2)".into()
+                }
+                _ => localize_message(&opt.label, Lang::En),
+            };
+        }
     }
 }
 
@@ -378,7 +559,7 @@ fn run_interop(file: &Path, max_mb: u64, lang: Lang, json_mode: bool) -> ExecOut
         Ok(r) => r,
         Err(e) => {
             let (ec, exit) = classify_err_code(&e);
-            return ExecOutput::err(ec, &e, exit, json_mode);
+            return err_for_lang(ec, &e, exit, lang, json_mode);
         }
     };
     let code = if rep.passed { 0 } else { 1 };
@@ -387,7 +568,7 @@ fn run_interop(file: &Path, max_mb: u64, lang: Lang, json_mode: bool) -> ExecOut
         if let Some(m) = val.as_object_mut() {
             m.insert("ok".into(), json!(true));
         }
-        return ExecOutput::ok_json(&val, code);
+        return ok_json_for_lang(val, code, lang);
     }
     let mut lines = Vec::new();
     match lang {
@@ -417,10 +598,10 @@ fn run_interop(file: &Path, max_mb: u64, lang: Lang, json_mode: bool) -> ExecOut
         }
     }
     for f in &rep.failures {
-        lines.push(format!("  [FAIL] {f}"));
+        lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
     }
     for w in &rep.strict_3mf_warnings {
-        lines.push(format!("  [WARN] {w}"));
+        lines.push(format!("  [WARN] {}", localize_message(w, lang)));
     }
     ExecOutput {
         exit_code: code,
@@ -451,7 +632,7 @@ fn run_roundtrip(
                 if let Some(m) = val.as_object_mut() {
                     m.insert("ok".into(), json!(true));
                 }
-                return ExecOutput::ok_json(&val, code);
+                return ok_json_for_lang(val, code, lang);
             }
             let mut lines = Vec::new();
             match lang {
@@ -475,7 +656,7 @@ fn run_roundtrip(
                 )),
             }
             for f in &rep.failures {
-                lines.push(format!("  [FAIL] {f}"));
+                lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
             }
             ExecOutput {
                 exit_code: code,
@@ -485,7 +666,7 @@ fn run_roundtrip(
         }
         Err(e) => {
             let (ec, exit) = classify_err_code(&e);
-            ExecOutput::err(ec, &e, exit, json_mode)
+            err_for_lang(ec, &e, exit, lang, json_mode)
         }
     }
 }
@@ -500,10 +681,34 @@ fn run_receipt_verify(
     json_mode: bool,
 ) -> ExecOutput {
     let vr = verify_slice_audit_receipt(file, receipt, profile, slicer_bin, check_slicer_version);
+    if let Some(ref missing_msg) = vr.slicer_not_found {
+        return err_for_lang("SLICER_NOT_FOUND", missing_msg, 4, lang, json_mode);
+    }
     let code = if vr.passed { 0 } else { 1 };
+    let detail_str = match lang {
+        Lang::Zh => vr.detail.clone(),
+        Lang::En => {
+            let arch_name = vr
+                .archive_path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let sha_p = &vr.archive_sha256[..vr.archive_sha256.len().min(16)];
+            let sv_s = if vr.slicer_version.is_empty() {
+                "N/A"
+            } else {
+                vr.slicer_version.as_str()
+            };
+            format!(
+                "{arch_name}: SHA-256={sha_p}... | slicer={sv_s} | plates={:?} | {}",
+                vr.plates,
+                if vr.passed { "PASS" } else { "FAIL" }
+            )
+        }
+    };
     if json_mode {
-        return ExecOutput::ok_json(
-            &json!({
+        return ok_json_for_lang(
+            json!({
                 "ok": true,
                 "passed": vr.passed,
                 "archive_path": vr.archive_path,
@@ -512,9 +717,10 @@ fn run_receipt_verify(
                 "plates": vr.plates,
                 "slicer_version": vr.slicer_version,
                 "failures": vr.failures,
-                "detail": vr.detail,
+                "detail": detail_str,
             }),
             code,
+            lang,
         );
     }
     let mut lines = Vec::new();
@@ -537,7 +743,7 @@ fn run_receipt_verify(
         )),
     }
     for f in &vr.failures {
-        lines.push(format!("  [FAIL] {f}"));
+        lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
     }
     ExecOutput {
         exit_code: code,
@@ -551,40 +757,51 @@ fn resolve_policy_for_audit(
     lang: Lang,
     json_mode: bool,
 ) -> Result<(BambuAuditPolicy, String), CliError> {
+    let rt_override = args.roundtrip.then_some(true);
     if let Some(ref pkg) = args.package {
-        let pol = make_package_audit_policy(pkg, None).map_err(|e| {
+        if let Some(ref p) = args.profile {
+            let prof = parse_audit_profile(p, lang, json_mode)?;
+            let mut pol = make_bambu_audit_policy(prof);
+            if args.roundtrip {
+                pol.verify_config_roundtrip = true;
+            }
+            return Ok((pol, prof.as_str().to_ascii_uppercase()));
+        }
+        let pol = make_package_audit_policy(pkg, rt_override).map_err(|e| {
             CliError::invalid_arg(
                 lang.pick(
                     &format!("加载包策略 {pkg} 失败: {e}"),
-                    &format!("failed to resolve package policy '{pkg}': {e}"),
+                    &format!(
+                        "failed to resolve package policy '{pkg}': {}",
+                        localize_message(&e, Lang::En)
+                    ),
                 ),
                 json_mode,
             )
         })?;
-        let prof_name = args
-            .profile
-            .as_deref()
-            .map(|p| parse_audit_profile(p, lang, json_mode))
-            .transpose()?
-            .map(|p| p.as_str().to_ascii_uppercase())
-            .unwrap_or_else(|| "PRECISION_CF".to_string());
-        return Ok((pol, prof_name));
+        let prof = package_audit_profile(pkg).unwrap_or(AuditProfile::Production);
+        return Ok((pol, prof.as_str().to_ascii_uppercase()));
     }
     if let Some(ref p) = args.profile {
         let prof = parse_audit_profile(p, lang, json_mode)?;
-        return Ok((
-            make_bambu_audit_policy(prof),
-            prof.as_str().to_ascii_uppercase(),
-        ));
+        let mut pol = make_bambu_audit_policy(prof);
+        if args.roundtrip {
+            pol.verify_config_roundtrip = true;
+        }
+        return Ok((pol, prof.as_str().to_ascii_uppercase()));
     }
-    Ok((
-        make_bambu_audit_policy(AuditProfile::Production),
-        "PRODUCTION".to_string(),
-    ))
+    let mut pol = make_bambu_audit_policy(AuditProfile::Production);
+    if args.roundtrip {
+        pol.verify_config_roundtrip = true;
+    }
+    Ok((pol, "PRODUCTION".to_string()))
 }
 
 fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> ExecOutput {
-    let is_production = args.track == "production" || args.track == "production_strict";
+    let is_production = matches!(
+        args.track.as_str(),
+        "production" | "production_strict" | "repo_production"
+    );
     let ambient = if args.offline {
         AmbientEnvironment::nominal()
     } else {
@@ -610,20 +827,20 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                 Ok(r) => r,
                 Err(e) => {
                     let (ec, exit) = classify_err_code(&e);
-                    return ExecOutput::err(ec, &e, exit, json_mode);
+                    return err_for_lang(ec, &e, exit, lang, json_mode);
                 }
             };
             if let Some(ref out_receipt) = args.write_receipt
                 && let Err(e) =
                     write_slice_audit_receipt(&full, &args.file, out_receipt, &pol, &prof_name)
             {
-                return ExecOutput::err("RECEIPT_WRITE_ERROR", &e, 1, json_mode);
+                return err_for_lang("RECEIPT_WRITE_ERROR", &e, 1, lang, json_mode);
             }
             let code = if full.passed { 0 } else { 1 };
             let receipt_summary = build_slice_audit_receipt(&full, &args.file, &pol, &prof_name);
             if json_mode {
-                return ExecOutput::ok_json(
-                    &json!({
+                return ok_json_for_lang(
+                    json!({
                         "ok": true,
                         "track": "production",
                         "stage": "stage1+stage2",
@@ -637,6 +854,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                         "failures": full.failures,
                     }),
                     code,
+                    lang,
                 );
             }
             let mut lines = Vec::new();
@@ -657,7 +875,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                 )),
             }
             for f in &full.failures {
-                lines.push(format!("  [FAIL] {f}"));
+                lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
             }
             return ExecOutput {
                 exit_code: code,
@@ -677,44 +895,73 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             Ok(r) => r,
             Err(e) => {
                 let (ec, exit) = classify_err_code(&e);
-                return ExecOutput::err(ec, &e, exit, json_mode);
+                return err_for_lang(ec, &e, exit, lang, json_mode);
             }
         };
-        let code = if rep.passed { 0 } else { 1 };
+        let mut combined_failures = rep.failures.clone();
+        let mut rt_rep = None;
+        if args.roundtrip {
+            let first_plate = args
+                .plates
+                .as_ref()
+                .and_then(|v| v.first().copied())
+                .or_else(|| rep.plate_ids.first().copied())
+                .unwrap_or(1);
+            let rt = match audit_bambu_config_roundtrip(
+                &args.file,
+                first_plate,
+                args.slicer_bin.as_deref(),
+                DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
+                true,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    let (ec, exit) = classify_err_code(&e);
+                    return err_for_lang(ec, &e, exit, lang, json_mode);
+                }
+            };
+            combined_failures.extend(rt.failures.iter().cloned());
+            rt_rep = Some(rt);
+        }
+        let passed = combined_failures.is_empty();
+        let code = if passed { 0 } else { 1 };
         if json_mode {
-            return ExecOutput::ok_json(
-                &json!({
-                    "ok": true,
-                    "track": "production",
-                    "stage": "stage1",
-                    "passed": rep.passed,
-                    "exit_code": code,
-                    "archive_path": args.file.display().to_string(),
-                    "static_report": rep,
-                    "failures": rep.failures,
-                }),
-                code,
-            );
+            let mut payload = json!({
+                "ok": true,
+                "track": "production",
+                "stage": if args.roundtrip { "stage1+roundtrip" } else { "stage1" },
+                "passed": passed,
+                "exit_code": code,
+                "archive_path": args.file.display().to_string(),
+                "static_report": rep,
+                "failures": combined_failures,
+            });
+            if let Some(rt) = rt_rep
+                && let Some(obj) = payload.as_object_mut()
+            {
+                obj.insert("config_roundtrip".into(), json!(rt));
+            }
+            return ok_json_for_lang(payload, code, lang);
         }
         let mut lines = Vec::new();
         match lang {
             Lang::En => lines.push(format!(
                 "[m3f audit:{}] {} (track=production, plates={}, failures={})",
-                if rep.passed { "PASS" } else { "FAIL" },
+                if passed { "PASS" } else { "FAIL" },
                 args.file.display(),
                 rep.plate_ids.len(),
-                rep.failures.len(),
+                combined_failures.len(),
             )),
             Lang::Zh => lines.push(format!(
                 "[m3f 审计:{}] {} (轨道=production, 盘数={}, 失败={})",
-                if rep.passed { "PASS" } else { "FAIL" },
+                if passed { "PASS" } else { "FAIL" },
                 args.file.display(),
                 rep.plate_ids.len(),
-                rep.failures.len(),
+                combined_failures.len(),
             )),
         }
-        for f in &rep.failures {
-            lines.push(format!("  [FAIL] {f}"));
+        for f in &combined_failures {
+            lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
         }
         return ExecOutput {
             exit_code: code,
@@ -740,14 +987,18 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         Ok(r) => r,
         Err(e) => {
             let (ec, exit) = classify_err_code(&e);
-            return ExecOutput::err(ec, &e, exit, json_mode);
+            return err_for_lang(ec, &e, exit, lang, json_mode);
         }
     };
 
-    // Optional Stage-2 Bambu Studio CLI upgrade when --with-cli is explicitly requested
+    // Optional Stage-2 Bambu Studio CLI upgrade when --with-cli/--with-gcode is explicitly requested
     let mut stage2_report: Option<Value> = None;
+    let mut rt_only_report: Option<Value> = None;
     if args.with_cli && rep.exit_code != 3 {
-        let pol = make_bambu_audit_policy(AuditProfile::Production);
+        let mut pol = make_bambu_audit_policy(AuditProfile::Production);
+        if args.roundtrip {
+            pol.verify_config_roundtrip = true;
+        }
         let full = match audit_bambu_3mf_with_cli(
             &args.file,
             args.plates.as_deref(),
@@ -760,14 +1011,14 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             Ok(r) => r,
             Err(e) => {
                 let (ec, exit) = classify_err_code(&e);
-                return ExecOutput::err(ec, &e, exit, json_mode);
+                return err_for_lang(ec, &e, exit, lang, json_mode);
             }
         };
         if let Some(ref out_receipt) = args.write_receipt
             && let Err(e) =
                 write_slice_audit_receipt(&full, &args.file, out_receipt, &pol, "PRODUCTION")
         {
-            return ExecOutput::err("RECEIPT_WRITE_ERROR", &e, 1, json_mode);
+            return err_for_lang("RECEIPT_WRITE_ERROR", &e, 1, lang, json_mode);
         }
         if !full.passed {
             rep.failures.extend(full.failures.iter().cloned());
@@ -775,6 +1026,35 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             rep.exit_code = 1;
         }
         stage2_report = serde_json::to_value(&full).ok();
+    } else if args.roundtrip && rep.exit_code != 3 {
+        let first_plate = args
+            .plates
+            .as_ref()
+            .and_then(|v| v.first().copied())
+            .unwrap_or(1);
+        let rt = match audit_bambu_config_roundtrip(
+            &args.file,
+            first_plate,
+            args.slicer_bin.as_deref(),
+            DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
+            true,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                let (ec, exit) = classify_err_code(&e);
+                return err_for_lang(ec, &e, exit, lang, json_mode);
+            }
+        };
+        if !rt.passed {
+            rep.failures.extend(rt.failures.iter().cloned());
+            rep.verdict = "FAIL".into();
+            rep.exit_code = 1;
+        }
+        rt_only_report = serde_json::to_value(&rt).ok();
+    }
+
+    if matches!(lang, Lang::En) {
+        localize_preflight_report_en(&mut rep);
     }
 
     if json_mode {
@@ -784,8 +1064,11 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             if let Some(s2) = stage2_report {
                 m.insert("stage2".into(), s2);
             }
+            if let Some(rt) = rt_only_report {
+                m.insert("config_roundtrip".into(), rt);
+            }
         }
-        return ExecOutput::ok_json(&val, rep.exit_code);
+        return ok_json_for_lang(val, rep.exit_code, lang);
     }
 
     let mut lines = Vec::new();
@@ -814,10 +1097,10 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         lines.push(format!("    -> {}", q.record_hint));
     }
     for f in &rep.failures {
-        lines.push(format!("  [FAIL] {f}"));
+        lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
     }
     for w in &rep.warnings {
-        lines.push(format!("  [WARN] {w}"));
+        lines.push(format!("  [WARN] {}", localize_message(w, lang)));
     }
     ExecOutput {
         exit_code: rep.exit_code,
@@ -846,17 +1129,26 @@ fn run_record(args: &RecordArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         if let Some(ref bf) = args.custom_base_family {
             m.insert("base_family".into(), json!(bf));
         }
-        if let Some(v) = args.custom_temp_min {
-            m.insert("temp_min_c".into(), json!(v));
-        }
-        if let Some(v) = args.custom_temp_max {
-            m.insert("temp_max_c".into(), json!(v));
+        match (args.custom_temp_min, args.custom_temp_max) {
+            (Some(lo), Some(hi)) => {
+                m.insert("temp_window_c".into(), json!([lo.min(hi), lo.max(hi)]));
+            }
+            (Some(lo), None) => {
+                m.insert("temp_window_c".into(), json!([lo, lo + 30.0]));
+            }
+            (None, Some(hi)) => {
+                m.insert("temp_window_c".into(), json!([(hi - 30.0).max(150.0), hi]));
+            }
+            (None, None) => {}
         }
         if let Some(v) = args.custom_hdt {
             m.insert("hdt_045mpa_c".into(), json!(v));
         }
-        if let Some(v) = args.custom_max_mvs {
-            m.insert("max_volumetric_speed_04mm".into(), json!(v));
+        if let Some(v) = args.custom_max_mvs.or(args.cal_mvs_mm3s) {
+            m.insert("mvs_04mm".into(), json!(v));
+        }
+        if let Some(fib) = args.custom_is_fiber_filled {
+            m.insert("is_fiber_filled".into(), json!(fib));
         }
         m
     });
@@ -876,6 +1168,7 @@ fn run_record(args: &RecordArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         cal_verified_physical: args.cal_verified_physical,
         enclosure_state: args.enclosure_state.clone(),
         active_build_plate: args.build_plate.clone(),
+        print_intent: args.print_intent.clone(),
         tpu_external_spool: if args.tpu_external_spool {
             Some(true)
         } else {
@@ -904,7 +1197,7 @@ fn run_record(args: &RecordArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 ExecOutput::ok_text(msg)
             }
         }
-        Err(e) => ExecOutput::err("RECORD_ERROR", &e, 1, json_mode),
+        Err(e) => err_for_lang("RECORD_ERROR", &e, 1, lang, json_mode),
     }
 }
 
@@ -919,7 +1212,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         "ilf" => {
             let mut p = InitialLayerFlowParams::defaults_for(&args.material, &args.bed_type);
             p.nozzle_diameter_mm = args.nozzle_diameter_mm;
-            p.initial_layer_line_width_mm = args.line_width_mm.max(0.45);
+            p.initial_layer_line_width_mm = args.line_width_mm;
             p.initial_layer_height_mm = args.layer_height_mm;
             p.nozzle_temp_c = args.nozzle_temp_c;
             p.filament_flow_ratio = Some(args.flow_ratio);
@@ -957,7 +1250,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             20.0,
             args.nozzle_diameter_mm,
             args.nozzle_temp_c,
-            args.speed_mm_s.max(25.0),
+            args.speed_mm_s,
             Some(args.flow_ratio),
             false,
         )
@@ -1017,7 +1310,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             Some(&amb),
         )
         .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
-        "adhesion" | "delamination" => {
+        "adhesion" => {
             let mut p = InterlayerAdhesionWindowParams::default_for(&args.material);
             p.nozzle_temp_c = args.nozzle_temp_c;
             p.bed_temp_c = args.bed_temp_c;
@@ -1036,6 +1329,47 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             p.ambient = Some(&amb);
             solve_interlayer_adhesion_window(&p)
                 .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
+        }
+        "delamination" => {
+            let mut p = InterlayerAdhesionWindowParams::default_for(&args.material);
+            p.nozzle_temp_c = args.nozzle_temp_c;
+            p.bed_temp_c = args.bed_temp_c;
+            p.bed_type = &args.bed_type;
+            p.line_width_mm = args.line_width_mm;
+            p.layer_height_mm = args.layer_height_mm;
+            p.nozzle_diameter_mm = args.nozzle_diameter_mm;
+            p.fan_min_pct = args.fan_min_pct;
+            p.fan_max_pct = args.fan_max_pct;
+            p.aux_fan_pct = args.aux_fan_pct;
+            p.wall_loops = args.wall_loops;
+            p.infill_pattern = &args.infill_pattern;
+            p.infill_density = args.infill_density;
+            p.span_length_mm = args.span_mm;
+            p.z_height_mm = args.height_mm;
+            p.ambient = Some(&amb);
+            solve_interlayer_adhesion_window(&p).and_then(|r| {
+                let wall_t = (args.wall_loops.max(1) as f64) * args.line_width_mm.max(0.2);
+                let inv = solve_delamination_geometry_inverse(
+                    r.sf_dlm.max(1e-3),
+                    r.min_dlm_sf.max(1.0),
+                    wall_t,
+                    0.35,
+                    0.0,
+                    3.0,
+                    args.span_mm.max(1.0),
+                    (args.span_mm * 0.5).max(1.0),
+                    1.0,
+                    args.line_width_mm.max(0.2),
+                    "step_fillet_r_mm",
+                    "span_length_mm",
+                )?;
+                Ok(json!({
+                    "adhesion_window": r,
+                    "sf_dlm": r.sf_dlm,
+                    "min_dlm_sf": r.min_dlm_sf,
+                    "delamination_geometry_inverse": inv,
+                }))
+            })
         }
         "buildup" => solve_anti_buildup_process_budget(
             &args.material,
@@ -1059,13 +1393,11 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         )
         .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
         "hdt" => match get_material_profile(&args.material) {
-            Ok(mp) => evaluate_hdt_service_gate(
-                &mp.material_id,
-                args.service_temp_c,
-                "functional_indoor",
-                10.0,
-            )
-            .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
+            Ok(mp) => {
+                let key = mp.brand_key.as_deref().unwrap_or(&mp.material_id);
+                evaluate_hdt_service_gate(key, args.service_temp_c, &args.intent, 10.0)
+                    .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
+            }
             Err(e) => Err(e),
         },
         "ambient" => serde_json::to_value(&amb).map_err(|e| e.to_string()),
@@ -1083,7 +1415,8 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
     };
 
     match result {
-        Ok(val) => {
+        Ok(mut val) => {
+            localize_json_for_lang(&mut val, lang);
             if json_mode {
                 ExecOutput::ok_json(
                     &json!({
@@ -1098,6 +1431,6 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 ExecOutput::ok_text(pretty)
             }
         }
-        Err(e) => ExecOutput::err("SOLVER_ERROR", &e, 1, json_mode),
+        Err(e) => err_for_lang("SOLVER_ERROR", &e, 1, lang, json_mode),
     }
 }

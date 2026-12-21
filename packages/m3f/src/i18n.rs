@@ -5,12 +5,13 @@
 //! `--lang` > `M3F_LANG` > `CLIS_LANG` > `<config_dir>/m3f/lang.json` > OS locale.
 
 use std::env;
-use std::fs;
-use std::io::{IsTerminal, Read};
-use std::path::{Path, PathBuf};
+use std::io::IsTerminal;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthChar;
+
+use crate::io_util::{read_bounded_utf8_nofollow, write_private_atomic};
 
 /// Max bytes read from local config files (DoS / symlink safety guard).
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
@@ -164,28 +165,12 @@ pub fn lang_config_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("lang.json"))
 }
 
-fn read_bounded_utf8(path: &Path) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    let file = fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
-    file.take((MAX_CONFIG_BYTES as u64) + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > MAX_CONFIG_BYTES {
-        return None;
-    }
-    String::from_utf8(buf).ok()
-}
-
 #[must_use]
 pub fn read_saved_lang_pref() -> LangPref {
     let Some(path) = lang_config_path() else {
         return LangPref::System;
     };
-    let Some(raw) = read_bounded_utf8(&path) else {
+    let Ok(raw) = read_bounded_utf8_nofollow(&path, MAX_CONFIG_BYTES) else {
         return LangPref::System;
     };
     serde_json::from_str::<LangConfigFile>(&raw)
@@ -195,41 +180,10 @@ pub fn read_saved_lang_pref() -> LangPref {
 
 pub fn save_lang_pref(pref: LangPref) -> Result<PathBuf, String> {
     let dir = config_dir().ok_or_else(|| "cannot resolve user config directory".to_string())?;
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("failed to create config dir {}: {e}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::symlink_metadata(&dir)
-            && !meta.file_type().is_symlink()
-            && meta.is_dir()
-        {
-            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-        }
-    }
     let path = dir.join("lang.json");
-    if let Ok(meta) = fs::symlink_metadata(&path)
-        && meta.file_type().is_symlink()
-    {
-        return Err(format!(
-            "refusing to write through symlink: {}",
-            path.display()
-        ));
-    }
     let body = serde_json::to_string_pretty(&LangConfigFile { lang: pref })
         .map_err(|e| format!("serialize lang config failed: {e}"))?;
-    let tmp = dir.join(format!(".lang.json.{}.tmp", std::process::id()));
-    fs::write(&tmp, format!("{body}\n"))
-        .map_err(|e| format!("failed to write temp config {}: {e}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    fs::rename(&tmp, &path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("failed to commit config {}: {e}", path.display())
-    })?;
+    write_private_atomic(&path, format!("{body}\n").as_bytes())?;
     Ok(path)
 }
 
@@ -378,8 +332,233 @@ pub fn display_width(text: &str) -> usize {
         .sum()
 }
 
-/// Returns true if `text` contains any CJK Unified Ideograph (`\u{4E00}..\u{9FFF}`).
+/// Returns true if `text` contains any CJK Unified Ideograph (`\u{3400}..\u{9FFF}` or `\u{F900}..\u{FAFF}`).
 #[must_use]
 pub fn contains_cjk(text: &str) -> bool {
-    text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+    text.chars()
+        .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c) || ('\u{f900}'..='\u{faff}').contains(&c))
+}
+
+/// Canonical English summary catalog for deterministic 3MF / FDM gate codes.
+#[must_use]
+pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
+    let prefix = code.split('-').next().unwrap_or(code);
+    match code {
+        "SCARF-VLH-01" => Some("Scarf seam clearance violated under variable layer height"),
+        "SCARF-CF-01" => {
+            Some("Carbon/glass-fiber scarf seam minimum start height clearance violated")
+        }
+        "BRG-DWELL-01" => Some("Post-bridge dwell thermal penetration recovery speed violated"),
+        "VLH-BUF-01" => Some("Variable layer height first-layer buffer height below 0.60 mm"),
+        "VLH-SQZ-01" => {
+            Some("Variable layer height thin-layer extrusion squeeze/aspect ratio exceeded")
+        }
+        "VLH-W-01" => Some("Variable layer height thin-layer line width exceeds safe threshold"),
+        "VLH-STEP-01" => Some("Variable layer height step transition jump exceeds safe ratio"),
+        "VLH-CF-MIN-01" => Some("Carbon-fiber minimum layer height floor violated"),
+        "VLH-OWQ-01" => Some("Variable layer height outer-wall volumetric flow stability violated"),
+        "CUSTOM-TDS-01" => Some("Custom filament nozzle temperature outside declared TDS window"),
+        "CUSTOM-TDS-02" => Some("Custom filament volumetric speed exceeds declared TDS MVS cap"),
+        "CHAMBER-01" => Some("Chamber thermal creep risk for low-Tg filament in closed enclosure"),
+        "CHAMBER-02" => {
+            Some("Chamber warping/delamination risk for high-temp filament in open enclosure")
+        }
+        "HDT-01" => {
+            Some("Material HDT(0.45 MPa) safety margin below 10 K above service temperature")
+        }
+        "HULL-01" => Some("Benchy hull-line layer-time shrinkage jump ratio exceeded"),
+        "PA-01" => Some("G-code Pressure Advance M900 K value outside calibrated material window"),
+        "BYOBJ-01" | "BYOBJ-02" => Some("Print-by-object gantry clearance or collision violation"),
+        "PLW-01" => Some("Top-shell pillowing risk (insufficient top layers or sparse infill)"),
+        "MMU-01" | "MMU-02" | "MMU-03" => Some(
+            "Multi-material thermal compatibility, flush volume, or prime-tower collision violation",
+        ),
+        "SUP-01" | "SUP-02" | "SUP-03" => {
+            Some("Support interface material compatibility or top Z-distance violation")
+        }
+        "ARC-01" | "ARC-02" => Some("Arachne minimum line width below fiber-clogging floor"),
+        "TML-01" => Some("Smooth timelapse nozzle oozing risk without prime tower"),
+        "EFC-01" => Some("Elephant-foot compensation conflicts with CAD bed chamfer"),
+        "SMF-01" => Some("Small-area flow compensation missing or out of bounds"),
+        "VFA-01" => Some("Outer-wall speed falls inside CoreXY 2GT belt VFA resonance band"),
+        _ => match prefix {
+            "SC" => Some("Invisible scarf seam physics/carrier consistency gate failed"),
+            "OHC" => Some("Overhang speed-cooling coupling gate failed"),
+            "VLH" => Some("Variable layer height anti-buildup physics gate failed"),
+            "BRG" => Some("Bridge rheology/sealing physics gate failed"),
+            "STR" => Some("Structural slicing strength or embedded mesh integrity gate failed"),
+            "AST" => Some("Anti-stringing retraction/travel gate failed"),
+            "RPL" => Some("Initial-layer ripple/flow coupling gate failed"),
+            "SRF" => Some("Top-surface quality / non-ironing finish gate failed"),
+            "CHD" => Some("Concave hole chord-pulling safety factor gate failed"),
+            "ILA" => Some("Interlayer thermal adhesion window gate failed"),
+            "DLM" => Some("Thermo-elastic delamination safety factor gate failed"),
+            "WRP" => Some("Thermal warping risk budget gate failed"),
+            "TIP" => Some("Tall-part tipping stability / brim requirement gate failed"),
+            "MLT" => Some("Minimum layer time cooling floor gate failed"),
+            "LAY" => Some("Plate layout bounds / collision / forbidden-zone gate failed"),
+            "DIM" => Some("Dimensional precision / thread layer-height gate failed"),
+            "CFN" => Some("Hardened nozzle requirement for fiber-filled filament failed"),
+            "PRV" => Some("3MF provenance / anti-dirty-resave fingerprint gate failed"),
+            "SPD" => Some("Bounded safe-speed / acceleration envelope gate failed"),
+            "TSP" => Some("Top-surface pattern physics decision-tree gate failed"),
+            "BSP" => Some("Bottom-surface pattern physics decision-tree gate failed"),
+            "IRN" => Some("Ironing carrier / scenario compatibility gate failed"),
+            _ => None,
+        },
+    }
+}
+
+fn extract_first_gate_code(msg: &str) -> Option<&str> {
+    for raw_tok in msg.split(|c: char| {
+        c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | ':' | ',' | ';' | '"' | '\'')
+    }) {
+        let tok = raw_tok.trim();
+        if tok.len() >= 4
+            && tok.contains('-')
+            && tok.bytes().all(|b| {
+                b.is_ascii_uppercase()
+                    || b.is_ascii_digit()
+                    || b == b'-'
+                    || b == b'a'
+                    || b == b'b'
+                    || b == b'c'
+            })
+            && tok.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+            && tok.bytes().any(|b| b.is_ascii_digit())
+        {
+            return Some(tok);
+        }
+    }
+    None
+}
+
+/// Extract clean ASCII technical tokens (keys, numbers, paths, symbols) from a diagnostic string
+/// so English diagnostics never lose quantitative engineering telemetry when stripping CJK prose.
+fn extract_ascii_context(msg: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for tok in msg.split_whitespace() {
+        let trimmed = tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '。' | '，' | '；' | '：' | '（' | '）' | '、' | '「' | '」'
+            )
+        });
+        if trimmed.is_empty() || contains_cjk(trimmed) {
+            // Keep pure-ASCII inner pieces separated by CJK characters (e.g. "min_z=0.2" inside CJK sentence)
+            let mut start: Option<usize> = None;
+            for (idx, ch) in trimmed.char_indices() {
+                let is_tech = ch.is_ascii() && !ch.is_ascii_control() && !matches!(ch, '"' | '\'');
+                if is_tech {
+                    if start.is_none() {
+                        start = Some(idx);
+                    }
+                } else if let Some(s) = start.take() {
+                    let piece = trimmed[s..idx]
+                        .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | ':' | '.'));
+                    if piece.len() >= 2 && piece.bytes().any(|b| b.is_ascii_alphanumeric()) {
+                        kept.push(piece);
+                    }
+                }
+            }
+            if let Some(s) = start {
+                let piece = trimmed[s..]
+                    .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | ':' | '.'));
+                if piece.len() >= 2 && piece.bytes().any(|b| b.is_ascii_alphanumeric()) {
+                    kept.push(piece);
+                }
+            }
+        } else {
+            let clean = trimmed.trim_matches(|c: char| matches!(c, ',' | ';'));
+            if !clean.is_empty() {
+                kept.push(clean);
+            }
+        }
+    }
+    kept.join(" ")
+}
+
+/// Render a domain diagnostic/error message cleanly in `lang`:
+/// - `Lang::Zh`: returned verbatim (100% parity with `solidware`).
+/// - `Lang::En`: guarantees zero CJK while preserving gate codes, file paths, parameter keys, and values.
+#[must_use]
+pub fn localize_message(msg: &str, lang: Lang) -> String {
+    if matches!(lang, Lang::Zh) || !contains_cjk(msg) {
+        return msg.to_string();
+    }
+    let ctx = extract_ascii_context(msg);
+    if let Some(code) = extract_first_gate_code(msg) {
+        let summary = english_gate_family_summary(code)
+            .unwrap_or("Deterministic 3MF / FDM engineering gate violation");
+        if ctx.is_empty() {
+            return format!("[{code}] {summary}");
+        }
+        return format!("[{code}] {summary} ({ctx})");
+    }
+    if msg.contains("不存在") || msg.contains("无法读取") || msg.contains("缺少") {
+        return if ctx.is_empty() {
+            "required file or resource missing / unreadable".to_string()
+        } else {
+            format!("file or resource missing/unreadable: {ctx}")
+        };
+    }
+    if msg.contains("必须 > 0") || msg.contains("必须为正") {
+        return if ctx.is_empty() {
+            "parameter must be strictly positive (> 0)".to_string()
+        } else {
+            format!("parameter must be strictly positive: {ctx}")
+        };
+    }
+    if msg.contains("越出") || msg.contains("物理范围") || msg.contains("定义域") {
+        return if ctx.is_empty() {
+            "parameter out of valid physical domain".to_string()
+        } else {
+            format!("parameter out of valid physical domain: {ctx}")
+        };
+    }
+    if msg.contains("未知") || msg.contains("非法") || msg.contains("不支持") {
+        return if ctx.is_empty() {
+            "invalid or unsupported parameter value".to_string()
+        } else {
+            format!("invalid or unsupported value: {ctx}")
+        };
+    }
+    if msg.contains("ZIP") || msg.contains("XML") || msg.contains("3MF") || msg.contains("OPC") {
+        return if ctx.is_empty() {
+            "3MF / OPC / XML archive validation error".to_string()
+        } else {
+            format!("3MF / OPC / XML validation failed: {ctx}")
+        };
+    }
+    if ctx.is_empty() {
+        "deterministic engineering audit violation".to_string()
+    } else {
+        ctx
+    }
+}
+
+/// Recursively localize CJK strings inside a JSON response payload when `--lang en --json` is active,
+/// ensuring strict ADR 0042 §3.2 zero-CJK compliance while leaving `--lang zh` untouched.
+pub fn localize_json_for_lang(val: &mut serde_json::Value, lang: Lang) {
+    if matches!(lang, Lang::Zh) {
+        return;
+    }
+    match val {
+        serde_json::Value::String(s) => {
+            if contains_cjk(s) {
+                *s = localize_message(s, Lang::En);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                localize_json_for_lang(item, lang);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                localize_json_for_lang(v, lang);
+            }
+        }
+        _ => {}
+    }
 }

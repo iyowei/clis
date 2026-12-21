@@ -26,6 +26,10 @@ import {
 import { checkAgentJsonContract } from './lib/lint-cli-json.ts';
 import { makeTmpRoot } from './lib/tmp-root.ts';
 import {
+  isNativeBinaryTool,
+  tryLoadToolsManifest,
+} from './lib/tools-manifest.ts';
+import {
   type WorkspacePackage,
   listDeclaredDeps,
   listWorkspacePackages,
@@ -124,6 +128,26 @@ function runBin(
   };
 }
 
+function runNativeBin(
+  exeAbsPath: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+): { status: number | null; stdout: string; stderr: string; error?: string } {
+  const res = spawnSync(exeAbsPath, [...args], {
+    cwd: REPO_ROOT,
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 20_000,
+  });
+  return {
+    status: res.status,
+    stdout: res.stdout ?? '',
+    stderr: res.stderr ?? '',
+    error: res.error?.message,
+  };
+}
+
 function checkHelpOutput(
   label: string,
   entryAbsPath: string,
@@ -134,10 +158,12 @@ function checkHelpOutput(
     requireExitCodes?: boolean;
     forbidCjk?: boolean;
     forbidWrappedLines?: boolean;
+    runner?: typeof runBin;
   },
   violations: string[],
 ): string | null {
-  const res = runBin(entryAbsPath, args, env);
+  const runner = options.runner ?? runBin;
+  const res = runner(entryAbsPath, args, env);
   if (res.status !== 0) {
     violations.push(
       `${label} (${args.join(' ')}): expected exit 0, got ${String(res.status)} (${res.error ?? res.stderr.trim()})`,
@@ -357,6 +383,84 @@ export function lintCliContracts(root: string = REPO_ROOT): string[] {
           violations,
         });
       }
+    }
+
+    // Also probe built native-binary Rust CLIs declared in tools.manifest.json (ADR 0042 §3.5)
+    const manifest = tryLoadToolsManifest(root);
+    const exeSuffix = process.platform === 'win32' ? '.exe' : '';
+    for (const tool of manifest?.tools ?? []) {
+      if (!isNativeBinaryTool(tool)) continue;
+      const cargoPath = join(root, tool.cliDir, 'Cargo.toml');
+      if (!existsSync(cargoPath)) continue;
+      const exeCandidates = [
+        join(root, 'target', 'release', `${tool.bin}${exeSuffix}`),
+        join(root, 'target', 'debug', `${tool.bin}${exeSuffix}`),
+      ];
+      const exeAbs = exeCandidates.find((p) => existsSync(p));
+      if (exeAbs === undefined) continue;
+      const cargoText = readFileSync(cargoPath, 'utf8');
+      const version = cargoText.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? '';
+      const label = `${tool.package} (${tool.bin}, native)`;
+      for (const vFlag of ['-V', '--version'] as const) {
+        const res = runNativeBin(exeAbs, [vFlag], env);
+        if (res.status !== 0 || res.stdout.trim() !== version) {
+          violations.push(
+            `${label} (${vFlag}): expected exit 0 & version "${version}", got ${String(res.status)} & "${res.stdout.trim()}"`,
+          );
+        }
+      }
+      const helpOpts = {
+        maxCols: 80,
+        requireExitCodes: true,
+        forbidWrappedLines: true,
+        runner: runNativeBin,
+      };
+      const longHelp = checkHelpOutput(
+        label,
+        exeAbs,
+        ['--help'],
+        env,
+        helpOpts,
+        violations,
+      );
+      const shortHelp = checkHelpOutput(
+        label,
+        exeAbs,
+        ['-h'],
+        env,
+        helpOpts,
+        violations,
+      );
+      if (longHelp !== null && shortHelp !== null && longHelp !== shortHelp) {
+        violations.push(`${label}: --help output differs from -h`);
+      }
+      for (const prefix of [[], ['lang']] as const) {
+        for (const loc of ['zh', 'en'] as const) {
+          checkHelpOutput(
+            label,
+            exeAbs,
+            [...prefix, '--help', '--lang', loc],
+            env,
+            { ...helpOpts, forbidCjk: loc === 'en' },
+            violations,
+          );
+        }
+      }
+      checkAgentJsonContract({
+        label,
+        binName: tool.bin,
+        entryAbs: exeAbs,
+        version,
+        hasI18n: true,
+        hasUpdater: false,
+        longHelp,
+        env,
+        violations,
+        runBin: runNativeBin,
+        buildIsolatedEnv,
+        ansiRe: ANSI_RE,
+        cjkRe: CJK_RE,
+      });
     }
   } finally {
     rmSync(tmpHome, { recursive: true, force: true });

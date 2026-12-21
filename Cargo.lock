@@ -1576,6 +1576,7 @@ dependencies = [
  "fast-float2",
  "flate2",
  "kiddo",
+ "libc",
  "proptest",
  "quick-xml",
  "rayon",

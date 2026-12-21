@@ -704,6 +704,30 @@ pub fn package_audit_policy_names() -> &'static [&'static str] {
     ]
 }
 
+pub fn package_audit_profile(package: &str) -> Result<AuditProfile, String> {
+    let key = package
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(package);
+    match key {
+        "alligator-clip-base"
+        | "bicycle-fork-bracket"
+        | "build-plate-holder"
+        | "motorized-turntable"
+        | "pencil-case" => Ok(AuditProfile::Production),
+        "butane-canister-mods"
+        | "cr2032-battery-case"
+        | "gridfinity-screw-box"
+        | "jet-blower-mods"
+        | "racing-seat-phone-stand" => Ok(AuditProfile::PrecisionCf),
+        other => Err(format!(
+            "未登记 3MF 审计策略的包 {other:?}, 已登记: {:?}",
+            package_audit_policy_names()
+        )),
+    }
+}
+
 pub fn make_package_audit_policy(
     package: &str,
     verify_config_roundtrip: Option<bool>,

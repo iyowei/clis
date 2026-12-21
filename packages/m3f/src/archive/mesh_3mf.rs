@@ -386,26 +386,21 @@ pub fn parse_3mf_model_meshes_core(xml_bytes: &[u8]) -> Result<ParsedModelMeshes
                 b"triangles" => in_triangles = false,
                 b"mesh" => {
                     if let Some(ref oid) = cur_oid {
-                        if !cur_verts.is_empty() && !cur_tris.is_empty() {
-                            let nv = cur_verts.len() as u32;
-                            for &[v1, v2, v3] in &cur_tris {
-                                if v1 >= nv || v2 >= nv || v3 >= nv {
-                                    return Err(format!(
-                                        "object {oid} triangle 顶点索引越界 (顶点数 {nv})"
-                                    ));
-                                }
+                        let nv = cur_verts.len() as u32;
+                        for &[v1, v2, v3] in &cur_tris {
+                            if v1 >= nv || v2 >= nv || v3 >= nv {
+                                return Err(format!(
+                                    "object {oid} triangle 顶点索引越界 (顶点数 {nv})"
+                                ));
                             }
-                            meshes.push((
-                                oid.clone(),
-                                MeshData {
-                                    verts: std::mem::take(&mut cur_verts),
-                                    tris: std::mem::take(&mut cur_tris),
-                                },
-                            ));
-                        } else {
-                            cur_verts.clear();
-                            cur_tris.clear();
                         }
+                        meshes.push((
+                            oid.clone(),
+                            MeshData {
+                                verts: std::mem::take(&mut cur_verts),
+                                tris: std::mem::take(&mut cur_tris),
+                            },
+                        ));
                     }
                     in_mesh = false;
                     in_vertices = false;
@@ -525,10 +520,22 @@ pub fn parse_3mf_model_meshes_core(xml_bytes: &[u8]) -> Result<ParsedModelMeshes
                     object_names.push((oid.clone(), ns.trim().to_string()));
                 }
             }
-            b"mesh" if cur_oid.is_some() && !self_closing => {
-                in_mesh = true;
-                cur_verts.clear();
-                cur_tris.clear();
+            b"mesh" if cur_oid.is_some() => {
+                if self_closing {
+                    if let Some(ref oid) = cur_oid {
+                        meshes.push((
+                            oid.clone(),
+                            MeshData {
+                                verts: Vec::new(),
+                                tris: Vec::new(),
+                            },
+                        ));
+                    }
+                } else {
+                    in_mesh = true;
+                    cur_verts.clear();
+                    cur_tris.clear();
+                }
             }
             b"vertices" if in_mesh && !self_closing => in_vertices = true,
             b"triangles" if in_mesh && !self_closing => in_triangles = true,

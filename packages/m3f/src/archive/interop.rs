@@ -348,7 +348,7 @@ pub fn audit_3mf_interop(
             opts.max_compressed_bytes
         ));
     }
-    let raw = std::fs::read(archive_path)
+    let raw = crate::io_util::read_bounded_bytes(archive_path, opts.max_compressed_bytes)
         .map_err(|e| format!("读取 3MF 文件失败 {}: {e}", archive_path.display()))?;
     Ok(audit_3mf_interop_bytes(
         &archive_path.display().to_string(),

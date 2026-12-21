@@ -36,6 +36,9 @@ tempfile = "3.27.0"
 unicode-width = "0.2.3"
 webpki-roots = "1.0.12"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 proptest = "1.12.0"
 

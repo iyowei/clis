@@ -158,26 +158,55 @@ pub struct BambuStaticAuditReport {
 }
 
 pub fn default_bambu_system_filaments_dir() -> Option<PathBuf> {
-    let candidates: &[&str] = if cfg!(target_os = "macos") {
-        &["/Applications/BambuStudio.app/Contents/Resources/profiles/BBL/filament"]
-    } else if cfg!(target_os = "windows") {
-        &[
-            r"C:\Program Files\Bambu Studio\resources\profiles\BBL\filament",
-            r"C:\Program Files (x86)\Bambu Studio\resources\profiles\BBL\filament",
-        ]
-    } else {
-        &[
-            "/usr/share/BambuStudio/resources/profiles/BBL/filament",
-            "/opt/BambuStudio/resources/profiles/BBL/filament",
-        ]
-    };
-    for c in candidates {
-        let p = PathBuf::from(c);
-        if p.exists() {
-            return Some(p);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_bin) = std::env::var("M3F_SLICER_BIN")
+        && !env_bin.trim().is_empty()
+    {
+        let p = PathBuf::from(env_bin.trim());
+        if let Some(dir) = p.parent() {
+            candidates.push(dir.join("resources/profiles/BBL/filament"));
+            if let Some(contents) = dir.parent() {
+                candidates.push(contents.join("Resources/profiles/BBL/filament"));
+            }
         }
     }
-    None
+    if cfg!(target_os = "macos") {
+        candidates.push(PathBuf::from(
+            "/Applications/BambuStudio.app/Contents/Resources/profiles/BBL/filament",
+        ));
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(
+                PathBuf::from(home)
+                    .join("Applications/BambuStudio.app/Contents/Resources/profiles/BBL/filament"),
+            );
+        }
+    } else if cfg!(target_os = "windows") {
+        candidates.push(PathBuf::from(
+            r"C:\Program Files\Bambu Studio\resources\profiles\BBL\filament",
+        ));
+        candidates.push(PathBuf::from(
+            r"C:\Program Files (x86)\Bambu Studio\resources\profiles\BBL\filament",
+        ));
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                PathBuf::from(local_app)
+                    .join("Programs")
+                    .join("Bambu Studio")
+                    .join("resources")
+                    .join("profiles")
+                    .join("BBL")
+                    .join("filament"),
+            );
+        }
+    } else {
+        candidates.push(PathBuf::from(
+            "/usr/share/BambuStudio/resources/profiles/BBL/filament",
+        ));
+        candidates.push(PathBuf::from(
+            "/opt/BambuStudio/resources/profiles/BBL/filament",
+        ));
+    }
+    candidates.into_iter().find(|p| p.exists())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -408,8 +437,7 @@ pub fn evaluate_gui_slot_resolution_from_parsed(
                     sys_json.file_name().and_then(|s| s.to_str()).unwrap_or("")
                 ));
             } else {
-                match std::fs::read_to_string(&sys_json)
-                    .map_err(|e| e.to_string())
+                match crate::io_util::read_bounded_utf8(&sys_json, 4 * 1024 * 1024)
                     .and_then(|txt| serde_json::from_str::<Value>(&txt).map_err(|e| e.to_string()))
                 {
                     Ok(sdata) => {
@@ -993,7 +1021,7 @@ pub fn audit_bambu_3mf_static(
             meta.len()
         ));
     }
-    let raw = std::fs::read(archive_path)
+    let raw = crate::io_util::read_bounded_bytes(archive_path, MAX_3MF_BYTES_DEFAULT)
         .map_err(|e| format!("读取 3MF 失败 {}: {e}", archive_path.display()))?;
     audit_bambu_3mf_static_bytes(
         archive_path,

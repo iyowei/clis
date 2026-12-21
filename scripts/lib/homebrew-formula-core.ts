@@ -13,6 +13,7 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 
+import { discoverNativeBinaryHomebrewClis } from './homebrew-native-binary.ts';
 import {
   type HomebrewPlatformAsset,
   renderPlatformSourceLines,
@@ -355,6 +356,15 @@ export function discoverHomebrewClis(
       ...(skipReason !== undefined ? { skipReason } : {}),
     });
   }
+
+  out.push(
+    ...discoverNativeBinaryHomebrewClis(
+      repoRoot,
+      manifest,
+      catalog,
+      sanitizeFormulaDesc,
+    ),
+  );
 
   return out.sort((a, b) => a.formula.localeCompare(b.formula));
 }

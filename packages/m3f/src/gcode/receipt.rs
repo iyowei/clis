@@ -1,14 +1,14 @@
 //! Deterministic Stage-2 slice-audit receipt generation, atomic persistence, and verification.
 
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::archive::interop::MAX_3MF_BYTES_DEFAULT;
-use crate::gcode::runner::{BambuFullAuditReport, extract_bambu_cli_version, probe_bambu_slicer};
+use crate::gcode::runner::{BambuFullAuditReport, extract_bambu_cli_version, require_bambu_slicer};
+use crate::io_util::{canonicalize_clean, read_bounded_bytes, write_file_atomic};
 use crate::physics::round_n;
 use crate::rules::profiles::BambuAuditPolicy;
 
@@ -22,6 +22,8 @@ pub struct SliceAuditReceiptReport {
     pub slicer_version: String,
     pub plates: Vec<i32>,
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slicer_not_found: Option<String>,
 }
 
 pub fn build_slice_audit_receipt(
@@ -30,10 +32,8 @@ pub fn build_slice_audit_receipt(
     policy: &BambuAuditPolicy,
     profile_name: &str,
 ) -> Value {
-    let abs = archive_path
-        .canonicalize()
-        .unwrap_or_else(|_| archive_path.to_path_buf());
-    let raw = std::fs::read(&abs).unwrap_or_default();
+    let abs = canonicalize_clean(archive_path);
+    let raw = read_bounded_bytes(&abs, MAX_3MF_BYTES_DEFAULT).unwrap_or_default();
     let sha = if !report.archive_sha256.is_empty() {
         report.archive_sha256.clone()
     } else if !raw.is_empty() {
@@ -254,20 +254,7 @@ pub fn write_slice_audit_receipt(
     let mut text = serde_json::to_string_pretty(&payload)
         .map_err(|e| format!("failed to serialize receipt: {e}"))?;
     text.push('\n');
-    if let Some(parent) = receipt_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create receipt dir {}: {e}", parent.display()))?;
-    }
-    let pid = std::process::id();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = receipt_path.with_extension(format!("json.{pid}.{nanos}.tmp"));
-    std::fs::write(&tmp, text.as_bytes())
-        .map_err(|e| format!("failed to write temp receipt {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, receipt_path)
-        .map_err(|e| format!("failed to rename receipt {}: {e}", receipt_path.display()))?;
+    write_file_atomic(receipt_path, text.as_bytes())?;
     Ok(receipt_path.to_path_buf())
 }
 
@@ -278,13 +265,25 @@ pub fn verify_slice_audit_receipt(
     bambu_cli: Option<&Path>,
     check_slicer_version: bool,
 ) -> SliceAuditReceiptReport {
-    let arch = archive_path
-        .canonicalize()
-        .unwrap_or_else(|_| archive_path.to_path_buf());
-    let rpath = receipt_path
-        .canonicalize()
-        .unwrap_or_else(|_| receipt_path.to_path_buf());
+    let arch = canonicalize_clean(archive_path);
+    let rpath = canonicalize_clean(receipt_path);
     let mut failures = Vec::new();
+    let mut slicer_not_found: Option<String> = None;
+
+    if check_slicer_version && let Err(missing_msg) = require_bambu_slicer(bambu_cli) {
+        slicer_not_found = Some(missing_msg.clone());
+        return SliceAuditReceiptReport {
+            archive_path: arch,
+            receipt_path: rpath,
+            passed: false,
+            detail: missing_msg.clone(),
+            failures: vec![missing_msg],
+            archive_sha256: String::new(),
+            slicer_version: String::new(),
+            plates: Vec::new(),
+            slicer_not_found,
+        };
+    }
 
     if !rpath.is_file() {
         failures.push(format!(
@@ -313,15 +312,12 @@ pub fn verify_slice_audit_receipt(
             archive_sha256: String::new(),
             slicer_version: String::new(),
             plates: Vec::new(),
+            slicer_not_found: None,
         };
     }
 
-    let raw = match std::fs::read(&arch) {
-        Ok(b) if b.len() <= MAX_3MF_BYTES_DEFAULT => b,
-        Ok(b) => {
-            failures.push(format!("3MF 文件过大: {} B", b.len()));
-            Vec::new()
-        }
+    let raw = match read_bounded_bytes(&arch, MAX_3MF_BYTES_DEFAULT) {
+        Ok(b) => b,
         Err(e) => {
             failures.push(format!("无法读取 3MF: {e}"));
             Vec::new()
@@ -335,10 +331,9 @@ pub fn verify_slice_audit_receipt(
         .map(|b| format!("{b:02x}"))
         .collect();
 
-    let rec: Value = match std::fs::read(&rpath).and_then(|b| {
-        serde_json::from_slice::<Value>(&b)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    }) {
+    let rec: Value = match read_bounded_bytes(&rpath, 8 * 1024 * 1024)
+        .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()))
+    {
         Ok(v) if v.is_object() => v,
         Ok(_) => {
             failures.push("切片回执必须为 JSON 对象".into());
@@ -434,16 +429,25 @@ pub fn verify_slice_audit_receipt(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if check_slicer_version && !slicer_ver.is_empty() {
-        let cur_ver = if let Some(cli_p) = bambu_cli {
-            extract_bambu_cli_version(cli_p)
-        } else {
-            probe_bambu_slicer(None).version
-        };
-        if !cur_ver.is_empty() && cur_ver != slicer_ver {
-            failures.push(format!(
-                "Bambu Studio 版本漂移: 当前 {cur_ver} != 回执 {slicer_ver} (请用当前版本重切并刷新回执)"
-            ));
+    if check_slicer_version {
+        match require_bambu_slicer(bambu_cli) {
+            Err(missing_msg) => {
+                slicer_not_found = Some(missing_msg.clone());
+                failures.push(missing_msg);
+            }
+            Ok(cli_p) => {
+                let cur_ver = extract_bambu_cli_version(&cli_p);
+                if cur_ver.is_empty() {
+                    failures.push(format!(
+                        "无法读取 Bambu Studio CLI ({}) 版本号, 拒绝放行 --check-slicer-version",
+                        cli_p.display()
+                    ));
+                } else if !slicer_ver.is_empty() && cur_ver != slicer_ver {
+                    failures.push(format!(
+                        "Bambu Studio 版本漂移: 当前 {cur_ver} != 回执 {slicer_ver} (请用当前版本重切并刷新回执)"
+                    ));
+                }
+            }
         }
     }
 
@@ -472,5 +476,6 @@ pub fn verify_slice_audit_receipt(
         slicer_version: slicer_ver,
         plates: plate_ids,
         detail,
+        slicer_not_found,
     }
 }

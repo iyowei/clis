@@ -29,7 +29,22 @@ use m3f::rules::universal_preflight::{
 use serde_json::Value;
 
 fn solidware_root() -> PathBuf {
-    PathBuf::from("/Users/iyowei/workspace/self/development/solidware")
+    if let Ok(env_p) = std::env::var("M3F_SOLIDWARE_ROOT") {
+        let pb = PathBuf::from(env_p);
+        if pb.is_dir() {
+            return pb;
+        }
+    }
+    if cfg!(debug_assertions) && std::env::var("M3F_RUN_CORPUS").ok().as_deref() != Some("1") {
+        return PathBuf::new();
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .map(|p| p.join("solidware"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_default()
 }
 
 fn fixture_snapshot() -> Value {

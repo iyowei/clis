@@ -114,17 +114,18 @@ Usage:
   m3f audit <file.3mf> [options]
 
 Options:
-  --track <mode>        universal (default) or production
+  --track <mode>        universal (default) or production / repo_production
   --package <name>      Apply solidware package audit policy by name
-  --profile <name>      Audit profile: draft | production | precision_cf
-  --with-cli            Run Stage-2 Bambu Studio CLI G-code & roundtrip
+  --profile <name>      draft|prototype|production|precision_cf|mechanical_fit
+  --with-cli            Run Stage-2 Bambu Studio CLI G-code (alias --with-gcode)
+  --roundtrip           Verify Bambu Studio CLI config roundtrip fidelity
   --plates <1,2>        Comma-separated 1-based plate IDs to slice
-  --enclosure <state>   open_frame|enclosed_exhaust_100|enclosed_passive
-  --intent <mode>       prototype_fit_test|functional_indoor|high_temp
+  --enclosure <state>   door_open_or_lid_vented|enclosed_exhaust_100|open_frame
+  --intent <mode>       prototype_fit_test|functional_indoor|... (4 intents)
   --ironing-scenario    slide | seal | cosmetic_flat
   --allow-uncalibrated-trial  Allow provisional pass without calibration
   --context <path>      Print-readiness JSON ledger path
-  --offline             Disable live weather probe (use 22C / 50% RH)
+  --offline             Disable live weather probe (use 23C / 45% RH)
   --no-cache            Bypass SHA-256 Stage-2 slice cache
   --slicer-bin <path>   Explicit Bambu Studio CLI executable path
   --write-receipt <p>   Write slice_audit.json receipt (with --with-cli)
@@ -149,17 +150,18 @@ m3f audit {VERSION}
   m3f audit <file.3mf> [选项]
 
 选项:
-  --track <mode>        universal (默认) 或 production
+  --track <mode>        universal (默认) 或 production / repo_production
   --package <name>      按包名加载 solidware 生产审计策略
-  --profile <name>      分档预设: draft | production | precision_cf
-  --with-cli            启用 Stage-2 Bambu Studio CLI 真切与往返校验
+  --profile <name>      draft|prototype|production|precision_cf|mechanical_fit
+  --with-cli            启用 Stage-2 Bambu Studio CLI 真切 (别名 --with-gcode)
+  --roundtrip           启用 Bambu Studio CLI 配置往返零替换校验
   --plates <1,2>        逗号分隔的 1 基盘号子集
-  --enclosure <state>   机箱状态 (open_frame / enclosed_exhaust_100 等)
-  --intent <mode>       用途温区 (prototype_fit_test / functional_indoor)
+  --enclosure <state>   机箱 (door_open_or_lid_vented/enclosed_exhaust_100)
+  --intent <mode>       用途温区 (prototype_fit_test / functional_high_temp)
   --ironing-scenario    熨烫场景: slide | seal | cosmetic_flat
   --allow-uncalibrated-trial  允许未校准耗材走试打放行
   --context <path>      打印前置账本 JSON 路径
-  --offline             禁用在线天气探测 (回退 22C / 50% RH)
+  --offline             禁用在线天气探测 (回退 23C / 45% RH)
   --no-cache            绕过 Stage-2 SHA-256 切片缓存
   --slicer-bin <path>   显式指定 Bambu Studio CLI 可执行路径
   --write-receipt <p>   写出 slice_audit.json 回执 (需配合 --with-cli)
@@ -284,6 +286,7 @@ Options:
 Exit Codes:
   0  Receipt verified
   1  Receipt mismatch or invalid arguments
+  4  Bambu Studio CLI missing (with --check-slicer-version)
   130 Interrupted by SIGINT
 "
         ),
@@ -307,6 +310,7 @@ m3f receipt {VERSION}
 退出码:
   0   回执校验通过
   1   回执失配或参数错误
+  4   缺少 Bambu Studio CLI (--check-slicer-version)
   130 收到 SIGINT 中断
 "
         ),
@@ -401,9 +405,10 @@ Options:
   --calibration <key>   Record flow & PA calibration for key
   --flow <ratio>        Calibrated flow ratio
   --pa-k <value>        Calibrated Pressure Advance K
-  --nozzle-temp <C>     Calibrated nozzle temp C
-  --mvs <mm3s>          Calibrated max volumetric speed mm3/s
-  --verified-physical   Mark calibration physically verified
+  --nozzle-temp <C>     Calibrated nozzle temp C (alias --temp)
+  --mvs <mm3s>          Calibrated/custom max volumetric speed mm3/s
+  --verified-physical   Mark calibration physically verified (alias --verified)
+  --custom-material <k> Register custom filament TDS key (--base-family/--fiber)
   --enclosure <state>   Save enclosure state
   --plate <bed_type>    Save default build plate
   --intent <mode>       Save default service intent
@@ -438,9 +443,10 @@ m3f record {VERSION}
   --calibration <key>   登记指定耗材键的流量/PA 校准
   --flow <ratio>        实测流量比
   --pa-k <value>        实测压力提前 K 值
-  --nozzle-temp <C>     实测喷嘴温度 C
-  --mvs <mm3s>          实测最大体积流量 mm3/s
-  --verified-physical   标记为已完成实打物理验证
+  --nozzle-temp <C>     实测喷嘴温度 C (别名 --temp)
+  --mvs <mm3s>          实测/自定义最大体积流量 mm3/s
+  --verified-physical   标记为已完成实打物理验证 (别名 --verified)
+  --custom-material <k> 登记自定义耗材 TDS (--base-family/--fiber)
   --enclosure <state>   保存机箱状态
   --plate <bed_type>    保存热床面板
   --intent <mode>       保存服役温区用途
@@ -512,7 +518,7 @@ Options:
   -h, --help            Print this help
 
 Exit Codes:
-  0  Diagnostics completed (check stage2_ready field)
+  0  Diagnostics completed (check stage2_slicer_ready field)
   1  Invalid arguments
   130 Interrupted by SIGINT
 "
@@ -533,7 +539,7 @@ m3f doctor {VERSION}
   -h, --help            打印本帮助信息
 
 退出码:
-  0   诊断完成 (见 stage2_ready 字段)
+  0   诊断完成 (见 stage2_slicer_ready 字段)
   1   参数非法
   130 收到 SIGINT 中断
 "

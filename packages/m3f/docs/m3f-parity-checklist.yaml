@@ -97,17 +97,9 @@ python_source_modules:
     target_modules:
       [
         src/physics/materials.rs,
-        src/physics/thermal.rs,
-        src/physics/bridge.rs,
-        src/physics/ilf.rs,
-        src/physics/anti_buildup.rs,
-        src/physics/vlh.rs,
-        src/physics/seam.rs,
-        src/physics/surface.rs,
-        src/physics/warping.rs,
-        src/physics/safe_speed.rs,
-        src/physics/overhang.rs,
-        src/physics/chamber.rs,
+        src/physics/thermal_bridge.rs,
+        src/physics/ilf_buildup.rs,
+        src/physics/mechanics_speed.rs,
       ]
     status: verified
   - id: PY-03
@@ -133,12 +125,12 @@ python_source_modules:
   - id: PY-07
     source: packages/hardware-kit/src/hardware_kit/slicing/bottom_ironing_pattern.py
     lines: 1332
-    target_modules: [src/geometry/bottom_ironing_pattern.rs]
+    target_modules: [src/geometry/surface_patterns.rs]
     status: verified
   - id: PY-08
     source: packages/hardware-kit/src/hardware_kit/slicing/top_surface_pattern.py
     lines: 1307
-    target_modules: [src/geometry/top_surface_pattern.rs]
+    target_modules: [src/geometry/surface_patterns.rs]
     status: verified
   - id: PY-09
     source: packages/hardware-kit/src/hardware_kit/print_readiness.py
@@ -153,12 +145,12 @@ python_source_modules:
   - id: PY-11
     source: packages/hardware-kit/src/hardware_kit/ambient_env.py
     lines: 794
-    target_modules: [src/physics/ambient_env.rs]
+    target_modules: [src/physics/ambient.rs]
     status: verified
   - id: PY-12
     source: packages/hardware-kit/src/hardware_kit/slicing/gcode_geometry.py
     lines: 608
-    target_modules: [src/gcode/geometry.rs]
+    target_modules: [src/gcode/geom_core.rs, src/gcode/analyze.rs]
     status: verified
   - id: PY-13
     source: packages/hardware-kit/src/hardware_kit/slicing/seam_contour.py
@@ -193,7 +185,7 @@ rust_kernel_modules:
     status: verified
   - id: RS-02
     source: packages/hardware-kit-rs/src/mesh_integrity.rs
-    target: src/geometry/mesh_integrity_core.rs
+    target: src/geometry/mesh_integrity.rs
     status: verified
   - id: RS-03
     source: packages/hardware-kit-rs/src/wall_bvh.rs
@@ -201,7 +193,7 @@ rust_kernel_modules:
     status: verified
   - id: RS-04
     source: packages/hardware-kit-rs/src/seam_contour.rs
-    target: src/geometry/seam_contour_core.rs
+    target: src/geometry/seam_contour.rs
     status: verified
   - id: RS-05
     source: packages/hardware-kit-rs/src/mesh_topology.rs

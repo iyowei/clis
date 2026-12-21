@@ -79,6 +79,7 @@ pub struct AuditArgs {
     pub package: Option<String>,
     pub profile: Option<String>,
     pub with_cli: bool,
+    pub roundtrip: bool,
     pub plates: Option<Vec<i32>>,
     pub enclosure: Option<String>,
     pub intent: Option<String>,
@@ -120,6 +121,7 @@ pub struct RecordArgs {
     pub custom_temp_max: Option<f64>,
     pub custom_hdt: Option<f64>,
     pub custom_max_mvs: Option<f64>,
+    pub custom_is_fiber_filled: Option<bool>,
     pub today: Option<NaiveDate>,
 }
 
@@ -145,6 +147,7 @@ pub struct SolveArgs {
     pub infill_pattern: String,
     pub infill_density: f64,
     pub service_temp_c: f64,
+    pub intent: String,
     pub enclosure_state: String,
     pub offline: bool,
 }
@@ -172,19 +175,23 @@ impl Default for SolveArgs {
             infill_pattern: "gyroid".into(),
             infill_density: 0.20,
             service_temp_c: 40.0,
+            intent: "functional_indoor".into(),
             enclosure_state: "enclosed_exhaust_100".into(),
             offline: false,
         }
     }
 }
 
-/// Pre-scan args for `--json` and `--lang` so any error message respects user formatting/locale.
-fn prescan_output_prefs(args: &[String]) -> (bool, Option<LangPref>) {
+/// Pre-scan args for `--json` and `--lang` so any error message or signal handler respects user formatting/locale.
+pub fn prescan_output_prefs(args: &[String]) -> (bool, Option<LangPref>) {
     let mut json = false;
     let mut lang = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
+        if a == "--" {
+            break;
+        }
         if a == "--json" {
             json = true;
         } else if a == "--lang" {
@@ -555,15 +562,21 @@ fn parse_interop_sub(
 ) -> Result<Command, CliError> {
     let mut file: Option<PathBuf> = None;
     let mut max_mb: u64 = 512;
+    let mut after_dd = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if a == "--max-uncompressed-mb" {
+        if !after_dd && a == "--" {
+            after_dd = true;
+            i += 1;
+            continue;
+        }
+        if !after_dd && a == "--max-uncompressed-mb" {
             let v = next_val(args, &mut i, a, lang, json)?;
             max_mb = parse_usize_opt(v, a, lang, json)? as u64;
-        } else if let Some(v) = a.strip_prefix("--max-uncompressed-mb=") {
+        } else if !after_dd && let Some(v) = a.strip_prefix("--max-uncompressed-mb=") {
             max_mb = parse_usize_opt(v, "--max-uncompressed-mb", lang, json)? as u64;
-        } else if a.starts_with('-') {
+        } else if !after_dd && a.starts_with('-') {
             return Err(reject_unknown(a, lang, json));
         } else if file.is_none() {
             file = Some(PathBuf::from(a));
@@ -600,10 +613,16 @@ fn parse_roundtrip_sub(
     let mut plate = 1_i32;
     let mut slicer_bin = None;
     let mut fail_on_dropped_keys = true;
+    let mut after_dd = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if a == "--plate" {
+        if !after_dd && a == "--" {
+            after_dd = true;
+            i += 1;
+            continue;
+        }
+        if !after_dd && a == "--plate" {
             let v = next_val(args, &mut i, a, lang, json)?;
             plate = parse_i32_opt(v, a, lang, json)?;
             if plate < 1 {
@@ -612,7 +631,7 @@ fn parse_roundtrip_sub(
                     json,
                 ));
             }
-        } else if let Some(v) = a.strip_prefix("--plate=") {
+        } else if !after_dd && let Some(v) = a.strip_prefix("--plate=") {
             plate = parse_i32_opt(v, "--plate", lang, json)?;
             if plate < 1 {
                 return Err(CliError::invalid_arg(
@@ -620,14 +639,14 @@ fn parse_roundtrip_sub(
                     json,
                 ));
             }
-        } else if a == "--slicer-bin" {
+        } else if !after_dd && a == "--slicer-bin" {
             let v = next_val(args, &mut i, a, lang, json)?;
             slicer_bin = Some(PathBuf::from(v));
-        } else if let Some(v) = a.strip_prefix("--slicer-bin=") {
+        } else if !after_dd && let Some(v) = a.strip_prefix("--slicer-bin=") {
             slicer_bin = Some(PathBuf::from(v));
-        } else if a == "--allow-dropped-keys" {
+        } else if !after_dd && a == "--allow-dropped-keys" {
             fail_on_dropped_keys = false;
-        } else if a.starts_with('-') {
+        } else if !after_dd && a.starts_with('-') {
             return Err(reject_unknown(a, lang, json));
         } else if file.is_none() {
             file = Some(PathBuf::from(a));
@@ -666,21 +685,27 @@ fn parse_receipt_sub(
     let mut profile = None;
     let mut check_slicer_version = false;
     let mut slicer_bin = None;
+    let mut after_dd = false;
 
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if a == "--profile" {
+        if !after_dd && a == "--" {
+            after_dd = true;
+            i += 1;
+            continue;
+        }
+        if !after_dd && a == "--profile" {
             profile = Some(next_val(args, &mut i, a, lang, json)?.to_string());
-        } else if let Some(v) = a.strip_prefix("--profile=") {
+        } else if !after_dd && let Some(v) = a.strip_prefix("--profile=") {
             profile = Some(v.to_string());
-        } else if a == "--check-slicer-version" {
+        } else if !after_dd && a == "--check-slicer-version" {
             check_slicer_version = true;
-        } else if a == "--slicer-bin" {
+        } else if !after_dd && a == "--slicer-bin" {
             slicer_bin = Some(PathBuf::from(next_val(args, &mut i, a, lang, json)?));
-        } else if let Some(v) = a.strip_prefix("--slicer-bin=") {
+        } else if !after_dd && let Some(v) = a.strip_prefix("--slicer-bin=") {
             slicer_bin = Some(PathBuf::from(v));
-        } else if a.starts_with('-') {
+        } else if !after_dd && a.starts_with('-') {
             return Err(reject_unknown(a, lang, json));
         } else {
             pos.push(a.to_string());
@@ -722,6 +747,7 @@ fn parse_audit_sub(
     let mut package = None;
     let mut profile = None;
     let mut with_cli = false;
+    let mut roundtrip = false;
     let mut plates: Option<Vec<i32>> = None;
     let mut enclosure = None;
     let mut intent = None;
@@ -734,10 +760,24 @@ fn parse_audit_sub(
     let mut slicer_bin = None;
     let mut write_receipt = None;
     let mut today = None;
+    let mut after_dd = false;
 
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
+        if !after_dd && a == "--" {
+            after_dd = true;
+            i += 1;
+            continue;
+        }
+        if after_dd {
+            if file.is_none() {
+                file = Some(PathBuf::from(a));
+                i += 1;
+                continue;
+            }
+            return Err(reject_unknown(a, lang, json));
+        }
         let (k, inline_v) = match a.split_once('=') {
             Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
             _ => (a, None),
@@ -756,13 +796,19 @@ fn parse_audit_sub(
                 let low = v.trim().to_ascii_lowercase();
                 if !matches!(
                     low.as_str(),
-                    "universal" | "universal_preflight" | "production" | "production_strict"
+                    "universal"
+                        | "universal_preflight"
+                        | "production"
+                        | "production_strict"
+                        | "repo_production"
                 ) {
                     return Err(CliError::invalid_arg(
                         lang.pick(
-                            &format!("不支持的 --track 值: {v} (可选: universal | production)"),
                             &format!(
-                                "invalid --track value: {v} (expected: universal | production)"
+                                "不支持的 --track 值: {v} (可选: universal | universal_preflight | production | repo_production)"
+                            ),
+                            &format!(
+                                "invalid --track value: {v} (expected: universal | universal_preflight | production | repo_production)"
                             ),
                         ),
                         json,
@@ -772,7 +818,8 @@ fn parse_audit_sub(
             }
             "--package" => package = Some(take_v(&mut i)?),
             "--profile" => profile = Some(take_v(&mut i)?),
-            "--with-cli" if inline_v.is_none() => with_cli = true,
+            "--with-cli" | "--with-gcode" if inline_v.is_none() => with_cli = true,
+            "--roundtrip" if inline_v.is_none() => roundtrip = true,
             "--plates" => {
                 let v = take_v(&mut i)?;
                 let mut list = Vec::new();
@@ -853,6 +900,7 @@ fn parse_audit_sub(
         package,
         profile,
         with_cli,
+        roundtrip,
         plates,
         enclosure,
         intent,
@@ -919,15 +967,20 @@ fn parse_record_sub(
                 let v = take_v(&mut i)?;
                 rec.cal_pa_k = Some(parse_f64_opt(&v, "--pa-k", lang, json)?);
             }
-            "--nozzle-temp" => {
+            "--nozzle-temp" | "--temp" => {
                 let v = take_v(&mut i)?;
-                rec.cal_temp_c = Some(parse_f64_opt(&v, "--nozzle-temp", lang, json)?);
+                rec.cal_temp_c = Some(parse_f64_opt(&v, k, lang, json)?);
             }
             "--mvs" => {
                 let v = take_v(&mut i)?;
                 rec.cal_mvs_mm3s = Some(parse_f64_opt(&v, "--mvs", lang, json)?);
             }
-            "--verified-physical" if inline_v.is_none() => rec.cal_verified_physical = true,
+            "--verified-physical" | "--verified" if inline_v.is_none() => {
+                rec.cal_verified_physical = true;
+            }
+            "--unverified" if inline_v.is_none() => {
+                rec.cal_verified_physical = false;
+            }
             "--enclosure" => rec.enclosure_state = Some(take_v(&mut i)?),
             "--plate" => rec.build_plate = Some(take_v(&mut i)?),
             "--intent" => rec.print_intent = Some(take_v(&mut i)?),
@@ -953,6 +1006,9 @@ fn parse_record_sub(
             "--max-mvs" => {
                 let v = take_v(&mut i)?;
                 rec.custom_max_mvs = Some(parse_f64_opt(&v, "--max-mvs", lang, json)?);
+            }
+            "--fiber" if inline_v.is_none() => {
+                rec.custom_is_fiber_filled = Some(true);
             }
             "--today" => {
                 let v = take_v(&mut i)?;
@@ -1066,6 +1122,7 @@ fn parse_solve_sub(
                 let v = take_v(&mut i)?;
                 s.service_temp_c = parse_f64_opt(&v, "--service-temp", lang, json)?;
             }
+            "--intent" => s.intent = take_v(&mut i)?,
             "--enclosure" => s.enclosure_state = take_v(&mut i)?,
             "--offline" if inline_v.is_none() => s.offline = true,
             _ => {

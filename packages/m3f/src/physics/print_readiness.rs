@@ -259,7 +259,7 @@ pub fn resolve_project_root(start: Option<&Path>) -> PathBuf {
     for cand in &chain {
         let py = cand.join("pyproject.toml");
         if py.is_file()
-            && let Ok(txt) = std::fs::read_to_string(&py)
+            && let Ok(txt) = crate::io_util::read_bounded_utf8(&py, 512 * 1024)
             && txt.contains("[tool.uv.workspace]")
         {
             return cand.clone();
@@ -281,17 +281,8 @@ pub fn find_project_readiness_manifest(start: Option<&Path>) -> Option<PathBuf> 
 
 pub fn load_print_readiness_manifest(source: &Path) -> Result<PrintReadinessManifest, String> {
     let path = resolve_print_readiness_path(source);
-    let meta = std::fs::metadata(&path).map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
-    if meta.len() > MAX_READINESS_FILE_BYTES {
-        return Err(format!(
-            "{}: 文件大小 {} 超过上限 {} 字节",
-            path.display(),
-            meta.len(),
-            MAX_READINESS_FILE_BYTES
-        ));
-    }
-    let raw =
-        std::fs::read_to_string(&path).map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
+    let raw = crate::io_util::read_bounded_utf8(&path, MAX_READINESS_FILE_BYTES as usize)
+        .map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
     let val: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| format!("{}: JSON 解析失败: {e}", path.display()))?;
     if !val.is_object() {

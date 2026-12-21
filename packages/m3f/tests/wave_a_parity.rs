@@ -44,6 +44,11 @@ fn solidware_root() -> Option<PathBuf> {
             return Some(pb);
         }
     }
+    // Run heavy 16-file external corpus automatically in --release or when M3F_RUN_CORPUS=1;
+    // keep debug `cargo test --workspace` fast (~5s) for CI while preserving 100% self-contained coverage.
+    if cfg!(debug_assertions) && std::env::var("M3F_RUN_CORPUS").ok().as_deref() != Some("1") {
+        return None;
+    }
     let sibling = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())

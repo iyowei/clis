@@ -40,6 +40,11 @@ import {
   maskSecrets,
 } from './lib/homebrew-http.ts';
 import {
+  buildPreviewNativeFormulaSpec,
+  selectTargetHomebrewClis,
+  verifyRubySyntax,
+} from './lib/homebrew-native-binary.ts';
+import {
   HOMEBREW_NATIVE_TARGETS,
   type NativeTarget,
 } from './lib/homebrew-native-bundle.ts';
@@ -59,39 +64,6 @@ import { makeTmpRoot } from './lib/tmp-root.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PLACEHOLDER_SHA256 = '0'.repeat(64);
-
-function verifyRubySyntax(files: readonly string[]): void {
-  for (const file of files) {
-    const res = spawnSync('ruby', ['-c', file], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 20_000,
-    });
-    if (res.error !== undefined) {
-      throw new Error(`ruby 语法校验启动失败 (${file}): ${res.error.message}`);
-    }
-    if (res.status !== 0) {
-      throw new Error(
-        `ruby 语法校验未通过 (${file}): ${(res.stderr || res.stdout).trim()}`,
-      );
-    }
-  }
-}
-
-function selectTargetClis(
-  all: readonly DiscoveredHomebrewCli[],
-  tool?: string,
-): DiscoveredHomebrewCli[] {
-  if (tool === undefined) return all.filter((c) => c.eligible);
-  const hit = all.find((c) => c.formula === tool || c.packageName === tool);
-  if (hit === undefined) throw new Error(`工作区中未找到 CLI 工具: "${tool}"`);
-  if (!hit.eligible) {
-    throw new Error(
-      `工具 "${hit.formula}" (${hit.packageName}) 暂不符合 Homebrew 离线 Formula 条件: ${hit.skipReason ?? '未知'}`,
-    );
-  }
-  return [hit];
-}
 
 function runGit(
   cwd: string,
@@ -123,6 +95,16 @@ async function resolveSpecs(
   const specs: HomebrewFormulaSpec[] = [];
   for (const cli of targets) {
     if (mode.fromLocal) {
+      if (cli.runtime === 'native-binary') {
+        specs.push(
+          buildPreviewNativeFormulaSpec(
+            cli,
+            flags.releaseRepo,
+            PLACEHOLDER_SHA256,
+          ),
+        );
+        continue;
+      }
       if (
         cli.bundleMode === 'offline-bundle' &&
         (cli.nativeScopes?.length ?? 0) > 0
@@ -181,7 +163,11 @@ async function resolveSpecs(
 async function runGenerate(flags: HomebrewCliFlags): Promise<void> {
   assertHttpUrl(flags.registry, '--registry');
   assertSafeGithubRepo(flags.releaseRepo, '--release-repo');
-  const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);
+  const targets = selectTargetHomebrewClis(
+    discoverHomebrewClis(REPO_ROOT),
+    flags.tool,
+    flags.fromLocal,
+  );
   const specs = await resolveSpecs(targets, flags, {
     fromLocal: flags.fromLocal,
     uploadToRelease: false,
@@ -249,7 +235,7 @@ async function runBundle(flags: HomebrewCliFlags): Promise<void> {
     throw new Error('--offline-workspace-deps 仅允许配合 --from-local 使用');
   }
   const all = discoverHomebrewClis(REPO_ROOT);
-  const selected = selectTargetClis(all, flags.tool).filter(
+  const selected = selectTargetHomebrewClis(all, flags.tool).filter(
     (c) => c.bundleMode === 'offline-bundle',
   );
   if (selected.length === 0) {
@@ -322,7 +308,10 @@ async function runSync(flags: HomebrewCliFlags): Promise<void> {
   assertHttpUrl(flags.registry, '--registry');
   assertSafeGithubRepo(flags.tapRepo, '--tap-repo');
   assertSafeGithubRepo(flags.releaseRepo, '--release-repo');
-  const targets = selectTargetClis(discoverHomebrewClis(REPO_ROOT), flags.tool);
+  const targets = selectTargetHomebrewClis(
+    discoverHomebrewClis(REPO_ROOT),
+    flags.tool,
+  );
   const specs = await resolveSpecs(targets, flags, {
     fromLocal: false,
     uploadToRelease: !flags.dryRun,
