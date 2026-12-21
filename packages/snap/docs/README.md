@@ -2,13 +2,15 @@
 
 > 文档类型: 产品级文档入口 (两级分层规则见[文档分层协议](../../../docs/designs/docs-layering.md) 与 [ADR 0042](../../../docs/adrs/0042-rust-workspace-and-native-cli-ecosystem.md))
 
-`snap` 是基于 Rust 编写的开源跨平台 (macOS / Windows / Linux) 轻量级截图与标注 CLI 工具: 主打**全局快捷键 + CLI 零常驻秒启** (同时预留可选轻守护模式), 内置冻结全屏遮罩、像素十字准星、Z-order 窗口自动吸附高亮以及基于双层插件架构的可扩展浮动 Toolbar (画箭头、马赛克、外部 OCR/图床/AI 动作流水线)。
+`snap` 是基于 Rust 编写的开源跨平台 (macOS / Windows / Linux) 轻量截图与标注 CLI 工具: 通过**全局快捷键或命令行按需启动** (支持可选热待机模式), 内置冻结全屏遮罩、像素十字准星、窗口自动吸附高亮以及可扩展的双层浮动工具栏插件 (箭头、马赛克、外部 OCR/图床等自定义动作)。
 
 ## 技术栈与前置要求 (Prerequisites)
 
-- **macOS 实现技术栈**: Rust (核心引擎 / `winit` / `Metal` / `tiny-skia` / 18 个内置插件 / 通过 `objc2` 与原生 FFI 直调 ScreenCaptureKit、CoreGraphics、CoreText、QuartzCore、Accelerate `vImage`、ImageIO、Vision、Accessibility 系统框架, macOS 零 `xcap`/`fontdue`/`arboard` 依赖) + 少量 Swift (原生 `ScreenCaptureKit` 抓屏与全局快捷键桥接 `SnapMacosBridge.swift`、SwiftUI 原生偏好设置 `SnapSettingsUI.swift` 与 `#[repr(C)]` FFI 驱动的角落导出进度悬浮窗 `SnapExportHudUI.swift`, 由 macOS-only `build.rs` 静态编入单一二进制, 运行时 0 第三方动态库)。
+- **macOS 实现技术栈**:
+  - Rust 核心引擎: `winit` / `Metal` / `tiny-skia` 与 18 个内置插件, 通过 `objc2` 与原生 FFI 直调 ScreenCaptureKit、CoreGraphics、CoreText、QuartzCore、Accelerate `vImage`、ImageIO、Vision、Accessibility 系统框架 (macOS 零 `xcap`/`fontdue`/`arboard` 依赖);
+  - Swift 原生薄壳: `ScreenCaptureKit` 抓屏与全局快捷键桥接 (`SnapMacosBridge.swift`)、SwiftUI 原生偏好设置 (`SnapSettingsUI.swift`) 与 `#[repr(C)]` FFI 驱动的角落导出进度浮窗 (`SnapExportHudUI.swift`), 由 macOS-only `build.rs` 静态编入单一二进制, 运行时零第三方动态库。
 - **macOS 运行时最低兼容 (Runtime Prerequisites)**:
-  - 核心截图 (`ScreenCaptureKit` `SCScreenshotManager`) / 标注 / CLI / 极速热待机 / 原生 SwiftUI 偏好设置与导出 HUD: **macOS 14.0 (Sonoma)+** (`arm64` / `x86_64`);
+  - 核心截图 (`ScreenCaptureKit` `SCScreenshotManager`) / 标注 / CLI / 热待机 / 原生 SwiftUI 偏好设置与导出 HUD: **macOS 14.0 (Sonoma)+** (`arm64` / `x86_64`);
   - 本地离线 OCR (`VNRecognizeTextRequest` Accurate, Vision Revision 3 中英混排): **macOS 14.0+**;
   - 系统权限: 屏幕录制 (**必需**, 授权给实际启动 `snap` 的宿主 `.app`, 如 `Ghostty.app` / `Karabiner-Console-User-Server.app`); 辅助功能 / 设备控制和数据访问 (**可选**, 仅 `Tab` 元素吸附与长截图自动滚动需要)。
 - **源码构建依赖 (Build Prerequisites)**:
@@ -22,7 +24,7 @@
 | [系统架构与跨平台后端设计](designs/snap-architecture.md)                                       | 产品定位、双运行模式、冻结全屏引擎、多屏 DPI 坐标、三端 PAL 后端、CLI 命令面与分阶段路线图                                                 |
 | [双层 Toolbar 插件协议规范](designs/plugin-protocol.md)                                        | A 层交互画布插件 (`CanvasToolPlugin` / WASM DrawList, 含箭头与马赛克首版规约) 与 B 层外部 CLI 动作协议                                     |
 | [macOS 唤醒耗时、图像编码器与离线 OCR 实测基准](designs/macos-latency-and-codec-benchmarks.md) | `<= 36ms` 唤醒耗时瀑布与裸机烤机、`ImageIO` 硬件媒体引擎与无损编码器选型、Apple Vision 4K 瓦片与马克笔像素精修、Rust vs Swift 六项性能压测 |
-| [性能、内存稳态与安全加固设计](designs/performance-and-stability-hardening.md)                 | macOS `xzone` 匿名 `mmap` 像素缓冲、有序 GPU/WindowServer 卸载、120Hz 增量合成与 5 大纵深安全防御矩阵                                      |
+| [性能、内存稳态与安全加固设计](designs/performance-and-stability-hardening.md)                 | macOS `xzone` 匿名 `mmap` 像素缓冲、有序 GPU/WindowServer 卸载、120Hz 增量合成与多层安全加固                                               |
 
 ## 产品 ADR
 
