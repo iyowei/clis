@@ -55,6 +55,25 @@ struct ControllerIvars {
     state: RefCell<HistoryState>,
 }
 
+fn stop_history_runloop(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    app.stop(None);
+    // 投递唤醒事件确保 AppKit `app.run()` 立即返回, 避免关窗后需等下一次鼠标移动才退出
+    if let Some(ev) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+        objc2_app_kit::NSEventType::ApplicationDefined,
+        NSPoint::ZERO,
+        objc2_app_kit::NSEventModifierFlags::empty(),
+        0.0,
+        0,
+        None,
+        0,
+        0,
+        0,
+    ) {
+        app.postEvent_atStart(&ev, true);
+    }
+}
+
 define_class!(
     #[unsafe(super(NSWindow))]
     #[thread_kind = MainThreadOnly]
@@ -71,8 +90,7 @@ define_class!(
         fn key_down(&self, event: &NSEvent) {
             if event.keyCode() == 53 {
                 self.close();
-                let mtm = MainThreadMarker::from(self);
-                NSApplication::sharedApplication(mtm).stop(None);
+                stop_history_runloop(MainThreadMarker::from(self));
             }
         }
     }
@@ -102,11 +120,14 @@ define_class!(
     impl HistoryController {
         #[unsafe(method(onClose:))]
         fn on_close(&self, _sender: &AnyObject) {
-            let mut st = self.ivars().state.borrow_mut();
-            if let Some(w) = st.window.take() {
-                w.close();
-            }
-            NSApplication::sharedApplication(st.mtm).stop(None);
+            let mtm = {
+                let mut st = self.ivars().state.borrow_mut();
+                if let Some(w) = st.window.take() {
+                    w.close();
+                }
+                st.mtm
+            };
+            stop_history_runloop(mtm);
         }
 
         #[unsafe(method(onClearAll:))]
@@ -140,9 +161,14 @@ define_class!(
         #[unsafe(method(onPinCard:))]
         fn on_pin_card(&self, sender: &NSButton) {
             let idx = sender.tag().max(0) as usize;
-            let (entry, locale) = {
+            let (entry, locale, primary_h, screen_scale) = {
                 let st = self.ivars().state.borrow();
-                (st.entries.get(idx).cloned(), st.locale)
+                let main_scr = NSScreen::mainScreen(st.mtm);
+                let ph = main_scr.as_ref().map_or(900.0, |s| s.frame().size.height);
+                let sc = main_scr
+                    .as_ref()
+                    .map_or(2.0, |s| s.backingScaleFactor().max(1.0));
+                (st.entries.get(idx).cloned(), st.locale, ph, sc)
             };
             if let Some(ent) = entry {
                 // 将历史大图解码与钉选临时文件落盘移至后台工作线程, 点击响应 0ms 不阻塞 UI
@@ -150,7 +176,7 @@ define_class!(
                     .name("snap-hist-pin".to_string())
                     .spawn(move || {
                         if let Some((w, h, rgba, _bytes, fmt)) = decode_history_entry(&ent) {
-                            spawn_pin_from_history(w, h, &rgba, fmt, locale);
+                            spawn_pin_from_history(w, h, &rgba, fmt, locale, primary_h, screen_scale);
                         }
                     });
             }
@@ -246,24 +272,26 @@ impl HistoryController {
             return;
         }
 
+        let root_opt = history_root_dir();
         for (i, entry) in entries.iter().enumerate() {
             let cx = CARD_GAP + (i as f64) * (CARD_W + CARD_GAP);
-            let card = NSView::initWithFrame(
-                NSView::alloc(mtm),
-                NSRect::new(NSPoint::new(cx, 6.0), NSSize::new(CARD_W, CARD_H)),
-            );
+            // 使用 `HistoryFlippedView` 保持卡片内自上而下坐标系与父容器一致 (避免缩略图/按钮上下倒置)
+            let card: Retained<HistoryFlippedView> = unsafe {
+                msg_send![
+                    HistoryFlippedView::alloc(mtm),
+                    initWithFrame: NSRect::new(NSPoint::new(cx, 6.0), NSSize::new(CARD_W, CARD_H))
+                ]
+            };
             card.setWantsLayer(true);
             if let Some(layer) = card.layer() {
                 layer.setCornerRadius(10.0);
                 unsafe {
                     layer.setCornerCurve(kCACornerCurveContinuous);
                 }
-                let bg = NSColor::whiteColor()
-                    .colorWithAlphaComponent(0.08)
+                let bg = NSColor::controlBackgroundColor()
+                    .colorWithAlphaComponent(0.36)
                     .CGColor();
-                let border = NSColor::whiteColor()
-                    .colorWithAlphaComponent(0.16)
-                    .CGColor();
+                let border = NSColor::separatorColor().CGColor();
                 layer.setBackgroundColor(Some(&bg));
                 layer.setBorderColor(Some(&border));
                 layer.setBorderWidth(0.75);
@@ -282,14 +310,12 @@ impl HistoryController {
                 .get(&entry.id)
                 .cloned();
             let img_opt = cached_img.or_else(|| {
-                let thumb_p = if entry.thumb_path.exists() {
-                    &entry.thumb_path
-                } else {
-                    &entry.image_path
-                };
+                let root = root_opt.as_deref()?;
+                let safe_p = safe_history_item_path(root, &entry.thumb_path)
+                    .or_else(|| safe_history_item_path(root, &entry.image_path))?;
                 let loaded = NSImage::initWithContentsOfFile(
                     NSImage::alloc(),
-                    &NSString::from_str(&thumb_p.display().to_string()),
+                    &NSString::from_str(&safe_p.display().to_string()),
                 )?;
                 self.ivars()
                     .state
@@ -306,13 +332,14 @@ impl HistoryController {
             let del_btn = make_card_btn(
                 mtm,
                 "×",
-                CARD_W - 28.0,
-                8.0,
-                22.0,
+                CARD_W - 34.0,
+                6.0,
+                28.0,
                 i as isize,
                 self,
                 sel!(onDeleteCard:),
             );
+            del_btn.setBezelStyle(NSBezelStyle::AccessoryBarAction);
             del_btn.setToolTip(Some(&NSString::from_str(v6.history_delete)));
             card.addSubview(&del_btn);
 
@@ -342,9 +369,9 @@ impl HistoryController {
             let copy_b = make_card_btn(
                 mtm,
                 v6.history_copy,
-                8.0,
-                160.0,
-                52.0,
+                6.0,
+                164.0,
+                56.0,
                 i as isize,
                 self,
                 sel!(onCopyCard:),
@@ -352,9 +379,9 @@ impl HistoryController {
             let pin_b = make_card_btn(
                 mtm,
                 v6.history_pin,
-                64.0,
-                160.0,
-                50.0,
+                65.0,
+                164.0,
+                52.0,
                 i as isize,
                 self,
                 sel!(onPinCard:),
@@ -362,8 +389,8 @@ impl HistoryController {
             let rev_b = make_card_btn(
                 mtm,
                 if locale.is_zh() { "目录" } else { "Show" },
-                118.0,
-                160.0,
+                120.0,
+                164.0,
                 60.0,
                 i as isize,
                 self,
@@ -428,9 +455,7 @@ pub fn run_history_window(locale: Locale) -> Result<(), String> {
             layer.setCornerCurve(kCACornerCurveContinuous);
         }
         layer.setMasksToBounds(true);
-        let border = NSColor::whiteColor()
-            .colorWithAlphaComponent(0.22)
-            .CGColor();
+        let border = NSColor::separatorColor().CGColor();
         layer.setBorderColor(Some(&border));
         layer.setBorderWidth(1.0);
     }
@@ -537,12 +562,30 @@ type DecodedHistoryEntry = (u32, u32, Vec<u8>, Vec<u8>, OutputFormat);
 
 const MAX_HISTORY_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
+fn read_history_bytes_nofollow(path: &std::path::Path, max_bytes: u64) -> Option<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let mut raw = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut raw).ok()?;
+    if raw.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(raw)
+}
+
 fn decode_history_entry(entry: &HistoryEntry) -> Option<DecodedHistoryEntry> {
     let fmt = format_from_str(&entry.format);
     let root = history_root_dir()?;
     if let Some(safe_img) = safe_history_item_path(&root, &entry.image_path)
-        && std::fs::metadata(&safe_img).is_ok_and(|m| m.len() <= MAX_HISTORY_FILE_BYTES)
-        && let Ok(raw_bytes) = std::fs::read(&safe_img)
+        && let Some(raw_bytes) = read_history_bytes_nofollow(&safe_img, MAX_HISTORY_FILE_BYTES)
     {
         if fmt == OutputFormat::Png
             && let Ok(img) = image::load_from_memory(&raw_bytes)
@@ -573,17 +616,22 @@ fn decode_history_entry(entry: &HistoryEntry) -> Option<DecodedHistoryEntry> {
         }
     }
     let safe_thumb = safe_history_item_path(&root, &entry.thumb_path)?;
-    if std::fs::metadata(&safe_thumb).is_ok_and(|m| m.len() > MAX_HISTORY_FILE_BYTES) {
-        return None;
-    }
-    let thumb_bytes = std::fs::read(&safe_thumb).ok()?;
+    let thumb_bytes = read_history_bytes_nofollow(&safe_thumb, MAX_HISTORY_FILE_BYTES)?;
     let img = image::load_from_memory(&thumb_bytes).ok()?;
     let rgba = img.into_rgba8();
     let (w, h) = rgba.dimensions();
     Some((w, h, rgba.into_raw(), thumb_bytes, OutputFormat::Png))
 }
 
-fn spawn_pin_from_history(w: u32, h: u32, rgba: &[u8], fmt: OutputFormat, locale: Locale) {
+fn spawn_pin_from_history(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    fmt: OutputFormat,
+    locale: Locale,
+    primary_h: f64,
+    screen_scale: f64,
+) {
     let cfg = load_config();
     let pin_lossless = RuntimeSessionConfig::resolve(&cfg, None, None, false)
         .ok()
@@ -594,15 +642,30 @@ fn spawn_pin_from_history(w: u32, h: u32, rgba: &[u8], fmt: OutputFormat, locale
         std::process::id(),
         short_id()
     ));
-    if write_pin_raw_rgba_v2(&tmp_path, w, h, pin_lossless, fmt, false, 1.0, rgba).is_err() {
+    if write_pin_raw_rgba_v2(
+        &tmp_path,
+        w,
+        h,
+        pin_lossless,
+        fmt,
+        false,
+        screen_scale as f32,
+        rgba,
+    )
+    .is_err()
+    {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
         let _ = std::fs::remove_file(&tmp_path);
         return;
     };
-    let disp_w = f64::from(w).clamp(120.0, 900.0);
-    let disp_h = f64::from(h).clamp(80.0, 700.0);
+    // 按真实 Retina 缩放换算逻辑尺寸并等比缩放至合理窗口范围, 绝不拉伸变形
+    let logical_w = (f64::from(w) / screen_scale.max(1.0)).max(64.0);
+    let logical_h = (f64::from(h) / screen_scale.max(1.0)).max(64.0);
+    let fit_ratio = (760.0 / logical_w).min(600.0 / logical_h).min(1.0);
+    let disp_w = (logical_w * fit_ratio).round().max(120.0);
+    let disp_h = (logical_h * fit_ratio).round().max(80.0);
     let mut cmd = ProcessCommand::new(exe);
     cmd.args([
         "_pin",
@@ -611,7 +674,7 @@ fn spawn_pin_from_history(w: u32, h: u32, rgba: &[u8], fmt: OutputFormat, locale
         "140",
         &disp_w.to_string(),
         &disp_h.to_string(),
-        "900",
+        &primary_h.to_string(),
         "--lang",
         locale.as_str(),
     ]);
@@ -635,5 +698,7 @@ fn spawn_pin_from_history(w: u32, h: u32, rgba: &[u8], fmt: OutputFormat, locale
             let _ = rx.recv_timeout(Duration::from_millis(300));
         }
         crate::export_queue::reap_detached_child(child);
+    } else {
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

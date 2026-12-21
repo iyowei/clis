@@ -71,7 +71,7 @@ fn rasterize_emoji_pixmap(emoji: &str, size_px: u32) -> Option<Pixmap> {
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{
-        NSBitmapFormat, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSFont, NSFontAttributeName,
+        NSBitmapFormat, NSBitmapImageRep, NSColorSpace, NSFont, NSFontAttributeName,
         NSGraphicsContext, NSStringDrawing,
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -83,8 +83,9 @@ fn rasterize_emoji_pixmap(emoji: &str, size_px: u32) -> Option<Pixmap> {
         let dim_isize = dim as isize;
         let bpr = dim_isize.checked_mul(4)?;
 
+        let cs_name = NSString::from_str("NSCalibratedRGBColorSpace");
         // SAFETY: `planes = null_mut()` 指示 Cocoa 自建 8bpc RGBA 预乘缓冲区 (`dim * dim`).
-        let rep: Retained<NSBitmapImageRep> = unsafe {
+        let raw_rep: Retained<NSBitmapImageRep> = unsafe {
             NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
                 NSBitmapImageRep::alloc(),
                 std::ptr::null_mut(),
@@ -94,12 +95,15 @@ fn rasterize_emoji_pixmap(emoji: &str, size_px: u32) -> Option<Pixmap> {
                 4,
                 true,
                 false,
-                NSCalibratedRGBColorSpace,
+                &cs_name,
                 NSBitmapFormat::empty(),
                 bpr,
                 32,
             )?
         };
+        let rep = raw_rep
+            .bitmapImageRepByRetaggingWithColorSpace(&NSColorSpace::sRGBColorSpace())
+            .unwrap_or(raw_rep);
 
         let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
         let dim_f64 = f64::from(dim_u32);

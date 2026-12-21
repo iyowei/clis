@@ -223,7 +223,11 @@ pub fn read_pin_input(path: &Path) -> Result<PinImageInput, String> {
             lossless_level: level,
             output_format,
             downscale_2x,
-            source_scale: source_scale.max(1.0),
+            source_scale: if source_scale.is_finite() {
+                source_scale.clamp(1.0, 16.0)
+            } else {
+                1.0
+            },
             pre_encoded_png: None,
         });
     }
@@ -259,7 +263,15 @@ pub fn read_pin_input(path: &Path) -> Result<PinImageInput, String> {
     if raw.len() > MAX_PIN_BYTES {
         return Err("pin PNG input exceeds maximum allowed size".to_string());
     }
-    let dyn_img = image::load_from_memory_with_format(&raw, image::ImageFormat::Png)
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(&raw), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PIN_DIM);
+    limits.max_image_height = Some(MAX_PIN_DIM);
+    limits.max_alloc = Some(MAX_PIN_BYTES as u64);
+    reader.limits(limits);
+    let dyn_img = reader
+        .decode()
         .map_err(|e| format!("failed to decode pin PNG: {e}"))?;
     let rgba_img = dyn_img.to_rgba8();
     let (w, h) = rgba_img.dimensions();

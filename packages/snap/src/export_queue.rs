@@ -1094,6 +1094,36 @@ fn execute_export_job(
     manifest: &QueuedJobManifest,
     threads_per_job: usize,
 ) -> Result<ExecutedExportInfo, String> {
+    let job_started = Instant::now();
+    let res = execute_export_job_inner(spool_dir, manifest, threads_per_job);
+    match &res {
+        Ok(info) => {
+            crate::telemetry::track(crate::telemetry::TelemetryEvent::ExportJobCompleted {
+                format: manifest.format.as_str(),
+                lossless: manifest.lossless_level.as_str(),
+                saved_pct: i64::from(info.saved_pct.unwrap_or(0)),
+                duration_ms: u64::try_from(job_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                ok: true,
+            });
+        }
+        Err(_) => {
+            crate::telemetry::track(crate::telemetry::TelemetryEvent::ExportJobCompleted {
+                format: manifest.format.as_str(),
+                lossless: manifest.lossless_level.as_str(),
+                saved_pct: 0,
+                duration_ms: u64::try_from(job_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                ok: false,
+            });
+        }
+    }
+    res
+}
+
+fn execute_export_job_inner(
+    spool_dir: &Path,
+    manifest: &QueuedJobManifest,
+    threads_per_job: usize,
+) -> Result<ExecutedExportInfo, String> {
     let safe_rgba = safe_spool_artifact_path(spool_dir, &manifest.rgba_path, ".rgba")?;
     let raw_rgba = read_regular_file_nofollow(&safe_rgba, MAX_SPOOL_RGBA_BYTES)?;
     let (w, h, rgba) = downscale_retina_if_enabled(
@@ -1182,7 +1212,12 @@ fn run_queue_coordinator<F>(
     loop {
         // 1. 扫描 spool 目录新投递的 `.job.json` (按零填充毫秒时间戳自然 FIFO 排序)
         for job_path in list_pending_job_files(&spool_dir) {
-            let Ok(raw) = fs::read_to_string(&job_path) else {
+            let Ok(raw_bytes) =
+                read_regular_file_nofollow(&job_path, crate::i18n::MAX_CONFIG_BYTES)
+            else {
+                continue;
+            };
+            let Ok(raw) = String::from_utf8(raw_bytes) else {
                 continue;
             };
             match serde_json::from_str::<QueuedJobManifest>(&raw) {

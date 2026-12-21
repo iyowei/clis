@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// 单实例交互锁 (当已有活跃 `snap` 截图会话持锁时立即拒绝重复触发, 绝不叠出多套遮罩或强杀正在编辑中的截图).
@@ -21,8 +21,21 @@ fn write_lock_pid(file: &mut File) {
 fn lock_path_for_uid(base: &str) -> PathBuf {
     #[cfg(unix)]
     {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
         // SAFETY: POSIX `geteuid()` 无副作用.
         let uid = unsafe { libc::geteuid() };
+        let dir = env::temp_dir().join(format!("snap-runtime-{uid}"));
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true).mode(0o700);
+        let _ = b.create(&dir);
+        if let Ok(meta) = std::fs::symlink_metadata(&dir)
+            && !meta.file_type().is_symlink()
+            && meta.is_dir()
+            && meta.uid() == uid
+        {
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            return dir.join(format!("{base}.lock"));
+        }
         env::temp_dir().join(format!("{base}-{uid}.lock"))
     }
     #[cfg(not(unix))]
@@ -39,8 +52,23 @@ fn open_private_lock(path: &Path) -> Result<File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    opts.open(path)
-        .map_err(|e| format!("failed to open lock file {}: {e}", path.display()))
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("failed to open lock file {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("failed to stat lock file {}: {e}", path.display()))?;
+        // SAFETY: POSIX `geteuid()` 无副作用.
+        let my_uid = unsafe { libc::geteuid() };
+        if !meta.is_file() || meta.uid() != my_uid {
+            return Err(format!("refusing untrusted lock file {}", path.display()));
+        }
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
 }
 
 impl SingleInstanceLock {
@@ -114,10 +142,10 @@ impl SettingsInstanceLock {
             if rc != 0 {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                    let pid = std::fs::read_to_string(lock_path)
-                        .ok()
-                        .and_then(|s| s.trim().parse::<i32>().ok())
-                        .filter(|&p| p > 1);
+                    let mut raw = String::new();
+                    let _ = file.seek(SeekFrom::Start(0));
+                    let _ = (&file).take(32).read_to_string(&mut raw);
+                    let pid = raw.trim().parse::<i32>().ok().filter(|&p| p > 1);
                     return Ok(SettingsLockOutcome::AlreadyRunning(pid));
                 }
                 return Err(format!("settings flock failed: {err}"));

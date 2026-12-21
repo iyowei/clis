@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import SwiftUI
 
 // MARK: - Zero-Allocation #[repr(C)] FFI Types & Entry Point
@@ -40,7 +41,7 @@ public func snapExportHudRun(
     _ onCardClick: SnapExportHudClickFn?,
     _ ctx: UnsafeMutableRawPointer?
 ) -> Int32 {
-    guard #available(macOS 13.0, *) else {
+    guard #available(macOS 14.0, *) else {
         return 1
     }
     guard let pollFn = pollState,
@@ -174,37 +175,41 @@ private let deliverSnapshotTrampoline: SnapExportHudDeliverFn = { deliverCtx, sn
 
 // MARK: - Non-Activating Panel & Store
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private final class NonActivatingHudPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 @MainActor
-private final class ExportHudStore: ObservableObject {
+@Observable
+private final class ExportHudStore {
     static let maxVisibleCards = 6
     static let cardWidth: CGFloat = 296
     static let cardHeight: CGFloat = 68
     static let cardSpacing: CGFloat = 8
     static let pillHeight: CGFloat = 26
-    static let panelMargin: CGFloat = 10
-    static let screenInset: CGFloat = 16
+    // 留足 16pt 边距以完整容纳卡片向下延伸 14pt 的柔和投影, 避免窗口底边硬裁切
+    static let panelMargin: CGFloat = 16
+    static let screenInset: CGFloat = 18
 
-    @Published private(set) var visibleJobs: [ExportHudJob] = []
-    @Published private(set) var overflowLabel: String = ""
-    @Published private(set) var thumbnails: [String: NSImage] = [:]
+    private(set) var visibleJobs: [ExportHudJob] = []
+    private(set) var overflowLabel: String = ""
+    private(set) var thumbnails: [String: NSImage] = [:]
 
-    private let pollState: SnapExportHudPollFn
-    private let onCardClick: SnapExportHudClickFn
-    private let ctx: UnsafeMutableRawPointer?
-    private let deliveryBox = DeliveryBox()
-    private var lastSeenVersion: UInt64 = 0
+    @ObservationIgnored private let pollState: SnapExportHudPollFn
+    @ObservationIgnored private let onCardClick: SnapExportHudClickFn
+    @ObservationIgnored private var ctx: UnsafeMutableRawPointer?
+    @ObservationIgnored private var isInvalidated: Bool = false
+    @ObservationIgnored private let deliveryBox = DeliveryBox()
+    @ObservationIgnored private var lastSeenVersion: UInt64 = 0
+    @ObservationIgnored private var loadingThumbIds: Set<String> = []
 
-    weak var panel: NSPanel?
-    private var pollTimer: Timer?
-    private(set) var isClosing: Bool = false
-    private var hasShownPanel: Bool = false
+    @ObservationIgnored weak var panel: NSPanel?
+    @ObservationIgnored private var pollTimer: Timer?
+    @ObservationIgnored private(set) var isClosing: Bool = false
+    @ObservationIgnored private var hasShownPanel: Bool = false
 
     init(
         pollState: @escaping SnapExportHudPollFn,
@@ -218,6 +223,12 @@ private final class ExportHudStore: ObservableObject {
 
     deinit {
         pollTimer?.invalidate()
+    }
+
+    func invalidate() {
+        isInvalidated = true
+        ctx = nil
+        stopPolling()
     }
 
     func startPolling() {
@@ -236,14 +247,14 @@ private final class ExportHudStore: ObservableObject {
     }
 
     func handleCardClick(_ job: ExportHudJob) {
-        guard job.status == .done, !job.outputPath.isEmpty else { return }
+        guard !isInvalidated, let ctx, job.status == .done, !job.outputPath.isEmpty else { return }
         job.id.withCString { cStr in
             onCardClick(ctx, cStr)
         }
     }
 
     private func pollOnce() {
-        guard !isClosing else { return }
+        guard !isClosing, !isInvalidated, let ctx else { return }
         deliveryBox.snapshot = nil
         let boxPtr = Unmanaged.passUnretained(deliveryBox).toOpaque()
         pollState(ctx, lastSeenVersion, deliverSnapshotTrampoline, boxPtr)
@@ -290,9 +301,21 @@ private final class ExportHudStore: ObservableObject {
         for existingId in thumbnails.keys where !activeIds.contains(existingId) {
             thumbnails.removeValue(forKey: existingId)
         }
-        for job in jobs where thumbnails[job.id] == nil && !job.thumbPath.isEmpty {
-            if let img = NSImage(contentsOfFile: job.thumbPath) {
-                thumbnails[job.id] = img
+        loadingThumbIds = loadingThumbIds.intersection(activeIds)
+        for job in jobs
+        where thumbnails[job.id] == nil && !loadingThumbIds.contains(job.id) && !job.thumbPath.isEmpty {
+            let jobId = job.id
+            let path = job.thumbPath
+            loadingThumbIds.insert(jobId)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let img = NSImage(contentsOfFile: path)
+                DispatchQueue.main.async {
+                    guard let self, !self.isInvalidated else { return }
+                    self.loadingThumbIds.remove(jobId)
+                    if let img, self.visibleJobs.contains(where: { $0.id == jobId }) {
+                        self.thumbnails[jobId] = img
+                    }
+                }
             }
         }
     }
@@ -308,7 +331,11 @@ private final class ExportHudStore: ObservableObject {
 
     private func updatePanelFrame(animated: Bool) {
         guard let panel else { return }
-        let screen = NSScreen.main ?? NSScreen.screens.first
+        // 优先锚定当前光标所在显示器 (多屏副屏截图时浮窗就近弹出, 不偏回主屏)
+        let cursorPt = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(cursorPt) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let sz = targetPanelSize()
         let origin = NSPoint(
@@ -363,7 +390,7 @@ private final class ExportHudStore: ObservableObject {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 @MainActor
 private func stopEventLoopCleanly() {
     let app = NSApplication.shared
@@ -383,7 +410,7 @@ private func stopEventLoopCleanly() {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 @MainActor
 private func runFloatingExportHud(
     pollState: @escaping SnapExportHudPollFn,
@@ -435,15 +462,15 @@ private func runFloatingExportHud(
             app.run()
         }
     }
-    store.stopPolling()
+    store.invalidate()
     return 0
 }
 
 // MARK: - SwiftUI Floating Corner HUD Views
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct ExportHudStackView: View {
-    @ObservedObject var store: ExportHudStore
+    var store: ExportHudStore
 
     var body: some View {
         VStack(alignment: .trailing, spacing: ExportHudStore.cardSpacing) {
@@ -483,7 +510,7 @@ private struct ExportHudStackView: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct ExportHudCardView: View {
     let job: ExportHudJob
     let thumbnail: NSImage?
@@ -538,7 +565,13 @@ private struct ExportHudCardView: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onHover { hovering in
             isHovered = hovering
+            if hovering && isDoneClickable {
+                NSCursor.pointingHand.push()
+            } else {
+                NSCursor.pop()
+            }
         }
+        .help(isDoneClickable ? job.outputPath : "")
         .onTapGesture {
             if isDoneClickable {
                 onTap()

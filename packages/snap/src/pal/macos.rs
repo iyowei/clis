@@ -825,6 +825,7 @@ pub fn copy_image_to_clipboard_macos(
                         return Ok(());
                     }
                 }
+                let _ = std::fs::remove_file(&temp_path);
             }
             pb.clearContents();
         }
@@ -848,11 +849,13 @@ pub fn copy_image_to_clipboard_macos(
 
 fn write_temp_clipboard_image(bytes: &[u8], ext: &str) -> Option<PathBuf> {
     use std::io::Write;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
     let uid = unsafe { libc::geteuid() };
     let dir = std::env::temp_dir().join(format!("snap-clip-{uid}"));
-    std::fs::create_dir_all(&dir).ok()?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(&dir).ok()?;
     let meta = std::fs::symlink_metadata(&dir).ok()?;
     if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
         return None;
@@ -1612,12 +1615,26 @@ pub fn capture_macos_rect_rgba_into(
     Some((w, h))
 }
 
-static CACHED_MAC_GEOMS: Mutex<Option<(Vec<u32>, Vec<MacDisplayGeometry>)>> = Mutex::new(None);
+type DisplayGeomKey = (u32, u32, u32);
+type CachedMacGeoms = (Vec<DisplayGeomKey>, Vec<MacDisplayGeometry>);
+static CACHED_MAC_GEOMS: Mutex<Option<CachedMacGeoms>> = Mutex::new(None);
 
 fn cached_macos_display_geometries(active_ids: &[u32]) -> Vec<MacDisplayGeometry> {
+    let key: Vec<(u32, u32, u32)> = active_ids
+        .iter()
+        .map(|&did| {
+            // SAFETY: 只读查询显示器当前逻辑边界宽高, 缩放档位变化时自动失效旧几何缓存.
+            let b = unsafe { CGDisplayBounds(did) };
+            (
+                did,
+                b.size.width.round().max(0.0) as u32,
+                b.size.height.round().max(0.0) as u32,
+            )
+        })
+        .collect();
     if let Ok(guard) = CACHED_MAC_GEOMS.lock()
-        && let Some((ref ids, ref geoms)) = *guard
-        && ids.as_slice() == active_ids
+        && let Some((ref cached_key, ref geoms)) = *guard
+        && *cached_key == key
     {
         return geoms.clone();
     }
@@ -1625,7 +1642,7 @@ fn cached_macos_display_geometries(active_ids: &[u32]) -> Vec<MacDisplayGeometry
     if !geoms.is_empty()
         && let Ok(mut guard) = CACHED_MAC_GEOMS.lock()
     {
-        *guard = Some((active_ids.to_vec(), geoms.clone()));
+        *guard = Some((key, geoms.clone()));
     }
     geoms
 }
@@ -1789,12 +1806,14 @@ fn capture_macos_cg_displays_impl(
         )
     };
 
+    // 立即把所有非空 retained `CGImageRef` 纳入 RAII 托管, 任何部分失败早退都不会泄漏剩余屏幕的 IOSurface/VRAM
+    let mut guarded_imgs: Vec<Option<CfGuard>> = out_imgs
+        .into_iter()
+        .map(|p| (!p.is_null()).then_some(CfGuard(p)))
+        .collect();
+
     if captured_count <= 0 {
-        for img in out_imgs {
-            if !img.is_null() {
-                unsafe { CFRelease(img) };
-            }
-        }
+        drop(guarded_imgs);
         if !has_screen_recording_permission() {
             let _ = request_screen_recording_permission();
             return Err("Screen Recording permission is required".to_string());
@@ -1803,11 +1822,10 @@ fn capture_macos_cg_displays_impl(
     }
 
     let mut out = Vec::with_capacity(metas.len());
-    for (mut meta, img) in metas.into_iter().zip(out_imgs) {
-        if img.is_null() {
-            for item in out {
-                drop(item);
-            }
+    for (mut meta, guard_opt) in metas.into_iter().zip(guarded_imgs.iter_mut()) {
+        let Some(guard) = guard_opt.take() else {
+            drop(out);
+            drop(guarded_imgs);
             if !has_screen_recording_permission() {
                 let _ = request_screen_recording_permission();
                 return Err("Screen Recording permission is required".to_string());
@@ -1816,11 +1834,14 @@ fn capture_macos_cg_displays_impl(
                 "ScreenCaptureKit capture failed for display {}",
                 meta.display_id
             ));
-        }
+        };
+        let img = guard.0;
         // SAFETY: `img` 非空, 读取真实像素尺寸并校验非零.
         let (w_px, h_px) = unsafe { (CGImageGetWidth(img), CGImageGetHeight(img)) };
         if w_px == 0 || h_px == 0 {
-            unsafe { CFRelease(img) };
+            drop(guard);
+            drop(out);
+            drop(guarded_imgs);
             return Err(format!(
                 "empty CGImage captured for display {}",
                 meta.display_id
@@ -1829,6 +1850,8 @@ fn capture_macos_cg_displays_impl(
         meta.width_px = u32::try_from(w_px).unwrap_or(u32::MAX);
         meta.height_px = u32::try_from(h_px).unwrap_or(u32::MAX);
         meta.scale_factor = (f64::from(meta.width_px) / meta.width_logical.max(1.0)).max(1.0);
+        // 移交所有权给 `CapturedCgDisplay` (其 `Drop` 负责 `CFRelease`)
+        std::mem::forget(guard);
         out.push(CapturedCgDisplay {
             meta,
             cg_image: img,
@@ -2170,12 +2193,14 @@ pub fn reveal_macos_overlay_window(window: &Window, focus: bool) {
 }
 
 extern "C" fn global_esc_trampoline(ctx: *mut c_void) {
-    if ctx.is_null() {
-        return;
-    }
-    // SAFETY: `ctx` 指向由 `MacosGlobalEscMonitor` 持有的有效闭包含盒, 仅在主线程回调且早于 `Drop` 释放.
-    let cb = unsafe { &*(ctx as *const Box<dyn Fn() + Send + 'static>) };
-    cb();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ctx.is_null() {
+            return;
+        }
+        // SAFETY: `ctx` 指向由 `MacosGlobalEscMonitor` 持有的有效闭包含盒, 仅在主线程回调且早于 `Drop` 释放.
+        let cb = unsafe { &*(ctx as *const Box<dyn Fn() + Send + 'static>) };
+        cb();
+    }));
 }
 
 /// 会话级全局 `Esc` 键观察器 RAII 守卫:
@@ -2302,14 +2327,15 @@ pub fn build_snap_app_icon_image(
 ) -> Retained<objc2_app_kit::NSImage> {
     use objc2::AnyThread;
     use objc2_app_kit::{
-        NSBezierPath, NSBitmapFormat, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGradient,
+        NSBezierPath, NSBitmapFormat, NSBitmapImageRep, NSColorSpace, NSGradient,
         NSGraphicsContext, NSImage, NSImageRep, NSLineCapStyle, NSLineJoinStyle,
     };
 
     let s = size_pt.max(16.0);
     let px = (s * 2.0).round() as isize;
     let img = NSImage::initWithSize(NSImage::alloc(), NSSize::new(s, s));
-    let Some(rep) = (unsafe {
+    let srgb_name = NSString::from_str("NSCalibratedRGBColorSpace");
+    let Some(raw_rep) = (unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             std::ptr::null_mut(),
@@ -2319,7 +2345,7 @@ pub fn build_snap_app_icon_image(
             4,
             true,
             false,
-            NSDeviceRGBColorSpace,
+            &srgb_name,
             NSBitmapFormat::empty(),
             px * 4,
             32,
@@ -2327,6 +2353,10 @@ pub fn build_snap_app_icon_image(
     }) else {
         return img;
     };
+    // 显式重标 sRGB 色彩空间, 避免旧版 NSDeviceRGBColorSpace 在 Display P3 广色域屏上偏色
+    let rep = raw_rep
+        .bitmapImageRepByRetaggingWithColorSpace(&NSColorSpace::sRGBColorSpace())
+        .unwrap_or(raw_rep);
     rep.setSize(NSSize::new(s, s));
 
     let Some(ctx) = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep) else {

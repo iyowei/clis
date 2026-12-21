@@ -136,11 +136,23 @@ fn record_capture_async_to_dir(
 }
 
 fn ensure_private_dir(dir: &Path) -> Option<()> {
-    fs::create_dir_all(dir).ok()?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir).ok()?;
+        let meta = fs::symlink_metadata(dir).ok()?;
+        // SAFETY: POSIX `geteuid()` 无副作用.
+        let uid = unsafe { libc::geteuid() };
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+            return None;
+        }
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir).ok()?;
     }
     Some(())
 }
@@ -164,20 +176,24 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验历史条目引用路径严格落于 `<root>/items/` 且为非符号链接的普通文件, 防止篡改 `index.json` 任意读删.
-#[must_use]
-pub fn safe_history_item_path(root: &Path, candidate: &Path) -> Option<PathBuf> {
+fn safe_item_path_with_canon(canon_items: &Path, candidate: &Path) -> Option<PathBuf> {
     let meta = fs::symlink_metadata(candidate).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
     }
-    let canon_items = fs::canonicalize(root.join("items")).ok()?;
     let canon_cand = fs::canonicalize(candidate).ok()?;
-    if canon_cand.starts_with(&canon_items) && canon_cand != canon_items {
+    if canon_cand.starts_with(canon_items) && canon_cand != canon_items {
         Some(canon_cand)
     } else {
         None
     }
+}
+
+/// 校验历史条目引用路径严格落于 `<root>/items/` 且为非符号链接的普通文件, 防止篡改 `index.json` 任意读删.
+#[must_use]
+pub fn safe_history_item_path(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let canon_items = fs::canonicalize(root.join("items")).ok()?;
+    safe_item_path_with_canon(&canon_items, candidate)
 }
 
 fn remove_safe_item_file(root: &Path, path: &Path) {
@@ -250,15 +266,61 @@ pub fn load_entries() -> Vec<HistoryEntry> {
     history_root_dir().map_or_else(Vec::new, |r| load_entries_from_dir(&r))
 }
 
+const MAX_HISTORY_INDEX_BYTES: usize = 512 * 1024;
+
+fn read_bounded_history_file(path: &Path, max_bytes: usize) -> Option<String> {
+    use std::io::Read;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_bytes as u64 {
+        return None;
+    }
+    let mut raw = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut raw).ok()?;
+    if raw.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(raw).ok()
+}
+
 pub fn load_entries_from_dir(root: &Path) -> Vec<HistoryEntry> {
     let idx_path = root.join("index.json");
-    let Ok(raw) = fs::read_to_string(idx_path) else {
+    let Some(raw) = read_bounded_history_file(&idx_path, MAX_HISTORY_INDEX_BYTES) else {
+        return Vec::new();
+    };
+    let Ok(canon_items) = fs::canonicalize(root.join("items")) else {
         return Vec::new();
     };
     let mut list: Vec<HistoryEntry> = serde_json::from_str(&raw).unwrap_or_default();
-    list.retain(|e| {
-        safe_history_item_path(root, &e.thumb_path).is_some()
-            || safe_history_item_path(root, &e.image_path).is_some()
+    // 独立校验缩略图与原图路径, 杜绝一条合法另一条指向外部/符号链接的 `||` 绕过
+    list.retain_mut(|e| {
+        let safe_img = safe_item_path_with_canon(&canon_items, &e.image_path);
+        let safe_thumb = safe_item_path_with_canon(&canon_items, &e.thumb_path);
+        match (safe_img, safe_thumb) {
+            (Some(img), Some(thumb)) => {
+                e.image_path = img;
+                e.thumb_path = thumb;
+                true
+            }
+            (Some(img), None) => {
+                e.thumb_path = img.clone();
+                e.image_path = img;
+                true
+            }
+            (None, Some(thumb)) => {
+                e.image_path = thumb.clone();
+                e.thumb_path = thumb;
+                true
+            }
+            (None, None) => false,
+        }
     });
     list
 }
@@ -283,6 +345,9 @@ pub fn delete_entry(id: &str) {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn delete_entry_from_dir(root: &Path, id: &str) {
+    let _io_guard = HISTORY_IO_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut entries = load_entries_from_dir(root);
     entries.retain(|e| {
         if e.id == id {
@@ -305,6 +370,9 @@ pub fn clear_all() {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn clear_all_in_dir(root: &Path) {
+    let _io_guard = HISTORY_IO_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for e in load_entries_from_dir(root) {
         remove_safe_item_file(root, &e.image_path);
         remove_safe_item_file(root, &e.thumb_path);

@@ -158,7 +158,10 @@ pub fn apply_1px_border_rgba(width: u32, height: u32, rgba: &mut [u8]) {
     }
     let w = width as usize;
     let h = height as usize;
-    if rgba.len() != w * h * 4 {
+    let Some(expected) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+        return;
+    };
+    if rgba.len() != expected {
         return;
     }
 

@@ -12,8 +12,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath, NSBitmapFormat,
-    NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventModifierFlags, NSEventType,
-    NSFont, NSFontWeightSemibold, NSMenu, NSMenuItem, NSStringDrawing, NSTrackingArea,
+    NSBitmapImageRep, NSColor, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
+    NSFontWeightSemibold, NSGraphicsContext, NSMenu, NSMenuItem, NSStringDrawing, NSTrackingArea,
     NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{
@@ -104,6 +104,7 @@ struct PinViewIvars {
     base_h: f64,
     hud: Rc<PinHudState>,
     hud_timer: RefCell<Option<Retained<NSTimer>>>,
+    opened_at: std::time::Instant,
 }
 
 define_class!(
@@ -238,11 +239,19 @@ define_class!(
                 NSColor::whiteColor().colorWithAlphaComponent(0.22).setStroke();
                 bg.stroke();
 
-                let tx = px + (pill_w - text_sz.width) * 0.5;
+                let tx = (px + (pill_w - text_sz.width) * 0.5).max(px + 6.0);
                 let ty = py + (pill_h - text_sz.height) * 0.5;
+                // 窄 Pin 窗口下按胶囊内部安全区裁剪文字, 防止溢出边框
+                let clip_rect = NSRect::new(
+                    NSPoint::new(px + 6.0, py),
+                    NSSize::new((pill_w - 12.0).max(4.0), pill_h),
+                );
+                NSGraphicsContext::saveGraphicsState_class();
+                NSBezierPath::clipRect(clip_rect);
                 unsafe {
                     ns_str.drawAtPoint_withAttributes(NSPoint::new(tx, ty), Some(&attrs));
                 }
+                NSGraphicsContext::restoreGraphicsState_class();
             }
         }
     }
@@ -610,6 +619,10 @@ impl PinView {
                 iv.input.output_format,
             );
             self.show_hud(V6UiStrings::for_locale(iv.hud.locale).pin_copied);
+            crate::telemetry::track(crate::telemetry::TelemetryEvent::PinLifecycle {
+                action: "copy",
+                lifetime_ms: u64::try_from(iv.opened_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            });
         }
     }
 
@@ -631,6 +644,11 @@ impl PinView {
                 } else {
                     "Saved ✓"
                 });
+                crate::telemetry::track(crate::telemetry::TelemetryEvent::PinLifecycle {
+                    action: "save",
+                    lifetime_ms: u64::try_from(iv.opened_at.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                });
             }
         }
     }
@@ -645,6 +663,11 @@ impl PinView {
         ) {
             Ok(txt) if !txt.is_empty() && pal::copy_text_to_clipboard(&txt).is_ok() => {
                 self.show_hud("OCR ✓");
+                crate::telemetry::track(crate::telemetry::TelemetryEvent::PinLifecycle {
+                    action: "ocr",
+                    lifetime_ms: u64::try_from(iv.opened_at.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                });
             }
             _ => {
                 self.show_hud(if iv.hud.locale.is_zh() {
@@ -658,6 +681,11 @@ impl PinView {
 
     fn close_this_pin(&self) {
         let iv = self.ivars();
+        crate::telemetry::track(crate::telemetry::TelemetryEvent::PinLifecycle {
+            action: "close",
+            lifetime_ms: u64::try_from(iv.opened_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
+        crate::telemetry::flush();
         unregister_pin_pid();
         if let Some(prev) = iv.hud_timer.borrow_mut().take() {
             prev.invalidate();
@@ -816,9 +844,14 @@ pub fn run_pin_window_macos(
             base_h,
             hud: hud_state,
             hud_timer: RefCell::new(None),
+            opened_at: std::time::Instant::now(),
         });
         unsafe { msg_send![super(this), initWithFrame: view_frame] }
     };
+    crate::telemetry::track(crate::telemetry::TelemetryEvent::PinLifecycle {
+        action: "open",
+        lifetime_ms: 0,
+    });
     view.setWantsLayer(true);
     if let Some(root_layer) = view.layer() {
         root_layer.addSublayer(&image_layer);
@@ -951,10 +984,10 @@ fn compute_pin_bar_layout(bounds: NSRect) -> Option<PinBarLayout> {
     let btn_y = y + (bar_h - btn) * 0.5;
 
     let include_copy = avail_w >= 54.0;
-    let include_save = avail_w >= 162.0;
-    let slider_track_w = if avail_w >= 162.0 {
+    let include_save = avail_w >= 166.0;
+    let slider_track_w = if avail_w >= 166.0 {
         56.0
-    } else if avail_w >= 114.0 {
+    } else if avail_w >= 122.0 {
         44.0
     } else {
         0.0
@@ -1073,20 +1106,30 @@ fn draw_close_glyph(rect: NSRect) {
 fn draw_copy_glyph(rect: NSRect) {
     let cx = rect.origin.x + rect.size.width * 0.5;
     let cy = rect.origin.y + rect.size.height * 0.5;
-    let back = NSRect::new(NSPoint::new(cx - 4.4, cy - 2.6), NSSize::new(7.2, 8.2));
-    let front = NSRect::new(NSPoint::new(cx - 2.0, cy - 5.2), NSSize::new(7.2, 8.2));
-    let bp = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(back, 1.6, 1.6);
-    bp.setLineWidth(1.3);
+    // 用半截 L 形外框绘制后页, 避免实心黑底在悬停高亮圆形上露出穿帮黑块
+    let bx = cx - 4.4;
+    let by = cy - 2.2;
+    let bw = 7.0;
+    let bh = 7.8;
+    let back = NSBezierPath::bezierPath();
+    back.moveToPoint(NSPoint::new(bx + 2.0, by));
+    back.lineToPoint(NSPoint::new(bx, by));
+    back.lineToPoint(NSPoint::new(bx, by + bh));
+    back.lineToPoint(NSPoint::new(bx + bw, by + bh));
+    back.lineToPoint(NSPoint::new(bx + bw, by + bh - 2.2));
+    back.setLineWidth(1.3);
+    back.setLineCapStyle(objc2_app_kit::NSLineCapStyle::Round);
+    back.setLineJoinStyle(objc2_app_kit::NSLineJoinStyle::Round);
     NSColor::whiteColor()
-        .colorWithAlphaComponent(0.62)
+        .colorWithAlphaComponent(0.65)
         .setStroke();
-    bp.stroke();
+    back.stroke();
+
+    let front = NSRect::new(NSPoint::new(cx - 2.0, cy - 5.2), NSSize::new(7.2, 8.0));
     let fp = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(front, 1.6, 1.6);
-    NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.09, 0.11, 0.92).setFill();
-    fp.fill();
     fp.setLineWidth(1.35);
     NSColor::whiteColor()
-        .colorWithAlphaComponent(0.95)
+        .colorWithAlphaComponent(0.96)
         .setStroke();
     fp.stroke();
 }
@@ -1176,7 +1219,8 @@ fn build_premultiplied_bitmap_rep(
         ));
     }
 
-    let rep = unsafe {
+    let srgb_name = NSString::from_str("NSCalibratedRGBColorSpace");
+    let raw_rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             ptr::null_mut(),
@@ -1186,38 +1230,55 @@ fn build_premultiplied_bitmap_rep(
             4,
             true,
             false,
-            NSDeviceRGBColorSpace,
+            &srgb_name,
             NSBitmapFormat::empty(),
             row_bytes as isize,
             32,
         )
     }
     .ok_or_else(|| "failed to allocate NSBitmapImageRep".to_string())?;
+    let rep = raw_rep
+        .bitmapImageRepByRetaggingWithColorSpace(&NSColorSpace::sRGBColorSpace())
+        .unwrap_or(raw_rep);
 
+    let actual_w = usize::try_from(rep.pixelsWide()).unwrap_or(0);
+    let actual_h = usize::try_from(rep.pixelsHigh()).unwrap_or(0);
+    let actual_bpr = usize::try_from(rep.bytesPerRow()).unwrap_or(0);
+    if actual_w != width as usize || actual_h != height as usize || actual_bpr < row_bytes {
+        return Err("NSBitmapImageRep dimensions or stride mismatch".to_string());
+    }
     let dst_ptr = rep.bitmapData();
     if dst_ptr.is_null() {
         return Err("NSBitmapImageRep bitmapData returned null".to_string());
     }
+    let dst_len = actual_bpr
+        .checked_mul(actual_h)
+        .ok_or_else(|| "NSBitmapImageRep buffer length overflow".to_string())?;
 
-    // 转为预乘 Alpha (NSBitmapImageRep 默认期望 premultiplied RGBA), 杜绝透明裁剪边缘黑边
-    let mut premul = Vec::with_capacity(total);
-    for px in rgba.as_chunks::<4>().0 {
-        let a = u16::from(px[3]);
-        if a == 255 {
-            premul.extend_from_slice(px);
-        } else if a == 0 {
-            premul.extend_from_slice(&[0, 0, 0, 0]);
-        } else {
-            premul.push(((u16::from(px[0]) * a + 127) / 255) as u8);
-            premul.push(((u16::from(px[1]) * a + 127) / 255) as u8);
-            premul.push(((u16::from(px[2]) * a + 127) / 255) as u8);
-            premul.push(px[3]);
+    // 直接向 `rep.bitmapData()` 逐行原位写入预乘 Alpha (零额外 4K 中间缓冲分配, 按实际 `bytesPerRow` 对齐)
+    // SAFETY: 上文已校验 `dst_ptr` 非空且 `actual_bpr * actual_h == dst_len` 由 `rep` 独占拥有.
+    let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
+    for y in 0..actual_h {
+        let src_row = &rgba[y * row_bytes..(y + 1) * row_bytes];
+        let dst_row = &mut dst[y * actual_bpr..y * actual_bpr + row_bytes];
+        for (spx, dpx) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
+            let a = u16::from(spx[3]);
+            if a == 255 {
+                *dpx = *spx;
+            } else if a == 0 {
+                *dpx = [0, 0, 0, 0];
+            } else {
+                dpx[0] = ((u16::from(spx[0]) * a + 127) / 255) as u8;
+                dpx[1] = ((u16::from(spx[1]) * a + 127) / 255) as u8;
+                dpx[2] = ((u16::from(spx[2]) * a + 127) / 255) as u8;
+                dpx[3] = spx[3];
+            }
         }
-    }
-
-    // SAFETY: `rep.bitmapData()` 分配了 `total` 字节 (`row_bytes * height`) 且由 `rep` 自有管理.
-    unsafe {
-        ptr::copy_nonoverlapping(premul.as_ptr(), dst_ptr, total);
     }
 
     Ok(rep)

@@ -332,41 +332,41 @@ impl PluginDescriptions {
                 arrow: "手绘贴纸风箭头/直线/双向箭头, 支持滚轮无级粗细 (A)",
                 shape: "手绘贴纸风矩形与圆形/椭圆框选标注 (B)",
                 text: "模切贴纸风屏幕文字标注, 支持全语种输入法 (T)",
-                sticker: "Skitch 感叹号/问号/对勾/星标等贴纸徽章 (K)",
+                sticker: "指示贴纸与徽章 (!/?/✓/★) (K)",
                 emoji: "全部 Unicode 苹果彩色 Emoji 选择器与自由贴纸 (E)",
                 mosaic: "框选与自由画笔马赛克打码, 实时像素采样 (M)",
                 highlight: "聚光高亮选定区域, 其余画面柔和压暗突出重点 (H)",
                 loupe: "独立局域放大镜, 自由摆放并随滚轮调节倍率 (Z)",
                 pin: "按真实形状生成置顶贴图浮窗, 滚轮缩放与调透明 (P)",
-                ocr: "100% 本地离线 Apple Vision 文字识别并复制, 严禁联网 (O)",
-                scroll: "手动或自动滚动长图无缝拼接, 自动消除固定顶底栏 (L)",
+                ocr: "本地 Apple Vision 离线识别文字并复制 (O)",
+                scroll: "手动或自动滚动拼接长图, 自动去除固定顶底栏 (L)",
             },
             Locale::ZhHk | Locale::ZhMo => Self {
                 crosshair: "全螢幕懸停十字準星輔助線 (預設關閉, 僅依預設啟用)",
                 arrow: "手繪貼紙風箭頭/直線/雙向箭頭, 支援滾輪粗細 (A)",
                 shape: "手繪貼紙風矩形與圓形/橢圓框選標註 (B)",
                 text: "模切貼紙風文字標註, 支援多語言輸入法 (T)",
-                sticker: "Skitch 驚嘆號/問號/對勾/星標貼紙徽章 (K)",
+                sticker: "指示貼紙與徽章 (!/?/✓/★) (K)",
                 emoji: "全部 Unicode 蘋果彩色 Emoji 選擇器與貼紙 (E)",
                 mosaic: "框選與畫筆馬賽克遮蔽, 即時像素採樣 (M)",
                 highlight: "聚光高亮選定區域, 其餘畫面柔和調暗 (H)",
                 loupe: "獨立局域放大鏡, 自由擺放並隨滾輪調整倍率 (Z)",
                 pin: "依真實形狀生成釘選貼圖浮窗, 滾輪縮放與透明 (P)",
-                ocr: "100% 本機離線 Apple Vision OCR 取字並複製, 嚴禁聯網 (O)",
-                scroll: "手動或自動捲動長圖無縫拼接, 自動去除固定頂底欄 (L)",
+                ocr: "本機 Apple Vision 離線辨識文字並複製 (O)",
+                scroll: "手動或自動捲動拼接長圖, 自動去除固定頂底欄 (L)",
             },
             _ => Self {
                 crosshair: "Fullscreen hover crosshair lines (off by default unless enabled)",
                 arrow: "Sketch sticker arrow, double-arrow & line with wheel sizing (A)",
                 shape: "Sketch sticker rectangle & ellipse/circle callout boxes (B)",
                 text: "Die-cut sticker text annotations with multi-language IME (T)",
-                sticker: "Skitch !/?/✓/★ badge stickers (K)",
+                sticker: "Pointer callout & badge stickers (!/?/✓/★) (K)",
                 emoji: "Full Unicode Apple Color Emoji picker & stamps (E)",
                 mosaic: "Box and freehand brush mosaic redaction (M)",
                 highlight: "Spotlight selection while dimming surroundings (H)",
                 loupe: "Draggable local magnifier with scroll zoom (Z)",
                 pin: "True-shape always-on-top Pin floating preview with wheel zoom/opacity (P)",
-                ocr: "100% local offline Apple Vision text extract, zero network (O)",
+                ocr: "Offline Apple Vision text recognition and copy (O)",
                 scroll: "Manual/auto scrolling long screenshot stitcher (L)",
             },
         }
@@ -399,9 +399,9 @@ impl SettingsCopy {
 
                 sec_output: "图像输出",
                 format_label: ui.settings_format_label,
-                format_desc: "PNG / AVIF / WebP 均采用 100% 像素级无损输出",
+                format_desc: "PNG / AVIF / WebP 均为无损输出",
                 retina_label: ui.settings_retina_label,
-                retina_desc: "将高分屏 2x 截图在导出时智能缩回 1x 逻辑像素尺寸",
+                retina_desc: "导出时将 2x 高分屏截图缩回 1x 逻辑尺寸",
                 border_1px_label: v6.border_1px_label,
                 border_1px_desc: "PNG / AVIF / WebP / Pin",
                 save_dir_title: "默认保存位置",
@@ -424,11 +424,11 @@ impl SettingsCopy {
                 shortcuts_title: "辅助快捷键",
                 shortcuts_desc: "Tab 窗口/元素 · WASD 1px 微调 · ⌘A 全屏 · R 重选 · ? 面板",
 
-                sec_architecture: "运行架构",
-                warm_standby_label: "极速热待机 (≤36ms 唤醒)",
-                warm_standby_desc: "按需预热轻量截图窗口（约 10 MB 内存、0% 待机 CPU），闲置 30 分钟自动完全退出；关闭则每次冷启动",
-                arch_title: "按需即时进程",
-                arch_desc: "无后台常驻守护进程；未启用插件在运行时零加载",
+                sec_architecture: "运行方式",
+                warm_standby_label: "热待机快速唤醒",
+                warm_standby_desc: "闲置时保持轻量隐藏窗口（约 10 MB 内存、0% CPU），30 分钟无操作自动退出；关闭后每次冷启动",
+                arch_title: "按需启动",
+                arch_desc: "无需常驻后台进程；未启用插件不加载",
 
                 after_open_editor: v6.after_open_editor,
                 after_open_editor_desc: v6.quick_mode_label,
@@ -442,11 +442,11 @@ impl SettingsCopy {
                 plugins_intro: "以下为 Snap 全部内置与外部扩展能力。未纳入预设的功能不会在运行时加载。",
                 sec_optimize_plugin: "无损压缩插件 (builtin.optimize)",
                 lossless_label: ui.settings_png_label,
-                lossless_desc: "均衡: 极速无损 · 极限: 多引擎择优 · 关闭: 标准极速编码",
+                lossless_desc: "均衡: 快速无损 · 最高: 多引擎择优 · 关闭: 直接标准编码",
                 lossless_balanced: ui.png_balanced,
                 lossless_max: ui.png_max,
                 lossless_off: ui.png_off,
-                lossless_inactive_hint: "当前默认预设未启用 builtin.optimize，导出将自动回退为内核极速标准编码。",
+                lossless_inactive_hint: "当前默认预设未启用 builtin.optimize，导出将直接使用标准编码。",
                 concurrent_exports_label: "后台并发压缩队列",
                 concurrent_exports_desc: "同时压缩张数上限，编辑器关闭后在桌面角落展示缩略图进度且不阻塞继续截图",
                 sec_builtin_plugins: "内置插件",
@@ -510,7 +510,7 @@ impl SettingsCopy {
 
                 sec_output: "影像輸出",
                 format_label: ui.settings_format_label,
-                format_desc: "PNG / AVIF / WebP 均採用 100% 像素級無損輸出",
+                format_desc: "PNG / AVIF / WebP 均採用無損輸出",
                 retina_label: ui.settings_retina_label,
                 retina_desc: "將高分螢幕 2x 截圖匯出時自動縮回 1x 邏輯尺寸",
                 border_1px_label: v6.border_1px_label,
@@ -535,11 +535,11 @@ impl SettingsCopy {
                 shortcuts_title: "輔助快捷鍵",
                 shortcuts_desc: "Tab 視窗/元素 · WASD 1px 微調 · ⌘A 全螢幕 · R 重選",
 
-                sec_architecture: "執行架構",
-                warm_standby_label: "極速熱待命 (≤36ms 喚醒)",
-                warm_standby_desc: "依需預熱輕量截圖視窗（約 10 MB 記憶體、0% 待命 CPU），閒置 30 分鐘自動完全結束；關閉則每次冷啟動",
-                arch_title: "按需即時程序",
-                arch_desc: "無背景常駐行程；未啟用外掛於執行期零載入",
+                sec_architecture: "執行方式",
+                warm_standby_label: "熱待命快速喚醒",
+                warm_standby_desc: "閒置時保持輕量隱藏視窗（約 10 MB 記憶體、0% CPU），30 分鐘無操作自動結束；關閉後每次冷啟動",
+                arch_title: "按需啟動",
+                arch_desc: "無需常駐背景行程；未啟用外掛不載入",
 
                 after_open_editor: v6.after_open_editor,
                 after_open_editor_desc: v6.quick_mode_label,
@@ -553,11 +553,11 @@ impl SettingsCopy {
                 plugins_intro: "以下為 Snap 全部內建與外部擴充能力。未納入預設的功能不會在執行期載入。",
                 sec_optimize_plugin: "無損壓縮外掛 (builtin.optimize)",
                 lossless_label: ui.settings_png_label,
-                lossless_desc: "均衡: 極速無損 · 極限: 多引擎擇優 · 關閉: 標準極速編碼",
+                lossless_desc: "均衡: 快速無損 · 最高: 多引擎擇優 · 關閉: 直接標準編碼",
                 lossless_balanced: ui.png_balanced,
                 lossless_max: ui.png_max,
                 lossless_off: ui.png_off,
-                lossless_inactive_hint: "目前預設未啟用 builtin.optimize，匯出將自動回退至核心極速標準編碼。",
+                lossless_inactive_hint: "目前預設未啟用 builtin.optimize，匯出將直接使用標準編碼。",
                 concurrent_exports_label: "背景並行壓縮佇列",
                 concurrent_exports_desc: "同時壓縮張數上限，關閉編輯器後於桌面角落顯示縮圖進度且不阻塞下次截圖",
                 sec_builtin_plugins: "內建外掛",
@@ -627,7 +627,7 @@ impl SettingsCopy {
 
                 sec_output: "Output",
                 format_label: ui.settings_format_label,
-                format_desc: "Pixel-exact lossless export for PNG, AVIF, and WebP",
+                format_desc: "Lossless export for PNG, AVIF, and WebP",
                 retina_label: ui.settings_retina_label,
                 retina_desc: "Automatically scale Retina 2x screenshots down to 1x on export",
                 border_1px_label: v6.border_1px_label,
@@ -652,11 +652,11 @@ impl SettingsCopy {
                 shortcuts_title: "Capture Shortcuts",
                 shortcuts_desc: "Tab element · WASD 1px · Cmd+A full · R history · ? HUD",
 
-                sec_architecture: "Architecture",
-                warm_standby_label: "Instant Warm Standby (≤36ms)",
-                warm_standby_desc: "Keep a lightweight capture window warm (~10 MB RAM, 0% idle CPU) and auto-exit after 30 min idle; off uses cold start",
+                sec_architecture: "Lifecycle",
+                warm_standby_label: "Warm Standby",
+                warm_standby_desc: "Keep a lightweight hidden window warm (~10 MB RAM, 0% idle CPU) and auto-exit after 30 min idle; off uses cold start",
                 arch_title: "On-Demand Execution",
-                arch_desc: "Zero daemon; inactive plugins are never loaded at runtime",
+                arch_desc: "No persistent daemon; inactive plugins stay unloaded",
 
                 after_open_editor: v6.after_open_editor,
                 after_open_editor_desc: v6.quick_mode_label,
@@ -670,11 +670,11 @@ impl SettingsCopy {
                 plugins_intro: "All built-in and external Snap capabilities. Unactivated plugins load zero runtime state.",
                 sec_optimize_plugin: "Lossless Compression Plugin (builtin.optimize)",
                 lossless_label: ui.settings_png_label,
-                lossless_desc: "Balanced: fast · Max: multi-engine smallest · Off: standard fast encode",
+                lossless_desc: "Balanced: fast lossless · Max: smallest file · Off: standard encode",
                 lossless_balanced: ui.png_balanced,
                 lossless_max: ui.png_max,
                 lossless_off: ui.png_off,
-                lossless_inactive_hint: "builtin.optimize is disabled in the current default preset; exports fall back to kernel standard encoding.",
+                lossless_inactive_hint: "builtin.optimize is off in the active default preset; exports use standard encoding.",
                 concurrent_exports_label: "Concurrent Compression Queue",
                 concurrent_exports_desc: "Max images compressed simultaneously in background; shows corner thumbnail progress without blocking new captures",
                 sec_builtin_plugins: "Built-in Plugins",
@@ -1166,6 +1166,34 @@ impl SettingsBridgeState {
 
     fn apply_action(&mut self, action: SettingsAction, allow_side_effects: bool) {
         self.preset_create_error = None;
+        let static_action = match action.kind.as_str() {
+            "set_output_format" => Some("set_output_format"),
+            "set_retina_downscale" => Some("set_retina_downscale"),
+            "set_border_1px" => Some("set_border_1px"),
+            "set_window_background" => Some("set_window_background"),
+            "set_save_history" => Some("set_save_history"),
+            "open_history" => Some("open_history"),
+            "set_hover_hint" => Some("set_hover_hint"),
+            "set_warm_standby" => Some("set_warm_standby"),
+            "set_after_open_editor" => Some("set_after_open_editor"),
+            "set_after_copy" => Some("set_after_copy"),
+            "set_after_save" => Some("set_after_save"),
+            "set_after_pin" => Some("set_after_pin"),
+            "set_lossless_level" => Some("set_lossless_level"),
+            "set_max_concurrent_exports" => Some("set_max_concurrent_exports"),
+            "set_language" => Some("set_language"),
+            "set_default_preset" => Some("set_default_preset"),
+            "create_preset" => Some("create_preset"),
+            "delete_preset" => Some("delete_preset"),
+            "toggle_preset_plugin" => Some("toggle_preset_plugin"),
+            "open_permission_settings" => Some("open_permission_settings"),
+            _ => None,
+        };
+        if let Some(name) = static_action {
+            crate::telemetry::track(crate::telemetry::TelemetryEvent::SettingsChanged {
+                action: name,
+            });
+        }
         match action.kind.as_str() {
             "set_output_format" => {
                 if let Some(raw) = action.value.as_ref().and_then(serde_json::Value::as_str)
@@ -1430,24 +1458,48 @@ unsafe extern "C" fn free_rust_cstring(ptr: *mut c_char) {
     }));
 }
 
-fn install_settings_menu(mtm: MainThreadMarker, app: &NSApplication) {
+fn install_settings_menu(mtm: MainThreadMarker, app: &NSApplication, locale: Locale) {
     let main_menu = NSMenu::new(mtm);
+    let (close_t, quit_t, edit_t, undo_t, cut_t, copy_t, paste_t, select_all_t) = if locale.is_zh()
+    {
+        (
+            "关闭窗口",
+            "退出 Snap 设置",
+            "编辑",
+            "撤销",
+            "剪切",
+            "拷贝",
+            "粘贴",
+            "全选",
+        )
+    } else {
+        (
+            "Close Window",
+            "Quit Snap Settings",
+            "Edit",
+            "Undo",
+            "Cut",
+            "Copy",
+            "Paste",
+            "Select All",
+        )
+    };
 
     let app_menu_item = NSMenuItem::new(mtm);
     let app_menu = NSMenu::new(mtm);
-    // SAFETY: Standard AppKit responder-chain selectors.
+    // SAFETY: Standard AppKit responder-chain selectors. `Cmd+Q` 统一走 `performClose:` 确保落盘与清理钩子执行.
     unsafe {
         let close_item = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Close Window"),
+            &NSString::from_str(close_t),
             Some(sel!(performClose:)),
             &NSString::from_str("w"),
         );
         app_menu.addItem(&close_item);
         let quit_item = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Quit Snap Settings"),
-            Some(sel!(terminate:)),
+            &NSString::from_str(quit_t),
+            Some(sel!(performClose:)),
             &NSString::from_str("q"),
         );
         app_menu.addItem(&quit_item);
@@ -1456,15 +1508,15 @@ fn install_settings_menu(mtm: MainThreadMarker, app: &NSApplication) {
     main_menu.addItem(&app_menu_item);
 
     let edit_menu_item = NSMenuItem::new(mtm);
-    let edit_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Edit"));
+    let edit_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(edit_t));
     // SAFETY: Standard AppKit responder-chain selectors for TextField Cut/Copy/Paste/Undo/Select All.
     unsafe {
         for (title, action, key) in [
-            ("Undo", sel!(undo:), "z"),
-            ("Cut", sel!(cut:), "x"),
-            ("Copy", sel!(copy:), "c"),
-            ("Paste", sel!(paste:), "v"),
-            ("Select All", sel!(selectAll:), "a"),
+            (undo_t, sel!(undo:), "z"),
+            (cut_t, sel!(cut:), "x"),
+            (copy_t, sel!(copy:), "c"),
+            (paste_t, sel!(paste:), "v"),
+            (select_all_t, sel!(selectAll:), "a"),
         ] {
             let item = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -1496,7 +1548,7 @@ pub fn run_settings_window_macos(initial_locale: Locale) -> Result<(), String> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     crate::pal::macos::install_macos_app_icon(mtm);
-    install_settings_menu(mtm, &app);
+    install_settings_menu(mtm, &app, loc);
 
     let mut state =
         SettingsBridgeState::new(cfg, main_config_mtime(), scan_external_plugins(), loc, true);
@@ -1519,7 +1571,7 @@ pub fn run_settings_window_macos(initial_locale: Locale) -> Result<(), String> {
     };
     match rc {
         0 => Ok(()),
-        1 => Err("Snap native macOS Settings requires macOS 13.0 or later".to_string()),
+        1 => Err("Snap native macOS Settings requires macOS 14.0 or later".to_string()),
         code => Err(format!(
             "Snap native macOS Settings UI failed to initialize (code {code})"
         )),

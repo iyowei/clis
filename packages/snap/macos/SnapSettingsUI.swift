@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import SwiftUI
 
 // MARK: - C FFI Types & Entry Point
@@ -27,7 +28,7 @@ public func snapSettingsUIRun(
     _ freeStr: SnapSettingsFreeFn?,
     _ ctx: UnsafeMutableRawPointer?
 ) -> Int32 {
-    guard #available(macOS 13.0, *) else {
+    guard #available(macOS 14.0, *) else {
         return 1
     }
     guard let rawPtr = initialStateJson,
@@ -266,7 +267,7 @@ struct SettingsIntActionPayload: Encodable {
 
 // MARK: - Navigation & Store
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
     case afterCapture
@@ -278,20 +279,20 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 enum PresetPage: Equatable, Hashable {
     case list
     case detail(String)
     case createNew
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 struct NavEntry: Equatable {
     var tab: SettingsTab
     var presetPage: PresetPage
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 struct NavState: Equatable {
     var selectedTab: SettingsTab = .general
     var presetPage: PresetPage = .list
@@ -300,24 +301,26 @@ struct NavState: Equatable {
     var mountedTabs: Set<SettingsTab> = [.general]
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 @MainActor
-final class SettingsStore: ObservableObject {
-    @Published var snapshot: SettingsSnapshot
-    @Published var nav: NavState = NavState()
-    @Published var draftPresetName: String = ""
-    @Published var draftPresetPlugins: Set<String> = []
-    @Published var copiedPathRecently: Bool = false
+@Observable
+final class SettingsStore {
+    var snapshot: SettingsSnapshot
+    var nav: NavState = NavState()
+    var draftPresetName: String = ""
+    var draftPresetPlugins: Set<String> = []
+    var copiedPathRecently: Bool = false
 
-    weak var window: NSWindow?
+    @ObservationIgnored weak var window: NSWindow?
 
-    private let onAction: SnapSettingsActionFn
-    private let freeStr: SnapSettingsFreeFn
-    private let ctx: UnsafeMutableRawPointer?
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
-    private var permissionPollTimer: Timer?
-    private var copiedResetTimer: Timer?
+    @ObservationIgnored private let onAction: SnapSettingsActionFn
+    @ObservationIgnored private let freeStr: SnapSettingsFreeFn
+    @ObservationIgnored private var ctx: UnsafeMutableRawPointer?
+    @ObservationIgnored private var isInvalidated: Bool = false
+    @ObservationIgnored private let encoder = JSONEncoder()
+    @ObservationIgnored private let decoder = JSONDecoder()
+    @ObservationIgnored private var permissionPollTimer: Timer?
+    @ObservationIgnored private var copiedResetTimer: Timer?
 
     init(
         initial: SettingsSnapshot,
@@ -459,6 +462,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func sendEncodable<T: Encodable>(_ payload: T) {
+        guard !isInvalidated, let ctx else { return }
         guard let data = try? encoder.encode(payload),
               let json = String(data: data, encoding: .utf8) else {
             return
@@ -528,6 +532,13 @@ final class SettingsStore: ObservableObject {
     func notifyWindowWillClose() {
         stopTimers()
         send(SettingsActionPayload(type: "window_will_close"))
+        invalidate()
+    }
+
+    func invalidate() {
+        isInvalidated = true
+        ctx = nil
+        stopTimers()
     }
 
     func stopTimers() {
@@ -559,7 +570,7 @@ final class SettingsStore: ObservableObject {
 
 // MARK: - Window Hosting & AppKit Lifecycle
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 @MainActor
 private final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
     private let store: SettingsStore
@@ -605,7 +616,7 @@ private final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 @MainActor
 private func runSwiftUISettingsWindow(
     initial: SettingsSnapshot,
@@ -658,18 +669,19 @@ private func runSwiftUISettingsWindow(
     withExtendedLifetime(delegate) {
         app.run()
     }
-    store.stopTimers()
+    store.invalidate()
     return 0
 }
 
 // MARK: - Authentic Apple HIG SwiftUI Views
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct SnapSettingsRootView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationSplitView(columnVisibility: .constant(.all)) {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(store: store)
                 .navigationSplitViewColumnWidth(min: 196, ideal: 218, max: 260)
         } detail: {
@@ -742,9 +754,9 @@ private struct SnapSettingsRootView: View {
 
 // MARK: - Sidebar
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct SidebarView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     private var tabSelection: Binding<SettingsTab?> {
         Binding(
@@ -805,7 +817,7 @@ private struct SidebarView: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct SidebarTabRow: View {
     let title: String
     let symbol: String
@@ -822,7 +834,7 @@ private struct SidebarTabRow: View {
 
 /// System-Settings-style rounded SF Symbol tile using Apple semantic Color `.gradient`
 /// (zero hand-painted bitmaps or hardcoded RGB tuples).
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct SettingsSymbolBadge: View {
     let symbol: String
     let color: Color
@@ -842,7 +854,7 @@ private struct SettingsSymbolBadge: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct AppIconView: View {
     let size: CGFloat
 
@@ -866,9 +878,9 @@ private struct AppIconView: View {
 
 // MARK: - Detail Router
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct DetailRouterView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     var body: some View {
         ZStack {
@@ -910,9 +922,9 @@ private struct DetailRouterView: View {
 
 // MARK: - Tab 1: General
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct GeneralSettingsView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     private var formatBinding: Binding<String> {
         Binding(
@@ -1052,7 +1064,7 @@ private struct GeneralSettingsView: View {
 }
 
 /// Native SwiftUI vector preview tile (replaces offscreen `NSBitmapImageRep` pixel painting).
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct WindowBackgroundOptionTile: View {
     let title: String
     let isTransparentMode: Bool
@@ -1128,7 +1140,7 @@ private struct WindowBackgroundOptionTile: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct CheckerboardPreviewBackdrop: View {
     var body: some View {
         Canvas { context, size in
@@ -1149,9 +1161,9 @@ private struct CheckerboardPreviewBackdrop: View {
 
 // MARK: - Tab 2: After Capture
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct AfterCaptureSettingsView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     private var openEditorBinding: Binding<Bool> {
         Binding(
@@ -1215,9 +1227,9 @@ private struct AfterCaptureSettingsView: View {
 
 // MARK: - Tab 3: Plugins (with builtin.optimize settings section)
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct PluginsSettingsView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     private var losslessBinding: Binding<String> {
         Binding(
@@ -1263,7 +1275,6 @@ private struct PluginsSettingsView: View {
                 } label: {
                     SettingRowLabel(title: c.concurrentExportsLabel, subtitle: c.concurrentExportsDesc)
                 }
-                .opacity(store.snapshot.optimize.enabledInDefaultPreset ? 1.0 : 0.72)
             } header: {
                 Text(c.secOptimizePlugin)
             } footer: {
@@ -1297,7 +1308,7 @@ private struct PluginsSettingsView: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct PluginCatalogRow: View {
     let item: PluginItem
 
@@ -1322,9 +1333,9 @@ private struct PluginCatalogRow: View {
 
 // MARK: - Tab 4: Presets (List / Detail / CreateNew)
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct PresetsSettingsView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     var body: some View {
         switch store.presetPage {
@@ -1338,9 +1349,9 @@ private struct PresetsSettingsView: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct PresetsListView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     var body: some View {
         let c = store.snapshot.copy
@@ -1378,9 +1389,9 @@ private struct PresetsListView: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct PresetDetailView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
     let presetName: String
 
     var body: some View {
@@ -1466,9 +1477,9 @@ private struct PresetDetailView: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct PresetCreateView: View {
-    @ObservedObject var store: SettingsStore
+    @Bindable var store: SettingsStore
 
     var body: some View {
         let c = store.snapshot.copy
@@ -1523,9 +1534,9 @@ private struct PresetCreateView: View {
 
 // MARK: - Tab 5: Language
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct LanguageSettingsView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     private var followSystemBinding: Binding<Bool> {
         Binding(
@@ -1577,9 +1588,9 @@ private struct LanguageSettingsView: View {
 
 // MARK: - Tab 6: About & Permissions (Aligned with @ax-ux #68)
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct AboutSettingsView: View {
-    @ObservedObject var store: SettingsStore
+    var store: SettingsStore
 
     var body: some View {
         let c = store.snapshot.copy
@@ -1678,13 +1689,10 @@ private struct AboutSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onDisappear {
-            store.updatePermissionPolling()
-        }
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct PermissionRow: View {
     let title: String
     let subtitle: String
@@ -1716,7 +1724,7 @@ private struct PermissionRow: View {
 
 // MARK: - Shared Helpers
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private struct SettingRowLabel: View {
     let title: String
     let subtitle: String
@@ -1725,7 +1733,7 @@ private struct SettingRowLabel: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .foregroundStyle(.primary)
-                .lineLimit(1)
+                .lineLimit(2)
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
@@ -1736,7 +1744,7 @@ private struct SettingRowLabel: View {
     }
 }
 
-@available(macOS 13.0, *)
+@available(macOS 14.0, *)
 private func semanticColor(for name: String) -> Color {
     switch name {
     case "red": return .red

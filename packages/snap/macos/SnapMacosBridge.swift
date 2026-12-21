@@ -17,12 +17,13 @@ private final class SnapGlobalEscToken {
     }
 }
 
-/// 现代 macOS 14+ 激活路径: 仅调用非弃用的 `NSRunningApplication.activate(options: [.activateAllWindows])` 与 `NSApp.activate()`.
+/// 现代 macOS 14+ 协同激活路径: 直接使用 `NSApp.activate()`.
 @_cdecl("snap_activate_app_modern")
 public func snapActivateAppModern() {
-    NSRunningApplication.current.activate(options: [.activateAllWindows])
     if #available(macOS 14.0, *) {
         NSApp.activate()
+    } else {
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
     }
 }
 

@@ -90,17 +90,33 @@ pub fn current_exe_fingerprint() -> (u128, u64) {
 }
 
 #[cfg(target_os = "macos")]
-fn warm_socket_path() -> PathBuf {
+fn verified_warm_runtime_dir() -> PathBuf {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     // SAFETY: POSIX `geteuid()` 为纯只读系统调用.
     let uid = unsafe { libc::geteuid() };
-    std::env::temp_dir().join(format!("snap-warm-{uid}.sock"))
+    let dir = std::env::temp_dir().join(format!("snap-runtime-{uid}"));
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true).mode(0o700);
+    let _ = b.create(&dir);
+    if let Ok(meta) = std::fs::symlink_metadata(&dir)
+        && !meta.file_type().is_symlink()
+        && meta.is_dir()
+        && meta.uid() == uid
+    {
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        return dir;
+    }
+    std::env::temp_dir()
+}
+
+#[cfg(target_os = "macos")]
+fn warm_socket_path() -> PathBuf {
+    verified_warm_runtime_dir().join("warm.sock")
 }
 
 #[cfg(target_os = "macos")]
 fn warm_lock_path() -> PathBuf {
-    // SAFETY: POSIX `geteuid()` 为纯只读系统调用.
-    let uid = unsafe { libc::geteuid() };
-    std::env::temp_dir().join(format!("snap-warm-{uid}.lock"))
+    verified_warm_runtime_dir().join("warm.lock")
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -143,7 +159,7 @@ fn verify_peer_same_uid(stream: &std::os::unix::net::UnixStream) -> bool {
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
 fn open_warm_lock_file(path: &std::path::Path) -> Result<std::fs::File, String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -154,6 +170,14 @@ fn open_warm_lock_file(path: &std::path::Path) -> Result<std::fs::File, String> 
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
         .map_err(|e| format!("failed to open warm lock {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat warm lock {}: {e}", path.display()))?;
+    // SAFETY: POSIX `geteuid()` 为纯只读系统调用.
+    let my_uid = unsafe { libc::geteuid() };
+    if !meta.is_file() || meta.uid() != my_uid {
+        return Err(format!("refusing untrusted warm lock {}", path.display()));
+    }
     let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
     Ok(file)
 }
@@ -170,6 +194,10 @@ fn try_trigger_warm_standby_at(
     let Ok(mut stream) = UnixStream::connect(sock_path) else {
         return WarmTriggerResult::FallbackCold;
     };
+    // 双向对端 UID 鉴权: 防止同机其他用户在共享临时目录抢注 Socket 窃取 CLI 参数或伪造应答
+    if !verify_peer_same_uid(&stream) {
+        return WarmTriggerResult::FallbackCold;
+    }
     let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
     let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
 

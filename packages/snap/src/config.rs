@@ -573,6 +573,26 @@ pub fn validate_external_plugin_entrypoint(
     if !meta.is_file() {
         return Err("plugin entrypoint is not a regular file".to_string());
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: POSIX `geteuid()` 为纯只读系统调用.
+        let my_uid = unsafe { libc::geteuid() };
+        let root_meta = fs::metadata(&canon_root)
+            .map_err(|e| format!("plugin directory metadata error: {e}"))?;
+        if root_meta.uid() != my_uid || (root_meta.mode() & 0o022) != 0 {
+            return Err(
+                "plugin directory must be owned by current user and not group/world-writable"
+                    .to_string(),
+            );
+        }
+        if meta.uid() != my_uid || (meta.mode() & 0o022) != 0 {
+            return Err(
+                "plugin entrypoint must be owned by current user and not group/world-writable"
+                    .to_string(),
+            );
+        }
+    }
     Ok((canon_root, canon_cmd))
 }
 
@@ -843,14 +863,48 @@ pub fn execute_external_action(
     let (canon_root, canon_cmd) = validate_external_plugin_entrypoint(work_dir, &manifest.command)
         .map_err(|e| format!("plugin {} blocked: {e}", manifest.id))?;
 
-    let mut child = Command::new(&canon_cmd)
-        .args(&manifest.args)
+    let mut cmd = Command::new(&canon_cmd);
+    cmd.args(&manifest.args)
         .current_dir(&canon_root)
+        .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // 严格按白名单透传最小基础环境, 防止把 AWS/GitHub/SSH/DYLD 等宿主机敏感凭证暴露给外部插件
+    for key in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SYSTEMROOT",
+        "COMSPEC",
+    ] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 独立进程组确保超时时可通过 `killpg` 终结整棵子/孙进程树, 防止孙进程持有管道写端造成死锁
+        // SAFETY: `pre_exec` 仅调用异步信号安全的 `setpgid(0, 0)`.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::setpgid(0, 0);
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch plugin {}: {e}", manifest.id))?;
+    let child_pid = child.id();
 
     let req = json!({
         "protocolVersion": 1,
@@ -882,24 +936,37 @@ pub fn execute_external_action(
         buf
     });
 
+    let kill_process_tree = |child: &mut std::process::Child| {
+        #[cfg(unix)]
+        if let Ok(pgid) = i32::try_from(child_pid)
+            && pgid > 1
+        {
+            // SAFETY: 子进程已通过 `setpgid(0, 0)` 自建独立进程组, 负号向整组发 SIGKILL.
+            unsafe {
+                let _ = libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+
     let timeout = Duration::from_millis(manifest.timeout_ms.unwrap_or(10_000).clamp(500, 60_000));
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
+                kill_process_tree(&mut child);
+                // 超时后不无限阻塞等待读取线程 (防止极端情况下孤儿进程继承句柄卡死主线程)
+                drop(stdout_reader);
+                drop(stderr_reader);
                 return Err(format!("plugin {} timed out", manifest.id));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(15)),
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
+                kill_process_tree(&mut child);
+                drop(stdout_reader);
+                drop(stderr_reader);
                 return Err(format!("plugin wait failed: {e}"));
             }
         }

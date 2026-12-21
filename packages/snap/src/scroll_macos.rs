@@ -126,6 +126,8 @@ struct ScrollSessionState {
     esc_triggered: Arc<AtomicBool>,
     capture_scratch: Vec<u8>,
     manual_backoff_step: u32,
+    started_at: std::time::Instant,
+    used_auto_scroll: bool,
 }
 
 impl ScrollSessionState {
@@ -405,6 +407,19 @@ impl ScrollSessionState {
             return;
         };
 
+        let action_label = match action {
+            FinishAction::SaveAndCopy => "save_and_copy",
+            FinishAction::Pin => "pin",
+            FinishAction::Cancel => "cancel",
+        };
+        crate::telemetry::track(crate::telemetry::TelemetryEvent::ScrollFinished {
+            action: action_label,
+            height_px: u64::from(raw_h),
+            auto_scroll: self.used_auto_scroll,
+            duration_ms: u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
+        crate::telemetry::flush();
+
         match action {
             FinishAction::SaveAndCopy => {
                 let target = default_pictures_path_for(self.format);
@@ -483,41 +498,46 @@ impl ScrollSessionState {
                     &raw_rgba,
                 )
                 .is_ok()
-                    && let Ok(exe) = std::env::current_exe()
                 {
-                    let init_w = (f64::from(raw_w) / scale).clamp(160.0, 520.0);
-                    let init_h = (f64::from(raw_h) / scale).clamp(160.0, 760.0);
-                    let mut cmd = ProcessCommand::new(exe);
-                    cmd.args([
-                        "_pin",
-                        &tmp_path.display().to_string(),
-                        &self.rect.x.to_string(),
-                        &self.rect.y.to_string(),
-                        &init_w.to_string(),
-                        &init_h.to_string(),
-                        &self.primary_h.to_string(),
-                    ]);
-                    cmd.args(["--lang", self.locale.as_str()]);
-                    cmd.stdin(Stdio::null())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null());
-                    if let Ok(mut child) = cmd.spawn() {
-                        if let Some(stdout) = child.stdout.take() {
-                            let (tx, rx) = mpsc::channel();
-                            std::thread::spawn(move || {
-                                let mut reader = BufReader::new(stdout.take(64 * 1024));
-                                let mut line = String::new();
-                                while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                                    if line.trim() == PIN_READY_TOKEN {
-                                        let _ = tx.send(());
-                                        break;
+                    if let Ok(exe) = std::env::current_exe() {
+                        let init_w = (f64::from(raw_w) / scale).clamp(160.0, 520.0);
+                        let init_h = (f64::from(raw_h) / scale).clamp(160.0, 760.0);
+                        let mut cmd = ProcessCommand::new(exe);
+                        cmd.args([
+                            "_pin",
+                            &tmp_path.display().to_string(),
+                            &self.rect.x.to_string(),
+                            &self.rect.y.to_string(),
+                            &init_w.to_string(),
+                            &init_h.to_string(),
+                            &self.primary_h.to_string(),
+                        ]);
+                        cmd.args(["--lang", self.locale.as_str()]);
+                        cmd.stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::null());
+                        if let Ok(mut child) = cmd.spawn() {
+                            if let Some(stdout) = child.stdout.take() {
+                                let (tx, rx) = mpsc::channel();
+                                std::thread::spawn(move || {
+                                    let mut reader = BufReader::new(stdout.take(64 * 1024));
+                                    let mut line = String::new();
+                                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                                        if line.trim() == PIN_READY_TOKEN {
+                                            let _ = tx.send(());
+                                            break;
+                                        }
+                                        line.clear();
                                     }
-                                    line.clear();
-                                }
-                            });
-                            let _ = rx.recv_timeout(Duration::from_millis(350));
+                                });
+                                let _ = rx.recv_timeout(Duration::from_millis(350));
+                            }
+                            std::mem::forget(child);
+                        } else {
+                            let _ = std::fs::remove_file(&tmp_path);
                         }
-                        std::mem::forget(child);
+                    } else {
+                        let _ = std::fs::remove_file(&tmp_path);
                     }
                 }
             }
@@ -598,6 +618,18 @@ define_class!(
         fn window_will_close(&self, _notification: &NSNotification) {
             self.ivars().state.borrow_mut().shutdown();
         }
+
+        #[unsafe(method(windowDidMove:))]
+        fn window_did_move(&self, _notification: &NSNotification) {
+            let st = self.ivars().state.borrow();
+            if let (Some(hud), Some(bw)) = (st.hud_win.as_ref(), st.guide_banner_win.as_ref()) {
+                let hf = hud.frame();
+                let mut bf = bw.frame();
+                bf.origin.x = hf.origin.x;
+                bf.origin.y = hf.origin.y + hf.size.height + 8.0;
+                bw.setFrame_display(bf, true);
+            }
+        }
     }
 
     impl ScrollController {
@@ -675,6 +707,7 @@ define_class!(
                     MANUAL_TICK_BASE_SECS * f64::from(1_u32 << st.manual_backoff_step)
                 }
                 ScrollPhase::AutoScrolling => {
+                    st.used_auto_scroll = true;
                     if st.user_moved_mouse_away() {
                         st.pause_auto(true);
                         MANUAL_TICK_BASE_SECS
@@ -956,7 +989,7 @@ pub fn run_scroll_window_macos(
     let cfg = load_config();
     let onboarding_dismissed = cfg.scroll_onboarding_dismissed;
     let show_guide = !onboarding_dismissed || !screen_ok || !ax_ok;
-    let hud_w = if zh { 560.0 } else { 544.0 };
+    let hud_w = if zh { 566.0 } else { 572.0 };
     let vis_bounds = active_screen_visible_frame(mtm, rect, primary_height_logical);
     let mut hud_x = rect.x + (rect.w - hud_w) * 0.5;
     hud_x = hud_x.clamp(
@@ -973,7 +1006,7 @@ pub fn run_scroll_window_macos(
         vis_bounds.origin.y + 18.0
     };
 
-    let banner_h = if !screen_ok || !ax_ok { 104.0 } else { 66.0 };
+    let banner_h = 104.0;
     let banner_y = if hud_y + HUD_HEIGHT_PT + 8.0 + banner_h
         <= vis_bounds.origin.y + vis_bounds.size.height - 6.0
     {
@@ -1037,9 +1070,7 @@ pub fn run_scroll_window_macos(
             layer.setCornerCurve(kCACornerCurveContinuous);
         }
         layer.setMasksToBounds(true);
-        let border = NSColor::whiteColor()
-            .colorWithAlphaComponent(0.18)
-            .CGColor();
+        let border = NSColor::separatorColor().CGColor();
         layer.setBorderColor(Some(&border));
         layer.setBorderWidth(1.0);
     }
@@ -1083,6 +1114,8 @@ pub fn run_scroll_window_macos(
         esc_triggered,
         capture_scratch: Vec::new(),
         manual_backoff_step: 0,
+        started_at: std::time::Instant::now(),
+        used_auto_scroll: false,
     };
 
     let controller: Retained<ScrollController> = {
@@ -1115,15 +1148,15 @@ pub fn run_scroll_window_macos(
     )));
     dim_lbl.setTextColor(Some(&NSColor::labelColor()));
     dim_lbl.setFrame(NSRect::new(
-        NSPoint::new(14.0, 11.0),
-        NSSize::new(196.0, 20.0),
+        NSPoint::new(14.0, 12.5),
+        NSSize::new(196.0, 17.0),
     ));
     ve.addSubview(&dim_lbl);
 
-    let (auto_t, save_t, pin_t, cancel_t) = if zh {
-        ("▶ 自动滚动", "完成保存", "贴图", "取消")
+    let (auto_t, save_t, pin_t, cancel_t, cancel_w) = if zh {
+        ("▶ 自动滚动", "完成保存", "贴图", "取消", 56.0)
     } else {
-        ("▶ Auto", "Save", "Pin", "Cancel")
+        ("▶ Auto", "Save", "Pin", "Cancel", 64.0)
     };
 
     let auto_btn = make_hud_btn(
@@ -1145,21 +1178,23 @@ pub fn run_scroll_window_macos(
         true,
     );
     let pin_btn = make_hud_btn(mtm, pin_t, 410.0, 52.0, &controller, sel!(onPin:), false);
+    let cancel_x = 468.0;
     let cancel_btn = make_hud_btn(
         mtm,
         cancel_t,
-        468.0,
-        54.0,
+        cancel_x,
+        cancel_w,
         &controller,
         sel!(onCancel:),
         false,
     );
     cancel_btn.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+    let help_x = cancel_x + cancel_w + 6.0;
     let help_btn = make_hud_btn(
         mtm,
         "?",
-        526.0,
-        (hud_w - 534.0).max(24.0),
+        help_x,
+        (hud_w - help_x - 8.0).max(26.0),
         &controller,
         sel!(onToggleGuide:),
         false,
@@ -1185,9 +1220,7 @@ pub fn run_scroll_window_macos(
             layer.setCornerCurve(kCACornerCurveContinuous);
         }
         layer.setMasksToBounds(true);
-        let border = NSColor::whiteColor()
-            .colorWithAlphaComponent(0.18)
-            .CGColor();
+        let border = NSColor::separatorColor().CGColor();
         layer.setBorderColor(Some(&border));
         layer.setBorderWidth(1.0);
     }
@@ -1228,38 +1261,37 @@ pub fn run_scroll_window_macos(
     ));
     banner_ve.addSubview(&b_steps);
 
-    let mut perm_label_out: Option<Retained<NSTextField>> = None;
-    let mut perm_btn_out: Option<Retained<NSButton>> = None;
-    if !screen_ok || !ax_ok {
-        let perm_msg = format_scroll_perm_hint(locale, screen_ok, ax_ok, host_app_name.as_deref());
-        let perm_lbl = NSTextField::wrappingLabelWithString(&NSString::from_str(&perm_msg), mtm);
-        perm_lbl.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-        perm_lbl.setTextColor(Some(&NSColor::systemOrangeColor()));
-        perm_lbl.setMaximumNumberOfLines(2);
-        perm_lbl.setFrame(NSRect::new(
-            NSPoint::new(14.0, 8.0),
-            NSSize::new(hud_w - 186.0, 32.0),
-        ));
-        banner_ve.addSubview(&perm_lbl);
-        perm_label_out = Some(perm_lbl);
+    // 始终构建权限提示与授权按钮 (已授权时隐藏), 确保运行中权限撤销点击「自动滚动」也能正常展示引导
+    let perm_msg = format_scroll_perm_hint(locale, screen_ok, ax_ok, host_app_name.as_deref());
+    let perm_lbl = NSTextField::wrappingLabelWithString(&NSString::from_str(&perm_msg), mtm);
+    perm_lbl.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    perm_lbl.setTextColor(Some(&NSColor::systemOrangeColor()));
+    perm_lbl.setMaximumNumberOfLines(2);
+    perm_lbl.setFrame(NSRect::new(
+        NSPoint::new(14.0, 8.0),
+        NSSize::new(hud_w - 186.0, 32.0),
+    ));
+    perm_lbl.setHidden(screen_ok && ax_ok);
+    banner_ve.addSubview(&perm_lbl);
+    let perm_label_out = Some(perm_lbl);
 
-        let perm_btn = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str(v6.scroll_guide_open_perm),
-                Some(&*controller),
-                Some(sel!(onOpenPerm:)),
-                mtm,
-            )
-        };
-        perm_btn.setBezelStyle(NSBezelStyle::Push);
-        perm_btn.setBezelColor(Some(&NSColor::controlAccentColor()));
-        perm_btn.setFrame(NSRect::new(
-            NSPoint::new(hud_w - 164.0, 12.0),
-            NSSize::new(152.0, 24.0),
-        ));
-        banner_ve.addSubview(&perm_btn);
-        perm_btn_out = Some(perm_btn);
-    }
+    let perm_btn = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(v6.scroll_guide_open_perm),
+            Some(&*controller),
+            Some(sel!(onOpenPerm:)),
+            mtm,
+        )
+    };
+    perm_btn.setBezelStyle(NSBezelStyle::Push);
+    perm_btn.setBezelColor(Some(&NSColor::controlAccentColor()));
+    perm_btn.setFrame(NSRect::new(
+        NSPoint::new(hud_w - 164.0, 12.0),
+        NSSize::new(152.0, 24.0),
+    ));
+    perm_btn.setHidden(screen_ok && ax_ok);
+    banner_ve.addSubview(&perm_btn);
+    let perm_btn_out = Some(perm_btn);
     banner_win.setContentView(Some(&banner_ve));
 
     hud_win.setContentView(Some(&ve));
