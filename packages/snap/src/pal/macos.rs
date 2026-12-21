@@ -11,19 +11,18 @@ use objc2::runtime::AnyObject;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSColor, NSCursor, NSEvent, NSPasteboard,
-    NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString,
-    NSPasteboardWriting, NSRunningApplication, NSScreen, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSColor, NSCursor, NSEvent, NSPasteboard, NSPasteboardItem,
+    NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting,
+    NSRunningApplication, NSScreen, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSWindowStyleMask,
 };
-use objc2_core_foundation::{
-    CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
-};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString, CGRect};
 use objc2_core_graphics::{
     CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSLocale, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL,
+    NSActivityOptions, NSArray, NSData, NSLocale, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
+    NSURL,
 };
 use objc2_quartz_core::{CALayer, CATransaction, kCAGravityResize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -46,6 +45,7 @@ unsafe extern "C" {
     fn CGDisplayCopyDisplayMode(display: u32) -> *const c_void;
     fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
     fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
+    fn CGDisplayModeGetPixelHeight(mode: *const c_void) -> usize;
     fn CGGetActiveDisplayList(
         max_displays: u32,
         active_displays: *mut u32,
@@ -53,15 +53,8 @@ unsafe extern "C" {
     ) -> i32;
     fn CGMainDisplayID() -> u32;
     fn CGDisplayBounds(display: u32) -> CGRect;
-    fn CGWindowListCreateImage(
-        screen_bounds: CGRect,
-        list_option: u32,
-        window_id: u32,
-        image_option: u32,
-    ) -> *const c_void;
     static kCGColorSpaceSRGB: *const c_void;
     fn CGColorSpaceCreateWithName(name: *const c_void) -> *const c_void;
-    fn CGColorSpaceCreateDeviceRGB() -> *const c_void;
     fn CGDataProviderCreateWithData(
         info: *const c_void,
         data: *const c_void,
@@ -324,7 +317,7 @@ fn pid_executable_path(pid: i32) -> Option<PathBuf> {
     if pid <= 1 {
         return None;
     }
-    let mut buf = vec![0_u8; PROC_PIDPATHINFO_MAXSIZE];
+    let mut buf = [0_u8; PROC_PIDPATHINFO_MAXSIZE];
     // SAFETY: `buf` 具备 `PROC_PIDPATHINFO_MAXSIZE` 字节可写空间, `proc_pidpath` 写入 NUL 结尾 UTF-8 路径.
     let len = unsafe {
         proc_pidpath(
@@ -443,30 +436,6 @@ pub fn detect_tcc_host_app() -> Option<TccHostApp> {
     }
 
     None
-}
-
-/// 核验指定 PID 的可执行文件是否为 `snap` 进程 (用于抢占式快捷键锁安全校验, 绝不向无关进程发送信号).
-#[must_use]
-pub fn is_snap_process(pid: u32) -> bool {
-    if pid <= 1 {
-        return false;
-    }
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return false;
-    };
-    let Some(exe_path) = pid_executable_path(pid_i32) else {
-        return false;
-    };
-    let Some(target_name) = exe_path.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    if target_name == "snap" {
-        return true;
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_string))
-        .is_some_and(|cur| cur == target_name)
 }
 
 /// 在 macOS 访达 (Finder) 中定位并高亮指定 `.app` 包或二进制文件.
@@ -1207,6 +1176,13 @@ fn resolve_macos_screen_frame(
     fallback
 }
 
+/// 全屏冻结覆盖窗常态窗口层级 (`kCGScreenSaverWindowLevel`), 遮盖菜单栏与 Dock.
+pub(crate) const OVERLAY_NORMAL_WINDOW_LEVEL: isize = 1000;
+/// 文本/搜索输入法激活期的覆盖窗层级 (`kCGDockWindowLevel - 1 = 19`):
+/// 高于所有普通/浮动/模态应用窗口 (`0..=16`), 严格低于 macOS 简体中文输入方式 (SCIM, `layer=20`) 与第三方弹出式候选窗 (`20..=101`),
+/// 确保中文/日文/韩文输入法选字候选框稳定浮现在覆盖窗之上.
+pub(crate) const OVERLAY_IME_WINDOW_LEVEL: isize = 19;
+
 /// 阶段 1 (隐藏状态预配置): 彻底锁定无边框不可拖动 + 禁用 CoreAnimation 隐式动画与窗口动画 + 黑色铺底对齐屏幕原生 `NSScreen.frame()`, 彻底消除首帧白闪与 38pt 菜单栏跃变.
 pub fn prepare_macos_overlay_window(
     window: &Window,
@@ -1235,7 +1211,7 @@ pub fn prepare_macos_overlay_window(
         ns_window.setRestorable(false);
         ns_window.setExcludedFromWindowsMenu(true);
         ns_window.setBackgroundColor(Some(&NSColor::blackColor()));
-        ns_window.setLevel(1000);
+        ns_window.setLevel(OVERLAY_NORMAL_WINDOW_LEVEL);
         ns_window.setHasShadow(false);
         ns_window.setCanHide(false);
         ns_window.setHidesOnDeactivate(false);
@@ -1488,38 +1464,14 @@ impl CapturedCgDisplay {
     }
 }
 
-/// 纯 CoreGraphics 按窗口 ID 单独抓取无桌面壁纸的透明窗口 Straight RGBA 像素 (替代 `xcap::Window::capture_image`, 并修复圆角抗锯齿预乘暗边).
+/// 通过原生 `ScreenCaptureKit` (`SCContentFilter(desktopIndependentWindow:)`) 单独抓取无桌面壁纸与无外扩阴影的独立透明窗口 Straight RGBA 像素.
 #[must_use]
 pub fn capture_isolated_window_macos(window_id: u32) -> Option<(u32, u32, Vec<u8>)> {
-    const K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW: u32 = 1 << 3;
-
     if window_id == 0 {
         return None;
     }
-    let cf_array =
-        CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)?;
-    if cf_array.count() == 0 {
-        return None;
-    }
-    // SAFETY: `cf_array` 至少含 1 项, 经非空与 CFDictionary 类型校验后借用读取 `kCGWindowBounds`.
-    let dict_ptr = unsafe { cf_array.value_at_index(0) } as *const CFDictionary;
-    if dict_ptr.is_null() || unsafe { CFGetTypeID(dict_ptr.cast()) != CFDictionaryGetTypeID() } {
-        return None;
-    }
-    let cg_rect = dict_rect(unsafe { &*dict_ptr }, "kCGWindowBounds")?;
-    if cg_rect.size.width < 1.0 || cg_rect.size.height < 1.0 {
-        return None;
-    }
-
-    // SAFETY: 传入精确 `kCGWindowBounds` 确保与选区 `(sel.w, sel.h)` 1:1 匹配且不带阴影扩边, 返回 +1 `CGImageRef` 由 `CfGuard` 释放.
-    let img = unsafe {
-        CGWindowListCreateImage(
-            cg_rect,
-            K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
-            window_id,
-            0,
-        )
-    };
+    // SAFETY: `snap_sck_capture_window` 返回 retained `CGImageRef` 或 NULL, 由 `CfGuard` 确定性释放.
+    let img = unsafe { snap_sck_capture_window(window_id, 2500) };
     if img.is_null() {
         return None;
     }
@@ -1606,18 +1558,15 @@ pub fn list_display_summaries_macos() -> Result<Vec<DisplaySummary>, String> {
     Ok(out)
 }
 
-/// 纯 CoreGraphics 仅抓取指定逻辑矩形区域 RGBA 像素 (供 `scroll_macos.rs` 替代整屏 4K `xcap::Monitor::capture_image`,
-/// 内存占用下降 ~10–20×, 且通过 `below_window_num` 严格排除自身引导框与 HUD).
-/// 写入调用方复用的 `dst` 缓冲区, 避免滚动截长图 9Hz 定时抓屏每 tick 重新分配整帧像素.
+/// 通过原生 `ScreenCaptureKit` (`SCScreenshotManager` + `sourceRect`) 仅抓取指定逻辑矩形区域 RGBA 像素
+/// (供 `scroll_macos.rs` 9Hz 定时采集, 内存占用下降 ~10–20×, 且通过排除自身 PID 严格排除引导框与 HUD).
+/// 写入调用方复用的 `dst` 缓冲区, 避免滚动截长图每 tick 重新分配整帧像素.
 #[must_use]
 pub fn capture_macos_rect_rgba_into(
     rect: LogicalRect,
     below_window_num: Option<u32>,
     dst: &mut Vec<u8>,
 ) -> Option<(u32, u32)> {
-    const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1;
-    const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_BELOW_WINDOW: u32 = 1 << 2;
-
     if !rect.x.is_finite()
         || !rect.y.is_finite()
         || !rect.w.is_finite()
@@ -1627,13 +1576,13 @@ pub fn capture_macos_rect_rgba_into(
     {
         return None;
     }
-    let cg_rect = CGRect::new(CGPoint::new(rect.x, rect.y), CGSize::new(rect.w, rect.h));
-    let (list_opt, rel_win) = match below_window_num {
-        Some(num) if num > 0 => (K_CG_WINDOW_LIST_OPTION_ON_SCREEN_BELOW_WINDOW, num),
-        _ => (K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, 0),
+    let exclude_pid = if below_window_num.is_some_and(|n| n > 0) {
+        i32::try_from(std::process::id()).unwrap_or(0)
+    } else {
+        0
     };
-    // SAFETY: CoreGraphics 区域抓屏 API, 返回 +1 `CGImageRef` 由 `CfGuard` 释放.
-    let img = unsafe { CGWindowListCreateImage(cg_rect, list_opt, rel_win, 0) };
+    // SAFETY: `snap_sck_capture_rect` 返回 retained `CGImageRef` 或 NULL, 由 `CfGuard` 释放.
+    let img = unsafe { snap_sck_capture_rect(rect.x, rect.y, rect.w, rect.h, exclude_pid, 2000) };
     if img.is_null() {
         return None;
     }
@@ -1681,27 +1630,10 @@ fn cached_macos_display_geometries(active_ids: &[u32]) -> Vec<MacDisplayGeometry
     geoms
 }
 
-/// 绕过 `xcap` 直接通过 `CGGetActiveDisplayList` + `CGWindowListCreateImage` 抓取全部活跃显示器 (跳过正常路径的冗余 `CGPreflightScreenCaptureAccess`, 仅在抓屏失败时回检权限).
-pub fn capture_macos_cg_displays() -> Result<Vec<CapturedCgDisplay>, String> {
-    capture_macos_cg_displays_impl(0)
-}
-
-/// 使用 `kCGWindowListOptionOnScreenBelowWindow` + `overlay_window.windowNumber()` 严格抓取覆盖窗下方的干净桌面像素 (两阶段极速显露专用, 零自捕、零暗幕污染, 且复用缓存显示器几何避免热路径调用 `NSScreen::screens`).
-pub fn capture_macos_cg_displays_below_window(
-    overlay_window: &Window,
-) -> Result<Vec<CapturedCgDisplay>, String> {
-    let win_num = autoreleasepool(|_| {
-        ns_window_from_winit(overlay_window)
-            .and_then(|w| u32::try_from(w.windowNumber()).ok())
-            .unwrap_or(0)
-    });
-    capture_macos_cg_displays_impl(win_num)
-}
-
-fn capture_macos_cg_displays_impl(below_window_num: u32) -> Result<Vec<CapturedCgDisplay>, String> {
-    const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1;
-    const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_BELOW_WINDOW: u32 = 1 << 2;
-
+/// 仅通过 CoreGraphics 轻量元数据查询全部活跃显示器拓扑 (不触发任何 `CGWindowListCreateImage` / `replayd` XPC 抓屏,
+/// 耗时 `<0.5ms`, 供热待机进程启动时极速预创建隐藏叠加窗并立即绑定 IPC Socket).
+#[must_use]
+pub fn query_macos_active_display_metas() -> Vec<MonitorMeta> {
     let mut display_ids = [0_u32; 16];
     let mut count = 0_u32;
     // SAFETY: `display_ids` 提供 16 个 `CGDirectDisplayID` 槽位, `count` 接收实际数量.
@@ -1713,97 +1645,195 @@ fn capture_macos_cg_displays_impl(below_window_num: u32) -> Result<Vec<CapturedC
         )
     };
     if err != 0 || count == 0 {
-        return Err("no active macOS displays detected".to_string());
+        return Vec::new();
     }
     let active_ids = &display_ids[..(count as usize).min(display_ids.len())];
     // SAFETY: `CGMainDisplayID` 为无参数只读查询.
     let main_id = unsafe { CGMainDisplayID() };
     let mac_geoms = cached_macos_display_geometries(active_ids);
 
-    let (list_opt, rel_win) = if below_window_num > 0 {
-        (
-            K_CG_WINDOW_LIST_OPTION_ON_SCREEN_BELOW_WINDOW,
-            below_window_num,
-        )
-    } else {
-        (K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, 0)
-    };
-
-    let capture_one = |id: u32| -> Result<CapturedCgDisplay, String> {
-        // SAFETY: `CGDisplayBounds` / `CGDisplayIsBuiltin` / `CGWindowListCreateImage` 为 CoreGraphics C API.
-        let (bounds, is_builtin, img) = unsafe {
+    let mut out = Vec::with_capacity(active_ids.len());
+    for &id in active_ids {
+        // SAFETY: CoreGraphics 只读显示器元数据查询; `CGDisplayCopyDisplayMode` 返回的 mode 由 `CFRelease` 释放.
+        let (bounds, is_builtin, width_px, height_px) = unsafe {
             let b = CGDisplayBounds(id);
             let builtin = CGDisplayIsBuiltin(id) != 0;
-            let raw = CGWindowListCreateImage(b, list_opt, rel_win, 0);
-            (b, builtin, raw)
+            let mode = CGDisplayCopyDisplayMode(id);
+            let (pw, ph) = if mode.is_null() {
+                (
+                    b.size.width.round().max(1.0) as u32,
+                    b.size.height.round().max(1.0) as u32,
+                )
+            } else {
+                let pw = CGDisplayModeGetPixelWidth(mode);
+                let ph = CGDisplayModeGetPixelHeight(mode);
+                CFRelease(mode);
+                (
+                    u32::try_from(pw).unwrap_or(1).max(1),
+                    u32::try_from(ph).unwrap_or(1).max(1),
+                )
+            };
+            (b, builtin, pw, ph)
         };
-        if img.is_null() {
-            if !has_screen_recording_permission() {
-                let _ = request_screen_recording_permission();
-                return Err("Screen Recording permission is required".to_string());
-            }
-            return Err(format!("CGWindowListCreateImage failed for display {id}"));
-        }
-        // SAFETY: `img` 非空, 查询其真实像素尺寸.
-        let (w_px, h_px) = unsafe { (CGImageGetWidth(img), CGImageGetHeight(img)) };
-        if w_px == 0 || h_px == 0 {
-            // SAFETY: 释放无效空图像 (`CGImageRef` 为 CoreFoundation 对象).
-            unsafe { CFRelease(img) };
-            return Err(format!("empty CGImage captured for display {id}"));
-        }
-        let width_px = u32::try_from(w_px).unwrap_or(u32::MAX);
-        let height_px = u32::try_from(h_px).unwrap_or(u32::MAX);
         let width_logical = bounds.size.width.max(1.0);
         let height_logical = bounds.size.height.max(1.0);
         let scale_factor = (f64::from(width_px) / width_logical).max(1.0);
         let geom = mac_geoms.iter().find(|g| g.display_id == id);
-        let safe_area_top_pt = geom.map_or(0.0, |g| g.safe_area_top_pt);
-        let physical_corner_radius_pt = geom.map_or(0.0, |g| g.physical_corner_radius_pt);
-        Ok(CapturedCgDisplay {
-            meta: MonitorMeta {
-                display_id: id,
-                name: format!("Display #{id}"),
-                is_primary: id == main_id,
-                is_builtin,
-                safe_area_top_pt,
-                physical_corner_radius_pt,
-                origin_logical: LogicalPt {
-                    x: bounds.origin.x,
-                    y: bounds.origin.y,
-                },
-                width_logical,
-                height_logical,
-                scale_factor,
-                width_px,
-                height_px,
+        out.push(MonitorMeta {
+            display_id: id,
+            name: format!("Display #{id}"),
+            is_primary: id == main_id,
+            is_builtin,
+            safe_area_top_pt: geom.map_or(0.0, |g| g.safe_area_top_pt),
+            physical_corner_radius_pt: geom.map_or(0.0, |g| g.physical_corner_radius_pt),
+            origin_logical: LogicalPt {
+                x: bounds.origin.x,
+                y: bounds.origin.y,
             },
-            cg_image: img,
-        })
+            width_logical,
+            height_logical,
+            scale_factor,
+            width_px,
+            height_px,
+        });
+    }
+    if let Some(pos) = out.iter().position(|m| m.is_primary)
+        && pos > 0
+    {
+        out.swap(0, pos);
+    }
+    out
+}
+
+unsafe extern "C" {
+    fn snap_activate_app_modern();
+    fn snap_install_global_esc_monitor(
+        callback: extern "C" fn(*mut c_void),
+        ctx: *mut c_void,
+    ) -> *mut c_void;
+    fn snap_remove_global_esc_monitor(token: *mut c_void);
+    fn snap_sck_capture_displays(
+        display_ids: *const u32,
+        widths_px: *const i32,
+        heights_px: *const i32,
+        count: i32,
+        exclude_pid: i32,
+        timeout_ms: i32,
+        out_images: *mut *const c_void,
+    ) -> i32;
+    fn snap_sck_capture_window(window_id: u32, timeout_ms: i32) -> *const c_void;
+    fn snap_sck_capture_rect(
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        exclude_pid: i32,
+        timeout_ms: i32,
+    ) -> *const c_void;
+}
+
+/// 通过现代 macOS 14+ 激活接口激活当前进程 (替代已废弃的 `activateIgnoringOtherApps`).
+pub fn activate_current_app_macos() {
+    if MainThreadMarker::new().is_some() {
+        // SAFETY: 位于主线程, 调用非弃用 Swift 激活桥接.
+        unsafe { snap_activate_app_modern() };
+    }
+}
+
+/// 通过原生 `ScreenCaptureKit` (`SCScreenshotManager.captureImage`) 并行抓取全部活跃显示器 (跳过正常路径的冗余权限预检, 仅在失败时回检权限).
+pub fn capture_macos_cg_displays() -> Result<Vec<CapturedCgDisplay>, String> {
+    capture_macos_cg_displays_impl(false)
+}
+
+/// 通过原生 `ScreenCaptureKit` 排除当前 `snap` 进程覆盖窗, 严格抓取覆盖窗下方的干净桌面像素 (两阶段极速显露专用, 零自捕、零暗幕污染).
+pub fn capture_macos_cg_displays_below_window(
+    _overlay_window: &Window,
+) -> Result<Vec<CapturedCgDisplay>, String> {
+    capture_macos_cg_displays_impl(true)
+}
+
+fn capture_macos_cg_displays_impl(
+    exclude_self_windows: bool,
+) -> Result<Vec<CapturedCgDisplay>, String> {
+    let metas = query_macos_active_display_metas();
+    if metas.is_empty() {
+        return Err("no active macOS displays detected".to_string());
+    }
+
+    let ids: Vec<u32> = metas.iter().map(|m| m.display_id).collect();
+    let widths: Vec<i32> = metas
+        .iter()
+        .map(|m| i32::try_from(m.width_px).unwrap_or(1).max(1))
+        .collect();
+    let heights: Vec<i32> = metas
+        .iter()
+        .map(|m| i32::try_from(m.height_px).unwrap_or(1).max(1))
+        .collect();
+    let mut out_imgs = vec![std::ptr::null::<c_void>(); metas.len()];
+    let exclude_pid = if exclude_self_windows {
+        i32::try_from(std::process::id()).unwrap_or(0)
+    } else {
+        0
     };
 
-    let mut out = if active_ids.len() == 1 {
-        vec![capture_one(active_ids[0])?]
-    } else {
-        let results: Vec<Result<CapturedCgDisplay, String>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = active_ids
-                .iter()
-                .copied()
-                .map(|id| scope.spawn(move || capture_one(id)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err("display capture thread panicked".to_string()))
-                })
-                .collect()
-        });
-        let mut collected = Vec::with_capacity(results.len());
-        for res in results {
-            collected.push(res?);
-        }
-        collected
+    // SAFETY: 全部输入/输出切片等长且有效, `snap_sck_capture_displays` 写入 retained `CGImageRef` 并由 `CapturedCgDisplay` 接管释放.
+    let captured_count = unsafe {
+        snap_sck_capture_displays(
+            ids.as_ptr(),
+            widths.as_ptr(),
+            heights.as_ptr(),
+            i32::try_from(metas.len()).unwrap_or(0),
+            exclude_pid,
+            3000,
+            out_imgs.as_mut_ptr(),
+        )
     };
+
+    if captured_count <= 0 {
+        for img in out_imgs {
+            if !img.is_null() {
+                unsafe { CFRelease(img) };
+            }
+        }
+        if !has_screen_recording_permission() {
+            let _ = request_screen_recording_permission();
+            return Err("Screen Recording permission is required".to_string());
+        }
+        return Err("ScreenCaptureKit capture failed for active displays".to_string());
+    }
+
+    let mut out = Vec::with_capacity(metas.len());
+    for (mut meta, img) in metas.into_iter().zip(out_imgs) {
+        if img.is_null() {
+            for item in out {
+                drop(item);
+            }
+            if !has_screen_recording_permission() {
+                let _ = request_screen_recording_permission();
+                return Err("Screen Recording permission is required".to_string());
+            }
+            return Err(format!(
+                "ScreenCaptureKit capture failed for display {}",
+                meta.display_id
+            ));
+        }
+        // SAFETY: `img` 非空, 读取真实像素尺寸并校验非零.
+        let (w_px, h_px) = unsafe { (CGImageGetWidth(img), CGImageGetHeight(img)) };
+        if w_px == 0 || h_px == 0 {
+            unsafe { CFRelease(img) };
+            return Err(format!(
+                "empty CGImage captured for display {}",
+                meta.display_id
+            ));
+        }
+        meta.width_px = u32::try_from(w_px).unwrap_or(u32::MAX);
+        meta.height_px = u32::try_from(h_px).unwrap_or(u32::MAX);
+        meta.scale_factor = (f64::from(meta.width_px) / meta.width_logical.max(1.0)).max(1.0);
+        out.push(CapturedCgDisplay {
+            meta,
+            cg_image: img,
+        });
+    }
 
     // 确保主显示器始终位于索引 0
     if let Some(pos) = out.iter().position(|d| d.meta.is_primary)
@@ -1929,9 +1959,9 @@ pub fn attach_fast_freeze_and_activate_macos_overlay(
         return false;
     }
     autoreleasepool(|_| {
-        let Some(mtm) = MainThreadMarker::new() else {
+        if MainThreadMarker::new().is_none() {
             return false;
-        };
+        }
         let Some(ns_window) = ns_window_from_winit(window) else {
             return false;
         };
@@ -1939,15 +1969,8 @@ pub fn attach_fast_freeze_and_activate_macos_overlay(
         CATransaction::setDisableActions(true);
         let attached = attach_fast_freeze_layer_in_txn(&ns_window, capture).is_ok();
         ns_window.orderFrontRegardless();
-        let app = NSApplication::sharedApplication(mtm);
-        #[allow(deprecated)]
-        {
-            NSRunningApplication::currentApplication().activateWithOptions(
-                NSApplicationActivationOptions::ActivateAllWindows
-                    | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
-            );
-            app.activateIgnoringOtherApps(true);
-        }
+        // SAFETY: 位于主线程 `MainThreadMarker` 作用域内, 调用现代 macOS 14+ 激活接口.
+        unsafe { snap_activate_app_modern() };
         ns_window.makeKeyAndOrderFront(None);
         NSCursor::crosshairCursor().set();
         CATransaction::commit();
@@ -2103,27 +2126,19 @@ pub fn order_front_macos_overlay_without_activating(
     });
 }
 
-/// 在完成冻结抓屏与窗口采集后抢占键盘焦点并置前为主窗 (`WarmStandbyApp` 兼容辅助入口).
-#[allow(dead_code)]
+/// 在完成冻结抓屏与窗口采集后抢占键盘焦点并置前为主窗 (并在 Metal 首帧替换视图层后复固焦点).
 pub fn activate_macos_overlay_window(window: &Window) {
     autoreleasepool(|_| {
-        let Some(mtm) = MainThreadMarker::new() else {
+        if MainThreadMarker::new().is_none() {
             return;
-        };
+        }
         let Some(ns_window) = ns_window_from_winit(window) else {
             return;
         };
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        let app = NSApplication::sharedApplication(mtm);
-        #[allow(deprecated)]
-        {
-            NSRunningApplication::currentApplication().activateWithOptions(
-                NSApplicationActivationOptions::ActivateAllWindows
-                    | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
-            );
-            app.activateIgnoringOtherApps(true);
-        }
+        // SAFETY: 位于主线程 `MainThreadMarker` 作用域内, 调用现代 macOS 14+ 激活接口.
+        unsafe { snap_activate_app_modern() };
         ns_window.makeKeyAndOrderFront(None);
         NSCursor::crosshairCursor().set();
         CATransaction::commit();
@@ -2134,9 +2149,9 @@ pub fn activate_macos_overlay_window(window: &Window) {
 /// 阶段 2 (首帧像素就绪后原子显露): 在单个无动画 `CATransaction` 内先无条件置前 (`orderFrontRegardless`) 再抢占前台焦点, 避免 macOS 14-27 协作式激活吞掉或延迟首帧窗口.
 pub fn reveal_macos_overlay_window(window: &Window, focus: bool) {
     autoreleasepool(|_| {
-        let Some(mtm) = MainThreadMarker::new() else {
+        if MainThreadMarker::new().is_none() {
             return;
-        };
+        }
         let Some(ns_window) = ns_window_from_winit(window) else {
             return;
         };
@@ -2144,21 +2159,73 @@ pub fn reveal_macos_overlay_window(window: &Window, focus: bool) {
         CATransaction::setDisableActions(true);
         ns_window.orderFrontRegardless();
         if focus {
-            let app = NSApplication::sharedApplication(mtm);
-            #[allow(deprecated)]
-            {
-                NSRunningApplication::currentApplication().activateWithOptions(
-                    NSApplicationActivationOptions::ActivateAllWindows
-                        | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
-                );
-                app.activateIgnoringOtherApps(true);
-            }
+            // SAFETY: 位于主线程 `MainThreadMarker` 作用域内, 调用现代 macOS 14+ 激活接口.
+            unsafe { snap_activate_app_modern() };
             ns_window.makeKeyAndOrderFront(None);
             NSCursor::crosshairCursor().set();
         }
         CATransaction::commit();
         CATransaction::flush();
     });
+}
+
+extern "C" fn global_esc_trampoline(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    // SAFETY: `ctx` 指向由 `MacosGlobalEscMonitor` 持有的有效闭包含盒, 仅在主线程回调且早于 `Drop` 释放.
+    let cb = unsafe { &*(ctx as *const Box<dyn Fn() + Send + 'static>) };
+    cb();
+}
+
+/// 会话级全局 `Esc` 键观察器 RAII 守卫:
+/// 仅在截屏覆盖窗显示期间挂载, 一旦系统协同激活未能立即将键盘焦点切到 `snap` (导致 `Esc` 发往底层应用),
+/// 立即通知事件循环退出截图态, 消除「必须先点选区域才能按 Esc 退出」的卡死体验; 本应用已有焦点时不会重复触发.
+pub struct MacosGlobalEscMonitor {
+    token: *mut c_void,
+    ctx_box: *mut Box<dyn Fn() + Send + 'static>,
+}
+
+impl MacosGlobalEscMonitor {
+    #[must_use]
+    pub fn install<F>(on_escape: F) -> Option<Self>
+    where
+        F: Fn() + Send + 'static,
+    {
+        MainThreadMarker::new()?;
+        let boxed: Box<Box<dyn Fn() + Send + 'static>> = Box::new(Box::new(on_escape));
+        let ctx_box = Box::into_raw(boxed);
+        // SAFETY: 位于主线程, `ctx_box` 在 `Drop` 中先移除 monitor 后再回收.
+        let token =
+            unsafe { snap_install_global_esc_monitor(global_esc_trampoline, ctx_box.cast()) };
+        if token.is_null() {
+            // SAFETY: 安装失败, 立即回收闭包含盒.
+            unsafe {
+                drop(Box::from_raw(ctx_box));
+            }
+            return None;
+        }
+        Some(Self { token, ctx_box })
+    }
+}
+
+impl Drop for MacosGlobalEscMonitor {
+    fn drop(&mut self) {
+        if !self.token.is_null() {
+            // SAFETY: 先卸载 monitor 确保不再触发 `global_esc_trampoline`.
+            unsafe {
+                snap_remove_global_esc_monitor(self.token);
+            }
+            self.token = std::ptr::null_mut();
+        }
+        if !self.ctx_box.is_null() {
+            // SAFETY: monitor 已卸载, 安全归还堆上闭包含盒.
+            unsafe {
+                drop(Box::from_raw(self.ctx_box));
+            }
+            self.ctx_box = std::ptr::null_mut();
+        }
+    }
 }
 
 /// 导出编码前立即无动画隐藏叠加层窗口, 避免重度无损压缩期间桌面被冻结遮罩卡住.
@@ -2175,11 +2242,56 @@ pub fn hide_macos_overlay_window(window: &Window) {
     });
 }
 
-/// 将叠加层在输入框激活期降至 IME 候选框之下 (`100`), 退出编辑后恢复顶层 (`1000`), 确保系统中文/日文/韩文等输入法候选窗不被遮挡.
-pub fn set_macos_overlay_ime_mode(window: &Window, ime_active: bool) {
-    if let Some(ns_window) = ns_window_from_winit(window) {
-        ns_window.setLevel(if ime_active { 100 } else { 1000 });
+/// 为常驻热待机进程申请 macOS 禁用 App Nap 令牌 (`NSActivityUserInitiatedAllowingIdleSystemSleep`):
+/// 防止窗口全隐藏空闲几分钟后系统把 `snap _warm` 降频休眠导致快捷键唤醒抖动或 Socket 超时回退冷启动,
+/// 同时允许系统正常进入空闲睡眠 (不影响合盖/待机续航).
+pub struct MacosAppNapGuard {
+    token:
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+}
+
+impl MacosAppNapGuard {
+    #[must_use]
+    pub fn acquire() -> Self {
+        let info = NSProcessInfo::processInfo();
+        let reason = NSString::from_str("Snap warm standby instant screenshot activation");
+        let token = info.beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &reason,
+        );
+        Self { token }
     }
+}
+
+impl Drop for MacosAppNapGuard {
+    fn drop(&mut self) {
+        let info = NSProcessInfo::processInfo();
+        // SAFETY: `self.token` 来自配对的 `beginActivityWithOptions_reason`, 结束活动归还系统令牌.
+        unsafe {
+            info.endActivity(&self.token);
+        }
+    }
+}
+
+/// 将叠加层在输入框激活期降至 IME 候选框之下 (`19`), 退出编辑后恢复顶层 (`1000`),
+/// 避免 `1000`/`100` 遮挡 macOS 简体中文输入方式 (`layer=20`) 及其他系统/第三方输入法选字面板.
+pub fn set_macos_overlay_ime_mode(window: &Window, ime_active: bool, keep_key: bool) {
+    autoreleasepool(|_| {
+        let Some(ns_window) = ns_window_from_winit(window) else {
+            return;
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        ns_window.setLevel(if ime_active {
+            OVERLAY_IME_WINDOW_LEVEL
+        } else {
+            OVERLAY_NORMAL_WINDOW_LEVEL
+        });
+        if keep_key {
+            ns_window.makeKeyAndOrderFront(None);
+        }
+        CATransaction::commit();
+    });
 }
 
 /// 生成 Apple macOS 官方规范圆角超椭圆 (Squircle) 渐变 Snap 应用图标 (`NSImage`, 2x Retina 抗锯齿位图表示).
@@ -2565,18 +2677,7 @@ pub fn encode_fast_png_macos(width: u32, height: u32, rgba: &[u8]) -> Result<Vec
 
     // SAFETY: `rgba` 借用缓冲在整个 `CGImageDestinationFinalize` 期间保持只读存活,
     // 全部 CoreFoundation/CoreGraphics/ImageIO 句柄按创建逆序由 `CfGuard` 确定性释放.
-    let cs = unsafe {
-        let srgb = if kCGColorSpaceSRGB.is_null() {
-            std::ptr::null()
-        } else {
-            CGColorSpaceCreateWithName(kCGColorSpaceSRGB)
-        };
-        if srgb.is_null() {
-            CGColorSpaceCreateDeviceRGB()
-        } else {
-            srgb
-        }
-    };
+    let cs = unsafe { CGColorSpaceCreateWithName(kCGColorSpaceSRGB) };
     if cs.is_null() {
         return Err("failed to create CGColorSpace".to_string());
     }
@@ -2691,9 +2792,6 @@ mod tests {
         let pid = unsafe { libc::getpid() };
         assert!(pid_executable_path(pid).is_some());
         assert!(pid_parent_and_pgid(pid).is_some());
-        assert!(is_snap_process(std::process::id()));
-        assert!(!is_snap_process(0));
-        assert!(!is_snap_process(1));
     }
 
     #[test]

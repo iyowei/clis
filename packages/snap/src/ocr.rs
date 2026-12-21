@@ -2567,7 +2567,8 @@ mod mac_vision {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
-        fn CGColorSpaceCreateDeviceRGB() -> *const c_void;
+        static kCGColorSpaceSRGB: *const c_void;
+        fn CGColorSpaceCreateWithName(name: *const c_void) -> *const c_void;
         fn CGColorSpaceRelease(space: *const c_void);
         fn CGDataProviderCreateWithData(
             info: *const c_void,
@@ -2615,9 +2616,9 @@ mod mac_vision {
         // `row_bytes == width * 4` 无溢出且 `rgbx.len() >= expected_bytes == row_bytes * height`;
         // 只读借用 `rgbx` 在本函数内持有且 `_cg_img` / `_dp` 在返回前释放.
         let cg_img_ptr = unsafe {
-            let cs_ptr = CGColorSpaceCreateDeviceRGB();
+            let cs_ptr = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             if cs_ptr.is_null() {
-                return Err("CGColorSpaceCreateDeviceRGB failed".to_string());
+                return Err("CGColorSpaceCreateWithName(kCGColorSpaceSRGB) failed".to_string());
             }
             let _cs = CgGuard(cs_ptr, CGColorSpaceRelease);
 

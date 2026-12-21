@@ -5,6 +5,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=macos/SnapSettingsUI.swift");
     println!("cargo:rerun-if-changed=macos/SnapExportHudUI.swift");
+    println!("cargo:rerun-if-changed=macos/SnapMacosBridge.swift");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     println!("cargo:rerun-if-env-changed=SDKROOT");
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
@@ -19,6 +20,7 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo"));
     let swift_settings_src = manifest_dir.join("macos").join("SnapSettingsUI.swift");
     let swift_hud_src = manifest_dir.join("macos").join("SnapExportHudUI.swift");
+    let swift_bridge_src = manifest_dir.join("macos").join("SnapMacosBridge.swift");
     let lib_out = out_dir.join("libsnap_settings_ui.a");
 
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
@@ -31,7 +33,7 @@ fn main() {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "11.0".to_string());
+        .unwrap_or_else(|| "14.0".to_string());
     let swift_target = format!("{arch}-apple-macos{deploy_target}");
 
     let sdk_path = resolve_macos_sdk_path();
@@ -61,6 +63,7 @@ fn main() {
         .arg(&lib_out)
         .arg(&swift_settings_src)
         .arg(&swift_hud_src)
+        .arg(&swift_bridge_src)
         .status()
         .expect("Failed to invoke `xcrun swiftc` (Xcode / Command Line Tools required on macOS)");
 
@@ -88,6 +91,7 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=SwiftUI");
     println!("cargo:rustc-link-lib=framework=AppKit");
     println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }
 

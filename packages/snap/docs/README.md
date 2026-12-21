@@ -6,15 +6,14 @@
 
 ## 技术栈与前置要求 (Prerequisites)
 
-- **macOS 实现技术栈**: Rust (核心引擎 / `winit` / `Metal` / `tiny-skia` / 18 个内置插件 / 通过 `objc2` 与原生 FFI 直调 CoreGraphics、CoreText、QuartzCore、Accelerate `vImage`、ImageIO、Vision、Accessibility 系统框架, macOS 零 `xcap`/`fontdue`/`arboard` 依赖) + 少量 Swift (SwiftUI 原生偏好设置 `SnapSettingsUI.swift` 与 `#[repr(C)]` FFI 驱动的角落导出进度悬浮窗 `SnapExportHudUI.swift`, 由 macOS-only `build.rs` 静态编入单一二进制 `9.60 MiB`, 运行时 0 第三方动态库)。
+- **macOS 实现技术栈**: Rust (核心引擎 / `winit` / `Metal` / `tiny-skia` / 18 个内置插件 / 通过 `objc2` 与原生 FFI 直调 ScreenCaptureKit、CoreGraphics、CoreText、QuartzCore、Accelerate `vImage`、ImageIO、Vision、Accessibility 系统框架, macOS 零 `xcap`/`fontdue`/`arboard` 依赖) + 少量 Swift (原生 `ScreenCaptureKit` 抓屏与全局快捷键桥接 `SnapMacosBridge.swift`、SwiftUI 原生偏好设置 `SnapSettingsUI.swift` 与 `#[repr(C)]` FFI 驱动的角落导出进度悬浮窗 `SnapExportHudUI.swift`, 由 macOS-only `build.rs` 静态编入单一二进制, 运行时 0 第三方动态库)。
 - **macOS 运行时最低兼容 (Runtime Prerequisites)**:
-  - 核心截图 / 标注 / CLI / 极速热待机: **macOS 11.0 (Big Sur)+** (`arm64` / `x86_64`);
-  - 原生 SwiftUI 偏好设置窗体与桌面角落导出进度 HUD: **macOS 13.0 (Ventura)+** (`#available(macOS 13.0, *)` 守卫, 低于 macOS 13 自动回退跨平台设置页与无头导出队列);
-  - 本地离线 OCR (`VNRecognizeTextRequest` Accurate): **macOS 11.0+** (中英混排最佳效果建议 **macOS 13.0+** Vision Revision 3);
+  - 核心截图 (`ScreenCaptureKit` `SCScreenshotManager`) / 标注 / CLI / 极速热待机 / 原生 SwiftUI 偏好设置与导出 HUD: **macOS 14.0 (Sonoma)+** (`arm64` / `x86_64`);
+  - 本地离线 OCR (`VNRecognizeTextRequest` Accurate, Vision Revision 3 中英混排): **macOS 14.0+**;
   - 系统权限: 屏幕录制 (**必需**, 授权给实际启动 `snap` 的宿主 `.app`, 如 `Ghostty.app` / `Karabiner-Console-User-Server.app`); 辅助功能 / 设备控制和数据访问 (**可选**, 仅 `Tab` 元素吸附与长截图自动滚动需要)。
 - **源码构建依赖 (Build Prerequisites)**:
   - Rust Edition 2024 toolchain;
-  - macOS 需安装 Xcode Command Line Tools (`xcrun swiftc` + macOS 13+ SDK, 仅 macOS 构建期调用, Linux / Windows 自动跳过)。
+  - macOS 需安装 Xcode Command Line Tools (`xcrun swiftc` + macOS 14+ SDK, 仅 macOS 构建期调用, Linux / Windows 自动跳过)。
 
 ## 包内设计
 

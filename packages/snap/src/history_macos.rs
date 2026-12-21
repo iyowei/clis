@@ -502,8 +502,8 @@ pub fn run_history_window(locale: Locale) -> Result<(), String> {
     window.setContentView(Some(&ve));
     let _ = window.makeFirstResponder(Some(&window));
     window.orderFrontRegardless();
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
+    crate::pal::macos::activate_current_app_macos();
+    window.makeKeyAndOrderFront(None);
     app.run();
     Ok(())
 }

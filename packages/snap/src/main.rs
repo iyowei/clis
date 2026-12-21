@@ -99,17 +99,11 @@ fn run_settings_command(locale: Locale) -> Result<(), String> {
             SettingsLockOutcome::Acquired(guard) => guard,
             SettingsLockOutcome::AlreadyRunning(pid_opt) => {
                 if let Some(pid) = pid_opt {
-                    #[allow(deprecated)]
+                    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+                    if let Some(app) =
+                        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
                     {
-                        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-                        if let Some(app) =
-                            NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-                        {
-                            app.activateWithOptions(
-                                NSApplicationActivationOptions::ActivateAllWindows
-                                    | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
-                            );
-                        }
+                        app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
                     }
                 }
                 return Ok(());
@@ -159,7 +153,10 @@ fn main() -> ExitCode {
             exe_len,
             shutdown: false,
         };
-        if warm::try_trigger_warm_standby(&req) == warm::WarmTriggerResult::Dispatched {
+        if matches!(
+            warm::try_trigger_warm_standby(&req),
+            warm::WarmTriggerResult::Dispatched | warm::WarmTriggerResult::AlreadyActive
+        ) {
             return ExitCode::SUCCESS;
         }
     }

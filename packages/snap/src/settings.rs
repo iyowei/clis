@@ -2063,17 +2063,11 @@ pub fn run_settings_window(initial_locale: Locale) -> Result<(), String> {
         SettingsLockOutcome::AlreadyRunning(pid_opt) => {
             #[cfg(target_os = "macos")]
             if let Some(pid) = pid_opt {
-                #[allow(deprecated)]
+                use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+                if let Some(app) =
+                    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
                 {
-                    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-                    if let Some(app) =
-                        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-                    {
-                        app.activateWithOptions(
-                            NSApplicationActivationOptions::ActivateAllWindows
-                                | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
-                        );
-                    }
+                    app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
                 }
             }
             let _ = pid_opt;

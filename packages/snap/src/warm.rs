@@ -1,5 +1,9 @@
 #[cfg(any(target_os = "macos", all(test, unix)))]
 use std::path::PathBuf;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+use std::sync::Arc;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -54,6 +58,8 @@ impl WarmTriggerRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarmTriggerResult {
     Dispatched,
+    /// 热待机进程当前正处于活跃截图状态, 忽略本次重复触发 (绝不降级冷启动或打断当前截图).
+    AlreadyActive,
     FallbackCold,
 }
 
@@ -165,7 +171,7 @@ fn try_trigger_warm_standby_at(
         return WarmTriggerResult::FallbackCold;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
 
     let Ok(mut line) = serde_json::to_string(req) else {
         return WarmTriggerResult::FallbackCold;
@@ -178,10 +184,10 @@ fn try_trigger_warm_standby_at(
     let Some(ack) = read_bounded_line(&stream, MAX_WARM_ACK_BYTES) else {
         return WarmTriggerResult::FallbackCold;
     };
-    if ack.trim() == "OK" {
-        WarmTriggerResult::Dispatched
-    } else {
-        WarmTriggerResult::FallbackCold
+    match ack.trim() {
+        "OK" => WarmTriggerResult::Dispatched,
+        "BUSY" => WarmTriggerResult::AlreadyActive,
+        _ => WarmTriggerResult::FallbackCold,
     }
 }
 
@@ -215,6 +221,7 @@ pub fn spawn_warm_standby_detached() {
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
         let lock_path = warm_lock_path();
@@ -236,6 +243,16 @@ pub fn spawn_warm_standby_detached() {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         crate::pal::forward_tcc_host_env(&mut cmd);
+        // SAFETY: `pre_exec` 仅调用异步信号安全的 `setsid` 与 `close`, 彻底脱离 Karabiner 等快捷键宿主的会话与继承 FD.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::setsid();
+                for fd in 3..256 {
+                    let _ = libc::close(fd);
+                }
+                Ok(())
+            });
+        }
         let _ = cmd.spawn();
     }
 }
@@ -246,6 +263,7 @@ fn start_warm_listener_at<F>(
     lock_path: PathBuf,
     idle_timeout_secs: u64,
     expected_fingerprint: (u128, u64),
+    session_active: Arc<AtomicBool>,
     on_event: F,
 ) -> Result<(), String>
 where
@@ -345,11 +363,23 @@ where
                                 && (req.exe_mtime_ns, req.exe_len) != (0, 0)
                                 && (req.exe_mtime_ns, req.exe_len) != expected_fingerprint;
                             if fingerprint_mismatch {
+                                if session_active.load(Ordering::Acquire) {
+                                    // 正在截图编辑中绝不因后台重编打断当前会话
+                                    let _ = stream.write_all(b"BUSY\n");
+                                    let _ = stream.flush();
+                                    continue;
+                                }
                                 let _ = stream.write_all(b"STALE\n");
                                 let _ = stream.flush();
                                 on_event(WarmServerCommand::Shutdown);
                                 let _ = std::fs::remove_file(&sock_path);
                                 return;
+                            }
+
+                            if session_active.load(Ordering::Acquire) {
+                                let _ = stream.write_all(b"BUSY\n");
+                                let _ = stream.flush();
+                                continue;
                             }
 
                             let _ = stream.write_all(b"OK\n");
@@ -372,7 +402,11 @@ where
 
 /// 启动热待机 Unix Socket 监听线程 (0% 空闲 CPU, 超过空闲 TTL 或检测到二进制指纹变更时自动退出).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn start_warm_listener<F>(idle_timeout_secs: u64, on_event: F) -> Result<(), String>
+pub fn start_warm_listener<F>(
+    idle_timeout_secs: u64,
+    #[cfg(target_os = "macos")] session_active: Arc<AtomicBool>,
+    on_event: F,
+) -> Result<(), String>
 where
     F: Fn(WarmServerCommand) + Send + 'static,
 {
@@ -383,6 +417,7 @@ where
             warm_lock_path(),
             idle_timeout_secs,
             current_exe_fingerprint(),
+            session_active,
             on_event,
         )
     }
@@ -414,9 +449,17 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let fp = (123_456_789_u128, 4096_u64);
 
-        start_warm_listener_at(sock.clone(), lock.clone(), 60, fp, move |cmd| {
-            let _ = tx.send(cmd);
-        })
+        let active = Arc::new(AtomicBool::new(false));
+        start_warm_listener_at(
+            sock.clone(),
+            lock.clone(),
+            60,
+            fp,
+            active.clone(),
+            move |cmd| {
+                let _ = tx.send(cmd);
+            },
+        )
         .expect("start listener");
 
         let req = WarmTriggerRequest {
@@ -448,6 +491,15 @@ mod tests {
             WarmServerCommand::Shutdown => panic!("expected Trigger, got Shutdown"),
         }
 
+        // 模拟正处于活跃截图态: 重复触发应回复 BUSY -> AlreadyActive 且不向主循环投递新 Trigger
+        active.store(true, Ordering::Release);
+        assert_eq!(
+            try_trigger_warm_standby_at(&sock, &req),
+            WarmTriggerResult::AlreadyActive
+        );
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+        active.store(false, Ordering::Release);
+
         let mut stop_req = WarmTriggerRequest::shutdown_request();
         stop_req.exe_mtime_ns = fp.0;
         stop_req.exe_len = fp.1;
@@ -469,9 +521,16 @@ mod tests {
         let (sock, lock) = unique_test_paths("stale");
         let (tx, rx) = mpsc::channel();
 
-        start_warm_listener_at(sock.clone(), lock.clone(), 60, (111, 222), move |cmd| {
-            let _ = tx.send(cmd);
-        })
+        start_warm_listener_at(
+            sock.clone(),
+            lock.clone(),
+            60,
+            (111, 222),
+            Arc::new(AtomicBool::new(false)),
+            move |cmd| {
+                let _ = tx.send(cmd);
+            },
+        )
         .expect("start listener");
 
         let stale_req = WarmTriggerRequest {
@@ -509,9 +568,16 @@ mod tests {
         let (sock, lock) = unique_test_paths("idle");
         let (tx, rx) = mpsc::channel();
 
-        start_warm_listener_at(sock.clone(), lock.clone(), 1, (1, 1), move |cmd| {
-            let _ = tx.send(cmd);
-        })
+        start_warm_listener_at(
+            sock.clone(),
+            lock.clone(),
+            1,
+            (1, 1),
+            Arc::new(AtomicBool::new(false)),
+            move |cmd| {
+                let _ = tx.send(cmd);
+            },
+        )
         .expect("start listener with 1s ttl");
 
         let ev = rx
@@ -533,9 +599,16 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let fp = (42_u128, 8192_u64);
 
-        start_warm_listener_at(sock.clone(), lock.clone(), 60, fp, move |cmd| {
-            let _ = tx.send(cmd);
-        })
+        start_warm_listener_at(
+            sock.clone(),
+            lock.clone(),
+            60,
+            fp,
+            Arc::new(AtomicBool::new(false)),
+            move |cmd| {
+                let _ = tx.send(cmd);
+            },
+        )
         .expect("start listener");
 
         let sock_mode = std::fs::metadata(&sock)
