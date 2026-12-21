@@ -8,6 +8,8 @@ import { join, resolve } from 'node:path';
 
 export type SupportedPlatform = 'darwin' | 'linux' | 'win32';
 
+export type ToolRuntime = 'bun' | 'native-binary';
+
 export type HomebrewBundleMode = 'npm-tarball' | 'offline-bundle';
 
 export interface ToolHomebrewSpec {
@@ -28,6 +30,7 @@ export interface ToolHomebrewSpec {
 export interface ToolManifestEntry {
   id: string;
   bin: string;
+  runtime?: ToolRuntime;
   package: string;
   apiPackage?: string;
   cliDir: string;
@@ -136,9 +139,18 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
       `${label}.bin ("${bin}") 必须与 ${label}.id ("${id}") 一致以对齐独立安装标记校验`,
     );
   }
+  let runtime: ToolRuntime | undefined;
+  if (o.runtime !== undefined) {
+    if (o.runtime !== 'bun' && o.runtime !== 'native-binary') {
+      throw new Error(
+        `${label}.runtime 仅支持 "bun" 或 "native-binary": "${String(o.runtime)}"`,
+      );
+    }
+    runtime = o.runtime;
+  }
   const pkg = assertNonEmptyString(o, 'package', label);
   if (!NPM_PACKAGE_RE.test(pkg)) {
-    throw new Error(`${label}.package 必须为合法 npm 包名: "${pkg}"`);
+    throw new Error(`${label}.package 必须为合法包名: "${pkg}"`);
   }
   const cliDir = assertNonEmptyString(o, 'cliDir', label);
   if (!isSafeRelPath(cliDir)) {
@@ -150,11 +162,17 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
       `${label}.envPrefix 必须为全大写下划线标识: "${envPrefix}"`,
     );
   }
-  const entryFile = assertNonEmptyString(o, 'entryFile', label);
+  const entryFile =
+    runtime === 'native-binary' && o.entryFile === undefined
+      ? bin
+      : assertNonEmptyString(o, 'entryFile', label);
   if (!isSafeRelPath(entryFile)) {
     throw new Error(`${label}.entryFile 必须为安全相对路径: "${entryFile}"`);
   }
-  const distFile = assertNonEmptyString(o, 'distFile', label);
+  const distFile =
+    runtime === 'native-binary' && o.distFile === undefined
+      ? bin
+      : assertNonEmptyString(o, 'distFile', label);
   if (!isSafeRelPath(distFile)) {
     throw new Error(`${label}.distFile 必须为安全相对路径: "${distFile}"`);
   }
@@ -265,6 +283,7 @@ function parseEntry(raw: unknown, idx: number): ToolManifestEntry {
   return {
     id,
     bin,
+    ...(runtime !== undefined ? { runtime } : {}),
     package: pkg,
     ...(apiPackage !== undefined ? { apiPackage } : {}),
     cliDir,
@@ -403,4 +422,9 @@ export function isMacOsOnlyTool(tool: ToolManifestEntry): boolean {
 /** 是否支持 Windows */
 export function supportsWindowsTool(tool: ToolManifestEntry): boolean {
   return tool.platforms.includes('win32');
+}
+
+/** 是否为纯原生二进制 Rust CLI 通道 (`runtime === "native-binary"`) */
+export function isNativeBinaryTool(tool: ToolManifestEntry): boolean {
+  return tool.runtime === 'native-binary';
 }

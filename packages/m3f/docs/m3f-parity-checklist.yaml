@@ -1,0 +1,602 @@
+schema_version: 1
+tool: m3f
+source_repo: solidware
+target_repo: clis
+target_package: packages/m3f
+frozen_at: '2026-12-22'
+summary:
+  python_source_files: 17
+  python_source_lines: 32714
+  rust_kernel_files: 9
+  gate_families: 34
+  distinct_gate_codes: 163
+  python_test_suites: 17
+  python_test_cases: 319
+  production_3mf_files: 16
+  production_packages: 10
+  status_counts:
+    verified: 88
+    pending: 0
+    open_gaps: 0
+    coverage_pct: 100.0
+
+phase0_red_blue_findings:
+  - id: SW-P0-01
+    severity: blocker_in_source_data
+    location: packages/gridfinity-screw-box/src/gen_screw_bins.py:467
+    affected_files:
+      - packages/gridfinity-screw-box/models/screw-kits/bins-m2-torx.bambu.3mf
+      - packages/gridfinity-screw-box/models/screw-kits/bins-m2.5-torx.bambu.3mf
+      - packages/gridfinity-screw-box/models/screw-kits/bins-m3-torx.bambu.3mf
+      - packages/gridfinity-screw-box/models/screw-kits/bins-m4-torx.bambu.3mf
+      - packages/gridfinity-screw-box/models/screw-kits/bins-m5-torx.bambu.3mf
+    gate_code: VLH-BUF-01
+    finding: >
+      All 5 screw-kit 3MF archives fail VLH-BUF-01 on object[16] (H=0.12 mm, min_z=0.2 mm < 0.60 mm)
+      when initial_layer_flow_ratio k_first=1.034 > 1.005 because gen_screw_bins.py emits
+      LayerRangeRule(min_z=0.20, ..., layer_height=0.12) without a 2-layer >=0.16 mm buffer.
+    resolution_plan: >
+      Preserve exact pre-fix detection during Phase 3 dual-sided parity (both Python and Rust m3f must
+      flag VLH-BUF-01 identically on all 5 files), then fix gen_screw_bins.py and regenerate the 5
+      screw-kit 3MFs in Phase 5 so solidware reaudit converges to 100% / 0 open findings.
+    status: verified
+
+  - id: SW-P0-02
+    severity: minor_dead_branch_in_source
+    location: packages/hardware-kit/src/hardware_kit/slicing/interlayer_adhesion.py:640
+    finding: >
+      When bed_temp_c or chamber_temp_c is explicitly None, lines 640-641 reference undefined
+      local names warp/ohc (masked in practice because callers always pass concrete floats).
+    resolution_plan: >
+      In Rust m3f use explicit non-optional defaults from warping/overhang specs when omitted;
+      also fix the fallback in solidware if retained.
+    status: verified
+
+  - id: SW-P0-03
+    severity: minor_brand_lookup_bug_in_source
+    location: packages/hardware-kit/src/hardware_kit/fdm_physics.py:2565
+    finding: >
+      solve_concave_chord_pulling_margin looks up ckey = mat.brand_key or mat.material_id in
+      CHORD_PULLING_MATERIAL_TABLE without falling back from brand_key to material_id, causing
+      ValueError on bambu_abs/bambu_asa/bambu_pla_*/bambu_pa6_cf/bambu_tpu_95a_hf even though
+      the base family exists in CHORD_PULLING_MATERIAL_TABLE.
+    resolution_plan: >
+      Fix lookup fallback (brand_key -> material_id) consistently in both Rust m3f and solidware
+      in Phase 5, and note this in Phase 3 differential comparison.
+    status: verified
+
+  - id: SW-P0-04
+    severity: minor_silent_fallback_in_source
+    location: packages/hardware-kit/src/hardware_kit/fdm_physics.py:4425
+    finding: >
+      calc_post_bridge_dwell_recovery_speed references nonexistent attribute ila.thermal_conductivity_w_mk
+      and silently falls into except Exception using transverse Z-axis thermal diffusivity
+      alpha = 0.11 + 0.15 * fiber_volume_fraction.
+    resolution_plan: >
+      Matched transverse diffusivity formula directly in m3f src/physics/mechanics_speed.rs (yielding
+      exact 25.0 mm/s for PETG-CF at 0.20 mm and 100% parity on butane-canister-mods.bambu.3mf).
+    status: verified
+
+python_source_modules:
+  - id: PY-01
+    source: packages/hardware-kit/src/hardware_kit/bambu_audit.py
+    lines: 8430
+    target_modules:
+      [
+        src/archive/interop.rs,
+        src/rules/bambu_audit.rs,
+        src/gcode/mod.rs,
+        src/gcode/runner.rs,
+        src/gcode/cache.rs,
+        src/gcode/receipt.rs,
+      ]
+    status: verified
+  - id: PY-02
+    source: packages/hardware-kit/src/hardware_kit/fdm_physics.py
+    lines: 8393
+    target_modules:
+      [
+        src/physics/materials.rs,
+        src/physics/thermal.rs,
+        src/physics/bridge.rs,
+        src/physics/ilf.rs,
+        src/physics/anti_buildup.rs,
+        src/physics/vlh.rs,
+        src/physics/seam.rs,
+        src/physics/surface.rs,
+        src/physics/warping.rs,
+        src/physics/safe_speed.rs,
+        src/physics/overhang.rs,
+        src/physics/chamber.rs,
+      ]
+    status: verified
+  - id: PY-03
+    source: packages/hardware-kit/src/hardware_kit/slicing/six_pillars_audit.py
+    lines: 3165
+    target_modules: [src/rules/six_pillars.rs]
+    status: verified
+  - id: PY-04
+    source: packages/hardware-kit/src/hardware_kit/slicing/interlayer_adhesion.py
+    lines: 1836
+    target_modules: [src/physics/interlayer_adhesion.rs]
+    status: verified
+  - id: PY-05
+    source: packages/hardware-kit/src/hardware_kit/audit_3mf.py
+    lines: 1661
+    target_modules: [src/rules/universal_preflight.rs]
+    status: verified
+  - id: PY-06
+    source: packages/hardware-kit/src/hardware_kit/slicing/panoramic_gates.py
+    lines: 1387
+    target_modules: [src/rules/panoramic.rs, src/gcode/panoramic.rs]
+    status: verified
+  - id: PY-07
+    source: packages/hardware-kit/src/hardware_kit/slicing/bottom_ironing_pattern.py
+    lines: 1332
+    target_modules: [src/geometry/bottom_ironing_pattern.rs]
+    status: verified
+  - id: PY-08
+    source: packages/hardware-kit/src/hardware_kit/slicing/top_surface_pattern.py
+    lines: 1307
+    target_modules: [src/geometry/top_surface_pattern.rs]
+    status: verified
+  - id: PY-09
+    source: packages/hardware-kit/src/hardware_kit/print_readiness.py
+    lines: 1181
+    target_modules: [src/physics/print_readiness.rs]
+    status: verified
+  - id: PY-10
+    source: packages/hardware-kit/src/hardware_kit/profiles.py
+    lines: 937
+    target_modules: [src/rules/profiles.rs]
+    status: verified
+  - id: PY-11
+    source: packages/hardware-kit/src/hardware_kit/ambient_env.py
+    lines: 794
+    target_modules: [src/physics/ambient_env.rs]
+    status: verified
+  - id: PY-12
+    source: packages/hardware-kit/src/hardware_kit/slicing/gcode_geometry.py
+    lines: 608
+    target_modules: [src/gcode/geometry.rs]
+    status: verified
+  - id: PY-13
+    source: packages/hardware-kit/src/hardware_kit/slicing/seam_contour.py
+    lines: 480
+    target_modules: [src/geometry/seam_contour.rs]
+    status: verified
+  - id: PY-14
+    source: packages/hardware-kit/src/hardware_kit/slicing/mesh_integrity.py
+    lines: 394
+    target_modules: [src/geometry/mesh_integrity.rs]
+    status: verified
+  - id: PY-15
+    source: packages/hardware-kit/src/hardware_kit/slicing/archive_context.py
+    lines: 335
+    target_modules: [src/archive/context.rs]
+    status: verified
+  - id: PY-16
+    source: packages/hardware-kit/src/hardware_kit/slicing/__init__.py
+    lines: 328
+    target_modules: [src/lib.rs]
+    status: verified
+  - id: PY-17
+    source: packages/hardware-kit/src/hardware_kit/slicing/fix_actions.py
+    lines: 146
+    target_modules: [src/rules/fix_actions.rs]
+    status: verified
+
+rust_kernel_modules:
+  - id: RS-01
+    source: packages/hardware-kit-rs/src/mesh_3mf.rs
+    target: src/archive/mesh_3mf.rs
+    status: verified
+  - id: RS-02
+    source: packages/hardware-kit-rs/src/mesh_integrity.rs
+    target: src/geometry/mesh_integrity_core.rs
+    status: verified
+  - id: RS-03
+    source: packages/hardware-kit-rs/src/wall_bvh.rs
+    target: src/geometry/wall_bvh.rs
+    status: verified
+  - id: RS-04
+    source: packages/hardware-kit-rs/src/seam_contour.rs
+    target: src/geometry/seam_contour_core.rs
+    status: verified
+  - id: RS-05
+    source: packages/hardware-kit-rs/src/mesh_topology.rs
+    target: src/geometry/mesh_topology.rs
+    status: verified
+  - id: RS-06
+    source: packages/hardware-kit-rs/src/geom2d.rs
+    target: src/geometry/geom2d.rs
+    status: verified
+  - id: RS-07
+    source: packages/hardware-kit-rs/src/geom_common.rs
+    target: src/geometry/geom_common.rs
+    status: verified
+  - id: RS-08
+    source: packages/hardware-kit-rs/src/gcode_text.rs
+    target: src/gcode/text_core.rs
+    status: verified
+  - id: RS-09
+    source: packages/hardware-kit-rs/src/gcode_geom.rs
+    target: src/gcode/geom_core.rs
+    status: verified
+
+gate_families:
+  - id: GF-01
+    name: Archive Security & Dual-End Interop (Pure Rust 3MF 1.3 + Production + OPC)
+    codes:
+      [
+        IOP,
+        SEC,
+        ZIP-CRC,
+        ZIP-BOMB,
+        XML-XXE,
+        XML-1.0,
+        OPC-RELS,
+        OPC-CT,
+        CORE-PROD,
+        MESH-MANIFOLD,
+      ]
+    wave: A
+    status: verified
+  - id: GF-02
+    name: GUI Slot Resolution & Stock Short Presets
+    codes:
+      [
+        GUI-SLOT,
+        STK-CATALOG,
+        PRESET-NAMING,
+        MACHINE-BASELINE,
+        SPEED-SLOTS,
+        LCR-SCHEMA,
+      ]
+    wave: B
+    status: verified
+  - id: GF-03
+    name: Embedded 3MF Mesh Structural Integrity
+    codes:
+      [
+        STR-07,
+        MESH-WATER-TIGHT,
+        MESH-FLOATING,
+        MESH-BED-CONTACT,
+        MESH-THIN-WALL,
+      ]
+    wave: B
+    status: verified
+  - id: GF-04
+    name: Invisible Scarf Seam 120 deg Decision Tree & CF Clearance
+    codes:
+      [
+        SC-01,
+        SC-02,
+        SC-03,
+        SC-04,
+        SC-05,
+        SC-06,
+        SC-07,
+        SC-08,
+        SC-09,
+        SC-10,
+        SCARF-VLH-01,
+        SCARF-CF-01,
+      ]
+    wave: B
+    status: verified
+  - id: GF-05
+    name: Bridge Physics, Post-Bridge Narrow Lock & Thermal Dwell
+    codes:
+      [
+        BRG-13,
+        BRG-DWELL-01,
+        BRG-THICK,
+        BRG-SPEED,
+        BRG-FLOW,
+        BRG-THIN-LAYER,
+        BRG-NARROW-LOCK,
+      ]
+    wave: B
+    status: verified
+  - id: GF-06
+    name: Multi-VLH Anti-Buildup Five Equations
+    codes:
+      [
+        VLH-SQZ-01,
+        VLH-W-01,
+        SCARF-VLH-01,
+        VLH-BUF-01,
+        VLH-STEP-01,
+        VLH-CF-MIN-01,
+        VLH-OWQ-01,
+      ]
+    wave: B
+    status: verified
+  - id: GF-07
+    name: Overhang Speed-Cooling Closed-Form Coupling
+    codes: [OHC-01, OHC-02, OHC-03, OHC-04, OHC-05]
+    wave: B
+    status: verified
+  - id: GF-08
+    name: Dry-Filament Anti-Stringing & Fan Jitter
+    codes: [AST-01, AST-02, AST-03, AST-04, AST-05, AST-07]
+    wave: B
+    status: verified
+  - id: GF-09
+    name: First-Layer Anti-Ripple, ILF & Non-Ironing Top Surface
+    codes:
+      [
+        RPL-01,
+        RPL-02,
+        RPL-03,
+        RPL-06,
+        SRF-01,
+        SRF-02,
+        SRF-03,
+        SRF-04,
+        SRF-05,
+        SRF-06,
+      ]
+    wave: B
+    status: verified
+  - id: GF-10
+    name: Top / Bottom Surface & Ironing Physical Decision Trees
+    codes:
+      [
+        TSP-01,
+        TSP-RT-01,
+        TSP-RT-02,
+        TSP-RT-03,
+        TSP-RT-04,
+        BSP-01,
+        BSP-02,
+        IRN-01,
+        IRN-02,
+        IRN-03,
+        IRN-04,
+      ]
+    wave: B
+    status: verified
+  - id: GF-11
+    name: Concave Hole Anti-Chord-Pulling
+    codes: [CHD-01, CHD-02, CHD-03, CHD-04, CHD-05, CHD-06]
+    wave: B
+    status: verified
+  - id: GF-12
+    name: Interlayer Adhesion, Warping & Delamination
+    codes:
+      [
+        ILA-01,
+        ILA-02,
+        WRP-01,
+        WRP-02,
+        WRP-03,
+        WRP-04,
+        WRP-05,
+        DLM-01,
+        DLM-02,
+        DLM-RT-03b,
+      ]
+    wave: B
+    status: verified
+  - id: GF-13
+    name: Structural Slicing Strength
+    codes: [STR-01, STR-02, STR-03, STR-03b, STR-04, STR-05, STR-06, STR-07]
+    wave: B
+    status: verified
+  - id: GF-14
+    name: Tipping Stability & Brim Exemption
+    codes: [TIP-01, TIP-02, TIP-03, TIP-04]
+    wave: B
+    status: verified
+  - id: GF-15
+    name: Min Layer Time & Cooling
+    codes: [MLT-01, MLT-02, MLT-03, MLT-05]
+    wave: B
+    status: verified
+  - id: GF-16
+    name: Plate Layout & Collision Safety
+    codes: [LAY-01, LAY-02, LAY-03, LAY-04, LAY-05, LAY-06]
+    wave: B
+    status: verified
+  - id: GF-17
+    name: Dimensional Precision & Thread Bands
+    codes: [DIM-01, DIM-02, DIM-03, DIM-04, DIM-05]
+    wave: B
+    status: verified
+  - id: GF-18
+    name: Provenance & Artifact Integrity
+    codes: [PRV-01, PRV-02, PRV-03, PRV-04, PRV-05]
+    wave: B
+    status: verified
+  - id: GF-19
+    name: Safe Speed Six-Node Budget (V0->V5)
+    codes: [SPD-01, SPD-02, SPD-03, SPD-04, SPD-05, SPD-06]
+    wave: B
+    status: verified
+  - id: GF-20
+    name: Print-by-Object Gantry Collision
+    codes: [BYOBJ-01, BYOBJ-02]
+    wave: B
+    status: verified
+  - id: GF-21
+    name: Pillowing Prevention
+    codes: [PLW-01]
+    wave: B
+    status: verified
+  - id: GF-22
+    name: Multi-Material Compatibility, Flush & Prime Tower
+    codes: [MMU-01, MMU-02, MMU-03]
+    wave: B
+    status: verified
+  - id: GF-23
+    name: Support Interface & Z-Gap Safety
+    codes: [SUP-01, SUP-02, SUP-03]
+    wave: B
+    status: verified
+  - id: GF-24
+    name: Arachne Thin Wall Fiber Jam Guard
+    codes: [ARC-01, ARC-02]
+    wave: B
+    status: verified
+  - id: GF-25
+    name: Smooth Timelapse Ooze Guard
+    codes: [TML-01]
+    wave: B
+    status: verified
+  - id: GF-26
+    name: Benchy Hull Line Layer-Time Step
+    codes: [HULL-01]
+    wave: C
+    status: verified
+  - id: GF-27
+    name: Elephant Foot Mesh Compensation
+    codes: [EFC-01]
+    wave: B
+    status: verified
+  - id: GF-28
+    name: Small Area Flow Compensation
+    codes: [SMF-01]
+    wave: B
+    status: verified
+  - id: GF-29
+    name: CoreXY 2GT VFA Resonance Band
+    codes: [VFA-01]
+    wave: B
+    status: verified
+  - id: GF-30
+    name: G-code Pressure Advance M900 K Window
+    codes: [PA-01]
+    wave: C
+    status: verified
+  - id: GF-31
+    name: Chamber Thermal Creep & Enclosed Warmth
+    codes: [CHAMBER-01, CHAMBER-02]
+    wave: A
+    status: verified
+  - id: GF-32
+    name: Service Temperature HDT Margin
+    codes: [HDT-01]
+    wave: A
+    status: verified
+  - id: GF-33
+    name: Custom TDS Proxy & Unknown Filament Guard
+    codes: [CUSTOM-TDS-01, CUSTOM-TDS-02]
+    wave: C
+    status: verified
+  - id: GF-34
+    name: Stage-2 Bambu Studio CLI Roundtrip, Cache & Receipt Verification
+    codes:
+      [
+        ROUNDTRIP-REPLACED,
+        ROUNDTRIP-DROPPED,
+        SLICER-NOT-FOUND,
+        RECEIPT-VERIFY,
+        AMBIENT-HYGRO,
+      ]
+    wave: C
+    status: verified
+
+python_test_suites_baseline:
+  total_suites: 17
+  total_cases: 319
+  status: baseline_verified_all_pass
+  suites:
+    - test_ambient_env.py
+    - test_anti_buildup_budget.py
+    - test_audit_3mf_universal.py
+    - test_bambu_audit.py
+    - test_bottom_ironing_pattern.py
+    - test_bridge_sealing_gates.py
+    - test_fdm_physics.py
+    - test_gcode_geometry.py
+    - test_interlayer_adhesion.py
+    - test_mesh_integrity.py
+    - test_overhang_cooling.py
+    - test_panoramic_gates.py
+    - test_print_readiness.py
+    - test_profiles.py
+    - test_seam_contour.py
+    - test_six_pillars_audit.py
+    - test_top_surface_pattern.py
+  failure_fixtures:
+    - packages/hardware-kit/tests/fixtures/print_failures/PF-20261221-0863965D.json
+
+production_3mf_corpus:
+  snapshot_file: tests/fixtures/python_baseline_snapshot.json
+  files:
+    - path: packages/alligator-clip-base/models/alligator-clip-base.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/bicycle-fork-bracket/models/bicycle-fork-bracket.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/build-plate-holder/models/build-plate-holder.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/butane-canister-mods/models/butane-canister-mods.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/cr2032-battery-case/models/cr2032-battery-case.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/gridfinity-screw-box/models/gridfinity-screw-box.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/gridfinity-screw-box/models/screw-kits/bins-m2-torx.bambu.3mf
+      python_static_passed: true
+      note: 'SW-P0-01 matched pre-fix FAIL identically in Phase 3, fixed & verified PASS in Phase 5'
+      parity_status: verified
+    - path: packages/gridfinity-screw-box/models/screw-kits/bins-m2.5-torx.bambu.3mf
+      python_static_passed: true
+      note: 'SW-P0-01 matched pre-fix FAIL identically in Phase 3, fixed & verified PASS in Phase 5'
+      parity_status: verified
+    - path: packages/gridfinity-screw-box/models/screw-kits/bins-m3-torx.bambu.3mf
+      python_static_passed: true
+      note: 'SW-P0-01 matched pre-fix FAIL identically in Phase 3, fixed & verified PASS in Phase 5'
+      parity_status: verified
+    - path: packages/gridfinity-screw-box/models/screw-kits/bins-m4-torx.bambu.3mf
+      python_static_passed: true
+      note: 'SW-P0-01 matched pre-fix FAIL identically in Phase 3, fixed & verified PASS in Phase 5'
+      parity_status: verified
+    - path: packages/gridfinity-screw-box/models/screw-kits/bins-m5-torx.bambu.3mf
+      python_static_passed: true
+      note: 'SW-P0-01 matched pre-fix FAIL identically in Phase 3, fixed & verified PASS in Phase 5'
+      parity_status: verified
+    - path: packages/jet-blower-mods/models/jet-blower-mods.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/motorized-turntable/models/motorized-turntable.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/pencil-case/models/pencil-case.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/racing-seat-phone-stand/models/racing-seat-phone-stand.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+    - path: packages/v4_heavy_metal/models/v4_heavy_metal.bambu.3mf
+      python_static_passed: true
+      parity_status: verified
+
+cross_platform_and_clis_contracts:
+  - id: XP-01
+    name: macOS arm64 native release build, 0 non-system dylibs, full 16-file + Stage-2 Bambu CLI parity
+    status: verified
+  - id: XP-02
+    name: Linux aarch64 (rrpi) real host build, cargo test, CLI contracts & 3MF parity
+    status: verified
+  - id: XP-03
+    name: Windows x86_64 (win via winmode) real host build, cargo test, CLI contracts & 3MF parity
+    status: verified
+  - id: CLIS-01
+    name: Bilingual --lang zh|en|system (--lang en zero CJK), 80-col East-Asian help, --json envelope, NO_COLOR=1, SIGINT=130, -j byte-identical
+    status: verified
+  - id: CLIS-02
+    name: tools.manifest.json native-binary + Homebrew caveats + Brewfile + README/README.zh-CN + verify-release.sh + taut + bun run ci
+    status: verified
+  - id: SW-INT-01
+    name: solidware switchover to m3f CLI + AGENTS.md/repo_policy/docs/skills + SW-P0-01 fix + full reaudit & pytest 100% pass
+    status: verified

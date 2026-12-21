@@ -1,0 +1,10 @@
+# One-step macOS dependency setup for m3f Stage-2 real G-code & config roundtrip auditing.
+# Usage: brew bundle --file=packages/m3f/Brewfile
+#
+# Tier 1 (static 3MF audit, 3MF Core 1.3 + OPC + manifold interop, 13 closed-form FDM
+# physics solvers, Track 2 universal preflight & readiness ledger) is 100% pure Rust
+# with zero external runtime or dynamic-library dependencies.
+#
+# Tier 2 (optional Stage-2 real Bambu Studio CLI G-code & roundtrip audit via
+# `m3f audit --with-cli` and `m3f roundtrip`) requires Bambu Studio CLI:
+cask "bambu-studio"

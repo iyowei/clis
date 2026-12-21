@@ -282,6 +282,25 @@
         "desc": "Code & runtime hygiene gate (dead code, memory, zero-copy, artifacts)",
         "macosOnly": false
       }
+    },
+    {
+      "id": "m3f",
+      "bin": "m3f",
+      "runtime": "native-binary",
+      "package": "m3f",
+      "cliDir": "packages/m3f",
+      "envPrefix": "M3F",
+      "aliases": ["m3f"],
+      "platforms": ["darwin", "linux", "win32"],
+      "descZh": "纯 Rust 3MF / FDM 确定性工程审计、物理闭式求解与打印前置体检 CLI",
+      "descEn": "Pure-Rust deterministic 3MF / FDM auditor, physics solver & preflight CLI",
+      "menuDescZh": "纯 Rust 3MF / FDM 工程审计与物理求解器",
+      "menuDescEn": "Pure-Rust 3MF / FDM auditor & physics solver",
+      "homebrew": {
+        "desc": "Pure-Rust deterministic 3MF / FDM auditor, physics solver & preflight CLI",
+        "macosOnly": false,
+        "caveats": "m3f core engine (static audit, 3MF Core 1.3 + OPC + manifold interop, 13 FDM physics solvers,\nand Track 2 universal preflight) is 100% pure Rust with zero Python or lib3mf dependencies.\n\nFor optional Stage-2 real G-code & config roundtrip auditing (`m3f audit --with-cli` / `m3f roundtrip`),\ninstall Bambu Studio CLI:\n  brew install --cask bambu-studio\nThen verify readiness with:\n  m3f doctor"
+      }
     }
   ]
 }

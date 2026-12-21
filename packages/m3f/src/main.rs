@@ -1,0 +1,63 @@
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use m3f::cli::args::{CliError, parse_args};
+use m3f::cli::commands::{ExecOutput, execute};
+use m3f::i18n::Lang;
+
+fn main() -> ExitCode {
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    let json_hint = raw_args.iter().any(|a| a == "--json");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_cb = Arc::clone(&cancelled);
+
+    let _ = ctrlc::set_handler(move || {
+        cancelled_cb.store(true, Ordering::SeqCst);
+        if json_hint {
+            eprintln!(
+                "{{\"ok\":false,\"error\":{{\"code\":\"CANCELLED\",\"message\":\"interrupted by SIGINT\"}}}}"
+            );
+        } else {
+            eprintln!("error [CANCELLED]: interrupted by SIGINT");
+        }
+        std::process::exit(130);
+    });
+
+    let parsed = match parse_args(&raw_args) {
+        Ok(p) => p,
+        Err(CliError {
+            code,
+            message,
+            exit_code,
+            json,
+        }) => {
+            let out = ExecOutput::err(code, &message, exit_code, json);
+            if !out.stderr.is_empty() {
+                eprintln!("{}", out.stderr);
+            }
+            return ExitCode::from(u8::try_from(out.exit_code).unwrap_or(1));
+        }
+    };
+
+    if cancelled.load(Ordering::SeqCst) {
+        let lang = m3f::i18n::resolve_lang(parsed.lang_override);
+        let msg = lang.pick("操作已被 SIGINT 中断", "interrupted by SIGINT");
+        let out = ExecOutput::err("CANCELLED", msg, 130, parsed.json);
+        eprintln!("{}", out.stderr);
+        return ExitCode::from(130);
+    }
+
+    let out = execute(&parsed);
+    if !out.stdout.is_empty() {
+        println!("{}", out.stdout);
+    }
+    if !out.stderr.is_empty() {
+        eprintln!("{}", out.stderr);
+    }
+    let _ = Lang::En;
+    ExitCode::from(u8::try_from(out.exit_code).unwrap_or(1))
+}

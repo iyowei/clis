@@ -24,6 +24,7 @@ import {
 import { makeTmpRoot } from './lib/tmp-root.ts';
 import {
   TOOLS_MANIFEST_FILENAME,
+  isNativeBinaryTool,
   loadToolsManifest,
   parseToolsManifest,
 } from './lib/tools-manifest.ts';
@@ -43,11 +44,16 @@ describe('tools.manifest.json 与 scripts/sync-tools.ts', () => {
   test('本仓 tools.manifest.json 校验通过且全部安装器与根脚本零漂移', () => {
     const manifest = loadToolsManifest(REPO_ROOT);
     expect(manifest.tools.length).toBeGreaterThanOrEqual(5);
+    const bunTools = manifest.tools.filter((t) => !isNativeBinaryTool(t));
+    const nativeTools = manifest.tools.filter((t) => isNativeBinaryTool(t));
+    expect(nativeTools.some((t) => t.id === 'm3f')).toBe(true);
+    const m3f = nativeTools.find((t) => t.id === 'm3f')!;
+    expect(m3f.homebrew?.caveats).toContain('brew install --cask bambu-studio');
 
     const res = syncTools({ root: REPO_ROOT, checkOnly: true });
     expect(res.errors).toEqual([]);
     expect(res.drifted).toEqual([]);
-    expect(res.checkedFiles).toBe(manifest.tools.length * 2 + 2);
+    expect(res.checkedFiles).toBe(bunTools.length * 2 + 2);
   });
 
   test('parseToolsManifest 拒绝非法前缀、别名、帮助正则与 caveats', () => {

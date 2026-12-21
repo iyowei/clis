@@ -19,6 +19,7 @@ import {
 } from './homebrew-platform-assets.ts';
 import {
   type HomebrewBundleMode,
+  type ToolRuntime,
   type ToolsManifest,
   isMacOsOnlyTool,
   tryLoadToolsManifest,
@@ -117,6 +118,8 @@ export interface DiscoveredHomebrewCli {
   caveats?: string;
   /** `test do` 期望帮助输出子串 */
   testHelpMatch: string;
+  /** 运行时通道: 默认 'bun'; 'native-binary' 为纯原生 Rust 二进制 (不依赖 bun) */
+  runtime?: ToolRuntime;
   /** 运行期声明的外部依赖包名 (按字典序) */
   runtimeDeps: string[];
   /** 分发包形态: 'npm-tarball' (直用 npm .tgz) 或 'offline-bundle' (纯 JS 离线自包含压缩包) */
@@ -143,6 +146,8 @@ export interface HomebrewFormulaSpec {
   macosOnly: boolean;
   caveats?: string;
   testHelpMatch?: string;
+  /** 运行时通道: 默认 'bun'; 'native-binary' 省略 depends_on "bun" 直接 bin.install */
+  runtime?: ToolRuntime;
   /** 按平台分发的捆绑包 (带原生预编译依赖的 CLI); 设置后公式用 `on_macos` / `on_linux` 选择下载地址, 顶层 url / sha256 不再渲染 */
   platformAssets?: HomebrewPlatformAsset[];
 }
@@ -388,6 +393,7 @@ export function renderHomebrewFormula(spec: HomebrewFormulaSpec): string {
   const binRel = assertSafeBinRel(spec.binRel, spec.formula);
   const testMatch = escapeRubyDoubleQuoted(spec.testHelpMatch ?? 'Usage');
 
+  const isNative = spec.runtime === 'native-binary';
   const lines: string[] = [
     '# typed: false',
     '# frozen_string_literal: true',
@@ -400,30 +406,34 @@ export function renderHomebrewFormula(spec: HomebrewFormulaSpec): string {
       : [`  url "${tarballUrl}"`, `  sha256 "${sha256}"`]),
     `  license "${license}"`,
     '',
-    '  depends_on "bun"',
+    ...(isNative ? [] : ['  depends_on "bun"']),
   ];
 
   if (spec.macosOnly) {
     lines.push('  depends_on :macos');
   }
 
-  lines.push(
-    '',
-    '  def install',
-    '    libexec.install Dir["*"]',
-    `    (bin/"${binName}").write <<~SH`,
-    '      #!/bin/sh',
-    '      export CLIS_ENTRY_ARGV1="$0"',
-    '      unset BUN_OPTIONS BUN_INSPECT_PRELOAD',
-    '      export CLIS_BUN_ISOLATED=1',
-    '      if [ "${1:-}" = "--" ]; then',
-    '        set -- -- "$@"',
-    '      fi',
-    `      exec "#{Formula["bun"].opt_bin}/bun" --config="#{libexec}/bin/bunfig.toml" --no-env-file "#{libexec}/${binRel}" "$@"`,
-    '    SH',
-    `    chmod 0755, bin/"${binName}"`,
-    '  end',
-  );
+  if (isNative) {
+    lines.push('', '  def install', `    bin.install "${binName}"`, '  end');
+  } else {
+    lines.push(
+      '',
+      '  def install',
+      '    libexec.install Dir["*"]',
+      `    (bin/"${binName}").write <<~SH`,
+      '      #!/bin/sh',
+      '      export CLIS_ENTRY_ARGV1="$0"',
+      '      unset BUN_OPTIONS BUN_INSPECT_PRELOAD',
+      '      export CLIS_BUN_ISOLATED=1',
+      '      if [ "${1:-}" = "--" ]; then',
+      '        set -- -- "$@"',
+      '      fi',
+      `      exec "#{Formula["bun"].opt_bin}/bun" --config="#{libexec}/bin/bunfig.toml" --no-env-file "#{libexec}/${binRel}" "$@"`,
+      '    SH',
+      `    chmod 0755, bin/"${binName}"`,
+      '  end',
+    );
+  }
 
   if (spec.caveats !== undefined && spec.caveats.trim() !== '') {
     if (

@@ -1,0 +1,1173 @@
+//! Cross-platform Bambu Studio CLI runner, config roundtrip validator, and deterministic
+//! multi-plate Rayon orchestrator (`-j 1` vs `-j 0` byte-identical).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use rayon::prelude::*;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::archive::interop::MAX_3MF_BYTES_DEFAULT;
+use crate::archive::xml::parse_safe_xml;
+use crate::archive::zip::{ZipArchive, ZipReadLimits};
+use crate::gcode::analyze::{
+    AnalyzeGcodeInput, PlateGcodeMetrics, analyze_gcode_text, extract_slicer_warnings,
+    parse_slice_info_plate,
+};
+use crate::gcode::cache::{
+    compute_all_plate_slice_cache_keys, resolve_slice_cache_dir, save_slice_cache,
+    slice_cache_enabled, try_load_slice_cache,
+};
+use crate::physics::ambient::{
+    AmbientEnvironment, resolve_ambient_state, solve_ambient_process_adjustments,
+};
+use crate::physics::mechanics_speed::get_warping_material_spec;
+use crate::physics::thermal_bridge::solve_bridge_sealing_plan;
+use crate::rules::bambu_audit::{BambuStaticAuditReport, audit_bambu_3mf_static_bytes};
+use crate::rules::profiles::BambuAuditPolicy;
+use crate::rules::stock_catalog::{
+    as_list_exact, parse_float_str, parse_float_val, resolve_slot_bridge_material_key,
+    value_to_trimmed_string,
+};
+
+pub const DEFAULT_ROUNDTRIP_IGNORE_PREFIXES: &[&str] = &["filament_dev_"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BambuConfigRoundtripReport {
+    pub archive_path: PathBuf,
+    pub plate_id: i32,
+    pub returncode: i32,
+    pub replaced_keys: BTreeMap<String, (Value, Value)>,
+    pub dropped_keys: Vec<String>,
+    pub added_keys: Vec<String>,
+    pub failures: Vec<String>,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BambuFullAuditReport {
+    #[serde(rename = "static")]
+    pub static_report: BambuStaticAuditReport,
+    pub plates: Vec<PlateGcodeMetrics>,
+    pub failures: Vec<String>,
+    pub passed: bool,
+    pub config_roundtrip: Option<BambuConfigRoundtripReport>,
+    pub archive_sha256: String,
+    pub slicer_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlicerProbeResult {
+    pub found: bool,
+    pub path: Option<PathBuf>,
+    pub version: String,
+    pub source: String,
+    pub install_hint: String,
+}
+
+pub fn platform_slicer_install_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Install Bambu Studio via Homebrew: `brew install --cask bambu-studio` (or set `M3F_SLICER_BIN`)"
+    } else if cfg!(target_os = "windows") {
+        "Install Bambu Studio from https://bambulab.com/en/download/studio (default `C:\\Program Files\\Bambu Studio\\bambu-studio.exe`) or set `M3F_SLICER_BIN`"
+    } else {
+        "Install Bambu Studio (AppImage/Flatpak `com.bambulab.BambuStudio` or on `PATH` as `bambu-studio`) or set `M3F_SLICER_BIN`"
+    }
+}
+
+fn find_on_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Cross-platform Bambu Studio CLI discovery.
+/// Priority: explicit argument > `M3F_SLICER_BIN` > OS default paths & `PATH`.
+pub fn probe_bambu_slicer(explicit: Option<&Path>) -> SlicerProbeResult {
+    let hint = platform_slicer_install_hint().to_string();
+
+    if let Some(p) = explicit {
+        if p.is_file() {
+            let ver = extract_bambu_cli_version(p);
+            return SlicerProbeResult {
+                found: true,
+                path: Some(p.to_path_buf()),
+                version: ver,
+                source: "cli_arg".to_string(),
+                install_hint: hint,
+            };
+        }
+        return SlicerProbeResult {
+            found: false,
+            path: Some(p.to_path_buf()),
+            version: String::new(),
+            source: "cli_arg_missing".to_string(),
+            install_hint: hint,
+        };
+    }
+
+    if let Ok(env_bin) = std::env::var("M3F_SLICER_BIN")
+        && !env_bin.trim().is_empty()
+    {
+        let p = PathBuf::from(env_bin.trim());
+        if p.is_file() {
+            let ver = extract_bambu_cli_version(&p);
+            return SlicerProbeResult {
+                found: true,
+                path: Some(p),
+                version: ver,
+                source: "env:M3F_SLICER_BIN".to_string(),
+                install_hint: hint,
+            };
+        }
+        return SlicerProbeResult {
+            found: false,
+            path: Some(p),
+            version: String::new(),
+            source: "env:M3F_SLICER_BIN_missing".to_string(),
+            install_hint: hint,
+        };
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "macos") {
+        candidates.push(PathBuf::from(
+            "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+        ));
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(
+                PathBuf::from(home).join("Applications/BambuStudio.app/Contents/MacOS/BambuStudio"),
+            );
+        }
+        if let Some(p) = find_on_path(&["BambuStudio", "bambu-studio"]) {
+            candidates.push(p);
+        }
+    } else if cfg!(target_os = "windows") {
+        if let Some(p) = find_on_path(&["bambu-studio.exe", "BambuStudio.exe"]) {
+            candidates.push(p);
+        }
+        candidates.push(PathBuf::from(
+            r"C:\Program Files\Bambu Studio\bambu-studio.exe",
+        ));
+        candidates.push(PathBuf::from(
+            r"C:\Program Files (x86)\Bambu Studio\bambu-studio.exe",
+        ));
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                PathBuf::from(local_app)
+                    .join("Programs")
+                    .join("Bambu Studio")
+                    .join("bambu-studio.exe"),
+            );
+        }
+    } else {
+        if let Some(p) = find_on_path(&["bambu-studio", "BambuStudio", "bambu_studio"]) {
+            candidates.push(p);
+        }
+        candidates.push(PathBuf::from("/usr/bin/bambu-studio"));
+        candidates.push(PathBuf::from("/usr/local/bin/bambu-studio"));
+        candidates.push(PathBuf::from("/opt/bambu-studio/bambu-studio"));
+        candidates.push(PathBuf::from(
+            "/var/lib/flatpak/exports/bin/com.bambulab.BambuStudio",
+        ));
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(
+                PathBuf::from(&home)
+                    .join(".local/share/flatpak/exports/bin/com.bambulab.BambuStudio"),
+            );
+            candidates.push(PathBuf::from(&home).join(".local/bin/bambu-studio"));
+        }
+    }
+
+    for cand in candidates {
+        if cand.is_file() {
+            let ver = extract_bambu_cli_version(&cand);
+            return SlicerProbeResult {
+                found: true,
+                path: Some(cand),
+                version: ver,
+                source: "auto_discovered".to_string(),
+                install_hint: hint,
+            };
+        }
+    }
+
+    SlicerProbeResult {
+        found: false,
+        path: None,
+        version: String::new(),
+        source: "not_found".to_string(),
+        install_hint: hint,
+    }
+}
+
+/// Fail-closed Bambu Studio CLI resolver. Never silently skips when missing!
+pub fn require_bambu_slicer(explicit: Option<&Path>) -> Result<PathBuf, String> {
+    let probe = probe_bambu_slicer(explicit);
+    if probe.found
+        && let Some(p) = probe.path
+    {
+        return Ok(p);
+    }
+    let detail = match probe.path {
+        Some(p) => format!(
+            "SLICER_NOT_FOUND: Bambu Studio CLI not found at {} ({}). {}",
+            p.display(),
+            probe.source,
+            probe.install_hint
+        ),
+        None => format!(
+            "SLICER_NOT_FOUND: Bambu Studio CLI is required for Stage-2 G-code/roundtrip audit. {}",
+            probe.install_hint
+        ),
+    };
+    Err(detail)
+}
+
+static BAMBU_VER_RE: OnceLock<Regex> = OnceLock::new();
+
+pub fn extract_bambu_cli_version(bambu_cli: &Path) -> String {
+    if !bambu_cli.is_file() {
+        return String::new();
+    }
+    let Ok(td) = tempfile::Builder::new().prefix("m3f-bambu-ver-").tempdir() else {
+        return String::new();
+    };
+    let Ok(out) = Command::new(bambu_cli)
+        .arg("--help")
+        .current_dir(td.path())
+        .output()
+    else {
+        return String::new();
+    };
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let re = BAMBU_VER_RE
+        .get_or_init(|| Regex::new(r"BambuStudio-([0-9]+(?:\.[0-9]+)+)").expect("valid regex"));
+    re.captures(&combined)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_default()
+}
+
+pub fn compare_project_settings_roundtrip(
+    archive_path: &Path,
+    plate_id: i32,
+    ps_in: &BTreeMap<String, Value>,
+    ps_out: &BTreeMap<String, Value>,
+    returncode: i32,
+    ignore_prefixes: &[&str],
+    fail_on_dropped_keys: bool,
+) -> BambuConfigRoundtripReport {
+    let mut replaced: BTreeMap<String, (Value, Value)> = BTreeMap::new();
+    let mut dropped: Vec<String> = Vec::new();
+    let mut added: Vec<String> = Vec::new();
+
+    let all_keys: BTreeSet<&String> = ps_in.keys().chain(ps_out.keys()).collect();
+    for k in all_keys {
+        if ignore_prefixes.iter().any(|p| k.starts_with(p)) {
+            continue;
+        }
+        match (ps_in.get(k), ps_out.get(k)) {
+            (Some(_), None) => dropped.push(k.clone()),
+            (None, Some(_)) => added.push(k.clone()),
+            (Some(v_in), Some(v_out)) => {
+                if v_in != v_out {
+                    replaced.insert(k.clone(), (v_in.clone(), v_out.clone()));
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    let mut failures = Vec::new();
+    if returncode != 0 {
+        failures.push(format!(
+            "配置往返校验 CLI 切片失败 (plate {plate_id}, returncode={returncode})"
+        ));
+    }
+    for (k, (old_v, new_v)) in &replaced {
+        failures.push(format!(
+            "Bambu Studio 静默替换配置键 {k:?}: {old_v} -> {new_v} (打开 3MF 将弹窗或偏离预期工艺)"
+        ));
+    }
+    if fail_on_dropped_keys {
+        for k in &dropped {
+            failures.push(format!("Bambu Studio 丢弃未知/废弃配置键 {k:?}"));
+        }
+    }
+
+    let passed = failures.is_empty();
+    BambuConfigRoundtripReport {
+        archive_path: archive_path.to_path_buf(),
+        plate_id,
+        returncode,
+        replaced_keys: replaced,
+        dropped_keys: dropped,
+        added_keys: added,
+        failures,
+        passed,
+    }
+}
+
+fn parse_json_map(bytes: &[u8]) -> Result<BTreeMap<String, Value>, String> {
+    let v: Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("project_settings.config JSON error: {e}"))?;
+    let Some(obj) = v.as_object() else {
+        return Err("project_settings.config root must be JSON object".into());
+    };
+    Ok(obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+pub fn audit_bambu_config_roundtrip(
+    archive_path: &Path,
+    plate_id: i32,
+    bambu_cli: Option<&Path>,
+    ignore_prefixes: &[&str],
+    fail_on_dropped_keys: bool,
+) -> Result<BambuConfigRoundtripReport, String> {
+    let cli_path = require_bambu_slicer(bambu_cli)?;
+    let abs_path = archive_path
+        .canonicalize()
+        .unwrap_or_else(|_| archive_path.to_path_buf());
+    let raw_in = std::fs::read(&abs_path)
+        .map_err(|e| format!("failed to read 3MF {}: {e}", abs_path.display()))?;
+    let zin = ZipArchive::from_bytes(raw_in, &ZipReadLimits::default())
+        .map_err(|e| format!("invalid 3MF ZIP: {e}"))?;
+    let ps_in_bytes = zin
+        .read_entry("Metadata/project_settings.config", 32 * 1024 * 1024)
+        .map_err(|e| format!("missing Metadata/project_settings.config: {e}"))?;
+    let ps_in = parse_json_map(&ps_in_bytes)?;
+
+    let td = tempfile::Builder::new()
+        .prefix(&format!("m3f-bambu-rt-p{plate_id}-"))
+        .tempdir()
+        .map_err(|e| format!("failed to create tempdir: {e}"))?;
+    let out_name = format!("roundtrip_p{plate_id}.3mf");
+    let out_3mf = td.path().join(&out_name);
+
+    let output = Command::new(&cli_path)
+        .args([
+            "--slice",
+            &plate_id.to_string(),
+            "--outputdir",
+            &td.path().to_string_lossy(),
+            "--export-3mf",
+            &out_name,
+            &abs_path.to_string_lossy(),
+        ])
+        .current_dir(td.path())
+        .output()
+        .map_err(|e| {
+            format!(
+                "failed to spawn Bambu Studio CLI {}: {e}",
+                cli_path.display()
+            )
+        })?;
+    let rc = output.status.code().unwrap_or(-1);
+    if rc != 0 || !out_3mf.is_file() {
+        let rc_eff = if rc != 0 { rc } else { -1 };
+        return Ok(BambuConfigRoundtripReport {
+            archive_path: abs_path,
+            plate_id,
+            returncode: rc_eff,
+            replaced_keys: BTreeMap::new(),
+            dropped_keys: Vec::new(),
+            added_keys: Vec::new(),
+            failures: vec![format!(
+                "配置往返校验 CLI 切片失败 (plate {plate_id}, returncode={rc_eff})"
+            )],
+            passed: false,
+        });
+    }
+    let out_raw =
+        std::fs::read(&out_3mf).map_err(|e| format!("failed to read exported 3MF: {e}"))?;
+    let zout = ZipArchive::from_bytes(out_raw, &ZipReadLimits::default())
+        .map_err(|e| format!("invalid exported 3MF ZIP: {e}"))?;
+    let Ok(ps_out_bytes) = zout.read_entry("Metadata/project_settings.config", 32 * 1024 * 1024)
+    else {
+        return Ok(BambuConfigRoundtripReport {
+            archive_path: abs_path,
+            plate_id,
+            returncode: rc,
+            replaced_keys: BTreeMap::new(),
+            dropped_keys: Vec::new(),
+            added_keys: Vec::new(),
+            failures: vec![
+                "Bambu Studio CLI 导出 3MF 缺少 Metadata/project_settings.config".to_string(),
+            ],
+            passed: false,
+        });
+    };
+    let ps_out = parse_json_map(&ps_out_bytes)?;
+    Ok(compare_project_settings_roundtrip(
+        &abs_path,
+        plate_id,
+        &ps_in,
+        &ps_out,
+        rc,
+        ignore_prefixes,
+        fail_on_dropped_keys,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slice_and_audit_plate_with_roundtrip(
+    abs_path: &Path,
+    raw_in: &[u8],
+    plate_id: i32,
+    pol: &BambuAuditPolicy,
+    st: &BambuStaticAuditReport,
+    cli_path: &Path,
+    capture_roundtrip: bool,
+    roundtrip_ignore_prefixes: &[&str],
+) -> Result<(PlateGcodeMetrics, Option<BambuConfigRoundtripReport>), String> {
+    let ptitle = st.plate_titles.get(&plate_id).cloned().unwrap_or_default();
+
+    let mut ps_in: Option<BTreeMap<String, Value>> = None;
+    let mut entire_loop_enabled_in = false;
+    let mut entire_loop_plate_obj_names: Option<BTreeSet<String>> = None;
+
+    if let Ok(zin) = ZipArchive::from_bytes(raw_in.to_vec(), &ZipReadLimits::default()) {
+        if let Ok(ps_b) = zin.read_entry("Metadata/project_settings.config", 32 * 1024 * 1024)
+            && let Ok(pm) = parse_json_map(&ps_b)
+        {
+            let el = pm
+                .get("seam_slope_entire_loop")
+                .map(value_to_trimmed_string)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if el == "1" || el == "true" {
+                entire_loop_enabled_in = true;
+            }
+            ps_in = Some(pm);
+        }
+        if !entire_loop_enabled_in
+            && let Ok(ms_b) = zin.read_entry("Metadata/model_settings.config", 32 * 1024 * 1024)
+            && let Ok(ms_root) = parse_safe_xml(&ms_b, "Metadata/model_settings.config")
+        {
+            let mut plate_oids: BTreeSet<String> = BTreeSet::new();
+            for (idx_pl, pl_el) in ms_root.children_by_local("plate").enumerate() {
+                let pid_str = pl_el
+                    .children_by_local("metadata")
+                    .find(|m| m.attr("key") == Some("plater_id"))
+                    .and_then(|m| m.attr("value"))
+                    .unwrap_or("");
+                let pid_val: i32 = pid_str.trim().parse().unwrap_or((idx_pl + 1) as i32);
+                if pid_val != plate_id {
+                    continue;
+                }
+                for mi in pl_el.children_by_local("model_instance") {
+                    for m in mi.children_by_local("metadata") {
+                        if m.attr("key") == Some("object_id")
+                            && let Some(oid_m) = m.attr("value").map(str::trim)
+                            && !oid_m.is_empty()
+                        {
+                            plate_oids.insert(oid_m.to_string());
+                        }
+                    }
+                }
+            }
+            let mut el_names: BTreeSet<String> = BTreeSet::new();
+            for obj_el in ms_root.children_by_local("object") {
+                let oid_s = obj_el.attr("id").unwrap_or("").trim();
+                if !plate_oids.is_empty() && !plate_oids.contains(oid_s) {
+                    continue;
+                }
+                let mut obj_name = String::new();
+                let mut el_flag = false;
+                for m in obj_el.children_by_local("metadata") {
+                    let mk = m.attr("key").unwrap_or("");
+                    let mv = m.attr("value").unwrap_or("").trim();
+                    if mk == "name" {
+                        obj_name = mv.to_string();
+                    } else if mk == "seam_slope_entire_loop"
+                        && (mv == "1" || mv.eq_ignore_ascii_case("true"))
+                    {
+                        el_flag = true;
+                    }
+                }
+                if !el_flag {
+                    for part_el in obj_el.children_by_local("part") {
+                        for m in part_el.children_by_local("metadata") {
+                            if m.attr("key") == Some("seam_slope_entire_loop") {
+                                let mv = m.attr("value").unwrap_or("").trim();
+                                if mv == "1" || mv.eq_ignore_ascii_case("true") {
+                                    el_flag = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if el_flag {
+                            break;
+                        }
+                    }
+                }
+                if el_flag {
+                    if !obj_name.is_empty() {
+                        el_names.insert(obj_name);
+                    }
+                    if !oid_s.is_empty() {
+                        el_names.insert(oid_s.to_string());
+                    }
+                }
+            }
+            if !el_names.is_empty() {
+                entire_loop_enabled_in = true;
+                entire_loop_plate_obj_names = Some(el_names);
+            }
+        }
+    }
+
+    let mut scarf_angle_deg = 120.0_f64;
+    let mut seam_cond_flag = false;
+    if let Some(ref pm) = ps_in {
+        if let Some(sa) = parse_float_val(pm.get("scarf_angle_threshold"))
+            && sa > 0.0
+            && sa <= 180.0
+        {
+            scarf_angle_deg = sa.min(pol.scarf_angle_threshold_max_deg);
+        }
+        let sc_s = pm
+            .get("seam_slope_conditional")
+            .map(value_to_trimmed_string)
+            .unwrap_or_default();
+        seam_cond_flag = sc_s == "1" || sc_s.eq_ignore_ascii_case("true");
+    }
+
+    let td = tempfile::Builder::new()
+        .prefix(&format!("m3f-bambu-p{plate_id}-"))
+        .tempdir()
+        .map_err(|e| format!("failed to create tempdir: {e}"))?;
+    let out_name = format!("sliced_plate_{plate_id}.3mf");
+    let out_3mf = td.path().join(&out_name);
+
+    let output = Command::new(cli_path)
+        .args([
+            "--slice",
+            &plate_id.to_string(),
+            "--debug",
+            "2",
+            "--outputdir",
+            &td.path().to_string_lossy(),
+            "--export-3mf",
+            &out_name,
+            &abs_path.to_string_lossy(),
+        ])
+        .current_dir(td.path())
+        .output()
+        .map_err(|e| {
+            format!(
+                "failed to spawn Bambu Studio CLI {}: {e}",
+                cli_path.display()
+            )
+        })?;
+    let rc = output.status.code().unwrap_or(-1);
+    let stdout_s = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr_s = String::from_utf8_lossy(&output.stderr).into_owned();
+
+    if rc != 0 || !out_3mf.is_file() {
+        let warns = extract_slicer_warnings(None, &stdout_s, &stderr_s);
+        let rc_eff = if rc != 0 { rc } else { -1 };
+        let rt_rep = if capture_roundtrip {
+            Some(BambuConfigRoundtripReport {
+                archive_path: abs_path.to_path_buf(),
+                plate_id,
+                returncode: rc_eff,
+                replaced_keys: BTreeMap::new(),
+                dropped_keys: Vec::new(),
+                added_keys: Vec::new(),
+                failures: vec![format!(
+                    "配置往返校验 CLI 切片失败 (plate {plate_id}, returncode={rc_eff})"
+                )],
+                passed: false,
+            })
+        } else {
+            None
+        };
+        let mut inp = AnalyzeGcodeInput::with_policy(plate_id, pol);
+        inp.plate_title = ptitle;
+        inp.slicer_warnings = warns;
+        inp.slice_returncode = rc_eff;
+        return Ok((analyze_gcode_text("", &inp), rt_rep));
+    }
+
+    let out_raw = std::fs::read(&out_3mf).map_err(|e| format!("failed to read sliced 3MF: {e}"))?;
+    let sliced_limits = ZipReadLimits {
+        max_compressed_bytes: 512 * 1024 * 1024,
+        max_uncompressed_bytes: 2 * 1024 * 1024 * 1024,
+        max_entries: 65_535,
+    };
+    let zout = ZipArchive::from_bytes(out_raw, &sliced_limits)
+        .map_err(|e| format!("invalid sliced 3MF ZIP: {e}"))?;
+    let max_read = 2 * 1024 * 1024 * 1024u64;
+    let si_bytes = zout.read_entry("Metadata/slice_info.config", max_read).ok();
+    let expected_gcode = format!("Metadata/plate_{plate_id}.gcode");
+    let gcode_name = if zout.entries().contains_key(&expected_gcode) {
+        expected_gcode
+    } else {
+        zout.entries()
+            .keys()
+            .find(|n| n.ends_with(".gcode"))
+            .cloned()
+            .ok_or_else(|| format!("切片结果缺少 G-code 文件: plate {plate_id}"))?
+    };
+    let gcode_bytes = zout
+        .read_entry(&gcode_name, max_read)
+        .map_err(|e| format!("failed to read {gcode_name}: {e}"))?;
+    let gcode_text = String::from_utf8_lossy(&gcode_bytes).into_owned();
+
+    let mut roundtrip_rep = None;
+    if capture_roundtrip && let Some(ref ps_in_map) = ps_in {
+        if let Ok(ps_out_b) = zout.read_entry("Metadata/project_settings.config", max_read)
+            && let Ok(ps_out_map) = parse_json_map(&ps_out_b)
+        {
+            roundtrip_rep = Some(compare_project_settings_roundtrip(
+                abs_path,
+                plate_id,
+                ps_in_map,
+                &ps_out_map,
+                rc,
+                roundtrip_ignore_prefixes,
+                true,
+            ));
+        } else {
+            roundtrip_rep = Some(BambuConfigRoundtripReport {
+                archive_path: abs_path.to_path_buf(),
+                plate_id,
+                returncode: rc,
+                replaced_keys: BTreeMap::new(),
+                dropped_keys: Vec::new(),
+                added_keys: Vec::new(),
+                failures: vec![
+                    "Bambu Studio CLI 导出 3MF 缺少 Metadata/project_settings.config".to_string(),
+                ],
+                passed: false,
+            });
+        }
+    }
+
+    let sinfo = parse_slice_info_plate(si_bytes.as_deref());
+    let warns = extract_slicer_warnings(si_bytes.as_deref(), &stdout_s, &stderr_s);
+
+    let used_fids: Vec<usize> = if sinfo.filament_ids.is_empty() {
+        vec![1]
+    } else {
+        sinfo.filament_ids.clone()
+    };
+    let slot_map: BTreeMap<usize, &_> = st
+        .filament_slots
+        .iter()
+        .map(|s| (s.slot_index, s))
+        .collect();
+
+    let mut decl_limits = Vec::new();
+    let mut mat_caps = Vec::new();
+    let mut flow_ratios = Vec::new();
+    let mut fmax_vals = Vec::new();
+    let mut ovfan_vals = Vec::new();
+    let mut is_cf_plate = false;
+
+    for &fid in &used_fids {
+        if let Some(slot) = slot_map.get(&fid) {
+            let tag_u =
+                format!("{} {}", slot.filament_type, slot.filament_name).to_ascii_uppercase();
+            if tag_u.contains("-CF") || tag_u.contains("-GF") {
+                is_cf_plate = true;
+            }
+            if let Some(d) = slot.max_declared_mm3s {
+                decl_limits.push(d);
+            }
+            if let Some(m) = slot.material_cap_mm3s {
+                mat_caps.push(m);
+            }
+            if let Some(fr) = slot.max_flow_ratio
+                && fr > 0.0
+            {
+                flow_ratios.push(fr);
+            }
+        }
+        let idx0 = fid.saturating_sub(1);
+        if let Some(fv) = st.fan_max_speeds.get(idx0).and_then(|s| parse_float_str(s)) {
+            fmax_vals.push(fv);
+        }
+        if let Some(ov) = st
+            .overhang_fan_speeds
+            .get(idx0)
+            .and_then(|s| parse_float_str(s))
+        {
+            ovfan_vals.push(ov);
+        }
+    }
+
+    let declared_limit = decl_limits.into_iter().reduce(f64::min);
+    let mut eff_cands = vec![pol.max_declared_volumetric_speed_mm3s];
+    if let Some(v) = pol.max_volumetric_flow_mm3s {
+        eff_cands.push(v);
+    }
+    if is_cf_plate && let Some(v) = pol.max_cf_volumetric_flow_mm3s {
+        eff_cands.push(v);
+    }
+    if let Some(v) = declared_limit {
+        eff_cands.push(v);
+    }
+    let mat_cap_plate = mat_caps.into_iter().reduce(f64::min);
+    if pol.enforce_material_volumetric_caps
+        && let Some(mc) = mat_cap_plate
+    {
+        eff_cands.push(mc);
+    }
+    let effective_limit = eff_cands.into_iter().reduce(f64::min);
+    let normal_fan_max = fmax_vals.into_iter().reduce(f64::max);
+    let overhang_fan = ovfan_vals.into_iter().reduce(f64::max);
+    let flow_cal_scale = flow_ratios.into_iter().fold(1.0_f64, f64::max);
+
+    let mut plate_primary_mat: Option<String> = None;
+    let mut plate_primary_fid = used_fids.first().copied().unwrap_or(1);
+    for &fid in &used_fids {
+        if let Some(slot) = slot_map.get(&fid) {
+            plate_primary_mat = Some(resolve_slot_bridge_material_key(
+                &slot.filament_type,
+                &slot.filament_name,
+            ));
+            plate_primary_fid = fid;
+            break;
+        }
+    }
+
+    let mut plate_bed_type = "Engineering Plate".to_string();
+    let mut plate_wall_seq = "inner-outer-inner wall".to_string();
+    let mut plate_precise_ow = false;
+    let mut plate_efc_mm = 0.0_f64;
+    let mut plate_ilf = None;
+    let mut plate_noz_t = None;
+    let mut plate_bed_t = None;
+    let mut plate_ow_w = 0.45_f64;
+    let mut plate_w1_w = 0.50_f64;
+    let mut expected_scarf_len_mm = None;
+
+    if let Some(ref pm) = ps_in {
+        let bt = pm
+            .get("curr_bed_type")
+            .map(value_to_trimmed_string)
+            .unwrap_or_default();
+        if !bt.is_empty() {
+            plate_bed_type = bt;
+        }
+        let ws = pm
+            .get("wall_sequence")
+            .map(value_to_trimmed_string)
+            .unwrap_or_default();
+        if !ws.is_empty() {
+            plate_wall_seq = ws;
+        }
+        let pow_s = pm
+            .get("precise_outer_wall")
+            .map(value_to_trimmed_string)
+            .unwrap_or_default();
+        plate_precise_ow = pow_s == "1" || pow_s.eq_ignore_ascii_case("true");
+        plate_efc_mm = parse_float_val(pm.get("elefant_foot_compensation")).unwrap_or(0.0);
+        plate_ilf = parse_float_val(pm.get("initial_layer_flow_ratio"));
+        plate_ow_w = parse_float_val(pm.get("outer_wall_line_width")).unwrap_or(0.45);
+        plate_w1_w = parse_float_val(pm.get("initial_layer_line_width")).unwrap_or(0.50);
+
+        let n_fil_in = st.filament_slots.len().max(1);
+        let idx0_p = plate_primary_fid.saturating_sub(1);
+        let raw_nt_in = as_list_exact(pm.get("nozzle_temperature"));
+        if !raw_nt_in.is_empty() {
+            let per_nt = if raw_nt_in.len() >= n_fil_in && raw_nt_in.len().is_multiple_of(n_fil_in)
+            {
+                raw_nt_in.len() / n_fil_in
+            } else {
+                1
+            };
+            let start = idx0_p * per_nt;
+            if start < raw_nt_in.len() {
+                let end = ((idx0_p + 1) * per_nt).min(raw_nt_in.len());
+                plate_noz_t = raw_nt_in[start..end]
+                    .iter()
+                    .filter_map(|x| parse_float_str(x))
+                    .find(|&v| v > 100.0);
+            }
+        }
+        let bt_low = plate_bed_type.to_ascii_lowercase();
+        let bed_t_key = if bt_low.contains("textured") {
+            "textured_plate_temp"
+        } else if bt_low.contains("smooth") {
+            "hot_plate_temp"
+        } else {
+            "eng_plate_temp"
+        };
+        let raw_bt_in = {
+            let a = as_list_exact(pm.get(bed_t_key));
+            if a.is_empty() {
+                as_list_exact(pm.get("eng_plate_temp"))
+            } else {
+                a
+            }
+        };
+        if let Some(bt_v) = raw_bt_in.get(idx0_p).and_then(|s| parse_float_str(s))
+            && bt_v > 0.0
+        {
+            plate_bed_t = Some(bt_v);
+        }
+
+        let ov_s = pm
+            .get("override_filament_scarf_seam_setting")
+            .map(value_to_trimmed_string)
+            .unwrap_or_default();
+        let global_ovr_in = ov_s == "1" || ov_s.eq_ignore_ascii_case("true");
+        let proc_ml_in = parse_float_val(pm.get("seam_slope_min_length")).filter(|&v| v > 0.0);
+        if global_ovr_in && proc_ml_in.is_some() {
+            expected_scarf_len_mm = proc_ml_in;
+        } else {
+            let f_lens_in = as_list_exact(pm.get("filament_scarf_length"));
+            let plate_slot_lens: Vec<f64> = used_fids
+                .iter()
+                .filter_map(|&fid| f_lens_in.get(fid.saturating_sub(1)))
+                .filter_map(|s| parse_float_str(s))
+                .filter(|&v| v > 0.0)
+                .collect();
+            expected_scarf_len_mm = plate_slot_lens.into_iter().reduce(f64::min).or(proc_ml_in);
+        }
+    }
+
+    let mut entire_loop_obj_ids_gcode: Option<Vec<String>> = None;
+    if entire_loop_enabled_in
+        && let Some(ref el_names) = entire_loop_plate_obj_names
+        && !sinfo.object_id_names.is_empty()
+    {
+        let mut matched: Vec<String> = sinfo
+            .object_id_names
+            .iter()
+            .filter(|(oid_g, oname_g)| {
+                let stem = Path::new(oname_g)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(oname_g.as_str());
+                el_names.contains(oname_g.as_str())
+                    || el_names.contains(stem)
+                    || el_names.contains(oid_g.as_str())
+            })
+            .map(|(oid_g, _)| oid_g.clone())
+            .collect();
+        matched.sort();
+        if matched.is_empty() {
+            entire_loop_enabled_in = false;
+        } else {
+            entire_loop_obj_ids_gcode = Some(matched);
+        }
+    }
+
+    let mut inp = AnalyzeGcodeInput::with_policy(plate_id, pol);
+    inp.plate_title = ptitle;
+    inp.normal_fan_max_pct = normal_fan_max;
+    inp.overhang_fan_pct = overhang_fan;
+    inp.declared_volumetric_limit_mm3s = declared_limit;
+    inp.effective_volumetric_limit_mm3s = effective_limit;
+    inp.volumetric_flow_calibration_scale = flow_cal_scale;
+    inp.material_volumetric_cap_mm3s = mat_cap_plate;
+    inp.slice_info = Some(&sinfo);
+    inp.slicer_warnings = warns;
+    inp.slice_returncode = rc;
+    inp.expected_scarf_length_mm = expected_scarf_len_mm;
+    inp.bridge_material = plate_primary_mat.clone();
+    inp.nozzle_diameter_mm = st.nozzle_diameter_mm;
+    inp.scarf_angle_threshold_deg = scarf_angle_deg;
+    inp.seam_slope_conditional = seam_cond_flag;
+    inp.plate_material_id = plate_primary_mat;
+    inp.bed_type = plate_bed_type;
+    inp.wall_sequence = plate_wall_seq;
+    inp.precise_outer_wall = plate_precise_ow;
+    inp.elefant_foot_compensation_mm = plate_efc_mm;
+    inp.initial_layer_flow_ratio = plate_ilf;
+    inp.nozzle_temp_c = plate_noz_t;
+    inp.bed_temp_c = plate_bed_t;
+    inp.outer_wall_line_width_mm = plate_ow_w;
+    inp.initial_layer_line_width_mm = plate_w1_w;
+    inp.entire_loop_enabled = entire_loop_enabled_in;
+    inp.entire_loop_object_ids = entire_loop_obj_ids_gcode;
+    inp.brim_exempt_for_plate = st.brim_exempt_plate_ids.contains(&plate_id);
+    inp.declared_thread_bands = st
+        .declared_thread_bands
+        .iter()
+        .filter(|tb| tb.plate_id as i32 == plate_id)
+        .cloned()
+        .collect();
+
+    let metrics = analyze_gcode_text(&gcode_text, &inp);
+    Ok((metrics, roundtrip_rep))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn audit_bambu_3mf_with_cli(
+    archive_path: &Path,
+    plates: Option<&[i32]>,
+    policy: Option<&BambuAuditPolicy>,
+    bambu_cli: Option<&Path>,
+    jobs: usize,
+    use_cache: bool,
+    ambient: Option<&AmbientEnvironment>,
+) -> Result<BambuFullAuditReport, String> {
+    let cli_path = require_bambu_slicer(bambu_cli)?;
+    let default_pol = BambuAuditPolicy::default();
+    let pol = policy.unwrap_or(&default_pol);
+    let abs_path = archive_path
+        .canonicalize()
+        .unwrap_or_else(|_| archive_path.to_path_buf());
+    let meta = std::fs::metadata(&abs_path)
+        .map_err(|e| format!("无法读取 3MF {}: {e}", abs_path.display()))?;
+    if meta.len() as usize > MAX_3MF_BYTES_DEFAULT {
+        return Err(format!(
+            "3MF 文件大小 {} B 超出上限 {MAX_3MF_BYTES_DEFAULT} B",
+            meta.len()
+        ));
+    }
+    let archive_raw = std::fs::read(&abs_path)
+        .map_err(|e| format!("读取 3MF 失败 {}: {e}", abs_path.display()))?;
+    let mut sha_h = Sha256::new();
+    sha_h.update(&archive_raw);
+    let archive_sha256: String = sha_h
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let static_rep = audit_bambu_3mf_static_bytes(
+        &abs_path,
+        &archive_raw,
+        pol,
+        ambient,
+        "flat_non_mating",
+        None,
+    )?;
+    let target_plates: Vec<i32> = match plates {
+        Some(p) => p.to_vec(),
+        None => static_rep.plate_ids.clone(),
+    };
+
+    // Single-direction tightening for MLT / non-nominal ambient
+    let mut effective_pol = pol.clone();
+    let mut req_min_lt = pol.min_layer_time_s;
+    let mut req_n_slow = pol.min_bridge_slow_sealing_layers;
+    let used_sl: Vec<&_> = {
+        let u: Vec<&_> = static_rep
+            .filament_slots
+            .iter()
+            .filter(|s| !s.used_by_plates.is_empty())
+            .collect();
+        if u.is_empty() {
+            static_rep.filament_slots.iter().collect()
+        } else {
+            u
+        }
+    };
+    if pol.enforce_min_layer_time_cooling {
+        for sl in &used_sl {
+            let mkey = resolve_slot_bridge_material_key(&sl.filament_type, &sl.filament_name);
+            if let Ok(wspec) = get_warping_material_spec(&mkey)
+                && req_min_lt.is_none_or(|cur| wspec.t_collapse_min_s > cur)
+            {
+                req_min_lt = Some(wspec.t_collapse_min_s);
+            }
+        }
+    }
+    if let Some(amb) = ambient
+        && resolve_ambient_state(Some(amb), 70.0).is_ok_and(|st| !st.is_nominal)
+    {
+        for sl in &used_sl {
+            let mkey = resolve_slot_bridge_material_key(&sl.filament_type, &sl.filament_name);
+            let base_lt = req_min_lt.unwrap_or(8.0);
+            if let Ok(adj_cli) = solve_ambient_process_adjustments(
+                &mkey,
+                Some(amb),
+                None,
+                None,
+                true,
+                8.0,
+                "nominal",
+                70.0,
+                base_lt,
+            ) {
+                if let Some(cur) = req_min_lt
+                    && (adj_cli.heat_creep_risk != "OK" || adj_cli.psi_freeze < 0.85)
+                {
+                    req_min_lt = Some(cur.max(adj_cli.effective_min_layer_time_s));
+                }
+                if pol.enforce_bridge_sealing_protection && adj_cli.extra_bridge_sealing_layers > 0
+                {
+                    if let Ok(plan_cli) = solve_bridge_sealing_plan(
+                        &mkey,
+                        "external",
+                        None,
+                        false,
+                        0.40,
+                        0.20,
+                        None,
+                        None,
+                        None,
+                        None,
+                        45.0,
+                        150.0,
+                        10.0,
+                        None,
+                        Some(amb),
+                    ) {
+                        req_n_slow =
+                            req_n_slow.max(plan_cli.total_slow_sealing_layers.max(0) as usize);
+                    } else {
+                        req_n_slow = req_n_slow.max(
+                            pol.min_bridge_slow_sealing_layers
+                                + adj_cli.extra_bridge_sealing_layers.max(0) as usize,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    effective_pol.min_layer_time_s = req_min_lt;
+    effective_pol.min_bridge_slow_sealing_layers = req_n_slow;
+
+    let cache_on = slice_cache_enabled(use_cache);
+    let cache_dir = cache_on.then(|| resolve_slice_cache_dir(&abs_path));
+
+    let plate_specs: Vec<(i32, bool)> = target_plates
+        .iter()
+        .enumerate()
+        .map(|(idx, &pid)| (pid, effective_pol.verify_config_roundtrip && idx == 0))
+        .collect();
+
+    let cache_keys = if cache_on && !plate_specs.is_empty() {
+        compute_all_plate_slice_cache_keys(
+            &archive_raw,
+            &plate_specs,
+            &effective_pol,
+            &cli_path,
+            DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
+            ambient,
+        )
+    } else {
+        BTreeMap::new()
+    };
+
+    let mut results_by_pid: BTreeMap<i32, (PlateGcodeMetrics, Option<BambuConfigRoundtripReport>)> =
+        BTreeMap::new();
+    let mut miss_tasks: Vec<(i32, bool, Option<String>)> = Vec::new();
+
+    for &(pid, cap_rt) in &plate_specs {
+        let ckey = cache_keys.get(&pid).cloned();
+        if let (Some(cd), Some(k)) = (cache_dir.as_deref(), ckey.as_deref())
+            && let Some(hit) = try_load_slice_cache(cd, k, &abs_path)
+        {
+            results_by_pid.insert(pid, hit);
+            continue;
+        }
+        miss_tasks.push((pid, cap_rt, ckey));
+    }
+
+    if !miss_tasks.is_empty() {
+        let auto_threads = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 8))
+            .unwrap_or(2);
+        let n_threads = if jobs == 1 || miss_tasks.len() == 1 {
+            1
+        } else if jobs == 0 {
+            miss_tasks.len().min(auto_threads)
+        } else {
+            miss_tasks.len().min(jobs)
+        };
+
+        let run_one = |(pid, cap_rt, ckey): &(i32, bool, Option<String>)| -> Result<
+            (i32, PlateGcodeMetrics, Option<BambuConfigRoundtripReport>),
+            String,
+        > {
+            let (m, rt) = slice_and_audit_plate_with_roundtrip(
+                &abs_path,
+                &archive_raw,
+                *pid,
+                &effective_pol,
+                &static_rep,
+                &cli_path,
+                *cap_rt,
+                DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
+            )?;
+            if let (Some(cd), Some(k)) = (cache_dir.as_deref(), ckey.as_deref()) {
+                save_slice_cache(cd, k, &m, rt.as_ref());
+            }
+            Ok((*pid, m, rt))
+        };
+
+        let computed: Vec<(i32, PlateGcodeMetrics, Option<BambuConfigRoundtripReport>)> =
+            if n_threads <= 1 {
+                miss_tasks
+                    .iter()
+                    .map(run_one)
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(n_threads)
+                    .build()
+                    .map_err(|e| format!("failed to build rayon pool: {e}"))?;
+                pool.install(|| {
+                    miss_tasks
+                        .par_iter()
+                        .map(run_one)
+                        .collect::<Result<Vec<_>, _>>()
+                })?
+            };
+
+        for (pid, m, rt) in computed {
+            results_by_pid.insert(pid, (m, rt));
+        }
+    }
+
+    let mut plate_reports = Vec::with_capacity(target_plates.len());
+    let mut roundtrip_rep = None;
+    for &pid in &target_plates {
+        if let Some((m, rt)) = results_by_pid.remove(&pid) {
+            plate_reports.push(m);
+            if rt.is_some() {
+                roundtrip_rep = rt;
+            }
+        }
+    }
+
+    let mut all_failures = static_rep.failures.clone();
+    for pr in &plate_reports {
+        all_failures.extend(pr.failures.iter().cloned());
+    }
+    if let Some(ref rt) = roundtrip_rep {
+        all_failures.extend(rt.failures.iter().cloned());
+    }
+    let slicer_version = plate_reports
+        .iter()
+        .find(|p| !p.slicer_version.is_empty())
+        .map(|p| p.slicer_version.clone())
+        .unwrap_or_default();
+    let passed = all_failures.is_empty();
+
+    Ok(BambuFullAuditReport {
+        static_report: static_rep,
+        plates: plate_reports,
+        failures: all_failures,
+        passed,
+        config_roundtrip: roundtrip_rep,
+        archive_sha256,
+        slicer_version,
+    })
+}

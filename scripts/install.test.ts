@@ -24,6 +24,7 @@ import { makeTmpRoot } from './lib/tmp-root.ts';
 import { renderToolInstallPs1 } from './lib/tools-installer-render.ts';
 import {
   TOOLS_MANIFEST_FILENAME,
+  isNativeBinaryTool,
   loadToolsManifest,
   parseToolsManifest,
   supportsWindowsTool,
@@ -49,8 +50,9 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
   test('所有带 bin 的工作区 CLI 包均与 tools.manifest.json 对齐并提供独立前缀封装或平台秒拒', () => {
     const cliPackages = resolveCliPackages(ROOT);
     const manifest = loadToolsManifest(ROOT);
-    const byBin = new Map(manifest.tools.map((t) => [t.bin, t]));
-    expect(cliPackages.length).toBe(manifest.tools.length);
+    const bunTools = manifest.tools.filter((t) => !isNativeBinaryTool(t));
+    const byBin = new Map(bunTools.map((t) => [t.bin, t]));
+    expect(cliPackages.length).toBe(bunTools.length);
 
     for (const target of cliPackages) {
       const binName = target.bins[0]?.name;
@@ -112,7 +114,7 @@ describe('全仓 CLI 一键安装脚本封装一致性与跨平台静态合同',
     expect(rootSh).toContain('--bun-url');
     expect(rootSh).toContain('--registry');
     expect(rootSh).toContain('--from-tarball');
-    for (const tool of manifest.tools) {
+    for (const tool of bunTools) {
       expect(rootSh).toContain(`${tool.envPrefix}_INSTALLER_URL`);
     }
     expect(rootSh).not.toContain('gh-proxy.com');

@@ -47,6 +47,7 @@
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。
 - **`@iyowei/cli-tty` (仓内私有共享库)**: 零依赖终端显示列宽与折行、色彩能力探测与 ANSI SGR 样式、Braille 进度旋转器与流光渲染以及交互式 `readline` 确认会话 (`readline-session`) 统一原语库 (源码位于 `packages/cli-tty/`, 不对外发布; 见 [README](../packages/cli-tty/README.md))。
 - **`snap` (跨平台原生截图与标注 CLI, Rust, `packages/snap`, `publish = false`)**: [产品文档入口](../packages/snap/docs/README.md) (含冻结全屏画布与多屏 DPI 架构、三端 PAL 后端策略、A/B 双层 Toolbar 插件协议、热待机与原生 SwiftUI/AppKit 壳、macOS `mmap` / 120Hz 增量性能稳态、纵深安全加固与产品 ADR `0043-0051` / `0053-0054`)。
+- **`m3f` (纯 Rust 3MF / FDM 切片审计、物理求解与前置体检 CLI, Rust, `packages/m3f`, `publish = false`)**: [产品文档入口](../packages/m3f/docs/README.md) (含 34 大门禁家族、纯 Rust 3MF Core 1.3 + OPC + 流形校验、闭式 FDM 物理栈、Stage-2 Bambu Studio CLI 真切与回执校验、零遗漏核对清单与产品 ADR `0055`)。
 
 ## 仓库级决策 (ADR)
 

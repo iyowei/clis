@@ -31,6 +31,7 @@
 - **`@iyowei/reel-cli`**: `reel` 命令行工具, 高清终端演示视频与 GIF 渲染器 (VHS / 1080P / 居中浮窗) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/reel-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/reel`](packages/reel/README.zh-CN.md))。
 - **`@iyowei/slim-cli`**: `slim` 命令行工具, 默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/slim-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/slim`](packages/slim/README.zh-CN.md))。
 - **`@iyowei/taut-cli`**: `taut` 命令行工具, 代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/taut-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/taut`](packages/taut/README.zh-CN.md))。
+- **`m3f`** (纯 Rust, `packages/m3f`, `publish = false`): 确定性 3MF / FDM 切片工程审计、物理闭式求解与打印前置体检 CLI (`#![forbid(unsafe_code)]`, 零 Python / `lib3mf` 运行时依赖, 可选 Stage-2 Bambu Studio CLI 真切与配置往返审计), 安装与用法见 [README](packages/m3f/README.zh-CN.md)。
 
 ## 写工具时守的几条规矩
 

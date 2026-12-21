@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 # Rust 包与既有 TS 包同住在 `packages/<name>/` (不含 package.json), 由 Cargo 显式登记成员, 复用既有目录与文档分层体系
-members = ["packages/snap"]
+members = ["packages/snap", "packages/m3f"]
 
 [workspace.package]
 edition = "2024"

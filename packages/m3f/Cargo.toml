@@ -1,0 +1,43 @@
+[package]
+name = "m3f"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Deterministic 3MF / FDM slicing auditor, physics solver, and preflight CLI in pure Rust"
+
+[lib]
+name = "m3f"
+path = "src/lib.rs"
+
+[[bin]]
+name = "m3f"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+crc32fast = "1.5.6"
+ctrlc = "3.4.5"
+fast-float2 = "0.2.4"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+kiddo = "6.4.0"
+quick-xml = "0.41.0"
+rayon = "1.12.0"
+regex = "1.13.2"
+rustc-hash = "2.1.5"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.16.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+unicode-width = "0.2.3"
+webpki-roots = "1.0.12"
+
+[dev-dependencies]
+proptest = "1.12.0"
+
+[lints]
+workspace = true

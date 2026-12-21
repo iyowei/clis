@@ -23,7 +23,11 @@ import {
   renderToolInstallPs1,
   renderToolInstallSh,
 } from './lib/tools-installer-render.ts';
-import { type ToolsManifest, loadToolsManifest } from './lib/tools-manifest.ts';
+import {
+  type ToolsManifest,
+  isNativeBinaryTool,
+  loadToolsManifest,
+} from './lib/tools-manifest.ts';
 import {
   type WorkspacePackage,
   listWorkspacePackages,
@@ -83,6 +87,22 @@ export function auditManifestAgainstWorkspace(
   const seenDirs = new Set<string>();
   for (const tool of manifest.tools) {
     seenDirs.add(tool.cliDir);
+    if (isNativeBinaryTool(tool)) {
+      const cargoPath = join(root, tool.cliDir, 'Cargo.toml');
+      if (!existsSync(cargoPath)) {
+        errors.push(
+          `tools.manifest.json 原生工具 "${tool.id}" (${tool.cliDir}) 缺少 Cargo.toml`,
+        );
+        continue;
+      }
+      const cargoText = readFileSync(cargoPath, 'utf8');
+      if (!new RegExp(`^name\\s*=\\s*"${tool.bin}"`, 'm').test(cargoText)) {
+        errors.push(
+          `tools.manifest.json 原生工具 "${tool.id}".bin="${tool.bin}" 未在 ${tool.cliDir}/Cargo.toml 中声明`,
+        );
+      }
+      continue;
+    }
     const actual = cliPkgs.get(tool.cliDir);
     if (actual === undefined) {
       errors.push(
@@ -215,12 +235,15 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
     return { checkedFiles, updated, drifted, errors };
   }
 
-  for (const tool of manifest.tools) {
+  const bunTools = manifest.tools.filter((t) => !isNativeBinaryTool(t));
+  const bunManifest: ToolsManifest = { ...manifest, tools: bunTools };
+
+  for (const tool of bunTools) {
     checkedFiles += 2;
     syncTextFile({
       absPath: join(root, tool.cliDir, 'install.sh'),
       displayPath: `${tool.cliDir}/install.sh`,
-      expected: renderToolInstallSh(manifest, tool),
+      expected: renderToolInstallSh(bunManifest, tool),
       executable: true,
       checkOnly,
       drifted,
@@ -229,7 +252,7 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
     syncTextFile({
       absPath: join(root, tool.cliDir, 'install.ps1'),
       displayPath: `${tool.cliDir}/install.ps1`,
-      expected: renderToolInstallPs1(manifest, tool),
+      expected: renderToolInstallPs1(bunManifest, tool),
       preserveBom: true,
       checkOnly,
       drifted,
@@ -243,7 +266,7 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
     const raw = readFileSync(rootShPath, 'utf8').replaceAll('\r\n', '\n');
     const applied = applyGeneratedBlocks(
       raw,
-      buildRootShBlocks(manifest),
+      buildRootShBlocks(bunManifest),
       'install.sh',
     );
     errors.push(...applied.errors);
@@ -268,7 +291,7 @@ export function syncTools(options: SyncToolsOptions = {}): SyncToolsResult {
       .replaceAll('\r\n', '\n');
     const applied = applyGeneratedBlocks(
       raw,
-      buildRootPs1Blocks(manifest),
+      buildRootPs1Blocks(bunManifest),
       'install.ps1',
     );
     errors.push(...applied.errors);

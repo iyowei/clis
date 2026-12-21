@@ -32,8 +32,9 @@ describe('R21 安装器、启动器与脚本纵深防线 (静态不变量)', () 
 
     const manifest = JSON.parse(
       readFileSync(join(REPO_ROOT, 'tools.manifest.json'), 'utf8'),
-    ) as { tools: Array<{ cliDir: string }> };
+    ) as { tools: Array<{ cliDir: string; runtime?: string }> };
     for (const tool of manifest.tools) {
+      if (tool.runtime === 'native-binary') continue;
       const shWrapper = readFileSync(
         join(REPO_ROOT, tool.cliDir, 'install.sh'),
         'utf8',

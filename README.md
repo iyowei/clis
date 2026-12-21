@@ -31,6 +31,7 @@ See each package's README for installation and usage.
 - **`@iyowei/reel-cli`**: the `reel` CLI, HD terminal demo video & GIF renderer (VHS, 1080p, centered frame) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/reel-cli/README.md) (API: [`@iyowei/reel`](packages/reel/README.md)).
 - **`@iyowei/slim-cli`**: the `slim` CLI, Lossless-first image compressor (PNG, JPEG, AVIF, WebP) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/slim-cli/README.md) (API: [`@iyowei/slim`](packages/slim/README.md)).
 - **`@iyowei/taut-cli`**: the `taut` CLI, Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/taut-cli/README.md) (API: [`@iyowei/taut`](packages/taut/README.md)).
+- **`m3f`** (pure Rust, `packages/m3f`, `publish = false`): deterministic 3MF / FDM slicing auditor, closed-form physics solver, and print preflight CLI (`#![forbid(unsafe_code)]`, zero Python / `lib3mf` runtime dependencies; optional Stage-2 Bambu Studio CLI G-code & roundtrip audit); setup and usage live in its [README](packages/m3f/README.md).
 
 ## Ground Rules I Stick To
 
