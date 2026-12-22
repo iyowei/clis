@@ -112,6 +112,11 @@ impl SlicerBackend {
         }
     }
 
+    #[must_use]
+    pub fn default_slice_timeout(&self) -> Duration {
+        resolve_slicer_timeout_for(self)
+    }
+
     pub fn run_slice_export(
         &self,
         archive_abs: &Path,
@@ -438,10 +443,19 @@ fn container_runtime_candidates() -> Vec<(PathBuf, String, Option<String>)> {
             .find(|p| p.is_file())
     });
     if let Some(dbin) = docker_bin {
-        // 1. Inherited environment (honors user's live DOCKER_HOST if valid)
-        out.push((dbin.clone(), "docker".to_string(), None));
+        // On macOS, keep Podman dedicated to service-container development: when inherited
+        // `DOCKER_HOST` points to a Podman socket, probe OrbStack's socket FIRST so `m3f`
+        // does not contend with Podman unless OrbStack lacks the slicer image.
+        let inherited_is_podman = cfg!(target_os = "macos")
+            && std::env::var("DOCKER_HOST")
+                .ok()
+                .is_some_and(|v| v.to_ascii_lowercase().contains("podman"));
+        if !inherited_is_podman {
+            // 1. Inherited environment (honors user's live DOCKER_HOST if valid & non-Podman)
+            out.push((dbin.clone(), "docker".to_string(), None));
+        }
 
-        // 2. macOS fallback sockets (e.g., OrbStack / Docker Desktop / Colima when DOCKER_HOST points to a stopped daemon)
+        // 2. macOS sockets (OrbStack first, then Docker Desktop / Colima / /var/run)
         #[cfg(target_os = "macos")]
         {
             let homes: Vec<PathBuf> = [
@@ -474,11 +488,15 @@ fn container_runtime_candidates() -> Vec<(PathBuf, String, Option<String>)> {
             let sys_sock = PathBuf::from("/var/run/docker.sock");
             if sys_sock.exists() && seen_socks.insert(sys_sock.clone()) {
                 out.push((
-                    dbin,
+                    dbin.clone(),
                     "docker".to_string(),
                     Some(format!("unix://{}", sys_sock.display())),
                 ));
             }
+        }
+
+        if inherited_is_podman {
+            out.push((dbin, "docker".to_string(), None));
         }
     }
 

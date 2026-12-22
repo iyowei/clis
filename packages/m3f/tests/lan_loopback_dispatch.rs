@@ -19,10 +19,10 @@ use sha2::{Digest, Sha256};
 use m3f::lan::LanPrinterConfig;
 use m3f::lan::dispatch::{
     ConnectDispatchOptions, PrintDispatchOptions, SendDispatchOptions, dispatch_print,
-    dispatch_print_connect, dispatch_send,
+    dispatch_print_connect, dispatch_send, inspect_3mf_plate_summary,
 };
 use m3f::lan::ftps::{FtpsUploadRequest, upload_bytes_ftps};
-use m3f::lan::mqtts::encode_publish_qos0_packet;
+use m3f::lan::mqtts::{encode_publish_qos0_packet, merge_bambu_print_delta, parse_bambu_telemetry};
 use m3f::rules::profiles::AuditProfile;
 
 const TEST_CERT_SHA256: &str = "95533f589bc8e295424be67ffe379b350df1230e4e5edbe349b2d33dd7c2fe51";
@@ -62,12 +62,13 @@ fn make_test_server_tls_config() -> Arc<ServerConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cert = CertificateDer::from(TEST_CERT_DER.to_vec());
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(TEST_KEY_DER.to_vec()));
-    let cfg = ServerConfig::builder_with_provider(provider)
+    let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .unwrap();
+    cfg.session_storage = rustls::server::ServerSessionMemoryCache::new(32);
     Arc::new(cfg)
 }
 
@@ -76,6 +77,7 @@ struct MockFtpsCaptured {
     commands: Vec<String>,
     stored_path: Option<String>,
     stored_bytes: Vec<u8>,
+    data_tls_resumed: bool,
 }
 
 /// Spawn a one-shot loopback implicit-TLS FTPS mock server.
@@ -142,8 +144,16 @@ fn spawn_mock_ftps(
                 let data_conn = ServerConnection::new(Arc::clone(&tls_cfg)).unwrap();
                 let mut data_tls = StreamOwned::new(data_conn, data_tcp);
                 let mut buf = Vec::new();
-                let _ = data_tls.read_to_end(&mut buf);
-                cap_clone.lock().unwrap().stored_bytes = buf;
+                data_tls
+                    .read_to_end(&mut buf)
+                    .expect("FTPS data channel must receive clean TLS close_notify");
+                let resumed =
+                    data_tls.conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed);
+                {
+                    let mut guard = cap_clone.lock().unwrap();
+                    guard.stored_bytes = buf;
+                    guard.data_tls_resumed = resumed;
+                }
                 send_line(&mut reader, "226 Transfer complete");
             } else if cmd == "QUIT" {
                 send_line(&mut reader, "221 Goodbye");
@@ -159,14 +169,24 @@ fn spawn_mock_ftps(
 
 #[derive(Default)]
 struct MockMqttsCaptured {
+    connection_count: usize,
     subscribed_topics: Vec<String>,
     received_requests: Vec<Value>,
 }
 
 /// Spawn a loopback MQTTS 3.1.1 TLS mock broker speaking Bambu `pushall` + `project_file`.
-fn spawn_mock_mqtts(
+///
+/// Supports `expected_connections` sequential connections (e.g. `2` when `dispatch_print`
+/// probes AMS before slicing/uploading and opens a fresh connection to publish `project_file`),
+/// verifies `bblp` + `expected_access_code` in `CONNECT`, and optionally sends an early partial
+/// delta report (`{"print": {"gcode_state": ..., "nozzle_temper": ...}}` without `"ams"`) right
+/// before the full `telemetry_report` to prove the client waits for full AMS state.
+fn spawn_mock_mqtts_multi(
     serial: &'static str,
+    expected_access_code: &'static str,
     telemetry_report: Value,
+    expected_connections: usize,
+    send_partial_delta_first: bool,
 ) -> (u16, Arc<Mutex<MockMqttsCaptured>>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -175,98 +195,143 @@ fn spawn_mock_mqtts(
     let tls_cfg = make_test_server_tls_config();
 
     let handle = thread::spawn(move || {
-        let (tcp, _) = listener.accept().unwrap();
-        let conn = ServerConnection::new(tls_cfg).unwrap();
-        let mut tls = StreamOwned::new(conn, tcp);
+        let parse_mqtt_str = |buf: &[u8], pos: &mut usize| -> String {
+            let n = u16::from_be_bytes([buf[*pos], buf[*pos + 1]]) as usize;
+            *pos += 2;
+            let s = String::from_utf8_lossy(&buf[*pos..*pos + n]).into_owned();
+            *pos += n;
+            s
+        };
 
-        // 1. Read CONNECT packet
-        let mut hdr = [0u8; 1];
-        tls.read_exact(&mut hdr).unwrap();
-        assert_eq!(hdr[0] >> 4, 1, "expected MQTT CONNECT");
-        let mut rem_len = 0usize;
-        let mut mult = 1usize;
-        loop {
-            let mut b = [0u8; 1];
-            tls.read_exact(&mut b).unwrap();
-            rem_len += ((b[0] & 0x7F) as usize) * mult;
-            if (b[0] & 0x80) == 0 {
-                break;
-            }
-            mult *= 128;
-        }
-        let mut body = vec![0u8; rem_len];
-        tls.read_exact(&mut body).unwrap();
-        // Send CONNACK (accepted = 0x00)
-        tls.write_all(&[0x20, 0x02, 0x00, 0x00]).unwrap();
-        tls.flush().unwrap();
+        for _conn_idx in 0..expected_connections {
+            let (tcp, _) = listener.accept().unwrap();
+            let conn = ServerConnection::new(Arc::clone(&tls_cfg)).unwrap();
+            let mut tls = StreamOwned::new(conn, tcp);
 
-        // 2. Serve SUBSCRIBE / PUBLISH / DISCONNECT loop
-        loop {
-            let mut b0 = [0u8; 1];
-            if tls.read_exact(&mut b0).is_err() {
-                break;
-            }
-            let ptype = b0[0] >> 4;
-            let mut rlen = 0usize;
-            let mut m = 1usize;
+            // 1. Read CONNECT packet & verify username/access_code
+            let mut hdr = [0u8; 1];
+            tls.read_exact(&mut hdr).unwrap();
+            assert_eq!(hdr[0] >> 4, 1, "expected MQTT CONNECT");
+            let mut rem_len = 0usize;
+            let mut mult = 1usize;
             loop {
-                let mut lb = [0u8; 1];
-                if tls.read_exact(&mut lb).is_err() {
-                    return;
-                }
-                rlen += ((lb[0] & 0x7F) as usize) * m;
-                if (lb[0] & 0x80) == 0 {
+                let mut b = [0u8; 1];
+                tls.read_exact(&mut b).unwrap();
+                rem_len += ((b[0] & 0x7F) as usize) * mult;
+                if (b[0] & 0x80) == 0 {
                     break;
                 }
-                m *= 128;
+                mult *= 128;
             }
-            let mut pbody = vec![0u8; rlen];
-            if rlen > 0 && tls.read_exact(&mut pbody).is_err() {
-                break;
+            let mut body = vec![0u8; rem_len];
+            tls.read_exact(&mut body).unwrap();
+            let mut pos = 0usize;
+            let proto = parse_mqtt_str(&body, &mut pos);
+            assert_eq!(proto, "MQTT");
+            let _level = body[pos];
+            let _flags = body[pos + 1];
+            let _keepalive = u16::from_be_bytes([body[pos + 2], body[pos + 3]]);
+            pos += 4;
+            let _client_id = parse_mqtt_str(&body, &mut pos);
+            let username = parse_mqtt_str(&body, &mut pos);
+            let password = parse_mqtt_str(&body, &mut pos);
+            if username != "bblp" || password != expected_access_code {
+                // Bad credentials -> CONNACK 0x04
+                let _ = tls.write_all(&[0x20, 0x02, 0x00, 0x04]);
+                let _ = tls.flush();
+                continue;
             }
-            match ptype {
-                8 => {
-                    // SUBSCRIBE
-                    let pid = u16::from_be_bytes([pbody[0], pbody[1]]);
-                    let tlen = u16::from_be_bytes([pbody[2], pbody[3]]) as usize;
-                    let topic = String::from_utf8_lossy(&pbody[4..4 + tlen]).into_owned();
-                    cap_clone.lock().unwrap().subscribed_topics.push(topic);
-                    tls.write_all(&[0x90, 0x03, (pid >> 8) as u8, (pid & 0xFF) as u8, 0x00])
-                        .unwrap();
-                    tls.flush().unwrap();
+            cap_clone.lock().unwrap().connection_count += 1;
+            tls.write_all(&[0x20, 0x02, 0x00, 0x00]).unwrap();
+            tls.flush().unwrap();
+
+            // 2. Serve SUBSCRIBE / PUBLISH / DISCONNECT loop
+            loop {
+                let mut b0 = [0u8; 1];
+                if tls.read_exact(&mut b0).is_err() {
+                    break;
                 }
-                3 => {
-                    // PUBLISH
-                    let tlen = u16::from_be_bytes([pbody[0], pbody[1]]) as usize;
-                    let payload = &pbody[2 + tlen..];
-                    if let Ok(val) = serde_json::from_slice::<Value>(payload) {
-                        let is_pushall = val
-                            .get("pushing")
-                            .and_then(|p| p.get("command"))
-                            .and_then(|c| c.as_str())
-                            == Some("pushall");
-                        cap_clone.lock().unwrap().received_requests.push(val);
-                        if is_pushall {
-                            let rep_topic = format!("device/{serial}/report");
-                            let rep_bytes = serde_json::to_vec(&telemetry_report).unwrap();
-                            let pkt = encode_publish_qos0_packet(&rep_topic, &rep_bytes).unwrap();
-                            tls.write_all(&pkt).unwrap();
-                            tls.flush().unwrap();
+                let ptype = b0[0] >> 4;
+                let mut rlen = 0usize;
+                let mut m = 1usize;
+                loop {
+                    let mut lb = [0u8; 1];
+                    if tls.read_exact(&mut lb).is_err() {
+                        break;
+                    }
+                    rlen += ((lb[0] & 0x7F) as usize) * m;
+                    if (lb[0] & 0x80) == 0 {
+                        break;
+                    }
+                    m *= 128;
+                }
+                let mut pbody = vec![0u8; rlen];
+                if rlen > 0 && tls.read_exact(&mut pbody).is_err() {
+                    break;
+                }
+                match ptype {
+                    8 => {
+                        let pid = u16::from_be_bytes([pbody[0], pbody[1]]);
+                        let tlen = u16::from_be_bytes([pbody[2], pbody[3]]) as usize;
+                        let topic = String::from_utf8_lossy(&pbody[4..4 + tlen]).into_owned();
+                        cap_clone.lock().unwrap().subscribed_topics.push(topic);
+                        tls.write_all(&[0x90, 0x03, (pid >> 8) as u8, (pid & 0xFF) as u8, 0x00])
+                            .unwrap();
+                        tls.flush().unwrap();
+                    }
+                    3 => {
+                        let tlen = u16::from_be_bytes([pbody[0], pbody[1]]) as usize;
+                        let payload = &pbody[2 + tlen..];
+                        if let Ok(val) = serde_json::from_slice::<Value>(payload) {
+                            let is_pushall = val
+                                .get("pushing")
+                                .and_then(|p| p.get("command"))
+                                .and_then(|c| c.as_str())
+                                == Some("pushall");
+                            cap_clone.lock().unwrap().received_requests.push(val);
+                            if is_pushall {
+                                let rep_topic = format!("device/{serial}/report");
+                                if send_partial_delta_first {
+                                    let partial = json!({
+                                        "print": {
+                                            "gcode_state": telemetry_report["print"]["gcode_state"],
+                                            "nozzle_temper": 26.1
+                                        }
+                                    });
+                                    let p_bytes = serde_json::to_vec(&partial).unwrap();
+                                    let ppkt =
+                                        encode_publish_qos0_packet(&rep_topic, &p_bytes).unwrap();
+                                    tls.write_all(&ppkt).unwrap();
+                                    tls.flush().unwrap();
+                                }
+                                let rep_bytes = serde_json::to_vec(&telemetry_report).unwrap();
+                                let pkt =
+                                    encode_publish_qos0_packet(&rep_topic, &rep_bytes).unwrap();
+                                tls.write_all(&pkt).unwrap();
+                                tls.flush().unwrap();
+                            }
                         }
                     }
+                    12 => {
+                        let _ = tls.write_all(&[0xD0, 0x00]);
+                        let _ = tls.flush();
+                    }
+                    14 => break,
+                    _ => {}
                 }
-                12 => {
-                    // PINGREQ -> PINGRESP
-                    let _ = tls.write_all(&[0xD0, 0x00]);
-                    let _ = tls.flush();
-                }
-                14 => break, // DISCONNECT
-                _ => {}
             }
         }
     });
 
     (port, captured, handle)
+}
+
+fn spawn_mock_mqtts(
+    serial: &'static str,
+    expected_access_code: &'static str,
+    telemetry_report: Value,
+) -> (u16, Arc<Mutex<MockMqttsCaptured>>, thread::JoinHandle<()>) {
+    spawn_mock_mqtts_multi(serial, expected_access_code, telemetry_report, 1, false)
 }
 
 /// Build a minimal valid ZIP archive with stored (method=0) entries for tests.
@@ -420,6 +485,10 @@ fn ftps_implicit_tls_uploads_exact_bytes_ignores_spoofed_pasv_ip_and_pins_cert()
     let cap = captured.lock().unwrap();
     assert_eq!(cap.stored_path.as_deref(), Some("/coupon.gcode.3mf"));
     assert_eq!(cap.stored_bytes, payload);
+    assert!(
+        cap.data_tls_resumed,
+        "FTPS PASV data channel must resume the control-channel TLS session for Bambu vsftpd"
+    );
     assert!(cap.commands.contains(&"PBSZ 0".to_string()));
     assert!(cap.commands.contains(&"PROT P".to_string()));
     assert!(cap.commands.contains(&"TYPE I".to_string()));
@@ -448,8 +517,15 @@ fn print_mode_lan_verifies_ams_uploads_ftps_and_dispatches_project_file_over_mqt
     write_mock_sliced_3mf(&job_3mf, "PETG-CF", "#565656");
 
     let (ftps_port, ftps_cap, ftps_srv) = spawn_mock_ftps("11223344");
-    let (mqtts_port, mqtts_cap, mqtts_srv) =
-        spawn_mock_mqtts("01P00A999999999", sample_p2s_telemetry_json());
+    // Expect 2 sequential MQTTS connections (Step 1 AMS probe + Step 4 fresh dispatch after upload)
+    // and inject an early partial delta report BEFORE the full pushall AMS payload!
+    let (mqtts_port, mqtts_cap, mqtts_srv) = spawn_mock_mqtts_multi(
+        "01P00A999999999",
+        "11223344",
+        sample_p2s_telemetry_json(),
+        2,
+        true,
+    );
 
     let lan = LanPrinterConfig {
         schema_version: 1,
@@ -538,7 +614,14 @@ fn print_mode_lan_verifies_ams_uploads_ftps_and_dispatches_project_file_over_mqt
     assert_eq!(cmd["print"]["timelapse"], true);
 
     let mc = mqtts_cap.lock().unwrap();
-    assert_eq!(mc.subscribed_topics, vec!["device/01P00A999999999/report"]);
+    assert_eq!(mc.connection_count, 2, "must reconnect cleanly at Step 4");
+    assert_eq!(
+        mc.subscribed_topics,
+        vec![
+            "device/01P00A999999999/report",
+            "device/01P00A999999999/report"
+        ]
+    );
     assert_eq!(mc.received_requests.len(), 2); // pushall + project_file
     assert_eq!(mc.received_requests[1]["print"]["command"], "project_file");
     assert_eq!(
@@ -555,7 +638,7 @@ fn print_mode_lan_blocks_on_ams_material_mismatch_before_ftps_upload() {
     write_mock_sliced_3mf(&job_3mf, "TPU", "#000000");
 
     let (mqtts_port, _, mqtts_srv) =
-        spawn_mock_mqtts("01P00A888888888", sample_p2s_telemetry_json());
+        spawn_mock_mqtts("01P00A888888888", "11223344", sample_p2s_telemetry_json());
     let lan = LanPrinterConfig {
         schema_version: 1,
         host: "127.0.0.1".into(),
@@ -690,7 +773,7 @@ fn print_mode_connect_and_send_and_cli_lan_contracts() {
     let bin = env!("CARGO_BIN_EXE_m3f");
     let lan_cfg_path = td.path().join("lan_printer.json");
     let (mqtts_port, _, mqtts_srv) =
-        spawn_mock_mqtts("01P00A777777777", sample_p2s_telemetry_json());
+        spawn_mock_mqtts("01P00A777777777", "55443322", sample_p2s_telemetry_json());
 
     let set_out = Command::new(bin)
         .env("M3F_LAN_CONFIG", &lan_cfg_path)
@@ -770,4 +853,218 @@ fn print_mode_connect_and_send_and_cli_lan_contracts() {
             .unwrap()
             .starts_with("bambu-connect://import-file?path=")
     );
+
+    // 5. `--remote` alias on `m3f send` (documented in README) works cleanly in --dry-run
+    let send_alias = Command::new(bin)
+        .env("M3F_LAN_CONFIG", &lan_cfg_path)
+        .args([
+            "send",
+            job_3mf.to_str().unwrap(),
+            "--remote",
+            "custom_alias.gcode.3mf",
+            "--skip-audit",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        send_alias.status.success(),
+        "{}",
+        String::from_utf8_lossy(&send_alias.stderr)
+    );
+    let send_alias_json: Value = serde_json::from_slice(&send_alias.stdout).unwrap();
+    assert_eq!(send_alias_json["ok"], true);
+    assert_eq!(send_alias_json["remote_path"], "/custom_alias.gcode.3mf");
+}
+
+#[test]
+fn multislot_part_extruder_ams_mapping_external_spool_busy_and_delta_merge() {
+    let td = tempfile::tempdir().unwrap();
+
+    // 1. Multi-slot plate 2 using object extruder=2 and child <part> extruder=3:
+    //    ams_mapping MUST be 0-based project-slot indexed `[-1, 1, 2]` (NOT dense `[1, 2]`).
+    let multi_3mf = td.path().join("multi_plate.gcode.3mf");
+    let ps = json!({
+        "filament_type": ["PLA", "PETG-CF", "PETG"],
+        "filament_colour": ["#FFFFFF", "#565656", "#1C1E21"],
+    });
+    let ps_bytes = serde_json::to_vec(&ps).unwrap();
+    let ms = br#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="2">
+    <metadata key="extruder" value="2"/>
+    <part id="20" subtype="normal_part"><metadata key="extruder" value="3"/></part>
+  </object>
+  <plate>
+    <metadata key="plater_id" value="2"/>
+    <model_instance><metadata key="object_id" value="2"/></model_instance>
+  </plate>
+</config>"#;
+    let bytes = build_stored_zip(&[
+        ("Metadata/project_settings.config", ps_bytes.as_slice()),
+        ("Metadata/model_settings.config", ms.as_slice()),
+        ("Metadata/plate_2.gcode", b"; plate 2\nG28\n"),
+    ]);
+    std::fs::write(&multi_3mf, bytes).unwrap();
+
+    let summary = inspect_3mf_plate_summary(&multi_3mf, 2).unwrap();
+    assert!(summary.has_plate_gcode);
+    assert_eq!(summary.expected_slots.len(), 2);
+    assert_eq!(summary.expected_slots[0].slot_1based, 2);
+    assert_eq!(summary.expected_slots[1].slot_1based, 3);
+
+    let (ftps_port, _, ftps_srv) = spawn_mock_ftps("44556677");
+    let (mqtts_port, _, mqtts_srv) = spawn_mock_mqtts_multi(
+        "01P00A666666666",
+        "44556677",
+        sample_p2s_telemetry_json(),
+        2,
+        false,
+    );
+    let lan = LanPrinterConfig {
+        schema_version: 1,
+        host: "127.0.0.1".into(),
+        serial: "01P00A666666666".into(),
+        access_code: "44556677".into(),
+        ftps_port,
+        mqtts_port,
+        remote_dir: String::new(),
+        url_scheme: "ftp".into(),
+        cert_sha256: Some(TEST_CERT_SHA256.into()),
+    };
+    let rep = dispatch_print(
+        &lan,
+        &PrintDispatchOptions {
+            archive_path: multi_3mf,
+            plate_id: 2,
+            remote_name: None,
+            slicer_bin: None,
+            audit_profile: AuditProfile::Production,
+            skip_audit: true,
+            force_ams: false,
+            use_ams: true,
+            explicit_ams_mapping: None,
+            bed_leveling: true,
+            flow_cali: false,
+            vibration_cali: false,
+            layer_inspect: false,
+            timelapse: false,
+            dry_run: false,
+            timeout_secs: 10,
+        },
+    )
+    .unwrap();
+    ftps_srv.join().unwrap();
+    mqtts_srv.join().unwrap();
+    assert!(rep.ok, "{:?}", rep.error_message);
+    assert_eq!(
+        rep.mqtt_command.as_ref().unwrap()["print"]["ams_mapping"],
+        json!([-1, 1, 2])
+    );
+
+    // 2. PRINTER_BUSY blocks dispatch while gcode_state == RUNNING
+    let busy_3mf = td.path().join("busy.gcode.3mf");
+    write_mock_sliced_3mf(&busy_3mf, "PETG-CF", "#565656");
+    let mut busy_tel = sample_p2s_telemetry_json();
+    busy_tel["print"]["gcode_state"] = json!("RUNNING");
+    busy_tel["print"]["subtask_name"] = json!("active_job");
+    let (mqtts_busy, _, busy_srv) = spawn_mock_mqtts("01P00A555555555", "44556677", busy_tel);
+    let lan_busy = LanPrinterConfig {
+        mqtts_port: mqtts_busy,
+        ftps_port: 1,
+        serial: "01P00A555555555".into(),
+        ..lan.clone()
+    };
+    let busy_rep = dispatch_print(
+        &lan_busy,
+        &PrintDispatchOptions {
+            archive_path: busy_3mf.clone(),
+            plate_id: 1,
+            remote_name: None,
+            slicer_bin: None,
+            audit_profile: AuditProfile::Production,
+            skip_audit: true,
+            force_ams: false,
+            use_ams: true,
+            explicit_ams_mapping: None,
+            bed_leveling: true,
+            flow_cali: false,
+            vibration_cali: false,
+            layer_inspect: false,
+            timelapse: false,
+            dry_run: false,
+            timeout_secs: 10,
+        },
+    )
+    .unwrap();
+    busy_srv.join().unwrap();
+    assert!(!busy_rep.ok);
+    assert_eq!(busy_rep.error_code.as_deref(), Some("PRINTER_BUSY"));
+
+    // 3. --no-ams checks vt_tray (254) and blocks material mismatch fail-closed
+    let mut vt_tel = sample_p2s_telemetry_json();
+    vt_tel["print"]["vt_tray"] = json!({"tray_type": "PLA", "tray_color": "FFFFFFFF"});
+    let (mqtts_vt, _, vt_srv) = spawn_mock_mqtts("01P00A444444444", "44556677", vt_tel);
+    let lan_vt = LanPrinterConfig {
+        mqtts_port: mqtts_vt,
+        ftps_port: 1,
+        serial: "01P00A444444444".into(),
+        ..lan
+    };
+    let vt_rep = dispatch_print(
+        &lan_vt,
+        &PrintDispatchOptions {
+            archive_path: busy_3mf.clone(), // requires PETG-CF, vt_tray has PLA
+            plate_id: 1,
+            remote_name: None,
+            slicer_bin: None,
+            audit_profile: AuditProfile::Production,
+            skip_audit: true,
+            force_ams: false,
+            use_ams: false,
+            explicit_ams_mapping: None,
+            bed_leveling: true,
+            flow_cali: false,
+            vibration_cali: false,
+            layer_inspect: false,
+            timelapse: false,
+            dry_run: false,
+            timeout_secs: 10,
+        },
+    )
+    .unwrap();
+    vt_srv.join().unwrap();
+    assert!(!vt_rep.ok);
+    assert_eq!(vt_rep.error_code.as_deref(), Some("AMS_MISMATCH_BLOCKED"));
+
+    // 4. m3f watch incremental delta merge preserves gcode_state & ams_trays
+    let mut merged = sample_p2s_telemetry_json()["print"]
+        .as_object()
+        .unwrap()
+        .clone();
+    let delta = json!({"nozzle_temper": 254.9}).as_object().unwrap().clone();
+    merge_bambu_print_delta(&mut merged, &delta);
+    let parsed = parse_bambu_telemetry("01P00A", &Value::Object(merged), None);
+    assert_eq!(parsed.gcode_state, "IDLE");
+    assert_eq!(parsed.nozzle_temper_c, Some(254.9));
+    assert_eq!(parsed.ams_trays.len(), 4);
+
+    // 5. M3F_NO_OPEN=1 must report opened=false even when open_gui=true (verified via subprocess env)
+    let bin = env!("CARGO_BIN_EXE_m3f");
+    let no_open = Command::new(bin)
+        .env("M3F_NO_OPEN", "1")
+        .args([
+            "print",
+            busy_3mf.to_str().unwrap(),
+            "--mode",
+            "connect",
+            "--skip-audit",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(no_open.status.success());
+    let no_open_json: Value = serde_json::from_slice(&no_open.stdout).unwrap();
+    assert_eq!(no_open_json["opened"], false);
 }

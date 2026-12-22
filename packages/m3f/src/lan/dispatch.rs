@@ -28,6 +28,7 @@ use crate::lan::ftps::{
 use crate::lan::mqtts::{
     AmsCrossCheckResult, BambuMqttsClient, ExpectedFilamentSlot, MqttsConnectSpec,
     PrinterTelemetry, ProjectFileCommandOptions, build_project_file_command, cross_check_ams_trays,
+    cross_check_external_spool,
 };
 use crate::rules::bambu_audit::audit_bambu_3mf_static;
 use crate::rules::profiles::{AuditProfile, make_bambu_audit_policy};
@@ -135,25 +136,42 @@ pub fn inspect_3mf_plate_summary(
         fcols = as_list_exact(ps_val.get("filament_colour"));
     }
 
-    // Parse Metadata/model_settings.config to find object_ids on `plate_id` and their extruders.
+    // Parse Metadata/model_settings.config to find object_ids on `plate_id` and all object/part extruders.
     let mut used_slots_1based: BTreeSet<usize> = BTreeSet::new();
     if let Ok(ms_bytes) = zf.read_entry("Metadata/model_settings.config", 16 * 1024 * 1024)
         && let Ok(doc) = parse_safe_xml(&ms_bytes, "Metadata/model_settings.config")
     {
-        let mut obj_extruders: std::collections::BTreeMap<String, usize> =
+        let mut obj_extruders: std::collections::BTreeMap<String, Vec<usize>> =
             std::collections::BTreeMap::new();
         for obj_el in doc.children_by_local("object") {
             if let Some(oid) = obj_el.attr("id") {
-                let mut ex = 1usize;
+                let mut ex_set: BTreeSet<usize> = BTreeSet::new();
+                let mut obj_default = 1usize;
                 for m in obj_el.children_by_local("metadata") {
                     if m.attr("key") == Some("extruder")
                         && let Some(v) = m.attr("value").and_then(|s| s.parse::<usize>().ok())
                         && v >= 1
                     {
-                        ex = v;
+                        obj_default = v;
+                        ex_set.insert(v);
                     }
                 }
-                obj_extruders.insert(oid.to_string(), ex);
+                for part_el in obj_el.children_by_local("part") {
+                    let mut part_ex = None;
+                    for m in part_el.children_by_local("metadata") {
+                        if m.attr("key") == Some("extruder")
+                            && let Some(v) = m.attr("value").and_then(|s| s.parse::<usize>().ok())
+                            && v >= 1
+                        {
+                            part_ex = Some(v);
+                        }
+                    }
+                    ex_set.insert(part_ex.unwrap_or(obj_default));
+                }
+                if ex_set.is_empty() {
+                    ex_set.insert(obj_default);
+                }
+                obj_extruders.insert(oid.to_string(), ex_set.into_iter().collect());
             }
         }
         let pid_str = plate_id.to_string();
@@ -168,9 +186,9 @@ pub fn inspect_3mf_plate_summary(
                 for m in mi.children_by_local("metadata") {
                     if m.attr("key") == Some("object_id")
                         && let Some(oid) = m.attr("value")
-                        && let Some(&ex) = obj_extruders.get(oid)
+                        && let Some(exs) = obj_extruders.get(oid)
                     {
-                        used_slots_1based.insert(ex);
+                        used_slots_1based.extend(exs.iter().copied());
                     }
                 }
             }
@@ -256,14 +274,8 @@ fn slice_plate_for_dispatch(
     let abs = crate::io_util::canonicalize_clean(archive_path);
     let out_name = format!("dispatch_plate_{plate_id}.gcode.3mf");
     let out_path = workdir.join(&out_name);
-    let out = backend.run_slice_export(
-        &abs,
-        plate_id,
-        workdir,
-        &out_name,
-        None,
-        Duration::from_secs(timeout_secs.max(30)),
-    )?;
+    let slice_timeout = Duration::from_secs(timeout_secs).max(backend.default_slice_timeout());
+    let out = backend.run_slice_export(&abs, plate_id, workdir, &out_name, None, slice_timeout)?;
     let rc = out.status.code().unwrap_or(-1);
     if rc != 0 || !out_path.is_file() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -383,7 +395,7 @@ pub fn dispatch_send(
             &opts.archive_path,
             opts.plate_id,
             opts.slicer_bin.as_deref(),
-            opts.timeout_secs.max(180),
+            opts.timeout_secs,
             td.path(),
         )?;
         (sliced, true, Some(backend.display_label()))
@@ -487,10 +499,21 @@ pub fn dispatch_print(
         } else {
             None
         };
-        let mapping = opts
-            .explicit_ams_mapping
-            .clone()
-            .unwrap_or_else(|| (0..summary.expected_slots.len() as i32).collect());
+        let mapping = opts.explicit_ams_mapping.clone().unwrap_or_else(|| {
+            let max_slot = summary
+                .expected_slots
+                .iter()
+                .map(|s| s.slot_1based)
+                .max()
+                .unwrap_or(0);
+            let mut m = vec![-1i32; max_slot];
+            for (idx, exp) in summary.expected_slots.iter().enumerate() {
+                if exp.slot_1based >= 1 && exp.slot_1based <= m.len() {
+                    m[exp.slot_1based - 1] = idx as i32;
+                }
+            }
+            m
+        });
         let preview_cmd = build_project_file_command(&ProjectFileCommandOptions {
             remote_path: remote_path.clone(),
             plate_id: opts.plate_id,
@@ -527,8 +550,9 @@ pub fn dispatch_print(
         });
     }
 
-    // Step 1: Connect MQTTS 8883 first to verify printer reachability & cross-check live AMS trays
-    // BEFORE spending time slicing/uploading!
+    // Step 1: Connect MQTTS 8883 first to verify printer reachability, idle state & live AMS/spool
+    // BEFORE spending time slicing/uploading, then disconnect cleanly so slow Rosetta slicing
+    // (> 45s) never trips the broker's MQTT 3.1.1 keep_alive disconnect timer!
     let mqtt_spec = MqttsConnectSpec {
         host: lan.host.clone(),
         port: lan.mqtts_port,
@@ -537,16 +561,53 @@ pub fn dispatch_print(
         cert_sha256: lan.cert_sha256.clone(),
         timeout_secs: opts.timeout_secs.max(15),
     };
-    let mut mqtt = BambuMqttsClient::connect(&mqtt_spec)?;
+    let mut mqtt_probe = BambuMqttsClient::connect(&mqtt_spec)?;
     let telemetry =
-        mqtt.fetch_telemetry_snapshot(Duration::from_secs(opts.timeout_secs.clamp(5, 20)))?;
+        mqtt_probe.fetch_telemetry_snapshot(Duration::from_secs(opts.timeout_secs.clamp(5, 20)))?;
+    mqtt_probe.disconnect();
 
-    let ams_check = if opts.use_ams && !summary.expected_slots.is_empty() {
-        Some(cross_check_ams_trays(
-            &summary.expected_slots,
-            &telemetry.ams_trays,
-            opts.explicit_ams_mapping.as_deref(),
-        ))
+    if matches!(
+        telemetry.gcode_state.to_ascii_uppercase().as_str(),
+        "RUNNING" | "PREPARE"
+    ) {
+        return Ok(PrintDispatchReport {
+            ok: false,
+            dry_run: false,
+            archive_path: opts.archive_path.clone(),
+            plate_id: opts.plate_id,
+            audit_checked,
+            audit_passed,
+            audit_failures,
+            sliced_in_dispatch: false,
+            slicer_backend: None,
+            remote_path,
+            expected_slots: summary.expected_slots,
+            telemetry: Some(telemetry.clone()),
+            ams_check: None,
+            upload: None,
+            mqtt_command: None,
+            dispatched: false,
+            error_code: Some("PRINTER_BUSY".into()),
+            error_message: Some(format!(
+                "Refused to start print while printer state is '{}' (wait for current job '{}' to finish)",
+                telemetry.gcode_state, telemetry.subtask_name
+            )),
+        });
+    }
+
+    let ams_check = if !summary.expected_slots.is_empty() {
+        if opts.use_ams {
+            Some(cross_check_ams_trays(
+                &summary.expected_slots,
+                &telemetry.ams_trays,
+                opts.explicit_ams_mapping.as_deref(),
+            ))
+        } else {
+            Some(cross_check_external_spool(
+                &summary.expected_slots,
+                &telemetry.ams_trays,
+            ))
+        }
     } else {
         None
     };
@@ -555,7 +616,6 @@ pub fn dispatch_print(
         && !ac.passed
         && !opts.force_ams
     {
-        mqtt.disconnect();
         return Ok(PrintDispatchReport {
             ok: false,
             dry_run: false,
@@ -575,7 +635,7 @@ pub fn dispatch_print(
             dispatched: false,
             error_code: Some("AMS_MISMATCH_BLOCKED".into()),
             error_message: Some(format!(
-                "Live AMS filament check failed (load matching filament or pass --force-ams): {}",
+                "Live filament check failed (load matching filament or pass --force-ams): {}",
                 ac.failures.join("; ")
             )),
         });
@@ -597,7 +657,7 @@ pub fn dispatch_print(
             &opts.archive_path,
             opts.plate_id,
             opts.slicer_bin.as_deref(),
-            opts.timeout_secs.max(180),
+            opts.timeout_secs,
             td.path(),
         )?;
         (sliced, true, Some(backend.display_label()))
@@ -617,8 +677,14 @@ pub fn dispatch_print(
     };
     let upload = upload_file_ftps(&upload_path, &upload_req)?;
 
-    // Step 4: Publish `project_file` start command over MQTTS port 8883
-    let final_ams_mapping = if let Some(ref ac) = ams_check {
+    // Step 4: Open a fresh MQTTS port 8883 connection and publish `project_file` start command
+    let effective_use_ams = opts.use_ams
+        && !ams_check
+            .as_ref()
+            .is_some_and(AmsCrossCheckResult::uses_only_external_spool);
+    let final_ams_mapping = if !effective_use_ams {
+        Vec::new()
+    } else if let Some(ref ac) = ams_check {
         ac.ams_mapping.clone()
     } else if let Some(ref explicit) = opts.explicit_ams_mapping {
         explicit.clone()
@@ -636,11 +702,12 @@ pub fn dispatch_print(
         vibration_cali: opts.vibration_cali,
         layer_inspect: opts.layer_inspect,
         timelapse: opts.timelapse,
-        use_ams: opts.use_ams,
+        use_ams: effective_use_ams,
         ams_mapping: final_ams_mapping,
     };
-    let mqtt_cmd = mqtt.send_project_file(&cmd_opts)?;
-    mqtt.disconnect();
+    let mut mqtt_dispatch = BambuMqttsClient::connect(&mqtt_spec)?;
+    let mqtt_cmd = mqtt_dispatch.send_project_file(&cmd_opts)?;
+    mqtt_dispatch.disconnect();
 
     Ok(PrintDispatchReport {
         ok: true,
@@ -726,12 +793,14 @@ pub fn build_bambu_connect_uri(abs_file_path: &Path, name: &str) -> String {
     )
 }
 
-fn open_uri_in_os(uri: &str) -> Result<(), String> {
-    if std::env::var("M3F_NO_OPEN")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
-    {
-        return Ok(());
+fn open_uri_in_os(uri: &str) -> Result<bool, String> {
+    if std::env::var("M3F_NO_OPEN").ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }) {
+        return Ok(false);
     }
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -763,7 +832,7 @@ fn open_uri_in_os(uri: &str) -> Result<(), String> {
             status.code()
         ));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Execute `m3f print --mode connect`: audit interlock -> headless slice (to persistent path)
@@ -880,7 +949,7 @@ pub fn dispatch_print_connect(
             &opts.archive_path,
             opts.plate_id,
             opts.slicer_bin.as_deref(),
-            opts.timeout_secs.max(180),
+            opts.timeout_secs,
             td.path(),
         )?;
         if let Some(parent) = target_gcode_path.parent() {
@@ -905,8 +974,7 @@ pub fn dispatch_print_connect(
 
     let final_uri = build_bambu_connect_uri(&final_path, &clean_name);
     let opened = if opts.open_gui {
-        open_uri_in_os(&final_uri)?;
-        true
+        open_uri_in_os(&final_uri)?
     } else {
         false
     };

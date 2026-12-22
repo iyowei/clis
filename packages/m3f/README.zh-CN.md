@@ -102,41 +102,41 @@ m3f cache ttl 14d
 m3f cache max-size 1GB
 m3f cache clean --expired-only
 
-# 4. 原子登记烘干记录、流量/PA 实测校准与机箱状态
+# 6. 原子登记烘干记录、流量/PA 实测校准与机箱状态
 m3f record --context print_readiness.json \
   --dry bambu_petg_cf --dry-temp 65 --dry-hours 12 --sealed \
   --calibration bambu_petg_cf --material-type PETG-CF \
   --flow 0.95 --pa-k 0.027 --nozzle-temp 255 --mvs 11.5 --verified-physical \
   --enclosure enclosed_exhaust_100 --nozzle-hrc 60
 
-# 5. 轨道 1 生产静态审计与 Stage-2 真切审计 (写出 slice_audit.json 回执)
+# 7. 轨道 1 生产静态审计与 Stage-2 真切审计 (写出 slice_audit.json 回执)
 m3f audit model.bambu.3mf --track production --profile precision_cf --offline --json
 m3f audit model.bambu.3mf --track production --package bicycle-fork-bracket --with-cli --write-receipt slice_audit.json --json
 
-# 6. 校验 Stage-2 slice_audit.json 切片回执
+# 8. 校验 Stage-2 slice_audit.json 切片回执
 m3f receipt verify model.bambu.3mf slice_audit.json --json
 
-# 7. 运行闭式 FDM 物理求解器
+# 9. 运行闭式 FDM 物理求解器
 m3f solve initial-layer-flow --material PETG-CF --bed-type "Engineering Plate" --json
 m3f solve vlh-safe-speed --material bambu_petg_cf --heights 0.20,0.12 --json
 m3f solve warping --material ABS --span 180 --height 60 --json
 m3f solve interlayer-adhesion --material PETG-CF --nozzle-temp 255 --bed-temp 70 --json
 
-# 8. 列出内置耗材物理参数与实库耗材目录
+# 10. 列出内置耗材物理参数与实库耗材目录
 m3f materials --json
 
-# 9. 零 Bambu Studio 双模式打印直发 (--mode lan 纯 Rust 局域网直连 / --mode connect 移交 Bambu Connect)
-# 9a. 配置局域网打印机凭据 (仅落盘 0o600 ~/.config/m3f/lan_printer.json; 需机端开启 LAN Only + Developer Mode)
+# 11. 零 Bambu Studio 双模式打印直发 (--mode lan 纯 Rust 局域网直连 / --mode connect 移交 Bambu Connect)
+# 11a. 配置局域网打印机凭据 (仅落盘 0o600 ~/.config/m3f/lan_printer.json; 需机端开启 LAN Only + Developer Mode)
 m3f lan set --ip 192.168.1.50 --serial 01P00A000000001 --access-code 12345678
 m3f lan show --json
 
-# 9b. 审计 -> 无头切片 -> FTPS 990 上传 + MQTTS 8883 校核实盘 AMS 后直接开打 (支持 --dry-run 预演)
+# 11b. 审计 -> 无头切片 -> FTPS 990 上传 + MQTTS 8883 校核实盘 AMS 后直接开打 (支持 --dry-run 预演)
 m3f print model.bambu.3mf --plate 1 --mode lan --dry-run
 m3f print model.bambu.3mf --plate 1 --mode lan
-m3f send model.gcode.3mf --remote model.gcode.3mf
+m3f send model.gcode.3mf --remote-name model.gcode.3mf
 m3f watch --once --json
 
-# 9c. 保留 Bambu Cloud / Handy 手机监控: 审计 + 无头切片后经 bambu-connect:// 移交轻量 Bambu Connect
+# 11c. 保留 Bambu Cloud / Handy 手机监控: 审计 + 无头切片后经 bambu-connect:// 移交轻量 Bambu Connect
 m3f print model.bambu.3mf --plate 1 --mode connect --dry-run
 m3f print model.bambu.3mf --plate 1 --mode connect
 ```
@@ -156,8 +156,8 @@ m3f print model.bambu.3mf --plate 1 --mode connect
 | `m3f solve <solver>`                    | 闭式 FDM 物理求解器: `initial-layer-flow` (`ilf`)、`bridge`、`vlh-safe-speed` (`vlh`)、`overhang-cooling` (`overhang`)、`interlayer-adhesion` (`adhesion`)、`safe-speed` (`speed`)、`scarf-seam` (`scarf`)、`warping`、`tipping`、`delamination`、`buildup` (`anti-buildup`)、`chamber`、`hdt`、`ambient`              |
 | `m3f record`                            | 原子更新耗材烘干、流量/PA 校准、自定义 TDS 与车间上下文账本                                                                                                                                                                                                                                                            |
 | `m3f materials`                         | 列出内置耗材热力学/流变参数、热床面板与实库耗材目录                                                                                                                                                                                                                                                                    |
-| `m3f lan <show\|set\|reset>`            | 管理局域网直连打印机凭据 (`0o600` 隔离落盘至 `~/.config/m3f/lan_printer.json`, 全路径脱敏; `--mode lan` 需机端开启 `LAN Only` + `Developer Mode`)                                                                                                                                                                      |
-| `m3f send <file.3mf>`                   | 纯 Rust `rustls` 隐式 TLS FTPS (端口 `990`, 会话复用 + 反 SSRF) 仅上传 `.gcode.3mf` 至打印机存储 (`--dry-run`、`--remote`、`--cert-sha256`)                                                                                                                                                                            |
+| `m3f lan <show\|set\|test\|clear>`      | 管理局域网直连打印机凭据与连通性测试 (`0o600` 隔离落盘至 `~/.config/m3f/lan_printer.json`, 全路径脱敏; `--mode lan` 需机端开启 `LAN Only` + `Developer Mode`)                                                                                                                                                          |
+| `m3f send <file.3mf>`                   | 纯 Rust `rustls` 隐式 TLS FTPS (端口 `990`, 会话复用 + 反 SSRF) 仅上传 `.gcode.3mf` 至打印机存储 (`--dry-run`、`--remote-name`/`--remote`、`--cert-sha256`)                                                                                                                                                            |
 | `m3f print <file.3mf>`                  | 零 Bambu Studio 一键审计 + 无头切片 + 双模式直发 (`--mode lan` 纯 Rust FTPS 990 + MQTTS 8883 + 实盘 AMS 材质/颜色安全联锁; `--mode connect` 移交 `bambu-connect://import-file` 保留 Bambu Cloud/Handy; 默认拒发未通过审计的 3MF, 支持 `--dry-run`)                                                                     |
 | `m3f watch`                             | 纯 Rust MQTTS (端口 `8883`) 终端实时监控打印机温度、进度与 AMS 料盘状态 (`--once`、`--interval`、`--json`)                                                                                                                                                                                                             |
 | `m3f doctor`                            | 诊断纯 Rust 运行状态、路径、环境变量、无头切片容器后端与 LAN 打印机就绪度                                                                                                                                                                                                                                              |

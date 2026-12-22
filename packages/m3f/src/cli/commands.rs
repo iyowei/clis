@@ -54,7 +54,9 @@ use crate::lan::dispatch::{
     ConnectDispatchOptions, PrintDispatchOptions, SendDispatchOptions, dispatch_print,
     dispatch_print_connect, dispatch_send,
 };
-use crate::lan::mqtts::{BambuMqttsClient, MqttsConnectSpec, PrinterTelemetry};
+use crate::lan::mqtts::{
+    BambuMqttsClient, MqttsConnectSpec, PrinterTelemetry, merge_bambu_print_delta,
+};
 use crate::lan::{
     LAN_CONFIG_SCHEMA_VERSION, LanOverrides, LanPrinterConfig, clear_lan_config,
     inspect_lan_config_view, lan_config_path, mask_access_code, resolve_lan_config,
@@ -4683,7 +4685,7 @@ fn run_watch(args: &WatchArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         Err(e) => return ExecOutput::err("LAN_CONNECT_FAILED", &e, 1, json_mode),
     };
     let wait = std::time::Duration::from_secs(args.timeout_secs.max(5));
-    let snapshot = match client.fetch_telemetry_snapshot(wait) {
+    let (snapshot, mut merged_print) = match client.fetch_telemetry_snapshot_with_raw(wait) {
         Ok(t) => t,
         Err(e) => {
             client.disconnect();
@@ -4717,6 +4719,8 @@ fn run_watch(args: &WatchArgs, lang: Lang, json_mode: bool) -> ExecOutput {
     }
 
     // Interactive streaming watch loop (exits cleanly on Ctrl+C / SIGINT via ctrlc handler).
+    // Merges incremental Bambu `print` deltas into `merged_print` so unchanged fields
+    // (`gcode_state`, `ams`, `vt_tray`, bed temp, progress) are never wiped on partial updates.
     let color = stdout_allows_color();
     let mut current = snapshot;
     let interval = std::time::Duration::from_secs(args.interval_secs.clamp(1, 30));
@@ -4736,10 +4740,11 @@ fn run_watch(args: &WatchArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         let _ = client.ping();
         match client.read_next_report(interval) {
             Ok(Some(val)) => {
-                if let Some(pobj) = val.get("print") {
+                if let Some(pobj) = val.get("print").and_then(|v| v.as_object()) {
+                    merge_bambu_print_delta(&mut merged_print, pobj);
                     current = crate::lan::mqtts::parse_bambu_telemetry(
                         &cfg.serial,
-                        pobj,
+                        &Value::Object(merged_print.clone()),
                         current.cert_sha256.clone(),
                     );
                 }

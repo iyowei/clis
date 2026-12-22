@@ -102,41 +102,41 @@ m3f cache ttl 14d
 m3f cache max-size 1GB
 m3f cache clean --expired-only
 
-# 4. Record filament drying, flow/PA calibration, and enclosure state
+# 6. Record filament drying, flow/PA calibration, and enclosure state
 m3f record --context print_readiness.json \
   --dry bambu_petg_cf --dry-temp 65 --dry-hours 12 --sealed \
   --calibration bambu_petg_cf --material-type PETG-CF \
   --flow 0.95 --pa-k 0.027 --nozzle-temp 255 --mvs 11.5 --verified-physical \
   --enclosure enclosed_exhaust_100 --nozzle-hrc 60
 
-# 5. Track 1 strict production audit (Stage-1 static or Stage-2 real CLI slicing)
+# 7. Track 1 strict production audit (Stage-1 static or Stage-2 real CLI slicing)
 m3f audit model.bambu.3mf --track production --profile precision_cf --offline --json
 m3f audit model.bambu.3mf --track production --package bicycle-fork-bracket --with-cli --write-receipt slice_audit.json --json
 
-# 6. Verify a Stage-2 slice_audit.json receipt
+# 8. Verify a Stage-2 slice_audit.json receipt
 m3f receipt verify model.bambu.3mf slice_audit.json --json
 
-# 7. Evaluate closed-form FDM physics solvers
+# 9. Evaluate closed-form FDM physics solvers
 m3f solve initial-layer-flow --material PETG-CF --bed-type "Engineering Plate" --json
 m3f solve vlh-safe-speed --material bambu_petg_cf --heights 0.20,0.12 --json
 m3f solve warping --material ABS --span 180 --height 60 --json
 m3f solve interlayer-adhesion --material PETG-CF --nozzle-temp 255 --bed-temp 70 --json
 
-# 8. List built-in material physics profiles and stock catalog
+# 10. List built-in material physics profiles and stock catalog
 m3f materials --json
 
-# 9. Zero-Bambu-Studio dual-mode print dispatch (--mode lan pure-Rust LAN / --mode connect Bambu Connect handoff)
-# 9a. Save LAN printer credentials (0o600 ~/.config/m3f/lan_printer.json; requires LAN Only + Developer Mode)
+# 11. Zero-Bambu-Studio dual-mode print dispatch (--mode lan pure-Rust LAN / --mode connect Bambu Connect handoff)
+# 11a. Save LAN printer credentials (0o600 ~/.config/m3f/lan_printer.json; requires LAN Only + Developer Mode)
 m3f lan set --ip 192.168.1.50 --serial 01P00A000000001 --access-code 12345678
 m3f lan show --json
 
-# 9b. Audit -> headless slice -> FTPS 990 upload + MQTTS 8883 live AMS check & print (--dry-run supported)
+# 11b. Audit -> headless slice -> FTPS 990 upload + MQTTS 8883 live AMS check & print (--dry-run supported)
 m3f print model.bambu.3mf --plate 1 --mode lan --dry-run
 m3f print model.bambu.3mf --plate 1 --mode lan
-m3f send model.gcode.3mf --remote model.gcode.3mf
+m3f send model.gcode.3mf --remote-name model.gcode.3mf
 m3f watch --once --json
 
-# 9c. Keep Bambu Cloud / Bambu Handy active: audit + headless slice -> hand off via bambu-connect://
+# 11c. Keep Bambu Cloud / Bambu Handy active: audit + headless slice -> hand off via bambu-connect://
 m3f print model.bambu.3mf --plate 1 --mode connect --dry-run
 m3f print model.bambu.3mf --plate 1 --mode connect
 ```
@@ -156,8 +156,8 @@ m3f print model.bambu.3mf --plate 1 --mode connect
 | `m3f solve <solver>`                    | Closed-form FDM solvers: `initial-layer-flow` (`ilf`), `bridge`, `vlh-safe-speed` (`vlh`), `overhang-cooling` (`overhang`), `interlayer-adhesion` (`adhesion`), `safe-speed` (`speed`), `scarf-seam` (`scarf`), `warping`, `tipping`, `delamination`, `buildup` (`anti-buildup`), `chamber`, `hdt`, `ambient`                                                                                       |
 | `m3f record`                            | Atomically update drying, flow/PA calibration, custom TDS, and shop-floor readiness ledger                                                                                                                                                                                                                                                                                                          |
 | `m3f materials`                         | List built-in material thermal/rheology profiles, build plates, and stock filament catalog                                                                                                                                                                                                                                                                                                          |
-| `m3f lan <show\|set\|reset>`            | Manage LAN printer credentials stored isolated at `0o600` `~/.config/m3f/lan_printer.json` (always redacted in output; `--mode lan` requires `LAN Only` + `Developer Mode` on the printer)                                                                                                                                                                                                          |
-| `m3f send <file.3mf>`                   | Upload `.gcode.3mf` to printer storage via pure-Rust `rustls` implicit-TLS FTPS (port `990`, TLS session reuse + SSRF-safe PASV; supports `--dry-run`, `--remote`, `--cert-sha256`)                                                                                                                                                                                                                 |
+| `m3f lan <show\|set\|test\|clear>`      | Manage & test LAN printer credentials stored isolated at `0o600` `~/.config/m3f/lan_printer.json` (always redacted in output; `--mode lan` requires `LAN Only` + `Developer Mode` on the printer)                                                                                                                                                                                                   |
+| `m3f send <file.3mf>`                   | Upload `.gcode.3mf` to printer storage via pure-Rust `rustls` implicit-TLS FTPS (port `990`, TLS session reuse + SSRF-safe PASV; supports `--dry-run`, `--remote-name`/`--remote`, `--cert-sha256`)                                                                                                                                                                                                 |
 | `m3f print <file.3mf>`                  | Zero-Bambu-Studio audit + headless slice + dual-mode dispatch (`--mode lan` pure-Rust FTPS 990 + MQTTS 8883 + live AMS filament/color safety interlock; `--mode connect` hands off via `bambu-connect://import-file` keeping Bambu Cloud/Handy active; refuses failing audits by default)                                                                                                           |
 | `m3f watch`                             | Live terminal telemetry & AMS tray monitor over pure-Rust MQTTS port `8883` (`--once`, `--interval`, `--json`)                                                                                                                                                                                                                                                                                      |
 | `m3f doctor`                            | Check pure-Rust engine status, paths, env vars, headless slicer container backend, and LAN printer readiness                                                                                                                                                                                                                                                                                        |

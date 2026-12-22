@@ -2059,7 +2059,8 @@ fn parse_hardware_sub(
 }
 
 fn parse_u16_opt(val: &str, flag: &str, lang: Lang, json: bool) -> Result<u16, CliError> {
-    val.trim().parse::<u16>().map_err(|_| {
+    let parsed = val.trim().parse::<u16>().ok().filter(|&p| p >= 1);
+    parsed.ok_or_else(|| {
         CliError::invalid_arg(
             lang.pick(
                 &format!("{flag} 需要 1..65535 合法端口号, 收到: {val}"),
@@ -2294,7 +2295,7 @@ fn parse_send_sub(
         };
         match k {
             "--plate" => plate = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as i32,
-            "--remote-name" => remote_name = Some(take_v(&mut i)?),
+            "--remote-name" | "--remote" => remote_name = Some(take_v(&mut i)?),
             "--remote-dir" => remote_dir = Some(take_v(&mut i)?),
             "--host" | "--ip" => host = Some(take_v(&mut i)?),
             "--access-code" | "--code" => access_code = Some(take_v(&mut i)?),
@@ -2412,7 +2413,7 @@ fn parse_print_sub(
                 };
             }
             "--plate" => plate = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as i32,
-            "--remote-name" | "--name" => remote_name = Some(take_v(&mut i)?),
+            "--remote-name" | "--remote" | "--name" => remote_name = Some(take_v(&mut i)?),
             "--remote-dir" => remote_dir = Some(take_v(&mut i)?),
             "-o" | "--output" => output_path = Some(PathBuf::from(take_v(&mut i)?)),
             "--url-scheme" => url_scheme = Some(take_v(&mut i)?),

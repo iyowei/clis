@@ -36,7 +36,8 @@
    - **MQTTS 遥测与下发 (`src/lan/mqtts.rs`)**: 自动连接 `bblp` / `access_code`, 订阅 `device/<serial>/report`, 发送 `pushing.pushall` 读取实时温度、任务状态与 AMS 全部料盘 (`ams.ams[].tray[]` + `vt_tray`), 下发 `print.project_file` (`ftp:///<remote_name>`, `plate_N.gcode`, `ams_mapping`, `bed_levelling`, `flow_cali`, `timelapse`, `use_ams`).
 2. **硬安全联锁 (Fail-Closed)**:
    - **审计联锁**: 默认拒发未通过 `m3f audit` 静态体检 (及显式要求时的 Stage-2 体检) 的 3MF, 抛出明确错误码 `AUDIT_INTERLOCK_BLOCKED`; 仅在用户显式传 `--skip-audit` (仅限已人工验签的 `.gcode.3mf`) 时跳过;
-   - **实盘 AMS 材质与颜色联锁**: 在下发 `project_file` 前实时拉取打印机 AMS 料盘并与待打 3MF 期望耗材类型交叉核对 (材质精确匹配优先 + 最接近 RGB 槽位自动映射); 若任一所需材质未在 AMS 就位且未显式传入 `--ams-mapping` / `--skip-ams-check`, 则严格阻断下发 (`AMS_MISMATCH_BLOCKED`), 防止错料开打;
+   - **实盘 AMS 材质与颜色联锁**: 在下发 `project_file` 前实时拉取打印机 AMS / 外挂料盘 (`vt_tray`) 状态并与待打 3MF 期望耗材类型 (含 `<object>` 与 `<part>` 级挤出机映射) 交叉核对 (材质精确匹配优先 + 最接近 RGB 槽位按 0 基项目槽位索引生成 `ams_mapping`, 未用槽位填 `-1`); 若打印机处于 `RUNNING`/`PREPARE` (`PRINTER_BUSY`) 或任一所需材质未就位且未显式传入 `--ams-mapping` / `--force-ams`, 则严格阻断下发 (`AMS_MISMATCH_BLOCKED`), 防止错料或顶撞在打任务;
+   - **长耗时切片防断连**: 完成前置 AMS 校核后立即优雅断开首条 MQTTS 探测连接, 待无头切片与 FTPS 990 上传完成后再建新 MQTTS 连接下发 `project_file`, 彻底规避 Rosetta 无头切片超过 Mosquitto `1.5 × keep_alive` (45 s) 超时断连问题;
    - **`--dry-run` 预演**: 完整校验输入、审计与构建 `project_file` 载荷但不触碰打印机网络或启动打印.
 3. **凭据隔离与脱敏 (对齐 [ADR 0041](../../../../docs/adrs/0041-non-sensitive-db-state-and-split-credentials.md))**:
    - 打印机凭据独立存放于 `~/.config/m3f/lan_printer.json` (与无敏 `hardware.json` 物理拆分), Unix 下强制 `0o600` 权限落盘, 支持环境变量覆盖 (`M3F_PRINTER_IP`、`M3F_PRINTER_SERIAL`、`M3F_PRINTER_ACCESS_CODE`、`M3F_PRINTER_CERT_SHA256`、`M3F_PRINTER_FTPS_PORT`、`M3F_PRINTER_MQTTS_PORT`);
@@ -47,7 +48,7 @@
 
 1. 当用户希望保留 Bambu Cloud 与手机端 Bambu Handy 时, `m3f print <file.3mf> --mode connect` 依次完成:
    - `m3f audit` 安全联锁校验;
-   - 若输入为未切片 `.bambu.3mf`, 通过 [ADR 0056](0056-headless-linux-slicer-container-backend.md) 无头容器生成持久化 `.gcode.3mf` (默认落盘至缓存目录 `connect-handoff/` 或 `--out-gcode-3mf` 指定路径, 避免临时文件被提前回收);
+   - 若输入为未切片 `.bambu.3mf`, 通过 [ADR 0056](0056-headless-linux-slicer-container-backend.md) 无头容器生成持久化 `.gcode.3mf` (默认落盘至缓存目录 `connect/` 或 `-o` / `--output` 指定路径, 避免临时文件被提前回收);
    - 构造官方 URL Scheme: `bambu-connect://import-file?path=<url-encoded-abs-path>&name=<url-encoded-name>&version=1.0.0`.
 2. **无头与自动化安全契约**:
    - 仅在交互终端且非 `--dry-run`、非 `--json`、未设置 `M3F_NO_OPEN=1` 时调用 OS URL 打开器 (`open` / `xdg-open` / `cmd /C start`) 移交至 Bambu Connect;

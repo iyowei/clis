@@ -31,6 +31,10 @@ use crate::hardware::store::{
     ResolvedHardware, SavedHardwareProfile, load_hardware_store, save_hardware_store,
 };
 use crate::i18n::Lang;
+use crate::lan::{
+    LAN_CONFIG_SCHEMA_VERSION, LanOverrides, LanPrinterConfig, inspect_lan_config_view,
+    lan_config_path, load_lan_config, save_lan_config,
+};
 use crate::rules::universal_preflight::PrerequisiteQuestion;
 
 const MAX_POST_BYTES: usize = 256 * 1024;
@@ -102,6 +106,12 @@ pub struct FormSubmission {
     pub drying: Vec<DryingAnswer>,
     #[serde(default)]
     pub calibrations: Vec<CalibrationAnswer>,
+    #[serde(default)]
+    pub lan_host: Option<String>,
+    #[serde(default)]
+    pub lan_serial: Option<String>,
+    #[serde(default)]
+    pub lan_access_code: Option<String>,
 }
 
 #[derive(Debug)]
@@ -685,6 +695,53 @@ pub fn run_gui_form(
         });
     }
 
+    // Optional LAN Direct Print credentials: persisted ONLY to isolated 0o600 `lan_printer.json`
+    // (never stored inside `hardware.json`).
+    if let Some(host) = sub
+        .lan_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let lan_path = lan_config_path();
+        let existing = load_lan_config(&lan_path).ok().flatten();
+        let code = sub
+            .lan_access_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| existing.as_ref().map(|e| e.access_code.clone()));
+        if let Some(access_code) = code.filter(|c| !c.trim().is_empty()) {
+            let serial = sub
+                .lan_serial
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().map(|e| e.serial.clone()))
+                .unwrap_or_default();
+            let lan_cfg = LanPrinterConfig {
+                schema_version: LAN_CONFIG_SCHEMA_VERSION,
+                host: host.to_string(),
+                serial,
+                access_code,
+                ftps_port: existing.as_ref().map(|e| e.ftps_port).unwrap_or(990),
+                mqtts_port: existing.as_ref().map(|e| e.mqtts_port).unwrap_or(8883),
+                remote_dir: existing
+                    .as_ref()
+                    .map(|e| e.remote_dir.clone())
+                    .unwrap_or_default(),
+                url_scheme: existing
+                    .as_ref()
+                    .map(|e| e.url_scheme.clone())
+                    .unwrap_or_else(|| "ftp".into()),
+                cert_sha256: existing.and_then(|e| e.cert_sha256),
+            };
+            save_lan_config(&lan_path, &lan_cfg)?;
+        }
+    }
+
     Ok((sub, resolved))
 }
 
@@ -696,6 +753,7 @@ fn build_form_html(
     token: &str,
 ) -> String {
     let zh = matches!(req.lang, Lang::Zh);
+    let lan_view = inspect_lan_config_view(&LanOverrides::default());
     let state_payload = json!({
         "lang": if zh { "zh" } else { "en" },
         "mode": match req.mode {
@@ -704,6 +762,12 @@ fn build_form_html(
         },
         "profile_name": req.profile_name,
         "current": req.current_profile,
+        "lan_current": {
+            "configured": lan_view.configured,
+            "host": lan_view.host,
+            "serial": lan_view.serial,
+            "access_code_configured": lan_view.access_code_configured,
+        },
         "missing_hardware": req.missing_hardware_fields,
         "missing_prerequisites": req.missing_prerequisites,
         "context_label": req.context_label,
@@ -867,6 +931,23 @@ button {{
       <div class="compat-warn" id="compatWarn" role="status" aria-live="polite"></div>
     </div>
 
+    <div class="card" id="lanCard">
+      <h2 id="lanHeading"></h2>
+      <p class="qwhy" id="lanNote"></p>
+      <div class="row">
+        <div>
+          <label for="lanHost" id="lblLanHost"></label>
+          <input type="text" id="lanHost" placeholder="192.168.1.50" />
+        </div>
+        <div>
+          <label for="lanSerial" id="lblLanSerial"></label>
+          <input type="text" id="lanSerial" placeholder="01P00A..." />
+        </div>
+      </div>
+      <label for="lanCode" id="lblLanCode"></label>
+      <input type="password" id="lanCode" autocomplete="off" />
+    </div>
+
     <div class="card" id="preqCard" style="display:none">
       <h2 id="preqHeading"></h2>
       <div id="preqBody"></div>
@@ -895,6 +976,18 @@ document.getElementById("lblEnclosure").textContent = t("封箱与排风状态",
 document.getElementById("lblPrinter").textContent = t("打印机机型", "3D Printer");
 document.getElementById("lblHotend").textContent = t("热端 / 喷嘴规格", "Hotend / Nozzle");
 document.getElementById("lblPlate").textContent = t("打印板类型", "Build Plate");
+document.getElementById("lanHeading").textContent = t("局域网直连打印凭据 (可选 · 单独 0600 落盘 ~/.config/m3f/lan_printer.json)", "LAN Direct Print Credentials (Optional · isolated 0600 ~/.config/m3f/lan_printer.json)");
+document.getElementById("lanNote").textContent = t("仅用于 `m3f print --mode lan` / `m3f watch` (须在打印机屏幕开启 LAN Only + Developer Mode; 留空则跳过)。", "Only needed for `m3f print --mode lan` / `m3f watch` (requires LAN Only + Developer Mode on printer; leave blank to skip).");
+document.getElementById("lblLanHost").textContent = t("打印机局域网 IP / 主机名", "Printer LAN IP / Host");
+document.getElementById("lblLanSerial").textContent = t("打印机序列号 (SN)", "Printer Serial (SN)");
+document.getElementById("lblLanCode").textContent = t("8 位局域网访问码 (Access Code)", "8-Digit LAN Access Code");
+if (STATE.lan_current) {{
+  if (STATE.lan_current.host) document.getElementById("lanHost").value = STATE.lan_current.host;
+  if (STATE.lan_current.serial) document.getElementById("lanSerial").value = STATE.lan_current.serial;
+  document.getElementById("lanCode").placeholder = STATE.lan_current.access_code_configured
+    ? t("已保存 (留空保持不变)", "Already saved (leave blank to keep)")
+    : t("8 位访问码 (绝不写入 hardware.json)", "8-digit code (never written to hardware.json)");
+}}
 document.getElementById("preqHeading").textContent = t("本次打印前置确认项", "Required Preflight Prerequisites");
 
 const encSel = document.getElementById("enclosureState");
@@ -1153,6 +1246,9 @@ document.getElementById("m3fForm").addEventListener("submit", async (e) => {{
     nozzle_hrc: null,
     drying: [],
     calibrations: [],
+    lan_host: document.getElementById("lanHost").value.trim() || null,
+    lan_serial: document.getElementById("lanSerial").value.trim() || null,
+    lan_access_code: document.getElementById("lanCode").value.trim() || null,
   }};
   const hSpec = STATE.hotends.find(x => x.id === hotendSel.value);
   if (hSpec && hSpec.abrasive_safe) {{

@@ -15,7 +15,9 @@ pub mod ftps;
 pub mod mqtts;
 pub mod tls;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +27,7 @@ use crate::lan::mqtts::DEFAULT_MQTTS_PORT;
 use crate::lan::tls::normalize_sha256_hex;
 
 pub const LAN_CONFIG_SCHEMA_VERSION: u32 = 1;
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LanPrinterConfig {
@@ -154,6 +157,15 @@ pub fn save_lan_config(path: &Path, cfg: &LanPrinterConfig) -> Result<(), String
         };
     }
 
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "refusing to write LAN printer credentials through symlink target {}",
+            path.display()
+        ));
+    }
+
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create config dir {}: {e}", parent.display()))?;
@@ -161,15 +173,42 @@ pub fn save_lan_config(path: &Path, cfg: &LanPrinterConfig) -> Result<(), String
     let serialized = serde_json::to_string_pretty(&clean)
         .map_err(|e| format!("failed to serialize LAN printer config: {e}"))?
         + "\n";
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serialized.as_bytes())
-        .map_err(|e| format!("failed to write temp LAN config {}: {e}", tmp.display()))?;
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("lan_printer.json");
+    let tmp = path.with_file_name(format!(".{fname}.{}.{seq}.tmp", std::process::id()));
+
+    // Create temp file with 0o600 atomically BEFORE writing secret access_code bytes (zero TOCTOU window).
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+    let mut file = open_opts
+        .open(&tmp)
+        .map_err(|e| format!("failed to create temp LAN config {}: {e}", tmp.display()))?;
+    if let Err(e) = file
+        .write_all(serialized.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "failed to write temp LAN config {}: {e}",
+            tmp.display()
+        ));
+    }
+    drop(file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
-            format!("failed to chmod 0600 on {}: {e}", tmp.display())
+            format!("failed to enforce 0600 on {}: {e}", tmp.display())
         })?;
     }
     std::fs::rename(&tmp, path).map_err(|e| {
@@ -217,7 +256,15 @@ pub fn resolve_lan_config(
     let env_cert = non_empty_env("M3F_PRINTER_CERT_SHA256");
     let env_ftps = non_empty_env("M3F_PRINTER_FTPS_PORT").and_then(|s| s.parse::<u16>().ok());
     let env_mqtts = non_empty_env("M3F_PRINTER_MQTTS_PORT").and_then(|s| s.parse::<u16>().ok());
-    if env_host.is_some() || env_serial.is_some() || env_code.is_some() || env_cert.is_some() {
+    let env_remote_dir = non_empty_env("M3F_PRINTER_REMOTE_DIR");
+    let env_url_scheme = non_empty_env("M3F_PRINTER_URL_SCHEME");
+    if env_host.is_some()
+        || env_serial.is_some()
+        || env_code.is_some()
+        || env_cert.is_some()
+        || env_remote_dir.is_some()
+        || env_url_scheme.is_some()
+    {
         sources.push("env");
     }
     if overrides.host.is_some()
@@ -259,11 +306,13 @@ pub fn resolve_lan_config(
     let remote_dir = overrides
         .remote_dir
         .clone()
+        .or(env_remote_dir)
         .or_else(|| disk.as_ref().map(|d| d.remote_dir.clone()))
         .unwrap_or_default();
     let url_scheme = overrides
         .url_scheme
         .clone()
+        .or(env_url_scheme)
         .or_else(|| disk.as_ref().map(|d| d.url_scheme.clone()))
         .unwrap_or_else(|| "ftp".to_string());
     let raw_cert = overrides

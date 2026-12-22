@@ -87,6 +87,24 @@ pub struct AmsCrossCheckResult {
     pub failures: Vec<String>,
 }
 
+impl AmsCrossCheckResult {
+    /// Returns `true` when every active mapped slot (`>= 0`) points to the external spool (`254`).
+    #[must_use]
+    pub fn uses_only_external_spool(&self) -> bool {
+        let mut saw_any = false;
+        for &slot in &self.ams_mapping {
+            if slot < 0 {
+                continue;
+            }
+            saw_any = true;
+            if slot != 254 {
+                return false;
+            }
+        }
+        saw_any
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFileCommandOptions {
     pub remote_path: String,
@@ -221,8 +239,25 @@ fn read_exact_byte<R: Read>(r: &mut R) -> Result<u8, std::io::Error> {
     Ok(b[0])
 }
 
-pub fn read_mqtt_packet<R: Read>(r: &mut R) -> Result<MqttPacket, String> {
-    let header = read_exact_byte(r).map_err(|e| format!("MQTTS read header failed: {e}"))?;
+#[derive(Debug)]
+enum MqttReadOutcome {
+    Packet(MqttPacket),
+    IdleTimeout,
+}
+
+fn read_mqtt_packet_or_idle<R: Read>(r: &mut R) -> Result<MqttReadOutcome, String> {
+    let header = match read_exact_byte(r) {
+        Ok(b) => b,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            return Ok(MqttReadOutcome::IdleTimeout);
+        }
+        Err(e) => return Err(format!("MQTTS read header failed: {e}")),
+    };
     let packet_type = header >> 4;
     let flags = header & 0x0F;
 
@@ -250,14 +285,14 @@ pub fn read_mqtt_packet<R: Read>(r: &mut R) -> Result<MqttPacket, String> {
             .map_err(|e| format!("MQTTS read body ({rem_len} bytes) failed: {e}"))?;
     }
 
-    match packet_type {
+    let pkt = match packet_type {
         2 => {
             if body.len() < 2 {
                 return Err("malformed MQTT CONNACK packet".into());
             }
-            Ok(MqttPacket::ConnAck {
+            MqttPacket::ConnAck {
                 return_code: body[1],
-            })
+            }
         }
         3 => {
             if body.len() < 2 {
@@ -280,32 +315,40 @@ pub fn read_mqtt_packet<R: Read>(r: &mut R) -> Result<MqttPacket, String> {
             } else {
                 None
             };
-            Ok(MqttPacket::Publish {
+            MqttPacket::Publish {
                 topic,
                 qos,
                 packet_id,
                 payload: body[pos..].to_vec(),
-            })
+            }
         }
         4 => {
             if body.len() < 2 {
                 return Err("malformed MQTT PUBACK packet".into());
             }
-            Ok(MqttPacket::PubAck {
+            MqttPacket::PubAck {
                 packet_id: u16::from_be_bytes([body[0], body[1]]),
-            })
+            }
         }
         9 => {
             if body.len() < 2 {
                 return Err("malformed MQTT SUBACK packet".into());
             }
-            Ok(MqttPacket::SubAck {
+            MqttPacket::SubAck {
                 packet_id: u16::from_be_bytes([body[0], body[1]]),
                 return_codes: body[2..].to_vec(),
-            })
+            }
         }
-        13 => Ok(MqttPacket::PingResp),
-        _ => Ok(MqttPacket::Other { packet_type }),
+        13 => MqttPacket::PingResp,
+        _ => MqttPacket::Other { packet_type },
+    };
+    Ok(MqttReadOutcome::Packet(pkt))
+}
+
+pub fn read_mqtt_packet<R: Read>(r: &mut R) -> Result<MqttPacket, String> {
+    match read_mqtt_packet_or_idle(r)? {
+        MqttReadOutcome::Packet(pkt) => Ok(pkt),
+        MqttReadOutcome::IdleTimeout => Err("MQTTS read header timed out".into()),
     }
 }
 
@@ -457,11 +500,16 @@ impl BambuMqttsClient {
 
     /// Wait up to `wait_timeout` for a `print` telemetry report JSON from the printer.
     pub fn read_next_report(&mut self, wait_timeout: Duration) -> Result<Option<Value>, String> {
-        let _ = self.stream.sock.set_read_timeout(Some(wait_timeout));
         let deadline = Instant::now() + wait_timeout;
         while Instant::now() < deadline {
-            match read_mqtt_packet(&mut self.stream) {
-                Ok(MqttPacket::Publish {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Ok(None);
+            }
+            let _ = self.stream.sock.set_read_timeout(Some(rem));
+            match read_mqtt_packet_or_idle(&mut self.stream)? {
+                MqttReadOutcome::IdleTimeout => return Ok(None),
+                MqttReadOutcome::Packet(MqttPacket::Publish {
                     qos,
                     packet_id,
                     payload,
@@ -477,45 +525,55 @@ impl BambuMqttsClient {
                         return Ok(Some(val));
                     }
                 }
-                Ok(MqttPacket::PingResp) | Ok(MqttPacket::Other { .. }) => {}
-                Ok(_) => {}
-                Err(e) => {
-                    if e.contains("timed out")
-                        || e.contains("WouldBlock")
-                        || e.contains("Resource temporarily unavailable")
-                    {
-                        return Ok(None);
-                    }
-                    return Err(e);
-                }
+                MqttReadOutcome::Packet(MqttPacket::PingResp)
+                | MqttReadOutcome::Packet(MqttPacket::Other { .. })
+                | MqttReadOutcome::Packet(_) => {}
             }
         }
         Ok(None)
     }
 
-    /// Request a full `pushall` status snapshot and parse live telemetry + AMS trays.
-    pub fn fetch_telemetry_snapshot(
+    /// Request a full `pushall` status snapshot and return both parsed `PrinterTelemetry` and
+    /// the accumulated raw `print` JSON map (for delta merging in `m3f watch`).
+    ///
+    /// Waits for BOTH `gcode_state` and tray state (`ams` or `vt_tray`) so an earlier partial
+    /// delta report never truncates AMS trays to empty before the full `pushall` payload arrives.
+    pub fn fetch_telemetry_snapshot_with_raw(
         &mut self,
         wait_timeout: Duration,
-    ) -> Result<PrinterTelemetry, String> {
+    ) -> Result<(PrinterTelemetry, serde_json::Map<String, Value>), String> {
         self.request_pushall()?;
         let deadline = Instant::now() + wait_timeout;
         let mut merged_print = serde_json::Map::new();
+        let mut state_seen_at: Option<Instant> = None;
+        let grace_after_state = Duration::from_millis(1500);
+
         while Instant::now() < deadline {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            let step = rem.min(Duration::from_secs(3));
+            let mut rem = deadline.saturating_duration_since(Instant::now());
+            if let Some(seen) = state_seen_at {
+                let grace_rem = grace_after_state.saturating_sub(seen.elapsed());
+                if grace_rem.is_zero() {
+                    break;
+                }
+                rem = rem.min(grace_rem);
+            }
+            let step = rem.min(Duration::from_secs(2));
             let Some(val) = self.read_next_report(step)? else {
-                if !merged_print.is_empty() {
+                if !merged_print.is_empty() && state_seen_at.is_some() {
                     break;
                 }
                 continue;
             };
             if let Some(pobj) = val.get("print").and_then(|v| v.as_object()) {
-                for (k, v) in pobj {
-                    merged_print.insert(k.clone(), v.clone());
-                }
-                if merged_print.contains_key("gcode_state") || merged_print.contains_key("ams") {
+                merge_bambu_print_delta(&mut merged_print, pobj);
+                let has_state = merged_print.contains_key("gcode_state");
+                let has_trays =
+                    merged_print.contains_key("ams") || merged_print.contains_key("vt_tray");
+                if has_state && has_trays {
                     break;
+                }
+                if has_state && state_seen_at.is_none() {
+                    state_seen_at = Some(Instant::now());
                 }
             }
         }
@@ -525,11 +583,21 @@ impl BambuMqttsClient {
                 self.serial
             ));
         }
-        Ok(parse_bambu_telemetry(
+        let telemetry = parse_bambu_telemetry(
             &self.serial,
-            &Value::Object(merged_print),
+            &Value::Object(merged_print.clone()),
             self.cert_sha256.clone(),
-        ))
+        );
+        Ok((telemetry, merged_print))
+    }
+
+    /// Request a full `pushall` status snapshot and parse live telemetry + AMS trays.
+    pub fn fetch_telemetry_snapshot(
+        &mut self,
+        wait_timeout: Duration,
+    ) -> Result<PrinterTelemetry, String> {
+        self.fetch_telemetry_snapshot_with_raw(wait_timeout)
+            .map(|(t, _)| t)
     }
 
     pub fn send_project_file(&mut self, opts: &ProjectFileCommandOptions) -> Result<Value, String> {
@@ -548,9 +616,30 @@ impl BambuMqttsClient {
 
     pub fn disconnect(mut self) {
         let _ = self.stream.write_all(&encode_disconnect_packet());
-        let _ = self.stream.flush();
-        self.stream.conn.send_close_notify();
-        let _ = self.stream.flush();
+        let _ = crate::lan::ftps::flush_tls_close_notify(&mut self.stream);
+        let _ = self.stream.sock.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+/// Merge an incremental Bambu `print` report delta into the accumulated state map,
+/// preserving unchanged fields (`gcode_state`, `ams`, `vt_tray`, temps, progress).
+pub fn merge_bambu_print_delta(
+    target: &mut serde_json::Map<String, Value>,
+    delta: &serde_json::Map<String, Value>,
+) {
+    for (k, v) in delta {
+        if k == "ams"
+            && let (Some(existing_obj), Some(delta_obj)) = (
+                target.get_mut("ams").and_then(|x| x.as_object_mut()),
+                v.as_object(),
+            )
+        {
+            for (ak, av) in delta_obj {
+                existing_obj.insert(ak.clone(), av.clone());
+            }
+            continue;
+        }
+        target.insert(k.clone(), v.clone());
     }
 }
 
@@ -772,6 +861,11 @@ fn filament_type_matches(expected: &str, actual: &str) -> bool {
 
 /// Cross-check required 3MF filament slots against live AMS trays and synthesize `ams_mapping`.
 ///
+/// `ams_mapping` follows Bambu Lab's 0-based project filament index layout:
+/// index `slot_1based - 1` holds the mapped AMS tray index (`0..15` or `254`), while unused
+/// project slots are filled with `-1`. For example, a plate using only project slot #2 (`T1`)
+/// mapped to AMS tray 1 produces `ams_mapping = [-1, 1]`.
+///
 /// Safety rule: exact material-type match (`PETG-CF` != `PETG`, `PETG-CF` != `PLA`) is mandatory;
 /// when multiple loaded trays share the required material type, picks the closest RGB color match
 /// (warning if color distance > 90 RGB units). Fails closed if any required slot has no matching
@@ -782,15 +876,37 @@ pub fn cross_check_ams_trays(
     live_trays: &[AmsTrayStatus],
     explicit_mapping: Option<&[i32]>,
 ) -> AmsCrossCheckResult {
-    let mut ams_mapping = Vec::with_capacity(expected_slots.len());
+    let max_slot_1based = expected_slots
+        .iter()
+        .map(|s| s.slot_1based)
+        .max()
+        .unwrap_or(0);
+    let mapping_len = explicit_mapping
+        .map(|m| m.len().max(max_slot_1based))
+        .unwrap_or(max_slot_1based);
+    let mut ams_mapping = vec![-1i32; mapping_len];
     let mut matched_details = Vec::new();
     let mut warnings = Vec::new();
     let mut failures = Vec::new();
 
+    // Determine whether an explicit `--ams-mapping` is provided in Bambu 0-based project-slot
+    // format (e.g. `-1,1` for slot #2) vs compact active-slot order (`1` when only 1 slot used).
+    let explicit_is_compact = explicit_mapping.is_some_and(|manual| {
+        manual.len() == expected_slots.len()
+            && max_slot_1based > expected_slots.len()
+            && manual.iter().all(|&v| v >= 0)
+    });
+
     for (idx, exp) in expected_slots.iter().enumerate() {
-        if let Some(manual) = explicit_mapping
-            && let Some(&chosen_slot) = manual.get(idx)
-        {
+        let proj_idx = exp.slot_1based.saturating_sub(1);
+        let manual_choice = explicit_mapping.and_then(|manual| {
+            if explicit_is_compact {
+                manual.get(idx).copied()
+            } else {
+                manual.get(proj_idx).copied()
+            }
+        });
+        if let Some(chosen_slot) = manual_choice {
             if let Some(tray) = live_trays.iter().find(|t| t.global_slot == chosen_slot) {
                 if !filament_type_matches(&exp.filament_type, &tray.filament_type) {
                     failures.push(format!(
@@ -821,13 +937,17 @@ pub fn cross_check_ams_trays(
                         tray.color_hex
                     ));
                 }
-                ams_mapping.push(chosen_slot);
+                if proj_idx < ams_mapping.len() {
+                    ams_mapping[proj_idx] = chosen_slot;
+                }
             } else {
                 failures.push(format!(
                     "AMS_TRAY_EMPTY: explicit AMS tray {} for slot #{} ({}) is empty or not reported by printer",
                     chosen_slot, exp.slot_1based, exp.filament_type
                 ));
-                ams_mapping.push(chosen_slot);
+                if proj_idx < ams_mapping.len() {
+                    ams_mapping[proj_idx] = chosen_slot;
+                }
             }
             continue;
         }
@@ -851,7 +971,6 @@ pub fn cross_check_ams_trays(
                 "AMS_MISMATCH: 3MF slot #{} requires {} ({}), but no compatible filament is loaded in AMS (loaded: {})",
                 exp.slot_1based, exp.filament_type, exp.color_hex, loaded_summary
             ));
-            ams_mapping.push(-1);
             continue;
         }
         let best = candidates
@@ -886,12 +1005,71 @@ pub fn cross_check_ams_trays(
             best.filament_type,
             best.color_hex
         ));
-        ams_mapping.push(best.global_slot);
+        if proj_idx < ams_mapping.len() {
+            ams_mapping[proj_idx] = best.global_slot;
+        }
     }
 
     AmsCrossCheckResult {
         passed: failures.is_empty(),
         ams_mapping,
+        matched_details,
+        warnings,
+        failures,
+    }
+}
+
+/// Cross-check a single-filament `--no-ams` / external spool print against live `vt_tray` (254).
+#[must_use]
+pub fn cross_check_external_spool(
+    expected_slots: &[ExpectedFilamentSlot],
+    live_trays: &[AmsTrayStatus],
+) -> AmsCrossCheckResult {
+    let mut matched_details = Vec::new();
+    let mut warnings = Vec::new();
+    let mut failures = Vec::new();
+
+    if expected_slots.len() > 1 {
+        failures.push(format!(
+            "EXTERNAL_SPOOL_MULTI_MATERIAL: plate requires {} distinct filament slots, cannot print with --no-ams",
+            expected_slots.len()
+        ));
+    } else if let Some(exp) = expected_slots.first() {
+        if let Some(vt) = live_trays.iter().find(|t| t.global_slot == 254) {
+            if !filament_type_matches(&exp.filament_type, &vt.filament_type) {
+                failures.push(format!(
+                    "AMS_MISMATCH: external spool (vt_tray 254) holds {} ({}), but 3MF slot #{} requires {} ({})",
+                    vt.filament_type, vt.color_hex, exp.slot_1based, exp.filament_type, exp.color_hex
+                ));
+            } else {
+                if let Some(dist) = color_distance_rgb(&exp.color_hex, &vt.color_hex)
+                    && dist > 90.0
+                {
+                    warnings.push(format!(
+                        "AMS_COLOR_DIFF: slot #{} ({}) on external spool vt_tray ({}, ΔRGB={dist:.0})",
+                        exp.slot_1based, exp.color_hex, vt.color_hex
+                    ));
+                }
+                matched_details.push(format!(
+                    "slot #{} ({} {}) -> external spool vt_tray 254 ({} {})",
+                    exp.slot_1based,
+                    exp.filament_type,
+                    exp.color_hex,
+                    vt.filament_type,
+                    vt.color_hex
+                ));
+            }
+        } else {
+            warnings.push(format!(
+                "EXTERNAL_SPOOL_UNREPORTED: printer did not report vt_tray (254) metadata; verify {} is physically loaded on external spool",
+                exp.filament_type
+            ));
+        }
+    }
+
+    AmsCrossCheckResult {
+        passed: failures.is_empty(),
+        ams_mapping: Vec::new(),
         matched_details,
         warnings,
         failures,

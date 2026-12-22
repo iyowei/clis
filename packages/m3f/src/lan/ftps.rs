@@ -166,7 +166,8 @@ impl FtpsControlConn {
         // Multi-line FTP reply: `NNN-text` continues until `NNN text`
         if trimmed.as_bytes().get(3) == Some(&b'-') {
             let end_prefix = format!("{code:03} ");
-            for _ in 0..64 {
+            let mut terminated = false;
+            for _ in 0..256 {
                 let mut line = String::new();
                 let m = self
                     .reader
@@ -179,8 +180,14 @@ impl FtpsControlConn {
                 full.push('\n');
                 full.push_str(t);
                 if t.starts_with(&end_prefix) {
+                    terminated = true;
                     break;
                 }
+            }
+            if !terminated {
+                return Err(format!(
+                    "FTPS multiline reply for {code:03} exceeded 256 lines without terminator"
+                ));
             }
         }
         Ok((code, full))
@@ -211,6 +218,32 @@ pub fn upload_file_ftps(
         )
     })?;
     upload_bytes_ftps(&payload, req)
+}
+
+/// Complete TLS handshake (even on 0-byte writes) and transmit the TLS `close_notify` alert
+/// bytes to the TCP socket before half-closing, preventing `vsftpd` / strict TLS servers from
+/// seeing an abrupt `unexpected EOF` (`426 Failure reading network stream`).
+pub(crate) fn flush_tls_close_notify(
+    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+) -> Result<(), String> {
+    while stream.conn.is_handshaking() {
+        stream
+            .conn
+            .complete_io(&mut stream.sock)
+            .map_err(|e| format!("TLS handshake completion failed: {e}"))?;
+    }
+    stream
+        .flush()
+        .map_err(|e| format!("TLS stream flush failed: {e}"))?;
+    stream.conn.send_close_notify();
+    while stream.conn.wants_write() {
+        stream
+            .conn
+            .write_tls(&mut stream.sock)
+            .map_err(|e| format!("TLS close_notify write failed: {e}"))?;
+    }
+    let _ = stream.sock.flush();
+    Ok(())
 }
 
 /// Upload raw bytes over implicit-TLS FTPS (port 990) with TLS session reuse on PASV data channel.
@@ -296,11 +329,7 @@ pub fn upload_bytes_ftps(
             .map_err(|e| format!("FTPS data channel write failed: {e}"))?;
         hasher.update(chunk);
     }
-    data_tls
-        .flush()
-        .map_err(|e| format!("FTPS data channel flush failed: {e}"))?;
-    data_tls.conn.send_close_notify();
-    let _ = data_tls.flush();
+    flush_tls_close_notify(&mut data_tls)?;
     let _ = data_tls.sock.shutdown(std::net::Shutdown::Write);
     drop(data_tls);
 
@@ -311,6 +340,7 @@ pub fn upload_bytes_ftps(
         ));
     }
     let _ = ctrl.send_cmd("QUIT");
+    let _ = flush_tls_close_notify(ctrl.reader.get_mut());
 
     let digest = hasher.finalize();
     let mut sha_hex = String::with_capacity(64);

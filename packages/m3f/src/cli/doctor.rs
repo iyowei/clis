@@ -115,6 +115,14 @@ pub fn doctor_to_json(rep: &DoctorReport) -> Value {
             "M3F_SLICER_BACKEND": std::env::var("M3F_SLICER_BACKEND").ok(),
             "M3F_SLICER_IMAGE": std::env::var("M3F_SLICER_IMAGE").ok(),
             "M3F_CONTAINER_RUNTIME": std::env::var("M3F_CONTAINER_RUNTIME").ok(),
+            "M3F_PRINTER_IP": std::env::var("M3F_PRINTER_IP").ok(),
+            "M3F_PRINTER_SERIAL": std::env::var("M3F_PRINTER_SERIAL").ok(),
+            "M3F_PRINTER_ACCESS_CODE": std::env::var("M3F_PRINTER_ACCESS_CODE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|_| "<redacted>"),
+            "M3F_LAN_CONFIG": std::env::var("M3F_LAN_CONFIG").ok(),
+            "M3F_NO_OPEN": std::env::var("M3F_NO_OPEN").ok(),
             "M3F_CACHE_DIR": std::env::var("M3F_CACHE_DIR").ok(),
             "M3F_CACHE_TTL": std::env::var("M3F_CACHE_TTL").ok(),
             "M3F_CACHE_MAX_MB": std::env::var("M3F_CACHE_MAX_MB").ok(),
@@ -236,6 +244,24 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                     color,
                 ));
             }
+            if rep.lan_printer.configured {
+                lines.push(ok_line(
+                    &format!(
+                        "{}  {} · SN={} · 访问码={} {}",
+                        paint(&pad_end_display("局域网直连打印", 18), "1", color),
+                        paint(rep.lan_printer.host.as_deref().unwrap_or("-"), "36", color),
+                        rep.lan_printer.serial.as_deref().unwrap_or("-"),
+                        rep.lan_printer.access_code_masked,
+                        paint(&format!("({})", rep.lan_printer.source), "2", color),
+                    ),
+                    color,
+                ));
+            } else {
+                lines.push(neutral_line(
+                    "局域网直连未配置 (可选: `m3f lan set` 用于 --mode lan; 或直接用 `m3f print --mode connect`)",
+                    color,
+                ));
+            }
 
             lines.push(String::new());
             let lw = 10;
@@ -350,6 +376,24 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                 ));
                 lines.push(hint_line(
                     &format!("Install: {}", rep.slicer.install_hint),
+                    color,
+                ));
+            }
+            if rep.lan_printer.configured {
+                lines.push(ok_line(
+                    &format!(
+                        "{}  {} · SN={} · code={} {}",
+                        paint(&pad_end_display("LAN Direct Print", 22), "1", color),
+                        paint(rep.lan_printer.host.as_deref().unwrap_or("-"), "36", color),
+                        rep.lan_printer.serial.as_deref().unwrap_or("-"),
+                        rep.lan_printer.access_code_masked,
+                        paint(&format!("({})", rep.lan_printer.source), "2", color),
+                    ),
+                    color,
+                ));
+            } else {
+                lines.push(neutral_line(
+                    "LAN direct print not configured (optional: `m3f lan set` for --mode lan, or use `m3f print --mode connect`)",
                     color,
                 ));
             }
