@@ -8,7 +8,7 @@
 //!   ALWAYS connects back to the configured printer IP/host (ignoring untrusted PASV IPs);
 //! - Rejects control-character / CRLF injection in remote filenames and credentials.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Arc;
@@ -331,6 +331,21 @@ pub fn upload_bytes_ftps(
     }
     flush_tls_close_notify(&mut data_tls)?;
     let _ = data_tls.sock.shutdown(std::net::Shutdown::Write);
+    // Drain queued TLS 1.3 NewSessionTickets / peer close_notify before closing:
+    // on Windows Winsock, closing a socket with unread bytes emits TCP RST (10053)
+    // and can abort the server's in-flight `read_to_end`.
+    let _ = data_tls
+        .sock
+        .set_read_timeout(Some(Duration::from_millis(500)));
+    let drain_deadline = Instant::now() + Duration::from_secs(2);
+    let mut discard = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < 64 * 1024 && Instant::now() < drain_deadline {
+        match data_tls.sock.read(&mut discard) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => drained += n,
+        }
+    }
     drop(data_tls);
 
     let (done_code, done_msg) = ctrl.read_response()?;
