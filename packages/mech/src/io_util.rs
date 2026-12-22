@@ -181,6 +181,7 @@ fn write_atomic_inner(path: &Path, content: &[u8], private_mode: bool) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
