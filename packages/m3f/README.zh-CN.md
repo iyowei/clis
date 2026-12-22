@@ -4,18 +4,18 @@
 
 [English](https://github.com/iyowei/clis/blob/main/packages/m3f/README.md) | **中文**
 
-100% 纯 Rust (`#![forbid(unsafe_code)]`) 实现的确定性 3MF / FDM 切片工程审计、物理闭式求解与打印前置体检 CLI。
+100% 纯 Rust 原生实现的 3MF 建模生成、规范校验、FDM 工艺审计与物理求解 CLI (免 Python、零 C++ `lib3mf`、内存安全)。
 
-覆盖 34 大工程门禁家族 (160+ 子门禁)、3MF Core 1.3 + Production + OPC + 网格流形严格校验、闭式 FDM 热力学/流变/翘曲/倾倒/层间焊合求解、轨道 2 通用打印前置体检 (烘干/校准/车间账本), 以及可选的 Stage-2 Bambu Studio CLI 真切 G-code 与配置往返校验, 在 macOS、Linux 与 Windows 上保持一致的语义、退出码与机器可读 JSON 契约。
+在单一原生二进制中构成「生成 (`m3f build`) <-> 审查 (`m3f audit` / `m3f interop`)」的黑白闭环: 分析 STL/3MF 几何并结合内置闭式 FDM 物理引擎自动推导最优工艺参数、排盘并生成 Shapr3D 与 Bambu Studio 双端兼容 3MF, 落盘前自动严检互通与流形; 同时提供 34 大工程门禁 (160+ 子门禁) 单文件与多文件多核并行批量审计、有界缓存有效期治理 (`m3f cache`), 以及可选的 Bambu Studio 真实切片 G-code 与配置往返校验, 在 macOS、Linux 与 Windows 上保持一致体验。
 
 ## 分层依赖说明
 
-| 能力层级                      | 覆盖子命令                                                                                            | 外部依赖                                                                       | 缺失策略                                                        |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| **Tier 1 (核心纯 Rust 引擎)** | `audit` (静态与轨道 2)、`interop`、`solve`、`record`、`materials`、`doctor`、`lang`、`receipt verify` | **无** (100% 纯 Rust, 零 Python、零 Node/Bun、零 C++ `lib3mf`、零第三方动态库) | macOS / Linux / Windows 开箱即用                                |
-| **Tier 2 (Stage-2 实切审计)** | `audit --with-cli`、`roundtrip`、`receipt verify --check-slicer-version`                              | **Bambu Studio CLI** (`bambu-studio` / `BambuStudio`)                          | 严格 fail-closed (`SLICER_NOT_FOUND`, 退出码 `4`, 绝不静默跳过) |
+| 能力层级                    | 覆盖子命令                                                                                                                | 外部依赖                                                                               | 缺失策略                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| **内置原生引擎 (开箱即用)** | `build`、`audit` (静态与前置体检)、`interop`、`solve`、`record`、`materials`、`cache`、`doctor`、`lang`、`receipt verify` | **无** (纯 Rust 原生单二进制, 零 Python、零 Node/Bun、零 C++ `lib3mf`、零第三方动态库) | macOS / Linux / Windows 开箱即用                                |
+| **可选真实切片核验**        | `audit --with-cli`、`roundtrip`、`receipt verify --check-slicer-version`                                                  | **Bambu Studio CLI** (`bambu-studio` / `BambuStudio`)                                  | 未安装时显式报错 (`SLICER_NOT_FOUND`, 退出码 `4`, 绝不静默跳过) |
 
-随时运行 `m3f doctor` 或 `m3f doctor --json` 核验 Tier 1 纯 Rust 状态、路径配置与 Tier 2 Bambu Studio CLI 就绪度。
+随时运行 `m3f doctor` 或 `m3f doctor --json` 查看引擎健康状态、缓存空间与有效期, 以及 Bambu Studio 切片器就绪度。
 
 ## 安装
 
@@ -74,11 +74,23 @@ cargo build --release -p m3f
 m3f doctor
 m3f doctor --json
 
-# 2. 校验 3MF Core 1.3 + Production + OPC + 水密流形网格
-m3f interop model.bambu.3mf --json
+# 2. 分析 STL/3MF 几何并用最优工艺生成双端兼容 3MF (落盘前自动自检)
+m3f build part_a.stl part_b.stl -o assembly.bambu.3mf --stock titan_gray_petg_cf --project-tag demo
+m3f build part_a.stl --dry-run --json
 
-# 3. 轨道 2 通用 3MF 前置体检 (离线标称环境)
+# 3. 校验 3MF 规范、OPC 关系与水密流形 (支持多文件多核并行)
+m3f interop model.bambu.3mf --json
+m3f interop models/*.bambu.3mf -j 0 --json
+
+# 4. 打印前置体检或全目录多文件多核并行批量审计
 m3f audit model.bambu.3mf --offline --json
+m3f audit models/*.bambu.3mf --track production --offline -j 0 --json
+
+# 5. 查看或一键调整缓存有效期 (默认 7 天过期 + 512 MB 上限)
+m3f cache
+m3f cache ttl 14d
+m3f cache max-size 1GB
+m3f cache clean --expired-only
 
 # 4. 原子登记烘干记录、流量/PA 实测校准与机箱状态
 m3f record --context print_readiness.json \
@@ -106,28 +118,32 @@ m3f materials --json
 
 ## 子命令与全局选项
 
-| 命令                              | 说明                                                                                                                                                                                                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `m3f audit <file.3mf>`            | 执行轨道 2 通用前置体检 (`--track universal`) 或轨道 1 生产静态/Stage-2 审计 (`--track production`、`--package <pkg>`、`--profile draft\|prototype\|production\|precision_cf\|mechanical_fit`、`--policy-json <path>`、`--ambient-json <path>`、`--with-cli`/`--with-gcode`、`--roundtrip`、`--plates 1,2`、`--write-receipt <path>`) |
-| `m3f interop <file.3mf>`          | 纯 Rust 3MF Core 1.3、Production UUID、OPC 关系、XXE/ZIP 炸弹防护与网格流形校验                                                                                                                                                                                                                                                       |
-| `m3f roundtrip <file.3mf>`        | 校验 Bambu Studio CLI 打开再导出后的 `project_settings.config` 配置往返保真度                                                                                                                                                                                                                                                         |
-| `m3f receipt verify <3mf> <json>` | 校验 `slice_audit.json` 回执的 SHA-256、门禁快照、分档与可选切片器版本                                                                                                                                                                                                                                                                |
-| `m3f solve <solver>`              | 闭式 FDM 物理求解器: `initial-layer-flow` (`ilf`)、`bridge`、`vlh-safe-speed` (`vlh`)、`overhang-cooling` (`overhang`)、`interlayer-adhesion` (`adhesion`)、`safe-speed` (`speed`)、`scarf-seam` (`scarf`)、`warping`、`tipping`、`delamination`、`buildup` (`anti-buildup`)、`chamber`、`hdt`、`ambient`                             |
-| `m3f record`                      | 原子更新耗材烘干、流量/PA 校准、自定义 TDS 与车间上下文账本                                                                                                                                                                                                                                                                           |
-| `m3f materials`                   | 列出内置耗材热力学/流变参数、热床面板与实库耗材目录                                                                                                                                                                                                                                                                                   |
-| `m3f doctor`                      | 诊断纯 Rust 运行状态、路径、环境变量与 Bambu Studio CLI 可用性                                                                                                                                                                                                                                                                        |
-| `m3f lang [zh\|en\|system]`       | 查看或持久化保存显示语言偏好                                                                                                                                                                                                                                                                                                          |
+| 命令                              | 说明                                                                                                                                                                                                                                                                                                      |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `m3f audit <file.3mf...>`         | 执行打印前置体检或严格生产静态/真切审计 (支持多文件并行批量扫描, `--track`、`--package`、`--profile`、`--policy-json`、`--ambient-json`、`--with-cli`、`--roundtrip`、`--plates`、`--cache-ttl`、`--write-receipt`)                                                                                       |
+| `m3f build <model...>`            | 分析 `.stl`/`.3mf` 几何 (或 `--manifest <spec.json>`), 由物理引擎自动综合最优工艺参数并多盘排布, 生成 Shapr3D + Bambu 双端兼容 3MF 且落盘前自动严检 (`--dry-run`、`--stock`、`--material`、`--bed-type`、`--project-tag`)                                                                                 |
+| `m3f interop <file.3mf...>`       | 纯 Rust 3MF Core 1.3、Production UUID、OPC 关系、XXE/ZIP 炸弹防护与网格流形校验 (支持多文件并行批量校验)                                                                                                                                                                                                  |
+| `m3f cache [动作]`                | 查看缓存占用与策略、轻松调整有效期 (`cache ttl 14d` / `12小时` / `never` / `default`) 与空间上限 (`cache max-size 1GB`) 或清理 (`cache clean [--expired-only]`)                                                                                                                                           |
+| `m3f roundtrip <file.3mf>`        | 校验 Bambu Studio CLI 打开再导出后的 `project_settings.config` 配置往返保真度                                                                                                                                                                                                                             |
+| `m3f receipt verify <3mf> <json>` | 校验 `slice_audit.json` 回执的 SHA-256、门禁快照、分档与可选切片器版本                                                                                                                                                                                                                                    |
+| `m3f solve <solver>`              | 闭式 FDM 物理求解器: `initial-layer-flow` (`ilf`)、`bridge`、`vlh-safe-speed` (`vlh`)、`overhang-cooling` (`overhang`)、`interlayer-adhesion` (`adhesion`)、`safe-speed` (`speed`)、`scarf-seam` (`scarf`)、`warping`、`tipping`、`delamination`、`buildup` (`anti-buildup`)、`chamber`、`hdt`、`ambient` |
+| `m3f record`                      | 原子更新耗材烘干、流量/PA 校准、自定义 TDS 与车间上下文账本                                                                                                                                                                                                                                               |
+| `m3f materials`                   | 列出内置耗材热力学/流变参数、热床面板与实库耗材目录                                                                                                                                                                                                                                                       |
+| `m3f doctor`                      | 诊断纯 Rust 运行状态、路径、环境变量与 Bambu Studio CLI 可用性                                                                                                                                                                                                                                            |
+| `m3f lang [zh\|en\|system]`       | 查看或持久化保存显示语言偏好                                                                                                                                                                                                                                                                              |
 
 **全局选项**: `--json`、`--lang <zh|en|system>`、`-j, --jobs <N>` (`0`=自动, `1`=串行逐字节一致)、`-V, --version`、`-h, --help`。
 
 ## 环境变量
 
-| 环境变量         | 作用                                                                                                 |
-| ---------------- | ---------------------------------------------------------------------------------------------------- |
-| `M3F_LANG`       | 语言覆盖 (`zh`、`en`、`system`; 优先级: `--lang` > `M3F_LANG` > `CLIS_LANG` > 已保存配置 > 系统语言) |
-| `M3F_SLICER_BIN` | 显式覆盖 Bambu Studio CLI 可执行文件路径 (优先于系统默认安装路径)                                    |
-| `M3F_CACHE_DIR`  | 覆盖 Stage-2 SHA-256 切片缓存目录                                                                    |
-| `NO_COLOR`       | 设置后彻底禁用终端 ANSI 颜色转义                                                                     |
+| 环境变量           | 作用                                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `M3F_LANG`         | 语言覆盖 (`zh`、`en`、`system`; 优先级: `--lang` > `M3F_LANG` > `CLIS_LANG` > 已保存配置 > 系统语言) |
+| `M3F_SLICER_BIN`   | 显式覆盖 Bambu Studio CLI 可执行文件路径 (优先于系统默认安装路径)                                    |
+| `M3F_CACHE_DIR`    | 覆盖切片缓存目录                                                                                     |
+| `M3F_CACHE_TTL`    | 覆盖切片缓存有效期 (如 `30m`、`12h`、`7d`、`7天`、`never`; 可被 `--cache-ttl` 覆盖)                  |
+| `M3F_CACHE_MAX_MB` | 覆盖切片缓存空间上限 (MB, 默认 `512`, `0` = 不限)                                                    |
+| `NO_COLOR`         | 设置后彻底禁用终端 ANSI 颜色转义                                                                     |
 
 ## 退出码
 
@@ -142,18 +158,21 @@ m3f materials --json
 
 ## 性能实测对比 (Apple Silicon macOS)
 
-与原 `solidware` Python + `lib3mf` 实现在全仓 16 份生产 `.bambu.3mf` 上的真实实测对比 (`-j 0` 与 `-j 1` 及冻结基线逐字节 SHA-256 一致, 0 失配):
+在 Apple M5 Max (18 核, 36 GB RAM, macOS) 上与原 `solidware` Python + `lib3mf` 实现在全仓 16 份生产 `.bambu.3mf` 上的真实实测对比 (`-j 0` 与 `-j 1` 逐字节完全一致, 0 失配); 完整上下文、里程碑基线与复现脚本见 [Apple Silicon macOS 性能实测档案](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/benchmarks/apple-silicon-macos.md):
 
-| 测试场景                                                   | 原 Python + `lib3mf`                      | 纯 Rust `m3f` (`-j 0`)             | 加速比 / 内存降幅                                         |
-| ---------------------------------------------------------- | ----------------------------------------- | ---------------------------------- | --------------------------------------------------------- |
-| CLI 冷启动 (`--version` / `--help`)                        | `1,191.3 ms`                              | `3.28 ms`                          | **362.9× 提速**                                           |
-| 单包静态审计 (`bicycle-fork-bracket`, 1.4 MB)              | `1,377.8 ms` 冷启 (`170.9 ms` 热进程)     | `37.4 ms` (`50.6 ms` `-j 1`)       | **36.8× 冷启提速** (`4.6×` 胜过热进程)                    |
-| 超大包静态审计 (`jet-blower-mods`, 17.8 MB, 130 万面)      | `18,412.2 ms` 冷启 (`17,339.1 ms` 热进程) | `169.0 ms` (`1,080.0 ms` `-j 1`)   | **108.9× 冷启提速** (`102.6×` 热进程, **6.39×** 并发加速) |
-| 全仓 16 份生产 3MF 批量复审 (10 个生产包)                  | `37,570.3 ms` 热进程                      | `1,496.4 ms` (`7,075.2 ms` `-j 1`) | **25.1× 提速** (**4.73×** 并发加速, 含 16 次冷启)         |
-| 峰值 RSS 内存 (`bicycle-fork-bracket` / `jet-blower-mods`) | `456.6 MB` / `1,626.1 MB`                 | `45.3 MB` / `656.5 MB`             | **峰值内存降低 10.1× / 2.5×**                             |
+| 测试场景                                                   | 原 Python + `lib3mf`                      | 纯 Rust `m3f` (`-j 0`)               | 加速比 / 内存降幅                                         |
+| ---------------------------------------------------------- | ----------------------------------------- | ------------------------------------ | --------------------------------------------------------- |
+| CLI 冷启动 (`--version`)                                   | `1,191.3 ms`                              | `3.28 - 3.49 ms`                     | **341× - 363× 提速**                                      |
+| 单件静态审计 (`bicycle-fork-bracket`, 1.4 MB)              | `1,377.8 ms` 冷启 (`170.9 ms` 热进程)     | `37.6 ms` (`53.3 ms` `-j 1`)         | **36.6× 冷启提速** (`4.5×` 胜过热进程)                    |
+| 超大件静态审计 (`jet-blower-mods`, 17.8 MB, 130 万面)      | `18,412.2 ms` 冷启 (`17,339.1 ms` 热进程) | `167.2 ms` (`1,130.2 ms` `-j 1`)     | **110.1× 冷启提速** (`103.7×` 热进程, **6.76×** 并发加速) |
+| 全仓 16 份生产 3MF 批量审计 (单进程多文件并行)             | `37,570.3 ms` 热进程                      | **`757.5 ms`** (`7,161.4 ms` `-j 1`) | **49.6× 提速** (**9.45×** 多核扩展)                       |
+| 全仓 16 份生产 3MF 规范与流形互通 (单进程并行)             | -                                         | **`345.4 ms`** (`3,778.6 ms` `-j 1`) | **10.94×** 多核扩展 (零 `lib3mf`)                         |
+| `m3f build` 分析+生成+自检 (6 万面 / 130 万面)             | -                                         | `77.6 ms` / `635.3 ms`               | `34.4 MB` / `469.6 MB` 峰值 RSS (**3.23×** 扩展)          |
+| 峰值 RSS 内存 (`bicycle-fork-bracket` / `jet-blower-mods`) | `456.6 MB` / `1,626.1 MB`                 | `46.2 MB` / `673.5 MB`               | **峰值内存降低 9.9× / 2.4×**                              |
 
 ## 架构设计与对撞基线
 
 - 架构设计: [packages/m3f/docs/designs/m3f-architecture.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/designs/m3f-architecture.md)
+- 性能实测档案: [packages/m3f/docs/benchmarks/apple-silicon-macos.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/benchmarks/apple-silicon-macos.md)
 - ADR 0055: [packages/m3f/docs/adrs/0055-m3f-pure-rust-3mf-auditor-and-native-distribution.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0055-m3f-pure-rust-3mf-auditor-and-native-distribution.md)
 - 零遗漏核对清单 (34 大门禁家族 / 160+ 子门禁): [packages/m3f/docs/m3f-parity-checklist.yaml](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/m3f-parity-checklist.yaml)

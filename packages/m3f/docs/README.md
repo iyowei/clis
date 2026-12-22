@@ -4,7 +4,11 @@
 
 ## 设计文档
 
-- [m3f 架构与模块分层设计](designs/m3f-architecture.md): 零 `unsafe` 单二进制分层 DAG、纯 Rust 3MF 1.3/OPC 互操作内核、FDM 物理栈、34 大门禁家族、跨平台兼容 (macOS / Linux / Windows) 与双仓集成契约.
+- [m3f 架构与模块分层设计](designs/m3f-architecture.md): 零 `unsafe` 单二进制分层 DAG、分析驱动 3MF 生成器 (`m3f build`)、纯 Rust 3MF 1.3/OPC 互操作内核、FDM 物理栈、34 大门禁家族、有界缓存 TTL 治理与跨平台契约.
+
+## 性能实测档案
+
+- [Apple Silicon macOS 性能实测档案](benchmarks/apple-silicon-macos.md): 原 Python + `lib3mf` vs 纯 Rust `m3f` 初版 (`decb725b`) 与多核批量并行 / `m3f build` 实测对比、峰值 RSS、多核扩展比与可复现脚本.
 
 ## 架构决策记录 (ADR)
 

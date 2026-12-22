@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 /// 4x4 row-vector homogeneous transform matrix matching 3MF Core 1.3 specification:
@@ -106,11 +107,17 @@ pub fn apply_transform_point(p: [f64; 3], m: &Transform4x4) -> [f64; 3] {
 }
 
 pub fn apply_transform(mesh: &MeshData, m: &Transform4x4) -> MeshData {
-    let verts = mesh
-        .verts
-        .iter()
-        .map(|&p| apply_transform_point(p, m))
-        .collect();
+    let verts = if mesh.verts.len() >= 16_384 {
+        mesh.verts
+            .par_iter()
+            .map(|&p| apply_transform_point(p, m))
+            .collect()
+    } else {
+        mesh.verts
+            .iter()
+            .map(|&p| apply_transform_point(p, m))
+            .collect()
+    };
     MeshData {
         verts,
         tris: mesh.tris.clone(),
@@ -174,7 +181,11 @@ pub fn check_mesh_manifold_and_oriented(mesh: &MeshData) -> (bool, bool) {
         if !edges.len().is_multiple_of(2) {
             return (true, false);
         }
-        edges.sort_unstable();
+        if edges.len() >= 16_384 {
+            edges.par_sort_unstable();
+        } else {
+            edges.sort_unstable();
+        }
         let mut prev_undir = u64::MAX;
         let mut idx = 0usize;
         while idx + 1 < edges.len() {

@@ -1788,50 +1788,106 @@ pub fn audit_3mf_preflight(
         pol_proxy.enforce_provenance_integrity = false;
         let proxy_bytes = build_custom_family_proxy_zip_bytes(&raw_bytes, &custom_slot_map)?;
         let proxy_ctx = ThreeMFArchiveContext::from_bytes(path.clone(), proxy_bytes.clone())?;
-        let st_r = audit_bambu_3mf_static_bytes(
-            &path,
-            &proxy_bytes,
-            &pol_proxy,
-            Some(&amb),
-            eff_irn_scenario,
-            resolved_enc.as_deref(),
-        )?;
-        let irn_r = (!pol_proxy.enforce_top_surface_pattern_tree)
-            .then(|| audit_ironing_carriers(&proxy_ctx, 0.05, 20.0, eff_irn_scenario));
-        let tsp_r = (!pol_proxy.enforce_top_surface_pattern_tree)
-            .then(|| audit_top_surface_pattern_carriers(&proxy_ctx, true, 0.05, 20.0));
-        let bsp_r = (!pol_proxy.enforce_top_surface_pattern_tree)
-            .then(|| audit_bottom_surface_pattern_carriers(&proxy_ctx, 0.05, 20.0));
-        let pano_r = (!pol_proxy.enforce_panoramic_gates).then(|| {
-            audit_panoramic_3mf_static(
-                &proxy_ctx,
-                resolved_enc.as_deref(),
-                pol_proxy.forbid_double_elephant_foot,
-            )
-        });
+        let (st_res, ((irn_r, tsp_r), (bsp_r, pano_r))) = rayon::join(
+            || {
+                audit_bambu_3mf_static_bytes(
+                    &path,
+                    &proxy_bytes,
+                    &pol_proxy,
+                    Some(&amb),
+                    eff_irn_scenario,
+                    resolved_enc.as_deref(),
+                )
+            },
+            || {
+                rayon::join(
+                    || {
+                        rayon::join(
+                            || {
+                                (!pol_proxy.enforce_top_surface_pattern_tree).then(|| {
+                                    audit_ironing_carriers(&proxy_ctx, 0.05, 20.0, eff_irn_scenario)
+                                })
+                            },
+                            || {
+                                (!pol_proxy.enforce_top_surface_pattern_tree).then(|| {
+                                    audit_top_surface_pattern_carriers(&proxy_ctx, true, 0.05, 20.0)
+                                })
+                            },
+                        )
+                    },
+                    || {
+                        rayon::join(
+                            || {
+                                (!pol_proxy.enforce_top_surface_pattern_tree).then(|| {
+                                    audit_bottom_surface_pattern_carriers(&proxy_ctx, 0.05, 20.0)
+                                })
+                            },
+                            || {
+                                (!pol_proxy.enforce_panoramic_gates).then(|| {
+                                    audit_panoramic_3mf_static(
+                                        &proxy_ctx,
+                                        resolved_enc.as_deref(),
+                                        pol_proxy.forbid_double_elephant_foot,
+                                    )
+                                })
+                            },
+                        )
+                    },
+                )
+            },
+        );
+        let st_r = st_res?;
         (st_r, tsp_r, bsp_r, irn_r, pano_r)
     } else {
-        let st_r = audit_bambu_3mf_static_bytes(
-            &path,
-            &raw_bytes,
-            &pol,
-            Some(&amb),
-            eff_irn_scenario,
-            resolved_enc.as_deref(),
-        )?;
-        let irn_r = (!pol.enforce_top_surface_pattern_tree)
-            .then(|| audit_ironing_carriers(&ctx, 0.05, 20.0, eff_irn_scenario));
-        let tsp_r = (!pol.enforce_top_surface_pattern_tree)
-            .then(|| audit_top_surface_pattern_carriers(&ctx, true, 0.05, 20.0));
-        let bsp_r = (!pol.enforce_top_surface_pattern_tree)
-            .then(|| audit_bottom_surface_pattern_carriers(&ctx, 0.05, 20.0));
-        let pano_r = (!pol.enforce_panoramic_gates).then(|| {
-            audit_panoramic_3mf_static(
-                &ctx,
-                resolved_enc.as_deref(),
-                pol.forbid_double_elephant_foot,
-            )
-        });
+        let (st_res, ((irn_r, tsp_r), (bsp_r, pano_r))) = rayon::join(
+            || {
+                audit_bambu_3mf_static_bytes(
+                    &path,
+                    &raw_bytes,
+                    &pol,
+                    Some(&amb),
+                    eff_irn_scenario,
+                    resolved_enc.as_deref(),
+                )
+            },
+            || {
+                rayon::join(
+                    || {
+                        rayon::join(
+                            || {
+                                (!pol.enforce_top_surface_pattern_tree).then(|| {
+                                    audit_ironing_carriers(&ctx, 0.05, 20.0, eff_irn_scenario)
+                                })
+                            },
+                            || {
+                                (!pol.enforce_top_surface_pattern_tree).then(|| {
+                                    audit_top_surface_pattern_carriers(&ctx, true, 0.05, 20.0)
+                                })
+                            },
+                        )
+                    },
+                    || {
+                        rayon::join(
+                            || {
+                                (!pol.enforce_top_surface_pattern_tree).then(|| {
+                                    audit_bottom_surface_pattern_carriers(&ctx, 0.05, 20.0)
+                                })
+                            },
+                            || {
+                                (!pol.enforce_panoramic_gates).then(|| {
+                                    audit_panoramic_3mf_static(
+                                        &ctx,
+                                        resolved_enc.as_deref(),
+                                        pol.forbid_double_elephant_foot,
+                                    )
+                                })
+                            },
+                        )
+                    },
+                )
+            },
+        );
+        let st_r = st_res?;
         (st_r, tsp_r, bsp_r, irn_r, pano_r)
     };
 

@@ -7293,7 +7293,64 @@ pub fn audit_bambu_3mf_static_bytes(
         ambient,
         precomputed_mesh_integrity: precomputed_mesh_integrity.as_ref(),
     };
-    let six_rep = audit_six_pillars_static(&ctx, &six_opts);
+    // Run read-only heavy static audit suites concurrently across cores, merging in exact deterministic order.
+    let all_ext_for_gui: BTreeSet<usize> = obj_to_extruders
+        .values()
+        .flat_map(|s| s.iter().copied())
+        .collect();
+    let run_gui = pol.enforce_gui_slot_resolution || pol.enforce_project_preset_naming;
+
+    let (six_rep, ((bsp_opt, irn_opt), (pano_opt, gui_opt))) = rayon::join(
+        || audit_six_pillars_static(&ctx, &six_opts),
+        || {
+            rayon::join(
+                || {
+                    if pol.enforce_top_surface_pattern_tree {
+                        let (b, ir) = rayon::join(
+                            || audit_bottom_surface_pattern_carriers(&ctx, 0.05, 1.0),
+                            || audit_ironing_carriers(&ctx, 0.05, 1.0, ironing_scenario),
+                        );
+                        (Some(b), Some(ir))
+                    } else {
+                        (None, None)
+                    }
+                },
+                || {
+                    rayon::join(
+                        || {
+                            pol.enforce_panoramic_gates.then(|| {
+                                audit_panoramic_3mf_static(
+                                    &ctx,
+                                    enclosure_state,
+                                    pol.forbid_double_elephant_foot,
+                                )
+                            })
+                        },
+                        || {
+                            run_gui.then(|| {
+                                let sys_dir = default_bambu_system_filaments_dir();
+                                evaluate_gui_slot_resolution_from_parsed(
+                                    archive_path,
+                                    ps,
+                                    fil_snaps,
+                                    proc_snap,
+                                    &ctx.snap_parse_errors,
+                                    Some(&all_ext_for_gui),
+                                    sys_dir.as_deref(),
+                                    pol.enforce_project_preset_naming,
+                                    pol.max_filament_preset_name_chars,
+                                    pol.max_filament_preset_display_cols,
+                                    pol.max_process_preset_name_chars,
+                                    pol.max_process_preset_display_cols,
+                                )
+                            })
+                        },
+                    )
+                },
+            )
+        },
+    );
+
     for sf_msg in &six_rep.failures {
         if !failures.contains(sf_msg) {
             failures.push(sf_msg.clone());
@@ -7301,14 +7358,14 @@ pub fn audit_bambu_3mf_static_bytes(
     }
 
     // Track-1 BSP + IRN sync (matching P0-1)
-    if pol.enforce_top_surface_pattern_tree {
-        let bsp_t1 = audit_bottom_surface_pattern_carriers(&ctx, 0.05, 1.0);
+    if let Some(bsp_t1) = bsp_opt {
         for bf in bsp_t1.failures {
             if !failures.contains(&bf) {
                 failures.push(bf);
             }
         }
-        let irn_t1 = audit_ironing_carriers(&ctx, 0.05, 1.0, ironing_scenario);
+    }
+    if let Some(irn_t1) = irn_opt {
         for irf in irn_t1.failures {
             if !failures.contains(&irf) {
                 failures.push(irf);
@@ -7317,9 +7374,7 @@ pub fn audit_bambu_3mf_static_bytes(
     }
 
     // Panoramic 3MF v2 static gates
-    if pol.enforce_panoramic_gates {
-        let pano_t1 =
-            audit_panoramic_3mf_static(&ctx, enclosure_state, pol.forbid_double_elephant_foot);
+    if let Some(pano_t1) = pano_opt {
         for pf in pano_t1.failures {
             if !failures.contains(&pf) {
                 failures.push(pf);
@@ -7396,26 +7451,7 @@ pub fn audit_bambu_3mf_static_bytes(
 
     let mut gui_slot_predictions = Vec::new();
     let mut gui_slot_violations = Vec::new();
-    if pol.enforce_gui_slot_resolution || pol.enforce_project_preset_naming {
-        let all_ext: BTreeSet<usize> = obj_to_extruders
-            .values()
-            .flat_map(|s| s.iter().copied())
-            .collect();
-        let sys_dir = default_bambu_system_filaments_dir();
-        let gui_rep = evaluate_gui_slot_resolution_from_parsed(
-            archive_path,
-            ps,
-            fil_snaps,
-            proc_snap,
-            &ctx.snap_parse_errors,
-            Some(&all_ext),
-            sys_dir.as_deref(),
-            pol.enforce_project_preset_naming,
-            pol.max_filament_preset_name_chars,
-            pol.max_filament_preset_display_cols,
-            pol.max_process_preset_name_chars,
-            pol.max_process_preset_display_cols,
-        );
+    if let Some(gui_rep) = gui_opt {
         gui_slot_predictions = gui_rep.slots;
         gui_slot_violations = gui_rep.failures;
         for gf in &gui_slot_violations {

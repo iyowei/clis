@@ -15,13 +15,14 @@ use sha2::{Digest, Sha256};
 use crate::archive::interop::MAX_3MF_BYTES_DEFAULT;
 use crate::archive::xml::parse_safe_xml;
 use crate::archive::zip::{ZipArchive, ZipReadLimits};
+use crate::cache_policy::resolve_cache_policy;
 use crate::gcode::analyze::{
     AnalyzeGcodeInput, PlateGcodeMetrics, analyze_gcode_text, extract_slicer_warnings,
     parse_slice_info_plate,
 };
 use crate::gcode::cache::{
-    compute_all_plate_slice_cache_keys, resolve_slice_cache_dir, save_slice_cache,
-    slice_cache_enabled, try_load_slice_cache,
+    compute_all_plate_slice_cache_keys, resolve_slice_cache_dir, save_slice_cache_with_policy,
+    slice_cache_enabled, try_load_slice_cache_with_ttl,
 };
 use crate::physics::ambient::{
     AmbientEnvironment, resolve_ambient_state, solve_ambient_process_adjustments,
@@ -948,6 +949,33 @@ pub fn audit_bambu_3mf_with_cli_opts(
     ironing_scenario: &str,
     enclosure_state: Option<&str>,
 ) -> Result<BambuFullAuditReport, String> {
+    audit_bambu_3mf_with_cli_ttl(
+        archive_path,
+        plates,
+        policy,
+        bambu_cli,
+        jobs,
+        use_cache,
+        None,
+        ambient,
+        ironing_scenario,
+        enclosure_state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn audit_bambu_3mf_with_cli_ttl(
+    archive_path: &Path,
+    plates: Option<&[i32]>,
+    policy: Option<&BambuAuditPolicy>,
+    bambu_cli: Option<&Path>,
+    jobs: usize,
+    use_cache: bool,
+    cache_ttl_override: Option<u64>,
+    ambient: Option<&AmbientEnvironment>,
+    ironing_scenario: &str,
+    enclosure_state: Option<&str>,
+) -> Result<BambuFullAuditReport, String> {
     let cli_path = require_bambu_slicer(bambu_cli)?;
     let default_pol = BambuAuditPolicy::default();
     let pol = policy.unwrap_or(&default_pol);
@@ -1058,6 +1086,7 @@ pub fn audit_bambu_3mf_with_cli_opts(
     effective_pol.min_bridge_slow_sealing_layers = req_n_slow;
 
     let cache_on = slice_cache_enabled(use_cache);
+    let cache_policy = resolve_cache_policy(cache_ttl_override);
     let cache_dir = cache_on.then(|| resolve_slice_cache_dir(&abs_path));
 
     let plate_specs: Vec<(i32, bool)> = target_plates
@@ -1086,7 +1115,8 @@ pub fn audit_bambu_3mf_with_cli_opts(
     for &(pid, cap_rt) in &plate_specs {
         let ckey = cache_keys.get(&pid).cloned();
         if let (Some(cd), Some(k)) = (cache_dir.as_deref(), ckey.as_deref())
-            && let Some(hit) = try_load_slice_cache(cd, k, &abs_path)
+            && let Some(hit) =
+                try_load_slice_cache_with_ttl(cd, k, &abs_path, cache_policy.ttl_secs)
         {
             results_by_pid.insert(pid, hit);
             continue;
@@ -1096,7 +1126,7 @@ pub fn audit_bambu_3mf_with_cli_opts(
 
     if !miss_tasks.is_empty() {
         let auto_threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(2, 8))
+            .map(|n| (n.get() / 2).clamp(2, 12))
             .unwrap_or(2);
         let n_threads = if jobs == 1 || miss_tasks.len() == 1 {
             1
@@ -1121,7 +1151,7 @@ pub fn audit_bambu_3mf_with_cli_opts(
                 DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
             )?;
             if let (Some(cd), Some(k)) = (cache_dir.as_deref(), ckey.as_deref()) {
-                save_slice_cache(cd, k, &m, rt.as_ref());
+                save_slice_cache_with_policy(cd, k, &m, rt.as_ref(), &cache_policy);
             }
             Ok((*pid, m, rt))
         };

@@ -7,14 +7,18 @@
 //! 4. OS cache dir (`XDG_CACHE_HOME`/`HOME/.cache` on Unix, `LOCALAPPDATA`/`USERPROFILE` on Windows)
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::archive::xml::parse_safe_xml;
 use crate::archive::zip::{ZipArchive, ZipReadLimits};
+use crate::cache_policy::{ResolvedCachePolicy, now_unix_secs, prune_cache, resolve_cache_policy};
 use crate::gcode::analyze::PlateGcodeMetrics;
 use crate::gcode::runner::BambuConfigRoundtripReport;
 use crate::physics::ambient::AmbientEnvironment;
@@ -22,9 +26,13 @@ use crate::rules::profiles::BambuAuditPolicy;
 
 pub const SLICE_CACHE_VERSION: &str = "m3f-slice-cache-v1";
 
+static SAVE_SWEEP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SliceCachePayload {
     version: String,
+    #[serde(default)]
+    cached_at_unix: u64,
     metrics: PlateGcodeMetrics,
     roundtrip: Option<BambuConfigRoundtripReport>,
 }
@@ -178,9 +186,55 @@ pub fn compute_all_plate_slice_cache_keys(
         .filter(|n| n.starts_with("3D/Objects/") && n.ends_with(".model"))
         .cloned()
         .collect();
-    let mut mesh_sha_cache: BTreeMap<String, [u8; 32]> = BTreeMap::new();
 
-    for &(plate_id, capture_roundtrip) in plate_specs {
+    // Collect the union of referenced mesh members across requested plates and hash in parallel.
+    let mut per_plate_models: Vec<BTreeSet<String>> = Vec::with_capacity(plate_specs.len());
+    let mut union_models: BTreeSet<String> = BTreeSet::new();
+    for &(plate_id, _) in plate_specs {
+        let plate_obj_ids = plate_obj_ids_map
+            .get(&plate_id.to_string())
+            .cloned()
+            .unwrap_or_default();
+        let mut referenced_models: BTreeSet<String> = BTreeSet::new();
+        if let Some(ref mr) = m_root
+            && !plate_obj_ids.is_empty()
+        {
+            let id_set: BTreeSet<&str> = plate_obj_ids.iter().map(String::as_str).collect();
+            for obj in mr.descendants_by_local("object") {
+                if obj.attr("id").is_some_and(|id| id_set.contains(id)) {
+                    for comp in obj.descendants_by_local("component") {
+                        if let Some(p) = comp.attr("path") {
+                            referenced_models.insert(p.trim_start_matches('/').to_string());
+                        }
+                    }
+                }
+            }
+        } else {
+            referenced_models.extend(all_mesh_members.iter().cloned());
+        }
+        for m in &referenced_models {
+            if names.contains(m) {
+                union_models.insert(m.clone());
+            }
+        }
+        per_plate_models.push(referenced_models);
+    }
+
+    let union_vec: Vec<String> = union_models.into_iter().collect();
+    let mesh_sha_cache: BTreeMap<String, [u8; 32]> = union_vec
+        .into_par_iter()
+        .filter_map(|m_member| {
+            let data = zf.read_entry(&m_member, max_read).ok()?;
+            let mut mh = Sha256::new();
+            mh.update(&data);
+            let d: [u8; 32] = mh.finalize().into();
+            Some((m_member, d))
+        })
+        .collect();
+
+    for (&(plate_id, capture_roundtrip), referenced_models) in
+        plate_specs.iter().zip(per_plate_models.iter())
+    {
         let mut h = Sha256::new();
         h.update(SLICE_CACHE_VERSION.as_bytes());
         h.update(
@@ -219,41 +273,8 @@ pub fn compute_all_plate_slice_cache_keys(
             h.update(b);
         }
 
-        let plate_obj_ids = plate_obj_ids_map
-            .get(&plate_id.to_string())
-            .cloned()
-            .unwrap_or_default();
-        let mut referenced_models: BTreeSet<String> = BTreeSet::new();
-        if let Some(ref mr) = m_root
-            && !plate_obj_ids.is_empty()
-        {
-            let id_set: BTreeSet<&str> = plate_obj_ids.iter().map(String::as_str).collect();
-            for obj in mr.descendants_by_local("object") {
-                if obj.attr("id").is_some_and(|id| id_set.contains(id)) {
-                    for comp in obj.descendants_by_local("component") {
-                        if let Some(p) = comp.attr("path") {
-                            referenced_models.insert(p.trim_start_matches('/').to_string());
-                        }
-                    }
-                }
-            }
-        } else {
-            referenced_models.extend(all_mesh_members.iter().cloned());
-        }
-
         for m_member in referenced_models {
-            if names.contains(&m_member) {
-                let digest = if let Some(&d) = mesh_sha_cache.get(&m_member) {
-                    d
-                } else if let Ok(data) = zf.read_entry(&m_member, max_read) {
-                    let mut mh = Sha256::new();
-                    mh.update(&data);
-                    let d: [u8; 32] = mh.finalize().into();
-                    mesh_sha_cache.insert(m_member.clone(), d);
-                    d
-                } else {
-                    continue;
-                };
+            if let Some(&digest) = mesh_sha_cache.get(m_member) {
                 h.update(format!("|mesh:{m_member}|").as_bytes());
                 h.update(digest);
             }
@@ -271,12 +292,43 @@ pub fn try_load_slice_cache(
     cache_key: &str,
     archive_path: &Path,
 ) -> Option<(PlateGcodeMetrics, Option<BambuConfigRoundtripReport>)> {
+    let policy = resolve_cache_policy(None);
+    try_load_slice_cache_with_ttl(cache_dir, cache_key, archive_path, policy.ttl_secs)
+}
+
+pub fn try_load_slice_cache_with_ttl(
+    cache_dir: &Path,
+    cache_key: &str,
+    archive_path: &Path,
+    ttl_secs: u64,
+) -> Option<(PlateGcodeMetrics, Option<BambuConfigRoundtripReport>)> {
     let prefix = &cache_key[..cache_key.len().min(32)];
     let cfile = cache_dir.join(format!("{prefix}.json"));
+    let meta = fs::symlink_metadata(&cfile).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
     let text = crate::io_util::read_bounded_utf8_nofollow(&cfile, 16 * 1024 * 1024).ok()?;
     let mut payload: SliceCachePayload = serde_json::from_str(&text).ok()?;
     if payload.version != SLICE_CACHE_VERSION {
+        let _ = fs::remove_file(&cfile);
         return None;
+    }
+    if ttl_secs > 0 {
+        let created_unix = if payload.cached_at_unix > 0 {
+            payload.cached_at_unix
+        } else {
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        };
+        let age = now_unix_secs().saturating_sub(created_unix);
+        if age > ttl_secs {
+            let _ = fs::remove_file(&cfile);
+            return None;
+        }
     }
     if let Some(ref mut rt) = payload.roundtrip {
         rt.archive_path = archive_path.to_path_buf();
@@ -290,6 +342,17 @@ pub fn save_slice_cache(
     metrics: &PlateGcodeMetrics,
     roundtrip: Option<&BambuConfigRoundtripReport>,
 ) {
+    let policy = resolve_cache_policy(None);
+    save_slice_cache_with_policy(cache_dir, cache_key, metrics, roundtrip, &policy);
+}
+
+pub fn save_slice_cache_with_policy(
+    cache_dir: &Path,
+    cache_key: &str,
+    metrics: &PlateGcodeMetrics,
+    roundtrip: Option<&BambuConfigRoundtripReport>,
+    policy: &ResolvedCachePolicy,
+) {
     // Only cache fully passing plates so failed plates always re-run cleanly
     if !metrics.passed || roundtrip.is_some_and(|r| !r.passed) {
         return;
@@ -298,10 +361,62 @@ pub fn save_slice_cache(
     let cfile = cache_dir.join(format!("{prefix}.json"));
     let payload = SliceCachePayload {
         version: SLICE_CACHE_VERSION.to_string(),
+        cached_at_unix: now_unix_secs(),
         metrics: metrics.clone(),
         roundtrip: roundtrip.cloned(),
     };
     if let Ok(bytes) = serde_json::to_vec(&payload) {
         let _ = crate::io_util::write_private_atomic(&cfile, &bytes);
+    }
+    // Lightweight periodic sweep so cache never grows unbounded without slowing hot writes.
+    let n = SAVE_SWEEP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    if n.is_multiple_of(8) {
+        let _ = prune_cache(cache_dir, None, policy, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttl_evicts_expired_slice_cache_entry_and_keeps_fresh_entry() {
+        let td = tempfile::tempdir().unwrap();
+        let archive = td.path().join("demo.bambu.3mf");
+        let metrics = PlateGcodeMetrics {
+            plate_id: 1,
+            passed: true,
+            ..PlateGcodeMetrics::default()
+        };
+
+        // 1. Fresh entry hits under 3600s TTL
+        let fresh_key = "11111111111111111111111111111111aaaa";
+        let policy = ResolvedCachePolicy {
+            ttl_secs: 3600,
+            max_size_mb: 512,
+            ttl_source: crate::cache_policy::PolicySource::Default,
+            max_size_source: crate::cache_policy::PolicySource::Default,
+        };
+        save_slice_cache_with_policy(td.path(), fresh_key, &metrics, None, &policy);
+        let hit = try_load_slice_cache_with_ttl(td.path(), fresh_key, &archive, 3600);
+        assert!(hit.is_some(), "fresh slice cache entry must hit");
+
+        // 2. Expired entry (cached_at_unix far in the past) misses AND is deleted from disk
+        let stale_key = "22222222222222222222222222222222bbbb";
+        let stale_file = td.path().join(format!("{}.json", &stale_key[..32]));
+        let stale_payload = SliceCachePayload {
+            version: SLICE_CACHE_VERSION.to_string(),
+            cached_at_unix: now_unix_secs().saturating_sub(7200),
+            metrics,
+            roundtrip: None,
+        };
+        fs::write(&stale_file, serde_json::to_vec(&stale_payload).unwrap()).unwrap();
+        assert!(stale_file.exists());
+        let miss = try_load_slice_cache_with_ttl(td.path(), stale_key, &archive, 3600);
+        assert!(miss.is_none(), "expired slice cache entry must miss");
+        assert!(
+            !stale_file.exists(),
+            "expired slice cache entry must be removed"
+        );
     }
 }

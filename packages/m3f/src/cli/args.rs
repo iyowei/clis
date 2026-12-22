@@ -8,8 +8,24 @@ use std::path::PathBuf;
 
 use chrono::NaiveDate;
 
+use crate::cache_policy::{parse_human_duration, parse_human_size_mb};
 use crate::cli::help::HelpTopic;
+use crate::cli::ui::suggest_closest;
 use crate::i18n::{Lang, LangPref, resolve_lang};
+
+const KNOWN_SUBCOMMANDS: &[&str] = &[
+    "audit",
+    "build",
+    "interop",
+    "roundtrip",
+    "receipt",
+    "solve",
+    "record",
+    "materials",
+    "cache",
+    "doctor",
+    "lang",
+];
 
 #[derive(Debug, Clone)]
 pub struct CliError {
@@ -51,7 +67,7 @@ pub enum Command {
     },
     Materials,
     Interop {
-        file: PathBuf,
+        files: Vec<PathBuf>,
         max_uncompressed_mb: u64,
     },
     Roundtrip {
@@ -70,13 +86,58 @@ pub enum Command {
         slicer_bin: Option<PathBuf>,
     },
     Audit(AuditArgs),
+    Build(BuildArgs),
+    Cache(CacheArgs),
     Record(RecordArgs),
     Solve(SolveArgs),
 }
 
 #[derive(Debug, Clone)]
+pub enum CacheAction {
+    Status,
+    /// `None` = show current TTL, `Some(None)` = reset to default, `Some(Some(secs))` = set secs (0=never)
+    Ttl(Option<Option<u64>>),
+    /// `None` = show current max size, `Some(None)` = reset to default, `Some(Some(mb))` = set MiB (0=unlimited)
+    MaxSize(Option<Option<u64>>),
+    Clean {
+        expired_only: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct CacheArgs {
+    pub action: CacheAction,
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildArgs {
+    pub inputs: Vec<PathBuf>,
+    pub manifest: Option<PathBuf>,
+    pub output: Option<PathBuf>,
+    pub template: Option<PathBuf>,
+    pub material: String,
+    pub stock_key: Option<String>,
+    pub bed_type: String,
+    pub nozzle_diameter_mm: f64,
+    pub layer_height_mm: f64,
+    pub wall_loops: Option<usize>,
+    pub infill_pct: Option<usize>,
+    pub infill_pattern: String,
+    pub project_tag: String,
+    pub title: Option<String>,
+    pub bed_width_mm: f64,
+    pub bed_depth_mm: f64,
+    pub auto_brim: bool,
+    pub auto_support: bool,
+    pub force_support: Option<bool>,
+    pub verify_interop: bool,
+    pub dry_run: bool,
+    pub offline: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct AuditArgs {
-    pub file: PathBuf,
+    pub files: Vec<PathBuf>,
     pub track: String,
     pub package: Option<String>,
     pub profile: Option<String>,
@@ -93,6 +154,7 @@ pub struct AuditArgs {
     pub package_dir: Option<PathBuf>,
     pub offline: bool,
     pub no_cache: bool,
+    pub cache_ttl_override: Option<u64>,
     pub slicer_bin: Option<PathBuf>,
     pub write_receipt: Option<PathBuf>,
     pub today: Option<NaiveDate>,
@@ -447,16 +509,31 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
         "roundtrip" => parse_roundtrip_sub(sub_args, g.want_help, lang, json)?,
         "receipt" => parse_receipt_sub(sub_args, g.want_help, lang, json)?,
         "audit" => parse_audit_sub(sub_args, g.want_help, lang, json)?,
+        "build" => parse_build_sub(sub_args, g.want_help, lang, json)?,
+        "cache" => parse_cache_sub(sub_args, g.want_help, lang, json)?,
         "record" => parse_record_sub(sub_args, g.want_help, lang, json)?,
         "solve" => parse_solve_sub(sub_args, g.want_help, lang, json)?,
         other => {
-            return Err(CliError::invalid_arg(
-                lang.pick(
-                    &format!("未知子命令: {other} (运行 `m3f --help` 查看可用命令)"),
-                    &format!("unknown command: {other} (run `m3f --help` for usage)"),
-                ),
-                json,
-            ));
+            let suggestion = suggest_closest(other, KNOWN_SUBCOMMANDS);
+            let msg = match (lang, suggestion) {
+                (Lang::Zh, Some(s)) => {
+                    format!(
+                        "未知子命令: {other} (你是不是想输入 `m3f {s}`? 运行 `m3f --help` 查看全部命令)"
+                    )
+                }
+                (Lang::En, Some(s)) => {
+                    format!(
+                        "unknown command: {other} (did you mean `m3f {s}`? run `m3f --help` for usage)"
+                    )
+                }
+                (Lang::Zh, None) => {
+                    format!("未知子命令: {other} (运行 `m3f --help` 查看可用命令)")
+                }
+                (Lang::En, None) => {
+                    format!("unknown command: {other} (run `m3f --help` for usage)")
+                }
+            };
+            return Err(CliError::invalid_arg(msg, json));
         }
     };
 
@@ -566,8 +643,8 @@ fn parse_interop_sub(
     lang: Lang,
     json: bool,
 ) -> Result<Command, CliError> {
-    let mut file: Option<PathBuf> = None;
-    let mut max_mb: u64 = 512;
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut max_mb: u64 = 120;
     let mut after_dd = false;
     let mut i = 0;
     while i < args.len() {
@@ -584,27 +661,25 @@ fn parse_interop_sub(
             max_mb = parse_usize_opt(v, "--max-uncompressed-mb", lang, json)? as u64;
         } else if !after_dd && a.starts_with('-') {
             return Err(reject_unknown(a, lang, json));
-        } else if file.is_none() {
-            file = Some(PathBuf::from(a));
         } else {
-            return Err(reject_unknown(a, lang, json));
+            files.push(PathBuf::from(a));
         }
         i += 1;
     }
     if want_help {
         return Ok(Command::Help(HelpTopic::Interop));
     }
-    let file = file.ok_or_else(|| {
-        CliError::invalid_arg(
+    if files.is_empty() {
+        return Err(CliError::invalid_arg(
             lang.pick(
-                "interop 需要提供 <file.3mf> 路径",
-                "interop requires a <file.3mf> path",
+                "interop 需要至少提供一个 <file.3mf> 路径",
+                "interop requires at least one <file.3mf> path",
             ),
             json,
-        )
-    })?;
+        ));
+    }
     Ok(Command::Interop {
-        file,
+        files,
         max_uncompressed_mb: max_mb.max(1),
     })
 }
@@ -759,7 +834,7 @@ fn parse_audit_sub(
     lang: Lang,
     json: bool,
 ) -> Result<Command, CliError> {
-    let mut file: Option<PathBuf> = None;
+    let mut files: Vec<PathBuf> = Vec::new();
     let mut track = "universal".to_string();
     let mut package = None;
     let mut profile = None;
@@ -776,6 +851,7 @@ fn parse_audit_sub(
     let mut package_dir = None;
     let mut offline = false;
     let mut no_cache = false;
+    let mut cache_ttl_override: Option<u64> = None;
     let mut slicer_bin = None;
     let mut write_receipt = None;
     let mut today = None;
@@ -790,12 +866,9 @@ fn parse_audit_sub(
             continue;
         }
         if after_dd {
-            if file.is_none() {
-                file = Some(PathBuf::from(a));
-                i += 1;
-                continue;
-            }
-            return Err(reject_unknown(a, lang, json));
+            files.push(PathBuf::from(a));
+            i += 1;
+            continue;
         }
         let (k, inline_v) = match a.split_once('=') {
             Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
@@ -875,6 +948,16 @@ fn parse_audit_sub(
             "--package-dir" => package_dir = Some(PathBuf::from(take_v(&mut i)?)),
             "--offline" if inline_v.is_none() => offline = true,
             "--no-cache" if inline_v.is_none() => no_cache = true,
+            "--cache-ttl" => {
+                let v = take_v(&mut i)?;
+                match parse_human_duration(&v) {
+                    Ok(Some(secs)) => cache_ttl_override = Some(secs),
+                    Ok(None) => {
+                        cache_ttl_override = Some(crate::cache_policy::DEFAULT_CACHE_TTL_SECS)
+                    }
+                    Err(e) => return Err(CliError::invalid_arg(e, json)),
+                }
+            }
             "--slicer-bin" => slicer_bin = Some(PathBuf::from(take_v(&mut i)?)),
             "--write-receipt" => write_receipt = Some(PathBuf::from(take_v(&mut i)?)),
             "--today" => {
@@ -885,11 +968,7 @@ fn parse_audit_sub(
                 if a.starts_with('-') {
                     return Err(reject_unknown(a, lang, json));
                 }
-                if file.is_none() {
-                    file = Some(PathBuf::from(a));
-                } else {
-                    return Err(reject_unknown(a, lang, json));
-                }
+                files.push(PathBuf::from(a));
             }
         }
         i += 1;
@@ -898,15 +977,24 @@ fn parse_audit_sub(
     if want_help {
         return Ok(Command::Help(HelpTopic::Audit));
     }
-    let file = file.ok_or_else(|| {
-        CliError::invalid_arg(
+    if files.is_empty() {
+        return Err(CliError::invalid_arg(
             lang.pick(
-                "audit 需要提供 <file.3mf> 路径",
-                "audit requires a <file.3mf> path",
+                "audit 需要至少提供一个 <file.3mf> 路径",
+                "audit requires at least one <file.3mf> path",
             ),
             json,
-        )
-    })?;
+        ));
+    }
+    if files.len() > 1 && write_receipt.is_some() {
+        return Err(CliError::invalid_arg(
+            lang.pick(
+                "--write-receipt 仅支持单文件审计模式",
+                "--write-receipt is only supported for a single file",
+            ),
+            json,
+        ));
+    }
     // If --package, --profile, or --policy-json is explicitly given without --track, default to production!
     if (package.is_some() || profile.is_some() || policy_json.is_some())
         && !args
@@ -917,7 +1005,7 @@ fn parse_audit_sub(
     }
 
     Ok(Command::Audit(AuditArgs {
-        file,
+        files,
         track,
         package,
         profile,
@@ -934,10 +1022,286 @@ fn parse_audit_sub(
         package_dir,
         offline,
         no_cache,
+        cache_ttl_override,
         slicer_bin,
         write_receipt,
         today,
     }))
+}
+
+fn parse_cache_sub(
+    args: &[String],
+    want_help: bool,
+    lang: Lang,
+    json: bool,
+) -> Result<Command, CliError> {
+    let mut pos: Vec<String> = Vec::new();
+    let mut expired_only = false;
+    for a in args {
+        if a == "--expired-only" {
+            expired_only = true;
+        } else if a.starts_with('-') {
+            return Err(reject_unknown(a, lang, json));
+        } else {
+            pos.push(a.clone());
+        }
+    }
+    if want_help {
+        if pos.len() > 2
+            || pos
+                .first()
+                .is_some_and(|p| !matches!(p.as_str(), "status" | "ttl" | "max-size" | "clean"))
+        {
+            return Err(reject_unknown(&pos[0], lang, json));
+        }
+        return Ok(Command::Help(HelpTopic::Cache));
+    }
+    if pos.is_empty() || (pos.len() == 1 && pos[0] == "status") {
+        if expired_only {
+            return Err(CliError::invalid_arg(
+                lang.pick(
+                    "--expired-only 仅可与 `m3f cache clean` 同用",
+                    "--expired-only can only be used with `m3f cache clean`",
+                ),
+                json,
+            ));
+        }
+        return Ok(Command::Cache(CacheArgs {
+            action: CacheAction::Status,
+        }));
+    }
+    match pos[0].as_str() {
+        "ttl" => {
+            if expired_only || pos.len() > 2 {
+                return Err(CliError::invalid_arg(
+                    lang.pick(
+                        "用法: m3f cache ttl [时长|default|never] (如 14d, 12h, 30m)",
+                        "usage: m3f cache ttl [duration|default|never] (e.g. 14d, 12h, 30m)",
+                    ),
+                    json,
+                ));
+            }
+            if pos.len() == 1 {
+                Ok(Command::Cache(CacheArgs {
+                    action: CacheAction::Ttl(None),
+                }))
+            } else {
+                let parsed =
+                    parse_human_duration(&pos[1]).map_err(|e| CliError::invalid_arg(e, json))?;
+                Ok(Command::Cache(CacheArgs {
+                    action: CacheAction::Ttl(Some(parsed)),
+                }))
+            }
+        }
+        "max-size" => {
+            if expired_only || pos.len() > 2 {
+                return Err(CliError::invalid_arg(
+                    lang.pick(
+                        "用法: m3f cache max-size [大小|default|unlimited] (如 256MB, 1GB)",
+                        "usage: m3f cache max-size [size|default|unlimited] (e.g. 256MB, 1GB)",
+                    ),
+                    json,
+                ));
+            }
+            if pos.len() == 1 {
+                Ok(Command::Cache(CacheArgs {
+                    action: CacheAction::MaxSize(None),
+                }))
+            } else {
+                let parsed =
+                    parse_human_size_mb(&pos[1]).map_err(|e| CliError::invalid_arg(e, json))?;
+                Ok(Command::Cache(CacheArgs {
+                    action: CacheAction::MaxSize(Some(parsed)),
+                }))
+            }
+        }
+        "clean" => {
+            if pos.len() > 1 {
+                return Err(reject_unknown(&pos[1], lang, json));
+            }
+            Ok(Command::Cache(CacheArgs {
+                action: CacheAction::Clean { expired_only },
+            }))
+        }
+        other => Err(CliError::invalid_arg(
+            lang.pick(
+                &format!("未知 cache 操作: {other} (可选: status | ttl | max-size | clean)"),
+                &format!(
+                    "unknown cache action: {other} (expected: status | ttl | max-size | clean)"
+                ),
+            ),
+            json,
+        )),
+    }
+}
+
+fn parse_build_sub(
+    args: &[String],
+    want_help: bool,
+    lang: Lang,
+    json: bool,
+) -> Result<Command, CliError> {
+    let mut b = BuildArgs {
+        inputs: Vec::new(),
+        manifest: None,
+        output: None,
+        template: None,
+        material: "PETG-CF".into(),
+        stock_key: None,
+        bed_type: "Engineering Plate".into(),
+        nozzle_diameter_mm: 0.40,
+        layer_height_mm: 0.20,
+        wall_loops: None,
+        infill_pct: None,
+        infill_pattern: "gyroid".into(),
+        project_tag: "m3f".into(),
+        title: None,
+        bed_width_mm: 256.0,
+        bed_depth_mm: 256.0,
+        auto_brim: true,
+        auto_support: true,
+        force_support: None,
+        verify_interop: true,
+        dry_run: false,
+        offline: true,
+    };
+    let mut after_dd = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if !after_dd && a == "--" {
+            after_dd = true;
+            i += 1;
+            continue;
+        }
+        if after_dd {
+            b.inputs.push(PathBuf::from(a));
+            i += 1;
+            continue;
+        }
+        let (k, inline_v) = match a.split_once('=') {
+            Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
+            _ => (a, None),
+        };
+        let take_v = |idx: &mut usize| -> Result<String, CliError> {
+            if let Some(v) = inline_v {
+                Ok(v.to_string())
+            } else {
+                Ok(next_val(args, idx, k, lang, json)?.to_string())
+            }
+        };
+        match k {
+            "-o" | "--output" => b.output = Some(PathBuf::from(take_v(&mut i)?)),
+            "--manifest" => b.manifest = Some(PathBuf::from(take_v(&mut i)?)),
+            "--template" => b.template = Some(PathBuf::from(take_v(&mut i)?)),
+            "--material" => b.material = take_v(&mut i)?,
+            "--stock" => b.stock_key = Some(take_v(&mut i)?),
+            "--bed-type" => b.bed_type = take_v(&mut i)?,
+            "--nozzle" => {
+                let v = take_v(&mut i)?;
+                b.nozzle_diameter_mm = parse_f64_opt(&v, "--nozzle", lang, json)?;
+            }
+            "--layer-height" => {
+                let v = take_v(&mut i)?;
+                b.layer_height_mm = parse_f64_opt(&v, "--layer-height", lang, json)?;
+            }
+            "--wall-loops" => {
+                let v = take_v(&mut i)?;
+                b.wall_loops = Some(parse_usize_opt(&v, "--wall-loops", lang, json)?);
+            }
+            "--infill" => {
+                let v = take_v(&mut i)?;
+                let trimmed = v.trim().trim_end_matches('%');
+                b.infill_pct = Some(parse_usize_opt(trimmed, "--infill", lang, json)?);
+            }
+            "--infill-pattern" => b.infill_pattern = take_v(&mut i)?,
+            "--project-tag" => b.project_tag = take_v(&mut i)?,
+            "--title" => b.title = Some(take_v(&mut i)?),
+            "--plate-size" => {
+                let v = take_v(&mut i)?;
+                let sep = if v.contains('x') { 'x' } else { 'X' };
+                let Some((ws, ds)) = v.split_once(sep) else {
+                    return Err(CliError::invalid_arg(
+                        lang.pick(
+                            &format!("--plate-size 格式应为 WxD (如 256x256), 收到: {v}"),
+                            &format!("--plate-size must be WxD (e.g. 256x256), got: {v}"),
+                        ),
+                        json,
+                    ));
+                };
+                b.bed_width_mm = parse_f64_opt(ws, "--plate-size", lang, json)?;
+                b.bed_depth_mm = parse_f64_opt(ds, "--plate-size", lang, json)?;
+                if b.bed_width_mm < 50.0 || b.bed_depth_mm < 50.0 {
+                    return Err(CliError::invalid_arg(
+                        lang.pick(
+                            "--plate-size 必须 >= 50x50 mm",
+                            "--plate-size must be >= 50x50 mm",
+                        ),
+                        json,
+                    ));
+                }
+            }
+            "--support" => {
+                let v = take_v(&mut i)?.trim().to_ascii_lowercase();
+                match v.as_str() {
+                    "auto" => {
+                        b.auto_support = true;
+                        b.force_support = None;
+                    }
+                    "on" | "yes" | "true" | "1" => {
+                        b.auto_support = true;
+                        b.force_support = Some(true);
+                    }
+                    "off" | "no" | "false" | "0" => {
+                        b.auto_support = false;
+                        b.force_support = Some(false);
+                    }
+                    _ => {
+                        return Err(CliError::invalid_arg(
+                            lang.pick(
+                                &format!("--support 仅支持 auto | on | off, 收到: {v}"),
+                                &format!("--support expects auto | on | off, got: {v}"),
+                            ),
+                            json,
+                        ));
+                    }
+                }
+            }
+            "--no-auto-brim" if inline_v.is_none() => b.auto_brim = false,
+            "--no-verify" if inline_v.is_none() => b.verify_interop = false,
+            "--dry-run" | "--plan" if inline_v.is_none() => b.dry_run = true,
+            "--offline" if inline_v.is_none() => b.offline = true,
+            _ => {
+                if a.starts_with('-') {
+                    return Err(reject_unknown(a, lang, json));
+                }
+                b.inputs.push(PathBuf::from(a));
+            }
+        }
+        i += 1;
+    }
+    if want_help {
+        return Ok(Command::Help(HelpTopic::Build));
+    }
+    if b.inputs.is_empty() && b.manifest.is_none() {
+        return Err(CliError::invalid_arg(
+            lang.pick(
+                "build 需要至少一个 .stl/.3mf 模型文件或 --manifest <spec.json>",
+                "build requires at least one .stl/.3mf model file or --manifest <spec.json>",
+            ),
+            json,
+        ));
+    }
+    if !b.dry_run && b.output.is_none() {
+        return Err(CliError::invalid_arg(
+            lang.pick(
+                "请用 -o <out.bambu.3mf> 指定输出路径 (或加 --dry-run 仅预览方案)",
+                "specify output path with -o <out.bambu.3mf> (or pass --dry-run to preview)",
+            ),
+            json,
+        ));
+    }
+    Ok(Command::Build(b))
 }
 
 fn parse_record_sub(

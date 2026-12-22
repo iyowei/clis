@@ -1,37 +1,55 @@
-//! `m3f doctor` diagnostics: pure-Rust status, cross-platform paths, and
-//! Bambu Studio CLI Stage-2 readiness check.
+//! `m3f doctor` diagnostics: built-in engine status, cross-platform paths,
+//! bounded cache health, and optional Bambu Studio real-slicer readiness.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::cache_policy::{
+    CacheStats, format_bytes_human, format_duration_human, inspect_cache, resolve_cache_policy,
+};
 use crate::cli::help::VERSION;
+use crate::cli::ui::{
+    gauge_bar, header_lines, hint_line, kv_line, neutral_line, ok_line, pad_end_display, paint,
+    warn_line,
+};
 use crate::gcode::cache::resolve_slice_cache_dir;
 use crate::gcode::runner::{SlicerProbeResult, probe_bambu_slicer};
-use crate::i18n::{Lang, config_dir, lang_config_path};
+use crate::i18n::{Lang, config_dir, lang_config_path, stdout_allows_color};
+use crate::physics::ambient::default_ambient_cache_path;
 
 pub struct DoctorReport {
     pub slicer: SlicerProbeResult,
     pub cache_dir: String,
     pub config_dir: String,
     pub lang_config: String,
+    pub cache_stats: CacheStats,
+    pub cpu_cores: usize,
 }
 
 #[must_use]
 pub fn collect_doctor(slicer_bin: Option<&Path>) -> DoctorReport {
     let slicer = probe_bambu_slicer(slicer_bin);
-    let cache = resolve_slice_cache_dir(Path::new("."));
+    let cache_dir_path = resolve_slice_cache_dir(Path::new("."));
+    let ambient_path = default_ambient_cache_path();
+    let policy = resolve_cache_policy(None);
+    let cache_stats = inspect_cache(&cache_dir_path, ambient_path.as_deref(), &policy);
     let cfg = config_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "<unavailable>".into());
     let lcfg = lang_config_path()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "<unavailable>".into());
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     DoctorReport {
         slicer,
-        cache_dir: cache.display().to_string(),
+        cache_dir: cache_dir_path.display().to_string(),
         config_dir: cfg,
         lang_config: lcfg,
+        cache_stats,
+        cpu_cores,
     }
 }
 
@@ -42,6 +60,7 @@ pub fn doctor_to_json(rep: &DoctorReport) -> Value {
         "version": VERSION,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "cpu_cores": rep.cpu_cores,
         "pure_rust": true,
         "unsafe_code": "forbidden",
         "stage1_static_ready": true,
@@ -54,6 +73,7 @@ pub fn doctor_to_json(rep: &DoctorReport) -> Value {
             "version": rep.slicer.version,
             "install_hint": rep.slicer.install_hint,
         },
+        "cache": rep.cache_stats,
         "paths": {
             "config_dir": rep.config_dir,
             "lang_config": rep.lang_config,
@@ -63,52 +83,152 @@ pub fn doctor_to_json(rep: &DoctorReport) -> Value {
             "M3F_LANG": std::env::var("M3F_LANG").ok(),
             "M3F_SLICER_BIN": std::env::var("M3F_SLICER_BIN").ok(),
             "M3F_CACHE_DIR": std::env::var("M3F_CACHE_DIR").ok(),
+            "M3F_CACHE_TTL": std::env::var("M3F_CACHE_TTL").ok(),
+            "M3F_CACHE_MAX_MB": std::env::var("M3F_CACHE_MAX_MB").ok(),
         },
     })
 }
 
 #[must_use]
 pub fn format_doctor_text(rep: &DoctorReport, lang: Lang) -> String {
-    let mut lines = Vec::new();
+    format_doctor_text_colored(rep, lang, stdout_allows_color())
+}
+
+#[must_use]
+pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -> String {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
+    let title = lang.pick("环境诊断", "Environment Health");
+    let right = format!("v{VERSION} · {os}/{arch} · {} cores", rep.cpu_cores);
+    let mut lines = header_lines(title, &right, None, color, lang);
+
+    let ttl_str = format_duration_human(rep.cache_stats.ttl_secs, lang);
+    let used_str = format_bytes_human(rep.cache_stats.total_bytes);
+    let cap_str = if rep.cache_stats.max_size_mb == 0 {
+        lang.pick("不限", "unlimited").to_string()
+    } else {
+        format_bytes_human(rep.cache_stats.max_size_mb.saturating_mul(1024 * 1024))
+    };
+    let ratio = if rep.cache_stats.max_size_mb > 0 {
+        (rep.cache_stats.total_bytes as f64) / ((rep.cache_stats.max_size_mb * 1024 * 1024) as f64)
+    } else {
+        0.0
+    };
+    let bar = gauge_bar(ratio, 10, color);
+
     match lang {
-        Lang::En => {
-            lines.push(format!("m3f doctor ({VERSION}, {os}/{arch})"));
-            lines.push(
-                "  [OK] Core engine: 100% pure Rust (#![forbid(unsafe_code)], zero lib3mf/Python)"
-                    .into(),
-            );
-            lines.push("  [OK] Stage-1 static audit, physics solvers & 3MF interop: ready".into());
-            if rep.slicer.found {
-                let p = rep
-                    .slicer
-                    .path
-                    .as_ref()
-                    .map(|x| x.display().to_string())
-                    .unwrap_or_default();
-                let v = if rep.slicer.version.is_empty() {
-                    "unknown"
-                } else {
-                    rep.slicer.version.as_str()
-                };
-                lines.push(format!("  [OK] Stage-2 Bambu Studio CLI: {p} ({v})"));
-            } else {
-                lines.push(
-                    "  [MISSING] Stage-2 Bambu Studio CLI: not found (Stage-2 fails closed)".into(),
-                );
-                lines.push(format!("            Install: {}", rep.slicer.install_hint));
-            }
-            lines.push(format!("  Config dir : {}", rep.config_dir));
-            lines.push(format!("  Cache dir  : {}", rep.cache_dir));
-        }
         Lang::Zh => {
-            lines.push(format!("m3f doctor ({VERSION}, {os}/{arch})"));
-            lines.push(
-                "  [就绪] 核心引擎: 100% 纯 Rust (#![forbid(unsafe_code)], 零 lib3mf / 零 Python)"
-                    .into(),
-            );
-            lines.push("  [就绪] Stage-1 静态体检、物理求解器与 3MF 互通校验: 可用".into());
+            lines.push(ok_line(
+                &format!(
+                    "{}  {}",
+                    paint(&pad_end_display("内置核心引擎", 18), "1", color),
+                    paint(
+                        "纯原生运行 · 免 Python / 零外部动态库 / 内存安全",
+                        "2",
+                        color
+                    )
+                ),
+                color,
+            ));
+            lines.push(ok_line(
+                &format!(
+                    "{}  {}",
+                    paint(&pad_end_display("模型生成与静态检查", 18), "1", color),
+                    paint(
+                        "3MF 生成、双端规范、流形检查与 FDM 物理求解全部就绪",
+                        "2",
+                        color
+                    )
+                ),
+                color,
+            ));
+            if rep.slicer.found {
+                let p = rep
+                    .slicer
+                    .path
+                    .as_ref()
+                    .map(|x| x.display().to_string())
+                    .unwrap_or_default();
+                let v = if rep.slicer.version.is_empty() {
+                    "版本未知"
+                } else {
+                    rep.slicer.version.as_str()
+                };
+                lines.push(ok_line(
+                    &format!(
+                        "{}  {} {}",
+                        paint(&pad_end_display("Bambu 真实切片器", 18), "1", color),
+                        paint(v, "36", color),
+                        paint(&format!("({p})"), "2", color)
+                    ),
+                    color,
+                ));
+            } else {
+                lines.push(warn_line(
+                    "Bambu Studio 切片器未安装 (仅影响 --with-cli / roundtrip 真实切片检查, 不会静默跳过)",
+                    color,
+                ));
+                lines.push(hint_line(
+                    &format!("安装方式: {}", rep.slicer.install_hint),
+                    color,
+                ));
+            }
+
+            lines.push(String::new());
+            let lw = 10;
+            lines.push(kv_line(
+                "缓存状态",
+                &format!(
+                    "{bar} {used_str} / {cap_str} ({} 条, 有效期 {ttl_str})",
+                    rep.cache_stats.entry_count
+                ),
+                lw,
+                color,
+            ));
+            lines.push(kv_line("缓存目录", &rep.cache_dir, lw, color));
+            lines.push(kv_line("配置目录", &rep.config_dir, lw, color));
+            lines.push(String::new());
+            if rep.cache_stats.expired_count > 0 {
+                lines.push(warn_line(
+                    &format!(
+                        "发现 {} 条过期缓存 ({}) · 运行 m3f cache clean --expired-only 清理",
+                        rep.cache_stats.expired_count,
+                        format_bytes_human(rep.cache_stats.expired_bytes)
+                    ),
+                    color,
+                ));
+            } else {
+                lines.push(neutral_line(
+                    "调整缓存有效期: m3f cache ttl 14d · 查看详情: m3f cache",
+                    color,
+                ));
+            }
+        }
+        Lang::En => {
+            lines.push(ok_line(
+                &format!(
+                    "{}  {}",
+                    paint(&pad_end_display("Built-in Engine", 22), "1", color),
+                    paint(
+                        "Native binary · zero Python / external libraries · memory-safe",
+                        "2",
+                        color
+                    )
+                ),
+                color,
+            ));
+            lines.push(ok_line(
+                &format!(
+                    "{}  {}",
+                    paint(&pad_end_display("Build & Static Checks", 22), "1", color),
+                    paint(
+                        "3MF builder, Shapr3D/Bambu spec check & physics solvers ready",
+                        "2",
+                        color
+                    )
+                ),
+                color,
+            ));
             if rep.slicer.found {
                 let p = rep
                     .slicer
@@ -121,17 +241,58 @@ pub fn format_doctor_text(rep: &DoctorReport, lang: Lang) -> String {
                 } else {
                     rep.slicer.version.as_str()
                 };
-                lines.push(format!("  [就绪] Stage-2 Bambu Studio CLI: {p} ({v})"));
+                lines.push(ok_line(
+                    &format!(
+                        "{}  {} {}",
+                        paint(&pad_end_display("Bambu Studio Slicer", 22), "1", color),
+                        paint(v, "36", color),
+                        paint(&format!("({p})"), "2", color)
+                    ),
+                    color,
+                ));
             } else {
-                lines.push(
-                    "  [缺失] Stage-2 Bambu Studio CLI: 未检测到 (Stage-2 将严格 fail-closed)"
-                        .into(),
-                );
-                lines.push(format!("         安装引导: {}", rep.slicer.install_hint));
+                lines.push(warn_line(
+                    "Bambu Studio slicer not found (needed only for --with-cli / roundtrip; never silently skipped)",
+                    color,
+                ));
+                lines.push(hint_line(
+                    &format!("Install: {}", rep.slicer.install_hint),
+                    color,
+                ));
             }
-            lines.push(format!("  配置目录: {}", rep.config_dir));
-            lines.push(format!("  缓存目录: {}", rep.cache_dir));
+
+            lines.push(String::new());
+            let lw = 11;
+            lines.push(kv_line(
+                "Cache",
+                &format!(
+                    "{bar} {used_str} / {cap_str} ({} items, TTL {ttl_str})",
+                    rep.cache_stats.entry_count
+                ),
+                lw,
+                color,
+            ));
+            lines.push(kv_line("Cache dir", &rep.cache_dir, lw, color));
+            lines.push(kv_line("Config dir", &rep.config_dir, lw, color));
+            lines.push(String::new());
+            if rep.cache_stats.expired_count > 0 {
+                lines.push(warn_line(
+                    &format!(
+                        "{} expired cache items ({}) · run 'm3f cache clean --expired-only'",
+                        rep.cache_stats.expired_count,
+                        format_bytes_human(rep.cache_stats.expired_bytes)
+                    ),
+                    color,
+                ));
+            } else {
+                lines.push(neutral_line(
+                    "Tune expiration: 'm3f cache ttl 14d' · Inspect details: 'm3f cache'",
+                    color,
+                ));
+            }
         }
     }
+
+    lines.push(String::new());
     lines.join("\n")
 }

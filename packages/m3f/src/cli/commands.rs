@@ -1,25 +1,46 @@
 //! Subcommand execution layer wiring pure-Rust audit, interop, roundtrip, receipt,
 //! physics solvers, ledger recording, materials catalog, doctor & lang commands.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use rayon::prelude::*;
 use serde_json::{Value, json};
 
-use crate::archive::interop::{InteropCheckOptions, audit_3mf_interop};
-use crate::cli::args::{AuditArgs, CliError, Command, ParsedCli, RecordArgs, SolveArgs};
+use crate::archive::interop::{
+    InteropCheckOptions, MAX_3MF_UNCOMPRESSED_BYTES_DEFAULT, audit_3mf_interop,
+};
+use crate::builder::analyze::BuildOptions;
+use crate::builder::build_3mf_from_files;
+use crate::cache_policy::{
+    DEFAULT_CACHE_MAX_MB, DEFAULT_CACHE_TTL_SECS, format_bytes_human, format_duration_human,
+    inspect_cache, prune_cache, read_cache_config, resolve_cache_policy, write_cache_config,
+};
+use crate::cli::args::{
+    AuditArgs, BuildArgs, CacheAction, CacheArgs, CliError, Command, ParsedCli, RecordArgs,
+    SolveArgs,
+};
 use crate::cli::doctor::{collect_doctor, doctor_to_json, format_doctor_text};
-use crate::cli::help::{VERSION, render_help};
+use crate::cli::help::{VERSION, render_help, render_help_styled};
+use crate::cli::ui::{
+    fail_line, format_error_block, gauge_bar, header_lines, hint_line, kv_line, neutral_line,
+    ok_line, ok_note_line, pad_end_display, paint, sanitize_cli_text, section_heading,
+    stderr_allows_color, warn_line,
+};
+use crate::gcode::cache::resolve_slice_cache_dir;
 use crate::gcode::receipt::{
     build_slice_audit_receipt, verify_slice_audit_receipt, write_slice_audit_receipt,
 };
 use crate::gcode::runner::{
-    DEFAULT_ROUNDTRIP_IGNORE_PREFIXES, audit_bambu_3mf_with_cli_opts, audit_bambu_config_roundtrip,
+    DEFAULT_ROUNDTRIP_IGNORE_PREFIXES, audit_bambu_3mf_with_cli_ttl, audit_bambu_config_roundtrip,
 };
 use crate::i18n::{
     Lang, LangPref, lang_config_path, localize_json_for_lang, localize_message,
-    resolve_lang_detail, save_lang_pref,
+    resolve_lang_detail, save_lang_pref, stdout_allows_color,
 };
-use crate::physics::ambient::{AmbientEnvironment, fetch_or_resolve_ambient_environment};
+use crate::physics::ambient::{
+    AmbientEnvironment, default_ambient_cache_path, fetch_or_resolve_ambient_environment,
+};
 use crate::physics::ilf_buildup::{
     InitialLayerFlowParams, derive_scarf_physics_closed_form, solve_anti_buildup_process_budget,
     solve_initial_layer_flow,
@@ -78,12 +99,13 @@ impl ExecOutput {
 
     #[must_use]
     pub fn err(code: &str, message: &str, exit_code: i32, json_mode: bool) -> Self {
+        let clean = sanitize_cli_text(message);
         if json_mode {
             let payload = json!({
                 "ok": false,
                 "error": {
                     "code": code,
-                    "message": message,
+                    "message": clean,
                 }
             });
             Self {
@@ -96,7 +118,7 @@ impl ExecOutput {
             Self {
                 exit_code,
                 stdout: String::new(),
-                stderr: format!("error [{code}]: {message}"),
+                stderr: format_error_block(&clean, stderr_allows_color(), None),
             }
         }
     }
@@ -329,10 +351,11 @@ fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
             }
         }
         Command::Help(topic) => {
-            let help = render_help(*topic, lang);
             if json_mode {
+                let help = render_help(*topic, lang);
                 ExecOutput::ok_json(&json!({ "ok": true, "help": help }), 0)
             } else {
+                let help = render_help_styled(*topic, lang, stdout_allows_color());
                 ExecOutput::ok_text(help.trim_end_matches('\n').to_string())
             }
         }
@@ -347,9 +370,9 @@ fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
         }
         Command::Materials => run_materials(lang, json_mode),
         Command::Interop {
-            file,
+            files,
             max_uncompressed_mb,
-        } => run_interop(file, *max_uncompressed_mb, lang, json_mode),
+        } => run_interop(files, *max_uncompressed_mb, lang, json_mode),
         Command::Roundtrip {
             file,
             plate,
@@ -383,6 +406,8 @@ fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
             json_mode,
         ),
         Command::Audit(a) => run_audit(a, parsed.jobs, lang, json_mode),
+        Command::Build(b) => run_build(b, lang, json_mode),
+        Command::Cache(c) => run_cache(c, lang, json_mode),
         Command::Record(r) => run_record(r, lang, json_mode),
         Command::Solve(s) => run_solve(s, lang, json_mode),
     }
@@ -408,21 +433,34 @@ fn run_lang(cli_override: Option<LangPref>, set: Option<LangPref>, json_mode: bo
                 0,
             );
         }
-        let msg = match after.locale {
-            Lang::En => format!(
-                "Saved language preference: {} (effective: {}, source: {})",
-                pref.as_str(),
-                after.locale.as_str(),
-                after.source.as_str()
-            ),
-            Lang::Zh => format!(
-                "已保存语言偏好: {} (当前生效: {}, 来源: {})",
-                pref.as_str(),
-                after.locale.as_str(),
-                after.source.as_str()
-            ),
-        };
-        return ExecOutput::ok_text(msg);
+        let color = stdout_allows_color();
+        let mut lines = header_lines(
+            after.locale.pick("显示语言", "Display Language"),
+            after.locale.as_str(),
+            Some(&paint(after.locale.as_str(), "36", color)),
+            color,
+            after.locale,
+        );
+        lines.push(ok_line(
+            &match after.locale {
+                Lang::En => format!(
+                    "Saved language preference: {} (active: {}, source: {})",
+                    paint(pref.as_str(), "1", color),
+                    after.locale.as_str(),
+                    after.source.as_str()
+                ),
+                Lang::Zh => format!(
+                    "已保存语言偏好: {} (当前生效: {}, 来源: {})",
+                    paint(pref.as_str(), "1", color),
+                    after.locale.as_str(),
+                    after.source.as_str()
+                ),
+            },
+            color,
+        ));
+        lines.push(neutral_line(&saved_path.display().to_string(), color));
+        lines.push(String::new());
+        return ExecOutput::ok_text(lines.join("\n"));
     }
 
     let detail = resolve_lang_detail(cli_override);
@@ -441,21 +479,51 @@ fn run_lang(cli_override: Option<LangPref>, set: Option<LangPref>, json_mode: bo
             0,
         )
     } else {
-        let msg = match detail.locale {
-            Lang::En => format!(
-                "locale: {} (saved: {}, source: {})",
-                detail.locale.as_str(),
-                detail.saved_preference.as_str(),
-                detail.source.as_str()
-            ),
-            Lang::Zh => format!(
-                "当前语言: {} (已保存偏好: {}, 来源: {})",
-                detail.locale.as_str(),
-                detail.saved_preference.as_str(),
-                detail.source.as_str()
-            ),
+        let color = stdout_allows_color();
+        let mut lines = header_lines(
+            detail.locale.pick("显示语言", "Display Language"),
+            detail.locale.as_str(),
+            Some(&paint(detail.locale.as_str(), "36", color)),
+            color,
+            detail.locale,
+        );
+        let lw = if matches!(detail.locale, Lang::Zh) {
+            10
+        } else {
+            11
         };
-        ExecOutput::ok_text(msg)
+        lines.push(kv_line(
+            detail.locale.pick("当前生效", "Active"),
+            &format!(
+                "{} {}",
+                paint(detail.locale.as_str(), "1", color),
+                paint(&format!("({})", detail.source.as_str()), "2", color)
+            ),
+            lw,
+            color,
+        ));
+        lines.push(kv_line(
+            detail.locale.pick("已存偏好", "Saved"),
+            detail.saved_preference.as_str(),
+            lw,
+            color,
+        ));
+        lines.push(kv_line(
+            detail.locale.pick("配置文件", "Config"),
+            &cfg_path,
+            lw,
+            color,
+        ));
+        lines.push(String::new());
+        lines.push(neutral_line(
+            detail.locale.pick(
+                "切换语言: m3f lang zh | m3f lang en | m3f lang system",
+                "Switch language: m3f lang en | m3f lang zh | m3f lang system",
+            ),
+            color,
+        ));
+        lines.push(String::new());
+        ExecOutput::ok_text(lines.join("\n"))
     }
 }
 
@@ -515,111 +583,344 @@ fn run_materials(lang: Lang, json_mode: bool) -> ExecOutput {
         );
     }
 
-    let mut lines = Vec::new();
-    match lang {
-        Lang::En => {
-            lines.push(format!(
-                "Built-in FDM Material Profiles ({} materials, {} plates, {} stock):",
-                profiles.len(),
-                BUILD_PLATE_PROFILES.len(),
-                FILAMENT_STOCK_CATALOG.len()
-            ));
-            lines.push(format!(
-                "  {:<16} {:>7} {:>12} {:>8} {:>6} {:>6}",
-                "MATERIAL", "T_REC", "WINDOW(C)", "MVS_0.4", "HDT", "CF/GF"
-            ));
-        }
-        Lang::Zh => {
-            lines.push(format!(
-                "内置 FDM 耗材物理参数库 ({} 种耗材, {} 种热床, {} 卷实库):",
-                profiles.len(),
-                BUILD_PLATE_PROFILES.len(),
-                FILAMENT_STOCK_CATALOG.len()
-            ));
-            lines.push(format!(
-                "  {:<16} {:>7} {:>12} {:>8} {:>6} {:>6}",
-                "耗材", "推荐温", "窗口(C)", "MVS_0.4", "HDT", "纤维"
-            ));
-        }
-    }
+    let color = stdout_allows_color();
+    let right = format!(
+        "{} {} · {} {} · {} {}",
+        profiles.len(),
+        lang.pick("种耗材", "materials"),
+        BUILD_PLATE_PROFILES.len(),
+        lang.pick("种热床", "plates"),
+        FILAMENT_STOCK_CATALOG.len(),
+        lang.pick("卷实库", "stock")
+    );
+    let mut lines = header_lines(
+        lang.pick("内置耗材与热床库", "Material & Plate Catalog"),
+        &right,
+        None,
+        color,
+        lang,
+    );
+    lines.push(section_heading(
+        lang.pick(
+            "耗材物理参数 (0.4 mm 喷嘴基准)",
+            "Material Thermal & Flow Specs (0.4 mm nozzle)",
+        ),
+        color,
+    ));
+    let hdr = match lang {
+        Lang::Zh => format!(
+            "    {}  {}  {}  {}  {}  {}",
+            pad_end_display("耗材标识", 22),
+            pad_end_display("推荐温", 6),
+            pad_end_display("温度窗口", 11),
+            pad_end_display("流量上限", 9),
+            pad_end_display("热变形", 6),
+            "纤维增强"
+        ),
+        Lang::En => format!(
+            "    {}  {}  {}  {}  {}  {}",
+            pad_end_display("MATERIAL", 22),
+            pad_end_display("TEMP", 6),
+            pad_end_display("WINDOW", 11),
+            pad_end_display("MAX FLOW", 9),
+            pad_end_display("HDT", 6),
+            "FIBER"
+        ),
+    };
+    lines.push(paint(&hdr, "2", color));
     for m in &profiles {
-        let cf = if m.fiber_volume_fraction > 0.0 {
-            "yes"
-        } else {
-            "no"
-        };
+        let name = m.brand_key.as_deref().unwrap_or(&m.material_id);
+        let temp = format!("{:>4.0}°C", m.recommended_temp_c);
+        let win = format!("{:>3.0}..{:<3.0}°C", m.temp_window_c.0, m.temp_window_c.1);
+        let mvs = format!("{:>4.1} mm³/s", m.max_volumetric_speed_04mm);
         let hdt = m
             .hdt_045mpa_c
-            .map(|v| format!("{v:.0}C"))
-            .unwrap_or_else(|| "n/a".into());
-        let name = m.brand_key.as_deref().unwrap_or(&m.material_id);
+            .map(|v| format!("{v:>4.0}°C"))
+            .unwrap_or_else(|| "   -  ".into());
+        let cf = if m.fiber_volume_fraction > 0.0 {
+            paint(lang.pick("硬化嘴", "CF/GF"), "33", color)
+        } else {
+            paint(lang.pick("普通", "no"), "2", color)
+        };
         lines.push(format!(
-            "  {:<22} {:>6.0}C {:>5.0}..{:<5.0} {:>8.1} {:>6} {:>6}",
-            name,
-            m.recommended_temp_c,
-            m.temp_window_c.0,
-            m.temp_window_c.1,
-            m.max_volumetric_speed_04mm,
-            hdt,
-            cf
+            "    {}  {}  {}  {}  {}  {cf}",
+            paint(&pad_end_display(name, 22), "1", color),
+            paint(&pad_end_display(&temp, 6), "36", color),
+            pad_end_display(&win, 11),
+            pad_end_display(&mvs, 9),
+            pad_end_display(&hdt, 6),
         ));
     }
+
+    lines.push(String::new());
+    lines.push(section_heading(
+        lang.pick(
+            "实库耗材 (--stock 可直接选用)",
+            "Stock Spools (usable via --stock)",
+        ),
+        color,
+    ));
+    for s in FILAMENT_STOCK_CATALOG {
+        let label = match lang {
+            Lang::Zh => s.zh_name,
+            Lang::En => s.en_name,
+        };
+        lines.push(format!(
+            "    {}  {}  {}",
+            paint(&pad_end_display(s.key, 24), "36", color),
+            pad_end_display(label, 26),
+            paint(s.color_hex, "2", color)
+        ));
+    }
+    lines.push(String::new());
     ExecOutput::ok_text(lines.join("\n"))
 }
 
-fn run_interop(file: &Path, max_mb: u64, lang: Lang, json_mode: bool) -> ExecOutput {
+fn run_interop(files: &[PathBuf], max_mb: u64, lang: Lang, json_mode: bool) -> ExecOutput {
+    let t0 = Instant::now();
     let opts = InteropCheckOptions {
         max_uncompressed_bytes: max_mb.saturating_mul(1024 * 1024),
         ..InteropCheckOptions::default()
     };
-    let rep = match audit_3mf_interop(file, &opts) {
-        Ok(r) => r,
-        Err(e) => {
-            let (ec, exit) = classify_err_code(&e);
-            return err_for_lang(ec, &e, exit, lang, json_mode);
+
+    // Single-file mode preserves exact backward-compatible JSON envelope
+    if files.len() == 1 {
+        let file = &files[0];
+        let rep = match audit_3mf_interop(file, &opts) {
+            Ok(r) => r,
+            Err(e) => {
+                let (ec, exit) = classify_err_code(&e);
+                return err_for_lang(ec, &e, exit, lang, json_mode);
+            }
+        };
+        let code = if rep.passed { 0 } else { 1 };
+        if json_mode {
+            let mut val = serde_json::to_value(&rep).unwrap_or_else(|_| json!({}));
+            if let Some(m) = val.as_object_mut() {
+                m.insert("ok".into(), json!(true));
+            }
+            return ok_json_for_lang(val, code, lang);
         }
-    };
-    let code = if rep.passed { 0 } else { 1 };
+        let color = stdout_allows_color();
+        let elapsed_ms = t0.elapsed().as_millis();
+        let fname = file
+            .file_name()
+            .map(|s| sanitize_cli_text(&s.to_string_lossy()))
+            .unwrap_or_else(|| sanitize_cli_text(&file.display().to_string()));
+        let badge_plain = if rep.passed {
+            format!("{} · {elapsed_ms} ms", lang.pick("通过", "PASS"))
+        } else {
+            format!(
+                "{} ({}) · {elapsed_ms} ms",
+                lang.pick("未通过", "FAIL"),
+                rep.failures.len()
+            )
+        };
+        let badge_styled = if rep.passed {
+            format!(
+                "{} {}",
+                paint(lang.pick("✓ 通过", "✓ PASS"), "1;32", color),
+                paint(&format!("· {elapsed_ms} ms"), "2", color)
+            )
+        } else {
+            format!(
+                "{} {}",
+                paint(lang.pick("✗ 未通过", "✗ FAIL"), "1;31", color),
+                paint(&format!("· {elapsed_ms} ms"), "2", color)
+            )
+        };
+        let mut lines = header_lines(
+            lang.pick("3MF 规范与互通校验", "3MF Spec & Interop Check"),
+            &badge_plain,
+            Some(&badge_styled),
+            color,
+            lang,
+        );
+        let lw = if matches!(lang, Lang::Zh) { 10 } else { 12 };
+        let ratio = (rep.uncompressed_bytes as f64) / (opts.max_uncompressed_bytes.max(1) as f64);
+        let bar = gauge_bar(ratio, 10, color);
+        lines.push(kv_line(lang.pick("目标文件", "Archive"), &fname, lw, color));
+        lines.push(kv_line(
+            lang.pick("体积边界", "Size Budget"),
+            &format!(
+                "{bar} {} {} / {} {}",
+                format_bytes_human(rep.uncompressed_bytes),
+                paint(
+                    &format!("(ZIP {})", format_bytes_human(rep.compressed_bytes as u64)),
+                    "2",
+                    color
+                ),
+                format_bytes_human(opts.max_uncompressed_bytes),
+                paint(lang.pick("上限", "cap"), "2", color)
+            ),
+            lw,
+            color,
+        ));
+        lines.push(kv_line(
+            lang.pick("网格规模", "Geometry"),
+            &format!(
+                "{} {} · {} {} · {} {} · {} {}",
+                rep.build_item_count,
+                lang.pick("件", "items"),
+                rep.mesh_object_count,
+                lang.pick("网格", "meshes"),
+                rep.total_vertices,
+                lang.pick("顶点", "verts"),
+                rep.total_triangles,
+                lang.pick("三角面", "tris")
+            ),
+            lw,
+            color,
+        ));
+        if rep.passed {
+            lines.push(String::new());
+            lines.push(ok_note_line(
+                lang.pick(
+                    "Shapr3D 与 Bambu Studio 双端 3MF 1.3 规范、OPC 关系与水密流形全部通过",
+                    "Passed 3MF Core 1.3, OPC relationships, and watertight manifold checks (Shapr3D & Bambu)",
+                ),
+                color,
+            ));
+        } else {
+            lines.push(String::new());
+            for f in &rep.failures {
+                lines.push(fail_line(
+                    &sanitize_cli_text(&localize_message(f, lang)),
+                    color,
+                ));
+            }
+        }
+        for w in &rep.strict_3mf_warnings {
+            lines.push(warn_line(
+                &sanitize_cli_text(&localize_message(w, lang)),
+                color,
+            ));
+        }
+        lines.push(String::new());
+        return ExecOutput {
+            exit_code: code,
+            stdout: lines.join("\n"),
+            stderr: String::new(),
+        };
+    }
+
+    // Multi-file parallel batch mode across all CPU cores (deterministic input order)
+    let results: Vec<(
+        PathBuf,
+        Result<crate::archive::interop::ThreeMFInteropReport, String>,
+    )> = files
+        .par_iter()
+        .map(|f| (f.clone(), audit_3mf_interop(f, &opts)))
+        .collect();
+    let passed_count = results
+        .iter()
+        .filter(|(_, r)| r.as_ref().is_ok_and(|x| x.passed))
+        .count();
+    let failed_count = results.len() - passed_count;
+    let all_passed = failed_count == 0;
+    let code = if all_passed { 0 } else { 1 };
+    let elapsed_ms = t0.elapsed().as_millis();
+
     if json_mode {
-        let mut val = serde_json::to_value(&rep).unwrap_or_else(|_| json!({}));
-        if let Some(m) = val.as_object_mut() {
-            m.insert("ok".into(), json!(true));
+        let items: Vec<Value> = results
+            .iter()
+            .map(|(f, res)| match res {
+                Ok(rep) => serde_json::to_value(rep).unwrap_or_else(|_| json!({})),
+                Err(e) => json!({
+                    "archive_path": f.display().to_string(),
+                    "passed": false,
+                    "failures": [e],
+                }),
+            })
+            .collect();
+        return ok_json_for_lang(
+            json!({
+                "ok": true,
+                "batch": true,
+                "passed": all_passed,
+                "total": results.len(),
+                "passed_count": passed_count,
+                "failed_count": failed_count,
+                "results": items,
+            }),
+            code,
+            lang,
+        );
+    }
+
+    let color = stdout_allows_color();
+    let right_plain = format!("{passed_count}/{} · {elapsed_ms} ms", results.len());
+    let right_styled = format!(
+        "{} {}",
+        paint(
+            &format!("{passed_count}/{}", results.len()),
+            if all_passed { "1;32" } else { "1;31" },
+            color
+        ),
+        paint(&format!("· {elapsed_ms} ms"), "2", color)
+    );
+    let mut lines = header_lines(
+        lang.pick("3MF 批量互通校验", "3MF Batch Interop Check"),
+        &right_plain,
+        Some(&right_styled),
+        color,
+        lang,
+    );
+    for (f, res) in &results {
+        let fname = f
+            .file_name()
+            .map(|s| sanitize_cli_text(&s.to_string_lossy()))
+            .unwrap_or_else(|| sanitize_cli_text(&f.display().to_string()));
+        match res {
+            Ok(rep) if rep.passed => {
+                lines.push(ok_line(
+                    &format!(
+                        "{}  {}",
+                        paint(&pad_end_display(&fname, 34), "1", color),
+                        paint(
+                            &format!(
+                                "{} · {} {}",
+                                format_bytes_human(rep.uncompressed_bytes),
+                                rep.total_triangles,
+                                lang.pick("三角面", "tris")
+                            ),
+                            "2",
+                            color
+                        )
+                    ),
+                    color,
+                ));
+            }
+            Ok(rep) => {
+                lines.push(fail_line(
+                    &format!(
+                        "{}  {} {}",
+                        paint(&pad_end_display(&fname, 34), "1", color),
+                        rep.failures.len(),
+                        lang.pick("项违规", "issues")
+                    ),
+                    color,
+                ));
+                for fail_msg in rep.failures.iter().take(3) {
+                    lines.push(hint_line(
+                        &sanitize_cli_text(&localize_message(fail_msg, lang)),
+                        color,
+                    ));
+                }
+            }
+            Err(e) => {
+                lines.push(fail_line(
+                    &format!(
+                        "{}  {}",
+                        paint(&pad_end_display(&fname, 34), "1", color),
+                        sanitize_cli_text(&localize_message(e, lang))
+                    ),
+                    color,
+                ));
+            }
         }
-        return ok_json_for_lang(val, code, lang);
     }
-    let mut lines = Vec::new();
-    match lang {
-        Lang::En => {
-            lines.push(format!(
-                "[interop:{}] {} (items={}, meshes={}, vertices={}, triangles={}, failures={})",
-                if rep.passed { "PASS" } else { "FAIL" },
-                file.display(),
-                rep.build_item_count,
-                rep.mesh_object_count,
-                rep.total_vertices,
-                rep.total_triangles,
-                rep.failures.len()
-            ));
-        }
-        Lang::Zh => {
-            lines.push(format!(
-                "[互通校验:{}] {} (项={}, 网格={}, 顶点={}, 三角={}, 失败={})",
-                if rep.passed { "PASS" } else { "FAIL" },
-                file.display(),
-                rep.build_item_count,
-                rep.mesh_object_count,
-                rep.total_vertices,
-                rep.total_triangles,
-                rep.failures.len()
-            ));
-        }
-    }
-    for f in &rep.failures {
-        lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
-    }
-    for w in &rep.strict_3mf_warnings {
-        lines.push(format!("  [WARN] {}", localize_message(w, lang)));
-    }
+    lines.push(String::new());
     ExecOutput {
         exit_code: code,
         stdout: lines.join("\n"),
@@ -660,30 +961,59 @@ fn run_roundtrip(
                 }
                 return ok_json_for_lang(val, code, lang);
             }
-            let mut lines = Vec::new();
-            match lang {
-                Lang::En => lines.push(format!(
-                    "[roundtrip:{}] {} plate {} (replaced={}, dropped={}, added={})",
-                    if rep.passed { "PASS" } else { "FAIL" },
-                    file.display(),
+            let color = stdout_allows_color();
+            let fname = file
+                .file_name()
+                .map(|s| sanitize_cli_text(&s.to_string_lossy()))
+                .unwrap_or_else(|| sanitize_cli_text(&file.display().to_string()));
+            let badge_plain = lang.pick(
+                if rep.passed { "通过" } else { "漂移" },
+                if rep.passed { "PASS" } else { "DRIFT" },
+            );
+            let badge_styled = paint(
+                if rep.passed {
+                    lang.pick("✓ 通过", "✓ PASS")
+                } else {
+                    lang.pick("✗ 检出漂移", "✗ DRIFT")
+                },
+                if rep.passed { "1;32" } else { "1;31" },
+                color,
+            );
+            let mut lines = header_lines(
+                lang.pick("Bambu 配置往返保真校验", "Bambu Config Roundtrip Check"),
+                badge_plain,
+                Some(&badge_styled),
+                color,
+                lang,
+            );
+            let lw = if matches!(lang, Lang::Zh) { 10 } else { 11 };
+            lines.push(kv_line(lang.pick("目标文件", "Archive"), &fname, lw, color));
+            lines.push(kv_line(
+                lang.pick("校验结果", "Diff"),
+                &format!(
+                    "{} {} · {}={} · {}={} · {}={}",
+                    lang.pick("盘", "plate"),
                     rep.plate_id,
+                    lang.pick("被替换", "replaced"),
                     rep.replaced_keys.len(),
+                    lang.pick("被丢弃", "dropped"),
                     rep.dropped_keys.len(),
+                    lang.pick("新增", "added"),
                     rep.added_keys.len()
-                )),
-                Lang::Zh => lines.push(format!(
-                    "[配置往返:{}] {} 盘 {} (被替换={}, 被丢弃={}, 新增={})",
-                    if rep.passed { "PASS" } else { "FAIL" },
-                    file.display(),
-                    rep.plate_id,
-                    rep.replaced_keys.len(),
-                    rep.dropped_keys.len(),
-                    rep.added_keys.len()
-                )),
+                ),
+                lw,
+                color,
+            ));
+            if !rep.failures.is_empty() {
+                lines.push(String::new());
+                for f in &rep.failures {
+                    lines.push(fail_line(
+                        &sanitize_cli_text(&localize_message(f, lang)),
+                        color,
+                    ));
+                }
             }
-            for f in &rep.failures {
-                lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
-            }
+            lines.push(String::new());
             ExecOutput {
                 exit_code: code,
                 stdout: lines.join("\n"),
@@ -749,28 +1079,57 @@ fn run_receipt_verify(
             lang,
         );
     }
-    let mut lines = Vec::new();
-    match lang {
-        Lang::En => lines.push(format!(
-            "[receipt:{}] {} <- {} (plates={}, failures={})",
-            if vr.passed { "PASS" } else { "FAIL" },
-            file.display(),
-            receipt.display(),
+    let color = stdout_allows_color();
+    let badge_styled = paint(
+        if vr.passed {
+            lang.pick("✓ 一致", "✓ VERIFIED")
+        } else {
+            lang.pick("✗ 失配", "✗ MISMATCH")
+        },
+        if vr.passed { "1;32" } else { "1;31" },
+        color,
+    );
+    let mut lines = header_lines(
+        lang.pick("切片回执核验", "Slice Receipt Verification"),
+        if vr.passed { "VERIFIED" } else { "MISMATCH" },
+        Some(&badge_styled),
+        color,
+        lang,
+    );
+    let lw = if matches!(lang, Lang::Zh) { 10 } else { 11 };
+    lines.push(kv_line(
+        lang.pick("目标 3MF", "Archive"),
+        &sanitize_cli_text(&file.display().to_string()),
+        lw,
+        color,
+    ));
+    lines.push(kv_line(
+        lang.pick("回执文件", "Receipt"),
+        &sanitize_cli_text(&receipt.display().to_string()),
+        lw,
+        color,
+    ));
+    let sha_short = &vr.archive_sha256[..vr.archive_sha256.len().min(16)];
+    lines.push(kv_line(
+        lang.pick("指纹 / 盘数", "Fingerprint"),
+        &format!(
+            "{sha_short}... · {} {}",
             vr.plates.len(),
-            vr.failures.len()
-        )),
-        Lang::Zh => lines.push(format!(
-            "[切片回执:{}] {} <- {} (盘数={}, 失败={})",
-            if vr.passed { "PASS" } else { "FAIL" },
-            file.display(),
-            receipt.display(),
-            vr.plates.len(),
-            vr.failures.len()
-        )),
+            lang.pick("盘", "plates")
+        ),
+        lw,
+        color,
+    ));
+    if !vr.failures.is_empty() {
+        lines.push(String::new());
+        for f in &vr.failures {
+            lines.push(fail_line(
+                &sanitize_cli_text(&localize_message(f, lang)),
+                color,
+            ));
+        }
     }
-    for f in &vr.failures {
-        lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
-    }
+    lines.push(String::new());
     ExecOutput {
         exit_code: code,
         stdout: lines.join("\n"),
@@ -853,6 +1212,169 @@ fn resolve_policy_for_audit(
 }
 
 fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> ExecOutput {
+    if args.files.len() > 1 {
+        return run_audit_batch(args, jobs, lang, json_mode);
+    }
+    let file = &args.files[0];
+    run_audit_single(file, args, jobs, lang, json_mode)
+}
+
+fn run_audit_batch(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> ExecOutput {
+    let t0 = Instant::now();
+    // Run every file concurrently across all CPU cores (deterministic input order preserved)
+    let per_file: Vec<(PathBuf, ExecOutput)> = args
+        .files
+        .par_iter()
+        .map(|f| (f.clone(), run_audit_single(f, args, jobs, lang, true)))
+        .collect();
+
+    let mut worst_exit = 0_i32;
+    let mut passed_count = 0usize;
+    let mut results_json = Vec::with_capacity(per_file.len());
+    for (f, out) in &per_file {
+        if out.exit_code == 0 {
+            passed_count += 1;
+        } else if worst_exit == 0 || out.exit_code == 4 || (worst_exit != 4 && out.exit_code == 1) {
+            worst_exit = out.exit_code;
+        }
+        let raw_txt = if !out.stdout.is_empty() {
+            &out.stdout
+        } else {
+            &out.stderr
+        };
+        let mut parsed: Value = serde_json::from_str(raw_txt).unwrap_or_else(|_| {
+            json!({
+                "ok": false,
+                "archive_path": f.display().to_string(),
+                "exit_code": out.exit_code,
+            })
+        });
+        if let Some(m) = parsed.as_object_mut() {
+            m.entry("archive_path".to_string())
+                .or_insert_with(|| json!(f.display().to_string()));
+            m.insert("exit_code".into(), json!(out.exit_code));
+        }
+        results_json.push(parsed);
+    }
+
+    let failed_count = per_file.len() - passed_count;
+    let all_passed = failed_count == 0;
+    let elapsed_ms = t0.elapsed().as_millis();
+
+    if json_mode {
+        return ok_json_for_lang(
+            json!({
+                "ok": true,
+                "batch": true,
+                "passed": all_passed,
+                "total": per_file.len(),
+                "passed_count": passed_count,
+                "failed_count": failed_count,
+                "results": results_json,
+            }),
+            worst_exit,
+            lang,
+        );
+    }
+
+    let color = stdout_allows_color();
+    let right_plain = format!("{passed_count}/{} · {elapsed_ms} ms", per_file.len());
+    let right_styled = format!(
+        "{} {}",
+        paint(
+            &format!("{passed_count}/{}", per_file.len()),
+            if all_passed { "1;32" } else { "1;31" },
+            color
+        ),
+        paint(&format!("· {elapsed_ms} ms"), "2", color)
+    );
+    let mut lines = header_lines(
+        lang.pick("3MF 批量工艺审计", "3MF Batch Process Audit"),
+        &right_plain,
+        Some(&right_styled),
+        color,
+        lang,
+    );
+
+    for ((f, out), val) in per_file.iter().zip(results_json.iter()) {
+        let fname = f
+            .file_name()
+            .map(|s| sanitize_cli_text(&s.to_string_lossy()))
+            .unwrap_or_else(|| sanitize_cli_text(&f.display().to_string()));
+        let n_fail = val["failures"].as_array().map(Vec::len).unwrap_or(0);
+        let n_prereq = val["missing_prerequisites"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0);
+        if out.exit_code == 0 {
+            lines.push(ok_line(
+                &format!(
+                    "{}  {}",
+                    paint(&pad_end_display(&fname, 34), "1", color),
+                    paint(lang.pick("通过", "PASS"), "32", color)
+                ),
+                color,
+            ));
+        } else if out.exit_code == 3 {
+            lines.push(warn_line(
+                &format!(
+                    "{}  {} {}",
+                    pad_end_display(&fname, 34),
+                    n_prereq,
+                    lang.pick("项前置前提待确认", "prerequisites needed")
+                ),
+                color,
+            ));
+        } else if out.exit_code == 2 {
+            lines.push(warn_line(
+                &format!(
+                    "{}  {}",
+                    pad_end_display(&fname, 34),
+                    lang.pick("试打放行 (未校准)", "Provisional pass (uncalibrated)")
+                ),
+                color,
+            ));
+        } else {
+            let err_msg = val["error"]["message"].as_str();
+            let detail = match err_msg {
+                Some(m) => sanitize_cli_text(m),
+                None => format!("{n_fail} {}", lang.pick("项问题", "issues")),
+            };
+            lines.push(fail_line(
+                &format!(
+                    "{}  {detail}",
+                    paint(&pad_end_display(&fname, 34), "1", color)
+                ),
+                color,
+            ));
+            if let Some(arr) = val["failures"].as_array() {
+                for f_item in arr.iter().take(2) {
+                    if let Some(s) = f_item.as_str() {
+                        lines.push(hint_line(
+                            &sanitize_cli_text(&localize_message(s, lang)),
+                            color,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    lines.push(String::new());
+    ExecOutput {
+        exit_code: worst_exit,
+        stdout: lines.join("\n"),
+        stderr: String::new(),
+    }
+}
+
+fn run_audit_single(
+    file: &Path,
+    args: &AuditArgs,
+    jobs: usize,
+    lang: Lang,
+    json_mode: bool,
+) -> ExecOutput {
+    let t0 = Instant::now();
     let is_production = matches!(
         args.track.as_str(),
         "production" | "production_strict" | "repo_production"
@@ -905,13 +1427,14 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         let irn_sc = args.ironing_scenario.as_deref().unwrap_or("slide");
 
         if args.with_cli {
-            let full = match audit_bambu_3mf_with_cli_opts(
-                &args.file,
+            let full = match audit_bambu_3mf_with_cli_ttl(
+                file,
                 args.plates.as_deref(),
                 Some(&pol),
                 args.slicer_bin.as_deref(),
                 jobs,
                 !args.no_cache,
+                args.cache_ttl_override,
                 Some(&ambient),
                 irn_sc,
                 args.enclosure.as_deref(),
@@ -924,12 +1447,12 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             };
             if let Some(ref out_receipt) = args.write_receipt
                 && let Err(e) =
-                    write_slice_audit_receipt(&full, &args.file, out_receipt, &pol, &prof_name)
+                    write_slice_audit_receipt(&full, file, out_receipt, &pol, &prof_name)
             {
                 return err_for_lang("RECEIPT_WRITE_ERROR", &e, 1, lang, json_mode);
             }
             let code = if full.passed { 0 } else { 1 };
-            let receipt_summary = build_slice_audit_receipt(&full, &args.file, &pol, &prof_name);
+            let receipt_summary = build_slice_audit_receipt(&full, file, &pol, &prof_name);
             if json_mode {
                 return ok_json_for_lang(
                     json!({
@@ -938,7 +1461,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                         "stage": "stage1+stage2",
                         "passed": full.passed,
                         "exit_code": code,
-                        "archive_path": args.file.display().to_string(),
+                        "archive_path": file.display().to_string(),
                         "archive_sha256": full.archive_sha256,
                         "slicer_version": full.slicer_version,
                         "static_report": full.static_report,
@@ -951,35 +1474,22 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                     lang,
                 );
             }
-            let mut lines = Vec::new();
-            match lang {
-                Lang::En => lines.push(format!(
-                    "[m3f audit:{}] {} (track=production, plates={}, failures={})",
-                    if full.passed { "PASS" } else { "FAIL" },
-                    args.file.display(),
-                    full.plates.len(),
-                    full.failures.len(),
-                )),
-                Lang::Zh => lines.push(format!(
-                    "[m3f 审计:{}] {} (轨道=production, 盘数={}, 失败={})",
-                    if full.passed { "PASS" } else { "FAIL" },
-                    args.file.display(),
-                    full.plates.len(),
-                    full.failures.len(),
-                )),
-            }
-            for f in &full.failures {
-                lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
-            }
-            return ExecOutput {
-                exit_code: code,
-                stdout: lines.join("\n"),
-                stderr: String::new(),
-            };
+            return format_production_audit_text(
+                file,
+                full.passed,
+                full.plates.len(),
+                &full.failures,
+                &full.static_report.ambient_warnings,
+                true,
+                &prof_name,
+                t0.elapsed().as_millis(),
+                lang,
+                code,
+            );
         }
 
         let rep = match audit_bambu_3mf_static(
-            &args.file,
+            file,
             Some(&pol),
             Some(&ambient),
             irn_sc,
@@ -1001,7 +1511,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                 .or_else(|| rep.plate_ids.first().copied())
                 .unwrap_or(1);
             let rt = match audit_bambu_config_roundtrip(
-                &args.file,
+                file,
                 first_plate,
                 args.slicer_bin.as_deref(),
                 DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
@@ -1025,7 +1535,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
                 "stage": if args.roundtrip { "stage1+roundtrip" } else { "stage1" },
                 "passed": passed,
                 "exit_code": code,
-                "archive_path": args.file.display().to_string(),
+                "archive_path": file.display().to_string(),
                 "static_report": rep,
                 "failures": combined_failures,
             });
@@ -1036,31 +1546,18 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             }
             return ok_json_for_lang(payload, code, lang);
         }
-        let mut lines = Vec::new();
-        match lang {
-            Lang::En => lines.push(format!(
-                "[m3f audit:{}] {} (track=production, plates={}, failures={})",
-                if passed { "PASS" } else { "FAIL" },
-                args.file.display(),
-                rep.plate_ids.len(),
-                combined_failures.len(),
-            )),
-            Lang::Zh => lines.push(format!(
-                "[m3f 审计:{}] {} (轨道=production, 盘数={}, 失败={})",
-                if passed { "PASS" } else { "FAIL" },
-                args.file.display(),
-                rep.plate_ids.len(),
-                combined_failures.len(),
-            )),
-        }
-        for f in &combined_failures {
-            lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
-        }
-        return ExecOutput {
-            exit_code: code,
-            stdout: lines.join("\n"),
-            stderr: String::new(),
-        };
+        return format_production_audit_text(
+            file,
+            passed,
+            rep.plate_ids.len(),
+            &combined_failures,
+            &rep.ambient_warnings,
+            args.roundtrip,
+            &prof_name,
+            t0.elapsed().as_millis(),
+            lang,
+            code,
+        );
     }
 
     // Track 2: universal_preflight (or preflight_production -> repo_production)
@@ -1081,7 +1578,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         offline_ambient: args.offline,
         today: args.today,
     };
-    let mut rep = match audit_3mf_preflight(&args.file, &opts) {
+    let mut rep = match audit_3mf_preflight(file, &opts) {
         Ok(r) => r,
         Err(e) => {
             let (ec, exit) = classify_err_code(&e);
@@ -1089,7 +1586,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         }
     };
 
-    // Optional Stage-2 Bambu Studio CLI upgrade when --with-cli/--with-gcode is explicitly requested
+    // Optional real Bambu Studio CLI verification when --with-cli/--with-gcode is explicitly requested
     let mut stage2_report: Option<Value> = None;
     let mut rt_only_report: Option<Value> = None;
     if args.with_cli && rep.exit_code != 3 {
@@ -1098,13 +1595,14 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         if args.roundtrip {
             pol.verify_config_roundtrip = true;
         }
-        let full = match audit_bambu_3mf_with_cli_opts(
-            &args.file,
+        let full = match audit_bambu_3mf_with_cli_ttl(
+            file,
             args.plates.as_deref(),
             Some(&pol),
             args.slicer_bin.as_deref(),
             jobs,
             !args.no_cache,
+            args.cache_ttl_override,
             Some(&stage2_ambient),
             args.ironing_scenario.as_deref().unwrap_or("slide"),
             args.enclosure.as_deref(),
@@ -1116,8 +1614,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             }
         };
         if let Some(ref out_receipt) = args.write_receipt
-            && let Err(e) =
-                write_slice_audit_receipt(&full, &args.file, out_receipt, &pol, "PRODUCTION")
+            && let Err(e) = write_slice_audit_receipt(&full, file, out_receipt, &pol, "PRODUCTION")
         {
             return err_for_lang("RECEIPT_WRITE_ERROR", &e, 1, lang, json_mode);
         }
@@ -1134,7 +1631,7 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
             .and_then(|v| v.first().copied())
             .unwrap_or(1);
         let rt = match audit_bambu_config_roundtrip(
-            &args.file,
+            file,
             first_plate,
             args.slicer_bin.as_deref(),
             DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
@@ -1172,42 +1669,866 @@ fn run_audit(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -> Exec
         return ok_json_for_lang(val, rep.exit_code, lang);
     }
 
-    let mut lines = Vec::new();
-    match lang {
-        Lang::En => lines.push(format!(
-            "[m3f preflight:{}] {} (exit={}, failures={}, warnings={}, prerequisites={})",
-            rep.verdict,
-            args.file.display(),
-            rep.exit_code,
+    let color = stdout_allows_color();
+    let elapsed_ms = t0.elapsed().as_millis();
+    let fname = file
+        .file_name()
+        .map(|s| sanitize_cli_text(&s.to_string_lossy()))
+        .unwrap_or_else(|| sanitize_cli_text(&file.display().to_string()));
+    let (v_label, v_sgr) = match rep.exit_code {
+        0 => (lang.pick("✓ 通过", "✓ PASS"), "1;32"),
+        2 => (lang.pick("! 试打放行", "! TRIAL PASS"), "1;33"),
+        3 => (lang.pick("! 需确认前提", "! NEEDS INFO"), "1;33"),
+        _ => (lang.pick("✗ 未通过", "✗ FAIL"), "1;31"),
+    };
+    let right_plain = format!("{} · {elapsed_ms} ms", rep.verdict);
+    let right_styled = format!(
+        "{} {}",
+        paint(v_label, v_sgr, color),
+        paint(&format!("· {elapsed_ms} ms"), "2", color)
+    );
+    let mut lines = header_lines(
+        lang.pick("3MF 打印前置体检", "3MF Print Preflight Audit"),
+        &right_plain,
+        Some(&right_styled),
+        color,
+        lang,
+    );
+    let lw = if matches!(lang, Lang::Zh) { 10 } else { 11 };
+    lines.push(kv_line(lang.pick("目标文件", "Archive"), &fname, lw, color));
+    lines.push(kv_line(
+        lang.pick("体检汇总", "Summary"),
+        &format!(
+            "{} {} · {} {} · {} {}",
             rep.failures.len(),
+            lang.pick("项失败", "failures"),
             rep.warnings.len(),
-            rep.missing_prerequisites.len()
-        )),
-        Lang::Zh => lines.push(format!(
-            "[m3f 前置体检:{}] {} (退出码={}, 失败={}, 警告={}, 待确认前提={})",
-            rep.verdict,
-            args.file.display(),
-            rep.exit_code,
-            rep.failures.len(),
-            rep.warnings.len(),
-            rep.missing_prerequisites.len()
-        )),
+            lang.pick("项提示", "warnings"),
+            rep.missing_prerequisites.len(),
+            lang.pick("项待确认", "prerequisites")
+        ),
+        lw,
+        color,
+    ));
+    if !rep.missing_prerequisites.is_empty() {
+        lines.push(String::new());
+        lines.push(section_heading(
+            lang.pick("打印前需确认的前提条件", "Prerequisites Required"),
+            color,
+        ));
+        for q in &rep.missing_prerequisites {
+            lines.push(warn_line(&sanitize_cli_text(&q.prompt_zh), color));
+            lines.push(hint_line(&sanitize_cli_text(&q.record_hint), color));
+        }
     }
-    for q in &rep.missing_prerequisites {
-        lines.push(format!("  [PREREQ {}] {}", q.question_id, q.prompt_zh));
-        lines.push(format!("    -> {}", q.record_hint));
+    if !rep.failures.is_empty() {
+        lines.push(String::new());
+        lines.push(section_heading(
+            lang.pick("检出的问题", "Issues Found"),
+            color,
+        ));
+        for f in &rep.failures {
+            lines.push(fail_line(
+                &sanitize_cli_text(&localize_message(f, lang)),
+                color,
+            ));
+        }
     }
-    for f in &rep.failures {
-        lines.push(format!("  [FAIL] {}", localize_message(f, lang)));
+    if !rep.warnings.is_empty() {
+        lines.push(String::new());
+        lines.push(section_heading(lang.pick("提示与建议", "Warnings"), color));
+        for w in &rep.warnings {
+            lines.push(warn_line(
+                &sanitize_cli_text(&localize_message(w, lang)),
+                color,
+            ));
+        }
     }
-    for w in &rep.warnings {
-        lines.push(format!("  [WARN] {}", localize_message(w, lang)));
+    if rep.exit_code == 0 {
+        lines.push(String::new());
+        lines.push(ok_note_line(
+            lang.pick(
+                "全部规范、物理与工艺门禁均已通过, 可直接切片打印",
+                "All spec, physics, and process gates passed; ready to print",
+            ),
+            color,
+        ));
     }
+    lines.push(String::new());
     ExecOutput {
         exit_code: rep.exit_code,
         stdout: lines.join("\n"),
         stderr: String::new(),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_production_audit_text(
+    file: &Path,
+    passed: bool,
+    plate_count: usize,
+    failures: &[String],
+    warnings: &[String],
+    with_slicer: bool,
+    prof_name: &str,
+    elapsed_ms: u128,
+    lang: Lang,
+    exit_code: i32,
+) -> ExecOutput {
+    let color = stdout_allows_color();
+    let fname = file
+        .file_name()
+        .map(|s| sanitize_cli_text(&s.to_string_lossy()))
+        .unwrap_or_else(|| sanitize_cli_text(&file.display().to_string()));
+    let right_plain = format!("{} · {elapsed_ms} ms", if passed { "PASS" } else { "FAIL" });
+    let right_styled = format!(
+        "{} {}",
+        paint(
+            if passed {
+                lang.pick("✓ 通过", "✓ PASS")
+            } else {
+                lang.pick("✗ 未通过", "✗ FAIL")
+            },
+            if passed { "1;32" } else { "1;31" },
+            color
+        ),
+        paint(&format!("· {elapsed_ms} ms"), "2", color)
+    );
+    let mut lines = header_lines(
+        lang.pick("3MF 生产级工艺审计", "3MF Production Process Audit"),
+        &right_plain,
+        Some(&right_styled),
+        color,
+        lang,
+    );
+    let lw = if matches!(lang, Lang::Zh) { 10 } else { 11 };
+    let mode_label = if with_slicer {
+        lang.pick("静态体检 + Bambu 实切", "Static + Real Slicer")
+    } else {
+        lang.pick("静态全栈体检", "Static Full Audit")
+    };
+    lines.push(kv_line(lang.pick("目标文件", "Archive"), &fname, lw, color));
+    lines.push(kv_line(
+        lang.pick("审计档位", "Profile"),
+        &format!(
+            "{} · {} · {} {}",
+            paint(prof_name, "36", color),
+            mode_label,
+            plate_count,
+            lang.pick("盘", "plates")
+        ),
+        lw,
+        color,
+    ));
+    if passed {
+        lines.push(String::new());
+        lines.push(ok_note_line(
+            lang.pick(
+                "全部规范、流形、热力学与工艺门禁均已通过",
+                "All spec, manifold, thermal, and process gates passed",
+            ),
+            color,
+        ));
+    } else {
+        lines.push(String::new());
+        lines.push(section_heading(
+            lang.pick("检出的问题", "Issues Found"),
+            color,
+        ));
+        for f in failures {
+            lines.push(fail_line(
+                &sanitize_cli_text(&localize_message(f, lang)),
+                color,
+            ));
+        }
+    }
+    for w in warnings {
+        lines.push(warn_line(
+            &sanitize_cli_text(&localize_message(w, lang)),
+            color,
+        ));
+    }
+    lines.push(String::new());
+    ExecOutput {
+        exit_code,
+        stdout: lines.join("\n"),
+        stderr: String::new(),
+    }
+}
+
+fn run_cache(args: &CacheArgs, lang: Lang, json_mode: bool) -> ExecOutput {
+    let slice_dir = resolve_slice_cache_dir(Path::new("."));
+    let ambient_path = default_ambient_cache_path();
+
+    match args.action {
+        CacheAction::Status => {
+            let policy = resolve_cache_policy(None);
+            let stats = inspect_cache(&slice_dir, ambient_path.as_deref(), &policy);
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "action": "status",
+                        "cache": stats,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let ttl_str = format_duration_human(stats.ttl_secs, lang);
+            let used_str = format_bytes_human(stats.total_bytes);
+            let cap_str = if stats.max_size_mb == 0 {
+                lang.pick("无限制", "unlimited").to_string()
+            } else {
+                format_bytes_human(stats.max_size_mb.saturating_mul(1024 * 1024))
+            };
+            let ratio = if stats.max_size_mb > 0 {
+                (stats.total_bytes as f64) / ((stats.max_size_mb * 1024 * 1024) as f64)
+            } else {
+                0.0
+            };
+            let bar = gauge_bar(ratio, 12, color);
+            let mut lines = header_lines(
+                lang.pick("缓存状态与策略", "Cache Status & Policy"),
+                &used_str,
+                Some(&paint(&used_str, "36", color)),
+                color,
+                lang,
+            );
+            let lw = if matches!(lang, Lang::Zh) { 10 } else { 12 };
+            lines.push(kv_line(
+                lang.pick("空间占用", "Disk Usage"),
+                &format!(
+                    "{bar}  {used_str} / {cap_str} {}",
+                    paint(
+                        &format!(
+                            "({} {})",
+                            stats.entry_count,
+                            lang.pick("条切片缓存", "slice entries")
+                        ),
+                        "2",
+                        color
+                    )
+                ),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("有效期", "Expiration"),
+                &format!(
+                    "{} {}",
+                    paint(&ttl_str, "1", color),
+                    paint(&format!("({})", policy.ttl_source.label(lang)), "2", color)
+                ),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("空间上限", "Size Cap"),
+                &format!(
+                    "{} {}",
+                    paint(&cap_str, "1", color),
+                    paint(
+                        &format!("({})", policy.max_size_source.label(lang)),
+                        "2",
+                        color
+                    )
+                ),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("缓存目录", "Cache Dir"),
+                &stats.slice_cache_dir,
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("策略文件", "Config File"),
+                &stats.config_path,
+                lw,
+                color,
+            ));
+            lines.push(String::new());
+            if stats.expired_count > 0 {
+                lines.push(warn_line(
+                    &match lang {
+                        Lang::Zh => format!(
+                            "有 {} 条缓存已过期 ({}) · 运行 m3f cache clean --expired-only 释放空间",
+                            stats.expired_count,
+                            format_bytes_human(stats.expired_bytes)
+                        ),
+                        Lang::En => format!(
+                            "{} expired entries ({}) · run 'm3f cache clean --expired-only' to reclaim",
+                            stats.expired_count,
+                            format_bytes_human(stats.expired_bytes)
+                        ),
+                    },
+                    color,
+                ));
+            }
+            lines.push(neutral_line(
+                lang.pick(
+                    "改有效期: m3f cache ttl 14d (支持 30m/12h/7d/never/default)",
+                    "Change TTL: m3f cache ttl 14d (accepts 30m, 12h, 7d, never, default)",
+                ),
+                color,
+            ));
+            lines.push(neutral_line(
+                lang.pick(
+                    "改空间上限: m3f cache max-size 1GB · 一键清空: m3f cache clean",
+                    "Change cap: m3f cache max-size 1GB · Clear all: m3f cache clean",
+                ),
+                color,
+            ));
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        CacheAction::Ttl(None) => {
+            let policy = resolve_cache_policy(None);
+            let human = format_duration_human(policy.ttl_secs, lang);
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "action": "ttl",
+                        "ttl_secs": policy.ttl_secs,
+                        "ttl_human": human,
+                        "source": policy.ttl_source.as_str(),
+                        "default_ttl_secs": DEFAULT_CACHE_TTL_SECS,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let mut lines = header_lines(
+                lang.pick("缓存有效期", "Cache Expiration (TTL)"),
+                &human,
+                Some(&paint(&human, "36", color)),
+                color,
+                lang,
+            );
+            lines.push(ok_line(
+                &match lang {
+                    Lang::Zh => format!(
+                        "当前有效期: {} ({})",
+                        paint(&human, "1", color),
+                        policy.ttl_source.label(lang)
+                    ),
+                    Lang::En => format!(
+                        "Active TTL: {} ({})",
+                        paint(&human, "1", color),
+                        policy.ttl_source.label(lang)
+                    ),
+                },
+                color,
+            ));
+            lines.push(neutral_line(
+                lang.pick(
+                    "随时修改: m3f cache ttl 14d | m3f cache ttl 12h | m3f cache ttl never | m3f cache ttl default",
+                    "Update anytime: m3f cache ttl 14d | 12h | never | default",
+                ),
+                color,
+            ));
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        CacheAction::Ttl(Some(new_val)) => {
+            let before = resolve_cache_policy(None);
+            let mut cfg = read_cache_config();
+            cfg.ttl_secs = new_val;
+            let saved_path = match write_cache_config(&cfg) {
+                Ok(p) => p,
+                Err(e) => return ExecOutput::err("CONFIG_WRITE_ERROR", &e, 1, json_mode),
+            };
+            let after = resolve_cache_policy(None);
+            // Immediately prune entries that are now expired under the new TTL!
+            let cleaned = prune_cache(&slice_dir, None, &after, false);
+            let before_h = format_duration_human(before.ttl_secs, lang);
+            let after_h = format_duration_human(after.ttl_secs, lang);
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "action": "ttl",
+                        "updated": true,
+                        "previous_ttl_secs": before.ttl_secs,
+                        "ttl_secs": after.ttl_secs,
+                        "ttl_human": after_h,
+                        "source": after.ttl_source.as_str(),
+                        "config_path": saved_path.display().to_string(),
+                        "pruned": cleaned,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let mut lines = header_lines(
+                lang.pick("缓存有效期已更新", "Cache TTL Updated"),
+                &after_h,
+                Some(&paint(&after_h, "1;32", color)),
+                color,
+                lang,
+            );
+            lines.push(ok_line(
+                &match lang {
+                    Lang::Zh => format!(
+                        "有效期已调整: {} -> {} {}",
+                        paint(&before_h, "2", color),
+                        paint(&after_h, "1;32", color),
+                        if new_val.is_none() {
+                            "(已恢复默认 7 天)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    Lang::En => format!(
+                        "Expiration updated: {} -> {} {}",
+                        paint(&before_h, "2", color),
+                        paint(&after_h, "1;32", color),
+                        if new_val.is_none() {
+                            "(reset to 7d default)"
+                        } else {
+                            ""
+                        }
+                    ),
+                },
+                color,
+            ));
+            if cleaned.removed_entries > 0 {
+                lines.push(ok_note_line(
+                    &match lang {
+                        Lang::Zh => format!(
+                            "已顺手清理 {} 条过期缓存, 释放 {}",
+                            cleaned.removed_entries,
+                            format_bytes_human(cleaned.freed_bytes)
+                        ),
+                        Lang::En => format!(
+                            "Auto-pruned {} expired entries, freed {}",
+                            cleaned.removed_entries,
+                            format_bytes_human(cleaned.freed_bytes)
+                        ),
+                    },
+                    color,
+                ));
+            }
+            if after.ttl_source == crate::cache_policy::PolicySource::Env {
+                lines.push(warn_line(
+                    lang.pick(
+                        "注意: 当前环境变量 M3F_CACHE_TTL 正在覆盖已保存配置",
+                        "Note: M3F_CACHE_TTL environment variable is currently overriding saved config",
+                    ),
+                    color,
+                ));
+            }
+            lines.push(neutral_line(&saved_path.display().to_string(), color));
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        CacheAction::MaxSize(None) => {
+            let policy = resolve_cache_policy(None);
+            let cap_h = if policy.max_size_mb == 0 {
+                lang.pick("无限制", "unlimited").to_string()
+            } else {
+                format_bytes_human(policy.max_size_mb.saturating_mul(1024 * 1024))
+            };
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "action": "max-size",
+                        "max_size_mb": policy.max_size_mb,
+                        "source": policy.max_size_source.as_str(),
+                        "default_max_size_mb": DEFAULT_CACHE_MAX_MB,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let mut lines = header_lines(
+                lang.pick("缓存空间上限", "Cache Size Cap"),
+                &cap_h,
+                Some(&paint(&cap_h, "36", color)),
+                color,
+                lang,
+            );
+            lines.push(ok_line(
+                &match lang {
+                    Lang::Zh => format!(
+                        "当前空间上限: {} ({})",
+                        paint(&cap_h, "1", color),
+                        policy.max_size_source.label(lang)
+                    ),
+                    Lang::En => format!(
+                        "Active size cap: {} ({})",
+                        paint(&cap_h, "1", color),
+                        policy.max_size_source.label(lang)
+                    ),
+                },
+                color,
+            ));
+            lines.push(neutral_line(
+                lang.pick(
+                    "调整上限: m3f cache max-size 1GB | 256MB | unlimited | default",
+                    "Change cap: m3f cache max-size 1GB | 256MB | unlimited | default",
+                ),
+                color,
+            ));
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        CacheAction::MaxSize(Some(new_mb)) => {
+            let mut cfg = read_cache_config();
+            cfg.max_size_mb = new_mb;
+            let saved_path = match write_cache_config(&cfg) {
+                Ok(p) => p,
+                Err(e) => return ExecOutput::err("CONFIG_WRITE_ERROR", &e, 1, json_mode),
+            };
+            let after = resolve_cache_policy(None);
+            let cleaned = prune_cache(&slice_dir, None, &after, false);
+            let cap_h = if after.max_size_mb == 0 {
+                lang.pick("无限制", "unlimited").to_string()
+            } else {
+                format_bytes_human(after.max_size_mb.saturating_mul(1024 * 1024))
+            };
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "action": "max-size",
+                        "updated": true,
+                        "max_size_mb": after.max_size_mb,
+                        "source": after.max_size_source.as_str(),
+                        "config_path": saved_path.display().to_string(),
+                        "pruned": cleaned,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let mut lines = header_lines(
+                lang.pick("缓存空间上限已更新", "Cache Size Cap Updated"),
+                &cap_h,
+                Some(&paint(&cap_h, "1;32", color)),
+                color,
+                lang,
+            );
+            lines.push(ok_line(
+                &match lang {
+                    Lang::Zh => format!("空间上限已设为 {}", paint(&cap_h, "1;32", color)),
+                    Lang::En => format!("Cache size cap set to {}", paint(&cap_h, "1;32", color)),
+                },
+                color,
+            ));
+            if cleaned.removed_entries > 0 {
+                lines.push(ok_note_line(
+                    &match lang {
+                        Lang::Zh => format!(
+                            "已自动淘汰 {} 条超限/过期缓存, 释放 {}",
+                            cleaned.removed_entries,
+                            format_bytes_human(cleaned.freed_bytes)
+                        ),
+                        Lang::En => format!(
+                            "Evicted {} old/expired entries, freed {}",
+                            cleaned.removed_entries,
+                            format_bytes_human(cleaned.freed_bytes)
+                        ),
+                    },
+                    color,
+                ));
+            }
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        CacheAction::Clean { expired_only } => {
+            let policy = resolve_cache_policy(None);
+            let rep = prune_cache(&slice_dir, ambient_path.as_deref(), &policy, !expired_only);
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "action": "clean",
+                        "expired_only": expired_only,
+                        "report": rep,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let freed_h = format_bytes_human(rep.freed_bytes);
+            let mut lines = header_lines(
+                lang.pick("缓存清理完成", "Cache Cleaned"),
+                &freed_h,
+                Some(&paint(&freed_h, "1;32", color)),
+                color,
+                lang,
+            );
+            lines.push(ok_line(
+                &match lang {
+                    Lang::Zh => format!(
+                        "已移除 {} 条缓存, 释放 {} (剩余 {} 条 / {})",
+                        rep.removed_entries,
+                        paint(&freed_h, "1", color),
+                        rep.remaining_entries,
+                        format_bytes_human(rep.remaining_bytes)
+                    ),
+                    Lang::En => format!(
+                        "Removed {} entries, freed {} ({} remaining / {})",
+                        rep.removed_entries,
+                        paint(&freed_h, "1", color),
+                        rep.remaining_entries,
+                        format_bytes_human(rep.remaining_bytes)
+                    ),
+                },
+                color,
+            ));
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+    }
+}
+
+fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
+    let t0 = Instant::now();
+    let default_title = args
+        .manifest
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .or_else(|| {
+            args.inputs
+                .first()
+                .and_then(|p| p.file_stem())
+                .map(|s| s.to_string_lossy().trim_end_matches(".bambu").to_string())
+        })
+        .or_else(|| {
+            args.output
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .map(|s| s.to_string_lossy().trim_end_matches(".bambu").to_string())
+        })
+        .unwrap_or_else(|| "m3f-build".into());
+
+    let opts = BuildOptions {
+        material: args.material.clone(),
+        stock_key: args.stock_key.clone(),
+        bed_type: args.bed_type.clone(),
+        nozzle_diameter_mm: args.nozzle_diameter_mm,
+        layer_height_mm: args.layer_height_mm,
+        wall_loops: args.wall_loops,
+        infill_pct: args.infill_pct,
+        infill_pattern: args.infill_pattern.clone(),
+        project_tag: args.project_tag.clone(),
+        title: args.title.clone().unwrap_or(default_title),
+        bed_width_mm: args.bed_width_mm,
+        bed_depth_mm: args.bed_depth_mm,
+        auto_brim: args.auto_brim,
+        auto_support: args.auto_support,
+        force_support: args.force_support,
+        verify_interop: args.verify_interop,
+        offline: args.offline,
+    };
+
+    let rep = match build_3mf_from_files(
+        &args.inputs,
+        args.manifest.as_deref(),
+        args.output.as_deref(),
+        args.template.as_deref(),
+        opts,
+        args.dry_run,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            let (ec, exit) = classify_err_code(&e);
+            return err_for_lang(ec, &e, exit, lang, json_mode);
+        }
+    };
+
+    if json_mode {
+        let mut val = serde_json::to_value(&rep).unwrap_or_else(|_| json!({}));
+        if let Some(m) = val.as_object_mut() {
+            m.insert("ok".into(), json!(true));
+        }
+        return ok_json_for_lang(val, 0, lang);
+    }
+
+    let color = stdout_allows_color();
+    let elapsed_ms = t0.elapsed().as_millis();
+    let title = if rep.dry_run {
+        lang.pick(
+            "3MF 几何分析与工艺方案 (预览)",
+            "3MF Geometry & Process Plan (Dry Run)",
+        )
+    } else {
+        lang.pick("3MF 工程生成完成", "3MF Project Built")
+    };
+    let right_plain = format!(
+        "{} · {elapsed_ms} ms",
+        if rep.dry_run { "PLAN" } else { "READY" }
+    );
+    let right_styled = format!(
+        "{} {}",
+        paint(
+            if rep.dry_run {
+                lang.pick("预览方案", "DRY RUN")
+            } else {
+                lang.pick("✓ 已自检", "✓ VERIFIED")
+            },
+            if rep.dry_run { "36" } else { "1;32" },
+            color
+        ),
+        paint(&format!("· {elapsed_ms} ms"), "2", color)
+    );
+    let mut lines = header_lines(title, &right_plain, Some(&right_styled), color, lang);
+    let lw = if matches!(lang, Lang::Zh) { 10 } else { 12 };
+
+    if !rep.dry_run {
+        lines.push(kv_line(
+            lang.pick("输出文件", "Output"),
+            &sanitize_cli_text(&rep.output_path),
+            lw,
+            color,
+        ));
+        let ratio = (rep.uncompressed_bytes as f64) / (MAX_3MF_UNCOMPRESSED_BYTES_DEFAULT as f64);
+        let bar = gauge_bar(ratio, 10, color);
+        lines.push(kv_line(
+            lang.pick("归档体积", "Archive Size"),
+            &format!(
+                "{bar} {} {} · SHA {}",
+                format_bytes_human(rep.compressed_bytes as u64),
+                paint(
+                    &format!(
+                        "({} {})",
+                        lang.pick("解压", "uncompressed"),
+                        format_bytes_human(rep.uncompressed_bytes)
+                    ),
+                    "2",
+                    color
+                ),
+                &rep.archive_sha256[..rep.archive_sha256.len().min(12)]
+            ),
+            lw,
+            color,
+        ));
+    }
+
+    let f = &rep.filament;
+    let p = &rep.process;
+    lines.push(kv_line(
+        lang.pick("耗材与热床", "Filament"),
+        &format!(
+            "{} ({}) · {:.0}°C / {:.0}°C · {} · MVS {:.1} mm³/s",
+            paint(&f.preset_name, "1", color),
+            f.material_type,
+            f.nozzle_temp_c,
+            f.bed_temp_c,
+            p.bed_type,
+            f.max_volumetric_speed_mm3s
+        ),
+        lw,
+        color,
+    ));
+    lines.push(kv_line(
+        lang.pick("最优工艺", "Process"),
+        &format!(
+            "{} · {:.2} mm · {} {} · {}% {} · {} {:.0}/{:.0} mm/s · {} {:.3}",
+            paint(&p.preset_name, "36", color),
+            p.layer_height_mm,
+            p.wall_loops,
+            lang.pick("壁", "walls"),
+            p.sparse_infill_density_pct,
+            p.sparse_infill_pattern,
+            lang.pick("外/内墙", "wall"),
+            p.outer_wall_speed_mm_s,
+            p.inner_wall_speed_mm_s,
+            lang.pick("首层流量", "ILF"),
+            p.initial_layer_flow_ratio
+        ),
+        lw,
+        color,
+    ));
+    lines.push(kv_line(
+        lang.pick("排盘与支撑", "Layout"),
+        &format!(
+            "{} {} · {} {} · {} {} · {}: {} · {}: {}",
+            rep.plate_count,
+            lang.pick("盘", "plates"),
+            rep.part_count,
+            lang.pick("件", "parts"),
+            rep.total_triangles,
+            lang.pick("三角面", "tris"),
+            lang.pick("支撑", "support"),
+            if p.enable_support {
+                lang.pick("开启", "on")
+            } else {
+                lang.pick("关闭", "off")
+            },
+            lang.pick("废料塔", "prime tower"),
+            if p.enable_prime_tower {
+                lang.pick("开启", "on")
+            } else {
+                lang.pick("零废料", "off")
+            }
+        ),
+        lw,
+        color,
+    ));
+
+    lines.push(String::new());
+    lines.push(section_heading(
+        lang.pick("零件几何与风险分析", "Part Geometry & Risk Analysis"),
+        color,
+    ));
+    for part in &rep.parts {
+        let icon_ok = part.is_manifold_oriented && part.is_valid_mesh;
+        let dims_str = format!(
+            "P{} {:.1}×{:.1}×{:.1}mm",
+            part.plate_id, part.dims_mm[0], part.dims_mm[1], part.dims_mm[2]
+        );
+        let line_text = format!(
+            "{}  {}  {}  {}",
+            paint(&pad_end_display(&part.name, 22), "1", color),
+            paint(&pad_end_display(&dims_str, 20), "36", color),
+            paint(
+                &format!(
+                    "warp={:.1} tip={:.1} ov60={:.1}%",
+                    part.warping_sf, part.tipping_sf, part.overhang.overhang_60_pct
+                ),
+                "2",
+                color
+            ),
+            if part.recommended_brim != "no_brim" {
+                paint(
+                    &format!("+brim {:.0}mm", part.recommended_brim_width_mm),
+                    "33",
+                    color,
+                )
+            } else {
+                paint("no-brim", "2", color)
+            }
+        );
+        if icon_ok {
+            lines.push(ok_line(&line_text, color));
+        } else {
+            lines.push(warn_line(&line_text, color));
+        }
+    }
+
+    for w in &rep.warnings {
+        lines.push(warn_line(&sanitize_cli_text(w), color));
+    }
+    if rep.interop_verified && rep.interop_passed {
+        lines.push(String::new());
+        lines.push(ok_note_line(
+            lang.pick(
+                "已通过内置 Shapr3D + Bambu Studio 严格 3MF 1.3 互操作与流形自检",
+                "Self-verified against strict 3MF Core 1.3 + Shapr3D/Bambu interop & manifold rules",
+            ),
+            color,
+        ));
+    }
+    lines.push(String::new());
+    ExecOutput::ok_text(lines.join("\n"))
 }
 
 fn run_record(args: &RecordArgs, lang: Lang, json_mode: bool) -> ExecOutput {
@@ -1291,11 +2612,23 @@ fn run_record(args: &RecordArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                     0,
                 )
             } else {
-                let msg = match lang {
-                    Lang::En => format!("Updated print-readiness ledger: {}", saved_path.display()),
-                    Lang::Zh => format!("已更新打印前置账本: {}", saved_path.display()),
-                };
-                ExecOutput::ok_text(msg)
+                let color = stdout_allows_color();
+                let mut lines = header_lines(
+                    lang.pick("打印前置账本已更新", "Readiness Ledger Updated"),
+                    lang.pick("已保存", "SAVED"),
+                    Some(&paint(lang.pick("✓ 已保存", "✓ SAVED"), "1;32", color)),
+                    color,
+                    lang,
+                );
+                lines.push(ok_line(
+                    &match lang {
+                        Lang::En => format!("Updated ledger: {}", saved_path.display()),
+                        Lang::Zh => format!("已原子写入账本: {}", saved_path.display()),
+                    },
+                    color,
+                ));
+                lines.push(String::new());
+                ExecOutput::ok_text(lines.join("\n"))
             }
         }
         Err(e) => err_for_lang("RECORD_ERROR", &e, 1, lang, json_mode),
@@ -1625,10 +2958,74 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                     0,
                 )
             } else {
-                let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
-                ExecOutput::ok_text(pretty)
+                ExecOutput::ok_text(format_solve_card(&args.solver, &args.material, &val, lang))
             }
         }
         Err(e) => err_for_lang("SOLVER_ERROR", &e, 1, lang, json_mode),
     }
+}
+
+fn format_solve_card(solver: &str, material: &str, val: &Value, lang: Lang) -> String {
+    let color = stdout_allows_color();
+    let right = format!("{solver} · {material}");
+    let mut lines = header_lines(
+        lang.pick("FDM 物理模型求解", "FDM Physics Solver"),
+        &right,
+        Some(&paint(&right, "36", color)),
+        color,
+        lang,
+    );
+    if let Value::Object(map) = val {
+        let lw = 28;
+        for (k, v) in map {
+            let formatted = match v {
+                Value::Null => "-".to_string(),
+                Value::Bool(b) => {
+                    if *b {
+                        paint(lang.pick("是", "true"), "32", color)
+                    } else {
+                        paint(lang.pick("否", "false"), "33", color)
+                    }
+                }
+                Value::Number(n) => {
+                    if let Some(f) = n.as_f64() {
+                        if (f - f.round()).abs() < 1e-6 {
+                            paint(&format!("{f:.0}"), "1", color)
+                        } else {
+                            paint(&format!("{f:.4}"), "1", color)
+                        }
+                    } else {
+                        paint(&n.to_string(), "1", color)
+                    }
+                }
+                Value::String(s) => sanitize_cli_text(s),
+                Value::Array(arr) if arr.is_empty() => "[]".to_string(),
+                Value::Array(arr) if arr.len() <= 5 && arr.iter().all(|x| !x.is_object()) => {
+                    let parts: Vec<String> = arr
+                        .iter()
+                        .map(|x| match x {
+                            Value::String(s) => sanitize_cli_text(s),
+                            _ => x.to_string(),
+                        })
+                        .collect();
+                    parts.join(", ")
+                }
+                Value::Object(sub) => format!("{{{}}}", sub.len()),
+                Value::Array(arr) => format!("[{}]", arr.len()),
+            };
+            lines.push(kv_line(k, &formatted, lw, color));
+        }
+    } else {
+        lines.push(format!("  {val}"));
+    }
+    lines.push(String::new());
+    lines.push(neutral_line(
+        lang.pick(
+            "需要完整嵌套结构可加 --json",
+            "Pass --json for full nested machine output",
+        ),
+        color,
+    ));
+    lines.push(String::new());
+    lines.join("\n")
 }

@@ -77,7 +77,7 @@ pub struct ThinLayerBridgeHotspot {
     pub move_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlateGcodeMetrics {
     pub plate_id: i32,
     pub plate_title: String,
@@ -370,7 +370,78 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         post_bridge_max_layers: 4,
         post_bridge_overspeed_mm_s: pol.max_post_bridge_sealing_p95_speed_mm_s,
     };
-    let mut raw = analyze_gcode_text_core(gcode_text, &kernel_opts);
+    // Pre-compute G-code geometry policy & kick off text + geometry scans concurrently across cores.
+    let eff_plate_mat_early = inp
+        .plate_material_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| inp.bridge_material.as_deref().filter(|s| !s.is_empty()))
+        .or_else(|| {
+            sinfo
+                .filament_types
+                .first()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("PETG-CF");
+    let eff_upper_early = eff_plate_mat_early.to_ascii_uppercase();
+    let is_cf_or_gf_early = eff_upper_early.contains("-CF") || eff_upper_early.contains("-GF");
+    let eff_max_scarf_angle_early = pol.max_scarf_slope_angle_deg.map(|v| {
+        if is_cf_or_gf_early {
+            v.min(SCARF_SLOPE_MAX_ANGLE_CF_DEG)
+        } else {
+            v
+        }
+    });
+    let geom_pol_early = GcodeGeometryAuditPolicy {
+        seam_forbidden_zones: pol.seam_forbidden_zones.clone(),
+        max_seam_violations: pol.max_seam_violations,
+        min_layer_time_s: pol.min_layer_time_s,
+        max_short_layers: pol.max_short_layers,
+        forbid_mid_air_extrusion: pol.forbid_mid_air_extrusion,
+        max_mid_air_extrusion_mm: pol.max_mid_air_extrusion_mm,
+        max_unhopped_outer_wall_crossings: pol.max_unhopped_outer_wall_crossings,
+        z_hop_safe_mm: pol.z_hop_safe_mm,
+        min_scarf_active_outer_loop_pct: pol.min_scarf_active_outer_loop_pct,
+        scarf_min_loop_length_mm: pol.scarf_min_loop_length_mm,
+        scarf_angle_threshold_deg: inp.scarf_angle_threshold_deg,
+        use_corner_aware_scarf_denominator: inp.seam_slope_conditional,
+        forbid_entire_loop_misuse: pol.forbid_entire_loop_gcode_misuse && inp.entire_loop_enabled,
+        entire_loop_object_ids: inp.entire_loop_object_ids.clone(),
+        max_scarf_slope_angle_deg: eff_max_scarf_angle_early,
+        min_scarf_actual_length_ratio: pol.min_scarf_actual_length_ratio,
+        expected_scarf_length_mm: inp.expected_scarf_length_mm,
+        scarf_slope_min_perimeter_mm: pol.scarf_slope_min_perimeter_mm,
+        ..GcodeGeometryAuditPolicy::default()
+    };
+    let need_geom_early = !pol.seam_forbidden_zones.is_empty()
+        || pol.min_layer_time_s.is_some()
+        || pol.forbid_mid_air_extrusion
+        || pol.max_unhopped_outer_wall_crossings.is_some()
+        || pol.min_scarf_active_outer_loop_pct.is_some()
+        || pol.forbid_entire_loop_gcode_misuse
+        || pol.max_scarf_slope_angle_deg.is_some()
+        || pol.min_scarf_actual_length_ratio.is_some()
+        || pol.enforce_anti_chord_pulling
+        || pol.min_chord_pulling_sf.is_some();
+
+    let (mut raw, pre_geom_rep) = if !gcode_text.is_empty() {
+        let (r, g) = rayon::join(
+            || analyze_gcode_text_core(gcode_text, &kernel_opts),
+            || {
+                analyze_gcode_geometry(
+                    gcode_text,
+                    &geom_pol_early,
+                    inp.plate_id,
+                    Some(pol.forbid_mid_air_extrusion),
+                    Some(pol.max_unhopped_outer_wall_crossings.is_some()),
+                )
+            },
+        );
+        (r, Some(g))
+    } else {
+        (analyze_gcode_text_core(gcode_text, &kernel_opts), None)
+    };
     for ev in &mut raw.bridge_events {
         if let Some(nm) = obj_name_map.get(&ev.object_id) {
             ev.object_name = nm.clone();
@@ -983,57 +1054,16 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         }
     }
 
-    let eff_upper = eff_plate_mat.to_ascii_uppercase();
-    let is_cf_or_gf_plate = eff_upper.contains("-CF") || eff_upper.contains("-GF");
-    let eff_max_scarf_angle_deg = pol.max_scarf_slope_angle_deg.map(|v| {
-        if is_cf_or_gf_plate {
-            v.min(SCARF_SLOPE_MAX_ANGLE_CF_DEG)
-        } else {
-            v
-        }
-    });
-
-    let geom_pol = GcodeGeometryAuditPolicy {
-        seam_forbidden_zones: pol.seam_forbidden_zones.clone(),
-        max_seam_violations: pol.max_seam_violations,
-        min_layer_time_s: pol.min_layer_time_s,
-        max_short_layers: pol.max_short_layers,
-        forbid_mid_air_extrusion: pol.forbid_mid_air_extrusion,
-        max_mid_air_extrusion_mm: pol.max_mid_air_extrusion_mm,
-        max_unhopped_outer_wall_crossings: pol.max_unhopped_outer_wall_crossings,
-        z_hop_safe_mm: pol.z_hop_safe_mm,
-        min_scarf_active_outer_loop_pct: pol.min_scarf_active_outer_loop_pct,
-        scarf_min_loop_length_mm: pol.scarf_min_loop_length_mm,
-        scarf_angle_threshold_deg: inp.scarf_angle_threshold_deg,
-        use_corner_aware_scarf_denominator: inp.seam_slope_conditional,
-        forbid_entire_loop_misuse: pol.forbid_entire_loop_gcode_misuse && inp.entire_loop_enabled,
-        entire_loop_object_ids: inp.entire_loop_object_ids.clone(),
-        max_scarf_slope_angle_deg: eff_max_scarf_angle_deg,
-        min_scarf_actual_length_ratio: pol.min_scarf_actual_length_ratio,
-        expected_scarf_length_mm: inp.expected_scarf_length_mm,
-        scarf_slope_min_perimeter_mm: pol.scarf_slope_min_perimeter_mm,
-        ..GcodeGeometryAuditPolicy::default()
-    };
-
-    let need_geom = !pol.seam_forbidden_zones.is_empty()
-        || pol.min_layer_time_s.is_some()
-        || pol.forbid_mid_air_extrusion
-        || pol.max_unhopped_outer_wall_crossings.is_some()
-        || pol.min_scarf_active_outer_loop_pct.is_some()
-        || pol.forbid_entire_loop_gcode_misuse
-        || pol.max_scarf_slope_angle_deg.is_some()
-        || pol.min_scarf_actual_length_ratio.is_some()
-        || pol.enforce_anti_chord_pulling
-        || pol.min_chord_pulling_sf.is_some();
-
-    let geom_rep: Option<GcodeGeometryReport> = if need_geom || raw.layer_count > 0 {
-        let rep = analyze_gcode_geometry(
-            gcode_text,
-            &geom_pol,
-            plate_id,
-            Some(pol.forbid_mid_air_extrusion),
-            Some(pol.max_unhopped_outer_wall_crossings.is_some()),
-        );
+    let geom_rep: Option<GcodeGeometryReport> = if need_geom_early || raw.layer_count > 0 {
+        let rep = pre_geom_rep.unwrap_or_else(|| {
+            analyze_gcode_geometry(
+                gcode_text,
+                &geom_pol_early,
+                plate_id,
+                Some(pol.forbid_mid_air_extrusion),
+                Some(pol.max_unhopped_outer_wall_crossings.is_some()),
+            )
+        });
         failures.extend(rep.failures.iter().cloned());
         Some(rep)
     } else {
@@ -1335,16 +1365,17 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         }
     }
 
-    // Panoramic Stage-2 gates: PA-01 + HULL-01
+    // Panoramic Stage-2 gates: PA-01 + HULL-01 (run concurrently across cores on full G-code text)
     let mut hull_line_max_jump_ratio = 1.0_f64;
     let mut panoramic_advisories = Vec::new();
     if pol.enforce_panoramic_gates && !gcode_text.is_empty() {
-        let (_pa_ok, _pa_vals, pa_fails) =
-            audit_gcode_pressure_advance_window(gcode_text, eff_plate_mat);
+        let ((_pa_ok, _pa_vals, pa_fails), hull_rep) = rayon::join(
+            || audit_gcode_pressure_advance_window(gcode_text, eff_plate_mat),
+            || analyze_benchy_hull_line_gcode_default(gcode_text),
+        );
         for paf in pa_fails {
             failures.push(format!("盘 {plate_id}: {paf}"));
         }
-        let hull_rep = analyze_benchy_hull_line_gcode_default(gcode_text);
         hull_line_max_jump_ratio = hull_rep.max_adjacent_time_jump_ratio;
         for hw in hull_rep.warnings {
             panoramic_advisories.push(format!("盘 {plate_id}: {hw}"));

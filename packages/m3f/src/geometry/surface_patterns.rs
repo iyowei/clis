@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -1220,26 +1221,28 @@ pub fn audit_bottom_surface_pattern_carriers(
             bed_type_raw.as_str()
         };
 
-        for &oid in object_patterns_by_id.keys() {
-            let Some(mesh) = ctx.object_world_meshes.get(&oid) else {
-                continue;
-            };
-            let ometa = ctx.model_settings.objects.get(&oid).map(|o| &o.own_meta);
-            let wf = ometa
-                .and_then(|m| m.get("initial_layer_line_width"))
-                .map(|s| parse_cfg_float_str(s, base_wf))
-                .unwrap_or(base_wf);
-            let kf = ometa
-                .and_then(|m| m.get("initial_layer_flow_ratio"))
-                .map(|s| parse_cfg_float_str(s, base_kf))
-                .unwrap_or(base_kf);
-            if let Ok(topo) = analyze_bottom_surface_regions_core(
-                &mesh.verts,
-                &mesh.tris,
-                z_tol_mm,
-                wf,
-                min_region_area_mm2,
-            ) {
+        let obj_ids: Vec<i64> = object_patterns_by_id.keys().copied().collect();
+        let computed_budgets: Vec<(i64, BottomSurfacePatternBudgetReport)> = obj_ids
+            .par_iter()
+            .filter_map(|&oid| {
+                let mesh = ctx.object_world_meshes.get(&oid)?;
+                let ometa = ctx.model_settings.objects.get(&oid).map(|o| &o.own_meta);
+                let wf = ometa
+                    .and_then(|m| m.get("initial_layer_line_width"))
+                    .map(|s| parse_cfg_float_str(s, base_wf))
+                    .unwrap_or(base_wf);
+                let kf = ometa
+                    .and_then(|m| m.get("initial_layer_flow_ratio"))
+                    .map(|s| parse_cfg_float_str(s, base_kf))
+                    .unwrap_or(base_kf);
+                let topo = analyze_bottom_surface_regions_core(
+                    &mesh.verts,
+                    &mesh.tris,
+                    z_tol_mm,
+                    wf,
+                    min_region_area_mm2,
+                )
+                .ok()?;
                 let budget = if let Some(pr) = topo.bed_regions.first() {
                     let elig_ratio = if pr.is_annulus {
                         topo.bed_eligible_narrow_ring_area_ratio
@@ -1302,10 +1305,11 @@ pub fn audit_bottom_surface_pattern_carriers(
                         provisional_pending_s7_physical: true,
                     })
                 };
-                if let Ok(b) = budget {
-                    resolved_budgets.insert(oid, b);
-                }
-            }
+                budget.ok().map(|b| (oid, b))
+            })
+            .collect();
+        for (oid, b) in computed_budgets {
+            resolved_budgets.insert(oid, b);
         }
     }
 
@@ -1780,144 +1784,152 @@ pub fn audit_ironing_carriers(
             }
         }
 
-        for &oid in &active_obj_ids {
-            let obj = ctx.model_settings.objects.get(&oid);
-            let oname = obj
-                .map(|o| o.name.clone())
-                .unwrap_or_else(|| format!("object_{oid}"));
-            let ometa = obj.map(|o| &o.own_meta);
-            let eff_pat = ometa
-                .and_then(|m| m.get("top_surface_pattern"))
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or_else(|| base_top_pat.clone());
-            if eff_pat != BASELINE_TOP_SURFACE_PATTERN {
-                failures.push(format!(
-                    "IRN-01: object_id={oid} ({oname:?}) 开启熨烫时严禁使用 top_surface_pattern={eff_pat:?}, 必须锁 'monotonic'"
-                ));
-            }
-            let global_fuzzy =
-                cfg_val_str(ctx.project_settings.get("fuzzy_skin")).to_ascii_lowercase();
-            let eff_fuzzy = ometa
-                .and_then(|m| m.get("fuzzy_skin"))
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or(global_fuzzy);
-            if !eff_fuzzy.is_empty() && eff_fuzzy != "none" {
-                failures.push(format!(
-                    "IRN-01: object_id={oid} ({oname:?}) 开启熨烫与 fuzzy_skin={eff_fuzzy:?} 冲突"
-                ));
-            }
-
-            let eff_tf = ometa
-                .and_then(|m| m.get("top_solid_infill_flow_ratio"))
-                .map(|s| parse_cfg_float_str(s.split(',').next().unwrap_or(s), base_top_flow))
-                .unwrap_or(base_top_flow);
-            if eff_tf > IRN_MAX_TOP_SOLID_FLOW_RATIO + 1e-6 {
-                failures.push(format!(
-                    "IRN-02: object_id={oid} ({oname:?}) 开启熨烫时 top_solid_infill_flow_ratio={eff_tf:.3} > 1.00 (防先过挤鼓包再被熨烫铲料)"
-                ));
-            }
-
-            let ext_idx = ometa
-                .and_then(|m| m.get("extruder"))
-                .map(|s| parse_cfg_float_str(s, 1.0).round().max(1.0) as usize)
-                .unwrap_or(1)
-                - 1;
-            let mat_str = fil_types
-                .get(ext_idx)
-                .or_else(|| fil_types.first())
-                .map(|s| s.as_str())
-                .unwrap_or("PETG");
-            let lh = ometa
-                .and_then(|m| m.get("layer_height"))
-                .map(|s| parse_cfg_float_str(s, base_lh))
-                .unwrap_or(base_lh);
-            let wt = ometa
-                .and_then(|m| m.get("top_surface_line_width"))
-                .map(|s| parse_cfg_float_str(s, base_wt))
-                .unwrap_or(base_wt);
-            let rho = ometa
-                .and_then(|m| m.get("sparse_infill_density"))
-                .map(|s| parse_cfg_density_str(s, base_rho))
-                .unwrap_or(base_rho);
-            let o_tl = ometa
-                .and_then(|m| m.get("top_shell_layers"))
-                .map(|s| parse_cfg_float_str(s, base_tl as f64).round().max(0.0) as usize)
-                .unwrap_or(base_tl);
-            let o_tt = ometa
-                .and_then(|m| m.get("top_shell_thickness"))
-                .map(|s| parse_cfg_float_str(s, base_tt))
-                .unwrap_or(base_tt);
-            let eff_tt = if o_tl == 0 {
-                0.0
-            } else {
-                ((o_tl as f64) * lh).max(o_tt)
-            };
-            let eff_sp = ometa
-                .and_then(|m| m.get("ironing_spacing"))
-                .map(|s| parse_cfg_float_str(s, base_ir_sp))
-                .unwrap_or(base_ir_sp);
-
-            if let Some(mesh) = ctx.object_world_meshes.get(&oid)
-                && let Ok(topo) = analyze_top_surface_regions_core(
-                    &mesh.verts,
-                    &mesh.tris,
-                    z_tol_mm,
-                    wt,
-                    min_region_area_mm2,
-                )
-            {
-                let (top_area, min_w, multi_ok) = if topo.regions.is_empty() {
-                    (0.0, 0.0, false)
-                } else {
-                    let top_z = topo
-                        .regions
-                        .iter()
-                        .map(|r| r.z_mm)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    let topmost: Vec<_> = topo
-                        .regions
-                        .iter()
-                        .filter(|r| (r.z_mm - top_z).abs() <= z_tol_mm + 1e-6)
-                        .collect();
-                    let ta: f64 = topmost.iter().map(|r| r.area_mm2).sum();
-                    let mw = topmost
-                        .iter()
-                        .map(|r| r.characteristic_width_mm)
-                        .fold(f64::INFINITY, f64::min);
-                    let mo = topo.regions.len() > 1
-                        && topo
-                            .regions
-                            .iter()
-                            .all(|r| r.characteristic_width_mm >= IRN_MIN_FEATURE_WIDTH_MM);
-                    (ta, if mw.is_finite() { mw } else { 0.0 }, mo)
-                };
-                if let Ok(dec) = solve_ironing_decision_budget(
-                    scenario,
-                    mat_str,
-                    top_area,
-                    min_w,
-                    topo.eligible_narrow_ring_area_ratio,
-                    eff_tt,
-                    rho,
-                    lh,
-                    wt,
-                    eff_sp,
-                    !eff_fuzzy.is_empty() && eff_fuzzy != "none",
-                    &eff_pat,
-                    multi_ok,
-                    false,
-                ) && (dec.i0_blocked || !dec.ironing_allowed)
-                {
-                    let reasons = if dec.i0_block_reasons.is_empty() {
-                        dec.rationale
-                    } else {
-                        dec.i0_block_reasons.join("; ")
-                    };
-                    failures.push(format!(
-                        "IRN-03: object_id={oid} ({oname:?}) 触发熨烫场景/I0 禁止 (scenario={scenario:?}): {reasons}"
+        let per_obj_failures: Vec<Vec<String>> = active_obj_ids
+            .par_iter()
+            .map(|&oid| {
+                let mut local_failures = Vec::new();
+                let obj = ctx.model_settings.objects.get(&oid);
+                let oname = obj
+                    .map(|o| o.name.clone())
+                    .unwrap_or_else(|| format!("object_{oid}"));
+                let ometa = obj.map(|o| &o.own_meta);
+                let eff_pat = ometa
+                    .and_then(|m| m.get("top_surface_pattern"))
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| base_top_pat.clone());
+                if eff_pat != BASELINE_TOP_SURFACE_PATTERN {
+                    local_failures.push(format!(
+                        "IRN-01: object_id={oid} ({oname:?}) 开启熨烫时严禁使用 top_surface_pattern={eff_pat:?}, 必须锁 'monotonic'"
                     ));
                 }
-            }
+                let global_fuzzy =
+                    cfg_val_str(ctx.project_settings.get("fuzzy_skin")).to_ascii_lowercase();
+                let eff_fuzzy = ometa
+                    .and_then(|m| m.get("fuzzy_skin"))
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or(global_fuzzy);
+                if !eff_fuzzy.is_empty() && eff_fuzzy != "none" {
+                    local_failures.push(format!(
+                        "IRN-01: object_id={oid} ({oname:?}) 开启熨烫与 fuzzy_skin={eff_fuzzy:?} 冲突"
+                    ));
+                }
+
+                let eff_tf = ometa
+                    .and_then(|m| m.get("top_solid_infill_flow_ratio"))
+                    .map(|s| parse_cfg_float_str(s.split(',').next().unwrap_or(s), base_top_flow))
+                    .unwrap_or(base_top_flow);
+                if eff_tf > IRN_MAX_TOP_SOLID_FLOW_RATIO + 1e-6 {
+                    local_failures.push(format!(
+                        "IRN-02: object_id={oid} ({oname:?}) 开启熨烫时 top_solid_infill_flow_ratio={eff_tf:.3} > 1.00 (防先过挤鼓包再被熨烫铲料)"
+                    ));
+                }
+
+                let ext_idx = ometa
+                    .and_then(|m| m.get("extruder"))
+                    .map(|s| parse_cfg_float_str(s, 1.0).round().max(1.0) as usize)
+                    .unwrap_or(1)
+                    - 1;
+                let mat_str = fil_types
+                    .get(ext_idx)
+                    .or_else(|| fil_types.first())
+                    .map(|s| s.as_str())
+                    .unwrap_or("PETG");
+                let lh = ometa
+                    .and_then(|m| m.get("layer_height"))
+                    .map(|s| parse_cfg_float_str(s, base_lh))
+                    .unwrap_or(base_lh);
+                let wt = ometa
+                    .and_then(|m| m.get("top_surface_line_width"))
+                    .map(|s| parse_cfg_float_str(s, base_wt))
+                    .unwrap_or(base_wt);
+                let rho = ometa
+                    .and_then(|m| m.get("sparse_infill_density"))
+                    .map(|s| parse_cfg_density_str(s, base_rho))
+                    .unwrap_or(base_rho);
+                let o_tl = ometa
+                    .and_then(|m| m.get("top_shell_layers"))
+                    .map(|s| parse_cfg_float_str(s, base_tl as f64).round().max(0.0) as usize)
+                    .unwrap_or(base_tl);
+                let o_tt = ometa
+                    .and_then(|m| m.get("top_shell_thickness"))
+                    .map(|s| parse_cfg_float_str(s, base_tt))
+                    .unwrap_or(base_tt);
+                let eff_tt = if o_tl == 0 {
+                    0.0
+                } else {
+                    ((o_tl as f64) * lh).max(o_tt)
+                };
+                let eff_sp = ometa
+                    .and_then(|m| m.get("ironing_spacing"))
+                    .map(|s| parse_cfg_float_str(s, base_ir_sp))
+                    .unwrap_or(base_ir_sp);
+
+                if let Some(mesh) = ctx.object_world_meshes.get(&oid)
+                    && let Ok(topo) = analyze_top_surface_regions_core(
+                        &mesh.verts,
+                        &mesh.tris,
+                        z_tol_mm,
+                        wt,
+                        min_region_area_mm2,
+                    )
+                {
+                    let (top_area, min_w, multi_ok) = if topo.regions.is_empty() {
+                        (0.0, 0.0, false)
+                    } else {
+                        let top_z = topo
+                            .regions
+                            .iter()
+                            .map(|r| r.z_mm)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        let topmost: Vec<_> = topo
+                            .regions
+                            .iter()
+                            .filter(|r| (r.z_mm - top_z).abs() <= z_tol_mm + 1e-6)
+                            .collect();
+                        let ta: f64 = topmost.iter().map(|r| r.area_mm2).sum();
+                        let mw = topmost
+                            .iter()
+                            .map(|r| r.characteristic_width_mm)
+                            .fold(f64::INFINITY, f64::min);
+                        let mo = topo.regions.len() > 1
+                            && topo
+                                .regions
+                                .iter()
+                                .all(|r| r.characteristic_width_mm >= IRN_MIN_FEATURE_WIDTH_MM);
+                        (ta, if mw.is_finite() { mw } else { 0.0 }, mo)
+                    };
+                    if let Ok(dec) = solve_ironing_decision_budget(
+                        scenario,
+                        mat_str,
+                        top_area,
+                        min_w,
+                        topo.eligible_narrow_ring_area_ratio,
+                        eff_tt,
+                        rho,
+                        lh,
+                        wt,
+                        eff_sp,
+                        !eff_fuzzy.is_empty() && eff_fuzzy != "none",
+                        &eff_pat,
+                        multi_ok,
+                        false,
+                    ) && (dec.i0_blocked || !dec.ironing_allowed)
+                    {
+                        let reasons = if dec.i0_block_reasons.is_empty() {
+                            dec.rationale
+                        } else {
+                            dec.i0_block_reasons.join("; ")
+                        };
+                        local_failures.push(format!(
+                            "IRN-03: object_id={oid} ({oname:?}) 触发熨烫场景/I0 禁止 (scenario={scenario:?}): {reasons}"
+                        ));
+                    }
+                }
+                local_failures
+            })
+            .collect();
+        for lf in per_obj_failures {
+            failures.extend(lf);
         }
     }
 

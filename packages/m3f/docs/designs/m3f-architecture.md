@@ -23,12 +23,30 @@ physics  (材料/品牌 TDS/热流变/桥接/首层流量/防积料/多变层高
    |
 geometry (geom_common/geom2d/mesh_integrity/wall_bvh/seam_contour/mesh_topology/top_surface_pattern/bottom_ironing_pattern)
    |
+cache_policy (有界缓存 TTL 与空间上限治理 / cache.json 原子读写 / 过期与 LRU-mtime 淘汰)
+   |
 gcode    (gcode_text/gcode_geom/hull_line/pa_window/Bambu CLI 并发切片调度/SHA-256 缓存/往返零替换/slice_audit 回执)
    |
 rules    (stock_catalog/profiles/fix_actions/six_pillars/panoramic/bambu_audit/universal_preflight)
    |
-cli + i18n (参数解析/双语目录 zh|en|system/80 列东亚对齐帮助/--json 信封/NO_COLOR/SIGINT=130/doctor)
+builder  (STL/3MF 并行装载与去重/悬垂与物理参数自动综合/多盘排布/双端兼容 3MF Core 1.3 打包/落盘前严格互操作自检)
+   |
+cli + i18n (ui 视觉原语/双语目录 zh|en|system/80 列东亚对齐帮助/--json 信封/NO_COLOR/SIGINT=130/多文件并行批量调度/doctor/cache)
 ```
+
+## 2.5 黑白辩证闭环: 生成 (`build`) 与审查 (`audit` / `interop`)
+
+`m3f` 在单一二进制内形成「生成 (白) <-> 审查 (黑)」的对称工程闭环:
+
+- **白 (分析与生成 `m3f build`)**: 并行装载 `.stl` 或现有 `.3mf` 网格, 对每个零件运行水密流形校验、悬垂面积扫描、热力学首层流量 (`ILF`)、安全速度、桥接、防积料、层间结合与翘曲/倾倒安全系数计算; 自动决策单件裙边 (`outer_only` 仅施于高长细比/高翘曲件) 与高件加速度上限, 自动避开切刀禁区排盘, 写出带确定性 UUID、固定 ZIP 时间戳与项目级隔离短预设的双端兼容 3MF;
+- **黑 (严格自检与审计 `m3f interop` / `m3f audit`)**: `m3f build` 在原子落盘前直接对内存归档调用纯 Rust `audit_3mf_interop_bytes`, 任何流形缺陷或 3MF 规范违例均严格拒写 (fail-closed); 生成文件可立即交由 `m3f audit` 执行 34 大门禁静态或真实切片审计。
+
+## 2.6 有界缓存治理 (`src/cache_policy.rs`)
+
+所有本地切片缓存默认受双重有界约束 (`7d` 有效期 + `512 MB` 空间上限), 彻底杜绝缓存目录随长期使用无限膨胀:
+
+- **零心智负担配置**: 用户可通过 `m3f cache ttl 14d` (支持 `30m`/`12h`/`7d`/`2w`/`7天`/`12小时`/`never`/`default`)、`m3f cache max-size 1GB`、`M3F_CACHE_TTL` 环境变量或单次 `--cache-ttl` 参数调整, 优先级为 `--cache-ttl > M3F_CACHE_TTL > cache.json > 默认 7d`;
+- **自动失效与淘汰**: 读缓存时按 `cached_at_unix` (兼容回退文件 `mtime`) 判定过期并立即删除, 写缓存时按轻量节流周期触发过期与最旧优先 (oldest-first) 空间裁剪, 同时提供 `m3f cache` / `m3f cache clean [--expired-only]` 一键体检与清理。
 
 ## 3. 纯 Rust 3MF 互操作校验器设计 (替代 C++ `lib3mf`)
 

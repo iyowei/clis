@@ -305,12 +305,14 @@ fn wave_d_version_help_and_80col_bilingual_contracts() {
     let topics: &[&[&str]] = &[
         &[],
         &["audit"],
+        &["build"],
         &["interop"],
         &["roundtrip"],
         &["receipt"],
         &["solve"],
         &["record"],
         &["materials"],
+        &["cache"],
         &["doctor"],
         &["lang"],
     ];
@@ -1562,4 +1564,357 @@ fn wave_d_blueprint_solve_topics_and_policy_ambient_json() {
     assert_eq!(rc_rt, 4);
     let v_rt: Value = serde_json::from_str(err_rt.trim()).unwrap();
     assert_eq!(v_rt["error"]["code"], "SLICER_NOT_FOUND");
+}
+
+fn make_binary_stl_box_bytes(dx: f32, dy: f32, dz: f32) -> Vec<u8> {
+    let v = [
+        [0.0f32, 0.0, 0.0],
+        [dx, 0.0, 0.0],
+        [dx, dy, 0.0],
+        [0.0, dy, 0.0],
+        [0.0, 0.0, dz],
+        [dx, 0.0, dz],
+        [dx, dy, dz],
+        [0.0, dy, dz],
+    ];
+    let tris = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut out = vec![0u8; 80];
+    out.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+    for t in tris {
+        out.extend_from_slice(&[0u8; 12]);
+        for idx in t {
+            for c in v[idx] {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&0u16.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn wave_d_cache_ttl_build_batch_parallel_and_human_copy_contracts() {
+    let td = tempfile::tempdir().unwrap();
+    let home = td.path();
+    let cache_dir = home.join("custom_cache");
+    let cache_dir_str = cache_dir.to_string_lossy().into_owned();
+
+    // 1. Human-readable `m3f doctor` must NEVER leak raw Rust attributes or internal phase jargon
+    for loc in ["zh", "en"] {
+        let (rc, out, err) = run_m3f_isolated(&["doctor", "--lang", loc], home, &[]);
+        assert_eq!(rc, 0, "doctor {loc} failed: {err}");
+        assert!(err.is_empty());
+        assert!(!has_ansi(&out));
+        for forbidden in [
+            "#![forbid",
+            "unsafe_code",
+            "Stage-1",
+            "Stage-2",
+            "fail-closed",
+        ] {
+            assert!(
+                !out.contains(forbidden),
+                "doctor ({loc}) leaked developer jargon {forbidden:?}:\n{out}"
+            );
+        }
+        if loc == "en" {
+            assert!(!contains_cjk(&out), "doctor EN leaked CJK:\n{out}");
+        }
+    }
+
+    // 2. Did-you-mean suggestion on typo subcommand
+    let (rc, _out, err) = run_m3f_isolated(&["audti", "--lang", "en", "--json"], home, &[]);
+    assert_eq!(rc, 1);
+    let err_j: Value = serde_json::from_str(err.trim()).unwrap();
+    assert!(
+        err_j["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("m3f audit")
+    );
+
+    // 3. Cache governance lifecycle: status -> ttl 14d -> ttl 12小时 -> ttl never -> ttl default -> max-size -> clean
+    let env_cache = [("M3F_CACHE_DIR", cache_dir_str.as_str())];
+    let (rc, out, err) = run_m3f_isolated(&["cache", "--json", "--lang", "en"], home, &env_cache);
+    assert_eq!(rc, 0, "cache status err={err}");
+    let cs: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(cs["ok"], true);
+    assert_eq!(cs["cache"]["ttl_secs"], 7 * 86_400);
+    assert_eq!(cs["cache"]["max_size_mb"], 512);
+
+    let (rc, out, _) = run_m3f_isolated(
+        &["cache", "ttl", "14d", "--json", "--lang", "en"],
+        home,
+        &env_cache,
+    );
+    assert_eq!(rc, 0);
+    let t1: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(t1["ttl_secs"], 14 * 86_400);
+    assert_eq!(t1["source"], "config");
+
+    // Chinese duration input works effortlessly too!
+    let (rc, out, _) = run_m3f_isolated(
+        &["cache", "ttl", "12小时", "--json", "--lang", "zh"],
+        home,
+        &env_cache,
+    );
+    assert_eq!(rc, 0);
+    let t2: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(t2["ttl_secs"], 12 * 3_600);
+
+    // Env override beats saved config
+    let (rc, out, _) = run_m3f_isolated(
+        &["cache", "ttl", "--json", "--lang", "en"],
+        home,
+        &[
+            ("M3F_CACHE_DIR", cache_dir_str.as_str()),
+            ("M3F_CACHE_TTL", "3d"),
+        ],
+    );
+    assert_eq!(rc, 0);
+    let t_env: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(t_env["ttl_secs"], 3 * 86_400);
+    assert_eq!(t_env["source"], "env");
+
+    // Reset back to default & test clean
+    let slice_dir = cache_dir.join("slice_cache");
+    std::fs::create_dir_all(&slice_dir).unwrap();
+    std::fs::write(
+        slice_dir.join("dummy_entry.json"),
+        b"{\"version\":\"m3f-slice-cache-v1\"}",
+    )
+    .unwrap();
+    let (rc, out, _) = run_m3f_isolated(
+        &["cache", "clean", "--json", "--lang", "en"],
+        home,
+        &env_cache,
+    );
+    assert_eq!(rc, 0);
+    let cl: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(cl["report"]["removed_entries"], 1);
+
+    // Invalid TTL rejected cleanly
+    let (rc, _, err) = run_m3f_isolated(
+        &["cache", "ttl", "bogus", "--json", "--lang", "en"],
+        home,
+        &env_cache,
+    );
+    assert_eq!(rc, 1);
+    assert!(!contains_cjk(&err));
+
+    // 4. `m3f build` (White) + `m3f interop` & `m3f audit` (Black) dialectical end-to-end test
+    let stl_a = home.join("box_a.stl");
+    let stl_tall = home.join("tall_pin.stl");
+    std::fs::write(&stl_a, make_binary_stl_box_bytes(40.0, 30.0, 12.0)).unwrap();
+    // Tall slender pin (8x8x60 mm -> H/D_eq > 6) must auto-trigger per-object brim & accel clamp!
+    std::fs::write(&stl_tall, make_binary_stl_box_bytes(8.0, 8.0, 60.0)).unwrap();
+
+    // Dry-run plan
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "build",
+            &stl_a.to_string_lossy(),
+            &stl_tall.to_string_lossy(),
+            "--dry-run",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 0, "build dry-run failed: {err}");
+    assert!(!contains_cjk(&out), "build dry-run EN leaked CJK:\n{out}");
+    let plan_j: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(plan_j["dry_run"], true);
+    assert_eq!(plan_j["part_count"], 2);
+    assert_eq!(plan_j["parts"][1]["recommended_brim"], "outer_only");
+
+    // Full build -> deterministic 3MF -> interop pass -> batch parallel audit -j 0 === -j 1
+    let built_1 = home.join("built_1.bambu.3mf");
+    let built_2 = home.join("built_2.bambu.3mf");
+    for target in [&built_1, &built_2] {
+        let (rc, out, err) = run_m3f_isolated(
+            &[
+                "build",
+                &stl_a.to_string_lossy(),
+                &stl_tall.to_string_lossy(),
+                "-o",
+                &target.to_string_lossy(),
+                "--stock",
+                "titan_gray_petg_cf",
+                "--project-tag",
+                "demo",
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(rc, 0, "build failed: {err} {out}");
+        assert!(!contains_cjk(&out), "build EN leaked CJK:\n{out}");
+        let bj: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(bj["interop_passed"], true);
+        assert_eq!(bj["part_count"], 2);
+    }
+    assert_eq!(
+        std::fs::read(&built_1).unwrap(),
+        std::fs::read(&built_2).unwrap(),
+        "m3f build must be byte-for-byte deterministic"
+    );
+
+    // Repack existing 3MF via `m3f build`
+    let repacked = home.join("repacked.bambu.3mf");
+    let (rc, out, err) = run_m3f_isolated(
+        &[
+            "build",
+            &built_1.to_string_lossy(),
+            "-o",
+            &repacked.to_string_lossy(),
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc, 0, "repack 3mf failed: {err} {out}");
+
+    // 5. Batch parallel multi-file `interop` & `audit`: `-j 0` === `-j 1` byte-for-byte
+    let b1_s = built_1.to_string_lossy().into_owned();
+    let b2_s = built_2.to_string_lossy().into_owned();
+    let (rc0, out0, err0) = run_m3f_isolated(
+        &["interop", &b1_s, &b2_s, "-j", "0", "--lang", "en", "--json"],
+        home,
+        &[],
+    );
+    let (rc1, out1, err1) = run_m3f_isolated(
+        &["interop", &b1_s, &b2_s, "-j", "1", "--lang", "en", "--json"],
+        home,
+        &[],
+    );
+    assert_eq!(rc0, 0, "batch interop -j 0 failed: {err0}");
+    assert_eq!(rc1, 0, "batch interop -j 1 failed: {err1}");
+    assert_eq!(
+        out0, out1,
+        "batch interop -j 0 must equal -j 1 byte-for-byte"
+    );
+    let ij: Value = serde_json::from_str(&out0).unwrap();
+    assert_eq!(ij["batch"], true);
+    assert_eq!(ij["passed_count"], 2);
+
+    let (ra0, oa0, _) = run_m3f_isolated(
+        &[
+            "audit",
+            &b1_s,
+            &b2_s,
+            "--track",
+            "production",
+            "--offline",
+            "-j",
+            "0",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    let (ra1, oa1, _) = run_m3f_isolated(
+        &[
+            "audit",
+            &b1_s,
+            &b2_s,
+            "--track",
+            "production",
+            "--offline",
+            "-j",
+            "1",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(ra0, ra1);
+    assert_eq!(oa0, oa1, "batch audit -j 0 must equal -j 1 byte-for-byte");
+    assert!(!contains_cjk(&oa0), "batch audit EN leaked CJK");
+
+    // 6. Manifest build & non-manifold STL fail-closed check
+    let manifest_path = home.join("assembly.json");
+    let manifest_json = serde_json::json!({
+        "title": "manifest-demo",
+        "project_tag": "mfd",
+        "material": "PETG-CF",
+        "parts": [
+            { "path": "box_a.stl", "name": "base_box", "plate_id": 1 },
+            { "path": "tall_pin.stl", "name": "tall_pin", "plate_id": 1 }
+        ]
+    });
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest_json).unwrap(),
+    )
+    .unwrap();
+    let mf_out = home.join("from_manifest.bambu.3mf");
+    let (rm, om, em) = run_m3f_isolated(
+        &[
+            "build",
+            "--manifest",
+            &manifest_path.to_string_lossy(),
+            "-o",
+            &mf_out.to_string_lossy(),
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rm, 0, "manifest build failed: {em} {om}");
+    let mfj: Value = serde_json::from_str(&om).unwrap();
+    assert_eq!(mfj["interop_passed"], true);
+    assert_eq!(mfj["part_count"], 2);
+
+    // Open single-triangle STL (non-manifold) must fail closed on `m3f build`
+    let bad_stl = home.join("open_tri.stl");
+    std::fs::write(
+        &bad_stl,
+        b"solid open\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid open\n",
+    )
+    .unwrap();
+    let bad_out = home.join("bad_out.bambu.3mf");
+    let (rb, _, _) = run_m3f_isolated(
+        &[
+            "build",
+            &bad_stl.to_string_lossy(),
+            "-o",
+            &bad_out.to_string_lossy(),
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_ne!(rb, 0, "non-manifold STL must fail closed on m3f build");
+    assert!(
+        !bad_out.exists(),
+        "failed m3f build must not leave a broken 3MF on disk"
+    );
 }
