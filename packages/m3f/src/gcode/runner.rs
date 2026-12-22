@@ -2,11 +2,13 @@
 //! multi-plate Rayon orchestrator (`-j 1` vs `-j 0` byte-identical).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 #[cfg(target_os = "macos")]
 use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use regex::Regex;
@@ -99,11 +101,19 @@ fn find_on_path(names: &[&str]) -> Option<PathBuf> {
 /// Cross-platform Bambu Studio CLI discovery.
 /// Priority: explicit argument > `M3F_SLICER_BIN` > OS default paths & `PATH`.
 pub fn probe_bambu_slicer(explicit: Option<&Path>) -> SlicerProbeResult {
+    probe_bambu_slicer_inner(explicit, true)
+}
+
+fn probe_bambu_slicer_inner(explicit: Option<&Path>, query_version: bool) -> SlicerProbeResult {
     let hint = platform_slicer_install_hint().to_string();
 
     if let Some(p) = explicit {
         if p.is_file() {
-            let ver = extract_bambu_cli_version(p);
+            let ver = if query_version {
+                extract_bambu_cli_version(p)
+            } else {
+                String::new()
+            };
             return SlicerProbeResult {
                 found: true,
                 path: Some(p.to_path_buf()),
@@ -126,7 +136,11 @@ pub fn probe_bambu_slicer(explicit: Option<&Path>) -> SlicerProbeResult {
     {
         let p = PathBuf::from(env_bin.trim());
         if p.is_file() {
-            let ver = extract_bambu_cli_version(&p);
+            let ver = if query_version {
+                extract_bambu_cli_version(&p)
+            } else {
+                String::new()
+            };
             return SlicerProbeResult {
                 found: true,
                 path: Some(p),
@@ -196,7 +210,11 @@ pub fn probe_bambu_slicer(explicit: Option<&Path>) -> SlicerProbeResult {
 
     for cand in candidates {
         if cand.is_file() {
-            let ver = extract_bambu_cli_version(&cand);
+            let ver = if query_version {
+                extract_bambu_cli_version(&cand)
+            } else {
+                String::new()
+            };
             return SlicerProbeResult {
                 found: true,
                 path: Some(cand),
@@ -216,9 +234,10 @@ pub fn probe_bambu_slicer(explicit: Option<&Path>) -> SlicerProbeResult {
     }
 }
 
-/// Fail-closed Bambu Studio CLI resolver. Never silently skips when missing!
+/// Fail-closed Bambu Studio CLI resolver. Never silently skips when missing, and never spawns
+/// `--help` unnecessarily just to verify the executable exists!
 pub fn require_bambu_slicer(explicit: Option<&Path>) -> Result<PathBuf, String> {
-    let probe = probe_bambu_slicer(explicit);
+    let probe = probe_bambu_slicer_inner(explicit, false);
     if probe.found
         && let Some(p) = probe.path
     {
@@ -260,7 +279,8 @@ fn extract_plist_string_value(xml: &str, key_name: &str) -> Option<String> {
 /// Read version metadata directly from a macOS `.app/Contents/Info.plist` without spawning
 /// the Cocoa GUI binary (prevents Dock bounce, focus steal, and AppKit "Reopen windows?" modals).
 fn extract_macos_bundle_version(bambu_cli: &Path) -> Option<String> {
-    let macos_dir = bambu_cli.parent()?;
+    let resolved = std::fs::canonicalize(bambu_cli).unwrap_or_else(|_| bambu_cli.to_path_buf());
+    let macos_dir = resolved.parent()?;
     if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
         return None;
     }
@@ -319,10 +339,9 @@ pub fn extract_bambu_cli_version(bambu_cli: &Path) -> String {
     let Ok(td) = tempfile::Builder::new().prefix("m3f-bambu-ver-").tempdir() else {
         return String::new();
     };
-    let Ok(out) = Command::new(bambu_cli)
-        .arg("--help")
-        .current_dir(td.path())
-        .output()
+    let ver_timeout = Duration::from_secs(15).min(resolve_slicer_timeout());
+    let Ok(out) =
+        run_headless_slicer_command_with_timeout(bambu_cli, td.path(), &["--help"], ver_timeout)
     else {
         return String::new();
     };
@@ -348,7 +367,8 @@ struct MacosBundleMeta {
 
 #[cfg(target_os = "macos")]
 fn detect_macos_app_bundle(cli_path: &Path) -> Option<MacosBundleMeta> {
-    let macos_dir = cli_path.parent()?;
+    let resolved = std::fs::canonicalize(cli_path).unwrap_or_else(|_| cli_path.to_path_buf());
+    let macos_dir = resolved.parent()?;
     if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
         return None;
     }
@@ -360,7 +380,7 @@ fn detect_macos_app_bundle(cli_path: &Path) -> Option<MacosBundleMeta> {
     if !plist_path.is_file() {
         return None;
     }
-    let fallback_exec = cli_path
+    let fallback_exec = resolved
         .file_name()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
@@ -429,8 +449,9 @@ fn resolve_macos_real_home() -> Option<PathBuf> {
                     && dscl_out.status.success()
                 {
                     let text = String::from_utf8_lossy(&dscl_out.stdout);
-                    if let Some(rest) = text.split_once("NFSHomeDirectory:").map(|(_, r)| r.trim())
-                        && !rest.is_empty()
+                    if let Some(rest) = text
+                        .split_once("NFSHomeDirectory:")
+                        .and_then(|(_, r)| r.lines().map(str::trim).find(|l| !l.is_empty()))
                     {
                         let p = PathBuf::from(rest);
                         if p.is_dir() {
@@ -493,8 +514,49 @@ fn clear_macos_crash_reporter_plists_in(real_home: &Path, exec_name: &str) -> us
     removed
 }
 
+/// Remove ONLY AppKit's `restorecount.plist` / `restorecount.txt` crash-loop counters inside
+/// `<real_home>/Library/Saved Application State/<bundle_id>.savedState/` (symlink-safe).
+///
+/// `NSPersistentUIManager` ignores `$HOME` and reads `pw_dir`; removing ONLY the crash-loop
+/// restore counter disarms the "Reopen Windows?" dialog without touching user preferences or
+/// saved Bambu Studio presets.
+#[cfg(target_os = "macos")]
+fn clear_macos_saved_state_restorecount_in(real_home: &Path, bundle_id: &str) -> usize {
+    if bundle_id.is_empty()
+        || !bundle_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return 0;
+    }
+    let saved_state_dir = real_home
+        .join("Library")
+        .join("Saved Application State")
+        .join(format!("{bundle_id}.savedState"));
+    let Ok(dir_meta) = std::fs::symlink_metadata(&saved_state_dir) else {
+        return 0;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return 0;
+    }
+    let mut removed = 0usize;
+    for fname in ["restorecount.plist", "restorecount.txt"] {
+        let p = saved_state_dir.join(fname);
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Ensure macOS `cfprefsd` disables AppKit window-restoration persistence for `bundle_id`
-/// (checked once per process via `/usr/bin/defaults read` before writing).
+/// (serialized across Rayon threads and checked once per process via `/usr/bin/defaults`).
 #[cfg(target_os = "macos")]
 fn ensure_macos_appkit_persistence_disabled(bundle_id: &str) {
     static CONFIGURED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
@@ -506,9 +568,11 @@ fn ensure_macos_appkit_persistence_disabled(bundle_id: &str) {
         return;
     }
     let set_lock = CONFIGURED.get_or_init(|| Mutex::new(BTreeSet::new()));
-    if let Ok(mut guard) = set_lock.lock()
-        && !guard.insert(bundle_id.to_string())
-    {
+    let mut guard = match set_lock.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.contains(bundle_id) {
         return;
     }
 
@@ -524,8 +588,9 @@ fn ensure_macos_appkit_persistence_disabled(bundle_id: &str) {
         }
     };
 
+    let mut ok = true;
     if read_val("ApplePersistenceIgnoreState").as_deref() != Some("1") {
-        let _ = Command::new("/usr/bin/defaults")
+        ok &= Command::new("/usr/bin/defaults")
             .args([
                 "write",
                 bundle_id,
@@ -533,10 +598,11 @@ fn ensure_macos_appkit_persistence_disabled(bundle_id: &str) {
                 "-bool",
                 "true",
             ])
-            .output();
+            .output()
+            .is_ok_and(|o| o.status.success());
     }
     if read_val("NSQuitAlwaysKeepsWindows").as_deref() != Some("0") {
-        let _ = Command::new("/usr/bin/defaults")
+        ok &= Command::new("/usr/bin/defaults")
             .args([
                 "write",
                 bundle_id,
@@ -544,7 +610,11 @@ fn ensure_macos_appkit_persistence_disabled(bundle_id: &str) {
                 "-bool",
                 "false",
             ])
-            .output();
+            .output()
+            .is_ok_and(|o| o.status.success());
+    }
+    if ok {
+        guard.insert(bundle_id.to_string());
     }
 }
 
@@ -564,9 +634,13 @@ fn prepare_headless_home_dir(
     let prefs_dir = lib_dir.join("Preferences");
     let app_support_dir = lib_dir.join("Application Support");
     let crash_reporter_dir = app_support_dir.join("CrashReporter");
+    let caches_dir = lib_dir.join("Caches");
+    let logs_dir = lib_dir.join("Logs");
     std::fs::create_dir_all(&saved_state_dir)?;
     std::fs::create_dir_all(&prefs_dir)?;
     std::fs::create_dir_all(&crash_reporter_dir)?;
+    std::fs::create_dir_all(&caches_dir)?;
+    std::fs::create_dir_all(&logs_dir)?;
 
     let plist_body = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
@@ -598,13 +672,42 @@ fn prepare_headless_home_dir(
     Ok(headless_home)
 }
 
+const DEFAULT_SLICER_TIMEOUT_SECS: u64 = 180;
+
+fn resolve_slicer_timeout() -> Duration {
+    std::env::var("M3F_SLICER_TIMEOUT_SECS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(DEFAULT_SLICER_TIMEOUT_SECS))
+}
+
+#[cfg(target_os = "macos")]
+fn scrub_macos_bambu_reopen_markers(cli_path: &Path, wait_for_reportcrash: bool) {
+    let Some(meta) = detect_macos_app_bundle(cli_path) else {
+        return;
+    };
+    let Some(real_home) = resolve_macos_real_home() else {
+        return;
+    };
+    let _ = clear_macos_crash_reporter_plists_in(&real_home, &meta.exec_name);
+    let _ = clear_macos_saved_state_restorecount_in(&real_home, &meta.bundle_id);
+    if wait_for_reportcrash {
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = clear_macos_crash_reporter_plists_in(&real_home, &meta.exec_name);
+        let _ = clear_macos_saved_state_restorecount_in(&real_home, &meta.bundle_id);
+    }
+}
+
 /// Construct a headless-safe `Command` for invoking Bambu Studio CLI on real Stage-2 / roundtrip runs.
 ///
 /// On macOS, AppKit's `NSPersistentUIManager` and `cfprefsd` ignore `$HOME` and consult
-/// `pw_dir` (`~/Library/Application Support/CrashReporter/<Exec>_*.plist` + `cfprefsd` defaults).
+/// `pw_dir` (`~/Library/Application Support/CrashReporter/<Exec>_*.plist`,
+/// `~/Library/Saved Application State/<BundleId>.savedState/restorecount.*`, and `cfprefsd` defaults).
 /// For real macOS `.app` bundles, this helper:
 /// 1. Ensures `cfprefsd` has `ApplePersistenceIgnoreState=true` and `NSQuitAlwaysKeepsWindows=false`;
-/// 2. Purges stale `CrashReporter/<Exec>_*.plist` markers in the real user home (`pw_dir`) so
+/// 2. Purges stale `CrashReporter/<Exec>_*.plist` and `restorecount.*` markers in `pw_dir` so
 ///    AppKit never blocks waiting on the "Reopen Windows?" crash modal;
 /// 3. Isolates `$HOME` inside `workdir/_headless_home` with an empty `CrashReporter` and
 ///    `Saved Application State`, selectively symlinking ONLY `Application Support/<Exec>`
@@ -622,6 +725,7 @@ fn build_headless_slicer_command(cli_path: &Path, workdir: &Path) -> Command {
                 ensure_macos_appkit_persistence_disabled(&meta.bundle_id);
                 if let Some(ref home) = rh {
                     let _ = clear_macos_crash_reporter_plists_in(home, &meta.exec_name);
+                    let _ = clear_macos_saved_state_restorecount_in(home, &meta.bundle_id);
                 }
                 (meta.bundle_id.as_str(), meta.exec_name.as_str(), rh)
             }
@@ -646,16 +750,28 @@ fn build_headless_slicer_command(cli_path: &Path, workdir: &Path) -> Command {
     cmd
 }
 
-/// Run a headless Bambu Studio CLI command and scrub any newly generated macOS AppKit
-/// `CrashReporter/<Exec>_*.plist` marker if the invocation exited abnormally.
+/// Run a headless Bambu Studio CLI command with a bounded timeout (`kill` + `wait` on expiry so no
+/// orphaned GUI/modal child ever survives) and post-failure macOS AppKit crash-marker scrubbing.
 fn run_headless_slicer_command(
     cli_path: &Path,
     workdir: &Path,
     args: &[&str],
 ) -> Result<Output, String> {
-    let out = build_headless_slicer_command(cli_path, workdir)
+    run_headless_slicer_command_with_timeout(cli_path, workdir, args, resolve_slicer_timeout())
+}
+
+fn run_headless_slicer_command_with_timeout(
+    cli_path: &Path,
+    workdir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, String> {
+    let mut child = build_headless_slicer_command(cli_path, workdir)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| {
             format!(
                 "failed to spawn Bambu Studio CLI {}: {e}",
@@ -663,15 +779,70 @@ fn run_headless_slicer_command(
             )
         })?;
 
+    // Drain stdout & stderr concurrently so large CLI debug logs never block child exit on full pipes.
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    #[cfg(target_os = "macos")]
+                    scrub_macos_bambu_reopen_markers(cli_path, true);
+                    // Do NOT block joining stdout/stderr reader threads on timeout: a grandchild
+                    // process may still hold the pipe write ends open after `child.kill()`.
+                    return Err(format!(
+                        "Bambu Studio CLI timed out after {:.1}s and was terminated: {}",
+                        timeout.as_secs_f64(),
+                        cli_path.display()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                #[cfg(target_os = "macos")]
+                scrub_macos_bambu_reopen_markers(cli_path, true);
+                return Err(format!("failed waiting on Bambu Studio CLI: {e}"));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
     #[cfg(target_os = "macos")]
-    if !out.status.success()
-        && let Some(meta) = detect_macos_app_bundle(cli_path)
-        && let Some(real_home) = resolve_macos_real_home()
-    {
-        let _ = clear_macos_crash_reporter_plists_in(&real_home, &meta.exec_name);
+    if !status.success() {
+        let died_by_signal = status.code().is_none();
+        scrub_macos_bambu_reopen_markers(cli_path, died_by_signal);
     }
 
-    Ok(out)
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 pub fn compare_project_settings_roundtrip(
@@ -1662,6 +1833,44 @@ mod tests {
             !sentinel.exists(),
             "extract_bambu_cli_version MUST NOT execute a macOS .app binary!"
         );
+
+        // Symlinked path pointing into a macOS .app bundle must ALSO resolve Info.plist without spawning!
+        #[cfg(unix)]
+        {
+            let link_bin = td.path().join("bambu-studio-link");
+            std::os::unix::fs::symlink(&fake_bin, &link_bin).unwrap();
+            assert_eq!(extract_bambu_cli_version(&link_bin), "02.09.02.65");
+            assert!(
+                !sentinel.exists(),
+                "symlinked macOS .app binary MUST NOT be spawned for version check!"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn headless_slicer_command_enforces_bounded_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let td = tempfile::tempdir().unwrap();
+        let hang_script = td.path().join("hang_slicer.sh");
+        std::fs::write(&hang_script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hang_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = Instant::now();
+        let err = run_headless_slicer_command_with_timeout(
+            &hang_script,
+            td.path(),
+            &[],
+            Duration::from_millis(180),
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "bounded timeout took too long: {:?}",
+            started.elapsed()
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1693,6 +1902,25 @@ mod tests {
         assert!(other_crash.is_file());
         assert!(victim.is_file());
         assert!(std::fs::symlink_metadata(&symlink_crash).is_ok());
+
+        // 1b. Saved Application State cleanup removes ONLY restorecount.* regular files (preserves windows.plist & refuses symlinks)
+        let saved_state_dir = fake_real_home
+            .join("Library")
+            .join("Saved Application State")
+            .join("com.bambulab.bambu-studio.savedState");
+        std::fs::create_dir_all(&saved_state_dir).unwrap();
+        let rc_plist = saved_state_dir.join("restorecount.plist");
+        let rc_txt = saved_state_dir.join("restorecount.txt");
+        let win_plist = saved_state_dir.join("windows.plist");
+        std::fs::write(&rc_plist, b"count=2").unwrap();
+        std::fs::write(&rc_txt, b"2").unwrap();
+        std::fs::write(&win_plist, b"keep-window-layout").unwrap();
+        let removed_rc =
+            clear_macos_saved_state_restorecount_in(&fake_real_home, "com.bambulab.bambu-studio");
+        assert_eq!(removed_rc, 2);
+        assert!(!rc_plist.exists());
+        assert!(!rc_txt.exists());
+        assert!(win_plist.is_file());
 
         // 2. `_headless_home` has its own REAL Application Support + empty CrashReporter,
         //    and symlinks ONLY Application Support/BambuStudio (never the parent Application Support!)
@@ -1740,6 +1968,8 @@ mod tests {
         assert!(detect_macos_app_bundle(Path::new("/usr/bin/true")).is_none());
         let bundle_contents = td.path().join("TestSlicer.app").join("Contents");
         std::fs::create_dir_all(bundle_contents.join("MacOS")).unwrap();
+        let bundle_exec = bundle_contents.join("MacOS").join("BambuStudio");
+        std::fs::write(&bundle_exec, b"").unwrap();
         std::fs::write(
             bundle_contents.join("Info.plist"),
             concat!(
@@ -1751,9 +1981,14 @@ mod tests {
             ),
         )
         .unwrap();
-        let meta = detect_macos_app_bundle(&bundle_contents.join("MacOS").join("BambuStudio"))
-            .expect("detect bundle meta");
+        let meta = detect_macos_app_bundle(&bundle_exec).expect("detect bundle meta");
         assert_eq!(meta.bundle_id, "com.bambulab.bambu-studio");
         assert_eq!(meta.exec_name, "BambuStudio");
+
+        // Symlinked binary pointing into `.app/Contents/MacOS/` must also detect bundle metadata
+        let sym_bin = td.path().join("bambu-link");
+        std::os::unix::fs::symlink(&bundle_exec, &sym_bin).unwrap();
+        let sym_meta = detect_macos_app_bundle(&sym_bin).expect("detect symlinked bundle meta");
+        assert_eq!(sym_meta, meta);
     }
 }

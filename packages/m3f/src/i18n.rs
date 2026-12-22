@@ -360,12 +360,24 @@ pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
         "CUSTOM-TDS-01" => Some("Custom filament nozzle temperature outside declared TDS window"),
         "CUSTOM-TDS-02" => Some("Custom filament volumetric speed exceeds declared TDS MVS cap"),
         "CHAMBER-01" => Some("Chamber thermal creep risk for low-Tg filament in closed enclosure"),
+        "CHAMBER-01-WARN" => {
+            Some("Chamber temperature approaching upper heat-creep limit for low-Tg filament")
+        }
         "CHAMBER-02" => {
             Some("Chamber warping/delamination risk for high-temp filament in open enclosure")
         }
+        "CHAMBER-02-WARN" => Some(
+            "Chamber temperature below 40 C warm-enclosure target; preheat bed before printing",
+        ),
         "HDT-01" => {
             Some("Material HDT(0.45 MPa) safety margin below 10 K above service temperature")
         }
+        "HDT-01-PROTOTYPE-EXEMPT" => Some(
+            "Prototype fit-test exemption applied; material HDT is insufficient for functional hot service",
+        ),
+        "HDT-01-ELASTOMER" => Some(
+            "Thermoplastic elastomer has no rigid HDT; verify compression set and creep at service temperature",
+        ),
         "HULL-01" => Some("Benchy hull-line layer-time shrinkage jump ratio exceeded"),
         "PA-01" => Some("G-code Pressure Advance M900 K value outside calibrated material window"),
         "BYOBJ-01" | "BYOBJ-02" => Some("Print-by-object gantry clearance or collision violation"),
@@ -500,6 +512,19 @@ pub fn localize_message(msg: &str, lang: Lang) -> String {
             return format!("[{code}] {summary}");
         }
         return format!("[{code}] {summary} ({ctx})");
+    }
+    if msg.contains("is_elastomer") {
+        let mat = msg
+            .split('"')
+            .nth(1)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("elastomer");
+        return format!(
+            "soft elastomer \"{mat}\" lacks self-supporting rigidity for rigid zero-gap bridge solving; shorten the bridge span or enable supports"
+        );
+    }
+    if msg.contains("不支持的热床类型") {
+        return "unsupported build plate type (expected: Engineering Plate, Smooth PEI, or Textured PEI)".to_string();
     }
     if msg.contains("不存在") || msg.contains("无法读取") || msg.contains("缺少") {
         return if ctx.is_empty() {

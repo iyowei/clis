@@ -2287,13 +2287,127 @@ fn wave_d_solve_all_14_bilingual_cards_no_leaks_or_duplicates() {
             "65",
             "--offline",
         ],
+        &[
+            "solve",
+            "ilf",
+            "--material",
+            "PLA",
+            "--bed-type",
+            "Textured PEI",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "ilf",
+            "--material",
+            "TPU",
+            "--bed-type",
+            "Smooth PEI",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "speed",
+            "--material",
+            "ABS",
+            "--layer-height",
+            "0.12",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "vlh",
+            "--material",
+            "PETG-CF",
+            "--heights",
+            "0.28,0.08",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "delamination",
+            "--material",
+            "PA-CF",
+            "--nozzle-temp",
+            "260",
+            "--fan-max",
+            "80",
+            "--aux-fan",
+            "80",
+            "--span",
+            "220",
+            "--height",
+            "150",
+            "--wall-loops",
+            "2",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "delamination",
+            "--material",
+            "ABS",
+            "--nozzle-temp",
+            "230",
+            "--fan-max",
+            "90",
+            "--aux-fan",
+            "90",
+            "--span",
+            "220",
+            "--height",
+            "150",
+            "--wall-loops",
+            "2",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "chamber",
+            "--material",
+            "PLA",
+            "--enclosure",
+            "enclosed_sealed_warm",
+            "--bed-temp",
+            "70",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "hdt",
+            "--material",
+            "PETG",
+            "--service-temp",
+            "65",
+            "--intent",
+            "functional_outdoor_warm",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "hdt",
+            "--material",
+            "PA-CF",
+            "--service-temp",
+            "70",
+            "--intent",
+            "functional_high_temp",
+            "--offline",
+        ],
     ];
+    let cli_flag_val_re = regex::Regex::new(r"--[a-z-]+ [a-z0-9_]+").unwrap();
     for base in alert_cases {
         let mut en_args = base.to_vec();
         en_args.extend(["--lang", "en"]);
         let (rc, out, err) = run_m3f_isolated(&en_args, home, &[]);
         assert_eq!(rc, 0, "{en_args:?} failed: {err}");
         assert!(!contains_cjk(&out), "{en_args:?} leaked CJK:\n{out}");
+        let en_stripped = cli_flag_val_re.replace_all(&out, "");
+        assert!(
+            !raw_snake_re.is_match(&en_stripped),
+            "{en_args:?} EN leaked raw snake_case ({:?}):\n{out}",
+            raw_snake_re.find(&en_stripped).map(|m| m.as_str())
+        );
 
         let mut zh_args = base.to_vec();
         zh_args.extend(["--lang", "zh"]);
@@ -2303,7 +2417,86 @@ fn wave_d_solve_all_14_bilingual_cards_no_leaks_or_duplicates() {
             out_z.contains("▍ M3F"),
             "{zh_args:?} missing brand capsule:\n{out_z}"
         );
+        let zh_stripped = cli_flag_val_re.replace_all(&out_z, "");
+        assert!(
+            !raw_snake_re.is_match(&zh_stripped),
+            "{zh_args:?} ZH leaked raw snake_case ({:?}):\n{out_z}",
+            raw_snake_re.find(&zh_stripped).map(|m| m.as_str())
+        );
+        assert!(
+            !raw_upper_re.is_match(&zh_stripped),
+            "{zh_args:?} ZH leaked raw UPPER_SNAKE_CASE ({:?}):\n{out_z}",
+            raw_upper_re.find(&zh_stripped).map(|m| m.as_str())
+        );
     }
+
+    // VLH violating band (0.08 mm < 0.10 mm floor) must show ✗, never ✓
+    let (rc_vlh, out_vlh, _) = run_m3f_isolated(
+        &[
+            "solve",
+            "vlh",
+            "--material",
+            "PETG-CF",
+            "--heights",
+            "0.28,0.08",
+            "--offline",
+            "--lang",
+            "zh",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_vlh, 0);
+    assert!(
+        out_vlh.contains("✗ 0.08 mm"),
+        "violating VLH band 0.08 mm must be marked with ✗:\n{out_vlh}"
+    );
+
+    // Textured/Smooth PEI plate names must be localized in ZH
+    let (rc_tp, out_tp, _) = run_m3f_isolated(
+        &[
+            "solve",
+            "ilf",
+            "--material",
+            "PLA",
+            "--bed-type",
+            "Textured PEI",
+            "--offline",
+            "--lang",
+            "zh",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_tp, 0);
+    assert!(
+        out_tp.contains("纹理 PEI 板"),
+        "missing ZH Textured PEI:\n{out_tp}"
+    );
+    assert!(
+        !out_tp.contains("Textured PEI"),
+        "leaked EN Textured PEI:\n{out_tp}"
+    );
+
+    // Elastomer bridge error must render clean English prose (never mangled `"TPU" (is_elastomer=True)`)
+    let (rc_tpu, _, err_tpu) = run_m3f_isolated(
+        &[
+            "solve",
+            "bridge",
+            "--material",
+            "TPU",
+            "--offline",
+            "--lang",
+            "en",
+        ],
+        home,
+        &[],
+    );
+    assert_ne!(rc_tpu, 0);
+    assert!(
+        err_tpu.to_lowercase().contains("elastomer") && !err_tpu.contains("is_elastomer=True"),
+        "elastomer bridge EN error mangled:\n{err_tpu}"
+    );
 
     // HDT-01 ZH alert must preserve executable CLI hint `--intent prototype_fit_test`
     let (rc_hdt, out_hdt, _) = run_m3f_isolated(

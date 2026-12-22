@@ -133,11 +133,11 @@ fn badge(plain: &str, sgr: &str, color: bool) -> (String, String) {
     (plain.to_string(), paint(plain, sgr, color))
 }
 
-fn loc_plate(raw: &str, lang: Lang) -> String {
+pub(crate) fn loc_plate(raw: &str, lang: Lang) -> String {
     match (raw, lang) {
         ("Engineering Plate", Lang::Zh) => "工程打印板".into(),
-        ("Textured PEI Plate", Lang::Zh) => "纹理 PEI 板".into(),
-        ("Smooth PEI Plate" | "High Temp Plate", Lang::Zh) => "光面 PEI 板".into(),
+        ("Textured PEI" | "Textured PEI Plate", Lang::Zh) => "纹理 PEI 板".into(),
+        ("Smooth PEI" | "Smooth PEI Plate" | "High Temp Plate", Lang::Zh) => "光面 PEI 板".into(),
         ("Cool Plate" | "Cool Plate SuperTack", Lang::Zh) => "低温打印板".into(),
         (other, _) => sanitize_cli_text(other),
     }
@@ -354,10 +354,12 @@ fn loc_intent(raw: &str, lang: Lang) -> String {
     match (raw, lang) {
         ("functional_indoor", Lang::Zh) => "室内功能件".into(),
         ("functional_indoor", Lang::En) => "Functional (indoor)".into(),
-        ("functional_outdoor", Lang::Zh) => "户外功能件".into(),
-        ("functional_outdoor", Lang::En) => "Functional (outdoor)".into(),
-        ("high_temp", Lang::Zh) => "高温服役件".into(),
-        ("high_temp", Lang::En) => "High-temp service".into(),
+        ("functional_outdoor_warm" | "functional_outdoor", Lang::Zh) => "户外 / 温热功能件".into(),
+        ("functional_outdoor_warm" | "functional_outdoor", Lang::En) => {
+            "Functional (outdoor / warm)".into()
+        }
+        ("functional_high_temp" | "high_temp", Lang::Zh) => "高温服役功能件".into(),
+        ("functional_high_temp" | "high_temp", Lang::En) => "Functional (high-temp)".into(),
         ("prototype_fit_test", Lang::Zh) => "试装打样件".into(),
         ("prototype_fit_test", Lang::En) => "Prototype fit test".into(),
         ("cosmetic", Lang::Zh) => "外观展示件".into(),
@@ -518,39 +520,190 @@ fn clean_alert_text(raw: &str, lang: Lang) -> String {
             .replace("在 enclosed_sealed_warm 下", "在密闭保温仓模式下")
             .replace("在 door_open_or_lid_vented 下", "在开门/掀顶盖通风模式下")
             .replace("在 open_frame 下", "在开放式机架模式下")
+            .replace("(enclosed_sealed_warm, ", "(密闭保温仓, ")
             .replace("当前 open_frame", "当前开放式机架")
             .replace("当前 door_open_or_lid_vented", "当前开门/掀顶盖通风")
             .replace(
                 "已按 prototype_fit_test 试装打样放行",
                 "已按试装打样模式放行",
             ),
-        Lang::En => base,
+        Lang::En => base
+            .replace("enclosed_exhaust_100", "enclosed + 100% exhaust")
+            .replace("enclosed_sealed_warm", "sealed warm enclosure")
+            .replace("door_open_or_lid_vented", "door open / lid vented")
+            .replace("open_frame", "open frame"),
     };
     sanitize_cli_text(&localized)
 }
 
-fn push_string_list_alerts(
-    lines: &mut Vec<String>,
-    arr: Option<&Value>,
-    is_fail: bool,
-    lang: Lang,
-    color: bool,
-) {
-    let Some(items) = arr.and_then(Value::as_array) else {
-        return;
-    };
-    for item in items {
-        if let Some(s) = item.as_str() {
-            let text = clean_alert_text(s, lang);
-            if !text.is_empty() {
-                if is_fail {
-                    lines.push(fail_line(&text, color));
-                } else {
-                    lines.push(warn_line(&text, color));
-                }
-            }
-        }
+fn extract_paren_inner(raw: &str) -> Option<&str> {
+    let start = raw.find('(')?;
+    let end = raw.rfind(')')?;
+    (end > start + 1).then_some(&raw[start + 1..end])
+}
+
+fn loc_speed_limiting_factor(raw: &str, lang: Lang) -> String {
+    let detail = extract_paren_inner(raw).unwrap_or("");
+    if raw.starts_with("ambient_summer_derate") {
+        let phi = detail.strip_prefix("phi=").unwrap_or(detail);
+        return match lang {
+            Lang::Zh => format!("高温环境触发流速保守降额 (缩放因子 {phi})"),
+            Lang::En => format!("Warm-ambient flow derating active (scale {phi})"),
+        };
     }
+    if raw.starts_with("v1_chord_l2") {
+        let r = detail.strip_prefix("R=").unwrap_or(detail);
+        return match lang {
+            Lang::Zh => format!("外墙小圆孔防抽弦限速已介入 (半径 {r})"),
+            Lang::En => format!("Outer-wall concave-hole chord-pulling speed cap active (R={r})"),
+        };
+    }
+    if raw == "v1_outer_q_cap" {
+        return lang
+            .pick(
+                "外墙速度受 65% 最大体积流量上限约束",
+                "Outer-wall speed capped by 65% max volumetric flow limit",
+            )
+            .to_string();
+    }
+    if raw.starts_with("v1_vlh_squeeze_outer") {
+        let h = detail.strip_prefix("H=").unwrap_or(detail);
+        return match lang {
+            Lang::Zh => format!("薄层外墙防铲料挤压限速已介入 (层高 {h})"),
+            Lang::En => format!("Thin-layer outer-wall squeeze speed cap active (H={h})"),
+        };
+    }
+    if raw.starts_with("v1_owq_vlh_lock") {
+        return match lang {
+            Lang::Zh => format!("变层高外墙光泽流量一致锁已介入 (上限 {detail})"),
+            Lang::En => format!("VLH outer-wall sheen flow-ratio lock active (cap {detail})"),
+        };
+    }
+    if raw.starts_with("v2_chord_l1") {
+        let r = detail.strip_prefix("R=").unwrap_or(detail);
+        return match lang {
+            Lang::Zh => format!("首层小圆孔防抽弦限速已介入 (半径 {r})"),
+            Lang::En => format!("First-layer concave-hole chord-pulling speed cap active (R={r})"),
+        };
+    }
+    if raw.starts_with("v3_vlh_squeeze_cap") {
+        let h = detail.strip_prefix("H=").unwrap_or(detail);
+        return match lang {
+            Lang::Zh => format!("薄层内墙与填充挤压限速已介入 (层高 {h})"),
+            Lang::En => format!("Thin-layer internal squeeze speed cap active (H={h})"),
+        };
+    }
+    if raw.starts_with("v4_tip_slend_accel") {
+        return match lang {
+            Lang::Zh => format!("高瘦件防倾倒加速度限幅已介入 ({detail})"),
+            Lang::En => format!("Tall-part tipping acceleration cap active ({detail})"),
+        };
+    }
+    if raw.starts_with("v5_mlt_clamp") {
+        return match lang {
+            Lang::Zh => format!("最小层时间防过热坍塌限速已介入 ({detail})"),
+            Lang::En => format!("Minimum layer-time cooling speed clamp active ({detail})"),
+        };
+    }
+    clean_alert_text(raw, lang)
+}
+
+fn loc_ilf_ambient_note(raw: &str, lang: Lang) -> String {
+    if let Some(rest) = raw.strip_prefix("ambient_tighten:") {
+        let cleaned = rest
+            .replace("k_plow_cap 收紧 ", "")
+            .replace("T_ch=", "")
+            .replace("ξ_moist=", "");
+        let parts: Vec<&str> = cleaned.split("->").collect();
+        let delta = parts.get(1).map(|s| s.trim()).unwrap_or("");
+        return match lang {
+            Lang::Zh => format!("湿热环境收紧首层防铲料流量上限 ({delta})"),
+            Lang::En => format!("Warm/humid ambient tightened first-layer plow cap ({delta})"),
+        };
+    }
+    clean_alert_text(raw, lang)
+}
+
+fn loc_vlh_violation(raw: &str, mat: &str, dn: f64, h_min: f64, lang: Lang) -> String {
+    if raw.starts_with("VLH-CF-MIN-01") {
+        let h_val = raw
+            .split("H=")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or("?");
+        return match lang {
+            Lang::Zh => format!(
+                "VLH-CF-MIN-01: 层高 {h_val} mm 低于 {mat} 在 {} mm 喷嘴下的最低安全层高 {} mm",
+                fmt_num(dn, 2),
+                fmt_num(h_min, 3),
+            ),
+            Lang::En => format!(
+                "VLH-CF-MIN-01: Layer height {h_val} mm is below {mat} minimum safe floor ({} mm on {} mm nozzle)",
+                fmt_num(h_min, 3),
+                fmt_num(dn, 2),
+            ),
+        };
+    }
+    if raw.starts_with("VLH-STEP-01") {
+        let jump = raw
+            .split_whitespace()
+            .find(|t| t.contains("->"))
+            .unwrap_or("?");
+        let ratio = raw
+            .split("比值 ")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or("?");
+        let mid = raw
+            .split("约 ")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or("?");
+        return match lang {
+            Lang::Zh => format!(
+                "VLH-STEP-01: 相邻层高跳变 {jump} mm (比值 {ratio} 超过 2× 上限, 建议插入约 {mid} mm 过渡层高)"
+            ),
+            Lang::En => format!(
+                "VLH-STEP-01: Adjacent layer-height jump {jump} mm ({ratio} exceeds 2x cap; insert an intermediate band near {mid} mm)"
+            ),
+        };
+    }
+    if raw.starts_with("VLH-OWQ-01") {
+        let owq = raw
+            .split("owQ=")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or("?");
+        let cap = raw
+            .split("上限 ")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or("1.45x");
+        return match lang {
+            Lang::Zh => format!("VLH-OWQ-01: 多档变层高外墙体积流量比 {owq} 超出上限 {cap}"),
+            Lang::En => {
+                format!("VLH-OWQ-01: Multi-band outer-wall flow ratio {owq} exceeds {cap} limit")
+            }
+        };
+    }
+    if raw.contains("0.75*D_n") {
+        let h_val = raw
+            .split("H=")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or("?");
+        return match lang {
+            Lang::Zh => format!(
+                "层高 {h_val} mm 超出 0.75 倍喷嘴直径上限 ({} mm), 易导致层间结合失效",
+                fmt_num(0.75 * dn, 2)
+            ),
+            Lang::En => format!(
+                "Layer height {h_val} mm exceeds 0.75x nozzle ceiling ({} mm), risking weak interlayer bonding",
+                fmt_num(0.75 * dn, 2)
+            ),
+        };
+    }
+    clean_alert_text(raw, lang)
 }
 
 // ---------------------------------------------------------------------------
@@ -736,7 +889,16 @@ fn render_ilf(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<String>
         color,
     ));
 
-    push_string_list_alerts(&mut lines, v.get("ambient_notes"), false, lang, color);
+    if let Some(notes) = v.get("ambient_notes").and_then(Value::as_array) {
+        for note in notes {
+            if let Some(s) = note.as_str() {
+                let text = loc_ilf_ambient_note(s, lang);
+                if !text.is_empty() {
+                    lines.push(warn_line(&text, color));
+                }
+            }
+        }
+    }
     lines
 }
 
@@ -1134,30 +1296,42 @@ fn render_vlh(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<String>
             let sp = get_f64(b, "sparse_infill_speed_mm_s").unwrap_or(0.0);
             let sqz = get_f64(b, "relative_squeeze_pressure").unwrap_or(1.0);
             let wn = get_f64(b, "weld_neck_ratio_inner").unwrap_or(0.0);
-            lines.push(ok_line(
-                &format!(
-                    "{}  {} {}/{}/{} mm/s · {} {}× · {} {}",
-                    paint(
-                        &pad_end_display(&format!("{} mm", fmt_num(bh, 2)), 8),
-                        "1;36",
-                        color
-                    ),
-                    lang.pick("外/内/填", "OW/IW/Inf"),
-                    fmt_num(ow, 1),
-                    fmt_num(iw, 1),
-                    fmt_num(sp, 1),
-                    lang.pick("相对挤压力", "squeeze"),
-                    fmt_num(sqz, 2),
-                    lang.pick("焊颈比", "weld neck"),
-                    fmt_num(wn, 3),
+            let band_valid = bh >= h_min - 1e-6 && bh <= 0.75 * dn + 1e-6;
+            let row_text = format!(
+                "{}  {} {}/{}/{} mm/s · {} {}× · {} {}",
+                paint(
+                    &pad_end_display(&format!("{} mm", fmt_num(bh, 2)), 8),
+                    if band_valid { "1;36" } else { "1;31" },
+                    color
                 ),
-                color,
-            ));
+                lang.pick("外/内/填", "OW/IW/Inf"),
+                fmt_num(ow, 1),
+                fmt_num(iw, 1),
+                fmt_num(sp, 1),
+                lang.pick("相对挤压力", "squeeze"),
+                fmt_num(sqz, 2),
+                lang.pick("焊颈比", "weld neck"),
+                fmt_num(wn, 3),
+            );
+            if band_valid {
+                lines.push(ok_line(&row_text, color));
+            } else {
+                lines.push(fail_line(&row_text, color));
+            }
         }
     }
 
-    if let Some(p) = plan {
-        push_string_list_alerts(&mut lines, p.get("violations"), true, lang, color);
+    if let Some(p) = plan
+        && let Some(viols) = p.get("violations").and_then(Value::as_array)
+    {
+        for viol in viols {
+            if let Some(s) = viol.as_str() {
+                lines.push(fail_line(
+                    &loc_vlh_violation(s, mat, dn, h_min, lang),
+                    color,
+                ));
+            }
+        }
     }
     lines
 }
@@ -1423,7 +1597,16 @@ fn render_speed(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<Strin
         color,
     ));
 
-    push_string_list_alerts(&mut lines, v.get("limiting_factors"), false, lang, color);
+    if let Some(factors) = v.get("limiting_factors").and_then(Value::as_array) {
+        for f in factors {
+            if let Some(s) = f.as_str() {
+                let text = loc_speed_limiting_factor(s, lang);
+                if !text.is_empty() {
+                    lines.push(warn_line(&text, color));
+                }
+            }
+        }
+    }
     if get_bool(v, "provisional_pending_s7").unwrap_or(false) {
         lines.push(warn_line(
             lang.pick(
@@ -2020,7 +2203,7 @@ fn render_overhang(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<St
             fmt_num(get_f64(v, "nozzle_temp_c").unwrap_or(0.0), 1),
             lang.pick("腔温", "chamber"),
             fmt_num(get_f64(v, "chamber_temp_c").unwrap_or(0.0), 1),
-            lang.pick("固化阈值", "T_solid"),
+            lang.pick("固化阈值", "solidify"),
             fmt_num(get_f64(v, "t_solid_c").unwrap_or(0.0), 1),
         ),
         w,
@@ -2263,15 +2446,15 @@ fn render_adhesion(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<St
             lang.pick("焊合界面温度", "Weld interface"),
             &format!(
                 "{} {}°C · {} {}°C · {} {} s · {} {}%",
-                lang.pick("焊合界面", "T_weld"),
+                lang.pick("焊合界面", "weld"),
                 paint(
                     &fmt_num(get_f64(h, "t_weld_c").unwrap_or(0.0), 1),
                     "1",
                     color
                 ),
-                lang.pick("基材层", "T_sub"),
+                lang.pick("基材层", "substrate"),
                 fmt_num(get_f64(h, "t_sub_c").unwrap_or(0.0), 1),
-                lang.pick("固化时长", "t_solid"),
+                lang.pick("固化时长", "solidify"),
                 fmt_num(get_f64(h, "t_solid_s").unwrap_or(0.0), 2),
                 lang.pick("有效风扇", "eff fan"),
                 fmt_num(get_f64(h, "u_fan_effective_pct").unwrap_or(0.0), 0),
@@ -2554,11 +2737,22 @@ fn render_delamination(material: &str, v: &Value, lang: Lang, color: bool) -> Ve
             color,
         ));
 
-        if let Some(conf) = get_str(i, "conflict_equation") {
-            lines.push(warn_line(
-                &sanitize_cli_text(&localize_message(conf, lang)),
-                color,
-            ));
+        if get_str(i, "conflict_equation").is_some() {
+            let prop_span = get_f64(i, "proposed_span_max_mm").unwrap_or(0.0);
+            let target_sf = get_f64(i, "sf_dlm_target").unwrap_or(min_sf);
+            let conflict_msg = match lang {
+                Lang::Zh => format!(
+                    "最大安全连续跨度 {} mm 低于功能下限 (抗层裂安全系数 {}× 不可放宽, 请换低收缩/高 Z 焊合耗材或升温保温仓)",
+                    fmt_num(prop_span, 2),
+                    fmt_num(target_sf, 2),
+                ),
+                Lang::En => format!(
+                    "Max safe continuous span ({} mm) is below functional floor (min delamination SF {}x cannot be relaxed; switch to lower-shrink/higher-Z-weld material or warm chamber)",
+                    fmt_num(prop_span, 2),
+                    fmt_num(target_sf, 2),
+                ),
+            };
+            lines.push(warn_line(&conflict_msg, color));
         }
         if let Some(alts) = i.get("alternative_actions").and_then(Value::as_array)
             && !alts.is_empty()
@@ -2568,12 +2762,99 @@ fn render_delamination(material: &str, v: &Value, lang: Lang, color: bool) -> Ve
                 lang.pick("可选几何改模措施", "Alternative Geometry Actions"),
                 color,
             ));
+            let r_prop = get_f64(i, "proposed_step_transition_mm").unwrap_or(0.0);
+            let k_before = get_f64(i, "k_step_before").unwrap_or(1.0);
+            let k_after = get_f64(i, "k_step_after").unwrap_or(1.0);
             for alt in alts {
                 if let Some(s) = alt.as_str() {
-                    lines.push(hint_line(
-                        &sanitize_cli_text(&localize_message(s, lang)),
-                        color,
-                    ));
+                    let rendered = if s.contains("向下悬垂外台阶") && s.contains("钳位至上限")
+                    {
+                        match lang {
+                            Lang::Zh => format!(
+                                "第 1 级已将向下悬垂外台阶 45° 倒角放至上限 {} mm (应力集中 {} → {})",
+                                fmt_num(r_prop, 2),
+                                fmt_num(k_before, 3),
+                                fmt_num(k_after, 3),
+                            ),
+                            Lang::En => format!(
+                                "Stage 1 clamped downward step 45° chamfer to {} mm (stress factor {} -> {})",
+                                fmt_num(r_prop, 2),
+                                fmt_num(k_before, 3),
+                                fmt_num(k_after, 3),
+                            ),
+                        }
+                    } else if s.contains("向上凹台阶圆角钳位至上限") {
+                        match lang {
+                            Lang::Zh => format!(
+                                "第 1 级已将向上凹台阶过渡圆角放至上限 {} mm (应力集中 {} → {})",
+                                fmt_num(r_prop, 2),
+                                fmt_num(k_before, 3),
+                                fmt_num(k_after, 3),
+                            ),
+                            Lang::En => format!(
+                                "Stage 1 clamped upward step fillet to {} mm (stress factor {} -> {})",
+                                fmt_num(r_prop, 2),
+                                fmt_num(k_before, 3),
+                                fmt_num(k_after, 3),
+                            ),
+                        }
+                    } else if s.contains("向下悬垂外台阶") {
+                        match lang {
+                            Lang::Zh => format!(
+                                "向下悬垂外台阶强制采用 45° 过渡倒角 {} mm (防悬垂回归, 禁止圆角)",
+                                fmt_num(r_prop, 2),
+                            ),
+                            Lang::En => format!(
+                                "Use a {} mm 45° chamfer on the downward overhang step (do not use a fillet)",
+                                fmt_num(r_prop, 2),
+                            ),
+                        }
+                    } else if s.contains("向上凹台阶") {
+                        match lang {
+                            Lang::Zh => format!(
+                                "向上凹台阶增设至少 {} mm 过渡圆角以缓和应力集中",
+                                fmt_num(r_prop, 2),
+                            ),
+                            Lang::En => format!(
+                                "Add at least a {} mm transition fillet on the upward concave step",
+                                fmt_num(r_prop, 2),
+                            ),
+                        }
+                    } else if s.contains("热应力释放槽") {
+                        let w_slot = s
+                            .split("宽 ")
+                            .nth(1)
+                            .and_then(|x| x.split_whitespace().next())
+                            .unwrap_or("0.90");
+                        let d_slot = s
+                            .split("深 ")
+                            .nth(1)
+                            .and_then(|x| x.split_whitespace().next())
+                            .unwrap_or("0.45");
+                        match lang {
+                            Lang::Zh => format!(
+                                "在非承力侧增设宽 {w_slot} mm (2 倍外墙宽)、深 {d_slot} mm (半壁厚) 的热应力释放槽"
+                            ),
+                            Lang::En => format!(
+                                "Add a {w_slot} mm wide (2x outer wall) x {d_slot} mm deep (0.5x wall) thermal stress-relief slot on the non-load side"
+                            ),
+                        }
+                    } else if s.contains("模块化分体") {
+                        lang.pick(
+                            "采用定位键槽 + M3 热熔螺母模块化分体, 截断连续热收缩直壁",
+                            "Split into modular sections joined with alignment keys + M3 heat-set inserts to break continuous shrinkage walls",
+                        )
+                        .to_string()
+                    } else if s.contains("PARETO_INFEASIBLE") {
+                        lang.pick(
+                            "仅靠几何卸荷仍不可行: 建议改用低收缩/高 Z 焊合耗材或启用主动保温仓",
+                            "Geometry relief alone cannot reach target SF: switch to lower-shrink/higher-Z-weld material or heated enclosure",
+                        )
+                        .to_string()
+                    } else {
+                        clean_alert_text(s, lang)
+                    };
+                    lines.push(hint_line(&rendered, color));
                 }
             }
         }
@@ -2937,8 +3218,71 @@ fn render_chamber(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<Str
         color,
     ));
 
-    push_string_list_alerts(&mut lines, v.get("failures"), true, lang, color);
-    push_string_list_alerts(&mut lines, v.get("warnings"), false, lang, color);
+    let aux_pct = get_f64(v, "aux_fan_pct").unwrap_or(0.0);
+    if let Some(fails) = v.get("failures").and_then(Value::as_array) {
+        for f in fails {
+            if let Some(s) = f.as_str() {
+                let text = match lang {
+                    Lang::Zh => clean_alert_text(s, lang),
+                    Lang::En => {
+                        if s.contains("严禁开启辅助侧吹风扇") {
+                            format!(
+                                "CHAMBER-02: {mat} forbids auxiliary side fan (currently {}% > 0%)",
+                                fmt_num(aux_pct, 0)
+                            )
+                        } else if s.contains("处于封闭闷仓状态") {
+                            format!(
+                                "CHAMBER-01: {mat} in {enc} (est. {}°C) risks heat-creep clogs during long prints (limit {}°C); open door/lid or run 100% exhaust",
+                                fmt_num(t_ch, 1),
+                                fmt_num(w_hi, 1),
+                            )
+                        } else if s.starts_with("CHAMBER-01") {
+                            format!(
+                                "CHAMBER-01: {mat} in {enc} has est. chamber {}°C > safe max {}°C (heat-creep risk; open door/lid or run 100% exhaust)",
+                                fmt_num(t_ch, 1),
+                                fmt_num(w_hi, 1),
+                            )
+                        } else if s.starts_with("CHAMBER-02") {
+                            format!(
+                                "CHAMBER-02: {mat} is a high-shrink engineering polymer; {enc} (est. {}°C < {}°C) risks warping/delamination — close enclosure and preheat",
+                                fmt_num(t_ch, 1),
+                                fmt_num(w_lo, 0),
+                            )
+                        } else {
+                            clean_alert_text(s, lang)
+                        }
+                    }
+                };
+                lines.push(fail_line(&text, color));
+            }
+        }
+    }
+    if let Some(warns) = v.get("warnings").and_then(Value::as_array) {
+        for wn in warns {
+            if let Some(s) = wn.as_str() {
+                let text = match lang {
+                    Lang::Zh => clean_alert_text(s, lang),
+                    Lang::En => {
+                        if s.starts_with("CHAMBER-01-WARN") {
+                            format!(
+                                "CHAMBER-01-WARN: {mat} est. chamber {}°C is close to {}°C limit; vent lid or open door to avoid heat creep",
+                                fmt_num(t_ch, 1),
+                                fmt_num(w_hi, 1),
+                            )
+                        } else if s.starts_with("CHAMBER-02-WARN") {
+                            format!(
+                                "CHAMBER-02-WARN: {mat} est. chamber {}°C < 40°C; preheat bed 10-15 min before printing",
+                                fmt_num(t_ch, 1),
+                            )
+                        } else {
+                            clean_alert_text(s, lang)
+                        }
+                    }
+                };
+                lines.push(warn_line(&text, color));
+            }
+        }
+    }
     lines
 }
 
@@ -3050,8 +3394,60 @@ fn render_hdt(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<String>
         color,
     ));
 
-    push_string_list_alerts(&mut lines, v.get("failures"), true, lang, color);
-    push_string_list_alerts(&mut lines, v.get("warnings"), false, lang, color);
+    let t_srv = get_f64(v, "service_temp_max_c").unwrap_or(40.0);
+    let min_req = get_f64(v, "min_required_margin_c").unwrap_or(10.0);
+    let hdt_val = get_f64(v, "hdt_045mpa_c");
+    if let Some(fails) = v.get("failures").and_then(Value::as_array) {
+        for f in fails {
+            if let Some(s) = f.as_str() {
+                let text = match lang {
+                    Lang::Zh => clean_alert_text(s, lang),
+                    Lang::En => {
+                        if s.starts_with("HDT-01:") {
+                            format!(
+                                "HDT-01: {mat} HDT ({}°C) minus service temp ({}°C) gives {:+.1} K < {} K floor; pass --intent prototype_fit_test for fit tests only, or switch to PETG/PETG-CF/ABS/ASA/PA6-CF",
+                                fmt_num(hdt_val.unwrap_or(0.0), 1),
+                                fmt_num(t_srv, 1),
+                                margin.unwrap_or(0.0),
+                                fmt_num(min_req, 1),
+                            )
+                        } else {
+                            clean_alert_text(s, lang)
+                        }
+                    }
+                };
+                lines.push(fail_line(&text, color));
+            }
+        }
+    }
+    if let Some(warns) = v.get("warnings").and_then(Value::as_array) {
+        for wn in warns {
+            if let Some(s) = wn.as_str() {
+                let text = match lang {
+                    Lang::Zh => clean_alert_text(s, lang),
+                    Lang::En => {
+                        if s.starts_with("HDT-01-ELASTOMER") {
+                            format!(
+                                "HDT-01-ELASTOMER: {mat} is an elastomer with no rigid HDT; verify compression set and softening creep at {}°C",
+                                fmt_num(t_srv, 1),
+                            )
+                        } else if s.starts_with("HDT-01-PROTOTYPE-EXEMPT") {
+                            format!(
+                                "HDT-01-PROTOTYPE-EXEMPT: {mat} HDT ({}°C) is insufficient for {}°C functional service (margin {:+.1} K < {} K); allowed for prototype fit tests only",
+                                fmt_num(hdt_val.unwrap_or(0.0), 1),
+                                fmt_num(t_srv, 1),
+                                margin.unwrap_or(0.0),
+                                fmt_num(min_req, 1),
+                            )
+                        } else {
+                            clean_alert_text(s, lang)
+                        }
+                    }
+                };
+                lines.push(warn_line(&text, color));
+            }
+        }
+    }
     lines
 }
 

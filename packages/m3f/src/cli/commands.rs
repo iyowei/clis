@@ -2505,6 +2505,7 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
 
     let f = &rep.filament;
     let p = &rep.process;
+    let bed_label = crate::cli::solve_ui::loc_plate(&p.bed_type, lang);
     lines.push(kv_line(
         lang.pick("耗材与热床", "Filament"),
         &format!(
@@ -2513,7 +2514,7 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             f.material_type,
             f.nozzle_temp_c,
             f.bed_temp_c,
-            p.bed_type,
+            bed_label,
             lang.pick("最大流量", "max flow"),
             f.max_volumetric_speed_mm3s
         ),

@@ -141,11 +141,14 @@ fn write_atomic_inner(path: &Path, content: &[u8], private_mode: bool) -> Result
             ));
         }
     }
+    let Some(fname_os) = path.file_name() else {
+        return Err(format!(
+            "output target has no file name: {}",
+            path.display()
+        ));
+    };
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let fname = path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "tmp".into());
+    let fname = fname_os.to_string_lossy().into_owned();
     let pid = std::process::id();
     let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
@@ -203,6 +206,8 @@ mod tests {
         let target = sym_dir.join("out.txt");
         write_file_atomic(&target, b"ok").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"ok");
+        write_file_atomic(&target, b"ok-2").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"ok-2");
 
         let victim = td.path().join("victim.txt");
         fs::write(&victim, b"safe").unwrap();
@@ -211,8 +216,15 @@ mod tests {
         assert!(write_file_atomic(&sym_target, b"bad").is_err());
         assert_eq!(fs::read(&victim).unwrap(), b"safe");
 
+        let ghost = td.path().join("ghost.txt");
+        let broken_target = sym_dir.join("broken_target.txt");
+        symlink(&ghost, &broken_target).unwrap();
+        assert!(write_file_atomic(&broken_target, b"bad").is_err());
+        assert!(!ghost.exists());
+
         let broken_dir = td.path().join("broken_dir");
         symlink(td.path().join("missing"), &broken_dir).unwrap();
         assert!(write_file_atomic(&broken_dir.join("out.txt"), b"x").is_err());
+        assert!(write_file_atomic(Path::new(""), b"x").is_err());
     }
 }

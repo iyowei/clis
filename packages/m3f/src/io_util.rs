@@ -190,8 +190,14 @@ fn write_atomic_inner(target: &Path, bytes: &[u8], private_mode: bool) -> Result
             ));
         }
     }
+    let Some(base_os) = target.file_name() else {
+        return Err(format!(
+            "output target has no file name: {}",
+            target.display()
+        ));
+    };
     let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
-    let base_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("m3f");
+    let base_name = base_os.to_str().unwrap_or("m3f");
     let tmp_name = format!(".{base_name}.{}.{seq}.tmp", std::process::id());
     let tmp_path = target.with_file_name(tmp_name);
 
@@ -252,6 +258,12 @@ mod tests {
             err_dir.contains("output target is a directory"),
             "{err_dir}"
         );
+
+        let err_empty = write_file_atomic(Path::new(""), b"hello").unwrap_err();
+        assert!(
+            err_empty.contains("output target has no file name"),
+            "{err_empty}"
+        );
     }
 
     #[cfg(unix)]
@@ -272,12 +284,25 @@ mod tests {
         assert_eq!(fs::read(&out_direct).unwrap(), b"payload-1");
         assert_eq!(fs::read(real_dir.join("out.bin")).unwrap(), b"payload-1");
 
+        // Atomic overwrite of existing regular file through symlinked parent leaves no .tmp residue
+        write_file_atomic(&out_direct, b"payload-1-updated").unwrap();
+        assert_eq!(fs::read(&out_direct).unwrap(), b"payload-1-updated");
+        let leftover_tmps: Vec<_> = fs::read_dir(&real_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "leftover tmp files: {leftover_tmps:?}"
+        );
+
         // Nested subdir under symlinked parent must also succeed
         let out_nested = link_dir.join("nested").join("deep.bin");
         write_file_atomic(&out_nested, b"payload-2").unwrap();
         assert_eq!(fs::read(&out_nested).unwrap(), b"payload-2");
 
-        // Target file itself being a symlink must STILL be refused
+        // Target file itself being a symlink (existing OR broken) must STILL be refused
         let victim = td.path().join("victim.txt");
         fs::write(&victim, b"keep-me").unwrap();
         let sym_target = link_dir.join("evil_target.bin");
@@ -285,6 +310,16 @@ mod tests {
         let err = write_file_atomic(&sym_target, b"overwrite").unwrap_err();
         assert!(err.contains("refusing to write through symlink"), "{err}");
         assert_eq!(fs::read(&victim).unwrap(), b"keep-me");
+
+        let ghost_victim = td.path().join("ghost_victim.txt");
+        let broken_sym_target = link_dir.join("broken_target.bin");
+        symlink(&ghost_victim, &broken_sym_target).unwrap();
+        let err_broken_t = write_file_atomic(&broken_sym_target, b"create").unwrap_err();
+        assert!(
+            err_broken_t.contains("refusing to write through symlink"),
+            "{err_broken_t}"
+        );
+        assert!(!ghost_victim.exists());
 
         // Parent being a symlink to a regular file must fail
         let sym_to_file = td.path().join("link_to_file");
