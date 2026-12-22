@@ -51,7 +51,9 @@ mod primitives;
 mod tests;
 mod toolbar_draw;
 
-pub use buffer::{MonitorCanvasCache, OverlayScratch, PixelU32Buffer};
+#[cfg(target_os = "macos")]
+pub use buffer::PixelU32Buffer;
+pub use buffer::{MonitorCanvasCache, OverlayScratch};
 pub use export::{composite_crop_rgba, export_selection_rgba, export_selection_rgba_from_cache};
 pub use frame::{
     HandleKind, OverlayRenderState, SnapDetectMode, render_overlay_frame, selection_handles,

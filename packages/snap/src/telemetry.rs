@@ -101,16 +101,19 @@ pub enum TelemetryEvent {
         duration_ms: u64,
         ok: bool,
     },
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     PinLifecycle {
         action: &'static str,
         lifetime_ms: u64,
     },
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ScrollFinished {
         action: &'static str,
         height_px: u64,
         auto_scroll: bool,
         duration_ms: u64,
     },
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     SettingsChanged {
         action: &'static str,
     },
