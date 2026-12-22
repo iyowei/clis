@@ -163,9 +163,13 @@ define_class!(
             let idx = sender.tag().max(0) as usize;
             let (entry, locale, primary_h, screen_scale) = {
                 let st = self.ivars().state.borrow();
-                let main_scr = NSScreen::mainScreen(st.mtm);
-                let ph = main_scr.as_ref().map_or(900.0, |s| s.frame().size.height);
-                let sc = main_scr
+                let ph = primary_display_height(st.mtm);
+                let active_scr = st
+                    .window
+                    .as_ref()
+                    .and_then(|w| w.screen())
+                    .or_else(|| active_cursor_screen(st.mtm));
+                let sc = active_scr
                     .as_ref()
                     .map_or(2.0, |s| s.backingScaleFactor().max(1.0));
                 (st.entries.get(idx).cloned(), st.locale, ph, sc)
@@ -414,7 +418,7 @@ pub fn run_history_window(locale: Locale) -> Result<(), String> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
-    let screen_frame = NSScreen::mainScreen(mtm).map_or(
+    let screen_frame = active_cursor_screen(mtm).map_or(
         NSRect::new(NSPoint::ZERO, NSSize::new(1440.0, 900.0)),
         |s| s.visibleFrame(),
     );
@@ -561,6 +565,30 @@ fn make_card_btn(
 type DecodedHistoryEntry = (u32, u32, Vec<u8>, Vec<u8>, OutputFormat);
 
 const MAX_HISTORY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn active_cursor_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+    let pt = NSEvent::mouseLocation();
+    let screens = NSScreen::screens(mtm);
+    for screen in screens.iter() {
+        let f = screen.frame();
+        if pt.x >= f.origin.x
+            && pt.x < f.origin.x + f.size.width
+            && pt.y >= f.origin.y
+            && pt.y < f.origin.y + f.size.height
+        {
+            return Some(screen);
+        }
+    }
+    NSScreen::mainScreen(mtm).or_else(|| screens.iter().next())
+}
+
+fn primary_display_height(mtm: MainThreadMarker) -> f64 {
+    NSScreen::screens(mtm)
+        .iter()
+        .next()
+        .or_else(|| NSScreen::mainScreen(mtm))
+        .map_or(900.0, |s| s.frame().size.height)
+}
 
 fn read_history_bytes_nofollow(path: &std::path::Path, max_bytes: u64) -> Option<Vec<u8>> {
     use std::os::unix::fs::OpenOptionsExt;
