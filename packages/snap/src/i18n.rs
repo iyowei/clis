@@ -2435,6 +2435,7 @@ pub fn render_help(locale: Locale, version: &str, use_color: bool) -> String {
             vec![
                 ("snap", "启动交互式冻结全屏框选 (默认)"),
                 ("snap settings", "打开独立图形化偏好设置窗口"),
+                ("snap history", "打开独立毛玻璃截屏历史窗口"),
                 ("snap preset list|set <name>", "管理多预设插件集合"),
                 ("snap plugin list|inspect", "管理内置及外部 Toolbar 插件"),
                 ("snap doctor", "诊断录屏权限、显示器与配置"),
@@ -2444,6 +2445,7 @@ pub fn render_help(locale: Locale, version: &str, use_color: bool) -> String {
                 ("--preset <name>", "按预设启动 (minimal/mosaic/full)"),
                 ("--plugins <csv|none>", "覆盖启用的插件列表"),
                 ("--no-plugins", "禁用全部插件, 极简纯框选"),
+                ("-q, --quick", "跳过编辑器按捕捉后动作直接导出"),
                 ("--fullscreen", "无头截取主屏或指定显示器"),
                 ("--region x,y,w,h", "无头截取指定逻辑矩形区域"),
                 ("--window <id>", "无头截取指定窗口 ID"),
@@ -2472,6 +2474,7 @@ pub fn render_help(locale: Locale, version: &str, use_color: bool) -> String {
             vec![
                 ("snap", "Launch interactive capture (default)"),
                 ("snap settings", "Open standalone preferences window"),
+                ("snap history", "Open standalone capture history dock"),
                 ("snap preset list|set <name>", "Manage named plugin presets"),
                 (
                     "snap plugin list|inspect",
@@ -2484,6 +2487,7 @@ pub fn render_help(locale: Locale, version: &str, use_color: bool) -> String {
                 ("--preset <name>", "Launch preset (minimal/mosaic/full)"),
                 ("--plugins <csv|none>", "Override enabled plugin IDs"),
                 ("--no-plugins", "Pure region capture with zero plugins"),
+                ("-q, --quick", "Skip editor and run after-capture flow"),
                 ("--fullscreen", "Headless full-display capture"),
                 ("--region x,y,w,h", "Headless capture of logical rect"),
                 ("--window <id>", "Headless capture of window by ID"),
@@ -2565,6 +2569,8 @@ mod tests {
                 "no ANSI allowed when color is false"
             );
             assert!(text.contains("--json"), "must document --json");
+            assert!(text.contains("snap history"), "must document snap history");
+            assert!(text.contains("--quick"), "must document --quick");
             if locale == Locale::En {
                 assert!(!has_cjk(&text), "English help leaked CJK:\n{text}");
             }
