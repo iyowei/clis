@@ -426,9 +426,9 @@ impl SettingsCopy {
 
                 sec_architecture: "运行方式",
                 warm_standby_label: "热待机快速唤醒",
-                warm_standby_desc: "闲置时保持轻量隐藏窗口（约 10 MB 内存、0% CPU），30 分钟无操作自动退出；关闭后每次冷启动",
+                warm_standby_desc: "闲置时保持隐藏预热窗口（0% CPU），30 分钟无操作自动退出；关闭后每次按需冷启动",
                 arch_title: "按需启动",
-                arch_desc: "无需常驻后台进程；未启用插件不加载",
+                arch_desc: "关闭热待机后零后台驻留；未启用插件不加载",
 
                 after_open_editor: v6.after_open_editor,
                 after_open_editor_desc: v6.quick_mode_label,
@@ -537,9 +537,9 @@ impl SettingsCopy {
 
                 sec_architecture: "執行方式",
                 warm_standby_label: "熱待命快速喚醒",
-                warm_standby_desc: "閒置時保持輕量隱藏視窗（約 10 MB 記憶體、0% CPU），30 分鐘無操作自動結束；關閉後每次冷啟動",
+                warm_standby_desc: "閒置時保持隱藏預熱視窗（0% CPU），30 分鐘無操作自動結束；關閉後每次按需冷啟動",
                 arch_title: "按需啟動",
-                arch_desc: "無需常駐背景行程；未啟用外掛不載入",
+                arch_desc: "關閉熱待命後零背景駐留；未啟用外掛不載入",
 
                 after_open_editor: v6.after_open_editor,
                 after_open_editor_desc: v6.quick_mode_label,
@@ -654,9 +654,9 @@ impl SettingsCopy {
 
                 sec_architecture: "Lifecycle",
                 warm_standby_label: "Warm Standby",
-                warm_standby_desc: "Keep a lightweight hidden window warm (~10 MB RAM, 0% idle CPU) and auto-exit after 30 min idle; off uses cold start",
+                warm_standby_desc: "Keep a hidden prewarmed window (0% idle CPU) that auto-exits after 30 min idle; off uses cold start",
                 arch_title: "On-Demand Execution",
-                arch_desc: "No persistent daemon; inactive plugins stay unloaded",
+                arch_desc: "Zero background process when Warm Standby is off; inactive plugins stay unloaded",
 
                 after_open_editor: v6.after_open_editor,
                 after_open_editor_desc: v6.quick_mode_label,
