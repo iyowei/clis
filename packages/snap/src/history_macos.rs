@@ -565,6 +565,8 @@ fn make_card_btn(
 type DecodedHistoryEntry = (u32, u32, Vec<u8>, Vec<u8>, OutputFormat);
 
 const MAX_HISTORY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_HISTORY_IMAGE_DIM: u32 = 32_768;
+const MAX_HISTORY_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn active_cursor_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
     let pt = NSEvent::mouseLocation();
@@ -588,6 +590,20 @@ fn primary_display_height(mtm: MainThreadMarker) -> f64 {
         .next()
         .or_else(|| NSScreen::mainScreen(mtm))
         .map_or(900.0, |s| s.frame().size.height)
+}
+
+fn decode_bounded_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_HISTORY_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_HISTORY_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_HISTORY_DECODE_BYTES);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let rgba = img.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some((w, h, rgba.into_raw()))
 }
 
 fn read_history_bytes_nofollow(path: &std::path::Path, max_bytes: u64) -> Option<Vec<u8>> {
@@ -616,11 +632,9 @@ fn decode_history_entry(entry: &HistoryEntry) -> Option<DecodedHistoryEntry> {
         && let Some(raw_bytes) = read_history_bytes_nofollow(&safe_img, MAX_HISTORY_FILE_BYTES)
     {
         if fmt == OutputFormat::Png
-            && let Ok(img) = image::load_from_memory(&raw_bytes)
+            && let Some((w, h, rgba)) = decode_bounded_png(&raw_bytes)
         {
-            let rgba = img.into_rgba8();
-            let (w, h) = rgba.dimensions();
-            return Some((w, h, rgba.into_raw(), raw_bytes, fmt));
+            return Some((w, h, rgba, raw_bytes, fmt));
         }
         if fmt == OutputFormat::Webp
             && let Some(decoded) = webp::Decoder::new(&raw_bytes).decode()
@@ -645,10 +659,8 @@ fn decode_history_entry(entry: &HistoryEntry) -> Option<DecodedHistoryEntry> {
     }
     let safe_thumb = safe_history_item_path(&root, &entry.thumb_path)?;
     let thumb_bytes = read_history_bytes_nofollow(&safe_thumb, MAX_HISTORY_FILE_BYTES)?;
-    let img = image::load_from_memory(&thumb_bytes).ok()?;
-    let rgba = img.into_rgba8();
-    let (w, h) = rgba.dimensions();
-    Some((w, h, rgba.into_raw(), thumb_bytes, OutputFormat::Png))
+    let (w, h, rgba) = decode_bounded_png(&thumb_bytes)?;
+    Some((w, h, rgba, thumb_bytes, OutputFormat::Png))
 }
 
 fn spawn_pin_from_history(
@@ -728,5 +740,24 @@ fn spawn_pin_from_history(
         crate::export_queue::reap_detached_child(child);
     } else {
         let _ = std::fs::remove_file(&tmp_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_bounded_png_accepts_valid_png_and_rejects_oversized_header() {
+        let valid = crate::export::encode_fast_png(2, 2, &[255_u8; 16]).expect("encode valid png");
+        let (w, h, rgba) = decode_bounded_png(&valid).expect("decode valid png");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(rgba.len(), 16);
+
+        // 构造声称 40_000 x 40_000 的 PNG IHDR, 验证在分配像素缓冲前即被 limits 拒绝
+        let mut fake = valid.clone();
+        fake[16..20].copy_from_slice(&40_000_u32.to_be_bytes());
+        fake[20..24].copy_from_slice(&40_000_u32.to_be_bytes());
+        assert!(decode_bounded_png(&fake).is_none());
     }
 }
