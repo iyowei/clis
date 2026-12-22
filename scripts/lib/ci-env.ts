@@ -36,14 +36,28 @@ export function prepareIsolatedHome(home: string): void {
   }
 }
 
-/** 清理隔离家目录 (带重试以兼容 Windows 文件句柄释放时延) */
+/** 清理隔离家目录 (带重试以兼容 Windows 文件句柄释放时延; 仅 Win32 仍被占用的临时目录降级告警不阻断已全绿结果) */
 export function removeIsolatedHome(home: string): void {
-  fs.rmSync(home, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 100,
-  });
+  try {
+    fs.rmSync(home, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 250,
+    });
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (
+      process.platform === 'win32' &&
+      (code === 'EPERM' || code === 'EBUSY' || code === 'ENOTEMPTY')
+    ) {
+      process.stderr.write(
+        `警告: Windows 仍占用临时隔离目录 ${home} (${code}), 跳过残留清理\n`,
+      );
+      return;
+    }
+    throw error;
+  }
 }
 
 /** 在真实 HOME 下解析宿主机 node 的实际二进制目录 (避免隔离 HOME 后版本管理器 shim 丢失信任状态) */
