@@ -19,10 +19,7 @@ use crate::coords::CanvasLocalPt;
 use crate::export::OutputFormat;
 use crate::i18n::{Locale, UiStrings, V3UiStrings, V4UiStrings, V6UiStrings};
 pub use arrow::ArrowPlugin;
-#[allow(unused_imports)]
-pub use aspect::AspectRatioPreset;
-#[allow(unused_imports)]
-pub use backdrop::{BackdropConfig, BackdropStyle};
+use backdrop::BackdropConfig;
 pub use counter::CounterPlugin;
 pub use crosshair::CrosshairPlugin;
 pub use emoji::EmojiPlugin;
