@@ -931,9 +931,11 @@ fn pin_registry_dir() -> std::path::PathBuf {
 }
 
 fn verified_pin_registry_dir() -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let dir = pin_registry_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    let _ = builder.create(&dir);
     let meta = std::fs::symlink_metadata(&dir).ok()?;
     // SAFETY: POSIX `geteuid()` 无副作用.
     let my_uid = unsafe { libc::geteuid() };
