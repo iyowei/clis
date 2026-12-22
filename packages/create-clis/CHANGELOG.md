@@ -1,3 +1,10 @@
+## create-clis [2.1.1](https://github.com/iyowei/clis/compare/create-clis@2.1.0...create-clis@2.1.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* 补齐 create-clis 模板清单缺失的 tools-manifest 条目 ([3f144e3](https://github.com/iyowei/clis/commit/3f144e310ad9ed15585706299592eecc6e57a201))
+
 # create-clis [2.1.0](https://github.com/iyowei/clis/compare/create-clis@2.0.3...create-clis@2.1.0) (2026-12-19)
 
 
