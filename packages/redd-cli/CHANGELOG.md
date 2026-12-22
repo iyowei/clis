@@ -1,3 +1,10 @@
+## @iyowei/redd-cli [1.1.2](https://github.com/iyowei/clis/compare/@iyowei/redd-cli@1.1.1...@iyowei/redd-cli@1.1.2) (2026-12-22)
+
+
+### Performance Improvements
+
+* **m3f:** single-pass BVH+Rayon 25x speedup, Blueprint solve/PF-20261221 coverage & native-binary installer support ([fcb40bd](https://github.com/iyowei/clis/commit/fcb40bd8bad874e885aab0d768b786c7c19b2870))
+
 ## @iyowei/redd-cli [1.1.1](https://github.com/iyowei/clis/compare/@iyowei/redd-cli@1.1.0...@iyowei/redd-cli@1.1.1) (2026-12-19)
 
 
