@@ -1,3 +1,10 @@
+## @iyowei/rim-cli [1.3.1](https://github.com/iyowei/clis/compare/@iyowei/rim-cli@1.3.0...@iyowei/rim-cli@1.3.1) (2026-12-22)
+
+
+### Performance Improvements
+
+* **m3f:** single-pass BVH+Rayon 25x speedup, Blueprint solve/PF-20261221 coverage & native-binary installer support ([fcb40bd](https://github.com/iyowei/clis/commit/fcb40bd8bad874e885aab0d768b786c7c19b2870))
+
 # @iyowei/rim-cli [1.3.0](https://github.com/iyowei/clis/compare/@iyowei/rim-cli@1.2.0...@iyowei/rim-cli@1.3.0) (2026-12-19)
 
 
