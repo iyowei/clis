@@ -1,3 +1,4 @@
+#[cfg(any(target_os = "macos", test))]
 use super::*;
 
 #[cfg(any(target_os = "macos", test))]
