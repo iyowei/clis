@@ -92,13 +92,54 @@ pub fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
     {
         ensure_private_dir(parent)?;
     }
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
+    write_atomic_inner(path, content, true)
+}
+
+/// Atomically write a regular output file (`create_new(true)`, `O_NOFOLLOW` on Unix),
+/// refusing to overwrite a symlink target while permitting OS directory symlinks on
+/// ancestor/parent paths (e.g. macOS `/tmp -> private/tmp`, `/var -> private/var`).
+pub fn write_file_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
     {
-        return Err(format!(
-            "refusing to overwrite symlink: {}",
-            path.display()
-        ));
+        match fs::metadata(parent) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(format!(
+                        "output parent is not a directory: {}",
+                        parent.display()
+                    ));
+                }
+            }
+            Err(_) => {
+                if fs::symlink_metadata(parent).is_ok() {
+                    return Err(format!(
+                        "output parent is not a directory: {}",
+                        parent.display()
+                    ));
+                }
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
+            }
+        }
+    }
+    write_atomic_inner(path, content, false)
+}
+
+fn write_atomic_inner(path: &Path, content: &[u8], private_mode: bool) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to overwrite symlink: {}",
+                path.display()
+            ));
+        }
+        if meta.is_dir() {
+            return Err(format!(
+                "output target is a directory: {}",
+                path.display()
+            ));
+        }
     }
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let fname = path
@@ -114,12 +155,21 @@ pub fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW);
+        if private_mode {
+            opts.mode(0o600);
+        }
     }
+    #[cfg(not(unix))]
+    let _ = private_mode;
     let mut f: File = opts
         .open(&tmp_path)
         .map_err(|e| format!("failed to create temp file {}: {e}", tmp_path.display()))?;
-    if let Err(e) = f.write_all(content).and_then(|()| f.sync_all()) {
+    if let Err(e) = f
+        .write_all(content)
+        .and_then(|()| f.flush())
+        .and_then(|()| f.sync_all())
+    {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("failed to write {}: {e}", tmp_path.display()));
     }
@@ -133,4 +183,36 @@ pub fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_atomic_handles_symlink_parent_and_refuses_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let td = tempfile::tempdir().unwrap();
+        let real_dir = td.path().join("real_dir");
+        fs::create_dir_all(&real_dir).unwrap();
+        let sym_dir = td.path().join("sym_dir");
+        symlink(&real_dir, &sym_dir).unwrap();
+
+        let target = sym_dir.join("out.txt");
+        write_file_atomic(&target, b"ok").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"ok");
+
+        let victim = td.path().join("victim.txt");
+        fs::write(&victim, b"safe").unwrap();
+        let sym_target = sym_dir.join("evil.txt");
+        symlink(&victim, &sym_target).unwrap();
+        assert!(write_file_atomic(&sym_target, b"bad").is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"safe");
+
+        let broken_dir = td.path().join("broken_dir");
+        symlink(td.path().join("missing"), &broken_dir).unwrap();
+        assert!(write_file_atomic(&broken_dir.join("out.txt"), b"x").is_err());
+    }
 }

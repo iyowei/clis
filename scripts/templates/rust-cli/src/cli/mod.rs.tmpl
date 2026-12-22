@@ -453,11 +453,18 @@ fn run_doctor(lang: Lang, json_mode: bool) -> ExecOutput {
     }
 
     let color = stdout_allows_color();
-    let right = format!(
-        "v{VERSION} · {}/{} · {cores} cores",
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
+    let right = match lang {
+        Lang::Zh => format!(
+            "v{VERSION} · {}/{} · {cores} 核",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        Lang::En => format!(
+            "v{VERSION} · {}/{} · {cores} cores",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    };
     let mut lines = header_lines(
         lang.pick("环境诊断", "Environment Health"),
         &right,

@@ -2051,3 +2051,443 @@ fn wave_d_review_regressions_builder_cache_ui_and_solvers() {
         "passing workspace root dir must resolve repo-local slice cache"
     );
 }
+
+#[test]
+fn wave_d_solve_all_14_bilingual_cards_no_leaks_or_duplicates() {
+    let td = tempfile::tempdir().expect("tempdir");
+    let home = td.path();
+
+    // Matches raw snake_case (`foo_bar`) or UPPER_SNAKE_CASE (`DOUBLE_ZERO`) internal identifiers
+    let raw_snake_re = regex::Regex::new(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b").unwrap();
+    let raw_upper_re = regex::Regex::new(r"\b[A-Z]{2,}_[A-Z0-9_]+\b").unwrap();
+
+    let all_solvers = [
+        "ilf",
+        "initial-layer-flow",
+        "bridge",
+        "vlh",
+        "vlh-safe-speed",
+        "speed",
+        "safe-speed",
+        "scarf",
+        "scarf-seam",
+        "warping",
+        "tipping",
+        "overhang",
+        "overhang-cooling",
+        "adhesion",
+        "interlayer-adhesion",
+        "delamination",
+        "buildup",
+        "anti-buildup",
+        "chamber",
+        "hdt",
+        "ambient",
+    ];
+
+    for solver in all_solvers {
+        // 1. ZH human card: zero untranslated English labels, zero raw snake/UPPER_SNAKE codes, zero duplicate labels
+        let (rc_zh, out_zh, err_zh) =
+            run_m3f_isolated(&["solve", solver, "--offline", "--lang", "zh"], home, &[]);
+        assert_eq!(rc_zh, 0, "solve {solver} zh failed: stderr={err_zh}");
+        assert!(err_zh.is_empty(), "solve {solver} zh stderr: {err_zh}");
+        assert!(!has_ansi(&out_zh), "solve {solver} zh leaked ANSI");
+        assert!(
+            out_zh.contains("▍ M3F"),
+            "solve {solver} zh missing brand capsule:\n{out_zh}"
+        );
+        assert!(
+            !raw_snake_re.is_match(&out_zh),
+            "solve {solver} zh leaked raw snake_case token ({:?}):\n{out_zh}",
+            raw_snake_re.find(&out_zh).map(|m| m.as_str())
+        );
+        assert!(
+            !raw_upper_re.is_match(&out_zh),
+            "solve {solver} zh leaked raw UPPER_SNAKE_CASE token ({:?}):\n{out_zh}",
+            raw_upper_re.find(&out_zh).map(|m| m.as_str())
+        );
+        for forbidden in [
+            "GOLDEN",
+            "SAFE",
+            "FEASIBLE",
+            "CHAMBER-OK",
+            "HDT-OK",
+            "Disabled",
+            "Branch taken=",
+            "Engineering Plate",
+            "Crosstalk checks",
+            "Decision tree",
+            "Thermal\n",
+            "Healing\n",
+        ] {
+            assert!(
+                !out_zh.contains(forbidden),
+                "solve {solver} zh leaked raw English token {forbidden:?}:\n{out_zh}"
+            );
+        }
+
+        let mut seen_zh_labels = std::collections::BTreeSet::new();
+        for line in out_zh.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('▍')
+                || trimmed.starts_with('✓')
+                || trimmed.starts_with('✗')
+                || trimmed.starts_with('!')
+                || trimmed.starts_with('░')
+                || trimmed.starts_with('→')
+            {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("  ") {
+                if let Some(sep_idx) = rest.find("  ") {
+                    let label = rest[..sep_idx].trim();
+                    assert!(
+                        contains_cjk(label),
+                        "solve {solver} zh has untranslated English KV label {label:?}:\n{out_zh}"
+                    );
+                    assert!(
+                        seen_zh_labels.insert(label.to_string()),
+                        "solve {solver} zh has duplicate KV label {label:?}:\n{out_zh}"
+                    );
+                } else {
+                    // Section heading must also be localized in ZH
+                    assert!(
+                        contains_cjk(rest.trim()),
+                        "solve {solver} zh has untranslated English section heading {:?}:\n{out_zh}",
+                        rest.trim()
+                    );
+                }
+            }
+        }
+
+        // 2. EN human card: strictly zero CJK, zero raw enum leaks, zero duplicate labels
+        let (rc_en, out_en, err_en) =
+            run_m3f_isolated(&["solve", solver, "--offline", "--lang", "en"], home, &[]);
+        assert_eq!(rc_en, 0, "solve {solver} en failed: stderr={err_en}");
+        assert!(err_en.is_empty(), "solve {solver} en stderr: {err_en}");
+        assert!(!has_ansi(&out_en), "solve {solver} en leaked ANSI");
+        assert!(
+            !contains_cjk(&out_en),
+            "solve {solver} en leaked CJK:\n{out_en}"
+        );
+        assert!(
+            !out_en.contains("Tg 65–72°C Tg"),
+            "solve {solver} en has mangled anneal note:\n{out_en}"
+        );
+        for forbidden in [
+            "tait_pvt_literature_model",
+            "DOUBLE_ZERO",
+            "I_rigid_curl_sensitive",
+            "nominal_default",
+            "enclosed_exhaust_100",
+            "functional_indoor",
+            "none_already_safe",
+            "Branch taken=",
+        ] {
+            assert!(
+                !out_en.contains(forbidden),
+                "solve {solver} en leaked raw internal code {forbidden:?}:\n{out_en}"
+            );
+        }
+
+        let mut seen_en_labels = std::collections::BTreeSet::new();
+        for line in out_en.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('▍')
+                || trimmed.starts_with('✓')
+                || trimmed.starts_with('✗')
+                || trimmed.starts_with('!')
+                || trimmed.starts_with('░')
+                || trimmed.starts_with('→')
+            {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("  ")
+                && let Some(sep_idx) = rest.find("  ")
+            {
+                let label = rest[..sep_idx].trim();
+                assert!(
+                    seen_en_labels.insert(label.to_string()),
+                    "solve {solver} en has duplicate KV label {label:?}:\n{out_en}"
+                );
+            }
+        }
+    }
+
+    // 3. Failure & exemption states remain zero-CJK in EN and preserve CLI flags in ZH
+    let alert_cases: &[&[&str]] = &[
+        &[
+            "solve",
+            "chamber",
+            "--material",
+            "ABS",
+            "--enclosure",
+            "open_frame",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "hdt",
+            "--material",
+            "PLA",
+            "--service-temp",
+            "60",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "hdt",
+            "--material",
+            "PLA",
+            "--service-temp",
+            "60",
+            "--intent",
+            "prototype_fit_test",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "hdt",
+            "--material",
+            "TPU",
+            "--service-temp",
+            "50",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "warping",
+            "--material",
+            "ABS",
+            "--span",
+            "220",
+            "--height",
+            "80",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "tipping",
+            "--material",
+            "PETG-CF",
+            "--span",
+            "20",
+            "--height",
+            "180",
+            "--offline",
+        ],
+        &[
+            "solve",
+            "overhang",
+            "--material",
+            "PETG-CF",
+            "--angle",
+            "65",
+            "--offline",
+        ],
+    ];
+    for base in alert_cases {
+        let mut en_args = base.to_vec();
+        en_args.extend(["--lang", "en"]);
+        let (rc, out, err) = run_m3f_isolated(&en_args, home, &[]);
+        assert_eq!(rc, 0, "{en_args:?} failed: {err}");
+        assert!(!contains_cjk(&out), "{en_args:?} leaked CJK:\n{out}");
+
+        let mut zh_args = base.to_vec();
+        zh_args.extend(["--lang", "zh"]);
+        let (rc_z, out_z, err_z) = run_m3f_isolated(&zh_args, home, &[]);
+        assert_eq!(rc_z, 0, "{zh_args:?} failed: {err_z}");
+        assert!(
+            out_z.contains("▍ M3F"),
+            "{zh_args:?} missing brand capsule:\n{out_z}"
+        );
+    }
+
+    // HDT-01 ZH alert must preserve executable CLI hint `--intent prototype_fit_test`
+    let (rc_hdt, out_hdt, _) = run_m3f_isolated(
+        &[
+            "solve",
+            "hdt",
+            "--material",
+            "PLA",
+            "--service-temp",
+            "60",
+            "--offline",
+            "--lang",
+            "zh",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_hdt, 0);
+    assert!(
+        out_hdt.contains("--intent prototype_fit_test"),
+        "HDT-01 ZH hint broke CLI flag:\n{out_hdt}"
+    );
+}
+
+#[test]
+fn wave_d_doctor_zh_cores_and_symlink_parent_output_e2e() {
+    let td = tempfile::tempdir().expect("tempdir");
+    let home = td.path();
+
+    // 1. `m3f doctor --lang zh` prints `核`, never `cores`
+    let (rc_z, out_z, err_z) = run_m3f_isolated(&["doctor", "--lang", "zh"], home, &[]);
+    assert_eq!(rc_z, 0, "doctor zh failed: {err_z}");
+    assert!(out_z.contains("核"), "doctor zh missing 核:\n{out_z}");
+    assert!(
+        !out_z.contains("cores"),
+        "doctor zh leaked English 'cores':\n{out_z}"
+    );
+
+    let (rc_e, out_e, err_e) = run_m3f_isolated(&["doctor", "--lang", "en"], home, &[]);
+    assert_eq!(rc_e, 0, "doctor en failed: {err_e}");
+    assert!(out_e.contains("cores"), "doctor en missing cores:\n{out_e}");
+    assert!(!contains_cjk(&out_e), "doctor en leaked CJK:\n{out_e}");
+
+    // 2. End-to-end `m3f build` -> `m3f audit` writing through a symlinked parent dir (mirrors macOS `/tmp`)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let real_out_dir = home.join("real_tmp_dir");
+        std::fs::create_dir_all(&real_out_dir).unwrap();
+        let sym_out_dir = home.join("sym_tmp_dir");
+        symlink(&real_out_dir, &sym_out_dir).unwrap();
+
+        let box_stl = home.join("sym_box.stl");
+        std::fs::write(&box_stl, make_binary_stl_box_bytes(40.0, 30.0, 12.0)).unwrap();
+
+        let out_3mf = sym_out_dir.join("rebuilt.bambu.3mf");
+        let (rc_b, stdout_b, stderr_b) = run_m3f_isolated(
+            &[
+                "build",
+                &box_stl.to_string_lossy(),
+                "-o",
+                &out_3mf.to_string_lossy(),
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(
+            rc_b, 0,
+            "m3f build to symlinked parent dir failed: stderr={stderr_b} stdout={stdout_b}"
+        );
+        let bj: Value = serde_json::from_str(&stdout_b).unwrap();
+        assert_eq!(bj["interop_passed"], true);
+        assert_eq!(bj["static_audit_passed"], true);
+        assert!(real_out_dir.join("rebuilt.bambu.3mf").is_file());
+
+        let (rc_i, stdout_i, stderr_i) = run_m3f_isolated(
+            &[
+                "interop",
+                &out_3mf.to_string_lossy(),
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(
+            rc_i, 0,
+            "m3f interop on symlink-parent built 3MF failed: stderr={stderr_i} stdout={stdout_i}"
+        );
+        let ij: Value = serde_json::from_str(&stdout_i).unwrap();
+        assert_eq!(ij["passed"], true);
+        assert_eq!(ij["strict_3mf_passed"], true);
+
+        let ledger = sym_out_dir.join("readiness.json");
+        let (rc_rec, _, err_rec) = run_m3f_isolated(
+            &[
+                "record",
+                "--context",
+                &ledger.to_string_lossy(),
+                "--dry",
+                "bambu_petg_cf",
+                "--dry-date",
+                "2026-12-21",
+                "--dry-temp",
+                "65",
+                "--dry-hours",
+                "12",
+                "--sealed",
+                "--calibration",
+                "bambu_petg_cf",
+                "--material-type",
+                "PETG-CF",
+                "--flow",
+                "0.95",
+                "--pa-k",
+                "0.027",
+                "--nozzle-temp",
+                "255",
+                "--mvs",
+                "11.5",
+                "--verified-physical",
+                "--enclosure",
+                "enclosed_exhaust_100",
+                "--nozzle-hrc",
+                "60",
+                "--today",
+                "2026-12-21",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(rc_rec, 0, "record failed: {err_rec}");
+
+        let (rc_a, stdout_a, stderr_a) = run_m3f_isolated(
+            &[
+                "audit",
+                &out_3mf.to_string_lossy(),
+                "--context",
+                &ledger.to_string_lossy(),
+                "--intent",
+                "functional_indoor",
+                "--offline",
+                "--today",
+                "2026-12-21",
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(
+            rc_a, 0,
+            "m3f audit on symlink-parent built 3MF failed: stderr={stderr_a} stdout={stdout_a}"
+        );
+        let aj: Value = serde_json::from_str(&stdout_a).unwrap();
+        assert_eq!(aj["ok"], true);
+        assert_eq!(aj["verdict"], "PASS_VERIFIED");
+
+        // Target file symlink inside symlinked parent must STILL be refused
+        let victim = home.join("victim_keep.txt");
+        std::fs::write(&victim, b"do-not-touch").unwrap();
+        let sym_target = sym_out_dir.join("evil.bambu.3mf");
+        symlink(&victim, &sym_target).unwrap();
+        let (rc_evil, _, _) = run_m3f_isolated(
+            &[
+                "build",
+                &box_stl.to_string_lossy(),
+                "-o",
+                &sym_target.to_string_lossy(),
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_ne!(rc_evil, 0, "writing to symlink target file must be refused");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"do-not-touch");
+    }
+}

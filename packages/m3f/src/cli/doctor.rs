@@ -100,7 +100,10 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     let title = lang.pick("环境诊断", "Environment Health");
-    let right = format!("v{VERSION} · {os}/{arch} · {} cores", rep.cpu_cores);
+    let right = match lang {
+        Lang::Zh => format!("v{VERSION} · {os}/{arch} · {} 核", rep.cpu_cores),
+        Lang::En => format!("v{VERSION} · {os}/{arch} · {} cores", rep.cpu_cores),
+    };
     let mut lines = header_lines(title, &right, None, color, lang);
 
     let ttl_str = format_duration_human(rep.cache_stats.ttl_secs, lang);

@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+#[cfg(target_os = "macos")]
+use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
@@ -337,52 +339,304 @@ pub fn extract_bambu_cli_version(bambu_cli: &Path) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MacosBundleMeta {
+    bundle_id: String,
+    exec_name: String,
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_app_bundle(cli_path: &Path) -> Option<MacosBundleMeta> {
+    let macos_dir = cli_path.parent()?;
+    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name().and_then(|s| s.to_str()) != Some("Contents") {
+        return None;
+    }
+    let plist_path = contents_dir.join("Info.plist");
+    if !plist_path.is_file() {
+        return None;
+    }
+    let fallback_exec = cli_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("BambuStudio")
+        .to_string();
+    let mut bundle_id: Option<String> = None;
+    let mut exec_name: Option<String> = None;
+
+    if let Ok(raw) = crate::io_util::read_bounded_bytes(&plist_path, 4 * 1024 * 1024)
+        && let Ok(text) = std::str::from_utf8(&raw)
+    {
+        bundle_id = extract_plist_string_value(text, "CFBundleIdentifier");
+        exec_name = extract_plist_string_value(text, "CFBundleExecutable");
+    }
+    if bundle_id.is_none()
+        && let Ok(out) = Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+            .arg(&plist_path)
+            .output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            bundle_id = Some(s);
+        }
+    }
+    if exec_name.is_none()
+        && let Ok(out) = Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleExecutable", "raw", "-o", "-"])
+            .arg(&plist_path)
+            .output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            exec_name = Some(s);
+        }
+    }
+    Some(MacosBundleMeta {
+        bundle_id: bundle_id.unwrap_or_else(|| "com.bambulab.bambu-studio".to_string()),
+        exec_name: exec_name.unwrap_or(fallback_exec),
+    })
+}
+
+/// Resolve the real user home directory (`pw_dir`) on macOS without `unsafe` code.
+///
+/// macOS `cfprefsd` and `NSPersistentUIManager` ignore `$HOME` and read `getpwuid()->pw_dir`,
+/// so CrashReporter cleanup must locate the actual OpenDirectory `NFSHomeDirectory` rather
+/// than trusting a possibly overridden `$HOME`.
+#[cfg(target_os = "macos")]
+fn resolve_macos_real_home() -> Option<PathBuf> {
+    static REAL_HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    REAL_HOME
+        .get_or_init(|| {
+            if let Ok(id_out) = Command::new("/usr/bin/id").arg("-un").output()
+                && id_out.status.success()
+            {
+                let user = String::from_utf8_lossy(&id_out.stdout).trim().to_string();
+                if !user.is_empty()
+                    && user
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    && let Ok(dscl_out) = Command::new("/usr/bin/dscl")
+                        .args([".", "-read", &format!("/Users/{user}"), "NFSHomeDirectory"])
+                        .output()
+                    && dscl_out.status.success()
+                {
+                    let text = String::from_utf8_lossy(&dscl_out.stdout);
+                    if let Some(rest) = text.split_once("NFSHomeDirectory:").map(|(_, r)| r.trim())
+                        && !rest.is_empty()
+                    {
+                        let p = PathBuf::from(rest);
+                        if p.is_dir() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+            std::env::var("HOME")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .clone()
+}
+
+/// Remove ONLY AppKit's stale `CrashReporter/<exec_name>_*.plist` markers that trigger
+/// macOS's blocking "Unexpectedly quit while reopening windows" modal dialog.
+///
+/// Never touches other applications' plists, `DiagnosticReports` crash logs, or user data,
+/// and refuses symlinks.
+#[cfg(target_os = "macos")]
+fn clear_macos_crash_reporter_plists_in(real_home: &Path, exec_name: &str) -> usize {
+    if exec_name.is_empty()
+        || exec_name.contains('/')
+        || exec_name.contains('\\')
+        || exec_name.contains("..")
+    {
+        return 0;
+    }
+    let crash_dir = real_home
+        .join("Library")
+        .join("Application Support")
+        .join("CrashReporter");
+    let Ok(entries) = std::fs::read_dir(&crash_dir) else {
+        return 0;
+    };
+    let prefix = format!("{exec_name}_");
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with(&prefix) || !name_str.ends_with(".plist") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Ensure macOS `cfprefsd` disables AppKit window-restoration persistence for `bundle_id`
+/// (checked once per process via `/usr/bin/defaults read` before writing).
+#[cfg(target_os = "macos")]
+fn ensure_macos_appkit_persistence_disabled(bundle_id: &str) {
+    static CONFIGURED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    if bundle_id.is_empty()
+        || !bundle_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return;
+    }
+    let set_lock = CONFIGURED.get_or_init(|| Mutex::new(BTreeSet::new()));
+    if let Ok(mut guard) = set_lock.lock()
+        && !guard.insert(bundle_id.to_string())
+    {
+        return;
+    }
+
+    let read_val = |key: &str| -> Option<String> {
+        let out = Command::new("/usr/bin/defaults")
+            .args(["read", bundle_id, key])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            None
+        }
+    };
+
+    if read_val("ApplePersistenceIgnoreState").as_deref() != Some("1") {
+        let _ = Command::new("/usr/bin/defaults")
+            .args([
+                "write",
+                bundle_id,
+                "ApplePersistenceIgnoreState",
+                "-bool",
+                "true",
+            ])
+            .output();
+    }
+    if read_val("NSQuitAlwaysKeepsWindows").as_deref() != Some("0") {
+        let _ = Command::new("/usr/bin/defaults")
+            .args([
+                "write",
+                bundle_id,
+                "NSQuitAlwaysKeepsWindows",
+                "-bool",
+                "false",
+            ])
+            .output();
+    }
+}
+
+/// Prepare an isolated `_headless_home` directory inside `workdir` without exposing
+/// `<real_home>/Library/Application Support/CrashReporter` (selectively symlinking ONLY
+/// `<real_home>/Library/Application Support/<app_name>` so user/system profiles stay intact).
+#[cfg(target_os = "macos")]
+fn prepare_headless_home_dir(
+    workdir: &Path,
+    real_home: Option<&Path>,
+    bundle_id: &str,
+    app_name: &str,
+) -> std::io::Result<PathBuf> {
+    let headless_home = workdir.join("_headless_home");
+    let lib_dir = headless_home.join("Library");
+    let saved_state_dir = lib_dir.join("Saved Application State");
+    let prefs_dir = lib_dir.join("Preferences");
+    let app_support_dir = lib_dir.join("Application Support");
+    let crash_reporter_dir = app_support_dir.join("CrashReporter");
+    std::fs::create_dir_all(&saved_state_dir)?;
+    std::fs::create_dir_all(&prefs_dir)?;
+    std::fs::create_dir_all(&crash_reporter_dir)?;
+
+    let plist_body = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+        "<plist version=\"1.0\">\n",
+        "<dict>\n",
+        "  <key>ApplePersistenceIgnoreState</key>\n",
+        "  <true/>\n",
+        "  <key>NSQuitAlwaysKeepsWindows</key>\n",
+        "  <false/>\n",
+        "</dict>\n",
+        "</plist>\n"
+    );
+    let _ = std::fs::write(prefs_dir.join(format!("{bundle_id}.plist")), plist_body);
+
+    if let Some(rh) = real_home
+        && !app_name.is_empty()
+        && !app_name.contains('/')
+    {
+        let real_app_dir = rh
+            .join("Library")
+            .join("Application Support")
+            .join(app_name);
+        let dst_app_dir = app_support_dir.join(app_name);
+        if real_app_dir.is_dir() && !dst_app_dir.exists() {
+            let _ = std::os::unix::fs::symlink(&real_app_dir, &dst_app_dir);
+        }
+    }
+    Ok(headless_home)
+}
+
 /// Construct a headless-safe `Command` for invoking Bambu Studio CLI on real Stage-2 / roundtrip runs.
 ///
-/// On macOS, isolates `HOME` inside the per-invocation temp directory with an empty
-/// `Library/Saved Application State` and `ApplePersistenceIgnoreState=true` /
-/// `NSQuitAlwaysKeepsWindows=false` preferences so AppKit never displays the
-/// "Unexpectedly quit while reopening windows" modal dialog or pollutes the user's real saved state.
+/// On macOS, AppKit's `NSPersistentUIManager` and `cfprefsd` ignore `$HOME` and consult
+/// `pw_dir` (`~/Library/Application Support/CrashReporter/<Exec>_*.plist` + `cfprefsd` defaults).
+/// For real macOS `.app` bundles, this helper:
+/// 1. Ensures `cfprefsd` has `ApplePersistenceIgnoreState=true` and `NSQuitAlwaysKeepsWindows=false`;
+/// 2. Purges stale `CrashReporter/<Exec>_*.plist` markers in the real user home (`pw_dir`) so
+///    AppKit never blocks waiting on the "Reopen Windows?" crash modal;
+/// 3. Isolates `$HOME` inside `workdir/_headless_home` with an empty `CrashReporter` and
+///    `Saved Application State`, selectively symlinking ONLY `Application Support/<Exec>`
+///    without modifying Bambu Studio CLI arguments or user data.
 fn build_headless_slicer_command(cli_path: &Path, workdir: &Path) -> Command {
     let mut cmd = Command::new(cli_path);
     cmd.current_dir(workdir);
 
     #[cfg(target_os = "macos")]
     {
-        let headless_home = workdir.join("_headless_home");
-        let lib_dir = headless_home.join("Library");
-        let saved_state_dir = lib_dir.join("Saved Application State");
-        let prefs_dir = lib_dir.join("Preferences");
-        if std::fs::create_dir_all(&saved_state_dir).is_ok()
-            && std::fs::create_dir_all(&prefs_dir).is_ok()
-        {
-            let plist_body = concat!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-                "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
-                "<plist version=\"1.0\">\n",
-                "<dict>\n",
-                "  <key>ApplePersistenceIgnoreState</key>\n",
-                "  <true/>\n",
-                "  <key>NSQuitAlwaysKeepsWindows</key>\n",
-                "  <false/>\n",
-                "</dict>\n",
-                "</plist>\n"
-            );
-            let _ = std::fs::write(
-                prefs_dir.join("com.bambulab.bambu-studio.plist"),
-                plist_body,
-            );
-            if let Ok(real_home) = std::env::var("HOME")
-                && !real_home.trim().is_empty()
-            {
-                let real_app_support = PathBuf::from(real_home)
-                    .join("Library")
-                    .join("Application Support");
-                let dst_app_support = lib_dir.join("Application Support");
-                if real_app_support.is_dir() && !dst_app_support.exists() {
-                    let _ = std::os::unix::fs::symlink(&real_app_support, &dst_app_support);
+        let bundle = detect_macos_app_bundle(cli_path);
+        let (bundle_id, exec_name, real_home) = match bundle {
+            Some(ref meta) => {
+                let rh = resolve_macos_real_home();
+                ensure_macos_appkit_persistence_disabled(&meta.bundle_id);
+                if let Some(ref home) = rh {
+                    let _ = clear_macos_crash_reporter_plists_in(home, &meta.exec_name);
                 }
+                (meta.bundle_id.as_str(), meta.exec_name.as_str(), rh)
             }
+            None => (
+                "com.bambulab.bambu-studio",
+                "BambuStudio",
+                std::env::var("HOME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from),
+            ),
+        };
+        if let Ok(headless_home) =
+            prepare_headless_home_dir(workdir, real_home.as_deref(), bundle_id, exec_name)
+        {
             cmd.env("HOME", &headless_home)
                 .env("ApplePersistenceIgnoreState", "YES")
                 .env("NSQuitAlwaysKeepsWindows", "NO");
@@ -390,6 +644,34 @@ fn build_headless_slicer_command(cli_path: &Path, workdir: &Path) -> Command {
     }
 
     cmd
+}
+
+/// Run a headless Bambu Studio CLI command and scrub any newly generated macOS AppKit
+/// `CrashReporter/<Exec>_*.plist` marker if the invocation exited abnormally.
+fn run_headless_slicer_command(
+    cli_path: &Path,
+    workdir: &Path,
+    args: &[&str],
+) -> Result<Output, String> {
+    let out = build_headless_slicer_command(cli_path, workdir)
+        .args(args)
+        .output()
+        .map_err(|e| {
+            format!(
+                "failed to spawn Bambu Studio CLI {}: {e}",
+                cli_path.display()
+            )
+        })?;
+
+    #[cfg(target_os = "macos")]
+    if !out.status.success()
+        && let Some(meta) = detect_macos_app_bundle(cli_path)
+        && let Some(real_home) = resolve_macos_real_home()
+    {
+        let _ = clear_macos_crash_reporter_plists_in(&real_home, &meta.exec_name);
+    }
+
+    Ok(out)
 }
 
 pub fn compare_project_settings_roundtrip(
@@ -486,23 +768,22 @@ pub fn audit_bambu_config_roundtrip(
     let out_name = format!("roundtrip_p{plate_id}.3mf");
     let out_3mf = td.path().join(&out_name);
 
-    let output = build_headless_slicer_command(&cli_path, td.path())
-        .args([
+    let plate_str = plate_id.to_string();
+    let td_str = td.path().to_string_lossy().into_owned();
+    let abs_str = abs_path.to_string_lossy().into_owned();
+    let output = run_headless_slicer_command(
+        &cli_path,
+        td.path(),
+        &[
             "--slice",
-            &plate_id.to_string(),
+            &plate_str,
             "--outputdir",
-            &td.path().to_string_lossy(),
+            &td_str,
             "--export-3mf",
             &out_name,
-            &abs_path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| {
-            format!(
-                "failed to spawn Bambu Studio CLI {}: {e}",
-                cli_path.display()
-            )
-        })?;
+            &abs_str,
+        ],
+    )?;
     let rc = output.status.code().unwrap_or(-1);
     if rc != 0 || !out_3mf.is_file() {
         let rc_eff = if rc != 0 { rc } else { -1 };
@@ -681,25 +962,24 @@ fn slice_and_audit_plate_with_roundtrip(
     let out_name = format!("sliced_plate_{plate_id}.3mf");
     let out_3mf = td.path().join(&out_name);
 
-    let output = build_headless_slicer_command(cli_path, td.path())
-        .args([
+    let plate_str = plate_id.to_string();
+    let td_str = td.path().to_string_lossy().into_owned();
+    let abs_str = abs_path.to_string_lossy().into_owned();
+    let output = run_headless_slicer_command(
+        cli_path,
+        td.path(),
+        &[
             "--slice",
-            &plate_id.to_string(),
+            &plate_str,
             "--debug",
             "2",
             "--outputdir",
-            &td.path().to_string_lossy(),
+            &td_str,
             "--export-3mf",
             &out_name,
-            &abs_path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| {
-            format!(
-                "failed to spawn Bambu Studio CLI {}: {e}",
-                cli_path.display()
-            )
-        })?;
+            &abs_str,
+        ],
+    )?;
     let rc = output.status.code().unwrap_or(-1);
     let stdout_s = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr_s = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -1386,15 +1666,67 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn headless_slicer_command_isolates_appkit_saved_state() {
+    fn headless_slicer_command_isolates_appkit_saved_state_and_crash_reporter() {
         let td = tempfile::tempdir().unwrap();
-        let _cmd = build_headless_slicer_command(Path::new("/usr/bin/true"), td.path());
-        let headless_home = td.path().join("_headless_home");
+        let fake_real_home = td.path().join("real_home");
+        let real_app_support = fake_real_home.join("Library").join("Application Support");
+        let real_bambu_dir = real_app_support.join("BambuStudio");
+        let real_crash_dir = real_app_support.join("CrashReporter");
+        std::fs::create_dir_all(&real_bambu_dir).unwrap();
+        std::fs::create_dir_all(&real_crash_dir).unwrap();
+
+        // Populate CrashReporter with BambuStudio marker, unrelated app marker, and symlink trap
+        let bambu_crash =
+            real_crash_dir.join("BambuStudio_18DB3B33-728E-5140-8F8E-3B22E965275E.plist");
+        let other_crash = real_crash_dir.join("Bear_18DB3B33-728E-5140-8F8E-3B22E965275E.plist");
+        let victim = td.path().join("victim.plist");
+        let symlink_crash = real_crash_dir.join("BambuStudio_SYMLINK.plist");
+        std::fs::write(&bambu_crash, b"crash-marker").unwrap();
+        std::fs::write(&other_crash, b"keep-other-app").unwrap();
+        std::fs::write(&victim, b"do-not-delete").unwrap();
+        std::os::unix::fs::symlink(&victim, &symlink_crash).unwrap();
+
+        // 1. CrashReporter cleanup removes ONLY BambuStudio_*.plist regular files (never other apps or symlinks)
+        let removed = clear_macos_crash_reporter_plists_in(&fake_real_home, "BambuStudio");
+        assert_eq!(removed, 1);
+        assert!(!bambu_crash.exists());
+        assert!(other_crash.is_file());
+        assert!(victim.is_file());
+        assert!(std::fs::symlink_metadata(&symlink_crash).is_ok());
+
+        // 2. `_headless_home` has its own REAL Application Support + empty CrashReporter,
+        //    and symlinks ONLY Application Support/BambuStudio (never the parent Application Support!)
+        let workdir = td.path().join("work");
+        std::fs::create_dir_all(&workdir).unwrap();
+        let headless_home = prepare_headless_home_dir(
+            &workdir,
+            Some(&fake_real_home),
+            "com.bambulab.bambu-studio",
+            "BambuStudio",
+        )
+        .unwrap();
+        let app_support_meta =
+            std::fs::symlink_metadata(headless_home.join("Library").join("Application Support"))
+                .unwrap();
         assert!(
-            headless_home
-                .join("Library")
-                .join("Saved Application State")
-                .is_dir()
+            !app_support_meta.file_type().is_symlink() && app_support_meta.is_dir(),
+            "Application Support must be a real dir so CrashReporter is never shared"
+        );
+        let isolated_crash = headless_home
+            .join("Library")
+            .join("Application Support")
+            .join("CrashReporter");
+        assert!(isolated_crash.is_dir());
+        assert_eq!(std::fs::read_dir(&isolated_crash).unwrap().count(), 0);
+        let linked_bambu = headless_home
+            .join("Library")
+            .join("Application Support")
+            .join("BambuStudio");
+        assert!(
+            std::fs::symlink_metadata(&linked_bambu)
+                .unwrap()
+                .file_type()
+                .is_symlink()
         );
         let plist_path = headless_home
             .join("Library")
@@ -1403,5 +1735,25 @@ mod tests {
         let plist_text = std::fs::read_to_string(&plist_path).expect("headless plist");
         assert!(plist_text.contains("ApplePersistenceIgnoreState"));
         assert!(plist_text.contains("NSQuitAlwaysKeepsWindows"));
+
+        // 3. Bundle detection distinguishes real `.app` bundles from plain executables
+        assert!(detect_macos_app_bundle(Path::new("/usr/bin/true")).is_none());
+        let bundle_contents = td.path().join("TestSlicer.app").join("Contents");
+        std::fs::create_dir_all(bundle_contents.join("MacOS")).unwrap();
+        std::fs::write(
+            bundle_contents.join("Info.plist"),
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<plist version=\"1.0\"><dict>\n",
+                "  <key>CFBundleIdentifier</key><string>com.bambulab.bambu-studio</string>\n",
+                "  <key>CFBundleExecutable</key><string>BambuStudio</string>\n",
+                "</dict></plist>\n"
+            ),
+        )
+        .unwrap();
+        let meta = detect_macos_app_bundle(&bundle_contents.join("MacOS").join("BambuStudio"))
+            .expect("detect bundle meta");
+        assert_eq!(meta.bundle_id, "com.bambulab.bambu-studio");
+        assert_eq!(meta.exec_name, "BambuStudio");
     }
 }

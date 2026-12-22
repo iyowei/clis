@@ -145,33 +145,50 @@ pub fn write_private_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Atomically write a regular output file (`create_new(true)`, `O_NOFOLLOW` on Unix),
-/// refusing to overwrite a symlink target.
+/// refusing to overwrite a symlink target while permitting OS directory symlinks on
+/// ancestor/parent paths (e.g. macOS `/tmp -> private/tmp`, `/var -> private/var`).
 pub fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {
-        if let Ok(pre_meta) = fs::symlink_metadata(parent)
-            && !pre_meta.is_dir()
-        {
-            return Err(format!(
-                "output parent is not a directory: {}",
-                parent.display()
-            ));
+        match fs::metadata(parent) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(format!(
+                        "output parent is not a directory: {}",
+                        parent.display()
+                    ));
+                }
+            }
+            Err(_) => {
+                if fs::symlink_metadata(parent).is_ok() {
+                    return Err(format!(
+                        "output parent is not a directory: {}",
+                        parent.display()
+                    ));
+                }
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
+            }
         }
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
     }
     write_atomic_inner(target, bytes, false)
 }
 
 fn write_atomic_inner(target: &Path, bytes: &[u8], private_mode: bool) -> Result<(), String> {
-    if let Ok(meta) = fs::symlink_metadata(target)
-        && meta.file_type().is_symlink()
-    {
-        return Err(format!(
-            "refusing to write through symlink: {}",
-            target.display()
-        ));
+    if let Ok(meta) = fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to write through symlink: {}",
+                target.display()
+            ));
+        }
+        if meta.is_dir() {
+            return Err(format!(
+                "output target is a directory: {}",
+                target.display()
+            ));
+        }
     }
     let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
     let base_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("m3f");
@@ -214,4 +231,77 @@ fn write_atomic_inner(target: &Path, bytes: &[u8], private_mode: bool) -> Result
             target.display()
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_file_atomic_rejects_regular_file_parent_and_dir_target() {
+        let td = tempfile::tempdir().unwrap();
+        let file_parent = td.path().join("not_a_dir");
+        fs::write(&file_parent, b"plain").unwrap();
+        let err = write_file_atomic(&file_parent.join("out.bin"), b"hello").unwrap_err();
+        assert!(err.contains("output parent is not a directory"), "{err}");
+
+        let dir_target = td.path().join("existing_dir");
+        fs::create_dir_all(&dir_target).unwrap();
+        let err_dir = write_file_atomic(&dir_target, b"hello").unwrap_err();
+        assert!(
+            err_dir.contains("output target is a directory"),
+            "{err_dir}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_atomic_allows_symlinked_parent_dir_but_refuses_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let td = tempfile::tempdir().unwrap();
+        let real_dir = td.path().join("real_tmp");
+        fs::create_dir_all(&real_dir).unwrap();
+
+        // Mirrors macOS `/tmp -> private/tmp` directory symlink
+        let link_dir = td.path().join("sym_tmp");
+        symlink(&real_dir, &link_dir).unwrap();
+
+        let out_direct = link_dir.join("out.bin");
+        write_file_atomic(&out_direct, b"payload-1").unwrap();
+        assert_eq!(fs::read(&out_direct).unwrap(), b"payload-1");
+        assert_eq!(fs::read(real_dir.join("out.bin")).unwrap(), b"payload-1");
+
+        // Nested subdir under symlinked parent must also succeed
+        let out_nested = link_dir.join("nested").join("deep.bin");
+        write_file_atomic(&out_nested, b"payload-2").unwrap();
+        assert_eq!(fs::read(&out_nested).unwrap(), b"payload-2");
+
+        // Target file itself being a symlink must STILL be refused
+        let victim = td.path().join("victim.txt");
+        fs::write(&victim, b"keep-me").unwrap();
+        let sym_target = link_dir.join("evil_target.bin");
+        symlink(&victim, &sym_target).unwrap();
+        let err = write_file_atomic(&sym_target, b"overwrite").unwrap_err();
+        assert!(err.contains("refusing to write through symlink"), "{err}");
+        assert_eq!(fs::read(&victim).unwrap(), b"keep-me");
+
+        // Parent being a symlink to a regular file must fail
+        let sym_to_file = td.path().join("link_to_file");
+        symlink(&victim, &sym_to_file).unwrap();
+        let err_file = write_file_atomic(&sym_to_file.join("out.bin"), b"x").unwrap_err();
+        assert!(
+            err_file.contains("output parent is not a directory"),
+            "{err_file}"
+        );
+
+        // Parent being a broken symlink must fail cleanly
+        let broken_parent = td.path().join("broken_dir_link");
+        symlink(td.path().join("does_not_exist"), &broken_parent).unwrap();
+        let err_broken = write_file_atomic(&broken_parent.join("out.bin"), b"x").unwrap_err();
+        assert!(
+            err_broken.contains("output parent is not a directory"),
+            "{err_broken}"
+        );
+    }
 }

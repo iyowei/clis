@@ -5,4 +5,5 @@ pub mod args;
 pub mod commands;
 pub mod doctor;
 pub mod help;
+pub mod solve_ui;
 pub mod ui;

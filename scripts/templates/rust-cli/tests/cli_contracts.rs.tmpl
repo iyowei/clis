@@ -79,7 +79,10 @@ fn cli_contracts_version_help_doctor_cache_lang_and_errors() {
         assert!(!out.contains("forbid(unsafe_code)"));
         assert!(!out.contains("Stage-1"));
         assert!(!out.contains("fail-closed"));
-        if lang == "en" {
+        if lang == "zh" {
+            assert!(out.contains("核"), "ZH doctor missing 核:\n{out}");
+            assert!(!out.contains("cores"), "ZH doctor leaked English 'cores':\n{out}");
+        } else {
             assert!(!contains_cjk(&out), "CJK leaked in EN doctor");
         }
     }
