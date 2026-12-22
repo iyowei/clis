@@ -82,6 +82,8 @@ EOF
   slim         @iyowei/slim-cli       Lossless-first image compressor (PNG, JPEG, AVIF, WebP)
   taut         @iyowei/taut-cli       Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts)
   m3f          m3f                    Pure-Rust deterministic 3MF / FDM auditor, physics solver & preflight CLI
+  msh          msh                    Pure-Rust 3D mesh repair, manifold/wall audit, BVH SDF & scan metrology CLI
+  mech         mech                   Pure-Rust mechanical tolerance stackup, kinematics, retention & section FEA CLI
 EOF
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     cat <<'EOF'
@@ -103,7 +105,7 @@ Options:
 EOF
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F / MSH / MECH; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
     # END:GENERATED_TOOLS_HELP_ENV_EN
     cat <<'EOF'
@@ -138,6 +140,8 @@ EOF
   slim         @iyowei/slim-cli       默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP)
   taut         @iyowei/taut-cli       代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净)
   m3f          m3f                    纯 Rust 3MF / FDM 确定性工程审计、物理闭式求解与打印前置体检 CLI
+  msh          msh                    纯 Rust 3D 网格修复、流形体检、BVH 碰撞与逆向扫描计量 CLI
+  mech         mech                   纯 Rust 机械公差蒙特卡洛、运动学、保持力与截面 FEA CLI
 EOF
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   cat <<'EOF'
@@ -159,7 +163,7 @@ EOF
 EOF
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
-环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (支持 <TOOL> 为 CODD / CREATE_CLIS / SWEEP / FAN / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F / MSH / MECH, 亦兼容共享 CLIS_* / NPM_CONFIG_REGISTRY):
 EOF
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   cat <<'EOF'
@@ -344,7 +348,9 @@ Select a CLI tool to install:
   12) slim         (Lossless-first image compressor & progressive transcoder)
   13) taut         (Code & runtime hygiene reverse checkup gate)
   14) m3f          (Pure-Rust 3MF / FDM auditor & physics solver)
-Enter choice [1-14]: "
+  15) msh          (Pure-Rust 3D mesh repair & scan metrology)
+  16) mech         (Pure-Rust mechanical tolerance, kinematics & FEA)
+Enter choice [1-16]: "
         # END:GENERATED_TOOLS_MENU_EN
       else
         # BEGIN:GENERATED_TOOLS_MENU_ZH
@@ -364,7 +370,9 @@ Enter choice [1-14]: "
   12) slim         (默认无损的图片压缩与渐进式转码器)
   13) taut         (代码与运行态反向体检门禁)
   14) m3f          (纯 Rust 3MF / FDM 工程审计与物理求解器)
-输入序号 [1-14]: "
+  15) msh          (纯 Rust 3D 网格修复与扫描计量)
+  16) mech         (纯 Rust 机械公差、运动学与截面 FEA)
+输入序号 [1-16]: "
         # END:GENERATED_TOOLS_MENU_ZH
       fi
       if [ "$_tty_out" = "stdout" ]; then
@@ -394,6 +402,8 @@ Enter choice [1-14]: "
       12|slim) TOOL_ARG="slim" ;;
       13|taut) TOOL_ARG="taut" ;;
       14|m3f) TOOL_ARG="m3f" ;;
+      15|msh) TOOL_ARG="msh" ;;
+      16|mech) TOOL_ARG="mech" ;;
       # END:GENERATED_TOOLS_MENU_CASE
       "") ;;
       *)
@@ -410,12 +420,12 @@ Enter choice [1-14]: "
     _hint_url="${EXPLICIT_INSTALLER_URL:-$DEFAULT_INSTALLER_URL}"
     if [ "$IS_EN" -eq 1 ]; then
       # BEGIN:GENERATED_TOOLS_NO_TOOL_EN
-      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut|m3f>, for example:
+      die "No tool specified. Pass --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut|m3f|msh|mech>, for example:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
       # END:GENERATED_TOOLS_NO_TOOL_EN
     fi
     # BEGIN:GENERATED_TOOLS_NO_TOOL_ZH
-    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut|m3f>, 例如:
+    die "未指定工具名称。请传 --tool <codd|create-clis|sweep|fan|wake|rim|doze|watermark|redd|rig|reel|slim|taut|m3f|msh|mech>, 例如:
   curl -fsSL ${_hint_url} | sh -s -- --tool codd"
     # END:GENERATED_TOOLS_NO_TOOL_ZH
   fi
@@ -564,8 +574,28 @@ resolve_tool_spec() {
       TOOL_RUNTIME="native-binary"
       ONLY_OS="all"
       ;;
+    msh)
+      TOOL_KEY="msh"
+      TOOL_PREFIX="MSH"
+      PKG_NAME="msh"
+      BIN_NAME="msh"
+      ENTRY_FILE="msh"
+      DIST_FILE="msh"
+      TOOL_RUNTIME="native-binary"
+      ONLY_OS="all"
+      ;;
+    mech)
+      TOOL_KEY="mech"
+      TOOL_PREFIX="MECH"
+      PKG_NAME="mech"
+      BIN_NAME="mech"
+      ENTRY_FILE="mech"
+      DIST_FILE="mech"
+      TOOL_RUNTIME="native-binary"
+      ONLY_OS="all"
+      ;;
     *)
-      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut, m3f)"
+      die "不支持的工具: $TOOL_ARG (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut, m3f, msh, mech)"
       ;;
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   esac
@@ -589,6 +619,8 @@ get_tool_env() {
     slim:INSTALLER_URL)          printf '%s' "${SLIM_INSTALLER_URL:-}" ;;
     taut:INSTALLER_URL)          printf '%s' "${TAUT_INSTALLER_URL:-}" ;;
     m3f:INSTALLER_URL)           printf '%s' "${M3F_INSTALLER_URL:-}" ;;
+    msh:INSTALLER_URL)           printf '%s' "${MSH_INSTALLER_URL:-}" ;;
+    mech:INSTALLER_URL)          printf '%s' "${MECH_INSTALLER_URL:-}" ;;
     codd:BUN_URL)                printf '%s' "${CODD_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     create-clis:BUN_URL)         printf '%s' "${CREATE_CLIS_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     sweep:BUN_URL)               printf '%s' "${SWEEP_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
@@ -603,6 +635,8 @@ get_tool_env() {
     slim:BUN_URL)                printf '%s' "${SLIM_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     taut:BUN_URL)                printf '%s' "${TAUT_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     m3f:BUN_URL)                 printf '%s' "${M3F_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    msh:BUN_URL)                 printf '%s' "${MSH_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
+    mech:BUN_URL)                printf '%s' "${MECH_BUN_URL:-${CLIS_BUN_URL:-}}" ;;
     codd:BUN_VERSION)            printf '%s' "${CODD_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     create-clis:BUN_VERSION)     printf '%s' "${CREATE_CLIS_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     sweep:BUN_VERSION)           printf '%s' "${SWEEP_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
@@ -617,6 +651,8 @@ get_tool_env() {
     slim:BUN_VERSION)            printf '%s' "${SLIM_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     taut:BUN_VERSION)            printf '%s' "${TAUT_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     m3f:BUN_VERSION)             printf '%s' "${M3F_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    msh:BUN_VERSION)             printf '%s' "${MSH_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
+    mech:BUN_VERSION)            printf '%s' "${MECH_BUN_VERSION:-${CLIS_BUN_VERSION:-}}" ;;
     codd:REGISTRY)               printf '%s' "${CODD_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     create-clis:REGISTRY)        printf '%s' "${CREATE_CLIS_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     sweep:REGISTRY)              printf '%s' "${SWEEP_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
@@ -631,6 +667,8 @@ get_tool_env() {
     slim:REGISTRY)               printf '%s' "${SLIM_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     taut:REGISTRY)               printf '%s' "${TAUT_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     m3f:REGISTRY)                printf '%s' "${M3F_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    msh:REGISTRY)                printf '%s' "${MSH_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
+    mech:REGISTRY)               printf '%s' "${MECH_REGISTRY:-${CLIS_REGISTRY:-${NPM_CONFIG_REGISTRY:-}}}" ;;
     codd:VERSION)                printf '%s' "${CODD_VERSION:-${CLIS_VERSION:-}}" ;;
     create-clis:VERSION)         printf '%s' "${CREATE_CLIS_VERSION:-${CLIS_VERSION:-}}" ;;
     sweep:VERSION)               printf '%s' "${SWEEP_VERSION:-${CLIS_VERSION:-}}" ;;
@@ -645,6 +683,8 @@ get_tool_env() {
     slim:VERSION)                printf '%s' "${SLIM_VERSION:-${CLIS_VERSION:-}}" ;;
     taut:VERSION)                printf '%s' "${TAUT_VERSION:-${CLIS_VERSION:-}}" ;;
     m3f:VERSION)                 printf '%s' "${M3F_VERSION:-${CLIS_VERSION:-}}" ;;
+    msh:VERSION)                 printf '%s' "${MSH_VERSION:-${CLIS_VERSION:-}}" ;;
+    mech:VERSION)                printf '%s' "${MECH_VERSION:-${CLIS_VERSION:-}}" ;;
     codd:INSTALL_HOME)           printf '%s' "${CODD_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     create-clis:INSTALL_HOME)    printf '%s' "${CREATE_CLIS_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     sweep:INSTALL_HOME)          printf '%s' "${SWEEP_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
@@ -659,6 +699,8 @@ get_tool_env() {
     slim:INSTALL_HOME)           printf '%s' "${SLIM_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     taut:INSTALL_HOME)           printf '%s' "${TAUT_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     m3f:INSTALL_HOME)            printf '%s' "${M3F_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    msh:INSTALL_HOME)            printf '%s' "${MSH_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
+    mech:INSTALL_HOME)           printf '%s' "${MECH_INSTALL_HOME:-${CLIS_INSTALL_HOME:-}}" ;;
     codd:BIN_DIR)                printf '%s' "${CODD_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     create-clis:BIN_DIR)         printf '%s' "${CREATE_CLIS_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     sweep:BIN_DIR)               printf '%s' "${SWEEP_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
@@ -673,6 +715,8 @@ get_tool_env() {
     slim:BIN_DIR)                printf '%s' "${SLIM_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     taut:BIN_DIR)                printf '%s' "${TAUT_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     m3f:BIN_DIR)                 printf '%s' "${M3F_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    msh:BIN_DIR)                 printf '%s' "${MSH_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
+    mech:BIN_DIR)                printf '%s' "${MECH_BIN_DIR:-${CLIS_BIN_DIR:-}}" ;;
     codd:NO_MODIFY_PATH)         printf '%s' "${CODD_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     create-clis:NO_MODIFY_PATH)  printf '%s' "${CREATE_CLIS_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     sweep:NO_MODIFY_PATH)        printf '%s' "${SWEEP_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
@@ -687,6 +731,8 @@ get_tool_env() {
     slim:NO_MODIFY_PATH)         printf '%s' "${SLIM_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     taut:NO_MODIFY_PATH)         printf '%s' "${TAUT_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     m3f:NO_MODIFY_PATH)          printf '%s' "${M3F_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    msh:NO_MODIFY_PATH)          printf '%s' "${MSH_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
+    mech:NO_MODIFY_PATH)         printf '%s' "${MECH_NO_MODIFY_PATH:-${CLIS_NO_MODIFY_PATH:-}}" ;;
     # END:GENERATED_TOOLS_GET_TOOL_ENV
   esac
 }

@@ -76,6 +76,22 @@ pub const BUILD_PLATE_PROFILES: &[BuildPlateSurfaceProfile] = &[
         p2s_z_trim_mm: -0.020,
         textured_cap_bonus: 0.015,
     },
+    BuildPlateSurfaceProfile {
+        plate_id: "Cool Plate SuperTack",
+        label: "Cool Plate SuperTack (低温高附着增稳板, PLA/PETG 专用)",
+        rz_mm: 0.004,
+        abl_flatness_mm: 0.002,
+        p2s_z_trim_mm: 0.0,
+        textured_cap_bonus: 0.0,
+    },
+    BuildPlateSurfaceProfile {
+        plate_id: "Cool Plate",
+        label: "Cool Plate (低温打印板, PLA/TPU 专用)",
+        rz_mm: 0.003,
+        abl_flatness_mm: 0.002,
+        p2s_z_trim_mm: 0.0,
+        textured_cap_bonus: 0.0,
+    },
 ];
 
 pub fn get_build_plate_profile(bed_type: &str) -> Result<BuildPlateSurfaceProfile, String> {
@@ -88,11 +104,22 @@ pub fn get_build_plate_profile(bed_type: &str) -> Result<BuildPlateSurfaceProfil
     let canon = match raw.to_ascii_lowercase().as_str() {
         "smooth pei"
         | "smooth pei plate"
+        | "smooth_pei"
         | "high temp plate"
         | "smooth pei plate / high temp plate"
         | "hot plate" => Some("Smooth PEI"),
-        "engineering plate" | "engineering" | "eng plate" => Some("Engineering Plate"),
-        "textured pei" | "textured pei plate" | "textured plate" => Some("Textured PEI"),
+        "engineering plate" | "engineering_plate" | "engineering" | "eng plate" => {
+            Some("Engineering Plate")
+        }
+        "textured pei" | "textured_pei" | "textured pei plate" | "textured plate" => {
+            Some("Textured PEI")
+        }
+        "cool plate supertack"
+        | "cool_plate_supertack"
+        | "supertack"
+        | "cryogrip pro"
+        | "cryogrip_pro" => Some("Cool Plate SuperTack"),
+        "cool plate" | "cool_plate" => Some("Cool Plate"),
         _ => None,
     };
     if let Some(id) = canon {
@@ -103,7 +130,7 @@ pub fn get_build_plate_profile(bed_type: &str) -> Result<BuildPlateSurfaceProfil
         }
     }
     Err(format!(
-        "不支持的热床类型 {bed_type:?}, 可选: [\"Engineering Plate\", \"Smooth PEI\", \"Textured PEI\"]"
+        "不支持的热床类型 {bed_type:?}, 可选: [\"Engineering Plate\", \"Smooth PEI\", \"Textured PEI\", \"Cool Plate SuperTack\", \"Cool Plate\"]"
     ))
 }
 

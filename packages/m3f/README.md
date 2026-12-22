@@ -10,10 +10,10 @@ Combines dialectical **generation (`m3f build`)** and **inspection (`m3f audit` 
 
 ## Tiered Dependencies
 
-| Capability Tier                    | Subcommands                                                                                                                 | External Dependencies                                                                                      | Failure Policy                                                                 |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| **Built-in Engine (Always Ready)** | `build`, `audit` (static & Track 2), `interop`, `solve`, `record`, `materials`, `cache`, `doctor`, `lang`, `receipt verify` | **None** (pure-Rust native binary, zero Python, zero Node/Bun, zero C++ `lib3mf`, zero third-party dylibs) | Always ready on macOS, Linux, and Windows                                      |
-| **Optional Slicer Verification**   | `audit --with-cli`, `roundtrip`, `receipt verify --check-slicer-version`                                                    | **Bambu Studio CLI** (`bambu-studio` / `BambuStudio`)                                                      | Strict fail-closed (`SLICER_NOT_FOUND`, exit code `4`, never silently skipped) |
+| Capability Tier                    | Subcommands                                                                                                                                                              | External Dependencies                                                                                      | Failure Policy                                                                 |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| **Built-in Engine (Always Ready)** | `setup`, `hardware`, `build` (`.step`/`.stl`/`.3mf`), `audit` (static & Track 2), `interop`, `solve`, `record`, `materials`, `cache`, `doctor`, `lang`, `receipt verify` | **None** (pure-Rust native binary, zero Python, zero Node/Bun, zero C++ `lib3mf`, zero third-party dylibs) | Always ready on macOS, Linux, and Windows                                      |
+| **Optional Slicer Verification**   | `audit --with-cli`, `roundtrip`, `receipt verify --check-slicer-version`                                                                                                 | **Bambu Studio CLI** (`bambu-studio` / `BambuStudio`)                                                      | Strict fail-closed (`SLICER_NOT_FOUND`, exit code `4`, never silently skipped) |
 
 Run `m3f doctor` (or `m3f doctor --json`) anytime to inspect engine health, bounded cache usage & TTL, and Bambu Studio slicer availability.
 
@@ -74,9 +74,14 @@ cargo build --release -p m3f
 m3f doctor
 m3f doctor --json
 
-# 2. Analyze STL/3MF models and generate a self-verified Shapr3D + Bambu 3MF
-m3f build part_a.stl part_b.stl -o assembly.bambu.3mf --stock titan_gray_petg_cf --project-tag demo
-m3f build part_a.stl --dry-run --json
+# 1b. Configure printer, hotend/nozzle & build plate (opens popup form window; saved permanently)
+m3f setup
+m3f hardware list
+m3f hardware set --printer bambu_p2s --hotend bambu_tungsten_carbide_04 --plate engineering_plate
+
+# 2. Analyze STL/STEP/3MF models and generate a self-verified Shapr3D + Bambu 3MF
+m3f build part_a.step part_b.stl -o assembly.bambu.3mf --stock titan_gray_petg_cf --project-tag demo
+m3f build part_a.step --dry-run --json
 
 # 3. Validate 3MF Core 1.3 + Production + OPC + watertight mesh manifold (single or multi-file batch)
 m3f interop model.bambu.3mf --json
@@ -118,32 +123,36 @@ m3f materials --json
 
 ## Subcommands & Global Options
 
-| Command                           | Purpose                                                                                                                                                                                                                                                                                                       |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `m3f audit <file.3mf...>`         | Run Track 2 universal preflight or Track 1 strict static / real-slicer audit (supports multi-file parallel batch execution, `--track`, `--package`, `--profile`, `--policy-json`, `--ambient-json`, `--with-cli`, `--roundtrip`, `--plates`, `--cache-ttl`, `--write-receipt`)                                |
-| `m3f build <model...>`            | Analyze `.stl`/`.3mf` geometry (or `--manifest <spec.json>`), compute optimal FDM process parameters via physics solvers, auto-pack plates, emit Shapr3D + Bambu dual-compatible 3MF, and self-verify before writing (`--dry-run`, `--stock`, `--material`, `--bed-type`, `--project-tag`)                    |
-| `m3f interop <file.3mf...>`       | Pure-Rust 3MF Core 1.3, Production UUID, OPC relationships, XML XXE/bomb guard & manifold checker (supports multi-file parallel batch execution)                                                                                                                                                              |
-| `m3f cache [action]`              | Inspect bounded cache usage, tune expiration (`cache ttl 14d` / `12h` / `never` / `default`), adjust size cap (`cache max-size 1GB`), or clean (`cache clean [--expired-only]`)                                                                                                                               |
-| `m3f roundtrip <file.3mf>`        | Verify Bambu Studio CLI `project_settings.config` roundtrip fidelity (detects silent parameter drops/replacements)                                                                                                                                                                                            |
-| `m3f receipt verify <3mf> <json>` | Verify SHA-256, policy gates, profile, and optional slicer version of a `slice_audit.json` receipt                                                                                                                                                                                                            |
-| `m3f solve <solver>`              | Closed-form FDM solvers: `initial-layer-flow` (`ilf`), `bridge`, `vlh-safe-speed` (`vlh`), `overhang-cooling` (`overhang`), `interlayer-adhesion` (`adhesion`), `safe-speed` (`speed`), `scarf-seam` (`scarf`), `warping`, `tipping`, `delamination`, `buildup` (`anti-buildup`), `chamber`, `hdt`, `ambient` |
-| `m3f record`                      | Atomically update drying, flow/PA calibration, custom TDS, and shop-floor readiness ledger                                                                                                                                                                                                                    |
-| `m3f materials`                   | List built-in material thermal/rheology profiles, build plates, and stock filament catalog                                                                                                                                                                                                                    |
-| `m3f doctor`                      | Check pure-Rust engine status, paths, env vars, and Bambu Studio CLI availability                                                                                                                                                                                                                             |
-| `m3f lang [zh\|en\|system]`       | Inspect or persist display language preference                                                                                                                                                                                                                                                                |
+| Command                                 | Purpose                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `m3f setup` / `config` / `init`         | Open interactive hardware & shop-floor popup form window (`--tui` for terminal wizard) to configure printer, hotend/nozzle, build plate, enclosure & calibration permanently                                                                                                                                                                                                                        |
+| `m3f hardware <list\|show\|set\|reset>` | Inspect remote-verified printer/hotend/build-plate catalog or save active hardware profile without opening the popup form                                                                                                                                                                                                                                                                           |
+| `m3f audit <file.3mf...>`               | Run Track 2 universal preflight or Track 1 strict static / real-slicer audit (auto-opens popup form on missing prerequisites in interactive terminals, `--ui` to force popup, multi-file parallel batch execution, `--track`, `--package`, `--profile`, `--policy-json`, `--ambient-json`, `--with-cli`, `--roundtrip`, `--plates`, `--cache-ttl`, `--write-receipt`)                               |
+| `m3f build <model...>`                  | Analyze `.step`/`.stp`/`.stl`/`.3mf` geometry (or `--manifest <spec.json>`), compute optimal FDM process parameters via physics solvers & active hardware profile, auto-pack plates, emit Shapr3D + Bambu dual-compatible 3MF, and self-verify before writing (`--dry-run`, `--step-tolerance`, `--printer`, `--hotend`, `--plate`, `--ui`, `--stock`, `--material`, `--bed-type`, `--project-tag`) |
+| `m3f interop <file.3mf...>`             | Pure-Rust 3MF Core 1.3, Production UUID, OPC relationships, XML XXE/bomb guard & manifold checker (supports multi-file parallel batch execution)                                                                                                                                                                                                                                                    |
+| `m3f cache [action]`                    | Inspect bounded cache usage, tune expiration (`cache ttl 14d` / `12h` / `never` / `default`), adjust size cap (`cache max-size 1GB`), or clean (`cache clean [--expired-only]`)                                                                                                                                                                                                                     |
+| `m3f roundtrip <file.3mf>`              | Verify Bambu Studio CLI `project_settings.config` roundtrip fidelity (detects silent parameter drops/replacements)                                                                                                                                                                                                                                                                                  |
+| `m3f receipt verify <3mf> <json>`       | Verify SHA-256, policy gates, profile, and optional slicer version of a `slice_audit.json` receipt                                                                                                                                                                                                                                                                                                  |
+| `m3f solve <solver>`                    | Closed-form FDM solvers: `initial-layer-flow` (`ilf`), `bridge`, `vlh-safe-speed` (`vlh`), `overhang-cooling` (`overhang`), `interlayer-adhesion` (`adhesion`), `safe-speed` (`speed`), `scarf-seam` (`scarf`), `warping`, `tipping`, `delamination`, `buildup` (`anti-buildup`), `chamber`, `hdt`, `ambient`                                                                                       |
+| `m3f record`                            | Atomically update drying, flow/PA calibration, custom TDS, and shop-floor readiness ledger                                                                                                                                                                                                                                                                                                          |
+| `m3f materials`                         | List built-in material thermal/rheology profiles, build plates, and stock filament catalog                                                                                                                                                                                                                                                                                                          |
+| `m3f doctor`                            | Check pure-Rust engine status, paths, env vars, and Bambu Studio CLI availability                                                                                                                                                                                                                                                                                                                   |
+| `m3f lang [zh\|en\|system]`             | Inspect or persist display language preference                                                                                                                                                                                                                                                                                                                                                      |
 
 **Global flags**: `--json`, `--lang <zh|en|system>`, `-j, --jobs <N>` (`0`=auto, `1`=serial byte-identical), `-V, --version`, `-h, --help`.
 
 ## Environment Variables
 
-| Variable           | Effect                                                                                                               |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `M3F_LANG`         | Language override (`zh`, `en`, `system`; precedence: `--lang` > `M3F_LANG` > `CLIS_LANG` > saved config > OS locale) |
-| `M3F_SLICER_BIN`   | Explicit Bambu Studio CLI executable path override (checked before default OS install locations)                     |
-| `M3F_CACHE_DIR`    | Override slice cache directory                                                                                       |
-| `M3F_CACHE_TTL`    | Override slice cache expiration (e.g. `30m`, `12h`, `7d`, `never`; overridden by `--cache-ttl`)                      |
-| `M3F_CACHE_MAX_MB` | Override slice cache max size in MB (default `512`, `0` = unlimited)                                                 |
-| `NO_COLOR`         | Disable ANSI terminal colors when set                                                                                |
+| Variable              | Effect                                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `M3F_LANG`            | Language override (`zh`, `en`, `system`; precedence: `--lang` > `M3F_LANG` > `CLIS_LANG` > saved config > OS locale) |
+| `M3F_SLICER_BIN`      | Explicit Bambu Studio CLI executable path override (checked before default OS install locations)                     |
+| `M3F_CACHE_DIR`       | Override slice cache directory                                                                                       |
+| `M3F_CACHE_TTL`       | Override slice cache expiration (e.g. `30m`, `12h`, `7d`, `never`; overridden by `--cache-ttl`)                      |
+| `M3F_CACHE_MAX_MB`    | Override slice cache max size in MB (default `512`, `0` = unlimited)                                                 |
+| `M3F_HARDWARE_CONFIG` | Override persisted hardware profile JSON path (default `~/.config/m3f/hardware.json`)                                |
+| `M3F_NO_GUI`          | Disable interactive popup form window (falls back to terminal wizard or fail-closed exit code `3`)                   |
+| `NO_COLOR`            | Disable ANSI terminal colors when set                                                                                |
 
 ## Exit Codes
 

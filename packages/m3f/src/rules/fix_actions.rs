@@ -23,7 +23,7 @@ static GATE_RE: OnceLock<Regex> = OnceLock::new();
 fn gate_re() -> &'static Regex {
     GATE_RE.get_or_init(|| {
         Regex::new(
-            r"\b((?:BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|IRN|VLH|SCARF-VLH|SCARF-CF|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS)(?:-[A-Za-z0-9]+)*)\b",
+            r"\b((?:BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-VLH|SCARF-CF|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS)(?:-[A-Za-z0-9]+)*)\b",
         )
         .expect("static gate regex is valid")
     })
@@ -264,6 +264,62 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
         "process_settings_1.config bottom_surface_pattern",
         "同步 project_settings 与 process_settings_1 的 bottom_surface_pattern, 删去 <part>/LCR 覆写",
         "双载体零漂移一致性",
+        true,
+    ),
+    (
+        "BSP-03",
+        "bottom_surface_pattern (object level)",
+        "贴床窄圆环对象在 <object> 级设置 bottom_surface_pattern='concentric', 消除直线折返 U 弯缝隙",
+        "窄环首层连续弧线无折返无缝融合",
+        true,
+    ),
+    (
+        "BTM-GAP-01",
+        "initial_layer_flow_ratio / filament_flow_ratio",
+        "保证等效底面流量 f_cal*k_1 >= 1.015 (CF) / 1.005 (纯料) 且不越防铲上限, 并做 S7 巡航流量校准卡",
+        "首层圆角矩形底尖隙全湿润闭合方程",
+        true,
+    ),
+    (
+        "BTM-GAP-02",
+        "initial_layer_infill_speed",
+        "将 initial_layer_infill_speed 降至 <= 1.40*initial_layer_speed (建议 30~35 mm/s), 防 PA 短程折返欠挤留缝",
+        "压力提前短行程加减速欠压抑制",
+        true,
+    ),
+    (
+        "VLH-SMOOTH-01",
+        "layer_config_ranges.xml (layer_height curve)",
+        "运行 `m3f solve vlh-smooth` 插入余弦平滑过渡层高 (如 0.20->0.18->0.16->0.14->0.12 mm), 相邻跳变比 <= 1.28x 且 |ΔH| <= 0.035 mm",
+        "变层高流率与表面光泽连续性平滑方程",
+        true,
+    ),
+    (
+        "VLH-SMOOTH-02",
+        "layer_config_ranges.xml (outer_wall_speed / outer_wall_line_width)",
+        "在变层高过渡区间同步平滑外墙速度 (|ΔV| <= 16 mm/s) 与线宽 (|ΔW| <= 0.055 mm), 消除色带与刮料",
+        "喷嘴背压与外墙光泽连续过渡约束",
+        true,
+    ),
+    (
+        "VLH-SMOOTH-03",
+        "G-code 变层高曲线平滑度",
+        "平滑 3MF 变层高曲线区间或 Bambu Studio 变层高平滑半径, 消除相邻实切层高陡崖跳变",
+        "实切层高连续性闭环验证",
+        true,
+    ),
+    (
+        "SC-11",
+        "filament_scarf_gap / seam_slope_gap",
+        "碳纤料低流量 (<=0.98) 下将斜接缝间隙收紧至 8%~10% (<=12%), 消除斜接端头水平微缝",
+        "碳纤低离模膨胀下斜接缝端面熔合方程",
+        true,
+    ),
+    (
+        "SC-12",
+        "seam_slope_steps (thin VLH band)",
+        "碳纤薄层降低 seam_slope_steps (如 0.12 mm 用 10 步) 使单步抬升 Δz >= 7.5 μm, 防止平底喷嘴刨碎碳纤颗粒",
+        "碳纤直径相对斜坡步进清隙防刨约束",
         true,
     ),
     (

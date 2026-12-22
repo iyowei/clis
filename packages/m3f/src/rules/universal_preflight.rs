@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::archive::context::ThreeMFArchiveContext;
 use crate::archive::zip::{ZipArchive, ZipReadLimits};
 use crate::geometry::surface_patterns::{
-    audit_bottom_surface_pattern_carriers, audit_ironing_carriers,
+    audit_bottom_surface_pattern_carriers_with_opts, audit_ironing_carriers,
     audit_top_surface_pattern_carriers,
 };
 use crate::physics::ambient::{
@@ -1772,6 +1772,7 @@ pub fn audit_3mf_preflight(
                 overhang_cooling_min_area_mm2: 50.0,
                 require_detect_overhang_wall: false,
                 enforce_top_surface_pattern_tree: false,
+                enforce_seamless_bottom_fusion: false,
                 enforce_interlayer_adhesion_window: false,
                 enforce_delamination_safety: false,
                 min_dlm_safety_factor: None,
@@ -1819,7 +1820,12 @@ pub fn audit_3mf_preflight(
                         rayon::join(
                             || {
                                 (!pol_proxy.enforce_top_surface_pattern_tree).then(|| {
-                                    audit_bottom_surface_pattern_carriers(&proxy_ctx, 0.05, 20.0)
+                                    audit_bottom_surface_pattern_carriers_with_opts(
+                                        &proxy_ctx,
+                                        0.05,
+                                        20.0,
+                                        pol_proxy.enforce_seamless_bottom_fusion,
+                                    )
                                 })
                             },
                             || {
@@ -1870,7 +1876,12 @@ pub fn audit_3mf_preflight(
                         rayon::join(
                             || {
                                 (!pol.enforce_top_surface_pattern_tree).then(|| {
-                                    audit_bottom_surface_pattern_carriers(&ctx, 0.05, 20.0)
+                                    audit_bottom_surface_pattern_carriers_with_opts(
+                                        &ctx,
+                                        0.05,
+                                        20.0,
+                                        pol.enforce_seamless_bottom_fusion,
+                                    )
                                 })
                             },
                             || {

@@ -995,11 +995,16 @@ pub fn solve_tipping_stability_margin(
     if z_hop < 0.0 || b_w < 0.0 || b_gap < 0.0 || e_cg < 0.0 {
         return Err("z_hop_mm/brim/centroid_overhang_margin_mm 不能为负".into());
     }
-    if machine_kinematics != "corexy" && machine_kinematics != "bed_slinger" {
-        return Err(format!(
-            "不支持的 machine_kinematics={machine_kinematics:?}"
-        ));
-    }
+    let kin_norm = match machine_kinematics.trim().to_ascii_lowercase().as_str() {
+        "corexy" => "corexy",
+        "bed_slinger" | "bedslinger" => "bed_slinger",
+        "delta" => "delta",
+        _ => {
+            return Err(format!(
+                "不支持的 machine_kinematics={machine_kinematics:?}"
+            ));
+        }
+    };
     let brim_norm = if brim_type.trim().is_empty() {
         "no_brim".to_string()
     } else {
@@ -1044,7 +1049,7 @@ pub fn solve_tipping_stability_margin(
     let slenderness = h_mm / d_eq;
     let r_base = 0.5 * d_eq.min(b_min);
     let mass_kg = mat.solid_density_g_cm3 * vol * eta_fill * 1e-6;
-    let a_eff_m_s2 = (if machine_kinematics == "corexy" {
+    let a_eff_m_s2 = (if kin_norm == "corexy" || kin_norm == "delta" {
         0.08
     } else {
         1.0
@@ -2282,12 +2287,17 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
     if owq_max < 1.0 || chd_sf <= 0.0 || tip_sf <= 0.0 || e_cg < 0.0 || b_w < 0.0 || b_gap < 0.0 {
         return Err("max_outer_wall_q_ratio/min_chord_sf/min_tipping_sf/brim 参数非法".into());
     }
-    if p.machine_kinematics != "corexy" && p.machine_kinematics != "bed_slinger" {
-        return Err(format!(
-            "不支持的 machine_kinematics={:?}",
-            p.machine_kinematics
-        ));
-    }
+    let kin_norm = match p.machine_kinematics.trim().to_ascii_lowercase().as_str() {
+        "corexy" => "corexy",
+        "bed_slinger" | "bedslinger" => "bed_slinger",
+        "delta" => "delta",
+        _ => {
+            return Err(format!(
+                "不支持的 machine_kinematics={:?}",
+                p.machine_kinematics
+            ));
+        }
+    };
     let brim_norm = if p.brim_type.trim().is_empty() {
         "no_brim".to_string()
     } else {
@@ -2306,18 +2316,22 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
         }
         None => None,
     };
+    // Scale 0.4 mm baseline MVS by nozzle cross-section area ratio (d_noz / 0.40)^2
+    // (exact 1.0x for 0.40 mm nozzles; enables 0.6/0.8 mm high-flow & 0.2 mm micro nozzles).
+    let bore_area_scale = (d_noz / 0.40).powi(2);
+    let max_allowed_mvs = spec.mvs_mm3s * bore_area_scale.max(1.0);
     let mvs = match p.max_volumetric_speed_mm3s {
         Some(v) => {
             let fv = require_finite("max_volumetric_speed_mm3s", v)?;
-            if fv <= 0.0 || fv > spec.mvs_mm3s * 1.001 + 1e-9 {
+            if fv <= 0.0 || fv > max_allowed_mvs * 1.001 + 1e-9 {
                 return Err(format!(
                     "max_volumetric_speed_mm3s={fv} 非法或超过材质单源 MVS 上限 {}",
-                    spec.mvs_mm3s
+                    round_n(max_allowed_mvs, 2)
                 ));
             }
             fv
         }
-        None => spec.mvs_mm3s,
+        None => (spec.mvs_mm3s * bore_area_scale).max(1.0),
     };
 
     let adj = solve_ambient_process_adjustments(
@@ -2511,7 +2525,7 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
 
     let v_travel = ast.min_travel_speed_mm_s.max(spec.travel_speed_mm_s);
     let a_travel = ast.min_travel_accel_mm_s2.max(spec.travel_accel_mm_s2);
-    let a_kin_cap = if p.machine_kinematics == "corexy" {
+    let a_kin_cap = if kin_norm == "corexy" || kin_norm == "delta" {
         spec.default_accel_cap_corexy_mm_s2
     } else {
         spec.default_accel_cap_corexy_mm_s2.min(3500.0)
@@ -2557,7 +2571,7 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
             v_in,
             a_kin_cap,
             0.40,
-            p.machine_kinematics,
+            kin_norm,
             &brim_norm,
             b_w,
             b_gap,
@@ -2569,7 +2583,7 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
         let f_noz = wspec.nozzle_drag_force_n * (v_in / 60.0).powf(0.35);
         let m_budget_acc =
             (tip_rep.resist_moment_n_mm / tip_sf) - f_noz * ph - (mass_kg * 9.81) * e_cg;
-        let alpha_kin = if p.machine_kinematics == "corexy" {
+        let alpha_kin = if kin_norm == "corexy" || kin_norm == "delta" {
             0.08
         } else {
             1.0
@@ -2639,7 +2653,7 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
         bed_type: plate.plate_id.to_string(),
         layer_height_mm: round_n(h_mm, 4),
         mvs_mm3s: round_n(mvs, 3),
-        machine_kinematics: p.machine_kinematics.to_string(),
+        machine_kinematics: kin_norm.to_string(),
         ambient_scale_phi: round_n(phi_amb, 4),
         provisional_pending_s7: spec.provisional_pending_s7,
         bridge_speed_mm_s: 10.0,

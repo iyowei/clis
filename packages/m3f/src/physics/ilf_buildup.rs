@@ -1762,3 +1762,219 @@ pub fn solve_seam_concealment_budget(
         physics_derivation: phys,
     })
 }
+
+/// Seamless first-layer bottom-surface zero-gap fusion parameters (`BTM-GAP-01/02`).
+#[derive(Debug, Clone)]
+pub struct BottomFusionParams<'a> {
+    pub material_id: &'a str,
+    pub bed_type: &'a str,
+    pub nozzle_diameter_mm: f64,
+    pub initial_layer_line_width_mm: f64,
+    pub initial_layer_height_mm: f64,
+    pub initial_layer_speed_mm_s: f64,
+    pub initial_layer_infill_speed_mm_s: f64,
+    pub filament_flow_ratio: Option<f64>,
+    pub initial_layer_flow_ratio: Option<f64>,
+    pub is_narrow_annulus: bool,
+    pub ambient: Option<&'a AmbientEnvironment>,
+}
+
+impl<'a> BottomFusionParams<'a> {
+    #[must_use]
+    pub fn defaults_for(material_id: &'a str, bed_type: &'a str) -> Self {
+        Self {
+            material_id,
+            bed_type,
+            nozzle_diameter_mm: 0.40,
+            initial_layer_line_width_mm: 0.50,
+            initial_layer_height_mm: 0.20,
+            initial_layer_speed_mm_s: 30.0,
+            initial_layer_infill_speed_mm_s: 35.0,
+            filament_flow_ratio: None,
+            initial_layer_flow_ratio: None,
+            is_narrow_annulus: false,
+            ambient: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BottomFusionReport {
+    pub material_id: String,
+    pub bed_type: String,
+    pub nozzle_diameter_mm: f64,
+    pub initial_layer_line_width_mm: f64,
+    pub initial_layer_height_mm: f64,
+    pub road_spacing_mm: f64,
+    pub bottom_cusp_void_fraction: f64,
+    pub filament_flow_ratio: f64,
+    pub initial_layer_flow_ratio_eval: f64,
+    pub effective_bottom_flow: f64,
+    pub effective_bottom_flow_seamless_min: f64,
+    pub effective_bottom_flow_plow_cap: f64,
+    pub k_seamless_min: f64,
+    pub k_seamless_recommended: f64,
+    pub k_plow_max_allowed: f64,
+    pub initial_layer_speed_mm_s: f64,
+    pub initial_layer_infill_speed_mm_s: f64,
+    pub recommended_initial_layer_infill_speed_mm_s: f64,
+    pub max_initial_layer_infill_speed_mm_s: f64,
+    pub recommended_bottom_surface_pattern: String,
+    pub gap_risk_detected: bool,
+    pub diagnostics: Vec<String>,
+}
+
+/// First-principles seamless bottom-surface road-fusion solver (`BTM-GAP-01/02`).
+///
+/// Models 100% bottom-cusp closure (`H1*(1 - pi/4)/(2*S1)`), bed micro-roughness valley fill
+/// (`0.5*Rz + ABL + Z_trim`), carbon-fiber die-swell suppression, and PA turnaround starvation
+/// on short first-layer infill strokes so printed bottom faces fuse with zero longitudinal gaps
+/// while staying strictly below the physical anti-plow ceiling (`E_1 = f_cal * k_1 <= E_plow_cap`).
+pub fn solve_bottom_fusion_budget(
+    p: &BottomFusionParams<'_>,
+) -> Result<BottomFusionReport, String> {
+    let mat = get_material_profile(p.material_id)?;
+    let plate = get_build_plate_profile(p.bed_type)?;
+    let bench = lookup_benchmark_defaults(&mat.material_id);
+
+    let dn = require_finite("nozzle_diameter_mm", p.nozzle_diameter_mm)?;
+    let w1 = require_finite("initial_layer_line_width_mm", p.initial_layer_line_width_mm)?;
+    let h1 = require_finite("initial_layer_height_mm", p.initial_layer_height_mm)?;
+    let v1 = require_finite("initial_layer_speed_mm_s", p.initial_layer_speed_mm_s)?;
+    let v1_inf = require_finite(
+        "initial_layer_infill_speed_mm_s",
+        p.initial_layer_infill_speed_mm_s,
+    )?;
+    if dn <= 0.0 || h1 <= 0.0 || w1 <= h1 || v1 <= 0.0 || v1_inf <= 0.0 {
+        return Err("底面融合求解参数必须满足 W1 > H1 > 0, D_n > 0, V1 > 0".into());
+    }
+
+    let f_cal = match p.filament_flow_ratio {
+        Some(v) => require_finite("filament_flow_ratio", v)?,
+        None => bench.map_or(if mat.material_id == "PLA" { 0.98 } else { 1.00 }, |b| {
+            b.flow_ratio
+        }),
+    };
+    if !(0.50..=1.30).contains(&f_cal) {
+        return Err(format!("filament_flow_ratio={f_cal} 越出 [0.50, 1.30]"));
+    }
+
+    let s1 = calc_rounded_rect_spacing(w1, h1)?;
+    let phi_cusp_bot = (h1 * ONE_MINUS_PI_OVER_4) / (2.0 * s1);
+    let is_cf =
+        mat.fiber_volume_fraction > 0.0 || mat.material_id.to_ascii_uppercase().contains("-CF");
+
+    // Full bottom cusp closure (0.90 flat / 1.00 textured) + bed micro-valley fill
+    let wetting = if plate.textured_cap_bonus > 0.0 {
+        1.00
+    } else {
+        0.90
+    };
+    let h_bed_eff = (0.5 * plate.rz_mm + plate.abl_flatness_mm + plate.p2s_z_trim_mm).max(0.0);
+    let fiber_swell_comp = 1.0 + 1.5 * mat.fiber_volume_fraction * phi_cusp_bot;
+    let e1_ideal = (1.0 + wetting * phi_cusp_bot) * (1.0 + 0.5 * h_bed_eff / h1) * fiber_swell_comp;
+
+    // Physical anti-plow ceiling on EFFECTIVE bottom flow E_1 = f_cal * k_1
+    let mut e1_plow_cap = if mat.metal_stickiness == MetalStickiness::High {
+        if mat.is_elastomer { 1.035 } else { 1.050 }
+    } else {
+        1.070
+    } + plate.textured_cap_bonus;
+
+    let aspect = w1 / h1;
+    if aspect > 3.0 + 1e-9 {
+        e1_plow_cap = (e1_plow_cap - 0.015 * (aspect - 3.0)).max(1.015);
+    }
+    if let Some(amb) = p.ambient
+        && let Ok(amb_adj) = solve_ambient_process_adjustments(
+            &mat.material_id,
+            Some(amb),
+            None,
+            None,
+            true,
+            18.0,
+            "unknown",
+            70.0,
+            8.0,
+        )
+        && amb_adj.ilf_cap_tighten > 0.0
+    {
+        e1_plow_cap = (e1_plow_cap - amb_adj.ilf_cap_tighten).max(1.015);
+    }
+
+    // Minimum effective bottom flow to avoid visible inter-road V-grooves
+    let e1_seamless_min = if is_cf {
+        1.015
+    } else if mat.is_elastomer {
+        1.000
+    } else {
+        1.005
+    };
+    let e1_target = e1_ideal.clamp(
+        e1_seamless_min + 0.015,
+        (e1_plow_cap - 0.012).min(1.040 + plate.textured_cap_bonus),
+    );
+
+    let k_plow_max = round_n((e1_plow_cap / f_cal).min(1.12), 3);
+    let k_seamless_min = round_n((e1_seamless_min / f_cal).clamp(1.015, k_plow_max), 3);
+    let k_seamless_rec = round_n((e1_target / f_cal).clamp(k_seamless_min, k_plow_max), 3);
+
+    let k_eval = match p.initial_layer_flow_ratio {
+        Some(v) => require_finite("initial_layer_flow_ratio", v)?,
+        None => k_seamless_rec,
+    };
+    let eff_bottom = round_n(f_cal * k_eval, 4);
+
+    let max_inf_speed = round_n((1.40 * v1).clamp(35.0, 48.0), 1);
+    let rec_inf_speed = round_n((1.15 * v1).clamp(25.0, 35.0), 1);
+
+    let mut diagnostics = Vec::new();
+    let mut gap_risk = false;
+    if eff_bottom < e1_seamless_min - 1e-4 {
+        gap_risk = true;
+        diagnostics.push(format!(
+            "BTM-GAP-01: 等效底面挤出 f_cal*k_1={f_cal:.4}*{k_eval:.3}={eff_bottom:.4} < 无缝闭合下限 {e1_seamless_min:.3} (建议首层流量比 >= {k_seamless_rec:.3} 并完成 S7 巡航流量校准)"
+        ));
+    }
+    if v1_inf > max_inf_speed + 1e-6 {
+        gap_risk = true;
+        diagnostics.push(format!(
+            "BTM-GAP-02: initial_layer_infill_speed={v1_inf:.1} mm/s > 1.40*initial_layer_speed ({max_inf_speed:.1} mm/s), 短距底面折返填充在 PA 作用下易欠挤出留缝 (建议 <= {rec_inf_speed:.1} mm/s)"
+        ));
+    }
+    if p.is_narrow_annulus {
+        diagnostics.push(
+            "BSP-03: 窄环/圆环贴床底面建议对象级 bottom_surface_pattern='concentric' 消除折返 U 弯缝隙"
+                .into(),
+        );
+    }
+
+    Ok(BottomFusionReport {
+        material_id: mat.material_id,
+        bed_type: plate.plate_id.to_string(),
+        nozzle_diameter_mm: dn,
+        initial_layer_line_width_mm: w1,
+        initial_layer_height_mm: h1,
+        road_spacing_mm: round_n(s1, 4),
+        bottom_cusp_void_fraction: round_n(phi_cusp_bot, 4),
+        filament_flow_ratio: round_n(f_cal, 4),
+        initial_layer_flow_ratio_eval: round_n(k_eval, 3),
+        effective_bottom_flow: eff_bottom,
+        effective_bottom_flow_seamless_min: round_n(e1_seamless_min, 4),
+        effective_bottom_flow_plow_cap: round_n(e1_plow_cap, 4),
+        k_seamless_min,
+        k_seamless_recommended: k_seamless_rec,
+        k_plow_max_allowed: k_plow_max,
+        initial_layer_speed_mm_s: round_n(v1, 1),
+        initial_layer_infill_speed_mm_s: round_n(v1_inf, 1),
+        recommended_initial_layer_infill_speed_mm_s: rec_inf_speed,
+        max_initial_layer_infill_speed_mm_s: max_inf_speed,
+        recommended_bottom_surface_pattern: if p.is_narrow_annulus {
+            "concentric".into()
+        } else {
+            "monotonic".into()
+        },
+        gap_risk_detected: gap_risk,
+        diagnostics,
+    })
+}

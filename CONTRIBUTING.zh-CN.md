@@ -42,6 +42,8 @@
 - `packages/slim`: `slim` 的可编程 API 包, `@iyowei/slim` (待首发, `private: true`)。
 - `packages/taut-cli`: `taut` 命令行工具, 代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净), `@iyowei/taut-cli` (待首发, `private: true`)。
 - `packages/taut`: `taut` 的可编程 API 包, `@iyowei/taut` (待首发, `private: true`)。
+- `packages/msh`: `msh` 纯 Rust 原生命令行工具, 纯 Rust 3D 网格修复、流形体检、BVH 碰撞与逆向扫描计量 CLI (待首发, `publish = false`)。
+- `packages/mech`: `mech` 纯 Rust 原生命令行工具, 纯 Rust 机械公差蒙特卡洛、运动学、保持力与截面 FEA CLI (待首发, `publish = false`)。
 - `packages/cli-updater`: 零外部依赖的跨包管理器自更新与卸载引擎, 内联打包进各 CLI 的 `update` 与 `uninstall` 子命令 (`@iyowei/cli-updater`, 仓内私有共享库, `private: true`)。
 - `packages/cli-i18n`: 零外部依赖的中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测与通用帮助视觉原语 (`@iyowei/cli-i18n`, 仓内私有共享库, `private: true`)。
 - `packages/cli-tty`: 零外部依赖的终端列宽、色彩能力探测、ANSI SGR 样式与 Braille 进度旋转器原语 (`@iyowei/cli-tty`, 仓内私有共享库, `private: true`)。

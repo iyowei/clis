@@ -32,6 +32,8 @@
 - **`@iyowei/slim-cli`**: `slim` 命令行工具, 默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/slim-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/slim`](packages/slim/README.zh-CN.md))。
 - **`@iyowei/taut-cli`**: `taut` 命令行工具, 代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净) (当前 `0.1.0`, `private: true` 待首发), 安装与用法见 [README](packages/taut-cli/README.zh-CN.md) (可编程 API 见 [`@iyowei/taut`](packages/taut/README.zh-CN.md))。
 - **`m3f`** (纯 Rust, `packages/m3f`, `publish = false`): 确定性 3MF / FDM 切片工程审计、物理闭式求解与打印前置体检 CLI (`#![forbid(unsafe_code)]`, 零 Python / `lib3mf` 运行时依赖, 可选 Stage-2 Bambu Studio CLI 真切与配置往返审计), 安装与用法见 [README](packages/m3f/README.zh-CN.md)。
+- **`msh`**: `msh` 纯 Rust 原生命令行工具, 纯 Rust 3D 网格修复、流形体检、BVH 碰撞与逆向扫描计量 CLI (当前 `0.1.0`, `publish = false` 待首发), 安装与用法见 [README](packages/msh/README.zh-CN.md)。
+- **`mech`**: `mech` 纯 Rust 原生命令行工具, 纯 Rust 机械公差蒙特卡洛、运动学、保持力与截面 FEA CLI (当前 `0.1.0`, `publish = false` 待首发), 安装与用法见 [README](packages/mech/README.zh-CN.md)。
 
 ## 写工具时守的几条规矩
 

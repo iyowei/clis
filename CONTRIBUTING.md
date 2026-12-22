@@ -42,6 +42,8 @@ The repository is a monorepo whose packages live under `packages/`:
 - `packages/slim`: the programmable API behind `slim`, `@iyowei/slim` (pending first npm release, `private: true`).
 - `packages/taut-cli`: the `taut` CLI, Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts), `@iyowei/taut-cli` (pending first npm release, `private: true`).
 - `packages/taut`: the programmable API behind `taut`, `@iyowei/taut` (pending first npm release, `private: true`).
+- `packages/msh`: the `msh` pure-Rust native CLI, Pure-Rust 3D mesh repair, manifold/wall audit, BVH SDF & scan metrology CLI (pending first release, `publish = false`).
+- `packages/mech`: the `mech` pure-Rust native CLI, Pure-Rust mechanical tolerance stackup, kinematics, retention & section FEA CLI (pending first release, `publish = false`).
 - `packages/cli-updater`: zero-dependency cross-package-manager self-update and uninstall engine bundled into every CLI's `update` and `uninstall` subcommands (`@iyowei/cli-updater`, internal shared library, `private: true`).
 - `packages/cli-i18n`: zero-dependency bilingual (`zh` / `en`) locale resolution, OS UI language detection, and shared help visual primitives (`@iyowei/cli-i18n`, internal shared library, `private: true`).
 - `packages/cli-tty`: zero-dependency terminal display width, color capability, ANSI SGR styling, and Braille spinner primitives (`@iyowei/cli-tty`, internal shared library, `private: true`).

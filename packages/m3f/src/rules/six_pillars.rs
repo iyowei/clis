@@ -18,7 +18,7 @@ use crate::geometry::mesh_integrity::{
 };
 use crate::geometry::mesh_topology::analyze_delamination_contour_core;
 use crate::geometry::surface_patterns::{
-    audit_bottom_surface_pattern_carriers, audit_ironing_carriers,
+    audit_bottom_surface_pattern_carriers_with_opts, audit_ironing_carriers,
     audit_top_surface_pattern_carriers,
 };
 use crate::physics::ambient::{AmbientEnvironment, solve_ambient_process_adjustments};
@@ -129,6 +129,7 @@ pub struct SixPillarsStaticOptions<'a> {
     pub overhang_cooling_min_area_mm2: f64,
     pub require_detect_overhang_wall: bool,
     pub enforce_top_surface_pattern_tree: bool,
+    pub enforce_seamless_bottom_fusion: bool,
     pub enforce_interlayer_adhesion_window: bool,
     pub enforce_delamination_safety: bool,
     pub min_dlm_safety_factor: Option<f64>,
@@ -2656,6 +2657,7 @@ pub fn audit_six_pillars_static(
             1
         };
         let slot_mvs_bound = |slot_idx0: usize, s_spec_mvs: f64| -> f64 {
+            let scaled_spec_mvs = s_spec_mvs * (nozzle_d_spd / 0.40).powi(2);
             let seg: &[String] =
                 if mvs_stride == n_var_spd && mvs_list_spd.len() >= (slot_idx0 + 1) * n_var_spd {
                     &mvs_list_spd[slot_idx0 * n_var_spd..(slot_idx0 + 1) * n_var_spd]
@@ -2667,7 +2669,7 @@ pub fn audit_six_pillars_static(
             seg.iter()
                 .filter_map(|x| parse_strict_float_str(x))
                 .filter(|&v| v > 0.0)
-                .fold(s_spec_mvs, f64::min)
+                .fold(scaled_spec_mvs, f64::min)
         };
 
         if global_lh_spd <= 0.15 + 1e-6 {
@@ -2686,7 +2688,8 @@ pub fn audit_six_pillars_static(
             }
         }
 
-        let safe_lh_g = global_lh_spd.clamp(0.06, 0.30);
+        let max_lh_spd = (nozzle_d_spd * 0.75).max(0.30);
+        let safe_lh_g = global_lh_spd.clamp(0.06, max_lh_spd);
         let safe_w_cap = if safe_lh_g <= 0.15 + 1e-6 {
             (0.90 * nozzle_d_spd).max(3.84 * safe_lh_g)
         } else {
@@ -3126,7 +3129,7 @@ pub fn audit_six_pillars_static(
                 for (s_idx0, s_spec) in slot_spd_specs.iter().enumerate() {
                     let mut sp = SafeSpeedParams::defaults_for(s_spec.material_key);
                     sp.bed_type = &bed_type_raw;
-                    sp.layer_height_mm = lh_lcr.clamp(0.06, 0.30);
+                    sp.layer_height_mm = lh_lcr.clamp(0.06, max_lh_spd);
                     sp.nozzle_diameter_mm = nozzle_d_spd;
                     sp.max_volumetric_speed_mm3s = Some(slot_mvs_bound(s_idx0, s_spec.mvs_mm3s));
                     sp.outer_wall_line_width_mm = w_ow_l.max(lh_lcr + 0.05);
@@ -3430,7 +3433,12 @@ pub fn audit_six_pillars_static(
     // ------------------------------------------------------------------
     if opts.enforce_top_surface_pattern_tree {
         let tsp_rep = audit_top_surface_pattern_carriers(ctx, true, 0.05, 20.0);
-        let bsp_rep = audit_bottom_surface_pattern_carriers(ctx, 0.05, 20.0);
+        let bsp_rep = audit_bottom_surface_pattern_carriers_with_opts(
+            ctx,
+            0.05,
+            20.0,
+            opts.enforce_seamless_bottom_fusion,
+        );
         let irn_rep = audit_ironing_carriers(ctx, 0.05, 20.0, "slide");
         tsp_passed = tsp_rep.passed && bsp_rep.passed && irn_rep.passed;
         for tf in tsp_rep
@@ -4562,7 +4570,8 @@ pub fn audit_six_pillars_static(
             {
                 let mut sp = SafeSpeedParams::defaults_for(eff_mat_key);
                 sp.bed_type = &bed_type_raw;
-                sp.layer_height_mm = global_lh_spd.clamp(0.06, 0.30);
+                sp.nozzle_diameter_mm = nozzle_d_spd;
+                sp.layer_height_mm = global_lh_spd.clamp(0.06, (nozzle_d_spd * 0.75).max(0.30));
                 sp.part_height_mm = Some(height_mm);
                 sp.bed_contact_area_mm2 = Some(bed_area);
                 sp.bed_min_width_mm = Some(bed_min_w.max(0.5));

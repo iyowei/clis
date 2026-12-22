@@ -16,11 +16,17 @@ use crate::cli::ui::{
 };
 use crate::gcode::cache::resolve_slice_cache_dir;
 use crate::gcode::runner::{SlicerProbeResult, probe_bambu_slicer};
+use crate::hardware::{
+    HardwareResolution, HardwareResolveRequest, ResolvedHardware, hardware_config_path,
+    resolve_hardware_profile,
+};
 use crate::i18n::{Lang, config_dir, lang_config_path, stdout_allows_color};
 use crate::physics::ambient::default_ambient_cache_path;
 
 pub struct DoctorReport {
     pub slicer: SlicerProbeResult,
+    pub hardware: Option<ResolvedHardware>,
+    pub hardware_config: String,
     pub cache_dir: String,
     pub config_dir: String,
     pub lang_config: String,
@@ -31,6 +37,13 @@ pub struct DoctorReport {
 #[must_use]
 pub fn collect_doctor(slicer_bin: Option<&Path>) -> DoctorReport {
     let slicer = probe_bambu_slicer(slicer_bin);
+    let hardware = match resolve_hardware_profile(&HardwareResolveRequest::default()) {
+        Ok(HardwareResolution::Resolved(h)) => Some(*h),
+        _ => None,
+    };
+    let hardware_config = hardware_config_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "<unavailable>".into());
     let cache_dir_path = resolve_slice_cache_dir(Path::new("."));
     let ambient_path = default_ambient_cache_path();
     let policy = resolve_cache_policy(None);
@@ -46,6 +59,8 @@ pub fn collect_doctor(slicer_bin: Option<&Path>) -> DoctorReport {
         .unwrap_or(1);
     DoctorReport {
         slicer,
+        hardware,
+        hardware_config,
         cache_dir: cache_dir_path.display().to_string(),
         config_dir: cfg,
         lang_config: lcfg,
@@ -66,6 +81,9 @@ pub fn doctor_to_json(rep: &DoctorReport) -> Value {
         "unsafe_code": "forbidden",
         "stage1_static_ready": true,
         "stage1_interop_ready": true,
+        "stage1_step_ready": true,
+        "hardware_configured": rep.hardware.is_some(),
+        "hardware": rep.hardware,
         "stage2_slicer_ready": rep.slicer.found,
         "slicer": {
             "name": "Bambu Studio CLI",
@@ -77,6 +95,7 @@ pub fn doctor_to_json(rep: &DoctorReport) -> Value {
         "cache": rep.cache_stats,
         "paths": {
             "config_dir": rep.config_dir,
+            "hardware_config": rep.hardware_config,
             "lang_config": rep.lang_config,
             "cache_dir": rep.cache_dir,
         },
@@ -139,13 +158,31 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                     "{}  {}",
                     paint(&pad_end_display("模型生成与静态检查", 18), "1", color),
                     paint(
-                        "3MF 生成、双端规范、流形检查与 FDM 物理求解全部就绪",
+                        "STL/STEP/3MF 解析生成、双端规范、流形检查与物理求解就绪",
                         "2",
                         color
                     )
                 ),
                 color,
             ));
+            if let Some(ref hw) = rep.hardware {
+                lines.push(ok_line(
+                    &format!(
+                        "{}  {} · {} ({:.1}mm) · {}",
+                        paint(&pad_end_display("当前硬件配置", 18), "1", color),
+                        paint(&hw.printer.model, "36", color),
+                        hw.hotend.material.as_str(),
+                        hw.hotend.diameter_mm,
+                        hw.plate.display_name(true),
+                    ),
+                    color,
+                ));
+            } else {
+                lines.push(warn_line(
+                    "尚未配置打印机/热端/打印板 (运行 `m3f init` 设一次即永久生效)",
+                    color,
+                ));
+            }
             if rep.slicer.found {
                 let p = rep
                     .slicer
@@ -229,13 +266,31 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                     "{}  {}",
                     paint(&pad_end_display("Build & Static Checks", 22), "1", color),
                     paint(
-                        "3MF builder, Shapr3D/Bambu spec check & physics solvers ready",
+                        "STL/STEP/3MF builder, Shapr3D/Bambu check & physics ready",
                         "2",
                         color
                     )
                 ),
                 color,
             ));
+            if let Some(ref hw) = rep.hardware {
+                lines.push(ok_line(
+                    &format!(
+                        "{}  {} · {} ({:.1}mm) · {}",
+                        paint(&pad_end_display("Hardware Profile", 22), "1", color),
+                        paint(&hw.printer.model, "36", color),
+                        hw.hotend.material.as_str(),
+                        hw.hotend.diameter_mm,
+                        hw.plate.display_name(false),
+                    ),
+                    color,
+                ));
+            } else {
+                lines.push(warn_line(
+                    "No printer/hotend/plate configured yet (run `m3f init` once to save)",
+                    color,
+                ));
+            }
             if rep.slicer.found {
                 let p = rep
                     .slicer

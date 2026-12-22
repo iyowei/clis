@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive::MAX_3MF_UNCOMPRESSED_BYTES_DEFAULT;
 use crate::physics::OVERHANG_COOLING_MIN_AREA_MM2;
+use crate::physics::vlh_smoothing::{VLH_SMOOTH_MAX_STEP_DELTA_04MM, VLH_SMOOTH_MAX_STEP_RATIO};
 use crate::rules::stock_catalog::{
     MAX_FILAMENT_PRESET_DISPLAY_COLS, MAX_FILAMENT_PRESET_NAME_CHARS,
     MAX_PROCESS_PRESET_DISPLAY_COLS, MAX_PROCESS_PRESET_NAME_CHARS, SCARF_ANGLE_THRESHOLD_MAX_DEG,
@@ -248,6 +249,11 @@ pub struct BambuAuditPolicy {
     pub min_ila_as_printed_ratio: Option<f64>,
     pub max_inner_wall_core_temp_drop_c: Option<f64>,
     pub enforce_panoramic_gates: bool,
+    pub enforce_vlh_curve_smoothing: bool,
+    pub max_vlh_smooth_step_ratio: f64,
+    pub max_vlh_smooth_step_delta_mm: f64,
+    pub enforce_seamless_bottom_fusion: bool,
+    pub enforce_cf_scarf_precision: bool,
 }
 
 impl Default for BambuAuditPolicy {
@@ -393,6 +399,11 @@ impl Default for BambuAuditPolicy {
             min_ila_as_printed_ratio: None,
             max_inner_wall_core_temp_drop_c: None,
             enforce_panoramic_gates: false,
+            enforce_vlh_curve_smoothing: false,
+            max_vlh_smooth_step_ratio: VLH_SMOOTH_MAX_STEP_RATIO,
+            max_vlh_smooth_step_delta_mm: VLH_SMOOTH_MAX_STEP_DELTA_04MM,
+            enforce_seamless_bottom_fusion: false,
+            enforce_cf_scarf_precision: false,
         }
     }
 }
@@ -919,6 +930,11 @@ pub fn make_universal_preflight_policy(
         enforce_delamination_safety: true,
         min_dlm_safety_factor: Some(1.35),
         enforce_panoramic_gates: true,
+        enforce_vlh_curve_smoothing: true,
+        max_vlh_smooth_step_ratio: VLH_SMOOTH_MAX_STEP_RATIO,
+        max_vlh_smooth_step_delta_mm: VLH_SMOOTH_MAX_STEP_DELTA_04MM,
+        enforce_seamless_bottom_fusion: true,
+        enforce_cf_scarf_precision: true,
         ..BambuAuditPolicy::default()
     }
 }

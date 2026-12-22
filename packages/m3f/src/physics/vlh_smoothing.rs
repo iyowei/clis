@@ -1,0 +1,1108 @@
+//! Envelope-preserving cosine Variable Layer Height (VLH) curve smoothing &
+//! coupled process continuity solver (`VLH-SMOOTH-01/02/03`).
+//!
+//! Eliminates abrupt layer-height cliffs (e.g., `0.20 mm <-> 0.12 mm` = `1.67x`)
+//! that cause visible horizontal gloss/texture bands and transition-zone nozzle
+//! scraping/buildup, while strictly preserving fine-feature target bands,
+//! hard-locked bridge sandwich bands, and bottom adhesion buffers (`VLH-BUF-01`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::archive::mesh_3mf::MeshData;
+use crate::geometry::geom_common::{cross3, norm3, sub3};
+use crate::physics::materials::get_material_profile;
+use crate::physics::mechanics_speed::{
+    SafeSpeedParams, calc_vlh_min_safe_layer_height_mm, calc_vlh_squeeze_speed_cap,
+    calc_vlh_thin_layer_widths, solve_safe_speed_budget,
+};
+use crate::physics::{
+    VLH_SCARF_MIN_CLEARANCE_CF_UM, VLH_SCARF_MIN_CLEARANCE_NEAT_UM,
+    VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO, require_finite, round_n,
+};
+
+/// Maximum smooth adjacent Z-band height ratio (`max(H_a, H_b) / min(H_a, H_b)`).
+pub const VLH_SMOOTH_MAX_STEP_RATIO: f64 = 1.28;
+/// Maximum smooth adjacent Z-band height delta at 0.40 mm nozzle (`0.10 * D_n`, scales with `D_n / 0.40`).
+/// Allows locked `0.20 <-> 0.24 mm` bridge sandwiches (`1.20x`, `0.040 mm`) while strictly rejecting
+/// abrupt `0.20 <-> 0.12 mm` (`1.67x`, `0.080 mm`) and `0.16 <-> 0.12 mm` (`1.33x`) cliffs.
+pub const VLH_SMOOTH_MAX_STEP_DELTA_04MM: f64 = 0.040;
+/// Maximum smooth adjacent outer-wall speed jump (mm/s) across VLH boundaries.
+pub const VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S: f64 = 16.0;
+/// Maximum smooth adjacent outer-wall line width jump (mm) across VLH boundaries.
+pub const VLH_SMOOTH_MAX_OW_WIDTH_STEP_MM: f64 = 0.050;
+/// Default minimum printed layers per intermediate transition step so melt pressure stabilizes.
+pub const VLH_SMOOTH_DEFAULT_MIN_BAND_LAYERS: usize = 2;
+/// Minimum per-step Z rise (µm) along a CF scarf ramp to prevent fiber shaving crumbs.
+pub const CF_SCARF_MIN_STEP_DZ_UM: f64 = 7.5;
+/// Target per-step Z rise (µm) when deriving CF-safe adaptive `seam_slope_steps`.
+pub const CF_SCARF_TARGET_STEP_DZ_UM: f64 = 8.5;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VlhTargetBand {
+    pub min_z_mm: f64,
+    pub max_z_mm: f64,
+    pub target_layer_height_mm: f64,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct VlhSmoothingParams<'a> {
+    pub material_id: &'a str,
+    pub bed_type: &'a str,
+    pub nozzle_diameter_mm: f64,
+    pub base_layer_height_mm: f64,
+    pub initial_layer_height_mm: f64,
+    pub z_max_mm: f64,
+    pub base_outer_wall_speed_mm_s: f64,
+    pub base_outer_wall_width_mm: f64,
+    pub base_inner_wall_width_mm: f64,
+    pub base_solid_infill_width_mm: f64,
+    pub base_sparse_infill_width_mm: f64,
+    pub base_scarf_steps: i32,
+    pub max_step_ratio: f64,
+    pub max_step_delta_mm: f64,
+    pub min_band_layers: usize,
+    pub bands: Vec<VlhTargetBand>,
+}
+
+impl<'a> VlhSmoothingParams<'a> {
+    #[must_use]
+    pub fn defaults_for(material_id: &'a str, nozzle_diameter_mm: f64, z_max_mm: f64) -> Self {
+        let d = nozzle_diameter_mm.max(0.20);
+        let base_h = round_n(0.50 * d, 2);
+        Self {
+            material_id,
+            bed_type: "Engineering Plate",
+            nozzle_diameter_mm: d,
+            base_layer_height_mm: base_h,
+            initial_layer_height_mm: base_h,
+            z_max_mm,
+            base_outer_wall_speed_mm_s: 45.0,
+            base_outer_wall_width_mm: round_n(1.125 * d, 3),
+            base_inner_wall_width_mm: round_n(1.25 * d, 3),
+            base_solid_infill_width_mm: round_n(1.20 * d, 3),
+            base_sparse_infill_width_mm: round_n(1.125 * d, 3),
+            base_scarf_steps: 15,
+            max_step_ratio: VLH_SMOOTH_MAX_STEP_RATIO,
+            max_step_delta_mm: round_n(VLH_SMOOTH_MAX_STEP_DELTA_04MM * (d / 0.40), 4),
+            min_band_layers: VLH_SMOOTH_DEFAULT_MIN_BAND_LAYERS,
+            bands: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VlhSmoothBand {
+    pub min_z_mm: f64,
+    pub max_z_mm: f64,
+    pub layer_height_mm: f64,
+    pub is_transition: bool,
+    pub locked: bool,
+    pub outer_wall_line_width_mm: f64,
+    pub inner_wall_line_width_mm: f64,
+    pub internal_solid_infill_line_width_mm: f64,
+    pub sparse_infill_line_width_mm: f64,
+    pub outer_wall_speed_mm_s: f64,
+    pub inner_wall_speed_mm_s: f64,
+    pub internal_solid_infill_speed_mm_s: f64,
+    pub sparse_infill_speed_mm_s: f64,
+    pub gap_infill_speed_mm_s: f64,
+    pub seam_slope_inner_walls: Option<bool>,
+    pub seam_slope_start_height_pct: Option<i32>,
+    pub seam_slope_steps: Option<i32>,
+    pub scarf_step_dz_um: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VlhSmoothCurveReport {
+    pub material_id: String,
+    pub nozzle_diameter_mm: f64,
+    pub base_layer_height_mm: f64,
+    pub z_buffer_mm: f64,
+    pub z_max_mm: f64,
+    pub max_step_ratio_limit: f64,
+    pub max_step_delta_mm_limit: f64,
+    pub raw_max_step_ratio: f64,
+    pub raw_max_step_delta_mm: f64,
+    pub smoothed_max_step_ratio: f64,
+    pub smoothed_max_step_delta_mm: f64,
+    pub transition_bands_inserted: usize,
+    pub bands: Vec<VlhSmoothBand>,
+    pub rationale: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ZSegment {
+    z0: f64,
+    z1: f64,
+    h: f64,
+    locked: bool,
+    is_transition: bool,
+}
+
+fn step_metrics(h_a: f64, h_b: f64) -> (f64, f64) {
+    let hi = h_a.max(h_b);
+    let lo = h_a.min(h_b).max(1e-9);
+    (hi / lo, (hi - lo).abs())
+}
+
+fn measure_segments_worst_jump(segs: &[ZSegment], base_h: f64) -> (f64, f64) {
+    let mut worst_ratio = 1.0_f64;
+    let mut worst_delta = 0.0_f64;
+    if segs.is_empty() {
+        return (1.0, 0.0);
+    }
+    let mut upd = |a: f64, b: f64| {
+        let (r, d) = step_metrics(a, b);
+        if r > worst_ratio {
+            worst_ratio = r;
+        }
+        if d > worst_delta {
+            worst_delta = d;
+        }
+    };
+    // Transition from initial/base buffer into first segment
+    upd(base_h, segs[0].h);
+    for w in segs.windows(2) {
+        upd(w[0].h, w[1].h);
+    }
+    (round_n(worst_ratio, 4), round_n(worst_delta, 4))
+}
+
+/// Generate cosine-eased intermediate layer heights strictly between `h_from` and `h_to`
+/// such that EVERY consecutive pair satisfies `ratio <= max_ratio` and `|dH| <= max_delta`.
+fn cosine_intermediate_heights(h_from: f64, h_to: f64, max_ratio: f64, max_delta: f64) -> Vec<f64> {
+    let (r, d) = step_metrics(h_from, h_to);
+    if r <= max_ratio + 1e-6 && d <= max_delta + 1e-6 {
+        return Vec::new();
+    }
+    let n_by_delta = (d / (max_delta * 0.78).max(0.01)).ceil() as usize;
+    let n_by_ratio = (r.ln() / (max_ratio.ln() * 0.78).max(0.05)).ceil() as usize;
+    let start_n = n_by_delta.max(n_by_ratio).clamp(2, 12);
+    for n_intervals in start_n..=14 {
+        let mut out = Vec::with_capacity(n_intervals.saturating_sub(1));
+        for j in 1..n_intervals {
+            let t = (j as f64) / (n_intervals as f64);
+            let u_cos = 0.5 * (1.0 - (std::f64::consts::PI * t).cos());
+            let u = 0.65 * t + 0.35 * u_cos;
+            let h_j = round_n(h_from + (h_to - h_from) * u, 2);
+            if (h_j - h_from).abs() >= 0.008
+                && (h_j - h_to).abs() >= 0.008
+                && out
+                    .last()
+                    .is_none_or(|&prev: &f64| (prev - h_j).abs() >= 0.008)
+            {
+                out.push(h_j);
+            }
+        }
+        // Verify every consecutive step in [h_from, out..., h_to] obeys both limits
+        let mut prev = h_from;
+        let mut ok = !out.is_empty();
+        for &cur in &out {
+            let (sr, sd) = step_metrics(prev, cur);
+            if sr > max_ratio + 1e-4 || sd > max_delta + 1e-4 {
+                ok = false;
+                break;
+            }
+            prev = cur;
+        }
+        if ok {
+            let (sr, sd) = step_metrics(prev, h_to);
+            if sr <= max_ratio + 1e-4 && sd <= max_delta + 1e-4 {
+                return out;
+            }
+        }
+    }
+    // Linear fallback guaranteed to converge
+    let mid = round_n(0.5 * (h_from + h_to), 2);
+    if (mid - h_from).abs() >= 0.005 && (mid - h_to).abs() >= 0.005 {
+        vec![mid]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Compute CF-safe scarf step count for layer height `h_mm` and start height `start_pct`
+/// so each vertical scarf step rises by at least `CF_SCARF_TARGET_STEP_DZ_UM` (preventing
+/// micro-step carbon-fiber shaving crumbs on thin VLH layers).
+#[must_use]
+pub fn calc_cf_safe_scarf_steps(
+    h_mm: f64,
+    start_height_pct: i32,
+    base_steps: i32,
+    is_cf: bool,
+) -> (i32, f64) {
+    let eff_rise_um = (h_mm * (1.0 - (start_height_pct as f64) / 100.0) * 1000.0).max(1.0);
+    let base_s = base_steps.clamp(8, 30);
+    if !is_cf {
+        return (base_s, round_n(eff_rise_um / (base_s as f64), 2));
+    }
+    let max_safe_steps = ((eff_rise_um / CF_SCARF_TARGET_STEP_DZ_UM).floor() as i32).clamp(8, 30);
+    let steps = base_s.min(max_safe_steps);
+    (steps, round_n(eff_rise_um / (steps as f64), 2))
+}
+
+fn merge_adjacent_segments(segs: Vec<ZSegment>) -> Vec<ZSegment> {
+    let mut out: Vec<ZSegment> = Vec::with_capacity(segs.len());
+    for s in segs {
+        if s.z1 - s.z0 < 0.04 {
+            continue;
+        }
+        if let Some(last) = out.last_mut()
+            && (last.z1 - s.z0).abs() <= 0.02
+            && (last.h - s.h).abs() <= 0.003
+            && last.locked == s.locked
+        {
+            last.z1 = s.z1;
+            last.is_transition = last.is_transition && s.is_transition;
+            continue;
+        }
+        out.push(s);
+    }
+    out
+}
+
+fn absorb_sublayer_slivers(mut segs: Vec<ZSegment>) -> Vec<ZSegment> {
+    // Eliminate unlocked sub-layer gaps (< 0.12 mm, physically thinner than a single layer)
+    // that otherwise act as tiny walls blocking cosine ramps into locked bridge bands.
+    for _ in 0..4 {
+        let mut changed = false;
+        let mut i = 0usize;
+        while i < segs.len() {
+            let span = segs[i].z1 - segs[i].z0;
+            if !segs[i].locked && span < 0.12 && segs.len() > 1 {
+                let left_unlocked = i > 0 && !segs[i - 1].locked;
+                let right_unlocked = i + 1 < segs.len() && !segs[i + 1].locked;
+                if left_unlocked && (!right_unlocked || segs[i - 1].h <= segs[i + 1].h) {
+                    segs[i - 1].z1 = segs[i].z1;
+                    segs.remove(i);
+                    changed = true;
+                    continue;
+                } else if right_unlocked {
+                    segs[i + 1].z0 = segs[i].z0;
+                    segs.remove(i);
+                    changed = true;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if !changed {
+            break;
+        }
+        segs = merge_adjacent_segments(segs);
+    }
+    segs
+}
+
+/// Solve an envelope-preserving cosine-smoothed Variable Layer Height curve and derive
+/// fully coupled line widths, speeds, and CF-safe scarf overrides for every band.
+pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCurveReport, String> {
+    let d_noz = require_finite("nozzle_diameter_mm", p.nozzle_diameter_mm)?;
+    let base_h = require_finite("base_layer_height_mm", p.base_layer_height_mm)?;
+    let init_h = require_finite("initial_layer_height_mm", p.initial_layer_height_mm)?;
+    let z_max = require_finite("z_max_mm", p.z_max_mm)?;
+    if d_noz <= 0.0 || base_h <= 0.0 || init_h <= 0.0 || z_max <= 0.0 {
+        return Err("nozzle_diameter_mm / base_layer_height_mm / initial_layer_height_mm / z_max_mm 必须严格 > 0".into());
+    }
+    let max_ratio = p.max_step_ratio.clamp(1.08, 2.00);
+    let max_delta = p.max_step_delta_mm.clamp(0.01, 0.20);
+    let min_layers = p.min_band_layers.max(1);
+
+    let mat = get_material_profile(p.material_id)?;
+    let is_cf =
+        mat.fiber_volume_fraction > 0.0 || mat.material_id.to_ascii_uppercase().contains("-CF");
+    let h_min_safe = calc_vlh_min_safe_layer_height_mm(p.material_id, d_noz)?;
+    let h_max_safe = round_n(0.75 * d_noz, 3);
+    let z_buf = round_n(init_h + 2.0 * base_h.min(0.20), 2);
+
+    if p.bands.is_empty() || z_max <= z_buf + 0.05 {
+        return Ok(VlhSmoothCurveReport {
+            material_id: mat.material_id,
+            nozzle_diameter_mm: d_noz,
+            base_layer_height_mm: base_h,
+            z_buffer_mm: z_buf,
+            z_max_mm: z_max,
+            max_step_ratio_limit: max_ratio,
+            max_step_delta_mm_limit: max_delta,
+            raw_max_step_ratio: 1.0,
+            raw_max_step_delta_mm: 0.0,
+            smoothed_max_step_ratio: 1.0,
+            smoothed_max_step_delta_mm: 0.0,
+            transition_bands_inserted: 0,
+            bands: Vec::new(),
+            rationale: vec!["无变层高目标区间, 保持全局恒定层高".into()],
+        });
+    }
+
+    // Step 1: Collect unique sorted Z cut points across [z_start, z_max].
+    // Explicit >= 0.16 mm buffer bands (VLH-BUF-01 compliant) are preserved down to init_h,
+    // while thin (< 0.16 mm) unlocked bands remain protected above z_buf.
+    let mut z_cuts: Vec<f64> = vec![z_buf, z_max];
+    let mut sanitized_targets: Vec<VlhTargetBand> = Vec::with_capacity(p.bands.len());
+    for b in &p.bands {
+        let lo = require_finite("min_z_mm", b.min_z_mm)?;
+        let hi = require_finite("max_z_mm", b.max_z_mm)?;
+        let th = require_finite("target_layer_height_mm", b.target_layer_height_mm)?;
+        let eff_lo = if b.locked || th >= 0.16 - 1e-6 {
+            lo.max(init_h)
+        } else {
+            lo.max(z_buf)
+        };
+        let eff_hi = hi.min(z_max);
+        if eff_hi - eff_lo < 0.05 {
+            continue;
+        }
+        let eff_h = round_n(th.clamp(h_min_safe, h_max_safe), 2);
+        if eff_lo < z_buf - 0.02 {
+            z_cuts.push(round_n(init_h, 2));
+        }
+        z_cuts.push(round_n(eff_lo, 2));
+        z_cuts.push(round_n(eff_hi, 2));
+        sanitized_targets.push(VlhTargetBand {
+            min_z_mm: round_n(eff_lo, 2),
+            max_z_mm: round_n(eff_hi, 2),
+            target_layer_height_mm: eff_h,
+            locked: b.locked,
+            label: b.label.clone(),
+        });
+    }
+    z_cuts.sort_by(f64::total_cmp);
+    z_cuts.dedup_by(|a, b| (*a - *b).abs() <= 0.015);
+
+    // Build initial atomic Z partition
+    let mut segs: Vec<ZSegment> = Vec::new();
+    for w in z_cuts.windows(2) {
+        let z0 = w[0];
+        let z1 = w[1];
+        if z1 - z0 < 0.04 {
+            continue;
+        }
+        let zm = 0.5 * (z0 + z1);
+        let mut h_sel = base_h;
+        let mut locked = false;
+        let mut locked_h: Option<f64> = None;
+        let mut unlocked_min_h: Option<f64> = None;
+        for tb in &sanitized_targets {
+            if zm >= tb.min_z_mm - 1e-6 && zm <= tb.max_z_mm + 1e-6 {
+                if tb.locked {
+                    locked = true;
+                    locked_h = Some(locked_h.map_or(tb.target_layer_height_mm, |prev| {
+                        prev.max(tb.target_layer_height_mm)
+                    }));
+                } else {
+                    unlocked_min_h =
+                        Some(unlocked_min_h.map_or(tb.target_layer_height_mm, |prev| {
+                            prev.min(tb.target_layer_height_mm)
+                        }));
+                }
+            }
+        }
+        if let Some(lh) = locked_h {
+            h_sel = lh;
+        } else if let Some(uh) = unlocked_min_h {
+            h_sel = uh;
+        }
+        segs.push(ZSegment {
+            z0,
+            z1,
+            h: h_sel,
+            locked,
+            is_transition: false,
+        });
+    }
+    segs = absorb_sublayer_slivers(merge_adjacent_segments(segs));
+    let (raw_max_ratio, raw_max_delta) = measure_segments_worst_jump(&segs, base_h);
+
+    // Step 2: Envelope-preserving cosine ramp insertion from bottom buffer and across all boundaries
+    let mut rationale: Vec<String> = Vec::new();
+    let mut inserted_count = 0usize;
+
+    // Bottom entry ramp if the very first segment at z_buf starts with a sharp drop from base_h
+    if let Some(first) = segs.first().cloned() {
+        let (r0, d0) = step_metrics(base_h, first.h);
+        if (r0 > max_ratio + 1e-6 || d0 > max_delta + 1e-6) && !first.locked {
+            let steps = cosine_intermediate_heights(base_h, first.h, max_ratio, max_delta);
+            let span = first.z1 - first.z0;
+            if !steps.is_empty() && span >= (steps.len() as f64) * first.h * 1.5 {
+                let desired: f64 = steps.iter().map(|&hs| (min_layers as f64) * hs).sum();
+                let budget = (span * 0.45).min(desired);
+                let scale = if desired > 1e-6 {
+                    (budget / desired).min(1.0)
+                } else {
+                    1.0
+                };
+                let mut cur_z = first.z0;
+                let mut prefix: Vec<ZSegment> = Vec::new();
+                for hs in steps {
+                    let dz = round_n(((min_layers as f64) * hs * scale).max(hs), 2);
+                    if cur_z + dz >= first.z1 - first.h {
+                        break;
+                    }
+                    prefix.push(ZSegment {
+                        z0: cur_z,
+                        z1: round_n(cur_z + dz, 2),
+                        h: hs,
+                        locked: false,
+                        is_transition: true,
+                    });
+                    cur_z = round_n(cur_z + dz, 2);
+                    inserted_count += 1;
+                }
+                if !prefix.is_empty() {
+                    let rem = ZSegment {
+                        z0: cur_z,
+                        z1: first.z1,
+                        h: first.h,
+                        locked: first.locked,
+                        is_transition: first.is_transition,
+                    };
+                    prefix.push(rem);
+                    prefix.extend(segs.into_iter().skip(1));
+                    segs = merge_adjacent_segments(prefix);
+                }
+            }
+        }
+    }
+
+    // Internal boundary cosine ramps (carving out of the COARSER unlocked segment first,
+    // falling back to the opposite unlocked side when one side is locked or too narrow)
+    for _pass in 0..6 {
+        let mut changed = false;
+        let mut next_segs: Vec<ZSegment> = Vec::with_capacity(segs.len() * 2);
+        let mut i = 0usize;
+        while i < segs.len() {
+            let cur = segs[i].clone();
+            if i + 1 >= segs.len() {
+                next_segs.push(cur);
+                break;
+            }
+            let nxt = segs[i + 1].clone();
+            let (r, d) = step_metrics(cur.h, nxt.h);
+            if r <= max_ratio + 1e-6 && d <= max_delta + 1e-6 {
+                next_segs.push(cur);
+                i += 1;
+                continue;
+            }
+
+            // Decide which side absorbs the cosine transition ramp: prefer the COARSER unlocked side
+            // that has enough span, falling back to the opposite unlocked side if needed.
+            let left_ok = !cur.locked && (cur.z1 - cur.z0) >= 0.16;
+            let right_ok = !nxt.locked && (nxt.z1 - nxt.z0) >= 0.16;
+            let carve_left = left_ok && (cur.h >= nxt.h || !right_ok);
+            let carve_right = !carve_left && right_ok;
+
+            if carve_left {
+                let steps = cosine_intermediate_heights(cur.h, nxt.h, max_ratio, max_delta);
+                let span = cur.z1 - cur.z0;
+                let desired: f64 = steps.iter().map(|&hs| (min_layers as f64) * hs).sum();
+                if !steps.is_empty() && span >= 0.16 {
+                    if span <= desired * 1.15 && steps.len() == 1 {
+                        // Narrow coarse gap: lower its height smoothly to the bridge step
+                        next_segs.push(ZSegment {
+                            z0: cur.z0,
+                            z1: cur.z1,
+                            h: steps[0],
+                            locked: false,
+                            is_transition: true,
+                        });
+                        inserted_count += 1;
+                        changed = true;
+                        i += 1;
+                        continue;
+                    }
+                    let budget = (span * 0.65).min(desired);
+                    let scale = if desired > 1e-6 {
+                        (budget / desired).min(1.0)
+                    } else {
+                        1.0
+                    };
+                    let mut ramp_segs: Vec<ZSegment> = Vec::new();
+                    let mut total_dz = 0.0;
+                    for &hs in &steps {
+                        let dz = round_n(((min_layers as f64) * hs * scale).max(hs), 2);
+                        total_dz += dz;
+                    }
+                    if total_dz < span - 0.08 {
+                        let split_z = round_n(cur.z1 - total_dz, 2);
+                        next_segs.push(ZSegment {
+                            z0: cur.z0,
+                            z1: split_z,
+                            h: cur.h,
+                            locked: cur.locked,
+                            is_transition: cur.is_transition,
+                        });
+                        let mut cz = split_z;
+                        for (idx_s, &hs) in steps.iter().enumerate() {
+                            let dz = round_n(((min_layers as f64) * hs * scale).max(hs), 2);
+                            let nz = if idx_s + 1 == steps.len() {
+                                cur.z1
+                            } else {
+                                round_n((cz + dz).min(cur.z1), 2)
+                            };
+                            if nz - cz >= 0.05 {
+                                ramp_segs.push(ZSegment {
+                                    z0: cz,
+                                    z1: nz,
+                                    h: hs,
+                                    locked: false,
+                                    is_transition: true,
+                                });
+                                cz = nz;
+                                inserted_count += 1;
+                            }
+                        }
+                        next_segs.extend(ramp_segs);
+                        changed = true;
+                        i += 1;
+                        continue;
+                    } else {
+                        // Span is tighter than full ramp: replace coarse span with smooth stepped descent
+                        let step_span = span / (steps.len() as f64);
+                        let mut cz = cur.z0;
+                        for (idx_s, &hs) in steps.iter().enumerate() {
+                            let nz = if idx_s + 1 == steps.len() {
+                                cur.z1
+                            } else {
+                                round_n(cz + step_span, 2)
+                            };
+                            if nz - cz >= 0.05 {
+                                next_segs.push(ZSegment {
+                                    z0: cz,
+                                    z1: nz,
+                                    h: hs,
+                                    locked: false,
+                                    is_transition: true,
+                                });
+                                cz = nz;
+                                inserted_count += 1;
+                            }
+                        }
+                        changed = true;
+                        i += 1;
+                        continue;
+                    }
+                }
+            } else if carve_right {
+                let steps = cosine_intermediate_heights(cur.h, nxt.h, max_ratio, max_delta);
+                let span = nxt.z1 - nxt.z0;
+                let desired: f64 = steps.iter().map(|&hs| (min_layers as f64) * hs).sum();
+                next_segs.push(cur);
+                if !steps.is_empty() && span >= 0.16 {
+                    let budget = (span * 0.65).min(desired);
+                    let scale = if desired > 1e-6 {
+                        (budget / desired).min(1.0)
+                    } else {
+                        1.0
+                    };
+                    let mut total_dz = 0.0;
+                    for &hs in &steps {
+                        total_dz += round_n(((min_layers as f64) * hs * scale).max(hs), 2);
+                    }
+                    if total_dz < span - 0.08 {
+                        let mut cz = nxt.z0;
+                        for &hs in &steps {
+                            let dz = round_n(((min_layers as f64) * hs * scale).max(hs), 2);
+                            let nz = round_n(cz + dz, 2);
+                            next_segs.push(ZSegment {
+                                z0: cz,
+                                z1: nz,
+                                h: hs,
+                                locked: false,
+                                is_transition: true,
+                            });
+                            cz = nz;
+                            inserted_count += 1;
+                        }
+                        segs[i + 1].z0 = cz;
+                        changed = true;
+                        i += 1;
+                        continue;
+                    } else {
+                        // Span too short for multi-step + remainder: subdivide entire nxt into steps
+                        let step_span = span / (steps.len() as f64);
+                        let mut cz2 = nxt.z0;
+                        let mut sub = Vec::new();
+                        for (idx_s, &hs) in steps.iter().enumerate() {
+                            let nz = if idx_s + 1 == steps.len() {
+                                nxt.z1
+                            } else {
+                                round_n(cz2 + step_span, 2)
+                            };
+                            if nz - cz2 >= 0.05 {
+                                sub.push(ZSegment {
+                                    z0: cz2,
+                                    z1: nz,
+                                    h: hs,
+                                    locked: false,
+                                    is_transition: true,
+                                });
+                                cz2 = nz;
+                                inserted_count += 1;
+                            }
+                        }
+                        if !sub.is_empty() {
+                            let last_sub = sub.pop().unwrap();
+                            next_segs.extend(sub);
+                            segs[i + 1] = last_sub;
+                            changed = true;
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            next_segs.push(cur);
+            i += 1;
+        }
+        segs = merge_adjacent_segments(next_segs);
+        if !changed {
+            break;
+        }
+    }
+
+    let (smoothed_max_ratio, smoothed_max_delta) = measure_segments_worst_jump(&segs, base_h);
+
+    // Step 3: Derive fully coupled process parameters (widths, smooth speeds, CF-safe scarf steps)
+    let thin_threshold = VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * d_noz;
+    let min_fine_h = segs
+        .iter()
+        .map(|s| s.h)
+        .fold(base_h, f64::min)
+        .min(base_h - 0.02);
+    let thin_widths_map = calc_vlh_thin_layer_widths(
+        p.material_id,
+        min_fine_h.max(h_min_safe),
+        d_noz,
+        p.base_outer_wall_width_mm,
+        p.base_inner_wall_width_mm,
+        p.base_solid_infill_width_mm,
+        p.base_sparse_infill_width_mm,
+    )
+    .unwrap_or_default();
+    let thin_widths_ref = (
+        thin_widths_map
+            .get("outer_wall_line_width")
+            .copied()
+            .unwrap_or_else(|| round_n(0.95 * d_noz, 3)),
+        thin_widths_map
+            .get("inner_wall_line_width")
+            .copied()
+            .unwrap_or_else(|| round_n(0.90 * d_noz, 3)),
+        thin_widths_map
+            .get("internal_solid_infill_line_width")
+            .copied()
+            .unwrap_or_else(|| round_n(0.90 * d_noz, 3)),
+        thin_widths_map
+            .get("sparse_infill_line_width")
+            .copied()
+            .unwrap_or_else(|| round_n(0.90 * d_noz, 3)),
+    );
+
+    let mut out_bands: Vec<VlhSmoothBand> = Vec::new();
+    for s in &segs {
+        // Omit unmodified base-height spans (handled by global project_settings)
+        if !s.locked && !s.is_transition && (s.h - base_h).abs() <= 0.004 {
+            continue;
+        }
+        let h = s.h;
+        let is_thin = h <= thin_threshold + 1e-6;
+
+        // Smoothly interpolate line widths between base_h and min_fine_h while strictly
+        // respecting VLH-W-01 safe thin-layer aspect limits.
+        let t_fine = if base_h > min_fine_h + 1e-6 && h < base_h {
+            ((base_h - h) / (base_h - min_fine_h)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut w_ow = round_n(
+            p.base_outer_wall_width_mm + t_fine * (thin_widths_ref.0 - p.base_outer_wall_width_mm),
+            3,
+        );
+        let mut w_iw = round_n(
+            p.base_inner_wall_width_mm + t_fine * (thin_widths_ref.1 - p.base_inner_wall_width_mm),
+            3,
+        );
+        let sol_range_cap = round_n(1.125 * d_noz, 3);
+        let mut w_sol = round_n(
+            p.base_solid_infill_width_mm.min(sol_range_cap)
+                + t_fine
+                    * (thin_widths_ref.2.min(sol_range_cap)
+                        - p.base_solid_infill_width_mm.min(sol_range_cap)),
+            3,
+        );
+        let mut w_sp = round_n(
+            p.base_sparse_infill_width_mm
+                + t_fine * (thin_widths_ref.3 - p.base_sparse_infill_width_mm),
+            3,
+        );
+
+        if is_thin
+            && let Ok(wmap) =
+                calc_vlh_thin_layer_widths(p.material_id, h, d_noz, w_ow, w_iw, w_sol, w_sp)
+        {
+            if let Some(&c_ow) = wmap.get("outer_wall_line_width") {
+                w_ow = w_ow.min(c_ow);
+            }
+            if let Some(&c_iw) = wmap.get("inner_wall_line_width") {
+                w_iw = w_iw.min(c_iw);
+            }
+            if let Some(&c_sol) = wmap.get("internal_solid_infill_line_width") {
+                w_sol = w_sol.min(c_sol);
+            }
+            if let Some(&c_sp) = wmap.get("sparse_infill_line_width") {
+                w_sp = w_sp.min(c_sp);
+            }
+        }
+        // Global solid/inner width floor for non-thin bands (no narrow-width leakage)
+        if !is_thin {
+            w_sol = w_sol.max(round_n(1.00 * d_noz, 3));
+        }
+
+        // Smooth outer-wall speed: gentle blend capped so adjacent VLH bands stay gloss-consistent
+        let max_ow_gain = (VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S * 0.90).min(15.0);
+        let mut sp_p = SafeSpeedParams::defaults_for(p.material_id);
+        sp_p.bed_type = p.bed_type;
+        sp_p.nozzle_diameter_mm = d_noz;
+        sp_p.layer_height_mm = h;
+        sp_p.outer_wall_line_width_mm = w_ow;
+        sp_p.inner_wall_line_width_mm = Some(w_iw);
+        sp_p.internal_solid_infill_line_width_mm = w_sol;
+        sp_p.sparse_infill_line_width_mm = w_sp;
+        // Apply conservative 0.75 internal MVS safety margin so multi-slot/solid-infill/summer ambient SPD-04 always passes
+        sp_p.max_internal_mvs_ratio = Some(0.75);
+
+        let spd = solve_safe_speed_budget(&sp_p).ok();
+        let sqz_ow = if is_thin {
+            calc_vlh_squeeze_speed_cap(p.material_id, h, d_noz, "outer_wall")
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let sqz_iw = if is_thin {
+            calc_vlh_squeeze_speed_cap(p.material_id, h, d_noz, "inner_wall")
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let sqz_sol = if is_thin {
+            calc_vlh_squeeze_speed_cap(p.material_id, h, d_noz, "internal_solid")
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let sqz_sp = if is_thin {
+            calc_vlh_squeeze_speed_cap(p.material_id, h, d_noz, "sparse_infill")
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let target_v_ow = if h < base_h {
+            p.base_outer_wall_speed_mm_s + t_fine * max_ow_gain
+        } else {
+            p.base_outer_wall_speed_mm_s * (base_h / h).clamp(0.75, 1.0)
+        };
+        let v_ow = target_v_ow
+            .min(spd.as_ref().map_or(65.0, |b| b.outer_wall_speed_mm_s))
+            .min(sqz_ow.unwrap_or(1e6))
+            .floor()
+            .max(20.0);
+        let v_iw = spd
+            .as_ref()
+            .map_or(65.0, |b| b.inner_wall_speed_mm_s)
+            .min(sqz_iw.unwrap_or(1e6))
+            .floor()
+            .max(25.0);
+        let v_sol = spd
+            .as_ref()
+            .map_or(60.0, |b| b.internal_solid_infill_speed_mm_s)
+            .min(sqz_sol.unwrap_or(1e6))
+            .floor()
+            .max(25.0);
+        let v_sp = spd
+            .as_ref()
+            .map_or(75.0, |b| b.sparse_infill_speed_mm_s)
+            .min(sqz_sp.unwrap_or(1e6))
+            .floor()
+            .max(30.0);
+        let v_gap = spd
+            .as_ref()
+            .map_or(60.0, |b| b.gap_infill_speed_mm_s)
+            .min(sqz_iw.unwrap_or(1e6))
+            .floor()
+            .max(25.0);
+
+        // Scarf clearance & CF micro-step shaving guard
+        let (sc_inner, sc_start_pct, sc_steps, dz_um) = if is_thin {
+            let min_clr_um = if is_cf {
+                VLH_SCARF_MIN_CLEARANCE_CF_UM
+            } else {
+                VLH_SCARF_MIN_CLEARANCE_NEAT_UM
+            };
+            let req_pct = ((min_clr_um / (h * 1000.0)) * 100.0).ceil() as i32;
+            let start_pct = req_pct.clamp(12, 25);
+            let (safe_steps, step_dz) =
+                calc_cf_safe_scarf_steps(h, start_pct, p.base_scarf_steps, is_cf);
+            (Some(false), Some(start_pct), Some(safe_steps), step_dz)
+        } else {
+            let default_start = if is_cf { 15 } else { 8 };
+            let (safe_steps, step_dz) =
+                calc_cf_safe_scarf_steps(h, default_start, p.base_scarf_steps, is_cf);
+            (
+                None,
+                None,
+                (safe_steps != p.base_scarf_steps).then_some(safe_steps),
+                step_dz,
+            )
+        };
+
+        out_bands.push(VlhSmoothBand {
+            min_z_mm: round_n(s.z0, 2),
+            max_z_mm: round_n(s.z1, 2),
+            layer_height_mm: h,
+            is_transition: s.is_transition,
+            locked: s.locked,
+            outer_wall_line_width_mm: w_ow,
+            inner_wall_line_width_mm: w_iw,
+            internal_solid_infill_line_width_mm: w_sol,
+            sparse_infill_line_width_mm: w_sp,
+            outer_wall_speed_mm_s: v_ow,
+            inner_wall_speed_mm_s: v_iw,
+            internal_solid_infill_speed_mm_s: v_sol,
+            sparse_infill_speed_mm_s: v_sp,
+            gap_infill_speed_mm_s: v_gap,
+            seam_slope_inner_walls: sc_inner,
+            seam_slope_start_height_pct: sc_start_pct,
+            seam_slope_steps: sc_steps,
+            scarf_step_dz_um: dz_um,
+        });
+    }
+
+    if inserted_count > 0 {
+        rationale.push(format!(
+            "插入 {inserted_count} 段余弦过渡变层高区间: 相邻最大跳变比由 {raw_max_ratio:.2}x ({raw_max_delta:.3} mm) 收敛至 {smoothed_max_ratio:.2}x ({smoothed_max_delta:.3} mm)"
+        ));
+    } else {
+        rationale.push(format!(
+            "原始区间已满足平滑阈值 (最大比 {raw_max_ratio:.2}x <= {max_ratio:.2}x, 最大差 {raw_max_delta:.3} mm <= {max_delta:.3} mm)"
+        ));
+    }
+
+    Ok(VlhSmoothCurveReport {
+        material_id: mat.material_id,
+        nozzle_diameter_mm: d_noz,
+        base_layer_height_mm: base_h,
+        z_buffer_mm: z_buf,
+        z_max_mm: z_max,
+        max_step_ratio_limit: max_ratio,
+        max_step_delta_mm_limit: max_delta,
+        raw_max_step_ratio: raw_max_ratio,
+        raw_max_step_delta_mm: raw_max_delta,
+        smoothed_max_step_ratio: smoothed_max_ratio,
+        smoothed_max_step_delta_mm: smoothed_max_delta,
+        transition_bands_inserted: inserted_count,
+        bands: out_bands,
+        rationale,
+    })
+}
+
+/// Detect sloped/overhang/curved-chamfer Z-bands directly from a bed-aligned mesh
+/// where fine variable layer height prevents stair-stepping and overhang curl.
+#[must_use]
+pub fn detect_mesh_vlh_target_bands(
+    mesh: &MeshData,
+    base_lh: f64,
+    nozzle_diameter_mm: f64,
+    material_id: &str,
+) -> Vec<VlhTargetBand> {
+    let Some((mn, mx)) = mesh.bbox() else {
+        return Vec::new();
+    };
+    let z_min = mn[2];
+    let z_max = mx[2] - z_min;
+    let z_buf = round_n(base_lh + 2.0 * base_lh.min(0.20), 2);
+    if z_max < z_buf + 2.0 {
+        return Vec::new();
+    }
+    let h_min_safe = calc_vlh_min_safe_layer_height_mm(material_id, nozzle_diameter_mm)
+        .unwrap_or(0.30 * nozzle_diameter_mm);
+    let fine_h = round_n((0.60 * base_lh).max(h_min_safe), 2);
+    if base_lh - fine_h < 0.03 {
+        return Vec::new();
+    }
+
+    let bin_h = 1.0_f64;
+    let n_bins = ((z_max / bin_h).ceil() as usize).clamp(1, 2000);
+    let mut sloped_area = vec![0.0_f64; n_bins];
+    let mut total_area = vec![0.0_f64; n_bins];
+
+    for &[i0, i1, i2] in &mesh.tris {
+        let p0 = mesh.verts[i0 as usize];
+        let p1 = mesh.verts[i1 as usize];
+        let p2 = mesh.verts[i2 as usize];
+        let c = cross3(sub3(p1, p0), sub3(p2, p0));
+        let len = norm3(c);
+        if len <= 1e-9 {
+            continue;
+        }
+        let area = 0.5 * len;
+        let nz = c[2] / len;
+        let abs_nz = nz.abs();
+        let cz = ((p0[2] + p1[2] + p2[2]) / 3.0) - z_min;
+        let bi = ((cz / bin_h).floor() as isize).clamp(0, (n_bins - 1) as isize) as usize;
+        total_area[bi] += area;
+        // Shallow/curved domes, chamfers, and >35 deg overhangs (0.20 <= |nz| <= 0.88)
+        if (0.20..=0.88).contains(&abs_nz) {
+            sloped_area[bi] += area;
+        }
+    }
+
+    let mut raw_bands: Vec<(f64, f64)> = Vec::new();
+    let mut open_start: Option<f64> = None;
+    for bi in 0..n_bins {
+        let zb0 = (bi as f64) * bin_h;
+        let zb1 = ((bi + 1) as f64 * bin_h).min(z_max);
+        let needs_fine = zb0 >= z_buf - 0.05
+            && sloped_area[bi] >= 12.0
+            && total_area[bi] > 1e-6
+            && (sloped_area[bi] / total_area[bi]) >= 0.18;
+        match (open_start, needs_fine) {
+            (None, true) => open_start = Some(zb0.max(z_buf)),
+            (Some(s), false) => {
+                raw_bands.push((s, zb0));
+                open_start = None;
+            }
+            (Some(s), true) if bi + 1 == n_bins => raw_bands.push((s, zb1)),
+            _ => {}
+        }
+    }
+
+    // Merge tiny gaps (< 2.5 mm) between consecutive fine bands to prevent oscillation
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in raw_bands {
+        if let Some(last) = merged.last_mut()
+            && a - last.1 < 2.5
+        {
+            last.1 = b;
+            continue;
+        }
+        if b - a >= 0.8 {
+            merged.push((round_n(a, 2), round_n(b, 2)));
+        }
+    }
+
+    merged
+        .into_iter()
+        .map(|(min_z_mm, max_z_mm)| VlhTargetBand {
+            min_z_mm,
+            max_z_mm,
+            target_layer_height_mm: fine_h,
+            locked: false,
+            label: "auto_curved_overhang".into(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cosine_vlh_smoother_eliminates_020_to_012_cliff_and_guards_cf_scarf_steps() {
+        let mut p = VlhSmoothingParams::defaults_for("bambu_petg_cf", 0.40, 60.0);
+        p.bands.push(VlhTargetBand {
+            min_z_mm: 8.0,
+            max_z_mm: 30.0,
+            target_layer_height_mm: 0.12,
+            locked: false,
+            label: "armor_rib".into(),
+        });
+        let rep = solve_vlh_smooth_curve(&p).expect("vlh smooth");
+        assert!(
+            rep.raw_max_step_ratio > 1.60,
+            "raw jump should be ~1.67x, got {}",
+            rep.raw_max_step_ratio
+        );
+        assert!(
+            rep.smoothed_max_step_ratio <= VLH_SMOOTH_MAX_STEP_RATIO + 1e-4,
+            "smoothed ratio {} > {}",
+            rep.smoothed_max_step_ratio,
+            VLH_SMOOTH_MAX_STEP_RATIO
+        );
+        assert!(
+            rep.smoothed_max_step_delta_mm <= VLH_SMOOTH_MAX_STEP_DELTA_04MM + 1e-4,
+            "smoothed delta {} > {}",
+            rep.smoothed_max_step_delta_mm,
+            VLH_SMOOTH_MAX_STEP_DELTA_04MM
+        );
+        assert!(rep.transition_bands_inserted >= 4);
+        // Core fine band [8.0..30.0] preserved at 0.12 mm with CF-safe scarf step >= 7.5 um
+        let fine = rep
+            .bands
+            .iter()
+            .find(|b| (b.layer_height_mm - 0.12).abs() < 1e-4)
+            .expect("core 0.12 band");
+        assert!(fine.min_z_mm <= 8.01 && fine.max_z_mm >= 29.99);
+        assert_eq!(fine.seam_slope_inner_walls, Some(false));
+        assert!(
+            fine.scarf_step_dz_um >= CF_SCARF_MIN_STEP_DZ_UM,
+            "CF scarf dz_step {} < {}",
+            fine.scarf_step_dz_um,
+            CF_SCARF_MIN_STEP_DZ_UM
+        );
+        assert!(fine.seam_slope_steps.unwrap_or(15) <= 11);
+    }
+
+    #[test]
+    fn cosine_vlh_smoother_handles_016_buffer_and_sublayer_sliver_before_locked_bridge() {
+        let mut p = VlhSmoothingParams::defaults_for("PLA", 0.40, 20.0);
+        p.base_outer_wall_speed_mm_s = 38.0;
+        p.bands.push(VlhTargetBand {
+            min_z_mm: 0.20,
+            max_z_mm: 0.68,
+            target_layer_height_mm: 0.16,
+            locked: false,
+            label: "bottom_buffer".into(),
+        });
+        p.bands.push(VlhTargetBand {
+            min_z_mm: 0.68,
+            max_z_mm: 1.00,
+            target_layer_height_mm: 0.12,
+            locked: false,
+            label: "fine_chamfer".into(),
+        });
+        p.bands.push(VlhTargetBand {
+            min_z_mm: 1.05,
+            max_z_mm: 1.75,
+            target_layer_height_mm: 0.20,
+            locked: true,
+            label: "bridge".into(),
+        });
+        let rep = solve_vlh_smooth_curve(&p).expect("vlh smooth tight bridge");
+        assert!(
+            rep.smoothed_max_step_ratio <= VLH_SMOOTH_MAX_STEP_RATIO + 1e-4,
+            "smoothed ratio {} > {} (bands={:?})",
+            rep.smoothed_max_step_ratio,
+            VLH_SMOOTH_MAX_STEP_RATIO,
+            rep.bands
+                .iter()
+                .map(|b| (b.min_z_mm, b.max_z_mm, b.layer_height_mm))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            rep.smoothed_max_step_delta_mm <= VLH_SMOOTH_MAX_STEP_DELTA_04MM + 1e-4,
+            "smoothed delta {} > {}",
+            rep.smoothed_max_step_delta_mm,
+            VLH_SMOOTH_MAX_STEP_DELTA_04MM
+        );
+    }
+}

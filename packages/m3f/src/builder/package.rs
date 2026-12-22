@@ -64,6 +64,7 @@ pub struct BuildArtifactReport {
     pub static_audit_verified: bool,
     pub static_audit_passed: bool,
     pub static_audit_failures: Vec<String>,
+    pub hardware: crate::hardware::ResolvedHardware,
     pub filament: DerivedFilamentPlan,
     pub process: DerivedProcessPlan,
     pub parts: Vec<crate::builder::analyze::PartAnalysis>,
@@ -224,7 +225,10 @@ fn serialize_content_types_xml(member_names: &[String]) -> Vec<u8> {
 }
 
 fn serialize_layer_config_ranges_xml(plan: &BuildPlan) -> Vec<u8> {
-    let any_bands = plan.parts.iter().any(|p| !p.bridge_seal_bands.is_empty());
+    let any_bands = plan
+        .parts
+        .iter()
+        .any(|p| !p.bridge_seal_bands.is_empty() || !p.custom_layer_ranges.is_empty());
     if !any_bands {
         return b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects/>\n".to_vec();
     }
@@ -233,29 +237,55 @@ fn serialize_layer_config_ranges_xml(plan: &BuildPlan) -> Vec<u8> {
     let b_spd3 = format!("{b_spd},{b_spd},{b_spd}");
     let lh_s = fmt_num(p.layer_height_mm);
     let bf_s = fmt_num(p.bridge_flow);
+    let bw_s = fmt_num(p.bridge_line_width_mm);
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n");
     // Bambu Studio `layer_config_ranges.xml` indexes `<object id="k">` by 1-based `<build><item>` position.
     for (idx, part) in plan.parts.iter().enumerate() {
-        if part.bridge_seal_bands.is_empty() {
+        if part.bridge_seal_bands.is_empty() && part.custom_layer_ranges.is_empty() {
             continue;
         }
         let _ = writeln!(out, " <object id=\"{}\">", idx + 1);
-        for &(min_z, max_z) in &part.bridge_seal_bands {
-            let _ = writeln!(out, "  <range min_z=\"{min_z:.2}\" max_z=\"{max_z:.2}\">");
-            let _ = writeln!(out, "   <option opt_key=\"bridge_flow\">{bf_s}</option>");
-            let _ = writeln!(out, "   <option opt_key=\"bridge_speed\">{b_spd3}</option>");
-            out.push_str("   <option opt_key=\"extruder\">0</option>\n");
-            out.push_str("   <option opt_key=\"internal_solid_infill_line_width\">0.33</option>\n");
-            let _ = writeln!(
-                out,
-                "   <option opt_key=\"internal_solid_infill_speed\">{b_spd3}</option>"
-            );
-            let _ = writeln!(out, "   <option opt_key=\"layer_height\">{lh_s}</option>");
-            let _ = writeln!(
-                out,
-                "   <option opt_key=\"top_surface_speed\">{b_spd3}</option>"
-            );
-            out.push_str("  </range>\n");
+        if !part.custom_layer_ranges.is_empty() {
+            for r in &part.custom_layer_ranges {
+                let _ = writeln!(
+                    out,
+                    "  <range min_z=\"{:.2}\" max_z=\"{:.2}\">",
+                    r.min_z, r.max_z
+                );
+                if !r.options.contains_key("extruder") {
+                    out.push_str("   <option opt_key=\"extruder\">0</option>\n");
+                }
+                for (k, v) in &r.options {
+                    let _ = writeln!(
+                        out,
+                        "   <option opt_key=\"{}\">{}</option>",
+                        xml_escape(k),
+                        xml_escape(v)
+                    );
+                }
+                out.push_str("  </range>\n");
+            }
+        } else {
+            for &(min_z, max_z) in &part.bridge_seal_bands {
+                let _ = writeln!(out, "  <range min_z=\"{min_z:.2}\" max_z=\"{max_z:.2}\">");
+                let _ = writeln!(out, "   <option opt_key=\"bridge_flow\">{bf_s}</option>");
+                let _ = writeln!(out, "   <option opt_key=\"bridge_speed\">{b_spd3}</option>");
+                out.push_str("   <option opt_key=\"extruder\">0</option>\n");
+                let _ = writeln!(
+                    out,
+                    "   <option opt_key=\"internal_solid_infill_line_width\">{bw_s}</option>"
+                );
+                let _ = writeln!(
+                    out,
+                    "   <option opt_key=\"internal_solid_infill_speed\">{b_spd3}</option>"
+                );
+                let _ = writeln!(out, "   <option opt_key=\"layer_height\">{lh_s}</option>");
+                let _ = writeln!(
+                    out,
+                    "   <option opt_key=\"top_surface_speed\">{b_spd3}</option>"
+                );
+                out.push_str("  </range>\n");
+            }
         }
         out.push_str(" </object>\n");
     }
@@ -319,22 +349,72 @@ fn build_project_settings(
         format!("0x{bed_d}")
     ]);
 
-    // Machine & printable geometry baseline
+    let hw = &plan.hardware;
+    let noz_s = fmt_num(p.nozzle_diameter_mm);
+    let printer_settings_id = format!("{} {noz_s} nozzle", hw.printer.bambu_preset_model);
+    let printer_structure = match hw.printer.kinematics {
+        crate::hardware::KinematicsType::CoreXy => "corexy",
+        crate::hardware::KinematicsType::BedSlinger => "i3",
+        crate::hardware::KinematicsType::Delta => "delta",
+    };
+    let noz_vol_type = hw.hotend.flow_class.as_str();
+    let max_acc_s = fmt_num(hw.printer.max_accel_mm_s2);
+    let max_spd_s = fmt_num(hw.printer.max_toolhead_speed_mm_s);
+    let active_chamber = hw.printer.chamber_type == crate::hardware::ChamberType::ActiveHeated;
+    let chamber_temp_s = if active_chamber
+        && (f.material_type.contains("ABS")
+            || f.material_type.contains("ASA")
+            || f.material_type.contains("PA")
+            || f.material_type == "PC")
+    {
+        fmt_num(hw.printer.max_chamber_temp_c.min(60.0))
+    } else {
+        "0".to_string()
+    };
+
+    // Machine & printable geometry derived from resolved hardware catalog
     ps.entry("version").or_insert_with(|| json!("02.09.02.65"));
-    ps.insert("printer_model".into(), json!("Bambu Lab P2S"));
+    ps.insert("printer_model".into(), json!(hw.printer.bambu_preset_model));
+    ps.insert("printer_settings_id".into(), json!(printer_settings_id));
+    ps.insert("printer_variant".into(), json!(noz_s));
+    ps.insert("printer_structure".into(), json!(printer_structure));
     ps.insert(
-        "printer_settings_id".into(),
-        json!("Bambu Lab P2S 0.4 nozzle"),
+        "print_compatible_printers".into(),
+        json!([printer_settings_id]),
     );
     ps.insert("curr_bed_type".into(), json!(p.bed_type));
     ps.insert("printable_area".into(), printable_area);
-    ps.entry("printable_height").or_insert_with(|| json!("256"));
-    ps.entry("bed_exclude_area")
-        .or_insert_with(|| json!(["0x0", "18x0", "18x28", "0x28"]));
     ps.insert(
-        "nozzle_diameter".into(),
-        json!([fmt_num(p.nozzle_diameter_mm)]),
+        "printable_height".into(),
+        json!(fmt_num(hw.printer.build_volume_mm[2])),
     );
+    ps.insert(
+        "bed_exclude_area".into(),
+        json!(hw.printer.bed_exclude_area),
+    );
+    ps.insert("nozzle_diameter".into(), json!([noz_s]));
+    ps.insert("extruder_nozzle_diameter".into(), json!([noz_s]));
+    ps.insert("nozzle_volume_type".into(), json!([noz_vol_type]));
+    ps.insert("extruder_nozzle_volume_type".into(), json!([noz_vol_type]));
+    ps.insert(
+        "machine_max_acceleration_x".into(),
+        rep_n(max_acc_s.clone()),
+    );
+    ps.insert(
+        "machine_max_acceleration_y".into(),
+        rep_n(max_acc_s.clone()),
+    );
+    ps.insert(
+        "machine_max_acceleration_extruding".into(),
+        rep_n(max_acc_s),
+    );
+    ps.insert("machine_max_speed_x".into(), rep_n(max_spd_s.clone()));
+    ps.insert("machine_max_speed_y".into(), rep_n(max_spd_s));
+    ps.insert(
+        "support_chamber_temp_control".into(),
+        json!(if active_chamber { "1" } else { "0" }),
+    );
+    ps.insert("chamber_temperatures".into(), json!([chamber_temp_s]));
     ps.insert("print_extruder_variant".into(), json!(variants));
     ps.insert("print_extruder_id".into(), rep_n("1".into()));
 
@@ -425,6 +505,7 @@ fn build_project_settings(
         "bottom_surface_pattern".into(),
         json!(p.bottom_surface_pattern),
     );
+    ps.insert("bottom_surface_density".into(), json!("100%"));
     ps.insert("top_one_wall_type".into(), json!("topmost"));
     ps.insert("filter_out_gap_fill".into(), json!("2"));
     ps.insert("min_bead_width".into(), json!("65%"));
@@ -445,7 +526,10 @@ fn build_project_settings(
     ps.insert("outer_wall_jerk".into(), json!("7"));
     ps.insert("inner_wall_jerk".into(), json!("8"));
     ps.insert("internal_bridge_support_thickness".into(), json!("1"));
-    ps.insert("support_line_width".into(), json!("0.36"));
+    ps.insert(
+        "support_line_width".into(),
+        json!(fmt_num(p.support_line_width_mm)),
+    );
 
     // Ironing-Ready surface finish parameters (SRF-05 / IRN-04)
     ps.insert("ironing_type".into(), json!(p.ironing_type));
@@ -632,6 +716,14 @@ fn build_project_settings(
     ps.insert("filament_max_volumetric_speed".into(), mvs_vec);
     ps.insert("nozzle_temperature".into(), noz_t_vec);
     ps.insert("nozzle_temperature_initial_layer".into(), noz_t0_vec);
+    ps.insert(
+        "nozzle_temperature_range_low".into(),
+        json!([fmt_num(f.nozzle_temp_min_c)]),
+    );
+    ps.insert(
+        "nozzle_temperature_range_high".into(),
+        json!([fmt_num(f.nozzle_temp_max_c)]),
+    );
     ps.insert("filament_retraction_length".into(), ret_len_vec);
     ps.insert("filament_retraction_speed".into(), ret_spd_vec);
     ps.insert("filament_z_hop".into(), zhop_vec);
@@ -669,6 +761,10 @@ fn build_project_settings(
 
     let bed_s = fmt_num(f.bed_temp_c);
     for bk in [
+        "cool_plate_temp",
+        "cool_plate_temp_initial_layer",
+        "supertack_plate_temp",
+        "supertack_plate_temp_initial_layer",
         "eng_plate_temp",
         "eng_plate_temp_initial_layer",
         "hot_plate_temp",
@@ -728,7 +824,7 @@ fn build_project_settings(
 
     ps.insert(
         "inherits_group".into(),
-        json!([p.inherits, f.inherits, "Bambu Lab P2S 0.4 nozzle"]),
+        json!([p.inherits, f.inherits, printer_settings_id]),
     );
     ps.insert("different_settings_to_system".into(), json!(["", "", ""]));
     // Remove keys that Bambu Studio CLI silently drops (zero roundtrip drift)
@@ -866,10 +962,7 @@ fn build_project_settings(
     fil_snap.insert("name".into(), json!(f.preset_name));
     fil_snap.insert("inherits".into(), json!(f.inherits));
     fil_snap.insert("filament_id".into(), json!(f.filament_id));
-    fil_snap.insert(
-        "compatible_printers".into(),
-        json!(["Bambu Lab P2S 0.4 nozzle"]),
-    );
+    fil_snap.insert("compatible_printers".into(), json!([printer_settings_id]));
     for k in [
         "additional_cooling_fan_speed",
         "additional_fan_full_speed_layer",
@@ -1053,6 +1146,7 @@ pub fn package_build_plan(
             static_audit_verified: false,
             static_audit_passed: true,
             static_audit_failures: Vec::new(),
+            hardware: plan.hardware.clone(),
             filament: plan.filament.clone(),
             process: plan.process.clone(),
             parts: parts_summary,
@@ -1103,7 +1197,10 @@ pub fn package_build_plan(
         let inner_id = idx * 2 + 1;
         let root_id = idx * 2 + 2;
         let pid = part.analysis.plate_id;
-        let (cx, cy) = plate_centers.get(&pid).copied().unwrap_or((128.0, 128.0));
+        let (cx, cy) = plate_centers
+            .get(&pid)
+            .copied()
+            .unwrap_or((plan.bed_width_mm * 0.5, plan.bed_depth_mm * 0.5));
         let model_path = format!("/3D/Objects/object_{}.model", idx + 1);
         specs.push(ObjSpec {
             plate_id: pid,
@@ -1381,13 +1478,14 @@ pub fn package_build_plan(
         // Run full Bambu + FDM physics static audit in memory!
         let mut pol =
             make_universal_preflight_policy(false, false, !plan.process.enable_support, false);
-        // GUI slot audit forbids PLA inheritance (solidware stock policy); keep enabled for all non-PLA builds.
+        // GUI slot audit checks P2S system filament whitelists; enable when targeting P2S non-PLA.
         let is_pla = plan
             .filament
             .material_type
             .to_ascii_uppercase()
             .starts_with("PLA");
-        pol.enforce_gui_slot_resolution = !is_pla;
+        let is_p2s = plan.hardware.printer.id == "bambu_p2s";
+        pol.enforce_gui_slot_resolution = is_p2s && !is_pla;
         pol.enforce_project_preset_naming = !is_pla;
         pol.enforce_3mf_interop = false; // already verified strictly above with exact counts/sizes
         let amb = AmbientEnvironment::nominal();
@@ -1428,6 +1526,7 @@ pub fn package_build_plan(
         static_audit_verified,
         static_audit_passed,
         static_audit_failures,
+        hardware: plan.hardware.clone(),
         filament: plan.filament.clone(),
         process: plan.process.clone(),
         parts: parts_summary,

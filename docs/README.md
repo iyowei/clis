@@ -43,6 +43,8 @@
 - **`taut` (代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净), 双包, 待首发 `private: true`)**:
   - 主包 / API 包 (`@iyowei/taut`, `packages/taut`): [主包文档入口](../packages/taut/docs/README.md) (含 `rim` × `rig` × `taut` 三支柱边界、第三方优先探针矩阵、废弃 API / 未引用 Cargo feature / 0 拷贝 / 产物新鲜度 / 运行态内存与 CPU 稳态体检与产品 ADR `0052`);
   - CLI 薄壳包 (`@iyowei/taut-cli`, `packages/taut-cli`, 命令 `taut`): [CLI 包文档入口](../packages/taut-cli/docs/README.md) (命令面、退出码与 `--json` / `--strict` / `--diff` 契约)。
+- **`msh` (纯 Rust 3D 网格修复、流形体检、BVH 碰撞与逆向扫描计量 CLI, 纯 Rust 原生单二进制, 待首发 `publish = false`)**: 用户向用法见 [README](../packages/msh/README.zh-CN.md)。
+- **`mech` (纯 Rust 机械公差蒙特卡洛、运动学、保持力与截面 FEA CLI, 纯 Rust 原生单二进制, 待首发 `publish = false`)**: 用户向用法见 [README](../packages/mech/README.zh-CN.md)。
 - **`@iyowei/cli-updater` (仓内私有共享库)**: 为仓内全部 CLI 提供统一 `update` 自更新与 `uninstall` 卸载引擎 (跨一键脚本 / Homebrew / `bun` / `npm` / `pnpm` / `yarn` / `volta` 识别安装源并隔离执行更新或清理, 源码位于 `packages/cli-updater/`, 不对外发布; 见 [包级文档入口](../packages/cli-updater/docs/README.md) / [README](../packages/cli-updater/README.md))。
 - **`@iyowei/cli-i18n` (仓内私有共享库)**: 为仓内全部 CLI 提供零依赖中英双语 (`zh` / `en`) 解析、操作系统真实 UI 语言探测 (`system` 默认跟随) 与各 CLI 独立偏好持久化 (`lang.json`, 源码位于 `packages/cli-i18n/`, 不对外发布; 见 [README](../packages/cli-i18n/README.md))。
 - **`@iyowei/cli-tty` (仓内私有共享库)**: 零依赖终端显示列宽与折行、色彩能力探测与 ANSI SGR 样式、Braille 进度旋转器与流光渲染以及交互式 `readline` 确认会话 (`readline-session`) 统一原语库 (源码位于 `packages/cli-tty/`, 不对外发布; 见 [README](../packages/cli-tty/README.md))。

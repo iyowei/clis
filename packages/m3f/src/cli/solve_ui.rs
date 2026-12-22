@@ -32,8 +32,10 @@ pub fn format_solve_card_colored(
     let norm = solver.replace('_', "-");
     let mut lines = match norm.as_str() {
         "ilf" | "initial-layer-flow" => render_ilf(material, val, lang, color),
+        "bottom" | "bottom-fusion" => render_bottom_fusion(material, val, lang, color),
         "bridge" => render_bridge(material, val, lang, color),
         "vlh" | "vlh-safe-speed" => render_vlh(material, val, lang, color),
+        "vlh-smooth" | "smooth-vlh" => render_vlh_smooth(material, val, lang, color),
         "speed" | "safe-speed" => render_speed(material, val, lang, color),
         "scarf" | "scarf-seam" => render_scarf(material, val, lang, color),
         "warping" => render_warping(material, val, lang, color),
@@ -138,8 +140,32 @@ pub(crate) fn loc_plate(raw: &str, lang: Lang) -> String {
         ("Engineering Plate", Lang::Zh) => "工程打印板".into(),
         ("Textured PEI" | "Textured PEI Plate", Lang::Zh) => "纹理 PEI 板".into(),
         ("Smooth PEI" | "Smooth PEI Plate" | "High Temp Plate", Lang::Zh) => "光面 PEI 板".into(),
-        ("Cool Plate" | "Cool Plate SuperTack", Lang::Zh) => "低温打印板".into(),
+        ("Cool Plate SuperTack", Lang::Zh) => "低温增稳板 SuperTack".into(),
+        ("Cool Plate", Lang::Zh) => "低温打印板".into(),
+        ("CryoGrip Pro" | "CryoGrip Pro Cold Plate", Lang::Zh) => "低温冷板 CryoGrip Pro".into(),
         (other, _) => sanitize_cli_text(other),
+    }
+}
+
+fn loc_surface_pattern(raw: &str, lang: Lang) -> String {
+    match (raw.to_ascii_lowercase().as_str(), lang) {
+        ("monotonic", Lang::Zh) => "单调填充".into(),
+        ("monotonic", Lang::En) => "Monotonic".into(),
+        ("concentric", Lang::Zh) => "同心填充".into(),
+        ("concentric", Lang::En) => "Concentric".into(),
+        ("monotonicline" | "monotonic_line", Lang::Zh) => "单调直线".into(),
+        ("monotonicline" | "monotonic_line", Lang::En) => "Monotonic line".into(),
+        ("alignedrectilinear" | "aligned_rectilinear", Lang::Zh) => "同向直线".into(),
+        ("alignedrectilinear" | "aligned_rectilinear", Lang::En) => "Aligned rectilinear".into(),
+        ("rectilinear", Lang::Zh) => "直线填充".into(),
+        ("rectilinear", Lang::En) => "Rectilinear".into(),
+        ("archimedeanchords" | "archimedean_chords", Lang::Zh) => "阿基米德螺线".into(),
+        ("archimedeanchords" | "archimedean_chords", Lang::En) => "Archimedean chords".into(),
+        ("hilbertcurve" | "hilbert_curve", Lang::Zh) => "希尔伯特曲线".into(),
+        ("hilbertcurve" | "hilbert_curve", Lang::En) => "Hilbert curve".into(),
+        ("octagramspiral" | "octagram_spiral", Lang::Zh) => "八角星螺线".into(),
+        ("octagramspiral" | "octagram_spiral", Lang::En) => "Octagram spiral".into(),
+        _ => sanitize_cli_text(raw),
     }
 }
 
@@ -3558,6 +3584,151 @@ fn render_ambient(v: &Value, lang: Lang, color: bool) -> Vec<String> {
             w,
             color,
         ));
+    }
+    lines
+}
+
+fn render_bottom_fusion(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<String> {
+    let w = lang.pick("20", "22").parse::<usize>().unwrap_or(20);
+    let mat = get_str(v, "material_id").unwrap_or(material);
+    let bed = loc_plate(get_str(v, "bed_type").unwrap_or("Engineering Plate"), lang);
+    let right = format!("{mat} · {bed}");
+    let mut lines = header_lines(
+        lang.pick("底面无缝融合预算", "Seamless Bottom Fusion"),
+        &right,
+        Some(&paint(&right, "36", color)),
+        color,
+        lang,
+    );
+    let min_lbl = lang.pick("下限", "min");
+    let cap_lbl = lang.pick("上限", "cap");
+    lines.push(kv_line(
+        lang.pick("推荐首层流量比", "Rec. 1st-Layer Flow"),
+        &format!(
+            "{} ({min_lbl} {}, {cap_lbl} {})",
+            fmt_num(get_f64(v, "k_seamless_recommended").unwrap_or(1.05), 3),
+            fmt_num(get_f64(v, "k_seamless_min").unwrap_or(1.03), 3),
+            fmt_num(get_f64(v, "k_plow_max_allowed").unwrap_or(1.10), 3),
+        ),
+        w,
+        color,
+    ));
+    lines.push(kv_line(
+        lang.pick("等效底面挤出", "Effective Bottom E1"),
+        &format!(
+            "{} ({min_lbl} {}, {cap_lbl} {})",
+            fmt_num(get_f64(v, "effective_bottom_flow").unwrap_or(1.03), 4),
+            fmt_num(
+                get_f64(v, "effective_bottom_flow_seamless_min").unwrap_or(1.015),
+                3
+            ),
+            fmt_num(
+                get_f64(v, "effective_bottom_flow_plow_cap").unwrap_or(1.05),
+                3
+            ),
+        ),
+        w,
+        color,
+    ));
+    lines.push(kv_line(
+        lang.pick("首层填充速度", "1st-Layer Infill V"),
+        &format!(
+            "{} mm/s ({cap_lbl} {} mm/s)",
+            fmt_num(
+                get_f64(v, "recommended_initial_layer_infill_speed_mm_s").unwrap_or(35.0),
+                1
+            ),
+            fmt_num(
+                get_f64(v, "max_initial_layer_infill_speed_mm_s").unwrap_or(42.0),
+                1
+            ),
+        ),
+        w,
+        color,
+    ));
+    let pat = loc_surface_pattern(
+        get_str(v, "recommended_bottom_surface_pattern").unwrap_or("monotonic"),
+        lang,
+    );
+    lines.push(kv_line(
+        lang.pick("推荐底面图案", "Bottom Pattern"),
+        &pat,
+        w,
+        color,
+    ));
+    lines
+}
+
+fn render_vlh_smooth(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<String> {
+    let w = lang.pick("20", "22").parse::<usize>().unwrap_or(20);
+    let mat = get_str(v, "material_id").unwrap_or(material);
+    let base_h = fmt_num(get_f64(v, "base_layer_height_mm").unwrap_or(0.20), 2);
+    let right = match lang {
+        Lang::Zh => format!("{mat} · 基准层高 {base_h}mm"),
+        Lang::En => format!("{mat} · H={base_h}mm"),
+    };
+    let mut lines = header_lines(
+        lang.pick("变层高余弦平滑规划", "Cosine VLH Curve Smoother"),
+        &right,
+        Some(&paint(&right, "36", color)),
+        color,
+        lang,
+    );
+    lines.push(kv_line(
+        lang.pick("原始最大阶跃", "Raw Max Jump"),
+        &format!(
+            "{}x (ΔH={} mm)",
+            fmt_num(get_f64(v, "raw_max_step_ratio").unwrap_or(1.0), 2),
+            fmt_num(get_f64(v, "raw_max_step_delta_mm").unwrap_or(0.0), 3),
+        ),
+        w,
+        color,
+    ));
+    lines.push(kv_line(
+        lang.pick("平滑后最大阶跃", "Smoothed Max Jump"),
+        &format!(
+            "{}x (ΔH={} mm)",
+            fmt_num(get_f64(v, "smoothed_max_step_ratio").unwrap_or(1.0), 2),
+            fmt_num(get_f64(v, "smoothed_max_step_delta_mm").unwrap_or(0.0), 3),
+        ),
+        w,
+        color,
+    ));
+    lines.push(kv_line(
+        lang.pick("插入过渡区间数", "Transition Bands"),
+        &v.get("transition_bands_inserted")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .to_string(),
+        w,
+        color,
+    ));
+    if let Some(arr) = v.get("bands").and_then(Value::as_array) {
+        for b in arr.iter().take(12) {
+            let z0 = fmt_num(get_f64(b, "min_z_mm").unwrap_or(0.0), 2);
+            let z1 = fmt_num(get_f64(b, "max_z_mm").unwrap_or(0.0), 2);
+            let lh = fmt_num(get_f64(b, "layer_height_mm").unwrap_or(0.20), 2);
+            let vw = fmt_num(get_f64(b, "outer_wall_speed_mm_s").unwrap_or(45.0), 0);
+            let ww = fmt_num(get_f64(b, "outer_wall_line_width_mm").unwrap_or(0.45), 2);
+            let tag = if b
+                .get("is_transition")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                lang.pick("过渡", "ramp")
+            } else {
+                lang.pick("目标", "band")
+            };
+            let line = match lang {
+                Lang::Zh => {
+                    format!("  [{z0}..{z1}] 层高 {lh}mm · 外墙宽 {ww} · 外墙速 {vw} ({tag})")
+                }
+                Lang::En => {
+                    format!("  [{z0}..{z1}] H={lh}mm · wall {ww}mm · speed {vw}mm/s ({tag})")
+                }
+            };
+            lines.push(line);
+        }
     }
     lines
 }

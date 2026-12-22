@@ -32,6 +32,8 @@ See each package's README for installation and usage.
 - **`@iyowei/slim-cli`**: the `slim` CLI, Lossless-first image compressor (PNG, JPEG, AVIF, WebP) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/slim-cli/README.md) (API: [`@iyowei/slim`](packages/slim/README.md)).
 - **`@iyowei/taut-cli`**: the `taut` CLI, Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts) (currently `0.1.0`, `private: true` pending first npm release); setup and usage live in its [README](packages/taut-cli/README.md) (API: [`@iyowei/taut`](packages/taut/README.md)).
 - **`m3f`** (pure Rust, `packages/m3f`, `publish = false`): deterministic 3MF / FDM slicing auditor, closed-form physics solver, and print preflight CLI (`#![forbid(unsafe_code)]`, zero Python / `lib3mf` runtime dependencies; optional Stage-2 Bambu Studio CLI G-code & roundtrip audit); setup and usage live in its [README](packages/m3f/README.md).
+- **`msh`**: the `msh` pure-Rust native CLI, Pure-Rust 3D mesh repair, manifold/wall audit, BVH SDF & scan metrology CLI (currently `0.1.0`, `publish = false` pending first release); setup and usage live in its [README](packages/msh/README.md).
+- **`mech`**: the `mech` pure-Rust native CLI, Pure-Rust mechanical tolerance stackup, kinematics, retention & section FEA CLI (currently `0.1.0`, `publish = false` pending first release); setup and usage live in its [README](packages/mech/README.md).
 
 ## Ground Rules I Stick To
 

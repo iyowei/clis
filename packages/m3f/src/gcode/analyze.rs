@@ -108,6 +108,12 @@ pub struct PlateGcodeMetrics {
     pub max_fan_changes_single_layer: usize,
     pub observed_layer_heights: Vec<f64>,
     pub has_variable_layer_height: bool,
+    #[serde(default)]
+    pub vlh_max_adjacent_step_ratio: f64,
+    #[serde(default)]
+    pub vlh_max_adjacent_delta_mm: f64,
+    #[serde(default)]
+    pub vlh_cliff_count: usize,
     pub pause_count: usize,
     pub slicer_warnings: Vec<String>,
     pub failures: Vec<String>,
@@ -724,6 +730,58 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         if !obs_lhs_sorted.iter().any(|&h| (h - exp_h).abs() <= 0.015) {
             failures.push(format!(
                 "盘 {plate_id}: 期望变层高 {exp_h:.2} mm 未在真实 G-code 中生效 (实测 {obs_lhs_sorted:?})"
+            ));
+        }
+    }
+
+    // VLH-SMOOTH-03: real G-code consecutive layer-height transition smoothness check
+    let mut vlh_max_adjacent_step_ratio = 1.0_f64;
+    let mut vlh_max_adjacent_delta_mm = 0.0_f64;
+    let mut vlh_cliff_count = 0usize;
+    let mut vlh_cliff_sample: Option<(f64, f64, f64)> = None;
+    {
+        let smooth_ratio_lim = pol.max_vlh_smooth_step_ratio.clamp(1.08, 2.0);
+        let smooth_delta_lim = round_n(
+            pol.max_vlh_smooth_step_delta_mm * (inp.nozzle_diameter_mm / 0.40),
+            4,
+        )
+        .max(0.015);
+        let mut cur_z_v: Option<f64> = None;
+        let mut prev_body_h: Option<f64> = None;
+        for line in gcode_text.lines() {
+            let ls = line.trim();
+            if let Some(rest) = ls.strip_prefix("; Z_HEIGHT:") {
+                cur_z_v = rest.trim().parse::<f64>().ok();
+            } else if let Some(rest) = ls.strip_prefix("; LAYER_HEIGHT:")
+                && let Ok(lh_v) = rest.trim().parse::<f64>()
+                && lh_v > 0.03
+                && cur_z_v.is_some_and(|z| z > 0.60)
+            {
+                if let Some(ph) = prev_body_h {
+                    let sr = ph.max(lh_v) / ph.min(lh_v).max(1e-9);
+                    let sd = (ph - lh_v).abs();
+                    if sr > vlh_max_adjacent_step_ratio {
+                        vlh_max_adjacent_step_ratio = sr;
+                    }
+                    if sd > vlh_max_adjacent_delta_mm {
+                        vlh_max_adjacent_delta_mm = sd;
+                    }
+                    if sr > smooth_ratio_lim + 1e-3 || sd > smooth_delta_lim + 1e-3 {
+                        vlh_cliff_count += 1;
+                        if vlh_cliff_sample.is_none() {
+                            vlh_cliff_sample = Some((cur_z_v.unwrap_or(0.0), ph, lh_v));
+                        }
+                    }
+                }
+                prev_body_h = Some(lh_v);
+            }
+        }
+        if pol.enforce_vlh_curve_smoothing && vlh_cliff_count > 0 {
+            let sample = vlh_cliff_sample
+                .map(|(z, a, b)| format!(" (如 Z={z:.2} mm: {a:.2}->{b:.2} mm)"))
+                .unwrap_or_default();
+            failures.push(format!(
+                "VLH-SMOOTH-03: 盘 {plate_id}: 实切 G-code 检出 {vlh_cliff_count} 处相邻层高陡崖跳变 (最大比 {vlh_max_adjacent_step_ratio:.2}x>{smooth_ratio_lim:.2}x 或 ΔH={vlh_max_adjacent_delta_mm:.3}>{smooth_delta_lim:.3} mm){sample}, 请使用 `m3f solve vlh-smooth` 平滑变层高曲线"
             ));
         }
     }
@@ -1469,6 +1527,9 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         max_fan_changes_single_layer: raw.max_fan_changes_single_layer,
         observed_layer_heights: obs_lhs_sorted,
         has_variable_layer_height: has_vlh,
+        vlh_max_adjacent_step_ratio: round_n(vlh_max_adjacent_step_ratio, 4),
+        vlh_max_adjacent_delta_mm: round_n(vlh_max_adjacent_delta_mm, 4),
+        vlh_cliff_count,
         pause_count,
         slicer_warnings: inp.slicer_warnings.clone(),
         failures,

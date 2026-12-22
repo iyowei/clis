@@ -1141,6 +1141,15 @@ pub fn audit_bottom_surface_pattern_carriers(
     z_tol_mm: f64,
     min_region_area_mm2: f64,
 ) -> BottomSurfacePatternCarrierAuditReport {
+    audit_bottom_surface_pattern_carriers_with_opts(ctx, z_tol_mm, min_region_area_mm2, false)
+}
+
+pub fn audit_bottom_surface_pattern_carriers_with_opts(
+    ctx: &ThreeMFArchiveContext,
+    z_tol_mm: f64,
+    min_region_area_mm2: f64,
+    require_concentric_on_narrow_annulus: bool,
+) -> BottomSurfacePatternCarrierAuditReport {
     let mut failures = Vec::new();
     let warnings = Vec::new();
     let mut object_patterns_by_id = BTreeMap::new();
@@ -1209,7 +1218,19 @@ pub fn audit_bottom_surface_pattern_carriers(
     }
 
     let mut resolved_budgets = BTreeMap::new();
-    if !object_patterns_by_id.is_empty() {
+    let eval_obj_ids: Vec<i64> = if require_concentric_on_narrow_annulus {
+        let mut ids: Vec<i64> = ctx.object_world_meshes.keys().copied().collect();
+        for &oid in object_patterns_by_id.keys() {
+            if !ids.contains(&oid) {
+                ids.push(oid);
+            }
+        }
+        ids.sort_unstable();
+        ids
+    } else {
+        object_patterns_by_id.keys().copied().collect()
+    };
+    if !eval_obj_ids.is_empty() {
         let base_wf =
             parse_cfg_float_val(ctx.project_settings.get("initial_layer_line_width"), 0.50);
         let base_kf =
@@ -1221,7 +1242,7 @@ pub fn audit_bottom_surface_pattern_carriers(
             bed_type_raw.as_str()
         };
 
-        let obj_ids: Vec<i64> = object_patterns_by_id.keys().copied().collect();
+        let obj_ids: Vec<i64> = eval_obj_ids;
         let computed_budgets: Vec<(i64, BottomSurfacePatternBudgetReport)> = obj_ids
             .par_iter()
             .filter_map(|&oid| {
@@ -1348,6 +1369,28 @@ pub fn audit_bottom_surface_pattern_carriers(
                 budget.max_overhang_bottom_span_mm,
                 budget.rationale
             ));
+        }
+    }
+
+    if require_concentric_on_narrow_annulus {
+        for (&oid, budget) in &resolved_budgets {
+            if budget.recommended_pattern == "concentric" && budget.is_annulus && !budget.b0_locked
+            {
+                let effective_pat = object_patterns_by_id
+                    .get(&oid)
+                    .map(String::as_str)
+                    .unwrap_or(global_pat.as_str());
+                if effective_pat != "concentric" {
+                    let oname = object_names_by_id
+                        .get(&oid)
+                        .cloned()
+                        .unwrap_or_else(|| format!("object_{oid}"));
+                    failures.push(format!(
+                        "BSP-03: object_id={oid} ({oname:?}) 为贴床窄圆环 (region_class={}, W_ring={:.2} mm), 但底面图案仍为 {effective_pat:?} (窄环直线折返易在 U 弯与内外壁交界留缝, 请在对象级设置 bottom_surface_pattern='concentric')",
+                        budget.region_class, budget.w_ring_mm
+                    ));
+                }
+            }
         }
     }
 

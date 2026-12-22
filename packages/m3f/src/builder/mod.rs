@@ -9,22 +9,31 @@
 pub mod analyze;
 pub mod layout;
 pub mod package;
+pub mod step;
 pub mod stl;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rayon::prelude::*;
 use serde::Deserialize;
 
-use crate::builder::analyze::{BuildInputPart, BuildOptions, analyze_and_plan_build};
+use crate::builder::analyze::{
+    BuildInputPart, BuildOptions, CustomLayerRangeSpec, analyze_and_plan_build,
+};
 use crate::builder::package::{BuildArtifactReport, package_build_plan};
-use crate::builder::stl::load_meshes_from_file;
+use crate::builder::stl::load_meshes_from_file_with_tolerance;
+use crate::hardware::{find_hotend, find_plate, find_printer};
 use crate::io_util::read_bounded_utf8;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildManifestFile {
     pub title: Option<String>,
     pub project_tag: Option<String>,
+    pub printer: Option<String>,
+    pub hotend: Option<String>,
+    pub plate: Option<String>,
+    pub enclosure_state: Option<String>,
     pub material: Option<String>,
     pub stock_key: Option<String>,
     pub bed_type: Option<String>,
@@ -35,6 +44,8 @@ pub struct BuildManifestFile {
     pub infill_pattern: Option<String>,
     pub bed_width_mm: Option<f64>,
     pub bed_depth_mm: Option<f64>,
+    pub step_tolerance_mm: Option<f64>,
+    pub plate_titles: Option<BTreeMap<i32, String>>,
     pub auto_brim: Option<bool>,
     pub auto_support: Option<bool>,
     pub parts: Vec<BuildManifestPart>,
@@ -49,6 +60,11 @@ pub struct BuildManifestPart {
     pub dy_mm: Option<f64>,
     pub rot_z_deg: Option<f64>,
     pub extruder: Option<usize>,
+    pub step_tolerance_mm: Option<f64>,
+    #[serde(default)]
+    pub extra_meta: BTreeMap<String, String>,
+    #[serde(default)]
+    pub layer_ranges: Vec<CustomLayerRangeSpec>,
 }
 
 /// High-level entrypoint: load input `.stl`/`.3mf` files (or manifest JSON),
@@ -72,6 +88,37 @@ pub fn build_3mf_from_files(
         }
         if let Some(v) = mf.project_tag {
             opts.project_tag = v;
+        }
+        let store_custom = crate::hardware::load_hardware_store().unwrap_or_default();
+        if let Some(ref p_id) = mf.printer
+            && !opts.hardware.source.contains("cli:--printer")
+        {
+            let p = find_printer(p_id, &store_custom.custom_printers)
+                .ok_or_else(|| format!("manifest unknown printer: {p_id}"))?;
+            opts.bed_width_mm = p.build_volume_mm[0];
+            opts.bed_depth_mm = p.build_volume_mm[1];
+            opts.hardware.printer = p;
+        }
+        if let Some(ref h_id) = mf.hotend
+            && !opts.hardware.source.contains("cli:--hotend")
+        {
+            let h = find_hotend(h_id, &store_custom.custom_hotends)
+                .ok_or_else(|| format!("manifest unknown hotend: {h_id}"))?;
+            opts.nozzle_diameter_mm = h.diameter_mm;
+            opts.hardware.hotend = h;
+        }
+        if let Some(ref pl_id) = mf.plate
+            && !opts.hardware.source.contains("cli:--plate")
+        {
+            let pl = find_plate(pl_id, &store_custom.custom_plates)
+                .ok_or_else(|| format!("manifest unknown plate: {pl_id}"))?;
+            opts.bed_type = pl.bambu_bed_type.clone();
+            opts.hardware.plate = pl;
+        }
+        if let Some(enc) = mf.enclosure_state
+            && !opts.hardware.source.contains("cli:--enclosure")
+        {
+            opts.hardware.enclosure_state = enc;
         }
         if let Some(v) = mf.material {
             opts.material = v;
@@ -103,6 +150,12 @@ pub fn build_3mf_from_files(
         if let Some(v) = mf.bed_depth_mm {
             opts.bed_depth_mm = v;
         }
+        if let Some(v) = mf.step_tolerance_mm {
+            opts.step_tolerance_mm = v;
+        }
+        if let Some(pt) = mf.plate_titles {
+            opts.plate_titles.extend(pt);
+        }
         if let Some(v) = mf.auto_brim {
             opts.auto_brim = v;
         }
@@ -110,6 +163,7 @@ pub fn build_3mf_from_files(
             opts.auto_support = v;
         }
         let base_dir = mpath.parent().unwrap_or_else(|| Path::new("."));
+        let default_tol = opts.step_tolerance_mm;
         let manifest_loaded: Result<Vec<Vec<BuildInputPart>>, String> = mf
             .parts
             .par_iter()
@@ -120,7 +174,8 @@ pub fn build_3mf_from_files(
                 } else {
                     base_dir.join(p)
                 };
-                let loaded = load_meshes_from_file(&resolved)?;
+                let tol = mp.step_tolerance_mm.unwrap_or(default_tol);
+                let loaded = load_meshes_from_file_with_tolerance(&resolved, tol)?;
                 let src_name = resolved
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -141,6 +196,8 @@ pub fn build_3mf_from_files(
                         dx_mm: mp.dx_mm,
                         dy_mm: mp.dy_mm,
                         rot_z_deg: mp.rot_z_deg.unwrap_or(0.0),
+                        extra_meta: mp.extra_meta.clone(),
+                        custom_layer_ranges: mp.layer_ranges.clone(),
                     });
                 }
                 Ok(out)
@@ -151,10 +208,11 @@ pub fn build_3mf_from_files(
         }
     }
 
+    let direct_tol = opts.step_tolerance_mm;
     let direct_loaded: Result<Vec<Vec<BuildInputPart>>, String> = input_files
         .par_iter()
         .map(|path| {
-            let loaded = load_meshes_from_file(path)?;
+            let loaded = load_meshes_from_file_with_tolerance(path, direct_tol)?;
             let src_name = path
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -170,6 +228,8 @@ pub fn build_3mf_from_files(
                     dx_mm: None,
                     dy_mm: None,
                     rot_z_deg: 0.0,
+                    extra_meta: BTreeMap::new(),
+                    custom_layer_ranges: Vec::new(),
                 })
                 .collect())
         })

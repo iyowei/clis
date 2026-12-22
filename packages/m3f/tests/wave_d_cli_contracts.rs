@@ -1715,14 +1715,52 @@ fn wave_d_cache_ttl_build_batch_parallel_and_human_copy_contracts() {
     assert_eq!(rc, 1);
     assert!(!contains_cjk(&err));
 
-    // 4. `m3f build` (White) + `m3f interop` & `m3f audit` (Black) dialectical end-to-end test
+    // 4. `m3f build` fails closed (rc=3) when no hardware profile is configured, then succeeds after `m3f hardware set`
     let stl_a = home.join("box_a.stl");
     let stl_tall = home.join("tall_pin.stl");
     std::fs::write(&stl_a, make_binary_stl_box_bytes(40.0, 30.0, 12.0)).unwrap();
     // Tall slender pin (8x8x60 mm -> H/D_eq > 6) must auto-trigger per-object brim & accel clamp!
     std::fs::write(&stl_tall, make_binary_stl_box_bytes(8.0, 8.0, 60.0)).unwrap();
 
-    // Dry-run plan
+    let (rc_need, out_need, _) = run_m3f_isolated(
+        &[
+            "build",
+            &stl_a.to_string_lossy(),
+            "--dry-run",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(
+        rc_need, 3,
+        "unconfigured hardware must fail closed with rc=3"
+    );
+    let need_j: Value = serde_json::from_str(&out_need).unwrap();
+    assert_eq!(need_j["verdict"], "NEEDS_PREREQUISITES");
+
+    let (rc_hw, _, err_hw) = run_m3f_isolated(
+        &[
+            "hardware",
+            "set",
+            "--printer",
+            "bambu_p2s",
+            "--hotend",
+            "bambu_tungsten_carbide_04",
+            "--plate",
+            "engineering_plate",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_hw, 0, "hardware set failed: {err_hw}");
+
+    // Dry-run plan (now reads persisted hardware profile automatically!)
     let (rc, out, err) = run_m3f_isolated(
         &[
             "build",
@@ -1923,6 +1961,26 @@ fn wave_d_cache_ttl_build_batch_parallel_and_human_copy_contracts() {
 fn wave_d_review_regressions_builder_cache_ui_and_solvers() {
     let td = tempfile::tempdir().expect("tempdir");
     let home = td.path();
+
+    // Configure persistent hardware profile for this isolated HOME
+    let (rc_hw, _, err_hw) = run_m3f_isolated(
+        &[
+            "hardware",
+            "set",
+            "--printer",
+            "bambu_p2s",
+            "--hotend",
+            "bambu_tungsten_carbide_04",
+            "--plate",
+            "engineering_plate",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_hw, 0, "hardware set failed: {err_hw}");
 
     // 1. Multi-material `m3f build` passes BOTH strict 3MF 1.3 interop AND full FDM static self-check
     let box_stl = home.join("unit_box.stl");
@@ -2553,6 +2611,25 @@ fn wave_d_doctor_zh_cores_and_symlink_parent_output_e2e() {
         let box_stl = home.join("sym_box.stl");
         std::fs::write(&box_stl, make_binary_stl_box_bytes(40.0, 30.0, 12.0)).unwrap();
 
+        let (rc_hw, _, err_hw) = run_m3f_isolated(
+            &[
+                "hardware",
+                "set",
+                "--printer",
+                "bambu_p2s",
+                "--hotend",
+                "bambu_tungsten_carbide_04",
+                "--plate",
+                "engineering_plate",
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(rc_hw, 0, "hardware set failed: {err_hw}");
+
         let out_3mf = sym_out_dir.join("rebuilt.bambu.3mf");
         let (rc_b, stdout_b, stderr_b) = run_m3f_isolated(
             &[
@@ -2683,4 +2760,804 @@ fn wave_d_doctor_zh_cores_and_symlink_parent_output_e2e() {
         assert_ne!(rc_evil, 0, "writing to symlink target file must be refused");
         assert_eq!(std::fs::read(&victim).unwrap(), b"do-not-touch");
     }
+}
+
+#[test]
+fn wave_d_hardware_catalog_persistence_and_step_build_e2e() {
+    let td = tempfile::tempdir().expect("tempdir");
+    let home = td.path();
+
+    // 1. `m3f hardware list --json --lang en` returns verified printers, hotends & plates (zero CJK)
+    let (rc_l, out_l, err_l) =
+        run_m3f_isolated(&["hardware", "list", "--lang", "en", "--json"], home, &[]);
+    assert_eq!(rc_l, 0, "hardware list failed: {err_l}");
+    let lj: Value = serde_json::from_str(&out_l).unwrap();
+    assert!(lj["printers"].as_array().unwrap().len() >= 10);
+    assert!(lj["hotends"].as_array().unwrap().len() >= 12);
+    assert!(lj["plates"].as_array().unwrap().len() >= 5);
+
+    // Human `m3f hardware list` uses localized display names (never duplicating bambu_bed_type for cryogrip_pro)
+    let (rc_l_zh, out_l_zh, err_l_zh) =
+        run_m3f_isolated(&["hardware", "list", "--lang", "zh"], home, &[]);
+    assert_eq!(rc_l_zh, 0, "hardware list zh failed: {err_l_zh}");
+    assert!(
+        out_l_zh.contains("工程打印板"),
+        "zh plate missing 工程打印板:\n{out_l_zh}"
+    );
+    assert!(
+        out_l_zh.contains("光滑 PEI / 高温板"),
+        "zh plate missing 光滑 PEI / 高温板:\n{out_l_zh}"
+    );
+    assert!(
+        out_l_zh.contains("低温冷板 CryoGrip Pro"),
+        "zh plate missing CryoGrip Pro:\n{out_l_zh}"
+    );
+    assert!(
+        !out_l_zh.contains("High Temp Plate"),
+        "zh plate leaked raw High Temp Plate:\n{out_l_zh}"
+    );
+    assert!(
+        !out_l_zh.contains("Engineering Plate"),
+        "zh plate leaked raw Engineering Plate:\n{out_l_zh}"
+    );
+    assert_eq!(
+        out_l_zh.matches("Cool Plate SuperTack").count(),
+        0,
+        "zh plate leaked raw Cool Plate SuperTack:\n{out_l_zh}"
+    );
+
+    let (rc_l_en, out_l_en, err_l_en) =
+        run_m3f_isolated(&["hardware", "list", "--lang", "en"], home, &[]);
+    assert_eq!(rc_l_en, 0, "hardware list en failed: {err_l_en}");
+    assert!(
+        !contains_cjk(&out_l_en),
+        "en hardware list leaked CJK:\n{out_l_en}"
+    );
+    assert!(
+        out_l_en.contains("CryoGrip Pro Cold Plate"),
+        "en plate missing CryoGrip Pro Cold Plate:\n{out_l_en}"
+    );
+    assert!(
+        out_l_en.contains("Smooth PEI / High Temp Plate"),
+        "en plate missing Smooth PEI / High Temp Plate:\n{out_l_en}"
+    );
+    assert_eq!(
+        out_l_en.matches("Cool Plate SuperTack").count(),
+        1,
+        "cryogrip_pro must not duplicate Cool Plate SuperTack:\n{out_l_en}"
+    );
+
+    // 2. `m3f hardware show` reports unconfigured before setup
+    let (rc_s0, out_s0, _) =
+        run_m3f_isolated(&["hardware", "show", "--lang", "en", "--json"], home, &[]);
+    assert_eq!(rc_s0, 0);
+    let s0j: Value = serde_json::from_str(&out_s0).unwrap();
+    assert_eq!(s0j["configured"], false);
+
+    // 3. `m3f build` on `.step` file fails closed with rc=3 before hardware is configured
+    let step_fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("unit_box.step");
+    let step_out = home.join("from_step.bambu.3mf");
+    let (rc_pre, out_pre, _) = run_m3f_isolated(
+        &[
+            "build",
+            &step_fixture.to_string_lossy(),
+            "-o",
+            &step_out.to_string_lossy(),
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_pre, 3, "unconfigured STEP build must exit 3: {out_pre}");
+
+    // 4. Configure A1 mini + stainless 0.4 + textured PEI -> PETG-CF MUST be blocked (abrasive nozzle check!)
+    let (rc_a1, _, err_a1) = run_m3f_isolated(
+        &[
+            "hardware",
+            "set",
+            "--profile",
+            "desk",
+            "--printer",
+            "bambu_a1_mini",
+            "--hotend",
+            "bambu_stainless_steel_04",
+            "--plate",
+            "textured_pei",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_a1, 0, "hardware set desk failed: {err_a1}");
+
+    let (rc_cf_bad, _, err_cf_bad) = run_m3f_isolated(
+        &[
+            "build",
+            &step_fixture.to_string_lossy(),
+            "-o",
+            &step_out.to_string_lossy(),
+            "--material",
+            "PETG-CF",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_ne!(
+        rc_cf_bad, 0,
+        "CF filament on stainless steel nozzle must be blocked"
+    );
+    assert!(
+        err_cf_bad.contains("NOZZLE_ABRASIVE_INCOMPATIBLE"),
+        "expected NOZZLE_ABRASIVE_INCOMPATIBLE, got: {err_cf_bad}"
+    );
+
+    // 5. Same A1 mini + stainless 0.4 + textured PEI succeeds on PLA from `.step` with exact 30x20x10mm dims & A1 mini metadata!
+    let (rc_step_ok, out_step_ok, err_step_ok) = run_m3f_isolated(
+        &[
+            "build",
+            &step_fixture.to_string_lossy(),
+            "-o",
+            &step_out.to_string_lossy(),
+            "--material",
+            "PLA",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(
+        rc_step_ok, 0,
+        "STEP build on A1 mini PLA failed: stderr={err_step_ok} stdout={out_step_ok}"
+    );
+    let sj: Value = serde_json::from_str(&out_step_ok).unwrap();
+    assert_eq!(sj["interop_passed"], true);
+    assert_eq!(sj["static_audit_passed"], true);
+    assert_eq!(sj["hardware"]["printer"]["id"], "bambu_a1_mini");
+    assert_eq!(sj["parts"][0]["name"], "unit_box");
+    assert_eq!(
+        sj["parts"][0]["dims_mm"],
+        serde_json::json!([30.0, 20.0, 10.0])
+    );
+    assert_eq!(sj["parts"][0]["is_watertight"], true);
+
+    // Verify emitted project_settings.config has A1 mini (180x180, NOT hardcoded P2S!)
+    let zf = m3f::archive::zip::ZipArchive::from_bytes(
+        std::fs::read(&step_out).unwrap(),
+        &m3f::archive::zip::ZipReadLimits::default(),
+    )
+    .unwrap();
+    let ps_raw = zf
+        .read_entry("Metadata/project_settings.config", 8 * 1024 * 1024)
+        .unwrap();
+    let ps: Value = serde_json::from_slice(&ps_raw).unwrap();
+    assert_eq!(ps["printer_model"], "Bambu Lab A1 mini");
+    assert_eq!(ps["printable_height"], "180");
+    assert_eq!(ps["curr_bed_type"], "Textured PEI Plate");
+
+    // 6. Save second profile (`workshop`), switch with `use`, delete `desk`
+    let (rc_p2, _, _) = run_m3f_isolated(
+        &[
+            "hardware",
+            "set",
+            "--profile",
+            "workshop",
+            "--printer",
+            "bambu_p2s",
+            "--hotend",
+            "bambu_tungsten_carbide_04",
+            "--plate",
+            "engineering_plate",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_p2, 0);
+    let (rc_use, _, _) = run_m3f_isolated(&["hardware", "use", "desk", "--json"], home, &[]);
+    assert_eq!(rc_use, 0);
+    let (rc_del, _, _) = run_m3f_isolated(&["hardware", "delete", "desk", "--json"], home, &[]);
+    assert_eq!(rc_del, 0);
+    let (rc_show, out_show, _) = run_m3f_isolated(&["hardware", "show", "--json"], home, &[]);
+    assert_eq!(rc_show, 0);
+    let shj: Value = serde_json::from_str(&out_show).unwrap();
+    assert_eq!(shj["active_profile"], "workshop");
+    assert_eq!(shj["resolved"]["printer"]["id"], "bambu_p2s");
+
+    // 7. Regression matrix: 0.2/0.6/0.8 mm nozzles, Cool Plate SuperTack + PETG-CF,
+    // Cool Plate + PLA, and bed-slinger Prusa MK4S build + solve tipping/safe-speed!
+    let matrix = [
+        (
+            "a1m_02_pla.3mf",
+            vec![
+                "--printer",
+                "bambu_a1_mini",
+                "--hotend",
+                "bambu_hardened_steel_02",
+                "--plate",
+                "textured_pei",
+                "--material",
+                "PLA",
+            ],
+            "0.2",
+            "i3",
+            None::<f64>,
+        ),
+        (
+            "p2s_06_petgcf.3mf",
+            vec![
+                "--printer",
+                "bambu_p2s",
+                "--hotend",
+                "bambu_tungsten_carbide_06",
+                "--plate",
+                "engineering_plate",
+                "--material",
+                "PETG-CF",
+            ],
+            "0.6",
+            "corexy",
+            None,
+        ),
+        (
+            "p2s_08_petgcf.3mf",
+            vec![
+                "--printer",
+                "bambu_p2s",
+                "--hotend",
+                "bambu_tungsten_carbide_08",
+                "--plate",
+                "engineering_plate",
+                "--material",
+                "PETG-CF",
+            ],
+            "0.8",
+            "corexy",
+            None,
+        ),
+        (
+            "p2s_supertack_petgcf.3mf",
+            vec![
+                "--printer",
+                "bambu_p2s",
+                "--hotend",
+                "bambu_tungsten_carbide_04",
+                "--plate",
+                "cool_plate_supertack",
+                "--material",
+                "PETG-CF",
+            ],
+            "0.4",
+            "corexy",
+            Some(60.0),
+        ),
+        (
+            "mk4s_06_petg.3mf",
+            vec![
+                "--printer",
+                "prusa_mk4s",
+                "--hotend",
+                "generic_hardened_06",
+                "--plate",
+                "textured_pei",
+                "--material",
+                "PETG",
+            ],
+            "0.6",
+            "i3",
+            None,
+        ),
+        (
+            "p2s_cool_pla.3mf",
+            vec![
+                "--printer",
+                "bambu_p2s",
+                "--hotend",
+                "bambu_tungsten_carbide_04",
+                "--plate",
+                "cool_plate",
+                "--material",
+                "PLA",
+            ],
+            "0.4",
+            "corexy",
+            Some(35.0),
+        ),
+    ];
+    for (fname, extra_flags, exp_noz, exp_struct, exp_bed_t) in matrix {
+        let out_p = home.join(fname);
+        let step_s = step_fixture.to_string_lossy().into_owned();
+        let out_s = out_p.to_string_lossy().into_owned();
+        let mut argv: Vec<&str> = vec!["build", &step_s, "-o", &out_s, "--lang", "en", "--json"];
+        argv.extend(extra_flags);
+        let (rc, out, err) = run_m3f_isolated(&argv, home, &[]);
+        assert_eq!(rc, 0, "matrix case {fname} failed: err={err} out={out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["interop_passed"], true, "{fname}");
+        assert_eq!(v["static_audit_passed"], true, "{fname}");
+        if let Some(bt) = exp_bed_t {
+            assert_eq!(v["filament"]["bed_temp_c"], bt, "{fname} bed_temp_c");
+        }
+        let zf_m = m3f::archive::zip::ZipArchive::from_bytes(
+            std::fs::read(&out_p).unwrap(),
+            &m3f::archive::zip::ZipReadLimits::default(),
+        )
+        .unwrap();
+        let ps_m: Value = serde_json::from_slice(
+            &zf_m
+                .read_entry("Metadata/project_settings.config", 8 * 1024 * 1024)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ps_m["nozzle_diameter"],
+            serde_json::json!([exp_noz]),
+            "{fname}"
+        );
+        assert_eq!(
+            ps_m["extruder_nozzle_diameter"],
+            serde_json::json!([exp_noz]),
+            "{fname}"
+        );
+        assert_eq!(ps_m["printer_variant"], exp_noz, "{fname}");
+        assert_eq!(ps_m["printer_structure"], exp_struct, "{fname}");
+        if fname == "mk4s_06_petg.3mf" {
+            let inh = v["process"]["inherits"].as_str().unwrap_or("");
+            assert!(
+                !inh.contains("@BBL"),
+                "Prusa MK4S must not emit @BBL vendor tag: {inh}"
+            );
+        }
+        if fname == "p2s_cool_pla.3mf" {
+            assert_eq!(ps_m["cool_plate_temp"], serde_json::json!(["35"]));
+            assert_eq!(
+                ps_m["nozzle_temperature_range_low"],
+                serde_json::json!(["190"])
+            );
+        }
+    }
+
+    // 8. Bed-slinger solvers (`tipping` & `safe-speed`) must resolve bed_slinger kinematics cleanly
+    let (rc_tip, out_tip, err_tip) = run_m3f_isolated(
+        &[
+            "solve",
+            "tipping",
+            "--printer",
+            "prusa_mk4s",
+            "--hotend",
+            "generic_hardened_06",
+            "--plate",
+            "textured_pei",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(
+        rc_tip, 0,
+        "solve tipping on MK4S failed: {err_tip} {out_tip}"
+    );
+
+    let (rc_spd, out_spd, err_spd) = run_m3f_isolated(
+        &[
+            "solve",
+            "safe-speed",
+            "--printer",
+            "prusa_mk4s",
+            "--hotend",
+            "generic_hardened_06",
+            "--plate",
+            "textured_pei",
+            "--material",
+            "PETG",
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(
+        rc_spd, 0,
+        "solve safe-speed on MK4S 0.6mm failed: {err_spd} {out_spd}"
+    );
+    let sv: Value = serde_json::from_str(&out_spd).unwrap();
+    assert_eq!(sv["result"]["machine_kinematics"], "bed_slinger");
+    assert!(
+        sv["result"]["mvs_mm3s"].as_f64().unwrap_or(0.0) > 18.0,
+        "0.6mm nozzle MVS should scale above 0.4mm cap, got: {sv}"
+    );
+}
+
+#[test]
+fn wave_d_pf_20261222_bottom_fusion_scarf_and_vlh_smoothing_contracts() {
+    use m3f::archive::zip::{ZipArchive, ZipReadLimits};
+    use m3f::gcode::analyze::{AnalyzeGcodeInput, analyze_gcode_text};
+    use m3f::rules::bambu_audit::audit_bambu_3mf_static_bytes;
+    use m3f::rules::profiles::make_universal_preflight_policy;
+
+    let td = tempfile::tempdir().unwrap();
+    let home = td.path();
+
+    // 1. CLI `m3f solve bottom-fusion` & `m3f solve vlh-smooth` (JSON + bilingual cards)
+    let (rc_bf, out_bf, err_bf) = run_m3f_isolated(
+        &[
+            "solve",
+            "bottom-fusion",
+            "--material",
+            "PETG-CF",
+            "--flow",
+            "0.95",
+            "--speed",
+            "30",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_bf, 0, "bottom-fusion failed: {err_bf}");
+    let bfv: Value = serde_json::from_str(&out_bf).unwrap();
+    let k_rec = bfv["result"]["k_seamless_recommended"].as_f64().unwrap();
+    assert!(
+        k_rec * 0.95 >= 1.015,
+        "seamless recommended flow must close bottom cusps: k={k_rec}"
+    );
+    assert!(
+        bfv["result"]["recommended_initial_layer_infill_speed_mm_s"]
+            .as_f64()
+            .unwrap()
+            <= 35.0
+    );
+
+    let (rc_vs, out_vs, err_vs) = run_m3f_isolated(
+        &[
+            "solve",
+            "vlh-smooth",
+            "--material",
+            "PETG-CF",
+            "--height",
+            "60",
+            "--bands",
+            "8:30:0.12",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_vs, 0, "vlh-smooth failed: {err_vs}");
+    let vsv: Value = serde_json::from_str(&out_vs).unwrap();
+    assert!(vsv["result"]["raw_max_step_ratio"].as_f64().unwrap() > 1.60);
+    assert!(vsv["result"]["smoothed_max_step_ratio"].as_f64().unwrap() <= 1.281);
+    assert!(vsv["result"]["transition_bands_inserted"].as_u64().unwrap() >= 4);
+
+    // Human bilingual cards (ZH + EN) must render clean localized copy without raw English/enum leaks
+    let (rc_vs_zh, out_vs_zh, _) = run_m3f_isolated(
+        &["solve", "vlh-smooth", "--offline", "--lang", "zh"],
+        home,
+        &[],
+    );
+    assert_eq!(rc_vs_zh, 0);
+    assert!(out_vs_zh.contains("变层高余弦平滑规划"), "{out_vs_zh}");
+    assert!(out_vs_zh.contains("外墙宽 "), "{out_vs_zh}");
+    assert!(out_vs_zh.contains("外墙速 "), "{out_vs_zh}");
+    assert!(
+        !out_vs_zh.contains("W_ow="),
+        "zh vlh-smooth leaked W_ow=:\n{out_vs_zh}"
+    );
+    assert!(
+        !out_vs_zh.contains("V_ow="),
+        "zh vlh-smooth leaked V_ow=:\n{out_vs_zh}"
+    );
+
+    let (rc_vs_en, out_vs_en, _) = run_m3f_isolated(
+        &["solve", "vlh-smooth", "--offline", "--lang", "en"],
+        home,
+        &[],
+    );
+    assert_eq!(rc_vs_en, 0);
+    assert!(
+        out_vs_en.contains("Cosine VLH Curve Smoother"),
+        "{out_vs_en}"
+    );
+    assert!(
+        !contains_cjk(&out_vs_en),
+        "en vlh-smooth leaked CJK:\n{out_vs_en}"
+    );
+
+    let (rc_bf_zh, out_bf_zh, _) = run_m3f_isolated(
+        &["solve", "bottom-fusion", "--offline", "--lang", "zh"],
+        home,
+        &[],
+    );
+    assert_eq!(rc_bf_zh, 0);
+    assert!(out_bf_zh.contains("底面无缝融合预算"), "{out_bf_zh}");
+    assert!(out_bf_zh.contains("工程打印板"), "{out_bf_zh}");
+    assert!(out_bf_zh.contains("下限 "), "{out_bf_zh}");
+    assert!(out_bf_zh.contains("上限 "), "{out_bf_zh}");
+    assert!(out_bf_zh.contains("单调填充"), "{out_bf_zh}");
+    assert!(
+        !out_bf_zh.contains("Engineering Plate"),
+        "zh bottom-fusion leaked Engineering Plate:\n{out_bf_zh}"
+    );
+    assert!(
+        !out_bf_zh.contains("(min "),
+        "zh bottom-fusion leaked (min :\n{out_bf_zh}"
+    );
+    assert!(
+        !out_bf_zh.contains("cap "),
+        "zh bottom-fusion leaked cap :\n{out_bf_zh}"
+    );
+    assert!(
+        !out_bf_zh.contains("monotonic"),
+        "zh bottom-fusion leaked raw monotonic:\n{out_bf_zh}"
+    );
+
+    let (rc_bf_en, out_bf_en, _) = run_m3f_isolated(
+        &["solve", "bottom-fusion", "--offline", "--lang", "en"],
+        home,
+        &[],
+    );
+    assert_eq!(rc_bf_en, 0);
+    assert!(out_bf_en.contains("Seamless Bottom Fusion"), "{out_bf_en}");
+    assert!(out_bf_en.contains("Monotonic"), "{out_bf_en}");
+    assert!(
+        !contains_cjk(&out_bf_en),
+        "en bottom-fusion leaked CJK:\n{out_bf_en}"
+    );
+
+    // Concentric bottom pattern renders cleanly in both ZH (`同心填充`) and EN (`Concentric`)
+    let conc_val = serde_json::json!({
+        "material_id": "PETG-CF",
+        "bed_type": "Engineering Plate",
+        "recommended_bottom_surface_pattern": "concentric"
+    });
+    let conc_zh = m3f::cli::solve_ui::format_solve_card_colored(
+        "bottom-fusion",
+        "PETG-CF",
+        &conc_val,
+        m3f::i18n::Lang::Zh,
+        false,
+    );
+    assert!(conc_zh.contains("同心填充"), "{conc_zh}");
+    assert!(!conc_zh.contains("concentric"), "{conc_zh}");
+    let conc_en = m3f::cli::solve_ui::format_solve_card_colored(
+        "bottom-fusion",
+        "PETG-CF",
+        &conc_val,
+        m3f::i18n::Lang::En,
+        false,
+    );
+    assert!(conc_en.contains("Concentric"), "{conc_en}");
+    assert!(!contains_cjk(&conc_en), "{conc_en}");
+
+    // 2. Build a 3MF with a raw 0.20 -> 0.12 mm VLH manifest; `m3f build` MUST auto-smooth it
+    //    and pass ALL new gates (BTM-GAP-01/02, SC-11/12, VLH-SMOOTH-01/02).
+    let step_fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("unit_box.step");
+    let manifest_path = home.join("vlh_manifest.json");
+    let manifest = serde_json::json!({
+        "title": "vlh-smooth-test",
+        "material": "PETG-CF",
+        "parts": [{
+            "path": step_fixture.to_string_lossy(),
+            "name": "tall_test_box",
+            "layer_ranges": [
+                { "min_z": 4.0, "max_z": 12.0, "options": { "layer_height": "0.12" } }
+            ]
+        }]
+    });
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let out_3mf = home.join("vlh_smoothed.3mf");
+    let (rc_b, out_b, err_b) = run_m3f_isolated(
+        &[
+            "build",
+            "--manifest",
+            &manifest_path.to_string_lossy(),
+            "--printer",
+            "bambu_p2s",
+            "--hotend",
+            "bambu_tungsten_carbide_04",
+            "--plate",
+            "engineering_plate",
+            "-o",
+            &out_3mf.to_string_lossy(),
+            "--lang",
+            "en",
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(
+        rc_b, 0,
+        "m3f build with VLH manifest failed: {err_b} {out_b}"
+    );
+    let raw_good = std::fs::read(&out_3mf).unwrap();
+    let pol = make_universal_preflight_policy(false, false, false, false);
+    let rep_good =
+        audit_bambu_3mf_static_bytes(&out_3mf, &raw_good, &pol, None, "slide", Some("enclosed"))
+            .unwrap();
+    assert!(
+        rep_good.passed,
+        "built VLH-smoothed 3MF must pass all universal gates: {:?}",
+        rep_good.failures
+    );
+    // Verify transition bands were actually emitted into layer_config_ranges.xml
+    let zf = ZipArchive::from_bytes(raw_good.clone(), &ZipReadLimits::default()).unwrap();
+    let lcr_xml = String::from_utf8(
+        zf.read_entry("Metadata/layer_config_ranges.xml", 4 * 1024 * 1024)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        lcr_xml.contains("<option opt_key=\"layer_height\">0.12</option>")
+            && (lcr_xml.contains("0.14") || lcr_xml.contains("0.16") || lcr_xml.contains("0.17")),
+        "expected smoothed intermediate VLH steps in LCR XML, got:\n{lcr_xml}"
+    );
+
+    // 3. Bad-sample mutant replicating exact butane-canister-mods PF-20261222-7A417382 defects:
+    //    - initial_layer_flow_ratio=1.034 @ flow=0.95 (E1=0.9823 -> BTM-GAP-01)
+    //    - initial_layer_infill_speed=60 @ v1=30 (2x -> BTM-GAP-02)
+    //    - filament_scarf_gap=15% @ flow=0.95 (SC-11)
+    //    - abrupt 0.20->0.12 mm LCR cliff + 45->65 mm/s speed cliff + 15-step CF scarf (VLH-SMOOTH-01/02 + SC-12)
+    let mutate_zip = |raw: &[u8],
+                      ps_mut: &dyn Fn(&mut serde_json::Map<String, Value>),
+                      lcr_override: Option<&str>|
+     -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::DeflateEncoder;
+        use std::io::Write;
+        let zin = ZipArchive::from_bytes(raw.to_vec(), &ZipReadLimits::default()).unwrap();
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        let mut count = 0u16;
+        for name in zin.entries().keys() {
+            let mut data = zin.read_entry(name, 32 * 1024 * 1024).unwrap();
+            if name == "Metadata/project_settings.config" {
+                let mut v: Value = serde_json::from_slice(&data).unwrap();
+                if let Some(m) = v.as_object_mut() {
+                    ps_mut(m);
+                }
+                data = serde_json::to_vec_pretty(&v).unwrap();
+            } else if name == "Metadata/layer_config_ranges.xml"
+                && let Some(xml) = lcr_override
+            {
+                data = xml.as_bytes().to_vec();
+            }
+            let off = out.len() as u32;
+            let crc = crc32fast::hash(&data);
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(&data).unwrap();
+            let comp = enc.finish().unwrap();
+            let nb = name.as_bytes();
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&8u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(nb);
+            out.extend_from_slice(&comp);
+
+            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&8u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&off.to_le_bytes());
+            cd.extend_from_slice(nb);
+            count += 1;
+        }
+        let cd_off = out.len() as u32;
+        let cd_sz = cd.len() as u32;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_sz.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    };
+
+    let bad_lcr = r#"<?xml version="1.0" encoding="utf-8"?>
+<objects>
+ <object id="1">
+  <range min_z="4.00" max_z="12.00">
+   <option opt_key="extruder">0</option>
+   <option opt_key="layer_height">0.12</option>
+   <option opt_key="outer_wall_line_width">0.38</option>
+   <option opt_key="inner_wall_line_width">0.36</option>
+   <option opt_key="outer_wall_speed">65,65,65</option>
+   <option opt_key="seam_slope_inner_walls">0</option>
+   <option opt_key="seam_slope_start_height">20%</option>
+   <option opt_key="seam_slope_steps">15</option>
+  </range>
+ </object>
+</objects>
+"#;
+    let raw_bad = mutate_zip(
+        &raw_good,
+        &|m| {
+            m.insert(
+                "initial_layer_flow_ratio".into(),
+                serde_json::json!("1.034"),
+            );
+            m.insert(
+                "initial_layer_infill_speed".into(),
+                serde_json::json!(["60", "60", "60"]),
+            );
+            m.insert("filament_scarf_gap".into(), serde_json::json!(["15%"]));
+            m.insert("seam_slope_gap".into(), serde_json::json!("15%"));
+        },
+        Some(bad_lcr),
+    );
+    let rep_bad =
+        audit_bambu_3mf_static_bytes(&out_3mf, &raw_bad, &pol, None, "slide", Some("enclosed"))
+            .unwrap();
+    assert!(!rep_bad.passed, "PF-20261222 bad mutant MUST fail");
+    let joined = rep_bad.failures.join("\n");
+    for code in [
+        "BTM-GAP-01",
+        "BTM-GAP-02",
+        "SC-11",
+        "SC-12",
+        "VLH-SMOOTH-01",
+        "VLH-SMOOTH-02",
+    ] {
+        assert!(
+            joined.contains(code),
+            "expected bad mutant to trigger {code}, got:\n{joined}"
+        );
+    }
+
+    // 4. Stage-2 G-code VLH-SMOOTH-03 mutant: direct 0.20 -> 0.12 mm jump in G-code
+    let bad_gcode = "; generated by Bambu Studio\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\nG1 X10 Y10 E0.5 F1800\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 0.80\n; LAYER_HEIGHT: 0.20\nG1 X20 Y10 E1.0 F1800\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 0.92\n; LAYER_HEIGHT: 0.12\nG1 X30 Y10 E1.3 F1800\n";
+    let g_inp = AnalyzeGcodeInput::with_policy(1, &pol);
+    let g_rep = analyze_gcode_text(bad_gcode, &g_inp);
+    assert!(
+        g_rep.vlh_cliff_count >= 1 && g_rep.failures.iter().any(|f| f.contains("VLH-SMOOTH-03")),
+        "expected Stage-2 VLH-SMOOTH-03 failure on 0.20->0.12 G-code cliff, got: {:?}",
+        g_rep.failures
+    );
 }

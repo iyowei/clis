@@ -234,14 +234,25 @@ pub fn parse_stl_bytes(raw: &[u8], shift: [f64; 3]) -> Result<MeshData, String> 
     soup_to_indexed_mesh(verts, shift)
 }
 
-/// Load meshes from a `.stl` or `.3mf` file into `(part_name, MeshData)` pairs.
+/// Load meshes from a `.stl`, `.3mf`, or `.step`/`.stp` file into `(part_name, MeshData)` pairs.
 pub fn load_meshes_from_file(path: &Path) -> Result<Vec<(String, MeshData)>, String> {
-    let raw = read_bounded_bytes(path, MAX_INPUT_MESH_BYTES)?;
+    load_meshes_from_file_with_tolerance(path, crate::builder::step::DEFAULT_STEP_DEFLECTION_MM)
+}
+
+/// Load meshes from a `.stl`, `.3mf`, or `.step`/`.stp` file with explicit STEP chord tolerance.
+pub fn load_meshes_from_file_with_tolerance(
+    path: &Path,
+    step_deflection_mm: f64,
+) -> Result<Vec<(String, MeshData)>, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if ext == "step" || ext == "stp" {
+        return crate::builder::step::load_step_meshes(path, step_deflection_mm);
+    }
+    let raw = read_bounded_bytes(path, MAX_INPUT_MESH_BYTES)?;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -321,7 +332,7 @@ pub fn load_meshes_from_file(path: &Path) -> Result<Vec<(String, MeshData)>, Str
     }
 
     Err(format!(
-        "unsupported model format for {} (supported: .stl, .3mf)",
+        "unsupported model format for {} (supported: .stl, .3mf, .step, .stp)",
         path.display()
     ))
 }

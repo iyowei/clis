@@ -1,6 +1,7 @@
 //! Subcommand execution layer wiring pure-Rust audit, interop, roundtrip, receipt,
 //! physics solvers, ledger recording, materials catalog, doctor & lang commands.
 
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use crate::archive::interop::{
     InteropCheckOptions, MAX_3MF_UNCOMPRESSED_BYTES_DEFAULT, audit_3mf_interop,
 };
+use crate::builder::BuildManifestFile;
 use crate::builder::analyze::BuildOptions;
 use crate::builder::build_3mf_from_files;
 use crate::cache_policy::{
@@ -18,8 +20,8 @@ use crate::cache_policy::{
     resolve_cache_policy, write_cache_config,
 };
 use crate::cli::args::{
-    AuditArgs, BuildArgs, CacheAction, CacheArgs, CliError, Command, ParsedCli, RecordArgs,
-    SolveArgs,
+    AuditArgs, BuildArgs, CacheAction, CacheArgs, CliError, Command, HardwareAction, HardwareArgs,
+    ParsedCli, RecordArgs, SolveArgs,
 };
 use crate::cli::doctor::{collect_doctor, doctor_to_json, format_doctor_text};
 use crate::cli::help::{VERSION, render_help, render_help_styled};
@@ -36,6 +38,13 @@ use crate::gcode::receipt::{
 use crate::gcode::runner::{
     DEFAULT_ROUNDTRIP_IGNORE_PREFIXES, audit_bambu_3mf_with_cli_ttl, audit_bambu_config_roundtrip,
 };
+use crate::hardware::{
+    FormMode, FormRequest, HardwareResolution, HardwareResolveRequest, SavedHardwareProfile,
+    builtin_hotends, builtin_plates, builtin_printers, can_launch_gui_window, find_hotend,
+    find_plate, find_printer, format_hardware_summary, format_missing_hardware_text,
+    hardware_config_path, load_hardware_store, missing_hardware_to_json, resolve_hardware_profile,
+    run_gui_form, run_interactive_hardware_wizard, save_hardware_store,
+};
 use crate::i18n::{
     Lang, LangPref, lang_config_path, localize_json_for_lang, localize_message,
     resolve_lang_detail, save_lang_pref, stdout_allows_color,
@@ -44,8 +53,8 @@ use crate::physics::ambient::{
     AmbientEnvironment, default_ambient_cache_path, fetch_or_resolve_ambient_environment,
 };
 use crate::physics::ilf_buildup::{
-    InitialLayerFlowParams, derive_scarf_physics_closed_form, solve_anti_buildup_process_budget,
-    solve_initial_layer_flow,
+    BottomFusionParams, InitialLayerFlowParams, derive_scarf_physics_closed_form,
+    solve_anti_buildup_process_budget, solve_bottom_fusion_budget, solve_initial_layer_flow,
 };
 use crate::physics::interlayer_adhesion::{
     InterlayerAdhesionWindowParams, solve_delamination_geometry_inverse,
@@ -63,6 +72,7 @@ use crate::physics::mechanics_speed::{
 use crate::physics::thermal_bridge::{
     FlowRatioMode, evaluate_chamber_thermal_gate, evaluate_hdt_service_gate, solve_bridge_physics,
 };
+use crate::physics::vlh_smoothing::{VlhSmoothingParams, VlhTargetBand, solve_vlh_smooth_curve};
 use crate::rules::bambu_audit::audit_bambu_3mf_static;
 use crate::rules::profiles::{
     AuditProfile, BambuAuditPolicy, make_bambu_audit_policy, make_package_audit_policy,
@@ -431,6 +441,10 @@ fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
         Command::Cache(c) => run_cache(c, lang, json_mode),
         Command::Record(r) => run_record(r, lang, json_mode),
         Command::Solve(s) => run_solve(s, lang, json_mode),
+        Command::Init { profile, use_tui } => {
+            run_hardware_setup(profile, *use_tui, lang, json_mode)
+        }
+        Command::Hardware(h) => run_hardware(h, lang, json_mode),
     }
 }
 
@@ -1666,6 +1680,101 @@ fn run_audit_single(
         }
     };
 
+    // Interactive desktop TTY: pop up local form window when prerequisites are missing (or --ui requested),
+    // persist the user's confirmation into the readiness ledger & hardware store, and seamlessly re-audit.
+    if ((rep.exit_code == 3 && !rep.missing_prerequisites.is_empty()) || args.ui)
+        && can_launch_gui_window(json_mode)
+    {
+        let mut form_preqs = rep.missing_prerequisites.clone();
+        if matches!(lang, Lang::En) {
+            let mut tmp = rep.clone();
+            localize_preflight_report_en(&mut tmp);
+            form_preqs = tmp.missing_prerequisites;
+        }
+        let store_cur = load_hardware_store().ok();
+        let active_name = store_cur
+            .as_ref()
+            .and_then(|s| s.active_profile.clone())
+            .unwrap_or_else(|| "default".into());
+        let current_profile = store_cur
+            .as_ref()
+            .and_then(|s| s.profiles.get(&active_name).cloned());
+
+        let form_req = FormRequest {
+            mode: FormMode::PrerequisitesAndHardware,
+            lang,
+            profile_name: active_name,
+            current_profile,
+            missing_hardware_fields: vec![],
+            missing_prerequisites: form_preqs,
+            context_label: Some(file.display().to_string()),
+        };
+        if let Ok((sub, resolved_hw)) = run_gui_form(form_req) {
+            let ctx_path = args
+                .context
+                .clone()
+                .unwrap_or_else(|| resolve_default_context_path(file, args.package_dir.as_deref()));
+            let base_req = LedgerUpdateRequest {
+                enclosure_state: sub.enclosure_state.clone(),
+                active_build_plate: resolved_hw.as_ref().map(|h| h.plate.bambu_bed_type.clone()),
+                print_intent: sub.print_intent.clone(),
+                tpu_external_spool: sub.tpu_external_spool.then_some(true),
+                nozzle_hrc: sub.nozzle_hrc,
+                today: args.today,
+                ..LedgerUpdateRequest::default()
+            };
+            let _ = update_print_context_ledger(&ctx_path, &base_req);
+            for d in &sub.drying {
+                let dreq = LedgerUpdateRequest {
+                    dry_key: Some(d.key.clone()),
+                    dry_date: d.dried_date.clone(),
+                    dry_temp_c: d.temp_c,
+                    dry_hours: d.hours,
+                    sealed_container: d.sealed_container,
+                    today: args.today,
+                    ..LedgerUpdateRequest::default()
+                };
+                let _ = update_print_context_ledger(&ctx_path, &dreq);
+            }
+            for c in &sub.calibrations {
+                let creq = LedgerUpdateRequest {
+                    cal_key: Some(c.key.clone()),
+                    cal_material_type: Some(c.material_type.clone()),
+                    cal_flow_ratio: c.flow_ratio,
+                    cal_pa_k: c.pa_k,
+                    cal_temp_c: c.temp_c,
+                    cal_mvs_mm3s: c.mvs_mm3s,
+                    cal_verified_physical: c.verified_physical,
+                    today: args.today,
+                    ..LedgerUpdateRequest::default()
+                };
+                let _ = update_print_context_ledger(&ctx_path, &creq);
+            }
+            let enc_override = sub.enclosure_state.as_deref().or(args.enclosure.as_deref());
+            let intent_override = sub.print_intent.as_deref().or(args.intent.as_deref());
+            let irn_override = sub
+                .ironing_scenario
+                .as_deref()
+                .or(args.ironing_scenario.as_deref());
+            let refreshed_opts = PreflightOptions {
+                track: preflight_track,
+                context_path: Some(&ctx_path),
+                package_dir: args.package_dir.as_deref(),
+                enclosure_state: enc_override,
+                print_intent: intent_override,
+                ironing_scenario: irn_override,
+                allow_uncalibrated_trial: args.allow_uncalibrated_trial
+                    || sub.allow_uncalibrated_trial,
+                ambient: explicit_ambient.clone(),
+                offline_ambient: args.offline,
+                today: args.today,
+            };
+            if let Ok(r2) = audit_3mf_preflight(file, &refreshed_opts) {
+                rep = r2;
+            }
+        }
+    }
+
     // Optional real Bambu Studio CLI verification when --with-cli/--with-gcode is explicitly requested
     let mut stage2_report: Option<Value> = None;
     let mut rt_only_report: Option<Value> = None;
@@ -2381,6 +2490,130 @@ fn run_cache(args: &CacheArgs, lang: Lang, json_mode: bool) -> ExecOutput {
 
 fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
     let t0 = Instant::now();
+
+    // Peek optional manifest hardware fields so manifest-driven builds resolve hardware without extra flags
+    let mut mf_printer: Option<String> = None;
+    let mut mf_hotend: Option<String> = None;
+    let mut mf_plate: Option<String> = None;
+    let mut mf_enclosure: Option<String> = None;
+    if let Some(ref mpath) = args.manifest
+        && let Ok(raw) = crate::io_util::read_bounded_utf8(mpath, 4 * 1024 * 1024)
+        && let Ok(mf) = serde_json::from_str::<BuildManifestFile>(&raw)
+    {
+        mf_printer = mf.printer;
+        mf_hotend = mf.hotend;
+        mf_plate = mf.plate.or(mf.bed_type);
+        mf_enclosure = mf.enclosure_state;
+    }
+
+    let hint_dir = args
+        .manifest
+        .as_deref()
+        .and_then(Path::parent)
+        .or_else(|| args.inputs.first().and_then(|p| p.parent()))
+        .filter(|p| !p.as_os_str().is_empty());
+
+    let hw_req = HardwareResolveRequest {
+        printer: args.printer.as_deref().or(mf_printer.as_deref()),
+        hotend: args.hotend.as_deref().or(mf_hotend.as_deref()),
+        plate: args.plate.as_deref().or(mf_plate.as_deref()),
+        nozzle_diameter_mm: args.nozzle_explicit.then_some(args.nozzle_diameter_mm),
+        enclosure_state: args.enclosure.as_deref().or(mf_enclosure.as_deref()),
+        profile_name: args.profile.as_deref(),
+        context_path: args.context.as_deref(),
+        project_hint_dir: hint_dir,
+    };
+
+    let hw = if args.ui && can_launch_gui_window(json_mode) {
+        let store_cur = load_hardware_store().ok();
+        let pname = args
+            .profile
+            .clone()
+            .or_else(|| store_cur.as_ref().and_then(|s| s.active_profile.clone()))
+            .unwrap_or_else(|| "default".into());
+        let current_profile = store_cur
+            .as_ref()
+            .and_then(|s| s.profiles.get(&pname).cloned());
+        let form_req = FormRequest {
+            mode: FormMode::HardwareOnly,
+            lang,
+            profile_name: pname,
+            current_profile,
+            missing_hardware_fields: vec![],
+            missing_prerequisites: vec![],
+            context_label: None,
+        };
+        match run_gui_form(form_req) {
+            Ok((_, Some(h))) => h,
+            Ok((_, None)) => {
+                return err_for_lang(
+                    "HARDWARE_SETUP_ABORTED",
+                    "hardware profile not selected in form",
+                    3,
+                    lang,
+                    json_mode,
+                );
+            }
+            Err(e) => return err_for_lang("HARDWARE_SETUP_ABORTED", &e, 3, lang, json_mode),
+        }
+    } else {
+        match resolve_hardware_profile(&hw_req) {
+            Ok(HardwareResolution::Resolved(h)) => *h,
+            Ok(HardwareResolution::NeedsSetup(missing)) => {
+                let pname = args.profile.as_deref().unwrap_or("default");
+                if can_launch_gui_window(json_mode) {
+                    let form_req = FormRequest {
+                        mode: FormMode::HardwareOnly,
+                        lang,
+                        profile_name: pname.to_string(),
+                        current_profile: None,
+                        missing_hardware_fields: missing.missing_fields.clone(),
+                        missing_prerequisites: vec![],
+                        context_label: None,
+                    };
+                    match run_gui_form(form_req) {
+                        Ok((_, Some(h))) => h,
+                        Ok((_, None)) => {
+                            return err_for_lang(
+                                "HARDWARE_SETUP_ABORTED",
+                                "hardware profile not selected in form",
+                                3,
+                                lang,
+                                json_mode,
+                            );
+                        }
+                        Err(e) => {
+                            return err_for_lang("HARDWARE_SETUP_ABORTED", &e, 3, lang, json_mode);
+                        }
+                    }
+                } else if !json_mode
+                    && std::io::stdin().is_terminal()
+                    && std::io::stderr().is_terminal()
+                {
+                    match run_interactive_hardware_wizard(pname, lang) {
+                        Ok(h) => h,
+                        Err(e) => {
+                            return err_for_lang("HARDWARE_SETUP_ABORTED", &e, 3, lang, json_mode);
+                        }
+                    }
+                } else if json_mode {
+                    return ExecOutput::ok_json(&missing_hardware_to_json(&missing, lang), 3);
+                } else {
+                    let color = stderr_allows_color();
+                    return ExecOutput {
+                        exit_code: 3,
+                        stdout: String::new(),
+                        stderr: format!(
+                            "{}\n",
+                            format_missing_hardware_text(&missing, lang, color)
+                        ),
+                    };
+                }
+            }
+            Err(e) => return err_for_lang("INVALID_ARGUMENT", &e, 1, lang, json_mode),
+        }
+    };
+
     let default_title = args
         .manifest
         .as_ref()
@@ -2400,25 +2633,36 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         })
         .unwrap_or_else(|| "m3f-build".into());
 
-    let opts = BuildOptions {
-        material: args.material.clone(),
-        stock_key: args.stock_key.clone(),
-        bed_type: args.bed_type.clone(),
-        nozzle_diameter_mm: args.nozzle_diameter_mm,
-        layer_height_mm: args.layer_height_mm,
-        wall_loops: args.wall_loops,
-        infill_pct: args.infill_pct,
-        infill_pattern: args.infill_pattern.clone(),
-        project_tag: args.project_tag.clone(),
-        title: args.title.clone().unwrap_or(default_title),
-        bed_width_mm: args.bed_width_mm,
-        bed_depth_mm: args.bed_depth_mm,
-        auto_brim: args.auto_brim,
-        auto_support: args.auto_support,
-        force_support: args.force_support,
-        verify_interop: args.verify_interop,
-        offline: args.offline,
-    };
+    let mut opts = BuildOptions::for_hardware(hw);
+    opts.material = args.material.clone();
+    opts.stock_key = args.stock_key.clone();
+    if args.bed_type_explicit {
+        opts.bed_type = args.bed_type.clone();
+    }
+    if args.nozzle_explicit {
+        opts.nozzle_diameter_mm = args.nozzle_diameter_mm;
+        if !args.layer_height_explicit {
+            opts.layer_height_mm = ((args.nozzle_diameter_mm * 0.50) * 100.0).round() / 100.0;
+        }
+    }
+    if args.layer_height_explicit {
+        opts.layer_height_mm = args.layer_height_mm;
+    }
+    opts.wall_loops = args.wall_loops;
+    opts.infill_pct = args.infill_pct;
+    opts.infill_pattern = args.infill_pattern.clone();
+    opts.project_tag = args.project_tag.clone();
+    opts.title = args.title.clone().unwrap_or(default_title);
+    if args.plate_size_explicit {
+        opts.bed_width_mm = args.bed_width_mm;
+        opts.bed_depth_mm = args.bed_depth_mm;
+    }
+    opts.step_tolerance_mm = args.step_tolerance_mm;
+    opts.auto_brim = args.auto_brim;
+    opts.auto_support = args.auto_support;
+    opts.force_support = args.force_support;
+    opts.verify_interop = args.verify_interop;
+    opts.offline = args.offline;
 
     let rep = match build_3mf_from_files(
         &args.inputs,
@@ -2505,7 +2749,21 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
 
     let f = &rep.filament;
     let p = &rep.process;
+    let hw = &rep.hardware;
     let bed_label = crate::cli::solve_ui::loc_plate(&p.bed_type, lang);
+    lines.push(kv_line(
+        lang.pick("硬件配置", "Hardware"),
+        &format!(
+            "{} · {} ({:.2} mm) · {} ({})",
+            paint(&hw.printer.model, "1", color),
+            hw.hotend.material.as_str(),
+            hw.hotend.diameter_mm,
+            bed_label,
+            hw.source
+        ),
+        lw,
+        color,
+    ));
     lines.push(kv_line(
         lang.pick("耗材与热床", "Filament"),
         &format!(
@@ -2751,6 +3009,45 @@ fn run_record(args: &RecordArgs, lang: Lang, json_mode: bool) -> ExecOutput {
 }
 
 fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
+    let mut args = args.clone();
+    // Apply hardware profile automatically when configured or explicitly passed!
+    let hw_req = HardwareResolveRequest {
+        printer: args.printer.as_deref(),
+        hotend: args.hotend.as_deref(),
+        plate: args.plate.as_deref(),
+        nozzle_diameter_mm: args.nozzle_explicit.then_some(args.nozzle_diameter_mm),
+        enclosure_state: args
+            .enclosure_explicit
+            .then_some(args.enclosure_state.as_str()),
+        profile_name: args.profile.as_deref(),
+        context_path: args.context.as_deref(),
+        project_hint_dir: None,
+    };
+    let resolved_hw = match resolve_hardware_profile(&hw_req) {
+        Ok(HardwareResolution::Resolved(h)) => {
+            if !args.bed_type_explicit {
+                args.bed_type = h.plate.physics_plate_id.clone();
+            }
+            if !args.nozzle_explicit {
+                args.nozzle_diameter_mm = h.hotend.diameter_mm;
+            }
+            if !args.enclosure_explicit {
+                args.enclosure_state = h.enclosure_state.clone();
+            }
+            Some(*h)
+        }
+        Ok(HardwareResolution::NeedsSetup(_)) => None,
+        Err(e) => return err_for_lang("INVALID_ARGUMENT", &e, 1, lang, json_mode),
+    };
+    let kinematics_str = resolved_hw
+        .as_ref()
+        .map(|h| h.printer.kinematics.as_physics_str())
+        .unwrap_or("corexy");
+    let max_accel_cap = resolved_hw
+        .as_ref()
+        .map(|h| h.printer.max_accel_mm_s2)
+        .unwrap_or(20_000.0);
+
     let amb = if args.offline || args.solver != "ambient" {
         AmbientEnvironment::nominal()
     } else {
@@ -2770,6 +3067,81 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             solve_initial_layer_flow(&p)
                 .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
         }
+        "bottom-fusion" | "bottom" => {
+            let mut p = BottomFusionParams::defaults_for(&args.material, &args.bed_type);
+            p.nozzle_diameter_mm = args.nozzle_diameter_mm;
+            p.initial_layer_height_mm = args.layer_height_mm;
+            p.initial_layer_line_width_mm = args.line_width_mm.max(args.layer_height_mm + 0.1);
+            p.initial_layer_speed_mm_s = args.speed_mm_s.clamp(15.0, 50.0);
+            p.initial_layer_infill_speed_mm_s = (args.speed_mm_s * 1.15).clamp(25.0, 60.0);
+            p.filament_flow_ratio = Some(args.flow_ratio);
+            p.ambient = Some(&amb);
+            solve_bottom_fusion_budget(&p)
+                .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
+        }
+        "vlh-smooth" | "smooth-vlh" => (|| -> Result<Value, String> {
+            let z_max = args.height_mm.max(4.0);
+            let mut p =
+                VlhSmoothingParams::defaults_for(&args.material, args.nozzle_diameter_mm, z_max);
+            p.bed_type = &args.bed_type;
+            p.base_layer_height_mm = args.layer_height_mm;
+            p.initial_layer_height_mm = args.layer_height_mm;
+            p.base_outer_wall_speed_mm_s = if args.speed_mm_s >= 30.0 {
+                args.speed_mm_s
+            } else {
+                45.0
+            };
+            if let Some(ref spec) = args.bands_spec {
+                for item in spec.split(',') {
+                    let t = item.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let cols: Vec<&str> = t.split(':').collect();
+                    if cols.len() < 3 {
+                        return Err(format!(
+                            "invalid --bands entry {t:?}; expected min_z:max_z:layer_h[:locked]"
+                        ));
+                    }
+                    let min_z: f64 = cols[0]
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid min_z in --bands: {}", cols[0]))?;
+                    let max_z: f64 = cols[1]
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid max_z in --bands: {}", cols[1]))?;
+                    let lh_t: f64 = cols[2]
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid layer_h in --bands: {}", cols[2]))?;
+                    let locked = cols.get(3).is_some_and(|f| {
+                        matches!(
+                            f.trim().to_ascii_lowercase().as_str(),
+                            "1" | "true" | "locked" | "lock"
+                        )
+                    });
+                    p.bands.push(VlhTargetBand {
+                        min_z_mm: min_z,
+                        max_z_mm: max_z,
+                        target_layer_height_mm: lh_t,
+                        locked,
+                        label: "cli_band".into(),
+                    });
+                }
+            } else {
+                let fine_h = (args.layer_height_mm * 0.60).clamp(0.10, args.layer_height_mm - 0.04);
+                p.bands.push(VlhTargetBand {
+                    min_z_mm: (z_max * 0.20).max(0.60),
+                    max_z_mm: (z_max * 0.75).max(2.0),
+                    target_layer_height_mm: (fine_h * 100.0).round() / 100.0,
+                    locked: false,
+                    label: "default_fine_band".into(),
+                });
+            }
+            let rep = solve_vlh_smooth_curve(&p)?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        })(),
         "bridge" => solve_bridge_physics(
             &args.material,
             args.nozzle_diameter_mm,
@@ -2881,9 +3253,21 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         })(),
         "speed" | "safe-speed" => {
             let mut p = SafeSpeedParams::defaults_for(&args.material);
+            p.nozzle_diameter_mm = args.nozzle_diameter_mm;
             p.layer_height_mm = args.layer_height_mm;
             p.outer_wall_line_width_mm = args.line_width_mm;
             p.bed_type = &args.bed_type;
+            p.machine_kinematics = kinematics_str;
+            if let Some(ref hw) = resolved_hw {
+                let bore_scale = (hw.hotend.diameter_mm / 0.40).powi(2);
+                if let Ok(spec) =
+                    crate::physics::mechanics_speed::get_safe_speed_material_spec(&args.material)
+                {
+                    let mat_cap = spec.mvs_mm3s * bore_scale;
+                    p.max_volumetric_speed_mm3s =
+                        Some(mat_cap.min(hw.hotend.max_volumetric_flow_mm3s).max(1.5));
+                }
+            }
             p.ambient = Some(&amb);
             solve_safe_speed_budget(&p)
                 .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
@@ -2932,9 +3316,9 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 0.0,
                 0.35,
                 200.0,
-                5000.0,
+                5000.0_f64.min(max_accel_cap),
                 0.4,
-                "corexy",
+                kinematics_str,
                 "no_brim",
                 0.0,
                 0.10,
@@ -3051,9 +3435,13 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             const KNOWN_SOLVERS: &[&str] = &[
                 "initial-layer-flow",
                 "ilf",
+                "bottom-fusion",
+                "bottom",
                 "bridge",
                 "vlh-safe-speed",
                 "vlh",
+                "vlh-smooth",
+                "smooth-vlh",
                 "overhang-cooling",
                 "overhang",
                 "interlayer-adhesion",
@@ -3116,5 +3504,432 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             }
         }
         Err(e) => err_for_lang("SOLVER_ERROR", &e, 1, lang, json_mode),
+    }
+}
+
+fn run_hardware_setup(profile: &str, use_tui: bool, lang: Lang, json_mode: bool) -> ExecOutput {
+    if json_mode {
+        return ExecOutput::err(
+            "NON_INTERACTIVE",
+            lang.pick(
+                "交互向导不支持 --json; 请使用 `m3f hardware set --printer <id> --hotend <id> --plate <id> --json`",
+                "Interactive setup is unavailable with --json; use `m3f hardware set --printer <id> --hotend <id> --plate <id> --json`",
+            ),
+            1,
+            true,
+        );
+    }
+    if !use_tui && can_launch_gui_window(json_mode) {
+        let store_cur = load_hardware_store().ok();
+        let current_profile = store_cur
+            .as_ref()
+            .and_then(|s| s.profiles.get(profile).cloned());
+        let form_req = FormRequest {
+            mode: FormMode::HardwareOnly,
+            lang,
+            profile_name: profile.to_string(),
+            current_profile,
+            missing_hardware_fields: vec![],
+            missing_prerequisites: vec![],
+            context_label: None,
+        };
+        return match run_gui_form(form_req) {
+            Ok((_, Some(hw))) => {
+                let color = stdout_allows_color();
+                let mut lines = header_lines(
+                    lang.pick("硬件配置已保存", "Hardware Profile Saved"),
+                    &hw.printer.model,
+                    Some(&paint(lang.pick("✓ 已保存", "✓ SAVED"), "1;32", color)),
+                    color,
+                    lang,
+                );
+                lines.push(format_hardware_summary(&hw, lang, color));
+                lines.push(String::new());
+                ExecOutput::ok_text(lines.join("\n"))
+            }
+            Ok((_, None)) => ExecOutput::ok_text(String::new()),
+            Err(e) => err_for_lang("HARDWARE_SETUP_ERROR", &e, 1, lang, false),
+        };
+    }
+    match run_interactive_hardware_wizard(profile, lang) {
+        Ok(_) => ExecOutput::ok_text(String::new()),
+        Err(e) => err_for_lang("HARDWARE_SETUP_ERROR", &e, 1, lang, false),
+    }
+}
+
+fn run_hardware(args: &HardwareArgs, lang: Lang, json_mode: bool) -> ExecOutput {
+    match &args.action {
+        HardwareAction::Setup { profile, use_tui } => {
+            run_hardware_setup(profile, *use_tui, lang, json_mode)
+        }
+        HardwareAction::List {
+            printers,
+            hotends,
+            plates,
+        } => {
+            let store = match load_hardware_store() {
+                Ok(s) => s,
+                Err(e) => return err_for_lang("CONFIG_READ_ERROR", &e, 1, lang, json_mode),
+            };
+            let mut all_p = store.custom_printers;
+            all_p.extend(builtin_printers());
+            let mut all_h = store.custom_hotends;
+            all_h.extend(builtin_hotends());
+            let mut all_pl = store.custom_plates;
+            all_pl.extend(builtin_plates());
+
+            if json_mode {
+                let mut obj = serde_json::Map::new();
+                obj.insert("ok".into(), json!(true));
+                if *printers {
+                    obj.insert("printers".into(), json!(all_p));
+                }
+                if *hotends {
+                    obj.insert("hotends".into(), json!(all_h));
+                }
+                if *plates {
+                    obj.insert("plates".into(), json!(all_pl));
+                }
+                return ExecOutput::ok_json(&Value::Object(obj), 0);
+            }
+            let color = stdout_allows_color();
+            let right = format!(
+                "{} {} · {} {} · {} {}",
+                all_p.len(),
+                lang.pick("机型", "printers"),
+                all_h.len(),
+                lang.pick("热端", "hotends"),
+                all_pl.len(),
+                lang.pick("打印板", "plates")
+            );
+            let mut lines = header_lines(
+                lang.pick("内置精确硬件参数库", "Verified Hardware Spec Catalog"),
+                &right,
+                None,
+                color,
+                lang,
+            );
+            if *printers {
+                lines.push(section_heading(
+                    lang.pick("打印机机型 (--printer)", "Printers (--printer)"),
+                    color,
+                ));
+                for p in &all_p {
+                    lines.push(format!(
+                        "    {}  {}  ({:.0}×{:.0}×{:.0} mm · {:.0}°C/{:.0}°C · {:.0} mm/s²)",
+                        paint(&pad_end_display(&p.id, 18), "36", color),
+                        paint(&pad_end_display(&p.model, 22), "1", color),
+                        p.build_volume_mm[0],
+                        p.build_volume_mm[1],
+                        p.build_volume_mm[2],
+                        p.max_nozzle_temp_c,
+                        p.max_bed_temp_c,
+                        p.max_accel_mm_s2,
+                    ));
+                }
+                lines.push(String::new());
+            }
+            if *hotends {
+                lines.push(section_heading(
+                    lang.pick("热端与喷嘴 (--hotend)", "Hotends & Nozzles (--hotend)"),
+                    color,
+                ));
+                for h in &all_h {
+                    let cf = if h.abrasive_safe {
+                        paint("CF✓", "32", color)
+                    } else {
+                        paint(lang.pick("禁碳纤", "no-CF"), "33", color)
+                    };
+                    lines.push(format!(
+                        "    {}  {:.1}mm · {:<18} · {:>3.0} W/m·K · {:>2.0} mm³/s · {cf}",
+                        paint(&pad_end_display(&h.id, 28), "36", color),
+                        h.diameter_mm,
+                        h.hardness_label,
+                        h.thermal_conductivity_w_mk,
+                        h.max_volumetric_flow_mm3s,
+                    ));
+                }
+                lines.push(String::new());
+            }
+            if *plates {
+                lines.push(section_heading(
+                    lang.pick("打印板 (--plate)", "Build Plates (--plate)"),
+                    color,
+                ));
+                let is_zh = matches!(lang, Lang::Zh);
+                let name_col_w = all_pl
+                    .iter()
+                    .map(|pl| crate::i18n::display_width(pl.display_name(is_zh)))
+                    .max()
+                    .unwrap_or(22)
+                    .max(22);
+                let max_lbl = lang.pick("最高", "max");
+                for pl in &all_pl {
+                    let name = pl.display_name(is_zh);
+                    lines.push(format!(
+                        "    {}  {}  ({max_lbl} {:.0}°C · Rz {:.3}mm)",
+                        paint(&pad_end_display(&pl.id, 22), "36", color),
+                        paint(&pad_end_display(name, name_col_w), "1", color),
+                        pl.max_bed_temp_c,
+                        pl.rz_mm,
+                    ));
+                }
+                lines.push(String::new());
+            }
+            lines.push(neutral_line(
+                lang.pick(
+                    "交互配置: m3f init · 一行保存: m3f hardware set --printer <id> --hotend <id> --plate <id>",
+                    "Guided setup: m3f init · One-liner: m3f hardware set --printer <id> --hotend <id> --plate <id>",
+                ),
+                color,
+            ));
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        HardwareAction::Show { profile } => {
+            let store = match load_hardware_store() {
+                Ok(s) => s,
+                Err(e) => return err_for_lang("CONFIG_READ_ERROR", &e, 1, lang, json_mode),
+            };
+            let cfg_path = hardware_config_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let req = HardwareResolveRequest {
+                profile_name: profile.as_deref(),
+                ..HardwareResolveRequest::default()
+            };
+            match resolve_hardware_profile(&req) {
+                Ok(HardwareResolution::Resolved(hw)) => {
+                    if json_mode {
+                        return ExecOutput::ok_json(
+                            &json!({
+                                "ok": true,
+                                "configured": true,
+                                "active_profile": store.active_profile,
+                                "profiles": store.profiles,
+                                "config_path": cfg_path,
+                                "resolved": hw,
+                            }),
+                            0,
+                        );
+                    }
+                    let color = stdout_allows_color();
+                    let mut lines = header_lines(
+                        lang.pick("当前硬件配置", "Active Hardware Profile"),
+                        &hw.printer.model,
+                        Some(&paint(&hw.printer.model, "36", color)),
+                        color,
+                        lang,
+                    );
+                    lines.push(format_hardware_summary(&hw, lang, color));
+                    lines.push(String::new());
+                    lines.push(neutral_line(&cfg_path, color));
+                    lines.push(String::new());
+                    ExecOutput::ok_text(lines.join("\n"))
+                }
+                Ok(HardwareResolution::NeedsSetup(missing)) => {
+                    if json_mode {
+                        return ExecOutput::ok_json(
+                            &json!({
+                                "ok": true,
+                                "configured": false,
+                                "active_profile": store.active_profile,
+                                "profiles": store.profiles,
+                                "config_path": cfg_path,
+                                "missing": missing,
+                            }),
+                            0,
+                        );
+                    }
+                    let color = stdout_allows_color();
+                    let mut lines = header_lines(
+                        lang.pick("当前硬件配置", "Active Hardware Profile"),
+                        lang.pick("未配置", "UNCONFIGURED"),
+                        Some(&paint(lang.pick("未配置", "UNCONFIGURED"), "33", color)),
+                        color,
+                        lang,
+                    );
+                    lines.push(format_missing_hardware_text(&missing, lang, color));
+                    lines.push(String::new());
+                    ExecOutput::ok_text(lines.join("\n"))
+                }
+                Err(e) => err_for_lang("INVALID_ARGUMENT", &e, 1, lang, json_mode),
+            }
+        }
+        HardwareAction::Set {
+            profile,
+            printer,
+            hotend,
+            plate,
+            enclosure,
+        } => {
+            let mut store = match load_hardware_store() {
+                Ok(s) => s,
+                Err(e) => return err_for_lang("CONFIG_READ_ERROR", &e, 1, lang, json_mode),
+            };
+            let Some(p_spec) = find_printer(printer, &store.custom_printers) else {
+                return err_for_lang(
+                    "INVALID_ARGUMENT",
+                    &format!("unknown printer '{printer}'; run `m3f hardware list --printers`"),
+                    1,
+                    lang,
+                    json_mode,
+                );
+            };
+            let Some(h_spec) = find_hotend(hotend, &store.custom_hotends) else {
+                return err_for_lang(
+                    "INVALID_ARGUMENT",
+                    &format!("unknown hotend '{hotend}'; run `m3f hardware list --hotends`"),
+                    1,
+                    lang,
+                    json_mode,
+                );
+            };
+            let Some(pl_spec) = find_plate(plate, &store.custom_plates) else {
+                return err_for_lang(
+                    "INVALID_ARGUMENT",
+                    &format!("unknown plate '{plate}'; run `m3f hardware list --plates`"),
+                    1,
+                    lang,
+                    json_mode,
+                );
+            };
+            let enc_val = enclosure
+                .clone()
+                .unwrap_or_else(|| p_spec.default_enclosure_state.clone());
+            store.profiles.insert(
+                profile.clone(),
+                SavedHardwareProfile {
+                    printer_id: p_spec.id.clone(),
+                    hotend_id: h_spec.id.clone(),
+                    plate_id: pl_spec.id.clone(),
+                    enclosure_state: Some(enc_val.clone()),
+                    notes: String::new(),
+                },
+            );
+            store.active_profile = Some(profile.clone());
+            let saved_path = match save_hardware_store(&store) {
+                Ok(p) => p,
+                Err(e) => return err_for_lang("CONFIG_WRITE_ERROR", &e, 1, lang, json_mode),
+            };
+            let resolved = crate::hardware::ResolvedHardware {
+                printer: p_spec,
+                hotend: h_spec,
+                plate: pl_spec,
+                enclosure_state: enc_val,
+                source: format!("active_profile:{profile}"),
+            };
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "profile": profile,
+                        "config_path": saved_path.display().to_string(),
+                        "hardware": resolved,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let mut lines = header_lines(
+                lang.pick("硬件配置已保存", "Hardware Profile Saved"),
+                profile,
+                Some(&paint(lang.pick("✓ 已保存", "✓ SAVED"), "1;32", color)),
+                color,
+                lang,
+            );
+            lines.push(format_hardware_summary(&resolved, lang, color));
+            lines.push(String::new());
+            lines.push(neutral_line(&saved_path.display().to_string(), color));
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        HardwareAction::Use { profile } => {
+            let mut store = match load_hardware_store() {
+                Ok(s) => s,
+                Err(e) => return err_for_lang("CONFIG_READ_ERROR", &e, 1, lang, json_mode),
+            };
+            if !store.profiles.contains_key(profile) {
+                return err_for_lang(
+                    "INVALID_ARGUMENT",
+                    &format!("hardware profile '{profile}' does not exist"),
+                    1,
+                    lang,
+                    json_mode,
+                );
+            }
+            store.active_profile = Some(profile.clone());
+            let saved_path = match save_hardware_store(&store) {
+                Ok(p) => p,
+                Err(e) => return err_for_lang("CONFIG_WRITE_ERROR", &e, 1, lang, json_mode),
+            };
+            if json_mode {
+                ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "active_profile": profile,
+                        "config_path": saved_path.display().to_string(),
+                    }),
+                    0,
+                )
+            } else {
+                let color = stdout_allows_color();
+                ExecOutput::ok_text(format!(
+                    "{}\n",
+                    ok_line(
+                        &match lang {
+                            Lang::Zh => format!("已切换默认硬件配置为: {profile}"),
+                            Lang::En => format!("Switched active hardware profile to: {profile}"),
+                        },
+                        color
+                    )
+                ))
+            }
+        }
+        HardwareAction::Delete { profile } => {
+            let mut store = match load_hardware_store() {
+                Ok(s) => s,
+                Err(e) => return err_for_lang("CONFIG_READ_ERROR", &e, 1, lang, json_mode),
+            };
+            if store.profiles.remove(profile).is_none() {
+                return err_for_lang(
+                    "INVALID_ARGUMENT",
+                    &format!("hardware profile '{profile}' does not exist"),
+                    1,
+                    lang,
+                    json_mode,
+                );
+            }
+            if store.active_profile.as_deref() == Some(profile.as_str()) {
+                store.active_profile = store.profiles.keys().next().cloned();
+            }
+            let saved_path = match save_hardware_store(&store) {
+                Ok(p) => p,
+                Err(e) => return err_for_lang("CONFIG_WRITE_ERROR", &e, 1, lang, json_mode),
+            };
+            if json_mode {
+                ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "deleted": profile,
+                        "active_profile": store.active_profile,
+                        "config_path": saved_path.display().to_string(),
+                    }),
+                    0,
+                )
+            } else {
+                let color = stdout_allows_color();
+                ExecOutput::ok_text(format!(
+                    "{}\n",
+                    ok_line(
+                        &match lang {
+                            Lang::Zh => format!("已删除硬件配置: {profile}"),
+                            Lang::En => format!("Deleted hardware profile: {profile}"),
+                        },
+                        color
+                    )
+                ))
+            }
+        }
     }
 }

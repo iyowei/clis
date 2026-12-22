@@ -6,14 +6,14 @@
 
 100% 纯 Rust 原生实现的 3MF 建模生成、规范校验、FDM 工艺审计与物理求解 CLI (免 Python、零 C++ `lib3mf`、内存安全)。
 
-在单一原生二进制中构成「生成 (`m3f build`) <-> 审查 (`m3f audit` / `m3f interop`)」的黑白闭环: 分析 STL/3MF 几何并结合内置闭式 FDM 物理引擎自动推导最优工艺参数、排盘并生成 Shapr3D 与 Bambu Studio 双端兼容 3MF, 落盘前自动严检互通与流形; 同时提供 34 大工程门禁 (160+ 子门禁) 单文件与多文件多核并行批量审计、有界缓存有效期治理 (`m3f cache`), 以及可选的 Bambu Studio 真实切片 G-code 与配置往返校验, 在 macOS、Linux 与 Windows 上保持一致体验。
+在单一原生二进制中构成「生成 (`m3f build`) <-> 审查 (`m3f audit` / `m3f interop`)」的黑白闭环: 直接解析 `.step`/`.stp`/`.stl`/`.3mf` 几何并结合远程校验沉淀的真实打印机/热端/打印板硬件库与内置闭式 FDM 物理引擎自动推导最优工艺参数、排盘并生成 Shapr3D 与 Bambu Studio 双端兼容 3MF, 落盘前自动严检互通与流形; 交互态下需要前置硬件或工艺信息时自动弹出无废弃 API 的本地配置窗体 (亦可随时用 `m3f setup` / `m3f config` 调出更新), `--json` 与 CI 无头环境绝不弹窗阻塞; 同时提供 34 大工程门禁 (160+ 子门禁) 单文件与多文件多核并行批量审计、有界缓存有效期治理 (`m3f cache`), 以及可选的 Bambu Studio 真实切片 G-code 与配置往返校验, 在 macOS、Linux 与 Windows 上保持一致体验。
 
 ## 分层依赖说明
 
-| 能力层级                    | 覆盖子命令                                                                                                                | 外部依赖                                                                               | 缺失策略                                                        |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| **内置原生引擎 (开箱即用)** | `build`、`audit` (静态与前置体检)、`interop`、`solve`、`record`、`materials`、`cache`、`doctor`、`lang`、`receipt verify` | **无** (纯 Rust 原生单二进制, 零 Python、零 Node/Bun、零 C++ `lib3mf`、零第三方动态库) | macOS / Linux / Windows 开箱即用                                |
-| **可选真实切片核验**        | `audit --with-cli`、`roundtrip`、`receipt verify --check-slicer-version`                                                  | **Bambu Studio CLI** (`bambu-studio` / `BambuStudio`)                                  | 未安装时显式报错 (`SLICER_NOT_FOUND`, 退出码 `4`, 绝不静默跳过) |
+| 能力层级                    | 覆盖子命令                                                                                                                                                             | 外部依赖                                                                               | 缺失策略                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| **内置原生引擎 (开箱即用)** | `setup`、`hardware`、`build` (`.step`/`.stl`/`.3mf`)、`audit` (静态与前置体检)、`interop`、`solve`、`record`、`materials`、`cache`、`doctor`、`lang`、`receipt verify` | **无** (纯 Rust 原生单二进制, 零 Python、零 Node/Bun、零 C++ `lib3mf`、零第三方动态库) | macOS / Linux / Windows 开箱即用                                |
+| **可选真实切片核验**        | `audit --with-cli`、`roundtrip`、`receipt verify --check-slicer-version`                                                                                               | **Bambu Studio CLI** (`bambu-studio` / `BambuStudio`)                                  | 未安装时显式报错 (`SLICER_NOT_FOUND`, 退出码 `4`, 绝不静默跳过) |
 
 随时运行 `m3f doctor` 或 `m3f doctor --json` 查看引擎健康状态、缓存空间与有效期, 以及 Bambu Studio 切片器就绪度。
 
@@ -74,9 +74,14 @@ cargo build --release -p m3f
 m3f doctor
 m3f doctor --json
 
-# 2. 分析 STL/3MF 几何并用最优工艺生成双端兼容 3MF (落盘前自动自检)
-m3f build part_a.stl part_b.stl -o assembly.bambu.3mf --stock titan_gray_petg_cf --project-tag demo
-m3f build part_a.stl --dry-run --json
+# 1b. 配置打印机、热端/喷嘴与打印板 (弹出交互窗体并永久保存, 随时可再次调出更新)
+m3f setup
+m3f hardware list
+m3f hardware set --printer bambu_p2s --hotend bambu_tungsten_carbide_04 --plate engineering_plate
+
+# 2. 分析 STEP/STL/3MF 几何并用最优工艺生成双端兼容 3MF (落盘前自动自检)
+m3f build part_a.step part_b.stl -o assembly.bambu.3mf --stock titan_gray_petg_cf --project-tag demo
+m3f build part_a.step --dry-run --json
 
 # 3. 校验 3MF 规范、OPC 关系与水密流形 (支持多文件多核并行)
 m3f interop model.bambu.3mf --json
@@ -118,32 +123,36 @@ m3f materials --json
 
 ## 子命令与全局选项
 
-| 命令                              | 说明                                                                                                                                                                                                                                                                                                      |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `m3f audit <file.3mf...>`         | 执行打印前置体检或严格生产静态/真切审计 (支持多文件并行批量扫描, `--track`、`--package`、`--profile`、`--policy-json`、`--ambient-json`、`--with-cli`、`--roundtrip`、`--plates`、`--cache-ttl`、`--write-receipt`)                                                                                       |
-| `m3f build <model...>`            | 分析 `.stl`/`.3mf` 几何 (或 `--manifest <spec.json>`), 由物理引擎自动综合最优工艺参数并多盘排布, 生成 Shapr3D + Bambu 双端兼容 3MF 且落盘前自动严检 (`--dry-run`、`--stock`、`--material`、`--bed-type`、`--project-tag`)                                                                                 |
-| `m3f interop <file.3mf...>`       | 纯 Rust 3MF Core 1.3、Production UUID、OPC 关系、XXE/ZIP 炸弹防护与网格流形校验 (支持多文件并行批量校验)                                                                                                                                                                                                  |
-| `m3f cache [动作]`                | 查看缓存占用与策略、轻松调整有效期 (`cache ttl 14d` / `12小时` / `never` / `default`) 与空间上限 (`cache max-size 1GB`) 或清理 (`cache clean [--expired-only]`)                                                                                                                                           |
-| `m3f roundtrip <file.3mf>`        | 校验 Bambu Studio CLI 打开再导出后的 `project_settings.config` 配置往返保真度                                                                                                                                                                                                                             |
-| `m3f receipt verify <3mf> <json>` | 校验 `slice_audit.json` 回执的 SHA-256、门禁快照、分档与可选切片器版本                                                                                                                                                                                                                                    |
-| `m3f solve <solver>`              | 闭式 FDM 物理求解器: `initial-layer-flow` (`ilf`)、`bridge`、`vlh-safe-speed` (`vlh`)、`overhang-cooling` (`overhang`)、`interlayer-adhesion` (`adhesion`)、`safe-speed` (`speed`)、`scarf-seam` (`scarf`)、`warping`、`tipping`、`delamination`、`buildup` (`anti-buildup`)、`chamber`、`hdt`、`ambient` |
-| `m3f record`                      | 原子更新耗材烘干、流量/PA 校准、自定义 TDS 与车间上下文账本                                                                                                                                                                                                                                               |
-| `m3f materials`                   | 列出内置耗材热力学/流变参数、热床面板与实库耗材目录                                                                                                                                                                                                                                                       |
-| `m3f doctor`                      | 诊断纯 Rust 运行状态、路径、环境变量与 Bambu Studio CLI 可用性                                                                                                                                                                                                                                            |
-| `m3f lang [zh\|en\|system]`       | 查看或持久化保存显示语言偏好                                                                                                                                                                                                                                                                              |
+| 命令                                    | 说明                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `m3f setup` / `config` / `init`         | 弹出本地交互配置窗体 (`--tui` 走终端向导) 配置并持久化打印机、热端/喷嘴、打印板、机箱与前置校准参数                                                                                                                                                                                                                    |
+| `m3f hardware <list\|show\|set\|reset>` | 查看远程校验沉淀的打印机/热端/打印板硬件库, 或无窗体命令行直接设置/重置当前硬件配置                                                                                                                                                                                                                                    |
+| `m3f audit <file.3mf...>`               | 执行打印前置体检或严格生产静态/真切审计 (交互态缺前置前提时自动弹出配置窗体确认后无缝继续, `--ui` 强制弹窗; 支持多文件并行批量扫描, `--track`、`--package`、`--profile`、`--policy-json`、`--ambient-json`、`--with-cli`、`--roundtrip`、`--plates`、`--cache-ttl`、`--write-receipt`)                                 |
+| `m3f build <model...>`                  | 分析 `.step`/`.stp`/`.stl`/`.3mf` 几何 (或 `--manifest <spec.json>`), 由物理引擎与当前硬件档案自动综合最优工艺参数并多盘排布, 生成 Shapr3D + Bambu 双端兼容 3MF 且落盘前自动严检 (`--dry-run`、`--step-tolerance`、`--printer`、`--hotend`、`--plate`、`--ui`、`--stock`、`--material`、`--bed-type`、`--project-tag`) |
+| `m3f interop <file.3mf...>`             | 纯 Rust 3MF Core 1.3、Production UUID、OPC 关系、XXE/ZIP 炸弹防护与网格流形校验 (支持多文件并行批量校验)                                                                                                                                                                                                               |
+| `m3f cache [动作]`                      | 查看缓存占用与策略、轻松调整有效期 (`cache ttl 14d` / `12小时` / `never` / `default`) 与空间上限 (`cache max-size 1GB`) 或清理 (`cache clean [--expired-only]`)                                                                                                                                                        |
+| `m3f roundtrip <file.3mf>`              | 校验 Bambu Studio CLI 打开再导出后的 `project_settings.config` 配置往返保真度                                                                                                                                                                                                                                          |
+| `m3f receipt verify <3mf> <json>`       | 校验 `slice_audit.json` 回执的 SHA-256、门禁快照、分档与可选切片器版本                                                                                                                                                                                                                                                 |
+| `m3f solve <solver>`                    | 闭式 FDM 物理求解器: `initial-layer-flow` (`ilf`)、`bridge`、`vlh-safe-speed` (`vlh`)、`overhang-cooling` (`overhang`)、`interlayer-adhesion` (`adhesion`)、`safe-speed` (`speed`)、`scarf-seam` (`scarf`)、`warping`、`tipping`、`delamination`、`buildup` (`anti-buildup`)、`chamber`、`hdt`、`ambient`              |
+| `m3f record`                            | 原子更新耗材烘干、流量/PA 校准、自定义 TDS 与车间上下文账本                                                                                                                                                                                                                                                            |
+| `m3f materials`                         | 列出内置耗材热力学/流变参数、热床面板与实库耗材目录                                                                                                                                                                                                                                                                    |
+| `m3f doctor`                            | 诊断纯 Rust 运行状态、路径、环境变量与 Bambu Studio CLI 可用性                                                                                                                                                                                                                                                         |
+| `m3f lang [zh\|en\|system]`             | 查看或持久化保存显示语言偏好                                                                                                                                                                                                                                                                                           |
 
 **全局选项**: `--json`、`--lang <zh|en|system>`、`-j, --jobs <N>` (`0`=自动, `1`=串行逐字节一致)、`-V, --version`、`-h, --help`。
 
 ## 环境变量
 
-| 环境变量           | 作用                                                                                                 |
-| ------------------ | ---------------------------------------------------------------------------------------------------- |
-| `M3F_LANG`         | 语言覆盖 (`zh`、`en`、`system`; 优先级: `--lang` > `M3F_LANG` > `CLIS_LANG` > 已保存配置 > 系统语言) |
-| `M3F_SLICER_BIN`   | 显式覆盖 Bambu Studio CLI 可执行文件路径 (优先于系统默认安装路径)                                    |
-| `M3F_CACHE_DIR`    | 覆盖切片缓存目录                                                                                     |
-| `M3F_CACHE_TTL`    | 覆盖切片缓存有效期 (如 `30m`、`12h`、`7d`、`7天`、`never`; 可被 `--cache-ttl` 覆盖)                  |
-| `M3F_CACHE_MAX_MB` | 覆盖切片缓存空间上限 (MB, 默认 `512`, `0` = 不限)                                                    |
-| `NO_COLOR`         | 设置后彻底禁用终端 ANSI 颜色转义                                                                     |
+| 环境变量              | 作用                                                                                                 |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `M3F_LANG`            | 语言覆盖 (`zh`、`en`、`system`; 优先级: `--lang` > `M3F_LANG` > `CLIS_LANG` > 已保存配置 > 系统语言) |
+| `M3F_SLICER_BIN`      | 显式覆盖 Bambu Studio CLI 可执行文件路径 (优先于系统默认安装路径)                                    |
+| `M3F_CACHE_DIR`       | 覆盖切片缓存目录                                                                                     |
+| `M3F_CACHE_TTL`       | 覆盖切片缓存有效期 (如 `30m`、`12h`、`7d`、`7天`、`never`; 可被 `--cache-ttl` 覆盖)                  |
+| `M3F_CACHE_MAX_MB`    | 覆盖切片缓存空间上限 (MB, 默认 `512`, `0` = 不限)                                                    |
+| `M3F_HARDWARE_CONFIG` | 覆盖持久化硬件档案 JSON 路径 (默认 `~/.config/m3f/hardware.json`)                                    |
+| `M3F_NO_GUI`          | 禁用交互配置弹窗 (自动回退终端向导或按 fail-closed 返回退出码 `3`)                                   |
+| `NO_COLOR`            | 设置后彻底禁用终端 ANSI 颜色转义                                                                     |
 
 ## 退出码
 

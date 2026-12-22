@@ -14,6 +14,10 @@ use crate::cli::ui::suggest_closest;
 use crate::i18n::{Lang, LangPref, resolve_lang};
 
 const KNOWN_SUBCOMMANDS: &[&str] = &[
+    "init",
+    "setup",
+    "config",
+    "hardware",
     "audit",
     "build",
     "interop",
@@ -107,6 +111,45 @@ pub enum Command {
     Cache(CacheArgs),
     Record(RecordArgs),
     Solve(SolveArgs),
+    Init {
+        profile: String,
+        use_tui: bool,
+    },
+    Hardware(HardwareArgs),
+}
+
+#[derive(Debug, Clone)]
+pub enum HardwareAction {
+    Show {
+        profile: Option<String>,
+    },
+    List {
+        printers: bool,
+        hotends: bool,
+        plates: bool,
+    },
+    Setup {
+        profile: String,
+        use_tui: bool,
+    },
+    Set {
+        profile: String,
+        printer: String,
+        hotend: String,
+        plate: String,
+        enclosure: Option<String>,
+    },
+    Use {
+        profile: String,
+    },
+    Delete {
+        profile: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct HardwareArgs {
+    pub action: HardwareAction,
 }
 
 #[derive(Debug, Clone)]
@@ -132,11 +175,20 @@ pub struct BuildArgs {
     pub manifest: Option<PathBuf>,
     pub output: Option<PathBuf>,
     pub template: Option<PathBuf>,
+    pub printer: Option<String>,
+    pub hotend: Option<String>,
+    pub plate: Option<String>,
+    pub profile: Option<String>,
+    pub context: Option<PathBuf>,
+    pub enclosure: Option<String>,
     pub material: String,
     pub stock_key: Option<String>,
     pub bed_type: String,
+    pub bed_type_explicit: bool,
     pub nozzle_diameter_mm: f64,
+    pub nozzle_explicit: bool,
     pub layer_height_mm: f64,
+    pub layer_height_explicit: bool,
     pub wall_loops: Option<usize>,
     pub infill_pct: Option<usize>,
     pub infill_pattern: String,
@@ -144,12 +196,15 @@ pub struct BuildArgs {
     pub title: Option<String>,
     pub bed_width_mm: f64,
     pub bed_depth_mm: f64,
+    pub plate_size_explicit: bool,
+    pub step_tolerance_mm: f64,
     pub auto_brim: bool,
     pub auto_support: bool,
     pub force_support: Option<bool>,
     pub verify_interop: bool,
     pub dry_run: bool,
     pub offline: bool,
+    pub ui: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +225,7 @@ pub struct AuditArgs {
     pub context: Option<PathBuf>,
     pub package_dir: Option<PathBuf>,
     pub offline: bool,
+    pub ui: bool,
     pub no_cache: bool,
     pub cache_ttl_override: Option<u64>,
     pub slicer_bin: Option<PathBuf>,
@@ -211,11 +267,20 @@ pub struct RecordArgs {
 #[derive(Debug, Clone)]
 pub struct SolveArgs {
     pub solver: String,
+    pub printer: Option<String>,
+    pub hotend: Option<String>,
+    pub plate: Option<String>,
+    pub profile: Option<String>,
+    pub context: Option<PathBuf>,
     pub material: String,
     pub bed_type: String,
+    pub bed_type_explicit: bool,
     pub nozzle_diameter_mm: f64,
+    pub nozzle_explicit: bool,
     pub layer_height_mm: f64,
+    pub layer_height_explicit: bool,
     pub heights_mm: Option<Vec<f64>>,
+    pub bands_spec: Option<String>,
     pub line_width_mm: f64,
     pub nozzle_temp_c: Option<f64>,
     pub bed_temp_c: Option<f64>,
@@ -233,6 +298,7 @@ pub struct SolveArgs {
     pub service_temp_c: f64,
     pub intent: String,
     pub enclosure_state: String,
+    pub enclosure_explicit: bool,
     pub offline: bool,
 }
 
@@ -240,11 +306,20 @@ impl Default for SolveArgs {
     fn default() -> Self {
         Self {
             solver: String::new(),
+            printer: None,
+            hotend: None,
+            plate: None,
+            profile: None,
+            context: None,
             material: "PETG-CF".into(),
             bed_type: "Engineering Plate".into(),
+            bed_type_explicit: false,
             nozzle_diameter_mm: 0.40,
+            nozzle_explicit: false,
             layer_height_mm: 0.20,
+            layer_height_explicit: false,
             heights_mm: None,
+            bands_spec: None,
             line_width_mm: 0.45,
             nozzle_temp_c: None,
             bed_temp_c: None,
@@ -262,6 +337,7 @@ impl Default for SolveArgs {
             service_temp_c: 40.0,
             intent: "functional_indoor".into(),
             enclosure_state: "enclosed_exhaust_100".into(),
+            enclosure_explicit: false,
             offline: false,
         }
     }
@@ -519,6 +595,8 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
     }
 
     let cmd = match first {
+        "init" | "setup" | "config" => parse_init_sub(sub_args, g.want_help, lang, json)?,
+        "hardware" => parse_hardware_sub(sub_args, g.want_help, lang, json)?,
         "lang" => parse_lang_sub(sub_args, g.want_help, lang, json)?,
         "doctor" => parse_doctor_sub(sub_args, g.want_help, lang, json)?,
         "materials" => parse_materials_sub(sub_args, g.want_help, lang, json)?,
@@ -863,6 +941,7 @@ fn parse_audit_sub(
     let mut context = None;
     let mut package_dir = None;
     let mut offline = false;
+    let mut ui = false;
     let mut no_cache = false;
     let mut cache_ttl_override: Option<u64> = None;
     let mut slicer_bin = None;
@@ -960,6 +1039,7 @@ fn parse_audit_sub(
             "--context" => context = Some(PathBuf::from(take_v(&mut i)?)),
             "--package-dir" => package_dir = Some(PathBuf::from(take_v(&mut i)?)),
             "--offline" if inline_v.is_none() => offline = true,
+            "--ui" | "--gui" if inline_v.is_none() => ui = true,
             "--no-cache" if inline_v.is_none() => no_cache = true,
             "--cache-ttl" => {
                 let v = take_v(&mut i)?;
@@ -1034,6 +1114,7 @@ fn parse_audit_sub(
         context,
         package_dir,
         offline,
+        ui,
         no_cache,
         cache_ttl_override,
         slicer_bin,
@@ -1159,11 +1240,20 @@ fn parse_build_sub(
         manifest: None,
         output: None,
         template: None,
+        printer: None,
+        hotend: None,
+        plate: None,
+        profile: None,
+        context: None,
+        enclosure: None,
         material: "PETG-CF".into(),
         stock_key: None,
         bed_type: "Engineering Plate".into(),
+        bed_type_explicit: false,
         nozzle_diameter_mm: 0.40,
+        nozzle_explicit: false,
         layer_height_mm: 0.20,
+        layer_height_explicit: false,
         wall_loops: None,
         infill_pct: None,
         infill_pattern: "gyroid".into(),
@@ -1171,12 +1261,15 @@ fn parse_build_sub(
         title: None,
         bed_width_mm: 256.0,
         bed_depth_mm: 256.0,
+        plate_size_explicit: false,
+        step_tolerance_mm: crate::builder::step::DEFAULT_STEP_DEFLECTION_MM,
         auto_brim: true,
         auto_support: true,
         force_support: None,
         verify_interop: true,
         dry_run: false,
         offline: true,
+        ui: false,
     };
     let mut after_dd = false;
     let mut i = 0;
@@ -1207,16 +1300,45 @@ fn parse_build_sub(
             "-o" | "--output" => b.output = Some(PathBuf::from(take_v(&mut i)?)),
             "--manifest" => b.manifest = Some(PathBuf::from(take_v(&mut i)?)),
             "--template" => b.template = Some(PathBuf::from(take_v(&mut i)?)),
+            "--printer" => b.printer = Some(take_v(&mut i)?),
+            "--hotend" => b.hotend = Some(take_v(&mut i)?),
+            "--plate" => {
+                let v = take_v(&mut i)?;
+                b.plate = Some(v);
+            }
+            "--profile" => b.profile = Some(take_v(&mut i)?),
+            "--context" => b.context = Some(PathBuf::from(take_v(&mut i)?)),
+            "--enclosure" => b.enclosure = Some(take_v(&mut i)?),
+            "--step-tolerance" => {
+                let v = take_v(&mut i)?;
+                b.step_tolerance_mm = parse_f64_opt(&v, "--step-tolerance", lang, json)?;
+                if b.step_tolerance_mm <= 0.0 || b.step_tolerance_mm > 5.0 {
+                    return Err(CliError::invalid_arg(
+                        lang.pick(
+                            "--step-tolerance 须在 (0, 5.0] mm 范围内",
+                            "--step-tolerance must be in (0, 5.0] mm",
+                        ),
+                        json,
+                    ));
+                }
+            }
             "--material" => b.material = take_v(&mut i)?,
             "--stock" => b.stock_key = Some(take_v(&mut i)?),
-            "--bed-type" => b.bed_type = take_v(&mut i)?,
+            "--bed-type" => {
+                let v = take_v(&mut i)?;
+                b.plate = Some(v.clone());
+                b.bed_type = v;
+                b.bed_type_explicit = true;
+            }
             "--nozzle" => {
                 let v = take_v(&mut i)?;
                 b.nozzle_diameter_mm = parse_f64_opt(&v, "--nozzle", lang, json)?;
+                b.nozzle_explicit = true;
             }
             "--layer-height" => {
                 let v = take_v(&mut i)?;
                 b.layer_height_mm = parse_f64_opt(&v, "--layer-height", lang, json)?;
+                b.layer_height_explicit = true;
             }
             "--wall-loops" => {
                 let v = take_v(&mut i)?;
@@ -1244,6 +1366,7 @@ fn parse_build_sub(
                 };
                 b.bed_width_mm = parse_f64_opt(ws, "--plate-size", lang, json)?;
                 b.bed_depth_mm = parse_f64_opt(ds, "--plate-size", lang, json)?;
+                b.plate_size_explicit = true;
                 if b.bed_width_mm < 50.0 || b.bed_depth_mm < 50.0 {
                     return Err(CliError::invalid_arg(
                         lang.pick(
@@ -1284,6 +1407,7 @@ fn parse_build_sub(
             "--no-verify" if inline_v.is_none() => b.verify_interop = false,
             "--dry-run" | "--plan" if inline_v.is_none() => b.dry_run = true,
             "--offline" if inline_v.is_none() => b.offline = true,
+            "--ui" | "--gui" if inline_v.is_none() => b.ui = true,
             _ => {
                 if a.starts_with('-') {
                     return Err(reject_unknown(a, lang, json));
@@ -1299,8 +1423,8 @@ fn parse_build_sub(
     if b.inputs.is_empty() && b.manifest.is_none() {
         return Err(CliError::invalid_arg(
             lang.pick(
-                "build 需要至少一个 .stl/.3mf 模型文件或 --manifest <spec.json>",
-                "build requires at least one .stl/.3mf model file or --manifest <spec.json>",
+                "build 需要至少一个 .stl/.3mf/.step 模型文件或 --manifest <spec.json>",
+                "build requires at least one .stl/.3mf/.step model file or --manifest <spec.json>",
             ),
             json,
         ));
@@ -1456,15 +1580,30 @@ fn parse_solve_sub(
             }
         };
         match k {
+            "--printer" => s.printer = Some(take_v(&mut i)?),
+            "--hotend" => s.hotend = Some(take_v(&mut i)?),
+            "--plate" => {
+                let v = take_v(&mut i)?;
+                s.plate = Some(v);
+            }
+            "--profile" => s.profile = Some(take_v(&mut i)?),
+            "--context" => s.context = Some(PathBuf::from(take_v(&mut i)?)),
             "--material" => s.material = take_v(&mut i)?,
-            "--bed-type" => s.bed_type = take_v(&mut i)?,
+            "--bed-type" => {
+                let v = take_v(&mut i)?;
+                s.plate = Some(v.clone());
+                s.bed_type = v;
+                s.bed_type_explicit = true;
+            }
             "--nozzle" => {
                 let v = take_v(&mut i)?;
                 s.nozzle_diameter_mm = parse_f64_opt(&v, "--nozzle", lang, json)?;
+                s.nozzle_explicit = true;
             }
             "--layer-height" => {
                 let v = take_v(&mut i)?;
                 s.layer_height_mm = parse_f64_opt(&v, "--layer-height", lang, json)?;
+                s.layer_height_explicit = true;
             }
             "--heights" => {
                 let v = take_v(&mut i)?;
@@ -1483,6 +1622,9 @@ fn parse_solve_sub(
                     ));
                 }
                 s.heights_mm = Some(hs);
+            }
+            "--bands" => {
+                s.bands_spec = Some(take_v(&mut i)?);
             }
             "--line-width" => {
                 let v = take_v(&mut i)?;
@@ -1542,7 +1684,10 @@ fn parse_solve_sub(
                 s.service_temp_c = parse_f64_opt(&v, "--service-temp", lang, json)?;
             }
             "--intent" => s.intent = take_v(&mut i)?,
-            "--enclosure" => s.enclosure_state = take_v(&mut i)?,
+            "--enclosure" => {
+                s.enclosure_state = take_v(&mut i)?;
+                s.enclosure_explicit = true;
+            }
             "--offline" if inline_v.is_none() => s.offline = true,
             _ => {
                 if a.starts_with('-') {
@@ -1570,4 +1715,237 @@ fn parse_solve_sub(
         ));
     }
     Ok(Command::Solve(s))
+}
+
+fn parse_init_sub(
+    args: &[String],
+    want_help: bool,
+    lang: Lang,
+    json: bool,
+) -> Result<Command, CliError> {
+    let mut profile = "default".to_string();
+    let mut use_tui = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--profile" {
+            profile = next_val(args, &mut i, a, lang, json)?.to_string();
+        } else if let Some(v) = a.strip_prefix("--profile=") {
+            profile = v.to_string();
+        } else if a == "--tui" || a == "--terminal" {
+            use_tui = true;
+        } else if a == "--gui" || a == "--ui" {
+            use_tui = false;
+        } else {
+            return Err(reject_unknown(a, lang, json));
+        }
+        i += 1;
+    }
+    if want_help {
+        return Ok(Command::Help(HelpTopic::Hardware));
+    }
+    Ok(Command::Init { profile, use_tui })
+}
+
+fn parse_hardware_sub(
+    args: &[String],
+    want_help: bool,
+    lang: Lang,
+    json: bool,
+) -> Result<Command, CliError> {
+    if args.is_empty() {
+        if want_help {
+            return Ok(Command::Help(HelpTopic::Hardware));
+        }
+        return Ok(Command::Hardware(HardwareArgs {
+            action: HardwareAction::Show { profile: None },
+        }));
+    }
+    let first = args[0].as_str();
+    let rest = &args[1..];
+    if first.starts_with('-') {
+        return Err(reject_unknown(first, lang, json));
+    }
+    match first {
+        "show" | "status" => {
+            let mut profile = None;
+            let mut i = 0;
+            while i < rest.len() {
+                let a = rest[i].as_str();
+                if a == "--profile" {
+                    profile = Some(next_val(rest, &mut i, a, lang, json)?.to_string());
+                } else if let Some(v) = a.strip_prefix("--profile=") {
+                    profile = Some(v.to_string());
+                } else if a.starts_with('-') {
+                    return Err(reject_unknown(a, lang, json));
+                } else if profile.is_none() {
+                    profile = Some(a.to_string());
+                } else {
+                    return Err(reject_unknown(a, lang, json));
+                }
+                i += 1;
+            }
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Hardware));
+            }
+            Ok(Command::Hardware(HardwareArgs {
+                action: HardwareAction::Show { profile },
+            }))
+        }
+        "list" => {
+            let mut printers = false;
+            let mut hotends = false;
+            let mut plates = false;
+            for a in rest {
+                match a.as_str() {
+                    "--printers" => printers = true,
+                    "--hotends" | "--nozzles" => hotends = true,
+                    "--plates" => plates = true,
+                    _ => return Err(reject_unknown(a, lang, json)),
+                }
+            }
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Hardware));
+            }
+            if !printers && !hotends && !plates {
+                printers = true;
+                hotends = true;
+                plates = true;
+            }
+            Ok(Command::Hardware(HardwareArgs {
+                action: HardwareAction::List {
+                    printers,
+                    hotends,
+                    plates,
+                },
+            }))
+        }
+        "setup" => {
+            let mut profile = "default".to_string();
+            let mut use_tui = false;
+            let mut i = 0;
+            while i < rest.len() {
+                let a = rest[i].as_str();
+                if a == "--profile" {
+                    profile = next_val(rest, &mut i, a, lang, json)?.to_string();
+                } else if let Some(v) = a.strip_prefix("--profile=") {
+                    profile = v.to_string();
+                } else if a == "--tui" || a == "--terminal" {
+                    use_tui = true;
+                } else if a == "--gui" || a == "--ui" {
+                    use_tui = false;
+                } else {
+                    return Err(reject_unknown(a, lang, json));
+                }
+                i += 1;
+            }
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Hardware));
+            }
+            Ok(Command::Hardware(HardwareArgs {
+                action: HardwareAction::Setup { profile, use_tui },
+            }))
+        }
+        "set" => {
+            let mut profile = "default".to_string();
+            let mut printer: Option<String> = None;
+            let mut hotend: Option<String> = None;
+            let mut plate: Option<String> = None;
+            let mut enclosure: Option<String> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                let a = rest[i].as_str();
+                let (k, inline_v) = match a.split_once('=') {
+                    Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
+                    _ => (a, None),
+                };
+                let take_v = |idx: &mut usize| -> Result<String, CliError> {
+                    if let Some(v) = inline_v {
+                        Ok(v.to_string())
+                    } else {
+                        Ok(next_val(rest, idx, k, lang, json)?.to_string())
+                    }
+                };
+                match k {
+                    "--profile" => profile = take_v(&mut i)?,
+                    "--printer" => printer = Some(take_v(&mut i)?),
+                    "--hotend" => hotend = Some(take_v(&mut i)?),
+                    "--plate" | "--bed-type" => plate = Some(take_v(&mut i)?),
+                    "--enclosure" => enclosure = Some(take_v(&mut i)?),
+                    _ => return Err(reject_unknown(a, lang, json)),
+                }
+                i += 1;
+            }
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Hardware));
+            }
+            let (Some(printer), Some(hotend), Some(plate)) = (printer, hotend, plate) else {
+                return Err(CliError::invalid_arg(
+                    lang.pick(
+                        "用法: m3f hardware set --printer <id> --hotend <id> --plate <id> [--profile <name>]",
+                        "usage: m3f hardware set --printer <id> --hotend <id> --plate <id> [--profile <name>]",
+                    ),
+                    json,
+                ));
+            };
+            Ok(Command::Hardware(HardwareArgs {
+                action: HardwareAction::Set {
+                    profile,
+                    printer,
+                    hotend,
+                    plate,
+                    enclosure,
+                },
+            }))
+        }
+        "use" => {
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Hardware));
+            }
+            if rest.len() != 1 || rest[0].starts_with('-') {
+                return Err(CliError::invalid_arg(
+                    lang.pick(
+                        "用法: m3f hardware use <profile>",
+                        "usage: m3f hardware use <profile>",
+                    ),
+                    json,
+                ));
+            }
+            Ok(Command::Hardware(HardwareArgs {
+                action: HardwareAction::Use {
+                    profile: rest[0].clone(),
+                },
+            }))
+        }
+        "delete" | "rm" => {
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Hardware));
+            }
+            if rest.len() != 1 || rest[0].starts_with('-') {
+                return Err(CliError::invalid_arg(
+                    lang.pick(
+                        "用法: m3f hardware delete <profile>",
+                        "usage: m3f hardware delete <profile>",
+                    ),
+                    json,
+                ));
+            }
+            Ok(Command::Hardware(HardwareArgs {
+                action: HardwareAction::Delete {
+                    profile: rest[0].clone(),
+                },
+            }))
+        }
+        other => Err(CliError::invalid_arg(
+            lang.pick(
+                &format!(
+                    "未知 hardware 子操作: {other} (可选: show | list | setup | set | use | delete)"
+                ),
+                &format!(
+                    "unknown hardware action: {other} (expected: show | list | setup | set | use | delete)"
+                ),
+            ),
+            json,
+        )),
+    }
 }

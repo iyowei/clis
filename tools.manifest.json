@@ -301,6 +301,42 @@
         "macosOnly": false,
         "caveats": "m3f core engine (static audit, 3MF Core 1.3 + OPC + manifold interop, 13 FDM physics solvers,\nand Track 2 universal preflight) is 100% pure Rust with zero Python or lib3mf dependencies.\n\nFor optional Stage-2 real G-code & config roundtrip auditing (`m3f audit --with-cli` / `m3f roundtrip`),\ninstall Bambu Studio CLI:\n  brew install --cask bambu-studio\nThen verify readiness with:\n  m3f doctor"
       }
+    },
+    {
+      "id": "msh",
+      "bin": "msh",
+      "runtime": "native-binary",
+      "package": "msh",
+      "cliDir": "packages/msh",
+      "envPrefix": "MSH",
+      "aliases": ["msh"],
+      "platforms": ["darwin", "linux", "win32"],
+      "descZh": "纯 Rust 3D 网格修复、流形体检、BVH 碰撞与逆向扫描计量 CLI",
+      "descEn": "Pure-Rust 3D mesh repair, manifold/wall audit, BVH SDF & scan metrology CLI",
+      "menuDescZh": "纯 Rust 3D 网格修复与扫描计量",
+      "menuDescEn": "Pure-Rust 3D mesh repair & scan metrology",
+      "homebrew": {
+        "desc": "Pure-Rust 3D mesh repair, BVH SDF, raycast & scan metrology CLI",
+        "macosOnly": false
+      }
+    },
+    {
+      "id": "mech",
+      "bin": "mech",
+      "runtime": "native-binary",
+      "package": "mech",
+      "cliDir": "packages/mech",
+      "envPrefix": "MECH",
+      "aliases": ["mech"],
+      "platforms": ["darwin", "linux", "win32"],
+      "descZh": "纯 Rust 机械公差蒙特卡洛、运动学、保持力与截面 FEA CLI",
+      "descEn": "Pure-Rust mechanical tolerance stackup, kinematics, retention & section FEA CLI",
+      "menuDescZh": "纯 Rust 机械公差、运动学与截面 FEA",
+      "menuDescEn": "Pure-Rust mechanical tolerance, kinematics & FEA",
+      "homebrew": {
+        "desc": "Pure-Rust mechanical tolerance stackup, kinematics, retention & FEA CLI",
+        "macosOnly": false
+      }
     }
   ]
 }

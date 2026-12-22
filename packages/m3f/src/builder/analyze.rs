@@ -19,10 +19,15 @@ use crate::geometry::mesh_topology::{
 use crate::geometry::surface_patterns::{
     solve_bottom_surface_pattern_budget, solve_top_surface_pattern_budget,
 };
+use crate::hardware::{
+    ResolvedHardware, evaluate_hardware_material_compatibility, find_hotend, find_plate,
+    find_printer,
+};
 use crate::physics::ambient::{AmbientEnvironment, solve_ambient_process_adjustments};
 use crate::physics::ilf_buildup::{
-    InitialLayerFlowParams, solve_anti_buildup_process_budget, solve_anti_stringing_budget,
-    solve_initial_layer_flow, solve_seam_concealment_budget, solve_surface_finish_budget,
+    BottomFusionParams, InitialLayerFlowParams, solve_anti_buildup_process_budget,
+    solve_anti_stringing_budget, solve_bottom_fusion_budget, solve_initial_layer_flow,
+    solve_seam_concealment_budget, solve_surface_finish_budget,
 };
 use crate::physics::interlayer_adhesion::{
     InterlayerAdhesionWindowParams, get_interlayer_adhesion_spec, solve_interlayer_adhesion_window,
@@ -30,14 +35,26 @@ use crate::physics::interlayer_adhesion::{
 use crate::physics::materials::{get_build_plate_profile, get_material_profile};
 use crate::physics::mechanics_speed::{
     SafeSpeedParams, get_overhang_cooling_spec, get_safe_speed_material_spec,
-    solve_safe_speed_budget, solve_tipping_stability_margin, solve_warping_risk_budget,
+    solve_overhang_cooling_coupling, solve_safe_speed_budget, solve_tipping_stability_margin,
+    solve_warping_risk_budget,
 };
 use crate::physics::thermal_bridge::{FlowRatioMode, solve_bridge_physics};
+use crate::physics::vlh_smoothing::{
+    VlhSmoothingParams, VlhTargetBand, detect_mesh_vlh_target_bands, solve_vlh_smooth_curve,
+};
 use crate::rules::stock_catalog::{
     FILAMENT_STOCK_CATALOG, FORBIDDEN_BAMBU_NAME_CHARS, MAX_FILAMENT_PRESET_DISPLAY_COLS,
     MAX_FILAMENT_PRESET_NAME_CHARS, MAX_PROCESS_PRESET_DISPLAY_COLS, MAX_PROCESS_PRESET_NAME_CHARS,
     StockFilamentSpec, material_volumetric_cap, preset_display_width,
 };
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomLayerRangeSpec {
+    pub min_z: f64,
+    pub max_z: f64,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct BuildInputPart {
@@ -49,10 +66,13 @@ pub struct BuildInputPart {
     pub dx_mm: Option<f64>,
     pub dy_mm: Option<f64>,
     pub rot_z_deg: f64,
+    pub extra_meta: BTreeMap<String, String>,
+    pub custom_layer_ranges: Vec<CustomLayerRangeSpec>,
 }
 
 #[derive(Debug, Clone)]
 pub struct BuildOptions {
+    pub hardware: ResolvedHardware,
     pub material: String,
     pub stock_key: Option<String>,
     pub bed_type: String,
@@ -65,6 +85,8 @@ pub struct BuildOptions {
     pub title: String,
     pub bed_width_mm: f64,
     pub bed_depth_mm: f64,
+    pub plate_titles: BTreeMap<i32, String>,
+    pub step_tolerance_mm: f64,
     pub auto_brim: bool,
     pub auto_support: bool,
     pub force_support: Option<bool>,
@@ -72,27 +94,54 @@ pub struct BuildOptions {
     pub offline: bool,
 }
 
-impl Default for BuildOptions {
-    fn default() -> Self {
+impl BuildOptions {
+    /// Construct explicit build options from a resolved concrete machine hardware profile.
+    #[must_use]
+    pub fn for_hardware(hardware: ResolvedHardware) -> Self {
+        let bed_type = hardware.plate.bambu_bed_type.clone();
+        let nozzle_diameter_mm = hardware.hotend.diameter_mm;
+        let layer_height_mm = ((nozzle_diameter_mm * 0.50) * 100.0).round() / 100.0;
+        let bed_width_mm = hardware.printer.build_volume_mm[0];
+        let bed_depth_mm = hardware.printer.build_volume_mm[1];
         Self {
+            hardware,
             material: "PETG-CF".into(),
-            stock_key: Some("black_petg_cf".into()),
-            bed_type: "Engineering Plate".into(),
-            nozzle_diameter_mm: 0.40,
-            layer_height_mm: 0.20,
+            stock_key: None,
+            bed_type,
+            nozzle_diameter_mm,
+            layer_height_mm,
             wall_loops: None,
             infill_pct: None,
             infill_pattern: "gyroid".into(),
             project_tag: "m3f".into(),
             title: "m3f-build".into(),
-            bed_width_mm: 256.0,
-            bed_depth_mm: 256.0,
+            bed_width_mm,
+            bed_depth_mm,
+            plate_titles: BTreeMap::new(),
+            step_tolerance_mm: crate::builder::step::DEFAULT_STEP_DEFLECTION_MM,
             auto_brim: true,
             auto_support: true,
             force_support: None,
             verify_interop: true,
             offline: true,
         }
+    }
+}
+
+impl Default for BuildOptions {
+    fn default() -> Self {
+        let printer = find_printer("bambu_p2s", &[]).expect("builtin bambu_p2s");
+        let hotend =
+            find_hotend("bambu_tungsten_carbide_04", &[]).expect("builtin tungsten carbide 0.4");
+        let plate = find_plate("engineering_plate", &[]).expect("builtin engineering plate");
+        let hw = ResolvedHardware {
+            enclosure_state: printer.default_enclosure_state.clone(),
+            printer,
+            hotend,
+            plate,
+            source: "explicit_default".into(),
+        };
+        Self::for_hardware(hw)
     }
 }
 
@@ -139,6 +188,8 @@ pub struct DerivedFilamentPlan {
     pub color_hex: String,
     pub nozzle_temp_c: f64,
     pub nozzle_temp_initial_c: f64,
+    pub nozzle_temp_min_c: f64,
+    pub nozzle_temp_max_c: f64,
     pub bed_temp_c: f64,
     pub flow_ratio: f64,
     pub max_volumetric_speed_mm3s: f64,
@@ -185,6 +236,8 @@ pub struct DerivedProcessPlan {
     pub sparse_infill_line_width_mm: f64,
     pub top_surface_line_width_mm: f64,
     pub initial_layer_line_width_mm: f64,
+    pub bridge_line_width_mm: f64,
+    pub support_line_width_mm: f64,
     pub initial_layer_flow_ratio: f64,
     pub top_solid_infill_flow_ratio: f64,
     pub infill_wall_overlap_pct: i32,
@@ -247,11 +300,14 @@ pub struct PreparedPart {
     pub extra_meta: BTreeMap<String, String>,
     /// Auto-derived bridge + `+2` sealing height bands `(min_z_mm, max_z_mm)` for `layer_config_ranges.xml`.
     pub bridge_seal_bands: Vec<(f64, f64)>,
+    /// Explicit per-part custom layer config ranges from build manifest.
+    pub custom_layer_ranges: Vec<CustomLayerRangeSpec>,
 }
 
 #[derive(Debug, Clone)]
 pub struct BuildPlan {
     pub title: String,
+    pub hardware: ResolvedHardware,
     pub bed_width_mm: f64,
     pub bed_depth_mm: f64,
     pub plate_titles: BTreeMap<i32, String>,
@@ -328,9 +384,26 @@ fn resolve_filament_preset_metadata(
     stock: Option<&StockFilamentSpec>,
     project_tag: &str,
     nozzle_mm: f64,
+    printer_vendor: &str,
+    printer_tag: &str,
 ) -> (String, String, String, String, String, String) {
     let tag = sanitize_bambu_name(project_tag, "m3f");
     let short_tag: String = tag.chars().take(8).collect();
+    let is_bambu = printer_vendor.eq_ignore_ascii_case("Bambu Lab");
+    let host_tag = if is_bambu {
+        format!("@BBL {printer_tag}")
+    } else {
+        format!("@{printer_tag}")
+    };
+    let noz_s = if (nozzle_mm - 0.2).abs() < 0.05 {
+        "0.2"
+    } else if (nozzle_mm - 0.6).abs() < 0.05 {
+        "0.6"
+    } else if (nozzle_mm - 0.8).abs() < 0.05 {
+        "0.8"
+    } else {
+        "0.4"
+    };
     if let Some(st) = stock {
         let preset_name = truncate_preset_name(
             &format!("{}·{short_tag}", st.short_name),
@@ -338,13 +411,13 @@ fn resolve_filament_preset_metadata(
             MAX_FILAMENT_PRESET_DISPLAY_COLS,
         );
         let inherits = if st.material_type == "PETG-CF" {
-            if (nozzle_mm - 0.6).abs() < 0.05 {
-                "Bambu PETG-CF @BBL P2S 0.6 nozzle".to_string()
+            if is_bambu {
+                format!("Bambu PETG-CF {host_tag} {noz_s} nozzle")
             } else {
-                "Bambu PETG-CF @BBL P2S 0.4 nozzle".to_string()
+                format!("Generic PETG-CF {host_tag}")
             }
         } else {
-            "Generic PETG @BBL P2S".to_string()
+            format!("Generic PETG {host_tag}")
         };
         let fid = if st.material_type == "PETG-CF" {
             "GFG50".to_string()
@@ -366,15 +439,19 @@ fn resolve_filament_preset_metadata(
     {
         (
             "PETG-CF",
-            "Bambu PETG-CF @BBL P2S 0.4 nozzle",
-            "Bambu Lab",
+            if is_bambu {
+                format!("Bambu PETG-CF {host_tag} {noz_s} nozzle")
+            } else {
+                format!("Generic PETG-CF {host_tag}")
+            },
+            if is_bambu { "Bambu Lab" } else { "Generic" },
             "GFG50",
             "#232528",
         )
     } else if up.contains("PETG") {
         (
             "PETG",
-            "Generic PETG @BBL P2S",
+            format!("Generic PETG {host_tag}"),
             "Generic",
             "GFG99",
             "#1C1E21",
@@ -382,33 +459,63 @@ fn resolve_filament_preset_metadata(
     } else if up.contains("PA6-CF") || up.contains("PA-CF") {
         (
             "PA-CF",
-            "Bambu PA6-CF @BBL P2S",
-            "Bambu Lab",
+            if is_bambu {
+                format!("Bambu PA6-CF {host_tag}")
+            } else {
+                format!("Generic PA-CF {host_tag}")
+            },
+            if is_bambu { "Bambu Lab" } else { "Generic" },
             "GFN05",
             "#1A1A1A",
         )
     } else if up.contains("TPU") {
         (
             "TPU",
-            "Bambu TPU 95A HF @BBL P2S",
-            "Bambu Lab",
+            if is_bambu {
+                format!("Bambu TPU 95A HF {host_tag}")
+            } else {
+                format!("Generic TPU {host_tag}")
+            },
+            if is_bambu { "Bambu Lab" } else { "Generic" },
             "GFU02",
             "#222222",
         )
     } else if up.contains("ASA") {
-        ("ASA", "Generic ASA @BBL P2S", "Generic", "GFB98", "#30343A")
+        (
+            "ASA",
+            format!("Generic ASA {host_tag}"),
+            "Generic",
+            "GFB98",
+            "#30343A",
+        )
     } else if up.contains("ABS") {
-        ("ABS", "Generic ABS @BBL P2S", "Generic", "GFB99", "#30343A")
+        (
+            "ABS",
+            format!("Generic ABS {host_tag}"),
+            "Generic",
+            "GFB99",
+            "#30343A",
+        )
     } else if up.contains("PLA-CF") {
         (
             "PLA-CF",
-            "Bambu PLA-CF @BBL P2S",
-            "Bambu Lab",
+            if is_bambu {
+                format!("Bambu PLA-CF {host_tag}")
+            } else {
+                format!("Generic PLA-CF {host_tag}")
+            },
+            if is_bambu { "Bambu Lab" } else { "Generic" },
             "GFA50",
             "#2B2D30",
         )
     } else {
-        ("PLA", "Generic PLA @BBL P2S", "Generic", "GFA99", "#2B2D30")
+        (
+            "PLA",
+            format!("Generic PLA {host_tag}"),
+            "Generic",
+            "GFA99",
+            "#2B2D30",
+        )
     };
     let preset_name = truncate_preset_name(
         &format!("{mtype}·{short_tag}"),
@@ -417,7 +524,7 @@ fn resolve_filament_preset_metadata(
     );
     (
         preset_name,
-        inherits.to_string(),
+        inherits,
         mtype.to_string(),
         vendor.to_string(),
         fid.to_string(),
@@ -425,7 +532,7 @@ fn resolve_filament_preset_metadata(
     )
 }
 
-fn bed_temp_for_material(mat_family: &str, bed_type: &str) -> f64 {
+fn bed_temp_for_material(mat_family: &str, plate_id: &str, bed_type: &str) -> f64 {
     let up = mat_family.to_ascii_uppercase();
     let base = if up.contains("PA") || up.contains("PPA") {
         100.0
@@ -438,12 +545,30 @@ fn bed_temp_for_material(mat_family: &str, bed_type: &str) -> f64 {
     } else {
         55.0
     };
+    let pid = plate_id.to_ascii_lowercase();
     let blow = bed_type.to_ascii_lowercase();
-    if blow.contains("cool") && base <= 60.0 {
-        35.0
-    } else {
-        base
+    // Official low-temp cold-plate operating windows:
+    // - Bambu Cool Plate SuperTack: PLA 45°C, PETG/PETG-CF 60°C (max 65°C)
+    // - BIQU CryoGrip Pro: PLA 40°C, PETG/PETG-CF 55°C (max 70°C)
+    // - Legacy Cool Plate: PLA/TPU 35°C (max 55°C)
+    if pid == "cryogrip_pro" || blow.contains("cryogrip") {
+        if up.contains("PETG") {
+            return 55.0;
+        }
+        if up.contains("PLA") {
+            return 40.0;
+        }
+    } else if pid == "cool_plate_supertack" || blow.contains("supertack") {
+        if up.contains("PETG") {
+            return 60.0;
+        }
+        if up.contains("PLA") {
+            return 45.0;
+        }
+    } else if (pid == "cool_plate" || blow.contains("cool")) && base <= 60.0 {
+        return 35.0;
     }
+    base
 }
 
 fn rotate_z_mesh(mesh: &MeshData, deg: f64) -> MeshData {
@@ -469,9 +594,11 @@ pub fn analyze_and_plan_build(
     opts: &BuildOptions,
 ) -> Result<BuildPlan, String> {
     if inputs.is_empty() {
-        return Err("at least one input model (.stl or .3mf) is required".to_string());
+        return Err("at least one input model (.stl, .3mf, or .step) is required".to_string());
     }
-    let plate_prof = get_build_plate_profile(&opts.bed_type)?;
+    let hw = &opts.hardware;
+    let plate_prof = get_build_plate_profile(&opts.bed_type)
+        .or_else(|_| get_build_plate_profile(&hw.plate.physics_plate_id))?;
     let bed_type = plate_prof.plate_id.to_string();
 
     let stock = find_stock_spec(opts.stock_key.as_deref(), &opts.material);
@@ -486,20 +613,40 @@ pub fn analyze_and_plan_build(
 
     let ambient = AmbientEnvironment::nominal();
     let noz = opts.nozzle_diameter_mm.max(0.2);
-    let lh = opts.layer_height_mm.clamp(0.08, noz * 0.75);
+    let lh = opts
+        .layer_height_mm
+        .clamp((noz * 0.25).max(0.06), noz * 0.75);
+    let init_lh = lh
+        .max(((noz * 0.50) * 100.0).round() / 100.0)
+        .clamp((noz * 0.25).max(0.06), noz * 0.75);
+    let outer_wall_w = ((noz * 1.125) * 1000.0).round() / 1000.0;
+    let init_layer_w = ((noz * 1.25) * 1000.0).round() / 1000.0;
+    let top_surface_w = ((noz * 1.05) * 1000.0).round() / 1000.0;
+    let mut bridge_line_w = ((noz * 0.825) * 1000.0).round() / 1000.0;
+    let support_line_w = ((noz * 0.90) * 1000.0).round() / 1000.0;
+    // Scale default wall loops for structural STR-01 wall thickness (>= 1.20 mm) across 0.2..0.8 mm bores
+    let base_loops = if mat_prof.fiber_volume_fraction > 0.0 {
+        4
+    } else {
+        3
+    };
+    let min_structural_loops = ((1.28 / (outer_wall_w * 0.88).max(0.15)).ceil() as usize).max(2);
     let wall_loops = opts
         .wall_loops
-        .unwrap_or(if mat_prof.fiber_volume_fraction > 0.0 {
-            4
-        } else {
-            3
-        });
+        .unwrap_or(base_loops.max(min_structural_loops));
     let infill_pct = opts.infill_pct.unwrap_or(20).clamp(5, 100);
     let infill_frac = (infill_pct as f64) / 100.0;
 
     let (fil_preset_name, fil_inherits, fil_type, fil_vendor, fil_id, fil_color) =
-        resolve_filament_preset_metadata(&mat_key, stock, &opts.project_tag, noz);
-    let bed_temp_c = bed_temp_for_material(&fil_type, &bed_type);
+        resolve_filament_preset_metadata(
+            &mat_key,
+            stock,
+            &opts.project_tag,
+            noz,
+            &hw.printer.vendor,
+            &hw.printer.bambu_preset_tag,
+        );
+    let bed_temp_c = bed_temp_for_material(&fil_type, &hw.plate.id, &hw.plate.bambu_bed_type);
     let nozzle_temp_c = mat_prof.recommended_temp_c;
     let mut base_mvs_04 = match material_volumetric_cap(&fil_type, &fil_preset_name) {
         Some(cap) => mat_prof.max_volumetric_speed_04mm.min(cap),
@@ -508,7 +655,23 @@ pub fn analyze_and_plan_build(
     if let Ok(ss) = get_safe_speed_material_spec(&mat_key) {
         base_mvs_04 = base_mvs_04.min(ss.mvs_mm3s);
     }
-    let mvs = base_mvs_04 * (noz / 0.40).powi(2);
+
+    // Fail-closed hardware compatibility gate (nozzle temp, bed temp, abrasive HRC/bore, build plate)
+    let hw_compat = evaluate_hardware_material_compatibility(
+        hw,
+        &fil_type,
+        nozzle_temp_c,
+        bed_temp_c,
+        mat_prof.fiber_volume_fraction > 0.0,
+        base_mvs_04,
+    );
+    if !hw_compat.failures.is_empty() {
+        return Err(hw_compat.failures.join("; "));
+    }
+    // Cap volumetric speed by both scaled material limit and concrete hotend flow ceiling
+    let mvs = (base_mvs_04 * (noz / 0.40).powi(2))
+        .min(hw_compat.effective_max_flow_mm3s)
+        .max(1.5);
     let flow_ratio = if mat_key == "bambu_petg_cf" {
         0.95
     } else {
@@ -529,13 +692,9 @@ pub fn analyze_and_plan_build(
         Some(&ambient),
     )?;
 
-    let outer_wall_w = ((noz * 1.125).clamp(0.40, 0.65) * 1000.0).round() / 1000.0;
-    let init_layer_w = ((noz * 1.25).clamp(0.42, 0.75) * 1000.0).round() / 1000.0;
-    let top_surface_w = ((noz * 1.05).clamp(0.38, 0.60) * 1000.0).round() / 1000.0;
-
     let mut ilf_p = InitialLayerFlowParams::defaults_for(&mat_key, &bed_type);
     ilf_p.nozzle_diameter_mm = noz;
-    ilf_p.initial_layer_height_mm = lh;
+    ilf_p.initial_layer_height_mm = init_lh;
     ilf_p.initial_layer_line_width_mm = init_layer_w;
     ilf_p.nozzle_temp_c = Some(nozzle_temp_c);
     ilf_p.filament_flow_ratio = Some(flow_ratio);
@@ -545,6 +704,7 @@ pub fn analyze_and_plan_build(
     spd_p.nozzle_diameter_mm = noz;
     spd_p.layer_height_mm = lh;
     spd_p.bed_type = &bed_type;
+    spd_p.machine_kinematics = hw.printer.kinematics.as_physics_str();
     spd_p.max_volumetric_speed_mm3s = Some(mvs);
     spd_p.outer_wall_line_width_mm = outer_wall_w;
     spd_p.inner_wall_line_width_mm = Some(buildup_rep.recommended_inner_wall_line_width_mm);
@@ -557,6 +717,30 @@ pub fn analyze_and_plan_build(
 
     let ilf_rep = solve_initial_layer_flow(&ilf_p)?;
     let spd_rep = solve_safe_speed_budget(&spd_p)?;
+    let mut btm_p = BottomFusionParams::defaults_for(&mat_key, &bed_type);
+    btm_p.nozzle_diameter_mm = noz;
+    btm_p.initial_layer_line_width_mm = init_layer_w;
+    btm_p.initial_layer_height_mm = init_lh;
+    btm_p.initial_layer_speed_mm_s = spd_rep.initial_layer_speed_mm_s.floor().max(20.0);
+    btm_p.initial_layer_infill_speed_mm_s = spd_rep.initial_layer_infill_speed_mm_s.floor();
+    btm_p.filament_flow_ratio = Some(flow_ratio);
+    btm_p.ambient = Some(&ambient);
+    let btm_rep = solve_bottom_fusion_budget(&btm_p).ok();
+    let eff_ilf_k = btm_rep
+        .as_ref()
+        .map_or(ilf_rep.k_final, |b| b.k_seamless_recommended);
+    if bridge_line_w <= lh + 0.02
+        && let Ok(opt_brg) = crate::physics::thermal_bridge::solve_optimal_bridge_band_width(
+            lh,
+            &mat_key,
+            noz,
+            Some(nozzle_temp_c),
+            flow_ratio,
+            FlowRatioMode::Calibrated,
+        )
+    {
+        bridge_line_w = opt_brg.solid_infill_width_mm;
+    }
     let bridge_flow = if mat_prof.is_elastomer {
         0.95
     } else {
@@ -564,7 +748,7 @@ pub fn analyze_and_plan_build(
             &mat_key,
             noz,
             lh,
-            0.33,
+            bridge_line_w,
             None,
             flow_ratio,
             FlowRatioMode::Calibrated,
@@ -648,7 +832,7 @@ pub fn analyze_and_plan_build(
     } else {
         0.0
     };
-    let overhang_fan = ohc_spec
+    let mut overhang_fan = ohc_spec
         .map(|s| s.overhang_fan_speed_recommended_pct as f64)
         .unwrap_or_else(|| {
             if fil_type.contains("PLA") {
@@ -662,6 +846,24 @@ pub fn analyze_and_plan_build(
                 90.0
             }
         });
+    if let Some(os) = ohc_spec
+        && let Ok(ohc_chk) = solve_overhang_cooling_coupling(
+            &mat_key,
+            45.0,
+            lh,
+            outer_wall_w,
+            spd_rep.overhang_2_4_speed_mm_s.max(20.0),
+            overhang_fan,
+            noz,
+            Some(nozzle_temp_c),
+            Some(bed_temp_c),
+            Some(fan_min),
+            Some(&ambient),
+        )
+        && !ohc_chk.passed
+    {
+        overhang_fan = (os.overhang_fan_speed_window_pct.1 as f64).max(overhang_fan);
+    }
     let overhang_fan_threshold = ohc_spec
         .map(|s| s.overhang_fan_threshold_recommended.to_string())
         .unwrap_or_else(|| "25%".into());
@@ -689,7 +891,12 @@ pub fn analyze_and_plan_build(
         half_z_mm: f64,
         extra_meta: BTreeMap<String, String>,
         bridge_seal_bands: Vec<(f64, f64)>,
+        custom_layer_ranges: Vec<CustomLayerRangeSpec>,
     }
+
+    let max_build_z = hw.printer.build_volume_mm[2];
+    let kin_str = hw.printer.kinematics.as_physics_str();
+    let max_printer_accel = hw.printer.max_accel_mm_s2;
 
     let raw_parts: Result<Vec<RawAnalyzedPart>, String> = inputs
         .par_iter()
@@ -702,6 +909,12 @@ pub fn analyze_and_plan_build(
             let dims = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
             if dims[0] <= 1e-4 || dims[1] <= 1e-4 || dims[2] <= 1e-4 {
                 return Err(format!("part '{}' has degenerate zero thickness", inp.name));
+            }
+            if dims[2] > max_build_z + 0.05 {
+                return Err(format!(
+                    "PART_EXCEEDS_BUILD_HEIGHT: part '{}' height {:.2} mm exceeds printer '{}' Z limit {:.0} mm",
+                    inp.name, dims[2], hw.printer.model, max_build_z
+                ));
             }
             let cx = 0.5 * (mn[0] + mx[0]);
             let cy = 0.5 * (mn[1] + mx[1]);
@@ -782,10 +995,10 @@ pub fn analyze_and_plan_build(
                 Some(centroid_z),
                 integ.centroid_overhang_margin_mm.max(0.0),
                 infill_frac,
-                spd_rep.travel_speed_mm_s,
-                spd_rep.default_accel_mm_s2,
+                spd_rep.travel_speed_mm_s.min(hw.printer.max_toolhead_speed_mm_s),
+                spd_rep.default_accel_mm_s2.min(max_printer_accel),
                 0.4,
-                "corexy",
+                kin_str,
                 "no_brim",
                 0.0,
                 0.10,
@@ -795,7 +1008,7 @@ pub fn analyze_and_plan_build(
             let tip_sf = tip_rep.as_ref().map(|r| r.safety_factor).unwrap_or(9.99);
 
             let mut advisories = Vec::new();
-            let mut extra_meta = BTreeMap::new();
+            let mut extra_meta = inp.extra_meta.clone();
 
             if !is_valid_mesh || !is_manifold_oriented {
                 advisories.push(format!(
@@ -1018,6 +1231,136 @@ pub fn analyze_and_plan_build(
             if bot_pat != "monotonic" {
                 extra_meta.insert("bottom_surface_pattern".into(), bot_pat.clone());
             }
+            // Curved/annular shells with chamfered ribs must disable conditional scarf
+            // toggling to avoid 120-deg corner flickering (SC-07 / PF-20261222-7A417382)
+            if (bot_pat == "concentric" || top_pat == "concentric")
+                && !extra_meta.contains_key("seam_slope_conditional")
+            {
+                extra_meta.insert("seam_slope_conditional".into(), "0".into());
+            }
+
+            // Cosine-smoothed Variable Layer Height (VLH-SMOOTH-01/02) integration
+            let mut merged_custom_ranges = inp.custom_layer_ranges.clone();
+            let has_explicit_lh_ranges = merged_custom_ranges
+                .iter()
+                .any(|r| r.options.contains_key("layer_height"));
+            let vlh_targets: Vec<VlhTargetBand> = if has_explicit_lh_ranges {
+                merged_custom_ranges
+                    .iter()
+                    .filter_map(|r| {
+                        let th = r.options.get("layer_height")?.trim().parse::<f64>().ok()?;
+                        let is_bridge_locked = r.options.contains_key("bridge_speed")
+                            || r.options.contains_key("bridge_flow")
+                            || th >= lh + 0.01;
+                        Some(VlhTargetBand {
+                            min_z_mm: r.min_z,
+                            max_z_mm: r.max_z,
+                            target_layer_height_mm: th,
+                            locked: is_bridge_locked,
+                            label: "manifest_vlh".into(),
+                        })
+                    })
+                    .collect()
+            } else if bridge_seal_bands.is_empty() {
+                detect_mesh_vlh_target_bands(&bed_mesh, lh, noz, &mat_key)
+            } else {
+                Vec::new()
+            };
+            if !vlh_targets.is_empty() {
+                let mut vp = VlhSmoothingParams::defaults_for(&mat_key, noz, dims[2]);
+                vp.bed_type = &bed_type;
+                vp.base_layer_height_mm = lh;
+                vp.initial_layer_height_mm = init_lh;
+                vp.base_outer_wall_speed_mm_s = spd_rep.outer_wall_speed_mm_s.floor().max(30.0);
+                vp.base_outer_wall_width_mm = outer_wall_w;
+                vp.base_inner_wall_width_mm = buildup_rep.recommended_inner_wall_line_width_mm;
+                vp.base_solid_infill_width_mm =
+                    buildup_rep.recommended_internal_solid_infill_line_width_mm;
+                vp.base_sparse_infill_width_mm =
+                    buildup_rep.recommended_sparse_infill_line_width_mm;
+                vp.base_scarf_steps = seam_rep.seam_slope_steps;
+                vp.bands = vlh_targets;
+                if let Ok(vrep) = solve_vlh_smooth_curve(&vp)
+                    && !vrep.bands.is_empty()
+                {
+                    let non_lh_ranges: Vec<CustomLayerRangeSpec> = merged_custom_ranges
+                        .into_iter()
+                        .filter(|r| !r.options.contains_key("layer_height"))
+                        .collect();
+                    let mut smoothed_specs: Vec<CustomLayerRangeSpec> = Vec::new();
+                    for b in &vrep.bands {
+                        let mut opts_map = BTreeMap::new();
+                        opts_map.insert("extruder".into(), "0".into());
+                        opts_map.insert(
+                            "layer_height".into(),
+                            format!("{:.2}", b.layer_height_mm),
+                        );
+                        opts_map.insert(
+                            "outer_wall_line_width".into(),
+                            format!("{:.3}", b.outer_wall_line_width_mm),
+                        );
+                        opts_map.insert(
+                            "inner_wall_line_width".into(),
+                            format!("{:.3}", b.inner_wall_line_width_mm),
+                        );
+                        opts_map.insert(
+                            "internal_solid_infill_line_width".into(),
+                            format!("{:.3}", b.internal_solid_infill_line_width_mm),
+                        );
+                        opts_map.insert(
+                            "sparse_infill_line_width".into(),
+                            format!("{:.3}", b.sparse_infill_line_width_mm),
+                        );
+                        let ow_v = format!("{:.0}", b.outer_wall_speed_mm_s);
+                        let iw_v = format!("{:.0}", b.inner_wall_speed_mm_s);
+                        let sol_v = format!("{:.0}", b.internal_solid_infill_speed_mm_s);
+                        let sp_v = format!("{:.0}", b.sparse_infill_speed_mm_s);
+                        let gap_v = format!("{:.0}", b.gap_infill_speed_mm_s);
+                        opts_map.insert("outer_wall_speed".into(), format!("{ow_v},{ow_v},{ow_v}"));
+                        opts_map.insert("inner_wall_speed".into(), format!("{iw_v},{iw_v},{iw_v}"));
+                        opts_map.insert(
+                            "internal_solid_infill_speed".into(),
+                            format!("{sol_v},{sol_v},{sol_v}"),
+                        );
+                        opts_map.insert(
+                            "sparse_infill_speed".into(),
+                            format!("{sp_v},{sp_v},{sp_v}"),
+                        );
+                        opts_map.insert(
+                            "gap_infill_speed".into(),
+                            format!("{gap_v},{gap_v},{gap_v}"),
+                        );
+                        if let Some(sc_iw) = b.seam_slope_inner_walls {
+                            opts_map.insert(
+                                "seam_slope_inner_walls".into(),
+                                if sc_iw { "1" } else { "0" }.into(),
+                            );
+                        }
+                        if let Some(sc_sh) = b.seam_slope_start_height_pct {
+                            opts_map
+                                .insert("seam_slope_start_height".into(), format!("{sc_sh}%"));
+                        }
+                        if let Some(sc_st) = b.seam_slope_steps {
+                            opts_map.insert("seam_slope_steps".into(), sc_st.to_string());
+                        }
+                        smoothed_specs.push(CustomLayerRangeSpec {
+                            min_z: b.min_z_mm,
+                            max_z: b.max_z_mm,
+                            options: opts_map,
+                        });
+                    }
+                    smoothed_specs.extend(non_lh_ranges);
+                    merged_custom_ranges = smoothed_specs;
+                    if vrep.transition_bands_inserted > 0 {
+                        advisories.push(format!(
+                            "VLH cosine smoothing applied: {} transition bands (step ratio {:.2}x -> {:.2}x)",
+                            vrep.transition_bands_inserted,
+                            vrep.raw_max_step_ratio,
+                            vrep.smoothed_max_step_ratio
+                        ));
+                    }
+                }
+            }
 
             let rec_support = overhang.overhang_60_area_mm2 >= 25.0 || overhang.overhang_60_pct >= 2.5;
             if rec_support {
@@ -1066,6 +1409,7 @@ pub fn analyze_and_plan_build(
                 half_z_mm: half_z,
                 extra_meta,
                 bridge_seal_bands,
+                custom_layer_ranges: merged_custom_ranges,
             })
         })
         .collect();
@@ -1097,7 +1441,7 @@ pub fn analyze_and_plan_build(
         }
     }
 
-    let mut plate_titles = BTreeMap::new();
+    let mut plate_titles = opts.plate_titles.clone();
     for rp in &raw_parts {
         plate_titles
             .entry(rp.analysis.plate_id)
@@ -1120,7 +1464,7 @@ pub fn analyze_and_plan_build(
         MAX_PROCESS_PRESET_DISPLAY_COLS,
     );
 
-    let mut warnings = Vec::new();
+    let mut warnings = hw_compat.warnings;
     for rp in &raw_parts {
         if !rp.analysis.is_manifold_oriented {
             warnings.push(format!(
@@ -1159,6 +1503,11 @@ pub fn analyze_and_plan_build(
         color_hex: fil_color,
         nozzle_temp_c,
         nozzle_temp_initial_c: nozzle_temp_c,
+        nozzle_temp_min_c: mat_prof.temp_window_c.0,
+        nozzle_temp_max_c: mat_prof
+            .temp_window_c
+            .1
+            .min(hw_compat.effective_max_nozzle_temp_c),
         bed_temp_c,
         flow_ratio,
         max_volumetric_speed_mm3s: (mvs * 10.0).round() / 10.0,
@@ -1181,21 +1530,61 @@ pub fn analyze_and_plan_build(
         pressure_advance_k: pa_k,
         scarf_seam_type: seam_rep.seam_slope_type.clone(),
         scarf_length_mm: seam_rep.scarf_length_mm,
-        scarf_gap_pct: seam_rep.scarf_gap_pct,
+        scarf_gap_pct: if mat_prof.fiber_volume_fraction > 0.0 {
+            seam_rep.scarf_gap_pct.min(10)
+        } else {
+            seam_rep.scarf_gap_pct
+        },
         scarf_height_pct: seam_rep.scarf_start_height_pct,
         shrink_xy_pct: shrink_xy,
     };
 
+    let proc_inherits = if hw.printer.vendor.eq_ignore_ascii_case("Bambu Lab") {
+        format!("{lh:.2}mm Standard @BBL {}", hw.printer.bambu_preset_tag)
+    } else {
+        format!("{lh:.2}mm Standard @{}", hw.printer.bambu_preset_tag)
+    };
+    let min_vlh_lh_across_parts = raw_parts
+        .iter()
+        .flat_map(|rp| rp.custom_layer_ranges.iter())
+        .filter_map(|r| {
+            r.options
+                .get("layer_height")
+                .and_then(|s| s.parse::<f64>().ok())
+        })
+        .filter(|&h| h > 0.0)
+        .fold(lh, f64::min);
+    let eff_overlap_pct = if min_vlh_lh_across_parts < lh - 0.004
+        && let Ok(vlh_buildup) = solve_anti_buildup_process_budget(
+            &filament.material_key,
+            noz,
+            lh,
+            Some(min_vlh_lh_across_parts),
+            wall_loops,
+            Some(flow_ratio),
+            0.65,
+            None,
+            &bed_type,
+            Some(&ambient),
+        ) {
+        buildup_rep
+            .recommended_infill_wall_overlap_pct
+            .min(vlh_buildup.recommended_infill_wall_overlap_pct)
+    } else {
+        buildup_rep.recommended_infill_wall_overlap_pct
+    };
+
+    let shell_layers = ((0.80 / lh).ceil() as usize).max(5);
     let process = DerivedProcessPlan {
         preset_name: proc_preset_name,
-        inherits: "0.20mm Standard @BBL P2S".into(),
-        bed_type,
+        inherits: proc_inherits,
+        bed_type: hw.plate.bambu_bed_type.clone(),
         nozzle_diameter_mm: noz,
         layer_height_mm: lh,
-        initial_layer_height_mm: lh,
+        initial_layer_height_mm: init_lh,
         wall_loops,
-        top_shell_layers: 5,
-        bottom_shell_layers: 5,
+        top_shell_layers: shell_layers,
+        bottom_shell_layers: shell_layers,
         wall_generator: "arachne".into(),
         wall_sequence: "inner-outer-inner wall".into(),
         outer_wall_line_width_mm: outer_wall_w,
@@ -1204,11 +1593,13 @@ pub fn analyze_and_plan_build(
         sparse_infill_line_width_mm: buildup_rep.recommended_sparse_infill_line_width_mm,
         top_surface_line_width_mm: top_surface_w,
         initial_layer_line_width_mm: init_layer_w,
-        initial_layer_flow_ratio: (ilf_rep.k_final * 1000.0).round() / 1000.0,
+        bridge_line_width_mm: bridge_line_w,
+        support_line_width_mm: support_line_w,
+        initial_layer_flow_ratio: (eff_ilf_k * 1000.0).round() / 1000.0,
         top_solid_infill_flow_ratio: (buildup_rep.recommended_top_solid_infill_flow_ratio * 1000.0)
             .round()
             / 1000.0,
-        infill_wall_overlap_pct: buildup_rep.recommended_infill_wall_overlap_pct,
+        infill_wall_overlap_pct: eff_overlap_pct,
         sparse_infill_pattern: opts.infill_pattern.clone(),
         sparse_infill_density_pct: infill_pct,
         top_surface_pattern: "monotonic".into(),
@@ -1227,6 +1618,11 @@ pub fn analyze_and_plan_build(
         initial_layer_infill_speed_mm_s: spd_rep
             .initial_layer_infill_speed_mm_s
             .min(srf_rep.initial_layer_infill_speed_max_mm_s)
+            .min(
+                btm_rep
+                    .as_ref()
+                    .map_or(35.0, |b| b.recommended_initial_layer_infill_speed_mm_s),
+            )
             .floor(),
         bridge_speed_mm_s: spd_rep.bridge_speed_mm_s.floor(),
         bridge_flow: (bridge_flow * 1000.0).round() / 1000.0,
@@ -1234,24 +1630,35 @@ pub fn analyze_and_plan_build(
         overhang_2_4_speed_mm_s: spd_rep.overhang_2_4_speed_mm_s.floor(),
         overhang_3_4_speed_mm_s: spd_rep.overhang_3_4_speed_mm_s.floor(),
         overhang_4_4_speed_mm_s: spd_rep.overhang_4_4_speed_mm_s.floor(),
-        travel_speed_mm_s: spd_rep.travel_speed_mm_s.round(),
-        default_accel_mm_s2: spd_rep.default_accel_mm_s2.round(),
-        outer_wall_accel_mm_s2: spd_rep.outer_wall_accel_mm_s2.round(),
-        inner_wall_accel_mm_s2: spd_rep.inner_wall_accel_mm_s2.round(),
+        travel_speed_mm_s: spd_rep
+            .travel_speed_mm_s
+            .min(hw.printer.max_toolhead_speed_mm_s)
+            .round(),
+        default_accel_mm_s2: spd_rep.default_accel_mm_s2.min(max_printer_accel).round(),
+        outer_wall_accel_mm_s2: spd_rep
+            .outer_wall_accel_mm_s2
+            .min(max_printer_accel)
+            .round(),
+        inner_wall_accel_mm_s2: spd_rep
+            .inner_wall_accel_mm_s2
+            .min(max_printer_accel)
+            .round(),
         initial_layer_accel_mm_s2: spd_rep
             .initial_layer_accel_mm_s2
             .min(srf_rep.initial_layer_accel_max_mm_s2)
+            .min(max_printer_accel)
             .round(),
         top_surface_accel_mm_s2: spd_rep
             .top_surface_accel_mm_s2
             .min(srf_rep.top_surface_accel_max_mm_s2)
+            .min(max_printer_accel)
             .round(),
-        travel_accel_mm_s2: spd_rep.travel_accel_mm_s2.round(),
+        travel_accel_mm_s2: spd_rep.travel_accel_mm_s2.min(max_printer_accel).round(),
         elefant_foot_compensation_mm: 0.0,
         reduce_infill_retraction_mode: buildup_rep.reduce_infill_retraction_mode.clone(),
         seam_slope_type: seam_rep.seam_slope_type.clone(),
         seam_slope_steps: seam_rep.seam_slope_steps,
-        seam_slope_gap_pct: seam_rep.scarf_gap_pct,
+        seam_slope_gap_pct: filament.scarf_gap_pct,
         seam_slope_start_height_pct: seam_rep.scarf_start_height_pct,
         seam_slope_min_length_mm: seam_rep.seam_slope_min_length_mm,
         scarf_angle_threshold_deg: seam_rep.scarf_angle_threshold_deg,
@@ -1276,11 +1683,13 @@ pub fn analyze_and_plan_build(
             half_z_mm: rp.half_z_mm,
             extra_meta: rp.extra_meta,
             bridge_seal_bands: rp.bridge_seal_bands,
+            custom_layer_ranges: rp.custom_layer_ranges,
         })
         .collect();
 
     Ok(BuildPlan {
         title: sanitize_bambu_name(&opts.title, "m3f-build"),
+        hardware: opts.hardware.clone(),
         bed_width_mm: opts.bed_width_mm,
         bed_depth_mm: opts.bed_depth_mm,
         plate_titles,

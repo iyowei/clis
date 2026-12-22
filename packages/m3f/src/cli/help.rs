@@ -20,6 +20,7 @@ const DOCS_URL: &str = "https://github.com/iyowei/clis/tree/main/packages/m3f";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpTopic {
     Root,
+    Hardware,
     Audit,
     Build,
     Interop,
@@ -199,6 +200,18 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
             usage: &["m3f <子命令> [参数] [选项]", "m3f <子命令> --help"],
             commands: &[
                 Row {
+                    left: "setup / init",
+                    arg: None,
+                    desc: "弹出配置窗体设置或更新硬件与前置参数",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "hardware [动作]",
+                    arg: None,
+                    desc: "查看内置硬件精确参数库或切换已存机型配置",
+                    tone: Tone::Command,
+                },
+                Row {
                     left: "audit <3mf...>",
                     arg: None,
                     desc: "全面检查 3MF 工艺、物理与规范 (支持多文件并行)",
@@ -207,7 +220,7 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                 Row {
                     left: "build <model...>",
                     arg: None,
-                    desc: "分析 STL/3MF 几何并按最优工艺生成双端 3MF",
+                    desc: "分析 STL/STEP/3MF 并按硬件与最优工艺生成 3MF",
                     tone: Tone::Command,
                 },
                 Row {
@@ -389,6 +402,18 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
             usage: &["m3f <command> [args] [options]", "m3f <command> --help"],
             commands: &[
                 Row {
+                    left: "setup / init",
+                    arg: None,
+                    desc: "Open popup form to configure or update hardware",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "hardware [act]",
+                    arg: None,
+                    desc: "Inspect verified hardware catalog & profiles",
+                    tone: Tone::Command,
+                },
+                Row {
                     left: "audit <3mf...>",
                     arg: None,
                     desc: "Audit process, physics & spec (multi-file)",
@@ -397,7 +422,7 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                 Row {
                     left: "build <model...>",
                     arg: None,
-                    desc: "Analyze STL/3MF & emit dual-compat 3MF",
+                    desc: "Analyze STL/STEP/3MF & emit dual-compat 3MF",
                     tone: Tone::Command,
                 },
                 Row {
@@ -939,9 +964,9 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
         (HelpTopic::Build, Lang::Zh) => HelpPage {
             badge: "M3F BUILD",
             subtitle: "分析模型几何并生成最优工艺 3MF",
-            summary: "扫描 STL/3MF 悬垂、翘曲与倾覆风险, 自动推导最优工艺并生成双端 3MF。",
+            summary: "扫描 STL/STEP/3MF 风险并按硬件能力推导最优工艺生成双端 3MF。",
             usage: &[
-                "m3f build <model.stl|3mf...> -o <out.bambu.3mf> [选项]",
+                "m3f build <model.stl|step|3mf...> -o <out.bambu.3mf> [选项]",
                 "m3f build --manifest <spec.json> -o <out.bambu.3mf>",
             ],
             commands: &[],
@@ -953,9 +978,39 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     tone: Tone::Flag,
                 },
                 Row {
+                    left: "--printer",
+                    arg: Some("<id>"),
+                    desc: "打印机型号 ID (如 bambu_p2s / bambu_a1_mini)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--hotend",
+                    arg: Some("<id>"),
+                    desc: "热端/喷嘴 ID (如 bambu_tungsten_carbide_04)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--plate",
+                    arg: Some("<id>"),
+                    desc: "打印板 ID (如 engineering_plate / textured_pei)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--profile",
+                    arg: Some("<name>"),
+                    desc: "选用已保存的命名硬件配置 (m3f hardware show)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--step-tolerance",
+                    arg: Some("<mm>"),
+                    desc: "STEP 曲面离散弦高容差 mm (默认 0.025)",
+                    tone: Tone::Flag,
+                },
+                Row {
                     left: "--manifest",
                     arg: Some("<json>"),
-                    desc: "多件/自定义位姿构建清单 JSON",
+                    desc: "多件/自定义位姿与 LCR 构建清单 JSON",
                     tone: Tone::Flag,
                 },
                 Row {
@@ -1107,9 +1162,9 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
         (HelpTopic::Build, Lang::En) => HelpPage {
             badge: "M3F BUILD",
             subtitle: "Analyze Geometry & Generate Optimal 3MF",
-            summary: "Scan STL/3MF risks, derive physics-optimal settings & emit dual-compat 3MF.",
+            summary: "Scan STL/STEP/3MF risks & emit optimal hardware-aware 3MF.",
             usage: &[
-                "m3f build <model.stl|3mf...> -o <out.bambu.3mf> [options]",
+                "m3f build <model.stl|step|3mf...> -o <out.bambu.3mf> [options]",
                 "m3f build --manifest <spec.json> -o <out.bambu.3mf>",
             ],
             commands: &[],
@@ -1121,9 +1176,39 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     tone: Tone::Flag,
                 },
                 Row {
+                    left: "--printer",
+                    arg: Some("<id>"),
+                    desc: "Printer ID (e.g. bambu_p2s, bambu_a1_mini)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--hotend",
+                    arg: Some("<id>"),
+                    desc: "Hotend ID (e.g. bambu_tungsten_carbide_04)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--plate",
+                    arg: Some("<id>"),
+                    desc: "Build plate ID (e.g. engineering_plate)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--profile",
+                    arg: Some("<name>"),
+                    desc: "Saved hardware profile (m3f hardware show)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--step-tolerance",
+                    arg: Some("<mm>"),
+                    desc: "STEP tessellation chord tolerance mm (0.025)",
+                    tone: Tone::Flag,
+                },
+                Row {
                     left: "--manifest",
                     arg: Some("<json>"),
-                    desc: "Multi-part / custom pose build manifest JSON",
+                    desc: "Multi-part / custom pose & LCR manifest JSON",
                     tone: Tone::Flag,
                 },
                 Row {
@@ -1931,6 +2016,12 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     tone: Tone::Command,
                 },
                 Row {
+                    left: "bottom-fusion",
+                    arg: None,
+                    desc: "底面走线无缝闭合与首层速度预算",
+                    tone: Tone::Command,
+                },
+                Row {
                     left: "bridge",
                     arg: None,
                     desc: "悬空桥接流变与封顶参数求解",
@@ -1940,6 +2031,12 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     left: "vlh-safe-speed",
                     arg: None,
                     desc: "变层高安全速度与防粘料预算 (别名 vlh)",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "vlh-smooth",
+                    arg: None,
+                    desc: "变层高余弦平滑曲线与耦合速度规划",
                     tone: Tone::Command,
                 },
                 Row {
@@ -2090,6 +2187,12 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     tone: Tone::Command,
                 },
                 Row {
+                    left: "bottom-fusion",
+                    arg: None,
+                    desc: "Seamless zero-gap bottom fusion budget",
+                    tone: Tone::Command,
+                },
+                Row {
                     left: "bridge",
                     arg: None,
                     desc: "Bridge rheology & sealing parameters",
@@ -2099,6 +2202,12 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     left: "vlh-safe-speed",
                     arg: None,
                     desc: "Variable layer height safe budget (alias vlh)",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "vlh-smooth",
+                    arg: None,
+                    desc: "Cosine VLH curve smoothing & speed ramp",
                     tone: Tone::Command,
                 },
                 Row {
@@ -2551,6 +2660,232 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                 },
             ],
         },
+        (HelpTopic::Hardware, Lang::Zh) => HelpPage {
+            badge: "M3F HARDWARE",
+            subtitle: "打印机、热端与打印板精确参数库与持久化配置",
+            summary: "内置主流机型/热端/打印板实测参数, 持久化后供 build/solve/audit 复用。",
+            usage: &[
+                "m3f setup [--profile <name>] [--tui]",
+                "m3f hardware [show|list|setup|set|use|delete] [选项]",
+            ],
+            commands: &[
+                Row {
+                    left: "show [name]",
+                    arg: None,
+                    desc: "查看当前生效的硬件配置与物理能力参数",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "list",
+                    arg: None,
+                    desc: "列出全部内置打印机、热端与打印板精确参数",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "setup",
+                    arg: None,
+                    desc: "弹出本地配置窗体更新硬件 (加 --tui 用终端向导)",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "set [选项]",
+                    arg: None,
+                    desc: "一行写入硬件配置 (供脚本与 AI 代理使用)",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "use <name>",
+                    arg: None,
+                    desc: "切换当前默认激活的命名硬件配置",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "delete <name>",
+                    arg: None,
+                    desc: "删除指定的命名硬件配置",
+                    tone: Tone::Command,
+                },
+            ],
+            options: &[
+                Row {
+                    left: "--printer",
+                    arg: Some("<id>"),
+                    desc: "打印机 ID (如 bambu_p2s / prusa_core_one)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--hotend",
+                    arg: Some("<id>"),
+                    desc: "热端/喷嘴 ID (如 bambu_tungsten_carbide_04)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--plate",
+                    arg: Some("<id>"),
+                    desc: "打印板 ID (如 engineering_plate / textured_pei)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--profile",
+                    arg: Some("<name>"),
+                    desc: "命名配置名 (默认 default)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--json",
+                    arg: None,
+                    desc: "输出确定性 JSON",
+                    tone: Tone::Flag,
+                },
+            ],
+            examples: &[
+                Row {
+                    left: "m3f init",
+                    arg: None,
+                    desc: "交互式引导配置并永久保存",
+                    tone: Tone::Example,
+                },
+                Row {
+                    left: "m3f hardware list",
+                    arg: None,
+                    desc: "查看全部内置机型/热端/打印板参数",
+                    tone: Tone::Example,
+                },
+            ],
+            notes: &[Row {
+                left: "优先级",
+                arg: None,
+                desc: "命令行旗标 > --profile > 项目配置 > 用户配置",
+                tone: Tone::Note,
+            }],
+            exits: &[
+                Row {
+                    left: "0",
+                    arg: None,
+                    desc: "查看或保存成功",
+                    tone: Tone::Green,
+                },
+                Row {
+                    left: "1",
+                    arg: None,
+                    desc: "未知硬件 ID 或写入失败",
+                    tone: Tone::Red,
+                },
+            ],
+        },
+        (HelpTopic::Hardware, Lang::En) => HelpPage {
+            badge: "M3F HARDWARE",
+            subtitle: "Verified Printer, Hotend & Plate Specs and Profiles",
+            summary: "Persists real hardware specs so build, solve & audit never guess.",
+            usage: &[
+                "m3f setup [--profile <name>] [--tui]",
+                "m3f hardware [show|list|setup|set|use|delete] [options]",
+            ],
+            commands: &[
+                Row {
+                    left: "show [name]",
+                    arg: None,
+                    desc: "Display active hardware profile & physical limits",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "list",
+                    arg: None,
+                    desc: "List verified built-in printers, hotends & plates",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "setup",
+                    arg: None,
+                    desc: "Open popup config window (--tui for terminal)",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "set [opts]",
+                    arg: None,
+                    desc: "Save profile non-interactively (scripts/agents)",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "use <name>",
+                    arg: None,
+                    desc: "Switch the active saved hardware profile",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "delete <name>",
+                    arg: None,
+                    desc: "Delete a saved hardware profile",
+                    tone: Tone::Command,
+                },
+            ],
+            options: &[
+                Row {
+                    left: "--printer",
+                    arg: Some("<id>"),
+                    desc: "Printer ID (e.g. bambu_p2s, prusa_core_one)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--hotend",
+                    arg: Some("<id>"),
+                    desc: "Hotend ID (e.g. bambu_tungsten_carbide_04)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--plate",
+                    arg: Some("<id>"),
+                    desc: "Plate ID (e.g. engineering_plate, textured_pei)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--profile",
+                    arg: Some("<name>"),
+                    desc: "Named profile (default: default)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--json",
+                    arg: None,
+                    desc: "Emit deterministic JSON output",
+                    tone: Tone::Flag,
+                },
+            ],
+            examples: &[
+                Row {
+                    left: "m3f init",
+                    arg: None,
+                    desc: "Run guided hardware setup once",
+                    tone: Tone::Example,
+                },
+                Row {
+                    left: "m3f hardware list",
+                    arg: None,
+                    desc: "Browse all built-in verified hardware specs",
+                    tone: Tone::Example,
+                },
+            ],
+            notes: &[Row {
+                left: "Priority",
+                arg: None,
+                desc: "CLI flags > --profile > project config > user",
+                tone: Tone::Note,
+            }],
+            exits: &[
+                Row {
+                    left: "0",
+                    arg: None,
+                    desc: "Displayed or saved",
+                    tone: Tone::Green,
+                },
+                Row {
+                    left: "1",
+                    arg: None,
+                    desc: "Unknown hardware ID or write error",
+                    tone: Tone::Red,
+                },
+            ],
+        },
         (HelpTopic::Lang, Lang::En) => HelpPage {
             badge: "M3F LANG",
             subtitle: "Show or Save Display Language Preference",
@@ -2625,6 +2960,7 @@ mod tests {
     fn all_help_pages_satisfy_clis_80col_bilingual_contract() {
         let topics = [
             HelpTopic::Root,
+            HelpTopic::Hardware,
             HelpTopic::Audit,
             HelpTopic::Build,
             HelpTopic::Interop,

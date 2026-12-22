@@ -410,7 +410,7 @@ pub fn solve_optimal_bridge_band_width(
     if layer_height_mm <= 0.0 || nozzle_diameter_mm <= 0.0 {
         return Err("layer_height_mm 与 nozzle_diameter_mm 必须 > 0".into());
     }
-    let w_lo = 0.33_f64.max(round_n(1.55 * layer_height_mm, 2));
+    let w_lo = round_n(0.825 * nozzle_diameter_mm, 3).max(round_n(1.55 * layer_height_mm, 3));
     let mut w_hi = round_n(1.125 * nozzle_diameter_mm, 2).min(round_n(1.80 * layer_height_mm, 2));
     if w_hi < w_lo {
         w_hi = w_lo;

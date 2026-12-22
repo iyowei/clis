@@ -5,6 +5,7 @@ pub mod materials;
 pub mod mechanics_speed;
 pub mod print_readiness;
 pub mod thermal_bridge;
+pub mod vlh_smoothing;
 
 pub const GAS_CONSTANT_R: f64 = 8.314_462_6;
 pub const ONE_MINUS_PI_OVER_4: f64 = 1.0 - std::f64::consts::FRAC_PI_4;

@@ -72,6 +72,8 @@ Supported tools:
   slim         @iyowei/slim-cli       Lossless-first image compressor (PNG, JPEG, AVIF, WebP)
   taut         @iyowei/taut-cli       Code & runtime hygiene gate (zero dead code, memory, zero-copy, artifacts)
   m3f          m3f                    Pure-Rust deterministic 3MF / FDM auditor, physics solver & preflight CLI
+  msh          msh                    Pure-Rust 3D mesh repair, manifold/wall audit, BVH SDF & scan metrology CLI
+  mech         mech                   Pure-Rust mechanical tolerance stackup, kinematics, retention & section FEA CLI
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_TOOLS_EN
     @'
@@ -95,7 +97,7 @@ Options:
 '@ | Write-Output
     # BEGIN:GENERATED_TOOLS_HELP_ENV_EN
     @'
-Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F; also supports CLIS_* / NPM_CONFIG_REGISTRY):
+Environment variables (<TOOL>: CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F / MSH / MECH; also supports CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
     # END:GENERATED_TOOLS_HELP_ENV_EN
     @'
@@ -130,6 +132,8 @@ clis 统一一键安装脚本 (Windows PowerShell)
   slim         @iyowei/slim-cli       默认 100% 数学无损的图片压缩工具 (PNG / JPEG / AVIF / WebP)
   taut         @iyowei/taut-cli       代码与运行态极客体检门禁 (0 死代码 / 内存稳态 / 0 拷贝 / 产物纯净)
   m3f          m3f                    纯 Rust 3MF / FDM 确定性工程审计、物理闭式求解与打印前置体检 CLI
+  msh          msh                    纯 Rust 3D 网格修复、流形体检、BVH 碰撞与逆向扫描计量 CLI
+  mech         mech                   纯 Rust 机械公差蒙特卡洛、运动学、保持力与截面 FEA CLI
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_TOOLS_ZH
   @'
@@ -153,7 +157,7 @@ clis 统一一键安装脚本 (Windows PowerShell)
 '@ | Write-Output
   # BEGIN:GENERATED_TOOLS_HELP_ENV_ZH
   @'
-环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
+环境变量 (<TOOL> 可为 CODD / CREATE_CLIS / SWEEP / WAKE / RIM / DOZE / WATERMARK / REDD / RIG / REEL / SLIM / TAUT / M3F / MSH / MECH, 亦兼容 CLIS_* / NPM_CONFIG_REGISTRY):
 '@ | Write-Output
   # END:GENERATED_TOOLS_HELP_ENV_ZH
   @'
@@ -355,8 +359,32 @@ function Resolve-ToolSpec {
         OnlyOs = 'all'
       }
     }
+    'msh' {
+      return @{
+        Key = 'msh'
+        EnvPrefix = 'MSH'
+        PackageName = 'msh'
+        BinName = 'msh'
+        EntryFile = 'msh'
+        DistFile = 'msh'
+        Runtime = 'native-binary'
+        OnlyOs = 'all'
+      }
+    }
+    'mech' {
+      return @{
+        Key = 'mech'
+        EnvPrefix = 'MECH'
+        PackageName = 'mech'
+        BinName = 'mech'
+        EntryFile = 'mech'
+        DistFile = 'mech'
+        Runtime = 'native-binary'
+        OnlyOs = 'all'
+      }
+    }
     default {
-      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut, m3f)"
+      Fail-Install "不支持的工具: $RawTool (可选: codd, create-clis, sweep, fan, wake, rim, doze, watermark, redd, rig, reel, slim, taut, m3f, msh, mech)"
     }
     # END:GENERATED_TOOLS_RESOLVE_TOOL_SPEC
   }
@@ -415,7 +443,9 @@ function Prompt-ToolIfNeeded {
           Write-Host '  12) slim         (Lossless-first image compressor & progressive transcoder)'
           Write-Host '  13) taut         (Code & runtime hygiene reverse checkup gate)'
           Write-Host '  14) m3f          (Pure-Rust 3MF / FDM auditor & physics solver)'
-          $choice = Read-Host 'Enter choice [1-14]'
+          Write-Host '  15) msh          (Pure-Rust 3D mesh repair & scan metrology)'
+          Write-Host '  16) mech         (Pure-Rust mechanical tolerance, kinematics & FEA)'
+          $choice = Read-Host 'Enter choice [1-16]'
           # END:GENERATED_TOOLS_MENU_EN
         } else {
           Write-Host '请选择要安装的 CLI 工具:'
@@ -434,7 +464,9 @@ function Prompt-ToolIfNeeded {
           Write-Host '  12) slim         (默认无损的图片压缩与渐进式转码器)'
           Write-Host '  13) taut         (代码与运行态反向体检门禁)'
           Write-Host '  14) m3f          (纯 Rust 3MF / FDM 工程审计与物理求解器)'
-          $choice = Read-Host '输入序号 [1-14]'
+          Write-Host '  15) msh          (纯 Rust 3D 网格修复与扫描计量)'
+          Write-Host '  16) mech         (纯 Rust 机械公差、运动学与截面 FEA)'
+          $choice = Read-Host '输入序号 [1-16]'
           # END:GENERATED_TOOLS_MENU_ZH
         }
         switch ($choice.Trim()) {
@@ -467,6 +499,10 @@ function Prompt-ToolIfNeeded {
           'taut' { return 'taut' }
           '14' { return 'm3f' }
           'm3f' { return 'm3f' }
+          '15' { return 'msh' }
+          'msh' { return 'msh' }
+          '16' { return 'mech' }
+          'mech' { return 'mech' }
           # END:GENERATED_TOOLS_MENU_SWITCH
           default { Fail-Install "无效选择: $choice" }
         }
