@@ -532,7 +532,7 @@ impl ScrollSessionState {
                                 });
                                 let _ = rx.recv_timeout(Duration::from_millis(350));
                             }
-                            std::mem::forget(child);
+                            crate::export_queue::reap_detached_child(child);
                         } else {
                             let _ = std::fs::remove_file(&tmp_path);
                         }

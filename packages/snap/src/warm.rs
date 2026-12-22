@@ -281,7 +281,9 @@ pub fn spawn_warm_standby_detached() {
                 Ok(())
             });
         }
-        let _ = cmd.spawn();
+        if let Ok(child) = cmd.spawn() {
+            crate::export_queue::reap_detached_child(child);
+        }
     }
 }
 

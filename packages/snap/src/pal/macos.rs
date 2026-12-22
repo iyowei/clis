@@ -462,13 +462,16 @@ pub fn reveal_in_finder(path: &Path) {
         }
     }
 
-    let _ = std::process::Command::new("/usr/bin/open")
+    if let Ok(child) = std::process::Command::new("/usr/bin/open")
         .args(["-R", "--"])
         .arg(&resolved)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        crate::export_queue::reap_detached_child(child);
+    }
 }
 
 /// 按当前 macOS 大版本返回标准窗口圆角半径 (macOS 26/27 Liquid Glass 为 `19.0pt`, macOS 15 及更早版本为 `10.0pt`).
@@ -723,12 +726,15 @@ pub fn open_macos_privacy_settings(pane: &str) {
         _ => return,
     };
     let uri = format!("x-apple.systempreferences:com.apple.preference.security?{validated}");
-    let _ = std::process::Command::new("/usr/bin/open")
+    if let Ok(child) = std::process::Command::new("/usr/bin/open")
         .arg(&uri)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        crate::export_queue::reap_detached_child(child);
+    }
 }
 
 /// 读取 macOS `NSLocale.preferredLanguages` 首选系统语言 (不受 Karabiner/launchd 无 env 影响).
