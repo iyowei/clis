@@ -238,10 +238,81 @@ pub fn require_bambu_slicer(explicit: Option<&Path>) -> Result<PathBuf, String> 
 }
 
 static BAMBU_VER_RE: OnceLock<Regex> = OnceLock::new();
+static SEMVER_TOKEN_RE: OnceLock<Regex> = OnceLock::new();
+
+fn extract_plist_string_value(xml: &str, key_name: &str) -> Option<String> {
+    let key_tag = format!("<key>{key_name}</key>");
+    let start = xml.find(&key_tag)? + key_tag.len();
+    let rest = &xml[start..];
+    let s_open = rest.find("<string>")? + "<string>".len();
+    let after_open = &rest[s_open..];
+    let s_close = after_open.find("</string>")?;
+    let val = after_open[..s_close].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+/// Read version metadata directly from a macOS `.app/Contents/Info.plist` without spawning
+/// the Cocoa GUI binary (prevents Dock bounce, focus steal, and AppKit "Reopen windows?" modals).
+fn extract_macos_bundle_version(bambu_cli: &Path) -> Option<String> {
+    let macos_dir = bambu_cli.parent()?;
+    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name().and_then(|s| s.to_str()) != Some("Contents") {
+        return None;
+    }
+    let plist_path = contents_dir.join("Info.plist");
+    if !plist_path.is_file() {
+        return None;
+    }
+    let ver_re = SEMVER_TOKEN_RE
+        .get_or_init(|| Regex::new(r"([0-9]+(?:\.[0-9]+)+)").expect("valid version regex"));
+
+    if let Ok(raw) = crate::io_util::read_bounded_bytes(&plist_path, 4 * 1024 * 1024)
+        && let Ok(text) = std::str::from_utf8(&raw)
+    {
+        for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+            if let Some(val) = extract_plist_string_value(text, key)
+                && let Some(m) = ver_re.find(&val)
+            {
+                return Some(m.as_str().to_string());
+            }
+        }
+    }
+
+    // Fallback for binary plists on macOS: use pure-CLI `/usr/bin/plutil` (never launches GUI app).
+    #[cfg(target_os = "macos")]
+    {
+        for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+            if let Ok(out) = Command::new("/usr/bin/plutil")
+                .args(["-extract", key, "raw", "-o", "-"])
+                .arg(&plist_path)
+                .output()
+                && out.status.success()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(m) = ver_re.find(text.trim()) {
+                    return Some(m.as_str().to_string());
+                }
+            }
+        }
+    }
+
+    // Inside a macOS `.app` bundle: return empty rather than spawning the Cocoa binary just for `--help`.
+    Some(String::new())
+}
 
 pub fn extract_bambu_cli_version(bambu_cli: &Path) -> String {
     if !bambu_cli.is_file() {
         return String::new();
+    }
+    if let Some(bundle_ver) = extract_macos_bundle_version(bambu_cli) {
+        return bundle_ver;
     }
     let Ok(td) = tempfile::Builder::new().prefix("m3f-bambu-ver-").tempdir() else {
         return String::new();
@@ -264,6 +335,61 @@ pub fn extract_bambu_cli_version(bambu_cli: &Path) -> String {
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
         .unwrap_or_default()
+}
+
+/// Construct a headless-safe `Command` for invoking Bambu Studio CLI on real Stage-2 / roundtrip runs.
+///
+/// On macOS, isolates `HOME` inside the per-invocation temp directory with an empty
+/// `Library/Saved Application State` and `ApplePersistenceIgnoreState=true` /
+/// `NSQuitAlwaysKeepsWindows=false` preferences so AppKit never displays the
+/// "Unexpectedly quit while reopening windows" modal dialog or pollutes the user's real saved state.
+fn build_headless_slicer_command(cli_path: &Path, workdir: &Path) -> Command {
+    let mut cmd = Command::new(cli_path);
+    cmd.current_dir(workdir);
+
+    #[cfg(target_os = "macos")]
+    {
+        let headless_home = workdir.join("_headless_home");
+        let lib_dir = headless_home.join("Library");
+        let saved_state_dir = lib_dir.join("Saved Application State");
+        let prefs_dir = lib_dir.join("Preferences");
+        if std::fs::create_dir_all(&saved_state_dir).is_ok()
+            && std::fs::create_dir_all(&prefs_dir).is_ok()
+        {
+            let plist_body = concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+                "<plist version=\"1.0\">\n",
+                "<dict>\n",
+                "  <key>ApplePersistenceIgnoreState</key>\n",
+                "  <true/>\n",
+                "  <key>NSQuitAlwaysKeepsWindows</key>\n",
+                "  <false/>\n",
+                "</dict>\n",
+                "</plist>\n"
+            );
+            let _ = std::fs::write(
+                prefs_dir.join("com.bambulab.bambu-studio.plist"),
+                plist_body,
+            );
+            if let Ok(real_home) = std::env::var("HOME")
+                && !real_home.trim().is_empty()
+            {
+                let real_app_support = PathBuf::from(real_home)
+                    .join("Library")
+                    .join("Application Support");
+                let dst_app_support = lib_dir.join("Application Support");
+                if real_app_support.is_dir() && !dst_app_support.exists() {
+                    let _ = std::os::unix::fs::symlink(&real_app_support, &dst_app_support);
+                }
+            }
+            cmd.env("HOME", &headless_home)
+                .env("ApplePersistenceIgnoreState", "YES")
+                .env("NSQuitAlwaysKeepsWindows", "NO");
+        }
+    }
+
+    cmd
 }
 
 pub fn compare_project_settings_roundtrip(
@@ -360,7 +486,7 @@ pub fn audit_bambu_config_roundtrip(
     let out_name = format!("roundtrip_p{plate_id}.3mf");
     let out_3mf = td.path().join(&out_name);
 
-    let output = Command::new(&cli_path)
+    let output = build_headless_slicer_command(&cli_path, td.path())
         .args([
             "--slice",
             &plate_id.to_string(),
@@ -370,7 +496,6 @@ pub fn audit_bambu_config_roundtrip(
             &out_name,
             &abs_path.to_string_lossy(),
         ])
-        .current_dir(td.path())
         .output()
         .map_err(|e| {
             format!(
@@ -556,7 +681,7 @@ fn slice_and_audit_plate_with_roundtrip(
     let out_name = format!("sliced_plate_{plate_id}.3mf");
     let out_3mf = td.path().join(&out_name);
 
-    let output = Command::new(cli_path)
+    let output = build_headless_slicer_command(cli_path, td.path())
         .args([
             "--slice",
             &plate_id.to_string(),
@@ -568,7 +693,6 @@ fn slice_and_audit_plate_with_roundtrip(
             &out_name,
             &abs_path.to_string_lossy(),
         ])
-        .current_dir(td.path())
         .output()
         .map_err(|e| {
             format!(
@@ -1214,4 +1338,70 @@ pub fn audit_bambu_3mf_with_cli_ttl(
         archive_sha256,
         slicer_version,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_bundle_version_reads_info_plist_without_spawning_binary() {
+        let td = tempfile::tempdir().unwrap();
+        let contents = td.path().join("BambuStudio.app").join("Contents");
+        let macos = contents.join("MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+
+        let sentinel = td.path().join("MUST_NOT_EXECUTE");
+        let fake_bin = macos.join("BambuStudio");
+        std::fs::write(
+            &fake_bin,
+            format!(
+                "#!/bin/sh\ntouch \"{}\"\necho BambuStudio-99.99.99.99\n",
+                sentinel.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755));
+        }
+
+        let plist = concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<plist version=\"1.0\"><dict>\n",
+            "  <key>CFBundleShortVersionString</key>\n",
+            "  <string>02.09.02.65</string>\n",
+            "</dict></plist>\n"
+        );
+        std::fs::write(contents.join("Info.plist"), plist).unwrap();
+
+        let ver = extract_bambu_cli_version(&fake_bin);
+        assert_eq!(ver, "02.09.02.65");
+        assert!(
+            !sentinel.exists(),
+            "extract_bambu_cli_version MUST NOT execute a macOS .app binary!"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn headless_slicer_command_isolates_appkit_saved_state() {
+        let td = tempfile::tempdir().unwrap();
+        let _cmd = build_headless_slicer_command(Path::new("/usr/bin/true"), td.path());
+        let headless_home = td.path().join("_headless_home");
+        assert!(
+            headless_home
+                .join("Library")
+                .join("Saved Application State")
+                .is_dir()
+        );
+        let plist_path = headless_home
+            .join("Library")
+            .join("Preferences")
+            .join("com.bambulab.bambu-studio.plist");
+        let plist_text = std::fs::read_to_string(&plist_path).expect("headless plist");
+        assert!(plist_text.contains("ApplePersistenceIgnoreState"));
+        assert!(plist_text.contains("NSQuitAlwaysKeepsWindows"));
+    }
 }

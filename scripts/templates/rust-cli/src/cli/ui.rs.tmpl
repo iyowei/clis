@@ -2,10 +2,57 @@
 //! capsule header, East-Asian display-width alignment, gradient gauges,
 //! control-sequence sanitization, and Levenshtein command suggestions.
 
+use std::env;
+use std::io::IsTerminal;
+
 use unicode_width::UnicodeWidthStr;
 
 pub const UI_WIDTH: usize = 72;
 pub const HELP_RULE_WIDTH: usize = 76;
+
+#[must_use]
+pub fn stderr_allows_color() -> bool {
+    if env::var_os("NO_COLOR").is_some() {
+        return false;
+    }
+    if let Ok(term) = env::var("TERM")
+        && term.trim().eq_ignore_ascii_case("dumb")
+    {
+        return false;
+    }
+    std::io::stderr().is_terminal()
+}
+
+#[must_use]
+pub fn hint_line(text: &str, color: bool) -> String {
+    format!("    {} {}", paint("→", "2", color), paint(text, "2", color))
+}
+
+#[must_use]
+pub fn format_error_block(message: &str, color: bool, hint: Option<&str>) -> String {
+    let safe_msg = sanitize_cli_text(message);
+    let head = if color {
+        format!("  {} {safe_msg}", paint("✗", "1;31", true))
+    } else {
+        safe_msg
+    };
+    match hint.map(sanitize_cli_text).filter(|h| !h.is_empty()) {
+        Some(safe_hint) => {
+            if color {
+                format!("\n{head}\n{}\n", hint_line(&safe_hint, true))
+            } else {
+                format!("{head}\n  -> {safe_hint}")
+            }
+        }
+        None => {
+            if color {
+                format!("\n{head}\n")
+            } else {
+                head
+            }
+        }
+    }
+}
 
 #[must_use]
 pub fn paint(text: &str, sgr: &str, color: bool) -> String {
@@ -182,6 +229,13 @@ pub fn suggest_command<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a st
     let needle = input.trim().to_ascii_lowercase();
     if needle.is_empty() {
         return None;
+    }
+    if needle.len() >= 3
+        && let Some(&pref) = candidates
+            .iter()
+            .find(|&&c| c.starts_with(&needle) || needle.starts_with(c))
+    {
+        return Some(pref);
     }
     let mut best: Option<(&'a str, usize)> = None;
     for &cand in candidates {

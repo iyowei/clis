@@ -1677,8 +1677,10 @@ pub fn audit_six_pillars_static(
             ));
         } else if let Some(prov_data) = prov_obj {
             let schema_ok = prov_data.get("schema_version").and_then(Value::as_i64) == Some(1);
-            let gen_ok = prov_data.get("generator").and_then(Value::as_str)
-                == Some("hardware_kit.bambu_3mf");
+            let gen_ok = matches!(
+                prov_data.get("generator").and_then(Value::as_str),
+                Some("hardware_kit.bambu_3mf" | "m3f.builder")
+            );
             if !schema_ok || !gen_ok {
                 failures.push(format!(
                     "PRV-04: {PROVENANCE_ZIP_PATH} schema_version/generator 非法: schema={:?}, generator={:?}",

@@ -31,10 +31,11 @@ fn main() -> ExitCode {
         Err(CliError {
             code,
             message,
+            hint,
             exit_code,
             json,
         }) => {
-            let out = ExecOutput::err(code, &message, exit_code, json);
+            let out = ExecOutput::err_with_hint(code, &message, hint.as_deref(), exit_code, json);
             if !out.stderr.is_empty() {
                 eprintln!("{}", out.stderr);
             }

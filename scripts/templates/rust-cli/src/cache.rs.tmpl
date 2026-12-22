@@ -156,9 +156,18 @@ pub fn save_cache_config(cfg: &CacheConfigFile) -> Result<PathBuf, String> {
 }
 
 pub fn parse_duration_secs(raw: &str) -> Result<Option<u64>, String> {
+    parse_duration_secs_for_lang(raw, Lang::En)
+}
+
+pub fn parse_duration_secs_for_lang(raw: &str, lang: Lang) -> Result<Option<u64>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("empty duration value".into());
+        return Err(lang
+            .pick(
+                "缓存有效期不能为空 (示例: 30m, 12h, 7d, 2w, never, default)",
+                "duration cannot be empty (examples: 30m, 12h, 7d, 2w, never, default)",
+            )
+            .into());
     }
     let low = trimmed.to_ascii_lowercase();
     if matches!(low.as_str(), "default" | "reset") || trimmed == "默认" || trimmed == "恢复默认" {
@@ -170,104 +179,185 @@ pub fn parse_duration_secs(raw: &str) -> Result<Option<u64>, String> {
     {
         return Ok(Some(0));
     }
-    let norm = trimmed
-        .replace("周", "w")
-        .replace("天", "d")
+    let norm = low
+        .replace("weeks", "w")
+        .replace("week", "w")
+        .replace("days", "d")
+        .replace("day", "d")
+        .replace("hours", "h")
+        .replace("hour", "h")
+        .replace("hrs", "h")
+        .replace("hr", "h")
+        .replace("mins", "m")
+        .replace("min", "m")
+        .replace("secs", "s")
+        .replace("sec", "s")
+        .replace("星期", "w")
+        .replace('周', "w")
+        .replace(['天', '日'], "d")
         .replace("小时", "h")
+        .replace('时', "h")
         .replace("分钟", "m")
-        .replace("分", "m")
-        .replace("秒", "s")
-        .to_ascii_lowercase();
-    if let Ok(plain) = norm.parse::<u64>() {
-        return Ok(Some(plain));
-    }
+        .replace('分', "m")
+        .replace('秒', "s");
+    let compact: String = norm.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = compact.as_bytes();
+    let mut i = 0usize;
     let mut total: u64 = 0;
-    let mut num = String::new();
-    let mut unit = String::new();
     let mut found = false;
-    let flush = |n: &mut String, u: &mut String, acc: &mut u64| -> Result<(), String> {
-        if n.is_empty() {
-            return Err(format!("invalid duration '{raw}'"));
-        }
-        let v: u64 = n
-            .parse()
-            .map_err(|_| format!("invalid duration number in '{raw}'"))?;
-        let mult: u64 = match u.as_str() {
-            "s" | "sec" | "secs" => 1,
-            "m" | "min" | "mins" => 60,
-            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600,
-            "d" | "day" | "days" => 86_400,
-            "w" | "wk" | "week" | "weeks" => 7 * 86_400,
-            _ => return Err(format!("unknown duration unit '{u}' in '{raw}'")),
-        };
-        *acc = acc.saturating_add(v.saturating_mul(mult));
-        n.clear();
-        u.clear();
-        Ok(())
-    };
-    for ch in norm.chars() {
-        if ch.is_ascii_whitespace() {
-            continue;
-        }
-        if ch.is_ascii_digit() {
-            if !unit.is_empty() {
-                flush(&mut num, &mut unit, &mut total)?;
-                found = true;
+
+    while i < bytes.len() {
+        let start = i;
+        let mut saw_dot = false;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || (bytes[i] == b'.' && !saw_dot)) {
+            if bytes[i] == b'.' {
+                saw_dot = true;
             }
-            num.push(ch);
-        } else if ch.is_ascii_alphabetic() {
-            unit.push(ch);
-        } else {
-            return Err(format!("invalid character '{ch}' in duration '{raw}'"));
+            i += 1;
         }
-    }
-    if !num.is_empty() || !unit.is_empty() {
-        flush(&mut num, &mut unit, &mut total)?;
+        let num_str = &compact[start..i];
+        if num_str.is_empty() || num_str == "." {
+            return Err(lang
+                .pick(
+                    &format!("无法识别有效期 '{trimmed}' (示例: 30m, 12h, 1.5d, 7d, never, default)"),
+                    &format!("invalid duration '{trimmed}' (examples: 30m, 12h, 1.5d, 7d, never, default)"),
+                )
+                .into());
+        }
+        if i >= bytes.len() {
+            return Err(lang
+                .pick(
+                    &format!("有效期 '{trimmed}' 缺少单位 (请加 s/m/h/d/w, 如 7d 或 12h)"),
+                    &format!("missing unit in duration '{trimmed}' (add s/m/h/d/w, e.g. 7d or 12h)"),
+                )
+                .into());
+        }
+        let mult: u64 = match bytes[i] {
+            b's' => 1,
+            b'm' => 60,
+            b'h' => 3_600,
+            b'd' => 86_400,
+            b'w' => 7 * 86_400,
+            _ => {
+                return Err(lang
+                    .pick(
+                        &format!("有效期 '{trimmed}' 含不支持的单位 (支持 s, m, h, d, w)"),
+                        &format!("unknown duration unit in '{trimmed}' (supported: s, m, h, d, w)"),
+                    )
+                    .into());
+            }
+        };
+        i += 1;
+        let term = if saw_dot {
+            let fv: f64 = num_str.parse().map_err(|_| {
+                lang.pick(
+                    &format!("有效期数值非法: '{trimmed}'"),
+                    &format!("invalid duration number in '{trimmed}'"),
+                )
+                .to_string()
+            })?;
+            if !fv.is_finite() || fv < 0.0 {
+                return Err(lang
+                    .pick(
+                        &format!("有效期不能为负: '{trimmed}'"),
+                        &format!("duration must be non-negative: '{trimmed}'"),
+                    )
+                    .into());
+            }
+            (fv * (mult as f64)).round() as u64
+        } else {
+            let v: u64 = num_str.parse().map_err(|_| {
+                lang.pick(
+                    &format!("有效期数值过大: '{trimmed}'"),
+                    &format!("invalid duration number in '{trimmed}'"),
+                )
+                .to_string()
+            })?;
+            v.saturating_mul(mult)
+        };
+        total = total.saturating_add(term);
         found = true;
     }
+
     if !found {
-        return Err(format!("could not parse duration '{raw}'"));
+        return Err(lang
+            .pick(
+                &format!("无法解析有效期 '{trimmed}'"),
+                &format!("could not parse duration '{trimmed}'"),
+            )
+            .into());
+    }
+    if total == 0 {
+        return Err(lang
+            .pick(
+                &format!("有效期 '{trimmed}' 为 0 秒: 禁用过期请用 never, 立即清空请用 {{BIN}} cache clean"),
+                &format!("duration '{trimmed}' is 0s: use 'never' to disable expiration, or '{{BIN}} cache clean'"),
+            )
+            .into());
     }
     Ok(Some(total))
 }
 
 pub fn parse_max_size_mb(raw: &str) -> Result<Option<u64>, String> {
+    parse_max_size_mb_for_lang(raw, Lang::En)
+}
+
+pub fn parse_max_size_mb_for_lang(raw: &str, lang: Lang) -> Result<Option<u64>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("empty size value".into());
+        return Err(lang
+            .pick(
+                "缓存空间上限不能为空 (示例: 256MB, 1GB, unlimited, default)",
+                "empty size value (examples: 256MB, 1GB, unlimited, default)",
+            )
+            .into());
     }
     let low = trimmed.to_ascii_lowercase();
-    if matches!(low.as_str(), "default" | "reset") || trimmed == "默认" {
+    if matches!(low.as_str(), "default" | "reset") || trimmed == "默认" || trimmed == "恢复默认" {
         return Ok(None);
     }
-    if matches!(low.as_str(), "0" | "unlimited" | "off" | "none") || trimmed == "不限" {
+    if matches!(low.as_str(), "0" | "unlimited" | "off" | "none")
+        || trimmed == "不限"
+        || trimmed == "无限制"
+    {
         return Ok(Some(0));
     }
-    let clean = low.replace(' ', "");
-    if let Ok(mb) = clean.parse::<u64>() {
-        return Ok(Some(mb));
+    let clean: String = low.chars().filter(|c| !c.is_whitespace()).collect();
+    let (num_str, mult_mb): (&str, f64) = if let Some(s) = clean.strip_suffix("gib") {
+        (s, 1024.0)
+    } else if let Some(s) = clean.strip_suffix("gb") {
+        (s, 1024.0)
+    } else if let Some(s) = clean.strip_suffix('g') {
+        (s, 1024.0)
+    } else if let Some(s) = clean.strip_suffix("mib") {
+        (s, 1.0)
+    } else if let Some(s) = clean.strip_suffix("mb") {
+        (s, 1.0)
+    } else if let Some(s) = clean.strip_suffix('m') {
+        (s, 1.0)
+    } else {
+        (clean.as_str(), 1.0)
+    };
+    let v: f64 = num_str.parse().map_err(|_| {
+        lang.pick(
+            &format!("无法识别缓存空间上限 '{trimmed}' (示例: 256MB, 1GB, unlimited, default)"),
+            &format!("invalid cache size '{trimmed}' (e.g. 256MB, 1GB, unlimited, default)"),
+        )
+        .to_string()
+    })?;
+    if !v.is_finite() || v < 0.0 {
+        return Err(lang
+            .pick(
+                &format!("缓存空间上限不能为负: '{trimmed}'"),
+                &format!("cache size must be non-negative: '{trimmed}'"),
+            )
+            .into());
     }
-    if let Some(gb) = clean
-        .strip_suffix("gib")
-        .or_else(|| clean.strip_suffix("gb"))
-        .or_else(|| clean.strip_suffix('g'))
-        && let Ok(v) = gb.parse::<f64>()
-        && v.is_finite()
-        && v >= 0.0
-    {
-        return Ok(Some((v * 1024.0).round() as u64));
+    let mb = (v * mult_mb).round() as u64;
+    if mb == 0 && v > 0.0 {
+        return Ok(Some(1));
     }
-    if let Some(mb) = clean
-        .strip_suffix("mib")
-        .or_else(|| clean.strip_suffix("mb"))
-        .or_else(|| clean.strip_suffix('m'))
-        && let Ok(v) = mb.parse::<f64>()
-        && v.is_finite()
-        && v >= 0.0
-    {
-        return Ok(Some(v.round() as u64));
-    }
-    Err(format!("invalid cache size '{raw}' (e.g. 256MB, 1GB, unlimited)"))
+    Ok(Some(mb))
 }
 
 #[must_use]
@@ -496,16 +586,20 @@ mod tests {
     #[test]
     fn parses_bilingual_durations() {
         assert_eq!(parse_duration_secs("30m").unwrap(), Some(1_800));
+        assert_eq!(parse_duration_secs("1.5h").unwrap(), Some(5_400));
         assert_eq!(parse_duration_secs("12小时").unwrap(), Some(43_200));
         assert_eq!(parse_duration_secs("7天").unwrap(), Some(7 * 86_400));
         assert_eq!(parse_duration_secs("never").unwrap(), Some(0));
         assert_eq!(parse_duration_secs("default").unwrap(), None);
+        assert!(parse_duration_secs("0s").is_err());
+        assert!(parse_duration_secs("10").is_err());
         assert!(parse_duration_secs("bogus").is_err());
     }
 
     #[test]
     fn parses_human_sizes() {
         assert_eq!(parse_max_size_mb("256MB").unwrap(), Some(256));
+        assert_eq!(parse_max_size_mb("0.1MB").unwrap(), Some(1));
         assert_eq!(parse_max_size_mb("1GB").unwrap(), Some(1024));
         assert_eq!(parse_max_size_mb("unlimited").unwrap(), Some(0));
         assert_eq!(parse_max_size_mb("default").unwrap(), None);

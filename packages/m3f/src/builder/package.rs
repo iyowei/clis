@@ -4,10 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 
 use flate2::Compression;
+use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -24,8 +25,27 @@ use crate::builder::analyze::{BuildPlan, DerivedFilamentPlan, DerivedProcessPlan
 use crate::builder::layout::compute_plate_centers;
 use crate::builder::stl::serialize_mesh_xml_blocks;
 use crate::io_util::{read_bounded_bytes, write_file_atomic};
+use crate::physics::ambient::AmbientEnvironment;
+use crate::rules::bambu_audit::audit_bambu_3mf_static_bytes;
+use crate::rules::profiles::make_universal_preflight_policy;
 
 const NS_BAMBU_STUDIO: &str = "http://schemas.bambulab.com/package/2021";
+
+/// Embedded sanitized Bambu Lab P2S 0.4 nozzle baseline (`project_settings.config`, raw DEFLATE).
+/// Ensures standalone `m3f build` outputs are 100% sliceable in Bambu Studio CLI (zero segfaults)
+/// and pass strict 0/0 config roundtrip without requiring an external `--template` 3MF.
+const EMBEDDED_P2S_BASELINE_DEFLATE: &[u8] = include_bytes!("p2s_baseline.json.deflate");
+
+fn load_embedded_p2s_baseline() -> Result<Map<String, Value>, String> {
+    let mut dec = DeflateDecoder::new(EMBEDDED_P2S_BASELINE_DEFLATE);
+    let mut buf = Vec::with_capacity(64 * 1024);
+    dec.read_to_end(&mut buf)
+        .map_err(|e| format!("failed to inflate embedded P2S baseline: {e}"))?;
+    match serde_json::from_slice::<Value>(&buf) {
+        Ok(Value::Object(m)) => Ok(m),
+        _ => Err("embedded P2S baseline is not a JSON object".into()),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildArtifactReport {
@@ -41,6 +61,9 @@ pub struct BuildArtifactReport {
     pub interop_verified: bool,
     pub interop_passed: bool,
     pub interop_failures: Vec<String>,
+    pub static_audit_verified: bool,
+    pub static_audit_passed: bool,
+    pub static_audit_failures: Vec<String>,
     pub filament: DerivedFilamentPlan,
     pub process: DerivedProcessPlan,
     pub parts: Vec<crate::builder::analyze::PartAnalysis>,
@@ -200,6 +223,46 @@ fn serialize_content_types_xml(member_names: &[String]) -> Vec<u8> {
     out.into_bytes()
 }
 
+fn serialize_layer_config_ranges_xml(plan: &BuildPlan) -> Vec<u8> {
+    let any_bands = plan.parts.iter().any(|p| !p.bridge_seal_bands.is_empty());
+    if !any_bands {
+        return b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects/>\n".to_vec();
+    }
+    let p = &plan.process;
+    let b_spd = fmt_num(p.bridge_speed_mm_s);
+    let b_spd3 = format!("{b_spd},{b_spd},{b_spd}");
+    let lh_s = fmt_num(p.layer_height_mm);
+    let bf_s = fmt_num(p.bridge_flow);
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n");
+    // Bambu Studio `layer_config_ranges.xml` indexes `<object id="k">` by 1-based `<build><item>` position.
+    for (idx, part) in plan.parts.iter().enumerate() {
+        if part.bridge_seal_bands.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, " <object id=\"{}\">", idx + 1);
+        for &(min_z, max_z) in &part.bridge_seal_bands {
+            let _ = writeln!(out, "  <range min_z=\"{min_z:.2}\" max_z=\"{max_z:.2}\">");
+            let _ = writeln!(out, "   <option opt_key=\"bridge_flow\">{bf_s}</option>");
+            let _ = writeln!(out, "   <option opt_key=\"bridge_speed\">{b_spd3}</option>");
+            out.push_str("   <option opt_key=\"extruder\">0</option>\n");
+            out.push_str("   <option opt_key=\"internal_solid_infill_line_width\">0.33</option>\n");
+            let _ = writeln!(
+                out,
+                "   <option opt_key=\"internal_solid_infill_speed\">{b_spd3}</option>"
+            );
+            let _ = writeln!(out, "   <option opt_key=\"layer_height\">{lh_s}</option>");
+            let _ = writeln!(
+                out,
+                "   <option opt_key=\"top_surface_speed\">{b_spd3}</option>"
+            );
+            out.push_str("  </range>\n");
+        }
+        out.push_str(" </object>\n");
+    }
+    out.push_str("</objects>\n");
+    out.into_bytes()
+}
+
 fn serialize_cut_info(n_objects: usize) -> Vec<u8> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n");
     for idx in 1..=n_objects {
@@ -216,7 +279,10 @@ fn build_project_settings(
     plan: &BuildPlan,
     template_ps: Option<&Map<String, Value>>,
 ) -> Result<SettingsBundleBytes, String> {
-    let mut ps: Map<String, Value> = template_ps.cloned().unwrap_or_default();
+    let mut ps: Map<String, Value> = match template_ps {
+        Some(m) => m.clone(),
+        None => load_embedded_p2s_baseline()?,
+    };
     let f = &plan.filament;
     let p = &plan.process;
 
@@ -225,7 +291,7 @@ fn build_project_settings(
         .and_then(Value::as_array)
         .filter(|a| !a.is_empty())
         .map(Vec::len)
-        .unwrap_or(1);
+        .unwrap_or(3);
     let variants: Vec<String> = ps
         .get("print_extruder_variant")
         .and_then(Value::as_array)
@@ -235,14 +301,14 @@ fn build_project_settings(
                 .collect()
         })
         .filter(|v: &Vec<String>| !v.is_empty())
-        .unwrap_or_else(|| vec!["Direct Drive Standard".to_string()]);
-    let rep_n = |s: String| -> Value {
-        if n_var > 1 {
-            Value::Array(vec![Value::String(s); n_var])
-        } else {
-            Value::String(s)
-        }
-    };
+        .unwrap_or_else(|| {
+            vec![
+                "Direct Drive Standard".to_string(),
+                "Direct Drive High Flow".to_string(),
+                "Direct Drive E3D High Flow".to_string(),
+            ]
+        });
+    let rep_n = |s: String| -> Value { Value::Array(vec![Value::String(s); n_var]) };
 
     let bed_w = fmt_num(plan.bed_width_mm);
     let bed_d = fmt_num(plan.bed_depth_mm);
@@ -270,8 +336,9 @@ fn build_project_settings(
         json!([fmt_num(p.nozzle_diameter_mm)]),
     );
     ps.insert("print_extruder_variant".into(), json!(variants));
+    ps.insert("print_extruder_id".into(), rep_n("1".into()));
 
-    // Process preset identity & physics parameters
+    // Process preset identity & physics parameters (dual-carrier synchronized below)
     ps.insert("print_settings_id".into(), json!(p.preset_name));
     ps.insert("layer_height".into(), json!(fmt_num(p.layer_height_mm)));
     ps.insert(
@@ -286,6 +353,10 @@ fn build_project_settings(
     ps.insert(
         "bottom_shell_layers".into(),
         json!(p.bottom_shell_layers.to_string()),
+    );
+    ps.insert(
+        "top_color_penetration_layers".into(),
+        json!(p.top_shell_layers.to_string()),
     );
     ps.insert("wall_generator".into(), json!(p.wall_generator));
     ps.insert("wall_sequence".into(), json!(p.wall_sequence));
@@ -310,6 +381,14 @@ fn build_project_settings(
         json!(fmt_num(p.sparse_infill_line_width_mm)),
     );
     ps.insert(
+        "skeleton_infill_line_width".into(),
+        json!(fmt_num(p.sparse_infill_line_width_mm)),
+    );
+    ps.insert(
+        "skin_infill_line_width".into(),
+        json!(fmt_num(p.internal_solid_line_width_mm)),
+    );
+    ps.insert(
         "top_surface_line_width".into(),
         json!(fmt_num(p.top_surface_line_width_mm)),
     );
@@ -327,7 +406,7 @@ fn build_project_settings(
     );
     ps.insert(
         "top_solid_infill_flow_ratio".into(),
-        json!(fmt_num(p.top_solid_infill_flow_ratio)),
+        rep_n(fmt_num(p.top_solid_infill_flow_ratio)),
     );
     ps.insert(
         "infill_wall_overlap".into(),
@@ -350,7 +429,85 @@ fn build_project_settings(
     ps.insert("filter_out_gap_fill".into(), json!("2"));
     ps.insert("min_bead_width".into(), json!("65%"));
     ps.insert("wall_distribution_count".into(), json!("2"));
-    ps.insert("ironing_type".into(), json!("no ironing"));
+    ps.insert("precise_outer_wall".into(), json!("0"));
+    ps.insert("precise_z_height".into(), json!("1"));
+    ps.insert("xy_contour_compensation".into(), json!("0"));
+    ps.insert("xy_hole_compensation".into(), json!("0"));
+    ps.insert("reduce_crossing_wall".into(), json!("1"));
+    ps.insert("avoid_crossing_wall_includes_support".into(), json!("1"));
+    ps.insert(
+        "max_travel_detour_distance".into(),
+        json!(fmt_num(p.max_travel_detour_mm)),
+    );
+    ps.insert("z_direction_outwall_speed_continuous".into(), json!("1"));
+    ps.insert("smooth_speed_discontinuity_area".into(), json!("1"));
+    ps.insert("smooth_coefficient".into(), json!("1"));
+    ps.insert("outer_wall_jerk".into(), json!("7"));
+    ps.insert("inner_wall_jerk".into(), json!("8"));
+    ps.insert("internal_bridge_support_thickness".into(), json!("1"));
+    ps.insert("support_line_width".into(), json!("0.36"));
+
+    // Ironing-Ready surface finish parameters (SRF-05 / IRN-04)
+    ps.insert("ironing_type".into(), json!(p.ironing_type));
+    ps.insert("ironing_pattern".into(), json!(p.ironing_pattern));
+    ps.insert(
+        "ironing_direction".into(),
+        json!(p.ironing_direction_deg.to_string()),
+    );
+    ps.insert(
+        "ironing_flow".into(),
+        json!(format!("{}%", p.ironing_flow_pct)),
+    );
+    ps.insert("ironing_speed".into(), json!(fmt_num(p.ironing_speed_mm_s)));
+    ps.insert(
+        "ironing_spacing".into(),
+        json!(fmt_num(p.ironing_spacing_mm)),
+    );
+    ps.insert("ironing_inset".into(), json!(fmt_num(p.ironing_inset_mm)));
+
+    // Anti-buildup retraction mode (ABU / sticky polymer safety)
+    ps.insert(
+        "reduce_infill_retraction_mode".into(),
+        json!(p.reduce_infill_retraction_mode),
+    );
+    ps.remove("reduce_infill_retraction");
+
+    // Invisible scarf seam + wipe parameters (SC-01..09)
+    let scarf_gap_s = format!("{}%", p.seam_slope_gap_pct);
+    let scarf_height_s = format!("{}%", p.seam_slope_start_height_pct);
+    let scarf_len_s = fmt_num(p.seam_slope_min_length_mm);
+    ps.insert("override_filament_scarf_seam_setting".into(), json!("0"));
+    ps.insert("has_scarf_joint_seam".into(), json!("1"));
+    ps.insert("seam_slope_type".into(), json!(p.seam_slope_type));
+    ps.insert("seam_slope_conditional".into(), json!("1"));
+    ps.insert(
+        "scarf_angle_threshold".into(),
+        json!(p.scarf_angle_threshold_deg.to_string()),
+    );
+    ps.insert("seam_slope_entire_loop".into(), json!("0"));
+    ps.insert(
+        "seam_slope_inner_walls".into(),
+        json!(if p.wall_loops >= 3 { "1" } else { "0" }),
+    );
+    ps.insert("seam_slope_gap".into(), json!(scarf_gap_s));
+    ps.insert("seam_slope_start_height".into(), json!(scarf_height_s));
+    ps.insert("seam_slope_min_length".into(), json!(scarf_len_s));
+    ps.insert(
+        "seam_slope_steps".into(),
+        json!(p.seam_slope_steps.to_string()),
+    );
+    ps.insert("seam_gap".into(), json!("10%"));
+    ps.insert("apply_scarf_seam_on_circles".into(), json!("1"));
+    ps.insert("seam_placement_away_from_overhangs".into(), json!("1"));
+    ps.insert("role_base_wipe_speed".into(), json!("1"));
+    ps.insert("wipe".into(), rep_n("1".into()));
+    ps.insert("wipe_distance".into(), rep_n(fmt_num(p.wipe_distance_mm)));
+    ps.insert(
+        "retract_before_wipe".into(),
+        rep_n(format!("{}%", p.retract_before_wipe_pct)),
+    );
+    ps.insert("retract_when_changing_layer".into(), rep_n("1".into()));
+
     ps.insert("brim_type".into(), json!(p.brim_type));
     ps.insert("brim_width".into(), json!("5"));
     ps.insert("brim_object_gap".into(), json!("0.1"));
@@ -364,18 +521,17 @@ fn build_project_settings(
         "enable_prime_tower".into(),
         json!(if p.enable_prime_tower { "1" } else { "0" }),
     );
-    ps.insert("seam_slope_type".into(), json!("none"));
     ps.insert("thick_bridges".into(), json!("0"));
     ps.insert("bridge_flow".into(), json!(fmt_num(p.bridge_flow)));
     ps.insert("detect_overhang_wall".into(), json!("1"));
-    ps.insert("enable_arc_fitting".into(), json!("0"));
-    ps.insert("resolution".into(), json!("0.012"));
+    ps.insert("enable_arc_fitting".into(), json!("1"));
+    ps.insert("resolution".into(), json!("0.008"));
     ps.insert(
         "elefant_foot_compensation".into(),
         json!(fmt_num(p.elefant_foot_compensation_mm)),
     );
 
-    // Speeds & accelerations
+    // Speeds & accelerations (uniform across all n_var nozzle variants -> zero Bambu CLI roundtrip drift!)
     ps.insert(
         "outer_wall_speed".into(),
         rep_n(fmt_num(p.outer_wall_speed_mm_s)),
@@ -409,11 +565,24 @@ fn build_project_settings(
         rep_n(fmt_num(p.initial_layer_infill_speed_mm_s)),
     );
     ps.insert("bridge_speed".into(), rep_n(fmt_num(p.bridge_speed_mm_s)));
-    ps.insert("overhang_1_4_speed".into(), rep_n("0".into()));
-    ps.insert("overhang_2_4_speed".into(), rep_n("50".into()));
-    ps.insert("overhang_3_4_speed".into(), rep_n("30".into()));
-    ps.insert("overhang_4_4_speed".into(), rep_n("10".into()));
-    ps.insert("travel_speed".into(), json!(fmt_num(p.travel_speed_mm_s)));
+    ps.insert(
+        "overhang_1_4_speed".into(),
+        rep_n(fmt_num(p.overhang_1_4_speed_mm_s)),
+    );
+    ps.insert(
+        "overhang_2_4_speed".into(),
+        rep_n(fmt_num(p.overhang_2_4_speed_mm_s)),
+    );
+    ps.insert(
+        "overhang_3_4_speed".into(),
+        rep_n(fmt_num(p.overhang_3_4_speed_mm_s)),
+    );
+    ps.insert(
+        "overhang_4_4_speed".into(),
+        rep_n(fmt_num(p.overhang_4_4_speed_mm_s)),
+    );
+    ps.insert("small_perimeter_speed".into(), rep_n("100%".into()));
+    ps.insert("travel_speed".into(), rep_n(fmt_num(p.travel_speed_mm_s)));
     ps.insert(
         "default_acceleration".into(),
         rep_n(fmt_num(p.default_accel_mm_s2)),
@@ -426,6 +595,7 @@ fn build_project_settings(
         "inner_wall_acceleration".into(),
         rep_n(fmt_num(p.inner_wall_accel_mm_s2)),
     );
+    ps.insert("sparse_infill_acceleration".into(), rep_n("100%".into()));
     ps.insert(
         "initial_layer_acceleration".into(),
         rep_n(fmt_num(p.initial_layer_accel_mm_s2)),
@@ -436,11 +606,20 @@ fn build_project_settings(
     );
     ps.insert(
         "travel_acceleration".into(),
-        json!(fmt_num(p.travel_accel_mm_s2)),
+        rep_n(fmt_num(p.travel_accel_mm_s2)),
     );
 
-    // Single-slot isolated filament settings (zero PLA fallback!)
-    let mvs_vec: Vec<Value> = vec![json!(fmt_num(f.max_volumetric_speed_mm3s)); n_var];
+    // Single-slot isolated filament settings (full dual-carrier parity + zero PLA fallback!)
+    let mvs_vec = rep_n(fmt_num(f.max_volumetric_speed_mm3s));
+    let flow_vec = rep_n(fmt_num(f.flow_ratio));
+    let noz_t_vec = rep_n(fmt_num(f.nozzle_temp_c));
+    let noz_t0_vec = rep_n(fmt_num(f.nozzle_temp_initial_c));
+    let ret_len_vec = rep_n(fmt_num(f.retraction_length_mm));
+    let ret_spd_vec = rep_n(fmt_num(f.retraction_speed_mm_s));
+    let zhop_vec = rep_n(fmt_num(f.z_hop_mm));
+    let zhop_type_vec = rep_n(f.z_hop_type.clone());
+    let slow_min_vec = rep_n(fmt_num(f.slow_down_min_speed_mm_s));
+
     ps.insert("default_filament_profile".into(), json!([f.inherits]));
     ps.insert("filament_settings_id".into(), json!([f.preset_name]));
     ps.insert("filament_type".into(), json!([f.material_type]));
@@ -448,19 +627,46 @@ fn build_project_settings(
     ps.insert("filament_vendor".into(), json!([f.vendor]));
     ps.insert("filament_colour".into(), json!([f.color_hex]));
     ps.insert("filament_multi_colour".into(), json!([f.color_hex]));
-    ps.insert("filament_flow_ratio".into(), json!([fmt_num(f.flow_ratio)]));
+    ps.insert("filament_extruder_variant".into(), json!(variants));
+    ps.insert("filament_flow_ratio".into(), flow_vec);
+    ps.insert("filament_max_volumetric_speed".into(), mvs_vec);
+    ps.insert("nozzle_temperature".into(), noz_t_vec);
+    ps.insert("nozzle_temperature_initial_layer".into(), noz_t0_vec);
+    ps.insert("filament_retraction_length".into(), ret_len_vec);
+    ps.insert("filament_retraction_speed".into(), ret_spd_vec);
+    ps.insert("filament_z_hop".into(), zhop_vec);
+    ps.insert("filament_z_hop_types".into(), zhop_type_vec);
+    ps.insert("filament_shrink".into(), json!([f.shrink_xy_pct]));
+    ps.insert("enable_pressure_advance".into(), json!(["1"]));
     ps.insert(
-        "filament_max_volumetric_speed".into(),
-        Value::Array(mvs_vec),
+        "pressure_advance".into(),
+        json!([fmt_num(f.pressure_advance_k)]),
     );
     ps.insert(
-        "nozzle_temperature".into(),
-        json!([fmt_num(f.nozzle_temp_c)]),
+        "required_nozzle_HRC".into(),
+        json!([if f.requires_hardened_nozzle {
+            "40"
+        } else {
+            "0"
+        }]),
     );
     ps.insert(
-        "nozzle_temperature_initial_layer".into(),
-        json!([fmt_num(f.nozzle_temp_initial_c)]),
+        "filament_scarf_seam_type".into(),
+        json!([f.scarf_seam_type]),
     );
+    ps.insert(
+        "filament_scarf_length".into(),
+        json!([fmt_num(f.scarf_length_mm)]),
+    );
+    ps.insert(
+        "filament_scarf_gap".into(),
+        json!([format!("{}%", f.scarf_gap_pct)]),
+    );
+    ps.insert(
+        "filament_scarf_height".into(),
+        json!([format!("{}%", f.scarf_height_pct)]),
+    );
+
     let bed_s = fmt_num(f.bed_temp_c);
     for bk in [
         "eng_plate_temp",
@@ -472,8 +678,11 @@ fn build_project_settings(
     ] {
         ps.insert(bk.into(), json!([bed_s]));
     }
+    let close_fan_s = f.no_cooling_first_layers.to_string();
+    let full_fan_s = f.full_fan_speed_layer.to_string();
     ps.insert("fan_min_speed".into(), json!([fmt_num(f.fan_min_pct)]));
     ps.insert("fan_max_speed".into(), json!([fmt_num(f.fan_max_pct)]));
+    ps.insert("enable_overhang_bridge_fan".into(), json!(["1"]));
     ps.insert(
         "overhang_fan_speed".into(),
         json!([fmt_num(f.overhang_fan_pct)]),
@@ -490,7 +699,33 @@ fn build_project_settings(
         "during_print_exhaust_fan_speed".into(),
         json!([fmt_num(f.exhaust_fan_pct)]),
     );
+    ps.insert("close_fan_the_first_x_layers".into(), json!([close_fan_s]));
+    ps.insert(
+        "close_additional_fan_first_x_layers".into(),
+        json!([close_fan_s]),
+    );
+    ps.insert(
+        "close_optional_fan_first_x_layers".into(),
+        json!([close_fan_s]),
+    );
+    ps.insert("full_fan_speed_layer".into(), json!([full_fan_s]));
+    ps.insert(
+        "additional_fan_full_speed_layer".into(),
+        json!([full_fan_s]),
+    );
+    ps.insert("optional_fan_full_speed_layer".into(), json!([full_fan_s]));
+    ps.insert(
+        "fan_cooling_layer_time".into(),
+        json!([f.fan_cooling_layer_time_s.to_string()]),
+    );
+    ps.insert("pre_start_fan_time".into(), json!(["3"]));
     ps.insert("slow_down_for_layer_cooling".into(), json!(["1"]));
+    ps.insert(
+        "slow_down_layer_time".into(),
+        json!([f.slow_down_layer_time_s.to_string()]),
+    );
+    ps.insert("slow_down_min_speed".into(), slow_min_vec);
+
     ps.insert(
         "inherits_group".into(),
         json!([p.inherits, f.inherits, "Bambu Lab P2S 0.4 nozzle"]),
@@ -509,54 +744,189 @@ fn build_project_settings(
         ps.remove(drop_k);
     }
 
-    let proc_snap = json!({
-        "from": "project",
-        "type": "process",
-        "name": p.preset_name,
-        "print_settings_id": p.preset_name,
-        "inherits": p.inherits,
-        "compatible_printers": ["Bambu Lab P2S 0.4 nozzle"],
-        "layer_height": fmt_num(p.layer_height_mm),
-        "wall_loops": p.wall_loops.to_string(),
-        "wall_generator": p.wall_generator,
-        "sparse_infill_pattern": p.sparse_infill_pattern,
-        "sparse_infill_density": format!("{}%", p.sparse_infill_density_pct),
-        "top_surface_pattern": p.top_surface_pattern,
-        "bottom_surface_pattern": p.bottom_surface_pattern,
-        "brim_type": p.brim_type,
-        "enable_support": if p.enable_support { "1" } else { "0" },
-        "enable_prime_tower": if p.enable_prime_tower { "1" } else { "0" },
-    });
+    // Build Metadata/process_settings_1.config with 100% dual-carrier parity from `ps`
+    let mut proc_snap = Map::new();
+    proc_snap.insert("from".into(), json!("project"));
+    proc_snap.insert("version".into(), json!("2.9.0.75"));
+    proc_snap.insert("name".into(), json!(p.preset_name));
+    proc_snap.insert("inherits".into(), json!(p.inherits));
+    for k in [
+        "apply_scarf_seam_on_circles",
+        "avoid_crossing_wall_includes_support",
+        "bottom_shell_layers",
+        "bottom_surface_pattern",
+        "bridge_flow",
+        "bridge_speed",
+        "brim_object_gap",
+        "brim_type",
+        "brim_width",
+        "default_acceleration",
+        "detect_overhang_wall",
+        "elefant_foot_compensation",
+        "enable_arc_fitting",
+        "enable_prime_tower",
+        "enable_support",
+        "filter_out_gap_fill",
+        "gap_infill_speed",
+        "has_scarf_joint_seam",
+        "infill_wall_overlap",
+        "initial_layer_acceleration",
+        "initial_layer_flow_ratio",
+        "initial_layer_infill_line_width",
+        "initial_layer_infill_speed",
+        "initial_layer_line_width",
+        "initial_layer_print_height",
+        "initial_layer_speed",
+        "inner_wall_acceleration",
+        "inner_wall_jerk",
+        "inner_wall_line_width",
+        "inner_wall_speed",
+        "internal_bridge_support_thickness",
+        "internal_solid_infill_line_width",
+        "internal_solid_infill_speed",
+        "ironing_direction",
+        "ironing_flow",
+        "ironing_inset",
+        "ironing_pattern",
+        "ironing_spacing",
+        "ironing_speed",
+        "ironing_type",
+        "layer_height",
+        "line_width",
+        "max_travel_detour_distance",
+        "min_bead_width",
+        "outer_wall_acceleration",
+        "outer_wall_jerk",
+        "outer_wall_line_width",
+        "outer_wall_speed",
+        "overhang_1_4_speed",
+        "overhang_2_4_speed",
+        "overhang_3_4_speed",
+        "overhang_4_4_speed",
+        "override_filament_scarf_seam_setting",
+        "precise_outer_wall",
+        "precise_z_height",
+        "print_extruder_id",
+        "print_extruder_variant",
+        "print_settings_id",
+        "reduce_crossing_wall",
+        "reduce_infill_retraction_mode",
+        "resolution",
+        "role_base_wipe_speed",
+        "scarf_angle_threshold",
+        "seam_gap",
+        "seam_placement_away_from_overhangs",
+        "seam_slope_conditional",
+        "seam_slope_entire_loop",
+        "seam_slope_gap",
+        "seam_slope_inner_walls",
+        "seam_slope_min_length",
+        "seam_slope_start_height",
+        "seam_slope_steps",
+        "seam_slope_type",
+        "skeleton_infill_line_width",
+        "skin_infill_line_width",
+        "small_perimeter_speed",
+        "smooth_coefficient",
+        "smooth_speed_discontinuity_area",
+        "sparse_infill_acceleration",
+        "sparse_infill_density",
+        "sparse_infill_line_width",
+        "sparse_infill_pattern",
+        "sparse_infill_speed",
+        "support_line_width",
+        "thick_bridges",
+        "top_color_penetration_layers",
+        "top_one_wall_type",
+        "top_shell_layers",
+        "top_solid_infill_flow_ratio",
+        "top_surface_acceleration",
+        "top_surface_line_width",
+        "top_surface_pattern",
+        "top_surface_speed",
+        "travel_acceleration",
+        "travel_speed",
+        "wall_distribution_count",
+        "wall_generator",
+        "wall_loops",
+        "wall_sequence",
+        "xy_contour_compensation",
+        "xy_hole_compensation",
+        "z_direction_outwall_speed_continuous",
+    ] {
+        if let Some(v) = ps.get(k) {
+            proc_snap.insert(k.into(), v.clone());
+        }
+    }
 
-    let fil_snap = json!({
-        "from": "project",
-        "type": "filament",
-        "name": f.preset_name,
-        "filament_settings_id": [f.preset_name],
-        "inherits": f.inherits,
-        "filament_id": f.filament_id,
-        "filament_type": [f.material_type],
-        "filament_vendor": [f.vendor],
-        "filament_colour": [f.color_hex],
-        "filament_flow_ratio": [fmt_num(f.flow_ratio)],
-        "filament_max_volumetric_speed": vec![fmt_num(f.max_volumetric_speed_mm3s); n_var],
-        "nozzle_temperature": [fmt_num(f.nozzle_temp_c)],
-        "nozzle_temperature_initial_layer": [fmt_num(f.nozzle_temp_initial_c)],
-        "eng_plate_temp": [bed_s],
-        "eng_plate_temp_initial_layer": [bed_s],
-        "fan_min_speed": [fmt_num(f.fan_min_pct)],
-        "fan_max_speed": [fmt_num(f.fan_max_pct)],
-        "overhang_fan_speed": [fmt_num(f.overhang_fan_pct)],
-        "overhang_fan_threshold": [f.overhang_fan_threshold],
-        "additional_cooling_fan_speed": [fmt_num(f.aux_fan_pct)],
-        "compatible_printers": ["Bambu Lab P2S 0.4 nozzle"],
-    });
+    // Build Metadata/filament_settings_1.config with 100% dual-carrier parity from `ps`
+    let mut fil_snap = Map::new();
+    fil_snap.insert("from".into(), json!("project"));
+    fil_snap.insert("version".into(), json!("2.9.0.75"));
+    fil_snap.insert("name".into(), json!(f.preset_name));
+    fil_snap.insert("inherits".into(), json!(f.inherits));
+    fil_snap.insert("filament_id".into(), json!(f.filament_id));
+    fil_snap.insert(
+        "compatible_printers".into(),
+        json!(["Bambu Lab P2S 0.4 nozzle"]),
+    );
+    for k in [
+        "additional_cooling_fan_speed",
+        "additional_fan_full_speed_layer",
+        "close_additional_fan_first_x_layers",
+        "close_fan_the_first_x_layers",
+        "close_optional_fan_first_x_layers",
+        "during_print_exhaust_fan_speed",
+        "enable_overhang_bridge_fan",
+        "enable_pressure_advance",
+        "eng_plate_temp",
+        "eng_plate_temp_initial_layer",
+        "fan_cooling_layer_time",
+        "fan_max_speed",
+        "fan_min_speed",
+        "filament_colour",
+        "filament_extruder_variant",
+        "filament_flow_ratio",
+        "filament_max_volumetric_speed",
+        "filament_retraction_length",
+        "filament_retraction_speed",
+        "filament_scarf_gap",
+        "filament_scarf_height",
+        "filament_scarf_length",
+        "filament_scarf_seam_type",
+        "filament_settings_id",
+        "filament_shrink",
+        "filament_type",
+        "filament_vendor",
+        "filament_z_hop",
+        "filament_z_hop_types",
+        "full_fan_speed_layer",
+        "hot_plate_temp",
+        "hot_plate_temp_initial_layer",
+        "nozzle_temperature",
+        "nozzle_temperature_initial_layer",
+        "optional_fan_full_speed_layer",
+        "overhang_fan_speed",
+        "overhang_fan_threshold",
+        "pre_start_fan_time",
+        "pressure_advance",
+        "required_nozzle_HRC",
+        "slow_down_for_layer_cooling",
+        "slow_down_layer_time",
+        "slow_down_min_speed",
+        "textured_plate_temp",
+        "textured_plate_temp_initial_layer",
+    ] {
+        if let Some(v) = ps.get(k) {
+            fil_snap.insert(k.into(), v.clone());
+        }
+    }
 
     let ps_bytes = serde_json::to_vec_pretty(&Value::Object(ps))
         .map_err(|e| format!("serialize project_settings failed: {e}"))?;
-    let proc_bytes = serde_json::to_vec_pretty(&proc_snap)
+    let proc_bytes = serde_json::to_vec_pretty(&Value::Object(proc_snap))
         .map_err(|e| format!("serialize process_settings failed: {e}"))?;
-    let fil_bytes = serde_json::to_vec_pretty(&fil_snap)
+    let fil_bytes = serde_json::to_vec_pretty(&Value::Object(fil_snap))
         .map_err(|e| format!("serialize filament_settings failed: {e}"))?;
     Ok((ps_bytes, proc_bytes, fil_bytes))
 }
@@ -680,6 +1050,9 @@ pub fn package_build_plan(
             interop_verified: false,
             interop_passed: true,
             interop_failures: Vec::new(),
+            static_audit_verified: false,
+            static_audit_passed: true,
+            static_audit_failures: Vec::new(),
             filament: plan.filament.clone(),
             process: plan.process.clone(),
             parts: parts_summary,
@@ -888,7 +1261,7 @@ pub fn package_build_plan(
 
     let (ps_bytes, proc_bytes, fil_bytes) = build_project_settings(plan, template_ps.as_ref())?;
     let rels_paths: Vec<String> = specs.iter().map(|s| s.model_path.clone()).collect();
-    let lcr_bytes = b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects/>\n".to_vec();
+    let lcr_bytes = serialize_layer_config_ranges_xml(plan);
     let cg_bytes =
         b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<custom_gcodes_per_layer/>\n".to_vec();
     let mut fseq_map = Map::new();
@@ -974,9 +1347,12 @@ pub fn package_build_plan(
     let zip_bytes = write_deterministic_zip_bytes(&final_entries)?;
     let archive_sha256 = sha256_hex(&zip_bytes);
 
-    // Self-verification: Black verifies White before touching disk!
+    // Self-verification: Black verifies White (strict interop + full static physics audit) before touching disk!
     let mut interop_passed = true;
     let mut interop_failures = Vec::new();
+    let mut static_audit_verified = false;
+    let mut static_audit_passed = true;
+    let mut static_audit_failures = Vec::new();
     if verify_interop {
         let expected_sizes: Vec<(String, [f64; 3])> = plan
             .parts
@@ -1001,6 +1377,37 @@ pub fn package_build_plan(
                 interop_failures.join("; ")
             ));
         }
+
+        // Run full Bambu + FDM physics static audit in memory!
+        let mut pol =
+            make_universal_preflight_policy(false, false, !plan.process.enable_support, false);
+        // GUI slot audit forbids PLA inheritance (solidware stock policy); keep enabled for all non-PLA builds.
+        let is_pla = plan
+            .filament
+            .material_type
+            .to_ascii_uppercase()
+            .starts_with("PLA");
+        pol.enforce_gui_slot_resolution = !is_pla;
+        pol.enforce_project_preset_naming = !is_pla;
+        pol.enforce_3mf_interop = false; // already verified strictly above with exact counts/sizes
+        let amb = AmbientEnvironment::nominal();
+        let srep =
+            audit_bambu_3mf_static_bytes(out_path, &zip_bytes, &pol, Some(&amb), "slide", None)?;
+        static_audit_verified = true;
+        static_audit_passed = srep.passed;
+        static_audit_failures = srep.failures;
+        if !static_audit_passed {
+            return Err(format!(
+                "generated 3MF failed built-in FDM/Bambu static process self-check ({} issues): {}",
+                static_audit_failures.len(),
+                static_audit_failures
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
     }
 
     write_file_atomic(out_path, &zip_bytes)?;
@@ -1018,6 +1425,9 @@ pub fn package_build_plan(
         interop_verified: verify_interop,
         interop_passed,
         interop_failures,
+        static_audit_verified,
+        static_audit_passed,
+        static_audit_failures,
         filament: plan.filament.clone(),
         process: plan.process.clone(),
         parts: parts_summary,

@@ -209,6 +209,23 @@ pub fn parse_stl_bytes(raw: &[u8], shift: [f64; 3]) -> Result<MeshData, String> 
         return soup_to_indexed_mesh(verts, shift);
     }
 
+    // Detect truncated/malformed binary STL before falling back to ASCII parser
+    let looks_ascii_header = raw.get(..6).is_some_and(|h| {
+        h.eq_ignore_ascii_case(b"solid ")
+            || h.eq_ignore_ascii_case(b"solid\n")
+            || h.eq_ignore_ascii_case(b"solid\r")
+    });
+    if raw.len() >= 84 && !looks_ascii_header {
+        let n_tri = u32::from_le_bytes([raw[80], raw[81], raw[82], raw[83]]) as usize;
+        let expected = (n_tri as u64).saturating_mul(50).saturating_add(84);
+        if (raw.len() as u64) < expected {
+            return Err(format!(
+                "binary STL is truncated: header declares {n_tri} triangles ({expected} bytes), but file is only {} bytes",
+                raw.len()
+            ));
+        }
+    }
+
     let ascii_tris = parse_ascii_stl_tris(raw)?;
     let mut verts = Vec::with_capacity(ascii_tris.len() * 3);
     for tri in ascii_tris {

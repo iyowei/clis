@@ -242,14 +242,16 @@ fn interpolate_color(ratio: f64) -> Rgb {
     GRADIENT_STOPS[GRADIENT_STOPS.len() - 1].1
 }
 
-/// Format CLI error block matching `fan-cli/src/cli-errors.ts` (`  ✗ msg\n    → hint`).
+/// Format CLI error block matching `fan-cli/src/cli-errors.ts`:
+/// - colored TTY: `\n  ✗ <msg>\n    → <hint>\n`
+/// - plain / `NO_COLOR=1`: `<msg>` (plus `\n  -> <hint>` when present), never mixing English `error:` into Chinese text.
 #[must_use]
 pub fn format_error_block(message: &str, color: bool, hint: Option<&str>) -> String {
     let safe_msg = sanitize_cli_text(message);
     let head = if color {
         format!("  {} {safe_msg}", paint("✗", "1;31", true))
     } else {
-        format!("error: {safe_msg}")
+        safe_msg
     };
     match hint.map(sanitize_cli_text).filter(|h| !h.is_empty()) {
         Some(safe_hint) => {
@@ -290,12 +292,19 @@ pub fn align_help_row(
     format!("    {styled_left}{}{styled_desc}", " ".repeat(pad))
 }
 
-/// Lightweight Levenshtein distance for "did you mean?" subcommand suggestions.
+/// Lightweight prefix + Levenshtein distance for "did you mean?" command suggestions.
 #[must_use]
 pub fn suggest_closest<'a>(input: &str, candidates: &'a [&'a str]) -> Option<&'a str> {
     let a = input.trim().to_ascii_lowercase();
     if a.is_empty() {
         return None;
+    }
+    if a.len() >= 3
+        && let Some(&pref) = candidates
+            .iter()
+            .find(|&&c| c.starts_with(&a) || a.starts_with(c))
+    {
+        return Some(pref);
     }
     let mut best: Option<(&'a str, usize)> = None;
     for &cand in candidates {

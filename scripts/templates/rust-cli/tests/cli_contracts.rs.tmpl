@@ -100,6 +100,20 @@ fn cli_contracts_version_help_doctor_cache_lang_and_errors() {
     let t2: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(t2["ttl_secs"], 12 * 3_600);
 
+    // Zero duration with unit must fail rather than silently disabling expiration
+    let (rc_z, _, err_z) = run_isolated(&["cache", "ttl", "0s", "--lang", "en"], home, &[]);
+    assert_ne!(rc_z, 0);
+    assert!(!err_z.contains("error[INVALID_ARGUMENT]"));
+
+    // Unlimited size cap must render "unlimited" instead of "0 MB"
+    let (rc_u, out_u, _) = run_isolated(&["cache", "max-size", "0", "--lang", "en"], home, &[]);
+    assert_eq!(rc_u, 0);
+    assert!(out_u.contains("unlimited") && !out_u.contains("0 MB"));
+
+    // Unknown cache clean flag must fail cleanly
+    let (rc_b, _, _) = run_isolated(&["cache", "clean", "--typo"], home, &[]);
+    assert_ne!(rc_b, 0);
+
     // 5. Unknown command/flag structured JSON error
     let (rc, out, err) = run_isolated(&["--unknown-flag", "--json", "--lang", "en"], home, &[]);
     assert_ne!(rc, 0);

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use chrono::NaiveDate;
 
-use crate::cache_policy::{parse_human_duration, parse_human_size_mb};
+use crate::cache_policy::{parse_human_duration_for_lang, parse_human_size_mb_for_lang};
 use crate::cli::help::HelpTopic;
 use crate::cli::ui::suggest_closest;
 use crate::i18n::{Lang, LangPref, resolve_lang};
@@ -31,6 +31,7 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
 pub struct CliError {
     pub code: &'static str,
     pub message: String,
+    pub hint: Option<String>,
     pub exit_code: i32,
     pub json: bool,
 }
@@ -41,6 +42,22 @@ impl CliError {
         Self {
             code: "INVALID_ARGUMENT",
             message: message.into(),
+            hint: None,
+            exit_code: 1,
+            json,
+        }
+    }
+
+    #[must_use]
+    pub fn invalid_arg_with_hint(
+        message: impl Into<String>,
+        hint: impl Into<String>,
+        json: bool,
+    ) -> Self {
+        Self {
+            code: "INVALID_ARGUMENT",
+            message: message.into(),
+            hint: Some(hint.into()),
             exit_code: 1,
             json,
         }
@@ -515,25 +532,21 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
         "solve" => parse_solve_sub(sub_args, g.want_help, lang, json)?,
         other => {
             let suggestion = suggest_closest(other, KNOWN_SUBCOMMANDS);
-            let msg = match (lang, suggestion) {
+            let msg = match lang {
+                Lang::Zh => format!("未知子命令: {other}"),
+                Lang::En => format!("unknown command: {other}"),
+            };
+            let hint = match (lang, suggestion) {
                 (Lang::Zh, Some(s)) => {
-                    format!(
-                        "未知子命令: {other} (你是不是想输入 `m3f {s}`? 运行 `m3f --help` 查看全部命令)"
-                    )
+                    format!("你是不是想输入 `m3f {s}`? 运行 `m3f --help` 查看全部命令")
                 }
                 (Lang::En, Some(s)) => {
-                    format!(
-                        "unknown command: {other} (did you mean `m3f {s}`? run `m3f --help` for usage)"
-                    )
+                    format!("Did you mean `m3f {s}`? Run `m3f --help` for available commands")
                 }
-                (Lang::Zh, None) => {
-                    format!("未知子命令: {other} (运行 `m3f --help` 查看可用命令)")
-                }
-                (Lang::En, None) => {
-                    format!("unknown command: {other} (run `m3f --help` for usage)")
-                }
+                (Lang::Zh, None) => "运行 `m3f --help` 查看全部可用命令".into(),
+                (Lang::En, None) => "Run `m3f --help` to see all available commands".into(),
             };
-            return Err(CliError::invalid_arg(msg, json));
+            return Err(CliError::invalid_arg_with_hint(msg, hint, json));
         }
     };
 
@@ -950,7 +963,7 @@ fn parse_audit_sub(
             "--no-cache" if inline_v.is_none() => no_cache = true,
             "--cache-ttl" => {
                 let v = take_v(&mut i)?;
-                match parse_human_duration(&v) {
+                match parse_human_duration_for_lang(&v, lang) {
                     Ok(Some(secs)) => cache_ttl_override = Some(secs),
                     Ok(None) => {
                         cache_ttl_override = Some(crate::cache_policy::DEFAULT_CACHE_TTL_SECS)
@@ -1086,8 +1099,8 @@ fn parse_cache_sub(
                     action: CacheAction::Ttl(None),
                 }))
             } else {
-                let parsed =
-                    parse_human_duration(&pos[1]).map_err(|e| CliError::invalid_arg(e, json))?;
+                let parsed = parse_human_duration_for_lang(&pos[1], lang)
+                    .map_err(|e| CliError::invalid_arg(e, json))?;
                 Ok(Command::Cache(CacheArgs {
                     action: CacheAction::Ttl(Some(parsed)),
                 }))
@@ -1108,8 +1121,8 @@ fn parse_cache_sub(
                     action: CacheAction::MaxSize(None),
                 }))
             } else {
-                let parsed =
-                    parse_human_size_mb(&pos[1]).map_err(|e| CliError::invalid_arg(e, json))?;
+                let parsed = parse_human_size_mb_for_lang(&pos[1], lang)
+                    .map_err(|e| CliError::invalid_arg(e, json))?;
                 Ok(Command::Cache(CacheArgs {
                     action: CacheAction::MaxSize(Some(parsed)),
                 }))

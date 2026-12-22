@@ -19,23 +19,24 @@ use crate::geometry::mesh_topology::{
 use crate::geometry::surface_patterns::{
     solve_bottom_surface_pattern_budget, solve_top_surface_pattern_budget,
 };
-use crate::physics::ambient::AmbientEnvironment;
+use crate::physics::ambient::{AmbientEnvironment, solve_ambient_process_adjustments};
 use crate::physics::ilf_buildup::{
-    InitialLayerFlowParams, solve_anti_buildup_process_budget, solve_initial_layer_flow,
+    InitialLayerFlowParams, solve_anti_buildup_process_budget, solve_anti_stringing_budget,
+    solve_initial_layer_flow, solve_seam_concealment_budget, solve_surface_finish_budget,
 };
 use crate::physics::interlayer_adhesion::{
     InterlayerAdhesionWindowParams, get_interlayer_adhesion_spec, solve_interlayer_adhesion_window,
 };
 use crate::physics::materials::{get_build_plate_profile, get_material_profile};
 use crate::physics::mechanics_speed::{
-    SafeSpeedParams, solve_safe_speed_budget, solve_tipping_stability_margin,
-    solve_warping_risk_budget,
+    SafeSpeedParams, get_overhang_cooling_spec, get_safe_speed_material_spec,
+    solve_safe_speed_budget, solve_tipping_stability_margin, solve_warping_risk_budget,
 };
 use crate::physics::thermal_bridge::{FlowRatioMode, solve_bridge_physics};
 use crate::rules::stock_catalog::{
     FILAMENT_STOCK_CATALOG, FORBIDDEN_BAMBU_NAME_CHARS, MAX_FILAMENT_PRESET_DISPLAY_COLS,
     MAX_FILAMENT_PRESET_NAME_CHARS, MAX_PROCESS_PRESET_DISPLAY_COLS, MAX_PROCESS_PRESET_NAME_CHARS,
-    StockFilamentSpec, preset_display_width,
+    StockFilamentSpec, material_volumetric_cap, preset_display_width,
 };
 
 #[derive(Debug, Clone)]
@@ -149,6 +150,20 @@ pub struct DerivedFilamentPlan {
     pub exhaust_fan_pct: f64,
     pub requires_hardened_nozzle: bool,
     pub no_cooling_first_layers: usize,
+    pub full_fan_speed_layer: usize,
+    pub fan_cooling_layer_time_s: usize,
+    pub slow_down_layer_time_s: usize,
+    pub slow_down_min_speed_mm_s: f64,
+    pub retraction_length_mm: f64,
+    pub retraction_speed_mm_s: f64,
+    pub z_hop_mm: f64,
+    pub z_hop_type: String,
+    pub pressure_advance_k: f64,
+    pub scarf_seam_type: String,
+    pub scarf_length_mm: f64,
+    pub scarf_gap_pct: i32,
+    pub scarf_height_pct: i32,
+    pub shrink_xy_pct: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +206,10 @@ pub struct DerivedProcessPlan {
     pub initial_layer_infill_speed_mm_s: f64,
     pub bridge_speed_mm_s: f64,
     pub bridge_flow: f64,
+    pub overhang_1_4_speed_mm_s: f64,
+    pub overhang_2_4_speed_mm_s: f64,
+    pub overhang_3_4_speed_mm_s: f64,
+    pub overhang_4_4_speed_mm_s: f64,
     pub travel_speed_mm_s: f64,
     pub default_accel_mm_s2: f64,
     pub outer_wall_accel_mm_s2: f64,
@@ -199,6 +218,23 @@ pub struct DerivedProcessPlan {
     pub top_surface_accel_mm_s2: f64,
     pub travel_accel_mm_s2: f64,
     pub elefant_foot_compensation_mm: f64,
+    pub reduce_infill_retraction_mode: String,
+    pub seam_slope_type: String,
+    pub seam_slope_steps: i32,
+    pub seam_slope_gap_pct: i32,
+    pub seam_slope_start_height_pct: i32,
+    pub seam_slope_min_length_mm: f64,
+    pub scarf_angle_threshold_deg: i32,
+    pub wipe_distance_mm: f64,
+    pub retract_before_wipe_pct: i32,
+    pub max_travel_detour_mm: f64,
+    pub ironing_type: String,
+    pub ironing_pattern: String,
+    pub ironing_direction_deg: i32,
+    pub ironing_flow_pct: i32,
+    pub ironing_speed_mm_s: f64,
+    pub ironing_spacing_mm: f64,
+    pub ironing_inset_mm: f64,
     pub eta_ila_as_printed: f64,
 }
 
@@ -209,6 +245,8 @@ pub struct PreparedPart {
     pub centered_mesh: MeshData,
     pub half_z_mm: f64,
     pub extra_meta: BTreeMap<String, String>,
+    /// Auto-derived bridge + `+2` sealing height bands `(min_z_mm, max_z_mm)` for `layer_config_ranges.xml`.
+    pub bridge_seal_bands: Vec<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -463,44 +501,21 @@ pub fn analyze_and_plan_build(
         resolve_filament_preset_metadata(&mat_key, stock, &opts.project_tag, noz);
     let bed_temp_c = bed_temp_for_material(&fil_type, &bed_type);
     let nozzle_temp_c = mat_prof.recommended_temp_c;
-    let mvs = mat_prof.max_volumetric_speed_04mm * (noz / 0.40).powi(2);
+    let mut base_mvs_04 = match material_volumetric_cap(&fil_type, &fil_preset_name) {
+        Some(cap) => mat_prof.max_volumetric_speed_04mm.min(cap),
+        None => mat_prof.max_volumetric_speed_04mm,
+    };
+    if let Ok(ss) = get_safe_speed_material_spec(&mat_key) {
+        base_mvs_04 = base_mvs_04.min(ss.mvs_mm3s);
+    }
+    let mvs = base_mvs_04 * (noz / 0.40).powi(2);
     let flow_ratio = if mat_key == "bambu_petg_cf" {
         0.95
     } else {
         0.98
     };
 
-    // Derive closed-form physics parameters concurrently where independent
-    let mut ilf_p = InitialLayerFlowParams::defaults_for(&mat_key, &bed_type);
-    ilf_p.nozzle_diameter_mm = noz;
-    ilf_p.initial_layer_height_mm = lh;
-    ilf_p.initial_layer_line_width_mm = (noz * 1.25).clamp(0.42, 0.75);
-    ilf_p.nozzle_temp_c = Some(nozzle_temp_c);
-    ilf_p.filament_flow_ratio = Some(flow_ratio);
-    ilf_p.ambient = Some(&ambient);
-
-    let mut spd_p = SafeSpeedParams::defaults_for(&mat_key);
-    spd_p.nozzle_diameter_mm = noz;
-    spd_p.layer_height_mm = lh;
-    spd_p.bed_type = &bed_type;
-    spd_p.max_volumetric_speed_mm3s = Some(mvs);
-    spd_p.outer_wall_line_width_mm = (noz * 1.125).clamp(0.40, 0.65);
-    spd_p.ambient = Some(&ambient);
-
-    let ilf_rep = solve_initial_layer_flow(&ilf_p)?;
-    let spd_rep = solve_safe_speed_budget(&spd_p)?;
-    let brg_rep = solve_bridge_physics(
-        &mat_key,
-        noz,
-        lh,
-        0.33,
-        None,
-        flow_ratio,
-        FlowRatioMode::Calibrated,
-        Some(nozzle_temp_c),
-        None,
-        Some(&ambient),
-    )?;
+    // Derive closed-form physics parameters in dependency order
     let buildup_rep = solve_anti_buildup_process_budget(
         &mat_key,
         noz,
@@ -514,24 +529,142 @@ pub fn analyze_and_plan_build(
         Some(&ambient),
     )?;
 
+    let outer_wall_w = ((noz * 1.125).clamp(0.40, 0.65) * 1000.0).round() / 1000.0;
+    let init_layer_w = ((noz * 1.25).clamp(0.42, 0.75) * 1000.0).round() / 1000.0;
+    let top_surface_w = ((noz * 1.05).clamp(0.38, 0.60) * 1000.0).round() / 1000.0;
+
+    let mut ilf_p = InitialLayerFlowParams::defaults_for(&mat_key, &bed_type);
+    ilf_p.nozzle_diameter_mm = noz;
+    ilf_p.initial_layer_height_mm = lh;
+    ilf_p.initial_layer_line_width_mm = init_layer_w;
+    ilf_p.nozzle_temp_c = Some(nozzle_temp_c);
+    ilf_p.filament_flow_ratio = Some(flow_ratio);
+    ilf_p.ambient = Some(&ambient);
+
+    let mut spd_p = SafeSpeedParams::defaults_for(&mat_key);
+    spd_p.nozzle_diameter_mm = noz;
+    spd_p.layer_height_mm = lh;
+    spd_p.bed_type = &bed_type;
+    spd_p.max_volumetric_speed_mm3s = Some(mvs);
+    spd_p.outer_wall_line_width_mm = outer_wall_w;
+    spd_p.inner_wall_line_width_mm = Some(buildup_rep.recommended_inner_wall_line_width_mm);
+    spd_p.sparse_infill_line_width_mm = buildup_rep.recommended_sparse_infill_line_width_mm;
+    spd_p.internal_solid_infill_line_width_mm =
+        buildup_rep.recommended_internal_solid_infill_line_width_mm;
+    spd_p.top_surface_line_width_mm = top_surface_w;
+    spd_p.initial_layer_line_width_mm = init_layer_w;
+    spd_p.ambient = Some(&ambient);
+
+    let ilf_rep = solve_initial_layer_flow(&ilf_p)?;
+    let spd_rep = solve_safe_speed_budget(&spd_p)?;
+    let bridge_flow = if mat_prof.is_elastomer {
+        0.95
+    } else {
+        solve_bridge_physics(
+            &mat_key,
+            noz,
+            lh,
+            0.33,
+            None,
+            flow_ratio,
+            FlowRatioMode::Calibrated,
+            Some(nozzle_temp_c),
+            None,
+            Some(&ambient),
+        )?
+        .bridge_flow
+    };
+    let amb_adj = solve_ambient_process_adjustments(
+        &mat_key,
+        Some(&ambient),
+        None,
+        None,
+        true,
+        12.0,
+        "unknown",
+        bed_temp_c,
+        6.0,
+    )
+    .ok();
+
     let ila_spec = get_interlayer_adhesion_spec(&mat_key)
         .or_else(|_| get_interlayer_adhesion_spec(&fil_type))
         .unwrap_or_else(|_| get_interlayer_adhesion_spec("bambu_petg_cf").unwrap());
+    let ast_rep = solve_anti_stringing_budget(&mat_key)
+        .or_else(|_| solve_anti_stringing_budget(&fil_type))
+        .unwrap_or_else(|_| solve_anti_stringing_budget("bambu_petg_cf").unwrap());
+    let srf_rep = solve_surface_finish_budget(&mat_key)
+        .or_else(|_| solve_surface_finish_budget(&fil_type))
+        .unwrap_or_else(|_| solve_surface_finish_budget("bambu_petg_cf").unwrap());
+    let seam_rep = solve_seam_concealment_budget(
+        &mat_key,
+        lh,
+        None,
+        wall_loops,
+        None,
+        None,
+        Some(flow_ratio),
+        None,
+        mat_prof.fiber_volume_fraction > 0.0,
+    )
+    .or_else(|_| {
+        solve_seam_concealment_budget(
+            &fil_type,
+            lh,
+            None,
+            wall_loops,
+            None,
+            None,
+            Some(flow_ratio),
+            None,
+            mat_prof.fiber_volume_fraction > 0.0,
+        )
+    })
+    .unwrap_or_else(|_| {
+        solve_seam_concealment_budget(
+            "bambu_petg_cf",
+            lh,
+            None,
+            wall_loops,
+            None,
+            None,
+            Some(flow_ratio),
+            None,
+            true,
+        )
+        .unwrap()
+    });
+    let ohc_spec = get_overhang_cooling_spec(&mat_key)
+        .or_else(|_| get_overhang_cooling_spec(&fil_type))
+        .ok();
+
     let fan_min = ila_spec.u_fan_recommended.min(ila_spec.u_fan_max_cap);
     let fan_max = ila_spec.u_fan_max_cap.max(fan_min);
     let aux_fan = ila_spec.aux_fan_max_pct.min(0.0);
-    let exhaust_fan = if fil_type.contains("PETG") {
+    let exhaust_fan = if fil_type.contains("PETG")
+        || amb_adj.as_ref().is_some_and(|a| a.require_full_exhaust_fan)
+    {
         100.0
     } else {
         0.0
     };
-    let overhang_fan = if fil_type.contains("PLA") {
-        100.0
-    } else if fil_type.contains("ABS") || fil_type.contains("ASA") || fil_type.contains("PA") {
-        50.0
-    } else {
-        70.0
-    };
+    let overhang_fan = ohc_spec
+        .map(|s| s.overhang_fan_speed_recommended_pct as f64)
+        .unwrap_or_else(|| {
+            if fil_type.contains("PLA") {
+                100.0
+            } else if fil_type.contains("ABS")
+                || fil_type.contains("ASA")
+                || fil_type.contains("PA")
+            {
+                50.0
+            } else {
+                90.0
+            }
+        });
+    let overhang_fan_threshold = ohc_spec
+        .map(|s| s.overhang_fan_threshold_recommended.to_string())
+        .unwrap_or_else(|| "25%".into());
 
     let mut ila_p = InterlayerAdhesionWindowParams::default_for(&mat_key);
     ila_p.nozzle_temp_c = Some(nozzle_temp_c);
@@ -555,6 +688,7 @@ pub fn analyze_and_plan_build(
         centered_mesh: MeshData,
         half_z_mm: f64,
         extra_meta: BTreeMap<String, String>,
+        bridge_seal_bands: Vec<(f64, f64)>,
     }
 
     let raw_parts: Result<Vec<RawAnalyzedPart>, String> = inputs
@@ -718,53 +852,125 @@ pub fn analyze_and_plan_build(
                 }
             }
 
-            // Top / bottom surface pattern decision tree
-            let top_pat = analyze_top_surface_regions_core(
+            // Top / bottom surface pattern decision tree + auto bridge-sealing height bands
+            let top_topo = analyze_top_surface_regions_core(
                 &bed_mesh.verts,
                 &bed_mesh.tris,
                 0.05,
                 spd_p.outer_wall_line_width_mm,
                 1.0,
             )
-            .ok()
-            .and_then(|topo| {
-                let pr = topo.regions.first()?;
-                solve_top_surface_pattern_budget(
-                    pr.is_annulus,
-                    pr.outer_circularity,
-                    pr.radial_runout_delta_r,
-                    pr.outer_radius_mm,
-                    if pr.is_annulus {
-                        pr.inner_radius_mm
-                    } else {
-                        0.0
-                    },
-                    topo.eligible_narrow_ring_area_ratio,
-                    (noz * 1.05).clamp(0.38, 0.60),
-                    spd_p.outer_wall_line_width_mm,
-                    buildup_rep.recommended_inner_wall_line_width_mm,
-                    wall_loops,
-                    lh,
-                    5.0 * lh,
-                    infill_frac,
-                    buildup_rep.recommended_sparse_infill_line_width_mm,
-                    false,
-                    "no ironing",
-                    false,
-                    pr.is_annulus.then_some(pr.inner_circularity),
-                    pr.is_annulus.then_some(pr.inner_radial_runout_delta_r),
-                    if pr.is_annulus {
-                        pr.concentricity_eccentricity
-                    } else {
-                        0.0
-                    },
-                    None,
-                    None,
-                )
-                .ok()
-                .map(|b| b.recommended_pattern)
-            })
-            .unwrap_or_else(|| "monotonic".to_string());
+            .ok();
+            let top_pat = top_topo
+                .as_ref()
+                .and_then(|topo| {
+                    let pr = topo.regions.first()?;
+                    solve_top_surface_pattern_budget(
+                        pr.is_annulus,
+                        pr.outer_circularity,
+                        pr.radial_runout_delta_r,
+                        pr.outer_radius_mm,
+                        if pr.is_annulus {
+                            pr.inner_radius_mm
+                        } else {
+                            0.0
+                        },
+                        topo.eligible_narrow_ring_area_ratio,
+                        (noz * 1.05).clamp(0.38, 0.60),
+                        spd_p.outer_wall_line_width_mm,
+                        buildup_rep.recommended_inner_wall_line_width_mm,
+                        wall_loops,
+                        lh,
+                        5.0 * lh,
+                        infill_frac,
+                        buildup_rep.recommended_sparse_infill_line_width_mm,
+                        false,
+                        "no ironing",
+                        false,
+                        pr.is_annulus.then_some(pr.inner_circularity),
+                        pr.is_annulus.then_some(pr.inner_radial_runout_delta_r),
+                        if pr.is_annulus {
+                            pr.concentricity_eccentricity
+                        } else {
+                            0.0
+                        },
+                        None,
+                        None,
+                    )
+                    .ok()
+                    .map(|b| b.recommended_pattern)
+                })
+                .unwrap_or_else(|| "monotonic".to_string());
+
+            // Derive bridge + `+2` sealing height bands (both internal roof bridges over sparse
+            // infill and flat horizontal downward-facing overhang ceilings) so real Bambu G-code
+            // slows sealing layers to bridge_speed and narrows internal_solid_infill_line_width.
+            let mut raw_bands: Vec<(f64, f64)> = Vec::new();
+            let top_shell_count = 5usize;
+            let bot_shell_count = 5usize;
+            if infill_pct < 100
+                && let Some(ref topo) = top_topo
+            {
+                for r in &topo.regions {
+                    if r.area_mm2 >= 25.0
+                        && r.z_mm > ((bot_shell_count + top_shell_count) as f64) * lh - 0.05
+                    {
+                        let z_bridge = r.z_mm - ((top_shell_count - 1) as f64) * lh;
+                        let lo = (z_bridge - 0.5 * lh).max(lh);
+                        let hi = (z_bridge + 2.5 * lh).min(dims[2]);
+                        if hi > lo + 0.05 {
+                            raw_bands.push((lo, hi));
+                        }
+                    }
+                }
+            }
+            // Scan flat horizontal downward-facing ceilings (nz < -0.95) above Z=2*lh
+            let mut ceiling_area_by_z: BTreeMap<i64, f64> = BTreeMap::new();
+            for &[i0, i1, i2] in &bed_mesh.tris {
+                let p0 = bed_mesh.verts[i0 as usize];
+                let p1 = bed_mesh.verts[i1 as usize];
+                let p2 = bed_mesh.verts[i2 as usize];
+                let ux = p1[0] - p0[0];
+                let uy = p1[1] - p0[1];
+                let uz = p1[2] - p0[2];
+                let vx = p2[0] - p0[0];
+                let vy = p2[1] - p0[1];
+                let vz = p2[2] - p0[2];
+                let nx = uy * vz - uz * vy;
+                let ny = uz * vx - ux * vz;
+                let nz = ux * vy - uy * vx;
+                let area2 = (nx * nx + ny * ny + nz * nz).sqrt();
+                if area2 > 1e-9 && (nz / area2) < -0.95 {
+                    let z_mid = (p0[2] + p1[2] + p2[2]) / 3.0;
+                    if z_mid > 2.0 * lh && z_mid < dims[2] - 0.5 * lh {
+                        let z_key = (z_mid * 10.0).round() as i64; // 0.1 mm bucket
+                        *ceiling_area_by_z.entry(z_key).or_insert(0.0) += 0.5 * area2;
+                    }
+                }
+            }
+            for (z_key, area) in ceiling_area_by_z {
+                if area >= 10.0 {
+                    let z_bridge = (z_key as f64) / 10.0;
+                    let lo = (z_bridge - 0.5 * lh).max(lh);
+                    let hi = (z_bridge + 2.5 * lh).min(dims[2]);
+                    if hi > lo + 0.05 {
+                        raw_bands.push((lo, hi));
+                    }
+                }
+            }
+            raw_bands.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut bridge_seal_bands: Vec<(f64, f64)> = Vec::new();
+            for (lo, hi) in raw_bands {
+                let r_lo = (lo * 100.0).round() / 100.0;
+                let r_hi = (hi * 100.0).round() / 100.0;
+                if let Some(last) = bridge_seal_bands.last_mut()
+                    && r_lo <= last.1 + 0.05
+                {
+                    last.1 = last.1.max(r_hi);
+                } else {
+                    bridge_seal_bands.push((r_lo, r_hi));
+                }
+            }
 
             let bot_pat = analyze_bottom_surface_regions_core(
                 &bed_mesh.verts,
@@ -859,6 +1065,7 @@ pub fn analyze_and_plan_build(
                 centered_mesh,
                 half_z_mm: half_z,
                 extra_meta,
+                bridge_seal_bands,
             })
         })
         .collect();
@@ -923,8 +1130,23 @@ pub fn analyze_and_plan_build(
         }
     }
 
-    let outer_wall_w = spd_p.outer_wall_line_width_mm;
-    let init_layer_w = ilf_p.initial_layer_line_width_mm;
+    let close_fan_layers =
+        (srf_rep.close_fan_first_layers.max(1) as usize).max(ila_rep.no_cooling_first_layers);
+    let full_fan_layer = (srf_rep.full_fan_speed_layer.max(1) as usize).max(close_fan_layers + 1);
+    let fan_cooling_layer_time_s = if fil_type.contains("PETG") { 15 } else { 12 };
+    let pa_k = if mat_key == "bambu_petg_cf" {
+        0.027
+    } else if mat_key == "polymaker_petg" {
+        0.024
+    } else {
+        0.020
+    };
+    let shrink_xy = match fil_type.as_str() {
+        "PETG-CF" => "99.7%".to_string(),
+        "ABS" | "ASA" => "99.5%".to_string(),
+        "PA" | "PA-CF" => "99.6%".to_string(),
+        _ => "100%".to_string(),
+    };
 
     let filament = DerivedFilamentPlan {
         slot_index: 1,
@@ -942,12 +1164,26 @@ pub fn analyze_and_plan_build(
         max_volumetric_speed_mm3s: (mvs * 10.0).round() / 10.0,
         fan_min_pct: fan_min.round(),
         fan_max_pct: fan_max.round(),
-        overhang_fan_pct: overhang_fan,
-        overhang_fan_threshold: "50%".into(),
+        overhang_fan_pct: overhang_fan.round(),
+        overhang_fan_threshold,
         aux_fan_pct: aux_fan,
         exhaust_fan_pct: exhaust_fan,
         requires_hardened_nozzle: mat_prof.fiber_volume_fraction > 0.0,
-        no_cooling_first_layers: ila_rep.no_cooling_first_layers,
+        no_cooling_first_layers: close_fan_layers,
+        full_fan_speed_layer: full_fan_layer,
+        fan_cooling_layer_time_s,
+        slow_down_layer_time_s: 6,
+        slow_down_min_speed_mm_s: 10.0,
+        retraction_length_mm: (ast_rep.recommended_retraction_length_mm * 100.0).round() / 100.0,
+        retraction_speed_mm_s: ast_rep.recommended_retraction_speed_mm_s.round(),
+        z_hop_mm: (ast_rep.recommended_z_hop_mm * 100.0).round() / 100.0,
+        z_hop_type: ast_rep.recommended_z_hop_type.clone(),
+        pressure_advance_k: pa_k,
+        scarf_seam_type: seam_rep.seam_slope_type.clone(),
+        scarf_length_mm: seam_rep.scarf_length_mm,
+        scarf_gap_pct: seam_rep.scarf_gap_pct,
+        scarf_height_pct: seam_rep.scarf_start_height_pct,
+        shrink_xy_pct: shrink_xy,
     };
 
     let process = DerivedProcessPlan {
@@ -966,7 +1202,7 @@ pub fn analyze_and_plan_build(
         inner_wall_line_width_mm: buildup_rep.recommended_inner_wall_line_width_mm,
         internal_solid_line_width_mm: buildup_rep.recommended_internal_solid_infill_line_width_mm,
         sparse_infill_line_width_mm: buildup_rep.recommended_sparse_infill_line_width_mm,
-        top_surface_line_width_mm: (noz * 1.05).clamp(0.38, 0.60),
+        top_surface_line_width_mm: top_surface_w,
         initial_layer_line_width_mm: init_layer_w,
         initial_layer_flow_ratio: (ilf_rep.k_final * 1000.0).round() / 1000.0,
         top_solid_infill_flow_ratio: (buildup_rep.recommended_top_solid_infill_flow_ratio * 1000.0)
@@ -981,24 +1217,54 @@ pub fn analyze_and_plan_build(
         support_type: "normal(auto)".into(),
         enable_prime_tower,
         brim_type: "no_brim".into(),
-        outer_wall_speed_mm_s: spd_rep.outer_wall_speed_mm_s.round(),
-        inner_wall_speed_mm_s: spd_rep.inner_wall_speed_mm_s.round(),
-        sparse_infill_speed_mm_s: spd_rep.sparse_infill_speed_mm_s.round(),
-        internal_solid_infill_speed_mm_s: spd_rep.internal_solid_infill_speed_mm_s.round(),
-        top_surface_speed_mm_s: spd_rep.top_surface_speed_mm_s.round(),
-        gap_infill_speed_mm_s: spd_rep.gap_infill_speed_mm_s.round(),
-        initial_layer_speed_mm_s: spd_rep.initial_layer_speed_mm_s.round(),
-        initial_layer_infill_speed_mm_s: spd_rep.initial_layer_infill_speed_mm_s.round(),
-        bridge_speed_mm_s: spd_rep.bridge_speed_mm_s.round(),
-        bridge_flow: (brg_rep.bridge_flow * 1000.0).round() / 1000.0,
+        outer_wall_speed_mm_s: spd_rep.outer_wall_speed_mm_s.floor(),
+        inner_wall_speed_mm_s: spd_rep.inner_wall_speed_mm_s.floor(),
+        sparse_infill_speed_mm_s: spd_rep.sparse_infill_speed_mm_s.floor(),
+        internal_solid_infill_speed_mm_s: spd_rep.internal_solid_infill_speed_mm_s.floor(),
+        top_surface_speed_mm_s: spd_rep.top_surface_speed_mm_s.floor(),
+        gap_infill_speed_mm_s: spd_rep.gap_infill_speed_mm_s.floor(),
+        initial_layer_speed_mm_s: spd_rep.initial_layer_speed_mm_s.floor(),
+        initial_layer_infill_speed_mm_s: spd_rep
+            .initial_layer_infill_speed_mm_s
+            .min(srf_rep.initial_layer_infill_speed_max_mm_s)
+            .floor(),
+        bridge_speed_mm_s: spd_rep.bridge_speed_mm_s.floor(),
+        bridge_flow: (bridge_flow * 1000.0).round() / 1000.0,
+        overhang_1_4_speed_mm_s: spd_rep.overhang_1_4_speed_mm_s.floor(),
+        overhang_2_4_speed_mm_s: spd_rep.overhang_2_4_speed_mm_s.floor(),
+        overhang_3_4_speed_mm_s: spd_rep.overhang_3_4_speed_mm_s.floor(),
+        overhang_4_4_speed_mm_s: spd_rep.overhang_4_4_speed_mm_s.floor(),
         travel_speed_mm_s: spd_rep.travel_speed_mm_s.round(),
         default_accel_mm_s2: spd_rep.default_accel_mm_s2.round(),
         outer_wall_accel_mm_s2: spd_rep.outer_wall_accel_mm_s2.round(),
         inner_wall_accel_mm_s2: spd_rep.inner_wall_accel_mm_s2.round(),
-        initial_layer_accel_mm_s2: spd_rep.initial_layer_accel_mm_s2.round(),
-        top_surface_accel_mm_s2: spd_rep.top_surface_accel_mm_s2.round(),
+        initial_layer_accel_mm_s2: spd_rep
+            .initial_layer_accel_mm_s2
+            .min(srf_rep.initial_layer_accel_max_mm_s2)
+            .round(),
+        top_surface_accel_mm_s2: spd_rep
+            .top_surface_accel_mm_s2
+            .min(srf_rep.top_surface_accel_max_mm_s2)
+            .round(),
         travel_accel_mm_s2: spd_rep.travel_accel_mm_s2.round(),
-        elefant_foot_compensation_mm: 0.15,
+        elefant_foot_compensation_mm: 0.0,
+        reduce_infill_retraction_mode: buildup_rep.reduce_infill_retraction_mode.clone(),
+        seam_slope_type: seam_rep.seam_slope_type.clone(),
+        seam_slope_steps: seam_rep.seam_slope_steps,
+        seam_slope_gap_pct: seam_rep.scarf_gap_pct,
+        seam_slope_start_height_pct: seam_rep.scarf_start_height_pct,
+        seam_slope_min_length_mm: seam_rep.seam_slope_min_length_mm,
+        scarf_angle_threshold_deg: seam_rep.scarf_angle_threshold_deg,
+        wipe_distance_mm: (seam_rep.wipe_distance_mm * 100.0).round() / 100.0,
+        retract_before_wipe_pct: seam_rep.retract_before_wipe_pct,
+        max_travel_detour_mm: ast_rep.recommended_detour_mm.round(),
+        ironing_type: srf_rep.ironing_type.clone(),
+        ironing_pattern: srf_rep.ironing_pattern.clone(),
+        ironing_direction_deg: srf_rep.ironing_direction_deg,
+        ironing_flow_pct: srf_rep.ironing_flow_pct,
+        ironing_speed_mm_s: srf_rep.ironing_speed_mm_s.round(),
+        ironing_spacing_mm: (srf_rep.ironing_spacing_mm * 1000.0).round() / 1000.0,
+        ironing_inset_mm: (srf_rep.ironing_inset_mm * 1000.0).round() / 1000.0,
         eta_ila_as_printed: (ila_rep.eta_ila_as_printed * 1000.0).round() / 1000.0,
     };
 
@@ -1009,6 +1275,7 @@ pub fn analyze_and_plan_build(
             centered_mesh: rp.centered_mesh,
             half_z_mm: rp.half_z_mm,
             extra_meta: rp.extra_meta,
+            bridge_seal_bands: rp.bridge_seal_bands,
         })
         .collect();
 

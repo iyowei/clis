@@ -1918,3 +1918,136 @@ fn wave_d_cache_ttl_build_batch_parallel_and_human_copy_contracts() {
         "failed m3f build must not leave a broken 3MF on disk"
     );
 }
+
+#[test]
+fn wave_d_review_regressions_builder_cache_ui_and_solvers() {
+    let td = tempfile::tempdir().expect("tempdir");
+    let home = td.path();
+
+    // 1. Multi-material `m3f build` passes BOTH strict 3MF 1.3 interop AND full FDM static self-check
+    let box_stl = home.join("unit_box.stl");
+    std::fs::write(&box_stl, make_binary_stl_box_bytes(40.0, 40.0, 15.0)).unwrap();
+    for mat in ["PETG-CF", "PETG", "PLA", "ABS", "ASA", "PA-CF", "TPU"] {
+        let out = home.join(format!("built_{mat}.bambu.3mf"));
+        let (rc, stdout, stderr) = run_m3f_isolated(
+            &[
+                "build",
+                &box_stl.to_string_lossy(),
+                "-o",
+                &out.to_string_lossy(),
+                "--material",
+                mat,
+                "--lang",
+                "en",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(
+            rc, 0,
+            "build for {mat} failed: stderr={stderr} stdout={stdout}"
+        );
+        let j: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(j["interop_passed"], true, "{mat} interop");
+        assert_eq!(j["static_audit_verified"], true, "{mat} static verified");
+        assert_eq!(j["static_audit_passed"], true, "{mat} static passed");
+    }
+
+    // 2. Truncated binary STL reports truncation accurately (not "zero triangles")
+    let trunc_stl = home.join("truncated.stl");
+    let mut trunc_bytes = vec![b'X'; 80];
+    trunc_bytes.extend_from_slice(&1_000_000_000u32.to_le_bytes());
+    std::fs::write(&trunc_stl, &trunc_bytes).unwrap();
+    let trunc_out = home.join("trunc_out.bambu.3mf");
+    let (rc_t, _, err_t) = run_m3f_isolated(
+        &[
+            "build",
+            &trunc_stl.to_string_lossy(),
+            "-o",
+            &trunc_out.to_string_lossy(),
+            "--lang",
+            "en",
+        ],
+        home,
+        &[],
+    );
+    assert_ne!(rc_t, 0);
+    assert!(
+        err_t.to_lowercase().contains("truncated"),
+        "expected truncated binary STL error, got: {err_t}"
+    );
+
+    // 3. Cache TTL rejects 0s (never silently becomes 'never'), accepts 1.5h, warns on invalid env
+    let (rc_0s, _, err_0s) = run_m3f_isolated(&["cache", "ttl", "0s", "--lang", "zh"], home, &[]);
+    assert_ne!(rc_0s, 0, "0s must not silently disable expiration");
+    assert!(
+        !err_0s.starts_with("error:"),
+        "Chinese plain error must not mix English 'error:' prefix: {err_0s}"
+    );
+
+    let (rc_dec, out_dec, _) = run_m3f_isolated(
+        &["cache", "ttl", "1.5h", "--json", "--lang", "en"],
+        home,
+        &[],
+    );
+    assert_eq!(rc_dec, 0);
+    let dec_j: Value = serde_json::from_str(&out_dec).unwrap();
+    assert_eq!(dec_j["ttl_secs"], 5400);
+
+    let (rc_env, out_env, _) = run_m3f_isolated(
+        &["cache", "--lang", "en"],
+        home,
+        &[("M3F_CACHE_TTL", "bogus_val")],
+    );
+    assert_eq!(rc_env, 0);
+    assert!(
+        out_env.contains("M3F_CACHE_TTL"),
+        "invalid M3F_CACHE_TTL must surface a warning: {out_env}"
+    );
+
+    // 4. `m3f materials` renders all 3 build plates in both zh and en
+    for lang in ["zh", "en"] {
+        let (rc_m, out_m, _) = run_m3f_isolated(&["materials", "--lang", lang], home, &[]);
+        assert_eq!(rc_m, 0);
+        assert!(out_m.contains("Engineering Plate"), "{lang} missing plates");
+        assert!(out_m.contains("Textured PEI"), "{lang} missing plates");
+        assert!(out_m.contains("Smooth PEI"), "{lang} missing plates");
+        if lang == "en" {
+            assert!(!contains_cjk(&out_m), "EN materials leaked CJK: {out_m}");
+        }
+    }
+
+    // 5. `m3f solve` renders human cards without raw `{N}`/`[N]` stubs and suggests close solvers
+    let (rc_sb, out_sb, _) = run_m3f_isolated(
+        &["solve", "bridge", "--material", "PETG-CF", "--lang", "zh"],
+        home,
+        &[],
+    );
+    assert_eq!(rc_sb, 0);
+    assert!(!out_sb.contains("{11}"), "raw object stub leaked: {out_sb}");
+    assert!(
+        !out_sb.contains("wire_gap_mm"),
+        "raw snake_case leaked: {out_sb}"
+    );
+
+    let (rc_su, _, err_su) = run_m3f_isolated(&["solve", "interlayer", "--lang", "en"], home, &[]);
+    assert_ne!(rc_su, 0);
+    assert!(
+        err_su.contains("interlayer-adhesion") || err_su.contains("adhesion"),
+        "expected did-you-mean suggestion for solver, got: {err_su}"
+    );
+
+    // 6. Workspace-root directory passed to resolve_slice_cache_dir resolves to <repo>/cache/.m3f_slice_cache
+    let fake_repo = home.join("fake_repo");
+    std::fs::create_dir_all(fake_repo.join(".git")).unwrap();
+    std::fs::create_dir_all(fake_repo.join("packages")).unwrap();
+    let expected_cache = m3f::io_util::canonicalize_clean(&fake_repo)
+        .join("cache")
+        .join(".m3f_slice_cache");
+    assert_eq!(
+        m3f::gcode::cache::resolve_slice_cache_dir(&fake_repo),
+        expected_cache,
+        "passing workspace root dir must resolve repo-local slice cache"
+    );
+}

@@ -151,11 +151,20 @@ pub fn write_cache_config(cfg: &CacheConfigFile) -> Result<PathBuf, String> {
 /// Parse user-friendly duration into:
 /// - `Ok(None)` -> reset to default (`default` / `reset` / `默认`)
 /// - `Ok(Some(0))` -> never expire (`0` / `never` / `off` / `unlimited` / `永不过期` / `关闭`)
-/// - `Ok(Some(secs))` -> positive TTL in seconds (`30m`, `12h`, `7d`, `2w`, `1d12h`, `7天`, `12小时`, `30分钟`)
+/// - `Ok(Some(secs))` -> positive TTL in seconds (`30m`, `12h`, `1.5h`, `7d`, `2w`, `1d12h`, `7天`, `12小时`, `30分钟`)
 pub fn parse_human_duration(raw: &str) -> Result<Option<u64>, String> {
+    parse_human_duration_for_lang(raw, Lang::En)
+}
+
+pub fn parse_human_duration_for_lang(raw: &str, lang: Lang) -> Result<Option<u64>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("duration cannot be empty (examples: 30m, 12h, 7d, 2w, never, default)".into());
+        return Err(lang
+            .pick(
+                "缓存有效期不能为空 (示例: 30m, 12h, 7d, 2w, never, default)",
+                "duration cannot be empty (examples: 30m, 12h, 7d, 2w, never, default)",
+            )
+            .into());
     }
     let low = trimmed.to_ascii_lowercase();
     if matches!(low.as_str(), "default" | "reset" | "默认" | "恢复默认") {
@@ -168,8 +177,6 @@ pub fn parse_human_duration(raw: &str) -> Result<Option<u64>, String> {
         return Ok(Some(0));
     }
 
-    // Pure integer without suffix -> interpret as days if small? No: avoid ambiguity!
-    // Require unit unless `0`, except accept friendly suffix tokens.
     let norm = low
         .replace("weeks", "w")
         .replace("week", "w")
@@ -200,21 +207,33 @@ pub fn parse_human_duration(raw: &str) -> Result<Option<u64>, String> {
 
     while i < bytes.len() {
         let num_start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
+        let mut saw_dot = false;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || (bytes[i] == b'.' && !saw_dot)) {
+            if bytes[i] == b'.' {
+                saw_dot = true;
+            }
             i += 1;
         }
-        if i == num_start {
-            return Err(format!(
-                "invalid duration '{trimmed}' (examples: 30m, 12h, 7d, 2w, 1d12h, never, default)"
-            ));
+        let num_slice = &compact[num_start..i];
+        if num_slice.is_empty() || num_slice == "." {
+            return Err(lang
+                .pick(
+                    &format!("无法识别有效期 '{trimmed}' (示例: 30m, 12h, 1.5d, 7d, 2w, never, default)"),
+                    &format!("invalid duration '{trimmed}' (examples: 30m, 12h, 1.5d, 7d, 2w, never, default)"),
+                )
+                .into());
         }
-        let val: u64 = compact[num_start..i]
-            .parse()
-            .map_err(|_| format!("duration number too large: '{trimmed}'"))?;
         if i >= bytes.len() {
-            return Err(format!(
-                "missing unit in duration '{trimmed}' (add s/m/h/d/w, e.g. 7d or 12h)"
-            ));
+            return Err(lang
+                .pick(
+                    &format!(
+                        "有效期 '{trimmed}' 缺少单位 (请加 s/m/h/d/w 或 天/小时/分钟, 如 7d 或 12h)"
+                    ),
+                    &format!(
+                        "missing unit in duration '{trimmed}' (add s/m/h/d/w, e.g. 7d or 12h)"
+                    ),
+                )
+                .into());
         }
         let mult: u64 = match bytes[i] {
             b's' => 1,
@@ -223,32 +242,97 @@ pub fn parse_human_duration(raw: &str) -> Result<Option<u64>, String> {
             b'd' => 86_400,
             b'w' => 7 * 86_400,
             _ => {
-                return Err(format!(
-                    "unknown unit in duration '{trimmed}' (supported units: s, m, h, d, w)"
-                ));
+                return Err(lang
+                    .pick(
+                        &format!("有效期 '{trimmed}' 含不支持的单位 (支持 s, m, h, d, w / 秒, 分, 小时, 天, 周)"),
+                        &format!("unknown unit in duration '{trimmed}' (supported units: s, m, h, d, w)"),
+                    )
+                    .into());
             }
         };
         i += 1;
-        let term = val
-            .checked_mul(mult)
-            .ok_or_else(|| format!("duration overflow: '{trimmed}'"))?;
-        total_secs = total_secs
-            .checked_add(term)
-            .ok_or_else(|| format!("duration overflow: '{trimmed}'"))?;
+
+        let term: u64 = if saw_dot {
+            let fv: f64 = num_slice.parse().map_err(|_| {
+                lang.pick(
+                    &format!("有效期数值非法: '{trimmed}'"),
+                    &format!("invalid duration number: '{trimmed}'"),
+                )
+                .to_string()
+            })?;
+            if !fv.is_finite() || fv < 0.0 {
+                return Err(lang
+                    .pick(
+                        &format!("有效期数值必须为非负有限数: '{trimmed}'"),
+                        &format!("duration must be non-negative: '{trimmed}'"),
+                    )
+                    .into());
+            }
+            let prod = fv * (mult as f64);
+            if !prod.is_finite() || prod > (u64::MAX as f64) {
+                return Err(lang
+                    .pick(
+                        &format!("有效期超出范围: '{trimmed}'"),
+                        &format!("duration overflow: '{trimmed}'"),
+                    )
+                    .into());
+            }
+            prod.round() as u64
+        } else {
+            let val: u64 = num_slice.parse().map_err(|_| {
+                lang.pick(
+                    &format!("有效期数值过大: '{trimmed}'"),
+                    &format!("duration number too large: '{trimmed}'"),
+                )
+                .to_string()
+            })?;
+            val.checked_mul(mult).ok_or_else(|| {
+                lang.pick(
+                    &format!("有效期超出范围: '{trimmed}'"),
+                    &format!("duration overflow: '{trimmed}'"),
+                )
+                .to_string()
+            })?
+        };
+        total_secs = total_secs.checked_add(term).ok_or_else(|| {
+            lang.pick(
+                &format!("有效期超出范围: '{trimmed}'"),
+                &format!("duration overflow: '{trimmed}'"),
+            )
+            .to_string()
+        })?;
         parts += 1;
     }
 
     if parts == 0 {
-        return Err(format!(
-            "invalid duration '{trimmed}' (examples: 30m, 12h, 7d, 2w, never, default)"
-        ));
+        return Err(lang
+            .pick(
+                &format!("无法识别有效期 '{trimmed}' (示例: 30m, 12h, 7d, 2w, never, default)"),
+                &format!(
+                    "invalid duration '{trimmed}' (examples: 30m, 12h, 7d, 2w, never, default)"
+                ),
+            )
+            .into());
+    }
+    if total_secs == 0 {
+        return Err(lang
+            .pick(
+                &format!("有效期 '{trimmed}' 为 0 秒: 若需禁用过期请用 never / 永不过期, 若需立即清空请用 m3f cache clean"),
+                &format!("duration '{trimmed}' resolves to 0s: use 'never' to disable expiration, or 'm3f cache clean' to clear now"),
+            )
+            .into());
     }
     // Cap at 10 years to prevent accidental u64 abuse
     const MAX_TTL_SECS: u64 = 10 * 365 * 86_400;
     if total_secs > MAX_TTL_SECS {
-        return Err(format!(
-            "duration '{trimmed}' exceeds 10-year limit (use 'never' to disable expiration)"
-        ));
+        return Err(lang
+            .pick(
+                &format!("有效期 '{trimmed}' 超过 10 年上限 (若需永不过期请用 never / 永不过期)"),
+                &format!(
+                    "duration '{trimmed}' exceeds 10-year limit (use 'never' to disable expiration)"
+                ),
+            )
+            .into());
     }
     Ok(Some(total_secs))
 }
@@ -258,9 +342,18 @@ pub fn parse_human_duration(raw: &str) -> Result<Option<u64>, String> {
 /// - `Ok(Some(0))` -> unlimited (`0` / `unlimited` / `off`)
 /// - `Ok(Some(mb))` -> MiB budget (`256`, `256MB`, `1GB`, `2G`)
 pub fn parse_human_size_mb(raw: &str) -> Result<Option<u64>, String> {
+    parse_human_size_mb_for_lang(raw, Lang::En)
+}
+
+pub fn parse_human_size_mb_for_lang(raw: &str, lang: Lang) -> Result<Option<u64>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("size cannot be empty (examples: 256MB, 1GB, unlimited, default)".into());
+        return Err(lang
+            .pick(
+                "缓存空间上限不能为空 (示例: 256MB, 1GB, unlimited, default)",
+                "size cannot be empty (examples: 256MB, 1GB, unlimited, default)",
+            )
+            .into());
     }
     let low = trimmed.to_ascii_lowercase();
     if matches!(low.as_str(), "default" | "reset" | "默认" | "恢复默认") {
@@ -268,7 +361,7 @@ pub fn parse_human_size_mb(raw: &str) -> Result<Option<u64>, String> {
     }
     if matches!(
         low.as_str(),
-        "0" | "unlimited" | "off" | "none" | "无限制" | "关闭"
+        "0" | "unlimited" | "off" | "none" | "无限制" | "不限" | "关闭"
     ) {
         return Ok(Some(0));
     }
@@ -289,17 +382,31 @@ pub fn parse_human_size_mb(raw: &str) -> Result<Option<u64>, String> {
         (compact.as_str(), 1.0)
     };
     let v: f64 = num_str.parse().map_err(|_| {
-        format!("invalid size '{trimmed}' (examples: 256MB, 1GB, unlimited, default)")
+        lang.pick(
+            &format!("无法识别空间大小 '{trimmed}' (示例: 256MB, 1GB, unlimited, default)"),
+            &format!("invalid size '{trimmed}' (examples: 256MB, 1GB, unlimited, default)"),
+        )
+        .to_string()
     })?;
     if !v.is_finite() || v < 0.0 {
-        return Err(format!("size must be non-negative: '{trimmed}'"));
+        return Err(lang
+            .pick(
+                &format!("空间大小不能为负: '{trimmed}'"),
+                &format!("size must be non-negative: '{trimmed}'"),
+            )
+            .into());
     }
     let mb = (v * mult_mb).round() as u64;
     if mb == 0 && v > 0.0 {
         return Ok(Some(1));
     }
     if mb > 1024 * 1024 {
-        return Err(format!("size '{trimmed}' exceeds 1 TiB limit"));
+        return Err(lang
+            .pick(
+                &format!("空间上限 '{trimmed}' 超过 1 TiB 上限"),
+                &format!("size '{trimmed}' exceeds 1 TiB limit"),
+            )
+            .into());
     }
     Ok(Some(mb))
 }
@@ -415,16 +522,58 @@ pub fn resolve_cache_policy(cli_ttl_override: Option<u64>) -> ResolvedCachePolic
     }
 }
 
+/// Collect non-fatal warnings if `M3F_CACHE_TTL` or `M3F_CACHE_MAX_MB` holds an unparseable value.
+#[must_use]
+pub fn invalid_cache_env_warnings(lang: Lang) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Ok(env_val) = env::var("M3F_CACHE_TTL")
+        && !env_val.trim().is_empty()
+        && let Err(e) = parse_human_duration_for_lang(&env_val, lang)
+    {
+        warnings.push(match lang {
+            Lang::Zh => format!("环境变量 M3F_CACHE_TTL={env_val:?} 无效 ({e}), 已回退至已存/默认策略"),
+            Lang::En => format!("Ignoring invalid M3F_CACHE_TTL={env_val:?} ({e}); falling back to saved/default policy"),
+        });
+    }
+    if let Ok(env_val) = env::var("M3F_CACHE_MAX_MB")
+        && !env_val.trim().is_empty()
+        && let Err(e) = parse_human_size_mb_for_lang(&env_val, lang)
+    {
+        warnings.push(match lang {
+            Lang::Zh => format!("环境变量 M3F_CACHE_MAX_MB={env_val:?} 无效 ({e}), 已回退至已存/默认策略"),
+            Lang::En => format!("Ignoring invalid M3F_CACHE_MAX_MB={env_val:?} ({e}); falling back to saved/default policy"),
+        });
+    }
+    warnings
+}
+
+/// Fast peek of `"cached_at_unix":<digits>` from the leading 512 bytes of a slice cache JSON file,
+/// avoiding full JSON deserialization while keeping `inspect_cache`/`prune_cache` consistent with
+/// `try_load_slice_cache_with_ttl`.
+fn peek_cached_at_unix(path: &Path) -> Option<u64> {
+    use std::io::Read as _;
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 512];
+    let n = file.read(&mut buf).ok()?;
+    let head = std::str::from_utf8(&buf[..n]).ok()?;
+    let needle = "\"cached_at_unix\":";
+    let idx = head.find(needle)?;
+    let rest = head[idx + needle.len()..].trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let ts: u64 = digits.parse().ok()?;
+    if ts > 0 { Some(ts) } else { None }
+}
+
 /// Extract timestamp (`cached_at_unix` fallback to file mtime) of a slice cache file.
 fn entry_timestamp_unix(path: &Path, meta: &fs::Metadata) -> u64 {
+    if let Some(ts) = peek_cached_at_unix(path) {
+        return ts;
+    }
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
-        .unwrap_or_else(|| {
-            let _ = path;
-            0
-        })
+        .unwrap_or(0)
 }
 
 /// Inspect cache directory + ambient weather cache file (non-mutating).
@@ -600,13 +749,42 @@ mod tests {
         assert_eq!(parse_human_duration("7天").unwrap(), Some(7 * 86_400));
         assert_eq!(parse_human_duration("12小时").unwrap(), Some(12 * 3_600));
         assert_eq!(parse_human_duration("30分钟").unwrap(), Some(1_800));
+        assert_eq!(parse_human_duration("1.5h").unwrap(), Some(5_400));
+        assert_eq!(parse_human_duration("1.5d").unwrap(), Some(129_600));
         assert_eq!(parse_human_duration("never").unwrap(), Some(0));
         assert_eq!(parse_human_duration("0").unwrap(), Some(0));
         assert_eq!(parse_human_duration("永不过期").unwrap(), Some(0));
         assert_eq!(parse_human_duration("default").unwrap(), None);
         assert_eq!(parse_human_duration("默认").unwrap(), None);
+        assert!(parse_human_duration("0s").is_err());
+        assert!(parse_human_duration("0d").is_err());
         assert!(parse_human_duration("abc").is_err());
         assert!(parse_human_duration("10").is_err());
+    }
+
+    #[test]
+    fn inspect_cache_respects_cached_at_unix_over_fresh_mtime() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path();
+        let stale_ts = now_unix_secs().saturating_sub(7200);
+        let p = dir.join("stale_entry.json");
+        fs::write(
+            &p,
+            format!("{{\"version\":\"m3f-slice-cache-v1\",\"cached_at_unix\":{stale_ts}}}"),
+        )
+        .unwrap();
+        let policy = ResolvedCachePolicy {
+            ttl_secs: 3600,
+            ttl_source: PolicySource::Config,
+            max_size_mb: 512,
+            max_size_source: PolicySource::Default,
+        };
+        let stats = inspect_cache(dir, None, &policy);
+        assert_eq!(stats.entry_count, 1);
+        assert_eq!(
+            stats.expired_count, 1,
+            "expired cached_at_unix must be detected even with fresh mtime"
+        );
     }
 
     #[test]

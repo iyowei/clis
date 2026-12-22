@@ -1275,7 +1275,7 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
         (HelpTopic::Interop, Lang::Zh) => HelpPage {
             badge: "M3F INTEROP",
             subtitle: "3MF 文件规范与跨软件互通校验",
-            summary: "严格校验 ZIP/XML/OPC 关系、3MF 1.3 与流形网格, 预防 Shapr3D 打不开。",
+            summary: "严格校验 ZIP/XML、包内引用、3MF 1.3 与流形网格, 预防 Shapr3D 打不开。",
             usage: &["m3f interop <file.3mf...> [选项]"],
             commands: &[],
             options: &[
@@ -1331,7 +1331,7 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
         (HelpTopic::Interop, Lang::En) => HelpPage {
             badge: "M3F INTEROP",
             subtitle: "3MF Spec & Cross-App Interop Validator",
-            summary: "Check ZIP/XML/OPC, 3MF 1.3 Production & manifold so Shapr3D & Bambu open it.",
+            summary: "Check ZIP/XML links, 3MF 1.3 Production & manifold so Shapr3D & Bambu open it.",
             usage: &["m3f interop <file.3mf...> [options]"],
             commands: &[],
             options: &[

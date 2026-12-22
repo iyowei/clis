@@ -65,7 +65,12 @@ pub fn resolve_slice_cache_dir(archive_path: &Path) -> PathBuf {
     }
     let canon = crate::io_util::canonicalize_clean(archive_path);
     if canon.exists() {
-        for parent in canon.ancestors().skip(1) {
+        let start: &Path = if canon.is_dir() {
+            &canon
+        } else {
+            canon.parent().unwrap_or(&canon)
+        };
+        for parent in start.ancestors() {
             if (parent.join(".git").exists() || parent.join("pyproject.toml").is_file())
                 && parent.join("packages").is_dir()
             {

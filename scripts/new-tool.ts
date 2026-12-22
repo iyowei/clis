@@ -70,11 +70,20 @@ export interface NewToolResult {
 
 const DEFAULT_ROOT = resolve(import.meta.dir, '..');
 
-/** 校验并归一化 `--lang` 参数 (`ts` | `rust`) */
+/** 校验并归一化 `--lang` 参数 (`ts` | `rust`, 交互选项支持 `1`/`2`) */
 export function parseToolLang(raw: string): ToolLang {
   const norm = raw.trim().toLowerCase();
-  if (norm === 'ts' || norm === 'typescript' || norm === 'bun') return 'ts';
-  if (norm === 'rust' || norm === 'rs') return 'rust';
+  if (
+    norm === 'ts' ||
+    norm === 'typescript' ||
+    norm === 'bun' ||
+    norm === '1'
+  ) {
+    return 'ts';
+  }
+  if (norm === 'rust' || norm === 'rs' || norm === '2') {
+    return 'rust';
+  }
   throw new Error(`非法 --lang "${raw}": 仅支持 ts 或 rust`);
 }
 
@@ -412,15 +421,23 @@ function parseCliArgs(argv: readonly string[]): NewToolOptions {
 }
 
 async function negotiateLangInteractive(): Promise<ToolLang> {
-  const rl = createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = (
-      await rl.question('请选择工具实现语言 [ts/rust] (默认 ts): ')
-    ).trim();
-    return answer === '' ? 'ts' : parseToolLang(answer);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const answer = (
+        await rl.question('请选择工具实现语言 [1: ts (默认) / 2: rust]: ')
+      ).trim();
+      if (answer === '') return 'ts';
+      try {
+        return parseToolLang(answer);
+      } catch (err) {
+        if (attempt === 2) throw err;
+        process.stderr.write(
+          `无效输入 "${answer}", 请输入 ts / rust (或 1 / 2)。\n`,
+        );
+      }
+    }
+    return 'ts';
   } finally {
     rl.close();
   }
@@ -452,25 +469,12 @@ async function main(): Promise<void> {
   }
   if (res.spec.lang === 'rust') {
     process.stdout.write(
-      [
-        '下一步:',
-        `  1. 运行 cargo test -p ${res.spec.id} && cargo clippy -p ${res.spec.id} --all-targets -- -D warnings;`,
-        `  2. 运行 cargo build --release -p ${res.spec.id} && bash ${res.spec.cliDir}/scripts/verify-release.sh;`,
-        '  3. 运行 bun run ci 验证全仓门禁 (含 lint:rust、lint:cli、lint:docs 与 lint:tools);',
-        '  4. 准备首发 GitHub Release / Homebrew 时参见 docs/designs/rust-workspace-governance.md。',
-        '',
-      ].join('\n'),
+      `下一步:\n  1. cargo test -p ${res.spec.id} && cargo clippy -p ${res.spec.id} --all-targets -- -D warnings\n  2. cargo build --release -p ${res.spec.id} && bash ${res.spec.cliDir}/scripts/verify-release.sh\n  3. bun run ci (含 lint:rust、lint:cli、lint:docs 与 lint:tools)\n  4. 首发参见 docs/designs/rust-workspace-governance.md\n`,
     );
     return;
   }
   process.stdout.write(
-    [
-      '下一步:',
-      '  1. 运行 bun install && bun run ci 验证全链路;',
-      '  2. 实现领域逻辑后按需在主包建立 docs/ 并更新 README 示例;',
-      '  3. 准备公开发布 npm / Homebrew 时移除 "private": true 并参见 docs/releasing.md。',
-      '',
-    ].join('\n'),
+    '下一步:\n  1. bun install && bun run ci\n  2. 实现领域逻辑后按需建立 docs/ 并更新 README 示例\n  3. 公开发布 npm / Homebrew 参见 docs/releasing.md\n',
   );
 }
 

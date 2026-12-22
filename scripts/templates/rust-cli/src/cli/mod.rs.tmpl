@@ -7,13 +7,13 @@ use serde_json::json;
 
 use crate::cache::{
     format_bytes_human, format_duration_human, inspect_cache, load_cache_config,
-    parse_duration_secs, parse_max_size_mb, prune_cache, resolve_cache_dir, resolve_cache_policy,
-    save_cache_config,
+    parse_duration_secs_for_lang, parse_max_size_mb_for_lang, prune_cache, resolve_cache_dir,
+    resolve_cache_policy, save_cache_config,
 };
 use crate::cli::help::{HelpTopic, VERSION, render_help};
 use crate::cli::ui::{
-    gauge_bar, header_lines, kv_line, neutral_line, ok_line, pad_end_display, paint,
-    sanitize_cli_text, suggest_command, warn_line,
+    format_error_block, gauge_bar, header_lines, kv_line, neutral_line, ok_line, pad_end_display,
+    paint, sanitize_cli_text, stderr_allows_color, suggest_command, warn_line,
 };
 use crate::i18n::{
     Lang, LangPref, config_dir, lang_config_path, read_saved_lang_pref, resolve_lang,
@@ -66,7 +66,7 @@ impl ExecOutput {
             }))
             .unwrap_or_else(|_| format!("{{\"ok\":false,\"error\":{{\"code\":\"{code}\"}}}}"))
         } else {
-            format!("error[{code}]: {clean}")
+            format_error_block(&clean, stderr_allows_color(), None)
         };
         Self {
             stdout: String::new(),
@@ -174,7 +174,26 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
                 }
                 jobs = args[i].parse().map_err(|_| CliError {
                     code: "INVALID_ARGUMENT",
-                    message: format!("invalid --jobs value: {}", args[i]),
+                    message: err_lang
+                        .pick(
+                            &format!("非法 --jobs 线程数: {}", args[i]),
+                            &format!("invalid --jobs value: {}", args[i]),
+                        )
+                        .into(),
+                    exit_code: 1,
+                    json: json_hint,
+                })?;
+            }
+            s if s.starts_with("--jobs=") => {
+                let raw = &s["--jobs=".len()..];
+                jobs = raw.parse().map_err(|_| CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: err_lang
+                        .pick(
+                            &format!("非法 --jobs 线程数: {raw}"),
+                            &format!("invalid --jobs value: {raw}"),
+                        )
+                        .into(),
                     exit_code: 1,
                     json: json_hint,
                 })?;
@@ -212,7 +231,12 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
             } else if !sub_args.is_empty() {
                 return Err(CliError {
                     code: "INVALID_ARGUMENT",
-                    message: format!("unknown option for doctor: {}", sub_args[0]),
+                    message: err_lang
+                        .pick(
+                            &format!("doctor 不支持参数: {}", sub_args[0]),
+                            &format!("unknown option for doctor: {}", sub_args[0]),
+                        )
+                        .into(),
                     exit_code: 1,
                     json: json_hint,
                 });
@@ -224,7 +248,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
             if wants_help {
                 Command::Help(HelpTopic::Cache)
             } else {
-                parse_cache_sub(sub_args, json_hint)?
+                parse_cache_sub(sub_args, err_lang, json_hint)?
             }
         }
         "lang" => {
@@ -243,7 +267,12 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
             } else {
                 return Err(CliError {
                     code: "INVALID_ARGUMENT",
-                    message: format!("unexpected argument for lang: {}", sub_args[1]),
+                    message: err_lang
+                        .pick(
+                            &format!("lang 多余参数: {}", sub_args[1]),
+                            &format!("unexpected argument for lang: {}", sub_args[1]),
+                        )
+                        .into(),
                     exit_code: 1,
                     json: json_hint,
                 });
@@ -274,24 +303,92 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
     })
 }
 
-fn parse_cache_sub(args: &[&str], json_hint: bool) -> Result<Command, CliError> {
-    if args.is_empty() || args[0] == "status" {
+fn parse_cache_sub(args: &[&str], err_lang: Lang, json_hint: bool) -> Result<Command, CliError> {
+    if args.is_empty() {
+        return Ok(Command::Cache(CacheAction::Status));
+    }
+    if args[0] == "status" {
+        if args.len() > 1 {
+            return Err(CliError {
+                code: "INVALID_ARGUMENT",
+                message: err_lang
+                    .pick(
+                        &format!("cache status 不支持额外参数: {}", args[1]),
+                        &format!("unexpected argument for cache status: {}", args[1]),
+                    )
+                    .into(),
+                exit_code: 1,
+                json: json_hint,
+            });
+        }
         return Ok(Command::Cache(CacheAction::Status));
     }
     match args[0] {
-        "ttl" => Ok(Command::Cache(CacheAction::Ttl(
-            args.get(1).map(|s| (*s).to_string()),
-        ))),
-        "max-size" | "maxsize" => Ok(Command::Cache(CacheAction::MaxSize(
-            args.get(1).map(|s| (*s).to_string()),
-        ))),
+        "ttl" => {
+            if args.len() > 2 {
+                return Err(CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: err_lang
+                        .pick(
+                            &format!("cache ttl 多余参数: {}", args[2]),
+                            &format!("unexpected argument for cache ttl: {}", args[2]),
+                        )
+                        .into(),
+                    exit_code: 1,
+                    json: json_hint,
+                });
+            }
+            Ok(Command::Cache(CacheAction::Ttl(
+                args.get(1).map(|s| (*s).to_string()),
+            )))
+        }
+        "max-size" | "maxsize" => {
+            if args.len() > 2 {
+                return Err(CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: err_lang
+                        .pick(
+                            &format!("cache max-size 多余参数: {}", args[2]),
+                            &format!("unexpected argument for cache max-size: {}", args[2]),
+                        )
+                        .into(),
+                    exit_code: 1,
+                    json: json_hint,
+                });
+            }
+            Ok(Command::Cache(CacheAction::MaxSize(
+                args.get(1).map(|s| (*s).to_string()),
+            )))
+        }
         "clean" | "clear" | "prune" => {
-            let expired_only = args[1..].contains(&"--expired-only");
+            let mut expired_only = false;
+            for &extra in &args[1..] {
+                if extra == "--expired-only" {
+                    expired_only = true;
+                } else {
+                    return Err(CliError {
+                        code: "INVALID_ARGUMENT",
+                        message: err_lang
+                            .pick(
+                                &format!("cache clean 未知选项: {extra}"),
+                                &format!("unknown option for cache clean: {extra}"),
+                            )
+                            .into(),
+                        exit_code: 1,
+                        json: json_hint,
+                    });
+                }
+            }
             Ok(Command::Cache(CacheAction::Clean { expired_only }))
         }
         other => Err(CliError {
             code: "INVALID_ARGUMENT",
-            message: format!("unknown cache action: {other}"),
+            message: err_lang
+                .pick(
+                    &format!("未知缓存操作: {other} (可选: status | ttl | max-size | clean)"),
+                    &format!("unknown cache action: {other} (expected: status | ttl | max-size | clean)"),
+                )
+                .into(),
             exit_code: 1,
             json: json_hint,
         }),
@@ -299,11 +396,17 @@ fn parse_cache_sub(args: &[&str], json_hint: bool) -> Result<Command, CliError> 
 }
 
 pub fn execute(parsed: &ParsedCli) -> ExecOutput {
-    if parsed.jobs > 0 {
-        let _ = rayon::ThreadPoolBuilder::new()
+    if parsed.jobs > 0
+        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
             .num_threads(parsed.jobs)
-            .build_global();
+            .build()
+    {
+        return pool.install(|| execute_inner(parsed));
     }
+    execute_inner(parsed)
+}
+
+fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
     let lang = resolve_lang(parsed.lang_override);
     match &parsed.command {
         Command::Version => {
@@ -531,7 +634,7 @@ fn run_cache(action: &CacheAction, lang: Lang, json_mode: bool) -> ExecOutput {
             ExecOutput::ok_text(format_duration_human(policy.ttl_secs, lang))
         }
         CacheAction::Ttl(Some(raw)) => {
-            let parsed = match parse_duration_secs(raw) {
+            let parsed = match parse_duration_secs_for_lang(raw, lang) {
                 Ok(v) => v,
                 Err(e) => return ExecOutput::err("INVALID_ARGUMENT", &e, 1, json_mode),
             };
@@ -541,11 +644,13 @@ fn run_cache(action: &CacheAction, lang: Lang, json_mode: bool) -> ExecOutput {
                 return ExecOutput::err("IO_ERROR", &e, 1, json_mode);
             }
             let policy = resolve_cache_policy(None);
+            let pruned = prune_cache(&dir, &policy, false);
             if json_mode {
                 return ExecOutput::ok_json(&json!({
                     "ok": true,
                     "ttl_secs": policy.ttl_secs,
                     "source": policy.ttl_source.as_str(),
+                    "pruned": pruned,
                 }));
             }
             ExecOutput::ok_text(ok_line(
@@ -574,7 +679,7 @@ fn run_cache(action: &CacheAction, lang: Lang, json_mode: bool) -> ExecOutput {
             ExecOutput::ok_text(cap)
         }
         CacheAction::MaxSize(Some(raw)) => {
-            let parsed = match parse_max_size_mb(raw) {
+            let parsed = match parse_max_size_mb_for_lang(raw, lang) {
                 Ok(v) => v,
                 Err(e) => return ExecOutput::err("INVALID_ARGUMENT", &e, 1, json_mode),
             };
@@ -584,18 +689,24 @@ fn run_cache(action: &CacheAction, lang: Lang, json_mode: bool) -> ExecOutput {
                 return ExecOutput::err("IO_ERROR", &e, 1, json_mode);
             }
             let policy = resolve_cache_policy(None);
+            let pruned = prune_cache(&dir, &policy, false);
+            let cap = if policy.max_size_mb == 0 {
+                lang.pick("不限", "unlimited").to_string()
+            } else {
+                format_bytes_human(policy.max_size_mb * 1024 * 1024)
+            };
             if json_mode {
                 return ExecOutput::ok_json(&json!({
                     "ok": true,
                     "max_size_mb": policy.max_size_mb,
                     "source": policy.max_size_source.as_str(),
+                    "pruned": pruned,
                 }));
             }
             ExecOutput::ok_text(ok_line(
                 &format!(
-                    "{}: {} MB",
+                    "{}: {cap}",
                     lang.pick("缓存上限已更新", "Cache size cap updated"),
-                    policy.max_size_mb
                 ),
                 stdout_allows_color(),
             ))

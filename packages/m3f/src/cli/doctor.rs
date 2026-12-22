@@ -6,7 +6,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::cache_policy::{
-    CacheStats, format_bytes_human, format_duration_human, inspect_cache, resolve_cache_policy,
+    CacheStats, format_bytes_human, format_duration_human, inspect_cache,
+    invalid_cache_env_warnings, resolve_cache_policy,
 };
 use crate::cli::help::VERSION;
 use crate::cli::ui::{
@@ -188,6 +189,9 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
             lines.push(kv_line("缓存目录", &rep.cache_dir, lw, color));
             lines.push(kv_line("配置目录", &rep.config_dir, lw, color));
             lines.push(String::new());
+            for env_warn in invalid_cache_env_warnings(lang) {
+                lines.push(warn_line(&env_warn, color));
+            }
             if rep.cache_stats.expired_count > 0 {
                 lines.push(warn_line(
                     &format!(
@@ -275,6 +279,9 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
             lines.push(kv_line("Cache dir", &rep.cache_dir, lw, color));
             lines.push(kv_line("Config dir", &rep.config_dir, lw, color));
             lines.push(String::new());
+            for env_warn in invalid_cache_env_warnings(lang) {
+                lines.push(warn_line(&env_warn, color));
+            }
             if rep.cache_stats.expired_count > 0 {
                 lines.push(warn_line(
                     &format!(

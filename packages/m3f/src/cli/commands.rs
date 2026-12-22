@@ -14,7 +14,8 @@ use crate::builder::analyze::BuildOptions;
 use crate::builder::build_3mf_from_files;
 use crate::cache_policy::{
     DEFAULT_CACHE_MAX_MB, DEFAULT_CACHE_TTL_SECS, format_bytes_human, format_duration_human,
-    inspect_cache, prune_cache, read_cache_config, resolve_cache_policy, write_cache_config,
+    inspect_cache, invalid_cache_env_warnings, prune_cache, read_cache_config,
+    resolve_cache_policy, write_cache_config,
 };
 use crate::cli::args::{
     AuditArgs, BuildArgs, CacheAction, CacheArgs, CliError, Command, ParsedCli, RecordArgs,
@@ -25,7 +26,7 @@ use crate::cli::help::{VERSION, render_help, render_help_styled};
 use crate::cli::ui::{
     fail_line, format_error_block, gauge_bar, header_lines, hint_line, kv_line, neutral_line,
     ok_line, ok_note_line, pad_end_display, paint, sanitize_cli_text, section_heading,
-    stderr_allows_color, warn_line,
+    stderr_allows_color, suggest_closest, warn_line,
 };
 use crate::gcode::cache::resolve_slice_cache_dir;
 use crate::gcode::receipt::{
@@ -64,7 +65,7 @@ use crate::physics::thermal_bridge::{
 use crate::rules::bambu_audit::audit_bambu_3mf_static;
 use crate::rules::profiles::{
     AuditProfile, BambuAuditPolicy, make_bambu_audit_policy, make_package_audit_policy,
-    package_audit_profile,
+    make_universal_preflight_policy, package_audit_profile,
 };
 use crate::rules::stock_catalog::FILAMENT_STOCK_CATALOG;
 use crate::rules::universal_preflight::{
@@ -99,14 +100,33 @@ impl ExecOutput {
 
     #[must_use]
     pub fn err(code: &str, message: &str, exit_code: i32, json_mode: bool) -> Self {
+        Self::err_with_hint(code, message, None, exit_code, json_mode)
+    }
+
+    #[must_use]
+    pub fn err_with_hint(
+        code: &str,
+        message: &str,
+        hint: Option<&str>,
+        exit_code: i32,
+        json_mode: bool,
+    ) -> Self {
         let clean = sanitize_cli_text(message);
+        let clean_hint = hint.map(sanitize_cli_text).filter(|h| !h.is_empty());
         if json_mode {
+            let mut err_obj = serde_json::Map::new();
+            err_obj.insert("code".into(), json!(code));
+            let json_msg = match clean_hint {
+                Some(ref h) => format!("{clean} ({h})"),
+                None => clean,
+            };
+            err_obj.insert("message".into(), json!(json_msg));
+            if let Some(ref h) = clean_hint {
+                err_obj.insert("hint".into(), json!(h));
+            }
             let payload = json!({
                 "ok": false,
-                "error": {
-                    "code": code,
-                    "message": clean,
-                }
+                "error": Value::Object(err_obj),
             });
             Self {
                 exit_code,
@@ -118,7 +138,7 @@ impl ExecOutput {
             Self {
                 exit_code,
                 stdout: String::new(),
-                stderr: format_error_block(&clean, stderr_allows_color(), None),
+                stderr: format_error_block(&clean, stderr_allows_color(), clean_hint.as_deref()),
             }
         }
     }
@@ -655,6 +675,44 @@ fn run_materials(lang: Lang, json_mode: bool) -> ExecOutput {
     lines.push(String::new());
     lines.push(section_heading(
         lang.pick(
+            "热床面板 (--bed-type 可直接选用)",
+            "Build Plates (usable via --bed-type)",
+        ),
+        color,
+    ));
+    let plate_hdr = match lang {
+        Lang::Zh => format!(
+            "    {}  {}  {}  {}",
+            pad_end_display("面板标识", 22),
+            pad_end_display("粗糙度 Rz", 10),
+            pad_end_display("平整度", 10),
+            "Z 轴补偿"
+        ),
+        Lang::En => format!(
+            "    {}  {}  {}  {}",
+            pad_end_display("PLATE", 22),
+            pad_end_display("ROUGHNESS", 10),
+            pad_end_display("FLATNESS", 10),
+            "Z TRIM"
+        ),
+    };
+    lines.push(paint(&plate_hdr, "2", color));
+    for p in BUILD_PLATE_PROFILES {
+        let rz = format!("{:.3} mm", p.rz_mm);
+        let flat = format!("{:.3} mm", p.abl_flatness_mm);
+        let zt = format!("{:+.3} mm", p.p2s_z_trim_mm);
+        lines.push(format!(
+            "    {}  {}  {}  {}",
+            paint(&pad_end_display(p.plate_id, 22), "36", color),
+            pad_end_display(&rz, 10),
+            pad_end_display(&flat, 10),
+            paint(&zt, "2", color)
+        ));
+    }
+
+    lines.push(String::new());
+    lines.push(section_heading(
+        lang.pick(
             "实库耗材 (--stock 可直接选用)",
             "Stock Spools (usable via --stock)",
         ),
@@ -668,7 +726,7 @@ fn run_materials(lang: Lang, json_mode: bool) -> ExecOutput {
         lines.push(format!(
             "    {}  {}  {}",
             paint(&pad_end_display(s.key, 24), "36", color),
-            pad_end_display(label, 26),
+            pad_end_display(label, 30),
             paint(s.color_hex, "2", color)
         ));
     }
@@ -776,8 +834,8 @@ fn run_interop(files: &[PathBuf], max_mb: u64, lang: Lang, json_mode: bool) -> E
             lines.push(String::new());
             lines.push(ok_note_line(
                 lang.pick(
-                    "Shapr3D 与 Bambu Studio 双端 3MF 1.3 规范、OPC 关系与水密流形全部通过",
-                    "Passed 3MF Core 1.3, OPC relationships, and watertight manifold checks (Shapr3D & Bambu)",
+                    "Shapr3D 与 Bambu Studio 双端 3MF 1.3 规范、包内引用关系与水密流形全部通过",
+                    "Passed 3MF Core 1.3, package links, and watertight manifold checks (Shapr3D & Bambu)",
                 ),
                 color,
             ));
@@ -1278,14 +1336,35 @@ fn run_audit_batch(args: &AuditArgs, jobs: usize, lang: Lang, json_mode: bool) -
     }
 
     let color = stdout_allows_color();
-    let right_plain = format!("{passed_count}/{} · {elapsed_ms} ms", per_file.len());
+    let trial_count = per_file.iter().filter(|(_, o)| o.exit_code == 2).count();
+    let prereq_count = per_file.iter().filter(|(_, o)| o.exit_code == 3).count();
+    let hard_fail_count = per_file
+        .iter()
+        .filter(|(_, o)| o.exit_code != 0 && o.exit_code != 2 && o.exit_code != 3)
+        .count();
+    let (summary_plain, summary_sgr) = if all_passed {
+        (format!("{passed_count}/{}", per_file.len()), "1;32")
+    } else if hard_fail_count == 0 && prereq_count == 0 && trial_count > 0 {
+        (
+            format!("{} {}", trial_count, lang.pick("项试打放行", "trial pass")),
+            "1;33",
+        )
+    } else if hard_fail_count == 0 && prereq_count > 0 {
+        (
+            format!(
+                "{} {}",
+                prereq_count,
+                lang.pick("项待确认前提", "need info")
+            ),
+            "1;33",
+        )
+    } else {
+        (format!("{passed_count}/{}", per_file.len()), "1;31")
+    };
+    let right_plain = format!("{summary_plain} · {elapsed_ms} ms");
     let right_styled = format!(
         "{} {}",
-        paint(
-            &format!("{passed_count}/{}", per_file.len()),
-            if all_passed { "1;32" } else { "1;31" },
-            color
-        ),
+        paint(&summary_plain, summary_sgr, color),
         paint(&format!("· {elapsed_ms} ms"), "2", color)
     );
     let mut lines = header_lines(
@@ -1591,7 +1670,11 @@ fn run_audit_single(
     let mut rt_only_report: Option<Value> = None;
     if args.with_cli && rep.exit_code != 3 {
         let stage2_ambient = resolve_prod_ambient();
-        let mut pol = make_bambu_audit_policy(AuditProfile::Production);
+        let mut pol = if preflight_track == "repo_production" {
+            make_bambu_audit_policy(AuditProfile::Production)
+        } else {
+            make_universal_preflight_policy(false, false, false, args.roundtrip)
+        };
         if args.roundtrip {
             pol.verify_config_roundtrip = true;
         }
@@ -1950,6 +2033,9 @@ fn run_cache(args: &CacheArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 color,
             ));
             lines.push(String::new());
+            for env_warn in invalid_cache_env_warnings(lang) {
+                lines.push(warn_line(&env_warn, color));
+            }
             if stats.expired_count > 0 {
                 lines.push(warn_line(
                     &match lang {
@@ -2072,26 +2158,30 @@ fn run_cache(args: &CacheArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             );
             lines.push(ok_line(
                 &match lang {
-                    Lang::Zh => format!(
-                        "有效期已调整: {} -> {} {}",
-                        paint(&before_h, "2", color),
-                        paint(&after_h, "1;32", color),
-                        if new_val.is_none() {
-                            "(已恢复默认 7 天)"
+                    Lang::Zh => {
+                        let suffix = if new_val.is_none() {
+                            " (已恢复默认 7 天)"
                         } else {
                             ""
-                        }
-                    ),
-                    Lang::En => format!(
-                        "Expiration updated: {} -> {} {}",
-                        paint(&before_h, "2", color),
-                        paint(&after_h, "1;32", color),
-                        if new_val.is_none() {
-                            "(reset to 7d default)"
+                        };
+                        format!(
+                            "有效期已调整: {} -> {}{suffix}",
+                            paint(&before_h, "2", color),
+                            paint(&after_h, "1;32", color)
+                        )
+                    }
+                    Lang::En => {
+                        let suffix = if new_val.is_none() {
+                            " (reset to 7d default)"
                         } else {
                             ""
-                        }
-                    ),
+                        };
+                        format!(
+                            "Expiration updated: {} -> {}{suffix}",
+                            paint(&before_h, "2", color),
+                            paint(&after_h, "1;32", color)
+                        )
+                    }
                 },
                 color,
             ));
@@ -2417,12 +2507,13 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
     lines.push(kv_line(
         lang.pick("耗材与热床", "Filament"),
         &format!(
-            "{} ({}) · {:.0}°C / {:.0}°C · {} · MVS {:.1} mm³/s",
+            "{} ({}) · {:.0}°C / {:.0}°C · {} · {} {:.1} mm³/s",
             paint(&f.preset_name, "1", color),
             f.material_type,
             f.nozzle_temp_c,
             f.bed_temp_c,
             p.bed_type,
+            lang.pick("最大流量", "max flow"),
             f.max_volumetric_speed_mm3s
         ),
         lw,
@@ -2490,21 +2581,30 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             paint(&pad_end_display(&part.name, 22), "1", color),
             paint(&pad_end_display(&dims_str, 20), "36", color),
             paint(
-                &format!(
-                    "warp={:.1} tip={:.1} ov60={:.1}%",
-                    part.warping_sf, part.tipping_sf, part.overhang.overhang_60_pct
-                ),
+                &match lang {
+                    Lang::Zh => format!(
+                        "抗翘曲 {:.1}× · 抗倾倒 {:.1}× · 陡悬垂 {:.1}%",
+                        part.warping_sf, part.tipping_sf, part.overhang.overhang_60_pct
+                    ),
+                    Lang::En => format!(
+                        "warp {:.1}x · tip {:.1}x · overhang>60° {:.1}%",
+                        part.warping_sf, part.tipping_sf, part.overhang.overhang_60_pct
+                    ),
+                },
                 "2",
                 color
             ),
             if part.recommended_brim != "no_brim" {
                 paint(
-                    &format!("+brim {:.0}mm", part.recommended_brim_width_mm),
+                    &match lang {
+                        Lang::Zh => format!("外裙边 {:.0}mm", part.recommended_brim_width_mm),
+                        Lang::En => format!("+{:.0}mm brim", part.recommended_brim_width_mm),
+                    },
                     "33",
                     color,
                 )
             } else {
-                paint("no-brim", "2", color)
+                paint(lang.pick("无裙边", "no brim"), "2", color)
             }
         );
         if icon_ok {
@@ -2517,11 +2617,24 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
     for w in &rep.warnings {
         lines.push(warn_line(&sanitize_cli_text(w), color));
     }
-    if rep.interop_verified && rep.interop_passed {
+    if rep.interop_verified
+        && rep.interop_passed
+        && rep.static_audit_verified
+        && rep.static_audit_passed
+    {
         lines.push(String::new());
         lines.push(ok_note_line(
             lang.pick(
-                "已通过内置 Shapr3D + Bambu Studio 严格 3MF 1.3 互操作与流形自检",
+                "已通过双端 3MF 1.3 互通、水密流形与全套打印物理工艺自检",
+                "Self-verified: 3MF Core 1.3 interop, watertight manifold, and full FDM process audit passed",
+            ),
+            color,
+        ));
+    } else if rep.interop_verified && rep.interop_passed {
+        lines.push(String::new());
+        lines.push(ok_note_line(
+            lang.pick(
+                "已通过 Shapr3D 与 Bambu Studio 双端 3MF 1.3 互通与流形自检",
                 "Self-verified against strict 3MF Core 1.3 + Shapr3D/Bambu interop & manifold rules",
             ),
             color,
@@ -2933,12 +3046,51 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         },
         "ambient" => serde_json::to_value(&amb).map_err(|e| e.to_string()),
         other => {
-            return ExecOutput::err(
+            const KNOWN_SOLVERS: &[&str] = &[
+                "initial-layer-flow",
+                "ilf",
+                "bridge",
+                "vlh-safe-speed",
+                "vlh",
+                "overhang-cooling",
+                "overhang",
+                "interlayer-adhesion",
+                "adhesion",
+                "safe-speed",
+                "speed",
+                "scarf-seam",
+                "scarf",
+                "warping",
+                "tipping",
+                "delamination",
+                "anti-buildup",
+                "buildup",
+                "chamber",
+                "hdt",
+                "ambient",
+            ];
+            let suggestion = suggest_closest(other, KNOWN_SOLVERS);
+            let hint = match (lang, suggestion) {
+                (Lang::Zh, Some(s)) => {
+                    format!(
+                        "你是不是想输入 `m3f solve {s}`? 运行 `m3f solve --help` 查看全部求解器"
+                    )
+                }
+                (Lang::En, Some(s)) => {
+                    format!("Did you mean `m3f solve {s}`? Run `m3f solve --help` for all solvers")
+                }
+                (Lang::Zh, None) => "运行 `m3f solve --help` 查看全部支持的物理求解器".into(),
+                (Lang::En, None) => {
+                    "Run `m3f solve --help` to list all supported physics solvers".into()
+                }
+            };
+            return ExecOutput::err_with_hint(
                 "INVALID_ARGUMENT",
                 lang.pick(
                     &format!("未知求解器: {other}"),
                     &format!("unknown solver: {other}"),
                 ),
+                Some(&hint),
                 1,
                 json_mode,
             );
@@ -2965,6 +3117,169 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
     }
 }
 
+fn humanize_solver_key(key: &str, lang: Lang) -> String {
+    let mapped = match (key, lang) {
+        ("material_id" | "material" | "material_key", Lang::Zh) => Some("耗材"),
+        ("material_id" | "material" | "material_key", Lang::En) => Some("Material"),
+        ("bed_type", Lang::Zh) => Some("热床面板"),
+        ("bed_type", Lang::En) => Some("Build plate"),
+        ("nozzle_diameter_mm", Lang::Zh) => Some("喷嘴直径 (mm)"),
+        ("nozzle_diameter_mm", Lang::En) => Some("Nozzle diameter (mm)"),
+        ("nozzle_temp_c", Lang::Zh) => Some("喷嘴温度 (°C)"),
+        ("nozzle_temp_c", Lang::En) => Some("Nozzle temp (°C)"),
+        ("initial_layer_temp_c", Lang::Zh) => Some("首层喷嘴温度 (°C)"),
+        ("initial_layer_temp_c", Lang::En) => Some("First-layer temp (°C)"),
+        ("bed_temp_c", Lang::Zh) => Some("热床温度 (°C)"),
+        ("bed_temp_c", Lang::En) => Some("Bed temp (°C)"),
+        ("layer_height_mm", Lang::Zh) => Some("层高 (mm)"),
+        ("layer_height_mm", Lang::En) => Some("Layer height (mm)"),
+        ("initial_layer_height_mm", Lang::Zh) => Some("首层层高 (mm)"),
+        ("initial_layer_height_mm", Lang::En) => Some("First-layer height (mm)"),
+        ("initial_layer_line_width_mm", Lang::Zh) => Some("首层线宽 (mm)"),
+        ("initial_layer_line_width_mm", Lang::En) => Some("First-layer width (mm)"),
+        ("initial_layer_spacing_mm", Lang::Zh) => Some("首层路径间距 (mm)"),
+        ("initial_layer_spacing_mm", Lang::En) => Some("First-layer spacing (mm)"),
+        ("initial_layer_speed_mm_s", Lang::Zh) => Some("首层速度 (mm/s)"),
+        ("initial_layer_speed_mm_s", Lang::En) => Some("First-layer speed (mm/s)"),
+        ("initial_layer_infill_speed_mm_s", Lang::Zh) => Some("首层填充速度 (mm/s)"),
+        ("initial_layer_infill_speed_mm_s", Lang::En) => Some("First-layer infill (mm/s)"),
+        ("filament_flow_ratio", Lang::Zh) => Some("耗材流量比"),
+        ("filament_flow_ratio", Lang::En) => Some("Filament flow ratio"),
+        ("k_final", Lang::Zh) => Some("推荐首层流量比"),
+        ("k_final", Lang::En) => Some("Recommended first-layer flow"),
+        ("k_raw", Lang::Zh) => Some("理论未限幅流量比"),
+        ("k_raw", Lang::En) => Some("Unclamped flow ratio"),
+        ("k_min", Lang::Zh) => Some("首层流量下限"),
+        ("k_min", Lang::En) => Some("Min first-layer flow"),
+        ("k_plow_cap", Lang::Zh) => Some("防铲料流量上限"),
+        ("k_plow_cap", Lang::En) => Some("Anti-plow flow cap"),
+        ("effective_first_layer_flow", Lang::Zh) => Some("首层实际综合流量"),
+        ("effective_first_layer_flow", Lang::En) => Some("Effective first-layer flow"),
+        ("plow_risk", Lang::Zh) => Some("铲料风险"),
+        ("plow_risk", Lang::En) => Some("Plow risk"),
+        ("clamped_by_plow_cap", Lang::Zh) => Some("触发防铲料限幅"),
+        ("clamped_by_plow_cap", Lang::En) => Some("Clamped by plow cap"),
+        ("max_volumetric_speed_mm3s" | "mvs_mm3s", Lang::Zh) => Some("最大体积流量 (mm³/s)"),
+        ("max_volumetric_speed_mm3s" | "mvs_mm3s", Lang::En) => Some("Max volumetric flow (mm³/s)"),
+        ("thermal_window_status", Lang::Zh) => Some("热窗状态"),
+        ("thermal_window_status", Lang::En) => Some("Thermal window"),
+        ("outer_wall_speed_mm_s", Lang::Zh) => Some("外墙速度 (mm/s)"),
+        ("outer_wall_speed_mm_s", Lang::En) => Some("Outer wall speed (mm/s)"),
+        ("inner_wall_speed_mm_s", Lang::Zh) => Some("内墙速度 (mm/s)"),
+        ("inner_wall_speed_mm_s", Lang::En) => Some("Inner wall speed (mm/s)"),
+        ("sparse_infill_speed_mm_s", Lang::Zh) => Some("稀疏填充速度 (mm/s)"),
+        ("sparse_infill_speed_mm_s", Lang::En) => Some("Sparse infill speed (mm/s)"),
+        ("internal_solid_infill_speed_mm_s", Lang::Zh) => Some("内部实心速度 (mm/s)"),
+        ("internal_solid_infill_speed_mm_s", Lang::En) => Some("Solid infill speed (mm/s)"),
+        ("top_surface_speed_mm_s", Lang::Zh) => Some("顶面速度 (mm/s)"),
+        ("top_surface_speed_mm_s", Lang::En) => Some("Top surface speed (mm/s)"),
+        ("gap_infill_speed_mm_s", Lang::Zh) => Some("间隙填充速度 (mm/s)"),
+        ("gap_infill_speed_mm_s", Lang::En) => Some("Gap infill speed (mm/s)"),
+        ("bridge_speed_mm_s", Lang::Zh) => Some("桥接速度 (mm/s)"),
+        ("bridge_speed_mm_s", Lang::En) => Some("Bridge speed (mm/s)"),
+        ("travel_speed_mm_s", Lang::Zh) => Some("空移速度 (mm/s)"),
+        ("travel_speed_mm_s", Lang::En) => Some("Travel speed (mm/s)"),
+        ("overhang_1_4_speed_mm_s", Lang::Zh) => Some("10-25% 悬垂速度 (mm/s)"),
+        ("overhang_1_4_speed_mm_s", Lang::En) => Some("Overhang 10-25% (mm/s)"),
+        ("overhang_2_4_speed_mm_s", Lang::Zh) => Some("25-50% 悬垂速度 (mm/s)"),
+        ("overhang_2_4_speed_mm_s", Lang::En) => Some("Overhang 25-50% (mm/s)"),
+        ("overhang_3_4_speed_mm_s", Lang::Zh) => Some("50-75% 悬垂速度 (mm/s)"),
+        ("overhang_3_4_speed_mm_s", Lang::En) => Some("Overhang 50-75% (mm/s)"),
+        ("overhang_4_4_speed_mm_s", Lang::Zh) => Some("75-100% 悬垂速度 (mm/s)"),
+        ("overhang_4_4_speed_mm_s", Lang::En) => Some("Overhang 75-100% (mm/s)"),
+        ("default_accel_mm_s2", Lang::Zh) => Some("默认加速度 (mm/s²)"),
+        ("default_accel_mm_s2", Lang::En) => Some("Default accel (mm/s²)"),
+        ("outer_wall_accel_mm_s2", Lang::Zh) => Some("外墙加速度 (mm/s²)"),
+        ("outer_wall_accel_mm_s2", Lang::En) => Some("Outer wall accel (mm/s²)"),
+        ("inner_wall_accel_mm_s2", Lang::Zh) => Some("内墙加速度 (mm/s²)"),
+        ("inner_wall_accel_mm_s2", Lang::En) => Some("Inner wall accel (mm/s²)"),
+        ("initial_layer_accel_mm_s2", Lang::Zh) => Some("首层加速度 (mm/s²)"),
+        ("initial_layer_accel_mm_s2", Lang::En) => Some("First-layer accel (mm/s²)"),
+        ("bridge_flow", Lang::Zh) => Some("推荐桥接流量"),
+        ("bridge_flow", Lang::En) => Some("Recommended bridge flow"),
+        ("wire_gap_mm", Lang::Zh) => Some("桥接丝间隙 (mm)"),
+        ("wire_gap_mm", Lang::En) => Some("Bridge wire gap (mm)"),
+        ("spacing_mm", Lang::Zh) => Some("桥接丝中心距 (mm)"),
+        ("spacing_mm", Lang::En) => Some("Bridge wire spacing (mm)"),
+        ("status", Lang::Zh) => Some("求解状态"),
+        ("status", Lang::En) => Some("Status"),
+        ("reduce_infill_retraction_mode", Lang::Zh) => Some("填充回抽策略"),
+        ("reduce_infill_retraction_mode", Lang::En) => Some("Infill retraction mode"),
+        ("recommended_infill_wall_overlap_pct", Lang::Zh) => Some("推荐填充/墙重叠 (%)"),
+        ("recommended_infill_wall_overlap_pct", Lang::En) => Some("Infill/wall overlap (%)"),
+        ("recommended_top_solid_infill_flow_ratio", Lang::Zh) => Some("推荐顶面流量比"),
+        ("recommended_top_solid_infill_flow_ratio", Lang::En) => Some("Top surface flow"),
+        ("safety_factor" | "sf_dlm" | "sf_warp", Lang::Zh) => Some("安全系数"),
+        ("safety_factor" | "sf_dlm" | "sf_warp", Lang::En) => Some("Safety factor"),
+        ("eta_ila_as_printed", Lang::Zh) => Some("打印态层间焊合率"),
+        ("eta_ila_as_printed", Lang::En) => Some("Interlayer weld ratio"),
+        ("passed", Lang::Zh) => Some("门禁结果"),
+        ("passed", Lang::En) => Some("Gate passed"),
+        _ => None,
+    };
+    if let Some(label) = mapped {
+        return label.to_string();
+    }
+    // Clean fallback: replace underscores with spaces and title-case first letter
+    let cleaned = key.replace('_', " ");
+    let mut chars = cleaned.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+        None => cleaned,
+    }
+}
+
+fn format_scalar_value(v: &Value, lang: Lang, color: bool) -> String {
+    match v {
+        Value::Null => "-".to_string(),
+        Value::Bool(b) => {
+            if *b {
+                paint(lang.pick("是", "yes"), "32", color)
+            } else {
+                paint(lang.pick("否", "no"), "2", color)
+            }
+        }
+        Value::Number(n) => {
+            if let Some(f) = n.as_f64() {
+                if (f - f.round()).abs() < 1e-6 {
+                    paint(&format!("{f:.0}"), "1", color)
+                } else {
+                    let s = format!("{f:.4}");
+                    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+                    paint(trimmed, "1", color)
+                }
+            } else {
+                paint(&n.to_string(), "1", color)
+            }
+        }
+        Value::String(s) => sanitize_cli_text(s),
+        Value::Array(arr) if arr.is_empty() => lang.pick("无", "none").to_string(),
+        Value::Array(arr) if arr.iter().all(|x| !x.is_object() && !x.is_array()) => {
+            let parts: Vec<String> = arr
+                .iter()
+                .take(4)
+                .map(|x| match x {
+                    Value::String(s) => sanitize_cli_text(s),
+                    _ => x.to_string(),
+                })
+                .collect();
+            if arr.len() > 4 {
+                format!("{} (+{})", parts.join(", "), arr.len() - 4)
+            } else {
+                parts.join(", ")
+            }
+        }
+        Value::Array(arr) => match lang {
+            Lang::Zh => format!("共 {} 项明细", arr.len()),
+            Lang::En => format!("{} detail entries", arr.len()),
+        },
+        Value::Object(sub) => match lang {
+            Lang::Zh => format!("共 {} 项子参数", sub.len()),
+            Lang::En => format!("{} sub-fields", sub.len()),
+        },
+    }
+}
+
 fn format_solve_card(solver: &str, material: &str, val: &Value, lang: Lang) -> String {
     let color = stdout_allows_color();
     let right = format!("{solver} · {material}");
@@ -2976,44 +3291,71 @@ fn format_solve_card(solver: &str, material: &str, val: &Value, lang: Lang) -> S
         lang,
     );
     if let Value::Object(map) = val {
-        let lw = 28;
+        let lw = if matches!(lang, Lang::Zh) { 26 } else { 30 };
+        let mut nested_sections: Vec<(&str, &Value)> = Vec::new();
         for (k, v) in map {
-            let formatted = match v {
-                Value::Null => "-".to_string(),
-                Value::Bool(b) => {
-                    if *b {
-                        paint(lang.pick("是", "true"), "32", color)
-                    } else {
-                        paint(lang.pick("否", "false"), "33", color)
-                    }
+            match v {
+                Value::Object(sub) if !sub.is_empty() => {
+                    nested_sections.push((k.as_str(), v));
                 }
-                Value::Number(n) => {
-                    if let Some(f) = n.as_f64() {
-                        if (f - f.round()).abs() < 1e-6 {
-                            paint(&format!("{f:.0}"), "1", color)
-                        } else {
-                            paint(&format!("{f:.4}"), "1", color)
+                Value::Array(arr)
+                    if !arr.is_empty() && arr.iter().any(|x| x.is_object() || x.is_array()) =>
+                {
+                    nested_sections.push((k.as_str(), v));
+                }
+                Value::Array(arr) if arr.is_empty() => {
+                    // Omit empty noise arrays like `ambient_notes: []` / `limiting_factors: []` from human card
+                }
+                _ => {
+                    let label = humanize_solver_key(k, lang);
+                    let formatted = format_scalar_value(v, lang, color);
+                    lines.push(kv_line(&label, &formatted, lw, color));
+                }
+            }
+        }
+        for (sec_key, sec_val) in nested_sections {
+            lines.push(String::new());
+            lines.push(section_heading(&humanize_solver_key(sec_key, lang), color));
+            match sec_val {
+                Value::Object(sub) => {
+                    for (sk, sv) in sub {
+                        if matches!(sv, Value::Object(_) | Value::Array(_)) {
+                            continue;
                         }
-                    } else {
-                        paint(&n.to_string(), "1", color)
+                        lines.push(kv_line(
+                            &humanize_solver_key(sk, lang),
+                            &format_scalar_value(sv, lang, color),
+                            lw,
+                            color,
+                        ));
                     }
                 }
-                Value::String(s) => sanitize_cli_text(s),
-                Value::Array(arr) if arr.is_empty() => "[]".to_string(),
-                Value::Array(arr) if arr.len() <= 5 && arr.iter().all(|x| !x.is_object()) => {
-                    let parts: Vec<String> = arr
-                        .iter()
-                        .map(|x| match x {
+                Value::Array(arr) => {
+                    for item in arr.iter().take(6) {
+                        let line = match item {
                             Value::String(s) => sanitize_cli_text(s),
-                            _ => x.to_string(),
-                        })
-                        .collect();
-                    parts.join(", ")
+                            Value::Object(obj) => obj
+                                .iter()
+                                .filter(|(_, v)| !v.is_object() && !v.is_array())
+                                .take(4)
+                                .map(|(k, v)| {
+                                    format!(
+                                        "{}={}",
+                                        humanize_solver_key(k, lang),
+                                        format_scalar_value(v, lang, false)
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                            _ => format_scalar_value(item, lang, color),
+                        };
+                        if !line.is_empty() {
+                            lines.push(hint_line(&line, color));
+                        }
+                    }
                 }
-                Value::Object(sub) => format!("{{{}}}", sub.len()),
-                Value::Array(arr) => format!("[{}]", arr.len()),
-            };
-            lines.push(kv_line(k, &formatted, lw, color));
+                _ => {}
+            }
         }
     } else {
         lines.push(format!("  {val}"));
@@ -3021,8 +3363,8 @@ fn format_solve_card(solver: &str, material: &str, val: &Value, lang: Lang) -> S
     lines.push(String::new());
     lines.push(neutral_line(
         lang.pick(
-            "需要完整嵌套结构可加 --json",
-            "Pass --json for full nested machine output",
+            "需要完整机器可读结构请加 --json",
+            "Pass --json for full machine-readable output",
         ),
         color,
     ));
