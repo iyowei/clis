@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive::mesh_3mf::MeshData;
 use crate::geometry::geom_common::{cross3, norm3, sub3};
-use crate::physics::materials::get_material_profile;
+use crate::physics::materials::{calc_rounded_rect_spacing, get_material_profile};
 use crate::physics::mechanics_speed::{
     SafeSpeedParams, calc_vlh_min_safe_layer_height_mm, calc_vlh_squeeze_speed_cap,
-    calc_vlh_thin_layer_widths, solve_safe_speed_budget,
+    calc_vlh_thin_layer_widths, get_safe_speed_material_spec, solve_safe_speed_budget,
 };
 use crate::physics::{
     VLH_SCARF_MIN_CLEARANCE_CF_UM, VLH_SCARF_MIN_CLEARANCE_NEAT_UM,
@@ -704,6 +704,26 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             .unwrap_or_else(|| round_n(0.90 * d_noz, 3)),
     );
 
+    let speed_spec = get_safe_speed_material_spec(p.material_id).ok();
+    let v_nonthin_cap = speed_spec.map_or(60.0, |sp| sp.v_outer_max_mm_s).min(60.0);
+    let mvs_eff =
+        speed_spec.map_or(mat.max_volumetric_speed_04mm, |sp| sp.mvs_mm3s) * (d_noz / 0.40).powi(2);
+    let s_base = calc_rounded_rect_spacing(p.base_outer_wall_width_mm, base_h)
+        .unwrap_or(p.base_outer_wall_width_mm);
+    let q_base = s_base * base_h * p.base_outer_wall_speed_mm_s;
+    let v_thin_target_ceil = if v_nonthin_cap >= 50.0 && !mat.is_elastomer {
+        let h_ref = min_fine_h.max(h_min_safe);
+        let sqz_min = calc_vlh_squeeze_speed_cap(p.material_id, h_ref, d_noz, "outer_wall")
+            .ok()
+            .flatten()
+            .unwrap_or(75.0);
+        75.0_f64
+            .min(v_nonthin_cap * (base_h / h_ref.max(0.08)))
+            .min(sqz_min)
+    } else {
+        v_nonthin_cap
+    };
+
     let mut out_bands: Vec<VlhSmoothBand> = Vec::new();
     for s in &segs {
         // Omit unmodified base-height spans (handled by global project_settings)
@@ -764,8 +784,9 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             w_sol = w_sol.max(round_n(1.00 * d_noz, 3));
         }
 
-        // Smooth outer-wall speed: gentle blend capped so adjacent VLH bands stay gloss-consistent
-        let max_ow_gain = (VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S * 0.90).min(15.0);
+        // Iso-volumetric outer-wall speed coupling: keep Q_ow(h) matched to Q_ow(base_h)
+        // for gloss uniformity (owQ <= 1.35x) while obeying SPD-02 non-thin limits,
+        // VLH-SQZ-01 thin-layer squeeze caps, and 65% MVS headroom.
         let mut sp_p = SafeSpeedParams::defaults_for(p.material_id);
         sp_p.bed_type = p.bed_type;
         sp_p.nozzle_diameter_mm = d_noz;
@@ -806,16 +827,25 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         } else {
             None
         };
-        let target_v_ow = if h < base_h {
-            p.base_outer_wall_speed_mm_s + t_fine * max_ow_gain
+        let s_h = calc_rounded_rect_spacing(w_ow, h).unwrap_or(w_ow);
+        let area_h = (s_h * h).max(1e-9);
+        let v_mvs_ow = (0.65 * mvs_eff) / area_h;
+        let v_iso = q_base / area_h;
+        let band_ow_ceil = if is_thin {
+            if v_nonthin_cap >= 50.0 && !mat.is_elastomer {
+                75.0_f64
+                    .min(v_nonthin_cap * (base_h / h.max(0.08)))
+                    .min(sqz_ow.unwrap_or(75.0))
+                    .min(v_thin_target_ceil)
+            } else {
+                v_nonthin_cap.min(sqz_ow.unwrap_or(v_nonthin_cap))
+            }
+        } else if h < base_h {
+            v_nonthin_cap.min(v_thin_target_ceil)
         } else {
-            p.base_outer_wall_speed_mm_s * (base_h / h).clamp(0.75, 1.0)
+            v_nonthin_cap
         };
-        let v_ow = target_v_ow
-            .min(spd.as_ref().map_or(65.0, |b| b.outer_wall_speed_mm_s))
-            .min(sqz_ow.unwrap_or(1e6))
-            .floor()
-            .max(20.0);
+        let v_ow = v_iso.min(band_ow_ceil).min(v_mvs_ow).floor().max(20.0);
         let v_iw = spd
             .as_ref()
             .map_or(65.0, |b| b.inner_wall_speed_mm_s)
@@ -885,6 +915,51 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             seam_slope_steps: sc_steps,
             scarf_step_dz_um: dz_um,
         });
+    }
+
+    // Enforce VLH-SMOOTH-02 outer-wall speed continuity across all adjacent bands and implicit
+    // base-height spans (without altering locked bridge bands or normal iso-volumetric ramps).
+    let max_dv = (VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S - 1.0).max(8.0);
+    let base_v = p.base_outer_wall_speed_mm_s;
+    for _ in 0..3 {
+        // Forward pass
+        let mut prev_z = init_h;
+        let mut prev_v = base_v;
+        for b in &mut out_bands {
+            let ref_v = if b.min_z_mm - prev_z > 0.15 {
+                base_v
+            } else {
+                prev_v
+            };
+            if !b.locked && b.outer_wall_speed_mm_s > ref_v + max_dv {
+                b.outer_wall_speed_mm_s = (ref_v + max_dv).floor();
+            }
+            prev_z = b.max_z_mm;
+            prev_v = if b.locked {
+                base_v
+            } else {
+                b.outer_wall_speed_mm_s
+            };
+        }
+        // Backward pass
+        let mut next_z = z_max;
+        let mut next_v = base_v;
+        for b in out_bands.iter_mut().rev() {
+            let ref_v = if next_z - b.max_z_mm > 0.15 {
+                base_v
+            } else {
+                next_v
+            };
+            if !b.locked && b.outer_wall_speed_mm_s > ref_v + max_dv {
+                b.outer_wall_speed_mm_s = (ref_v + max_dv).floor();
+            }
+            next_z = b.min_z_mm;
+            next_v = if b.locked {
+                base_v
+            } else {
+                b.outer_wall_speed_mm_s
+            };
+        }
     }
 
     if inserted_count > 0 {
@@ -1060,6 +1135,42 @@ mod tests {
             CF_SCARF_MIN_STEP_DZ_UM
         );
         assert!(fine.seam_slope_steps.unwrap_or(15) <= 11);
+        // Iso-volumetric outer-wall speed must stay near VLH squeeze cap (65..67 mm/s) so owQ <= 1.35x
+        assert!(
+            fine.outer_wall_speed_mm_s >= 65.0 && fine.outer_wall_speed_mm_s <= 67.2,
+            "0.12mm iso-volumetric outer_wall_speed should be in [65, 67.2], got {}",
+            fine.outer_wall_speed_mm_s
+        );
+        let q_base = calc_rounded_rect_spacing(p.base_outer_wall_width_mm, p.base_layer_height_mm)
+            .unwrap()
+            * p.base_layer_height_mm
+            * p.base_outer_wall_speed_mm_s;
+        let q_fine = calc_rounded_rect_spacing(fine.outer_wall_line_width_mm, fine.layer_height_mm)
+            .unwrap()
+            * fine.layer_height_mm
+            * fine.outer_wall_speed_mm_s;
+        assert!(
+            q_base / q_fine <= 1.35,
+            "iso-volumetric owQ ratio exceeded 1.35x: {:.3} ({q_base:.3} / {q_fine:.3})",
+            q_base / q_fine
+        );
+        // Every adjacent transition must obey VLH-SMOOTH-02 speed & width continuity
+        let mut prev_v = p.base_outer_wall_speed_mm_s;
+        let mut prev_w = p.base_outer_wall_width_mm;
+        for b in &rep.bands {
+            assert!(
+                (b.outer_wall_speed_mm_s - prev_v).abs() <= VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S,
+                "adjacent speed jump too large: {prev_v} -> {}",
+                b.outer_wall_speed_mm_s
+            );
+            assert!(
+                (b.outer_wall_line_width_mm - prev_w).abs() <= VLH_SMOOTH_MAX_OW_WIDTH_STEP_MM,
+                "adjacent width jump too large: {prev_w} -> {}",
+                b.outer_wall_line_width_mm
+            );
+            prev_v = b.outer_wall_speed_mm_s;
+            prev_w = b.outer_wall_line_width_mm;
+        }
     }
 
     #[test]
