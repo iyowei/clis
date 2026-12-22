@@ -517,9 +517,21 @@ private struct ExportHudCardView: View {
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
+    @State private var cursorPushed: Bool = false
 
     private var isDoneClickable: Bool {
         job.status == .done && !job.outputPath.isEmpty
+    }
+
+    private func syncHoverCursor() {
+        let shouldShowHand = isHovered && isDoneClickable
+        if shouldShowHand && !cursorPushed {
+            NSCursor.pointingHand.push()
+            cursorPushed = true
+        } else if !shouldShowHand && cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
     }
 
     var body: some View {
@@ -565,10 +577,15 @@ private struct ExportHudCardView: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onHover { hovering in
             isHovered = hovering
-            if hovering && isDoneClickable {
-                NSCursor.pointingHand.push()
-            } else {
+            syncHoverCursor()
+        }
+        .onChange(of: isDoneClickable) { _, _ in
+            syncHoverCursor()
+        }
+        .onDisappear {
+            if cursorPushed {
                 NSCursor.pop()
+                cursorPushed = false
             }
         }
         .help(isDoneClickable ? job.outputPath : "")
