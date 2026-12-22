@@ -4,16 +4,18 @@
 
 **English** | [中文](https://github.com/iyowei/clis/blob/main/packages/m3f/README.zh-CN.md)
 
-Deterministic 3MF generator, spec validator, FDM process auditor, and physics solver CLI written in 100% pure Rust (zero Python, zero C++ `lib3mf`, memory-safe).
+> **Model/3MF → Audit → Headless Slice → Print Directly on Bambu LAN — Zero Bambu Studio GUI.**
+
+Deterministic 3MF generator, spec validator, FDM process auditor, physics solver, and zero-GUI print dispatcher CLI written in 100% pure Rust (zero Python, zero C++ `lib3mf`, zero closed-source network dylibs, memory-safe).
 
 Combines dialectical **generation (`m3f build`)** and **inspection (`m3f audit` / `m3f interop`)** in one native binary: analyzes STL/3MF geometry with built-in closed-form FDM physics to synthesize Shapr3D + Bambu Studio dual-compatible 3MFs, self-verifies every archive before writing, audits 34 engineering gate families (160+ sub-gates) across single or multi-file parallel batches, governs slice cache with bounded TTL & size caps (`m3f cache`), and runs optional real Bambu Studio CLI G-code & config roundtrip auditing with identical behavior across macOS, Linux, and Windows.
 
 ## Tiered Dependencies
 
-| Capability Tier                    | Subcommands                                                                                                                                                              | External Dependencies                                                                                      | Failure Policy                                                                 |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| **Built-in Engine (Always Ready)** | `setup`, `hardware`, `build` (`.step`/`.stl`/`.3mf`), `audit` (static & Track 2), `interop`, `solve`, `record`, `materials`, `cache`, `doctor`, `lang`, `receipt verify` | **None** (pure-Rust native binary, zero Python, zero Node/Bun, zero C++ `lib3mf`, zero third-party dylibs) | Always ready on macOS, Linux, and Windows                                      |
-| **Optional Slicer Verification**   | `audit --with-cli`, `roundtrip`, `receipt verify --check-slicer-version`                                                                                                 | **Bambu Studio CLI** (`bambu-studio` / `BambuStudio`)                                                      | Strict fail-closed (`SLICER_NOT_FOUND`, exit code `4`, never silently skipped) |
+| Capability Tier                    | Subcommands                                                                                                                                                                                                                         | External Dependencies                                                                                                                                   | Failure Policy                                                                 |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| **Built-in Engine (Always Ready)** | `setup`, `hardware`, `build` (`.step`/`.stl`/`.3mf`), `audit` (static & Track 2), `interop`, `solve`, `record`, `materials`, `cache`, `doctor`, `lang`, `receipt verify`, `lan`, `send`, `watch`, `print` (pre-sliced `.gcode.3mf`) | **None** (pure-Rust native binary with built-in `rustls` FTPS 990 + MQTTS 8883, zero Python, zero Node/Bun, zero C++ `lib3mf`, zero third-party dylibs) | Always ready on macOS, Linux, and Windows                                      |
+| **Optional Headless Slicer**       | `audit --with-cli`, `roundtrip`, `receipt verify --check-slicer-version`, `print` (auto-slicing `.bambu.3mf`)                                                                                                                       | **OrbStack/Docker official Linux headless container (`m3f-bambu-slicer:latest`, recommended)** or native Bambu Studio CLI fallback                      | Strict fail-closed (`SLICER_NOT_FOUND`, exit code `4`, never silently skipped) |
 
 Run `m3f doctor` (or `m3f doctor --json`) anytime to inspect engine health, bounded cache usage & TTL, and Bambu Studio slicer availability.
 
@@ -61,11 +63,14 @@ cargo build --release -p m3f
 - **macOS / Linux**: copy or symlink `target/release/m3f` into `~/.local/bin/m3f` (verify via `m3f doctor`).
 - **Windows (PowerShell)**: copy `target\release\m3f.exe` to a directory on `PATH` and verify via `m3f doctor`.
 
-### 4. Installing Bambu Studio CLI for Tier 2
+### 4. Installing Stage-2 Slicer Backend for Tier 2
 
-- **macOS**: `brew install --cask bambu-studio` (default probe path: `/Applications/BambuStudio.app/Contents/MacOS/BambuStudio`).
-- **Linux**: install Bambu Studio AppImage or native package and add `bambu-studio` to `PATH`, or point `M3F_SLICER_BIN` to the executable.
-- **Windows**: install Bambu Studio to `C:\Program Files\Bambu Studio\bambu-studio.exe` (auto-discovered) or set `M3F_SLICER_BIN`.
+- **macOS (Recommended — Zero-GUI Headless Container via OrbStack)**: Build the official upstream Linux Bambu Studio headless container (`packages/m3f/docker/Dockerfile.headless-slicer`) with OrbStack (`docker`, auto-discovered ahead of Podman so Podman stays dedicated to service dev). Zero desktop popups, zero Dock icon flash, and no `BambuStudio.app` installation required (see [ADR 0056](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0056-headless-linux-slicer-container-backend.md)):
+  - Build once: `docker build --platform linux/amd64 -f packages/m3f/docker/Dockerfile.headless-slicer -t m3f-bambu-slicer:latest packages/m3f/docker`
+  - Optional overrides: `M3F_SLICER_BACKEND=auto|container|native`, `M3F_SLICER_IMAGE`, `M3F_CONTAINER_RUNTIME`
+  - Native fallback: `brew install --cask bambu-studio` (default probe path: `/Applications/BambuStudio.app/Contents/MacOS/BambuStudio`).
+- **Linux**: install Bambu Studio AppImage or native package and add `bambu-studio` to `PATH`, or build `m3f-bambu-slicer:latest` with Docker/Podman, or point `M3F_SLICER_BIN` to the executable.
+- **Windows**: build `m3f-bambu-slicer:latest`, or install Bambu Studio to `C:\Program Files\Bambu Studio\bambu-studio.exe` (auto-discovered), or set `M3F_SLICER_BIN`.
 
 ## Quick Start
 
@@ -119,6 +124,21 @@ m3f solve interlayer-adhesion --material PETG-CF --nozzle-temp 255 --bed-temp 70
 
 # 8. List built-in material physics profiles and stock catalog
 m3f materials --json
+
+# 9. Zero-Bambu-Studio dual-mode print dispatch (--mode lan pure-Rust LAN / --mode connect Bambu Connect handoff)
+# 9a. Save LAN printer credentials (0o600 ~/.config/m3f/lan_printer.json; requires LAN Only + Developer Mode)
+m3f lan set --ip 192.168.1.50 --serial 01P00A000000001 --access-code 12345678
+m3f lan show --json
+
+# 9b. Audit -> headless slice -> FTPS 990 upload + MQTTS 8883 live AMS check & print (--dry-run supported)
+m3f print model.bambu.3mf --plate 1 --mode lan --dry-run
+m3f print model.bambu.3mf --plate 1 --mode lan
+m3f send model.gcode.3mf --remote model.gcode.3mf
+m3f watch --once --json
+
+# 9c. Keep Bambu Cloud / Bambu Handy active: audit + headless slice -> hand off via bambu-connect://
+m3f print model.bambu.3mf --plate 1 --mode connect --dry-run
+m3f print model.bambu.3mf --plate 1 --mode connect
 ```
 
 ## Subcommands & Global Options
@@ -136,23 +156,33 @@ m3f materials --json
 | `m3f solve <solver>`                    | Closed-form FDM solvers: `initial-layer-flow` (`ilf`), `bridge`, `vlh-safe-speed` (`vlh`), `overhang-cooling` (`overhang`), `interlayer-adhesion` (`adhesion`), `safe-speed` (`speed`), `scarf-seam` (`scarf`), `warping`, `tipping`, `delamination`, `buildup` (`anti-buildup`), `chamber`, `hdt`, `ambient`                                                                                       |
 | `m3f record`                            | Atomically update drying, flow/PA calibration, custom TDS, and shop-floor readiness ledger                                                                                                                                                                                                                                                                                                          |
 | `m3f materials`                         | List built-in material thermal/rheology profiles, build plates, and stock filament catalog                                                                                                                                                                                                                                                                                                          |
-| `m3f doctor`                            | Check pure-Rust engine status, paths, env vars, and Bambu Studio CLI availability                                                                                                                                                                                                                                                                                                                   |
+| `m3f lan <show\|set\|reset>`            | Manage LAN printer credentials stored isolated at `0o600` `~/.config/m3f/lan_printer.json` (always redacted in output; `--mode lan` requires `LAN Only` + `Developer Mode` on the printer)                                                                                                                                                                                                          |
+| `m3f send <file.3mf>`                   | Upload `.gcode.3mf` to printer storage via pure-Rust `rustls` implicit-TLS FTPS (port `990`, TLS session reuse + SSRF-safe PASV; supports `--dry-run`, `--remote`, `--cert-sha256`)                                                                                                                                                                                                                 |
+| `m3f print <file.3mf>`                  | Zero-Bambu-Studio audit + headless slice + dual-mode dispatch (`--mode lan` pure-Rust FTPS 990 + MQTTS 8883 + live AMS filament/color safety interlock; `--mode connect` hands off via `bambu-connect://import-file` keeping Bambu Cloud/Handy active; refuses failing audits by default)                                                                                                           |
+| `m3f watch`                             | Live terminal telemetry & AMS tray monitor over pure-Rust MQTTS port `8883` (`--once`, `--interval`, `--json`)                                                                                                                                                                                                                                                                                      |
+| `m3f doctor`                            | Check pure-Rust engine status, paths, env vars, headless slicer container backend, and LAN printer readiness                                                                                                                                                                                                                                                                                        |
 | `m3f lang [zh\|en\|system]`             | Inspect or persist display language preference                                                                                                                                                                                                                                                                                                                                                      |
 
 **Global flags**: `--json`, `--lang <zh|en|system>`, `-j, --jobs <N>` (`0`=auto, `1`=serial byte-identical), `-V, --version`, `-h, --help`.
 
 ## Environment Variables
 
-| Variable              | Effect                                                                                                               |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `M3F_LANG`            | Language override (`zh`, `en`, `system`; precedence: `--lang` > `M3F_LANG` > `CLIS_LANG` > saved config > OS locale) |
-| `M3F_SLICER_BIN`      | Explicit Bambu Studio CLI executable path override (checked before default OS install locations)                     |
-| `M3F_CACHE_DIR`       | Override slice cache directory                                                                                       |
-| `M3F_CACHE_TTL`       | Override slice cache expiration (e.g. `30m`, `12h`, `7d`, `never`; overridden by `--cache-ttl`)                      |
-| `M3F_CACHE_MAX_MB`    | Override slice cache max size in MB (default `512`, `0` = unlimited)                                                 |
-| `M3F_HARDWARE_CONFIG` | Override persisted hardware profile JSON path (default `~/.config/m3f/hardware.json`)                                |
-| `M3F_NO_GUI`          | Disable interactive popup form window (falls back to terminal wizard or fail-closed exit code `3`)                   |
-| `NO_COLOR`            | Disable ANSI terminal colors when set                                                                                |
+| Variable                  | Effect                                                                                                                                                            |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `M3F_LANG`                | Language override (`zh`, `en`, `system`; precedence: `--lang` > `M3F_LANG` > `CLIS_LANG` > saved config > OS locale)                                              |
+| `M3F_SLICER_BACKEND`      | Stage-2 slicer backend policy (`auto`, `container`, `native`; macOS `auto` prefers OrbStack container)                                                            |
+| `M3F_SLICER_IMAGE`        | Override headless slicer container image (default `m3f-bambu-slicer:latest`)                                                                                      |
+| `M3F_CONTAINER_RUNTIME`   | Override container runtime binary (`docker` / `podman` / `nerdctl`; macOS prefers OrbStack `docker`)                                                              |
+| `M3F_SLICER_TIMEOUT_SECS` | Override per-plate slicing timeout in seconds (native default `180`, emulated `linux/amd64` container default `360`)                                              |
+| `M3F_SLICER_BIN`          | Explicit Bambu Studio CLI executable path override (checked before default OS install locations)                                                                  |
+| `M3F_PRINTER_IP`          | Override LAN printer IP (alongside `M3F_PRINTER_SERIAL`, `M3F_PRINTER_ACCESS_CODE`, `M3F_PRINTER_CERT_SHA256`, `M3F_PRINTER_FTPS_PORT`, `M3F_PRINTER_MQTTS_PORT`) |
+| `M3F_NO_OPEN`             | When set to `1`, prevents `--mode connect` from invoking OS URL opener and emits the `bambu-connect://` URI only                                                  |
+| `M3F_CACHE_DIR`           | Override slice cache directory                                                                                                                                    |
+| `M3F_CACHE_TTL`           | Override slice cache expiration (e.g. `30m`, `12h`, `7d`, `never`; overridden by `--cache-ttl`)                                                                   |
+| `M3F_CACHE_MAX_MB`        | Override slice cache max size in MB (default `512`, `0` = unlimited)                                                                                              |
+| `M3F_HARDWARE_CONFIG`     | Override persisted hardware profile JSON path (default `~/.config/m3f/hardware.json`)                                                                             |
+| `M3F_NO_GUI`              | Disable interactive popup form window (falls back to terminal wizard or fail-closed exit code `3`)                                                                |
+| `NO_COLOR`                | Disable ANSI terminal colors when set                                                                                                                             |
 
 ## Exit Codes
 
@@ -184,4 +214,6 @@ Measured on Apple M5 Max (18 cores, 36 GB RAM, macOS) against the legacy Python 
 - Architecture design: [packages/m3f/docs/designs/m3f-architecture.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/designs/m3f-architecture.md)
 - Performance benchmark archive: [packages/m3f/docs/benchmarks/apple-silicon-macos.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/benchmarks/apple-silicon-macos.md)
 - ADR 0055: [packages/m3f/docs/adrs/0055-m3f-pure-rust-3mf-auditor-and-native-distribution.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0055-m3f-pure-rust-3mf-auditor-and-native-distribution.md)
+- ADR 0056: [packages/m3f/docs/adrs/0056-headless-linux-slicer-container-backend.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0056-headless-linux-slicer-container-backend.md)
+- ADR 0057: [packages/m3f/docs/adrs/0057-bambu-dual-mode-print-dispatch.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0057-bambu-dual-mode-print-dispatch.md)
 - Parity checklist (34 gate families / 160+ sub-gates): [packages/m3f/docs/m3f-parity-checklist.yaml](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/m3f-parity-checklist.yaml)

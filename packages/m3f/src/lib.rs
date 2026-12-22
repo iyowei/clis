@@ -9,5 +9,6 @@ pub mod geometry;
 pub mod hardware;
 pub mod i18n;
 pub mod io_util;
+pub mod lan;
 pub mod physics;
 pub mod rules;

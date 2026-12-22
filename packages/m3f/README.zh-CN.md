@@ -4,16 +4,18 @@
 
 [English](https://github.com/iyowei/clis/blob/main/packages/m3f/README.md) | **中文**
 
-100% 纯 Rust 原生实现的 3MF 建模生成、规范校验、FDM 工艺审计与物理求解 CLI (免 Python、零 C++ `lib3mf`、内存安全)。
+> **建模/3MF → 体检 → 无头切片 → 直接发给 P2S 开打, 全程不用开 Bambu Studio。**
+
+100% 纯 Rust 原生实现的 3MF 建模生成、规范校验、FDM 工艺审计、物理求解与零 GUI 打印直发 CLI (免 Python、零 C++ `lib3mf`、零闭源网络插件、内存安全)。
 
 在单一原生二进制中构成「生成 (`m3f build`) <-> 审查 (`m3f audit` / `m3f interop`)」的黑白闭环: 直接解析 `.step`/`.stp`/`.stl`/`.3mf` 几何并结合远程校验沉淀的真实打印机/热端/打印板硬件库与内置闭式 FDM 物理引擎自动推导最优工艺参数、排盘并生成 Shapr3D 与 Bambu Studio 双端兼容 3MF, 落盘前自动严检互通与流形; 交互态下需要前置硬件或工艺信息时自动弹出无废弃 API 的本地配置窗体 (亦可随时用 `m3f setup` / `m3f config` 调出更新), `--json` 与 CI 无头环境绝不弹窗阻塞; 同时提供 34 大工程门禁 (160+ 子门禁) 单文件与多文件多核并行批量审计、有界缓存有效期治理 (`m3f cache`), 以及可选的 Bambu Studio 真实切片 G-code 与配置往返校验, 在 macOS、Linux 与 Windows 上保持一致体验。
 
 ## 分层依赖说明
 
-| 能力层级                    | 覆盖子命令                                                                                                                                                             | 外部依赖                                                                               | 缺失策略                                                        |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| **内置原生引擎 (开箱即用)** | `setup`、`hardware`、`build` (`.step`/`.stl`/`.3mf`)、`audit` (静态与前置体检)、`interop`、`solve`、`record`、`materials`、`cache`、`doctor`、`lang`、`receipt verify` | **无** (纯 Rust 原生单二进制, 零 Python、零 Node/Bun、零 C++ `lib3mf`、零第三方动态库) | macOS / Linux / Windows 开箱即用                                |
-| **可选真实切片核验**        | `audit --with-cli`、`roundtrip`、`receipt verify --check-slicer-version`                                                                                               | **Bambu Studio CLI** (`bambu-studio` / `BambuStudio`)                                  | 未安装时显式报错 (`SLICER_NOT_FOUND`, 退出码 `4`, 绝不静默跳过) |
+| 能力层级                    | 覆盖子命令                                                                                                                                                                                                                  | 外部依赖                                                                                                                    | 缺失策略                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| **内置原生引擎 (开箱即用)** | `setup`、`hardware`、`build` (`.step`/`.stl`/`.3mf`)、`audit` (静态与前置体检)、`interop`、`solve`、`record`、`materials`、`cache`、`doctor`、`lang`、`receipt verify`、`lan`、`send`、`watch`、`print` (已切 `.gcode.3mf`) | **无** (纯 Rust 原生单二进制, 内置 `rustls` FTPS 990 + MQTTS 8883, 零 Python、零 Node/Bun、零 C++ `lib3mf`、零第三方动态库) | macOS / Linux / Windows 开箱即用                                |
+| **可选无头真实切片**        | `audit --with-cli`、`roundtrip`、`receipt verify --check-slicer-version`、`print` (未切 `.bambu.3mf` 自动切片)                                                                                                              | **OrbStack/Docker 官方 Linux 无头切片容器 (`m3f-bambu-slicer:latest`, 推荐)** 或本地 Bambu Studio CLI 回退                  | 未就绪时显式报错 (`SLICER_NOT_FOUND`, 退出码 `4`, 绝不静默跳过) |
 
 随时运行 `m3f doctor` 或 `m3f doctor --json` 查看引擎健康状态、缓存空间与有效期, 以及 Bambu Studio 切片器就绪度。
 
@@ -61,11 +63,14 @@ cargo build --release -p m3f
 - **macOS / Linux**: 将 `target/release/m3f` 复制或软链至 `~/.local/bin/m3f`, 运行 `m3f doctor` 验证。
 - **Windows (PowerShell)**: 将 `target\release\m3f.exe` 放入 `PATH` 目录并运行 `m3f doctor` 验证。
 
-### 4. 安装 Tier 2 Bambu Studio CLI
+### 4. 配置 Tier 2 真实切片后端
 
-- **macOS**: 运行 `brew install --cask bambu-studio` (默认探测路径 `/Applications/BambuStudio.app/Contents/MacOS/BambuStudio`)。
-- **Linux**: 安装 Bambu Studio AppImage 或发行版包并将 `bambu-studio` 加入 `PATH`, 或通过 `M3F_SLICER_BIN` 指定可执行路径。
-- **Windows**: 安装 Bambu Studio 至 `C:\Program Files\Bambu Studio\bambu-studio.exe` (自动发现) 或设置环境变量 `M3F_SLICER_BIN`。
+- **macOS (推荐: OrbStack 零弹窗无头 Linux 容器)**: 通过 OrbStack (`docker`, 探测顺序优先于 Podman 以避免占用业务服务容器环境) 构建基于官方 Linux 发行包的无头切片镜像 (`packages/m3f/docker/Dockerfile.headless-slicer`), 零桌面弹窗、零 Dock 图标且无需安装桌面版 `BambuStudio.app` (架构依据见 [ADR 0056](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0056-headless-linux-slicer-container-backend.md)):
+  - 一次性构建: `docker build --platform linux/amd64 -f packages/m3f/docker/Dockerfile.headless-slicer -t m3f-bambu-slicer:latest packages/m3f/docker`
+  - 可选环境变量: `M3F_SLICER_BACKEND=auto|container|native`、`M3F_SLICER_IMAGE`、`M3F_CONTAINER_RUNTIME`
+  - 原生回退: `brew install --cask bambu-studio` (默认探测路径 `/Applications/BambuStudio.app/Contents/MacOS/BambuStudio`)。
+- **Linux**: 安装 Bambu Studio AppImage 或发行版包并将 `bambu-studio` 加入 `PATH`, 或使用 Docker/Podman 构建 `m3f-bambu-slicer:latest`, 或通过 `M3F_SLICER_BIN` 指定可执行路径。
+- **Windows**: 构建 `m3f-bambu-slicer:latest`, 或安装 Bambu Studio 至 `C:\Program Files\Bambu Studio\bambu-studio.exe` (自动发现), 或设置环境变量 `M3F_SLICER_BIN`。
 
 ## 快速上手
 
@@ -119,6 +124,21 @@ m3f solve interlayer-adhesion --material PETG-CF --nozzle-temp 255 --bed-temp 70
 
 # 8. 列出内置耗材物理参数与实库耗材目录
 m3f materials --json
+
+# 9. 零 Bambu Studio 双模式打印直发 (--mode lan 纯 Rust 局域网直连 / --mode connect 移交 Bambu Connect)
+# 9a. 配置局域网打印机凭据 (仅落盘 0o600 ~/.config/m3f/lan_printer.json; 需机端开启 LAN Only + Developer Mode)
+m3f lan set --ip 192.168.1.50 --serial 01P00A000000001 --access-code 12345678
+m3f lan show --json
+
+# 9b. 审计 -> 无头切片 -> FTPS 990 上传 + MQTTS 8883 校核实盘 AMS 后直接开打 (支持 --dry-run 预演)
+m3f print model.bambu.3mf --plate 1 --mode lan --dry-run
+m3f print model.bambu.3mf --plate 1 --mode lan
+m3f send model.gcode.3mf --remote model.gcode.3mf
+m3f watch --once --json
+
+# 9c. 保留 Bambu Cloud / Handy 手机监控: 审计 + 无头切片后经 bambu-connect:// 移交轻量 Bambu Connect
+m3f print model.bambu.3mf --plate 1 --mode connect --dry-run
+m3f print model.bambu.3mf --plate 1 --mode connect
 ```
 
 ## 子命令与全局选项
@@ -136,23 +156,33 @@ m3f materials --json
 | `m3f solve <solver>`                    | 闭式 FDM 物理求解器: `initial-layer-flow` (`ilf`)、`bridge`、`vlh-safe-speed` (`vlh`)、`overhang-cooling` (`overhang`)、`interlayer-adhesion` (`adhesion`)、`safe-speed` (`speed`)、`scarf-seam` (`scarf`)、`warping`、`tipping`、`delamination`、`buildup` (`anti-buildup`)、`chamber`、`hdt`、`ambient`              |
 | `m3f record`                            | 原子更新耗材烘干、流量/PA 校准、自定义 TDS 与车间上下文账本                                                                                                                                                                                                                                                            |
 | `m3f materials`                         | 列出内置耗材热力学/流变参数、热床面板与实库耗材目录                                                                                                                                                                                                                                                                    |
-| `m3f doctor`                            | 诊断纯 Rust 运行状态、路径、环境变量与 Bambu Studio CLI 可用性                                                                                                                                                                                                                                                         |
+| `m3f lan <show\|set\|reset>`            | 管理局域网直连打印机凭据 (`0o600` 隔离落盘至 `~/.config/m3f/lan_printer.json`, 全路径脱敏; `--mode lan` 需机端开启 `LAN Only` + `Developer Mode`)                                                                                                                                                                      |
+| `m3f send <file.3mf>`                   | 纯 Rust `rustls` 隐式 TLS FTPS (端口 `990`, 会话复用 + 反 SSRF) 仅上传 `.gcode.3mf` 至打印机存储 (`--dry-run`、`--remote`、`--cert-sha256`)                                                                                                                                                                            |
+| `m3f print <file.3mf>`                  | 零 Bambu Studio 一键审计 + 无头切片 + 双模式直发 (`--mode lan` 纯 Rust FTPS 990 + MQTTS 8883 + 实盘 AMS 材质/颜色安全联锁; `--mode connect` 移交 `bambu-connect://import-file` 保留 Bambu Cloud/Handy; 默认拒发未通过审计的 3MF, 支持 `--dry-run`)                                                                     |
+| `m3f watch`                             | 纯 Rust MQTTS (端口 `8883`) 终端实时监控打印机温度、进度与 AMS 料盘状态 (`--once`、`--interval`、`--json`)                                                                                                                                                                                                             |
+| `m3f doctor`                            | 诊断纯 Rust 运行状态、路径、环境变量、无头切片容器后端与 LAN 打印机就绪度                                                                                                                                                                                                                                              |
 | `m3f lang [zh\|en\|system]`             | 查看或持久化保存显示语言偏好                                                                                                                                                                                                                                                                                           |
 
 **全局选项**: `--json`、`--lang <zh|en|system>`、`-j, --jobs <N>` (`0`=自动, `1`=串行逐字节一致)、`-V, --version`、`-h, --help`。
 
 ## 环境变量
 
-| 环境变量              | 作用                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------------------------- |
-| `M3F_LANG`            | 语言覆盖 (`zh`、`en`、`system`; 优先级: `--lang` > `M3F_LANG` > `CLIS_LANG` > 已保存配置 > 系统语言) |
-| `M3F_SLICER_BIN`      | 显式覆盖 Bambu Studio CLI 可执行文件路径 (优先于系统默认安装路径)                                    |
-| `M3F_CACHE_DIR`       | 覆盖切片缓存目录                                                                                     |
-| `M3F_CACHE_TTL`       | 覆盖切片缓存有效期 (如 `30m`、`12h`、`7d`、`7天`、`never`; 可被 `--cache-ttl` 覆盖)                  |
-| `M3F_CACHE_MAX_MB`    | 覆盖切片缓存空间上限 (MB, 默认 `512`, `0` = 不限)                                                    |
-| `M3F_HARDWARE_CONFIG` | 覆盖持久化硬件档案 JSON 路径 (默认 `~/.config/m3f/hardware.json`)                                    |
-| `M3F_NO_GUI`          | 禁用交互配置弹窗 (自动回退终端向导或按 fail-closed 返回退出码 `3`)                                   |
-| `NO_COLOR`            | 设置后彻底禁用终端 ANSI 颜色转义                                                                     |
+| 环境变量                  | 作用                                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `M3F_LANG`                | 语言覆盖 (`zh`、`en`、`system`; 优先级: `--lang` > `M3F_LANG` > `CLIS_LANG` > 已保存配置 > 系统语言)                                                         |
+| `M3F_SLICER_BACKEND`      | Stage-2 切片后端策略 (`auto`、`container`、`native`; macOS 默认 `auto` 优先 OrbStack 容器)                                                                   |
+| `M3F_SLICER_IMAGE`        | 覆盖无头切片容器镜像名 (默认 `m3f-bambu-slicer:latest`)                                                                                                      |
+| `M3F_CONTAINER_RUNTIME`   | 覆盖容器运行时二进制 (`docker` / `podman` / `nerdctl`, macOS 默认优先 OrbStack `docker`)                                                                     |
+| `M3F_SLICER_TIMEOUT_SECS` | 覆盖单盘切片超时秒数 (原生默认 `180`, 跨架构 `linux/amd64` 仿真容器默认 `360`)                                                                               |
+| `M3F_SLICER_BIN`          | 显式覆盖 Bambu Studio CLI 可执行文件路径 (优先于系统默认安装路径)                                                                                            |
+| `M3F_PRINTER_IP`          | 覆盖局域网直连打印机 IP (连同 `M3F_PRINTER_SERIAL`、`M3F_PRINTER_ACCESS_CODE`、`M3F_PRINTER_CERT_SHA256`、`M3F_PRINTER_FTPS_PORT`、`M3F_PRINTER_MQTTS_PORT`) |
+| `M3F_NO_OPEN`             | 设为 `1` 时禁止 `--mode connect` 调用 OS URL 打开器拉起桌面工具, 仅输出确定性 `bambu-connect://` URI                                                         |
+| `M3F_CACHE_DIR`           | 覆盖切片缓存目录                                                                                                                                             |
+| `M3F_CACHE_TTL`           | 覆盖切片缓存有效期 (如 `30m`、`12h`、`7d`、`7天`、`never`; 可被 `--cache-ttl` 覆盖)                                                                          |
+| `M3F_CACHE_MAX_MB`        | 覆盖切片缓存空间上限 (MB, 默认 `512`, `0` = 不限)                                                                                                            |
+| `M3F_HARDWARE_CONFIG`     | 覆盖持久化硬件档案 JSON 路径 (默认 `~/.config/m3f/hardware.json`)                                                                                            |
+| `M3F_NO_GUI`              | 禁用交互配置弹窗 (自动回退终端向导或按 fail-closed 返回退出码 `3`)                                                                                           |
+| `NO_COLOR`                | 设置后彻底禁用终端 ANSI 颜色转义                                                                                                                             |
 
 ## 退出码
 
@@ -184,4 +214,6 @@ m3f materials --json
 - 架构设计: [packages/m3f/docs/designs/m3f-architecture.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/designs/m3f-architecture.md)
 - 性能实测档案: [packages/m3f/docs/benchmarks/apple-silicon-macos.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/benchmarks/apple-silicon-macos.md)
 - ADR 0055: [packages/m3f/docs/adrs/0055-m3f-pure-rust-3mf-auditor-and-native-distribution.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0055-m3f-pure-rust-3mf-auditor-and-native-distribution.md)
+- ADR 0056: [packages/m3f/docs/adrs/0056-headless-linux-slicer-container-backend.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0056-headless-linux-slicer-container-backend.md)
+- ADR 0057: [packages/m3f/docs/adrs/0057-bambu-dual-mode-print-dispatch.md](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/adrs/0057-bambu-dual-mode-print-dispatch.md)
 - 零遗漏核对清单 (34 大门禁家族 / 160+ 子门禁): [packages/m3f/docs/m3f-parity-checklist.yaml](https://github.com/iyowei/clis/blob/main/packages/m3f/docs/m3f-parity-checklist.yaml)

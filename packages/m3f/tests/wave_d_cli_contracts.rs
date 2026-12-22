@@ -3884,3 +3884,65 @@ fn wave_d_cryogrip_plate_parity_and_multinozzle_curved_vlh_builds() {
         "build zh leaked Tungsten Carbide:\n{out_ch}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn doctor_detects_headless_container_slicer_backend_and_fails_closed_when_missing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let td = tempfile::tempdir().unwrap();
+    let home = td.path();
+
+    // 1. Fake container runtime returning valid `image inspect --format {{json .}}`
+    let fake_rt = home.join("fake_docker.sh");
+    std::fs::write(
+        &fake_rt,
+        concat!(
+            "#!/bin/sh\n",
+            "if [ \"$1\" = \"image\" ] && [ \"$2\" = \"inspect\" ]; then\n",
+            "  printf '{\"Id\":\"sha256:feedface\",\"Architecture\":\"amd64\",\"Config\":{\"Labels\":{\"org.opencontainers.image.version\":\"02.09.02.65\"}}}\\n'\n",
+            "  exit 0\n",
+            "fi\n",
+            "exit 1\n",
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_rt, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_rt_str = fake_rt.to_string_lossy().into_owned();
+    let (rc_ok, out_ok, err_ok) = run_m3f_isolated(
+        &["doctor", "--lang", "en", "--json"],
+        home,
+        &[
+            ("M3F_SLICER_BACKEND", "container"),
+            ("M3F_CONTAINER_RUNTIME", &fake_rt_str),
+            ("M3F_SLICER_IMAGE", "m3f-bambu-slicer:test"),
+        ],
+    );
+    assert_eq!(rc_ok, 0, "doctor container probe failed: {err_ok}");
+    let dj: Value = serde_json::from_str(&out_ok).unwrap();
+    assert_eq!(dj["stage2_slicer_ready"], true);
+    assert_eq!(dj["slicer"]["backend"], "container");
+    assert_eq!(dj["slicer"]["container_image"], "m3f-bambu-slicer:test");
+    assert_eq!(dj["slicer"]["version"], "02.09.02.65");
+
+    // 2. When `M3F_SLICER_BACKEND=container` and runtime reports image missing, doctor MUST report not ready (never silently fall back to desktop app)
+    let miss_rt = home.join("miss_docker.sh");
+    std::fs::write(&miss_rt, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&miss_rt, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let miss_rt_str = miss_rt.to_string_lossy().into_owned();
+    let (rc_m, out_m, _) = run_m3f_isolated(
+        &["doctor", "--lang", "en", "--json"],
+        home,
+        &[
+            ("M3F_SLICER_BACKEND", "container"),
+            ("M3F_CONTAINER_RUNTIME", &miss_rt_str),
+            ("M3F_SLICER_IMAGE", "m3f-bambu-slicer:missing"),
+        ],
+    );
+    assert_eq!(rc_m, 0);
+    let mj: Value = serde_json::from_str(&out_m).unwrap();
+    assert_eq!(mj["stage2_slicer_ready"], false);
+    assert_eq!(mj["slicer"]["backend"], "none");
+    assert_eq!(mj["slicer"]["source"], "container_not_found");
+}

@@ -565,6 +565,11 @@ pub fn make_bambu_audit_policy(profile: AuditProfile) -> BambuAuditPolicy {
             min_ila_as_printed_ratio: Some(0.45),
             max_inner_wall_core_temp_drop_c: Some(8.0),
             enforce_panoramic_gates: true,
+            enforce_vlh_curve_smoothing: true,
+            max_vlh_smooth_step_ratio: VLH_SMOOTH_MAX_STEP_RATIO,
+            max_vlh_smooth_step_delta_mm: VLH_SMOOTH_MAX_STEP_DELTA_04MM,
+            enforce_seamless_bottom_fusion: true,
+            enforce_cf_scarf_precision: true,
             ..BambuAuditPolicy::default()
         },
         AuditProfile::PrecisionCf => BambuAuditPolicy {

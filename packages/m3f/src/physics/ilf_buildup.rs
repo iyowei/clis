@@ -1910,13 +1910,15 @@ pub fn solve_bottom_fusion_budget(
     } else {
         1.005
     };
-    let e1_target = e1_ideal.clamp(
-        e1_seamless_min + 0.015,
-        (e1_plow_cap - 0.012).min(1.040 + plate.textured_cap_bonus),
-    );
+    let e1_upper = (e1_plow_cap - 0.012)
+        .min(1.040 + plate.textured_cap_bonus)
+        .max(e1_seamless_min);
+    let e1_lower = (e1_seamless_min + 0.015).min(e1_upper);
+    let e1_target = e1_ideal.clamp(e1_lower, e1_upper);
 
-    let k_plow_max = round_n((e1_plow_cap / f_cal).min(1.12), 3);
-    let k_seamless_min = round_n((e1_seamless_min / f_cal).clamp(1.015, k_plow_max), 3);
+    let k_plow_max = round_n((e1_plow_cap / f_cal).clamp(0.90, 1.12), 3);
+    let k_floor = 1.000_f64.min(k_plow_max);
+    let k_seamless_min = round_n((e1_seamless_min / f_cal).clamp(k_floor, k_plow_max), 3);
     let k_seamless_rec = round_n((e1_target / f_cal).clamp(k_seamless_min, k_plow_max), 3);
 
     let k_eval = match p.initial_layer_flow_ratio {
@@ -1977,4 +1979,20 @@ pub fn solve_bottom_fusion_budget(
         gap_risk_detected: gap_risk,
         diagnostics,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solve_bottom_fusion_never_panics_when_filament_flow_exceeds_unity() {
+        // Regression for bad-sample mutant flow=1.045 where e1_plow_cap / f_cal < 1.015.
+        let mut p = BottomFusionParams::defaults_for("PETG-CF", "Engineering Plate");
+        p.filament_flow_ratio = Some(1.045);
+        p.initial_layer_flow_ratio = Some(1.034);
+        let rep = solve_bottom_fusion_budget(&p).expect("must not panic on high flow");
+        assert!(rep.k_seamless_min <= rep.k_seamless_recommended);
+        assert!(rep.k_seamless_recommended <= rep.k_plow_max_allowed);
+    }
 }

@@ -37,6 +37,9 @@ pub const BENIGN_CLI_LOG_SUBSTRINGS: &[&str] = &[
     "tree support default to organic support",
     "Invalid T command (T65535)",
     "ZFiller: encounter idx from clip",
+    "glfw_callback",
+    "glfwInit return error",
+    "Failed to connect to display",
 ];
 
 pub const SLICER_WARNING_KEYWORDS: &[&str] = &[
@@ -734,7 +737,13 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         }
     }
 
-    // VLH-SMOOTH-03: real G-code consecutive layer-height transition smoothness check
+    // VLH-SMOOTH-03: real G-code per-object consecutive outer-wall layer-height smoothness check.
+    // Bambu Studio emits (a) mid-layer `; LAYER_HEIGHT: 0.398` inside `; FEATURE: Bridge`, and
+    // (b) inter-object delta-Z `; LAYER_HEIGHT: 0.02` right after `; CHANGE_LAYER` on multi-object
+    // plates before `; start printing object, unique label id: <id>` sets that object's true
+    // `; LAYER_HEIGHT: <h>`. Tracking per-object `(z, lh)` at `; FEATURE: Outer wall` eliminates
+    // both false positives while catching every genuine per-object layer-height cliff; minimal
+    // synthetic G-code without `; FEATURE: Outer wall` falls back to `; CHANGE_LAYER` headers.
     let mut vlh_max_adjacent_step_ratio = 1.0_f64;
     let mut vlh_max_adjacent_delta_mm = 0.0_f64;
     let mut vlh_cliff_count = 0usize;
@@ -746,18 +755,73 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             4,
         )
         .max(0.015);
+
+        let mut per_obj_outer_zs: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
+        let mut header_fallback_layers: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
         let mut cur_z_v: Option<f64> = None;
-        let mut prev_body_h: Option<f64> = None;
+        let mut cur_obj_id = String::from("__plate__");
+        let mut in_layer_header = false;
+
         for line in gcode_text.lines() {
             let ls = line.trim();
-            if let Some(rest) = ls.strip_prefix("; Z_HEIGHT:") {
+            if ls == "; CHANGE_LAYER" {
+                in_layer_header = true;
+            } else if let Some(rest) = ls.strip_prefix("; Z_HEIGHT:") {
                 cur_z_v = rest.trim().parse::<f64>().ok();
+            } else if let Some(rest) = ls.strip_prefix("; start printing object, unique label id:")
+            {
+                let oid = rest.trim();
+                if !oid.is_empty() {
+                    cur_obj_id = oid.to_string();
+                }
+                in_layer_header = false;
+            } else if ls.starts_with("; stop printing object") {
+                cur_obj_id = String::from("__plate__");
             } else if let Some(rest) = ls.strip_prefix("; LAYER_HEIGHT:")
                 && let Ok(lh_v) = rest.trim().parse::<f64>()
                 && lh_v > 0.03
-                && cur_z_v.is_some_and(|z| z > 0.60)
             {
-                if let Some(ph) = prev_body_h {
+                if in_layer_header
+                    && let Some(z_v) = cur_z_v
+                    && z_v > 0.60
+                {
+                    let z_key = (z_v * 1000.0).round() as i64;
+                    header_fallback_layers.entry(z_key).or_insert((z_v, lh_v));
+                }
+                in_layer_header = false;
+            } else if let Some(rest) = ls.strip_prefix("; FEATURE:") {
+                in_layer_header = false;
+                let feat = rest.trim();
+                let is_part_layer_feat = matches!(
+                    feat,
+                    "Outer wall"
+                        | "Inner wall"
+                        | "Overhang wall"
+                        | "Top surface"
+                        | "Bottom surface"
+                        | "Internal solid infill"
+                        | "Sparse infill"
+                        | "Gap infill"
+                );
+                if is_part_layer_feat
+                    && let Some(z_v) = cur_z_v
+                    && z_v > 0.03
+                {
+                    let z_key = (z_v * 1000.0).round() as i64;
+                    per_obj_outer_zs
+                        .entry(cur_obj_id.clone())
+                        .or_default()
+                        .entry(z_key)
+                        .or_insert(z_v);
+                }
+            }
+        }
+
+        let max_valid_dz = (inp.nozzle_diameter_mm * 0.90).max(0.36);
+        let mut eval_heights = |heights: &[(f64, f64)]| {
+            let mut prev_h: Option<f64> = None;
+            for &(z_v, lh_v) in heights {
+                if let Some(ph) = prev_h {
                     let sr = ph.max(lh_v) / ph.min(lh_v).max(1e-9);
                     let sd = (ph - lh_v).abs();
                     if sr > vlh_max_adjacent_step_ratio {
@@ -769,13 +833,31 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                     if sr > smooth_ratio_lim + 1e-3 || sd > smooth_delta_lim + 1e-3 {
                         vlh_cliff_count += 1;
                         if vlh_cliff_sample.is_none() {
-                            vlh_cliff_sample = Some((cur_z_v.unwrap_or(0.0), ph, lh_v));
+                            vlh_cliff_sample = Some((z_v, ph, lh_v));
                         }
                     }
                 }
-                prev_body_h = Some(lh_v);
+                prev_h = Some(lh_v);
             }
+        };
+
+        if !per_obj_outer_zs.is_empty() {
+            for z_map in per_obj_outer_zs.values() {
+                let zs: Vec<f64> = z_map.values().copied().collect();
+                let mut obj_heights: Vec<(f64, f64)> = Vec::with_capacity(zs.len());
+                for win in zs.windows(2) {
+                    let dz = win[1] - win[0];
+                    if win[1] > 0.60 && dz > 0.03 && dz <= max_valid_dz {
+                        obj_heights.push((win[1], dz));
+                    }
+                }
+                eval_heights(&obj_heights);
+            }
+        } else {
+            let fallback_vec: Vec<(f64, f64)> = header_fallback_layers.values().copied().collect();
+            eval_heights(&fallback_vec);
         }
+
         if pol.enforce_vlh_curve_smoothing && vlh_cliff_count > 0 {
             let sample = vlh_cliff_sample
                 .map(|(z, a, b)| format!(" (如 Z={z:.2} mm: {a:.2}->{b:.2} mm)"))
@@ -1587,5 +1669,64 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         ila_as_printed_ratio: ila_as_printed_ratio.map(|v| round_n(v, 4)),
         hull_line_max_jump_ratio: round_n(hull_line_max_jump_ratio, 3),
         panoramic_advisories,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vlh_smooth_03_ignores_bridge_overrides_and_interleaved_multi_object_z_deltas() {
+        let pol = BambuAuditPolicy {
+            enforce_vlh_curve_smoothing: true,
+            ..BambuAuditPolicy::default()
+        };
+
+        // Real Bambu Studio pattern: mid-layer `; FEATURE: Bridge` overrides `; LAYER_HEIGHT: 0.398`,
+        // and multi-object plates interleave delta-Z `; LAYER_HEIGHT: 0.04` / `0.06` at `; CHANGE_LAYER`
+        // without necessarily re-emitting `; LAYER_HEIGHT:` per object. Per-object outer-wall `dz`
+        // recovers each object's true physical layer sequence (106: 2.72->2.92->3.16 = 0.20->0.24;
+        // 107: 2.82->2.96->3.10 = 0.14->0.14) cleanly.
+        let smooth_multi_obj = "\
+; CHANGE_LAYER\n; Z_HEIGHT: 2.72\n; LAYER_HEIGHT: 0.20\n\
+; start printing object, unique label id: 106\n; FEATURE: Outer wall\nG1 X10 Y10 E0.5 F1800\n\
+; stop printing object, unique label id: 106\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 2.82\n; LAYER_HEIGHT: 0.10\n\
+; start printing object, unique label id: 107\n; FEATURE: Outer wall\nG1 X40 Y10 E0.9 F1800\n\
+; stop printing object, unique label id: 107\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 2.92\n; LAYER_HEIGHT: 0.10\n\
+; start printing object, unique label id: 106\n; FEATURE: Outer wall\nG1 X10 Y10 E1.2 F1800\n\
+; FEATURE: Bridge\n; LAYER_HEIGHT: 0.397995\nG1 X20 Y10 E1.5 F900\n\
+; stop printing object, unique label id: 106\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 2.96\n; LAYER_HEIGHT: 0.04\n\
+; start printing object, unique label id: 107\n; FEATURE: Outer wall\nG1 X40 Y10 E1.8 F1800\n\
+; stop printing object, unique label id: 107\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 3.10\n; LAYER_HEIGHT: 0.14\n\
+; start printing object, unique label id: 107\n; FEATURE: Outer wall\nG1 X45 Y10 E2.1 F1800\n\
+; stop printing object, unique label id: 107\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 3.16\n; LAYER_HEIGHT: 0.06\n\
+; start printing object, unique label id: 106\n; FEATURE: Outer wall\nG1 X15 Y15 E2.5 F1800\n";
+        let inp = AnalyzeGcodeInput::with_policy(1, &pol);
+        let rep = analyze_gcode_text(smooth_multi_obj, &inp);
+        assert_eq!(
+            rep.vlh_cliff_count, 0,
+            "smooth multi-object + bridge G-code must not trigger VLH-SMOOTH-03: {:?}",
+            rep.failures
+        );
+
+        // Genuine per-object 0.20 -> 0.12 outer-wall cliff MUST still fail VLH-SMOOTH-03
+        let cliff_gcode = "\
+; CHANGE_LAYER\n; Z_HEIGHT: 1.80\n; LAYER_HEIGHT: 0.20\n\
+; start printing object, unique label id: 106\n; FEATURE: Outer wall\nG1 X10 Y10 E0.3 F1800\n\
+; stop printing object, unique label id: 106\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 2.00\n; LAYER_HEIGHT: 0.20\n\
+; start printing object, unique label id: 106\n; FEATURE: Outer wall\nG1 X10 Y10 E0.5 F1800\n\
+; stop printing object, unique label id: 106\n\
+; CHANGE_LAYER\n; Z_HEIGHT: 2.12\n; LAYER_HEIGHT: 0.12\n\
+; start printing object, unique label id: 106\n; FEATURE: Outer wall\nG1 X20 Y10 E0.8 F1800\n";
+        let rep_bad = analyze_gcode_text(cliff_gcode, &inp);
+        assert_eq!(rep_bad.vlh_cliff_count, 1);
+        assert!(rep_bad.failures.iter().any(|f| f.contains("VLH-SMOOTH-03")));
     }
 }

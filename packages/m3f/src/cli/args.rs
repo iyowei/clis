@@ -18,8 +18,12 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
     "setup",
     "config",
     "hardware",
+    "lan",
     "audit",
     "build",
+    "send",
+    "print",
+    "watch",
     "interop",
     "roundtrip",
     "receipt",
@@ -116,6 +120,106 @@ pub enum Command {
         use_tui: bool,
     },
     Hardware(HardwareArgs),
+    Lan(LanArgs),
+    Send(SendArgs),
+    Print(PrintArgs),
+    Watch(WatchArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintMode {
+    Lan,
+    Connect,
+}
+
+#[derive(Debug, Clone)]
+pub enum LanAction {
+    Show,
+    Set {
+        host: String,
+        serial: String,
+        access_code: String,
+        ftps_port: u16,
+        mqtts_port: u16,
+        remote_dir: String,
+        url_scheme: String,
+        cert_sha256: Option<String>,
+    },
+    Clear,
+    Test {
+        host: Option<String>,
+        serial: Option<String>,
+        access_code: Option<String>,
+        mqtts_port: Option<u16>,
+        cert_sha256: Option<String>,
+        timeout_secs: u64,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct LanArgs {
+    pub action: LanAction,
+}
+
+#[derive(Debug, Clone)]
+pub struct SendArgs {
+    pub file: PathBuf,
+    pub plate: i32,
+    pub remote_name: Option<String>,
+    pub remote_dir: Option<String>,
+    pub host: Option<String>,
+    pub access_code: Option<String>,
+    pub ftps_port: Option<u16>,
+    pub cert_sha256: Option<String>,
+    pub slicer_bin: Option<PathBuf>,
+    pub profile: Option<String>,
+    pub skip_audit: bool,
+    pub no_slice: bool,
+    pub dry_run: bool,
+    pub timeout_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PrintArgs {
+    pub file: PathBuf,
+    pub mode: PrintMode,
+    pub plate: i32,
+    pub remote_name: Option<String>,
+    pub remote_dir: Option<String>,
+    pub output_path: Option<PathBuf>,
+    pub url_scheme: Option<String>,
+    pub host: Option<String>,
+    pub serial: Option<String>,
+    pub access_code: Option<String>,
+    pub ftps_port: Option<u16>,
+    pub mqtts_port: Option<u16>,
+    pub cert_sha256: Option<String>,
+    pub slicer_bin: Option<PathBuf>,
+    pub profile: Option<String>,
+    pub skip_audit: bool,
+    pub force_ams: bool,
+    pub use_ams: bool,
+    pub ams_mapping: Option<Vec<i32>>,
+    pub bed_leveling: bool,
+    pub flow_cali: bool,
+    pub vibration_cali: bool,
+    pub layer_inspect: bool,
+    pub timelapse: bool,
+    pub dry_run: bool,
+    pub no_open: bool,
+    pub timeout_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchArgs {
+    pub host: Option<String>,
+    pub serial: Option<String>,
+    pub access_code: Option<String>,
+    pub mqtts_port: Option<u16>,
+    pub cert_sha256: Option<String>,
+    pub once: bool,
+    pub interval_secs: u64,
+    pub timeout_secs: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -597,6 +701,10 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
     let cmd = match first {
         "init" | "setup" | "config" => parse_init_sub(sub_args, g.want_help, lang, json)?,
         "hardware" => parse_hardware_sub(sub_args, g.want_help, lang, json)?,
+        "lan" => parse_lan_sub(sub_args, g.want_help, lang, json)?,
+        "send" => parse_send_sub(sub_args, g.want_help, lang, json)?,
+        "print" => parse_print_sub(sub_args, g.want_help, lang, json)?,
+        "watch" => parse_watch_sub(sub_args, g.want_help, lang, json)?,
         "lang" => parse_lang_sub(sub_args, g.want_help, lang, json)?,
         "doctor" => parse_doctor_sub(sub_args, g.want_help, lang, json)?,
         "materials" => parse_materials_sub(sub_args, g.want_help, lang, json)?,
@@ -1948,4 +2056,497 @@ fn parse_hardware_sub(
             json,
         )),
     }
+}
+
+fn parse_u16_opt(val: &str, flag: &str, lang: Lang, json: bool) -> Result<u16, CliError> {
+    val.trim().parse::<u16>().map_err(|_| {
+        CliError::invalid_arg(
+            lang.pick(
+                &format!("{flag} 需要 1..65535 合法端口号, 收到: {val}"),
+                &format!("{flag} requires a valid TCP port (1..65535), got: {val}"),
+            ),
+            json,
+        )
+    })
+}
+
+fn parse_ams_mapping_opt(val: &str, lang: Lang, json: bool) -> Result<Vec<i32>, CliError> {
+    let mut out = Vec::new();
+    for tok in val.split(',') {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let n = t.parse::<i32>().map_err(|_| {
+            CliError::invalid_arg(
+                lang.pick(
+                    &format!("--ams-mapping 需要逗号分隔的槽位编号 (如 0,1 或 254), 收到: {val}"),
+                    &format!("--ams-mapping requires comma-separated tray indices (e.g. 0,1 or 254), got: {val}"),
+                ),
+                json,
+            )
+        })?;
+        out.push(n);
+    }
+    if out.is_empty() {
+        return Err(CliError::invalid_arg(
+            lang.pick("--ams-mapping 不能为空", "--ams-mapping must not be empty"),
+            json,
+        ));
+    }
+    Ok(out)
+}
+
+fn parse_lan_sub(
+    args: &[String],
+    want_help: bool,
+    lang: Lang,
+    json: bool,
+) -> Result<Command, CliError> {
+    if args.is_empty() {
+        if want_help {
+            return Ok(Command::Help(HelpTopic::Lan));
+        }
+        return Ok(Command::Lan(LanArgs {
+            action: LanAction::Show,
+        }));
+    }
+    let sub = args[0].as_str();
+    let rest = &args[1..];
+    match sub {
+        "show" | "status" => {
+            if !rest.is_empty() {
+                return Err(reject_unknown(&rest[0], lang, json));
+            }
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Lan));
+            }
+            Ok(Command::Lan(LanArgs {
+                action: LanAction::Show,
+            }))
+        }
+        "clear" | "reset" => {
+            if !rest.is_empty() {
+                return Err(reject_unknown(&rest[0], lang, json));
+            }
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Lan));
+            }
+            Ok(Command::Lan(LanArgs {
+                action: LanAction::Clear,
+            }))
+        }
+        "set" => {
+            let mut host: Option<String> = None;
+            let mut serial = String::new();
+            let mut access_code: Option<String> = None;
+            let mut ftps_port: u16 = 990;
+            let mut mqtts_port: u16 = 8883;
+            let mut remote_dir = String::new();
+            let mut url_scheme = "ftp".to_string();
+            let mut cert_sha256: Option<String> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                let a = rest[i].as_str();
+                let (k, inline_v) = match a.split_once('=') {
+                    Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
+                    _ => (a, None),
+                };
+                let take_v = |idx: &mut usize| -> Result<String, CliError> {
+                    if let Some(v) = inline_v {
+                        Ok(v.to_string())
+                    } else {
+                        Ok(next_val(rest, idx, k, lang, json)?.to_string())
+                    }
+                };
+                match k {
+                    "--host" | "--ip" => host = Some(take_v(&mut i)?),
+                    "--serial" | "--sn" => serial = take_v(&mut i)?,
+                    "--access-code" | "--code" => access_code = Some(take_v(&mut i)?),
+                    "--ftps-port" => ftps_port = parse_u16_opt(&take_v(&mut i)?, k, lang, json)?,
+                    "--mqtts-port" => mqtts_port = parse_u16_opt(&take_v(&mut i)?, k, lang, json)?,
+                    "--remote-dir" => remote_dir = take_v(&mut i)?,
+                    "--url-scheme" => url_scheme = take_v(&mut i)?,
+                    "--cert-sha256" => cert_sha256 = Some(take_v(&mut i)?),
+                    _ => return Err(reject_unknown(a, lang, json)),
+                }
+                i += 1;
+            }
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Lan));
+            }
+            let (Some(host), Some(access_code)) = (host, access_code) else {
+                return Err(CliError::invalid_arg(
+                    lang.pick(
+                        "用法: m3f lan set --host <IP> --serial <SN> --access-code <8位码>",
+                        "usage: m3f lan set --host <IP> --serial <SN> --access-code <8-digit>",
+                    ),
+                    json,
+                ));
+            };
+            Ok(Command::Lan(LanArgs {
+                action: LanAction::Set {
+                    host,
+                    serial,
+                    access_code,
+                    ftps_port,
+                    mqtts_port,
+                    remote_dir,
+                    url_scheme,
+                    cert_sha256,
+                },
+            }))
+        }
+        "test" | "ping" => {
+            let mut host = None;
+            let mut serial = None;
+            let mut access_code = None;
+            let mut mqtts_port = None;
+            let mut cert_sha256 = None;
+            let mut timeout_secs = 15u64;
+            let mut i = 0;
+            while i < rest.len() {
+                let a = rest[i].as_str();
+                let (k, inline_v) = match a.split_once('=') {
+                    Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
+                    _ => (a, None),
+                };
+                let take_v = |idx: &mut usize| -> Result<String, CliError> {
+                    if let Some(v) = inline_v {
+                        Ok(v.to_string())
+                    } else {
+                        Ok(next_val(rest, idx, k, lang, json)?.to_string())
+                    }
+                };
+                match k {
+                    "--host" | "--ip" => host = Some(take_v(&mut i)?),
+                    "--serial" | "--sn" => serial = Some(take_v(&mut i)?),
+                    "--access-code" | "--code" => access_code = Some(take_v(&mut i)?),
+                    "--mqtts-port" => {
+                        mqtts_port = Some(parse_u16_opt(&take_v(&mut i)?, k, lang, json)?)
+                    }
+                    "--cert-sha256" => cert_sha256 = Some(take_v(&mut i)?),
+                    "--timeout" => {
+                        timeout_secs = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as u64
+                    }
+                    _ => return Err(reject_unknown(a, lang, json)),
+                }
+                i += 1;
+            }
+            if want_help {
+                return Ok(Command::Help(HelpTopic::Lan));
+            }
+            Ok(Command::Lan(LanArgs {
+                action: LanAction::Test {
+                    host,
+                    serial,
+                    access_code,
+                    mqtts_port,
+                    cert_sha256,
+                    timeout_secs,
+                },
+            }))
+        }
+        other => Err(CliError::invalid_arg(
+            lang.pick(
+                &format!("未知 lan 子操作: {other} (可选: show | set | test | clear)"),
+                &format!("unknown lan action: {other} (expected: show | set | test | clear)"),
+            ),
+            json,
+        )),
+    }
+}
+
+fn parse_send_sub(
+    args: &[String],
+    want_help: bool,
+    lang: Lang,
+    json: bool,
+) -> Result<Command, CliError> {
+    let mut file: Option<PathBuf> = None;
+    let mut plate: i32 = 1;
+    let mut remote_name = None;
+    let mut remote_dir = None;
+    let mut host = None;
+    let mut access_code = None;
+    let mut ftps_port = None;
+    let mut cert_sha256 = None;
+    let mut slicer_bin = None;
+    let mut profile = None;
+    let mut skip_audit = false;
+    let mut no_slice = false;
+    let mut dry_run = false;
+    let mut timeout_secs = 60u64;
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let (k, inline_v) = match a.split_once('=') {
+            Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
+            _ => (a, None),
+        };
+        let take_v = |idx: &mut usize| -> Result<String, CliError> {
+            if let Some(v) = inline_v {
+                Ok(v.to_string())
+            } else {
+                Ok(next_val(args, idx, k, lang, json)?.to_string())
+            }
+        };
+        match k {
+            "--plate" => plate = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as i32,
+            "--remote-name" => remote_name = Some(take_v(&mut i)?),
+            "--remote-dir" => remote_dir = Some(take_v(&mut i)?),
+            "--host" | "--ip" => host = Some(take_v(&mut i)?),
+            "--access-code" | "--code" => access_code = Some(take_v(&mut i)?),
+            "--ftps-port" => ftps_port = Some(parse_u16_opt(&take_v(&mut i)?, k, lang, json)?),
+            "--cert-sha256" => cert_sha256 = Some(take_v(&mut i)?),
+            "--slicer-bin" => slicer_bin = Some(PathBuf::from(take_v(&mut i)?)),
+            "--profile" => profile = Some(take_v(&mut i)?),
+            "--skip-audit" => skip_audit = true,
+            "--no-slice" => no_slice = true,
+            "--dry-run" => dry_run = true,
+            "--timeout" => timeout_secs = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as u64,
+            _ if a.starts_with('-') => return Err(reject_unknown(a, lang, json)),
+            _ => {
+                if file.is_some() {
+                    return Err(reject_unknown(a, lang, json));
+                }
+                file = Some(PathBuf::from(a));
+            }
+        }
+        i += 1;
+    }
+    if want_help {
+        return Ok(Command::Help(HelpTopic::Send));
+    }
+    let Some(file) = file else {
+        return Err(CliError::invalid_arg(
+            lang.pick(
+                "用法: m3f send <model.3mf> [--plate N] [--host IP] [--dry-run]",
+                "usage: m3f send <model.3mf> [--plate N] [--host IP] [--dry-run]",
+            ),
+            json,
+        ));
+    };
+    Ok(Command::Send(SendArgs {
+        file,
+        plate,
+        remote_name,
+        remote_dir,
+        host,
+        access_code,
+        ftps_port,
+        cert_sha256,
+        slicer_bin,
+        profile,
+        skip_audit,
+        no_slice,
+        dry_run,
+        timeout_secs,
+    }))
+}
+
+fn parse_print_sub(
+    args: &[String],
+    want_help: bool,
+    lang: Lang,
+    json: bool,
+) -> Result<Command, CliError> {
+    let mut file: Option<PathBuf> = None;
+    let mut mode = PrintMode::Lan;
+    let mut plate: i32 = 1;
+    let mut remote_name = None;
+    let mut remote_dir = None;
+    let mut output_path = None;
+    let mut url_scheme = None;
+    let mut host = None;
+    let mut serial = None;
+    let mut access_code = None;
+    let mut ftps_port = None;
+    let mut mqtts_port = None;
+    let mut cert_sha256 = None;
+    let mut slicer_bin = None;
+    let mut profile = None;
+    let mut skip_audit = false;
+    let mut force_ams = false;
+    let mut use_ams = true;
+    let mut ams_mapping = None;
+    let mut bed_leveling = true;
+    let mut flow_cali = false;
+    let mut vibration_cali = false;
+    let mut layer_inspect = false;
+    let mut timelapse = false;
+    let mut dry_run = false;
+    let mut no_open = false;
+    let mut timeout_secs = 60u64;
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let (k, inline_v) = match a.split_once('=') {
+            Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
+            _ => (a, None),
+        };
+        let take_v = |idx: &mut usize| -> Result<String, CliError> {
+            if let Some(v) = inline_v {
+                Ok(v.to_string())
+            } else {
+                Ok(next_val(args, idx, k, lang, json)?.to_string())
+            }
+        };
+        match k {
+            "--mode" => {
+                let raw_m = take_v(&mut i)?.to_ascii_lowercase();
+                mode = match raw_m.as_str() {
+                    "lan" => PrintMode::Lan,
+                    "connect" | "bambu-connect" => PrintMode::Connect,
+                    _ => {
+                        return Err(CliError::invalid_arg(
+                            lang.pick(
+                                &format!("未知打印模式: {raw_m} (可选: lan | connect)"),
+                                &format!("unknown print mode: {raw_m} (expected: lan | connect)"),
+                            ),
+                            json,
+                        ));
+                    }
+                };
+            }
+            "--plate" => plate = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as i32,
+            "--remote-name" | "--name" => remote_name = Some(take_v(&mut i)?),
+            "--remote-dir" => remote_dir = Some(take_v(&mut i)?),
+            "-o" | "--output" => output_path = Some(PathBuf::from(take_v(&mut i)?)),
+            "--url-scheme" => url_scheme = Some(take_v(&mut i)?),
+            "--host" | "--ip" => host = Some(take_v(&mut i)?),
+            "--serial" | "--sn" => serial = Some(take_v(&mut i)?),
+            "--access-code" | "--code" => access_code = Some(take_v(&mut i)?),
+            "--ftps-port" => ftps_port = Some(parse_u16_opt(&take_v(&mut i)?, k, lang, json)?),
+            "--mqtts-port" => mqtts_port = Some(parse_u16_opt(&take_v(&mut i)?, k, lang, json)?),
+            "--cert-sha256" => cert_sha256 = Some(take_v(&mut i)?),
+            "--slicer-bin" => slicer_bin = Some(PathBuf::from(take_v(&mut i)?)),
+            "--profile" => profile = Some(take_v(&mut i)?),
+            "--ams-mapping" => {
+                ams_mapping = Some(parse_ams_mapping_opt(&take_v(&mut i)?, lang, json)?)
+            }
+            "--no-ams" | "--external-spool" => use_ams = false,
+            "--force-ams" => force_ams = true,
+            "--skip-audit" => skip_audit = true,
+            "--no-bed-leveling" => bed_leveling = false,
+            "--bed-leveling" => bed_leveling = true,
+            "--flow-cali" => flow_cali = true,
+            "--vibration-cali" => vibration_cali = true,
+            "--layer-inspect" => layer_inspect = true,
+            "--timelapse" => timelapse = true,
+            "--dry-run" => dry_run = true,
+            "--no-open" => no_open = true,
+            "--timeout" => timeout_secs = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as u64,
+            _ if a.starts_with('-') => return Err(reject_unknown(a, lang, json)),
+            _ => {
+                if file.is_some() {
+                    return Err(reject_unknown(a, lang, json));
+                }
+                file = Some(PathBuf::from(a));
+            }
+        }
+        i += 1;
+    }
+    if want_help {
+        return Ok(Command::Help(HelpTopic::Print));
+    }
+    let Some(file) = file else {
+        return Err(CliError::invalid_arg(
+            lang.pick(
+                "用法: m3f print <model.3mf> [--mode lan|connect] [--plate N] [--dry-run]",
+                "usage: m3f print <model.3mf> [--mode lan|connect] [--plate N] [--dry-run]",
+            ),
+            json,
+        ));
+    };
+    Ok(Command::Print(PrintArgs {
+        file,
+        mode,
+        plate,
+        remote_name,
+        remote_dir,
+        output_path,
+        url_scheme,
+        host,
+        serial,
+        access_code,
+        ftps_port,
+        mqtts_port,
+        cert_sha256,
+        slicer_bin,
+        profile,
+        skip_audit,
+        force_ams,
+        use_ams,
+        ams_mapping,
+        bed_leveling,
+        flow_cali,
+        vibration_cali,
+        layer_inspect,
+        timelapse,
+        dry_run,
+        no_open,
+        timeout_secs,
+    }))
+}
+
+fn parse_watch_sub(
+    args: &[String],
+    want_help: bool,
+    lang: Lang,
+    json: bool,
+) -> Result<Command, CliError> {
+    let mut host = None;
+    let mut serial = None;
+    let mut access_code = None;
+    let mut mqtts_port = None;
+    let mut cert_sha256 = None;
+    let mut once = false;
+    let mut interval_secs = 2u64;
+    let mut timeout_secs = 15u64;
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let (k, inline_v) = match a.split_once('=') {
+            Some((kk, vv)) if kk.starts_with("--") => (kk, Some(vv)),
+            _ => (a, None),
+        };
+        let take_v = |idx: &mut usize| -> Result<String, CliError> {
+            if let Some(v) = inline_v {
+                Ok(v.to_string())
+            } else {
+                Ok(next_val(args, idx, k, lang, json)?.to_string())
+            }
+        };
+        match k {
+            "--host" | "--ip" => host = Some(take_v(&mut i)?),
+            "--serial" | "--sn" => serial = Some(take_v(&mut i)?),
+            "--access-code" | "--code" => access_code = Some(take_v(&mut i)?),
+            "--mqtts-port" => mqtts_port = Some(parse_u16_opt(&take_v(&mut i)?, k, lang, json)?),
+            "--cert-sha256" => cert_sha256 = Some(take_v(&mut i)?),
+            "--once" => once = true,
+            "--interval" => {
+                interval_secs = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as u64
+            }
+            "--timeout" => timeout_secs = parse_usize_opt(&take_v(&mut i)?, k, lang, json)? as u64,
+            _ => return Err(reject_unknown(a, lang, json)),
+        }
+        i += 1;
+    }
+    if want_help {
+        return Ok(Command::Help(HelpTopic::Watch));
+    }
+    Ok(Command::Watch(WatchArgs {
+        host,
+        serial,
+        access_code,
+        mqtts_port,
+        cert_sha256,
+        once,
+        interval_secs,
+        timeout_secs,
+    }))
 }

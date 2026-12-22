@@ -109,9 +109,8 @@ pub fn compute_all_plate_slice_cache_keys(
     roundtrip_ignore_prefixes: &[&str],
     ambient: Option<&AmbientEnvironment>,
 ) -> BTreeMap<i32, String> {
-    let mut keys = BTreeMap::new();
     let Ok(st_cli) = std::fs::metadata(bambu_cli) else {
-        return keys;
+        return BTreeMap::new();
     };
     let cli_mtime_ns = st_cli
         .modified()
@@ -119,6 +118,34 @@ pub fn compute_all_plate_slice_cache_keys(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let identity = format!(
+        "cli={}|{}|{}",
+        bambu_cli.display(),
+        st_cli.len(),
+        cli_mtime_ns
+    );
+    compute_all_plate_slice_cache_keys_with_identity(
+        archive_raw,
+        plate_specs,
+        policy,
+        &identity,
+        roundtrip_ignore_prefixes,
+        ambient,
+    )
+}
+
+pub fn compute_all_plate_slice_cache_keys_with_identity(
+    archive_raw: &[u8],
+    plate_specs: &[(i32, bool)],
+    policy: &BambuAuditPolicy,
+    slicer_identity: &str,
+    roundtrip_ignore_prefixes: &[&str],
+    ambient: Option<&AmbientEnvironment>,
+) -> BTreeMap<i32, String> {
+    let mut keys = BTreeMap::new();
+    if slicer_identity.is_empty() {
+        return keys;
+    }
     let pol_bytes = serde_json::to_vec(policy).unwrap_or_default();
     let ign_bytes = serde_json::to_vec(roundtrip_ignore_prefixes).unwrap_or_default();
     let amb_bytes = match ambient {
@@ -244,10 +271,7 @@ pub fn compute_all_plate_slice_cache_keys(
         h.update(SLICE_CACHE_VERSION.as_bytes());
         h.update(
             format!(
-                "|cli={}|{}|{}|pid={plate_id}|rt={}",
-                bambu_cli.display(),
-                st_cli.len(),
-                cli_mtime_ns,
+                "|{slicer_identity}|pid={plate_id}|rt={}",
                 u8::from(capture_roundtrip)
             )
             .as_bytes(),

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::archive::interop::MAX_3MF_BYTES_DEFAULT;
-use crate::gcode::runner::{BambuFullAuditReport, extract_bambu_cli_version, require_bambu_slicer};
+use crate::gcode::runner::{BambuFullAuditReport, require_slicer_backend};
 use crate::io_util::{canonicalize_clean, read_bounded_bytes, write_file_atomic};
 use crate::physics::round_n;
 use crate::rules::profiles::BambuAuditPolicy;
@@ -270,7 +270,7 @@ pub fn verify_slice_audit_receipt(
     let mut failures = Vec::new();
     let mut slicer_not_found: Option<String> = None;
 
-    if check_slicer_version && let Err(missing_msg) = require_bambu_slicer(bambu_cli) {
+    if check_slicer_version && let Err(missing_msg) = require_slicer_backend(bambu_cli) {
         slicer_not_found = Some(missing_msg.clone());
         return SliceAuditReceiptReport {
             archive_path: arch,
@@ -430,17 +430,17 @@ pub fn verify_slice_audit_receipt(
         .unwrap_or("")
         .to_string();
     if check_slicer_version {
-        match require_bambu_slicer(bambu_cli) {
+        match require_slicer_backend(bambu_cli) {
             Err(missing_msg) => {
                 slicer_not_found = Some(missing_msg.clone());
                 failures.push(missing_msg);
             }
-            Ok(cli_p) => {
-                let cur_ver = extract_bambu_cli_version(&cli_p);
+            Ok(backend) => {
+                let cur_ver = backend.query_version();
                 if cur_ver.is_empty() {
                     failures.push(format!(
-                        "无法读取 Bambu Studio CLI ({}) 版本号, 拒绝放行 --check-slicer-version",
-                        cli_p.display()
+                        "无法读取 Bambu Studio 切片器 ({}) 版本号, 拒绝放行 --check-slicer-version",
+                        backend.display_label()
                     ));
                 } else if !slicer_ver.is_empty() && cur_ver != slicer_ver {
                     failures.push(format!(

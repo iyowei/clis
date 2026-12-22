@@ -2,7 +2,7 @@
 
 ## 1. 定位与不可逾越的边界
 
-`m3f` 是面向 3MF 与 FDM 增材制造的 100% 纯 Rust 确定性体检官与物理求解器 CLI, 遵循 [ADR 0042](../../../../docs/adrs/0042-rust-workspace-and-native-cli-ecosystem.md) 与 [ADR 0055](../adrs/0055-m3f-pure-rust-3mf-auditor-and-native-distribution.md).
+`m3f` 是面向 3MF 与 FDM 增材制造的 100% 纯 Rust 确定性体检官与物理求解器 CLI, 遵循 [ADR 0042](../../../../docs/adrs/0042-rust-workspace-and-native-cli-ecosystem.md)、[ADR 0055](../adrs/0055-m3f-pure-rust-3mf-auditor-and-native-distribution.md)、[ADR 0056](../adrs/0056-headless-linux-slicer-container-backend.md) 与 [ADR 0057](../adrs/0057-bambu-dual-mode-print-dispatch.md).
 
 核心硬边界:
 
@@ -10,7 +10,7 @@
 2. **三平台同等行为与意图**: macOS、Linux、Windows 上保持一致的退出码、JSON 信封、路径/换行处理、Bambu Studio CLI 探测规则与 `-j 1` / `-j 0` 逐字节一致输出.
 3. **分层依赖与 Fail-Closed 纪律**:
    - 静态互操作、网格几何、全材料物理方程、34 大门禁静态集与 Track 2 通用预检 **零外部工具依赖**;
-   - Stage-2 真切 G-code 与配置往返零替换依赖 Bambu Studio CLI, 缺失时严格 fail-closed 报错 `SLICER_NOT_FOUND` 并输出对应 OS 安装指引.
+   - Stage-2 真切 G-code 与配置往返零替换通过可插拔 `SlicerBackend` (`Container` | `Native`) 调度真实官方 Bambu Studio 引擎 (macOS 默认优先 OrbStack `docker` 无头 Linux 容器 `m3f-bambu-slicer:latest`, `--network=none` + 独立临时只读输入目录挂载, 零弹窗/零 Dock 图标, 详见 [ADR 0056](../adrs/0056-headless-linux-slicer-container-backend.md)), 缺失时严格 fail-closed 报错 `SLICER_NOT_FOUND` 并输出对应 OS 安装指引.
 
 ## 2. 严格无环内部模块 DAG
 
@@ -29,9 +29,11 @@ gcode    (gcode_text/gcode_geom/hull_line/pa_window/Bambu CLI 并发切片调度
    |
 rules    (stock_catalog/profiles/fix_actions/six_pillars/panoramic/bambu_audit/universal_preflight)
    |
-builder  (STL/3MF 并行装载与去重/悬垂与物理参数自动综合/多盘排布/双端兼容 3MF Core 1.3 打包/落盘前严格互操作自检)
+builder  (STL/STEP/3MF 并行装载与去重/悬垂与物理参数自动综合/多盘排布/双端兼容 3MF Core 1.3 打包/落盘前严格互操作自检)
    |
-cli + i18n (ui 视觉原语/双语目录 zh|en|system/80 列东亚对齐帮助/--json 信封/NO_COLOR/SIGINT=130/多文件并行批量调度/doctor/cache)
+lan      (纯 Rust rustls 隐式 TLS FTPS 990 + MQTTS 8883/AMS 实盘联锁/bambu-connect:// 移交/0o600 隔离凭据)
+   |
+cli + i18n (ui 视觉原语/双语目录 zh|en|system/80 列东亚对齐帮助/--json 信封/NO_COLOR/SIGINT=130/多文件并行批量调度/doctor/cache/lan/send/print/watch)
 ```
 
 ## 2.5 黑白辩证闭环: 生成 (`build`) 与审查 (`audit` / `interop`)
@@ -46,7 +48,14 @@ cli + i18n (ui 视觉原语/双语目录 zh|en|system/80 列东亚对齐帮助/-
 所有本地切片缓存默认受双重有界约束 (`7d` 有效期 + `512 MB` 空间上限), 彻底杜绝缓存目录随长期使用无限膨胀:
 
 - **零心智负担配置**: 用户可通过 `m3f cache ttl 14d` (支持 `30m`/`12h`/`7d`/`2w`/`7天`/`12小时`/`never`/`default`)、`m3f cache max-size 1GB`、`M3F_CACHE_TTL` 环境变量或单次 `--cache-ttl` 参数调整, 优先级为 `--cache-ttl > M3F_CACHE_TTL > cache.json > 默认 7d`;
-- **自动失效与淘汰**: 读缓存时按 `cached_at_unix` (兼容回退文件 `mtime`) 判定过期并立即删除, 写缓存时按轻量节流周期触发过期与最旧优先 (oldest-first) 空间裁剪, 同时提供 `m3f cache` / `m3f cache clean [--expired-only]` 一键体检与清理。
+- **自动失效与淘汰**: 读缓存时按 `cached_at_unix` (兼容回退文件 `mtime`) 判定过期并立即删除, 写缓存时按轻量节流周期触发过期与最旧优先 (oldest-first) 空间裁剪, 同时提供 `m3f cache` / `m3f cache clean [--expired-only]` 一键体检与清理.
+
+## 2.7 双模式零 Bambu Studio 打印直发 (`src/lan/`, [ADR 0057](../adrs/0057-bambu-dual-mode-print-dispatch.md))
+
+在「建模/3MF → 体检 → 无头切片」基础上补齐最后一环打印下发, 全程无需打开桌面版 Bambu Studio:
+
+- **`--mode lan` (默认, 100% 纯 Rust)**: 复用内置 `rustls` 实现 FTPS 990 (会话复用 + 反 SSRF 忽略 `PASV` 外网 IP + 可选 SHA-256 证书固定) 与 MQTTS 8883 (`pushall` + `project_file`), 落盘凭据隔离至 `0o600` `~/.config/m3f/lan_printer.json` 且全路径脱敏; 发印前默认强执 `m3f audit` 联锁与实盘 AMS 材质/颜色核对 (需打印机开启 `LAN Only` + `Developer Mode`);
+- **`--mode connect`**: 面向保留 Bambu Cloud / Bambu Handy 手机端监控的用户, 在完成 `m3f audit` 与无头切片产出持久化 `.gcode.3mf` 后, 通过 `bambu-connect://import-file` 轻量移交 (`--dry-run`/`--json`/非 TTY/`M3F_NO_OPEN=1` 绝不拉起 GUI).
 
 ## 3. 纯 Rust 3MF 互操作校验器设计 (替代 C++ `lib3mf`)
 

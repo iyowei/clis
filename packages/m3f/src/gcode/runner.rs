@@ -8,7 +8,8 @@ use std::process::{Command, Output, Stdio};
 #[cfg(target_os = "macos")]
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rayon::prelude::*;
 use regex::Regex;
@@ -25,8 +26,8 @@ use crate::gcode::analyze::{
     parse_slice_info_plate,
 };
 use crate::gcode::cache::{
-    compute_all_plate_slice_cache_keys, resolve_slice_cache_dir, save_slice_cache_with_policy,
-    slice_cache_enabled, try_load_slice_cache_with_ttl,
+    compute_all_plate_slice_cache_keys_with_identity, resolve_slice_cache_dir,
+    save_slice_cache_with_policy, slice_cache_enabled, try_load_slice_cache_with_ttl,
 };
 use crate::physics::ambient::{
     AmbientEnvironment, resolve_ambient_state, solve_ambient_process_adjustments,
@@ -41,6 +42,264 @@ use crate::rules::stock_catalog::{
 };
 
 pub const DEFAULT_ROUNDTRIP_IGNORE_PREFIXES: &[&str] = &["filament_dev_"];
+pub const DEFAULT_HEADLESS_SLICER_IMAGE: &str = "m3f-bambu-slicer:latest";
+
+static CONTAINER_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlicerBackend {
+    Native(PathBuf),
+    Container {
+        runtime_bin: PathBuf,
+        runtime_name: String,
+        docker_host: Option<String>,
+        image: String,
+        image_id: String,
+        version: String,
+        platform: Option<String>,
+    },
+}
+
+impl SlicerBackend {
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Native(p) => p.display().to_string(),
+            Self::Container {
+                runtime_name,
+                image,
+                ..
+            } => format!("container:{runtime_name}:{image}"),
+        }
+    }
+
+    #[must_use]
+    pub fn query_version(&self) -> String {
+        match self {
+            Self::Native(p) => extract_bambu_cli_version(p),
+            Self::Container { version, .. } => version.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn cache_identity(&self) -> String {
+        match self {
+            Self::Native(p) => {
+                let Ok(st) = std::fs::metadata(p) else {
+                    return String::new();
+                };
+                let mtime_ns = st
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                format!("cli={}|{}|{}", p.display(), st.len(), mtime_ns)
+            }
+            Self::Container {
+                image,
+                image_id,
+                version,
+                ..
+            } => {
+                let id_tok = if image_id.is_empty() {
+                    version.as_str()
+                } else {
+                    image_id.as_str()
+                };
+                format!("container={image}|{id_tok}")
+            }
+        }
+    }
+
+    pub fn run_slice_export(
+        &self,
+        archive_abs: &Path,
+        plate_id: i32,
+        workdir: &Path,
+        out_name: &str,
+        debug_level: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Output, String> {
+        let plate_str = plate_id.to_string();
+        match self {
+            Self::Native(cli_path) => {
+                let td_str = workdir.to_string_lossy().into_owned();
+                let abs_str = archive_abs.to_string_lossy().into_owned();
+                let mut args: Vec<&str> = vec!["--slice", &plate_str];
+                if let Some(dl) = debug_level {
+                    args.extend(["--debug", dl]);
+                }
+                args.extend(["--outputdir", &td_str, "--export-3mf", out_name, &abs_str]);
+                run_headless_slicer_command_with_timeout(cli_path, workdir, &args, timeout)
+            }
+            Self::Container {
+                runtime_bin,
+                docker_host,
+                image,
+                platform,
+                ..
+            } => {
+                let seq = CONTAINER_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+                let cname = format!("m3f-slice-{}-{seq}", std::process::id());
+                let workdir_abs = crate::io_util::canonicalize_clean(workdir);
+                let archive_canon = crate::io_util::canonicalize_clean(archive_abs);
+                // Stage the input 3MF into an isolated ephemeral directory and bind-mount that
+                // directory `:ro` (instead of a single-file mount) to prevent VirtioFS/Docker
+                // stale-inode races after atomic rename updates and avoid exposing sibling files.
+                let in_stage = tempfile::Builder::new()
+                    .prefix("m3f-in-")
+                    .tempdir()
+                    .map_err(|e| format!("failed to create container input staging dir: {e}"))?;
+                let staged_input = in_stage.path().join("input.3mf");
+                std::fs::copy(&archive_canon, &staged_input).map_err(|e| {
+                    format!(
+                        "failed to stage input 3MF {} into {}: {e}",
+                        archive_canon.display(),
+                        staged_input.display()
+                    )
+                })?;
+                let in_dir_abs = crate::io_util::canonicalize_clean(in_stage.path());
+                let cmd = build_container_slice_command(
+                    runtime_bin,
+                    docker_host.as_deref(),
+                    image,
+                    platform.as_deref(),
+                    &cname,
+                    &in_dir_abs,
+                    &workdir_abs,
+                    plate_id,
+                    out_name,
+                    debug_level,
+                );
+                let label = format!("headless slicer container ({image})");
+                let rt_cleanup = runtime_bin.clone();
+                let dh_cleanup = docker_host.clone();
+                let cname_cleanup = cname.clone();
+                let res = run_command_with_bounded_timeout(cmd, timeout, &label, move || {
+                    let mut rm = Command::new(&rt_cleanup);
+                    if let Some(ref dh) = dh_cleanup {
+                        rm.env("DOCKER_HOST", dh);
+                    }
+                    let _ = rm
+                        .args(["rm", "-f", &cname_cleanup])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                });
+                drop(in_stage);
+                res
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_container_slice_command(
+    runtime_bin: &Path,
+    docker_host: Option<&str>,
+    image: &str,
+    platform: Option<&str>,
+    container_name: &str,
+    in_dir_abs: &Path,
+    workdir_abs: &Path,
+    plate_id: i32,
+    out_name: &str,
+    debug_level: Option<&str>,
+) -> Command {
+    let mut cmd = Command::new(runtime_bin);
+    if let Some(dh) = docker_host {
+        cmd.env("DOCKER_HOST", dh);
+    }
+    cmd.args(["run", "--rm", "--network=none", "--name", container_name]);
+    if let Some(plat) = platform {
+        cmd.args(["--platform", plat]);
+    }
+    let in_mount = format!("{}:/in:ro", in_dir_abs.display());
+    let out_mount = format!("{}:/out:rw", workdir_abs.display());
+    cmd.args(["-v", &in_mount, "-v", &out_mount, "-w", "/out", image]);
+    let plate_str = plate_id.to_string();
+    cmd.args(["--slice", &plate_str]);
+    if let Some(dl) = debug_level {
+        cmd.args(["--debug", dl]);
+    }
+    cmd.args([
+        "--outputdir",
+        "/out",
+        "--export-3mf",
+        out_name,
+        "/in/input.3mf",
+    ]);
+    cmd
+}
+
+fn run_command_with_bounded_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+    label: &str,
+    on_timeout: impl FnOnce(),
+) -> Result<Output, String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn {label}: {e}"))?;
+
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    on_timeout();
+                    return Err(format!(
+                        "{label} timed out after {:.1}s and was terminated",
+                        timeout.as_secs_f64(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                on_timeout();
+                return Err(format!("failed waiting on {label}: {e}"));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BambuConfigRoundtripReport {
@@ -69,7 +328,10 @@ pub struct BambuFullAuditReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlicerProbeResult {
     pub found: bool,
+    pub backend: String,
     pub path: Option<PathBuf>,
+    pub container_runtime: Option<String>,
+    pub container_image: Option<String>,
     pub version: String,
     pub source: String,
     pub install_hint: String,
@@ -77,87 +339,229 @@ pub struct SlicerProbeResult {
 
 pub fn platform_slicer_install_hint() -> &'static str {
     if cfg!(target_os = "macos") {
-        "Install Bambu Studio via Homebrew: `brew install --cask bambu-studio` (or set `M3F_SLICER_BIN`)"
+        "Use OrbStack (`docker`, preferred over Podman on macOS) to build the zero-GUI headless container (`docker build --platform linux/amd64 -f packages/m3f/docker/Dockerfile.headless-slicer -t m3f-bambu-slicer:latest packages/m3f/docker`), or install Bambu Studio (`brew install --cask bambu-studio`), or set `M3F_SLICER_BIN`"
     } else if cfg!(target_os = "windows") {
-        "Install Bambu Studio from https://bambulab.com/en/download/studio (default `C:\\Program Files\\Bambu Studio\\bambu-studio.exe`) or set `M3F_SLICER_BIN`"
+        "Build headless container `m3f-bambu-slicer:latest`, or install Bambu Studio from https://bambulab.com/en/download/studio, or set `M3F_SLICER_BIN`"
     } else {
-        "Install Bambu Studio (AppImage/Flatpak `com.bambulab.BambuStudio` or on `PATH` as `bambu-studio`) or set `M3F_SLICER_BIN`"
+        "Install Bambu Studio (AppImage/Flatpak `com.bambulab.BambuStudio` or `bambu-studio` on `PATH`), or build headless container `m3f-bambu-slicer:latest`, or set `M3F_SLICER_BIN`"
     }
 }
 
-fn find_on_path(names: &[&str]) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for name in names {
-            let cand = dir.join(name);
-            if cand.is_file() {
-                return Some(cand);
+fn resolve_slicer_image_name() -> String {
+    std::env::var("M3F_SLICER_IMAGE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_HEADLESS_SLICER_IMAGE.to_string())
+}
+
+fn parse_container_image_inspect_json(
+    raw: &[u8],
+    image: &str,
+) -> Option<(String, String, Option<String>)> {
+    let val: Value = serde_json::from_slice(raw).ok()?;
+    let obj = if let Some(arr) = val.as_array() {
+        arr.first()?.as_object()?
+    } else {
+        val.as_object()?
+    };
+    let image_id = obj
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let arch = obj
+        .get("Architecture")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let platform = if arch == "amd64" && std::env::consts::ARCH == "aarch64" {
+        Some("linux/amd64".to_string())
+    } else {
+        None
+    };
+
+    let label_lookup = |k: &str| -> Option<String> {
+        obj.get("Config")
+            .and_then(|c| c.get("Labels"))
+            .and_then(|l| l.get(k))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                obj.get("Labels")
+                    .and_then(|l| l.get(k))
+                    .and_then(|v| v.as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let ver_re = SEMVER_TOKEN_RE
+        .get_or_init(|| Regex::new(r"([0-9]+(?:\.[0-9]+)+)").expect("valid version regex"));
+    let version = label_lookup("org.opencontainers.image.version")
+        .or_else(|| label_lookup("io.m3f.slicer.version"))
+        .or_else(|| {
+            image
+                .rsplit_once(':')
+                .and_then(|(_, tag)| ver_re.find(tag).map(|m| m.as_str().to_string()))
+        })
+        .unwrap_or_default();
+
+    Some((image_id, version, platform))
+}
+
+fn container_runtime_candidates() -> Vec<(PathBuf, String, Option<String>)> {
+    let mut out: Vec<(PathBuf, String, Option<String>)> = Vec::new();
+    if let Ok(explicit_rt) = std::env::var("M3F_CONTAINER_RUNTIME") {
+        let trimmed = explicit_rt.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            let resolved = if p.is_file() {
+                Some(p)
+            } else {
+                find_on_path(&[trimmed])
+            };
+            if let Some(bin) = resolved {
+                let name = bin
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("docker")
+                    .to_string();
+                out.push((bin, name, None));
+            }
+            return out;
+        }
+    }
+
+    let docker_bin = find_on_path(&["docker"]).or_else(|| {
+        ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    });
+    if let Some(dbin) = docker_bin {
+        // 1. Inherited environment (honors user's live DOCKER_HOST if valid)
+        out.push((dbin.clone(), "docker".to_string(), None));
+
+        // 2. macOS fallback sockets (e.g., OrbStack / Docker Desktop / Colima when DOCKER_HOST points to a stopped daemon)
+        #[cfg(target_os = "macos")]
+        {
+            let homes: Vec<PathBuf> = [
+                resolve_macos_real_home(),
+                std::env::var("HOME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let mut seen_socks: BTreeSet<PathBuf> = BTreeSet::new();
+            for home in homes {
+                for rel in [
+                    ".orbstack/run/docker.sock",
+                    ".docker/run/docker.sock",
+                    ".colima/default/docker.sock",
+                ] {
+                    let sock = home.join(rel);
+                    if sock.exists() && seen_socks.insert(sock.clone()) {
+                        out.push((
+                            dbin.clone(),
+                            "docker".to_string(),
+                            Some(format!("unix://{}", sock.display())),
+                        ));
+                    }
+                }
+            }
+            let sys_sock = PathBuf::from("/var/run/docker.sock");
+            if sys_sock.exists() && seen_socks.insert(sys_sock.clone()) {
+                out.push((
+                    dbin,
+                    "docker".to_string(),
+                    Some(format!("unix://{}", sys_sock.display())),
+                ));
             }
         }
+    }
+
+    let podman_bin = find_on_path(&["podman"]).or_else(|| {
+        [
+            "/opt/homebrew/bin/podman",
+            "/usr/local/bin/podman",
+            "/usr/bin/podman",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    });
+    if let Some(pbin) = podman_bin {
+        out.push((pbin, "podman".to_string(), None));
+    }
+
+    if let Some(nbin) = find_on_path(&["nerdctl"]) {
+        out.push((nbin, "nerdctl".to_string(), None));
+    }
+
+    out
+}
+
+fn probe_container_slicer_backend(hint: &str) -> Option<(SlicerBackend, SlicerProbeResult)> {
+    let image = resolve_slicer_image_name();
+    let inspect_timeout = Duration::from_secs(3);
+
+    for (runtime_bin, runtime_name, docker_host) in container_runtime_candidates() {
+        let mut cmd = Command::new(&runtime_bin);
+        if let Some(ref dh) = docker_host {
+            cmd.env("DOCKER_HOST", dh);
+        }
+        cmd.args(["image", "inspect", "--format", "{{json .}}", &image]);
+        let Ok(out) = run_command_with_bounded_timeout(
+            cmd,
+            inspect_timeout,
+            "container image inspect",
+            || {},
+        ) else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let Some((image_id, version, platform)) =
+            parse_container_image_inspect_json(&out.stdout, &image)
+        else {
+            continue;
+        };
+        let source = if docker_host.is_some() {
+            format!("container:{runtime_name}_socket_autodiscovered")
+        } else {
+            format!("container:{runtime_name}")
+        };
+        let backend = SlicerBackend::Container {
+            runtime_bin: runtime_bin.clone(),
+            runtime_name: runtime_name.clone(),
+            docker_host,
+            image: image.clone(),
+            image_id,
+            version: version.clone(),
+            platform,
+        };
+        let probe = SlicerProbeResult {
+            found: true,
+            backend: "container".to_string(),
+            path: Some(runtime_bin),
+            container_runtime: Some(runtime_name),
+            container_image: Some(image),
+            version,
+            source,
+            install_hint: hint.to_string(),
+        };
+        return Some((backend, probe));
     }
     None
 }
 
-/// Cross-platform Bambu Studio CLI discovery.
-/// Priority: explicit argument > `M3F_SLICER_BIN` > OS default paths & `PATH`.
-pub fn probe_bambu_slicer(explicit: Option<&Path>) -> SlicerProbeResult {
-    probe_bambu_slicer_inner(explicit, true)
-}
-
-fn probe_bambu_slicer_inner(explicit: Option<&Path>, query_version: bool) -> SlicerProbeResult {
-    let hint = platform_slicer_install_hint().to_string();
-
-    if let Some(p) = explicit {
-        if p.is_file() {
-            let ver = if query_version {
-                extract_bambu_cli_version(p)
-            } else {
-                String::new()
-            };
-            return SlicerProbeResult {
-                found: true,
-                path: Some(p.to_path_buf()),
-                version: ver,
-                source: "cli_arg".to_string(),
-                install_hint: hint,
-            };
-        }
-        return SlicerProbeResult {
-            found: false,
-            path: Some(p.to_path_buf()),
-            version: String::new(),
-            source: "cli_arg_missing".to_string(),
-            install_hint: hint,
-        };
-    }
-
-    if let Ok(env_bin) = std::env::var("M3F_SLICER_BIN")
-        && !env_bin.trim().is_empty()
-    {
-        let p = PathBuf::from(env_bin.trim());
-        if p.is_file() {
-            let ver = if query_version {
-                extract_bambu_cli_version(&p)
-            } else {
-                String::new()
-            };
-            return SlicerProbeResult {
-                found: true,
-                path: Some(p),
-                version: ver,
-                source: "env:M3F_SLICER_BIN".to_string(),
-                install_hint: hint,
-            };
-        }
-        return SlicerProbeResult {
-            found: false,
-            path: Some(p),
-            version: String::new(),
-            source: "env:M3F_SLICER_BIN_missing".to_string(),
-            install_hint: hint,
-        };
-    }
-
+fn probe_native_slicer_candidates(
+    query_version: bool,
+    hint: &str,
+) -> Option<(SlicerBackend, SlicerProbeResult)> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if cfg!(target_os = "macos") {
         candidates.push(PathBuf::from(
@@ -215,33 +619,196 @@ fn probe_bambu_slicer_inner(explicit: Option<&Path>, query_version: bool) -> Sli
             } else {
                 String::new()
             };
-            return SlicerProbeResult {
+            let probe = SlicerProbeResult {
                 found: true,
-                path: Some(cand),
+                backend: "native".to_string(),
+                path: Some(cand.clone()),
+                container_runtime: None,
+                container_image: None,
                 version: ver,
                 source: "auto_discovered".to_string(),
-                install_hint: hint,
+                install_hint: hint.to_string(),
             };
+            return Some((SlicerBackend::Native(cand), probe));
+        }
+    }
+    None
+}
+
+fn find_on_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Cross-platform Bambu Studio CLI / headless Linux container discovery.
+/// Priority: explicit argument > `M3F_SLICER_BIN` > `M3F_SLICER_BACKEND` (`auto`: headless
+/// container first on macOS for zero GUI/Dock popups, native fallback; `container`; `native`).
+pub fn probe_bambu_slicer(explicit: Option<&Path>) -> SlicerProbeResult {
+    probe_slicer_backend_inner(explicit, true).1
+}
+
+fn probe_slicer_backend_inner(
+    explicit: Option<&Path>,
+    query_version: bool,
+) -> (Option<SlicerBackend>, SlicerProbeResult) {
+    let hint = platform_slicer_install_hint().to_string();
+
+    if let Some(p) = explicit {
+        if p.is_file() {
+            let ver = if query_version {
+                extract_bambu_cli_version(p)
+            } else {
+                String::new()
+            };
+            let pb = p.to_path_buf();
+            return (
+                Some(SlicerBackend::Native(pb.clone())),
+                SlicerProbeResult {
+                    found: true,
+                    backend: "native".to_string(),
+                    path: Some(pb),
+                    container_runtime: None,
+                    container_image: None,
+                    version: ver,
+                    source: "cli_arg".to_string(),
+                    install_hint: hint,
+                },
+            );
+        }
+        return (
+            None,
+            SlicerProbeResult {
+                found: false,
+                backend: "none".to_string(),
+                path: Some(p.to_path_buf()),
+                container_runtime: None,
+                container_image: None,
+                version: String::new(),
+                source: "cli_arg_missing".to_string(),
+                install_hint: hint,
+            },
+        );
+    }
+
+    if let Ok(env_bin) = std::env::var("M3F_SLICER_BIN")
+        && !env_bin.trim().is_empty()
+    {
+        let p = PathBuf::from(env_bin.trim());
+        if p.is_file() {
+            let ver = if query_version {
+                extract_bambu_cli_version(&p)
+            } else {
+                String::new()
+            };
+            return (
+                Some(SlicerBackend::Native(p.clone())),
+                SlicerProbeResult {
+                    found: true,
+                    backend: "native".to_string(),
+                    path: Some(p),
+                    container_runtime: None,
+                    container_image: None,
+                    version: ver,
+                    source: "env:M3F_SLICER_BIN".to_string(),
+                    install_hint: hint,
+                },
+            );
+        }
+        return (
+            None,
+            SlicerProbeResult {
+                found: false,
+                backend: "none".to_string(),
+                path: Some(p),
+                container_runtime: None,
+                container_image: None,
+                version: String::new(),
+                source: "env:M3F_SLICER_BIN_missing".to_string(),
+                install_hint: hint,
+            },
+        );
+    }
+
+    let mode = std::env::var("M3F_SLICER_BACKEND")
+        .unwrap_or_else(|_| "auto".to_string())
+        .trim()
+        .to_ascii_lowercase();
+
+    match mode.as_str() {
+        "container" => {
+            if let Some((b, pr)) = probe_container_slicer_backend(&hint) {
+                return (Some(b), pr);
+            }
+            return (
+                None,
+                SlicerProbeResult {
+                    found: false,
+                    backend: "none".to_string(),
+                    path: None,
+                    container_runtime: None,
+                    container_image: Some(resolve_slicer_image_name()),
+                    version: String::new(),
+                    source: "container_not_found".to_string(),
+                    install_hint: hint,
+                },
+            );
+        }
+        "native" => {
+            if let Some((b, pr)) = probe_native_slicer_candidates(query_version, &hint) {
+                return (Some(b), pr);
+            }
+        }
+        _ => {
+            let prefer_container = cfg!(target_os = "macos")
+                || std::env::var("M3F_SLICER_IMAGE")
+                    .ok()
+                    .is_some_and(|s| !s.trim().is_empty());
+            if prefer_container {
+                if let Some((b, pr)) = probe_container_slicer_backend(&hint) {
+                    return (Some(b), pr);
+                }
+                if let Some((b, pr)) = probe_native_slicer_candidates(query_version, &hint) {
+                    return (Some(b), pr);
+                }
+            } else {
+                if let Some((b, pr)) = probe_native_slicer_candidates(query_version, &hint) {
+                    return (Some(b), pr);
+                }
+                if let Some((b, pr)) = probe_container_slicer_backend(&hint) {
+                    return (Some(b), pr);
+                }
+            }
         }
     }
 
-    SlicerProbeResult {
-        found: false,
-        path: None,
-        version: String::new(),
-        source: "not_found".to_string(),
-        install_hint: hint,
-    }
+    (
+        None,
+        SlicerProbeResult {
+            found: false,
+            backend: "none".to_string(),
+            path: None,
+            container_runtime: None,
+            container_image: None,
+            version: String::new(),
+            source: "not_found".to_string(),
+            install_hint: hint,
+        },
+    )
 }
 
-/// Fail-closed Bambu Studio CLI resolver. Never silently skips when missing, and never spawns
-/// `--help` unnecessarily just to verify the executable exists!
-pub fn require_bambu_slicer(explicit: Option<&Path>) -> Result<PathBuf, String> {
-    let probe = probe_bambu_slicer_inner(explicit, false);
-    if probe.found
-        && let Some(p) = probe.path
-    {
-        return Ok(p);
+/// Fail-closed slicer backend resolver (headless container or native CLI).
+pub fn require_slicer_backend(explicit: Option<&Path>) -> Result<SlicerBackend, String> {
+    let (backend, probe) = probe_slicer_backend_inner(explicit, false);
+    if let Some(b) = backend {
+        return Ok(b);
     }
     let detail = match probe.path {
         Some(p) => format!(
@@ -251,11 +818,20 @@ pub fn require_bambu_slicer(explicit: Option<&Path>) -> Result<PathBuf, String> 
             probe.install_hint
         ),
         None => format!(
-            "SLICER_NOT_FOUND: Bambu Studio CLI is required for Stage-2 G-code/roundtrip audit. {}",
-            probe.install_hint
+            "SLICER_NOT_FOUND: Bambu Studio slicer backend (headless container or native CLI) is required for Stage-2 G-code/roundtrip audit ({}). {}",
+            probe.source, probe.install_hint
         ),
     };
     Err(detail)
+}
+
+/// Fail-closed Bambu Studio CLI resolver. Never silently skips when missing, and never spawns
+/// `--help` unnecessarily just to verify the executable exists!
+pub fn require_bambu_slicer(explicit: Option<&Path>) -> Result<PathBuf, String> {
+    match require_slicer_backend(explicit)? {
+        SlicerBackend::Native(p) => Ok(p),
+        SlicerBackend::Container { runtime_bin, .. } => Ok(runtime_bin),
+    }
 }
 
 static BAMBU_VER_RE: OnceLock<Regex> = OnceLock::new();
@@ -673,6 +1249,7 @@ fn prepare_headless_home_dir(
 }
 
 const DEFAULT_SLICER_TIMEOUT_SECS: u64 = 180;
+const DEFAULT_EMULATED_CONTAINER_SLICER_TIMEOUT_SECS: u64 = 360;
 
 fn resolve_slicer_timeout() -> Duration {
     std::env::var("M3F_SLICER_TIMEOUT_SECS")
@@ -681,6 +1258,21 @@ fn resolve_slicer_timeout() -> Duration {
         .filter(|&s| s > 0)
         .map(Duration::from_secs)
         .unwrap_or_else(|| Duration::from_secs(DEFAULT_SLICER_TIMEOUT_SECS))
+}
+
+fn resolve_slicer_timeout_for(backend: &SlicerBackend) -> Duration {
+    if let Ok(raw) = std::env::var("M3F_SLICER_TIMEOUT_SECS")
+        && let Ok(secs) = raw.trim().parse::<u64>()
+        && secs > 0
+    {
+        return Duration::from_secs(secs);
+    }
+    match backend {
+        SlicerBackend::Container {
+            platform: Some(_), ..
+        } => Duration::from_secs(DEFAULT_EMULATED_CONTAINER_SLICER_TIMEOUT_SECS),
+        _ => Duration::from_secs(DEFAULT_SLICER_TIMEOUT_SECS),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -752,14 +1344,6 @@ fn build_headless_slicer_command(cli_path: &Path, workdir: &Path) -> Command {
 
 /// Run a headless Bambu Studio CLI command with a bounded timeout (`kill` + `wait` on expiry so no
 /// orphaned GUI/modal child ever survives) and post-failure macOS AppKit crash-marker scrubbing.
-fn run_headless_slicer_command(
-    cli_path: &Path,
-    workdir: &Path,
-    args: &[&str],
-) -> Result<Output, String> {
-    run_headless_slicer_command_with_timeout(cli_path, workdir, args, resolve_slicer_timeout())
-}
-
 fn run_headless_slicer_command_with_timeout(
     cli_path: &Path,
     workdir: &Path,
@@ -921,7 +1505,7 @@ pub fn audit_bambu_config_roundtrip(
     ignore_prefixes: &[&str],
     fail_on_dropped_keys: bool,
 ) -> Result<BambuConfigRoundtripReport, String> {
-    let cli_path = require_bambu_slicer(bambu_cli)?;
+    let backend = require_slicer_backend(bambu_cli)?;
     let abs_path = crate::io_util::canonicalize_clean(archive_path);
     let raw_in = crate::io_util::read_bounded_bytes(&abs_path, MAX_3MF_BYTES_DEFAULT)
         .map_err(|e| format!("failed to read 3MF {}: {e}", abs_path.display()))?;
@@ -939,21 +1523,13 @@ pub fn audit_bambu_config_roundtrip(
     let out_name = format!("roundtrip_p{plate_id}.3mf");
     let out_3mf = td.path().join(&out_name);
 
-    let plate_str = plate_id.to_string();
-    let td_str = td.path().to_string_lossy().into_owned();
-    let abs_str = abs_path.to_string_lossy().into_owned();
-    let output = run_headless_slicer_command(
-        &cli_path,
+    let output = backend.run_slice_export(
+        &abs_path,
+        plate_id,
         td.path(),
-        &[
-            "--slice",
-            &plate_str,
-            "--outputdir",
-            &td_str,
-            "--export-3mf",
-            &out_name,
-            &abs_str,
-        ],
+        &out_name,
+        None,
+        resolve_slicer_timeout_for(&backend),
     )?;
     let rc = output.status.code().unwrap_or(-1);
     if rc != 0 || !out_3mf.is_file() {
@@ -1009,7 +1585,7 @@ fn slice_and_audit_plate_with_roundtrip(
     plate_id: i32,
     pol: &BambuAuditPolicy,
     st: &BambuStaticAuditReport,
-    cli_path: &Path,
+    backend: &SlicerBackend,
     capture_roundtrip: bool,
     roundtrip_ignore_prefixes: &[&str],
 ) -> Result<(PlateGcodeMetrics, Option<BambuConfigRoundtripReport>), String> {
@@ -1133,23 +1709,13 @@ fn slice_and_audit_plate_with_roundtrip(
     let out_name = format!("sliced_plate_{plate_id}.3mf");
     let out_3mf = td.path().join(&out_name);
 
-    let plate_str = plate_id.to_string();
-    let td_str = td.path().to_string_lossy().into_owned();
-    let abs_str = abs_path.to_string_lossy().into_owned();
-    let output = run_headless_slicer_command(
-        cli_path,
+    let output = backend.run_slice_export(
+        abs_path,
+        plate_id,
         td.path(),
-        &[
-            "--slice",
-            &plate_str,
-            "--debug",
-            "2",
-            "--outputdir",
-            &td_str,
-            "--export-3mf",
-            &out_name,
-            &abs_str,
-        ],
+        &out_name,
+        Some("2"),
+        resolve_slicer_timeout_for(backend),
     )?;
     let rc = output.status.code().unwrap_or(-1);
     let stdout_s = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -1551,7 +2117,7 @@ pub fn audit_bambu_3mf_with_cli_ttl(
     ironing_scenario: &str,
     enclosure_state: Option<&str>,
 ) -> Result<BambuFullAuditReport, String> {
-    let cli_path = require_bambu_slicer(bambu_cli)?;
+    let backend = require_slicer_backend(bambu_cli)?;
     let default_pol = BambuAuditPolicy::default();
     let pol = policy.unwrap_or(&default_pol);
     let abs_path = crate::io_util::canonicalize_clean(archive_path);
@@ -1671,11 +2237,12 @@ pub fn audit_bambu_3mf_with_cli_ttl(
         .collect();
 
     let cache_keys = if cache_on && !plate_specs.is_empty() {
-        compute_all_plate_slice_cache_keys(
+        let slicer_id = backend.cache_identity();
+        compute_all_plate_slice_cache_keys_with_identity(
             &archive_raw,
             &plate_specs,
             &effective_pol,
-            &cli_path,
+            &slicer_id,
             DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
             ambient,
         )
@@ -1700,9 +2267,20 @@ pub fn audit_bambu_3mf_with_cli_ttl(
     }
 
     if !miss_tasks.is_empty() {
-        let auto_threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(2, 12))
-            .unwrap_or(2);
+        let auto_threads = match &backend {
+            // Cross-arch container slicing (e.g., linux/amd64 under Rosetta on Apple Silicon)
+            // already spawns multi-threaded libslic3r TBB workers inside each container;
+            // cap concurrent containers to avoid VM CPU/memory thrashing on dense 6+ plate jobs.
+            SlicerBackend::Container {
+                platform: Some(_), ..
+            } => 2,
+            SlicerBackend::Container { platform: None, .. } => std::thread::available_parallelism()
+                .map(|n| (n.get() / 4).clamp(2, 4))
+                .unwrap_or(2),
+            SlicerBackend::Native(_) => std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(2, 12))
+                .unwrap_or(2),
+        };
         let n_threads = if jobs == 1 || miss_tasks.len() == 1 {
             1
         } else if jobs == 0 {
@@ -1721,7 +2299,7 @@ pub fn audit_bambu_3mf_with_cli_ttl(
                 *pid,
                 &effective_pol,
                 &static_rep,
-                &cli_path,
+                &backend,
                 *cap_rt,
                 DEFAULT_ROUNDTRIP_IGNORE_PREFIXES,
             )?;
@@ -1731,7 +2309,7 @@ pub fn audit_bambu_3mf_with_cli_ttl(
             Ok((*pid, m, rt))
         };
 
-        let computed: Vec<(i32, PlateGcodeMetrics, Option<BambuConfigRoundtripReport>)> =
+        let mut computed: Vec<(i32, PlateGcodeMetrics, Option<BambuConfigRoundtripReport>)> =
             if n_threads <= 1 {
                 miss_tasks
                     .iter()
@@ -1749,6 +2327,27 @@ pub fn audit_bambu_3mf_with_cli_ttl(
                         .collect::<Result<Vec<_>, _>>()
                 })?
             };
+
+        // Under concurrent headless container slicing (e.g., dense 1.5M+ tri plates inside a Linux VM),
+        // an individual container can be OOM-killed (SIGKILL -> rc=137). Retry those plates serially
+        // once with full VM memory available before declaring failure.
+        if n_threads > 1 && matches!(backend, SlicerBackend::Container { .. }) {
+            let oom_pids: std::collections::BTreeSet<i32> = computed
+                .iter()
+                .filter(|(_, m, _)| m.slice_returncode == 137)
+                .map(|(pid, _, _)| *pid)
+                .collect();
+            if !oom_pids.is_empty() {
+                for task in &miss_tasks {
+                    if oom_pids.contains(&task.0) {
+                        let retried = run_one(task)?;
+                        if let Some(slot) = computed.iter_mut().find(|(p, _, _)| *p == task.0) {
+                            *slot = retried;
+                        }
+                    }
+                }
+            }
+        }
 
         for (pid, m, rt) in computed {
             results_by_pid.insert(pid, (m, rt));
@@ -1990,5 +2589,145 @@ mod tests {
         std::os::unix::fs::symlink(&bundle_exec, &sym_bin).unwrap();
         let sym_meta = detect_macos_app_bundle(&sym_bin).expect("detect symlinked bundle meta");
         assert_eq!(sym_meta, meta);
+    }
+
+    #[test]
+    fn container_slice_command_enforces_network_none_and_ro_dir_mount() {
+        let cmd = build_container_slice_command(
+            Path::new("/usr/local/bin/docker"),
+            Some("unix:///tmp/orbstack.sock"),
+            "m3f-bambu-slicer:latest",
+            Some("linux/amd64"),
+            "m3f-slice-42-1",
+            Path::new("/tmp/m3f-in-123"),
+            Path::new("/tmp/out_dir"),
+            5,
+            "sliced_plate_5.3mf",
+            Some("2"),
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "run",
+                "--rm",
+                "--network=none",
+                "--name",
+                "m3f-slice-42-1",
+                "--platform",
+                "linux/amd64",
+                "-v",
+                "/tmp/m3f-in-123:/in:ro",
+                "-v",
+                "/tmp/out_dir:/out:rw",
+                "-w",
+                "/out",
+                "m3f-bambu-slicer:latest",
+                "--slice",
+                "5",
+                "--debug",
+                "2",
+                "--outputdir",
+                "/out",
+                "--export-3mf",
+                "sliced_plate_5.3mf",
+                "/in/input.3mf",
+            ]
+        );
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|x| x.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&(
+            "DOCKER_HOST".to_string(),
+            Some("unix:///tmp/orbstack.sock".to_string()),
+        )));
+    }
+
+    #[test]
+    fn parses_docker_and_podman_image_inspect_json_labels() {
+        let docker_json = br#"{
+            "Id": "sha256:0e7a8a0ffa8b",
+            "Architecture": "amd64",
+            "Config": {
+                "Labels": {
+                    "org.opencontainers.image.version": "02.09.02.65"
+                }
+            }
+        }"#;
+        let (id, ver, plat) =
+            parse_container_image_inspect_json(docker_json, "m3f-bambu-slicer:latest").unwrap();
+        assert_eq!(id, "sha256:0e7a8a0ffa8b");
+        assert_eq!(ver, "02.09.02.65");
+        if std::env::consts::ARCH == "aarch64" {
+            assert_eq!(plat.as_deref(), Some("linux/amd64"));
+        }
+
+        // Podman array format + tag fallback when labels omit version
+        let podman_json = br#"[{"Id": "deadbeef", "Architecture": "arm64", "Labels": {}}]"#;
+        let (id2, ver2, plat2) =
+            parse_container_image_inspect_json(podman_json, "m3f-bambu-slicer:02.09.02.65")
+                .unwrap();
+        assert_eq!(id2, "deadbeef");
+        assert_eq!(ver2, "02.09.02.65");
+        assert_eq!(plat2, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn container_backend_timeout_invokes_rm_f_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let td = tempfile::tempdir().unwrap();
+        let fake_docker = td.path().join("fake_docker.sh");
+        let rm_marker = td.path().join("rm_invoked.txt");
+        let dummy_3mf = td.path().join("in.3mf");
+        std::fs::write(&dummy_3mf, b"PK").unwrap();
+        std::fs::write(
+            &fake_docker,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"rm\" ]; then\n  echo \"$*\" > \"{}\"\n  exit 0\nfi\nexec sleep 30\n",
+                rm_marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let backend = SlicerBackend::Container {
+            runtime_bin: fake_docker,
+            runtime_name: "docker".to_string(),
+            docker_host: None,
+            image: "m3f-bambu-slicer:latest".to_string(),
+            image_id: "sha256:abc123".to_string(),
+            version: "02.09.02.65".to_string(),
+            platform: None,
+        };
+        assert_eq!(backend.query_version(), "02.09.02.65");
+        assert_eq!(
+            backend.cache_identity(),
+            "container=m3f-bambu-slicer:latest|sha256:abc123"
+        );
+
+        let err = backend
+            .run_slice_export(
+                &dummy_3mf,
+                1,
+                td.path(),
+                "out.3mf",
+                None,
+                Duration::from_millis(180),
+            )
+            .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        let rm_args = std::fs::read_to_string(&rm_marker).expect("rm -f cleanup marker");
+        assert!(rm_args.contains("rm -f m3f-slice-"), "{rm_args}");
     }
 }

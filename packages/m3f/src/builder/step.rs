@@ -14,13 +14,19 @@ use std::path::Path;
 use monstertruck_assembly::assy::{EdgeEntity, NodeEntity};
 use monstertruck_core::cgmath64::Transform as _;
 use monstertruck_io::step::load::convert::{
-    AssembleEntity, ProductEntity, StepCompressedTrimmedShell,
+    AssembleEntity, ProductEntity, StepCompressedShell, StepCompressedTrimmedShell,
+};
+use monstertruck_io::step::load::step_geometry::{
+    Conic2D, Conic3D, Curve2D, Curve3D, ElementarySurface, Line, Processor, StepParameterCurve,
+    Surface, TrimmedCurve, UnitHyperbola, UnitParabola,
 };
 use monstertruck_io::step::load::step_p21::ast::Name;
 use monstertruck_io::step::load::step_p21::tables::PlaceHolder;
 use monstertruck_io::step::load::{LossCategory, Table};
 use monstertruck_meshing::prelude::*;
-use monstertruck_topology::compress::CompressedShell;
+use monstertruck_topology::compress::{
+    CompressedEdge, CompressedEdgeIndex, CompressedFace, CompressedShell,
+};
 
 use crate::archive::mesh_3mf::{MeshData, check_mesh_manifold_and_oriented};
 use crate::builder::stl::soup_to_indexed_mesh;
@@ -29,7 +35,7 @@ use crate::io_util::read_bounded_bytes;
 
 const MAX_STEP_FILE_BYTES: usize = 128 * 1024 * 1024;
 pub const DEFAULT_STEP_DEFLECTION_MM: f64 = 0.025;
-const MAX_PATCH_LOOP_VERTS: usize = 256;
+const MAX_PATCH_LOOP_VERTS: usize = 1024;
 
 /// Detect the STEP file's declared length unit and return the multiplier to convert
 /// coordinates into millimeters (`mm`).
@@ -104,26 +110,274 @@ fn trimmed_shell_bounding_box(shell: &StepCompressedTrimmedShell) -> BoundingBox
 
 type MeshedCShell = CompressedShell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
 
-/// Tessellate a trimmed STEP shell preserving exact 2D pcurves (`triangulation`).
-/// Only retries small shells with `robust_triangulation` when faces dropped to `None`,
-/// keeping large assemblies fast and shared-edge consistent.
-fn tessellate_trimmed_shell(shell: &StepCompressedTrimmedShell, tol: f64) -> MeshedCShell {
-    let primary = shell.triangulation(tol);
-    let dropped_primary = primary.faces.iter().filter(|f| f.surface.is_none()).count();
-    if dropped_primary == 0 || shell.faces.len() > 250 {
-        return primary;
+/// Compute the exact 3D apex point of a STEP `ConicalSurface` (`r(u) = 0`), if non-degenerate.
+fn conical_surface_apex(surface: &Surface) -> Option<Point3> {
+    let Surface::ElementarySurface(ElementarySurface::ConicalSurface(proc)) = surface else {
+        return None;
+    };
+    let rev = proc.entity();
+    // On `RevolutionSurface`, the periodic revolution angle `v` satisfies `subs(u, 2π) == subs(u, 0)`
+    // while the linear generator `u` moves monotonically. Check periodicity directly so small-radius
+    // holes (`2r < sqrt(2)*π`) are never misclassified.
+    let a0 = rev.subs(0.0, 0.0);
+    let v_is_angle = a0.distance(rev.subs(0.0, 2.0 * std::f64::consts::PI)) <= 1e-6;
+    let (ca, cb, ra, rb) = if v_is_angle {
+        let a_pi = rev.subs(0.0, std::f64::consts::PI);
+        let b0 = rev.subs(1.0, 0.0);
+        let b_pi = rev.subs(1.0, std::f64::consts::PI);
+        let ca = Point3::from_vec((a0.to_vec() + a_pi.to_vec()) * 0.5);
+        let cb = Point3::from_vec((b0.to_vec() + b_pi.to_vec()) * 0.5);
+        (ca, cb, a0.distance(a_pi) * 0.5, b0.distance(b_pi) * 0.5)
+    } else {
+        let a_pi = rev.subs(std::f64::consts::PI, 0.0);
+        let b0 = rev.subs(0.0, 1.0);
+        let b_pi = rev.subs(std::f64::consts::PI, 1.0);
+        let ca = Point3::from_vec((a0.to_vec() + a_pi.to_vec()) * 0.5);
+        let cb = Point3::from_vec((b0.to_vec() + b_pi.to_vec()) * 0.5);
+        (ca, cb, a0.distance(a_pi) * 0.5, b0.distance(b_pi) * 0.5)
+    };
+    let dr = rb - ra;
+    if !dr.is_finite() || dr.abs() <= 1e-12 {
+        return None;
     }
-    let fallback = shell.robust_triangulation(tol);
-    let dropped_fallback = fallback
+    let u_apex = -ra / dr;
+    if !u_apex.is_finite() {
+        return None;
+    }
+    let apex_local = ca + (cb - ca) * u_apex;
+    let apex_world = proc.transform().transform_point(apex_local);
+    if apex_world.x.is_finite() && apex_world.y.is_finite() && apex_world.z.is_finite() {
+        Some(apex_world)
+    } else {
+        None
+    }
+}
+
+struct ConicalApexFaceSpec {
+    boundaries: Vec<Vec<CompressedEdgeIndex>>,
+    orientation: bool,
+    apex: Point3,
+    rim_edges: Vec<(usize, bool)>,
+}
+
+/// Detect whether a STEP face is a conical apex cap (a `ConicalSurface` whose single boundary
+/// wire meets the cone's singular `r = 0` apex vertex, such as a blind drill-point cone or
+/// pointed chamfer tip). `monstertruck-meshing` can stall or emit the wrong cone nappe at the
+/// `r = 0` UV singularity, whereas a cone is an exact ruled surface whose exact tessellation
+/// from its shared rim edge polylines to `apex` is a zero-deviation triangle fan.
+fn detect_conical_apex_face(
+    surface: &Surface,
+    orientation: bool,
+    wire_edges: &[(usize, bool)],
+    edges_vertices: &[(usize, usize)],
+    vertices: &[Point3],
+    boundaries_plain: Vec<Vec<CompressedEdgeIndex>>,
+) -> Option<ConicalApexFaceSpec> {
+    let apex = conical_surface_apex(surface)?;
+    let apex_tol = 1e-3;
+    let mut has_apex_edge = false;
+    let mut rim_edges: Vec<(usize, bool)> = Vec::new();
+    for &(eidx, eorient) in wire_edges {
+        let &(v0, v1) = edges_vertices.get(eidx)?;
+        let (&p0, &p1) = (vertices.get(v0)?, vertices.get(v1)?);
+        let d0 = p0.distance(apex);
+        let d1 = p1.distance(apex);
+        if d0 <= apex_tol && d1 <= apex_tol {
+            // Degenerate zero-length apex edge — skip
+            has_apex_edge = true;
+            continue;
+        }
+        if d0 <= apex_tol || d1 <= apex_tol {
+            has_apex_edge = true;
+        } else {
+            rim_edges.push((eidx, eorient));
+        }
+    }
+    if has_apex_edge && !rim_edges.is_empty() {
+        Some(ConicalApexFaceSpec {
+            boundaries: boundaries_plain,
+            orientation,
+            apex,
+            rim_edges,
+        })
+    } else {
+        None
+    }
+}
+
+/// Build an exact zero-deviation ruled-surface triangle fan `PolygonMesh` for a conical apex
+/// face using the already-tessellated shared edge polylines in `meshed.edges`.
+fn build_conical_apex_fan_mesh(
+    spec: &ConicalApexFaceSpec,
+    meshed_edges: &[CompressedEdge<PolylineCurve<Point3>>],
+) -> Option<PolygonMesh> {
+    let mut positions: Vec<Point3> = vec![spec.apex];
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for &(eidx, eorient) in &spec.rim_edges {
+        let edge = meshed_edges.get(eidx)?;
+        let pts: &[Point3] = &edge.curve.0;
+        if pts.len() < 2 {
+            continue;
+        }
+        let start_idx = positions.len();
+        if eorient {
+            positions.extend_from_slice(pts);
+        } else {
+            positions.extend(pts.iter().rev().copied());
+        }
+        let n = pts.len();
+        for i in 0..(n - 1) {
+            // Boundary edge runs `start_idx + i -> start_idx + i + 1`, matching wire orientation;
+            // `tessellate_shells_to_soup` applies `face.orientation` uniformly to all faces.
+            tris.push([start_idx + i, start_idx + i + 1, 0]);
+        }
+    }
+    if tris.is_empty() {
+        return None;
+    }
+    Some(PolygonMesh::new(
+        StandardAttributes {
+            positions,
+            ..Default::default()
+        },
+        Faces::from_iter(tris),
+    ))
+}
+
+/// Tessellate a trimmed STEP shell preserving exact 2D pcurves (`triangulation`), while
+/// bypassing `r = 0` conical apex cap singularities via exact ruled-surface triangle fans.
+fn tessellate_trimmed_shell(shell: &StepCompressedTrimmedShell, tol: f64) -> MeshedCShell {
+    let edge_verts: Vec<(usize, usize)> = shell.edges.iter().map(|e| e.vertices).collect();
+    let vertices: &[Point3] = &shell.vertices;
+    let mut apex_specs: Vec<ConicalApexFaceSpec> = Vec::new();
+    let mut kept_faces = Vec::with_capacity(shell.faces.len());
+    for face in &shell.faces {
+        if face.boundaries.len() == 1 {
+            let wire_pairs: Vec<(usize, bool)> = face.boundaries[0]
+                .iter()
+                .map(|eu| (eu.index, eu.orientation))
+                .collect();
+            let plain_bounds = vec![
+                face.boundaries[0]
+                    .iter()
+                    .map(|eu| CompressedEdgeIndex {
+                        index: eu.index,
+                        orientation: eu.orientation,
+                    })
+                    .collect(),
+            ];
+            if let Some(spec) = detect_conical_apex_face(
+                &face.surface,
+                face.orientation,
+                &wire_pairs,
+                &edge_verts,
+                vertices,
+                plain_bounds,
+            ) {
+                apex_specs.push(spec);
+                continue;
+            }
+        }
+        kept_faces.push(face.clone());
+    }
+
+    let run_tess = |sh: &StepCompressedTrimmedShell| -> MeshedCShell {
+        let primary = sh.triangulation(tol);
+        let dropped_primary = primary.faces.iter().filter(|f| f.surface.is_none()).count();
+        if dropped_primary == 0 || sh.faces.len() > 120 {
+            return primary;
+        }
+        let fallback = sh.robust_triangulation(tol);
+        let dropped_fallback = fallback
+            .faces
+            .iter()
+            .filter(|f| f.surface.is_none())
+            .count();
+        if dropped_fallback < dropped_primary {
+            fallback
+        } else {
+            primary
+        }
+    };
+
+    let mut meshed = if apex_specs.is_empty() {
+        run_tess(shell)
+    } else {
+        let mut filtered = shell.clone();
+        filtered.faces = kept_faces;
+        run_tess(&filtered)
+    };
+    for spec in &apex_specs {
+        let fan = build_conical_apex_fan_mesh(spec, &meshed.edges);
+        meshed.faces.push(CompressedFace {
+            boundaries: spec.boundaries.clone(),
+            orientation: spec.orientation,
+            surface: fan,
+        });
+    }
+    meshed
+}
+
+/// Tessellate a 3D-curve `StepCompressedShell` while bypassing `r = 0` conical apex cap
+/// singularities via exact ruled-surface triangle fans.
+fn tessellate_3d_shell_candidates(shell: &StepCompressedShell, tol: f64) -> Vec<MeshedCShell> {
+    let edge_verts: Vec<(usize, usize)> = shell.edges.iter().map(|e| e.vertices).collect();
+    let vertices: &[Point3] = &shell.vertices;
+    let mut apex_specs: Vec<ConicalApexFaceSpec> = Vec::new();
+    let mut kept_faces = Vec::with_capacity(shell.faces.len());
+    for face in &shell.faces {
+        if face.boundaries.len() == 1 {
+            let wire_pairs: Vec<(usize, bool)> = face.boundaries[0]
+                .iter()
+                .map(|eu| (eu.index, eu.orientation))
+                .collect();
+            if let Some(spec) = detect_conical_apex_face(
+                &face.surface,
+                face.orientation,
+                &wire_pairs,
+                &edge_verts,
+                vertices,
+                face.boundaries.clone(),
+            ) {
+                apex_specs.push(spec);
+                continue;
+            }
+        }
+        kept_faces.push(face.clone());
+    }
+
+    let mut filtered;
+    let work_shell: &StepCompressedShell = if apex_specs.is_empty() {
+        shell
+    } else {
+        filtered = shell.clone();
+        filtered.faces = kept_faces;
+        filtered.face_stable_ids = None;
+        &filtered
+    };
+
+    let mut candidates = vec![work_shell.triangulation(tol)];
+    let d0 = candidates[0]
         .faces
         .iter()
         .filter(|f| f.surface.is_none())
         .count();
-    if dropped_fallback < dropped_primary {
-        fallback
-    } else {
-        primary
+    if d0 > 0 && work_shell.faces.len() <= 120 {
+        candidates.push(work_shell.robust_triangulation(tol));
     }
+    if !apex_specs.is_empty() {
+        for meshed in &mut candidates {
+            for spec in &apex_specs {
+                let fan = build_conical_apex_fan_mesh(spec, &meshed.edges);
+                meshed.faces.push(CompressedFace {
+                    boundaries: spec.boundaries.clone(),
+                    orientation: spec.orientation,
+                    surface: fan,
+                });
+            }
+        }
+    }
+    candidates
 }
 
 /// Check whether a meshed shell has any face whose tessellated vertices explode
@@ -158,121 +412,807 @@ fn meshed_shell_has_uv_explosion(meshed: &MeshedCShell, brep_bdd: &BoundingBox<P
     false
 }
 
-/// Tessellate a single STEP shell ID using exact 2D pcurves first, automatically falling
-/// back to 3D-curve shell tessellation (`to_compressed_shell_reported`) if trimmed UV
-/// evaluation explodes outside the B-rep bounding box or drops more faces.
+/// Find the parameter `t` in `[tmin, tmax]` on `curve` minimizing squared 3D distance to `target`
+/// via dense multi-start sampling + golden-section refinement + guarded Newton polish.
+fn find_curve_param_for_point<C>(curve: &C, target: Point3) -> Option<(f64, f64)>
+where
+    C: ParametricCurve3D + BoundedCurve + SearchNearestParameter<CurveParameter, Point = Point3>,
+{
+    let (tmin, tmax) = curve.range_tuple();
+    if !tmin.is_finite() || !tmax.is_finite() || tmax <= tmin + 1e-12 {
+        return None;
+    }
+    const N_SAMPLES: usize = 64;
+    let mut best_i = 0usize;
+    let mut best_t = tmin;
+    let mut best_d2 = f64::INFINITY;
+    for i in 0..=N_SAMPLES {
+        let t = tmin + (tmax - tmin) * (i as f64) / (N_SAMPLES as f64);
+        let p = curve.subs(t);
+        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+            continue;
+        }
+        let d2 = p.distance2(target);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_t = t;
+            best_i = i;
+        }
+    }
+    if !best_d2.is_finite() {
+        return None;
+    }
+
+    // Golden-section refinement on the best local bracket [lo, hi]
+    let step = (tmax - tmin) / (N_SAMPLES as f64);
+    let mut lo = (tmin + (best_i.saturating_sub(1) as f64) * step).max(tmin);
+    let mut hi = (tmin + ((best_i + 1).min(N_SAMPLES) as f64) * step).min(tmax);
+    const INV_PHI: f64 = 0.618_033_988_749_894_9;
+    let mut c = hi - (hi - lo) * INV_PHI;
+    let mut d = lo + (hi - lo) * INV_PHI;
+    let mut fc = curve.subs(c).distance2(target);
+    let mut fd = curve.subs(d).distance2(target);
+    for _ in 0..28 {
+        if fc < fd {
+            hi = d;
+            d = c;
+            fd = fc;
+            c = hi - (hi - lo) * INV_PHI;
+            fc = curve.subs(c).distance2(target);
+        } else {
+            lo = c;
+            c = d;
+            fc = fd;
+            d = lo + (hi - lo) * INV_PHI;
+            fd = curve.subs(d).distance2(target);
+        }
+    }
+    let mid = 0.5 * (lo + hi);
+    let fmid = curve.subs(mid).distance2(target);
+    if fmid < best_d2 {
+        best_d2 = fmid;
+        best_t = mid;
+    }
+
+    // Guarded Newton polish (only accepted if strictly within domain and closer)
+    if let Some(tn) = curve.search_nearest_parameter(target, Some(best_t), 40)
+        && tn.is_finite()
+        && tn >= tmin
+        && tn <= tmax
+    {
+        let pn = curve.subs(tn);
+        if pn.x.is_finite() && pn.y.is_finite() && pn.z.is_finite() {
+            let dn2 = pn.distance2(target);
+            if dn2 < best_d2 {
+                best_d2 = dn2;
+                best_t = tn;
+            }
+        }
+    }
+
+    Some((best_t, best_d2.sqrt()))
+}
+
+/// Cut a bounded curve cleanly to `[t_lo, t_hi]` even if `cut()` reparameterizes the curve's
+/// domain (e.g., `Line` resets to `[0, 1]`).
+fn cut_bounded_curve_interval<C: BoundedCurve + Cut + Clone>(
+    curve: &C,
+    t_lo: f64,
+    t_hi: f64,
+    tmin: f64,
+    tmax: f64,
+) -> C {
+    let eps = (tmax - tmin) * 1e-7 + 1e-10;
+    let mut trimmed = curve.clone();
+    if t_hi < tmax - eps {
+        let _ = trimmed.cut(t_hi);
+    }
+    if t_lo > tmin + eps {
+        let (new_min, new_max) = trimmed.range_tuple();
+        // If `cut(t_hi)` preserved the knot domain, `t_lo` is unchanged; if it reset to [0, 1],
+        // map `t_lo` linearly from [tmin, t_hi] into [new_min, new_max].
+        let eff_lo = if (new_max - t_hi).abs() <= (tmax - tmin) * 1e-5 + 1e-7
+            && (new_min - tmin).abs() <= (tmax - tmin) * 1e-5 + 1e-7
+        {
+            t_lo
+        } else {
+            let frac = ((t_lo - tmin) / (t_hi - tmin).max(1e-15)).clamp(0.0, 1.0);
+            new_min + (new_max - new_min) * frac
+        };
+        let new_eps = (new_max - new_min) * 1e-7 + 1e-10;
+        if eff_lo > new_min + new_eps && eff_lo < new_max - new_eps {
+            trimmed = trimmed.cut(eff_lo);
+        }
+    }
+    trimmed
+}
+
+/// Trim an untrimmed STEP `Curve3D` (notably `B_SPLINE_CURVE` / `NURBS` shared across multiple
+/// split OCCT `EDGE_CURVE` entities, which `monstertruck-io` leaves untrimmed over the parent
+/// knot vector) strictly to its topological `(v0, v1)` vertex endpoints.
+fn trim_curve3d_to_endpoints(curve: &mut Curve3D, v0: Point3, v1: Point3) -> bool {
+    // For SurfaceCurve3D, trim only its 3D leader curve so we never mis-cut associated pcurves
+    // using the 3D leader's parameter domain.
+    if let Curve3D::SurfaceCurve(sc) = curve {
+        return trim_curve3d_to_endpoints(sc.leader_mut(), v0, v1);
+    }
+    // Do not collapse closed loop edges (v0 == v1)
+    let chord = v0.distance(v1);
+    if !chord.is_finite() || chord <= 1e-5 {
+        return false;
+    }
+    let cur_err = curve.front().distance(v0).max(curve.back().distance(v1));
+    if cur_err <= 1e-4 {
+        return false;
+    }
+    // Check if curve is simply reversed
+    let rev_err = curve.front().distance(v1).max(curve.back().distance(v0));
+    if rev_err <= 1e-4 {
+        curve.invert();
+        return true;
+    }
+    if let Curve3D::Line(_) = curve {
+        *curve = Curve3D::Line(Line(v0, v1));
+        return true;
+    }
+    // Analytically repair two upstream `monstertruck-io 0.4.3` conic bugs in `topology.rs`:
+    // 1. `Conic::Hyperbola` copies `if v <= u + TOLERANCE { v += 2.0 * PI; }` from Circle onto
+    //    non-periodic `UnitHyperbola` `(cosh(t), sinh(t), 0)`, exploding descending arcs by ~535x.
+    // 2. `Conic::Parabola` builds the exact `UnitParabola` transform (`position * scale(focal_dist)`)
+    //    but copy-pastes `UnitHyperbola` and emits `Conic3D::Hyperbola` instead of `Conic3D::Parabola`.
+    if let Curve3D::Conic(Conic3D::Hyperbola(proc)) = curve {
+        let mat = *proc.transform();
+        if let Some(inv_mat) = mat.invert() {
+            let p_loc = inv_mat.transform_point(v0);
+            let q_loc = inv_mat.transform_point(v1);
+            if p_loc.y.is_finite() && q_loc.y.is_finite() {
+                let accept_tol = (chord * 0.05).clamp(0.01, 0.25);
+                let mut best_cand: Option<(f64, Curve3D)> = None;
+
+                // Candidate 1: exact `UnitHyperbola` `(cosh(t), sinh(t), 0)`
+                let uh = p_loc.y.asinh();
+                let vh = q_loc.y.asinh();
+                let (lo_h, hi_h, inv_h) = if uh <= vh {
+                    (uh, vh, false)
+                } else {
+                    (vh, uh, true)
+                };
+                if (hi_h - lo_h).abs() > 1e-12 {
+                    let mut rebuilt = Processor::new(TrimmedCurve::new(
+                        UnitHyperbola::<Point3>::new(),
+                        (lo_h, hi_h),
+                    ));
+                    rebuilt.transform_by(mat);
+                    if inv_h {
+                        rebuilt.invert();
+                    }
+                    let err_h = rebuilt
+                        .front()
+                        .distance(v0)
+                        .max(rebuilt.back().distance(v1));
+                    if err_h.is_finite() && err_h <= accept_tol && err_h < cur_err {
+                        best_cand = Some((err_h, Curve3D::Conic(Conic3D::Hyperbola(rebuilt))));
+                    }
+                }
+
+                // Candidate 2: exact `UnitParabola` `(t^2, 2t, 0)`
+                let up = p_loc.y * 0.5;
+                let vp = q_loc.y * 0.5;
+                let (lo_p, hi_p, inv_p) = if up <= vp {
+                    (up, vp, false)
+                } else {
+                    (vp, up, true)
+                };
+                if (hi_p - lo_p).abs() > 1e-12 {
+                    let mut rebuilt = Processor::new(TrimmedCurve::new(
+                        UnitParabola::<Point3>::new(),
+                        (lo_p, hi_p),
+                    ));
+                    rebuilt.transform_by(mat);
+                    if inv_p {
+                        rebuilt.invert();
+                    }
+                    let err_p = rebuilt
+                        .front()
+                        .distance(v0)
+                        .max(rebuilt.back().distance(v1));
+                    if err_p.is_finite()
+                        && err_p <= accept_tol
+                        && err_p < cur_err
+                        && best_cand.as_ref().is_none_or(|(best_e, _)| err_p < *best_e)
+                    {
+                        best_cand = Some((err_p, Curve3D::Conic(Conic3D::Parabola(rebuilt))));
+                    }
+                }
+
+                if let Some((_, fixed)) = best_cand {
+                    *curve = fixed;
+                    return true;
+                }
+            }
+        }
+    }
+
+    let (tmin, tmax) = curve.range_tuple();
+    if !tmin.is_finite() || !tmax.is_finite() || tmax <= tmin + 1e-12 {
+        return false;
+    }
+    let Some((t0, d0)) = find_curve_param_for_point(curve, v0) else {
+        return false;
+    };
+    let Some((t1, d1)) = find_curve_param_for_point(curve, v1) else {
+        return false;
+    };
+    let new_err = d0.max(d1);
+    let accept_tol = (chord * 0.05).clamp(0.01, 0.25);
+    if new_err > accept_tol || new_err >= cur_err * 0.5 {
+        return false;
+    }
+    let eps = (tmax - tmin) * 1e-7 + 1e-10;
+    if (t1 - t0).abs() <= eps {
+        return false;
+    }
+    let (t_lo, t_hi, need_invert) = if t0 < t1 {
+        (t0, t1, false)
+    } else {
+        (t1, t0, true)
+    };
+    let mut trimmed = cut_bounded_curve_interval(curve, t_lo, t_hi, tmin, tmax);
+    if need_invert {
+        trimmed.invert();
+    }
+    let check_err = trimmed
+        .front()
+        .distance(v0)
+        .max(trimmed.back().distance(v1));
+    if check_err.is_finite() && check_err <= accept_tol && check_err < cur_err {
+        *curve = trimmed;
+        true
+    } else {
+        false
+    }
+}
+
+/// Find scalar `s` along an infinite 2D UV line `uv(s) = a + s * (b - a)` on `surface`
+/// minimizing `|surface.subs(uv(s)) - target|`. Stays strictly on the exact seam/line branch.
+fn find_uv_line_param_for_point(
+    surface: &monstertruck_io::step::load::step_geometry::Surface,
+    a: Point2,
+    d: Vector2,
+    target: Point3,
+) -> Option<(f64, f64)> {
+    let d_len = (d.x * d.x + d.y * d.y).sqrt();
+    if !d_len.is_finite() || d_len <= 1e-12 {
+        return None;
+    }
+    let eval_d2 = |s: f64| -> f64 {
+        let p = surface.subs(a.x + s * d.x, a.y + s * d.y);
+        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+            p.distance2(target)
+        } else {
+            f64::INFINITY
+        }
+    };
+    let p0 = surface.subs(a.x, a.y);
+    let p1 = surface.subs(a.x + d.x, a.y + d.y);
+    if !p0.x.is_finite() || !p1.x.is_finite() {
+        return None;
+    }
+    let step_3d = p1.distance(p0);
+    // Analytical initial guess from 3D projection onto tangent chord (exact in 1 step for cylinders/cones/planes!)
+    let mut seeds: Vec<f64> = vec![0.0, 1.0];
+    if step_3d > 1e-9 {
+        let dir3 = p1 - p0;
+        let s_lin = (target - p0).dot(dir3) / (step_3d * step_3d);
+        if s_lin.is_finite() {
+            seeds.push(s_lin);
+        }
+    }
+    let dist_est = p0.distance(target);
+    let span = (dist_est / step_3d.max(1e-3) * 2.5 + 8.0).clamp(4.0, 1e5);
+    const N_SCAN: usize = 64;
+    for i in 0..=N_SCAN {
+        let s = -span + 2.0 * span * (i as f64) / (N_SCAN as f64);
+        seeds.push(s);
+    }
+
+    let mut best_s = 0.0;
+    let mut best_d2 = f64::INFINITY;
+    for &s in &seeds {
+        let d2 = eval_d2(s);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_s = s;
+        }
+    }
+    if !best_d2.is_finite() {
+        return None;
+    }
+
+    // Local golden-section polish around best_s at two shrinking scales
+    let init_rad = (2.0 * span / (N_SCAN as f64)).max(1.0);
+    for rad in [init_rad, init_rad * 1e-4] {
+        let mut lo = best_s - rad;
+        let mut hi = best_s + rad;
+        const INV_PHI: f64 = 0.618_033_988_749_894_9;
+        let mut c = hi - (hi - lo) * INV_PHI;
+        let mut e = lo + (hi - lo) * INV_PHI;
+        let mut fc = eval_d2(c);
+        let mut fe = eval_d2(e);
+        for _ in 0..32 {
+            if fc < fe {
+                hi = e;
+                e = c;
+                fe = fc;
+                c = hi - (hi - lo) * INV_PHI;
+                fc = eval_d2(c);
+            } else {
+                lo = c;
+                c = e;
+                fc = fe;
+                e = lo + (hi - lo) * INV_PHI;
+                fe = eval_d2(e);
+            }
+        }
+        let mid = 0.5 * (lo + hi);
+        let fmid = eval_d2(mid);
+        if fmid < best_d2 {
+            best_d2 = fmid;
+            best_s = mid;
+        }
+    }
+    Some((best_s, best_d2.sqrt()))
+}
+
+/// Independently trim/extend a face-local 2D `StepParameterCurve` to its topological
+/// `(p_start, p_end)` 3D endpoints. Handles untrimmed STEP `PCURVE` 2D `LINE`s (which
+/// `monstertruck-io` imports as unit-length `[0, 1]` segments) as well as untrimmed 2D B-splines.
+fn trim_pcurve_to_endpoints(
+    pcurve: &mut StepParameterCurve,
+    p_start: Point3,
+    p_end: Point3,
+    edge_mid_ref: Option<Point3>,
+) -> bool {
+    let chord = p_start.distance(p_end);
+    if !chord.is_finite() || chord <= 1e-5 {
+        return true;
+    }
+    let cur_err = pcurve
+        .front()
+        .distance(p_start)
+        .max(pcurve.back().distance(p_end));
+    let accept_tol = (chord * 0.05).clamp(0.01, 0.25);
+    if cur_err <= 1e-4 {
+        return true;
+    }
+    let rev_err = pcurve
+        .front()
+        .distance(p_end)
+        .max(pcurve.back().distance(p_start));
+    if rev_err <= 1e-4 {
+        pcurve.invert();
+        return true;
+    }
+
+    // Special exact path for 2D UV `LINE`: extend or trim along the infinite UV ray `a + s*(b-a)`
+    if let Curve2D::Line(line2d) = pcurve.curve().as_ref() {
+        let a = line2d.0;
+        let b = line2d.1;
+        let d = b - a;
+        let surface = pcurve.surface().as_ref();
+        if let (Some((s0, d0)), Some((s1, d1))) = (
+            find_uv_line_param_for_point(surface, a, d, p_start),
+            find_uv_line_param_for_point(surface, a, d, p_end),
+        ) && d0.max(d1) <= accept_tol
+            && (s1 - s0).abs() > 1e-9
+        {
+            let uv0 = Point2::new(a.x + s0 * d.x, a.y + s0 * d.y);
+            let uv1 = Point2::new(a.x + s1 * d.x, a.y + s1 * d.y);
+            let mid_ok = match edge_mid_ref {
+                Some(mid_ref) => {
+                    let uvm = Point2::new(0.5 * (uv0.x + uv1.x), 0.5 * (uv0.y + uv1.y));
+                    let pm = surface.subs(uvm.x, uvm.y);
+                    pm.x.is_finite() && pm.distance(mid_ref) <= (chord * 0.25).max(0.15)
+                }
+                None => true,
+            };
+            if mid_ok {
+                *pcurve = StepParameterCurve::new(
+                    Box::new(Curve2D::Line(Line(uv0, uv1))),
+                    pcurve.surface().clone(),
+                );
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Repair 2D `Conic2D::Hyperbola` mis-parsed from STEP `PARABOLA` (or reversed hyperbola)
+    if let Curve2D::Conic(Conic2D::Hyperbola(proc)) = pcurve.curve().as_ref() {
+        let mat = *proc.transform();
+        let surface = pcurve.surface().as_ref();
+        if let (Some(inv_mat), Some((u0, v0)), Some((u1, v1))) = (
+            mat.invert(),
+            surface.search_nearest_parameter(p_start, None, 100),
+            surface.search_nearest_parameter(p_end, None, 100),
+        ) {
+            let p_loc = inv_mat.transform_point(Point2::new(u0, v0));
+            let q_loc = inv_mat.transform_point(Point2::new(u1, v1));
+            if p_loc.y.is_finite() && q_loc.y.is_finite() {
+                let mut best_2d: Option<(f64, StepParameterCurve)> = None;
+                let try_2d = |cand: Curve2D, best: &mut Option<(f64, StepParameterCurve)>| {
+                    let pc = StepParameterCurve::new(Box::new(cand), pcurve.surface().clone());
+                    let err = pc.front().distance(p_start).max(pc.back().distance(p_end));
+                    let mid_ok = match edge_mid_ref {
+                        Some(mid_ref) => {
+                            let (a, b) = pc.range_tuple();
+                            let pm = pc.subs(0.5 * (a + b));
+                            pm.x.is_finite() && pm.distance(mid_ref) <= (chord * 0.25).max(0.15)
+                        }
+                        None => true,
+                    };
+                    if err.is_finite()
+                        && err <= accept_tol
+                        && mid_ok
+                        && best.as_ref().is_none_or(|(be, _)| err < *be)
+                    {
+                        *best = Some((err, pc));
+                    }
+                };
+
+                let uh = p_loc.y.asinh();
+                let vh = q_loc.y.asinh();
+                let (lo_h, hi_h, inv_h) = if uh <= vh {
+                    (uh, vh, false)
+                } else {
+                    (vh, uh, true)
+                };
+                if (hi_h - lo_h).abs() > 1e-12 {
+                    let mut rebuilt = Processor::new(TrimmedCurve::new(
+                        UnitHyperbola::<Point2>::new(),
+                        (lo_h, hi_h),
+                    ));
+                    rebuilt.transform_by(mat);
+                    if inv_h {
+                        rebuilt.invert();
+                    }
+                    try_2d(Curve2D::Conic(Conic2D::Hyperbola(rebuilt)), &mut best_2d);
+                }
+
+                let up = p_loc.y * 0.5;
+                let vp = q_loc.y * 0.5;
+                let (lo_p, hi_p, inv_p) = if up <= vp {
+                    (up, vp, false)
+                } else {
+                    (vp, up, true)
+                };
+                if (hi_p - lo_p).abs() > 1e-12 {
+                    let mut rebuilt = Processor::new(TrimmedCurve::new(
+                        UnitParabola::<Point2>::new(),
+                        (lo_p, hi_p),
+                    ));
+                    rebuilt.transform_by(mat);
+                    if inv_p {
+                        rebuilt.invert();
+                    }
+                    try_2d(Curve2D::Conic(Conic2D::Parabola(rebuilt)), &mut best_2d);
+                }
+
+                if let Some((_, fixed_pc)) = best_2d {
+                    *pcurve = fixed_pc;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    let (tmin, tmax) = pcurve.range_tuple();
+    if !tmin.is_finite() || !tmax.is_finite() || tmax <= tmin + 1e-12 {
+        return false;
+    }
+    let Some((t0, d0)) = find_curve_param_for_point(pcurve, p_start) else {
+        return false;
+    };
+    let Some((t1, d1)) = find_curve_param_for_point(pcurve, p_end) else {
+        return false;
+    };
+    let eps = (tmax - tmin) * 1e-7 + 1e-10;
+    if d0.max(d1) > accept_tol || (t1 - t0).abs() <= eps {
+        return false;
+    }
+    let (t_lo, t_hi, need_invert) = if t0 < t1 {
+        (t0, t1, false)
+    } else {
+        (t1, t0, true)
+    };
+    let mut trimmed = cut_bounded_curve_interval(pcurve, t_lo, t_hi, tmin, tmax);
+    if need_invert {
+        trimmed.invert();
+    }
+    let check_err = trimmed
+        .front()
+        .distance(p_start)
+        .max(trimmed.back().distance(p_end));
+    if !check_err.is_finite() || check_err > accept_tol {
+        return false;
+    }
+    if let Some(mid_ref) = edge_mid_ref {
+        let (a, b) = trimmed.range_tuple();
+        let mid_pc = trimmed.subs(0.5 * (a + b));
+        if !mid_pc.x.is_finite() || mid_pc.distance(mid_ref) > (chord * 0.25).max(0.15) {
+            return false;
+        }
+    }
+    *pcurve = trimmed;
+    true
+}
+
+/// Normalize all edge curves and face-local pcurves of a `StepCompressedTrimmedShell` so every
+/// open `EDGE_CURVE` starts at `vertices[v0]` and ends at `vertices[v1]`.
+fn normalize_trimmed_shell_edges(shell: &mut StepCompressedTrimmedShell) {
+    let vertices: &[Point3] = &shell.vertices;
+    for edge in &mut shell.edges {
+        if edge.vertices.0 == edge.vertices.1 {
+            continue;
+        }
+        let (Some(&v0), Some(&v1)) = (vertices.get(edge.vertices.0), vertices.get(edge.vertices.1))
+        else {
+            continue;
+        };
+        trim_curve3d_to_endpoints(&mut edge.curve, v0, v1);
+    }
+    for face in &mut shell.faces {
+        for wire in &mut face.boundaries {
+            for edge_use in wire {
+                let Some(edge) = shell.edges.get(edge_use.index) else {
+                    continue;
+                };
+                if edge.vertices.0 == edge.vertices.1 {
+                    continue;
+                }
+                let (Some(&v0), Some(&v1)) =
+                    (vertices.get(edge.vertices.0), vertices.get(edge.vertices.1))
+                else {
+                    continue;
+                };
+                let (p_start, p_end) = if edge_use.orientation {
+                    (v0, v1)
+                } else {
+                    (v1, v0)
+                };
+                let (ea, eb) = edge.curve.range_tuple();
+                let mid_ref = edge.curve.subs(0.5 * (ea + eb));
+                if let Some(pc) = edge_use.trim_curve.as_mut()
+                    && !trim_pcurve_to_endpoints(pc, p_start, p_end, Some(mid_ref))
+                {
+                    edge_use.trim_curve = None;
+                }
+            }
+        }
+    }
+}
+
+/// Normalize all edge curves of an untrimmed `StepCompressedShell` to their vertex endpoints.
+fn normalize_shell_edges(shell: &mut StepCompressedShell) {
+    let vertices: &[Point3] = &shell.vertices;
+    for edge in &mut shell.edges {
+        if edge.vertices.0 == edge.vertices.1 {
+            continue;
+        }
+        let (Some(&v0), Some(&v1)) = (vertices.get(edge.vertices.0), vertices.get(edge.vertices.1))
+        else {
+            continue;
+        };
+        trim_curve3d_to_endpoints(&mut edge.curve, v0, v1);
+    }
+}
+
+/// Evaluate whether a single `MeshedCShell` produces a strictly manifold-oriented closed mesh
+/// after lossless healing, returning `(is_manifold_oriented, defect_edge_count)`.
+fn evaluate_meshed_shell_quality(
+    meshed: &MeshedCShell,
+    unit_scale: f64,
+    deflection_mm: f64,
+) -> (bool, usize) {
+    let Ok(soup) = tessellate_shells_to_soup(std::slice::from_ref(meshed), unit_scale) else {
+        return (false, usize::MAX);
+    };
+    let Ok(mut mesh) = soup_to_indexed_mesh(soup, [0.0, 0.0, 0.0]) else {
+        return (false, usize::MAX);
+    };
+    heal_lossless_step_mesh(&mut mesh, deflection_mm);
+    let (valid, mo) = check_mesh_manifold_and_oriented(&mesh);
+    if valid && mo {
+        return (true, 0);
+    }
+    let (opens, nm, sd) = collect_open_edges(&mesh.tris);
+    (false, opens.len() + nm * 4 + sd * 4)
+}
+
+/// Tessellate a single STEP shell ID using normalized 3D-curve shell tessellation
+/// (`to_compressed_shell_reported`, which guarantees a single shared edge polyline across
+/// adjacent faces even on helical threads / seam-slit cylinders and avoids multi-turn UV
+/// `trimmed_shell` triangulation stalls) first, automatically falling back to exact 2D pcurve
+/// tessellation (`to_compressed_trimmed_shell_reported`) whenever 3D UV projection explodes,
+/// drops faces, or leaves open/non-manifold boundary seams.
 fn tessellate_step_shell_id(
     table: &Table,
     shell_idx: u64,
     user_tol_native: f64,
+    unit_scale: f64,
+    deflection_mm: f64,
 ) -> Option<(MeshedCShell, usize)> {
-    let trimmed_res = if let Some(sh) = table.shell.get(&shell_idx) {
-        table.to_compressed_trimmed_shell_reported(sh).ok()
+    // (meshed, lost_faces, dropped_faces, is_manifold_oriented, defect_score)
+    let mut best: Option<(MeshedCShell, usize, usize, bool, usize)> = None;
+    let mut need_trimmed_fallback = false;
+
+    let untrimmed_res = if let Some(sh) = table.shell.get(&shell_idx) {
+        table.to_compressed_shell_reported(sh).ok()
     } else if let Some(sh) = table.oriented_shell.get(&shell_idx) {
-        table.to_compressed_trimmed_shell_reported(sh).ok()
+        table.to_compressed_shell_reported(sh).ok()
     } else {
         None
     };
 
-    let mut best: Option<(MeshedCShell, usize, usize)> = None;
-    let mut need_3d_fallback = false;
-
-    if let Some((trimmed_shell, rep)) = trimmed_res {
-        let lost = rep.count(LossCategory::Face).lost();
-        let bdd = trimmed_shell_bounding_box(&trimmed_shell);
-        let diam = bdd.diameter();
+    if let Some((mut shell_3d, rep_3d)) = untrimmed_res {
+        normalize_shell_edges(&mut shell_3d);
+        let lost_3d = rep_3d.count(LossCategory::Face).lost();
+        let bdd_3d: BoundingBox<Point3> = shell_3d.vertices.iter().collect();
+        let diam = bdd_3d.diameter();
         let auto_tol = if diam.is_finite() && diam > 0.0 {
             (diam * 0.001).max(TOLERANCE * 2.0)
         } else {
             user_tol_native
         };
         let tol = user_tol_native.min(auto_tol).max(TOLERANCE * 2.0);
-        let meshed = tessellate_trimmed_shell(&trimmed_shell, tol);
-        let exploded = meshed_shell_has_uv_explosion(&meshed, &bdd);
-        let dropped = meshed.faces.iter().filter(|f| f.surface.is_none()).count();
-        if exploded {
-            need_3d_fallback = true;
-        } else {
-            if dropped > 0 {
-                need_3d_fallback = true;
+        let candidates = tessellate_3d_shell_candidates(&shell_3d, tol);
+        for meshed_3d in candidates {
+            let exploded_3d = meshed_shell_has_uv_explosion(&meshed_3d, &bdd_3d);
+            if exploded_3d {
+                continue;
             }
-            best = Some((meshed, lost, dropped));
+            let dropped_3d = meshed_3d
+                .faces
+                .iter()
+                .filter(|f| f.surface.is_none())
+                .count();
+            let (is_mo_3d, score_3d) = if lost_3d == 0 {
+                evaluate_meshed_shell_quality(&meshed_3d, unit_scale, deflection_mm)
+            } else {
+                (false, usize::MAX)
+            };
+            let take = match &best {
+                None => true,
+                Some((_, best_lost, best_dropped, best_mo, best_score)) => {
+                    if lost_3d > *best_lost {
+                        false
+                    } else if is_mo_3d && !*best_mo {
+                        true
+                    } else if *best_mo && !is_mo_3d {
+                        false
+                    } else if score_3d != *best_score {
+                        score_3d < *best_score
+                    } else {
+                        dropped_3d < *best_dropped
+                    }
+                }
+            };
+            if take {
+                best = Some((meshed_3d, lost_3d, dropped_3d, is_mo_3d, score_3d));
+            }
+        }
+        let shell_3d_faces = shell_3d.faces.len();
+        if best.is_none()
+            || (shell_3d_faces <= 200
+                && best.as_ref().is_some_and(|(_, lost, dropped, is_mo, _)| {
+                    *lost == 0 && (*dropped > 0 || !*is_mo)
+                }))
+        {
+            need_trimmed_fallback = true;
         }
     } else {
-        need_3d_fallback = true;
+        need_trimmed_fallback = true;
     }
 
-    if need_3d_fallback {
-        let untrimmed_res = if let Some(sh) = table.shell.get(&shell_idx) {
-            table.to_compressed_shell_reported(sh).ok()
+    if need_trimmed_fallback {
+        let trimmed_res = if let Some(sh) = table.shell.get(&shell_idx) {
+            table.to_compressed_trimmed_shell_reported(sh).ok()
         } else if let Some(sh) = table.oriented_shell.get(&shell_idx) {
-            table.to_compressed_shell_reported(sh).ok()
+            table.to_compressed_trimmed_shell_reported(sh).ok()
         } else {
             None
         };
-        if let Some((shell_3d, rep_3d)) = untrimmed_res {
-            let lost_3d = rep_3d.count(LossCategory::Face).lost();
-            let bdd_3d: BoundingBox<Point3> = shell_3d.vertices.iter().collect();
-            let diam = bdd_3d.diameter();
+        if let Some((mut trimmed_shell, rep)) = trimmed_res {
+            normalize_trimmed_shell_edges(&mut trimmed_shell);
+            let lost = rep.count(LossCategory::Face).lost();
+            let bdd = trimmed_shell_bounding_box(&trimmed_shell);
+            let diam = bdd.diameter();
             let auto_tol = if diam.is_finite() && diam > 0.0 {
                 (diam * 0.001).max(TOLERANCE * 2.0)
             } else {
                 user_tol_native
             };
             let tol = user_tol_native.min(auto_tol).max(TOLERANCE * 2.0);
-            let meshed_3d = shell_3d.triangulation(tol);
-            let dropped_3d = meshed_3d
-                .faces
-                .iter()
-                .filter(|f| f.surface.is_none())
-                .count();
-            let exploded_3d = meshed_shell_has_uv_explosion(&meshed_3d, &bdd_3d);
-            if !exploded_3d {
-                let take_3d = match &best {
+            let meshed = tessellate_trimmed_shell(&trimmed_shell, tol);
+            let exploded = meshed_shell_has_uv_explosion(&meshed, &bdd);
+            if !exploded {
+                let dropped = meshed.faces.iter().filter(|f| f.surface.is_none()).count();
+                let (is_mo, score) = if lost == 0 {
+                    evaluate_meshed_shell_quality(&meshed, unit_scale, deflection_mm)
+                } else {
+                    (false, usize::MAX)
+                };
+                let take_tr = match &best {
                     None => true,
-                    Some((_, best_lost, best_dropped)) => {
-                        lost_3d <= *best_lost && dropped_3d < *best_dropped
+                    Some((_, best_lost, best_dropped, best_mo, best_score)) => {
+                        if lost > *best_lost {
+                            false
+                        } else if is_mo && !*best_mo {
+                            true
+                        } else if *best_mo && !is_mo {
+                            false
+                        } else if score != *best_score {
+                            score < *best_score
+                        } else {
+                            dropped < *best_dropped
+                        }
                     }
                 };
-                if take_3d {
-                    best = Some((meshed_3d, lost_3d, dropped_3d));
+                if take_tr {
+                    best = Some((meshed, lost, dropped, is_mo, score));
                 }
             }
         }
     }
 
-    best.map(|(m, lost, _)| (m, lost))
+    best.map(|(m, lost, _, _, _)| (m, lost))
 }
 
-/// Load & tessellate a `ManifoldSolidBrep` with automatic UV-explosion 3D fallback.
+/// Load & tessellate a `ManifoldSolidBrep` with automatic UV-explosion & seam-manifold 3D fallback.
 fn load_and_tessellate_solid(
     table: &Table,
     solid_id: u64,
     user_tol_native: f64,
+    unit_scale: f64,
+    deflection_mm: f64,
 ) -> Option<(Vec<MeshedCShell>, usize)> {
     let solid = table.manifold_solid_brep.get(&solid_id)?;
     let PlaceHolder::Ref(Name::Entity(outer_idx)) = &solid.outer else {
         return None;
     };
-    let (outer_mesh, mut lost_faces) =
-        tessellate_step_shell_id(table, *outer_idx, user_tol_native)?;
+    let (outer_mesh, mut lost_faces) = tessellate_step_shell_id(
+        table,
+        *outer_idx,
+        user_tol_native,
+        unit_scale,
+        deflection_mm,
+    )?;
     let mut shells = vec![outer_mesh];
     for void_ph in &solid.voids {
         let PlaceHolder::Ref(Name::Entity(inner_idx)) = void_ph else {
             return None;
         };
-        let (sh, lost) = tessellate_step_shell_id(table, *inner_idx, user_tol_native)?;
+        let (sh, lost) = tessellate_step_shell_id(
+            table,
+            *inner_idx,
+            user_tol_native,
+            unit_scale,
+            deflection_mm,
+        )?;
         lost_faces += lost;
         shells.push(sh);
     }
     Some((shells, lost_faces))
 }
 
-/// Load & tessellate a `ShellBasedSurfaceModel` with automatic UV-explosion 3D fallback.
+/// Load & tessellate a `ShellBasedSurfaceModel` with automatic UV-explosion & seam-manifold 3D fallback.
 fn load_and_tessellate_sbsm(
     table: &Table,
     sbsm_id: u64,
     user_tol_native: f64,
+    unit_scale: f64,
+    deflection_mm: f64,
 ) -> Option<(Vec<MeshedCShell>, usize)> {
     let sbsm = table.shell_based_surface_model.get(&sbsm_id)?;
     let mut shells = Vec::new();
@@ -281,7 +1221,8 @@ fn load_and_tessellate_sbsm(
         let PlaceHolder::Ref(Name::Entity(idx)) = ph else {
             return None;
         };
-        let (sh, lost) = tessellate_step_shell_id(table, *idx, user_tol_native)?;
+        let (sh, lost) =
+            tessellate_step_shell_id(table, *idx, user_tol_native, unit_scale, deflection_mm)?;
         lost_faces += lost;
         shells.push(sh);
     }
@@ -893,6 +1834,89 @@ fn weld_open_boundary_vertices(mesh: &mut MeshData, weld_tol_mm: f64) -> bool {
     true
 }
 
+/// Triangulate a closed boundary loop `loop_verts` (already oriented for the patch) while
+/// avoiding any interior chord `(u, v)` that already exists in `existing_directed` in either
+/// direction (preventing non-manifold pinch edges across existing adjacent triangles).
+fn triangulate_loop_avoiding_existing(
+    pts: &[[f64; 3]],
+    loop_verts: &[u32],
+    existing_directed: &HashMap<(u32, u32), usize>,
+) -> Vec<[usize; 3]> {
+    let n = pts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let chord_free = |i: usize, j: usize| -> bool {
+        let u = loop_verts[i];
+        let v = loop_verts[j];
+        existing_directed.get(&(u, v)).copied().unwrap_or(0) == 0
+            && existing_directed.get(&(v, u)).copied().unwrap_or(0) == 0
+    };
+    if n == 3 {
+        return vec![[0, 1, 2]];
+    }
+    if n == 4 {
+        let ok02 = chord_free(0, 2);
+        let ok13 = chord_free(1, 3);
+        let d02 = norm3(sub3(pts[2], pts[0]));
+        let d13 = norm3(sub3(pts[3], pts[1]));
+        if ok02 && (!ok13 || d02 <= d13) {
+            return vec![[0, 1, 2], [0, 2, 3]];
+        }
+        if ok13 {
+            return vec![[0, 1, 3], [1, 2, 3]];
+        }
+        return Vec::new();
+    }
+    // Try standard triangulation first; accept immediately if all interior chords are free
+    let primary = triangulate_polygon_indices(pts);
+    let primary_ok = !primary.is_empty()
+        && primary.iter().all(|&[a, b, c]| {
+            let va = loop_verts[a];
+            let vb = loop_verts[b];
+            let vc = loop_verts[c];
+            [(va, vb), (vb, vc), (vc, va)]
+                .iter()
+                .all(|&(u, v)| existing_directed.get(&(u, v)).copied().unwrap_or(0) == 0)
+        });
+    if primary_ok {
+        return primary;
+    }
+    // Fallback: greedy minimum-diagonal ear clipping strictly forbidding occupied chords
+    let mut rem: Vec<usize> = (0..n).collect();
+    let mut tris = Vec::with_capacity(n - 2);
+    while rem.len() > 3 {
+        let m = rem.len();
+        let mut best: Option<(usize, f64)> = None;
+        for i in 0..m {
+            let ip = rem[(i + m - 1) % m];
+            let ic = rem[i];
+            let inx = rem[(i + 1) % m];
+            if !chord_free(ip, inx) {
+                continue;
+            }
+            let diag = norm3(sub3(pts[inx], pts[ip]));
+            let area = 0.5 * norm3(cross3(sub3(pts[ic], pts[ip]), sub3(pts[inx], pts[ip])));
+            let score = diag + 0.1 * area;
+            if best.is_none_or(|(_, bs)| score < bs) {
+                best = Some((i, score));
+            }
+        }
+        let Some((bi, _)) = best else {
+            return Vec::new();
+        };
+        let ip = rem[(bi + m - 1) % m];
+        let ic = rem[bi];
+        let inx = rem[(bi + 1) % m];
+        tris.push([ip, ic, inx]);
+        rem.remove(bi);
+    }
+    if rem.len() == 3 {
+        tris.push([rem[0], rem[1], rem[2]]);
+    }
+    tris
+}
+
 /// Pass 3: Close clean closed directed boundary loops left by `monstertruck-meshing`'s
 /// UV-trim polygon filter (ONLY invoked when STEP `ShellLoadReport` lost 0 CAD faces).
 fn close_clean_boundary_loops(mesh: &mut MeshData) -> usize {
@@ -958,7 +1982,7 @@ fn close_clean_boundary_loops(mesh: &mut MeshData) -> usize {
             .iter()
             .map(|&vid| mesh.verts[vid as usize])
             .collect();
-        let local_tris = triangulate_polygon_indices(&pts);
+        let local_tris = triangulate_loop_avoiding_existing(&pts, &loop_verts, &existing_directed);
         if local_tris.is_empty() {
             continue;
         }
@@ -1086,11 +2110,29 @@ pub fn parse_step_bytes(
 
             let convert_entity_idx = |idx: &u64| -> Option<(Vec<MeshedCShell>, usize)> {
                 if table.manifold_solid_brep.contains_key(idx) {
-                    load_and_tessellate_solid(&table, *idx, user_tol_native)
+                    load_and_tessellate_solid(
+                        &table,
+                        *idx,
+                        user_tol_native,
+                        unit_scale,
+                        eff_deflection_mm,
+                    )
                 } else if table.shell_based_surface_model.contains_key(idx) {
-                    load_and_tessellate_sbsm(&table, *idx, user_tol_native)
+                    load_and_tessellate_sbsm(
+                        &table,
+                        *idx,
+                        user_tol_native,
+                        unit_scale,
+                        eff_deflection_mm,
+                    )
                 } else {
-                    let (sh, lost) = tessellate_step_shell_id(&table, *idx, user_tol_native)?;
+                    let (sh, lost) = tessellate_step_shell_id(
+                        &table,
+                        *idx,
+                        user_tol_native,
+                        unit_scale,
+                        eff_deflection_mm,
+                    )?;
                     Some((vec![sh], lost))
                 }
             };
@@ -1139,29 +2181,29 @@ pub fn parse_step_bytes(
                                 format!("{default_name}_{}", path_idx + 1)
                             },
                         );
-                        let lost_faces: usize = shapes.iter().map(|(_, lf)| *lf).sum();
-                        let transformed: Vec<MeshedCShell> = shapes
-                            .iter()
-                            .flat_map(|(shs, _)| shs.iter())
-                            .cloned()
-                            .map(|mut shell| {
-                                shell.vertices.iter_mut().for_each(|v| {
-                                    *v = matrix.transform_point(*v);
-                                });
-                                shell.edges.iter_mut().for_each(|edge| {
-                                    edge.curve.transform_by(matrix);
-                                });
-                                shell.faces.iter_mut().for_each(|face| {
-                                    if let Some(surface) = face.surface.as_mut() {
-                                        surface.transform_by(matrix);
-                                    }
-                                });
-                                shell
-                            })
-                            .collect();
-                        if !transformed.is_empty() {
-                            named_groups.push((base_name, transformed, lost_faces));
-                            path_idx += 1;
+                        for (shs, lf) in shapes {
+                            let transformed: Vec<MeshedCShell> = shs
+                                .iter()
+                                .cloned()
+                                .map(|mut shell| {
+                                    shell.vertices.iter_mut().for_each(|v| {
+                                        *v = matrix.transform_point(*v);
+                                    });
+                                    shell.edges.iter_mut().for_each(|edge| {
+                                        edge.curve.transform_by(matrix);
+                                    });
+                                    shell.faces.iter_mut().for_each(|face| {
+                                        if let Some(surface) = face.surface.as_mut() {
+                                            surface.transform_by(matrix);
+                                        }
+                                    });
+                                    shell
+                                })
+                                .collect();
+                            if !transformed.is_empty() {
+                                named_groups.push((base_name.clone(), transformed, *lf));
+                                path_idx += 1;
+                            }
                         }
                     }
                 }
@@ -1172,9 +2214,13 @@ pub fn parse_step_bytes(
                 let mut solid_ids: Vec<u64> = table.manifold_solid_brep.keys().copied().collect();
                 solid_ids.sort_unstable();
                 for (idx, id) in solid_ids.into_iter().enumerate() {
-                    if let Some((meshed, lost_faces)) =
-                        load_and_tessellate_solid(&table, id, user_tol_native)
-                    {
+                    if let Some((meshed, lost_faces)) = load_and_tessellate_solid(
+                        &table,
+                        id,
+                        user_tol_native,
+                        unit_scale,
+                        eff_deflection_mm,
+                    ) {
                         let label = table
                             .manifold_solid_brep
                             .get(&id)
@@ -1199,9 +2245,13 @@ pub fn parse_step_bytes(
                     table.shell_based_surface_model.keys().copied().collect();
                 shell_ids.sort_unstable();
                 for (idx, id) in shell_ids.into_iter().enumerate() {
-                    if let Some((meshed, lost_faces)) =
-                        load_and_tessellate_sbsm(&table, id, user_tol_native)
-                    {
+                    if let Some((meshed, lost_faces)) = load_and_tessellate_sbsm(
+                        &table,
+                        id,
+                        user_tol_native,
+                        unit_scale,
+                        eff_deflection_mm,
+                    ) {
                         let pname = if idx == 0 {
                             default_name.to_string()
                         } else {
@@ -1217,9 +2267,13 @@ pub fn parse_step_bytes(
                 let mut closed_ids: Vec<u64> = table.shell.keys().copied().collect();
                 closed_ids.sort_unstable();
                 for (idx, id) in closed_ids.into_iter().enumerate() {
-                    if let Some((meshed, lost_faces)) =
-                        tessellate_step_shell_id(&table, id, user_tol_native)
-                    {
+                    if let Some((meshed, lost_faces)) = tessellate_step_shell_id(
+                        &table,
+                        id,
+                        user_tol_native,
+                        unit_scale,
+                        eff_deflection_mm,
+                    ) {
                         let pname = if idx == 0 {
                             default_name.to_string()
                         } else {
@@ -1284,6 +2338,7 @@ pub fn load_step_meshes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use monstertruck_io::step::load::step_geometry::{BsplineCurve, KnotVector, RevolutionSurface};
 
     #[test]
     fn detects_step_length_units_accurately() {
@@ -1324,187 +2379,111 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn diag_solidware_step_census() {
-        let root = Path::new("/Users/iyowei/workspace/self/development/solidware/packages");
-        let targets = [
-            "butane-canister-mods/models/lock_pin_left.step",
-            "build-plate-holder/models/slot_fit_test.step",
-            "pencil-case/models/pencil_case_box.step",
-            "butane-canister-mods/models/tactical_tailcap.step",
-            "alligator-clip-base/models/hole_fit_test_step_gauge.step",
-            "butane-canister-mods/models/fit_test_grip_spine.step",
-            "butane-canister-mods/models/tactical_mecha_grip.step",
-            "cr2032-battery-case/models/fit_test_slider_base.step",
+    fn trims_untrimmed_split_bspline_curve_to_endpoints() {
+        let knot_vec = KnotVector::bezier_knot(3);
+        let ctrl = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(3.0, 4.0, 0.0),
+            Point3::new(7.0, 4.0, 2.0),
+            Point3::new(10.0, 0.0, 5.0),
         ];
-        for rel in targets {
-            let p = root.join(rel);
-            let raw = std::fs::read(&p).unwrap();
-            let text = String::from_utf8_lossy(&raw).into_owned();
-            let (unit_scale, _) = detect_step_length_scale_to_mm(&text);
-            let table = Table::from_step(&text).unwrap();
-            println!("\n================ {rel} ================");
-            let solid_ids: Vec<u64> = table.manifold_solid_brep.keys().copied().collect();
-            for sid in solid_ids {
-                let solid = &table.manifold_solid_brep[&sid];
-                let PlaceHolder::Ref(Name::Entity(outer_idx)) = &solid.outer else {
-                    continue;
-                };
-                // Inspect trimmed shell vs untrimmed shell
-                if let Some(sh) = table.shell.get(outer_idx) {
-                    if let Ok((ts, rep)) = table.to_compressed_trimmed_shell_reported(sh) {
-                        let lost = rep.count(LossCategory::Face).lost();
-                        let bdd = trimmed_shell_bounding_box(&ts);
-                        let tol = DEFAULT_STEP_DEFLECTION_MM
-                            .min((bdd.diameter() * 0.001).max(TOLERANCE * 2.0))
-                            .max(TOLERANCE * 2.0);
-                        let meshed = tessellate_trimmed_shell(&ts, tol);
-                        let n_faces = meshed.faces.len();
-                        let n_none = meshed.faces.iter().filter(|f| f.surface.is_none()).count();
-                        let n_empty = meshed
-                            .faces
-                            .iter()
-                            .filter(|f| {
-                                f.surface.as_ref().is_some_and(|poly| {
-                                    poly.faces().tri_faces().is_empty()
-                                        && poly.faces().quad_faces().is_empty()
-                                        && poly.faces().other_faces().is_empty()
-                                })
-                            })
-                            .count();
-                        let multi_bnd_dropped = meshed
-                            .faces
-                            .iter()
-                            .filter(|f| {
-                                f.surface.as_ref().is_none_or(|poly| {
-                                    poly.faces().tri_faces().is_empty()
-                                        && poly.faces().quad_faces().is_empty()
-                                        && poly.faces().other_faces().is_empty()
-                                }) && f.boundaries.len() != 1
-                            })
-                            .count();
-                        println!(
-                            "  trimmed: faces={n_faces} lost={lost} none={n_none} empty_mesh={n_empty} multi_bnd_dropped={multi_bnd_dropped} tol={tol:.5}"
-                        );
-                        // Check raw soup before heal vs after heal
-                        if let Ok(soup) = tessellate_shells_to_soup(&[meshed.clone()], unit_scale) {
-                            let mut mesh = soup_to_indexed_mesh(soup, [0.0, 0.0, 0.0]).unwrap();
-                            let (o0, nm0, sd0) = collect_open_edges(&mesh.tris);
-                            println!(
-                                "  pre-heal:  v={} t={} open={} nm={} sd={}",
-                                mesh.verts.len(),
-                                mesh.tris.len(),
-                                o0.len(),
-                                nm0,
-                                sd0
-                            );
-                            heal_lossless_step_mesh(&mut mesh, DEFAULT_STEP_DEFLECTION_MM);
-                            let (o1, nm1, sd1) = collect_open_edges(&mesh.tris);
-                            println!(
-                                "  post-heal: v={} t={} open={} nm={} sd={}",
-                                mesh.verts.len(),
-                                mesh.tris.len(),
-                                o1.len(),
-                                nm1,
-                                sd1
-                            );
-                            // Inspect open edge loops and nearest opposing open edge distances!
-                            if !o1.is_empty() {
-                                let mut out_deg: HashMap<u32, usize> = HashMap::new();
-                                let mut in_deg: HashMap<u32, usize> = HashMap::new();
-                                for &(u, v, _) in &o1 {
-                                    *out_deg.entry(u).or_insert(0) += 1;
-                                    *in_deg.entry(v).or_insert(0) += 1;
-                                }
-                                let branch_v = out_deg
-                                    .iter()
-                                    .filter(|(k, &od)| {
-                                        od != 1 || in_deg.get(k).copied().unwrap_or(0) != 1
-                                    })
-                                    .count();
-                                // Compute distance from each open edge midpoint to nearest other open edge segment
-                                let mut dists: Vec<f64> = Vec::new();
-                                let mut lengths: Vec<f64> = Vec::new();
-                                let sample_n = o1.len().min(400);
-                                for i in 0..sample_n {
-                                    let (u, v, _) = o1[i];
-                                    let pu = mesh.verts[u as usize];
-                                    let pv = mesh.verts[v as usize];
-                                    lengths.push(norm3(sub3(pv, pu)));
-                                    let mid = [
-                                        0.5 * (pu[0] + pv[0]),
-                                        0.5 * (pu[1] + pv[1]),
-                                        0.5 * (pu[2] + pv[2]),
-                                    ];
-                                    let mut best_d = f64::INFINITY;
-                                    for j in 0..o1.len() {
-                                        if i == j {
-                                            continue;
-                                        }
-                                        let (a, b, _) = o1[j];
-                                        if a == u || a == v || b == u || b == v {
-                                            continue;
-                                        }
-                                        let pa = mesh.verts[a as usize];
-                                        let pb = mesh.verts[b as usize];
-                                        let ab = sub3(pb, pa);
-                                        let ab2 = dot3(ab, ab);
-                                        let t = if ab2 > 1e-18 {
-                                            (dot3(sub3(mid, pa), ab) / ab2).clamp(0.0, 1.0)
-                                        } else {
-                                            0.0
-                                        };
-                                        let proj = [
-                                            pa[0] + t * ab[0],
-                                            pa[1] + t * ab[1],
-                                            pa[2] + t * ab[2],
-                                        ];
-                                        let d = norm3(sub3(mid, proj));
-                                        if d < best_d {
-                                            best_d = d;
-                                        }
-                                    }
-                                    if best_d.is_finite() {
-                                        dists.push(best_d);
-                                    }
-                                }
-                                dists.sort_by(|a, b| a.total_cmp(b));
-                                lengths.sort_by(|a, b| a.total_cmp(b));
-                                let p50_d = dists.get(dists.len() / 2).copied().unwrap_or(-1.0);
-                                let p90_d =
-                                    dists.get(dists.len() * 9 / 10).copied().unwrap_or(-1.0);
-                                let max_d = dists.last().copied().unwrap_or(-1.0);
-                                let min_d = dists.first().copied().unwrap_or(-1.0);
-                                let p50_l = lengths.get(lengths.len() / 2).copied().unwrap_or(-1.0);
-                                let max_l = lengths.last().copied().unwrap_or(-1.0);
-                                println!(
-                                    "  open-anatomy: branch_verts={branch_v} gap_dist[min={min_d:.5}, p50={p50_d:.5}, p90={p90_d:.5}, max={max_d:.5}] edge_len[p50={p50_l:.4}, max={max_l:.4}]"
-                                );
-                            }
-                        }
-                        // Also print info about dropped/empty faces
-                        let mut shown = 0usize;
-                        for (fi, f) in meshed.faces.iter().enumerate() {
-                            let is_dropped = f.surface.as_ref().is_none_or(|poly| {
-                                poly.faces().tri_faces().is_empty()
-                                    && poly.faces().quad_faces().is_empty()
-                                    && poly.faces().other_faces().is_empty()
-                            });
-                            if is_dropped && shown < 8 {
-                                shown += 1;
-                                let wire_lens: Vec<usize> =
-                                    f.boundaries.iter().map(|w| w.len()).collect();
-                                println!(
-                                    "    dropped face[{fi}]: is_none={} boundaries={:?} ori={}",
-                                    f.surface.is_none(),
-                                    wire_lens,
-                                    f.orientation
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+        let parent = BsplineCurve::new(knot_vec, ctrl);
+        let v0 = parent.subs(0.2);
+        let v1 = parent.subs(0.75);
+        let mid_expected = parent.subs(0.475);
+
+        // Forward sub-span
+        let mut c_fwd = Curve3D::BsplineCurve(parent.clone());
+        assert!(trim_curve3d_to_endpoints(&mut c_fwd, v0, v1));
+        assert!(c_fwd.front().distance(v0) < 1e-5);
+        assert!(c_fwd.back().distance(v1) < 1e-5);
+        let (a, b) = c_fwd.range_tuple();
+        assert!(c_fwd.subs(0.5 * (a + b)).distance(mid_expected) < 0.05);
+
+        // Reversed sub-span (v1 -> v0)
+        let mut c_rev = Curve3D::BsplineCurve(parent);
+        assert!(trim_curve3d_to_endpoints(&mut c_rev, v1, v0));
+        assert!(c_rev.front().distance(v1) < 1e-5);
+        assert!(c_rev.back().distance(v0) < 1e-5);
+    }
+
+    #[test]
+    fn repairs_hyperbola_wrap_and_misparsed_parabola_conics() {
+        // 1. Descending hyperbola with monstertruck-io's erroneous `+ 2*PI` upper wrap
+        let mat_h = Matrix4::from_translation(Vector3::new(5.0, -2.0, 1.0))
+            * Matrix4::from_nonuniform_scale(2.0, 3.0, 2.0);
+        let u0 = 0.8_f64;
+        let u1 = -0.3_f64;
+        let v0 = mat_h.transform_point(UnitHyperbola::<Point3>::new().subs(u0));
+        let v1 = mat_h.transform_point(UnitHyperbola::<Point3>::new().subs(u1));
+        let mut broken_h = Processor::new(TrimmedCurve::new(
+            UnitHyperbola::<Point3>::new(),
+            (u0, u1 + 2.0 * std::f64::consts::PI),
+        ));
+        broken_h.transform_by(mat_h);
+        let mut curve_h = Curve3D::Conic(Conic3D::Hyperbola(broken_h));
+        assert!(trim_curve3d_to_endpoints(&mut curve_h, v0, v1));
+        assert!(curve_h.front().distance(v0) < 1e-9);
+        assert!(curve_h.back().distance(v1) < 1e-9);
+        assert!(matches!(curve_h, Curve3D::Conic(Conic3D::Hyperbola(_))));
+
+        // 2. STEP PARABOLA mis-emitted as UnitHyperbola by monstertruck-io 0.4.3
+        let focal = 4.5_f64;
+        let mat_p =
+            Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)) * Matrix4::from_scale(focal);
+        let p0 = mat_p.transform_point(UnitParabola::<Point3>::new().subs(-0.6));
+        let p1 = mat_p.transform_point(UnitParabola::<Point3>::new().subs(1.4));
+        let p_mid = mat_p.transform_point(UnitParabola::<Point3>::new().subs(0.4));
+        let mut wrong_p = Processor::new(TrimmedCurve::new(
+            UnitHyperbola::<Point3>::new(),
+            (0.0, 1.0),
+        ));
+        wrong_p.transform_by(mat_p);
+        let mut curve_p = Curve3D::Conic(Conic3D::Hyperbola(wrong_p));
+        assert!(trim_curve3d_to_endpoints(&mut curve_p, p0, p1));
+        assert!(matches!(curve_p, Curve3D::Conic(Conic3D::Parabola(_))));
+        assert!(curve_p.front().distance(p0) < 1e-9);
+        assert!(curve_p.back().distance(p1) < 1e-9);
+        let (pa, pb) = curve_p.range_tuple();
+        assert!(curve_p.subs(0.5 * (pa + pb)).distance(p_mid) < 1e-9);
+    }
+
+    #[test]
+    fn detects_conical_surface_apex_for_small_and_large_radii() {
+        for (radius, z0) in [(1.575_f64, 10.6_f64), (4.4_f64, 6.6_f64)] {
+            let p = Point3::new(radius, 0.0, 0.0);
+            let v = Vector3::new(1.0, 0.0, 1.0); // 45 deg semi-angle -> apex at z = z0 - radius
+            let rev = RevolutionSurface::by_revolution(
+                Line(p, p + v),
+                Point3::origin(),
+                Vector3::unit_z(),
+            );
+            let mut proc = Processor::new(rev);
+            proc.transform_by(Matrix4::from_translation(Vector3::new(-14.0, 0.0, z0)));
+            proc.invert();
+            let surf = Surface::ElementarySurface(ElementarySurface::ConicalSurface(proc));
+            let apex = conical_surface_apex(&surf).expect("conical apex detected");
+            let expected = Point3::new(-14.0, 0.0, z0 - radius);
+            assert!(
+                apex.distance(expected) < 1e-9,
+                "radius={radius}: got {apex:?}, expected {expected:?}"
+            );
         }
+    }
+
+    #[test]
+    fn triangulate_loop_avoiding_existing_picks_free_diagonal() {
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let loop_verts = [10u32, 11, 12, 13];
+        // Occupy diagonal (10 -> 12) so triangulation must select (11, 13) instead
+        let mut existing: HashMap<(u32, u32), usize> = HashMap::new();
+        existing.insert((10, 12), 1);
+        let tris = triangulate_loop_avoiding_existing(&pts, &loop_verts, &existing);
+        assert_eq!(tris, vec![[0, 1, 3], [1, 2, 3]]);
     }
 }

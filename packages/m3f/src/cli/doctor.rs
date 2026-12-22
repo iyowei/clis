@@ -21,11 +21,13 @@ use crate::hardware::{
     resolve_hardware_profile,
 };
 use crate::i18n::{Lang, config_dir, lang_config_path, stdout_allows_color};
+use crate::lan::{LanOverrides, LanPrinterConfigView, inspect_lan_config_view};
 use crate::physics::ambient::default_ambient_cache_path;
 
 pub struct DoctorReport {
     pub slicer: SlicerProbeResult,
     pub hardware: Option<ResolvedHardware>,
+    pub lan_printer: LanPrinterConfigView,
     pub hardware_config: String,
     pub cache_dir: String,
     pub config_dir: String,
@@ -41,6 +43,7 @@ pub fn collect_doctor(slicer_bin: Option<&Path>) -> DoctorReport {
         Ok(HardwareResolution::Resolved(h)) => Some(*h),
         _ => None,
     };
+    let lan_printer = inspect_lan_config_view(&LanOverrides::default());
     let hardware_config = hardware_config_path()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "<unavailable>".into());
@@ -60,6 +63,7 @@ pub fn collect_doctor(slicer_bin: Option<&Path>) -> DoctorReport {
     DoctorReport {
         slicer,
         hardware,
+        lan_printer,
         hardware_config,
         cache_dir: cache_dir_path.display().to_string(),
         config_dir: cfg,
@@ -84,11 +88,17 @@ pub fn doctor_to_json(rep: &DoctorReport) -> Value {
         "stage1_step_ready": true,
         "hardware_configured": rep.hardware.is_some(),
         "hardware": rep.hardware,
+        "lan_printer_configured": rep.lan_printer.configured,
+        "lan_printer": rep.lan_printer,
         "stage2_slicer_ready": rep.slicer.found,
         "slicer": {
             "name": "Bambu Studio CLI",
             "found": rep.slicer.found,
+            "backend": rep.slicer.backend,
+            "source": rep.slicer.source,
             "path": rep.slicer.path.as_ref().map(|p| p.display().to_string()),
+            "container_runtime": rep.slicer.container_runtime,
+            "container_image": rep.slicer.container_image,
             "version": rep.slicer.version,
             "install_hint": rep.slicer.install_hint,
         },
@@ -102,6 +112,9 @@ pub fn doctor_to_json(rep: &DoctorReport) -> Value {
         "env_vars": {
             "M3F_LANG": std::env::var("M3F_LANG").ok(),
             "M3F_SLICER_BIN": std::env::var("M3F_SLICER_BIN").ok(),
+            "M3F_SLICER_BACKEND": std::env::var("M3F_SLICER_BACKEND").ok(),
+            "M3F_SLICER_IMAGE": std::env::var("M3F_SLICER_IMAGE").ok(),
+            "M3F_CONTAINER_RUNTIME": std::env::var("M3F_CONTAINER_RUNTIME").ok(),
             "M3F_CACHE_DIR": std::env::var("M3F_CACHE_DIR").ok(),
             "M3F_CACHE_TTL": std::env::var("M3F_CACHE_TTL").ok(),
             "M3F_CACHE_MAX_MB": std::env::var("M3F_CACHE_MAX_MB").ok(),
@@ -184,12 +197,21 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                 ));
             }
             if rep.slicer.found {
-                let p = rep
-                    .slicer
-                    .path
-                    .as_ref()
-                    .map(|x| x.display().to_string())
-                    .unwrap_or_default();
+                let detail = if rep.slicer.backend == "container" {
+                    let rt = rep.slicer.container_runtime.as_deref().unwrap_or("docker");
+                    let img = rep
+                        .slicer
+                        .container_image
+                        .as_deref()
+                        .unwrap_or("m3f-bambu-slicer:latest");
+                    format!("无头容器 · {rt} · {img} · 零弹窗/零 Dock 图标")
+                } else {
+                    rep.slicer
+                        .path
+                        .as_ref()
+                        .map(|x| x.display().to_string())
+                        .unwrap_or_default()
+                };
                 let v = if rep.slicer.version.is_empty() {
                     "版本未知"
                 } else {
@@ -200,7 +222,7 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                         "{}  {} {}",
                         paint(&pad_end_display("Bambu 真实切片器", 18), "1", color),
                         paint(v, "36", color),
-                        paint(&format!("({p})"), "2", color)
+                        paint(&format!("({detail})"), "2", color)
                     ),
                     color,
                 ));
@@ -292,12 +314,21 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                 ));
             }
             if rep.slicer.found {
-                let p = rep
-                    .slicer
-                    .path
-                    .as_ref()
-                    .map(|x| x.display().to_string())
-                    .unwrap_or_default();
+                let detail = if rep.slicer.backend == "container" {
+                    let rt = rep.slicer.container_runtime.as_deref().unwrap_or("docker");
+                    let img = rep
+                        .slicer
+                        .container_image
+                        .as_deref()
+                        .unwrap_or("m3f-bambu-slicer:latest");
+                    format!("headless container · {rt} · {img} · zero GUI/Dock")
+                } else {
+                    rep.slicer
+                        .path
+                        .as_ref()
+                        .map(|x| x.display().to_string())
+                        .unwrap_or_default()
+                };
                 let v = if rep.slicer.version.is_empty() {
                     "unknown"
                 } else {
@@ -308,7 +339,7 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                         "{}  {} {}",
                         paint(&pad_end_display("Bambu Studio Slicer", 22), "1", color),
                         paint(v, "36", color),
-                        paint(&format!("({p})"), "2", color)
+                        paint(&format!("({detail})"), "2", color)
                     ),
                     color,
                 ));

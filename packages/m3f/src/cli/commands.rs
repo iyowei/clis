@@ -21,7 +21,8 @@ use crate::cache_policy::{
 };
 use crate::cli::args::{
     AuditArgs, BuildArgs, CacheAction, CacheArgs, CliError, Command, HardwareAction, HardwareArgs,
-    ParsedCli, RecordArgs, SolveArgs,
+    LanAction, LanArgs, ParsedCli, PrintArgs, PrintMode, RecordArgs, SendArgs, SolveArgs,
+    WatchArgs,
 };
 use crate::cli::doctor::{collect_doctor, doctor_to_json, format_doctor_text};
 use crate::cli::help::{VERSION, render_help, render_help_styled};
@@ -48,6 +49,16 @@ use crate::hardware::{
 use crate::i18n::{
     Lang, LangPref, lang_config_path, localize_json_for_lang, localize_message,
     resolve_lang_detail, save_lang_pref, stdout_allows_color,
+};
+use crate::lan::dispatch::{
+    ConnectDispatchOptions, PrintDispatchOptions, SendDispatchOptions, dispatch_print,
+    dispatch_print_connect, dispatch_send,
+};
+use crate::lan::mqtts::{BambuMqttsClient, MqttsConnectSpec, PrinterTelemetry};
+use crate::lan::{
+    LAN_CONFIG_SCHEMA_VERSION, LanOverrides, LanPrinterConfig, clear_lan_config,
+    inspect_lan_config_view, lan_config_path, mask_access_code, resolve_lan_config,
+    save_lan_config,
 };
 use crate::physics::ambient::{
     AmbientEnvironment, default_ambient_cache_path, fetch_or_resolve_ambient_environment,
@@ -445,6 +456,10 @@ fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
             run_hardware_setup(profile, *use_tui, lang, json_mode)
         }
         Command::Hardware(h) => run_hardware(h, lang, json_mode),
+        Command::Lan(l) => run_lan(l, lang, json_mode),
+        Command::Send(s) => run_send(s, lang, json_mode),
+        Command::Print(p) => run_print(p, lang, json_mode),
+        Command::Watch(w) => run_watch(w, lang, json_mode),
     }
 }
 
@@ -3935,4 +3950,804 @@ fn run_hardware(args: &HardwareArgs, lang: Lang, json_mode: bool) -> ExecOutput 
             }
         }
     }
+}
+
+fn parse_optional_audit_profile(raw: Option<&str>) -> Result<AuditProfile, String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(AuditProfile::Production),
+        Some(p) => AuditProfile::parse(p),
+    }
+}
+
+fn format_telemetry_block(t: &PrinterTelemetry, lang: Lang, color: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let lw = 12;
+    let state_tone = match t.gcode_state.as_str() {
+        "RUNNING" | "PREPARE" => "36",
+        "FINISH" | "IDLE" => "32",
+        "PAUSE" => "33",
+        "FAILED" => "31",
+        _ => "2",
+    };
+    lines.push(kv_line(
+        lang.pick("状态", "State"),
+        &paint(&t.gcode_state, state_tone, color),
+        lw,
+        color,
+    ));
+    if !t.subtask_name.is_empty() {
+        lines.push(kv_line(
+            lang.pick("任务名", "Job"),
+            &t.subtask_name,
+            lw,
+            color,
+        ));
+    }
+    if let Some(pct) = t.mc_percent {
+        let bar = gauge_bar((pct.clamp(0, 100) as f64) / 100.0, 14, color);
+        let layer_s = match (t.layer_num, t.total_layer_num) {
+            (Some(l), Some(tot)) if tot > 0 => format!(" · L{l}/{tot}"),
+            _ => String::new(),
+        };
+        let eta_s = match t.mc_remaining_time_min {
+            Some(m) if m >= 0 => format!(" · ETA {m}m"),
+            _ => String::new(),
+        };
+        lines.push(kv_line(
+            lang.pick("进度", "Progress"),
+            &format!("{bar} {pct}%{layer_s}{eta_s}"),
+            lw,
+            color,
+        ));
+    }
+    let fmt_temp = |cur: Option<f64>, tgt: Option<f64>| -> String {
+        match (cur, tgt) {
+            (Some(c), Some(g)) => format!("{c:.1} / {g:.0} °C"),
+            (Some(c), None) => format!("{c:.1} °C"),
+            _ => "-".into(),
+        }
+    };
+    let mut temp_parts = Vec::new();
+    if t.nozzle_temper_c.is_some() {
+        temp_parts.push(format!(
+            "{} {}",
+            lang.pick("喷嘴", "Nozzle"),
+            fmt_temp(t.nozzle_temper_c, t.nozzle_target_temper_c)
+        ));
+    }
+    if t.bed_temper_c.is_some() {
+        temp_parts.push(format!(
+            "{} {}",
+            lang.pick("热床", "Bed"),
+            fmt_temp(t.bed_temper_c, t.bed_target_temper_c)
+        ));
+    }
+    if let Some(ch) = t.chamber_temper_c {
+        temp_parts.push(format!("{} {ch:.1} °C", lang.pick("腔温", "Chamber")));
+    }
+    if !temp_parts.is_empty() {
+        lines.push(kv_line(
+            lang.pick("温控", "Temps"),
+            &temp_parts.join("  |  "),
+            lw,
+            color,
+        ));
+    }
+    if !t.ams_trays.is_empty() {
+        lines.push(String::new());
+        lines.push(section_heading(
+            lang.pick("实时 AMS 槽位", "Live AMS Trays"),
+            color,
+        ));
+        for tray in &t.ams_trays {
+            let slot_label = if tray.global_slot == 254 {
+                lang.pick("外挂料盘 (254)", "External (254)").to_string()
+            } else {
+                format!(
+                    "AMS{}·T{} (#{})",
+                    tray.ams_id + 1,
+                    tray.tray_id + 1,
+                    tray.global_slot
+                )
+            };
+            let rem = tray
+                .remain_pct
+                .map(|p| format!(" · {p}%"))
+                .unwrap_or_default();
+            lines.push(ok_note_line(
+                &format!(
+                    "{:<16} {} {} {rem}",
+                    slot_label, tray.filament_type, tray.color_hex
+                ),
+                color,
+            ));
+        }
+    }
+    if !t.hms_codes.is_empty() {
+        lines.push(warn_line(
+            &format!(
+                "{}: {}",
+                lang.pick("HMS 告警", "HMS Warnings"),
+                t.hms_codes.join(", ")
+            ),
+            color,
+        ));
+    }
+    lines
+}
+
+fn run_lan(args: &LanArgs, lang: Lang, json_mode: bool) -> ExecOutput {
+    match &args.action {
+        LanAction::Show => {
+            let view = inspect_lan_config_view(&LanOverrides::default());
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "lan": view,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let mut lines = header_lines(
+                lang.pick("局域网打印机配置", "LAN Printer Configuration"),
+                &view.source,
+                Some(&paint(
+                    if view.configured {
+                        lang.pick("✓ 已就绪", "✓ READY")
+                    } else {
+                        lang.pick("! 未配置", "! UNCONFIGURED")
+                    },
+                    if view.configured { "1;32" } else { "1;33" },
+                    color,
+                )),
+                color,
+                lang,
+            );
+            let lw = 12;
+            lines.push(kv_line(
+                lang.pick("主机地址", "Host"),
+                view.host.as_deref().unwrap_or("-"),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("序列号", "Serial"),
+                view.serial.as_deref().unwrap_or("-"),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("访问码", "Access Code"),
+                if view.access_code_configured {
+                    &view.access_code_masked
+                } else {
+                    "-"
+                },
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("端口", "Ports"),
+                &format!("FTPS {} / MQTTS {}", view.ftps_port, view.mqtts_port),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("证书钉扎", "Cert Pin"),
+                view.cert_sha256.as_deref().unwrap_or("-"),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("凭据路径", "Config Path"),
+                &view.config_path.display().to_string(),
+                lw,
+                color,
+            ));
+            if !view.configured {
+                lines.push(String::new());
+                lines.push(hint_line(
+                    lang.pick(
+                        "请在机器屏幕开启 LAN Only Mode + Developer Mode, 然后运行 `m3f lan set --host <IP> --serial <SN> --access-code <8位码>`",
+                        "Enable LAN Only + Developer Mode on the printer screen, then run `m3f lan set --host <IP> --serial <SN> --access-code <8-digit>`",
+                    ),
+                    color,
+                ));
+            }
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        LanAction::Set {
+            host,
+            serial,
+            access_code,
+            ftps_port,
+            mqtts_port,
+            remote_dir,
+            url_scheme,
+            cert_sha256,
+        } => {
+            let path = lan_config_path();
+            let cfg = LanPrinterConfig {
+                schema_version: LAN_CONFIG_SCHEMA_VERSION,
+                host: host.clone(),
+                serial: serial.clone(),
+                access_code: access_code.clone(),
+                ftps_port: *ftps_port,
+                mqtts_port: *mqtts_port,
+                remote_dir: remote_dir.clone(),
+                url_scheme: url_scheme.clone(),
+                cert_sha256: cert_sha256.clone(),
+            };
+            if let Err(e) = save_lan_config(&path, &cfg) {
+                return ExecOutput::err("CONFIG_WRITE_ERROR", &e, 1, json_mode);
+            }
+            let view = inspect_lan_config_view(&LanOverrides::default());
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "saved": true,
+                        "lan": view,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            ExecOutput::ok_text(format!(
+                "{}\n{}\n",
+                ok_line(
+                    &match lang {
+                        Lang::Zh => format!(
+                            "已安全保存局域网打印机凭据 (0600): {} (SN={}, 访问码={})",
+                            cfg.host,
+                            if cfg.serial.is_empty() {
+                                "-"
+                            } else {
+                                &cfg.serial
+                            },
+                            mask_access_code(&cfg.access_code)
+                        ),
+                        Lang::En => format!(
+                            "Saved LAN printer credentials (0600): {} (SN={}, code={})",
+                            cfg.host,
+                            if cfg.serial.is_empty() {
+                                "-"
+                            } else {
+                                &cfg.serial
+                            },
+                            mask_access_code(&cfg.access_code)
+                        ),
+                    },
+                    color
+                ),
+                neutral_line(&path.display().to_string(), color)
+            ))
+        }
+        LanAction::Clear => {
+            let path = lan_config_path();
+            let removed = match clear_lan_config(&path) {
+                Ok(b) => b,
+                Err(e) => return ExecOutput::err("CONFIG_WRITE_ERROR", &e, 1, json_mode),
+            };
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "removed": removed,
+                        "config_path": path.display().to_string(),
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            ExecOutput::ok_text(format!(
+                "{}\n",
+                ok_line(
+                    if removed {
+                        lang.pick(
+                            "已删除本地局域网打印机凭据文件",
+                            "Removed saved LAN printer credentials",
+                        )
+                    } else {
+                        lang.pick(
+                            "未发现本地局域网打印机凭据文件",
+                            "No saved LAN printer credentials found",
+                        )
+                    },
+                    color
+                )
+            ))
+        }
+        LanAction::Test {
+            host,
+            serial,
+            access_code,
+            mqtts_port,
+            cert_sha256,
+            timeout_secs,
+        } => {
+            let overrides = LanOverrides {
+                host: host.clone(),
+                serial: serial.clone(),
+                access_code: access_code.clone(),
+                mqtts_port: *mqtts_port,
+                cert_sha256: cert_sha256.clone(),
+                ..LanOverrides::default()
+            };
+            let (cfg, _) = match resolve_lan_config(&overrides, true) {
+                Ok(v) => v,
+                Err(e) => return ExecOutput::err("LAN_NOT_CONFIGURED", &e, 1, json_mode),
+            };
+            let spec = MqttsConnectSpec {
+                host: cfg.host.clone(),
+                port: cfg.mqtts_port,
+                serial: cfg.serial.clone(),
+                access_code: cfg.access_code.clone(),
+                cert_sha256: cfg.cert_sha256.clone(),
+                timeout_secs: *timeout_secs,
+            };
+            let mut client = match BambuMqttsClient::connect(&spec) {
+                Ok(c) => c,
+                Err(e) => return ExecOutput::err("LAN_CONNECT_FAILED", &e, 1, json_mode),
+            };
+            let telemetry = match client
+                .fetch_telemetry_snapshot(std::time::Duration::from_secs((*timeout_secs).max(5)))
+            {
+                Ok(t) => t,
+                Err(e) => {
+                    client.disconnect();
+                    return ExecOutput::err("LAN_TELEMETRY_FAILED", &e, 1, json_mode);
+                }
+            };
+            client.disconnect();
+            if json_mode {
+                return ExecOutput::ok_json(
+                    &json!({
+                        "ok": true,
+                        "host": cfg.host,
+                        "mqtts_port": cfg.mqtts_port,
+                        "telemetry": telemetry,
+                    }),
+                    0,
+                );
+            }
+            let color = stdout_allows_color();
+            let mut lines = header_lines(
+                lang.pick("局域网打印机连通性测试", "LAN Printer Connectivity Test"),
+                &format!("{}:{}", cfg.host, cfg.mqtts_port),
+                Some(&paint(lang.pick("✓ 已连通", "✓ ONLINE"), "1;32", color)),
+                color,
+                lang,
+            );
+            lines.extend(format_telemetry_block(&telemetry, lang, color));
+            if let Some(ref fp) = telemetry.cert_sha256 {
+                lines.push(String::new());
+                lines.push(kv_line(
+                    lang.pick("证书 SHA256", "Cert SHA256"),
+                    fp,
+                    12,
+                    color,
+                ));
+            }
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+    }
+}
+
+fn run_send(args: &SendArgs, lang: Lang, json_mode: bool) -> ExecOutput {
+    let audit_profile = match parse_optional_audit_profile(args.profile.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return ExecOutput::err("INVALID_ARGUMENT", &e, 1, json_mode),
+    };
+    let overrides = LanOverrides {
+        host: args.host.clone(),
+        access_code: args.access_code.clone(),
+        ftps_port: args.ftps_port,
+        remote_dir: args.remote_dir.clone(),
+        cert_sha256: args.cert_sha256.clone(),
+        ..LanOverrides::default()
+    };
+    let lan_cfg = match resolve_lan_config(&overrides, false) {
+        Ok((cfg, _)) => cfg,
+        Err(_) if args.dry_run => LanPrinterConfig {
+            schema_version: LAN_CONFIG_SCHEMA_VERSION,
+            host: args.host.clone().unwrap_or_else(|| "dry-run.local".into()),
+            serial: String::new(),
+            access_code: "dry-run".into(),
+            ftps_port: args.ftps_port.unwrap_or(990),
+            mqtts_port: 8883,
+            remote_dir: args.remote_dir.clone().unwrap_or_default(),
+            url_scheme: "ftp".into(),
+            cert_sha256: args.cert_sha256.clone(),
+        },
+        Err(e) => return ExecOutput::err("LAN_NOT_CONFIGURED", &e, 1, json_mode),
+    };
+    let opts = SendDispatchOptions {
+        archive_path: args.file.clone(),
+        plate_id: args.plate,
+        remote_name: args.remote_name.clone(),
+        slicer_bin: args.slicer_bin.clone(),
+        audit_profile,
+        skip_audit: args.skip_audit,
+        no_slice: args.no_slice,
+        dry_run: args.dry_run,
+        timeout_secs: args.timeout_secs,
+    };
+    let rep = match dispatch_send(&lan_cfg, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            let code = if e.contains("SLICER_NOT_FOUND") {
+                "SLICER_NOT_FOUND"
+            } else {
+                "LAN_SEND_FAILED"
+            };
+            let exit_code = if code == "SLICER_NOT_FOUND" { 4 } else { 1 };
+            return ExecOutput::err(code, &e, exit_code, json_mode);
+        }
+    };
+    let exit_code = if rep.ok { 0 } else { 1 };
+    if json_mode {
+        return ExecOutput::ok_json(&json!(rep), exit_code);
+    }
+    let color = stdout_allows_color();
+    let badge = if rep.ok {
+        if rep.dry_run {
+            paint(lang.pick("✓ 演练通过", "✓ DRY-RUN OK"), "1;36", color)
+        } else {
+            paint(lang.pick("✓ 已上传", "✓ UPLOADED"), "1;32", color)
+        }
+    } else {
+        paint(lang.pick("✗ 已拦截", "✗ BLOCKED"), "1;31", color)
+    };
+    let mut lines = header_lines(
+        lang.pick("FTPS 990 局域网上传", "FTPS 990 LAN Upload"),
+        &rep.remote_path,
+        Some(&badge),
+        color,
+        lang,
+    );
+    let lw = 12;
+    lines.push(kv_line(
+        lang.pick("目标路径", "Remote"),
+        &format!("{}:{} {}", lan_cfg.host, lan_cfg.ftps_port, rep.remote_path),
+        lw,
+        color,
+    ));
+    if let Some(ref up) = rep.upload {
+        lines.push(kv_line(
+            lang.pick("传输统计", "Transfer"),
+            &format!(
+                "{} · {} ms · sha256={}",
+                format_bytes_human(up.bytes_uploaded),
+                up.elapsed_ms,
+                &up.sha256[..12.min(up.sha256.len())]
+            ),
+            lw,
+            color,
+        ));
+    }
+    if let Some(ref msg) = rep.error_message {
+        lines.push(fail_line(msg, color));
+        for f in rep.audit_failures.iter().take(6) {
+            lines.push(fail_line(f, color));
+        }
+    }
+    lines.push(String::new());
+    ExecOutput {
+        exit_code,
+        stdout: lines.join("\n"),
+        stderr: String::new(),
+    }
+}
+
+fn run_print(args: &PrintArgs, lang: Lang, json_mode: bool) -> ExecOutput {
+    let audit_profile = match parse_optional_audit_profile(args.profile.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return ExecOutput::err("INVALID_ARGUMENT", &e, 1, json_mode),
+    };
+
+    if args.mode == PrintMode::Connect {
+        let interactive_open =
+            !args.dry_run && !args.no_open && !json_mode && std::io::stdout().is_terminal();
+        let opts = ConnectDispatchOptions {
+            archive_path: args.file.clone(),
+            plate_id: args.plate,
+            output_path: args.output_path.clone(),
+            display_name: args.remote_name.clone(),
+            slicer_bin: args.slicer_bin.clone(),
+            audit_profile,
+            skip_audit: args.skip_audit,
+            dry_run: args.dry_run,
+            open_gui: interactive_open,
+            timeout_secs: args.timeout_secs,
+        };
+        let rep = match dispatch_print_connect(&opts) {
+            Ok(r) => r,
+            Err(e) => {
+                let code = if e.contains("SLICER_NOT_FOUND") {
+                    "SLICER_NOT_FOUND"
+                } else {
+                    "CONNECT_DISPATCH_FAILED"
+                };
+                let exit_code = if code == "SLICER_NOT_FOUND" { 4 } else { 1 };
+                return ExecOutput::err(code, &e, exit_code, json_mode);
+            }
+        };
+        let exit_code = if rep.ok { 0 } else { 1 };
+        if json_mode {
+            return ExecOutput::ok_json(&json!(rep), exit_code);
+        }
+        let color = stdout_allows_color();
+        let badge = if rep.ok {
+            if rep.dry_run {
+                paint(lang.pick("✓ 演练通过", "✓ DRY-RUN OK"), "1;36", color)
+            } else if rep.opened {
+                paint(
+                    lang.pick("✓ 已交接 Connect", "✓ OPENED CONNECT"),
+                    "1;32",
+                    color,
+                )
+            } else {
+                paint(lang.pick("✓ 已生成 URI", "✓ URI READY"), "1;32", color)
+            }
+        } else {
+            paint(lang.pick("✗ 已拦截", "✗ BLOCKED"), "1;31", color)
+        };
+        let mut lines = header_lines(
+            lang.pick("Bambu Connect 打印交接", "Bambu Connect Handoff"),
+            &format!("plate {}", rep.plate_id),
+            Some(&badge),
+            color,
+            lang,
+        );
+        let lw = 12;
+        lines.push(kv_line(
+            lang.pick("切片产物", "Sliced 3MF"),
+            &rep.sliced_gcode_3mf_path.display().to_string(),
+            lw,
+            color,
+        ));
+        lines.push(kv_line("Connect URI", &rep.connect_uri, lw, color));
+        if let Some(ref msg) = rep.error_message {
+            lines.push(fail_line(msg, color));
+            for f in rep.audit_failures.iter().take(6) {
+                lines.push(fail_line(f, color));
+            }
+        }
+        lines.push(String::new());
+        return ExecOutput {
+            exit_code,
+            stdout: lines.join("\n"),
+            stderr: String::new(),
+        };
+    }
+
+    // PrintMode::Lan (FTPS 990 + MQTTS 8883)
+    let overrides = LanOverrides {
+        host: args.host.clone(),
+        serial: args.serial.clone(),
+        access_code: args.access_code.clone(),
+        ftps_port: args.ftps_port,
+        mqtts_port: args.mqtts_port,
+        remote_dir: args.remote_dir.clone(),
+        url_scheme: args.url_scheme.clone(),
+        cert_sha256: args.cert_sha256.clone(),
+    };
+    let lan_cfg = match resolve_lan_config(&overrides, true) {
+        Ok((cfg, _)) => cfg,
+        Err(_) if args.dry_run => LanPrinterConfig {
+            schema_version: LAN_CONFIG_SCHEMA_VERSION,
+            host: args.host.clone().unwrap_or_else(|| "dry-run.local".into()),
+            serial: args
+                .serial
+                .clone()
+                .unwrap_or_else(|| "DRYRUN000000000".into()),
+            access_code: "dry-run".into(),
+            ftps_port: args.ftps_port.unwrap_or(990),
+            mqtts_port: args.mqtts_port.unwrap_or(8883),
+            remote_dir: args.remote_dir.clone().unwrap_or_default(),
+            url_scheme: args.url_scheme.clone().unwrap_or_else(|| "ftp".into()),
+            cert_sha256: args.cert_sha256.clone(),
+        },
+        Err(e) => return ExecOutput::err("LAN_NOT_CONFIGURED", &e, 1, json_mode),
+    };
+
+    let opts = PrintDispatchOptions {
+        archive_path: args.file.clone(),
+        plate_id: args.plate,
+        remote_name: args.remote_name.clone(),
+        slicer_bin: args.slicer_bin.clone(),
+        audit_profile,
+        skip_audit: args.skip_audit,
+        force_ams: args.force_ams,
+        use_ams: args.use_ams,
+        explicit_ams_mapping: args.ams_mapping.clone(),
+        bed_leveling: args.bed_leveling,
+        flow_cali: args.flow_cali,
+        vibration_cali: args.vibration_cali,
+        layer_inspect: args.layer_inspect,
+        timelapse: args.timelapse,
+        dry_run: args.dry_run,
+        timeout_secs: args.timeout_secs,
+    };
+    let rep = match dispatch_print(&lan_cfg, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            let code = if e.contains("SLICER_NOT_FOUND") {
+                "SLICER_NOT_FOUND"
+            } else {
+                "LAN_PRINT_FAILED"
+            };
+            let exit_code = if code == "SLICER_NOT_FOUND" { 4 } else { 1 };
+            return ExecOutput::err(code, &e, exit_code, json_mode);
+        }
+    };
+    let exit_code = if rep.ok { 0 } else { 1 };
+    if json_mode {
+        return ExecOutput::ok_json(&json!(rep), exit_code);
+    }
+    let color = stdout_allows_color();
+    let badge = if rep.ok {
+        if rep.dry_run {
+            paint(lang.pick("✓ 演练通过", "✓ DRY-RUN OK"), "1;36", color)
+        } else {
+            paint(lang.pick("✓ 已下发开打", "✓ PRINT STARTED"), "1;32", color)
+        }
+    } else {
+        paint(lang.pick("✗ 已拦截", "✗ BLOCKED"), "1;31", color)
+    };
+    let mut lines = header_lines(
+        lang.pick(
+            "局域网直连打印 (FTPS+MQTTS)",
+            "LAN Direct Print (FTPS+MQTTS)",
+        ),
+        &format!("{} · plate {}", lan_cfg.host, rep.plate_id),
+        Some(&badge),
+        color,
+        lang,
+    );
+    let lw = 12;
+    lines.push(kv_line(
+        lang.pick("远程文件", "Remote File"),
+        &rep.remote_path,
+        lw,
+        color,
+    ));
+    if let Some(ref ac) = rep.ams_check {
+        lines.push(kv_line(
+            lang.pick("AMS 映射", "AMS Mapping"),
+            &format!("{:?}", ac.ams_mapping),
+            lw,
+            color,
+        ));
+        for d in &ac.matched_details {
+            lines.push(ok_note_line(d, color));
+        }
+        for w in &ac.warnings {
+            lines.push(warn_line(w, color));
+        }
+    }
+    if let Some(ref up) = rep.upload {
+        lines.push(kv_line(
+            lang.pick("FTPS 上传", "FTPS Upload"),
+            &format!(
+                "{} · {} ms",
+                format_bytes_human(up.bytes_uploaded),
+                up.elapsed_ms
+            ),
+            lw,
+            color,
+        ));
+    }
+    if let Some(ref msg) = rep.error_message {
+        lines.push(fail_line(msg, color));
+        for f in rep.audit_failures.iter().take(6) {
+            lines.push(fail_line(f, color));
+        }
+    }
+    lines.push(String::new());
+    ExecOutput {
+        exit_code,
+        stdout: lines.join("\n"),
+        stderr: String::new(),
+    }
+}
+
+fn run_watch(args: &WatchArgs, lang: Lang, json_mode: bool) -> ExecOutput {
+    let overrides = LanOverrides {
+        host: args.host.clone(),
+        serial: args.serial.clone(),
+        access_code: args.access_code.clone(),
+        mqtts_port: args.mqtts_port,
+        cert_sha256: args.cert_sha256.clone(),
+        ..LanOverrides::default()
+    };
+    let (cfg, _) = match resolve_lan_config(&overrides, true) {
+        Ok(v) => v,
+        Err(e) => return ExecOutput::err("LAN_NOT_CONFIGURED", &e, 1, json_mode),
+    };
+    let spec = MqttsConnectSpec {
+        host: cfg.host.clone(),
+        port: cfg.mqtts_port,
+        serial: cfg.serial.clone(),
+        access_code: cfg.access_code.clone(),
+        cert_sha256: cfg.cert_sha256.clone(),
+        timeout_secs: args.timeout_secs,
+    };
+    let mut client = match BambuMqttsClient::connect(&spec) {
+        Ok(c) => c,
+        Err(e) => return ExecOutput::err("LAN_CONNECT_FAILED", &e, 1, json_mode),
+    };
+    let wait = std::time::Duration::from_secs(args.timeout_secs.max(5));
+    let snapshot = match client.fetch_telemetry_snapshot(wait) {
+        Ok(t) => t,
+        Err(e) => {
+            client.disconnect();
+            return ExecOutput::err("LAN_TELEMETRY_FAILED", &e, 1, json_mode);
+        }
+    };
+    if args.once || json_mode || !std::io::stdout().is_terminal() {
+        client.disconnect();
+        if json_mode {
+            return ExecOutput::ok_json(
+                &json!({
+                    "ok": true,
+                    "host": cfg.host,
+                    "mqtts_port": cfg.mqtts_port,
+                    "telemetry": snapshot,
+                }),
+                0,
+            );
+        }
+        let color = stdout_allows_color();
+        let mut lines = header_lines(
+            lang.pick("实时打印机遥测", "Live Printer Telemetry"),
+            &format!("{} ({})", cfg.host, cfg.serial),
+            None,
+            color,
+            lang,
+        );
+        lines.extend(format_telemetry_block(&snapshot, lang, color));
+        lines.push(String::new());
+        return ExecOutput::ok_text(lines.join("\n"));
+    }
+
+    // Interactive streaming watch loop (exits cleanly on Ctrl+C / SIGINT via ctrlc handler).
+    let color = stdout_allows_color();
+    let mut current = snapshot;
+    let interval = std::time::Duration::from_secs(args.interval_secs.clamp(1, 30));
+    loop {
+        let mut lines = header_lines(
+            lang.pick(
+                "实时打印机遥测 (Ctrl+C 退出)",
+                "Live Printer Telemetry (Ctrl+C)",
+            ),
+            &format!("{} ({})", cfg.host, cfg.serial),
+            None,
+            color,
+            lang,
+        );
+        lines.extend(format_telemetry_block(&current, lang, color));
+        println!("\x1b[2J\x1b[H{}", lines.join("\n"));
+        let _ = client.ping();
+        match client.read_next_report(interval) {
+            Ok(Some(val)) => {
+                if let Some(pobj) = val.get("print") {
+                    current = crate::lan::mqtts::parse_bambu_telemetry(
+                        &cfg.serial,
+                        pobj,
+                        current.cert_sha256.clone(),
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+    client.disconnect();
+    ExecOutput::ok_text(String::new())
 }
