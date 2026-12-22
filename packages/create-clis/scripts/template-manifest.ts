@@ -84,6 +84,7 @@ export const TEMPLATE_MANIFEST: readonly ManifestEntry[] = [
     'scripts/lib/release-verify.ts',
     'scripts/lib/smoke-install-paths.ts',
     'scripts/lib/tmp-root.ts',
+    'scripts/lib/tools-manifest.ts',
     'scripts/lib/workspace.ts',
     'scripts/lib/workspace.test.ts',
     'scripts/lint-cli-contracts.ts',
