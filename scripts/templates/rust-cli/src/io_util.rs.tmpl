@@ -1,0 +1,136 @@
+//! Bounded file reads and symlink-safe private atomic writes (ADR 0042 §4.5.3).
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+fn check_dir_safe_for_chmod(dir: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("failed to stat {}: {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "refusing unsafe directory (symlink or non-dir): {}",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+#[must_use]
+pub fn strip_windows_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                return std::path::PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                return std::path::PathBuf::from(rest);
+            }
+        }
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
+pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "refusing unsafe directory (symlink or non-dir): {}",
+                dir.display()
+            ));
+        }
+    } else {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("failed to create directory {}: {e}", dir.display()))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        check_dir_safe_for_chmod(dir)?;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+pub fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let mut buf = Vec::new();
+    let cap = max_bytes.saturating_add(1);
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "file {} exceeds size limit ({max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("file {} is not valid UTF-8: {e}", path.display()))
+}
+
+pub fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_private_dir(parent)?;
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "refusing to overwrite symlink: {}",
+            path.display()
+        ));
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let fname = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tmp".into());
+    let pid = std::process::id();
+    let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f: File = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("failed to create temp file {}: {e}", tmp_path.display()))?;
+    if let Err(e) = f.write_all(content).and_then(|()| f.sync_all()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write {}: {e}", tmp_path.display()));
+    }
+    drop(f);
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to replace {}: {e}",
+            path.display()
+        ));
+    }
+    Ok(())
+}

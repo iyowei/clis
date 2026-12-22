@@ -12,9 +12,12 @@ export {
   renderCliReadmeZh,
 } from './new-tool-readme-template.ts';
 
+export type ToolLang = 'ts' | 'rust';
+
 export interface NewToolSpec {
   id: string;
   bin: string;
+  lang: ToolLang;
   scope: string;
   single: boolean;
   macosOnly: boolean;

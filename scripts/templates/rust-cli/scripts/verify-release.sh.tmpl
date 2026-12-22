@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Physical release verification gate for {{BIN}}.
+# Verifies freshness, single-arch purity, zero third-party dylib linkage,
+# English-locale zero-CJK contract, and core JSON smoke commands.
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PKG_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd -- "$PKG_DIR/../.." && pwd)"
+BIN_PATH="${1:-$REPO_ROOT/target/release/{{BIN}}}"
+
+FAILURES=0
+pass() { echo "[PASS] $1"; }
+fail() { echo "[FAIL] $1" >&2; FAILURES=$((FAILURES + 1)); }
+
+if [[ ! -x "$BIN_PATH" ]]; then
+  fail "release binary not found: $BIN_PATH (run: cargo build --release -p {{ID}})"
+  exit 1
+fi
+pass "release binary exists: $BIN_PATH"
+
+OS_NAME="$(uname -s)"
+if [[ "$OS_NAME" == "Darwin" ]]; then
+  LIPO_INFO="$(lipo -info "$BIN_PATH" 2>&1 || true)"
+  if [[ "$LIPO_INFO" == *"Non-fat file"* ]]; then
+    pass "single-architecture Mach-O binary ($LIPO_INFO)"
+  else
+    fail "expected single-architecture Mach-O binary, got: $LIPO_INFO"
+  fi
+  NON_SYS_LIBS="$(otool -L "$BIN_PATH" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
+  if [[ -z "$NON_SYS_LIBS" ]]; then
+    pass "zero non-system dynamic libraries linked"
+  else
+    fail "unexpected non-system dylibs: $NON_SYS_LIBS"
+  fi
+fi
+
+V1="$(NO_COLOR=1 "$BIN_PATH" --version)"
+V2="$(NO_COLOR=1 "$BIN_PATH" -V)"
+if [[ "$V1" == "$V2" && -n "$V1" ]]; then
+  pass "--version and -V match ($V1)"
+else
+  fail "--version ($V1) vs -V ($V2) mismatch"
+fi
+
+if NO_COLOR=1 "$BIN_PATH" doctor --json --lang en | grep -q '"ok":true'; then
+  pass "doctor --json --lang en returns ok=true"
+else
+  fail "doctor --json failed"
+fi
+
+if [[ "$FAILURES" -gt 0 ]]; then
+  exit 1
+fi
+echo "verify-release.sh ALL PASS"

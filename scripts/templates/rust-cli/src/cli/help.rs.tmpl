@@ -1,0 +1,189 @@
+//! Single-axis East-Asian aligned bilingual help pages (strictly <= 80 display cols).
+
+use crate::cli::ui::{HELP_RULE_WIDTH, capsule, pad_end_display, paint};
+use crate::i18n::Lang;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const COL_W: usize = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpTopic {
+    Root,
+    Doctor,
+    Cache,
+    Lang,
+}
+
+fn rule(color: bool) -> String {
+    format!("  {}", paint(&"─".repeat(HELP_RULE_WIDTH), "2", color))
+}
+
+fn heading(text: &str, color: bool) -> String {
+    format!("  {}", paint(text, "1;34", color))
+}
+
+fn row(left: &str, right: &str, color: bool) -> String {
+    format!(
+        "    {}  {}",
+        paint(&pad_end_display(left, COL_W), "36", color),
+        right
+    )
+}
+
+#[must_use]
+pub fn render_help(topic: HelpTopic, lang: Lang, color: bool) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(String::new());
+    match topic {
+        HelpTopic::Root => {
+            lines.push(format!(
+                "  {}  {}",
+                capsule(color),
+                paint(
+                    lang.pick("{{DESC_ZH}}", "{{DESC_EN}}"),
+                    "1",
+                    color
+                )
+            ));
+            lines.push(rule(color));
+            lines.push(String::new());
+            lines.push(heading(lang.pick("用法", "Usage"), color));
+            lines.push(format!(
+                "    {}",
+                paint(
+                    lang.pick("{{BIN}} <子命令> [选项]", "{{BIN}} <command> [options]"),
+                    "1",
+                    color
+                )
+            ));
+            lines.push(String::new());
+            lines.push(heading(lang.pick("子命令", "Commands"), color));
+            lines.push(row(
+                "doctor",
+                lang.pick("检查运行环境、缓存状态与多核就绪度", "Check runtime health, cache & CPU readiness"),
+                color,
+            ));
+            lines.push(row(
+                "cache [action]",
+                lang.pick("查看缓存占用、调整有效期 (ttl) 或清理", "Inspect cache, tune TTL/cap, or clean"),
+                color,
+            ));
+            lines.push(row(
+                "lang [mode]",
+                lang.pick("查看或设置界面语言 (zh | en | system)", "Show or save display language (zh|en|system)"),
+                color,
+            ));
+            lines.push(String::new());
+            lines.push(heading(lang.pick("全局选项", "Global Options"), color));
+            lines.push(row(
+                "--json",
+                lang.pick("输出确定性机器可读 JSON", "Emit deterministic machine-readable JSON"),
+                color,
+            ));
+            lines.push(row(
+                "--lang <mode>",
+                lang.pick("单次覆盖语言 (zh | en | system)", "Override language (zh | en | system)"),
+                color,
+            ));
+            lines.push(row(
+                "-j, --jobs <N>",
+                lang.pick("并发线程数 (0=自动多核, 1=串行一致)", "Worker threads (0=auto, 1=serial)"),
+                color,
+            ));
+            lines.push(row(
+                "-V, --version",
+                lang.pick("显示版本号", "Print version"),
+                color,
+            ));
+            lines.push(row(
+                "-h, --help",
+                lang.pick("显示帮助信息", "Show help message"),
+                color,
+            ));
+            lines.push(String::new());
+            lines.push(heading(lang.pick("退出码", "Exit Codes"), color));
+            lines.push(row("0", lang.pick("命令成功", "Succeeded"), color));
+            lines.push(row("1", lang.pick("运行失败或参数错误", "Failed or invalid arguments"), color));
+            lines.push(row("130", lang.pick("收到 Ctrl+C 中断信号", "Interrupted by SIGINT"), color));
+            lines.push(String::new());
+            lines.push(heading(lang.pick("文档与源码", "Docs & Source"), color));
+            lines.push("    https://github.com/{{REPO}}/tree/main/{{CLI_DIR}}".into());
+        }
+        HelpTopic::Doctor => {
+            lines.push(format!(
+                "  {}  {}",
+                capsule(color),
+                paint(lang.pick("doctor — 环境诊断", "doctor - Environment Health"), "1", color)
+            ));
+            lines.push(rule(color));
+            lines.push(String::new());
+            lines.push(heading(lang.pick("用法", "Usage"), color));
+            lines.push("    {{BIN}} doctor [--json]".into());
+            lines.push(String::new());
+            lines.push(heading(lang.pick("退出码", "Exit Codes"), color));
+            lines.push(row("0", lang.pick("诊断完成", "Diagnostics completed"), color));
+            lines.push(row("1", lang.pick("参数错误", "Invalid arguments"), color));
+        }
+        HelpTopic::Cache => {
+            lines.push(format!(
+                "  {}  {}",
+                capsule(color),
+                paint(lang.pick("cache — 缓存有效期与空间管理", "cache - TTL & Storage Governance"), "1", color)
+            ));
+            lines.push(rule(color));
+            lines.push(String::new());
+            lines.push(heading(lang.pick("用法", "Usage"), color));
+            lines.push("    {{BIN}} cache [status]".into());
+            lines.push("    {{BIN}} cache ttl [30m|12h|7d|never|default]".into());
+            lines.push("    {{BIN}} cache max-size [256MB|1GB|unlimited|default]".into());
+            lines.push("    {{BIN}} cache clean [--expired-only]".into());
+            lines.push(String::new());
+            lines.push(heading(lang.pick("退出码", "Exit Codes"), color));
+            lines.push(row("0", lang.pick("操作成功", "Succeeded"), color));
+            lines.push(row("1", lang.pick("参数无效或清理失败", "Invalid arguments or clean failed"), color));
+        }
+        HelpTopic::Lang => {
+            lines.push(format!(
+                "  {}  {}",
+                capsule(color),
+                paint(lang.pick("lang — 语言偏好设置", "lang - Language Preference"), "1", color)
+            ));
+            lines.push(rule(color));
+            lines.push(String::new());
+            lines.push(heading(lang.pick("用法", "Usage"), color));
+            lines.push("    {{BIN}} lang [zh | en | system] [--json]".into());
+            lines.push(String::new());
+            lines.push(heading(lang.pick("退出码", "Exit Codes"), color));
+            lines.push(row("0", lang.pick("读取或保存成功", "Read or saved"), color));
+            lines.push(row("1", lang.pick("不支持的语言值", "Invalid language value"), color));
+        }
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::ui::display_width;
+
+    #[test]
+    fn all_help_pages_fit_80_columns() {
+        for topic in [HelpTopic::Root, HelpTopic::Doctor, HelpTopic::Cache, HelpTopic::Lang] {
+            for lang in [Lang::Zh, Lang::En] {
+                let text = render_help(topic, lang, false);
+                for line in text.lines() {
+                    if line.trim_start().starts_with("https://") {
+                        continue;
+                    }
+                    assert!(
+                        display_width(line) <= 80,
+                        "help line exceeds 80 cols ({:?}/{:?}): {line}",
+                        topic,
+                        lang
+                    );
+                }
+            }
+        }
+    }
+}

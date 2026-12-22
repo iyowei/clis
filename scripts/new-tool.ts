@@ -1,45 +1,46 @@
 /**
  * 零摩擦新增 CLI 工具脚手架 (`bun run new:tool <name>`):
+ * 支持 `--lang ts|rust` (别名 `--template ts|rust`, 交互终端省略时自动协商询问),
  * 一条命令自动完成全部跨仓登记动作:
- * 1. 生成标准双包 (`packages/<name>` + `packages/<name>-cli`) 或 `--single` 单包目录、源码与完整双语 README
- *    (CLI 包内置参考 `fan-cli` 的 5 渠道安装说明与契约文档; 可编程 API 包维持纯库精简形态);
- * 2. 更新根 `tsconfig.json` 的 `paths` (开发期零构建直指源码);
- * 3. 写入 `tools.manifest.json` 单一事实清单 (含 Homebrew 与 `--macos-only` 拒装理由);
- * 4. 调用 `syncAllLaunchers` 与 `syncTools`, 自动生成 `bin/*` 启动器、`install.{sh,ps1}` 与同步根安装器;
- * 5. 自动登记至根 `README.{md,zh-CN.md}`、`CONTRIBUTING.{md,zh-CN.md}` 与 `docs/README.md` 并执行 `bun fmt`。
+ * - TypeScript (`--lang ts`, 默认):
+ *   1. 生成标准双包 (`packages/<name>` + `packages/<name>-cli`) 或 `--single` 单包目录、源码与双语 README;
+ *   2. 更新根 `tsconfig.json` 的 `paths`;
+ *   3. 写入 `tools.manifest.json`, 自动同步 `bin/*` 启动器、`install.{sh,ps1}`、根安装器与根索引。
+ * - Pure Rust (`--lang rust`):
+ *   1. 生成单二进制纯 Rust crate (`packages/<name>`), 内置 `#![forbid(unsafe_code)]`、`fan-cli` 级视觉体系、
+ *      80 列双语帮助、人类可读 `doctor`、有界缓存 TTL 治理 (`cache`)、Rayon `-j/--jobs`、`SIGINT -> 130`、
+ *      ADR 0042 §4.5.3 安全 I/O 与 `verify-release.sh`;
+ *   2. 自动登记进根 `Cargo.toml` `[workspace] members`;
+ *   3. 写入 `tools.manifest.json` (`runtime: "native-binary"`), 同步原生 `install.{sh,ps1}` 与仓根索引。
  *
  * 用法:
- *   bun scripts/new-tool.ts <name> [--single] [--macos-only] [--scope @iyowei]
+ *   bun scripts/new-tool.ts <name> [--lang ts|rust] [--single] [--macos-only] [--scope @iyowei]
  *     [--desc-zh "..."] [--desc-en "..."] [--menu-desc-zh "..."] [--menu-desc-en "..."]
  *     [--homebrew-desc "..."] [--dry-run]
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 
 import { syncAllLaunchers } from './generate-launchers.ts';
 import {
   assertNoManifestCollisions,
   buildToolManifestEntry,
   formatCompactToolsManifest,
+  insertCargoWorkspaceMember,
   insertTsconfigPath,
   syncRootDocIndexes,
 } from './lib/new-tool-root-sync.ts';
-import {
-  type NewToolSpec,
-  renderApiBuildTs,
-  renderApiIndexTs,
-  renderApiPackageJson,
-  renderApiReadmeEn,
-  renderApiReadmeZh,
-  renderApiTestTs,
-  renderCliEntryTs,
-  renderCliPackageJson,
-  renderCliReadmeEn,
-  renderCliReadmeZh,
-  renderCliReleaseScripts,
-  renderCliTestTs,
-} from './lib/new-tool-templates.ts';
+import { buildRustCliFiles } from './lib/new-tool-rust-template.ts';
+import type { NewToolSpec, ToolLang } from './lib/new-tool-templates.ts';
+import { buildTsApiFiles, buildTsCliFiles } from './lib/new-tool-ts-files.ts';
 import {
   TOOLS_MANIFEST_FILENAME,
   loadToolsManifest,
@@ -48,6 +49,7 @@ import { syncTools } from './sync-tools.ts';
 
 export interface NewToolOptions {
   name: string;
+  lang?: ToolLang;
   root?: string;
   scope?: string;
   single?: boolean;
@@ -68,6 +70,14 @@ export interface NewToolResult {
 
 const DEFAULT_ROOT = resolve(import.meta.dir, '..');
 
+/** 校验并归一化 `--lang` 参数 (`ts` | `rust`) */
+export function parseToolLang(raw: string): ToolLang {
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'ts' || norm === 'typescript' || norm === 'bun') return 'ts';
+  if (norm === 'rust' || norm === 'rs') return 'rust';
+  throw new Error(`非法 --lang "${raw}": 仅支持 ts 或 rust`);
+}
+
 /** 校验工具名 (kebab-case) 并派生环境变量前缀 */
 export function buildNewToolSpec(
   options: NewToolOptions,
@@ -83,6 +93,7 @@ export function buildNewToolSpec(
       `非法工具名 "${options.name}": 须为 2-32 位小写字母/数字/连字符 (如 my-tool)`,
     );
   }
+  const lang: ToolLang = options.lang ?? 'ts';
   const scope = (options.scope ?? '@iyowei').trim();
   if (!/^@[a-z0-9][a-z0-9._-]*$/.test(scope)) {
     throw new Error(
@@ -109,7 +120,7 @@ export function buildNewToolSpec(
       `--homebrew-desc 超过 Homebrew 80 字符上限 (当前 ${String(homebrewDesc.length)} 字符)`,
     );
   }
-  const single = options.single === true;
+  const single = lang === 'rust' ? true : options.single === true;
   const envPrefix = id.toUpperCase().replaceAll('-', '_');
   const cliDir = single ? `packages/${id}` : `packages/${id}-cli`;
   const apiDir = single ? undefined : `packages/${id}`;
@@ -119,6 +130,7 @@ export function buildNewToolSpec(
   return {
     id,
     bin: id,
+    lang,
     scope,
     single,
     macosOnly: options.macosOnly === true,
@@ -159,79 +171,13 @@ function writeBatch(
     const abs = join(root, relPath);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, content, 'utf8');
+    if (relPath.endsWith('.sh') && process.platform !== 'win32') {
+      chmodSync(abs, 0o755);
+    }
   }
 }
 
-function buildApiFiles(
-  spec: NewToolSpec,
-  licenseText: string,
-): Array<readonly [string, string]> {
-  if (spec.apiDir === undefined || spec.apiPackage === undefined) return [];
-  const d = spec.apiDir;
-  return [
-    [`${d}/package.json`, renderApiPackageJson(spec)],
-    [
-      `${d}/tsconfig.json`,
-      '{\n  "extends": "../../tsconfig.json",\n  "compilerOptions": { "types": ["bun-types", "node"] },\n  "include": ["src", "scripts"]\n}\n',
-    ],
-    [
-      `${d}/tsconfig.build.json`,
-      '{\n  "extends": "../../tsconfig.json",\n  "compilerOptions": {\n    "types": ["node"],\n    "noEmit": false,\n    "emitDeclarationOnly": true,\n    "declaration": true,\n    "rootDir": "src",\n    "outDir": "dist"\n  },\n  "include": ["src/**/*.ts"],\n  "exclude": ["src/**/*.test.ts", "scripts"]\n}\n',
-    ],
-    [`${d}/src/index.ts`, renderApiIndexTs(spec)],
-    [`${d}/src/index.test.ts`, renderApiTestTs(spec)],
-    [`${d}/scripts/build.ts`, renderApiBuildTs(spec)],
-    [
-      `${d}/scripts/verify-release.ts`,
-      [
-        "import { existsSync } from 'node:fs';",
-        "import { dirname, join, resolve } from 'node:path';",
-        "import { fileURLToPath } from 'node:url';",
-        '',
-        "const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');",
-        'if (',
-        "  !existsSync(join(root, 'dist/index.js')) ||",
-        "  !existsSync(join(root, 'dist/index.d.ts'))",
-        ') {',
-        "  process.stderr.write('Missing dist build outputs\\n');",
-        '  process.exit(1);',
-        '}',
-        '',
-      ].join('\n'),
-    ],
-    [`${d}/README.md`, renderApiReadmeEn(spec)],
-    [`${d}/README.zh-CN.md`, renderApiReadmeZh(spec)],
-    [`${d}/CHANGELOG.md`, '# Changelog\n'],
-    [`${d}/LICENSE`, licenseText],
-  ];
-}
-
-function buildCliFiles(
-  spec: NewToolSpec,
-  sharedVersions: Readonly<{ i18n: string; updater: string }>,
-  licenseText: string,
-): Array<readonly [string, string]> {
-  const d = spec.cliDir;
-  const relScripts = renderCliReleaseScripts(spec);
-  return [
-    [`${d}/package.json`, renderCliPackageJson(spec, sharedVersions)],
-    [
-      `${d}/tsconfig.json`,
-      '{\n  "extends": "../../tsconfig.json",\n  "compilerOptions": { "types": ["bun-types", "node"] },\n  "include": ["src", "scripts", "bin"]\n}\n',
-    ],
-    [`${d}/src/cli.ts`, renderCliEntryTs(spec)],
-    [`${d}/src/cli.test.ts`, renderCliTestTs(spec)],
-    [`${d}/scripts/release-artifact.ts`, relScripts.releaseArtifact],
-    [`${d}/scripts/write-dist-manifest.ts`, relScripts.writeDistManifest],
-    [`${d}/scripts/verify-release.ts`, relScripts.verifyRelease],
-    [`${d}/README.md`, renderCliReadmeEn(spec)],
-    [`${d}/README.zh-CN.md`, renderCliReadmeZh(spec)],
-    [`${d}/CHANGELOG.md`, '# Changelog\n'],
-    [`${d}/LICENSE`, licenseText],
-  ];
-}
-
-/** 创建新工具并自动同步全仓清单、tsconfig、启动器、README/CONTRIBUTING/docs 索引与安装器 */
+/** 创建新工具并自动同步全仓清单、tsconfig/Cargo.toml、启动器、README/CONTRIBUTING/docs 索引与安装器 */
 export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
   const root = options.root ?? DEFAULT_ROOT;
   const dryRun = options.dryRun === true;
@@ -257,17 +203,40 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
     updater: readPkgVersion(root, 'packages/cli-updater', '1.0.0'),
   };
 
-  writeBatch(root, buildApiFiles(spec, licenseText), dryRun, createdFiles);
-  writeBatch(
-    root,
-    buildCliFiles(spec, sharedVersions, licenseText),
-    dryRun,
-    createdFiles,
-  );
+  if (spec.lang === 'rust') {
+    writeBatch(
+      root,
+      buildRustCliFiles(spec, licenseText),
+      dryRun,
+      createdFiles,
+    );
+  } else {
+    writeBatch(root, buildTsApiFiles(spec, licenseText), dryRun, createdFiles);
+    writeBatch(
+      root,
+      buildTsCliFiles(spec, sharedVersions, licenseText),
+      dryRun,
+      createdFiles,
+    );
+  }
 
   const newEntry = buildToolManifestEntry(spec);
 
   if (dryRun) {
+    if (spec.lang === 'rust') {
+      if (existsSync(join(root, 'Cargo.toml'))) {
+        updatedFiles.push('Cargo.toml');
+      }
+      updatedFiles.push(
+        TOOLS_MANIFEST_FILENAME,
+        `${spec.cliDir}/install.sh`,
+        `${spec.cliDir}/install.ps1`,
+        'install.sh',
+        'install.ps1',
+        ...syncRootDocIndexes(root, spec, true),
+      );
+      return { spec, createdFiles, updatedFiles };
+    }
     if (
       spec.apiPackage !== undefined &&
       existsSync(join(root, 'tsconfig.json'))
@@ -290,7 +259,17 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
     return { spec, createdFiles, updatedFiles };
   }
 
-  if (spec.apiPackage !== undefined && spec.apiDir !== undefined) {
+  if (spec.lang === 'rust') {
+    const cargoPath = join(root, 'Cargo.toml');
+    if (existsSync(cargoPath)) {
+      const before = readFileSync(cargoPath, 'utf8');
+      const after = insertCargoWorkspaceMember(before, spec.cliDir);
+      if (after !== before) {
+        writeFileSync(cargoPath, after, 'utf8');
+        updatedFiles.push('Cargo.toml');
+      }
+    }
+  } else if (spec.apiPackage !== undefined && spec.apiDir !== undefined) {
     const tsPath = join(root, 'tsconfig.json');
     if (existsSync(tsPath)) {
       const before = readFileSync(tsPath, 'utf8');
@@ -316,7 +295,9 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
   );
   updatedFiles.push(TOOLS_MANIFEST_FILENAME);
 
-  updatedFiles.push(...syncAllLaunchers({ root }).updated);
+  if (spec.lang === 'ts') {
+    updatedFiles.push(...syncAllLaunchers({ root }).updated);
+  }
   const toolRes = syncTools({ root });
   if (toolRes.errors.length > 0) {
     throw new Error(`同步工具清单失败: ${toolRes.errors.join('; ')}`);
@@ -350,6 +331,7 @@ export function scaffoldNewTool(options: NewToolOptions): NewToolResult {
 
 function parseCliArgs(argv: readonly string[]): NewToolOptions {
   let name = '';
+  let lang: ToolLang | undefined;
   let single = false;
   let macosOnly = false;
   let dryRun = false;
@@ -364,13 +346,22 @@ function parseCliArgs(argv: readonly string[]): NewToolOptions {
     const a = argv[i]!;
     if (a === '-h' || a === '--help') {
       process.stdout.write(
-        '用法: bun run new:tool <name> [--single] [--macos-only] [--scope @iyowei]\n' +
+        '用法: bun run new:tool <name> [--lang ts|rust] [--single] [--macos-only] [--scope @iyowei]\n' +
           '  [--desc-zh "..."] [--desc-en "..."] [--menu-desc-zh "..."] [--menu-desc-en "..."]\n' +
-          '  [--homebrew-desc "..."] [--dry-run]\n',
+          '  [--homebrew-desc "..."] [--dry-run]\n' +
+          '说明:\n' +
+          '  --lang / --template   选择模板语言 (ts | rust); 交互终端省略时自动询问协商, 脚本环境默认 ts\n',
       );
       process.exit(0);
     }
-    if (a === '--single') {
+    if ((a === '--lang' || a === '--template') && argv[i + 1] !== undefined) {
+      lang = parseToolLang(argv[i + 1]!);
+      i += 1;
+    } else if (a.startsWith('--lang=')) {
+      lang = parseToolLang(a.slice('--lang='.length));
+    } else if (a.startsWith('--template=')) {
+      lang = parseToolLang(a.slice('--template='.length));
+    } else if (a === '--single') {
       single = true;
     } else if (a === '--macos-only') {
       macosOnly = true;
@@ -401,10 +392,13 @@ function parseCliArgs(argv: readonly string[]): NewToolOptions {
     }
   }
   if (name === '') {
-    throw new Error('请指定新工具名称, 例如: bun run new:tool my-tool');
+    throw new Error(
+      '请指定新工具名称, 例如: bun run new:tool my-tool [--lang ts|rust]',
+    );
   }
   return {
     name,
+    ...(lang !== undefined ? { lang } : {}),
     single,
     macosOnly,
     dryRun,
@@ -417,12 +411,35 @@ function parseCliArgs(argv: readonly string[]): NewToolOptions {
   };
 }
 
-function main(): void {
+async function negotiateLangInteractive(): Promise<ToolLang> {
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+  try {
+    const answer = (
+      await rl.question('请选择工具实现语言 [ts/rust] (默认 ts): ')
+    ).trim();
+    return answer === '' ? 'ts' : parseToolLang(answer);
+  } finally {
+    rl.close();
+  }
+}
+
+async function main(): Promise<void> {
   const opts = parseCliArgs(process.argv.slice(2));
+  if (
+    opts.lang === undefined &&
+    opts.dryRun !== true &&
+    process.stdin.isTTY &&
+    process.stdout.isTTY
+  ) {
+    opts.lang = await negotiateLangInteractive();
+  }
   const res = scaffoldNewTool(opts);
   const tag = opts.dryRun === true ? '[dry-run] 计划' : '已完成';
   process.stdout.write(
-    `${tag}新增工具 ${res.spec.id} (${res.spec.cliPackage}): 创建 ${String(res.createdFiles.length)} 份文件, 同步 ${String(res.updatedFiles.length)} 份配置/安装器/索引。\n`,
+    `${tag}新增 ${res.spec.lang.toUpperCase()} 工具 ${res.spec.id} (${res.spec.cliPackage}): 创建 ${String(res.createdFiles.length)} 份文件, 同步 ${String(res.updatedFiles.length)} 份配置/安装器/索引。\n`,
   );
   if (opts.dryRun === true) {
     process.stdout.write(
@@ -430,6 +447,19 @@ function main(): void {
     );
     process.stdout.write(
       `计划同步:\n${res.updatedFiles.map((f) => `  ~ ${f}`).join('\n')}\n`,
+    );
+    return;
+  }
+  if (res.spec.lang === 'rust') {
+    process.stdout.write(
+      [
+        '下一步:',
+        `  1. 运行 cargo test -p ${res.spec.id} && cargo clippy -p ${res.spec.id} --all-targets -- -D warnings;`,
+        `  2. 运行 cargo build --release -p ${res.spec.id} && bash ${res.spec.cliDir}/scripts/verify-release.sh;`,
+        '  3. 运行 bun run ci 验证全仓门禁 (含 lint:rust、lint:cli、lint:docs 与 lint:tools);',
+        '  4. 准备首发 GitHub Release / Homebrew 时参见 docs/designs/rust-workspace-governance.md。',
+        '',
+      ].join('\n'),
     );
     return;
   }
@@ -444,4 +474,6 @@ function main(): void {
   );
 }
 
-if (import.meta.main) main();
+if (import.meta.main) {
+  await main();
+}

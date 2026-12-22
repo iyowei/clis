@@ -1,0 +1,664 @@
+//! CLI argument parsing, Rayon thread pool wiring, and command execution.
+
+pub mod help;
+pub mod ui;
+
+use serde_json::json;
+
+use crate::cache::{
+    format_bytes_human, format_duration_human, inspect_cache, load_cache_config,
+    parse_duration_secs, parse_max_size_mb, prune_cache, resolve_cache_dir, resolve_cache_policy,
+    save_cache_config,
+};
+use crate::cli::help::{HelpTopic, VERSION, render_help};
+use crate::cli::ui::{
+    gauge_bar, header_lines, kv_line, neutral_line, ok_line, pad_end_display, paint,
+    sanitize_cli_text, suggest_command, warn_line,
+};
+use crate::i18n::{
+    Lang, LangPref, config_dir, lang_config_path, read_saved_lang_pref, resolve_lang,
+    save_lang_pref, stdout_allows_color,
+};
+
+const KNOWN_COMMANDS: &[&str] = &["doctor", "cache", "lang"];
+
+#[derive(Debug)]
+pub struct CliError {
+    pub code: &'static str,
+    pub message: String,
+    pub exit_code: i32,
+    pub json: bool,
+}
+
+#[derive(Debug)]
+pub struct ExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+}
+
+impl ExecOutput {
+    #[must_use]
+    pub fn ok_text(stdout: String) -> Self {
+        Self {
+            stdout,
+            stderr: String::new(),
+            exit_code: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn ok_json(val: &serde_json::Value) -> Self {
+        Self {
+            stdout: serde_json::to_string(val).unwrap_or_else(|_| "{\"ok\":true}".into()),
+            stderr: String::new(),
+            exit_code: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn err(code: &str, message: &str, exit_code: i32, json_mode: bool) -> Self {
+        let clean = sanitize_cli_text(message);
+        let stderr = if json_mode {
+            serde_json::to_string(&json!({
+                "ok": false,
+                "error": { "code": code, "message": clean }
+            }))
+            .unwrap_or_else(|_| format!("{{\"ok\":false,\"error\":{{\"code\":\"{code}\"}}}}"))
+        } else {
+            format!("error[{code}]: {clean}")
+        };
+        Self {
+            stdout: String::new(),
+            stderr,
+            exit_code,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Help(HelpTopic),
+    Version,
+    Doctor,
+    Cache(CacheAction),
+    Lang(Option<LangPref>),
+}
+
+#[derive(Debug)]
+pub enum CacheAction {
+    Status,
+    Ttl(Option<String>),
+    MaxSize(Option<String>),
+    Clean { expired_only: bool },
+}
+
+#[derive(Debug)]
+pub struct ParsedCli {
+    pub command: Command,
+    pub json: bool,
+    pub lang_override: Option<LangPref>,
+    pub jobs: usize,
+}
+
+#[must_use]
+pub fn prescan_output_prefs(args: &[String]) -> (bool, Option<LangPref>) {
+    let mut json = false;
+    let mut lang = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--lang" if i + 1 < args.len() => {
+                lang = LangPref::parse(&args[i + 1]).ok();
+                i += 1;
+            }
+            s if s.starts_with("--lang=") => {
+                lang = LangPref::parse(&s["--lang=".len()..]).ok();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (json, lang)
+}
+
+pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
+    let (json_hint, lang_hint) = prescan_output_prefs(args);
+    let err_lang = resolve_lang(lang_hint);
+    let mut json = false;
+    let mut lang_override = None;
+    let mut jobs: usize = 0;
+    let mut rest: Vec<&str> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--json" => json = true,
+            "--lang" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(CliError {
+                        code: "INVALID_ARGUMENT",
+                        message: err_lang.pick("缺少 --lang 参数值", "missing value for --lang").into(),
+                        exit_code: 1,
+                        json: json_hint,
+                    });
+                }
+                lang_override = Some(LangPref::parse(&args[i]).map_err(|e| CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: e,
+                    exit_code: 1,
+                    json: json_hint,
+                })?);
+            }
+            s if s.starts_with("--lang=") => {
+                lang_override =
+                    Some(LangPref::parse(&s["--lang=".len()..]).map_err(|e| CliError {
+                        code: "INVALID_ARGUMENT",
+                        message: e,
+                        exit_code: 1,
+                        json: json_hint,
+                    })?);
+            }
+            "-j" | "--jobs" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(CliError {
+                        code: "INVALID_ARGUMENT",
+                        message: err_lang.pick("缺少 --jobs 参数值", "missing value for --jobs").into(),
+                        exit_code: 1,
+                        json: json_hint,
+                    });
+                }
+                jobs = args[i].parse().map_err(|_| CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: format!("invalid --jobs value: {}", args[i]),
+                    exit_code: 1,
+                    json: json_hint,
+                })?;
+            }
+            _ => rest.push(a),
+        }
+        i += 1;
+    }
+
+    if rest.is_empty() || rest[0] == "-h" || rest[0] == "--help" {
+        return Ok(ParsedCli {
+            command: Command::Help(HelpTopic::Root),
+            json,
+            lang_override,
+            jobs,
+        });
+    }
+    if rest[0] == "-V" || rest[0] == "--version" {
+        return Ok(ParsedCli {
+            command: Command::Version,
+            json,
+            lang_override,
+            jobs,
+        });
+    }
+
+    let sub = rest[0];
+    let sub_args = &rest[1..];
+    let wants_help = sub_args.iter().any(|&a| a == "-h" || a == "--help");
+
+    let command = match sub {
+        "doctor" => {
+            if wants_help {
+                Command::Help(HelpTopic::Doctor)
+            } else if !sub_args.is_empty() {
+                return Err(CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: format!("unknown option for doctor: {}", sub_args[0]),
+                    exit_code: 1,
+                    json: json_hint,
+                });
+            } else {
+                Command::Doctor
+            }
+        }
+        "cache" => {
+            if wants_help {
+                Command::Help(HelpTopic::Cache)
+            } else {
+                parse_cache_sub(sub_args, json_hint)?
+            }
+        }
+        "lang" => {
+            if wants_help {
+                Command::Help(HelpTopic::Lang)
+            } else if sub_args.is_empty() {
+                Command::Lang(None)
+            } else if sub_args.len() == 1 {
+                let p = LangPref::parse(sub_args[0]).map_err(|e| CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: e,
+                    exit_code: 1,
+                    json: json_hint,
+                })?;
+                Command::Lang(Some(p))
+            } else {
+                return Err(CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: format!("unexpected argument for lang: {}", sub_args[1]),
+                    exit_code: 1,
+                    json: json_hint,
+                });
+            }
+        }
+        other => {
+            let suggestion = suggest_command(other, KNOWN_COMMANDS);
+            let msg = match (err_lang, suggestion) {
+                (Lang::Zh, Some(s)) => format!("未知命令或参数 '{other}' (你是不是想输入 '{s}'?)"),
+                (Lang::En, Some(s)) => format!("unknown command or option '{other}' (did you mean '{s}'?)"),
+                (Lang::Zh, None) => format!("未知命令或参数 '{other}'"),
+                (Lang::En, None) => format!("unknown command or option '{other}'"),
+            };
+            return Err(CliError {
+                code: "INVALID_ARGUMENT",
+                message: msg,
+                exit_code: 1,
+                json: json_hint,
+            });
+        }
+    };
+
+    Ok(ParsedCli {
+        command,
+        json,
+        lang_override,
+        jobs,
+    })
+}
+
+fn parse_cache_sub(args: &[&str], json_hint: bool) -> Result<Command, CliError> {
+    if args.is_empty() || args[0] == "status" {
+        return Ok(Command::Cache(CacheAction::Status));
+    }
+    match args[0] {
+        "ttl" => Ok(Command::Cache(CacheAction::Ttl(
+            args.get(1).map(|s| (*s).to_string()),
+        ))),
+        "max-size" | "maxsize" => Ok(Command::Cache(CacheAction::MaxSize(
+            args.get(1).map(|s| (*s).to_string()),
+        ))),
+        "clean" | "clear" | "prune" => {
+            let expired_only = args[1..].contains(&"--expired-only");
+            Ok(Command::Cache(CacheAction::Clean { expired_only }))
+        }
+        other => Err(CliError {
+            code: "INVALID_ARGUMENT",
+            message: format!("unknown cache action: {other}"),
+            exit_code: 1,
+            json: json_hint,
+        }),
+    }
+}
+
+pub fn execute(parsed: &ParsedCli) -> ExecOutput {
+    if parsed.jobs > 0 {
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(parsed.jobs)
+            .build_global();
+    }
+    let lang = resolve_lang(parsed.lang_override);
+    match &parsed.command {
+        Command::Version => {
+            if parsed.json {
+                ExecOutput::ok_json(&json!({ "ok": true, "version": VERSION }))
+            } else {
+                ExecOutput::ok_text(VERSION.to_string())
+            }
+        }
+        Command::Help(topic) => {
+            let text = render_help(*topic, lang, !parsed.json && stdout_allows_color());
+            if parsed.json {
+                ExecOutput::ok_json(&json!({ "ok": true, "help": text }))
+            } else {
+                ExecOutput::ok_text(text)
+            }
+        }
+        Command::Doctor => run_doctor(lang, parsed.json),
+        Command::Cache(act) => run_cache(act, lang, parsed.json),
+        Command::Lang(pref) => run_lang(*pref, lang, parsed.json),
+    }
+}
+
+fn run_doctor(lang: Lang, json_mode: bool) -> ExecOutput {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let cache_dir = resolve_cache_dir();
+    let policy = resolve_cache_policy(None);
+    let stats = inspect_cache(&cache_dir, &policy);
+    let cfg_dir = config_dir();
+
+    if json_mode {
+        return ExecOutput::ok_json(&json!({
+            "ok": true,
+            "version": VERSION,
+            "platform": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "cpu_cores": cores,
+            "cache_dir": cache_dir.display().to_string(),
+            "config_dir": cfg_dir.display().to_string(),
+            "cache": stats,
+        }));
+    }
+
+    let color = stdout_allows_color();
+    let right = format!(
+        "v{VERSION} · {}/{} · {cores} cores",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let mut lines = header_lines(
+        lang.pick("环境诊断", "Environment Health"),
+        &right,
+        Some(&paint(&right, "2", color)),
+        color,
+    );
+    let lw_check = if matches!(lang, Lang::Zh) { 14 } else { 18 };
+    lines.push(ok_line(
+        &format!(
+            "{}  {}",
+            paint(&pad_end_display(lang.pick("内置原生引擎", "Native Engine"), lw_check), "1", color),
+            paint(
+                lang.pick(
+                    "纯原生运行 · 零外部运行时依赖 · 内存安全",
+                    "Native binary · zero external runtime · memory-safe"
+                ),
+                "2",
+                color
+            )
+        ),
+        color,
+    ));
+    lines.push(ok_line(
+        &format!(
+            "{}  {}",
+            paint(&pad_end_display(lang.pick("多核并发能力", "Multi-Core Ready"), lw_check), "1", color),
+            paint(
+                &match lang {
+                    Lang::Zh => format!("已检测 {cores} 个逻辑核心 (支持 -j/--jobs 控制)"),
+                    Lang::En => format!("{cores} logical cores detected (tune via -j/--jobs)"),
+                },
+                "2",
+                color
+            )
+        ),
+        color,
+    ));
+    lines.push(String::new());
+
+    let ratio = if stats.max_size_mb > 0 {
+        (stats.total_bytes as f64) / ((stats.max_size_mb * 1024 * 1024) as f64)
+    } else {
+        0.0
+    };
+    let bar = gauge_bar(ratio, 10, color);
+    let cap_str = if stats.max_size_mb == 0 {
+        lang.pick("不限", "unlimited").to_string()
+    } else {
+        format_bytes_human(stats.max_size_mb * 1024 * 1024)
+    };
+    let lw = if matches!(lang, Lang::Zh) { 10 } else { 11 };
+    lines.push(kv_line(
+        lang.pick("缓存状态", "Cache"),
+        &format!(
+            "{bar} {} / {cap_str} ({}, {})",
+            format_bytes_human(stats.total_bytes),
+            match lang {
+                Lang::Zh => format!("{} 条", stats.entry_count),
+                Lang::En => format!("{} items", stats.entry_count),
+            },
+            format_duration_human(stats.ttl_secs, lang)
+        ),
+        lw,
+        color,
+    ));
+    lines.push(kv_line(lang.pick("缓存目录", "Cache dir"), &stats.cache_dir, lw, color));
+    lines.push(kv_line(
+        lang.pick("配置目录", "Config dir"),
+        &cfg_dir.display().to_string(),
+        lw,
+        color,
+    ));
+    lines.push(String::new());
+    if stats.expired_count > 0 {
+        lines.push(warn_line(
+            &match lang {
+                Lang::Zh => format!(
+                    "有 {} 条缓存已过期 · 运行 {{BIN}} cache clean --expired-only 清理",
+                    stats.expired_count
+                ),
+                Lang::En => format!(
+                    "{} expired cache entries · run '{{BIN}} cache clean --expired-only'",
+                    stats.expired_count
+                ),
+            },
+            color,
+        ));
+    } else {
+        lines.push(neutral_line(
+            lang.pick(
+                "修改缓存有效期: {{BIN}} cache ttl 14d · 查看详情: {{BIN}} cache",
+                "Tune TTL: '{{BIN}} cache ttl 14d' · Details: '{{BIN}} cache'",
+            ),
+            color,
+        ));
+    }
+    lines.push(String::new());
+    ExecOutput::ok_text(lines.join("\n"))
+}
+
+fn run_cache(action: &CacheAction, lang: Lang, json_mode: bool) -> ExecOutput {
+    let dir = resolve_cache_dir();
+    match action {
+        CacheAction::Status => {
+            let policy = resolve_cache_policy(None);
+            let stats = inspect_cache(&dir, &policy);
+            if json_mode {
+                return ExecOutput::ok_json(&json!({ "ok": true, "cache": stats }));
+            }
+            let color = stdout_allows_color();
+            let used = format_bytes_human(stats.total_bytes);
+            let cap = if stats.max_size_mb == 0 {
+                lang.pick("不限", "unlimited").to_string()
+            } else {
+                format_bytes_human(stats.max_size_mb * 1024 * 1024)
+            };
+            let ratio = if stats.max_size_mb > 0 {
+                (stats.total_bytes as f64) / ((stats.max_size_mb * 1024 * 1024) as f64)
+            } else {
+                0.0
+            };
+            let bar = gauge_bar(ratio, 12, color);
+            let mut lines = header_lines(
+                lang.pick("缓存状态与策略", "Cache Status & Policy"),
+                &used,
+                Some(&paint(&used, "36", color)),
+                color,
+            );
+            let lw = if matches!(lang, Lang::Zh) { 10 } else { 12 };
+            lines.push(kv_line(
+                lang.pick("空间占用", "Usage"),
+                &format!("{bar}  {used} / {cap} ({} {})", stats.entry_count, lang.pick("条", "items")),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("有效期", "TTL"),
+                &format!(
+                    "{} ({})",
+                    format_duration_human(policy.ttl_secs, lang),
+                    policy.ttl_source.label(lang)
+                ),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(
+                lang.pick("空间上限", "Size cap"),
+                &format!("{cap} ({})", policy.max_size_source.label(lang)),
+                lw,
+                color,
+            ));
+            lines.push(kv_line(lang.pick("缓存目录", "Cache dir"), &stats.cache_dir, lw, color));
+            lines.push(kv_line(lang.pick("策略文件", "Policy"), &stats.config_path, lw, color));
+            lines.push(String::new());
+            lines.push(neutral_line(
+                lang.pick(
+                    "改有效期: {{BIN}} cache ttl 14d (支持 30m/12h/7d/never/default)",
+                    "Set TTL: '{{BIN}} cache ttl 14d' (30m/12h/7d/never/default)",
+                ),
+                color,
+            ));
+            lines.push(String::new());
+            ExecOutput::ok_text(lines.join("\n"))
+        }
+        CacheAction::Ttl(None) => {
+            let policy = resolve_cache_policy(None);
+            if json_mode {
+                return ExecOutput::ok_json(&json!({
+                    "ok": true,
+                    "ttl_secs": policy.ttl_secs,
+                    "source": policy.ttl_source.as_str(),
+                }));
+            }
+            ExecOutput::ok_text(format_duration_human(policy.ttl_secs, lang))
+        }
+        CacheAction::Ttl(Some(raw)) => {
+            let parsed = match parse_duration_secs(raw) {
+                Ok(v) => v,
+                Err(e) => return ExecOutput::err("INVALID_ARGUMENT", &e, 1, json_mode),
+            };
+            let mut cfg = load_cache_config();
+            cfg.ttl_secs = parsed;
+            if let Err(e) = save_cache_config(&cfg) {
+                return ExecOutput::err("IO_ERROR", &e, 1, json_mode);
+            }
+            let policy = resolve_cache_policy(None);
+            if json_mode {
+                return ExecOutput::ok_json(&json!({
+                    "ok": true,
+                    "ttl_secs": policy.ttl_secs,
+                    "source": policy.ttl_source.as_str(),
+                }));
+            }
+            ExecOutput::ok_text(ok_line(
+                &format!(
+                    "{}: {}",
+                    lang.pick("缓存有效期已更新", "Cache TTL updated"),
+                    format_duration_human(policy.ttl_secs, lang)
+                ),
+                stdout_allows_color(),
+            ))
+        }
+        CacheAction::MaxSize(None) => {
+            let policy = resolve_cache_policy(None);
+            if json_mode {
+                return ExecOutput::ok_json(&json!({
+                    "ok": true,
+                    "max_size_mb": policy.max_size_mb,
+                    "source": policy.max_size_source.as_str(),
+                }));
+            }
+            let cap = if policy.max_size_mb == 0 {
+                lang.pick("不限", "unlimited").to_string()
+            } else {
+                format_bytes_human(policy.max_size_mb * 1024 * 1024)
+            };
+            ExecOutput::ok_text(cap)
+        }
+        CacheAction::MaxSize(Some(raw)) => {
+            let parsed = match parse_max_size_mb(raw) {
+                Ok(v) => v,
+                Err(e) => return ExecOutput::err("INVALID_ARGUMENT", &e, 1, json_mode),
+            };
+            let mut cfg = load_cache_config();
+            cfg.max_size_mb = parsed;
+            if let Err(e) = save_cache_config(&cfg) {
+                return ExecOutput::err("IO_ERROR", &e, 1, json_mode);
+            }
+            let policy = resolve_cache_policy(None);
+            if json_mode {
+                return ExecOutput::ok_json(&json!({
+                    "ok": true,
+                    "max_size_mb": policy.max_size_mb,
+                    "source": policy.max_size_source.as_str(),
+                }));
+            }
+            ExecOutput::ok_text(ok_line(
+                &format!(
+                    "{}: {} MB",
+                    lang.pick("缓存上限已更新", "Cache size cap updated"),
+                    policy.max_size_mb
+                ),
+                stdout_allows_color(),
+            ))
+        }
+        CacheAction::Clean { expired_only } => {
+            let policy = resolve_cache_policy(None);
+            let rep = prune_cache(&dir, &policy, !expired_only);
+            if json_mode {
+                return ExecOutput::ok_json(&json!({ "ok": true, "report": rep }));
+            }
+            ExecOutput::ok_text(ok_line(
+                &match lang {
+                    Lang::Zh => format!(
+                        "已清理 {} 条缓存, 释放 {}",
+                        rep.removed_entries,
+                        format_bytes_human(rep.freed_bytes)
+                    ),
+                    Lang::En => format!(
+                        "Removed {} entries, freed {}",
+                        rep.removed_entries,
+                        format_bytes_human(rep.freed_bytes)
+                    ),
+                },
+                stdout_allows_color(),
+            ))
+        }
+    }
+}
+
+fn run_lang(pref: Option<LangPref>, current: Lang, json_mode: bool) -> ExecOutput {
+    if let Some(p) = pref {
+        if let Err(e) = save_lang_pref(p) {
+            return ExecOutput::err("IO_ERROR", &e, 1, json_mode);
+        }
+        let eff = resolve_lang(Some(p));
+        if json_mode {
+            return ExecOutput::ok_json(&json!({
+                "ok": true,
+                "saved": p.as_str(),
+                "effective": eff.code(),
+                "config_path": lang_config_path().display().to_string(),
+            }));
+        }
+        return ExecOutput::ok_text(ok_line(
+            &format!(
+                "{}: {} ({})",
+                eff.pick("已保存语言偏好", "Saved language preference"),
+                p.as_str(),
+                eff.code()
+            ),
+            stdout_allows_color(),
+        ));
+    }
+
+    let saved = read_saved_lang_pref().map(|p| p.as_str());
+    if json_mode {
+        ExecOutput::ok_json(&json!({
+            "ok": true,
+            "effective": current.code(),
+            "saved": saved,
+            "config_path": lang_config_path().display().to_string(),
+        }))
+    } else {
+        ExecOutput::ok_text(format!("{} (saved: {})", current.code(), saved.unwrap_or("system")))
+    }
+}

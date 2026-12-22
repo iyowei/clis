@@ -64,7 +64,17 @@
 4. **`SIGINT` / 取消信号契约**:
    - 显式取消操作或交互/捕获任务被 `SIGINT` / `Esc` 中断时统一退出 `130` (`--json` 下向 `stderr` 输出 `{ ok: false, error: { code: "CANCELLED", message } }`)。
 5. **未来 `lint:cli` 扩展约定**:
-   - 后续接入自动化黑盒探针时, [lint-cli-contracts.ts](../../scripts/lint-cli-contracts.ts) 可直接探测已构建的原生二进制目标, 对其执行与 TS CLI 同等的契约核验 (版本、80 列帮助、`NO_COLOR=1`、`--lang en` 零 CJK、`--json` 控制面与错误信封)。
+   - [lint-cli-contracts.ts](../../scripts/lint-cli-contracts.ts) 已自动探测 `tools.manifest.json` 中 `runtime: "native-binary"` 且已编译的原生二进制, 执行与 TS CLI 同等的契约核验 (版本、80 列帮助、`NO_COLOR=1`、`--lang en` 零 CJK、`--json` 控制面与错误信封)。
+6. **面向人类的高质感交互与零内部黑话 (`fan-cli` 视觉标准)**:
+   - 人类终端输出采用与 `fan-cli` 一致的克制视觉体系: 胶囊顶栏 (`▍ <TOOL>`)、东亚显示宽度单轴对齐、平滑渐变进度条 (`◼`/`▪`)、语义图标 (`✓`/`✗`/`!`/`░`)、控制序列/BiDi 消毒与未知命令拼写纠错 (`did you mean`);
+   - `doctor`、帮助页与状态卡片严禁向最终用户直接暴露内部实现黑话 (如 `#![forbid(unsafe_code)]`、`Stage-1`、`fail-closed`), 必须译为人类一眼能懂的自然语言。
+7. **有界缓存治理与无摩擦调参**:
+   - 凡维护本地磁盘缓存的 Rust CLI 必须自第 1 天内建「有效期 (TTL) + 空间上限」双重有界约束与过期/最旧优先自动清理, 禁止缓存无限膨胀;
+   - 同时提供零心智压力的 `cache` 子命令 (`cache` 查看占用、`cache ttl 14d` / `12小时` / `never` / `default` 改有效期、`cache max-size 1GB` 改上限、`cache clean [--expired-only]` 清理), 优先级统一为 `--cache-ttl > <TOOL>_CACHE_TTL > cache.json > 默认值`。
+8. **默认榨满多核且确定性一致 (`-j/--jobs`)**:
+   - 批量文件、网格/图像块与独立只读检查优先基于 Rayon 工作窃取线程池并发执行, 并通过有序归并 (`BTreeMap` / 索引重排) 保证 `-j 0` (自动多核) 与 `-j 1` (串行) 逐字节输出一致。
+9. **统一双语言脚手架 (`bun run new:tool <name> [--lang ts|rust]`)**:
+   - [scripts/new-tool.ts](../../scripts/new-tool.ts) 与 [scripts/lib/new-tool-rust-template.ts](../../scripts/lib/new-tool-rust-template.ts) 支持通过 `--lang ts|rust` (别名 `--template`, 交互终端省略时自动询问协商) 一键产出合规 Rust CLI 工程, 开箱内嵌上述全部契约、`Cargo.toml` `members` 登记、`tools.manifest.json` (`native-binary`)、`install.{sh,ps1}` 与 `scripts/verify-release.sh`, 并由 [scripts/new-tool-rust.test.ts](../../scripts/new-tool-rust.test.ts) 以真实 `cargo clippy -- -D warnings` + `cargo test` 守护模板零退化。
 
 ## 4. 工程闸门与 CI 三平台接入
 
@@ -123,3 +133,4 @@ Rust CLI 工具不通过 npm registry 与 `.mjs` 垫片包装分发, 避免额�
 | 2026-12-18 | 初稿: 确立复用于 `packages/*` 的 Rust Workspace 目录布局、Crate 分类与依赖方向、跨 CLI 契约对齐清单、门禁接入与三端原生分发蓝图 (对应 [ADR 0042](../adrs/0042-rust-workspace-and-native-cli-ecosystem.md))                    |
 | 2026-12-18 | 新增 §4.5「原生 CLI 性能、内存与安全交付基线」, 将产物新鲜度与 `taut` 门禁、FFI `catch_unwind` / `unsafe` 自包含校验、Unix 私有目录/文件防软链与有界读取、长生命周期子进程回收及平台条件依赖沉淀为全仓原生 CLI 通用规范       |
 | 2026-12-19 | 同步 §4.3 GitHub Actions 三平台 Rust CI 正式落地状态 (`hashFiles('Cargo.toml') != ''` 守卫、Linux `libegl-dev`/`libpipewire-0.3-dev`/`cmake`/`nasm`、Windows `nasm`+`perl`、Cargo `target` 缓存与 `900s` `lint-rust.ts` 超时) |
+| 2026-12-22 | 新增 §3.6~3.9: 固化 `fan-cli` 级视觉体系与零黑话诊断、有界缓存 TTL 治理 (`cache`)、Rayon 多核确定性并行 (`-j 0 == -j 1`) 以及 `bun run new:tool <name> --lang rust` (`ts`/`rust` 协商脚手架) 全仓标准                         |

@@ -62,22 +62,56 @@ export function assertNoManifestCollisions(
   }
 }
 
+/** 向根 Cargo.toml 的 [workspace] members 显式列表插入新 Rust 包路径 */
+export function insertCargoWorkspaceMember(
+  cargoTomlText: string,
+  memberPath: string,
+): string {
+  if (cargoTomlText.includes(`"${memberPath}"`)) return cargoTomlText;
+  const match = /(members\s*=\s*\[)([\s\S]*?)(\])/.exec(cargoTomlText);
+  if (match === null) {
+    throw new Error('根 Cargo.toml 找不到 [workspace] members 列表');
+  }
+  const inner = match[2]!;
+  const isMultiline = inner.includes('\n');
+  let nextInner: string;
+  if (isMultiline) {
+    const trimmed = inner.trimEnd();
+    const needsComma = trimmed.length > 0 && !trimmed.endsWith(',');
+    nextInner = `${trimmed}${needsComma ? ',' : ''}\n  "${memberPath}",\n`;
+  } else {
+    const trimmed = inner.trim();
+    nextInner =
+      trimmed.length === 0
+        ? `"${memberPath}"`
+        : `${trimmed.replace(/,\s*$/, '')}, "${memberPath}"`;
+  }
+  return (
+    cargoTomlText.slice(0, match.index + match[1]!.length) +
+    nextInner +
+    cargoTomlText.slice(match.index + match[1]!.length + inner.length)
+  );
+}
+
 /** 构造 tools.manifest.json 新条目 (自动填充 Homebrew 与 macOS-only 拒装理由) */
 export function buildToolManifestEntry(spec: NewToolSpec): ToolManifestEntry {
+  const isRust = spec.lang === 'rust';
   return {
     id: spec.id,
     bin: spec.bin,
+    ...(isRust ? { runtime: 'native-binary' as const } : {}),
     package: spec.cliPackage,
     ...(spec.apiPackage !== undefined ? { apiPackage: spec.apiPackage } : {}),
     cliDir: spec.cliDir,
     ...(spec.apiDir !== undefined ? { apiDir: spec.apiDir } : {}),
     envPrefix: spec.envPrefix,
-    aliases: spec.single
-      ? [spec.id]
-      : [spec.id, `${spec.id}-cli`, spec.cliPackage],
+    aliases:
+      isRust || spec.single
+        ? [spec.id]
+        : [spec.id, `${spec.id}-cli`, spec.cliPackage],
     platforms: spec.macosOnly ? ['darwin'] : ['darwin', 'linux', 'win32'],
-    entryFile: `${spec.bin}.mjs`,
-    distFile: 'cli.js',
+    entryFile: isRust ? spec.bin : `${spec.bin}.mjs`,
+    distFile: isRust ? spec.bin : 'cli.js',
     descZh: spec.descZh,
     descEn: spec.descEn,
     ...(spec.menuDescZh !== undefined ? { menuDescZh: spec.menuDescZh } : {}),
@@ -100,7 +134,15 @@ export function buildToolManifestEntry(spec: NewToolSpec): ToolManifestEntry {
 
 /** 以与 Prettier 一致的紧凑短数组格式序列化 tools.manifest.json */
 export function formatCompactToolsManifest(manifest: ToolsManifest): string {
-  return `${JSON.stringify(manifest, null, 2).replace(
+  const normalized = {
+    ...manifest,
+    tools: manifest.tools.map((tool) => {
+      if (tool.runtime !== 'native-binary') return tool;
+      const { entryFile: _e, distFile: _d, ...rest } = tool;
+      return rest;
+    }),
+  };
+  return `${JSON.stringify(normalized, null, 2).replace(
     /\[\n(\s+)"([^"]+)"(?:,\n\s+"([^"]+)")*\n\s+\]/g,
     (block) => {
       const items = [...block.matchAll(/"([^"]+)"/g)].map((m) => `"${m[1]}"`);
@@ -156,6 +198,11 @@ function insertBeforeMarkerLine(
 }
 
 function buildDocsIndexLines(spec: NewToolSpec): string[] {
+  if (spec.lang === 'rust') {
+    return [
+      `- **\`${spec.id}\` (${spec.descZh}, 纯 Rust 原生单二进制, 待首发 \`publish = false\`)**: 用户向用法见 [README](../${spec.cliDir}/README.zh-CN.md)。`,
+    ];
+  }
   if (spec.apiPackage !== undefined && spec.apiDir !== undefined) {
     return [
       `- **\`${spec.id}\` (${spec.descZh}, 双包, 待首发 \`private: true\`)**:`,
@@ -169,6 +216,11 @@ function buildDocsIndexLines(spec: NewToolSpec): string[] {
 }
 
 function buildContributingEnLines(spec: NewToolSpec): string[] {
+  if (spec.lang === 'rust') {
+    return [
+      `- \`${spec.cliDir}\`: the \`${spec.bin}\` pure-Rust native CLI, ${spec.descEn} (pending first release, \`publish = false\`).`,
+    ];
+  }
   const lines = [
     `- \`${spec.cliDir}\`: the \`${spec.bin}\` CLI, ${spec.descEn}, \`${spec.cliPackage}\` (pending first npm release, \`private: true\`).`,
   ];
@@ -181,6 +233,11 @@ function buildContributingEnLines(spec: NewToolSpec): string[] {
 }
 
 function buildContributingZhLines(spec: NewToolSpec): string[] {
+  if (spec.lang === 'rust') {
+    return [
+      `- \`${spec.cliDir}\`: \`${spec.bin}\` 纯 Rust 原生命令行工具, ${spec.descZh} (待首发, \`publish = false\`)。`,
+    ];
+  }
   const lines = [
     `- \`${spec.cliDir}\`: \`${spec.bin}\` 命令行工具, ${spec.descZh}, \`${spec.cliPackage}\` (待首发, \`private: true\`)。`,
   ];
@@ -207,15 +264,21 @@ export function syncRootDocIndexes(
     spec.apiPackage !== undefined && spec.apiDir !== undefined
       ? ` (可编程 API 见 [\`${spec.apiPackage}\`](${spec.apiDir}/README.zh-CN.md))`
       : '';
+  const readmeEnLine =
+    spec.lang === 'rust'
+      ? `- **\`${spec.cliPackage}\`**: the \`${spec.bin}\` pure-Rust native CLI, ${spec.descEn} (currently \`0.1.0\`, \`publish = false\` pending first release); setup and usage live in its [README](${spec.cliDir}/README.md).`
+      : `- **\`${spec.cliPackage}\`**: the \`${spec.bin}\` CLI, ${spec.descEn} (currently \`0.1.0\`, \`private: true\` pending first npm release); setup and usage live in its [README](${spec.cliDir}/README.md)${apiEnRef}.`;
+  const readmeZhLine =
+    spec.lang === 'rust'
+      ? `- **\`${spec.cliPackage}\`**: \`${spec.bin}\` 纯 Rust 原生命令行工具, ${spec.descZh} (当前 \`0.1.0\`, \`publish = false\` 待首发), 安装与用法见 [README](${spec.cliDir}/README.zh-CN.md)。`
+      : `- **\`${spec.cliPackage}\`**: \`${spec.bin}\` 命令行工具, ${spec.descZh} (当前 \`0.1.0\`, \`private: true\` 待首发), 安装与用法见 [README](${spec.cliDir}/README.zh-CN.md)${apiZhRef}。`;
 
   if (
     insertAtSectionEnd(
       root,
       'README.md',
       '## Packages',
-      [
-        `- **\`${spec.cliPackage}\`**: the \`${spec.bin}\` CLI, ${spec.descEn} (currently \`0.1.0\`, \`private: true\` pending first npm release); setup and usage live in its [README](${spec.cliDir}/README.md)${apiEnRef}.`,
-      ],
+      [readmeEnLine],
       `${spec.cliDir}/README.md`,
       dryRun,
     )
@@ -228,9 +291,7 @@ export function syncRootDocIndexes(
       root,
       'README.zh-CN.md',
       '## 包',
-      [
-        `- **\`${spec.cliPackage}\`**: \`${spec.bin}\` 命令行工具, ${spec.descZh} (当前 \`0.1.0\`, \`private: true\` 待首发), 安装与用法见 [README](${spec.cliDir}/README.zh-CN.md)${apiZhRef}。`,
-      ],
+      [readmeZhLine],
       `${spec.cliDir}/README.zh-CN.md`,
       dryRun,
     )
