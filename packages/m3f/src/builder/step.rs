@@ -1322,4 +1322,189 @@ mod tests {
         );
         assert_eq!(sanitize_part_name("top_shell", "bracket"), "top_shell");
     }
+
+    #[test]
+    #[ignore]
+    fn diag_solidware_step_census() {
+        let root = Path::new("/Users/iyowei/workspace/self/development/solidware/packages");
+        let targets = [
+            "butane-canister-mods/models/lock_pin_left.step",
+            "build-plate-holder/models/slot_fit_test.step",
+            "pencil-case/models/pencil_case_box.step",
+            "butane-canister-mods/models/tactical_tailcap.step",
+            "alligator-clip-base/models/hole_fit_test_step_gauge.step",
+            "butane-canister-mods/models/fit_test_grip_spine.step",
+            "butane-canister-mods/models/tactical_mecha_grip.step",
+            "cr2032-battery-case/models/fit_test_slider_base.step",
+        ];
+        for rel in targets {
+            let p = root.join(rel);
+            let raw = std::fs::read(&p).unwrap();
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            let (unit_scale, _) = detect_step_length_scale_to_mm(&text);
+            let table = Table::from_step(&text).unwrap();
+            println!("\n================ {rel} ================");
+            let solid_ids: Vec<u64> = table.manifold_solid_brep.keys().copied().collect();
+            for sid in solid_ids {
+                let solid = &table.manifold_solid_brep[&sid];
+                let PlaceHolder::Ref(Name::Entity(outer_idx)) = &solid.outer else {
+                    continue;
+                };
+                // Inspect trimmed shell vs untrimmed shell
+                if let Some(sh) = table.shell.get(outer_idx) {
+                    if let Ok((ts, rep)) = table.to_compressed_trimmed_shell_reported(sh) {
+                        let lost = rep.count(LossCategory::Face).lost();
+                        let bdd = trimmed_shell_bounding_box(&ts);
+                        let tol = DEFAULT_STEP_DEFLECTION_MM
+                            .min((bdd.diameter() * 0.001).max(TOLERANCE * 2.0))
+                            .max(TOLERANCE * 2.0);
+                        let meshed = tessellate_trimmed_shell(&ts, tol);
+                        let n_faces = meshed.faces.len();
+                        let n_none = meshed.faces.iter().filter(|f| f.surface.is_none()).count();
+                        let n_empty = meshed
+                            .faces
+                            .iter()
+                            .filter(|f| {
+                                f.surface.as_ref().is_some_and(|poly| {
+                                    poly.faces().tri_faces().is_empty()
+                                        && poly.faces().quad_faces().is_empty()
+                                        && poly.faces().other_faces().is_empty()
+                                })
+                            })
+                            .count();
+                        let multi_bnd_dropped = meshed
+                            .faces
+                            .iter()
+                            .filter(|f| {
+                                f.surface.as_ref().is_none_or(|poly| {
+                                    poly.faces().tri_faces().is_empty()
+                                        && poly.faces().quad_faces().is_empty()
+                                        && poly.faces().other_faces().is_empty()
+                                }) && f.boundaries.len() != 1
+                            })
+                            .count();
+                        println!(
+                            "  trimmed: faces={n_faces} lost={lost} none={n_none} empty_mesh={n_empty} multi_bnd_dropped={multi_bnd_dropped} tol={tol:.5}"
+                        );
+                        // Check raw soup before heal vs after heal
+                        if let Ok(soup) = tessellate_shells_to_soup(&[meshed.clone()], unit_scale) {
+                            let mut mesh = soup_to_indexed_mesh(soup, [0.0, 0.0, 0.0]).unwrap();
+                            let (o0, nm0, sd0) = collect_open_edges(&mesh.tris);
+                            println!(
+                                "  pre-heal:  v={} t={} open={} nm={} sd={}",
+                                mesh.verts.len(),
+                                mesh.tris.len(),
+                                o0.len(),
+                                nm0,
+                                sd0
+                            );
+                            heal_lossless_step_mesh(&mut mesh, DEFAULT_STEP_DEFLECTION_MM);
+                            let (o1, nm1, sd1) = collect_open_edges(&mesh.tris);
+                            println!(
+                                "  post-heal: v={} t={} open={} nm={} sd={}",
+                                mesh.verts.len(),
+                                mesh.tris.len(),
+                                o1.len(),
+                                nm1,
+                                sd1
+                            );
+                            // Inspect open edge loops and nearest opposing open edge distances!
+                            if !o1.is_empty() {
+                                let mut out_deg: HashMap<u32, usize> = HashMap::new();
+                                let mut in_deg: HashMap<u32, usize> = HashMap::new();
+                                for &(u, v, _) in &o1 {
+                                    *out_deg.entry(u).or_insert(0) += 1;
+                                    *in_deg.entry(v).or_insert(0) += 1;
+                                }
+                                let branch_v = out_deg
+                                    .iter()
+                                    .filter(|(k, &od)| {
+                                        od != 1 || in_deg.get(k).copied().unwrap_or(0) != 1
+                                    })
+                                    .count();
+                                // Compute distance from each open edge midpoint to nearest other open edge segment
+                                let mut dists: Vec<f64> = Vec::new();
+                                let mut lengths: Vec<f64> = Vec::new();
+                                let sample_n = o1.len().min(400);
+                                for i in 0..sample_n {
+                                    let (u, v, _) = o1[i];
+                                    let pu = mesh.verts[u as usize];
+                                    let pv = mesh.verts[v as usize];
+                                    lengths.push(norm3(sub3(pv, pu)));
+                                    let mid = [
+                                        0.5 * (pu[0] + pv[0]),
+                                        0.5 * (pu[1] + pv[1]),
+                                        0.5 * (pu[2] + pv[2]),
+                                    ];
+                                    let mut best_d = f64::INFINITY;
+                                    for j in 0..o1.len() {
+                                        if i == j {
+                                            continue;
+                                        }
+                                        let (a, b, _) = o1[j];
+                                        if a == u || a == v || b == u || b == v {
+                                            continue;
+                                        }
+                                        let pa = mesh.verts[a as usize];
+                                        let pb = mesh.verts[b as usize];
+                                        let ab = sub3(pb, pa);
+                                        let ab2 = dot3(ab, ab);
+                                        let t = if ab2 > 1e-18 {
+                                            (dot3(sub3(mid, pa), ab) / ab2).clamp(0.0, 1.0)
+                                        } else {
+                                            0.0
+                                        };
+                                        let proj = [
+                                            pa[0] + t * ab[0],
+                                            pa[1] + t * ab[1],
+                                            pa[2] + t * ab[2],
+                                        ];
+                                        let d = norm3(sub3(mid, proj));
+                                        if d < best_d {
+                                            best_d = d;
+                                        }
+                                    }
+                                    if best_d.is_finite() {
+                                        dists.push(best_d);
+                                    }
+                                }
+                                dists.sort_by(|a, b| a.total_cmp(b));
+                                lengths.sort_by(|a, b| a.total_cmp(b));
+                                let p50_d = dists.get(dists.len() / 2).copied().unwrap_or(-1.0);
+                                let p90_d =
+                                    dists.get(dists.len() * 9 / 10).copied().unwrap_or(-1.0);
+                                let max_d = dists.last().copied().unwrap_or(-1.0);
+                                let min_d = dists.first().copied().unwrap_or(-1.0);
+                                let p50_l = lengths.get(lengths.len() / 2).copied().unwrap_or(-1.0);
+                                let max_l = lengths.last().copied().unwrap_or(-1.0);
+                                println!(
+                                    "  open-anatomy: branch_verts={branch_v} gap_dist[min={min_d:.5}, p50={p50_d:.5}, p90={p90_d:.5}, max={max_d:.5}] edge_len[p50={p50_l:.4}, max={max_l:.4}]"
+                                );
+                            }
+                        }
+                        // Also print info about dropped/empty faces
+                        let mut shown = 0usize;
+                        for (fi, f) in meshed.faces.iter().enumerate() {
+                            let is_dropped = f.surface.as_ref().is_none_or(|poly| {
+                                poly.faces().tri_faces().is_empty()
+                                    && poly.faces().quad_faces().is_empty()
+                                    && poly.faces().other_faces().is_empty()
+                            });
+                            if is_dropped && shown < 8 {
+                                shown += 1;
+                                let wire_lens: Vec<usize> =
+                                    f.boundaries.iter().map(|w| w.len()).collect();
+                                println!(
+                                    "    dropped face[{fi}]: is_none={} boundaries={:?} ori={}",
+                                    f.surface.is_none(),
+                                    wire_lens,
+                                    f.orientation
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
