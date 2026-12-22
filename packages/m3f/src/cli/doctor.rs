@@ -171,7 +171,7 @@ pub fn format_doctor_text_colored(rep: &DoctorReport, lang: Lang, color: bool) -
                         "{}  {} · {} ({:.1}mm) · {}",
                         paint(&pad_end_display("当前硬件配置", 18), "1", color),
                         paint(&hw.printer.model, "36", color),
-                        hw.hotend.material.as_str(),
+                        hw.hotend.material.display_name(true),
                         hw.hotend.diameter_mm,
                         hw.plate.display_name(true),
                     ),

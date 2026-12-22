@@ -92,6 +92,14 @@ pub const BUILD_PLATE_PROFILES: &[BuildPlateSurfaceProfile] = &[
         p2s_z_trim_mm: 0.0,
         textured_cap_bonus: 0.0,
     },
+    BuildPlateSurfaceProfile {
+        plate_id: "CryoGrip Pro",
+        label: "CryoGrip Pro Cold Plate (低温冷板 CryoGrip Pro, 微纹高抓力免胶 PLA/PETG)",
+        rz_mm: 0.020,
+        abl_flatness_mm: 0.003,
+        p2s_z_trim_mm: -0.010,
+        textured_cap_bonus: 0.008,
+    },
 ];
 
 pub fn get_build_plate_profile(bed_type: &str) -> Result<BuildPlateSurfaceProfile, String> {
@@ -114,11 +122,10 @@ pub fn get_build_plate_profile(bed_type: &str) -> Result<BuildPlateSurfaceProfil
         "textured pei" | "textured_pei" | "textured pei plate" | "textured plate" => {
             Some("Textured PEI")
         }
-        "cool plate supertack"
-        | "cool_plate_supertack"
-        | "supertack"
-        | "cryogrip pro"
-        | "cryogrip_pro" => Some("Cool Plate SuperTack"),
+        "cool plate supertack" | "cool_plate_supertack" | "supertack" => {
+            Some("Cool Plate SuperTack")
+        }
+        "cryogrip pro" | "cryogrip_pro" | "cryogrip pro cold plate" => Some("CryoGrip Pro"),
         "cool plate" | "cool_plate" => Some("Cool Plate"),
         _ => None,
     };
@@ -130,7 +137,7 @@ pub fn get_build_plate_profile(bed_type: &str) -> Result<BuildPlateSurfaceProfil
         }
     }
     Err(format!(
-        "不支持的热床类型 {bed_type:?}, 可选: [\"Engineering Plate\", \"Smooth PEI\", \"Textured PEI\", \"Cool Plate SuperTack\", \"Cool Plate\"]"
+        "不支持的热床类型 {bed_type:?}, 可选: [\"Engineering Plate\", \"Smooth PEI\", \"Textured PEI\", \"Cool Plate SuperTack\", \"Cool Plate\", \"CryoGrip Pro\"]"
     ))
 }
 

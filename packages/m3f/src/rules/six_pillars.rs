@@ -2825,7 +2825,7 @@ pub fn audit_six_pillars_static(
                     && lh_here <= VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * nozzle_d_spd + 1e-6
                     && v_out_lim >= 50.0
                 {
-                    eff_ow_lim = 78.0_f64.min(v_out_lim * (0.20 / lh_here.max(0.08)));
+                    eff_ow_lim = 78.0_f64.min(v_out_lim * (safe_lh_g / lh_here.max(0.06)));
                 }
                 if lh_here <= VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * nozzle_d_spd + 1e-6 {
                     let sqz_ow = slot_spd_specs

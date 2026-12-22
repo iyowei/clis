@@ -2750,13 +2750,15 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
     let f = &rep.filament;
     let p = &rep.process;
     let hw = &rep.hardware;
-    let bed_label = crate::cli::solve_ui::loc_plate(&p.bed_type, lang);
+    let is_zh = matches!(lang, Lang::Zh);
+    let bed_label = hw.plate.display_name(is_zh);
+    let infill_label = crate::cli::solve_ui::loc_infill_pattern(&p.sparse_infill_pattern, lang);
     lines.push(kv_line(
         lang.pick("硬件配置", "Hardware"),
         &format!(
             "{} · {} ({:.2} mm) · {} ({})",
             paint(&hw.printer.model, "1", color),
-            hw.hotend.material.as_str(),
+            hw.hotend.material.display_name(is_zh),
             hw.hotend.diameter_mm,
             bed_label,
             hw.source
@@ -2788,7 +2790,7 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             p.wall_loops,
             lang.pick("壁", "walls"),
             p.sparse_infill_density_pct,
-            p.sparse_infill_pattern,
+            infill_label,
             lang.pick("外/内墙", "wall"),
             p.outer_wall_speed_mm_s,
             p.inner_wall_speed_mm_s,
@@ -3214,14 +3216,15 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 args.nozzle_diameter_mm,
                 "sparse_infill",
             )?;
+            let nom_w = ((args.nozzle_diameter_mm * 1.125) * 1000.0).round() / 1000.0;
             let thin_w = calc_vlh_thin_layer_widths(
                 &args.material,
                 eval_h,
                 args.nozzle_diameter_mm,
                 args.line_width_mm,
-                0.45,
-                0.45,
-                0.45,
+                nom_w,
+                nom_w,
+                nom_w,
             )?;
             let scarf_ov =
                 calc_vlh_scarf_clearance_override(&args.material, eval_h, args.nozzle_diameter_mm)?;

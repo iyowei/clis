@@ -12,13 +12,11 @@ use crate::archive::mesh_3mf::MeshData;
 use crate::geometry::geom_common::{cross3, norm3, sub3};
 use crate::physics::materials::{calc_rounded_rect_spacing, get_material_profile};
 use crate::physics::mechanics_speed::{
-    SafeSpeedParams, calc_vlh_min_safe_layer_height_mm, calc_vlh_squeeze_speed_cap,
-    calc_vlh_thin_layer_widths, get_safe_speed_material_spec, solve_safe_speed_budget,
+    SafeSpeedParams, calc_vlh_min_safe_layer_height_mm, calc_vlh_scarf_clearance_override,
+    calc_vlh_squeeze_speed_cap, calc_vlh_thin_layer_widths, get_safe_speed_material_spec,
+    solve_safe_speed_budget,
 };
-use crate::physics::{
-    VLH_SCARF_MIN_CLEARANCE_CF_UM, VLH_SCARF_MIN_CLEARANCE_NEAT_UM,
-    VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO, require_finite, round_n,
-};
+use crate::physics::{VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO, require_finite, round_n};
 
 /// Maximum smooth adjacent Z-band height ratio (`max(H_a, H_b) / min(H_a, H_b)`).
 pub const VLH_SMOOTH_MAX_STEP_RATIO: f64 = 1.28;
@@ -62,6 +60,7 @@ pub struct VlhSmoothingParams<'a> {
     pub base_solid_infill_width_mm: f64,
     pub base_sparse_infill_width_mm: f64,
     pub base_scarf_steps: i32,
+    pub max_volumetric_speed_mm3s: Option<f64>,
     pub max_step_ratio: f64,
     pub max_step_delta_mm: f64,
     pub min_band_layers: usize,
@@ -86,6 +85,7 @@ impl<'a> VlhSmoothingParams<'a> {
             base_solid_infill_width_mm: round_n(1.20 * d, 3),
             base_sparse_infill_width_mm: round_n(1.125 * d, 3),
             base_scarf_steps: 15,
+            max_volumetric_speed_mm3s: None,
             max_step_ratio: VLH_SMOOTH_MAX_STEP_RATIO,
             max_step_delta_mm: round_n(VLH_SMOOTH_MAX_STEP_DELTA_04MM * (d / 0.40), 4),
             min_band_layers: VLH_SMOOTH_DEFAULT_MIN_BAND_LAYERS,
@@ -706,8 +706,12 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
 
     let speed_spec = get_safe_speed_material_spec(p.material_id).ok();
     let v_nonthin_cap = speed_spec.map_or(60.0, |sp| sp.v_outer_max_mm_s).min(60.0);
-    let mvs_eff =
+    let bore_mvs_default =
         speed_spec.map_or(mat.max_volumetric_speed_04mm, |sp| sp.mvs_mm3s) * (d_noz / 0.40).powi(2);
+    let mvs_eff = p
+        .max_volumetric_speed_mm3s
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(bore_mvs_default, |v| v.min(bore_mvs_default));
     let s_base = calc_rounded_rect_spacing(p.base_outer_wall_width_mm, base_h)
         .unwrap_or(p.base_outer_wall_width_mm);
     let q_base = s_base * base_h * p.base_outer_wall_speed_mm_s;
@@ -718,13 +722,14 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             .flatten()
             .unwrap_or(75.0);
         75.0_f64
-            .min(v_nonthin_cap * (base_h / h_ref.max(0.08)))
+            .min(v_nonthin_cap * (base_h / h_ref.max(0.06)))
             .min(sqz_min)
     } else {
         v_nonthin_cap
     };
 
     let mut out_bands: Vec<VlhSmoothBand> = Vec::new();
+    let mut band_ow_caps: Vec<f64> = Vec::new();
     for s in &segs {
         // Omit unmodified base-height spans (handled by global project_settings)
         if !s.locked && !s.is_transition && (s.h - base_h).abs() <= 0.004 {
@@ -791,6 +796,7 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         sp_p.bed_type = p.bed_type;
         sp_p.nozzle_diameter_mm = d_noz;
         sp_p.layer_height_mm = h;
+        sp_p.max_volumetric_speed_mm3s = Some(mvs_eff);
         sp_p.outer_wall_line_width_mm = w_ow;
         sp_p.inner_wall_line_width_mm = Some(w_iw);
         sp_p.internal_solid_infill_line_width_mm = w_sol;
@@ -834,7 +840,7 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         let band_ow_ceil = if is_thin {
             if v_nonthin_cap >= 50.0 && !mat.is_elastomer {
                 75.0_f64
-                    .min(v_nonthin_cap * (base_h / h.max(0.08)))
+                    .min(v_nonthin_cap * (base_h / h.max(0.06)))
                     .min(sqz_ow.unwrap_or(75.0))
                     .min(v_thin_target_ceil)
             } else {
@@ -845,7 +851,9 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         } else {
             v_nonthin_cap
         };
-        let v_ow = v_iso.min(band_ow_ceil).min(v_mvs_ow).floor().max(20.0);
+        let v_ow_floor = p.base_outer_wall_speed_mm_s.clamp(10.0, 20.0);
+        let eff_ow_cap = band_ow_ceil.min(v_mvs_ow).floor().max(v_ow_floor);
+        let v_ow = v_iso.min(eff_ow_cap).floor().max(v_ow_floor);
         let v_iw = spd
             .as_ref()
             .map_or(65.0, |b| b.inner_wall_speed_mm_s)
@@ -871,18 +879,14 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             .floor()
             .max(25.0);
 
-        // Scarf clearance & CF micro-step shaving guard
-        let (sc_inner, sc_start_pct, sc_steps, dz_um) = if is_thin {
-            let min_clr_um = if is_cf {
-                VLH_SCARF_MIN_CLEARANCE_CF_UM
-            } else {
-                VLH_SCARF_MIN_CLEARANCE_NEAT_UM
-            };
-            let req_pct = ((min_clr_um / (h * 1000.0)) * 100.0).ceil() as i32;
-            let start_pct = req_pct.clamp(12, 25);
+        // Scarf clearance (high-stickiness thin layers only, matching SC-05/SC-09h) & CF micro-step shaving guard
+        let (sc_inner, sc_start_pct, sc_steps, dz_um) = if let Ok(Some((inner_on, start_str))) =
+            calc_vlh_scarf_clearance_override(p.material_id, h, d_noz)
+        {
+            let start_pct = start_str.trim_end_matches('%').parse::<i32>().unwrap_or(15);
             let (safe_steps, step_dz) =
                 calc_cf_safe_scarf_steps(h, start_pct, p.base_scarf_steps, is_cf);
-            (Some(false), Some(start_pct), Some(safe_steps), step_dz)
+            (Some(inner_on), Some(start_pct), Some(safe_steps), step_dz)
         } else {
             let default_start = if is_cf { 15 } else { 8 };
             let (safe_steps, step_dz) =
@@ -895,6 +899,7 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             )
         };
 
+        band_ow_caps.push(eff_ow_cap);
         out_bands.push(VlhSmoothBand {
             min_z_mm: round_n(s.z0, 2),
             max_z_mm: round_n(s.z1, 2),
@@ -917,22 +922,28 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         });
     }
 
-    // Enforce VLH-SMOOTH-02 outer-wall speed continuity across all adjacent bands and implicit
-    // base-height spans (without altering locked bridge bands or normal iso-volumetric ramps).
+    // Enforce VLH-SMOOTH-02 outer-wall speed continuity in both directions across all adjacent
+    // bands and implicit base-height spans (without exceeding any band's SPD-02/VLH-SQZ-01/MVS cap).
     let max_dv = (VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S - 1.0).max(8.0);
     let base_v = p.base_outer_wall_speed_mm_s;
-    for _ in 0..3 {
+    let n_bands = out_bands.len();
+    for _ in 0..4 {
         // Forward pass
         let mut prev_z = init_h;
         let mut prev_v = base_v;
-        for b in &mut out_bands {
+        for idx in 0..n_bands {
+            let b = &mut out_bands[idx];
             let ref_v = if b.min_z_mm - prev_z > 0.15 {
                 base_v
             } else {
                 prev_v
             };
-            if !b.locked && b.outer_wall_speed_mm_s > ref_v + max_dv {
-                b.outer_wall_speed_mm_s = (ref_v + max_dv).floor();
+            if !b.locked {
+                if b.outer_wall_speed_mm_s > ref_v + max_dv {
+                    b.outer_wall_speed_mm_s = (ref_v + max_dv).floor();
+                } else if b.outer_wall_speed_mm_s < ref_v - max_dv {
+                    b.outer_wall_speed_mm_s = (ref_v - max_dv).ceil().min(band_ow_caps[idx]);
+                }
             }
             prev_z = b.max_z_mm;
             prev_v = if b.locked {
@@ -944,14 +955,19 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         // Backward pass
         let mut next_z = z_max;
         let mut next_v = base_v;
-        for b in out_bands.iter_mut().rev() {
+        for idx in (0..n_bands).rev() {
+            let b = &mut out_bands[idx];
             let ref_v = if next_z - b.max_z_mm > 0.15 {
                 base_v
             } else {
                 next_v
             };
-            if !b.locked && b.outer_wall_speed_mm_s > ref_v + max_dv {
-                b.outer_wall_speed_mm_s = (ref_v + max_dv).floor();
+            if !b.locked {
+                if b.outer_wall_speed_mm_s > ref_v + max_dv {
+                    b.outer_wall_speed_mm_s = (ref_v + max_dv).floor();
+                } else if b.outer_wall_speed_mm_s < ref_v - max_dv {
+                    b.outer_wall_speed_mm_s = (ref_v - max_dv).ceil().min(band_ow_caps[idx]);
+                }
             }
             next_z = b.min_z_mm;
             next_v = if b.locked {
@@ -1214,6 +1230,66 @@ mod tests {
             "smoothed delta {} > {}",
             rep.smoothed_max_step_delta_mm,
             VLH_SMOOTH_MAX_STEP_DELTA_04MM
+        );
+    }
+
+    #[test]
+    fn vlh_smoothing_respects_pla_scarf_bounds_and_hotend_mvs_cap_on_large_nozzles() {
+        // Low-stickiness PLA must never disable seam_slope_inner_walls or push start_height > 15%
+        let mut pla = VlhSmoothingParams::defaults_for("PLA", 0.40, 35.0);
+        pla.base_outer_wall_speed_mm_s = 55.0;
+        pla.bands.push(VlhTargetBand {
+            min_z_mm: 10.0,
+            max_z_mm: 30.0,
+            target_layer_height_mm: 0.12,
+            locked: false,
+            label: "dome".into(),
+        });
+        let pla_rep = solve_vlh_smooth_curve(&pla).expect("pla vlh smooth");
+        for b in &pla_rep.bands {
+            assert_eq!(
+                b.seam_slope_inner_walls, None,
+                "PLA thin band must not disable inner-wall scarf (SC-05)"
+            );
+            assert_eq!(
+                b.seam_slope_start_height_pct, None,
+                "PLA thin band must not override start_height beyond SC-09h"
+            );
+        }
+
+        // 0.8 mm PLA capped by 65 mm^3/s hotend MVS must keep inner-wall speed under hotend SPD-04 cap
+        let mut p08 = VlhSmoothingParams::defaults_for("PLA", 0.80, 40.0);
+        p08.base_outer_wall_speed_mm_s = 55.0;
+        p08.max_volumetric_speed_mm3s = Some(65.0);
+        p08.bands.push(VlhTargetBand {
+            min_z_mm: 16.0,
+            max_z_mm: 35.0,
+            target_layer_height_mm: 0.24,
+            locked: false,
+            label: "dome_08".into(),
+        });
+        let rep08 = solve_vlh_smooth_curve(&p08).expect("0.8mm pla vlh smooth");
+        let mut prev_v = p08.base_outer_wall_speed_mm_s;
+        for b in &rep08.bands {
+            assert!(
+                (b.outer_wall_speed_mm_s - prev_v).abs() <= VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S,
+                "0.8mm adjacent outer-wall speed jump too large: {prev_v} -> {}",
+                b.outer_wall_speed_mm_s
+            );
+            // Hotend MVS=65 mm^3/s with 0.75 internal margin caps 0.35mm inner wall <= 180 mm/s
+            if b.layer_height_mm >= 0.34 {
+                assert!(
+                    b.inner_wall_speed_mm_s <= 178.0,
+                    "0.8mm inner_wall_speed {} exceeded 65 mm^3/s hotend cap",
+                    b.inner_wall_speed_mm_s
+                );
+            }
+            prev_v = b.outer_wall_speed_mm_s;
+        }
+        assert!(
+            (p08.base_outer_wall_speed_mm_s - prev_v).abs() <= VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S,
+            "0.8mm exit outer-wall speed jump too large: {prev_v} -> {}",
+            p08.base_outer_wall_speed_mm_s
         );
     }
 }

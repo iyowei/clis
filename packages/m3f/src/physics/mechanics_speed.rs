@@ -32,6 +32,9 @@ pub fn plate_adhesion_factor(plate_id: &str) -> f64 {
         "Smooth PEI" => 1.06,
         "Engineering Plate" => 1.00,
         "Textured PEI" => 0.90,
+        "Cool Plate SuperTack" => 1.25,
+        "CryoGrip Pro" => 1.20,
+        "Cool Plate" => 1.00,
         _ => 1.00,
     }
 }
@@ -1267,6 +1270,8 @@ fn eval_chord_pulling_sf(
         let (eta_plate, q_sq) = match plate.plate_id {
             "Smooth PEI" => (1.08, 2.5),
             "Textured PEI" => (0.65, 5.0),
+            "Cool Plate SuperTack" => (1.15, 2.5),
+            "CryoGrip Pro" => (1.05, 3.5),
             _ => (1.00, 2.5),
         };
         let r_sq = (initial_layer_flow_ratio / k_opt_plate.max(1e-6)).clamp(0.65, 1.06);
@@ -2404,6 +2409,30 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
         limiting.push(format!("v1_vlh_squeeze_outer(H={h_mm}mm)"));
     }
     let w_012 = calc_vlh_thin_layer_widths(p.material_id, 0.12, d_noz, w_ow, w_in, w_sol, w_sp)?;
+    let h_thin_ref = round_n(0.30 * d_noz, 3).max(0.06);
+    let mut q_ow_h = s_ow_h * h_mm * v_out;
+    if h_mm > h_thin_ref + 1e-6 {
+        let w_thin = if (h_thin_ref - 0.12).abs() < 1e-6 {
+            w_012.clone()
+        } else {
+            calc_vlh_thin_layer_widths(p.material_id, h_thin_ref, d_noz, w_ow, w_in, w_sol, w_sp)?
+        };
+        let w_ow_thin = w_thin["outer_wall_line_width"];
+        let s_ow_thin = calc_rounded_rect_spacing(w_ow_thin, h_thin_ref)?;
+        let v_out_thin_cap =
+            match calc_vlh_squeeze_speed_cap(p.material_id, h_thin_ref, d_noz, "outer_wall")? {
+                Some(v) => v.min(75.0),
+                None => v_out_cap,
+            };
+        let v_out_thin_iso = v_out * (s_ow_h * h_mm) / (s_ow_thin * h_thin_ref).max(1e-9);
+        let v_out_thin = v_out_thin_cap.min(v_out_thin_iso);
+        let q_ow_thin = s_ow_thin * h_thin_ref * v_out_thin;
+        if q_ow_thin > 1e-9 && (q_ow_h / q_ow_thin) > owq_max + 1e-6 {
+            v_out = ((owq_max * q_ow_thin) / (s_ow_h * h_mm).max(1e-9)).max(10.0);
+            q_ow_h = s_ow_h * h_mm * v_out;
+            limiting.push(format!("v1_owq_vlh_lock({owq_max}x)"));
+        }
+    }
     let w_ow_012 = w_012["outer_wall_line_width"];
     let s_ow_012 = calc_rounded_rect_spacing(w_ow_012, 0.12)?;
     let v_out_012_cap = match calc_vlh_squeeze_speed_cap(p.material_id, 0.12, d_noz, "outer_wall")?
@@ -2411,15 +2440,7 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
         Some(v) => v.min(75.0),
         None => v_out_cap,
     };
-    let v_out_012_iso = v_out * (s_ow_h * h_mm) / (s_ow_012 * 0.12).max(1e-9);
-    let v_out_012 = v_out_012_cap.min(v_out_012_iso);
-    let mut q_ow_h = s_ow_h * h_mm * v_out;
-    let q_ow_012 = s_ow_012 * 0.12 * v_out_012;
-    if q_ow_012 > 1e-9 && (q_ow_h / q_ow_012) > owq_max + 1e-6 {
-        v_out = ((owq_max * q_ow_012) / (s_ow_h * h_mm).max(1e-9)).max(10.0);
-        q_ow_h = s_ow_h * h_mm * v_out;
-        limiting.push(format!("v1_owq_vlh_lock({owq_max}x)"));
-    }
+    let v_out_012 = v_out_012_cap.min(v_out * (s_ow_h * h_mm) / (s_ow_012 * 0.12).max(1e-9));
 
     let s_top_h = calc_rounded_rect_spacing(w_top, h_mm)?;
     let v_top_q_cap = (0.65 * phi_amb * mvs) / (s_top_h * h_mm).max(1e-9);

@@ -143,6 +143,7 @@ pub(crate) fn loc_plate(raw: &str, lang: Lang) -> String {
         ("Cool Plate SuperTack", Lang::Zh) => "低温增稳板 SuperTack".into(),
         ("Cool Plate", Lang::Zh) => "低温打印板".into(),
         ("CryoGrip Pro" | "CryoGrip Pro Cold Plate", Lang::Zh) => "低温冷板 CryoGrip Pro".into(),
+        ("CryoGrip Pro" | "CryoGrip Pro Cold Plate", Lang::En) => "CryoGrip Pro Cold Plate".into(),
         (other, _) => sanitize_cli_text(other),
     }
 }
@@ -299,7 +300,7 @@ fn loc_cooling_class(raw: &str, lang: Lang) -> String {
     }
 }
 
-fn loc_infill_pattern(raw: &str, lang: Lang) -> String {
+pub(crate) fn loc_infill_pattern(raw: &str, lang: Lang) -> String {
     match (raw.to_ascii_lowercase().as_str(), lang) {
         ("gyroid", Lang::Zh) => "螺旋体".into(),
         ("gyroid", Lang::En) => "Gyroid".into(),
@@ -329,7 +330,7 @@ fn loc_infill_pattern(raw: &str, lang: Lang) -> String {
     }
 }
 
-fn loc_enclosure(raw: &str, lang: Lang) -> String {
+pub(crate) fn loc_enclosure(raw: &str, lang: Lang) -> String {
     match (raw, lang) {
         ("enclosed_exhaust_100", Lang::Zh) => "封闭机箱 + 100% 排风".into(),
         ("enclosed_exhaust_100", Lang::En) => "Enclosed + 100% exhaust".into(),

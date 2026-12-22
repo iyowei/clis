@@ -597,8 +597,13 @@ pub fn analyze_and_plan_build(
         return Err("at least one input model (.stl, .3mf, or .step) is required".to_string());
     }
     let hw = &opts.hardware;
-    let plate_prof = get_build_plate_profile(&opts.bed_type)
-        .or_else(|_| get_build_plate_profile(&hw.plate.physics_plate_id))?;
+    let plate_prof = if opts.bed_type.eq_ignore_ascii_case(&hw.plate.bambu_bed_type) {
+        get_build_plate_profile(&hw.plate.physics_plate_id)
+            .or_else(|_| get_build_plate_profile(&opts.bed_type))?
+    } else {
+        get_build_plate_profile(&opts.bed_type)
+            .or_else(|_| get_build_plate_profile(&hw.plate.physics_plate_id))?
+    };
     let bed_type = plate_prof.plate_id.to_string();
 
     let stock = find_stock_spec(opts.stock_key.as_deref(), &opts.material);
@@ -726,9 +731,20 @@ pub fn analyze_and_plan_build(
     btm_p.filament_flow_ratio = Some(flow_ratio);
     btm_p.ambient = Some(&ambient);
     let btm_rep = solve_bottom_fusion_budget(&btm_p).ok();
-    let eff_ilf_k = btm_rep
+    let mut eff_ilf_k = btm_rep
         .as_ref()
         .map_or(ilf_rep.k_final, |b| b.k_seamless_recommended);
+    // When a third-party plate (e.g. CryoGrip Pro) emits a distinct Bambu Studio `curr_bed_type`
+    // (`Cool Plate SuperTack`), stay within the intersection of both plates' seamless & anti-plow windows.
+    if let Ok(bambu_plate_prof) = get_build_plate_profile(&hw.plate.bambu_bed_type)
+        && bambu_plate_prof.plate_id != bed_type
+    {
+        let mut btm_bambu = btm_p.clone();
+        btm_bambu.bed_type = bambu_plate_prof.plate_id;
+        if let Ok(bb) = solve_bottom_fusion_budget(&btm_bambu) {
+            eff_ilf_k = eff_ilf_k.min(bb.k_seamless_recommended);
+        }
+    }
     if bridge_line_w <= lh + 0.02
         && let Ok(opt_brg) = crate::physics::thermal_bridge::solve_optimal_bridge_band_width(
             lh,
@@ -1271,7 +1287,8 @@ pub fn analyze_and_plan_build(
                 vp.bed_type = &bed_type;
                 vp.base_layer_height_mm = lh;
                 vp.initial_layer_height_mm = init_lh;
-                vp.base_outer_wall_speed_mm_s = spd_rep.outer_wall_speed_mm_s.floor().max(30.0);
+                vp.base_outer_wall_speed_mm_s = spd_rep.outer_wall_speed_mm_s.floor().max(10.0);
+                vp.max_volumetric_speed_mm3s = Some(mvs);
                 vp.base_outer_wall_width_mm = outer_wall_w;
                 vp.base_inner_wall_width_mm = buildup_rep.recommended_inner_wall_line_width_mm;
                 vp.base_solid_infill_width_mm =

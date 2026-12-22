@@ -129,6 +129,20 @@ impl NozzleMaterial {
             Self::ObXidian => "ObXidian 耐磨涂层",
         }
     }
+
+    #[must_use]
+    pub const fn display_name(self, zh: bool) -> &'static str {
+        if !zh {
+            return self.as_str();
+        }
+        match self {
+            Self::TungstenCarbide => "碳化钨",
+            Self::HardenedSteel => "硬化钢",
+            Self::StainlessSteel => "不锈钢",
+            Self::Brass => "黄铜",
+            Self::ObXidian => "ObXidian 耐磨涂层",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,8 +240,12 @@ impl BuildPlateSpec {
     /// Concise localized display name derived from `label_zh` / `label_en` (without trailing parenthetical notes).
     #[must_use]
     pub fn display_name(&self, zh: bool) -> &str {
-        let raw = if zh { &self.label_zh } else { &self.label_en };
-        let short = raw.split(" (").next().unwrap_or(raw).trim();
+        let raw = if zh { &self.label_zh } else { &self.label_en }.trim();
+        let short = if raw.ends_with(')') {
+            raw.rsplit_once(" (").map_or(raw, |(head, _)| head.trim())
+        } else {
+            raw
+        };
         if short.is_empty() {
             &self.bambu_bed_type
         } else {
@@ -850,7 +868,7 @@ pub fn builtin_plates() -> Vec<BuildPlateSpec> {
         BuildPlateSpec {
             id: "cool_plate_supertack".into(),
             bambu_bed_type: "Cool Plate SuperTack".into(),
-            physics_plate_id: "Smooth PEI".into(),
+            physics_plate_id: "Cool Plate SuperTack".into(),
             label_zh: "低温增稳板 SuperTack (35-45°C 专打 PLA/PETG, 禁高温料)".into(),
             label_en: "Cool Plate SuperTack (low-temp 35-45C PLA/PETG only)".into(),
             max_bed_temp_c: 65.0,
@@ -881,7 +899,7 @@ pub fn builtin_plates() -> Vec<BuildPlateSpec> {
         BuildPlateSpec {
             id: "cool_plate".into(),
             bambu_bed_type: "Cool Plate".into(),
-            physics_plate_id: "Smooth PEI".into(),
+            physics_plate_id: "Cool Plate".into(),
             label_zh: "低温打印板 (Cool Plate, 仅 PLA/TPU, 须涂胶)".into(),
             label_en: "Cool Plate (PLA/TPU only, max 55C, glue mandatory)".into(),
             max_bed_temp_c: 55.0,
@@ -908,7 +926,7 @@ pub fn builtin_plates() -> Vec<BuildPlateSpec> {
         BuildPlateSpec {
             id: "cryogrip_pro".into(),
             bambu_bed_type: "Cool Plate SuperTack".into(),
-            physics_plate_id: "Textured PEI".into(),
+            physics_plate_id: "CryoGrip Pro".into(),
             label_zh: "低温冷板 CryoGrip Pro (免胶低温 PLA/PETG)".into(),
             label_en: "CryoGrip Pro Cold Plate (glue-free low-temp PLA/PETG)".into(),
             max_bed_temp_c: 70.0,

@@ -735,11 +735,12 @@ pub fn format_hardware_summary(hw: &ResolvedHardware, lang: Lang, color: bool) -
                 lw,
                 color,
             ));
+            let enc_label = crate::cli::solve_ui::loc_enclosure(&hw.enclosure_state, Lang::Zh);
             lines.push(kv_line(
                 "腔体与温控",
                 &format!(
-                    "{chm} (最高 {:.0}°C) · 当前状态 {} · 最大加速度 {:.0} mm/s²",
-                    hw.printer.max_chamber_temp_c, hw.enclosure_state, hw.printer.max_accel_mm_s2
+                    "{chm} (最高 {:.0}°C) · 当前状态 {enc_label} · 最大加速度 {:.0} mm/s²",
+                    hw.printer.max_chamber_temp_c, hw.printer.max_accel_mm_s2
                 ),
                 lw,
                 color,
@@ -778,11 +779,12 @@ pub fn format_hardware_summary(hw: &ResolvedHardware, lang: Lang, color: bool) -
                 lw,
                 color,
             ));
+            let enc_label = crate::cli::solve_ui::loc_enclosure(&hw.enclosure_state, Lang::En);
             lines.push(kv_line(
                 "Chamber",
                 &format!(
-                    "{chm} (max {:.0}C) · state {} · max accel {:.0} mm/s2",
-                    hw.printer.max_chamber_temp_c, hw.enclosure_state, hw.printer.max_accel_mm_s2
+                    "{chm} (max {:.0}C) · state {enc_label} · max accel {:.0} mm/s2",
+                    hw.printer.max_chamber_temp_c, hw.printer.max_accel_mm_s2
                 ),
                 lw,
                 color,

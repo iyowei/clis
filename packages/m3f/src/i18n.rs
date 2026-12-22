@@ -524,7 +524,7 @@ pub fn localize_message(msg: &str, lang: Lang) -> String {
         );
     }
     if msg.contains("不支持的热床类型") {
-        return "unsupported build plate type (expected: Engineering Plate, Smooth PEI, or Textured PEI)".to_string();
+        return "unsupported build plate type (expected: Engineering Plate, Smooth PEI, Textured PEI, Cool Plate SuperTack, Cool Plate, or CryoGrip Pro)".to_string();
     }
     if msg.contains("不存在") || msg.contains("无法读取") || msg.contains("缺少") {
         return if ctx.is_empty() {

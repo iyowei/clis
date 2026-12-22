@@ -4234,7 +4234,13 @@ pub fn audit_bambu_3mf_static_bytes(
                         }
                         if matches!(stick_k, MetalStickiness::High | MetalStickiness::Medium)
                             && let Ok(w_caps) = calc_vlh_thin_layer_widths(
-                                &mat_k, rlh, noz_d, 0.45, 0.50, 0.45, 0.45,
+                                &mat_k,
+                                rlh,
+                                noz_d,
+                                round_n(1.125 * noz_d, 3),
+                                round_n(1.25 * noz_d, 3),
+                                round_n(1.125 * noz_d, 3),
+                                round_n(1.125 * noz_d, 3),
                             )
                         {
                             for wkey in [
@@ -4509,8 +4515,9 @@ pub fn audit_bambu_3mf_static_bytes(
                         }
                         let dv = (v_a - v_b).abs();
                         let dw = (w_a - w_b).abs();
-                        if dv > VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S + 0.5
-                            || dw > VLH_SMOOTH_MAX_OW_WIDTH_STEP_MM + 0.005
+                        let smooth_w_lim =
+                            (VLH_SMOOTH_MAX_OW_WIDTH_STEP_MM * (noz_d / 0.40)).max(0.025);
+                        if dv > VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S + 0.5 || dw > smooth_w_lim + 0.005
                         {
                             failures.push(format!(
                             "VLH-SMOOTH-02: layer_config_ranges object[{bidx_k}] Z={z_at:.2} mm ({kind}): 外墙速度/线宽突跳 V_ow={v_a:.1}->{v_b:.1} mm/s (Δ={dv:.1}), W_ow={w_a:.3}->{w_b:.3} mm (Δ={dw:.3}), 易致光泽断层与背压冲击刮料"
@@ -4656,7 +4663,13 @@ pub fn audit_bambu_3mf_static_bytes(
                 }
                 if matches!(stick_k, MetalStickiness::High | MetalStickiness::Medium)
                     && let Ok(w_caps) = calc_vlh_thin_layer_widths(
-                        &mat_k, eff_obj_lh, noz_d, 0.45, 0.50, 0.45, 0.45,
+                        &mat_k,
+                        eff_obj_lh,
+                        noz_d,
+                        round_n(1.125 * noz_d, 3),
+                        round_n(1.25 * noz_d, 3),
+                        round_n(1.125 * noz_d, 3),
+                        round_n(1.125 * noz_d, 3),
                     )
                 {
                     for wkey in [
@@ -5180,11 +5193,19 @@ pub fn audit_bambu_3mf_static_bytes(
         let active_bed_key = match plate_prof_amb.plate_id {
             "Textured PEI" | "Textured PEI Plate" => "textured_plate_temp",
             "Smooth PEI" => "hot_plate_temp",
+            "Cool Plate SuperTack" | "CryoGrip Pro" => "supertack_plate_temp",
+            "Cool Plate" => "cool_plate_temp",
             _ => "eng_plate_temp",
         };
         let raw_bed_temps = {
             let mut v = as_list_exact(ps.get(active_bed_key));
-            for fallback in ["eng_plate_temp", "textured_plate_temp", "hot_plate_temp"] {
+            for fallback in [
+                "supertack_plate_temp",
+                "cool_plate_temp",
+                "eng_plate_temp",
+                "textured_plate_temp",
+                "hot_plate_temp",
+            ] {
                 if v.is_empty() {
                     v = as_list_exact(ps.get(fallback));
                 }

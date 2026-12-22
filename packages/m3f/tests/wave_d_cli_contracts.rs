@@ -3561,3 +3561,326 @@ fn wave_d_pf_20261222_bottom_fusion_scarf_and_vlh_smoothing_contracts() {
         g_rep.failures
     );
 }
+
+#[test]
+fn wave_d_cryogrip_plate_parity_and_multinozzle_curved_vlh_builds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+
+    // 1. Active CryoGrip Pro profile: hardware show, doctor, solve ilf/bottom-fusion, and build
+    // must all agree on CryoGrip Pro identity & physics (no SuperTack/Textured PEI split-brain,
+    // no raw English Tungsten Carbide or raw enum enclosed_exhaust_100 in ZH).
+    let (rc_set, _, err_set) = run_m3f_isolated(
+        &[
+            "hardware",
+            "set",
+            "--printer",
+            "bambu_p2s",
+            "--hotend",
+            "bambu_tungsten_carbide_04",
+            "--plate",
+            "cryogrip_pro",
+            "--lang",
+            "zh",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_set, 0, "hardware set cryogrip_pro failed: {err_set}");
+
+    let (rc_sh_zh, sh_zh, _) = run_m3f_isolated(&["hardware", "show", "--lang", "zh"], home, &[]);
+    assert_eq!(rc_sh_zh, 0);
+    assert!(sh_zh.contains("低温冷板 CryoGrip Pro"), "show zh:\n{sh_zh}");
+    assert!(sh_zh.contains("封闭机箱 + 100% 排风"), "show zh:\n{sh_zh}");
+    assert!(
+        !sh_zh.contains("enclosed_exhaust_100"),
+        "show zh leaked raw enum:\n{sh_zh}"
+    );
+
+    let (rc_sh_en, sh_en, _) = run_m3f_isolated(&["hardware", "show", "--lang", "en"], home, &[]);
+    assert_eq!(rc_sh_en, 0);
+    assert!(!contains_cjk(&sh_en), "show en leaked CJK:\n{sh_en}");
+    assert!(
+        sh_en.contains("CryoGrip Pro Cold Plate"),
+        "show en:\n{sh_en}"
+    );
+    assert!(
+        !sh_en.contains("enclosed_exhaust_100"),
+        "show en leaked raw enum:\n{sh_en}"
+    );
+
+    let (rc_doc_zh, doc_zh, _) = run_m3f_isolated(&["doctor", "--lang", "zh"], home, &[]);
+    assert_eq!(rc_doc_zh, 0);
+    assert!(doc_zh.contains("碳化钨"), "doctor zh:\n{doc_zh}");
+    assert!(
+        doc_zh.contains("低温冷板 CryoGrip Pro"),
+        "doctor zh:\n{doc_zh}"
+    );
+    assert!(
+        !doc_zh.contains("Tungsten Carbide"),
+        "doctor zh leaked Tungsten Carbide:\n{doc_zh}"
+    );
+
+    // `--plate` vs `--bed-type` parity for both cryogrip_pro and cool_plate_supertack
+    for (plate_arg, expected_zh, expected_en) in [
+        (
+            "cryogrip_pro",
+            "低温冷板 CryoGrip Pro",
+            "CryoGrip Pro Cold Plate",
+        ),
+        (
+            "cool_plate_supertack",
+            "低温增稳板 SuperTack",
+            "Cool Plate SuperTack",
+        ),
+    ] {
+        let (rc1, j1, e1) = run_m3f_isolated(
+            &["solve", "ilf", "--offline", "--plate", plate_arg, "--json"],
+            home,
+            &[],
+        );
+        let (rc2, j2, e2) = run_m3f_isolated(
+            &[
+                "solve",
+                "ilf",
+                "--offline",
+                "--bed-type",
+                plate_arg,
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(rc1, 0, "ilf --plate {plate_arg}: {e1}");
+        assert_eq!(rc2, 0, "ilf --bed-type {plate_arg}: {e2}");
+        assert_eq!(
+            j1, j2,
+            "--plate and --bed-type diverged for {plate_arg}:\n{j1}\nvs\n{j2}"
+        );
+
+        let (rc_z, out_z, _) = run_m3f_isolated(
+            &[
+                "solve",
+                "bottom-fusion",
+                "--offline",
+                "--plate",
+                plate_arg,
+                "--lang",
+                "zh",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(rc_z, 0);
+        assert!(
+            out_z.contains(expected_zh),
+            "bottom-fusion zh missing {expected_zh}:\n{out_z}"
+        );
+        let (rc_e, out_e, _) = run_m3f_isolated(
+            &[
+                "solve",
+                "bottom-fusion",
+                "--offline",
+                "--plate",
+                plate_arg,
+                "--lang",
+                "en",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(rc_e, 0);
+        assert!(!contains_cjk(&out_e), "bottom-fusion en CJK:\n{out_e}");
+        assert!(
+            out_e.contains(expected_en),
+            "bottom-fusion en missing {expected_en}:\n{out_e}"
+        );
+    }
+
+    // 2. Curved watertight dome STL triggering automatic VLH cosine smoothing across
+    // 0.2 / 0.4 / 0.6 / 0.8 mm nozzles, PLA & PETG-CF, and CryoGrip Pro.
+    let dome_stl = home.join("curved_dome.stl");
+    {
+        let n_seg: usize = 36;
+        let n_ring: usize = 18;
+        let r_base: f64 = 24.0;
+        let h_cyl: f64 = 12.0;
+        let mut rings: Vec<(f64, f64)> = vec![(0.0, r_base), (h_cyl, r_base)];
+        for i in 1..n_ring {
+            let ang = (std::f64::consts::FRAC_PI_2) * (i as f64 / n_ring as f64);
+            rings.push((h_cyl + r_base * ang.sin(), r_base * ang.cos()));
+        }
+        let pt = |z: f64, r: f64, k: usize| -> [f32; 3] {
+            let a = std::f64::consts::TAU * (k as f64) / (n_seg as f64);
+            [(r * a.cos()) as f32, (r * a.sin()) as f32, z as f32]
+        };
+        let top = [0.0f32, 0.0, (h_cyl + r_base) as f32];
+        let bot = [0.0f32, 0.0, 0.0];
+        let mut tris: Vec<([f32; 3], [f32; 3], [f32; 3])> = Vec::new();
+        for k in 0..n_seg {
+            let k2 = (k + 1) % n_seg;
+            tris.push((bot, pt(0.0, r_base, k2), pt(0.0, r_base, k)));
+        }
+        for ri in 0..(rings.len() - 1) {
+            let (z0, r0) = rings[ri];
+            let (z1, r1) = rings[ri + 1];
+            for k in 0..n_seg {
+                let k2 = (k + 1) % n_seg;
+                let (p00, p01) = (pt(z0, r0, k), pt(z0, r0, k2));
+                let (p10, p11) = (pt(z1, r1, k), pt(z1, r1, k2));
+                tris.push((p00, p01, p11));
+                tris.push((p00, p11, p10));
+            }
+        }
+        let (zl, rl) = *rings.last().unwrap();
+        for k in 0..n_seg {
+            let k2 = (k + 1) % n_seg;
+            tris.push((pt(zl, rl, k), pt(zl, rl, k2), top));
+        }
+        let mut buf = vec![0u8; 80];
+        buf.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+        for (a, b, c) in tris {
+            for _ in 0..3 {
+                buf.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+            for v in [a, b, c] {
+                for x in v {
+                    buf.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+            buf.extend_from_slice(&0u16.to_le_bytes());
+        }
+        std::fs::write(&dome_stl, buf).unwrap();
+    }
+
+    for (tag, mat, hotend, plate, min_ow_speed) in [
+        (
+            "04_petgcf_cryo",
+            "PETG-CF",
+            "bambu_tungsten_carbide_04",
+            "cryogrip_pro",
+            45.0,
+        ),
+        (
+            "06_petgcf_eng",
+            "PETG-CF",
+            "bambu_tungsten_carbide_06",
+            "engineering_plate",
+            45.0,
+        ),
+        (
+            "08_petgcf_eng",
+            "PETG-CF",
+            "bambu_tungsten_carbide_08",
+            "engineering_plate",
+            45.0,
+        ),
+        (
+            "02_pla_eng",
+            "PLA",
+            "bambu_hardened_steel_02",
+            "engineering_plate",
+            45.0,
+        ),
+        (
+            "04_pla_eng",
+            "PLA",
+            "bambu_tungsten_carbide_04",
+            "engineering_plate",
+            45.0,
+        ),
+        (
+            "06_pla_eng",
+            "PLA",
+            "bambu_tungsten_carbide_06",
+            "engineering_plate",
+            45.0,
+        ),
+        (
+            "08_pla_eng",
+            "PLA",
+            "bambu_tungsten_carbide_08",
+            "engineering_plate",
+            45.0,
+        ),
+    ] {
+        let out_3mf = home.join(format!("dome_{tag}.3mf"));
+        let (rc_b, out_b, err_b) = run_m3f_isolated(
+            &[
+                "build",
+                &dome_stl.to_string_lossy(),
+                "-o",
+                &out_3mf.to_string_lossy(),
+                "--material",
+                mat,
+                "--printer",
+                "bambu_p2s",
+                "--hotend",
+                hotend,
+                "--plate",
+                plate,
+                "--lang",
+                "zh",
+                "--json",
+            ],
+            home,
+            &[],
+        );
+        assert_eq!(
+            rc_b, 0,
+            "curved dome build failed for {tag}: stderr={err_b}\nstdout={out_b}"
+        );
+        let bj: Value = serde_json::from_str(&out_b).unwrap();
+        assert_eq!(bj["interop_passed"], true, "{tag} interop");
+        assert_eq!(bj["static_audit_passed"], true, "{tag} static");
+        let ow_spd = bj["process"]["outer_wall_speed_mm_s"].as_f64().unwrap();
+        assert!(
+            ow_spd >= min_ow_speed,
+            "{tag} outer_wall_speed {ow_spd} crushed below {min_ow_speed}"
+        );
+    }
+
+    // Verify human `m3f build --lang zh` on CryoGrip Pro shows CryoGrip Pro, 碳化钨, 螺旋体 (never SuperTack / Tungsten Carbide / gyroid)
+    let cryo_human = home.join("dome_cryo_human.3mf");
+    let (rc_ch, out_ch, err_ch) = run_m3f_isolated(
+        &[
+            "build",
+            &dome_stl.to_string_lossy(),
+            "-o",
+            &cryo_human.to_string_lossy(),
+            "--material",
+            "PETG-CF",
+            "--printer",
+            "bambu_p2s",
+            "--hotend",
+            "bambu_tungsten_carbide_04",
+            "--plate",
+            "cryogrip_pro",
+            "--lang",
+            "zh",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_ch, 0, "cryo human build failed: {err_ch}");
+    assert!(
+        out_ch.contains("低温冷板 CryoGrip Pro"),
+        "build zh missing CryoGrip Pro:\n{out_ch}"
+    );
+    assert!(
+        out_ch.contains("碳化钨"),
+        "build zh missing 碳化钨:\n{out_ch}"
+    );
+    assert!(
+        out_ch.contains("螺旋体"),
+        "build zh missing 螺旋体:\n{out_ch}"
+    );
+    assert!(
+        !out_ch.contains("SuperTack"),
+        "build zh leaked SuperTack for cryogrip_pro:\n{out_ch}"
+    );
+    assert!(
+        !out_ch.contains("Tungsten Carbide"),
+        "build zh leaked Tungsten Carbide:\n{out_ch}"
+    );
+}
