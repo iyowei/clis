@@ -6,8 +6,121 @@ use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
 
 use crate::coords::CanvasLocalPt;
 
-type EmojiCacheMap = HashMap<u32, HashMap<String, Arc<Pixmap>>>;
-static EMOJI_CACHE: OnceLock<Mutex<EmojiCacheMap>> = OnceLock::new();
+const EMOJI_CACHE_MAX_ENTRIES: usize = 512;
+const EMOJI_CACHE_EVICT_TARGET: usize = 384;
+
+struct EmojiCacheEntry {
+    pixmap: Arc<Pixmap>,
+    last_used: u64,
+}
+
+struct EmojiCacheState {
+    buckets: HashMap<u32, HashMap<String, EmojiCacheEntry>>,
+    total: usize,
+    tick: u64,
+    max_entries: usize,
+    evict_target: usize,
+}
+
+impl EmojiCacheState {
+    fn new(max_entries: usize, evict_target: usize) -> Self {
+        Self {
+            buckets: HashMap::new(),
+            total: 0,
+            tick: 0,
+            max_entries: max_entries.max(2),
+            evict_target: evict_target.clamp(1, max_entries.saturating_sub(1).max(1)),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.saturating_add(1);
+        self.tick
+    }
+
+    fn get(&mut self, size_px: u32, emoji: &str) -> Option<Arc<Pixmap>> {
+        let now = self.next_tick();
+        let entry = self.buckets.get_mut(&size_px)?.get_mut(emoji)?;
+        entry.last_used = now;
+        Some(entry.pixmap.clone())
+    }
+
+    fn insert(&mut self, size_px: u32, emoji: &str, pixmap: Arc<Pixmap>) {
+        let now = self.next_tick();
+        if let Some(bucket) = self.buckets.get_mut(&size_px)
+            && let Some(existing) = bucket.get_mut(emoji)
+        {
+            existing.pixmap = pixmap;
+            existing.last_used = now;
+            return;
+        }
+        if self.total >= self.max_entries {
+            self.evict_oldest_batch();
+        }
+        let bucket = self.buckets.entry(size_px).or_default();
+        if bucket
+            .insert(
+                emoji.to_string(),
+                EmojiCacheEntry {
+                    pixmap,
+                    last_used: now,
+                },
+            )
+            .is_none()
+        {
+            self.total += 1;
+        }
+    }
+
+    fn evict_oldest_batch(&mut self) {
+        if self.total <= self.evict_target {
+            return;
+        }
+        let to_evict = self.total - self.evict_target;
+        let mut stamps: Vec<u64> = Vec::with_capacity(self.total);
+        for bucket in self.buckets.values() {
+            for entry in bucket.values() {
+                stamps.push(entry.last_used);
+            }
+        }
+        if stamps.len() <= to_evict {
+            self.buckets.clear();
+            self.total = 0;
+            return;
+        }
+        let (_, &mut cutoff, _) = stamps.select_nth_unstable(to_evict - 1);
+        let mut remaining_to_drop = to_evict;
+        for bucket in self.buckets.values_mut() {
+            bucket.retain(|_, entry| {
+                if entry.last_used < cutoff {
+                    remaining_to_drop = remaining_to_drop.saturating_sub(1);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if remaining_to_drop > 0 {
+            for bucket in self.buckets.values_mut() {
+                if remaining_to_drop == 0 {
+                    break;
+                }
+                bucket.retain(|_, entry| {
+                    if remaining_to_drop > 0 && entry.last_used == cutoff {
+                        remaining_to_drop -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
+        self.buckets.retain(|_, bucket| !bucket.is_empty());
+        self.total = self.buckets.values().map(HashMap::len).sum();
+    }
+}
+
+static EMOJI_CACHE: OnceLock<Mutex<EmojiCacheState>> = OnceLock::new();
 
 /// 在目标画布指定中心点绘制苹果彩色 Emoji 贴纸 (带尺寸分桶缓存与柔暗立体阴影).
 pub fn render_emoji_sticker(
@@ -48,24 +161,22 @@ pub fn render_emoji_sticker(
 }
 
 fn get_or_rasterize_emoji(emoji: &str, size_px: u32) -> Option<Arc<Pixmap>> {
-    let cache = EMOJI_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    // 两级分桶缓存 (size_px -> &str 借用查询): 命中路径 0 次 String 堆分配
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&size_px).and_then(|bucket| bucket.get(emoji))
+    let cache = EMOJI_CACHE.get_or_init(|| {
+        Mutex::new(EmojiCacheState::new(
+            EMOJI_CACHE_MAX_ENTRIES,
+            EMOJI_CACHE_EVICT_TARGET,
+        ))
+    });
+    // 两级分桶 LRU 缓存 (size_px -> &str 借用查询): 命中路径 0 次 String 堆分配, 满载分批淘汰最旧 25% 避免整表清空抖动
+    if let Ok(mut guard) = cache.lock()
+        && let Some(hit) = guard.get(size_px, emoji)
     {
-        return Some(hit.clone());
+        return Some(hit);
     }
     let rendered = rasterize_emoji_pixmap(emoji, size_px)?;
     let arc = Arc::new(rendered);
     if let Ok(mut guard) = cache.lock() {
-        let total: usize = guard.values().map(HashMap::len).sum();
-        if total > 512 {
-            guard.clear();
-        }
-        guard
-            .entry(size_px)
-            .or_default()
-            .insert(emoji.to_string(), arc.clone());
+        guard.insert(size_px, emoji, arc.clone());
     }
     Some(arc)
 }
@@ -235,5 +346,38 @@ mod tests {
                 .any(|p| p[3] > 40 && p[0].abs_diff(p[2]) > 25);
             assert!(colorful, "expected color emoji glyph from AppleColorEmoji");
         }
+    }
+
+    #[test]
+    fn emoji_cache_lru_evicts_oldest_batch_and_preserves_hot_entries() {
+        let mut cache = EmojiCacheState::new(8, 6);
+        let dummy = Arc::new(Pixmap::new(4, 4).expect("dummy pixmap"));
+
+        for i in 0..8 {
+            cache.insert(48, &format!("e{i}"), dummy.clone());
+        }
+        assert_eq!(cache.total, 8);
+
+        // 刷新最早插入的两项为热项, 随后继续插入触发分批淘汰
+        assert!(cache.get(48, "e0").is_some());
+        assert!(cache.get(48, "e1").is_some());
+
+        cache.insert(64, "e8", dummy.clone());
+        assert!(cache.total <= 8);
+        assert_eq!(cache.total, 7);
+        assert!(cache.get(48, "e0").is_some(), "hot entry e0 must survive");
+        assert!(cache.get(48, "e1").is_some(), "hot entry e1 must survive");
+        assert!(
+            cache.get(64, "e8").is_some(),
+            "newly inserted e8 must exist"
+        );
+        assert!(
+            cache.get(48, "e2").is_none(),
+            "oldest cold entry e2 should be evicted"
+        );
+        assert!(
+            cache.get(48, "e3").is_none(),
+            "second oldest cold entry e3 should be evicted"
+        );
     }
 }
