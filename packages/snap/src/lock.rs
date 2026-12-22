@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// 单实例交互锁 (当已有活跃 `snap` 截图会话持锁时立即拒绝重复触发, 绝不叠出多套遮罩或强杀正在编辑中的截图).
@@ -142,6 +142,7 @@ impl SettingsInstanceLock {
             if rc != 0 {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    use std::io::Read;
                     let mut raw = String::new();
                     let _ = file.seek(SeekFrom::Start(0));
                     let _ = (&file).take(32).read_to_string(&mut raw);

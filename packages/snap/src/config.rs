@@ -904,6 +904,7 @@ pub fn execute_external_action(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch plugin {}: {e}", manifest.id))?;
+    #[cfg(unix)]
     let child_pid = child.id();
 
     let req = json!({
