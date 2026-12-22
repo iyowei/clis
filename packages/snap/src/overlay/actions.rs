@@ -878,8 +878,12 @@ impl OverlayApp {
             let mut file = opts
                 .open(&tmp)
                 .map_err(|e| format!("failed to create temp file {}: {e}", tmp.display()))?;
-            file.write_all(&png_bytes)
-                .map_err(|e| format!("failed to write temp file {}: {e}", tmp.display()))
+            if let Err(e) = file.write_all(&png_bytes) {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("failed to write temp file {}: {e}", tmp.display()));
+            }
+            Ok(())
         };
         if let Err(msg) = write_tmp() {
             self.outcome = Err(OverlayError {

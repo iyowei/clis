@@ -232,8 +232,14 @@ pub fn record_capture_to_dir(
 
     write_private_file(&image_path, encoded_bytes).ok()?;
     let (tw, th, thumb_rgba) = downscale_thumbnail_rgba(width, height, rgba, THUMB_MAX_W);
-    let thumb_png = encode_fast_png(tw, th, &thumb_rgba).ok()?;
-    write_private_file(&thumb_path, &thumb_png).ok()?;
+    let Ok(thumb_png) = encode_fast_png(tw, th, &thumb_rgba) else {
+        let _ = fs::remove_file(&image_path);
+        return None;
+    };
+    if write_private_file(&thumb_path, &thumb_png).is_err() {
+        let _ = fs::remove_file(&image_path);
+        return None;
+    }
 
     let entry = HistoryEntry {
         id,

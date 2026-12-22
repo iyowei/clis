@@ -120,32 +120,38 @@ pub fn write_pin_raw_rgba_v2(
     rgba: &[u8],
 ) -> Result<(), String> {
     let f = create_private_new_file(path)?;
-    let mut writer = BufWriter::new(f);
-    writer
-        .write_all(RAW_RGBA_MAGIC_V2)
-        .map_err(|e| format!("failed to write pin header: {e}"))?;
-    writer
-        .write_all(&w.to_le_bytes())
-        .map_err(|e| format!("failed to write pin width: {e}"))?;
-    writer
-        .write_all(&h.to_le_bytes())
-        .map_err(|e| format!("failed to write pin height: {e}"))?;
-    writer
-        .write_all(&[
-            encode_lossless_tag(level),
-            encode_format_tag(format),
-            u8::from(downscale_2x),
-        ])
-        .map_err(|e| format!("failed to write pin flags: {e}"))?;
-    writer
-        .write_all(&source_scale.to_le_bytes())
-        .map_err(|e| format!("failed to write pin scale: {e}"))?;
-    writer
-        .write_all(rgba)
-        .map_err(|e| format!("failed to write pin pixels: {e}"))?;
-    writer
-        .flush()
-        .map_err(|e| format!("failed to flush pin rgba: {e}"))
+    let write_res = (|| -> Result<(), String> {
+        let mut writer = BufWriter::new(f);
+        writer
+            .write_all(RAW_RGBA_MAGIC_V2)
+            .map_err(|e| format!("failed to write pin header: {e}"))?;
+        writer
+            .write_all(&w.to_le_bytes())
+            .map_err(|e| format!("failed to write pin width: {e}"))?;
+        writer
+            .write_all(&h.to_le_bytes())
+            .map_err(|e| format!("failed to write pin height: {e}"))?;
+        writer
+            .write_all(&[
+                encode_lossless_tag(level),
+                encode_format_tag(format),
+                u8::from(downscale_2x),
+            ])
+            .map_err(|e| format!("failed to write pin flags: {e}"))?;
+        writer
+            .write_all(&source_scale.to_le_bytes())
+            .map_err(|e| format!("failed to write pin scale: {e}"))?;
+        writer
+            .write_all(rgba)
+            .map_err(|e| format!("failed to write pin pixels: {e}"))?;
+        writer
+            .flush()
+            .map_err(|e| format!("failed to flush pin rgba: {e}"))
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    write_res
 }
 
 /// 写入零压缩直传 RGBA 临时文件 (`SNAPRGBA` + `u32 w` + `u32 h` + `u8 level` + RGBA 原始像素), 用于兼容调用方瞬间移交 Pin 窗口.
