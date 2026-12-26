@@ -127,6 +127,212 @@ fn ray_aabb_slab(
     }
 }
 
+/// Reusable triangle BVH for fast per-object axial and 36-azimuth radial wall raycasts
+/// (e.g. heat-set insert blind-backing and boss radial wall thickness verification).
+pub struct MeshBvh {
+    tris: Vec<Tri>,
+    nodes: Vec<BvhNode>,
+    root: u32,
+}
+
+impl MeshBvh {
+    pub fn from_mesh(verts: &[[f64; 3]], tris: &[[u32; 3]]) -> Option<Self> {
+        if tris.is_empty() {
+            return None;
+        }
+        let mut bvh_tris: Vec<Tri> = Vec::with_capacity(tris.len());
+        for &[i0, i1, i2] in tris {
+            let (Some(&a), Some(&b), Some(&c)) = (
+                verts.get(i0 as usize),
+                verts.get(i1 as usize),
+                verts.get(i2 as usize),
+            ) else {
+                continue;
+            };
+            let e1 = sub3(b, a);
+            let e2 = sub3(c, a);
+            let cr = cross3(e1, e2);
+            let mag = norm3(cr);
+            if mag <= 1e-10 {
+                continue;
+            }
+            let fn_v = [cr[0] / mag, cr[1] / mag, cr[2] / mag];
+            let bmin = [
+                a[0].min(b[0]).min(c[0]),
+                a[1].min(b[1]).min(c[1]),
+                a[2].min(b[2]).min(c[2]),
+            ];
+            let bmax = [
+                a[0].max(b[0]).max(c[0]),
+                a[1].max(b[1]).max(c[1]),
+                a[2].max(b[2]).max(c[2]),
+            ];
+            let cent = [
+                0.5 * (bmin[0] + bmax[0]),
+                0.5 * (bmin[1] + bmax[1]),
+                0.5 * (bmin[2] + bmax[2]),
+            ];
+            bvh_tris.push(Tri {
+                v0: a,
+                e1,
+                e2,
+                fn_v,
+                bmin,
+                bmax,
+                cent,
+            });
+        }
+        if bvh_tris.is_empty() {
+            return None;
+        }
+        let n_tri = bvh_tris.len();
+        let mut nodes: Vec<BvhNode> = Vec::with_capacity(n_tri / 2 + 16);
+        let root = build_bvh_recursive(&mut bvh_tris, 0, n_tri, &mut nodes);
+        Some(Self {
+            tris: bvh_tris,
+            nodes,
+            root,
+        })
+    }
+
+    /// Cast a ray `(ro, rd)` (unit `rd`) and return `(t_hit, dot(tri_normal, rd))` for the closest
+    /// triangle hit with `t > min_t` matching `normal_dot_filter(dot(fn_v, rd))`.
+    pub fn cast_closest<F>(
+        &self,
+        ro: [f64; 3],
+        rd: [f64; 3],
+        min_t: f64,
+        filter: F,
+    ) -> Option<(f64, f64)>
+    where
+        F: Fn(f64) -> bool,
+    {
+        let inv_d = [
+            if rd[0].abs() > 1e-12 {
+                1.0 / rd[0]
+            } else {
+                1e12
+            },
+            if rd[1].abs() > 1e-12 {
+                1.0 / rd[1]
+            } else {
+                1e12
+            },
+            if rd[2].abs() > 1e-12 {
+                1.0 / rd[2]
+            } else {
+                1e12
+            },
+        ];
+        let mut best_t = f64::INFINITY;
+        let mut best_dot = 0.0_f64;
+        let mut stack = [(0u32, 0.0_f64); 96];
+        let mut sp = 0usize;
+
+        if let Some(t_root) = ray_aabb_slab(
+            ro,
+            inv_d,
+            self.nodes[self.root as usize].bmin,
+            self.nodes[self.root as usize].bmax,
+            best_t,
+        ) {
+            stack[sp] = (self.root, t_root);
+            sp += 1;
+        }
+
+        while sp > 0 {
+            sp -= 1;
+            let (nid, t_box) = stack[sp];
+            if t_box > best_t + 1e-5 {
+                continue;
+            }
+            let node = self.nodes[nid as usize];
+            if node.count > 0 {
+                let s = node.start as usize;
+                let e = s + node.count as usize;
+                for tri in &self.tris[s..e] {
+                    let nd = dot3(tri.fn_v, rd);
+                    if !filter(nd) {
+                        continue;
+                    }
+                    let pvec = cross3(rd, tri.e2);
+                    let det = dot3(tri.e1, pvec);
+                    if det.abs() <= 1e-12 {
+                        continue;
+                    }
+                    let inv_det = 1.0 / det;
+                    let tvec = sub3(ro, tri.v0);
+                    let bu = dot3(tvec, pvec) * inv_det;
+                    if !(-1e-6..=1.0 + 1e-6).contains(&bu) {
+                        continue;
+                    }
+                    let qvec = cross3(tvec, tri.e1);
+                    let bv = dot3(rd, qvec) * inv_det;
+                    if bv < -1e-6 || (bu + bv) > 1.0 + 1e-6 {
+                        continue;
+                    }
+                    let t_hit = dot3(tri.e2, qvec) * inv_det;
+                    if t_hit > min_t && t_hit < best_t {
+                        best_t = t_hit;
+                        best_dot = nd;
+                    }
+                }
+            } else {
+                let l_id = node.left;
+                let r_id = node.right;
+                let hl = ray_aabb_slab(
+                    ro,
+                    inv_d,
+                    self.nodes[l_id as usize].bmin,
+                    self.nodes[l_id as usize].bmax,
+                    best_t,
+                );
+                let hr = ray_aabb_slab(
+                    ro,
+                    inv_d,
+                    self.nodes[r_id as usize].bmin,
+                    self.nodes[r_id as usize].bmax,
+                    best_t,
+                );
+                match (hl, hr) {
+                    (Some(tl), Some(tr)) => {
+                        if tl <= tr {
+                            if sp + 2 <= stack.len() {
+                                stack[sp] = (r_id, tr);
+                                stack[sp + 1] = (l_id, tl);
+                                sp += 2;
+                            }
+                        } else if sp + 2 <= stack.len() {
+                            stack[sp] = (l_id, tl);
+                            stack[sp + 1] = (r_id, tr);
+                            sp += 2;
+                        }
+                    }
+                    (Some(tl), None) => {
+                        if sp < stack.len() {
+                            stack[sp] = (l_id, tl);
+                            sp += 1;
+                        }
+                    }
+                    (None, Some(tr)) => {
+                        if sp < stack.len() {
+                            stack[sp] = (r_id, tr);
+                            sp += 1;
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+
+        if best_t.is_finite() {
+            Some((best_t, best_dot))
+        } else {
+            None
+        }
+    }
+}
+
 /// BVH + Rayon accelerated Möller-Trumbore opposing-normal 3D wall thickness scanner.
 /// Returns `f64::NAN` for rays with no valid opposing-wall hit.
 pub fn wall_thickness_3d_bvh_core(

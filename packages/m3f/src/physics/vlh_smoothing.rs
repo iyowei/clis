@@ -18,12 +18,17 @@ use crate::physics::mechanics_speed::{
 };
 use crate::physics::{VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO, require_finite, round_n};
 
-/// Maximum smooth adjacent Z-band height ratio (`max(H_a, H_b) / min(H_a, H_b)`).
+/// Maximum smooth adjacent Z-band height ratio (`max(H_a, H_b) / min(H_a, H_b)`) for locked/bridge boundaries.
 pub const VLH_SMOOTH_MAX_STEP_RATIO: f64 = 1.28;
 /// Maximum smooth adjacent Z-band height delta at 0.40 mm nozzle (`0.10 * D_n`, scales with `D_n / 0.40`).
 /// Allows locked `0.20 <-> 0.24 mm` bridge sandwiches (`1.20x`, `0.040 mm`) while strictly rejecting
 /// abrupt `0.20 <-> 0.12 mm` (`1.67x`, `0.080 mm`) and `0.16 <-> 0.12 mm` (`1.33x`) cliffs.
 pub const VLH_SMOOTH_MAX_STEP_DELTA_04MM: f64 = 0.040;
+/// Stricter maximum step ratio for unlocked interior VLH transitions (above `z_buf`),
+/// forcing `0.20 <-> 0.16 mm` (`1.25x`, `0.040 mm`) to ease smoothly through `0.18 mm`.
+pub const VLH_SMOOTH_MAX_UNLOCKED_STEP_RATIO: f64 = 1.18;
+/// Stricter maximum step delta (at 0.40 mm nozzle) for unlocked interior VLH transitions (`<= 0.025 mm`).
+pub const VLH_SMOOTH_MAX_UNLOCKED_STEP_DELTA_04MM: f64 = 0.025;
 /// Maximum smooth adjacent outer-wall speed jump (mm/s) across VLH boundaries.
 pub const VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S: f64 = 16.0;
 /// Maximum smooth adjacent outer-wall line width jump (mm) across VLH boundaries.
@@ -179,8 +184,8 @@ fn cosine_intermediate_heights(h_from: f64, h_to: f64, max_ratio: f64, max_delta
     if r <= max_ratio + 1e-6 && d <= max_delta + 1e-6 {
         return Vec::new();
     }
-    let n_by_delta = (d / (max_delta * 0.78).max(0.01)).ceil() as usize;
-    let n_by_ratio = (r.ln() / (max_ratio.ln() * 0.78).max(0.05)).ceil() as usize;
+    let n_by_delta = (d / max_delta.max(0.01)).ceil() as usize;
+    let n_by_ratio = (r.ln() / max_ratio.ln().max(0.05)).ceil() as usize;
     let start_n = n_by_delta.max(n_by_ratio).clamp(2, 12);
     for n_intervals in start_n..=14 {
         let mut out = Vec::with_capacity(n_intervals.saturating_sub(1));
@@ -469,7 +474,18 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
     }
 
     // Internal boundary cosine ramps (carving out of the COARSER unlocked segment first,
-    // falling back to the opposite unlocked side when one side is locked or too narrow)
+    // falling back to the opposite unlocked side when one side is locked or too narrow).
+    // Unlocked interior transitions (above z_buf) obey stricter limits (0.025 mm / 1.18x)
+    // so 0.20 <-> 0.16 mm eases smoothly through 0.18 mm with >= 2 printed layers per step.
+    let unlocked_max_ratio = max_ratio.min(VLH_SMOOTH_MAX_UNLOCKED_STEP_RATIO);
+    let unlocked_max_delta = max_delta.min(round_n(
+        VLH_SMOOTH_MAX_UNLOCKED_STEP_DELTA_04MM * (d_noz / 0.40),
+        4,
+    ));
+    let step_dz_for = |hs: f64, scale: f64| -> f64 {
+        // Add +0.04 mm phase-rounding headroom so Bambu Studio slices >= min_layers real layers.
+        round_n((((min_layers as f64) * hs + 0.04) * scale).max(hs * 1.6), 2)
+    };
     for _pass in 0..6 {
         let mut changed = false;
         let mut next_segs: Vec<ZSegment> = Vec::with_capacity(segs.len() * 2);
@@ -482,7 +498,37 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             }
             let nxt = segs[i + 1].clone();
             let (r, d) = step_metrics(cur.h, nxt.h);
-            if r <= max_ratio + 1e-6 && d <= max_delta + 1e-6 {
+            let interior_unlocked = cur.z1 > z_buf + 0.05
+                && ((!cur.locked && !nxt.locked)
+                    || (cur.locked
+                        && !nxt.locked
+                        && cur.h < base_h - 0.005
+                        && nxt.h >= base_h - 0.005)
+                    || (!cur.locked
+                        && nxt.locked
+                        && nxt.h < base_h - 0.005
+                        && cur.h >= base_h - 0.005)
+                    || (!cur.locked
+                        && nxt.locked
+                        && cur.h < base_h - 0.005
+                        && nxt.h >= base_h - 0.005
+                        && (cur.z1 - cur.z0) >= 0.80)
+                    || (cur.locked
+                        && !nxt.locked
+                        && cur.h >= base_h - 0.005
+                        && nxt.h < base_h - 0.005
+                        && (nxt.z1 - nxt.z0) >= 0.80));
+            let eff_r_lim = if interior_unlocked {
+                unlocked_max_ratio
+            } else {
+                max_ratio
+            };
+            let eff_d_lim = if interior_unlocked {
+                unlocked_max_delta
+            } else {
+                max_delta
+            };
+            if r <= eff_r_lim + 1e-6 && d <= eff_d_lim + 1e-6 {
                 next_segs.push(cur);
                 i += 1;
                 continue;
@@ -496,9 +542,12 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             let carve_right = !carve_left && right_ok;
 
             if carve_left {
-                let steps = cosine_intermediate_heights(cur.h, nxt.h, max_ratio, max_delta);
+                let steps = cosine_intermediate_heights(cur.h, nxt.h, eff_r_lim, eff_d_lim);
                 let span = cur.z1 - cur.z0;
-                let desired: f64 = steps.iter().map(|&hs| (min_layers as f64) * hs).sum();
+                let desired: f64 = steps
+                    .iter()
+                    .map(|&hs| (min_layers as f64) * hs + 0.04)
+                    .sum();
                 if !steps.is_empty() && span >= 0.16 {
                     if span <= desired * 1.15 && steps.len() == 1 {
                         // Narrow coarse gap: lower its height smoothly to the bridge step
@@ -523,8 +572,7 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
                     let mut ramp_segs: Vec<ZSegment> = Vec::new();
                     let mut total_dz = 0.0;
                     for &hs in &steps {
-                        let dz = round_n(((min_layers as f64) * hs * scale).max(hs), 2);
-                        total_dz += dz;
+                        total_dz += step_dz_for(hs, scale);
                     }
                     if total_dz < span - 0.08 {
                         let split_z = round_n(cur.z1 - total_dz, 2);
@@ -537,7 +585,7 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
                         });
                         let mut cz = split_z;
                         for (idx_s, &hs) in steps.iter().enumerate() {
-                            let dz = round_n(((min_layers as f64) * hs * scale).max(hs), 2);
+                            let dz = step_dz_for(hs, scale);
                             let nz = if idx_s + 1 == steps.len() {
                                 cur.z1
                             } else {
@@ -587,9 +635,12 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
                     }
                 }
             } else if carve_right {
-                let steps = cosine_intermediate_heights(cur.h, nxt.h, max_ratio, max_delta);
+                let steps = cosine_intermediate_heights(cur.h, nxt.h, eff_r_lim, eff_d_lim);
                 let span = nxt.z1 - nxt.z0;
-                let desired: f64 = steps.iter().map(|&hs| (min_layers as f64) * hs).sum();
+                let desired: f64 = steps
+                    .iter()
+                    .map(|&hs| (min_layers as f64) * hs + 0.04)
+                    .sum();
                 next_segs.push(cur);
                 if !steps.is_empty() && span >= 0.16 {
                     let budget = (span * 0.65).min(desired);
@@ -600,12 +651,12 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
                     };
                     let mut total_dz = 0.0;
                     for &hs in &steps {
-                        total_dz += round_n(((min_layers as f64) * hs * scale).max(hs), 2);
+                        total_dz += step_dz_for(hs, scale);
                     }
                     if total_dz < span - 0.08 {
                         let mut cz = nxt.z0;
                         for &hs in &steps {
-                            let dz = round_n(((min_layers as f64) * hs * scale).max(hs), 2);
+                            let dz = step_dz_for(hs, scale);
                             let nz = round_n(cz + dz, 2);
                             next_segs.push(ZSegment {
                                 z0: cz,
@@ -889,11 +940,17 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             (Some(inner_on), Some(start_pct), Some(safe_steps), step_dz)
         } else {
             let default_start = if is_cf { 15 } else { 8 };
+            let cf_need_pct = if is_cf && h * (default_start as f64) * 10.0 < 24.0 - 1e-6 {
+                Some(((24.0 / (h * 10.0)).ceil() as i32).clamp(default_start, 35))
+            } else {
+                None
+            };
+            let eff_start = cf_need_pct.unwrap_or(default_start);
             let (safe_steps, step_dz) =
-                calc_cf_safe_scarf_steps(h, default_start, p.base_scarf_steps, is_cf);
+                calc_cf_safe_scarf_steps(h, eff_start, p.base_scarf_steps, is_cf);
             (
                 None,
-                None,
+                cf_need_pct,
                 (safe_steps != p.base_scarf_steps).then_some(safe_steps),
                 step_dz,
             )

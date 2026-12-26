@@ -23,7 +23,7 @@ static GATE_RE: OnceLock<Regex> = OnceLock::new();
 fn gate_re() -> &'static Regex {
     GATE_RE.get_or_init(|| {
         Regex::new(
-            r"\b((?:BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-VLH|SCARF-CF|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS)(?:-[A-Za-z0-9]+)*)\b",
+            r"\b((?:AIRDUCT|BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-VLH|SCARF-CF|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS|ENUM|HSI|NOZ)(?:-[A-Za-z0-9]+)*)\b",
         )
         .expect("static gate regex is valid")
     })
@@ -49,6 +49,90 @@ fn infer_carrier(msg: &str) -> &'static str {
 }
 
 const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
+    (
+        "NOZ-01",
+        "internal_solid_infill_pattern",
+        "将 internal_solid_infill_pattern 设为 'monotonic' (或 'monotonicline'/'concentric'), 严禁自交叉或非单调迎头碰脊填充",
+        "多层实心内填采用单调单向铺道可根除孔洞周边的相向汇合凸脊, 消除喷嘴平底铲起粘性料粘附热端",
+        true,
+    ),
+    (
+        "NOZ-02",
+        "infill_wall_overlap / bottom_solid_infill_flow_ratio / retract_lift_below / wipe",
+        "全载体(含 part/range)钳位 infill_wall_overlap <= 12~15%(CF)、bottom_solid_infill_flow_ratio ∈ [0.92, 1.05]、高粘料开启 wipe='1' (1.0~2.0mm) 且 retract_lift_below='0' 或 >= 模型顶高",
+        "堵住多载体过重叠积料、底层双重流量叠乘铲料、半高静默关 Z-hop 贴面刮料与关擦料挂珠四大热端积料入口",
+        true,
+    ),
+    (
+        "NOZ-03",
+        "filament_z_hop / filament_z_hop_types / retraction_minimum_travel / retract_lift_below",
+        "高粘料设 Slope Lift >= 0.40 mm、retraction_minimum_travel <= 2.0 mm、retract_lift_below='0' 或 >= 249 mm, 消除贴面空移横刮已打实心面",
+        "未抬升空移拖过同层刚挤出的 100% 实心填充或内墙会把热膨胀微峰刮成料屑粘在喷嘴锥面逐步滚大成碳化黑坨",
+        true,
+    ),
+    (
+        "NOZ-04",
+        "filament_flow_ratio / top_solid_infill_flow_ratio / internal_solid_infill_line_width",
+        "收紧实心填充/顶面有效挤出比至 <= 1.05x (PETG-CF 0.95 / PETG 0.99~1.00), 消除多余熔料向上鼓脊",
+        "100% 满实心层无侧向泄料空腔, 实挤体积比 > 1.06x 会将多余熔体直接推向喷嘴底面引发粘料拖坨",
+        true,
+    ),
+    (
+        "STR-08",
+        "inner_wall_line_width / outer_wall_line_width / internal_solid_infill_line_width",
+        "常规层 (H >= 0.45*D_n) 保持 inner_wall_line_width >= 1.00*D_n (推荐 1.12–1.25*D_n 即 0.45–0.50 mm) 与外墙/实心 >= 0.95*D_n, 保平焊颈 η_weld >= 0.65",
+        "无退火条件下层间与走线间粘合力由平焊颈接触宽度 (W-H) 与熔合热历史决定, 过窄线宽直接产生走线微缝并暴跌 Z 向强度",
+        true,
+    ),
+    (
+        "HSI-01",
+        "Metadata/hardware_kit_fasteners.config / ObjectFastenerSpec",
+        "为每个 3MF 对象在构包期显式声明实库热熔螺母规格 (HEATSET_INSERT_CATALOG), 严禁使用自攻螺丝孔或未入库规格",
+        "所有 M2~M6 紧固位必须使用标准黄铜热熔螺母并满足底孔径、埋深、36 方位壁厚与 >=3 圈外壁",
+        true,
+    ),
+    (
+        "AIRDUCT-01",
+        "temperature_vitrification",
+        "PLA/PLA-CF 设 45°C (TPU 建议 <= 40°C) 触发 M145 P0 冷却模式; PETG/CF 设 55°C、ABS/ASA/PA/PC 设 >= 75°C 触发 M145 P1 腔温保持模式",
+        "P2S 自适应风道启动宏以 min_vitrification_temperature <= 50 切换外吸冷风与内循环过滤",
+        true,
+    ),
+    (
+        "AIRDUCT-02",
+        "chamber_temperatures",
+        "ABS/ASA/PA/PC 在 P2S/封箱机设 chamber_temperatures=50..60°C (跳过 M142 P6 低温外排降温); PLA/PLA-CF 必须设为 0°C",
+        "P2S 启动宏以 overall_chamber_temperature >= 40 区分高温锁温内循环与 PETG 自动外排降温",
+        true,
+    ),
+    (
+        "AIRDUCT-03",
+        "first_x_layer_fan_speed / close_additional_fan_first_x_layers / additional_fan_full_speed_layer",
+        "PETG/ABS/ASA/PA/PC 须将 first_x_layer_fan_speed 置 0%; PLA/TPU <= 40% 且确保爬坡满速层 >= 首层关风层",
+        "P2S 换层宏会在首层直接向 M106 P10 左辅助风扇下发 first_x_layer_fan_speed, 过冷引发首层翘脱",
+        true,
+    ),
+    (
+        "AIRDUCT-04",
+        "additional_cooling_fan_speed / 排盘 X 偏移",
+        "零件贴近左侧出风口 (< 35 mm) 时将左辅助风限速 <= 30% 或排盘右移避让",
+        "近出风口高速射流冲刷引发单侧过冷翘边与薄壁变形",
+        true,
+    ),
+    (
+        "AIRDUCT-GC-01",
+        "M145 P0/P1 风道模式指令",
+        "核对 temperature_vitrification 与 chamber_temperatures 使实切 G-code 为低温料输出 M145 P0、为 PETG/工程料输出 M145 P1",
+        "错误风道模式会导致低温料热蠕变堵头或工程料冷风急冷翘曲",
+        true,
+    ),
+    (
+        "AIRDUCT-GC-02",
+        "M142 腔温自动外排曲线 / chamber_temperatures",
+        "ABS/ASA/PA/PC 将 chamber_temperatures 设为 50..60°C 避免实切生成 M142 P6 R30 S40 低温抽风",
+        "30~40°C 自动外排会抽散高温工程料热边界层引发层裂翘曲",
+        true,
+    ),
     (
         "VLH-SQZ-01",
         "inner_wall_speed / internal_solid_infill_speed / sparse_infill_speed / outer_wall_speed",
@@ -269,9 +353,93 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
     (
         "BSP-03",
         "bottom_surface_pattern (object level)",
-        "贴床窄圆环对象在 <object> 级设置 bottom_surface_pattern='concentric', 消除直线折返 U 弯缝隙",
+        "贴床窄圆环/开口C环对象在 <object> 级设置 bottom_surface_pattern='concentric', 消除直线折返 U 弯缝隙",
         "窄环首层连续弧线无折返无缝融合",
         true,
+    ),
+    (
+        "TSP-03",
+        "top_surface_pattern (object level)",
+        "窄圆环/开口C环对象在 <object> 级设置 top_surface_pattern='concentric', 消除顶面斜线锯齿与微缝",
+        "窄弧面顶层连续同心弧线零锯齿",
+        true,
+    ),
+    (
+        "TSP-04",
+        "top_one_wall_type (object level)",
+        "多墙窄环/开口C环对象在 <object> 级同步设置 top_one_wall_type='not apply' + top_surface_pattern='concentric'",
+        "顶底同心多墙连贯性与环向抗拉一致度",
+        true,
+    ),
+    (
+        "ENUM-01",
+        "plates_inventory / model_settings.config",
+        "确保 3MF 内每一盘的每一个实体对象均映射到显式 <plate>、含有效世界网格并 100% 通过全部静态规则域穷举扫描",
+        "全盘全对象全规则域 100% 确定性零漏检覆盖",
+        true,
+    ),
+    (
+        "ENUM-02",
+        "3D/3dmodel.model / model_settings.config / layer_config_ranges.xml",
+        "修复 <build><item>、model_settings <object>/<plate>、世界/底面网格与 layer_config_ranges.xml 的 1-to-1 双射绑定并消除重复 LCR object id",
+        "3MF 四载体全对象双射完整性闭环",
+        true,
+    ),
+    (
+        "ENUM-GC-01",
+        "Stage-2 G-code (; OBJECT_ID: / unique label id)",
+        "确认实切 G-code 逐对象覆盖当前盘全部非修改器实体对象, 不得发生切片静默丢件或漏审",
+        "实切 G-code 全对象 100% 覆盖校验",
+        true,
+    ),
+    (
+        "AST-08",
+        "filament_z_hop_types (Slope Lift)",
+        "高粘附/碳纤耗材将 filament_z_hop_types 设为 'Slope Lift' (避免 Spiral Lift 螺旋抬刀甩出外壁到空中拉出硬胡须与积料坨)",
+        "外墙抬刀轨迹包络内收防拉丝积料约束",
+        true,
+    ),
+    (
+        "HSI-01",
+        "Metadata/hardware_kit_fasteners.config (insert_code)",
+        "使用实库 HEATSET_INSERT_CATALOG 滚花黄铜热熔螺母规格 (M2/M2.5/M3/M4/M5/M6) 并声明数量与安装方式",
+        "实库热熔螺母选型唯一真源约束",
+        true,
+    ),
+    (
+        "HSI-02",
+        "CAD 螺丝底孔直径 (pilot_hole_d_mm)",
+        "禁止螺丝直接自攻塑料: 将盲端螺丝孔改为实库热熔螺母标准底孔 (如 M3*4*4 -> Ø3.60 mm, M2*3*3.5 -> Ø3.15 mm) 并优先反向反拉",
+        "热熔螺母零自攻底孔直径与配合公差准则",
+        false,
+    ),
+    (
+        "HSI-03",
+        "CAD 热熔孔深/底背厚/反拉过孔台阶",
+        "保证盲孔深度 >= L_insert + 0.40 mm 熔料退让槽且背厚 >= min_blind_backing_mm, 双侧通达位优先反向反拉过孔",
+        "热熔压入防顶底顶穿与反拉防拔出几何准则",
+        false,
+    ),
+    (
+        "HSI-04",
+        "CAD 热熔螺柱外径 (36 方位最小径向壁厚)",
+        "增大热熔螺柱外径至 pilot_hole_d + 2*min_radial_wall_mm (如 M3*4*4 >= Ø7.80 mm), 防热压涨裂爆柱",
+        "热熔铜套滚花径向胀应力包覆壁厚准则",
+        false,
+    ),
+    (
+        "HSI-05",
+        "wall_loops (object / part / LCR)",
+        "热熔螺母所在对象及 Z 区间保持 wall_loops >= 3 (建议 >= 4), 确保铜套滚花熔入实心壁而非稀疏空腔",
+        "热熔螺母实心壁环向咬合抗拉准则",
+        true,
+    ),
+    (
+        "HSI-06",
+        "Metadata/hardware_kit_fasteners.config (mode)",
+        "严禁 mode='self_tapping' 塑料自攻设计, 改为 mode='heatset' + 实库滚花黄铜热熔螺母",
+        "热熔螺母零自攻铁律",
+        false,
     ),
     (
         "BTM-GAP-01",

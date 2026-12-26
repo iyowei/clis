@@ -359,6 +359,24 @@ pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
         "VLH-OWQ-01" => Some("Variable layer height outer-wall volumetric flow stability violated"),
         "CUSTOM-TDS-01" => Some("Custom filament nozzle temperature outside declared TDS window"),
         "CUSTOM-TDS-02" => Some("Custom filament volumetric speed exceeds declared TDS MVS cap"),
+        "AIRDUCT-01" => Some(
+            "Adaptive airduct temperature_vitrification mismatches material cooling vs chamber-retention mode",
+        ),
+        "AIRDUCT-02" => Some(
+            "Adaptive airduct chamber_temperatures triggers wrong heating/exhaust branch on P2S",
+        ),
+        "AIRDUCT-03" => Some(
+            "First-layer auxiliary/left-aux fan speed or ramp layer violates thermal-shock protection",
+        ),
+        "AIRDUCT-04" => Some(
+            "Part sits within 35 mm of left auxiliary fan outlet under high aux cooling; shift right or cap <= 30%",
+        ),
+        "AIRDUCT-GC-01" => Some(
+            "Sliced G-code M145 airduct mode conflicts with filament thermal class (cooling vs chamber retention)",
+        ),
+        "AIRDUCT-GC-02" => Some(
+            "Sliced G-code emits low-temperature M142 exhaust cooling for a high-temp chamber-retention polymer",
+        ),
         "CHAMBER-01" => Some("Chamber thermal creep risk for low-Tg filament in closed enclosure"),
         "CHAMBER-01-WARN" => {
             Some("Chamber temperature approaching upper heat-creep limit for low-Tg filament")
@@ -393,7 +411,49 @@ pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
         "EFC-01" => Some("Elephant-foot compensation conflicts with CAD bed chamfer"),
         "SMF-01" => Some("Small-area flow compensation missing or out of bounds"),
         "VFA-01" => Some("Outer-wall speed falls inside CoreXY 2GT belt VFA resonance band"),
+        "TSP-03" => Some(
+            "Narrow/split curved ring top surface must use concentric pattern to avoid jagged diagonal monotonic zigzags",
+        ),
+        "TSP-04" => Some(
+            "Multi-wall concentric ring requires object-level top_one_wall_type=\"not apply\" so top walls match seamless concentric bottom walls",
+        ),
+        "ENUM-01" => Some(
+            "Exhaustive per-plate and per-object rule-domain audit coverage is incomplete (one or more objects missed an active static linter domain)",
+        ),
+        "ENUM-02" => Some(
+            "3MF build-item / model_settings / mesh / layer_config_ranges 1-to-1 object bijection check failed (duplicate LCR ID, orphan build item, or missing mesh)",
+        ),
+        "ENUM-GC-01" => Some(
+            "Stage-2 G-code per-object audit coverage is incomplete (fewer objects observed in sliced G-code than declared on plate)",
+        ),
+        "AST-08" => Some(
+            "Outer-wall Spiral Lift swings outside the printed perimeter into open air on sticky/CF material, whipping whiskers and blobs onto the outer wall; switch to Slope Lift",
+        ),
+        "HSI-01" => Some(
+            "Declared heat-set insert code is missing or not in the stock HEATSET_INSERT_CATALOG",
+        ),
+        "HSI-02" => Some(
+            "Screw bore is sized for self-tapping plastic or mismatches the stock brass heat-set insert pilot diameter; convert to a stock heat-set insert bore",
+        ),
+        "HSI-03" => Some(
+            "Heat-set insert bore depth, blind backing thickness, or coaxial reverse-pullthrough clearance step is insufficient",
+        ),
+        "HSI-04" => Some(
+            "Heat-set insert radial boss wall thickness around the 36-azimuth perimeter is below the stock insert minimum",
+        ),
+        "HSI-05" => Some(
+            "Effective wall_loops around the heat-set insert is below 3 perimeters; brass knurls would embed into hollow sparse infill",
+        ),
+        "HSI-06" => Some(
+            "Self-tapping plastic screw mode is strictly forbidden; replace with stock brass knurled heat-set inserts",
+        ),
+        "PRV-06" => Some(
+            "Fastener declaration sidecar (Metadata/hardware_kit_fasteners.config) is corrupted or mismatches provenance SHA-256",
+        ),
         _ => match prefix {
+            "HSI" => Some("Per-object heat-set insert screw-hole design audit failed"),
+            "ENUM" => Some("Exhaustive per-plate/per-object 3MF audit coverage gate failed"),
+            "AIRDUCT" => Some("Adaptive chamber airduct / 4-fan coherence gate failed"),
             "SC" => Some("Invisible scarf seam physics/carrier consistency gate failed"),
             "OHC" => Some("Overhang speed-cooling coupling gate failed"),
             "VLH" => Some("Variable layer height anti-buildup physics gate failed"),
@@ -496,6 +556,52 @@ fn extract_ascii_context(msg: &str) -> String {
     kept.join(" ")
 }
 
+/// Translate domain airflow/airduct rationale and advisory notes cleanly into English.
+/// Returns `Some(...)` for known airflow planner sentences so both CLI cards and `--lang en --json`
+/// preserve complete, readable engineering explanations without CJK-stripping artifacts.
+#[must_use]
+pub fn translate_airflow_note_en(raw: &str) -> Option<String> {
+    if raw.contains("严禁侧吹") {
+        Some("Zero-aux polymer lock (0% cap): side cooling blast breaks the thermal boundary layer and causes asymmetric warping and Z-axis delamination (ILA-01/WRP-01)".into())
+    } else if raw.contains("短层时间") {
+        Some("Short layer time heat accumulation (<= 8s): boost auxiliary cooling to solidify previous layer".into())
+    } else if raw.contains("显著悬垂") {
+        Some("Steep overhang or long bridge detected: boost auxiliary cooling to prevent curl and sag".into())
+    } else if raw.contains("背风散热盲区") {
+        Some("Right-side airflow occluded by neighboring part: enable left auxiliary fan to balance cooling".into())
+    } else if raw.contains("腔温偏高") {
+        Some(
+            "Elevated chamber temperature: boost auxiliary airflow to prevent heat-creep clogs"
+                .into(),
+        )
+    } else if raw.contains("大底盘/低温") && raw.contains("PLA-CF") {
+        Some("Large footprint or cold ambient for PLA-CF: disable side aux fan to prevent edge warping".into())
+    } else if raw.contains("大底盘/低温") {
+        Some(
+            "Large footprint or cold ambient: cap auxiliary fan at <= 30% to avoid thermal warp"
+                .into(),
+        )
+    } else if raw.contains("承力结构件") {
+        Some("Structural load-bearing PLA-CF: cap auxiliary fan at <= 20% to preserve interlayer weld strength".into())
+    } else if raw.contains("紧贴左辅助出风口") {
+        Some("Part sits within 35 mm of left auxiliary fan outlet: cap speed <= 30% or shift right on plate".into())
+    } else if raw.contains("ventobox_replace_aux1_fan_flag") {
+        Some("Filtration/exhaust module occupies left aux slot (ventobox_replace_aux1_fan_flag=1); firmware disables M106 P10".into())
+    } else if raw.contains("未启用左辅助风扇") {
+        Some("Left auxiliary fan is not enabled in hardware profile (enable with `m3f hardware set --left-aux-fan on`)".into())
+    } else if raw.contains("不支持左辅助风扇") {
+        Some("Current printer model does not have a left auxiliary fan channel (M106 P10)".into())
+    } else if raw.contains("低温快冷材质") {
+        Some("Low-Tg fast-cooling polymer: moderate-to-high auxiliary cooling improves surface consistency and speed ceiling".into())
+    } else if raw.contains("未启用外排套件") {
+        Some("External exhaust kit disabled for high-VOC polymer: verify chamber sealing, filtration, and room ventilation".into())
+    } else if raw.contains("微掀顶盖") {
+        Some("Estimated chamber temp > 38 C: vent top lid or door in addition to M145 P0 cooling mode to prevent heat creep".into())
+    } else {
+        None
+    }
+}
+
 /// Render a domain diagnostic/error message cleanly in `lang`:
 /// - `Lang::Zh`: returned verbatim (100% parity with `solidware`).
 /// - `Lang::En`: guarantees zero CJK while preserving gate codes, file paths, parameter keys, and values.
@@ -503,6 +609,9 @@ fn extract_ascii_context(msg: &str) -> String {
 pub fn localize_message(msg: &str, lang: Lang) -> String {
     if matches!(lang, Lang::Zh) || !contains_cjk(msg) {
         return msg.to_string();
+    }
+    if let Some(en) = translate_airflow_note_en(msg) {
+        return en;
     }
     let ctx = extract_ascii_context(msg);
     if let Some(code) = extract_first_gate_code(msg) {

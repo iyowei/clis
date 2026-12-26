@@ -53,7 +53,7 @@ pub fn material_ref_bed_temp_c(material_id: &str) -> f64 {
         _ => 60.0,
     }
 }
-use crate::rules::bambu_audit::audit_bambu_3mf_static_bytes;
+use crate::rules::bambu_audit::{PlateAuditSummary, audit_bambu_3mf_static_bytes};
 use crate::rules::fix_actions::{FixAction, build_fix_actions};
 use crate::rules::panoramic::audit_panoramic_3mf_static;
 use crate::rules::profiles::{make_package_audit_policy, make_universal_preflight_policy};
@@ -173,6 +173,14 @@ pub struct UniversalThreeMFAuditReport {
     pub detail: String,
     pub fix_actions: Vec<FixAction>,
     pub panoramic_checked_gates: Vec<String>,
+    #[serde(default)]
+    pub plate_count: usize,
+    #[serde(default)]
+    pub total_object_count: usize,
+    #[serde(default)]
+    pub audited_object_count: usize,
+    #[serde(default)]
+    pub plates_inventory: Vec<PlateAuditSummary>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1605,6 +1613,10 @@ pub fn audit_3mf_preflight(
             warnings: Vec::new(),
             fix_actions: Vec::new(),
             panoramic_checked_gates: Vec::new(),
+            plate_count: 0,
+            total_object_count: 0,
+            audited_object_count: 0,
+            plates_inventory: Vec::new(),
         });
     }
 
@@ -1943,6 +1955,15 @@ pub fn audit_3mf_preflight(
         "PA-",
         "STR-",
         "AST-",
+        "HSI-",
+        "NOZ-",
+        "ENUM-",
+        "BTM-GAP-",
+        "SC-",
+        "BRG-",
+        "RPL-",
+        "SRF-",
+        "CHD-",
     ];
     let sp_failures: Vec<String> = st_rep
         .failures
@@ -2095,6 +2116,10 @@ pub fn audit_3mf_preflight(
         detail,
         fix_actions,
         panoramic_checked_gates: pano_checked,
+        plate_count: st_rep.plate_count,
+        total_object_count: st_rep.total_object_count,
+        audited_object_count: st_rep.audited_object_count,
+        plates_inventory: st_rep.plates_inventory,
     })
 }
 

@@ -36,6 +36,12 @@ pub struct TopSurfaceRegion {
     pub is_annulus: bool,
     pub is_solid_disc: bool,
     pub is_eligible_narrow_ring: bool,
+    #[serde(default)]
+    pub is_eligible_split_ring: bool,
+    #[serde(default)]
+    pub curved_perimeter_ratio: f64,
+    #[serde(default)]
+    pub bbox_fill_ratio: f64,
     pub annulus_width_mm: f64,
     pub w_core_mm: f64,
     pub outer_radius_mm: f64,
@@ -50,6 +56,10 @@ pub struct TopSurfaceRegionsAnalysis {
     pub total_top_area_mm2: f64,
     pub eligible_narrow_ring_area_mm2: f64,
     pub eligible_narrow_ring_area_ratio: f64,
+    #[serde(default)]
+    pub eligible_split_ring_area_mm2: f64,
+    #[serde(default)]
+    pub eligible_split_ring_area_ratio: f64,
     pub solid_disc_area_mm2: f64,
     pub solid_disc_area_ratio: f64,
     pub z_tol_mm: f64,
@@ -68,6 +78,10 @@ pub struct BottomSurfaceRegionsAnalysis {
     pub max_overhang_bottom_span_mm: f64,
     pub bed_eligible_narrow_ring_area_mm2: f64,
     pub bed_eligible_narrow_ring_area_ratio: f64,
+    #[serde(default)]
+    pub bed_eligible_split_ring_area_mm2: f64,
+    #[serde(default)]
+    pub bed_eligible_split_ring_area_ratio: f64,
     pub bed_solid_disc_area_mm2: f64,
     pub bed_solid_disc_area_ratio: f64,
     pub z_tol_mm: f64,
@@ -105,6 +119,59 @@ struct LoopMetrics2D {
     radial_runout_delta_r: f64,
     equiv_radius: f64,
     bbox_min_dim: f64,
+    bbox_area: f64,
+    curved_perimeter_ratio: f64,
+}
+
+fn compute_curved_perimeter_ratio(pts: &[(f64, f64)]) -> f64 {
+    let n = pts.len();
+    if n < 6 {
+        return 0.0;
+    }
+    let mut dirs: Vec<(f64, f64)> = Vec::with_capacity(n);
+    let mut lens: Vec<f64> = Vec::with_capacity(n);
+    let mut total_len = 0.0_f64;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len = dx.hypot(dy);
+        if len > 1e-6 {
+            dirs.push((dx / len, dy / len));
+            lens.push(len);
+            total_len += len;
+        }
+    }
+    let m = dirs.len();
+    if m < 6 || total_len <= 1e-6 {
+        return 0.0;
+    }
+    // Smooth curved arcs tessellate into short chords (<= 4.5 mm) whose vertex turning angles
+    // lie cleanly in [0.35°, 30.0°]; straight subdivided walls have ~0° turns and square corners ~90°.
+    let min_turn = 0.35_f64.to_radians();
+    let max_turn = 30.0_f64.to_radians();
+    let mut curved_len = 0.0_f64;
+    for i in 0..m {
+        if lens[i] > 4.5 {
+            continue;
+        }
+        let d_prev = dirs[(i + m - 1) % m];
+        let d_cur = dirs[i];
+        let d_next = dirs[(i + 1) % m];
+        let ang_prev = (d_prev.0 * d_cur.0 + d_prev.1 * d_cur.1)
+            .clamp(-1.0, 1.0)
+            .acos();
+        let ang_next = (d_cur.0 * d_next.0 + d_cur.1 * d_next.1)
+            .clamp(-1.0, 1.0)
+            .acos();
+        let prev_curved = (min_turn..=max_turn).contains(&ang_prev) && lens[(i + m - 1) % m] <= 4.5;
+        let next_curved = (min_turn..=max_turn).contains(&ang_next) && lens[(i + 1) % m] <= 4.5;
+        if prev_curved || next_curved {
+            curved_len += lens[i];
+        }
+    }
+    (curved_len / total_len).clamp(0.0, 1.0)
 }
 
 fn compute_loop_metrics_2d(pts: &[(f64, f64)]) -> Option<LoopMetrics2D> {
@@ -196,7 +263,11 @@ fn compute_loop_metrics_2d(pts: &[(f64, f64)]) -> Option<LoopMetrics2D> {
     let delta_r = ((r_max - r_min) / r_mean).max(0.0);
     let circ = (4.0 * PI * abs_area / (perim * perim)).clamp(0.0, 1.0);
     let equiv_radius = (abs_area / PI).sqrt();
-    let bbox_min_dim = (max_x - min_x).min(max_y - min_y).max(0.0);
+    let bbox_w = (max_x - min_x).max(0.0);
+    let bbox_h = (max_y - min_y).max(0.0);
+    let bbox_min_dim = bbox_w.min(bbox_h);
+    let bbox_area = bbox_w * bbox_h;
+    let curved_perimeter_ratio = compute_curved_perimeter_ratio(pts);
 
     Some(LoopMetrics2D {
         signed_area,
@@ -206,6 +277,8 @@ fn compute_loop_metrics_2d(pts: &[(f64, f64)]) -> Option<LoopMetrics2D> {
         radial_runout_delta_r: delta_r,
         equiv_radius,
         bbox_min_dim,
+        bbox_area,
+        curved_perimeter_ratio,
     })
 }
 
@@ -570,7 +643,36 @@ fn extract_horizontal_surface_regions_core(
             };
 
             let total_perim = outer.perimeter + hole_loops.iter().map(|h| h.perimeter).sum::<f64>();
-            let char_width = if is_annulus {
+            let w_strip = if total_perim > 1e-9 {
+                2.0 * area_sum / total_perim
+            } else {
+                outer.bbox_min_dim
+            };
+            let bbox_fill_ratio = if outer.bbox_area > 1e-9 {
+                (area_sum / outer.bbox_area).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let w_core_strip = (w_strip - 2.0 * w_line_mm).max(0.0);
+            // Split C-collar / slotted narrow curved ring (hole_count == 0 because a narrow split
+            // connects inner and outer perimeters into a single loop): curved perimeter dominates
+            // (>= 55%), wraps a hollow cavity (bbox_fill <= 0.30, bbox >= 15 mm), and wall strip
+            // fits the narrow-ring core budget (w_core <= 8 * w_line). Immune to rectangular frames.
+            let is_eligible_split_ring = hole_count == 0
+                && !is_solid_disc
+                && !is_eligible_narrow_ring
+                && outer.bbox_min_dim >= 15.0
+                && bbox_fill_ratio <= 0.30 + 1e-9
+                && outer.curved_perimeter_ratio >= 0.55 - 1e-9
+                && w_core_strip <= TSP_MAX_CORE_WIDTH_FACTOR * w_line_mm + 1e-9;
+
+            let (annulus_width, w_core) = if is_eligible_split_ring {
+                (w_strip, w_core_strip)
+            } else {
+                (annulus_width, w_core)
+            };
+
+            let char_width = if is_annulus || is_eligible_split_ring {
                 annulus_width
             } else if total_perim > 1e-9 {
                 let hyd = 4.0 * area_sum / total_perim;
@@ -595,6 +697,9 @@ fn extract_horizontal_surface_regions_core(
                 is_annulus,
                 is_solid_disc,
                 is_eligible_narrow_ring,
+                is_eligible_split_ring,
+                curved_perimeter_ratio: round_ndigits(outer.curved_perimeter_ratio, 10000.0),
+                bbox_fill_ratio: round_ndigits(bbox_fill_ratio, 10000.0),
                 annulus_width_mm: round_ndigits(annulus_width, 1000.0),
                 w_core_mm: round_ndigits(w_core, 1000.0),
                 outer_radius_mm: round_ndigits(outer.equiv_radius, 1000.0),
@@ -636,6 +741,11 @@ pub fn analyze_top_surface_regions_core(
         .filter(|r| r.is_eligible_narrow_ring)
         .map(|r| r.area_mm2)
         .sum();
+    let eligible_split_ring_area: f64 = regions
+        .iter()
+        .filter(|r| r.is_eligible_split_ring)
+        .map(|r| r.area_mm2)
+        .sum();
     let solid_disc_area: f64 = regions
         .iter()
         .filter(|r| r.is_solid_disc)
@@ -644,6 +754,11 @@ pub fn analyze_top_surface_regions_core(
 
     let eligible_ratio = if total_top_area > 1e-9 {
         (eligible_ring_area / total_top_area).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let eligible_split_ratio = if total_top_area > 1e-9 {
+        (eligible_split_ring_area / total_top_area).clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -658,6 +773,8 @@ pub fn analyze_top_surface_regions_core(
         total_top_area_mm2: round_ndigits(total_top_area, 1000.0),
         eligible_narrow_ring_area_mm2: round_ndigits(eligible_ring_area, 1000.0),
         eligible_narrow_ring_area_ratio: round_ndigits(eligible_ratio, 10000.0),
+        eligible_split_ring_area_mm2: round_ndigits(eligible_split_ring_area, 1000.0),
+        eligible_split_ring_area_ratio: round_ndigits(eligible_split_ratio, 10000.0),
         solid_disc_area_mm2: round_ndigits(solid_disc_area, 1000.0),
         solid_disc_area_ratio: round_ndigits(disc_ratio, 10000.0),
         z_tol_mm,
@@ -709,6 +826,11 @@ pub fn analyze_bottom_surface_regions_core(
         .filter(|r| r.is_eligible_narrow_ring)
         .map(|r| r.area_mm2)
         .sum();
+    let bed_split_area: f64 = bed_regions
+        .iter()
+        .filter(|r| r.is_eligible_split_ring)
+        .map(|r| r.area_mm2)
+        .sum();
     let bed_d1_area: f64 = bed_regions
         .iter()
         .filter(|r| r.is_solid_disc)
@@ -716,6 +838,11 @@ pub fn analyze_bottom_surface_regions_core(
         .sum();
     let bed_r1_ratio = if bed_total_area > 1e-9 {
         (bed_r1_area / bed_total_area).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let bed_split_ratio = if bed_total_area > 1e-9 {
+        (bed_split_area / bed_total_area).clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -736,6 +863,8 @@ pub fn analyze_bottom_surface_regions_core(
         max_overhang_bottom_span_mm: round_ndigits(max_oh_span, 1000.0),
         bed_eligible_narrow_ring_area_mm2: round_ndigits(bed_r1_area, 1000.0),
         bed_eligible_narrow_ring_area_ratio: round_ndigits(bed_r1_ratio, 10000.0),
+        bed_eligible_split_ring_area_mm2: round_ndigits(bed_split_area, 1000.0),
+        bed_eligible_split_ring_area_ratio: round_ndigits(bed_split_ratio, 10000.0),
         bed_solid_disc_area_mm2: round_ndigits(bed_d1_area, 1000.0),
         bed_solid_disc_area_ratio: round_ndigits(bed_d1_ratio, 10000.0),
         z_tol_mm,

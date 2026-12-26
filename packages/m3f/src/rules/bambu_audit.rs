@@ -16,13 +16,17 @@ use crate::archive::interop::{
     InteropCheckOptions, MAX_3MF_BYTES_DEFAULT, ThreeMFInteropReport, audit_3mf_interop_bundle,
 };
 use crate::archive::xml::parse_safe_xml;
+use crate::geometry::heatset_holes::{
+    DeclaredFastenerObject, HeatsetObjectInput, audit_all_objects_heatset_holes,
+    parse_declared_fasteners,
+};
 use crate::geometry::mesh_integrity::{
     IndexedMeshIntegrityReport, audit_3mf_mesh_structural_integrity,
 };
 use crate::geometry::seam_contour::analyze_3mf_seam_contours;
 use crate::geometry::surface_patterns::{
     IRN_INSET_RANGE_MM, IRN_SPACING_RANGE_MM, audit_bottom_surface_pattern_carriers_with_opts,
-    audit_ironing_carriers,
+    audit_ironing_carriers, audit_top_surface_pattern_carriers_with_opts,
 };
 use crate::physics::ambient::{AmbientEnvironment, solve_ambient_process_adjustments};
 use crate::physics::ilf_buildup::{
@@ -118,10 +122,83 @@ pub struct BambuGuiSlotAuditReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObjectAuditSummary {
+    pub plate_id: i32,
+    pub object_id: i64,
+    pub name: String,
+    pub extruders: Vec<usize>,
+    pub wall_loops: usize,
+    pub top_region_class: String,
+    pub bottom_region_class: String,
+    pub effective_top_surface_pattern: String,
+    pub effective_bottom_surface_pattern: String,
+    pub effective_top_one_wall_type: String,
+    #[serde(default)]
+    pub part_count: usize,
+    #[serde(default)]
+    pub lcr_range_count: usize,
+    pub mesh_verified: bool,
+    #[serde(default)]
+    pub lcr_binding_verified: bool,
+    #[serde(default)]
+    pub vlh_audited: bool,
+    #[serde(default)]
+    pub strength_audited: bool,
+    #[serde(default)]
+    pub seam_scarf_audited: bool,
+    #[serde(default)]
+    pub anti_stringing_audited: bool,
+    #[serde(default)]
+    pub surface_finish_audited: bool,
+    #[serde(default)]
+    pub chord_overhang_audited: bool,
+    #[serde(default)]
+    pub six_pillars_audited: bool,
+    #[serde(default)]
+    pub panoramic_audited: bool,
+    pub tsp_audited: bool,
+    pub bsp_audited: bool,
+    #[serde(default)]
+    pub irn_audited: bool,
+    #[serde(default)]
+    pub heatset_inserts_audited: bool,
+    #[serde(default)]
+    pub heatset_audit_mode: String,
+    #[serde(default)]
+    pub heatset_bores_found: usize,
+    #[serde(default)]
+    pub heatset_self_tapping_suspects: usize,
+    #[serde(default)]
+    pub heatset_min_boss_wall_mm: Option<f64>,
+    #[serde(default)]
+    pub rule_domains_checked: usize,
+    #[serde(default)]
+    pub rule_domains_total: usize,
+    #[serde(default)]
+    pub missing_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlateAuditSummary {
+    pub plate_id: i32,
+    pub title: String,
+    pub object_count: usize,
+    pub objects: Vec<ObjectAuditSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BambuStaticAuditReport {
     pub archive_path: PathBuf,
     pub plate_ids: Vec<i32>,
     pub plate_titles: BTreeMap<i32, String>,
+    #[serde(default)]
+    pub plate_count: usize,
+    #[serde(default)]
+    pub total_object_count: usize,
+    #[serde(default)]
+    pub audited_object_count: usize,
+    #[serde(default)]
+    pub plates_inventory: Vec<PlateAuditSummary>,
     pub object_names: Vec<String>,
     pub wall_generator: String,
     pub brim_type: String,
@@ -828,15 +905,21 @@ fn check_layer_config_ranges(
         .find(|&v| v > 0.0)
         .unwrap_or(0.40);
 
+    let mut seen_lcr_oids: BTreeSet<usize> = BTreeSet::new();
     for obj_el in root.children_named("object") {
         let oid_raw = obj_el.attr("id").unwrap_or("").trim();
         let Ok(oid) = oid_raw.parse::<usize>() else {
             issues.push(format!("layer_config_ranges: 非法 object id={oid_raw:?}"));
             continue;
         };
+        if !seen_lcr_oids.insert(oid) {
+            issues.push(format!(
+                "ENUM-02: layer_config_ranges.xml 存在重复 <object id=\"{oid}\"> 定义 (后段可能静默覆盖前段变层高规则)"
+            ));
+        }
         if oid < 1 || (build_item_count > 0 && oid > build_item_count) {
             issues.push(format!(
-                "layer_config_ranges: object id={oid} 越出 <build><item> 1-based 索引范围 1..{build_item_count}"
+                "ENUM-02: layer_config_ranges: object id={oid} 越出 <build><item> 1-based 索引范围 1..{build_item_count}"
             ));
         }
         for rng in obj_el.children_named("range") {
@@ -1078,6 +1161,10 @@ pub fn audit_bambu_3mf_static_bytes(
                 archive_path: archive_path.to_path_buf(),
                 plate_ids: Vec::new(),
                 plate_titles: BTreeMap::new(),
+                plate_count: 0,
+                total_object_count: 0,
+                audited_object_count: 0,
+                plates_inventory: Vec::new(),
                 object_names: Vec::new(),
                 wall_generator: String::new(),
                 brim_type: String::new(),
@@ -3600,6 +3687,7 @@ pub fn audit_bambu_3mf_static_bytes(
             1
         };
 
+    let mut noz_warnings: Vec<String> = Vec::new();
     if pol.enforce_anti_buildup_budget {
         let raw_bed = ps
             .get("curr_bed_type")
@@ -3958,6 +4046,269 @@ pub fn audit_bambu_3mf_static_bytes(
                             sl.filament_type, budget.max_internal_solid_infill_line_width_mm
                         ));
                     }
+                }
+            }
+        }
+
+        // NOZ-01 / NOZ-02 / STR-08: Anti-nozzle-buildup & inter-line weld maximization closure
+        {
+            const VALID_INTERNAL_SOLID_PATTERNS: &[&str] = &[
+                "monotonic",
+                "monotonicline",
+                "zig-zag",
+                "concentric",
+                "alignedrectilinear",
+            ];
+            let has_sticky_slot = used_slot_indices_list.iter().any(|&si| {
+                let ex = filament_slots[si].slot_index;
+                slot_stickiness_by_idx
+                    .get(&ex)
+                    .copied()
+                    .unwrap_or(MetalStickiness::Low)
+                    == MetalStickiness::High
+            });
+
+            // NOZ-01: internal_solid_infill_pattern anti-crossing & monotonic advisory
+            for (src_lbl, raw_pat_opt) in [
+                (
+                    "project_settings",
+                    ps.get("internal_solid_infill_pattern")
+                        .map(value_to_trimmed_string),
+                ),
+                (
+                    "process_settings_1",
+                    proc_snap
+                        .and_then(|p| p.get("internal_solid_infill_pattern"))
+                        .map(value_to_trimmed_string),
+                ),
+            ] {
+                if let Some(pat_s) = raw_pat_opt
+                    && !pat_s.is_empty()
+                {
+                    let pat_l = pat_s.to_ascii_lowercase();
+                    if !VALID_INTERNAL_SOLID_PATTERNS.contains(&pat_l.as_str()) {
+                        failures.push(format!(
+                            "NOZ-01: {src_lbl}.internal_solid_infill_pattern={pat_s:?} 属于交叉/易起脊或非往返兼容实心填充 (允许 {VALID_INTERNAL_SOLID_PATTERNS:?}), 实心层迎头碰脊极易刮料粘热端, 请设为 'monotonic'"
+                        ));
+                    } else if src_lbl == "project_settings" && has_sticky_slot && pat_l == "zig-zag"
+                    {
+                        noz_warnings.push(
+                            "NOZ-01: 高粘附耗材 internal_solid_infill_pattern='zig-zag' 在孔洞周边存在相向汇合微脊风险, 建议改为 'monotonic' 以进一步降低热端粘料风险".to_string(),
+                        );
+                    }
+                }
+            }
+
+            // NOZ-02b: bottom_solid_infill_flow_ratio bilateral anti-plowing window
+            for (src_lbl, raw_bf_val) in [
+                ("project_settings", ps.get("bottom_solid_infill_flow_ratio")),
+                (
+                    "process_settings_1",
+                    proc_snap.and_then(|p| p.get("bottom_solid_infill_flow_ratio")),
+                ),
+            ] {
+                if let Some(v_raw) = raw_bf_val {
+                    let parts = as_list_exact(Some(v_raw));
+                    let nums: Vec<Option<f64>> = parts.iter().map(|s| parse_float_str(s)).collect();
+                    if nums.is_empty() || nums.iter().any(Option::is_none) {
+                        failures.push(format!(
+                            "NOZ-02: {src_lbl}.bottom_solid_infill_flow_ratio={parts:?} 非法"
+                        ));
+                    } else {
+                        let vals: Vec<f64> = nums.into_iter().flatten().collect();
+                        let mn = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                        let mx = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        if mn < 0.92 - 1e-6 || mx > 1.05 + 1e-6 {
+                            failures.push(format!(
+                                "NOZ-02: {src_lbl}.bottom_solid_infill_flow_ratio={vals:?} 越出底层防铲料双边窗 [0.92, 1.05] (过高与首层流量叠乘必致刮料粘热端)"
+                            ));
+                        }
+                        for &si in &used_slot_indices_list {
+                            let ex = filament_slots[si].slot_index;
+                            if let Some(fc) = slot_flow_nums
+                                .get(&ex)
+                                .and_then(|v| v.iter().copied().reduce(f64::max))
+                            {
+                                let eff_ilf_cap = (if slot_stickiness_by_idx.get(&ex).copied()
+                                    == Some(MetalStickiness::High)
+                                {
+                                    1.050
+                                } else {
+                                    1.070
+                                }) + plate_prof.textured_cap_bonus;
+                                if fc * g_k1 * mx > eff_ilf_cap + 0.015 + 1e-6 {
+                                    failures.push(format!(
+                                        "NOZ-02: 槽{ex} 底层叠乘流量 {fc:.3}×k1({g_k1:.3})×bottom_flow({mx:.3})={:.4} > 防铲料上限 {:.3} (首层+底面双重过挤必粘热端)",
+                                        fc * g_k1 * mx,
+                                        eff_ilf_cap + 0.015
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // NOZ-02c: retract_lift_below silent Z-hop shutoff guard on sticky materials
+            let max_model_z_mm = ctx
+                .object_bed_meshes
+                .values()
+                .filter_map(|m| m.bbox().map(|(_, mx)| mx[2]))
+                .fold(0.0_f64, f64::max);
+            if max_model_z_mm > 2.0 {
+                let mach_rlb = as_list_exact(ps.get("retract_lift_below"));
+                let fil_rlb_all = as_list_exact(ps.get("filament_retract_lift_below"));
+                let rlb_per_fil =
+                    if fil_rlb_all.len() >= n_fil && fil_rlb_all.len().is_multiple_of(n_fil) {
+                        fil_rlb_all.len() / n_fil
+                    } else {
+                        1
+                    };
+                for &si in &used_slot_indices_list {
+                    let sl = &filament_slots[si];
+                    let ex = sl.slot_index;
+                    if slot_stickiness_by_idx.get(&ex).copied() != Some(MetalStickiness::High) {
+                        continue;
+                    }
+                    let idx0 = ex - 1;
+                    let mach_fb = mach_rlb.first().cloned().unwrap_or_default();
+                    let eff_rlb_vals: Vec<String> =
+                        if !fil_rlb_all.is_empty() && idx0 * rlb_per_fil < fil_rlb_all.len() {
+                            fil_rlb_all[idx0 * rlb_per_fil
+                                ..((idx0 + 1) * rlb_per_fil).min(fil_rlb_all.len())]
+                                .iter()
+                                .map(|v| {
+                                    if is_explicit_override(v) {
+                                        v.clone()
+                                    } else {
+                                        mach_fb.clone()
+                                    }
+                                })
+                                .collect()
+                        } else if !mach_fb.is_empty() {
+                            vec![mach_fb]
+                        } else {
+                            Vec::new()
+                        };
+                    for raw_v in &eff_rlb_vals {
+                        if let Some(rlb_mm) = parse_float_str(raw_v)
+                            && rlb_mm > 1e-6
+                            && rlb_mm < max_model_z_mm - 0.50
+                        {
+                            failures.push(format!(
+                                "NOZ-02: 槽{ex} ({}) retract_lift_below={rlb_mm:.2} mm < 模型顶高 {max_model_z_mm:.2} mm (高于 {rlb_mm:.2} mm 处 Z-hop 将静默关闭导致喷嘴贴面刮料粘热端, 请设 '0' 或 >= 249)",
+                                sl.filament_type
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // NOZ-02d: sticky-material nozzle wipe mandatory guard (even when scarf seam is off)
+            let mach_wipe = as_list_exact(ps.get("wipe"));
+            let mach_wd = as_list_exact(ps.get("wipe_distance"));
+            let fil_wipe_all = as_list_exact(ps.get("filament_wipe"));
+            let fil_wd_all = as_list_exact(ps.get("filament_wipe_distance"));
+            let fw_per_fil =
+                if fil_wipe_all.len() >= n_fil && fil_wipe_all.len().is_multiple_of(n_fil) {
+                    fil_wipe_all.len() / n_fil
+                } else {
+                    1
+                };
+            let fwd_per_fil = if fil_wd_all.len() >= n_fil && fil_wd_all.len().is_multiple_of(n_fil)
+            {
+                fil_wd_all.len() / n_fil
+            } else {
+                1
+            };
+            for &si in &used_slot_indices_list {
+                let sl = &filament_slots[si];
+                let ex = sl.slot_index;
+                if slot_stickiness_by_idx.get(&ex).copied() != Some(MetalStickiness::High) {
+                    continue;
+                }
+                let idx0 = ex - 1;
+                let mw_fb = mach_wipe.first().cloned().unwrap_or_default();
+                let eff_wipe_vals: Vec<String> =
+                    if !fil_wipe_all.is_empty() && idx0 * fw_per_fil < fil_wipe_all.len() {
+                        fil_wipe_all
+                            [idx0 * fw_per_fil..((idx0 + 1) * fw_per_fil).min(fil_wipe_all.len())]
+                            .iter()
+                            .map(|v| {
+                                if is_explicit_override(v) {
+                                    v.clone()
+                                } else {
+                                    mw_fb.clone()
+                                }
+                            })
+                            .collect()
+                    } else if !mw_fb.is_empty() {
+                        vec![mw_fb]
+                    } else {
+                        Vec::new()
+                    };
+                if eff_wipe_vals.is_empty() || eff_wipe_vals.iter().any(|v| !is_true_flag_str(v)) {
+                    failures.push(format!(
+                        "NOZ-02: 槽{ex} ({}) 高粘附料未开启回抽擦料 wipe={eff_wipe_vals:?} (喷嘴末端残珠易挂壁积聚在热端上, 请设 wipe='1')",
+                        sl.filament_type
+                    ));
+                }
+                let mwd_fb = mach_wd.first().cloned().unwrap_or_default();
+                let eff_wd_vals: Vec<String> = if !fil_wd_all.is_empty()
+                    && idx0 * fwd_per_fil < fil_wd_all.len()
+                {
+                    fil_wd_all[idx0 * fwd_per_fil..((idx0 + 1) * fwd_per_fil).min(fil_wd_all.len())]
+                        .iter()
+                        .map(|v| {
+                            if is_explicit_override(v) {
+                                v.clone()
+                            } else {
+                                mwd_fb.clone()
+                            }
+                        })
+                        .collect()
+                } else if !mwd_fb.is_empty() {
+                    vec![mwd_fb]
+                } else {
+                    Vec::new()
+                };
+                if eff_wd_vals.is_empty()
+                    || eff_wd_vals
+                        .iter()
+                        .any(|v| parse_float_str(v).is_none_or(|x| x <= 0.10))
+                {
+                    failures.push(format!(
+                        "NOZ-02: 槽{ex} ({}) 高粘附料有效擦料距离 wipe_distance={eff_wd_vals:?} <= 0.10 mm (请设 1.0–2.0 mm 防热端挂珠)",
+                        sl.filament_type
+                    ));
+                }
+            }
+
+            // STR-08: Nominal-layer (H >= 0.45*D_n) line-width weld-neck floor
+            if pol.enforce_structural_slicing_strength && g_lh >= 0.45 * noz_d - 1e-6 {
+                let min_iw_weld = round_n(1.00 * noz_d, 3);
+                let min_ow_sol_weld = round_n(0.95 * noz_d, 3);
+                if let Some(iw) = g_iw
+                    && iw < min_iw_weld - 1e-6
+                {
+                    failures.push(format!(
+                        "STR-08: 全局常规层 (H={g_lh:.2} mm) inner_wall_line_width={iw:.2} mm < 焊颈下限 {min_iw_weld:.2} mm (走线间与层间平焊颈过窄削弱强度)"
+                    ));
+                }
+                if let Some(ow) = g_ow
+                    && ow < min_ow_sol_weld - 1e-6
+                {
+                    failures.push(format!(
+                        "STR-08: 全局常规层 (H={g_lh:.2} mm) outer_wall_line_width={ow:.2} mm < 焊颈下限 {min_ow_sol_weld:.2} mm"
+                    ));
+                }
+                if let Some(sol) = g_sol
+                    && sol < min_ow_sol_weld - 1e-6
+                {
+                    failures.push(format!(
+                        "STR-08: 全局常规层 (H={g_lh:.2} mm) internal_solid_infill_line_width={sol:.2} mm < 焊颈下限 {min_ow_sol_weld:.2} mm"
+                    ));
                 }
             }
         }
@@ -4455,6 +4806,8 @@ pub fn audit_bambu_3mf_static_bytes(
                 let smooth_ratio_lim = pol.max_vlh_smooth_step_ratio.clamp(1.08, 2.0);
                 let smooth_delta_lim =
                     round_n(pol.max_vlh_smooth_step_delta_mm * (noz_d / 0.40), 4).max(0.015);
+                let unlocked_delta_lim = round_n(0.030 * (noz_d / 0.40), 4).max(0.015);
+                let fine_ceiling_h = round_n(0.205 * (noz_d / 0.40), 4);
                 let g_v_ow_sm = as_list_exact(ps.get("outer_wall_speed"))
                     .first()
                     .and_then(|s| parse_float_str(s))
@@ -4469,7 +4822,7 @@ pub fn audit_bambu_3mf_static_bytes(
                     .or(g_ow)
                     .unwrap_or(round_n(1.125 * noz_d, 3));
 
-                let mut sm_ranges: Vec<(f64, f64, f64, f64, f64)> = rlist
+                let mut sm_ranges: Vec<(f64, f64, f64, f64, f64, bool)> = rlist
                     .iter()
                     .map(|r| {
                         let z0 = r
@@ -4492,7 +4845,11 @@ pub fn audit_bambu_3mf_static_bytes(
                             .get("outer_wall_line_width")
                             .and_then(|s| parse_float_str(s))
                             .unwrap_or(base_w_ow_sm);
-                        (z0, z1, lh_r, v_ow_r, w_ow_r)
+                        let is_brg_lock = r.contains_key("bridge_speed")
+                            || r.contains_key("bridge_flow")
+                            || r.contains_key("thick_bridges")
+                            || r.contains_key("sparse_infill_density");
+                        (z0, z1, lh_r, v_ow_r, w_ow_r, is_brg_lock)
                     })
                     .collect();
                 sm_ranges.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
@@ -4505,12 +4862,20 @@ pub fn audit_bambu_3mf_static_bytes(
                      v_b: f64,
                      w_a: f64,
                      w_b: f64,
+                     is_locked_pair: bool,
                      kind: &str| {
                         let sr = h_a.max(h_b) / h_a.min(h_b).max(1e-9);
                         let sd = (h_a - h_b).abs();
-                        if sr > smooth_ratio_lim + 1e-4 || sd > smooth_delta_lim + 1e-4 {
+                        let is_unlocked_fine_interior =
+                            !is_locked_pair && z_at > 0.65 && h_a.max(h_b) <= fine_ceiling_h + 1e-4;
+                        let eff_delta_lim = if is_unlocked_fine_interior {
+                            unlocked_delta_lim
+                        } else {
+                            smooth_delta_lim
+                        };
+                        if sr > smooth_ratio_lim + 1e-4 || sd > eff_delta_lim + 1e-4 {
                             failures.push(format!(
-                            "VLH-SMOOTH-01: layer_config_ranges object[{bidx_k}] Z={z_at:.2} mm ({kind}): 层高未平滑直接阶跃 {h_a:.2}->{h_b:.2} mm (比值 {sr:.2}x>{smooth_ratio_lim:.2}x 或 ΔH={sd:.3}>{smooth_delta_lim:.3} mm, 易产生明显色带分割与刮料, 请运行 `m3f solve vlh-smooth` 插入余弦平滑过渡层高)"
+                            "VLH-SMOOTH-01: layer_config_ranges object[{bidx_k}] Z={z_at:.2} mm ({kind}): 层高未平滑直接阶跃 {h_a:.2}->{h_b:.2} mm (比值 {sr:.2}x>{smooth_ratio_lim:.2}x 或 ΔH={sd:.3}>{eff_delta_lim:.3} mm, 易产生明显色带分割与刮料, 请运行 `m3f solve vlh-smooth` 插入余弦平滑过渡层高)"
                         ));
                         }
                         let dv = (v_a - v_b).abs();
@@ -4533,7 +4898,39 @@ pub fn audit_bambu_3mf_static_bytes(
                 let mut sm_prev_h = base_h_obj;
                 let mut sm_prev_v = base_v_ow_sm;
                 let mut sm_prev_w = base_w_ow_sm;
-                for (rz0, rz1, rlh, rv, rw) in sm_ranges {
+                let mut sm_prev_brg = false;
+                let mut sm_orphan_failures: Vec<String> = Vec::new();
+                for (idx_sm, &(rz0, rz1, rlh, rv, rw, rbrg)) in sm_ranges.iter().enumerate() {
+                    // Reject isolated 1-layer unlocked fine VLH orphan slivers (e.g. [0.60..0.80]=0.16mm
+                    // sandwiched between 0.20mm below and 0.20mm above).
+                    if !rbrg
+                        && rz0 >= 0.55
+                        && (rz1 - rz0) < 1.35 * rlh
+                        && base_h_obj - rlh >= unlocked_delta_lim - 1e-4
+                    {
+                        let left_h = if rz0 - sm_prev_z > 0.15 {
+                            base_h_obj
+                        } else {
+                            sm_prev_h
+                        };
+                        let right_h = sm_ranges
+                            .get(idx_sm + 1)
+                            .map(|nxt| {
+                                if nxt.0 - rz1 > 0.15 {
+                                    base_h_obj
+                                } else {
+                                    nxt.2
+                                }
+                            })
+                            .unwrap_or(base_h_obj);
+                        if left_h >= rlh + unlocked_delta_lim - 1e-4
+                            && right_h >= rlh + unlocked_delta_lim - 1e-4
+                        {
+                            sm_orphan_failures.push(format!(
+                                "VLH-SMOOTH-01: layer_config_ranges object[{bidx_k}] [{rz0:.2}..{rz1:.2}] mm (H={rlh:.2} mm): 检出孤立单层变层高碎片 (<1.35×H 且两侧均为粗层 {left_h:.2}/{right_h:.2} mm), 请移除冗余细层碎片或扩展为平滑过渡带"
+                            ));
+                        }
+                    }
                     if rz0 - sm_prev_z > 0.15 {
                         if (sm_prev_h - base_h_obj).abs() > 0.004 {
                             check_smooth_jump(
@@ -4544,6 +4941,7 @@ pub fn audit_bambu_3mf_static_bytes(
                                 base_v_ow_sm,
                                 sm_prev_w,
                                 base_w_ow_sm,
+                                sm_prev_brg,
                                 "退出至基准层高",
                             );
                         }
@@ -4556,6 +4954,7 @@ pub fn audit_bambu_3mf_static_bytes(
                                 rv,
                                 base_w_ow_sm,
                                 rw,
+                                rbrg,
                                 "切入变层高",
                             );
                         }
@@ -4568,6 +4967,7 @@ pub fn audit_bambu_3mf_static_bytes(
                             rv,
                             sm_prev_w,
                             rw,
+                            sm_prev_brg || rbrg,
                             "相邻区间切换",
                         );
                     }
@@ -4575,6 +4975,7 @@ pub fn audit_bambu_3mf_static_bytes(
                     sm_prev_h = rlh;
                     sm_prev_v = rv;
                     sm_prev_w = rw;
+                    sm_prev_brg = rbrg;
                 }
                 if let Some(zmax) = obj_z_max_step
                     && sm_prev_z < zmax - 0.15
@@ -4588,9 +4989,11 @@ pub fn audit_bambu_3mf_static_bytes(
                         base_v_ow_sm,
                         sm_prev_w,
                         base_w_ow_sm,
+                        sm_prev_brg,
                         "尾段回归基准",
                     );
                 }
+                failures.extend(sm_orphan_failures);
             }
         }
 
@@ -5164,7 +5567,7 @@ pub fn audit_bambu_3mf_static_bytes(
     }
 
     // 6d-5. Ambient hydrothermal tightening (only when ambient is explicitly provided)
-    let mut ambient_warnings: Vec<String> = Vec::new();
+    let mut ambient_warnings: Vec<String> = noz_warnings;
     if let Some(amb) = ambient {
         let raw_bed_amb = ps
             .get("curr_bed_type")
@@ -6391,7 +6794,25 @@ pub fn audit_bambu_3mf_static_bytes(
                     .any(|v| v.trim().eq_ignore_ascii_case("normal lift"))
             {
                 failures.push(format!(
-                    "AST-03: 耗材槽 {} ({}) Z-hop 类型 {eff_ztype:?} 含禁止的 'Normal Lift' (粘性料垂直直拔极易拉出拉丝柱, 请用 'Spiral Lift' / 'Slope Lift' / 'Auto Lift')",
+                    "AST-03: 耗材槽 {} ({}) Z-hop 类型 {eff_ztype:?} 含禁止的 'Normal Lift' (粘性料垂直直拔极易拉出拉丝柱, 请用 'Slope Lift')",
+                    sl.slot_index, sl.filament_type
+                ));
+            }
+            // Stage-1 static parity with Stage-2 AST-08 (PF-20261226-4BE0908D):
+            // On sticky/CF materials (PETG/PETG-CF/PA/PA-CF, excluding TPU), both 'Spiral Lift'
+            // and 'Auto Lift' (which Bambu Studio delegates to Spiral Lift on outer walls) swing
+            // outside the perimeter into open air and whip whiskers onto the outer wall; require 'Slope Lift'.
+            let is_tpu_slot = sl.filament_type.to_ascii_uppercase().contains("TPU");
+            if asb.forbid_normal_lift
+                && !is_tpu_slot
+                && (pol.enforce_cf_scarf_precision || pol.enforce_panoramic_gates)
+                && eff_ztype.iter().any(|v| {
+                    let lv = v.trim();
+                    lv.eq_ignore_ascii_case("spiral lift") || lv.eq_ignore_ascii_case("auto lift")
+                })
+            {
+                failures.push(format!(
+                    "AST-08: 耗材槽 {} ({}) Z-hop 类型 {eff_ztype:?} 含高粘附/碳纤料禁用的 'Spiral Lift'/'Auto Lift' (外墙螺旋抬刀甩出外壁至空中拉出硬胡须与积料坨, 请改为 'Slope Lift')",
                     sl.slot_index, sl.filament_type
                 ));
             }
@@ -6925,13 +7346,19 @@ pub fn audit_bambu_3mf_static_bytes(
                         ));
                     }
                 }
-                if let Some(tow_raw) = mapping.get("top_one_wall_type")
-                    && tow_raw.trim() != "topmost"
-                {
-                    failures.push(format!(
-                        "SRF-01: {label} top_one_wall_type={:?} != 'topmost'",
-                        tow_raw.trim()
-                    ));
+                if let Some(tow_raw) = mapping.get("top_one_wall_type") {
+                    let tow = tow_raw.trim();
+                    let is_delegated_concentric_walls = is_object_scope
+                        && pol.enforce_top_surface_pattern_tree
+                        && tow == "not apply"
+                        && mapping
+                            .get("top_surface_pattern")
+                            .is_some_and(|s| s.trim() == "concentric");
+                    if tow != "topmost" && !is_delegated_concentric_walls {
+                        failures.push(format!(
+                            "SRF-01: {label} top_one_wall_type={tow:?} != 'topmost'"
+                        ));
+                    }
                 }
                 if let Some(olw_s) = mapping.get("top_surface_line_width") {
                     let olw = parse_float_str(olw_s);
@@ -7620,26 +8047,39 @@ pub fn audit_bambu_3mf_static_bytes(
         .collect();
     let run_gui = pol.enforce_gui_slot_resolution || pol.enforce_project_preset_naming;
 
-    let (six_rep, ((bsp_opt, irn_opt), (pano_opt, gui_opt))) = rayon::join(
+    let (six_rep, (((tsp_opt, bsp_opt), irn_opt), (pano_opt, gui_opt))) = rayon::join(
         || audit_six_pillars_static(&ctx, &six_opts),
         || {
             rayon::join(
                 || {
                     if pol.enforce_top_surface_pattern_tree {
-                        let (b, ir) = rayon::join(
+                        let ((t, b), ir) = rayon::join(
                             || {
-                                audit_bottom_surface_pattern_carriers_with_opts(
-                                    &ctx,
-                                    0.05,
-                                    1.0,
-                                    pol.enforce_seamless_bottom_fusion,
+                                rayon::join(
+                                    || {
+                                        audit_top_surface_pattern_carriers_with_opts(
+                                            &ctx,
+                                            true,
+                                            0.05,
+                                            20.0,
+                                            pol.enforce_seamless_bottom_fusion,
+                                        )
+                                    },
+                                    || {
+                                        audit_bottom_surface_pattern_carriers_with_opts(
+                                            &ctx,
+                                            0.05,
+                                            1.0,
+                                            pol.enforce_seamless_bottom_fusion,
+                                        )
+                                    },
                                 )
                             },
                             || audit_ironing_carriers(&ctx, 0.05, 1.0, ironing_scenario),
                         );
-                        (Some(b), Some(ir))
+                        ((Some(t), Some(b)), Some(ir))
                     } else {
-                        (None, None)
+                        ((None, None), None)
                     }
                 },
                 || {
@@ -7684,14 +8124,25 @@ pub fn audit_bambu_3mf_static_bytes(
         }
     }
 
-    // Track-1 BSP + IRN sync (matching P0-1)
-    if let Some(bsp_t1) = bsp_opt {
-        for bf in bsp_t1.failures {
-            if !failures.contains(&bf) {
-                failures.push(bf);
+    // Track-1 TSP + BSP + IRN sync & Exhaustive Per-Plate × Per-Object × Per-Part Audit Matrix (ENUM-01 / ENUM-02)
+    if let Some(ref tsp_t1) = tsp_opt {
+        for tf in &tsp_t1.failures {
+            if !failures.contains(tf) {
+                failures.push(tf.clone());
             }
         }
     }
+    if let Some(ref bsp_t1) = bsp_opt {
+        for bf in &bsp_t1.failures {
+            if !failures.contains(bf) {
+                failures.push(bf.clone());
+            }
+        }
+    }
+    let irn_audited_oids: BTreeSet<i64> = irn_opt
+        .as_ref()
+        .map(|ir| ir.audited_object_ids.clone())
+        .unwrap_or_default();
     if let Some(irn_t1) = irn_opt {
         for irf in irn_t1.failures {
             if !failures.contains(&irf) {
@@ -7699,6 +8150,997 @@ pub fn audit_bambu_3mf_static_bytes(
             }
         }
     }
+    let pano_audited_oids: BTreeSet<i64> = pano_opt
+        .as_ref()
+        .map(|p| p.audited_object_ids.clone())
+        .unwrap_or_default();
+
+    // Exhaustive per-object × per-<part> × per-LCR anti-shadowing sweep:
+    // Guarantees that NO individual <part> inside a multi-part object and NO LCR range
+    // can shadow another part or smuggle illegal overrides past ANY rule family.
+    let mut oid_to_lcr_count: BTreeMap<i64, usize> = BTreeMap::new();
+    let mut lcr_binding_bad_oids: BTreeSet<i64> = BTreeSet::new();
+    for (&bidx_k, rlist) in &lcr_obj_ranges {
+        if let Some(oid_str) = build_idx_to_oid_str.get(&bidx_k)
+            && let Ok(oid_i) = oid_str.parse::<i64>()
+        {
+            *oid_to_lcr_count.entry(oid_i).or_insert(0) += rlist.len();
+        } else {
+            let msg = format!(
+                "ENUM-02: layer_config_ranges.xml object[{bidx_k}] 未映射到任何有效的 3D/3dmodel.model <build><item> / model_settings 对象"
+            );
+            if !failures.contains(&msg) {
+                failures.push(msg);
+            }
+        }
+    }
+    // Verify <build><item> <-> model_settings.objects bijection (ENUM-02)
+    let mut build_oids_set: BTreeSet<i64> = BTreeSet::new();
+    let mut oid_to_bidx: BTreeMap<i64, usize> = BTreeMap::new();
+    for (&bidx_i, oid_str) in &build_idx_to_oid_str {
+        if let Ok(oid_i) = oid_str.parse::<i64>() {
+            build_oids_set.insert(oid_i);
+            oid_to_bidx.insert(oid_i, bidx_i);
+            if !ctx.model_settings.objects.contains_key(&oid_i) {
+                let msg = format!(
+                    "ENUM-02: 3D/3dmodel.model <build><item objectid=\"{oid_i}\"> 在 model_settings.config 中无对应 <object> 记录"
+                );
+                if !failures.contains(&msg) {
+                    failures.push(msg);
+                }
+            }
+        }
+    }
+
+    let g_lh_part = parse_float_val(ps.get("layer_height")).unwrap_or(0.20);
+    let g_ow_part = parse_float_val(ps.get("outer_wall_line_width")).unwrap_or(0.45);
+    let g_iw_part = parse_float_val(ps.get("inner_wall_line_width")).unwrap_or(0.45);
+    let mut vlh_audited_oids: BTreeSet<i64> = BTreeSet::new();
+    let mut strength_audited_oids: BTreeSet<i64> = BTreeSet::new();
+    let mut seam_scarf_audited_oids: BTreeSet<i64> = BTreeSet::new();
+    let mut anti_stringing_audited_oids: BTreeSet<i64> = BTreeSet::new();
+    let mut surface_finish_audited_oids: BTreeSet<i64> = BTreeSet::new();
+    let mut chord_overhang_audited_oids: BTreeSet<i64> = BTreeSet::new();
+
+    let mut push_unique_fail = |msg: String| {
+        if !failures.contains(&msg) {
+            failures.push(msg);
+        }
+    };
+
+    // Unified Per-Object Full-Carrier Audit Engine (ENUM-01/02 + zero carrier blind spots):
+    // Visits EVERY non-modifier object across ALL plates and audits ALL 3 carrier levels
+    // (<object>, EVERY <part>, AND EVERY bound LCR <range>) across ALL 6 core rule domains
+    // (Strength, Seam/Scarf, Anti-Stringing, Surface Finish, Chord/Overhang/Bridge, VLH).
+    // Each domain records `*_audited_oids.insert(oid)` ONLY after its own full-carrier pass completes.
+    for (&oid, om) in &ctx.model_settings.objects {
+        if om.is_modifier_only {
+            continue;
+        }
+        let oname = &om.name;
+        if !build_oids_set.contains(&oid) {
+            lcr_binding_bad_oids.insert(oid);
+            push_unique_fail(format!(
+                "ENUM-02: model_settings 对象 object_id={oid} ({oname:?}) 在 3D/3dmodel.model <build> 中无对应 <item>"
+            ));
+        }
+
+        // Resolve whether this object uses a CF/GF filament slot (for scarf clearance & gap bounds).
+        let ftypes_carrier = as_list_exact(ps.get("filament_type"));
+        let obj_ex_list: Vec<usize> = {
+            let mut exs = BTreeSet::new();
+            if let Some(ex_s) = om.own_meta.get("extruder")
+                && let Ok(ex_i) = ex_s.trim().parse::<usize>()
+                && ex_i >= 1
+            {
+                exs.insert(ex_i - 1);
+            }
+            for part in &om.parts {
+                if let Some(ex_s) = part.meta.get("extruder")
+                    && let Ok(ex_i) = ex_s.trim().parse::<usize>()
+                    && ex_i >= 1
+                {
+                    exs.insert(ex_i - 1);
+                }
+            }
+            if exs.is_empty() {
+                exs.insert(0);
+            }
+            exs.into_iter().collect()
+        };
+        let obj_is_cf = obj_ex_list.iter().any(|&idx| {
+            ftypes_carrier.get(idx).is_some_and(|ft| {
+                let ftu = ft.to_ascii_uppercase();
+                ftu.contains("CF") || ftu.contains("GF")
+            })
+        });
+        let obj_is_sticky = obj_ex_list.iter().any(|&idx| {
+            slot_stickiness_by_idx
+                .get(&(idx + 1))
+                .copied()
+                .unwrap_or(MetalStickiness::Low)
+                == MetalStickiness::High
+        });
+        let obj_scarf_gap_max = if obj_is_cf {
+            SCARF_MAX_GAP_PCT_CF
+        } else {
+            SCARF_MAX_GAP_PCT_GENERAL
+        };
+
+        // Collect all carriers for this object: <object>, every <part>, and every bound LCR <range>.
+        let mut carriers: Vec<(String, &BTreeMap<String, String>, Option<f64>, bool)> = Vec::new();
+        carriers.push((
+            format!("对象 object[{oid}] ({oname:?})"),
+            &om.own_meta,
+            None,
+            false,
+        ));
+        for part in &om.parts {
+            carriers.push((
+                format!("对象 object[{oid}] ({oname:?}) / part[{}]", part.part_id),
+                &part.meta,
+                None,
+                false,
+            ));
+        }
+        if let Some(&bidx_obj) = oid_to_bidx.get(&oid)
+            && let Some(rlist) = lcr_obj_ranges.get(&bidx_obj)
+        {
+            for (ridx, ropts) in rlist.iter().enumerate() {
+                let r_lh = ropts.get("layer_height").and_then(|s| parse_float_str(s));
+                let z0 = ropts.get("__min_z__").map(String::as_str).unwrap_or("?");
+                let z1 = ropts.get("__max_z__").map(String::as_str).unwrap_or("?");
+                carriers.push((
+                    format!(
+                        "对象 object[{oid}] ({oname:?}) / layer_config_ranges[{bidx_obj}][{ridx}][{z0}..{z1}]"
+                    ),
+                    ropts,
+                    r_lh,
+                    true,
+                ));
+            }
+        }
+
+        // ---- Domain 1: Strength (STR-01..08) & Anti-Buildup (NOZ-02) across <object>, every <part>, every <range> ----
+        let g_wl_part_dom = parse_float_val(ps.get("wall_loops"))
+            .filter(|&v| v >= 1.0)
+            .map(|v| v.round() as usize)
+            .unwrap_or(2);
+        for (clbl, cm, r_lh, is_lcr) in &carriers {
+            if let Some(min_wl) = pol.min_wall_loops
+                && let Some(raw_pwl) = cm.get("wall_loops")
+            {
+                let pwl = parse_float_str(raw_pwl);
+                if pwl.is_none_or(|v| v < (min_wl as f64) - 1e-6) {
+                    push_unique_fail(format!("STR-01: {clbl} wall_loops={raw_pwl:?} < {min_wl}"));
+                }
+                if let (Some(min_tw), Some(w)) = (pol.min_perimeter_wall_mm, pwl)
+                    && w >= 1.0
+                {
+                    let plh = r_lh
+                        .or_else(|| cm.get("layer_height").and_then(|s| parse_float_str(s)))
+                        .unwrap_or(g_lh_part);
+                    let pow = cm
+                        .get("outer_wall_line_width")
+                        .and_then(|s| parse_float_str(s))
+                        .unwrap_or(g_ow_part);
+                    let piw = cm
+                        .get("inner_wall_line_width")
+                        .and_then(|s| parse_float_str(s))
+                        .unwrap_or(g_iw_part);
+                    let tw =
+                        pow + ((w.round() as i64 - 1) as f64) * (piw - plh * ONE_MINUS_PI_OVER_4);
+                    if tw < min_tw - 1e-4 {
+                        push_unique_fail(format!(
+                            "STR-01: {clbl} 单侧有效壁厚 {tw:.3} mm < 下限 {min_tw:.2} mm"
+                        ));
+                    }
+                }
+            }
+            if let Some(min_tl) = pol.min_top_shell_layers
+                && let Some(raw_ptl) = cm.get("top_shell_layers")
+                && parse_float_str(raw_ptl).is_none_or(|v| v < (min_tl as f64) - 1e-6)
+            {
+                push_unique_fail(format!(
+                    "STR-02: {clbl} top_shell_layers={raw_ptl:?} < {min_tl}"
+                ));
+            }
+            if let Some(min_bl) = pol.min_bottom_shell_layers
+                && let Some(raw_pbl) = cm.get("bottom_shell_layers")
+                && parse_float_str(raw_pbl).is_none_or(|v| v < (min_bl as f64) - 1e-6)
+            {
+                push_unique_fail(format!(
+                    "STR-02: {clbl} bottom_shell_layers={raw_pbl:?} < {min_bl}"
+                ));
+            }
+            if let Some(ppat) = cm.get("sparse_infill_pattern") {
+                let ppl = ppat.trim().to_ascii_lowercase();
+                if pol.forbid_crossing_infill_patterns
+                    && FORBIDDEN_CROSSING_INFILL_PATTERNS
+                        .iter()
+                        .any(|b| b.eq_ignore_ascii_case(&ppl))
+                {
+                    push_unique_fail(format!(
+                        "STR-03: {clbl} 禁止自交叉填充 sparse_infill_pattern={ppat:?}"
+                    ));
+                }
+                if !pol.allowed_structural_infill_patterns.is_empty()
+                    && !pol
+                        .allowed_structural_infill_patterns
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&ppl))
+                {
+                    push_unique_fail(format!(
+                        "STR-03: {clbl} sparse_infill_pattern={ppat:?} 不在白名单"
+                    ));
+                }
+            }
+            if let Some(min_den) = pol.min_sparse_infill_density_pct
+                && let Some(pden) = cm.get("sparse_infill_density")
+                && parse_percent_strict_str(Some(pden))
+                    .ok()
+                    .is_none_or(|v| v < min_den - 1e-6)
+            {
+                push_unique_fail(format!(
+                    "STR-03: {clbl} sparse_infill_density={pden:?} < {min_den}%"
+                ));
+            }
+            if let Some(max_hr) = pol.max_layer_height_nozzle_ratio
+                && let Some(plh_s) = cm.get("layer_height")
+                && let Some(plh) = parse_float_str(plh_s)
+                && plh / noz_d_brg > max_hr + 1e-6
+            {
+                push_unique_fail(format!(
+                    "STR-04: {clbl} layer_height={plh} mm > {max_hr}*D_n"
+                ));
+            }
+            if (pol.enforce_infill_wall_overlap_floor || pol.enforce_anti_buildup_budget)
+                && let Some(raw_ov) = cm.get("infill_wall_overlap")
+            {
+                let ov_floor = if obj_is_cf {
+                    pol.infill_wall_overlap_floor_cf_pct
+                } else {
+                    pol.infill_wall_overlap_floor_general_pct
+                };
+                match parse_percent_strict_str(Some(raw_ov)) {
+                    Err(_) => {
+                        push_unique_fail(format!(
+                            "STR-06: {clbl} infill_wall_overlap={raw_ov:?} 非法百分比"
+                        ));
+                    }
+                    Ok(v) => {
+                        if pol.enforce_infill_wall_overlap_floor && v < ov_floor - 1e-6 {
+                            push_unique_fail(format!(
+                                "STR-06: {clbl} infill_wall_overlap={raw_ov:?} < {ov_floor}% 咬合底线"
+                            ));
+                        }
+                        if pol.enforce_anti_buildup_budget {
+                            let eff_wl_c = cm
+                                .get("wall_loops")
+                                .and_then(|s| parse_float_str(s))
+                                .filter(|&x| x >= 1.0)
+                                .map(|x| x.round() as usize)
+                                .unwrap_or(g_wl_part_dom);
+                            let ov_cap: f64 = if obj_is_cf {
+                                if eff_wl_c >= 4 { 15.0 } else { 18.0 }
+                            } else if obj_is_sticky {
+                                18.0
+                            } else {
+                                22.0
+                            };
+                            if v > ov_cap + 1e-6 {
+                                push_unique_fail(format!(
+                                    "NOZ-02: {clbl} infill_wall_overlap={raw_ov:?} > 防积料上限 {ov_cap:.0}% (墙-填充交界过挤凸脊易刮粘热端)"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            // STR-08: Nominal-layer (H >= 0.45*D_n) line-width weld-neck floor across ALL carriers
+            if pol.enforce_structural_slicing_strength {
+                let eff_h_c = r_lh
+                    .or_else(|| cm.get("layer_height").and_then(|s| parse_float_str(s)))
+                    .unwrap_or(g_lh_part);
+                if eff_h_c >= 0.45 * noz_d_brg - 1e-6 {
+                    let min_iw_w = round_n(1.00 * noz_d_brg, 3);
+                    let min_ow_w = round_n(0.95 * noz_d_brg, 3);
+                    if let Some(s) = cm.get("inner_wall_line_width")
+                        && let Some(vw) = parse_float_str(s)
+                        && vw > 0.0
+                        && vw < min_iw_w - 1e-6
+                    {
+                        push_unique_fail(format!(
+                            "STR-08: {clbl} (H={eff_h_c:.2} mm) inner_wall_line_width={vw:.2} mm < 焊颈下限 {min_iw_w:.2} mm"
+                        ));
+                    }
+                    if let Some(s) = cm.get("outer_wall_line_width")
+                        && let Some(vw) = parse_float_str(s)
+                        && vw > 0.0
+                        && vw < min_ow_w - 1e-6
+                    {
+                        push_unique_fail(format!(
+                            "STR-08: {clbl} (H={eff_h_c:.2} mm) outer_wall_line_width={vw:.2} mm < 焊颈下限 {min_ow_w:.2} mm"
+                        ));
+                    }
+                    // Allow narrow post-bridge sealing LCR rules (which carry bridge_flow/bridge_speed
+                    // or slow bridge-sealing internal_solid_infill_speed <= 45 mm/s).
+                    let is_bridge_sealing_lcr = *is_lcr
+                        && (cm.contains_key("bridge_flow")
+                            || cm.contains_key("bridge_speed")
+                            || cm.contains_key("top_surface_speed")
+                            || cm
+                                .get("internal_solid_infill_speed")
+                                .and_then(|s| parse_float_str(s.split(',').next().unwrap_or("")))
+                                .is_some_and(|v| v > 0.0 && v <= 45.0));
+                    if !is_bridge_sealing_lcr
+                        && let Some(s) = cm.get("internal_solid_infill_line_width")
+                        && let Some(vw) = parse_float_str(s)
+                        && vw > 0.0
+                        && vw < min_ow_w - 1e-6
+                    {
+                        push_unique_fail(format!(
+                            "STR-08: {clbl} (H={eff_h_c:.2} mm) internal_solid_infill_line_width={vw:.2} mm < 焊颈下限 {min_ow_w:.2} mm"
+                        ));
+                    }
+                }
+            }
+        }
+        strength_audited_oids.insert(oid);
+
+        // ---- Domain 2: Seam & Scarf (SC-01..11 / SCARF-CF-01) across ALL carriers ----
+        if pol.enforce_scarf_seam_quality {
+            for (clbl, cm, r_lh, is_lcr) in &carriers {
+                if let Some(sst) = cm.get("seam_slope_type") {
+                    let sstl = sst.trim().to_ascii_lowercase();
+                    if sstl.is_empty() || sstl == "none" {
+                        push_unique_fail(format!(
+                            "SC-01: {clbl} 偷关斜接缝 seam_slope_type={sst:?} (策略禁止退化为直缝)"
+                        ));
+                    } else if !VALID_SCARF_SEAM_TYPES.contains(&sstl.as_str()) {
+                        push_unique_fail(format!(
+                            "SC-01: {clbl} seam_slope_type={sst:?} 非合法斜接缝枚举"
+                        ));
+                    }
+                }
+                if let Some(raw_len) = cm.get("seam_slope_min_length")
+                    && parse_strict_float_str(raw_len).is_none_or(|v| {
+                        v < SCARF_MIN_LENGTH_MM - 1e-6 || v > SCARF_MAX_LENGTH_MM + 1e-6
+                    })
+                {
+                    push_unique_fail(format!(
+                        "SC-09a: {clbl} seam_slope_min_length={raw_len:?} 越出 [{SCARF_MIN_LENGTH_MM}, {SCARF_MAX_LENGTH_MM}] mm"
+                    ));
+                }
+                if let Some(raw_st) = cm.get("seam_slope_steps") {
+                    let eff_h = r_lh
+                        .or_else(|| cm.get("layer_height").and_then(|s| parse_float_str(s)))
+                        .unwrap_or(g_lh_part);
+                    // On thin CF LCR bands (<= 0.145 mm), vlh_smoothing intentionally lowers steps (>= 6)
+                    // to keep step vertical clearance >= 24 um; everywhere else enforce SCARF_MIN_STEPS.
+                    let min_steps_req = if *is_lcr && obj_is_cf && eff_h <= 0.145 {
+                        6.0
+                    } else {
+                        SCARF_MIN_STEPS
+                    };
+                    if parse_float_str(raw_st).is_none_or(|v| v < min_steps_req - 1e-6) {
+                        push_unique_fail(format!(
+                            "SC-04: {clbl} seam_slope_steps={raw_st:?} < {min_steps_req}"
+                        ));
+                    }
+                }
+                if let Some(raw_gap) = cm.get("seam_slope_gap")
+                    && parse_strict_pct_opt(Some(raw_gap)).is_none_or(|v| {
+                        v < SCARF_MIN_GAP_PCT - 1e-6 || v > obj_scarf_gap_max + 1e-6
+                    })
+                {
+                    push_unique_fail(format!(
+                        "SC-09b: {clbl} seam_slope_gap={raw_gap:?} 越出 [{SCARF_MIN_GAP_PCT}%, {obj_scarf_gap_max}%]"
+                    ));
+                }
+                if let Some(raw_sh) = cm.get("seam_slope_start_height") {
+                    let eff_h = r_lh
+                        .or_else(|| cm.get("layer_height").and_then(|s| parse_float_str(s)))
+                        .unwrap_or(g_lh_part);
+                    match parse_strict_pct_opt(Some(raw_sh)) {
+                        None => push_unique_fail(format!(
+                            "SCARF-CF-01: {clbl} seam_slope_start_height={raw_sh:?} 非合法百分比"
+                        )),
+                        Some(pct) => {
+                            if obj_is_cf
+                                && (pct / 100.0) * eff_h * 1000.0
+                                    < VLH_SCARF_MIN_CLEARANCE_CF_UM - 0.5
+                            {
+                                push_unique_fail(format!(
+                                    "SCARF-CF-01: {clbl} (H={eff_h:.2}mm) seam_slope_start_height={raw_sh:?} 清隙低于 {VLH_SCARF_MIN_CLEARANCE_CF_UM} μm"
+                                ));
+                            }
+                        }
+                    }
+                }
+                if cm
+                    .get("seam_placement_away_from_overhangs")
+                    .is_some_and(|s| !is_true_flag_str(s))
+                {
+                    push_unique_fail(format!(
+                        "SC-05: {clbl} 偷关 seam_placement_away_from_overhangs='0'"
+                    ));
+                }
+                if cm
+                    .get("role_base_wipe_speed")
+                    .is_some_and(|s| !is_true_flag_str(s))
+                {
+                    push_unique_fail(format!("SC-06: {clbl} 偷关 role_base_wipe_speed='0'"));
+                }
+                if cm
+                    .get("apply_scarf_seam_on_circles")
+                    .is_some_and(|s| !is_true_flag_str(s))
+                {
+                    push_unique_fail(format!(
+                        "SC-04: {clbl} 偷关 apply_scarf_seam_on_circles='0'"
+                    ));
+                }
+            }
+        }
+        seam_scarf_audited_oids.insert(oid);
+
+        // ---- Domain 3: Anti-Stringing (AST-01..07) across ALL carriers ----
+        for (clbl, cm, _r_lh, _is_lcr) in &carriers {
+            if let Some(rm) = cm.get("reduce_infill_retraction_mode")
+                && !VALID_REDUCE_INFILL_RETRACTION_MODES.contains(&rm.trim())
+            {
+                push_unique_fail(format!(
+                    "{clbl}: reduce_infill_retraction_mode={rm:?} 非合法枚举"
+                ));
+            }
+            if pol.forbid_sticky_infill_retraction_skip {
+                let is_skip = cm
+                    .get("reduce_infill_retraction")
+                    .is_some_and(|s| is_true_flag_str(s))
+                    || cm
+                        .get("reduce_infill_retraction_mode")
+                        .is_some_and(|s| s.trim().eq_ignore_ascii_case("enabled"));
+                if is_skip {
+                    push_unique_fail(format!(
+                        "AST-04: {clbl} 偷开粘性料填充跳过回抽 (reduce_infill_retraction)"
+                    ));
+                }
+            }
+            if pol.enforce_anti_stringing_controls
+                && let Some(raw_wd) = cm.get("wipe_distance")
+            {
+                let wd_max = if obj_is_cf {
+                    SCARF_WIPE_DISTANCE_MAX_MM_CF
+                } else {
+                    SCARF_WIPE_DISTANCE_MAX_MM_GENERAL
+                };
+                for seg in raw_wd.split(',') {
+                    if parse_float_str(seg)
+                        .is_none_or(|v| v < SCARF_WIPE_DISTANCE_MIN_MM - 1e-6 || v > wd_max + 1e-6)
+                    {
+                        push_unique_fail(format!(
+                            "AST-03: {clbl} wipe_distance={raw_wd:?} 越出 [{SCARF_WIPE_DISTANCE_MIN_MM}, {wd_max}] mm"
+                        ));
+                        break;
+                    }
+                }
+            }
+            if pol.enforce_anti_stringing_controls
+                && let Some(raw_rbw) = cm.get("retract_before_wipe")
+            {
+                for seg in raw_rbw.split(',') {
+                    if parse_strict_pct_opt(Some(seg)).is_none_or(|v| {
+                        v < SCARF_RETRACT_BEFORE_WIPE_MIN_PCT - 1e-6
+                            || v > SCARF_RETRACT_BEFORE_WIPE_MAX_PCT + 1e-6
+                    }) {
+                        push_unique_fail(format!(
+                            "AST-03: {clbl} retract_before_wipe={raw_rbw:?} 越出 [{SCARF_RETRACT_BEFORE_WIPE_MIN_PCT}%, {SCARF_RETRACT_BEFORE_WIPE_MAX_PCT}%]"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        anti_stringing_audited_oids.insert(oid);
+
+        // ---- Domain 4: Surface Finish & Guardrails (SRF-01..06) across ALL carriers ----
+        for (clbl, cm, _r_lh, _is_lcr) in &carriers {
+            for &bad_k in FORBIDDEN_ORCASLICER_KEYS {
+                if cm.contains_key(bad_k) {
+                    push_unique_fail(format!(
+                        "{clbl} 包含 OrcaSlicer 专有键 {bad_k:?} (Bambu Studio CLI 往返丢弃, 严禁写入)"
+                    ));
+                }
+            }
+            for ek in [
+                "top_one_wall_type",
+                "top_surface_pattern",
+                "bottom_surface_pattern",
+            ] {
+                if let Some(ev) = cm.get(ek)
+                    && !ev.trim().is_empty()
+                {
+                    let allowed = if ek == "top_one_wall_type" {
+                        VALID_TOP_ONE_WALL_TYPES
+                    } else {
+                        VALID_SURFACE_PATTERNS
+                    };
+                    if !allowed.contains(&ev.trim()) {
+                        push_unique_fail(format!(
+                            "{clbl}: {ek}={ev:?} 非 Bambu Studio 合法枚举值 {allowed:?}"
+                        ));
+                    }
+                }
+            }
+            if let Some(pwg) = cm.get("wall_generator")
+                && !VALID_WALL_GENERATORS.contains(&pwg.trim())
+            {
+                push_unique_fail(format!("SRF-01: {clbl}: wall_generator={pwg:?} 非合法枚举"));
+            }
+            if pol.forbid_support
+                && cm
+                    .get("enable_support")
+                    .is_some_and(|s| is_true_flag_str(s))
+            {
+                push_unique_fail(format!("{clbl} 启用了支撑覆写: enable_support=1"));
+            }
+            if pol.enforce_surface_finish_quality {
+                if cm
+                    .get("z_direction_outwall_speed_continuous")
+                    .is_some_and(|s| !is_true_flag_str(s))
+                {
+                    push_unique_fail(format!(
+                        "SRF-02: {clbl} 偷关 z_direction_outwall_speed_continuous='0'"
+                    ));
+                }
+                if cm
+                    .get("smooth_speed_discontinuity_area")
+                    .is_some_and(|s| !is_true_flag_str(s))
+                {
+                    push_unique_fail(format!(
+                        "SRF-02: {clbl} 偷关 smooth_speed_discontinuity_area='0'"
+                    ));
+                }
+            }
+            if let Some(raw_tsf) = cm.get("top_solid_infill_flow_ratio") {
+                let vals: Vec<Option<f64>> = raw_tsf.split(',').map(parse_float_str).collect();
+                if vals.is_empty() || vals.iter().any(Option::is_none) {
+                    push_unique_fail(format!(
+                        "{clbl}: top_solid_infill_flow_ratio={raw_tsf:?} 非法"
+                    ));
+                } else {
+                    let nums: Vec<f64> = vals.into_iter().flatten().collect();
+                    let mn = nums.iter().copied().fold(f64::INFINITY, f64::min);
+                    let mx = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    if let Some(lim) = pol.min_top_solid_infill_flow_ratio
+                        && mn < lim - 1e-6
+                    {
+                        push_unique_fail(format!(
+                            "{clbl}: top_solid_infill_flow_ratio={nums:?} < {lim:.2}"
+                        ));
+                    }
+                    if let Some(lim) = pol.max_top_solid_infill_flow_ratio
+                        && mx > lim + 1e-6
+                    {
+                        push_unique_fail(format!(
+                            "{clbl}: top_solid_infill_flow_ratio={nums:?} > {lim:.2}"
+                        ));
+                    }
+                }
+            }
+            if pol.enforce_anti_buildup_budget {
+                if let Some(isp_raw) = cm.get("internal_solid_infill_pattern")
+                    && !isp_raw.trim().is_empty()
+                {
+                    let ispl = isp_raw.trim().to_ascii_lowercase();
+                    if !matches!(
+                        ispl.as_str(),
+                        "monotonic"
+                            | "monotonicline"
+                            | "zig-zag"
+                            | "concentric"
+                            | "alignedrectilinear"
+                    ) {
+                        push_unique_fail(format!(
+                            "NOZ-01: {clbl} internal_solid_infill_pattern={isp_raw:?} 属于禁止的交叉/起脊实心填充 (请设为 'monotonic')"
+                        ));
+                    }
+                }
+                if let Some(raw_bsf) = cm.get("bottom_solid_infill_flow_ratio") {
+                    let vals: Vec<Option<f64>> = raw_bsf.split(',').map(parse_float_str).collect();
+                    if vals.is_empty() || vals.iter().any(Option::is_none) {
+                        push_unique_fail(format!(
+                            "NOZ-02: {clbl}: bottom_solid_infill_flow_ratio={raw_bsf:?} 非法"
+                        ));
+                    } else {
+                        let nums: Vec<f64> = vals.into_iter().flatten().collect();
+                        let mn = nums.iter().copied().fold(f64::INFINITY, f64::min);
+                        let mx = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        if mn < 0.92 - 1e-6 || mx > 1.05 + 1e-6 {
+                            push_unique_fail(format!(
+                                "NOZ-02: {clbl}: bottom_solid_infill_flow_ratio={nums:?} 越出 [0.92, 1.05]"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        surface_finish_audited_oids.insert(oid);
+
+        // ---- Domain 5: Chord Pulling / Overhang / Bridge (CHD-01..05 + BRG) across ALL carriers ----
+        for (clbl, cm, _r_lh, _is_lcr) in &carriers {
+            if (pol.forbid_outer_first_wall_sequence || pol.enforce_anti_chord_pulling)
+                && cm
+                    .get("wall_sequence")
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("outer wall/inner wall"))
+            {
+                push_unique_fail(format!(
+                    "CHD-01: {clbl} wall_sequence='outer wall/inner wall' 禁止"
+                ));
+            }
+            if (pol.forbid_precise_outer_wall || pol.enforce_anti_chord_pulling)
+                && cm
+                    .get("precise_outer_wall")
+                    .is_some_and(|s| is_true_flag_str(s))
+            {
+                push_unique_fail(format!("CHD-01: {clbl} 偷开 precise_outer_wall='1' 禁止"));
+            }
+            if (pol.forbid_double_elephant_foot || pol.enforce_anti_chord_pulling)
+                && let Some(pefc) = cm
+                    .get("elefant_foot_compensation")
+                    .and_then(|s| parse_float_str(s))
+                && pefc > 1e-6
+            {
+                push_unique_fail(format!(
+                    "CHD-02: {clbl} elefant_foot_compensation={pefc} mm > 0 禁止"
+                ));
+            }
+            if pol.require_detect_overhang_wall
+                && cm
+                    .get("detect_overhang_wall")
+                    .is_some_and(|s| !is_true_flag_str(s))
+            {
+                push_unique_fail(format!("OHC-01: {clbl} 偷关 detect_overhang_wall='0'"));
+            }
+            if pol.forbid_thick_bridges
+                && cm.get("thick_bridges").is_some_and(|s| is_true_flag_str(s))
+            {
+                push_unique_fail(format!("{clbl} 偷开 thick_bridges='1' (禁厚桥门禁拦截)"));
+            }
+        }
+        chord_overhang_audited_oids.insert(oid);
+
+        // ---- Domain 6: VLH carrier integrity & effective layer_height sanity ----
+        for (clbl, cm, _r_lh, _is_lcr) in &carriers {
+            if let Some(raw_lh) = cm.get("layer_height")
+                && parse_float_str(raw_lh).is_none_or(|v| v <= 0.0)
+            {
+                push_unique_fail(format!("VLH-01: {clbl} layer_height={raw_lh:?} 非法"));
+            }
+        }
+        vlh_audited_oids.insert(oid);
+    }
+
+    let global_tp_inv = ps
+        .get("top_surface_pattern")
+        .map(value_to_trimmed_string)
+        .unwrap_or_default();
+    let global_bp_inv = ps
+        .get("bottom_surface_pattern")
+        .map(value_to_trimmed_string)
+        .unwrap_or_default();
+    let global_tow_inv = ps
+        .get("top_one_wall_type")
+        .map(value_to_trimmed_string)
+        .unwrap_or_default();
+    let base_walls_inv = parse_float_val(ps.get("wall_loops"))
+        .unwrap_or(3.0)
+        .round()
+        .max(1.0) as usize;
+
+    // ---- Domain 14: Per-Object Heat-Set Insert Screw-Hole Audit (HSI-01..06) ----
+    // Provenance-sealed `mode="none"` skips 3D mesh bore scan in O(1); declared `heatset`/`clearance_only`
+    // and ALL undeclared objects run compiled-Rust concave cylindrical bore extraction + BVH boss wall audit.
+    let declared_fasteners: Vec<DeclaredFastenerObject> =
+        match parse_declared_fasteners(ctx.fasteners_raw.as_ref()) {
+            Ok(v) => v,
+            Err(err) => {
+                if pol.enforce_heatset_insert_audit {
+                    let msg = format!("PRV-06: {err}");
+                    if !failures.contains(&msg) {
+                        failures.push(msg);
+                    }
+                }
+                Vec::new()
+            }
+        };
+    let mut heatset_inputs: Vec<HeatsetObjectInput<'_>> = Vec::new();
+    for (&oid, om) in &ctx.model_settings.objects {
+        if om.is_modifier_only {
+            continue;
+        }
+        let pid_i32 = ctx
+            .model_settings
+            .object_to_plate
+            .get(&oid)
+            .copied()
+            .unwrap_or(1) as i32;
+        let bidx_opt = oid_to_bidx.get(&oid).copied();
+        let mut eff_wl = om
+            .own_meta
+            .get("wall_loops")
+            .and_then(|s| parse_float_str(s))
+            .map(|v| v.round().max(1.0) as usize)
+            .unwrap_or(base_walls_inv);
+        for part in &om.parts {
+            if let Some(w_p) = part
+                .meta
+                .get("wall_loops")
+                .and_then(|s| parse_float_str(s))
+                .map(|v| v.round().max(1.0) as usize)
+            {
+                eff_wl = eff_wl.min(w_p);
+            }
+        }
+        let mut lcr_wl: Vec<(f64, f64, usize)> = Vec::new();
+        if let Some(bidx) = bidx_opt
+            && let Some(rlist) = ctx.layer_config_ranges.get(&bidx)
+        {
+            for r in rlist {
+                if let Some(w_r) = r
+                    .options
+                    .get("wall_loops")
+                    .and_then(|s| parse_float_str(s))
+                    .map(|v| v.round().max(1.0) as usize)
+                {
+                    lcr_wl.push((r.min_z, r.max_z, w_r));
+                }
+            }
+        }
+        let decl_match = declared_fasteners.iter().find(|d| {
+            (d.object_id != 0 && d.object_id == oid)
+                || (d.object_index != 0 && bidx_opt == Some(d.object_index))
+                || (!d.object_name.is_empty()
+                    && d.object_name == om.name
+                    && (d.plate_id == 0 || d.plate_id as i32 == pid_i32))
+        });
+        heatset_inputs.push(HeatsetObjectInput {
+            object_id: oid,
+            build_idx: bidx_opt,
+            plate_id: pid_i32,
+            object_name: om.name.clone(),
+            mesh: ctx.object_bed_meshes.get(&oid),
+            effective_wall_loops: eff_wl,
+            lcr_min_wall_loops: lcr_wl,
+            declared: decl_match,
+        });
+    }
+    let heatset_rep = audit_all_objects_heatset_holes(
+        &heatset_inputs,
+        six_rep.fasteners_sealed,
+        pol.enforce_heatset_insert_audit,
+    );
+    for hf in &heatset_rep.failures {
+        if !failures.contains(hf) {
+            failures.push(hf.clone());
+        }
+    }
+    for hw in &heatset_rep.warnings {
+        if !ambient_warnings.contains(hw) {
+            ambient_warnings.push(hw.clone());
+        }
+    }
+
+    let mut plates_inventory: Vec<PlateAuditSummary> = Vec::new();
+    let mut mapped_oids: BTreeSet<i64> = BTreeSet::new();
+    let mut audited_object_count: usize = 0;
+
+    for (&pid_i64, pinfo) in &ctx.model_settings.plates {
+        let pid_i32 = pid_i64 as i32;
+        let mut p_objs: Vec<ObjectAuditSummary> = Vec::new();
+        let mut seen_on_plate: BTreeSet<i64> = BTreeSet::new();
+        for &(oid, _inst) in &pinfo.object_instances {
+            if !seen_on_plate.insert(oid) {
+                continue;
+            }
+            mapped_oids.insert(oid);
+            let om_opt = ctx.model_settings.objects.get(&oid);
+            let oname = om_opt
+                .map(|o| o.name.clone())
+                .unwrap_or_else(|| format!("object_{oid}"));
+            let extruders: Vec<usize> = om_opt
+                .map(|o| o.extruders.iter().copied().collect())
+                .unwrap_or_default();
+            let ometa = om_opt.map(|o| &o.own_meta);
+            let wl = ometa
+                .and_then(|m| m.get("wall_loops"))
+                .and_then(|s| parse_float_str(s))
+                .map(|v| v.round().max(1.0) as usize)
+                .unwrap_or(base_walls_inv);
+            let eff_tp = ometa
+                .and_then(|m| m.get("top_surface_pattern"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| global_tp_inv.clone());
+            let eff_bp = ometa
+                .and_then(|m| m.get("bottom_surface_pattern"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| global_bp_inv.clone());
+            let eff_tow = ometa
+                .and_then(|m| m.get("top_one_wall_type"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| global_tow_inv.clone());
+            let part_count = om_opt.map(|o| o.parts.len()).unwrap_or(0);
+            let lcr_range_count = oid_to_lcr_count.get(&oid).copied().unwrap_or(0);
+            let mesh_verified = ctx
+                .object_world_meshes
+                .get(&oid)
+                .is_some_and(|m| !m.tris.is_empty())
+                && ctx
+                    .object_bed_meshes
+                    .get(&oid)
+                    .is_some_and(|m| !m.tris.is_empty());
+            let lcr_binding_verified =
+                build_oids_set.contains(&oid) && !lcr_binding_bad_oids.contains(&oid);
+            let vlh_audited = vlh_audited_oids.contains(&oid);
+            let strength_audited = strength_audited_oids.contains(&oid);
+            let seam_scarf_audited = seam_scarf_audited_oids.contains(&oid);
+            let anti_stringing_audited = anti_stringing_audited_oids.contains(&oid);
+            let surface_finish_audited = surface_finish_audited_oids.contains(&oid);
+            let chord_overhang_audited = chord_overhang_audited_oids.contains(&oid);
+            let six_pillars_audited = six_rep.audited_object_ids.contains(&oid);
+            let panoramic_audited =
+                !pol.enforce_panoramic_gates || pano_audited_oids.contains(&oid);
+            let tsp_budget = tsp_opt
+                .as_ref()
+                .and_then(|t| t.object_budgets_by_id.get(&oid));
+            let bsp_budget = bsp_opt
+                .as_ref()
+                .and_then(|b| b.object_budgets_by_id.get(&oid));
+            let tsp_audited = tsp_budget.is_some();
+            let bsp_audited = bsp_budget.is_some();
+            let irn_audited =
+                !pol.enforce_top_surface_pattern_tree || irn_audited_oids.contains(&oid);
+            let heatset_res = heatset_rep.per_object.get(&oid);
+            let heatset_inserts_audited = heatset_rep.audited_object_ids.contains(&oid);
+            let is_mod_only = om_opt.is_some_and(|o| o.is_modifier_only);
+
+            let six_pillars_active = pol.enforce_warping_thermal_shock
+                || pol.enforce_tipping_stability
+                || pol.enforce_min_layer_time_cooling
+                || pol.enforce_plate_layout_safety
+                || pol.forbid_single_color_prime_tower
+                || pol.enforce_dimensional_precision
+                || pol.enforce_cf_hardened_nozzle
+                || pol.enforce_provenance_integrity
+                || pol.enforce_safe_speed_bounds
+                || pol.forbid_bridge_speedup
+                || pol.enforce_overhang_cooling_coupling
+                || pol.require_detect_overhang_wall
+                || pol.enforce_top_surface_pattern_tree
+                || pol.enforce_interlayer_adhesion_window
+                || pol.enforce_delamination_safety;
+            let mut domain_checks: Vec<(&str, bool)> = vec![
+                ("mesh", mesh_verified),
+                ("lcr_binding", lcr_binding_verified),
+                ("vlh", vlh_audited),
+                ("strength", strength_audited),
+                ("seam_scarf", seam_scarf_audited),
+                ("anti_stringing", anti_stringing_audited),
+                ("surface_finish", surface_finish_audited),
+                ("chord_overhang", chord_overhang_audited),
+                ("heatset_inserts", heatset_inserts_audited),
+            ];
+            if six_pillars_active {
+                domain_checks.push(("six_pillars", six_pillars_audited));
+            }
+            if pol.enforce_panoramic_gates {
+                domain_checks.push(("panoramic", panoramic_audited));
+            }
+            if pol.enforce_top_surface_pattern_tree {
+                domain_checks.push(("tsp", tsp_audited));
+                domain_checks.push(("bsp", bsp_audited));
+                domain_checks.push(("irn", irn_audited));
+            }
+            let rule_domains_total = domain_checks.len();
+            let missing_domains: Vec<String> = if is_mod_only {
+                Vec::new()
+            } else {
+                domain_checks
+                    .iter()
+                    .filter(|(_, ok)| !*ok)
+                    .map(|(k, _)| (*k).to_string())
+                    .collect()
+            };
+            let rule_domains_checked = rule_domains_total.saturating_sub(missing_domains.len());
+            let fully_audited = is_mod_only || missing_domains.is_empty();
+            if fully_audited {
+                audited_object_count += 1;
+            } else {
+                let msg = format!(
+                    "ENUM-01: plate={pid_i32} object_id={oid} ({oname:?}) 未完成全规则域 100% 穷举扫描 ({rule_domains_checked}/{rule_domains_total}, 缺失域={missing_domains:?})"
+                );
+                if !failures.contains(&msg) {
+                    failures.push(msg);
+                }
+            }
+            p_objs.push(ObjectAuditSummary {
+                plate_id: pid_i32,
+                object_id: oid,
+                name: oname,
+                extruders,
+                wall_loops: wl,
+                top_region_class: tsp_budget
+                    .map(|b| b.region_class.clone())
+                    .unwrap_or_else(|| "N/A".into()),
+                bottom_region_class: bsp_budget
+                    .map(|b| b.region_class.clone())
+                    .unwrap_or_else(|| "N/A".into()),
+                effective_top_surface_pattern: eff_tp,
+                effective_bottom_surface_pattern: eff_bp,
+                effective_top_one_wall_type: eff_tow,
+                part_count,
+                lcr_range_count,
+                mesh_verified,
+                lcr_binding_verified,
+                vlh_audited,
+                strength_audited,
+                seam_scarf_audited,
+                anti_stringing_audited,
+                surface_finish_audited,
+                chord_overhang_audited,
+                six_pillars_audited,
+                panoramic_audited,
+                tsp_audited,
+                bsp_audited,
+                irn_audited,
+                heatset_inserts_audited,
+                heatset_audit_mode: heatset_res
+                    .map(|r| r.audit_mode.clone())
+                    .unwrap_or_else(|| "skipped_modifier".into()),
+                heatset_bores_found: heatset_res.map(|r| r.heatset_bores_found).unwrap_or(0),
+                heatset_self_tapping_suspects: heatset_res
+                    .map(|r| r.self_tapping_suspects)
+                    .unwrap_or(0),
+                heatset_min_boss_wall_mm: heatset_res.and_then(|r| r.min_boss_wall_mm),
+                rule_domains_checked,
+                rule_domains_total,
+                missing_domains,
+            });
+        }
+        if p_objs.is_empty() {
+            let msg = format!("ENUM-01: plate={pid_i32} 为空盘 (0 个对象)");
+            if !failures.contains(&msg) {
+                failures.push(msg);
+            }
+        }
+        plates_inventory.push(PlateAuditSummary {
+            plate_id: pid_i32,
+            title: pinfo.title.clone(),
+            object_count: p_objs.len(),
+            objects: p_objs,
+        });
+    }
+    let total_object_count = ctx.model_settings.objects.len();
+    for (&oid, om) in &ctx.model_settings.objects {
+        if !mapped_oids.contains(&oid) && !om.is_modifier_only {
+            let msg = format!(
+                "ENUM-01: object_id={oid} ({:?}) 未绑定到任何 <plate> 分盘, 存在漏审对象风险",
+                om.name
+            );
+            if !failures.contains(&msg) {
+                failures.push(msg);
+            }
+        }
+    }
+    if plates_inventory.is_empty() && total_object_count > 0 {
+        let msg = format!(
+            "ENUM-01: 3MF 含 {total_object_count} 个对象但 model_settings.config 未声明任何 <plate>"
+        );
+        if !failures.contains(&msg) {
+            failures.push(msg);
+        }
+    }
+    let plate_count_inv = plates_inventory.len();
 
     // Panoramic 3MF v2 static gates
     if let Some(pano_t1) = pano_opt {
@@ -7801,6 +9243,10 @@ pub fn audit_bambu_3mf_static_bytes(
         archive_path: archive_path.to_path_buf(),
         plate_ids,
         plate_titles,
+        plate_count: plate_count_inv,
+        total_object_count,
+        audited_object_count,
+        plates_inventory,
         object_names,
         wall_generator,
         brim_type,

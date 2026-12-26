@@ -371,6 +371,7 @@ pub struct GcodeGeometryAuditPolicy {
     pub mid_air_support_margin_mm: f64,
     pub mid_air_min_segment_mm: f64,
     pub max_unhopped_outer_wall_crossings: Option<usize>,
+    pub max_unhopped_solid_surface_scrapes: Option<usize>,
     pub z_hop_safe_mm: f64,
     pub min_travel_length_mm: f64,
     pub outer_endpoint_clearance_mm: f64,
@@ -404,6 +405,7 @@ impl Default for GcodeGeometryAuditPolicy {
             mid_air_support_margin_mm: 1.00,
             mid_air_min_segment_mm: 0.50,
             max_unhopped_outer_wall_crossings: None,
+            max_unhopped_solid_surface_scrapes: None,
             z_hop_safe_mm: 0.15,
             min_travel_length_mm: 2.0,
             outer_endpoint_clearance_mm: 0.35,
@@ -446,6 +448,10 @@ pub struct GcodeGeometryReport {
     pub mid_air_samples: Vec<MidAirSegment>,
     pub total_travel_mm: f64,
     pub unhopped_outer_wall_crossings: usize,
+    #[serde(default)]
+    pub unhopped_solid_surface_scrapes: usize,
+    #[serde(default)]
+    pub unhopped_solid_scrape_length_mm: f64,
     pub unhopped_long_travel_count: usize,
     pub failures: Vec<String>,
     pub passed: bool,
@@ -485,8 +491,10 @@ pub fn analyze_gcode_geometry(
     compute_travel_crossings: Option<bool>,
 ) -> GcodeGeometryReport {
     let run_mid_air = compute_mid_air.unwrap_or(pol.forbid_mid_air_extrusion);
-    let run_travel =
-        compute_travel_crossings.unwrap_or(pol.max_unhopped_outer_wall_crossings.is_some());
+    let run_travel = compute_travel_crossings.unwrap_or(
+        pol.max_unhopped_outer_wall_crossings.is_some()
+            || pol.max_unhopped_solid_surface_scrapes.is_some(),
+    );
 
     let grid_res = pol.mid_air_grid_res_mm.max(0.05);
     let inv_res = 1.0 / grid_res;
@@ -541,9 +549,13 @@ pub fn analyze_gcode_geometry(
     let mut mid_air_e_total = 0.0_f64;
 
     let mut outer_seg_index = SpatialSegIndex::new(4.0);
+    let mut solid_seg_index = SpatialSegIndex::new(4.0);
     let mut total_travel_mm = 0.0_f64;
     let mut unhopped_crossings: usize = 0;
+    let mut unhopped_solid_scrapes: usize = 0;
+    let mut unhopped_solid_scrape_len: f64 = 0.0;
     let mut unhopped_long_travels: usize = 0;
+    let solid_ep_clear_sq = 1.0_f64; // 1.0 mm endpoint wipe clearance on same-layer solid beads
 
     let mut qualifying_ow_loops: usize = 0;
     let mut scarf_active_ow_loops: usize = 0;
@@ -1028,6 +1040,7 @@ pub fn analyze_gcode_geometry(
             }
             if run_travel {
                 outer_seg_index.clear();
+                solid_seg_index.clear();
             }
         };
     }
@@ -1371,6 +1384,23 @@ pub fn analyze_gcode_geometry(
                         | "top surface"
                         | "bridge"
                 ) {
+                    if run_travel && cur_feat_low != "bridge" {
+                        if g_byte == b'0' || g_byte == b'1' {
+                            solid_seg_index.push(x, y, nx, ny);
+                        } else {
+                            discretize_move_2d(
+                                g_byte,
+                                [x, y],
+                                [nx, ny],
+                                [iv, jv],
+                                1.5,
+                                &mut arc_pts,
+                            );
+                            for w in arc_pts.windows(2) {
+                                solid_seg_index.push(w[0].0, w[0].1, w[1].0, w[1].1);
+                            }
+                        }
+                    }
                     discretize_move_2d(
                         g_byte,
                         [x, y],
@@ -1477,10 +1507,25 @@ pub fn analyze_gcode_geometry(
                     } else {
                         0.0
                     };
-                    if z_hop_amt < pol.z_hop_safe_mm - 1e-6 {
+                    // Bambu Studio `Slope Lift` emits a single diagonal Z-hop climb
+                    // (`G1 X.. Y.. Z(layer_z + z_hop) F60000`, default 3° slope -> tan(3°)≈0.0524)
+                    // immediately after retract+wipe. Recognize active ascending Slope Lift ramps
+                    // (slope >= 2.0° -> tan(2°)≈0.0349, reaching >= z_hop_safe_mm above cur_layer_z)
+                    // as hopped while still strictly catching flat travels, under-hopped lifts,
+                    // ultra-shallow bed drags, and sloped descents.
+                    let dz_up = nz - zc;
+                    let is_slope_lift_ramp = cur_layer_z > 0.0
+                        && (nz - cur_layer_z) >= pol.z_hop_safe_mm - 1e-6
+                        && dz_up >= pol.z_hop_safe_mm - 1e-6
+                        && (dz_up / ds_xy) >= 0.0349;
+                    if z_hop_amt < pol.z_hop_safe_mm - 1e-6 && !is_slope_lift_ramp {
                         unhopped_long_travels += 1;
                         if outer_seg_index.any_strictly_crosses(x, y, nx, ny, ep_clear_sq) {
                             unhopped_crossings += 1;
+                        }
+                        if solid_seg_index.any_strictly_crosses(x, y, nx, ny, solid_ep_clear_sq) {
+                            unhopped_solid_scrapes += 1;
+                            unhopped_solid_scrape_len += ds_xy;
                         }
                     }
                 }
@@ -1804,6 +1849,14 @@ pub fn analyze_gcode_geometry(
             pol.z_hop_safe_mm
         ));
     }
+    if let Some(max_scrape) = pol.max_unhopped_solid_surface_scrapes
+        && unhopped_solid_scrapes > max_scrape
+    {
+        failures.push(format!(
+            "NOZ-03: 盘 {plate_id}: 检出 {unhopped_solid_scrapes} 次未抬升 Z-hop (< {:.2} mm) 贴面空移横刮同层已打印实心面/内墙 (累计刮擦距离 {unhopped_solid_scrape_len:.1} mm, 允许 <= {max_scrape}), 粘性熔料极易刮起积聚在热端喷嘴上, 请检查 Slope Lift Z-hop / retraction_minimum_travel / retract_lift_below",
+            pol.z_hop_safe_mm
+        ));
+    }
     if let Some(min_sc_pct) = pol.min_scarf_active_outer_loop_pct {
         if pol.use_corner_aware_scarf_denominator {
             if scarf_required_ow_loops > 0 && scarf_required_active_pct < min_sc_pct - 1e-6 {
@@ -1904,6 +1957,8 @@ pub fn analyze_gcode_geometry(
         mid_air_samples,
         total_travel_mm: round_ndigits(total_travel_mm, 100.0),
         unhopped_outer_wall_crossings: unhopped_crossings,
+        unhopped_solid_surface_scrapes: unhopped_solid_scrapes,
+        unhopped_solid_scrape_length_mm: round_ndigits(unhopped_solid_scrape_len, 100.0),
         unhopped_long_travel_count: unhopped_long_travels,
         failures,
         passed,

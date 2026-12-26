@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
@@ -24,7 +25,30 @@ use crate::gcode::runner::BambuConfigRoundtripReport;
 use crate::physics::ambient::AmbientEnvironment;
 use crate::rules::profiles::BambuAuditPolicy;
 
-pub const SLICE_CACHE_VERSION: &str = "m3f-slice-cache-v1";
+pub const SLICE_CACHE_VERSION: &str = "m3f-slice-cache-v2-full-object-audit";
+
+static M3F_BIN_FINGERPRINT: OnceLock<String> = OnceLock::new();
+
+fn current_m3f_binary_fingerprint() -> &'static str {
+    M3F_BIN_FINGERPRINT
+        .get_or_init(|| {
+            if let Ok(exe) = std::env::current_exe()
+                && let Ok(bytes) = fs::read(&exe)
+            {
+                let mut h = Sha256::new();
+                h.update(&bytes);
+                let d = h.finalize();
+                let mut hex = String::with_capacity(16);
+                for b in &d[..8] {
+                    use std::fmt::Write;
+                    let _ = write!(&mut hex, "{b:02x}");
+                }
+                return hex;
+            }
+            env!("CARGO_PKG_VERSION").to_string()
+        })
+        .as_str()
+}
 
 static SAVE_SWEEP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -269,6 +293,8 @@ pub fn compute_all_plate_slice_cache_keys_with_identity(
     {
         let mut h = Sha256::new();
         h.update(SLICE_CACHE_VERSION.as_bytes());
+        h.update(b"|m3f=");
+        h.update(current_m3f_binary_fingerprint().as_bytes());
         h.update(
             format!(
                 "|{slicer_identity}|pid={plate_id}|rt={}",

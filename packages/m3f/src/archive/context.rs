@@ -16,6 +16,7 @@ use crate::archive::zip::{HARD_MAX_UNCOMPRESSED_BYTES, ZipArchive, ZipReadLimits
 
 pub const PROVENANCE_ZIP_PATH: &str = "Metadata/hardware_kit_provenance.json";
 pub const THREAD_BANDS_CONFIG_ZIP_PATH: &str = "Metadata/hardware_kit_thread_bands.config";
+pub const FASTENERS_CONFIG_ZIP_PATH: &str = "Metadata/hardware_kit_fasteners.config";
 
 #[derive(Debug, Clone)]
 pub struct ModelPartMeta {
@@ -93,6 +94,8 @@ pub struct ThreeMFArchiveContext {
     pub provenance_parse_error: Option<String>,
     pub thread_bands_raw: Option<Value>,
     pub thread_bands_parse_error: Option<String>,
+    pub fasteners_raw: Option<Value>,
+    pub fasteners_parse_error: Option<String>,
     pub lcr_parse_error: Option<String>,
     pub member_sha256: BTreeMap<String, String>,
     pub parsed_models: BTreeMap<String, ParsedModelMeshes>,
@@ -572,6 +575,20 @@ impl ThreeMFArchiveContext {
             }
         }
 
+        let mut fasteners_raw = None;
+        let mut fasteners_parse_error = None;
+        if let Some(b) = bundle.member_bytes.get(FASTENERS_CONFIG_ZIP_PATH) {
+            bundle
+                .member_sha256
+                .entry(FASTENERS_CONFIG_ZIP_PATH.to_string())
+                .or_insert_with(|| sha256_hex(b));
+            match serde_json::from_slice::<Value>(b).map_err(|e| e.to_string()) {
+                Ok(v) if v.is_object() => fasteners_raw = Some(v),
+                Ok(_) => fasteners_parse_error = Some("JSON 非对象".to_string()),
+                Err(e) => fasteners_parse_error = Some(e),
+            }
+        }
+
         for name in &member_names {
             if name.starts_with("Metadata/")
                 && name.ends_with(".config")
@@ -648,6 +665,8 @@ impl ThreeMFArchiveContext {
             provenance_parse_error,
             thread_bands_raw,
             thread_bands_parse_error,
+            fasteners_raw,
+            fasteners_parse_error,
             lcr_parse_error,
             member_sha256: bundle.member_sha256,
             parsed_models,
@@ -802,6 +821,21 @@ impl ThreeMFArchiveContext {
                 Err(e) => thread_bands_parse_error = Some(e),
             }
         }
+        let mut fasteners_raw = None;
+        let mut fasteners_parse_error = None;
+        if member_names.contains(FASTENERS_CONFIG_ZIP_PATH) {
+            match zip
+                .read_entry(FASTENERS_CONFIG_ZIP_PATH, 4 * 1024 * 1024)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    member_sha256.insert(FASTENERS_CONFIG_ZIP_PATH.to_string(), sha256_hex(&b));
+                    serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())
+                }) {
+                Ok(v) if v.is_object() => fasteners_raw = Some(v),
+                Ok(_) => fasteners_parse_error = Some("JSON 非对象".to_string()),
+                Err(e) => fasteners_parse_error = Some(e),
+            }
+        }
         // Hash any remaining Metadata/*.config files (e.g. slice_info.config, cut_information.config, etc.)
         for name in &member_names {
             if name.starts_with("Metadata/")
@@ -878,6 +912,8 @@ impl ThreeMFArchiveContext {
             provenance_parse_error,
             thread_bands_raw,
             thread_bands_parse_error,
+            fasteners_raw,
+            fasteners_parse_error,
             lcr_parse_error,
             member_sha256,
             parsed_models,

@@ -3946,3 +3946,625 @@ fn doctor_detects_headless_container_slicer_backend_and_fails_closed_when_missin
     assert_eq!(mj["slicer"]["backend"], "none");
     assert_eq!(mj["slicer"]["source"], "container_not_found");
 }
+
+#[test]
+fn exhaustive_100pct_per_object_coverage_multipart_shadowing_vlh_020_016_and_ast08() {
+    use flate2::Compression;
+    use flate2::write::DeflateEncoder;
+    use m3f::archive::{ZipArchive, ZipReadLimits};
+    use m3f::gcode::analyze::{AnalyzeGcodeInput, analyze_gcode_text};
+    use m3f::physics::vlh_smoothing::{VlhSmoothingParams, VlhTargetBand, solve_vlh_smooth_curve};
+    use m3f::rules::bambu_audit::audit_bambu_3mf_static_bytes;
+    use m3f::rules::profiles::make_universal_preflight_policy;
+    use std::io::Write;
+
+    // 1. Solver: unlocked interior 0.20 <-> 0.16 mm MUST insert 0.18 mm smoothing band (>= 2 layers)
+    let mut vp = VlhSmoothingParams::defaults_for("bambu_petg_cf", 0.40, 88.5);
+    vp.bands.push(VlhTargetBand {
+        min_z_mm: 59.60,
+        max_z_mm: 70.40,
+        target_layer_height_mm: 0.16,
+        locked: false,
+        label: "thread_band".into(),
+    });
+    let vrep = solve_vlh_smooth_curve(&vp).unwrap();
+    let hs: Vec<f64> = vrep.bands.iter().map(|b| b.layer_height_mm).collect();
+    assert!(
+        hs.iter().any(|&h| (h - 0.18).abs() < 0.005),
+        "unlocked 0.20<->0.16 MUST insert 0.18 mm transition band, got {hs:?}"
+    );
+    for b in &vrep.bands {
+        if b.is_transition {
+            assert!(
+                (b.max_z_mm - b.min_z_mm) >= 2.0 * b.layer_height_mm - 0.01,
+                "transition band [{}, {}] @ H={} too thin for >=2 layers",
+                b.min_z_mm,
+                b.max_z_mm,
+                b.layer_height_mm
+            );
+        }
+    }
+
+    // Build a clean baseline 3MF via `m3f build` using existing unit_box.step fixture
+    let td = tempfile::tempdir().unwrap();
+    let home = td.path();
+    let step_fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("unit_box.step");
+    let manifest_path = home.join("base_manifest.json");
+    let manifest = serde_json::json!({
+        "title": "enum-cov-test",
+        "material": "PETG-CF",
+        "parts": [{
+            "path": step_fixture.to_string_lossy(),
+            "name": "cov_box",
+            "layer_ranges": [
+                { "min_z": 4.0, "max_z": 12.0, "options": { "layer_height": "0.16" } }
+            ]
+        }]
+    });
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let out_3mf = home.join("base.3mf");
+    let (rc_b, out_b, err_b) = run_m3f_isolated(
+        &[
+            "build",
+            "--manifest",
+            &manifest_path.to_string_lossy(),
+            "--printer",
+            "bambu_p2s",
+            "--hotend",
+            "bambu_tungsten_carbide_04",
+            "--plate",
+            "engineering_plate",
+            "-o",
+            &out_3mf.to_string_lossy(),
+            "--json",
+        ],
+        home,
+        &[],
+    );
+    assert_eq!(rc_b, 0, "baseline build failed: {err_b} {out_b}");
+    let base_bytes = std::fs::read(&out_3mf).unwrap();
+    let mut pol = make_universal_preflight_policy(false, false, true, false);
+    pol.forbid_support = true;
+
+    let rep_ok =
+        audit_bambu_3mf_static_bytes(&out_3mf, &base_bytes, &pol, None, "slide", Some("enclosed"))
+            .unwrap();
+    assert!(rep_ok.passed, "baseline should pass: {:?}", rep_ok.failures);
+    assert_eq!(rep_ok.plate_count, 1);
+    assert_eq!(rep_ok.total_object_count, 1);
+    assert_eq!(rep_ok.audited_object_count, 1);
+    let obj0 = &rep_ok.plates_inventory[0].objects[0];
+    assert!(obj0.missing_domains.is_empty());
+    assert_eq!(obj0.rule_domains_checked, obj0.rule_domains_total);
+    assert!(
+        obj0.rule_domains_total >= 10,
+        "expected >= 10 rule domains tracked per object, got {}",
+        obj0.rule_domains_total
+    );
+    assert!(
+        obj0.vlh_audited
+            && obj0.strength_audited
+            && obj0.six_pillars_audited
+            && obj0.panoramic_audited
+            && obj0.irn_audited
+    );
+
+    // Helper to patch zip entries in memory using m3f's ZipArchive + flate2
+    let patch_zip = |raw: &[u8], edits: &[(&str, String)]| -> Vec<u8> {
+        let zin = ZipArchive::from_bytes(raw.to_vec(), &ZipReadLimits::default()).unwrap();
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        let mut count = 0u16;
+        let mut names: Vec<String> = zin.entries().keys().cloned().collect();
+        for (k, _) in edits {
+            if !names.iter().any(|n| n == k) {
+                names.push((*k).to_string());
+            }
+        }
+        for name in &names {
+            let data = if let Some((_, repl)) = edits.iter().find(|(k, _)| *k == name.as_str()) {
+                repl.as_bytes().to_vec()
+            } else {
+                zin.read_entry(name, 32 * 1024 * 1024).unwrap()
+            };
+            let off = out.len() as u32;
+            let crc = crc32fast::hash(&data);
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(&data).unwrap();
+            let comp = enc.finish().unwrap();
+            let nb = name.as_bytes();
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&8u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(nb);
+            out.extend_from_slice(&comp);
+
+            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&8u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&off.to_le_bytes());
+            cd.extend_from_slice(nb);
+            count += 1;
+        }
+        let cd_off = out.len() as u32;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    };
+
+    // 2. Mutant A: Multi-part <part> shadowing (Part 1 illegal wall_loops=1 + enable_support=1 + wall_sequence='outer wall/inner wall',
+    //    shadowed by Part 2 with legal values!). MUST fail STR-01, forbid_support, CHD-01!
+    let zin0 = ZipArchive::from_bytes(base_bytes.clone(), &ZipReadLimits::default()).unwrap();
+    let ms_str = String::from_utf8(
+        zin0.read_entry("Metadata/model_settings.config", 4 * 1024 * 1024)
+            .unwrap(),
+    )
+    .unwrap();
+    let bad_parts_xml = ms_str.replace(
+        "</part>",
+        concat!(
+            "  <metadata key=\"wall_loops\" value=\"1\"/>\n",
+            "  <metadata key=\"enable_support\" value=\"1\"/>\n",
+            "  <metadata key=\"wall_sequence\" value=\"outer wall/inner wall\"/>\n",
+            "</part>\n",
+            "<part id=\"99\" subtype=\"normal_part\">\n",
+            "  <metadata key=\"name\" value=\"shadow_part\"/>\n",
+            "  <metadata key=\"wall_loops\" value=\"6\"/>\n",
+            "  <metadata key=\"enable_support\" value=\"0\"/>\n",
+            "  <metadata key=\"wall_sequence\" value=\"inner-outer-inner wall\"/>\n",
+            "</part>",
+        ),
+    );
+    let raw_part_shadow = patch_zip(
+        &base_bytes,
+        &[("Metadata/model_settings.config", bad_parts_xml)],
+    );
+    let rep_shadow = audit_bambu_3mf_static_bytes(
+        &out_3mf,
+        &raw_part_shadow,
+        &pol,
+        None,
+        "slide",
+        Some("enclosed"),
+    )
+    .unwrap();
+    let j_shadow = rep_shadow.failures.join("\n");
+    assert!(!rep_shadow.passed, "multi-part shadowing mutant MUST fail");
+    assert!(
+        j_shadow.contains("STR-01"),
+        "expected STR-01 on shadowed part, got:\n{j_shadow}"
+    );
+    assert!(
+        j_shadow.contains("enable_support=1"),
+        "expected forbid_support on shadowed part, got:\n{j_shadow}"
+    );
+    assert!(
+        j_shadow.contains("CHD-01"),
+        "expected CHD-01 on shadowed part, got:\n{j_shadow}"
+    );
+
+    // 3. Mutant B: Duplicate LCR <object id="1"> + unlocked interior 0.20 -> 0.16 jump + 1-layer [0.60..0.80]=0.16 orphan!
+    let bad_lcr_020_016 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<objects>
+  <object id="1">
+    <range min_z="0.60" max_z="0.80">
+      <option opt_key="extruder">0</option>
+      <option opt_key="layer_height">0.16</option>
+    </range>
+    <range min_z="10.00" max_z="16.00">
+      <option opt_key="extruder">0</option>
+      <option opt_key="layer_height">0.16</option>
+    </range>
+  </object>
+  <object id="1">
+    <range min_z="17.00" max_z="18.00">
+      <option opt_key="extruder">0</option>
+      <option opt_key="layer_height">0.20</option>
+    </range>
+  </object>
+</objects>"#
+        .to_string();
+    let raw_lcr_bad = patch_zip(
+        &base_bytes,
+        &[("Metadata/layer_config_ranges.xml", bad_lcr_020_016)],
+    );
+    let rep_lcr = audit_bambu_3mf_static_bytes(
+        &out_3mf,
+        &raw_lcr_bad,
+        &pol,
+        None,
+        "slide",
+        Some("enclosed"),
+    )
+    .unwrap();
+    let j_lcr = rep_lcr.failures.join("\n");
+    assert!(!rep_lcr.passed);
+    assert!(
+        j_lcr.contains("ENUM-02"),
+        "expected ENUM-02 on duplicate LCR id, got:\n{j_lcr}"
+    );
+    assert!(
+        j_lcr.contains("VLH-SMOOTH-01"),
+        "expected VLH-SMOOTH-01 on 0.20->0.16 jump & 1-layer orphan, got:\n{j_lcr}"
+    );
+    assert!(
+        j_lcr.contains("孤立单层"),
+        "expected 1-layer orphan detection, got:\n{j_lcr}"
+    );
+
+    // 4. Mutant C (Stage-2 G-code):
+    //    (a) 0.20 -> 0.16 unsmoothed jump -> VLH-SMOOTH-03
+    //    (b) expected_plate_object_count=2 with only 1 OBJECT_ID in G-code -> ENUM-GC-01
+    //    (c) 12 outer-wall Spiral Lift (G3 Z+0.4 I1.22 J0) moves swinging +1.22 mm outside convex hull -> AST-08
+    let mut gc_bad = String::from("; generated by Bambu Studio\n");
+    for layer in 1..=14 {
+        let z = if layer <= 6 {
+            0.20 * (layer as f64)
+        } else {
+            1.20 + 0.16 * ((layer - 6) as f64)
+        };
+        let lh = if layer <= 6 { 0.20 } else { 0.16 };
+        gc_bad.push_str(&format!(
+            "; CHANGE_LAYER\n; Z_HEIGHT: {z:.2}\n; LAYER_HEIGHT: {lh:.2}\n\
+; start printing object, unique label id: 101\n\
+; FEATURE: Outer wall\n\
+G1 X100 Y100 Z{z:.2} F2400\n\
+G1 X140 Y100 E1.0\n\
+G1 X140 Y140 E1.0\n\
+G1 X100 Y140 E1.0\n\
+G1 X100 Y100 E1.0\n\
+G1 X140 Y120 E0.5\n\
+G1 E-1.0 F2400\n\
+G3 Z{zh:.2} I1.22 J0.0 P1 F60000\n\
+G1 X120 Y120 Z{zh:.2}\n\
+G1 Z{z:.2}\n\
+G1 E1.0 F1800\n\
+; stop printing object, unique label id: 101\n",
+            zh = z + 0.40
+        ));
+    }
+    let mut g_inp = AnalyzeGcodeInput::with_policy(8, &pol);
+    g_inp.plate_material_id = Some("bambu_petg_cf".to_string());
+    g_inp.expected_plate_object_count = 2;
+    let g_rep = analyze_gcode_text(&gc_bad, &g_inp);
+    let gj = g_rep.failures.join("\n");
+    assert!(
+        g_rep.failures.iter().any(|f| f.contains("VLH-SMOOTH-03")),
+        "expected VLH-SMOOTH-03 on 0.20->0.16 G-code jump, got:\n{gj}"
+    );
+    assert!(
+        g_rep.failures.iter().any(|f| f.contains("ENUM-GC-01")),
+        "expected ENUM-GC-01 on missing G-code object, got:\n{gj}"
+    );
+    assert!(
+        g_rep.outer_wall_spiral_overshoot_count >= 12
+            && g_rep.outer_wall_spiral_max_overshoot_mm > 1.0
+            && g_rep.failures.iter().any(|f| f.contains("AST-08")),
+        "expected AST-08 on outer-wall Spiral Lift overshoot (cnt={}, max={}), got:\n{gj}",
+        g_rep.outer_wall_spiral_overshoot_count,
+        g_rep.outer_wall_spiral_max_overshoot_mm
+    );
+
+    // 5. Mutant D (Full-carrier LCR <range> & <part> smuggling across ALL 6 core domains):
+    //    Smuggle violations inside LCR <range> and <part> on Object 1 and assert EVERY ONE is caught!
+    let bad_lcr_smuggle = r#"<?xml version="1.0" encoding="UTF-8"?>
+<objects>
+  <object id="1">
+    <range min_z="2.00" max_z="6.00">
+      <option opt_key="extruder">0</option>
+      <option opt_key="layer_height">0.20</option>
+      <option opt_key="wall_loops">1</option>
+      <option opt_key="sparse_infill_pattern">grid</option>
+      <option opt_key="seam_slope_type">none</option>
+      <option opt_key="seam_slope_steps">4</option>
+      <option opt_key="seam_slope_gap">30%</option>
+      <option opt_key="reduce_infill_retraction">1</option>
+      <option opt_key="z_direction_outwall_speed_continuous">0</option>
+      <option opt_key="wall_sequence">outer wall/inner wall</option>
+      <option opt_key="thick_bridges">1</option>
+      <option opt_key="staggered_inner_seams">1</option>
+    </range>
+  </object>
+</objects>"#
+        .to_string();
+    let raw_smuggle = patch_zip(
+        &base_bytes,
+        &[("Metadata/layer_config_ranges.xml", bad_lcr_smuggle)],
+    );
+    let rep_smuggle = audit_bambu_3mf_static_bytes(
+        &out_3mf,
+        &raw_smuggle,
+        &pol,
+        None,
+        "slide",
+        Some("enclosed"),
+    )
+    .unwrap();
+    let j_sm = rep_smuggle.failures.join("\n");
+    assert!(!rep_smuggle.passed, "LCR full-carrier smuggling MUST fail");
+    for expected_code in [
+        "STR-01",
+        "STR-03",
+        "SC-01",
+        "SC-04",
+        "SC-09b",
+        "AST-04",
+        "SRF-02",
+        "CHD-01",
+        "thick_bridges",
+        "staggered_inner_seams",
+    ] {
+        assert!(
+            j_sm.contains(expected_code),
+            "expected {expected_code} caught inside LCR <range>, got:\n{j_sm}"
+        );
+    }
+
+    // 6. Mutant E (Slope Lift ramp vs true unhopped outer-wall crossing):
+    //    Valid 3° Slope Lift ramp (+0.40 mm over 7.63 mm) must NOT be misclassified as unhopped,
+    //    while flat unhopped travel, under-hopped (+0.10 mm), and ultra-shallow (40 mm) drags MUST be caught.
+    let mut pol_cross = pol.clone();
+    pol_cross.max_unhopped_outer_wall_crossings = Some(0);
+    let make_crossing_gcode = |travel_line: &str| -> String {
+        format!(
+            concat!(
+                "; EXECUTABLE_BLOCK_START\n",
+                "; CHANGE_LAYER\n",
+                "; Z_HEIGHT: 0.40\n",
+                "; LAYER_HEIGHT: 0.20\n",
+                "M83\n",
+                "; FEATURE: Outer wall\n",
+                "; LINE_WIDTH: 0.45\n",
+                "G1 X10.0 Y10.0 Z0.40 F60000\n",
+                "G1 X10.0 Y30.0 Z0.40 E1.0 F2700\n",
+                "G1 X30.0 Y30.0 Z0.40 E1.0 F2700\n",
+                "G1 X30.0 Y10.0 Z0.40 E1.0 F2700\n",
+                "G1 X10.0 Y10.0 Z0.40 E1.0 F2700\n",
+                "; FEATURE: Inner wall\n",
+                "G1 X15.0 Y20.0 Z0.40 F60000\n",
+                "G1 X13.0 Y20.0 Z0.40 E0.1 F4500\n",
+                "G1 E-0.7 F2400\n",
+                "{}\n",
+                "; EXECUTABLE_BLOCK_END\n"
+            ),
+            travel_line
+        )
+    };
+    let g_in = AnalyzeGcodeInput::with_policy(3, &pol_cross);
+    // 6a: Real 3° Slope Lift (+0.40 mm over 7.63 mm crossing X=10 wall) -> 0 unhopped crossings
+    let rep_slope = analyze_gcode_text(&make_crossing_gcode("G1 X5.37 Y20.0 Z0.80 F60000"), &g_in);
+    assert_eq!(
+        rep_slope.unhopped_outer_wall_crossings, 0,
+        "valid 3-deg Slope Lift Z-hop ramp must not be flagged as unhopped"
+    );
+    // 6b: Flat unhopped travel crossing X=10 wall -> 1 unhopped crossing
+    let rep_flat = analyze_gcode_text(&make_crossing_gcode("G1 X5.0 Y20.0 Z0.40 F60000"), &g_in);
+    assert_eq!(
+        rep_flat.unhopped_outer_wall_crossings, 1,
+        "flat unhopped outer-wall crossing must be flagged"
+    );
+    // 6c: Under-hopped ramp (+0.10 mm < 0.15 mm) -> 1 unhopped crossing
+    let rep_low = analyze_gcode_text(&make_crossing_gcode("G1 X5.37 Y20.0 Z0.50 F60000"), &g_in);
+    assert_eq!(
+        rep_low.unhopped_outer_wall_crossings, 1,
+        "under-hopped (<0.15 mm) ramp crossing must be flagged"
+    );
+    // 6d: Ultra-shallow drag (+0.40 mm over 40 mm, slope 0.57 deg < 2.0 deg) -> 1 unhopped crossing
+    let rep_shallow =
+        analyze_gcode_text(&make_crossing_gcode("G1 X-27.0 Y20.0 Z0.80 F60000"), &g_in);
+    assert_eq!(
+        rep_shallow.unhopped_outer_wall_crossings, 1,
+        "ultra-shallow bed-drag crossing must be flagged"
+    );
+
+    // 7. Mutant F (Per-object heat-set insert audit HSI-01..06 + PRV-06 tamper defense + O(1) fast-path):
+    //    Inject `Metadata/hardware_kit_fasteners.config` with `mode="self_tapping"` (HSI-06)
+    //    and `mode="heatset"` with unknown catalog code / missing bores (HSI-01/02) + PRV-06 tamper check!
+    let mut pol_hsi = pol.clone();
+    pol_hsi.enforce_heatset_insert_audit = true;
+    // 7a: Verify every object in the baseline archive reports `heatset_inserts_audited = true` (14/14 domains!)
+    let rep_base_hsi = audit_bambu_3mf_static_bytes(
+        &out_3mf,
+        &base_bytes,
+        &pol_hsi,
+        None,
+        "slide",
+        Some("enclosed"),
+    )
+    .unwrap();
+    for pl in &rep_base_hsi.plates_inventory {
+        for o in &pl.objects {
+            assert!(
+                o.heatset_inserts_audited && o.missing_domains.is_empty(),
+                "expected heatset_inserts_audited=true on every object, got: {o:?}"
+            );
+        }
+    }
+    // 7b: Declaring `mode="self_tapping"` MUST trigger HSI-06!
+    let bad_fasteners_st = serde_json::json!({
+        "schema_version": 1,
+        "objects": [{
+            "object_index": 1,
+            "object_name": "item_1",
+            "plate_id": 1,
+            "mode": "self_tapping"
+        }]
+    })
+    .to_string();
+    let raw_st = patch_zip(
+        &base_bytes,
+        &[("Metadata/hardware_kit_fasteners.config", bad_fasteners_st)],
+    );
+    let rep_st =
+        audit_bambu_3mf_static_bytes(&out_3mf, &raw_st, &pol_hsi, None, "slide", Some("enclosed"))
+            .unwrap();
+    let j_st = rep_st.failures.join("\n");
+    assert!(
+        j_st.contains("HSI-06"),
+        "expected HSI-06 for self_tapping mode, got:\n{j_st}"
+    );
+    // 7c: Declaring `mode="heatset"` with non-catalog code MUST trigger HSI-01!
+    let bad_fasteners_cat = serde_json::json!({
+        "schema_version": 1,
+        "objects": [{
+            "object_index": 1,
+            "object_name": "item_1",
+            "plate_id": 1,
+            "mode": "heatset",
+            "holes": [{"insert_code": "M3*99*99", "count": 2, "mounting": "blind", "axis": "z"}]
+        }]
+    })
+    .to_string();
+    let raw_cat = patch_zip(
+        &base_bytes,
+        &[("Metadata/hardware_kit_fasteners.config", bad_fasteners_cat)],
+    );
+    let rep_cat = audit_bambu_3mf_static_bytes(
+        &out_3mf,
+        &raw_cat,
+        &pol_hsi,
+        None,
+        "slide",
+        Some("enclosed"),
+    )
+    .unwrap();
+    let j_cat = rep_cat.failures.join("\n");
+    assert!(
+        j_cat.contains("HSI-01"),
+        "expected HSI-01 for non-catalog insert code, got:\n{j_cat}"
+    );
+    // 7d: Declaring `mode="heatset"` with real catalog code `M3*4*4` on a solid box (0 bores) MUST trigger HSI-02!
+    let bad_fasteners_missing = serde_json::json!({
+        "schema_version": 1,
+        "objects": [{
+            "object_index": 1,
+            "object_name": "item_1",
+            "plate_id": 1,
+            "mode": "heatset",
+            "holes": [{"insert_code": "M3*4*4", "count": 2, "mounting": "blind", "axis": "z"}]
+        }]
+    })
+    .to_string();
+    let raw_miss = patch_zip(
+        &base_bytes,
+        &[(
+            "Metadata/hardware_kit_fasteners.config",
+            bad_fasteners_missing,
+        )],
+    );
+    let rep_miss = audit_bambu_3mf_static_bytes(
+        &out_3mf,
+        &raw_miss,
+        &pol_hsi,
+        None,
+        "slide",
+        Some("enclosed"),
+    )
+    .unwrap();
+    let j_miss = rep_miss.failures.join("\n");
+    assert!(
+        j_miss.contains("HSI-02"),
+        "expected HSI-02 when declared M3*4*4 bores are absent in mesh, got:\n{j_miss}"
+    );
+
+    // 8. Mutant G (Stage-1 static AST-08 parity: Spiral Lift & Auto Lift on PETG-CF MUST be caught WITHOUT Docker!):
+    let mut ps_spiral: serde_json::Value = {
+        let zr = m3f::archive::zip::ZipArchive::from_bytes(
+            base_bytes.clone(),
+            &m3f::archive::zip::ZipReadLimits::default(),
+        )
+        .unwrap();
+        let bytes = zr
+            .read_entry("Metadata/project_settings.config", 8 * 1024 * 1024)
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let n_z = ps_spiral["filament_z_hop_types"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(1);
+    ps_spiral["filament_z_hop_types"] =
+        serde_json::Value::Array(vec![serde_json::json!("Spiral Lift"); n_z]);
+    let raw_spiral = patch_zip(
+        &base_bytes,
+        &[(
+            "Metadata/project_settings.config",
+            serde_json::to_string_pretty(&ps_spiral).unwrap(),
+        )],
+    );
+    let rep_spiral = audit_bambu_3mf_static_bytes(
+        &out_3mf,
+        &raw_spiral,
+        &pol_hsi,
+        None,
+        "slide",
+        Some("enclosed"),
+    )
+    .unwrap();
+    let j_sp = rep_spiral.failures.join("\n");
+    assert!(
+        j_sp.contains("AST-08"),
+        "Stage-1 static audit MUST catch Spiral Lift on PETG-CF with AST-08, got:\n{j_sp}"
+    );
+
+    // Also verify Auto Lift on PETG-CF is caught in Stage-1 (Bambu Studio delegates Auto Lift to Spiral Lift on outer walls)
+    let mut ps_auto = ps_spiral.clone();
+    ps_auto["filament_z_hop_types"] =
+        serde_json::Value::Array(vec![serde_json::json!("Auto Lift"); n_z]);
+    let raw_auto = patch_zip(
+        &base_bytes,
+        &[(
+            "Metadata/project_settings.config",
+            serde_json::to_string_pretty(&ps_auto).unwrap(),
+        )],
+    );
+    let rep_auto = audit_bambu_3mf_static_bytes(
+        &out_3mf,
+        &raw_auto,
+        &pol_hsi,
+        None,
+        "slide",
+        Some("enclosed"),
+    )
+    .unwrap();
+    let j_au = rep_auto.failures.join("\n");
+    assert!(
+        j_au.contains("AST-08"),
+        "Stage-1 static audit MUST catch Auto Lift on PETG-CF with AST-08, got:\n{j_au}"
+    );
+}

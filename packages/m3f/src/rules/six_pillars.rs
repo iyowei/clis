@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::archive::context::{
-    PROVENANCE_ZIP_PATH, THREAD_BANDS_CONFIG_ZIP_PATH, ThreeMFArchiveContext,
+    FASTENERS_CONFIG_ZIP_PATH, PROVENANCE_ZIP_PATH, THREAD_BANDS_CONFIG_ZIP_PATH,
+    ThreeMFArchiveContext,
 };
 use crate::geometry::geom_common::{cross3, norm3, sub3};
 use crate::geometry::geom2d::nearest_dist_2d_core;
@@ -19,7 +20,7 @@ use crate::geometry::mesh_integrity::{
 use crate::geometry::mesh_topology::analyze_delamination_contour_core;
 use crate::geometry::surface_patterns::{
     audit_bottom_surface_pattern_carriers_with_opts, audit_ironing_carriers,
-    audit_top_surface_pattern_carriers,
+    audit_top_surface_pattern_carriers_with_opts,
 };
 use crate::physics::ambient::{AmbientEnvironment, solve_ambient_process_adjustments};
 use crate::physics::ilf_buildup::solve_anti_stringing_budget;
@@ -153,9 +154,12 @@ pub struct SixPillarsStaticReport {
     pub max_extruders_per_plate: usize,
     pub provenance_present: bool,
     pub provenance_sha_valid: bool,
+    pub fasteners_sealed: bool,
     pub min_dlm_sf: Option<f64>,
     pub min_ila_ratio: Option<f64>,
     pub top_surface_pattern_passed: bool,
+    #[serde(default)]
+    pub audited_object_ids: BTreeSet<i64>,
 }
 
 fn parse_speed_or_pct(raw: &str, ref_value: Option<f64>) -> (Option<f64>, bool) {
@@ -1271,11 +1275,14 @@ pub fn audit_six_pillars_static(
             max_extruders_per_plate: 1,
             provenance_present: false,
             provenance_sha_valid: false,
+            fasteners_sealed: false,
             min_dlm_sf: None,
             min_ila_ratio: None,
             top_surface_pattern_passed: true,
+            audited_object_ids: BTreeSet::new(),
         };
     }
+    let mut six_audited_oids: BTreeSet<i64> = BTreeSet::new();
 
     let ps = &ctx.project_settings;
     let proc_snap = ctx.process_settings.as_ref();
@@ -1319,6 +1326,14 @@ pub fn audit_six_pillars_static(
     {
         failures.push(format!(
             "PRV-04: {THREAD_BANDS_CONFIG_ZIP_PATH} JSON 损坏: {err}"
+        ));
+    }
+    if ctx.member_names.contains(FASTENERS_CONFIG_ZIP_PATH)
+        && let Some(ref err) = ctx.fasteners_parse_error
+        && opts.enforce_provenance_integrity
+    {
+        failures.push(format!(
+            "PRV-06: {FASTENERS_CONFIG_ZIP_PATH} JSON 损坏: {err}"
         ));
     }
 
@@ -1796,6 +1811,23 @@ pub fn audit_six_pillars_static(
                 failures.push(format!(
                     "PRV-04: {PROVENANCE_ZIP_PATH}.thread_bands 与 {THREAD_BANDS_CONFIG_ZIP_PATH} 不一致 (疑似清零螺纹带绕过 DIM-04)"
                 ));
+            }
+            if prov_data.get("fasteners").is_some() {
+                if !ctx.member_names.contains(FASTENERS_CONFIG_ZIP_PATH)
+                    || ctx.fasteners_raw.is_none()
+                {
+                    sha_ok = false;
+                    failures.push(format!(
+                        "PRV-06: 缺少 {FASTENERS_CONFIG_ZIP_PATH} 紧固件双载体存根 (阻断单边篡改 provenance.json)"
+                    ));
+                } else if let Some(f_obj) = ctx.fasteners_raw.as_ref().and_then(Value::as_object)
+                    && prov_data.get("fasteners") != f_obj.get("objects")
+                {
+                    sha_ok = false;
+                    failures.push(format!(
+                        "PRV-06: {PROVENANCE_ZIP_PATH}.fasteners 与 {FASTENERS_CONFIG_ZIP_PATH} 不一致 (疑似篡改螺丝/热熔孔声明绕过 HSI)"
+                    ));
+                }
             }
             prov_sha_ok = sha_ok;
         }
@@ -3432,7 +3464,13 @@ pub fn audit_six_pillars_static(
     // 12. TSP / BSP / IRN full-carrier audit
     // ------------------------------------------------------------------
     if opts.enforce_top_surface_pattern_tree {
-        let tsp_rep = audit_top_surface_pattern_carriers(ctx, true, 0.05, 20.0);
+        let tsp_rep = audit_top_surface_pattern_carriers_with_opts(
+            ctx,
+            true,
+            0.05,
+            20.0,
+            opts.enforce_seamless_bottom_fusion,
+        );
         let bsp_rep = audit_bottom_surface_pattern_carriers_with_opts(
             ctx,
             0.05,
@@ -3716,6 +3754,7 @@ pub fn audit_six_pillars_static(
             min_dlm_sf: Option<f64>,
             min_ila_ratio: Option<f64>,
             plate_item: Option<(i64, PlateItemGeom)>,
+            audited_oid: Option<i64>,
         }
 
         let per_build_outcomes: Vec<BuildItemGeomOutcome> = root_pm
@@ -4842,12 +4881,16 @@ pub fn audit_six_pillars_static(
                     },
                 ));
             }
+            item_out.audited_oid = Some(oid_int);
             item_out
         })
         .collect();
 
         for item_out in per_build_outcomes {
             failures.extend(item_out.failures);
+            if let Some(aoid) = item_out.audited_oid {
+                six_audited_oids.insert(aoid);
+            }
             if let Some(nm) = item_out.brim_req_name {
                 brim_required_names.insert(nm);
             }
@@ -4945,8 +4988,18 @@ pub fn audit_six_pillars_static(
         max_extruders_per_plate: max_ext_per_plate,
         provenance_present: prov_present,
         provenance_sha_valid: prov_sha_ok,
+        fasteners_sealed: prov_sha_ok
+            && ctx.member_names.contains(FASTENERS_CONFIG_ZIP_PATH)
+            && ctx.fasteners_raw.is_some()
+            && ctx
+                .provenance
+                .as_ref()
+                .and_then(|v| v.get("config_sha256"))
+                .and_then(|m| m.get(FASTENERS_CONFIG_ZIP_PATH))
+                .is_some(),
         min_dlm_sf: min_dlm_sf_obs,
         min_ila_ratio: min_ila_ratio_obs,
         top_surface_pattern_passed: tsp_passed,
+        audited_object_ids: six_audited_oids,
     }
 }

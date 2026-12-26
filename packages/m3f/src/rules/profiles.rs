@@ -254,6 +254,7 @@ pub struct BambuAuditPolicy {
     pub max_vlh_smooth_step_delta_mm: f64,
     pub enforce_seamless_bottom_fusion: bool,
     pub enforce_cf_scarf_precision: bool,
+    pub enforce_heatset_insert_audit: bool,
 }
 
 impl Default for BambuAuditPolicy {
@@ -404,6 +405,7 @@ impl Default for BambuAuditPolicy {
             max_vlh_smooth_step_delta_mm: VLH_SMOOTH_MAX_STEP_DELTA_04MM,
             enforce_seamless_bottom_fusion: false,
             enforce_cf_scarf_precision: false,
+            enforce_heatset_insert_audit: false,
         }
     }
 }
@@ -570,6 +572,7 @@ pub fn make_bambu_audit_policy(profile: AuditProfile) -> BambuAuditPolicy {
             max_vlh_smooth_step_delta_mm: VLH_SMOOTH_MAX_STEP_DELTA_04MM,
             enforce_seamless_bottom_fusion: true,
             enforce_cf_scarf_precision: true,
+            enforce_heatset_insert_audit: true,
             ..BambuAuditPolicy::default()
         },
         AuditProfile::PrecisionCf => BambuAuditPolicy {
@@ -940,6 +943,7 @@ pub fn make_universal_preflight_policy(
         max_vlh_smooth_step_delta_mm: VLH_SMOOTH_MAX_STEP_DELTA_04MM,
         enforce_seamless_bottom_fusion: true,
         enforce_cf_scarf_precision: true,
+        enforce_heatset_insert_audit: true,
         ..BambuAuditPolicy::default()
     }
 }

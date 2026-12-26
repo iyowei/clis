@@ -117,6 +117,14 @@ pub struct PlateGcodeMetrics {
     pub vlh_max_adjacent_delta_mm: f64,
     #[serde(default)]
     pub vlh_cliff_count: usize,
+    #[serde(default)]
+    pub gcode_observed_object_count: usize,
+    #[serde(default)]
+    pub expected_plate_object_count: usize,
+    #[serde(default)]
+    pub outer_wall_spiral_overshoot_count: usize,
+    #[serde(default)]
+    pub outer_wall_spiral_max_overshoot_mm: f64,
     pub pause_count: usize,
     pub slicer_warnings: Vec<String>,
     pub failures: Vec<String>,
@@ -129,6 +137,12 @@ pub struct PlateGcodeMetrics {
     pub outer_wall_q_ratio: f64,
     pub mean_inner_wall_width_mm: f64,
     pub mean_inner_wall_weld_ratio: f64,
+    #[serde(default)]
+    pub solid_infill_flow_pack_p95: f64,
+    #[serde(default)]
+    pub solid_infill_overpack_e_pct: f64,
+    #[serde(default)]
+    pub mean_solid_infill_weld_ratio: f64,
     pub thin_layer_p95_aspect_w_h: f64,
     pub thin_layer_overwide_e_pct: f64,
     pub seam_point_count: usize,
@@ -138,6 +152,10 @@ pub struct PlateGcodeMetrics {
     pub mid_air_segment_count: usize,
     pub mid_air_extrusion_mm: f64,
     pub unhopped_outer_wall_crossings: usize,
+    #[serde(default)]
+    pub unhopped_solid_surface_scrapes: usize,
+    #[serde(default)]
+    pub unhopped_solid_scrape_length_mm: f64,
     pub qualifying_outer_wall_loops: usize,
     pub scarf_active_outer_loop_pct: f64,
     pub wipe_active_outer_loop_pct: f64,
@@ -166,6 +184,18 @@ pub struct PlateGcodeMetrics {
     pub min_chord_pulling_sf: Option<f64>,
     pub aux_fan_body_max_pct: f64,
     pub aux_fan_body_events: usize,
+    #[serde(default)]
+    pub airduct_mode_seen: Option<String>,
+    #[serde(default)]
+    pub right_filter_fan_body_max_pct: f64,
+    #[serde(default)]
+    pub left_aux_fan_body_max_pct: f64,
+    #[serde(default)]
+    pub left_aux_fan_body_events: usize,
+    #[serde(default)]
+    pub exhaust_fan_body_max_pct: f64,
+    #[serde(default)]
+    pub m142_commands: Vec<String>,
     pub fake_end_macro_detected: bool,
     pub normal_layer_fan_p50_pct: f64,
     pub normal_layer_fan_p90_pct: f64,
@@ -313,6 +343,7 @@ pub struct AnalyzeGcodeInput<'a> {
     pub brim_exempt_for_plate: bool,
     pub declared_thread_bands: Vec<DeclaredThreadBand>,
     pub expected_scarf_length_mm: Option<f64>,
+    pub expected_plate_object_count: usize,
 }
 
 impl<'a> AnalyzeGcodeInput<'a> {
@@ -351,6 +382,7 @@ impl<'a> AnalyzeGcodeInput<'a> {
             brim_exempt_for_plate: false,
             declared_thread_bands: Vec::new(),
             expected_scarf_length_mm: None,
+            expected_plate_object_count: 0,
         }
     }
 }
@@ -410,6 +442,13 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         forbid_mid_air_extrusion: pol.forbid_mid_air_extrusion,
         max_mid_air_extrusion_mm: pol.max_mid_air_extrusion_mm,
         max_unhopped_outer_wall_crossings: pol.max_unhopped_outer_wall_crossings,
+        max_unhopped_solid_surface_scrapes: if pol.enforce_anti_buildup_budget
+            && pol.max_unhopped_outer_wall_crossings.is_some()
+        {
+            Some(2)
+        } else {
+            None
+        },
         z_hop_safe_mm: pol.z_hop_safe_mm,
         min_scarf_active_outer_loop_pct: pol.min_scarf_active_outer_loop_pct,
         scarf_min_loop_length_mm: pol.scarf_min_loop_length_mm,
@@ -737,17 +776,21 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         }
     }
 
-    // VLH-SMOOTH-03: real G-code per-object consecutive outer-wall layer-height smoothness check.
-    // Bambu Studio emits (a) mid-layer `; LAYER_HEIGHT: 0.398` inside `; FEATURE: Bridge`, and
-    // (b) inter-object delta-Z `; LAYER_HEIGHT: 0.02` right after `; CHANGE_LAYER` on multi-object
-    // plates before `; start printing object, unique label id: <id>` sets that object's true
-    // `; LAYER_HEIGHT: <h>`. Tracking per-object `(z, lh)` at `; FEATURE: Outer wall` eliminates
-    // both false positives while catching every genuine per-object layer-height cliff; minimal
-    // synthetic G-code without `; FEATURE: Outer wall` falls back to `; CHANGE_LAYER` headers.
+    // VLH-SMOOTH-03 + ENUM-GC-01 + AST-08:
+    // - VLH-SMOOTH-03: real G-code per-object consecutive outer-wall layer-height smoothness check
+    //   (strictly rejects unlocked fine-band 0.20<->0.16 cliffs > 0.030 mm above Z=0.85 mm AND
+    //   isolated 1-layer VLH spikes, while still permitting 0.20<->0.24 locked bridge sandwiches).
+    // - ENUM-GC-01: verifies every expected non-modifier plate object appeared in G-code tracking.
+    // - AST-08: detects outer-wall helical Spiral Lift (G2/G3 Z-hop) swings extending outside the
+    //   printed outer-wall 2D convex hull into free air on high-stickiness / CF materials.
     let mut vlh_max_adjacent_step_ratio = 1.0_f64;
     let mut vlh_max_adjacent_delta_mm = 0.0_f64;
     let mut vlh_cliff_count = 0usize;
     let mut vlh_cliff_sample: Option<(f64, f64, f64)> = None;
+    let mut gcode_observed_object_ids: BTreeSet<String> = BTreeSet::new();
+    let mut gcode_extruding_object_ids: BTreeSet<String> = BTreeSet::new();
+    let mut outer_wall_spiral_overshoot_count = 0usize;
+    let mut outer_wall_spiral_max_overshoot_mm = 0.0_f64;
     {
         let smooth_ratio_lim = pol.max_vlh_smooth_step_ratio.clamp(1.08, 2.0);
         let smooth_delta_lim = round_n(
@@ -755,16 +798,135 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             4,
         )
         .max(0.015);
+        let fine_delta_lim = round_n(0.030 * (inp.nozzle_diameter_mm / 0.40), 4).max(0.015);
+        let fine_ceiling_h = round_n(0.205 * (inp.nozzle_diameter_mm / 0.40), 4);
 
         let mut per_obj_outer_zs: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
+        let mut per_obj_bridge_zs: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         let mut header_fallback_layers: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
         let mut cur_z_v: Option<f64> = None;
         let mut cur_obj_id = String::from("__plate__");
         let mut in_layer_header = false;
 
+        let mut cur_feat_gc = String::new();
+        let mut last_e_feat_gc = String::new();
+        let mut gx = 0.0_f64;
+        let mut gy = 0.0_f64;
+        let mut gz = 0.0_f64;
+        let mut layer_ow_pts: Vec<[f64; 2]> = Vec::new();
+        let mut layer_ow_spirals: Vec<(f64, f64, f64, f64)> = Vec::new();
+
+        let flush_layer_spirals = |ow_pts: &mut Vec<[f64; 2]>,
+                                   spirals: &mut Vec<(f64, f64, f64, f64)>,
+                                   overshoot_cnt: &mut usize,
+                                   max_ov_mm: &mut f64| {
+            if ow_pts.len() >= 3 && !spirals.is_empty() {
+                let mut pts = ow_pts.clone();
+                pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+                pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4);
+                if pts.len() >= 3 {
+                    let cross2 = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| -> f64 {
+                        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+                    };
+                    let mut lower: Vec<[f64; 2]> = Vec::new();
+                    for &p in &pts {
+                        while lower.len() >= 2
+                            && cross2(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0
+                        {
+                            lower.pop();
+                        }
+                        lower.push(p);
+                    }
+                    let mut upper: Vec<[f64; 2]> = Vec::new();
+                    for &p in pts.iter().rev() {
+                        while upper.len() >= 2
+                            && cross2(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0
+                        {
+                            upper.pop();
+                        }
+                        upper.push(p);
+                    }
+                    lower.pop();
+                    upper.pop();
+                    lower.extend(upper);
+                    let hull = lower;
+                    if hull.len() >= 3 {
+                        let hn = hull.len();
+                        let edges: Vec<([f64; 2], [f64; 2])> = (0..hn)
+                            .filter_map(|k| {
+                                let a = hull[k];
+                                let b = hull[(k + 1) % hn];
+                                let dx = b[0] - a[0];
+                                let dy = b[1] - a[1];
+                                let len = dx.hypot(dy);
+                                if len > 1e-6 {
+                                    Some((a, [dy / len, -dx / len]))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        for &(sx, sy, iv, jv) in spirals.iter() {
+                            let arc_r = iv.hypot(jv);
+                            if !(0.15..=8.0).contains(&arc_r) {
+                                continue;
+                            }
+                            let acx = sx + iv;
+                            let acy = sy + jv;
+                            let mut worst_out = 0.0_f64;
+                            for s_idx in 0..16 {
+                                let th = (s_idx as f64) * std::f64::consts::TAU / 16.0;
+                                let px = acx + arc_r * th.cos();
+                                let py = acy + arc_r * th.sin();
+                                let mut min_dist_out = f64::NEG_INFINITY;
+                                for &(a, n) in &edges {
+                                    let d_out = (px - a[0]) * n[0] + (py - a[1]) * n[1];
+                                    if d_out > min_dist_out {
+                                        min_dist_out = d_out;
+                                    }
+                                }
+                                if min_dist_out > worst_out {
+                                    worst_out = min_dist_out;
+                                }
+                            }
+                            if worst_out > 0.25 {
+                                *overshoot_cnt += 1;
+                                if worst_out > *max_ov_mm {
+                                    *max_ov_mm = worst_out;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ow_pts.clear();
+            spirals.clear();
+        };
+
+        let parse_word = |line_s: &str, ch: char| -> Option<f64> {
+            for tok in line_s.split_whitespace().skip(1) {
+                if tok.starts_with(';') {
+                    break;
+                }
+                if let Some(rest) = tok.strip_prefix(ch)
+                    && let Ok(v) = rest.parse::<f64>()
+                    && v.is_finite()
+                {
+                    return Some(v);
+                }
+            }
+            None
+        };
+
         for line in gcode_text.lines() {
             let ls = line.trim();
             if ls == "; CHANGE_LAYER" {
+                flush_layer_spirals(
+                    &mut layer_ow_pts,
+                    &mut layer_ow_spirals,
+                    &mut outer_wall_spiral_overshoot_count,
+                    &mut outer_wall_spiral_max_overshoot_mm,
+                );
                 in_layer_header = true;
             } else if let Some(rest) = ls.strip_prefix("; Z_HEIGHT:") {
                 cur_z_v = rest.trim().parse::<f64>().ok();
@@ -773,8 +935,14 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                 let oid = rest.trim();
                 if !oid.is_empty() {
                     cur_obj_id = oid.to_string();
+                    gcode_observed_object_ids.insert(oid.to_string());
                 }
                 in_layer_header = false;
+            } else if let Some(rest) = ls.strip_prefix("; OBJECT_ID:") {
+                let oid = rest.trim();
+                if !oid.is_empty() {
+                    gcode_observed_object_ids.insert(oid.to_string());
+                }
             } else if ls.starts_with("; stop printing object") {
                 cur_obj_id = String::from("__plate__");
             } else if let Some(rest) = ls.strip_prefix("; LAYER_HEIGHT:")
@@ -792,6 +960,7 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             } else if let Some(rest) = ls.strip_prefix("; FEATURE:") {
                 in_layer_header = false;
                 let feat = rest.trim();
+                cur_feat_gc = feat.to_string();
                 let is_part_layer_feat = matches!(
                     feat,
                     "Outer wall"
@@ -803,6 +972,16 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                         | "Sparse infill"
                         | "Gap infill"
                 );
+                if (feat.eq_ignore_ascii_case("Bridge")
+                    || feat.eq_ignore_ascii_case("Internal bridge"))
+                    && let Some(z_v) = cur_z_v
+                    && z_v > 0.03
+                {
+                    let bvec = per_obj_bridge_zs.entry(cur_obj_id.clone()).or_default();
+                    if bvec.last().is_none_or(|&prev| (prev - z_v).abs() > 0.02) {
+                        bvec.push(z_v);
+                    }
+                }
                 if is_part_layer_feat
                     && let Some(z_v) = cur_z_v
                     && z_v > 0.03
@@ -814,13 +993,50 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                         .entry(z_key)
                         .or_insert(z_v);
                 }
+            } else if ls.starts_with("G0 ")
+                || ls.starts_with("G1 ")
+                || ls.starts_with("G2 ")
+                || ls.starts_with("G3 ")
+            {
+                let nx = parse_word(ls, 'X').unwrap_or(gx);
+                let ny = parse_word(ls, 'Y').unwrap_or(gy);
+                let nz_opt = parse_word(ls, 'Z');
+                let nz = nz_opt.unwrap_or(gz);
+                let ev = parse_word(ls, 'E').unwrap_or(0.0);
+                if ev > 0.0 && ((nx - gx).abs() > 1e-4 || (ny - gy).abs() > 1e-4) {
+                    if cur_obj_id != "__plate__" {
+                        gcode_extruding_object_ids.insert(cur_obj_id.clone());
+                    }
+                    last_e_feat_gc = cur_feat_gc.clone();
+                    if cur_feat_gc == "Outer wall" {
+                        layer_ow_pts.push([nx, ny]);
+                    }
+                } else if (ls.starts_with("G2 ") || ls.starts_with("G3 "))
+                    && let Some(zv) = nz_opt
+                    && zv - gz > 0.05
+                    && zv - gz < 2.5
+                    && ev <= 0.0
+                    && last_e_feat_gc == "Outer wall"
+                    && let (Some(iv), Some(jv)) = (parse_word(ls, 'I'), parse_word(ls, 'J'))
+                {
+                    layer_ow_spirals.push((gx, gy, iv, jv));
+                }
+                gx = nx;
+                gy = ny;
+                gz = nz;
             }
         }
+        flush_layer_spirals(
+            &mut layer_ow_pts,
+            &mut layer_ow_spirals,
+            &mut outer_wall_spiral_overshoot_count,
+            &mut outer_wall_spiral_max_overshoot_mm,
+        );
 
         let max_valid_dz = (inp.nozzle_diameter_mm * 0.90).max(0.36);
-        let mut eval_heights = |heights: &[(f64, f64)]| {
+        let mut eval_heights = |heights: &[(f64, f64)], bridge_zs: &[f64]| {
             let mut prev_h: Option<f64> = None;
-            for &(z_v, lh_v) in heights {
+            for (idx_h, &(z_v, lh_v)) in heights.iter().enumerate() {
                 if let Some(ph) = prev_h {
                     let sr = ph.max(lh_v) / ph.min(lh_v).max(1e-9);
                     let sd = (ph - lh_v).abs();
@@ -830,10 +1046,35 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                     if sd > vlh_max_adjacent_delta_mm {
                         vlh_max_adjacent_delta_mm = sd;
                     }
-                    if sr > smooth_ratio_lim + 1e-3 || sd > smooth_delta_lim + 1e-3 {
+                    // Mirror VLH-SMOOTH-01 bridge-lock symmetry: a 0.16<->0.20 (<=1.28x, <=0.04mm)
+                    // transition inside a real bridge consolidation/sealing sandwich ([bz-1.70..bz+0.90])
+                    // is physically locked to 0.20 mm by BRG-01; all unlocked interior boundaries still
+                    // require strict <=0.030 mm (e.g. 0.18 mm step between 0.20 and 0.16).
+                    let near_bridge = bridge_zs
+                        .iter()
+                        .any(|&bz| z_v >= bz - 1.70 && z_v <= bz + 0.90);
+                    let is_fine_interior =
+                        !near_bridge && ph.max(lh_v) <= fine_ceiling_h + 1e-4 && z_v > 0.92;
+                    let eff_d_lim = if is_fine_interior {
+                        fine_delta_lim
+                    } else {
+                        smooth_delta_lim
+                    };
+                    if sr > smooth_ratio_lim + 1e-3 || sd > eff_d_lim + 1e-3 {
                         vlh_cliff_count += 1;
                         if vlh_cliff_sample.is_none() {
                             vlh_cliff_sample = Some((z_v, ph, lh_v));
+                        }
+                    }
+                }
+                // Detect isolated 1-layer fine-band VLH orphan spike (e.g. 0.20 -> 0.16 (1L) -> 0.20)
+                if idx_h >= 1 && idx_h + 1 < heights.len() && z_v > 0.65 {
+                    let h_prev = heights[idx_h - 1].1;
+                    let h_next = heights[idx_h + 1].1;
+                    if (h_prev - h_next).abs() <= 0.012 && h_prev - lh_v >= fine_delta_lim - 1e-3 {
+                        vlh_cliff_count += 1;
+                        if vlh_cliff_sample.is_none() {
+                            vlh_cliff_sample = Some((z_v, h_prev, lh_v));
                         }
                     }
                 }
@@ -842,7 +1083,7 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         };
 
         if !per_obj_outer_zs.is_empty() {
-            for z_map in per_obj_outer_zs.values() {
+            for (oid_key, z_map) in &per_obj_outer_zs {
                 let zs: Vec<f64> = z_map.values().copied().collect();
                 let mut obj_heights: Vec<(f64, f64)> = Vec::with_capacity(zs.len());
                 for win in zs.windows(2) {
@@ -851,11 +1092,16 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                         obj_heights.push((win[1], dz));
                     }
                 }
-                eval_heights(&obj_heights);
+                let bzs = per_obj_bridge_zs
+                    .get(oid_key)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                eval_heights(&obj_heights, bzs);
             }
         } else {
             let fallback_vec: Vec<(f64, f64)> = header_fallback_layers.values().copied().collect();
-            eval_heights(&fallback_vec);
+            let all_bzs: Vec<f64> = per_obj_bridge_zs.values().flatten().copied().collect();
+            eval_heights(&fallback_vec, &all_bzs);
         }
 
         if pol.enforce_vlh_curve_smoothing && vlh_cliff_count > 0 {
@@ -863,7 +1109,47 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                 .map(|(z, a, b)| format!(" (如 Z={z:.2} mm: {a:.2}->{b:.2} mm)"))
                 .unwrap_or_default();
             failures.push(format!(
-                "VLH-SMOOTH-03: 盘 {plate_id}: 实切 G-code 检出 {vlh_cliff_count} 处相邻层高陡崖跳变 (最大比 {vlh_max_adjacent_step_ratio:.2}x>{smooth_ratio_lim:.2}x 或 ΔH={vlh_max_adjacent_delta_mm:.3}>{smooth_delta_lim:.3} mm){sample}, 请使用 `m3f solve vlh-smooth` 平滑变层高曲线"
+                "VLH-SMOOTH-03: 盘 {plate_id}: 实切 G-code 检出 {vlh_cliff_count} 处相邻层高陡崖/单层孤岛跳变 (最大比 {vlh_max_adjacent_step_ratio:.2}x>{smooth_ratio_lim:.2}x 或 ΔH={vlh_max_adjacent_delta_mm:.3}>{fine_delta_lim:.3} mm){sample}, 请使用 `m3f solve vlh-smooth` 平滑变层高曲线"
+            ));
+        }
+        if inp.expected_plate_object_count > 0
+            && !gcode_observed_object_ids.is_empty()
+            && gcode_observed_object_ids.len() < inp.expected_plate_object_count
+        {
+            failures.push(format!(
+                "ENUM-GC-01: 盘 {plate_id}: 实切 G-code 仅观测到 {} 个对象 ID, 少于本盘声明的 {} 个实体对象 (存在切片丢件或对象漏审)",
+                gcode_observed_object_ids.len(),
+                inp.expected_plate_object_count
+            ));
+        }
+        let unaudited_gc_objs: Vec<&String> = gcode_extruding_object_ids
+            .iter()
+            .filter(|oid| !per_obj_outer_zs.contains_key(*oid))
+            .collect();
+        if !unaudited_gc_objs.is_empty() {
+            failures.push(format!(
+                "ENUM-GC-01: 盘 {plate_id}: 实切 G-code 中 {} 个挤出对象 ({unaudited_gc_objs:?}) 未进入逐对象层高/外墙追踪, 存在漏审风险",
+                unaudited_gc_objs.len()
+            ));
+        }
+        let is_sticky_or_cf_plate = inp.plate_material_id.as_deref().is_some_and(|m| {
+            let mu = m.to_ascii_uppercase();
+            mu.contains("CF")
+                || mu.contains("GF")
+                || classify_material_metal_stickiness(m) == MetalStickiness::High
+        }) || sinfo.filament_types.iter().any(|ft| {
+            let fu = ft.to_ascii_uppercase();
+            fu.contains("CF")
+                || fu.contains("GF")
+                || classify_material_metal_stickiness(ft) == MetalStickiness::High
+        });
+        if pol.enforce_anti_stringing_controls
+            && is_sticky_or_cf_plate
+            && outer_wall_spiral_overshoot_count >= 10
+            && outer_wall_spiral_max_overshoot_mm > 0.30
+        {
+            failures.push(format!(
+                "AST-08: 盘 {plate_id}: 高粘附/碳纤料实切 G-code 检出 {outer_wall_spiral_overshoot_count} 次外墙 Spiral Lift 螺旋抬刀甩出外壁至空中 (最大外甩 +{outer_wall_spiral_max_overshoot_mm:.2} mm), 极易在外壁拉出硬胡须与积料坨, 请将 filament_z_hop_types 设为 'Slope Lift'"
             ));
         }
     }
@@ -1194,6 +1480,26 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         }
     }
 
+    if pol.enforce_anti_buildup_budget
+        && raw.solid_infill_e_sum > 2.0
+        && raw.solid_infill_overpack_e_pct > 5.0 + 1e-6
+    {
+        failures.push(format!(
+            "NOZ-04: 盘 {plate_id}: 实切稳态实心填充/顶面过挤堆料占比 {:.1}% > 5.0% (P95 实挤体积比 {:.3}x > 1.06x), 多余熔料无处侧泄将向上鼓起刮粘热端喷嘴, 请收紧 filament_flow_ratio / top_solid_infill_flow_ratio",
+            raw.solid_infill_overpack_e_pct, raw.solid_infill_flow_pack_p95
+        ));
+    }
+    if pol.enforce_structural_slicing_strength
+        && raw.inner_w_e_sum > 5.0
+        && raw.mean_iw_weld > 0.0
+        && raw.mean_iw_weld < 0.56 - 1e-6
+    {
+        failures.push(format!(
+            "STR-08: 盘 {plate_id}: 实切内墙平焊颈接触比 η_weld={:.3} (均宽 {:.3} mm) < 下限 0.560, 走线与层间接触面过窄削弱非退火直出强度, 请将常规层 inner_wall_line_width 提升至 1.12–1.25×D_n (如 0.45–0.50 mm)",
+            raw.mean_iw_weld, raw.mean_iw_w
+        ));
+    }
+
     let geom_rep: Option<GcodeGeometryReport> = if need_geom_early || raw.layer_count > 0 {
         let rep = pre_geom_rep.unwrap_or_else(|| {
             analyze_gcode_geometry(
@@ -1352,12 +1658,53 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             ));
         }
         if raw.aux_fan_body_max_pct > ila_spec_gc.aux_fan_max_pct + 1e-6 {
+            let chan = if raw.left_aux_fan_body_max_pct > ila_spec_gc.aux_fan_max_pct + 1e-6 {
+                if raw.airduct_mode_seen.as_deref() == Some("chamber_retention") {
+                    "左辅助风扇 M106 P10"
+                } else {
+                    "侧吹辅扇 M106 P2/P10"
+                }
+            } else {
+                "侧吹辅扇 M106 P2"
+            };
             failures.push(format!(
-                "盘 {plate_id}: ILA-02 实切主体段检出侧吹辅扇 M106 P2 峰值 {:.1}% (events={}) > {} 上限 {}% (热冲击剥离风险)",
+                "盘 {plate_id}: ILA-02 实切主体段检出{chan}峰值 {:.1}% (events={}) > {} 上限 {}% (热冲击剥离风险)",
                 raw.aux_fan_body_max_pct,
                 raw.aux_fan_body_events,
                 ila_spec_gc.material_key,
                 ila_spec_gc.aux_fan_max_pct
+            ));
+        }
+        // AIRDUCT-GC-01 & AIRDUCT-GC-02: Real G-code M145 airduct mode & M142 chamber heat-dump verification
+        let mat_fam_gc = crate::physics::airflow::classify_airflow_polymer_family(eff_plate_mat);
+        if let Some(ref mode_seen) = raw.airduct_mode_seen {
+            if matches!(mat_fam_gc, "PLA" | "PLA-CF" | "PVA")
+                && (mode_seen == "chamber_retention" || mode_seen == "mixed")
+            {
+                failures.push(format!(
+                    "盘 {plate_id}: AIRDUCT-GC-01 实切 G-code 为低温料 {} 下发 M145 P1 (腔温保持模式, mode={mode_seen}), 无法外吸冷风易致热蠕变堵头 (须全程保持 M145 P0 冷却模式)",
+                    eff_plate_mat
+                ));
+            } else if !crate::physics::airflow::is_low_tg_cooling_material(mat_fam_gc)
+                && (mode_seen == "cooling" || mode_seen == "mixed")
+            {
+                failures.push(format!(
+                    "盘 {plate_id}: AIRDUCT-GC-01 实切 G-code 为中高温料 {} 下发 M145 P0 (外吸冷风冷却模式, mode={mode_seen}), 易致热冲击翘曲分层 (须全程保持 M145 P1 腔温保持模式)",
+                    eff_plate_mat
+                ));
+            }
+        }
+        if crate::physics::airflow::is_high_temp_chamber_material(mat_fam_gc)
+            && raw.m142_commands.iter().any(|c| {
+                c.split_ascii_whitespace()
+                    .skip(1)
+                    .any(|tok| tok == "P6" || tok == "P1")
+            })
+        {
+            failures.push(format!(
+                "盘 {plate_id}: AIRDUCT-GC-02 实切 G-code 为高温闷仓工程料 {} 检出低温外排控风指令 ({}), 打印中强抽外排将破坏保温诱发翘曲层裂 (请将 chamber_temperatures 设 >= 40°C)",
+                eff_plate_mat,
+                raw.m142_commands.join(" | ")
             ));
         }
         if raw.normal_layer_fan_p90_pct > ila_spec_gc.u_fan_max_cap + 1.0 {
@@ -1531,6 +1878,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         mid_air_segment_count,
         mid_air_extrusion_mm,
         unhopped_outer_wall_crossings,
+        unhopped_solid_surface_scrapes,
+        unhopped_solid_scrape_length_mm,
         qualifying_outer_wall_loops,
         scarf_active_outer_loop_pct,
         wipe_active_outer_loop_pct,
@@ -1554,6 +1903,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             g.mid_air_segment_count,
             g.mid_air_extrusion_mm,
             g.unhopped_outer_wall_crossings,
+            g.unhopped_solid_surface_scrapes,
+            g.unhopped_solid_scrape_length_mm,
             g.qualifying_outer_wall_loops,
             g.scarf_active_outer_loop_pct,
             g.wipe_active_outer_loop_pct,
@@ -1575,7 +1926,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         )
     } else {
         (
-            0, 0, None, 0, 0, 0.0, 0, 0, 0.0, 0.0, 0, 0, 100.0, 0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 0.0,
+            0, 0, None, 0, 0, 0.0, 0, 0, 0.0, 0, 0.0, 0.0, 0, 0, 100.0, 0.0, 0.0, 0, 0, 0.0, 0.0,
+            0.0, 0.0,
         )
     };
 
@@ -1612,6 +1964,10 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         vlh_max_adjacent_step_ratio: round_n(vlh_max_adjacent_step_ratio, 4),
         vlh_max_adjacent_delta_mm: round_n(vlh_max_adjacent_delta_mm, 4),
         vlh_cliff_count,
+        gcode_observed_object_count: gcode_observed_object_ids.len(),
+        expected_plate_object_count: inp.expected_plate_object_count,
+        outer_wall_spiral_overshoot_count,
+        outer_wall_spiral_max_overshoot_mm: round_n(outer_wall_spiral_max_overshoot_mm, 3),
         pause_count,
         slicer_warnings: inp.slicer_warnings.clone(),
         failures,
@@ -1624,6 +1980,9 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         outer_wall_q_ratio: raw.ow_q_ratio,
         mean_inner_wall_width_mm: raw.mean_iw_w,
         mean_inner_wall_weld_ratio: raw.mean_iw_weld,
+        solid_infill_flow_pack_p95: raw.solid_infill_flow_pack_p95,
+        solid_infill_overpack_e_pct: raw.solid_infill_overpack_e_pct,
+        mean_solid_infill_weld_ratio: raw.mean_solid_infill_weld_ratio,
         thin_layer_p95_aspect_w_h: raw.thin_p95_aspect,
         thin_layer_overwide_e_pct: raw.thin_overwide_pct,
         seam_point_count,
@@ -1633,6 +1992,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         mid_air_segment_count,
         mid_air_extrusion_mm,
         unhopped_outer_wall_crossings,
+        unhopped_solid_surface_scrapes,
+        unhopped_solid_scrape_length_mm,
         qualifying_outer_wall_loops,
         scarf_active_outer_loop_pct,
         wipe_active_outer_loop_pct,
@@ -1661,6 +2022,12 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         min_chord_pulling_sf: min_chord_sf.map(|v| round_n(v, 4)),
         aux_fan_body_max_pct: round_n(raw.aux_fan_body_max_pct, 2),
         aux_fan_body_events: raw.aux_fan_body_events,
+        airduct_mode_seen: raw.airduct_mode_seen,
+        right_filter_fan_body_max_pct: round_n(raw.right_filter_fan_body_max_pct, 2),
+        left_aux_fan_body_max_pct: round_n(raw.left_aux_fan_body_max_pct, 2),
+        left_aux_fan_body_events: raw.left_aux_fan_body_events,
+        exhaust_fan_body_max_pct: round_n(raw.exhaust_fan_body_max_pct, 2),
+        m142_commands: raw.m142_commands,
         fake_end_macro_detected: raw.fake_end_macro_detected,
         normal_layer_fan_p50_pct: round_n(raw.normal_layer_fan_p50_pct, 2),
         normal_layer_fan_p90_pct: round_n(raw.normal_layer_fan_p90_pct, 2),
@@ -1728,5 +2095,92 @@ mod tests {
         let rep_bad = analyze_gcode_text(cliff_gcode, &inp);
         assert_eq!(rep_bad.vlh_cliff_count, 1);
         assert!(rep_bad.failures.iter().any(|f| f.contains("VLH-SMOOTH-03")));
+    }
+
+    #[test]
+    fn noz03_noz04_and_str08_catch_scraping_overpack_and_starved_weld() {
+        let pol = BambuAuditPolicy {
+            enforce_anti_buildup_budget: true,
+            enforce_structural_slicing_strength: true,
+            max_unhopped_outer_wall_crossings: Some(0),
+            z_hop_safe_mm: 0.15,
+            ..BambuAuditPolicy::default()
+        };
+
+        // 1. NOZ-03: 6 unhopped flat travels strictly crossing same-layer Internal solid infill
+        //    (no Slope Lift / Z-hop) -> MUST trigger NOZ-03!
+        //    Also NOZ-04: over-extruded Internal solid infill (a_act/a_nom ≈ 1.18x > 1.06x) -> MUST trigger NOZ-04!
+        //    Also STR-08: starved Inner wall (width=0.32mm @ H=0.20mm -> η_weld=0.433 < 0.560) -> MUST trigger STR-08!
+        let mut g = String::from("M83\n");
+        g.push_str("; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\nG1 Z0.20 F3000\n; FEATURE: Inner wall\n; LINE_WIDTH: 0.32\nG1 X0 Y0 F6000\nG1 X40 Y0 E2.0 F3000\n");
+        g.push_str("; CHANGE_LAYER\n; Z_HEIGHT: 0.40\n; LAYER_HEIGHT: 0.20\nG1 Z0.40 F3000\n");
+        // Starved inner wall (>5mm E so STR-08 triggers)
+        g.push_str("; FEATURE: Inner wall\n; LINE_WIDTH: 0.32\n");
+        for k in 0..8 {
+            let y = 50.0 + (k as f64) * 1.0;
+            g.push_str(&format!(
+                "G1 X0 Y{y:.1} Z0.80 F12000\nG1 Z0.40 F3000\nG1 X40 Y{y:.1} E1.0 F3000\n"
+            ));
+        }
+        // Over-packed Internal solid infill (W=0.45, H=0.20 -> sp=0.4071, a_nom=0.0814 mm2;
+        // for ds=30mm, nominal E = 30*0.0814/2.4053 = 1.015mm; emit E=1.25mm -> pack=1.23x!)
+        g.push_str("; FEATURE: Internal solid infill\n; LINE_WIDTH: 0.45\n");
+        for k in 0..6 {
+            let x = 10.0 + (k as f64) * 4.0;
+            g.push_str(&format!(
+                "G1 X{x:.1} Y0 Z0.80 F12000\nG1 Z0.40 F3000\nG1 X{x:.1} Y30 E1.25 F3000\n"
+            ));
+        }
+        // Now 6 unhopped FLAT travels (Z stays at 0.40!) slicing straight across all 6 vertical solid lines!
+        for k in 0..6 {
+            let y = 4.0 + (k as f64) * 4.0;
+            g.push_str(&format!("G0 X0 Y{y:.1} F12000\nG0 X40 Y{y:.1} F12000\n"));
+        }
+
+        let inp = AnalyzeGcodeInput::with_policy(1, &pol);
+        let rep = analyze_gcode_text(&g, &inp);
+        let joined = rep.failures.join("\n");
+        assert!(
+            rep.unhopped_solid_surface_scrapes >= 6,
+            "expected >=6 unhopped solid scrapes, got {}",
+            rep.unhopped_solid_surface_scrapes
+        );
+        assert!(joined.contains("NOZ-03"), "missing NOZ-03 in:\n{joined}");
+        assert!(joined.contains("NOZ-04"), "missing NOZ-04 in:\n{joined}");
+        assert!(joined.contains("STR-08"), "missing STR-08 in:\n{joined}");
+
+        // 2. Clean control: 0.50mm Inner wall (η_weld=0.656), 0.95x solid infill, hopped travels (Z=0.80) -> PASS!
+        let mut g_ok = String::from("M83\n");
+        g_ok.push_str("; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\nG1 Z0.20 F3000\n; FEATURE: Inner wall\n; LINE_WIDTH: 0.50\nG1 X0 Y0 F6000\nG1 X40 Y0 E1.5 F3000\n");
+        g_ok.push_str("; CHANGE_LAYER\n; Z_HEIGHT: 0.40\n; LAYER_HEIGHT: 0.20\nG1 Z0.40 F3000\n");
+        g_ok.push_str("; FEATURE: Inner wall\n; LINE_WIDTH: 0.50\n");
+        for k in 0..8 {
+            let y = 50.0 + (k as f64) * 1.0;
+            g_ok.push_str(&format!("G0 Z0.80 F12000\nG0 X0 Y{y:.1} F12000\nG1 Z0.40 F3000\nG1 X40 Y{y:.1} E1.45 F3000\n"));
+        }
+        g_ok.push_str("; FEATURE: Internal solid infill\n; LINE_WIDTH: 0.45\n");
+        for k in 0..6 {
+            let x = 10.0 + (k as f64) * 4.0;
+            g_ok.push_str(&format!("G0 Z0.80 F12000\nG0 X{x:.1} Y0 F12000\nG1 Z0.40 F3000\nG1 X{x:.1} Y30 E0.96 F3000\n"));
+        }
+        // Hopped travels at Z=0.80 -> ZERO scrapes!
+        for k in 0..6 {
+            let y = 4.0 + (k as f64) * 4.0;
+            g_ok.push_str(&format!(
+                "G0 Z0.80 F12000\nG0 X0 Y{y:.1} F12000\nG0 X40 Y{y:.1} F12000\n"
+            ));
+        }
+        let rep_ok = analyze_gcode_text(&g_ok, &inp);
+        assert_eq!(rep_ok.unhopped_solid_surface_scrapes, 0);
+        assert_eq!(rep_ok.solid_infill_overpack_e_pct, 0.0);
+        assert!(rep_ok.mean_inner_wall_weld_ratio >= 0.65);
+        assert!(
+            !rep_ok
+                .failures
+                .iter()
+                .any(|f| f.contains("NOZ-") || f.contains("STR-08")),
+            "clean control must not trigger NOZ/STR-08: {:?}",
+            rep_ok.failures
+        );
     }
 }

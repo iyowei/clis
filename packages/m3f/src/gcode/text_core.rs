@@ -159,6 +159,10 @@ pub struct RawGcodeTextMetrics {
     pub mean_iw_w: f64,
     pub mean_iw_weld: f64,
     pub inner_w_e_sum: f64,
+    pub solid_infill_flow_pack_p95: f64,
+    pub solid_infill_overpack_e_pct: f64,
+    pub mean_solid_infill_weld_ratio: f64,
+    pub solid_infill_e_sum: f64,
     pub thin_p95_aspect: f64,
     pub thin_overwide_pct: f64,
     pub thin_aspect_e_total: f64,
@@ -171,6 +175,12 @@ pub struct RawGcodeTextMetrics {
     pub internal_solid_q_p95: f64,
     pub aux_fan_body_max_pct: f64,
     pub aux_fan_body_events: usize,
+    pub airduct_mode_seen: Option<String>,
+    pub right_filter_fan_body_max_pct: f64,
+    pub left_aux_fan_body_max_pct: f64,
+    pub left_aux_fan_body_events: usize,
+    pub exhaust_fan_body_max_pct: f64,
+    pub m142_commands: Vec<String>,
     pub fake_end_macro_detected: bool,
     pub normal_layer_fan_p50_pct: f64,
     pub normal_layer_fan_p90_pct: f64,
@@ -246,16 +256,28 @@ pub fn analyze_gcode_text_core(
 
     let mut first_change_layer_line: Option<usize> = None;
     let mut last_end_macro_line: Option<usize> = None;
+    let mut pre_in_config_block = false;
     for (line_idx, raw_line) in gcode_text.lines().enumerate() {
         if raw_line.starts_with("; CONFIG_BLOCK_START") {
-            break;
+            pre_in_config_block = true;
+            continue;
+        }
+        if raw_line.starts_with("; CONFIG_BLOCK_END") {
+            pre_in_config_block = false;
+            continue;
+        }
+        if pre_in_config_block {
+            continue;
         }
         if first_change_layer_line.is_none()
             && (raw_line.starts_with("; CHANGE_LAYER") || raw_line.starts_with("; LAYER_CHANGE"))
         {
             first_change_layer_line = Some(line_idx);
         }
-        if first_change_layer_line.is_some() && raw_line.starts_with("; MACHINE_END_GCODE") {
+        if first_change_layer_line.is_some()
+            && raw_line.starts_with("; MACHINE_END_GCODE")
+            && !raw_line.starts_with("; MACHINE_END_GCODE_END")
+        {
             last_end_macro_line = Some(line_idx);
         }
     }
@@ -265,12 +287,25 @@ pub fn analyze_gcode_text_core(
     let mut seen_any_end_macro = false;
     let mut fake_end_macro_detected = false;
     let mut extrusion_after_last_end_macro = false;
-    let mut cur_aux_fan_pct = 0.0_f64;
+    let mut cur_m145_mode: Option<i64> = None;
+    let mut body_saw_m145_cooling = false;
+    let mut body_saw_m145_retention = false;
+    let mut cur_p2_fan_pct = 0.0_f64;
+    let mut cur_p10_fan_pct = 0.0_f64;
+    let mut cur_p3_fan_pct = 0.0_f64;
     let mut aux_episode_counted = false;
+    let mut left_aux_episode_counted = false;
     let mut aux_fan_body_max_pct = 0.0_f64;
     let mut aux_fan_body_events: usize = 0;
+    let mut right_filter_fan_body_max_pct = 0.0_f64;
+    let mut left_aux_fan_body_max_pct = 0.0_f64;
+    let mut left_aux_fan_body_events: usize = 0;
+    let mut exhaust_fan_body_max_pct = 0.0_f64;
+    let mut m142_commands: Vec<String> = Vec::new();
     let mut tail_aux_max_pct = 0.0_f64;
     let mut tail_aux_events: usize = 0;
+    let mut tail_left_aux_max_pct = 0.0_f64;
+    let mut tail_left_aux_events: usize = 0;
     let mut normal_wall_fan_samples_all: Vec<(f64, f64)> = Vec::with_capacity(16384);
     let mut normal_wall_fan_samples_filtered: Vec<(f64, f64)> = Vec::with_capacity(16384);
     let mut normal_wall_total_ds = 0.0_f64;
@@ -327,6 +362,10 @@ pub fn analyze_gcode_text_core(
 
     let mut inner_w_weighted_sum = 0.0_f64;
     let mut inner_weld_weighted_sum = 0.0_f64;
+    let mut solid_pack_samples: Vec<(f64, f64)> = Vec::with_capacity(16384);
+    let mut solid_overpack_e = 0.0_f64;
+    let mut solid_weld_weighted_sum = 0.0_f64;
+    let mut solid_e_sum = 0.0_f64;
 
     let mut retracted = false;
     let mut long_travel_count: usize = 0;
@@ -353,7 +392,10 @@ pub fn analyze_gcode_text_core(
             if line.starts_with("; CONFIG_BLOCK_START") {
                 in_body = false;
                 in_config_block = true;
+            } else if line.starts_with("; CONFIG_BLOCK_END") {
+                in_config_block = false;
             } else if line.starts_with("; MACHINE_END_GCODE")
+                && !line.starts_with("; MACHINE_END_GCODE_END")
                 && !in_config_block
                 && first_change_layer_line.is_some_and(|s| line_idx >= s)
             {
@@ -472,9 +514,39 @@ pub fn analyze_gcode_text_core(
                                     if seen_any_end_macro {
                                         fake_end_macro_detected = true;
                                     }
-                                    if cur_aux_fan_pct > 0.0 && cur_feat != "Custom" {
-                                        if cur_aux_fan_pct > aux_fan_body_max_pct {
-                                            aux_fan_body_max_pct = cur_aux_fan_pct;
+                                    if cur_m145_mode == Some(0) {
+                                        body_saw_m145_cooling = true;
+                                    } else if cur_m145_mode == Some(1) {
+                                        body_saw_m145_retention = true;
+                                    }
+                                    let eff_cooling_aux_pct = if cur_m145_mode == Some(1) {
+                                        cur_p10_fan_pct
+                                    } else {
+                                        cur_p2_fan_pct.max(cur_p10_fan_pct)
+                                    };
+                                    if cur_m145_mode == Some(1)
+                                        && cur_p2_fan_pct > right_filter_fan_body_max_pct
+                                        && cur_feat != "Custom"
+                                    {
+                                        right_filter_fan_body_max_pct = cur_p2_fan_pct;
+                                    }
+                                    if cur_p3_fan_pct > exhaust_fan_body_max_pct
+                                        && cur_feat != "Custom"
+                                    {
+                                        exhaust_fan_body_max_pct = cur_p3_fan_pct;
+                                    }
+                                    if cur_p10_fan_pct > 0.0 && cur_feat != "Custom" {
+                                        if cur_p10_fan_pct > left_aux_fan_body_max_pct {
+                                            left_aux_fan_body_max_pct = cur_p10_fan_pct;
+                                        }
+                                        if !left_aux_episode_counted {
+                                            left_aux_fan_body_events += 1;
+                                            left_aux_episode_counted = true;
+                                        }
+                                    }
+                                    if eff_cooling_aux_pct > 0.0 && cur_feat != "Custom" {
+                                        if eff_cooling_aux_pct > aux_fan_body_max_pct {
+                                            aux_fan_body_max_pct = eff_cooling_aux_pct;
                                         }
                                         if !aux_episode_counted {
                                             aux_fan_body_events += 1;
@@ -542,9 +614,37 @@ pub fn analyze_gcode_text_core(
                     if seen_any_end_macro {
                         fake_end_macro_detected = true;
                     }
-                    if cur_aux_fan_pct > 0.0 && cur_feat != "Custom" {
-                        if cur_aux_fan_pct > aux_fan_body_max_pct {
-                            aux_fan_body_max_pct = cur_aux_fan_pct;
+                    if cur_m145_mode == Some(0) {
+                        body_saw_m145_cooling = true;
+                    } else if cur_m145_mode == Some(1) {
+                        body_saw_m145_retention = true;
+                    }
+                    let eff_cooling_aux_pct = if cur_m145_mode == Some(1) {
+                        cur_p10_fan_pct
+                    } else {
+                        cur_p2_fan_pct.max(cur_p10_fan_pct)
+                    };
+                    if cur_m145_mode == Some(1)
+                        && cur_p2_fan_pct > right_filter_fan_body_max_pct
+                        && cur_feat != "Custom"
+                    {
+                        right_filter_fan_body_max_pct = cur_p2_fan_pct;
+                    }
+                    if cur_p3_fan_pct > exhaust_fan_body_max_pct && cur_feat != "Custom" {
+                        exhaust_fan_body_max_pct = cur_p3_fan_pct;
+                    }
+                    if cur_p10_fan_pct > 0.0 && cur_feat != "Custom" {
+                        if cur_p10_fan_pct > left_aux_fan_body_max_pct {
+                            left_aux_fan_body_max_pct = cur_p10_fan_pct;
+                        }
+                        if !left_aux_episode_counted {
+                            left_aux_fan_body_events += 1;
+                            left_aux_episode_counted = true;
+                        }
+                    }
+                    if eff_cooling_aux_pct > 0.0 && cur_feat != "Custom" {
+                        if eff_cooling_aux_pct > aux_fan_body_max_pct {
+                            aux_fan_body_max_pct = eff_cooling_aux_pct;
                         }
                         if !aux_episode_counted {
                             aux_fan_body_events += 1;
@@ -764,6 +864,29 @@ pub fn analyze_gcode_text_core(
                         inner_w_e_sum += de;
                     }
 
+                    // NOZ-04: Measure real extruded volumetric packing (E_actual / E_rounded_rect)
+                    // and flat weld contact ratio on steady-state 100%-dense solid layers (L >= 2).
+                    if layer_count >= 2
+                        && (cur_feat == "Internal solid infill" || cur_feat == "Top surface")
+                        && cur_line_w > 0.0
+                        && eff_h >= 0.08
+                        && ds >= 1.5
+                    {
+                        let sp = (cur_line_w - eff_h * one_minus_pi_4).max(0.01);
+                        let a_nom = sp * eff_h;
+                        let a_act = (a_fil * de) / ds;
+                        let pack_ratio = a_act / a_nom;
+                        if pack_ratio.is_finite() && (0.20..=3.00).contains(&pack_ratio) {
+                            solid_pack_samples.push((pack_ratio, de));
+                            if pack_ratio > 1.06 {
+                                solid_overpack_e += de;
+                            }
+                            let weld_s = ((cur_line_w - eff_h) / sp).clamp(0.0, 1.0);
+                            solid_weld_weighted_sum += weld_s * de;
+                            solid_e_sum += de;
+                        }
+                    }
+
                     if layer_count >= 2
                         && (cur_feat == "Inner wall" || cur_feat == "Internal solid infill")
                         && cur_line_w > 0.0
@@ -842,6 +965,24 @@ pub fn analyze_gcode_text_core(
             }
             continue;
         }
+        if code.starts_with("M145") && !in_config_block && !past_last_end_macro {
+            for tok in code.split_ascii_whitespace().skip(1) {
+                if let Some(rest) = tok.strip_prefix('P')
+                    && let Some(pv) = parse_f64_trim(rest)
+                {
+                    let mode_p = round_ties_even(pv) as i64;
+                    cur_m145_mode = Some(mode_p);
+                }
+            }
+            continue;
+        }
+        if code.starts_with("M142") && !in_config_block && !past_last_end_macro {
+            let trimmed_cmd = code.trim().to_string();
+            if !m142_commands.contains(&trimmed_cmd) {
+                m142_commands.push(trimmed_cmd);
+            }
+            continue;
+        }
         if code.starts_with("M106") {
             let mut p_idx: i64 = 1;
             let mut s_val: Option<f64> = None;
@@ -863,21 +1004,93 @@ pub fn analyze_gcode_text_core(
                 } else {
                     0.0
                 };
-                cur_aux_fan_pct = pct;
+                cur_p2_fan_pct = pct;
+                if cur_m145_mode == Some(1) {
+                    // Under M145 P1 (chamber retention), M106 P2 drives internal carbon/HEPA
+                    // filtration rather than side part cooling.
+                    if pct > 0.0
+                        && first_change_layer_line.is_some_and(|start_i| line_idx >= start_i)
+                        && !past_last_end_macro
+                        && pct > right_filter_fan_body_max_pct
+                    {
+                        right_filter_fan_body_max_pct = pct;
+                    }
+                } else {
+                    aux_episode_counted = false;
+                    if pct > 0.0
+                        && first_change_layer_line.is_some_and(|start_i| line_idx >= start_i)
+                    {
+                        if past_last_end_macro {
+                            if pct > tail_aux_max_pct {
+                                tail_aux_max_pct = pct;
+                            }
+                            tail_aux_events += 1;
+                        } else {
+                            if pct > aux_fan_body_max_pct {
+                                aux_fan_body_max_pct = pct;
+                            }
+                            aux_fan_body_events += 1;
+                            aux_episode_counted = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            if p_idx == 10
+                && let Some(sv) = s_val
+                && !in_config_block
+            {
+                // Bambu Lab P2S left auxiliary part-cooling fan (`M106 P10`) blows directly
+                // across the part even when `M145 P1` chamber-retention mode is active.
+                let pct = if sv > 0.0 {
+                    (sv / 2.55).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                cur_p10_fan_pct = pct;
                 aux_episode_counted = false;
+                left_aux_episode_counted = false;
                 if pct > 0.0 && first_change_layer_line.is_some_and(|start_i| line_idx >= start_i) {
                     if past_last_end_macro {
+                        if pct > tail_left_aux_max_pct {
+                            tail_left_aux_max_pct = pct;
+                        }
+                        tail_left_aux_events += 1;
                         if pct > tail_aux_max_pct {
                             tail_aux_max_pct = pct;
                         }
                         tail_aux_events += 1;
                     } else {
+                        if pct > left_aux_fan_body_max_pct {
+                            left_aux_fan_body_max_pct = pct;
+                        }
+                        left_aux_fan_body_events += 1;
+                        left_aux_episode_counted = true;
                         if pct > aux_fan_body_max_pct {
                             aux_fan_body_max_pct = pct;
                         }
                         aux_fan_body_events += 1;
                         aux_episode_counted = true;
                     }
+                }
+                continue;
+            }
+            if p_idx == 3
+                && let Some(sv) = s_val
+                && !in_config_block
+            {
+                let pct = if sv > 0.0 {
+                    (sv / 2.55).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                cur_p3_fan_pct = pct;
+                if pct > 0.0
+                    && first_change_layer_line.is_some_and(|start_i| line_idx >= start_i)
+                    && !past_last_end_macro
+                    && pct > exhaust_fan_body_max_pct
+                {
+                    exhaust_fan_body_max_pct = pct;
                 }
                 continue;
             }
@@ -911,8 +1124,22 @@ pub fn analyze_gcode_text_core(
             }
             if p_idx == 2 {
                 if !in_config_block {
-                    cur_aux_fan_pct = 0.0;
+                    cur_p2_fan_pct = 0.0;
                     aux_episode_counted = false;
+                }
+                continue;
+            }
+            if p_idx == 10 {
+                if !in_config_block {
+                    cur_p10_fan_pct = 0.0;
+                    left_aux_episode_counted = false;
+                    aux_episode_counted = false;
+                }
+                continue;
+            }
+            if p_idx == 3 {
+                if !in_config_block {
+                    cur_p3_fan_pct = 0.0;
                 }
                 continue;
             }
@@ -979,6 +1206,21 @@ pub fn analyze_gcode_text_core(
     };
     let mean_iw_weld = if inner_w_e_sum > 1e-9 {
         inner_weld_weighted_sum / inner_w_e_sum
+    } else {
+        0.0
+    };
+    let solid_infill_flow_pack_p95 = if !solid_pack_samples.is_empty() {
+        round_ndigits(weighted_quantile(&mut solid_pack_samples, 0.95), 10000.0)
+    } else {
+        0.0
+    };
+    let solid_infill_overpack_e_pct = if solid_e_sum > 1e-9 {
+        round_ndigits(100.0 * solid_overpack_e / solid_e_sum, 100.0)
+    } else {
+        0.0
+    };
+    let mean_solid_infill_weld_ratio = if solid_e_sum > 1e-9 {
+        round_ndigits(solid_weld_weighted_sum / solid_e_sum, 10000.0)
     } else {
         0.0
     };
@@ -1233,8 +1475,25 @@ pub fn analyze_gcode_text_core(
             aux_fan_body_max_pct = tail_aux_max_pct;
         }
         aux_fan_body_events += tail_aux_events;
+        if tail_left_aux_max_pct > left_aux_fan_body_max_pct {
+            left_aux_fan_body_max_pct = tail_left_aux_max_pct;
+        }
+        left_aux_fan_body_events += tail_left_aux_events;
     }
     let aux_fan_body_max_pct = round_ndigits(aux_fan_body_max_pct, 100.0);
+    let right_filter_fan_body_max_pct = round_ndigits(right_filter_fan_body_max_pct, 100.0);
+    let left_aux_fan_body_max_pct = round_ndigits(left_aux_fan_body_max_pct, 100.0);
+    let exhaust_fan_body_max_pct = round_ndigits(exhaust_fan_body_max_pct, 100.0);
+    let airduct_mode_seen = match (body_saw_m145_cooling, body_saw_m145_retention) {
+        (true, true) => Some("mixed".to_string()),
+        (true, false) => Some("cooling".to_string()),
+        (false, true) => Some("chamber_retention".to_string()),
+        (false, false) => match cur_m145_mode {
+            Some(0) => Some("cooling".to_string()),
+            Some(1) => Some("chamber_retention".to_string()),
+            _ => None,
+        },
+    };
     let use_filtered_normal_fan = !normal_wall_fan_samples_filtered.is_empty()
         && normal_wall_total_ds > 1e-9
         && (normal_wall_skipped_ohc_ds / normal_wall_total_ds) <= 0.50 + 1e-9;
@@ -1287,6 +1546,10 @@ pub fn analyze_gcode_text_core(
         mean_iw_w,
         mean_iw_weld,
         inner_w_e_sum,
+        solid_infill_flow_pack_p95,
+        solid_infill_overpack_e_pct,
+        mean_solid_infill_weld_ratio,
+        solid_infill_e_sum: solid_e_sum,
         thin_p95_aspect,
         thin_overwide_pct,
         thin_aspect_e_total,
@@ -1299,6 +1562,12 @@ pub fn analyze_gcode_text_core(
         internal_solid_q_p95,
         aux_fan_body_max_pct,
         aux_fan_body_events,
+        airduct_mode_seen,
+        right_filter_fan_body_max_pct,
+        left_aux_fan_body_max_pct,
+        left_aux_fan_body_events,
+        exhaust_fan_body_max_pct,
+        m142_commands,
         fake_end_macro_detected,
         normal_layer_fan_p50_pct,
         normal_layer_fan_p90_pct,

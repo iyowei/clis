@@ -37,6 +37,7 @@ pub const TSP_MAX_COMPOSITE_DISC_RADIUS_MM: f64 = 40.0;
 pub const TSP_HOOP_SIDE_WELD_EFFICIENCY: f64 = 0.75;
 
 pub const REGION_CLASS_R1: &str = "R1_NARROW_ANNULUS";
+pub const REGION_CLASS_R1_SPLIT: &str = "R1_SPLIT_CURVED_RING";
 pub const REGION_CLASS_R1_D1: &str = "R1_D1_COMPOSITE_AXISYMMETRIC";
 pub const REGION_CLASS_D1: &str = "D1_SOLID_DISC";
 pub const REGION_CLASS_M1: &str = "M1_MONOTONIC_REQUIRED";
@@ -52,6 +53,7 @@ pub const BSP_MAX_OVERHANG_BOTTOM_SPAN_FACTOR: f64 = 2.0;
 pub const BSP_MAX_FIRST_LAYER_FLOW_FOR_DISC_SPIRAL: f64 = 1.04;
 
 pub const REGION_CLASS_B_R1: &str = "B_R1_BED_NARROW_ANNULUS";
+pub const REGION_CLASS_B_R1_SPLIT: &str = "B_R1_BED_SPLIT_CURVED_RING";
 pub const REGION_CLASS_B_D1: &str = "B_D1_BED_COMPACT_DISC";
 pub const REGION_CLASS_B_M1: &str = "B_M1_MONOTONIC_REQUIRED";
 
@@ -581,6 +583,63 @@ pub fn solve_top_surface_pattern_for_mesh(
         }
     }
 
+    // Split C-collar / slotted narrow curved ring (e.g., pinch C-collar with 12-o'clock split slot)
+    let split_ring_regions: Vec<_> = topo
+        .regions
+        .iter()
+        .filter(|r| r.is_eligible_split_ring)
+        .collect();
+    let split_combined_ratio =
+        (topo.eligible_narrow_ring_area_ratio + topo.eligible_split_ring_area_ratio).min(1.0);
+    if !split_ring_regions.is_empty()
+        && !ironing_enabled
+        && split_combined_ratio >= TSP_MIN_ELIGIBLE_AREA_RATIO - 1e-9
+    {
+        let rep_sr = split_ring_regions
+            .iter()
+            .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))
+            .unwrap();
+        let s_iw = line_spacing_mm(w_inner_wall_mm, layer_height_mm);
+        let t_shell_sub = w_outer_wall_mm + ((wall_loops.saturating_sub(1)) as f64) * s_iw;
+        let w_ring = rep_sr.annulus_width_mm;
+        let w_core = rep_sr.w_core_mm;
+        let w_span = (w_ring - 2.0 * t_shell_sub).max(0.0);
+        let l_cell = infill_line_width_mm / infill_density.max(1e-3);
+        let is_sparse = infill_density < 1.0 - 1e-9;
+        let wide_sparse_core = is_sparse && (w_span > 2.0 * l_cell + 1e-9);
+        if !wide_sparse_core {
+            let chi_zip = if w_core > 1e-6 {
+                round_n(w_top_mm / w_core, 4)
+            } else {
+                0.0
+            };
+            return Ok(TopSurfacePatternBudgetReport {
+                region_class: REGION_CLASS_R1_SPLIT.into(),
+                recommended_pattern: "concentric".into(),
+                allowed_patterns: vec![BASELINE_TOP_SURFACE_PATTERN.into(), "concentric".into()],
+                sub_top_surface_pattern: BASELINE_TOP_SURFACE_PATTERN.into(),
+                is_annulus: true,
+                c_out: rep_sr.outer_circularity,
+                delta_r_out: rep_sr.radial_runout_delta_r,
+                w_ring_mm: round_n(w_ring, 4),
+                w_ch_mm: round_n(w_core, 4),
+                w_span_mm: round_n(w_span, 4),
+                l_cell_mm: round_n(l_cell, 4),
+                eligible_area_ratio: round_n(split_combined_ratio, 4),
+                chi_zipper: chi_zip,
+                hoop_strength_gain_est: round_n(1.0 / TSP_HOOP_SIDE_WELD_EFFICIENCY, 4),
+                zero_zipper_turn_voids: true,
+                t0_locked: false,
+                t0_lock_reasons: Vec::new(),
+                rationale: format!(
+                    "R1_SPLIT 开口窄弧环/抱箍顶面 (w_strip={w_ring:.2} mm, curved={:.2}, fill={:.2}, ratio={split_combined_ratio:.3}): 推荐 concentric + 禁用单墙顶面",
+                    rep_sr.curved_perimeter_ratio, rep_sr.bbox_fill_ratio
+                ),
+                provisional_pending_s7_physical: true,
+            });
+        }
+    }
+
     let elig_ratio = if pr.is_annulus {
         topo.eligible_narrow_ring_area_ratio
     } else if pr.is_solid_disc {
@@ -636,6 +695,22 @@ pub fn audit_top_surface_pattern_carriers(
     allow_armor_matte_hilbert: bool,
     z_tol_mm: f64,
     min_region_area_mm2: f64,
+) -> TopSurfacePatternCarrierAuditReport {
+    audit_top_surface_pattern_carriers_with_opts(
+        ctx,
+        allow_armor_matte_hilbert,
+        z_tol_mm,
+        min_region_area_mm2,
+        false,
+    )
+}
+
+pub fn audit_top_surface_pattern_carriers_with_opts(
+    ctx: &ThreeMFArchiveContext,
+    allow_armor_matte_hilbert: bool,
+    z_tol_mm: f64,
+    min_region_area_mm2: f64,
+    require_concentric_on_narrow_ring: bool,
 ) -> TopSurfacePatternCarrierAuditReport {
     let mut failures = Vec::new();
     let warnings = Vec::new();
@@ -764,87 +839,90 @@ pub fn audit_top_surface_pattern_carriers(
         }
     }
 
-    // Compute per-object topology budgets only for objects that need checking (or all objects)
+    // Exhaustively evaluate top-surface topology budgets for EVERY object in the 3MF across all plates
+    // (never skip objects that omitted an explicit top_surface_pattern override).
     let mut resolved_budgets = BTreeMap::new();
-    let needs_budget_ids: BTreeSet<i64> = object_patterns_by_id
-        .iter()
-        .filter(|(_, p)| p.as_str() != BASELINE_TOP_SURFACE_PATTERN)
-        .map(|(&oid, _)| oid)
-        .collect();
+    let mut eval_obj_ids: Vec<i64> = ctx.object_world_meshes.keys().copied().collect();
+    for &oid in object_patterns_by_id.keys() {
+        if !eval_obj_ids.contains(&oid) {
+            eval_obj_ids.push(oid);
+        }
+    }
+    eval_obj_ids.sort_unstable();
 
-    if !needs_budget_ids.is_empty() {
-        let base_w_top =
-            parse_cfg_float_val(ctx.project_settings.get("top_surface_line_width"), 0.45);
-        let base_w_ow =
-            parse_cfg_float_val(ctx.project_settings.get("outer_wall_line_width"), 0.45);
-        let base_w_iw =
-            parse_cfg_float_val(ctx.project_settings.get("inner_wall_line_width"), 0.50);
-        let base_walls = parse_cfg_float_val(ctx.project_settings.get("wall_loops"), 3.0)
-            .round()
-            .max(1.0) as usize;
-        let base_lh = parse_cfg_float_val(ctx.project_settings.get("layer_height"), 0.20);
-        let base_tl = parse_cfg_float_val(ctx.project_settings.get("top_shell_layers"), 5.0)
-            .round()
-            .max(0.0) as usize;
-        let base_tt = parse_cfg_float_val(ctx.project_settings.get("top_shell_thickness"), 0.0);
-        let base_rho =
-            parse_cfg_density_val(ctx.project_settings.get("sparse_infill_density"), 0.20);
-        let base_w_inf =
-            parse_cfg_float_val(ctx.project_settings.get("sparse_infill_line_width"), 0.45);
+    let base_w_top = parse_cfg_float_val(ctx.project_settings.get("top_surface_line_width"), 0.45);
+    let base_w_ow = parse_cfg_float_val(ctx.project_settings.get("outer_wall_line_width"), 0.45);
+    let base_w_iw = parse_cfg_float_val(ctx.project_settings.get("inner_wall_line_width"), 0.50);
+    let base_walls = parse_cfg_float_val(ctx.project_settings.get("wall_loops"), 3.0)
+        .round()
+        .max(1.0) as usize;
+    let base_lh = parse_cfg_float_val(ctx.project_settings.get("layer_height"), 0.20);
+    let base_tl = parse_cfg_float_val(ctx.project_settings.get("top_shell_layers"), 5.0)
+        .round()
+        .max(0.0) as usize;
+    let base_tt = parse_cfg_float_val(ctx.project_settings.get("top_shell_thickness"), 0.0);
+    let base_rho = parse_cfg_density_val(ctx.project_settings.get("sparse_infill_density"), 0.20);
+    let base_w_inf =
+        parse_cfg_float_val(ctx.project_settings.get("sparse_infill_line_width"), 0.45);
 
-        for &oid in &needs_budget_ids {
-            let Some(mesh) = ctx.object_world_meshes.get(&oid) else {
-                continue;
-            };
-            let ometa = ctx.model_settings.objects.get(&oid).map(|o| &o.own_meta);
-            let get_f = |k: &str, d: f64| {
-                ometa
-                    .and_then(|m| m.get(k))
-                    .map(|s| parse_cfg_float_str(s, d))
-                    .unwrap_or(d)
-            };
-            let w_top = get_f("top_surface_line_width", base_w_top);
-            let w_ow = get_f("outer_wall_line_width", base_w_ow);
-            let w_iw = get_f("inner_wall_line_width", base_w_iw);
-            let n_wall = get_f("wall_loops", base_walls as f64).round().max(1.0) as usize;
-            let lh = get_f("layer_height", base_lh);
-            let rho = ometa
-                .and_then(|m| m.get("sparse_infill_density"))
-                .map(|s| parse_cfg_density_str(s, base_rho))
-                .unwrap_or(base_rho);
-            let w_inf = get_f("sparse_infill_line_width", base_w_inf);
+    if !eval_obj_ids.is_empty() {
+        let computed: Vec<(i64, TopSurfacePatternBudgetReport)> = eval_obj_ids
+            .par_iter()
+            .filter_map(|&oid| {
+                let mesh = ctx.object_world_meshes.get(&oid)?;
+                let ometa = ctx.model_settings.objects.get(&oid).map(|o| &o.own_meta);
+                let get_f = |k: &str, d: f64| {
+                    ometa
+                        .and_then(|m| m.get(k))
+                        .map(|s| parse_cfg_float_str(s, d))
+                        .unwrap_or(d)
+                };
+                let w_top = get_f("top_surface_line_width", base_w_top);
+                let w_ow = get_f("outer_wall_line_width", base_w_ow);
+                let w_iw = get_f("inner_wall_line_width", base_w_iw);
+                let n_wall = get_f("wall_loops", base_walls as f64).round().max(1.0) as usize;
+                let lh = get_f("layer_height", base_lh);
+                let rho = ometa
+                    .and_then(|m| m.get("sparse_infill_density"))
+                    .map(|s| parse_cfg_density_str(s, base_rho))
+                    .unwrap_or(base_rho);
+                let w_inf = get_f("sparse_infill_line_width", base_w_inf);
 
-            let has_o_tl = ometa.is_some_and(|m| m.contains_key("top_shell_layers"));
-            let has_o_tt = ometa.is_some_and(|m| m.contains_key("top_shell_thickness"));
-            let o_layers = get_f("top_shell_layers", base_tl as f64).round().max(0.0) as usize;
-            let eff_top_thick = if has_o_tl && !has_o_tt {
-                (o_layers as f64) * lh
-            } else {
-                let o_thick = get_f("top_shell_thickness", base_tt);
-                if o_layers == 0 {
-                    0.0
+                let has_o_tl = ometa.is_some_and(|m| m.contains_key("top_shell_layers"));
+                let has_o_tt = ometa.is_some_and(|m| m.contains_key("top_shell_thickness"));
+                let o_layers = get_f("top_shell_layers", base_tl as f64).round().max(0.0) as usize;
+                let eff_top_thick = if has_o_tl && !has_o_tt {
+                    (o_layers as f64) * lh
                 } else {
-                    ((o_layers as f64) * lh).max(o_thick)
-                }
-            };
-            let eff_iron = ironing_global_active || ironing_active_obj_ids.contains(&oid);
-            if let Ok(budget) = solve_top_surface_pattern_for_mesh(
-                &mesh.verts,
-                &mesh.tris,
-                z_tol_mm,
-                w_top,
-                min_region_area_mm2,
-                w_ow,
-                w_iw,
-                n_wall,
-                lh,
-                eff_top_thick,
-                rho,
-                w_inf,
-                eff_iron,
-            ) {
-                resolved_budgets.insert(oid, budget);
-            }
+                    let o_thick = get_f("top_shell_thickness", base_tt);
+                    if o_layers == 0 {
+                        0.0
+                    } else {
+                        ((o_layers as f64) * lh).max(o_thick)
+                    }
+                };
+                let eff_iron = ironing_global_active || ironing_active_obj_ids.contains(&oid);
+                solve_top_surface_pattern_for_mesh(
+                    &mesh.verts,
+                    &mesh.tris,
+                    z_tol_mm,
+                    w_top,
+                    min_region_area_mm2,
+                    w_ow,
+                    w_iw,
+                    n_wall,
+                    lh,
+                    eff_top_thick,
+                    rho,
+                    w_inf,
+                    eff_iron,
+                )
+                .ok()
+                .map(|b| (oid, b))
+            })
+            .collect();
+        for (oid, b) in computed {
+            resolved_budgets.insert(oid, b);
         }
     }
 
@@ -904,6 +982,76 @@ pub fn audit_top_surface_pattern_carriers(
                 budget.eligible_area_ratio,
                 budget.rationale
             ));
+        }
+    }
+
+    if require_concentric_on_narrow_ring {
+        let global_tow = cfg_val_str(ctx.project_settings.get("top_one_wall_type"));
+        let global_one_wall_first =
+            cfg_val_str(ctx.project_settings.get("only_one_wall_first_layer"));
+        for (&oid, budget) in &resolved_budgets {
+            if budget.recommended_pattern != "concentric" || budget.t0_locked {
+                continue;
+            }
+            let oname = object_names_by_id
+                .get(&oid)
+                .cloned()
+                .unwrap_or_else(|| format!("object_{oid}"));
+            let plate_id = ctx
+                .model_settings
+                .object_to_plate
+                .get(&oid)
+                .copied()
+                .unwrap_or(0);
+            let ometa = ctx.model_settings.objects.get(&oid).map(|o| &o.own_meta);
+            let effective_pat = object_patterns_by_id
+                .get(&oid)
+                .map(String::as_str)
+                .unwrap_or(global_pat.as_str());
+            let is_armor_hilbert = allow_armor_matte_hilbert
+                && effective_pat == "hilbertcurve"
+                && ometa
+                    .and_then(|m| m.get("fuzzy_skin"))
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("contour"));
+            if is_armor_hilbert {
+                continue;
+            }
+            if effective_pat != "concentric" {
+                failures.push(format!(
+                    "TSP-03: plate={plate_id} object_id={oid} ({oname:?}) 顶面为窄圆环/开口C环 (region_class={}, W_ring={:.2} mm), 但顶面图案仍为 {effective_pat:?} (窄弧面直线折返易产生锯齿与微缝, 请在对象级设置 top_surface_pattern='concentric')",
+                    budget.region_class, budget.w_ring_mm
+                ));
+            }
+            // TSP-04: Top/bottom wall-loop parity on multi-wall solid rings / split C-collars
+            let n_wall = ometa
+                .and_then(|m| m.get("wall_loops"))
+                .map(|s| parse_cfg_float_str(s, base_walls as f64).round().max(1.0) as usize)
+                .unwrap_or(base_walls);
+            let w_iw = ometa
+                .and_then(|m| m.get("inner_wall_line_width"))
+                .map(|s| parse_cfg_float_str(s, base_w_iw))
+                .unwrap_or(base_w_iw);
+            let eff_one_wall_first = ometa
+                .and_then(|m| m.get("only_one_wall_first_layer"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| global_one_wall_first.clone());
+            let eff_tow = ometa
+                .and_then(|m| m.get("top_one_wall_type"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| global_tow.clone());
+            let bottom_full_walls = eff_one_wall_first == "0" || eff_one_wall_first.is_empty();
+            let walls_fill_ring =
+                budget.w_ring_mm > 0.0 && (2.0 * (n_wall as f64) * w_iw) >= budget.w_ring_mm - 1e-6;
+            if budget.region_class == REGION_CLASS_R1_SPLIT
+                && n_wall >= 6
+                && bottom_full_walls
+                && walls_fill_ring
+                && eff_tow == "topmost"
+            {
+                failures.push(format!(
+                    "TSP-04: plate={plate_id} object_id={oid} ({oname:?}) 顶/底面墙圈策略失配: 底面按 wall_loops={n_wall} 打满同心连续墙 (only_one_wall_first_layer=0), 但顶面被 top_one_wall_type='topmost' 强制削为单墙! 开口C环/多墙同心环请在对象级同时设置 top_surface_pattern='concentric' 与 top_one_wall_type='not apply'"
+                ));
+            }
         }
     }
 
@@ -1265,46 +1413,94 @@ pub fn audit_bottom_surface_pattern_carriers_with_opts(
                 )
                 .ok()?;
                 let budget = if let Some(pr) = topo.bed_regions.first() {
-                    let elig_ratio = if pr.is_annulus {
-                        topo.bed_eligible_narrow_ring_area_ratio
-                    } else if pr.is_solid_disc {
-                        topo.bed_solid_disc_area_ratio
+                    let bed_split_ratio = (topo.bed_eligible_narrow_ring_area_ratio
+                        + topo.bed_eligible_split_ring_area_ratio)
+                        .min(1.0);
+                    let oh_locked = topo.overhang_bottom_area_ratio
+                        > BSP_MAX_OVERHANG_BOTTOM_AREA_RATIO + 1e-9
+                        || topo.max_overhang_bottom_span_mm
+                            > BSP_MAX_OVERHANG_BOTTOM_SPAN_FACTOR * wf + 1e-9;
+                    if !pr.is_eligible_narrow_ring
+                        && !oh_locked
+                        && topo.bed_eligible_split_ring_area_ratio > 0.0
+                        && bed_split_ratio >= BSP_MIN_ELIGIBLE_AREA_RATIO - 1e-9
+                    {
+                        let rep_sr = topo
+                            .bed_regions
+                            .iter()
+                            .filter(|r| r.is_eligible_split_ring)
+                            .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))
+                            .unwrap_or(pr);
+                        Ok(BottomSurfacePatternBudgetReport {
+                            region_class: REGION_CLASS_B_R1_SPLIT.into(),
+                            recommended_pattern: "concentric".into(),
+                            allowed_patterns: vec![
+                                BASELINE_BOTTOM_SURFACE_PATTERN.into(),
+                                "concentric".into(),
+                            ],
+                            is_annulus: true,
+                            c_out: rep_sr.outer_circularity,
+                            delta_r_out: rep_sr.radial_runout_delta_r,
+                            w_ring_mm: rep_sr.annulus_width_mm,
+                            w_ch_mm: rep_sr.w_core_mm,
+                            eligible_area_ratio: round_n(bed_split_ratio, 4),
+                            overhang_bottom_area_ratio: topo.overhang_bottom_area_ratio,
+                            max_overhang_bottom_span_mm: topo.max_overhang_bottom_span_mm,
+                            hoop_strength_gain_est: round_n(
+                                1.0 / TSP_HOOP_SIDE_WELD_EFFICIENCY,
+                                4,
+                            ),
+                            zero_first_layer_peel_turns: true,
+                            b0_locked: false,
+                            b0_lock_reasons: Vec::new(),
+                            rationale: format!(
+                                "B-R1_SPLIT 贴床开口窄弧环 (w_strip={:.2} mm, curved={:.2}, ratio={bed_split_ratio:.3}): 推荐 concentric",
+                                rep_sr.annulus_width_mm, rep_sr.curved_perimeter_ratio
+                            ),
+                            provisional_pending_s7_physical: true,
+                        })
                     } else {
-                        topo.bed_eligible_narrow_ring_area_ratio
-                    };
-                    solve_bottom_surface_pattern_budget(
-                        pr.is_annulus,
-                        pr.outer_circularity,
-                        pr.radial_runout_delta_r,
-                        pr.outer_radius_mm,
-                        if pr.is_annulus {
-                            pr.inner_radius_mm
+                        let elig_ratio = if pr.is_annulus {
+                            topo.bed_eligible_narrow_ring_area_ratio
+                        } else if pr.is_solid_disc {
+                            topo.bed_solid_disc_area_ratio
                         } else {
-                            0.0
-                        },
-                        elig_ratio,
-                        topo.overhang_bottom_area_ratio,
-                        topo.max_overhang_bottom_span_mm,
-                        wf,
-                        kf,
-                        bed_type,
-                        false,
-                        if pr.is_annulus {
-                            Some(pr.inner_circularity)
-                        } else {
-                            None
-                        },
-                        if pr.is_annulus {
-                            Some(pr.inner_radial_runout_delta_r)
-                        } else {
-                            None
-                        },
-                        if pr.is_annulus {
-                            pr.concentricity_eccentricity
-                        } else {
-                            0.0
-                        },
-                    )
+                            topo.bed_eligible_narrow_ring_area_ratio
+                        };
+                        solve_bottom_surface_pattern_budget(
+                            pr.is_annulus,
+                            pr.outer_circularity,
+                            pr.radial_runout_delta_r,
+                            pr.outer_radius_mm,
+                            if pr.is_annulus {
+                                pr.inner_radius_mm
+                            } else {
+                                0.0
+                            },
+                            elig_ratio,
+                            topo.overhang_bottom_area_ratio,
+                            topo.max_overhang_bottom_span_mm,
+                            wf,
+                            kf,
+                            bed_type,
+                            false,
+                            if pr.is_annulus {
+                                Some(pr.inner_circularity)
+                            } else {
+                                None
+                            },
+                            if pr.is_annulus {
+                                Some(pr.inner_radial_runout_delta_r)
+                            } else {
+                                None
+                            },
+                            if pr.is_annulus {
+                                pr.concentricity_eccentricity
+                            } else {
+                                0.0
+                            },
+                        )
+                    }
                 } else {
                     Ok(BottomSurfacePatternBudgetReport {
                         region_class: REGION_CLASS_B_M1.into(),
@@ -1442,6 +1638,8 @@ pub struct IroningCarrierAuditReport {
     pub global_ironing_type: String,
     pub process_ironing_type: String,
     pub provisional_pending_s7_physical: bool,
+    #[serde(default)]
+    pub audited_object_ids: BTreeSet<i64>,
 }
 
 pub fn calc_ironing_groove_fill_flow_pct(
@@ -1615,6 +1813,7 @@ pub fn audit_ironing_carriers(
     let warnings = Vec::new();
     let mut active_scopes = Vec::new();
     let mut active_obj_ids = BTreeSet::new();
+    let mut audited_object_ids = BTreeSet::new();
     let mut local_overrides: Vec<(String, String, String)> = Vec::new();
 
     for pe in &ctx.snap_parse_errors {
@@ -1668,6 +1867,9 @@ pub fn audit_ironing_carriers(
         "ironing_pattern",
     ];
     for (&oid, obj) in &ctx.model_settings.objects {
+        if !obj.is_modifier_only {
+            audited_object_ids.insert(oid);
+        }
         if let Some(oi) = obj.own_meta.get("ironing_type") {
             let oil = oi.trim().to_ascii_lowercase();
             if !oil.is_empty() && oil != "no ironing" {
@@ -1985,5 +2187,86 @@ pub fn audit_ironing_carriers(
         global_ironing_type: global_iron,
         process_ironing_type: proc_iron,
         provisional_pending_s7_physical: true,
+        audited_object_ids,
+    }
+}
+
+#[cfg(test)]
+mod split_ring_surface_tests {
+    use super::*;
+
+    fn make_split_c_ring_top_mesh(
+        r_in: f64,
+        r_out: f64,
+        z_top: f64,
+        n_seg: usize,
+    ) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+        // 350° split C-ring (10° slit at 12 o'clock) flat top face at z = z_top
+        let a0 = 5.0_f64.to_radians();
+        let a1 = 355.0_f64.to_radians();
+        let mut verts = Vec::new();
+        let mut tris = Vec::new();
+        for i in 0..=n_seg {
+            let a = a0 + (a1 - a0) * (i as f64 / n_seg as f64);
+            verts.push([r_in * a.cos(), r_in * a.sin(), z_top]);
+            verts.push([r_out * a.cos(), r_out * a.sin(), z_top]);
+        }
+        for i in 0..n_seg {
+            let i0 = (2 * i) as u32;
+            let o0 = (2 * i + 1) as u32;
+            let i1 = (2 * (i + 1)) as u32;
+            let o1 = (2 * (i + 1) + 1) as u32;
+            // Upward normal (+Z)
+            tris.push([i0, o0, o1]);
+            tris.push([i0, o1, i1]);
+        }
+        (verts, tris)
+    }
+
+    fn make_rect_frame_top_mesh(
+        size: f64,
+        wall: f64,
+        z_top: f64,
+    ) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+        // Open U-shaped thin rectangular frame (hole_count == 0, straight walls)
+        let h = size * 0.5;
+        let hi = h - wall;
+        // Build 3 straight strips (left, bottom, right) forming a thin U-frame
+        let rects = [(-h, -h, -hi, h), (-hi, -h, hi, -hi), (hi, -h, h, h)];
+        let mut verts = Vec::new();
+        let mut tris = Vec::new();
+        for (x0, y0, x1, y1) in rects {
+            let b = verts.len() as u32;
+            verts.push([x0, y0, z_top]);
+            verts.push([x1, y0, z_top]);
+            verts.push([x1, y1, z_top]);
+            verts.push([x0, y1, z_top]);
+            tris.push([b, b + 1, b + 2]);
+            tris.push([b, b + 2, b + 3]);
+        }
+        (verts, tris)
+    }
+
+    #[test]
+    fn split_c_ring_classifies_as_r1_split_and_recommends_concentric() {
+        let (verts, tris) = make_split_c_ring_top_mesh(37.2, 40.3, 10.2, 90);
+        let rep = solve_top_surface_pattern_for_mesh(
+            &verts, &tris, 0.05, 0.42, 20.0, 0.45, 0.50, 12, 0.20, 1.2, 0.15, 0.45, false,
+        )
+        .expect("split C-ring budget");
+        assert_eq!(rep.region_class, REGION_CLASS_R1_SPLIT);
+        assert_eq!(rep.recommended_pattern, "concentric");
+        assert!(rep.allowed_patterns.iter().any(|p| p == "concentric"));
+    }
+
+    #[test]
+    fn straight_rectangular_frame_stays_m1_monotonic() {
+        let (verts, tris) = make_rect_frame_top_mesh(60.0, 2.5, 10.0);
+        let rep = solve_top_surface_pattern_for_mesh(
+            &verts, &tris, 0.05, 0.42, 20.0, 0.45, 0.50, 6, 0.20, 1.2, 0.15, 0.45, false,
+        )
+        .expect("rect frame budget");
+        assert_eq!(rep.region_class, REGION_CLASS_M1);
+        assert_eq!(rep.recommended_pattern, "monotonic");
     }
 }

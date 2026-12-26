@@ -2068,6 +2068,12 @@ fn slice_and_audit_plate_with_roundtrip(
         .filter(|tb| tb.plate_id as i32 == plate_id)
         .cloned()
         .collect();
+    inp.expected_plate_object_count = st
+        .plates_inventory
+        .iter()
+        .find(|p| p.plate_id == plate_id)
+        .map(|p| p.object_count)
+        .unwrap_or(0);
 
     let metrics = analyze_gcode_text(&gcode_text, &inp);
     Ok((metrics, roundtrip_rep))
