@@ -1,8 +1,11 @@
-//! 本地可编程埋点 SDK 伏笔层 (零网络请求、零磁盘写入、零用户隐私数据)。
+//! 本地可编程埋点与性能指标采集层 (零网络请求、零用户隐私数据)。
 //!
 //! 设计原则:
-//! - **默认空发送 (`NoopTelemetrySink`)**: 完整构建强类型事件与 SDK 请求参数
-//!   [`TelemetrySdkPayload`], 仅执行本地假发送 (no-op), 严禁发起任何网络请求或写盘。
+//! - **默认空远程发送 (`NoopTelemetrySink`)**: 完整构建强类型事件与 SDK 请求参数
+//!   [`TelemetrySdkPayload`], 仅执行本地假发送 (no-op), 严禁发起任何网络请求。
+//! - **本地有界性能落盘 (`crate::perf`)**: 性能事件默认缓冲并有界追加至
+//!   `~/.config/snap/perf/events.jsonl` (`<= 2 MiB`, `0o600`, `O_NOFOLLOW`),
+//!   供 `snap perf` 随时查看; 可经 `snap perf disable` 或 `SNAP_NO_TELEMETRY=1` 一键关闭。
 //! - **可编程替换**: 未来接入真实埋点服务时, 仅需在入口调用 [`set_sink`] 注入实现了
 //!   [`TelemetrySink`] trait 的 SDK 适配器, 所有业务埋点处无需改动。
 //! - **编译期零 PII 约束**: [`TelemetryValue`] 刻意不提供任意 `String` 变体, 只接受
@@ -61,13 +64,67 @@ pub enum TelemetryEvent {
         mode: &'static str,
         format: &'static str,
         bytes: u64,
+        capture_ms: Option<u64>,
+        compose_ms: Option<u64>,
+        encode_ms: Option<u64>,
         duration_ms: u64,
+        footprint_kb: Option<u64>,
         ok: bool,
     },
     SessionOpened {
         launch_mode: &'static str,
         wake_ms: u64,
+        ipc_ms: Option<u64>,
+        capture_ms: Option<u64>,
+        freeze_ms: Option<u64>,
+        prep_ms: Option<u64>,
+        queue_wait_ms: Option<u64>,
+        surface_ms: Option<u64>,
+        redraw_ms: Option<u64>,
         monitor_count: u64,
+        footprint_kb: Option<u64>,
+    },
+    FrameStats {
+        launch_mode: &'static str,
+        frames: u64,
+        avg_us: u64,
+        p50_us: u64,
+        p95_us: u64,
+        max_us: u64,
+        cpu_avg_us: Option<u64>,
+        cpu_p95_us: Option<u64>,
+        present_avg_us: Option<u64>,
+        present_p95_us: Option<u64>,
+        upload_avg_kb: Option<u64>,
+        slow_8ms: u64,
+        slow_16ms: u64,
+        incremental_pct: u64,
+        footprint_kb: Option<u64>,
+    },
+    AxSnapStats {
+        queries: u64,
+        hits: u64,
+        avg_us: u64,
+        p95_us: u64,
+        max_us: u64,
+    },
+    MarkerOcrCompleted {
+        lines: u64,
+        tiled: bool,
+        duration_ms: u64,
+        ok: bool,
+    },
+    IsolatedWindowCaptured {
+        duration_ms: u64,
+        ok: bool,
+    },
+    HistoryIoCompleted {
+        duration_ms: u64,
+        ok: bool,
+    },
+    ExternalPluginCompleted {
+        duration_ms: u64,
+        ok: bool,
     },
     SessionCancelled {
         stage: &'static str,
@@ -83,14 +140,20 @@ pub enum TelemetryEvent {
         shape: &'static str,
         has_backdrop: bool,
         border_1px: bool,
+        compose_ms: Option<u64>,
+        encode_ms: Option<u64>,
         duration_ms: u64,
+        footprint_kb: Option<u64>,
     },
     QuickCaptured {
         copied: bool,
         saved: bool,
         pinned: bool,
         format: &'static str,
+        compose_ms: Option<u64>,
+        encode_ms: Option<u64>,
         duration_ms: u64,
+        footprint_kb: Option<u64>,
     },
     ToolCommitted {
         tool_id: &'static str,
@@ -111,6 +174,9 @@ pub enum TelemetryEvent {
         action: &'static str,
         height_px: u64,
         auto_scroll: bool,
+        frames_captured: Option<u64>,
+        frames_stitched: Option<u64>,
+        capture_avg_ms: Option<u64>,
         duration_ms: u64,
     },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -121,7 +187,10 @@ pub enum TelemetryEvent {
         format: &'static str,
         lossless: &'static str,
         saved_pct: i64,
+        queue_wait_ms: Option<u64>,
+        threads: Option<u64>,
         duration_ms: u64,
+        footprint_kb: Option<u64>,
         ok: bool,
     },
     ErrorOccurred {
@@ -137,6 +206,12 @@ impl TelemetryEvent {
             Self::WarmDispatch { .. } => "snap.warm.dispatch",
             Self::HeadlessCapture { .. } => "snap.headless.capture",
             Self::SessionOpened { .. } => "snap.session.opened",
+            Self::FrameStats { .. } => "snap.frame.stats",
+            Self::AxSnapStats { .. } => "snap.ax_snap.stats",
+            Self::MarkerOcrCompleted { .. } => "snap.marker_ocr.completed",
+            Self::IsolatedWindowCaptured { .. } => "snap.isolated_window.captured",
+            Self::HistoryIoCompleted { .. } => "snap.history_io.completed",
+            Self::ExternalPluginCompleted { .. } => "snap.external_plugin.completed",
             Self::SessionCancelled { .. } => "snap.session.cancelled",
             Self::SessionExported { .. } => "snap.session.exported",
             Self::QuickCaptured { .. } => "snap.session.quick_captured",
@@ -169,23 +244,119 @@ impl TelemetryEvent {
                 mode,
                 format,
                 bytes,
+                capture_ms,
+                compose_ms,
+                encode_ms,
                 duration_ms,
+                footprint_kb,
                 ok,
-            } => vec![
-                ("mode", TelemetryValue::Str(mode)),
-                ("format", TelemetryValue::Str(format)),
-                ("bytes", TelemetryValue::UInt(bytes)),
-                ("duration_ms", TelemetryValue::UInt(duration_ms)),
-                ("ok", TelemetryValue::Bool(ok)),
-            ],
+            } => {
+                let mut props = vec![
+                    ("mode", TelemetryValue::Str(mode)),
+                    ("format", TelemetryValue::Str(format)),
+                    ("bytes", TelemetryValue::UInt(bytes)),
+                    ("duration_ms", TelemetryValue::UInt(duration_ms)),
+                    ("ok", TelemetryValue::Bool(ok)),
+                ];
+                push_opt_u64(&mut props, "capture_ms", capture_ms);
+                push_opt_u64(&mut props, "compose_ms", compose_ms);
+                push_opt_u64(&mut props, "encode_ms", encode_ms);
+                push_opt_u64(&mut props, "footprint_kb", footprint_kb);
+                props
+            }
             Self::SessionOpened {
                 launch_mode,
                 wake_ms,
+                ipc_ms,
+                capture_ms,
+                freeze_ms,
+                prep_ms,
+                queue_wait_ms,
+                surface_ms,
+                redraw_ms,
                 monitor_count,
+                footprint_kb,
+            } => {
+                let mut props = vec![
+                    ("launch_mode", TelemetryValue::Str(launch_mode)),
+                    ("wake_ms", TelemetryValue::UInt(wake_ms)),
+                    ("monitor_count", TelemetryValue::UInt(monitor_count)),
+                ];
+                push_opt_u64(&mut props, "ipc_ms", ipc_ms);
+                push_opt_u64(&mut props, "capture_ms", capture_ms);
+                push_opt_u64(&mut props, "freeze_ms", freeze_ms);
+                push_opt_u64(&mut props, "prep_ms", prep_ms);
+                push_opt_u64(&mut props, "queue_wait_ms", queue_wait_ms);
+                push_opt_u64(&mut props, "surface_ms", surface_ms);
+                push_opt_u64(&mut props, "redraw_ms", redraw_ms);
+                push_opt_u64(&mut props, "footprint_kb", footprint_kb);
+                props
+            }
+            Self::FrameStats {
+                launch_mode,
+                frames,
+                avg_us,
+                p50_us,
+                p95_us,
+                max_us,
+                cpu_avg_us,
+                cpu_p95_us,
+                present_avg_us,
+                present_p95_us,
+                upload_avg_kb,
+                slow_8ms,
+                slow_16ms,
+                incremental_pct,
+                footprint_kb,
+            } => {
+                let mut props = vec![
+                    ("launch_mode", TelemetryValue::Str(launch_mode)),
+                    ("frames", TelemetryValue::UInt(frames)),
+                    ("avg_us", TelemetryValue::UInt(avg_us)),
+                    ("p50_us", TelemetryValue::UInt(p50_us)),
+                    ("p95_us", TelemetryValue::UInt(p95_us)),
+                    ("max_us", TelemetryValue::UInt(max_us)),
+                    ("slow_8ms", TelemetryValue::UInt(slow_8ms)),
+                    ("slow_16ms", TelemetryValue::UInt(slow_16ms)),
+                    ("incremental_pct", TelemetryValue::UInt(incremental_pct)),
+                ];
+                push_opt_u64(&mut props, "cpu_avg_us", cpu_avg_us);
+                push_opt_u64(&mut props, "cpu_p95_us", cpu_p95_us);
+                push_opt_u64(&mut props, "present_avg_us", present_avg_us);
+                push_opt_u64(&mut props, "present_p95_us", present_p95_us);
+                push_opt_u64(&mut props, "upload_avg_kb", upload_avg_kb);
+                push_opt_u64(&mut props, "footprint_kb", footprint_kb);
+                props
+            }
+            Self::AxSnapStats {
+                queries,
+                hits,
+                avg_us,
+                p95_us,
+                max_us,
             } => vec![
-                ("launch_mode", TelemetryValue::Str(launch_mode)),
-                ("wake_ms", TelemetryValue::UInt(wake_ms)),
-                ("monitor_count", TelemetryValue::UInt(monitor_count)),
+                ("queries", TelemetryValue::UInt(queries)),
+                ("hits", TelemetryValue::UInt(hits)),
+                ("avg_us", TelemetryValue::UInt(avg_us)),
+                ("p95_us", TelemetryValue::UInt(p95_us)),
+                ("max_us", TelemetryValue::UInt(max_us)),
+            ],
+            Self::MarkerOcrCompleted {
+                lines,
+                tiled,
+                duration_ms,
+                ok,
+            } => vec![
+                ("lines", TelemetryValue::UInt(lines)),
+                ("tiled", TelemetryValue::Bool(tiled)),
+                ("duration_ms", TelemetryValue::UInt(duration_ms)),
+                ("ok", TelemetryValue::Bool(ok)),
+            ],
+            Self::IsolatedWindowCaptured { duration_ms, ok }
+            | Self::HistoryIoCompleted { duration_ms, ok }
+            | Self::ExternalPluginCompleted { duration_ms, ok } => vec![
+                ("duration_ms", TelemetryValue::UInt(duration_ms)),
+                ("ok", TelemetryValue::Bool(ok)),
             ],
             Self::SessionCancelled { stage, duration_ms } => vec![
                 ("stage", TelemetryValue::Str(stage)),
@@ -201,32 +372,50 @@ impl TelemetryEvent {
                 shape,
                 has_backdrop,
                 border_1px,
+                compose_ms,
+                encode_ms,
                 duration_ms,
-            } => vec![
-                ("action", TelemetryValue::Str(action)),
-                ("format", TelemetryValue::Str(format)),
-                ("lossless", TelemetryValue::Str(lossless)),
-                ("width_bucket", TelemetryValue::Str(dim_bucket(width_px))),
-                ("height_bucket", TelemetryValue::Str(dim_bucket(height_px))),
-                ("annotations", TelemetryValue::UInt(annotations)),
-                ("shape", TelemetryValue::Str(shape)),
-                ("has_backdrop", TelemetryValue::Bool(has_backdrop)),
-                ("border_1px", TelemetryValue::Bool(border_1px)),
-                ("duration_ms", TelemetryValue::UInt(duration_ms)),
-            ],
+                footprint_kb,
+            } => {
+                let mut props = vec![
+                    ("action", TelemetryValue::Str(action)),
+                    ("format", TelemetryValue::Str(format)),
+                    ("lossless", TelemetryValue::Str(lossless)),
+                    ("width_bucket", TelemetryValue::Str(dim_bucket(width_px))),
+                    ("height_bucket", TelemetryValue::Str(dim_bucket(height_px))),
+                    ("annotations", TelemetryValue::UInt(annotations)),
+                    ("shape", TelemetryValue::Str(shape)),
+                    ("has_backdrop", TelemetryValue::Bool(has_backdrop)),
+                    ("border_1px", TelemetryValue::Bool(border_1px)),
+                    ("duration_ms", TelemetryValue::UInt(duration_ms)),
+                ];
+                push_opt_u64(&mut props, "compose_ms", compose_ms);
+                push_opt_u64(&mut props, "encode_ms", encode_ms);
+                push_opt_u64(&mut props, "footprint_kb", footprint_kb);
+                props
+            }
             Self::QuickCaptured {
                 copied,
                 saved,
                 pinned,
                 format,
+                compose_ms,
+                encode_ms,
                 duration_ms,
-            } => vec![
-                ("copied", TelemetryValue::Bool(copied)),
-                ("saved", TelemetryValue::Bool(saved)),
-                ("pinned", TelemetryValue::Bool(pinned)),
-                ("format", TelemetryValue::Str(format)),
-                ("duration_ms", TelemetryValue::UInt(duration_ms)),
-            ],
+                footprint_kb,
+            } => {
+                let mut props = vec![
+                    ("copied", TelemetryValue::Bool(copied)),
+                    ("saved", TelemetryValue::Bool(saved)),
+                    ("pinned", TelemetryValue::Bool(pinned)),
+                    ("format", TelemetryValue::Str(format)),
+                    ("duration_ms", TelemetryValue::UInt(duration_ms)),
+                ];
+                push_opt_u64(&mut props, "compose_ms", compose_ms);
+                push_opt_u64(&mut props, "encode_ms", encode_ms);
+                push_opt_u64(&mut props, "footprint_kb", footprint_kb);
+                props
+            }
             Self::ToolCommitted { tool_id } => vec![("tool_id", TelemetryValue::Str(tool_id))],
             Self::OcrCompleted {
                 chars,
@@ -250,29 +439,57 @@ impl TelemetryEvent {
                 action,
                 height_px,
                 auto_scroll,
+                frames_captured,
+                frames_stitched,
+                capture_avg_ms,
                 duration_ms,
-            } => vec![
-                ("action", TelemetryValue::Str(action)),
-                ("height_bucket", TelemetryValue::Str(dim_bucket(height_px))),
-                ("auto_scroll", TelemetryValue::Bool(auto_scroll)),
-                ("duration_ms", TelemetryValue::UInt(duration_ms)),
-            ],
+            } => {
+                let mut props = vec![
+                    ("action", TelemetryValue::Str(action)),
+                    ("height_bucket", TelemetryValue::Str(dim_bucket(height_px))),
+                    ("auto_scroll", TelemetryValue::Bool(auto_scroll)),
+                    ("duration_ms", TelemetryValue::UInt(duration_ms)),
+                ];
+                push_opt_u64(&mut props, "frames_captured", frames_captured);
+                push_opt_u64(&mut props, "frames_stitched", frames_stitched);
+                push_opt_u64(&mut props, "capture_avg_ms", capture_avg_ms);
+                props
+            }
             Self::SettingsChanged { action } => vec![("action", TelemetryValue::Str(action))],
             Self::ExportJobCompleted {
                 format,
                 lossless,
                 saved_pct,
+                queue_wait_ms,
+                threads,
                 duration_ms,
+                footprint_kb,
                 ok,
-            } => vec![
-                ("format", TelemetryValue::Str(format)),
-                ("lossless", TelemetryValue::Str(lossless)),
-                ("saved_pct", TelemetryValue::Int(saved_pct)),
-                ("duration_ms", TelemetryValue::UInt(duration_ms)),
-                ("ok", TelemetryValue::Bool(ok)),
-            ],
+            } => {
+                let mut props = vec![
+                    ("format", TelemetryValue::Str(format)),
+                    ("lossless", TelemetryValue::Str(lossless)),
+                    ("saved_pct", TelemetryValue::Int(saved_pct)),
+                    ("duration_ms", TelemetryValue::UInt(duration_ms)),
+                    ("ok", TelemetryValue::Bool(ok)),
+                ];
+                push_opt_u64(&mut props, "queue_wait_ms", queue_wait_ms);
+                push_opt_u64(&mut props, "threads", threads);
+                push_opt_u64(&mut props, "footprint_kb", footprint_kb);
+                props
+            }
             Self::ErrorOccurred { code } => vec![("code", TelemetryValue::Str(code))],
         }
+    }
+}
+
+fn push_opt_u64(
+    props: &mut Vec<(&'static str, TelemetryValue)>,
+    key: &'static str,
+    val: Option<u64>,
+) {
+    if let Some(v) = val {
+        props.push((key, TelemetryValue::UInt(v)));
     }
 }
 
@@ -338,18 +555,37 @@ struct TelemetryRuntime {
     locale: RwLock<&'static str>,
     sink: RwLock<Arc<dyn TelemetrySink>>,
     disabled: AtomicBool,
+    local_perf_enabled: AtomicBool,
+}
+
+#[must_use]
+pub fn env_telemetry_disabled() -> bool {
+    std::env::var("SNAP_NO_TELEMETRY")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+/// 返回本地性能记录是否生效以及停用原因 (供 `snap perf` 状态栏展示)。
+#[must_use]
+pub fn local_perf_status(config_enabled: bool) -> (bool, Option<&'static str>) {
+    if env_telemetry_disabled() {
+        (false, Some("SNAP_NO_TELEMETRY"))
+    } else if !config_enabled {
+        (false, Some("config"))
+    } else {
+        (true, None)
+    }
 }
 
 impl TelemetryRuntime {
     fn new() -> Self {
-        let disabled = std::env::var("SNAP_NO_TELEMETRY").ok().is_some_and(|v| {
-            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
-        });
+        let disabled = env_telemetry_disabled();
         Self {
             session_id: generate_ephemeral_session_id(),
             locale: RwLock::new("en"),
             sink: RwLock::new(Arc::new(NoopTelemetrySink::new())),
             disabled: AtomicBool::new(disabled),
+            local_perf_enabled: AtomicBool::new(!cfg!(test) && !disabled),
         }
     }
 
@@ -373,10 +609,18 @@ fn runtime() -> &'static TelemetryRuntime {
     RUNTIME.get_or_init(TelemetryRuntime::new)
 }
 
-fn unix_timestamp_ms() -> u64 {
+#[must_use]
+pub fn unix_timestamp_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[must_use]
+pub fn unix_timestamp_us() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
 }
 
 fn generate_ephemeral_session_id() -> String {
@@ -411,19 +655,31 @@ pub fn set_enabled(enabled: bool) {
     runtime().disabled.store(!enabled, Ordering::Relaxed);
 }
 
-/// 上报一条强类型事件: 填充 SDK 请求参数并交由当前 [`TelemetrySink`] 执行发送。
+/// 根据持久化配置开关本地性能日志写入 (受 `SNAP_NO_TELEMETRY` 与测试隔离保护)。
+pub fn set_local_perf_enabled(enabled: bool) {
+    let effective = !cfg!(test) && enabled && !env_telemetry_disabled();
+    runtime()
+        .local_perf_enabled
+        .store(effective, Ordering::Relaxed);
+}
+
+/// 上报一条强类型事件: 填充 SDK 请求参数交由当前 [`TelemetrySink`] 发送, 并按需缓冲至本地性能日志。
 pub fn track(event: TelemetryEvent) {
     let rt = runtime();
     if rt.disabled.load(Ordering::Relaxed) {
         return;
     }
     let payload = rt.build_payload(event);
+    let ts_ms = payload.timestamp_ms;
     if let Ok(guard) = rt.sink.read() {
         guard.send(payload);
     }
+    if rt.local_perf_enabled.load(Ordering::Relaxed) {
+        crate::perf::enqueue_event(event, ts_ms);
+    }
 }
 
-/// 进程收尾前触发一次 sink 刷新。
+/// 进程收尾或会话结束后触发一次 sink 刷新并批量追加本地性能日志。
 pub fn flush() {
     let rt = runtime();
     if rt.disabled.load(Ordering::Relaxed) {
@@ -431,6 +687,9 @@ pub fn flush() {
     }
     if let Ok(guard) = rt.sink.read() {
         guard.flush();
+    }
+    if rt.local_perf_enabled.load(Ordering::Relaxed) {
+        crate::perf::flush_pending();
     }
 }
 
@@ -481,7 +740,15 @@ mod tests {
         let payload = rt.build_payload(TelemetryEvent::SessionOpened {
             launch_mode: "warm",
             wake_ms: 28,
+            ipc_ms: Some(1),
+            capture_ms: Some(10),
+            freeze_ms: Some(4),
+            prep_ms: Some(8),
+            queue_wait_ms: Some(1),
+            surface_ms: Some(2),
+            redraw_ms: Some(5),
             monitor_count: 2,
+            footprint_kb: Some(74_752),
         });
         assert_eq!(payload.event, "snap.session.opened");
         assert_eq!(payload.app_version, env!("CARGO_PKG_VERSION"));
@@ -497,6 +764,11 @@ mod tests {
             payload
                 .properties
                 .contains(&("wake_ms", TelemetryValue::UInt(28)))
+        );
+        assert!(
+            payload
+                .properties
+                .contains(&("capture_ms", TelemetryValue::UInt(10)))
         );
         sink.send(payload);
         assert_eq!(sink.sent_count(), 1);
@@ -519,7 +791,10 @@ mod tests {
             shape: "rect",
             has_backdrop: true,
             border_1px: false,
+            compose_ms: Some(12),
+            encode_ms: Some(45),
             duration_ms: 4200,
+            footprint_kb: None,
         });
         flush();
 

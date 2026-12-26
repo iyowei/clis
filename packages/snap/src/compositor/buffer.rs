@@ -179,6 +179,15 @@ impl ScratchU32 {
     }
 
     #[inline]
+    pub(super) fn as_slice(&self) -> &[u32] {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Mmap(m) => m,
+            Self::Vec(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
     pub(super) fn as_mut_slice(&mut self) -> &mut [u32] {
         match self {
             #[cfg(target_os = "macos")]
@@ -202,7 +211,8 @@ pub(super) struct FrostedCacheKey {
 
 pub(super) struct FrostedCacheEntry {
     pub(super) key: FrostedCacheKey,
-    pub(super) pixels: Vec<u32>,
+    pub(super) pixels: ScratchU32,
+    pub(super) len: usize,
     pub(super) stamp: u64,
 }
 
@@ -224,10 +234,11 @@ impl FrostedBackdropCache {
         {
             self.hits += 1;
         }
-        Some(&self.entries[idx].pixels)
+        let entry = &self.entries[idx];
+        Some(&entry.pixels.as_slice()[..entry.len])
     }
 
-    pub(super) fn insert(&mut self, key: FrostedCacheKey, pixels: Vec<u32>) {
+    pub(super) fn insert(&mut self, key: FrostedCacheKey, pixels: ScratchU32, len: usize) {
         // 清空来自旧画布的陈旧面板缓存, 避免跨会话残留
         if self
             .entries
@@ -245,15 +256,26 @@ impl FrostedBackdropCache {
         {
             slot.key = key;
             slot.pixels = pixels;
+            slot.len = len;
             slot.stamp = stamp;
             return;
         }
         if self.entries.len() < FROSTED_CACHE_SLOTS {
-            self.entries.push(FrostedCacheEntry { key, pixels, stamp });
+            self.entries.push(FrostedCacheEntry {
+                key,
+                pixels,
+                len,
+                stamp,
+            });
         } else if let Some((oldest_idx, _)) =
             self.entries.iter().enumerate().min_by_key(|(_, e)| e.stamp)
         {
-            self.entries[oldest_idx] = FrostedCacheEntry { key, pixels, stamp };
+            self.entries[oldest_idx] = FrostedCacheEntry {
+                key,
+                pixels,
+                len,
+                stamp,
+            };
         }
     }
 }
@@ -462,10 +484,17 @@ pub struct OverlayScratch {
     pub(super) frosted_cache: FrostedBackdropCache,
     pub(super) active_cache_ptr: usize,
     pub(super) cur_overlay_rects: Vec<PhysicalRect>,
+    pub(super) last_dirty_batch: crate::render::DirtyRectBatch,
     pub(super) buf_states: Vec<BufBaseState>,
 }
 
 impl OverlayScratch {
+    #[inline]
+    #[must_use]
+    pub fn last_dirty_batch(&self) -> crate::render::DirtyRectBatch {
+        self.last_dirty_batch
+    }
+
     #[inline]
     pub(super) fn record_overlay_rect(&mut self, rect: PhysicalRect) {
         if rect.w > 0 && rect.h > 0 {

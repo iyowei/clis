@@ -15,7 +15,25 @@ use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer, CATransaction};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+use super::{DirtyRectBatch, FrameTiming};
+#[cfg(test)]
 use crate::coords::PhysicalRect;
+
+/// 在主线程缓存全局单例 `MTLDevice`, 消除每次热唤醒重复调用 `MTLCreateSystemDefaultDevice()` 的 ~21ms 固定开销.
+fn cached_metal_device() -> Option<Retained<ProtocolObject<dyn MTLDevice>>> {
+    thread_local! {
+        static DEVICE: std::cell::RefCell<Option<Retained<ProtocolObject<dyn MTLDevice>>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    DEVICE.with(|cell| {
+        if let Some(dev) = cell.borrow().as_ref() {
+            return Some(dev.clone());
+        }
+        let dev = MTLCreateSystemDefaultDevice()?;
+        *cell.borrow_mut() = Some(dev.clone());
+        Some(dev)
+    })
+}
 
 const DIRTY_RING_CAP: usize = 8;
 const DRAWABLE_TRACK_CAP: usize = 4;
@@ -245,14 +263,14 @@ impl Drop for MmapU8Buffer {
     }
 }
 
-/// 针对 `CAMetalLayer` 三缓冲轮转纹理的精确脏矩形追踪器:
-/// 为每个活跃 `MTLTexture` 记录上次已上传帧号, 上传时自动求并集 `(last_gen + 1 ..= cur_gen)`,
-/// 彻底避免三缓冲跳过中间脏区导致的残影/闪烁, 同时将拖拽期 4K 纹理带宽降至 1/10–1/50.
+/// 针对 `CAMetalLayer` 双/三缓冲轮转纹理的精确多矩形脏区追踪器:
+/// 为每个活跃 `MTLTexture` 记录上次已上传帧号, 上传时自动收集 `(last_gen + 1 ..= cur_gen)` 期间的全部脏矩形并集,
+/// 让悬停态十字准星与放大镜无需退化为整屏 4K 上传, 同时保证切换弹窗/调整尺寸后零残影.
 #[derive(Debug)]
 struct DrawableDirtyTracker {
     frame_gen: u64,
     surface_size: (usize, usize),
-    ring: [(u64, PhysicalRect); DIRTY_RING_CAP],
+    ring: [(u64, DirtyRectBatch); DIRTY_RING_CAP],
     ring_len: usize,
     ring_cursor: usize,
     drawables: [(usize, u64); DRAWABLE_TRACK_CAP],
@@ -270,15 +288,7 @@ impl DrawableDirtyTracker {
         Self {
             frame_gen: 0,
             surface_size: (0, 0),
-            ring: [(
-                0,
-                PhysicalRect {
-                    x: 0,
-                    y: 0,
-                    w: 0,
-                    h: 0,
-                },
-            ); DIRTY_RING_CAP],
+            ring: [(0, DirtyRectBatch::empty()); DIRTY_RING_CAP],
             ring_len: 0,
             ring_cursor: 0,
             drawables: [(0, 0); DRAWABLE_TRACK_CAP],
@@ -293,11 +303,7 @@ impl DrawableDirtyTracker {
                 return;
             }
         }
-        if self.drawable_len < DRAWABLE_TRACK_CAP {
-            self.drawables[self.drawable_len] = (tex_id, gen_val);
-            self.drawable_len += 1;
-        } else {
-            // 替换最旧帧号的槽位
+        if self.drawables_full() {
             let mut oldest_idx = 0;
             for i in 1..DRAWABLE_TRACK_CAP {
                 if self.drawables[i].1 < self.drawables[oldest_idx].1 {
@@ -305,7 +311,14 @@ impl DrawableDirtyTracker {
                 }
             }
             self.drawables[oldest_idx] = (tex_id, gen_val);
+        } else {
+            self.drawables[self.drawable_len] = (tex_id, gen_val);
+            self.drawable_len += 1;
         }
+    }
+
+    const fn drawables_full(&self) -> bool {
+        self.drawable_len >= DRAWABLE_TRACK_CAP
     }
 
     fn lookup_drawable_gen(&self, tex_id: usize) -> Option<u64> {
@@ -315,28 +328,29 @@ impl DrawableDirtyTracker {
             .map(|(_, g)| *g)
     }
 
-    fn push_dirty(&mut self, gen_val: u64, rect: PhysicalRect) {
-        self.ring[self.ring_cursor] = (gen_val, rect);
+    fn push_dirty_batch(&mut self, gen_val: u64, batch: DirtyRectBatch) {
+        self.ring[self.ring_cursor] = (gen_val, batch);
         self.ring_cursor = (self.ring_cursor + 1) % DIRTY_RING_CAP;
         if self.ring_len < DIRTY_RING_CAP {
             self.ring_len += 1;
         }
     }
 
-    /// 解析本次应上传给目标 `MTLTexture` (`tex_id`) 的 `(x, y, w, h)` 物理像素子区域.
-    fn resolve_upload_region(
+    fn resolve_upload_batch(
         &mut self,
         tex_id: usize,
         tex_w: usize,
         tex_h: usize,
-        dirty: Option<PhysicalRect>,
-    ) -> (usize, usize, usize, usize) {
+        batch: &DirtyRectBatch,
+    ) -> DirtyRectBatch {
         self.frame_gen = self.frame_gen.saturating_add(1);
         let cur_gen = self.frame_gen;
-        let full = (0, 0, tex_w, tex_h);
+        let full = DirtyRectBatch::full();
+        let tw_u32 = u32::try_from(tex_w).unwrap_or(u32::MAX);
+        let th_u32 = u32::try_from(tex_h).unwrap_or(u32::MAX);
 
         let size_changed = self.surface_size != (tex_w, tex_h);
-        if size_changed || dirty.is_none() {
+        if size_changed || batch.full {
             self.surface_size = (tex_w, tex_h);
             self.ring_len = 0;
             self.ring_cursor = 0;
@@ -345,18 +359,11 @@ impl DrawableDirtyTracker {
             return full;
         }
 
-        let Some(raw_dirty) = dirty else {
-            return full;
-        };
-        let clamped = raw_dirty.clamp_to_bounds(
-            u32::try_from(tex_w).unwrap_or(u32::MAX),
-            u32::try_from(tex_h).unwrap_or(u32::MAX),
-        );
-        if clamped.w == 0 || clamped.h == 0 {
+        if batch.len == 0 {
             self.set_drawable_gen(tex_id, cur_gen);
-            return (0, 0, 0, 0);
+            return DirtyRectBatch::empty();
         }
-        self.push_dirty(cur_gen, clamped);
+        self.push_dirty_batch(cur_gen, *batch);
 
         let Some(last_gen) = self.lookup_drawable_gen(tex_id) else {
             self.set_drawable_gen(tex_id, cur_gen);
@@ -368,32 +375,69 @@ impl DrawableDirtyTracker {
             return full;
         }
 
-        let mut ux1 = tex_w;
-        let mut uy1 = tex_h;
-        let mut ux2 = 0_usize;
-        let mut uy2 = 0_usize;
-        let mut found = 0_usize;
-        for &(g, r) in &self.ring[..self.ring_len] {
+        let mut merged = DirtyRectBatch::empty();
+        for &(g, ref b) in &self.ring[..self.ring_len] {
             if g > last_gen && g <= cur_gen {
-                let rx1 = usize::try_from(r.x).unwrap_or(0).min(tex_w);
-                let ry1 = usize::try_from(r.y).unwrap_or(0).min(tex_h);
-                let rx2 = rx1.saturating_add(r.w as usize).min(tex_w);
-                let ry2 = ry1.saturating_add(r.h as usize).min(tex_h);
-                if rx2 > rx1 && ry2 > ry1 {
-                    ux1 = ux1.min(rx1);
-                    uy1 = uy1.min(ry1);
-                    ux2 = ux2.max(rx2);
-                    uy2 = uy2.max(ry2);
-                    found += 1;
+                if b.full {
+                    self.set_drawable_gen(tex_id, cur_gen);
+                    return full;
+                }
+                merged.extend_from_slice(b.as_slice(), tw_u32, th_u32);
+                if merged.full {
+                    self.set_drawable_gen(tex_id, cur_gen);
+                    return full;
                 }
             }
         }
         self.set_drawable_gen(tex_id, cur_gen);
-        if found == 0 || ux2 <= ux1 || uy2 <= uy1 {
-            full
-        } else {
-            (ux1, uy1, ux2 - ux1, uy2 - uy1)
+        let total_px = (tex_w as u64).saturating_mul(tex_h as u64);
+        if total_px > 0 && merged.total_area().saturating_mul(100) > total_px.saturating_mul(65) {
+            return full;
         }
+        merged
+    }
+
+    #[cfg(test)]
+    fn resolve_upload_region(
+        &mut self,
+        tex_id: usize,
+        tex_w: usize,
+        tex_h: usize,
+        dirty: Option<PhysicalRect>,
+    ) -> (usize, usize, usize, usize) {
+        let mut batch = DirtyRectBatch::empty();
+        if let Some(r) = dirty {
+            let _ = batch.push_coalesced(
+                r,
+                u32::try_from(tex_w).unwrap_or(u32::MAX),
+                u32::try_from(tex_h).unwrap_or(u32::MAX),
+            );
+        } else {
+            batch.full = true;
+        }
+        let resolved = self.resolve_upload_batch(tex_id, tex_w, tex_h, &batch);
+        if resolved.full {
+            return (0, 0, tex_w, tex_h);
+        }
+        let slice = resolved.as_slice();
+        if slice.is_empty() {
+            return (0, 0, 0, 0);
+        }
+        let mut ux1 = tex_w;
+        let mut uy1 = tex_h;
+        let mut ux2 = 0_usize;
+        let mut uy2 = 0_usize;
+        for r in slice {
+            let rx1 = usize::try_from(r.x).unwrap_or(0).min(tex_w);
+            let ry1 = usize::try_from(r.y).unwrap_or(0).min(tex_h);
+            let rx2 = rx1.saturating_add(r.w as usize).min(tex_w);
+            let ry2 = ry1.saturating_add(r.h as usize).min(tex_h);
+            ux1 = ux1.min(rx1);
+            uy1 = uy1.min(ry1);
+            ux2 = ux2.max(rx2);
+            uy2 = uy2.max(ry2);
+        }
+        (ux1, uy1, ux2.saturating_sub(ux1), uy2.saturating_sub(uy1))
     }
 }
 
@@ -442,7 +486,7 @@ impl MetalSurface {
             let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
                 return Err("not an AppKit window".to_string());
             };
-            let Some(device) = MTLCreateSystemDefaultDevice() else {
+            let Some(device) = cached_metal_device() else {
                 return Err("no Metal GPU device available".to_string());
             };
             let Some(queue) = device.newCommandQueue() else {
@@ -522,15 +566,22 @@ impl MetalSurface {
         self.layer.setContentsScale(scale_factor.clamp(1.0, 3.0));
     }
 
-    /// 按需仅上传发生变化的脏矩形子区域至 `CAMetalLayer` 当前 `MTLTexture` (自动跨双/三缓冲并集防残影),
-    /// 拖拽与悬停重绘期间将 4K 纹理带宽降至 1/10–1/50; `dirty = None` 时执行整帧上传.
-    pub fn render_frame_dirty(
+    /// 以绘制回调动态产出的多矩形脏区批次上传至 `CAMetalLayer` 当前 `MTLTexture` (支持悬停十字准星/放大镜跳过 untouched 90% 像素).
+    pub fn render_frame_with_dirty_fn(
         &mut self,
         width_px: u32,
         height_px: u32,
-        dirty: Option<PhysicalRect>,
-        draw: impl FnOnce(&mut [u32]),
-    ) -> Result<(), String> {
+        draw: impl FnOnce(&mut [u32]) -> DirtyRectBatch,
+    ) -> Result<FrameTiming, String> {
+        self.render_frame_dirty_batch(width_px, height_px, draw)
+    }
+
+    pub(super) fn render_frame_dirty_batch(
+        &mut self,
+        width_px: u32,
+        height_px: u32,
+        draw: impl FnOnce(&mut [u32]) -> DirtyRectBatch,
+    ) -> Result<FrameTiming, String> {
         let w = width_px.max(1);
         let h = height_px.max(1);
         let need = (w as usize).saturating_mul(h as usize);
@@ -546,8 +597,13 @@ impl MetalSurface {
             self.layer.setDrawableSize(target_size);
         }
 
-        draw(&mut self.staging.as_mut_slice()[..need]);
+        let cpu_started = std::time::Instant::now();
+        let effective_batch = draw(&mut self.staging.as_mut_slice()[..need]);
+        let cpu_us = u64::try_from(cpu_started.elapsed().as_micros()).unwrap_or(u64::MAX);
 
+        let present_started = std::time::Instant::now();
+        let mut upload_bytes = 0_u64;
+        let mut incremental = false;
         autoreleasepool(|_| {
             let Some(drawable) = self.layer.nextDrawable() else {
                 return Err("Metal nextDrawable returned None".to_string());
@@ -560,11 +616,14 @@ impl MetalSurface {
             }
 
             let tex_id = Retained::as_ptr(&tex) as usize;
-            let (rx, ry, rw, rh) = self
-                .dirty_tracker
-                .resolve_upload_region(tex_id, tex_w, tex_h, dirty);
-            if rw > 0 && rh > 0 {
-                let stride_px = w as usize;
+            let upload_batch =
+                self.dirty_tracker
+                    .resolve_upload_batch(tex_id, tex_w, tex_h, &effective_batch);
+            let stride_px = w as usize;
+            let upload_rect = |rx: usize, ry: usize, rw: usize, rh: usize| -> u64 {
+                if rw == 0 || rh == 0 {
+                    return 0;
+                }
                 let (region, pixel_offset, bytes_per_row) =
                     subrect_upload_params(stride_px, rx, ry, rw, rh);
                 let end_needed = (ry + rh - 1)
@@ -587,6 +646,22 @@ impl MetalSurface {
                             bytes_per_row,
                         );
                     }
+                    (rw as u64).saturating_mul(rh as u64).saturating_mul(4)
+                } else {
+                    0
+                }
+            };
+            if upload_batch.full {
+                upload_bytes = upload_rect(0, 0, tex_w, tex_h);
+                incremental = false;
+            } else {
+                incremental = true;
+                for r in upload_batch.as_slice() {
+                    let rx = usize::try_from(r.x).unwrap_or(0).min(tex_w);
+                    let ry = usize::try_from(r.y).unwrap_or(0).min(tex_h);
+                    let rw = (r.w as usize).min(tex_w.saturating_sub(rx));
+                    let rh = (r.h as usize).min(tex_h.saturating_sub(ry));
+                    upload_bytes = upload_bytes.saturating_add(upload_rect(rx, ry, rw, rh));
                 }
             }
 
@@ -604,6 +679,13 @@ impl MetalSurface {
                 cmd_buf.commit();
             }
             Ok(())
+        })?;
+        let present_us = u64::try_from(present_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        Ok(FrameTiming {
+            cpu_us,
+            present_us,
+            upload_bytes,
+            incremental,
         })
     }
 }
@@ -789,5 +871,66 @@ mod tests {
         assert_eq!(region.size.depth, 1);
         assert_eq!(offset, 340 * 4128 + 120);
         assert_eq!(bpr, 4128 * 4);
+    }
+
+    #[test]
+    fn dirty_tracker_keeps_crosshair_strips_disjoint_across_double_buffer() {
+        let mut tracker = DrawableDirtyTracker::new();
+        let (w, h) = (4128_usize, 2694_usize);
+        let (tex_a, tex_b) = (0x3001_usize, 0x3002_usize);
+
+        let full = DirtyRectBatch::full();
+        assert!(tracker.resolve_upload_batch(tex_a, w, h, &full).full);
+
+        // Frame 2: tex_b is unseen, so its upload upgrades to full while ring records only crosshair strips
+        let mut frame2 = DirtyRectBatch::empty();
+        frame2.push_coalesced(
+            PhysicalRect {
+                x: 0,
+                y: 700,
+                w: 4128,
+                h: 9,
+            },
+            w as u32,
+            h as u32,
+        );
+        frame2.push_coalesced(
+            PhysicalRect {
+                x: 1100,
+                y: 0,
+                w: 9,
+                h: 2694,
+            },
+            w as u32,
+            h as u32,
+        );
+        assert!(tracker.resolve_upload_batch(tex_b, w, h, &frame2).full);
+
+        // Frame 3 on tex_a replays frame2 + frame3 disjoint strips instead of uploading full 4K frame
+        let mut frame3 = DirtyRectBatch::empty();
+        frame3.push_coalesced(
+            PhysicalRect {
+                x: 0,
+                y: 800,
+                w: 4128,
+                h: 9,
+            },
+            w as u32,
+            h as u32,
+        );
+        frame3.push_coalesced(
+            PhysicalRect {
+                x: 1200,
+                y: 0,
+                w: 9,
+                h: 2694,
+            },
+            w as u32,
+            h as u32,
+        );
+        let up_a = tracker.resolve_upload_batch(tex_a, w, h, &frame3);
+        assert!(!up_a.full);
+        assert_eq!(up_a.as_slice().len(), 4);
+        assert!(up_a.total_area() < 200_000);
     }
 }

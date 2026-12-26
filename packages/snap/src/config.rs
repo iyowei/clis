@@ -198,6 +198,8 @@ pub struct SnapConfig {
     pub highlight_outline: bool,
     #[serde(default = "default_warm_standby")]
     pub warm_standby: bool,
+    #[serde(default = "default_true")]
+    pub record_perf_metrics: bool,
     #[serde(default = "default_preset_name")]
     pub default_preset: String,
     #[serde(default = "default_presets_map")]
@@ -221,6 +223,7 @@ impl Default for SnapConfig {
             show_hover_settings_hint: true,
             highlight_outline: false,
             warm_standby: true,
+            record_perf_metrics: true,
             default_preset: default_preset_name(),
             presets: default_presets_map(),
         }

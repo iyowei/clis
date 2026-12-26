@@ -1089,12 +1089,22 @@ fn effective_job_level(manifest: &QueuedJobManifest) -> LosslessLevel {
     }
 }
 
+fn compute_export_queue_wait_ms(created_at_ms: u64) -> Option<u64> {
+    if created_at_ms == 0 {
+        return None;
+    }
+    let delta = crate::telemetry::unix_timestamp_ms().checked_sub(created_at_ms)?;
+    (delta <= 3_600_000).then_some(delta)
+}
+
 fn execute_export_job(
     spool_dir: &Path,
     manifest: &QueuedJobManifest,
     threads_per_job: usize,
 ) -> Result<ExecutedExportInfo, String> {
     let job_started = Instant::now();
+    let queue_wait_ms = compute_export_queue_wait_ms(manifest.created_at_ms);
+    let threads = u64::try_from(threads_per_job).ok();
     let res = execute_export_job_inner(spool_dir, manifest, threads_per_job);
     match &res {
         Ok(info) => {
@@ -1102,7 +1112,10 @@ fn execute_export_job(
                 format: manifest.format.as_str(),
                 lossless: manifest.lossless_level.as_str(),
                 saved_pct: i64::from(info.saved_pct.unwrap_or(0)),
+                queue_wait_ms,
+                threads,
                 duration_ms: u64::try_from(job_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                footprint_kb: crate::perf::current_phys_footprint_kb(),
                 ok: true,
             });
         }
@@ -1111,11 +1124,15 @@ fn execute_export_job(
                 format: manifest.format.as_str(),
                 lossless: manifest.lossless_level.as_str(),
                 saved_pct: 0,
+                queue_wait_ms,
+                threads,
                 duration_ms: u64::try_from(job_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                footprint_kb: crate::perf::current_phys_footprint_kb(),
                 ok: false,
             });
         }
     }
+    crate::telemetry::flush();
     res
 }
 
@@ -1551,8 +1568,11 @@ pub fn run_export_queue_worker(locale: Locale) -> Result<(), String> {
     let state = Arc::new(Mutex::new(QueueHudState::new(locale)));
     let coord_state = Arc::clone(&state);
     let coord_spool = spool_dir.clone();
-    let max_concurrent_provider: Arc<dyn Fn() -> usize + Send + Sync> =
-        Arc::new(|| load_config().max_concurrent_exports);
+    let max_concurrent_provider: Arc<dyn Fn() -> usize + Send + Sync> = Arc::new(|| {
+        let cfg = load_config();
+        crate::telemetry::set_local_perf_enabled(cfg.record_perf_metrics);
+        cfg.max_concurrent_exports
+    });
     let exec_spool = spool_dir.clone();
     let executor = Arc::new(move |manifest: &QueuedJobManifest, threads: usize| {
         execute_export_job(&exec_spool, manifest, threads)

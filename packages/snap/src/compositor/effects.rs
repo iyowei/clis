@@ -895,13 +895,15 @@ pub(super) fn apply_frosted_backdrop(
                 }
             }
         }
-        if need <= 262_144 {
-            let mut snapshot = vec![0_u32; need];
+        if need <= 524_288 {
+            let mut snapshot = ScratchU32::default();
+            snapshot.ensure_len(need);
+            let dst = &mut snapshot.as_mut_slice()[..need];
             for ry in 0..rh {
                 let src_row = &buf[(y0 + ry) * stride + x0..(y0 + ry) * stride + x0 + rw];
-                snapshot[ry * rw..(ry + 1) * rw].copy_from_slice(src_row);
+                dst[ry * rw..(ry + 1) * rw].copy_from_slice(src_row);
             }
-            scratch.frosted_cache.insert(cache_key, snapshot);
+            scratch.frosted_cache.insert(cache_key, snapshot, need);
         }
         return;
     }
@@ -1061,13 +1063,15 @@ pub(super) fn apply_frosted_backdrop(
             }
         }
     }
-    if need <= 262_144 {
-        let mut snapshot = vec![0_u32; need];
+    if need <= 524_288 {
+        let mut snapshot = ScratchU32::default();
+        snapshot.ensure_len(need);
+        let dst = &mut snapshot.as_mut_slice()[..need];
         for ry in 0..rh {
             let src_row = &buf[(y0 + ry) * stride + x0..(y0 + ry) * stride + x0 + rw];
-            snapshot[ry * rw..(ry + 1) * rw].copy_from_slice(src_row);
+            dst[ry * rw..(ry + 1) * rw].copy_from_slice(src_row);
         }
-        scratch.frosted_cache.insert(cache_key, snapshot);
+        scratch.frosted_cache.insert(cache_key, snapshot, need);
     }
 }
 

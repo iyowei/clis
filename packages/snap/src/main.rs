@@ -12,6 +12,7 @@ mod lock;
 mod ocr;
 mod overlay;
 mod pal;
+mod perf;
 mod pin;
 #[cfg(target_os = "macos")]
 mod pin_macos;
@@ -153,6 +154,7 @@ fn main() -> ExitCode {
             tcc_host_path: env::var("SNAP_TCC_HOST_PATH").ok(),
             exe_mtime_ns,
             exe_len,
+            triggered_at_us: Some(telemetry::unix_timestamp_us()),
             shutdown: false,
         };
         match warm::try_trigger_warm_standby(&req) {
@@ -194,6 +196,18 @@ fn main() -> ExitCode {
         Command::PluginList { json } => ("plugin_list", *json, false, "none"),
         Command::PluginInspect { json, .. } => ("plugin_inspect", *json, false, "none"),
         Command::PluginToggle { json, .. } => ("plugin_toggle", *json, false, "none"),
+        Command::PerfShow { json, .. } => ("perf_show", *json, false, "none"),
+        Command::PerfClear { json } => ("perf_clear", *json, false, "none"),
+        Command::PerfSetEnabled { enabled, json } => (
+            if *enabled {
+                "perf_enable"
+            } else {
+                "perf_disable"
+            },
+            *json,
+            false,
+            "none",
+        ),
         Command::InternalPin { .. } => ("internal_pin", false, false, "none"),
         Command::InternalScroll { .. } => ("internal_scroll", false, false, "none"),
         Command::InternalExportQueue => ("internal_export_queue", false, false, "none"),
@@ -283,6 +297,14 @@ fn main() -> ExitCode {
             preset,
             json,
         } => run_plugin_toggle(&id, enable, preset.as_deref(), json),
+        Command::PerfShow {
+            limit,
+            since_ms,
+            event,
+            json,
+        } => run_perf_show(limit, since_ms, event, locale, json),
+        Command::PerfClear { json } => run_perf_clear(locale, json),
+        Command::PerfSetEnabled { enabled, json } => run_perf_set_enabled(enabled, locale, json),
         Command::InternalPin {
             path,
             x,
@@ -941,6 +963,122 @@ fn run_plugin_inspect(id: &str, locale: Locale, json_mode: bool) -> ExitCode {
     }
 }
 
+fn run_perf_show(
+    limit: usize,
+    since_ms: Option<u64>,
+    event_filter: Option<String>,
+    locale: Locale,
+    json_mode: bool,
+) -> ExitCode {
+    let cfg = load_config();
+    let (enabled, disabled_reason) = telemetry::local_perf_status(cfg.record_perf_metrics);
+    let Some(root) = perf::perf_root_dir() else {
+        emit_error(
+            "CONFIG_DIR_UNAVAILABLE",
+            "unable to resolve config directory for performance metrics",
+            json_mode,
+        );
+        return ExitCode::from(1);
+    };
+    let (records, storage_bytes) = perf::load_records_from_dir(&root);
+    let query = perf::PerfQuery {
+        limit,
+        since_ms,
+        event_filter,
+    };
+    let report = perf::build_report(
+        records,
+        storage_bytes,
+        perf::perf_log_path(&root).display().to_string(),
+        enabled,
+        disabled_reason.map(str::to_string),
+        &query,
+        telemetry::unix_timestamp_ms(),
+    );
+    if json_mode {
+        match serde_json::to_value(&report) {
+            Ok(val) => emit_json(&val),
+            Err(err) => {
+                emit_error("SERIALIZE_FAILED", &err.to_string(), true);
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        let text = perf::render_perf_report(&report, locale, stdout_allows_color());
+        println!("{text}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_perf_clear(locale: Locale, json_mode: bool) -> ExitCode {
+    let Some(root) = perf::perf_root_dir() else {
+        emit_error(
+            "CONFIG_DIR_UNAVAILABLE",
+            "unable to resolve config directory for performance metrics",
+            json_mode,
+        );
+        return ExitCode::from(1);
+    };
+    match perf::clear_dir(&root) {
+        Ok(res) => {
+            if json_mode {
+                emit_json(&json!({
+                    "ok": true,
+                    "path": res.path,
+                    "removedBytes": res.removed_bytes,
+                    "removedRecords": res.removed_records,
+                }));
+            } else if locale.is_zh() {
+                println!(
+                    "已清理 {} 条性能记录 ({} 字节) -> {}",
+                    res.removed_records, res.removed_bytes, res.path
+                );
+            } else {
+                println!(
+                    "Cleared {} performance record(s) ({} bytes) from {}",
+                    res.removed_records, res.removed_bytes, res.path
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            emit_error("PERF_CLEAR_FAILED", &err, json_mode);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_perf_set_enabled(enabled: bool, locale: Locale, json_mode: bool) -> ExitCode {
+    let mut cfg = load_config();
+    cfg.record_perf_metrics = enabled;
+    match save_config(&cfg) {
+        Ok(path) => {
+            telemetry::set_local_perf_enabled(enabled);
+            let (effective, disabled_reason) = telemetry::local_perf_status(enabled);
+            if json_mode {
+                emit_json(&json!({
+                    "ok": true,
+                    "recordPerfMetrics": enabled,
+                    "enabled": effective,
+                    "disabledReason": disabled_reason,
+                    "configPath": path.display().to_string(),
+                }));
+            } else if locale.is_zh() {
+                let state = if enabled { "已开启" } else { "已关闭" };
+                println!("{state}本地性能数据记录 -> {}", path.display());
+            } else {
+                let state = if enabled { "Enabled" } else { "Disabled" };
+                println!("{state} local performance metrics -> {}", path.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            emit_error("CONFIG_WRITE_FAILED", &err, json_mode);
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_capture(args: CaptureArgs, locale: Locale, lang_override: Option<LangPref>) -> ExitCode {
     if let Some(target) = args.headless {
         return run_headless(
@@ -958,6 +1096,7 @@ fn run_capture(args: CaptureArgs, locale: Locale, lang_override: Option<LangPref
     }
 
     let cfg = load_config();
+    telemetry::set_local_perf_enabled(cfg.record_perf_metrics);
     let mut session = match RuntimeSessionConfig::resolve(
         &cfg,
         args.preset.as_deref(),
@@ -987,6 +1126,7 @@ fn run_capture(args: CaptureArgs, locale: Locale, lang_override: Option<LangPref
     };
 
     let outcome = overlay::run_interactive_capture(args.output, locale, &session, source);
+    telemetry::flush();
 
     #[cfg(target_os = "macos")]
     if cfg.warm_standby && !matches!(&outcome, Err(_) | Ok(InteractiveOutcome::AlreadyRunning)) {
@@ -1148,6 +1288,7 @@ fn run_headless(
 ) -> ExitCode {
     let started_at = std::time::Instant::now();
     let cfg = load_config();
+    telemetry::set_local_perf_enabled(cfg.record_perf_metrics);
     let (optimizer, effective_lossless) =
         match resolve_headless_optimizer(&cfg, preset.as_deref(), plugins.as_deref(), no_plugins) {
             Ok(res) => res,
@@ -1157,6 +1298,7 @@ fn run_headless(
             }
         };
 
+    let capture_started = std::time::Instant::now();
     let capture = match pal::capture_all_displays_and_windows() {
         Ok(c) => c,
         Err(e) => {
@@ -1168,6 +1310,7 @@ fn run_headless(
             return ExitCode::from(1);
         }
     };
+    let capture_ms = u64::try_from(capture_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     let (snap, sel, mode_name) = match target {
         HeadlessTarget::Fullscreen => {
@@ -1245,6 +1388,7 @@ fn run_headless(
     let format = format_override
         .or_else(|| output.as_deref().and_then(OutputFormat::from_path))
         .unwrap_or(cfg.output_format);
+    let compose_started = std::time::Instant::now();
     let (raw_w, raw_h, raw_rgba) = compositor::export_selection_rgba(
         snap,
         sel,
@@ -1260,10 +1404,12 @@ fn run_headless(
         snap.meta.scale_factor,
         cfg.downscale_retina_2x,
     );
+    let compose_ms = u64::try_from(compose_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let opt_ref = optimizer
         .as_ref()
         .filter(|opt| opt.level != LosslessLevel::Off)
         .map(|p| p as &dyn ExportOptimizePlugin);
+    let encode_started = std::time::Instant::now();
     let encoded_bytes = match encode_with_optional_plugin(w, h, &rgba, format, opt_ref) {
         Ok(b) => b,
         Err(err) => {
@@ -1271,6 +1417,7 @@ fn run_headless(
             return ExitCode::from(1);
         }
     };
+    let encode_ms = u64::try_from(encode_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let want_clipboard = clipboard || output.is_none();
     let mut saved_path: Option<String> = None;
 
@@ -1313,7 +1460,11 @@ fn run_headless(
         mode: mode_name,
         format: format.as_str(),
         bytes: u64::try_from(encoded_bytes.len()).unwrap_or(u64::MAX),
+        capture_ms: Some(capture_ms),
+        compose_ms: Some(compose_ms),
+        encode_ms: Some(encode_ms),
         duration_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+        footprint_kb: perf::current_phys_footprint_kb(),
         ok: true,
     });
     telemetry::flush();

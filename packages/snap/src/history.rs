@@ -111,6 +111,7 @@ fn record_capture_async_to_dir(
                     format,
                     timestamp_secs,
                 );
+                crate::telemetry::flush();
             }
         }) {
         Ok(handle) => Some(handle),
@@ -221,49 +222,57 @@ pub fn record_capture_to_dir(
     {
         return None;
     }
-    ensure_private_dir(root)?;
-    let items_dir = root.join("items");
-    ensure_private_dir(&items_dir)?;
+    let io_started = std::time::Instant::now();
+    let res = (|| -> Option<HistoryEntry> {
+        ensure_private_dir(root)?;
+        let items_dir = root.join("items");
+        ensure_private_dir(&items_dir)?;
 
-    let id = format!("{timestamp_secs}-{}", short_id());
-    let ext = format.extension();
-    let image_path = items_dir.join(format!("{id}.{ext}"));
-    let thumb_path = items_dir.join(format!("{id}.thumb.png"));
+        let id = format!("{timestamp_secs}-{}", short_id());
+        let ext = format.extension();
+        let image_path = items_dir.join(format!("{id}.{ext}"));
+        let thumb_path = items_dir.join(format!("{id}.thumb.png"));
 
-    write_private_file(&image_path, encoded_bytes).ok()?;
-    let (tw, th, thumb_rgba) = downscale_thumbnail_rgba(width, height, rgba, THUMB_MAX_W);
-    let Ok(thumb_png) = encode_fast_png(tw, th, &thumb_rgba) else {
-        let _ = fs::remove_file(&image_path);
-        return None;
-    };
-    if write_private_file(&thumb_path, &thumb_png).is_err() {
-        let _ = fs::remove_file(&image_path);
-        return None;
-    }
-
-    let entry = HistoryEntry {
-        id,
-        timestamp_secs,
-        width,
-        height,
-        format: ext.to_uppercase(),
-        image_path,
-        thumb_path,
-    };
-
-    let _io_guard = HISTORY_IO_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut entries = load_entries_from_dir(root);
-    entries.insert(0, entry.clone());
-    while entries.len() > MAX_HISTORY_ENTRIES {
-        if let Some(removed) = entries.pop() {
-            remove_safe_item_file(root, &removed.image_path);
-            remove_safe_item_file(root, &removed.thumb_path);
+        write_private_file(&image_path, encoded_bytes).ok()?;
+        let (tw, th, thumb_rgba) = downscale_thumbnail_rgba(width, height, rgba, THUMB_MAX_W);
+        let Ok(thumb_png) = encode_fast_png(tw, th, &thumb_rgba) else {
+            let _ = fs::remove_file(&image_path);
+            return None;
+        };
+        if write_private_file(&thumb_path, &thumb_png).is_err() {
+            let _ = fs::remove_file(&image_path);
+            return None;
         }
-    }
-    let _ = save_entries_to_dir(root, &entries);
-    Some(entry)
+
+        let entry = HistoryEntry {
+            id,
+            timestamp_secs,
+            width,
+            height,
+            format: ext.to_uppercase(),
+            image_path,
+            thumb_path,
+        };
+
+        let _io_guard = HISTORY_IO_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = load_entries_from_dir(root);
+        entries.insert(0, entry.clone());
+        while entries.len() > MAX_HISTORY_ENTRIES {
+            if let Some(removed) = entries.pop() {
+                remove_safe_item_file(root, &removed.image_path);
+                remove_safe_item_file(root, &removed.thumb_path);
+            }
+        }
+        let _ = save_entries_to_dir(root, &entries);
+        Some(entry)
+    })();
+    crate::telemetry::track(crate::telemetry::TelemetryEvent::HistoryIoCompleted {
+        duration_ms: u64::try_from(io_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ok: res.is_some(),
+    });
+    res
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

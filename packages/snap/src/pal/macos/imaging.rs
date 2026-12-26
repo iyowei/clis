@@ -215,6 +215,24 @@ fn build_snap_app_icon_image(_mtm: MainThreadMarker, size_pt: f64) -> Retained<N
     img
 }
 
+// 复用匿名 `mmap`/`munmap` 线程局部缓冲, 既消除 120Hz 每帧 `malloc`/`memset` 抖动, 又绕过 macOS `xzone` `Malloc Large` 滞留.
+thread_local! {
+    static BLUR_SCRATCH: std::cell::RefCell<crate::render::metal::MmapU8Buffer> =
+        std::cell::RefCell::new(crate::render::metal::MmapU8Buffer::default());
+    static BLUR_TEMP: std::cell::RefCell<crate::render::metal::MmapU8Buffer> =
+        std::cell::RefCell::new(crate::render::metal::MmapU8Buffer::default());
+}
+
+/// 释放当前线程复用的 `vImage` 毛玻璃匿名 `mmap` 暂存区 (会话结束调用, 立即 `munmap` 归还内核).
+pub fn clear_blur_scratch() {
+    BLUR_SCRATCH.with(|cell| {
+        *cell.borrow_mut() = crate::render::metal::MmapU8Buffer::default();
+    });
+    BLUR_TEMP.with(|cell| {
+        *cell.borrow_mut() = crate::render::metal::MmapU8Buffer::default();
+    });
+}
+
 /// Apple `Accelerate/vImage` 3 遍硬件多线程 Box Blur (`vImageBoxConvolve_ARGB8888`, NEON+AMX 加速),
 /// 使用独立暂存缓冲确保 `src`/`dest` 零别名与 `kvImageEdgeExtend` 边界延续.
 #[must_use]
@@ -240,98 +258,111 @@ pub fn box_blur_rgba_in_place(rgba: &mut [u8], width: u32, height: u32, radius: 
         .min((u32::MAX / 2) | 1)
         | 1;
 
-    let mut scratch = vec![0_u8; expected];
-    let buf_a = VImageBuffer {
-        data: rgba.as_mut_ptr().cast::<c_void>(),
-        height: height as usize,
-        width: width as usize,
-        row_bytes,
-    };
-    let buf_b = VImageBuffer {
-        data: scratch.as_mut_ptr().cast::<c_void>(),
-        height: height as usize,
-        width: width as usize,
-        row_bytes,
-    };
+    BLUR_SCRATCH.with(|scratch_cell| {
+        BLUR_TEMP.with(|temp_cell| {
+            let mut scratch = scratch_cell.borrow_mut();
+            if scratch.try_ensure_len(expected).is_err() {
+                return false;
+            }
+            let buf_a = VImageBuffer {
+                data: rgba.as_mut_ptr().cast::<c_void>(),
+                height: height as usize,
+                width: width as usize,
+                row_bytes,
+            };
+            let buf_b = VImageBuffer {
+                data: scratch.as_mut_ptr().cast::<c_void>(),
+                height: height as usize,
+                width: width as usize,
+                row_bytes,
+            };
 
-    // SAFETY: `buf_a` / `buf_b` 指向互不重叠的 `expected` 字节有效缓冲, `kvImageGetTempBufferSize` 仅查询所需暂存大小不修改像素.
-    let temp_size = unsafe {
-        vImageBoxConvolve_ARGB8888(
-            &raw const buf_a,
-            &raw const buf_b,
-            std::ptr::null_mut(),
-            0,
-            0,
-            kernel,
-            kernel,
-            std::ptr::null(),
-            KV_IMAGE_EDGE_EXTEND | KV_IMAGE_GET_TEMP_BUFFER_SIZE,
-        )
-    };
-    if temp_size < 0 {
-        return false;
-    }
-    let mut temp = vec![0_u8; usize::try_from(temp_size).unwrap_or(0)];
-    let temp_ptr = if temp.is_empty() {
-        std::ptr::null_mut()
-    } else {
-        temp.as_mut_ptr().cast::<c_void>()
-    };
+            // SAFETY: `buf_a` / `buf_b` 指向互不重叠的 `expected` 字节有效缓冲, `kvImageGetTempBufferSize` 仅查询所需暂存大小不修改像素.
+            let temp_size = unsafe {
+                vImageBoxConvolve_ARGB8888(
+                    &raw const buf_a,
+                    &raw const buf_b,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    kernel,
+                    kernel,
+                    std::ptr::null(),
+                    KV_IMAGE_EDGE_EXTEND | KV_IMAGE_GET_TEMP_BUFFER_SIZE,
+                )
+            };
+            if temp_size < 0 {
+                return false;
+            }
+            let need_temp = usize::try_from(temp_size).unwrap_or(0);
+            let mut temp = temp_cell.borrow_mut();
+            let temp_ptr = if need_temp == 0 {
+                std::ptr::null_mut()
+            } else {
+                if temp.try_ensure_len(need_temp).is_err() {
+                    return false;
+                }
+                temp.as_mut_ptr().cast::<c_void>()
+            };
 
-    // 3 遍独立盒式卷积 (a -> b -> a -> b, 再回拷至 a), 零源/目别名且高度逼近高斯模糊
-    // SAFETY: `buf_a` / `buf_b` 均具备完整 `height * row_bytes` 读写空间, `temp_ptr` 满足 `vImage` 报告的暂存字节需求.
-    let err1 = unsafe {
-        vImageBoxConvolve_ARGB8888(
-            &raw const buf_a,
-            &raw const buf_b,
-            temp_ptr,
-            0,
-            0,
-            kernel,
-            kernel,
-            std::ptr::null(),
-            KV_IMAGE_EDGE_EXTEND,
-        )
-    };
-    if err1 != KV_IMAGE_NO_ERROR {
-        return false;
-    }
-    // SAFETY: 同上, 第二遍 `buf_b -> buf_a`.
-    let err2 = unsafe {
-        vImageBoxConvolve_ARGB8888(
-            &raw const buf_b,
-            &raw const buf_a,
-            temp_ptr,
-            0,
-            0,
-            kernel,
-            kernel,
-            std::ptr::null(),
-            KV_IMAGE_EDGE_EXTEND,
-        )
-    };
-    if err2 != KV_IMAGE_NO_ERROR {
-        return false;
-    }
-    // SAFETY: 同上, 第三遍 `buf_a -> buf_b`.
-    let err3 = unsafe {
-        vImageBoxConvolve_ARGB8888(
-            &raw const buf_a,
-            &raw const buf_b,
-            temp_ptr,
-            0,
-            0,
-            kernel,
-            kernel,
-            std::ptr::null(),
-            KV_IMAGE_EDGE_EXTEND,
-        )
-    };
-    if err3 != KV_IMAGE_NO_ERROR {
-        return false;
-    }
-    rgba.copy_from_slice(&scratch);
-    true
+            // 3 遍独立盒式卷积 (a -> b -> a -> b, 再回拷至 a), 零源/目别名且高度逼近高斯模糊
+            // SAFETY: `buf_a` / `buf_b` 均具备完整 `height * row_bytes` 读写空间, `temp_ptr` 满足 `vImage` 报告的暂存字节需求.
+            let err1 = unsafe {
+                vImageBoxConvolve_ARGB8888(
+                    &raw const buf_a,
+                    &raw const buf_b,
+                    temp_ptr,
+                    0,
+                    0,
+                    kernel,
+                    kernel,
+                    std::ptr::null(),
+                    KV_IMAGE_EDGE_EXTEND,
+                )
+            };
+            // SAFETY: 同上, 第二遍 `buf_b -> buf_a`.
+            let err2 = if err1 == KV_IMAGE_NO_ERROR {
+                unsafe {
+                    vImageBoxConvolve_ARGB8888(
+                        &raw const buf_b,
+                        &raw const buf_a,
+                        temp_ptr,
+                        0,
+                        0,
+                        kernel,
+                        kernel,
+                        std::ptr::null(),
+                        KV_IMAGE_EDGE_EXTEND,
+                    )
+                }
+            } else {
+                err1
+            };
+            // SAFETY: 同上, 第三遍 `buf_a -> buf_b`.
+            let err3 = if err2 == KV_IMAGE_NO_ERROR {
+                unsafe {
+                    vImageBoxConvolve_ARGB8888(
+                        &raw const buf_a,
+                        &raw const buf_b,
+                        temp_ptr,
+                        0,
+                        0,
+                        kernel,
+                        kernel,
+                        std::ptr::null(),
+                        KV_IMAGE_EDGE_EXTEND,
+                    )
+                }
+            } else {
+                err2
+            };
+            if err3 != KV_IMAGE_NO_ERROR {
+                return false;
+            }
+            rgba.copy_from_slice(&scratch[..expected]);
+            true
+        })
+    })
 }
 
 /// Apple `Accelerate/vImage` 高质量 Lanczos 硬件加速缩放 (`vImageScale_ARGB8888` + `kvImageHighQualityResampling`),

@@ -1,7 +1,7 @@
-use super::accessibility::sanitize_ax_element_rect;
+use super::accessibility::{sanitize_ax_element_rect, should_replace_ax_candidate};
 use super::capture::{
     convert_row_to_argb, convert_row_to_rgba, convert_row_to_straight_rgba,
-    is_ignored_macos_bundle_id, list_display_summaries_macos,
+    is_ignored_macos_bundle_id, list_display_summaries_macos, trim_fully_transparent_margins,
 };
 use super::clipboard::{MAX_CLIPBOARD_TEMP_FILES, prune_clipboard_temp_dir};
 use super::imaging::{box_blur_rgba_in_place, downscale_rgba_accelerated, encode_fast_png_macos};
@@ -141,6 +141,67 @@ fn sanitize_ax_element_rect_clips_and_rejects_cross_window_overflow() {
             h: 480.0,
         }
     );
+}
+
+#[test]
+fn should_replace_ax_candidate_prefers_tighter_controls_and_non_container_roles() {
+    let win = LogicalRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1000.0,
+        h: 700.0,
+    };
+    let pane = LogicalRect {
+        x: 20.0,
+        y: 40.0,
+        w: 400.0,
+        h: 500.0,
+    };
+    let btn = LogicalRect {
+        x: 60.0,
+        y: 80.0,
+        w: 120.0,
+        h: 36.0,
+    };
+    let btn_wrap = LogicalRect {
+        x: 59.0,
+        y: 79.0,
+        w: 122.0,
+        h: 38.0,
+    };
+    // 显著更小的子元素应替换外层容器
+    assert!(should_replace_ax_candidate((win, true), (pane, true)));
+    assert!(should_replace_ax_candidate((pane, true), (btn, false)));
+    // 面积相近 (<5%) 时, 具体非容器角色替换粗粒度容器
+    assert!(should_replace_ax_candidate((btn_wrap, true), (btn, false)));
+    assert!(!should_replace_ax_candidate((btn, false), (btn_wrap, true)));
+    // 不允许被更大的容器覆盖
+    assert!(!should_replace_ax_candidate((btn, false), (pane, true)));
+}
+
+#[test]
+fn trim_fully_transparent_margins_strips_blank_edges_and_keeps_rounded_corners() {
+    let (w, h) = (20_u32, 16_u32);
+    let mut rgba = vec![0_u8; (w * h * 4) as usize];
+    // 在左下区域放置 14x12 的实心圆角矩形 (顶部 4 行与右侧 6 列全透明, 模拟异常留白)
+    let x_end = 14_u32;
+    let y_start = 4_u32;
+    for y in y_start..h {
+        for x in 0..x_end {
+            let is_corner = (y == y_start && x == 0) || (y == y_start && x == x_end - 1);
+            if is_corner {
+                continue;
+            }
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx..idx + 4].copy_from_slice(&[45, 45, 46, 255]);
+        }
+    }
+    let (tw, th, trimmed) = trim_fully_transparent_margins(w, h, rgba).expect("trimmed image");
+    assert_eq!((tw, th), (14, 12));
+    // 顶部圆角透明角标像素仍应保留
+    assert_eq!(trimmed[3], 0);
+    // 顶边中段不透明
+    assert_eq!(trimmed[(7 * 4) + 3], 255);
 }
 
 #[test]

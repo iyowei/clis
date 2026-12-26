@@ -70,6 +70,19 @@ pub enum Command {
         preset: Option<String>,
         json: bool,
     },
+    PerfShow {
+        limit: usize,
+        since_ms: Option<u64>,
+        event: Option<String>,
+        json: bool,
+    },
+    PerfClear {
+        json: bool,
+    },
+    PerfSetEnabled {
+        enabled: bool,
+        json: bool,
+    },
     InternalPin {
         path: PathBuf,
         x: f64,
@@ -299,6 +312,9 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
         }
         Some("plugin") => {
             return parse_plugin_cmd(&tokens[1..], lang_override, json);
+        }
+        Some("perf") => {
+            return parse_perf_cmd(&tokens[1..], lang_override, json);
         }
         Some("_pin") => {
             if tokens.len() != 7 {
@@ -663,6 +679,144 @@ fn parse_plugin_cmd(
     }
 }
 
+fn parse_perf_cmd(
+    rest: &[String],
+    lang_override: Option<LangPref>,
+    json: bool,
+) -> Result<ParsedCli, CliError> {
+    match rest.first().map(String::as_str) {
+        Some("clear") => {
+            if let Some(extra) = rest.get(1) {
+                return Err(CliError::invalid(
+                    format!("unknown argument: {extra}"),
+                    json,
+                ));
+            }
+            return Ok(ParsedCli {
+                lang_override,
+                command: Command::PerfClear { json },
+            });
+        }
+        Some("enable") => {
+            if let Some(extra) = rest.get(1) {
+                return Err(CliError::invalid(
+                    format!("unknown argument: {extra}"),
+                    json,
+                ));
+            }
+            return Ok(ParsedCli {
+                lang_override,
+                command: Command::PerfSetEnabled {
+                    enabled: true,
+                    json,
+                },
+            });
+        }
+        Some("disable") => {
+            if let Some(extra) = rest.get(1) {
+                return Err(CliError::invalid(
+                    format!("unknown argument: {extra}"),
+                    json,
+                ));
+            }
+            return Ok(ParsedCli {
+                lang_override,
+                command: Command::PerfSetEnabled {
+                    enabled: false,
+                    json,
+                },
+            });
+        }
+        _ => {}
+    }
+
+    let slice = if rest.first().map(String::as_str) == Some("show") {
+        &rest[1..]
+    } else {
+        rest
+    };
+
+    let mut limit = crate::perf::DEFAULT_RECENT_LIMIT;
+    let mut since_ms: Option<u64> = None;
+    let mut event: Option<String> = None;
+    let mut i = 0;
+    while i < slice.len() {
+        let tok = &slice[i];
+        match tok.as_str() {
+            "--limit" | "-n" => {
+                let raw = slice.get(i + 1).ok_or_else(|| {
+                    CliError::invalid("missing value for --limit".to_string(), json)
+                })?;
+                let val = raw.parse::<usize>().map_err(|_| {
+                    CliError::invalid(format!("invalid --limit value: {raw}"), json)
+                })?;
+                limit = val.min(crate::perf::MAX_PERF_RECORDS);
+                i += 2;
+            }
+            "--since" => {
+                let raw = slice.get(i + 1).ok_or_else(|| {
+                    CliError::invalid("missing value for --since".to_string(), json)
+                })?;
+                let ms = crate::perf::parse_duration_ms(raw).ok_or_else(|| {
+                    CliError::invalid(
+                        format!("invalid --since duration (expected e.g. 30m, 2h, 7d): {raw}"),
+                        json,
+                    )
+                })?;
+                since_ms = Some(ms);
+                i += 2;
+            }
+            "--event" => {
+                let raw = slice.get(i + 1).ok_or_else(|| {
+                    CliError::invalid("missing value for --event".to_string(), json)
+                })?;
+                event = Some(raw.clone());
+                i += 2;
+            }
+            unknown => {
+                if let Some(raw) = unknown.strip_prefix("--limit=") {
+                    let val = raw.parse::<usize>().map_err(|_| {
+                        CliError::invalid(format!("invalid --limit value: {raw}"), json)
+                    })?;
+                    limit = val.min(crate::perf::MAX_PERF_RECORDS);
+                    i += 1;
+                    continue;
+                }
+                if let Some(raw) = unknown.strip_prefix("--since=") {
+                    let ms = crate::perf::parse_duration_ms(raw).ok_or_else(|| {
+                        CliError::invalid(
+                            format!("invalid --since duration (expected e.g. 30m, 2h, 7d): {raw}"),
+                            json,
+                        )
+                    })?;
+                    since_ms = Some(ms);
+                    i += 1;
+                    continue;
+                }
+                if let Some(raw) = unknown.strip_prefix("--event=") {
+                    event = Some(raw.to_string());
+                    i += 1;
+                    continue;
+                }
+                return Err(CliError::invalid(
+                    format!("unknown perf argument: {unknown}"),
+                    json,
+                ));
+            }
+        }
+    }
+
+    Ok(ParsedCli {
+        lang_override,
+        command: Command::PerfShow {
+            limit,
+            since_ms,
+            event,
+            json,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,6 +905,44 @@ mod tests {
         assert_eq!(
             parse_args(&args(&["history"])).unwrap().command,
             Command::History
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "perf", "show", "--limit", "25", "--since", "2h", "--event", "warm", "--json"
+            ]))
+            .unwrap()
+            .command,
+            Command::PerfShow {
+                limit: 25,
+                since_ms: Some(7_200_000),
+                event: Some("warm".to_string()),
+                json: true,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["perf", "clear", "--json"]))
+                .unwrap()
+                .command,
+            Command::PerfClear { json: true }
+        );
+        assert_eq!(
+            parse_args(&args(&["perf", "disable"])).unwrap().command,
+            Command::PerfSetEnabled {
+                enabled: false,
+                json: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["perf", "--since", "bogus"]))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            parse_args(&args(&["perf", "--limit", "nope"]))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
         );
         assert_eq!(
             parse_args(&args(&[

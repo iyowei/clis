@@ -46,17 +46,31 @@ impl OverlayApp {
         let surf = self.surfaces.get(mon_idx)?;
         let scale = surf.meta.scale_factor as f32;
 
+        let covers_entire_display = sel.w >= surf.cache.width_px.saturating_sub(2)
+            && sel.h >= surf.cache.height_px.saturating_sub(2);
         let (mut raw_w, mut raw_h, mut raw_rgba) = if let Some(wid) = self.selected_window_id
+            && !covers_entire_display
             && self.session.window_background == WindowBackgroundMode::Transparent
             && matches!(self.selection_shape, SelectionShape::Rect)
-            && let Some((ww, wh, mut win_rgba)) = pal::capture_isolated_window(wid)
+            && let Some((ww, wh, mut win_rgba)) = {
+                let iso_started = Instant::now();
+                let res = pal::capture_isolated_window(wid);
+                crate::telemetry::track(crate::telemetry::TelemetryEvent::IsolatedWindowCaptured {
+                    duration_ms: u64::try_from(iso_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    ok: res.is_some(),
+                });
+                res
+            }
             && ww > 0
             && wh > 0
         {
-            if (ww == sel.w && wh == sel.h)
-                || (self.history.items().is_empty() && captured_cursor.is_none())
+            let size_exact = ww == sel.w && wh == sel.h;
+            let size_near = ww.abs_diff(sel.w) <= 2 && wh.abs_diff(sel.h) <= 2;
+            if size_exact
+                || (size_near && self.history.items().is_empty() && captured_cursor.is_none())
             {
-                if ww == sel.w && wh == sel.h {
+                if size_exact {
                     composite_crop_rgba(
                         &mut win_rgba,
                         ww,
@@ -69,6 +83,7 @@ impl OverlayApp {
                 }
                 (ww, wh, win_rgba)
             } else {
+                // 若独立抓窗尺寸与选区明显不一致 (如全屏缩放/异常透明空带裁剪后缩小), 回退到 1:1 冻结帧缓存避免白边或缩水
                 export_selection_rgba_from_cache(
                     &surf.cache,
                     sel,
@@ -140,6 +155,17 @@ impl OverlayApp {
     }
 
     pub(super) fn finish_session(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(ev) = self.frame_perf.snapshot(
+            if self.warm_mode { "warm" } else { "cold" },
+            crate::perf::current_phys_footprint_kb(),
+        ) {
+            crate::telemetry::track(ev);
+            self.frame_perf.clear();
+        }
+        if let Some(ev) = self.ax_perf.snapshot() {
+            crate::telemetry::track(ev);
+            self.ax_perf.clear();
+        }
         self.finished = true;
         if !self.warm_mode {
             event_loop.exit();
@@ -196,9 +222,11 @@ impl OverlayApp {
             return;
         };
         self.record_selection_history(mon_idx, sel);
+        let compose_started = Instant::now();
         let Some((raw_w, raw_h, raw_rgba)) = self.compose_final_export_rgba(mon_idx, sel) else {
             return;
         };
+        let compose_ms = u64::try_from(compose_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let Some(scale_factor) = self.surfaces.get(mon_idx).map(|s| s.meta.scale_factor) else {
             return;
         };
@@ -254,6 +282,8 @@ impl OverlayApp {
                     lossless_level.as_str(),
                     raw_w,
                     raw_h,
+                    Some(compose_ms),
+                    None,
                 );
                 self.outcome = Ok(InteractiveOutcome::Queued {
                     path: target,
@@ -284,6 +314,7 @@ impl OverlayApp {
             scale_factor,
             self.session.downscale_retina_2x,
         );
+        let encode_started = Instant::now();
         let encoded_bytes = match encode_interactive_export(
             w,
             h,
@@ -303,6 +334,7 @@ impl OverlayApp {
                 return;
             }
         };
+        let encode_ms = u64::try_from(encode_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         if save_to_disk || self.output_path.is_some() {
             let target = self
@@ -323,6 +355,8 @@ impl OverlayApp {
                         },
                         w,
                         h,
+                        Some(compose_ms),
+                        Some(encode_ms),
                     );
                     self.record_interactive_history(w, h, rgba, encoded_bytes, format);
                     self.outcome = Ok(InteractiveOutcome::Saved {
@@ -353,6 +387,8 @@ impl OverlayApp {
                         },
                         w,
                         h,
+                        Some(compose_ms),
+                        Some(encode_ms),
                     );
                     self.record_interactive_history(w, h, rgba, encoded_bytes, format);
                     self.outcome = Ok(InteractiveOutcome::Copied {
@@ -464,9 +500,11 @@ impl OverlayApp {
             return;
         };
         self.record_selection_history(mon_idx, sel);
+        let compose_started = Instant::now();
         let Some((raw_w, raw_h, raw_rgba)) = self.compose_final_export_rgba(mon_idx, sel) else {
             return;
         };
+        let compose_ms = u64::try_from(compose_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let Some(scale_factor) = self.surfaces.get(mon_idx).map(|s| s.meta.scale_factor) else {
             return;
         };
@@ -490,7 +528,9 @@ impl OverlayApp {
         let do_copy = ac.copy_to_clipboard || (!do_save && !do_pin);
 
         let mut fast_bytes: Option<Vec<u8>> = None;
+        let mut quick_encode_ms: Option<u64> = None;
         if do_copy {
+            let enc_started = Instant::now();
             let bytes = match encode_standard_image(w, h, &rgba, format) {
                 Ok(b) => b,
                 Err(msg) => {
@@ -502,6 +542,8 @@ impl OverlayApp {
                     return;
                 }
             };
+            quick_encode_ms =
+                Some(u64::try_from(enc_started.elapsed().as_millis()).unwrap_or(u64::MAX));
             if let Err(msg) = pal::copy_image_to_clipboard(w, h, &rgba, &bytes, format) {
                 self.outcome = Err(OverlayError {
                     code: "CLIPBOARD_FAILED",
@@ -556,8 +598,14 @@ impl OverlayApp {
                     b.clone()
                 } else {
                     let plugin_ref = quick_opt.map(|p| p as &dyn ExportOptimizePlugin);
+                    let enc_started = Instant::now();
                     match encode_with_optional_plugin(w, h, &rgba, format, plugin_ref) {
-                        Ok(b) => b,
+                        Ok(b) => {
+                            let ms = u64::try_from(enc_started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX);
+                            quick_encode_ms = Some(quick_encode_ms.unwrap_or(0).saturating_add(ms));
+                            b
+                        }
                         Err(msg) => {
                             self.outcome = Err(OverlayError {
                                 code: "EXPORT_FAILED",
@@ -601,8 +649,11 @@ impl OverlayApp {
             saved: do_save,
             pinned: do_pin,
             format: format.as_str(),
+            compose_ms: Some(compose_ms),
+            encode_ms: quick_encode_ms,
             duration_ms: u64::try_from(self.session_started_at.elapsed().as_millis())
                 .unwrap_or(u64::MAX),
+            footprint_kb: crate::perf::current_phys_footprint_kb(),
         });
         self.outcome = Ok(if let Some(path) = queued_path {
             InteractiveOutcome::Queued {
@@ -893,7 +944,12 @@ impl OverlayApp {
             self.finish_session(event_loop);
             return;
         }
+        let plugin_started = Instant::now();
         let res = execute_external_action(&manifest, &tmp, w, h, self.locale);
+        crate::telemetry::track(crate::telemetry::TelemetryEvent::ExternalPluginCompleted {
+            duration_ms: u64::try_from(plugin_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ok: res.is_ok(),
+        });
         let _ = std::fs::remove_file(&tmp);
         match res {
             Ok(ext_res) => {
@@ -964,6 +1020,7 @@ impl OverlayApp {
         self.cancel_and_exit(event_loop);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn track_session_exported(
         &self,
         action: &'static str,
@@ -971,6 +1028,8 @@ impl OverlayApp {
         lossless: &'static str,
         width: u32,
         height: u32,
+        compose_ms: Option<u64>,
+        encode_ms: Option<u64>,
     ) {
         let shape = match self.selection_shape {
             SelectionShape::Rect => "rect",
@@ -995,8 +1054,11 @@ impl OverlayApp {
             shape,
             has_backdrop,
             border_1px: self.session.add_1px_border,
+            compose_ms,
+            encode_ms,
             duration_ms: u64::try_from(self.session_started_at.elapsed().as_millis())
                 .unwrap_or(u64::MAX),
+            footprint_kb: crate::perf::current_phys_footprint_kb(),
         });
     }
 
