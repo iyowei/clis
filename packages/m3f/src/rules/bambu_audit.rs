@@ -8268,6 +8268,7 @@ pub fn audit_bambu_3mf_static_bytes(
         };
 
         // Collect all carriers for this object: <object>, every <part>, and every bound LCR <range>.
+        #[allow(clippy::type_complexity)]
         let mut carriers: Vec<(String, &BTreeMap<String, String>, Option<f64>, bool)> = Vec::new();
         carriers.push((
             format!("对象 object[{oid}] ({oname:?})"),

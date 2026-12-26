@@ -1863,7 +1863,8 @@ mod tests {
             lcr_min_wall_loops: vec![],
             declared: Some(&decl_none),
         };
-        let rep_fast = audit_all_objects_heatset_holes(&[inp_sealed.clone()], true, true);
+        let rep_fast =
+            audit_all_objects_heatset_holes(std::slice::from_ref(&inp_sealed), true, true);
         assert!(rep_fast.failures.is_empty());
         assert_eq!(rep_fast.per_object[&2].audit_mode, "declared_none_fastpath");
 
